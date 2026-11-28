@@ -166,7 +166,9 @@ func TestJITTypedKinds(t *testing.T) {
 			if kinds, _ := typedKindCells(t, r2, "poly"); kinds != 1<<abi.ElemInt8|1<<abi.ElemFloat64 {
 				t.Errorf("poly learned element types %#x, want Int8's and Float64's", kinds)
 			}
-			if kinds, _ := typedKindCells(t, r2, "gsum"); kinds != 1<<abi.ElemFloat32|1<<abi.ElemUint8 {
+			// Int32's the global's site was compiled for, which its cell may
+			// hold too, from the interpreter's read of it (abi.ElemSeenKinded).
+			if kinds, _ := typedKindCells(t, r2, "gsum"); kinds&^(1<<abi.ElemInt32) != 1<<abi.ElemFloat32|1<<abi.ElemUint8 {
 				t.Errorf("gsum learned element types %#x, want Float32's and Uint8's: Int32's it was compiled for", kinds)
 			}
 		})
@@ -266,7 +268,9 @@ func TestJITTypedUpvalues(t *testing.T) {
 	if n := e.ssaStats.hosts - hosts; n > 2 {
 		t.Errorf("branches left native code %d times in 5,000 iterations", n)
 	}
-	if kinds, sites := typedKindCells(t, r, "branches"); kinds != 0 {
+	// Of the types, Int32's alone, which the interpreter's run of branch 0
+	// recorded in its read's byte (abi.ElemSeenKinded): none learned natively.
+	if kinds, sites := typedKindCells(t, r, "branches"); kinds&^(1<<abi.ElemInt32) != 0 {
 		t.Errorf("branches' %d sites learned element types %#x, compiled for their bindings' types", sites, kinds)
 	}
 }

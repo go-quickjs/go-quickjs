@@ -869,8 +869,10 @@ closure code's `jitRegOps`, which the JIT's builder speculates on
 (internal/jit/README.md, "Feedback"); and each element read (bytecode's
 `ElemLatticeOps`) ORs into its byte the kind of its receiver -- an Array,
 a typed array, a string, an ordinary object, anything else -- and whether
-its key is a string (`abi.ElemSeen`), which the JIT's first compile reads
-natively, and each element write (`ElemWriteLatticeOps`) the element type
+its key is a string (`abi.ElemSeen`), and the element type of the typed
+arrays it reads where that is all it reads but Arrays
+(`abi.ElemSeenKinded`), which the JIT's first compile reads natively, and
+each element write (`ElemWriteLatticeOps`) the element type
 of the typed arrays it stores into (`abi.ElemWroteTyped`). A variant's
 block holds only the
 handlers it overrides (`native_handlers_feedback_<arch>.s`, sorted after

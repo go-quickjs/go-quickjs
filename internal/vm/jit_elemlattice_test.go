@@ -139,6 +139,77 @@ function both(n) { return fill(u16, n) + fillAt(f32, n) + u16[7] + u16[63] + f32
 	}
 }
 
+// An element read's lattice byte has the type of the typed arrays it read
+// in the interpreter (abi.ElemSeenKinded) known to its site's cell at the
+// first compile: the read is compiled for that type from the first, and
+// the function is compiled no second time for it, as it had been once
+// native code met the type (jitTypedSeen). A read of Arrays beside the
+// typed arrays keeps the type. Each answer is the interpreter's.
+func TestJITElemReadKindFirstCompile(t *testing.T) {
+	t.Parallel()
+	const src = `
+var u16 = new Uint16Array(64), f32 = new Float32Array(64), arr = [1, 2, 3, 4];
+for (var i = 0; i < 64; i++) { u16[i] = i * 7; f32[i] = i / 4 }
+function sum(a, n) { var s = 0; for (var i = 0; i < n; i++) s += a[i & 63]; return s }
+function sumAt(a, n) { var s = 0; for (var i = 0; i < n; i++) s += a[5]; return s }
+function mixed(n) { var s = 0; for (var i = 0; i < n; i++) s += (i % 9 == 0 ? arr : u16)[i & 3]; return s }
+function all(n) { return sum(u16, n) + sumAt(f32, n) + mixed(n) }
+`
+	rts := regNativeRuntimes(t, src)
+	r := rts[0]
+	if !r.runNative {
+		t.Skip("no native handlers, whose feedback dispatcher fills the lattice")
+	}
+	r.jitStress = jitStressConfig{}
+	f, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern("all"))
+	v, err := rts[1].Call(f, Undefined, []Value{Float(3000)})
+	regProfitRun(t, rts, "all", 12, regNativeShow(rts[1], v, err), Float(3000))
+	for _, c := range []struct {
+		fn   string
+		kind int
+	}{{"sum", abi.ElemUint16}, {"sumAt", abi.ElemFloat32}, {"mixed", abi.ElemUint16}} {
+		e := jitNativeForTest(t, r, c.fn)
+		if kinds, _ := typedKindCells(t, r, c.fn); kinds != 1<<c.kind {
+			t.Errorf("%s's site knows element types %#x, want %#x", c.fn, kinds, 1<<c.kind)
+		}
+		if e.reopts != 0 {
+			t.Errorf("%s compiled again %d times, its read's type known from the first", c.fn, e.reopts)
+		}
+	}
+}
+
+// What an element read's lattice byte says of its typed arrays' type: one
+// alone where it records one, none where it met several, or something no
+// typed read is made of; its receivers' bits without it.
+func TestJITElemSeenKind(t *testing.T) {
+	kinded := func(kind int) abi.ElemSeen {
+		return abi.ElemSeenKinded | abi.ElemSeenTyped | abi.ElemSeen(kind+1)<<abi.ElemSeenKindShift
+	}
+	for _, c := range []struct {
+		b     abi.ElemSeen
+		kinds abi.ElemSeen
+		kind  int
+		ok    bool
+		read  jitElemRead
+	}{
+		{0, 0, 0, false, jitElemNone},
+		{abi.ElemSeenTyped, abi.ElemSeenTyped, 0, false, jitElemTyped},
+		{kinded(abi.ElemInt8), abi.ElemSeenTyped, abi.ElemInt8, true, jitElemTyped},
+		{kinded(abi.ElemBigUint64) | abi.ElemSeenArray, abi.ElemSeenTyped | abi.ElemSeenArray, abi.ElemBigUint64, true, jitElemTyped},
+		{kinded(abi.ElemFloat64) | abi.ElemSeenSeveral, abi.ElemSeenTyped, 0, false, jitElemTyped},
+		{abi.ElemSeenTyped | abi.ElemSeenObject, abi.ElemSeenTyped | abi.ElemSeenObject, 0, false, jitElemNone},
+		{abi.ElemSeenString, abi.ElemSeenString, 0, false, jitElemString},
+	} {
+		kind, ok := c.b.TypedKind()
+		if c.b.Kinds() != c.kinds || ok != c.ok || ok && kind != c.kind {
+			t.Errorf("%#x: kinds %#x, type %d %v; want %#x, %d %v", c.b, c.b.Kinds(), kind, ok, c.kinds, c.kind, c.ok)
+		}
+		if got := jitElemReadOf(bytecode.RGetIndex, c.b); got != c.read {
+			t.Errorf("%#x read as %d, want %d", c.b, got, c.read)
+		}
+	}
+}
+
 // What an element write's lattice byte says it stored into: one type
 // alone, none where it met several or no typed array.
 func TestJITElemWroteOf(t *testing.T) {
@@ -171,6 +242,24 @@ func jitElemWroteKnown(cl *closure, kind int) bool {
 	for rpc, b := range cl.jitRegOps {
 		if rpc < len(cl.reg.rc.Code) {
 			if k, ok := jitElemWroteOf(cl.reg.rc.Code[rpc].Op(), b); ok && k == kind {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jitElemReadKnown reports whether one of cl's element reads read only
+// typed arrays of type kind in the interpreter, beside Arrays at most, its
+// lattice byte says (abi.ElemSeen's TypedKind): what its first compile's
+// cell knows, which no compile again need teach.
+func jitElemReadKnown(cl *closure, kind int) bool {
+	if cl.reg == nil {
+		return false
+	}
+	for rpc, b := range cl.jitRegOps {
+		if rpc < len(cl.reg.rc.Code) && cl.reg.rc.Code[rpc].Op().ElemLattice() != bytecode.ElemNone {
+			if k, ok := abi.ElemSeen(b).TypedKind(); ok && k == kind {
 				return true
 			}
 		}

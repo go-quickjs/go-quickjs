@@ -1818,6 +1818,10 @@ func (f *jitRegFeedback) typedKindAt(rpc int) (ssa.TypedSite, bool) {
 		// would make it (jitTypedSeen), so that the write is compiled for
 		// it from the first, with no compile again for it.
 		cell.num = math.Float64frombits(math.Float64bits(cell.num) | 1<<kind)
+	} else if kind, ok := f.elemReadKind(rpc); ok {
+		// An element read's, the type its typed arrays had
+		// (abi.ElemSeenKinded): read natively from the first.
+		cell.num = math.Float64frombits(math.Float64bits(cell.num) | 1<<kind)
 	}
 	k := f.fb.keep()
 	k.cells = append(k.cells, cell)
@@ -1833,6 +1837,18 @@ func (f *jitRegFeedback) elemWrote(rpc int) (int, bool) {
 		return 0, false
 	}
 	return jitElemWroteOf(f.rc.Code[rpc].Op(), cl.jitRegOps[rpc])
+}
+
+// elemReadKind is the element type of the typed arrays the read at
+// register pc rpc met in the interpreter, its lattice byte's
+// (abi.ElemSeen's TypedKind), where it met one type alone.
+func (f *jitRegFeedback) elemReadKind(rpc int) (int, bool) {
+	cl := f.fb.cl
+	if cl == nil || cl.reg == nil || cl.reg.rc != f.rc || rpc < 0 || rpc >= len(f.rc.Code) || rpc >= len(cl.jitRegOps) ||
+		f.rc.Code[rpc].Op().ElemLattice() == bytecode.ElemNone {
+		return 0, false
+	}
+	return abi.ElemSeen(cl.jitRegOps[rpc]).TypedKind()
 }
 
 // jitElemWroteOf is the element type b, the lattice byte of op, says an

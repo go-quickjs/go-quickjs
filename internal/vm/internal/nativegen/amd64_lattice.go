@@ -317,7 +317,7 @@ func latticeRanAMD64(a *Asm, skip Label) {
 // read them, and keeps RAX, the instruction, and the pinned registers.
 func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	ops := latticeOps()
-	done, have, notObj := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	done, have, notObj, typed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(R9, RDI, ncCC)
 	a.MovRR(RCX, RBX)
 	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
@@ -338,15 +338,35 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	a.Jcc(CondNE, notObj)
 	a.LoadIdx(R9, R12, RSI, 1, 8)
 	a.LoadU8(R9, R9, offObjClass)
+	a.OpImm(Cmp, R9, int32(ClassTypedArray), false)
+	a.Jcc(CondE, typed)
 	for _, k := range []struct {
 		class Class
 		bit   uint8
-	}{{ClassArray, elemArray}, {ClassTypedArray, elemTyped}, {ClassObject, elemObject}} {
+	}{{ClassArray, elemArray}, {ClassObject, elemObject}} {
 		a.MovImm(RDX, uint64(k.bit))
 		a.OpImm(Cmp, R9, int32(k.class), false)
 		a.Jcc(CondE, have)
 	}
 	a.MovImm(RDX, uint64(elemOther))
+	a.Jmp(have)
+	// A typed array: its element type too, from its view's data
+	// (abi.ElemSeenKinded's form), where it has one.
+	a.Bind(typed)
+	a.MovImm(RDX, uint64(elemTyped))
+	a.LoadIdx(R9, R12, RSI, 1, 8)
+	a.LoadU16(R8, R9, offObjFlags)
+	a.OpImm(And, R8, int32(objHasData), false)
+	a.Jcc(CondE, have)
+	a.Load(R8, R9, sizeObj+offExtData)
+	a.CmpMem(R8, RDI, ncTypedT, true)
+	a.Jcc(CondNE, have)
+	a.Load(R8, R9, sizeObj+offExtData+8)
+	a.LoadU8(R8, R8, offTKind)
+	a.OpImm(Add, R8, 1, false)
+	a.ShiftImm(Shl, R8, abi.ElemSeenKindShift, false)
+	a.OpImm(Or, R8, int32(elemKinded|elemTyped), false)
+	a.MovRR(RDX, R8)
 	a.Jmp(have)
 	a.Bind(notObj)
 	a.MovRR(R9, R8)
@@ -374,11 +394,60 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 		a.MovZX8(R9, R8)
 		a.OpImm(Cmp, R9, int32(KindString), false)
 		a.Jcc(CondNE, notStr)
+		// A typed array's element type is not recorded beside a
+		// string key, whose bit is among the type's.
+		plainTyped := a.NewLabel()
+		a.MovRR(R8, RDX)
+		a.OpImm(And, R8, int32(elemKinded), false)
+		a.Jcc(CondE, plainTyped)
+		a.MovImm(RDX, uint64(elemTyped))
+		a.Bind(plainTyped)
 		a.OpImm(Or, RDX, int32(elemKeyString), false)
 		a.Bind(notStr)
 	}
-	// Stored where the byte lacks any of the kinds.
+	// The kinds merged into the byte (lattice.go's element lattice),
+	// stored where that changes it.
+	plain, merge, kinded, typedPlain := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadU8(R9, RCX, 0)
+	a.MovRR(R8, RDX)
+	a.OpImm(And, R8, int32(elemKinded), false)
+	a.Jcc(CondE, plain)
+	a.MovRR(R8, R9)
+	a.OpImm(And, R8, int32(elemKinded), false)
+	a.Jcc(CondNE, kinded)
+	a.MovRR(R8, R9)
+	a.OpImm(And, R8, int32(^elemArray), false)
+	a.Jcc(CondNE, typedPlain)
+	// The site's first typed array, beside Arrays at most: its type.
+	a.Op(Or, RDX, R9, false)
+	a.Store8(RCX, 0, RDX)
+	a.Jmp(done)
+	a.Bind(kinded)
+	// Its type recorded already: several where this one's is another.
+	a.MovRR(R8, R9)
+	a.Op(Xor, R8, RDX, false)
+	a.OpImm(And, R8, int32(elemKindMask), false)
+	a.Jcc(CondE, done)
+	a.MovRR(R8, R9)
+	a.OpImm(And, R8, int32(elemSeveral), false)
+	a.Jcc(CondNE, done)
+	a.OpImm(Or, R9, int32(elemSeveral), false)
+	a.Store8(RCX, 0, R9)
+	a.Jmp(done)
+	a.Bind(typedPlain)
+	// Past what a typed read is made of: no type recorded.
+	a.MovImm(RDX, uint64(elemTyped))
+	a.Bind(plain)
+	// Anything but an Array, met where the byte records a type, clears
+	// the type: the byte's receivers, then this one's ORed in.
+	a.MovRR(R8, R9)
+	a.OpImm(And, R8, int32(elemKinded), false)
+	a.Jcc(CondE, merge)
+	a.MovRR(R8, RDX)
+	a.OpImm(And, R8, int32(^elemArray), false)
+	a.Jcc(CondE, merge)
+	a.OpImm(And, R9, int32(elemArray|elemTyped), false)
+	a.Bind(merge)
 	a.MovRR(R8, R9)
 	a.Op(And, R8, RDX, false)
 	a.Op(Cmp, R8, RDX, false)

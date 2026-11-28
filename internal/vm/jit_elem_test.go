@@ -99,7 +99,8 @@ var regTypedKindSrc = func() string {
 // learns as it runs (jitTypedSeen) has the register code compiled again for
 // it: learned in a cell the code was compiled without, it had stayed the
 // code that reads every element through its cold path, a typed array an
-// Array's read's miss.
+// Array's read's miss. A type the site's lattice byte had from the
+// interpreter its first compile knows.
 func TestJITRegTypedKinds(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -147,9 +148,9 @@ func TestJITRegTypedKinds(t *testing.T) {
 					if kinds, _ := typedKindCells(t, r, f+n); kinds != 1<<k {
 						t.Errorf("%s%s learned element types %#x, want %#x", f, n, kinds, 1<<k)
 					}
-					if e.life.reopts == 0 && !(f == "fill" && jitElemWroteKnown(cl, k)) {
-						// A write's type its lattice byte had from the
-						// interpreter needs no compile again.
+					if e.life.reopts == 0 && !(f == "fill" && jitElemWroteKnown(cl, k)) && !(f == "sum" && jitElemReadKnown(cl, k)) {
+						// A write's or a read's type its lattice byte had
+						// from the interpreter needs no compile again.
 						t.Errorf("%s%s never compiled again for the element type it learned", f, n)
 					}
 				}

@@ -112,8 +112,11 @@ func latticeKinds() {
 // same lattice, before it goes on in plain's handler: V8's keyed load
 // feedback, the elements kinds and keyed handlers its slot records. A
 // receiver is an Array, a typed array or an ordinary object by its class,
-// a string by its tag's kind, anything else Other. The byte is tested for
-// the kinds before it is stored, so that a site that has met what it meets
+// a string by its tag's kind, anything else Other. A typed array's element
+// type is recorded too while the byte has met typed arrays, and Arrays at
+// most, with no string key (abi.ElemSeenKinded): the first type, or that
+// it met several; anything else clears it. The byte is tested for the
+// kinds before it is stored, so that a site that has met what it meets
 // costs no store; where the cc has no lattice nothing is recorded.
 
 // elemLatticeRecords reports whether op's feedback handler records the
@@ -156,4 +159,7 @@ const (
 	elemObject    = uint8(abi.ElemSeenObject)
 	elemOther     = uint8(abi.ElemSeenOther)
 	elemKeyString = uint8(abi.ElemSeenKeyString)
+	elemKinded    = uint8(abi.ElemSeenKinded)
+	elemSeveral   = uint8(abi.ElemSeenSeveral)
+	elemKindMask  = uint8(abi.ElemSeenKindMask)
 )

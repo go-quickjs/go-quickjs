@@ -649,7 +649,21 @@ first compile's site cell (`TypedKind`) knows that type, and the write is
 inline for it, where native code had learned it at its first typed
 array (`ssa.GoTypedSeen`) and had the function compiled again --
 Octane's Gameboy's DMAWrite among them. `TestJITElemWriteKindFirstCompile`.
-A read's type is still learned so: its byte has no room for it.
+A read records its typed arrays' element type in its own byte, as V8's
+keyed load records the receiver maps, whose elements kind is the type:
+while the byte has met typed arrays, and Arrays at most, with no string
+key -- what a typed read is made of -- the bits the other receivers and a
+string key would set are free, and hold the type plus one
+(`abi.ElemSeenKinded`, `ElemSeenKindMask`), or that it met several
+(`ElemSeenSeveral`); anything else the read meets clears them, the type
+no longer read. The first compile's cell knows the type (`TypedKind`, the
+feedback's `elemReadKind`), where native code had learned it at its first
+typed array and had the function compiled again: Gameboy did so 104 times
+a run. `TestJITElemReadKindFirstCompile`. A known difference: V8's load
+keeps up to four maps, and so compiles a site that met two or three
+types for them all at once; a byte records one type or several, and a
+site that met several learns each natively, one compile again for each
+type it meets (microbench_extra.js's `typed_read_mixed`).
 
 **What it answers.** `jitRegFeedback` answers every question the builder
 asks; nine of its answers it takes from the shared state's own methods

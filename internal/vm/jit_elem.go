@@ -688,6 +688,7 @@ func jitElemReadOf(op bytecode.ROp, k abi.ElemSeen) jitElemRead {
 	if op.ElemLattice() == bytecode.ElemNone {
 		return jitElemNone
 	}
+	k = k.Kinds()
 	recv, keyString := k&^abi.ElemSeenKeyString, k&abi.ElemSeenKeyString != 0
 	switch {
 	case recv == 0, recv&abi.ElemSeenOther != 0:

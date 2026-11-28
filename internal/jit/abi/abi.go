@@ -158,6 +158,41 @@ const (
 	ElemSeenKeyString
 )
 
+// A read that has met typed arrays, and Arrays at most, with no string
+// key -- what the JIT reads as a typed array's element -- records their
+// element type too: ElemSeenKinded says so, the type plus one
+// in the bits of ElemSeenKindMask (where the other receivers' and the
+// string key's bits are, none of which the byte has then), and
+// ElemSeenSeveral that it met more than one type. Anything else the read
+// meets clears them, the byte's bits then those above: the type matters
+// only to a typed read. Where it met several, no type is recorded, and
+// native code learns each it meets (ssa.GoTypedSeen), the code compiled
+// again for each.
+const (
+	ElemSeenKindShift          = 2
+	ElemSeenKindMask  ElemSeen = 0x3C
+	ElemSeenSeveral   ElemSeen = 0x40
+	ElemSeenKinded    ElemSeen = 0x80
+)
+
+// Kinds is k's receivers' and key's bits (ElemSeenArray to
+// ElemSeenKeyString), without the type it records.
+func (k ElemSeen) Kinds() ElemSeen {
+	if k&ElemSeenKinded != 0 {
+		return k & (ElemSeenArray | ElemSeenTyped)
+	}
+	return k
+}
+
+// TypedKind is the element type k records its typed arrays had, where it
+// met one alone.
+func (k ElemSeen) TypedKind() (int, bool) {
+	if k&ElemSeenKinded == 0 || k&ElemSeenSeveral != 0 || k&ElemSeenKindMask == 0 {
+		return 0, false
+	}
+	return int(k&ElemSeenKindMask)>>ElemSeenKindShift - 1, true
+}
+
 // An element write's lattice byte (bytecode.ROp's ElemWriteLattice): the
 // element type of the typed arrays it stored into, recorded by the
 // feedback dispatcher's handler of the write before plain's handler makes
