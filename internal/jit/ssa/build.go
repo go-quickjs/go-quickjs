@@ -338,11 +338,11 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 		}
 	}
 	calls, ok := b.inlineCallsOf(s.Program)
-	if !ok || !total.fits(inlineSize(s.Program)) || !b.typedInline(s) {
+	if !ok || !total.fits(inlineSize(s.Program), false) || !b.typedInline(s) {
 		return false
 	}
 	nslots, before, keeps, inlined := b.nslots, *total, b.f.Keeps, len(b.f.Inlined)
-	fr, ok := b.inlineFrame(s, calls, nil, total, fp.base+loopLocalsOf(fp.site.Kind), pc)
+	fr, ok := b.inlineFrame(s, calls, nil, total, fp.base+loopLocalsOf(fp.site.Kind), pc, false)
 	if ok && !b.returnsNatively(fr) {
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
 		b.f.Inlined = b.f.Inlined[:inlined]
@@ -3029,6 +3029,16 @@ const (
 	maxInlineDepth      = 3
 )
 
+// maxInlineSmallNumbers is the largest a callee may be, by its own size,
+// and be small where its call is given or gives a number that is no small
+// integer (heapNumberCall): V8's
+// max_inlined_bytecode_size_small_with_heapnum_in_out (flag-definitions.h,
+// 1523-1525), which JSInliningHeuristic applies to such a call
+// (js-inlining-heuristic.cc, IsSmallWithHeapNumberParam, 31-33, and
+// HasHeapNumberInputOrOutput, 35-73, at 278-284 and 360-366), as inlined
+// the number need not be boxed.
+const maxInlineSmallNumbers = 75
+
 // inlineReserve is how much of the function's budget a callee that is not
 // small must find, over its size, in tenths: V8's
 // reserve_inline_budget_scale_factor, 1.2.
@@ -3048,22 +3058,26 @@ type inlineBudget struct {
 
 // fits reports whether a callee of size n may be inlined, as far as its
 // own size says, before the callees it calls are counted: small, while
-// the small ones' budget lasts, or within the function's budget, with
-// inlineReserve to spare.
-func (t *inlineBudget) fits(n int) bool {
-	return n <= maxInlineSmall && t.small < maxInlineSmallTotal || t.inlined*10+n*inlineReserve <= maxInlineTotal*10
+// the small ones' budget lasts -- of maxInlineSmallNumbers at a call that
+// passes a number no small integer is (numbers) -- or within the
+// function's budget, with inlineReserve to spare.
+func (t *inlineBudget) fits(n int, numbers bool) bool {
+	return (n <= maxInlineSmall || numbers && n <= maxInlineSmallNumbers) && t.small < maxInlineSmallTotal ||
+		t.inlined*10+n*inlineReserve <= maxInlineTotal*10
 }
 
-// take reports whether a callee inlined where the budget was before, of
-// size n with the callees inlined in it counted in, as the budget has
-// counted them all since (t), may be kept, and counts it: as a small
-// callee, apart from the function's budget, or as one the budget holds
+// take reports whether a callee of size own inlined where the budget was
+// before, of size n with the callees inlined in it counted in, as the
+// budget has counted them all since (t), may be kept, and counts it: as a
+// small callee, apart from the function's budget -- small with them, or,
+// at a call that passes a number no small integer is (numbers), small by
+// its own size as V8 judges such a call -- or as one the budget holds
 // with inlineReserve to spare. The callees in it are counted already, a
 // small one's apart.
-func (t *inlineBudget) take(before inlineBudget) bool {
+func (t *inlineBudget) take(before inlineBudget, own int, numbers bool) bool {
 	n := t.all - before.all
 	switch {
-	case n <= maxInlineSmall && before.small < maxInlineSmallTotal:
+	case (n <= maxInlineSmall || numbers && own <= maxInlineSmallNumbers) && before.small < maxInlineSmallTotal:
 		t.inlined, t.small = before.inlined, before.small+n
 		return true
 	case before.inlined*10+n*inlineReserve <= maxInlineTotal*10:
@@ -4666,7 +4680,8 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 	if ok {
 		calls, givenCalls, ok = b.inlineCalls(site, isAccessor)
 	}
-	if !ok || !total.fits(inlineSize(site.Program)) || !b.typedInline(site) ||
+	numbers := !isAccessor && b.heapNumberCall(pc)
+	if !ok || !total.fits(inlineSize(site.Program), numbers) || !b.typedInline(site) ||
 		site.Argc < 0 || site.Params < 0 || pc+1 >= len(b.p.Code) || !reachable(b.p, pc+1) {
 		return nil, false
 	}
@@ -4683,7 +4698,7 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 		if accessor.Setter {
 			result = -1
 		}
-		return b.inlineFrame(site, calls, givenCalls, total, result, pc)
+		return b.inlineFrame(site, calls, givenCalls, total, result, pc, numbers)
 	}
 	if in := &b.p.Code[pc]; in.Window || site.Window {
 		// Register code's call of a register callee (InlineSite's Window):
@@ -4715,7 +4730,7 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 			// so that the receiver is the result.
 			return nil, false
 		}
-		return b.inlineFrame(site, calls, givenCalls, total, b.cur.base+in.Dest, pc)
+		return b.inlineFrame(site, calls, givenCalls, total, b.cur.base+in.Dest, pc, numbers)
 	}
 	depth, after := b.p.Maps[pc].Depth, b.p.Maps[pc+1].Depth
 	callee := site.Argc + 1
@@ -4760,7 +4775,62 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 			result = -1
 		}
 	}
-	return b.inlineFrame(site, calls, givenCalls, total, result, pc)
+	return b.inlineFrame(site, calls, givenCalls, total, result, pc, numbers)
+}
+
+// heapNumberCall reports whether the frame being translated's call at pc
+// is given a number that is no small integer, or gives its result to
+// arithmetic, as V8's JSInliningHeuristic asks of a call
+// (js-inlining-heuristic.cc, HasHeapNumberInputOrOutput, 35-73): an
+// argument copied from a number literal that is not a Smi -- an int32 not
+// -0, a Smi of the 64-bit V8 without pointer compression that Node runs --
+// just before the call, or the result read by the arithmetic right after
+// it, its speculative number operations: -, *, /, %, **, the bitwise
+// operators and shifts, and + where its other operand is a number literal,
+// as + is a number's only where its feedback has met numbers. A register
+// call's window is its operands' (InlineSite's Window); any other call
+// has none of these.
+func (b *builder) heapNumberCall(pc int) bool {
+	p := b.p
+	if pc < 0 || pc >= len(p.Code) {
+		return false
+	}
+	call := p.Code[pc]
+	if call.Op != ir.Host || !call.Window {
+		return false
+	}
+	args := call.Left.Slot + 2
+	for q := pc - 1; q >= 0; q-- {
+		in := p.Code[q]
+		if in.Op == ir.Jump || in.Op == ir.Branch || in.Dest < call.Left.Slot || in.Dest >= args+call.Extra {
+			break
+		}
+		if in.Op == ir.Copy && in.Dest >= args && in.Left.Slot < 0 && in.Left.Literal.Kind == ir.Number {
+			x := math.Float64frombits(in.Left.Literal.Bits)
+			if x != math.Trunc(x) || x < math.MinInt32 || x > math.MaxInt32 || x == 0 && math.Signbit(x) {
+				return true
+			}
+		}
+	}
+	reads := func(o ir.Operand) bool { return o.Slot >= 0 && o.Slot == call.Dest }
+	number := func(o ir.Operand) bool { return o.Slot < 0 && o.Literal.Kind == ir.Number }
+	for q := pc + 1; q < len(p.Code); q++ {
+		in := p.Code[q]
+		if in.Op == ir.Binary && (reads(in.Left) || reads(in.Right)) {
+			switch in.Operator {
+			case ir.Sub, ir.Mul, ir.Div, ir.Mod, ir.Pow, ir.BitAnd, ir.BitOr, ir.BitXor, ir.Shl, ir.Shr, ir.UShr:
+				return true
+			case ir.Add:
+				if reads(in.Left) && number(in.Right) || reads(in.Right) && number(in.Left) {
+					return true
+				}
+			}
+		}
+		if in.Op == ir.Jump || in.Op == ir.Branch || in.Op == ir.Host || in.Dest == call.Dest {
+			break
+		}
+	}
+	return false
 }
 
 // inlineCalls is what a callee to inline at a site leaves to Go
@@ -5104,7 +5174,7 @@ func returnsThis(p *ir.Program, pc, this int) bool {
 // its result to slot result, if inlining's bounds allow it, with calls,
 // those of its operations it leaves to Go (InlineCalls), inlined in it,
 // every one, or it is not.
-func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inlineBudget, result, at int) (*frame, bool) {
+func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inlineBudget, result, at int, numbers bool) (*frame, bool) {
 	q := referenceReads(site.Program, site.Feedback)
 	// Its slots follow the function's and earlier callees': every slot's
 	// number stays below abi.MaxRecords, as records name slots by number.
@@ -5205,7 +5275,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		}
 		b.enter(cur)
 	}
-	if !total.take(before) {
+	if !total.take(before, inlineSize(site.Program), numbers) {
 		// Past the function's budget only a small callee is inlined, its
 		// own callees counted in, as V8's candidate is small with the
 		// bytecode its code inlines (JSInliningHeuristic's

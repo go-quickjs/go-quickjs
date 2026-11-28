@@ -62,13 +62,13 @@ func TestInlineSizeRegister(t *testing.T) {
 	// not; and small callees are counted apart, so that they leave the
 	// budget to the others.
 	full := inlineBudget{inlined: maxInlineTotal, all: maxInlineTotal}
-	if small, big := inlineSize(inlineSizeProgram(4, 30)), inlineSize(inlineSizeProgram(4, 31)); !full.fits(small) || full.fits(big) {
-		t.Errorf("past the budget: 30 bytes fit %v, 31 %v; want true, false", full.fits(small), full.fits(big))
+	if small, big := inlineSize(inlineSizeProgram(4, 30)), inlineSize(inlineSizeProgram(4, 31)); !full.fits(small, false) || full.fits(big, false) {
+		t.Errorf("past the budget: 30 bytes fit %v, 31 %v; want true, false", full.fits(small, false), full.fits(big, false))
 	}
 	var b inlineBudget
 	before := b
 	b.add(30)
-	if !b.take(before) || b != (inlineBudget{small: 30, all: 30}) {
+	if !b.take(before, 30, false) || b != (inlineBudget{small: 30, all: 30}) {
 		t.Errorf("a small callee taken as %+v, want it counted apart", b)
 	}
 	// A callee is taken where the budget holds a fifth more than its size
@@ -78,12 +78,12 @@ func TestInlineSizeRegister(t *testing.T) {
 		ok bool
 	}{{766, true}, {767, false}} {
 		var b inlineBudget
-		if b.fits(c.n) != c.ok {
-			t.Errorf("%d bytes fit %v, want %v", c.n, b.fits(c.n), c.ok)
+		if b.fits(c.n, false) != c.ok {
+			t.Errorf("%d bytes fit %v, want %v", c.n, b.fits(c.n, false), c.ok)
 		}
 		before := b
 		b.add(c.n)
-		if b.take(before) != c.ok {
+		if b.take(before, c.n, false) != c.ok {
 			t.Errorf("%d bytes taken %v, want %v", c.n, !c.ok, c.ok)
 		}
 	}
@@ -94,8 +94,27 @@ func TestInlineSizeRegister(t *testing.T) {
 	b.add(20)
 	inner := b
 	b.add(20)
-	if !b.take(inner) || b.take(before) {
+	if !b.take(inner, 20, false) || b.take(before, 20, false) {
 		t.Errorf("20 bytes calling 20: taken past the budget, want refused")
+	}
+	// At a call that passes a number no small integer is, a callee is
+	// small by its own size up to 75 bytes, V8's
+	// max_inlined_bytecode_size_small_with_heapnum_in_out: 75 are, past
+	// the budget, 76 are not, nor 75 at another call.
+	for _, c := range []struct {
+		n       int
+		numbers bool
+		ok      bool
+	}{{75, true, true}, {76, true, false}, {75, false, false}} {
+		b := inlineBudget{inlined: maxInlineTotal, all: maxInlineTotal}
+		if b.fits(c.n, c.numbers) != c.ok {
+			t.Errorf("%d bytes, numbers %v: fit %v, want %v", c.n, c.numbers, !c.ok, c.ok)
+		}
+		before := b
+		b.add(c.n)
+		if b.take(before, c.n, c.numbers) != c.ok {
+			t.Errorf("%d bytes, numbers %v: taken %v, want %v", c.n, c.numbers, !c.ok, c.ok)
+		}
 	}
 }
 

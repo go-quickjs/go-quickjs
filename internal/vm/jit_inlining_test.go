@@ -667,6 +667,43 @@ func TestJITInlinesSmallPastBudget(t *testing.T) {
 	}
 }
 
+// Past a function's budget a callee is small by its own size up to 75
+// bytes where its call passes a number that is no small integer, or its
+// result to arithmetic, as V8 inlines one
+// (max_inlined_bytecode_size_small_with_heapnum_in_out, ssa's
+// maxInlineSmallNumbers): spend's loop's three bigs and its mid, 56 bytes,
+// take the budget, 36 left; past it the mid given 3 and added to s is not
+// inlined, the mid given 2.5 is, and so is the mid whose result is
+// doubled. Each answer is the interpreter's.
+func TestJITInlinesSmallWithNumbers(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	inlined := jitInlinedForTest(t)
+	both := jitBothForTest(t, `
+		function big(o) { return `+jitBigBodyForTest+` }
+		function mid(o, k) { return (o.a + o.b) * (o.c - o.a) + (o.b ^ o.c) + k }
+		function spend(o) { let s = 0; for (let i = 0; i < 2; i++) s = (s + big(o) + big(o) + big(o) + mid(o, 1)) | 0; return s + mid(o, 3) + mid(o, 2.5) + mid(o, 4) * 2 }
+		function drive(k) { let s = 0; for (let i = 0; i < k; i++) s = (s + spend({a: i, b: 2, c: 7})) | 0; return s }`)
+	for range 6 {
+		both.agree(t, `drive(300)`)
+	}
+	r := both.jit
+	if n := jitInlineSizeForTest(r, jitGlobalClosure(r, "mid")); n != 56 {
+		t.Fatalf("mid is %d bytes, not the 56 the test is about", n)
+	}
+	got := inlined["spend"]
+	for _, c := range []struct {
+		src  string
+		want int
+	}{{`big`, 3}, {`mid`, 3}} {
+		if n := jitCountForTest(got, jitClosureForTest(t, r, c.src)); n != c.want {
+			t.Errorf("spend inlines %s %d times, want %d (%x)", c.src, n, c.want, got)
+		}
+	}
+}
+
 // Inlining's budget goes to the calls loops hold first where their
 // frequencies are not known, as V8's goes to the calls made most often
 // (JSInliningHeuristic's candidates, by frequency over size): loopy's

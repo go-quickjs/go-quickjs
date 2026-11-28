@@ -3579,7 +3579,12 @@ exposes are inlined too; and past it small callees, of 30 bytes or less
 with the callees inlined in them (`maxInlineSmall`,
 `max_inlined_bytecode_size_small`), counted apart, up to 30,000 of them
 (`maxInlineSmallTotal`, `max_inlined_bytecode_size_small_total`), as
-deep as `maxInlineDepth` (`ssa`'s `inlineBudget`). A callee is judged
+deep as `maxInlineDepth` (`ssa`'s `inlineBudget`). At a call that is
+given a number no small integer is, or gives its result to arithmetic, a
+callee of 75 bytes or less by its own size is small too
+(`maxInlineSmallNumbers`,
+`max_inlined_bytecode_size_small_with_heapnum_in_out`;
+`heapNumberCall`), as inlined the number need not be boxed. A callee is judged
 whole, with the callees inlined in it, as V8 judges a candidate with the
 bytecode its code inlines. A callee's size is its register code's
 estimate of its V8 bytecode's length, each operation the bytes V8's
