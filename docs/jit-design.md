@@ -2026,6 +2026,16 @@ compile headroom.
   rule (maxInlineLoop) is ours, not V8's, and is to be removed after E
   and W3 as a timed commit, which with one predicate changes the build
   and the walk together.
+- **For the stage's review:** RayTrace's testIntersection, stage 5's
+  named case. With B1 its call of the two intersects inlines both, as V8
+  without Maglev does, and the vector helpers in them go out of line:
+  18% more allocations and RayTrace 10% slower steady (counted and timed
+  on B1's branch). V8 turns the call away whole only because Maglev gave
+  both targets code first; the whole-candidate gate (`polyFits`) is in
+  place for when ours have code. Sphere.intersect's own compile is
+  refused for host operations alone at its budget's end, while every
+  callee it would inline is still warming (`jitRegCallsNatively`), where
+  V8 compiles it.
 
 ### Stage 5: the baseline tier
 
@@ -2082,6 +2092,30 @@ and 2.
   read/poly. A later compile on more feedback paid on Typescript even
   waiting in the interpreter; the policy's delays are to be timed
   against that, and elsewhere, where waiting costs interpreter time.
+- **A named case, RayTrace's testIntersection:** a callee's existing
+  code's inlined bytes price it at its callers' compiles (stage 4's
+  sizes, V8's total_size), and only a middle tier gives a callee code
+  before its callers. V8 compiles RayTrace's leaves first and both
+  intersects to Maglev (inlining 110 bytes each) before testIntersection's
+  Turbofan compile, whose call shape.intersect(ray), 328+110 and 360+110,
+  Finalize then turns away whole (908 x 1.2 > 920): testIntersection
+  inlines its two Class.create wrappers and two initializers and calls
+  the intersects' own code, which inlines the vector helpers. With
+  `--no-maglev` V8's order is the same but for the middle tier: dot, the
+  initializers, subtract, magnitude, normalize first, Sphere.intersect's
+  Turbofan code 16th, testIntersection 21st, Plane.intersect 23rd; and
+  its testIntersection inlines both intersects, its budget at 910/920,
+  as ours does once Plane.intersect may be inlined (B1). Ours compiles
+  testIntersection first and Plane.intersect second; the helpers, and
+  Sphere.intersect at its first budget's end, are refused for host
+  operations alone (`jitRegCallsNatively` false while every callee is
+  still warming). Counted, Sphere.intersect compiled there inlines the
+  same nine callees as V8's Turbofan code (355 bytes), and
+  testIntersection's call is then turned away whole and inlines four
+  callees, 97 bytes, as V8's. The gate: with the baseline tier,
+  RayTrace's compile order and testIntersection's inlining counted
+  against V8's `--trace-opt` and `--trace-turbo-inlining`, with Maglev
+  and without.
 - **Status:** not started.
 
 ### Stage 6: the call path
