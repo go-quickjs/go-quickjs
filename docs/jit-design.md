@@ -1915,6 +1915,52 @@ compile headroom.
   the call made natively from then on (internal/jit/README.md,
   "Inlining"); the asm.js table kernel's four table functions are
   inlined so. Calls from inlined frames to come.
+  Kept as an interim: a callee its native caller calls often, at least
+  0.05 of the caller's invocations, is compiled at once for it
+  (`jitRegCalledOften`), not by its own budget. It is kept for the shape
+  of V8's tiers, not for a gain measured: without it, the callees
+  Octane's Box2D calls from native code were compiled at 899 invocations,
+  against 104 to 245 with it, and ran in the interpreter meanwhile, Go
+  making 11,027 calls of functions with no code over 30 runs, against 4,517. The rule covers
+  two gaps. The tier: V8's callee warms up on baseline code, ours in the
+  interpreter, which stage 5's baseline tier closes. The call: our
+  native code's call of a function with no code goes through Go, where
+  V8's optimized code calls an interpreted or baseline function by the
+  ordinary calling convention, with no runtime transition -- the middle
+  level's call set-up for such a callee, stage 6's. The rule goes once
+  both have landed.
+  Open, to be fixed in this stage after the calls from inlined frames
+  and measured then: a compile in the background snapshots, on the
+  runtime's goroutine, every callee a build may inline, by depth and
+  function, whatever the inlining budget; polymorphic sites took every
+  target's callees in, Typescript's first run gathering 3,403 callees
+  where it had gathered 2,403, its snapshots 75 MB of allocation where
+  they had been 46, for 5% fewer compiles. The walk is to spend the
+  budget in the builder's order, the callees a build then needs and the
+  walk did not gather counted. Its first half has landed: a build makes
+  a callee's feedback only once its budget admits the callee, so that a
+  callee turned away has no feedback made, nor its snapshot derived on
+  the worker. Counted (not timed), Typescript's first run in the background
+  derives 2,227 callees' snapshots where it derived 3,749, its sampled
+  derivation allocation 76 MB where it was 86; on the spot Box2D makes
+  162 callees' feedback where it made 180. The walk itself, which
+  gathers on the goroutine, is unchanged so far: 3,838 callees, 80 MB.
+  The walk's second half waits for the calls from inlined frames: a
+  build admits a callee by its size and may refuse it after, for a call
+  in it it can neither make nor inline, giving its budget back, so a
+  walk counting what the build may keep can miss a callee a build then
+  takes (8 of Octane's 733 functions did); with those calls made
+  natively the refusal is gone.
+  The sizes' compile cost (D7), measured on a Ryzen 5 3600 against the
+  stage's base: Typescript's build +18% and its compiles' total +10%
+  (-jitcompile 10), Box2D's +11%; Box2D's first run +4.5% on the spot
+  and +8% in the background; Typescript's first run in the background
+  +3%. Accepted for now by the maintainer, pending three items before
+  the stage lands: the plan's asks made cheaper (they rose 22% as more
+  callees fit, 314 to 384 a run on Box2D), a snapshot node holding only
+  what a build reads (some 20 KB a node now), and the walk's second
+  half. The redundancy work's optimize savings are counted beside these
+  at the stage's end.
 
 ### Stage 5: the baseline tier
 
@@ -1930,7 +1976,12 @@ and 2.
   code; then, once the baseline passes its gate, V8's tier-up policy:
   `jitBudgetForFeedback`'s 940 made 8 x length, the baseline's entry
   point, as V8's feedback allocation starts Sparkplug, the delay bit, the
-  back-off and the raise at a cache's change. The estimate is wide for the exits' correctness at every pc Go
+  back-off and the raise at a cache's change. Stage 4's interim rule, a
+  callee its native caller calls often compiled at once
+  (`jitRegCalledOften`), goes once this tier and stage 6's call of an
+  interpreted or baseline callee have both landed, its callees then
+  warming up on baseline code and called without Go, as V8's are. The
+  estimate is wide for the exits' correctness at every pc Go
   returns to, and for generators.
 - **Gain:** Typescript about 1,530 to 1,330 ms (1,220 to 1,450): the
   interpreted share's 150 to 230 ms recovered at 1.5 to 2x, and runs after
@@ -1950,7 +2001,12 @@ and 2.
   1.5x the interpreter's on those first runs before the tier-up policy
   switches on; then each of its parts -- 8 x length, the delay, the
   back-off, the raise -- timed against what was before it on the first
-  runs and the suites, and kept only where it gains.
+  runs and the suites, and kept only where it gains; with
+  `jitRegCalledOften` removed, Box2D's callees called from native code
+  (RemoveLeaf, ComputeTOI, ShouldCollide, AddPair) compiled by their own
+  budget, their compile points and Go's calls of functions with no code
+  from native code counted against the rule's (104 to 245 invocations,
+  4,517 calls over 30 runs), and Box2D no slower than with the rule.
 - **Takes up:** performance-plan.md's "The tier-up's budgets".
 - **Evidence for the policy:** stage 2's lowering ahead held a compile in
   the background a quarter of its budget while its program was lowered,
@@ -1972,7 +2028,10 @@ frame record.
   tier; the stubs' ABIInternal form; native calls of baseline and
   interpreted callees, callees on a budget of their own, the native
   generic construction and calls of typed leaves; W4, the call
-  convention.
+  convention. The call of an interpreted or baseline callee by the
+  ordinary convention, no call of Go, is one of the two gaps stage 4's
+  interim `jitRegCalledOften` covers (stage 4's status); with stage 5's
+  tier, it lets the rule go.
 - **Gain:** the composite +2 / +5 / +8%, the middle level's +1 to 5%
   (*estimate*: Go's work and the crossing are 1 to 14% of the suites) and
   W4's +1.3 / +2.0 / +2.9%; Typescript -3 to 5%.
