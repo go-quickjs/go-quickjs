@@ -47,6 +47,9 @@ type jitInlineSrc interface {
 	counted(cl *closure) bool
 	// lower is cl's register code rc lowered for kind (jitRegLower).
 	lower(cl *closure, rc *bytecode.RegCode, kind jitLowerKind) (*ir.Program, error)
+	// inlineability is what cl's register code, reg's, alone decides of
+	// its inlining (jitRegInlineabilityOf).
+	inlineability(cl *closure) ir.Inlineability
 	// seenInlined takes what cl's caches have seen besides their entries
 	// into what its code learned (jitRegSeenInlined).
 	seenInlined(cl *closure)
@@ -117,6 +120,10 @@ func (l jitInlineLive) counted(cl *closure) bool                     { return ji
 
 func (l jitInlineLive) lower(cl *closure, rc *bytecode.RegCode, kind jitLowerKind) (*ir.Program, error) {
 	return l.f.fb.r.jitRegLower(cl, rc, kind)
+}
+
+func (l jitInlineLive) inlineability(cl *closure) ir.Inlineability {
+	return l.f.fb.r.jitRegInlineabilityNow(cl)
 }
 
 func (l jitInlineLive) seenInlined(cl *closure) { l.f.fb.r.jitRegSeenInlined(l.f.fb.keep(), cl) }
@@ -412,6 +419,7 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		Program: p, Size: p.Size, Inlined: src.inlinedOf(cl), Late: &jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}, Callee: site.Callee, Closure: site.Closure,
 		Argc: argc, Method: method, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl), ReadsArguments: reads, Arguments: forwards,
+		Inlineability: src.inlineability(cl),
 	}
 	if construct {
 		// A construction's (new_w's) of a base constructor, its receiver

@@ -19,6 +19,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
@@ -829,6 +830,10 @@ type jitEntry struct {
 	// inlineSize is the function's register code's size, inlining's
 	// (jitRegInlineSize), plus 1: 0 until it is first asked.
 	inlineSize int32
+	// inlineability is what the register code inlineRC alone decides of
+	// the function's inlining (jitRegInlineabilityOf), nil until asked.
+	inlineability ir.Inlineability
+	inlineRC      *bytecode.RegCode
 	// ssaStats is what the code did: how often it was entered, left for
 	// Go, failed a guard (by bytecode PC) and polled.
 	ssaStats jitSSAStats

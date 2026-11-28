@@ -166,6 +166,10 @@ type jitWalkData struct {
 	noInline func(*bytecode.Function) bool
 	global   Value
 	rootFn   *bytecode.Function
+	// closures marks a compile whose function makes closures, whose
+	// builder may inline the calls of what its callees are given
+	// (jitRegMakesClosures): a callee's loop does not refuse it there.
+	closures bool
 	// missed marks a compile whose derivation took a callee its gathers
 	// did not (calleeOf).
 	missed bool
@@ -185,10 +189,14 @@ type jitWalkNode struct {
 	rc      *bytecode.RegCode
 	e       *jitEntry
 	scratch bool
-	// level is how many callees deep its snapshot is, 0 for one too long
-	// to inline, which no snapshot of its asks anything of.
+	// level is how many callees deep its snapshot is, 0 for one its
+	// register code refuses to inline (inl), which no snapshot of its
+	// asks anything of.
 	level int
-	s     *jitSnapshot
+	// inl is what its register code, reg's, alone decides of its inlining
+	// (jitRegInlineabilityOf), which an answer naming it gives the build.
+	inl ir.Inlineability
+	s   *jitSnapshot
 	// readsArgs and forwards are jitRegReadsArguments' and jitRegForwards'
 	// answers; mega and seenMega
 	// jitMegaGetter's before and after its seen feedback was taken
@@ -303,9 +311,14 @@ func (w *jitWalkData) fact(r *Runtime, s *jitSnapshot, cl *closure) *jitWalkNode
 	js := r.jitState()
 	n := &jitWalkNode{cl: cl, key: r.jitRegKeyOf(cl), reg: cl.reg, rc: cl.fn.RegCompiled(), inlined: r.jitRegInlinedOf(cl)}
 	n.e = js.regLearned[n.key]
+	rc, e := n.rc, n.e
+	if n.reg != nil && n.reg.rc != nil {
+		rc = n.reg.rc
+	}
 	if n.e == nil {
 		n.e, n.scratch = js.jitLearnedScratch(n.key), true
 	}
+	n.inl = jitRegInlineabilityOf(cl, rc, e)
 	w.add(n)
 	return n
 }
@@ -364,7 +377,8 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 	t := &s.d.calls.tg
 	if root.d.walk == nil {
 		// Made at the compile's first gather, the root's.
-		w := &jitWalkData{counts: map[*closure]bool{}, noInline: r.jitTest.noInline, global: r.globalThis, rootFn: fb.fb.keep().fn}
+		w := &jitWalkData{counts: map[*closure]bool{}, noInline: r.jitTest.noInline, global: r.globalThis, rootFn: fb.fb.keep().fn,
+			closures: jitRegMakesClosures(fb.rc)}
 		root.d.walk = w
 		if jitSnapNodesBlocked() != 0 {
 			root.walkEager(jitWalkBlocked)
@@ -524,7 +538,11 @@ func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
 	n.megaOf(r, k)
 	n.argsOf()
 	_, n.h, n.cached = r.jitRegHintsCopy(cl, n.rc)
-	if jitSnapMayInline(cl) {
+	if n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures {
+		// Not refused by its register code wherever it is called
+		// (ssa.InlineSite's Inlineability), which the build checks before
+		// it makes the callee's feedback: one refused is not asked, nor
+		// are its calls discovered.
 		n.level = s.depth + 1
 	}
 	key := jitSnapCallee{cl: cl, fn: cl.fn, root: k}
@@ -909,6 +927,8 @@ func (q jitInlineSnap) lower(cl *closure, rc *bytecode.RegCode, kind jitLowerKin
 }
 
 func (q jitInlineSnap) inlinedOf(cl *closure) int { return q.w().node(cl, q.s.depth).inlined }
+
+func (q jitInlineSnap) inlineability(cl *closure) ir.Inlineability { return q.fact(cl).inl }
 
 func (q jitInlineSnap) seenInlined(cl *closure) {
 	// Taken at the gather (megaOf); its megamorphic getters' answer is the

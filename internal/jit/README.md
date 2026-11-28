@@ -990,10 +990,29 @@ a template of a closure the function makes are taken as they are. Each
 callee taken is a node: what an answer reads of it taken there, what its
 caches have seen taken into its learning, as an answer inlining it takes it
 (`jitRegSeenInlined`), the hints its program is lowered of copied
-(`jitRegHintsCopy`), and, of one short enough to inline, a snapshot of its
-own, gathered of its register code alone, nothing of it lowered, its calls
-asked so in turn as deep as the builder inlines (`ssa.InlineDepth`; a
-snapshot that deep is asked no inline site's question). A callee that has
+(`jitRegHintsCopy`), and, of one its register code does not refuse to
+inline, a snapshot of its own, gathered of its register code alone, nothing
+of it lowered, its calls asked so in turn as deep as the builder inlines
+(`ssa.InlineDepth`; a snapshot that deep is asked no inline site's
+question). What a function's register code alone decides of its inlining
+(`ir.Inlineability`, `compile.InlineabilityOf`) is one predicate the walk
+and the build both apply, as V8 decides a candidate's inlineability of its
+bytecode when it collects a call's candidates (js-inlining-heuristic.cc
+75-120, `GetInlineability`): too long (`ssa.MaxInline`), exception
+handlers, a derived constructor, or a loop that its start reaches in code
+longer than a callee with a loop may be (`ssa.MaxInlineLoop`) -- the
+refusals of its program the code decides exactly, its size, handlers and
+reach being the program's. An answer gives it the build with the callee
+(`ssa.InlineSite`'s `Inlineability`, kept on the function's state for its
+register code, `jitRegInlineabilityOf`), which refuses such a callee before
+its size is admitted and its feedback made; the walk gathers no snapshot of
+it and discovers none of its calls. The loop's refusal is the build's only
+where a callee's own calls decide it (`InlineCalls`), not in a build that
+inlines the calls of what callees are given (`InlineCallsGiven`): of a
+function that makes a closure (`jitRegMakesClosures`) the walk gathers such
+a callee. What needs the program -- globals, captured locals, the
+operations an inlined frame cannot make -- the build decides after it
+resolves the callee, and the walk does not prune on it. A callee that has
 learned nothing is gathered of an entry made for the snapshot
 (`jitLearnedScratch`), which the finish adopts as the function's where a
 derivation read it (`regLearnedAdopt`, `jitFinishEntries`). The worker

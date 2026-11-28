@@ -2006,7 +2006,23 @@ compile headroom.
   inline, now that an answer no longer depends on which question came
   first; Typescript's on-the-spot run asks Inline 6,101 times rather
   than 12,674 and InlineTargets 1,510 rather than 6,327, with the same
-  code.
+  code. The walk's second half has landed otherwise than planned: not a
+  count of the budget, which counted (not timed) would have missed a
+  callee in 10 to 12% of Octane's compiles, the build giving budget back
+  on refusals the walk cannot see, but the refusals the callee's register
+  code decides -- size, handlers, a derived constructor, a loop in code
+  over 62 bytes -- made one predicate (`compile.InlineabilityOf`, V8's
+  GetInlineability on the bytecode) that the build applies first, before
+  it resolves a callee, and the walk applies to gather nothing of a
+  callee it refuses, nor of what that callee calls. Counted in the
+  background, one run each: Octane's full snapshots 6,453 to 5,341 and
+  the worker's derivations 3,615 to 3,175, AWFY's 2,075 to 1,603 and
+  1,210 to 1,102, the V8 suite's 325 to 253; no miss; the build's
+  verdicts the same (each refusal by the code is one InlineCalls makes
+  of the program), its code the same (compilediff native). The loop
+  rule (maxInlineLoop) is ours, not V8's, and is to be removed after E
+  and W3 as a timed commit, which with one predicate changes the build
+  and the walk together.
 
 ### Stage 5: the baseline tier
 

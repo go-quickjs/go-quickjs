@@ -673,6 +673,36 @@ type StateMap struct {
 	Depth int
 }
 
+// Inlineability is what a function's register code alone decides of its
+// inlining, before any program is lowered of it or any feedback asked of
+// it (the compile package's InlineabilityOf): Inlineable, or why no site
+// inlines it. A candidate's inlineability is so decided of its bytecode
+// when a call's candidates are collected, before the callee's graph is
+// built or its feedback read (V8's js-inlining-heuristic.cc 75-120,
+// SharedFunctionInfo's GetInlineability).
+type Inlineability uint8
+
+const (
+	// Inlineable is register code whose program may be inlined, as far as
+	// the code says: the program and its feedback decide.
+	Inlineable Inlineability = iota
+	// TooLarge is code larger than any callee inlined may be (ssa's
+	// MaxInline, in the compile package's InlineSize).
+	TooLarge
+	// HasHandlers is code with exception handlers, which an inlined frame
+	// registers none of.
+	HasHandlers
+	// DerivedConstructor is a derived class's constructor, whose super()
+	// is Go's, on a frame of its own.
+	DerivedConstructor
+	// LoopTooLarge is code with a loop, larger than a callee with a loop
+	// may be (ssa's MaxInlineLoop): refused where a callee is decided by
+	// its own calls alone (ssa's InlineCalls), not where the build inlines
+	// the calls of what a callee is given (InlineCallsGiven), whose loops
+	// may be larger.
+	LoopTooLarge
+)
+
 // Program is immutable after lowering. Code and Maps have one entry per
 // bytecode instruction, including unreachable instructions -- or, a
 // register instruction's lowering (Origin), one or more an instruction.

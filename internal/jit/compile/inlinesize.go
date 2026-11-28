@@ -1,6 +1,69 @@
 package compile
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
+)
+
+// InlineabilityOf is what fn's register code rc alone decides of its
+// inlining (ir.Inlineability), within inlining's bounds: maxSize the
+// largest a callee may be, maxLoop the largest a callee with a loop may be
+// where its own calls decide it (ssa's MaxInline and MaxInlineLoop), each
+// in InlineSize's unit. These are the refusals of the program lowered of
+// rc that the code decides exactly: the program's size is InlineSize(rc),
+// its handlers rc's, a derived constructor its kind's, and its reachable
+// instructions those of rc that rc's start reaches (regReachable,
+// typedReach), so that a loop -- a reachable instruction that goes on at
+// or before itself -- is the program's. Code that does not lower, whose
+// reach is not known, is Inlineable: its lowering refuses it. What needs
+// the program or the call's feedback -- globals, captured locals, the
+// operations an inlined frame cannot make, how many calls a loop leaves
+// to Go -- the build decides, of the program.
+func InlineabilityOf(rc *bytecode.RegCode, fn *bytecode.Function, maxSize, maxLoop int) ir.Inlineability {
+	if rc == nil || fn == nil {
+		return ir.Inlineable
+	}
+	size := InlineSize(rc)
+	switch {
+	case size > maxSize:
+		return ir.TooLarge
+	case len(rc.Handlers) != 0:
+		return ir.HasHandlers
+	case fn.Kind == bytecode.KindDerivedConstructor:
+		return ir.DerivedConstructor
+	case size > maxLoop && regLoops(rc):
+		return ir.LoopTooLarge
+	}
+	return ir.Inlineable
+}
+
+// regLoops reports whether rc has a loop that its start reaches: a
+// reachable instruction that goes on at or before itself; false where its
+// reach is not known.
+func regLoops(rc *bytecode.RegCode) bool {
+	succ := func(pc int) []int { return regSuccessors(rc, pc, rc.Code[pc]) }
+	reach, err := []bool(nil), error(nil)
+	if rc.Typed {
+		reach, err = typedReach(rc)
+		succ = func(pc int) []int { return typedSuccessors(rc, pc) }
+	} else {
+		reach, err = regReachable(rc)
+	}
+	if err != nil {
+		return false
+	}
+	for pc := range rc.Code {
+		if !reach[pc] {
+			continue
+		}
+		for _, t := range succ(pc) {
+			if t <= pc {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // InlineSize is the size of register code rc in the unit inlining's
 // bounds count (ssa's maxInline): the bytes of V8's bytecode for the same

@@ -3,24 +3,59 @@
 package vm
 
 import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// jitSnapMayInline reports whether cl's function may be inlined as far
-// as its register code's size says (ssa.MayInlineSize): one with none
-// yet, made at its first call or as a call of it is asked, may. Every
-// inlining of a callee is bounded by its program's size, which is its
-// register code's, whichever lowering is made of it
-// (TestJITLowerRegAnInstructionAPC): a callee a snapshot's gather takes
-// that is larger (jit_snapwalk.go) is asked nothing, its program lowered
-// alone. Its code is not made here (RegCompiled).
-func jitSnapMayInline(cl *closure) bool {
+// jitRegInlineabilityOf is what cl's register code rc alone decides of its
+// inlining (jitcompile.InlineabilityOf, within ssa's bounds), e the state
+// of cl's function, nil for none: kept on e for rc, so that each function
+// is decided once a runtime, and anew where its register code is another
+// -- the code a debugger's runtime makes of it, a realm's own -- which
+// a site decides by. Every inlining of a callee is bounded by its
+// program's size, which is its register code's, whichever lowering is
+// made of it (TestJITLowerRegAnInstructionAPC), and so are its other
+// refusals of the code: an answer naming it gives them to the build
+// (ssa.InlineSite's Inlineability), which refuses it before its feedback
+// is made, and a snapshot's gather of a callee it refuses (jit_snapwalk.go)
+// asks nothing of it, nor of what it calls.
+func jitRegInlineabilityOf(cl *closure, rc *bytecode.RegCode, e *jitEntry) ir.Inlineability {
+	if rc == nil {
+		return ir.Inlineable
+	}
+	if e != nil && e.inlineRC == rc {
+		return e.inlineability
+	}
+	a := jitcompile.InlineabilityOf(rc, cl.fn, ssa.MaxInline, ssa.MaxInlineLoop)
+	if e != nil {
+		e.inlineRC, e.inlineability = rc, a
+	}
+	return a
+}
+
+// jitRegInlineabilityNow is jitRegInlineabilityOf of the register code cl
+// runs, where it has any, or else of its function's, made already (its
+// code is not made here: RegCompiled); kept on the state of cl's function
+// where r has one.
+func (r *Runtime) jitRegInlineabilityNow(cl *closure) ir.Inlineability {
+	rc := cl.fn.RegCompiled()
 	if cl.reg != nil && cl.reg.rc != nil {
-		return ssa.MayInlineSize(jitcompile.InlineSize(cl.reg.rc))
+		rc = cl.reg.rc
 	}
-	if rc := cl.fn.RegCompiled(); rc != nil {
-		return ssa.MayInlineSize(jitcompile.InlineSize(rc))
+	return jitRegInlineabilityOf(cl, rc, r.jitState().regLearned[r.jitRegKeyOf(cl)])
+}
+
+// jitRegMakesClosures reports whether register code rc makes a closure
+// (closure_w): the builder of a compile of such code may inline the calls
+// of what its callees are given (ssa.InlineCallsGiven), whose loops a
+// callee's code does not refuse (ir.LoopTooLarge).
+func jitRegMakesClosures(rc *bytecode.RegCode) bool {
+	for _, w := range rc.Code {
+		if w.Op() == bytecode.RClosureW {
+			return true
+		}
 	}
-	return true
+	return false
 }

@@ -3016,6 +3016,15 @@ type InlineSite struct {
 	// build has admitted the callee by its size and is about to inline it
 	// (resolve): a callee the budget turns away has none made.
 	Late LateSite
+	// Inlineability is what the callee's register code alone decides of
+	// its inlining (the compile package's InlineabilityOf), which the
+	// build checks first, before its size is admitted and its feedback
+	// made (inlineSiteAt), and the VM's snapshot for a compile in the
+	// background before it gathers the callee's: a callee its code
+	// refuses has neither made. Inlineable, the zero value, where it was
+	// not decided: the program decides then, as it does what the code
+	// cannot.
+	Inlineability ir.Inlineability
 }
 
 // LateSite is what an InlineSite leaves to the build to resolve once it
@@ -3184,6 +3193,10 @@ const (
 	MaxInline      = maxInline
 	MaxInlineTotal = maxInlineTotal
 	MaxInlineDepth = maxInlineDepth
+	// MaxInlineLoop is maxInlineLoop, the largest a callee with a loop
+	// may be where its own calls decide it (InlineCalls), which the VM
+	// decides of its register code (InlineSite's Inlineability).
+	MaxInlineLoop = maxInlineLoop
 )
 
 // maxInlineLoop is the largest size (inlineSize) a callee with a loop may
@@ -4824,6 +4837,14 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 			return b.inlinePoly(pc, total, poly)
 		}
 	}
+	if ok && b.refusedByCode(&site, isAccessor) {
+		// Refused by its register code (InlineSite's Inlineability),
+		// before its size is admitted or its feedback made: as V8 checks a
+		// candidate's inlineability of its bytecode when it collects the
+		// call's candidates, before the inlinee's graph or feedback is
+		// built (js-inlining-heuristic.cc 110-116, 145-190).
+		return nil, false
+	}
 	numbers := !isAccessor && b.heapNumberCall(pc)
 	if !ok || !total.fits(site.size(), site.Inlined, numbers) || !site.resolve() {
 		// Turned away by its size, its feedback not made (InlineSite's
@@ -5195,7 +5216,7 @@ func (b *builder) heapNumberCall(pc int) bool {
 // frame Go makes again or of its arguments, whose callees are given
 // nothing a closure could be.
 func (b *builder) inlineCalls(site InlineSite, accessor bool) (calls, given []int, ok bool) {
-	if !b.provisional && b.given == nil || accessor || site.Construct || site.Restart || site.Forward || site.Arguments || site.Captured != nil {
+	if b.callsAlone(&site, accessor) {
 		calls, ok = b.inlineCallsOf(site.Program)
 		return calls, nil, ok
 	}
@@ -5208,6 +5229,33 @@ func (b *builder) inlineCalls(site InlineSite, accessor bool) (calls, given []in
 		argc, method, ok := cf.CallShape(pc)
 		return argc, ok && !method
 	})
+}
+
+// callsAlone reports whether a callee to inline at site is decided by its
+// own calls alone (InlineCalls), whatever its feedback: in a build that
+// inlines no calls of what callees are given, and, in one that does, an
+// accessor, a construction or a frame Go makes again or of its arguments
+// (inlineCalls). Elsewhere its feedback decides (CalledClosureFeedback).
+func (b *builder) callsAlone(site *InlineSite, accessor bool) bool {
+	return !b.provisional && b.given == nil || accessor || site.Construct || site.Restart || site.Forward || site.Arguments || site.Captured != nil
+}
+
+// refusedByCode reports whether site's callee is refused by its register
+// code (InlineSite's Inlineability): by its size, its handlers or a
+// derived constructor's super() wherever it is called, and by a loop
+// larger than a callee with a loop may be where its own calls decide it
+// (callsAlone) -- not where the build inlines the calls of what it is
+// given, whose loops may be larger (InlineCallsGiven). Each is a refusal
+// InlineCalls and InlineCallsGiven make of the program after its feedback
+// is made, decided here before.
+func (b *builder) refusedByCode(site *InlineSite, accessor bool) bool {
+	switch site.Inlineability {
+	case ir.Inlineable:
+		return false
+	case ir.LoopTooLarge:
+		return b.callsAlone(site, accessor)
+	}
+	return true
 }
 
 // inlineAnswer is InlineCalls' answer for p.
