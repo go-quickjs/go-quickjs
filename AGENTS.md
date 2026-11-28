@@ -1079,6 +1079,22 @@ A change that keeps memory longer shows in neither: compare the conformance
 run's peak memory as well, which is how a cache that outlived its objects was
 caught.
 
+A change to the JIT or the tiering compares what the JIT did, not only how
+fast it ran: before it is timed, and again at its integration, it runs
+`-jitreport` over every suite -- the V8 suite, Octane, Are We Fast Yet, the
+micro-benchmarks and ssr, each benchmark in a process of its own -- at the
+base and at the change, and accounts for each difference: a function compiled
+at the base and refused or never compiled at the change, a kind of call of Go
+from native code that grew more than twofold, more runs finished in the
+interpreter or entries judged slow, and the compiles, deoptimizations and
+invalidations by reason. Each is explained as the change's design or treated
+as a regression. Its timing covers every suite its code can reach, Are We Fast
+Yet included. A change that made host-only constructors wait on their own
+budget, and so refused them for good, turned each construction from native
+code into a call of Go -- 6 such calls in Are We Fast Yet's Json became 276,526
+-- and was timed on the V8 suite and Octane alone: Are We Fast Yet ran 36%
+slower with the JIT, which `-jitreport` showed plainly and nobody read.
+
 ## Releases
 
 Every release is named the same way, in go-quickjs and in go-intl alike:
