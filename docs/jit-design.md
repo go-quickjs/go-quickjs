@@ -2036,6 +2036,30 @@ compile headroom.
   rule (maxInlineLoop) is ours, not V8's, and is to be removed after E
   and W3 as a timed commit, which with one predicate changes the build
   and the walk together.
+  The exits' work, before W2 and W3: what native code left to Go
+  at exits that the stage's loops would meet: a resume entry after what
+  Go ran is made only where Go has gone on there (`ssa.Func`'s
+  `Unresumed`), the rest learned and compiled again for; element reads'
+  and writes' kinds and types recorded by the interpreter's feedback
+  handlers and known to the first compile; a rope and a string not of
+  ASCII given to native code by Go; a loose equality of an object and a
+  primitive a continuing call of Go that may run script. Element reads
+  had not been in any of the stage's plans: their exits were most of
+  Gameboy's, Typescript's and PdfJS's (get_index 1,612, 1,634 and 2,269
+  in a run; none now). Measured on a Ryzen 5 3600 against the base, four
+  placements, these commits to the element writes' types: the
+  interpreter's 181 micro-benchmarks level (geomean 1.000, none 3%
+  slower at every placement); the gate's five level (-0.1% on the spot
+  and in the background; Richards -1.5% and -2.3%); in steady state
+  PdfJS -6.0%, Gameboy -1.9%, Typescript -1.5% on the spot (-3.2%, -1.4%,
+  -1.8% in the background), Are We Fast Yet's Richards -2.7% and -4.4%;
+  first runs in fresh processes Gameboy -10.9%, PdfJS -12.9%, DeltaBlue
+  -9.4% on the spot (Gameboy -6.6%, PdfJS -5.1% in the background);
+  `-jitcompile 10` Typescript -9.3%, Mandreel -5.7%, zlib -0.3%, PdfJS
+  -30.1% (136 compiles to 117), Gameboy -9.2%, no phase over +10%. The
+  entries' change alone was PdfJS -3.1%, Gameboy -1.7%, Typescript
+  +0.2%. Projected for the stage: the composite +5 / +8 / +11%, which
+  W2 and W3 are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:
