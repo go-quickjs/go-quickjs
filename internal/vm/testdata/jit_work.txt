@@ -1,6 +1,6 @@
 # The compile work of TestJITCompileWork's corpus, written by
 # QUICKJS_JIT_WORK=update go test -tags quickjs_jit ./internal/vm -run '^TestJITCompileWork$'
-blocks400 ssa build bytes 4607232
+blocks400 ssa build bytes 4664576
 blocks400 ssa optimize bytes 1997256
 blocks400 ssa values 11638
 blocks400 ssa blocks 805
@@ -60,7 +60,7 @@ blocks400 warm arm64 scan bytes 0
 blocks400 warm arm64 saves bytes 0
 blocks400 warm arm64 emit bytes 2232
 blocks400 warm arm64 encode bytes 14080
-guards400 ssa build bytes 3133256
+guards400 ssa build bytes 3182360
 guards400 ssa optimize bytes 1611504
 guards400 ssa values 8044
 guards400 ssa blocks 5
@@ -120,7 +120,7 @@ guards400 warm arm64 scan bytes 0
 guards400 warm arm64 saves bytes 0
 guards400 warm arm64 emit bytes 332696
 guards400 warm arm64 encode bytes 118800
-spill400 ssa build bytes 3767784
+spill400 ssa build bytes 3825208
 spill400 ssa optimize bytes 1688056
 spill400 ssa values 8911
 spill400 ssa blocks 188
@@ -160,7 +160,7 @@ spill400 arm64 emit steps 132
 spill400 arm64 emit bytes 919944
 spill400 arm64 encode steps 0
 spill400 arm64 encode bytes 101632
-spill400 warm ssa build bytes 92040
+spill400 warm ssa build bytes 92120
 spill400 warm ssa optimize bytes 960
 spill400 warm amd64 prepare bytes 0
 spill400 warm amd64 uses bytes 960
@@ -180,7 +180,7 @@ spill400 warm arm64 scan bytes 0
 spill400 warm arm64 saves bytes 1360
 spill400 warm arm64 emit bytes 31360
 spill400 warm arm64 encode bytes 27904
-loops400 ssa build bytes 4499848
+loops400 ssa build bytes 4565384
 loops400 ssa optimize bytes 4364712
 loops400 ssa values 16804
 loops400 ssa blocks 1202
@@ -240,7 +240,7 @@ loops400 warm arm64 scan bytes 0
 loops400 warm arm64 saves bytes 0
 loops400 warm arm64 emit bytes 176256
 loops400 warm arm64 encode bytes 25856
-groups400 ssa build bytes 3439168
+groups400 ssa build bytes 3488320
 groups400 ssa optimize bytes 1646120
 groups400 ssa values 9226
 groups400 ssa blocks 5
@@ -420,7 +420,7 @@ asm_crc warm arm64 scan bytes 0
 asm_crc warm arm64 saves bytes 0
 asm_crc warm arm64 emit bytes 2472
 asm_crc warm arm64 encode bytes 128
-asm_copy ssa build bytes 38256
+asm_copy ssa build bytes 38512
 asm_copy ssa optimize bytes 16272
 asm_copy ssa values 87
 asm_copy ssa blocks 6
@@ -480,7 +480,7 @@ asm_copy warm arm64 scan bytes 0
 asm_copy warm arm64 saves bytes 0
 asm_copy warm arm64 emit bytes 4168
 asm_copy warm arm64 encode bytes 144
-asm_fnv ssa build bytes 41456
+asm_fnv ssa build bytes 42224
 asm_fnv ssa optimize bytes 16512
 asm_fnv ssa values 91
 asm_fnv ssa blocks 6
@@ -540,7 +540,7 @@ asm_fnv warm arm64 scan bytes 0
 asm_fnv warm arm64 saves bytes 0
 asm_fnv warm arm64 emit bytes 2536
 asm_fnv warm arm64 encode bytes 128
-asm_dot ssa build bytes 44528
+asm_dot ssa build bytes 45296
 asm_dot ssa optimize bytes 45200
 asm_dot ssa values 125
 asm_dot ssa blocks 6
@@ -580,7 +580,7 @@ asm_dot arm64 emit steps 2
 asm_dot arm64 emit bytes 41040
 asm_dot arm64 encode steps 0
 asm_dot arm64 encode bytes 2880
-asm_dot warm ssa build bytes 6096
+asm_dot warm ssa build bytes 6048
 asm_dot warm ssa optimize bytes 120
 asm_dot warm amd64 prepare bytes 0
 asm_dot warm amd64 uses bytes 0
@@ -600,7 +600,7 @@ asm_dot warm arm64 scan bytes 0
 asm_dot warm arm64 saves bytes 0
 asm_dot warm arm64 emit bytes 4168
 asm_dot warm arm64 encode bytes 192
-asm_fib ssa build bytes 44648
+asm_fib ssa build bytes 45416
 asm_fib ssa optimize bytes 17280
 asm_fib ssa values 79
 asm_fib ssa blocks 8
@@ -660,7 +660,7 @@ asm_fib warm arm64 scan bytes 0
 asm_fib warm arm64 saves bytes 48
 asm_fib warm arm64 emit bytes 3088
 asm_fib warm arm64 encode bytes 272
-asm_callLeaf ssa build bytes 46968
+asm_callLeaf ssa build bytes 47048
 asm_callLeaf ssa optimize bytes 47584
 asm_callLeaf ssa values 118
 asm_callLeaf ssa blocks 10
@@ -700,7 +700,7 @@ asm_callLeaf arm64 emit steps 2
 asm_callLeaf arm64 emit bytes 23536
 asm_callLeaf arm64 encode steps 0
 asm_callLeaf arm64 encode bytes 1632
-asm_callLeaf warm ssa build bytes 6112
+asm_callLeaf warm ssa build bytes 6192
 asm_callLeaf warm ssa optimize bytes 120
 asm_callLeaf warm amd64 prepare bytes 0
 asm_callLeaf warm amd64 uses bytes 0
@@ -720,7 +720,7 @@ asm_callLeaf warm arm64 scan bytes 0
 asm_callLeaf warm arm64 saves bytes 0
 asm_callLeaf warm arm64 emit bytes 2712
 asm_callLeaf warm arm64 encode bytes 224
-asm_table ssa build bytes 93864
+asm_table ssa build bytes 94632
 asm_table ssa optimize bytes 39488
 asm_table ssa values 189
 asm_table ssa blocks 19
@@ -760,7 +760,7 @@ asm_table arm64 emit steps 2
 asm_table arm64 emit bytes 28776
 asm_table arm64 encode steps 0
 asm_table arm64 encode bytes 2272
-asm_table warm ssa build bytes 19224
+asm_table warm ssa build bytes 19608
 asm_table warm ssa optimize bytes 120
 asm_table warm amd64 prepare bytes 0
 asm_table warm amd64 uses bytes 64

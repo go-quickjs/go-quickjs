@@ -368,8 +368,8 @@ func jitInlinePolyOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRe
 }
 
 // jitInlineSiteOf is the InlineSite of the target pre decided
-// (jitInlineTarget): its program lowered, its feedback made, what it reads
-// by address kept.
+// (jitInlineTarget): its program lowered, what it reads by address kept,
+// its feedback made where the build inlines it (jitLateCallee).
 func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.InlineSite, bool) {
 	rpc, argc, method, construct := pre.rpc, pre.argc, pre.method, pre.construct
 	site, o, cl, kind, reads, forwards := pre.site, pre.o, pre.cl, pre.kind, pre.reads, pre.forwards
@@ -391,7 +391,7 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		}
 	}
 	in := ssa.InlineSite{
-		Program: p, Feedback: src.calleeOf(cl, p, fwd), Callee: site.Callee, Closure: site.Closure,
+		Program: p, Size: p.Size, Late: &jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}, Callee: site.Callee, Closure: site.Closure,
 		Argc: argc, Method: method, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl), ReadsArguments: reads, Arguments: forwards,
 	}
@@ -420,6 +420,34 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		l.inlines = append(l.inlines, jitInline{pc: rpc, cl: cl, obj: o})
 	}
 	return in, true
+}
+
+// jitLateCallee is an inline site's callee whose feedback is made once
+// the build inlines it (ssa.InlineSite's Late), of src, the source the
+// site's answer was found of: cl's program p, its forwarding frame fwd
+// where it is a forwarder inlined with its call's arguments. A build
+// orders every call it may inline by its callee's size and frequency and
+// inlines what its budget admits; the feedback of every callee it was
+// offered, made as each was answered, had been most of what its asking
+// did -- and, for a compile in the background, every callee's snapshot
+// derived on the worker, whether the build inlined it or not.
+type jitLateCallee struct {
+	// Nothing compares one: no equality function is made for it.
+	_   [0]func()
+	src jitInlineSrc
+	cl  *closure
+	p   *ir.Program
+	fwd *jitForwardFrame
+	fb  ssa.Feedback
+}
+
+// Resolve is ssa.LateSite's: the callee's feedback, made at the first
+// ask (calleeOf).
+func (c *jitLateCallee) Resolve() (ssa.Feedback, bool) {
+	if c.fb == nil {
+		c.fb = c.src.calleeOf(c.cl, c.p, c.fwd)
+	}
+	return c.fb, true
 }
 
 // jitRegCallColdOf reports whether the call at the program's instruction pc,

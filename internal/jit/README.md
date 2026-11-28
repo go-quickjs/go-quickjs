@@ -999,9 +999,18 @@ learned nothing is gathered of an entry made for the snapshot
 derivation read it (`regLearnedAdopt`, `jitFinishEntries`). The worker
 lowers a callee's program of those hints, or takes the runtime's where it
 is lowered of them, and the install keeps what it lowered
-(`regKeepLoweredAt`); a node's answers are derived where a derivation
-first takes it to inline it (`calleeOf`), its program bound then, as the
-asking had asked a callee where an answer named it (`nestReg`). The
+(`regKeepLoweredAt`); a node's answers are derived where a build first
+takes it to inline it (`calleeOf`), its program bound then, as the
+asking had asked a callee where an answer named it (`nestReg`). An inline
+site's answer leaves its callee's feedback to the build (`ssa.InlineSite`'s
+`Late`, `jitLateCallee`), which resolves it once its budget has admitted
+the callee by its size (`Size`), as a callee is planned: a callee offered
+and turned away has no feedback made, nor, from a snapshot, its answers
+derived on the worker -- every answer had made its callee's, Typescript's
+first run in the background deriving 3,749 callees' snapshots for the
+2,227 its builds took. The asking on the goroutine nests every callee an
+answer names, a call of several functions' targets among them
+(`nestRegs`), so that the build on the worker asks no live state. The
 gather's decision differs from the worker's only where it cannot know the
 order the derivations take callees in, a megamorphic getter's answer
 before or after the seen feedback, and there it takes the callee; a callee

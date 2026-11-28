@@ -413,8 +413,12 @@ func jitSnapInlineNormal(v any, own, kept jitSnapLists) any {
 		case *jitRegSnapshot:
 			cl = f.s.fb.cl
 		}
+		if c, ok := in.Late.(*jitLateCallee); ok {
+			// Its feedback left to the build: the callee it is of.
+			cl = c.cl
+		}
 		this, fn := cell(in.ThisCell), cell(in.FunctionCell)
-		in.Feedback, in.ThisCell, in.FunctionCell = nil, 0, 0
+		in.Feedback, in.Late, in.ThisCell, in.FunctionCell = nil, nil, 0, 0
 		return struct {
 			In        ssa.InlineSite
 			Cl        *closure

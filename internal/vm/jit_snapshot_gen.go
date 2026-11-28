@@ -2108,6 +2108,7 @@ func jitRegSnapAskInlineTargets(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 	before := s.begin(fb.fb)
 	r0 := fb.InlineTargets(pc)
 	eff := s.end(fb.fb, before)
+	r0 = s.nestRegs(r0)
 	ok := true
 	if h := fb.fb.r.jitTest.snapAsked; h != nil {
 		h(s, snapInlineTargets, int64(pc), ok, []any{r0})

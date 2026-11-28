@@ -3000,6 +3000,44 @@ type InlineSite struct {
 	// of a cell holding its function object, its window's register 0: no
 	// operand of the read's is the function.
 	FunctionCell uintptr
+	// Size, where not 0, is the callee's size in the unit inlining's
+	// bounds count (inlineSize of its Program), which the build orders
+	// and admits the callee by before it resolves the rest (Late).
+	Size int
+	// Late, where not nil, gives the callee's Feedback, unset until the
+	// build has admitted the callee by its size and is about to inline it
+	// (resolve): a callee the budget turns away has none made.
+	Late LateSite
+}
+
+// LateSite is what an InlineSite leaves to the build to resolve once it
+// inlines the callee: its Feedback, the same whenever it is asked for.
+type LateSite interface {
+	// Resolve is the callee's feedback; false where it cannot be had, the
+	// callee not inlined.
+	Resolve() (Feedback, bool)
+}
+
+// size is s's callee's size in inlining's unit (inlineSize).
+func (s *InlineSite) size() int {
+	if s.Size != 0 {
+		return s.Size
+	}
+	return inlineSize(s.Program)
+}
+
+// resolve gives s its Feedback where it was left to the build (Late),
+// once the build inlines its callee; false where none can be had.
+func (s *InlineSite) resolve() bool {
+	if s.Late == nil {
+		return true
+	}
+	fb, ok := s.Late.Resolve()
+	if !ok {
+		return false
+	}
+	s.Feedback, s.Late = fb, nil
+	return true
 }
 
 // Inlining's bounds, by size alone, as V8's JSInliningHeuristic has them,
@@ -4702,12 +4740,15 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 			return b.inlinePoly(pc, total, poly)
 		}
 	}
-	var calls, givenCalls []int
-	if ok {
-		calls, givenCalls, ok = b.inlineCalls(site, isAccessor)
-	}
 	numbers := !isAccessor && b.heapNumberCall(pc)
-	if !ok || !total.fits(inlineSize(site.Program), numbers) || !b.typedInline(site) ||
+	if !ok || !total.fits(site.size(), numbers) || !site.resolve() {
+		// Turned away by its size, its feedback not made (InlineSite's
+		// Late).
+		return nil, false
+	}
+	var calls, givenCalls []int
+	calls, givenCalls, ok = b.inlineCalls(site, isAccessor)
+	if !ok || !b.typedInline(site) ||
 		site.Argc < 0 || site.Params < 0 || pc+1 >= len(b.p.Code) || !reachable(b.p, pc+1) {
 		return nil, false
 	}
@@ -5355,7 +5396,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		return nil, false
 	}
 	nslots, before, keeps := b.nslots, *total, b.f.Keeps
-	total.add(inlineSize(site.Program))
+	total.add(site.size())
 	fr := b.f.newFrame()
 	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots,
 		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1}
@@ -5448,7 +5489,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		}
 		b.enter(cur)
 	}
-	if !total.take(before, inlineSize(site.Program), numbers) {
+	if !total.take(before, site.size(), numbers) {
 		// Past the function's budget only a small callee is inlined, its
 		// own callees counted in, as V8's candidate is small with the
 		// bytecode its code inlines (JSInliningHeuristic's
@@ -7352,10 +7393,10 @@ func (b *builder) plan() error {
 		}
 		k.freq, k.known = b.siteFrequency(pc)
 		for _, s := range k.poly {
-			k.size += int32(inlineSize(s.Program))
+			k.size += int32(s.size())
 		}
 		if k.ok && k.site.Program != nil {
-			k.size = int32(inlineSize(k.site.Program))
+			k.size = int32(k.site.size())
 		} else if a, ok := b.accessor(pc); ok && a.Inline != nil && a.Inline.Program != nil {
 			k.size = int32(inlineSize(a.Inline.Program))
 		}

@@ -448,6 +448,8 @@ func registerSnapshot(b *bytes.Buffer, ms, regs []method) error {
 			switch t {
 			case "ssa.InlineSite":
 				fmt.Fprintf(b, "\tr%d = s.nestReg(r%d)\n", i, i)
+			case "[]ssa.InlineSite":
+				fmt.Fprintf(b, "\tr%d = s.nestRegs(r%d)\n", i, i)
 			case "ssa.AccessorSite", "ssa.ForEachSite":
 				fmt.Fprintf(b, "\tif r%d.Inline != nil {\n\t\tnested := s.nestReg(*r%d.Inline)\n\t\tr%d.Inline = &nested\n\t}\n", i, i, i)
 			}
