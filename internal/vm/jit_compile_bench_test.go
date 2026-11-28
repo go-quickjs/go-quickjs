@@ -18,7 +18,7 @@ func BenchmarkJITCallFeedback(b *testing.B) {
 				p:     &ir.Program{Code: []ir.Instruction{{Op: ir.Host}}},
 				asked: []jitRegAsked{{calls: sites, did: askedCalls}}, askedAt: []int32{1},
 			}
-			s := &jitSnapshot{}
+			s := &jitSnapshot{jitSnapRoot: &jitSnapRoot{}}
 			s.a.NativeCalls.put(0, 0, true, jitSnapAnsNativeCalls{r0: sites})
 			s.root = s
 			var fb ssa.Feedback = f

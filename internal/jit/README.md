@@ -850,10 +850,18 @@ into a `jitRegSnapshot`, which has
 interfaces it would. Each method's answers are kept as its results, unboxed,
 in a table of its own by argument (`jitSnapTable`, put in the order of the
 PCs and searched by halves, the questions put out of order sorted once the
-asking is done), and what a question appended to the feedback's lists, taken
-back, is a slice of the snapshot's own lists (`jitSnapshot`'s `gained`),
-found by its index in the answer; boxed in a map by question, an answer's
-keeping had cost about as much as its asking. A method of no argument whose
+asking is done), made at the method's first answer, its first answer's
+room with it, and sized then to the PCs that ask the method (`roomOf`): a
+callee's snapshot answers some eight of the sixty-four methods. What a
+question appended to the feedback's lists, taken back, is a slice of the
+compile's own lists (`jitSnapRoot`'s `gained`), found by its index in the
+answer; boxed in a map by question, an answer's keeping had cost about as
+much as its asking. What a compile's snapshots keep once -- the callees'
+snapshots, the effects' lists, the closures' copies, the links, pools and
+leaves its gathers found, the realm's built-ins the calls' answers compare
+with -- is the root's alone (`jitSnapRoot`), each snapshot pointing at it:
+a node holds what a build reads of it, about 3.3 KB with its feedback
+where it was 5.9 (`TestJITSnapshotNodeSize`). A method of no argument whose
 answer is the runtime's (`snapgen`'s `compileWide`: the realm's array
 prototypes, the generators' `next`, the caches native code reads) is asked
 of the compile's own function's snapshot alone, and its callees' answer
@@ -985,7 +993,11 @@ at each call by its register pc (`discover`; `jitCallCtx` without a
 program, its window the call's own registers), of the gathers' copies; the
 calls' targets it finds are kept, with what finding them appended to the
 keep, for the derivation, which finds them no more (`jitKeptTargets`) but
-where a call's window is another (a literal's copy). A loop's callback and
+where a call's window is another (a literal's copy): as many as it found, a
+run of the node's (`keptTargets`), found in a room the runtime keeps from one
+compile to the next (`keptFound`) and copied out at their count, so that the
+worker reads nothing the next compile's walk writes
+(`TestJITSnapshotHoldsNoLiveFeedback`). A loop's callback and
 a template of a closure the function makes are taken as they are. Each
 callee taken is a node: what an answer reads of it taken there, what its
 caches have seen taken into its learning, as an answer inlining it takes it

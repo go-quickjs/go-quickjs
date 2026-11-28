@@ -196,7 +196,7 @@ func jitNativeBind(s *jitSnapshot) {
 		}
 	}
 	d.unknownUnasked = !d.markUnknown
-	if d.markUnknown && !s.root.d.deriving {
+	if d.markUnknown && !s.root.deriving {
 		jitLatticeUnknown(d.cl)
 		d.markUnknown = false
 	}
@@ -240,7 +240,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.generic(pc)
 			s.heard(snapGeneric, at, r0, r0)
 			if r0 {
-				a.Generic.reserve(int(s.room[snapGeneric]))
+				a.Generic.reserve(s, snapGeneric)
 				a.Generic.put(at, 0, true, jitSnapAnsGeneric{r0: r0})
 			}
 		}
@@ -248,7 +248,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.bigInt(pc)
 			s.heard(snapBigInt, at, r0, r0)
 			if r0 {
-				a.BigInt.reserve(int(s.room[snapBigInt]))
+				a.BigInt.reserve(s, snapBigInt)
 				a.BigInt.put(at, 0, true, jitSnapAnsBigInt{r0: r0})
 			}
 		}
@@ -256,7 +256,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.bigIntWide(pc)
 			s.heard(snapBigIntWide, at, r0, r0)
 			if r0 {
-				a.BigIntWide.reserve(int(s.room[snapBigIntWide]))
+				a.BigIntWide.reserve(s, snapBigIntWide)
 				a.BigIntWide.put(at, 0, true, jitSnapAnsBigIntWide{r0: r0})
 			}
 		}
@@ -264,7 +264,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.bigIntFailed(pc)
 			s.heard(snapBigIntFailed, at, r0, r0)
 			if r0 {
-				a.BigIntFailed.reserve(int(s.room[snapBigIntFailed]))
+				a.BigIntFailed.reserve(s, snapBigIntFailed)
 				a.BigIntFailed.put(at, 0, true, jitSnapAnsBigIntFailed{r0: r0})
 			}
 		}
@@ -272,7 +272,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.elemIn(pc, ir.ArrayRead, d.stringReads)
 			s.heard(snapStringRead, at, r0, r0)
 			if r0 {
-				a.StringRead.reserve(int(s.room[snapStringRead]))
+				a.StringRead.reserve(s, snapStringRead)
 				a.StringRead.put(at, 0, true, jitSnapAnsStringRead{r0: r0})
 			}
 		}
@@ -280,7 +280,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.elemIn(pc, ir.ArrayRead, d.typedReads)
 			s.heard(snapTypedRead, at, r0, r0)
 			if r0 {
-				a.TypedRead.reserve(int(s.room[snapTypedRead]))
+				a.TypedRead.reserve(s, snapTypedRead)
 				a.TypedRead.put(at, 0, true, jitSnapAnsTypedRead{r0: r0})
 			}
 		}
@@ -288,7 +288,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0, r1 := d.typedBigRead(pc)
 			s.heard(snapTypedBigRead, at, r1, r0, r1)
 			if r1 {
-				a.TypedBigRead.reserve(int(s.room[snapTypedBigRead]))
+				a.TypedBigRead.reserve(s, snapTypedBigRead)
 				a.TypedBigRead.put(at, 0, true, jitSnapAnsTypedBigRead{r0: r0, r1: r1})
 			}
 		}
@@ -296,7 +296,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.elemIn(pc, ir.ArrayRead, d.keyedReads)
 			s.heard(snapKeyedRead, at, r0, r0)
 			if r0 {
-				a.KeyedRead.reserve(int(s.room[snapKeyedRead]))
+				a.KeyedRead.reserve(s, snapKeyedRead)
 				a.KeyedRead.put(at, 0, true, jitSnapAnsKeyedRead{r0: r0})
 			}
 		}
@@ -304,7 +304,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.elemIn(pc, ir.ArrayWrite, d.keyedWrites)
 			s.heard(snapKeyedWrite, at, r0, r0)
 			if r0 {
-				a.KeyedWrite.reserve(int(s.room[snapKeyedWrite]))
+				a.KeyedWrite.reserve(s, snapKeyedWrite)
 				a.KeyedWrite.put(at, 0, true, jitSnapAnsKeyedWrite{r0: r0})
 			}
 		}
@@ -312,7 +312,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0, r1, r2 := d.callShape(pc)
 			s.heard(snapCallShape, at, r2, r0, r1, r2)
 			if r2 {
-				a.CallShape.reserve(int(s.room[snapCallShape]))
+				a.CallShape.reserve(s, snapCallShape)
 				a.CallShape.put(at, 0, true, jitSnapAnsCallShape{r0: r0, r1: r1, r2: r2})
 			}
 		}
@@ -320,7 +320,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0, r1 := d.frequency(pc)
 			s.heard(snapFrequency, at, r1, r0, r1)
 			if r1 {
-				a.Frequency.reserve(int(s.room[snapFrequency]))
+				a.Frequency.reserve(s, snapFrequency)
 				a.Frequency.put(at, 0, true, jitSnapAnsFrequency{r0: r0, r1: r1})
 			}
 		}
@@ -328,7 +328,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0, r1, _ := d.operands(pc)
 			s.heard(snapOperands, at, r1, r0, r1)
 			if r1 {
-				a.Operands.reserve(int(s.room[snapOperands]))
+				a.Operands.reserve(s, snapOperands)
 				a.Operands.put(at, 0, true, jitSnapAnsOperands{r0: r0, r1: r1})
 			}
 		}
@@ -336,7 +336,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			r0 := d.inlineExit(pc)
 			s.heard(snapInlineExit, at, r0, r0)
 			if r0 {
-				a.InlineExit.reserve(int(s.room[snapInlineExit]))
+				a.InlineExit.reserve(s, snapInlineExit)
 				a.InlineExit.put(at, 0, true, jitSnapAnsInlineExit{r0: r0})
 			}
 		}

@@ -34,32 +34,23 @@ type jitSnapshot struct {
 	// keeping had been about half of the snapshot's time.
 	a       jitSnapAnswers
 	codeLen int
-	// room is how many PCs ask each method, the most its table holds.
-	room [len(jitSnapNames)]int32
 	// ops are the ops of the program's instructions, by PC.
 	ops []ir.Op
-	// root is the snapshot of the compile's own function, whose callees'
-	// snapshots it keeps by their feedback's identity (callees), and depth
-	// how deep in callees this one is.
-	root    *jitSnapshot
-	callees map[jitSnapCallee]*jitSnapshot
-	depth   int
+	// root is the snapshot of the compile's own function, and depth how
+	// deep in callees this one is. What a compile's snapshots keep once,
+	// the root's (jitSnapRoot), only the root has: a callee's had been
+	// four hundred bytes of each node's, none of them read.
+	root  *jitSnapshot
+	depth int
+	*jitSnapRoot
 	// fb is the feedback this one was asked of, and effects what each
 	// question appended to its lists and its keep's (jitSnapLists), which
 	// the asking took back, each question's by its index past 0 (its
 	// answer's eff): they are the build's only where it asks the question,
-	// as often as it does (uses, the root's, in the order the build asked
-	// them), and the install puts them back so (replay). gained, the
-	// root's, holds what the effects took back, and spans, the root's,
-	// the runs of it each effect is. bad, the root's, marks a question
-	// whose lists shrank, which the capture cannot take back: such a
-	// compile is built on the runtime's goroutine.
+	// as often as it does (the root's uses), and the install puts them
+	// back so (replay).
 	fb      *jitFeedback
 	effects []jitSnapEffect
-	gained  jitSnapLists
-	spans   []jitSnapSpan
-	uses    []jitSnapUse
-	bad     bool
 	// reg is the snapshot as register code's feedback answers, where it
 	// was asked of that (jit_snap.go).
 	reg *jitRegSnapshot
@@ -78,6 +69,55 @@ type jitSnapshot struct {
 	p  *ir.Program
 }
 
+// jitSnapRoot is what a compile's root snapshot keeps for all its
+// snapshots. callees are its callees' snapshots, by their feedback's
+// identity. uses are the questions the build asked that had an effect,
+// in the order it asked them; gained holds what the effects took back,
+// and spans the runs of it each effect is. bad marks a question whose
+// lists shrank, which the capture cannot take back: such a compile is
+// built on the runtime's goroutine.
+type jitSnapRoot struct {
+	callees map[jitSnapCallee]*jitSnapshot
+	gained  jitSnapLists
+	spans   []jitSnapSpan
+	uses    []jitSnapUse
+	bad     bool
+	// nodes are the snapshots whose gathers ran, the root's first, in the
+	// order they ran: what finish goes through, in an order of the
+	// program's, not a map's.
+	nodes []*jitSnapshot
+	// walk is the callees its walk found, of the compile's snapshots
+	// (jit_snapwalk.go).
+	walk *jitWalkData
+	// copies are the closures' copies its compile's gathers made
+	// (closureCopy), found by a search of copied while they are few, by
+	// copies once they are many.
+	copied []jitCopied
+	copies map[*closure]*jitClosureCopy
+	// links are the links its compile's gathers made (gatherLink): the
+	// only ones a derivation's effects may name.
+	links map[*jitLink]struct{}
+	// deriving marks a compile whose derivations have begun, and
+	// derivedLinks what their effects took back of links (take): written
+	// on the worker, apart from gained's links, which the runtime's
+	// goroutine reads while the job is pending (holdsLink).
+	deriving     bool
+	derivedLinks []*jitLink
+	// pools are the pools its gathers found that a derivation's answers
+	// may name, whose roots the snapshot asks ahead (jitRegSnapshotOf's
+	// VirtualRoot) with the answers'.
+	pools []*abi.ObjectPool
+	// leaves are the leaves its gathers found a derivation's answers may
+	// name, whose kinds the snapshot asks ahead (jitRegSnapshotOf's
+	// LeafKind) with the answers'.
+	leaves []uintptr
+	// realmFns and callRealm are the realm's built-ins every snapshot of
+	// the compile reads, made at its first gather (realmFnsOf).
+	realmFns   jitRealmCallees
+	callRealm  jitCallRealm
+	realmsMade bool
+}
+
 // jitSnapLists are what a question may append to of a feedback's: what the
 // compile keeps alive with its code, and the calls, callees and closures it
 // decides, which its install takes into its entry.
@@ -91,7 +131,7 @@ type jitSnapLists struct {
 }
 
 // jitSnapDerivedLinks is the span list of the links a derivation's
-// effects name, kept apart from gained's (jitSnapData's derivedLinks).
+// effects name, kept apart from gained's (jitSnapRoot's derivedLinks).
 const jitSnapDerivedLinks = 8
 
 // jitSnapLens are the lengths of a feedback's lists (jitSnapLists), all a
@@ -154,12 +194,40 @@ type jitSnapEntry[T any] struct {
 	v        T
 }
 
-// jitSnapTable is a method's answers, by argument: put in the order they
-// were asked, their PCs' mostly, which unsorted marks they were not, until
-// seal sorts them.
+// jitSnapTable is a method's answers, by argument, made at the method's
+// first answer: most of a snapshot's methods answer nothing -- a node's
+// eight of sixty-four -- and a table of each, made with the snapshot,
+// had been two of a node's six kilobytes.
 type jitSnapTable[T any] struct {
+	r *jitSnapRows[T]
+}
+
+// jitSnapRows are a table's answers: put in the order they were asked,
+// their PCs' mostly, which unsorted marks they were not, until seal sorts
+// them; one is the room of a table's first answer, made with it, which
+// most tables hold alone.
+type jitSnapRows[T any] struct {
 	e        []jitSnapEntry[T]
 	unsorted bool
+	one      [1]jitSnapEntry[T]
+}
+
+// rows are t's answers, made at the first.
+func (t *jitSnapTable[T]) rows() *jitSnapRows[T] {
+	if t.r == nil {
+		r := &jitSnapRows[T]{}
+		r.e = r.one[:0:1]
+		t.r = r
+	}
+	return t.r
+}
+
+// entries are t's answers, none where it has none.
+func (t *jitSnapTable[T]) entries() []jitSnapEntry[T] {
+	if t.r == nil {
+		return nil
+	}
+	return t.r.e
 }
 
 // put keeps an answer to the question of arg as a map by question would:
@@ -167,15 +235,16 @@ type jitSnapTable[T any] struct {
 // effect an earlier, and the question asked again with no answer, or no
 // effect, leaving what was kept of it.
 func (t *jitSnapTable[T]) put(arg int64, eff int32, answered bool, v T) {
-	if n := len(t.e); n > 0 {
-		if last := &t.e[n-1]; last.arg == arg {
+	r := t.rows()
+	if n := len(r.e); n > 0 {
+		if last := &r.e[n-1]; last.arg == arg {
 			last.merge(eff, answered, v)
 			return
 		} else if arg < last.arg {
-			t.unsorted = true
+			r.unsorted = true
 		}
 	}
-	t.e = append(t.e, jitSnapEntry[T]{arg: arg, eff: eff, answered: answered, v: v})
+	r.e = append(r.e, jitSnapEntry[T]{arg: arg, eff: eff, answered: answered, v: v})
 }
 
 // merge is e's question asked again, as put keeps it.
@@ -191,47 +260,71 @@ func (e *jitSnapEntry[T]) merge(eff int32, answered bool, v T) {
 // seal sorts t's answers by argument where they were put out of that
 // order, those to one question merged in the order they were put.
 func (t *jitSnapTable[T]) seal() {
-	if !t.unsorted {
+	r := t.r
+	if r == nil || !r.unsorted {
 		return
 	}
-	t.unsorted = false
-	slices.SortStableFunc(t.e, func(a, b jitSnapEntry[T]) int { return cmp.Compare(a.arg, b.arg) })
-	out := t.e[:0]
-	for _, e := range t.e {
+	r.unsorted = false
+	slices.SortStableFunc(r.e, func(a, b jitSnapEntry[T]) int { return cmp.Compare(a.arg, b.arg) })
+	out := r.e[:0]
+	for _, e := range r.e {
 		if n := len(out); n > 0 && out[n-1].arg == e.arg {
 			out[n-1].merge(e.eff, e.answered, e.v)
 			continue
 		}
 		out = append(out, e)
 	}
-	clear(t.e[len(out):])
-	t.e = out
+	clear(r.e[len(out):])
+	r.e = out
 }
 
-// reserve makes t room for n answers at its first, the most its method
-// may answer: the PCs it is asked at. A table grown an answer at a time
-// had copied its answers each time it grew, a property site's two
-// hundred bytes, a fifth of what the snapshot allocated.
-func (t *jitSnapTable[T]) reserve(n int) {
-	if t.e == nil && n > 1 {
-		t.e = make([]jitSnapEntry[T], 0, n)
+// reserve makes t, of s's method m, room at its first answer for as many
+// as m may answer: the PCs of s's program it is asked at (roomOf). A
+// table grown an answer at a time had copied its answers each time it
+// grew, a property site's two hundred bytes, a fifth of what the
+// snapshot allocated.
+func (t *jitSnapTable[T]) reserve(s *jitSnapshot, m jitSnapMethod) {
+	if t.r != nil {
+		return
 	}
+	if n := s.roomOf(m); n > 1 {
+		t.r = &jitSnapRows[T]{e: make([]jitSnapEntry[T], 0, n)}
+	}
+}
+
+// roomOf is how many PCs of s's program ask m, the most its table holds.
+func (s *jitSnapshot) roomOf(m jitSnapMethod) int {
+	bit := uint64(1) << m
+	if jitRegSnapMethods&^jitRegSnapStatePC&bit == 0 {
+		return 0
+	}
+	n := 0
+	for _, op := range s.ops {
+		if jitSnapAsks[op]&bit != 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // find is the answer to the question of arg, nil for none.
 func (t *jitSnapTable[T]) find(arg int64) *jitSnapEntry[T] {
-	i, ok := slices.BinarySearchFunc(t.e, arg, func(e jitSnapEntry[T], arg int64) int { return cmp.Compare(e.arg, arg) })
+	if t.r == nil {
+		return nil
+	}
+	es := t.r.e
+	i, ok := slices.BinarySearchFunc(es, arg, func(e jitSnapEntry[T], arg int64) int { return cmp.Compare(e.arg, arg) })
 	if !ok {
 		return nil
 	}
-	return &t.e[i]
+	return &es[i]
 }
 
 // answered counts the questions t answered.
 func (t *jitSnapTable[T]) answered() int {
 	n := 0
-	for i := range t.e {
-		if t.e[i].answered {
+	for _, e := range t.entries() {
+		if e.answered {
 			n++
 		}
 	}
@@ -330,11 +423,11 @@ func (root *jitSnapshot) take(f *jitFeedback, before jitSnapLens, kept bool) {
 	f.shapes = jitSnapGained(root, 0, kept, f.shapes, before[0], &g.shapes)
 	f.holders = jitSnapGained(root, 1, kept, f.holders, before[1], &g.holders)
 	f.cells = jitSnapGained(root, 2, kept, f.cells, before[2], &g.cells)
-	if root.d.deriving {
+	if root.deriving {
 		// A derivation's, on the worker, apart from what holdsLink reads on
 		// the runtime's goroutine meanwhile: links its gathers made, which
 		// gained holds already (gatherLink).
-		f.links = jitSnapGained(root, jitSnapDerivedLinks, kept, f.links, before[3], &root.d.derivedLinks)
+		f.links = jitSnapGained(root, jitSnapDerivedLinks, kept, f.links, before[3], &root.jitSnapRoot.derivedLinks)
 	} else {
 		f.links = jitSnapGained(root, 3, kept, f.links, before[3], &g.links)
 	}
@@ -382,7 +475,7 @@ func (root *jitSnapshot) lists(e jitSnapEffect) (own, kept jitSnapLists) {
 		case 3:
 			l.links = g.links[a:b:b]
 		case jitSnapDerivedLinks:
-			l.links = root.d.derivedLinks[a:b:b]
+			l.links = root.jitSnapRoot.derivedLinks[a:b:b]
 		case 4:
 			l.inlined = g.inlined[a:b:b]
 		case 5:

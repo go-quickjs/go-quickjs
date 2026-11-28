@@ -637,38 +637,38 @@ func (a *jitSnapAnswers) answered() int {
 
 // pools adds to pools every pool an answer names (jitSnapPools).
 func (a *jitSnapAnswers) pools(pools *[]uintptr) {
-	for i := range a.Accessor.e {
-		if e := &a.Accessor.e[i]; e.answered {
+	for i, es := 0, a.Accessor.entries(); i < len(es); i++ {
+		if e := &es[i]; e.answered {
 			jitSnapPools(&e.v.r0, pools)
 		}
 	}
-	for i := range a.CalledClosure.e {
-		if e := &a.CalledClosure.e[i]; e.answered {
+	for i, es := 0, a.CalledClosure.entries(); i < len(es); i++ {
+		if e := &es[i]; e.answered {
 			jitSnapPools(&e.v.r1, pools)
 		}
 	}
-	for i := range a.Inline.e {
-		if e := &a.Inline.e[i]; e.answered {
+	for i, es := 0, a.Inline.entries(); i < len(es); i++ {
+		if e := &es[i]; e.answered {
 			jitSnapPools(&e.v.r0, pools)
 		}
 	}
-	for i := range a.NativeCalls.e {
-		if e := &a.NativeCalls.e[i]; e.answered {
+	for i, es := 0, a.NativeCalls.entries(); i < len(es); i++ {
+		if e := &es[i]; e.answered {
 			jitSnapPools(&e.v.r0, pools)
 		}
 	}
-	for i := range a.Literal.e {
-		if e := &a.Literal.e[i]; e.answered {
+	for i, es := 0, a.Literal.entries(); i < len(es); i++ {
+		if e := &es[i]; e.answered {
 			jitSnapPools(&e.v.r0, pools)
 		}
 	}
-	for i := range a.ForEach.e {
-		if e := &a.ForEach.e[i]; e.answered {
+	for i, es := 0, a.ForEach.entries(); i < len(es); i++ {
+		if e := &es[i]; e.answered {
 			jitSnapPools(&e.v.r0, pools)
 		}
 	}
-	for i := range a.Closure.e {
-		if e := &a.Closure.e[i]; e.answered {
+	for i, es := 0, a.Closure.entries(); i < len(es); i++ {
+		if e := &es[i]; e.answered {
 			jitSnapPools(&e.v.r0, pools)
 		}
 	}
@@ -1757,7 +1757,7 @@ func jitRegSnapAskArgumentsRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapArgumentsRead, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.ArgumentsRead.reserve(int(s.room[snapArgumentsRead]))
+		s.a.ArgumentsRead.reserve(s, snapArgumentsRead)
 		s.a.ArgumentsRead.put(int64(pc), eff, ok, jitSnapAnsArgumentsRead{r0: r0, r1: r1})
 	}
 }
@@ -1771,7 +1771,7 @@ func jitRegSnapAskBigInt(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapBigInt, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.BigInt.reserve(int(s.room[snapBigInt]))
+		s.a.BigInt.reserve(s, snapBigInt)
 		s.a.BigInt.put(int64(pc), eff, ok, jitSnapAnsBigInt{r0: r0})
 	}
 }
@@ -1785,7 +1785,7 @@ func jitRegSnapAskBigIntWide(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapBigIntWide, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.BigIntWide.reserve(int(s.room[snapBigIntWide]))
+		s.a.BigIntWide.reserve(s, snapBigIntWide)
 		s.a.BigIntWide.put(int64(pc), eff, ok, jitSnapAnsBigIntWide{r0: r0})
 	}
 }
@@ -1799,7 +1799,7 @@ func jitRegSnapAskBigIntFailed(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapBigIntFailed, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.BigIntFailed.reserve(int(s.room[snapBigIntFailed]))
+		s.a.BigIntFailed.reserve(s, snapBigIntFailed)
 		s.a.BigIntFailed.put(int64(pc), eff, ok, jitSnapAnsBigIntFailed{r0: r0})
 	}
 }
@@ -1813,7 +1813,7 @@ func jitRegSnapAskInlineExit(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapInlineExit, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.InlineExit.reserve(int(s.room[snapInlineExit]))
+		s.a.InlineExit.reserve(s, snapInlineExit)
 		s.a.InlineExit.put(int64(pc), eff, ok, jitSnapAnsInlineExit{r0: r0})
 	}
 }
@@ -1827,7 +1827,7 @@ func jitRegSnapAskStringRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapStringRead, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.StringRead.reserve(int(s.room[snapStringRead]))
+		s.a.StringRead.reserve(s, snapStringRead)
 		s.a.StringRead.put(int64(pc), eff, ok, jitSnapAnsStringRead{r0: r0})
 	}
 }
@@ -1841,7 +1841,7 @@ func jitRegSnapAskTypedRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapTypedRead, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.TypedRead.reserve(int(s.room[snapTypedRead]))
+		s.a.TypedRead.reserve(s, snapTypedRead)
 		s.a.TypedRead.put(int64(pc), eff, ok, jitSnapAnsTypedRead{r0: r0})
 	}
 }
@@ -1855,7 +1855,7 @@ func jitRegSnapAskTypedBigRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapTypedBigRead, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.TypedBigRead.reserve(int(s.room[snapTypedBigRead]))
+		s.a.TypedBigRead.reserve(s, snapTypedBigRead)
 		s.a.TypedBigRead.put(int64(pc), eff, ok, jitSnapAnsTypedBigRead{r0: r0, r1: r1})
 	}
 }
@@ -1869,7 +1869,7 @@ func jitRegSnapAskKeyedRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapKeyedRead, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.KeyedRead.reserve(int(s.room[snapKeyedRead]))
+		s.a.KeyedRead.reserve(s, snapKeyedRead)
 		s.a.KeyedRead.put(int64(pc), eff, ok, jitSnapAnsKeyedRead{r0: r0})
 	}
 }
@@ -1883,7 +1883,7 @@ func jitRegSnapAskKeyedWrite(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapKeyedWrite, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.KeyedWrite.reserve(int(s.room[snapKeyedWrite]))
+		s.a.KeyedWrite.reserve(s, snapKeyedWrite)
 		s.a.KeyedWrite.put(int64(pc), eff, ok, jitSnapAnsKeyedWrite{r0: r0})
 	}
 }
@@ -1897,7 +1897,7 @@ func jitRegSnapAskUpvalueTyped(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapUpvalueTyped, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.UpvalueTyped.reserve(int(s.room[snapUpvalueTyped]))
+		s.a.UpvalueTyped.reserve(s, snapUpvalueTyped)
 		s.a.UpvalueTyped.put(int64(pc), eff, ok, jitSnapAnsUpvalueTyped{r0: r0, r1: r1})
 	}
 }
@@ -1911,7 +1911,7 @@ func jitRegSnapAskKeyedStore(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapKeyedStore, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.KeyedStore.reserve(int(s.room[snapKeyedStore]))
+		s.a.KeyedStore.reserve(s, snapKeyedStore)
 		s.a.KeyedStore.put(int64(pc), eff, ok, jitSnapAnsKeyedStore{r0: r0, r1: r1})
 	}
 }
@@ -1925,7 +1925,7 @@ func jitRegSnapAskProperty(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapProperty, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Property.reserve(int(s.room[snapProperty]))
+		s.a.Property.reserve(s, snapProperty)
 		s.a.Property.put(int64(pc), eff, ok, jitSnapAnsProperty{r0: r0, r1: r1})
 	}
 }
@@ -1939,7 +1939,7 @@ func jitRegSnapAskStringProperty(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapStringProperty, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.StringProperty.reserve(int(s.room[snapStringProperty]))
+		s.a.StringProperty.reserve(s, snapStringProperty)
 		s.a.StringProperty.put(int64(pc), eff, ok, jitSnapAnsStringProperty{r0: r0, r1: r1})
 	}
 }
@@ -1957,7 +1957,7 @@ func jitRegSnapAskAccessor(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapAccessor, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Accessor.reserve(int(s.room[snapAccessor]))
+		s.a.Accessor.reserve(s, snapAccessor)
 		s.a.Accessor.put(int64(pc), eff, ok, jitSnapAnsAccessor{r0: r0, r1: r1})
 	}
 }
@@ -1971,7 +1971,7 @@ func jitRegSnapAskGlobal(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapGlobal, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Global.reserve(int(s.room[snapGlobal]))
+		s.a.Global.reserve(s, snapGlobal)
 		s.a.Global.put(int64(pc), eff, ok, jitSnapAnsGlobal{r0: r0, r1: r1})
 	}
 }
@@ -1985,7 +1985,7 @@ func jitRegSnapAskCallShape(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapCallShape, int64(pc), ok, []any{r0, r1, r2})
 	}
 	if ok || eff != 0 {
-		s.a.CallShape.reserve(int(s.room[snapCallShape]))
+		s.a.CallShape.reserve(s, snapCallShape)
 		s.a.CallShape.put(int64(pc), eff, ok, jitSnapAnsCallShape{r0: r0, r1: r1, r2: r2})
 	}
 }
@@ -2000,7 +2000,7 @@ func jitRegSnapAskCalledClosure(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapCalledClosure, int64(pc), ok, []any{r0, r1, r2})
 	}
 	if ok || eff != 0 {
-		s.a.CalledClosure.reserve(int(s.room[snapCalledClosure]))
+		s.a.CalledClosure.reserve(s, snapCalledClosure)
 		s.a.CalledClosure.put(int64(pc), eff, ok, jitSnapAnsCalledClosure{r0: r0, r1: r1, r2: r2})
 	}
 }
@@ -2014,7 +2014,7 @@ func jitRegSnapAskStringCell(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapStringCell, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.StringCell.reserve(int(s.room[snapStringCell]))
+		s.a.StringCell.reserve(s, snapStringCell)
 		s.a.StringCell.put(int64(pc), eff, ok, jitSnapAnsStringCell{r0: r0, r1: r1})
 	}
 }
@@ -2028,7 +2028,7 @@ func jitRegSnapAskStringContent(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapStringContent, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.StringContent.reserve(int(s.room[snapStringContent]))
+		s.a.StringContent.reserve(s, snapStringContent)
 		s.a.StringContent.put(int64(pc), eff, ok, jitSnapAnsStringContent{r0: r0, r1: r1})
 	}
 }
@@ -2042,7 +2042,7 @@ func jitRegSnapAskBigIntCell(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapBigIntCell, int64(pc), ok, []any{r0, r1, r2, r3})
 	}
 	if ok || eff != 0 {
-		s.a.BigIntCell.reserve(int(s.room[snapBigIntCell]))
+		s.a.BigIntCell.reserve(s, snapBigIntCell)
 		s.a.BigIntCell.put(int64(pc), eff, ok, jitSnapAnsBigIntCell{r0: r0, r1: r1, r2: r2, r3: r3})
 	}
 }
@@ -2056,7 +2056,7 @@ func jitRegSnapAskGeneric(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapGeneric, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.Generic.reserve(int(s.room[snapGeneric]))
+		s.a.Generic.reserve(s, snapGeneric)
 		s.a.Generic.put(int64(pc), eff, ok, jitSnapAnsGeneric{r0: r0})
 	}
 }
@@ -2070,7 +2070,7 @@ func jitRegSnapAskResumed(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapResumed, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.Resumed.reserve(int(s.room[snapResumed]))
+		s.a.Resumed.reserve(s, snapResumed)
 		s.a.Resumed.put(int64(pc), eff, ok, jitSnapAnsResumed{r0: r0})
 	}
 }
@@ -2084,7 +2084,7 @@ func jitRegSnapAskEntryGeneric(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapEntryGeneric, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.EntryGeneric.reserve(int(s.room[snapEntryGeneric]))
+		s.a.EntryGeneric.reserve(s, snapEntryGeneric)
 		s.a.EntryGeneric.put(int64(pc), eff, ok, jitSnapAnsEntryGeneric{r0: r0})
 	}
 }
@@ -2099,7 +2099,7 @@ func jitRegSnapAskInline(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapInline, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Inline.reserve(int(s.room[snapInline]))
+		s.a.Inline.reserve(s, snapInline)
 		s.a.Inline.put(int64(pc), eff, ok, jitSnapAnsInline{r0: r0, r1: r1})
 	}
 }
@@ -2114,7 +2114,7 @@ func jitRegSnapAskInlineTargets(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapInlineTargets, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.InlineTargets.reserve(int(s.room[snapInlineTargets]))
+		s.a.InlineTargets.reserve(s, snapInlineTargets)
 		s.a.InlineTargets.put(int64(pc), eff, ok, jitSnapAnsInlineTargets{r0: r0})
 	}
 }
@@ -2128,7 +2128,7 @@ func jitRegSnapAskNativeCalls(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapNativeCalls, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.NativeCalls.reserve(int(s.room[snapNativeCalls]))
+		s.a.NativeCalls.reserve(s, snapNativeCalls)
 		s.a.NativeCalls.put(int64(pc), eff, ok, jitSnapAnsNativeCalls{r0: r0})
 	}
 }
@@ -2142,7 +2142,7 @@ func jitRegSnapAskLeaf(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapLeaf, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Leaf.reserve(int(s.room[snapLeaf]))
+		s.a.Leaf.reserve(s, snapLeaf)
 		s.a.Leaf.put(int64(pc), eff, ok, jitSnapAnsLeaf{r0: r0, r1: r1})
 	}
 }
@@ -2156,7 +2156,7 @@ func jitRegSnapAskViaLeaf(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapViaLeaf, int64(pc), ok, []any{r0, r1, r2})
 	}
 	if ok || eff != 0 {
-		s.a.ViaLeaf.reserve(int(s.room[snapViaLeaf]))
+		s.a.ViaLeaf.reserve(s, snapViaLeaf)
 		s.a.ViaLeaf.put(int64(pc), eff, ok, jitSnapAnsViaLeaf{r0: r0, r1: r1, r2: r2})
 	}
 }
@@ -2170,7 +2170,7 @@ func jitRegSnapAskCharCode(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapCharCode, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.CharCode.reserve(int(s.room[snapCharCode]))
+		s.a.CharCode.reserve(s, snapCharCode)
 		s.a.CharCode.put(int64(pc), eff, ok, jitSnapAnsCharCode{r0: r0})
 	}
 }
@@ -2184,7 +2184,7 @@ func jitRegSnapAskSubstring(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapSubstring, int64(pc), ok, []any{r0, r1, r2})
 	}
 	if ok || eff != 0 {
-		s.a.Substring.reserve(int(s.room[snapSubstring]))
+		s.a.Substring.reserve(s, snapSubstring)
 		s.a.Substring.put(int64(pc), eff, ok, jitSnapAnsSubstring{r0: r0, r1: r1, r2: r2})
 	}
 }
@@ -2198,7 +2198,7 @@ func jitRegSnapAskFromCharCode(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapFromCharCode, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.FromCharCode.reserve(int(s.room[snapFromCharCode]))
+		s.a.FromCharCode.reserve(s, snapFromCharCode)
 		s.a.FromCharCode.put(int64(pc), eff, ok, jitSnapAnsFromCharCode{r0: r0, r1: r1})
 	}
 }
@@ -2212,7 +2212,7 @@ func jitRegSnapAskIntrinsic(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapIntrinsic, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Intrinsic.reserve(int(s.room[snapIntrinsic]))
+		s.a.Intrinsic.reserve(s, snapIntrinsic)
 		s.a.Intrinsic.put(int64(pc), eff, ok, jitSnapAnsIntrinsic{r0: r0, r1: r1})
 	}
 }
@@ -2226,7 +2226,7 @@ func jitRegSnapAskLiteral(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapLiteral, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Literal.reserve(int(s.room[snapLiteral]))
+		s.a.Literal.reserve(s, snapLiteral)
 		s.a.Literal.put(int64(pc), eff, ok, jitSnapAnsLiteral{r0: r0, r1: r1})
 	}
 }
@@ -2240,7 +2240,7 @@ func jitRegSnapAskDefine(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapDefine, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Define.reserve(int(s.room[snapDefine]))
+		s.a.Define.reserve(s, snapDefine)
 		s.a.Define.put(int64(pc), eff, ok, jitSnapAnsDefine{r0: r0, r1: r1})
 	}
 }
@@ -2254,7 +2254,7 @@ func jitRegSnapAskGenSteps(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapGenSteps, int64(pc), ok, []any{r0})
 	}
 	if ok || eff != 0 {
-		s.a.GenSteps.reserve(int(s.room[snapGenSteps]))
+		s.a.GenSteps.reserve(s, snapGenSteps)
 		s.a.GenSteps.put(int64(pc), eff, ok, jitSnapAnsGenSteps{r0: r0})
 	}
 }
@@ -2268,7 +2268,7 @@ func jitRegSnapAskTypedKind(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapTypedKind, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.TypedKind.reserve(int(s.room[snapTypedKind]))
+		s.a.TypedKind.reserve(s, snapTypedKind)
 		s.a.TypedKind.put(int64(pc), eff, ok, jitSnapAnsTypedKind{r0: r0, r1: r1})
 	}
 }
@@ -2282,7 +2282,7 @@ func jitRegSnapAskFrameMade(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapFrameMade, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.FrameMade.reserve(int(s.room[snapFrameMade]))
+		s.a.FrameMade.reserve(s, snapFrameMade)
 		s.a.FrameMade.put(int64(pc), eff, ok, jitSnapAnsFrameMade{r0: r0, r1: r1})
 	}
 }
@@ -2296,7 +2296,7 @@ func jitRegSnapAskFrequency(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapFrequency, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Frequency.reserve(int(s.room[snapFrequency]))
+		s.a.Frequency.reserve(s, snapFrequency)
 		s.a.Frequency.put(int64(pc), eff, ok, jitSnapAnsFrequency{r0: r0, r1: r1})
 	}
 }
@@ -2310,7 +2310,7 @@ func jitRegSnapAskOperands(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapOperands, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Operands.reserve(int(s.room[snapOperands]))
+		s.a.Operands.reserve(s, snapOperands)
 		s.a.Operands.put(int64(pc), eff, ok, jitSnapAnsOperands{r0: r0, r1: r1})
 	}
 }
@@ -2328,7 +2328,7 @@ func jitRegSnapAskForEach(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapForEach, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.ForEach.reserve(int(s.room[snapForEach]))
+		s.a.ForEach.reserve(s, snapForEach)
 		s.a.ForEach.put(int64(pc), eff, ok, jitSnapAnsForEach{r0: r0, r1: r1})
 	}
 }
@@ -2342,7 +2342,7 @@ func jitRegSnapAskInstanceOf(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapInstanceOf, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.InstanceOf.reserve(int(s.room[snapInstanceOf]))
+		s.a.InstanceOf.reserve(s, snapInstanceOf)
 		s.a.InstanceOf.put(int64(pc), eff, ok, jitSnapAnsInstanceOf{r0: r0, r1: r1})
 	}
 }
@@ -2356,7 +2356,7 @@ func jitRegSnapAskIndexOf(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapIndexOf, int64(pc), ok, []any{r0, r1, r2})
 	}
 	if ok || eff != 0 {
-		s.a.IndexOf.reserve(int(s.room[snapIndexOf]))
+		s.a.IndexOf.reserve(s, snapIndexOf)
 		s.a.IndexOf.put(int64(pc), eff, ok, jitSnapAnsIndexOf{r0: r0, r1: r1, r2: r2})
 	}
 }
@@ -2370,7 +2370,7 @@ func jitRegSnapAskParseInt(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapParseInt, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.ParseInt.reserve(int(s.room[snapParseInt]))
+		s.a.ParseInt.reserve(s, snapParseInt)
 		s.a.ParseInt.put(int64(pc), eff, ok, jitSnapAnsParseInt{r0: r0, r1: r1})
 	}
 }
@@ -2384,7 +2384,7 @@ func jitRegSnapAskBigString(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapBigString, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.BigString.reserve(int(s.room[snapBigString]))
+		s.a.BigString.reserve(s, snapBigString)
 		s.a.BigString.put(int64(pc), eff, ok, jitSnapAnsBigString{r0: r0, r1: r1})
 	}
 }
@@ -2398,7 +2398,7 @@ func jitRegSnapAskClosure(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapClosure, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.Closure.reserve(int(s.room[snapClosure]))
+		s.a.Closure.reserve(s, snapClosure)
 		s.a.Closure.put(int64(pc), eff, ok, jitSnapAnsClosure{r0: r0, r1: r1})
 	}
 }
@@ -2412,7 +2412,7 @@ func jitRegSnapAskRawMath(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 		h(s, snapRawMath, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
-		s.a.RawMath.reserve(int(s.room[snapRawMath]))
+		s.a.RawMath.reserve(s, snapRawMath)
 		s.a.RawMath.put(int64(pc), eff, ok, jitSnapAnsRawMath{r0: r0, r1: r1})
 	}
 }

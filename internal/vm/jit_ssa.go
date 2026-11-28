@@ -1668,10 +1668,11 @@ type jitFeedback struct {
 // called from there, the VM's very function.
 func (fb *jitFeedback) mathIntrinsic(o *Object, n int, plain bool) (ssa.Intrinsic, bool) {
 	c := fb.r.realmCallees()
+	random := fb.r.rnd
 	if n == 0 && o == c.randomFn {
-		c.random = fb.r.mathRandom()
+		random = fb.r.mathRandom()
 	}
-	return c.mathIntrinsic(o, n, plain, fb.keep())
+	return c.mathIntrinsic(o, n, plain, random, fb.keep())
 }
 
 // jitMathArgs is the most arguments a call of Math.max or Math.min is made

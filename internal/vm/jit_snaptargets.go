@@ -77,12 +77,13 @@ type jitTargetsData struct {
 	copies      uintptr
 	// facts, regs and sites -- the closure's copy's (jitCallSiteFacts)
 	// -- are what the derivation's source answers (jitCallCopy), as the
-	// gather found them; realm the realm's built-ins.
+	// gather found them; realm the realm's built-ins, the root's
+	// (callRealmOf).
 	facts []jitTargetFacts
 	regs  []jitTargetReg
 	sites []jitCallSiteFact
 	rpcs  []int32
-	realm jitCallRealm
+	realm *jitCallRealm
 	// constructs and rooms are the constructions' facts, by function
 	// object and argument count, and their pools' rooms, of the learned
 	// constructions the derivation reads (jitCallSrc's construct,
@@ -245,9 +246,9 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 	}
 	r := fb.fb.r
 	rc := fb.rc
-	cc := s.root.d.closureCopy(d.cl)
+	cc := s.root.closureCopy(d.cl)
 	t.sites, t.rpcs = cc.sites, cc.rpcs
-	t.gathered, t.live, t.realm = true, fb.fb.e, r.jitCallRealmNow()
+	t.gathered, t.live, t.realm = true, fb.fb.e, s.root.callRealmOf(r)
 	t.facts = make([]jitTargetFacts, 0, len(t.sites)+len(fb.fb.e.nativeCalls))
 	t.regs = make([]jitTargetReg, 0, min(len(t.sites), 8))
 	l := t.live
@@ -361,7 +362,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// (jitCallCtx's callSite, allocSite), and its pool's root
 			// (jitSnapshot's pools).
 			t.rooms = append(t.rooms, jitTargetRoom{x.pool, x.pool.Room})
-			s.root.d.pools = append(s.root.d.pools, x.pool)
+			s.root.pools = append(s.root.pools, x.pool)
 			if x.cl == nil {
 				continue
 			}
@@ -385,7 +386,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 		// A leaf called through call, whose kind the snapshot asks ahead
 		// (jitRegSnapshotOf's LeafKind) of what a ViaLeaf may answer.
 		if x := &l.viaLeaves[i]; jitViaLeafCallable(x.obj, t.realm.realm) {
-			s.root.d.leaves = append(s.root.d.leaves, uintptr(unsafe.Pointer(x.obj)))
+			s.root.leaves = append(s.root.leaves, uintptr(unsafe.Pointer(x.obj)))
 		}
 	}
 }
@@ -744,7 +745,7 @@ func (c jitCallCopy) copies() uintptr {
 	return t.copies
 }
 
-func (c jitCallCopy) realm() jitCallRealm { return c.data().realm }
+func (c jitCallCopy) realm() jitCallRealm { return *c.data().realm }
 
 func (c jitCallCopy) keep() *jitFeedback { return c.s.sinkOf().keep() }
 
@@ -821,7 +822,7 @@ func jitTargetsDerive(s *jitSnapshot) {
 			ok := len(r0) != 0
 			s.heard(snapNativeCalls, at, ok, r0)
 			if ok || eff != 0 {
-				a.NativeCalls.reserve(int(s.room[snapNativeCalls]))
+				a.NativeCalls.reserve(s, snapNativeCalls)
 				a.NativeCalls.put(at, eff, ok, jitSnapAnsNativeCalls{r0: r0})
 			}
 		}
@@ -832,7 +833,7 @@ func jitTargetsDerive(s *jitSnapshot) {
 			eff := s.endDerived(sink, before)
 			s.heard(snapViaLeaf, at, r2, r0, r1, r2)
 			if r2 || eff != 0 {
-				a.ViaLeaf.reserve(int(s.room[snapViaLeaf]))
+				a.ViaLeaf.reserve(s, snapViaLeaf)
 				a.ViaLeaf.put(at, eff, r2, jitSnapAnsViaLeaf{r0: r0, r1: r1, r2: r2})
 			}
 		}

@@ -72,7 +72,7 @@ func bindFrameMade(s *jitSnapshot) {
 		}
 		a.bound = true
 		s.heard(snapFrameMade, int64(pc), a.ok, a.v.r0, a.v.r1)
-		s.a.FrameMade.reserve(int(s.room[snapFrameMade]))
+		s.a.FrameMade.reserve(s, snapFrameMade)
 		s.a.FrameMade.put(int64(pc), a.eff, a.ok, a.v)
 	}
 }

@@ -94,7 +94,7 @@ func gatherLiteral(s *jitSnapshot, fb *jitRegFeedback) {
 			// (jitSnapData's pools): bound on the worker, a callee's answer
 			// is not among those asked before it.
 			own, kept := s.root.lists(s.effects[eff-1])
-			s.root.d.pools = append(append(s.root.d.pools, own.pools...), kept.pools...)
+			s.root.pools = append(append(s.root.pools, own.pools...), kept.pools...)
 		}
 		if r1 || eff != 0 {
 			d.lits = append(d.lits, jitPropAsked[jitSnapAnsLiteral]{rpc: int32(rpc), eff: eff, ok: r1, v: jitSnapAnsLiteral{r0: r0, r1: r1}})
@@ -162,7 +162,7 @@ func bindLiteralAt(s *jitSnapshot, d *jitLiteralData, pc int, op ir.Op, rpc int3
 	}
 	a.bound = true
 	s.heard(snapLiteral, int64(pc), a.ok, a.v.r0, a.v.r1)
-	s.a.Literal.reserve(int(s.room[snapLiteral]))
+	s.a.Literal.reserve(s, snapLiteral)
 	s.a.Literal.put(int64(pc), a.eff, a.ok, a.v)
 }
 
@@ -192,6 +192,6 @@ func bindDefineAt(s *jitSnapshot, d *jitLiteralData, pc int, op ir.Op, rpc int32
 	}
 	a.bound = true
 	s.heard(snapDefine, int64(pc), a.ok, a.v.r0, a.v.r1)
-	s.a.Define.reserve(int(s.room[snapDefine]))
+	s.a.Define.reserve(s, snapDefine)
 	s.a.Define.put(int64(pc), a.eff, a.ok, a.v)
 }

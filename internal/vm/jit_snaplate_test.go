@@ -83,7 +83,7 @@ func TestJITInlineFeedbackOnlyWhereInlined(t *testing.T) {
 	if got := inlined(j.snap); got != n {
 		t.Fatalf("the build from the snapshot inlined %d callees, from the feedback %d", got, n)
 	}
-	w := j.snap.s.d.walk
+	w := j.snap.s.walk
 	if w == nil || w.eager != jitWalkDerived {
 		t.Fatal("the snapshot's inline sites were asked on the goroutine")
 	}

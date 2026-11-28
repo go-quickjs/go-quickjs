@@ -115,7 +115,7 @@ func TestJITLearnedCopyCut(t *testing.T) {
 			past []jitInline
 		}
 		var rooms []room
-		for _, s := range snap.s.d.nodes {
+		for _, s := range snap.s.nodes {
 			tg := &s.d.calls.tg
 			if !tg.gathered {
 				continue

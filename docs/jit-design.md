@@ -2003,13 +2003,23 @@ compile headroom.
   the stage lands: the plan's asks made cheaper (they rose 22% as more
   callees fit, 314 to 384 a run on Box2D), a snapshot node holding only
   what a build reads (some 20 KB a node now), and the walk's second
-  half. The redundancy work's optimize savings are counted beside these
-  at the stage's end. The first is done: a call made too seldom to
-  inline (min_inlining_frequency) is no longer asked what it would
+  half. The first is done: a call made too seldom to inline
+  (min_inlining_frequency) is no longer asked what it would
   inline, now that an answer no longer depends on which question came
   first; Typescript's on-the-spot run asks Inline 6,101 times rather
   than 12,674 and InlineTargets 1,510 rather than 6,327, with the same
-  code. The walk's second half has landed otherwise than planned: not a
+  code. The second has landed: a node's tables of answers are made at
+  their first answers, a call keeps as many targets as it found, and
+  what a compile's snapshots keep once is the root's alone, the node's
+  snapshot and feedback 3,296 bytes where they were 5,896 and a call's
+  kept targets about 600 where they were 2,448. Counted (not timed),
+  the snapshots' sampled allocation on the runtime's goroutine in the
+  background's first runs: Typescript 66 MB where it was 111 (5,359
+  callees gathered against 5,186), Box2D 4.4 MB where it was 7.1,
+  Gameboy 11.9 MB where it was 19.2; their allocations' count level.
+  The redundancy work's optimize savings are counted beside these at
+  the stage's end.
+  The walk's second half has landed otherwise than planned: not a
   count of the budget, which counted (not timed) would have missed a
   callee in 10 to 12% of Octane's compiles, the build giving budget back
   on refusals the walk cannot see, but the refusals the callee's register

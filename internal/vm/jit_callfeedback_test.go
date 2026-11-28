@@ -30,7 +30,7 @@ func TestJITCallFeedbackSnapshot(t *testing.T) {
 	j.snap.s.derive()
 	snapshots := append([]*jitSnapshot{j.snap.s}, mapValues(j.snap.s.callees)...)
 	for _, s := range snapshots {
-		for _, e := range s.a.NativeCalls.e {
+		for _, e := range s.a.NativeCalls.entries() {
 			if e.answered {
 				sites := e.v.r0
 				answers = append(answers, answer{sites, slices.Clone(sites)})

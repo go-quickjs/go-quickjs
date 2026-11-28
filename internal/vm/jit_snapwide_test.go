@@ -52,7 +52,7 @@ func TestJITSnapshotCompileWide(t *testing.T) {
 	}
 	for _, s := range all[1:] {
 		a := &s.a
-		if n := len(a.ArrayProtos.e) + len(a.GenNext.e) + len(a.HasCache.e) + len(a.KeyAtoms.e) + len(a.MapNexts.e) + len(a.TypeofCells.e) + len(a.WalkedCloseCell.e); n != 0 {
+		if n := len(a.ArrayProtos.entries()) + len(a.GenNext.entries()) + len(a.HasCache.entries()) + len(a.KeyAtoms.entries()) + len(a.MapNexts.entries()) + len(a.TypeofCells.entries()) + len(a.WalkedCloseCell.entries()); n != 0 {
 			t.Errorf("a snapshot %d callees deep holds %d compile-wide answers", s.depth, n)
 		}
 	}

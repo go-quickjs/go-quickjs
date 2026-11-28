@@ -199,7 +199,7 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 	d.own = d.reg != nil && d.reg.rc == fb.rc && jitReuseOwn[struct{}](d.reg)
 	for _, m := range d.lit {
 		if m != nil {
-			s.root.d.leaves = append(s.root.d.leaves, uintptr(unsafe.Pointer(m)))
+			s.root.leaves = append(s.root.leaves, uintptr(unsafe.Pointer(m)))
 		}
 	}
 	calls := s.d.calls.copied
@@ -232,7 +232,7 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 			continue
 		}
 		// A leaf's kind the build may ask (LeafKind).
-		s.root.d.leaves = append(s.root.d.leaves, uintptr(unsafe.Pointer(callee)))
+		s.root.leaves = append(s.root.leaves, uintptr(unsafe.Pointer(callee)))
 		if fd.elemOp != elemObjCreate || e == nil || k.kind&regCallThrough != 0 {
 			continue
 		}
@@ -242,7 +242,7 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 		pool := jitCreatePool[struct{}](e, rpc)
 		fb.fb.keep().pools = append(fb.fb.keep().pools, pool)
 		eff := s.end(fb.fb, before)
-		s.root.d.pools = append(s.root.d.pools, pool)
+		s.root.pools = append(s.root.pools, pool)
 		d.creates = append(d.creates, jitLeafCreate{rpc: int32(rpc), fn: callee, pool: uintptr(unsafe.Pointer(pool)), eff: eff})
 	}
 }
@@ -267,7 +267,7 @@ func deriveLeaf(s *jitSnapshot) {
 		eff := s.endDerived(sink, before)
 		s.heard(snapLeaf, int64(pc), r1, r0, r1)
 		if r1 || eff != 0 {
-			s.a.Leaf.reserve(int(s.room[snapLeaf]))
+			s.a.Leaf.reserve(s, snapLeaf)
 			s.a.Leaf.put(int64(pc), eff, r1, jitSnapAnsLeaf{r0: r0, r1: r1})
 		}
 		if !r1 {

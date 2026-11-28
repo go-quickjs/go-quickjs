@@ -27,7 +27,8 @@ import (
 // jitCallsData is what the calls' methods answer from: the function's
 // register code lowered (p, rc), its closure's call caches -- live, through
 // regCallsRestored, or copied -- the realm's built-ins (jitRealmCallees),
-// and whether the feedback is a callee's (root).
+// and the cache of Math.random's numbers native code reads (mathRandom),
+// made where a call may read it.
 type jitCallsData struct {
 	p        *ir.Program
 	rc       *bytecode.RegCode
@@ -37,15 +38,16 @@ type jitCallsData struct {
 	// nil in a snapshot's copy, whose calls are copied.
 	r      *Runtime
 	copied []regCallCache
-	realm  jitRealmCallees
+	// realm is the live feedback's own, or a compile's snapshots' one,
+	// their root's (jitSnapRoot's realmFns): the same for each of them.
+	realm  *jitRealmCallees
+	random *mathRandom
 	// tg is what NativeCalls' derivation is made of (jit_snaptargets.go).
 	tg jitTargetsData
 }
 
 // jitRealmCallees are the realm's built-ins the calls' methods compare a
-// call's callee with (jitRealmFields, the Runtime's), and the cache of
-// Math.random's numbers native code reads (mathRandom), made where a call
-// may read it.
+// call's callee with (jitRealmFields, the Runtime's).
 type jitRealmCallees struct {
 	// Nothing compares it: comparable, the type had an equality function
 	// the compiler lays out among package vm's code.
@@ -55,7 +57,6 @@ type jitRealmCallees struct {
 	charCodeAt, fromCharCode          Value
 	substring, slice, substr, charAt  Value
 	searches                          [jitSearchKinds]*Object
-	random                            *mathRandom
 }
 
 // jitCallsMethods are the methods answered from a jitCallsData.
@@ -75,7 +76,7 @@ func (r *Runtime) realmCallees() jitRealmCallees {
 		randomFn: r.randomFn, powFn: r.powFn, atan2Fn: r.atan2Fn, hypotFn: r.hypotFn,
 		charCodeAt: r.jitCharCodeAt, fromCharCode: r.jitFromCharCode,
 		substring: r.jitSubstring, slice: r.jitSlice, substr: r.jitSubstr, charAt: r.jitCharAt,
-		searches: r.jitSearches, random: r.rnd,
+		searches: r.jitSearches,
 	}
 }
 
@@ -86,7 +87,13 @@ func (r *Runtime) realmCallees() jitRealmCallees {
 func (f *jitRegFeedback) callsData() *jitCallsData {
 	if f.calls == nil {
 		r := f.fb.r
-		f.calls = &jitCallsData{p: f.p, rc: f.rc, gathered: true, cl: f.fb.cl, r: r, realm: r.realmCallees()}
+		// With its realm's built-ins, one allocation.
+		x := &struct {
+			d     jitCallsData
+			realm jitRealmCallees
+		}{realm: r.realmCallees()}
+		x.d = jitCallsData{p: f.p, rc: f.rc, gathered: true, cl: f.fb.cl, r: r, realm: &x.realm, random: r.rnd}
+		f.calls = &x.d
 	}
 	return f.calls
 }
@@ -98,14 +105,14 @@ func (f *jitRegFeedback) callsData() *jitCallsData {
 func jitCallsGather(s *jitSnapshot, fb *jitRegFeedback) {
 	d := &s.d.calls
 	r := fb.fb.r
-	*d = jitCallsData{p: fb.p, rc: fb.rc, gathered: true, cl: fb.fb.cl, realm: r.realmCallees()}
+	*d = jitCallsData{p: fb.p, rc: fb.rc, gathered: true, cl: fb.fb.cl, realm: s.root.realmFnsOf(r), random: r.rnd}
 	if d.cl == nil {
 		return
 	}
-	d.copied = s.root.d.closureCopy(d.cl).calls
-	if d.realm.random == nil && d.realm.randomFn != nil &&
+	d.copied = s.root.closureCopy(d.cl).calls
+	if d.random == nil && d.realm.randomFn != nil &&
 		slices.ContainsFunc(d.copied, func(c regCallCache) bool { return c.callee == d.realm.randomFn }) {
-		d.realm.random = r.mathRandom()
+		d.random = r.mathRandom()
 	}
 }
 
@@ -160,7 +167,7 @@ func jitCallsDerive(s *jitSnapshot) {
 			r0 := d.charCode(pc)
 			s.heard(snapCharCode, at, r0, r0)
 			if r0 {
-				a.CharCode.reserve(int(s.room[snapCharCode]))
+				a.CharCode.reserve(s, snapCharCode)
 				a.CharCode.put(at, 0, true, jitSnapAnsCharCode{r0: r0})
 			}
 		}
@@ -168,7 +175,7 @@ func jitCallsDerive(s *jitSnapshot) {
 			r0, r1, r2 := d.substring(pc)
 			s.heard(snapSubstring, at, r2, r0, r1, r2)
 			if r2 {
-				a.Substring.reserve(int(s.room[snapSubstring]))
+				a.Substring.reserve(s, snapSubstring)
 				a.Substring.put(at, 0, true, jitSnapAnsSubstring{r0: r0, r1: r1, r2: r2})
 			}
 		}
@@ -176,7 +183,7 @@ func jitCallsDerive(s *jitSnapshot) {
 			r0, r1 := d.fromCharCode(pc)
 			s.heard(snapFromCharCode, at, r1, r0, r1)
 			if r1 {
-				a.FromCharCode.reserve(int(s.room[snapFromCharCode]))
+				a.FromCharCode.reserve(s, snapFromCharCode)
 				a.FromCharCode.put(at, 0, true, jitSnapAnsFromCharCode{r0: r0, r1: r1})
 			}
 		}
@@ -186,7 +193,7 @@ func jitCallsDerive(s *jitSnapshot) {
 			eff := s.endDerived(sink, before)
 			s.heard(snapIntrinsic, at, r1, r0, r1)
 			if r1 || eff != 0 {
-				a.Intrinsic.reserve(int(s.room[snapIntrinsic]))
+				a.Intrinsic.reserve(s, snapIntrinsic)
 				a.Intrinsic.put(at, eff, r1, jitSnapAnsIntrinsic{r0: r0, r1: r1})
 			}
 		}
@@ -196,7 +203,7 @@ func jitCallsDerive(s *jitSnapshot) {
 			eff := s.endDerived(sink, before)
 			s.heard(snapIndexOf, at, r2, r0, r1, r2)
 			if r2 || eff != 0 {
-				a.IndexOf.reserve(int(s.room[snapIndexOf]))
+				a.IndexOf.reserve(s, snapIndexOf)
 				a.IndexOf.put(at, eff, r2, jitSnapAnsIndexOf{r0: r0, r1: r1, r2: r2})
 			}
 		}
@@ -206,7 +213,7 @@ func jitCallsDerive(s *jitSnapshot) {
 			eff := s.endDerived(sink, before)
 			s.heard(snapParseInt, at, r1, r0, r1)
 			if r1 || eff != 0 {
-				a.ParseInt.reserve(int(s.room[snapParseInt]))
+				a.ParseInt.reserve(s, snapParseInt)
 				a.ParseInt.put(at, eff, r1, jitSnapAnsParseInt{r0: r0, r1: r1})
 			}
 		}
@@ -216,7 +223,7 @@ func jitCallsDerive(s *jitSnapshot) {
 			eff := s.endDerived(sink, before)
 			s.heard(snapBigString, at, r1, r0, r1)
 			if r1 || eff != 0 {
-				a.BigString.reserve(int(s.room[snapBigString]))
+				a.BigString.reserve(s, snapBigString)
 				a.BigString.put(at, eff, r1, jitSnapAnsBigString{r0: r0, r1: r1})
 			}
 		}
@@ -400,17 +407,18 @@ func (d *jitCallsData) intrinsic(pc int, k *jitFeedback) (ssa.Intrinsic, bool) {
 		k.holders = append(k.holders, o)
 		return in, true
 	}
-	if d.r != nil && n == 0 && o == d.realm.randomFn && d.realm.random == nil {
+	if d.r != nil && n == 0 && o == d.realm.randomFn && d.random == nil {
 		// Made now, as the live question makes it.
-		d.realm.random = d.r.mathRandom()
+		d.random = d.r.mathRandom()
 	}
-	return d.realm.mathIntrinsic(o, n, plain, k)
+	return d.realm.mathIntrinsic(o, n, plain, d.random, k)
 }
 
 // mathIntrinsic is the intrinsic of a call of o, the realm's Math
 // function, of n arguments, plain or a method's (jitFeedback's
-// mathIntrinsic), the function kept by k.
-func (c *jitRealmCallees) mathIntrinsic(o *Object, n int, plain bool, k *jitFeedback) (ssa.Intrinsic, bool) {
+// mathIntrinsic), the function kept by k; random is Math.random's cache
+// of numbers, nil where none is made.
+func (c *jitRealmCallees) mathIntrinsic(o *Object, n int, plain bool, random *mathRandom, k *jitFeedback) (ssa.Intrinsic, bool) {
 	in := ssa.Intrinsic{Callee: uintptr(unsafe.Pointer(o)), Plain: plain}
 	fd := o.fn()
 	switch {
@@ -418,10 +426,10 @@ func (c *jitRealmCallees) mathIntrinsic(o *Object, n int, plain bool, k *jitFeed
 		// Only Math.random takes none: the next number of the runtime's
 		// cache, which the code reads, made where a call's cache holds it
 		// (jitCallsGather, mathRandom).
-		if o != c.randomFn || c.random == nil {
+		if o != c.randomFn || random == nil {
 			return ssa.Intrinsic{}, false
 		}
-		in.Op, in.Random = ssa.OpRandomF64, uintptr(unsafe.Pointer(c.random))
+		in.Op, in.Random = ssa.OpRandomF64, uintptr(unsafe.Pointer(random))
 	case o == c.powFn && n == 2:
 		in.Op = ssa.OpPowF64
 	case o == c.atan2Fn && n == 2:
@@ -749,6 +757,24 @@ func (r *Runtime) jitCopies() uintptr {
 func (l jitCallLive) keep() *jitFeedback { return l.f.fb.keep() }
 
 func (l jitCallLive) live() *jitRegFeedback { return l.f }
+
+// realmFnsOf is the realm's built-ins of s, a compile's root, its
+// snapshots' (jitCallsData's realm): r's, taken at its first gather; and
+// callRealmOf the built-ins a call is compared with (jitTargetsData's
+// realm). What a snapshot is gathered of never changes them: a copy each
+// had been three hundred bytes of every node.
+func (s *jitSnapshot) realmFnsOf(r *Runtime) *jitRealmCallees {
+	if !s.realmsMade {
+		s.realmsMade = true
+		s.realmFns, s.callRealm = r.realmCallees(), r.jitCallRealmNow()
+	}
+	return &s.realmFns
+}
+
+func (s *jitSnapshot) callRealmOf(r *Runtime) *jitCallRealm {
+	s.realmFnsOf(r)
+	return &s.callRealm
+}
 
 // jitCallRealmNow is r's built-ins a call is compared with, now.
 func (r *Runtime) jitCallRealmNow() jitCallRealm {

@@ -268,7 +268,7 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 	if cl == nil {
 		return
 	}
-	d.ic = s.root.d.closureCopy(cl).ic
+	d.ic = s.root.closureCopy(cl).ic
 	// The learned sites as they are: the runtime's goroutine makes the list
 	// anew before it writes a site again (jitPolyTake).
 	d.poly = jitPolyTake(f.e)
@@ -410,7 +410,7 @@ func deriveProperty(s *jitSnapshot) {
 		eff := s.endDerived(sink, before)
 		s.heard(snapProperty, int64(pc), ok, site, ok)
 		if ok || eff != 0 {
-			s.a.Property.reserve(int(s.room[snapProperty]))
+			s.a.Property.reserve(s, snapProperty)
 			s.a.Property.put(int64(pc), eff, ok, jitSnapAnsProperty{r0: site, r1: ok})
 		}
 	}
@@ -544,7 +544,7 @@ func bindPropertyAsked(s *jitSnapshot) {
 				if a := &d.accessors[i]; int(a.rpc) == rpc && a.write == write {
 					a.bound = true
 					s.heard(snapAccessor, int64(pc), a.ok, a.v.r0, a.v.r1)
-					s.a.Accessor.reserve(int(s.room[snapAccessor]))
+					s.a.Accessor.reserve(s, snapAccessor)
 					s.a.Accessor.put(int64(pc), a.eff, a.ok, a.v)
 				}
 			}
@@ -554,7 +554,7 @@ func bindPropertyAsked(s *jitSnapshot) {
 				if a := &d.strings[i]; int(a.rpc) == rpc {
 					a.bound = true
 					s.heard(snapStringProperty, int64(pc), a.ok, a.v.r0, a.v.r1)
-					s.a.StringProperty.reserve(int(s.room[snapStringProperty]))
+					s.a.StringProperty.reserve(s, snapStringProperty)
 					s.a.StringProperty.put(int64(pc), a.eff, a.ok, a.v)
 				}
 			}

@@ -76,7 +76,7 @@ func bindInstanceOf(s *jitSnapshot) {
 		}
 		a.bound = true
 		s.heard(snapInstanceOf, int64(pc), a.ok, a.v.r0, a.v.r1)
-		s.a.InstanceOf.reserve(int(s.room[snapInstanceOf]))
+		s.a.InstanceOf.reserve(s, snapInstanceOf)
 		s.a.InstanceOf.put(int64(pc), a.eff, a.ok, a.v)
 	}
 }

@@ -94,7 +94,7 @@ func bindTypedKind(s *jitSnapshot) {
 		}
 		a.bound = true
 		s.heard(snapTypedKind, int64(pc), a.ok, a.v.r0, a.v.r1)
-		s.a.TypedKind.reserve(int(s.room[snapTypedKind]))
+		s.a.TypedKind.reserve(s, snapTypedKind)
 		s.a.TypedKind.put(int64(pc), a.eff, a.ok, a.v)
 	}
 }

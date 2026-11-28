@@ -85,7 +85,7 @@ func TestJITSnapshotWalkSkipsRefusedCallees(t *testing.T) {
 		t.Helper()
 		j := jitRegJobForTest(t, r, cl)
 		t.Cleanup(func() { jit.PutWorkspace(j.w) })
-		w := j.snap.s.d.walk
+		w := j.snap.s.walk
 		if w == nil || w.eager != jitWalkDerived {
 			t.Fatalf("%s: its inline sites asked on the goroutine", cl.fn.Name)
 		}
@@ -200,7 +200,7 @@ func TestJITSnapshotWalkMissesNothing(t *testing.T) {
 			continue
 		}
 		j := jitRegJobForTest(t, r, cl)
-		w := j.snap.s.d.walk
+		w := j.snap.s.walk
 		if w == nil || w.eager != jitWalkDerived {
 			jit.PutWorkspace(j.w)
 			continue

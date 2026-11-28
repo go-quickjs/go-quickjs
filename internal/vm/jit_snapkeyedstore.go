@@ -134,7 +134,7 @@ func gatherKeyedStore(s *jitSnapshot, fb *jitRegFeedback) {
 		return
 	}
 	d.gathered = true
-	d.ic, d.names = s.root.d.closureCopy(cl).ic, cl.names
+	d.ic, d.names = s.root.closureCopy(cl).ic, cl.names
 	code := jitPropCode{rc: fb.rc, names: cl.names, cl: true}
 	g := jitKeyedGather{jitPropLive: jitPropLive{f: fb, r: fb.fb.r}, d: d}
 	var scratch jitFeedback
@@ -177,7 +177,7 @@ func deriveKeyedStore(s *jitSnapshot) {
 		eff := s.endDerived(sink, before)
 		s.heard(snapKeyedStore, int64(pc), ok, site, ok)
 		if ok || eff != 0 {
-			s.a.KeyedStore.reserve(int(s.room[snapKeyedStore]))
+			s.a.KeyedStore.reserve(s, snapKeyedStore)
 			s.a.KeyedStore.put(int64(pc), eff, ok, jitSnapAnsKeyedStore{r0: site, r1: ok})
 		}
 	}

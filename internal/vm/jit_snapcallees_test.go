@@ -123,7 +123,7 @@ func TestJITSnapshotCalleeWalk(t *testing.T) {
 		r.jitRegSeenFeedback(cl, c)
 		snap := jitRegSnapshotOf(r.jitRegFeedbackFor(cl, p), p)
 		functions++
-		w := snap.s.d.walk
+		w := snap.s.walk
 		if w == nil || w.eager != jitWalkDerived {
 			if w != nil {
 				eager[w.eager]++
@@ -172,22 +172,22 @@ func jitSnapNamedBy(root *jitSnapshot, cl *closure) string {
 		if s.fb != nil && s.fb.fn != nil {
 			name = s.fb.fn.Name
 		}
-		for _, e := range s.a.Inline.e {
+		for _, e := range s.a.Inline.entries() {
 			if e.answered && e.v.r0.Closure == at {
 				out += fmt.Sprintf("; Inline(%d) of %s", e.arg, name)
 			}
 		}
-		for _, e := range s.a.CalledClosure.e {
+		for _, e := range s.a.CalledClosure.entries() {
 			if e.answered && e.v.r1.Closure == at {
 				out += fmt.Sprintf("; CalledClosure(%d) of %s", e.arg, name)
 			}
 		}
-		for _, e := range s.a.Accessor.e {
+		for _, e := range s.a.Accessor.entries() {
 			if e.answered && e.v.r0.Inline != nil && e.v.r0.Inline.Closure == at {
 				out += fmt.Sprintf("; Accessor(%d) of %s", e.arg, name)
 			}
 		}
-		for _, e := range s.a.ForEach.e {
+		for _, e := range s.a.ForEach.entries() {
 			if e.answered && e.v.r0.Inline != nil && e.v.r0.Inline.Closure == at {
 				out += fmt.Sprintf("; ForEach(%d) of %s", e.arg, name)
 			}

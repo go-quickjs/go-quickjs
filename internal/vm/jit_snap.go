@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math/bits"
 	"slices"
 	"unsafe"
 
@@ -46,7 +45,7 @@ func (q *jitRegSnapshot) absent(m jitSnapMethod, arg int64) {
 // do not hold, or its inline sites asked there (jitWalkEager) -- for the
 // caller to lower it there and ask again of the program.
 func jitRegSnapshotOf(fb *jitRegFeedback, p *ir.Program) *jitRegSnapshot {
-	s := &jitSnapshot{callees: map[jitSnapCallee]*jitSnapshot{}, fb: fb.fb}
+	s := &jitSnapshot{jitSnapRoot: &jitSnapRoot{callees: map[jitSnapCallee]*jitSnapshot{}}, fb: fb.fb}
 	s.root = s
 	s.reg = &jitRegSnapshot{s: s, regs: len(fb.rc.Code)}
 	s.d.rt = fb.fb.r
@@ -57,7 +56,7 @@ func jitRegSnapshotOf(fb *jitRegFeedback, p *ir.Program) *jitRegSnapshot {
 	// The callees its inline sites may take, asked of their gathers'
 	// copies, gathered in turn (jit_snapwalk.go).
 	s.gatherNodes(fb)
-	if p == nil && s.d.walk != nil && s.d.walk.eager != jitWalkDerived {
+	if p == nil && s.walk != nil && s.walk.eager != jitWalkDerived {
 		// Its inline sites asked on the goroutine (a forwarder's, a parked
 		// callee's), of its program.
 		if r := fb.fb.r; r.jit != nil {
@@ -75,32 +74,34 @@ func jitRegSnapshotOf(fb *jitRegFeedback, p *ir.Program) *jitRegSnapshot {
 	// The compile's snapshots: the function's, its callees' the asking
 	// asked or the walk gathered (jitSnapData's nodes), and the callees'
 	// whose questions no site asks, in no other order than the nodes'.
-	all := s.d.nodes
+	all := s.nodes
 	for _, c := range s.callees {
 		if !c.d.gathered {
 			all = append(all, c)
 		}
 	}
 	for _, c := range all {
-		for i := range c.a.Leaf.e {
-			if e := &c.a.Leaf.e[i]; e.answered && e.v.r0 != 0 {
+		leaves := c.a.Leaf.entries()
+		for i := range leaves {
+			if e := &leaves[i]; e.answered && e.v.r0 != 0 {
 				fns = append(fns, e.v.r0)
 			}
 		}
-		for i := range c.a.ViaLeaf.e {
+		vias := c.a.ViaLeaf.entries()
+		for i := range vias {
 			// G.call(x, ...)'s G, a leaf (ViaLeaf's fn).
-			if e := &c.a.ViaLeaf.e[i]; e.answered && e.v.r1 != 0 {
+			if e := &vias[i]; e.answered && e.v.r1 != 0 {
 				fns = append(fns, e.v.r1)
 			}
 		}
 		c.a.pools(&pools)
 	}
-	for _, fn := range s.d.leaves {
+	for _, fn := range s.leaves {
 		// The leaves a derivation's answers may name (jitSnapData's
 		// leaves).
 		fns = append(fns, fn)
 	}
-	for _, pool := range s.d.pools {
+	for _, pool := range s.pools {
 		// The pools a derivation's answers may name (jitSnapData's
 		// pools), which the worker answers after this.
 		pools = append(pools, uintptr(unsafe.Pointer(pool)))
@@ -155,7 +156,7 @@ func (s *jitSnapshot) programFree(fb *jitRegFeedback) bool {
 	if jitSnapNodesBlocked() != 0 || rc.Typed || f.cl == nil || f.e == nil || f.e.jitLearned == nil {
 		return false
 	}
-	c := s.d.closureCopy(f.cl)
+	c := s.closureCopy(f.cl)
 	t := jitTargetsData{sites: c.sites}
 	for rpc, w := range rc.Code {
 		switch w.Op() {
@@ -202,27 +203,13 @@ func (s *jitSnapshot) askReg(fb *jitRegFeedback, p *ir.Program) {
 }
 
 // bindProgram makes p, the function's register code lowered, the program
-// s answers the questions of: its ops by PC (ops), and the room each
-// method's table is made at its first answer (room).
+// s answers the questions of: its ops by PC (ops), of which the room each
+// method's table is made at its first answer (roomOf).
 func (s *jitSnapshot) bindProgram(p *ir.Program) {
 	s.p, s.codeLen = p, len(p.Code)
 	s.ops = make([]ir.Op, len(p.Code))
-	// The PCs of each op counted, the room of each method made of the
-	// counts of the ops that ask it: an increment a PC, not one a method a
-	// PC.
-	var counts [ir.LastOp + 1]int32
 	for pc := range p.Code {
-		op := p.Code[pc].Op
-		s.ops[pc] = op
-		counts[op]++
-	}
-	for op, n := range counts {
-		if n == 0 {
-			continue
-		}
-		for asks := jitSnapAsks[op] & jitRegSnapMethods &^ jitRegSnapStatePC; asks != 0; asks &= asks - 1 {
-			s.room[bits.TrailingZeros64(asks)] += n
-		}
+		s.ops[pc] = p.Code[pc].Op
 	}
 }
 
@@ -235,7 +222,7 @@ func (s *jitSnapshot) bindProgram(p *ir.Program) {
 func (s *jitSnapshot) askLeafCalls(fb *jitRegFeedback) {
 	s.a.Leaf.seal()
 	var leaves []jitSnapEntry[jitSnapAnsLeaf]
-	for _, e := range s.a.Leaf.e {
+	for _, e := range s.a.Leaf.entries() {
 		if e.answered {
 			leaves = append(leaves, e)
 		}
@@ -278,7 +265,7 @@ func (s *jitSnapshot) nestReg(site ssa.InlineSite) ssa.InlineSite {
 	root := s.root
 	key := jitSnapCallee{cl: f.fb.cl, fn: f.fb.fn, root: f.fb.root}
 	if c := root.callees[key]; c != nil && c.reg != nil {
-		if !c.d.node || root.d.walk.asked(c) {
+		if !c.d.node || root.walk.asked(c) {
 			site.Feedback = c.reg
 			return site
 		}
@@ -298,7 +285,7 @@ func (s *jitSnapshot) nestReg(site ssa.InlineSite) ssa.InlineSite {
 	if site.Arguments {
 		kind = jitLowerForward
 	}
-	root.d.walk.askedAnew(f.fb.cl, c, site.Program, kind)
+	root.walk.askedAnew(f.fb.cl, c, site.Program, kind)
 	if c.depth < jitSnapDepth && site.Program != nil && !ssa.NeverInlined(site.Program) {
 		// Not a callee no site inlines (ssa.NeverInlined), whose feedback
 		// the build never asks: every callee the root met had been asked

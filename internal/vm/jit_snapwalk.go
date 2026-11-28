@@ -123,7 +123,7 @@ type jitInlineData struct {
 	kept        []jitKeptTargets
 	keptTargets []jitKeptTarget
 	keptRuns    []jitKeptRuns
-	keptLists   jitSnapLists
+	keptLists   *jitSnapLists
 }
 
 // jitKeptTargets is the call at register pc rpc, its window at window
@@ -400,16 +400,16 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 	root := s.root
 	r := fb.fb.r
 	t := &s.d.calls.tg
-	if root.d.walk == nil {
+	if root.walk == nil {
 		// Made at the compile's first gather, the root's.
 		w := &jitWalkData{counts: map[*closure]bool{}, noInline: r.jitTest.noInline, global: r.globalThis, rootFn: fb.fb.keep().fn,
 			closures: jitRegMakesClosures(fb.rc)}
-		root.d.walk = w
+		root.walk = w
 		if jitSnapNodesBlocked() != 0 {
 			root.walkEager(jitWalkBlocked)
 		}
 	}
-	w := root.d.walk
+	w := root.walk
 	if !t.gathered {
 		// Asked at the PCs, on the runtime's goroutine (inlineAskedAt):
 		// the function's own, its compile's.
@@ -461,14 +461,14 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 // done (jitRegSnapshotOf), the callees its snapshots' inline sites may take
 // (discover): each snapshot taken, its gathers run, asked so in turn.
 func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
-	w := s.d.walk
+	w := s.walk
 	if w == nil || w.eager != jitWalkDerived {
 		return
 	}
 	js := fb.fb.r.jitState()
 	w.found = js.keptFound[:0]
-	for i := 0; i < len(s.d.nodes) && w.eager == jitWalkDerived; i++ {
-		c := s.d.nodes[i]
+	for i := 0; i < len(s.nodes) && w.eager == jitWalkDerived; i++ {
+		c := s.nodes[i]
 		if d := &c.d.inline; d.derives && !d.discovered && !c.d.dropped {
 			d.discovered = true
 			c.discover(fb.fb.r)
@@ -493,7 +493,7 @@ func (s *jitSnapshot) discover(r *Runtime) {
 	q := *s.callCtx()
 	q.p = nil
 	src := jitInlineSnap{s: s, gather: true}
-	w := s.root.d.walk
+	w := s.root.walk
 	rc := s.rc
 	calls := 0
 	for _, wi := range rc.Code {
@@ -556,7 +556,7 @@ func (s *jitSnapshot) discover(r *Runtime) {
 // on the runtime's goroutine (walkEager).
 func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
 	root := s.root
-	w := root.d.walk
+	w := root.walk
 	n := w.fact(r, root, cl)
 	if n.taken || n.rc == nil {
 		return
@@ -636,7 +636,7 @@ func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
 // and the callees' the asking made (an accessor's, nestReg); a node's,
 // its program not lowered, is dropped, asked anew where a site inlines it.
 func (s *jitSnapshot) walkEager(why jitWalkEager) {
-	w := s.d.walk
+	w := s.walk
 	if w.eager != jitWalkDerived {
 		return
 	}
@@ -654,7 +654,7 @@ func (s *jitSnapshot) walkEager(why jitWalkEager) {
 			e.EagerSites++
 		}
 	}
-	for _, c := range s.d.nodes {
+	for _, c := range s.nodes {
 		d := &c.d.inline
 		if !d.derives {
 			continue
@@ -705,7 +705,7 @@ func deriveInline(s *jitSnapshot) {
 				eff := s.endDerived(sink, before)
 				s.heard(m, at, r2, r0, r1, r2)
 				if r2 || eff != 0 {
-					a.CalledClosure.reserve(int(s.room[m]))
+					a.CalledClosure.reserve(s, m)
 					a.CalledClosure.put(at, eff, r2, jitSnapAnsCalledClosure{r0: r0, r1: r1, r2: r2})
 				}
 			case snapInline:
@@ -713,7 +713,7 @@ func deriveInline(s *jitSnapshot) {
 				eff := s.endDerived(sink, before)
 				s.heard(m, at, r1, r0, r1)
 				if r1 || eff != 0 {
-					a.Inline.reserve(int(s.room[m]))
+					a.Inline.reserve(s, m)
 					a.Inline.put(at, eff, r1, jitSnapAnsInline{r0: r0, r1: r1})
 				}
 			case snapInlineTargets:
@@ -721,7 +721,7 @@ func deriveInline(s *jitSnapshot) {
 				eff := s.endDerived(sink, before)
 				s.heard(m, at, r0 != nil, r0)
 				if r0 != nil || eff != 0 {
-					a.InlineTargets.reserve(int(s.room[m]))
+					a.InlineTargets.reserve(s, m)
 					a.InlineTargets.put(at, eff, r0 != nil, jitSnapAnsInlineTargets{r0: r0})
 				}
 			case snapForEach:
@@ -729,7 +729,7 @@ func deriveInline(s *jitSnapshot) {
 				eff := s.endDerived(sink, before)
 				s.heard(m, at, r1, r0, r1)
 				if r1 || eff != 0 {
-					a.ForEach.reserve(int(s.room[m]))
+					a.ForEach.reserve(s, m)
 					a.ForEach.put(at, eff, r1, jitSnapAnsForEach{r0: r0, r1: r1})
 				}
 			}
@@ -744,10 +744,10 @@ func deriveInline(s *jitSnapshot) {
 // the programs the worker lowered, kept as the runtime's where they are of
 // its hints still (regKeepLoweredAt).
 func finishInline(s *jitSnapshot) {
-	w := s.d.walk
-	if s != s.root || w == nil {
+	if s != s.root || s.walk == nil {
 		return
 	}
+	w := s.walk
 	r := s.d.rt
 	if r.jit == nil {
 		return
@@ -826,7 +826,7 @@ type jitInlineSnap struct {
 	gather bool
 }
 
-func (q jitInlineSnap) w() *jitWalkData { return q.s.root.d.walk }
+func (q jitInlineSnap) w() *jitWalkData { return q.s.root.walk }
 
 // fact is cl's node: made at the gather, looked up at the derivation.
 func (q jitInlineSnap) fact(cl *closure) *jitWalkNode {
@@ -1085,6 +1085,10 @@ func (q jitInlineSnap) found(c jitCallCtx, pc int, before jitSnapLens, t jitRegT
 	}
 	k := c.src.keep()
 	if now := jitSnapLensOf(k); !jitSnapSame(&now, &before) {
+		if d.keptLists == nil {
+			// Made where a call's finding appends, which few do.
+			d.keptLists = &jitSnapLists{}
+		}
 		from, to := d.keptLists.cut(k, before)
 		d.keptRuns = append(d.keptRuns, jitKeptRuns{from, to})
 		x.runs = int32(len(d.keptRuns))

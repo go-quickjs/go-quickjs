@@ -76,7 +76,7 @@ func bindArguments(s *jitSnapshot) {
 		}
 		a.bound = true
 		s.heard(snapArgumentsRead, int64(pc), a.ok, a.v.r0, a.v.r1)
-		s.a.ArgumentsRead.reserve(int(s.room[snapArgumentsRead]))
+		s.a.ArgumentsRead.reserve(s, snapArgumentsRead)
 		s.a.ArgumentsRead.put(int64(pc), a.eff, a.ok, a.v)
 	}
 }

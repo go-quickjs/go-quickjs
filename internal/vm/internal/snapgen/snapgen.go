@@ -364,7 +364,7 @@ func registerSnapshot(b *bytes.Buffer, ms, regs []method) error {
 		if len(named) == 0 {
 			continue
 		}
-		fmt.Fprintf(b, "\tfor i := range a.%s.e {\n\t\tif e := &a.%s.e[i]; e.answered {\n", m.name, m.name)
+		fmt.Fprintf(b, "\tfor i, es := 0, a.%s.entries(); i < len(es); i++ {\n\t\tif e := &es[i]; e.answered {\n", m.name)
 		for _, i := range named {
 			fmt.Fprintf(b, "\t\t\tjitSnapPools(&e.v.r%d, pools)\n", i)
 		}
@@ -457,7 +457,7 @@ func registerSnapshot(b *bytes.Buffer, ms, regs []method) error {
 		last := len(m.results) - 1
 		fmt.Fprintf(b, "\tok := %s\n", answered(m.results[last], fmt.Sprintf("r%d", last)))
 		fmt.Fprintf(b, "\tif h := fb.fb.r.jitTest.snapAsked; h != nil {\n\t\th(s, snap%s, int64(pc), ok, []any{%s})\n\t}\n", m.name, rs)
-		fmt.Fprintf(b, "\tif ok || eff != 0 {\n\t\ts.a.%s.reserve(int(s.room[snap%s]))\n\t\ts.a.%s.put(int64(pc), eff, ok, jitSnapAns%s{%s})\n\t}\n}\n\n", m.name, m.name, m.name, m.name, keyed(m))
+		fmt.Fprintf(b, "\tif ok || eff != 0 {\n\t\ts.a.%s.reserve(s, snap%s)\n\t\ts.a.%s.put(int64(pc), eff, ok, jitSnapAns%s{%s})\n\t}\n}\n\n", m.name, m.name, m.name, m.name, keyed(m))
 	}
 	b.WriteString("// jitRegSnapAskers are the register askers by method, nil for one the\n" +
 		"// register feedback has not or of another argument.\n" +

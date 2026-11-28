@@ -2,8 +2,6 @@
 
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/jit/abi"
-
 // A snapshot's answers derived on the worker (jit_snapshot.go): the
 // runtime's goroutine gathers, for each snapshot -- the function's and each
 // callee's -- a copy of what a method's answers are made of that the
@@ -54,10 +52,6 @@ type jitSnapData struct {
 	// dropped, a node whose callee the asking on the runtime's goroutine
 	// asked of anew (nestReg), which nothing derives or finishes.
 	node, ran, dropped bool
-	// nodes, the root's, are the snapshots whose gathers ran, the root's
-	// first, in the order they ran: what finish goes through, in an order
-	// of the program's, not a map's.
-	nodes []*jitSnapshot
 	// asked is the runtime's test hook of the questions a snapshot asks
 	// (jitTestConfig's snapAsked), which a derivation calls as an asker
 	// does (heard): the gather's copy of it, of a runtime's fixed
@@ -76,10 +70,8 @@ type jitSnapData struct {
 	closure jitClosureData
 	// cells is CellsPool's (jit_snapcells.go).
 	cells jitCellsData
-	// inline is the inline sites' (jit_snapwalk.go), walk, the root's,
-	// the callees its walk found, of the compile's snapshots.
+	// inline is the inline sites' (jit_snapwalk.go).
 	inline jitInlineData
-	walk   *jitWalkData
 	// native is the learning's methods' (jit_snapnative.go), calls the
 	// calls' (jit_snapcalls.go).
 	native jitNativeData
@@ -96,31 +88,9 @@ type jitSnapData struct {
 	// Define's (jit_snapliteral.go).
 	typed jitTypedKindData
 	lits  jitLiteralData
-	// rt is the runtime the gathers ran on, the root's: the closures'
-	// copies' (closureCopy).
+	// rt is the runtime the gathers ran on: the closures' copies'
+	// (closureCopy).
 	rt *Runtime
-	// copies, the root's, are the closures' copies its compile's gathers
-	// made (closureCopy), found by a search of copied while they are few,
-	// by copies once they are many.
-	copied []jitCopied
-	copies map[*closure]*jitClosureCopy
-	// links, the root's, are the links its compile's gathers made
-	// (gatherLink): the only ones a derivation's effects may name.
-	links map[*jitLink]struct{}
-	// deriving, the root's, marks a compile whose derivations have begun,
-	// and derivedLinks, the root's, what their effects took back of links
-	// (take): written on the worker, apart from gained's links, which the
-	// runtime's goroutine reads while the job is pending (holdsLink).
-	deriving     bool
-	derivedLinks []*jitLink
-	// pools, the root's, are the pools its gathers found that a
-	// derivation's answers may name, whose roots the snapshot asks ahead
-	// (jitRegSnapshotOf's VirtualRoot) with the answers'.
-	pools []*abi.ObjectPool
-	// leaves, the root's, are the leaves its gathers found a derivation's
-	// answers may name, whose kinds the snapshot asks ahead
-	// (jitRegSnapshotOf's LeafKind) with the answers'.
-	leaves []uintptr
 }
 
 // jitClosureCopy is what of a closure's state a compile's gathers copy, on
@@ -156,9 +126,9 @@ type jitCopied struct {
 	c  *jitClosureCopy
 }
 
-// closureCopy is cl's copy (jitClosureCopy), of d, the compile's root's
-// data: made at its first ask, its caches copied whole.
-func (d *jitSnapData) closureCopy(cl *closure) *jitClosureCopy {
+// closureCopy is cl's copy (jitClosureCopy), of d, the compile's root:
+// made at its first ask, its caches copied whole.
+func (d *jitSnapshot) closureCopy(cl *closure) *jitClosureCopy {
 	if d.copies != nil {
 		if c := d.copies[cl]; c != nil {
 			return c
@@ -172,8 +142,8 @@ func (d *jitSnapData) closureCopy(cl *closure) *jitClosureCopy {
 	}
 	c := &jitClosureCopy{}
 	c.ic, c.polys = jitCopyCaches(cl.ic)
-	c.calls = jitCallsCopy(d.rt, cl)
-	c.sites, c.rpcs = jitCallSiteFacts(d.rt, cl, c.calls)
+	c.calls = jitCallsCopy(d.d.rt, cl)
+	c.sites, c.rpcs = jitCallSiteFacts(d.d.rt, cl, c.calls)
 	switch {
 	case d.copies != nil:
 		d.copies[cl] = c
@@ -331,7 +301,7 @@ func (s *jitSnapshot) bind() {
 // gather runs the families' gathers of s, fb's snapshot.
 func (s *jitSnapshot) gather(fb *jitRegFeedback) {
 	s.d.gathered, s.d.asked, s.d.rt = true, fb.fb.r.jitTest.snapAsked, fb.fb.r
-	s.root.d.nodes = append(s.root.d.nodes, s)
+	s.root.nodes = append(s.root.nodes, s)
 	for _, g := range jitSnapFuncGatherers {
 		g(s, fb)
 	}
@@ -346,10 +316,10 @@ func (s *jitSnapshot) derive() {
 	if s.d.derived {
 		return
 	}
-	s.d.derived, s.d.deriving = true, true
+	s.d.derived, s.deriving = true, true
 	// The snapshots whose gathers ran, in the order they ran: a callee
 	// that asked nothing (nestReg) has none.
-	for _, c := range s.d.nodes {
+	for _, c := range s.nodes {
 		if c.d.ran || c.d.node {
 			// A walked callee's, derived where a derivation first takes it
 			// (calleeOf), or none's.
@@ -402,7 +372,7 @@ func (s *jitSnapshot) finish() {
 		}
 	}
 	for _, stage := range jitSnapFinishers {
-		for _, c := range s.d.nodes {
+		for _, c := range s.nodes {
 			if c.d.dropped {
 				continue
 			}
@@ -474,17 +444,17 @@ func (s *jitSnapshot) derivedLinks(links []*jitLink, n int) {
 		return
 	}
 	root := s.root
-	if root.d.links == nil {
+	if root.links == nil {
 		// The gathers' links (gatherLink), and those the questions asked
 		// on the runtime's goroutine took back: what the runtime holds
 		// while the job is pending (holdsLink).
-		root.d.links = make(map[*jitLink]struct{}, len(root.gained.links))
+		root.links = make(map[*jitLink]struct{}, len(root.gained.links))
 		for _, l := range root.gained.links {
-			root.d.links[l] = struct{}{}
+			root.links[l] = struct{}{}
 		}
 	}
 	for _, l := range links[n:] {
-		if _, ok := s.root.d.links[l]; !ok {
+		if _, ok := s.root.links[l]; !ok {
 			panic("jit: a snapshot's derivation appended a link its gather did not make")
 		}
 	}
