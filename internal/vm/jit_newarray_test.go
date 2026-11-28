@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"slices"
 	"testing"
 	"unsafe"
 
@@ -124,7 +125,8 @@ func TestJITNewArrayLength(t *testing.T) {
 // caught. One site's lengths of every size class in turn -- i % 40, 5000,
 // 17 -- have its pool filled again for each (Want). Each answer is the
 // interpreter's, at every stress setting, and a loop of such
-// constructions does not leave native code.
+// constructions does not leave native code, mk inlined in it, its
+// construction made from the inlined frame.
 func TestJITNewArrayPastPoolRoom(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -134,6 +136,7 @@ func TestJITNewArrayPastPoolRoom(t *testing.T) {
 		function run(k) { let s = 0; for (let i = 0; i < k; i++) s += mk(i % 40) + mk(5000) + mk(17); return s }
 		function bad(n) { try { return new Array(n).length } catch (e) { return e.constructor.name } }
 		function runBad(k) { let r = ''; for (let i = 0; i < k; i++) r += bad(i % 3 === 0 ? -1 : i % 3 === 1 ? 2 ** 32 : 20); return r }`
+	inlined := jitInlinedForTest(t)
 	r := jitAgreesForTest(t, setup, `run(200)`, `run(200)`, `run(200)`, `runBad(30)`, `runBad(30)`)
 	m := jitCodeNamedForTest(t, r, "run")
 	_, mkLink := jitLinkedForTest(t, r, "mk")
@@ -144,8 +147,10 @@ func TestJITNewArrayPastPoolRoom(t *testing.T) {
 	if n, u := r.jit.hosts-hosts, r.jit.unwound-unwound; n != 0 || u != 0 {
 		t.Errorf("run left native code %d times, Go finished %d levels", n, u)
 	}
-	if d := mkLink.in - in; m.code == nil || d != 600 {
-		t.Errorf("mk was called natively %d times, want 600", d)
+	// mk inlined in run, its construction made from the inlined frame
+	// (ssa's frameCall), Go's past the pool's room going on there too.
+	if d := mkLink.in - in; m.code == nil || d != 0 || !slices.Contains(inlined["run"], jitClosureForTest(t, r, "mk")) {
+		t.Errorf("mk was called natively %d times, inlined in run %v; want it inlined, never called", d, slices.Contains(inlined["run"], jitClosureForTest(t, r, "mk")))
 	}
 	jitDifferential(t, setup+`; [run(50), runBad(20), run(20)].join()`)
 }

@@ -100,20 +100,23 @@ func TestJITPrologueCallees(t *testing.T) {
 	}
 	// tdz's every tenth call throws, which has its native callers call it
 	// through Go for a while (notNative).
-	for _, name := range []string{"wide", "hasCall"} {
-		_, link, code := jitCalleeCodeForTest(t, r, name)
-		if code.CallEntry() == 0 {
-			t.Fatalf("%s has no call entry", name)
-		}
-		in := link.in
-		both.agree(t, `wides(300, { x: 2 })`, `calls(120)`, `tdzs(100)`)
-		if link.in-in < 200 {
-			t.Errorf("%s was called natively %d times", name, link.in-in)
-		}
+	_, link, code := jitCalleeCodeForTest(t, r, "wide")
+	if code.CallEntry() == 0 {
+		t.Fatalf("wide has no call entry")
 	}
-	narrow := uintptr(unsafe.Pointer(jitGlobalClosureForTest(r, "narrow")))
-	if !jitInlinedHas(inlined["narrows"], narrow) {
-		t.Errorf("narrows inlined %v, not narrow (%#x)", inlined["narrows"], narrow)
+	in := link.in
+	both.agree(t, `wides(300, { x: 2 })`, `calls(120)`, `tdzs(100)`)
+	if link.in-in < 200 {
+		t.Errorf("wide was called natively %d times", link.in-in)
+	}
+	// narrow inlined in narrows; hasCall in calls, with boom in it, whose
+	// push native code makes from the inlined frame (ssa's frameCall) and
+	// whose throw leaves it.
+	for _, c := range []struct{ caller, callee string }{{"narrows", "narrow"}, {"calls", "hasCall"}} {
+		cl := uintptr(unsafe.Pointer(jitGlobalClosureForTest(r, c.callee)))
+		if !jitInlinedHas(inlined[c.caller], cl) {
+			t.Errorf("%s inlined %v, not %s (%#x)", c.caller, inlined[c.caller], c.callee, cl)
+		}
 	}
 	// Sources of other shapes, and a getter's: exits inside the prologues,
 	// a native callee's and an inlined one's.

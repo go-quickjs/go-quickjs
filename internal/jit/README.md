@@ -3601,6 +3601,19 @@ been built generic, Go making it at every turn. In an inlined callee,
 whose guards Go finishes the frames of, the last check is a host exit at
 the call, Go making it.
 
+**Calls from inlined frames.** A callee's every call is inlined in it,
+made natively by an instruction of its own, or left to an exit seldom
+taken; a built-in native code makes with no frame of the callee's -- a
+push, a pop, a construction from a pool (`ssa.CallSite`'s `Push`, `Pop`,
+`Alloc`) -- is also made from the inlined frame (`frameCall`, the frame's
+`calls`), its result kept in a keep cell taken as the inlining is decided,
+as a root's call's is: its checks, failing, leave the inlined level as any
+of its exits does, Go finishing its frame (`InlineState`). Such a callee
+had not been inlined at all -- DeltaBlue's `OrderedCollection` methods,
+each a push, a pop or a `new Array` -- and its caller called it natively.
+A call of a function from an inlined frame is not made yet: the callee is
+refused.
+
 Native call descriptions are read-only, shared by repeated asks and builds,
 including from a background snapshot. The builder copies a description
 only where it omits an unneeded receiver coercion.

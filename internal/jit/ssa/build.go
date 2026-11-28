@@ -4624,6 +4624,17 @@ type frame struct {
 	given    bool
 	givenPC0 int
 	callee   *Value
+	// calls are an inlined callee's calls native code makes from its
+	// frame, by PC, each with the keep cell of its result (frameCall).
+	calls map[int]frameCall
+}
+
+// frameCall is a call an inlined callee makes natively from its frame
+// (frame's calls): its sites, and the keep cell its result is kept in,
+// taken as the inlining is decided, as a root's call's is (plan).
+type frameCall struct {
+	sites []*CallSite
+	keep  int
 }
 
 // givenPath is the path of a frame inlined at pc in the code of the frame
@@ -5438,6 +5449,10 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				continue
 			}
 			child, ok := b.inlineAt(at, total)
+			if !ok && b.frameCall(fr, at) {
+				// Made natively from the inlined frame.
+				continue
+			}
 			if !ok {
 				return refuse()
 			}
@@ -5471,8 +5486,8 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				}
 			} else if b.nativeHost(at) || b.inlineExit(at) {
 				continue
-			} else {
-				child, _ = b.inlineAt(at, total)
+			} else if child, _ = b.inlineAt(at, total); child == nil && b.frameCall(fr, at) {
+				continue
 			}
 			if child == nil {
 				return refuse()
@@ -5499,6 +5514,33 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	b.f.Inlined = append(b.f.Inlined, site.Closure)
 	b.inlineAccessors(fr, total)
 	return fr, true
+}
+
+// frameCall reports whether native code makes the call at pc in fr, an
+// inlined callee being planned, from fr's frame, and if so plans it (fr's
+// calls), its result's keep cell taken now: a built-in native code makes
+// with no frame of its own -- a push, a pop, a construction from a pool
+// (CallSite's Push, Pop, Alloc) -- whose checks, failing, leave fr's level
+// as any of its exits does (InlineState).
+func (b *builder) frameCall(fr *frame, pc int) bool {
+	if b.cur != fr || fr == b.root || !b.p.Code[pc].Window || b.f.Keeps >= b.f.keepLimit() {
+		return false
+	}
+	sites := b.nativeCalls(pc)
+	if len(sites) == 0 {
+		return false
+	}
+	for _, s := range sites {
+		if !s.Push && !s.Pop && !s.Alloc {
+			return false
+		}
+	}
+	if fr.calls == nil {
+		fr.calls = map[int]frameCall{}
+	}
+	fr.calls[pc] = frameCall{sites: sites, keep: b.f.Keeps}
+	b.f.Keeps++
+	return true
 }
 
 // inlineAsked is what the feedback gave for a call of the root's to
@@ -5683,6 +5725,11 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 			// block after it.
 			blk.Kind = BlockPlain
 			fr.inlined[end].callBlock = blk
+		case b.host(end) && fr.calls[end].sites != nil:
+			// A call native code makes from the frame (frame's calls),
+			// which goes on after it.
+			blk.Kind = BlockPlain
+			b.edge(blk, fr.blockAt[end+1])
 		case b.host(end) || b.unfed(end):
 			blk.Kind = BlockExit
 		default:
@@ -10451,7 +10498,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.inlineCall(blk, pc, fr, gd, state)
 			break
 		}
-		if calls := b.callsAt(pc); calls != nil && b.cur == b.root && in.Window {
+		if calls := b.callsAt(pc); calls != nil && in.Window {
 			b.windowCall(blk, pc, in, calls, gd)
 			break
 		}
@@ -10708,7 +10755,7 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 	f.cache(call).Calls, call.Index = calls, b.callKeepAt(pc)
-	if !calls[0].InstanceOf && !calls[0].TypeOf {
+	if !calls[0].InstanceOf && !calls[0].TypeOf && b.cur == b.root {
 		call.IC.Consumed = b.windowConsumed(pc, in)
 	}
 	if calls[0].Go == GoCall {
@@ -10805,6 +10852,9 @@ func (b *builder) callTables() {
 // callsAt is calls at pc, which is the function's, or an inlined callee's,
 // past the table's end: none.
 func (b *builder) callsAt(pc int) []*CallSite {
+	if b.cur != b.root {
+		return b.cur.calls[pc].sites
+	}
 	if pc < len(b.calls) {
 		return b.calls[pc]
 	}
@@ -10813,6 +10863,10 @@ func (b *builder) callsAt(pc int) []*CallSite {
 
 // callKept is the keep cell of the call at pc, and whether it has one.
 func (b *builder) callKept(pc int) (int, bool) {
+	if b.cur != b.root {
+		c, ok := b.cur.calls[pc]
+		return c.keep, ok
+	}
 	if pc < len(b.callKeeps) && b.callKeeps[pc] != 0 {
 		return b.callKeeps[pc] - 1, true
 	}

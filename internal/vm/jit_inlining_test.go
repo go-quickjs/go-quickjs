@@ -419,8 +419,8 @@ func TestJITClosuresWithKeepsLimited(t *testing.T) {
 // never left there (ssa.Func's HostsLeft, jitRegFeedback's InlineExit):
 // one its own code
 // makes natively, without leaving, which counts nothing -- a substring of
-// one character, an array's push -- is no seldom one, and the callee is
-// not inlined for it. Taken for one, AWFY Json's read, inlined with an exit
+// one character -- is no seldom one, and the callee is not inlined for
+// it; an array's push native code makes from the inlined frame itself. Taken for one, AWFY Json's read, inlined with an exit
 // at its substring, left native code at every call until it was no longer
 // inlined, and taught its own code a polymorphic read it never met. Their
 // own code runs first here, called natively, enough to tell
@@ -463,10 +463,16 @@ func TestJITInlinedExitsOnlyWhereSeldom(t *testing.T) {
 			t.Errorf("%s's calls at %v left native code until they were not inlined", fn, e.notInline)
 		}
 	}
-	for _, c := range []struct{ fn, m string }{{"scan", "next"}, {"keeps", "keep"}} {
-		if m := jitClosureForTest(t, r, `S.prototype.`+c.m); slices.Contains(inlined[c.fn], m) {
-			t.Errorf("%s inlines %s, whose call its own code makes natively, with an exit there", c.fn, c.m)
-		}
+	if m := jitClosureForTest(t, r, `S.prototype.next`); slices.Contains(inlined["scan"], m) {
+		t.Errorf("scan inlines next, whose call its own code makes natively, with an exit there")
+	}
+	// keep's push native code makes from the inlined frame (ssa's
+	// frameCall): inlined, keep leaves nowhere.
+	e := jitNativeForTest(t, r, "keeps")
+	before := e.ssaStats
+	both.agree(t, `keeps(o, 100)`)
+	if st := e.ssaStats; st.hosts != before.hosts || st.guards != before.guards {
+		t.Errorf("keeps(o, 100) left native code: %+v, before %+v", st, before)
 	}
 }
 

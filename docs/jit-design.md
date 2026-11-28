@@ -1870,7 +1870,14 @@ compile headroom.
 - **Builds:** polymorphic inlining with the calibrated sizes, the frame
   room checked once at entry; W2, OSR compiled apart, then peeling with a
   loop-effects summary and `licm`; W3, facts across the CFG, load
-  elimination and store forwarding.
+  elimination and store forwarding. Missing from the plan and added to
+  it, P4: calls made natively from inlined frames -- built-ins first,
+  then functions -- the depth bounded as V8's nesting is rather than at
+  three, and recursion refused only where it is direct. A callee had
+  been inlined only where every call in it was inlined too, which kept
+  DeltaBlue's `OrderedCollection` methods and Richards' and RayTrace's
+  targets out of their callers; the first step, the built-ins, has
+  landed.
 - **Gain:** the composite +5 / +8 / +11%; at the middle DeltaBlue 1.33x,
   EarleyBoyer 1.44x with stage 3, Richards 1.12x, NavierStokes and Crypto
   1.07x. Polymorphic inlining alone is +2.5 to 5%; the rest is the loops
