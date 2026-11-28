@@ -1941,7 +1941,21 @@ compile headroom.
   call's, as V8's JSInliningHeuristic keeps one set of candidates; and a
   polymorphic call judges each function alone, inlining those that may
   be and calling the others natively past their checks (B2), where any
-  one not inlinable had kept all from being inlined.
+  one not inlinable had kept all from being inlined. Counted, not timed:
+  Typescript's inlined bytes are level at depth 50 and depth 3 (172 to
+  178 KB a run, 176 to 181 KB), as they were with the calls from inlined
+  frames alone, because the 920-byte budget binds in only 26 to 32 of its
+  some 1,100 compiles: the order decides what those few compiles take,
+  not the total. At depth 50 its frames reach ten deep. Its inlined bytes
+  a run are 169 to 171 KB, against 176 KB before the queue, and its SSA
+  values a compile level (446 to 449 built, 392 to 394 optimized, against
+  450 and 393). Its compiles ask Inline 40% less, each call once.
+  Richards' schedule inlines two of task.run's four targets in its
+  inlined TCB.run, where it inlined none. Of the other two, IdleTask.run
+  makes a call it has never made, which an inlined frame cannot make as a
+  call of Go; it is to be an exit there, as V8's call with no feedback is a
+  soft deoptimization. WorkerTask.run has a loop and calls outside it,
+  which the loop rule (maxInlineLoop) refuses.
   Kept as an interim: a callee its native caller calls often, at least
   0.05 of the caller's invocations, is compiled at once for it
   (`jitRegCalledOften`), not by its own budget. It is kept for the shape
