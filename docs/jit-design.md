@@ -2058,8 +2058,17 @@ compile headroom.
   `-jitcompile 10` Typescript -9.3%, Mandreel -5.7%, zlib -0.3%, PdfJS
   -30.1% (136 compiles to 117), Gameboy -9.2%, no phase over +10%. The
   entries' change alone was PdfJS -3.1%, Gameboy -1.7%, Typescript
-  +0.2%. Projected for the stage: the composite +5 / +8 / +11%, which
-  W2 and W3 are to make.
+  +0.2%. Then element reads' typed array types, in a lattice byte of
+  their own the first compile reads: over the 69 micro-benchmarks of
+  typed arrays and DataViews, steady state 0.989 of the base by the
+  geomean (none 3% slower at every placement), their first rounds in
+  fresh processes 0.991 (typed_i64_write -14.2%, typed_u64_write -16.5%,
+  reads -0.1% to -2.6%); the interpreter level over 111 tests (1.000);
+  the gate's five's first runs in the background Richards -1.3%,
+  DeltaBlue +3.3%, Crypto +1.4%, RayTrace -0.2%, NavierStokes +2.2%. Their
+  gain is mainly in what no longer leaves: Gameboy's native type
+  learnings 99 to 2 a run, PdfJS's 14 to none. Projected for the stage:
+  the composite +5 / +8 / +11%, which W2 and W3 are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:
