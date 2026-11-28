@@ -1537,8 +1537,12 @@ func solveCode(c *config, syms *symtab, v map[string]int, verbose bool) (bool, e
 		want := minWidth + (width+delta-minWidth)%codeMod
 		// Keep the recorded page when the pad can absorb the change.
 		// Wrapping a growing pad at 4 KB would move every later anchor
-		// back a page even though its original address is reachable.
-		if exact := int64(width) + int64(it.a.at) - int64(it.at.addr+shift); it.a.at != 0 && exact >= int64(minWidth) {
+		// back a page even though its original address is reachable. Code
+		// before the pad that shrank past what the pad can grow by leaves
+		// the page out of reach: the pad wraps, and -pages records the
+		// page the anchor is then on.
+		if exact := int64(width) + int64(it.a.at) - int64(it.at.addr+shift); it.a.at != 0 && exact >= int64(minWidth) &&
+			(exact-slot/2-base+perStore/2)/perStore <= maxStores {
 			want = uint64(exact)
 		}
 		if want == width {

@@ -173,7 +173,10 @@ concurrently.
   against each other, read-only data -- docs/optimizing.md ("The layout
   lock") lists, with how to add an anchor or a position for code that needs
   one. A pad only grows, so a change that moves an anchor back costs up to
-  4 KB of pad.
+  4 KB of pad -- or, where the code before the anchor shrinks by more than
+  its pad can grow, the pad wraps at 4 KB, and `layoutpad -pages` records
+  the anchor's page as the page lower it is then on, its offsets modulo
+  4 KB and 64 kept.
 - The small functions the hot paths call are worth what the inliner makes
   of them: Go inlines a function of cost 80 or less, and a change that
   grows one past it -- or grows what it inlines -- turns a few instructions

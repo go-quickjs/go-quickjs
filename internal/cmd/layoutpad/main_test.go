@@ -407,3 +407,53 @@ func TestJITConfigsAtPlainTargets(t *testing.T) {
 		t.Fatal("no configuration with the JIT")
 	}
 }
+
+// Code before a pad that shrank past what the pad can grow by leaves the
+// anchor's recorded page out of reach: the pad wraps at 4 KB, as without
+// a recorded page, the anchor keeping its offsets modulo 4 KB and 64, and
+// -pages records the page it is then on, lower than the one recorded.
+// The XJ anchor so lost 9.4 KB when the facts' walk's maps went.
+func TestSolveCodeWrapsPastRoom(t *testing.T) {
+	clear(leverBefore)
+	l, _ := leverByName("J")
+	const target, recorded = 0x340, 0x100340
+	c := &config{anchors: []anchor{{lever: "J", symbol: "anchor", target: target, at: recorded}}}
+	// A pad of 1,900 stores; the code before it 0x1100 bytes shorter
+	// than when the page was recorded, which keeping the page would take
+	// a pad of about 2,500 stores to make up.
+	const k, size = 1900, 1900*perStore + 64
+	width := roundUp(size, slot)
+	at := uint64(recorded - 0x1100)
+	syms := &symtab{byName: map[string]symbol{
+		l.pad:    {addr: at - width, size: size},
+		"anchor": {addr: at},
+	}}
+	// Solved as the tool solves it, build by build: each pad's code a
+	// whole number of slots, and a store perStore bytes.
+	v := map[string]int{"J": k}
+	now := at
+	for range 8 {
+		changed, err := solveCode(c, syms, v, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !changed {
+			break
+		}
+		padSize := uint64(int64(size) + int64(v["J"]-k)*perStore)
+		now = at - width + roundUp(padSize, slot)
+		syms.byName[l.pad] = symbol{addr: at - width, size: padSize}
+		syms.byName["anchor"] = symbol{addr: now}
+	}
+	if v["J"] >= k || v["J"] > maxStores {
+		t.Fatalf("stores %d, want fewer than %d: the pad wraps", v["J"], k)
+	}
+	if now%codeMod != target || now%64 != target%64 {
+		t.Fatalf("anchor at %#x: offsets %#x and %#x, want %#x and %#x", now, now%codeMod, now%64, target, target%64)
+	}
+	syms.byName["anchor"] = symbol{addr: now}
+	setPages(c, syms)
+	if got := c.anchors[0].at; got != now || got/codeMod >= recorded/codeMod {
+		t.Fatalf("recorded %#x, want %#x, a page below %#x", got, now, uint64(recorded))
+	}
+}
