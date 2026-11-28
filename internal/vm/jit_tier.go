@@ -447,11 +447,12 @@ func jitRegInvoked(cl *closure, life *jitEntry) int64 {
 // code learned (regCallSites): compiled for that alone, a function of host
 // operations is worth its code. A call of a callee is native where the
 // callee is cl's function itself, has no code and is not warming -- the
-// native call compiles it (jitRegNativeCallee) -- or has code that native
-// callers call: not code they call no more (notNative), whose calls native
-// code Go entered would make through Go, as the interpreter makes them
-// itself -- AWFY's Json's readChar, all of whose calls are of read, which
-// leaves for Go at each substring.
+// native call compiles it (jitRegNativeCallee) -- is a leaf with no code,
+// which the native call compiles however its runs warmed it, or has code
+// that native callers call: not code they call no more (notNative), whose
+// calls native code Go entered would make through Go, as the interpreter
+// makes them itself -- AWFY's Json's readChar, all of whose calls are of
+// read, which leaves for Go at each substring.
 func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 	native := func(callee *closure) bool {
 		if callee == nil || callee.fn == cl.fn {
@@ -460,6 +461,13 @@ func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 		l := r.jit.regLearned[r.jitRegKeyOf(callee)]
 		if r.jitRegHas(callee) {
 			return l == nil || !l.notNative
+		}
+		if c := callee.reg; c != nil && c.leaf != regLeafNone {
+			// A leaf, which its native callers' first ask compiles
+			// whatever it warmed (jitRegNativeCalleeN): the Go table's
+			// calls of it at a polymorphic site, made with a frame,
+			// warm it where the native handlers' calls do not.
+			return callee.closureCode != nil && !callee.closureCode.jitRegRefused
 		}
 		return l == nil || !l.warming && !l.invalid
 	}
