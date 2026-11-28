@@ -12657,6 +12657,17 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.MovZX8(scratchA, scratchA)
 		c.setG(v, scratchA)
 	case ssa.OpFrameRoom:
+		if v.Key == ssa.FrameRoomLevels {
+			// The contexts alone, the slots' room the VM's (ssa.Func's
+			// FrameRoom).
+			c.a.Load(scratchA, regCtx, abi.OffLevel)
+			c.a.OpImm(amd64.Add, scratchA, int32(v.Const.Bits), true)
+			c.a.Load(scratchB, regCtx, abi.OffBounds)
+			c.a.Load(scratchB, scratchB, abi.OffBoundsLevelLimit)
+			c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+			guard.jump(amd64.CondAE)
+			break
+		}
 		c.a.MovRR(scratchA, regStack)
 		c.a.Load(scratchB, regCtx, abi.OffStackBase)
 		c.a.Op(amd64.Sub, scratchA, scratchB, true)

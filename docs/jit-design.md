@@ -1888,7 +1888,13 @@ compile headroom.
   `QJS_JIT_STRESS`.
 - **Takes up:** performance-plan.md's "Inlining sizes calibrated to V8's
   bytecode".
-- **Status:** not started.
+- **Status:** under way. Landed: the sizes, a callee's estimated bytes of
+  V8's bytecode at Turbofan's bounds (460, 920, 30 small and counted
+  apart, the budget's fifth to spare, candidates by frequency over
+  size); the frame's room checked once, at register code's start, its
+  slots kept below the stack's end native calls check against and its
+  contexts one check. Polymorphic sites and calls from inlined frames to
+  come. Not measured yet.
 
 ### Stage 5: the baseline tier
 

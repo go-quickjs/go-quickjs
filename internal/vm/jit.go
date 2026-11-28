@@ -1371,6 +1371,11 @@ type jitState struct {
 	// register code, or a call in tail position, checks the room for the
 	// callee's window alone, a constant, and its code's frame fits past it.
 	regRoom uint64
+	// regLevels is the most contexts past its own any register code
+	// compiled makes its inlined frames in at an exit (jitRegEntry's
+	// inlineLevels), which only its start checks: the contexts past every one
+	// native code runs in are kept that far (jitShrinkContexts).
+	regLevels int
 	// regLevelsFound counts the levels of native calls Go found the code
 	// of and pinned (jitRegLevelAt): the work a call of Go from a native
 	// callee's code does for the levels below it.

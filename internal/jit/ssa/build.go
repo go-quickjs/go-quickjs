@@ -3684,6 +3684,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan) (*Fu
 	if b.atomicErr != nil {
 		return nil, calledPlan{}, false, b.atomicErr
 	}
+	b.roomAtStart()
 	bigLeafSites(f)
 	f.slotCount = b.nslots
 	if len(b.inlined) != 0 {
@@ -3705,6 +3706,61 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan) (*Fu
 	return b.f, found, provisional, nil
 }
 
+// roomAtStart checks the room the code's exits need past its frame once,
+// at register code's start, where a call enters it, instead of before
+// each inlined callee and loop that needs it: the room past the
+// operands' first slot for the inlined frames and the loops' slots,
+// which an exit writes there (OpFrameRoom's Index), becomes the Func's
+// FrameRoom, which the VM keeps below the end of the stack every call
+// checks against and checks at every entry it makes; and the contexts
+// past the frame's own an exit inside the inlined frames makes them in
+// (OpFrameRoom's Const) become its FrameLevels, checked by one
+// OpFrameRoom of contexts alone after the start's poll, which leaves to
+// Go there, nothing done yet, and checked by the VM at every other entry.
+// A start that is a loop's header, which has no such poll, keeps the
+// checks where they are; so does code that suspends, a generator's or an
+// async function's, whose resumptions native code enters past its start
+// (Func's GenEntry).
+func (b *builder) roomAtStart() {
+	poll := b.startPoll
+	if poll == nil {
+		return
+	}
+	for _, in := range b.root.p.Code {
+		if in.Op == ir.Host && (in.Suspend || in.Await) {
+			return
+		}
+	}
+	f := b.f
+	room, levels := 0, 0
+	for _, blk := range f.Blocks {
+		values := blk.Values[:0]
+		for _, v := range blk.Values {
+			if v.Op != OpFrameRoom {
+				values = append(values, v)
+				continue
+			}
+			room = max(room, v.Index)
+			if v.Key != 1 {
+				levels = max(levels, int(max(v.Const.Bits, 1)))
+			}
+		}
+		blk.Values = values
+	}
+	f.FrameRoom, f.FrameLevels = room, levels
+	if levels == 0 {
+		return
+	}
+	blk := poll.Block
+	at := slices.Index(blk.Values, poll)
+	v := f.newValue(blk, OpFrameRoom, None)
+	// newValue appended it: after the poll instead.
+	blk.Values = slices.Insert(blk.Values[:len(blk.Values)-1], at+1, v)
+	v.Key, v.Const = FrameRoomLevels, ir.Value{Bits: uint64(levels)}
+	v.Aux, v.State = int(ir.HostExit), poll.State
+	v.State.addUse()
+}
+
 // makesClosure reports whether p makes a closure (ir.Closure) where it
 // runs.
 func makesClosure(p *ir.Program) bool {
@@ -3720,6 +3776,9 @@ type builder struct {
 	// inlineAsked are InlineCalls' answers, each program's once a build
 	// (inlineCallsOf).
 	inlineAsked []inlineAnswer
+	// startPoll is register code's start's poll, where a call enters it
+	// (OpPoll), which the frame room is checked after (roomAtStart).
+	startPoll *Value
 	// stepOn is the register a register loop's step writes, by the block
 	// where its loop goes on, which assigns it there (iterStep).
 	stepOn map[*Block]stepDef
@@ -8285,6 +8344,7 @@ func (b *builder) fill(blk *Block) {
 		// memory limit as the interpreter's calls are.
 		v := b.f.newValue(blk, OpPoll, None)
 		v.Aux, v.State = int(ir.HostExit), b.state(blk, 0)
+		b.startPoll = v
 	}
 	// BigInt operators made on their low bits end in their block (wraps).
 	b.region, b.words = nil, nil

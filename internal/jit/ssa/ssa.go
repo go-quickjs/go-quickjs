@@ -320,7 +320,10 @@ const (
 	// for an inlined callee's frame, and its callers' if they are inlined
 	// too, which an exit inside it writes there (InlineState). With Key 1,
 	// only the slots: room for the homes of objects the code does not make
-	// (escape.go), which an exit writes there, and no context.
+	// (escape.go), which an exit writes there, and no context; with Key
+	// FrameRoomLevels, only the contexts: the one check at register code's
+	// start (roomAtStart), whose slots the VM keeps room for (Func's
+	// FrameRoom).
 	OpFrameRoom // -> none
 	// OpTailRoom guards that a call in tail position is made where the
 	// stack is shallow (abi.Bounds' TailLevel): deeper, Go makes it,
@@ -1188,6 +1191,10 @@ type GenResume struct {
 	Place, Sent int
 }
 
+// FrameRoomLevels is OpFrameRoom's Key where it checks the contexts alone
+// (roomAtStart).
+const FrameRoomLevels = 2
+
 // Func is a function in SSA form.
 type Func struct {
 	// Kinds is, for typed code, its slots' kinds (ir.Program's Kinds),
@@ -1362,6 +1369,14 @@ type Func struct {
 	// Go makes the objects of: 0 for none. The frame takes them, as it
 	// takes its loops' slots (LoopsEnd), its callees' frames past them.
 	HomesEnd int
+	// FrameRoom is the room in slots past the operands' first that the
+	// code's exits write the inlined frames and the loops' slots to, and
+	// FrameLevels the contexts past its own they make them in, which the
+	// code checks once, at its start (roomAtStart): the VM keeps FrameRoom
+	// below the end of the stack native calls check their room against, and
+	// checks both where it enters the code elsewhere. 0 for code that checks
+	// them where they are needed.
+	FrameRoom, FrameLevels int
 	// slotCount is how many slots the build numbered: the function's, its
 	// inlined callees', its loops' (the builder's nslots), past which
 	// homes are (escape.go).

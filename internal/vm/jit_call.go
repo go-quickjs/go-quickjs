@@ -227,7 +227,8 @@ func (l *jitLink) regSet(s *jitState, e *jitRegEntry) {
 		l.body = e.code.TailEntry()
 	}
 	l.frame = max(l.frame, uint64(e.p.Regs+e.scratch+e.frame))
-	if room := uint64(e.scratch + e.frame); room > s.regRoom {
+	s.regLevels = max(s.regLevels, e.inlineLevels)
+	if room := uint64(e.scratch + e.pastWindow()); room > s.regRoom {
 		// Room for its frame past its window below every context's
 		// StackEnd before any native caller calls it.
 		s.regRoom = room
@@ -2666,9 +2667,11 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 		if s.ssaCtxs[levels[n-1].ctx].ExitKind != abi.ExitPoll {
 			r.jitRegUnwound(levels[n-1].e)
 		}
-		// A call from the last context, which the contexts, not the frames
-		// the VM allows, limited: more of them.
-		if l := &levels[n-1]; l.ctx == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && s.ssaCtxs[l.ctx].ExitKind == abi.ExitHost {
+		// A call from the last context, or a start whose inlined frames'
+		// contexts were past it (ssa.Func's FrameLevels), which the
+		// contexts, not the frames the VM allows, limited: more of them.
+		if l := &levels[n-1]; (l.ctx == len(s.ssaCtxs)-1 || l.e.inlineLevels != 0 && l.ctx+l.e.inlineLevels >= len(s.ssaCtxs)) &&
+			s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && s.ssaCtxs[l.ctx].ExitKind == abi.ExitHost {
 			r.jitGrowContexts()
 		}
 	}

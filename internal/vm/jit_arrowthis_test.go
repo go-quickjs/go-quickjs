@@ -104,12 +104,16 @@ func TestJITArrowThisInlined(t *testing.T) {
 			t.Errorf("%s inlines %d calls, %d closures not made; want %d, %d", c.name, inlined, called, c.inlined, c.unmade)
 		}
 	}
-	r = jitAgreesForTestWith(t, jitStressConfig{}, arrowThisSetup, arrowThisRounds(true)...)
-	if r.jit.materialized == 0 {
-		t.Error("Go made no closure the code did not make")
-	}
+	jitAgreesForTestWith(t, jitStressConfig{}, arrowThisSetup, arrowThisRounds(true)...)
+	// Go makes the arrows it leaves native code with unmade: at the polls
+	// of the loops they are inlined in, among the exits. Without budgets
+	// the one exit that had left so was an inlined call's check of the
+	// contexts past it, which the code makes at its start now, before
+	// any closure is unmade (ssa's roomAtStart).
 	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
-		jitAgreesForTestWith(t, c, arrowThisSetup, arrowThisRounds(true)...)
+		if r := jitAgreesForTestWith(t, c, arrowThisSetup, arrowThisRounds(true)...); r.jit.materialized == 0 {
+			t.Errorf("%+v: Go made no closure the code did not make", c)
+		}
 	}
 }
 

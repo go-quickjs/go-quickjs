@@ -2205,8 +2205,9 @@ Go makes the object of them, one for each home, which every slot naming it
 is given, the words of others among its properties made too, as V8's
 deoptimizer materializes them (on a register frame, `jitRegMaterialize`).
 The frame takes the homes as it takes its loops' slots (`ssa.Func`'s
-`HomesEnd`), its callees' frames starting past them, and checks the VM's
-stack has room for them where it does not make the object (`OpFrameRoom`).
+`HomesEnd`), its callees' frames starting past them, and the VM keeps the
+room for them wherever the code is entered (the VM's `regRoom`), so that
+the code checks none where it does not make the object.
 
 **Closures the code only calls.** A closure the code makes that nothing uses
 but the code's own calls of it -- `const sq = (x) => x * x + n` called in a
@@ -3203,7 +3204,10 @@ no constant of its function, so the
 contexts' `StackEnd` is the VM's stack's length less the most any register
 code compiled takes past its window (the VM's `regRoom`,
 `jitStackRoom`), raised in every context before a code that takes more is
-callable: its frame fits past any window the check found room for. The
+callable: its frame fits past any window the check found room for. That
+counts the room its exits write its inlined callees' frames and its
+loops' slots to (`ssa.Func`'s `FrameRoom`), so that no inlined call checks
+the stack (see [Inlining](#inlining), "The frame's room"). The
 link's room (`LinkFrame`) is what Go's entries and `enterExit` make. The call's state leaves out the window's
 registers the call consumes (`ssa.Value`'s `Consumes`): those the
 interpreter's frame does not read past the call, normally or at a handler
@@ -3458,7 +3462,9 @@ native past the contexts the runtime started with. So does an exit inside
 inlined frames whose innermost state is in the last context
 (`jitRegInlined`), where an inlined frame's check of the contexts past it
 (`ssa.OpFrameRoom`) found too few: left there at every call, it had had
-the call no longer inlined, and the closures given to the callee made.
+the call no longer inlined, and the closures given to the callee made;
+and Go entering code whose start checks the contexts its inlined frames
+take (`ssa.Func`'s `FrameLevels`) past the last (`jitRegStretch`).
 
 While Go runs beside them, every level's code is held: the cache does not
 drop it until the level is done. A level Go found the code of pins it
@@ -3663,6 +3669,26 @@ is the object the code inlined it for, from its context (`abi.Context`'s
 inside it runs its register instruction whole again (`atomicInstruction`,
 each frame's `readCalls`). Its own calls are asked the same way, of its own
 caches and what its code learned, and inlined in it in turn.
+
+**The frame's room.** An exit inside an inlined callee writes its frame
+past the caller's slots, and Go makes it in a context past the caller's,
+one a level; a loop's slots, a forEach's, are written there too. The code
+checks the room for them once, where a call enters it, not at each inlined
+call (`ssa`'s `roomAtStart`): the slots past the operands' first they take
+(`ssa.Func`'s `FrameRoom`) are kept below the end of the stack every native
+call checks its callee's window against (the VM's `regRoom`), and Go's
+entries check them; the contexts past its own (`FrameLevels`) are one
+check after register code's start's poll, `OpFrameRoom` of the contexts
+alone, which leaves to Go there with nothing done, as the poll does --
+past the deepest context, more are made (`jitRegStretch`), and past the
+frames the VM allows, the interpreter runs the call, as it runs a deeper
+one -- and Go checks them where it enters the code elsewhere, at a loop's
+header or after an instruction it ran, going on in the interpreter where
+they are past the VM's. The contexts past every one native code runs in
+are kept that far when they are given back (`jitShrinkContexts`, the VM's
+`regLevels`). Code whose start is a loop's header, which has no poll there,
+and code that suspends, whose resumptions native code enters past its
+start, check them at each inlined call as before.
 
 A callee that keeps its arguments is inlined too (`forwardInline`). One
 that reads them by index

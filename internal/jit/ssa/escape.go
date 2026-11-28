@@ -2143,15 +2143,14 @@ func chainChecks(f *Func) {
 	}
 }
 
-// take is what o's take becomes: room for its home in the VM's stack, and
-// for a construction's receiver, its constructor's prototype checked as
-// the take checked it; then the words its states name.
+// take is what o's take becomes: for a construction's receiver, its
+// constructor's prototype checked as the take checked it; then the words
+// its states name. Its home's room in the VM's stack is the frame's, past
+// its homes' end (Func's HomesEnd), which the VM keeps room for wherever
+// the code is entered.
 func (e *escaper) take(o *virtual) []*Value {
-	f, call := e.f, o.call
+	call := o.call
 	var vs []*Value
-	room := e.guard(call.Block, call, OpFrameRoom, None)
-	room.Index, room.Key = e.homeAt-f.Locals, 1
-	vs = append(vs, room)
 	if o.site.Receiver {
 		ptr := e.guard(call.Block, call, OpObjectOf, Ptr, call.Args[0])
 		// A prototype replaced since deoptimizes, as V8's code does where a

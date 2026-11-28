@@ -11058,6 +11058,16 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpKept:
 		c.setG(v, c.gpr(arg(1), a64A))
 	case ssa.OpFrameRoom:
+		if v.Key == ssa.FrameRoomLevels {
+			// The contexts alone, as amd64's.
+			c.a.Load(a64A, a64Ctx, abi.OffLevel)
+			c.a.AddImm(a64A, a64A, int64(v.Const.Bits), true)
+			c.a.Load(a64B, a64Ctx, abi.OffBounds)
+			c.a.Load(a64B, a64B, abi.OffBoundsLevelLimit)
+			c.a.Cmp(a64A, a64B, true)
+			guard.jump(arm64.HS)
+			break
+		}
 		c.a.Load(a64B, a64Ctx, abi.OffStackBase)
 		c.a.Op(arm64.Sub, a64A, a64Stack, a64B, true)
 		c.a.ShiftImm(arm64.Lsr, a64A, a64A, 4, true)

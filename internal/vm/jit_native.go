@@ -53,6 +53,14 @@ type jitRegEntry struct {
 	// of the objects it does not make and its loops' slots (ssa.Func's
 	// HomesEnd, LoopsEnd).
 	keeps, scratch, frame int
+	// room is how many slots past the scratch slots its exits write its
+	// inlined frames and loops' slots to, and levels how many contexts past
+	// its own they make them in (ssa.Func's FrameRoom, FrameLevels): its
+	// code checks neither but for the contexts at its start, where its
+	// native callers enter it -- the room is kept below every context's
+	// StackEnd (jitStackRoom) -- and Go checks both where it enters the
+	// code (pastWindow, jitRegStretch).
+	room, inlineLevels int
 	// loops are its loops' headers that it has entries at, by register
 	// pc, sorted: where a frame in the register interpreter goes on in it
 	// by on-stack replacement (loopEntry).
@@ -798,6 +806,7 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	e.p = p
 	e.scratch = f.Scratch
 	e.keeps = f.Keeps
+	e.room, e.inlineLevels = f.FrameRoom, f.FrameLevels
 	if f.HomesEnd != 0 {
 		e.frame = f.HomesEnd - p.Locals
 	}
@@ -832,11 +841,17 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	return sh
 }
 
+// pastWindow is how many slots past its scratch slots e's code may write
+// in a run: its frame's, and the inlined frames' and loops' its exits
+// write (room).
+func (e *jitRegEntry) pastWindow() int { return max(e.frame, e.room) }
+
 // takeShape gives e what sh's entry holds of its code's shape
 // (jitRegShapeOf).
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
 	e.scratch, e.keeps, e.frame = x.scratch, x.keeps, x.frame
+	e.room, e.inlineLevels = x.room, x.inlineLevels
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
 	e.rc, e.at, e.loopMean, e.callsNative = x.rc, x.at, x.loopMean, x.callsNative
@@ -2020,7 +2035,7 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 		}
 		if resume == 0 {
 			ipc = e.ipc(rpc)
-			if e.invalid || e.code == nil || ipc < 0 || !e.code.HasEntry(ipc) || wb+e.p.Regs+e.scratch+e.frame > len(r.stack) {
+			if e.invalid || e.code == nil || ipc < 0 || !e.code.HasEntry(ipc) || wb+e.p.Regs+e.scratch+e.pastWindow() > len(r.stack) {
 				if ne := r.jitRegResumeSeen(f, c, e, rpc); ne != nil {
 					// Compiled again with the entry, gone on in from here.
 					e = ne
@@ -2445,6 +2460,23 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	if idx >= len(s.ssaCtxs)-1 && !r.jitGrowContexts() {
 		s.regEndWhy = "no context"
 		return nil, Undefined, false
+	}
+	if e.inlineLevels != 0 {
+		// The contexts its exits make its inlined frames in, which its
+		// code checks at its start alone (ssa.Func's FrameLevels): more of
+		// them where the contexts, not the frames the VM allows
+		// (jitShareContexts' levelBound), limit them, or the interpreter
+		// goes on.
+		need, bound := uint64(idx+e.inlineLevels), uint64(idx+max(0, r.maxFrames-r.frameDepth))
+		for need >= uint64(len(s.ssaCtxs)) && need < bound {
+			if !r.jitGrowContexts() {
+				break
+			}
+		}
+		if need >= min(uint64(len(s.ssaCtxs)), bound) {
+			s.regEndWhy = "no context"
+			return nil, Undefined, false
+		}
 	}
 	top := s.ctxTop
 	s.ctxTop = idx + 1
@@ -4442,7 +4474,7 @@ func (r *Runtime) RegNativeCall(fnv Value, args []Value, osr bool) RegNativeResu
 		this = r.globalThis
 	}
 	base := r.stackTop
-	if base+int(c.numRegs)+e.scratch+e.frame > len(r.stack) {
+	if base+int(c.numRegs)+e.scratch+e.pastWindow() > len(r.stack) {
 		return plain("no room")
 	}
 	m := min(int(c.params), len(args))

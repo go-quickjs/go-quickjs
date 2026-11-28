@@ -5496,15 +5496,17 @@ func (s *jitState) jitShrinkContexts() {
 	if n <= jitContexts {
 		return
 	}
-	keep := s.ctxTop + 1
+	// Past each, the contexts its code's exits may make its inlined
+	// frames in, checked at its entry alone (jitState's regLevels).
+	keep := s.ctxTop + 1 + s.regLevels
 	for i := s.ctxTop; i < n; i++ {
 		c := s.ssaCtxs[i]
 		if c.Live != 0 {
-			keep = max(keep, i+2)
+			keep = max(keep, i+2+s.regLevels)
 			continue
 		}
 		if c.Locals != nil {
-			keep = max(keep, i+2)
+			keep = max(keep, i+2+s.regLevels)
 			c.Locals = nil
 		}
 	}
