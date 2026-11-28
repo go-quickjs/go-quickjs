@@ -112,20 +112,20 @@ func jitMethodSiteForTest(t *testing.T, r *Runtime, cl *closure) (int, Atom) {
 	return 0, 0
 }
 
-// jitInlineSizeForTest is the length of cl's function in the instructions
-// inlining's bounds count (ssa.MaxInline): its stack form's, or its
-// register code's, converted (jitRegInlineSize).
+// jitInlineSizeForTest is the size of cl's function in the unit inlining's
+// bounds count (ssa.MaxInline): its register code's estimate of V8's
+// bytecode for it (jitRegInlineSize).
 func jitInlineSizeForTest(r *Runtime, cl *closure) int {
 	return jitRegInlineSize(r.regOf(cl))
 }
 
-// jitLongRepeatsForTest is how many times a test's body repeats a
-// statement of n in the stack form's, for a function as long, in the
-// instructions inlining's bounds count, where runtimes with the JIT run
-// register code: a repeat of x=(x*3+1)|0 is four of the stack form's
-// instructions, and two and a half of register code's (jitRegInlineSize).
+// jitLongRepeatsForTest is how many times a test's body repeats
+// x=(x*3+1)|0 for a function of about n bytes of V8's bytecode as inlining
+// counts them (jitRegInlineSize; V8 has 11 a repeat, the estimate 15), so
+// that 600 makes a function past ssa.MaxInline and within
+// ssa.MaxInlineTotal, 602, and 1350 one past both, 1,352.
 func jitLongRepeatsForTest(n int) int {
-	return n * 3 / 2
+	return n / 15
 }
 
 // osrRegHeader is the register pc of the header of the only loop e's

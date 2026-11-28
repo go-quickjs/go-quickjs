@@ -8,15 +8,17 @@ import (
 	"testing"
 	"unsafe"
 
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // TestJITLowerRegAnInstructionAPC holds the lowering of register code to
 // what a snapshot's callee filter takes of it (ssa.MayInlineSize): every
 // register instruction lowers to at least one of the program's -- one it
-// does not reach, or one a fused branch takes, to a Nop -- so that a
-// callee whose register code is longer than an inlined program may be is
-// never inlined, whichever lowering is made of it. The functions are
+// does not reach, or one a fused branch takes, to a Nop -- and its size,
+// inlining's, is its register code's, so that a callee whose register
+// code is larger than an inlined program may be is never inlined,
+// whichever lowering is made of it. The functions are
 // jitSnapAskedSrc's, and with QUICKJS_JIT_CORPUS, Octane's.
 func TestJITLowerRegAnInstructionAPC(t *testing.T) {
 	if !jitSSABackend {
@@ -61,8 +63,12 @@ func TestJITLowerRegAnInstructionAPC(t *testing.T) {
 			if len(p.Code) < n {
 				t.Errorf("%s, lowering %d: %d instructions of %d register ones", cl.fn.Name, kind, len(p.Code), n)
 			}
-			if !ssa.MayInlineSize(n) && !ssa.NeverInlined(p) {
-				t.Errorf("%s, lowering %d: %d register instructions, too many to inline, but its program may be", cl.fn.Name, kind, n)
+			size := jitcompile.InlineSize(c.rc)
+			if p.Size != size {
+				t.Errorf("%s, lowering %d: its program's size is %d, its register code's %d", cl.fn.Name, kind, p.Size, size)
+			}
+			if !ssa.MayInlineSize(size) && !ssa.NeverInlined(p) {
+				t.Errorf("%s, lowering %d: a size of %d, too large to inline, but its program may be", cl.fn.Name, kind, size)
 			}
 		}
 	}

@@ -7862,8 +7862,9 @@ func TestJITSSAPolymorphicStores(t *testing.T) {
 }
 
 // TestJITSSAInlineBudgetCallsNatively: a function with more callees than
-// its budget for inlining holds (ssa's maxInlineTotal) -- twelve of 17
-// instructions, none small -- calls the rest natively, as V8's does,
+// its budget for inlining holds (ssa's maxInlineTotal) -- twelve of 89
+// bytes as inlining counts them, none small -- calls the rest natively, as
+// V8's does,
 // instead of leaving each such call to Go at every iteration -- RayTrace's
 // rayTrace had some 20 such calls.
 func TestJITSSAInlineBudgetCallsNatively(t *testing.T) {

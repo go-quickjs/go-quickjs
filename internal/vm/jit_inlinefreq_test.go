@@ -5,6 +5,8 @@ package vm
 import (
 	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // jitFreqBothForTest is jitBothForTest with the JIT's own thresholds, so
@@ -67,22 +69,19 @@ func TestJITInlinesFrequentCalls(t *testing.T) {
 	}
 }
 
-// Inlining's budget goes to the calls made most often, as V8's
-// JSInliningHeuristic takes its candidates by frequency: pick's five calls
-// of callees of 44 instructions, four of which the budget (192) holds, are
-// made once at each invocation but b0's, the first, made one in four; it is
-// the one not inlined. In the order of their PCs, b0 had been.
+// Inlining's budget goes to the calls that save the most for it, as V8's
+// JSInliningHeuristic takes its candidates by frequency over size: pick's
+// five calls of callees of 207 bytes (ssa's inlineSize), four of which the
+// budget (920, each with a fifth to spare) holds, are made once at each
+// invocation but b0's, the first, made one in four; it is the one not
+// inlined. In the order of their PCs, b0 had been.
 func TestJITInlinesByFrequency(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	jitNativeCountsForTest(t)
 	inlined := jitInlinedForTest(t)
-	body := `return (o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b) * (o.a + o.c)`
-	// The register form's program of the same body counts 35 of the
-	// budget's instructions (ssa's inlineSize), five of which it holds:
-	// one of 45, as long as the stack form's 44 is to its budget.
-	body = `return (o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b) * (o.a + o.c) + (o.b ^ o.c) - (o.a & o.b)`
+	body := `return ((o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b)) ^ ((o.b + o.c * 5 - o.a) * (o.c - o.b) + (o.a ^ o.b) - (o.b | o.a) * o.c)`
 	both := jitFreqBothForTest(t, `
 		function b0(o) { `+body+` }
 		function b1(o) { `+body+` }
@@ -99,6 +98,9 @@ func TestJITInlinesByFrequency(t *testing.T) {
 		var p = {a: 3, b: 2, c: 7}`)
 	both.agree(t, `drive(2000, p)`, `drive(500, p)`)
 	r := both.jit
+	if n := jitInlineSizeForTest(r, jitGlobalClosure(r, "b0")); n*42 > ssa.MaxInlineTotal*10 || n*52 <= ssa.MaxInlineTotal*10 {
+		t.Fatalf("b0 is %d bytes: want four, not five, within the budget", n)
+	}
 	if got := jitInlinesForTest(t, r, inlined, "pick", `b0`, `b1`, `b2`, `b3`, `b4`); got[0] != 0 || got[1] != 1 || got[2] != 1 || got[3] != 1 || got[4] != 1 {
 		t.Errorf("pick inlines b0 to b4 %v times, want 0, 1, 1, 1, 1", got)
 	}

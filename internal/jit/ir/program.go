@@ -847,6 +847,11 @@ type Program struct {
 	// at each of a build's asks to inline it (ssa's InlineCalls). A
 	// program made otherwise is checked wherever it is built.
 	Checked bool
+	// Size is, for register code's program, the function's size in the
+	// unit inlining's bounds count, estimated bytes of V8's bytecode for
+	// it (the compile package's InlineSize); ssa's inlineSize counts a
+	// slot program's instructions instead.
+	Size int
 }
 
 // PrologueAt reports whether a frame at pc, its operands depth deep, has

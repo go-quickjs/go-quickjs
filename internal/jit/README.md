@@ -799,8 +799,8 @@ deoptimizations, what its runs did -- is its `regLearned` entry
 (`jitReg`). A callee native callers call that has no code is compiled at
 their first call of it through Go (`jitRegNativeCallee`): they make no
 sample of it. But one too long to inline (`ssa.MaxInline`, against its
-register code's length scaled, `jitRegInlineSize`, to the unit of the
-stack bytecode the front end once made, which the limits were set in) that
+register code's size, `jitRegInlineSize`, the bytes of V8's bytecode it
+estimates, which the limits count) that
 is warming up, its budget begun and
 not spent or not begun -- run fewer times than its first compile takes --
 and not refused for host operations alone (`jitRegLongWarming`), is compiled
@@ -3557,14 +3557,30 @@ including from a background snapshot. The builder copies a description
 only where it omits an unneeded receiver coercion.
 
 **What the builder takes.** What a function inlines is bounded by size
-alone, as V8's JSInliningHeuristic bounds it, never by a count of calls: a
-callee's instructions, a budget of all a function inlines, which the calls
-made most often get first, and past it only small callees (`ssa`'s
-`maxInlineTotal`, `maxInlineSmall`), as deep as `maxInlineDepth`. The
-bounds were set in the front end's stack instructions, measured against
-V8's bytecode; register code's lowering has 0.85 of them for the same
-function, the median of Are We Fast Yet's functions of unique names, so a
-register instruction counts 20/17 of one (`ssa`'s `inlineSize`). How often
+alone, as V8's JSInliningHeuristic bounds it, never by a count of calls,
+and in its unit, bytes of V8's bytecode, at Turbofan's bounds: a callee
+of at most 460 (`ssa`'s `maxInline`, V8's `max_inlined_bytecode_size`);
+a budget of 920 for all a function inlines (`maxInlineTotal`,
+`max_inlined_bytecode_size_cumulative`), which a callee is taken into
+only where it holds its size with a fifth to spare (`inlineReserve`,
+`reserve_inline_budget_scale_factor`), so that the small callees it
+exposes are inlined too; and past it small callees, of 30 bytes or less
+with the callees inlined in them (`maxInlineSmall`,
+`max_inlined_bytecode_size_small`), counted apart, up to 30,000 of them
+(`maxInlineSmallTotal`, `max_inlined_bytecode_size_small_total`), as
+deep as `maxInlineDepth` (`ssa`'s `inlineBudget`). A callee is judged
+whole, with the callees inlined in it, as V8 judges a candidate with the
+bytecode its code inlines. A callee's size is its register code's
+estimate of its V8 bytecode's length, each operation the bytes V8's
+interpreter emits for it on the average (`compile.InlineSize`,
+`ir.Program`'s `Size`) -- an accumulator machine's Ldar and Star around
+it, a constant folded into its user, a fused step and branch V8's step,
+test and JumpLoop -- fitted to V8 14.6's lengths for the functions of Are
+We Fast Yet, Octane and the micro-benchmarks, half of which it has
+within 7%; a typed callee is measured by its function's ordinary code.
+The calls get the budget in the order of what they save for what they
+spend, a call's frequency over its callee's size, the largest first, as
+V8 orders its candidates (`inlineOrder`). How often
 is V8's call frequency where the feedback knows it (`Frequency`): a call
 made less often than `ssa.MinInliningFrequency` (0.05, V8's
 `min_inlining_frequency` as V8 runs: the flag's 0.15 is lowered to 0.05
@@ -3577,9 +3593,8 @@ JSInliningHeuristic asks the frequency before it forces a small function in,
 Turbofan being the optimizing compiler Node runs (the exemption of a small
 callee at a cold call is Turbolev's, which Node does not run); the
 frequencies are known once the function has run 59 times
-(`jitCountsEnough`); the most frequent come
-first, a call whose frequency is not known taken as made once outside the
-loops and more often inside one (`ssa`'s `inlineOrder`). Register code's
+(`jitCountsEnough`); a call whose frequency is not known is taken as made
+once outside the loops and more often inside one (`ssa`'s `inlineOrder`). Register code's
 frequencies are what the feedback dispatcher counted (see
 [Feedback](#feedback)). A callee's
 throw, or a call its own code has never been seen to make, does not keep it
@@ -3591,7 +3606,7 @@ definitions asked of the root alone, a callee's literal inlined in a loop
 had left native code at its first field at every call.
 
 **Callees with loops.** A callee with a loop is inlined where it is small --
-at most 24 instructions (`ssa`'s `maxInlineLoop`) -- and leaves nothing to
+at most 62 bytes (`ssa`'s `maxInlineLoop`) -- and leaves nothing to
 Go anywhere (`smallLoop`): a search of a short list, three property reads
 and a compare a turn, a few turns a call, costs about what a native call's
 sequence and entry do, and adds little code where it is inlined. That holds
@@ -3974,8 +3989,8 @@ holds, not a compile's working memory, which is linear in the function's
 size as what it holds is (`TestJITCompileLinear`): some 131,000
 instructions are compiled at the default budget, 16,000 at 8 MiB,
 whatever their slots. The estimate counts the register code's
-instructions, scaled as inlining's bounds are (`jitRegInlineSize`) to the
-unit the shares were measured in, and its registers.
+instructions, each 20/17 of one of the stack bytecode the front end once
+made, the unit the shares were measured in, and its registers.
 
 **Hints.** A template's hint, a slot of the cache's hint table (not a
 pointer), names its function's link for generic calls, which native code

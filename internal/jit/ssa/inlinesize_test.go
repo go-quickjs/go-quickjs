@@ -1,15 +1,20 @@
 package ssa
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
+	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
 // inlineSizeProgram is a straight program of n instructions, the last a
-// return: register code's (Origin, Regs) where reg says, a slot program
-// otherwise.
-func inlineSizeProgram(n int, reg bool) *ir.Program {
+// return: register code's (Origin, Regs) of size bytes where size is
+// positive, a slot program otherwise.
+func inlineSizeProgram(n, size int) *ir.Program {
 	p := &ir.Program{Locals: 3}
 	for i := range n - 1 {
 		p.Code = append(p.Code, ir.Instruction{Op: ir.Binary, Operator: ir.Add, Left: ir.Slot(0), Right: ir.Slot(1), Dest: 2})
@@ -17,45 +22,190 @@ func inlineSizeProgram(n int, reg bool) *ir.Program {
 	}
 	p.Code = append(p.Code, ir.Instruction{Op: ir.Return, Left: ir.Slot(2)})
 	p.Maps = append(p.Maps, ir.StateMap{PC: uint32(n - 1)})
-	if reg {
+	if size > 0 {
 		p.Regs = 3
 		for i := range n {
 			p.Origin = append(p.Origin, uint32(i))
 		}
+		p.Size = size
 	}
 	return p
 }
 
-// Inlining's bounds are in the unit of an instruction of the stack
-// bytecode they were measured in, which a slot program's instructions
-// count one each; a register program's count 20/17 each (inlineSize): the
-// largest callee inlined is 48 slot instructions or 41 register ones, the
-// largest small one 10 or 8.
+// Inlining's bounds are bytes of V8's bytecode: a register program's size
+// is its estimate of them (ir.Program's Size), whatever its instructions;
+// a slot program's instructions count 2.6 each, as the stack bytecode's
+// the bounds were first set in: the largest callee inlined is V8's 460
+// bytes, 177 slot instructions, the largest small one V8's 30 bytes.
 func TestInlineSizeRegister(t *testing.T) {
 	for _, c := range []struct {
-		n    int
-		reg  bool
-		size int
-		ok   bool
+		n, bytes int
+		size     int
+		ok       bool
 	}{
-		{48, false, 48, true}, {49, false, 49, false},
-		{41, true, 48, true}, {42, true, 49, false},
-		{8, true, 9, true}, {9, true, 11, true},
+		{177, 0, 460, true}, {178, 0, 463, false},
+		{10, maxInline, maxInline, true}, {10, maxInline + 1, maxInline + 1, false},
+		{60, 30, 30, true},
 	} {
-		p := inlineSizeProgram(c.n, c.reg)
+		p := inlineSizeProgram(c.n, c.bytes)
 		if err := p.Validate(); err != nil {
-			t.Fatalf("%d instructions, register %v: %v", c.n, c.reg, err)
+			t.Fatalf("%d instructions, %d bytes: %v", c.n, c.bytes, err)
 		}
 		if got := inlineSize(p); got != c.size {
-			t.Errorf("%d instructions, register %v: size %d, want %d", c.n, c.reg, got, c.size)
+			t.Errorf("%d instructions, %d bytes: size %d, want %d", c.n, c.bytes, got, c.size)
 		}
 		if _, ok := InlineCalls(p); ok != c.ok {
-			t.Errorf("%d instructions, register %v: inlinable %v, want %v", c.n, c.reg, ok, c.ok)
+			t.Errorf("%d instructions, %d bytes: inlinable %v, want %v", c.n, c.bytes, ok, c.ok)
 		}
 	}
-	// Past a function's budget, a small callee only: 8 register
-	// instructions are, 9 are not.
-	if small, big := inlineSize(inlineSizeProgram(8, true)), inlineSize(inlineSizeProgram(9, true)); !inlineFits(maxInlineTotal, small) || inlineFits(maxInlineTotal, big) {
-		t.Errorf("past the budget: 8 register instructions fit %v, 9 %v; want true, false", inlineFits(maxInlineTotal, small), inlineFits(maxInlineTotal, big))
+	// Past a function's budget, a small callee only: 30 bytes are, 31 are
+	// not; and small callees are counted apart, so that they leave the
+	// budget to the others.
+	full := inlineBudget{inlined: maxInlineTotal, all: maxInlineTotal}
+	if small, big := inlineSize(inlineSizeProgram(4, 30)), inlineSize(inlineSizeProgram(4, 31)); !full.fits(small) || full.fits(big) {
+		t.Errorf("past the budget: 30 bytes fit %v, 31 %v; want true, false", full.fits(small), full.fits(big))
+	}
+	var b inlineBudget
+	before := b
+	b.add(30)
+	if !b.take(before) || b != (inlineBudget{small: 30, all: 30}) {
+		t.Errorf("a small callee taken as %+v, want it counted apart", b)
+	}
+	// A callee is taken where the budget holds a fifth more than its size
+	// (inlineReserve): 766 bytes of 920, not 767.
+	for _, c := range []struct {
+		n  int
+		ok bool
+	}{{766, true}, {767, false}} {
+		var b inlineBudget
+		if b.fits(c.n) != c.ok {
+			t.Errorf("%d bytes fit %v, want %v", c.n, b.fits(c.n), c.ok)
+		}
+		before := b
+		b.add(c.n)
+		if b.take(before) != c.ok {
+			t.Errorf("%d bytes taken %v, want %v", c.n, !c.ok, c.ok)
+		}
+	}
+	// A callee whose own callees make it more than small is judged by its
+	// whole: 20 bytes with 20 inlined in it are 40, not small.
+	b = inlineBudget{inlined: 900, all: 900}
+	before = b
+	b.add(20)
+	inner := b
+	b.add(20)
+	if !b.take(inner) || b.take(before) {
+		t.Errorf("20 bytes calling 20: taken past the budget, want refused")
+	}
+}
+
+// inlineSizeV8 are functions of the benchmarks' and of shapes inlining
+// meets, with the length of V8 14.6's bytecode for each (node
+// --print-bytecode): EarleyBoyer's sc_assq, Crypto's am3, AWFY's
+// Vector.forEach and isShorterThan, the loop of jit_given_test.go's
+// Vec.scaled.
+var inlineSizeV8 = []struct {
+	name, src string
+	v8        int
+}{
+	{"sc_assq", `function sc_assq(o, al) { while (al !== null) { if (al.car.car === o) return al.car; al = al.cdr; } return false; }`, 39},
+	{"scaled", `class Vec { scaled(k) { let s = 0; for (let i = this.firstIdx; i < this.lastIdx; i += 1) { s += this.storage[i] * k } return s } }`, 53},
+	{"am3", `function am3(i,x,w,j,c,n) {
+		var this_array = this.array;
+		var w_array    = w.array;
+		var xl = x&0x3fff, xh = x>>14;
+		while(--n >= 0) {
+			var l = this_array[i]&0x3fff;
+			var h = this_array[i++]>>14;
+			var m = xh*l+h*xl;
+			l = xl*l+((m&0x3fff)<<14)+w_array[j]+c;
+			c = (l>>28)+(m>>14)+xh*h;
+			w_array[j++] = l&0xfffffff;
+		}
+		return c;
+	}`, 174},
+	{"leaf", `function leaf(c, n) { var s = 0; for (var i = 0; i < n; i++) { s = (s * 3 + i) | 0; c.n++; } return s; }`, 49},
+	{"tiny", `function tiny(o) { return o.a + o.b }`, 13},
+	{"mid", `function mid(o) { return (o.a + o.b) * (o.c - o.a) + (o.b ^ o.c) }`, 45},
+	{"big", `function big(o) { return (o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b) }`, 96},
+	{"get", `function get(idx) { if (idx >= this.size) { return undefined; } return this.storage[this.first + idx]; }`, 31},
+	{"append", `function append(elem) { if (this.size >= this.storage.length) { this.grow(); } this.storage[this.size++] = elem; }`, 56},
+	{"dot", `function dot(o) { return this.x * o.x + this.y * o.y + this.z * o.z }`, 45},
+	{"minus", `function minus(o) { return new V(this.x - o.x, this.y - o.y, this.z - o.z) }`, 51},
+	{"isShorterThan", `function isShorterThan(x, y) { let xTail = x, yTail = y; while (yTail !== null) { if (xTail === null) { return true; } xTail = xTail.next; yTail = yTail.next; } return false; }`, 34},
+	{"hash", `function hash(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }`, 49},
+	{"sum", `function sum(a) { let s = 0; for (const x of a) s += x; return s; }`, 131},
+	{"forEach", `function forEach(fn) { for (let i = this.firstIdx; i < this.lastIdx; i++) { fn(this.storage[i]); } }`, 41},
+}
+
+// inlineSizeOf is the size inlining counts of the function named name in
+// src, compiled as a script, as its register program's lowering for a
+// callee has it.
+func inlineSizeOf(t *testing.T, name, src string) int {
+	t.Helper()
+	prog, err := parser.Parse(src, parser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := compiler.Compile(prog, compiler.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var find func(fn *bytecode.Function) *bytecode.Function
+	find = func(fn *bytecode.Function) *bytecode.Function {
+		if fn.Name == name {
+			return fn
+		}
+		for _, c := range fn.Constants {
+			if c.Kind == bytecode.ConstFunction && c.Fn != nil {
+				if f := find(c.Fn); f != nil {
+					return f
+				}
+			}
+		}
+		return nil
+	}
+	fn := find(top)
+	if fn == nil {
+		t.Fatalf("no function %s", name)
+	}
+	p, err := jitcompile.LowerRegInline(fn.RegCode(), fn)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if n := jitcompile.InlineSize(fn.RegCode()); n != inlineSize(p) {
+		t.Fatalf("%s: InlineSize %d, its program's %d", name, n, inlineSize(p))
+	}
+	return inlineSize(p)
+}
+
+// A register program's size is V8's bytecode length, estimated: within a
+// half of it each, the median within a tenth; on V8's side of each bound
+// -- a small callee's, a callee's, a loop's (maxInlineLoop) -- where V8's
+// length is a quarter away from it; and the three callees the loop bound
+// was set on where it was: sc_assq and scaled inlined, am3 not.
+func TestInlineSizeMatchesV8(t *testing.T) {
+	var ratios []float64
+	sizes := map[string]int{}
+	for _, c := range inlineSizeV8 {
+		n := inlineSizeOf(t, c.name, c.src)
+		sizes[c.name] = n
+		r := float64(n) / float64(c.v8)
+		ratios = append(ratios, r)
+		if r < 2.0/3 || r > 1.5 {
+			t.Errorf("%s: size %d, V8's %d", c.name, n, c.v8)
+		}
+		for _, bound := range []int{maxInlineSmall, maxInlineLoop, maxInline} {
+			if c.v8*4 < bound*3 && n > bound || c.v8*3 > bound*4 && n <= bound {
+				t.Errorf("%s: size %d, V8's %d, on the other side of %d", c.name, n, c.v8, bound)
+			}
+		}
+	}
+	slices.Sort(ratios)
+	if m := ratios[len(ratios)/2]; m < 0.9 || m > 1.1 {
+		t.Errorf("median size %.2f of V8's", m)
+	}
+	if sizes["sc_assq"] > maxInlineLoop || sizes["scaled"] > maxInlineLoop || sizes["am3"] <= maxInlineLoop {
+		t.Errorf("sc_assq %d, scaled %d, am3 %d: want the first two within %d, am3 past it", sizes["sc_assq"], sizes["scaled"], sizes["am3"], maxInlineLoop)
 	}
 }

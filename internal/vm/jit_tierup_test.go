@@ -694,11 +694,11 @@ func TestJITLongCalleeWarmsUp(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	r, run := v8TierRuntimeForTest(t, `function g(x){`+strings.Repeat(`x=(x*3+1)|0;`, jitLongRepeatsForTest(16))+`return x}`+jitRareCallForTest(`g(i)`))
+	r, run := v8TierRuntimeForTest(t, `function g(x){`+strings.Repeat(`x=(x*3+1)|0;`, jitLongRepeatsForTest(600))+`return x}`+jitRareCallForTest(`g(i)`))
 	g := r.global.getOwn(r.atoms.intern("g")).value().Object().fn().closure
 	h := r.global.getOwn(r.atoms.intern("h")).value().Object().fn().closure
 	if n := jitInlineSizeForTest(r, g); n <= ssa.MaxInline {
-		t.Fatalf("g is %d instructions, short enough to inline", n)
+		t.Fatalf("g is %d bytes, small enough to inline", n)
 	}
 	for range jitInvocationsForMaglev {
 		run(`h(4,0)`)
@@ -746,15 +746,15 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	body := func(n int) string { return strings.Repeat(`x=(x*3+1)|0;`, n) }
-	r, run := v8TierRuntimeForTest(t, `function g(x){`+body(jitLongRepeatsForTest(16))+`return x}
-		function big(x){`+body(jitLongRepeatsForTest(60))+`return x}
+	r, run := v8TierRuntimeForTest(t, `function g(x){`+body(jitLongRepeatsForTest(600))+`return x}
+		function big(x){`+body(jitLongRepeatsForTest(1350))+`return x}
 		function h(n,k){let t=0;for(let i=0;i<n;i++){t=(t+i)|0;if(k===1)t=(t+g(i))|0;if(k===2)t=(t+big(i))|0}return t}`)
 	closure := func(name string) *closure {
 		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
 	}
 	g, big, h := closure("g"), closure("big"), closure("h")
 	if n := jitInlineSizeForTest(r, g); n <= ssa.MaxInline || n > ssa.MaxInlineTotal || jitInlineSizeForTest(r, big) <= ssa.MaxInlineTotal {
-		t.Fatalf("g is %d instructions, big %d", n, jitInlineSizeForTest(r, big))
+		t.Fatalf("g is %d bytes, big %d", n, jitInlineSizeForTest(r, big))
 	}
 	for range jitInvocationsForMaglev {
 		run(`h(4,0)`)
@@ -783,7 +783,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 	if he := jitEntryOfForTest(r, h); !slices.ContainsFunc(he.nativeCalls, func(x jitInline) bool { return x.cl == g }) || gl.in-in < 100 {
 		t.Fatalf("h's code called g natively %d times of 100", gl.in-in)
 	}
-	rb, runb := v8TierRuntimeForTest(t, `function big(x){`+body(jitLongRepeatsForTest(60))+`return x}
+	rb, runb := v8TierRuntimeForTest(t, `function big(x){`+body(jitLongRepeatsForTest(1350))+`return x}
 		function h(n,k){let t=0;for(let i=0;i<n;i++){t=(t+i)|0;if(k)t=(t+big(i))|0}return t}`)
 	big = rb.global.getOwn(rb.atoms.intern("big")).value().Object().fn().closure
 	for range jitInvocationsForMaglev {
@@ -795,7 +795,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 			t.Fatalf("big compiled at its %d. call", i+1)
 		}
 	}
-	r2, run2 := v8TierRuntimeForTest(t, `function g(x){`+body(jitLongRepeatsForTest(16))+`return x}
+	r2, run2 := v8TierRuntimeForTest(t, `function g(x){`+body(jitLongRepeatsForTest(600))+`return x}
 		function w(n){let t=0;for(let i=0;i<n;i++){t=(t*3+i)|0;if(i%10===0)t=(t+g(i))|0}return t}`)
 	g2 := r2.global.getOwn(r2.atoms.intern("g")).value().Object().fn().closure
 	run2(fmt.Sprintf(`w(%d)`, 64*backEdgeCheckInterval))
@@ -821,14 +821,14 @@ func TestJITLongArrowCalleeWarmsUp(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	r, run := v8TierRuntimeForTest(t, `function C(){this.v=1;this.f=(x)=>{`+strings.Repeat(`x=(x*3+1)|0;`, jitLongRepeatsForTest(16))+`return (x+this.v)|0}}
+	r, run := v8TierRuntimeForTest(t, `function C(){this.v=1;this.f=(x)=>{`+strings.Repeat(`x=(x*3+1)|0;`, jitLongRepeatsForTest(600))+`return (x+this.v)|0}}
 		var c=new C();`+jitRareCallForTest(`c.f(i)`))
 	f := r.global.getOwn(r.atoms.intern("c")).value().Object().getOwn(r.atoms.intern("f")).value().Object().fn().closure
 	h := r.global.getOwn(r.atoms.intern("h")).value().Object().fn().closure
 	// Register code: an arrow that reads this is no function native
 	// callers call through its link with no code (jitRegTarget).
 	if n := jitInlineSizeForTest(r, f); n <= ssa.MaxInline {
-		t.Fatalf("f is %d instructions of register code", n)
+		t.Fatalf("f is %d bytes, small enough to inline", n)
 	}
 	for range jitInvocationsForMaglev {
 		run(`h(4,0)`)

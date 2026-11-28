@@ -31,7 +31,16 @@ func TestJITRecursiveCallsSeeded(t *testing.T) {
 				if (c !== null && c.kids.length > m) m = c.kids.length
 				s = (s + this.walk(c, d + 1)) | 0
 				s = (s ^ (m << 3) ^ (this.n & 255)) | 0
+				s = (s * 3 + (m ^ this.k) - (i << 2)) | 0
+				s = (s ^ (s >>> 7) ^ (this.n * 5)) | 0
+				s = (s + (c === null ? this.k : c.kids.length * this.k)) | 0
+				s = (s ^ (m * 9) ^ (d << 4) ^ (this.n >>> 2)) | 0
+				s = (s * 5 + (m << 1) - (d ^ this.k)) | 0
+				s = (s ^ (s >>> 9) ^ (i * 11)) | 0
 			}
+			s = (s * 7 + m - this.k) | 0
+			s = (s ^ (s >>> 11) ^ (d * 13)) | 0
+			s = (s + (this.n ^ (m << 2)) * 3) | 0
 			return (s + m * this.k) | 0
 		}
 		var w = new Walker(3)
@@ -48,7 +57,7 @@ func TestJITRecursiveCallsSeeded(t *testing.T) {
 	}
 	trace := r.global.getOwn(r.atoms.intern("w")).value().Object().proto().getOwn(r.atoms.intern("walk")).value().Object().fn().closure
 	if n := jitRegInlineSize(firstReg(trace.fn)); n <= ssa.MaxInline {
-		t.Fatalf("walk is %d instructions, short enough to inline", n)
+		t.Fatalf("walk is %d bytes, small enough to inline", n)
 	}
 	rounds := []string{`w.walk(big, 0)`, `w.walk(big, 0)`, `w.walk(big, 0)`, `w.walk(big, 0)`}
 	var compiles []uint64

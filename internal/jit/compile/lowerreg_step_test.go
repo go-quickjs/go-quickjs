@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
 // regUnfused is rc's code with each step-and-branch made the step it
@@ -81,6 +82,10 @@ func TestLowerRegStep(t *testing.T) {
 				t.Errorf("%s (%s) unfused: %v", name, mode.name, err)
 				continue
 			}
+			// The size inlining counts is the register code's, a fused
+			// step and branch the bytes of V8's instructions for it, not
+			// its IR's: the same IR, of a different size.
+			got.(*ir.Program).Size, want.(*ir.Program).Size = 0, 0
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("%s (%s): the IR differs from the unfused code's:\n%v\nwant\n%v", name, mode.name, fmt.Sprint(got), fmt.Sprint(want))
 			}

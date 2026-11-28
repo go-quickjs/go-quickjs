@@ -293,7 +293,7 @@ func (b *builder) forEachAt(pc int) (ForEachSite, bool) {
 // assigns what it captured as the root's own slots (InlineSite's
 // Captured), and an exit's frame names its template where it would be,
 // for Go to make it there. It reports whether it planned it so.
-func (b *builder) planCallback(pc int, fp *forEachPlan, total *int) bool {
+func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) bool {
 	if fp.site.Inline == nil || fp.site.Inline.Program == nil || b.cur.nest >= maxInlineDepth {
 		return false
 	}
@@ -338,7 +338,7 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *int) bool {
 		}
 	}
 	calls, ok := b.inlineCallsOf(s.Program)
-	if !ok || !inlineFits(*total, inlineSize(s.Program)) || !b.typedInline(s) {
+	if !ok || !total.fits(inlineSize(s.Program)) || !b.typedInline(s) {
 		return false
 	}
 	nslots, before, keeps, inlined := b.nslots, *total, b.f.Keeps, len(b.f.Inlined)
@@ -3002,95 +3002,130 @@ type InlineSite struct {
 	FunctionCell uintptr
 }
 
-// Inlining's bounds, by size alone, as V8's JSInliningHeuristic has them:
-// a callee's instructions (maxInline), all callees' in a function
-// (maxInlineTotal), and how deep a callee's calls are inlined in it, as V8
-// inlines them (maxInlineDepth). A small callee -- maxInlineSmall
-// instructions or fewer, the callees inlined in it counted in -- is
-// inlined past the function's budget, up to maxInlineAbsolute, as V8
-// inlines one of max_inlined_bytecode_size_small past
-// max_inlined_bytecode_size_cumulative, up to
-// max_inlined_bytecode_size_absolute: its code is about the call's it
-// replaces. V8 counts bytecode bytes, and ours instructions: V8's
-// bytecode is 2.6 bytes to an instruction of ours, the median of the 270
-// functions of Are We Fast Yet's whose names are unique in both, so that
-// its small callee, 27 bytes, is 10 of ours, and its bounds of a callee
-// and of a function, 460 and 920 bytes, some 180 and 350 -- ours, 48 and
-// 192, are tighter; its absolute bound is five times a function's. No
-// count of the calls a function inlines bounds it, as none bounds V8's:
-// one of eight had, which AWFY's CD's findIntersection spent six of on
-// this.delta() twice, three frames each -- delta, Vector3D's minus, its
-// constructor -- its minus() calls after them made natively and their
-// objects made, which, inlined, escape analysis does not make.
+// Inlining's bounds, by size alone, as V8's JSInliningHeuristic has them,
+// in its unit, the bytes of V8's bytecode for a callee, which register
+// code's program estimates (inlineSize): a callee's size (maxInline, V8's
+// max_inlined_bytecode_size), what a function inlines in all
+// (maxInlineTotal, max_inlined_bytecode_size_cumulative), and how deep a
+// callee's calls are inlined in it (maxInlineDepth). A small callee --
+// maxInlineSmall or smaller, the callees inlined in it counted in, V8's
+// max_inlined_bytecode_size_small -- is inlined whatever the function has
+// inlined, its size counted apart, up to maxInlineSmallTotal
+// (max_inlined_bytecode_size_small_total): its code is about the call's
+// it replaces. Any other is inlined only where the function's budget holds
+// its size with a fifth to spare (inlineReserve, V8's
+// reserve_inline_budget_scale_factor), so that the small callees it
+// exposes are inlined too (inlineBudget). No count of the calls a
+// function inlines bounds it, as none bounds V8's: one of eight had,
+// which AWFY's CD's findIntersection spent six of on this.delta() twice,
+// three frames each -- delta, Vector3D's minus, its constructor -- its
+// minus() calls after them made natively and their objects made, which,
+// inlined, escape analysis does not make.
 const (
-	maxInline         = 48
-	maxInlineTotal    = 192
-	maxInlineSmall    = 10
-	maxInlineAbsolute = 5 * maxInlineTotal
-	maxInlineDepth    = 3
+	maxInline           = 460
+	maxInlineTotal      = 920
+	maxInlineSmall      = 30
+	maxInlineSmallTotal = 30000
+	maxInlineDepth      = 3
 )
 
-// inlineSize is p's size in the unit inlining's bounds count: an
-// instruction of the stack bytecode the front end once made, in which they
-// were measured against V8's bytecode above. Register code's program does
-// more in each instruction -- an operation's operands are registers, not
-// copies to and from a stack -- and had 0.85 of that bytecode's
-// instructions, the median of Are We Fast Yet's 284 functions whose names
-// are unique, measured while both were lowered: V8's 2.6 bytes to a stack
-// instruction are 3.1 to a register one. So each of its instructions
-// counts 20/17 of one, rounded; a slot program's count one each.
-func inlineSize(p *ir.Program) int {
-	return inlineSizeOf(len(p.Code), p.Origin != nil)
+// inlineReserve is how much of the function's budget a callee that is not
+// small must find, over its size, in tenths: V8's
+// reserve_inline_budget_scale_factor, 1.2.
+const inlineReserve = 12
+
+// inlineBudget is what a function has inlined so far, as V8's
+// JSInliningHeuristic counts it: the sizes of the callees that were not
+// small, which maxInlineTotal bounds (total_inlined_bytecode_size_), of
+// the small ones apart (total_ignored_bytecode_size_), and of all of them,
+// which the code reports (Func's InlinedCode). A callee's size is
+// inlineSize; with the callees inlined in it, its whole is what decides
+// whether it is small, and what the budget must hold of it, as V8's
+// candidate is judged with the bytecode its code inlines.
+type inlineBudget struct {
+	inlined, small, all int
 }
 
-// inlineSizeOf is inlineSize of a program of n instructions, a register
-// program's where reg says.
-func inlineSizeOf(n int, reg bool) int {
-	if reg {
-		return (n*20 + 8) / 17
+// fits reports whether a callee of size n may be inlined, as far as its
+// own size says, before the callees it calls are counted: small, while
+// the small ones' budget lasts, or within the function's budget, with
+// inlineReserve to spare.
+func (t *inlineBudget) fits(n int) bool {
+	return n <= maxInlineSmall && t.small < maxInlineSmallTotal || t.inlined*10+n*inlineReserve <= maxInlineTotal*10
+}
+
+// take reports whether a callee inlined where the budget was before, of
+// size n with the callees inlined in it counted in, as the budget has
+// counted them all since (t), may be kept, and counts it: as a small
+// callee, apart from the function's budget, or as one the budget holds
+// with inlineReserve to spare. The callees in it are counted already, a
+// small one's apart.
+func (t *inlineBudget) take(before inlineBudget) bool {
+	n := t.all - before.all
+	switch {
+	case n <= maxInlineSmall && before.small < maxInlineSmallTotal:
+		t.inlined, t.small = before.inlined, before.small+n
+		return true
+	case before.inlined*10+n*inlineReserve <= maxInlineTotal*10:
+		return true
 	}
-	return n
+	return false
 }
 
-// MayInlineSize reports whether a register program of n instructions or
-// more may be inlined, as far as its size says: whether one of n is within
-// the bound every inlining of a callee checks (InlineCalls,
-// InlineCallsGiven, NeverInlined). A program longer than n is no more
-// likely, its size growing with n. The VM's snapshot for a compile in the
-// background copies the caches of a callee only where its register code,
-// which lowers to at least an instruction for each of its own, passes.
+// add counts a callee of size n inlined, not small as far as is known:
+// take decides that once the callees in it are counted.
+func (t *inlineBudget) add(n int) {
+	t.inlined += n
+	t.all += n
+}
+
+// inlineSize is p's size in the unit inlining's bounds count, bytes of V8's
+// bytecode: register code's program's estimate of them (ir.Program's
+// Size, the compile package's InlineSize, an estimate operation by
+// operation fitted to V8's lengths); a slot program's, which tests build,
+// 2.6 an instruction of it, as the stack bytecode's instruction the bounds
+// were first set in.
+func inlineSize(p *ir.Program) int {
+	if p.Origin != nil {
+		return p.Size
+	}
+	return (len(p.Code)*13 + 2) / 5
+}
+
+// MayInlineSize reports whether a register program of size n (the
+// compile package's InlineSize of its register code) may be inlined, as
+// far as its size says: whether it is within the bound every inlining of
+// a callee checks (InlineCalls, InlineCallsGiven, NeverInlined). The VM's
+// snapshot for a compile in the background copies the caches of a callee
+// only where its register code's size passes: its program's is the same.
 func MayInlineSize(n int) bool {
-	return inlineSizeOf(n, true) <= maxInline
+	return n <= maxInline
 }
 
-// inlineFits reports whether a callee of n instructions may be inlined
-// where a function has inlined total already: within the function's
-// budget, or, if n is small (maxInlineSmall), within the absolute bound.
-func inlineFits(total, n int) bool {
-	return total+n <= maxInlineTotal || n <= maxInlineSmall && total+n <= maxInlineAbsolute
-}
-
-// MaxInline is the most instructions a callee inlined may have,
-// MaxInlineTotal the most a function inlines in all, and MaxInlineDepth
-// how deep in callees it inlines: no callee of a callee that deep is.
+// MaxInline is the largest size (the compile package's InlineSize) a
+// callee inlined may have, MaxInlineTotal the most a function inlines in
+// all, and MaxInlineDepth how deep in callees it inlines: no callee of a
+// callee that deep is.
 const (
 	MaxInline      = maxInline
 	MaxInlineTotal = maxInlineTotal
 	MaxInlineDepth = maxInlineDepth
 )
 
-// maxInlineLoop is the most instructions a callee with a loop may have and
-// be inlined, and then only if it leaves nothing to Go (smallLoop). Such a
-// callee is a search of a short list, EarleyBoyer's sc_assq -- three
+// maxInlineLoop is the largest size (inlineSize) a callee with a loop may
+// have and be inlined, and then only if it leaves nothing to Go
+// (smallLoop): 24 of the stack bytecode's instructions, 62 bytes of V8's.
+// Such a callee is a search of a short list, EarleyBoyer's sc_assq, V8's
+// 39 bytes -- three
 // property reads and a compare a turn, a few turns a call, two million
 // calls in forty runs -- whose call, some 75 instructions of native call
 // sequence and entry, costs about what its loop does, and which adds
 // little code where it is inlined. A larger loop runs more turns a call,
 // over which the call's cost is spread, and inlining it saves that one
 // call against the code it adds: inlining Crypto's am3, a loop of a few
-// dozen turns a call, made its callers' code 60% larger and Crypto 25%
-// slower.
-const maxInlineLoop = 24
+// dozen turns a call and V8's 174 bytes, made its callers' code 60%
+// larger and Crypto 25% slower.
+const maxInlineLoop = 62
 
 // smallLoop reports whether p, a callee with a loop that leaves n
 // operations to Go, may be inlined: it is small (maxInlineLoop) and n is
@@ -4534,14 +4569,14 @@ func (b *builder) frameAt(blk *Block) *frame {
 // any: a call the VM has seen call one function (Feedback's Inline), whose
 // failures have not made it generic, within inlining's bounds; with the
 // calls it makes inlined in it, every one, or it is not.
-func (b *builder) inlineAt(pc int, total *int) (*frame, bool) {
+func (b *builder) inlineAt(pc int, total *inlineBudget) (*frame, bool) {
 	return b.inlineSiteAt(pc, total, nil)
 }
 
 // inlineSiteAt is inlineAt with the site the feedback gives at pc, if
 // known already (site), which planning asks for first to order the root's
 // calls by what inlining them saves (plan).
-func (b *builder) inlineSiteAt(pc int, total *int, known *inlineAsked) (*frame, bool) {
+func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) (*frame, bool) {
 	accessor, isAccessor := b.accessor(pc)
 	// A closure the root makes, called where a callee calls what it is
 	// given (givenSite), whatever else the call has called.
@@ -4572,7 +4607,7 @@ func (b *builder) inlineSiteAt(pc int, total *int, known *inlineAsked) (*frame, 
 	if ok {
 		calls, givenCalls, ok = b.inlineCalls(site, isAccessor)
 	}
-	if !ok || !inlineFits(*total, inlineSize(site.Program)) || !b.typedInline(site) ||
+	if !ok || !total.fits(inlineSize(site.Program)) || !b.typedInline(site) ||
 		site.Argc < 0 || site.Params < 0 || pc+1 >= len(b.p.Code) || !reachable(b.p, pc+1) {
 		return nil, false
 	}
@@ -5010,7 +5045,7 @@ func returnsThis(p *ir.Program, pc, this int) bool {
 // its result to slot result, if inlining's bounds allow it, with calls,
 // those of its operations it leaves to Go (InlineCalls), inlined in it,
 // every one, or it is not.
-func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *int, result, at int) (*frame, bool) {
+func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inlineBudget, result, at int) (*frame, bool) {
 	q := referenceReads(site.Program, site.Feedback)
 	// Its slots follow the function's and earlier callees': every slot's
 	// number stays below abi.MaxRecords, as records name slots by number.
@@ -5018,7 +5053,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *int, r
 		return nil, false
 	}
 	nslots, before, keeps := b.nslots, *total, b.f.Keeps
-	*total += inlineSize(site.Program)
+	total.add(inlineSize(site.Program))
 	fr := b.f.newFrame()
 	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots,
 		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1}
@@ -5111,7 +5146,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *int, r
 		}
 		b.enter(cur)
 	}
-	if !inlineFits(before, *total-before) {
+	if !total.take(before) {
 		// Past the function's budget only a small callee is inlined, its
 		// own callees counted in, as V8's candidate is small with the
 		// bytecode its code inlines (JSInliningHeuristic's
@@ -5140,14 +5175,18 @@ type inlineAsked struct {
 	// function, where known (siteFrequency).
 	freq  float64
 	known bool
+	// size is the callee's size (inlineSize), where the feedback gave one,
+	// a getter's or setter's among them; 0 where it gave none.
+	size int32
 }
 
 // inlineOrder orders two calls of the root's to inline, asked as x and y
-// (plan): by their frequencies, the call made more often first, as V8's
-// JSInliningHeuristic orders its candidates (frequency); then the call
-// more loops hold first; then a construction first.
+// (plan): by what inlining each saves for the budget it spends, its
+// frequency over its callee's size, the larger first, as V8's
+// JSInliningHeuristic orders its candidates (CandidateCompare); then the
+// call more loops hold first; then a construction first.
 func inlineOrder(x, y *inlineAsked) int {
-	switch fx, fy := x.frequency(), y.frequency(); {
+	switch fx, fy := x.score(), y.score(); {
 	case fx != fy:
 		return cmp.Compare(fy, fx)
 	case x.loops != y.loops:
@@ -5172,6 +5211,12 @@ func (k *inlineAsked) frequency() float64 {
 		return math.Inf(1)
 	}
 	return 1
+}
+
+// score is k's frequency for each byte of its callee (inlineOrder): a
+// callee of no known size counted as one byte.
+func (k *inlineAsked) score() float64 {
+	return k.frequency() / float64(max(k.size, 1))
 }
 
 // loopNesting has asked, by PC, how many of p's loops hold each PC, and
@@ -6933,7 +6978,7 @@ func (b *builder) plan() error {
 	for _, pc := range p.Entries {
 		entries[pc], leaders[pc] = true, true
 	}
-	total := 0
+	var total inlineBudget
 	// The calls to inline, the most frequent first, and of those a
 	// construction first: what inlining's budget (maxInlineTotal) allows
 	// goes to what saves the most, as V8's goes to the sites its feedback
@@ -6973,6 +7018,11 @@ func (b *builder) plan() error {
 			continue
 		}
 		k.freq, k.known = b.siteFrequency(pc)
+		if k.ok && k.site.Program != nil {
+			k.size = int32(inlineSize(k.site.Program))
+		} else if a, ok := b.accessor(pc); ok && a.Inline != nil && a.Inline.Program != nil {
+			k.size = int32(inlineSize(a.Inline.Program))
+		}
 		order = append(order, int32(pc))
 	}
 	slices.SortStableFunc(order, func(x, y int32) int { return inlineOrder(&asked[x], &asked[y]) })
@@ -7405,7 +7455,7 @@ func (b *builder) plan() error {
 		blk.Backedge = b.f.bools(len(blk.Preds))
 		b.markBackedges(blk)
 	}
-	b.f.InlinedCode = total
+	b.f.InlinedCode = total.all
 	return nil
 }
 

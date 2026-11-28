@@ -237,7 +237,7 @@ func TestJITInlinedSmallLoopPolls(t *testing.T) {
 		function leaf(c, n) { var s = 0; for (var i = 0; i < n; i++) { s = (s * 3 + i) | 0; c.n++; } return s; }
 		class Box { constructor(c, n) { this.c = c; this.n = n; }
 			get spin() { var s = 0, c = this.c; for (var i = 0; i < this.n; i++) { s = (s * 3 + i) | 0; c.n++; } return s; } }
-		function V(c, n) { this.s = 0; for (var i = 0; i < n; i++) { this.s = (this.s * 3 + i) | 0; c.n++; } }
+		function V(c, n) { var s = 0; for (var i = 0; i < n; i++) { s = (s * 3 + i) | 0; c.n++; } this.s = s; }
 		function F() { this.init.apply(this, arguments); }
 		F.prototype.init = V;
 		function pick() { var c = arguments[0], i = arguments[1]; while (i > 0) { c.n++; i--; } return c.n & 0xff; }

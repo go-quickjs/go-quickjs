@@ -206,7 +206,7 @@ func (b *builder) accessorInline(blk *Block, fr *frame, recv, value *Value, stat
 // inlineAccessors inlines in fr, an inlined callee, the getters and
 // setters its reads and writes call where they may be (AccessorSite): one
 // that is not stays a read or write Go makes, at an exit.
-func (b *builder) inlineAccessors(fr *frame, total *int) {
+func (b *builder) inlineAccessors(fr *frame, total *inlineBudget) {
 	cur := b.cur
 	b.enter(fr)
 	defer b.enter(cur)

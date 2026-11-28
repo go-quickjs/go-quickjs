@@ -582,7 +582,7 @@ func jitCountForTest(inlined []uintptr, c uintptr) int {
 // Inlining is bounded by size alone, as V8's is (ssa's maxInlineTotal),
 // not by how many calls a function inlines: near inlines delta twice, three
 // frames each -- delta, minus, V's constructor -- and every minus and dot
-// after them, twelve frames, 170 instructions, so that none of the objects
+// after them, twelve frames, 426 bytes, so that none of the objects
 // minus makes is made. Bounded at eight inlines, as AWFY's CD's
 // findIntersection was, near called its later minus natively and made its
 // object, from a pool Go filled: 20,000 objects in drive(20000).
@@ -621,65 +621,68 @@ func TestJITInlinesBySize(t *testing.T) {
 	}
 }
 
+// jitBigBodyForTest is the body of a callee of 276 bytes as inlining counts
+// them (ssa's inlineSize): three of them, not four, are within a
+// function's budget, each with a fifth to spare.
+const jitBigBodyForTest = `((o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b)) ^ ((o.b + o.c * 5 - o.a) * (o.c - o.b) + (o.a ^ o.b) - (o.b | o.a) * o.c + (o.a - o.c)) ^ ((o.c + o.a * 7 - o.b) * (o.a - o.c))`
+
 // Past a function's budget a small callee (ssa's maxInlineSmall, its own
 // callees counted in) is inlined still, as V8 inlines one
 // (max_inlined_bytecode_size_small), and a larger one is called natively:
-// spend's four bigs, 44 instructions each, and its first mid, 16, take the
-// budget, 192; tiny, 5, is inlined past it, the second mid is not, nor
-// wrap2, 9 instructions with two tinies inlined in it, 19 in all. Each
-// answer is the interpreter's.
+// spend's loop's three bigs, 276 bytes each (ssa's inlineSize), and its
+// mid, 51, take the budget, 920, each with a fifth to spare, 41 left;
+// tiny, 15, is inlined past it, the second mid is not, nor wrap3, 28 with
+// tiny inlined in it, 43 in all, which needs 52. The loop's calls come
+// first, their frequencies not known (inlineOrder). Each answer is the
+// interpreter's.
 func TestJITInlinesSmallPastBudget(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	inlined := jitInlinedForTest(t)
-	// Register programs are smaller, by inlineSize big 35, mid 13, tiny 5,
-	// wrap2 11 with its tinies past it: five bigs and the first mid, 188,
-	// take the budget there, tiny inlined past it, the second mid not, nor
-	// wrap2.
-	bigs := 4
-	bigs = 5
+	bigs := 3
 	both := jitBothForTest(t, `
-		function big(o) { return (o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b) * (o.a + o.c) }
-		function mid(o) { return (o.a + o.b) * (o.c - o.a) + o.b }
-		function tiny(o) { return o.a + 1 }
-		function wrap2(o) { return tiny(o) + tiny(o) }
-		function spend(o) { return `+strings.Repeat(`big(o) + `, bigs)+`mid(o) + tiny(o) + mid(o) + wrap2(o) }
+		function big(o) { return `+jitBigBodyForTest+` }
+		function mid(o) { return (o.a + o.b) * (o.c - o.a) + (o.b ^ o.c) }
+		function tiny(o) { return o.a + o.b }
+		function wrap3(o) { return tiny(o) * 3 + o.c }
+		function spend(o) { let s = 0; for (let i = 0; i < 2; i++) s = (s + `+strings.Repeat(`big(o) + `, bigs)+`mid(o)) | 0; return s + tiny(o) + mid(o) + wrap3(o) }
 		function drive(k) { let s = 0; for (let i = 0; i < k; i++) s = (s + spend({a: i, b: 2, c: 7})) | 0; return s }`)
 	for range 6 {
 		both.agree(t, `drive(300)`)
 	}
 	r := both.jit
+	if n := jitInlineSizeForTest(r, jitGlobalClosure(r, "big")); n != 276 {
+		t.Fatalf("big is %d bytes, not the 276 the test is about", n)
+	}
 	got := inlined["spend"]
 	for _, c := range []struct {
 		src  string
 		want int
-	}{{`big`, bigs}, {`mid`, 1}, {`tiny`, 1}, {`wrap2`, 0}} {
+	}{{`big`, bigs}, {`mid`, 1}, {`tiny`, 1}, {`wrap3`, 0}} {
 		if n := jitCountForTest(got, jitClosureForTest(t, r, c.src)); n != c.want {
 			t.Errorf("spend inlines %s %d times, want %d (%x)", c.src, n, c.want, got)
 		}
 	}
 }
 
-// Inlining's budget goes to the calls loops hold first, as V8's goes to the
-// calls made most often (JSInliningHeuristic's candidates, by frequency):
-// loopy's mid2, 31 instructions, in its loop, is inlined, and three of the
-// four bigs before the loop, 44 each, with it. In the order of their PCs
-// the bigs took the budget, and mid2 was called natively at every turn.
+// Inlining's budget goes to the calls loops hold first where their
+// frequencies are not known, as V8's goes to the calls made most often
+// (JSInliningHeuristic's candidates, by frequency over size): loopy's
+// mid2, 87 bytes (ssa's inlineSize), in its loop, is inlined, and two of
+// the four bigs before the loop, 276 each, with it. In the order of their
+// PCs the bigs took the budget, three of them, and mid2 was called
+// natively at every turn.
 func TestJITInlinesLoopsFirst(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	inlined := jitInlinedForTest(t)
-	// Register programs are smaller, by inlineSize big 35 and mid2 25:
-	// five bigs before the loop there, of which mid2 leaves room for four,
-	// and in the order of their PCs mid2 none.
 	bigs := 4
-	bigs = 5
 	both := jitBothForTest(t, `
-		function big(o) { return (o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b) * (o.a + o.c) }
+		function big(o) { return `+jitBigBodyForTest+` }
 		function mid2(o) { return (o.a + o.b) * (o.c - o.a) + o.b * (o.a - o.c) + (o.b ^ o.c) - o.a }
 		function loopy(o, n) { let s = `+strings.Repeat(`big(o) + `, bigs-1)+`big(o); for (let i = 0; i < n; i++) s = (s + mid2(o)) | 0; return s }
 		function drive(k) { let s = 0; for (let i = 0; i < k; i++) s = (s + loopy({a: i, b: 2, c: 7}, 20)) | 0; return s }`)
@@ -691,7 +694,7 @@ func TestJITInlinesLoopsFirst(t *testing.T) {
 	for _, c := range []struct {
 		src  string
 		want int
-	}{{`mid2`, 1}, {`big`, bigs - 1}} {
+	}{{`mid2`, 1}, {`big`, bigs - 2}} {
 		if n := jitCountForTest(got, jitClosureForTest(t, r, c.src)); n != c.want {
 			t.Errorf("loopy inlines %s %d times, want %d (%x)", c.src, n, c.want, got)
 		}

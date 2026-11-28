@@ -123,10 +123,10 @@ func TestJITGivenClosures(t *testing.T) {
 		{"swaps", 0, 0},
 		// The loop calls nothing it is given, but is small and leaves
 		// nothing to Go: scaled is inlined by the small-loop rule
-		// (maxInlineLoop, 24 of inlining's units), and f, which the
-		// function makes and calls itself, at its call. scaled is 53 bytes
-		// of V8's bytecode, about 20.4 units at its 2.6 bytes a unit, and
-		// 16 of ours; the stack bytecode's count had it past 24.
+		// (maxInlineLoop, 62 bytes), and f, which the function makes and
+		// calls itself, at its call. scaled is 53 bytes of V8's bytecode,
+		// and 45 as inlining counts them; the stack bytecode's count had
+		// it past the bound.
 		{"scaledBy", 1, 1},
 		// The first forEach is given a function the caller does not make.
 		{"passes", 1, 1},

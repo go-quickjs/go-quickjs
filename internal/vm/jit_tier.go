@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -329,14 +330,21 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 	}
 }
 
-// jitRegInlineSize is the length of c's function in the instructions
-// inlining's bounds count (ssa.MaxInline), whose unit is an instruction of
-// the stack bytecode the front end once made: register code has 0.85 of
-// its instructions, and
-// each counts 20/17 of one, as ssa's inlineSize counts a register
-// program's.
+// jitRegInlineSize is the size of c's function in the unit inlining's
+// bounds count (ssa.MaxInline), as ssa's inlineSize counts its register
+// program's: the bytes of V8's bytecode for it, estimated
+// (jitcompile.InlineSize).
 func jitRegInlineSize(c *regCode) int {
-	return (len(c.rc.Code)*20 + 8) / 17
+	return jitcompile.InlineSize(c.rc)
+}
+
+// jitRegInlineSizeOf is jitRegInlineSize(c), c the register code of the
+// function whose state life is, measured once.
+func jitRegInlineSizeOf(c *regCode, life *jitEntry) int {
+	if life.inlineSize == 0 {
+		life.inlineSize = int32(jitRegInlineSize(c)) + 1
+	}
+	return int(life.inlineSize) - 1
 }
 
 // jitRegLongWarming reports whether cl's function, c its register code and
@@ -345,7 +353,7 @@ func jitRegInlineSize(c *regCode) int {
 // or not begun -- run fewer times than its first compile takes
 // (jitCallThreshold) -- and not refused for host operations alone.
 func (r *Runtime) jitRegLongWarming(cl *closure, c *regCode, life *jitEntry) bool {
-	if jitRegInlineSize(c) <= ssa.MaxInline {
+	if jitRegInlineSizeOf(c, life) <= ssa.MaxInline {
 		return false
 	}
 	if e := r.jit.regCache[r.jitRegKeyOf(cl)]; e != nil && e.code == nil && e.hostOnly {
@@ -376,7 +384,7 @@ func (r *Runtime) jitRegLongWarming(cl *closure, c *regCode, life *jitEntry) boo
 // start, native callers' calls through its link and the calls Go made
 // without entering it.
 func (r *Runtime) jitRegCalledOften(cl *closure, c *regCode, life *jitEntry, caller *closure) bool {
-	if caller == nil || caller.closureCode == nil || !life.warming || jitRegInlineSize(c) > ssa.MaxInlineTotal {
+	if caller == nil || caller.closureCode == nil || !life.warming || jitRegInlineSizeOf(c, life) > ssa.MaxInlineTotal {
 		return false
 	}
 	key := r.jitRegKeyOf(caller)

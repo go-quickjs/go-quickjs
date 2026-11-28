@@ -29,7 +29,7 @@ function huge(a) { var s = 3; %s return s }
 function seldom(n) { var t = 0; for (var i = 0; i < 50; i++) t += i; return n %% 25 == 0 ? t + wide(n) : t }
 function often(n) { var t = 0; for (var i = 0; i < 50; i++) t += i; return t + narrow(n) }
 function always(n) { var t = 0; for (var i = 0; i < 50; i++) t += i; return t + huge(n) }
-`, body(20), body(20), body(120))
+`, body(40), body(40), body(120))
 }
 
 // TestJITRegLongCalleeWarms has native callers call functions too long to
@@ -66,7 +66,7 @@ func TestJITRegLongCalleeWarms(t *testing.T) {
 				rc = r.regOf(cl)
 			}
 			if n := jitRegInlineSize(rc); n <= c.min || c.inlines && n > ssa.MaxInlineTotal {
-				t.Fatalf("%s is %d instructions long, want past %d", c.name, n, c.min)
+				t.Fatalf("%s is %d bytes, want past %d", c.name, n, c.min)
 			}
 		}
 		want := func(name string, n int) string {
@@ -123,7 +123,7 @@ func TestJITRegLongCalleeWarms(t *testing.T) {
 			fmt.Fprintf(&b, " s = (s ^ (s << %d)) + %d | 0;", i%5+1, i)
 		}
 		b.WriteString(" return s }\nfunction mid(x) { var s = x;")
-		for i := 0; i < 16; i++ {
+		for i := 0; i < 32; i++ {
 			fmt.Fprintf(&b, " s = (s ^ (s << %d)) + %d | 0;", i%5+1, i)
 		}
 		b.WriteString(" return s }\n")
@@ -143,7 +143,7 @@ func TestJITRegLongCalleeWarms(t *testing.T) {
 				t.Fatalf("%s: no register code", c.name)
 			}
 			if n := jitRegInlineSize(cl.reg); n <= ssa.MaxInline || c.long != (n > ssa.MaxInlineTotal) {
-				t.Fatalf("%s: %d instructions, not the length the test is about", c.name, n)
+				t.Fatalf("%s: %d bytes, not the size the test is about", c.name, n)
 			}
 			r.jitRegNativeCalleeN(cl, cl.reg, 1, nil)
 			if cl.closureCode.jitReg != nil && cl.closureCode.jitReg.code != nil {

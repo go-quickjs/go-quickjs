@@ -14,7 +14,8 @@ package vm
 // Budget the most it may (Config.JITMemoryLimit); Evicted counts the
 // functions whose code or refusal it dropped to make room, and Refused the
 // compiles it found no room for. Inlined counts the callees the code
-// it placed inlines, every compile's, and InlinedCode their instructions.
+// it placed inlines, every compile's, and InlinedCode their size, in
+// estimated bytes of V8's bytecode (ssa.Func's InlinedCode).
 // Pooled is the process's, not the runtime's: what the workspaces compiles
 // are made in keep while no compile uses them, shared by every runtime,
 // which no runtime's Held counts (jit.Workspace). Contexts is how many

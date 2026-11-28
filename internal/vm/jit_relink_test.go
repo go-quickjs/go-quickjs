@@ -19,7 +19,7 @@ import (
 func regRelinkSrc() string {
 	var b strings.Builder
 	b.WriteString("function short(o) { return o.k * 3 + o.j }\nfunction long(o) { var s = o.k;")
-	for i := 0; i < 24; i++ {
+	for i := 0; i < 30; i++ {
 		fmt.Fprintf(&b, " s = s * %d + o.j - %d;", i%5+2, i)
 	}
 	b.WriteString(" return s % 1000003 }\n")
@@ -169,7 +169,7 @@ func TestJITRegReleasedLongCallee(t *testing.T) {
 					t.Fatalf("long not compiled for driveLong: %+v", e)
 				}
 				if m := jitRegInlineSize(cl.reg); m <= ssa.MaxInline || m > ssa.MaxInlineTotal {
-					t.Fatalf("long is %d instructions long, want past %d, within %d", m, ssa.MaxInline, ssa.MaxInlineTotal)
+					t.Fatalf("long's size is %d, want past %d, within %d", m, ssa.MaxInline, ssa.MaxInlineTotal)
 				}
 				s.regLetGo(key, e)
 				if refused {
@@ -185,8 +185,8 @@ func TestJITRegReleasedLongCallee(t *testing.T) {
 						}
 						v, err := r.Call(fn, Undefined, []Value{o})
 						// Node: long(O).
-						if got := regNativeShow(r, v, err); got != "865877" {
-							t.Fatalf("long(O) = %s, want 865877", got)
+						if got := regNativeShow(r, v, err); got != "549484" {
+							t.Fatalf("long(O) = %s, want 549484", got)
 						}
 					}
 					if k == 40 {

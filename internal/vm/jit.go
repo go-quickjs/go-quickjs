@@ -826,6 +826,9 @@ type jitEntry struct {
 	// ssaSerial counts the code's compiles: which code a site's
 	// deoptimization was in (jitPolySite's missed).
 	ssaSerial uint32
+	// inlineSize is the function's register code's size, inlining's
+	// (jitRegInlineSize), plus 1: 0 until it is first asked.
+	inlineSize int32
 	// ssaStats is what the code did: how often it was entered, left for
 	// Go, failed a guard (by bytecode PC) and polled.
 	ssaStats jitSSAStats
@@ -1413,7 +1416,7 @@ type jitState struct {
 	// backendPanics counts the compiles a backend refused for panicking.
 	backendPanics uint64
 	// inlined counts the callees the code placed inlines, and inlinedCode
-	// their instructions (ssa.Func's Inlined, InlinedCode).
+	// their size (ssa.Func's Inlined, InlinedCode).
 	inlined, inlinedCode uint64
 	// bigLeafs counts the BigInts' operators native code had made
 	// without a call of Go (jitBigLeaf), bigLeafNew the new blocks it
@@ -2255,8 +2258,9 @@ const (
 // slots by instructions that the frame states, the liveness and the
 // builder's definitions had been, linear now -- which refused a function
 // of 4,080 instructions at the default budget, and of 1,000 slots one of
-// 1,000. The instructions are counted as inlining counts them
-// (jitRegInlineSize), in the unit the shares were measured in.
+// 1,000. The instructions are counted in the unit the shares were
+// measured in, an instruction of the stack bytecode the front end once
+// made, of which register code has 0.85: each counts 20/17 of one.
 func jitCompileBytes(fn *bytecode.Function) int64 {
 	rc := fn.RegCode()
 	if rc == nil {

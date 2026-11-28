@@ -801,7 +801,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 		ClassConstructor: fn.Kind == bytecode.KindConstructor,
 		TailOwn: fn.Strict && (fn.Kind == bytecode.KindNormal || fn.Kind == bytecode.KindMethod || fn.Kind == bytecode.KindArrow ||
 			fn.Kind == bytecode.KindGetter || fn.Kind == bytecode.KindSetter),
-		This: derived, DerivedConstructor: derived,
+		This: derived, DerivedConstructor: derived, Size: InlineSize(rc),
 	}
 	for i := range p.Maps {
 		p.Maps[i] = ir.StateMap{PC: l.origin[i]}

@@ -119,6 +119,8 @@ func TestJITRegBoolLiterals(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
+			// strict compiled as its own code, not inlined in all.
+			jitNoInlineForTest(t, "strict")
 			rts := regNativeRuntimes(t, boolLiteralSrc)
 			for _, r := range rts {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("run"))
