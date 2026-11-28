@@ -942,8 +942,9 @@ type jitEntry struct {
 	nativeBackoff uint8
 	// regCallers are, for a function's register code (jitState's
 	// regLearned), the keys of the functions whose register code calls it
-	// natively, through its link, up to jitNativeCallers: compiled again
-	// to inline it once its calls are decided (jitRegCallersReopt). Keys,
+	// natively, through its link, at a plain call (jitRegPlainLinks), up
+	// to jitNativeCallers: compiled again to inline it once its calls are
+	// decided (jitRegCallersReopt). Keys,
 	// which hold no function alive: what a caller learned outlives its
 	// code.
 	regCallers []jitKey

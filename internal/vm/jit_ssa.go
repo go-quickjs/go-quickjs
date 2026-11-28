@@ -1611,10 +1611,13 @@ type jitFeedback struct {
 	// what the callee's sites hold for the code; nil for the function's
 	// own. strings marks an inlined callee that calls charCodeAt. links
 	// are those of the functions the code calls natively (jitLink), each
-	// once where linksOnce says (jitLinksOnce).
-	root      *jitFeedback
-	links     []*jitLink
-	linksOnce bool
+	// once where linksOnce says (jitLinksOnce), and those its compile
+	// asked of callees it inlined; plainLinks, the root's, those of links
+	// its placed code calls through at a plain call (jitRegPlainLinks).
+	root       *jitFeedback
+	links      []*jitLink
+	plainLinks []*jitLink
+	linksOnce  bool
 	// inlined are the closures of the callees the code inlines, or that
 	// its compile asked to inline, inlinedN how many it inlines (ssa.Func's
 	// Inlined); pools the object pools its constructions take from.

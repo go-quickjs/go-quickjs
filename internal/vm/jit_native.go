@@ -378,7 +378,7 @@ func (r *Runtime) jitRegCached(key jitKey, e *jitRegEntry) {
 	}
 	s.regLinkUpdate(key, e)
 	if e.code != nil && e.keep != nil {
-		s.regJoinCallers(key, e.keep.links)
+		s.regJoinCallers(key, e.keep.plainLinks)
 	}
 	if e.code != nil {
 		defer r.jitRegCalleesKeptNoEntries(e)
@@ -1011,6 +1011,7 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	// and the function the feedback asked are not.
 	e.keep = rf.fb.keep()
 	e.keep.cl, e.keep.fn, e.keep.prog, e.keep.regSeen = nil, nil, nil, nil
+	e.keep.plainLinks = jitRegPlainLinks(f, e.keep.links)
 	// Its code calls through its links from now on, until it is closed
 	// (regClose).
 	s.regHoldLinks(e.keep, 1)

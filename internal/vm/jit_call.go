@@ -1366,10 +1366,10 @@ func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc in
 }
 
 // regJoinCallers has the function whose key is key, its register code
-// calling through links, join the native callers of each link's function
-// (jitEntry's regCallers): not its own, nor one there already, nor past
-// jitNativeCallers. What each holds is counted as its list grows
-// (regAccount).
+// calling through links at plain calls (jitRegPlainLinks), join the native
+// callers of each link's function (jitEntry's regCallers): not its own, nor
+// one there already, nor past jitNativeCallers. What each holds is counted
+// as its list grows (regAccount).
 func (s *jitState) regJoinCallers(key jitKey, links []*jitLink) {
 	for _, l := range links {
 		if l.key == key {
@@ -1383,6 +1383,49 @@ func (s *jitState) regJoinCallers(key jitKey, links []*jitLink) {
 		// Counted as it grows: the compile's settle makes the room.
 		s.regAccount(ce)
 	}
+}
+
+// jitRegPlainLinks is those of links, the links a compile asked of the
+// functions its code may call, that the code compiled as f calls through
+// at a plain call or a method's it makes natively: the native
+// callers a settle of a callee's forward may have inline it
+// (jitRegCallersReopt), its function's regCallers (regJoinCallers). Not a
+// callee's the code inlines, whose link the compile asked for its
+// candidates -- a callee it inlines is inlined already -- nor a
+// construction's, whose forward's target is its prototype's or the guess
+// of it (jitRegForwardTarget), never the settle's. Each had been a native
+// caller: RayTrace's callers of Class.create's constructor, every one
+// inlining it or constructing with it, were compiled again five times at
+// its forward's settle, each into the code it had.
+func jitRegPlainLinks(f *ssa.Func, links []*jitLink) []*jitLink {
+	if len(links) == 0 {
+		return nil
+	}
+	var called map[uintptr]bool
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.IC == nil {
+				continue
+			}
+			for _, site := range v.IC.Calls {
+				if site.Entry == 0 || site.Go != 0 || site.New || site.Pool != 0 {
+					continue
+				}
+				if called == nil {
+					called = map[uintptr]bool{}
+				}
+				called[site.Entry] = true
+			}
+		}
+	}
+	var out []*jitLink
+	for _, l := range links {
+		if at := uintptr(unsafe.Pointer(&l.entry)); called[at] {
+			// Each once: the links are, where linksOnce says.
+			out, called[at] = append(out, l), false
+		}
+	}
+	return out
 }
 
 // jitRegCallersReopt has the register code of l's function's native callers
