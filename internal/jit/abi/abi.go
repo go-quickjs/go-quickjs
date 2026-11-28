@@ -158,6 +158,21 @@ const (
 	ElemSeenKeyString
 )
 
+// An element write's lattice byte (bytecode.ROp's ElemWriteLattice): the
+// element type of the typed arrays it stored into, recorded by the
+// feedback dispatcher's handler of the write before plain's handler makes
+// it, as V8's keyed store records the elements kind it met. ElemWroteTyped
+// says it met one, its type plus one in the low bits (ElemWroteKind);
+// ElemWroteSeveral that it met typed arrays of more than one type. The
+// JIT's first compile stores a type it says inline, which native code had
+// otherwise learned at the site's first typed array (ssa.GoTypedSeen),
+// and the code compiled again for it.
+const (
+	ElemWroteKind    = 0x0F
+	ElemWroteSeveral = 0x40
+	ElemWroteTyped   = 0x80
+)
+
 // The lattice's points, as the builder speculates on them: what the bits
 // met allow, the least that holds them all.
 const (

@@ -122,12 +122,26 @@ func elemLatticeRecords(op bytecode.ROp) bool {
 	return op.ElemLattice() != bytecode.ElemNone
 }
 
+// The element writes' (bytecode's ElemWriteLatticeOps): the feedback
+// variant's handler of each records in its instruction's byte the element
+// type of a typed array it stores into (abi.ElemWroteTyped, the type plus
+// one in the low bits), and ElemWroteSeveral where it met another type
+// after, as V8's keyed store records the elements kind it met. A receiver
+// of any other class records nothing.
+
+// elemWriteRecords reports whether op's feedback handler records an
+// element write's type.
+func elemWriteRecords(op bytecode.ROp) bool {
+	return op.ElemWriteLattice()
+}
+
 // elemNewOps are the element lattice's operations, appended after the
-// operand lattice's so that no slot of the table moves (slotPlain).
+// operand lattice's so that no slot of the table moves (slotPlain), the
+// writes' after the reads'.
 var elemNewOps = func() []bytecode.ROp {
 	var ops []bytecode.ROp
-	for _, op := range bytecode.ElemLatticeOps {
-		if !slices.Contains(feedbackBaseOps, op) && !slices.Contains(latticeNewOps, op) {
+	for _, op := range append(slices.Clone(bytecode.ElemLatticeOps), bytecode.ElemWriteLatticeOps...) {
+		if !slices.Contains(feedbackBaseOps, op) && !slices.Contains(latticeNewOps, op) && !slices.Contains(ops, op) {
 			ops = append(ops, op)
 		}
 	}

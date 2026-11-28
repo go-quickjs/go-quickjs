@@ -641,6 +641,15 @@ thousand to two thousand times a run, at small functions' reads of typed
 arrays, strings and objects by key, each finished in the interpreter. A
 site that met anything else, or a string or a typed array beside other
 kinds, still learns at its exits. `TestJITElemLatticeFirstCompile`.
+An element write's byte (`set_index`, `set_index_imm`: bytecode's
+`ElemWriteLattice`) holds the element type of the typed arrays it stored
+into, its type plus one, or that it met several (`abi.ElemWroteTyped`,
+`ElemWroteSeveral`), as V8's keyed store records the elements kind: the
+first compile's site cell (`TypedKind`) knows that type, and the write is
+inline for it, where native code had learned it at its first typed
+array (`ssa.GoTypedSeen`) and had the function compiled again --
+Octane's Gameboy's DMAWrite among them. `TestJITElemWriteKindFirstCompile`.
+A read's type is still learned so: its byte has no room for it.
 
 **What it answers.** `jitRegFeedback` answers every question the builder
 asks; nine of its answers it takes from the shared state's own methods

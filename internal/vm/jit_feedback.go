@@ -1812,9 +1812,38 @@ func (f *jitRegFeedback) typedKindAt(rpc int) (ssa.TypedSite, bool) {
 		l.bytes += jitTypedCellBytes
 		s.lowerBytes += jitTypedCellBytes
 	}
+	if kind, ok := f.elemWrote(rpc); ok {
+		// The type an element write's lattice byte says it stored into in
+		// the interpreter, known to the cell as native code's call of Go
+		// would make it (jitTypedSeen), so that the write is compiled for
+		// it from the first, with no compile again for it.
+		cell.num = math.Float64frombits(math.Float64bits(cell.num) | 1<<kind)
+	}
 	k := f.fb.keep()
 	k.cells = append(k.cells, cell)
 	return ssa.TypedSite{Kinds: uint16(math.Float64bits(cell.num)), Cell: uintptr(unsafe.Pointer(cell))}, true
+}
+
+// elemWrote is the element type the write at register pc rpc stored into
+// in the interpreter, its lattice byte's (abi.ElemWroteTyped), where it met
+// one type alone.
+func (f *jitRegFeedback) elemWrote(rpc int) (int, bool) {
+	cl := f.fb.cl
+	if cl == nil || cl.reg == nil || cl.reg.rc != f.rc || rpc < 0 || rpc >= len(f.rc.Code) || rpc >= len(cl.jitRegOps) {
+		return 0, false
+	}
+	return jitElemWroteOf(f.rc.Code[rpc].Op(), cl.jitRegOps[rpc])
+}
+
+// jitElemWroteOf is the element type b, the lattice byte of op, says an
+// element write stored into: one type alone (abi.ElemWroteTyped, not
+// ElemWroteSeveral).
+func jitElemWroteOf(op bytecode.ROp, b uint8) (int, bool) {
+	if !op.ElemWriteLattice() || b&abi.ElemWroteTyped == 0 || b&abi.ElemWroteSeveral != 0 {
+		return 0, false
+	}
+	kind := int(b&abi.ElemWroteKind) - 1
+	return kind, kind >= 0 && kind <= abi.ElemBigUint64
 }
 
 // jitMegaGetter reports whether a read of cl's register code, at a site

@@ -95,3 +95,22 @@ var ElemLatticeOps = func() []ROp {
 	}
 	return ops
 }()
+
+// ElemWriteLattice reports whether op, an element write of a register's
+// value at a key, records the element type of the typed arrays it stores
+// into (jit/abi's ElemWroteTyped): its receiver is R[A].
+func (op ROp) ElemWriteLattice() bool {
+	return op == RSetIndex || op == RSetIndexI
+}
+
+// ElemWriteLatticeOps are the operations ElemWriteLattice reports, in
+// their values' order.
+var ElemWriteLatticeOps = func() []ROp {
+	var ops []ROp
+	for op := range ROpCount {
+		if op.ElemWriteLattice() {
+			ops = append(ops, op)
+		}
+	}
+	return ops
+}()

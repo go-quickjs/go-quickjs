@@ -387,3 +387,57 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	a.Store8(RCX, 0, R9)
 	a.Bind(done)
 }
+
+// elemWriteAMD64 records, in the top frame's lattice byte of the
+// instruction, RBX's, the element type of the typed array op stores into,
+// R[A] (lattice.go's element writes), where the cc's lattice has one: the
+// byte's address in RCX, the typed array's data in R8, the byte's new
+// value in RDX. It uses RCX, RDX, RSI, R8 and R9, which plain's handlers
+// set before they read them, and keeps RAX, the instruction, and the
+// pinned registers.
+func elemWriteAMD64(a *Asm, op bytecode.ROp) {
+	ops := latticeOps()
+	done := a.NewLabel()
+	a.Load(R9, RDI, ncCC)
+	a.MovRR(RCX, RBX)
+	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+	a.ShiftImm(Shr, RCX, 3, true)
+	a.CmpMem(RCX, R9, ops+8, true)
+	a.Jcc(CondAE, done)
+	a.AddMem(RCX, R9, ops)
+	// The receiver, R[A]: a typed array's data, its element type.
+	a.MovRR(RSI, RAX)
+	a.ShiftImm(Shr, RSI, 12, true)
+	a.OpImm(And, RSI, 0xFFFF0, false)
+	a.LoadIdx(R8, R12, RSI, 1, 0)
+	a.CmpMem(R8, RDI, ncObjBits, true)
+	a.Jcc(CondNE, done)
+	a.LoadIdx(R9, R12, RSI, 1, 8)
+	a.LoadU8(RDX, R9, offObjClass)
+	a.OpImm(Cmp, RDX, int32(ClassTypedArray), false)
+	a.Jcc(CondNE, done)
+	a.LoadU16(RDX, R9, offObjFlags)
+	a.OpImm(And, RDX, int32(objHasData), false)
+	a.Jcc(CondE, done)
+	a.Load(R8, R9, sizeObj+offExtData)
+	a.CmpMem(R8, RDI, ncTypedT, true)
+	a.Jcc(CondNE, done)
+	a.Load(R8, R9, sizeObj+offExtData+8)
+	a.LoadU8(RDX, R8, offTKind)
+	a.OpImm(Add, RDX, int32(abi.ElemWroteTyped)+1, false)
+	// Stored where the byte is not that already: the type where it has
+	// none, that it met several where it has another.
+	store := a.NewLabel()
+	a.LoadU8(R9, RCX, 0)
+	a.Op(Cmp, R9, RDX, false)
+	a.Jcc(CondE, done)
+	a.Op(Test, R9, R9, false)
+	a.Jcc(CondE, store)
+	a.MovRR(RDX, R9)
+	a.OpImm(Or, RDX, int32(abi.ElemWroteSeveral), false)
+	a.Op(Cmp, R9, RDX, false)
+	a.Jcc(CondE, done)
+	a.Bind(store)
+	a.Store8(RCX, 0, RDX)
+	a.Bind(done)
+}

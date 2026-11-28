@@ -41,6 +41,13 @@ func feedbackARM64(v *variant) (*block, error) {
 			tail()
 			continue
 		}
+		if elemWriteRecords(op) {
+			// The element write's type, then plain's handler.
+			elemWriteARM64(a, op)
+			a.Load(rJ, rTab, 8*int32(v.slotPlain(op)))
+			a.Br(rJ)
+			continue
+		}
 		if elemLatticeRecords(op) {
 			// The element lattice, then plain's handler.
 			elemLatticeARM64(a, op)

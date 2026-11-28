@@ -99,3 +99,81 @@ func jitElemReadPCs(cl *closure, kind jitElemRead) []int32 {
 	}
 	return pcs
 }
+
+// An element write's lattice byte (abi.ElemWroteTyped) has the type of the
+// typed arrays it stored into in the interpreter known to its site's cell
+// at the first compile: the write is compiled for that type from the
+// first, inline, and the function is compiled no second time for it, as
+// it had been once native code met the type (jitTypedSeen) -- Octane's
+// Gameboy's DMAWrite among them. A site that met two types is compiled
+// for neither, and learns them as before. Each answer is the
+// interpreter's.
+func TestJITElemWriteKindFirstCompile(t *testing.T) {
+	t.Parallel()
+	const src = `
+var u16 = new Uint16Array(64), f32 = new Float32Array(64), i8 = new Int8Array(64);
+function fill(a, n) { for (var i = 0; i < n; i++) a[i & 63] = i * 3; return n }
+function fillAt(a, n) { for (var i = 0; i < n; i++) a[5] = i; return n }
+function both(n) { return fill(u16, n) + fillAt(f32, n) + u16[7] + u16[63] + f32[5] }
+`
+	rts := regNativeRuntimes(t, src)
+	r := rts[0]
+	if !r.runNative {
+		t.Skip("no native handlers, whose feedback dispatcher fills the lattice")
+	}
+	r.jitStress = jitStressConfig{}
+	f, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern("both"))
+	v, err := rts[1].Call(f, Undefined, []Value{Float(3000)})
+	regProfitRun(t, rts, "both", 12, regNativeShow(rts[1], v, err), Float(3000))
+	for _, c := range []struct {
+		fn   string
+		kind int
+	}{{"fill", abi.ElemUint16}, {"fillAt", abi.ElemFloat32}} {
+		e := jitNativeForTest(t, r, c.fn)
+		if kinds, _ := typedKindCells(t, r, c.fn); kinds != 1<<c.kind {
+			t.Errorf("%s's site knows element types %#x, want %#x", c.fn, kinds, 1<<c.kind)
+		}
+		if e.reopts != 0 {
+			t.Errorf("%s compiled again %d times, its write's type known from the first", c.fn, e.reopts)
+		}
+	}
+}
+
+// What an element write's lattice byte says it stored into: one type
+// alone, none where it met several or no typed array.
+func TestJITElemWroteOf(t *testing.T) {
+	for _, c := range []struct {
+		op   bytecode.ROp
+		b    uint8
+		kind int
+		ok   bool
+	}{
+		{bytecode.RSetIndex, 0, 0, false},
+		{bytecode.RSetIndex, abi.ElemWroteTyped | (abi.ElemUint8 + 1), abi.ElemUint8, true},
+		{bytecode.RSetIndexI, abi.ElemWroteTyped | (abi.ElemFloat64 + 1), abi.ElemFloat64, true},
+		{bytecode.RSetIndex, abi.ElemWroteTyped | abi.ElemWroteSeveral | (abi.ElemInt8 + 1), 0, false},
+		{bytecode.RGetIndex, abi.ElemWroteTyped | (abi.ElemUint8 + 1), 0, false},
+	} {
+		if kind, ok := jitElemWroteOf(c.op, c.b); ok != c.ok || ok && kind != c.kind {
+			t.Errorf("%v of %#x: %d %v, want %d %v", c.op, c.b, kind, ok, c.kind, c.ok)
+		}
+	}
+}
+
+// jitElemWroteKnown reports whether one of cl's element writes stored only
+// into typed arrays of type kind in the interpreter, its lattice byte says
+// (jitElemWroteOf): what its first compile's cell knows, which no compile
+// again need teach.
+func jitElemWroteKnown(cl *closure, kind int) bool {
+	if cl.reg == nil {
+		return false
+	}
+	for rpc, b := range cl.jitRegOps {
+		if rpc < len(cl.reg.rc.Code) {
+			if k, ok := jitElemWroteOf(cl.reg.rc.Code[rpc].Op(), b); ok && k == kind {
+				return true
+			}
+		}
+	}
+	return false
+}

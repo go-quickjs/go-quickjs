@@ -40,6 +40,12 @@ func feedbackAMD64(v *variant) (*block, error) {
 			tail()
 			continue
 		}
+		if elemWriteRecords(op) {
+			// The element write's type, then plain's handler.
+			elemWriteAMD64(a, op)
+			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
+			continue
+		}
 		if elemLatticeRecords(op) {
 			// The element lattice, then plain's handler.
 			elemLatticeAMD64(a, op)

@@ -337,3 +337,54 @@ func elemLatticeARM64(a *Asm, op bytecode.ROp) {
 	a.Store8(rC, 0, r9)
 	a.Bind(done)
 }
+
+// elemWriteARM64 is elemWriteAMD64 on arm64: the byte's address in rC, the
+// typed array's data in r8, the byte's new value in rD. It uses rC, rD,
+// rS, r8 and r9, which plain's handlers set before they read them, and
+// keeps rW, the instruction, and the pinned registers.
+func elemWriteARM64(a *Asm, op bytecode.ROp) {
+	ops := latticeOps()
+	done, store := a.NewLabel(), a.NewLabel()
+	a.Load(r9, rCtx, ncCC)
+	a.Load(rS, r9, ops+8)
+	a.Load(rC, rCtx, ncCodeBase)
+	a.Op(Sub, rC, rIP, rC, true)
+	a.ShiftImm(Lsr, rC, rC, 3, true)
+	a.Cmp(rC, rS, true)
+	a.BCond(HS, done)
+	a.Load(rS, r9, ops)
+	a.Op(Add, rC, rS, rC, true)
+	// The receiver, R[A]: a typed array's data, its element type.
+	a.Ubfx(rS, rW, 16, 16)
+	a.AddLsl(rS, rRegs, rS, 4)
+	a.Load(r8, rS, 0)
+	a.Load(r9, rCtx, ncObjBits)
+	a.Cmp(r8, r9, true)
+	a.BCond(NE, done)
+	a.Load(r9, rS, 8)
+	a.LoadU8(rD, r9, offObjClass)
+	a.CmpImm(rD, int64(ClassTypedArray), false)
+	a.BCond(NE, done)
+	a.LoadU16(rD, r9, offObjFlags)
+	a.TstImm(rD, uint64(objHasData), false)
+	a.BCond(EQ, done)
+	a.Load(r8, r9, sizeObj+offExtData)
+	a.Load(rD, rCtx, ncTypedT)
+	a.Cmp(r8, rD, true)
+	a.BCond(NE, done)
+	a.Load(r8, r9, sizeObj+offExtData+8)
+	a.LoadU8(rD, r8, offTKind)
+	a.AddImm(rD, rD, int64(abi.ElemWroteTyped)+1, false)
+	// Stored where the byte is not that already, as amd64's.
+	a.LoadU8(r9, rC, 0)
+	a.Cmp(r9, rD, false)
+	a.BCond(EQ, done)
+	a.Cbz(r9, store, false)
+	a.MovImm(rS, uint64(abi.ElemWroteSeveral))
+	a.Op(Orr, rD, r9, rS, false)
+	a.Cmp(r9, rD, false)
+	a.BCond(EQ, done)
+	a.Bind(store)
+	a.Store8(rC, 0, rD)
+	a.Bind(done)
+}

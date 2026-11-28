@@ -147,7 +147,9 @@ func TestJITRegTypedKinds(t *testing.T) {
 					if kinds, _ := typedKindCells(t, r, f+n); kinds != 1<<k {
 						t.Errorf("%s%s learned element types %#x, want %#x", f, n, kinds, 1<<k)
 					}
-					if e.life.reopts == 0 {
+					if e.life.reopts == 0 && !(f == "fill" && jitElemWroteKnown(cl, k)) {
+						// A write's type its lattice byte had from the
+						// interpreter needs no compile again.
 						t.Errorf("%s%s never compiled again for the element type it learned", f, n)
 					}
 				}

@@ -870,7 +870,9 @@ closure code's `jitRegOps`, which the JIT's builder speculates on
 `ElemLatticeOps`) ORs into its byte the kind of its receiver -- an Array,
 a typed array, a string, an ordinary object, anything else -- and whether
 its key is a string (`abi.ElemSeen`), which the JIT's first compile reads
-natively. A variant's block holds only the
+natively, and each element write (`ElemWriteLatticeOps`) the element type
+of the typed arrays it stores into (`abi.ElemWroteTyped`). A variant's
+block holds only the
 handlers it overrides (`native_handlers_feedback_<arch>.s`, sorted after
 plain's block so that the stubs before plain's lie where they do without
 the JIT), its table

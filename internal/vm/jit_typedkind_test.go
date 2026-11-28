@@ -293,7 +293,7 @@ func TestJITTypedSiteMeetsAnotherNatively(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Called by Go, put's site learns Int32Arrays' type and is compiled
-	// for it.
+	// for it -- from the first, where the interpreter's run of it had it.
 	prog := compileForTest(t, `put(h, 3, 7)`)
 	for range 3000 {
 		if _, err := r.Run(prog); err != nil {
@@ -301,7 +301,10 @@ func TestJITTypedSiteMeetsAnotherNatively(t *testing.T) {
 		}
 	}
 	e := jitNativeForTest(t, r, "put")
-	if kinds, _ := typedKindCells(t, r, "put"); kinds != 1<<abi.ElemInt32 || e.reopts == 0 {
+	// Compiled for it again, or from the first where the write's lattice
+	// byte had its type from the interpreter.
+	known := jitElemWroteKnown(globalObject(r, "put").fn().closure, abi.ElemInt32)
+	if kinds, _ := typedKindCells(t, r, "put"); kinds != 1<<abi.ElemInt32 || e.reopts == 0 && !known {
 		t.Fatalf("put learned element types %#x, compiled again %d times: want Int32's, and compiled for it", kinds, e.reopts)
 	}
 	calls := 0
