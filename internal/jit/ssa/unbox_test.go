@@ -149,11 +149,13 @@ func (sitesFeedback) EntryGeneric(int) bool             { return false }
 func (sitesFeedback) Inline(int) (InlineSite, bool)     { return InlineSite{}, false }
 func (sitesFeedback) NativeCalls(int) []CallSite        { return nil }
 
-// Code has an entry at its start, at each loop's header and after what
-// Go is sure to run -- a call, an instruction left to it whole -- but not
-// after a property read it makes natively, whose guard's exit the
-// interpreter goes on from to the loop's header, as from V8's
-// deoptimizations. A read left to Go whole has one.
+// Code has an entry at its start, at each loop's header and, once Go has
+// gone on there (ResumeFeedback), after what Go is sure to run -- a call,
+// an instruction left to it whole -- but not after a property read it
+// makes natively, whose guard's exit the interpreter goes on from to the
+// loop's header, as from V8's deoptimizations. A read left to Go whole has
+// one. Where Go has not gone on, none has one: an entry merges every value
+// live there with its loads, which loses what the code knows of them.
 func TestEntriesAfterGuards(t *testing.T) {
 	fn := compiledFunctionForTest(t, `function f(o,n){let s=0;for(let i=0;i<n;i++){s=(s+o.x)|0;g()}return s}`)
 	p, err := jitcompile.LowerReg(fn.RegCode(), fn)
@@ -189,15 +191,24 @@ func TestEntriesAfterGuards(t *testing.T) {
 		t.Fatalf("read %d, call %d, header %d", read, call, header)
 	}
 	for _, c := range []struct {
-		fb   Feedback
-		read bool
-	}{{sitesFeedback{}, false}, {nil, true}} {
-		at := entries(c.fb)
+		fb, resumed Feedback
+		read        bool
+	}{{sitesFeedback{}, resumedSitesFeedback{}, false}, {nil, resumedFeedback{}, true}} {
+		if at := entries(c.fb); !at[0] || !at[header] || at[call+1] || at[read+1] {
+			t.Errorf("feedback %#v: entries %v; want 0 and %d, none at %d or %d before Go went on there", c.fb, at, header, call+1, read+1)
+		}
+		at := entries(c.resumed)
 		if !at[0] || !at[header] || !at[call+1] || at[read+1] != c.read {
-			t.Errorf("feedback %#v: entries %v; want 0, %d, %d and, %v, %d", c.fb, at, header, call+1, c.read, read+1)
+			t.Errorf("feedback %#v: entries %v; want 0, %d, %d and, %v, %d", c.resumed, at, header, call+1, c.read, read+1)
 		}
 	}
 }
+
+// resumedSitesFeedback is sitesFeedback where Go has gone on after every
+// instruction (ResumeFeedback).
+type resumedSitesFeedback struct{ sitesFeedback }
+
+func (resumedSitesFeedback) Resumed(int) bool { return true }
 
 // siteFeedback knows every property site as site.
 type siteFeedback struct{ site PropertySite }
@@ -413,8 +424,9 @@ func TestBuildLoadsCapturedBindingsWhereRead(t *testing.T) {
 	}
 }
 
-// An entry -- one after each call left to Go whole here -- loads the frame's live
-// slots, not the captured bindings' slots: a binding is in its cell, read
+// An entry -- one after each call left to Go whole here, where Go has gone
+// on (ResumeFeedback) -- loads the frame's live slots, not the captured
+// bindings' slots: a binding is in its cell, read
 // there where it is read (stale at the entry), and the VM's frame has no
 // slot for it. Loaded at every entry, each binding's slot made a value no
 // one used, which the entry's state kept: a hundred bindings over a
@@ -445,7 +457,7 @@ func TestBuildEntriesLeaveCapturedBindingsInCells(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := BuildWith(p, nil)
+	f, err := BuildWith(p, resumedFeedback{})
 	if err != nil {
 		t.Fatal(err)
 	}

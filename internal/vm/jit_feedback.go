@@ -644,7 +644,7 @@ func (f *jitRegFeedback) regLitFedAt(rpc int) bool {
 }
 
 // Resumed is ssa.ResumeFeedback's: Go has gone on at register pc rpc, after
-// a call the code had no entry after (jitRegResumeSeen), which the next
+// what it ran where the code had no entry (jitRegResumeSeen), which the next
 // compile has one at. The builder asks it by the state's PC, a register
 // pc. After a call of the function itself, which its recursion's outer
 // runs are all suspended at, it has one too: one leaving deep in the

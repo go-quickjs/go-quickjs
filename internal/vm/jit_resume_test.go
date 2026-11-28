@@ -89,11 +89,15 @@ func TestJITResumeEntriesOnDemand(t *testing.T) {
 }
 
 // An inlined callee is the code itself: an exit inside it leaves the code
-// there, as the code's own exits do, and Go goes on after the call, so the
-// call keeps its entry from the first compile. AWFY's Queens: placeQueen
-// built with none after its inlined getRowColumn and setRowColumn held its
-// column boxed through its loop, unboxed at each use, and spilled twice
-// as many values. Each answer is the interpreter's.
+// there, as the code's own exits do, and Go goes on after the call, where
+// the code has an entry once Go has gone on there, as after any
+// instruction Go ran (ssa.Func's Unresumed): each inlined call has one, or
+// is listed for one. It had one from the first compile, a merge of
+// everything live there whether or not Go ever went on there -- AWFY's
+// Queens: placeQueen built with none after its inlined getRowColumn and
+// setRowColumn had held its column boxed through its loop, which the
+// phis' unboxing now finds without the entries. Each answer is the
+// interpreter's.
 func TestJITEntriesAfterInlinedCalls(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -135,8 +139,8 @@ func TestJITEntriesAfterInlinedCalls(t *testing.T) {
 		t.Fatalf("place inlines none of its calls: %+v", cv.e)
 	}
 	for _, pc := range at {
-		if !cv.hasEntry(pc+1) || slices.Contains(cv.unresumed(), pc+1) {
-			t.Errorf("place's code has no entry after its inlined call at %d", pc)
+		if !cv.hasEntry(pc+1) && !slices.Contains(cv.unresumed(), pc+1) {
+			t.Errorf("place's code has no entry after its inlined call at %d, and none to make where Go goes on there", pc)
 		}
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 func TestWorkspaceARM64GoFails(t *testing.T) {
-	ast, err := parser.Parse(`function f(g,n){let s=0;for(let i=0;i<n;i++)s+=g(i);return s}`, parser.Options{})
+	ast, err := parser.Parse(`function f(g,n){let s=0;for(let i=0;i<n;i++)s+=i%7+i%5+i%3+i%11;return s}`, parser.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

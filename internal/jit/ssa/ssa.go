@@ -1321,10 +1321,11 @@ type Func struct {
 	// code (GoCall) -- none it makes natively, nor a call it makes or
 	// inlines.
 	HostsLeft []int
-	// Unresumed are the PCs, the interpreter's, after the calls the code
-	// makes or inlines that it has no entry after, Go not having gone on
-	// there (ResumeFeedback): where Go goes on, the interpreter runs to the
-	// next loop header, and the code is to be compiled again with the entry.
+	// Unresumed are the PCs, the interpreter's, after what Go may run --
+	// a call the code makes or inlines, an instruction a host exit leaves
+	// to it whole -- that the code has no entry after, Go not having gone
+	// on there (ResumeFeedback): where Go goes on, the code is compiled
+	// again with the entry.
 	Unresumed []int
 	// Unentered are the loops' headers, the interpreter's PCs, whose entries
 	// escape analysis dropped (Entry's OSR). This code keeps those objects

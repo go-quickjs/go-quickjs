@@ -1204,8 +1204,9 @@ func (e *jitRegEntry) resumeAt(rpc int) {
 }
 
 // jitRegResumeSeen learns that Go goes on at register pc rpc of e's code,
-// valid, which has no entry there: where that is after a call the code was
-// built with no entry after (jitRegEntry's unresumed), the function is
+// valid, which has no entry there: where that is after what Go ran -- a
+// call, an instruction a host exit left to it -- the code was built with no
+// entry after (jitRegEntry's unresumed), the function is
 // compiled again now with the entry (jitRegFeedback's Resumed), and the
 // frame goes on in that code from here: it is returned, nil where there is
 // none -- a native call in the code, a compile in the background, which the
@@ -1459,6 +1460,23 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 // it, or the code that replaced it.
 func (r *Runtime) jitRegLoop(st *regState, target int) int {
 	s := r.jit
+	if s != nil && s.regForced && s.regGoOn != nil && s.regGoOn != st.f && r.frameDepth > s.regGoOnDepth {
+		// The check made due at once is for a frame below this one, which
+		// left native code with the rest of its turn to the interpreter
+		// (jitRegLeaveTo), and calls this one: this back edge is a sample of
+		// this frame's own, and the check stays due for that frame's next.
+		// Taken by a callee's loop, the frame had run the rest of its loop
+		// in the interpreter, its code entered again only a full budget
+		// later: a loop whose turns called a function with a loop of its
+		// own, interpreted, went on natively no more after one exit.
+		pending := s.regGoOn
+		s.regForced = false
+		pc := r.jitRegLoop(st, target)
+		if s.regGoOn == pending {
+			s.regForced, r.backEdges = true, 1
+		}
+		return pc
+	}
 	r.backEdges = s.backEdgeBudget()
 	forced := false
 	if s != nil && s.regForced {

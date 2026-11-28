@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // escapeRandomSetup is what the programs escapeProgram writes use: objects
@@ -422,7 +425,10 @@ func TestJITEscapeHeldMerged(t *testing.T) {
 // its constructor's code holds them. It watches the compiles
 // (jitVirtualsForTest) of its runtimes, whose hook keeps their compiles
 // out of the background: where they are to be made there, the runtime is
-// made without it.
+// made without it. made and escapes run their own code, loop's call of
+// them inlining neither (own), and inlined in loop's code, which inlines
+// each target its call meets (inlined): there each runs natively in its
+// own code or in loop's.
 func TestJITEscapeTakeOperand(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -453,29 +459,47 @@ func TestJITEscapeTakeOperand(t *testing.T) {
 	for range 14 {
 		rounds = append(rounds, `loop(made, 40)`, `loop(escapes, 40)`, `held(40)`)
 	}
-	for _, c := range []jitStressConfig{{}, {background: true}} {
-		// The register form's compiles are watched where none is in the
-		// background (regVirtualsForTest).
-		virtuals, stop := jitVirtualsForTest(t)
-		if c.background {
-			stop()
+	for _, inline := range []bool{false, true} {
+		name := "own"
+		if inline {
+			name = "inlined"
 		}
-		r := jitAgreesForTestWith(t, c, setup, rounds...)
-		stop()
-		for _, name := range []string{"made", "escapes", "held"} {
-			if !jitCallbackCodeForTest(r, name).code {
-				t.Errorf("%+v: %s was not compiled", c, name)
+		t.Run(name, func(t *testing.T) {
+			if !inline {
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "made" || fn.Name == "escapes" }
+				})
 			}
-		}
-		code, n := virtuals(r, "held")
-		if c.background {
-			// Compiled in the background, which no compile's hook sees:
-			// built again as it was.
-			code, n = regRebuiltVirtualsForTest(t, r, "held")
-		}
-		if code && n != 2 {
-			t.Errorf("%+v: held leaves %d objects unmade", c, n)
-		}
+			for _, c := range []jitStressConfig{{}, {background: true}} {
+				// The register form's compiles are watched where none is in
+				// the background (regVirtualsForTest).
+				virtuals, stop := jitVirtualsForTest(t)
+				if c.background {
+					stop()
+				}
+				r := jitAgreesForTestWith(t, c, setup, rounds...)
+				stop()
+				for _, name := range []string{"made", "escapes", "held"} {
+					ok := jitCallbackCodeForTest(r, name).code
+					if !ok && inline && name != "held" {
+						v, _ := jitViewNamedForTest(r, "loop")
+						ok = slices.ContainsFunc(v.inlined(), func(cl *closure) bool { return cl.fn.Name == name })
+					}
+					if !ok {
+						t.Errorf("%+v: %s was not compiled", c, name)
+					}
+				}
+				code, n := virtuals(r, "held")
+				if c.background {
+					// Compiled in the background, which no compile's hook
+					// sees: built again as it was.
+					code, n = regRebuiltVirtualsForTest(t, r, "held")
+				}
+				if code && n != 2 {
+					t.Errorf("%+v: held leaves %d objects unmade", c, n)
+				}
+			}
+		})
 	}
 }
 

@@ -1461,8 +1461,18 @@ reads only the IR and the feedback: `ssa` and `mir` do not import
 slot and no exit's record writes one, and the scratch slots' writes are no
 captured binding's (`capturedUnchanged`). Code is entered only at a
 function's start, at its loops' headers, and after what Go is sure to run --
-an instruction left to it whole, a call -- as V8's code is entered only at a
-function's start and by on-stack replacement at a loop.
+an instruction left to it whole, a call -- where Go has gone on there
+before (`ResumeFeedback`, `Func.Unresumed`): until then the PC has no
+entry, and where Go goes on there the function is compiled again with one
+(the VM's `jitRegResumeSeen`). An entry merges every value live there with
+what it loads, and what the code knows of those values -- their shapes,
+what was read from them -- is lost at every merge after it; of the V8
+suite's, Octane's and Are We Fast Yet's compiles, a resume is taken a few
+hundred times a run at most at any one place, and at none in most. Code
+that suspends has its entries after what Go ran from the first compile.
+V8's code is entered only at a function's start and by on-stack
+replacement at a loop; a site native code leaves at every invocation is
+to become a call of Go that goes on, as V8's code calls its runtime.
 
 **States share their slots.** A frame state's slots are a persistent
 array, a tree of 64-entry nodes that states share, as V8's frame states
@@ -4017,7 +4027,7 @@ invalidated, to the end of the invocation.
 - Work already committed, earlier loop iterations included, is never
   replayed.
 - Code is entered only at a function's start, at its loops' headers, and
-  after what Go is sure to run.
+  after what Go is sure to run, where Go has gone on there before.
 - A native callee that cannot go on leaves its frame to Go, which finishes
   the call in the interpreter, and its caller's code goes on after the call.
 

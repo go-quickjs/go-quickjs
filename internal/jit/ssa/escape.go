@@ -617,14 +617,18 @@ func (e *escaper) assign(v *Value) bool {
 func (e *escaper) alias(v *Value, final bool) bool {
 	var obj *virtual
 	several := false
-	for _, a := range v.Args {
+	for j, a := range v.Args {
 		r, o := e.roleOf(a)
 		if r == roleObj {
 			several = several || obj != nil && obj != o
 			if obj == nil {
 				obj = o
 			}
-		} else if r == roleNone && a.Op == OpPhi && a != v && !final {
+		} else if r == roleNone && a != v && !final && (a.Op == OpPhi || e.backedge(v.Block, j)) {
+			// A phi with no role yet, or what a loop's back edge brings,
+			// which the blocks' order meets after its header: an object
+			// its body makes, its accumulator's next, has its role once
+			// met.
 			return false
 		}
 	}
@@ -653,6 +657,12 @@ func (e *escaper) alias(v *Value, final bool) bool {
 	obj.entries = append(obj.entries, entries...)
 	e.set(v, roleObj, obj)
 	return true
+}
+
+// backedge reports whether b's j'th predecessor reaches it by a loop's
+// back edge.
+func (e *escaper) backedge(b *Block, j int) bool {
+	return b.LoopHeader && j < len(b.Backedge) && b.Backedge[j]
 }
 
 // mergeAt has phi v, which merges different objects not made, be an

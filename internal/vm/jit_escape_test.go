@@ -4,6 +4,7 @@ package vm
 
 import (
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -386,7 +387,45 @@ func TestJITEscapeMadeAnyway(t *testing.T) {
 	if e == nil {
 		t.Fatalf("madeAnyway was not compiled: %+v", regLifeNamedForTest(r, "madeAnyway"))
 	}
-	if _, n := virtuals(r, "madeAnyway"); n != 0 || len(e.unresumed) != 0 || len(e.unentered) != 0 {
-		t.Errorf("%d objects unmade, entries dropped at %v and %v", n, e.unresumed, e.unentered)
+	// An entry after what Go ran is there only where Go has gone on there
+	// (resumed); the others are listed in unresumed too, built without
+	// one: those escape analysis dropped are the ones Go had gone on at.
+	var dropped []int
+	for _, pc := range e.unresumed {
+		if slices.Contains(e.life.resumed, uint32(pc)) {
+			dropped = append(dropped, pc)
+		}
+	}
+	if _, n := virtuals(r, "madeAnyway"); n != 0 || len(dropped) != 0 || len(e.unentered) != 0 {
+		t.Errorf("%d objects unmade, entries dropped at %v and %v", n, dropped, e.unentered)
+	}
+}
+
+// A loop's accumulator that each turn replaces with an object the turn
+// constructs, inlined, is an object not made round the loop: the phi at
+// the loop's header merges the object before it with the one its back
+// edge brings, which the blocks' order meets after the header. Escape
+// analysis waits for that one's role rather than have the object escape
+// at the header -- it had found the loop's objects unmade only where the
+// back edge's value came through a merge with an entry after the
+// construction, a phi it waited for. Each answer is the interpreter's.
+func TestJITEscapeLoopAccumulator(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := `
+		function P(v, w) { this.v = v; this.w = w }
+		function acc(n) { let p = new P(0, 1); for (let i = 0; i < n; i++) p = new P(p.v + i, p.w * 2 % 7); return p.v + p.w }
+		function run(n) { let s = 0; for (let i = 0; i < n; i++) s += acc(50); return s }`
+	var rounds []string
+	for range 8 {
+		rounds = append(rounds, `run(40)`)
+	}
+	virtuals, stop := jitVirtualsForTest(t)
+	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	stop()
+	if code, n := virtuals(r, "acc"); !code || n == 0 {
+		t.Errorf("acc's code %v leaves %d objects unmade", code, n)
 	}
 }

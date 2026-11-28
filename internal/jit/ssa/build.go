@@ -4566,15 +4566,16 @@ func functionCalls(calls []*CallSite) bool {
 	return len(calls) != 0
 }
 
-// ResumeFeedback is Feedback that knows where Go has gone on after a call
-// native code makes or inlines, by the PC after it, the interpreter's: the
-// code is built with an entry there (Func's Unresumed).
+// ResumeFeedback is Feedback that knows where Go has gone on after what it
+// ran -- a call native code makes or inlines, an instruction a host exit
+// left to it -- by the PC after it, the interpreter's: the code is built
+// with an entry there (Func's Unresumed).
 type ResumeFeedback interface {
 	Resumed(pc int) bool
 }
 
-// resumed reports whether Go has gone on at pc, the PC after a call, in the
-// function's code (ResumeFeedback).
+// resumed reports whether Go has gone on at pc, the PC after what it ran,
+// in the function's code (ResumeFeedback).
 func (b *builder) resumed(pc int) bool {
 	f, ok := b.fb.(ResumeFeedback)
 	return ok && f.Resumed(int(b.p.Maps[pc].PC))
@@ -8031,6 +8032,28 @@ func (b *builder) plan() error {
 	// next loop header, and native code from there. Entries Go had asked
 	// for so, each a join where what the loop had proved held no longer,
 	// had Gameboy's instruction dispatch run natively 40% longer with 46.
+	// Where Go goes on after what it ran, code has an entry only once Go has
+	// gone on there (ResumeFeedback), as after a call of a function: it is
+	// compiled again with the entry then (Func's Unresumed). An entry is a
+	// merge of every value live there with what the entry loads, which
+	// loses what the code knows of them -- their shapes, what was read
+	// from them -- at every merge after it, while of the V8 suite's,
+	// Octane's and Are We Fast Yet's compiles, a resume was taken at most
+	// a few hundred times a run at any one place, and at none in most.
+	// DeltaBlue's removePropagateFrom had fourteen entries, none taken.
+	// Code that suspends, a generator's, has its entries after what Go ran
+	// from the first compile, its resumptions entries of their own.
+	suspends := false
+	for _, in := range p.Code {
+		suspends = suspends || in.Suspend
+	}
+	resumeAfter := func(pc int) {
+		if suspends || b.resumed(pc+1) {
+			entries[pc+1] = true
+		} else {
+			b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc+1].PC))
+		}
+	}
 	resumes := func(pc int) bool {
 		switch op := p.Code[pc].Op; {
 		case b.host(pc), b.keyedRead(pc), op == ir.ObjectLiteral, op == ir.ArrayLiteral, op == ir.StringAdd, op == ir.StringConcat, op == ir.StringPart, op == ir.ArrayWrite, op == ir.IterStep,
@@ -8095,19 +8118,19 @@ func (b *builder) plan() error {
 		case ir.ArrayRead, ir.ArrayUpdate:
 			if in.Reference && resumes(pc) {
 				// Go reads what native code does not, and resumes after it.
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.ArrayLength:
 			if b.fb != nil && b.fb.Generic(pc) && resumes(pc) {
 				// A length native code did not read is Go's once its guard
 				// has failed, which resumes after it.
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.Unary, ir.Update:
 			if b.generic(pc) && resumes(pc) {
 				// An operand not a number once its guard has failed: Go
 				// converts it, as for a binary operator's, and resumes after.
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.Raw:
 			// Typed code's: a conversion of what is no number, a float's
@@ -8116,7 +8139,7 @@ func (b *builder) plan() error {
 			switch in.Raw {
 			case ir.RawConvI, ir.RawConvF, ir.RawFMod, ir.RawFMath:
 				if resumes(pc) {
-					entries[pc+1] = true
+					resumeAfter(pc)
 				}
 			}
 		case ir.Nop, ir.Copy, ir.CopyPair, ir.StoreLoad, ir.Swap, ir.Insert2, ir.Insert3,
@@ -8128,7 +8151,7 @@ func (b *builder) plan() error {
 			// Go goes on after a closing it made; a for...in's is never
 			// Go's.
 			if !in.When {
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.Coercible:
 			// Go only throws at it.
@@ -8146,21 +8169,21 @@ func (b *builder) plan() error {
 			// is reached from the step alone. Where Go makes the step
 			// after all, the interpreter goes on to the loop's header.
 			if resumes(pc) && !(b.p.Origin != nil && !in.When && !b.host(pc)) {
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.Rethrow:
 			// A normal completion goes on natively, any other deoptimizing;
 			// once one has (Generic), Go runs each, and native code goes on
 			// after a normal one.
 			if b.host(pc) && resumes(pc) {
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.StringPart:
 			// Checked natively, a failure deoptimizing; where one failed
 			// before (Generic), Go converts the part, as a concat of one
 			// part, and native code resumes after it.
 			if b.fb != nil && b.fb.Generic(pc) && resumes(pc) {
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.TypeTest:
 			// An object it cannot tell exits at the typeof, which Go makes;
@@ -8190,13 +8213,13 @@ func (b *builder) plan() error {
 			// constant rather than a merge with a slot loaded at an entry.
 			// A field Go defines from native code goes on natively.
 			if site, ok := b.global(pc); (!ok || !site.Fixed) && resumes(pc) && !(in.Op == ir.FieldDefine && b.goesOn(pc)) {
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.Binary:
 			if (in.Operator == ir.Eq || in.Operator == ir.Ne || in.Operator == ir.Mod || b.generic(pc)) && resumes(pc) {
 				// A comparison or remainder of non-numbers exits to Go, which
 				// resumes after it.
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		case ir.Jump:
 			leaders[in.Target] = true
@@ -8239,7 +8262,7 @@ func (b *builder) plan() error {
 				// again with the entry then (Func's Unresumed).
 				b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc+1].PC))
 			default:
-				entries[pc+1] = true
+				resumeAfter(pc)
 			}
 		default:
 			return fmt.Errorf("%w: %d at pc %d", ErrUnsupported, in.Op, pc)
@@ -8397,12 +8420,10 @@ func (b *builder) plan() error {
 	// async function's resumption after an await where no entry is runs in
 	// the interpreter (the VM's jitRegEnter).
 	looped := b.f.bools(len(p.Code) + 1)
-	suspends := false
 	for pc, in := range p.Code {
 		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc {
 			looped[in.Target] = true
 		}
-		suspends = suspends || in.Suspend
 	}
 	for _, pc := range b.entryPCs {
 		e := b.f.newBlock(-1)

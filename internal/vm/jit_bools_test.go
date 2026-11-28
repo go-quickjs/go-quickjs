@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -53,6 +54,7 @@ func TestJITRegBoolsNoDeopt(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
+			events := jitTierTraceForTest(t)
 			rts := regNativeRuntimes(t, regBoolsSrc)
 			run := func(name string, n float64) string {
 				var got [2]string
@@ -83,9 +85,31 @@ func TestJITRegBoolsNoDeopt(t *testing.T) {
 				t.Errorf("calls: %q", got)
 			}
 			// Its call learns the table's functions, which may invalidate
-			// it (jitRegCallRepeats); its guards never fail.
-			if st := r.RegNativeStats(); st.Guards != 0 {
-				t.Errorf("calls: %d guards failed; want none", st.Guards)
+			// it (jitRegCallRepeats). Code compiled before the call met
+			// them all inlines those it met, each behind a check of its
+			// function, the last check a guard: a function met after
+			// fails it, learned as the call's target (jitRegPolyMissed),
+			// at most once for each of the three past the first. No other
+			// guard fails -- the table's element read, the comparisons --
+			// and none once warm.
+			st := r.RegNativeStats()
+			var at []int
+			for _, e := range *events {
+				if e.Deopt && e.Func.Name == "calls" && e.Reason != "call" {
+					if e.Reason != "call_method_w" {
+						t.Errorf("calls: a guard failed at %s, pc %d; want only its call's checks of its function", e.Reason, e.PC)
+					}
+					at = append(at, e.PC)
+				}
+			}
+			if uint64(len(at)) != st.Guards || len(at) > 3 || len(at) != 0 && slices.Max(at) != slices.Min(at) {
+				t.Errorf("calls: %d guards failed, %d at its call's checks of its function, at %v; want those alone, at one call, at most 3", st.Guards, len(at), at)
+			}
+			for range 30 {
+				run("calls", 1000)
+			}
+			if n := r.RegNativeStats().Guards - st.Guards; n != 0 {
+				t.Errorf("calls: %d guards failed once warm; want none", n)
 			}
 			for _, c := range []struct {
 				value Value

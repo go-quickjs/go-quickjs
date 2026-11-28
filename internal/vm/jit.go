@@ -1102,12 +1102,15 @@ type jitState struct {
 	// begun at a loop's header, by on-stack replacement (jitRegStretch's
 	// osr), and regGoOnRun hands it to the run that goes on with the
 	// frame (jitRegGoOnAt): 1 for a run begun at the function's start, 2
-	// for one begun at a loop, 0 for a run of its own.
-	regGoOn     *frame
-	regGoOnFrom *jitRegEntry
-	regForced   bool
-	regGoOnOSR  bool
-	regGoOnRun  uint8
+	// for one begun at a loop, 0 for a run of its own. regGoOnDepth is the
+	// frames' depth when it was left: a back edge of a frame above it, a
+	// callee the rest of its turn calls, is no check of it (jitRegLoop).
+	regGoOn      *frame
+	regGoOnFrom  *jitRegEntry
+	regGoOnDepth int
+	regForced    bool
+	regGoOnOSR   bool
+	regGoOnRun   uint8
 	// regPaused is the frame of a native call a poll unwound, which Go goes
 	// on with in its code (jitRegFinishLevel): a poll is a pause, and the
 	// call leaves native code, as its native callers count it

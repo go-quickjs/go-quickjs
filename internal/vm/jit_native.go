@@ -152,10 +152,10 @@ type jitRegEntry struct {
 	// with the instructions of what the calls up to it inline, summed
 	// (ssa.Func's InlineWork): what workAt counts past the program's own.
 	inlineWork []ssa.InlineWork
-	// unresumed are the register pcs after calls the code has no entry
-	// after, Go not having gone on there (ssa.Func's Unresumed): where Go
-	// goes on at one, the code is compiled again with the entry
-	// (jitRegResumeSeen).
+	// unresumed are the register pcs after what Go may run -- a call, a host
+	// exit's instruction -- the code has no entry after, Go not having gone
+	// on there (ssa.Func's Unresumed): where Go goes on at one, the code is
+	// compiled again with the entry (jitRegResumeSeen).
 	unresumed []int
 	// targets are the calls' targets its function had learned when the code
 	// was placed (jitTargetsOf), which it is compiled for
@@ -2206,7 +2206,7 @@ func (r *Runtime) jitRegLeaveTo(f *frame, c *regCode, e *jitRegEntry, rpc int, o
 		// alone, a loop whose object stayed unmade had every call that left
 		// it finish in the interpreter: carried_exit_500 ran at the
 		// interpreter's speed.
-		s.regGoOn, s.regGoOnFrom, s.regForced, s.regGoOnOSR = f, e, true, osr
+		s.regGoOn, s.regGoOnFrom, s.regForced, s.regGoOnOSR, s.regGoOnDepth = f, e, true, osr, r.frameDepth
 		r.backEdges = 1
 	}
 	return rpc

@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -20,6 +21,10 @@ import (
 // edges where the int32 result wraps, for unsigned operands, for products
 // by constants, and where the doubles' result is not exact -- a product
 // or a sum past 2**53, which stays the doubles' -- or not an integer.
+// Each function runs its own code, run's call of them inlining none
+// (own), and inlined in run's code, which inlines each target its call
+// meets (inlined): there each function runs natively in its own code or
+// in run's.
 func TestJITTruncatedIntArithmetic(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -138,36 +143,52 @@ func TestJITTruncatedIntArithmetic(t *testing.T) {
 		function run(f, a, b) { var r = 0; for (var k = 0; k < 400; k++) r = f(a, b); return r }`
 	fns := []string{"add", "sub", "neg", "mul", "mulLeft", "mulBig", "u32", "chain", "shifts", "frac", "big", "loop", "cmp", "cmpu", "cmpk", "mixed", "bounded", "keyArray", "keyHeap", "keyWrite", "keyAppend", "keyGrow", "keyHole", "keyObject", "keySearch", "keyStore", "div", "mod", "modk", "negz", "mulz", "shv", "shk", "ushr"}
 	args := []string{"0", "1", "-1", "2147483647", "-2147483648", "4294967295", "2147483648", "1.5", "-0", "NaN", "Infinity", "-7", "1e300", "9223372036854777856", "-Infinity"}
-	want := newTestRuntime(t, Config{})
-	defer func() { want.Close(); want.ReleaseClosed() }()
-	r := jitRuntimeForTest(t, Config{JIT: true})
-	jitDefaultsForTest(r)
-	for _, rt := range []*Runtime{want, r} {
-		if _, err := rt.Run(compileForTest(t, src)); err != nil {
-			t.Fatal(err)
+	for _, inline := range []bool{false, true} {
+		name := "own"
+		if inline {
+			name = "inlined"
 		}
-	}
-	for _, fn := range fns {
-		for _, a := range args {
-			for _, b := range []string{"3", "-2147483648", "2147483647", "0.25", "0", "-1", "33"} {
-				call := fmt.Sprintf("run(%s, %s, %s)", fn, a, b)
-				wv, err := want.Run(compileForTest(t, call))
-				if err != nil {
+		t.Run(name, func(t *testing.T) {
+			if !inline {
+				jitNoInlineForTest(t, "")
+			}
+			want := newTestRuntime(t, Config{})
+			defer func() { want.Close(); want.ReleaseClosed() }()
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			jitDefaultsForTest(r)
+			for _, rt := range []*Runtime{want, r} {
+				if _, err := rt.Run(compileForTest(t, src)); err != nil {
 					t.Fatal(err)
-				}
-				gv, err := r.Run(compileForTest(t, call))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got, want := gv.Number(), wv.Number(); !(got == want || got != got && want != want) || math.Signbit(got) != math.Signbit(want) {
-					t.Fatalf("%s: got %v, interpreter %v", call, got, want)
 				}
 			}
-		}
-		cl := r.global.getOwn(r.atoms.intern(fn)).value().Object().fn().closure
-		if v, ok := jitViewByFnForTest(r, cl); !ok {
-			t.Fatalf("%s did not run natively: %+v", fn, v.e)
-		}
+			for _, fn := range fns {
+				for _, a := range args {
+					for _, b := range []string{"3", "-2147483648", "2147483647", "0.25", "0", "-1", "33"} {
+						call := fmt.Sprintf("run(%s, %s, %s)", fn, a, b)
+						wv, err := want.Run(compileForTest(t, call))
+						if err != nil {
+							t.Fatal(err)
+						}
+						gv, err := r.Run(compileForTest(t, call))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got, want := gv.Number(), wv.Number(); !(got == want || got != got && want != want) || math.Signbit(got) != math.Signbit(want) {
+							t.Fatalf("%s: got %v, interpreter %v", call, got, want)
+						}
+					}
+				}
+				cl := r.global.getOwn(r.atoms.intern(fn)).value().Object().fn().closure
+				v, ok := jitViewByFnForTest(r, cl)
+				if !ok && inline {
+					rv, _ := jitViewNamedForTest(r, "run")
+					ok = slices.Contains(rv.inlined(), cl)
+				}
+				if !ok {
+					t.Fatalf("%s did not run natively: %+v", fn, v.e)
+				}
+			}
+		})
 	}
 }
 
