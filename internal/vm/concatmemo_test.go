@@ -2,17 +2,15 @@ package vm
 
 import (
 	"fmt"
-	"hash/maphash"
 	"testing"
 )
 
-// memoSlotsApart says the texts take slots of their own in the memo, whose
-// seed is the process's: when two share a slot, each join of one evicts
-// the other's string.
+// memoSlotsApart says the texts take slots of their own in the memo: when
+// two share a slot, each join of one evicts the other's string.
 func memoSlotsApart(texts ...string) bool {
 	seen := map[uint64]bool{}
 	for _, s := range texts {
-		at := maphash.String(mapSeed, s) & (concatMemoSlots - 1)
+		at := memoHash(s) & (concatMemoSlots - 1)
 		if seen[at] {
 			return false
 		}
@@ -178,7 +176,7 @@ func TestConcatMemoCollision(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "pre-abc-post"
-	at := maphash.String(mapSeed, want) & (concatMemoSlots - 1)
+	at := memoHash(want) & (concatMemoSlots - 1)
 	for _, other := range []string{"pre-abd-post", "pre-abc-posu", "PRE-ABC-POST", "pre-abc-pos", "x"} {
 		if r.concatMemo == nil {
 			r.concatMemo = new(concatMemo)
@@ -209,4 +207,155 @@ func TestConcatMemoCollision(t *testing.T) {
 	if v.String() == odd || !v.String().ascii {
 		t.Error("join returned a string whose flags differ from its own")
 	}
+}
+
+// The memos' slots are the same in every process: a memo's hash has a
+// seed of its own, fixed (memoSalt), and the pair memo's is the same hash
+// of the same bytes. Seeded per process, as a Map's keys are, which join
+// gave back the string it made before -- whose code units a read had made
+// since -- and which a new one, varied from one run of a program to the
+// next: PdfJS's font tables did, and with them its exits from native code.
+func TestMemoHashFixed(t *testing.T) {
+	for _, c := range []struct {
+		s string
+		h uint64
+	}{
+		{"", 0x270bd5f45277f1bb},
+		{"a", 0x2cf5f3581b348ffc},
+		{"key-0", 0xa58b58760ed83470},
+		{"String for key abc in leaf node", 0xc287930c1fce0e8f},
+		{"0123456789abcdef0123", 0x70f2439aea2f7af3},
+	} {
+		if got := memoHash(c.s); got != c.h {
+			t.Errorf("memoHash(%q) = %#x, want %#x", c.s, got, c.h)
+		}
+	}
+	var b [ropeThreshold]byte
+	const text = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+_"
+	for n := 1; n < ropeThreshold; n++ {
+		copy(b[:], text[:n])
+		if concatHash(&b, n) != memoHash(text[:n]) {
+			t.Fatalf("concatHash and memoHash differ on %q", text[:n])
+		}
+	}
+}
+
+// collidingTexts is n texts of the form pre + i + post whose memoHash
+// agrees with the first's on the bits mask keeps, shifted by shift.
+func collidingTexts(pre, post string, n int, shift uint, mask uint64) []string {
+	var out []string
+	want := uint64(0)
+	for i := 0; len(out) < n; i++ {
+		s := fmt.Sprint(pre, i, post)
+		h := memoHash(s) >> shift & mask
+		if len(out) == 0 {
+			want = h
+		}
+		if h == want {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// A fixed seed lets a script choose texts that share a memo's slot. Each
+// then only misses: the join makes its string as it would without the
+// memo, and the memo, finding few of its lookups hit, turns itself off --
+// that memo alone, the runtime's other memos and another runtime's on --
+// and on again later, where it finds its strings again (and turns itself
+// off again if the collisions go on). Joins of three parts (concatMemo)
+// and concatenations of two strings (pairMemo).
+func TestMemoCollisionsOnlyMiss(t *testing.T) {
+	t.Parallel()
+	ids := collidingTexts("c", "v", 64, 0, concatMemoSlots-1)
+	pairs := collidingTexts("p", "-q", 64, 64-pairMemoBits, pairMemoSets-1)
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	other := newTestRuntime(t, Config{})
+	defer other.Close()
+	var nums, heads []string
+	for _, s := range ids {
+		nums = append(nums, s[1:len(s)-1])
+	}
+	for _, s := range pairs {
+		heads = append(heads, fmt.Sprintf("%q", s[:len(s)-2]))
+	}
+	src := fmt.Sprintf(`var ids = [%s], heads = [%s]
+function joins(n) { let s = ''; for (let i = 0; i < n; i++) s = 'c' + ids[i & 63] + 'v'; return s }
+function pairs(n) { let s = ''; for (let i = 0; i < n; i++) s = heads[i & 63] + '-q'; return s }
+function same(n) { const out = []; for (let i = 0; i < n; i++) out.push('c' + ids[0] + 'v', heads[0] + '-q'); return out }`,
+		joinStrings(nums), joinStrings(heads))
+	for _, rt := range []*Runtime{r, other} {
+		if _, err := rt.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(rt *Runtime, src string) Value {
+		t.Helper()
+		v, err := rt.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	// Repeating texts in the other runtime, and pairs here, first: both
+	// memos on and hitting.
+	run(other, "same(2000)")
+	run(r, "same(2000)")
+	if r.concats == nil || r.concats.gate.skip != 0 || r.concatMemo == nil || r.concatMemo.off != 0 {
+		t.Fatal("the memos are not on after repeating texts")
+	}
+	// Colliding joins: each a miss, and the join memo turns itself off.
+	n := 3 * concatMemoJudged
+	if got := run(r, fmt.Sprintf("joins(%d)", n)).String().Go(); got != ids[(n-1)&63] {
+		t.Fatalf("joins gave %q, want %q", got, ids[(n-1)&63])
+	}
+	m := r.concatMemo
+	if m.off == 0 {
+		t.Fatalf("the join memo is still on after colliding joins: %d of %d hit", m.hits, m.seen)
+	}
+	for _, s := range m.slots {
+		if s != nil {
+			t.Fatal("the join memo is off but keeps strings")
+		}
+	}
+	if r.concats.gate.skip != 0 {
+		t.Error("the colliding joins turned the pair memo off too")
+	}
+	if other.concatMemo.off != 0 {
+		t.Error("the colliding joins turned another runtime's memo off")
+	}
+	// Colliding pairs: the pair memo's gate skips it.
+	if got := run(r, "pairs(5000)").String().Go(); got != pairs[(5000-1)&63] {
+		t.Fatalf("pairs gave %q, want %q", got, pairs[(5000-1)&63])
+	}
+	if r.concats.gate.skip == 0 {
+		t.Fatalf("the pair memo is still on after colliding concatenations")
+	}
+	if other.concats.gate.skip != 0 {
+		t.Error("the colliding concatenations turned another runtime's pair memo off")
+	}
+	// Both come back once their pauses are spent, and find their strings.
+	run(r, fmt.Sprintf("same(%d).length", max(m.off, r.concats.gate.skip)))
+	if m.off != 0 || r.concats.gate.skip != 0 {
+		t.Fatalf("the memos did not come back (join memo off for %d more, pair memo skips %d more)", m.off, r.concats.gate.skip)
+	}
+	out := run(r, "same(8)").Object().elemsOf()
+	for i := 2; i < len(out); i++ {
+		if out[i].String() != out[i-2].String() {
+			t.Fatalf("a repeated text at %d is a new string: the memos found nothing after coming back", i)
+		}
+	}
+}
+
+// joinStrings joins quoted or numeric source texts with commas.
+func joinStrings(s []string) string {
+	out := ""
+	for i, x := range s {
+		if i > 0 {
+			out += ","
+		}
+		out += x
+	}
+	return out
 }

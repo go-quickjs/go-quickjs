@@ -179,16 +179,45 @@ func bytesAddr(s *String) uintptr {
 	return uintptr(unsafe.Pointer(unsafe.StringData(s.s)))
 }
 
-// concatHash hashes the n bytes in t, the rest zero, eight at a time, seeded
-// per process: its top bits pick the memo's set, bits 16 to 31 the tag.
-// Strings that collide only make the memo miss, so the hash need only
-// spread a render's strings, not resist an input chosen to collide.
+// concatHash hashes the n bytes in t, the rest zero, eight at a time, as
+// memoHash does: its top bits pick the memo's set, bits 16 to 31 the tag.
 func concatHash(t *[ropeThreshold]byte, n int) uint64 {
-	h := mapSalt ^ uint64(n)
+	h := memoSalt ^ uint64(n)
 	for i := 0; i < n; i += 8 {
 		// i&(ropeThreshold-8) is i, which the compiler cannot see: one
 		// load of eight bytes, with no check of the bounds.
 		h = (h ^ binary.LittleEndian.Uint64(t[i&(ropeThreshold-8):])) * 0x9e3779b97f4a7c15
+	}
+	h ^= h >> 29
+	h *= 0xbf58476d1ce4e5b9
+	return h ^ h>>32
+}
+
+// memoSalt seeds the hashes that pick a memo's slot -- concatMemo's,
+// pairMemo's (concatHash) and caseMemo's (memoHash) -- the same in every
+// process. A memo's sets are a cache's: strings that collide only make it
+// miss, each set's few ways replaced in turn, and a memo that misses turns
+// itself off (concatMemo's judgement, pairMemo's memoGate), so the hash
+// need only spread a program's strings, not resist an input chosen to
+// collide, which a Map's index must (mapSeed). Seeded per process, which
+// string a join gave back -- the one it made before, or a new one -- and
+// so which strings had what made for them since, their code units, and
+// what was allocated, varied from one run of a program to the next.
+const memoSalt = 0x5851f42d4c957f2d
+
+// memoHash is a memo's hash of a short text: its bytes eight at a time,
+// the last word zero-filled, from memoSalt and the length, as concatHash.
+func memoHash(s string) uint64 {
+	h := memoSalt ^ uint64(len(s))
+	for ; len(s) >= 8; s = s[8:] {
+		h = (h ^ load64(s)) * 0x9e3779b97f4a7c15
+	}
+	if len(s) != 0 {
+		var w uint64
+		for i := 0; i < len(s); i++ {
+			w |= uint64(s[i]) << (8 * i)
+		}
+		h = (h ^ w) * 0x9e3779b97f4a7c15
 	}
 	h ^= h >> 29
 	h *= 0xbf58476d1ce4e5b9

@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"hash/maphash"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
@@ -205,11 +204,7 @@ func joinMemoShort(parts []Value, m *concatMemo) *String {
 // find returns the string with the text b if the memo holds it, and the slot
 // b's text belongs in either way.
 func (m *concatMemo) find(b []byte) (*String, uint32) {
-	// maphash.String, which the Map's keys already use: Bytes would be one
-	// more function linked ahead of the packages vm's layout lock does not
-	// pin, and moved the regular expression matcher (regexp_replace_dollar
-	// 5% slower at every placement).
-	at := uint32(maphash.String(mapSeed, unsafe.String(unsafe.SliceData(b), len(b)))) & (concatMemoSlots - 1)
+	at := uint32(memoHash(unsafe.String(unsafe.SliceData(b), len(b)))) & (concatMemoSlots - 1)
 	m.seen++
 	if s := m.slots[at]; s != nil && s.s == string(b) {
 		m.hits++

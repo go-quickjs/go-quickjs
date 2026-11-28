@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"hash/maphash"
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/ucd"
@@ -61,17 +60,16 @@ const caseMemoWays = 4
 // converts the same short strings over and over -- a word's first letter,
 // a tag's or a style property's name -- had allocated each conversion
 // anew. It holds results alone, 64 sets of caseMemoWays, a text's set
-// chosen by a seeded hash of it and the case, so that no input picks the
-// sets of its strings; a result is the conversion of a text where each of
-// its bytes is that byte converted (isCaseOf).
+// chosen by a hash of it (memoHash) and the case: texts that share a set
+// only make it miss, a miss the conversion made without the memo and the
+// comparison with a set's few results of at most caseMemoMax bytes; a
+// result is the conversion of a text where each of its bytes is that byte
+// converted (isCaseOf).
 type caseMemo struct {
 	sets [64][caseMemoWays]*String
 	// next is the way the next result put in takes, in turn.
 	next uint8
 }
-
-// caseSeed seeds caseMemo's hash.
-var caseSeed = maphash.MakeSeed()
 
 // asciiCaseMemo is asciiCase of s, an ASCII string: a single character's
 // result the runtime's string of it, and that of a text of up to
@@ -95,7 +93,7 @@ func (r *Runtime) asciiCaseMemo(s *String, upper bool) *String {
 		m = new(caseMemo)
 		r.caseMemo = m
 	}
-	h := maphash.String(caseSeed, g) >> 58
+	h := memoHash(g) >> 58
 	if upper {
 		// A text's two conversions are in two sets.
 		h ^= 1
