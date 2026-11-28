@@ -84,6 +84,57 @@ func TestJITRegExpNative(t *testing.T) {
 	}
 }
 
+// The code of the patterns the collector takes is counted out of what the
+// JIT holds once their cleanups have run, where the runtime's clocks run --
+// the patterns of a program's past phase give its cache their room back --
+// and stays counted, as placed, where they are held (seesCollections), so
+// that what the cache lets go of follows no collection. The clocks are what
+// the test is about: one runtime's run (jitRunClocksForTest), the other's
+// held, as every test runtime's.
+func TestJITRegExpNativeCollectedCountedOut(t *testing.T) {
+	const patterns = `
+		function pattern(i) {
+			const re = new RegExp("q" + i + "(a|b)+c")
+			return re.test("q" + i + "abac") && re.test("q" + i + "bbc") && !re.test("q" + i + "c")
+		}
+		let matched = 0
+		for (let i = 0; i < 320; i++) matched += pattern(i) ? 1 : 0
+		matched`
+	holdCollector(t)
+	for _, run := range []bool{true, false} {
+		r := newTestRuntime(t, Config{JIT: true})
+		if run {
+			jitRunClocksForTest(t, r)
+		}
+		if v, err := r.Run(compileForTest(t, patterns)); err != nil || v.Number() != 320 {
+			t.Fatalf("patterns: %v, %v", v, err)
+		}
+		if r.jit == nil || r.jit.regexpHost == nil || r.jit.regexpHost.Placed() == 0 {
+			t.Fatal("no pattern has native code")
+		}
+		host, before := r.jit.regexpHost, r.jit.sharedBytes()
+		if host.Held() != host.Placed() {
+			t.Fatalf("patterns' code %d of %d placed before any collection", host.Held(), host.Placed())
+		}
+		for i := 0; i < 200 && host.Held() == host.Placed(); i++ {
+			runtime.GC()
+			time.Sleep(time.Millisecond)
+		}
+		freed := host.Placed() - host.Held()
+		if freed == 0 {
+			t.Fatal("no pattern's code given back after collections")
+		}
+		want := before
+		if run {
+			want -= freed
+		}
+		if got := r.jit.sharedBytes(); got != want {
+			t.Errorf("clocks run %v: the JIT holds %d bytes besides its functions', %d before, %d of the patterns' code given back: want %d",
+				run, got, before, freed, want)
+		}
+	}
+}
+
 // A match native code runs out of steps in throws what the interpreter's
 // does.
 func TestJITRegExpNativeBudget(t *testing.T) {

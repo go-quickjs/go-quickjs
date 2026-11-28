@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"testing"
@@ -379,5 +380,82 @@ func TestJITFlushesAtReturnToHost(t *testing.T) {
 	}
 	if v, err := r.Run(compileForTest(t, `f(1000)`)); err != nil || v.Number() != 6000 {
 		t.Fatalf("after the flush, f(1000): %v, %v", v, err)
+	}
+}
+
+// The entries, lives and programs of the functions the collector has
+// taken, whose weak keys are empty, are let go of at the cache's next look
+// (age, regAge), and what they held is counted out. Each function is a
+// program's, run once and dropped, with code compiled for it. The cache's
+// clocks are the test's own (jitFlushForTest), a look once an epoch, and
+// flush none (jitNoFlushForTest), which would let the code go unused.
+func TestJITCollectedFunctionsLetGo(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const once = `(function () {
+		function f(n) { let s = %d; for (let j = 0; j < n; j++) s = (s * 31 + j + %d) | 0; return s }
+		let t = 0
+		for (let k = 0; k < 24; k++) t = (t + f(40)) | 0
+		return t
+	})()`
+	setEpoch := jitFlushForTest(t)
+	jitNoFlushForTest(t)
+	holdCollector(t)
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitCallThreshold, r.jitICThreshold = 8, 8
+	r.jitStress = jitStressConfig{}
+	for i := range 40 {
+		if _, err := r.Run(compileForTest(t, fmt.Sprintf(once, i, i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := r.jit
+	gone := func() (code, lives, programs int) {
+		for key := range s.regCache {
+			if key.gone() {
+				code++
+			}
+		}
+		for key := range s.regLearned {
+			if key.gone() {
+				lives++
+			}
+		}
+		for key := range s.regLowered {
+			if key.gone() {
+				programs++
+			}
+		}
+		return
+	}
+	compiled := 0
+	for _, e := range s.regCache {
+		if e.code != nil {
+			compiled++
+		}
+	}
+	if compiled < 40 {
+		t.Fatalf("%d functions with code, want the 40 programs'", compiled)
+	}
+	for i := 0; i < 200; i++ {
+		if code, _, _ := gone(); code >= 40 {
+			break
+		}
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+	code, lives, programs := gone()
+	if code < 40 || lives < 40 {
+		t.Fatalf("after collections %d entries and %d lives of functions gone, want the 40 programs'", code, lives)
+	}
+	held := s.held()
+	setEpoch(2000)
+	s.age(s.epoch())
+	if c, l, p := gone(); c+l+p != 0 {
+		t.Errorf("after a look, %d entries, %d lives and %d programs of functions gone, from %d, %d and %d", c, l, p, code, lives, programs)
+	}
+	if s.held() >= held {
+		t.Errorf("the JIT holds %d bytes after the look, %d before", s.held(), held)
 	}
 }

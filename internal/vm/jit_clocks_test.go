@@ -17,7 +17,10 @@ import (
 // (jitTestConfig's clocks), which parallel tests keep apart. A test about
 // aging or flushing sets its runtimes' clocks itself (jitTestConfig's
 // epochNow and flushNow, which come first) or lets its runtime's run
-// (jitRunClocksForTest), and says why.
+// (jitRunClocksForTest), and says why. Held, they have the JIT count the
+// code of the patterns the collector took as held (seesCollections): a
+// test of what the JIT counts out once the collector has taken it lets
+// them run, or sets its own.
 //
 // QUICKJS_TEST_FAST_CLOCKS set in the environment runs the clocks of the
 // runtimes let run fast -- a tick for every few looks -- to show a test
@@ -31,14 +34,14 @@ func jitHeldClocks(*jitState) (uint64, bool) { return 0, true }
 // The package's tests' runtimes are made with held clocks, a setting of
 // the test binary's made before any test runs (testDefaults).
 func init() {
-	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.clocks = jitHeldClocks })
+	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.clocks, c.jit.clocksHeld = jitHeldClocks, true })
 }
 
 // jitRunClocksForTest lets the JIT's clocks of r run on the collector's
 // cycles and the program's time, or fast where QUICKJS_TEST_FAST_CLOCKS
 // says, from now on: for a test about aging or flushing.
 func jitRunClocksForTest(t testing.TB, r *Runtime) {
-	r.jitTest.clocks = nil
+	r.jitTest.clocks, r.jitTest.clocksHeld = nil, false
 	if jitFastClocks {
 		var tick uint64
 		r.jitTest.clocks = func(*jitState) (uint64, bool) {

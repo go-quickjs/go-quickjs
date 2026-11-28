@@ -51,6 +51,9 @@ type NativeHost struct {
 	// pattern, which a cleanup's argument must not reach, or it is never
 	// collected.
 	held *atomic.Int64
+	// placed is what the patterns' code has taken in all, none of it
+	// counted out as patterns are collected (Placed).
+	placed atomic.Int64
 }
 
 // NativeListing is the code a pattern's program compiles to for arch,
@@ -85,6 +88,11 @@ func (h *NativeHost) Held() int {
 	}
 	return int(h.held.Load())
 }
+
+// Placed is the memory the host's patterns' code has taken since the host
+// was made, the code of the patterns collected since included: what the
+// program's matches placed, whenever the collector ran.
+func (h *NativeHost) Placed() int { return int(h.placed.Load()) }
 
 // UseNative has the pattern matched by native code, placed with h, once it
 // has been matched often enough. A pattern goroutines match at once
@@ -203,6 +211,7 @@ func (re *Regexp) nativeTick(wide bool) {
 		c.shift = 1
 	}
 	n.host.held.Add(int64(raw.Size()))
+	n.host.placed.Add(int64(raw.Size()))
 	runtime.AddCleanup(re.core, (*nativeCode).release, c)
 	v.code = c
 }

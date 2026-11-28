@@ -50,7 +50,9 @@ var JITCodeHook func(f JITFunction, text []byte, code *mir.Code)
 // it cannot run. Set it before any runtime compiles.
 var JITCrossHook func(f JITFunction, code *mir.Code, err error)
 
-// JITHoldClocks stops the clocks the JIT's cache ages code by: what a run
+// JITHoldClocks stops the clocks the JIT's cache ages code by, and has it
+// count the code of the patterns the collector took as held
+// (seesCollections): what a run
 // compiles, and with what, then depends on the run alone if the collector
 // is off, which ends weak references' part in it, and two builds' code
 // can be compared compile by compile. Call it before any runtime compiles,

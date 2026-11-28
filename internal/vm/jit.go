@@ -159,9 +159,12 @@ type jitTestConfig struct {
 	// epochNow and flushNow, if set, stand in for the cache's clocks
 	// (epoch, flushNow); clocks, if set, for both where it says so --
 	// every test runtime's held but those a test lets run
-	// (jit_clocks_test.go).
+	// (jit_clocks_test.go) -- and clocksHeld says it holds them, which
+	// has the JIT count the collected patterns' code as held too
+	// (seesCollections).
 	epochNow, flushNow func() uint64
 	clocks             func(s *jitState) (uint64, bool)
+	clocksHeld         bool
 	// parkNow, if set, stands in for parking's clock (parkClock).
 	parkNow func() time.Duration
 	// flushAge, if not 0, is the runtime's jitFlushAge.
@@ -1705,9 +1708,33 @@ func (s *jitState) sharedBytes() int {
 		n += x.code.Footprint()
 	}
 	if s.regexpHost != nil {
-		n += s.regexpHost.Held()
+		if s.seesCollections() {
+			n += s.regexpHost.Held()
+		} else {
+			n += s.regexpHost.Placed()
+		}
 	}
 	return n
+}
+
+// seesCollections reports whether what the JIT holds, which decides what
+// its cache lets go of (makeRoom), counts the code of the patterns the
+// collector has taken out as it takes them (regexp.NativeHost's Held).
+// Not while the cache's clocks are held (JITHoldClocks, a test's held
+// clocks), for a run that is to make the same compiles as another: the
+// collector runs there when memory reaches a limit, at a point of the
+// program no two runs share, and a pattern's code is counted out by its
+// cleanup on another goroutine. Its code is counted as placed (Placed),
+// as in a run the collector never ran in.
+func (s *jitState) seesCollections() bool {
+	t := &s.rt.jitTest
+	switch {
+	case t.epochNow != nil || t.flushNow != nil:
+		return true
+	case t.clocks != nil:
+		return !t.clocksHeld
+	}
+	return !jitClocksHeld.Load()
 }
 
 // jitVictim is what the cache may reclaim to make room (makeRoom): a
