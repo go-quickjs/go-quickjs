@@ -1,0 +1,45 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import "testing"
+
+// A string native code cannot read by its code units -- a rope, a flat
+// string not of ASCII whose units Go has not made yet -- is made readable
+// by Go from native code (abi.GoStubFlat) and read again natively, as V8's
+// runtime flattens a string its code reads: charCodeAt and s[i] of a
+// string a loop builds, and of a string made anew each call of characters
+// past ASCII, leave native code at no read, where each had left at every
+// call. Each answer is the interpreter's, idle and marking.
+func TestJITStringFlattened(t *testing.T) {
+	t.Parallel()
+	const src = `
+function rope(n) { var s = "x"; for (var k = 0; k < n; k++) s = s + "ab" + k; return s }
+function codes(s) { var t = 0; for (var i = 0; i < s.length; i++) t = (t * 31 + s.charCodeAt(i)) | 0; return t }
+function chars(s) { var t = 0; for (var i = 0; i < s.length; i++) if (s[i] === "a" || s[i] === "ü") t++; return t }
+function wide(k) { return String.fromCharCode(0xe9, 0x61 + k % 3, 0xfc, 0xe0 + k % 16, 0x61) }
+function run(n) { var t = 0; for (var r = 0; r < n; r++) { t = (t + codes(rope(20 + r % 3)) + chars(rope(15)) + codes(wide(r)) + chars(wide(r))) | 0 } return t }
+`
+	regBothMarking(t, func(t *testing.T) {
+		rts := regNativeRuntimes(t, src)
+		r := rts[0]
+		r.jitStress = jitStressConfig{}
+		r.SetJITReport(true)
+		f, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern("run"))
+		v, err := rts[1].Call(f, Undefined, []Value{Float(40)})
+		regProfitRun(t, rts, "run", 6, regNativeShow(rts[1], v, err), Float(40))
+		st := r.RegNativeStats()
+		ops := []string{"char_code_at", "get_index"}
+		if !r.runNative {
+			// s[i] is read as a string's character from the first compile
+			// where the element lattice, the native handlers', says the
+			// site met strings; the Go table's runs learn it at an exit.
+			ops = ops[:1]
+		}
+		for _, op := range ops {
+			if n := st.HostOps[op]; n != 0 {
+				t.Errorf("%d exits at %s: %v; runs ended %v", n, op, st.HostOps, st.Ended)
+			}
+		}
+	})
+}
