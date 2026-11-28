@@ -641,8 +641,9 @@ const jitBigBodyForTest = `((o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - 
 // code of its own, is small too, and tiny in it, each priced by its own
 // size, as V8 prices a candidate that has no optimized code -- where
 // wrap3 had been priced with tiny inlined in it, 43, it was not. The
-// loop's calls come first, their frequencies not known (inlineOrder). Each
-// answer is the interpreter's.
+// small ones come first, as V8 inlines one at once, then the loop's calls,
+// their frequencies not known (ssa's inlineCandidate). Each answer is the
+// interpreter's.
 func TestJITInlinesSmallPastBudget(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {

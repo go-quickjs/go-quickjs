@@ -30,7 +30,7 @@ import (
 // once 19 times in 20, 59 runs, so that a call counted none of the times is
 // cold. A function compiled after fewer -- by on-stack replacement at a
 // long loop, its first runs, or for a native caller -- has its calls
-// ordered as before they were counted (ssa's inlineOrder). V8's optimizing
+// ordered as before they were counted (ssa's inlineCandidate). V8's optimizing
 // compiler reads its feedback after its tier-up budget, rarely so few.
 var jitCountsEnough = uint32(math.Ceil(math.Log(0.05) / math.Log(1-ssa.MinInliningFrequency)))
 

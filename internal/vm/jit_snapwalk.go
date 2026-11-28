@@ -471,8 +471,11 @@ func (s *jitSnapshot) discover(r *Runtime) {
 				s.takeNode(r, pre.cl)
 			}
 		} else if pres, n, ok := jitInlinePolyOf(&q, src, pre, &t, ok); ok {
-			// A call of several, each inlined (InlineTargets).
+			// A call of several, each that may be inlined (InlineTargets).
 			for _, pre := range pres[:n] {
+				if pre.cl == nil {
+					continue
+				}
 				s.takeNode(r, pre.cl)
 				if w.eager != jitWalkDerived {
 					return

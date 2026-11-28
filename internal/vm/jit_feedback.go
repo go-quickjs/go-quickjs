@@ -777,11 +777,12 @@ const (
 )
 
 // InlineTargets is ssa.PolyInlineFeedback's: at a plain call or a
-// method's of from two to four functions (callTargets), each of which
-// Inline would inline were it the call's only one, the InlineSite of
-// each, as Inline makes it, in the order of the call's targets, for the
-// builder to inline each behind a check of its function; nil where any is
-// not (jitInlineTargetsOf). Asked once a compile for each instruction, as
+// method's of from two to four functions (callTargets), in the order of
+// the call's targets, the InlineSite of each that Inline would inline
+// were it the call's only one, as Inline makes it, for the builder to
+// inline behind a check of its function, and a site of no program for
+// each other, which the call makes; nil where none may be inlined
+// (jitInlineTargetsOf). Asked once a compile for each instruction, as
 // Inline is.
 func (f *jitRegFeedback) InlineTargets(pc int) []ssa.InlineSite {
 	a := f.askedOf(pc)

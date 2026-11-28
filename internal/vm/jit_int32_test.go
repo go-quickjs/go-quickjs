@@ -180,12 +180,15 @@ func TestJITTruncatedIntArithmetic(t *testing.T) {
 // string; a loop of three variables rotating; eight sums read after their
 // loop, past the budget; with no budget, and with the code's budget of
 // back edges at 3, so that its loops leave at their headers' polls, each
-// writing the frame's numbers of its int32 phis.
+// writing the frame's numbers of its int32 phis. Each function runs its
+// own code: run's call of them, inlining each that it may since a call of
+// several judges each alone, inlines none.
 func TestJITInt32Phis(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	jitNoInlineForTest(t, "")
 	src := `
 		function sum(a, n) {
 			var s = a, i = 0

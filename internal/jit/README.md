@@ -3587,22 +3587,34 @@ asm.js module, is offered so too, and taken into typed code only (see
 
 **Calls of several functions.** A plain call or a method's whose code
 learned it calls from two to four functions (`jitCallTargets`, V8's
-`kMaxCallPolymorphism`), none checked by its code, each of which would be
-offered were it the call's only one, is offered them all
-(`jitRegFeedback`'s `InlineTargets`, `ssa.PolyInlineFeedback`), in the
-order of the call's targets; a construction, a call through
-`Function.prototype.call`, and a callee that keeps or hands on its
-arguments are not, and are called natively as before. The builder
-inlines each behind a check of the call's function against it
-(`inlinePoly`): the function's object is read once (`OpObjectOf`), the
-call's block branches on whether it is the first's (`OpObjectIs`) to that
-callee's frame, else to a block of the caller's at the call's PC that
-checks the second's, and so on (`planInlined`, `fillDispatch`, blocks no
-loop's back edges reach); the last is checked as a single callee's is
-(`OpSameObject`), and their results meet in a phi at the continuation.
-Each callee is a frame of its own, sized and counted against the budget
-after those before it; where any is not taken, none
-is, and the call is made natively. A function none of them is
+`kMaxCallPolymorphism`), none checked by its code, is offered each that
+would be offered were it the call's only one, and a site of no program
+for each other (`jitRegFeedback`'s `InlineTargets`,
+`ssa.PolyInlineFeedback`), in the order of the call's targets, each judged
+alone as V8 judges each function of a call (`can_inline_function`); a
+construction, a call through `Function.prototype.call`, and a call none of
+whose callees may be inlined are not, and are called natively as before.
+The builder inlines each it takes behind a check of the call's function
+against it (`inlinePoly`): the function's object is read once
+(`OpObjectOf`), the call's block branches on whether it is the first's
+(`OpObjectIs`) to that callee's frame, else to a block of the caller's at
+the call's PC that checks the second's, and so on (`planInlined`,
+`fillDispatch`, blocks no loop's back edges reach), and their results meet
+in a phi at the continuation. Each callee is a frame of its own, judged in
+the call's order, sized and counted against the budget after those before
+it, as V8's `InlineCandidate` inlines each it may while the budget lasts.
+One not taken -- too large for what is left, of no program, refused for a
+call it cannot make -- the call makes natively past the checks of those
+taken, as V8 leaves it a call in its branch: a block of the caller's at
+the call's PC past the last check (`frame`'s `through`, the builder's
+`through` blocks), which makes the call as it is made where nothing is
+inlined -- the root's native call with all its targets and the generic
+case through the link (`polyThrough`, its keep cell taken as the inlining
+is decided), an inlined callee's call from its frame -- and goes on to the
+continuation. Where that call cannot be made natively -- a loop's
+callback's frame, a frame that makes no calls -- all are taken or none
+is. Where every one is taken, the last is checked as a single callee's is
+(`OpSameObject`). A function none of them is
 deoptimizes the code at the root (a guard's exit), and Go learns it as
 the call's target where the call knows fewer than four, the code
 compiled again inlining it with the others; past four, or at a function
@@ -3716,9 +3728,16 @@ by its own size and what its own code inlined when it was compiled
 candidate with its optimized code's inlined bytecode, and charged its own
 size alone (`inlineBudget`'s `fits`, `charge`); the calls in it are planned
 once it is admitted, each against what the budget has left, a call that no
-longer fits made natively from its frame. The plan is depth-first -- the
-root's calls in their order, each callee's calls inside it -- where V8's
-candidates from every depth meet in one set ordered by frequency over size. A callee's size is its register code's
+longer fits made natively from its frame. The plan takes the calls to
+inline from one queue (`inlineQueue`), the root's and its callees' at every
+depth, as V8's JSInliningHeuristic keeps one set of candidates: the root's
+calls first; each callee inlined offers the calls in it (`planCall`), as
+the calls of what V8 inlines become candidates beside the others. A small
+callee is inlined at once, as V8's is; a call that may be made natively
+from its frame waits in the queue, made so until it is taken; a call that
+may not -- a forward, a call of Go -- is inlined with its callee or the
+callee is not. The queue gives the budget to the call that saves the most
+for what it spends, wherever it is (`inlineCandidate`'s `before`). A callee's size is its register code's
 estimate of its V8 bytecode's length, each operation the bytes V8's
 interpreter emits for it on the average (`compile.InlineSize`,
 `ir.Program`'s `Size`) -- an accumulator machine's Ldar and Star around
@@ -3727,22 +3746,29 @@ test and JumpLoop -- fitted to V8 14.6's lengths for the functions of Are
 We Fast Yet, Octane and the micro-benchmarks, half of which it has
 within 7%; a typed callee is measured by its function's ordinary code.
 The calls get the budget in the order of what they save for what they
-spend, a call's frequency over its callee's size, the largest first, as
-V8 orders its candidates (`inlineOrder`). How often
-is V8's call frequency where the feedback knows it (`Frequency`): a call
+spend, a call's frequency over its callee's size -- its own and its code's
+inlined bytes, V8's `total_size` -- the largest first, as V8 orders its
+candidates (`CandidateCompare`); a small one first; of those alike, the
+call more loops hold, then a construction, then the first offered. How often
+is V8's call frequency where the feedback knows it (`Frequency`), relative
+to an invocation of the function compiled: a callee's call's frequency in
+the callee times the callee's call's (`callFrequency`), as V8 scales an
+inlinee's feedback by its call's frequency, a call counted never made
+never made; a call
 made less often than `ssa.MinInliningFrequency` (0.05, V8's
 `min_inlining_frequency` as V8 runs: the flag's 0.15 is lowered to 0.05
 wherever Maglev is on, as it is by default) for each invocation of the
 function compiled is not inlined, whatever its callee's size, and is made
 a native call -- by the builder (`inlineSiteAt`, `planCallback` for a
-loop's callback) and by the feedback before it offers the callee
-(`regCallCold`), a call inside a callee inlined excepted -- as Turbofan's
+loop's callback, `planCall` for a callee's call, made natively from its
+frame) and by the feedback before it offers the callee (`regCallCold`) --
+as Turbofan's
 JSInliningHeuristic asks the frequency before it forces a small function in,
 Turbofan being the optimizing compiler Node runs (the exemption of a small
 callee at a cold call is Turbolev's, which Node does not run); the
 frequencies are known once the function has run 59 times
 (`jitCountsEnough`); a call whose frequency is not known is taken as made
-once outside the loops and more often inside one (`ssa`'s `inlineOrder`). Register code's
+once outside the loops and more often inside one (`inlineAsked`'s `frequency`). Register code's
 frequencies are what the feedback dispatcher counted (see
 [Feedback](#feedback)). A callee's
 throw, or a call its own code has never been seen to make, does not keep it

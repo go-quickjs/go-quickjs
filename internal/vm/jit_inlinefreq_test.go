@@ -106,15 +106,16 @@ func TestJITInlinesByFrequency(t *testing.T) {
 	}
 }
 
-// A call inside a callee inlined is inlined however seldom it is made, as
-// before the calls were counted: V8 inlines the callee and leaves such a
-// call a call, which an inlined frame here does not make, and not
-// inlining the callee for it would leave a call made more often. mid,
-// whose calls the existing tiers counted over its own budget, calls leaf
-// at one in fifty of its invocations: pick, calling mid at three in ten,
-// inlines mid with leaf, made 0.006 times one of pick's, below V8's
-// minimum; calling it at one in twenty-five, it inlines neither. pick has a loop,
-// so that Go enters its code. Each answer is the interpreter's.
+// A call inside a callee inlined is inlined only where it is made often
+// enough for each invocation of the root, its frequency in the callee
+// times the callee's, as V8 scales an inlinee's call frequencies; else it
+// is made natively from the callee's frame. mid, whose calls the existing
+// tiers counted over its own budget, calls leaf at one in fifty of its
+// invocations: pick, calling mid at three in ten, inlines mid and calls
+// leaf, made 0.006 times one of pick's, below V8's minimum -- inlined
+// with it while an inlined frame made no calls; calling mid at one in
+// twenty-five, it inlines neither. pick has a loop, so that Go enters its
+// code. Each answer is the interpreter's.
 func TestJITInlinesCalleesColdCalls(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -131,9 +132,9 @@ func TestJITInlinesCalleesColdCalls(t *testing.T) {
 		var p = {x: 5, y: 9}`
 	}
 	for _, c := range []struct {
-		often string
-		want  int
-	}{{`i % 10 >= 7`, 1}, {`i % 25 === 24`, 0}} {
+		often     string
+		mid, leaf int
+	}{{`i % 10 >= 7`, 1, 0}, {`i % 25 === 24`, 0, 0}} {
 		both := jitFreqBothForTest(t, setup(c.often))
 		// mid's own budget spent in warm, and pick's in drive, which the
 		// JIT does not compile (with): their calls counted, neither
@@ -145,8 +146,8 @@ func TestJITInlinesCalleesColdCalls(t *testing.T) {
 		if !ok || midRuns < uint64(jitCountsEnough) {
 			t.Fatalf("%s: pick has no code, or mid too few counts: code %v, %d runs of mid counted", c.often, ok, midRuns)
 		}
-		if got := jitInlinesForTest(t, r, inlined, "pick", `mid`, `leaf`); got[0] != c.want || got[1] != c.want {
-			t.Errorf("%s: pick inlines mid and leaf %v times, want %d", c.often, got, c.want)
+		if got := jitInlinesForTest(t, r, inlined, "pick", `mid`, `leaf`); got[0] != c.mid || got[1] != c.leaf {
+			t.Errorf("%s: pick inlines mid and leaf %v times, want %d and %d", c.often, got, c.mid, c.leaf)
 		}
 	}
 }

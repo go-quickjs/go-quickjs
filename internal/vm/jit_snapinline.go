@@ -329,50 +329,60 @@ func jitInlineOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.InlineSite, bool)
 
 // jitInlineTargetsOf is InlineTargets' answer at the program's instruction
 // pc of q's function, from what src and q's source have: at a plain call
-// or a method's of from two to four functions, each of which Inline would
-// inline were it the only one (jitInlineTarget), the InlineSite of each,
-// in the order of the call's targets; nil where any is not, or it is a
-// construction or a call that hands on or reads its arguments.
+// or a method's of from two to four functions, in the order of the call's
+// targets, the InlineSite of each that Inline would inline were it the
+// only one (jitInlineTarget), and for each other a site of no program,
+// which the call makes as it would; nil where none may be inlined, or it
+// is a construction.
 func jitInlineTargetsOf(q *jitCallCtx, pc int, src jitInlineSrc) []ssa.InlineSite {
 	pres, n, ok := jitInlinePolyPrefixes(q, pc, src)
 	if !ok {
 		return nil
 	}
 	sites := make([]ssa.InlineSite, 0, n)
+	any := false
 	for _, pre := range pres[:n] {
-		in, ok := jitInlineSiteOf(q, src, pre)
-		if !ok {
-			return nil
+		var in ssa.InlineSite
+		if pre.cl != nil {
+			if site, ok := jitInlineSiteOf(q, src, pre); ok {
+				in, any = site, true
+			}
 		}
 		sites = append(sites, in)
+	}
+	if !any {
+		return nil
 	}
 	return sites
 }
 
 // jitInlinePolyPrefixes is what InlineTargets' answer at the program's
 // instruction pc of q's function decides of each of the call's targets
-// before it lowers them (jitInlineTarget): ok where every one may be
-// inlined.
+// before it lowers them (jitInlineTarget): ok where any may be inlined,
+// those that may not of no closure.
 func jitInlinePolyPrefixes(q *jitCallCtx, pc int, src jitInlineSrc) (pres [jitCallTargets]jitInlinePre, n int, ok bool) {
 	pre, t, ok := jitInlineCall(q, pc, src)
 	return jitInlinePolyOf(q, src, pre, &t, ok)
 }
 
 // jitInlinePolyOf is jitInlinePolyPrefixes of a call jitInlineCall
-// decided, pre, its targets t, ok where it may inline: the first n of
-// pres, by value, so that a call refused allocates nothing.
+// decided, pre, its targets t, ok where it may inline any: the first n of
+// pres, by value, so that a call refused allocates nothing, each target's
+// judged alone, as V8 judges each of a call's functions
+// (js-inlining-heuristic.cc 227-283, can_inline_function), one that may
+// not be inlined of no closure.
 func jitInlinePolyOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRegTargets, ok bool) (pres [jitCallTargets]jitInlinePre, n int, _ bool) {
 	if !ok || t.n < 2 || t.n > jitCallTargets || pre.construct {
 		return pres, 0, false
 	}
+	any := false
 	for k := range t.n {
 		p, ok := jitInlineTarget(q, src, pre, t, k)
-		if !ok || p.reads || p.forwards || p.site.Callee == 0 {
-			return pres, 0, false
+		if ok && !p.reads && !p.forwards && p.site.Callee != 0 {
+			pres[k], any = p, true
 		}
-		pres[k] = p
 	}
-	return pres, t.n, true
+	return pres, t.n, any
 }
 
 // jitInlineSiteOf is the InlineSite of the target pre decided

@@ -1504,9 +1504,12 @@ type scratch struct {
 	liveNodes                       []liveNode
 	liveStack                       []*Block
 	// asked is plan's: each call's inlining asked of the feedback, by PC;
-	// order the PCs of the calls it may inline, in the order it takes them.
+	// cands, order and pend its queue's (inlineQueue): its candidates,
+	// their heap and those offered while a callee is planned.
 	asked []inlineAsked
+	cands []inlineCandidate
 	order []int32
+	pend  []inlineCandidate
 	// phiIdx, phiUsers and phiFill are unboxPhis' list of each
 	// candidate's users (candUsers).
 	phiIdx, phiFill []int32

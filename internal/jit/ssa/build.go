@@ -1,7 +1,6 @@
 package ssa
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -341,7 +340,7 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 	if !ok || !total.fits(inlineSize(s.Program), s.Inlined, false) || !b.typedInline(s) {
 		return false
 	}
-	nslots, before, keeps, inlined := b.nslots, *total, b.f.Keeps, len(b.f.Inlined)
+	nslots, before, keeps, inlined, pend := b.nslots, *total, b.f.Keeps, len(b.f.Inlined), len(b.queue.pend)
 	noCalls := b.noFrameCalls
 	b.noFrameCalls = true
 	fr, ok := b.inlineFrame(s, calls, nil, total, fp.base+loopLocalsOf(fp.site.Kind), pc, false)
@@ -349,6 +348,7 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 	if ok && !b.returnsNatively(fr) {
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
 		b.f.Inlined = b.f.Inlined[:inlined]
+		b.queue.drop(pend)
 		ok = false
 	}
 	if !ok {
@@ -3875,6 +3875,9 @@ type builder struct {
 	// inlineAsked are InlineCalls' answers, each program's once a build
 	// (inlineCallsOf).
 	inlineAsked []inlineAnswer
+	// queue is the plan's calls that may be inlined, the root's and its
+	// inlined callees', taken best first (inlineQueue).
+	queue inlineQueue
 	// startPoll is register code's start's poll, where a call enters it
 	// (OpPoll), which the frame room is checked after (roomAtStart).
 	startPoll *Value
@@ -3882,6 +3885,10 @@ type builder struct {
 	// inlined at once calls one of them (planInlined), each that callee's
 	// frame (fillDispatch).
 	dispatched map[*Block]*frame
+	// through are the blocks that make a call of several natively past its
+	// checks of the functions it inlines (frame's through), at the call's
+	// own PC: the call translated as it is made, its callees not inlined.
+	through map[*Block]bool
 	// stepOn is the register a register loop's step writes, by the block
 	// where its loop goes on, which assigns it there (iterStep).
 	stepOn map[*Block]stepDef
@@ -4606,14 +4613,19 @@ type frame struct {
 	init      []*Value
 	callBlock *Block // the caller's block that ends at the call
 	// poly are, for a call of several functions inlined at once
-	// (inlinePoly), its callees' frames in the order the call checks its
-	// function against them, each frame's the same list; dispatch is the
+	// (inlinePoly), the frames of those of its callees inlined, in the
+	// order the call checks its function against them, each frame's the
+	// same list; dispatch is the
 	// caller's block that checks this frame's (planInlined), the first's
 	// the call's own; and object, the first's, the function's object the
 	// checks compare.
 	poly     []*frame
 	dispatch *Block
 	object   *Value
+	// through says the call of several has functions not inlined, which
+	// the call makes natively past its checks of those inlined
+	// (inlinePoly): the root's call, or the caller's frame's (frameCall).
+	through bool
 	// parent is the frame of the call, the function's own or a callee's;
 	// depth how many inlined frames this is inside, itself included; and
 	// inlined the callees inlined in it, by the PC of their call.
@@ -4681,6 +4693,13 @@ type frame struct {
 	// frame inlined in one -- or typed code's, whose frames Go makes
 	// otherwise.
 	noCalls bool
+	// freq is how often the frame's call is made for each invocation of
+	// the root, its frequency in its caller times its caller's
+	// (callFrequency), and known whether every count it is made of is
+	// known; loops how many loops hold its call, its callers' counted in.
+	freq  float64
+	known bool
+	loops int32
 }
 
 // frameCall is a call an inlined callee makes natively from its frame
@@ -4919,9 +4938,10 @@ const maxCallPolymorphism = 4
 // several has met, to inline them all at once (inlinePoly).
 type PolyInlineFeedback interface {
 	// InlineTargets is, at a call that has met from two to four
-	// functions, none of which Inline gives alone, the callee of each to
-	// inline, as Inline gives one, behind a check of its function, in the
-	// order the call checks them; nil where any of them is not to be
+	// functions, none of which Inline gives alone, in the order the call
+	// checks them, the callee of each to inline, as Inline gives one,
+	// behind a check of its function, and a site of no Program for each
+	// that is not, which the call makes natively; nil where none is to be
 	// inlined, the call made natively as before.
 	InlineTargets(pc int) []InlineSite
 }
@@ -4943,39 +4963,71 @@ func (b *builder) polySites(pc int) []InlineSite {
 	return sites
 }
 
-// inlinePoly is the frame of the first of sites, each a callee of the
-// frame being translated's call at pc, a register call of several
-// functions, inlined at once, each behind a check of the function the
-// call calls (frame's poly), as V8 inlines a call of up to four
+// inlinePoly is the frame of the first of the callees of sites inlined,
+// each a callee of the frame being translated's call at pc, a register
+// call of several functions, each inlined behind a check of the function
+// the call calls (frame's poly), as V8 inlines a call of up to four
 // (JSInliningHeuristic's polymorphic candidates): the call's function
-// compared with each callee's but the last in turn, the last's checked as
-// a single callee's is, Go making the call where it is none of them. Each
-// callee is inlined as a single one would be, its size counted in the
-// budget after those before it; where any is not, none is.
+// compared with each callee's in turn. Each callee is judged alone, in the
+// call's order, its size counted in the budget after those before it, as
+// V8's InlineCandidate inlines each function it may while the budget lasts
+// (js-inlining-heuristic.cc 844-866); one not inlined, or of no program
+// (PolyInlineFeedback), the call makes natively past the checks (frame's
+// through), as V8 leaves it a call in its branch -- the root's call, or
+// the caller's frame's (polyThrough). Where every one is inlined, the
+// last's is checked as a single callee's is, Go making the call where it
+// is none of them. Where the call cannot be made natively, all are
+// inlined or none is.
 func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*frame, bool) {
 	if !b.p.Code[pc].Window {
 		return nil, false
 	}
-	nslots, before, keeps, inlined := b.nslots, *total, b.f.Keeps, len(b.f.Inlined)
+	nslots, before, keeps, inlined, pend := b.nslots, *total, b.f.Keeps, len(b.f.Inlined), len(b.queue.pend)
 	frames := make([]*frame, 0, len(sites))
 	for i := range sites {
 		s := &sites[i]
-		var fr *frame
-		ok := s.Program != nil && s.Window && s.Callee != 0 && !s.Construct && !s.Forward && !s.Restart && !s.Arguments && !s.LexThis && s.Captured == nil
-		if ok {
-			fr, ok = b.inlineSiteAt(pc, total, &inlineAsked{site: *s, ok: true})
+		if s.Program == nil || !s.Window || s.Callee == 0 || s.Construct || s.Forward || s.Restart || s.Arguments || s.LexThis || s.Captured != nil {
+			continue
 		}
-		if !ok {
-			b.nslots, *total, b.f.Keeps = nslots, before, keeps
-			b.f.Inlined = b.f.Inlined[:inlined]
-			return nil, false
+		if fr, ok := b.inlineSiteAt(pc, total, &inlineAsked{site: *s, ok: true}); ok {
+			frames = append(frames, fr)
 		}
-		frames = append(frames, fr)
+	}
+	through := len(frames) < len(sites)
+	if len(frames) == 0 || through && !b.polyThrough(pc) {
+		b.nslots, *total, b.f.Keeps = nslots, before, keeps
+		b.f.Inlined = b.f.Inlined[:inlined]
+		b.queue.drop(pend)
+		return nil, false
 	}
 	for _, fr := range frames {
-		fr.poly = frames
+		fr.poly, fr.through = frames, through
 	}
 	return frames[0], true
+}
+
+// polyThrough reports whether the frame being translated's call at pc, a
+// call of several functions some of which inlinePoly inlines, may be made
+// natively past their checks, and if so plans it so: the root's call as
+// any call native code makes (plan's calls), its result's keep cell taken
+// now; an inlined callee's as a call from its frame (frameCall), which the
+// queue may have planned already (planCall).
+func (b *builder) polyThrough(pc int) bool {
+	if fr := b.cur; fr != b.root {
+		_, planned := fr.calls[pc]
+		return planned || b.frameCall(fr, pc)
+	}
+	if !b.host(pc) || b.f.Keeps >= b.f.keepLimit() {
+		return false
+	}
+	calls := b.nativeCalls(pc)
+	if len(calls) == 0 {
+		return false
+	}
+	b.callTables()
+	b.calls[pc], b.callKeeps[pc] = calls, b.f.Keeps+1
+	b.f.Keeps++
+	return true
 }
 
 // frames are fr and the other callees inlined at its call, if it is a
@@ -4993,7 +5045,9 @@ func (fr *frame) frames() []*frame {
 // branches to the first's frame where the call's function is the first's
 // (inlineWindowCall), else to a block of the caller's that checks it is
 // the second's, and so on, the last's checked as a single callee's is
-// (fillDispatch).
+// (fillDispatch) -- or, where the call has functions not inlined (frame's
+// through), branching to a block of the caller's at the call's PC that
+// makes the call natively, going on to cont.
 func (b *builder) planInlined(fr *frame, cont *Block) {
 	if fr.poly == nil {
 		b.planInline(fr, fr.callBlock, cont)
@@ -5002,19 +5056,8 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 	call := fr.callBlock
 	caller := b.frameAt(call)
 	d := call
-	for i, x := range fr.poly {
-		x.callBlock, x.dispatch = call, d
-		last := i == len(fr.poly)-1
-		if last {
-			d.Kind = BlockPlain
-		} else {
-			d.Kind = BlockIf
-		}
-		b.planInline(x, d, cont)
-		if last {
-			break
-		}
-		next := b.f.newBlock(call.PC)
+	block := func(pc int) *Block {
+		next := b.f.newBlock(pc)
 		next.Kind = BlockPlain
 		for len(b.frameOf) <= next.ID {
 			b.frameOf = append(b.frameOf, nil)
@@ -5023,6 +5066,35 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		if caller != b.root {
 			b.frameOf[next.ID] = caller
 		}
+		return next
+	}
+	for i, x := range fr.poly {
+		x.callBlock, x.dispatch = call, d
+		last := i == len(fr.poly)-1
+		if last && !fr.through {
+			d.Kind = BlockPlain
+		} else {
+			d.Kind = BlockIf
+		}
+		b.planInline(x, d, cont)
+		if last && fr.through {
+			// Past the last check, the call made natively, its result
+			// the call's register, as the callees' returns write it,
+			// going on at cont with them.
+			at := b.endOf[call.ID]
+			through := block(at)
+			b.endOf[through.ID] = at
+			if b.through == nil {
+				b.through = map[*Block]bool{}
+			}
+			b.through[through] = true
+			b.edge(d, through)
+			b.edge(through, cont)
+		}
+		if last {
+			break
+		}
+		next := block(call.PC)
 		if b.dispatched == nil {
 			b.dispatched = map[*Block]*frame{}
 		}
@@ -5034,14 +5106,17 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 
 // fillDispatch fills blk, the caller's block that checks a call of
 // several functions inlined at once calls x's (planInlined): a branch to
-// x's frame where the function is x's; for the last, a check that it is.
+// x's frame where the function is x's, else to the next check or, past
+// the last where the call has functions not inlined (frame's through), to
+// the call made natively; for the last where it has none, a check that it
+// is.
 // A function none of them is deoptimizes the code, which is compiled
 // again knowing it, as V8's code deoptimizes at a map its polymorphic
 // inlining did not know; in an inlined callee, whose guards Go finishes
 // the frame of, Go makes the call.
 func (b *builder) fillDispatch(blk *Block, x *frame) {
 	object := x.poly[0].object
-	if x == x.poly[len(x.poly)-1] {
+	if x == x.poly[len(x.poly)-1] && !x.through {
 		kind := ir.GuardExit
 		if b.cur != b.root {
 			kind = ir.HostExit
@@ -5468,6 +5543,8 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	fr := b.f.newFrame()
 	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots,
 		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1}
+	fr.freq, fr.known = b.callFrequency(at)
+	fr.loops = b.cur.loops + int32(b2i(loopHolds(b.p, at)))
 	fr.noCalls = b.cur.noCalls || b.noFrameCalls || site.FunctionCell != 0 || site.Restart || site.Forward || site.Arguments ||
 		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 || b.root.p.Kinds != nil || q.Kinds != nil
 	if b.provisional || b.given != nil {
@@ -5487,12 +5564,13 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		fr.nest = b.cur.nest
 	}
 	b.nslots += q.Locals + q.StackSize
-	inlined := len(b.f.Inlined)
+	inlined, pend := len(b.f.Inlined), len(b.queue.pend)
 	cur := b.cur
 	refuse := func() (*frame, bool) {
 		b.enter(cur)
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
 		b.f.Inlined = b.f.Inlined[:inlined]
+		b.queue.drop(pend)
 		return nil, false
 	}
 	if len(calls) != 0 || len(given) != 0 {
@@ -5507,13 +5585,14 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				// seldom taken (InlineExitFeedback).
 				continue
 			}
-			child, ok := b.inlineAt(at, total)
-			if !ok && b.frameCall(fr, at) {
-				// Made natively from the inlined frame.
-				continue
-			}
+			child, ok := b.planCall(fr, at, total)
 			if !ok {
 				return refuse()
+			}
+			if child == nil {
+				// Made natively from the inlined frame, perhaps inlined
+				// later (inlineQueue).
+				continue
 			}
 			if fr.inlined == nil {
 				fr.inlined = map[int]*frame{}
@@ -5549,7 +5628,9 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				}
 			} else if b.nativeHost(at) || b.inlineExit(at) {
 				continue
-			} else if child, _ = b.inlineAt(at, total); child == nil && b.frameCall(fr, at) {
+			} else if c, ok := b.planCall(fr, at, total); !ok {
+				return refuse()
+			} else if child = c; child == nil {
 				continue
 			}
 			if child == nil {
@@ -5652,23 +5733,8 @@ type inlineAsked struct {
 	poly []InlineSite
 }
 
-// inlineOrder orders two calls of the root's to inline, asked as x and y
-// (plan): by what inlining each saves for the budget it spends, its
-// frequency over its callee's size, the larger first, as V8's
-// JSInliningHeuristic orders its candidates (CandidateCompare); then the
-// call more loops hold first; then a construction first.
-func inlineOrder(x, y *inlineAsked) int {
-	switch fx, fy := x.score(), y.score(); {
-	case fx != fy:
-		return cmp.Compare(fy, fx)
-	case x.loops != y.loops:
-		return int(y.loops - x.loops)
-	}
-	return b2i(y.ok && y.site.Construct) - b2i(x.ok && x.site.Construct)
-}
-
 // frequency is how often k's call is made for each invocation of the
-// function, to order the calls to inline by (inlineOrder): the existing
+// function, to order the calls to inline by (inlineCandidate): the existing
 // tiers' count where known (FrequencyFeedback); otherwise as often as the
 // order before the counts took it, so that no call the counts do not know
 // is judged colder than it was -- once for each invocation outside the
@@ -5685,10 +5751,336 @@ func (k *inlineAsked) frequency() float64 {
 	return 1
 }
 
-// score is k's frequency for each byte of its callee (inlineOrder): a
-// callee of no known size counted as one byte.
-func (k *inlineAsked) score() float64 {
-	return k.frequency() / float64(max(k.size, 1))
+// totalSize is the size of k's callee as a candidate is priced, its own
+// size and the bytes its code inlined (InlineSite's Inlined), as V8's
+// candidate's total_size is (js-inlining-heuristic.cc 266-276): of a call
+// of several functions, theirs summed; of a getter's or setter's,
+// accessor's, where the call is one.
+func (k *inlineAsked) totalSize(accessor *AccessorSite, isAccessor bool) int {
+	switch {
+	case k.ok && k.site.Program != nil:
+		return k.site.size() + k.site.Inlined
+	case isAccessor && accessor.Inline != nil && accessor.Inline.Program != nil:
+		return inlineSize(accessor.Inline.Program) + accessor.Inline.Inlined
+	}
+	n := 0
+	for i := range k.poly {
+		if s := &k.poly[i]; s.Program != nil {
+			n += s.size() + s.Inlined
+		}
+	}
+	return n
+}
+
+// smallCandidate reports whether the frame being translated's call at pc,
+// asked as k, inlines what is small (inlineBudget's small): its callee,
+// or every one of a call of several functions, as V8 inlines such a
+// candidate at once (js-inlining-heuristic.cc 315-324, candidate_is_small
+// only where every function is).
+func (b *builder) smallCandidate(k *inlineAsked, pc int, total *inlineBudget) bool {
+	if k.ok {
+		return k.site.Program != nil && total.small(k.site.size(), k.site.Inlined, b.heapNumberCall(pc))
+	}
+	if a, ok := b.accessor(pc); ok {
+		return a.Inline != nil && a.Inline.Program != nil && total.small(inlineSize(a.Inline.Program), a.Inline.Inlined, false)
+	}
+	numbers, any := b.heapNumberCall(pc), false
+	for i := range k.poly {
+		s := &k.poly[i]
+		if s.Program == nil {
+			continue
+		}
+		if !total.small(s.size(), s.Inlined, numbers) {
+			return false
+		}
+		any = true
+	}
+	return any
+}
+
+// callFrequency is how often the frame being translated's call at pc is
+// made for each invocation of the root: the root's own count of it
+// (FrequencyFeedback); in a callee, the callee's count of it times how
+// often the callee's call is made (frame's freq), as V8 scales an
+// inlinee's call frequencies by its call's (bytecode-graph-builder.cc
+// 3098-3109, ComputeCallFrequency), a call counted never made never
+// made. known is whether every count is. A call not counted is taken as
+// made once for each invocation of its function outside its loops and
+// more often than any inside one, as the plan takes the root's
+// (inlineAsked's frequency).
+func (b *builder) callFrequency(pc int) (float64, bool) {
+	local, counted := 0.0, false
+	if ff, ok := b.fb.(FrequencyFeedback); ok {
+		local, counted = ff.Frequency(pc)
+	}
+	if !counted {
+		local = 1
+		if loopHolds(b.p, pc) {
+			local = math.Inf(1)
+		}
+	}
+	fr := b.cur
+	switch {
+	case fr == b.root:
+		return local, counted
+	case counted && local == 0:
+		return 0, fr.known
+	case fr.freq == 0:
+		return 0, fr.known
+	}
+	return fr.freq * local, fr.known && counted
+}
+
+// askCall is what the feedback gives to inline at the frame being
+// translated's call at pc, a call of a function's -- its callee, or a
+// call of several functions' (polySites) -- asked once, which planCall
+// and the queue then take (inlineSiteAt's known); false where
+// inlineSiteAt would ask nothing.
+func (b *builder) askCall(pc int) (inlineAsked, bool) {
+	if b.fb == nil || b.p.Code[pc].Op != ir.Host || b.cur.nest >= b.depth || b.fb.Generic(pc) {
+		return inlineAsked{}, false
+	}
+	if _, isAccessor := b.accessor(pc); isAccessor {
+		return inlineAsked{}, false
+	}
+	var k inlineAsked
+	if k.site, k.ok = b.fb.Inline(pc); !k.ok {
+		k.poly = b.polySites(pc)
+	}
+	return k, true
+}
+
+// planCall plans fr's call at pc, fr the inlined callee being translated,
+// a call it leaves to Go (InlineCalls): the callee inlined now (child),
+// or the call made natively from fr's frame (frameCall; nil, true), or
+// neither, which refuses fr (false). A call made natively that may be
+// inlined is offered to the queue, inlined when it is taken where the
+// budget holds it (inlineQueue), as V8 offers the calls of a callee it
+// inlines as candidates in turn: unless its callee is small, inlined at
+// once, as V8's is (js-inlining-heuristic.cc 315-324), or it is made too
+// seldom, which is never inlined (min_inlining_frequency, 286-296). A
+// call native code makes from no inlined frame -- a forward, a call of Go
+// -- is inlined now, or fr is refused.
+func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool) {
+	k, asked := b.askCall(pc)
+	if asked {
+		freq, known := b.callFrequency(pc)
+		cold := known && freq < minInliningFrequency
+		if (cold || !b.smallCandidate(&k, pc, total)) && b.frameCall(fr, pc) {
+			if !cold && (k.ok || len(k.poly) != 0) {
+				b.queue.offer(inlineCandidate{parent: fr, pc: int32(pc), k: k, freq: freq,
+					size: int32(k.totalSize(nil, false)), loops: fr.loops + int32(b2i(loopHolds(b.p, pc))),
+					construct: k.ok && k.site.Construct})
+			}
+			return nil, true
+		}
+	}
+	var known *inlineAsked
+	if asked {
+		known = &k
+	}
+	child, ok := b.inlineSiteAt(pc, total, known)
+	if !ok && b.frameCall(fr, pc) {
+		return nil, true
+	}
+	return child, ok
+}
+
+// inlineCandidate is a call the plan may inline, waiting in its queue
+// (inlineQueue): the root's call at pc (parent nil), asked in plan's
+// table, or, at pc in parent, an inlined callee's, made natively from its
+// frame until taken (frameCall), asked as k. freq is how often it is made
+// for each invocation of the root (callFrequency), size its callee's
+// (inlineAsked's totalSize), small whether it is inlined whatever the
+// budget has spent (smallCandidate), loops how many loops hold it, its
+// callers' counted, construct whether it is a construction, and seq the
+// order it was offered in.
+type inlineCandidate struct {
+	parent          *frame
+	k               inlineAsked
+	freq            float64
+	pc, size, loops int32
+	seq             int32
+	small           bool
+	construct       bool
+}
+
+// before reports whether x is taken before y: a small callee first, as V8
+// inlines one at once (js-inlining-heuristic.cc 315-324); then by what
+// inlining each saves for the budget it spends, its frequency over its
+// size, the larger first, as V8's CandidateCompare (878-901) orders its
+// candidates; then the call more loops hold; then a construction -- one
+// not inlined is made by a call of Go wherever its constructor has no
+// code native callers may call, as RayTrace's colors and intersections
+// had been; then the one offered first, the root's in the order of their
+// PCs.
+func (x *inlineCandidate) before(y *inlineCandidate) bool {
+	if x.small != y.small {
+		return x.small
+	}
+	if sx, sy := x.freq/float64(max(x.size, 1)), y.freq/float64(max(y.size, 1)); sx != sy {
+		return sx > sy
+	}
+	if x.loops != y.loops {
+		return x.loops > y.loops
+	}
+	if x.construct != y.construct {
+		return x.construct
+	}
+	return x.seq < y.seq
+}
+
+// inlineQueue is the plan's inlining candidates, one set for the root's
+// calls and its inlined callees' at every depth, as V8's
+// JSInliningHeuristic keeps its candidates_ (js-inlining-heuristic.cc
+// 326-327): taken best first (inlineCandidate's before), each inlined
+// where the budget holds it (inlineBudget's fits) and its frame's calls
+// offered in turn, as V8's Finalize takes one candidate (335-379) and the
+// calls in what it inlined become candidates beside the others. cands are
+// the candidates, heap a heap of their indexes, and pend those offered
+// while a callee is planned, which join the heap once its caller is
+// inlined and are dropped where it is refused (drop).
+type inlineQueue struct {
+	cands []inlineCandidate
+	heap  []int32
+	pend  []inlineCandidate
+	seq   int32
+}
+
+// start takes the queue's lists from the workspace's scratch.
+func (q *inlineQueue) start(sc *scratch) {
+	q.cands, q.heap, q.pend, q.seq = sc.cands[:0], sc.order[:0], sc.pend[:0], 0
+	sc.cands, sc.order, sc.pend = nil, nil, nil
+}
+
+// done gives the queue's lists back to the scratch, cleared of the frames
+// and feedback they name.
+func (q *inlineQueue) done(sc *scratch) {
+	clear(q.cands[:cap(q.cands)])
+	clear(q.pend[:cap(q.pend)])
+	sc.cands, sc.order, sc.pend = q.cands[:0], q.heap[:0], q.pend[:0]
+	*q = inlineQueue{}
+}
+
+// push adds c to the queue.
+func (q *inlineQueue) push(c inlineCandidate) {
+	c.seq = q.seq
+	q.seq++
+	q.cands = append(q.cands, c)
+	q.heap = append(q.heap, int32(len(q.cands)-1))
+	for i := len(q.heap) - 1; i > 0; {
+		up := (i - 1) / 2
+		if !q.cands[q.heap[i]].before(&q.cands[q.heap[up]]) {
+			break
+		}
+		q.heap[i], q.heap[up] = q.heap[up], q.heap[i]
+		i = up
+	}
+}
+
+// pop takes the best candidate out of the queue: its index in cands.
+func (q *inlineQueue) pop() int32 {
+	top := q.heap[0]
+	n := len(q.heap) - 1
+	q.heap[0] = q.heap[n]
+	q.heap = q.heap[:n]
+	for i := 0; ; {
+		l, best := 2*i+1, i
+		if l < n && q.cands[q.heap[l]].before(&q.cands[q.heap[best]]) {
+			best = l
+		}
+		if r := l + 1; r < n && q.cands[q.heap[r]].before(&q.cands[q.heap[best]]) {
+			best = r
+		}
+		if best == i {
+			break
+		}
+		q.heap[i], q.heap[best] = q.heap[best], q.heap[i]
+		i = best
+	}
+	return top
+}
+
+// offer adds c, a call of a callee being planned, to the candidates its
+// caller's inlining offers (pend).
+func (q *inlineQueue) offer(c inlineCandidate) {
+	q.pend = append(q.pend, c)
+}
+
+// drop drops the candidates offered past the first n, those of callees
+// refused.
+func (q *inlineQueue) drop(n int) {
+	clear(q.pend[n:])
+	q.pend = q.pend[:n]
+}
+
+// inlineQueued inlines the queue's candidates, best first, until none is
+// left: the root's calls, asked as asked has them, and the calls of the
+// callees inlined, each in its caller's frame; each callee inlined offers
+// its frame's calls (planCall), which join the queue. A root's call not
+// inlined is made natively or by Go, as the plan decides after; a
+// callee's, natively from its caller's frame, as planned when it was
+// offered.
+func (b *builder) inlineQueued(asked []inlineAsked, total *inlineBudget) {
+	q := &b.queue
+	for {
+		for i := range q.pend {
+			q.push(q.pend[i])
+		}
+		q.drop(0)
+		if len(q.heap) == 0 {
+			return
+		}
+		at := q.pop()
+		if q.cands[at].parent != nil {
+			b.inlineCandidate(at, total)
+			continue
+		}
+		pc := int(q.cands[at].pc)
+		k := &asked[pc]
+		inlined := len(b.f.Inlined)
+		fr, ok := b.inlineSiteAt(pc, total, k)
+		if pc0, called := b.called[pc]; ok && called {
+			fr.given, fr.givenPC0 = true, pc0
+		}
+		if ok && !b.host(pc) {
+			// Not a call native code makes itself (nativeHost) -- an
+			// intrinsic its feedback names, though another site's feedback
+			// has it inline the function the call met.
+			b.f.Inlined = b.f.Inlined[:inlined]
+			q.drop(0)
+			continue
+		}
+		if ok {
+			if b.inlined == nil {
+				b.inlined = map[int]*frame{}
+			}
+			b.inlined[pc] = fr
+		}
+	}
+}
+
+// inlineCandidate inlines the queue's candidate at, a call an inlined
+// callee makes natively from its frame (planCall), where inlining's bounds
+// hold it now: in its frame (the candidate's parent), in place of the
+// call.
+func (b *builder) inlineCandidate(at int32, total *inlineBudget) {
+	c := &b.queue.cands[at]
+	fr, pc := c.parent, int(c.pc)
+	k := c.k
+	b.enter(fr)
+	child, ok := b.inlineSiteAt(pc, total, &k)
+	b.enter(b.root)
+	if !ok {
+		return
+	}
+	if fr.inlined == nil {
+		fr.inlined = map[int]*frame{}
+	}
+	fr.inlined[pc] = child
+	if !child.through {
+		delete(fr.calls, pc)
+	}
 }
 
 // loopNesting has asked, by PC, how many of p's loops hold each PC, and
@@ -7480,28 +7872,30 @@ func (b *builder) plan() error {
 		entries[pc], leaders[pc] = true, true
 	}
 	var total inlineBudget
-	// The calls to inline, the most frequent first, and of those a
-	// construction first: what inlining's budget (maxInlineTotal) allows
-	// goes to what saves the most, as V8's goes to the sites its feedback
-	// finds called most often for each call of the function
-	// (JSInliningHeuristic's candidates, by frequency); a call whose
-	// frequency is not known is taken as made once outside the function's
-	// loops, and more often than any inside one (inlineOrder). A
-	// construction not inlined is made by a call of Go wherever its
-	// constructor has no code native callers may call -- one forwarding its
-	// arguments, Prototype's Class.create's -- where any other call is a
-	// native call: inlined in the order of their PCs, the
-	// calls before a function's constructions had taken the bounds once
-	// callees reading globals and making constructions of their own could
-	// be inlined, and RayTrace's constructions of its colors and
-	// intersections were made by Go. By PC, from the workspace's scratch,
+	// The calls to inline, the root's and, as each callee is inlined, its
+	// own, from one queue (inlineQueue), the most frequent for their size
+	// first, and of those alike a construction first: what inlining's
+	// budget (maxInlineTotal) allows goes to what saves the most, as V8's
+	// goes to the candidates its feedback finds called most often for each
+	// call of the function (JSInliningHeuristic's candidates_, by
+	// frequency over size); a call whose frequency is not known is taken
+	// as made once outside the function's loops, and more often than any
+	// inside one (inlineAsked's frequency). A construction not inlined is
+	// made by a call of Go wherever its constructor has no code native
+	// callers may call -- one forwarding its arguments, Prototype's
+	// Class.create's -- where any other call is a native call: inlined in
+	// the order of their PCs, the calls before a function's constructions
+	// had taken the bounds once callees reading globals and making
+	// constructions of their own could be inlined, and RayTrace's
+	// constructions of its colors and intersections were made by Go. By
+	// PC, from the workspace's scratch,
 	// taken while planning: an InlineSite a PC, made afresh at each
 	// compile, had been a fifth of what Typescript's compiles allocated.
 	sc := b.f.scr()
 	asked := idTable(sc.asked, len(p.Code))
-	order := sc.order[:0]
-	sc.asked, sc.order = nil, nil
-	defer func() { clear(asked); sc.asked, sc.order = asked[:0], order[:0] }()
+	sc.asked = nil
+	b.queue.start(sc)
+	defer func() { clear(asked); sc.asked = asked[:0]; b.queue.done(sc) }()
 	loopNesting(p, asked)
 	for pc := range p.Code {
 		if !reachable(p, pc) || b.inlined[pc] != nil {
@@ -7522,41 +7916,11 @@ func (b *builder) plan() error {
 			continue
 		}
 		k.freq, k.known = b.siteFrequency(pc)
-		for _, s := range k.poly {
-			k.size += int32(s.size())
-		}
-		if k.ok && k.site.Program != nil {
-			k.size = int32(k.site.size())
-		} else if a, ok := b.accessor(pc); ok && a.Inline != nil && a.Inline.Program != nil {
-			k.size = int32(inlineSize(a.Inline.Program))
-		}
-		order = append(order, int32(pc))
+		k.size = int32(k.totalSize(b.accessor(pc)))
+		b.queue.push(inlineCandidate{pc: int32(pc), loops: k.loops, small: b.smallCandidate(k, pc, &total),
+			construct: k.ok && k.site.Construct, freq: k.frequency(), size: k.size})
 	}
-	slices.SortStableFunc(order, func(x, y int32) int { return inlineOrder(&asked[x], &asked[y]) })
-	for _, at := range order {
-		pc := int(at)
-		if b.inlined[pc] != nil {
-			continue
-		}
-		k := &asked[pc]
-		inlined := len(b.f.Inlined)
-		fr, ok := b.inlineSiteAt(pc, &total, k)
-		if pc0, called := b.called[pc]; ok && called {
-			fr.given, fr.givenPC0 = true, pc0
-		}
-		if ok && !b.host(pc) {
-			b.f.Inlined = b.f.Inlined[:inlined]
-		}
-		if ok && b.host(pc) {
-			// Not a call native code makes itself (nativeHost) -- an
-			// intrinsic its feedback names, though another site's
-			// feedback has it inline the function the call met.
-			if b.inlined == nil {
-				b.inlined = map[int]*frame{}
-			}
-			b.inlined[pc] = fr
-		}
-	}
+	b.inlineQueued(asked, &total)
 	b.unmakeCalled()
 	// What the build inlines, which a build inlining the function prices
 	// it with (InlineSite's Inlined).
@@ -7621,6 +7985,8 @@ func (b *builder) plan() error {
 					b.f.Keeps += loopKeeps(site.Kind)
 					b.f.Loops, b.f.LoopsEnd = true, b.nslots
 					planned := b.planCallback(pc, &fp, &total)
+					// What the callback's frame offers the queue (inlineQueued).
+					b.inlineQueued(nil, &total)
 					if site.Kind&abi.LoopKindMask == abi.LoopSort && !planned {
 						// A sort is made natively with its comparator
 						// inlined, or not at all: the call is Go's.
@@ -8002,10 +8368,10 @@ func frameWork(fr *frame) int {
 // after it -- but a callee's start, which goes to its first block -- as a
 // loop's back edges, and blk its header.
 func (b *builder) markBackedges(blk *Block) {
-	if b.dispatched[blk] != nil {
+	if b.dispatched[blk] != nil || b.through[blk] {
 		// A check of which callee a call of several calls (planInlined),
 		// reached from the call's block, or the check before it, at the
-		// call's own PC: no loop's.
+		// call's own PC -- or the call made natively past them: no loop's.
 		return
 	}
 	fr := b.frameAt(blk)
@@ -8826,7 +9192,7 @@ func (b *builder) fill(blk *Block) {
 		b.assign(d.slot, blk, d.v)
 	}
 	end := b.endOf[blk.ID]
-	if b.cur == b.root && blk.PC == 0 && b.p.Origin != nil && !looped(b.p, 0) {
+	if b.cur == b.root && blk.PC == 0 && b.p.Origin != nil && !looped(b.p, 0) && !b.through[blk] {
 		// Register code's start, where a call enters it -- a native
 		// caller's above all, which no interpreter's call counts -- polls
 		// as a back edge does (OpPoll): a recursion that runs natively, no
@@ -10609,7 +10975,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.typeofCall(blk, pc, cells)
 			break
 		}
-		if fr := b.inlinedAt(pc); fr != nil {
+		if fr := b.inlinedAt(pc); fr != nil && !b.through[blk] {
 			b.inlineCall(blk, pc, fr, gd, state)
 			break
 		}

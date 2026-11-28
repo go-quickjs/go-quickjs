@@ -1927,9 +1927,21 @@ compile headroom.
   calling one the generic check does not take on the frames its state
   describes -- without it, each function past the sites invalidated the
   owner: Typescript's compiles 653 to 663, against 534 without calls from
-  inlined frames, and 555 with it. The plan stays
-  depth-first, where V8's candidates from every depth meet in one set by
-  frequency over size: open, a step of its own.
+  inlined frames, and 555 with it. Measured with them on a Ryzen 5 3600,
+  Typescript's steady state is 7% slower and its compiles 14% longer a
+  run; counted, its inlined bytes are 96% more. The steady state's loss is
+  an exit, not the
+  code: AstWalker.walk inlined in its recursive walkers, its pre call
+  inlined for one pass's function, left at that check some 3,000 times a
+  run in later passes, the miss not learned (to be fixed with B1, an exit
+  in an inlined frame learned as V8's eager deopt). Built, to be timed:
+  the plan takes its calls from one queue, the root's and its callees' at
+  every depth, small ones at once, the rest by frequency over own and
+  inlined size, a callee's call's frequency its own times its callee's
+  call's, as V8's JSInliningHeuristic keeps one set of candidates; and a
+  polymorphic call judges each function alone, inlining those that may
+  be and calling the others natively past their checks (B2), where any
+  one not inlinable had kept all from being inlined.
   Kept as an interim: a callee its native caller calls often, at least
   0.05 of the caller's invocations, is compiled at once for it
   (`jitRegCalledOften`), not by its own budget. It is kept for the shape
