@@ -2129,6 +2129,9 @@ func jitHostCall(ctx *abi.Context) bool {
 		return r.jitAwaitSettled(ctx)
 	case ssa.GoKeyFill:
 		return r.jitKeyFill(ctx)
+	case ssa.GoCharCode:
+		jitCharCode(ctx)
+		return true
 	case ssa.GoTypedSeen:
 		return r.jitTypedSeen(ctx)
 	case ssa.GoTypedView:
@@ -2738,6 +2741,19 @@ func jitElemAbsent(o *Object, n float64) bool {
 		}
 	}
 	return true
+}
+
+// jitCharCode is ssa.GoCharCode: the code unit at an index, below its
+// length, of a string native code does not read a unit of in place -- a
+// rope, or a flat string whose code units are not made -- the string in
+// ctx's first operand and the index, an integer, in the second's number
+// word; the unit to the first's number word. The string is flattened or
+// its units made, as the interpreter's charCodeAt does, so that the reads
+// after this one are native code's own: how a string is held is no reason
+// to leave native code, nor anything to learn from.
+func jitCharCode(ctx *abi.Context) {
+	s := *(**String)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
+	ctx.GoArgs[0].Num = uint64(s.CharCodeAt(int(ctx.GoArgs[1].Num)))
 }
 
 // jitStringAbsent reports whether s[n] is undefined with nothing to ask

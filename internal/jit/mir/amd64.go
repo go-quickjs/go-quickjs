@@ -10806,9 +10806,9 @@ func (c *compiler) argumentsLength(v *ssa.Value, done amd64.Label, guard guardTo
 }
 
 // stringCode is charCodeAt called on a string: the callee must be the
-// intrinsic, the string flat, and the index an integer below its length;
-// the code unit is a byte of an ASCII string's UTF-8, or one of the code
-// units a string caches, and anything else exits.
+// intrinsic and the index an integer below the string's length, and
+// anything else exits; the code unit is a byte of an ASCII string's UTF-8,
+// or one of the code units a string caches, or Go's (stringUnit).
 func (c *compiler) stringCode(v *ssa.Value, guard guardTo) {
 	if !c.reference(v, v.Args[0], c.enc.Object, guard) {
 		return
@@ -10861,7 +10861,7 @@ func (c *compiler) stringChar(v *ssa.Value, guard guardTo) {
 // substringChar is s.substring(i, j) or s.slice(i, j), j being i + 1,
 // s.substr(i, j), j being 1, or s.charAt(i) (ssa.OpSubstringChar, its Aux
 // SubstrLength, SubstrAt): the cell of the runtime's string of the code
-// unit at i, below 256, of a flat string s, into v's register; 0 for
+// unit at i, below 256, of a string s (stringUnit), into v's register; 0 for
 // anything else, which Go makes -- a negative i too, which slice and
 // substr count from the end. It uses every scratch register, xScratch0
 // and xScratch1.
@@ -11452,10 +11452,12 @@ func (c *compiler) charAddr(guard guardTo) {
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
 }
 
-// stringUnit reads the code unit at index key of str, a flat string, into
-// scratchA, failing for any other value, a string that is not flat, or an
-// index past its end, and reports whether the code goes on. It uses
-// scratchB and scratchC.
+// stringUnit reads the code unit at index key of str, a string, into
+// scratchA, failing for any other value or an index past its end, and
+// reports whether the code goes on. The unit is a byte of a flat ASCII
+// string's UTF-8 or one of the code units a flat string caches; of a rope,
+// or of a string whose units are not made, Go reads it (stringUnitGo), or
+// where the code cannot call Go, it fails. It uses scratchB and scratchC.
 func (c *compiler) stringUnit(v, str, key *ssa.Value, guard guardTo) bool {
 	return c.stringUnitPast(v, str, key, guard, guardTo{})
 }
@@ -11469,14 +11471,18 @@ func (c *compiler) stringUnitPast(v, str, key *ssa.Value, guard, past guardTo) b
 	if !c.reference(v, str, c.enc.String, guard) {
 		return false
 	}
-	c.a.Load(scratchB, scratchC, c.enc.StringLeft)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	guard.jump(amd64.CondNE)
 	c.index(key, guard)
 	c.a.Load(scratchB, scratchC, c.enc.StringLength)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	past.jump(amd64.CondAE)
 	units, done := c.a.NewLabel(), c.a.NewLabel()
+	slow := guard
+	if c.enc.CallGo != 0 {
+		slow = c.stringUnitGo(done)
+	}
+	c.a.Load(scratchB, scratchC, c.enc.StringLeft)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	slow.jump(amd64.CondNE)
 	c.a.LoadU8(scratchB, scratchC, c.enc.StringASCII)
 	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	c.a.Jcc(amd64.CondE, units)
@@ -11487,12 +11493,38 @@ func (c *compiler) stringUnitPast(v, str, key *ssa.Value, guard, past guardTo) b
 	c.a.Bind(units)
 	c.a.Load(scratchB, scratchC, c.enc.StringU16)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	guard.jump(amd64.CondE)
+	slow.jump(amd64.CondE)
 	c.a.Op(amd64.Add, scratchA, scratchA, true)
 	c.a.Op(amd64.Add, scratchB, scratchA, true)
 	c.a.LoadU16(scratchA, scratchB, 0)
 	c.a.Bind(done)
 	return true
+}
+
+// stringUnitGo is where stringUnit sends a string whose unit native code
+// does not read -- a rope, or a flat string whose code units are not made
+// -- out of line: a plain call of Go (ssa.GoCharCode), the string in
+// scratchC and the index, below its length, in scratchA, which flattens
+// the string or makes its units, as the interpreter's charCodeAt does, and
+// gives back the unit, into scratchA, going on at done. It never refuses:
+// how a string is held is no reason to leave the code, nor anything to
+// learn from.
+func (c *compiler) stringUnitGo(done amd64.Label) guardTo {
+	slow := c.a.NewLabel()
+	budget := c.budget
+	c.cold = append(c.cold, func() {
+		saved := c.budget
+		c.budget = budget
+		c.a.Bind(slow)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.goSaving(uint64(ssa.GoCharCode), nil)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Jmp(done)
+		c.budget = saved
+	})
+	return guardLabel(c, slow)
 }
 
 // index converts an element's key, a double, to an index in scratchA,

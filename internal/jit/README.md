@@ -1879,6 +1879,22 @@ and `includes` are a call of Go of their own (`ssa.GoIndexOf`), which
 answers where the built-in runs nothing. Anything else such a call meets is
 Go's.
 
+**A string's code unit.** `charCodeAt`, `s[i]` and the one-character
+`substring`, `slice`, `substr` and `charAt` read the unit at an index below
+the string's length wherever the string is (mir's `stringUnit`): a byte of
+a flat ASCII string's text, or one of the UTF-16 units a flat string keeps
+once something has made them, inline; of a rope, or of a flat string whose
+units are not made -- text that is not ASCII, which a join or a slice has
+just made -- by a plain call of Go out of line (`ssa.GoCharCode`), which
+flattens the string or makes its units, as the interpreter's `charCodeAt`
+does, and gives the unit back: no exit, nothing learned, nothing counted,
+so the reads after it are native code's own, as V8's optimized code reads
+a sequential string's unit inline and calls its runtime's
+`StringCharCodeAt`, which can neither throw nor deoptimize, for any other
+representation. How a string is held is no reason to leave native code: it
+varies with what made the string, and with memos of joins that hand back a
+string another read gave its units or a new one.
+
 **Roundings.** `Math.floor`, `Math.ceil`, `Math.trunc` and `Math.round`
 are instructions of their own (`ssa.OpFloorF64` ...) on every CPU: arm64's
 FRINT, amd64's SSE4.1 ROUNDSD where the CPU has it (`abi.Encoding`'s

@@ -468,3 +468,73 @@ func jitTierLinesFull(events []JITTierEvent) string {
 	}
 	return b.String()
 }
+
+// A string's code unit is read by native code wherever the string is: a
+// rope, or a flat string whose code units are not made -- one a join just
+// made of text that is not ASCII -- goes to Go by a plain call
+// (ssa.GoCharCode), which flattens it or makes its units and gives the
+// unit back. Each such string had left native code at its first unit's
+// read, an exit the interpreter's read after it made the units for, so
+// that which reads left was which strings had their units -- a memo of
+// joins handing back a string whose units an earlier exit made, or a new
+// one -- which differed from one process to the next with the memo's
+// seed: PdfJS's font tables did. charCodeAt, s[i] and charAt, over fresh
+// flat strings that are not ASCII, ropes of such text, and ropes of ASCII.
+func TestJITStringUnitsOutOfLine(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprint("marking=", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			events := jitTierTraceForTest(t)
+			r, run := jitTierRuntimeForTest(t, 8, `
+				function code(s) { let t = 0; for (let i = 0; i < s.length; i++) t += s.charCodeAt(i); return t }
+				function elem(s) { let t = 0; for (let i = 0; i < s.length; i++) if (s[i] === "\u00e9") t++; return t }
+				function at(s) { let t = 0; for (let i = 0; i < s.length; i++) if (s.charAt(i) === "\u00e9") t++; return t }
+				function ascii(n) { return "x" + n + "yz" }
+				function flat(n) { return "\u00e9" + n + "xyz\u00e9" }
+				function rope(n) { return "\u00e9".repeat(40) + n + "x".repeat(40) }
+				function asciiRope(n) { return "a".repeat(40) + n + "b".repeat(40) }`)
+			r.jitStress = jitStressConfig{}
+			fns := []string{"code", "elem", "at"}
+			for i := range 20 {
+				for _, f := range fns {
+					run(fmt.Sprintf("%s(ascii(%d))", f, i))
+				}
+			}
+			var codes []*jitRegEntry
+			for _, f := range fns {
+				e := jitGlobalClosure(r, f).closureCode.jitReg
+				if e == nil || e.code == nil {
+					t.Fatalf("%s has no native code: no test of its reads\n%s", f, jitTierLines(*events))
+				}
+				codes = append(codes, e)
+			}
+			*events = (*events)[:0]
+			st := r.RegNativeStats()
+			for i := range 20 {
+				for _, f := range fns {
+					for _, s := range []string{"flat", "rope", "asciiRope"} {
+						run(fmt.Sprintf("%s(%s(%d))", f, s, 100+i))
+					}
+				}
+			}
+			after := r.RegNativeStats()
+			if after.Hosts != st.Hosts || after.Interpreted != st.Interpreted {
+				t.Errorf("reads of ropes and of strings without their units left native code: %d exits to Go, %d invocations finished in the interpreter", after.Hosts-st.Hosts, after.Interpreted-st.Interpreted)
+			}
+			for i, f := range fns {
+				e := codes[i]
+				if e.life.reopt || e.invalid || jitGlobalClosure(r, f).closureCode.jitReg != e {
+					t.Errorf("%s's code learned from the strings' forms (reopt %v, invalid %v, replaced %v)", f, e.life.reopt, e.invalid, jitGlobalClosure(r, f).closureCode.jitReg != e)
+				}
+			}
+			if len(*events) != 0 {
+				t.Errorf("the strings' forms compiled or deoptimized:\n%s", jitTierLines(*events))
+			}
+		})
+	}
+}

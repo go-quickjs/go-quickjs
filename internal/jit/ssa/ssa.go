@@ -168,8 +168,9 @@ const (
 	// charCodeAt, as the slot IR's string kernels call it. OpStringMethod is
 	// a string's charCodeAt: the context's cell (abi.Context.CharCodeAt),
 	// if the receiver is a string and the cell holds the intrinsic.
-	// OpStringCode is a call of it: the code unit at an index of a flat
-	// string, if the callee is the intrinsic.
+	// OpStringCode is a call of it: the code unit at an index of a string,
+	// if the callee is the intrinsic -- of a rope, or of a flat string whose
+	// code units are not made, read by a plain call of Go (GoCharCode).
 	OpStringMethod // tagged -> source
 	// A string's property, a method, where String.prototype has it
 	// (abi.Context.StringMethods): its cell at Index, if the operand is a
@@ -185,10 +186,11 @@ const (
 	OpStringProp // tagged -> source
 	OpStringCode // tagged callee, tagged string, f64 index -> f64
 	// OpStringChar is s[i], an element read of a string: the cell of the
-	// runtime's string of the code unit at an index of a flat string
-	// (abi.Context.CharStrings), if it is below 256, which no store writes;
-	// at an index past its end, the undefined cell, where Go says nothing up
-	// String.prototype's chain has the index (GoStringAbsent).
+	// runtime's string (abi.Context.CharStrings) of the code unit at an
+	// index of a string, read as OpStringCode reads it, if it is below 256,
+	// which no store writes; at an index past its end, the undefined cell,
+	// where Go says nothing up String.prototype's chain has the index
+	// (GoStringAbsent).
 	OpStringChar // tagged string, f64 index -> source
 	// OpCodeChar is String.fromCharCode(c) once its function is checked:
 	// the cell of the runtime's string of code unit c, if it is an integer
@@ -197,9 +199,10 @@ const (
 	// OpSubstringChar is s.substring(i, j) or s.slice(i, j) once the
 	// function is checked -- or s.substr(i, j), its Aux SubstrLength, or
 	// s.charAt(i), its Aux SubstrAt and no j: the cell of the runtime's
-	// string of the code unit at index i of a flat string s
-	// (abi.Context.CharStrings), if it is below 256 and j is i + 1 (1, a
-	// length, for substr); or none, where Go makes the call (a split).
+	// string (abi.Context.CharStrings) of the code unit at index i of a
+	// string s, read as OpStringCode reads it, if it is below 256 and j is
+	// i + 1 (1, a length, for substr); or none, where Go makes the call (a
+	// split).
 	OpSubstringChar // tagged string, f64 start[, f64 end] -> source
 	// OpLoopMark writes Const's bits to the context's Loop word (abi.Context):
 	// a forEach made a loop of natively is under way from here, its slots

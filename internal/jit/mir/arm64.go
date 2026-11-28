@@ -10036,8 +10036,8 @@ func (c *a64Compiler) charAddr(v *ssa.Value, guard a64Guard) {
 	c.a.AddLsl(a64A, a64B, a64A, 4)
 }
 
-// stringUnit reads the code unit at index key of str, a flat string, into
-// A, as amd64's, and reports whether the code goes on. It uses B and C.
+// stringUnit reads the code unit at index key of str, a string, into A, as
+// amd64's, and reports whether the code goes on. It uses B and C.
 func (c *a64Compiler) stringUnit(v, str, key *ssa.Value, guard a64Guard) bool {
 	if !c.reference(v, str, c.enc.String, guard) {
 		return false
@@ -10053,18 +10053,23 @@ func (c *a64Compiler) stringUnitAt(key *ssa.Value, guard a64Guard, fail arm64.La
 }
 
 // stringUnitPast is stringUnitAt, an index past the string's end going to
-// past, if not nil, the string in C and the index in A.
+// past, if not nil, the string in C and the index in A. A rope, or a flat
+// string whose code units are not made, goes to Go (stringUnitGo), or to
+// fail where the code cannot call Go.
 func (c *a64Compiler) stringUnitPast(key *ssa.Value, guard, past a64Guard, fail arm64.Label) {
 	if past.c == nil {
 		past = guard
 	}
-	c.a.Load(a64B, a64C, c.enc.StringLeft)
-	c.a.Cbnz(a64B, fail, true)
 	c.index(key, guard)
 	c.a.Load(a64B, a64C, c.enc.StringLength)
 	c.a.Cmp(a64A, a64B, true)
 	past.jump(arm64.HS)
 	units, done := c.a.NewLabel(), c.a.NewLabel()
+	if c.enc.CallGo != 0 {
+		fail = c.stringUnitGo(done)
+	}
+	c.a.Load(a64B, a64C, c.enc.StringLeft)
+	c.a.Cbnz(a64B, fail, true)
 	c.a.LoadU8(a64B, a64C, c.enc.StringASCII)
 	c.a.Cbz(a64B, units, false)
 	c.a.Load(a64B, a64C, c.enc.StringData)
@@ -10078,6 +10083,26 @@ func (c *a64Compiler) stringUnitPast(key *ssa.Value, guard, past a64Guard, fail 
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.LoadU16(a64A, a64B, 0)
 	c.a.Bind(done)
+}
+
+// stringUnitGo is amd64's: the string in C and the index in A to Go
+// (ssa.GoCharCode), out of line, the unit back in A at done.
+func (c *a64Compiler) stringUnitGo(done arm64.Label) arm64.Label {
+	slow := c.a.NewLabel()
+	budget := c.budget
+	c.cold = append(c.cold, func() {
+		saved := c.budget
+		c.budget = budget
+		c.a.Bind(slow)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64C)
+		c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
+		c.goSaving(uint64(ssa.GoCharCode), nil)
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.B(done)
+		c.budget = saved
+	})
+	return slow
 }
 
 // substringChar is s.substring(i, j), s.slice(i, j), s.substr(i, j) or

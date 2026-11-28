@@ -2780,6 +2780,15 @@ type GoOp uint8
 // number word -- with the call's index KeyIsAny, any atom but an index's
 // -- and 0 otherwise. It runs nothing and never refuses.
 //
+// GoCharCode is the code unit at an index of a string native code does
+// not read a unit of in place -- a rope, or a flat string whose code
+// units are not made -- for OpStringCode, OpStringChar and
+// OpSubstringChar: Go flattens the string or makes its units, as the
+// interpreter's charCodeAt does, the string the first operand's pointer
+// word and the index, below its length, the second's number word as an
+// integer, and writes the unit to the first's number word. It runs
+// nothing, learns nothing and never refuses.
+//
 // GoAwait is what an async function's await of an object, its one
 // operand, goes on with in place (OpAwaitReady): a fulfilled promise of
 // the realm's own constructor's value, as the interpreter's await finds it
@@ -2828,6 +2837,7 @@ const (
 	GoIterClose
 	GoAwait
 	GoKeyFill
+	GoCharCode
 )
 
 // GoNewArray's flags, in its CallSite's Argc. With NewArraySort, the
