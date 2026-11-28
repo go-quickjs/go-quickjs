@@ -867,7 +867,7 @@ does worst -- reads between them, reads that keep the string, a few to a new
 binding -- a template's render into a local, with escaping and numbers, for-in
 loops the last cursor cannot serve, arrays past 16,384 elements, a typed
 array's callback methods and its element reads and writes over every element
-type, a DataView's getters and setters, Map's and Set's forEach,
+type, reads whose sites meet two element types, a DataView's getters and setters, Map's and Set's forEach,
 String.prototype.indexOf and Array.prototype.indexOf, String's methods that
 run no script -- at, codePointAt, toUpperCase, trim, startsWith, padStart,
 repeat, slice, concat, String.fromCodePoint -- Math.imul, clz32, pow, atan2

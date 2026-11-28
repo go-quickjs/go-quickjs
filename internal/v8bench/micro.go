@@ -151,7 +151,7 @@ var microWork = []struct {
 	{"typed_i64_sort", 4096}, {"typed_i64_read", 262144},
 	{"typed_i64_write", 524288}, {"typed_u64_forEach", 16384},
 	{"typed_u64_reduce", 16384}, {"typed_u64_read", 262144},
-	{"typed_u64_write", 524288}, {"dataview_read", 262144},
+	{"typed_u64_write", 524288}, {"typed_read_mixed", 1048576}, {"dataview_read", 262144},
 	{"dataview_write", 262144},
 	{"map_forEach", 32768}, {"set_forEach", 32768},
 	{"string_indexOf", 16384}, {"array_indexOf", 524288},

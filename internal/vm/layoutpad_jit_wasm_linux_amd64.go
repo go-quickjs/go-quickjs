@@ -144,7 +144,7 @@ const (
 	layoutPadNHJ  = 1785
 	layoutPadNH   = 95
 	layoutPadNHT  = 29
-	layoutPadNDH  = 0
+	layoutPadNDH  = 4
 	layoutPadNDW  = 4
 	layoutPadNDG  = 0
 )

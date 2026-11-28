@@ -3024,6 +3024,31 @@ function typed_u64_write(n)
     return len * n;
 }
 
+/* typed_array_read whose sites read an Int8Array's and a Float64Array's
+   elements, ten of each, alternating: each site meets two element types */
+function typed_read_mixed(n)
+{
+    var a, b, tab, sum, j, len = 10;
+    a = extra_i8s(len);
+    b = extra_f64s(len);
+    sum = 0;
+    for (j = 0; j < n; j++) {
+        tab = (j & 1) ? b : a;
+        sum += tab[0];
+        sum += tab[1];
+        sum += tab[2];
+        sum += tab[3];
+        sum += tab[4];
+        sum += tab[5];
+        sum += tab[6];
+        sum += tab[7];
+        sum += tab[8];
+        sum += tab[9];
+    }
+    global_res = sum;
+    return len * n;
+}
+
 /* a DataView's getters over a record of 64 bytes, as a binary format's
    reader takes its fields: bytes, little-endian int32s and float64s */
 function extra_record()
