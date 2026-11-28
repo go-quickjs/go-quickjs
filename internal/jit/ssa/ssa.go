@@ -1697,6 +1697,16 @@ func (f *Func) String() string {
 			if v.Op == OpLoadSlot || v.Op == OpCmpF64 || v.Op == OpCmpI32 {
 				fmt.Fprintf(&b, " aux=%d", v.Aux)
 			}
+			if (v.Op == OpElemRead || v.Op == OpElemWrite || v.Op == OpElemStore) && v.Const.Kind == ir.Opaque && v.Const.Bits != 0 {
+				// The typed arrays' element type the site is compiled for
+				// (typedSite), learned as native code runs, which a compile
+				// again for it changes: none, or several, is "any".
+				if v.Key != 0 {
+					fmt.Fprintf(&b, " typed=%d", v.Key-1)
+				} else {
+					b.WriteString(" typed=any")
+				}
+			}
 			if v.State != nil {
 				fmt.Fprintf(&b, " @pc%d", v.State.PC)
 			}
