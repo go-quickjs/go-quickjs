@@ -68,6 +68,57 @@ func TestNativeCodeDump(t *testing.T) {
 	}
 }
 
+// -jitreport with -jitcode writes each compile's marks and its SSA listing,
+// as -jitcode alone does: the report had made the runtime's JIT before the
+// dump turned annotation on, and the code had come with neither.
+func TestJITReportKeepsCodeMarks(t *testing.T) {
+	if !jit.Supported() {
+		t.Skip("no JIT in this build")
+	}
+	hook, cross, annotate := vm.JITCodeHook, vm.JITCrossHook, mir.Annotate
+	reportWas, codeWas, stateWas, stdout := *jitReportFlag, *jitCodeFlag, jitReport, os.Stdout
+	path := filepath.Join(t.TempDir(), "code.jsonl")
+	*jitReportFlag, *jitCodeFlag, jitReport, vm.JITCodeHook = true, path, jitReportState{}, nil
+	out, err := os.Create(filepath.Join(t.TempDir(), "report.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = out
+	t.Cleanup(func() {
+		vm.JITCodeHook, vm.JITCrossHook, mir.Annotate = hook, cross, annotate
+		*jitReportFlag, *jitCodeFlag, jitReport, os.Stdout = reportWas, codeWas, stateWas, stdout
+		out.Close()
+	})
+	rt := quickjs.New(quickjs.WithJIT())
+	t.Cleanup(func() { rt.Close() })
+	reportStart(runtimeOf{rt})
+	// Closed before the directory is removed, which Windows refuses
+	// while the file is open.
+	t.Cleanup(func() { codeDump.Close() })
+	if _, err := rt.Eval(`function run(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s }
+		for (let k = 0; k < 50; k++) run(5000)`); err != nil {
+		t.Fatal(err)
+	}
+	runtimeOf{rt}.Report("run")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
+	if len(lines) == 0 || len(lines[0]) == 0 {
+		t.Fatal("no code written")
+	}
+	for _, l := range lines {
+		var rec jitCode
+		if err := json.Unmarshal(l, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Arch == "" && (len(rec.Marks) == 0 || !strings.Contains(rec.Listing, "entry pc 0")) {
+			t.Fatalf("%s's code: %d marks, listing %q", rec.Name, len(rec.Marks), rec.Listing)
+		}
+	}
+}
+
 // -jitreport counts each benchmark's work from where the last report of the
 // same runtime left off, and a benchmark run in another runtime from
 // nothing: ssr's Render, in a runtime of its own, had been counted from

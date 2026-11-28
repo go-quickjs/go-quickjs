@@ -70,14 +70,17 @@ type jitReportState struct {
 	ended              map[string]uint64
 }
 
+// codeDump is -jitcode's file, open until the process exits.
+var codeDump *os.File
+
 // reportStart has the runtime's JIT note what it skips, for the report,
-// and write its code, for -jitcode.
+// and write its code, for -jitcode. The report is asked for last: it makes
+// the runtime's JIT, which takes the backend's switches as they are then
+// (mir.Settings) -- made before the code dump set mir.Annotate, its code
+// had had no marks and no listings.
 func reportStart(r runtimeOf) {
-	if *jitReportFlag {
-		hostaccess.VM(r.rt).SetJITReport(true)
-	}
 	if *jitCodeFlag != "" && vm.JITCodeHook == nil {
-		startCodeDump(*jitCodeFlag)
+		codeDump = startCodeDump(*jitCodeFlag)
 	}
 	if *jitTierFlag != "" && vm.JITTierHook == nil {
 		startTierTrace(*jitTierFlag)
@@ -97,6 +100,9 @@ func reportStart(r runtimeOf) {
 	if *jitTimeFlag > 0 && mir.Timing == nil {
 		mir.Timing = &mir.Times{Clock: func() int64 { return int64(v8bench.Clock()) }}
 		vm.JITCompileRepeat = *jitTimeFlag - 1
+	}
+	if *jitReportFlag {
+		hostaccess.VM(r.rt).SetJITReport(true)
 	}
 }
 
