@@ -41,6 +41,13 @@ func feedbackARM64(v *variant) (*block, error) {
 			tail()
 			continue
 		}
+		if elemLatticeRecords(op) {
+			// The element lattice, then plain's handler.
+			elemLatticeARM64(a, op)
+			a.Load(rJ, rTab, 8*int32(v.slotPlain(op)))
+			a.Br(rJ)
+			continue
+		}
 		if latticeRecords(op) {
 			// The lattice, then, for an operator that marks BigInts, the
 			// marks, of the words the lattice loaded: numbers go on in

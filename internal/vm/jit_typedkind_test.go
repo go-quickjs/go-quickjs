@@ -106,9 +106,12 @@ func typedKindCells(t *testing.T, r *Runtime, name string) (kinds uint64, sites 
 // written so -- values converted to it, keys it has no element at -- and a
 // site meets another type, then Arrays, then a view detached as it runs:
 // every answer the interpreter's, with the collector idle and while it
-// marks. The sites learn their types as native code runs, each its own,
-// the code compiled again for them, and then run natively with no call of
-// Go.
+// marks. The sites, which their element lattice says read typed arrays
+// (abi.ElemSeen), are read so from the first compile, with no exit; they
+// learn their types as native code runs, each its own, and then run
+// natively with no call of Go. They had been compiled first for Arrays,
+// left native code at their first typed array and been compiled again for
+// it.
 func TestJITTypedKinds(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -131,8 +134,8 @@ func TestJITTypedKinds(t *testing.T) {
 				// (ir.ArrayKey) is an Array's.
 				for _, f := range []string{"sum", "fill", "each"} {
 					e := jitNativeForTest(t, r, f+name)
-					if e.reopts == 0 {
-						t.Errorf("%s%s never compiled again for what it learned", f, name)
+					if e.reopts == 0 && e.ssaStats.hosts != 0 {
+						t.Errorf("%s%s left native code %d times at its reads and writes, never compiled again for what it learned", f, name, e.ssaStats.hosts)
 					}
 					if kinds, _ := typedKindCells(t, r, f+name); kinds != 1<<k {
 						t.Errorf("%s%s learned element types %#x, want %#x", f, name, kinds, 1<<k)

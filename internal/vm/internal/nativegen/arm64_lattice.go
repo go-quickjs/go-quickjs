@@ -262,3 +262,78 @@ func latticeRanARM64(a *Asm) {
 	a.Store8Idx(rS, rD, rC)
 	a.Bind(none)
 }
+
+// elemLatticeARM64 is elemLatticeAMD64 on arm64: the byte's address in rC,
+// the kinds in rD, the receiver's word in r8. It uses rC, rD, rS, r8 and
+// r9, which plain's handlers set before they read them, and keeps rW, the
+// instruction, and the pinned registers.
+func elemLatticeARM64(a *Asm, op bytecode.ROp) {
+	ops := latticeOps()
+	done, have, notObj := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Load(r9, rCtx, ncCC)
+	a.Load(rS, r9, ops+8)
+	a.Load(rC, rCtx, ncCodeBase)
+	a.Op(Sub, rC, rIP, rC, true)
+	a.ShiftImm(Lsr, rC, rC, 3, true)
+	a.Cmp(rC, rS, true)
+	a.BCond(HS, done)
+	a.Load(rS, r9, ops)
+	a.Op(Add, rC, rS, rC, true)
+	// The receiver, R[B].
+	a.Ubfx(rS, rW, 32, 16)
+	a.AddLsl(rS, rRegs, rS, 4)
+	a.Load(r8, rS, 0)
+	a.MovImm(rD, uint64(elemOther))
+	a.Cmp(r8, rTag, true)
+	a.BCond(LO, have)
+	a.Load(r9, rCtx, ncObjBits)
+	a.Cmp(r8, r9, true)
+	a.BCond(NE, notObj)
+	a.Load(r9, rS, 8)
+	a.LoadU8(r9, r9, offObjClass)
+	for _, k := range []struct {
+		class Class
+		bit   uint8
+	}{{ClassArray, elemArray}, {ClassTypedArray, elemTyped}, {ClassObject, elemObject}} {
+		a.MovImm(rD, uint64(k.bit))
+		a.CmpImm(r9, int64(k.class), false)
+		a.BCond(EQ, have)
+	}
+	a.MovImm(rD, uint64(elemOther))
+	a.B(have)
+	a.Bind(notObj)
+	a.Op(Eor, r9, r8, rTag, true)
+	a.ShiftImm(Lsr, r9, r9, 16, true)
+	a.Cbnz(r9, have, true)
+	a.Ubfx(r9, r8, 0, 8)
+	a.CmpImm(r9, int64(KindString), false)
+	a.BCond(NE, have)
+	a.MovImm(rD, uint64(elemString))
+	a.Bind(have)
+	if op.ElemLattice() == bytecode.ElemBC {
+		// The key, R[C]: whether a string.
+		notStr := a.NewLabel()
+		a.Ubfx(rS, rW, 48, 16)
+		a.AddLsl(rS, rRegs, rS, 4)
+		a.Load(r8, rS, 0)
+		a.Cmp(r8, rTag, true)
+		a.BCond(LO, notStr)
+		a.Op(Eor, r9, r8, rTag, true)
+		a.ShiftImm(Lsr, r9, r9, 16, true)
+		a.Cbnz(r9, notStr, true)
+		a.Ubfx(r9, r8, 0, 8)
+		a.CmpImm(r9, int64(KindString), false)
+		a.BCond(NE, notStr)
+		a.MovImm(rS, uint64(elemKeyString))
+		a.Op(Orr, rD, rD, rS, false)
+		a.Bind(notStr)
+	}
+	// Stored where the byte lacks any of the kinds.
+	a.LoadU8(r9, rC, 0)
+	a.Op(And, r8, r9, rD, false)
+	a.Cmp(r8, rD, false)
+	a.BCond(EQ, done)
+	a.Op(Orr, r9, r9, rD, false)
+	a.Store8(rC, 0, r9)
+	a.Bind(done)
+}

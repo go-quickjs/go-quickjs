@@ -204,6 +204,21 @@ func (f *jitRegFeedback) Operands(pc int) (ssa.Operands, bool) {
 // they grew is made again (regLowering).
 func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8) {
 	for rpc, k := range ops {
+		if k != 0 && rpc < len(rc.Code) {
+			// An element read the element lattice says met strings, read
+			// as their characters, or properties by their keys, read as
+			// they are: as jitRegIndexSeen hints each at an exit.
+			var hint *[]int32
+			switch jitElemReadOf(rc.Code[rpc].Op(), abi.ElemSeen(k)) {
+			case jitElemString:
+				hint = &h.StringReads
+			case jitElemKeyed:
+				hint = &h.ElementReads
+			}
+			if hint != nil && !slices.Contains(*hint, int32(rpc)) {
+				*hint = append(*hint, int32(rpc))
+			}
+		}
 		if k&uint8(abi.OperandString|abi.OperandOther) == 0 || rpc >= len(rc.Code) {
 			continue
 		}

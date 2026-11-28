@@ -33,8 +33,9 @@ import (
 // and the operators plain's handlers make of two BigInts held in their
 // Values (feedbackBigOps), in handlerOps' order; the jumps; the fused
 // operations whose partner is a jump (feedbackUnfused); and, after them,
-// the operations of the operand lattice none of those is (lattice.go).
-var feedbackOps = append(slices.Clone(feedbackBaseOps), latticeNewOps...)
+// the operations of the operand lattice none of those is (lattice.go);
+// then the element reads, of the element lattice.
+var feedbackOps = append(append(slices.Clone(feedbackBaseOps), latticeNewOps...), elemNewOps...)
 
 // feedbackBaseOps are feedbackOps before the lattice's.
 var feedbackBaseOps = append(append([]bytecode.ROp{

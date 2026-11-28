@@ -601,16 +601,16 @@ func (f *jitRegFeedback) regElemPC(pc int, op ir.Op) (int32, bool) {
 	return int32(f.p.Origin[pc]), true
 }
 
-// StringRead is ssa.StringElementFeedback's (jitRegIndexSeen).
+// StringRead is ssa.StringElementFeedback's (jitRegIndexSeen, the element
+// lattice).
 func (f *jitRegFeedback) StringRead(pc int) bool {
-	d := f.native()
-	return d.elemIn(pc, ir.ArrayRead, d.stringReads)
+	return f.native().stringRead(pc)
 }
 
-// TypedRead is ssa.ElementFeedback's (jitRegIndexSeen).
+// TypedRead is ssa.ElementFeedback's (jitRegIndexSeen, the element
+// lattice).
 func (f *jitRegFeedback) TypedRead(pc int) bool {
-	d := f.native()
-	return d.elemIn(pc, ir.ArrayRead, d.typedReads)
+	return f.native().typedRead(pc)
 }
 
 // TypedBigRead is ssa.BigElementFeedback's (jitRegIndexSeen).
@@ -618,10 +618,52 @@ func (f *jitRegFeedback) TypedBigRead(pc int) (unsigned, ok bool) {
 	return f.native().typedBigRead(pc)
 }
 
-// KeyedRead is ssa.KeyedFeedback's (jitRegIndexSeen).
+// KeyedRead is ssa.KeyedFeedback's (jitRegIndexSeen, the element
+// lattice).
 func (f *jitRegFeedback) KeyedRead(pc int) bool {
-	d := f.native()
-	return d.elemIn(pc, ir.ArrayRead, d.keyedReads)
+	return f.native().keyedRead(pc)
+}
+
+// jitElemRead is how the JIT reads what an element read's lattice byte
+// (abi.ElemSeen) says its site met: none of what follows, read as the
+// site's exits teach (jitRegIndexSeen); a typed array's number, Arrays'
+// besides (TypedRead); a string's character (StringRead); or a property by
+// its key, an ordinary object's or an Array's by a string, Go's from
+// native code (KeyedRead) -- as jitRegIndexSeen learns each at an exit.
+// A receiver of any other kind, or met beside a string or a typed array,
+// is left to the exits.
+type jitElemRead uint8
+
+const (
+	jitElemNone jitElemRead = iota
+	jitElemTyped
+	jitElemString
+	jitElemKeyed
+)
+
+// jitElemReadOf is what k, the lattice byte of op, an element read
+// (bytecode's ElemLattice), says (jitElemRead).
+func jitElemReadOf(op bytecode.ROp, k abi.ElemSeen) jitElemRead {
+	if op.ElemLattice() == bytecode.ElemNone {
+		return jitElemNone
+	}
+	recv, keyString := k&^abi.ElemSeenKeyString, k&abi.ElemSeenKeyString != 0
+	switch {
+	case recv == 0, recv&abi.ElemSeenOther != 0:
+		return jitElemNone
+	case recv == abi.ElemSeenString && !keyString:
+		return jitElemString
+	case recv&abi.ElemSeenString != 0:
+		return jitElemNone
+	case recv&abi.ElemSeenTyped != 0:
+		if recv&^(abi.ElemSeenTyped|abi.ElemSeenArray) != 0 || keyString {
+			return jitElemNone
+		}
+		return jitElemTyped
+	case recv&abi.ElemSeenObject != 0 || keyString:
+		return jitElemKeyed
+	}
+	return jitElemNone
 }
 
 // KeyedWrite is ssa.KeyedWriteFeedback's (jitRegElemSeen).

@@ -57,3 +57,41 @@ var LatticeOps = func() []ROp {
 	}
 	return ops
 }()
+
+// ElemForm is which registers of an element read its element lattice
+// records (jit/abi's Elements): the receiver's, and the key's where it is
+// one, as V8's keyed load records what it met in its feedback slot.
+type ElemForm uint8
+
+const (
+	// ElemNone is an operation with no element lattice.
+	ElemNone ElemForm = iota
+	// ElemBC is R[B][R[C]]: the receiver and the key.
+	ElemBC
+	// ElemB is R[B][a number]: the receiver alone, its key an immediate or
+	// a number stepped.
+	ElemB
+)
+
+// ElemLattice is op's element lattice form: an element read's.
+func (op ROp) ElemLattice() ElemForm {
+	switch op {
+	case RGetIndex, RGetIndexPost:
+		return ElemBC
+	case RGetIndexI, RGetIndexPre:
+		return ElemB
+	}
+	return ElemNone
+}
+
+// ElemLatticeOps are the operations with an element lattice, in their
+// values' order.
+var ElemLatticeOps = func() []ROp {
+	var ops []ROp
+	for op := range ROpCount {
+		if op.ElemLattice() != ElemNone {
+			ops = append(ops, op)
+		}
+	}
+	return ops
+}()

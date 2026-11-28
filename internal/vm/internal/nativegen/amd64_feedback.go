@@ -40,6 +40,12 @@ func feedbackAMD64(v *variant) (*block, error) {
 			tail()
 			continue
 		}
+		if elemLatticeRecords(op) {
+			// The element lattice, then plain's handler.
+			elemLatticeAMD64(a, op)
+			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
+			continue
+		}
 		if latticeRecords(op) {
 			// The lattice, then, for an operator that marks BigInts, the
 			// marks, of the words the lattice loaded: numbers go on in

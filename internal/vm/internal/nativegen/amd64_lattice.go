@@ -308,3 +308,82 @@ func latticeRanAMD64(a *Asm, skip Label) {
 	a.OpImm(Add, RDX, 1, false)
 	a.Store8Idx(RCX, R8, -1, RDX)
 }
+
+// elemLatticeAMD64 records op's receiver's kind, and whether its key is a
+// string, in the top frame's lattice byte of the instruction, RBX's
+// (lattice.go's element lattice), where the cc's lattice has one: the
+// byte's address in RCX, the kinds in EDX, the receiver's word in R8. It
+// uses RCX, RDX, RSI, R8 and R9, which plain's handlers set before they
+// read them, and keeps RAX, the instruction, and the pinned registers.
+func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
+	ops := latticeOps()
+	done, have, notObj := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Load(R9, RDI, ncCC)
+	a.MovRR(RCX, RBX)
+	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+	a.ShiftImm(Shr, RCX, 3, true)
+	a.CmpMem(RCX, R9, ops+8, true)
+	a.Jcc(CondAE, done)
+	a.AddMem(RCX, R9, ops)
+	// The receiver, R[B]: a number, an object by its class, a string by
+	// its kind, or anything else.
+	a.MovRR(RSI, RAX)
+	a.ShiftImm(Shr, RSI, 28, true)
+	a.OpImm(And, RSI, 0xFFFF0, false)
+	a.LoadIdx(R8, R12, RSI, 1, 0)
+	a.MovImm(RDX, uint64(elemOther))
+	a.Op(Cmp, R8, R10, true)
+	a.Jcc(CondB, have)
+	a.CmpMem(R8, RDI, ncObjBits, true)
+	a.Jcc(CondNE, notObj)
+	a.LoadIdx(R9, R12, RSI, 1, 8)
+	a.LoadU8(R9, R9, offObjClass)
+	for _, k := range []struct {
+		class Class
+		bit   uint8
+	}{{ClassArray, elemArray}, {ClassTypedArray, elemTyped}, {ClassObject, elemObject}} {
+		a.MovImm(RDX, uint64(k.bit))
+		a.OpImm(Cmp, R9, int32(k.class), false)
+		a.Jcc(CondE, have)
+	}
+	a.MovImm(RDX, uint64(elemOther))
+	a.Jmp(have)
+	a.Bind(notObj)
+	a.MovRR(R9, R8)
+	a.Op(Xor, R9, R10, true)
+	a.ShiftImm(Shr, R9, 16, true)
+	a.Jcc(CondNE, have)
+	a.MovZX8(R9, R8)
+	a.OpImm(Cmp, R9, int32(KindString), false)
+	a.Jcc(CondNE, have)
+	a.MovImm(RDX, uint64(elemString))
+	a.Bind(have)
+	if op.ElemLattice() == bytecode.ElemBC {
+		// The key, R[C]: whether a string.
+		notStr := a.NewLabel()
+		a.MovRR(RSI, RAX)
+		a.ShiftImm(Shr, RSI, 44, true)
+		a.OpImm(And, RSI, 0xFFFF0, false)
+		a.LoadIdx(R8, R12, RSI, 1, 0)
+		a.Op(Cmp, R8, R10, true)
+		a.Jcc(CondB, notStr)
+		a.MovRR(R9, R8)
+		a.Op(Xor, R9, R10, true)
+		a.ShiftImm(Shr, R9, 16, true)
+		a.Jcc(CondNE, notStr)
+		a.MovZX8(R9, R8)
+		a.OpImm(Cmp, R9, int32(KindString), false)
+		a.Jcc(CondNE, notStr)
+		a.OpImm(Or, RDX, int32(elemKeyString), false)
+		a.Bind(notStr)
+	}
+	// Stored where the byte lacks any of the kinds.
+	a.LoadU8(R9, RCX, 0)
+	a.MovRR(R8, R9)
+	a.Op(And, R8, RDX, false)
+	a.Op(Cmp, R8, RDX, false)
+	a.Jcc(CondE, done)
+	a.Op(Or, R9, RDX, false)
+	a.Store8(RCX, 0, R9)
+	a.Bind(done)
+}

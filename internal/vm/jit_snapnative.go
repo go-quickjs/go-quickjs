@@ -269,7 +269,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			}
 		}
 		if asks&(1<<snapStringRead) != 0 {
-			r0 := d.elemIn(pc, ir.ArrayRead, d.stringReads)
+			r0 := d.stringRead(pc)
 			s.heard(snapStringRead, at, r0, r0)
 			if r0 {
 				a.StringRead.reserve(s, snapStringRead)
@@ -277,7 +277,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			}
 		}
 		if asks&(1<<snapTypedRead) != 0 {
-			r0 := d.elemIn(pc, ir.ArrayRead, d.typedReads)
+			r0 := d.typedRead(pc)
 			s.heard(snapTypedRead, at, r0, r0)
 			if r0 {
 				a.TypedRead.reserve(s, snapTypedRead)
@@ -293,7 +293,7 @@ func jitNativeDerive(s *jitSnapshot) {
 			}
 		}
 		if asks&(1<<snapKeyedRead) != 0 {
-			r0 := d.elemIn(pc, ir.ArrayRead, d.keyedReads)
+			r0 := d.keyedRead(pc)
 			s.heard(snapKeyedRead, at, r0, r0)
 			if r0 {
 				a.KeyedRead.reserve(s, snapKeyedRead)
@@ -421,6 +421,36 @@ func (d *jitNativeData) elemPC(pc int, op ir.Op) (int32, bool) {
 		return 0, false
 	}
 	return int32(d.p.Origin[pc]), true
+}
+
+// elemLattice is what the element lattice says the element read at the
+// program's instruction pc met (jitElemReadOf): its register code's byte,
+// where the function has a lattice.
+func (d *jitNativeData) elemLattice(pc int) jitElemRead {
+	if pc < 0 || pc >= len(d.p.Code) || d.p.Code[pc].Op != ir.ArrayRead || pc >= len(d.p.Origin) {
+		return jitElemNone
+	}
+	rpc := int(d.p.Origin[pc])
+	if rpc < 0 || rpc >= len(d.ops) || rpc >= len(d.rc.Code) {
+		return jitElemNone
+	}
+	return jitElemReadOf(d.rc.Code[rpc].Op(), abi.ElemSeen(d.ops[rpc]))
+}
+
+// stringRead, typedRead and keyedRead are StringRead's, TypedRead's and
+// KeyedRead's answers: what the element read at the program's instruction
+// pc learned at its exits (jitRegIndexSeen), or what its lattice byte
+// says it met (elemLattice).
+func (d *jitNativeData) stringRead(pc int) bool {
+	return d.elemIn(pc, ir.ArrayRead, d.stringReads) || d.elemLattice(pc) == jitElemString
+}
+
+func (d *jitNativeData) typedRead(pc int) bool {
+	return d.elemIn(pc, ir.ArrayRead, d.typedReads) || d.elemLattice(pc) == jitElemTyped
+}
+
+func (d *jitNativeData) keyedRead(pc int) bool {
+	return d.elemIn(pc, ir.ArrayRead, d.keyedReads) || d.elemLattice(pc) == jitElemKeyed
 }
 
 // elemIn reports whether the element access at the program's instruction

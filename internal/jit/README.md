@@ -623,6 +623,25 @@ strings and objects, which run with no deoptimization, and one whose
 arithmetic met nothing, whose first run is a host exit that
 invalidates nothing and teaches the lattice.
 
+**The element lattice.** An element read's byte of the same lattice
+(bytecode's `ElemLattice`: `get_index`, `get_index_imm`, `get_index_pre`,
+`get_index_post`) holds the kinds of receiver it met -- an Array, a
+typed array, a string, an ordinary object, anything else -- and whether
+a key was a string (`abi.ElemSeen`), as V8's keyed load records the
+elements kinds and keyed handlers it met. A first compile reads natively
+what it says (`jitElemReadOf`): a typed array's element where the site
+met typed arrays, Arrays besides (`TypedRead`); a string's character
+where it met strings alone (`StringRead`, the lowering's `StringReads`);
+a property by its key, Go's from native code, where it met ordinary
+objects, or Arrays by strings (`KeyedRead`, `ElementReads`). These had
+been learned only at a host exit at the site (`jitRegIndexSeen`), and
+read so only once the function had spent a budget more: Octane's
+Gameboy, Typescript and PdfJS left native code at such sites some
+thousand to two thousand times a run, at small functions' reads of typed
+arrays, strings and objects by key, each finished in the interpreter. A
+site that met anything else, or a string or a typed array beside other
+kinds, still learns at its exits. `TestJITElemLatticeFirstCompile`.
+
 **What it answers.** `jitRegFeedback` answers every question the builder
 asks; nine of its answers it takes from the shared state's own methods
 (`jitFeedback`'s `ArrayProtos`, `GenNext`, `HasCache`, `KeyAtoms`,
@@ -643,7 +662,7 @@ speculates nothing: it builds the site generically, or leaves it to Go.
 | what exits taught | `Generic`, `EntryGeneric`, `Resumed` |
 | what an arithmetic, comparison or bitwise site's operands met (the operand lattice) | `Operands` |
 | steps, `in`, `typeof`, scopes' ends, typed arrays' kinds | `GenNext`, `MapNexts`, `KeyAtoms`, `HasCache`, `TypeofCells`, `WalkedCloseCell`, `TypedKind` |
-| elements' kinds learned at exits, captured typed arrays | `TypedRead`, `TypedBigRead`, `KeyedRead`, `KeyedWrite`, `StringRead`, `UpvalueTyped` |
+| elements' kinds learned at exits or met in the interpreter (the element lattice), captured typed arrays | `TypedRead`, `TypedBigRead`, `KeyedRead`, `KeyedWrite`, `StringRead`, `UpvalueTyped` |
 | a pure body (`bytecode.LeafPure`, the compiler's fact), whose operators take BigInts native code holds as such | `PureBody` |
 | closures and captured registers' cells from pools, an arrow's this its maker's register 1 (`ssa.ClosureSite`'s `LexThisReg`) | `Closure`, `CellsPool` |
 | `instanceof` of the constructor a global or a captured binding read just before holds, the searches, `parseInt`, BigInts' strings, by the built-in its site's cache holds | `InstanceOf`, `IndexOf`, `ParseInt`, `BigString` |

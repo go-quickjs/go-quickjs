@@ -181,7 +181,12 @@ func TestJITInlinedTypedRead(t *testing.T) {
 	r := jitAgreesForTest(t, setup, rounds...)
 	rdCl := globalObject(r, "rd").fn().closure
 	own := jitHintForTest(r, rdCl)
-	if own == nil || len(own.typedReads) == 0 {
+	// Met at an exit, or in the interpreter, its element lattice's.
+	typed := jitElemReadPCs(rdCl, jitElemTyped)
+	if own != nil && len(own.typedReads) != 0 {
+		typed = own.typedReads
+	}
+	if own == nil || len(typed) == 0 {
 		t.Fatalf("rd's own code met no typed array: %+v", own)
 	}
 	// The feedback rd is inlined with, a caller's (root), answers what its
@@ -194,7 +199,7 @@ func TestJITInlinedTypedRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	inlined := r.jitRegCalleeOf(&jitFeedback{r: r}, rdCl, p)
-	rpc, found := own.typedReads[0], false
+	rpc, found := typed[0], false
 	for pc := range p.Code {
 		if p.Code[pc].Op == ir.ArrayRead && int32(p.Origin[pc]) == rpc {
 			found = true
@@ -568,8 +573,9 @@ func TestJITKeyedReadTableIndex(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e := jitHintForTest(r, v.Object().fn().closure)
-		if e == nil || len(e.keyedReads) == 0 {
+		cl := v.Object().fn().closure
+		e := jitHintForTest(r, cl)
+		if e == nil || len(e.keyedReads) == 0 && len(jitElemReadPCs(cl, jitElemKeyed)) == 0 {
 			t.Errorf("%s's read of its cache is not Go's from native code", name)
 		}
 	}

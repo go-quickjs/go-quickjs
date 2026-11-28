@@ -105,3 +105,41 @@ func latticeKinds() {
 		panic("nativegen: the oddballs' kinds are not undefined's, null's and boolean's in a row")
 	}
 }
+
+// The element lattice: the feedback variant's handler of each element read
+// (bytecode's ElemLatticeOps) ORs the kinds of its receiver, and whether
+// its key is a string (abi.ElemSeen), into the instruction's byte of the
+// same lattice, before it goes on in plain's handler: V8's keyed load
+// feedback, the elements kinds and keyed handlers its slot records. A
+// receiver is an Array, a typed array or an ordinary object by its class,
+// a string by its tag's kind, anything else Other. The byte is tested for
+// the kinds before it is stored, so that a site that has met what it meets
+// costs no store; where the cc has no lattice nothing is recorded.
+
+// elemLatticeRecords reports whether op's feedback handler records the
+// element lattice.
+func elemLatticeRecords(op bytecode.ROp) bool {
+	return op.ElemLattice() != bytecode.ElemNone
+}
+
+// elemNewOps are the element lattice's operations, appended after the
+// operand lattice's so that no slot of the table moves (slotPlain).
+var elemNewOps = func() []bytecode.ROp {
+	var ops []bytecode.ROp
+	for _, op := range bytecode.ElemLatticeOps {
+		if !slices.Contains(feedbackBaseOps, op) && !slices.Contains(latticeNewOps, op) {
+			ops = append(ops, op)
+		}
+	}
+	return ops
+}()
+
+// The element kinds' bits, abi's.
+const (
+	elemArray     = uint8(abi.ElemSeenArray)
+	elemTyped     = uint8(abi.ElemSeenTyped)
+	elemString    = uint8(abi.ElemSeenString)
+	elemObject    = uint8(abi.ElemSeenObject)
+	elemOther     = uint8(abi.ElemSeenOther)
+	elemKeyString = uint8(abi.ElemSeenKeyString)
+)

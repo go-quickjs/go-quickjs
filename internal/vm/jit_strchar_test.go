@@ -44,8 +44,9 @@ func TestJITStringElements(t *testing.T) {
 	jitDifferential(t, src)
 }
 
-// The reads run natively once learned: Go reads none of an ASCII string's
-// characters.
+// The reads run natively once learned, or from the first compile where the
+// site's element lattice says it met strings: Go reads none of an ASCII
+// string's characters.
 func TestJITStringElementsNative(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -69,8 +70,8 @@ func TestJITStringElementsNative(t *testing.T) {
 		}
 	}
 	e := jitNativeForTest(t, r, "count")
-	if len(e.stringReads) == 0 {
-		t.Fatalf("count's read not learned as a string's: %+v", e)
+	if len(e.stringReads) == 0 && len(jitElemReadPCs(globalObject(r, "count").fn().closure, jitElemString)) == 0 {
+		t.Fatalf("count's read neither learned as a string's nor so in its element lattice: %+v", e)
 	}
 	hosts := e.ssaStats.hosts
 	v, err := r.Run(compileForTest(t, `let t = 0; for (let k = 0; k < 20; k++) t += count(1000); t`))

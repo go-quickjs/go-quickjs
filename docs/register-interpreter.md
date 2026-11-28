@@ -866,7 +866,11 @@ of its operands -- an int32, another number, an oddball, a BigInt in the
 int64 range, another BigInt, a string, anything else (`abi.Operands`) --
 into its instruction's byte of the function's operand lattice, the
 closure code's `jitRegOps`, which the JIT's builder speculates on
-(internal/jit/README.md, "Feedback"). A variant's block holds only the
+(internal/jit/README.md, "Feedback"); and each element read (bytecode's
+`ElemLatticeOps`) ORs into its byte the kind of its receiver -- an Array,
+a typed array, a string, an ordinary object, anything else -- and whether
+its key is a string (`abi.ElemSeen`), which the JIT's first compile reads
+natively. A variant's block holds only the
 handlers it overrides (`native_handlers_feedback_<arch>.s`, sorted after
 plain's block so that the stubs before plain's lie where they do without
 the JIT), its table

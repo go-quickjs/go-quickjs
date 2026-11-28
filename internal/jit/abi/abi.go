@@ -130,6 +130,34 @@ const (
 // optimizes it only after a budget of hundreds more.
 const OperandRuns = 8
 
+// ElemSeen is an element read's lattice byte (bytecode.ROp's ElemLattice):
+// the kinds of receiver it met, and whether a key was a string, ORed in by
+// the feedback dispatcher's handler of the read before plain's handler
+// makes it, as V8's keyed load records the elements kinds and keyed
+// handlers it met in its feedback slot. The JIT's first compile reads
+// natively what it says the site met -- a typed array's element, a
+// string's character, an object's property by its key -- which it had
+// otherwise learned only where native code left at the site.
+type ElemSeen uint8
+
+// The kinds of an element read's receiver, and of its key, each a bit of
+// ElemSeen.
+const (
+	// ElemSeenArray is an Array.
+	ElemSeenArray ElemSeen = 1 << iota
+	// ElemSeenTyped is a typed array.
+	ElemSeenTyped
+	// ElemSeenString is a string.
+	ElemSeenString
+	// ElemSeenObject is an ordinary object (class Object).
+	ElemSeenObject
+	// ElemSeenOther is any other receiver: an arguments object, a function,
+	// a proxy, a primitive but a string.
+	ElemSeenOther
+	// ElemSeenKeyString is a key that was a string.
+	ElemSeenKeyString
+)
+
 // The lattice's points, as the builder speculates on them: what the bits
 // met allow, the least that holds them all.
 const (
