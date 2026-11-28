@@ -115,24 +115,44 @@ type jitInlineData struct {
 	// loops are the learning's loops' facts, by their index among its
 	// native calls.
 	loops []jitLoopFact
-	// kept are its calls' targets as Inline's gather found them, by
-	// register pc, in order; keptLists what finding them appended to the
-	// keep, runs of which each kept's is.
-	kept      []jitKeptTargets
-	keptLists jitSnapLists
+	// kept are its calls as Inline's gather found their targets, by
+	// register pc, in order; keptTargets the targets, each call's a run of
+	// them; keptRuns and keptLists what finding them appended to the keep,
+	// each call that appended anything a jitKeptRuns of keptRuns, its runs
+	// of keptLists.
+	kept        []jitKeptTargets
+	keptTargets []jitKeptTarget
+	keptRuns    []jitKeptRuns
+	keptLists   jitSnapLists
 }
 
-// jitKeptTargets are the native targets of the call at register pc rpc,
-// its window at window (ssa.CallSite's Window), as a gather found them
-// (callTargets) -- how many, and the one where there is one, all Inline
-// reads of them -- and what finding them appended to the keep (lists):
-// what the derivation of Inline's answer there takes, finding none again.
+// jitKeptTargets is the call at register pc rpc, its window at window
+// (ssa.CallSite's Window), as a gather found its native targets
+// (callTargets): n of them, from first of its snapshot's keptTargets --
+// how many, and each one, all Inline reads of them -- and what finding
+// them appended to the keep, runs-1 of its snapshot's keptRuns, 0 for
+// nothing: what the derivation of Inline's answer there takes, finding
+// none again. A call kept its targets' room whole had cost 2,448 bytes,
+// four sites of a polymorphic call's, where most calls have one target
+// or none: a third of what a snapshot allocated.
 type jitKeptTargets struct {
-	rpc    int32
-	window int32
-	t      jitRegTargets
-	// from and to are the runs of its snapshot's keptLists, by list in
-	// jitSnapLens' order, of what finding them appended.
+	rpc, window int32
+	first, runs int32
+	n           int32
+}
+
+// jitKeptTarget is a target a gather found of a call (jitRegTargets' k-th
+// site, object and closure).
+type jitKeptTarget struct {
+	site ssa.CallSite
+	obj  *Object
+	cl   *closure
+}
+
+// jitKeptRuns are the runs of a snapshot's keptLists, by list in
+// jitSnapLens' order, from and to, of what finding a call's targets
+// appended to the keep (cut).
+type jitKeptRuns struct {
 	from, to [8]int32
 }
 
@@ -173,6 +193,11 @@ type jitWalkData struct {
 	// missed marks a compile whose derivation took a callee its gathers
 	// did not (calleeOf).
 	missed bool
+	// found are the targets a snapshot's discover has found so far, which
+	// it keeps at their count when it is done (keptTargets), in the
+	// runtime's room (keptFound): grown a target at a time, each
+	// snapshot's had been grown again as large.
+	found []jitKeptTarget
 }
 
 // jitWalkNode is a closure the asking looked at: its key, its register
@@ -440,13 +465,21 @@ func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 	if w == nil || w.eager != jitWalkDerived {
 		return
 	}
+	js := fb.fb.r.jitState()
+	w.found = js.keptFound[:0]
 	for i := 0; i < len(s.d.nodes) && w.eager == jitWalkDerived; i++ {
 		c := s.d.nodes[i]
 		if d := &c.d.inline; d.derives && !d.discovered && !c.d.dropped {
 			d.discovered = true
 			c.discover(fb.fb.r)
+			if d.derives {
+				d.keptTargets = slices.Clone(w.found)
+			}
+			clear(w.found)
+			w.found = w.found[:0]
 		}
 	}
+	js.keptFound, w.found = w.found, nil
 }
 
 // discover asks s's inline sites, by register pc, as far as Inline decides
@@ -626,7 +659,7 @@ func (s *jitSnapshot) walkEager(why jitWalkEager) {
 		if !d.derives {
 			continue
 		}
-		d.derives, d.kept = false, nil
+		d.derives, d.kept, d.keptTargets, d.keptRuns = false, nil, nil, nil
 		if c.p == nil || c.rf == nil {
 			c.d.dropped = true
 			continue
@@ -1023,8 +1056,16 @@ func (q jitInlineSnap) kept(c jitCallCtx, pc int) (jitRegTargets, bool) {
 		return jitRegTargets{}, false
 	}
 	x := &d.kept[i]
-	d.keptLists.appendRuns(c.src.keep(), &x.from, &x.to)
-	return x.t, true
+	var t jitRegTargets
+	t.n = int(x.n)
+	for k, y := range d.keptTargets[x.first : x.first+x.n] {
+		t.sites[k], t.objs[k], t.cls[k] = y.site, y.obj, y.cl
+	}
+	if x.runs != 0 {
+		r := &d.keptRuns[x.runs-1]
+		d.keptLists.appendRuns(c.src.keep(), &r.from, &r.to)
+	}
+	return t, true
 }
 
 // found keeps, at the gather, the targets found of the call at register
@@ -1037,9 +1078,18 @@ func (q jitInlineSnap) found(c jitCallCtx, pc int, before jitSnapLens, t jitRegT
 	d := &q.s.d.inline
 	// The targets a call of one may inline, or of several each
 	// (jitInlinePolyOf).
-	d.kept = append(d.kept, jitKeptTargets{rpc: int32(pc), window: int32(c.window(pc)), t: t})
-	x := &d.kept[len(d.kept)-1]
-	x.from, x.to = d.keptLists.cut(c.src.keep(), before)
+	w := q.w()
+	x := jitKeptTargets{rpc: int32(pc), window: int32(c.window(pc)), first: int32(len(w.found)), n: int32(t.n)}
+	for k := range t.n {
+		w.found = append(w.found, jitKeptTarget{t.sites[k], t.objs[k], t.cls[k]})
+	}
+	k := c.src.keep()
+	if now := jitSnapLensOf(k); !jitSnapSame(&now, &before) {
+		from, to := d.keptLists.cut(k, before)
+		d.keptRuns = append(d.keptRuns, jitKeptRuns{from, to})
+		x.runs = int32(len(d.keptRuns))
+	}
+	d.kept = append(d.kept, x)
 }
 
 // cut moves what f's lists gained past the lengths n to the ends of l's,

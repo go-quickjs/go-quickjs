@@ -1512,6 +1512,9 @@ type jitState struct {
 	// being timed (JITGoroutineTimes).
 	goroutineTimes  JITGoroutineTimes
 	timingGoroutine bool
+	// keptFound is the room a snapshot's walk finds a node's calls' targets
+	// in (jitWalkData's found), kept from one compile to the next.
+	keptFound []jitKeptTarget
 	// hookTime is the time the host's hooks took while a compile was
 	// timed (jitHookTimed), which its time leaves out.
 	hookTime time.Duration
