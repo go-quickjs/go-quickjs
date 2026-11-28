@@ -1108,7 +1108,9 @@ func jitCallSiteFacts(r *Runtime, cl *closure, calls []regCallCache) (out []jitC
 			isMethod := op.MethodCall()
 			if isMethod {
 				x.seenAsked = true
-				if q := at(&method, int(w.A())); q >= 0 && rpc-1-q <= jitRegSeenReach && (op == bytecode.RCallMW || op == bytecode.RCallMWT) {
+				// The read is the last instruction to write the method's
+				// register, where that is a get_method_w (jitRegSeenCallees).
+				if q := at(&method, int(w.A())); q >= 0 && q == at(&last, int(w.A())) && rpc-1-q <= jitRegSeenReach && (op == bytecode.RCallMW || op == bytecode.RCallMWT) {
 					if jitSeenSkippable(cl, rc, q, calls, w) {
 						// Its read's one shape's method, the function the
 						// call's cache holds: a target the cache's gives the

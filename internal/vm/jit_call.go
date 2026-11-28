@@ -537,11 +537,18 @@ func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o *O
 
 // jitRegSeenCallees are the functions the method call w at register pc rpc
 // of cl's register code rc has called as its method read's cache saw them:
-// the read is the get_method_w before the call that puts the method in the
-// call's window's first register, and of each shape its cache met -- its
-// entry, those it keeps for other shapes (propCache.poly) and those it had
-// before (seen) -- the method a prototype holds now, each a function native
-// callers may call. A call checks its callee, so one that turns out wrong
+// the read is the get_method_w that put the method in the call's window's
+// first register, the last instruction before the call to write it (its
+// A), and of each shape its cache met -- its entry, those it keeps for
+// other shapes (propCache.poly) and those it had before (seen) -- the
+// method a prototype holds now, each a function native callers may call.
+// A call whose method another instruction wrote after the last
+// get_method_w of its register -- an element's read, o.table[k](o) --
+// has none: that read's methods are another call's, an earlier one whose
+// window began at the same register, and taken for this call they had
+// Gameboy's o.LINECONTROL[line](o) call o.checkIRQMatching, read for the
+// call before it, natively, and inline it behind a check its callee
+// never passes. A call checks its callee, so one that turns out wrong
 // costs an exit.
 func (r *Runtime) jitRegSeenCallees(cl *closure, rc *bytecode.RegCode, rpc int, w bytecode.RInstr) []jitCallee {
 	if w.Op() != bytecode.RCallMW && w.Op() != bytecode.RCallMWT || rpc <= 0 || rpc > len(rc.Code) {
@@ -550,8 +557,10 @@ func (r *Runtime) jitRegSeenCallees(cl *closure, rc *bytecode.RegCode, rpc int, 
 	fa := int(w.A())
 	read := -1
 	for q := rpc - 1; q >= 0 && q >= rpc-1-jitRegSeenReach; q-- {
-		if x := rc.Code[q]; x.Op() == bytecode.RGetMethodW && int(x.A()) == fa {
-			read = q
+		if x := rc.Code[q]; int(x.A()) == fa {
+			if x.Op() == bytecode.RGetMethodW {
+				read = q
+			}
 			break
 		}
 	}
