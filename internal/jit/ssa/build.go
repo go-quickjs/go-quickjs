@@ -3790,15 +3790,26 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan) (*Fu
 // past the frame's own an exit inside the inlined frames makes them in
 // (OpFrameRoom's Const) become its FrameLevels, checked by one
 // OpFrameRoom of contexts alone after the start's poll, which leaves to
-// Go there, nothing done yet, and checked by the VM at every other entry.
-// A start that is a loop's header, which has no such poll, keeps the
-// checks where they are; so does code that suspends, a generator's or an
-// async function's, whose resumptions native code enters past its start
-// (Func's GenEntry).
+// Go there, nothing done yet, and checked by the VM at every other entry
+// -- a loop's header Go enters by on-stack replacement among them. A start
+// that is a loop's header, which has no such poll, has the check at the
+// end of its entry's block, where a call enters, before the loop: kept at
+// each inlined call, it had been made at every turn of the loop. Code that
+// suspends, a generator's or an async function's, whose resumptions native
+// code enters past its start (Func's GenEntry), keeps the checks where
+// they are.
 func (b *builder) roomAtStart() {
 	poll := b.startPoll
+	var entry *Block
 	if poll == nil {
-		return
+		for _, e := range b.f.Entries {
+			if e.PC == 0 && !e.Resume && !e.OSR && e.Block != nil && e.Block.Header != nil {
+				entry = e.Block
+			}
+		}
+		if entry == nil {
+			return
+		}
 	}
 	for _, in := range b.root.p.Code {
 		if in.Op == ir.Host && (in.Suspend || in.Await) {
@@ -3823,6 +3834,14 @@ func (b *builder) roomAtStart() {
 	}
 	f.FrameRoom, f.FrameLevels = room, levels
 	if levels == 0 {
+		return
+	}
+	if poll == nil {
+		// At the end of the start's entry, its state the entry's.
+		v := f.newValue(entry, OpFrameRoom, None)
+		v.Key, v.Const = FrameRoomLevels, ir.Value{Bits: uint64(levels)}
+		v.Aux, v.State = int(ir.HostExit), entry.Header
+		v.State.addUse()
 		return
 	}
 	blk := poll.Block

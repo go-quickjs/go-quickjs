@@ -3804,8 +3804,11 @@ header or after an instruction it ran, going on in the interpreter where
 they are past the VM's. The contexts past every one native code runs in
 are kept that far when they are given back (`jitShrinkContexts`, the VM's
 `regLevels`). Code whose start is a loop's header, which has no poll there,
-and code that suspends, whose resumptions native code enters past its
-start, check them at each inlined call as before.
+checks them at the end of its start's entry, before the loop, where a call
+enters it, and Go where it enters elsewhere, a loop's header by on-stack
+replacement among them: left at each inlined call, the check had been made
+at every turn of the loop. Code that suspends, whose resumptions native
+code enters past its start, checks them at each inlined call as before.
 
 A callee that keeps its arguments is inlined too (`forwardInline`). One
 that reads them by index
