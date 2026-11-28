@@ -603,6 +603,17 @@ tooling").
   by the process's total a run, as before, and says so: rebuild the base
   to compare steady times. `-micro` has no r: each test does the same
   work in one process, whatever the machine's speed.
+- **Allocation counts to the unit.** Two processes of one build make the
+  same compiles, but not quite the same number of allocations: Octane's
+  PdfJS, with Math.random and Date.now fixed and the collector off, made
+  438,646 to 438,725 with several Ps, and 438,609 to 438,616 at
+  GOMAXPROCS=1. The parser's, the compiler's, the register compiler's and
+  the lowering's scratch buffers come from process-wide `sync.Pool`s, which
+  hand out per P, so which buffer a compile gets, grown to what capacity,
+  depends on the P its goroutine runs on. The collector empties the pools
+  too. The few left at one P are Go maps' per-map random seeds. So compare
+  allocation counts at GOMAXPROCS=1 when they must match to the unit, and
+  read a difference of tens with more Ps as noise.
 - **An idle machine.** Check per-process CPU before a comparison, and run
   nothing else during one. `-parallel` gives each label its own level-3
   group; compare a label with itself first on a machine new to it.
