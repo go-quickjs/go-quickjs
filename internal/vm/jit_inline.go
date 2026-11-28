@@ -449,6 +449,13 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		// Not learned, a closure's s += x inlined had left native code at
 		// each call until the call was no longer inlined.
 		str := r.jitRegStringAddSeen(l, c, x.wb, pc)
+		// A loose equality of an object and a primitive, learned as at the
+		// callee's own host exit (jitRegLooseEqSeen): Go compares it whole
+		// from the next lowering on, in the callee's own frame, which the
+		// code compiled again calls rather than inlines (ssa's InlineCalls).
+		// Not learned, isEOF(x)'s x == EOF inlined had left native code at
+		// each call.
+		str = r.jitRegLooseEqSeen(l, c, x.wb, pc) || str
 		// An operator whose operands met what the callee's lattice had not
 		// (ssa.OperandFeedback), learned before Go makes it.
 		widened := r.jitLatticeWiden(x.cl, c, x.wb, pc)

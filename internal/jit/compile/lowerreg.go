@@ -113,6 +113,12 @@ func regHints(rc *bytecode.RegCode, p *ir.Program, h Hints, after bool) []int32 
 			if host := regHostAt(rc, int(rpc)); host.Whole {
 				*in = host
 			}
+		case !after && in.Op == ir.Branch && in.Operator == ir.Eq && !in.Strict && regHinted(h.WholeOps, rpc) && regSoleOrigin(p, pc) &&
+			regLooseEq(rc.Code[rpc].Op()):
+			// A loose equality that compared an object with a primitive:
+			// compared whole by Go, which may run the object's conversion,
+			// the branch taken on its answer.
+			in.Whole = true
 		case !after && in.Op == ir.Binary && in.Operator == ir.Add && regHinted(h.StringAdds, rpc):
 			w := rc.Code[rpc]
 			*in = ir.Instruction{Op: ir.StringAdd, Left: in.Left, Right: in.Right, Dest: in.Dest, Generic: in.Generic,
@@ -368,13 +374,19 @@ func regJumpIns(rc *bytecode.RegCode, reach []bool) []int {
 // code ORs and ANDs comparisons, and Octane's zlib's largest function
 // deoptimized at one after another, each compile of it a second's.
 // Where the branch's lowering is not a Branch to pc+3 of an operator a
-// Binary has, nothing is lowered and it reports false.
+// Binary has, or is a loose equality Go compares whole, nothing is
+// lowered and it reports false.
 func (l *regLowering) boolBranch(pc int, reach []bool) bool {
 	rc := l.rc
 	if pc+4 >= len(rc.Code) {
 		return false
 	}
 	w := rc.Code[pc]
+	if regLooseEq(w.Op()) && regHinted(l.m.hints.WholeOps, uint32(pc)) {
+		// A loose equality Go compares whole (Hints' WholeOps): the
+		// branch it goes on from (regHints).
+		return false
+	}
 	succ := regSuccessors(rc, pc, w)
 	if len(succ) != 2 || succ[0] != pc+1 || succ[1] != pc+3 {
 		return false
@@ -573,6 +585,16 @@ func regBranch(op bytecode.ROp) (ir.Operator, bool, bool) {
 		return ir.Eq, false, true
 	}
 	return 0, false, false
+}
+
+// regLooseEq reports whether op is a loose equality's branch, == or !=, of
+// two registers or of one and its immediate.
+func regLooseEq(op bytecode.ROp) bool {
+	switch op {
+	case bytecode.RJEq, bytecode.RJNe, bytecode.RJEqI, bytecode.RJNeI:
+		return true
+	}
+	return false
 }
 
 // regGoBranches reports whether the instruction w is one Go runs that may

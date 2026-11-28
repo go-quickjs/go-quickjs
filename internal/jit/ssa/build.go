@@ -3266,6 +3266,11 @@ func InlineCalls(p *ir.Program) ([]int, bool) {
 		case ir.Host:
 			calls = append(calls, pc)
 		case ir.Jump, ir.Branch:
+			if in.Whole {
+				// A loose equality Go compares whole, which an inlined frame
+				// leaves to Go at.
+				calls = append(calls, pc)
+			}
 			if in.Target <= pc {
 				loops = true
 			}
@@ -3317,10 +3322,10 @@ func InlineCallsGiven(p *ir.Program, argc func(pc int) (int, bool)) (calls, give
 	}
 	looped := len(loops) == 0
 	for pc, in := range p.Code {
-		if !reachable(p, pc) || in.Op != ir.Host {
+		if !reachable(p, pc) || in.Op != ir.Host && !(in.Op == ir.Branch && in.Whole) {
 			continue
 		}
-		if !givenCall(p, pc, targets, argc) {
+		if in.Op == ir.Branch || !givenCall(p, pc, targets, argc) {
 			calls = append(calls, pc)
 			continue
 		}
@@ -9853,7 +9858,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 	case ir.Branch:
 		var c *Value
-		if in.Operator == ir.Truth {
+		if in.Whole && b.wholeAt(pc) {
+			c = b.wholeEqual(blk, pc, in, gd)
+		} else if in.Operator == ir.Truth {
 			c = gd.guard(OpTruth, Bool, ir.GuardExit, operand(in.Left))
 		} else if in.Operator == ir.Nullish {
 			// ?? and ?.: null or undefined, no conversion.
@@ -11222,6 +11229,36 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		b.reloadAfterCall(blk)
 	}
 	return true
+}
+
+// wholeEqual is the condition of a loose equality's branch Go compares
+// whole (ir's Whole on a Branch), at the root, where an operand's
+// conversion to a primitive may run script: a call of Go that runs the
+// register instruction on the register frame (CallSite's Whole), its
+// result whether the operands are equal,
+// which the branch takes. What Go refuses, or what does not go on at the
+// branch's target or after it -- a throw, code found invalid -- leaves at
+// the call, Go finishing it there. The result is a boolean, whose truth
+// never leaves.
+func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, gd *guarder) *Value {
+	f := b.f
+	reads, n, _, _ := in.WholeOperands(b.p.Regs)
+	args := make([]*Value, n)
+	for i := range args {
+		args[i] = b.read(reads[i], blk)
+	}
+	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
+	f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1}}, f.Keeps
+	f.Keeps++
+	f.HostsLeft = append(f.HostsLeft, pc)
+	cell := f.newValue(blk, OpCallCell, Source, call)
+	r := f.newValue(blk, OpKept, Tagged, cell, call)
+	r.Shadow = cell
+	// What it runs may assign a captured binding.
+	if b.hasCells() {
+		b.reloadAfterCall(blk)
+	}
+	return gd.guard(OpTruth, Bool, ir.GuardExit, r)
 }
 
 // wholeStringSelf is whole's call of Go of site, the operation at pc of

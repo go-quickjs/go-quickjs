@@ -2331,7 +2331,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				// lowering on.
 				r.jitRegReopt(f.cl, e)
 			}
-			if r.jitRegObjectArithSeen(r.jitRegLearnedFor(f, e), c, wb, exitPC) {
+			if l := r.jitRegLearnedFor(f, e); r.jitRegObjectArithSeen(l, c, wb, exitPC) || r.jitRegLooseEqSeen(l, c, wb, exitPC) {
 				// An operator that met an object, run whole by Go from the
 				// next lowering on.
 				r.jitRegReopt(f.cl, e)
@@ -3932,6 +3932,17 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 	if !ok || whole && int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc || wb+e.p.Regs > len(r.stack) {
 		return false
 	}
+	// A loose equality's branch compared whole (ir's Whole on a Branch):
+	// it goes on after it or at its target, its result whether the
+	// operands are equal.
+	in := &e.p.Code[ipc]
+	branch, target := in.Op == ir.Branch, -1
+	if branch {
+		if in.Target < 0 || in.Target >= len(e.p.Origin) {
+			return false
+		}
+		target = int(e.p.Origin[in.Target])
+	}
 	own := ctx.Live == 0
 	switch op := regAt(c.code, rpc).Op(); {
 	case !own && (op == bytecode.RLoadThis || op == bytecode.RThis || op == bytecode.RDerivedRet):
@@ -3941,9 +3952,9 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 	}
 	after := int(e.p.Origin[ipc+1])
 	h := c.rc.HandlerAt(rpc)
-	if h != nil && int(h.To) == after {
-		// A handler at the next instruction, where what threw and what did
-		// not would go on alike.
+	if h != nil && (int(h.To) == after || int(h.To) == target) {
+		// A handler at the next instruction, or at the branch's target,
+		// where what threw and what did not would go on alike.
 		return false
 	}
 	if own && ctx.Cells != nil {
@@ -3995,6 +4006,11 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 		// Done: the loop's end is next, its register as it was.
 		v, done = uninitialized, true
 	}
+	if branch && err == nil && (next == after || next == target) {
+		// Taken where the equality holds for ==, where it does not for !=
+		// (the branch's When).
+		v, done = Bool((next == target) == in.When), next == target
+	}
 	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, &run, idx, rpc, r.stack[wb+int(h.Reg)]) {
 		// Caught by the frame's handler, which native code goes on at
 		// (jitRegCaughtValue): the frame's registers as the code found
@@ -4013,8 +4029,9 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 		case err != nil:
 		case h != nil && next == int(h.To):
 			p.reg, p.v = int(h.Reg), r.stack[wb+int(h.Reg)]
-		case done:
-			// The loop's end, nothing written.
+		case done, branch:
+			// The loop's end, or a branch's target or the instruction
+			// after it, nothing written.
 		default:
 			p.reg, p.v = dest, v
 		}

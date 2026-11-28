@@ -82,13 +82,14 @@ func HostOnly(err error) bool {
 // it, a function's compiles for what failed had run out before its last,
 // btoa's, of a table of characters, which then left native code at every
 // call. WholeOps are the PCs of arithmetic operators -- +, -, *, /, %, **,
-// the bitwise ones -- that have met an object, whose conversion
-// (ToPrimitive, valueOf) may run script: each is Go's, run whole on the
-// register frame (ir's Whole), native code going on after it, as V8's code
-// calls its Add, Subtract or Multiply builtin for an operation whose
-// feedback is any. Go had made each at an exit: s += o, d - o of a Date, o
-// * 2, their loops left native code at every turn until the code was
-// entered no more.
+// the bitwise ones -- that have met an object, and of loose equalities'
+// branches, == and !=, that have compared one with a primitive neither null
+// nor undefined, whose conversion (ToPrimitive, valueOf) may run script:
+// each is Go's, run whole on the register frame (ir's Whole), native code
+// going on after it -- an equality's at the branch's target or after it, as
+// Go found. Go had made each at an exit: s += o, d - o of a Date, o * 2,
+// x == EOF of a token and a sentinel object, their loops left native code
+// at every turn until the code was entered no more.
 type Hints struct {
 	StringAdds, ElementReads, StringReads, WholeOps []int32
 	// KeepParams keeps parameter values in frame states for legacy

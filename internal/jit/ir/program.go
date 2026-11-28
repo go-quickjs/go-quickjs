@@ -477,7 +477,12 @@ type Instruction struct {
 	// register frame, called from native code (ssa's GoCall, Whole), which
 	// goes on after it: the registers it reads, Extra of them, at Left,
 	// Right, Third and Fourth in order, and the one it writes at Dest, or
-	// -1.
+	// -1. On a Branch of register code's loose equality (Eq, not Strict),
+	// it marks one Go compares whole, called from native code where an
+	// operand's conversion to a primitive may run script: its operands
+	// the registers at Left and Right, a literal being the instruction's
+	// immediate, its result whether the operands are equal, which the
+	// branch takes as its condition.
 	Whole bool
 	// Generic marks a component of a register instruction's expansion
 	// (Program's Origin) that follows one that may have committed: it never
@@ -603,7 +608,7 @@ func (in *Instruction) Writes() (int, int) {
 // whose operands are its register instruction's own -- a field's
 // definition, a destructuring's step, an element's or a property's read
 // or write, a length's read, a private member's with its key's register
-// last, in, delete --
+// last, in, delete, a loose equality's branch compared whole --
 // a literal operand being the instruction's immediate; ok is false for any other, or for a slot past the regs
 // registers.
 func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, ok bool) {
@@ -617,6 +622,8 @@ func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, o
 			return reads, 0, -1, false
 		}
 		n, dest = in.Extra, in.Dest
+	case in.Op == Branch && in.Whole:
+		n = 2
 	case in.Op == FieldDefine, in.Op == PropertyWrite && !in.Private:
 		n = 2
 	case (in.Op == PropertyRead || in.Op == ReferenceRead) && in.Private && !in.When:

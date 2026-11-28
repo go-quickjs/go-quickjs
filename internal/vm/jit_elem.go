@@ -592,6 +592,47 @@ func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bo
 	return true
 }
 
+// jitRegLooseEqSeen learns, at a host exit of register code at register pc
+// rpc of c, whose frame's window at wb holds the state at the
+// instruction's start, a loose equality's branch, == or !=, that compares
+// an object with a primitive neither null nor undefined, whose conversion
+// to a primitive may run script, which native code's comparison leaves to
+// Go (ssa's GoEqual): every lowering from here has Go compare it whole on
+// the register frame (Hints' WholeOps), native code going on at the branch's
+// target or after it. It reports whether it learned one.
+func (r *Runtime) jitRegLooseEqSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
+	if rpc < 0 || rpc >= len(c.rc.Code) || slices.Contains(l.regHints.WholeOps, int32(rpc)) {
+		return false
+	}
+	w := c.rc.Code[rpc]
+	at := func(n uint16) (Value, bool) {
+		if wb+int(n) >= len(r.stack) {
+			return Undefined, false
+		}
+		return r.stack[wb+int(n)], true
+	}
+	x, ok := at(w.A())
+	if !ok {
+		return false
+	}
+	var y Value
+	switch w.Op() {
+	case bytecode.RJEq, bytecode.RJNe:
+		if y, ok = at(w.B()); !ok {
+			return false
+		}
+	case bytecode.RJEqI, bytecode.RJNeI:
+		y = Int(int(w.SB()))
+	default:
+		return false
+	}
+	if x.IsObject() == y.IsObject() || x.IsNullish() || y.IsNullish() {
+		return false
+	}
+	l.regHints.WholeOps = append(l.regHints.WholeOps, int32(rpc))
+	return true
+}
+
 // regElemPC is the register pc of the program's instruction pc, if it is
 // of op.
 func (f *jitRegFeedback) regElemPC(pc int, op ir.Op) (int32, bool) {

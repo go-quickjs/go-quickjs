@@ -3220,7 +3220,22 @@ makes -- that met an object at an exit or a deoptimization (the VM's
 Host from then on, as V8's code calls its Add, Subtract or Multiply builtin
 for feedback any and goes on after it. Each had left native code at every
 turn -- `s += o`, `new Date() - start`, `o * 2` -- 64 exits, the loop then
-run in the interpreter.
+run in the interpreter. A loose equality's branch, `==` or `!=` (`jeq`,
+`jne` and their immediates), that compared an object with a primitive
+neither null nor undefined at a host exit (`jitRegLooseEqSeen`, in the
+function's own frame or an inlined one) joins `WholeOps` too, where native
+code's comparison (`ssa.GoEqual`) refuses it: the conversion may run script.
+The lowering keeps the branch (`boolBranch` does not fold it into a value)
+and marks it whole (ir's `Whole` on a `Branch`), and the builder makes its
+condition a call of Go that runs the instruction on the register frame
+(`wholeEqual`), as V8's code calls its Equal builtin, and branches on its
+boolean: Go reports the equality from where the instruction went on, its
+target or the next instruction, which native code then takes. What throws
+or does not go on there leaves at the call, as for any whole Host. An
+inlined callee has no frame to run it on, so a callee with one lists it
+among the operations it leaves to Go (`InlineCalls`) and is called rather
+than inlined: PdfJS's `isEOF(v)`, `v == EOF` of a token and a sentinel
+object, had left native code at each of its 300 calls in a run.
 
 **On the frame's own state.** What reads only its operands and the frame --
 a `new.target`, a rest parameter's array and an unmapped arguments object of
