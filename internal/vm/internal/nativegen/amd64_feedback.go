@@ -32,6 +32,14 @@ func feedbackAMD64(v *variant) (*block, error) {
 		if jumps, bc := feedbackJumps(op); jumps {
 			feedbackEdgeAMD64(a, bc)
 		}
+		if partner, ok := latticeStepPartner(op); ok {
+			// A step-and-branch: its partner's lattice, which plain's
+			// step compares for.
+			tail := latticeStepAMD64(a, partner)
+			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
+			tail()
+			continue
+		}
 		if latticeRecords(op) {
 			// The lattice, then, for an operator that marks BigInts, the
 			// marks, of the words the lattice loaded: numbers go on in

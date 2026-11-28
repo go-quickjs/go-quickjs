@@ -51,6 +51,23 @@ func latticeRecords(op bytecode.ROp) bool {
 	return op.Lattice() != bytecode.LatticeNone
 }
 
+// latticeStepPartner is, of a step-and-branch op (step_jlt and its kin),
+// its partner, the compare-and-branch at pc+1, where that has a lattice:
+// the step's feedback handler records the partner's operands in the
+// partner's byte (latticeStepAMD64), since plain's handler of the step
+// makes the partner's comparison itself, and goes on at pc+2 where it
+// does not jump, so that the partner, which runs only where the step
+// cannot compare, would otherwise record nothing of a loop whose step
+// never jumps. A compare is recorded each time it is made, fused or not,
+// as V8's interpreter updates a compare's feedback at every
+// TestGreaterThan and its kin (interpreter-generator.cc,
+// CompareOpWithEmbeddedFeedback), and the builder, which reads the
+// partner's byte, never meets one that ran as none.
+func latticeStepPartner(op bytecode.ROp) (bytecode.ROp, bool) {
+	partner, ok := op.StepPartner()
+	return partner, ok && latticeRecords(partner)
+}
+
 // latticeNewOps are the lattice's operations feedbackOps has for nothing
 // else, appended after the others so that no slot of the table moves
 // (slotPlain).

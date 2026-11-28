@@ -97,6 +97,72 @@ func latticeARM64(a *Asm, op bytecode.ROp, x *latticeExitsARM64) (tail func()) {
 	}
 }
 
+// latticeStepARM64 is latticeStepAMD64 on arm64: the partner's operands'
+// kinds recorded in its byte, rIP's next, where plain's step compares
+// them itself, the stepped counter's kind found, the step made in D0,
+// only where the byte has no number's bit, in the code tail returns. It
+// uses rC, rD, rS, rK, r8, r9, D0 and D1, which plain's handlers set
+// before they read them, and keeps rW, the instruction, and the pinned
+// registers; the code goes on after it.
+func latticeStepARM64(a *Asm, partner bytecode.ROp) (tail func()) {
+	latticeKinds()
+	lsbs, imm := latticeForm(partner)
+	words := latticeWordsARM64(len(lsbs))
+	ops := latticeOps()
+	done, learn := a.NewLabel(), a.NewLabel()
+	// The partner's byte: the register pc's, (rIP - codeBase) / 8, and
+	// one, if the lattice has it.
+	a.Load(r9, rCtx, ncCC)
+	a.Load(rS, r9, ops+8)
+	a.Load(rC, rCtx, ncCodeBase)
+	a.Op(Sub, rC, rIP, rC, true)
+	a.ShiftImm(Lsr, rC, rC, 3, true)
+	a.AddImm(rC, rC, 1, true)
+	a.Cmp(rC, rS, true)
+	a.BCond(HS, done)
+	a.Load(rS, r9, ops)
+	a.Op(Add, rC, rS, rC, true)
+	a.LoadU8(rD, rC, 0)
+	for i, lsb := range lsbs {
+		a.Ubfx(rS, rW, lsb, 16)
+		a.AddLsl(rS, rRegs, rS, 4)
+		a.Load(words[i], rS, 0)
+	}
+	// What is no number the partner records.
+	for _, w := range words {
+		a.Cmp(w, rTag, true)
+		a.BCond(HS, done)
+	}
+	numberBits := latticeInt32 | latticeNumber
+	if imm {
+		numberBits = latticeInt32
+	}
+	a.TstImm(rD, uint64(numberBits), false)
+	a.BCond(EQ, learn)
+	a.Bind(done)
+	return func() {
+		a.Bind(learn)
+		for i, w := range words {
+			next := a.NewLabel()
+			a.TstImm(rD, uint64(latticeInt32|latticeNumber), false)
+			a.BCond(NE, next)
+			if i == 0 {
+				// k: X's bits 8 to 14, sign-extended, as the step adds it.
+				a.FMovToF(0, w)
+				a.Sbfx(rS, rW, 8, 7)
+				a.Scvtf(1, rS, true)
+				a.FArith(FAdd, 0, 0, 1)
+				a.FMovFromF(w, 0)
+			}
+			latticeNumberARM64(a, w)
+			latticeLearnARM64(a, next)
+			a.Bind(next)
+		}
+		latticeImmARM64(a, imm)
+		a.B(done)
+	}
+}
+
 // latticeExitsARM64 are latticeExitsAMD64 on arm64.
 type latticeExitsARM64 struct {
 	none, known, check Label

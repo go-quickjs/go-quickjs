@@ -27,7 +27,9 @@ const (
 // whatever their operands are, and speculate nothing. Nor do the
 // compares with an upvalue, the step-and-branches, and the updates of a
 // property or an element, whose operands the instruction reads from
-// where no register holds them.
+// where no register holds them. A step-and-branch makes its partner's
+// comparison, and the feedback recorded of it is the partner's, in the
+// partner's byte, whichever of the two compares.
 func (op ROp) Lattice() LatticeForm {
 	switch op {
 	case RAdd, RSub, RMul, RBin, RBitAnd, RBitOr, RBitXor, RShl, RShr, RUShr,

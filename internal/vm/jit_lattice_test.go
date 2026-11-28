@@ -374,3 +374,196 @@ func TestJITLatticeSpeculates(t *testing.T) {
 		t.Errorf("rare's multiplication learned %#x at its host exit, want an int32's", got)
 	}
 }
+
+// latticeStepSrc's loops end in step-and-branches of each form whose
+// partner has a lattice, which a do-while whose counter starts at its
+// bound runs once and never jumps: the partner, the compare-and-branch
+// after the step, then runs only where the step cannot compare.
+const latticeStepSrc = `
+function gti(n) { let c = 0; do { c++ } while (--n > 0); return c }
+function lti(i) { let c = 0; do { c++ } while (++i < 5); return c }
+function gei(n) { let c = 0; do { c++ } while (--n >= 0); return c }
+function lt(i, b) { let c = 0; do { c++ } while (++i < b); return c }
+function le(i, b) { let c = 0; do { c++ } while (++i <= b); return c }
+function gtk(n) { let c = 0; do { c++ } while ((n -= 3) > 0); return c }
+`
+
+// TestJITLatticeStepPartner has the feedback dispatcher run each form of
+// step-and-branch on counters and bounds of the kinds whose comparison the
+// step makes itself and of those it leaves to its partner, and checks the
+// partner's byte of the lattice, from each of latticeFromForTest's, is
+// what the partner's own handler records: the kind of the counter as the
+// step leaves it -- an int32 that the step takes past the int32 range a
+// number's, a number that it brings into it an int32's -- and the bound's,
+// a number's only where the byte had no number's bit. A step that never
+// jumps goes on past its partner, which so recorded nothing, and the
+// builder took the site for one that never ran and left it to Go: a host
+// exit at every call of Octane's Gameboy's DMAWrite. With the collector
+// marking and not; under QJS_NONATIVE no lattice is made, and the builder
+// speculates numbers.
+func TestJITLatticeStepPartner(t *testing.T) {
+	t.Parallel()
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := newTestRuntime(t, Config{JIT: true})
+			t.Cleanup(r.Close)
+			r.jitStress = jitStressConfig{}
+			r.SetJITWarmUp(1<<16, 1<<16)
+			if _, err := r.Run(compileForTest(t, latticeStepSrc)); err != nil {
+				t.Fatal(err)
+			}
+			str := func(s string) Value { return Str(NewString(s)) }
+			// The counters, and their numbers, for the steps down and
+			// up, each loop's turns few: across the int32 range's ends,
+			// fractions, NaN, -0 and strings, which the step's slow
+			// function makes numbers of; and the bounds of the forms with
+			// a register's.
+			type counter struct {
+				v Value
+				n float64
+			}
+			down := []counter{
+				{Float(1), 1}, {Float(0), 0}, {Float(-1), -1}, {Float(1.5), 1.5}, {Float(0.5), 0.5},
+				{Float(-2147483647), -2147483647}, {Float(-2147483648), -2147483648},
+				{Float(-2147483649), -2147483649}, {Float(math.NaN()), math.NaN()},
+				{Float(math.Copysign(0, -1)), 0}, {str("0"), 0}, {str("-2147483648"), -2147483648},
+			}
+			up := []counter{
+				{Float(4), 4}, {Float(5), 5}, {Float(6), 6}, {Float(4.5), 4.5}, {Float(1), 1},
+				{Float(2147483646), 2147483646}, {Float(2147483647), 2147483647},
+				{Float(2147483648), 2147483648}, {Float(math.NaN()), math.NaN()},
+				{Float(math.Copysign(0, -1)), 0}, {str("4"), 4}, {str("2147483647"), 2147483647},
+			}
+			bounds := []Value{Float(0), Float(2), Float(2.5), Float(-2147483649), str("1"), Undefined}
+			for _, c := range []struct {
+				name    string
+				op      bytecode.ROp
+				k       float64
+				partner bytecode.ROp
+				binary  bool
+			}{
+				{"gti", bytecode.RStepJGtI, -1, bytecode.RJGtI, false},
+				{"lti", bytecode.RStepJLtI, 1, bytecode.RJLtI, false},
+				{"gei", bytecode.RStepJGeI, -1, bytecode.RJGeI, false},
+				{"lt", bytecode.RStepJLt, 1, bytecode.RJLt, true},
+				{"le", bytecode.RStepJLe, 1, bytecode.RJLe, true},
+				{"gtk", bytecode.RStepJGtI, -3, bytecode.RJGtI, false},
+			} {
+				fv, err := r.GetProp(Obj(r.Global()), r.Intern(c.name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cl := fv.Object().fn().closure
+				cl.jitRegRefused = true
+				r.Call(fv, Undefined, []Value{Float(0), Float(0)})
+				if !regNativeDefault {
+					if cl.jitRegOps != nil {
+						t.Fatalf("%s: a lattice without the native handlers", c.name)
+					}
+					continue
+				}
+				rpc := -1
+				for pc, w := range cl.reg.rc.Code {
+					if w.Op() == c.op && pc+1 < len(cl.reg.rc.Code) && cl.reg.rc.Code[pc+1].Op() == c.partner {
+						rpc = pc + 1
+					}
+				}
+				if rpc < 0 || len(cl.jitRegOps) != len(cl.reg.rc.Code)+2 {
+					t.Fatalf("%s: no %v before %v, or a lattice of %d bytes for %d instructions", c.name, c.op, c.partner, len(cl.jitRegOps), len(cl.reg.rc.Code))
+				}
+				seconds := []Value{Undefined}
+				if c.binary {
+					seconds = bounds
+				}
+				for _, from := range latticeFromForTest {
+					counters := down
+					if c.k > 0 {
+						counters = up
+					}
+					for i, x := range counters {
+						for j, y := range seconds {
+							cl.jitRegOps[rpc] = uint8(from)
+							if _, err := r.Call(fv, Undefined, []Value{x.v, y}); err != nil {
+								t.Fatal(err)
+							}
+							want := latticeAddForTest(from, jitLatticeKind(Float(x.n+c.k)))
+							if c.binary {
+								want = latticeAddForTest(want, jitLatticeKind(y))
+							} else {
+								want |= abi.OperandInt32
+							}
+							if got := abi.Operands(cl.jitRegOps[rpc]); got != want {
+								t.Errorf("%s(counters[%d], bounds[%d]) from %#x: partner's lattice %#x, want %#x", c.name, i, j, from, got, want)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// latticeStepCompileSrc's dma is Octane's Gameboy's DMAWrite in little: a
+// do-while whose step-and-branch never jumps, its partner never run by the
+// interpreter.
+const latticeStepCompileSrc = `
+function dma(tiles, a) { let s = 0, i = 0; do { s += a[i]; i++ } while (--tiles > 0); return s }
+var arr = [1, 2, 3];
+function drive(n) { let t = 0; for (let q = 0; q < n; q++) t += dma(1, arr); return t }
+`
+
+// TestJITLatticeStepPartnerCompiles checks that a function whose
+// step-and-branch never jumps is compiled with its partner's feedback,
+// which the step's feedback handler records: its code makes the partner's
+// comparison natively, with no host exit and no deoptimization at it,
+// where it left the comparison to Go at every call when the partner's
+// byte said it never ran. With the collector marking and not; under
+// QJS_NONATIVE no lattice is made, the builder speculates numbers, and
+// the code has no host exit either.
+func TestJITLatticeStepPartnerCompiles(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	t.Parallel()
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := newTestRuntime(t, Config{JIT: true})
+			t.Cleanup(r.Close)
+			jitDefaultsForTest(r)
+			run := func(src string) Value {
+				t.Helper()
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			run(latticeStepCompileSrc)
+			for k := 0; k < 4; k++ {
+				run("drive(2000)")
+			}
+			e := jitCodeForTest(r, "dma")
+			if e == nil || e.invalid {
+				t.Fatal("dma has no code")
+			}
+			if v := run("drive(500)"); v.Number() != 500 {
+				t.Fatalf("drive(500) = %v, want 500", v.Number())
+			}
+			// Its whole life: no host exit, which taught the lattice the
+			// partner's operands and asked for a compile again for them.
+			hosts := e.ssaStats.hosts
+			if d := jitCodeForTest(r, "drive"); d != nil {
+				hosts += d.ssaStats.hosts
+			}
+			if hosts != 0 || e.reoptAsks != 0 || e.invalid || e.deopts != 0 {
+				t.Errorf("dma: %d host exits, %d asks to compile again, invalid %v, %d deoptimizations", hosts, e.reoptAsks, e.invalid, e.deopts)
+			}
+		})
+	}
+}

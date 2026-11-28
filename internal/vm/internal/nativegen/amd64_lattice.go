@@ -117,6 +117,84 @@ func latticeAMD64(a *Asm, op bytecode.ROp, x *latticeExitsAMD64) (tail func()) {
 	}
 }
 
+// latticeStepAMD64 records, at a step-and-branch whose partner, the
+// compare-and-branch at pc+1, has a lattice (lattice.go,
+// latticeStepPartner), the partner's operands' kinds in the partner's
+// byte, RBX's next, as the partner's own handler (latticeAMD64) would
+// record them were it to run: the counter as the step leaves it, R[A] +
+// k, and the bound, R[B] or the immediate. It records only where plain's
+// handler of the step makes the comparison itself -- the counter and a
+// register bound numbers -- and leaves the rest to the partner, at which
+// plain's step, or its slow function, goes on there. Numbers cost one
+// test of the byte; the stepped counter's kind is found, the step made in
+// X0, only where the byte has no number's bit, in the code tail returns,
+// which the caller lays after the handler's last jump. It uses RCX, RDX,
+// RSI, R8, R9, X0 and X1, which plain's handlers set before they read
+// them, and keeps RAX, the instruction, and the pinned registers; the
+// code goes on after it.
+func latticeStepAMD64(a *Asm, partner bytecode.ROp) (tail func()) {
+	latticeKinds()
+	lsbs, imm := latticeForm(partner)
+	words := latticeWordsAMD64(len(lsbs))
+	ops := latticeOps()
+	done, learn := a.NewLabel(), a.NewLabel()
+	// The partner's byte: the register pc's, (RBX - codeBase) / 8, and
+	// one, if the lattice has it.
+	a.Load(R9, RDI, ncCC)
+	a.MovRR(RCX, RBX)
+	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+	a.ShiftImm(Shr, RCX, 3, true)
+	a.OpImm(Add, RCX, 1, true)
+	a.CmpMem(RCX, R9, ops+8, true)
+	a.Jcc(CondAE, done)
+	a.AddMem(RCX, R9, ops)
+	// The counter, the first, and the bound where it is a register, the
+	// partner's A and B, which are the step's.
+	for i, lsb := range lsbs {
+		a.MovRR(RSI, RAX)
+		a.ShiftImm(Shr, RSI, lsb-4, true)
+		a.OpImm(And, RSI, 0xFFFF0, false)
+		a.LoadIdx(words[i], R12, RSI, 1, 0)
+	}
+	// What is no number the partner records.
+	for _, w := range words {
+		a.Op(Cmp, w, R10, true)
+		a.Jcc(CondAE, done)
+	}
+	numberBits := latticeInt32 | latticeNumber
+	if imm {
+		numberBits = latticeInt32
+	}
+	a.TestMem8(RCX, 0, numberBits)
+	a.Jcc(CondE, learn)
+	a.Bind(done)
+	return func() {
+		// Each number's kind where the byte has no number's bit by then,
+		// the counter's once stepped, and the immediate's.
+		a.Bind(learn)
+		for i, w := range words {
+			next := a.NewLabel()
+			a.TestMem8(RCX, 0, latticeInt32|latticeNumber)
+			a.Jcc(CondNE, next)
+			if i == 0 {
+				// k: X's bits 8 to 14, sign-extended, as the step adds it.
+				a.MovQToX(0, w)
+				a.MovRR(RSI, RAX)
+				a.ShiftImm(Shl, RSI, 49, true)
+				a.ShiftImm(Sar, RSI, 57, true)
+				a.Cvtsi2sd(1, RSI, true)
+				a.SSEOp(AddSD, 0, 1)
+				a.MovQFromX(w, 0)
+			}
+			latticeNumberAMD64(a, w)
+			latticeLearnAMD64(a, next)
+			a.Bind(next)
+		}
+		latticeImmAMD64(a, imm)
+		a.Jmp(done)
+	}
+}
+
 // latticeExitsAMD64 are where an operator's lattice code (latticeAMD64)
 // goes on to its BigInts' marks.
 type latticeExitsAMD64 struct {
