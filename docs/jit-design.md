@@ -1941,7 +1941,10 @@ compile headroom.
   call's, as V8's JSInliningHeuristic keeps one set of candidates; and a
   polymorphic call judges each function alone, inlining those that may
   be and calling the others natively past their checks (B2), where any
-  one not inlinable had kept all from being inlined. Counted, not timed:
+  one not inlinable had kept all from being inlined; and, as V8's
+  Finalize does, it is first judged whole, its functions' sizes and
+  their code's inlined bytes together against the budget with the
+  reserve, and turned away whole where they do not fit (polyFits). Counted, not timed:
   Typescript's inlined bytes are level at depth 50 and depth 3 (172 to
   178 KB a run, 176 to 181 KB), as they were with the calls from inlined
   frames alone, because the 920-byte budget binds in only 26 to 32 of its

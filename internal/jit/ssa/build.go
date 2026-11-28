@@ -4834,6 +4834,9 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 			poly = b.polySites(pc)
 		}
 		if len(poly) >= 2 {
+			if !b.polyFits(pc, total, poly) {
+				return nil, false
+			}
 			return b.inlinePoly(pc, total, poly)
 		}
 	}
@@ -4989,8 +4992,8 @@ func (b *builder) polySites(pc int) []InlineSite {
 // call of several functions, each inlined behind a check of the function
 // the call calls (frame's poly), as V8 inlines a call of up to four
 // (JSInliningHeuristic's polymorphic candidates): the call's function
-// compared with each callee's in turn. Each callee is judged alone, in the
-// call's order, its size counted in the budget after those before it, as
+// compared with each callee's in turn. Once the call fits as a whole
+// (polyFits), each callee is judged alone, in the call's order, its size counted in the budget after those before it, as
 // V8's InlineCandidate inlines each function it may while the budget lasts
 // (js-inlining-heuristic.cc 844-866); one not inlined, or of no program
 // (PolyInlineFeedback), the call makes natively past the checks (frame's
@@ -5025,6 +5028,33 @@ func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*
 		fr.poly, fr.through = frames, through
 	}
 	return frames[0], true
+}
+
+// polyFits reports whether the frame being translated's call at pc, a call
+// of the several functions of sites, may be inlined as a whole: small, each
+// function that may be inlined small (smallCandidate), or within the
+// function's budget with inlineReserve to spare of all of them together,
+// each priced as one callee is (inlineBudget's fits), by its size and its
+// code's inlined bytes -- as V8's JSInliningHeuristic sums a polymorphic
+// candidate's total_size over the functions it can inline
+// (js-inlining-heuristic.cc 266-276) and Finalize turns the candidate away
+// as a whole where the budget does not hold it (364-375), before
+// InlineCandidate inlines any of them (844-866). Only then is each judged
+// alone (inlinePoly). A function its register code refuses
+// (refusedByCode) is none V8 can inline (CanConsiderForInlining, 110-116),
+// and counts for nothing.
+func (b *builder) polyFits(pc int, total *inlineBudget, sites []InlineSite) bool {
+	k := inlineAsked{poly: sites}
+	if b.smallCandidate(&k, pc, total) {
+		return true
+	}
+	size := 0
+	for i := range sites {
+		if s := &sites[i]; s.Program != nil && !b.refusedByCode(s, false) {
+			size += s.size() + s.Inlined
+		}
+	}
+	return total.inlined*10+size*inlineReserve <= maxInlineTotal*10
 }
 
 // polyThrough reports whether the frame being translated's call at pc, a

@@ -3619,9 +3619,16 @@ against it (`inlinePoly`): the function's object is read once
 (`OpObjectIs`) to that callee's frame, else to a block of the caller's at
 the call's PC that checks the second's, and so on (`planInlined`,
 `fillDispatch`, blocks no loop's back edges reach), and their results meet
-in a phi at the continuation. Each callee is a frame of its own, judged in
-the call's order, sized and counted against the budget after those before
-it, as V8's `InlineCandidate` inlines each it may while the budget lasts.
+in a phi at the continuation. The call is judged as a whole first
+(`polyFits`): small where each of its callees is, or else inlined only
+where the budget holds all those its register code does not refuse
+together, each priced by its size and its code's inlined bytes, with a
+fifth to spare -- as V8's Finalize turns a polymorphic candidate away on
+its `total_size` before it inlines any of its functions -- and turned
+away whole otherwise, the call made natively as where nothing is inlined. Then each callee is a
+frame of its own, judged in the call's order, sized and counted against
+the budget after those before it, as V8's `InlineCandidate` inlines each
+it may while the budget lasts.
 One not taken -- too large for what is left, of no program, refused for a
 call it cannot make -- the call makes natively past the checks of those
 taken, as V8 leaves it a call in its branch: a block of the caller's at
