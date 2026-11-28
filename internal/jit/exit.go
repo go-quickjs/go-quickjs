@@ -91,15 +91,7 @@ func (s *ExitScratch) Apply(ctx *abi.Context) (refs int) {
 		s.writes = writes[:0]
 	}
 	if d.InlineN != 0 {
-		// The callers' frames' first slot, in the VM's stack.
-		first := int64((uintptr(f.stack)-uintptr(ctx.StackBase))/uintptr(f.enc.ValueSize)) - int64(d.Frame.Locals)
-		next := ctx
-		for _, in := range d.Inlines() {
-			next = (*abi.Context)(next.Next)
-			next.InlineClosure, next.InlineLocals, next.InlineThis, next.InlineCallee, next.InlineArgs = in.Closure, in.Locals, in.ThisSlot, in.Callee, in.Args
-			next.ExitKind, next.ExitPC, next.ExitDepth, next.ExitSite = in.Kind, in.PC, in.Depth, uint64(in.Site)
-			next.Live, next.Base = abi.LiveInline, uint64(first+in.Base)
-		}
+		writeInlines(ctx, d.Frame, d.Inlines(), f.stack)
 	}
 	ctx.Records = 0
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = uint64(d.Kind), uint64(d.PC), uint64(d.Depth), uint64(int64(d.Site))
@@ -332,6 +324,85 @@ func ExpandCall(ctx *abi.Context) {
 	n := uint64(len(st.Records))
 	ctx.Records, ctx.RecordHigh = n, max(ctx.RecordHigh, n)
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = abi.ExitHost, uint64(st.PC), uint64(st.Depth), uint64(int64(st.Site))
+	if st.InlineN != 0 {
+		// A call made from an inlined frame: the frames it is in, each in
+		// the context between ctx and the callee's that marks it
+		// (abi.LiveSkip), as an exit inside them has them described
+		// (abi.LiveInline), the innermost left at the call
+		// (abi.ExitCalled).
+		writeInlines(ctx, st.Frame, st.Inlines(), ctx.Stack)
+	}
+}
+
+// writeInlines describes inlined frames ins, of the code whose frame
+// layout is d and whose operands are at stack, in the contexts past ctx,
+// one each (abi.LiveInline): each frame's closure, where its window is in
+// the VM's stack, and where it left.
+func writeInlines(ctx *abi.Context, d *abi.ExitFrame, ins []abi.ExitInline, stack unsafe.Pointer) {
+	// The callers' frames' first slot, in the VM's stack.
+	first := int64((uintptr(stack)-uintptr(ctx.StackBase))/uintptr(d.Enc.ValueSize)) - int64(d.Locals)
+	next := ctx
+	for _, in := range ins {
+		next = (*abi.Context)(next.Next)
+		next.InlineClosure, next.InlineLocals, next.InlineThis, next.InlineCallee, next.InlineArgs = in.Closure, in.Locals, in.ThisSlot, in.Callee, in.Args
+		next.ExitKind, next.ExitPC, next.ExitDepth, next.ExitSite = in.Kind, in.PC, in.Depth, uint64(in.Site)
+		next.Live, next.Base = abi.LiveInline, uint64(first+in.Base)
+	}
+}
+
+// CallInlines is the inlined frames the native call ctx's code is making
+// is made from (abi.CallState's Inlines), the outermost first, and where
+// the first of its frame's slots is in the VM's stack, which each frame's
+// Base counts from: none for a call of the code's own frame. The state is
+// its description's, or, expanded, the one it kept (CallLast).
+func CallInlines(ctx *abi.Context) (ins []abi.ExitInline, first int) {
+	at := &ctx.CallState
+	if *at == 0 {
+		at = &ctx.CallLast
+	}
+	if *at == 0 {
+		return nil, 0
+	}
+	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at))))
+	if st.InlineN == 0 {
+		return nil, 0
+	}
+	first = int((uintptr(ctx.Stack)-uintptr(ctx.StackBase))/uintptr(st.Frame.Enc.ValueSize)) - int(st.Frame.Locals)
+	return st.Inlines(), first
+}
+
+// CallSlots calls fn with each slot from from on of the state of the
+// native call ctx's code is making that the frame does not hold as it is
+// -- its number and pointer words, as ExpandCall would record them --
+// without expanding it: the inlined frames' windows a call made from them
+// describes, which Go makes their frames of while the call is under way.
+func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref unsafe.Pointer)) {
+	if ctx.CallState == 0 {
+		return
+	}
+	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.CallState))))
+	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	for i := range st.Records {
+		rec := &st.Records[i]
+		if int(rec.Slot) < from {
+			continue
+		}
+		n := ctx.Record[i].Word
+		if rec.Num.Kind != abi.ExitNone {
+			n = f.word(rec.Num)
+		}
+		var r unsafe.Pointer
+		switch {
+		case rec.Ref:
+			r = ctx.RecordRef[i]
+		case rec.Origin >= 0:
+			o := f.slot(rec.Origin)
+			if p := f.ref(o); p != nil && (rec.Load || n == f.num(o)) {
+				r = p
+			}
+		}
+		fn(int(rec.Slot), n, r)
+	}
 }
 
 // rehomeEntry is a slot of a poll's state (Rehome): where it is (at),

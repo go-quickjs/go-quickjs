@@ -25,6 +25,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"github.com/go-quickjs/go-quickjs/internal/v8bench"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
@@ -32,11 +33,15 @@ import (
 // V8BENCH_JITPAD is where the JIT places its first code in its arena
 // (jit.FirstOffset), V8BENCH_JITSEED how it varies where it places the
 // rest (jit.LayoutSeed), and V8BENCH_JITLINE how far into its cache line
-// each function's code starts (jit.LineOffset).
+// each function's code starts (jit.LineOffset). V8BENCH_JITDEPTH, where
+// set, is how deep the JIT's builds inline, below the bound they inline
+// to (ssa.InlineDepthLimit): one build measures what inlining deeper
+// costs.
 func init() {
 	jit.FirstOffset, _ = strconv.Atoi(os.Getenv("V8BENCH_JITPAD"))
 	jit.LayoutSeed, _ = strconv.ParseUint(os.Getenv("V8BENCH_JITSEED"), 10, 64)
 	jit.LineOffset, _ = strconv.Atoi(os.Getenv("V8BENCH_JITLINE"))
+	ssa.InlineDepthLimit, _ = strconv.Atoi(os.Getenv("V8BENCH_JITDEPTH"))
 }
 
 // jitHeldLimit is the memory limit -jitheld runs at where GOMEMLIMIT sets

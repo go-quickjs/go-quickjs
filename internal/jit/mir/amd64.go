@@ -64,6 +64,9 @@ type compiler struct {
 	// again from there (refillOnEmpty).
 	callV   *ssa.Value
 	callTop amd64.Label
+	// callSkip is, for a call of a function made from an inlined frame,
+	// how deep the frame is inlined (callSkipOf), and 0 otherwise.
+	callSkip int
 	// allocDone, where not 0, is where `new Array(n)`'s construction goes
 	// on once Go has made its array, a length past what a pool's arrays
 	// have room for (lengthGuards).
@@ -1615,8 +1618,15 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	c.callV, c.callTop = v, c.a.NewLabel()
 	c.a.Bind(c.callTop)
-	defer func() { c.callV, c.allocDone = nil, 0 }()
+	defer func() { c.callV, c.allocDone, c.callSkip = nil, 0, 0 }()
 	site := sites[0]
+	// A call of a function made from an inlined frame runs its callee as
+	// many contexts further on as it is inlined deep (callSkipOf); every
+	// way it does not make it natively leaves the frame, Go making the
+	// frames it is in (ssa.InlineState), as at any of their exits.
+	if s.Inline != nil && site.Go == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Literal {
+		c.callSkip = callSkipOf(s)
+	}
 	vs := int32(c.enc.ValueSize)
 	if site.Alloc && site.Argc == 1 && c.enc.CallGo != 0 && len(v.Args) <= abi.MaxGoArgs {
 		c.allocDone = c.a.NewLabel()
@@ -1699,15 +1709,16 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	// A context.
 	c.a.Load(scratchB, regCtx, abi.OffLevel)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
+	c.a.OpImm(amd64.Add, scratchB, int32(1+c.callSkip), true)
 	c.a.Load(scratchC, regCtx, abi.OffBounds)
 	c.a.CmpMem(scratchB, scratchC, abi.OffBoundsLevelLimit, true)
-	if generic {
+	if generic && c.callSkip == 0 {
 		// None past the deepest the runtime has: the call is Go's, from
 		// native code, which runs the callee in the existing tiers, the
 		// code going on after it, as where its callee has no code -- a
 		// recursion deeper than the contexts had left native code at its
-		// deepest call, Go finishing the level in the interpreter.
+		// deepest call, Go finishing the level in the interpreter. One
+		// made from an inlined frame leaves it, its state not yet written.
 		c.a.Jcc(amd64.CondAE, goCall())
 	} else {
 		guard.jump(amd64.CondAE)
@@ -1743,7 +1754,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	growUsed := false
 	// Past its sites, any other function, through its link
 	// (genericCheck).
-	gen := generic && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	gen := generic && c.callSkip == 0 && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && !site.Forward && vs == 16 && c.enc.HintSlotSize == 32
 	// A call of one function has its operands -- the function, the
 	// receiver, the arguments -- written straight where the callee has
@@ -1867,7 +1878,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 				recv = v.Args[2]
 			}
 			c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
-			if forwardGo || win && generic {
+			if forwardGo || win && generic && c.callSkip == 0 {
 				// Go coerces it, making the call from native code: register
 				// code's -- a sloppy G.call(null, ...) -- had left native
 				// code at every call.
@@ -2164,7 +2175,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 				// every call of such a callee, so that none reads a
 				// flag an earlier frame in the context left -- a
 				// construction's, which no tail call gives up.
-				c.a.Load(calleeCtx, regCtx, abi.OffNext)
+				c.nextCtx(calleeCtx)
 				c.storeImm(calleeCtx, abi.OffTailFrame, b2u(t.TailFrame), top)
 				c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
 			}
@@ -2178,7 +2189,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 				// Function, which its super() reads; a class's with no
 				// constructor of its own, run with its parent's code
 				// (ssa.CallSite's Parent), has that function in register 0.
-				c.a.Load(calleeCtx, regCtx, abi.OffNext)
+				c.nextCtx(calleeCtx)
 				c.movImm(tmp, uint64(t.Pool))
 				c.a.Load(top, tmp, abi.OffPoolCount)
 				c.a.OpImm(amd64.Sub, top, 1, true)
@@ -2254,7 +2265,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.storeImm(locals, at+c.enc.RefOffset, 0, top)
 		}
 		if t.Tail || t.Pool != 0 || t.Super || t.ArrowThis || t.PlainThis || t.FrameArgs || t.Function || (t.ThisSlot >= 0 || site.Method) && !direct || !receiver {
-			c.a.Load(calleeCtx, regCtx, abi.OffNext)
+			c.nextCtx(calleeCtx)
 		}
 		if t.Function && !t.Derived && !t.Super {
 			// Its function object, which its code reads (abi.Context's
@@ -2385,6 +2396,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if generic {
 			c.a.Jcc(amd64.CondE, goCall())
 			setup(t)
+			c.skipCtxs()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 			c.a.Bind(next)
 			continue
@@ -2495,6 +2507,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// callee with none is register code's.
 			c.a.Jcc(amd64.CondE, goCall())
 			setupGen()
+			c.skipCtxs()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 		} else {
 			c.a.Jcc(amd64.CondE, none)
@@ -2511,6 +2524,16 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// The callee returned (returnNative), its result's words in retNum and
 	// retRef: v, its pointer word kept (OpCallCell).
 	c.a.Bind(back)
+	if c.callSkip != 0 {
+		// The callee returned to the context before its own, the
+		// innermost inlined frame's level: the frame's own context, and
+		// its locals and operands.
+		for range c.callSkip {
+			c.a.Load(regCtx, regCtx, abi.OffPrev)
+		}
+		c.a.Load(regLocals, regCtx, abi.OffLocals)
+		c.a.Load(regStack, regCtx, abi.OffStack)
+	}
 	at := abi.OffKeep + int32(v.Index)*vs
 	if c.resultDropped(v) && !site.Super {
 		// A result nothing uses, its keep cell's or the code's: stored
@@ -2527,7 +2550,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Op(amd64.Cmp, retNum, scratchB, true)
 		c.a.Jcc(amd64.CondE, object)
 		c.a.MovRR(retNum, scratchB)
-		c.a.Load(retRef, regCtx, abi.OffNext)
+		c.nextCtx(retRef)
 		c.a.Load(retRef, retRef, abi.OffThis+c.enc.RefOffset)
 		c.a.Bind(object)
 	}
@@ -2567,6 +2590,28 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	})
 	c.restoreSaves(v)
 	c.setG(v, retNum)
+}
+
+// nextCtx loads into r the context the callee of the call being emitted
+// runs in: the next, or, for a call made from an inlined frame, as many
+// past it as the frame is inlined deep (callSkip).
+func (c *compiler) nextCtx(r amd64.Reg) {
+	c.a.Load(r, regCtx, abi.OffNext)
+	for range c.callSkip {
+		c.a.Load(r, r, abi.OffNext)
+	}
+}
+
+// skipCtxs moves, for a call of a function made from an inlined frame
+// (callSkip), to the context before its callee's, marking each it passes
+// as the level of one of the inlined frames the call is made from
+// (abi.LiveSkip): the callee's entry takes the next. Nothing for any other
+// call.
+func (c *compiler) skipCtxs() {
+	for range c.callSkip {
+		c.a.Load(regCtx, regCtx, abi.OffNext)
+		c.a.StoreImm(regCtx, abi.OffLive, abi.LiveSkip)
+	}
 }
 
 // callWords locates a slot's words in the call's records or the frame.
@@ -7440,7 +7485,7 @@ func (c *compiler) windowForward(t *ssa.CallSite, locals, ctx amd64.Reg) {
 func (c *compiler) windowArgs(t *ssa.CallSite, locals, ctx, a amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
-	c.a.Load(ctx, regCtx, abi.OffNext)
+	c.nextCtx(ctx)
 	argc := windowArgc(t)
 	c.storeImm(ctx, abi.OffArgc, uint64(argc), a)
 	for i := range argc {
@@ -7478,7 +7523,7 @@ func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Re
 	c.a.Jmp(loop)
 	c.a.Bind(filled)
 	notail := c.a.NewLabel()
-	c.a.Load(ctx, regCtx, abi.OffNext)
+	c.nextCtx(ctx)
 	c.a.Load(a, callLink, c.enc.LinkFlags)
 	c.a.OpImm(amd64.And, a, abi.LinkTail, true)
 	c.a.Jcc(amd64.CondE, notail)

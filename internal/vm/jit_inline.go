@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -42,8 +43,9 @@ type jitRegInlineLevel struct {
 	callee Value
 	known  *Object
 	// threw marks the innermost level whose operation Go made at its host
-	// exit threw (jitRegInlineLeft).
-	threw bool
+	// exit threw (jitRegInlineLeft), callMiss the one whose call met a
+	// function the code's checks of it do not have.
+	threw, callMiss bool
 }
 
 // jitRegInlined finishes the inlined callees whose frames an exit of the
@@ -62,6 +64,10 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	if idx+1 >= len(s.ssaCtxs) || s.ssaCtxs[idx+1].Live != abi.LiveInline {
 		return Undefined, nil, false
 	}
+	// What the callee of a call made from the innermost frame answered,
+	// where the frames are a call's (abi.ExitCalled): the call's
+	// pending answer, which the frame is finished with.
+	answer := s.regPending
 	var buf [4]jitRegInlineLevel
 	levels := buf[:0]
 	for i := idx + 1; i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveInline; i++ {
@@ -93,6 +99,18 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		c.Live, c.ReturnTo = 0, 0
 	}
 	n := len(levels)
+	called := levels[n-1].kind == abi.ExitCalled
+	if levels[n-1].kind == abi.ExitHost && answer.set && answer.inline && answer.ctx == idx && answer.pc == at {
+		// Left after a call Go made for it, which answered
+		// (jitRegGoCallInlined): on with that, not the call made again.
+		called = true
+	} else if called {
+		// The frames a native call was made from, whose contexts are
+		// theirs still, for the run's end to clear (jitRegStretch).
+		for i := idx + 1; i <= idx+n; i++ {
+			s.ssaCtxs[i].Live = abi.LiveSkip
+		}
+	}
 	if idx+n == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && levels[n-1].kind == abi.ExitHost {
 		// The innermost level's state in the last context, which the
 		// contexts, not the frames the VM allows, limited: an inlined
@@ -172,7 +190,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			r.stackHigh = max(r.stackHigh, top)
 		}
 		pc := uint32(x.pc)
-		if k < n-1 {
+		if k < n-1 || called {
 			// Past the call it makes, as the interpreter's frame is during
 			// one, which a stack trace shows.
 			pc++
@@ -229,7 +247,11 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	var err error
 	for k := n - 1; k >= 0; k-- {
 		x, f := &levels[k], frames[k]
-		if k == n-1 {
+		if k == n-1 && called {
+			// Left at a native call it made: on with its callee's answer.
+			v, err = answer.v, answer.err
+		}
+		if k == n-1 && !called {
 			// Told before Go runs the instruction, which may fill the pool
 			// it finds empty.
 			atSite := r.jitRegLeftAtSite(x)
@@ -244,7 +266,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			v, err, learned = r.jitRegInlineLeft(f, x, owner, miss)
 			l := s.regLearnedOf(r.jitRegKeyOf(cl))
 			switch {
-			case x.kind == abi.ExitDeopt || miss:
+			case x.kind == abi.ExitDeopt || miss || x.callMiss:
 				// A guard's failure: the owner's code invalid from here, as
 				// at one of its own (jitRegLeft). So too a property site's
 				// shape the code was not compiled for, which the site's
@@ -439,6 +461,44 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 			callee, forward = r.stack[x.wb+int(w.B())], true
 		}
 		fn := r.jitRegCallee(c, x.wb, pc)
+		// A call whose functions the callee's code learned, which the
+		// owner's code checks for, that met another: a check's failure,
+		// the owner's code invalid, as a guard of its own call's makes it
+		// (jitRegInlined), the callee's own code learning the function
+		// where it meets it. Counted against inlining the callee instead,
+		// a recursion's levels whose code inlined it left at each call of
+		// it -- a walker's walk inlined in the function its visitor's
+		// kind calls, met by a new visitor, at most of a tree's nodes.
+		// Taught the callee's learning here, its own code, meeting the
+		// function next, took it for one it was taught at an exit and was
+		// invalidated too.
+		switch w := regAt(c.code, pc); w.Op() {
+		case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW:
+			if x.wb+int(w.A()) < len(r.stack) {
+				t := r.stack[x.wb+int(w.A())]
+				miss := false
+				for _, y := range l.nativeCalls {
+					if int(y.pc) != pc || y.forEach || y.via {
+						continue
+					}
+					miss = true
+					if t.IsObject() && (y.obj == t.Object() || y.byCode && y.cl != nil && t.Object().fn() != nil &&
+						t.Object().fn().closure != nil && t.Object().fn().closure.fn == y.cl.fn) {
+						miss = false
+						break
+					}
+				}
+				// Only one native callers may call: any other -- a
+				// built-in, a bound function -- Go calls, as the root's
+				// call's (jitRegGenericSeen).
+				if miss {
+					o := t.Object()
+					fd := o.fn()
+					miss = fd != nil && fd.closure != nil && fd.closure.reg != nil && r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X()))
+				}
+				x.callMiss = miss
+			}
+		}
 		next, ran, err := r.regWhole(f, c, x.wb, pc)
 		if !ran {
 			break
@@ -493,4 +553,249 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 	}
 	v, err = r.runRegFor(f, c, pc)
 	return v, err, learned
+}
+
+// calleeCtxOf is the context the callee of the native call the code in
+// context i makes runs in: the next, past those marked as the levels of
+// the inlined frames the call is made from (abi.LiveSkip).
+func (s *jitState) calleeCtxOf(i int) int {
+	j := i + 1
+	for j < len(s.ssaCtxs) && s.ssaCtxs[j].Live == abi.LiveSkip {
+		j++
+	}
+	return j
+}
+
+// callerCtxOf is the context of the code whose native call runs in
+// context i: the one before, or before those marked as the levels of the
+// inlined frames the call is made from (abi.LiveSkip), which the caller's
+// own context, in a call or a run, never is.
+func (s *jitState) callerCtxOf(i int) int {
+	j := i - 1
+	for j > 0 && s.ssaCtxs[j].Live == abi.LiveSkip {
+		j--
+	}
+	return j
+}
+
+// jitRegCallSite is the register code and pc of the call the code in
+// context i, c, makes natively: c's at its call, or, for a call made from
+// a callee c inlined, the innermost inlined frame's (jit.CallInlines).
+func (r *Runtime) jitRegCallSite(i int, c *regCode) (*regCode, int) {
+	ctx := r.jit.ssaCtxs[i]
+	rpc, _ := jit.CallPC(ctx)
+	ins, _ := jit.CallInlines(ctx)
+	if len(ins) == 0 {
+		return c, int(rpc)
+	}
+	in := &ins[len(ins)-1]
+	if cl := jitInlineClosure(in); cl != nil && cl.reg != nil {
+		return cl.reg, int(in.PC)
+	}
+	return nil, 0
+}
+
+// jitInlineClosure is the closure of inlined frame in, which the code that
+// inlined it keeps alive.
+func jitInlineClosure(in *abi.ExitInline) *closure {
+	return *(**closure)(unsafe.Pointer(&in.Closure))
+}
+
+// jitRegCallFrames pushes, past the frames below, the VM's frames of the
+// inlined frames the native call the code in context i makes is made from
+// (jit.CallInlines), the outermost first, as the interpreter's frames are
+// while the call runs, each past the call it makes: its window written
+// from the call's state (jit.CallSlots) -- slots of the frame past the
+// code's own window, which nothing else writes while the call is under
+// way -- its function the one the code inlined it for and its receiver as
+// an exit's frames have them (jitRegInlined). c is the code's register
+// code, whose call the outermost is inlined at. It appends the frames to
+// frames: none for a call of the code's own frame.
+func (r *Runtime) jitRegCallFrames(i int, c *regCode, frames []*frame) []*frame {
+	ctx := r.jit.ssaCtxs[i]
+	ins, first := jit.CallInlines(ctx)
+	if len(ins) == 0 {
+		return frames
+	}
+	jit.CallSlots(ctx, int(ins[0].Base), func(slot int, num uint64, ref unsafe.Pointer) {
+		if k := first + slot; k >= 0 && k < len(r.stack) {
+			w := abi.Slot{Num: num, Ref: ref}
+			r.stack[k] = *(*Value)(unsafe.Pointer(&w))
+		}
+	})
+	rpc, _ := jit.CallPC(ctx)
+	caller, at := c, int(rpc)
+	for k := range ins {
+		in := &ins[k]
+		cl := jitInlineClosure(in)
+		if cl == nil || cl.reg == nil {
+			// None the code inlined a call made for: no frame's room.
+			f := r.pushFrame()
+			*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
+			frames = append(frames, f)
+			caller = nil
+			continue
+		}
+		wb := first + int(in.Base)
+		called := r.stack[wb]
+		if in.Callee != 0 {
+			called = Obj(*(**Object)(unsafe.Pointer(&in.Callee)))
+			r.stack[wb] = called
+		}
+		if called.IsObject() {
+			if fd := called.Object().fn(); fd != nil && fd.closure != nil && fd.closure.fn == cl.fn && fd.closure.reg != nil {
+				cl = fd.closure
+			}
+		}
+		lv := jitRegLevel{cl: cl, c: cl.reg, wb: wb, inline: true}
+		if caller != nil && at < len(caller.rc.Code) {
+			switch regAt(caller.code, at).Op() {
+			case bytecode.RNewW:
+				lv.construct, lv.this = true, r.stack[wb+1]
+			case bytecode.RCallW, bytecode.RCallWT:
+				r.jitRegPlainReceiver(called, cl, wb)
+			}
+		}
+		frames = append(frames, r.jitRegPushLevel(&lv, uint32(in.PC)+1))
+		caller, at = cl.reg, int(in.PC)
+	}
+	return frames
+}
+
+// jitRegPopShown ends the frames jitRegCallFrames pushed, the last n of
+// frames, which only show the levels: the VM's stack's top stays where the
+// code's frame below has it.
+func (r *Runtime) jitRegPopShown(frames []*frame, n int) []*frame {
+	for k := len(frames) - 1; k >= len(frames)-n; k-- {
+		frames[k].regKind = 0
+		frames[k] = nil
+		r.frameDepth--
+	}
+	return frames[:len(frames)-n]
+}
+
+// jitGoFrameCall reports whether the call of Go ctx's code makes inside an
+// inlined callee (abi.GoCallState's Inline) is a call of a function the
+// code makes from the inlined frame (ssa's frameCall), at a callee with no
+// code native callers call or none of the call's functions: a plain call,
+// a method's, a construction, whose state the call wrote (abi.Context's
+// CallState), describing the frames it is made from, the innermost the
+// callee's.
+func jitGoFrameCall(ctx *abi.Context) bool {
+	st := jitGoCallState(ctx)
+	if st == nil || st.Inline == 0 || ctx.CallState == 0 {
+		return false
+	}
+	switch ctx.GoOp >> abi.GoOpKindShift & 0xff {
+	case 0, abi.GoCallMethod, abi.GoCallNew:
+	default:
+		return false
+	}
+	ins, _ := jit.CallInlines(ctx)
+	if len(ins) == 0 {
+		return false
+	}
+	in := &ins[len(ins)-1]
+	return uintptr(in.Closure) == st.Inline && uint32(in.PC) == st.InlinePC
+}
+
+// jitRegGoCallInlined is jitRegGoCallMade for a call of a function native
+// code makes from a callee its code inlined (jitGoFrameCall): made as the
+// interpreter's slow path makes it, on the frames of the inlined callees
+// it is made from, which Go makes of the call's state below the call
+// (jitRegCallFrames), the innermost's register code and caches the
+// call's, run's frame past its own call meanwhile -- as a stack trace
+// shows them and the frames' depth counts them. A call that threw, or
+// after which the code is invalid or due to be compiled again, or the
+// runtime stopped, is left to the exit native code then takes, which makes
+// the frames and goes on in the innermost with the answer (jitRegInlined),
+// not the call made again.
+func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) bool {
+	s := r.jit
+	st := jitGoCallState(ctx)
+	ins, _ := jit.CallInlines(ctx)
+	in := jitInlineClosure(&ins[len(ins)-1])
+	if in == nil || in.reg == nil {
+		return false
+	}
+	c, ipc := in.reg, int(st.InlinePC)
+	if ipc >= len(c.rc.Code) {
+		return false
+	}
+	w := regAt(c.code, ipc)
+	op, argc, kind := w.Op(), int(w.X()), ctx.GoOp>>abi.GoOpKindShift&0xff
+	switch {
+	case op == bytecode.RCallW && kind == 0, op == bytecode.RCallMW && kind == abi.GoCallMethod, op == bytecode.RNewW && kind == abi.GoCallNew:
+	default:
+		return false
+	}
+	if jitRegWideCall(w) || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc {
+		return false
+	}
+	top := r.stackTop
+	end := top + 2 + argc
+	if end > len(r.stack) {
+		return false
+	}
+	if run.e != nil && run.e.life != nil {
+		run.e.life.ssaStats.goCalls++
+	}
+	rpc, _ := jit.CallPC(ctx)
+	run.f.pc = uint32(rpc) + 1
+	shown := r.jitRegCallFrames(idx, run.c, nil)
+	f := shown[len(shown)-1]
+	if f.cl == nil || f.cl.fn != in.fn {
+		r.jitRegPopShown(shown, len(shown))
+		return false
+	}
+	at := 0
+	this := Undefined
+	if kind == abi.GoCallMethod {
+		this, at = jitGoArg(ctx, 0), 1
+	}
+	callee := jitGoArg(ctx, at)
+	r.stack[top] = callee
+	r.stack[top+1] = this
+	for i := range argc {
+		r.stack[top+2+i] = jitGoArg(ctx, at+1+i)
+	}
+	r.noteRegGoCall(w, false, callee)
+	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
+	s.goCalls++
+	last, shared := s.ssaCtx, s.ssaSharedGen
+	var v Value
+	var err error
+	if op == bytecode.RNewW {
+		v, err = r.regConstruct(nil, 0, r.stack[top], top, argc)
+	} else {
+		v, err = r.regCallSlow(f, c, w, top, ipc)
+		if err == errRegRestart {
+			u := uint(r.frameDepth)
+			v, err = r.regRerun(&r.frames[u/frameBlockSize][u%frameBlockSize], regFrameEnter, r.stackTop)
+		}
+		if err == errTailCall {
+			v, err = r.regTailRest()
+		}
+	}
+	if err == nil && r.stopped == nil {
+		// One of the call's functions, which had no code for native
+		// callers: compiled for them, as a call Go makes from the root's
+		// frame has its known callee compiled (jitRegKnownCallee).
+		// Without it, Richards' callees called from inlined frames were
+		// called by Go for their whole warm-up, 2,800 calls a run.
+		r.jitRegCallSeen(f, c, run.e, ipc, callee)
+	}
+	jitClearArgs(r.stack, top, end)
+	r.stackTop = top
+	r.jitRegPopShown(shown, len(shown))
+	s.ssaCtx = last
+	if s.ssaSharedGen != shared {
+		r.jitShareContexts(idx, run.f)
+	}
+	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
+		s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: err, inline: true}
+		return false
+	}
+	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	return true
 }

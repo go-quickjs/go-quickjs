@@ -2056,7 +2056,7 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 // resumption, the window's.
 func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
 	if !l.inline && l.gen == nil && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
-		if p := jit.CalledFunction(r.jit.ssaCtxs[l.ctx-1]); p != nil {
+		if p := jit.CalledFunction(r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]); p != nil {
 			o := (*Object)(p)
 			if fd := o.fn(); fd != nil && fd.closure == l.cl {
 				r.stack[l.wb] = Obj(o)
@@ -2267,7 +2267,7 @@ func (r *Runtime) jitRegPopLevel(f *frame, wb int, gen bool) {
 func (r *Runtime) jitRegRootOf(idx int) int {
 	s := r.jit
 	root := s.regRunAt - 1
-	if root < 0 || root >= idx || idx >= len(s.ssaCtxs) || s.ssaCtxs[root].Live != 0 || s.ssaCtxs[root+1].Live != abi.LiveCall || root >= len(s.regRuns) || s.regRuns[root].f == nil {
+	if root < 0 || root >= idx || idx >= len(s.ssaCtxs) || s.ssaCtxs[root].Live != 0 || s.ssaCtxs[s.calleeCtxOf(root)].Live != abi.LiveCall || root >= len(s.regRuns) || s.regRuns[root].f == nil {
 		return -1
 	}
 	return root
@@ -2301,16 +2301,21 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	}
 	run := s.regRuns[root]
 	rpc, _ := jit.CallPC(s.ssaCtxs[root])
-	// Its caller's call, which says whether it is a construction's.
-	caller, at := run.c, int(rpc)
-	if idx-1 > root {
-		cc := s.ssaCtxs[idx-1]
+	// Its caller's call, which says whether it is a construction's: its
+	// code's, or, made from a callee it inlined, the innermost inlined
+	// frame's (jitRegCallSite).
+	ci := s.callerCtxOf(idx)
+	caller, at := r.jitRegCallSite(root, run.c)
+	if ci > root {
+		cc := s.ssaCtxs[ci]
 		cl := (*closure)(cc.Closure)
 		if cl == nil || cl.reg == nil {
 			return false
 		}
-		p, _ := jit.CallPC(cc)
-		caller, at = cl.reg, int(p)
+		caller, at = r.jitRegCallSite(ci, cl.reg)
+	}
+	if caller == nil {
+		return false
 	}
 	l, found := r.jitRegLevelAt(idx)
 	if !found {
@@ -2329,7 +2334,9 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	// as at an exit (jitRegLoopCallee) -- a stack trace a callback called
 	// natively took had left "at Array.forEach" out. It goes with the
 	// depth below.
-	r.jitRegLoopCalleeOf(idx-1, caller, at, nil, 0)
+	if ci == idx-1 {
+		r.jitRegLoopCalleeOf(ci, caller, at, nil, 0)
+	}
 	f := r.jitRegPushLevel(&l, 0)
 	if lazy != 0 {
 		s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, realm: r.Realm})
@@ -2387,7 +2394,7 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 	// past eight levels, had allocated both.
 	lbase, fbase := len(s.regNestLevels), len(s.regNestFrames)
 	ok := true
-	for i := root + 1; i <= idx; i++ {
+	for i := s.calleeCtxOf(root); i <= idx; i = s.calleeCtxOf(i) {
 		l, found := r.jitRegLevelAt(i)
 		if !found {
 			ok = false
@@ -2400,17 +2407,31 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 		run := s.regRuns[root]
 		rpc, _ := jit.CallPC(s.ssaCtxs[root])
 		run.f.pc = uint32(rpc) + 1
-		caller, at := run.c, int(rpc)
+		// Each level's caller's call: its code's, or the innermost inlined
+		// frame's it is made from (jitRegCallSite).
+		caller, at := r.jitRegCallSite(root, run.c)
 		for k := range levels {
 			l := &levels[k]
-			r.jitRegConstructs(l, caller, at)
+			if caller != nil {
+				r.jitRegConstructs(l, caller, at)
+			}
 			if k < len(levels)-1 {
-				p, _ := jit.CallPC(s.ssaCtxs[l.ctx])
-				caller, at = l.c, int(p)
+				caller, at = r.jitRegCallSite(l.ctx, l.c)
 			}
 		}
+		// The frames of the inlined frames each level's call is made from,
+		// below it (jitRegCallFrames), shownN[k] of them below level k's.
+		var shown []*frame
+		shownN := make([]int, len(levels))
 		for k := range levels {
 			l := &levels[k]
+			before := len(shown)
+			if k == 0 {
+				shown = r.jitRegCallFrames(root, run.c, shown)
+			} else {
+				shown = r.jitRegCallFrames(levels[k-1].ctx, levels[k-1].c, shown)
+			}
+			shownN[k] = len(shown) - before
 			pc := uint32(0)
 			if k < len(levels)-1 {
 				rpc, _ := jit.CallPC(s.ssaCtxs[l.ctx])
@@ -2432,6 +2453,7 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 		s.ctxTop = ctxTop
 		for k := len(frames) - 1; k >= 0; k-- {
 			r.jitRegPopLevel(frames[k], levels[k].wb, levels[k].gen != nil)
+			shown = r.jitRegPopShown(shown, shownN[k])
 		}
 		r.stackTop = top
 	}
@@ -2463,15 +2485,36 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	realm := r.Realm
 	r.Realm = lz.realm
 	run := s.regRuns[lz.root]
-	p, _ := jit.CallPC(ctxs[lz.root])
-	caller, at := run.c, int(p)
-	for i := lz.root + 1; i < lz.idx; i++ {
-		l, found := r.jitRegLevelAt(i)
-		p, _ := jit.CallPC(ctxs[i])
+	i, c := lz.root, run.c
+	for {
+		// The inlined frames i's call is made from (jitRegCallFrames),
+		// one in each context between it and its callee's: frames of no
+		// level's code of their own, kept with the levels'.
+		n := len(s.regLazyFrames)
+		s.regLazyFrames = r.jitRegCallFrames(i, c, s.regLazyFrames)
+		var caller *regCode
+		at := 0
+		if c != nil {
+			caller, at = r.jitRegCallSite(i, c)
+		}
+		j := s.calleeCtxOf(i)
+		for len(s.regLazyFrames)-n < min(j, lz.idx)-i-1 {
+			f := r.pushFrame()
+			*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
+			s.regLazyFrames = append(s.regLazyFrames, f)
+		}
+		for len(s.regLazyLevels) < len(s.regLazyFrames) {
+			s.regLazyLevels = append(s.regLazyLevels, jitRegLevel{})
+		}
+		if j >= lz.idx {
+			break
+		}
+		l, found := r.jitRegLevelAt(j)
+		p, _ := jit.CallPC(ctxs[j])
 		if !found {
 			f := r.pushFrame()
 			*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
-			caller = nil
+			i, c = j, nil
 			continue
 		}
 		if caller != nil {
@@ -2480,7 +2523,7 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		f := r.jitRegPushLevel(&l, uint32(p)+1)
 		s.regLazyLevels = append(s.regLazyLevels, l)
 		s.regLazyFrames = append(s.regLazyFrames, f)
-		caller, at = l.c, int(p)
+		i, c = j, l.c
 	}
 	r.Realm = realm
 }
@@ -2504,6 +2547,10 @@ func (r *Runtime) jitRegLazyDone() {
 			regCloseUpvalues(f)
 		}
 		e := s.regLazyLevels[k].e
+		if e == nil {
+			// An inlined frame's, shown (jitRegCallFrames).
+			continue
+		}
 		// Gone on in natively once the call is done.
 		r.jitRegPinLevel(root, e)
 		e.levels--
@@ -2668,7 +2715,7 @@ func (r *Runtime) jitRegRetryNative(e *jitRegEntry) {
 func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 	s := r.jit
 	var levels []jitRegLevel
-	for i := idx + 1; i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall; i++ {
+	for i := s.calleeCtxOf(idx); i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall; i = s.calleeCtxOf(i) {
 		l, ok := r.jitRegLevelAt(i)
 		if !ok {
 			// Native code calls only register code natively from register
@@ -2695,11 +2742,16 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 		c.Live, c.ReturnTo = 0, 0
 	}
 	if n != 0 {
-		rpc, _ := jit.CallPC(s.ssaCtxs[idx])
-		caller, at := s.regRuns[idx].c, int(rpc)
+		// Each level's caller's call: its code's, or, made from a callee
+		// it inlined, the innermost inlined frame's (jitRegCallSite).
+		caller, at := r.jitRegCallSite(idx, s.regRuns[idx].c)
 		for k := range levels {
-			r.jitRegConstructs(&levels[k], caller, at)
-			caller, at = levels[k].c, levels[k].pc
+			if caller != nil {
+				r.jitRegConstructs(&levels[k], caller, at)
+			}
+			if k < n-1 {
+				caller, at = r.jitRegCallSite(levels[k].ctx, levels[k].c)
+			}
 		}
 	}
 	s.unwound += uint64(n)
@@ -2726,13 +2778,30 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 	// a level's native code, resumed after its call, finds its spills and
 	// keeps where it left them.
 	ctxTop := s.ctxTop
-	s.ctxTop = max(ctxTop, idx+n+1)
+	if n != 0 {
+		s.ctxTop = max(ctxTop, levels[n-1].ctx+1)
+	} else {
+		s.ctxTop = max(ctxTop, idx+1)
+	}
 	frames := make([]*frame, n)
 	// loopFrames marks the levels a loop's built-in's frame was made below
 	// (jitRegLoopCallee).
 	loopFrames := make([]bool, n)
+	// shown are the frames of the inlined frames the levels' calls are
+	// made from, shownN[k] of them below level k's (jitRegCallFrames),
+	// which only show them: each a level of the interpreter's while the
+	// innermost runs, its depth and a stack trace through it the same.
+	var shown []*frame
+	shownN := make([]int, n)
 	for k := range levels {
 		l := &levels[k]
+		before := len(shown)
+		if k == 0 {
+			shown = r.jitRegCallFrames(idx, s.regRuns[idx].c, shown)
+		} else {
+			shown = r.jitRegCallFrames(levels[k-1].ctx, levels[k-1].c, shown)
+		}
+		shownN[k] = len(shown) - before
 		loopFrames[k] = r.jitRegLoopCallee(idx, levels, k)
 		pc := uint32(l.pc)
 		if k < n-1 || l.ctx+1 < len(s.ssaCtxs) && s.ssaCtxs[l.ctx+1].Live == abi.LiveInline {
@@ -2769,7 +2838,7 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 			v, err = r.jitRegFinishLevel(f, l, c)
 		case err == nil && r.stopped == nil && !l.e.invalid && l.e.code != nil && levels[k+1].back != 0 && l.e.code.Contains(levels[k+1].back):
 			// On in its native code where the call returns to.
-			callee := s.ssaCtxs[l.ctx+1]
+			callee := s.ssaCtxs[levels[k+1].ctx]
 			callee.Base, callee.Live, callee.ReturnTo = levels[k+1].base, 0, 0
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 			s.resumed++
@@ -2786,6 +2855,15 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 			// its iterator's next (jitRegStepCalled), not a generator's,
 			// whose answer is its step's already.
 			s.regPending = jitGoPending{set: true, pc: l.pc, ctx: l.ctx, v: v, err: err, step: levels[k+1].gen == nil}
+			if ins, _ := jit.CallInlines(c); len(ins) != 0 {
+				// Made from a callee its code inlined: Go finishes the
+				// inlined frames, the innermost with the callee's answer
+				// (jitRegInlined), and the call goes on with the
+				// outermost's.
+				r.jitRegApplyRecords(f, l.e.p, l.e.kinds, l.wb, c)
+				iv, ierr, _ := r.jitRegInlined(l.ctx, f, l.e, l.pc, l.wb)
+				s.regPending = jitGoPending{set: true, pc: l.pc, ctx: l.ctx, v: iv, err: ierr}
+			}
 			v, err = r.jitRegFinishLevel(f, l, c)
 		}
 		if err == errRegRestart {
@@ -2803,6 +2881,9 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 			// Its callee finished: the built-in's frame goes.
 			r.frameDepth--
 		}
+		// And the inlined frames its caller's call is made from, which
+		// Go finishes, if it does, from the call's state (jitRegInlined).
+		shown = r.jitRegPopShown(shown, shownN[k])
 		l.e.levels--
 		s.regClose(l.e)
 		if l.e.life != nil && l.e.life.reopt && l.cl.reg == l.c && r.jitRegLearnedDue(l.cl, l.e) {
@@ -2842,6 +2923,15 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 func (r *Runtime) jitRegLoopCallee(idx int, levels []jitRegLevel, k int) bool {
 	s := r.jit
 	if levels[k].gen != nil {
+		return false
+	}
+	caller := idx
+	if k > 0 {
+		caller = levels[k-1].ctx
+	}
+	if ins, _ := jit.CallInlines(s.ssaCtxs[caller]); len(ins) != 0 {
+		// Called from a callee its caller inlined, which no loop's
+		// callback makes a call from (ssa's frame noCalls).
 		return false
 	}
 	if k == 0 {

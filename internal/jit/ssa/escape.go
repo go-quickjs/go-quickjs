@@ -509,6 +509,12 @@ func (e *escaper) classify() {
 				}
 			}
 			e.state(v.State, false)
+			if v.Op == OpCall && v.State != nil && v.State.Inline != nil && frameCallable(v.Calls()[0]) {
+				// A call of a function from an inlined frame: Go makes the
+				// frames it is in while the callee runs (abi.CallState's
+				// Inlines), an object their slots name made.
+				e.inlineCallState(v.State)
+			}
 		}
 		if r, o := e.roleOf(b.Control); r != roleNone {
 			if c := e.returnCheck(b, o); r == roleObj && c != nil {
@@ -801,6 +807,25 @@ func (e *escaper) state(s *FrameState, header bool) {
 			if r != roleObj || header || s.Args != 0 || s.Virtual != 0 {
 				e.escape(o)
 			}
+		}
+	}
+}
+
+// inlineCallState has every object the inlined frames' slots of s, a
+// call's from the innermost of them, name escape: Go makes their frames of
+// those slots while the call is under way, for a stack trace and the
+// frames' depth, where it could make no object without making it twice.
+func (e *escaper) inlineCallState(s *FrameState) {
+	in := s.Inline
+	for in.Parent != nil {
+		in = in.Parent
+	}
+	for i, v := range s.All() {
+		if i < in.Base {
+			continue
+		}
+		if r, o := e.roleOf(v); r != roleNone {
+			e.escape(o)
 		}
 	}
 }

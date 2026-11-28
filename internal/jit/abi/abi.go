@@ -933,6 +933,22 @@ type CallState struct {
 	// level, as V8 finds a frame's function where it needs it. Nil where
 	// the call writes the function to the window's register 0.
 	Callees []uintptr
+	// InlineN of Frame.Inlines from InlineAt on are, for a call made from
+	// a callee the code inlined, the inlined frames it is in, the
+	// outermost first, the innermost's Kind ExitCalled: Go makes their
+	// frames where it needs them, in the contexts between the caller's and
+	// the callee's (LiveSkip), as an exit's description has them made
+	// (ExitDescriptor's Inlines).
+	InlineN  uint16
+	InlineAt uint32
+}
+
+// Inlines are the inlined frames the call is made from (InlineN).
+func (st *CallState) Inlines() []ExitInline {
+	if st.InlineN == 0 {
+		return nil
+	}
+	return st.Frame.Inlines[st.InlineAt : st.InlineAt+uint32(st.InlineN)]
 }
 
 // CallRecord is a CallState's record of one slot, its i'th: its value's
@@ -1382,10 +1398,17 @@ const (
 )
 
 // What a context's Live says: a native call's callee runs in it, or an
-// inlined callee's frame is described in it.
+// inlined callee's frame is described in it; or, LiveSkip, it is the level
+// of an inlined callee whose frame made the native call running past it:
+// a call from a frame inlined d deep runs its callee d contexts past the
+// next, as the interpreter's would run d frames deeper, and marks those
+// between, which its state describes (CallState's Inlines). Nothing clears
+// the mark as the call returns: Go reads it only between a level in a call
+// and its callee's context.
 const (
 	LiveCall   = 1
 	LiveInline = 2
+	LiveSkip   = 3
 )
 
 // Exit kinds, written to Context.ExitKind.
@@ -1411,6 +1434,11 @@ const (
 	// and Go runs it from its start, as the call would have; its caller's
 	// code goes on after the call (ReturnTo), as after a callee that left.
 	ExitEnter
+	// ExitCalled is the kind of the innermost of the inlined frames a
+	// native call's state describes (CallState's Inlines) once Go expands
+	// it (ExpandCall): the frame left at the call, which its callee
+	// answered, the answer Go finishes the frame with. Only Go writes it.
+	ExitCalled
 )
 
 // Encoding is how the VM represents a value in memory: a number word (a

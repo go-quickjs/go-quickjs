@@ -294,7 +294,7 @@ func (b *builder) forEachAt(pc int) (ForEachSite, bool) {
 // Captured), and an exit's frame names its template where it would be,
 // for Go to make it there. It reports whether it planned it so.
 func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) bool {
-	if fp.site.Inline == nil || fp.site.Inline.Program == nil || b.cur.nest >= maxInlineDepth {
+	if fp.site.Inline == nil || fp.site.Inline.Program == nil || b.cur.nest >= b.depth {
 		return false
 	}
 	if f, ok := b.siteFrequency(pc); ok && f < minInliningFrequency {
@@ -342,7 +342,10 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 		return false
 	}
 	nslots, before, keeps, inlined := b.nslots, *total, b.f.Keeps, len(b.f.Inlined)
+	noCalls := b.noFrameCalls
+	b.noFrameCalls = true
 	fr, ok := b.inlineFrame(s, calls, nil, total, fp.base+loopLocalsOf(fp.site.Kind), pc, false)
+	b.noFrameCalls = noCalls
 	if ok && !b.returnsNatively(fr) {
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
 		b.f.Inlined = b.f.Inlined[:inlined]
@@ -3064,8 +3067,25 @@ const (
 	maxInlineTotal      = 920
 	maxInlineSmall      = 30
 	maxInlineSmallTotal = 30000
-	maxInlineDepth      = 3
+	// maxInlineDepth is V8's kMaxDepthForInlining (js-inlining.cc): a
+	// callee is inlined in a frame inlined fewer than 50 deep.
+	maxInlineDepth = 50
 )
+
+// InlineDepthLimit, where above 0 and below MaxInlineDepth, is how deep a
+// build inlines in its place: a process default a tool sets for a
+// measure of the depth's cost (v8bench's V8BENCH_JITDEPTH), which no test
+// sets.
+var InlineDepthLimit int
+
+// InlineDepth is how deep a build inlines: MaxInlineDepth, or the tool's
+// InlineDepthLimit.
+func InlineDepth() int {
+	if InlineDepthLimit > 0 && InlineDepthLimit < maxInlineDepth {
+		return InlineDepthLimit
+	}
+	return maxInlineDepth
+}
 
 // maxInlineSmallNumbers is the largest a callee may be, by its own size,
 // and be small where its call is given or gives a number that is no small
@@ -3719,7 +3739,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan) (*Fu
 	}
 	f.written = f.bools(p.Locals + p.StackSize)
 	f.assigned = p.Assigned
-	b := &builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize}
+	b := &builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth()}
 	b.root = f.newFrame()
 	*b.root = frame{p: p, fb: fb, at: -1, givenPC0: -1}
 	b.cur = b.root
@@ -3825,6 +3845,12 @@ func makesClosure(p *ir.Program) bool {
 }
 
 type builder struct {
+	// depth is how deep the build inlines (InlineDepth).
+	depth int
+	// noFrameCalls is set while a loop's callback, or a closure the root
+	// gives a callee, is planned: no frame inlined there makes a call of
+	// a function natively (frame's noCalls).
+	noFrameCalls bool
 	// inlineAsked are InlineCalls' answers, each program's once a build
 	// (inlineCallsOf).
 	inlineAsked []inlineAnswer
@@ -4627,6 +4653,13 @@ type frame struct {
 	// calls are an inlined callee's calls native code makes from its
 	// frame, by PC, each with the keep cell of its result (frameCall).
 	calls map[int]frameCall
+	// noCalls says no call of a function is made natively from the frame
+	// (frameCall): the frame of a getter or a setter, of a loop's
+	// callback, of a callee that keeps or hands on its arguments, an
+	// arrow reading its maker's this, a closure the root gives -- and any
+	// frame inlined in one -- or typed code's, whose frames Go makes
+	// otherwise.
+	noCalls bool
 }
 
 // frameCall is a call an inlined callee makes natively from its frame
@@ -4716,7 +4749,7 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 	// A closure the root makes, called where a callee calls what it is
 	// given (givenSite), whatever else the call has called.
 	given := known != nil && known.given
-	if b.fb == nil || b.p.Code[pc].Op != ir.Host && !isAccessor || b.cur.nest >= maxInlineDepth || !isAccessor && !given && b.fb.Generic(pc) {
+	if b.fb == nil || b.p.Code[pc].Op != ir.Host && !isAccessor || b.cur.nest >= b.depth || !isAccessor && !given && b.fb.Generic(pc) {
 		return nil, false
 	}
 	// Made too seldom to pay for its code, as V8's heuristic finds a call
@@ -5411,6 +5444,8 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	fr := b.f.newFrame()
 	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots,
 		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1}
+	fr.noCalls = b.cur.noCalls || b.noFrameCalls || site.FunctionCell != 0 || site.Restart || site.Forward || site.Arguments ||
+		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 || b.root.p.Kinds != nil || q.Kinds != nil
 	if b.provisional || b.given != nil {
 		// Its path, which only a build inlining calls of what callees are
 		// given asks for.
@@ -5479,7 +5514,11 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 			var child *frame
 			if pc0, found := b.given[givenPath(fr.path, at)]; found {
 				if s, ok := b.givenSite(at, pc0); ok {
-					if child, ok = b.inlineSiteAt(at, total, &inlineAsked{site: s, ok: true, given: true}); ok {
+					noCalls := b.noFrameCalls
+					b.noFrameCalls = true
+					child, ok = b.inlineSiteAt(at, total, &inlineAsked{site: s, ok: true, given: true})
+					b.noFrameCalls = noCalls
+					if ok {
 						child.given, child.givenPC0 = true, pc0
 						fixed = fixed || loopHolds(fr.p, at)
 					}
@@ -5521,19 +5560,35 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 // calls), its result's keep cell taken now: a built-in native code makes
 // with no frame of its own -- a push, a pop, a construction from a pool
 // (CallSite's Push, Pop, Alloc) -- whose checks, failing, leave fr's level
-// as any of its exits does (InlineState).
+// as any of its exits does (InlineState); or a call of functions that run
+// register code (frameCallable), its callee's frame made past fr's, in the
+// context as far past the root's as fr is inlined deep (mir's callSkip),
+// as the interpreter's callee would run that many frames deeper, and fr's
+// level and those it is in described by the call's state, which Go makes
+// their frames of where it needs them (abi.CallState's Inlines). Every
+// way the call is not made natively leaves fr's level, as its exits do.
 func (b *builder) frameCall(fr *frame, pc int) bool {
-	if b.cur != fr || fr == b.root || !b.p.Code[pc].Window || b.f.Keeps >= b.f.keepLimit() {
+	in := &b.p.Code[pc]
+	if b.cur != fr || fr == b.root || !in.Window || b.f.Keeps >= b.f.keepLimit() {
 		return false
 	}
 	sites := b.nativeCalls(pc)
 	if len(sites) == 0 {
 		return false
 	}
+	frameless, fn := 0, 0
 	for _, s := range sites {
-		if !s.Push && !s.Pop && !s.Alloc {
+		switch {
+		case s.Push || s.Pop || s.Alloc:
+			frameless++
+		case frameCallable(s):
+			fn++
+		default:
 			return false
 		}
+	}
+	if fn != 0 && (frameless != 0 || in.Tail || fr.noCalls) {
+		return false
 	}
 	if fr.calls == nil {
 		fr.calls = map[int]frameCall{}
@@ -5541,6 +5596,17 @@ func (b *builder) frameCall(fr *frame, pc int) bool {
 	fr.calls[pc] = frameCall{sites: sites, keep: b.f.Keeps}
 	b.f.Keeps++
 	return true
+}
+
+// frameCallable reports whether native code makes a call of s's function
+// from an inlined frame (frameCall): register code's call of a function
+// with code native callers call (Window), a plain call, a method's or a
+// construction of a base constructor, made natively with nothing of Go's
+// -- not through Function.prototype.call nor apply, no super(), no
+// getter or setter, no typed code's table.
+func frameCallable(s *CallSite) bool {
+	return s.Go == 0 && s.Window != 0 && !s.Forward && !s.Super && s.Via == 0 && s.Accessor == AccessorNone &&
+		!s.Derived && s.Parent == 0 && s.Table == 0 && !s.Receiver && !s.Literal && !s.Step
 }
 
 // inlineAsked is what the feedback gave for a call of the root's to
@@ -10757,6 +10823,12 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	f.cache(call).Calls, call.Index = calls, b.callKeepAt(pc)
 	if !calls[0].InstanceOf && !calls[0].TypeOf && b.cur == b.root {
 		call.IC.Consumed = b.windowConsumed(pc, in)
+	}
+	if fr := b.cur; fr != b.root && frameCallable(calls[0]) {
+		// A call of a function from an inlined frame (frameCall): the
+		// frame takes the inlined frames' slots, its callee's window past
+		// them.
+		f.InlineCallsEnd = max(f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
 	}
 	if calls[0].Go == GoCall {
 		// Go makes it, which counts it as an exit's would.

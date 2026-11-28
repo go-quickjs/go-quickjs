@@ -3411,6 +3411,24 @@ func (c *core) frameSize() int {
 		// there (ssa's escape.go).
 		n = max(n, at+c.f.HomesEnd-c.f.Locals)
 	}
+	if c.f.InlineCallsEnd != 0 {
+		// The inlined frames native calls are made from, whose callees'
+		// windows are past them (ssa.Func's InlineCallsEnd).
+		n = max(n, at+c.f.InlineCallsEnd-c.f.Locals)
+	}
+	return n
+}
+
+// callSkipOf is how many inlined frames a native call of a function is
+// made from (ssa.FrameState's Inline): its callee runs that many contexts
+// past the next, those between marked as the frames' levels
+// (abi.LiveSkip), as the interpreter's callee would run that many frames
+// deeper.
+func callSkipOf(s *ssa.FrameState) int {
+	n := 0
+	for in := s.Inline; in != nil; in = in.Parent {
+		n++
+	}
 	return n
 }
 
@@ -4867,6 +4885,24 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skip func(int) bool, o
 	start := len(cs.records)
 	cs.records = append(append(cs.records, refRecs...), restRecs...)
 	st.Records = cs.records[start:len(cs.records):len(cs.records)]
+	if s.Inline != nil {
+		// Made from an inlined frame: the frames it is in, which Go makes
+		// in the contexts between its caller's and its callee's, the
+		// innermost left at the call (abi.ExitCalled).
+		f := st.Frame
+		at := len(f.Inlines)
+		for _, in := range inlineLevels(s) {
+			k := uint64(abi.ExitHost)
+			if in == s.Inline {
+				k = abi.ExitCalled
+			}
+			f.Inlines = append(f.Inlines, abi.ExitInline{Closure: uint64(in.Closure), Callee: uint64(in.Callee), Locals: uint64(in.Locals), Args: in.Args,
+				ThisSlot: uint64(in.ThisSlot + 1), Kind: k, PC: uint64(in.PC), Depth: uint64(in.Depth),
+				Site: int64(in.Site), Base: int64(in.Base)})
+		}
+		st.InlineAt, st.InlineN = uint32(at), uint16(len(f.Inlines)-at)
+		c.exitInlineLast = -1
+	}
 	c.calls = append(c.calls, st)
 	cs.out = append(append(cs.out[:0], refs...), rest...)
 	return st, cs.out

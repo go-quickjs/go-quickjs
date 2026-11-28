@@ -813,6 +813,11 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	if f.Loops {
 		e.frame = max(e.frame, f.LoopsEnd-p.Locals)
 	}
+	if f.InlineCallsEnd != 0 {
+		// The inlined frames native calls are made from, the callees'
+		// windows past them (ssa.Func's InlineCallsEnd).
+		e.frame = max(e.frame, f.InlineCallsEnd-p.Locals)
+	}
 	for rpc := range looped {
 		if code.HasEntry(p.At(rpc)) {
 			e.loops = append(e.loops, rpc)
@@ -2564,14 +2569,18 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	runAt := s.regRunAt
 	s.regRunAt = idx + 1
 	if resume != 0 {
-		err = e.code.Resume(resume, s.ssaCtxs[idx+1])
+		err = e.code.Resume(resume, s.ssaCtxs[s.calleeCtxOf(idx)])
 	} else {
 		err = e.code.Run(ipc, ctx)
 	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}
-	for err == nil && s.ssaCtxs[idx+1].Live == abi.LiveCall {
+	for err == nil {
+		cj := s.calleeCtxOf(idx)
+		if cj >= len(s.ssaCtxs) || s.ssaCtxs[cj].Live != abi.LiveCall {
+			break
+		}
 		// A native call's callee left native code: Go finishes it, and
 		// every native call between, then the code goes on where the
 		// call returns to, its state as it left it, the call's result in
@@ -2581,7 +2590,7 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 		// of (mir's resumeCall) -- the collector marking or not. Not into
 		// code that is invalid now, or closed: what Go ran may have run
 		// the function again and found its code wanting.
-		callee := s.ssaCtxs[idx+1]
+		callee := s.ssaCtxs[cj]
 		back, base := callee.ReturnTo, callee.Base
 		rpc, _ := jit.CallPC(ctx)
 		f.pc = uint32(rpc) + 1
@@ -2661,6 +2670,12 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	}
 	for i := idx + 1; i < len(s.ssaCtxs); i++ {
 		c := s.ssaCtxs[i]
+		if c.Live == abi.LiveSkip {
+			// A level of the inlined frames a call was made from, the
+			// callee's context past it.
+			c.Live = 0
+			continue
+		}
 		if c.Closure == nil {
 			break
 		}
@@ -3126,6 +3141,10 @@ func (r *Runtime) jitRegGoCallOn(ctx *abi.Context, idx int, run jitRegRun) bool 
 // jitRegGoCallMade is jitRegGoCallOn's call.
 func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) bool {
 	s := r.jit
+	if jitGoInline(ctx) {
+		// A call of a function made from an inlined frame (jitGoFrameCall).
+		return r.jitRegGoCallInlined(ctx, idx, run)
+	}
 	f, c := run.f, run.c
 	rpc := int(ctx.ExitPC)
 	if rpc >= len(c.rc.Code) {

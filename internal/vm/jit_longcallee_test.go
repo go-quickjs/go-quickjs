@@ -16,8 +16,9 @@ import (
 // function's current code, its interpreter's until it is optimized. Left to
 // Go at the compile, the call had been decided at its exits once the callee
 // had code, and the caller compiled again: Typescript's compiler, whose
-// methods' callers are compiled before the methods are. Each answer is the
-// interpreter's.
+// methods' callers are compiled before the methods are. A caller inlined
+// makes the call from the inlined frame as its own code would. Each answer
+// is the interpreter's.
 func TestJITLongCalleeCalledThroughLink(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -52,7 +53,9 @@ func TestJITLongCalleeCalledThroughLink(t *testing.T) {
 		}
 	}
 	fnOf := func(name string) *closure { return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure }
-	caller, long := fnOf("caller"), fnOf("long")
+	// run inlines caller, whose call of long it makes from the inlined
+	// frame (ssa's frameCall): run's code is the caller's.
+	caller, long := fnOf("run"), fnOf("long")
 	if n := jitRegInlineSize(firstReg(long.fn)); n <= ssa.MaxInline {
 		t.Fatalf("long is %d bytes, small enough to inline", n)
 	}

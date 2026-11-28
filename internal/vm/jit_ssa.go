@@ -2246,6 +2246,11 @@ type jitGoPending struct {
 	// native code called (regStepSites), returned or threw: the step's
 	// answer is made of them (jitRegStepCalled) once the frame is written.
 	step bool
+	// inline marks v and err as the answer of the call Go made for native
+	// code from an inlined frame (jitRegGoCallInlined), at the call pc is
+	// the code's own call the frame is inlined at: the innermost frame,
+	// which the exit after it makes, goes on with it (jitRegInlined).
+	inline bool
 }
 
 // jitRetired is code compiled again or dropped while a call of Go was
@@ -2283,10 +2288,12 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 	s := r.jit
 	idx := int(ctx.Level)
-	if jitGoInline(ctx) {
+	if jitGoInline(ctx) && !jitGoFrameCall(ctx) {
 		// Inside an inlined callee, which has no frame for what Go would
 		// run, nor its PC for what it would learn: the exit makes its
-		// frame, and the interpreter the call.
+		// frame, and the interpreter the call. But a call of a function
+		// made from the frame (ssa's frameCall), whose state describes the
+		// frames it is in: Go makes them for it (jitRegGoCallInlined).
 		return false
 	}
 	if r.jitMegaMissMade(ctx) {
@@ -5485,7 +5492,12 @@ func (r *Runtime) jitGrowContexts() bool {
 // again within a tick keeps them all. One runs now below ctxTop, which
 // a run Go begins, and a call of Go from native code, moves past every
 // level it is under; or is a native level past it a call has made
-// (abi.Context's Live), which Go has yet to finish or read. One has run
+// (abi.Context's Live), which Go has yet to finish or read -- among them
+// the levels of the inlined frames a call is made from (abi.LiveSkip),
+// whose callee runs past them: a call of Go that moves no ctxTop, a
+// loop's poll in that callee (ssa.GoPoll), looks while the call is under
+// way, and Go finds the callee's level past them by their marks
+// (calleeCtxOf). One has run
 // since if its frame's locals were set (Locals), which a run's entry and
 // every native call's callee (mir's callEntry) set, and which the look
 // clears in every context past those running, for the next to see. What

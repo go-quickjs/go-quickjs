@@ -992,7 +992,7 @@ caches have seen taken into its learning, as an answer inlining it takes it
 (`jitRegSeenInlined`), the hints its program is lowered of copied
 (`jitRegHintsCopy`), and, of one short enough to inline, a snapshot of its
 own, gathered of its register code alone, nothing of it lowered, its calls
-asked so in turn as deep as the builder inlines (`ssa.MaxInlineDepth`; a
+asked so in turn as deep as the builder inlines (`ssa.InlineDepth`; a
 snapshot that deep is asked no inline site's question). A callee that has
 learned nothing is gathered of an entry made for the snapshot
 (`jitLearnedScratch`), which the finish adopts as the function's where a
@@ -3544,7 +3544,7 @@ constructor (`call_w`, `call_method_w`, `new_w`), or a call in tail position
 (`jitRegCallOp`), of one function -- the one
 its site's cache holds and its code learned it calls, no other, not checked
 by its code; of several, see below -- that runs register code native callers may call, not the
-caller itself, nor an arrow, is offered with its register code lowered for
+calling frame's own function, nor an arrow, is offered with its register code lowered for
 an inlined frame (`LowerRegInline`, `jitRegFeedback`'s `Inline`,
 `ssa.InlineSite`'s `Window`), asked by its own register feedback, what its
 sites' caches have seen added first (`jitRegSeenFeedback`), the root's keep
@@ -3599,7 +3599,12 @@ through its link, as a call whose feedback met too many functions is
 (`jitRegPolyMissed`). Learned as any other guard's failure, the call had
 been built generic, Go making it at every turn. In an inlined callee,
 whose guards Go finishes the frames of, the last check is a host exit at
-the call, Go making it.
+the call, Go making it; one that met a function none of those the callee's
+code learned for the call is (`jitRegInlineLeft`'s `callMiss`) is a check's
+failure, the owner's code invalid as at a guard of its own, the callee's own
+code learning the function where it meets it. Counted against inlining
+the callee instead, a recursion's levels whose code inlined it had left at
+each call of it until the last returned.
 
 **Calls from inlined frames.** A callee's every call is inlined in it,
 made natively by an instruction of its own, or left to an exit seldom
@@ -3611,8 +3616,41 @@ as a root's call's is: its checks, failing, leave the inlined level as any
 of its exits does, Go finishing its frame (`InlineState`). Such a callee
 had not been inlined at all -- DeltaBlue's `OrderedCollection` methods,
 each a push, a pop or a `new Array` -- and its caller called it natively.
-A call of a function from an inlined frame is not made yet: the callee is
-refused.
+So is a call of a function that runs register code native callers call
+(`frameCallable`): a plain call, a method's, a construction of a base
+constructor, as V8's inlined frame calls another function. Its callee's
+window is past the inlined frames' slots, which the frame takes for them
+(`ssa.Func`'s `InlineCallsEnd`), and it runs in the context as many past
+the next as the frame it is made from is inlined deep (`mir`'s
+`callSkip`), as the interpreter's callee would run that many frames deeper,
+so that the frame limit is met at the interpreter's depth; the call marks
+the contexts between as the inlined frames' levels (`abi.LiveSkip`), moves
+to the last of them before it jumps to the callee's entry and back to its
+own as the callee returns there. Its state describes the inlined frames it
+is made from (`abi.CallState`'s `Inlines`, the innermost's kind
+`abi.ExitCalled`), and an object their slots name is made (escape.go's
+`inlineCallState`): Go makes their frames of it while the callee is under
+way, written from the state without expanding it (`jit.CallSlots`,
+`jitRegCallFrames`) -- below a native callee's level it finishes, below
+the calling level of a call of Go put off (`jitRegMakeLazy`) -- frames that
+only show the levels to a stack trace and count toward the depth; and,
+where it finishes the caller from the call (its code invalid, or the callee
+threw), the expanded state describes them in those contexts as an exit's
+would (`jit.ExpandCall`), and Go finishes them as an exit's
+(`jitRegInlined`), the innermost with the callee's answer, the caller's call
+with the outermost's. Go finds a level's callee and caller past the marks
+(`calleeCtxOf`, `callerCtxOf`). A callee with no code native callers call
+Go calls from native code, as from the root's frame, on the frames it makes
+of the call's state (`jitRegGoCallInlined`), the innermost's register code
+and caches the call's: its answer goes to the call's keep cell, or, where it
+threw or left the code invalid, to the exit native code then takes, whose
+innermost frame goes on with it rather than make the call again
+(`jitGoPending`'s `inline`). A context past the deepest, and a function
+none of the call's is, leave the inlined frame, as its exits do. A frame Go
+could not make so is no frame such a call is made
+from (the builder's `noCalls`): a getter's or a setter's, a loop's
+callback's, a closure the root gives, a callee that keeps its arguments or
+reads its maker's this, typed code's, and any frame inlined in one.
 
 Native call descriptions are read-only, shared by repeated asks and builds,
 including from a background snapshot. The builder copies a description
@@ -3630,7 +3668,15 @@ exposes are inlined too; and past it small callees, of 30 bytes or less
 with the callees inlined in them (`maxInlineSmall`,
 `max_inlined_bytecode_size_small`), counted apart, up to 30,000 of them
 (`maxInlineSmallTotal`, `max_inlined_bytecode_size_small_total`), as
-deep as `maxInlineDepth` (`ssa`'s `inlineBudget`). At a call that is
+deep as `maxInlineDepth` (`ssa`'s `inlineBudget`): a callee is inlined in
+a frame inlined fewer than 50 deep, V8's `kMaxDepthForInlining`, the bound
+on its nesting that keeps inlining finite -- a tool may lower it for a
+measure (`ssa.InlineDepthLimit`, v8bench's `V8BENCH_JITDEPTH`). A recursion
+is refused only where it is direct, a callee the function of the frame
+calling it, as V8's JSInliningHeuristic refuses it: an indirect one,
+f() -> g() -> f(), the compiled function among them, is inlined as deep as
+the bounds allow, its calls past them made natively from the inlined
+frames. At a call that is
 given a number no small integer is, or gives its result to arithmetic, a
 callee of 75 bytes or less by its own size is small too
 (`maxInlineSmallNumbers`,

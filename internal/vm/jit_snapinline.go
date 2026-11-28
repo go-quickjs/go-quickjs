@@ -251,7 +251,10 @@ func jitInlineTarget(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRe
 		// natively, never inlined.
 		return pre, false
 	}
-	if cl.fn == q.fn || cl.fn == src.rootFn() || src.noInlined(cl.fn) {
+	if cl.fn == q.fn || src.noInlined(cl.fn) {
+		// Direct recursion, f() -> f(), is not inlined; an indirect one,
+		// f() -> g() -> f(), the compile's own function among them, is, as
+		// deep as the build inlines.
 		return pre, false
 	}
 	if jitRegCallColdOf(src, l, pc, rpc, cl) {
@@ -561,7 +564,7 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, site ssa.CallSite, argc int) (ssa.InlineSite, bool) {
 	cl, o := x.cb, x.cbObj
 	byCode := x.byCode || site.ByCode != 0
-	if site.ArrowThis || cl.fn == q.fn || cl.fn == src.rootFn() || src.noInlined(cl.fn) ||
+	if site.ArrowThis || cl.fn == q.fn || src.noInlined(cl.fn) ||
 		cl.fn.CoerceThis && cl.fn.UsesThis && cl.fn.Kind != bytecode.KindArrow || src.cbLeft(i, x) {
 		return ssa.InlineSite{}, false
 	}
@@ -727,7 +730,7 @@ func (q *jitCallCtx) madeInline(src jitInlineSrc, t *closure) (ssa.InlineSite, b
 		return ssa.InlineSite{}, false
 	}
 	if rc == nil || !rc.Wide || fn.Async || fn.Generator || fn.HasDirectEval ||
-		fn == q.fn || fn == src.rootFn() || src.noInlined(fn) {
+		fn == q.fn || src.noInlined(fn) {
 		return ssa.InlineSite{}, false
 	}
 	// One that keeps its arguments only to read them by index and count

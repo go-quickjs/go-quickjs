@@ -1876,8 +1876,8 @@ compile headroom.
   three, and recursion refused only where it is direct. A callee had
   been inlined only where every call in it was inlined too, which kept
   DeltaBlue's `OrderedCollection` methods and Richards' and RayTrace's
-  targets out of their callers; the first step, the built-ins, has
-  landed.
+  targets out of their callers; both steps, the built-ins and the
+  functions, have landed.
 - **Gain:** the composite +5 / +8 / +11%; at the middle DeltaBlue 1.33x,
   EarleyBoyer 1.44x with stage 3, Richards 1.12x, NavierStokes and Crypto
   1.07x. Polymorphic inlining alone is +2.5 to 5%; the rest is the loops
@@ -1914,7 +1914,13 @@ compile headroom.
   not met deoptimizing the code and learned as its target, past four
   the call made natively from then on (internal/jit/README.md,
   "Inlining"); the asm.js table kernel's four table functions are
-  inlined so. Calls from inlined frames to come.
+  inlined so. Built, to be timed: calls made natively from inlined
+  frames, of frameless built-ins and of functions, a function's callee
+  run as many contexts further on as the frame is inlined deep, the
+  frames it is made from described by the call's state for Go to make
+  (internal/jit/README.md, "Inlining", "Calls from inlined frames"); the
+  depth at V8's nesting bound, 50 frames, not three; recursion refused
+  only where it is direct.
   Kept as an interim: a callee its native caller calls often, at least
   0.05 of the caller's invocations, is compiled at once for it
   (`jitRegCalledOften`), not by its own budget. It is kept for the shape

@@ -53,10 +53,10 @@ import (
 const jitInlineMethods uint64 = 1<<snapInline | 1<<snapInlineTargets | 1<<snapForEach | 1<<snapCalledClosure
 
 // jitSnapInlineDepth is how deep in callees a snapshot's inline sites are
-// asked: as deep as the builder inlines (ssa.MaxInlineDepth), whose most
+// asked: as deep as the builder inlines (ssa.InlineDepth), whose most
 // deeply inlined callees it asks no inline site's question
 // (jitInlineData's deep).
-const jitSnapInlineDepth = ssa.MaxInlineDepth
+func jitSnapInlineDepth() int { return ssa.InlineDepth() }
 
 func init() {
 	jitSnapDerived |= jitInlineMethods
@@ -384,7 +384,7 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 	if w.eager != jitWalkDerived {
 		return
 	}
-	if s.depth >= jitSnapInlineDepth {
+	if s.depth >= jitSnapInlineDepth() {
 		// As deep as the builder inlines: none of its inline sites asked.
 		d.deep = true
 		return
@@ -506,7 +506,7 @@ func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
 	root := s.root
 	w := root.d.walk
 	n := w.fact(r, root, cl)
-	if n.taken || n.rc == nil || cl.fn == w.rootFn {
+	if n.taken || n.rc == nil {
 		return
 	}
 	k := root.fb.keep()

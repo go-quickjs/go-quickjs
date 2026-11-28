@@ -1373,6 +1373,12 @@ type Func struct {
 	// Go makes the objects of: 0 for none. The frame takes them, as it
 	// takes its loops' slots (LoopsEnd), its callees' frames past them.
 	HomesEnd int
+	// InlineCallsEnd is the slot past the inlined frames native calls of
+	// functions are made from (the builder's frameCall): the frame takes
+	// them too, so that such a call's callee's window, at the VM's
+	// stack's top, is past the slots Go writes their frames to. 0 for
+	// none.
+	InlineCallsEnd int
 	// FrameRoom is the room in slots past the operands' first that the
 	// code's exits write the inlined frames and the loops' slots to, and
 	// FrameLevels the contexts past its own they make them in, which the
