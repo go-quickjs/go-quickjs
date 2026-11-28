@@ -3237,11 +3237,17 @@ func (c *a64Compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int,
 	c.a.Bind(notArrow)
 	c.movImm(a64B, abi.LinkCoerce)
 	c.a.Tst(a64A, a64B, true)
-	if site.Method {
+	if site.Method || site.Forward {
+		// As amd64's: a forwarding call's receiver is x of f.apply(x,
+		// arguments).
+		recv := v.Args[0]
+		if site.Forward {
+			recv = v.Args[2]
+		}
 		object := c.a.NewLabel()
 		c.a.BCond(arm64.EQ, object)
 		c.movImm(a64B, c.enc.Object)
-		c.a.Cmp(c.gpr(v.Args[0], a64A), a64B, true)
+		c.a.Cmp(c.gpr(recv, a64A), a64B, true)
 		c.a.BCond(arm64.NE, miss)
 		c.a.Bind(object)
 	} else {
@@ -4240,7 +4246,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	checked := c.a.NewLabel()
 	// As amd64's: past its sites, any other function (genericCheck).
 	gen := generic && c.callSkip == 0 && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
-		!site.Literal && !site.Forward && vs == 16 && c.enc.HintSlotSize == 32
+		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	// As amd64's: a call of one function writes its operands where the
 	// callee has them, unrecorded.
 	direct, ops := len(sites) == 1 && !gen && !site.ArrowThis && !site.FrameArgs && !site.Forward && (site.ThisSlot < 0 || site.Method || site.Pool != 0 || site.Super || site.PlainThis), calleeSlot
@@ -4833,6 +4839,13 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		// As amd64's: its frame made as its link says.
 		setupGen := func() {
 			c.callFrame(locals, tmp)
+			if win && site.Forward {
+				// As amd64's (genWindowForward).
+				c.genWindowForward(locals, calleeCtx, top, tmp, high2)
+				c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
+				c.a.Adr(a64CallRet, back)
+				return
+			}
 			if win {
 				// As amd64's (genWindowSetup).
 				c.genWindowSetup(site, locals, calleeCtx, top, tmp, high2)
@@ -5601,6 +5614,62 @@ func (c *a64Compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b, u ar
 	}
 	c.a.B(done)
 	c.a.Bind(arrow)
+	c.a.Load(b, a64Ctx, abi.OffCallThis)
+	c.a.Load(a, b, c.enc.NumOffset)
+	c.a.Store(locals, vs+c.enc.NumOffset, a)
+	c.a.Load(a, b, c.enc.RefOffset)
+	c.a.Store(locals, vs+c.enc.RefOffset, a)
+	c.a.Bind(done)
+}
+
+// genWindowForward is amd64's: a generic call's f.apply(x, arguments), its
+// parameters the frame's arguments, read from its context's Args, as its
+// link says. It uses ctx, a, b, u and a64A.
+func (c *a64Compiler) genWindowForward(locals, ctx, a, b, u arm64.Reg) {
+	vs := int32(c.enc.ValueSize)
+	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
+	loop, undef, next, filled := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(a64A, 0)
+	c.a.Bind(loop)
+	c.a.Load(b, a64CallLink, c.enc.LinkParams)
+	c.a.AddImm(u, a64A, 2, true)
+	c.a.Cmp(u, b, true)
+	c.a.BCond(arm64.HS, filled)
+	c.a.ShiftImm(arm64.Lsl, a, a64A, 4, true)
+	c.a.Op(arm64.Add, a, a, locals, true)
+	c.a.Load(b, a64Ctx, abi.OffArgc)
+	c.a.Cmp(a64A, b, true)
+	c.a.BCond(arm64.HS, undef)
+	c.a.ShiftImm(arm64.Lsl, b, a64A, 4, true)
+	c.a.Op(arm64.Add, b, b, a64Ctx, true)
+	c.a.Load(u, b, abi.OffArgs+num)
+	c.a.Store(a, 2*vs+c.enc.NumOffset, u)
+	c.a.Load(u, b, abi.OffArgs+ref)
+	c.a.Store(a, 2*vs+c.enc.RefOffset, u)
+	c.a.B(next)
+	c.a.Bind(undef)
+	c.movImm(u, c.enc.Undefined)
+	c.a.Store(a, 2*vs+c.enc.NumOffset, u)
+	c.a.Store(a, 2*vs+c.enc.RefOffset, arm64.ZR)
+	c.a.Bind(next)
+	c.a.AddImm(a64A, a64A, 1, true)
+	c.a.B(loop)
+	c.a.Bind(filled)
+	notail := c.a.NewLabel()
+	c.a.Load(ctx, a64Ctx, abi.OffNext)
+	c.a.Load(a, a64CallLink, c.enc.LinkFlags)
+	c.movImm(b, abi.LinkTail)
+	c.a.Tst(a, b, true)
+	c.a.BCond(arm64.EQ, notail)
+	c.movImm(a, 1)
+	c.a.Store(ctx, abi.OffTailFrame, a)
+	c.a.Store(ctx, abi.OffFrameThis, arm64.ZR)
+	c.a.Bind(notail)
+	done := c.a.NewLabel()
+	c.a.Load(a, a64CallLink, c.enc.LinkFlags)
+	c.movImm(b, abi.LinkArrow)
+	c.a.Tst(a, b, true)
+	c.a.BCond(arm64.EQ, done)
 	c.a.Load(b, a64Ctx, abi.OffCallThis)
 	c.a.Load(a, b, c.enc.NumOffset)
 	c.a.Store(locals, vs+c.enc.NumOffset, a)

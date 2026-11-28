@@ -3309,7 +3309,16 @@ its function f only where a callee reads it, as a plain call's
 (`mir`'s `windowForward`), which a function that forwards has there -- given
 at its entry from Go, or by its native caller -- so that prototype.js's
 `Class.create` constructors, as Octane's RayTrace makes every object, are
-constructed natively, their forwarding call native too. Any other f is Go's
+constructed natively, their forwarding call native too. Past as many
+functions as it calls natively, register code's forwarding call calls any
+other function through its link, as a generic call does (`genericCheck`):
+its parameters, as many as its link says, the frame's arguments
+(`mir`'s `genWindowForward`), as V8's `CallForwardVarargs` of a target
+its feedback has not seen goes through the generic `Call` builtin -- each
+initialize past its four had been Go's, Class.create's forwarder in
+RayTrace calling Go some 100 times a run. Any other f -- a function a
+generic call does not make, one with no code yet, more arguments than the
+context holds -- is Go's
 from native code (`jitRegForwardMade`), from the arguments in the context:
 `Array.apply(null, arguments)` without a frame (`jitForwardPlain`). A method
 call of the realm's `Function.prototype.call`, `G.call(x, ...)` --

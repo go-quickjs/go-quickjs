@@ -976,8 +976,11 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		}
 		if sites := q.callSites(pc, w, 2, false); len(sites) != 0 {
 			if l := q.src.learned(); l != nil && jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
-				// As many as it calls natively: any other Go's.
+				// As many as it calls natively: any other through its link
+				// (ssa.CallSite's Generic), as a call's, register code's
+				// (mir's genWindowForward), or Go's.
 				sites[0].Generic = true
+				sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
 			}
 			return sites
 		}

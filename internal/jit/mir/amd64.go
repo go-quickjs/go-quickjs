@@ -1754,8 +1754,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	growUsed := false
 	// Past its sites, any other function, through its link
 	// (genericCheck).
+	// A forwarding call's too, register code's (genWindowForward).
 	gen := generic && c.callSkip == 0 && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
-		!site.Literal && !site.Forward && vs == 16 && c.enc.HintSlotSize == 32
+		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	// A call of one function has its operands -- the function, the
 	// receiver, the arguments -- written straight where the callee has
 	// them (directOperand), not recorded: Go never reads them, as a callee
@@ -2422,6 +2423,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// link says, read from its link at run time.
 		setupGen := func() {
 			c.callFrame(locals, frameInX)
+			if win && site.Forward {
+				// f.apply(x, arguments)'s (genWindowForward).
+				c.genWindowForward(locals, calleeCtx, top, tmp)
+				c.a.Load(callClosure, regCtx, abi.OffCallClosure)
+				c.a.LeaLabel(callRet, back)
+				return
+			}
 			if win {
 				// Register code's (genWindowSetup).
 				c.genWindowSetup(site, locals, calleeCtx, top, tmp)
@@ -6473,10 +6481,16 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 	c.arrowBound(scratchC, scratchB, miss, notArrow)
 	c.a.Bind(notArrow)
 	c.a.OpImm(amd64.And, scratchA, abi.LinkCoerce, true)
-	if site.Method {
+	if site.Method || site.Forward {
+		// A method call's receiver, or a forwarding call's, x of
+		// f.apply(x, arguments): an object needs no coercing.
+		recv := v.Args[0]
+		if site.Forward {
+			recv = v.Args[2]
+		}
 		object := c.a.NewLabel()
 		c.a.Jcc(amd64.CondE, object)
-		c.cmpWord(c.gpr(v.Args[0], scratchA), c.enc.Object)
+		c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
 		c.a.Jcc(amd64.CondNE, miss)
 		c.a.Bind(object)
 	} else {
@@ -7540,6 +7554,68 @@ func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Re
 	}
 	c.a.Jmp(done)
 	c.a.Bind(arrow)
+	c.a.Load(b, regCtx, abi.OffCallThis)
+	c.a.Load(a, b, c.enc.NumOffset)
+	c.a.Store(locals, vs+c.enc.NumOffset, a)
+	c.a.Load(a, b, c.enc.RefOffset)
+	c.a.Store(locals, vs+c.enc.RefOffset, a)
+	c.a.Bind(done)
+}
+
+// genWindowForward is windowForward for a generic call (ssa.CallSite's
+// Generic) of register code's f.apply(x, arguments), its callee's window at
+// locals, its function and receiver written, its link in callLink: what its
+// link says of the function, read at run time, as genWindowSetup reads it
+// -- its parameters, past the window's function and receiver (LinkParams),
+// the frame's arguments, as many as its context's Argc says, read from its
+// Args, undefined past them; whether its calls in tail position may give
+// its frame up; an arrow's receiver the this it captured -- as V8's
+// CallForwardVarargs of a function its feedback has not seen copies its
+// caller's arguments to its frame and calls it through the generic Call. A
+// function that keeps its arguments is none a generic call makes
+// (abi.LinkNotGeneric). Plain stores, as forwardArgs' are. It uses ctx, a,
+// b and scratchA.
+func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
+	vs := int32(c.enc.ValueSize)
+	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
+	loop, undef, next, filled := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(scratchA, 0)
+	c.a.Bind(loop)
+	c.a.Lea(b, scratchA, 2)
+	c.a.CmpMem(b, callLink, c.enc.LinkParams, true)
+	c.a.Jcc(amd64.CondAE, filled)
+	c.a.MovRR(a, scratchA)
+	c.a.ShiftImm(amd64.Shl, a, 4, true)
+	c.a.Op(amd64.Add, a, locals, true)
+	c.a.CmpMem(scratchA, regCtx, abi.OffArgc, true)
+	c.a.Jcc(amd64.CondAE, undef)
+	c.a.MovRR(b, scratchA)
+	c.a.ShiftImm(amd64.Shl, b, 4, true)
+	c.a.Op(amd64.Add, b, regCtx, true)
+	c.a.Load(ctx, b, abi.OffArgs+num)
+	c.a.Store(a, 2*vs+c.enc.NumOffset, ctx)
+	c.a.Load(ctx, b, abi.OffArgs+ref)
+	c.a.Store(a, 2*vs+c.enc.RefOffset, ctx)
+	c.a.Jmp(next)
+	c.a.Bind(undef)
+	c.storeImm(a, 2*vs+c.enc.NumOffset, c.enc.Undefined, b)
+	c.storeImm(a, 2*vs+c.enc.RefOffset, 0, b)
+	c.a.Bind(next)
+	c.a.OpImm(amd64.Add, scratchA, 1, true)
+	c.a.Jmp(loop)
+	c.a.Bind(filled)
+	notail := c.a.NewLabel()
+	c.a.Load(ctx, regCtx, abi.OffNext)
+	c.a.Load(a, callLink, c.enc.LinkFlags)
+	c.a.OpImm(amd64.And, a, abi.LinkTail, true)
+	c.a.Jcc(amd64.CondE, notail)
+	c.storeImm(ctx, abi.OffTailFrame, 1, a)
+	c.storeImm(ctx, abi.OffFrameThis, 0, a)
+	c.a.Bind(notail)
+	done := c.a.NewLabel()
+	c.a.Load(a, callLink, c.enc.LinkFlags)
+	c.a.OpImm(amd64.And, a, abi.LinkArrow, true)
+	c.a.Jcc(amd64.CondE, done)
 	c.a.Load(b, regCtx, abi.OffCallThis)
 	c.a.Load(a, b, c.enc.NumOffset)
 	c.a.Store(locals, vs+c.enc.NumOffset, a)
