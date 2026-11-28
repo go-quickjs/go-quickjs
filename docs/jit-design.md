@@ -2001,7 +2001,12 @@ compile headroom.
   callees fit, 314 to 384 a run on Box2D), a snapshot node holding only
   what a build reads (some 20 KB a node now), and the walk's second
   half. The redundancy work's optimize savings are counted beside these
-  at the stage's end.
+  at the stage's end. The first is done: a call made too seldom to
+  inline (min_inlining_frequency) is no longer asked what it would
+  inline, now that an answer no longer depends on which question came
+  first; Typescript's on-the-spot run asks Inline 6,101 times rather
+  than 12,674 and InlineTargets 1,510 rather than 6,327, with the same
+  code.
 
 ### Stage 5: the baseline tier
 

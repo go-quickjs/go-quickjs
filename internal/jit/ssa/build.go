@@ -5858,14 +5858,18 @@ func (b *builder) askCall(pc int) (inlineAsked, bool) {
 // budget holds it (inlineQueue), as V8 offers the calls of a callee it
 // inlines as candidates in turn: unless its callee is small, inlined at
 // once, as V8's is (js-inlining-heuristic.cc 315-324), or it is made too
-// seldom, which is never inlined (min_inlining_frequency, 286-296). A
+// seldom, which is never inlined (min_inlining_frequency, 300-306). A
 // call native code makes from no inlined frame -- a forward, a call of Go
 // -- is inlined now, or fr is refused.
 func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool) {
+	freq, known := b.callFrequency(pc)
+	cold := known && freq < minInliningFrequency
+	if cold && b.frameCall(fr, pc) {
+		// Made natively whatever the feedback would inline: not asked.
+		return nil, true
+	}
 	k, asked := b.askCall(pc)
 	if asked {
-		freq, known := b.callFrequency(pc)
-		cold := known && freq < minInliningFrequency
 		if (cold || !b.smallCandidate(&k, pc, total)) && b.frameCall(fr, pc) {
 			if !cold && (k.ok || len(k.poly) != 0) {
 				b.queue.offer(inlineCandidate{parent: fr, pc: int32(pc), k: k, freq: freq,
@@ -5875,11 +5879,11 @@ func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool
 			return nil, true
 		}
 	}
-	var known *inlineAsked
+	var site *inlineAsked
 	if asked {
-		known = &k
+		site = &k
 	}
-	child, ok := b.inlineSiteAt(pc, total, known)
+	child, ok := b.inlineSiteAt(pc, total, site)
 	if !ok && b.frameCall(fr, pc) {
 		return nil, true
 	}
@@ -7903,6 +7907,14 @@ func (b *builder) plan() error {
 		}
 		k := &asked[pc]
 		_, isAccessor := b.accessor(pc)
+		if p.Code[pc].Op != ir.Host && !isAccessor {
+			continue
+		}
+		if k.freq, k.known = b.siteFrequency(pc); k.known && k.freq < minInliningFrequency {
+			// Made too seldom to inline whatever the feedback would
+			// inline (inlineSiteAt): not asked.
+			continue
+		}
 		if pc0, ok := b.called[pc]; ok {
 			k.site, k.ok = b.calledSite(pc, pc0)
 		} else if b.fb != nil && p.Code[pc].Op == ir.Host && !isAccessor && !b.fb.Generic(pc) {
@@ -7915,7 +7927,6 @@ func (b *builder) plan() error {
 			// Nothing to inline (inlineSiteAt).
 			continue
 		}
-		k.freq, k.known = b.siteFrequency(pc)
 		k.size = int32(k.totalSize(b.accessor(pc)))
 		b.queue.push(inlineCandidate{pc: int32(pc), loops: k.loops, small: b.smallCandidate(k, pc, &total),
 			construct: k.ok && k.site.Construct, freq: k.frequency(), size: k.size})
