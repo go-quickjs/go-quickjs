@@ -3920,6 +3920,14 @@ func TestJITSSAInline(t *testing.T) {
 		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
 		return jitClosureCodeForTest(r, cl)
 	}
+	method := func(name string) uintptr {
+		v, err := r.Run(compileForTest(t, `T.prototype.`+name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uintptr(unsafe.Pointer(v.Object().fn().closure))
+	}
+	oldHeld := method("isHeld")
 	// What count's last compile inlined (ssa.Func's Inlined), which
 	// register code's entry does not keep as the stack form's does.
 	var inlined []uintptr
@@ -3950,26 +3958,20 @@ func TestJITSSAInline(t *testing.T) {
 			}
 		}
 	}
-	// isHeld, replaced, is called natively instead; plus stays inlined.
+	// isHeld, replaced, is inlined with the one it replaced; plus stays
+	// inlined.
 	e := entry("count")
 	// Register code's call of isHeld, having met both functions, is
-	// polymorphic, which its compile does not inline (no notInline
-	// mark, which the stack form's leaves at an inlined call that
-	// left): the compile inlines plus alone, and calls the new isHeld
-	// natively.
-	method := func(name string) uintptr {
-		v, err := r.Run(compileForTest(t, `T.prototype.`+name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return uintptr(unsafe.Pointer(v.Object().fn().closure))
-	}
+	// polymorphic: the compile inlines each behind a check of its
+	// function (ssa's inlinePoly), the new isHeld learned as the call's
+	// target, and plus as before: three callees inlined, each learned.
 	isHeld, plus := method("isHeld"), method("plus")
-	if e == nil || len(e.inlines) != 2 || !slices.Equal(inlined, []uintptr{plus}) ||
+	if e == nil || len(e.inlines) != 3 || len(inlined) != 3 || !slices.Contains(inlined, plus) ||
+		!slices.Contains(inlined, isHeld) || !slices.Contains(inlined, oldHeld) ||
 		!slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool {
 			return x.pc == e.inlines[0].pc && uintptr(unsafe.Pointer(x.cl)) == isHeld
 		}) || len(e.failed) != 0 {
-		t.Fatalf("count was not inlined, then compiled again calling isHeld natively: inlines %#x (isHeld %#x, plus %#x); %+v", inlined, isHeld, plus, e)
+		t.Fatalf("count was not inlined, then compiled again inlining both isHelds: inlines %#x (isHeld %#x, before %#x, plus %#x); %+v", inlined, isHeld, oldHeld, plus, e)
 	}
 }
 
@@ -6812,9 +6814,12 @@ func TestJITSSANoExitsWhileMarking(t *testing.T) {
 	}
 }
 
-// A call that calls several functions calls each natively, up to
-// jitCallTargets, as V8's polymorphic call feedback does: one more leaves
-// for Go. A callee with no loop is compiled as any function is
+// A call that calls several functions inlines each behind a check of its
+// function, up to jitCallTargets, as V8's polymorphic call feedback does
+// (ssa's inlinePoly): no call made, natively or by Go. One more
+// deoptimizes the code once, and the call, of more functions than the most
+// inlined at once, is made natively from then on (jitRegPolyMissed), to
+// each of the four it knows and through its link to the fifth. A callee with no loop is compiled as any function is
 // (compile.LowerReg), for Go to enter and native callers both; leaf's
 // calls keep it from being inlined. One that leaves native code on too
 // many of its calls (jitUnwindShare) is called by Go
@@ -6845,7 +6850,8 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 		function drive(n){let t=0;for(let i=0;i<n;i++)t=(t+two(4,i))|0;return t}
 		var four=[new A(1),new B(2),new C(3),new D],five=[new A(4),new B(5),new C(6),new D,new E],lo={c:0};`
 	src := `[poly(four,400),useLeaf(lo,300),useLeave(300),drive(64)].join()`
-	rounds := []string{src, src, src, src, `[poly(five,400),poly(four,40),drive(64)].join()`}
+	fives := `[poly(five,400),poly(four,40),drive(64)].join()`
+	rounds := []string{src, src, src, src, fives, fives, fives, fives}
 	want := newTestRuntime(t, Config{})
 	defer func() { want.Close(); want.ReleaseClosed() }()
 	r := jitRuntimeForTest(t, Config{JIT: true})
@@ -6870,9 +6876,9 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 			}
 			return n
 		}
-		var polyCalls, leafHosts uint64
-		if i == 3 {
-			polyCalls, leafHosts = calledNatively(), entry("useLeaf").ssaStats.hosts
+		var polyCalls, leafHosts, polyHosts uint64
+		if i == 3 || i == len(rounds)-1 {
+			polyCalls, leafHosts, polyHosts = calledNatively(), entry("useLeaf").ssaStats.hosts, entry("poly").ssaStats.hosts
 		}
 		unwound := r.jitState().unwound
 		gv, err := r.Run(compileForTest(t, src))
@@ -6883,8 +6889,8 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
-			if n := calledNatively() - polyCalls; len(entry("poly").nativeCalls) != 4 || n != 400 {
-				t.Fatalf("poly called its four callees natively %d times of 400", n)
+			if n, h := calledNatively()-polyCalls, entry("poly").ssaStats.hosts-polyHosts; len(entry("poly").nativeCalls) != 4 || n != 0 || h != 0 {
+				t.Fatalf("poly called its four callees natively %d times of 400, left native code %d times; want them inlined", n, h)
 			}
 			// A function with no loop is compiled as any other
 			// (compile.LowerReg), not for native callers alone.
@@ -6897,6 +6903,14 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 			}
 			if r.jit.unwound == unwound {
 				t.Fatal("two's calls never left native code")
+			}
+		}
+		if i == len(rounds)-1 {
+			// The fifth learned: every call native, five's 400 and four's
+			// 40, the fifth's through its link.
+			e := entry("poly")
+			if n, h := calledNatively()-polyCalls, e.ssaStats.hosts-polyHosts; len(e.notInline) != 1 || n != 440 || h != 0 {
+				t.Fatalf("poly, past four functions, called its callees natively %d times of 440, left native code %d times; not inlined at %v", n, h, e.notInline)
 			}
 		}
 	}

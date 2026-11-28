@@ -16,14 +16,13 @@ const polySetup = `
 `
 
 // A call that met more than one function while it settled is polymorphic,
-// as V8's feedback has it: made natively to each, not inlined for the one
-// it met last, which would leave native code at every call of the other.
-// What the code's last compile inlined is what it is asked (inlinedAt):
-// the entry's list of inlined calls (jitInline's) keeps the sites earlier
-// compiles inlined, where they are counted, and a runtime that compiles at
-// the first call, as this one does, compiles poly before the call has met
-// dbl, inlining inc for that compile.
-func TestJITPolymorphicCallNotInlined(t *testing.T) {
+// as V8's feedback has it: each function inlined behind a check of it
+// (ssa's inlinePoly), not the one it met last alone, which would leave
+// native code at every call of the other. What the code's last compile
+// inlined is what it is asked (jitBuiltForTest): a runtime that compiles
+// at the first call, as this one does, compiles poly before the call has
+// met dbl, inlining inc alone for that compile, and again once it has.
+func TestJITPolymorphicCallInlined(t *testing.T) {
 	built := jitBuiltIfRegForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -34,12 +33,16 @@ func TestJITPolymorphicCallNotInlined(t *testing.T) {
 	}
 	r := jitAgreesForTest(t, polySetup, rounds...)
 	e := jitCodeEntryNamedForTest(r, "poly")
-	inlinedAt, _, ok := jitInlinedAtForTest(r, built, "poly")
+	var facts jitBuiltFacts
+	ok := false
+	if re := jitRegEntryNamedForTest(r, "poly"); re != nil {
+		facts, ok = built.of(re.fnForTest())
+	}
 	if e == nil || !ok {
 		t.Fatalf("poly is not compiled: %+v", e)
 	}
-	if inlinedAt != 0 {
-		t.Errorf("poly's code inlines its polymorphic call: inlined at %v", inlinedAt)
+	if facts.inlinedAt != 1 || facts.inlined != 2 {
+		t.Errorf("poly's code inlines %d calls, %d callees; want its polymorphic call, both its functions", facts.inlinedAt, facts.inlined)
 	}
 	targets := 0
 	for _, x := range e.nativeCalls {
@@ -48,7 +51,7 @@ func TestJITPolymorphicCallNotInlined(t *testing.T) {
 		}
 	}
 	if targets != 2 {
-		t.Errorf("poly calls %d of inc and dbl natively: %+v", targets, e.nativeCalls)
+		t.Errorf("poly learned %d of inc and dbl as its call's targets: %+v", targets, e.nativeCalls)
 	}
 	before := r.JITStats()
 	if _, err := r.Run(compileForTest(t, `poly(100)`)); err != nil {

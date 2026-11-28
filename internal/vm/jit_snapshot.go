@@ -500,6 +500,7 @@ var jitSnapOps = [...][]ir.Op{
 	snapIntrinsic:      {ir.Host},
 	snapFromCharCode:   {ir.Host},
 	snapInline:         {ir.Host},
+	snapInlineTargets:  {ir.Host},
 	snapStringCell:     {ir.StringConst},
 	snapDefine:         {ir.FieldDefine},
 	snapStringContent:  {ir.StringConst},

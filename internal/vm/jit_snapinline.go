@@ -70,17 +70,17 @@ type jitInlineSrc interface {
 	// global is the realm's global object, a sloppy plain call's receiver.
 	global() Value
 	// kept is the call's native targets at q's program's instruction pc
-	// where they were found ahead (callTargets) -- how many, and the one
-	// where there is one -- what finding them appended put back in q's
-	// source's keep, ok where they were: a snapshot's gather finds them by
-	// register pc, which its derivation takes (jit_snapwalk.go). found
-	// keeps those found, what finding them appended to q's source's keep
-	// past before taken back.
+	// where they were found ahead (callTargets), as found kept them --
+	// put back what finding them appended to q's source's keep -- and
+	// found keeps those it finds; the live state's keep none. A
+	// snapshot's gather finds them by register pc, which its derivation
+	// takes (jit_snapwalk.go).
 	//
-	// Each takes q by value: given its address, an interface's method
-	// would put q on the heap at every ask, the rejected ones' too.
-	kept(q jitCallCtx, pc int) (n int, site ssa.CallSite, o *Object, cl *closure, ok bool)
-	found(q jitCallCtx, pc int, before jitSnapLens, n int, site ssa.CallSite, o *Object, cl *closure)
+	// Each takes q, and found t, by value: given their addresses, an
+	// interface's method would put them on the heap at every ask, the
+	// rejected ones' too.
+	kept(q jitCallCtx, pc int) (jitRegTargets, bool)
+	found(q jitCallCtx, pc int, before jitSnapLens, t jitRegTargets)
 }
 
 // jitInlineLive is the live state of f's function (jitInlineSrc).
@@ -142,17 +142,18 @@ func (l jitInlineLive) cbLeft(_ int, x *jitInline) bool { return x.cbLeft }
 
 func (l jitInlineLive) global() Value { return l.f.fb.r.globalThis }
 
-func (l jitInlineLive) kept(jitCallCtx, int) (int, ssa.CallSite, *Object, *closure, bool) {
-	return 0, ssa.CallSite{}, nil, nil, false
-}
+func (l jitInlineLive) kept(jitCallCtx, int) (jitRegTargets, bool) { return jitRegTargets{}, false }
 
-func (l jitInlineLive) found(jitCallCtx, int, jitSnapLens, int, ssa.CallSite, *Object, *closure) {}
+func (l jitInlineLive) found(jitCallCtx, int, jitSnapLens, jitRegTargets) {}
 
 // jitInlinePre is what Inline's answer at a call decides of its callee
 // before it lowers it (jitInlinePrefix): the call's register pc, argument
 // count and kind, its one native target -- its site, object and closure --
 // and how the callee is lowered and given its arguments.
 type jitInlinePre struct {
+	// pc is the call's instruction in the program asked, or its register
+	// pc where none is (jitInlinePrefix).
+	pc                        int
 	rpc                       int32
 	argc                      int
 	method, construct         bool
@@ -171,20 +172,31 @@ type jitInlinePre struct {
 // callees an answer may take (jit_snapwalk.go): the same decision, the
 // program's instruction a call's own.
 func jitInlinePrefix(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre, ok bool) {
+	pre, t, ok := jitInlineCall(q, pc, src)
+	if !ok || t.n != 1 {
+		return pre, false
+	}
+	return jitInlineTarget(q, src, pre, &t, 0)
+}
+
+// jitInlineCall is what jitInlinePrefix decides of the call at q's
+// program's instruction pc before it looks at its targets, and the
+// targets, t: ok where the call may inline what it calls.
+func jitInlineCall(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre, t jitRegTargets, ok bool) {
 	var w bytecode.RInstr
 	if q.p == nil {
 		if pc < 0 || pc >= len(q.rc.Code) {
-			return pre, false
+			return pre, t, false
 		}
 		w = q.rc.Code[pc]
 	} else {
 		if pc < 0 || pc >= len(q.p.Code) || int(q.p.Origin[pc]) >= len(q.rc.Code) {
-			return pre, false
+			return pre, t, false
 		}
 		var op ir.Op
 		w, op = q.rc.Code[q.p.Origin[pc]], q.p.Code[pc].Op
 		if op != ir.Host || !q.p.Code[pc].Window {
-			return pre, false
+			return pre, t, false
 		}
 	}
 	if w.Op() == bytecode.RApplyArgs {
@@ -192,7 +204,7 @@ func jitInlinePrefix(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre,
 		// frame is an inlined callee's given its call's (fwd), called
 		// natively otherwise.
 		pre.applyArg = true
-		return pre, false
+		return pre, t, false
 	}
 	// A call in tail position (tail_call_w, tail_call_method_w) is inlined
 	// as the ordinary call (jitRegCallOp): the builder guards first that
@@ -202,11 +214,11 @@ func jitInlinePrefix(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre,
 	call := jitRegCallOp(w.Op())
 	method, construct := call == bytecode.RCallMW, call == bytecode.RNewW
 	if call != bytecode.RCallW && !method && !construct {
-		return pre, false
+		return pre, t, false
 	}
 	rpc := int32(q.rpcOf(pc))
 	if int(rpc) < len(q.rc.Marks) && q.rc.Marks[rpc]&bytecode.RMarkTail != 0 {
-		return pre, false
+		return pre, t, false
 	}
 	l := q.src.learned()
 	if l != nil && (slices.Contains(l.notInline, rpc) || slices.Contains(l.genericCalls, rpc)) {
@@ -214,18 +226,27 @@ func jitInlinePrefix(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre,
 		// (jitRegGenericSeen), which an inlined call leaves native code
 		// for: called natively, Go calling that one from native code
 		// (ssa.CallSite's Generic).
-		return pre, false
+		return pre, t, false
 	}
 	argc := int(w.X())
-	n, site, o, cl, kept := src.kept(*q, pc)
+	t, kept := src.kept(*q, pc)
 	if !kept {
-		var t jitRegTargets
 		before := jitSnapLensOf(q.src.keep())
 		q.callTargets(&t, pc, w, argc, method)
-		n, site, o, cl = t.n, t.sites[0], t.objs[0], t.cls[0]
-		src.found(*q, pc, before, n, site, o, cl)
+		src.found(*q, pc, before, t)
 	}
-	if n != 1 || site.ByCode != 0 || site.ArrowThis || site.Via != 0 {
+	pre.pc, pre.rpc, pre.argc, pre.method, pre.construct = pc, rpc, argc, method, construct
+	return pre, t, true
+}
+
+// jitInlineTarget is jitInlinePrefix's decision of the call's k-th
+// target of t, pre what jitInlineCall decided of the call.
+func jitInlineTarget(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRegTargets, k int) (jitInlinePre, bool) {
+	rpc, argc, construct := pre.rpc, pre.argc, pre.construct
+	site, o, cl := t.sites[k], t.objs[k], t.cls[k]
+	pc := pre.pc
+	l := q.src.learned()
+	if site.ByCode != 0 || site.ArrowThis || site.Via != 0 || cl == nil {
 		// One through Function.prototype.call, G.call(x, ...), is called
 		// natively, never inlined.
 		return pre, false
@@ -277,8 +298,8 @@ func jitInlinePrefix(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre,
 			return pre, false
 		}
 	}
-	return jitInlinePre{rpc: rpc, argc: argc, method: method, construct: construct, site: site, o: o, cl: cl,
-		kind: kind, reads: reads, forwards: forwards}, true
+	pre.site, pre.o, pre.cl, pre.kind, pre.reads, pre.forwards = site, o, cl, kind, reads, forwards
+	return pre, true
 }
 
 // jitInlineOf is Inline's answer at the program's instruction pc of q's
@@ -295,6 +316,61 @@ func jitInlineOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.InlineSite, bool)
 	if !ok {
 		return ssa.InlineSite{}, false
 	}
+	return jitInlineSiteOf(q, src, pre)
+}
+
+// jitInlineTargetsOf is InlineTargets' answer at the program's instruction
+// pc of q's function, from what src and q's source have: at a plain call
+// or a method's of from two to four functions, each of which Inline would
+// inline were it the only one (jitInlineTarget), the InlineSite of each,
+// in the order of the call's targets; nil where any is not, or it is a
+// construction or a call that hands on or reads its arguments.
+func jitInlineTargetsOf(q *jitCallCtx, pc int, src jitInlineSrc) []ssa.InlineSite {
+	pres, n, ok := jitInlinePolyPrefixes(q, pc, src)
+	if !ok {
+		return nil
+	}
+	sites := make([]ssa.InlineSite, 0, n)
+	for _, pre := range pres[:n] {
+		in, ok := jitInlineSiteOf(q, src, pre)
+		if !ok {
+			return nil
+		}
+		sites = append(sites, in)
+	}
+	return sites
+}
+
+// jitInlinePolyPrefixes is what InlineTargets' answer at the program's
+// instruction pc of q's function decides of each of the call's targets
+// before it lowers them (jitInlineTarget): ok where every one may be
+// inlined.
+func jitInlinePolyPrefixes(q *jitCallCtx, pc int, src jitInlineSrc) (pres [jitCallTargets]jitInlinePre, n int, ok bool) {
+	pre, t, ok := jitInlineCall(q, pc, src)
+	return jitInlinePolyOf(q, src, pre, &t, ok)
+}
+
+// jitInlinePolyOf is jitInlinePolyPrefixes of a call jitInlineCall
+// decided, pre, its targets t, ok where it may inline: the first n of
+// pres, by value, so that a call refused allocates nothing.
+func jitInlinePolyOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRegTargets, ok bool) (pres [jitCallTargets]jitInlinePre, n int, _ bool) {
+	if !ok || t.n < 2 || t.n > jitCallTargets || pre.construct {
+		return pres, 0, false
+	}
+	for k := range t.n {
+		p, ok := jitInlineTarget(q, src, pre, t, k)
+		if !ok || p.reads || p.forwards || p.site.Callee == 0 {
+			return pres, 0, false
+		}
+		pres[k] = p
+	}
+	return pres, t.n, true
+}
+
+// jitInlineSiteOf is the InlineSite of the target pre decided
+// (jitInlineTarget): its program lowered, its feedback made, what it reads
+// by address kept.
+func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.InlineSite, bool) {
 	rpc, argc, method, construct := pre.rpc, pre.argc, pre.method, pre.construct
 	site, o, cl, kind, reads, forwards := pre.site, pre.o, pre.cl, pre.kind, pre.reads, pre.forwards
 	l := q.src.learned()

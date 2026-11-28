@@ -3793,6 +3793,10 @@ type builder struct {
 	// startPoll is register code's start's poll, where a call enters it
 	// (OpPoll), which the frame room is checked after (roomAtStart).
 	startPoll *Value
+	// dispatched are the blocks that check a call of several functions
+	// inlined at once calls one of them (planInlined), each that callee's
+	// frame (fillDispatch).
+	dispatched map[*Block]*frame
 	// stepOn is the register a register loop's step writes, by the block
 	// where its loop goes on, which assigns it there (iterStep).
 	stepOn map[*Block]stepDef
@@ -4516,6 +4520,15 @@ type frame struct {
 	start     *Block
 	init      []*Value
 	callBlock *Block // the caller's block that ends at the call
+	// poly are, for a call of several functions inlined at once
+	// (inlinePoly), its callees' frames in the order the call checks its
+	// function against them, each frame's the same list; dispatch is the
+	// caller's block that checks this frame's (planInlined), the first's
+	// the call's own; and object, the first's, the function's object the
+	// checks compare.
+	poly     []*frame
+	dispatch *Block
+	object   *Value
 	// parent is the frame of the call, the function's own or a callee's;
 	// depth how many inlined frames this is inside, itself included; and
 	// inlined the callees inlined in it, by the PC of their call.
@@ -4676,6 +4689,19 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 	default:
 		site, ok = b.fb.Inline(pc)
 	}
+	if !ok && !isAccessor && !given {
+		// A call of several functions: each inlined behind a check of its
+		// function, or none is (inlinePoly).
+		var poly []InlineSite
+		if known != nil {
+			poly = known.poly
+		} else {
+			poly = b.polySites(pc)
+		}
+		if len(poly) >= 2 {
+			return b.inlinePoly(pc, total, poly)
+		}
+	}
 	var calls, givenCalls []int
 	if ok {
 		calls, givenCalls, ok = b.inlineCalls(site, isAccessor)
@@ -4776,6 +4802,153 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 		}
 	}
 	return b.inlineFrame(site, calls, givenCalls, total, result, pc, numbers)
+}
+
+// maxCallPolymorphism is the most functions a call inlines at once, each
+// behind a check of its function, as V8's JSInliningHeuristic does
+// (kMaxCallPolymorphism, js-inlining-heuristic.h 69).
+const maxCallPolymorphism = 4
+
+// PolyInlineFeedback is Feedback that knows the functions a call of
+// several has met, to inline them all at once (inlinePoly).
+type PolyInlineFeedback interface {
+	// InlineTargets is, at a call that has met from two to four
+	// functions, none of which Inline gives alone, the callee of each to
+	// inline, as Inline gives one, behind a check of its function, in the
+	// order the call checks them; nil where any of them is not to be
+	// inlined, the call made natively as before.
+	InlineTargets(pc int) []InlineSite
+}
+
+// polySites are, at the frame being translated's call at pc, the callees
+// of a call that has met several functions (PolyInlineFeedback), to
+// inline each behind a check of its function: none where the feedback has
+// none, or the build is one that inlines what callees are given
+// (calledClosures), whose frames are named by their paths.
+func (b *builder) polySites(pc int) []InlineSite {
+	pf, ok := b.fb.(PolyInlineFeedback)
+	if !ok || b.provisional || b.given != nil {
+		return nil
+	}
+	sites := pf.InlineTargets(pc)
+	if len(sites) < 2 || len(sites) > maxCallPolymorphism {
+		return nil
+	}
+	return sites
+}
+
+// inlinePoly is the frame of the first of sites, each a callee of the
+// frame being translated's call at pc, a register call of several
+// functions, inlined at once, each behind a check of the function the
+// call calls (frame's poly), as V8 inlines a call of up to four
+// (JSInliningHeuristic's polymorphic candidates): the call's function
+// compared with each callee's but the last in turn, the last's checked as
+// a single callee's is, Go making the call where it is none of them. Each
+// callee is inlined as a single one would be, its size counted in the
+// budget after those before it; where any is not, none is.
+func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*frame, bool) {
+	if !b.p.Code[pc].Window {
+		return nil, false
+	}
+	nslots, before, keeps, inlined := b.nslots, *total, b.f.Keeps, len(b.f.Inlined)
+	frames := make([]*frame, 0, len(sites))
+	for i := range sites {
+		s := &sites[i]
+		var fr *frame
+		ok := s.Program != nil && s.Window && s.Callee != 0 && !s.Construct && !s.Forward && !s.Restart && !s.Arguments && !s.LexThis && s.Captured == nil
+		if ok {
+			fr, ok = b.inlineSiteAt(pc, total, &inlineAsked{site: *s, ok: true})
+		}
+		if !ok {
+			b.nslots, *total, b.f.Keeps = nslots, before, keeps
+			b.f.Inlined = b.f.Inlined[:inlined]
+			return nil, false
+		}
+		frames = append(frames, fr)
+	}
+	for _, fr := range frames {
+		fr.poly = frames
+	}
+	return frames[0], true
+}
+
+// frames are fr and the other callees inlined at its call, if it is a
+// call of several (frame's poly).
+func (fr *frame) frames() []*frame {
+	if fr.poly != nil {
+		return fr.poly
+	}
+	return []*frame{fr}
+}
+
+// planInlined plans fr, a callee inlined at the call its callBlock ends
+// at, its returns going to cont (planInline), and, at a call of several
+// functions inlined at once (frame's poly), the others: the call's block
+// branches to the first's frame where the call's function is the first's
+// (inlineWindowCall), else to a block of the caller's that checks it is
+// the second's, and so on, the last's checked as a single callee's is
+// (fillDispatch).
+func (b *builder) planInlined(fr *frame, cont *Block) {
+	if fr.poly == nil {
+		b.planInline(fr, fr.callBlock, cont)
+		return
+	}
+	call := fr.callBlock
+	caller := b.frameAt(call)
+	d := call
+	for i, x := range fr.poly {
+		x.callBlock, x.dispatch = call, d
+		last := i == len(fr.poly)-1
+		if last {
+			d.Kind = BlockPlain
+		} else {
+			d.Kind = BlockIf
+		}
+		b.planInline(x, d, cont)
+		if last {
+			break
+		}
+		next := b.f.newBlock(call.PC)
+		next.Kind = BlockPlain
+		for len(b.frameOf) <= next.ID {
+			b.frameOf = append(b.frameOf, nil)
+			b.endOf = append(b.endOf, 0)
+		}
+		if caller != b.root {
+			b.frameOf[next.ID] = caller
+		}
+		if b.dispatched == nil {
+			b.dispatched = map[*Block]*frame{}
+		}
+		b.dispatched[next] = fr.poly[i+1]
+		b.edge(d, next)
+		d = next
+	}
+}
+
+// fillDispatch fills blk, the caller's block that checks a call of
+// several functions inlined at once calls x's (planInlined): a branch to
+// x's frame where the function is x's; for the last, a check that it is.
+// A function none of them is deoptimizes the code, which is compiled
+// again knowing it, as V8's code deoptimizes at a map its polymorphic
+// inlining did not know; in an inlined callee, whose guards Go finishes
+// the frame of, Go makes the call.
+func (b *builder) fillDispatch(blk *Block, x *frame) {
+	object := x.poly[0].object
+	if x == x.poly[len(x.poly)-1] {
+		kind := ir.GuardExit
+		if b.cur != b.root {
+			kind = ir.HostExit
+		}
+		same := b.f.newValue(blk, OpSameObject, None, object)
+		same.Const = ir.Value{Bits: uint64(x.site.Callee)}
+		same.Aux, same.State = int(kind), x.call
+		same.State.addUse()
+		return
+	}
+	is := b.f.newValue(blk, OpObjectIs, Bool, object)
+	is.Const = ir.Value{Bits: uint64(x.site.Callee)}
+	blk.Control = is
 }
 
 // heapNumberCall reports whether the frame being translated's call at pc
@@ -5305,8 +5478,12 @@ type inlineAsked struct {
 	freq  float64
 	known bool
 	// size is the callee's size (inlineSize), where the feedback gave one,
-	// a getter's or setter's among them; 0 where it gave none.
+	// a getter's or setter's among them; 0 where it gave none: of a call
+	// of several functions (poly), theirs summed.
 	size int32
+	// poly are the callees of a call that has met several functions, each
+	// to inline behind a check of its function (PolyInlineFeedback).
+	poly []InlineSite
 }
 
 // inlineOrder orders two calls of the root's to inline, asked as x and y
@@ -5473,7 +5650,7 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 		}
 	}
 	for _, pc := range sortedKeys(fr.inlined) {
-		b.planInline(fr.inlined[pc], fr.inlined[pc].callBlock, fr.blockAt[pc+1])
+		b.planInlined(fr.inlined[pc], fr.blockAt[pc+1])
 	}
 }
 
@@ -5497,8 +5674,10 @@ func (b *builder) returnsNatively(fr *frame) bool {
 			case b.unseen(pc):
 				return false
 			case fr.inlined[pc] != nil:
-				if !b.returnsNatively(fr.inlined[pc]) {
-					return false
+				for _, x := range fr.inlined[pc].frames() {
+					if !b.returnsNatively(x) {
+						return false
+					}
 				}
 			case in.Op == ir.Jump:
 				pc = in.Target
@@ -5753,6 +5932,19 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		b.windowForwardCall(blk, a, fn, fr, gd, state)
 		return
 	}
+	if fr.poly != nil {
+		// Each callee's frame made ready here, its function checked
+		// against theirs in turn (planInlined, fillDispatch): the first's
+		// here, the call's block's branch.
+		fr.object = gd.guard(OpObjectOf, Ptr, ir.HostExit, fn)
+		for _, x := range fr.poly {
+			b.windowCallee(blk, x, gd, state, a, fn)
+		}
+		is := b.f.newValue(blk, OpObjectIs, Bool, fr.object)
+		is.Const = ir.Value{Bits: uint64(site.Callee)}
+		blk.Control = is
+		return
+	}
 	if site.Callee != 0 {
 		object := gd.guard(OpObjectOf, Ptr, ir.HostExit, fn)
 		same := gd.guard(OpSameObject, None, ir.HostExit, object)
@@ -5763,6 +5955,15 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		// (calledSite) is that closure, which no check needs.
 		fr.callee = fn
 	}
+	b.windowCallee(blk, fr, gd, state, a, fn)
+}
+
+// windowCallee makes fr, a register callee inlined at a call whose window
+// is at slot a, its function fn, ready in blk, once its function is
+// checked (inlineWindowCall): its receiver, its room, the call's state,
+// a construction's receiver, and its slots' first values (frame's init).
+func (b *builder) windowCallee(blk *Block, fr *frame, gd *guarder, state func() *FrameState, a int, fn *Value) {
+	site := fr.site
 	var this *Value
 	if site.Method {
 		this = b.read(a+1, blk)
@@ -7141,12 +7342,18 @@ func (b *builder) plan() error {
 			k.site, k.ok = b.calledSite(pc, pc0)
 		} else if b.fb != nil && p.Code[pc].Op == ir.Host && !isAccessor && !b.fb.Generic(pc) {
 			k.site, k.ok = b.fb.Inline(pc)
+			if !k.ok {
+				k.poly = b.polySites(pc)
+			}
 		}
-		if !k.ok && !isAccessor {
+		if !k.ok && !isAccessor && k.poly == nil {
 			// Nothing to inline (inlineSiteAt).
 			continue
 		}
 		k.freq, k.known = b.siteFrequency(pc)
+		for _, s := range k.poly {
+			k.size += int32(inlineSize(s.Program))
+		}
 		if k.ok && k.site.Program != nil {
 			k.size = int32(inlineSize(k.site.Program))
 		} else if a, ok := b.accessor(pc); ok && a.Inline != nil && a.Inline.Program != nil {
@@ -7550,7 +7757,7 @@ func (b *builder) plan() error {
 	b.frameOf = idTable(frames.frameOf, blockRoom*len(b.f.Blocks))[:len(b.f.Blocks)]
 	frames.frameOf = b.frameOf
 	for _, pc := range sortedKeys(b.inlined) {
-		b.planInline(b.inlined[pc], b.inlined[pc].callBlock, b.blockAt[pc+1])
+		b.planInlined(b.inlined[pc], b.blockAt[pc+1])
 	}
 	// Entry blocks load the live slots and go to the block for their PC.
 	// One is there only for Go to go on at after an instruction it ran
@@ -7592,6 +7799,12 @@ func (b *builder) plan() error {
 // after it -- but a callee's start, which goes to its first block -- as a
 // loop's back edges, and blk its header.
 func (b *builder) markBackedges(blk *Block) {
+	if b.dispatched[blk] != nil {
+		// A check of which callee a call of several calls (planInlined),
+		// reached from the call's block, or the check before it, at the
+		// call's own PC: no loop's.
+		return
+	}
 	fr := b.frameAt(blk)
 	for i, pred := range blk.Preds {
 		if pred.PC >= 0 && blk.PC >= 0 && pred.PC >= blk.PC && b.frameAt(pred) == fr && (fr == b.root || pred != fr.start) {
@@ -8332,6 +8545,10 @@ func (b *builder) prologueArgs(s *FrameState, fr *frame, pc int) {
 
 func (b *builder) fill(blk *Block) {
 	f := b.f
+	if x := b.dispatched[blk]; x != nil {
+		b.fillDispatch(blk, x)
+		return
+	}
 	if fr := b.cur; fr != b.root && blk == fr.start {
 		for s, v := range fr.init {
 			b.write(fr.base+s, blk, v)

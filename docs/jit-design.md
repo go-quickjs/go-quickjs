@@ -1902,7 +1902,12 @@ compile headroom.
   Typescript's compiles 630 to 549 and its compile time +4.4% (build
   +6.4%, liveness +7.7%, scan +6.2%, against the +5 to 15% projected in
   build and emit), Gameboy's 355 to 336 and -2.2%, its run level.
-  Polymorphic sites and calls from inlined frames to come.
+  Built, to be timed: polymorphic sites, a call of two to four
+  functions inlining each behind a check of its function, one it has
+  not met deoptimizing the code and learned as its target, past four
+  the call made natively from then on (internal/jit/README.md,
+  "Inlining"); the asm.js table kernel's four table functions are
+  inlined so. Calls from inlined frames to come.
 
 ### Stage 5: the baseline tier
 

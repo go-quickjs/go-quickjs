@@ -967,6 +967,53 @@ func jitRegGenericSeen(l *jitEntry, rpc int, o *Object) bool {
 	return true
 }
 
+// jitRegPolyMissed learns, at a deoptimization of e's code at register pc
+// rpc of c, f's window at wb holding the state at the instruction's start,
+// that the call there, whose functions the code inlined each behind a
+// check of its function (ssa's inlinePoly), met a function none of them
+// is, and reports whether it did: a call whose code knows its targets (e's
+// targets), whose checks of its function are the only guards that
+// deoptimize at it. A function the call has not met is learned as one of
+// its targets (nativeCalls) while it has fewer than jitCallTargets, so
+// that the code compiled again inlines it with the others; one past them,
+// or one it had learned that the code still did not inline, makes the
+// call one of more functions than the most inlined at once, made natively
+// from then on (notInline), its targets checked and any other called
+// through its link. Learned as any other guard's failure (jitRegDeoptSeen's
+// failed), the call was built generic, Go making it at every turn.
+func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) bool {
+	if e == nil || rpc < 0 || rpc >= len(c.rc.Code) {
+		return false
+	}
+	w := regAt(c.code, rpc)
+	if op := jitRegCallOp(w.Op()); op != bytecode.RCallW && op != bytecode.RCallMW || wb+int(w.A()) >= len(r.stack) {
+		return false
+	}
+	callee := r.stack[wb+int(w.A())]
+	at := int32(rpc)
+	if !callee.IsObject() || !slices.ContainsFunc(e.targets, func(t jitTarget) bool { return t.pc == at }) {
+		return false
+	}
+	l := r.jitRegLearnedFor(f, e)
+	if l == nil {
+		return false
+	}
+	o := callee.Object()
+	var cl *closure
+	if fd := o.fn(); fd != nil {
+		cl = fd.closure
+	}
+	met := slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool {
+		return x.pc == at && (x.obj == o || x.byCode && cl != nil && x.cl != nil && jitRegSameClosureCode(x.cl, cl))
+	})
+	if !met && cl != nil && cl.reg != nil && jitCountAt(l.nativeCalls, rpc) < jitCallTargets && r.jitRegCallable(o, cl, cl.reg, int(w.X())) {
+		l.nativeCalls = append(l.nativeCalls, jitInline{pc: at, cl: cl, obj: o})
+	} else if !slices.Contains(l.notInline, at) {
+		l.notInline = append(l.notInline, at)
+	}
+	return true
+}
+
 // jitRegCallRepeats reports whether the call at register pc rpc of c, which
 // e's code left to Go at a host exit, Go having made it -- callee the
 // function a construction constructed with -- calls a target an earlier

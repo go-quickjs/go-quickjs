@@ -8372,6 +8372,9 @@ func (c *compiler) test(v *ssa.Value, t target) {
 		r := c.gpr(arg(0), scratchB)
 		c.a.Op(amd64.Test, r, r, true)
 		c.jumpIf(t, amd64.CondE)
+	case ssa.OpObjectIs:
+		c.cmpWord(c.gpr(arg(0), scratchA), v.Const.Bits)
+		c.jumpIf(t, amd64.CondE)
 	case ssa.OpLooseNullish:
 		c.looseNullish(v, c.guardFor(v), &t)
 	case ssa.OpEqTagged:
@@ -12742,6 +12745,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpCellNone:
 		r := c.gpr(arg(0), scratchB)
 		c.a.Op(amd64.Test, r, r, true)
+		c.a.Setcc(amd64.CondE, scratchA)
+		c.a.MovZX8(scratchA, scratchA)
+		c.setG(v, scratchA)
+	case ssa.OpObjectIs:
+		c.cmpWord(c.gpr(arg(0), scratchA), v.Const.Bits)
 		c.a.Setcc(amd64.CondE, scratchA)
 		c.a.MovZX8(scratchA, scratchA)
 		c.setG(v, scratchA)

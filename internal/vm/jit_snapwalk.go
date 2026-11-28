@@ -50,7 +50,7 @@ import (
 // runtime's goroutine at its install (CalleeMisses).
 
 // jitInlineMethods are the inline sites' methods.
-const jitInlineMethods uint64 = 1<<snapInline | 1<<snapForEach | 1<<snapCalledClosure
+const jitInlineMethods uint64 = 1<<snapInline | 1<<snapInlineTargets | 1<<snapForEach | 1<<snapCalledClosure
 
 // jitSnapInlineDepth is how deep in callees a snapshot's inline sites are
 // asked: as deep as the builder inlines (ssa.MaxInlineDepth), whose most
@@ -130,10 +130,7 @@ type jitInlineData struct {
 type jitKeptTargets struct {
 	rpc    int32
 	window int32
-	n      int
-	site   ssa.CallSite
-	o      *Object
-	cl     *closure
+	t      jitRegTargets
 	// from and to are the runs of its snapshot's keptLists, by list in
 	// jitSnapLens' order, of what finding them appended.
 	from, to [8]int32
@@ -463,12 +460,22 @@ func (s *jitSnapshot) discover(r *Runtime) {
 		default:
 			continue
 		}
-		pre, ok := jitInlinePrefix(&q, rpc, src)
+		pre, t, ok := jitInlineCall(&q, rpc, src)
 		if w.eager != jitWalkDerived {
 			return
 		}
-		if ok {
-			s.takeNode(r, pre.cl)
+		if ok && t.n == 1 {
+			if pre, ok := jitInlineTarget(&q, src, pre, &t, 0); ok {
+				s.takeNode(r, pre.cl)
+			}
+		} else if pres, n, ok := jitInlinePolyOf(&q, src, pre, &t, ok); ok {
+			// A call of several, each inlined (InlineTargets).
+			for _, pre := range pres[:n] {
+				s.takeNode(r, pre.cl)
+				if w.eager != jitWalkDerived {
+					return
+				}
+			}
 		}
 	}
 	for _, f := range s.d.inline.loops {
@@ -652,6 +659,14 @@ func deriveInline(s *jitSnapshot) {
 				if r1 || eff != 0 {
 					a.Inline.reserve(int(s.room[m]))
 					a.Inline.put(at, eff, r1, jitSnapAnsInline{r0: r0, r1: r1})
+				}
+			case snapInlineTargets:
+				r0 := jitInlineTargetsOf(q, pc, src)
+				eff := s.endDerived(sink, before)
+				s.heard(m, at, r0 != nil, r0)
+				if r0 != nil || eff != 0 {
+					a.InlineTargets.reserve(int(s.room[m]))
+					a.InlineTargets.put(at, eff, r0 != nil, jitSnapAnsInlineTargets{r0: r0})
 				}
 			case snapForEach:
 				r0, r1 := jitForEachOf(q, pc, src)
@@ -968,9 +983,9 @@ func (q jitInlineSnap) global() Value { return q.w().global }
 // kept is the call's targets at c's program's instruction pc kept by the
 // gather (jitKeptTargets), what finding them appended put back in c's
 // source's keep.
-func (q jitInlineSnap) kept(c jitCallCtx, pc int) (int, ssa.CallSite, *Object, *closure, bool) {
+func (q jitInlineSnap) kept(c jitCallCtx, pc int) (jitRegTargets, bool) {
 	if q.gather {
-		return 0, ssa.CallSite{}, nil, nil, false
+		return jitRegTargets{}, false
 	}
 	d := &q.s.d.inline
 	rpc := int32(c.rpcOf(pc))
@@ -978,26 +993,25 @@ func (q jitInlineSnap) kept(c jitCallCtx, pc int) (int, ssa.CallSite, *Object, *
 	if !ok || int(d.kept[i].window) != c.window(pc) {
 		// A call given a literal's copy (RMarkLitArg), whose window is its
 		// own: found again.
-		return 0, ssa.CallSite{}, nil, nil, false
+		return jitRegTargets{}, false
 	}
 	x := &d.kept[i]
 	d.keptLists.appendRuns(c.src.keep(), &x.from, &x.to)
-	return x.n, x.site, x.o, x.cl, true
+	return x.t, true
 }
 
 // found keeps, at the gather, the targets found of the call at register
 // pc pc, what finding them appended to c's source's keep past before taken
 // back.
-func (q jitInlineSnap) found(c jitCallCtx, pc int, before jitSnapLens, n int, site ssa.CallSite, o *Object, cl *closure) {
+func (q jitInlineSnap) found(c jitCallCtx, pc int, before jitSnapLens, t jitRegTargets) {
 	if !q.gather {
 		return
 	}
 	d := &q.s.d.inline
-	d.kept = append(d.kept, jitKeptTargets{rpc: int32(pc), window: int32(c.window(pc)), n: n})
+	// The targets a call of one may inline, or of several each
+	// (jitInlinePolyOf).
+	d.kept = append(d.kept, jitKeptTargets{rpc: int32(pc), window: int32(c.window(pc)), t: t})
 	x := &d.kept[len(d.kept)-1]
-	if n == 1 {
-		x.site, x.o, x.cl = site, o, cl
-	}
 	x.from, x.to = d.keptLists.cut(c.src.keep(), before)
 }
 

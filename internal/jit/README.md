@@ -3534,7 +3534,7 @@ constructor (`call_w`, `call_method_w`, `new_w`), or a call in tail position
 (`tail_call_w`, `tail_call_method_w`), offered as the ordinary call
 (`jitRegCallOp`), of one function -- the one
 its site's cache holds and its code learned it calls, no other, not checked
-by its code -- that runs register code native callers may call, not the
+by its code; of several, see below -- that runs register code native callers may call, not the
 caller itself, nor an arrow, is offered with its register code lowered for
 an inlined frame (`LowerRegInline`, `jitRegFeedback`'s `Inline`,
 `ssa.InlineSite`'s `Window`), asked by its own register feedback, what its
@@ -3562,6 +3562,35 @@ its this among them, its this the maker's (see [Closures the code only
 calls](#allocation-and-escape-analysis)). A typed callee, a function of an
 asm.js module, is offered so too, and taken into typed code only (see
 [Typed code](#typed-code)).
+
+**Calls of several functions.** A plain call or a method's whose code
+learned it calls from two to four functions (`jitCallTargets`, V8's
+`kMaxCallPolymorphism`), none checked by its code, each of which would be
+offered were it the call's only one, is offered them all
+(`jitRegFeedback`'s `InlineTargets`, `ssa.PolyInlineFeedback`), in the
+order of the call's targets; a construction, a call through
+`Function.prototype.call`, and a callee that keeps or hands on its
+arguments are not, and are called natively as before. The builder
+inlines each behind a check of the call's function against it
+(`inlinePoly`): the function's object is read once (`OpObjectOf`), the
+call's block branches on whether it is the first's (`OpObjectIs`) to that
+callee's frame, else to a block of the caller's at the call's PC that
+checks the second's, and so on (`planInlined`, `fillDispatch`, blocks no
+loop's back edges reach); the last is checked as a single callee's is
+(`OpSameObject`), and their results meet in a phi at the continuation.
+Each callee is a frame of its own, sized and counted against the budget
+after those before it; where any is not taken, none
+is, and the call is made natively. A function none of them is
+deoptimizes the code at the root (a guard's exit), and Go learns it as
+the call's target where the call knows fewer than four, the code
+compiled again inlining it with the others; past four, or at a function
+it learned that the code still did not inline, the call is made natively
+from then on (`notInline`), its targets checked and any other called
+through its link, as a call whose feedback met too many functions is
+(`jitRegPolyMissed`). Learned as any other guard's failure, the call had
+been built generic, Go making it at every turn. In an inlined callee,
+whose guards Go finishes the frames of, the last check is a host exit at
+the call, Go making it.
 
 Native call descriptions are read-only, shared by repeated asks and builds,
 including from a background snapshot. The builder copies a description

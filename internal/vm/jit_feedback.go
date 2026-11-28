@@ -763,16 +763,49 @@ func (f *jitRegFeedback) Inline(pc int) (ssa.InlineSite, bool) {
 // Inline's answer, site, nil for none, and its NativeCalls', calls, where
 // did says they were asked.
 type jitRegAsked struct {
-	site  *ssa.InlineSite
-	calls []ssa.CallSite
-	did   uint8
+	site    *ssa.InlineSite
+	calls   []ssa.CallSite
+	targets []ssa.InlineSite
+	did     uint8
 }
 
 // What a jitRegAsked holds (did).
 const (
 	askedInline uint8 = 1 << iota
 	askedCalls
+	askedTargets
 )
+
+// InlineTargets is ssa.PolyInlineFeedback's: at a plain call or a
+// method's of from two to four functions (callTargets), each of which
+// Inline would inline were it the call's only one, the InlineSite of
+// each, as Inline makes it, in the order of the call's targets, for the
+// builder to inline each behind a check of its function; nil where any is
+// not (jitInlineTargetsOf). Asked once a compile for each instruction, as
+// Inline is.
+func (f *jitRegFeedback) InlineTargets(pc int) []ssa.InlineSite {
+	a := f.askedOf(pc)
+	if a == nil {
+		return f.inlineTargets(pc)
+	}
+	if a.did&askedTargets == 0 {
+		// Found before a is written: the finding may grow the answers.
+		sites := f.inlineTargets(pc)
+		a = f.askedOf(pc)
+		a.did |= askedTargets
+		a.targets = sites
+	}
+	return a.targets
+}
+
+// inlineTargets is InlineTargets' answer, found, of the live state.
+func (f *jitRegFeedback) inlineTargets(pc int) []ssa.InlineSite {
+	q := jitCallCtx{p: f.p, rc: f.rc, src: jitCallLive{f}}
+	if f.fb != nil {
+		q = f.callCtx()
+	}
+	return jitInlineTargetsOf(&q, pc, jitInlineLive{f})
+}
 
 // askedOf is the answers f gave for its program's instruction pc, made
 // empty at its first ask, or nil past the program. The answers are by

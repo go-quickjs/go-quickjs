@@ -362,6 +362,17 @@ func TestJITLatticeSpeculates(t *testing.T) {
 	if mul < 0 || cl.jitRegOps[mul] != 0 {
 		t.Fatalf("rare's multiplication at %d, its lattice %v: want one that met nothing", mul, cl.jitRegOps)
 	}
+	// drive's call meets a fifth function once its code inlines four
+	// (ssa's inlinePoly), which deoptimizes it, and drive runs in the
+	// interpreter for a fresh budget, entering rare's code at each of its
+	// calls for a few instructions' work: judged not to pay
+	// (jitRegStretchWork), the code was not entered by the call below.
+	// Retried, as the interpreter retries it in time (jitRegRetrySlow).
+	if re := r.jit.regCache[r.jitRegKeyOf(cl)]; re != nil {
+		for i := 0; e.entrySlow && i < 1<<16; i++ {
+			r.jitRegRetrySlow(re)
+		}
+	}
 	hosts, asks := e.ssaStats.hosts, e.reoptAsks
 	run(`rare(2, true)`, "5")
 	if e.invalid || e.deopts != 0 {

@@ -2227,7 +2227,10 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			// entry's (EntryGeneric).
 			r.jitRegSiteDeopted(f, c, e, wb, exitPC, jitSiteEntry)
 			r.jitRegEntrySeen(f, exitPC)
-		} else if r.jitRegSiteDeopted(f, c, e, wb, exitPC, jitSiteGuard); !r.jitRegBigIntSeen(f, e, wb, int(int64(ctx.ExitSite))) {
+		} else if r.jitRegSiteDeopted(f, c, e, wb, exitPC, jitSiteGuard); r.jitRegPolyMissed(f, c, e, wb, exitPC) {
+			// A call of functions inlined behind checks, which met another:
+			// learned as the call's target, not built generic.
+		} else if !r.jitRegBigIntSeen(f, e, wb, int(int64(ctx.ExitSite))) {
 			// An operator of BigInts it learned is not generic: the code
 			// compiled again makes it of them (jitBigIntNote).
 			r.jitRegDeoptSeen(f, c, e, wb, exitPC)

@@ -491,6 +491,10 @@ const (
 	// OpCellNone is whether a cell, a megamorphic read's that may find no
 	// property (InlineCache's Try), is none.
 	OpCellNone // source -> bool
+	// OpObjectIs is whether an object is the one at Const.Bits, an address
+	// the VM keeps alive: which of a polymorphic call's inlined callees the
+	// call calls (inlinePoly), the branch on it to that callee's frame.
+	OpObjectIs // ptr -> bool
 
 	// BigInts in the int64 range, as V8's code makes its BigInt64 values:
 	// unboxed, their arithmetic native.
@@ -747,7 +751,7 @@ var opNames = [...]string{
 	OpCheckTrue: "checktrue", OpConstCell: "constcell", OpUpvalueCell: "upvaluecell", OpUpvalueStale: "upvaluestale", OpLocalCell: "localcell", OpPowF64: "powf",
 	OpMaxF64: "maxf", OpMinF64: "minf", OpFloorF64: "floorf", OpCeilF64: "ceilf", OpTruncF64: "truncf", OpRoundF64: "roundf",
 	OpSignF64: "signf", OpFroundF64: "froundf", OpMathCall: "mathcall", OpRandomF64: "randomf", OpAccessorIs: "accessoris",
-	OpCellNone: "cellnone",
+	OpCellNone: "cellnone", OpObjectIs: "objectis",
 	OpBigUnbox: "bigunbox", OpBigBox: "bigbox", OpBigCell: "bigcell", OpAddI64: "addi64", OpSubI64: "subi64", OpMulI64: "muli64", OpCmpI64: "cmpi64", OpConstI64: "consti64",
 	OpBigUnboxU64: "bigunboxu", OpBigLow: "biglow", OpBigSign: "bigsign", OpAddW: "addw", OpSubW: "subw", OpMulW: "mulw",
 	OpAndW: "andw", OpOrW: "orw", OpXorW: "xorw", OpShlW: "shlw", OpShrW: "shrw", OpSarW: "sarw", OpZextW: "zextw", OpSextW: "sextw",

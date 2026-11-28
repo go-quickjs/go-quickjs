@@ -903,6 +903,8 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 					x.Bits = canonicalNaN
 				}
 				o.Props[i] = x
+			case OpObjectIs:
+				vals[v.ID] = val{b: heap.Address != nil && heap.Address(a.p) == uintptr(v.Const.Bits)}
 			case OpSameObject:
 				// A typed array's prototype the evaluator does not know.
 				if v.Index != 0 || heap.Address == nil || heap.Address(a.p) != uintptr(v.Const.Bits) {
