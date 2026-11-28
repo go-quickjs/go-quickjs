@@ -273,7 +273,7 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 		q := int(bl[0])
 		header := q + 1 + int(regJumpOff(regAt(c.code, q)))
 		key := r.jitRegKeyOf(cl)
-		e := r.jitRegCompile(cl, c, key, false, 0)
+		e := r.jitRegCompile(cl, c, key, false, 0, nil)
 		if e == nil || e.code == nil {
 			t.Fatalf("sum not compiled: %+v", e)
 		}
@@ -282,7 +282,7 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 		}
 		// A compile a frame waiting at the loop asks for keeps the entry.
 		r.jitFrameFn, r.jitFramePC = cl.fn, header
-		kept := r.jitRegCompile(cl, c, key, false, 0)
+		kept := r.jitRegCompile(cl, c, key, false, 0, nil)
 		r.jitFrameFn = nil
 		if kept == nil || kept.code == nil || !kept.isLoop(header) || len(kept.unentered) != 0 {
 			t.Fatalf("a compile for a frame at the header kept no entry there: %+v", kept)

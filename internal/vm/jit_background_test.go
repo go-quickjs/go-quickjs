@@ -392,7 +392,7 @@ func TestJITBackgroundStaleLink(t *testing.T) {
 	r.jitEnabled = false
 	jitCallForTest(t, r, `loop(3)`, 1.5)
 	r.jitEnabled = true
-	if e := r.jitRegCompile(loop, r.regOf(loop), lkey, false, 0); e != nil || r.jit.regPendingJobs[lkey] == nil {
+	if e := r.jitRegCompile(loop, r.regOf(loop), lkey, false, 0, nil); e != nil || r.jit.regPendingJobs[lkey] == nil {
 		t.Fatal("loop's compile not pending")
 	}
 	r.jit.regLetGo(hkey, he)

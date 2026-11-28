@@ -23,7 +23,7 @@ func recordJITCompilesForTest(t *testing.T) {
 	jitCompileLog.seen = map[*Runtime]map[*bytecode.Function]*closure{}
 	jitCompileLog.Unlock()
 	jitTestSwitch(t, func(jc *jitTestConfig) {
-		jc.compileNote = func(r *Runtime, cl *closure) {
+		jc.compileNote = func(r *Runtime, cl *closure, _ int) {
 			jitCompileLog.Lock()
 			defer jitCompileLog.Unlock()
 			m := jitCompileLog.seen[r]

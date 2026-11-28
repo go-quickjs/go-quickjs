@@ -141,8 +141,10 @@ type jitTestConfig struct {
 	// keepLimit, if more than 0, is how many keep cells a compile's calls
 	// may hold (jitFeedback's keepLimit).
 	keepLimit int
-	// compileNote, if set, is called at each compile the runtime asks.
-	compileNote func(r *Runtime, cl *closure)
+	// compileNote, if set, is called at each compile the runtime asks, of
+	// code for the loop whose header is osrAt or, where it is 0, of the
+	// function's code.
+	compileNote func(r *Runtime, cl *closure, osrAt int)
 	// typedViewMade, if set, is called at each view's copy jitTypedView
 	// makes.
 	typedViewMade func()

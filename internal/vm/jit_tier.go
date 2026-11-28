@@ -1612,7 +1612,7 @@ func (r *Runtime) jitRegLoopCode(f *frame, c *regCode, e *jitRegEntry, target in
 	// with (jitRegCompileFor, regKeepOSR).
 	s := r.jit
 	s.settleAfter++
-	o := r.jitRegCompile(f.cl, c, e.key, false, target)
+	o := r.jitRegCompile(f.cl, c, e.key, false, target, e)
 	defer func() {
 		s.settleAfter--
 		s.settleKeeping(o, e)

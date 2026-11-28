@@ -98,7 +98,7 @@ func (j *jitRegJob) lowerRoot() {
 // did, false where the compile cannot be gathered so (jitRegSnapshotOf's
 // nil, its snapshot bad), which its caller lowers on the runtime's
 // goroutine and compiles as before.
-func (r *Runtime) jitRegHandOver(cl *closure, c *regCode, key jitKey, e *jitRegEntry, callee bool, frameAt, osrAt int) bool {
+func (r *Runtime) jitRegHandOver(cl *closure, c *regCode, key jitKey, e *jitRegEntry, callee bool, frameAt, osrAt int, beside *jitRegEntry) bool {
 	s := r.jit
 	_, h, cached := r.jitRegHintsCopy(cl, c.rc)
 	// Whether a call it makes is native: the kind of a program of host
@@ -128,10 +128,10 @@ func (r *Runtime) jitRegHandOver(cl *closure, c *regCode, key jitKey, e *jitRegE
 	s.regSerial++
 	e.serial = s.regSerial
 	if n := r.jitTest.compileNote; n != nil {
-		n(r, cl)
+		n(r, cl, osrAt)
 	}
 	root := &jitRegRoot{rc: c.rc, h: h, cached: cached, callee: callee, callsNatively: callsNatively}
-	j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt)
+	j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt, beside)
 	j.root = root
 	r.jitRegSubmit(j)
 	return true

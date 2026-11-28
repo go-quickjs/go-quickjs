@@ -258,7 +258,7 @@ func (r *Runtime) jitRegCompileFor(cl *closure, c *regCode, key jitKey, callee b
 		s.settleAfter--
 		s.settleKeeping(e)
 	}()
-	e = r.jitRegCompile(cl, c, key, callee, 0)
+	e = r.jitRegCompile(cl, c, key, callee, 0, nil)
 	if e == nil {
 		return nil
 	}
@@ -381,7 +381,20 @@ func (r *Runtime) jitRegCached(key jitKey, e *jitRegEntry) {
 // concurrent: the frame goes on in the interpreter until it is installed
 // (jitRegInstall). Where it is 0, it is the loop a frame of the function
 // waits at for this compile, if any (jitRegFrameAt).
-func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool, frameAt int) (made *jitRegEntry) {
+//
+// beside is, for code for a loop, the function's code it is to be kept
+// beside (regKeepOSR), nil for the function's own: held by the compile
+// from the ask on, as a compile job holds its function from its making --
+// kept from the cache's reclaiming (busy) while the compile makes room
+// and is placed or handed over, and the job's to be installed beside
+// (jitRegJob's osrBeside). Looked up in the cache once the room was made,
+// it had been let go of to make the room for the very code to be kept
+// beside it: a job then had nothing to be installed beside, and code
+// compiled on the spot was kept, and counted, beside code the cache no
+// longer held. Code no longer the cache's, or invalid, has none compiled
+// beside it: frames in its loops are the code compiled in its place's to
+// learn of.
+func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool, frameAt int, beside *jitRegEntry) (made *jitRegEntry) {
 	s := r.jit
 	defer s.jitHintsOnce()()
 	if clock := r.jitCompileClock(); clock != nil && !s.timingGoroutine {
@@ -404,6 +417,13 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		}()
 	}
 	osrAt := frameAt
+	if beside != nil {
+		if s.regCache[key] != beside || beside.invalid || beside.code == nil {
+			return nil
+		}
+		beside.busy++
+		defer func() { beside.busy-- }()
+	}
 	if frameAt == 0 {
 		frameAt = r.jitRegFrameAt(cl)
 	}
@@ -457,7 +477,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		e.life.deferred, e.life.generation = true, s.generation
 		return nil
 	}
-	if background && !c.rc.Typed && r.jitRegHandOver(cl, c, key, e, callee, frameAt, osrAt) {
+	if background && !c.rc.Typed && r.jitRegHandOver(cl, c, key, e, callee, frameAt, osrAt, beside) {
 		// Handed to the workers, its program lowered there (jit_bgroot.go).
 		handed = true
 		return nil
@@ -493,7 +513,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	s.regSerial++
 	e.serial = s.regSerial
 	if n := r.jitTest.compileNote; n != nil {
-		n(r, cl)
+		n(r, cl, osrAt)
 	}
 	r.jitRegSeenFeedback(cl, c)
 	rf := r.jitRegFeedbackFor(cl, p)
@@ -504,7 +524,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		// Asked ahead here, built on a worker (jit_bg.go).
 		snap := jitRegSnapshotOf(rf, p)
 		if !snap.s.bad {
-			j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt)
+			j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt, beside)
 			j.p = p
 			r.jitRegSubmit(j)
 			handed = true
@@ -572,8 +592,10 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 
 // jitRegJobOf is the job of cl's function's compile in the background, its
 // register code c, its key key, its entry e, its feedback rf asked ahead
-// as snap, its program the job's to be given (jitRegJob's p, or lowerRoot).
-func (r *Runtime) jitRegJobOf(cl *closure, c *regCode, key jitKey, e *jitRegEntry, rf *jitRegFeedback, snap *jitRegSnapshot, callee bool, frameAt, osrAt int) *jitRegJob {
+// as snap, its program the job's to be given (jitRegJob's p, or lowerRoot);
+// for code for the loop at osrAt, beside the function's code it is to be
+// kept beside (jitRegCompile's beside).
+func (r *Runtime) jitRegJobOf(cl *closure, c *regCode, key jitKey, e *jitRegEntry, rf *jitRegFeedback, snap *jitRegSnapshot, callee bool, frameAt, osrAt int, beside *jitRegEntry) *jitRegJob {
 	s := r.jit
 	j := &jitRegJob{cl: cl, c: c, key: key, realm: r.Realm, callee: callee, e: e, self: s.regSelfTake(e), rf: rf, snap: snap, deopts: e.life.deopts, asks: e.life.reoptAsks, frameAt: frameAt,
 		enc: s.enc, opts: s.opts, miss: r.jitStress.miss, arena: s.arena, backHook: r.jitTest.workspaceBack, replayHook: r.jitTest.bgReplayed,
@@ -587,7 +609,7 @@ func (r *Runtime) jitRegJobOf(cl *closure, c *regCode, key jitKey, e *jitRegEntr
 		// The code kept beside the cache's for a loop
 		// (jitRegLoopCode), installed beside that code if it is
 		// still the function's then.
-		j.osrAt, j.osrBeside = osrAt, s.regCache[key]
+		j.osrAt, j.osrBeside = osrAt, beside
 	}
 	return j
 }

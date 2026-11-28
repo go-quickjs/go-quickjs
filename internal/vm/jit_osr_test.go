@@ -803,3 +803,71 @@ func TestJITOSRCounted(t *testing.T) {
 	}
 
 }
+
+// The function's code that code for a loop is asked beside is held by the
+// compile from the ask on, as a compile job holds its function from its
+// making: the room made for the loop's code lets go of other code, not of
+// the code it is to be kept beside. Looked up in the cache once the room
+// was made, it had been let go of for that room: a job compiled in the
+// background then had nothing to be installed beside (a nil dereference at
+// its submission), and code compiled on the spot was kept, and counted,
+// beside code the cache no longer held. Each half has the cache reclaim
+// the function's code if it may, young as it is, as the loop's code is
+// asked.
+func TestJITOSRBesideHeldWhileAsked(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, background := range []bool{false, true} {
+		t.Run(map[bool]string{false: "spot", true: "background"}[background], func(t *testing.T) {
+			asked := 0
+			jitTestSwitch(t, func(c *jitTestConfig) {
+				c.compileNote = func(r *Runtime, cl *closure, osrAt int) {
+					s := r.jit
+					_, re := jitNamedForTest(r, "sum")
+					if cl.fn.Name != "sum" || osrAt == 0 || re == nil || re.code == nil {
+						return
+					}
+					// The cache reclaims it if it may, young or not (settle).
+					asked++
+					s.settling = true
+					now := s.epoch()
+					for _, x := range s.regVictims(nil, now) {
+						if x.re == re {
+							s.regReclaim(&x, now)
+						}
+					}
+					s.settling = false
+					if _, now := jitNamedForTest(r, "sum"); now != re || re.dropped {
+						t.Fatalf("the function's code was let go of while code for its loop was asked beside it")
+					}
+				}
+			})
+			c := jitStressConfig{primLeave: true}
+			if background {
+				c.background, c.checks = true, 2
+			}
+			r := jitAgreesForTestWith(t, c, osrSetup, osrRounds("sum", "")...)
+			_, re := jitNamedForTest(r, "sum")
+			if asked == 0 || re == nil || re.osr == nil || re.osr.code == nil {
+				t.Fatalf("asked %d times; no code kept for the loop: %+v", asked, re)
+			}
+			s, held := r.jit, 0
+			for _, x := range s.regCache {
+				held += x.bytes
+				if x.osr != nil {
+					held += x.osr.bytes
+				}
+			}
+			for _, l := range s.regLearned {
+				if l.regCounted {
+					held += l.bytes
+				}
+			}
+			if s.regHeld != held {
+				t.Fatalf("the cache counts %d bytes of %d", s.regHeld, held)
+			}
+		})
+	}
+}

@@ -89,7 +89,7 @@ func TestJITLearnedPolyPersists(t *testing.T) {
 	var all []taken
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	jitTestSwitch(t, func(c *jitTestConfig) {
-		c.compileNote = func(r *Runtime, _ *closure) {
+		c.compileNote = func(r *Runtime, _ *closure, _ int) {
 			for _, e := range r.jitState().regLearned {
 				if sites := jitPolyTake(e); len(sites) != 0 {
 					all = append(all, taken{e, sites, jitPolyBytes(sites)})

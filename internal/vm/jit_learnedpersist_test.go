@@ -160,7 +160,7 @@ func TestJITLearnedListsPersist(t *testing.T) {
 	installs := 0
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	jitTestSwitch(t, func(c *jitTestConfig) {
-		c.compileNote = func(r *Runtime, _ *closure) {
+		c.compileNote = func(r *Runtime, _ *closure, _ int) {
 			for _, e := range r.jitState().regLearned {
 				for name, list := range jitLearnedLists(e) {
 					elems, data, n := jitListClone(list)
