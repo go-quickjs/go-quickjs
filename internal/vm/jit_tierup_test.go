@@ -639,14 +639,16 @@ func TestJITCompilesLongFunctions(t *testing.T) {
 }
 
 // A function warming up (jitRegWarmUp) that a native caller's call asks for
-// is compiled at once, as one with no entry is (jitRegNativeCallee): g, a
-// loop that defines an accessor of a computed key (define_getter_index),
-// which its lowering for native callers refuses, has been called a few
-// times, its budget far from spent, when its caller learns the call, and is
-// compiled for Go to enter and its callers to call -- not refused for native
-// callers for good, its warming entry taken for a compile that had been
-// tried. So AWFY's Richards' runTask, compiled first, had made every call of
-// its tasks' functions by Go, at three and a half times the time.
+// goes on warming up, compiled once its own budget is spent, as V8 compiles
+// a function -- it is one no caller inlines (jitRegLongWarming) -- and is
+// not refused: g, a loop that defines an accessor of a computed key
+// (define_getter_index), which its lowering for native callers refuses,
+// has been called a few times, its budget far from spent, when its caller
+// learns the call; it is compiled for Go to enter and its callers to call
+// once its budget is spent -- not refused for native callers for good, its
+// warming entry taken for a compile that had been tried. So AWFY's
+// Richards' runTask, compiled first, had made every call of its tasks'
+// functions by Go, at three and a half times the time.
 func TestJITWarmingCalleeCompiledOnDemand(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -669,8 +671,15 @@ func TestJITWarmingCalleeCompiledOnDemand(t *testing.T) {
 		t.Fatalf("g is not warming up: %+v", e)
 	}
 	r.jitRegNativeCallee(cl, c, nil)
-	if e = jitEntryOfForTest(r, cl); e == nil || !jitHasCodeOfForTest(r, cl) || e.warming || cl.closureCode.jitRegRefused || cl.closureCode.jitReg == nil {
-		t.Fatalf("g not compiled at its native caller's call: %+v", jitHasCodeOfForTest(r, cl))
+	if e = jitEntryOfForTest(r, cl); e == nil || jitHasCodeOfForTest(r, cl) || !e.warming || cl.closureCode.jitRegRefused {
+		t.Fatalf("g, which no caller inlines, not warming up after its native caller's call: %+v, refused %v", e, cl.closureCode.jitRegRefused)
+	}
+	for i := 0; i < 4*jitInvocationsForMaglev && !jitHasCodeOfForTest(r, cl); i++ {
+		run(`g(1)`)
+		r.jitRegNativeCallee(cl, c, nil)
+	}
+	if e = jitEntryOfForTest(r, cl); e == nil || !jitHasCodeOfForTest(r, cl) || cl.closureCode.jitRegRefused || cl.closureCode.jitReg == nil {
+		t.Fatalf("g not compiled once its budget was spent: %+v", jitHasCodeOfForTest(r, cl))
 	}
 }
 

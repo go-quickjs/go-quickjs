@@ -187,3 +187,88 @@ func TestJITRegLongCalleeWarmsFirst(t *testing.T) {
 		t.Errorf("huge compiled at its native caller's call, before its budget was spent")
 	}
 }
+
+// A callee within V8's bounds warms up as any function does, compiled once
+// its own budget is spent, not at its native caller's first call, whether
+// a caller could inline it -- plain, loop-free -- or not -- loopy, with an
+// exception handler (ssa.InlineCalls): a native caller's call does not
+// decide when a function is compiled, as in V8. Compiled at their native
+// callers' first call, every callee within V8's bounds had been once the
+// bounds were V8's, Typescript's among them. Each answer is the
+// interpreter's.
+func TestJITRegLoopCalleeWarms(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var body strings.Builder
+	for i := range 10 {
+		fmt.Fprintf(&body, "s = (s * %d + a) | 0; ", i%7+2)
+	}
+	src := fmt.Sprintf(`
+function step(a, i) { return (a * 3 + i) | 0 }
+function loopy(a) { var s = 1; try { s = (s + step(a, 1)) | 0 } catch (e) { s = 0 } %s return s }
+function plain(a) { var s = 2; %s return s }
+function seldom(n) { var t = 0; for (var i = 0; i < 50; i++) t += i; return n %% 50 == 0 ? t + loopy(n) + plain(n) : t }
+`, body.String(), body.String())
+	regBothMarking(t, func(t *testing.T) {
+		rts := regNativeRuntimes(t, src)
+		r := rts[0]
+		const budget = 40
+		r.SetJITWarmUp(budget, budget)
+		jitNoInlineForTest(t, "plain")
+		closure := func(name string) *closure {
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+			return fn.Object().fn().closure
+		}
+		for _, name := range []string{"loopy", "plain"} {
+			cl := closure(name)
+			rc := cl.reg
+			if rc == nil {
+				rc = r.regOf(cl)
+			}
+			if n := jitRegInlineSize(rc); n <= 125 || n > ssa.MaxInline {
+				t.Fatalf("%s is %d bytes, want past 125, within %d", name, n, ssa.MaxInline)
+			}
+		}
+		run := func(from, to int) {
+			t.Helper()
+			for _, rt := range rts {
+				fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("seldom"))
+				for n := from; n < to; n++ {
+					if _, err := rt.Call(fn, Undefined, []Value{Float(float64(n))}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for n := from; n < to; n += 50 {
+				var got [2]string
+				for i, rt := range rts {
+					fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("seldom"))
+					v, err := rt.Call(fn, Undefined, []Value{Float(float64(n))})
+					got[i] = regNativeShow(rt, v, err)
+				}
+				if got[0] != got[1] {
+					t.Fatalf("seldom(%d): with the JIT %q, without %q", n, got[0], got[1])
+				}
+			}
+		}
+		code := func(name string) bool { return closure(name).closureCode.jitReg != nil }
+		run(0, 2*budget)
+		if !code("seldom") {
+			t.Fatal("seldom not compiled")
+		}
+		if code("loopy") {
+			t.Errorf("loopy, which no caller inlines, compiled at its native caller's first call, before its budget was spent")
+		}
+		if code("plain") {
+			t.Errorf("plain, which a caller may inline, compiled at its native caller's first call, before its budget was spent")
+		}
+		run(2*budget, 60*budget)
+		for _, name := range []string{"loopy", "plain"} {
+			if !code(name) {
+				t.Errorf("%s not compiled once its budget was spent", name)
+			}
+		}
+	})
+}

@@ -1893,8 +1893,16 @@ compile headroom.
   apart, the budget's fifth to spare, candidates by frequency over
   size); the frame's room checked once, at register code's start, its
   slots kept below the stack's end native calls check against and its
-  contexts one check. Polymorphic sites and calls from inlined frames to
-  come. Not measured yet.
+  contexts one check; and every function compiled by its own budget, a
+  native caller's call of it compiling none. Measured on a Ryzen 5 3600
+  at four placements and JIT offsets, against the projection's middle:
+  Richards -2.9%, DeltaBlue -4.9%, RayTrace -1.6%, Crypto +0.4%,
+  NavierStokes level (projected, for the whole stage, -11%, -25%, -5%,
+  -7%, -7%; polymorphic inlining alone +2.5 to 5% of the composite);
+  Typescript's compiles 630 to 549 and its compile time +4.4% (build
+  +6.4%, liveness +7.7%, scan +6.2%, against the +5 to 15% projected in
+  build and emit), Gameboy's 355 to 336 and -2.2%, its run level.
+  Polymorphic sites and calls from inlined frames to come.
 
 ### Stage 5: the baseline tier
 

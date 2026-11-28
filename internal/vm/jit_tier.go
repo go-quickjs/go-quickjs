@@ -265,12 +265,12 @@ func (r *Runtime) jitRegLifeIfAny(cl *closure) *jitEntry {
 }
 
 // jitRegNativeCallee compiles cl's function's register code c for the
-// native callers that call it through its link, which has none yet: at
-// their first call of it, not once it is hot -- they make no sample of it.
-// Code invalidated is once its calls have spent a fresh budget
-// (jitRegWarmUp), and so is a callee too long to inline that is warming up,
-// unless caller, the closure of the native caller whose call Go made, calls
-// it often (jitRegLongWarming, jitRegCalledOften).
+// native callers that call it through its link, which has none yet, once
+// it has warmed up on its own budget, which Go's calls of it for them
+// count down, as any function's (jitRegLongWarming) -- at once where
+// caller, the closure of the native caller whose call Go made, calls it
+// often (jitRegCalledOften). Code invalidated is once its calls have spent
+// a fresh budget (jitRegWarmUp).
 func (r *Runtime) jitRegNativeCallee(cl *closure, c *regCode, caller *closure) {
 	r.jitRegNativeCalleeN(cl, c, 1, caller)
 }
@@ -309,7 +309,7 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 		}
 	}
 	if !life.invalid && c.leaf == regLeafNone && r.jitRegLongWarming(cl, c, life) && !r.jitRegCalledOften(cl, c, life, caller) {
-		// Too long to inline and warming up: compiled once its budget is
+		// Warming up: compiled once its budget is
 		// spent, as any function is -- the interpreter's runs of it Go
 		// makes for its native callers count it down (jitRegArm) -- unless
 		// the caller calls it often (jitRegCalledOften). Compiled at its
@@ -348,14 +348,17 @@ func jitRegInlineSizeOf(c *regCode, life *jitEntry) int {
 }
 
 // jitRegLongWarming reports whether cl's function, c its register code and
-// life its state, is too long to inline (jitRegInlineSize past
-// ssa.MaxInline) and warming up, its budget not spent: begun and not spent,
+// life its state, is warming up, its budget not spent: begun and not spent,
 // or not begun -- run fewer times than its first compile takes
-// (jitCallThreshold) -- and not refused for host operations alone.
+// (jitCallThreshold) -- and not refused for host operations alone. Every
+// function is compiled by its own budget, as V8 compiles every function:
+// a native caller's call of it does not compile it, whether a caller could
+// inline it or not. Compiled at its native callers' first call where a
+// caller could inline it, as it had been where it was within the callee's
+// inlining bound, every callee within V8's bounds had been compiled so
+// once the bounds were V8's -- a seventh more of Typescript's compiles --
+// and a callee called seldom compiled at all.
 func (r *Runtime) jitRegLongWarming(cl *closure, c *regCode, life *jitEntry) bool {
-	if jitRegInlineSizeOf(c, life) <= ssa.MaxInline {
-		return false
-	}
 	if e := r.jit.regCache[r.jitRegKeyOf(cl)]; e != nil && e.code == nil && e.hostOnly {
 		// Refused, at its budget's end, for host operations alone
 		// (jitRegHot): warmed up. The budget it warms on since is Go's
@@ -374,8 +377,8 @@ func (r *Runtime) jitRegLongWarming(cl *closure, c *regCode, life *jitEntry) boo
 	return int64(r.jitCallThreshold) > max(jitRegInvoked(cl, life), 1)
 }
 
-// jitRegCalledOften reports whether a function too long to inline, warming
-// up (jitRegLongWarming), cl's, c its register code and life its state, is
+// jitRegCalledOften reports whether a function warming up
+// (jitRegLongWarming), cl's, c its register code and life its state, is
 // compiled at once for caller, the closure of the native caller whose call
 // of it Go made, where V8 would inline it: with a budget begun, no longer
 // than a function inlines in all (ssa.MaxInlineTotal), and invoked
