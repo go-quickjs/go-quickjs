@@ -632,15 +632,17 @@ func TestJITInlinesBySize(t *testing.T) {
 // function's budget, each with a fifth to spare.
 const jitBigBodyForTest = `((o.a + o.b * 3 - o.c) * (o.b - o.a) + (o.c ^ o.a) - (o.a | o.c) * o.b + (o.c - o.b)) ^ ((o.b + o.c * 5 - o.a) * (o.c - o.b) + (o.a ^ o.b) - (o.b | o.a) * o.c + (o.a - o.c)) ^ ((o.c + o.a * 7 - o.b) * (o.a - o.c))`
 
-// Past a function's budget a small callee (ssa's maxInlineSmall, its own
-// callees counted in) is inlined still, as V8 inlines one
+// Past a function's budget a small callee (ssa's maxInlineSmall, with
+// what its own code inlined) is inlined still, as V8 inlines one
 // (max_inlined_bytecode_size_small), and a larger one is called natively:
 // spend's loop's three bigs, 276 bytes each (ssa's inlineSize), and its
 // mid, 51, take the budget, 920, each with a fifth to spare, 41 left;
-// tiny, 15, is inlined past it, the second mid is not, nor wrap3, 28 with
-// tiny inlined in it, 43 in all, which needs 52. The loop's calls come
-// first, their frequencies not known (inlineOrder). Each answer is the
-// interpreter's.
+// tiny, 15, is inlined past it, the second mid is not; wrap3, 28, with no
+// code of its own, is small too, and tiny in it, each priced by its own
+// size, as V8 prices a candidate that has no optimized code -- where
+// wrap3 had been priced with tiny inlined in it, 43, it was not. The
+// loop's calls come first, their frequencies not known (inlineOrder). Each
+// answer is the interpreter's.
 func TestJITInlinesSmallPastBudget(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -666,7 +668,7 @@ func TestJITInlinesSmallPastBudget(t *testing.T) {
 	for _, c := range []struct {
 		src  string
 		want int
-	}{{`big`, bigs}, {`mid`, 1}, {`tiny`, 1}, {`wrap3`, 0}} {
+	}{{`big`, bigs}, {`mid`, 1}, {`tiny`, 2}, {`wrap3`, 1}} {
 		if n := jitCountForTest(got, jitClosureForTest(t, r, c.src)); n != c.want {
 			t.Errorf("spend inlines %s %d times, want %d (%x)", c.src, n, c.want, got)
 		}

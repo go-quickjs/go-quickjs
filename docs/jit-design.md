@@ -1920,7 +1920,11 @@ compile headroom.
   frames it is made from described by the call's state for Go to make
   (internal/jit/README.md, "Inlining", "Calls from inlined frames"); the
   depth at V8's nesting bound, 50 frames, not three; recursion refused
-  only where it is direct.
+  only where it is direct; a callee priced by its own size and its
+  code's inlined bytes, as V8's candidate is, charged its own size, its
+  calls planned after it against the budget left. The plan stays
+  depth-first, where V8's candidates from every depth meet in one set by
+  frequency over size: open, a step of its own.
   Kept as an interim: a callee its native caller calls often, at least
   0.05 of the caller's invocations, is compiled at once for it
   (`jitRegCalledOften`), not by its own budget. It is kept for the shape

@@ -1386,6 +1386,10 @@ type Func struct {
 	// stack's top, is past the slots Go writes their frames to. 0 for
 	// none.
 	InlineCallsEnd int
+	// InlinedSize is how many bytes, in inlining's unit, the build
+	// inlined, every callee's own size summed, small ones' too: what a
+	// build inlining the function prices it with (InlineSite's Inlined).
+	InlinedSize int
 	// FrameRoom is the room in slots past the operands' first that the
 	// code's exits write the inlined frames and the loops' slots to, and
 	// FrameLevels the contexts past its own they make them in, which the

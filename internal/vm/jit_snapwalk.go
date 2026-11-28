@@ -177,7 +177,9 @@ type jitWalkData struct {
 // where the runtime has none, made for the gather); and, of one taken
 // (taken), its snapshot (s).
 type jitWalkNode struct {
-	cl      *closure
+	cl *closure
+	// inlined is how many bytes its code inlined (jitRegInlinedOf).
+	inlined int
 	key     jitKey
 	reg     *regCode
 	rc      *bytecode.RegCode
@@ -299,7 +301,7 @@ func (w *jitWalkData) fact(r *Runtime, s *jitSnapshot, cl *closure) *jitWalkNode
 		return n
 	}
 	js := r.jitState()
-	n := &jitWalkNode{cl: cl, key: r.jitRegKeyOf(cl), reg: cl.reg, rc: cl.fn.RegCompiled()}
+	n := &jitWalkNode{cl: cl, key: r.jitRegKeyOf(cl), reg: cl.reg, rc: cl.fn.RegCompiled(), inlined: r.jitRegInlinedOf(cl)}
 	n.e = js.regLearned[n.key]
 	if n.e == nil {
 		n.e, n.scratch = js.jitLearnedScratch(n.key), true
@@ -902,6 +904,8 @@ func (q jitInlineSnap) lower(cl *closure, rc *bytecode.RegCode, kind jitLowerKin
 	}
 	return n.got.progs[kind], n.got.errs[kind]
 }
+
+func (q jitInlineSnap) inlinedOf(cl *closure) int { return q.w().node(cl, q.s.depth).inlined }
 
 func (q jitInlineSnap) seenInlined(cl *closure) {
 	// Taken at the gather (megaOf); its megamorphic getters' answer is the

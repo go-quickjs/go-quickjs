@@ -61,6 +61,9 @@ type jitRegEntry struct {
 	// StackEnd (jitStackRoom) -- and Go checks both where it enters the
 	// code (pastWindow, jitRegStretch).
 	room, inlineLevels int
+	// inlined is how many bytes its build inlined (ssa.Func's
+	// InlinedSize), which a build inlining its function prices it with.
+	inlined int
 	// loops are its loops' headers that it has entries at, by register
 	// pc, sorted: where a frame in the register interpreter goes on in it
 	// by on-stack replacement (loopEntry).
@@ -842,6 +845,7 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	e.scratch = f.Scratch
 	e.keeps = f.Keeps
 	e.room, e.inlineLevels = f.FrameRoom, f.FrameLevels
+	e.inlined = f.InlinedSize
 	if f.HomesEnd != 0 {
 		e.frame = f.HomesEnd - p.Locals
 	}
@@ -902,7 +906,7 @@ func (e *jitRegEntry) pastWindow() int { return max(e.frame, e.room) }
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
 	e.scratch, e.keeps, e.frame = x.scratch, x.keeps, x.frame
-	e.room, e.inlineLevels = x.room, x.inlineLevels
+	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
 	e.rc, e.at, e.returns, e.loopMean, e.callsNative = x.rc, x.at, x.returns, x.loopMean, x.callsNative
@@ -4682,6 +4686,16 @@ func (r *Runtime) jitRegCodeNamed(c *abi.Context) *jitRegEntry {
 		panic(fmt.Sprintf("vm: a native call's context names code %d, which is no entry of its function's", c.Code))
 	}
 	return nil
+}
+
+// jitRegInlinedOf is how many bytes the code of cl's function now inlines
+// (ssa.Func's InlinedSize), 0 where it has none: what a build inlining it
+// prices it with besides its own size (ssa.InlineSite's Inlined).
+func (r *Runtime) jitRegInlinedOf(cl *closure) int {
+	if e := r.jitRegCodeNow(cl); e != nil && e.code != nil {
+		return e.inlined
+	}
+	return 0
 }
 
 // jitRegCodeNow is the code of cl's function now, for this realm, or nil:

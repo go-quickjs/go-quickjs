@@ -50,6 +50,9 @@ type jitInlineSrc interface {
 	// seenInlined takes what cl's caches have seen besides their entries
 	// into what its code learned (jitRegSeenInlined).
 	seenInlined(cl *closure)
+	// inlinedOf is how many bytes cl's code now inlines (jitRegInlinedOf),
+	// which an inline site prices it with (ssa.InlineSite's Inlined).
+	inlinedOf(cl *closure) int
 	// calleeOf is the feedback of cl's code lowered as p, inlined, its
 	// forwarding frame fwd where it is a forwarder inlined with its
 	// call's arguments (jitRegCalleeOf); madeOf, of cl's code rc lowered
@@ -117,6 +120,8 @@ func (l jitInlineLive) lower(cl *closure, rc *bytecode.RegCode, kind jitLowerKin
 }
 
 func (l jitInlineLive) seenInlined(cl *closure) { l.f.fb.r.jitRegSeenInlined(l.f.fb.keep(), cl) }
+
+func (l jitInlineLive) inlinedOf(cl *closure) int { return l.f.fb.r.jitRegInlinedOf(cl) }
 
 func (l jitInlineLive) calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame) ssa.Feedback {
 	r, k := l.f.fb.r, l.f.fb.keep()
@@ -394,7 +399,7 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		}
 	}
 	in := ssa.InlineSite{
-		Program: p, Size: p.Size, Late: &jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}, Callee: site.Callee, Closure: site.Closure,
+		Program: p, Size: p.Size, Inlined: src.inlinedOf(cl), Late: &jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}, Callee: site.Callee, Closure: site.Closure,
 		Argc: argc, Method: method, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl), ReadsArguments: reads, Arguments: forwards,
 	}
@@ -576,7 +581,7 @@ func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, site 
 	src.seenInlined(cl)
 	k := q.src.keep()
 	in := ssa.InlineSite{
-		Program: p, Feedback: src.madeOf(cl, src.code(cl.fn), p), Callee: site.Callee, Closure: site.Closure,
+		Program: p, Feedback: src.madeOf(cl, src.code(cl.fn), p), Inlined: src.inlinedOf(cl), Callee: site.Callee, Closure: site.Closure,
 		Argc: argc, Method: true, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl),
 	}

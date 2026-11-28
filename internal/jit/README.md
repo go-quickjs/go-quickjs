@@ -3685,9 +3685,15 @@ given a number no small integer is, or gives its result to arithmetic, a
 callee of 75 bytes or less by its own size is small too
 (`maxInlineSmallNumbers`,
 `max_inlined_bytecode_size_small_with_heapnum_in_out`;
-`heapNumberCall`), as inlined the number need not be boxed. A callee is judged
-whole, with the callees inlined in it, as V8 judges a candidate with the
-bytecode its code inlines. A callee's size is its register code's
+`heapNumberCall`), as inlined the number need not be boxed. A callee is priced
+by its own size and what its own code inlined when it was compiled
+(`ssa.InlineSite`'s `Inlined`, `ssa.Func`'s `InlinedSize`), as V8 prices a
+candidate with its optimized code's inlined bytecode, and charged its own
+size alone (`inlineBudget`'s `fits`, `charge`); the calls in it are planned
+once it is admitted, each against what the budget has left, a call that no
+longer fits made natively from its frame. The plan is depth-first -- the
+root's calls in their order, each callee's calls inside it -- where V8's
+candidates from every depth meet in one set ordered by frequency over size. A callee's size is its register code's
 estimate of its V8 bytecode's length, each operation the bytes V8's
 interpreter emits for it on the average (`compile.InlineSize`,
 `ir.Program`'s `Size`) -- an accumulator machine's Ldar and Star around

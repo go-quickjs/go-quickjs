@@ -239,12 +239,11 @@ func TestJITInlinesIndirectRecursion(t *testing.T) {
 	defer holdCollectorNow(t)()
 	inlined := jitInlinedForTest(t)
 	both := jitBothForTest(t, `
-		function f(n) { return n <= 0 ? 0 : g(n - 1) + 1 }
-		function g(n) { return n <= 0 ? 0 : f(n - 1) + 2 }
-		function d(n) { return n <= 0 ? 0 : d(n - 1) + 3 }
-		function drive(k) { let s = 0; for (let i = 0; i < k; i++) s += f(i % 9) + d(i % 7); return s }`)
-	for range 8 {
-		both.agree(t, `drive(300)`)
+		function f(n) { return n <= 0 ? 0 : ((g(n - 1) + n * 3) ^ (n >> 1)) + ((n & 5) | 2) - (n % 3) }
+		function g(n) { return n <= 0 ? 0 : ((f(n - 1) + n * 5) ^ (n >> 2)) + ((n & 3) | 1) - (n % 5) }
+		function d(n) { return n <= 0 ? 0 : d(n - 1) + 3 }`)
+	for range 300 {
+		both.agree(t, `f(8) + d(6)`)
 	}
 	r := both.jit
 	fc, gc, dc := jitClosureForTest(t, r, `f`), jitClosureForTest(t, r, `g`), jitClosureForTest(t, r, `d`)
@@ -254,7 +253,6 @@ func TestJITInlinesIndirectRecursion(t *testing.T) {
 	if got := inlined["d"]; jitCountForTest(got, dc) != 0 {
 		t.Errorf("d inlines itself: %x", got)
 	}
-	both.agree(t, `drive(2000)`)
 	both.agree(t, `f(40) + g(41) + d(50)`)
 }
 

@@ -62,14 +62,13 @@ func TestInlineSizeRegister(t *testing.T) {
 	// not; and small callees are counted apart, so that they leave the
 	// budget to the others.
 	full := inlineBudget{inlined: maxInlineTotal, all: maxInlineTotal}
-	if small, big := inlineSize(inlineSizeProgram(4, 30)), inlineSize(inlineSizeProgram(4, 31)); !full.fits(small, false) || full.fits(big, false) {
-		t.Errorf("past the budget: 30 bytes fit %v, 31 %v; want true, false", full.fits(small, false), full.fits(big, false))
+	if small, big := inlineSize(inlineSizeProgram(4, 30)), inlineSize(inlineSizeProgram(4, 31)); !full.fits(small, 0, false) || full.fits(big, 0, false) {
+		t.Errorf("past the budget: 30 bytes fit %v, 31 %v; want true, false", full.fits(small, 0, false), full.fits(big, 0, false))
 	}
 	var b inlineBudget
-	before := b
-	b.add(30)
-	if !b.take(before, 30, false) || b != (inlineBudget{small: 30, all: 30}) {
-		t.Errorf("a small callee taken as %+v, want it counted apart", b)
+	b.charge(30, 0, false)
+	if b != (inlineBudget{smalls: 30, all: 30}) {
+		t.Errorf("a small callee counted as %+v, want it counted apart", b)
 	}
 	// A callee is taken where the budget holds a fifth more than its size
 	// (inlineReserve): 766 bytes of 920, not 767.
@@ -78,24 +77,23 @@ func TestInlineSizeRegister(t *testing.T) {
 		ok bool
 	}{{766, true}, {767, false}} {
 		var b inlineBudget
-		if b.fits(c.n, false) != c.ok {
-			t.Errorf("%d bytes fit %v, want %v", c.n, b.fits(c.n, false), c.ok)
-		}
-		before := b
-		b.add(c.n)
-		if b.take(before, c.n, false) != c.ok {
-			t.Errorf("%d bytes taken %v, want %v", c.n, !c.ok, c.ok)
+		if b.fits(c.n, 0, false) != c.ok {
+			t.Errorf("%d bytes fit %v, want %v", c.n, b.fits(c.n, 0, false), c.ok)
 		}
 	}
-	// A callee whose own callees make it more than small is judged by its
-	// whole: 20 bytes with 20 inlined in it are 40, not small.
+	// A callee is priced by its own size and what its own code inlined
+	// (InlineSite's Inlined), as V8 prices a candidate with its optimized
+	// code's inlined bytecode, and charged its own size alone: 20 bytes
+	// whose code inlined 20 are 40, not small past the budget; with none,
+	// small. Its callees are charged as each is inlined after it.
 	b = inlineBudget{inlined: 900, all: 900}
-	before = b
-	b.add(20)
-	inner := b
-	b.add(20)
-	if !b.take(inner, 20, false) || b.take(before, 20, false) {
-		t.Errorf("20 bytes calling 20: taken past the budget, want refused")
+	if !b.fits(20, 0, false) || b.fits(20, 20, false) {
+		t.Errorf("20 bytes past the budget: fit %v alone, %v with 20 its code inlined; want true, false", b.fits(20, 0, false), b.fits(20, 20, false))
+	}
+	b = inlineBudget{}
+	b.charge(400, 300, false)
+	if b != (inlineBudget{inlined: 400, all: 400}) {
+		t.Errorf("400 bytes whose code inlined 300 counted as %+v, want their own size", b)
 	}
 	// At a call that passes a number no small integer is, a callee is
 	// small by its own size up to 75 bytes, V8's
@@ -107,13 +105,8 @@ func TestInlineSizeRegister(t *testing.T) {
 		ok      bool
 	}{{75, true, true}, {76, true, false}, {75, false, false}} {
 		b := inlineBudget{inlined: maxInlineTotal, all: maxInlineTotal}
-		if b.fits(c.n, c.numbers) != c.ok {
+		if b.fits(c.n, 0, c.numbers) != c.ok {
 			t.Errorf("%d bytes, numbers %v: fit %v, want %v", c.n, c.numbers, !c.ok, c.ok)
-		}
-		before := b
-		b.add(c.n)
-		if b.take(before, c.n, c.numbers) != c.ok {
-			t.Errorf("%d bytes, numbers %v: taken %v, want %v", c.n, c.numbers, !c.ok, c.ok)
 		}
 	}
 }

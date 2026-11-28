@@ -338,7 +338,7 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 		}
 	}
 	calls, ok := b.inlineCallsOf(s.Program)
-	if !ok || !total.fits(inlineSize(s.Program), false) || !b.typedInline(s) {
+	if !ok || !total.fits(inlineSize(s.Program), s.Inlined, false) || !b.typedInline(s) {
 		return false
 	}
 	nslots, before, keeps, inlined := b.nslots, *total, b.f.Keeps, len(b.f.Inlined)
@@ -3007,6 +3007,11 @@ type InlineSite struct {
 	// bounds count (inlineSize of its Program), which the build orders
 	// and admits the callee by before it resolves the rest (Late).
 	Size int
+	// Inlined is how many bytes the callee's own code inlines, where it
+	// has code -- the build's that made it (Func's InlinedSize) -- which
+	// the callee is priced with besides its own size, as V8 prices a
+	// candidate with its optimized code's inlined bytecode; 0 for none.
+	Inlined int
 	// Late, where not nil, gives the callee's Feedback, unset until the
 	// build has admitted the callee by its size and is about to inline it
 	// (resolve): a callee the budget turns away has none made.
@@ -3111,44 +3116,41 @@ const inlineReserve = 12
 // whether it is small, and what the budget must hold of it, as V8's
 // candidate is judged with the bytecode its code inlines.
 type inlineBudget struct {
-	inlined, small, all int
+	inlined, smalls, all int
 }
 
-// fits reports whether a callee of size n may be inlined, as far as its
-// own size says, before the callees it calls are counted: small, while
-// the small ones' budget lasts -- of maxInlineSmallNumbers at a call that
-// passes a number no small integer is (numbers) -- or within the
-// function's budget, with inlineReserve to spare.
-func (t *inlineBudget) fits(n int, numbers bool) bool {
-	return (n <= maxInlineSmall || numbers && n <= maxInlineSmallNumbers) && t.small < maxInlineSmallTotal ||
-		t.inlined*10+n*inlineReserve <= maxInlineTotal*10
+// small reports whether a callee of size own, whose own code inlines
+// inlined bytes, is small: of maxInlineSmall or less with them, or, at a
+// call that passes a number no small integer is (numbers), of
+// maxInlineSmallNumbers or less by its own size, while the small ones'
+// budget lasts -- as V8's JSInliningHeuristic judges a candidate small
+// by its bytecode and its optimized code's inlined bytecode
+// (IsSmall, IsSmallWithHeapNumberParam).
+func (t *inlineBudget) small(own, inlined int, numbers bool) bool {
+	return (own+inlined <= maxInlineSmall || numbers && own <= maxInlineSmallNumbers) && t.smalls < maxInlineSmallTotal
 }
 
-// take reports whether a callee of size own inlined where the budget was
-// before, of size n with the callees inlined in it counted in, as the
-// budget has counted them all since (t), may be kept, and counts it: as a
-// small callee, apart from the function's budget -- small with them, or,
-// at a call that passes a number no small integer is (numbers), small by
-// its own size as V8 judges such a call -- or as one the budget holds
-// with inlineReserve to spare. The callees in it are counted already, a
-// small one's apart.
-func (t *inlineBudget) take(before inlineBudget, own int, numbers bool) bool {
-	n := t.all - before.all
-	switch {
-	case (n <= maxInlineSmall || numbers && own <= maxInlineSmallNumbers) && before.small < maxInlineSmallTotal:
-		t.inlined, t.small = before.inlined, before.small+n
-		return true
-	case before.inlined*10+n*inlineReserve <= maxInlineTotal*10:
-		return true
+// fits reports whether a callee of size own, whose own code inlines
+// inlined bytes (InlineSite's Inlined), may be inlined: small, or within
+// the function's budget with inlineReserve to spare of what it costs with
+// them, as V8's candidate's total_size is priced (Finalize) -- what its
+// code inlined when it was compiled, not what the build would inline in
+// it now.
+func (t *inlineBudget) fits(own, inlined int, numbers bool) bool {
+	return t.small(own, inlined, numbers) || t.inlined*10+(own+inlined)*inlineReserve <= maxInlineTotal*10
+}
+
+// charge counts a callee of size own inlined, whose own code inlines
+// inlined bytes: its own size alone, as V8's InlineCandidate counts the
+// candidate's bytecode, apart from the function's budget where it is
+// small. The callees inlined in it are counted as each is.
+func (t *inlineBudget) charge(own, inlined int, numbers bool) {
+	if t.small(own, inlined, numbers) {
+		t.smalls += own
+	} else {
+		t.inlined += own
 	}
-	return false
-}
-
-// add counts a callee of size n inlined, not small as far as is known:
-// take decides that once the callees in it are counted.
-func (t *inlineBudget) add(n int) {
-	t.inlined += n
-	t.all += n
+	t.all += own
 }
 
 // inlineSize is p's size in the unit inlining's bounds count, bytes of V8's
@@ -4785,7 +4787,7 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 		}
 	}
 	numbers := !isAccessor && b.heapNumberCall(pc)
-	if !ok || !total.fits(site.size(), numbers) || !site.resolve() {
+	if !ok || !total.fits(site.size(), site.Inlined, numbers) || !site.resolve() {
 		// Turned away by its size, its feedback not made (InlineSite's
 		// Late).
 		return nil, false
@@ -5440,7 +5442,10 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		return nil, false
 	}
 	nslots, before, keeps := b.nslots, *total, b.f.Keeps
-	total.add(site.size())
+	// Counted by its own size now, the callees inlined in it after it,
+	// each against what the budget has left, as V8 counts a candidate
+	// once it inlines it and offers its calls as candidates in turn.
+	total.charge(site.size(), site.Inlined, numbers)
 	fr := b.f.newFrame()
 	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots,
 		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1}
@@ -5542,13 +5547,6 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 			return refuse()
 		}
 		b.enter(cur)
-	}
-	if !total.take(before, site.size(), numbers) {
-		// Past the function's budget only a small callee is inlined, its
-		// own callees counted in, as V8's candidate is small with the
-		// bytecode its code inlines (JSInliningHeuristic's
-		// candidate_is_small).
-		return refuse()
 	}
 	b.f.Inlined = append(b.f.Inlined, site.Closure)
 	b.inlineAccessors(fr, total)
@@ -7541,6 +7539,9 @@ func (b *builder) plan() error {
 		}
 	}
 	b.unmakeCalled()
+	// What the build inlines, which a build inlining the function prices
+	// it with (InlineSite's Inlined).
+	b.f.InlinedSize = total.all
 	// Go goes on natively after what it ran where it is sure to run it:
 	// an instruction left to Go whole; a call, which leaves while the
 	// collector marks. An element's write, which leaves only where Go
