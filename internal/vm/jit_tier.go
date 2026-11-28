@@ -485,6 +485,27 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 	return e
 }
 
+// jitRegScopedTier is jitRegCallTier at a call Go makes of cl's function,
+// its register code c, on a frame with a this binding its code is not
+// entered with from Go (regEnterScoped): a derived constructor's, which
+// super() binds, or an arrow's that shares one. Its runs spend its budget
+// as any function's returns do, and it is compiled once the budget is
+// spent, for its native callers, which construct or call it with the
+// binding in their context; the call itself is the interpreter's. Its
+// returns had counted the runs and nothing spent them: a derived
+// constructor was never compiled on its own budget, and its native
+// callers, waiting on that budget to call it natively
+// (jitRegLongWarming), made every construction of it through Go -- AWFY's
+// Json's JsonString, JsonNumber, JsonArray and JsonObject, Havlak's
+// IdentitySet and IdentityDictionary.
+func (r *Runtime) jitRegScopedTier(cl *closure, c *regCode) {
+	if e := cl.closureCode.jitReg; e != nil && !r.jitRegLetGoOf(cl, e) {
+		// Code, which its native callers call.
+		return
+	}
+	r.jitRegCallTier(cl, c)
+}
+
 // jitRegArm has the feedback dispatcher's returns count the runs of cl's
 // function, its register code c, that are left of its budget, each its
 // length, and its calls go on in their tiers until they have: then they

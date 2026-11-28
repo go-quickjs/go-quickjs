@@ -882,6 +882,13 @@ func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc
 		// scope, which native code does not look in.
 		v, err = r.jitRegEnter(f, cl, rc, base, 0)
 	} else {
+		if jitBuilt && cl.jitEnters && with == nil && evalVars == nil {
+			// A this binding, which Go does not enter code with: its runs
+			// still spend its budget, for its native callers
+			// (jitRegScopedTier). One in a with or an eval's scope has
+			// code no caller enters (jitRegTargetFree).
+			r.jitRegScopedTier(cl, rc)
+		}
 		v, err = r.runReg(f, rc, 0)
 	}
 	if err == errRegRestart {

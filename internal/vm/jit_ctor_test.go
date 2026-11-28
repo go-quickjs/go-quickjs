@@ -213,3 +213,72 @@ func TestJITRegForwardingConstructionReads(t *testing.T) {
 		}
 	})
 }
+
+// regDerivedWarmSrc constructs derived classes in a loop: S, whose
+// constructor calls super(), and T, S's subclass, whose super() runs S's
+// constructor, as AWFY's Json constructs its JsonString, JsonNumber,
+// JsonArray and JsonObject.
+const regDerivedWarmSrc = `
+var V = class { constructor() { this.k = 1 } };
+var S = class extends V { constructor(x) { super(); this.x = x } };
+var T = class extends S { constructor(x) { super(x); this.y = 2 } };
+function run(n) { var s = 0; for (var i = 0; i < n; i++) { s += new S(i).x; s += new T(i).y } return s }
+`
+
+// TestJITRegDerivedConstructorWarms checks that a derived class's
+// constructor, run by Go's constructions for a native caller, warms up on
+// its own budget and is compiled once it is spent, its native caller's
+// constructions native from then on: none made by Go. Its frame has a
+// this binding, which Go does not enter code with, and its runs had spent
+// none of its budget (jitRegScopedTier): never compiled, every
+// construction of it was Go's -- AWFY's Json 276,526 of them.
+func TestJITRegDerivedConstructorWarms(t *testing.T) {
+	t.Parallel()
+	test := func(t *testing.T) {
+		rts := regNativeRuntimes(t, regDerivedWarmSrc)
+		r := rts[0]
+		r.SetJITReport(true)
+		run := func() {
+			for i, rt := range rts {
+				fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("run"))
+				v, err := rt.Call(fn, Undefined, []Value{Float(500)})
+				if got := regNativeShow(rt, v, err); got != "125750" {
+					t.Fatalf("runtime %d: run gave %q, want 125750", i, got)
+				}
+			}
+		}
+		for range 20 {
+			run()
+		}
+		if e := regCodeNamed(t, r, "run"); e == nil || e.code == nil {
+			t.Fatal("run has no code")
+		}
+		for _, name := range []string{"S", "T"} {
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+			if !fn.IsObject() || fn.Object().fn() == nil {
+				t.Fatalf("%s is no function", name)
+			}
+			if !r.jitRegHas(fn.Object().fn().closure) {
+				t.Errorf("%s not compiled once its budget was spent", name)
+			}
+		}
+		before := r.RegNativeStats()
+		for range 10 {
+			run()
+		}
+		after := r.RegNativeStats()
+		for k, n := range after.GoCallOps {
+			if (strings.HasPrefix(k, "new_w") || strings.HasPrefix(k, "super_call")) && n != before.GoCallOps[k] {
+				t.Errorf("%d calls of Go %s once warm; want none", n-before.GoCallOps[k], k)
+			}
+		}
+		if n := after.HostOps["new_w"] - before.HostOps["new_w"]; n != 0 {
+			t.Errorf("%d constructions left native code; want none", n)
+		}
+	}
+	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
+	t.Run("nonative", func(t *testing.T) {
+		nativeForTest(t, false)
+		regBothMarking(t, test)
+	})
+}

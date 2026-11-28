@@ -779,7 +779,12 @@ budget is a function's too (`jit_tier.go`):
 
 Every call the interpreter makes of a function whose `jitEnters` is set
 goes to the JIT: `rhCallW`'s hit and `regEnterW`, `regEnterScoped` (a
-host's call); and the native call handler's, which calls
+host's call) -- whose frame with a this binding, a derived constructor's
+or an arrow's that shares it, Go enters no code with: its check alone
+(`jitRegScopedTier`), the call the interpreter's, the code its native
+callers', which construct with the binding in their context; one in a
+with or an eval's scope takes none, its code entered by no caller -- and
+the native call handler's, which calls
 Go for it with no exit, as it calls a built-in (`nativeJITCall`, by the
 exit's protocol through `callH`). A site's cache holds a callee with code
 as any other (`nativeCallMiss`, `regCallSlow`); no site is marked for it.
