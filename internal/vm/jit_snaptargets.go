@@ -58,10 +58,6 @@ type jitTargetsData struct {
 	// ready for the finish on the worker (prepare), where prepared.
 	prepared         bool
 	natives, inlines jitLearnedPrepared
-	// selfKnown marks a feedback that had its function's calls of itself
-	// already (jitFeedback's selfCallPCs), selfCalls them.
-	selfKnown bool
-	selfCalls []int32
 	// resumed and failed are Resumed's and EntryGeneric's lists.
 	resumed, failed []uint32
 	// What the gather made, by register pc, that an answer finds made --
@@ -583,6 +579,8 @@ func (c jitCallCopy) data() *jitTargetsData { return &c.s.d.calls.tg }
 
 func (c jitCallCopy) learned() *jitEntry { return c.data().learned }
 
+func (c jitCallCopy) foundTargets(int) {}
+
 func (c jitCallCopy) calls(site int) []regCallCache { return c.s.d.calls.copied }
 
 func (c jitCallCopy) target(o *Object, cl *closure, rc *regCode) jitCallFacts {
@@ -768,11 +766,6 @@ func (t *jitTargetsData) late(fb *jitRegFeedback) {
 	t.learned = jitLearnedCopy(l)
 	t.nNative, t.nInline = len(t.learned.nativeCalls), len(t.learned.inlines)
 	t.resumed, t.failed = l.resumed, l.failedEntries
-	if fb.fb.selfKnown {
-		// Known already (selfCallPCs), which the feedback answers from:
-		// as it is.
-		t.selfKnown, t.selfCalls = true, slices.Clone(fb.fb.selfCalls)
-	}
 }
 
 // jitTargetsBind marks, once s's program is bound (bind), what its gather
@@ -845,7 +838,7 @@ func jitTargetsDerive(s *jitSnapshot) {
 		}
 	}
 	// Resumed after a call of the function itself, the learning's native
-	// and inlined calls (selfCallPCs): those the PCs' questions appended
+	// and inlined calls (callsItself): those the PCs' questions appended
 	// on the runtime's goroutine (late), and the derivations' -- all of
 	// them, NativeCalls' and any other family's, derived before.
 	n := int64(len(d.rc.Code))
@@ -863,18 +856,12 @@ func jitTargetsDerive(s *jitSnapshot) {
 	for _, pc := range t.resumed {
 		put(snapResumed, int64(pc))
 	}
-	if t.selfKnown {
-		for _, pc := range t.selfCalls {
-			put(snapResumed, int64(pc)+1)
-		}
-	} else {
-		fn := s.fb.fn
-		for _, list := range [...][]jitInline{t.learned.nativeCalls, t.learned.inlines} {
-			for i := range list {
-				x := &list[i]
-				if x.cl != nil && x.cl.fn == fn {
-					put(snapResumed, int64(x.pc)+1)
-				}
+	fn := s.fb.fn
+	for _, list := range [...][]jitInline{t.learned.nativeCalls, t.learned.inlines} {
+		for i := range list {
+			x := &list[i]
+			if x.cl != nil && x.cl.fn == fn {
+				put(snapResumed, int64(x.pc)+1)
 			}
 		}
 	}

@@ -458,6 +458,10 @@ func (c *jitRealmCallees) mathIntrinsic(o *Object, n int, plain bool, k *jitFeed
 // (jitCallLive), or a snapshot's copy of it, which the worker derives from
 // (jitCallsData). One implementation of the answer reads either.
 type jitCallSrc interface {
+	// foundTargets notes that a question found the targets of the call
+	// at register pc rpc, the live state's for its Resumed (jitFeedback's
+	// found); a snapshot's copy notes nothing.
+	foundTargets(rpc int)
 	// learned is what the function's code learned at its exits, nil for
 	// nothing: the live entry, or the snapshot's copy of its lists'
 	// headers, which only grow (TestJITLearnedListsPersist), each cut to
@@ -653,6 +657,16 @@ func (q *jitCallCtx) mustLive() *jitRegFeedback {
 type jitCallLive struct{ f *jitRegFeedback }
 
 func (l jitCallLive) learned() *jitEntry { return l.f.fb.e }
+
+func (l jitCallLive) foundTargets(rpc int) {
+	fb := l.f.fb
+	if fb.found == nil {
+		fb.found = make([]bool, len(l.f.rc.Code))
+	}
+	if rpc >= 0 && rpc < len(fb.found) {
+		fb.found[rpc] = true
+	}
+}
 
 func (l jitCallLive) calls(site int) []regCallCache {
 	return l.f.fb.r.regCallsRestored(l.f.fb.cl, site)

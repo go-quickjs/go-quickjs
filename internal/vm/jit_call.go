@@ -315,6 +315,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 	src := q.src
 	l := src.learned()
 	rpc := int32(q.rpcOf(pc))
+	src.foundTargets(int(rpc))
 	newW := w.Op() == bytecode.RNewW
 	calls := src.calls(int(w.C()))
 	// The learning's native calls at the call, found by one pass over

@@ -25,7 +25,7 @@ func TestJITBackgroundSnapshotStatePCs(t *testing.T) {
 	if n < 8 {
 		t.Fatalf("fixture has only %d register instructions", n)
 	}
-	for _, mode := range []string{"no-entry", "empty", "learned", "recursive", "cached"} {
+	for _, mode := range []string{"no-entry", "empty", "learned", "recursive"} {
 		t.Run(mode, func(t *testing.T) {
 			fb := r.jitRegFeedbackFor(j.cl, j.p)
 			e := &jitEntry{jitLearned: &jitLearned{}}
@@ -34,13 +34,11 @@ func TestJITBackgroundSnapshotStatePCs(t *testing.T) {
 			switch mode {
 			case "no-entry":
 				fb.fb.e = nil
-				fb.fb.selfKnown = true
-				fb.fb.selfCalls = []int32{1}
 			case "learned":
 				e.resumed = []uint32{0, 3, 3, uint32(n - 1), uint32(n), ^uint32(0)}
 				e.failedEntries = []uint32{3, 4, 4, uint32(n - 1), uint32(n), ^uint32(0)}
 				resumed, generic = []int{0, 3, n - 1}, []int{3, 4, n - 1}
-			case "recursive", "cached":
+			case "recursive":
 				e.resumed = []uint32{2, 4}
 				e.failedEntries = []uint32{0, 4}
 				generic = []int{0, 4}
@@ -50,19 +48,13 @@ func TestJITBackgroundSnapshotStatePCs(t *testing.T) {
 				e.inlines = []jitInline{{pc: 5, cl: self}, {pc: 1, cl: self}, {pc: int32(n - 2), cl: self},
 					{pc: -2, cl: self}, {pc: int32(n - 1), cl: self}, {pc: 1<<31 - 1, cl: self}}
 				resumed = []int{0, 2, 4, 6, n - 1}
-				if mode == "cached" {
-					fb.fb.selfKnown = true
-					fb.fb.selfCalls = []int32{-1, 2, 2, int32(n - 2), -2, int32(n - 1), 1<<31 - 1}
-					resumed = []int{0, 2, 3, 4, n - 1}
-				}
 			}
 			snap := jitRegSnapshotOf(fb, j.p)
-			// Replace every source after capture, including the cached call
-			// PCs: the learned lists as exits replace them, made anew, never
-			// written in place (TestJITLearnedListsPersist), which a snapshot
-			// takes by their headers; the cache in place.
+			// Replace every source after capture: the learned lists as exits
+			// replace them, made anew, never written in place
+			// (TestJITLearnedListsPersist), which a snapshot takes by their
+			// headers.
 			e.resumed, e.failedEntries, e.nativeCalls, e.inlines = nil, nil, nil, nil
-			clear(fb.fb.selfCalls)
 			for pc := range n {
 				if got, want := snap.Resumed(pc), slices.Contains(resumed, pc); got != want {
 					t.Errorf("Resumed(%d) = %v, want %v", pc, got, want)

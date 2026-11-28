@@ -649,30 +649,54 @@ func (f *jitRegFeedback) regLitFedAt(rpc int) bool {
 // pc. After a call of the function itself, which its recursion's outer
 // runs are all suspended at, it has one too: one leaving deep in the
 // recursion has Go go on after the call in each, which had run the rest of
-// each outer level in the interpreter.
+// each outer level in the interpreter. Whether the call calls the function
+// is its targets' answer, found here where no question of the compile has
+// found them yet (callsItself): a call's targets are learned as they are
+// found (callTargets), and answered from what the learning held at the
+// first ask, Resumed had depended on whether the call's own questions --
+// Inline, NativeCalls -- were asked before it, which an ask the plan left
+// out changed.
 func (f *jitRegFeedback) Resumed(rpc int) bool {
-	fb := f.fb
-	e := fb.e
+	e := f.fb.e
 	if e == nil {
 		return false
 	}
 	if slices.Contains(e.resumed, uint32(rpc)) {
 		return true
 	}
-	return slices.Contains(fb.selfCallPCs(), int32(rpc-1))
+	return f.callsItself(rpc - 1)
 }
 
-// selfCallPCs caches the native and inlined calls of this function itself.
-func (fb *jitFeedback) selfCallPCs() []int32 {
-	if !fb.selfKnown {
-		fb.selfKnown = true
-		for _, x := range jitTargets(fb.e) {
-			if x.cl != nil && x.cl.fn == fb.fn {
-				fb.selfCalls = append(fb.selfCalls, x.pc)
-			}
+// callsItself reports whether the code calls its own function natively,
+// or inlined, at register pc rpc, as its learning holds once the call's
+// targets are found: found here where no question of the compile found
+// them before (jitFeedback's found).
+func (f *jitRegFeedback) callsItself(rpc int) bool {
+	fb := f.fb
+	if rpc < 0 || rpc >= len(f.rc.Code) {
+		return false
+	}
+	if w := f.rc.Code[rpc]; !fb.targetsFound(rpc) {
+		switch op := jitRegCallOp(w.Op()); op {
+		case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW:
+			q := f.callCtx()
+			q.p = nil
+			var t jitRegTargets
+			q.callTargets(&t, rpc, w, int(w.X()), op == bytecode.RCallMW)
 		}
 	}
-	return fb.selfCalls
+	for _, x := range jitTargets(fb.e) {
+		if int(x.pc) == rpc && x.cl != nil && x.cl.fn == fb.fn {
+			return true
+		}
+	}
+	return false
+}
+
+// targetsFound reports whether a question of the compile has found the
+// targets of the call at register pc rpc (found).
+func (fb *jitFeedback) targetsFound(rpc int) bool {
+	return rpc < len(fb.found) && fb.found[rpc]
 }
 
 // snapshotStatePCs visits the sparse lists backing the state questions.
@@ -694,9 +718,9 @@ func (fb *jitRegFeedback) snapshotStatePCs(s *jitSnapshot) {
 			jitRegSnapAskResumed(s, fb, int(pc))
 		}
 	}
-	for _, call := range fb.fb.selfCallPCs() {
-		pc := int64(call) + 1
-		if pc >= 0 && pc < n {
+	for _, x := range jitTargets(e) {
+		// After a call of the function itself (callsItself).
+		if pc := int64(x.pc) + 1; x.cl != nil && x.cl.fn == fb.fb.fn && pc >= 0 && pc < n {
 			jitRegSnapAskResumed(s, fb, int(pc))
 		}
 	}

@@ -1594,14 +1594,15 @@ var jitRefused = errors.New("jit: the program is refused")
 // of none -- the VM gives a small object a shape only when a cache asks --
 // are searched for the key.
 type jitFeedback struct {
-	// selfCalls are the PCs of the function's calls of itself, once live
-	// feedback or a snapshot asks (selfKnown).
-	selfCalls []int32
-	selfKnown bool
-	r         *Runtime
-	fn        *bytecode.Function
-	cl        *closure
-	shapes    []*shape
+	// found marks, by register pc, the calls whose targets a question of
+	// this compile has found (jitCallSrc's targetsFound), which appends
+	// what it finds to the learning: Resumed finds a call's before it
+	// answers after it.
+	found  []bool
+	r      *Runtime
+	fn     *bytecode.Function
+	cl     *closure
+	shapes []*shape
 	// holders are the prototypes the code compares receivers' with
 	// (ssa.Holder), held by address, which the entry keeps alive.
 	holders []*Object
