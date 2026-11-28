@@ -19,6 +19,7 @@ Object.defineProperty(Point.prototype, "sum", { get() { return this.x + this.y }
 var total = 0;
 function add(a, b) { return a + b }
 function make(i) { return i & 1 ? { a: i, b: [i, i + 1] } : Object.create(Point.prototype) }
+function tag(o, k) { o[k] = 1; o["constructor"] = k; return o }
 var re = /(\d+)-(\d+)/;
 function work(n) {
 	let s = 0;
@@ -26,7 +27,7 @@ function work(n) {
 	const ta = new Int32Array(8);
 	let big = 1n;
 	for (let i = 0; i < n; i++) {
-		const p = new Point(i, i + 1);
+		const p = tag(new Point(i, i + 1), i & 1 ? "u" : "v");
 		s = add(s, p.norm() + p.sum) % 1000003;
 		const o = make(i);
 		if (o.a !== undefined) { o.c = o.a + 1; xs.push(o) }

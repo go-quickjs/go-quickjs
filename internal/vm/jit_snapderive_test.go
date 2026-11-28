@@ -114,7 +114,7 @@ func TestJITSnapshotDerivesFromItsCopy(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, jitSnapAskedSrc)); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"work", "make", "add", "Point"} {
+		for _, name := range []string{"work", "make", "add", "Point", "tag"} {
 			cls = append(cls, jitGlobalClosureForTest(r, name))
 		}
 	}
@@ -329,7 +329,7 @@ func TestJITSnapshotBuildsTheSame(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, jitSnapAskedSrc)); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"work", "make", "add", "Point"} {
+		for _, name := range []string{"work", "make", "add", "Point", "tag"} {
 			cls = append(cls, jitGlobalClosureForTest(r, name))
 		}
 	}

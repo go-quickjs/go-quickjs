@@ -21,7 +21,9 @@ import (
 // names, what of the heap the additions among the keyed sites' entries
 // read (the shapes whose index an addition wants built, the additions of
 // chains' cells), and the register pcs of the keyed stores gathered, each
-// marked once a PC of the program asks of it (bound).
+// marked once a PC of the program asks of it (bound). The keys' texts the
+// answers read are the root's (jitSnapRoot's keyNames): a key's text is
+// its atom's, the same in every snapshot of the compile.
 type jitKeyedStoreData struct {
 	gathered bool
 	ic       []propCache
@@ -29,9 +31,6 @@ type jitKeyedStoreData struct {
 	unindex  map[*shape]bool
 	cells    []jitPropCellAdd
 	sites    []jitKeyedSite
-	// keyNames are the keys' texts the answers read (jitPropSrc's
-	// keyName).
-	keyNames map[Atom]string
 }
 
 // jitKeyedSite is a keyed store a gather took, by register pc.
@@ -52,7 +51,8 @@ func init() {
 // remembered as the asking remembers them.
 type jitKeyedGather struct {
 	jitPropLive
-	d *jitKeyedStoreData
+	d    *jitKeyedStoreData
+	root *jitSnapRoot
 }
 
 func (g jitKeyedGather) cache(site int) *propCache {
@@ -75,10 +75,10 @@ func (g jitKeyedGather) unindexed(next *shape) bool {
 
 func (g jitKeyedGather) keyName(a Atom) string {
 	n := g.jitPropLive.keyName(a)
-	if g.d.keyNames == nil {
-		g.d.keyNames = map[Atom]string{}
+	if g.root.keyNames == nil {
+		g.root.keyNames = map[Atom]string{}
 	}
-	g.d.keyNames[a] = n
+	g.root.keyNames[a] = n
 	return n
 }
 
@@ -90,8 +90,12 @@ func (g jitKeyedGather) cellAdd(c *propCache) (jitDeepAdd, bool) {
 
 // jitKeyedSrc is a snapshot's copy of a keyed store's state, as the worker
 // derives its answer from it (jitPropSrc): the methods a keyed store's
-// answer reads, the others answering nothing.
-type jitKeyedSrc struct{ d *jitKeyedStoreData }
+// answer reads, the others answering nothing; root is the compile's
+// root's, whose keyNames are the keys' texts.
+type jitKeyedSrc struct {
+	d    *jitKeyedStoreData
+	root *jitSnapRoot
+}
 
 func (k jitKeyedSrc) cache(site int) *propCache {
 	if site < len(k.d.ic) {
@@ -105,7 +109,7 @@ func (k jitKeyedSrc) knownRead(int, Atom) (*propCache, bool)                { re
 func (k jitKeyedSrc) forward(int, Atom) (ssa.PropertySite, bool)            { return ssa.PropertySite{}, false }
 func (k jitKeyedSrc) polyAt(int) *jitPolySite                               { return nil }
 func (k jitKeyedSrc) symbol(Atom) *Symbol                                   { return nil }
-func (k jitKeyedSrc) keyName(a Atom) string                                 { return k.d.keyNames[a] }
+func (k jitKeyedSrc) keyName(a Atom) string                                 { return k.root.keyNames[a] }
 func (k jitKeyedSrc) unindexed(next *shape) bool                            { return k.d.unindex[next] }
 func (k jitKeyedSrc) ctx() jitPropCtx                                       { return jitPropCtx{} }
 
@@ -136,7 +140,7 @@ func gatherKeyedStore(s *jitSnapshot, fb *jitRegFeedback) {
 	d.gathered = true
 	d.ic, d.names = s.root.closureCopy(cl).ic, cl.names
 	code := jitPropCode{rc: fb.rc, names: cl.names, cl: true}
-	g := jitKeyedGather{jitPropLive: jitPropLive{f: fb, r: fb.fb.r}, d: d}
+	g := jitKeyedGather{jitPropLive: jitPropLive{f: fb, r: fb.fb.r}, d: d, root: s.root.jitSnapRoot}
 	var scratch jitFeedback
 	for rpc, w := range fb.rc.Code {
 		op := w.Op()
@@ -158,7 +162,7 @@ func deriveKeyedStore(s *jitSnapshot) {
 		return
 	}
 	code := jitPropCode{rc: s.rc, p: s.p, names: d.names, cl: true}
-	src := jitKeyedSrc{d}
+	src := jitKeyedSrc{d, s.root.jitSnapRoot}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {
 		if jitSnapAsks[op]&(1<<snapKeyedStore) == 0 {
