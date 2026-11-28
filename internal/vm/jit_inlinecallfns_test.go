@@ -376,3 +376,169 @@ func TestJITInlinedFrameCallSeesAssignments(t *testing.T) {
 		})
 	}
 }
+
+// megaFrameCallSetup's walk and back, helpers drive inlines, call their
+// walker's pre, as a tree walker's helpers do -- one shape, its property
+// holding eight functions, more than a call calls natively
+// (jitCallTargets) and too many to inline at once, each a loop of more
+// than a few instructions, which its caller calls; and, once drive's code
+// is warm, six functions more that no call has called yet, which the
+// generic check does not take, having no link, Go calling them from native
+// code. The two calls alternate, so that each's call of Go is made just
+// after the other call.
+const megaFrameCallSetup = `
+	function p1(x) { let s = 1; for (let i = 0; i < x; i++) { s = (s + i * 1) | 0; if (s > 100000) s -= 3 } return s }
+	function p2(x) { let s = 2; for (let i = 0; i < x; i++) { s = (s + i * 2) | 0; if (s > 100000) s -= 4 } return s }
+	function p3(x) { let s = 3; for (let i = 0; i < x; i++) { s = (s + i * 3) | 0; if (s > 100000) s -= 5 } return s }
+	function p4(x) { let s = 4; for (let i = 0; i < x; i++) { s = (s + i * 4) | 0; if (s > 100000) s -= 6 } return s }
+	function p5(x) { let s = 5; for (let i = 0; i < x; i++) { s = (s + i * 5) | 0; if (s > 100000) s -= 7 } return s }
+	function p6(x) { let s = 6; for (let i = 0; i < x; i++) { s = (s + i * 6) | 0; if (s > 100000) s -= 8 } return s }
+	const far = (function () {
+		function q1(x) { let s = 7; for (let i = 0; i < x; i++) { s = (s + i * 7) | 0; if (s > 100000) s -= 3 } return s }
+		function q2(x) { let s = 8; for (let i = 0; i < x; i++) { s = (s + i * 8) | 0; if (s > 100000) s -= 5 } return s }
+		return [q1, q2]
+	})()
+	function W(pre) { this.pre = pre }
+	W.prototype.walk = function walk(x) { return this.pre(x) + 1 }
+	W.prototype.back = function back(x) { return this.pre(x) + 2 }
+	const walkers = [new W(p1), new W(p2), new W(p3), new W(p4), new W(p5), new W(p6), new W(far[0]), new W(far[1])]
+	function g1(x) { let s = 11; for (let i = 0; i < x; i++) s = (s + i * 1) | 0; return s }
+	function g2(x) { let s = 22; for (let i = 0; i < x; i++) s = (s + i * 2) | 0; return s }
+	function g3(x) { let s = 33; for (let i = 0; i < x; i++) s = (s + i * 3) | 0; return s }
+	function g4(x) { let s = 44; for (let i = 0; i < x; i++) s = (s + i * 4) | 0; return s }
+	function g5(x) { let s = 55; for (let i = 0; i < x; i++) s = (s + i * 5) | 0; return s }
+	function g6(x) { let s = 66; for (let i = 0; i < x; i++) s = (s + i * 6) | 0; return s }
+	const all = walkers.concat([new W(g1), new W(g2), new W(g3), new W(g4), new W(g5), new W(g6)])
+	function drive(n, ws) {
+		let t = 0
+		for (let i = 0; i < n; i++) t = (t + ws[i % ws.length].walk(3 + (i & 3)) + ws[(i + 3) % ws.length].back(2 + (i & 3))) | 0
+		return t
+	}
+`
+
+// A call made natively from an inlined frame that meets more functions
+// than it calls natively calls any other through its link, as a call of
+// the root's does (mir's genericCheck): walk's this.pre(x), inlined in
+// drive,
+// meets eight. A site learns one function at each miss, as a call of the
+// root's does, up to jitCallTargets, and then calls any other through the
+// link: each site costs drive at most jitCallTargets compiles, and once
+// drive is warm none, nor any exit, not even at functions met afterwards
+// -- each function past its sites had left at the call, invalidating
+// drive, the learning never settling. A function the
+// generic check does not take Go calls from native code on the frames the
+// call's state describes, which the call writes past its checks: the
+// check's miss had called Go before them, Go finding another call's
+// state, or none, and leaving at the call. Octane's Typescript was
+// compiled a hundred times more so, at the megamorphic calls of its tree
+// walkers' helpers. Every answer is the interpreter's, with the collector
+// idle and marking.
+func TestJITInlinedFrameCallPastItsTargets(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			events := jitTierTraceForTest(t)
+			built := jitBuiltIfRegForTest(t)
+			warm := []string{}
+			for range 60 {
+				warm = append(warm, `drive(60, walkers)`)
+			}
+			r := jitAgreesForTest(t, megaFrameCallSetup, warm...)
+			re := jitRegEntryNamedForTest(r, "drive")
+			if re == nil || re.code == nil {
+				t.Fatal("drive is not compiled")
+			}
+			if facts, ok := built.of(re.fnForTest()); !ok || facts.inlined == 0 {
+				t.Errorf("drive's build inlines %+v; want walk", facts)
+			}
+			// Each function past a call's sites left at it, invalidating
+			// drive, until the site had learned as many as a call calls
+			// natively (jitCallTargets), as a call of the root's learns them,
+			// one a miss: from then on, every other through the link. So
+			// each of the two sites -- walk's this.pre(x), back's -- costs
+			// drive at most jitCallTargets compiles, its first and one for
+			// each target it learns after it, and every invalidation is at
+			// one of them.
+			misses, compiles := map[string]int{}, 0
+			for _, e := range *events {
+				switch {
+				case e.Func.Name != "drive":
+				case !e.Deopt:
+					compiles++
+				case e.Reason == "inlined" && (e.At.Name == "walk" || e.At.Name == "back"):
+					misses[fmt.Sprintf("%s@%d", e.At.Name, e.PC)]++
+				default:
+					t.Errorf("drive invalidated at %s's pc %d for %s, not at a call past its targets", e.At.Name, e.PC, e.Reason)
+				}
+			}
+			total := 0
+			for site, n := range misses {
+				if n > jitCallTargets-1 {
+					t.Errorf("drive invalidated %d times at %s; want at most %d, one a target learned:\n%s", n, site, jitCallTargets-1, jitTierLines(*events))
+				}
+				total += n
+			}
+			if len(misses) == 0 || len(misses) > 2 {
+				t.Errorf("drive invalidated at %d sites %v; want walk's call, back's or both:\n%s", len(misses), misses, jitTierLines(*events))
+			}
+			if compiles != 1+total {
+				t.Errorf("drive compiled %d times for %d invalidations; want one more:\n%s", compiles, total, jitTierLines(*events))
+			}
+			e := jitNativeForTest(t, r, "drive")
+			// drive(60, walkers)'s answer is the same at every round, the
+			// interpreter's at those jitAgreesForTest ran.
+			answer := func(src string) string {
+				v, err := r.Run(compileForTest(t, `''+`+src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v.String().Go()
+			}
+			want := answer(`drive(60, walkers)`)
+			before, seen := e.ssaStats, len(*events)
+			for range 20 {
+				if got := answer(`drive(60, walkers)`); got != want {
+					t.Fatalf("drive(60, walkers) = %s once warm, want %s", got, want)
+				}
+			}
+			if st := e.ssaStats; st.hosts != before.hosts || st.guards != before.guards || st.goCalls != before.goCalls {
+				t.Errorf("drive once warm: %+v, before %+v; want no exit, no call of Go", st, before)
+			}
+			if later := (*events)[seen:]; len(later) != 0 {
+				t.Errorf("compiled or invalidated once warm:\n%s", jitTierLines(later))
+			}
+			// The functions no call has met: each called by Go from native
+			// code at its first calls, none leaving it, drive not
+			// invalidated; each answer the interpreter's.
+			interp := newTestRuntime(t, Config{})
+			t.Cleanup(func() { interp.Close(); interp.ReleaseClosed() })
+			if _, err := interp.Run(compileForTest(t, megaFrameCallSetup)); err != nil {
+				t.Fatal(err)
+			}
+			v, err := interp.Run(compileForTest(t, `''+drive(84, all)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mid, warmStats := len(*events), e.ssaStats
+			for range 10 {
+				if got := answer(`drive(84, all)`); got != v.String().Go() {
+					t.Fatalf("drive(84, all) = %s, interpreter %s", got, v.String().Go())
+				}
+			}
+			for _, e := range (*events)[mid:] {
+				if e.Func.Name == "drive" {
+					t.Errorf("drive compiled or invalidated at the functions no call had met:\n%s", jitTierLines((*events)[mid:]))
+					break
+				}
+			}
+			if st := e.ssaStats; st.hosts != warmStats.hosts || st.guards != warmStats.guards {
+				t.Errorf("drive at the functions no call had met: %+v, before %+v; want no exit", st, warmStats)
+			}
+		})
+	}
+}

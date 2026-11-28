@@ -1922,7 +1922,12 @@ compile headroom.
   depth at V8's nesting bound, 50 frames, not three; recursion refused
   only where it is direct; a callee priced by its own size and its
   code's inlined bytes, as V8's candidate is, charged its own size, its
-  calls planned after it against the budget left. The plan stays
+  calls planned after it against the budget left; such a call past its
+  sites' functions a generic call through the link, as a root's is, Go
+  calling one the generic check does not take on the frames its state
+  describes -- without it, each function past the sites invalidated the
+  owner: Typescript's compiles 653 to 663, against 534 without calls from
+  inlined frames, and 555 with it. The plan stays
   depth-first, where V8's candidates from every depth meet in one set by
   frequency over size: open, a step of its own.
   Kept as an interim: a callee its native caller calls often, at least

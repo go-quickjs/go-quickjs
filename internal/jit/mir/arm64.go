@@ -4244,8 +4244,9 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.sourceRef(callee, guard)
 	}
 	checked := c.a.NewLabel()
-	// As amd64's: past its sites, any other function (genericCheck).
-	gen := generic && c.callSkip == 0 && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	// As amd64's: past its sites, any other function (genericCheck), from
+	// the root's frame or an inlined one's.
+	gen := generic && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	// As amd64's: a call of one function writes its operands where the
 	// callee has them, unrecorded.
@@ -4405,7 +4406,15 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.genericCheck(v, site, len(sites), checked, miss)
 		}
 		c.a.Bind(miss)
-		c.a.B(goCall())
+		if c.callSkip != 0 {
+			// As amd64's: from an inlined frame, on past the checks,
+			// marked Go's, for the call's state.
+			c.movImm(a64B, uint64(len(sites)+1))
+			c.a.Store(a64Ctx, abi.OffCallTarget, a64B)
+			c.a.B(checked)
+		} else {
+			c.a.B(goCall())
+		}
 	}
 	c.a.Bind(checked)
 	if site.Push {
@@ -4920,6 +4929,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.Adr(a64CallRet, back)
 		}
 		none := c.a.NewLabel()
+		if c.callSkip != 0 {
+			// As amd64's: one the generic check did not take, Go's.
+			c.a.Load(a64A, a64Ctx, abi.OffCallTarget)
+			c.a.CmpImm(a64A, int64(len(sites)+1), true)
+			c.a.BCond(arm64.EQ, goCall())
+		}
 		c.a.Load(a64CallLink, a64Ctx, abi.OffCallLink)
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
 		if win {
@@ -5656,7 +5671,7 @@ func (c *a64Compiler) genWindowForward(locals, ctx, a, b, u arm64.Reg) {
 	c.a.B(loop)
 	c.a.Bind(filled)
 	notail := c.a.NewLabel()
-	c.a.Load(ctx, a64Ctx, abi.OffNext)
+	c.nextCtx(ctx)
 	c.a.Load(a, a64CallLink, c.enc.LinkFlags)
 	c.movImm(b, abi.LinkTail)
 	c.a.Tst(a, b, true)

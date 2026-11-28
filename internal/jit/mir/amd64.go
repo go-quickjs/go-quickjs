@@ -1753,9 +1753,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	var grow amd64.Label
 	growUsed := false
 	// Past its sites, any other function, through its link
-	// (genericCheck).
-	// A forwarding call's too, register code's (genWindowForward).
-	gen := generic && c.callSkip == 0 && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	// (genericCheck), from the root's frame or an inlined one's, its
+	// callee's context past the skips (nextCtx, skipCtxs). A forwarding
+	// call's too, register code's (genWindowForward).
+	gen := generic && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	// A call of one function has its operands -- the function, the
 	// receiver, the arguments -- written straight where the callee has
@@ -1949,7 +1950,16 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.genericCheck(v, site, len(sites), checked, miss)
 		}
 		c.a.Bind(miss)
-		c.a.Jmp(goCall())
+		if c.callSkip != 0 {
+			// Made from an inlined frame, Go's call makes the frames of
+			// the call's state (the VM's jitGoFrameCall), which the call
+			// writes past its checks: on there, marked Go's, where the
+			// generic case's dispatch sends it to Go's call.
+			c.a.StoreImm(regCtx, abi.OffCallTarget, int32(len(sites)+1))
+			c.a.Jmp(checked)
+		} else {
+			c.a.Jmp(goCall())
+		}
 	}
 	c.a.Bind(checked)
 	if site.Push {
@@ -2507,6 +2517,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.LeaLabel(callRet, back)
 		}
 		none := c.a.NewLabel()
+		if c.callSkip != 0 {
+			// A function the generic check did not take, from an inlined
+			// frame: Go's call, its state written (above).
+			c.a.Load(scratchA, regCtx, abi.OffCallTarget)
+			c.a.OpImm(amd64.Cmp, scratchA, int32(len(sites)+1), true)
+			c.a.Jcc(amd64.CondE, goCall())
+		}
 		c.a.Load(callLink, regCtx, abi.OffCallLink)
 		c.a.Load(scratchA, callLink, c.enc.LinkEntry)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
@@ -7605,7 +7622,7 @@ func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 	c.a.Jmp(loop)
 	c.a.Bind(filled)
 	notail := c.a.NewLabel()
-	c.a.Load(ctx, regCtx, abi.OffNext)
+	c.nextCtx(ctx)
 	c.a.Load(a, callLink, c.enc.LinkFlags)
 	c.a.OpImm(amd64.And, a, abi.LinkTail, true)
 	c.a.Jcc(amd64.CondE, notail)

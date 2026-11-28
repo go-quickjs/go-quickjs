@@ -3658,8 +3658,24 @@ of the call's state (`jitRegGoCallInlined`), the innermost's register code
 and caches the call's: its answer goes to the call's keep cell, or, where it
 threw or left the code invalid, to the exit native code then takes, whose
 innermost frame goes on with it rather than make the call again
-(`jitGoPending`'s `inline`). A context past the deepest, and a function
-none of the call's is, leave the inlined frame, as its exits do. A frame Go
+(`jitGoPending`'s `inline`). A function none of the call's sites is it
+calls through its link once the site has learned as many as a call calls
+natively (`Generic`), as a call of the root's does (`mir`'s
+`genericCheck`, `genWindowSetup`), its frame made as its link says, in the
+context the skips give it; one a generic call does not take -- with no
+link yet, of another environment, one it does not make -- Go calls from
+native code, as above, once the call has written its state, which Go
+makes the inlined frames of: the check's miss goes on past the call's
+checks, marked Go's (`abi.Context`'s `CallTarget`), and the generic
+case's dispatch sends it there. V8's inlined callee calls such
+a target through the generic `Call` and does not deoptimize: a call that
+left the inlined frame at each function past its sites, and invalidated
+its owner, had compiled Octane's Typescript a hundred times more, at the
+megamorphic calls of its tree walkers' helpers (`this.pre(...)`,
+`ast.typeCheck(this)`). Before the site has learned so many, a function
+none of its sites is leaves the inlined frame and invalidates the owner
+(`jitRegInlineLeft`'s `callMiss`), the target learned, as a root's call's
+miss teaches its site; so does a context past the deepest. A frame Go
 could not make so is no frame such a call is made
 from (the builder's `noCalls`): a getter's or a setter's, a loop's
 callback's, a closure the root gives, a callee that keeps its arguments or
