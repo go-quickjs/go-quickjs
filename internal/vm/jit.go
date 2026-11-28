@@ -85,7 +85,8 @@ type jitFields struct {
 	jit              *jitState
 	// jitFrameFn and jitFramePC are the function and the loop's header a
 	// back edge's check is under way at, whose frame waits there for what
-	// the check compiles (jitRegLoop, jitRegFrameAt).
+	// the check compiles (jitRegLoop, jitRegFrameAt): top-level code's is
+	// entered there.
 	jitFrameFn *bytecode.Function
 	jitFramePC int
 	// jitMemoryLimit is Config's JITMemoryLimit: the JIT's budget, if more
@@ -865,21 +866,6 @@ type jitEntry struct {
 	// in place, had been read only for whether it was 0.
 	regCallsMade   []uint64
 	regCallsMadeOf int
-	// osrFrames counts the calls that went on in the code kept for a loop,
-	// up to jitFramesLeaving, and osrCalls is the function's calls when the
-	// count began (jitRegFramesLeave).
-	osrFrames uint32
-	osrCalls  uint64
-	// keptAt is starts when the code was compiled with entries kept for
-	// the frame its compile was asked for at (ssa.Func's EntryKept): called
-	// again jitKeptStarts times, or linked by a native caller, the function
-	// is compiled again without them, as keptGone says it is being.
-	keptAt   uint64
-	keptGone bool
-	// keptLeft counts, of the calls since the code was compiled or keptAt,
-	// those that left it (jitRegGoOn), and keptCall is the call last counted,
-	// by the function's calls, Go's and native callers'.
-	keptLeft, keptCall uint64
 	// invalid marks code an eager deoptimization invalidated: Go enters it no
 	// more, nor do native callers call it (its link), and the interpreter
 	// runs the function until it has spent a fresh budget, tierBudget,
@@ -1117,10 +1103,6 @@ type jitState struct {
 	// (jitRegUnwound), at the first exit after it that is no poll nor its
 	// return.
 	regPaused *frame
-	// regKeptSeeding marks the compiles of register callees that give up
-	// the entries kept for a frame (jitRegCalleesKeptNoEntries), which ask
-	// for no more of them.
-	regKeptSeeding bool
 	// regHeld is what the register code in regCache takes (held), and
 	// what the JIT keeps for each function besides, its learned state in
 	// regLearned (regAccount).
@@ -1279,6 +1261,10 @@ type jitState struct {
 	// tier trace's (JITTierEvent's Top).
 	invalidated, topDeopts uint64
 	siteTop                bool
+	// siteStale says the deoptimization counted last was of code compiled
+	// no later than the site's last one counted (jitRegSiteDeopted), which
+	// teaches nothing more (jitRegDeoptSeen).
+	siteStale bool
 	// shapeDeopts counts the deoptimizations at property sites of code Go
 	// entered, for a shape the code was not compiled for or a site that
 	// knew none (jitRegDeoptSeen), and shapeHosts such exits inside

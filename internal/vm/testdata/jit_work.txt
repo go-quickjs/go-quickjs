@@ -1,46 +1,46 @@
 # The compile work of TestJITCompileWork's corpus, written by
 # QUICKJS_JIT_WORK=update go test -tags quickjs_jit ./internal/vm -run '^TestJITCompileWork$'
-blocks400 ssa build bytes 4664576
-blocks400 ssa optimize bytes 1997256
-blocks400 ssa values 11638
-blocks400 ssa blocks 805
-blocks400 amd64 prepare steps 7623
-blocks400 amd64 prepare bytes 561672
+blocks400 ssa build bytes 4644192
+blocks400 ssa optimize bytes 1812968
+blocks400 ssa values 10823
+blocks400 ssa blocks 804
+blocks400 amd64 prepare steps 7611
+blocks400 amd64 prepare bytes 530120
 blocks400 amd64 uses steps 422
-blocks400 amd64 uses bytes 1375816
-blocks400 amd64 liveness steps 5632
-blocks400 amd64 liveness bytes 462032
+blocks400 amd64 uses bytes 1285848
+blocks400 amd64 liveness steps 6848
+blocks400 amd64 liveness bytes 462304
 blocks400 amd64 intervals steps 0
-blocks400 amd64 intervals bytes 98304
+blocks400 amd64 intervals bytes 90112
 blocks400 amd64 hints steps 0
-blocks400 amd64 hints bytes 370880
-blocks400 amd64 scan steps 31667
-blocks400 amd64 scan bytes 905520
+blocks400 amd64 hints bytes 332480
+blocks400 amd64 scan steps 29219
+blocks400 amd64 scan bytes 789040
 blocks400 amd64 saves steps 0
-blocks400 amd64 saves bytes 40960
-blocks400 amd64 emit steps 546
-blocks400 amd64 emit bytes 757272
+blocks400 amd64 saves bytes 32768
+blocks400 amd64 emit steps 472
+blocks400 amd64 emit bytes 717320
 blocks400 amd64 encode steps 0
-blocks400 amd64 encode bytes 55680
-blocks400 arm64 prepare steps 7623
-blocks400 arm64 prepare bytes 561672
+blocks400 amd64 encode bytes 50560
+blocks400 arm64 prepare steps 7611
+blocks400 arm64 prepare bytes 530120
 blocks400 arm64 uses steps 422
-blocks400 arm64 uses bytes 1375816
-blocks400 arm64 liveness steps 5632
-blocks400 arm64 liveness bytes 462032
+blocks400 arm64 uses bytes 1285848
+blocks400 arm64 liveness steps 6848
+blocks400 arm64 liveness bytes 462304
 blocks400 arm64 intervals steps 0
-blocks400 arm64 intervals bytes 98304
+blocks400 arm64 intervals bytes 90112
 blocks400 arm64 hints steps 0
-blocks400 arm64 hints bytes 370880
-blocks400 arm64 scan steps 57313
-blocks400 arm64 scan bytes 905744
+blocks400 arm64 hints bytes 332480
+blocks400 arm64 scan steps 54835
+blocks400 arm64 scan bytes 789264
 blocks400 arm64 saves steps 0
-blocks400 arm64 saves bytes 40960
-blocks400 arm64 emit steps 837
-blocks400 arm64 emit bytes 483264
+blocks400 arm64 saves bytes 32768
+blocks400 arm64 emit steps 581
+blocks400 arm64 emit bytes 399024
 blocks400 arm64 encode steps 0
-blocks400 arm64 encode bytes 63232
-blocks400 warm ssa build bytes 294464
+blocks400 arm64 encode bytes 56720
+blocks400 warm ssa build bytes 294448
 blocks400 warm ssa optimize bytes 0
 blocks400 warm amd64 prepare bytes 0
 blocks400 warm amd64 uses bytes 9280
@@ -49,8 +49,8 @@ blocks400 warm amd64 intervals bytes 0
 blocks400 warm amd64 hints bytes 704
 blocks400 warm amd64 scan bytes 0
 blocks400 warm amd64 saves bytes 0
-blocks400 warm amd64 emit bytes 2328
-blocks400 warm amd64 encode bytes 14080
+blocks400 warm amd64 emit bytes 2280
+blocks400 warm amd64 encode bytes 15760
 blocks400 warm arm64 prepare bytes 0
 blocks400 warm arm64 uses bytes 9280
 blocks400 warm arm64 liveness bytes 0
@@ -58,169 +58,169 @@ blocks400 warm arm64 intervals bytes 0
 blocks400 warm arm64 hints bytes 704
 blocks400 warm arm64 scan bytes 0
 blocks400 warm arm64 saves bytes 0
-blocks400 warm arm64 emit bytes 2232
-blocks400 warm arm64 encode bytes 14080
-guards400 ssa build bytes 3182360
-guards400 ssa optimize bytes 1611504
-guards400 ssa values 8044
-guards400 ssa blocks 5
-guards400 amd64 prepare steps 7227
-guards400 amd64 prepare bytes 483664
-guards400 amd64 uses steps 1530
-guards400 amd64 uses bytes 780144
-guards400 amd64 liveness steps 30
-guards400 amd64 liveness bytes 206856
+blocks400 warm arm64 emit bytes 2280
+blocks400 warm arm64 encode bytes 15760
+guards400 ssa build bytes 3216472
+guards400 ssa optimize bytes 1358864
+guards400 ssa values 8029
+guards400 ssa blocks 4
+guards400 amd64 prepare steps 7217
+guards400 amd64 prepare bytes 483632
+guards400 amd64 uses steps 1529
+guards400 amd64 uses bytes 779384
+guards400 amd64 liveness steps 47
+guards400 amd64 liveness bytes 206968
 guards400 amd64 intervals steps 0
 guards400 amd64 intervals bytes 65536
 guards400 amd64 hints steps 0
-guards400 amd64 hints bytes 51408
-guards400 amd64 scan steps 16503
-guards400 amd64 scan bytes 423304
+guards400 amd64 hints bytes 50368
+guards400 amd64 scan steps 16451
+guards400 amd64 scan bytes 421760
 guards400 amd64 saves steps 0
 guards400 amd64 saves bytes 24576
-guards400 amd64 emit steps 4
-guards400 amd64 emit bytes 4378048
+guards400 amd64 emit steps 1
+guards400 amd64 emit bytes 4378024
 guards400 amd64 encode steps 0
 guards400 amd64 encode bytes 519296
-guards400 arm64 prepare steps 7227
-guards400 arm64 prepare bytes 483664
-guards400 arm64 uses steps 1530
-guards400 arm64 uses bytes 780144
-guards400 arm64 liveness steps 30
-guards400 arm64 liveness bytes 206856
+guards400 arm64 prepare steps 7217
+guards400 arm64 prepare bytes 483632
+guards400 arm64 uses steps 1529
+guards400 arm64 uses bytes 779384
+guards400 arm64 liveness steps 47
+guards400 arm64 liveness bytes 206968
 guards400 arm64 intervals steps 0
 guards400 arm64 intervals bytes 65536
 guards400 arm64 hints steps 0
-guards400 arm64 hints bytes 51408
-guards400 arm64 scan steps 29583
-guards400 arm64 scan bytes 423528
+guards400 arm64 hints bytes 50368
+guards400 arm64 scan steps 29531
+guards400 arm64 scan bytes 421984
 guards400 arm64 saves steps 0
 guards400 arm64 saves bytes 24576
-guards400 arm64 emit steps 4
-guards400 arm64 emit bytes 4276456
+guards400 arm64 emit steps 1
+guards400 arm64 emit bytes 4276432
 guards400 arm64 encode steps 0
 guards400 arm64 encode bytes 356368
-guards400 warm ssa build bytes 18488
-guards400 warm ssa optimize bytes 8
+guards400 warm ssa build bytes 18568
+guards400 warm ssa optimize bytes 0
 guards400 warm amd64 prepare bytes 0
 guards400 warm amd64 uses bytes 9280
-guards400 warm amd64 liveness bytes 184
+guards400 warm amd64 liveness bytes 152
 guards400 warm amd64 intervals bytes 0
 guards400 warm amd64 hints bytes 704
 guards400 warm amd64 scan bytes 0
 guards400 warm amd64 saves bytes 0
-guards400 warm amd64 emit bytes 332696
+guards400 warm amd64 emit bytes 332712
 guards400 warm amd64 encode bytes 118800
 guards400 warm arm64 prepare bytes 0
 guards400 warm arm64 uses bytes 9280
-guards400 warm arm64 liveness bytes 184
+guards400 warm arm64 liveness bytes 152
 guards400 warm arm64 intervals bytes 0
 guards400 warm arm64 hints bytes 704
 guards400 warm arm64 scan bytes 0
 guards400 warm arm64 saves bytes 0
-guards400 warm arm64 emit bytes 332696
+guards400 warm arm64 emit bytes 332712
 guards400 warm arm64 encode bytes 118800
-spill400 ssa build bytes 3825208
-spill400 ssa optimize bytes 1688056
-spill400 ssa values 8911
-spill400 ssa blocks 188
-spill400 amd64 prepare steps 3121
+spill400 ssa build bytes 3879552
+spill400 ssa optimize bytes 1695768
+spill400 ssa values 8939
+spill400 ssa blocks 185
+spill400 amd64 prepare steps 3172
 spill400 amd64 prepare bytes 217032
-spill400 amd64 uses steps 721
-spill400 amd64 uses bytes 2401936
-spill400 amd64 liveness steps 23891
-spill400 amd64 liveness bytes 464632
+spill400 amd64 uses steps 728
+spill400 amd64 uses bytes 2400144
+spill400 amd64 liveness steps 23880
+spill400 amd64 liveness bytes 464616
 spill400 amd64 intervals steps 0
 spill400 amd64 intervals bytes 73728
 spill400 amd64 hints steps 0
-spill400 amd64 hints bytes 71360
-spill400 amd64 scan steps 20154
-spill400 amd64 scan bytes 553584
-spill400 amd64 saves steps 2699
-spill400 amd64 saves bytes 410464
-spill400 amd64 emit steps 140
-spill400 amd64 emit bytes 1181552
+spill400 amd64 hints bytes 70016
+spill400 amd64 scan steps 19266
+spill400 amd64 scan bytes 547712
+spill400 amd64 saves steps 2683
+spill400 amd64 saves bytes 409824
+spill400 amd64 emit steps 121
+spill400 amd64 emit bytes 1180664
 spill400 amd64 encode steps 0
-spill400 amd64 encode bytes 115968
-spill400 arm64 prepare steps 3121
+spill400 amd64 encode bytes 115200
+spill400 arm64 prepare steps 3172
 spill400 arm64 prepare bytes 217032
-spill400 arm64 uses steps 721
-spill400 arm64 uses bytes 2401936
-spill400 arm64 liveness steps 23891
-spill400 arm64 liveness bytes 464632
+spill400 arm64 uses steps 728
+spill400 arm64 uses bytes 2400144
+spill400 arm64 liveness steps 23880
+spill400 arm64 liveness bytes 464616
 spill400 arm64 intervals steps 0
 spill400 arm64 intervals bytes 73728
 spill400 arm64 hints steps 0
-spill400 arm64 hints bytes 71360
-spill400 arm64 scan steps 38013
-spill400 arm64 scan bytes 553808
-spill400 arm64 saves steps 2758
-spill400 arm64 saves bytes 413792
-spill400 arm64 emit steps 132
-spill400 arm64 emit bytes 919944
+spill400 arm64 hints bytes 70016
+spill400 arm64 scan steps 36694
+spill400 arm64 scan bytes 547936
+spill400 arm64 saves steps 2746
+spill400 arm64 saves bytes 413152
+spill400 arm64 emit steps 121
+spill400 arm64 emit bytes 919664
 spill400 arm64 encode steps 0
-spill400 arm64 encode bytes 101632
-spill400 warm ssa build bytes 92120
-spill400 warm ssa optimize bytes 960
+spill400 arm64 encode bytes 100880
+spill400 warm ssa build bytes 94664
+spill400 warm ssa optimize bytes 448
 spill400 warm amd64 prepare bytes 0
-spill400 warm amd64 uses bytes 960
-spill400 warm amd64 liveness bytes 1672
+spill400 warm amd64 uses bytes 1024
+spill400 warm amd64 liveness bytes 1656
 spill400 warm amd64 intervals bytes 0
 spill400 warm amd64 hints bytes 704
 spill400 warm amd64 scan bytes 0
-spill400 warm amd64 saves bytes 1104
-spill400 warm amd64 emit bytes 33680
-spill400 warm amd64 encode bytes 27904
+spill400 warm amd64 saves bytes 976
+spill400 warm amd64 emit bytes 33600
+spill400 warm amd64 encode bytes 27152
 spill400 warm arm64 prepare bytes 0
-spill400 warm arm64 uses bytes 960
-spill400 warm arm64 liveness bytes 1672
+spill400 warm arm64 uses bytes 1024
+spill400 warm arm64 liveness bytes 1656
 spill400 warm arm64 intervals bytes 0
 spill400 warm arm64 hints bytes 704
 spill400 warm arm64 scan bytes 0
-spill400 warm arm64 saves bytes 1360
-spill400 warm arm64 emit bytes 31360
-spill400 warm arm64 encode bytes 27904
-loops400 ssa build bytes 4565384
-loops400 ssa optimize bytes 4364712
-loops400 ssa values 16804
-loops400 ssa blocks 1202
-loops400 amd64 prepare steps 11600
-loops400 amd64 prepare bytes 1059000
-loops400 amd64 uses steps 3766
-loops400 amd64 uses bytes 2025288
-loops400 amd64 liveness steps 5491
-loops400 amd64 liveness bytes 457408
-loops400 amd64 intervals steps 1202
-loops400 amd64 intervals bytes 139264
+spill400 warm arm64 saves bytes 1232
+spill400 warm arm64 emit bytes 31280
+spill400 warm arm64 encode bytes 27152
+loops400 ssa build bytes 3853904
+loops400 ssa optimize bytes 2786696
+loops400 ssa values 12004
+loops400 ssa blocks 802
+loops400 amd64 prepare steps 9200
+loops400 amd64 prepare bytes 758072
+loops400 amd64 uses steps 2684
+loops400 amd64 uses bytes 1407544
+loops400 amd64 liveness steps 7891
+loops400 amd64 liveness bytes 339984
+loops400 amd64 intervals steps 802
+loops400 amd64 intervals bytes 106496
 loops400 amd64 hints steps 0
-loops400 amd64 hints bytes 1180352
-loops400 amd64 scan steps 11999
-loops400 amd64 scan bytes 1234992
+loops400 amd64 hints bytes 350400
+loops400 amd64 scan steps 9997
+loops400 amd64 scan bytes 780848
 loops400 amd64 saves steps 0
-loops400 amd64 saves bytes 65536
+loops400 amd64 saves bytes 40960
 loops400 amd64 emit steps 1200
-loops400 amd64 emit bytes 2263584
+loops400 amd64 emit bytes 2202328
 loops400 amd64 encode steps 0
-loops400 amd64 encode bytes 211456
-loops400 arm64 prepare steps 11600
-loops400 arm64 prepare bytes 1059000
-loops400 arm64 uses steps 3766
-loops400 arm64 uses bytes 2025288
-loops400 arm64 liveness steps 5491
-loops400 arm64 liveness bytes 457408
-loops400 arm64 intervals steps 1202
-loops400 arm64 intervals bytes 139264
+loops400 amd64 encode bytes 191744
+loops400 arm64 prepare steps 9200
+loops400 arm64 prepare bytes 758072
+loops400 arm64 uses steps 2684
+loops400 arm64 uses bytes 1407544
+loops400 arm64 liveness steps 7891
+loops400 arm64 liveness bytes 339984
+loops400 arm64 intervals steps 802
+loops400 arm64 intervals bytes 106496
 loops400 arm64 hints steps 0
-loops400 arm64 hints bytes 1180352
-loops400 arm64 scan steps 11999
-loops400 arm64 scan bytes 1235216
+loops400 arm64 hints bytes 350400
+loops400 arm64 scan steps 9997
+loops400 arm64 scan bytes 781072
 loops400 arm64 saves steps 0
-loops400 arm64 saves bytes 65536
+loops400 arm64 saves bytes 40960
 loops400 arm64 emit steps 1200
-loops400 arm64 emit bytes 2469064
+loops400 arm64 emit bytes 2106752
 loops400 arm64 encode steps 0
-loops400 arm64 encode bytes 165120
-loops400 warm ssa build bytes 109736
+loops400 arm64 encode bytes 129680
+loops400 warm ssa build bytes 62832
 loops400 warm ssa optimize bytes 0
 loops400 warm amd64 prepare bytes 0
 loops400 warm amd64 uses bytes 0
@@ -229,8 +229,8 @@ loops400 warm amd64 intervals bytes 0
 loops400 warm amd64 hints bytes 704
 loops400 warm amd64 scan bytes 0
 loops400 warm amd64 saves bytes 0
-loops400 warm amd64 emit bytes 176256
-loops400 warm amd64 encode bytes 25856
+loops400 warm amd64 emit bytes 252200
+loops400 warm amd64 encode bytes 23184
 loops400 warm arm64 prepare bytes 0
 loops400 warm arm64 uses bytes 0
 loops400 warm arm64 liveness bytes 0
@@ -238,49 +238,49 @@ loops400 warm arm64 intervals bytes 0
 loops400 warm arm64 hints bytes 704
 loops400 warm arm64 scan bytes 0
 loops400 warm arm64 saves bytes 0
-loops400 warm arm64 emit bytes 176256
-loops400 warm arm64 encode bytes 25856
-groups400 ssa build bytes 3488320
-groups400 ssa optimize bytes 1646120
-groups400 ssa values 9226
-groups400 ssa blocks 5
-groups400 amd64 prepare steps 4015
-groups400 amd64 prepare bytes 424656
-groups400 amd64 uses steps 420
-groups400 amd64 uses bytes 979256
-groups400 amd64 liveness steps 28
-groups400 amd64 liveness bytes 214880
+loops400 warm arm64 emit bytes 252200
+loops400 warm arm64 encode bytes 23184
+groups400 ssa build bytes 3434224
+groups400 ssa optimize bytes 1472552
+groups400 ssa values 8420
+groups400 ssa blocks 4
+groups400 amd64 prepare steps 4011
+groups400 amd64 prepare bytes 400048
+groups400 amd64 uses steps 419
+groups400 amd64 uses bytes 890712
+groups400 amd64 liveness steps 32
+groups400 amd64 liveness bytes 190432
 groups400 amd64 intervals steps 0
-groups400 amd64 intervals bytes 81920
+groups400 amd64 intervals bytes 73728
 groups400 amd64 hints steps 0
-groups400 amd64 hints bytes 205504
-groups400 amd64 scan steps 17830
-groups400 amd64 scan bytes 743168
+groups400 amd64 hints bytes 247360
+groups400 amd64 scan steps 16187
+groups400 amd64 scan bytes 647696
 groups400 amd64 saves steps 0
-groups400 amd64 saves bytes 32768
-groups400 amd64 emit steps 276
-groups400 amd64 emit bytes 798872
+groups400 amd64 saves bytes 27264
+groups400 amd64 emit steps 184
+groups400 amd64 emit bytes 781304
 groups400 amd64 encode steps 0
-groups400 amd64 encode bytes 36112
-groups400 arm64 prepare steps 4015
-groups400 arm64 prepare bytes 424656
-groups400 arm64 uses steps 420
-groups400 arm64 uses bytes 979256
-groups400 arm64 liveness steps 28
-groups400 arm64 liveness bytes 214880
+groups400 amd64 encode bytes 31376
+groups400 arm64 prepare steps 4011
+groups400 arm64 prepare bytes 400048
+groups400 arm64 uses steps 419
+groups400 arm64 uses bytes 890712
+groups400 arm64 liveness steps 32
+groups400 arm64 liveness bytes 190432
 groups400 arm64 intervals steps 0
-groups400 arm64 intervals bytes 81920
+groups400 arm64 intervals bytes 73728
 groups400 arm64 hints steps 0
-groups400 arm64 hints bytes 205504
-groups400 arm64 scan steps 31350
-groups400 arm64 scan bytes 743392
+groups400 arm64 hints bytes 247360
+groups400 arm64 scan steps 29642
+groups400 arm64 scan bytes 647920
 groups400 arm64 saves steps 0
-groups400 arm64 saves bytes 32768
-groups400 arm64 emit steps 808
-groups400 arm64 emit bytes 438976
+groups400 arm64 saves bytes 27264
+groups400 arm64 emit steps 565
+groups400 arm64 emit bytes 410160
 groups400 arm64 encode steps 0
-groups400 arm64 encode bytes 71424
-groups400 warm ssa build bytes 34752
+groups400 arm64 encode bytes 64912
+groups400 warm ssa build bytes 34736
 groups400 warm ssa optimize bytes 0
 groups400 warm amd64 prepare bytes 0
 groups400 warm amd64 uses bytes 0
@@ -289,8 +289,8 @@ groups400 warm amd64 intervals bytes 0
 groups400 warm amd64 hints bytes 704
 groups400 warm amd64 scan bytes 0
 groups400 warm amd64 saves bytes 0
-groups400 warm amd64 emit bytes 2584
-groups400 warm amd64 encode bytes 14080
+groups400 warm amd64 emit bytes 2376
+groups400 warm amd64 encode bytes 15760
 groups400 warm arm64 prepare bytes 0
 groups400 warm arm64 uses bytes 0
 groups400 warm arm64 liveness bytes 0
@@ -298,50 +298,50 @@ groups400 warm arm64 intervals bytes 0
 groups400 warm arm64 hints bytes 704
 groups400 warm arm64 scan bytes 0
 groups400 warm arm64 saves bytes 0
-groups400 warm arm64 emit bytes 2584
-groups400 warm arm64 encode bytes 14080
-asm_adler ssa build bytes 44064
-asm_adler ssa optimize bytes 43792
-asm_adler ssa values 122
-asm_adler ssa blocks 6
-asm_adler amd64 prepare steps 56
-asm_adler amd64 prepare bytes 8168
+groups400 warm arm64 emit bytes 2488
+groups400 warm arm64 encode bytes 15760
+asm_adler ssa build bytes 41304
+asm_adler ssa optimize bytes 14400
+asm_adler ssa values 92
+asm_adler ssa blocks 5
+asm_adler amd64 prepare steps 34
+asm_adler amd64 prepare bytes 6984
 asm_adler amd64 uses steps 7
-asm_adler amd64 uses bytes 12872
-asm_adler amd64 liveness steps 26
-asm_adler amd64 liveness bytes 3104
-asm_adler amd64 intervals steps 6
-asm_adler amd64 intervals bytes 1024
+asm_adler amd64 uses bytes 9144
+asm_adler amd64 liveness steps 41
+asm_adler amd64 liveness bytes 2624
+asm_adler amd64 intervals steps 5
+asm_adler amd64 intervals bytes 768
 asm_adler amd64 hints steps 0
-asm_adler amd64 hints bytes 3376
-asm_adler amd64 scan steps 138
-asm_adler amd64 scan bytes 29968
+asm_adler amd64 hints bytes 1328
+asm_adler amd64 scan steps 64
+asm_adler amd64 scan bytes 26304
 asm_adler amd64 saves steps 0
-asm_adler amd64 saves bytes 320
+asm_adler amd64 saves bytes 192
 asm_adler amd64 emit steps 2
-asm_adler amd64 emit bytes 29240
+asm_adler amd64 emit bytes 29192
 asm_adler amd64 encode steps 0
 asm_adler amd64 encode bytes 3296
-asm_adler arm64 prepare steps 56
-asm_adler arm64 prepare bytes 8168
+asm_adler arm64 prepare steps 34
+asm_adler arm64 prepare bytes 6984
 asm_adler arm64 uses steps 7
-asm_adler arm64 uses bytes 12872
-asm_adler arm64 liveness steps 26
-asm_adler arm64 liveness bytes 3104
-asm_adler arm64 intervals steps 6
-asm_adler arm64 intervals bytes 1024
+asm_adler arm64 uses bytes 9144
+asm_adler arm64 liveness steps 41
+asm_adler arm64 liveness bytes 2624
+asm_adler arm64 intervals steps 5
+asm_adler arm64 intervals bytes 768
 asm_adler arm64 hints steps 0
-asm_adler arm64 hints bytes 3376
-asm_adler arm64 scan steps 138
-asm_adler arm64 scan bytes 30192
+asm_adler arm64 hints bytes 1328
+asm_adler arm64 scan steps 64
+asm_adler arm64 scan bytes 26528
 asm_adler arm64 saves steps 0
-asm_adler arm64 saves bytes 320
-asm_adler arm64 emit steps 4
-asm_adler arm64 emit bytes 27920
+asm_adler arm64 saves bytes 192
+asm_adler arm64 emit steps 2
+asm_adler arm64 emit bytes 27568
 asm_adler arm64 encode steps 0
 asm_adler arm64 encode bytes 2192
-asm_adler warm ssa build bytes 6032
-asm_adler warm ssa optimize bytes 120
+asm_adler warm ssa build bytes 3760
+asm_adler warm ssa optimize bytes 56
 asm_adler warm amd64 prepare bytes 0
 asm_adler warm amd64 uses bytes 0
 asm_adler warm amd64 liveness bytes 0
@@ -360,48 +360,48 @@ asm_adler warm arm64 scan bytes 0
 asm_adler warm arm64 saves bytes 0
 asm_adler warm arm64 emit bytes 2552
 asm_adler warm arm64 encode bytes 144
-asm_crc ssa build bytes 44160
-asm_crc ssa optimize bytes 39072
-asm_crc ssa values 114
-asm_crc ssa blocks 6
-asm_crc amd64 prepare steps 66
-asm_crc amd64 prepare bytes 7912
+asm_crc ssa build bytes 41432
+asm_crc ssa optimize bytes 14160
+asm_crc ssa values 90
+asm_crc ssa blocks 5
+asm_crc amd64 prepare steps 46
+asm_crc amd64 prepare bytes 6968
 asm_crc amd64 uses steps 6
-asm_crc amd64 uses bytes 12600
-asm_crc amd64 liveness steps 24
-asm_crc amd64 liveness bytes 3024
-asm_crc amd64 intervals steps 0
-asm_crc amd64 intervals bytes 1024
+asm_crc amd64 uses bytes 8952
+asm_crc amd64 liveness steps 37
+asm_crc amd64 liveness bytes 2592
+asm_crc amd64 intervals steps 5
+asm_crc amd64 intervals bytes 768
 asm_crc amd64 hints steps 0
-asm_crc amd64 hints bytes 3040
-asm_crc amd64 scan steps 130
-asm_crc amd64 scan bytes 29544
+asm_crc amd64 hints bytes 1240
+asm_crc amd64 scan steps 89
+asm_crc amd64 scan bytes 26112
 asm_crc amd64 saves steps 0
-asm_crc amd64 saves bytes 288
+asm_crc amd64 saves bytes 192
 asm_crc amd64 emit steps 1
-asm_crc amd64 emit bytes 28968
+asm_crc amd64 emit bytes 28984
 asm_crc amd64 encode steps 0
-asm_crc amd64 encode bytes 3024
-asm_crc arm64 prepare steps 66
-asm_crc arm64 prepare bytes 7912
+asm_crc amd64 encode bytes 3088
+asm_crc arm64 prepare steps 46
+asm_crc arm64 prepare bytes 6968
 asm_crc arm64 uses steps 6
-asm_crc arm64 uses bytes 12600
-asm_crc arm64 liveness steps 24
-asm_crc arm64 liveness bytes 3024
-asm_crc arm64 intervals steps 0
-asm_crc arm64 intervals bytes 1024
+asm_crc arm64 uses bytes 8952
+asm_crc arm64 liveness steps 37
+asm_crc arm64 liveness bytes 2592
+asm_crc arm64 intervals steps 5
+asm_crc arm64 intervals bytes 768
 asm_crc arm64 hints steps 0
-asm_crc arm64 hints bytes 3040
-asm_crc arm64 scan steps 130
-asm_crc arm64 scan bytes 29768
+asm_crc arm64 hints bytes 1240
+asm_crc arm64 scan steps 89
+asm_crc arm64 scan bytes 26336
 asm_crc arm64 saves steps 0
-asm_crc arm64 saves bytes 288
+asm_crc arm64 saves bytes 192
 asm_crc arm64 emit steps 1
-asm_crc arm64 emit bytes 27344
+asm_crc arm64 emit bytes 27360
 asm_crc arm64 encode steps 0
 asm_crc arm64 encode bytes 2176
-asm_crc warm ssa build bytes 6032
-asm_crc warm ssa optimize bytes 120
+asm_crc warm ssa build bytes 3760
+asm_crc warm ssa optimize bytes 24
 asm_crc warm amd64 prepare bytes 0
 asm_crc warm amd64 uses bytes 0
 asm_crc warm amd64 liveness bytes 0
@@ -409,7 +409,7 @@ asm_crc warm amd64 intervals bytes 0
 asm_crc warm amd64 hints bytes 704
 asm_crc warm amd64 scan bytes 0
 asm_crc warm amd64 saves bytes 0
-asm_crc warm amd64 emit bytes 2472
+asm_crc warm amd64 emit bytes 2536
 asm_crc warm amd64 encode bytes 128
 asm_crc warm arm64 prepare bytes 0
 asm_crc warm arm64 uses bytes 0
@@ -418,50 +418,50 @@ asm_crc warm arm64 intervals bytes 0
 asm_crc warm arm64 hints bytes 704
 asm_crc warm arm64 scan bytes 0
 asm_crc warm arm64 saves bytes 0
-asm_crc warm arm64 emit bytes 2472
+asm_crc warm arm64 emit bytes 2536
 asm_crc warm arm64 encode bytes 128
-asm_copy ssa build bytes 38512
-asm_copy ssa optimize bytes 16272
-asm_copy ssa values 87
-asm_copy ssa blocks 6
-asm_copy amd64 prepare steps 50
-asm_copy amd64 prepare bytes 6984
+asm_copy ssa build bytes 37032
+asm_copy ssa optimize bytes 9696
+asm_copy ssa values 63
+asm_copy ssa blocks 5
+asm_copy amd64 prepare steps 30
+asm_copy amd64 prepare bytes 5720
 asm_copy amd64 uses steps 7
-asm_copy amd64 uses bytes 9576
-asm_copy amd64 liveness steps 24
-asm_copy amd64 liveness bytes 2336
-asm_copy amd64 intervals steps 6
-asm_copy amd64 intervals bytes 768
+asm_copy amd64 uses bytes 6696
+asm_copy amd64 liveness steps 38
+asm_copy amd64 liveness bytes 1792
+asm_copy amd64 intervals steps 5
+asm_copy amd64 intervals bytes 512
 asm_copy amd64 hints steps 0
-asm_copy amd64 hints bytes 2976
-asm_copy amd64 scan steps 94
-asm_copy amd64 scan bytes 28104
+asm_copy amd64 hints bytes 1144
+asm_copy amd64 scan steps 39
+asm_copy amd64 scan bytes 24976
 asm_copy amd64 saves steps 0
-asm_copy amd64 saves bytes 256
-asm_copy amd64 emit steps 2
-asm_copy amd64 emit bytes 35656
+asm_copy amd64 saves bytes 144
+asm_copy amd64 emit steps 0
+asm_copy amd64 emit bytes 27304
 asm_copy amd64 encode steps 0
-asm_copy amd64 encode bytes 4800
-asm_copy arm64 prepare steps 50
-asm_copy arm64 prepare bytes 6984
+asm_copy amd64 encode bytes 4528
+asm_copy arm64 prepare steps 30
+asm_copy arm64 prepare bytes 5720
 asm_copy arm64 uses steps 7
-asm_copy arm64 uses bytes 9576
-asm_copy arm64 liveness steps 24
-asm_copy arm64 liveness bytes 2336
-asm_copy arm64 intervals steps 6
-asm_copy arm64 intervals bytes 768
+asm_copy arm64 uses bytes 6696
+asm_copy arm64 liveness steps 38
+asm_copy arm64 liveness bytes 1792
+asm_copy arm64 intervals steps 5
+asm_copy arm64 intervals bytes 512
 asm_copy arm64 hints steps 0
-asm_copy arm64 hints bytes 2976
-asm_copy arm64 scan steps 94
-asm_copy arm64 scan bytes 28328
+asm_copy arm64 hints bytes 1144
+asm_copy arm64 scan steps 39
+asm_copy arm64 scan bytes 25200
 asm_copy arm64 saves steps 0
-asm_copy arm64 saves bytes 256
-asm_copy arm64 emit steps 2
-asm_copy arm64 emit bytes 40560
+asm_copy arm64 saves bytes 144
+asm_copy arm64 emit steps 0
+asm_copy arm64 emit bytes 32208
 asm_copy arm64 encode steps 0
-asm_copy arm64 encode bytes 2832
-asm_copy warm ssa build bytes 3848
-asm_copy warm ssa optimize bytes 120
+asm_copy arm64 encode bytes 2448
+asm_copy warm ssa build bytes 3720
+asm_copy warm ssa optimize bytes 24
 asm_copy warm amd64 prepare bytes 0
 asm_copy warm amd64 uses bytes 0
 asm_copy warm amd64 liveness bytes 0
@@ -480,48 +480,48 @@ asm_copy warm arm64 scan bytes 0
 asm_copy warm arm64 saves bytes 0
 asm_copy warm arm64 emit bytes 4168
 asm_copy warm arm64 encode bytes 144
-asm_fnv ssa build bytes 42224
-asm_fnv ssa optimize bytes 16512
-asm_fnv ssa values 91
-asm_fnv ssa blocks 6
-asm_fnv amd64 prepare steps 50
-asm_fnv amd64 prepare bytes 6968
+asm_fnv ssa build bytes 37928
+asm_fnv ssa optimize bytes 12672
+asm_fnv ssa values 67
+asm_fnv ssa blocks 5
+asm_fnv amd64 prepare steps 30
+asm_fnv amd64 prepare bytes 6056
 asm_fnv amd64 uses steps 6
-asm_fnv amd64 uses bytes 9816
-asm_fnv amd64 liveness steps 24
-asm_fnv amd64 liveness bytes 2448
-asm_fnv amd64 intervals steps 6
-asm_fnv amd64 intervals bytes 768
+asm_fnv amd64 uses bytes 7192
+asm_fnv amd64 liveness steps 37
+asm_fnv amd64 liveness bytes 2144
+asm_fnv amd64 intervals steps 5
+asm_fnv amd64 intervals bytes 576
 asm_fnv amd64 hints steps 0
-asm_fnv amd64 hints bytes 2944
-asm_fnv amd64 scan steps 93
-asm_fnv amd64 scan bytes 28296
+asm_fnv amd64 hints bytes 1144
+asm_fnv amd64 scan steps 41
+asm_fnv amd64 scan bytes 25184
 asm_fnv amd64 saves steps 0
-asm_fnv amd64 saves bytes 240
+asm_fnv amd64 saves bytes 144
 asm_fnv amd64 emit steps 1
-asm_fnv amd64 emit bytes 28984
+asm_fnv amd64 emit bytes 28920
 asm_fnv amd64 encode steps 0
-asm_fnv amd64 encode bytes 3232
-asm_fnv arm64 prepare steps 50
-asm_fnv arm64 prepare bytes 6968
+asm_fnv amd64 encode bytes 3024
+asm_fnv arm64 prepare steps 30
+asm_fnv arm64 prepare bytes 6056
 asm_fnv arm64 uses steps 6
-asm_fnv arm64 uses bytes 9816
-asm_fnv arm64 liveness steps 24
-asm_fnv arm64 liveness bytes 2448
-asm_fnv arm64 intervals steps 6
-asm_fnv arm64 intervals bytes 768
+asm_fnv arm64 uses bytes 7192
+asm_fnv arm64 liveness steps 37
+asm_fnv arm64 liveness bytes 2144
+asm_fnv arm64 intervals steps 5
+asm_fnv arm64 intervals bytes 576
 asm_fnv arm64 hints steps 0
-asm_fnv arm64 hints bytes 2944
-asm_fnv arm64 scan steps 93
-asm_fnv arm64 scan bytes 28520
+asm_fnv arm64 hints bytes 1144
+asm_fnv arm64 scan steps 41
+asm_fnv arm64 scan bytes 25408
 asm_fnv arm64 saves steps 0
-asm_fnv arm64 saves bytes 240
+asm_fnv arm64 saves bytes 144
 asm_fnv arm64 emit steps 1
-asm_fnv arm64 emit bytes 27360
+asm_fnv arm64 emit bytes 27296
 asm_fnv arm64 encode steps 0
-asm_fnv arm64 encode bytes 2176
-asm_fnv warm ssa build bytes 6024
-asm_fnv warm ssa optimize bytes 120
+asm_fnv arm64 encode bytes 1920
+asm_fnv warm ssa build bytes 3720
+asm_fnv warm ssa optimize bytes 24
 asm_fnv warm amd64 prepare bytes 0
 asm_fnv warm amd64 uses bytes 0
 asm_fnv warm amd64 liveness bytes 0
@@ -540,48 +540,48 @@ asm_fnv warm arm64 scan bytes 0
 asm_fnv warm arm64 saves bytes 0
 asm_fnv warm arm64 emit bytes 2536
 asm_fnv warm arm64 encode bytes 128
-asm_dot ssa build bytes 45296
-asm_dot ssa optimize bytes 45200
-asm_dot ssa values 125
-asm_dot ssa blocks 6
-asm_dot amd64 prepare steps 76
-asm_dot amd64 prepare bytes 8472
+asm_dot ssa build bytes 44296
+asm_dot ssa optimize bytes 14096
+asm_dot ssa values 87
+asm_dot ssa blocks 5
+asm_dot amd64 prepare steps 40
+asm_dot amd64 prepare bytes 6728
 asm_dot amd64 uses steps 9
-asm_dot amd64 uses bytes 13320
-asm_dot amd64 liveness steps 26
-asm_dot amd64 liveness bytes 3168
-asm_dot amd64 intervals steps 6
-asm_dot amd64 intervals bytes 1024
+asm_dot amd64 uses bytes 8680
+asm_dot amd64 liveness steps 47
+asm_dot amd64 liveness bytes 2528
+asm_dot amd64 intervals steps 5
+asm_dot amd64 intervals bytes 768
 asm_dot amd64 hints steps 0
-asm_dot amd64 hints bytes 3872
-asm_dot amd64 scan steps 154
-asm_dot amd64 scan bytes 30848
+asm_dot amd64 hints bytes 1272
+asm_dot amd64 scan steps 62
+asm_dot amd64 scan bytes 26144
 asm_dot amd64 saves steps 0
-asm_dot amd64 saves bytes 352
-asm_dot amd64 emit steps 2
-asm_dot amd64 emit bytes 40232
+asm_dot amd64 saves bytes 208
+asm_dot amd64 emit steps 1
+asm_dot amd64 emit bytes 35912
 asm_dot amd64 encode steps 0
 asm_dot amd64 encode bytes 4848
-asm_dot arm64 prepare steps 76
-asm_dot arm64 prepare bytes 8472
+asm_dot arm64 prepare steps 40
+asm_dot arm64 prepare bytes 6728
 asm_dot arm64 uses steps 9
-asm_dot arm64 uses bytes 13320
-asm_dot arm64 liveness steps 26
-asm_dot arm64 liveness bytes 3168
-asm_dot arm64 intervals steps 6
-asm_dot arm64 intervals bytes 1024
+asm_dot arm64 uses bytes 8680
+asm_dot arm64 liveness steps 47
+asm_dot arm64 liveness bytes 2528
+asm_dot arm64 intervals steps 5
+asm_dot arm64 intervals bytes 768
 asm_dot arm64 hints steps 0
-asm_dot arm64 hints bytes 3872
-asm_dot arm64 scan steps 154
-asm_dot arm64 scan bytes 31072
+asm_dot arm64 hints bytes 1272
+asm_dot arm64 scan steps 62
+asm_dot arm64 scan bytes 26368
 asm_dot arm64 saves steps 0
-asm_dot arm64 saves bytes 352
-asm_dot arm64 emit steps 2
-asm_dot arm64 emit bytes 41040
+asm_dot arm64 saves bytes 208
+asm_dot arm64 emit steps 1
+asm_dot arm64 emit bytes 40816
 asm_dot arm64 encode steps 0
 asm_dot arm64 encode bytes 2880
-asm_dot warm ssa build bytes 6048
-asm_dot warm ssa optimize bytes 120
+asm_dot warm ssa build bytes 5952
+asm_dot warm ssa optimize bytes 8
 asm_dot warm amd64 prepare bytes 0
 asm_dot warm amd64 uses bytes 0
 asm_dot warm amd64 liveness bytes 0
@@ -600,7 +600,7 @@ asm_dot warm arm64 scan bytes 0
 asm_dot warm arm64 saves bytes 0
 asm_dot warm arm64 emit bytes 4168
 asm_dot warm arm64 encode bytes 192
-asm_fib ssa build bytes 45416
+asm_fib ssa build bytes 45616
 asm_fib ssa optimize bytes 17280
 asm_fib ssa values 79
 asm_fib ssa blocks 8
@@ -619,7 +619,7 @@ asm_fib amd64 scan bytes 26976
 asm_fib amd64 saves steps 26
 asm_fib amd64 saves bytes 3696
 asm_fib amd64 emit steps 2
-asm_fib amd64 emit bytes 30040
+asm_fib amd64 emit bytes 30072
 asm_fib amd64 encode steps 0
 asm_fib amd64 encode bytes 2992
 asm_fib arm64 prepare steps 0
@@ -637,10 +637,10 @@ asm_fib arm64 scan bytes 27200
 asm_fib arm64 saves steps 26
 asm_fib arm64 saves bytes 3696
 asm_fib arm64 emit steps 2
-asm_fib arm64 emit bytes 31840
+asm_fib arm64 emit bytes 31872
 asm_fib arm64 encode steps 0
 asm_fib arm64 encode bytes 2576
-asm_fib warm ssa build bytes 6424
+asm_fib warm ssa build bytes 6560
 asm_fib warm ssa optimize bytes 40
 asm_fib warm amd64 prepare bytes 0
 asm_fib warm amd64 uses bytes 0
@@ -649,7 +649,7 @@ asm_fib warm amd64 intervals bytes 0
 asm_fib warm amd64 hints bytes 704
 asm_fib warm amd64 scan bytes 0
 asm_fib warm amd64 saves bytes 48
-asm_fib warm amd64 emit bytes 3120
+asm_fib warm amd64 emit bytes 3152
 asm_fib warm amd64 encode bytes 272
 asm_fib warm arm64 prepare bytes 0
 asm_fib warm arm64 uses bytes 0
@@ -658,50 +658,50 @@ asm_fib warm arm64 intervals bytes 0
 asm_fib warm arm64 hints bytes 704
 asm_fib warm arm64 scan bytes 0
 asm_fib warm arm64 saves bytes 48
-asm_fib warm arm64 emit bytes 3088
+asm_fib warm arm64 emit bytes 3120
 asm_fib warm arm64 encode bytes 272
-asm_callLeaf ssa build bytes 47048
-asm_callLeaf ssa optimize bytes 47584
-asm_callLeaf ssa values 118
-asm_callLeaf ssa blocks 10
-asm_callLeaf amd64 prepare steps 70
-asm_callLeaf amd64 prepare bytes 8440
+asm_callLeaf ssa build bytes 46296
+asm_callLeaf ssa optimize bytes 12664
+asm_callLeaf ssa values 71
+asm_callLeaf ssa blocks 8
+asm_callLeaf amd64 prepare steps 39
+asm_callLeaf amd64 prepare bytes 6376
 asm_callLeaf amd64 uses steps 6
-asm_callLeaf amd64 uses bytes 12680
-asm_callLeaf amd64 liveness steps 40
-asm_callLeaf amd64 liveness bytes 3392
-asm_callLeaf amd64 intervals steps 0
-asm_callLeaf amd64 intervals bytes 1024
+asm_callLeaf amd64 uses bytes 7288
+asm_callLeaf amd64 liveness steps 65
+asm_callLeaf amd64 liveness bytes 2608
+asm_callLeaf amd64 intervals steps 8
+asm_callLeaf amd64 intervals bytes 640
 asm_callLeaf amd64 hints steps 0
-asm_callLeaf amd64 hints bytes 2768
-asm_callLeaf amd64 scan steps 39
-asm_callLeaf amd64 scan bytes 27904
+asm_callLeaf amd64 hints bytes 1080
+asm_callLeaf amd64 scan steps 28
+asm_callLeaf amd64 scan bytes 24960
 asm_callLeaf amd64 saves steps 0
-asm_callLeaf amd64 saves bytes 240
-asm_callLeaf amd64 emit steps 2
-asm_callLeaf amd64 emit bytes 25928
+asm_callLeaf amd64 saves bytes 112
+asm_callLeaf amd64 emit steps 1
+asm_callLeaf amd64 emit bytes 27400
 asm_callLeaf amd64 encode steps 0
-asm_callLeaf amd64 encode bytes 2016
-asm_callLeaf arm64 prepare steps 70
-asm_callLeaf arm64 prepare bytes 8440
+asm_callLeaf amd64 encode bytes 2208
+asm_callLeaf arm64 prepare steps 39
+asm_callLeaf arm64 prepare bytes 6376
 asm_callLeaf arm64 uses steps 6
-asm_callLeaf arm64 uses bytes 12680
-asm_callLeaf arm64 liveness steps 40
-asm_callLeaf arm64 liveness bytes 3392
-asm_callLeaf arm64 intervals steps 0
-asm_callLeaf arm64 intervals bytes 1024
+asm_callLeaf arm64 uses bytes 7288
+asm_callLeaf arm64 liveness steps 65
+asm_callLeaf arm64 liveness bytes 2608
+asm_callLeaf arm64 intervals steps 8
+asm_callLeaf arm64 intervals bytes 640
 asm_callLeaf arm64 hints steps 0
-asm_callLeaf arm64 hints bytes 2768
-asm_callLeaf arm64 scan steps 39
-asm_callLeaf arm64 scan bytes 28128
+asm_callLeaf arm64 hints bytes 1080
+asm_callLeaf arm64 scan steps 28
+asm_callLeaf arm64 scan bytes 25184
 asm_callLeaf arm64 saves steps 0
-asm_callLeaf arm64 saves bytes 240
-asm_callLeaf arm64 emit steps 2
-asm_callLeaf arm64 emit bytes 23536
+asm_callLeaf arm64 saves bytes 112
+asm_callLeaf arm64 emit steps 1
+asm_callLeaf arm64 emit bytes 27568
 asm_callLeaf arm64 encode steps 0
 asm_callLeaf arm64 encode bytes 1632
-asm_callLeaf warm ssa build bytes 6192
-asm_callLeaf warm ssa optimize bytes 120
+asm_callLeaf warm ssa build bytes 8128
+asm_callLeaf warm ssa optimize bytes 24
 asm_callLeaf warm amd64 prepare bytes 0
 asm_callLeaf warm amd64 uses bytes 0
 asm_callLeaf warm amd64 liveness bytes 0
@@ -709,7 +709,7 @@ asm_callLeaf warm amd64 intervals bytes 0
 asm_callLeaf warm amd64 hints bytes 704
 asm_callLeaf warm amd64 scan bytes 0
 asm_callLeaf warm amd64 saves bytes 0
-asm_callLeaf warm amd64 emit bytes 2712
+asm_callLeaf warm amd64 emit bytes 3400
 asm_callLeaf warm amd64 encode bytes 224
 asm_callLeaf warm arm64 prepare bytes 0
 asm_callLeaf warm arm64 uses bytes 0
@@ -718,50 +718,50 @@ asm_callLeaf warm arm64 intervals bytes 0
 asm_callLeaf warm arm64 hints bytes 704
 asm_callLeaf warm arm64 scan bytes 0
 asm_callLeaf warm arm64 saves bytes 0
-asm_callLeaf warm arm64 emit bytes 2712
+asm_callLeaf warm arm64 emit bytes 3400
 asm_callLeaf warm arm64 encode bytes 224
-asm_table ssa build bytes 94632
-asm_table ssa optimize bytes 39488
-asm_table ssa values 189
-asm_table ssa blocks 19
-asm_table amd64 prepare steps 134
-asm_table amd64 prepare bytes 11336
+asm_table ssa build bytes 90768
+asm_table ssa optimize bytes 38688
+asm_table ssa values 149
+asm_table ssa blocks 17
+asm_table amd64 prepare steps 93
+asm_table amd64 prepare bytes 10120
 asm_table amd64 uses steps 7
-asm_table amd64 uses bytes 19576
-asm_table amd64 liveness steps 94
-asm_table amd64 liveness bytes 5872
-asm_table amd64 intervals steps 0
-asm_table amd64 intervals bytes 1536
+asm_table amd64 uses bytes 16008
+asm_table amd64 liveness steps 146
+asm_table amd64 liveness bytes 5888
+asm_table amd64 intervals steps 17
+asm_table amd64 intervals bytes 1280
 asm_table amd64 hints steps 0
-asm_table amd64 hints bytes 3536
-asm_table amd64 scan steps 174
-asm_table amd64 scan bytes 33160
+asm_table amd64 hints bytes 1792
+asm_table amd64 scan steps 102
+asm_table amd64 scan bytes 28256
 asm_table amd64 saves steps 0
-asm_table amd64 saves bytes 416
-asm_table amd64 emit steps 4
-asm_table amd64 emit bytes 30368
+asm_table amd64 saves bytes 224
+asm_table amd64 emit steps 1
+asm_table amd64 emit bytes 30096
 asm_table amd64 encode steps 0
-asm_table amd64 encode bytes 2720
-asm_table arm64 prepare steps 134
-asm_table arm64 prepare bytes 11336
+asm_table amd64 encode bytes 2736
+asm_table arm64 prepare steps 93
+asm_table arm64 prepare bytes 10120
 asm_table arm64 uses steps 7
-asm_table arm64 uses bytes 19576
-asm_table arm64 liveness steps 94
-asm_table arm64 liveness bytes 5872
-asm_table arm64 intervals steps 0
-asm_table arm64 intervals bytes 1536
+asm_table arm64 uses bytes 16008
+asm_table arm64 liveness steps 146
+asm_table arm64 liveness bytes 5888
+asm_table arm64 intervals steps 17
+asm_table arm64 intervals bytes 1280
 asm_table arm64 hints steps 0
-asm_table arm64 hints bytes 3536
-asm_table arm64 scan steps 145
-asm_table arm64 scan bytes 31280
+asm_table arm64 hints bytes 1792
+asm_table arm64 scan steps 135
+asm_table arm64 scan bytes 28480
 asm_table arm64 saves steps 0
-asm_table arm64 saves bytes 416
-asm_table arm64 emit steps 2
-asm_table arm64 emit bytes 28776
+asm_table arm64 saves bytes 224
+asm_table arm64 emit steps 1
+asm_table arm64 emit bytes 29688
 asm_table arm64 encode steps 0
 asm_table arm64 encode bytes 2272
-asm_table warm ssa build bytes 19608
-asm_table warm ssa optimize bytes 120
+asm_table warm ssa build bytes 19360
+asm_table warm ssa optimize bytes 32
 asm_table warm amd64 prepare bytes 0
 asm_table warm amd64 uses bytes 64
 asm_table warm amd64 liveness bytes 0
@@ -778,5 +778,5 @@ asm_table warm arm64 intervals bytes 0
 asm_table warm arm64 hints bytes 704
 asm_table warm arm64 scan bytes 0
 asm_table warm arm64 saves bytes 0
-asm_table warm arm64 emit bytes 2840
+asm_table warm arm64 emit bytes 3768
 asm_table warm arm64 encode bytes 224

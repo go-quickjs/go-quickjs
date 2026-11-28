@@ -125,7 +125,7 @@ function props(n) { var j, o = { x: 1, y: 2 }, s = 0; for (j = 0; j < n; j++) s 
 			// apart (osr) -- and entered.
 			code := e
 			if len(e.unentered) != 0 {
-				if code = e.osr; code == nil || code.code == nil {
+				if code = osrOne(e); code == nil || code.code == nil {
 					t.Fatalf("no code compiled for the frame waiting at the loop at %d", e.unentered[0])
 				}
 			}
@@ -371,7 +371,9 @@ func TestJITRegLoopObjectsUnmade(t *testing.T) {
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.annotate = switchOn })
 			jitTestSwitch(t, func(jc *jitTestConfig) {
 				jc.codeHook = func(f JITFunction, _ []byte, c *mir.Code) {
-					if f.Name == "sum" {
+					if f.Name == "sum" && strings.Contains(c.Listing, "entry pc 0 ") {
+						// The function's code, entered at its start,
+						// not the code for its loop beside it.
 						last = c.Listing
 					}
 				}

@@ -3652,7 +3652,7 @@ func (h *HolderChain) List() []Holder {
 type Holder struct{ Object, Shape uintptr }
 
 // BuildWith is Build with what the VM knows of the sites.
-func BuildWith(p *ir.Program, fb Feedback) (*Func, error) { return build(nil, p, fb) }
+func BuildWith(p *ir.Program, fb Feedback) (*Func, error) { return build(nil, p, fb, 0) }
 
 // build builds p, and, where the build finds closures the function makes
 // that nothing uses but its calls of them (calledClosures), builds it again
@@ -3671,7 +3671,7 @@ func BuildWith(p *ir.Program, fb Feedback) (*Func, error) { return build(nil, p,
 //
 // The build that stands is asked escape analysis's questions
 // (askVirtualRoots): what the optimization needs of the VM is asked here.
-func build(w *Workspace, p *ir.Program, fb Feedback) (f *Func, err error) {
+func build(w *Workspace, p *ir.Program, fb Feedback, at int) (f *Func, err error) {
 	if p.Kinds != nil {
 		// Typed code's raw instructions refuse what the feedback does not
 		// answer (raw.go).
@@ -3685,7 +3685,7 @@ func build(w *Workspace, p *ir.Program, fb Feedback) (f *Func, err error) {
 			}
 		}()
 	}
-	f, err = buildChosen(w, p, fb)
+	f, err = buildChosen(w, p, fb, at)
 	if err == nil {
 		askVirtualRoots(f, fb)
 	}
@@ -3693,7 +3693,7 @@ func build(w *Workspace, p *ir.Program, fb Feedback) (f *Func, err error) {
 }
 
 // buildChosen is build's choice of builds (above).
-func buildChosen(w *Workspace, p *ir.Program, fb Feedback) (*Func, error) {
+func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int) (*Func, error) {
 	// Checked once for all its builds (buildCalls), which do not change
 	// it, where its maker has not (ir.Program's Checked).
 	if !p.Checked {
@@ -3701,12 +3701,12 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback) (*Func, error) {
 			return nil, err
 		}
 	}
-	f, plan, provisional, err := buildCalls(w, p, fb, nil)
+	f, plan, provisional, err := buildCalls(w, p, fb, nil, at)
 	if err != nil {
 		return f, err
 	}
 	if len(plan.calls) != 0 || len(plan.given) != 0 {
-		if g, _, _, err := buildCalls(w, p, fb, &plan); err == nil {
+		if g, _, _, err := buildCalls(w, p, fb, &plan, at); err == nil {
 			return g, nil
 		}
 		if !provisional {
@@ -3714,7 +3714,7 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback) (*Func, error) {
 		}
 		if len(plan.given) != 0 && len(plan.calls) != 0 {
 			// The root's own calls of its closures, without the callees'.
-			if g, _, _, err := buildCalls(w, p, fb, &calledPlan{calls: plan.calls}); err == nil {
+			if g, _, _, err := buildCalls(w, p, fb, &calledPlan{calls: plan.calls}, at); err == nil {
 				return g, nil
 			}
 		}
@@ -3722,7 +3722,7 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback) (*Func, error) {
 	if !provisional {
 		return f, nil
 	}
-	f, _, _, err = buildCalls(w, p, fb, &calledPlan{})
+	f, _, _, err = buildCalls(w, p, fb, &calledPlan{}, at)
 	return f, err
 }
 
@@ -3741,10 +3741,10 @@ type calledPlan struct {
 // finds so (calledClosures), and whether it inlined callees whose calls of
 // what they are given it left to exits (provisional), which makes it no
 // code to run. p is checked (ir.Program's Validate) by its caller.
-func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan) (*Func, calledPlan, bool, error) {
+func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at int) (*Func, calledPlan, bool, error) {
 	p = referenceReads(p, fb)
 	f := &Func{Locals: p.Locals, StackSize: p.StackSize, FrameLocals: p.Locals, ThisSlot: -1, ws: w, Kinds: p.Kinds,
-		Handlers: p.Handlers, HandlerAt: p.HandlerAt}
+		Handlers: p.Handlers, HandlerAt: p.HandlerAt, FrameAt: at}
 	if kf, ok := fb.(KeepFeedback); ok {
 		f.KeepLimit = kf.KeepLimit()
 	}
@@ -8311,6 +8311,9 @@ func (b *builder) plan() error {
 		}
 		entries[pc] = false
 	}
+	if !suspends {
+		b.loopEntries(entries)
+	}
 	for pc, entry := range entries {
 		if entry && reachable(p, pc) {
 			b.entryPCs = append(b.entryPCs, pc)
@@ -8477,6 +8480,90 @@ func frameWork(fr *frame) int {
 		n += siteWork(c)
 	}
 	return n
+}
+
+// loopEntries drops, of code that does not suspend, the entries at its
+// loops' headers, entries[pc] for each PC: the function's code is entered
+// at its start alone -- and where Go has gone on after what it ran -- so
+// that what the code knows at a header, the shapes of what the loop does
+// not change, is what it knew before it. A frame the interpreter runs in
+// a loop goes on natively in code compiled apart for that loop (on-stack
+// replacement): Func's FrameAt is its header, the code's one entry at a
+// loop, and the code is entered only there, so that it has no entry --
+// the start's, a resume's -- that a path from the header does not reach:
+// the code before the loop is not built, and nothing merges at the header
+// but what comes round the loop. Each header with no entry is listed in
+// Unentered, the code for a frame there compiled apart (the VM's
+// jitRegLoopCode), and is none Go goes on at after what it ran
+// (Unresumed): a frame there goes on in that code.
+//
+// A generator's code keeps an entry at every header: its resumptions
+// enter it where its frames were suspended, inside its loops.
+func (b *builder) loopEntries(entries []bool) {
+	p := b.p
+	heads := b.f.bools(len(p.Code) + 1)
+	for pc, in := range p.Code {
+		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc {
+			heads[in.Target] = true
+		}
+	}
+	osr := -1
+	for pc := 1; pc < len(p.Code); pc++ {
+		if !heads[pc] || !reachable(p, pc) {
+			continue
+		}
+		rpc := int(p.Maps[pc].PC)
+		if osr < 0 && b.f.FrameAt != 0 && rpc == b.f.FrameAt {
+			osr = pc
+			entries[pc] = true
+			continue
+		}
+		if slices.Contains(p.Entries, pc) {
+			continue
+		}
+		entries[pc] = false
+		if !slices.Contains(b.f.Unentered, rpc) {
+			b.f.Unentered = append(b.f.Unentered, rpc)
+		}
+	}
+	b.f.Unresumed = slices.DeleteFunc(b.f.Unresumed, func(rpc int) bool { return slices.Contains(b.f.Unentered, rpc) })
+	if osr < 0 {
+		return
+	}
+	// What a path from the header reaches, a throw's to the handler in
+	// force where it is thrown.
+	seen := b.f.bools(len(p.Code) + 1)
+	work := []int{osr}
+	seen[osr] = true
+	for len(work) != 0 {
+		pc := work[len(work)-1]
+		work = work[:len(work)-1]
+		in := p.Code[pc]
+		next := [3]int{-1, -1, -1}
+		switch {
+		case in.Op == ir.Jump:
+			next[0] = in.Target
+		case in.Op == ir.Branch || in.Op == ir.IterStep && !in.When:
+			next[0], next[1] = in.Target, pc+1
+		case in.Op == ir.Return:
+		default:
+			next[0] = pc + 1
+		}
+		if pc < len(p.HandlerAt) && p.HandlerAt[pc] != 0 {
+			next[2] = int(p.Handlers[p.HandlerAt[pc]-1].PC)
+		}
+		for _, q := range next {
+			if q >= 0 && q < len(p.Code) && !seen[q] {
+				seen[q] = true
+				work = append(work, q)
+			}
+		}
+	}
+	for pc := range entries {
+		if entries[pc] && !seen[pc] {
+			entries[pc] = false
+		}
+	}
 }
 
 // markBackedges marks the edges into blk from blocks of its frame at or

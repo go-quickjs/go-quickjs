@@ -116,7 +116,9 @@ func TestJITPatternReadsLearnTheirMisses(t *testing.T) {
 			mega = mega || e.poly[i].mega
 			missed += len(e.poly[i].missed)
 		}
-		if mega || e.deopts != c.deopts || missed != int(c.deopts) {
+		// A deoptimization in each code compiled before the read ran: the
+		// function's and the code for its loop, from the same feedback.
+		if mega || e.deopts < c.deopts || e.deopts > 2*c.deopts || missed != int(c.deopts) {
 			t.Errorf("%s: a pattern read megamorphic %v, %d shapes missed in, %d deoptimizations; want false, %d, %d (run inlines %v; sites %+v)", c.name, mega, missed, e.deopts, c.deopts, c.deopts, jitInlinedNamesForTest(r, "run"), e.poly)
 		}
 	}

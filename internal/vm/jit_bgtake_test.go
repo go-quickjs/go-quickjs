@@ -82,8 +82,12 @@ func TestJITBackgroundTakeBack(t *testing.T) {
 			t.Fatalf("call %d: code %v, taken back %d, state %d, asks %d: want it taken back at ask %d and installed",
 				call, jitHasCodeOfForTest(r, cl), r.jit.bgTakenBack, j.state.Load(), j.asked, jitTakeBackAsks)
 		}
+		// Taken back at a check of the call's loop, which the function's
+		// code has no entry at: entered at the next call's start.
+		before = r.JITStats().SSAEntries
+		jitCallForTest(t, r, `loop(200)`, 19900)
 		if r.JITStats().SSAEntries == before {
-			t.Fatalf("call %d: the code taken back not entered", call)
+			t.Fatalf("call %d: the code taken back not entered", call+1)
 		}
 		break
 	}
@@ -92,8 +96,10 @@ func TestJITBackgroundTakeBack(t *testing.T) {
 	if j.state.Load() != jitJobDone || j.w != nil {
 		t.Fatalf("state %d, workspace %v after a worker's run: want it left done, its workspace given back", j.state.Load(), j.w != nil)
 	}
-	if s := r.jit; s.bgSubmitted != 1 || len(s.regJobs) != 0 || len(s.regPendingJobs) != 0 || s.compiled != 1 {
-		t.Fatalf("submitted %d, jobs %d, pending %d, compiled %d: want 1, 0, 0, 1", s.bgSubmitted, len(s.regJobs), len(s.regPendingJobs), s.compiled)
+	// The code for the loop, asked for the frame the code was taken back
+	// at (jitRegLoopCode), waits for a worker beside it.
+	if s := r.jit; s.bgSubmitted != 2 || len(s.regJobs) != 1 || s.regJobs[0].osrAt == 0 || len(s.regPendingJobs) != 0 || s.compiled != 1 {
+		t.Fatalf("submitted %d, jobs %d, pending %d, compiled %d: want 2, 1 (the loop's), 0, 1", s.bgSubmitted, len(s.regJobs), len(s.regPendingJobs), s.compiled)
 	}
 	jitCallForTest(t, r, `loop(100)`, 4950)
 }

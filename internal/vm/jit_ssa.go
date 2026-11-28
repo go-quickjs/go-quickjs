@@ -251,8 +251,11 @@ type jitPolySite struct {
 	prim bool
 }
 
-// jitMissed is a shape a property site deoptimized for, in the code of the
-// compile serial names (jitPolySite's missed).
+// jitMissed is a shape a property site deoptimized for, serial the last
+// compile's when it did (jitState's regSerial): code compiled after it,
+// of a serial past it, could have been compiled for the shape, and code
+// compiled no later -- the function's and its code for a loop, from the
+// same feedback -- could not (jitPolySite's missed).
 type jitMissed struct {
 	shape  *shape
 	serial uint32
@@ -557,12 +560,12 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	}
 	o := recv.Object()
 	i := slices.IndexFunc(p.missed, func(m jitMissed) bool { return m.shape == o.shape })
-	if o.shape == nil || i >= 0 && p.missed[i].serial != serial || i < 0 && len(p.missed) >= jitMissedShapes {
+	if o.shape == nil || i >= 0 && p.missed[i].serial < serial || i < 0 && len(p.missed) >= jitMissedShapes {
 		// An object with no shape, which the VM gives one only once a
 		// cache asks -- an empty one, made anew each time; one of a shape
-		// the site deoptimized for before, compiled again since: what its
-		// cache holds of it, the code cannot use; or more shapes than its
-		// cases hold.
+		// the site deoptimized for before, in code compiled since: what
+		// its cache holds of it, the code cannot use; or more shapes than
+		// its cases hold.
 		p.mega = true
 		if !write {
 			r.jit.megaFill(o, key)
@@ -571,11 +574,11 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		return
 	}
 	if i >= 0 {
-		// Again in the code that deoptimized for it, not compiled again
-		// yet: the cache has it, and the code will.
+		// Again in code compiled no later than the deoptimization for it:
+		// the cache has it, and the code compiled again will.
 		return
 	}
-	p.missed = append(p.missed, jitMissed{remember(o.shape), serial})
+	p.missed = append(p.missed, jitMissed{remember(o.shape), max(serial, r.jit.regSerial)})
 	if a, ok := r.jitAccessorCaseOf(o, o.shape, key, write); ok {
 		// A getter, or a setter, on its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (Accessor).

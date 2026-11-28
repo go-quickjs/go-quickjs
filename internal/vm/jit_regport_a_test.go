@@ -211,8 +211,8 @@ func jitRegHeldCountsEachKindForTest(t *testing.T, r *Runtime) {
 			t.Fatalf("an entry's code: %d bytes held, %d counted", e.code.Footprint(), e.bytes)
 		}
 		code += e.bytes
-		if e.osr != nil {
-			code += e.osr.bytes
+		if osrOne(e) != nil {
+			code += osrOne(e).bytes
 		}
 		l := s.regLearned[key]
 		if l == nil {

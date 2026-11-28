@@ -1181,7 +1181,14 @@ func compileNative(p *ir.Program, l layout) (*compiled, error) {
 
 // compileNativeWith is compileNative with the compile's switches opts.
 func compileNativeWith(p *ir.Program, l layout, opts mir.Options) (*compiled, error) {
-	f, err := ssa.BuildWith(p, l)
+	return compileNativeAt(p, l, opts, 0)
+}
+
+// compileNativeAt is compileNativeWith of the code for on-stack
+// replacement at the loop whose header is the interpreter's PC at, where
+// at is not 0 (ssa.BuildInAt).
+func compileNativeAt(p *ir.Program, l layout, opts mir.Options, at int) (*compiled, error) {
+	f, err := ssa.BuildInAt(new(ssa.Workspace), p, l, at)
 	if errors.Is(err, ssa.ErrUnsupported) {
 		return nil, nil
 	}
@@ -1415,7 +1422,14 @@ func checkNative(t *testing.T, r *rand.Rand, p *ir.Program, l layout) (ok bool) 
 // checkNativeWith is checkNative of p compiled with the switches opts.
 func checkNativeWith(t *testing.T, r *rand.Rand, p *ir.Program, l layout, opts mir.Options) (ok bool) {
 	t.Helper()
-	c, err := compileNativeWith(p, l, opts)
+	return checkNativeAt(t, r, p, l, opts, 0)
+}
+
+// checkNativeAt is checkNativeWith of the code for on-stack replacement at
+// the loop whose header is the interpreter's PC at, where at is not 0.
+func checkNativeAt(t *testing.T, r *rand.Rand, p *ir.Program, l layout, opts mir.Options, at int) (ok bool) {
+	t.Helper()
+	c, err := compileNativeAt(p, l, opts, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1475,6 +1489,14 @@ func TestSSANativeMatchesEvaluator(t *testing.T) {
 		opts.TableExits = compiled%2 == 1
 		if checkNativeWith(t, r, p, l, opts) {
 			compiled++
+		}
+		// And the code for on-stack replacement at each loop's header,
+		// entered there alone, where the function's code is entered at its
+		// start alone.
+		for pc, in := range p.Code {
+			if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc && in.Target > 0 {
+				checkNativeAt(t, r, p, l, opts, int(p.Maps[in.Target].PC))
+			}
 		}
 	}
 	if compiled < 1000 {

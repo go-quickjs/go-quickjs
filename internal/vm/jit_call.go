@@ -3124,11 +3124,11 @@ func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.P
 	if t := mir.Timing; t != nil {
 		t.Start()
 	}
-	f, err := ssa.BuildIn(&w.SSA, p, rf)
+	f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt)
 	if err != nil {
 		return rf, nil, nil, nil, err
 	}
-	f.FrameAt, f.Self = frameAt, r.jit.regSelfTake(e)
+	f.Self = r.jit.regSelfTake(e)
 	looped := jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)
 	ssa.Optimize(f)

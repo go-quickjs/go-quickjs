@@ -327,15 +327,25 @@ func TestJITBigLeaf(t *testing.T) {
 		}
 	}
 	// What the leaf gave up: strmix's sum, which meets strings, and none of
-	// squares' or huge's, past any block given back, made in new ones.
+	// squares' or huge's, past any block given back, made in new ones --
+	// in the function's code or in the code kept beside it for a loop
+	// (jitRegEntry's osr), where a frame the function's code left at a
+	// loop's header goes on: QJS_JIT_STRESS's budget leaves at every few
+	// back edges, and the turns that meet strings run there.
 	for name, want := range map[string]bool{"strmix": true, "huge": false, "squares": false} {
-		code := jitSSACodeForTest(r, name)
-		if code == nil {
+		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		e := r.jit.regCache[r.jitRegKeyOf(cl)]
+		if e == nil || e.code == nil {
 			t.Fatalf("%s has no code", name)
 		}
 		off := false
-		for _, st := range code.GoCallStates() {
-			off = off || st.BigOff
+		for _, c := range append([]*jitRegEntry{e}, e.osr...) {
+			if c.code == nil {
+				continue
+			}
+			for _, st := range c.code.GoCallStates() {
+				off = off || st.BigOff
+			}
 		}
 		if off != want {
 			t.Errorf("%s: a call the leaf gave up %v, want %v", name, off, want)

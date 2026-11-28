@@ -5,7 +5,6 @@ package vm
 import (
 	"math"
 	"slices"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
@@ -702,7 +701,12 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 // budget (jitRegWarmUp), what its caches learn meanwhile delaying the
 // compile. Runs of the code under way go on in it until they next leave it.
 // why is what failed, and at where, for the tier trace (JITTierEvent's
-// Reason, At and PC).
+// Reason, At and PC). Code for on-stack replacement and its function's
+// code, which was compiled before it from no newer feedback, are one
+// speculation: where the first fails, the second would at the same site,
+// and is invalidated with it, so that one change of feedback costs one
+// deoptimization and the function's code compiled next has what it
+// taught.
 func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at jitTierSite) {
 	life := e.life
 	if life == nil || e.code == nil {
@@ -715,11 +719,16 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 	cc := cl.closureCode
 	if !e.invalid {
 		e.invalid = true
-		if s.regCache[e.key] == e {
-			s.regLinkUpdate(e.key, nil)
+		fe := e
+		if o := e.osrOf; o != nil && !o.invalid && o.code != nil && o.serial <= e.serial {
+			o.invalid = true
+			fe = o
+		}
+		if s.regCache[fe.key] == fe {
+			s.regLinkUpdate(fe.key, nil)
 		}
 		s.invalidated++
-		if cc != nil && cc.jitReg == e {
+		if cc != nil && cc.jitReg == fe {
 			cc.setJITReg(nil)
 		}
 		if c := cl.reg; c != nil {
@@ -860,10 +869,9 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 	// loop of ten thousand instructions twice, in a row, at each compile
 	// for what it learned. And the runs of e's code Go is inside, after
 	// their calls of Go, where e has no entry. Not a loop's header, which
-	// this compile keeps for the frame where it is due (jitRegFrameAt), and
-	// no later one: learned for good, its entry was never one escape
-	// analysis could drop, its objects made at every turn, and a frame that
-	// stayed there never went on in code of its own (jitRegLoopCode).
+	// the function's code has no entry at (ssa.Func's Unentered): a frame
+	// there goes on in the code for on-stack replacement at that loop
+	// (jitRegLoopCode).
 	if life != nil && at >= 0 && !slices.Contains(life.resumed, uint32(at)) && (at == 0 || regLoopAround(c, at) != at) {
 		life.resumed = append(life.resumed, uint32(at))
 	}
@@ -1042,6 +1050,16 @@ func (r *Runtime) jitRegSeenInlined(k *jitFeedback, cl *closure) {
 // -- and any other guard's failure as a register pc the next compiles build
 // generic.
 func (r *Runtime) jitRegDeoptSeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) {
+	if r.jit.siteStale {
+		// Code compiled no later than the site's last deoptimization
+		// (jitRegSiteDeopted): what it met, that taught already. A
+		// property site's is a shape's deoptimization all the same.
+		r.jit.siteStale = false
+		if _, ok := r.jitRegPropOp(f, c, wb, rpc); ok {
+			r.jit.shapeDeopts++
+		}
+		return
+	}
 	l := r.jitRegLearnedFor(f, e)
 	// An element read made as a number that met what is none, or an
 	// addition that met a string (jitRegElemSeen, jitRegStringAddSeen):
@@ -1096,10 +1114,15 @@ const jitSiteDeopts = 8
 
 // jitSiteDeopt is a site's count of the deoptimizations of its function's
 // code (jitLearned's siteDeopts): at is an instruction's register pc, or
-// the complement of an entry's.
+// the complement of an entry's, and mark the last compile's serial when the
+// count last grew (jitState's regSerial).
 type jitSiteDeopt struct {
-	at int32
-	n  uint8
+	// Nothing compares two: comparable, the type had an equality function
+	// laid out among package vm's code.
+	_    [0]func()
+	at   int32
+	n    uint8
+	mark uint32
 }
 
 // The kinds of site a deoptimization counts at (jitRegSiteDeopted): an
@@ -1137,29 +1160,42 @@ func jitRegSiteAtTop(l *jitEntry, rpc int) bool {
 // that does counts at the site, in what f's function learned, and at the
 // jitSiteDeopts'th the site is built at the top of its ladder from then on
 // (jitRegSiteTop). One past that, at a site already at its top, which
-// widened nothing, counts in topDeopts.
+// widened nothing, counts in topDeopts. A deoptimization of code compiled
+// no later than the site's last one counted -- the function's code and its
+// code for a loop, compiled from the same feedback, each failing where the
+// other did -- neither widens nor counts: the code compiled next is
+// compiled for what the first taught.
 func (r *Runtime) jitRegSiteDeopted(f *frame, c *regCode, e *jitRegEntry, wb, rpc, kind int) {
-	if kind == jitSiteGuard {
+	var d *jitSiteDeopt
+	var l *jitEntry
+	stale := false
+	if e != nil && !e.invalid && rpc >= 0 && rpc < len(c.rc.Code) {
+		l = r.jitRegLearnedFor(f, e)
+		at := int32(rpc)
+		if kind == jitSiteEntry {
+			at = ^at
+		}
+		if d = jitSiteDeoptsAt(l, at); d == nil {
+			l.siteDeopts = append(l.siteDeopts, jitSiteDeopt{at: at})
+			d = &l.siteDeopts[len(l.siteDeopts)-1]
+		}
+		stale = d.n != 0 && e.serial <= d.mark
+	}
+	r.jit.siteStale = stale
+	if kind == jitSiteGuard && !stale {
 		r.jitLatticeWiden(f.cl, c, wb, rpc)
 	}
-	if e == nil || e.invalid || rpc < 0 || rpc >= len(c.rc.Code) {
+	if d == nil {
 		return
 	}
-	l := r.jitRegLearnedFor(f, e)
-	at := int32(rpc)
-	if kind == jitSiteEntry {
-		at = ^at
-	}
-	d := jitSiteDeoptsAt(l, at)
-	if d == nil {
-		l.siteDeopts = append(l.siteDeopts, jitSiteDeopt{at: at})
-		d = &l.siteDeopts[len(l.siteDeopts)-1]
-	}
 	r.jit.siteTop = d.n >= jitSiteDeopts
-	if r.jit.siteTop {
+	switch {
+	case r.jit.siteTop:
 		r.jit.topDeopts++
-	} else {
+	case stale:
+	default:
 		d.n++
+		d.mark = r.jit.regSerial
 	}
 	if d.n >= jitSiteDeopts {
 		r.jitRegSiteTop(f, c, l, wb, rpc, kind)
@@ -1408,19 +1444,6 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 		if e.life.notNative {
 			r.jitRegRetryNative(e)
 		}
-		if len(e.kept) != 0 && !e.invalid && e.life.starts-e.life.keptAt >= jitKeptStarts {
-			// Called again and again: objects left unmade pay now, unless
-			// its calls leave the loop anyway. Kept, a loop compiled for
-			// the frame waiting at it made its objects at every call for
-			// good: carried_long allocated each turn's.
-			leaving := r.jitRegKeptCallsLeave(e)
-			e.life.keptAt, e.life.keptLeft = e.life.starts, 0
-			if !leaving {
-				if ne := r.jitRegKeptGone(cl, c, e); ne != nil {
-					e = ne
-				}
-			}
-		}
 		// Code that learned what to be compiled again for is, once it has
 		// spent a budget (jitRegLearnedDue), at a call as at a sample or an
 		// exit: a function called rarely, whose code runs its loop natively
@@ -1521,12 +1544,10 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		if e == nil || e.invalid || e.code == nil {
 			return target
 		}
-		if from != nil && (from == e || from == e.osr) && !from.invalid && from.code != nil && from.goesOn && !jitRunSlow(from.life, osr) {
+		if from != nil && (from == e || from.osrOf == e) && !from.invalid && from.code != nil && from.goesOn && !jitRunSlow(from.life, osr) {
 			if _, ok := from.loopEntry(target); ok && r.jitRegContextFree() {
 				// The code whose run left the frame, which has an entry at
-				// the loop: gone on in, nothing looked up again -- a frame
-				// that goes on in the code kept for it, from that code, is
-				// none jitRegFramesLeave counts.
+				// the loop: gone on in, nothing looked up again.
 				s.wentOn++
 				return r.jitRegLoopGoOn(st, from, target, osr)
 			}
@@ -1574,8 +1595,15 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		// A compile this check asks for keeps the entry of the loop the
 		// frame waits at (jitRegFrameAt).
 		r.jitFrameFn, r.jitFramePC = cl.fn, target
+		before := cc.jitReg
 		e = r.jitRegHot(cl, c, work)
 		r.jitFrameFn = nil
+		if e != nil && e != before && e.code != nil {
+			// Compiled now, for the frame that spent the budget in this
+			// loop: the code for the loop is compiled for it at once
+			// (jitRegLoopCode), as for a frame the code left here.
+			from = e
+		}
 		r.jitRegArmEdges(cl, c)
 		if e != nil {
 			// The interpreter's work in the loop, which Go enters, counted
@@ -1648,44 +1676,55 @@ func (r *Runtime) jitRegLoopGoOn(st *regState, e *jitRegEntry, target int, osr b
 
 // jitRegLoopCode is the code f, running c, goes on in at the header of its
 // loop at register pc target, e being its function's: e where it has an
-// entry there; or the code compiled for frames waiting at a loop whose
-// entry escape analysis dropped from e (unentered): a frame found there
-// with no entry at two checks in a row -- each a full budget of back edges,
-// or the check made due at once after its code left it -- has the function
-// compiled apart with that loop's entry kept (ssa.Func's FrameAt, its
-// objects made), and goes on in that code, kept beside e (osr) for the
-// frames that wait there next. nil where there is none. from is the code
-// whose run left the frame to the interpreter, where the check is the one
-// made due at once for it (jitRegLeaveTo), nil at a sample: a frame that
-// goes on in the code kept for it, from other code, is counted as one that
-// needs it (jitRegFramesLeave).
+// entry there -- top-level code's, at the loop it was compiled for -- or
+// the code compiled for frames waiting at that loop (on-stack
+// replacement), kept beside e (osr): the function's code is entered at its
+// start alone (ssa.Func's Unentered). A frame found at the header with no
+// such code has it compiled -- at once where e's run left the frame to the
+// interpreter in the loop, from being the code whose run left it, the check
+// made due at once for it (jitRegLeaveTo), or where e was compiled at this
+// check, from being e, for the frame that spent its budget in the loop;
+// otherwise once e's urgency -- one more at each check that finds a frame
+// of its function in a loop it has no such code for, none for code
+// compiled anew -- is past the loop's depth, the loops it is inside of:
+// at the first check for an outermost loop, at a later one for a loop
+// inside another, which a frame that leaves the inner loop meanwhile has
+// the outer one's code compiled for, the more of the function's run -- and
+// goes on in it. nil where there is none.
 func (r *Runtime) jitRegLoopCode(f *frame, c *regCode, e *jitRegEntry, target int, from *jitRegEntry) *jitRegEntry {
 	if _, ok := e.loopEntry(target); ok {
 		return e
 	}
-	if o := e.osr; o != nil && !o.invalid && o.code != nil {
+	if o := e.osrFor(target); o != nil && !o.invalid && o.code != nil {
 		if _, ok := o.loopEntry(target); ok {
-			if from != o {
-				if ne := r.jitRegFramesLeave(f.cl, c, e, target); ne != nil {
-					return ne
-				}
-			}
 			return o
 		}
 	}
-	if e.invalid || !slices.Contains(e.unentered, target) || e.osrJob != nil {
+	if e.invalid || target <= 0 || !slices.Contains(e.unentered, target) || e.osrJob != nil {
 		// No loop of its own to compile code for; or code for one being
 		// compiled in the background, which the frame waits out in the
 		// interpreter (jitRegInstall).
 		return nil
 	}
-	if at := uintptr(unsafe.Pointer(f)); e.osrMiss != at || e.osrMissPC != target {
-		e.osrMiss, e.osrMissPC = at, target
+	if o := e.osrFor(target); o != nil && o.code == nil {
+		// Refused: not asked again until the function's code is compiled
+		// again, which lets it go (regDropOSR).
 		return nil
 	}
-	e.osrMiss = 0
-	if target <= 0 {
+	if life := e.life; life != nil && life.invalid {
+		// The code for a loop of the function's deoptimized
+		// (jitRegInvalidate): the interpreter runs the function until it
+		// has spent a fresh budget, and its code compiled again then has
+		// the loop's code compiled for its frame.
 		return nil
+	}
+	if from == nil {
+		if e.osrUrgency < 0xff {
+			e.osrUrgency++
+		}
+		if int(e.osrUrgency) <= regLoopDepth(c, target) {
+			return nil
+		}
 	}
 	// The JIT holds no more than its budget after, as after any compile,
 	// the code the frame enters kept, with the function's code it goes
@@ -1697,138 +1736,68 @@ func (r *Runtime) jitRegLoopCode(f *frame, c *regCode, e *jitRegEntry, target in
 		s.settleAfter--
 		s.settleKeeping(o, e)
 	}()
-	if o == nil || o.code == nil {
-		// No room, a refusal, or compiled in the background.
+	if o == nil {
+		// No room, or compiled in the background.
 		return nil
 	}
+	// A refusal is kept too, so that the loop asks no more.
 	r.jit.regKeepOSR(e, o)
-	if _, ok := o.loopEntry(target); ok {
+	if _, ok := o.loopEntry(target); ok && o.code != nil {
 		return o
 	}
 	return nil
 }
 
-// regKeepOSR keeps o, code compiled for a frame waiting at a loop of e's
-// function (jitRegLoopCode), beside e, the function's code, in place of
-// what e kept before.
-func (s *jitState) regKeepOSR(e, o *jitRegEntry) {
-	if old := e.osr; old != nil {
-		s.regHeld -= old.bytes
-		old.dropped = true
-		s.regClose(old)
+// function is the function's code e is: e, or, for code compiled for
+// on-stack replacement, the code it was kept beside.
+func (e *jitRegEntry) function() *jitRegEntry {
+	if e.osrOf != nil {
+		return e.osrOf
 	}
-	o.osrOf, e.osr = e, o
+	return e
+}
+
+// osrFor is the code kept beside e for on-stack replacement at the loop
+// whose header is register pc rpc, nil for none.
+func (e *jitRegEntry) osrFor(rpc int) *jitRegEntry {
+	for _, o := range e.osr {
+		if o.osrAt == rpc {
+			return o
+		}
+	}
+	return nil
+}
+
+// regKeepOSR keeps o, code compiled for frames waiting at the loop whose
+// header is register pc at of e's function (jitRegLoopCode), beside e, the
+// function's code, in place of what e kept for that loop before.
+func (s *jitState) regKeepOSR(e, o *jitRegEntry) {
+	at := o.osrAt
+	for i, old := range e.osr {
+		if old.osrAt == at {
+			e.osr = slices.Delete(e.osr, i, i+1)
+			s.regHeld -= old.bytes
+			old.dropped = true
+			s.regClose(old)
+			break
+		}
+	}
+	o.osrOf = e
+	e.osr = append(e.osr, o)
 	s.regHeld += o.bytes
 	s.osrLearned++
 	s.regPoolsTaken(o)
 }
 
-// jitRegFramesLeave counts a frame of e's function, cl's, its register code
-// c, going on in the code kept for its loop at register pc target
-// (jitRegLoopCode) -- once each: where it leaves again, it goes on in that
-// code -- and returns e's code compiled again with that loop's entry
-// because most calls do, nil where it is not. Objects left unmade for a
-// call that leaves are made at its exit, and it enters other code for the
-// rest of its loop: each call pays that, and a compile of that code once
-// its function's is compiled again, for the few turns before it left. So,
-// as three calls in four leave, the header is learned as an entry Go goes
-// on at (jitLearned's resumed, jitRegFeedback's Resumed), the function's
-// code keeps its objects made there, as if it had never left them unmade,
-// and the code kept goes with the code it was kept beside (dropReg).
-func (r *Runtime) jitRegFramesLeave(cl *closure, c *regCode, e *jitRegEntry, target int) *jitRegEntry {
-	life := e.life
-	if life == nil || e.invalid {
-		return nil
+// regDropOSR lets go of the code kept beside e for on-stack replacement,
+// which goes with e (dropReg, regParkEntry).
+func (s *jitState) regDropOSR(e *jitRegEntry) {
+	for _, o := range e.osr {
+		s.regHeld -= o.bytes
+		o.dropped = true
+		s.regClose(o)
 	}
-	if life.osrFrames++; life.osrFrames < jitFramesLeaving {
-		return nil
-	}
-	calls := life.starts
-	if l := r.jit.regLinkFor(e); l != nil {
-		calls += l.in
-	}
-	// Compiling the code counts its native callers' calls afresh
-	// (jitRegCached): then, the count begins.
-	most := calls >= life.osrCalls && (calls-life.osrCalls)*3 <= jitFramesLeaving*4
-	life.osrFrames, life.osrCalls = 0, calls
-	if !most || slices.Contains(life.resumed, uint32(target)) {
-		return nil
-	}
-	life.resumed = append(life.resumed, uint32(target))
-	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalled(e) {
-		// Compiled in the background, or run by native calls under way:
-		// compiled for it once due.
-		r.jitRegReopt(cl, e)
-		return nil
-	}
-	ne := r.jitRegReoptimize(cl, c, e, -1)
-	if ne == nil {
-		return nil
-	}
-	if _, ok := ne.loopEntry(target); !ok {
-		return nil
-	}
-	return ne
-}
-
-// jitRegKeptCallsLeave reports whether three in four of the calls of e's
-// function since it last looked (jitRegEnter) left its code, and enough of
-// them to tell: its calls Go made and its native callers' through its link.
-func (r *Runtime) jitRegKeptCallsLeave(e *jitRegEntry) bool {
-	life := e.life
-	calls := life.starts - life.keptAt
-	if l := r.jit.regLinkFor(e); l != nil {
-		calls += l.in
-	}
-	return life.keptLeft >= jitKeptStarts*3/4 && life.keptLeft*4 >= calls*3
-}
-
-// jitRegKeptGone compiles e's code, cl's function's, its register code c,
-// again without the entries it has for a frame (jitRegEntry's kept): no
-// frame waits at a loop for this compile. It returns the new code, nil
-// where it was not compiled now -- run by native calls under way, or
-// compiled in the background -- when it is once it has spent a budget
-// (jitRegReopt).
-func (r *Runtime) jitRegKeptGone(cl *closure, c *regCode, e *jitRegEntry) *jitRegEntry {
-	life := e.life
-	life.keptGone = true
-	s := r.jit
-	if s.regPendingJobs[e.key] != nil || s.regCalled(e) {
-		r.jitRegReopt(cl, e)
-		return nil
-	}
-	fn, pc := r.jitFrameFn, r.jitFramePC
-	r.jitFrameFn = nil
-	ne := r.jitRegReoptimize(cl, c, e, -1)
-	r.jitFrameFn, r.jitFramePC = fn, pc
-	return ne
-}
-
-// jitRegCalleesKeptNoEntries has the functions e's code calls natively,
-// compiled with entries for a frame that was running when they were
-// (jitRegEntry's kept), compiled again without them: they are called again
-// now, and Go will not see it, native code calling them. Not inside a
-// compile of one of them.
-func (r *Runtime) jitRegCalleesKeptNoEntries(e *jitRegEntry) {
-	s := r.jit
-	if e.life == nil || s.regKeptSeeding {
-		return
-	}
-	s.regKeptSeeding = true
-	defer func() { s.regKeptSeeding = false }()
-	for _, x := range e.life.nativeCalls {
-		if x.cl == nil || x.cl.reg == nil || x.cl.realm != r.Realm {
-			continue
-		}
-		key := r.jitRegKeyOf(x.cl)
-		if ce := s.regCache[key]; ce != nil && ce != e && ce.code != nil && len(ce.kept) != 0 && !ce.invalid && !ce.life.keptGone && !r.jitRegKeptCallsLeave(ce) {
-			if ne := r.jitRegKeptGone(x.cl, x.cl.reg, ce); ne != nil {
-				if cc := x.cl.closureCode; cc != nil && cc.jitReg == ce {
-					cc.setJITReg(ne)
-				}
-			}
-		}
-	}
+	e.osr = nil
 }
 
 // jitRegContextFree reports whether a run Go begins now has a context to

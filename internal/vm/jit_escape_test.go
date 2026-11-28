@@ -357,8 +357,9 @@ func TestJITEscapeMerges(t *testing.T) {
 }
 
 // An object made on every path, here at its return, is made where it is
-// taken: left unmade it saves nothing, and its loop keeps the entry a
-// loop-carried object's would have dropped (ssa.Entry's OSR).
+// taken: left unmade it saves nothing. The function's code has no entry at
+// its loop's header (unentered), a frame there going on in the code for
+// on-stack replacement, and none after what Go ran is dropped for it.
 func TestJITEscapeMadeAnyway(t *testing.T) {
 	t.Parallel()
 
@@ -396,7 +397,7 @@ func TestJITEscapeMadeAnyway(t *testing.T) {
 			dropped = append(dropped, pc)
 		}
 	}
-	if _, n := virtuals(r, "madeAnyway"); n != 0 || len(dropped) != 0 || len(e.unentered) != 0 {
+	if _, n := virtuals(r, "madeAnyway"); n != 0 || len(dropped) != 0 || len(e.unentered) != 1 {
 		t.Errorf("%d objects unmade, entries dropped at %v and %v", n, dropped, e.unentered)
 	}
 }

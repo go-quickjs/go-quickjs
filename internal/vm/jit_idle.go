@@ -640,7 +640,7 @@ func (s *jitState) regAgeParked(tick uint64, all bool) {
 	// what their state teaches the caller's next compile.
 	callees := map[jitKey]bool{}
 	for _, e := range s.regCache {
-		for _, fb := range [2]*jitFeedback{e.keep, osrKeep(e)} {
+		for _, fb := range regKeeps(e) {
 			if fb == nil {
 				continue
 			}
@@ -784,11 +784,11 @@ func (s *jitState) regPoolsInUse(cands jitParkCands) map[*abi.ObjectPool]bool {
 		if parking[e] {
 			continue
 		}
-		for _, fb := range [2]*jitFeedback{e.keep, osrKeep(e)} {
-			if fb == nil {
+		for _, x := range append([]*jitRegEntry{e}, e.osr...) {
+			if x.keep == nil {
 				continue
 			}
-			for _, pool := range fb.pools {
+			for _, pool := range x.keep.pools {
 				inUse[pool] = true
 			}
 		}
@@ -800,14 +800,9 @@ func (s *jitState) regPoolsInUse(cands jitParkCands) map[*abi.ObjectPool]bool {
 // the pools of its function's state that no code the cache keeps takes
 // (inUse).
 func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks map[unsafe.Pointer]weak.Pointer[byte], inUse map[*abi.ObjectPool]bool) {
-	if o := e.osr; o != nil {
-		// Its code for on-stack replacement goes, as with its entry
-		// (dropReg).
-		e.osr = nil
-		s.regHeld -= o.bytes
-		o.dropped = true
-		s.regClose(o)
-	}
+	// Its code for on-stack replacement goes, as with its entry
+	// (dropReg).
+	s.regDropOSR(e)
 	jitParkPlansOnce.Do(jitParkPlansMake)
 	plans := &jitParkPlans
 	p := &jitParked{s: s, at: tick, weaks: weaks, inUse: inUse}
@@ -931,10 +926,12 @@ func (s *jitState) regUnparkFailed(key jitKey, e *jitRegEntry) {
 	s.flushed++
 }
 
-// osrKeep is the keep of e's code for on-stack replacement, or nil.
-func osrKeep(e *jitRegEntry) *jitFeedback {
-	if e.osr == nil {
-		return nil
+// regKeeps are the keeps of e's code and of its code for on-stack
+// replacement.
+func regKeeps(e *jitRegEntry) []*jitFeedback {
+	fbs := []*jitFeedback{e.keep}
+	for _, o := range e.osr {
+		fbs = append(fbs, o.keep)
 	}
-	return e.osr.keep
+	return fbs
 }

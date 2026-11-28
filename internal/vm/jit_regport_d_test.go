@@ -243,7 +243,11 @@ func regVirtualsForTest(t *testing.T) (virtuals func(fn *bytecode.Function) int,
 	jitTestSwitch(t, func(jc *jitTestConfig) {
 		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
 			mu.Lock()
-			noted[fn] = f.Virtuals
+			if _, ok := noted[fn]; !ok || f.FrameAt == 0 {
+				// The function's code's, not that of the code for a
+				// loop compiled beside it (on-stack replacement).
+				noted[fn] = f.Virtuals
+			}
 			mu.Unlock()
 		}
 	})

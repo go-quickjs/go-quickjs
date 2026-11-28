@@ -145,7 +145,10 @@ func compare(t *testing.T, p *ir.Program, f *Func, pc int, slots []ir.Value, pol
 		// instruction -- a remainder of numbers that are not integers
 		// (OpModF64) -- and the interpreter what follows.
 		host := got.Kind == ir.HostExit && !(want.Kind == ir.HostExit && want.State == got.State)
-		if got.Kind == ir.GuardExit || startPoll || host {
+		// And a poll Go refused at a loop's header where the code has no
+		// entry: the interpreter runs on to code for on-stack replacement.
+		unentered := got.Kind == ir.BudgetExit && !hasEntry(f, p.At(got.State.PC))
+		if got.Kind == ir.GuardExit || startPoll || host || unentered {
 			// The interpreter takes over, as in the VM: here, the slot IR.
 			got, err = p.EvaluateArrays(y, hy.views, p.At(got.State.PC), 20000)
 			if err != nil {
@@ -473,4 +476,14 @@ func TestApplyClz32(t *testing.T) {
 			t.Errorf("clz32 %#x = %d, want %d", c[0], got, c[1])
 		}
 	}
+}
+
+// hasEntry reports whether f has an entry at pc.
+func hasEntry(f *Func, pc int) bool {
+	for _, e := range f.Entries {
+		if e.PC == pc {
+			return true
+		}
+	}
+	return false
 }

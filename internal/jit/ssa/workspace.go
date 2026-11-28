@@ -161,8 +161,15 @@ func (w *Workspace) RewindAt(cycle uint64) {
 
 // BuildIn is BuildWith, building in w.
 func BuildIn(w *Workspace, p *ir.Program, fb Feedback) (*Func, error) {
+	return BuildInAt(w, p, fb, 0)
+}
+
+// BuildInAt is BuildIn of the code for on-stack replacement at the loop
+// whose header is the interpreter's PC at (Func's FrameAt), entered there
+// alone; where at is 0, of the function's code, entered at its start.
+func BuildInAt(w *Workspace, p *ir.Program, fb Feedback, at int) (*Func, error) {
 	w.init()
-	return build(w, p, fb)
+	return build(w, p, fb, at)
 }
 
 // makeAnswers is an empty list of room n, in the workspace if there is

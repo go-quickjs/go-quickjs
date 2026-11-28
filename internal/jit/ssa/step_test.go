@@ -31,15 +31,28 @@ func TestBuildStepStoreOfCapturedLoopVariable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := BuildWith(p, goCallsFeedback{})
-	if err != nil {
-		t.Fatal(err)
+	// The iterator's opening exits, so that the loop runs natively in the
+	// code for on-stack replacement at its header.
+	var f *Func
+	stores := 0
+	for _, g := range osrBuilds(t, p, goCallsFeedback{}) {
+		if n := stepStores(t, g); n > stores {
+			f, stores = g, n
+		}
 	}
+	if stores == 0 {
+		t.Fatal("no store of the loop's captured variable")
+	}
+	Optimize(f)
 	if err := Check(f); err != nil {
 		t.Fatal(err)
 	}
-	// The step's store: in the block the loop goes on in, its state that
-	// block's, at its first instruction.
+}
+
+// stepStores counts f's stores of a step's captured loop variable, each
+// checked to exit to the state of the block the loop goes on in.
+func stepStores(t *testing.T, f *Func) int {
+	t.Helper()
 	stores := 0
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
@@ -52,11 +65,5 @@ func TestBuildStepStoreOfCapturedLoopVariable(t *testing.T) {
 			}
 		}
 	}
-	if stores == 0 {
-		t.Fatal("no store of the loop's captured variable")
-	}
-	Optimize(f)
-	if err := Check(f); err != nil {
-		t.Fatal(err)
-	}
+	return stores
 }

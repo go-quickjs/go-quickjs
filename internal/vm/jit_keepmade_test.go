@@ -28,13 +28,18 @@ func TestJITKeptWhereMade(t *testing.T) {
 	*flag = 0
 	defer func() { *flag = 0 }()
 	// The keeps of each function's last compile, by cell, and how many
-	// keep a copy.
+	// keep a copy: of its code, and apart, of its code for on-stack
+	// replacement at its loop, which loads p at the header from the frame.
 	keeps := map[string]map[int]int{}
 	rekeeps := map[string]int{}
 	jitTestSwitch(t, func(jc *jitTestConfig) {
 		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
 			byCell := map[int]int{}
-			rekeeps[fn.Name] = 0
+			name := fn.Name
+			if f.FrameAt != 0 {
+				name += "@osr"
+			}
+			rekeeps[name] = 0
 			for _, b := range f.Blocks {
 				for _, v := range b.Values {
 					if v.Op != ssa.OpKeep {
@@ -42,11 +47,11 @@ func TestJITKeptWhereMade(t *testing.T) {
 					}
 					byCell[v.Index]++
 					if v.Args[0].Op == ssa.OpKept {
-						rekeeps[fn.Name]++
+						rekeeps[name]++
 					}
 				}
 			}
-			keeps[fn.Name] = byCell
+			keeps[name] = byCell
 		}
 	})
 	setup := `
@@ -79,14 +84,18 @@ func TestJITKeptWhereMade(t *testing.T) {
 	*flag = 0
 	for _, name := range []string{"twice", "straight", "branchy"} {
 		jitNativeForTest(t, both.jit, name)
-		if rekeeps[name] != 0 {
-			t.Errorf("%s keeps %d copies again", name, rekeeps[name])
+		for _, k := range []string{name, name + "@osr"} {
+			if rekeeps[k] != 0 {
+				t.Errorf("%s keeps %d copies again", k, rekeeps[k])
+			}
 		}
 	}
 	for _, name := range []string{"twice", "straight", "branchy"} {
 		if len(keeps[name]) == 0 {
 			t.Fatalf("%s keeps nothing: the test keeps no value", name)
 		}
+	}
+	for name := range keeps {
 		for cell, n := range keeps[name] {
 			if n != 1 {
 				t.Errorf("%s keeps cell %d %d times, want once", name, cell, n)

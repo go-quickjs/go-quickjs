@@ -25,8 +25,9 @@ func jitEntriesForTest(t *testing.T, r *Runtime, name string) int {
 // An element's write has no entry after it until Go has gone on there, as
 // a call of a function has none (ssa.Func's Unresumed): a loop of element
 // updates, tab[k] += j ten times a turn, is one block from its header to
-// its back edge, entered at its start and at its header alone, and leaves
-// nowhere. A write native code does not make -- to an element with a
+// its back edge, its function's code entered at its start alone (a frame
+// at its header goes on in the code for on-stack replacement there), and
+// leaves nowhere. A write native code does not make -- to an element with a
 // setter -- leaves for Go, which goes on after it in code compiled again
 // with the entry there (jitRegResumeSeen), and runs end in the interpreter
 // no more. Each answer is the interpreter's.
@@ -67,8 +68,8 @@ func TestJITElementWritesHaveNoEntryUntilResumed(t *testing.T) {
 	e := jitNativeForTest(t, r, "update")
 	hosts, guards, ended := e.ssaStats.hosts, e.ssaStats.guards, e.ssaStats.ended
 	both.agree(t, `update(1000)`)
-	if n := jitEntriesForTest(t, r, "update"); n != 2 {
-		t.Errorf("update's code has %d entries, want 2: its start and its loop's header", n)
+	if n := jitEntriesForTest(t, r, "update"); n != 1 {
+		t.Errorf("update's code has %d entries, want 1: its start", n)
 	}
 	if h, g, x := e.ssaStats.hosts-hosts, e.ssaStats.guards-guards, e.ssaStats.ended-ended; h != 0 || g != 0 || x != 0 {
 		t.Errorf("update left native code: %d host exits, %d guards failed, %d runs ended in the interpreter", h, g, x)

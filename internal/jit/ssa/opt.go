@@ -762,10 +762,14 @@ func unboxPhis(f *Func) bool {
 }
 
 // sinkLoopBoxes makes the box of a loop's number, an unboxed phi of its
-// header (unboxPhis), where it is used, where nothing in the loop uses it:
-// unboxPhis leaves it in the header, where the old phi was, which made it
-// at every turn for a use after the loop -- forEach's sum written to its
-// global once the loop is done. A box only frame states name is made at an
+// header (unboxPhis) or a number its header makes, where it is used, where
+// nothing in the loop uses it: unboxPhis leaves it in the header, where the
+// old phi was, which made it at every turn for a use after the loop --
+// forEach's sum written to its global once the loop is done. A loop whose
+// test is at its end, its one block its header, goes out with the number
+// its last turn made, not its phi: where nothing comes in but the loop, as
+// in code for on-stack replacement entered at the header, the sum had been
+// boxed at every turn. A box only frame states name is made at an
 // exit alone (mir's lazy), which the one in the header becomes; one inside
 // the loop, or a phi's, stays where it is. So does the box of an int32
 // phi's conversion (intPhis) in its header: a sum stored to a global once
@@ -789,7 +793,7 @@ func sinkLoopBoxes(f *Func, ints bool) {
 			continue
 		}
 		for _, v := range h.Values {
-			if a := v.Args; !ints && v.Op == OpBoxF64 && len(a) == 1 && (a[0].Op == OpPhi && a[0].Block == h && a[0].Type == Float64 || intConv(a[0], h)) ||
+			if a := v.Args; !ints && v.Op == OpBoxF64 && len(a) == 1 && (a[0].Block == h && a[0].Type == Float64 || intConv(a[0], h)) ||
 				ints && intConv(v, h) {
 				boxes = append(boxes, v)
 			}

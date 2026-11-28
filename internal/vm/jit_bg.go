@@ -176,12 +176,10 @@ func jitRegShape(f *ssa.Func, p *ir.Program, cl *closure, c *regCode) map[uint32
 			continue
 		}
 		// An entry at a loop's header the build did not mark OSR's, which
-		// on-stack replacement enters all the same: a header Go has gone on
-		// at, whose entry the code keeps, its objects made there
-		// (jitRegFeedback's Resumed, jitRegFramesLeave); and in a
-		// generator's code, whose yields suspend it natively where a step
-		// resumed it, every header: the build marks none of its entries
-		// OSR's, none the escape analysis may drop (ssa.Func's GenResumes).
+		// on-stack replacement enters all the same: in a generator's code,
+		// whose yields suspend it natively where a step resumed it, every
+		// header: the build marks none of its entries OSR's, none the
+		// escape analysis may drop (ssa.Func's GenResumes).
 		if headers == nil {
 			headers = make([]bool, len(p.Code)+1)
 			for pc, in := range p.Code {
@@ -403,12 +401,12 @@ func (j *jitRegJob) workRecovering() {
 	// The answers derived from what the snapshot gathered, here, off the
 	// runtime's goroutine (jit_snapderive.go).
 	j.snap.s.derive()
-	f, err := ssa.BuildIn(&j.w.SSA, j.p, j.snap)
+	f, err := ssa.BuildInAt(&j.w.SSA, j.p, j.snap, j.frameAt)
 	if err != nil {
 		j.buildErr = err
 		return
 	}
-	f.FrameAt, f.Self = j.frameAt, j.self
+	f.Self = j.self
 	j.f = f
 	// What the build's questions appended to the feedback's lists, taken
 	// back, put back here as the build from the feedback would have left
@@ -681,11 +679,11 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		limit := j.rf.fb.keepLimit
 		j.rf, j.asks = r.jitRegFeedbackFor(j.cl, j.p), e.life.reoptAsks
 		j.rf.fb.keepLimit = limit
-		f, err := ssa.BuildIn(&j.w.SSA, j.p, j.rf)
+		f, err := ssa.BuildInAt(&j.w.SSA, j.p, j.rf, j.frameAt)
 		if err != nil {
 			e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
 		} else {
-			f.FrameAt, f.Self = j.frameAt, s.regSelfTake(e)
+			f.Self = s.regSelfTake(e)
 			j.looped = jitRegShape(f, j.p, j.cl, j.c)
 			ssa.Optimize(f)
 			j.f = f

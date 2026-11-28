@@ -4,6 +4,7 @@ package vm
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
@@ -239,10 +240,10 @@ function g(n) { return f(n) }
 // TestJITRegOSRAtDroppedEntry compiles a function whose loop carries an
 // object escape analysis leaves unmade, which drops the loop's entry
 // (ssa.Func's Unentered, register pcs both), and checks that a compile a
-// frame waiting at the loop asks for keeps the entry (jitRegFrameAt); and
-// that a frame found twice at the loop's header with no entry has the
-// function compiled apart with it (jitRegLoopCode), the code it goes on in
-// giving what the interpreter gives. Before, the dropped headers were kept
+// frame waiting at the loop asks for has none either; and that a frame
+// found at the loop's header, an outermost loop's, at a check has code
+// compiled apart for it (jitRegLoopCode), the code it goes on in giving
+// what the interpreter gives. Before, the dropped headers were kept
 // as instructions of the program mapped through it as though they were
 // (never matching), the compile for the frame asked an instruction as
 // FrameAt (dropping the entry again), and no other compile asked one at
@@ -280,22 +281,20 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 		if len(e.unentered) != 1 || e.unentered[0] != header || e.isLoop(header) {
 			t.Fatalf("entries dropped at %v, loops %v; want the header, register pc %d, dropped", e.unentered, e.loops, header)
 		}
-		// A compile a frame waiting at the loop asks for keeps the entry.
+		// A compile a frame waiting at the loop asks for has none either:
+		// the frame goes on in code for the loop (jitRegLoopCode).
 		r.jitFrameFn, r.jitFramePC = cl.fn, header
 		kept := r.jitRegCompile(cl, c, key, false, 0, nil)
 		r.jitFrameFn = nil
-		if kept == nil || kept.code == nil || !kept.isLoop(header) || len(kept.unentered) != 0 {
-			t.Fatalf("a compile for a frame at the header kept no entry there: %+v", kept)
+		if kept == nil || kept.code == nil || kept.isLoop(header) || len(kept.unentered) != 1 {
+			t.Fatalf("a compile for a frame at the header has an entry there: %+v", kept)
 		}
 		r.jitRegCached(key, e)
 		cl.closureCode.setJITReg(e)
-		// A frame found at the header twice with no entry: compiled apart.
+		// A frame found at the header with no entry: compiled apart.
 		f := &frame{cl: cl}
-		if o := r.jitRegLoopCode(f, c, e, header, nil); o != nil {
-			t.Fatalf("compiled at the first check")
-		}
 		o := r.jitRegLoopCode(f, c, e, header, nil)
-		if o == nil || e.osr != o || r.jit.osrLearned != 1 {
+		if o == nil || osrOne(e) != o || r.jit.osrLearned != 1 {
 			t.Fatalf("a frame at a loop whose entry was dropped had no code with it: %v", o)
 		}
 		if _, ok := o.loopEntry(header); !ok {
@@ -308,4 +307,70 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 			}
 		}
 	})
+}
+
+// A frame found at a loop inside another, at a check, has code compiled
+// for the inner loop only at the check after (jitRegEntry's osrUrgency,
+// one more at each check, past the loop's depth): a frame that leaves the
+// inner loop meanwhile has the outer loop's compiled at the next check,
+// which runs more of the function natively. Code compiled anew starts
+// with none.
+func TestJITRegOSRUrgency(t *testing.T) {
+	t.Parallel()
+	const src = `
+function grid(n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < n; j++) s = (s + i * j) | 0 } return s }
+`
+	rts := regNativeRuntimes(t, src)
+	r := rts[0]
+	r.jitStress = jitStressConfig{}
+	r.SetJITWarmUp(1000, 1000)
+	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("grid"))
+	for range 4 {
+		if v, err := r.Call(fv, Undefined, []Value{Float(3)}); regNativeShow(r, v, err) != "9" {
+			t.Fatalf("grid(3) = %q", regNativeShow(r, v, err))
+		}
+	}
+	cl := fv.Object().fn().closure
+	c := cl.reg
+	bl := c.rc.BackLive
+	if len(bl) != 4 {
+		t.Fatalf("grid has %d back edges, want 2", len(bl)/2)
+	}
+	var headers []int
+	for i := 0; i < len(bl); i += 2 {
+		q := int(bl[i])
+		headers = append(headers, q+1+int(regJumpOff(regAt(c.code, q))))
+	}
+	slices.Sort(headers)
+	outer, inner := headers[0], headers[1]
+	if regLoopDepth(c, outer) != 0 || regLoopDepth(c, inner) != 1 {
+		t.Fatalf("depths %d and %d, want 0 and 1", regLoopDepth(c, outer), regLoopDepth(c, inner))
+	}
+	key := r.jitRegKeyOf(cl)
+	e := r.jitRegCompile(cl, c, key, false, 0, nil)
+	if e == nil || e.code == nil || e.osrUrgency != 0 {
+		t.Fatalf("grid not compiled, or compiled urgent: %+v", e)
+	}
+	r.jitRegCached(key, e)
+	cl.closureCode.setJITReg(e)
+	f := &frame{cl: cl}
+	if o := r.jitRegLoopCode(f, c, e, inner, nil); o != nil {
+		t.Fatalf("the inner loop compiled at the first check")
+	}
+	o := r.jitRegLoopCode(f, c, e, outer, nil)
+	if o == nil || o.osrAt != outer || e.osrFor(inner) != nil {
+		t.Fatalf("the outer loop not compiled at the second check: %+v", o)
+	}
+	if o := r.jitRegLoopCode(f, c, e, inner, nil); o == nil || o.osrAt != inner {
+		t.Fatalf("the inner loop not compiled at the third check: %+v", o)
+	}
+	var got []string
+	for _, rt := range rts {
+		fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("grid"))
+		v, err := rt.Call(fn, Undefined, []Value{Float(3000)})
+		got = append(got, regNativeShow(rt, v, err))
+	}
+	if got[0] != got[len(got)-1] || got[0] != "-1383648752" {
+		t.Fatalf("grid(3000) = %q", got)
+	}
 }

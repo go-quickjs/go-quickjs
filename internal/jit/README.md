@@ -1365,14 +1365,15 @@ its loops' headers are found from the program (`jitRegShape`).
 - by native callers, through the function's link (see [Native
   calls](#native-calls));
 - by on-stack replacement at the loop whose back edge took the sample
-  (`jitRegLoop`), from inside the dispatcher that runs the frame;
+  (`jitRegLoop`), from inside the dispatcher that runs the frame, in the
+  code compiled for that loop (below);
 - at the next back edge of a frame whose valid code left it where it has
   no entry (`jitRegLeaveTo`), the interpreter's check made due there at
   once (`regGoOn`, `regForced`) and spending no budget: the interpreter runs
   the rest of that iteration, as from V8's deoptimizations, not the rest of
-  the invocation. Code with a loop: an entry at one, or a header whose entry
-  escape analysis dropped (`unentered`), where the frame goes on in the code
-  kept for it (below); code with none, whose frame's invocation ends in the
+  the invocation. Code with a loop: a header it has no entry at
+  (`unentered`), where the frame goes on in the code kept for it (below),
+  or an entry at one, the code for on-stack replacement's; code with none, whose frame's invocation ends in the
   interpreter, does not spend its caller's check. Not where it left at a
   `ret`, a `yield` or an `await` (`regEndsFrame`): the frame's run ends or
   suspends there, and the next back edge is another frame's, whose budget
@@ -1380,54 +1381,84 @@ its loops' headers are found from the program (`jitRegShape`).
   each `yield` would keep its for...of loop's function from ever being
   sampled.
 
-**On-stack replacement.** The build's entries at a loop's header
-(`ssa.Entry`'s `OSR`) are by the instruction its register pc lowers to first
-(`p.At`), so a frame the interpreter runs goes on natively at a loop's
-header with the registers live there loaded from the window: the code's OSR
-entry map is its loops' headers by register pc (`jitRegEntry`'s `loops`,
-`loopEntry`). The dispatcher goes on where the code leaves the frame
-(`jitRegGoOn`): at the register pc of a deoptimization or of an instruction
-with no entry after it; or, where the code returned, at a `ret_undef` of the
-code's own, or at a `ret` whose register no closure captures, given the
-value (`findReturns`). Code with neither, where it has a `ret`, is not
-entered so. An exception no handler of the frame's takes ends the frame
-(`regDone`).
+**On-stack replacement.** A function's code is entered at its start
+alone, and at no loop's header: an entry there merges what comes round the
+loop with what the entry loads, in phis, and loses what the code knows at
+the header -- the shapes of what the loop does not change, `this`, its
+arrays, its numbers unboxed. So the build gives a function's code no entry
+at a loop (`ssa.Func`'s `Unentered`, every header but a generator's, whose
+resumptions enter it inside its loops; the builder's `loopEntries`), and a
+frame the interpreter runs in a loop goes on natively in code compiled for
+that loop apart, as V8 compiles code for on-stack replacement: the function
+built for its header (`ssa.BuildInAt`, `ssa.Func`'s `FrameAt`), entered
+there alone -- no entry at the start, nor any other that no path from the
+header reaches, so that the code before the loop is not built and nothing
+merges at the header but the entry and the loop's back edges. Its entry
+(`ssa.Entry`'s `OSR`) is by the instruction the header's register pc
+lowers to first (`p.At`), the registers live there loaded from the window,
+and escape analysis keeps it, the objects the loop carries made there. It
+is kept beside the function's code, one for each loop a frame waited at
+(`jitRegEntry`'s `osr`, each with its header, `osrAt`, and `osrOf` the code
+it was compiled beside; `osrFor`), and goes with that code (`dropReg`,
+`regDropOSR`). A frame comes to it (`jitRegLoopCode`):
 
-A loop whose entry escape analysis dropped (`ssa.Func`'s `Unentered`, by
-register pc, as its header's frame state names it: `jitRegEntry`'s
-`unentered`) has a frame found at its header
-with no entry at two checks in a row -- each a full budget of back edges,
-or the check made due at once after its code left it -- compile the
-function apart with that entry kept (`ssa.Func`'s `FrameAt`, the header's
-register pc too, its objects made) and go on in that code, kept beside the function's (`osr`, `osrOf`)
-for the frames that wait there next and let go of with it
-(`jitRegLoopCode`). A run
-in it stays in it at its exits while the function's code is the one it
-was compiled beside. Each frame that goes on in it from other code is
-counted (`regGoOnFrom` says which code's run left it); past
-`jitFramesLeaving` of them, three calls in four having left, the header is
-learned as one Go goes on at (`jitLearned`'s `resumed`, the feedback's
-`Resumed`) and the function compiled again with that entry, its objects
-made there, the kept code going with the code it was kept beside
-(`jitRegFramesLeave`), so that such a
-call does not pay the exit's objects and a run of the kept code for the few
-turns before it leaves. An entry at a loop's header the build did not mark `OSR`
--- a header learned so, any header of a generator's code -- is a loop entry
-all the same (`jitRegShape`). `FrameAt` is a header's register pc, the unit escape
-analysis compares with its headers' PCs. Any compile a frame waits at a
-loop for -- the check that spends the budget (`jitRegLoop`), a compile
-for what the code learned made in a run of a function hardly called yet,
-at the loop around where the frame goes on (`regLoopAround`) -- keeps
-that loop's entry the same way (`jitRegFrameAt`), unless native callers call
-the function's code (its link's `refs`). Those entries (`ssa.Func`'s
-`EntryKept`, `jitRegEntry`'s `kept`) are for that frame alone: called again
-`jitKeptStarts` times, the function is compiled again without them, its
-objects unmade for every call from then on (`jitRegKeptGone`, judged by all
-it did, its stats kept) -- unless three of those calls in four left its code
-(`jitRegKeptCallsLeave`; a host exit counts in code with kept entries, which
-has an entry after it where the code without them has none), which would ask
-for the entry back. A caller compiled to call it natively, whose calls Go
-does not see, has it compiled so at once (`jitRegCalleesKeptNoEntries`).
+- at the check that compiled the function's code, for the frame whose back
+  edges spent its budget in the loop: the code for the loop compiled at
+  once, the frame entered there;
+- at the check made due at once for a frame the code left to the
+  interpreter in a loop (`jitRegLeaveTo`): compiled at once if it is not
+  there, the frame gone on in it -- the code it left for a frame there
+  before, and the code a run of it leaves, which has an entry at its own
+  header, gone on in at once;
+- where the code left the frame at a loop's header it has no entry at --
+  a poll that counted the loop's work toward a compile, a call Go
+  finished there (`jitRegGoOnAt`) -- compiled at once if it is not there,
+  the frame gone on in it rather than in the interpreter to its next back
+  edge;
+- at a sample, for a frame found at a header with no such code, once the
+  function's code's urgency (`osrUrgency`) is past the loop's depth
+  (`regLoopDepth`, the loops it is inside of): one more at each such
+  check, none for code compiled anew. An outermost loop's code is
+  compiled at the first check; a loop inside another at a later one, and
+  a frame that has left the inner loop meanwhile has the outer loop's
+  compiled, which runs more of the function natively -- V8's OSR urgency,
+  raised at each interrupt tick of a frame still in its loop once its
+  function has code, against `JumpLoop`'s loop depth.
+
+Compiled in the background, the job (`osrAt`) waits beside the function's
+code, and the frame goes on in the interpreter until its install keeps it
+(`regKeepOSR`). A refusal is kept too, so that the loop asks no more until
+the function's code is compiled again. A run in it stays in it at its exits
+while the function's code is the one it was compiled beside; what it learns
+is the function's (`jitLearned`), and once that is due the function's code
+is compiled again for it, the frame going on from there in the interpreter
+and at its loop in code for it compiled anew.
+
+The two codes are one speculation, compiled from one feedback: the code for
+a loop fails where its function's code, compiled before it, would. So a
+deoptimization of the code for a loop invalidates the function's code too
+(`jitRegInvalidate`), and the function's code compiled next has what the
+failure taught -- kept, the function's code had failed at the same site at
+its next call, two deoptimizations, and two compiles, for each change of
+feedback. A frame still running the other code may fail there all the
+same, as a frame in the function's code fails where the code for its loop
+already did: a deoptimization of code compiled no later than the site's
+last one counted teaches nothing more (`jitSiteDeopt`'s `mark`,
+`jitState`'s `siteStale`), neither widening the site nor counting toward
+its top, so that one change of feedback is one, however many codes meet
+it. The dispatcher goes on where
+the code leaves the frame (`jitRegGoOn`): at the register pc of a
+deoptimization or of an instruction with no entry after it; or, where the
+code returned, at a `ret_undef` of the code's own, or at a `ret` whose
+register no closure captures, given the value (`findReturns`). Code with
+neither, where it has a `ret`, is not entered so. An exception no handler
+of the frame's takes ends the frame (`regDone`). Top-level code, which
+nothing calls, is compiled for the loop a frame of it waits at
+(`jitRegFrameAt`, `regLoopAround` where it is compiled again in a run), as
+the code for on-stack replacement there; its other loops' code is kept
+apart from it the same way. An entry at a loop's header the build did not
+mark `OSR` -- any header of a generator's code -- is a loop entry all the
+same (`jitRegShape`).
 
 **Profit.** Each native stretch -- an entry, the code entered again after
 an exit, a call of Go -- costs what an exit and an entry would
@@ -1466,11 +1497,7 @@ called natively, until the new code is found not to pay in turn
 before, a loop whose first code left at an inlined callee's exit at each
 turn, the inlining given up for it after 16 such exits while 64 stretches
 found the loop slow, ran in the interpreter for the rest of its invocation.
-Code compiled again only to give up the entries kept for a frame keeps its
-judgement, but where it was compiled again for a generator's step or
-making it learned (`genLearned`, from `jitRegGenLearned`), the steps that
-each were a call of Go now native; its calls of Go as a
-native callee are counted afresh with its native callers' calls into it
+Its calls of Go as a native callee are counted afresh with its native callers' calls into it
 (its link's `in`) wherever those are -- compiled again, compiled again for
 leaving (`jitRegUnwound`), called natively again -- as its stats
 (`ssaStats`) begin anew. What Go declines counts toward the work the function
@@ -2292,11 +2319,11 @@ is taken: left unmade it would save nothing, and its compile pays for each.
 It is decided before the walk of the function (`pruneMade`), so that such an
 object costs what one that escapes does. A phi merging it with the slot an
 entry loads, at an entry there only for Go to go on at after an instruction
-it ran (`ssa.Entry`'s `Resume`), or at a loop's header Go has never needed
-(`OSR`), is the object: the entry is dropped (`syncEntries` keeps it dropped
-only for an object left unmade in the end), and a compile asked for with a
-frame waiting at a loop keeps that loop's entry and makes the objects it
-would have been dropped for (`ssa.Func`'s `FrameAt`, `EntryKept`).
+it ran (`ssa.Entry`'s `Resume`), is the object: the entry is dropped
+(`syncEntries` keeps it dropped only for an object left unmade in the end).
+The code for on-stack replacement keeps its entry at the loop's header and
+makes the objects it would have been dropped for (`ssa.Func`'s
+`FrameAt`).
 
 Where the code exits, as V8's deoptimization data names a materialized
 object, the frame state names it by a word no value has (`abi.VirtualBase`),

@@ -310,8 +310,8 @@ func selvesChecked(t *testing.T, r *Runtime, when string) {
 		if e != nil && e.code != nil {
 			live[e] = true
 		}
-		if e != nil && e.osr != nil && e.osr.code != nil {
-			live[e.osr] = true
+		if e != nil && osrOne(e) != nil && osrOne(e).code != nil {
+			live[osrOne(e)] = true
 		}
 	}
 	for _, e := range s.regCache {

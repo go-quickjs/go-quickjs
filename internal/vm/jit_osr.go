@@ -141,40 +141,29 @@ type jitLearned struct {
 	settling []jitInline
 }
 
-// A function's code has no entry at a loop where escape analysis carries
-// an object round it unmade (ssa.Func's Unentered): the entry would have
-// the loop's objects made every turn, on every call, for a frame that
-// needs it once. So a frame that does -- one found in the loop by two
-// checks in a row (jitRegLoopCode) -- goes on in code compiled for it
-// and kept apart, as V8 keeps code for on-stack replacement: the same
-// function, with the loop's entry, that Go enters only at such a loop.
-// Native callers go on calling the function's code, and later invocations
-// enter it, its objects unmade.
+// A function's code is entered at its start alone (ssa.Func's Unentered):
+// an entry at a loop's header would merge, at the header, what comes round
+// the loop with what the entry loads, and lose what the code knows there --
+// the shapes of the objects the loop does not change, its values unboxed --
+// for a frame that needs it once. So a frame in a loop -- one found there
+// by two checks in a row, or one the function's code left to the
+// interpreter there (jitRegLoopCode) -- goes on in code compiled for that
+// loop and kept apart, as V8 keeps code for on-stack replacement: the same
+// function, entered at that loop's header alone, the code before the loop
+// not built (ssa.BuildInAt). Native callers go on calling the function's
+// code, and later invocations enter it.
 //
-// That code is an entry of its own, osr on the function's, so that all a
-// run of code goes by -- what it holds alive, what it was compiled for, its
-// stats, whether it is valid, whether it pays -- is that code's, and a run
-// of it is a run like any other. It shares what the function learned
-// (jitLearned), and is compiled again as any code is, at the budgets any
-// code is. It is not in the cache: no closure's hint names it, and its
-// bytes count in the function's entry's (measure), whose room it takes,
-// which goes with it (dropReg). Its link is its own, never in the
-// runtime's: nothing calls through it, so that compiling it changes what
-// no native caller calls.
-
-// jitKeptStarts is how many times Go enters a function's code by its start
-// before it gives up the entries kept for a frame (jitEntry's ssaKept): a
-// function called at all more than that is one its objects' staying unmade
-// pays in -- unless three of those calls in four left the code: an object
-// left unmade for them is made at their exit, and they would ask for those
-// entries back, in code of their own (jitRegLoopCode): a compile to give
-// them up and one to have them again, for code that gains nothing.
-// carried_exit_3000's 254 calls took 4% longer for those two compiles. One
-// call would not do: where each call meets something new -- a loop reading a
-// new shape at each -- each would compile twice.
-const jitKeptStarts = 4
-
-// jitFramesLeaving is how many calls of a function go on in the code kept
-// for its loops before it is asked whether most of its calls do
-// (jitRegFramesLeave): past a compile's worth of what leaving costs.
-const jitFramesLeaving = 256
+// That code is an entry of its own, one of osr on the function's for each
+// loop, so that all a run of code goes by -- what it holds alive, what it
+// was compiled for, its stats, whether it is valid, whether it pays -- is
+// that code's, and a run of it is a run like any other. It shares what the
+// function learned (jitLearned): what it learns is the next compile of the
+// function's code to be made for, and the frame goes on from that code in
+// the interpreter, and at the loop in code for it compiled anew. It is not
+// in the cache: no closure's hint names it, and its bytes count in the
+// function's entry's (measure), whose room it takes, which goes with it
+// (dropReg). Its link is its own, never in the runtime's: nothing calls
+// through it, so that compiling it changes what no native caller calls.
+// Top-level code, which nothing calls, is compiled for the loop a frame of
+// it waits at as its code (jitRegFrameAt), its other loops' code kept
+// apart the same way.

@@ -2068,24 +2068,34 @@ func TestJITArenaMappings(t *testing.T) {
 	if r.jit == nil {
 		t.Fatalf("compiled no function")
 	}
-	// The code compiled.
+	// The code compiled: each function's, and the code kept beside it for
+	// a loop (jitRegEntry's osr), which a frame its code left at a loop's
+	// header goes on in -- QJS_JIT_STRESS's budget leaves at every few
+	// back edges.
 	var codes []*jit.SSACode
+	fns := 0
 	for _, e := range r.jit.regCache {
 		if e.code != nil {
+			fns++
 			codes = append(codes, e.code)
 		}
+		for _, o := range e.osr {
+			if o.code != nil {
+				codes = append(codes, o.code)
+			}
+		}
 	}
-	if len(codes) < 100 {
-		t.Fatalf("compiled too few functions (%d)", len(codes))
+	if fns < 100 {
+		t.Fatalf("compiled too few functions (%d)", fns)
 	}
 	arena, bytes := r.jit.arena, 0
 	for _, c := range codes {
 		bytes += c.Size()
 	}
 	if chunks := arena.Chunks(); chunks == 0 || chunks > bytes/(64<<10)+1 {
-		t.Fatalf("%d functions, %d bytes of code, in %d mappings", len(codes), bytes, chunks)
+		t.Fatalf("%d functions, %d codes, %d bytes of code, in %d mappings", fns, len(codes), bytes, chunks)
 	} else {
-		t.Logf("%d functions, %d bytes of code, in %d mappings", len(codes), bytes, chunks)
+		t.Logf("%d functions, %d codes, %d bytes of code, in %d mappings", fns, len(codes), bytes, chunks)
 	}
 	r.Close()
 	r.ReleaseClosed()
@@ -2820,8 +2830,8 @@ func TestJITCallersCountedAsTheyJoin(t *testing.T) {
 	for _, e := range s.regCache {
 		if e.code != nil {
 			code += e.bytes
-			if e.osr != nil {
-				code += e.osr.bytes
+			if osrOne(e) != nil {
+				code += osrOne(e).bytes
 			}
 		}
 	}
@@ -6979,10 +6989,8 @@ func TestJITSSANativeCallsSurviveEviction(t *testing.T) {
 			t.Fatalf("%s: caller(300) = %v, %v; interpreter %v", round, v, err, wv)
 		}
 	}
-	// Past jitKeptStarts calls: compiled at its loop with the entries kept
-	// for the frame waiting there, caller is compiled again without them
-	// at its fifth (jitRegKeptGone), which no callee's eviction makes.
-	for i := 0; i < 2*jitKeptStarts; i++ {
+	// Its calls' warm-up, which compiles it and its callees.
+	for i := 0; i < 8; i++ {
 		run("warm-up")
 	}
 	callerCl, leafCl := jitPortNamed(r, "caller"), jitPortNamed(r, "leaf")

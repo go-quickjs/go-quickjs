@@ -1173,12 +1173,9 @@ type Entry struct {
 	// slot it loads (escape.go).
 	Resume bool
 	// OSR marks a loop header's entry, there for Go to go on at by on-stack
-	// replacement, where Go has not gone on in this function's code before
-	// (ResumeFeedback): escape analysis may drop it too, where it merges an
-	// object the code carries round the loop unmade with the slot it loads,
-	// and list it in Unentered -- code is compiled with it, apart from this
-	// code, where a frame running the loop long needs it, as V8 compiles
-	// code for OSR.
+	// replacement: the one entry at a loop of the code for on-stack
+	// replacement there (Func's FrameAt), which escape analysis keeps,
+	// its objects made. A function's code has none (Func's Unentered).
 	OSR bool
 }
 
@@ -1327,27 +1324,25 @@ type Func struct {
 	// on there (ResumeFeedback): where Go goes on, the code is compiled
 	// again with the entry.
 	Unresumed []int
-	// Unentered are the loops' headers, the interpreter's PCs, whose entries
-	// escape analysis dropped (Entry's OSR). This code keeps those objects
-	// unmade for every invocation, so a frame that is in such a loop long
-	// goes on in code of its own, compiled with the entry
-	// (ResumeFeedback), not in this code compiled again.
+	// Unentered are the loops' headers, the interpreter's PCs, the code has
+	// no entry at: every header of a function's code but a generator's,
+	// which is entered at its start alone, so that what it knows at a
+	// header is what comes round the loop and what it knew before it
+	// (plan's loopEntries). A frame that is in such a loop goes on in code
+	// of its own, compiled for it (FrameAt).
 	Unentered []int
 	// FrameAt, where it is not 0, is the header, the interpreter's PC, of
-	// the loop a frame waits at for this code: the compile was asked for
-	// there. Escape analysis keeps that loop's entry, for the frame to go on
-	// at now, and has the objects it would have dropped it for made;
-	// EntryKept lists it then, the code to be compiled again without it if
-	// the function is called again. A function called once is compiled
-	// once, its loop entered at once, as its objects' being left unmade
-	// would have it wait and compile twice.
+	// the loop a frame waits at for this code: code for on-stack
+	// replacement there (BuildInAt), entered at that header alone, the
+	// code no path from the header reaches not built. Escape analysis
+	// keeps the entry, and has the objects it would have dropped it for
+	// made.
 	FrameAt int
 	// Self is the word the code names itself by in the context of a native
 	// call that runs it (abi.Context's Code), which every entry that makes
 	// a native call's frame stores: the VM's id of the code, opaque here
 	// but small -- an immediate the store holds -- 0 for none.
-	Self      uintptr
-	EntryKept []int
+	Self uintptr
 	// Unsafe, where not empty, says why the code may not be compiled: a
 	// BigInt's box a value read from its cell was not kept from, the keep
 	// cells run out (keepAcrossStores).

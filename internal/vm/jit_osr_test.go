@@ -68,14 +68,12 @@ const osrSetup = `
 `
 
 // osrRounds is the rounds that bring name's frame to code kept for its loop:
-// calls enough for its code to give up the entries kept for a frame
-// (jitKeptStarts): a long one its code is compiled in, short ones, one in
-// two leaving, which teaches the code that path and no more leave than may
-// (jitRegKeptCallsLeave), then a long one that leaves early, the frame
+// a long one its code is compiled in, short ones, one in two leaving, which
+// teaches the code that path, then a long one that leaves early, the frame
 // staying in the loop. args are what comes between the turns and that.
 func osrRounds(name, args string) []string {
 	rounds := []string{name + "(200000, " + args + "-1)"}
-	for i := range 2*jitKeptStarts + 2 {
+	for i := range 10 {
 		rounds = append(rounds, name+"(20, "+args+map[bool]string{true: "3", false: "-1"}[i%2 == 0]+")")
 	}
 	return append(rounds, name+"(200000, "+args+"5)")
@@ -102,7 +100,7 @@ func TestJITOSRCodeApart(t *testing.T) {
 	// only code jitRegLoopCode compiles for a frame waiting at a loop
 	// (osrLearned) -- of the function's state: what it does is the
 	// function's (its life), which counts no entry of its own apart.
-	oe := re.osr
+	oe := osrOne(re)
 	if oe == nil || oe.code == nil || !oe.isLoop(pc) || r.jit.osrLearned == 0 {
 		t.Fatalf("the frame did not go on in code of its own: %+v", oe)
 	}
@@ -121,7 +119,7 @@ func TestJITOSRCodeApart(t *testing.T) {
 	if n := jitCallbackMallocs(t, r, `sum(20000, -1)`); n > 200 {
 		t.Errorf("sum(20000), after a long run: %d allocations", n)
 	}
-	if life.starts == starts || r.jit.osrLearned != learned || re.osr != oe {
+	if life.starts == starts || r.jit.osrLearned != learned || osrOne(re) != oe {
 		t.Errorf("later calls entered the function's code %d times, compiled %d codes for the loop", life.starts-starts, r.jit.osrLearned-learned)
 	}
 }
@@ -143,7 +141,7 @@ func TestJITOSRNotCalledNatively(t *testing.T) {
 	`
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, setup, append(osrRounds("sum", ""), `caller(20000)`, `caller(20000)`)...)
 	_, e := jitNamedForTest(r, "sum")
-	if e == nil || e.osr == nil {
+	if e == nil || osrOne(e) == nil {
 		t.Skipf("the code was compiled again meanwhile: %+v", e)
 	}
 	// The function's link, by its key (regLinkFor), calls the function's
@@ -156,19 +154,18 @@ func TestJITOSRNotCalledNatively(t *testing.T) {
 		t.Fatalf("native callers call code not the function's")
 	}
 	for k, x := range r.jit.regLinks {
-		if x.entry != 0 && e.osr.code.Contains(x.entry) {
+		if x.entry != 0 && osrOne(e).code.Contains(x.entry) {
 			t.Fatalf("%v's link calls the code kept for the loop", k.Value().Name)
 		}
 	}
 }
 
-// A compile asked for at a loop's check has a frame waiting at the loop: its
-// entry stays, whatever objects that makes, so that the frame goes on in
-// the code at once, and a function called once is compiled once. Dropped,
-// the frame waited out two more budgets for a second compile, the first
-// thrown away: microbench's own loops, each a function called once, paid
-// that, and carried_fresh 1.29x what it took with no escape analysis.
-func TestJITFrameKeepsItsLoop(t *testing.T) {
+// A compile asked for at a loop's check has a frame waiting at the loop:
+// the function's code has no entry there, and the frame goes on in code
+// compiled for the loop, entered there alone, as V8 compiles code for
+// on-stack replacement once a frame is still in its loop after its
+// function was marked to be optimized.
+func TestJITFrameGoesOnApart(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -178,31 +175,30 @@ func TestJITFrameKeepsItsLoop(t *testing.T) {
 	if re == nil || re.code == nil || r.jit.ssaEntries == 0 {
 		t.Fatalf("once never ran natively: %+v", re)
 	}
-	if r.jit.osrLearned != 0 || re.osr != nil {
-		t.Fatalf("a function called once learned %d loops", r.jit.osrLearned)
+	if len(re.loops) != 0 || len(re.unentered) != 1 {
+		t.Fatalf("the function's code has entries at its loop: loops %v, unentered %v", re.loops, re.unentered)
 	}
-	if len(re.kept) != 1 || !re.isLoop(re.kept[0]) || len(re.unentered) != 0 {
-		t.Fatalf("the frame's entry is not one kept: kept %v, unentered %v", re.kept, re.unentered)
+	oe := osrOne(re)
+	if r.jit.osrLearned != 1 || oe == nil || oe.code == nil || !oe.isLoop(re.unentered[0]) || oe.code.HasEntry(0) || oe.osrAt != re.unentered[0] {
+		t.Fatalf("the frame did not go on in code entered at its loop alone: %d learned, %+v", r.jit.osrLearned, oe)
 	}
 }
 
-// Called again and again, a function gives up the entry kept for the frame
-// its first compile was asked for at, its objects unmade for every call
-// from then on; and it does at once where a native caller links it, whose
-// calls Go does not see.
-func TestJITKeptEntryGoes(t *testing.T) {
+// Called again and again, a function's code, entered at its start alone,
+// keeps its loop's objects unmade for every call, from Go or native
+// callers.
+func TestJITCallsEnterAtTheStart(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	rounds := []string{`once(200000)`}
-	for range jitKeptStarts + 1 {
+	for range 5 {
 		rounds = append(rounds, `once(50)`)
 	}
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, rounds...)
-	// Its objects unmade: the loop's entry dropped (unentered).
-	if _, re := jitNamedForTest(r, "once"); re == nil || re.code == nil || len(re.kept) != 0 || len(re.unentered) != 1 {
-		t.Fatalf("called again, once kept its entry: %+v", re)
+	if _, re := jitNamedForTest(r, "once"); re == nil || re.code == nil || len(re.loops) != 0 || len(re.unentered) != 1 {
+		t.Fatalf("called again, once has an entry at its loop: %+v", re)
 	}
 	setup := osrSetup + `
 		function caller(n) {
@@ -212,68 +208,8 @@ func TestJITKeptEntryGoes(t *testing.T) {
 		}
 	`
 	r = jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, setup, `once(200000)`, `caller(200000)`)
-	if _, re := jitNamedForTest(r, "once"); re == nil || re.code == nil || len(re.kept) != 0 || len(re.unentered) == 0 {
-		t.Fatalf("called natively, once kept its entry: %+v", re)
-	}
-}
-
-// Calls that leave the loop anyway do not give up the entry kept for a
-// frame: they gain nothing from its objects' staying unmade, and would ask
-// for it back. carried_exit_3000 made two compiles more than main for that.
-func TestJITKeptEntryStaysForCallsThatLeave(t *testing.T) {
-	t.Parallel()
-	if !jitSSABackend {
-		t.Skip("no SSA backend on this architecture")
-	}
-	rounds := []string{`sum(200000, -1)`}
-	for range 6 * jitKeptStarts {
-		rounds = append(rounds, `sum(100, 5)`)
-	}
-	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, rounds...)
-	_, re := jitNamedForTest(r, "sum")
-	if re == nil || re.code == nil {
-		t.Fatalf("sum was not compiled: %+v", re)
-	}
-	if len(re.kept) == 0 || re.osr != nil || r.jit.osrLearned != 0 {
-		t.Fatalf("calls that left gave up the entry: kept %v, code apart %v, %d learned", re.kept, re.osr != nil, r.jit.osrLearned)
-	}
-	// And one in two leaving does.
-	rounds = []string{`sum(200000, -1)`}
-	for i := range 6 * jitKeptStarts {
-		rounds = append(rounds, map[bool]string{true: `sum(100, 5)`, false: `sum(100, -1)`}[i%2 == 0])
-	}
-	r = jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, rounds...)
-	// Its objects unmade: the loop's entry dropped (unentered).
-	if _, re := jitNamedForTest(r, "sum"); re == nil || re.code == nil || len(re.kept) != 0 || len(re.unentered) == 0 {
-		t.Fatalf("calls that ran their loop through kept the entry: %+v", re)
-	}
-}
-
-// Code compiled again only to give up an entry does as it did, and is
-// judged by all it did: with its record gone, a cache's calls of Go alone
-// were what it was judged by, and code a moment from running natively, a
-// tree ran instead.
-func TestJITKeptGoneKeepsItsRecord(t *testing.T) {
-	t.Parallel()
-	if !jitSSABackend {
-		t.Skip("no SSA backend on this architecture")
-	}
-	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, `once(200000)`)
-	life, re := jitNamedForTest(r, "once")
-	if re == nil || re.code == nil || len(re.kept) == 0 {
-		t.Fatalf("no entry kept: %+v", re)
-	}
-	// Judged by all it did: what its runs did kept, and its judging
-	// not begun afresh (jitRegCached's keptGone).
-	st := &life.ssaStats
-	work, base, judged := st.work, st.workBase, st.judged
-	if work == 0 {
-		t.Fatal("no work counted")
-	}
-	cl := jitGlobalClosure(r, "once")
-	ne := r.jitRegKeptGone(cl, r.regOf(cl), re)
-	if ne == nil || ne.code == nil || len(ne.kept) != 0 || st.work != work || st.workBase != base || st.judged != judged {
-		t.Fatalf("kept %v, work %d of %d, judged from %d of %d", ne, st.work, work, st.workBase, base)
+	if _, re := jitNamedForTest(r, "once"); re == nil || re.code == nil || len(re.loops) != 0 || len(re.unentered) == 0 {
+		t.Fatalf("called natively, once has an entry at its loop: %+v", re)
 	}
 }
 
@@ -286,7 +222,7 @@ func TestJITOSRNextLoopUnmade(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	rounds := []string{`twoLoops(200000, 200000, -1)`}
-	for i := range 2*jitKeptStarts + 2 {
+	for i := range 10 {
 		rounds = append(rounds, map[bool]string{true: `twoLoops(20, 20, 3)`, false: `twoLoops(20, 20, -1)`}[i%2 == 0])
 	}
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, append(rounds, `twoLoops(200000, 200000, 5)`)...)
@@ -294,7 +230,7 @@ func TestJITOSRNextLoopUnmade(t *testing.T) {
 	if re == nil || re.code == nil || len(re.unentered) != 2 {
 		t.Fatalf("not two loops without an entry: %+v", re)
 	}
-	oe := re.osr
+	oe := osrOne(re)
 	if oe == nil || oe.code == nil {
 		t.Fatalf("the code kept for the loops: %+v", oe)
 	}
@@ -350,7 +286,7 @@ func TestJITOSRGoesOnInItsRun(t *testing.T) {
 	rounds = append([]string{`exits(0, 3)`}, rounds...)
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, setup, rounds...)
 	_, re := jitNamedForTest(r, "exits")
-	if re == nil || re.osr == nil || re.osr.code == nil {
+	if re == nil || osrOne(re) == nil || osrOne(re).code == nil {
 		t.Fatalf("no code kept for the loop: %+v", re)
 	}
 	// The site known by now, the run leaves at each of them, and goes
@@ -422,7 +358,7 @@ func TestJITOSRShortLoopsLearn(t *testing.T) {
 	if len(re.unentered) == 0 {
 		t.Fatalf("the function's code does not keep the loop's objects unmade: %+v", re)
 	}
-	oe := re.osr
+	oe := osrOne(re)
 	if oe == nil || oe.code == nil {
 		t.Fatalf("no code kept for the loop, after %d frames left native code: %+v", life.goOns, re)
 	}
@@ -433,13 +369,10 @@ func TestJITOSRShortLoopsLearn(t *testing.T) {
 	}
 }
 
-// Where three calls in four leave a loop, what its objects' staying unmade
-// gains the rest does not pay what each of those costs: the function's code
-// takes the loop's entry, its objects made, the code kept goes with what it
-// took, and an exit no longer looks for objects none of its code leaves
-// unmade. Where one call in two leaves (TestJITOSRShortLoopsLearn), it does
-// not, whatever the calls' turns or loops: a call that leaves again goes on
-// in that run.
+// Where every call leaves a loop, each goes on in the code kept for the
+// loop, entered at its header; the function's code takes no entry there,
+// whatever the calls' turns or loops: a call that leaves again goes on in
+// that run.
 func TestJITFramesLeave(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -484,28 +417,29 @@ func TestJITFramesLeave(t *testing.T) {
 			if re == nil || re.code == nil {
 				t.Fatalf("leaves was not compiled: %+v", re)
 			}
-			// No object unmade at the loop: its entry kept (unentered),
-			// no code kept for it; and no homes past its frame for them
-			// (jitRegEntry's frame, its ssa.Func's HomesEnd).
-			if len(re.unentered) != 0 || re.osr != nil || !re.isLoop(regLoopHeaderForTest(r, "leaves")) {
-				t.Fatalf("every call left and the code goes on leaving its objects unmade: unentered %v, osr %v, loops %v", re.unentered, re.osr != nil, re.loops)
+			// No entry at the loop (unentered); the frames went on in
+			// the code kept for it.
+			pc := regLoopHeaderForTest(r, "leaves")
+			if !slices.Contains(re.unentered, pc) || re.isLoop(pc) {
+				t.Fatalf("the function's code has an entry at its loop: unentered %v, loops %v", re.unentered, re.loops)
 			}
-			if re.frame != 0 {
-				t.Fatalf("code with no object unmade has exits look for them: %d slots of homes", re.frame)
+			if oe := re.osrFor(pc); oe == nil || oe.code == nil || !oe.isLoop(pc) {
+				t.Fatalf("the calls that left did not go on in code kept for the loop: %+v", oe)
 			}
 		})
 	}
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, setup, `some(6000)`, `some(6000)`)
 	// Its objects unmade: the loops' entries dropped (unentered).
-	if _, re := jitNamedForTest(r, "several"); re == nil || re.code == nil || len(re.unentered) != 4 || re.osr == nil {
+	if _, re := jitNamedForTest(r, "several"); re == nil || re.code == nil || len(re.unentered) != 4 || osrOne(re) == nil {
 		t.Fatalf("calls that run their loops through gave up what they gain: %+v", re)
 	}
 }
 
 // A compile asked for in a run, for what the code learned at its exits, has
-// a frame in a function hardly called yet: the frame goes on in the code it
-// asks for, at the loop's entry the compile keeps, with no code of its own.
-func TestJITCompileInARunKeepsItsLoop(t *testing.T) {
+// a frame in a function hardly called yet: the function's code compiled
+// again has no entry at the loop, and the frame goes on in code kept for
+// it.
+func TestJITCompileInARunGoesOnApart(t *testing.T) {
 	// Asked before the test runs in parallel, which AllocsPerRun may not.
 	ordinary := allocsOrdinary()
 	t.Parallel()
@@ -534,8 +468,8 @@ func TestJITCompileInARunKeepsItsLoop(t *testing.T) {
 	if re == nil || re.code == nil || r.jit.ssaEntries == 0 {
 		t.Fatalf("run never ran natively: %+v", re)
 	}
-	if r.jit.osrLearned != 0 || re.osr != nil {
-		t.Fatalf("a frame in a function called once asked for %d loops' code of its own", r.jit.osrLearned)
+	if len(re.loops) != 0 || r.jit.osrLearned == 0 || osrOne(re) == nil {
+		t.Fatalf("the frame did not go on in code kept for its loop: loops %v, %d learned", re.loops, r.jit.osrLearned)
 	}
 }
 
@@ -571,26 +505,26 @@ func TestJITOSRInTheBackground(t *testing.T) {
 	if re.isLoop(pc) {
 		t.Fatalf("the function's code took the loop's entry")
 	}
-	if re.osr != nil || r.jit.osrLearned != 0 {
-		t.Fatalf("code for the loop before a frame waited there: %+v", re.osr)
+	// The first long call's frame waited at the loop: its code was
+	// compiled for it, in the background.
+	oe := re.osrFor(pc)
+	if oe == nil || oe.code == nil || !oe.isLoop(pc) || r.jit.osrLearned == 0 || re.osrJob != nil {
+		t.Fatalf("the frame did not go on in code of its own: %+v, %d learned, pending %v", oe, r.jit.osrLearned, re.osrJob != nil)
 	}
 	submitted, entries := r.jit.bgSubmitted, r.JITStats().SSAEntries
 	jitCallForTest(t, r, rounds[len(rounds)-1], 200000)
-	oe := re.osr
-	if oe == nil || oe.code == nil || !oe.isLoop(pc) || r.jit.osrLearned != 1 || re.osrJob != nil {
-		t.Fatalf("the frame did not go on in code of its own: %+v, %d learned, pending %v", oe, r.jit.osrLearned, re.osrJob != nil)
-	}
-	if r.jit.bgSubmitted != submitted+1 || r.jit.bgDiscarded != 0 || r.JITStats().SSAEntries == entries {
-		t.Fatalf("submitted %d, discarded %d, entered %d: want the loop's code compiled in the background and entered",
+	if r.jit.bgDiscarded != 0 || r.JITStats().SSAEntries == entries || re.osrFor(pc) == nil {
+		t.Fatalf("submitted %d, discarded %d, entered %d: want the loop's code kept and entered",
 			r.jit.bgSubmitted-submitted, r.jit.bgDiscarded, r.JITStats().SSAEntries-entries)
 	}
+	oe, learned := re.osrFor(pc), r.jit.osrLearned
 	for _, src := range rounds {
 		n, _, _ := strings.Cut(strings.TrimPrefix(src, "carried("), ",")
 		want, _ := strconv.Atoi(n)
 		jitCallForTest(t, r, src, float64(want))
 	}
-	if re.osr != oe || r.jit.osrLearned != 1 {
-		t.Fatalf("the loop's code compiled again: %+v, %d learned", re.osr, r.jit.osrLearned)
+	if re.osrFor(pc) != oe || r.jit.osrLearned != learned {
+		t.Fatalf("the loop's code compiled again: %+v, %d learned", re.osrFor(pc), r.jit.osrLearned-learned)
 	}
 
 }
@@ -639,7 +573,7 @@ func TestJITOSRTellsBeforeItsCompile(t *testing.T) {
 	}
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, osrRounds("sum", "")...)
 	life, re := jitNamedForTest(r, "sum")
-	if re == nil || re.osr == nil || re.osr.code == nil {
+	if re == nil || osrOne(re) == nil || osrOne(re).code == nil {
 		t.Fatalf("no code kept for the loop: %+v", re)
 	}
 	if life.reoptPending() {
@@ -648,7 +582,7 @@ func TestJITOSRTellsBeforeItsCompile(t *testing.T) {
 	// What the code kept for the loop learns is its function's state
 	// (its life, the same): nothing to tell, before its compile or
 	// after, as the stack form's code apart tells its function's entry.
-	if re.osr.life != life {
+	if osrOne(re).life != life {
 		t.Fatalf("the code kept for the loop learns apart from its function")
 	}
 }
@@ -665,11 +599,11 @@ func TestJITOSRUsesTheFunction(t *testing.T) {
 	// function's state (its life), which the cache's uses of the
 	// function's code count (regUses).
 	life, re := jitNamedForTest(r, "sum")
-	if re == nil || re.osr == nil || re.osr.life != life {
+	if re == nil || osrOne(re) == nil || osrOne(re).life != life {
 		t.Fatalf("no code kept for the loop: %+v", re)
 	}
 	u := r.jit.regUses(re)
-	re.osr.life.ssaStats.entries++
+	osrOne(re).life.ssaStats.entries++
 	if r.jit.regUses(re) != u+1 {
 		t.Fatalf("an entry of the code kept for the loop is no use of the function: %d, %d", u, r.jit.regUses(re))
 	}
@@ -688,10 +622,10 @@ func TestJITOSRTellsTheFunction(t *testing.T) {
 	// function's state (its life, the same), whose code is compiled
 	// for it.
 	life, re := jitNamedForTest(r, "sum")
-	if re == nil || re.osr == nil || re.osr.life != life {
+	if re == nil || osrOne(re) == nil || osrOne(re).life != life {
 		t.Fatalf("no code kept for the loop: %+v", re)
 	}
-	re.osr.life.polyReopt = true
+	osrOne(re).life.polyReopt = true
 	if !life.polyReopt || !life.reoptPending() {
 		t.Fatalf("the function's state was not told: %+v", life)
 	}
@@ -709,18 +643,18 @@ func TestJITOSRGoesWithTheCode(t *testing.T) {
 	}
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, osrRounds("sum", "")...)
 	_, re := jitNamedForTest(r, "sum")
-	if re == nil || re.osr == nil {
+	if re == nil || osrOne(re) == nil {
 		t.Fatalf("no code kept for the loop: %+v", re)
 	}
-	oe, s := re.osr, r.jit
+	oe, s := osrOne(re), r.jit
 	cl := jitGlobalClosure(r, "sum")
 	held := s.regHeld
 
 	// A run in it.
 	oe.runs++
 	ne := r.jitRegReoptimize(cl, r.regOf(cl), re, -1)
-	if ne == nil || ne == re || re.osr != nil || !oe.dropped || oe.code == nil {
-		t.Fatalf("compiled again: %v, kept for the loop %v, dropped %v, closed under its run %v", ne != nil, re.osr != nil, oe.dropped, oe.code == nil)
+	if ne == nil || ne == re || osrOne(re) != nil || !oe.dropped || oe.code == nil {
+		t.Fatalf("compiled again: %v, kept for the loop %v, dropped %v, closed under its run %v", ne != nil, osrOne(re) != nil, oe.dropped, oe.code == nil)
 	}
 	if want := held - re.bytes - oe.bytes + ne.bytes; s.regHeld != want {
 		t.Errorf("the cache holds %d bytes, %d of them its code's", s.regHeld, want)
@@ -736,8 +670,8 @@ func TestJITOSRGoesWithTheCode(t *testing.T) {
 	if err != nil || v.Number() != 200000 {
 		t.Fatalf("got %v, %v", v, err)
 	}
-	if _, re = jitNamedForTest(r, "sum"); re.osr != nil {
-		t.Fatalf("a call begun in the function's code had code kept for its loop: %+v", re.osr)
+	if _, re = jitNamedForTest(r, "sum"); osrOne(re) != nil {
+		t.Fatalf("a call begun in the function's code had code kept for its loop: %+v", osrOne(re))
 	}
 }
 
@@ -750,10 +684,10 @@ func TestJITOSRCounted(t *testing.T) {
 	}
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, osrRounds("sum", "")...)
 	_, re := jitNamedForTest(r, "sum")
-	if re == nil || re.osr == nil {
+	if re == nil || osrOne(re) == nil {
 		t.Fatalf("no code kept for the loop: %+v", re)
 	}
-	oe, s := re.osr, r.jit
+	oe, s := osrOne(re), r.jit
 	// Counted in what the cache holds (regHeld), no less than its code.
 	if oe.bytes < oe.code.Footprint() {
 		t.Fatalf("%d bytes counted for %d of code", oe.bytes, oe.code.Footprint())
@@ -762,8 +696,8 @@ func TestJITOSRCounted(t *testing.T) {
 	held := 0
 	for _, x := range s.regCache {
 		held += x.bytes
-		if x.osr != nil {
-			held += x.osr.bytes
+		if osrOne(x) != nil {
+			held += osrOne(x).bytes
 		}
 	}
 	for _, l := range s.regLearned {
@@ -789,7 +723,7 @@ func TestJITOSRCounted(t *testing.T) {
 	}
 	before := s.regHeld
 	s.dropReg(re.key, re)
-	if re.osr != nil || !oe.dropped || oe.code != nil {
+	if osrOne(re) != nil || !oe.dropped || oe.code != nil {
 		t.Fatalf("the code kept for the loop outlived its function's: %+v", oe)
 	}
 	if s.regHeld >= before {
@@ -802,6 +736,108 @@ func TestJITOSRCounted(t *testing.T) {
 		}
 	}
 
+}
+
+// osrOne is the code kept beside e for on-stack replacement last, nil for
+// none.
+func osrOne(e *jitRegEntry) *jitRegEntry {
+	if len(e.osr) == 0 {
+		return nil
+	}
+	return e.osr[len(e.osr)-1]
+}
+
+// The function's code and its code for on-stack replacement are compiled
+// from one feedback, and fail alike: a frame in the code for rec's loop
+// calls rec, whose call runs in the function's code and meets a B first,
+// a shape neither code was compiled for, and deoptimizes there; the frame
+// meets one next, at the same site, in its code compiled before that
+// deoptimization. That is one change of feedback, counted once at the
+// site (jitRegSiteDeopted's stale): counted twice, each code's failure
+// widened the site again, and a site that two codes fail at so goes to
+// the top of its ladder, generic, at half its deoptimizations -- an
+// arguments object's length, read so, had been made by Go 199,333 times.
+// The code compiled after reads both shapes natively, and fails no more.
+// Each answer is the interpreter's.
+func TestJITOSROneFeedbackTwoCodes(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	both := jitBothForTest(t, `function A(x) { this.x = x }
+		function B(x) { this.y = 0; this.x = x }
+		var objs = []
+		for (var i = 0; i < 20000; i++) objs.push(i <= 15000 ? new A(i) : new B(i))
+		function rec(n, depth) {
+			var s = 0
+			for (var i = 0; i < n; i++) {
+				s = (s + objs[i].x) | 0
+				if (depth > 0 && i === 15000) s = (s + rec(n, depth - 1)) | 0
+			}
+			return s
+		}`)
+	r := both.jit
+	both.agree(t, `rec(20000, 1)`)
+	l := regLifeNamedForTest(r, "rec")
+	if l == nil || len(l.siteDeopts) != 1 || l.siteDeopts[0].n != 1 || r.jit.topDeopts != 0 {
+		t.Fatalf("rec's read deoptimized as two changes of feedback: %+v", l)
+	}
+	guards := r.jit.guards
+	both.agree(t, `rec(20000, 1)`, `rec(20000, 1)`)
+	if g := r.jit.guards - guards; g != 0 || l.siteDeopts[0].n != 1 {
+		t.Errorf("%d guards failed once rec was compiled for both shapes, its read counted %d", g, l.siteDeopts[0].n)
+	}
+	if e := regEntryNamedForTest(r, "rec"); e == nil || e.invalid || e.life.ssaStats.entries == 0 {
+		t.Errorf("rec has no code it runs: %+v", e)
+	}
+}
+
+// osrStressSetup's functions each run a loop of their own, for code for
+// on-stack replacement to go on in: called once, their frames enter only
+// such code (once); its speculation failing, a shape met late in the loop
+// (late); a throw inside it, caught there or by the caller (throws,
+// thrower); loops inside loops, each its own header (nested); a loop left
+// by break and continue and entered again by the loop around it (again);
+// an object the loop carries, left unmade (carried); and generators, which
+// keep their entries (gen).
+const osrStressSetup = `
+	function P(x) { this.x = x }
+	function Q(x) { this.y = 0; this.x = x }
+	function once(n) { let s = 0; for (let i = 0; i < n; i++) s = (s * 31 + i) | 0; return s }
+	function late(n) { let s = 0; const a = []; for (let i = 0; i < n; i++) a.push(i < n - 7 ? new P(i) : new Q(i))
+		for (let i = 0; i < n; i++) s = (s + a[i].x) | 0; return s }
+	function throws(n) { let s = 0; for (let i = 0; i < n; i++) { try { if (i % 97 === 5) throw new Error('e' + i); s += i } catch (e) { s += e.message.length } } return s }
+	function thrower(n) { let s = 0; for (let i = 0; i < n; i++) { s += i; if (i === n - 3) throw new RangeError('at ' + s) } return s }
+	function caller(n) { try { return thrower(n) } catch (e) { return e.name + ':' + e.message } }
+	function nested(n) { let s = 0; for (let i = 0; i < n; i++) { for (let j = 0; j < i % 13; j++) { for (let k = 0; k < 3; k++) s = (s + i * j - k) | 0 } } return s }
+	function again(n) { let s = 0; outer: for (let i = 0; i < n; i++) { let j = 0; while (true) { j++; if (j > i % 9) break; if (j === 4) continue outer; s = (s + j) | 0 } s ^= i } return s }
+	function carried(n) { let p = { v: 0, w: 1 }; for (let i = 0; i < n; i++) p = { v: p.v + i, w: (p.w * 3) % 1009 }; return p.v + ':' + p.w }
+	function* gen(n) { for (let i = 0; i < n; i++) yield i * 2 }
+	function gens(n) { let s = 0; for (const v of gen(n)) s += v; return s }`
+
+// Under QJS_JIT_STRESS's schedules -- compiled at the first call, checks
+// every few back edges, deoptimizations forced -- each frame's loop goes
+// on in code compiled apart for it, and each answer, and each error, is
+// the interpreter's.
+func TestJITOSRUnderStress(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	rounds := []string{`once(5000)`, `late(3000)`, `late(3000)`, `throws(2000)`, `caller(4000)`, `thrower(100)`,
+		`nested(400)`, `again(3000)`, `carried(5000)`, `gens(3000)`, `once(7) + nested(9) + again(11)`, `late(50)`}
+	for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}, {budget: 1}, {threshold: true, budget: 2, deopt: 2}, {threshold: true, budget: 3, miss: true}} {
+		r := jitAgreesForTestWith(t, c, osrStressSetup, rounds...)
+		if r.jit.osrLearned == 0 || r.jit.guards == 0 {
+			t.Errorf("%+v: %d codes compiled for a loop, %d guards failed: want both", c, r.jit.osrLearned, r.jit.guards)
+		}
+		if c != (jitStressConfig{}) {
+			continue
+		}
+		for _, name := range []string{"once", "throws", "nested", "again", "carried"} {
+			if e := regEntryNamedForTest(r, name); e == nil || !slices.ContainsFunc(e.osr, func(o *jitRegEntry) bool { return o.code != nil }) {
+				t.Errorf("%s: no code compiled for its loop: %+v", name, e)
+			}
+		}
+	}
 }
 
 // The function's code that code for a loop is asked beside is held by the
@@ -850,14 +886,14 @@ func TestJITOSRBesideHeldWhileAsked(t *testing.T) {
 			}
 			r := jitAgreesForTestWith(t, c, osrSetup, osrRounds("sum", "")...)
 			_, re := jitNamedForTest(r, "sum")
-			if asked == 0 || re == nil || re.osr == nil || re.osr.code == nil {
+			if asked == 0 || re == nil || osrOne(re) == nil || osrOne(re).code == nil {
 				t.Fatalf("asked %d times; no code kept for the loop: %+v", asked, re)
 			}
 			s, held := r.jit, 0
 			for _, x := range s.regCache {
 				held += x.bytes
-				if x.osr != nil {
-					held += x.osr.bytes
+				for _, o := range x.osr {
+					held += o.bytes
 				}
 			}
 			for _, l := range s.regLearned {

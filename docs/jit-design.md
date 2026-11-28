@@ -2067,8 +2067,17 @@ compile headroom.
   the gate's five's first runs in the background Richards -1.3%,
   DeltaBlue +3.3%, Crypto +1.4%, RayTrace -0.2%, NavierStokes +2.2%. Their
   gain is mainly in what no longer leaves: Gameboy's native type
-  learnings 99 to 2 a run, PdfJS's 14 to none. Projected for the stage:
-  the composite +5 / +8 / +11%, which W2 and W3 are to make.
+  learnings 99 to 2 a run, PdfJS's 14 to none. Then W2's first part, OSR
+  compiled apart: a function's code is entered at its start alone, and a
+  frame in a loop goes on in code compiled for that loop, entered at its
+  header alone, one for each header a frame waited at; the two codes, from
+  one feedback, deoptimize as one. Counted over the gate's five (`-mode
+  fixed -n 3`, every compile, the code for a loop counted apart), the
+  phis at loop headers fell from 38 to 11 on DeltaBlue, 25 to 21 on
+  Richards, 34 to 21 on RayTrace, 191 to 85 on NavierStokes and 150 to 46
+  on Crypto, the entries a compile from 1.24-3.25 to 1.00-1.12, for 4, 1,
+  1, 10 and 9 more compiles. Not yet timed. Projected for the stage: the
+  composite +5 / +8 / +11%, which W2 and W3 are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

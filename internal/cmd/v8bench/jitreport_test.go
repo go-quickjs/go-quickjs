@@ -89,7 +89,10 @@ func TestJITReportKeepsCodeMarks(t *testing.T) {
 		*jitReportFlag, *jitCodeFlag, jitReport, os.Stdout = reportWas, codeWas, stateWas, stdout
 		out.Close()
 	})
-	rt := quickjs.New(quickjs.WithJIT())
+	// Compiled on the spot, as the runners compile without -jitbackground:
+	// in the background a compile may not be installed before the run
+	// ends, and the run writes no code.
+	rt := quickjs.New(quickjs.WithJIT(), quickjs.WithJITBackground(false))
 	t.Cleanup(func() { rt.Close() })
 	reportStart(runtimeOf{rt})
 	// Closed before the directory is removed, which Windows refuses
@@ -108,12 +111,15 @@ func TestJITReportKeepsCodeMarks(t *testing.T) {
 	if len(lines) == 0 || len(lines[0]) == 0 {
 		t.Fatal("no code written")
 	}
+	// Each code has its marks and its listing, which names its entries:
+	// the function's at its start, code for a loop compiled apart at the
+	// loop's header.
 	for _, l := range lines {
 		var rec jitCode
 		if err := json.Unmarshal(l, &rec); err != nil {
 			t.Fatal(err)
 		}
-		if rec.Arch == "" && (len(rec.Marks) == 0 || !strings.Contains(rec.Listing, "entry pc 0")) {
+		if rec.Arch == "" && (len(rec.Marks) == 0 || !strings.Contains(rec.Listing, "entry pc ")) {
 			t.Fatalf("%s's code: %d marks, listing %q", rec.Name, len(rec.Marks), rec.Listing)
 		}
 	}

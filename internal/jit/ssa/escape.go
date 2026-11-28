@@ -283,13 +283,13 @@ type escaper struct {
 	homeAt int
 	// loops are the objects' states at loops' headers (header).
 	loops []loopState
-	// entries are the function's entries as built, unresumed its
-	// Unresumed; dropped the blocks of those dropped now, and cuts what
+	// entries are the function's entries as built, unresumed and
+	// unentered its Unresumed and Unentered; dropped the blocks of those dropped now, and cuts what
 	// dropping them cut (syncEntries).
-	entries   []Entry
-	unresumed []int
-	dropped   []*Block
-	cuts      []edgeCut
+	entries              []Entry
+	unresumed, unentered []int
+	dropped              []*Block
+	cuts                 []edgeCut
 	// useBlocks and phiUses are each object's uses (indexUses).
 	useBlocks [][]int32
 	phiUses   [][]*Value
@@ -322,7 +322,7 @@ func scalarReplace(f *Func) bool {
 	if !e.candidates() {
 		return false
 	}
-	e.entries, e.unresumed = slices.Clone(f.Entries), slices.Clone(f.Unresumed)
+	e.entries, e.unresumed, e.unentered = slices.Clone(f.Entries), slices.Clone(f.Unresumed), slices.Clone(f.Unentered)
 	// Each round knows more of what the objects' code is -- a property's
 	// read that is another object not made, whose uses are that one's --
 	// or that more of them escape, until neither changes.
@@ -360,12 +360,10 @@ func scalarReplace(f *Func) bool {
 
 // keepFrameEntry has the objects made that would have the entry of the
 // loop a frame waits at (Func's FrameAt) dropped, and reports whether there
-// were any. Asked before the walk, whose work on a compile that a frame
-// waits for would go for nothing: a function called once, each of its
-// objects made here, comes to its first compile's end in two classifications
-// and no walk. An object the walk would have found made anyway has the entry
-// listed all the same, which at worst compiles a function called again once
-// more for no gain.
+// were any: the code for on-stack replacement is entered there alone.
+// Asked before the walk, whose work on a compile that a frame waits for
+// would go for nothing: its objects made here, the compile comes to its
+// end in two classifications and no walk.
 func (e *escaper) keepFrameEntry() bool {
 	f := e.f
 	if f.FrameAt == 0 {
@@ -383,9 +381,6 @@ func (e *escaper) keepFrameEntry() bool {
 				break
 			}
 		}
-	}
-	if kept && !slices.Contains(f.EntryKept, f.FrameAt) {
-		f.EntryKept = append(f.EntryKept, f.FrameAt)
 	}
 	return kept
 }
@@ -955,7 +950,7 @@ func (e *escaper) syncEntries() bool {
 	e.cuts = e.cuts[:0]
 	f.Entries = append(f.Entries[:0], e.entries...)
 	f.Unresumed = append(f.Unresumed[:0], e.unresumed...)
-	f.Unentered = f.Unentered[:0]
+	f.Unentered = append(f.Unentered[:0], e.unentered...)
 	entries := f.Entries[:0]
 	for _, en := range f.Entries {
 		if !slices.Contains(want, en.Block) {

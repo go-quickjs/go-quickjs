@@ -120,22 +120,27 @@ func TestEntriesLoadLiveLocals(t *testing.T) {
 	if b < 0 {
 		t.Fatal("no return of b")
 	}
+	// The function's code, entered at its start, and the code for
+	// on-stack replacement at the loop's header, entered there.
+	fs := append([]*Func{f}, osrBuilds(t, p, nil)...)
 	loops := 0
-	for _, e := range f.Entries {
-		if e.PC != 0 {
-			loops++
-		}
-		for _, v := range e.Block.Values {
-			if v.Op == OpLoadSlot && v.Aux < p.Live.N && !p.LiveAt(e.PC, v.Aux) {
-				t.Errorf("the entry at pc %d loads local %d, dead there:\n%s", e.PC, v.Aux, f)
+	for _, f := range fs {
+		for _, e := range f.Entries {
+			if e.PC != 0 {
+				loops++
 			}
-			if v.Op == OpLoadSlot && e.PC != 0 && v.Aux == b {
-				t.Errorf("the loop's entry at pc %d loads b:\n%s", e.PC, f)
+			for _, v := range e.Block.Values {
+				if v.Op == OpLoadSlot && v.Aux < p.Live.N && !p.LiveAt(e.PC, v.Aux) {
+					t.Errorf("the entry at pc %d loads local %d, dead there:\n%s", e.PC, v.Aux, f)
+				}
+				if v.Op == OpLoadSlot && e.PC != 0 && v.Aux == b {
+					t.Errorf("the loop's entry at pc %d loads b:\n%s", e.PC, f)
+				}
 			}
 		}
 	}
 	if loops == 0 {
-		t.Fatalf("no entry but the function's:\n%s", f)
+		t.Fatalf("no entry at the loop's header:\n%s", f)
 	}
 }
 
@@ -149,21 +154,23 @@ func (sitesFeedback) EntryGeneric(int) bool             { return false }
 func (sitesFeedback) Inline(int) (InlineSite, bool)     { return InlineSite{}, false }
 func (sitesFeedback) NativeCalls(int) []CallSite        { return nil }
 
-// Code has an entry at its start, at each loop's header and, once Go has
+// A function's code has an entry at its start and, once Go has
 // gone on there (ResumeFeedback), after what Go is sure to run -- a call,
 // an instruction left to it whole -- but not after a property read it
 // makes natively, whose guard's exit the interpreter goes on from to the
 // loop's header, as from V8's deoptimizations. A read left to Go whole has
 // one. Where Go has not gone on, none has one: an entry merges every value
-// live there with its loads, which loses what the code knows of them.
+// live there with its loads, which loses what the code knows of them. Its
+// loop's header has none: the code for on-stack replacement there has
+// one, and none at the start, which no path from the header reaches.
 func TestEntriesAfterGuards(t *testing.T) {
 	fn := compiledFunctionForTest(t, `function f(o,n){let s=0;for(let i=0;i<n;i++){s=(s+o.x)|0;g()}return s}`)
 	p, err := jitcompile.LowerReg(fn.RegCode(), fn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries := func(fb Feedback) map[int]bool {
-		f, err := BuildWith(p, fb)
+	entries := func(fb Feedback, osr int) map[int]bool {
+		f, err := BuildInAt(new(Workspace), p, fb, osr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,12 +201,20 @@ func TestEntriesAfterGuards(t *testing.T) {
 		fb, resumed Feedback
 		read        bool
 	}{{sitesFeedback{}, resumedSitesFeedback{}, false}, {nil, resumedFeedback{}, true}} {
-		if at := entries(c.fb); !at[0] || !at[header] || at[call+1] || at[read+1] {
-			t.Errorf("feedback %#v: entries %v; want 0 and %d, none at %d or %d before Go went on there", c.fb, at, header, call+1, read+1)
+		osr := int(p.Maps[header].PC)
+		if at := entries(c.fb, 0); !at[0] || at[header] || at[call+1] || at[read+1] {
+			t.Errorf("feedback %#v: entries %v; want 0, none at %d, %d or %d before Go went on there", c.fb, at, header, call+1, read+1)
 		}
-		at := entries(c.resumed)
-		if !at[0] || !at[header] || !at[call+1] || at[read+1] != c.read {
-			t.Errorf("feedback %#v: entries %v; want 0, %d, %d and, %v, %d", c.resumed, at, header, call+1, c.read, read+1)
+		if at := entries(c.fb, osr); at[0] || !at[header] || at[call+1] || at[read+1] {
+			t.Errorf("feedback %#v: OSR entries %v; want %d, none at 0, %d or %d", c.fb, at, header, call+1, read+1)
+		}
+		at := entries(c.resumed, 0)
+		if !at[0] || at[header] || !at[call+1] || at[read+1] != c.read {
+			t.Errorf("feedback %#v: entries %v; want 0, %d and, %v, %d, none at %d", c.resumed, at, call+1, c.read, read+1, header)
+		}
+		at = entries(c.resumed, osr)
+		if at[0] || !at[header] || !at[call+1] || at[read+1] != c.read {
+			t.Errorf("feedback %#v: OSR entries %v; want %d, %d and, %v, %d, none at 0", c.resumed, at, header, call+1, c.read, read+1)
 		}
 	}
 }
@@ -569,13 +584,41 @@ func TestBuildNoEntriesAfterCallsOfGo(t *testing.T) {
 			blocks++
 		}
 	}
-	// The function's start and the loop's header; the four calls in one
-	// block, as any other values are.
-	if calls != 4 || len(f.Entries) != 2 || blocks != 1 {
-		t.Fatalf("%d calls of Go in %d blocks, %d entries, want 4 in 1 and 2", calls, blocks, len(f.Entries))
+	// The function's start alone, its loop's header none (on-stack
+	// replacement's code has it); the four calls in one block, as any
+	// other values are.
+	if calls != 4 || len(f.Entries) != 1 || blocks != 1 {
+		t.Fatalf("%d calls of Go in %d blocks, %d entries, want 4 in 1 and 1", calls, blocks, len(f.Entries))
 	}
 	Optimize(f)
 	if err := Check(f); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// osrBuilds are p's code for on-stack replacement at each of its loops'
+// headers (BuildInAt), built with fb and checked.
+func osrBuilds(t *testing.T, p *ir.Program, fb Feedback) []*Func {
+	t.Helper()
+	var fs []*Func
+	seen := map[int]bool{}
+	for pc, in := range p.Code {
+		if (in.Op != ir.Jump && in.Op != ir.Branch) || in.Target > pc {
+			continue
+		}
+		rpc := int(p.Maps[in.Target].PC)
+		if rpc == 0 || seen[rpc] {
+			continue
+		}
+		seen[rpc] = true
+		f, err := BuildInAt(new(Workspace), p, fb, rpc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Check(f); err != nil {
+			t.Fatal(err)
+		}
+		fs = append(fs, f)
+	}
+	return fs
 }

@@ -36,6 +36,10 @@ func TestJITReoptWaitsForRoom(t *testing.T) {
 		t.Fatalf("h was not compiled: %+v", x)
 	}
 	e := cv.e
+	// g's code for on-stack replacement at its loop, compiled for the
+	// frame in it, let go of: what the compile again replaces is g's code
+	// alone.
+	r.jit.regDropOSR(cv.reg)
 	// The compile again (jitRegCompileFor) places its code or, with no
 	// room, keeps the old and notes the room it was short of (reoptRoom,
 	// jitRegPlace), its budget the runtime's (jitBudget), which each
@@ -84,11 +88,12 @@ func TestJITReoptWaitsForRoom(t *testing.T) {
 }
 
 // Code Go goes on in the interpreter in, after an exit with no entry to go
-// on natively at, is entered at its start and its loop's header alone, as
-// V8's code is -- never compiled with an entry where Go went on, nor after
-// every guard that may leave for Go: a loop whose one read of a primitive
-// leaves at every other iteration goes on natively at its header each
-// time, its twelve other reads, which never leave, compiled as they were.
+// on natively at, is entered at its start alone, and its loop's header in
+// the code for on-stack replacement there, as V8's code is -- never
+// compiled with an entry where Go went on, nor after every guard that may
+// leave for Go: a loop whose one read of a primitive leaves at every other
+// iteration goes on natively at its header each time, its twelve other
+// reads, which never leave, compiled as they were.
 // Every entry loads its live slots and merges with phis; Typescript's
 // 3,148-instruction function, given one after every guard, had 1,666, two
 // thirds of its 145,000 values, its compile 200 ms, and Gameboy's
@@ -140,8 +145,8 @@ func TestJITEntriesAtStartAndLoopsOnly(t *testing.T) {
 			t.Fatalf("round %d: many is not native: %+v", round, cv.e)
 		}
 		e := cv.e
-		if pcs, want := jitEntryPCsOfForTest(cv, cl); !slices.Equal(pcs, want) {
-			t.Fatalf("round %d: entries at %v; want its start and loop header, %v", round, pcs, want)
+		if pcs, _ := jitEntryPCsOfForTest(cv, cl); !slices.Equal(pcs, []int{0}) {
+			t.Fatalf("round %d: entries at %v; want its start alone", round, pcs)
 		}
 		if !valid || e.ssaSerial != serial || cv.invalid() {
 			// The read's first primitive deoptimized, invalidating the
@@ -204,8 +209,20 @@ func TestJITOneMissNoEntry(t *testing.T) {
 	if !ok || cv.e.entrySlow {
 		t.Fatalf("rare did not stay native: %+v", cv.e)
 	}
-	if pcs, want := jitEntryPCsOfForTest(cv, cl); !slices.Equal(pcs, want) {
-		t.Fatalf("entries at %v; want its start and loop header, %v", pcs, want)
+	// Its code is entered at its start alone; a frame at its loop's header
+	// goes on in the code for on-stack replacement there, entered there
+	// alone.
+	if pcs, _ := jitEntryPCsOfForTest(cv, cl); !slices.Equal(pcs, []int{0}) {
+		t.Fatalf("entries at %v; want its start, [0]", pcs)
+	}
+	for _, o := range cv.reg.osr {
+		if o.code == nil {
+			continue
+		}
+		pcs, _ := jitEntryPCsOfForTest(jitCodeView{e: o.life, code: o.code, reg: o}, cl)
+		if want := []int{o.ipc(o.osrAt)}; !slices.Equal(pcs, want) {
+			t.Fatalf("the code for the loop at %d has entries at %v; want its header, %v", o.osrAt, pcs, want)
+		}
 	}
 }
 

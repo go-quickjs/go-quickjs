@@ -92,11 +92,11 @@ func TestJITRegCarriedExitsGoOn(t *testing.T) {
 			if e == nil || e.code == nil {
 				t.Fatalf("early has no register code: %+v", e)
 			}
-			t.Logf("early: loops %v unentered %v osr %v went on %d", e.loops, e.unentered, e.osr != nil, r.jit.wentOn)
+			t.Logf("early: loops %v unentered %v osr %v went on %d", e.loops, e.unentered, osrOne(e) != nil, r.jit.wentOn)
 			if len(e.unentered) == 0 {
 				t.Fatalf("the function's code does not keep the loop's objects unmade: loops %v", e.loops)
 			}
-			o := e.osr
+			o := osrOne(e)
 			if o == nil || o.code == nil {
 				t.Fatalf("no code kept for the loop, after %d frames left native code", e.life.goOns)
 			}
@@ -107,13 +107,11 @@ func TestJITRegCarriedExitsGoOn(t *testing.T) {
 	}
 }
 
-// TestJITRegCarriedFramesLeave has three calls in four -- every call --
-// leave a loop whose object the function's code keeps unmade: past
-// jitFramesLeaving frames gone on in the code kept for the loop, the
-// function's code is compiled with the loop's entry, its objects made
-// (jitRegFramesLeave), and the code kept goes: each call had paid the
-// exit's objects and a run of the code kept, for the few turns before it
-// left.
+// TestJITRegCarriedFramesLeave has every call leave a loop whose object
+// the function's code keeps unmade: the frames go on in the code kept for
+// the loop (on-stack replacement), and the function's code keeps no entry
+// at the loop, which would merge there what comes round it with what the
+// entry loads.
 func TestJITRegCarriedFramesLeave(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -134,19 +132,22 @@ func TestJITRegCarriedFramesLeave(t *testing.T) {
 			if e == nil || e.code == nil {
 				t.Fatalf("early has no register code: %+v", e)
 			}
-			t.Logf("early: loops %v unentered %v osr %v went on %d resumed %v", e.loops, e.unentered, e.osr != nil, r.jit.wentOn, e.life.resumed)
-			if len(e.unentered) != 0 || e.osr != nil || len(e.loops) == 0 {
-				t.Fatalf("every call left and the code goes on leaving its objects unmade: loops %v, unentered %v, osr %v", e.loops, e.unentered, e.osr != nil)
+			t.Logf("early: loops %v unentered %v osr %v went on %d resumed %v", e.loops, e.unentered, osrOne(e) != nil, r.jit.wentOn, e.life.resumed)
+			if len(e.unentered) == 0 || len(e.loops) != 0 {
+				t.Fatalf("the function's code has an entry at its loop: loops %v, unentered %v", e.loops, e.unentered)
+			}
+			if o := osrOne(e); o == nil || o.code == nil || !o.isLoop(e.unentered[0]) {
+				t.Fatalf("the frames that left did not go on in code kept for the loop: %+v", o)
 			}
 		})
 	}
 }
 
-// regKeptSrc's long runs a loop carrying an object, a long first call
+// regCarriedLongSrc's long runs a loop carrying an object, a long first call
 // compiling it for the frame waiting at the loop, as microbench's
 // carried_long, after short, its carried_short, ran the same loop; longs
 // calls it from a loop of its own, natively.
-const regKeptSrc = regCarriedExitSrc + `
+const regCarriedLongSrc = regCarriedExitSrc + `
 function V(x, y) { this.x = x; this.y = y }
 V.prototype.add = function (o) { return new V(this.x + o.x, this.y + o.y) }
 function short(turns) {
@@ -177,32 +178,12 @@ function longs(n) {
 }
 `
 
-// regKeptStart has V.prototype.add compiled and its constructions
-// learned, as carried_short has ExtraVec's before carried_long, then long
-// compiled for the frame waiting at its loop, which keeps that loop's
-// entry, its object made there (ssa.Func's EntryKept).
-func regKeptStart(t *testing.T, rts [2]*Runtime) *jitRegEntry {
-	t.Helper()
-	regCarriedCall(t, rts, "6000000", "warm", 20000)
-	for range 2 {
-		regCarriedCall(t, rts, "600000", "long", 200000, -1)
-	}
-	e := regCodeNamed(t, rts[0], "long")
-	if e == nil || e.code == nil || len(e.kept) != 1 {
-		t.Fatalf("long not compiled with the frame's entry kept: %+v", e)
-	}
-	return e
-}
-
-// TestJITRegKeptEntryGoes has a function compiled for a frame waiting at
-// its loop, which keeps that loop's entry, called again and again: it gives
-// the entry up, its object unmade for every call from then on, and at once
-// where a native caller calls it, whose calls Go does not see
-// (jitRegKeptGone, jitRegCalleesKeptNoEntries). Kept, every later call made
-// each turn's object: carried_long ran 3 times as long. The code compiled
-// again only to give up the entry is judged by all it did. Exact answers,
-// idle and marking.
-func TestJITRegKeptEntryGoes(t *testing.T) {
+// TestJITRegLongFrameApart has a function compiled at its loop, for the
+// frame waiting there, then called again and again, from Go and natively:
+// its code has no entry at the loop -- the frame goes on in the code kept
+// for the loop, entered there alone -- and its object is unmade for every
+// call. Exact answers, idle and marking.
+func TestJITRegLongFrameApart(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -212,88 +193,38 @@ func TestJITRegKeptEntryGoes(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
-			rts := regNativeRuntimes(t, regKeptSrc)
+			rts := regNativeRuntimes(t, regCarriedLongSrc)
 			rts[0].jitStress = jitStressConfig{primLeave: true}
-			e := regKeptStart(t, rts)
-			base := e.life.ssaStats.workBase
-			for range jitKeptStarts + 1 {
+			regCarriedCall(t, rts, "6000000", "warm", 20000)
+			for range 2 {
+				regCarriedCall(t, rts, "600000", "long", 200000, -1)
+			}
+			e := regCodeNamed(t, rts[0], "long")
+			if e == nil || e.code == nil || len(e.loops) != 0 || len(e.unentered) != 1 {
+				t.Fatalf("long's code has an entry at its loop: %+v", e)
+			}
+			o := osrOne(e)
+			if o == nil || o.code == nil || !o.isLoop(e.unentered[0]) || o.code.HasEntry(0) {
+				t.Fatalf("the long frame did not go on in code entered at its loop alone: %+v", o)
+			}
+			for range 5 {
 				regCarriedCall(t, rts, "150", "long", 50, -1)
 			}
-			if e = regCodeNamed(t, rts[0], "long"); e == nil || e.code == nil || len(e.kept) != 0 || len(e.unentered) != 1 {
-				t.Fatalf("called again, long kept its entry: %+v", e)
-			}
-			if e.life.ssaStats.workBase != base {
-				t.Errorf("compiled again to give up its entry, long is judged from %d, not %d", e.life.ssaStats.workBase, base)
-			}
-
-			rts = regNativeRuntimes(t, regKeptSrc)
-			rts[0].jitStress = jitStressConfig{primLeave: true}
-			regKeptStart(t, rts)
 			regCarriedCall(t, rts, "18900000", "longs", 200000)
-			if e = regCodeNamed(t, rts[0], "long"); e == nil || e.code == nil || len(e.kept) != 0 {
-				t.Fatalf("called natively, long kept its entry: %+v", e)
+			if e = regCodeNamed(t, rts[0], "long"); e == nil || e.code == nil || len(e.loops) != 0 {
+				t.Fatalf("called again, long's code has an entry at its loop: %+v", e)
 			}
 		})
 	}
 }
 
-// regKeptLeaving is regKeptStart for code that has learned its loop's
-// exit: a call leaving at turn 5, a write to a number's property, which
-// fails the code's guard, the code compiled again for the frame waiting
-// at the loop of the next long call, the write left to Go there -- the
-// calls after it the ones its kept entry goes by.
-func regKeptLeaving(t *testing.T, rts [2]*Runtime) *jitRegEntry {
-	t.Helper()
-	regKeptStart(t, rts)
-	regCarriedCall(t, rts, "300", "long", 100, 5)
-	regCarriedCall(t, rts, "600000", "long", 200000, -1)
-	e := regCodeNamed(t, rts[0], "long")
-	if e == nil || e.code == nil || e.invalid || len(e.kept) != 1 {
-		t.Fatalf("long not compiled again with the frame's entry kept: %+v", e)
-	}
-	return e
-}
-
-// TestJITRegKeptEntryStaysForCallsThatLeave has the calls after the one a
-// function was compiled for, kept entry and all, leave its loop anyway:
-// they gain nothing from its object's staying unmade and would ask for the
-// entry back, so it stays (jitRegKeptCallsLeave); where one in two leaves,
-// it goes.
-func TestJITRegKeptEntryStaysForCallsThatLeave(t *testing.T) {
-	if !jitSSABackend {
-		t.Skip("no SSA backend on this architecture")
-	}
-	rts := regNativeRuntimes(t, regKeptSrc)
-	rts[0].jitStress = jitStressConfig{primLeave: true}
-	regKeptLeaving(t, rts)
-	// Two of its looks at its calls, jitKeptStarts calls each: later, what
-	// its exits taught it has it compiled again at a call, with no frame
-	// waiting at its loop.
-	for range 2 * jitKeptStarts {
-		regCarriedCall(t, rts, "300", "long", 100, 5)
-	}
-	if e := regCodeNamed(t, rts[0], "long"); e == nil || e.code == nil || e.invalid || len(e.kept) == 0 || e.osr != nil {
-		t.Fatalf("calls that left gave up the entry: %+v", e)
-	}
-	rts = regNativeRuntimes(t, regKeptSrc)
-	rts[0].jitStress = jitStressConfig{primLeave: true}
-	regKeptLeaving(t, rts)
-	for i := range 2 * jitKeptStarts {
-		regCarriedCall(t, rts, "300", "long", 100, float64(map[bool]int{true: 5, false: -1}[i%2 == 0]))
-	}
-	if e := regCodeNamed(t, rts[0], "long"); e == nil || e.code == nil || e.invalid || len(e.kept) != 0 {
-		t.Fatalf("calls that ran their loop through kept the entry: %+v", e)
-	}
-}
-
 // TestJITRegGoOnJudgedAsRun has every call of a short loop leave native
 // code at its sixth turn of seven, the call begun at the function's start:
-// the turn after it goes on natively at the loop's header in a run judged
-// as the run that left (jitRegLeaveTo's osr, regGoOnRun), begun at the
+// the turn after it goes on natively at the loop's header, in the code for
+// on-stack replacement there, in a run judged as the run that left (jitRegLeaveTo's osr, regGoOnRun), begun at the
 // start. Judged as begun at the loop, by on-stack replacement, each
 // one-turn stretch had the code found slow for its loop (loopSlow) at once:
-// the rest of every call ran in the interpreter, and the loop's entry was
-// never learned back for the frames that leave (jitRegFramesLeave).
+// the rest of every call ran in the interpreter.
 func TestJITRegGoOnJudgedAsRun(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -315,8 +246,9 @@ func TestJITRegGoOnJudgedAsRun(t *testing.T) {
 			}
 			t.Logf("early: loops %v unentered %v loopSlow %v entrySlow %v starts %d entries %d work %d loopMean %d", e.loops, e.unentered,
 				e.life.loopSlow, e.life.entrySlow, e.life.starts, e.life.ssaStats.entries, e.life.ssaStats.work, e.loopMean)
-			if e.life.loopSlow || len(e.loops) == 0 {
-				t.Errorf("the frames that leave do not go on natively at the loop: loopSlow %v, loops %v", e.life.loopSlow, e.loops)
+			o := osrOne(e)
+			if e.life.loopSlow || len(e.unentered) != 1 || o == nil || o.code == nil || !o.isLoop(e.unentered[0]) || o.life.ssaStats.entries == 0 {
+				t.Errorf("the frames that leave do not go on natively at the loop: loopSlow %v, unentered %v, its code %+v", e.life.loopSlow, e.unentered, o)
 			}
 		})
 	}
