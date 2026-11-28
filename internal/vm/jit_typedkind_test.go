@@ -140,7 +140,8 @@ func TestJITTypedKinds(t *testing.T) {
 				}
 				// Learned, the reads and writes are native code's alone: no
 				// call of Go learns a type, nor reads or writes an element
-				// but the first of a new view, which Go looks at.
+				// but the first of a new view, which Go looks at; no poll
+				// falls in the run (jitCountGoCalls).
 				src := fmt.Sprintf("(() => { const a = fill%[1]s(new %[1]s(300), 300, [0, 1.5, -2, 77.25, -129, 300, 1e5]); return sum%[1]s(a, 300) })()", name)
 				want, err := r.Run(compileForTest(t, src))
 				if err != nil {

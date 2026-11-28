@@ -180,7 +180,9 @@ func TestJITDeleteGoCalls(t *testing.T) {
 		calls := 0
 		jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
 		before := e.ssaStats
+		held := jitPollsHeldForTest(t, r)
 		v, err := r.Run(compileForTest(t, c.warm))
+		held()
 		jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 		if err != nil || v.Number() != c.want {
 			t.Fatal(c.name, v, err)

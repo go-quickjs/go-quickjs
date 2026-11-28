@@ -153,7 +153,8 @@ func TestJITKeyedWritesToArrays(t *testing.T) {
 // (jitGoCallWork), the collector held off meanwhile: while it marks,
 // native code's stores of pointers are Go's (jitMarkingForTest), which a
 // count of a few calls meets at random -- CI's runners, of two CPUs, at
-// one run in twenty.
+// one run in twenty. Nor does a back edge's poll fall in the run
+// (jitPollsHeldForTest).
 func jitCountGoCalls(t *testing.T, r *Runtime, src string) (Value, int) {
 	t.Helper()
 	runtime.GC()
@@ -161,9 +162,57 @@ func jitCountGoCalls(t *testing.T, r *Runtime, src string) (Value, int) {
 	calls := 0
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
 	defer jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
+	held := jitPollsHeldForTest(t, r)
 	v, err := r.Run(compileForTest(t, src))
 	if err != nil {
 		t.Fatal(err)
 	}
+	held()
 	return v, calls
+}
+
+// jitRunGoCallWork runs src in r as jitCountGoCalls does, the collector
+// held off and the test's work at each call of Go, for a test that reads
+// what the run made of the JIT's stats rather than its count of calls. Its
+// polls are not held: a loop the interpreter runs around native calls has
+// its back edge checked when the tier's count of its function's edges runs
+// out (regEdgeTick), which gives the budget again (regBackEdge).
+func jitRunGoCallWork(t *testing.T, r *Runtime, src string) Value {
+	t.Helper()
+	runtime.GC()
+	defer holdCollectorNow(t)()
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() {} })
+	defer jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// jitPollHeldEdges is the back-edge budget jitPollsHeldForTest gives: past
+// the back edges of any run a test counts calls of Go in.
+const jitPollHeldEdges = 1 << 24
+
+// jitPollsHeldForTest gives r's loops a back-edge budget past the run a
+// test counts calls of Go in (jitPollHeldEdges), as a poll gives one, its
+// credit counted (pollCredit), and returns the check, after the run, that
+// no poll fell in it. A poll is a call of Go every 512 to 1,535 back edges
+// (backEdgeBudget), wherever the budget stood when the run began: a run of
+// a few hundred turns meets none, one or two by where the runtime's polls
+// before it left the budget, which anything run before it moves -- a
+// count of a few calls met them at random.
+func jitPollsHeldForTest(t testing.TB, r *Runtime) func() {
+	t.Helper()
+	s := r.jitState()
+	old := r.backEdges
+	r.backEdges = jitPollHeldEdges
+	s.pollCredit += r.backEdges - old
+	budgets := s.budgets
+	return func() {
+		t.Helper()
+		if n := s.budgets - budgets; n != 0 {
+			t.Fatalf("%d polls in a run counted with the back-edge budget at %d", n, jitPollHeldEdges)
+		}
+	}
 }

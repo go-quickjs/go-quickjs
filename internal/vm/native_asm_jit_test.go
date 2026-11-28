@@ -237,7 +237,7 @@ var tableCalls = TableCalls(globalThis, {}, new ArrayBuffer(65536));
 		t.Fatal(err)
 	}
 	r.jitState().reporting = true
-	v, _ := jitCountGoCalls(t, r, "var s = 0; for (var j = 0; j < 200; j++) s = (s + tableCalls.run(1024)) | 0; ''+s")
+	v := jitRunGoCallWork(t, r, "var s = 0; for (var j = 0; j < 200; j++) s = (s + tableCalls.run(1024)) | 0; ''+s")
 	want := int32(0)
 	for range 200 {
 		want += run(1024)
@@ -329,7 +329,7 @@ var tableEight = TableEight(globalThis, {}, new ArrayBuffer(65536));
 				t.Fatal(err)
 			}
 			r.jitState().reporting = true
-			v, _ := jitCountGoCalls(t, r, "var s = 0; for (var j = 0; j < 50; j++) s = (s + tableEight.run(1024)) | 0; ''+s")
+			v := jitRunGoCallWork(t, r, "var s = 0; for (var j = 0; j < 50; j++) s = (s + tableEight.run(1024)) | 0; ''+s")
 			if got := v.String().Go(); got != fmt.Sprint(want) {
 				t.Fatalf("the sum is %s, want %d", got, want)
 			}
@@ -396,7 +396,7 @@ function each(n) { var a = []; for (var j = 0; j < n; j++) a.push(j & 15); retur
 		}
 	}
 	r.jitState().reporting = true
-	v, _ := jitCountGoCalls(t, r, "''+drive(2000)")
+	v := jitRunGoCallWork(t, r, "''+drive(2000)")
 	if got, want := v.String().Go(), fmt.Sprint(int32(2000*55)); got != want {
 		t.Fatalf("drive(2000) is %s, want %s", got, want)
 	}

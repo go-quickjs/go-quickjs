@@ -194,11 +194,16 @@ function inSome(ks, n) { var s = 0; for (var j = 0; j < n; j++) if (ks[j % ks.le
 	}
 	// What a run of the loop makes besides its ins, which one key, whose
 	// entry nothing displaces, measures: the four keys' ins make no more.
+	// No poll falls in either run (jitPollsHeldForTest).
 	calls = 0
+	held := jitPollsHeldForTest(t, r)
 	run("pick1", 400)
+	held()
 	base := calls
 	calls = 0
+	held = jitPollsHeldForTest(t, r)
 	run("pick4", 400)
+	held()
 	if calls != base {
 		t.Errorf("four keys of one set: %d calls of Go in 400 turns, one key %d, want as many", calls, base)
 	}

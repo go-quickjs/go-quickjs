@@ -135,9 +135,11 @@ func TestJITElementStoresTypedFromAnyValue(t *testing.T) {
 	_, link, _ := jitLinkedOfForTest(t, r, cl, "put")
 	in, calls := link.in, 0
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
+	held := jitPollsHeldForTest(t, r)
 	if _, err := r.Run(compileForTest(t, `fill(1000)`)); err != nil {
 		t.Fatal(err)
 	}
+	held()
 	if link.in-in < 3000 {
 		t.Fatalf("put was called natively %d times of 3000", link.in-in)
 	}

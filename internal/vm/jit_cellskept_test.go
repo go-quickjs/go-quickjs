@@ -174,7 +174,9 @@ func TestJITCellsKept(t *testing.T) {
 			}
 			calls := 0
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
+			held := jitPollsHeldForTest(t, r)
 			call("quiet", 2000)
+			held()
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 			// 2,000 native calls of maybe, none making a closure: their
 			// cells given back as each returns, the pool never runs out --
