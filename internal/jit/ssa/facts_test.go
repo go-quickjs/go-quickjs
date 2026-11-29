@@ -351,17 +351,22 @@ func TestFactsLoops(t *testing.T) {
 }
 
 // An edge the builder marked a loop's (Block's Backedge) from the block
-// before its target in the blocks' order is a forward edge: the target
-// is no loop's header, and knows what the block before it ends knowing.
+// before its target in the blocks' order is a forward edge: the target,
+// of that one predecessor, is no loop's header, and knows what the block
+// before it ends knowing -- but what its own call kills.
 func TestFactsMarkedForward(t *testing.T) {
-	c := newFactsCase(t, 3, [2]int{0, 1}, [2]int{1, 2})
+	c := newFactsCase(t, 4, [2]int{0, 1}, [2]int{1, 2}, [2]int{2, 3})
 	c.blocks[1].LoopHeader, c.blocks[1].Backedge[0] = true, true
-	o := c.obj(0)
+	o, p := c.obj(0), c.obj(0)
 	c.read(0, o, shape1, false)
-	c.call(1, GoCall)
-	c.read(1, o, shape1, false)
+	c.read(0, p, shape2, false)
 	c.read(1, o, shape1, true)
+	c.read(1, p, shape2, true)
+	c.add(1, c.obj(1), shape2, shape3)
+	c.read(1, p, shape2, false)
 	c.read(2, o, shape1, true)
+	c.read(2, p, shape2, true)
+	c.read(3, o, shape1, true)
 	c.check()
 }
 
