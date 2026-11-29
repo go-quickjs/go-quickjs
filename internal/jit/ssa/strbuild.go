@@ -99,7 +99,7 @@ func stringBuilders(f *Func) {
 	covered := make([]bool, f.nextID)
 	inWeb := make([]bool, f.nextID)
 	inLoop := make([]bool, len(f.Blocks))
-	var members, work, appends []*Value
+	var members, work, appends, starts []*Value
 	type outside struct {
 		v    *Value
 		user use
@@ -175,8 +175,44 @@ func stringBuilders(f *Func) {
 					ok = false
 				}
 			}
-			if !ok || !ctx.appendsLast(f, inWeb, appends, index) {
+			// The additions before the loop whose results the header's phi
+			// takes as the string the loop starts from -- a peeled first
+			// turn's s + x -- each used in the loop by that phi alone: the
+			// web's first appends (starts), which make the builder the loop
+			// grows, of a left operand no web's, which they leave as it was.
+			// Left additions, each made a string the loop's first append
+			// copied into a builder of its own: a call of Go and a string
+			// more at every entry into the loop.
+			starts = starts[:0]
+			for k, a := range phi.Args {
+				if !ok || k < len(h.Backedge) && h.Backedge[k] || a.Op != OpKept || len(a.Args) != 2 || inWeb[a.ID] {
+					continue
+				}
+				call := a.Args[1]
+				if !isGoAdd(call) || inLoop[index[call.Block.ID]] || inWeb[call.Args[0].ID] || inWeb[call.Args[1].ID] || result(call) != a {
+					continue
+				}
+				alone := true
+				for _, u := range usesOf(a) {
+					block := u.block
+					if u.v != nil {
+						block = u.v.Block
+					}
+					if inLoop[index[block.ID]] && u.v != phi {
+						alone = false
+					}
+				}
+				if alone {
+					starts = append(starts, a)
+					inWeb[a.ID] = true
+					members = append(members, a)
+				}
+			}
+			if !ok || !ctx.appendsLast(f, inWeb, appends, starts, h, index) {
 				continue
+			}
+			for _, a := range starts {
+				appends = append(appends, a.Args[1])
 			}
 			for _, v := range members {
 				covered[v.ID] = true
@@ -208,6 +244,24 @@ func stringBuilders(f *Func) {
 					frozen = freezeIn(f, l.user.block, l.v, frozen)
 				}
 			}
+			for _, a := range starts {
+				// A start's uses but the header's phi, frozen there: a phi's
+				// past the phis of its block, its edge's block going on into
+				// the loop too -- the peeled iteration's, which an empty loop
+				// leaves for the code after it -- where a freeze would
+				// freeze the start before the loop at every entry.
+				for _, u := range usesOf(a) {
+					switch {
+					case u.v == phi || u.v != nil && u.v.Op == OpCallCell:
+					case u.v != nil && u.v.Op == OpPhi:
+						frozen = freezeAfterPhis(f, u.v.Block, u.v, frozen)
+					case u.v != nil:
+						frozen = freezeIn(f, u.v.Block, a, frozen)
+					default:
+						frozen = freezeIn(f, u.block, a, frozen)
+					}
+				}
+			}
 		}
 	}
 }
@@ -237,7 +291,7 @@ type place struct {
 // operands are in no web, so an append in place is the same as a new
 // string where these are true: t = s + x; if (c) break; s = t, whose break
 // uses the s before t, makes no append.
-func (c *builderCheck) appendsLast(f *Func, inWeb []bool, appends []*Value, index []int) bool {
+func (c *builderCheck) appendsLast(f *Func, inWeb []bool, appends, starts []*Value, h *Block, index []int) bool {
 	c.places = c.places[:0]
 	add := func(b *Block, v *Value, i int) {
 		if inWeb[v.ID] {
@@ -298,6 +352,27 @@ func (c *builderCheck) appendsLast(f *Func, inWeb []bool, appends []*Value, inde
 		}
 		for _, p := range c.places {
 			if p.v == m && (c.seen[index[p.block.ID]] || p.block == b && p.i > i) {
+				return false
+			}
+		}
+	}
+	// A start (stringBuilders' starts) is grown in place from the loop's
+	// first append on: none of its uses may follow the loop's header, h,
+	// but past its definition.
+	for _, t := range starts {
+		clear(c.seen)
+		c.work = append(c.work[:0], h)
+		for len(c.work) > 0 {
+			s := c.work[len(c.work)-1]
+			c.work = c.work[:len(c.work)-1]
+			if s == t.Block || c.seen[index[s.ID]] {
+				continue
+			}
+			c.seen[index[s.ID]] = true
+			c.work = append(c.work, s.Succs...)
+		}
+		for _, p := range c.places {
+			if p.v == t && c.seen[index[p.block.ID]] {
 				return false
 			}
 		}

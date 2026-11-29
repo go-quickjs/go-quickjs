@@ -283,7 +283,9 @@ func TestJITStringBuilderAppendsInPlace(t *testing.T) {
 // had been the left of a rope that the string's first read flattened -- a
 // node and a copy of the whole string at every build. A longer start stays
 // the rope's left, copied nowhere. Each append after the loop's first is in
-// place, n-2 of a call's n.
+// place, n-2 of a call's n; where the start is no empty string, the peeled
+// iteration's addition begins the builder (ssa's stringBuilders' starts),
+// and every append of the loop is, n-1.
 func TestJITPeeledStringBuilderFlat(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -298,12 +300,13 @@ func TestJITPeeledStringBuilderFlat(t *testing.T) {
 	cases := []struct {
 		name, piece string
 		flat        bool
+		start       bool
 	}{
-		{"empty", "'chunk'", true}, {"bracket", "'chunk'", true}, {"accent", "'chunk'", true},
-		{"empty", "e + 't' + e", true}, {"long", "'chunk'", false},
+		{"empty", "'chunk'", true, false}, {"bracket", "'chunk'", true, true}, {"accent", "'chunk'", true, true},
+		{"empty", "e + 't' + e", true, false}, {"long", "'chunk'", false, true},
 		// A high surrogate's join with a low one is no append (jitAppend):
 		// Go makes each, the answer the interpreter's.
-		{"pair", "low + high", false},
+		{"pair", "low + high", false, true},
 	}
 	for _, native := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
@@ -360,11 +363,92 @@ func TestJITPeeledStringBuilderFlat(t *testing.T) {
 						}
 					}
 					inPlace := uint64(10 * (n - 2))
+					if c.start {
+						inPlace = 10 * (n - 1)
+					}
 					if c.name == "pair" {
 						inPlace = 0
 					}
 					if got := r.jit.appended - appended; got != inPlace {
 						t.Errorf("%s: %d appends in place in 10 calls, want %d", call, got, inPlace)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A peeled loop's string builder whose start is no constant, s = p, is
+// begun by the peeled iteration's addition (ssa's stringBuilders' starts):
+// it makes the builder from p and what it appends, p left as it was, and
+// every append of the loop after it is in place, n-1 of a call's n. Left
+// an addition of its own, it made a string the loop's first append then
+// copied into a builder: a call of Go and a string more at every entry. A
+// start whose string the code keeps besides -- the first turn's, which
+// the loop's appends would grow under it -- is frozen where it is kept,
+// and the loop makes a builder of its own.
+func TestJITPeeledStringBuilderStart(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := `
+		function start(p, x, n) { let s = p; for (let i = 0; i < n; i++) s += x; return s }
+		function after(p, x, n) { let s = p; for (let i = 0; i < n; i++) s += x; return p + "|" + s }
+		function first(p, x, n) { let s = p, f = ""; for (let i = 0; i < n; i++) { s += x; if (i === 0) f = s } return f + "|" + s }`
+	cases := []struct {
+		name    string
+		inPlace uint64
+	}{{"start", 15}, {"after", 15}, {"first", 14}}
+	for _, native := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {
+				if marking {
+					jitMarkingForTest(t)
+				}
+				peeled := map[string]int{}
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) { peeled[fn.Name] += f.Peel.Loops }
+				})
+				want := newTestRuntime(t, Config{}.withNative(native))
+				t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
+				r := newTestRuntime(t, Config{JIT: true}.withNative(native))
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+				if r.jitCallThreshold <= 1 {
+					t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
+				}
+				r.jitCallThreshold, r.jitICThreshold = 10, 10
+				for _, rt := range []*Runtime{want, r} {
+					if _, err := rt.Run(compileForTest(t, setup)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, c := range cases {
+					call := fmt.Sprintf("%s(String.fromCharCode(97, 98, 99), 'chunk', 16)", c.name)
+					for range 20 {
+						if _, err := r.Run(compileForTest(t, call)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					jitNativeForTest(t, r, c.name)
+					if peeled[c.name] == 0 {
+						t.Fatalf("%s: its loop not peeled", c.name)
+					}
+					wv, err := want.Run(compileForTest(t, call))
+					if err != nil {
+						t.Fatal(err)
+					}
+					appended := r.jit.appended
+					for range 10 {
+						v, err := r.Run(compileForTest(t, call))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got, want := v.String().Go(), wv.String().Go(); got != want {
+							t.Fatalf("%s = %q, interpreter's %q", call, got, want)
+						}
+					}
+					if got := r.jit.appended - appended; got != 10*c.inPlace {
+						t.Errorf("%s: %d appends in place in 10 calls, want %d", call, got, 10*c.inPlace)
 					}
 				}
 			})
