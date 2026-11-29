@@ -1309,6 +1309,19 @@ func rewrite(f *Func, find func(*Value) *Value) {
 	}
 }
 
+// keptLive is, by op, whether removeDead keeps a value of it whatever
+// uses it: a guard, which may fail, and what has an effect -- a freeze, a
+// Math.random(), a loop's mark, a heap's store, a table's callee, a
+// cell's store, a for-in's end.
+var keptLive = func() (t [1 << 8]bool) {
+	for o := range t {
+		op := Op(o)
+		t[o] = op.isGuard() || op == OpFreeze || op == OpRandomF64 || op == OpLoopMark || op == OpHeapStore || op == OpTableCallee ||
+			op == OpCellNumStore || op == OpForInDone
+	}
+	return t
+}()
+
 // removeDead deletes values nothing live uses. Guards that can fail,
 // controls, and the frame states of exits, guards and loop headers are what
 // keeps values live.
@@ -1346,7 +1359,7 @@ func removeDead(f *Func) bool {
 			// A Math.random() takes its number from the cache whether or
 			// not the number is used, as the interpreter's does: both
 			// take from the one cache, in the same order.
-			if v.Op.isGuard() || v.Op == OpFreeze || v.Op == OpRandomF64 || v.Op == OpLoopMark || v.Op == OpHeapStore || v.Op == OpTableCallee || v.Op == OpCellNumStore || v.Op == OpForInDone {
+			if keptLive[v.Op] {
 				mark(v)
 			}
 		}
