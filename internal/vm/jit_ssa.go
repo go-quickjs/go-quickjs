@@ -5390,6 +5390,10 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 		s.bounds = bounds
 		s.ssaSharedGen++
 	}
+	if s.ssaSharedFrom <= idx && r.jitSharedHolds(&s.ssaShared, f) {
+		return
+	}
+	s.sharedLooks++
 	sh := jitShared{
 		global: unsafe.Pointer(f.cl.scope()), lexNames: unsafe.Pointer(&r.lexNames),
 		stackBase: unsafe.Pointer(unsafe.SliceData(r.stack)), stackEnd: r.jitStackEnd(),
@@ -5888,4 +5892,35 @@ func (r *Runtime) makeClosure(f *frame, c Value) *Object {
 // check and the store.
 func typedWrite(o *Object, i uint32, v Value) bool {
 	return typedStore(Obj(o), float64(i), v)
+}
+
+// jitSharedHolds reports whether sh, what the contexts hold of what they
+// share, is what jitShareContexts would write for an entry into f's code:
+// the same scope, stack and String.prototype, and charCodeAt there as it
+// was made, at the same place in the same layout with no attribute
+// changed -- a few loads, where looking it up anew had been a third of an
+// entry's cost from the interpreter. A replaced charCodeAt keeps the
+// layout, which its value's check sees; a changed attribute changes the
+// layout, or the key's flags where the layout changes in place. A
+// charCodeAt that is not the intrinsic is looked up anew at every entry.
+func (r *Runtime) jitSharedHolds(sh *jitShared, f *frame) bool {
+	scope := f.cl.scope()
+	if sh.global != unsafe.Pointer(scope) || sh.stackBase != unsafe.Pointer(unsafe.SliceData(r.stack)) || sh.stackEnd != r.jitStackEnd() {
+		return false
+	}
+	var lex unsafe.Pointer
+	if r.isGlobalScope(scope) {
+		lex = unsafe.Pointer(r.globalLex)
+	}
+	p := r.proto.str
+	if sh.globalLex != lex || p == nil || sh.strMethods != unsafe.Pointer(p) || sh.strProto != p || sh.charCodeAt == nil ||
+		p.shape == nil || p.shape != sh.strShape || !r.jitCharCodeAt.IsObject() || r.jitCharCodeAt.Object() != sh.charCodeAt {
+		return false
+	}
+	i := sh.ccOffset / uint64(jitEncoding.ValueSize)
+	if i >= uint64(p.valn) {
+		return false
+	}
+	k, v := p.shape.keys[i], p.vals()[i]
+	return k.key == r.jit.charCodeAtKey && k.flags&^propDefault == 0 && v.IsObject() && v.Object() == sh.charCodeAt
 }

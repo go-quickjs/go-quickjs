@@ -1249,9 +1249,12 @@ type jitState struct {
 	// ssaShared is what the contexts from ssaSharedFrom on hold of what
 	// they share (jitShareContexts); ssaSharedGen counts the times either,
 	// or bounds, changed, which a call of Go compares, not the struct.
+	// sharedLooks counts the entries that looked it up anew, which an
+	// entry whose contexts still hold it (jitSharedHolds) does not.
 	ssaShared     jitShared
 	ssaSharedFrom int
 	ssaSharedGen  uint64
+	sharedLooks   uint64
 	// bounds are how deep the contexts' native calls may go, which they
 	// all point to (abi.Bounds), and jitShareContexts writes; levelBound
 	// the LevelLimit the VM's frames alone would give, which the contexts
