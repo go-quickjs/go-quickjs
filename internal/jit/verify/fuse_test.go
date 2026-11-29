@@ -20,11 +20,16 @@ import (
 // values, null and undefined, ??, typeof, truthiness, each through ! too --
 // every comparison used by its branch alone. (One made once and tested by
 // several branches, as the redundancy elimination leaves truthiness, is a
-// boolean, which each tests.)
+// boolean, which each tests: one the loop does not change, made in a
+// peeled loop's first turn, or two comparisons of the same operands, such
+// as x<y and !(x<y), numbered one value.)
 var fuseCorpus = []string{
 	`function f(a,b,n){let s=0;for(let i=0;i<n;i++){const x=a[i],y=b[i];if(x<y)s++;if(x<=y)s+=2;if(x>y)s+=3;if(x>=y)s+=4;if(x==y)s+=5;if(x!=y)s+=6;if(!(x<y))s+=7}return s}`,
 	`function f(x,y){let n=0;while(y!==null){if(x===null)return n;x=x.next;y=y.next;n++}return -n}`,
 	`function f(o,n){let s=0;for(let i=0;i<n;i++){if(o===undefined)s++;if(o!==undefined)s+=2;if(o==null)s+=3;if(o!=null)s+=4;if((o??1)===1)s+=5}return s}`,
+	// == null and != null of two operands, each its branch's alone: of one
+	// operand, as above, they are one comparison, numbered one value.
+	`function f(o,p,n){let s=0;for(let i=0;i<n;i++){if(o==null)s++;if(p!=null)s+=2}return s}`,
 	`function f(x,y,n){let s=0;for(let i=0;i<n;i++){if(x===y)s++;if(x!==y)s+=2;if(x==y)s+=3;if(x!=y)s+=4}return s}`,
 	`function f(x,n){let s=0;for(let i=0;i<n;i++){if(typeof x==="number")s++;if(typeof x!=="string")s+=2;if(typeof x==="boolean")s+=3;if(typeof x==="undefined")s+=4;if(typeof x==="function")s+=5}return s}`,
 	`function f(x,y,z,n){let s=0;for(let i=0;i<n;i++){if(x)s++;if(!y)s+=2;while(z&&s<n)s++}return s}`,
@@ -59,47 +64,82 @@ func TestMirFusedBranches(t *testing.T) {
 		regShape(f, p)
 		f.CallEntry = true
 		ssa.Optimize(f)
+		// shared are the booleans a branch tests that something else uses
+		// too -- another branch, a value, a frame state -- once Optimize's
+		// redundancy elimination has made one of several comparisons:
+		// a boolean, which each tests. The rest each branch alone uses.
+		shared := map[int]bool{}
 		for _, b := range f.Blocks {
 			if b.Kind != ssa.BlockIf {
 				continue
 			}
 			v := b.Control
-			for v.Op == ssa.OpNot {
+			for v.Op == ssa.OpNot && v.Block == b && v.Uses == 1 {
 				tested[v.Op]++
 				v = v.Args[0]
 			}
-			tested[v.Op]++
+			if v.Block == b && v.Uses == 1 {
+				tested[v.Op]++
+			} else {
+				shared[v.ID] = true
+			}
 		}
 		sets := map[string]int{}
 		for _, arch := range arches {
-			compile := mir.CompileAMD64
+			compile := mir.CompileAMD64With
 			if arch == "arm64" {
-				compile = mir.CompileARM64
+				compile = mir.CompileARM64With
 			}
-			mc, err := compile(f, enc)
+			mc, err := compile(f, enc, annotated())
 			if err != nil {
 				t.Fatalf("%s, %s: %v", name, arch, err)
 			}
-			n, err := setBools(arch, mc.Bytes[:mc.Text])
+			offs, err := setBools(arch, mc.Bytes[:mc.Text])
 			if err != nil {
 				t.Fatalf("%s, %s: %v", name, arch, err)
 			}
-			sets[arch] = n
+			sets[arch] = len(offs)
+			// Each boolean made is in the code of the value it is made
+			// for (mir's marks, amd64's alone): of a shared one's, it is
+			// made for later. On arm64, which marks no operations, a
+			// function with a shared boolean has its CSETs uncounted.
+			for _, off := range offs {
+				id := -1
+				for _, m := range mc.Marks {
+					if m.Off > off {
+						break
+					}
+					id = -1
+					fmt.Sscanf(m.Tag, "v%d ", &id)
+				}
+				if arch == "amd64" && !shared[id] || arch == "arm64" && len(shared) == 0 {
+					sets[arch+" alone"]++
+				}
+			}
 		}
 		return sets
 	}
 	n := 0
 	for _, src := range fuseCorpus {
 		for i, p := range lowered(t, src) {
-			for _, fb := range []ssa.Feedback{nil, globals{}} {
-				name := fmt.Sprintf("%s (%d, %T)", src, i, fb)
+			// And with no loop peeled (no register code's sizes,
+			// ir.Program's Bytes, which peeling bounds a loop by): a
+			// loop's first turn, peeled, makes each test of what the loop
+			// does not change, which the loop's branches then share.
+			unpeeled := *p
+			unpeeled.Bytes = nil
+			for k, fb := range []ssa.Feedback{nil, globals{}, nil, globals{}} {
+				p, name := p, fmt.Sprintf("%s (%d, %T)", src, i, fb)
+				if k >= 2 {
+					p, name = &unpeeled, name+" unpeeled"
+				}
 				sets := compile(name, p, fb)
 				if sets == nil {
 					continue
 				}
 				n++
-				if sets["amd64"] != 0 || sets["arm64"] != 0 {
-					t.Errorf("%s: booleans made: %d SETcc on amd64, %d CSET on arm64", name, sets["amd64"], sets["arm64"])
+				if sets["amd64 alone"] != 0 || sets["arm64 alone"] != 0 {
+					t.Errorf("%s: booleans made for a branch alone: %d SETcc on amd64, %d CSET on arm64", name, sets["amd64 alone"], sets["arm64 alone"])
 				}
 			}
 		}
@@ -112,8 +152,8 @@ func TestMirFusedBranches(t *testing.T) {
 				continue
 			}
 			n++
-			if sets["amd64"] != 0 || sets["arm64"] != 0 {
-				t.Errorf("%s: booleans made: %d SETcc on amd64, %d CSET on arm64", name, sets["amd64"], sets["arm64"])
+			if sets["amd64 alone"] != 0 || sets["arm64 alone"] != 0 {
+				t.Errorf("%s: booleans made for a branch alone: %d SETcc on amd64, %d CSET on arm64", name, sets["amd64 alone"], sets["arm64 alone"])
 			}
 		}
 	}
@@ -176,19 +216,19 @@ func TestMirFusedBranches(t *testing.T) {
 	}
 }
 
-// setBools counts the instructions in code that make a boolean of a
+// setBools lists the offsets of the instructions in code that make a boolean of a
 // condition: SETcc on amd64, CSET on arm64.
-func setBools(arch string, code []byte) (int, error) {
-	n := 0
+func setBools(arch string, code []byte) ([]int, error) {
+	var offs []int
 	switch arch {
 	case "amd64":
 		for pc := 0; pc < len(code); {
 			in, err := x86asm.Decode(code[pc:], 64)
 			if err != nil {
-				return 0, fmt.Errorf("offset %#x: %v", pc, err)
+				return nil, fmt.Errorf("offset %#x: %v", pc, err)
 			}
 			if strings.HasPrefix(in.Op.String(), "SET") {
-				n++
+				offs = append(offs, pc)
 			}
 			pc += in.Len
 		}
@@ -196,12 +236,12 @@ func setBools(arch string, code []byte) (int, error) {
 		for pc := 0; pc+4 <= len(code); pc += 4 {
 			in, err := arm64asm.Decode(code[pc:])
 			if err != nil {
-				return 0, fmt.Errorf("offset %#x: %v", pc, err)
+				return nil, fmt.Errorf("offset %#x: %v", pc, err)
 			}
 			if in.Op == arm64asm.CSET {
-				n++
+				offs = append(offs, pc)
 			}
 		}
 	}
-	return n, nil
+	return offs, nil
 }
