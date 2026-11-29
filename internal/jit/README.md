@@ -1878,7 +1878,10 @@ the blocks before any value is built, every way out of the loop, a throw
 and an exit included, is an edge Braun's construction makes the phis of,
 and no exit needs a mark for the peeling to find what leaves the loop. A
 callee inlined in the loop, which has no loop, is planned again for the
-copy (`cloneFrame`, the frame's `copyInlined`); at a call of several
+copy (`cloneFrame`, the frame's `copyInlined`), the copy asking the
+feedback of its property sites through the frame it copies
+(`answerOwner`): the same sites of the same code, whose answers either
+turn's build asks first; at a call of several
 functions inlined at once, every one of them, the copy's checks of the
 call's function leading to its own copies, and the call made natively
 past them the copy's, its keep cell its own (`keepsApart`, which reads

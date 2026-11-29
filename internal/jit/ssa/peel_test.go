@@ -9,6 +9,51 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
+type peelPropertyFeedback struct {
+	knowsNothing
+	properties, strings int
+}
+
+func (f *peelPropertyFeedback) Property(int) (PropertySite, bool) {
+	f.properties++
+	return PropertySite{Shape: 0x10000}, true
+}
+
+func (f *peelPropertyFeedback) StringProperty(int) (PropertySite, bool) {
+	f.strings++
+	return PropertySite{}, false
+}
+
+// Both turns of a peeled callee use one site's answers, including answers
+// first asked after the copy was planned. A copy of a copy shares them too.
+func TestPeelSharesPropertyAnswers(t *testing.T) {
+	for _, first := range []string{"original", "copy"} {
+		t.Run(first, func(t *testing.T) {
+			fb := &peelPropertyFeedback{}
+			p := &ir.Program{Code: []ir.Instruction{{Op: ir.ReferenceRead}}}
+			fr := &frame{p: p, fb: fb}
+			b := builder{f: &Func{}}
+			cp := b.cloneOne(fr, nil)
+			frames := []*frame{fr, cp, b.cloneOne(cp, nil)}
+			if first == "copy" {
+				frames[0], frames[1] = frames[1], frames[0]
+			}
+			for _, x := range frames {
+				b.enter(x)
+				if s, ok := b.property(0); !ok || s.Shape != 0x10000 {
+					t.Fatalf("property answer changed: %+v, %v", s, ok)
+				}
+				if _, ok := b.stringProperty(0); ok {
+					t.Fatal("a missing string property became known")
+				}
+			}
+			if fb.properties != 1 || fb.strings != 1 {
+				t.Fatalf("property asked %d times, string property %d; want one each", fb.properties, fb.strings)
+			}
+		})
+	}
+}
+
 // lowerRegProgram is the first function src declares, compiled to register
 // code and lowered.
 func lowerRegProgram(t *testing.T, src string) *ir.Program {
