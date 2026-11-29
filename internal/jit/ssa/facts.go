@@ -12,8 +12,9 @@ import (
 // What a property operation checked stays true until something changes
 // it: an object of the shape one checked is of that shape until a
 // transition from that shape or a call that may run code; a value read
-// from a place -- a property's cell, an element, a length -- or stored
-// there is the value there until a store that may write it. knownFacts
+// from a place -- a property's cell, an element, a length, a captured
+// binding -- or stored there is the value there until a store that may
+// write it. knownFacts
 // follows those facts in one forward walk of the dominator tree, an undo
 // log putting back what a block changed when the walk leaves it: it
 // marks each property operation whose object is known to be of the shape
@@ -62,6 +63,10 @@ import (
 //     written at its length -- kills the lengths of the arrays that may be
 //     its own, and the cells of their elements, which growing moves; one
 //     into a typed array grows nothing.
+//   - A write to a captured binding's cell (OpPropWrite's Upvalue,
+//     OpCellNumStore) kills every captured binding's value: closures
+//     share their cells, an inlined callee's binding may be the code's
+//     own or another closure's, so one class holds them all.
 //   - A call kills everything but a call of Go that runs nothing and
 //     writes nothing (shapeSafeGo), and a sort's write-back of its copy
 //     every element; an allocation kills nothing. A loop's poll runs no
@@ -72,6 +77,20 @@ import (
 // Array is the value stored, one into a typed array, which converts it,
 // is not known. The values' facts meet at a merge as the dominator's,
 // less what the paths kill.
+//
+// A captured binding's place is the binding as its cell names it
+// (OpUpvalueCell): the code's own captured binding, its own captured
+// local, or an inlined callee's binding of the closure whose cells are at
+// a constant address. Its value is what a load of it read or a write to
+// it stored, until a write to any captured binding's cell, a call that
+// may run script -- which may assign it, through a closure or, where the
+// binding is a sloppy function's parameter, its mapped arguments object --
+// or an entry: a resumption of a generator or an async function, after
+// whatever ran while it was suspended, is an entry, and starts knowing
+// nothing. Closing a binding moves it to a cell of its own, its value the
+// same: the place is the binding's, not the cell's address, which each
+// OpUpvalueCell finds again. A number a load found where a store boxed it
+// is the number: its unboxing is none.
 
 // What a value is, of the kinds a tagged word may be -- a number, a
 // string, an Array, a typed array, a function... -- is a fact no store or
@@ -94,15 +113,17 @@ import (
 // Kill classes: the one a call makes new; the one a megamorphic write
 // makes of every shape; the one of every property's cell and length,
 // which a write by a key or to a global binding makes; the one of every
-// element; the one of every length; the shapes', the cells' and the
-// elements' classes follow, interned.
+// element; the one of every length; the one of every captured binding's
+// value; the shapes', the cells' and the elements' classes follow,
+// interned.
 const (
 	memoryClass   = 0
 	shapesClass   = 1
 	fieldsClass   = 2
 	elementsClass = 3
 	lengthsClass  = 4
-	firstClass    = 5
+	bindingsClass = 5
+	firstClass    = 6
 )
 
 // The groups of arrays an element store tells apart (elementClasses):
@@ -522,7 +543,12 @@ func (k *factScratch) intern(key [2]uint64) int32 {
 // place is the place of base, a value's ID, and key, its tables grown to
 // hold it, the classes that kill it in.
 func (k *factScratch) place(base int, key uint64, in placeInfo) int32 {
-	pk := [2]uint64{uint64(base)<<32 | uint64(uint32(in.cls)), key}
+	return k.placeAt([2]uint64{uint64(base)<<32 | uint64(uint32(in.cls)), key}, in)
+}
+
+// placeAt is the place of key pk: place's, or a captured binding's
+// (bindingPlace).
+func (k *factScratch) placeAt(pk [2]uint64, in placeInfo) int32 {
 	at, ok := k.places.find(pk)
 	p := int32(len(k.info))
 	if ok {
@@ -867,11 +893,15 @@ func (k *factScratch) kills(v *Value, kill func(int32)) {
 		// A typed code's heap, which typed arrays may view.
 		kill(elementsClass)
 	case OpCellNumStore:
-		// A module's binding, in a cell no property's walk tells apart.
+		// A module's binding, in a cell no property's walk tells apart, and
+		// a captured binding, which any other's cell may be.
 		kill(fieldsClass)
+		kill(bindingsClass)
 	case OpPropWrite:
 		if v.Upvalue {
-			// A captured binding's cell, no object's.
+			// A captured binding's cell, no object's, which any other
+			// captured binding's may be: closures share their cells.
+			kill(bindingsClass)
 			return
 		}
 		if v.Global {
@@ -963,7 +993,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 				continue
 			}
 			switch v.Op {
-			case OpPropRead, OpPropCell, OpPropWrite, OpElemRead, OpElemCell, OpElemWrite, OpElemStore, OpBigElemWrite, OpLength:
+			case OpPropRead, OpPropCell, OpPropWrite, OpElemRead, OpElemCell, OpElemWrite, OpElemStore, OpBigElemWrite, OpLength, OpUpvalueCell:
 				places++
 				if readsCases(v) {
 					k.polyOps = append(k.polyOps, v)
@@ -1481,11 +1511,22 @@ func (k *factScratch) value(v *Value) {
 			}
 		}
 	}
+	if (v.Op == OpUnboxF64 || v.Op == OpNumberF64) && v.Args[0].Op == OpBoxF64 {
+		// A number a load found where a store boxed it (OpLoadCell's).
+		k.subst[v.ID] = v.Args[0].Args[0]
+		k.counts.Kinds++
+		return
+	}
 	if numbered(v.Op) {
 		k.number(v)
 		return
 	}
 	switch v.Op {
+	case OpUpvalueCell:
+		if p := k.bindingPlace(v); p >= 0 {
+			k.placeOf[v.ID] = p + 1
+		}
+		return
 	case OpLoadCell:
 		if p := k.placeOf[v.Args[0].ID] - 1; p >= 0 {
 			if x := k.tagged[p]; k.holds(p, x) {
@@ -1544,9 +1585,40 @@ func (k *factScratch) value(v *Value) {
 	k.kills(v, k.bump)
 	switch v.Op {
 	case OpPropWrite:
+		if v.Upvalue {
+			k.bindingStored(v)
+			break
+		}
 		k.added(v)
+	case OpCellNumStore:
+		k.bindingStored(v)
 	case OpElemWrite, OpElemStore:
 		k.stored(v)
+	}
+}
+
+// bindingBase is the base of the captured bindings' places, where no
+// value is.
+const bindingBase = math.MaxInt32 - 2
+
+// bindingPlace is the place of the captured binding whose cell v
+// (OpUpvalueCell) is, by what names it -- its index, whose cells (Aux),
+// the closure's cells' address of an inlined callee's -- or -1.
+func (k *factScratch) bindingPlace(v *Value) int32 {
+	if v.Index < 0 || v.Index >= 1<<30 || v.Aux < 0 || v.Aux > 2 {
+		return -1
+	}
+	pk := [2]uint64{uint64(bindingBase)<<32 | uint64(v.Index)<<2 | uint64(v.Aux), v.Const.Bits}
+	return k.placeAt(pk, placeInfo{cls: bindingsClass, wide: bindingsClass, index: memoryClass, all: memoryClass})
+}
+
+// bindingStored is what a write to a captured binding's cell knows after
+// it, its kills made: the binding is the value stored, a number's box of
+// OpCellNumStore's.
+func (k *factScratch) bindingStored(v *Value) {
+	if p := k.placeOf[v.Args[0].ID] - 1; p >= 0 && v.Args[0].Op == OpUpvalueCell {
+		k.setIn(factTagged, p, k.at(v.Args[1]))
+		k.counts.Stores++
 	}
 }
 
