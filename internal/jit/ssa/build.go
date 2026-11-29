@@ -2082,9 +2082,19 @@ func (b *builder) keyedRead(pc int) bool {
 // have been strings, or another primitive (PropertySite's Primitive), if
 // any.
 func (b *builder) stringProperty(pc int) (PropertySite, bool) {
+	s, ok := b.stringPropertyAt(pc)
+	if s == nil {
+		return PropertySite{}, false
+	}
+	return *s, ok
+}
+
+// stringPropertyAt is stringProperty's answer where the frame keeps it,
+// nil if pc is no reference read, as propertyAt is property's.
+func (b *builder) stringPropertyAt(pc int) (*PropertySite, bool) {
 	f, ok := b.fb.(StringFeedback)
 	if !ok || b.p.Code[pc].Op != ir.ReferenceRead {
-		return PropertySite{}, false
+		return nil, false
 	}
 	a := b.answer(pc)
 	if a.asked&askedString == 0 {
@@ -2092,7 +2102,7 @@ func (b *builder) stringProperty(pc int) (PropertySite, bool) {
 		a = b.answer(pc)
 		a.str, a.strOK, a.asked = s, ok && s.Shape != 0, a.asked|askedString
 	}
-	return a.str, a.strOK
+	return &a.str, a.strOK
 }
 
 // LiteralFeedback is Feedback that knows object literals' sites (Literal)
@@ -3610,15 +3620,15 @@ func (b *builder) unfed(pc int) bool {
 	if b.p.Code[pc].Private || b.host(pc) {
 		return false
 	}
-	if _, ok := b.stringProperty(pc); ok {
+	if _, ok := b.stringPropertyAt(pc); ok {
 		return false
 	}
-	site, ok := b.property(pc)
+	site, ok := b.propertyAt(pc)
 	return ok && unfedSite(site)
 }
 
 // unfedSite reports whether site knows nothing to make its operation with.
-func unfedSite(site PropertySite) bool {
+func unfedSite(site *PropertySite) bool {
 	return site.Shape == 0 && len(site.Cases) == 0 && site.Add == nil && len(site.Adds) == 0 && site.Holders[0].Object == 0 && !site.Megamorphic && !site.Scan
 }
 
@@ -4137,8 +4147,21 @@ type givenState struct {
 
 // property is the feedback for a property operation at pc, if any.
 func (b *builder) property(pc int) (PropertySite, bool) {
-	if op := b.p.Code[pc].Op; b.fb == nil || op != ir.PropertyRead && op != ir.PropertyWrite && op != ir.ReferenceRead {
+	s, ok := b.propertyAt(pc)
+	if s == nil {
 		return PropertySite{}, false
+	}
+	return *s, ok
+}
+
+// propertyAt is property's answer where the frame keeps it, nil if pc is
+// no property site, for what only reads it: an entry of the frame's
+// answers, which have room for each property site from the first ask
+// (answer), so that it stays where it is for the compile. Translation,
+// which may change the site's shape, takes property's copy.
+func (b *builder) propertyAt(pc int) (*PropertySite, bool) {
+	if op := b.p.Code[pc].Op; b.fb == nil || op != ir.PropertyRead && op != ir.PropertyWrite && op != ir.ReferenceRead {
+		return nil, false
 	}
 	a := b.answer(pc)
 	if a.asked&askedSite == 0 {
@@ -4146,7 +4169,7 @@ func (b *builder) property(pc int) (PropertySite, bool) {
 		a = b.answer(pc)
 		a.site, a.ok, a.asked = site, ok, a.asked|askedSite
 	}
-	return a.site, a.ok
+	return &a.site, a.ok
 }
 
 // host reports whether the instruction at pc is left to Go whole: it ends
@@ -4178,7 +4201,7 @@ func (b *builder) hostOf(pc int) bool {
 	case ir.Call:
 		return true
 	case ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead:
-		if _, ok := b.stringProperty(pc); ok {
+		if _, ok := b.stringPropertyAt(pc); ok {
 			return false
 		}
 		if _, ok := b.accessor(pc); ok {
@@ -4186,7 +4209,7 @@ func (b *builder) hostOf(pc int) bool {
 			// left to Go but where it is made natively.
 			return true
 		}
-		_, ok := b.property(pc)
+		_, ok := b.propertyAt(pc)
 		// Register code's private member Go reads or writes from native
 		// code where native code does not (whole), which goes on after it.
 		return !ok && !(b.p.Code[pc].Private && b.wholeAt(pc))
@@ -10489,7 +10512,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// receiver of a case the site did not compile had left native
 			// code, which taught the code nothing.
 			site, fed := b.property(pc)
-			objects := fed && !in.Private && !unfedSite(site)
+			objects := fed && !in.Private && !unfedSite(&site)
 			var cont *Block
 			for i := range len(s.PrimitiveCases) + 1 {
 				k := s
@@ -10545,7 +10568,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			blk.State.addUse()
 			break
 		}
-		if !in.Private && unfedSite(site) {
+		if !in.Private && unfedSite(&site) {
 			// A site that knows no shape deoptimizes, as V8's code does for
 			// insufficient feedback: the interpreter makes the operation,
 			// its cache learning the shape (unfed).

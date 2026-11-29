@@ -1886,7 +1886,9 @@ functions inlined at once, every one of them, the copy's checks of the
 call's function leading to its own copies, and the call made natively
 past them the copy's, its keep cell its own (`keepsApart`, which reads
 each block's frame and role before the blocks are numbered in their
-order). Optimize's rounds then
+order). What planning asks of a property answer it reads where the
+answer is kept (`propertyAt`); translation takes a copy of it
+(`property`), whose shape it may change. Optimize's rounds then
 replace each guard of one operand in the loop -- `indexedof`, `arrayof`,
 `objectof`, an unboxing -- with the copy's, which dominates it
 (`repeated`): NavierStokes' `lin_solve` makes no guard of its arrays or

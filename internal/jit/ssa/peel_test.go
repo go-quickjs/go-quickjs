@@ -25,7 +25,8 @@ func (f *peelPropertyFeedback) StringProperty(int) (PropertySite, bool) {
 }
 
 // Both turns of a peeled callee use one site's answers, including answers
-// first asked after the copy was planned. A copy of a copy shares them too.
+// first asked after the copy was planned. A copy of a copy shares them too,
+// and a change to the copy property gives leaves the answer kept as it is.
 func TestPeelSharesPropertyAnswers(t *testing.T) {
 	for _, first := range []string{"original", "copy"} {
 		t.Run(first, func(t *testing.T) {
@@ -40,8 +41,13 @@ func TestPeelSharesPropertyAnswers(t *testing.T) {
 			}
 			for _, x := range frames {
 				b.enter(x)
-				if s, ok := b.property(0); !ok || s.Shape != 0x10000 {
+				s, ok := b.property(0)
+				if !ok || s.Shape != 0x10000 {
 					t.Fatalf("property answer changed: %+v, %v", s, ok)
+				}
+				s.Shape = 0 // Translation may adjust its copy's shape.
+				if cached, ok := b.propertyAt(0); !ok || cached.Shape != 0x10000 {
+					t.Fatal("translation changed the shared property answer")
 				}
 				if _, ok := b.stringProperty(0); ok {
 					t.Fatal("a missing string property became known")

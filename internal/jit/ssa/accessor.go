@@ -31,7 +31,7 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	}
 	fr.asked[pc] = 1
 	var a *AccessorSite
-	if _, str := b.stringProperty(pc); str {
+	if _, str := b.stringPropertyAt(pc); str {
 		// Receivers that have been strings, whose method is read where
 		// String.prototype has it: the VM's word, which a string's read
 		// takes before an accessor's.
@@ -64,7 +64,7 @@ func (b *builder) megamorphicByGo(pc int) bool {
 	if in.Op != ir.PropertyRead && in.Op != ir.ReferenceRead || in.Private || b.cur != b.root || !b.goCalls() || b.originGoesOn(pc) {
 		return false
 	}
-	site, ok := b.property(pc)
+	site, ok := b.propertyAt(pc)
 	return ok && site.Megamorphic
 }
 
