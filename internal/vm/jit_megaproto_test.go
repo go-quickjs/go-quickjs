@@ -4,7 +4,10 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // jitMegaSetup makes receivers of more shapes than a read is compiled for
@@ -132,4 +135,106 @@ func TestJITMegamorphicPrototypes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The megamorphic cache's fills allocate nothing: an entry along a chain
+// -- a prototype's property, one none of them has, an addition -- is
+// written in place, its chain into one of its set's own (megaChains), as
+// V8's stub cache's entries are. Each fill had allocated its chain, before
+// the walk had even decided to fill: a megamorphic site meeting a new
+// prototype at each turn (Object.create({ x: j }), then o.y = 1) allocated
+// two at each, which the collector marked, object_create_fresh's 325 ns
+// become 467. More receivers than the cache's ways, of shapes of their
+// own, displace each other's entries, and every entry left still answers
+// along a chain no other entry of its set holds.
+func TestJITMegaFillAllocatesNothing(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	holdCollector(t)
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	const n = 3 * abi.MegaEntries
+	if _, err := r.Run(compileForTest(t, fmt.Sprintf(`
+		var before = [], after = []
+		for (let i = 0; i < %d; i++) {
+			const C = function () {}
+			C.prototype.x = i
+			before.push(new C())
+			const o = new C()
+			o.y = 1
+			after.push(o)
+		}`, n))); err != nil {
+		t.Fatal(err)
+	}
+	r.jitState()
+	if r.jit.mega == nil {
+		r.jit.mega = new(abi.MegaCache)
+	}
+	objs := func(name string) []*Object {
+		arr := r.global.getOwn(r.atoms.intern(name)).value()
+		out := make([]*Object, n)
+		for i := range out {
+			v, err := r.getValueProp(arr, Atom(atomIndexTag|uint32(i)))
+			if err != nil || !v.IsObject() {
+				t.Fatal(v, err)
+			}
+			out[i] = v.Object()
+		}
+		return out
+	}
+	before, after := objs("before"), objs("after")
+	x, y, none := r.atoms.intern("x"), r.atoms.intern("y"), r.atoms.intern("none")
+	fill := func() {
+		for i := range n {
+			r.jitMegaFillProto(before[i], x)
+			r.jitMegaFillProto(before[i], none)
+			r.jitMegaFillAdd(after[i], before[i].shape, y)
+		}
+	}
+	fill()
+	if got := testing.AllocsPerRun(5, fill); got != 0 {
+		t.Fatalf("%d fills allocated %v times", 3*n, got)
+	}
+	answered := 0
+	for i := n - 64; i < n; i++ {
+		if r.jit.megaAnswers(before[i], x) {
+			answered++
+		}
+	}
+	if answered < 32 {
+		t.Fatalf("%d of the last 64 receivers' reads answered: too few fills to test", answered)
+	}
+	chained, adds := 0, 0
+	for base := 0; base < abi.MegaEntries; base += abi.MegaWays {
+		set := r.jit.mega[base:][:abi.MegaWays]
+		for w, e := range set {
+			if e.Chain == nil {
+				continue
+			}
+			chained++
+			if e.Next != nil {
+				adds++
+			}
+			if !slices.Contains(chainAddrs(r.jit.megaChains[base:][:abi.MegaWays]), e.Chain) {
+				t.Fatalf("entry %d of set %d: a chain not of its set's own", w, base)
+			}
+			for _, o := range set[w+1:] {
+				if o.Chain == e.Chain {
+					t.Fatalf("set %d: two entries share a chain", base)
+				}
+			}
+		}
+	}
+	if chained != abi.MegaEntries || adds == 0 {
+		t.Fatalf("%d of %d entries along a chain, %d additions: the cache not filled with chains to test", chained, abi.MegaEntries, adds)
+	}
+}
+
+// chainAddrs is the addresses of chains' elements.
+func chainAddrs(chains []abi.MegaChain) []*abi.MegaChain {
+	out := make([]*abi.MegaChain, len(chains))
+	for i := range chains {
+		out[i] = &chains[i]
+	}
+	return out
 }

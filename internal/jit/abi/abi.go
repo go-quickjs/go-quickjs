@@ -294,8 +294,9 @@ type MegaEntry struct {
 
 // MegaChain is a prototype chain a MegaEntry was found along: the objects
 // from the receiver's prototype on, each with its shape, up to the one
-// that has the property, after which an Object of nil ends it. Its
-// address, held by the entry, is never another's.
+// that has the property, after which an Object of nil ends it. The VM
+// keeps one for each entry and writes it in place with its entry, as it
+// does the entry: native code reads both only between Go's fills.
 type MegaChain [MegaDepth + 1]MegaLink
 
 // MegaLink is a prototype of a MegaChain, with its shape.

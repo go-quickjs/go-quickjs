@@ -1239,6 +1239,12 @@ type jitState struct {
 	// context points to, as they do to mega (abi.MegaCache).
 	hintTable abi.HintTable
 	mega      *abi.MegaCache
+	// megaChains are the megamorphic cache's chains (abi.MegaChain), as
+	// many to a set as it has entries, beside them: an entry along a chain
+	// points to one of its set's, which megaPut writes in place, so that a
+	// fill allocates nothing, as V8's stub cache's entries are written in
+	// place. Made at the first entry with a chain.
+	megaChains *[abi.MegaEntries]abi.MegaChain
 	// charStrings are the runtime's strings of one character below 256, by
 	// code unit, which native code makes a string's elements and
 	// String.fromCharCode's of (abi.Context.CharStrings): the strings
@@ -1992,9 +1998,7 @@ func (s *jitState) flush() {
 		// kept its whole heap alive -- AWFY DeltaBlue's, 17 MB, through
 		// Havlak, every collection of which marked it again.
 		s.megaGC = g
-		if s.mega != nil {
-			clear(s.mega[:])
-		}
+		s.megaClear()
 	}
 	tick := s.flushNow()
 	if tick != s.jobsTick {

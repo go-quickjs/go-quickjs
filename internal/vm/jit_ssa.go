@@ -681,14 +681,20 @@ func (s *jitState) megaFill(o *Object, key Atom) {
 	}
 	// Remembered, so that it never changes, as any cache's shape.
 	remember(sh)
-	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: idx})
+	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: idx}, nil)
 }
 
 // megaPut puts n into its set of the megamorphic cache, first, the others
 // moved down: an entry of its shape and key replaced, or, with none, the
-// set's last let go.
-func (s *jitState) megaPut(n abi.MegaEntry) {
-	set := s.mega[abi.MegaSet(uintptr(n.Shape), n.Key):][:abi.MegaWays]
+// set's last let go. chain, if not nil, is n's chain, copied into a chain
+// of the set's own (megaChains) that no entry left in it points to, which
+// n then points to; the others' chains stay where they are. A fill so
+// allocates nothing but the chains' table, once: a megamorphic site that
+// meets a new prototype at each turn fills an entry at each, which had
+// allocated a chain at each, and the collector marked them.
+func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
+	base := abi.MegaSet(uintptr(n.Shape), n.Key)
+	set := s.mega[base:][:abi.MegaWays]
 	at := len(set) - 1
 	for w := range set {
 		if set[w].Shape == n.Shape && set[w].Key == n.Key {
@@ -696,8 +702,40 @@ func (s *jitState) megaPut(n abi.MegaEntry) {
 			break
 		}
 	}
+	gone := set[at].Chain
 	copy(set[1:at+1], set[:at])
+	if chain != nil {
+		if s.megaChains == nil {
+			s.megaChains = new([abi.MegaEntries]abi.MegaChain)
+		}
+		chains := s.megaChains[base:][:abi.MegaWays]
+	slots:
+		for w := range chains {
+			c := &chains[w]
+			for _, e := range set[1:] {
+				if e.Chain == c {
+					continue slots
+				}
+			}
+			*c, n.Chain = *chain, c
+			break
+		}
+	}
+	if gone != nil && gone != n.Chain {
+		// The chain of the entry let go keeps nothing alive.
+		*gone = abi.MegaChain{}
+	}
 	set[0] = n
+}
+
+// megaClear empties the megamorphic cache and its chains.
+func (s *jitState) megaClear() {
+	if s.mega != nil {
+		clear(s.mega[:])
+	}
+	if s.megaChains != nil {
+		clear(s.megaChains[:])
+	}
 }
 
 // megaAnswers reports whether the megamorphic cache answers a read of key
@@ -765,7 +803,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 		key.IsIndex() || synthesized(o.class, key) || o.findOwn(key) >= 0 {
 		return false
 	}
-	chain := new(abi.MegaChain)
+	var chain abi.MegaChain
 	n := 0
 	for p := o.proto(); p != nil; p = p.proto() {
 		if n == abi.MegaDepth || r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
@@ -784,7 +822,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 		for _, l := range chain[:n] {
 			remember((*shape)(l.Shape))
 		}
-		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Chain: chain, Key: uint32(key), Index: uint32(i)})
+		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(i)}, &chain)
 		return false
 	}
 	// On none of them: the read's value is undefined, the chain all of
@@ -795,7 +833,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 	for _, l := range chain[:n] {
 		remember((*shape)(l.Shape))
 	}
-	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Chain: chain, Key: uint32(key), Index: abi.MegaAbsent})
+	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: abi.MegaAbsent}, &chain)
 	return true
 }
 
@@ -818,7 +856,7 @@ func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 		key.IsIndex() || next.keys[from.n] != (propKey{key: key, flags: propDefault}) {
 		return
 	}
-	chain := new(abi.MegaChain)
+	var chain abi.MegaChain
 	n := 0
 	for p := o.proto(); p != nil; p = p.proto() {
 		if n == abi.MegaDepth || r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) ||
@@ -833,7 +871,7 @@ func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 	for _, l := range chain[:n] {
 		remember((*shape)(l.Shape))
 	}
-	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(from), Chain: chain, Key: uint32(key), Index: abi.MegaWritable | abi.MegaAbsent, Next: unsafe.Pointer(next)})
+	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(from), Key: uint32(key), Index: abi.MegaWritable | abi.MegaAbsent, Next: unsafe.Pointer(next)}, &chain)
 }
 
 // jitNumberMissed notes that the read at pc met a value that is not a

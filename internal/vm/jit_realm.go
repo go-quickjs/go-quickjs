@@ -37,9 +37,7 @@ func jitFlushRealms[_ any](s *jitState) {
 // again. Only code running natively reads those, as may be below a look at a
 // back edge.
 func jitLetRealmsGo[_ any](s *jitState) {
-	if s.mega != nil {
-		clear(s.mega[:])
-	}
+	s.megaClear()
 	if s.ctxTop != 0 {
 		return
 	}
