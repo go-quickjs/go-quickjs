@@ -138,7 +138,7 @@ func polySetProto[_ any](o, p *Object) bool {
 		}
 		var root *shape
 		if s := o.shape; s != nil && !s.unique && !s.loose && s.n == 0 && s.parent == nil &&
-			s.rootClass != ctorRootClass && s.tree == p.shape.tree {
+			s.rootClass != ctorRootClass && s.rootClass != emptyRootClass && s.tree == p.shape.tree {
 			// The root it was made of, a literal's say, grown by the slot:
 			// the objects of a site keep their own transitions, which the
 			// properties it then defines take (transition), rather than
@@ -150,6 +150,13 @@ func polySetProto[_ any](o, p *Object) bool {
 			}
 		}
 		if root == nil {
+			// Of the tree's layouts of such objects -- {} among them: the
+			// realm's root for {} is every {} site's, whose transitions
+			// are every such site's already, and its first is a key's, so
+			// the slot's had been a search of its other transitions each
+			// time, as Object.create's objects take this root at once
+			// (newPolyObject). The room is the object's as made, as V8's
+			// setPrototypeOf keeps a {}'s four in-object slots.
 			if root = polyRoot[struct{}](p.shape.tree); root == nil {
 				return false
 			}

@@ -313,3 +313,49 @@ func TestPolyProtoSharedClasses(t *testing.T) {
 		t.Fatalf("got %v, %v", v, err)
 	}
 }
+
+// {} given a prototype takes the tree's layout of objects whose prototype
+// is in their table (polyRoot), as Object.create's objects do, and keeps
+// the room it was made with, V8's four in-object slots: no transition
+// from the realm's root for {}, which every {} site shares and whose
+// first transition is a key's, so that the slot's had been a search of
+// its others at each setPrototypeOf (set_proto_fresh 361 to 452 ns).
+func TestEmptyLiteralSetProtoTakesPolyRoot(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `
+		var e = {}; e.first = 1
+		var a = Object.setPrototypeOf({}, {k: 1}); a.v = 1
+		var b = Object.setPrototypeOf({}, {k: 2}); b.v = 2
+		var c = Object.create({k: 3}); c.v = 3`)); err != nil {
+		t.Fatal(err)
+	}
+	root := globalObject(r, "e").shape.root()
+	if root.rootClass != emptyRootClass {
+		t.Fatalf("e's root is not the realm's root for {}")
+	}
+	edges := len(root.more)
+	if root.next != nil {
+		edges++
+	}
+	slot := shapeEdge{key: atomProtoSlot, flags: propPrivate}
+	if root.next != nil && root.nextEdge() == slot || root.more[slot] != nil || edges != 1 {
+		t.Errorf("the realm's root for {} has %d transitions, the prototype's slot among them %v; want 1, e's", edges,
+			root.next != nil && root.nextEdge() == slot || root.more[slot] != nil)
+	}
+	a, b, c := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "c")
+	if a.shape != b.shape || a.shape != c.shape || a.shape.parent != r.shapes.poly {
+		t.Errorf("a, b and c: shapes %p, %p and %p, a's from %p; want one layout, from the tree's %p", a.shape, b.shape, c.shape, a.shape.parent, r.shapes.poly)
+	}
+	for _, o := range []*Object{a, b} {
+		if o.flags&objPolyProto == 0 || o.flags&objInlineProps == 0 || o.valc != emptyLiteralRoom || o.valn != 2 {
+			t.Errorf("a {} given a prototype: poly %v, inline %v, room %d, %d values; want its prototype in its table and its room of %d", o.flags&objPolyProto != 0,
+				o.flags&objInlineProps != 0, o.valc, o.valn, emptyLiteralRoom)
+		}
+	}
+	v, err := r.Run(compileForTest(t, `[a.k, b.k, c.k, a.v, Object.getPrototypeOf(a) === Object.getPrototypeOf(b)].join()`))
+	if err != nil || v.String().Go() != "1,2,3,1,false" {
+		t.Fatalf("got %v, %v", v, err)
+	}
+}
