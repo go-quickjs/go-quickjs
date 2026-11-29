@@ -357,14 +357,22 @@ const (
 // receiver, if not an object, is made one, which Go does; LinkTail, one
 // that makes calls in tail position, whose frame they may give up
 // (Context.TailFrame); LinkNotGeneric, one a generic call does not make --
-// an arguments object, a generator's body; LinkArrow, an arrow, which a
-// generic call gives the this it captured (Encoding's FuncExtra), and
-// leaves to Go where it shares a derived constructor's binding.
+// a class's constructor, a getter's or a setter's, a generator's or an
+// async function's body, one that reads new.target or runs a direct eval;
+// LinkArrow, an arrow, which a generic call gives the this it captured
+// (Encoding's FuncExtra), and leaves to Go where it shares a derived
+// constructor's binding; LinkArgs, one that keeps its arguments -- reads
+// arguments, has a rest parameter, hands them on -- which a generic call
+// gives them and their count in its context (Context's Argc and Args), as
+// a call compiled for it does, and leaves to Go where they are more than
+// the context holds (MaxGoArgs). One byte holds them all, which amd64's
+// code tests where it is.
 const (
 	LinkCoerce = 1 << iota
 	LinkTail
 	LinkNotGeneric
 	LinkArrow
+	LinkArgs
 )
 
 // Offsets of Bounds' fields.

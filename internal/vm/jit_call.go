@@ -92,12 +92,15 @@ func (s *jitState) regLinkFor(e *jitRegEntry) *jitLink {
 // register code is c (abi.LinkCoerce...): what a generic call reads of a
 // function it has no site for (ssa.CallSite's Generic). LinkParams counts
 // the window's function and receiver. A function a generic call may not
-// make is one native callers do not call natively at a call compiled for it
-// either (jitRegCallable): a class's constructor, a getter's, a setter's;
-// one whose call is not its body, a generator's or an async function's; one
-// that keeps its arguments, or runs a direct eval; top-level code; and,
-// under WithNodeQuirks, a sloppy function, whose f.arguments reads
-// arguments past its parameters a native call does not keep.
+// make (abi.LinkNotGeneric) is one native callers do not call natively at
+// a call compiled for it either (jitRegCallable): a class's constructor, a
+// getter's, a setter's; one whose call is not its body, a generator's or an
+// async function's; one that reads new.target, or runs a direct eval;
+// top-level code; and, under WithNodeQuirks, a sloppy function, whose
+// f.arguments reads arguments past its parameters a native call does not
+// keep. One that keeps its arguments (abi.LinkArgs) a generic call makes
+// as a call compiled for it does (ssa.CallSite's FrameArgs): given them
+// and their count in its context, up to as many as it holds (jitRegTarget).
 func (r *Runtime) jitRegLinkFlags(cl *closure, c *regCode) uint64 {
 	fn := cl.fn
 	var f uint64
@@ -110,8 +113,11 @@ func (r *Runtime) jitRegLinkFlags(cl *closure, c *regCode) uint64 {
 	if fn.Kind == bytecode.KindArrow {
 		f |= abi.LinkArrow
 	}
+	if c.args {
+		f |= abi.LinkArgs
+	}
 	if fn.Kind != bytecode.KindNormal && fn.Kind != bytecode.KindArrow && fn.Kind != bytecode.KindMethod ||
-		!jitRegCalled(cl, c) || c.args || c.newTarget || fn.HasDirectEval || len(fn.EvalScopes) != 0 || r.nodeQuirks && !fn.Strict {
+		!jitRegCalled(cl, c) || c.newTarget || fn.HasDirectEval || len(fn.EvalScopes) != 0 || r.nodeQuirks && !fn.Strict {
 		f |= abi.LinkNotGeneric
 	}
 	return f

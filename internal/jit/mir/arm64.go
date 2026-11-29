@@ -3220,7 +3220,7 @@ func (c *a64Compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int,
 	c.a.Cbz(a64C, miss, true)
 	c.a.Store(a64Ctx, abi.OffCallLink, a64C)
 	c.a.Load(a64A, a64C, c.enc.LinkFlags)
-	c.movImm(a64B, abi.LinkNotGeneric)
+	c.movImm(a64B, genericMask(site))
 	c.a.Tst(a64A, a64B, true)
 	c.a.BCond(arm64.NE, miss)
 	// As amd64's: an arrow, given the this it captured.
@@ -3286,7 +3286,7 @@ func (c *a64Compiler) tableCheck(v *ssa.Value, site *ssa.CallSite, target int, c
 	c.a.Cbz(a64A, miss, true)
 	c.a.Store(a64Ctx, abi.OffCallLink, a64A)
 	c.a.Load(a64A, a64A, c.enc.LinkFlags)
-	c.movImm(a64C, abi.LinkNotGeneric|abi.LinkArrow|abi.LinkCoerce)
+	c.movImm(a64C, abi.LinkNotGeneric|abi.LinkArgs|abi.LinkArrow|abi.LinkCoerce)
 	c.a.Tst(a64A, a64C, true)
 	c.a.BCond(arm64.NE, miss)
 	c.a.Load(a64A, a64B, abi.OffTableClosure)
@@ -4849,15 +4849,32 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		setupGen := func() {
 			c.callFrame(locals, tmp)
 			if win && site.Forward {
-				// As amd64's (genWindowForward).
+				// As amd64's (genWindowForward), a callee that keeps its
+				// arguments given the frame's (frameArgsCopy).
 				c.genWindowForward(locals, calleeCtx, top, tmp, high2)
+				kept := c.a.NewLabel()
+				c.a.Load(top, a64CallLink, c.enc.LinkFlags)
+				c.a.TstImm(top, abi.LinkArgs, true)
+				c.a.BCond(arm64.EQ, kept)
+				c.a.Load(tmp, a64Ctx, abi.OffArgc)
+				c.frameArgsCopy(calleeCtx, tmp, top, high2)
+				c.a.Bind(kept)
 				c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 				c.a.Adr(a64CallRet, back)
 				return
 			}
 			if win {
-				// As amd64's (genWindowSetup).
+				// As amd64's (genWindowSetup), a callee that keeps its
+				// arguments given them from its window (windowArgsTo).
 				c.genWindowSetup(site, locals, calleeCtx, top, tmp, high2)
+				if genericMask(site)&abi.LinkArgs == 0 {
+					kept := c.a.NewLabel()
+					c.a.Load(top, a64CallLink, c.enc.LinkFlags)
+					c.a.TstImm(top, abi.LinkArgs, true)
+					c.a.BCond(arm64.EQ, kept)
+					c.windowArgsTo(site.Argc, locals, calleeCtx, top)
+					c.a.Bind(kept)
+				}
 				c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 				c.a.Adr(a64CallRet, back)
 				return
@@ -5314,22 +5331,7 @@ func (c *a64Compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx arm64.Reg) 
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
 	c.a.Load(n, a64Ctx, abi.OffArgc)
 	if t.FrameArgs {
-		c.a.Store(calleeCtx, abi.OffArgc, n)
-		loop, done := c.a.NewLabel(), c.a.NewLabel()
-		c.a.AddImm(a64A, a64Ctx, int64(abi.OffArgs), true)
-		c.a.AddImm(a64C, calleeCtx, int64(abi.OffArgs), true)
-		c.a.AddLsl(w, a64A, n, 4)
-		c.a.Bind(loop)
-		c.a.Cmp(a64A, w, true)
-		c.a.BCond(arm64.HS, done)
-		c.a.Load(x, a64A, 0)
-		c.a.Store(a64C, 0, x)
-		c.a.Load(x, a64A, 8)
-		c.a.Store(a64C, 8, x)
-		c.a.AddImm(a64A, a64A, 16, true)
-		c.a.AddImm(a64C, a64C, 16, true)
-		c.a.B(loop)
-		c.a.Bind(done)
+		c.frameArgsCopy(calleeCtx, n, w, x)
 	}
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {
 		at := int32(i) * vs
@@ -5550,6 +5552,28 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 	c.a.Store(ctx, abi.OffFunction, a)
 }
 
+// frameArgsCopy is amd64's: the frame's arguments its context holds, n of
+// them, and their count, to the callee's context, calleeCtx. It uses w, x,
+// a64A and a64C.
+func (c *a64Compiler) frameArgsCopy(calleeCtx, n, w, x arm64.Reg) {
+	c.a.Store(calleeCtx, abi.OffArgc, n)
+	loop, done := c.a.NewLabel(), c.a.NewLabel()
+	c.a.AddImm(a64A, a64Ctx, int64(abi.OffArgs), true)
+	c.a.AddImm(a64C, calleeCtx, int64(abi.OffArgs), true)
+	c.a.AddLsl(w, a64A, n, 4)
+	c.a.Bind(loop)
+	c.a.Cmp(a64A, w, true)
+	c.a.BCond(arm64.HS, done)
+	c.a.Load(x, a64A, 0)
+	c.a.Store(a64C, 0, x)
+	c.a.Load(x, a64A, 8)
+	c.a.Store(a64C, 8, x)
+	c.a.AddImm(a64A, a64A, 16, true)
+	c.a.AddImm(a64C, a64C, 16, true)
+	c.a.B(loop)
+	c.a.Bind(done)
+}
+
 // windowForward is amd64's: register code's f.apply(x, arguments), its
 // callee's parameters the frame's arguments. It uses registers 6 to 8,
 // a64A and a64C.
@@ -5574,10 +5598,15 @@ func (c *a64Compiler) windowForward(t *ssa.CallSite, locals, ctx arm64.Reg) {
 // windowArgs is amd64's: a register callee that keeps its arguments
 // given them in its context, ctx, from its window at locals. It uses a.
 func (c *a64Compiler) windowArgs(t *ssa.CallSite, locals, ctx, a arm64.Reg) {
+	c.nextCtx(ctx)
+	c.windowArgsTo(windowArgc(t), locals, ctx, a)
+}
+
+// windowArgsTo is amd64's: windowArgs of argc arguments, the callee's
+// context in ctx already.
+func (c *a64Compiler) windowArgsTo(argc int, locals, ctx, a arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
-	c.nextCtx(ctx)
-	argc := windowArgc(t)
 	c.movImm(a, uint64(argc))
 	c.a.Store(ctx, abi.OffArgc, a)
 	for i := range argc {
@@ -5590,8 +5619,8 @@ func (c *a64Compiler) windowArgs(t *ssa.CallSite, locals, ctx, a arm64.Reg) {
 }
 
 // genWindowSetup is amd64's: a generic call's of register code, its
-// callee's window at locals, its link in a64CallLink. It uses ctx, a, b
-// and u.
+// callee's window at locals, its link in a64CallLink. It leaves the
+// callee's context in ctx; it uses a, b and u.
 func (c *a64Compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b, u arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	loop, filled := c.a.NewLabel(), c.a.NewLabel()
@@ -5639,7 +5668,8 @@ func (c *a64Compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b, u ar
 
 // genWindowForward is amd64's: a generic call's f.apply(x, arguments), its
 // parameters the frame's arguments, read from its context's Args, as its
-// link says. It uses ctx, a, b, u and a64A.
+// link says. It leaves the callee's context in ctx; it uses a, b, u and
+// a64A.
 func (c *a64Compiler) genWindowForward(locals, ctx, a, b, u arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))

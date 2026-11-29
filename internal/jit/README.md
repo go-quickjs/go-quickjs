@@ -3497,9 +3497,19 @@ its parameters, as many as its link says, the frame's arguments
 (`mir`'s `genWindowForward`), as V8's `CallForwardVarargs` of a target
 its feedback has not seen goes through the generic `Call` builtin -- each
 initialize past its four had been Go's, Class.create's forwarder in
-RayTrace calling Go some 100 times a run. Any other f -- a function a
-generic call does not make, one with no code yet, more arguments than the
-context holds -- is Go's
+RayTrace calling Go some 100 times a run; and a function that keeps its
+arguments (its link's `abi.LinkArgs`) all of them and their count in its
+context, copied from the forwarding frame's (`mir`'s `frameArgsCopy`), as
+a call compiled for it is given them (`FrameArgs`), so that its reads of
+them are answered as at any native call -- as V8's `Call` makes any
+function, whose code builds its arguments object or rest parameter from
+the arguments its caller pushed and their count
+(`EmitFastNewSloppyArguments` and its kin, through
+`GetFrameWithArgumentsInfo`). Such a function, met before it had code,
+was past the targets the forward had settled on for good: Go's at every
+call, whichever order a program met its functions in. Any other f -- a
+function a generic call does not make, one with no code yet, more
+arguments than the context holds -- is Go's
 from native code (`jitRegForwardMade`), from the arguments in the context:
 `Array.apply(null, arguments)` without a frame (`jitForwardPlain`). A method
 call of the realm's `Function.prototype.call`, `G.call(x, ...)` --
@@ -3519,9 +3529,15 @@ through the code the function points to (`ssa.CallSite`'s `Generic`, `mir`'s
 `genericCheck` and `genWindowSetup`): a closure of the caller's environment
 and realm whose template's hint names its function's register link
 (`regHint`, `abi.HintTable`), whose link's flags let a generic call make it
-(`jitRegLinkFlags`); the window's parameters past the arguments, the link's
-`LinkParams` says how many, made undefined, a plain call's receiver
-undefined, an arrow's its captured this. Such a callee is
+(`jitRegLinkFlags`, `mir`'s `genericMask`); the window's parameters past
+the arguments, the link's `LinkParams` says how many, made undefined, a
+plain call's receiver undefined, an arrow's its captured this; and, for a
+function that keeps its arguments (`abi.LinkArgs`), the call's arguments,
+read back from the window, and their count written to its context, as a
+call compiled for it writes them (`windowArgsTo`) -- unless they are more
+than the context holds, where the call leaves it to Go. Whether to is the
+link's flag, one byte, which amd64's code tests where it is: a function
+that keeps none pays that test and its branch. Such a callee is
 given a link and compiled for native callers at the first call Go makes of
 it past the call's targets; one with no code is Go's call. A call that met,
 at an exit, a function native callers never call -- a built-in, a bound

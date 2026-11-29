@@ -4809,6 +4809,22 @@ func pushGrows(t *ssa.CallSite, enc abi.Encoding) bool {
 	return t.Argc >= 1 && 2+t.Argc <= abi.MaxGoArgs && enc.LeafFast != 0
 }
 
+// genericMask is the link flags that have a generic call of site
+// (ssa.CallSite's Generic) leave the function it finds to Go
+// (genericCheck): one a generic call does not make (abi.LinkNotGeneric),
+// and one that keeps its arguments (abi.LinkArgs) where the call cannot
+// give them to it in its context -- a call that is not register code's,
+// which writes no window to copy them from, or one of more arguments than
+// the context holds. A forwarding call's arguments are its frame's, which
+// its context holds (its checks of their count).
+func genericMask(site *ssa.CallSite) uint64 {
+	m := uint64(abi.LinkNotGeneric)
+	if site.Window == 0 || !site.Forward && site.Argc > abi.MaxGoArgs {
+		m |= abi.LinkArgs
+	}
+	return m
+}
+
 // windowCallees is, for register code's native call of sites (ssa.CallSite's
 // Window) that leaves its function out of its callee's window, the
 // function object each site's checks find, 0 for one checked by its code

@@ -2434,15 +2434,33 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		setupGen := func() {
 			c.callFrame(locals, frameInX)
 			if win && site.Forward {
-				// f.apply(x, arguments)'s (genWindowForward).
+				// f.apply(x, arguments)'s (genWindowForward); a callee that
+				// keeps its arguments given the frame's, as a call compiled
+				// for it gives them (forwardArgs).
 				c.genWindowForward(locals, calleeCtx, top, tmp)
+				kept := c.a.NewLabel()
+				c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
+				c.a.Jcc(amd64.CondE, kept)
+				c.a.Load(tmp, regCtx, abi.OffArgc)
+				c.frameArgsCopy(calleeCtx, tmp, top, high2)
+				c.a.Bind(kept)
 				c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 				c.a.LeaLabel(callRet, back)
 				return
 			}
 			if win {
-				// Register code's (genWindowSetup).
+				// Register code's (genWindowSetup); a callee that keeps its
+				// arguments given them from its window, as a call compiled
+				// for it gives them (windowArgs), where genericMask lets
+				// such a callee through.
 				c.genWindowSetup(site, locals, calleeCtx, top, tmp)
+				if genericMask(site)&abi.LinkArgs == 0 {
+					kept := c.a.NewLabel()
+					c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
+					c.a.Jcc(amd64.CondE, kept)
+					c.windowArgsTo(site.Argc, locals, calleeCtx, top)
+					c.a.Bind(kept)
+				}
 				c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 				c.a.LeaLabel(callRet, back)
 				return
@@ -6425,10 +6443,10 @@ func (c *compiler) arrowBound(ref, extra amd64.Reg, miss, done amd64.Label) {
 // in scratchC, make it through the function's link (ssa.CallSite's
 // Generic): the callee a closure of the caller's environment and realm,
 // whose hint names a slot of the hint table (abi.HintTable) holding its
-// function and its link, a function a generic call makes -- and, if it
-// coerces its receiver, a method call's receiver an object -- with room in
-// the VM's stack for its frame. Then it is the call's target, past its
-// sites; otherwise it goes to miss, where Go makes the call.
+// function and its link, a function a generic call makes (genericMask) --
+// and, if it coerces its receiver, a method call's receiver an object --
+// with room in the VM's stack for its frame. Then it is the call's target,
+// past its sites; otherwise it goes to miss, where Go makes the call.
 func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, checked, miss amd64.Label) {
 	c.a.Store(regCtx, abi.OffCallCallee, scratchC)
 	c.objectData(scratchB, scratchC, scratchC, c.enc.FuncData, guardLabel(c, miss))
@@ -6477,7 +6495,7 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 	c.a.Store(regCtx, abi.OffCallLink, scratchC)
 	c.a.Load(scratchA, scratchC, c.enc.LinkFlags)
 	c.a.MovRR(scratchB, scratchA)
-	c.a.OpImm(amd64.And, scratchB, abi.LinkNotGeneric, true)
+	c.a.OpImm(amd64.And, scratchB, int32(genericMask(site)), true)
 	c.a.Jcc(amd64.CondNE, miss)
 	// An arrow, given the this it captured (CallThis), as a call of one the
 	// VM has seen gives it (arrowThis): one that shares a derived
@@ -6552,7 +6570,7 @@ func (c *compiler) tableCheck(v *ssa.Value, site *ssa.CallSite, target int, chec
 	c.a.Jcc(amd64.CondE, miss)
 	c.a.Store(regCtx, abi.OffCallLink, scratchA)
 	c.a.Load(scratchA, scratchA, c.enc.LinkFlags)
-	c.a.OpImm(amd64.And, scratchA, abi.LinkNotGeneric|abi.LinkArrow|abi.LinkCoerce, true)
+	c.a.OpImm(amd64.And, scratchA, abi.LinkNotGeneric|abi.LinkArgs|abi.LinkArrow|abi.LinkCoerce, true)
 	c.a.Jcc(amd64.CondNE, miss)
 	c.a.Load(scratchA, scratchB, abi.OffTableClosure)
 	c.a.Store(regCtx, abi.OffCallClosure, scratchA)
@@ -6973,24 +6991,7 @@ func (c *compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx amd64.Reg) {
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
 	c.a.Load(n, regCtx, abi.OffArgc)
 	if t.FrameArgs {
-		c.a.Store(calleeCtx, abi.OffArgc, n)
-		loop, done := c.a.NewLabel(), c.a.NewLabel()
-		c.a.Lea(scratchA, regCtx, abi.OffArgs)
-		c.a.Lea(scratchC, calleeCtx, abi.OffArgs)
-		c.a.MovRR(w, n)
-		c.a.ShiftImm(amd64.Shl, w, 4, true)
-		c.a.Op(amd64.Add, w, scratchA, true)
-		c.a.Bind(loop)
-		c.a.Op(amd64.Cmp, scratchA, w, true)
-		c.a.Jcc(amd64.CondAE, done)
-		c.a.Load(x, scratchA, 0)
-		c.a.Store(scratchC, 0, x)
-		c.a.Load(x, scratchA, 8)
-		c.a.Store(scratchC, 8, x)
-		c.a.OpImm(amd64.Add, scratchA, 16, true)
-		c.a.OpImm(amd64.Add, scratchC, 16, true)
-		c.a.Jmp(loop)
-		c.a.Bind(done)
+		c.frameArgsCopy(calleeCtx, n, w, x)
 	}
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {
 		at := int32(i) * vs
@@ -7010,6 +7011,31 @@ func (c *compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx amd64.Reg) {
 		c.storeImm(locals, at+c.enc.RefOffset, 0, w)
 		c.a.Bind(next)
 	}
+}
+
+// frameArgsCopy gives the callee's context, calleeCtx, the frame's
+// arguments its own context holds (abi.Context's Args), n of them, and
+// their count: plain stores, as forwardArgs' are. It uses w, x, scratchA
+// and scratchC.
+func (c *compiler) frameArgsCopy(calleeCtx, n, w, x amd64.Reg) {
+	c.a.Store(calleeCtx, abi.OffArgc, n)
+	loop, done := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Lea(scratchA, regCtx, abi.OffArgs)
+	c.a.Lea(scratchC, calleeCtx, abi.OffArgs)
+	c.a.MovRR(w, n)
+	c.a.ShiftImm(amd64.Shl, w, 4, true)
+	c.a.Op(amd64.Add, w, scratchA, true)
+	c.a.Bind(loop)
+	c.a.Op(amd64.Cmp, scratchA, w, true)
+	c.a.Jcc(amd64.CondAE, done)
+	c.a.Load(x, scratchA, 0)
+	c.a.Store(scratchC, 0, x)
+	c.a.Load(x, scratchA, 8)
+	c.a.Store(scratchC, 8, x)
+	c.a.OpImm(amd64.Add, scratchA, 16, true)
+	c.a.OpImm(amd64.Add, scratchC, 16, true)
+	c.a.Jmp(loop)
+	c.a.Bind(done)
 }
 
 // viaGuards checks a call through Function.prototype.call, whose callee was
@@ -7514,10 +7540,15 @@ func (c *compiler) windowForward(t *ssa.CallSite, locals, ctx amd64.Reg) {
 // collector marking or not, of what the VM's stack holds as long as the
 // callee runs. It uses a.
 func (c *compiler) windowArgs(t *ssa.CallSite, locals, ctx, a amd64.Reg) {
+	c.nextCtx(ctx)
+	c.windowArgsTo(windowArgc(t), locals, ctx, a)
+}
+
+// windowArgsTo is windowArgs of argc arguments, the callee's context in
+// ctx already.
+func (c *compiler) windowArgsTo(argc int, locals, ctx, a amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
-	c.nextCtx(ctx)
-	argc := windowArgc(t)
 	c.storeImm(ctx, abi.OffArgc, uint64(argc), a)
 	for i := range argc {
 		at := abi.OffArgs + int32(i)*int32(unsafe.Sizeof(abi.GoArg{}))
@@ -7536,7 +7567,8 @@ func (c *compiler) windowArgs(t *ssa.CallSite, locals, ctx, a amd64.Reg) {
 // (CallThis, which genericCheck found), or, for a plain call, undefined in
 // its receiver's register (genericCheck leaves a function that coerces it
 // to Go); and whether its calls in tail position may give its frame up
-// (abi.LinkTail, Context's TailFrame). It uses ctx, a and b.
+// (abi.LinkTail, Context's TailFrame). It leaves the callee's context in
+// ctx; it uses a and b.
 func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	loop, filled := c.a.NewLabel(), c.a.NewLabel()
@@ -7588,10 +7620,9 @@ func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Re
 // Args, undefined past them; whether its calls in tail position may give
 // its frame up; an arrow's receiver the this it captured -- as V8's
 // CallForwardVarargs of a function its feedback has not seen copies its
-// caller's arguments to its frame and calls it through the generic Call. A
-// function that keeps its arguments is none a generic call makes
-// (abi.LinkNotGeneric). Plain stores, as forwardArgs' are. It uses ctx, a,
-// b and scratchA.
+// caller's arguments to its frame and calls it through the generic Call.
+// Plain stores, as forwardArgs' are. It leaves the callee's context in
+// ctx; it uses a, b and scratchA.
 func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
