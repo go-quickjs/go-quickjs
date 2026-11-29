@@ -163,6 +163,7 @@ func jitRegShape(f *ssa.Func, p *ir.Program, cl *closure, c *regCode) map[uint32
 		f.ThisSlot = p.UpvalueBase + p.Upvalues
 	}
 	f.Params, f.StartOnly = p.ParamBase+p.Params, false
+	f.ParamsHome = p.ParamsHome && p.ParamBase == 2 && p.Kinds == nil
 	// Its bindings undefined at its call entry, as the interpreter's call
 	// makes them, not its temporaries: each a pair of stores at every
 	// call, ten of them a call of fib's.

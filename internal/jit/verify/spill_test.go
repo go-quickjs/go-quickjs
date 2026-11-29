@@ -65,7 +65,8 @@ func floatSlotAccess(in x86asm.Inst) bool {
 // The allocation spills, of the intervals that vie for a register, the one
 // whose slot costs least for what it gives up (mir's allocate): here the
 // parameters, read once after the loop, not the loop's sums and counter,
-// read and written every turn. Compiled with no feedback, as each lowering
+// read and written every turn -- each read from its own slot where it is
+// used, stored nowhere (homeParams). Compiled with no feedback, as each lowering
 // makes it, the function's numbers are floats, and the parameters go round
 // the loop as phis of their own, beside the sums, in fourteen registers.
 // Spilling whichever ended last, the allocation had put three of the sums
@@ -104,6 +105,24 @@ func TestMirSpillsWhatTheLoopDoesNotRead(t *testing.T) {
 			}
 			locs := " " + mc.Locations()
 			spilled := strings.Count(locs, "spill")
+			// A parameter spilled is read from its own slot again where it
+			// is used (mir's homeParams): an entry's load with no location,
+			// which an operand reads.
+			read := map[*ssa.Value]bool{}
+			for _, b := range f.Blocks {
+				for _, v := range b.Values {
+					for _, a := range v.Args {
+						read[a] = true
+					}
+				}
+			}
+			for _, b := range f.Blocks {
+				for _, v := range b.Values {
+					if v.Op == ssa.OpLoadSlot && v.Aux >= 2 && v.Aux < f.Params && read[v] && strings.Contains(locs, fmt.Sprintf(" %v:lazy", v)) {
+						spilled++
+					}
+				}
+			}
 			if spilled == 0 {
 				t.Fatalf("%s (%d): nothing spilled, the test asks for too few registers: %s", src, i, locs)
 			}

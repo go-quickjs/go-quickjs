@@ -31,6 +31,10 @@ type core struct {
 	// and boxes used only by frame states and returns, which are
 	// rematerialized where needed. lazy, locs and hasLoc are by value ID.
 	lazy []bool
+	// stateOther marks, by value ID, an entry's load of a slot that a
+	// frame state names at another slot (findLazy): its slot alone does
+	// not hold it for every exit (homeParams).
+	stateOther []bool
 	// fused values are computed by the branch that ends their block, as a
 	// compare and a conditional jump, rather than where they are, as a
 	// boolean (findFused). Each is lazy too.
@@ -782,8 +786,53 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 	if err := c.allocate(); err != nil {
 		return nil, err
 	}
+	c.homeParams()
 	c.lap(PhaseSaves)
 	return c, nil
+}
+
+// homeParams reads each spilled entry's load of a parameter from its slot
+// where it is used, as findLazy's loads that only frame states name are
+// (materialize), rather than store it to its spill slot at the entry and
+// load it from there: in code whose parameters' slots hold their values
+// throughout (ssa.Func's ParamsHome), a load no frame state names at
+// another slot (stateOther) -- an exit leaves its slot as it is -- and no
+// phi takes or is, spilled whole, not split. V8's register allocator gives
+// a parameter's live range its incoming stack slot as its spill operand
+// (ConstraintBuilder), so that spilling it stores nothing. Each such
+// parameter had been a store at every entry: Octane's compiles spill
+// 1,634 of them.
+func (c *core) homeParams() {
+	f := c.f
+	if !f.ParamsHome || f.Kinds != nil || f.GenEntry {
+		return
+	}
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ssa.OpPhi {
+				for _, a := range v.Args {
+					if a.Op == ssa.OpLoadSlot {
+						// Taken by a phi: its spill slot may be the phi's.
+						c.stateOther[a.ID] = true
+					}
+				}
+			}
+		}
+	}
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != ssa.OpLoadSlot || v.Aux < 2 || v.Aux >= f.Params || c.captured(v.Aux) || c.isLazy(v) || c.stateOther[v.ID] || isFloat(v) {
+				continue
+			}
+			if l, ok := c.loc(v); !ok || l.reg >= 0 || l.spill < 0 {
+				continue
+			}
+			if _, _, split := c.split(v); split {
+				continue
+			}
+			c.lazy[v.ID] = true
+		}
+	}
 }
 
 // keepRunAt marks keep v, b's i'th value, if it is the first or the last
@@ -1039,7 +1088,9 @@ func (c *core) layout() {
 func (c *core) findLazy() error {
 	f := c.f
 	n := f.NumValues()
-	used := c.bools(n)  // by an argument, a control or a phi
+	used := c.bools(n) // by an argument, a control or a phi
+	stateOther := c.bools(n)
+	c.stateOther = stateOther
 	byPhi := c.bools(n) // by a phi
 	// A slot loaded at an entry and named only by frame states for that same
 	// slot needs no register: an exit leaves that slot as it is.
@@ -1138,6 +1189,7 @@ func (c *core) findLazy() error {
 			uses[v.ID] += k
 			if !(v.Op == ssa.OpLoadSlot && v.Aux == i) {
 				elsewhere[v.ID] = true
+				stateOther[v.ID] = true
 			}
 		}
 	})

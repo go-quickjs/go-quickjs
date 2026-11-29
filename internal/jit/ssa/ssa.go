@@ -1227,6 +1227,11 @@ type Func struct {
 	// to it.
 	Params    int
 	StartOnly bool
+	// ParamsHome says the parameters' slots, from 2 to Params, hold their
+	// values throughout (ir.Program's ParamsHome): a spilled load of one
+	// at an entry is read from its slot again where it is used, stored
+	// nowhere (mir's homeParams).
+	ParamsHome bool
 	// InitEnd, where not 0, ends the locals past Params the code's entry
 	// makes undefined: register code's bindings (bytecode.RegCode's
 	// Inits), which the interpreter's call makes undefined, before its

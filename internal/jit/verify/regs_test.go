@@ -69,6 +69,7 @@ func regShape(f *ssa.Func, p *ir.Program) {
 	}
 	f.Scratch = p.Locals - base
 	f.Params, f.StartOnly = p.ParamBase+p.Params, false
+	f.ParamsHome = p.ParamsHome && p.ParamBase == 2 && p.Kinds == nil
 	f.InitEnd = f.Params
 	if rc := regCodes[p]; rc != nil {
 		f.InitEnd += rc.Inits

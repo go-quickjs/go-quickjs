@@ -3203,7 +3203,16 @@ once and few slots are free between a group's members -- 199 to 269 in
 one of `TestSSANativeHighPressure`'s random programs -- and those past
 the context's own are in its `SpillMore` (below), which those tests give
 their contexts as the vm does. Spilled, an interval is in its slot whole:
-stored where it is made, loaded at each use.
+stored where it is made, loaded at each use. But for an entry's load of a
+parameter, in code whose parameters' slots hold their values for its
+whole run -- none assigned, no sloppy arguments object aliasing them, no
+closure capturing one, no generator's or async function's frame restored
+over them (`ir.Program`'s `ParamsHome`) -- which no frame state names at
+another slot and no phi takes: spilled, it is read from the parameter's
+own slot where it is used, as an entry's load the frame states alone name
+is (`homeParams`, `materialize`), and stored nowhere, as V8's allocator
+spills a parameter to its incoming stack slot. Octane's compiles had
+stored 1,634 parameters at their entries so.
 
 A slot asks less of its values than a register does: only that no two
 are live at once, where an interval spans every position from a value's

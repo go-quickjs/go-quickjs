@@ -849,6 +849,14 @@ type Program struct {
 	// one Go enters -- no native caller's.
 	PrologueArgs, PrologueStart, PrologueEnd int
 	PrologueFrameOnly                        bool
+	// ParamsHome says the parameters' slots hold the call's arguments for
+	// as long as the code runs: no instruction writes one -- an
+	// assignment, an update, a prologue's binding -- and nothing else may,
+	// no sloppy arguments object aliasing them, no direct eval, no closure
+	// capturing one, no generator's or async function's frame restored
+	// over them. A spilled entry's load of one is read back from its slot
+	// (mir's homeParams), as V8 spills a parameter to its own stack slot.
+	ParamsHome bool
 	// FrameArgs marks code that reads its call's arguments from the frame
 	// of the VM's -- a rest parameter's, the arguments object's, a
 	// prologue's -- which a call in tail position that jumps to the code's
