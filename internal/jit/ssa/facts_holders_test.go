@@ -1,0 +1,102 @@
+package ssa
+
+import "testing"
+
+// A holder read checks its object's shape and each holder's (Holders);
+// one whose object and holders are known to be of those shapes checks
+// nothing, its cell the one found before and the value there the one read
+// before, until something changes a holder's shape -- a transition from
+// it, a call -- or writes the cell -- a write to the prototype's property,
+// as to any object of its shape.
+func TestFactsHolders(t *testing.T) {
+	const (
+		proto  = 0x7000 // the prototype's address
+		pshape = 0x8000 // its shape
+	)
+	// read is a read of o's method through the prototype, in block i: its
+	// cell, and the value there.
+	read := func(c loadsCase, i int, o *Value) (*Value, *Value) {
+		cell := c.prop(i, OpPropCell, Source, o, shape1, 2)
+		cell.IC = &InlineCache{Holders: &HolderChain{Holders: [2]Holder{{Object: proto, Shape: pshape}}}}
+		return cell, c.f.newValue(c.blocks[i], OpLoadCell, Tagged, cell)
+	}
+	t.Run("found again", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		cell, x := read(c, 0, o)
+		cell2, y := read(c, 0, o)
+		own := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.want[own] = true
+		u, w := c.use(0, y), c.use(0, cell2)
+		c.run(map[*Value]*Value{u: x, w: cell})
+		if !own.Known {
+			t.Errorf("an own read after the holder read checks its shape again")
+		}
+		if c.f.FactCounts.Holders != 1 || c.f.FactCounts.HolderChecks != 1 {
+			t.Errorf("counts %+v, want one holder read known and one checking", c.f.FactCounts)
+		}
+	})
+	t.Run("the prototype written", func(t *testing.T) {
+		// A write of the prototype's property, through any object of its
+		// shape: the cell is the one found before, its value not.
+		c := newLoadsCase(t, 1)
+		o, p := c.obj(0), c.obj(0)
+		cell, _ := read(c, 0, o)
+		c.prop(0, OpPropWrite, None, p, pshape, 2, c.box(0, c.num(0)))
+		cell2, y := read(c, 0, o)
+		u, w := c.use(0, y), c.use(0, cell2)
+		c.run(map[*Value]*Value{u: y, w: cell})
+	})
+	t.Run("another property of the prototype written", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o, p := c.obj(0), c.obj(0)
+		_, x := read(c, 0, o)
+		c.prop(0, OpPropWrite, None, p, pshape, 3, c.box(0, c.num(0)))
+		_, y := read(c, 0, o)
+		c.run(map[*Value]*Value{c.use(0, y): x})
+	})
+	t.Run("a transition of the prototype", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o, p := c.obj(0), c.obj(0)
+		read(c, 0, o)
+		c.add(0, p, pshape, pshape+0x100)
+		cell2, y := read(c, 0, o)
+		c.run(map[*Value]*Value{c.use(0, y): y, c.use(0, cell2): cell2})
+		if cell2.Known {
+			t.Errorf("a read after its holder's transition checks nothing")
+		}
+	})
+	t.Run("a call", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		read(c, 0, o)
+		c.call(0, GoCall)
+		cell2, y := read(c, 0, o)
+		c.run(map[*Value]*Value{c.use(0, y): y, c.use(0, cell2): cell2})
+		if cell2.Known {
+			t.Errorf("a read after a call checks nothing")
+		}
+	})
+	t.Run("an own read first", func(t *testing.T) {
+		// The object's shape known from an own read, the holder's not: the
+		// read checks.
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		cell, _ := read(c, 0, o)
+		c.run(nil)
+		if cell.Known {
+			t.Errorf("a holder read whose holder no read checked checks nothing")
+		}
+	})
+	t.Run("across a merge", func(t *testing.T) {
+		// 0 -> 1, 2 -> 3: a call in one arm.
+		c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{0, 2}, [2]int{1, 3}, [2]int{2, 3})
+		o := c.obj(0)
+		cell, x := read(c, 0, o)
+		cellArm, yArm := read(c, 2, o)
+		c.call(1, GoCall)
+		cell3, y3 := read(c, 3, o)
+		c.run(map[*Value]*Value{c.use(2, yArm): x, c.use(2, cellArm): cell, c.use(3, y3): y3, c.use(3, cell3): cell3})
+	})
+}

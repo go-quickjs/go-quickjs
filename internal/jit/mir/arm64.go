@@ -9166,6 +9166,22 @@ func (c *a64Compiler) holder(v *ssa.Value, guard a64Guard) {
 	if v.Holders() != nil {
 		first = *v.Holders()
 	}
+	if v.Known {
+		// As amd64's: the receiver and each holder known to be of the
+		// shapes the read names, the last holder's table.
+		var last ssa.Holder
+		for i := 0; ; i++ {
+			x, ok := first.At(i)
+			if !ok {
+				break
+			}
+			last = x
+		}
+		c.movImm(a64A, uint64(last.Object))
+		c.a.Load(a64A, a64A, c.enc.ObjectProps)
+		c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
+		return
+	}
 	cases := v.Cases()
 	// As amd64's: at a megamorphic site, a receiver of a shape not among
 	// the cases has its own table searched, and so does one whose

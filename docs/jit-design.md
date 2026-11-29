@@ -2127,202 +2127,25 @@ compile headroom.
   a key, and allocations killing nothing: loads found again RayTrace 54
   to 57, Box2D 1,011 to 1,021, shape checks known RayTrace 167 to 171,
   Box2D 2,421 to 2,430, the rest level, as the element reads of the
-  gate's suites have no fact a store had killed; not yet timed.
-  Then the code for a loop inside another leaves at the header of each
-  loop around it, where the frame goes on in code for that loop, as Maglev's
-  code for on-stack replacement leaves at an outer `JumpLoop`: each code's
-  header is its outermost loop, reached by its entry and its own back
-  edges alone, where NavierStokes' `lin_solve` had had its middle and
-  outer loops, and the call between them, inside the inner loop's
-  natural loop. One more code a level of a nest a frame comes to: over
-  one run (`-mode fixed -n 1 -jitheld`) NavierStokes' compiles 18 to
-  23, PdfJS's 144 to 150, Mandreel's 102 to 103, Gameboy's 396 to 397,
-  zlib's, Box2D's, Typescript's and the gate's other four level;
-  `compilediff native` the same to the first such code. Not yet
-  timed. Then loop peeling, in the builder, as Maglev's: each innermost
-  loop under Maglev's bounds (400 bytes of V8's bytecode, 900 a compile,
-  estimated from the register code) built twice, the first time as its
-  first turn, so that Optimize's dominating-guard merge drops the loop
-  body's guards of what is defined outside it; each copy of the
-  instructions writes keep cells of its own (`keepsApart`), as a value
-  the peeled turn kept was otherwise overwritten by the loop's call at
-  the same instruction. Counted over one run (`-mode fixed -n 1
-  -jitheld`), the guards of one operand defined outside an innermost
-  loop, in those loops: NavierStokes 125 to 0, Crypto 24 to 7 (13 to 0
-  in loops without calls; `am3` 2 to 0, `lin_solve`'s inner loop 2 to 0
-  and 5 to 0 in its code for that loop), Richards 1 to 0, DeltaBlue 2
-  and RayTrace 0 level (their loops call, and what is left is loads),
-  Box2D 45 to 6, PdfJS 194 to 17, Typescript 237 to 99, Gameboy 490 to
-  397, Mandreel 67 to 60 (their large loops past the bounds), zlib none.
-  What it costs (D7), in counts: the SSA values the compiles optimize
-  +40.3% on DeltaBlue, +12.8% Richards, +2.0% RayTrace, +45.4% Crypto,
-  +36.7% NavierStokes, +22.0% Box2D, +4.9% Typescript, +1.1% Mandreel,
-  +6.9% zlib, +26.9% PdfJS, +6.6% Gameboy; code bytes +39.7%, +14.7%,
-  +3.0%, +43.2%, +58.5%, +24.6%, +4.3%, +0.9%, +4.2%, +26.5% and +4.6%;
-  spills 65 to 82 on Crypto (`am3` 1 to 3), 169 to 209 on
-  NavierStokes. The projection's +3 to 8% on loop-heavy compiles holds
-  for zlib, Gameboy, Typescript and Mandreel and not for PdfJS, Box2D or
-  the gate's three small suites, whose compiles are mostly a loop under
-  the bound. Not yet timed.
-  Then `licm`, the WebAssembly optimizer's order over the facts' walk's
-  loops, after it: a pure value whose operands are outside its loop
-  computed in the header's dominator, from blocks that dominate the
-  loop's exits, as TurboFan's scheduler hoists, none of a loop that
-  calls, and no branch's condition, which the backend fuses with its
-  jump, as Maglev builds a branch on a comparison of the comparison's
-  operands. Of the pure values in innermost loops with operands outside
-  them, counted as before: NavierStokes 11 to 0, Box2D 30 to 13, PdfJS
-  26 to 11, Gameboy 26 to 16, zlib 66 to 51, Mandreel 305 to 266 (what
-  is left is branches' conditions, in blocks that do not dominate the
-  exits, or in loops that call), the others level; code bytes level,
-  spills +9 on Box2D, +27 on zlib, +22 on Mandreel; `TestJITCompileWork`
-  within its record.
-  Timed together, the commit for a loop's nest, peeling and `licm` on top
-  of W3's facts (Ryzen 5 3600, `placements -k 4 -jit`, on the spot and in
-  the background):
-  - The gate's five: NavierStokes -7.0% and -6.0%, Crypto -2.5% and
-    -3.6%, DeltaBlue +3.9% in the background (its peel waits on reads
-    through prototypes), the rest within 1%; the total -2.7% both ways.
-  - Octane: zlib +2.4% (+2.2% in the background), Box2D +1.8% (+1.1%),
-    Typescript +1.8%, PdfJS +0.7%, Gameboy and Mandreel level.
-  - First runs on the spot, median of 20: DeltaBlue +14.3%, NavierStokes
-    +11.4%, Box2D +8.8%, PdfJS +4.4%, zlib +3.3%, Crypto +2.3%, Richards
-    -5.3%. In the background, within 3%.
-  - Compile work, `-jitcompile 10`, the phases following the values:
-    Box2D +19.4% (liveness +34%), PdfJS +14.8%, Mandreel +7.4%, Gameboy
-    +7.2%, Typescript +6.4%, zlib +5.5%. Box2D and PdfJS are past the
-    projection's +3 to 8%.
-
-  What the steady-state costs are, counted from the interpreter's turns
-  per loop and the listings block by block:
-  - zlib's and Box2D's hot loops run the same code each turn as before,
-    with spills equal or fewer and headers aligned as before, and each
-    copy runs once an entry.
-  - Box2D's main loop, 15% of its work at 1.98 turns an entry, runs 9%
-    fewer instructions an entry (spill loads 36 to 13 a turn).
-  - What grows is the hot code: zlib 33.7 to 35.6 KB, Box2D 114.9 to
-    125.6 KB, while the bytes executed are level and 2.7% fewer. A loop
-    of about two turns an entry runs both its copy and its body. Maglev
-    peels such loops too: its test reads no feedback, the loop being
-    innermost, not resumable, not empty and under the bounds alone.
-  - Box2D's live sets +38.9%: the copies' own blocks +46.5 points, the
-    loops' and the code after them -16.3 (guards and loads no longer
-    redone), values a copy made live outside it +8.7 (guard results and
-    loads, none a comparison).
-  - No peeled loop holds another loop, of its own code or an inlined
-    callee's: 0 of Box2D's 54 peels and 0 of PdfJS's 171. So a rule of
-    innermost loops alone, in TurboFan's sense, changes nothing there.
-
-  The compile cost is accepted for now by the maintainer, re-timed at
-  integration, reviewed at the stage's end. W2 stays as it is, is timed
-  again on top of W3's extensions at integration, and is reviewed with P1
-  and W3 at the stage's end.
-
-  Then TurboFan's rule for which loops are peeled, taken before W2 meets
-  the inlining of P4, whose depth would otherwise multiply the copies.
-  Maglev's test is made per frame on its own code, so a loop innermost
-  there was peeled with a callee's loop inside it, the callee planned
-  again for the copy and its loop peeled in both: the leaf body of k
-  frames with loops built 2^k times, bounded only by the inlining's depth
-  (3 here) and the 900-byte total. TurboFan's rule:
-  - Leaf loops after inlining (loop-peeling.cc 218-236): a loop with a
-    loop inside it of its own code, of a callee inlined in it, or a
-    forEach the root makes a loop of, is not peeled. Each leaf loop is
-    built at most twice whatever the depth around it. Loops nested
-    through two and three frames peel 1 loop, not 3 and 7: their values
-    1.25 and 1.16 times, their code 1.28 and 1.29 times the build that
-    peels nothing.
-  - Its size counted with its callees, under 900 bytes of estimated
-    bytecode. TurboFan's bound is 1,000 nodes after typed lowering
-    (`kMaxPeeledNodes`). Of three loop bodies measured on Node 26's
-    graphs, the densest in nodes reaches 1,000 at 3,016 bytes, the others
-    at 3,770 and 5,630. The rule was first committed at 3,000, TurboFan's
-    bound at its tightest, and timed so against a 900-byte bound (below):
-    the loops of 900 to 3,000 bytes made nothing faster and Gameboy's
-    compiles 45% longer, so the maintainer chose 900. No loop TurboFan
-    would refuse is peeled, and some it would peel are not.
-  - No total for the compile.
-  - No marked-exits test. The peel is planned on the blocks before any
-    value is built, so every way out of the loop is an edge Braun's
-    construction makes the phis of.
-  - A loop the lowering left entered at its test is not peeled; its copy
-    had been the test alone. TurboFan's pipeline rotates no loop.
-  - OSR is unchanged: code for a loop leaves at an outer header, and
-    peels its own leaf loops.
-
-  Counted against the commit before it, one run of each benchmark in a
-  process of its own (`-jit -jitheld -mode fixed -n 1`), at 3,000 bytes
-  and at 900:
-  - V8 suite: peels 129 to 123 and 122; values built +4.1% and +0.3%,
-    after Optimize +4.7% and +0.3%; amd64 code +3.6% and +0.3%.
-    RayTrace's code is +20.3% at 3,000, a loop of more than 900 bytes
-    peeled, and level at 900. EarleyBoyer's 7 test-only copies are gone.
-  - Octane: peels 879 to 930 and 863; values built +11.8% and +4.0%,
-    after Optimize +11.6% and +2.2%; amd64 code +18.5% and +1.8%.
-    - Gameboy's code is +69.2% at 3,000, 55 loops of 400 to 3,000 bytes
-      peeled, and +2.3% at 900, 42 of them refused.
-    - zlib +11.0% and +7.4%, Typescript +5.3% and +2.8%, RegExp +22.0%
-      both (none of its loops is over 900 bytes).
-    - Mandreel's 101 loops entered at their test, which were test-only
-      copies, are not peeled: code -0.4%.
-  - Every run gives its right answers.
-
-  Timed (Ryzen 5 3600, `placements -k 4 -jit`), the commit before
-  against the rule at 3,000 bytes, then 3,000 against 900:
-  - Steady state: the V8 suite level; Octane's total +0.8%, then -0.9%.
-    Gameboy +4.7% at 3,000, slower at every placement (114.0 to 117.0 ms
-    against 119.1 to 122.1), and 900 takes it back (-3.8%). zlib +2.2%,
-    then -1.7%; Typescript +0.7%, then -0.6%; RegExp +2.0%, then +0.4%;
-    Splay -4.5%, then -5.6%. Nothing is faster at 3,000 than at 900.
-  - Compile work, `-jitcompile 10`, with the same compiles, against the
-    commit before, at 3,000 and at 900: Gameboy +44.7% (every phase +26
-    to 69%) and +1.1%; zlib +17.9% and +21.4%; RegExp +18.7% and
-    +19.1%; Typescript +4.2% and -1.5%; Mandreel -6.2% and -4.7%; PdfJS
-    level.
-  - First runs on the spot, medians of 8 (the commit before, 3,000,
-    900): Gameboy 273.5, 326.7 and 275.4 ms; Typescript 1,900, 1,891 and
-    1,881; RayTrace 36.9, 40.3 and 37.4.
-
-  So the maintainer kept TurboFan's structure, leaf loops after inlining
-  with their size counted with their callees, at a 900-byte bound
-  (2026-11-28).
-
-  zlib's and RegExp's compile at 900, +18 to 21%, was counted before
-  integration. It is 59 newly peeled loops: zlib +50, with 6 test-only
-  copies gone, and RegExp +9. All 59 are the root frame's own loops, with
-  no inlined callee. Maglev's rule had refused 48 of them by its 900-byte
-  total for a compile, and 11 by its 400-byte size. None runs faster: each
-  body is the same with the copy in front of it.
-  - RegExp's nine bodies are identical. Each calls on every turn, and its
-    guards check arrays loaded after those calls.
-  - zlib's are asm.js with no guards. 45 of 50 bodies are identical; four
-    lose a conversion that emits no code, and one loses one read of 43.
-  - The copies cost register moves and spills. zlib's loop bodies are
-    +2.7% native code, and RegExp's runBlock0 +36%, with spills 117 to
-    176.
-
-  TurboFan's JS rule peels all of them. It has no test of benefit: a leaf
-  of at most 1,000 nodes with marked exits (loop-peeling.cc 218-236) under
-  a 60 KB function limit. V8's one worth-peeling test is wasm's, and
-  nothing in 14.6 calls it. The maintainer kept the rule as it is
-  (2026-11-28), and the cost joins the review below.
-
-  Reviewed at the stage's end, once every change is integrated:
-  - The compile cost of P1, W3 and W2, above.
-  - Which loops W2 peels: decided before integration, TurboFan's rule
-    at 900 bytes (above). The review times it against Maglev's test, the
-    rule before it, as a label of its own.
-  - zlib's and RegExp's +18 to 21% compile at 900, from loops whose peel
-    buys nothing, with the counts above. Two alternatives are for the
-    review to weigh:
-    - Maglev's cumulative 900 bytes for a compile, a V8 rule from the other
-      tier, which had left these loops unpeeled;
-    - a worth-peeling test after wasm's, peeling only a loop whose body
-      has a guard or a read of something defined outside it, which V8's
-      JS pipeline doesn't have.
-
-  Projected for the stage: the composite +5 / +8 / +11%, which W2 and W3
-  are to make.
+  gate's suites have no fact a store had killed; not yet timed. The
+  walk's compile cost, measured with `-jitcompile 10` on the AMD Ryzen 5
+  3600: the optimize phase +32% on Typescript, +35% on Gameboy, +29% on
+  Box2D, +17% on PdfJS, +11% on Mandreel over the base, the compiles'
+  totals +2 to +6%, the later phases 0 to 8 us a compile faster; no part
+  of it superlinear, the cost Go's inlined map accesses, a pass of the
+  kills over every value, and rewriteChain's second pass over the values
+  and states. Its tables of its own, kills asked only of what kills, the
+  replacements made as the walk goes and removeDead's live ops by a
+  table took the optimize phase to +22%, +29%, +20%, +15% and +8%,
+  still over D7's 10% on four of them. Then reads through prototypes:
+  a holder's shape known by its address and its cell as a place, a read
+  whose object and holders are known checking nothing or found again;
+  counted over one run each, shape checks known DeltaBlue 47 to 75,
+  Richards 195 to 223, RayTrace 171 to 176, Box2D 1,677 to 1,728, holder
+  reads known DeltaBlue 6, Richards 8, RayTrace 6, Box2D 46. The first
+  read in an activation still checks its object and holders -- 35 such
+  checks over DeltaBlue's 14 compiles, 144 over Box2D's 68 -- until
+  stage 7's dependencies (W1).
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:
@@ -2447,7 +2270,10 @@ frame record.
 stage 1's lattice.
 
 - **Builds:** c1, in-object values; shape dependencies, and W1's constants
-  through them; c2's int32 and double elements, with int32 speculation for
+  through them -- with which a read through prototypes no longer checks
+  its holders at all, where stage 4's facts leave the first read in each
+  activation checking them (35 such checks over DeltaBlue's 14 compiles,
+  144 over Box2D's 68, counted over one run each); c2's int32 and double elements, with int32 speculation for
   indices and arithmetic. It lands as the 32-byte object round did, by
   docs/optimizing.md's rules: one change, then its regressions. On amd64
   its int32 phis stay within the budget of five until stage 7b frees

@@ -36,6 +36,32 @@ func checksShape(v *Value) bool {
 	return true
 }
 
+// readsHolders reports whether v is a read of a property its object's
+// prototypes answered (Holders), of one shape and with no other case: it
+// exits unless its object is of the shape it names and each holder of the
+// shape the read names for it, and then reads the last holder's table at
+// Index.
+func readsHolders(v *Value) bool {
+	if v.Op != OpPropRead && v.Op != OpPropCell || v.Const.Bits == 0 || v.Upvalue || v.Global || len(v.Args) == 0 {
+		return false
+	}
+	ic := v.IC
+	return ic != nil && ic.Holders != nil && ic.Holders.Holders[0].Object != 0 && len(ic.Cases) == 0 && ic.Add == nil &&
+		len(ic.Adds) == 0 && !ic.Mega && !ic.Scan && !ic.Try
+}
+
+// At is the i'th holder of the chain, and whether it has one: Holders' up
+// to the first of none, then More, as List lists them.
+func (h *HolderChain) At(i int) (Holder, bool) {
+	if i < len(h.Holders) {
+		return h.Holders[i], h.Holders[i].Object != 0
+	}
+	if j := i - len(h.Holders); j < len(h.More) {
+		return h.More[j], true
+	}
+	return Holder{}, false
+}
+
 // changesShapes reports whether v may change any object's shape.
 func changesShapes(v *Value) bool {
 	switch v.Op {

@@ -2060,6 +2060,26 @@ across the stores that may write its cell (`keep.go`) as any is; a
 frame state that held the value read holds the one found, the same
 value.
 
+**Prototypes' reads known.** A read a prototype answered -- a method,
+most often -- checks its object's shape and each holder's, the prototypes
+from the object's own up to the one that has the property, each at its
+address (`readsHolders`): a holder's shape says the next's prototype and,
+the last's, where the property is. The walk knows each holder's shape by
+its address as it knows an object's by its value, and its cell, a place
+of the holder's address and the cell's class: a read whose object and
+holders are all known checks nothing (`Known`, the last holder's table
+read at its index), or is the cell found before, and its value the one
+read there before. A holder's shape is killed as any shape is -- a
+transition from it, a megamorphic write, a call -- and its cell's value
+by a write of the cell's class: a write to the prototype's property,
+through any value of the prototype's shape, the shape being the
+prototype's own (a prototype's shape is unique, replaced when a cache
+remembered it and its layout changes). So a prototype changed after the
+code was compiled is found by the read's checks, which the first read in
+each activation still makes, and one changed during the activation only
+by what the walk kills on. Stage 7's dependencies (W1) are what would
+take that first check away too.
+
 **Kinds known.** The walk also knows of each value the kinds it may
 still be -- a number, a string, a boolean, undefined, null, a symbol, a
 BigInt, the uninitialized binding, an Array, a typed array, an unmapped

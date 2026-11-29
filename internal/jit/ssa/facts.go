@@ -333,10 +333,13 @@ type factWalk struct {
 // what a store stored; the cells it found again; the stores whose value
 // it knew after them; the guards it found the kinds of known, which check
 // nothing, and of them those only a merge's meet knew; and the typeof
-// answers it found known.
+// answers it found known; and the reads its object's prototypes answered
+// (readsHolders) whose object and holders it found known, which check
+// nothing, and those that check them.
 type FactCounts struct {
 	Shapes, Loads, Cells, Stores int
 	Kinds, KindsMet, Types       int
+	Holders, HolderChecks        int
 }
 
 // factScratch is knownFacts' tables, kept in the scratch.
@@ -1449,6 +1452,10 @@ func (k *factScratch) value(v *Value) {
 			k.property(v)
 			return
 		}
+		if readsHolders(v) {
+			k.holderRead(v)
+			return
+		}
 	}
 	if !killing(v.Op) {
 		return
@@ -1520,6 +1527,93 @@ func (k *factScratch) property(v *Value) {
 			k.setIn(factNumbers, p, placeFact{})
 		}
 		k.counts.Stores++
+	}
+}
+
+// holderBase is the base of the places of the prototypes a read's
+// holders are, by address, where no value is: a holder's own, whose cell
+// is what it is known to be of (a fact's shape), and the cells of its
+// table.
+const holderBase = math.MaxInt32
+
+// holderPlace is the place of what the walk knows of holder x's shape.
+func (k *factScratch) holderPlace(x Holder) int32 {
+	return k.place(holderBase, uint64(x.Object), placeInfo{cls: memoryClass, wide: memoryClass, index: memoryClass, all: memoryClass})
+}
+
+// holderRead is block's walk of a read its object's prototypes answered
+// (readsHolders): what its object and each holder are known to be of,
+// and the last holder's cell and value there. Where the object and every
+// holder are known to be of the shapes the read names, it checks nothing
+// (Known), or is the cell or the value found before. Each holder is of
+// its shape until something changes its shape -- a transition from it, a
+// megamorphic write, a call -- and its cell's value is what it was until
+// a store to the cell's class, which a write to the prototype of its
+// shape kills, as one to any object of it does.
+func (k *factScratch) holderRead(v *Value) {
+	obj, shape := root(v.Args[0]).ID, v.Const.Bits
+	h := v.Holders()
+	known := k.shapeOf(obj) == shape
+	var last Holder
+	for i := 0; ; i++ {
+		x, ok := h.At(i)
+		if !ok {
+			break
+		}
+		last = x
+		if c := k.cells[k.holderPlace(x)]; c.shape != uint64(x.Shape) || !k.shapeHeld(c) {
+			known = false
+		}
+	}
+	ccls := k.cellClass(uint64(last.Shape), v.Index)
+	p := k.place(holderBase, uint64(last.Object), placeInfo{cls: ccls, wide: fieldsClass, index: memoryClass, all: memoryClass})
+	if known {
+		k.counts.Holders++
+	} else {
+		// Checked here: the object, each holder, and the place as found
+		// now.
+		k.counts.HolderChecks++
+		if k.shapeOf(obj) != shape {
+			k.set(obj, k.found(shape))
+		}
+		for i := 0; ; i++ {
+			x, ok := h.At(i)
+			if !ok {
+				break
+			}
+			o := k.found(uint64(x.Shape))
+			k.setCell(k.holderPlace(x), fact{shape: uint64(x.Shape), cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
+		}
+		k.setCell(p, fact{})
+		k.setIn(factTagged, p, placeFact{})
+		k.setIn(factNumbers, p, placeFact{})
+	}
+	switch v.Op {
+	case OpPropCell:
+		if x := k.cells[p]; known && x.v != nil && k.shapeHeld(x) {
+			k.subst[v.ID] = x.v
+			k.counts.Cells++
+			return
+		}
+		v.Known = known
+		o := k.found(uint64(last.Shape))
+		k.setCell(p, fact{v: v, shape: uint64(last.Shape), cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
+		k.placeOf[v.ID] = p + 1
+	case OpPropRead:
+		if known {
+			if x := k.numbers[p]; k.holds(p, x) {
+				k.subst[v.ID] = x.v
+				k.counts.Loads++
+				return
+			}
+			if x := k.tagged[p]; k.holds(p, x) && x.v.Op == OpBoxF64 {
+				k.subst[v.ID] = x.v.Args[0]
+				k.counts.Loads++
+				return
+			}
+		}
+		v.Known = known
+		k.setIn(factNumbers, p, k.at(v))
 	}
 }
 

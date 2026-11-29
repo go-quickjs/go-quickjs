@@ -10376,6 +10376,13 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 	if v.Holders() != nil {
 		first = *v.Holders()
 	}
+	if v.Known {
+		// The receiver and each holder known to be of the shapes the read
+		// names (ssa.Value's Known), which it compares none of: the last
+		// holder's table.
+		c.knownHolder(v, &first)
+		return
+	}
 	// The cases: the value's own, then the rest it met (v.Cases), taken
 	// in turn rather than listed anew, which allocated at every read.
 	rest := v.Cases()
@@ -10464,6 +10471,23 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 		}
 	}
 	c.a.Bind(done)
+}
+
+// knownHolder is holder's for a read whose receiver and holders are known
+// to be of the shapes it names: the address of the property's value in
+// the last holder's table, into scratchA.
+func (c *compiler) knownHolder(v *ssa.Value, h *ssa.HolderChain) {
+	var last ssa.Holder
+	for i := 0; ; i++ {
+		x, ok := h.At(i)
+		if !ok {
+			break
+		}
+		last = x
+	}
+	c.movImm(scratchA, uint64(last.Object))
+	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+	c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 }
 
 // remainder is JavaScript's % of two integers, by integer division: both

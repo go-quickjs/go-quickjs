@@ -66,6 +66,35 @@ function kindNumApart(a, c) { var s = 0; if (c) { s = a * 2; } else { s = 1; } r
 function kindImplied(a) { var s = a[0]; return s + a.k + a.length; }
 var ka = [1, 2, 3], kt = new Float64Array([4, 5, 6]); ka.k = 10; kt.k = 20;
 function kf() {} kf.k = 30; var ko = {k: 40}, ko2 = {0: 5, 1: 6, k: 7};
+function M(v) { this.v = v; }
+M.prototype.get = function () { return this.v; };
+M.prototype.k = 3;
+function N(v) { M.call(this, v); }
+N.prototype = Object.create(M.prototype);
+N.prototype.constructor = N;
+function getTwice(v) { return this.v * 2; }
+function getNeg() { return -this.v; }
+function which(f) { return f === getTwice ? 1 : f === getNeg ? 2 : 3; }
+function viaProto(o) { var f = o.get, g = o.get; return (f === g ? 100 : 0) + o.k + o.k + which(g); }
+function protoWrite(o, p, f) { var a = o.get; p.get = f; var b = o.get; return which(a) * 10 + which(b); }
+function protoNum(o, p, n) { var s = 0; for (var j = 0; j < 2; j++) { var a = o.k; p.k = n + j; s += a * 10 + o.k; } return s; }
+function protoCall(o, g) { var a = o.k, f = o.get; g(); return a * 10 + o.k + which(f) * 100 + which(o.get) * 1000; }
+function protoAdd(o, p, i) { var a = o.k; p['x' + i] = i; return a * 10 + o.k; }
+function protoShadow(o, f) { var a = o.get; o.get = f; return which(a) * 10 + which(o.get); }
+function protoLoop(o, n) { var s = 0; for (var i = 0; i < n; i++) s += o.k + which(o.get); return s; }
+function protoLoopWrite(o, p, n) { var s = 0; for (var i = 0; i < n; i++) { s += o.k; p.k = i; } return s; }
+// Each again for N's objects, whose methods two prototypes answer: a site
+// of one shape each.
+function viaProtoN(o) { var f = o.get, g = o.get; return (f === g ? 100 : 0) + o.k + o.k + which(g); }
+function protoWriteN(o, p, f) { var a = o.get; p.get = f; var b = o.get; return which(a) * 10 + which(b); }
+function protoNumN(o, p, n) { var s = 0; for (var j = 0; j < 2; j++) { var a = o.k; p.k = n + j; s += a * 10 + o.k; } return s; }
+function protoCallN(o, g) { var a = o.k, f = o.get; g(); return a * 10 + o.k + which(f) * 100 + which(o.get) * 1000; }
+function protoAddN(o, p, i) { var a = o.k; p['x' + i] = i; return a * 10 + o.k; }
+function protoShadowN(o, f) { var a = o.get; o.get = f; return which(a) * 10 + which(o.get); }
+function protoLoopN(o, n) { var s = 0; for (var i = 0; i < n; i++) s += o.k + which(o.get); return s; }
+function protoLoopWriteN(o, p, n) { var s = 0; for (var i = 0; i < n; i++) { s += o.k; p.k = i; } return s; }
+var gm = new M(5), gn = new N(7);
+function resetProto() { M.prototype.get = function () { return this.v; }; M.prototype.k = 3; }
 `
 
 // jitFactsRounds are the rounds each run makes, twice over: the first
@@ -100,6 +129,15 @@ var jitFactsRounds = []string{
 	`(function(){ var p = gp, r = []; for (var i = 0; i < 10; i++) r.push(loopRead(p, 40), loopWrite(new P(i, 2), 40), loopCall(p, 20, bump), loopCall(p, 20, same)); return r.join(); })()`,
 	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(am3(big, i % 32, 30)); return r.join(); })()`,
 	`(function(){ var p = gp, r = []; for (var i = 0; i < 30; i++) r.push(branches(p, i & 1)); return r.join(); })()`,
+	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) r.push(viaProto(gm), viaProtoN(gn), protoLoop(gm, 20), protoLoopN(gn, 20)); return r.join(); })()`,
+	`(function(){ M.prototype.get = getTwice; M.prototype.k = 4; var r = []; for (var i = 0; i < 30; i++) r.push(viaProto(gm), viaProtoN(gn), protoLoop(gm, 20), protoLoopN(gn, 20)); resetProto(); return r.join(); })()`,
+	`(function(){ resetProto(); var p = M.prototype, r = []; for (var i = 0; i < 30; i++) r.push(protoWrite(gm, p, i & 1 ? getTwice : getNeg), protoWriteN(gn, p, i & 2 ? getNeg : getTwice), protoNum(gm, p, i), protoNumN(gn, p, i + 1)); resetProto(); return r.join(); })()`,
+	`(function(){ resetProto(); var p = M.prototype, r = []; var g = function () { p.get = p.get === getTwice ? getNeg : getTwice; p.k++; }; for (var i = 0; i < 30; i++) r.push(protoCall(gm, i % 3 ? g : function () {}), protoCallN(gn, g)); resetProto(); return r.join(); })()`,
+	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) r.push(protoAdd(gm, M.prototype, i), protoAddN(gn, N.prototype, i)); resetProto(); return r.join(); })()`,
+	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) r.push(protoShadow(new M(i), getTwice), protoShadowN(new N(i), getNeg)); return r.join(); })()`,
+	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) r.push(protoLoopWrite(gm, M.prototype, 10), protoLoopWriteN(gn, M.prototype, i)); resetProto(); return r.join(); })()`,
+	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) { if (i == 15) { M.prototype.get = getNeg; delete M.prototype.k; } r.push(viaProto(gm), protoLoopN(gn, 5)); } resetProto(); return r.join(); })()`,
+	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) { if (i == 15) { Object.setPrototypeOf(gn, {get: getTwice, k: 9}); } r.push(viaProtoN(gn), protoLoopN(gn, 5)); } Object.setPrototypeOf(gn, N.prototype); return r.join(); })()`,
 }
 
 // The values the walk finds again (knownFacts) are those the interpreter
@@ -118,20 +156,22 @@ func TestJITFactsAgree(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
-			var loads, shapes, kinds int
+			var loads, shapes, kinds, holders int
 			jitTestSwitch(t, func(jc *jitTestConfig) {
 				jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
 					loads += f.FactCounts.Loads
 					shapes += f.FactCounts.Shapes
 					kinds += f.FactCounts.Kinds
+					holders += f.FactCounts.Holders
 				}
 			})
 			r := jitAgreesForTest(t, jitFactsSetup, rounds...)
-			for _, name := range []string{"callBetween", "am3", "loopRead", "kindArms", "kindImplied", "sortBetween", "freshPair", "escGlobal", "escField", "constIdx", "lenFresh"} {
+			for _, name := range []string{"callBetween", "am3", "loopRead", "kindArms", "kindImplied", "sortBetween", "freshPair", "escGlobal", "escField", "constIdx", "lenFresh",
+				"viaProto", "protoWrite", "protoNum", "protoCall", "protoLoop", "protoLoopWrite"} {
 				jitNativeForTest(t, r, name)
 			}
-			if loads == 0 || shapes == 0 || kinds == 0 {
-				t.Errorf("the walk found %d loads, %d shapes and %d kinds known, want some of each", loads, shapes, kinds)
+			if loads == 0 || shapes == 0 || kinds == 0 || holders == 0 {
+				t.Errorf("the walk found %d loads, %d shapes, %d kinds and %d prototypes' reads known, want some of each", loads, shapes, kinds, holders)
 			}
 			for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
 				jitAgreesForTestWith(t, c, jitFactsSetup, rounds...)
