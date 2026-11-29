@@ -2707,8 +2707,15 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	// of Go are judged as they come (jitRegRunGoProfit) -- or going on
 	// after a host exit of one: loop, as jitRegGoOnAt judges it.
 	osr := loop
-	s.regRuns[idx] = jitRegRun{f: f, c: c, e: e, wb: wb, osr: osr, edges: r.backEdges - s.pollCredit, rpc: -1, stretch: r.backEdges - s.pollCredit,
-		gives: gives && resume == 0, ipc: ipc}
+	// Written field by field: a composite literal is built on the stack
+	// and copied, its pointers through the barrier's bulk move, at every
+	// entry. Only its pointers are cleared when the stretch ends, which is
+	// what tells a run at idx from none (f).
+	run, at := &s.regRuns[idx], r.backEdges-s.pollCredit
+	run.f, run.c, run.e = f, c, e
+	run.wb, run.osr, run.edges, run.rpc, run.stretch = wb, osr, at, -1, at
+	run.leave, run.gives, run.given = false, gives && resume == 0, false
+	run.own, run.root, run.ipc = 0, 0, ipc
 	s.regPending = jitGoPending{}
 	s.entries++
 	s.ssaEntries++
@@ -2865,12 +2872,15 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
 	s.goRuns[idx] = jitGoRun{}
-	s.regRuns[idx] = jitRegRun{}
+	// Indexed again: a run past it may have grown the slice.
+	ended := &s.regRuns[idx]
+	ended.f, ended.c, ended.e = nil, nil, nil
 	s.ctxTop = top
-	if top == 0 {
+	if top == 0 && s.calleeFrame.cl != nil {
 		// No native code runs now, nor a call of Go it made: the stand-in
 		// frame such a call of a callee's was made on (jitRegFrameRun),
-		// its closure and receiver a frame gone too.
+		// its closure and receiver a frame gone too. Every use gives it
+		// its closure first, so one with none is clear already.
 		s.calleeFrame = frame{}
 	}
 	if top == 0 && len(s.regRetired) != 0 {
