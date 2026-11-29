@@ -111,6 +111,9 @@ func (*Runtime) JITBackground() bool { return false }
 func (*Runtime) initJIT(bool, int64) {}
 func (*Runtime) releaseJIT()         {}
 
+// jitMeterValues visits nothing: no native code holds values.
+func (*Runtime) jitMeterValues(func(Value)) {}
+
 // frameAt is the frame at a depth, counting from the bottom: no native
 // code puts one off (jit_lazyframes.go's has them made first).
 func (r *Runtime) frameAt(i int) *frame {

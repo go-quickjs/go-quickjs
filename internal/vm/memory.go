@@ -400,6 +400,9 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	for d := 0; d < r.frameDepth; d++ {
 		m.values = append(m.values, reflect.ValueOf(r.frameAt(d)).Elem())
 	}
+	// What native code holds outside the frames while it is suspended,
+	// the frames' registers it keeps elsewhere (jitMeterValues).
+	r.jitMeterValues(m.value)
 	// Everything else the runtime holds: its realms, jobs, modules, atoms.
 	// The host's job queue and the queue of WeakMaps that have gone are
 	// written by other goroutines; the one holds only Go functions, and what
