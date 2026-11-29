@@ -39,38 +39,56 @@ func invariantProducts(f *Func) map[*Value]bool {
 // header's dominator -- out of an inner loop into the turn of the loop
 // around it, whose exits that block does not dominate -- and what it
 // computes is the slot IR's; one in a block that does not dominate the
-// loop's exits stays, as does each of a loop that calls.
+// loop's exits stays, as does each of a loop that calls. So it is of each
+// function built with no loop peeled (without ir.Program's Bytes), where
+// licm alone takes the value out. Built as it is, its innermost loop
+// peeled, the loop's value is the peeled iteration's where that one
+// dominates it, found again by the facts' walk's numbering before licm
+// runs -- a pure value, across the loop's call too -- and out of the
+// innermost loop either way (out); one on one of the turn's paths alone
+// stays.
 func TestLICM(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 8))
 	for _, c := range []struct {
-		src     string
-		fb      Feedback
-		hoisted bool
+		src          string
+		fb           Feedback
+		hoisted, out bool
 	}{
-		{`function f(a, k, n) { var s = 0; a = +a; k = +k; for (var j = 0; j < n; j++) for (var i = 0; i < n; i++) s += a * k + i; return s }`, nil, true},
-		{`function f(a, k, n) { var s = 0; a = +a; k = +k; for (var i = 0; i < n; i++) s += a * k * i; return s }`, nil, true},
+		{`function f(a, k, n) { var s = 0; a = +a; k = +k; for (var j = 0; j < n; j++) for (var i = 0; i < n; i++) s += a * k + i; return s }`, nil, true, true},
+		{`function f(a, k, n) { var s = 0; a = +a; k = +k; for (var i = 0; i < n; i++) s += a * k * i; return s }`, nil, true, true},
 		// Computed on one of the turn's paths alone.
-		{`function f(a, k, n) { var s = 0; a = +a; k = +k; for (var i = 0; i < n; i++) { if (i & 1) s += a * k } return s }`, nil, false},
+		{`function f(a, k, n) { var s = 0; a = +a; k = +k; for (var i = 0; i < n; i++) { if (i & 1) s += a * k } return s }`, nil, false, false},
 		// Kept across a call at each turn.
-		{`function f(a, k, n, g) { var s = 0; a = +a; k = +k; for (var i = 0; i < n; i++) { g(); s += a * k * i } return s }`, goCallsFeedback{}, false},
+		{`function f(a, k, n, g) { var s = 0; a = +a; k = +k; for (var i = 0; i < n; i++) { g(); s += a * k * i } return s }`, goCallsFeedback{}, false, true},
 	} {
 		p := lowerRegProgram(t, c.src)
-		f, err := BuildWith(p, c.fb)
-		if err != nil {
-			t.Fatal(err)
-		}
-		Optimize(f)
-		if err := Check(f); err != nil {
-			t.Fatalf("%s: %v\n%s", c.src, err, f)
-		}
-		in := 0
-		for _, inLoop := range invariantProducts(f) {
-			if inLoop {
-				in++
+		var f *Func
+		for _, peeled := range []bool{false, true} {
+			q := *p
+			if !peeled {
+				q.Bytes = nil
 			}
-		}
-		if c.hoisted && (in != 0 || f.Hoisted == 0) || !c.hoisted && (in == 0 || f.Hoisted != 0) {
-			t.Errorf("%s: %d of a * k in an innermost loop, %d values moved:\n%s", c.src, in, f.Hoisted, f)
+			var err error
+			if f, err = BuildWith(&q, c.fb); err != nil {
+				t.Fatal(err)
+			}
+			Optimize(f)
+			if err := Check(f); err != nil {
+				t.Fatalf("%s: %v\n%s", c.src, err, f)
+			}
+			in := 0
+			for _, inLoop := range invariantProducts(f) {
+				if inLoop {
+					in++
+				}
+			}
+			if (f.Peel.Loops != 0) != peeled {
+				t.Errorf("%s: %d loops peeled; want peeling %v", c.src, f.Peel.Loops, peeled)
+			}
+			if !peeled && (c.hoisted && (in != 0 || f.Hoisted == 0) || !c.hoisted && (in == 0 || f.Hoisted != 0)) ||
+				peeled && (c.out != (in == 0) || !c.hoisted && f.Hoisted != 0) {
+				t.Errorf("%s, peeled %v: %d of a * k in an innermost loop, %d values moved:\n%s", c.src, peeled, in, f.Hoisted, f)
+			}
 		}
 		if c.fb != nil {
 			continue

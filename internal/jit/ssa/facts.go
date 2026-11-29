@@ -273,6 +273,7 @@ const (
 	factKinds
 	factPtrs
 	factIdents
+	factNumbered
 )
 
 // valueFacts is what the walk knows of a value: of its object, the shape
@@ -342,13 +343,16 @@ type factWalk struct {
 // answers it found known; and the reads its object's prototypes answered
 // (readsHolders) whose object and holders it found known, which check
 // nothing, and those that check them; the global bindings' cells it
-// found again; the reads of several shapes it found again; and the guards
-// of an object's identity a dominating one made, which go.
+// found again; the reads of several shapes it found again; the guards
+// of an object's identity a dominating one made, which go; and the
+// values it numbered that a dominating one of the same operation and
+// operands is (gvn.go).
 type FactCounts struct {
 	Shapes, Loads, Cells, Stores int
 	Kinds, KindsMet, Types       int
 	Holders, HolderChecks        int
 	Globals, Cases, Idents       int
+	Numbered                     int
 }
 
 // factScratch is knownFacts' tables, kept in the scratch.
@@ -406,6 +410,10 @@ type factScratch struct {
 	// ID, the merge whose chains walked it last; meets, by block ID, its
 	// forward predecessors that run.
 	stamp, visit, meets []int32
+	// numbered is the values available at the walk's block, by a hash of
+	// what each computes (gvn.go); numberedN, how many it holds.
+	numbered  []*Value
+	numberedN int
 	// entered is, by block ID, 1 once the walk has entered the block.
 	entered []int32
 	epoch   int32
@@ -755,6 +763,9 @@ func (k *factScratch) undoTo(mark int) {
 			k.vals[u.at].is = u.old.shape
 		case factPtrs:
 			k.vals[u.at].ptr = u.old.v
+		case factNumbered:
+			k.numbered[u.at] = nil
+			k.numberedN--
 		case factTagged:
 			k.tagged[u.at] = placeFact{v: u.old.v, ver: u.old.ver}
 		case factNumbers:
@@ -930,11 +941,12 @@ func (k *factScratch) bytes() int {
 		capBytes(k.numbers) + capBytes(k.info) + capBytes(k.own) + capBytes(k.region) + capBytes(k.ownAt) + capBytes(k.regionAt) +
 		capBytes(k.visit) + capBytes(k.meets) + capBytes(k.entered) + capBytes(k.groupHead) + capBytes(k.groups) + capBytes(k.entries) +
 		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + k.loops.bytes() + k.classes.bytes() +
-		k.places.bytes()
+		k.places.bytes() + capBytes(k.numbered)
 }
 
 // knownFacts marks the property operations whose object's shape is known
-// (Value's Known) and replaces the values found again, dom f's
+// (Value's Known) and replaces the values found again and those a
+// dominating value of the same operation and operands is (gvn.go), dom f's
 // dominator tree; it reports whether it replaced any, its replacements
 // made where they are used.
 func knownFacts(f *Func, dom *domTree) bool {
@@ -943,9 +955,13 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// The tables made at the size the function's operations ask, not grown
 	// to it: its places and classes, of its property and element
 	// operations, and the values it knows of, of those and its guards.
-	places, guards := 0, 0
+	places, guards, numbers := 0, 0, 0
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
+			if numbered(v.Op) {
+				numbers++
+				continue
+			}
 			switch v.Op {
 			case OpPropRead, OpPropCell, OpPropWrite, OpElemRead, OpElemCell, OpElemWrite, OpElemStore, OpBigElemWrite, OpLength:
 				places++
@@ -959,6 +975,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	}
 	k.classes.reset(2 * places)
 	k.places.reset(places)
+	k.resetNumbered(numbers)
 	k.cells, k.tagged = slices.Grow(k.cells[:0], places), slices.Grow(k.tagged[:0], places)
 	k.numbers, k.info = slices.Grow(k.numbers[:0], places), slices.Grow(k.info[:0], places)
 	k.start = nil
@@ -1088,7 +1105,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	}
 	k.walk = walk[:0]
 	f.FactCounts = k.counts
-	replaced := k.counts.Loads+k.counts.Cells+k.counts.Kinds+k.counts.Idents != 0
+	replaced := k.counts.Loads+k.counts.Cells+k.counts.Kinds+k.counts.Idents+k.counts.Numbered != 0
 	if replaced {
 		// What the walk's blocks did not replace: the blocks no entry
 		// reaches, which it does not walk, and the operands their
@@ -1379,7 +1396,9 @@ func (k *factScratch) block(b *Block, path int32) int32 {
 	for _, v := range b.Values {
 		k.value(v)
 		if k.subst[v.ID] != nil {
-			if v.Type != Ptr && v.Type != Source {
+			// A state names tagged values alone (Check): a number, a
+			// pointer or a cell replaced is in none.
+			if v.Type == Tagged {
 				path++
 			}
 			continue
@@ -1461,6 +1480,10 @@ func (k *factScratch) value(v *Value) {
 				v.Shadow = v.Args[0]
 			}
 		}
+	}
+	if numbered(v.Op) {
+		k.number(v)
+		return
 	}
 	switch v.Op {
 	case OpLoadCell:

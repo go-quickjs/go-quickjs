@@ -71,7 +71,7 @@ register interpreter --(samples)--> jitRegFor
 | Count | `jit_tier.go` | A function's returns count its runs, and its backward jumps their distance, against its budget (`jitCallThreshold` invocations of its length); the check that spends it compiles the function. |
 | Lower | `compile.LowerReg` | Register code to the slot IR: a register is a slot, a register instruction one or more IR instructions of its origin, under the atomicity rule. |
 | Build | `ssa.BuildIn`, `jitRegFeedback` | Typed SSA, speculating at each site on the feedback its register pc has. |
-| Optimize | `ssa.Optimize` | Numbers unboxed, int32s, guards merged, escape analysis, dead code removed, references kept. |
+| Optimize | `ssa.Optimize` | Numbers unboxed, int32s, guards merged, escape analysis, facts across the graph, values numbered, dead code removed, references kept. |
 | Encode | `mir.CompileWith` | Linear-scan allocation; amd64's or arm64's code. |
 | Place | `jit.NewSSACode` | The runtime's arena, written, then sealed read/execute. |
 | Enter | `jitRegEnter`, `jitRegLoop` | At a call whose frame Go makes, or by on-stack replacement at a loop's header, on the register frame's window in place. |
@@ -1610,7 +1610,8 @@ it as slow, with the calls the interpreter made of it.
 index from the site's inline cache, up to four shapes (polymorphic), the
 prototypes a method was found on, a global's cell, the functions a call has
 called, a literal's pool. `ssa.Optimize` unboxes numbers, computes in int32s
-where the uses truncate, merges guards a dominating one already made,
+where the uses truncate, merges guards a dominating one already made
+and values a dominating one of the same operands computes,
 removes what escape analysis leaves unmade, removes dead code and keeps
 references alive across stores and calls (`keep.go`). Its passes ask
 dominance of the dominator tree (Cooper, Harvey and Kennedy's), each block
@@ -2115,6 +2116,34 @@ through any of its guards' pointers, and those load elimination made one
 value: a method read again through its prototype is the method read
 before, and the call's identity check before its inlined body is the
 first's.
+
+**Values numbered.** An operation whose value, and whether it exits, its
+operands and its own constants decide alone -- the arithmetic,
+conversions and comparisons of numbers, int32s, booleans and words,
+and an equality of two values (`OpEqTagged`), which exits where
+one of the same operands before it would have -- is, where one of the
+same operation and operands dominates it, that one (`ssa/gvn.go`): the
+walk holds the values its block's dominators made, by a hash of what
+each computes, the undo log taking each out as the walk leaves its
+block, as Maglev's builder keeps its available expressions
+(`maglev-known-node-aspects.h` 498-551, `maglev-reducer-inl.h` 196-251),
+which a merge meets by intersection, the same node on every path
+(`maglev-known-node-aspects.cc` 158-169), and a loop's header keeps for
+the pure ones (384-391). Operands that commute are taken in either
+order, as Maglev swaps them (`IsCommutativeNode`, `maglev-ir.h`
+598-617). The walk numbers a value once its operands are what replaced
+them, so that an operation of two loads found again is found too --
+DeltaBlue's EqualityConstraint compares `this.direction` with
+`Direction.FORWARD` twice, once for its input and once for its output
+-- and before the reads after it, so that an element read again at an
+index computed again, `a[i - 1]` twice, is found again too.
+Reads are left to load elimination, as Maglev leaves its map checks to
+its known node aspects (`maglev-ir.h` 2510-2516); constants are not
+numbered, each use having its own, but are one operand where their bits
+are; and a comparison its block's branch tests is left to the branch,
+which jumps on its own compare's flags (mir's fused tests), as Maglev's
+branch on an int32 or a float64 comparison compares the comparison's
+operands itself (`maglev-graph-builder.cc` 15911-15920).
 
 **Kinds known.** The walk also knows of each value the kinds it may
 still be -- a number, a string, a boolean, undefined, null, a symbol, a

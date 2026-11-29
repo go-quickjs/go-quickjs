@@ -80,6 +80,11 @@ function loop(n, m) { var s = 0; for (var i = 0; i < n; i++) { s = s + 1; if (i 
 // zlib's loop of ten thousand instructions, as large as a third of the
 // budget, was short at the placing, the finished compile thrown away, and
 // asked again at every turn of the loop until other code was let go.
+//
+// The budget is what the JIT holds and half the old code's room: what it
+// holds besides work's code must be enough for the budget to admit work's
+// compile at all (jitCompiles), so the runtime holds a second function's
+// code, pad's, compiled and young, which the room must not let go of.
 func TestJITRegReoptimizeRoom(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -88,33 +93,45 @@ func TestJITRegReoptimizeRoom(t *testing.T) {
 	for k := range 60 {
 		body += fmt.Sprintf(" s = (s * %d + a[i & 7] + %d) %% 1009;", k+3, k)
 	}
-	src := "function work(n, a) { var s = 0; for (var i = 0; i < n; i++) {" + body + " } return s }\nvar data = [1, 2, 3, 4, 5, 6, 7, 8];"
+	src := "function work(n, a) { var s = 0; for (var i = 0; i < n; i++) {" + body + " } return s }\n" +
+		"function pad(n, a) { var s = 0; for (var i = 0; i < n; i++) {" + body + " } return s }\nvar data = [1, 2, 3, 4, 5, 6, 7, 8];"
 	rts := regNativeRuntimes(t, src)
 	r := rts[0]
 	r.jitStress = jitStressConfig{}
 	var want string
-	run := func(rt *Runtime) string {
-		fv, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("work"))
+	runFn := func(rt *Runtime, name string) string {
+		fv, _ := rt.GetProp(Obj(rt.Global()), rt.Intern(name))
 		data, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("data"))
 		v, err := rt.Call(fv, Undefined, []Value{Float(3000), data})
 		return regNativeShow(rt, v, err)
 	}
+	run := func(rt *Runtime) string { return runFn(rt, "work") }
 	want = run(rts[1])
-	for range 3 {
-		if got := run(r); got != want {
-			t.Fatalf("with the JIT %q, without %q", got, want)
+	for _, name := range []string{"pad", "work"} {
+		for range 3 {
+			if got := runFn(r, name); got != want {
+				t.Fatalf("%s: with the JIT %q, without %q", name, got, want)
+			}
 		}
 	}
-	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("work"))
-	cl := fv.Object().fn().closure
-	key := r.jitRegKeyOf(cl)
 	s := r.jit
-	old := s.regCache[key]
-	if old == nil || old.code == nil || old.invalid {
-		t.Fatal("work not compiled")
+	compiled := func(name string) (*closure, jitKey, *jitRegEntry) {
+		fv, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+		cl := fv.Object().fn().closure
+		key := r.jitRegKeyOf(cl)
+		e := s.regCache[key]
+		if e == nil || e.code == nil || e.invalid {
+			t.Fatalf("%s not compiled", name)
+		}
+		return cl, key, e
 	}
+	_, padKey, padCode := compiled("pad")
+	cl, key, old := compiled("work")
 	// Room for the new code in place of the old, not beside it.
 	r.jitMemoryLimit = int64(s.held() + old.bytes/2)
+	if !jitCompiles(cl.fn, r.jitBudget()) {
+		t.Fatalf("a budget of %d admits no compile of %d bytes (jitCompiles): tests nothing", r.jitBudget(), jitCompileBytes(cl.fn))
+	}
 	r.jitRegInvalidate(cl, old, "test", jitTierSite{nil, -1})
 	refused, life := s.refusedRoom, old.life
 	ne := r.jitRegCompileFor(cl, cl.reg, key, false)
@@ -123,6 +140,9 @@ func TestJITRegReoptimizeRoom(t *testing.T) {
 	}
 	if s.regCache[key] != ne || !old.dropped || life.deferred || life.reoptRoom != 0 {
 		t.Errorf("cache holds the new code %v, old dropped %v, deferred %v, reoptRoom %d", s.regCache[key] == ne, old.dropped, life.deferred, life.reoptRoom)
+	}
+	if s.regCache[padKey] != padCode {
+		t.Errorf("pad's code let go of: the room was not work's old code's alone")
 	}
 	if held, budget := s.held(), r.jitBudget(); held > budget {
 		t.Errorf("holds %d bytes of a budget of %d", held, budget)

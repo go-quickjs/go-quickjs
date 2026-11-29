@@ -113,6 +113,13 @@ function callTwice(o, n) { var s = 0; for (var i = 0; i < n; i++) s += o.get() *
 function callAround(o, p, f) { var s = 0; for (var i = 0; i < 2; i++) { s += o.get() * 10; p.get = f; s += o.get(); } return s; }
 function globObj(o, n) { var s = 0; for (var i = 0; i < n; i++) { s += GD.F; o.F = i; s += GD.F * 3; } return s; }
 function resetProto() { M.prototype.get = function () { return this.v; }; M.prototype.k = 3; }
+function gvnArith(a, b, o) { var x = a * b + 1; var y = o.k; if (y > 100) y = 0; var z = b * a + 1; return x + y + z; }
+function gvnInts(a, i) { var l = (a[i] & 0x3fff) + (a[i] & 0x3fff); var h = (a[i] >> 14) - (a[i] >> 14); return l * 3 + h + ((a[i] | 0) ^ (a[i] | 0)) + (a[i] >>> 3); }
+function gvnEq(a, b) { var s = 0; if (a === b) s += 1; if (a === b) s += 2; if (a == b) s += 4; if (b === a) s += 8; if (a == b) s += 16; return s; }
+function gvnLoop(a, b, n, f) { var c = a * b; var s = 0; for (var i = 0; i < n; i++) { s += (a * b) | 0; f(i); } return s + c; }
+function gvnArms(a, b, c) { var s; if (c) { s = a - b; } else { s = (a - b) * 2; } return s + (a - b); }
+function gvnZero(x, y) { var p = x * y, q = y * x; return [1 / p, 1 / q, x + y === y + x, 1 / Math.min(x, y), 1 / Math.min(y, x), 1 / Math.max(y, x)].join(); }
+var gvnPairs = [[1, 1], [gp, gp], [gp, gq], ['ab', 'ab'], [null, undefined], [1, 2], [NaN, NaN], [-0, 0], ['ab', 'a' + String.fromCharCode(98)], [1, '1'], [ko, '[object Object]']];
 `
 
 // jitFactsRounds are the rounds each run makes, twice over: the first
@@ -163,6 +170,11 @@ var jitFactsRounds = []string{
 	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(globWrite(5, i), globThisWrite(gg, 5), globLexWrite(5)); GN = 5; GL = 7; return r.join(); })()`,
 	`(function(){ var r = [], f = function (i) { setGN(i); GD.F = i; }, g = function (i) { GD = {F: i, B: 0}; }; for (var i = 0; i < 30; i++) r.push(globCall(i & 1 ? f : g, 5), globObj(i & 2 ? GD : {F: 0}, 4)); GN = 5; GD = {F: 1, B: 2}; return r.join(); })()`,
 	`(function(){ var r = []; for (var i = 0; i < 30; i++) { if (i == 15) { delete gg.GN; gg.GN = 9; } r.push(globRead(5), globWrite(3, i)); } GN = 5; return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 90; i++) { var odd = i >= 30 && i < 40; r.push(gvnArith(odd ? 'x' + i : i, i + 0.5, i >= 40 && i < 45 ? ko2 : ko), gvnArms(i, i * 2, i & 1), gvnArms(odd ? 'a' + i : i, 3, i & 2)); } return r.join(); })()`,
+	`(function(){ var r = [], fl = [1.5, -2.5, 1e10, -1e12, 4294967296.5]; for (var i = 0; i < 90; i++) r.push(gvnInts(big, i % 32), gvnInts(i >= 30 && i < 40 ? fl : big, i % 5), gvnInts(i >= 40 && i < 45 ? gh : fa, i % 3)); return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 90; i++) { var p = gvnPairs[i % (i >= 30 && i < 60 ? gvnPairs.length : 3)]; r.push(gvnEq(p[0], p[1])); } return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 90; i++) r.push(gvnLoop(i, i >= 40 && i < 50 ? 2.5e9 : 3, 10, i & 1 ? ident : function (j) { if (j == 7) GN = j; })); GN = 5; return r.join(); })()`,
+	`(function(){ var r = [], z = [[-0, 0], [0, -0], [NaN, 1], [-0, -0], [3, -4], [Infinity, -0]]; for (var i = 0; i < 90; i++) { var p = z[i % (i >= 20 && i < 60 ? z.length : 2)]; r.push(gvnZero(p[0], p[1])); } return r.join(); })()`,
 }
 
 // The values the walk finds again (knownFacts) are those the interpreter
@@ -170,7 +182,10 @@ var jitFactsRounds = []string{
 // marks, compiled at the first call and under the stress mixes: deopts
 // after a forwarded load, budgets of a few calls. A store that skips a
 // kill -- of its cell's class, of every element, a call of Go's -- fails
-// its round (checked by taking each out).
+// its round (checked by taking each out). A value numbered (gvn.go) is
+// the one before it of the same operation and operands, computed as the
+// interpreter computes it: commuted operands, -0 and NaN, an equality
+// that exits for its strings or converts, a deopt between the two.
 func TestJITFactsAgree(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -181,7 +196,7 @@ func TestJITFactsAgree(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
-			var loads, shapes, kinds, holders, globals, cases int
+			var loads, shapes, kinds, holders, globals, cases, numbered int
 			jitTestSwitch(t, func(jc *jitTestConfig) {
 				jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
 					loads += f.FactCounts.Loads
@@ -190,17 +205,19 @@ func TestJITFactsAgree(t *testing.T) {
 					holders += f.FactCounts.Holders
 					globals += f.FactCounts.Globals
 					cases += f.FactCounts.Cases
+					numbered += f.FactCounts.Numbered
 				}
 			})
 			r := jitAgreesForTest(t, jitFactsSetup, rounds...)
 			for _, name := range []string{"callBetween", "am3", "loopRead", "kindArms", "kindImplied", "sortBetween", "freshPair", "escGlobal", "escField", "constIdx", "lenFresh",
 				"viaProto", "protoWrite", "protoNum", "protoCall", "protoLoop", "protoLoopWrite",
-				"globRead", "globWrite", "globThisWrite", "globLexWrite", "globCall", "globObj", "pick", "pickWrite", "pickCall", "callTwice", "callAround"} {
+				"globRead", "globWrite", "globThisWrite", "globLexWrite", "globCall", "globObj", "pick", "pickWrite", "pickCall", "callTwice", "callAround",
+				"gvnInts", "gvnEq", "gvnLoop", "gvnArms"} {
 				jitNativeForTest(t, r, name)
 			}
-			if loads == 0 || shapes == 0 || kinds == 0 || holders == 0 || globals == 0 || cases == 0 {
-				t.Errorf("the walk found %d loads, %d shapes, %d kinds, %d prototypes' reads, %d globals' cells and %d reads of several shapes known, want some of each",
-					loads, shapes, kinds, holders, globals, cases)
+			if loads == 0 || shapes == 0 || kinds == 0 || holders == 0 || globals == 0 || cases == 0 || numbered == 0 {
+				t.Errorf("the walk found %d loads, %d shapes, %d kinds, %d prototypes' reads, %d globals' cells, %d reads of several shapes and %d values numbered known, want some of each",
+					loads, shapes, kinds, holders, globals, cases, numbered)
 			}
 			for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
 				jitAgreesForTestWith(t, c, jitFactsSetup, rounds...)

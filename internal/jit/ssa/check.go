@@ -6,8 +6,8 @@ import "fmt"
 // phis lead their blocks with one argument per predecessor; every guard has a
 // frame state; every value used is defined in f; an exit and a loop header
 // have a frame state, as has an entry block for its guards; a block's
-// successors match its kind; and, once shadows are made (Finish), a phi of
-// two slots' values has one.
+// successors match its kind; a frame state names tagged values alone;
+// and, once shadows are made (Finish), a phi of two slots' values has one.
 func Check(f *Func) error {
 	defined := map[*Value]bool{}
 	for _, b := range f.Blocks {
@@ -28,6 +28,11 @@ func Check(f *Func) error {
 		for _, v := range s.All() {
 			if err := use(where+"'s state", v); err != nil {
 				return err
+			}
+			if v.Type != Tagged {
+				// A slot holds a value as the interpreter has it: a number
+				// or a boolean boxed, which an exit made of nothing else.
+				return fmt.Errorf("ssa: %s's state names %v (%v), of type %v, not a tagged value", where, v, v.Op, v.Type)
 			}
 		}
 		if !s.checkSlots() {

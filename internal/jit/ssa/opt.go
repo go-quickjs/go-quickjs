@@ -25,7 +25,9 @@ import (
 //     or each predecessor of a merge did, nothing on the paths between
 //     them changing that shape, checks nothing; a property, an element or
 //     a length read again, nothing between that may write it, is the
-//     value read before, or the value a store stored (knownFacts).
+//     value read before, or the value a store stored (knownFacts);
+//   - a pure operation of the same operands as one that dominates it is
+//     that one (knownFacts' numbering, gvn.go).
 func Optimize(f *Func) {
 	// Shadows, and the stores' checks of them, are made at the end, for
 	// the phis that are left, and again if they were made already.

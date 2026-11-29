@@ -2167,7 +2167,26 @@ compile headroom.
   shapes and global cells; its second compare is the same `eqtagged`,
   GVN's). Then identity guards (`OpSameObject`) known of a value: a
   dominated one of the same value and function goes; counted over one
-  run each, Box2D 13, RayTrace 10, DeltaBlue 1.
+  run each, Box2D 13, RayTrace 10, DeltaBlue 1. Then values numbered in
+  the walk, as Maglev's builder keeps its available expressions: an
+  arithmetic, a conversion, a comparison or an equality of the same
+  operands as one that dominates it is that one, a comparison its block's
+  branch tests left to the branch, a box left alone (an exit makes it);
+  counted over one run each, Box2D 91, NavierStokes 21, Crypto 17 (am3's
+  three `toi32` pairs), Richards 2, DeltaBlue 1 (EqualityConstraint's
+  second `eqtagged`, whose code went from 3,456 bytes to 2,688 and its
+  spills from 6 to 3), RayTrace none. The code is 0.2 to 0.7% smaller
+  over the V8 suite, Box2D, Gameboy and Typescript; am3's loop is 853
+  bytes, from 912, with no spill in it either way. The spills grow by 10
+  over the V8 suite's compiles, 16 over Box2D's, 25 over Typescript's and
+  48 over Gameboy's, where a `toi32` of a double that stays live is kept
+  across the blocks rather than made again in each: an int32 live
+  beside the double, which the allocator does not make again (stage 7,
+  W8). TestJITCompileWork's record moved: the optimize phase's bytes 9
+  to 24% up on the 400-value shapes and 13 to 27% (2 to 3 KB) on the
+  asm.js kernels, from the table and the sweep after the walk, which
+  their replacements now ask for; spill400's saves 15% fewer, its
+  allocator's prepare and scan 7 to 8%.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:
