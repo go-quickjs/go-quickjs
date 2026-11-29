@@ -187,9 +187,13 @@ rounds:
 	// analysis have left the operations as simple as they get, and before
 	// anything keeps a value read from a cell: a value found again is
 	// kept where it is used, as any is.
+	// knownFacts takes the replacements' table the rounds are done with,
+	// and leaves it in the scratch.
+	sc.subst = subst
 	if knownFacts(f, dom) {
 		removeDead(f)
 	}
+	subst = sc.subst
 	numberEqualities(f)
 	sinkLoopBoxes(f, false)
 	sinkLoopBoxes(f, true)

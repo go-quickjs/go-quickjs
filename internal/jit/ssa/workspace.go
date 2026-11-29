@@ -97,7 +97,7 @@ func (w *Workspace) scratchBytes() int {
 	for _, l := range s.live {
 		n += capBytes(l)
 	}
-	return n
+	return n + s.facts.bytes()
 }
 
 // capBytes is the memory s's backing array holds.

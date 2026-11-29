@@ -214,3 +214,9 @@ func growInt32(s []int32, n int) []int32 {
 	clear(s)
 	return s
 }
+
+// bytes is what the forest's tables keep.
+func (l *loopForest) bytes() int {
+	return capBytes(l.of) + capBytes(l.header) + capBytes(l.parent) + capBytes(l.irreducible) + capBytes(l.up) + capBytes(l.work) +
+		capBytes(l.kills) + capBytes(l.killAt) + capBytes(l.stamp)
+}

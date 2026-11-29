@@ -273,6 +273,15 @@ const (
 	factPtrs
 )
 
+// valueFacts is what the walk knows of a value: of its object, the shape
+// (objFact); the kinds it is known not to be; and a guard that found its
+// object's pointer, which dominates the walk's block.
+type valueFacts struct {
+	shape objFact
+	not   uint16
+	ptr   *Value
+}
+
 // factUndo is an entry of the walk's tables it changed, and what it was.
 type factUndo struct {
 	at    int32
@@ -336,13 +345,13 @@ type factScratch struct {
 	classes  map[[2]uint64]int32
 	versions []int32
 	next     int32
-	// shapes is, by value ID, what is known of the object; kinds, the
-	// kinds the value is known not to be; ptrs, a guard that found its
-	// object's pointer, which dominates the walk's block.
-	shapes []objFact
-	kinds  []uint16
-	ptrs   []*Value
-	undo   []factUndo
+	// vals is what the walk knows of the values it knows anything of, each
+	// one's slot one past its index in vidx, by value ID: Optimize's table
+	// of the guards' first, which its rounds are done with, so that a
+	// compile grows no table of every value for a few.
+	vals []valueFacts
+	vidx []int32
+	undo []factUndo
 	// places interns a place -- an object and a cell's class, an array and
 	// an index, a length's operand -- by its key (place); cells, tagged,
 	// numbers and info are by place: a property's cell as found with its
@@ -541,11 +550,47 @@ func allocates(v *Value) bool {
 	return true
 }
 
+// slot is the slot of what the walk knows of the value of ID id, made if
+// it has none.
+func (k *factScratch) slot(id int) int32 {
+	i := k.vidx[id]
+	if i == 0 {
+		k.vals = append(k.vals, valueFacts{})
+		k.seen = append(k.seen, 0)
+		k.seenAt = append(k.seenAt, 0)
+		i = int32(len(k.vals))
+		k.vidx[id] = i
+	}
+	return i - 1
+}
+
+// notOf is the kinds the value of ID id is known not to be.
+func (k *factScratch) notOf(id int) uint16 {
+	if i := k.vidx[id]; i != 0 {
+		return k.vals[i-1].not
+	}
+	return 0
+}
+
+// ptrOf is the guard that found the object of the value of ID id, which
+// dominates the walk's block, or nil.
+func (k *factScratch) ptrOf(id int) *Value {
+	if i := k.vidx[id]; i != 0 {
+		return k.vals[i-1].ptr
+	}
+	return nil
+}
+
 // set makes x what is known of object obj, logged for the walk to undo.
 func (k *factScratch) set(obj int, x objFact) {
-	o := k.shapes[obj]
-	k.undo = append(k.undo, factUndo{at: int32(obj), table: factShapes, old: fact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}})
-	k.shapes[obj] = x
+	k.setAt(k.slot(obj), x)
+}
+
+// setAt is set of the value of slot i.
+func (k *factScratch) setAt(i int32, x objFact) {
+	o := k.vals[i].shape
+	k.undo = append(k.undo, factUndo{at: i, table: factShapes, old: fact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}})
+	k.vals[i].shape = x
 }
 
 // setCell makes x the cell found at place at, logged for the walk to
@@ -569,15 +614,21 @@ func (k *factScratch) setIn(t uint8, at int32, x placeFact) {
 // setKinds makes not the kinds the value of ID x is known not to be,
 // logged for the walk to undo.
 func (k *factScratch) setKinds(x int, not uint16) {
-	k.undo = append(k.undo, factUndo{at: int32(x), table: factKinds, old: fact{cls: int32(k.kinds[x])}})
-	k.kinds[x] = not
+	k.setKindsAt(k.slot(x), not)
+}
+
+// setKindsAt is setKinds of the value of slot i.
+func (k *factScratch) setKindsAt(i int32, not uint16) {
+	k.undo = append(k.undo, factUndo{at: i, table: factKinds, old: fact{cls: int32(k.vals[i].not)}})
+	k.vals[i].not = not
 }
 
 // setPtr makes p the guard that found the object of the value of ID x,
 // logged for the walk to undo.
 func (k *factScratch) setPtr(x int, p *Value) {
-	k.undo = append(k.undo, factUndo{at: int32(x), table: factPtrs, old: fact{v: k.ptrs[x]}})
-	k.ptrs[x] = p
+	i := k.slot(x)
+	k.undo = append(k.undo, factUndo{at: i, table: factPtrs, old: fact{v: k.vals[i].ptr}})
+	k.vals[i].ptr = p
 }
 
 // bump gives class c a new version: whatever was found at the old one no
@@ -597,11 +648,11 @@ func (k *factScratch) undoTo(mark int) {
 			k.versions[u.at] = u.old.ver
 		case factShapes:
 			o := u.old
-			k.shapes[u.at] = objFact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}
+			k.vals[u.at].shape = objFact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}
 		case factKinds:
-			k.kinds[u.at] = uint16(u.old.cls)
+			k.vals[u.at].not = uint16(u.old.cls)
 		case factPtrs:
-			k.ptrs[u.at] = u.old.v
+			k.vals[u.at].ptr = u.old.v
 		case factTagged:
 			k.tagged[u.at] = placeFact{v: u.old.v, ver: u.old.ver}
 		case factNumbers:
@@ -622,7 +673,15 @@ func (k *factScratch) found(shape uint64) objFact {
 
 // shapeOf is the shape the object of value ID obj is known to be of, or 0.
 func (k *factScratch) shapeOf(obj int) uint64 {
-	x := k.shapes[obj]
+	if i := k.vidx[obj]; i != 0 {
+		return k.shapeAt(i - 1)
+	}
+	return 0
+}
+
+// shapeAt is shapeOf of the value of slot i.
+func (k *factScratch) shapeAt(i int32) uint64 {
+	x := k.vals[i].shape
 	if x.shape == 0 || x.ver != k.versions[x.cls] || x.mem != k.versions[memoryClass] || x.wide != k.versions[shapesClass] {
 		return 0
 	}
@@ -676,7 +735,7 @@ func (k *factScratch) kills(v *Value, kill func(int32)) {
 		// walks the block, not before (its own kills, the loops'), where it
 		// kills more.
 		x := root(v.Args[0])
-		is := kindAll &^ k.kinds[x.ID]
+		is := kindAll &^ k.notOf(x.ID)
 		i := uint64(indexAny)
 		if v.Args[0].Op == OpArrayOf || is&^kindArray == 0 {
 			i = elemIndex(v.Args[1])
@@ -753,18 +812,42 @@ func (k *factScratch) added(v *Value) {
 	k.set(obj, objFact{})
 }
 
+// bytes is what the walk's tables keep, but for its maps and the tables
+// it takes from Optimize's.
+func (k *factScratch) bytes() int {
+	return capBytes(k.versions) + capBytes(k.stamp) + capBytes(k.vals) + capBytes(k.undo) + capBytes(k.cells) + capBytes(k.tagged) +
+		capBytes(k.numbers) + capBytes(k.info) + capBytes(k.own) + capBytes(k.region) + capBytes(k.ownAt) + capBytes(k.regionAt) +
+		capBytes(k.visit) + capBytes(k.meets) + capBytes(k.entered) + capBytes(k.groupHead) + capBytes(k.groups) + capBytes(k.entries) +
+		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + k.loops.bytes()
+}
+
 // knownFacts marks the property operations whose object's shape is known
 // (Value's Known) and replaces the values found again, dom f's
 // dominator tree; it reports whether it replaced any.
 func knownFacts(f *Func, dom *domTree) bool {
 	n := len(f.Blocks)
 	k := &f.scr().facts
+	// The tables made at the size the function's operations ask, not grown
+	// to it: its places and classes, of its property and element
+	// operations, and the values it knows of, of those and its guards.
+	places, guards := 0, 0
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			switch v.Op {
+			case OpPropRead, OpPropCell, OpPropWrite, OpElemRead, OpElemCell, OpElemWrite, OpElemStore, OpBigElemWrite, OpLength:
+				places++
+			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs:
+				guards++
+			}
+		}
+	}
 	if k.classes == nil {
-		k.classes, k.places = map[[2]uint64]int32{}, map[[2]uint64]int32{}
+		k.classes, k.places = make(map[[2]uint64]int32, 2*places), make(map[[2]uint64]int32, places)
 	}
 	clear(k.classes)
 	clear(k.places)
-	k.cells, k.tagged, k.numbers, k.info = k.cells[:0], k.tagged[:0], k.numbers[:0], k.info[:0]
+	k.cells, k.tagged = slices.Grow(k.cells[:0], places), slices.Grow(k.tagged[:0], places)
+	k.numbers, k.info = slices.Grow(k.numbers[:0], places), slices.Grow(k.info[:0], places)
 	k.start = nil
 	if f.FrameAt == 0 {
 		for _, e := range f.Entries {
@@ -774,13 +857,15 @@ func knownFacts(f *Func, dom *domTree) bool {
 		}
 	}
 	k.counts = FactCounts{}
-	k.versions = append(k.versions[:0], make([]int32, firstClass)...)
-	k.stamp = append(k.stamp[:0], make([]int32, firstClass)...)
+	k.versions = append(slices.Grow(k.versions[:0], firstClass+2*places), make([]int32, firstClass)...)
+	k.stamp = append(slices.Grow(k.stamp[:0], firstClass+2*places), make([]int32, firstClass)...)
 	k.next, k.epoch = 0, 0
 	// What the walk knows of each value's kinds, nothing yet while it
 	// finds the blocks' own kills.
-	k.kinds = idTable(k.kinds, f.nextID)
-	k.ptrs = idTable(k.ptrs, f.nextID)
+	sc := f.scr()
+	k.vidx = idTable(sc.first, f.nextID)
+	sc.first = k.vidx
+	k.vals, k.seen, k.seenAt = slices.Grow(k.vals[:0], places+guards), slices.Grow(k.seen[:0], places+guards), slices.Grow(k.seenAt[:0], places+guards)
 	// Each block's own kills, before the walk: a loop's header asks those
 	// of its body, which the walk has not met.
 	k.ownAt = growInt32(k.ownAt, 2*n)
@@ -821,14 +906,12 @@ func knownFacts(f *Func, dom *domTree) bool {
 			k.meets[b.ID]++
 		}
 	}
-	k.shapes = idTable(k.shapes, f.nextID)
-	k.placeOf = growInt32(k.placeOf, f.nextID)
-	// Optimize's replacements' table, which its rounds are done with.
-	sc := f.scr()
+	// Optimize's tables of the guards' last and of its replacements, which
+	// its rounds are done with.
+	k.placeOf = idTable(sc.last, f.nextID)
+	sc.last = k.placeOf
 	k.subst = idTable(sc.subst, f.nextID)
 	sc.subst = k.subst
-	k.seen = growInt32(k.seen, f.nextID)
-	k.seenAt = growInt32(k.seenAt, f.nextID)
 	k.undo, k.groups, k.entries = k.undo[:0], k.groups[:0], k.entries[:0]
 
 	// The dominator tree's children, each block's first and the next of
@@ -875,8 +958,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	}
 	// What points into the compile goes, as the workspace outlives it.
 	clear(k.subst)
-	clear(k.shapes)
-	clear(k.ptrs)
+	clear(k.vals)
 	clear(k.cells)
 	clear(k.tagged)
 	clear(k.numbers)
@@ -949,10 +1031,10 @@ func (k *factScratch) enter(f *Func, dom *domTree, b *Block) {
 	}
 	for _, c := range k.cands {
 		if c.alive {
-			k.set(int(c.obj), k.found(c.shape))
+			k.setAt(c.obj, k.found(c.shape))
 		}
-		if not := k.kinds[c.obj]; c.not&kindAll&^not != 0 {
-			k.setKinds(int(c.obj), not|c.not|kindMet)
+		if not := k.vals[c.obj].not; c.not&kindAll&^not != 0 {
+			k.setKindsAt(c.obj, not|c.not|kindMet)
 		}
 	}
 	k.cands = k.cands[:0]
@@ -990,7 +1072,7 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 				k.seen[e.obj], k.seenAt[e.obj] = ep, int32(len(k.cands))
 				c := factCand{obj: e.obj, not: kindAll, shape: e.shape, alive: e.shape != 0}
 				if e.shape != 0 {
-					c.cls, c.base = k.class(e.shape), k.shapeOf(int(e.obj)) == e.shape
+					c.cls, c.base = k.class(e.shape), k.shapeAt(e.obj) == e.shape
 				}
 				k.cands = append(k.cands, c)
 			} else if c := &k.cands[k.seenAt[e.obj]]; c.shape != e.shape {
@@ -1016,7 +1098,7 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 			if !c.base {
 				c.alive = false
 			}
-			c.not &= k.kinds[c.obj]
+			c.not &= k.vals[c.obj].not
 		}
 	}
 	if groups != want {
@@ -1050,7 +1132,7 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 			if k.seen[c.obj] == gep {
 				c.not &= k.entries[k.seenAt[c.obj]].not
 			} else {
-				c.not &= k.kinds[c.obj]
+				c.not &= k.vals[c.obj].not
 			}
 			if !c.alive {
 				continue
@@ -1097,7 +1179,7 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 				continue
 			}
 			k.seen[u.at] = ep
-			k.entries = append(k.entries, factEntry{obj: u.at, not: k.kinds[u.at], shape: k.shapeOf(int(u.at))})
+			k.entries = append(k.entries, factEntry{obj: u.at, not: k.vals[u.at].not, shape: k.shapeAt(u.at)})
 		}
 		k.groups = append(k.groups, factGroup{pred: int32(b.ID), start: start, end: int32(len(k.entries)), next: k.groupHead[s.ID]})
 		k.groupHead[s.ID] = int32(len(k.groups))
@@ -1139,7 +1221,7 @@ func (k *factScratch) block(b *Block) {
 			}
 		case OpTypeIs:
 			if may, sure := typeKinds(v.Index); may != 0 {
-				if is := kindAll &^ k.kinds[v.Args[0].ID]; is&^sure == 0 || is&may == 0 {
+				if is := kindAll &^ k.notOf(v.Args[0].ID); is&^sure == 0 || is&may == 0 {
 					k.counts.Types++
 				}
 			}
@@ -1234,7 +1316,7 @@ func (k *factScratch) elementPlace(v *Value) int32 {
 		// A string's length is fixed; an array's moves with the stores
 		// that may grow it and the writes by a key.
 		x := v.Args[0]
-		if kindAll&^k.kinds[x.ID]&^kindString == 0 {
+		if kindAll&^k.notOf(x.ID)&^kindString == 0 {
 			return k.place(x.ID, 1, placeInfo{fixed: true})
 		}
 		return k.place(x.ID, 1, placeInfo{cls: k.lengthClass(k.group(x)), wide: fieldsClass, index: lengthsClass, all: memoryClass})
@@ -1284,7 +1366,7 @@ func (k *factScratch) element(v *Value) {
 // element is the value stored, in an Array; a typed array's store
 // converts it to the element's type, which a read gives back instead.
 func (k *factScratch) stored(v *Value) {
-	if v.Op == OpElemWrite && v.Args[0].Op != OpArrayOf && (kindAll&^k.kinds[root(v.Args[0]).ID])&^kindArray != 0 {
+	if v.Op == OpElemWrite && v.Args[0].Op != OpArrayOf && (kindAll&^k.notOf(root(v.Args[0]).ID))&^kindArray != 0 {
 		return
 	}
 	p := k.elementPlace(v)
@@ -1311,7 +1393,7 @@ func (k *factScratch) stored(v *Value) {
 // otherwise.
 func (k *factScratch) kindGuard(v *Value) {
 	x := v.Args[0].ID
-	takes, not := guardKinds(v), k.kinds[x]
+	takes, not := guardKinds(v), k.notOf(x)
 	ptr := v.Op != OpUnboxF64 && v.Op != OpCheckInit
 	if (kindAll&^not)&^takes == 0 {
 		k.counts.Kinds++
@@ -1323,8 +1405,8 @@ func (k *factScratch) kindGuard(v *Value) {
 			v.Op, v.State, v.Aux = OpNumberF64, nil, 0
 		case v.Op == OpCheckInit:
 			v.Op, v.Args, v.State = OpInvalid, nil, nil
-		case k.ptrs[x] != nil:
-			k.subst[v.ID] = k.ptrs[x]
+		case k.ptrOf(x) != nil:
+			k.subst[v.ID] = k.ptrOf(x)
 			return
 		default:
 			v.Known = true
@@ -1332,7 +1414,7 @@ func (k *factScratch) kindGuard(v *Value) {
 	} else {
 		k.setKinds(x, not|kindAll&^takes)
 	}
-	if ptr && k.ptrs[x] == nil {
+	if ptr && k.ptrOf(x) == nil {
 		k.setPtr(x, v)
 	}
 }
@@ -1351,13 +1433,13 @@ func (k *factScratch) edge(p, b *Block) {
 		return
 	}
 	x := c.Args[0].ID
-	not := k.kinds[x]
+	not := k.notOf(x)
 	if (p.Succs[0] == b) == (c.Const.Bits == 0) {
 		not |= kindAll &^ may
 	} else {
 		not |= sure
 	}
-	if not != k.kinds[x] {
+	if not != k.notOf(x) {
 		k.setKinds(x, not)
 	}
 }
