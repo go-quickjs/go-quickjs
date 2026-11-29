@@ -3511,6 +3511,16 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	var v Value
 	var err error
+	// The call counts once toward its native callers calling the callee
+	// again: at Go's entry of it (jitRegEnter), or, not entered, at the
+	// call's learning (jitRegKnownCallee).
+	goCallee, goEntered := s.regGoCallee, s.regGoEntered
+	s.regGoCallee, s.regGoEntered = nil, nil
+	if callee.IsObject() {
+		if fd := callee.Object().fn(); fd != nil {
+			s.regGoCallee = fd.closure
+		}
+	}
 	if op == bytecode.RNewW {
 		v, err = r.regConstruct(nil, 0, r.stack[top], top, argc)
 	} else if op == bytecode.RLit {
@@ -3551,6 +3561,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 			v, err = r.regTailRest()
 		}
 	}
+	s.regGoCallee = nil
 	jitClearArgs(r.stack, top, end)
 	r.stackTop = top
 	s.ssaCtx = last
@@ -3594,6 +3605,8 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 			r.jitRegGenCallSeen(f, run.e, rpc, this, callee, argc)
 		}
 	}
+	// The outer call's, if this one is made inside its callee.
+	s.regGoCallee, s.regGoEntered = goCallee, goEntered
 	if err != nil && r.stopped == nil && op == bytecode.RCallMW && !run.e.invalid && jitRegCallUnsettled(run.e, rpc, op) {
 		// A loop's built-in's call whose callback threw, learned all the
 		// same.

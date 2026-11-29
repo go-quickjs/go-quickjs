@@ -1762,6 +1762,11 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 	}
 	if start == 0 {
 		e.life.starts++
+		if g := r.jit.regGoCallee; g == cl {
+			// A native caller's call of Go, entered: counted here, and
+			// not again at its learning (jitRegKnownCallee).
+			r.jit.regGoCallee, r.jit.regGoEntered = nil, cl
+		}
 		if e.life.notNative {
 			r.jitRegRetryNative(e)
 		}

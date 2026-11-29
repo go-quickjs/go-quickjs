@@ -1159,6 +1159,11 @@ type jitState struct {
 	regGives    bool
 	regGaveTo   *regCode
 	regGiveHeld []*jitRegEntry
+	// regGoCallee is the closure a call of Go native code made is about to
+	// enter, and regGoEntered the one Go entered for it (jitRegEnter): the
+	// call counts once toward its native callers calling it again, at the
+	// entry, not again at its learning (jitRegKnownCallee).
+	regGoCallee, regGoEntered *closure
 	// tailsGiven counts the frames Go entered code with that native code
 	// gave to another function's code in place (jitRegTailTo).
 	tailsGiven uint64

@@ -1478,7 +1478,11 @@ func (r *Runtime) jitRegCallersReopt(l *jitEntry, depth int) {
 func (r *Runtime) jitRegKnownCallee(cl, caller *closure) {
 	if cc := cl.closureCode; cc != nil {
 		if e := cc.jitReg; e != nil && e.life != nil && e.life.notNative && !e.invalid && e.code != nil && e.cached {
-			r.jitRegRetryNative(e)
+			if r.jit.regGoEntered != cl {
+				// Not entered by Go for this call, which counted it then
+				// (jitRegEnter): counted here, once.
+				r.jitRegRetryNative(e)
+			}
 			return
 		}
 	}
