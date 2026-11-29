@@ -4955,7 +4955,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.a.Load(a64CallLink, a64Ctx, abi.OffCallLink)
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
 		if win {
-			// As amd64's: no code, Go's call.
+			// As amd64's: no code, Go's call, with no entry from Go of its
+			// own.
 			c.a.Cbz(a64D, goCall(), true)
 		} else {
 			c.a.Cbz(a64D, none, true)
@@ -4963,12 +4964,14 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		setupGen()
 		c.skipCtxs(tmp)
 		c.a.Br(a64D)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(none)
-			setupGen()
-			c.a.Load(a64CallObject, a64Ctx, abi.OffCallCallee)
-			c.callEnter()
-		})
+		if !win {
+			c.cold = append(c.cold, func() {
+				c.a.Bind(none)
+				setupGen()
+				c.a.Load(a64CallObject, a64Ctx, abi.OffCallCallee)
+				c.callEnter()
+			})
+		}
 	}
 	// As amd64's: the callee returned, its result's words in a64RetNum and
 	// a64RetRef.

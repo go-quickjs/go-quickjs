@@ -2547,7 +2547,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		if win {
 			// No code: Go's call, from native code, as a site's of a
-			// callee with none is register code's.
+			// callee with none is register code's -- no entry from Go of
+			// its own, which nothing would jump to.
 			c.a.Jcc(amd64.CondE, goCall())
 			setupGen()
 			c.skipCtxs()
@@ -2556,13 +2557,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.Jcc(amd64.CondE, none)
 			setupGen()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
+			c.cold = append(c.cold, func() {
+				c.a.Bind(none)
+				setupGen()
+				c.a.Load(callObject, regCtx, abi.OffCallCallee)
+				c.callEnter()
+			})
 		}
-		c.cold = append(c.cold, func() {
-			c.a.Bind(none)
-			setupGen()
-			c.a.Load(callObject, regCtx, abi.OffCallCallee)
-			c.callEnter()
-		})
 	}
 	// The callee returned (returnNative), its result's words in retNum and
 	// retRef: v, its pointer word kept (OpCallCell).
