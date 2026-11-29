@@ -4506,20 +4506,7 @@ func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackRe
 		// description before that wrote them made, if alike: the guards
 		// of an instruction, and those of a callee's stretch, exit to one
 		// state, and so to the same frames.
-		at := len(f.Inlines)
-		for _, in := range inlineLevels(s) {
-			k := uint64(abi.ExitHost)
-			if in == s.Inline {
-				k = kind
-			}
-			f.Inlines = append(f.Inlines, abi.ExitInline{Closure: uint64(in.Closure), Callee: uint64(in.Callee), Locals: uint64(in.Locals), Args: in.Args,
-				ThisSlot: uint64(in.ThisSlot + 1), Kind: k, PC: uint64(in.PC), Depth: uint64(in.Depth),
-				Site: int64(in.Site), Base: int64(in.Base)})
-		}
-		n := len(f.Inlines) - at
-		if l := c.exitInlineLast; l >= 0 && l+n == at && slices.Equal(f.Inlines[l:at], f.Inlines[at:]) {
-			f.Inlines, at = f.Inlines[:at], l
-		}
+		at, n := c.exitInlines(s.Inline, kind, true)
 		c.exitInlineLast = at
 		d.InlineAt, d.InlineN = uint32(at), uint16(n)
 		d.Kind = uint32(abi.ExitHost)
@@ -4529,6 +4516,54 @@ func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackRe
 	}
 	c.exitDescs = append(c.exitDescs, d)
 	return &c.exitDescs[len(c.exitDescs)-1]
+}
+
+// exitInlines gives the inlined frames of a state whose innermost is
+// inner their run in the exit frame's Inlines, outermost first, the
+// innermost of kind kind and the others abi.ExitHost: where share, the run
+// the description before wrote (exitInlineLast) if it is the same, else a
+// run appended, filled from its end up inner's parents.
+func (c *core) exitInlines(inner *ssa.InlineState, kind uint64, share bool) (at, n int) {
+	f := c.exitFrame
+	for in := inner; in != nil; in = in.Parent {
+		n++
+	}
+	at = len(f.Inlines)
+	if l := c.exitInlineLast; share && l >= 0 && l+n == at {
+		i, same := at, true
+		for in := inner; in != nil; in = in.Parent {
+			i--
+			k := uint64(abi.ExitHost)
+			if in == inner {
+				k = kind
+			}
+			if f.Inlines[i] != exitInline(in, k) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return l, n
+		}
+	}
+	f.Inlines = slices.Grow(f.Inlines, n)[:at+n]
+	i := at + n
+	for in := inner; in != nil; in = in.Parent {
+		i--
+		k := uint64(abi.ExitHost)
+		if in == inner {
+			k = kind
+		}
+		f.Inlines[i] = exitInline(in, k)
+	}
+	return at, n
+}
+
+// exitInline is in's entry in an exit frame's Inlines, of kind kind.
+func exitInline(in *ssa.InlineState, kind uint64) abi.ExitInline {
+	return abi.ExitInline{Closure: uint64(in.Closure), Callee: uint64(in.Callee), Locals: uint64(in.Locals), Args: in.Args,
+		ThisSlot: uint64(in.ThisSlot + 1), Kind: kind, PC: uint64(in.PC), Depth: uint64(in.Depth),
+		Site: int64(in.Site), Base: int64(in.Base)}
 }
 
 // exitNodeInfo is what exitNode found of a state's slots' node, by its
@@ -4953,18 +4988,8 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skip func(int) bool, o
 		// Made from an inlined frame: the frames it is in, which Go makes
 		// in the contexts between its caller's and its callee's, the
 		// innermost left at the call (abi.ExitCalled).
-		f := st.Frame
-		at := len(f.Inlines)
-		for _, in := range inlineLevels(s) {
-			k := uint64(abi.ExitHost)
-			if in == s.Inline {
-				k = abi.ExitCalled
-			}
-			f.Inlines = append(f.Inlines, abi.ExitInline{Closure: uint64(in.Closure), Callee: uint64(in.Callee), Locals: uint64(in.Locals), Args: in.Args,
-				ThisSlot: uint64(in.ThisSlot + 1), Kind: k, PC: uint64(in.PC), Depth: uint64(in.Depth),
-				Site: int64(in.Site), Base: int64(in.Base)})
-		}
-		st.InlineAt, st.InlineN = uint32(at), uint16(len(f.Inlines)-at)
+		at, n := c.exitInlines(s.Inline, abi.ExitCalled, false)
+		st.InlineAt, st.InlineN = uint32(at), uint16(n)
 		c.exitInlineLast = -1
 	}
 	c.calls = append(c.calls, st)

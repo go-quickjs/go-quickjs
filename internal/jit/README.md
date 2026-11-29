@@ -4573,7 +4573,12 @@ its reference in a register, and the slots its entries name as their
 references' sources, checked against the state. A list of each
 description's every slot would make a function of n values live at once and
 an exit at each of its n instructions take n² entries, and give up a
-description past 65,535 slots for code that writes the frame.
+description past 65,535 slots for code that writes the frame. A
+description's inlined frames are a run of the frame's list, outermost
+first, written from the end up the innermost's parents; a guard's
+description takes again the run of the one before it where it is the
+same, as the guards of an instruction and of a callee's stretch exit to
+one state (`exitInlines`).
 
 **Rebuilding the register frame.** An exit's records write the registers
 live at its register pc, in the window, natively as the code leaves (or Go,
