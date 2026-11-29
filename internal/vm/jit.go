@@ -930,6 +930,9 @@ type jitEntry struct {
 	requested  bool
 	osrUrgency uint8
 	osrBudget  int64
+	// fwdWaited are the callers whose warm-ups a forwarder's budget was
+	// counted again for, while each was live (jitRegForwardWaits).
+	fwdWaited []jitFwdWait
 	// regFed says the back edges of a register function's frames have
 	// spent the work its caches are given before its budget begins
 	// (jitRegLoop).

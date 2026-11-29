@@ -3931,7 +3931,16 @@ its function f only where a callee reads it, as a plain call's
 (`mir`'s `windowForward`), which a function that forwards has there -- given
 at its entry from Go, or by its native caller -- so that prototype.js's
 `Class.create` constructors, as Octane's RayTrace makes every object, are
-constructed natively, their forwarding call native too. Past as many
+constructed natively, their forwarding call native too. The interpreter's
+`apply_args` feeds the settling as well (`jitRegApplyMet`), so that a
+forwarder's forward is settled before its first compile, and a caller may
+inline it with its one function; such a forwarder, called by a register
+frame whose function warms toward a compile of its own, is not compiled
+on its own budget (`jitRegForwardWaits`): its budget is counted again for
+the caller's compile, which takes it as its callee, until the caller's
+warm-up is over -- code of its own, a refusal, a compile queued in the
+background, one put off for want of room, a deoptimization since the wait
+began -- after which it is compiled on its budget as any function. Past as many
 functions as it calls natively, register code's forwarding call calls any
 other function through its link, as a generic call does (`genericCheck`):
 its parameters, as many as its link says, the frame's arguments

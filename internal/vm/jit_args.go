@@ -376,6 +376,65 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 	return true
 }
 
+// jitRegApplyFed marks, in an apply_args's byte of its function's lattice
+// (jitRegOps), which the feedback dispatcher writes for no apply_args, a
+// site whose forwards the interpreter's feedback settled
+// (jitRegApplyMet): nothing more is fed there.
+const jitRegApplyFed = 1
+
+// jitRegApplyMet is the interpreter's call feedback at the apply_args at
+// register pc rpc of f's code c, f.apply(x, arguments) of the realm's
+// apply, which calls o: the function apply calls, recorded as the site's
+// own, as a call IC records apply's receiver where its target is
+// Function.prototype.apply (ic-callable.tq 154-160, CallFeedbackContent's
+// kReceiver), which the optimizing compiler calls as the target
+// (js-call-reducer.cc 2864-2867, ReduceFunctionPrototypeApply's receiver
+// relation turned the target's). It is fed to the forward's settling as a
+// call of Go native code makes is (jitRegForwardSeen), so that the
+// function's first compile calls the functions it settles on natively and
+// a caller may inline the forwarder with its one. Learned only at native
+// code's calls of Go, a forward whose function no read just before it
+// finds (Box2D's K.b2X.apply(this, arguments), jitRegForwardGuess) was
+// Go's at each call of the forwarder's first code until a compile for it
+// was due. Fed until the site settles, which its byte then says, and while
+// the function has no code that runs, whose calls of Go and exits learn
+// the site from then on (jitRegCallSeenOf); on the native handlers alone,
+// whose runs record a lattice (jitLatticeMake).
+//
+//go:noinline
+func (r *Runtime) jitRegApplyMet(f *frame, c *regCode, rpc int, o *Object) {
+	cl := f.cl
+	cc := cl.closureCode
+	if cc == nil || c == nil || c.typed || cl.reg != c || uint(rpc) >= uint(len(cc.jitRegOps)) || uint(rpc) >= uint(len(c.rc.Code)) ||
+		cc.jitRegOps[rpc] != 0 || c.rc.Code[rpc].Op() != bytecode.RApplyArgs {
+		return
+	}
+	e := cc.jitReg
+	if e != nil && !e.invalid {
+		return
+	}
+	var tc *closure
+	if fd := o.fn(); fd != nil && fd.closure != nil {
+		// The function, whatever its state: its register code made as the
+		// call is about to make it, where it has not run yet. Judged by
+		// code it had only once it had run, a forward's first targets --
+		// a class library's initializers, met before their first call --
+		// were none, and the site was settled as Go's for good: every
+		// forward a call of Go, no target compiled for its native caller.
+		rc := fd.closure.reg
+		if rc == nil {
+			rc = r.regOf(fd.closure)
+		}
+		if rc != nil && r.jitRegCallable(o, fd.closure, rc, 0) {
+			tc = fd.closure
+		}
+	}
+	r.jitRegForwardSeen(f, c, e, rpc, o, tc)
+	if l := r.jitRegLearnedFor(f, e); l == nil || rpc >= len(l.callSites) || l.callSites[rpc] == jitCallNative || l.callSites[rpc] == jitCallDone {
+		cc.jitRegOps[rpc] = jitRegApplyFed
+	}
+}
+
 // Reads of arguments objects as values -- a callee's returned, one kept in
 // a local -- learned as V8's keyed loads and loads of length learn their
 // receivers' kinds: an element read whose receiver has been an unmapped

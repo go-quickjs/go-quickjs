@@ -519,11 +519,105 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 		return nil
 	}
 	runs := max(cc.jitRegTickSet-cc.jitRegTick, 1)
+	if life := r.jitRegLifeOf(cl); cc.jitReg == nil && life.warming && !life.invalid && !life.requested && r.jitRegForwardWaits(cl, c) {
+		// A forwarder whose caller warms toward a compile of its own,
+		// which takes it as its callee: its budget counted again, the call
+		// the interpreter's.
+		if life.tierBudget -= runs * int64(max(len(c.rc.Code), 1)); life.tierBudget <= 0 {
+			life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
+		}
+		r.jitRegArm(cl, c)
+		return nil
+	}
 	e := r.jitRegHot(cl, c, runs*int64(max(len(c.rc.Code), 1)))
 	if e == nil {
 		r.jitRegArm(cl, c)
 	}
 	return e
+}
+
+// jitRegForwardWaits reports whether cl's function, of register code c, is
+// a forwarder -- f.apply(this, arguments), its arguments handed on
+// (jitRegForwards) -- whose forwards are settled, each apply_args of its
+// code learned to call one function natively (jitRegForwardSeen, which the
+// interpreter feeds, jitRegApplyMet), called by a register frame whose
+// function has no code yet and warms toward a compile of its own: that
+// compile, by the caller's budget or at its loop by on-stack replacement,
+// takes the forwarder as its callee -- inlined with its one function, or
+// compiled for it as a native callee -- as V8's optimizing compile inlines
+// a forwarder into its caller. Compiled on its own budget first, a
+// forwarder entered from the interpreter at each call was judged slow for
+// its few instructions a call, the interpreter running it until the caller's
+// compile, which then compiled it again inlined: Octane's Box2D, its
+// classes' constructors K.b2X.apply(this, arguments), six compiles more a
+// run. Called from anywhere else -- a caller with code, Go, a built-in, a
+// caller never compiled -- it is compiled on its own budget.
+func (r *Runtime) jitRegForwardWaits(cl *closure, c *regCode) bool {
+	i := r.frameDepth - 2
+	if i < 0 || i < r.jitLazyTop || !jitRegForwards(cl) {
+		return false
+	}
+	l := r.jit.regLearned[r.jitRegKeyOf(cl)]
+	if l == nil || len(l.callSites) != len(c.rc.Code) {
+		return false
+	}
+	for rpc, w := range c.rc.Code {
+		if w.Op() == bytecode.RApplyArgs && l.callSites[rpc] != jitCallNative {
+			return false
+		}
+	}
+	g := r.frameAt(i)
+	if g.cl == nil || g.cl == cl || g.cl.reg == nil || g.cl.closureCode == nil {
+		return false
+	}
+	life, at := r.jitRegLifeOf(cl), r.jitRegLifeIfAny(g.cl)
+	if at == nil || !at.warming {
+		// Its runs counting toward its first sample, which begins its
+		// budget (jitRegArm, jitRegHot): warming too, where its calls are
+		// compiled for at all.
+		if !jitRegCalled(g.cl, g.cl.reg) {
+			return false
+		}
+		at = r.jitRegLifeOf(g.cl)
+	}
+	k := slices.IndexFunc(life.fwdWaited, func(w jitFwdWait) bool { return w.fn == g.cl.fn })
+	if k >= 0 && life.fwdWaited[k].over {
+		return false
+	}
+	// The caller's warm-up, live while it spends its own budget toward a
+	// compile; over for good at the first of: code of its own, a refusal,
+	// a compile of it queued in the background, its compile put off for
+	// want of room (deferred), a deoptimization since the wait
+	// began -- so that a caller whose compile keeps being delayed does not
+	// keep the forwarder in the interpreter. A loop's frame whose budget
+	// its back edges spent (requested) is warming still: its urgency, and
+	// then its compile for the loop, come of its own budget.
+	gc := g.cl.closureCode
+	over := gc.jitReg != nil || gc.jitRegRefused || r.jit.regPendingJobs[r.jitRegKeyOf(g.cl)] != nil ||
+		at.deferred && at.generation == r.jit.generation ||
+		k >= 0 && life.fwdWaited[k].deopts != at.deopts
+	switch {
+	case k < 0 && over:
+		life.fwdWaited = append(life.fwdWaited, jitFwdWait{fn: g.cl.fn, over: true})
+		return false
+	case k < 0:
+		life.fwdWaited = append(life.fwdWaited, jitFwdWait{fn: g.cl.fn, deopts: at.deopts})
+		return true
+	case over:
+		life.fwdWaited[k].over = true
+		return false
+	}
+	return true
+}
+
+// jitFwdWait is a caller of a forwarder whose warm-up the forwarder waited
+// for (jitRegForwardWaits): the caller's function, how many times its code
+// had been deoptimized when the wait began, and whether the wait is over,
+// for good.
+type jitFwdWait struct {
+	fn     *bytecode.Function
+	deopts uint16
+	over   bool
 }
 
 // jitRegScopedTier is jitRegCallTier at a call Go makes of cl's function,

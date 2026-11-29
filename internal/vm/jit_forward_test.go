@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -211,7 +212,27 @@ func TestJITForwardingCallsNative(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	names := []string{"f2", "own", "loop"}
+	// f2's forwards are native in its code, or in loop's, which inlines
+	// it with its one target and leaves it no call that needs code of its
+	// own: then no run of f2 at all, the interpreter's, Go's or a native
+	// caller's through its link.
+	names := []string{"own", "loop"}
+	f2 := jitGlobalClosureForTest(r, "f2")
+	if _, ok := jitViewForTest(r, f2); ok {
+		names = append(names, "f2")
+	} else {
+		ll := r.jit.regLearned[r.jitRegKeyOf(jitGlobalClosureForTest(r, "loop"))]
+		if ll == nil || !slices.ContainsFunc(ll.inlines, func(x jitInline) bool { return x.cl != nil && x.cl.fn == f2.fn }) {
+			t.Fatalf("f2 has no code, and loop's does not inline it")
+		}
+	}
+	f2Runs := func() int64 {
+		if l := r.jit.regLearned[r.jitRegKeyOf(f2)]; l != nil {
+			return r.jitTierInvocations(f2, l)
+		}
+		return 0
+	}
+	f2Before := f2Runs()
 	before := make([]uint64, len(names))
 	for i, name := range names {
 		before[i] = uint64(jitNativeOrCalleeCodeForTest(t, r, name).e.ssaStats.goCalls)
@@ -226,6 +247,11 @@ func TestJITForwardingCallsNative(t *testing.T) {
 	for i, name := range names {
 		if n := uint64(jitNativeOrCalleeCodeForTest(t, r, name).e.ssaStats.goCalls) - before[i]; n != 0 {
 			t.Errorf("%s: %d calls of Go for loop(1000)'s forwards, want 0", name, n)
+		}
+	}
+	if !slices.Contains(names, "f2") {
+		if n := f2Runs() - f2Before; n != 0 {
+			t.Errorf("f2, inlined in loop's code: %d runs of it for loop(1000), want 0", n)
 		}
 	}
 	if v, err := r.Run(compileForTest(t, "''+many(50)")); err != nil || v.String().Go() != fmt.Sprint(50*49/2+50) {

@@ -166,6 +166,10 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		return 0
 	}
 	o := target.Object()
+	if jitBuilt && r.jitOn() {
+		// The call's feedback: the function apply calls (jitRegApplyMet).
+		r.jitRegApplyMet(f, ctx.st.c, pc, o)
+	}
 	fd := o.fn()
 	if fd == nil || fd.closure == nil || fd.bound || r.nodeQuirks {
 		// With Node's quirks, f.arguments reads the arguments as apply

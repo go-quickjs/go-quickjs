@@ -1361,7 +1361,11 @@ func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc in
 	if l.callSites[rpc] != jitCallNative {
 		return false, true
 	}
-	r.jitRegReopt(f.cl, e)
+	if e != nil {
+		// Settled by the interpreter's feedback (jitRegApplyMet), e nil,
+		// the function's first compile takes it.
+		r.jitRegReopt(f.cl, e)
+	}
 	if jitCountAt(l.nativeCalls, rpc) == 1 && jitRegForwards(f.cl) {
 		// Decided on one function, which a call of the forwarder may be
 		// inlined with now: its callers, compiled to call it, are
