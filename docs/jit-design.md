@@ -2285,14 +2285,41 @@ compile headroom.
 
   So the maintainer kept TurboFan's structure, leaf loops after inlining
   with their size counted with their callees, at a 900-byte bound
-  (2026-11-28). zlib's and RegExp's compile cost at 900, loops newly
-  peeled under the leaf rule, is open, counted before integration.
+  (2026-11-28).
+
+  zlib's and RegExp's compile at 900, +18 to 21%, was counted before
+  integration. It is 59 newly peeled loops: zlib +50, with 6 test-only
+  copies gone, and RegExp +9. All 59 are the root frame's own loops, with
+  no inlined callee. Maglev's rule had refused 48 of them by its 900-byte
+  total for a compile, and 11 by its 400-byte size. None runs faster: each
+  body is the same with the copy in front of it.
+  - RegExp's nine bodies are identical. Each calls on every turn, and its
+    guards check arrays loaded after those calls.
+  - zlib's are asm.js with no guards. 45 of 50 bodies are identical; four
+    lose a conversion that emits no code, and one loses one read of 43.
+  - The copies cost register moves and spills. zlib's loop bodies are
+    +2.7% native code, and RegExp's runBlock0 +36%, with spills 117 to
+    176.
+
+  TurboFan's JS rule peels all of them. It has no test of benefit: a leaf
+  of at most 1,000 nodes with marked exits (loop-peeling.cc 218-236) under
+  a 60 KB function limit. V8's one worth-peeling test is wasm's, and
+  nothing in 14.6 calls it. The maintainer kept the rule as it is
+  (2026-11-28), and the cost joins the review below.
 
   Reviewed at the stage's end, once every change is integrated:
   - The compile cost of P1, W3 and W2, above.
   - Which loops W2 peels: decided before integration, TurboFan's rule
     at 900 bytes (above). The review times it against Maglev's test, the
     rule before it, as a label of its own.
+  - zlib's and RegExp's +18 to 21% compile at 900, from loops whose peel
+    buys nothing, with the counts above. Two alternatives are for the
+    review to weigh:
+    - Maglev's cumulative 900 bytes for a compile, a V8 rule from the other
+      tier, which had left these loops unpeeled;
+    - a worth-peeling test after wasm's, peeling only a loop whose body
+      has a guard or a read of something defined outside it, which V8's
+      JS pipeline doesn't have.
 
   Projected for the stage: the composite +5 / +8 / +11%, which W2 and W3
   are to make.
