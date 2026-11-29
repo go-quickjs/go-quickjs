@@ -2100,11 +2100,23 @@ compile headroom.
   the function is already to tier up (`TieringManager::MaybeOptimizeFrame`):
   Mandreel's codes for loops 33 to 15 and their liveness work a third,
   Gameboy's 64 to 56, Typescript's 63 to 9, DeltaBlue's 3 and Crypto's 7
-  to none, NavierStokes' 9 to 8. Not yet timed. Then `parseInt` of what is no number a call
-  of Go that goes on, not a guard's exit: Typescript's host exits at
-  call_w 218 to 7 a run on the spot, 204 to 4 in the background (`-mode
-  fixed -n 3`), its exits to Go 451 to 244. Not yet timed. Projected for
-  the stage: the composite +5 / +8 / +11%, which W2 and W3 are to make.
+  to none, NavierStokes' 9 to 8. Measured so, against the code before that
+  change: `-jitcompile 10` Typescript's compiles 695 to 635 (projected
+  about 642) and their work -20.8%, Mandreel's 120 to 102 (projected about
+  102) and -26.6%, PdfJS -11.9%, Gameboy's 408 to 396 and -2.0%, zlib
+  +2.8% -- against the base before OSR was compiled apart, about
+  Typescript -9%, PdfJS -18%, Mandreel +13%, Gameboy +21%, zlib -50%,
+  where +14%, -7%, +54%, +24% and -52% had been; first runs, on
+  the spot, DeltaBlue -15.4%, Crypto -8.1%, Richards -7.0%, Typescript
+  -5.5%, PdfJS -3.0%, NavierStokes +3.2%, Gameboy +2.0%, in the background
+  NavierStokes +1.7% and Gameboy +2.3% (+4.9% and +3.3% against the base
+  before); in steady state Typescript -6.2% and PdfJS -2.4% on the spot,
+  the rest level. Then `parseInt` of what is no number a call of Go that goes on, not a
+  guard's exit: Typescript's host exits at call_w 218 to 7 a run on the
+  spot, 204 to 4 in the background (`-mode fixed -n 3`), its exits to Go
+  451 to 244; measured, Typescript in steady state +0.3% on the spot and
+  -1.1% in the background, level. Projected for the stage: the composite
+  +5 / +8 / +11%, which W2 and W3 are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:
