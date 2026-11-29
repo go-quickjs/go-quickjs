@@ -1178,9 +1178,12 @@ waiting slower than the interpreter. A function the background had no room
 for (`jobsFull`) keeps its budget spent and asks again at the interrupt
 budget's checks (`jitRegArmEdges`). The work a function does waiting, its
 samples' and its native callers' asks, is its job's (`jitRegJob`'s
-`waited`), and the process's workers take the queued compile whose function
-did most (`jitWorkerPool`'s `next`), as HotSpot's compile queue serves the
-method invoked most since it was queued: one no longer run waits behind
+`waited`), and the process's workers take first the oldest queued code
+for a loop (`jitTask`'s `urgent`), a frame running the loop in the
+interpreter for it, as V8's dispatcher moves a job to the front of its
+queue for a frame still in its loop unoptimized; then the queued compile
+whose function did most (`jitWorkerPool`'s `next`), as HotSpot's compile
+queue serves the method invoked most since it was queued: one no longer run waits behind
 those that are, and once it has done no work from one of the flush's ticks
 to the next, an epoch or more of the program's running, its runtime drops
 it unbegun (`jitRegDropStale`), as HotSpot drops stale tasks; it asks again

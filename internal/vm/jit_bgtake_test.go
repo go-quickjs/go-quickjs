@@ -104,14 +104,17 @@ func TestJITBackgroundTakeBack(t *testing.T) {
 	jitCallForTest(t, r, `loop(100)`, 4950)
 }
 
-// jitTaskForTest is a queued compile whose function did waited work.
+// jitTaskForTest is a queued compile whose function did waited work, of
+// code for a loop where osr.
 type jitTaskForTest struct {
 	waited int64
+	osr    bool
 	ran    *[]int64
 }
 
 func (j jitTaskForTest) run()              { *j.ran = append(*j.ran, j.waited) }
 func (j jitTaskForTest) waitedWork() int64 { return j.waited }
+func (j jitTaskForTest) urgent() bool      { return j.osr }
 
 // The workers take the queued compile whose function did most work waiting
 // for it, the first queued of those that did as much, so that one no longer
@@ -129,6 +132,26 @@ func TestJITBackgroundQueueMostWorkFirst(t *testing.T) {
 	}
 	if p.running != 0 || len(p.queue) != 0 {
 		t.Fatalf("running %d, queued %d after: want none", p.running, len(p.queue))
+	}
+}
+
+// Code for a loop, a frame running the loop in the interpreter meanwhile,
+// is urgent: the workers take the first queued of such compiles before any
+// function's, however much work the functions waiting did -- queued
+// behind them, NavierStokes' loops waited for every function's compile.
+// The functions' then go by their work. The workers are the test's own:
+// p.work runs the queue on the test's goroutine.
+func TestJITBackgroundQueueLoopsFirst(t *testing.T) {
+	t.Parallel()
+	var ran []int64
+	p := &jitWorkerPool{running: 1}
+	for _, j := range []jitTaskForTest{{waited: 3}, {waited: -1, osr: true}, {waited: 9}, {waited: -2, osr: true}, {waited: 1}, {waited: -3, osr: true}} {
+		j.ran = &ran
+		p.queue = append(p.queue, j)
+	}
+	p.work()
+	if want := []int64{-1, -2, -3, 9, 3, 1}; !slices.Equal(ran, want) {
+		t.Fatalf("ran %v: want %v", ran, want)
 	}
 }
 

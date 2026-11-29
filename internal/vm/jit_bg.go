@@ -259,6 +259,10 @@ func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 // waitedWork is the work j's function did waiting for it (jitTask).
 func (j *jitRegJob) waitedWork() int64 { return j.waited.Load() }
 
+// urgent reports whether j is code for a loop, a frame waiting at it in
+// the interpreter (jitTask).
+func (j *jitRegJob) urgent() bool { return j.osrAt != 0 }
+
 // jitRegWaited counts work, the work of a sample of cl's function, toward
 // its compile in the background, if one is queued (jitRegJob's waited).
 func (r *Runtime) jitRegWaited(cl *closure, work int64) {

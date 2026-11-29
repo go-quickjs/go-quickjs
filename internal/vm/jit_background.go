@@ -127,12 +127,14 @@ type jitWorkerPool struct {
 	running int
 }
 
-// jitTask is what a worker runs: a compile's work (jitRegJob), and the
-// work its function has done waiting for it (jitRegJob's waited), which
-// orders the queue.
+// jitTask is what a worker runs: a compile's work (jitRegJob), the work
+// its function has done waiting for it (jitRegJob's waited), which orders
+// the queue, and whether it is urgent: code for a loop a frame runs in the
+// interpreter meanwhile (jitRegLoopCode), which goes before any other.
 type jitTask interface {
 	run()
 	waitedWork() int64
+	urgent() bool
 }
 
 // jitWorkerLimit is how many workers compile at once.
@@ -168,12 +170,19 @@ func (p *jitWorkerPool) work() {
 	}
 }
 
-// next takes the compile to run next, p.mu held: the one whose function did
-// most work waiting for it, the first queued of those that did as much.
+// next takes the compile to run next, p.mu held: the first queued of the
+// urgent ones; else the one whose function did most work waiting for it,
+// the first queued of those that did as much. A frame waits in its loop
+// for an urgent one, as for a job V8's dispatcher moves to the front of
+// its queue for a frame still running its loop unoptimized.
 func (p *jitWorkerPool) next() jitTask {
-	best, most := 0, p.queue[0].waitedWork()
-	for i := 1; i < len(p.queue); i++ {
-		if w := p.queue[i].waitedWork(); w > most {
+	best, most := -1, int64(0)
+	for i, j := range p.queue {
+		if j.urgent() {
+			best = i
+			break
+		}
+		if w := j.waitedWork(); best < 0 || w > most {
 			best, most = i, w
 		}
 	}
