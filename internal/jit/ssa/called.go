@@ -110,33 +110,36 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 	}
 	users := func(v *Value) []*Value { return all[start[v.ID]:start[v.ID+1]] }
 	// The root's own frame states, by the PC of their operation, once a
-	// closure's uses ask for them.
-	var states map[int]*FrameState
-	state := func(pc int) *FrameState {
+	// closure's uses ask for them: one of each block that has one, as a
+	// loop's peeled iteration builds its instructions again.
+	var states map[int][]*FrameState
+	statesAt := func(pc int) []*FrameState {
 		if states == nil {
-			states = map[int]*FrameState{}
+			states = map[int][]*FrameState{}
 			for _, blk := range f.Blocks {
+				var last *FrameState
 				for _, v := range blk.Values {
-					if s := v.State; s != nil && s.Inline == nil && s.Site >= 0 {
-						states[s.Site] = s
+					if s := v.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 {
+						states[s.Site] = append(states[s.Site], s)
+						last = s
 					}
 				}
-				if s := blk.State; s != nil && s.Inline == nil && s.Site >= 0 {
-					states[s.Site] = s
+				if s := blk.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 {
+					states[s.Site] = append(states[s.Site], s)
 				}
 			}
 		}
 		return states[pc]
 	}
 	copies := newResumeCopies(f, p)
-	// callee is the value the call at pc calls, the slot below its
-	// arguments, if it is a call of the root's own code, no method's.
-	callee := func(pc int) (*Value, bool) {
+	// callee is the value the call at pc calls in its state st, the slot
+	// below its arguments, if it is a call of the root's own code, no
+	// method's.
+	callee := func(st *FrameState, pc int) (*Value, bool) {
 		argc, method, ok := cf.CallShape(pc)
 		if !ok || method {
 			return nil, false
 		}
-		st := state(pc)
 		if st == nil {
 			return nil, false
 		}
@@ -317,11 +320,11 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 				if u.Op != OpCall || u == c.call {
 					continue
 				}
-				pc := -1
+				pc, st := -1, (*FrameState)(nil)
 				if u.State != nil && u.State.Inline == nil {
-					pc = u.State.Site
+					pc, st = u.State.Site, u.State
 				}
-				if v, ok := callee(pc); !ok || v != x || len(u.Args) == 0 || u.Args[0] != x || countOf(u.Args, x) != 1 {
+				if v, ok := callee(st, pc); !ok || v != x || len(u.Args) == 0 || u.Args[0] != x || countOf(u.Args, x) != 1 {
 					good = false
 					continue
 				}
@@ -334,8 +337,11 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 			if in.Op != ir.Host || !reachable(p, pc) || containsInt(calls, pc) {
 				continue
 			}
-			if v, ok := callee(pc); ok && set[v] {
-				calls = append(calls, pc)
+			for _, st := range statesAt(pc) {
+				if v, ok := callee(st, pc); ok && set[v] {
+					calls = append(calls, pc)
+					break
+				}
 			}
 		}
 		var mine []givenCall
@@ -362,8 +368,19 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 			return false
 		}
 		for _, pc := range calls {
-			v, _ := callee(pc)
-			good = good && !closes(v, pc)
+			// Each state at the call whose callee is one of it: a loop's
+			// peeled iteration's call and the loop's are of the closure
+			// each made.
+			checked := false
+			for _, st := range statesAt(pc) {
+				if v, ok := callee(st, pc); ok && set[v] {
+					good = good && !closes(v, pc)
+					checked = true
+				}
+			}
+			if !checked {
+				good = good && !closes(nil, pc)
+			}
 		}
 		for _, g := range mine {
 			good = good && !closes(g.callee, g.root)

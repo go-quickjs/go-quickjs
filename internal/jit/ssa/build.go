@@ -4037,6 +4037,11 @@ type builder struct {
 	// role is, by block ID, the role of a block planning made besides
 	// those of a frame's instructions (roleOf); nil where it made none.
 	role []uint8
+	// peeled are the first blocks of the root's peeled iterations, by the
+	// PC of their loops' headers (peeledAt); peelTotal the bytes of the
+	// loops the build peeled (peelable).
+	peeled    map[int]*Block
+	peelTotal int
 	// endOf is the last PC of each block, by block ID.
 	endOf []int
 
@@ -4697,10 +4702,13 @@ type frame struct {
 	through bool
 	// parent is the frame of the call, the function's own or a callee's;
 	// depth how many inlined frames this is inside, itself included; and
-	// inlined the callees inlined in it, by the PC of their call.
-	parent  *frame
-	depth   int
-	inlined map[int]*frame
+	// inlined the callees inlined in it, by the PC of their call; and
+	// copyInlined those inlined in its loops' peeled iterations, each
+	// planned again (peel.go's cloneFrame).
+	parent      *frame
+	depth       int
+	inlined     map[int]*frame
+	copyInlined map[int]*frame
 	// receiver is an inlined construction's object, its result, and keep
 	// the cell it is kept in, taken when the inlining was decided.
 	receiver *Value
@@ -4821,8 +4829,14 @@ const (
 	askedString
 )
 
-// inlinedAt is the callee inlined at pc in the frame being translated.
-func (b *builder) inlinedAt(pc int) *frame {
+// inlinedAt is the callee inlined at pc in the frame being translated,
+// in blk: in a loop's peeled iteration, its own (copyInlined).
+func (b *builder) inlinedAt(blk *Block, pc int) *frame {
+	if b.roleOf(blk) == roleCopy {
+		if fr := b.cur.copyInlined[pc]; fr != nil {
+			return fr
+		}
+	}
 	if b.cur == b.root {
 		return b.inlined[pc]
 	}
@@ -5172,6 +5186,15 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		}
 		if caller != b.root {
 			b.frameOf[next.ID] = caller
+		}
+		if b.roleOf(call) == roleCopy {
+			// A call in a loop's peeled iteration: its checks and its
+			// call made natively are the copy's, whose keep cells are
+			// its own (keepsApart).
+			for len(b.role) <= next.ID {
+				b.role = append(b.role, 0)
+			}
+			b.role[next.ID] = roleCopy
 		}
 		return next
 	}
@@ -5528,9 +5551,11 @@ func (b *builder) closureFrames() []*frame {
 				out = append(out, fr)
 			}
 			walk(fr.inlined)
+			walk(fr.copyInlined)
 		}
 	}
 	walk(b.inlined)
+	walk(b.root.copyInlined)
 	return out
 }
 
@@ -6276,6 +6301,10 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 			// (inlineCallback), its IDs past every list's.
 			blk = b.blockAfter(call)
 			blk.PC = pc
+			if blk.ID < len(b.role) {
+				// The callee's own, whatever the call's block is.
+				b.role[blk.ID] = 0
+			}
 		} else {
 			blk = b.f.newBlock(pc)
 		}
@@ -6350,7 +6379,11 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 			b.edge(blk, fr.blockAt[end+1])
 		}
 	}
+	b.peelLoops(fr, fr.blockAt, fr.inlined)
 	for _, pc := range sortedKeys(fr.inlined) {
+		if cl := fr.copyInlined[pc]; cl != nil {
+			b.planInlined(cl, cl.cont)
+		}
 		b.planInlined(fr.inlined[pc], fr.blockAt[pc+1])
 	}
 }
@@ -8463,10 +8496,14 @@ func (b *builder) plan() error {
 			b.edge(blk, b.blockAt[end+1])
 		}
 	}
+	b.peelLoops(b.root, b.blockAt, b.inlined)
 	frames := b.f.scr()
 	b.frameOf = idTable(frames.frameOf, blockRoom*len(b.f.Blocks))[:len(b.f.Blocks)]
 	frames.frameOf = b.frameOf
 	for _, pc := range sortedKeys(b.inlined) {
+		if cl := b.root.copyInlined[pc]; cl != nil {
+			b.planInlined(cl, cl.cont)
+		}
 		b.planInlined(b.inlined[pc], b.blockAt[pc+1])
 	}
 	// Entry blocks load the live slots and go to the block for their PC.
@@ -8487,7 +8524,7 @@ func (b *builder) plan() error {
 		e := b.f.newBlock(-1)
 		e.Kind = BlockPlain
 		e.Generic = b.fb != nil && b.fb.EntryGeneric(int(p.Maps[pc].PC))
-		b.edge(e, b.blockAt[pc])
+		b.edge(e, b.peeledAt(pc))
 		resume := pc != 0 && !looped[pc] && !suspends && !slices.Contains(p.Entries, pc)
 		osr := pc != 0 && looped[pc] && !suspends && !slices.Contains(p.Entries, pc) && !b.resumed(pc)
 		b.f.Entries = append(b.f.Entries, Entry{PC: pc, Depth: p.Maps[pc].Depth, Block: e, Resume: resume, OSR: osr})
@@ -8639,7 +8676,7 @@ func (b *builder) markBackedges(blk *Block) {
 		return
 	}
 	if b.roleOf(blk) != 0 {
-		// A leave, which has no loop.
+		// A peeled iteration's, which has no loop, or a leave.
 		return
 	}
 	fr := b.frameAt(blk)
@@ -8671,6 +8708,11 @@ func (b *builder) jumpTo(target int) *Block {
 const (
 	// roleLeave is a jump to a header that leaves there (jumpTo).
 	roleLeave uint8 = 1 + iota
+	// roleCopy is a block of a loop's peeled iteration (peel.go).
+	roleCopy
+	// rolePoll is a peeled iteration's back edge to its loop's header,
+	// which polls there (peel.go).
+	rolePoll
 )
 
 // roleOf is blk's role, or 0 for a block of a frame's instructions.
@@ -8792,6 +8834,9 @@ func (b *builder) translate() {
 			b.seal(blk)
 		}
 	}
+	// Each block's frame and role are planning's, by the number the block
+	// has until the blocks are numbered in their order, next.
+	b.keepsApart()
 	for i, blk := range b.f.Blocks {
 		blk.ID = i
 	}
@@ -9493,6 +9538,13 @@ func (b *builder) fill(blk *Block) {
 		b.reloadUpvalues(blk)
 		return
 	}
+	if b.roleOf(blk) == rolePoll {
+		// A peeled iteration's back edge, which counts toward the back
+		// edges' budget as the interpreter's does (peel.go).
+		v := f.newValue(blk, OpPoll, None)
+		v.Aux, v.State = int(ir.HostExit), b.state(blk, blk.PC)
+		return
+	}
 	if b.roleOf(blk) == roleLeave {
 		// The header of a loop around the code's: left there (jumpTo).
 		blk.State, blk.ExitKind = b.state(blk, blk.PC), ir.BudgetExit
@@ -9624,6 +9676,12 @@ func (b *builder) blockAfter(blk *Block) *Block {
 	}
 	if blk.ID < len(b.frameOf) {
 		b.frameOf[nb.ID] = b.frameOf[blk.ID]
+	}
+	if b.roleOf(blk) == roleCopy {
+		for len(b.role) <= nb.ID {
+			b.role = append(b.role, 0)
+		}
+		b.role[nb.ID] = roleCopy
 	}
 	return nb
 }
@@ -11304,7 +11362,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.typeofCall(blk, pc, cells)
 			break
 		}
-		if fr := b.inlinedAt(pc); fr != nil && !b.through[blk] {
+		if fr := b.inlinedAt(blk, pc); fr != nil && !b.through[blk] {
 			b.inlineCall(blk, pc, fr, gd, state)
 			break
 		}

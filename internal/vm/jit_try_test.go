@@ -5,7 +5,6 @@ package vm
 import (
 	"fmt"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
@@ -79,35 +78,44 @@ func TestJITRegTryLoops(t *testing.T) {
 			if runtime.GOARCH != "amd64" {
 				return
 			}
+			all := 0
 			for _, name := range []string{"caught", "thrown", "finals"} {
 				c := codes[name]
 				if c == nil {
 					t.Errorf("%s was not compiled", name)
 					continue
 				}
-				conversions := 0
-				for _, m := range c.Marks {
-					if strings.HasSuffix(m.Tag, " i2f") {
-						conversions++
-					}
-				}
-				// Each a cvtsi2sd -- F2, a REX prefix where a register is
-				// past the eighth, 0F 2A -- right after an xorpd of its
-				// register -- 66, a REX prefix, 0F 57.
-				zeroed := 0
+				// Each a cvtsi2sd of a 32-bit register -- F2, a REX prefix
+				// without W where a register is past the eighth, 0F 2A --
+				// right after an xorpd of its register -- 66, a REX prefix,
+				// 0F 57 -- but a truncation's check, which converts back
+				// what a cvttsd2si -- F2, a REX prefix, 0F 2C, its ModRM --
+				// made: an i2f's value is not always converted where it is
+				// marked (a loop's peeled iteration's, read from its box
+				// in the loop), so the conversions are counted in the code.
+				conversions, zeroed := 0, 0
 				text := c.Bytes[:c.Text]
 				for k := 5; k+3 < len(text); k++ {
 					b, x := text[k:], text[:k]
-					if b[0] != 0xF2 || !(b[1] == 0x0F && b[2] == 0x2A || b[1]&0xF0 == 0x40 && b[2] == 0x0F && b[3] == 0x2A) {
+					if b[0] != 0xF2 || !(b[1] == 0x0F && b[2] == 0x2A || b[1]&0xF8 == 0x40 && b[2] == 0x0F && b[3] == 0x2A) {
 						continue
 					}
+					if x[k-4] == 0xF2 && x[k-3] == 0x0F && x[k-2] == 0x2C || x[k-5] == 0xF2 && x[k-4]&0xF0 == 0x40 && x[k-3] == 0x0F && x[k-2] == 0x2C {
+						continue
+					}
+					conversions++
 					if x[k-4] == 0x66 && x[k-3] == 0x0F && x[k-2] == 0x57 || x[k-5] == 0x66 && x[k-4]&0xF0 == 0x40 && x[k-3] == 0x0F && x[k-2] == 0x57 {
 						zeroed++
 					}
 				}
-				if conversions == 0 || zeroed < conversions {
+				if zeroed < conversions {
 					t.Errorf("%s: %d conversions of an int32 to a double, %d of them after an xorpd", name, conversions, zeroed)
 				}
+				all += conversions
+			}
+			// A function's code may make none: finals', its loop peeled.
+			if all == 0 {
+				t.Error("no conversion of an int32 to a double in caught, thrown and finals")
 			}
 		})
 	}

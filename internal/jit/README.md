@@ -1859,6 +1859,48 @@ boxes use is made by none, and one in a loop's header that only uses after
 the loop read is made after it, as a phi's box is, and so is the box of one
 a value after the loop takes -- a sum stored or returned (`sinkLoopBoxes`).
 
+**Loop peeling.** The builder builds each innermost loop it peels twice,
+the first time as the loop's first turn, as Maglev's graph builder visits
+a peeled loop's bytecode twice (`PeelLoop`, `BuildLoopForPeeling`,
+maglev-graph-builder.cc 15382-15553); the file is ssa's `peel.go`. Its
+planning copies the loop's blocks over the same instructions (the
+builder's `roleCopy`): every edge into the loop from outside it goes to
+the copy, the copy's edges within the loop to its own blocks, its edges
+out of it where the loop's go, and its back edges to the loop's header
+through a block of their own that polls at the header's state
+(`rolePoll`), as Maglev's peeled `JumpLoop` still spends the interrupt
+budget. Those edges are no back edges: the header's back edges are its
+loop's own, and the peeled iteration is straight-line code before it.
+Braun's construction makes the phis where the two meet, and each exit is
+built at its own instruction, so an exit of the peeled iteration resumes
+the interpreter at its PC with that turn's values; an entry at the
+header -- code for that loop's -- goes to the copy. A callee inlined in
+the loop is planned again for the copy (`cloneFrame`, the frame's
+`copyInlined`), its own loops peeled in each; at a call of several
+functions inlined at once, every one of them, the copy's checks of the
+call's function leading to its own copies, and the call made natively
+past them the copy's, its keep cell its own (`keepsApart`, which reads
+each block's frame and role before the blocks are numbered in their
+order). Optimize's rounds then
+replace each guard of one operand in the loop -- `indexedof`, `arrayof`,
+`objectof`, an unboxing -- with the copy's, which dominates it
+(`repeated`): NavierStokes' `lin_solve` makes no guard of its arrays or
+its factor at an inner turn, Crypto's `am3` none of its arrays. Which
+loops: Maglev's test (`CalculatePredecessorCounts`, 18006-18021), a loop
+innermost in its frame's code, not resumable, not of its back edge alone,
+of fewer than 400 bytes, and the compile's peeled loops fewer than 900
+(`maglev_loop_peeling_max_size`, `_cumulative`): V8's bytecode bytes,
+estimated from the loop's register instructions (ir.Program's `Bytes`,
+the compile package's `RegBytes`, by its `InlineSize`'s operations), its
+callees not counted; each inlining of a callee's loop counts. A loop not
+peeled is built as before, and peeling refuses nothing (`Func`'s `Peel`
+counts both by reason). A loop of a callback inlined while the blocks are
+filled (`inlineCallback`) is not peeled. Since a peeled loop's
+instructions are built twice, what a pass keys by an instruction's PC has
+one of each copy: the closures only called are checked at each call's
+own state (`calledClosures`), and Object.create's pool gives up by its
+own count (its `Retargets`), whichever of the site's calls fills it.
+
 **Compiler panics are refusals.** The lowering, the build and the backend
 recover a panic into a refusal, and the function runs in the interpreter.
 

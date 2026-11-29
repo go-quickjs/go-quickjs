@@ -738,6 +738,13 @@ type Program struct {
 	// each register pc's lowering, by register pc, and its length past the
 	// last: At's answer, which a copy's origins do not change.
 	Starts []int32
+	// Bytes is, for register code's program, by register pc, the
+	// estimated bytes of V8's bytecode for the register instructions
+	// before it, and for all of them past the last (the compile package's
+	// RegBytes): a loop's size, from its header to its back edge, is the
+	// difference of two, in the unit the builder's loop peeling bounds.
+	// nil for a slot program.
+	Bytes []int32
 	// Regs is, for register code's program, how many of its first slots
 	// are the frame's registers: what an exit writes, and what Live is
 	// of. The slots after them, to Locals, are the captured bindings'

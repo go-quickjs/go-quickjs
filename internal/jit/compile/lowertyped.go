@@ -216,6 +216,7 @@ func lowerTyped(rc *bytecode.RegCode, fn *bytecode.Function) (*ir.Program, error
 			p.Maps[i].Depth = -1
 		}
 	}
+	p.Bytes = RegBytes(rc)
 	selectNumericProperties(p, true)
 	liveRegs(p, rc, false)
 	if err := p.Validate(); err != nil {

@@ -104,13 +104,14 @@ func TestJITLongConcats(t *testing.T) {
 	}
 	// A part's conversion the concat that reads it makes is no call of Go
 	// of its own (compile's regStringParts): the template's 41 parts are
-	// three calls of sixteen operands at most, the chain's ten one -- and
-	// the return's h + '|' + out one -- with no one part's concat nor a
-	// chain's '' + part among them.
+	// three calls of sixteen operands at most, the chain's ten one, each in
+	// the loop and in its peeled iteration -- and the return's h + '|' +
+	// out one -- with no one part's concat nor a chain's '' + part among
+	// them.
 	for _, c := range []struct {
 		name  string
 		calls int
-	}{{"templateLoop", 4}, {"chainLoop", 2}, {"primLoop", 2}} {
+	}{{"templateLoop", 7}, {"chainLoop", 3}, {"primLoop", 3}} {
 		concats, others := 0, 0
 		var otherOps []string
 		for _, st := range jitNativeCodeForTest(t, r, c.name).code.GoCallStates() {

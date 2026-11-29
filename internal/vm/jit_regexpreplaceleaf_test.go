@@ -89,7 +89,8 @@ func TestJITRegExpReplaceLeaf(t *testing.T) {
 					leaves++
 				}
 			}
-			if want := map[string]int{"rep": 1, "repDead": 2, "lix": 1, "mixed": 1, "gli": 1}[name]; leaves != want {
+			// Each in its loop and the loop's peeled iteration.
+			if want := map[string]int{"rep": 2, "repDead": 4, "lix": 2, "mixed": 2, "gli": 2}[name]; leaves != want {
 				t.Errorf("marking %v: %s's code has %d leaves' calls of replace, want %d", marking, name, leaves, want)
 			}
 			fast := r.jit.leafFast
@@ -162,8 +163,9 @@ var up = (function () { var U = /b+/; return function (ss, n) { var k = 0; for (
 				leaves++
 			}
 		}
-		if leaves != 1 {
-			t.Errorf("%s's code has %d leaves' calls of replace; want 1", c.name, leaves)
+		// In its loop and the loop's peeled iteration.
+		if leaves != 2 {
+			t.Errorf("%s's code has %d leaves' calls of replace; want 2", c.name, leaves)
 		}
 	}
 }

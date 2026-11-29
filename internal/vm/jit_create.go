@@ -76,18 +76,25 @@ func jitCreatePool[_ any](e *jitEntry, rpc int) *abi.ObjectPool {
 // several prototypes in turn had had the pool given each, filled for
 // none, at the cost of a call of Go more at each object. A site whose
 // prototype is made anew at each call of its function, and fills the pool
-// for it, keeps it.
+// for it, keeps it. The count is the pool's (its Retargets), the site's:
+// a loop's peeled iteration makes the site's call again, a form of its
+// own, which had given the pool a prototype again after the loop's form
+// gave it up.
 func jitCreateForm[_ any](form *jitLeafForm, pool *abi.ObjectPool) {
 	native := form.native
-	var unfilled int
 	form.native = func(r *Runtime, this Value, args []Value) (Value, error) {
 		v, err := native(r, this, args)
+		if pool.Retargets >= maxCacheFills {
+			// Given up, by this form or another of the site's.
+			form.native = native
+			return v, err
+		}
 		if err == nil && len(args) != 0 {
 			switch jitCreateFill[struct{}](r, pool, args[0]) {
 			case createFilled:
-				unfilled = 0
+				pool.Retargets = 0
 			case createRetargeted:
-				if unfilled++; unfilled == maxCacheFills {
+				if pool.Retargets++; pool.Retargets == maxCacheFills {
 					clear(pool.Objects[:pool.Count])
 					pool.Count, pool.Proto, pool.Size = 0, nil, 0
 					form.native = native

@@ -1,6 +1,8 @@
 package ssa
 
 import (
+	"math/rand/v2"
+	"strings"
 	"testing"
 
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
@@ -62,7 +64,7 @@ func TestOSRLeavesAtOuterHeaders(t *testing.T) {
 				continue
 			}
 			for i, pr := range b.Preds {
-				if pr.PC >= 0 && !b.Backedge[i] {
+				if pr.PC >= 0 && !b.Backedge[i] && !peeledEdge(pr, b) {
 					t.Errorf("code for the loop at r%d: its header b%d is reached from b%d, no back edge:\n%s", at, b.ID, pr.ID, f)
 				}
 			}
@@ -78,5 +80,288 @@ func TestOSRLeavesAtOuterHeaders(t *testing.T) {
 		if leaves != want {
 			t.Errorf("code for the loop at r%d leaves at %d headers, want %d:\n%s", at, leaves, want, f)
 		}
+	}
+}
+
+// peeledEdge reports whether pred is a loop's peeled iteration's back edge
+// to its header h: a block that polls at h's state and goes there.
+func peeledEdge(pred, h *Block) bool {
+	return len(pred.Succs) == 1 && pred.Succs[0] == h && len(pred.Values) == 1 && pred.Values[0].Op == OpPoll &&
+		pred.Values[0].State != nil && h.Header != nil && pred.Values[0].State.PC == h.Header.PC
+}
+
+// peelSources are loops of the shapes peeling meets: of zero, one or many
+// turns, with a continue (two back edges), a break and a return in the
+// body, a labelled continue to an outer loop, in a nest, a do-while, and a
+// guard of an invariant -- an array read, an unboxing -- that the first
+// turn's values may fail.
+var peelSources = []string{
+	`function f(x, y, a, n) { var s = 0; for (var i = 0; i < n; i++) { s += x[i] * a } return s }`,
+	`function f(x, y, a, n) { for (var i = 0; i < n; i++) { y[i] = x[i] * a } return n }`,
+	`function f(x, y, a, n) { var s = 0; for (var i = 0; i < n; i++) { if (x[i] > a) continue; s += x[i] } return s }`,
+	`function f(x, y, a, n) { var s = 0; for (var i = 0; i < n; i++) { if (x[i] === a) break; s += y[i] } return s }`,
+	`function f(x, y, a, n) { for (var i = 0; i < n; i++) { if (x[i] === a) return i; } return -1 }`,
+	`function f(x, y, a, n) { var s = 0; outer: for (var j = 0; j < n; j++) { for (var i = 0; i < n; i++) { if (i > a) continue outer; s += x[i] * y[j] } } return s }`,
+	`function f(x, y, a, n) { var s = 0, i = 0; do { s += x[i] + a; i++ } while (i < n); return s }`,
+	`function f(x, y, a, n) { var s = 0; while (n > 0) { s = s * a + y.length; n-- } return s }`,
+	`function f(x, y, a, n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < n; j++) s += x[j] } for (var k = 0; k < n; k++) s -= y[k] * a; return s }`,
+}
+
+// Each peeled loop does what the slot IR does from every entry, its
+// peeled iteration's exits among them, polls at every back edge and every
+// few, the peeled one's too, and in code compiled for each loop.
+func TestPeeledMatchesSlotIR(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6))
+	for _, src := range peelSources {
+		p := lowerRegProgram(t, src)
+		builds := append([]*Func{}, osrBuilds(t, p, nil)...)
+		f, err := Build(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		builds = append(builds, f)
+		peeled, finished := 0, 0
+		for _, f := range builds {
+			peeled += f.Peel.Loops
+			Optimize(f)
+			if err := Check(f); err != nil {
+				t.Fatalf("%s: %v\n%s", src, err, f)
+			}
+			for _, e := range f.Entries {
+				for trial := 0; trial < 40; trial++ {
+					slots := make([]ir.Value, p.Locals+p.StackSize)
+					for i := range slots {
+						slots[i] = randomValue(r)
+					}
+					// x and y arrays, or not, a a number or not, n a few.
+					base := p.ParamBase
+					slots[base] = ir.Value{Kind: ir.Opaque, Bits: uint64(r.IntN(4))}
+					slots[base+1] = ir.Value{Kind: ir.Opaque, Bits: uint64(r.IntN(4))}
+					if r.IntN(8) == 0 {
+						slots[base] = randomValue(r)
+					}
+					if r.IntN(3) != 0 {
+						slots[base+2] = ir.Float(float64(r.IntN(5) - 1))
+					}
+					slots[base+3] = ir.Float(float64(r.IntN(6)))
+					heap := randomHeap(r)
+					for _, poll := range []int{0, 1, 3} {
+						if compare(t, p, f, e.PC, slots, poll, heap) {
+							finished++
+						}
+					}
+				}
+			}
+		}
+		if peeled == 0 {
+			t.Errorf("%s: no loop peeled", src)
+		}
+		if finished == 0 {
+			t.Errorf("%s: no run finished", src)
+		}
+	}
+}
+
+// loopsOf is each loop header of f's blocks, with the blocks of its
+// natural loop: those that reach one of its back edges without passing it.
+func loopsOf(f *Func) map[*Block]map[*Block]bool {
+	loops := map[*Block]map[*Block]bool{}
+	for _, h := range f.Blocks {
+		if !h.LoopHeader {
+			continue
+		}
+		in := map[*Block]bool{h: true}
+		var work []*Block
+		for i, p := range h.Preds {
+			if h.Backedge[i] && !in[p] {
+				in[p] = true
+				work = append(work, p)
+			}
+		}
+		for len(work) != 0 {
+			b := work[len(work)-1]
+			work = work[:len(work)-1]
+			for _, p := range b.Preds {
+				if !in[p] {
+					in[p] = true
+					work = append(work, p)
+				}
+			}
+		}
+		loops[h] = in
+	}
+	return loops
+}
+
+// invariantGuards are f's guards of one operand in a loop whose operand is
+// defined outside it, by op's name.
+func invariantGuards(f *Func) map[string]int {
+	out := map[string]int{}
+	for _, in := range loopsOf(f) {
+		for b := range in {
+			for _, v := range b.Values {
+				if v.Op.isGuard() && !v.Op.readsMemory() && len(v.Args) == 1 && !in[v.Args[0].Block] {
+					out[v.Op.String()]++
+				}
+			}
+		}
+	}
+	return out
+}
+
+// The guards of the loop's invariants -- an array's indexedof, a number's
+// unboxing -- are made in its peeled iteration alone: the loop's body has
+// the peeled ones, which dominate it (Optimize's repeated). NavierStokes'
+// lin_solve's inner loop had indexedof x0 and unbox a at every turn,
+// Crypto's am3 its two arrays' indexedof, in its code for the loop too.
+func TestPeelGuardsLeaveTheLoop(t *testing.T) {
+	for _, src := range []string{
+		`function lin_solve(x, x0, a, c, width, j, n) {
+			var invC = 1 / c, lastRow = (j - 1) * width, currentRow = j * width, nextRow = (j + 1) * width
+			var lastX = x[currentRow]
+			++currentRow
+			for (var i = 1; i <= n; i++)
+				x[currentRow] = lastX = (x0[currentRow] + a * (lastX + x[++currentRow] + x[++lastRow] + x[++nextRow])) * invC
+		}`,
+		`function am3(ta, i, x, wa, j, c, n) {
+			var xl = x & 0x3fff, xh = x >> 14
+			while (--n >= 0) {
+				var l = ta[i] & 0x3fff
+				var h = ta[i++] >> 14
+				var m = xh * l + h * xl
+				l = xl * l + ((m & 0x3fff) << 14) + wa[j] + c
+				c = (l >> 28) + (m >> 14) + xh * h
+				wa[j++] = l & 0xfffffff
+			}
+			return c
+		}`,
+	} {
+		p := lowerRegProgram(t, src)
+		builds := osrBuilds(t, p, nil)
+		f, err := Build(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		builds = append(builds, f)
+		for _, f := range builds {
+			before := invariantGuards(lowered(t, p, f.FrameAt))
+			Optimize(f)
+			if f.Peel.Loops != 1 {
+				t.Fatalf("%d loops peeled, want 1:\n%s", f.Peel.Loops, f)
+			}
+			if after := invariantGuards(f); len(after) != 0 || before["indexedof"] == 0 {
+				t.Errorf("code at r%d: guards of invariants in the loop %v, unpeeled %v:\n%s", f.FrameAt, after, before, f)
+			}
+		}
+	}
+}
+
+// lowered is p built at frame (BuildInAt) and optimized with no loop
+// peeled: without the register code's sizes (ir.Program's Bytes), which
+// peeling bounds a loop by.
+func lowered(t *testing.T, p *ir.Program, frame int) *Func {
+	t.Helper()
+	q := *p
+	q.Bytes = nil
+	f, err := BuildInAt(new(Workspace), &q, nil, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Optimize(f)
+	return f
+}
+
+// Which loops are peeled: Maglev's test, a loop innermost, not resumable,
+// not its back edge alone, of fewer than 400 bytes, with those peeled
+// before it fewer than 900 (peelable); each loop not peeled is counted by
+// why. Peeling refuses nothing: every one of these is built.
+func TestPeelChoice(t *testing.T) {
+	body := func(n int) string { return strings.Repeat(`s += x[i] * a; `, n) }
+	for _, c := range []struct {
+		src  string
+		want PeelCounts
+	}{
+		{`function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) s += x[i]; return s }`,
+			PeelCounts{Loops: 1}},
+		{`function f(x, a, n) { var s = 0; for (var j = 0; j < n; j++) for (var i = 0; i < n; i++) s += x[i]; return s }`,
+			PeelCounts{Loops: 1, Inner: 1}},
+		{`function* f(x, a, n) { for (var i = 0; i < n; i++) yield x[i] }`,
+			PeelCounts{Resumable: 1}},
+		{`function f(x, a, n) { if (n) for (;;) {} return 1 }`,
+			PeelCounts{Empty: 1}},
+		{`function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) { ` + body(30) + `} return s }`,
+			PeelCounts{Large: 1}},
+		// Three of some 320 bytes: the third past 900.
+		{`function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) { ` + body(20) + `} for (var i = 0; i < n; i++) { ` + body(20) + `} for (var i = 0; i < n; i++) { ` + body(20) + `} return s }`,
+			PeelCounts{Loops: 2, Total: 1}},
+	} {
+		p := lowerRegProgram(t, c.src)
+		f, err := Build(p)
+		if err != nil {
+			t.Fatalf("%s: %v", c.src, err)
+		}
+		got := f.Peel
+		got.Bytes = 0
+		if got != c.want {
+			t.Errorf("%s: %+v, want %+v (%d bytes)", c.src, f.Peel, c.want, f.Peel.Bytes)
+		}
+		if f.Peel.Loops != 0 && (f.Peel.Bytes <= 0 || f.Peel.Bytes >= 900) {
+			t.Errorf("%s: %d bytes peeled", c.src, f.Peel.Bytes)
+		}
+	}
+}
+
+// A peeled loop's header is reached by its back edges and its peeled
+// iteration's alone, each through a block that polls at the header's
+// state; what came into the loop comes into the peeled iteration, whose
+// blocks are the loop's over again, at the same instructions, and of no
+// loop: its edges into the loop's header are no back edges.
+func TestPeelShape(t *testing.T) {
+	src := `function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) { if (x[i] > a) continue; s += x[i] } return s }`
+	p := lowerRegProgram(t, src)
+	f, err := Build(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(f); err != nil {
+		t.Fatal(err)
+	}
+	var header *Block
+	for _, b := range f.Blocks {
+		if b.LoopHeader {
+			if header != nil {
+				t.Fatalf("two loops:\n%s", f)
+			}
+			header = b
+		}
+	}
+	if header == nil {
+		t.Fatalf("no loop:\n%s", f)
+	}
+	back, peeled := 0, 0
+	for i, pr := range header.Preds {
+		switch {
+		case header.Backedge[i]:
+			back++
+		case peeledEdge(pr, header):
+			peeled++
+		default:
+			t.Errorf("the header b%d is reached from b%d, neither:\n%s", header.ID, pr.ID, f)
+		}
+	}
+	// The step's: the continue goes to the step, as register code's loops
+	// have one back edge.
+	if back != 1 || peeled != 1 {
+		t.Errorf("%d back edges and %d of the peeled iteration's, want 1 and 1:\n%s", back, peeled, f)
+	}
+	at := map[int]int{}
+	for _, b := range f.Blocks {
+		if b.PC >= header.PC && b.PC >= 0 {
+			at[b.PC]++
+		}
+	}
+	if at[header.PC] != 3 {
+		// The header, its copy and the poll.
+		t.Errorf("%d blocks at the header's PC, want 3:\n%s", at[header.PC], f)
 	}
 }

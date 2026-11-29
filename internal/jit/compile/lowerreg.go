@@ -831,6 +831,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 			p.Maps[i].Depth = -1
 		}
 	}
+	p.Bytes = RegBytes(rc)
 	l.handlers(p, start, reach)
 	for pc := range n {
 		w := rc.Code[pc]

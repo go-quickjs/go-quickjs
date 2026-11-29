@@ -102,7 +102,7 @@ func (b *builder) accessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorS
 	if b.cur == b.root {
 		calls = b.callsAt(pc)
 	}
-	fr := b.inlinedAt(pc)
+	fr := b.inlinedAt(blk, pc)
 	recv := operand(in.Left)
 	var value *Value
 	if a.Setter {

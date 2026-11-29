@@ -229,8 +229,10 @@ func TestJITStringBuilderAnswers(t *testing.T) {
 }
 
 // A string built a character at a time is made once, not once for each
-// character: each character after the first is appended in place, to a
-// buffer that doubles as it grows.
+// character: each character after the first two is appended in place, to
+// a buffer that doubles as it grows -- the loop's peeled iteration makes
+// the string, the loop's first turn the buffer, from the peeled one's
+// string.
 func TestJITStringBuilderAppendsInPlace(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -260,7 +262,7 @@ func TestJITStringBuilderAppendsInPlace(t *testing.T) {
 	}
 	// The count, not the bytes allocated: under checkptr every call of Go
 	// native code makes allocates, its pointers' conversions escaping.
-	if n := r.jit.appended - appended; n < 20*(10000-1) {
+	if n := r.jit.appended - appended; n < 20*(10000-2) {
 		t.Errorf("20 strings of 10,000 characters had %d appends in place", n)
 	}
 }

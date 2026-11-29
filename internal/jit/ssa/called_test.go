@@ -50,8 +50,9 @@ func TestCalledClosuresWorkspace(t *testing.T) {
 				}
 			}
 		}
-		if closures != n {
-			t.Fatalf("fixture has %d closure calls, want %d", closures, n)
+		// The loop's and, where it is peeled, its peeled iteration's.
+		if closures != n*(1+got.Peel.Loops) {
+			t.Fatalf("fixture has %d closure calls, %d loops peeled, want %d", closures, got.Peel.Loops, n*(1+got.Peel.Loops))
 		}
 		Optimize(want)
 		Optimize(got)

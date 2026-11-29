@@ -40,7 +40,8 @@ func TestJITRegExpLeaves(t *testing.T) {
 		for _, c := range []struct {
 			name        string
 			execs, test int
-		}{{"loop", 1, 3}, {"esc", 1, 0}} {
+		}{{"loop", 2, 6}, {"esc", 1, 0}} {
+			// loop's in its loop and the loop's peeled iteration.
 			e := jitNativeCodeForTest(t, r, c.name)
 			execs, tests := 0, 0
 			for _, st := range e.code.GoCallStates() {
@@ -104,8 +105,9 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 			leaves++
 		}
 	}
-	if leaves != 1 {
-		t.Fatalf("find's code has %d leaves' calls of exec, want 1", leaves)
+	// In find's loop and the loop's peeled iteration.
+	if leaves != 2 {
+		t.Fatalf("find's code has %d leaves' calls of exec, want 2", leaves)
 	}
 	fast := r.jit.leafFast
 	v, err := r.Run(compileForTest(t, `''+find(200) + ' ' + booms(100)`))
@@ -129,8 +131,8 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 			leaves++
 		}
 	}
-	if leaves != 1 || r.jit.compiled != 1 {
-		t.Errorf("find compiled %d times, its code with %d leaves' calls of exec; want once, with 1", r.jit.compiled, leaves)
+	if leaves != 2 || r.jit.compiled != 1 {
+		t.Errorf("find compiled %d times, its code with %d leaves' calls of exec; want once, with 2", r.jit.compiled, leaves)
 	}
 }
 

@@ -573,22 +573,22 @@ func TestBuildNoEntriesAfterCallsOfGo(t *testing.T) {
 	}
 	calls, blocks := 0, 0
 	for _, b := range f.Blocks {
-		in := false
+		n := 0
 		for _, v := range b.Values {
 			if v.Op == OpCall && len(v.Calls()) == 1 && v.Calls()[0].Go == GoCall {
-				calls++
-				in = true
+				n++
 			}
 		}
-		if in {
+		if n != 0 {
+			calls += n
 			blocks++
 		}
 	}
 	// The function's start alone, its loop's header none (on-stack
 	// replacement's code has it); the four calls in one block, as any
-	// other values are.
-	if calls != 4 || len(f.Entries) != 1 || blocks != 1 {
-		t.Fatalf("%d calls of Go in %d blocks, %d entries, want 4 in 1 and 1", calls, blocks, len(f.Entries))
+	// other values are: the loop's, and its peeled iteration's.
+	if f.Peel.Loops != 1 || calls != 8 || len(f.Entries) != 1 || blocks != 2 {
+		t.Fatalf("%d calls of Go in %d blocks, %d entries, %d loops peeled, want 8 in 2, 1 and 1", calls, blocks, len(f.Entries), f.Peel.Loops)
 	}
 	Optimize(f)
 	if err := Check(f); err != nil {

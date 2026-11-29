@@ -2139,8 +2139,32 @@ compile headroom.
   23, PdfJS's 144 to 150, Mandreel's 102 to 103, Gameboy's 396 to 397,
   zlib's, Box2D's, Typescript's and the gate's other four level;
   `compilediff native` the same to the first such code. Not yet
-  timed. Projected for the stage: the composite +5 / +8 / +11%, which W2
-  and W3 are to make.
+  timed. Then loop peeling, in the builder, as Maglev's: each innermost
+  loop under Maglev's bounds (400 bytes of V8's bytecode, 900 a compile,
+  estimated from the register code) built twice, the first time as its
+  first turn, so that Optimize's dominating-guard merge drops the loop
+  body's guards of what is defined outside it; each copy of the
+  instructions writes keep cells of its own (`keepsApart`), as a value
+  the peeled turn kept was otherwise overwritten by the loop's call at
+  the same instruction. Counted over one run (`-mode fixed -n 1
+  -jitheld`), the guards of one operand defined outside an innermost
+  loop, in those loops: NavierStokes 125 to 0, Crypto 24 to 7 (13 to 0
+  in loops without calls; `am3` 2 to 0, `lin_solve`'s inner loop 2 to 0
+  and 5 to 0 in its code for that loop), Richards 1 to 0, DeltaBlue 2
+  and RayTrace 0 level (their loops call, and what is left is loads),
+  Box2D 45 to 6, PdfJS 194 to 17, Typescript 237 to 99, Gameboy 490 to
+  397, Mandreel 67 to 60 (their large loops past the bounds), zlib none.
+  What it costs (D7), in counts: the SSA values the compiles optimize
+  +40.3% on DeltaBlue, +12.8% Richards, +2.0% RayTrace, +45.4% Crypto,
+  +36.7% NavierStokes, +22.0% Box2D, +4.9% Typescript, +1.1% Mandreel,
+  +6.9% zlib, +26.9% PdfJS, +6.6% Gameboy; code bytes +39.7%, +14.7%,
+  +3.0%, +43.2%, +58.5%, +24.6%, +4.3%, +0.9%, +4.2%, +26.5% and +4.6%;
+  spills 65 to 82 on Crypto (`am3` 1 to 3), 169 to 209 on
+  NavierStokes. The projection's +3 to 8% on loop-heavy compiles holds
+  for zlib, Gameboy, Typescript and Mandreel and not for PdfJS, Box2D or
+  the gate's three small suites, whose compiles are mostly a loop under
+  the bound. Not yet timed. Projected for the stage: the composite +5 / +8 /
+  +11%, which W2 and W3 are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

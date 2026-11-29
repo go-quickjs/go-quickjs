@@ -17,9 +17,11 @@ import (
 // &&'s, a ternary's -- and a literal's call of Go by the instruction after
 // it. Each answer is the interpreter's and Node's, with the collector idle
 // and while it marks, and the calls, made natively, gave back exec's dummy
-// for the array. kWhile's exec, its loop's test, is in its code twice: the
-// lowering puts a copy of a loop's test in place of the jump to it, as
-// compilers rotate a loop (jitcompile's loopTest), and both are marked.
+// for the array. Each exec in a loop is in its code twice, the loop's and
+// its peeled iteration's (ssa's peel.go), both marked; kWhile's, its
+// loop's test, three times: the lowering puts a copy of a loop's test in
+// place of the jump to it, as compilers rotate a loop (jitcompile's
+// loopTest).
 func TestJITRegExpDeadExec(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -31,15 +33,15 @@ func TestJITRegExpDeadExec(t *testing.T) {
 		// its one call site: a leaf's, each whose result nothing reads.
 		copies int
 	}{
-		{"kUp", "kUp('xab'), RegExp.lastMatch + RegExp.$2", "abb", true, 1},
-		{"kGlobal", "kgre.lastIndex = 0, kGlobal('bxbb'), kgre.lastIndex + RegExp.leftContext", "4bxb", true, 1},
-		{"kLocal", "kLocal('qab', /(q)(a)/), RegExp.$1 + RegExp.$2", "qa", true, 1},
-		{"kProp", "kProp('cab', { re: /(c)/ }), RegExp.$1", "c", true, 1},
-		{"kIf", "kIf('ab', /a/) + RegExp.lastMatch", "3a", true, 1},
-		{"kWhile", "kWhile('a1a2a3', /a(.)/g) + RegExp.$1", "33", true, 2},
-		{"kNot", "kNot('ab', /b/) + ',' + kNot('ab', /c/)", "0,3", true, 1},
-		{"kAnd", "kAnd('ab', /b/) + ',' + kAnd('ab', /c/)", "3,0", true, 1},
-		{"kTernary", "kTernary('ab', /b/) + ',' + kTernary('ab', /c/)", "6,3", true, 1},
+		{"kUp", "kUp('xab'), RegExp.lastMatch + RegExp.$2", "abb", true, 2},
+		{"kGlobal", "kgre.lastIndex = 0, kGlobal('bxbb'), kgre.lastIndex + RegExp.leftContext", "4bxb", true, 2},
+		{"kLocal", "kLocal('qab', /(q)(a)/), RegExp.$1 + RegExp.$2", "qa", true, 2},
+		{"kProp", "kProp('cab', { re: /(c)/ }), RegExp.$1", "c", true, 2},
+		{"kIf", "kIf('ab', /a/) + RegExp.lastMatch", "3a", true, 2},
+		{"kWhile", "kWhile('a1a2a3', /a(.)/g) + RegExp.$1", "33", true, 3},
+		{"kNot", "kNot('ab', /b/) + ',' + kNot('ab', /c/)", "0,3", true, 2},
+		{"kAnd", "kAnd('ab', /b/) + ',' + kAnd('ab', /c/)", "3,0", true, 2},
+		{"kTernary", "kTernary('ab', /b/) + ',' + kTernary('ab', /c/)", "6,3", true, 2},
 		{"kLit", "kLit('zab'), RegExp.$1 + RegExp.leftContext", "az", false, 0},
 		{"kLitG", "kLitG('zab'), RegExp.$2 + RegExp.rightContext", "b", false, 0},
 	}

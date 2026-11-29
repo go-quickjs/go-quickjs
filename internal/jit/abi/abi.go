@@ -1442,6 +1442,11 @@ type ObjectPool struct {
 	// Cells, for a pool of a function's cells (ssa.GoCells), is how many
 	// each block has (Encoding's UpvalueSize); 0 in any other pool.
 	Cells uint64
+	// Retargets, for a pool of Object.create's objects, which native code
+	// does not read, is how many times in a row its site gave it another
+	// prototype before it was filled for the last, the site's however
+	// many of its calls the code makes (the VM's jitCreateForm).
+	Retargets uint64
 }
 
 // IterReleased is the offset of a cursor's released byte from its

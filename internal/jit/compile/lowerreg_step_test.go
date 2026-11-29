@@ -68,9 +68,9 @@ func TestLowerRegStep(t *testing.T) {
 			name  string
 			lower func(*bytecode.RegCode, *bytecode.Function) (any, error)
 		}{
-			{"plain", func(rc *bytecode.RegCode, fn *bytecode.Function) (any, error) { return LowerReg(rc, fn) }},
-			{"hot", func(rc *bytecode.RegCode, fn *bytecode.Function) (any, error) { return LowerRegHot(rc, fn) }},
-			{"inline", func(rc *bytecode.RegCode, fn *bytecode.Function) (any, error) { return LowerRegInline(rc, fn) }},
+			{"plain", func(rc *bytecode.RegCode, fn *bytecode.Function) (any, error) { return unsized(LowerReg(rc, fn)) }},
+			{"hot", func(rc *bytecode.RegCode, fn *bytecode.Function) (any, error) { return unsized(LowerRegHot(rc, fn)) }},
+			{"inline", func(rc *bytecode.RegCode, fn *bytecode.Function) (any, error) { return unsized(LowerRegInline(rc, fn)) }},
 		} {
 			got, err := mode.lower(rc, fn)
 			if err != nil {
@@ -96,4 +96,14 @@ func TestLowerRegStep(t *testing.T) {
 			t.Errorf("no function has %s", op)
 		}
 	}
+}
+
+// unsized is p with no register instructions' sizes (ir.Program's Bytes):
+// they are the register code's, a fused step and branch the bytes of V8's
+// instructions for it, not its IR's.
+func unsized(p *ir.Program, err error) (any, error) {
+	if p != nil {
+		p.Bytes = nil
+	}
+	return p, err
 }
