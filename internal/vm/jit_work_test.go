@@ -181,8 +181,9 @@ type jitWorkItem struct {
 
 // jitWorkCorpus is TestJITCompileWork's functions: one of each of
 // TestJITCompileLinear's shapes at 400 values, run once in a runtime with
-// the JIT, and the micro-benchmarks' asm.js kernels, compiled at their
-// module's link.
+// the JIT; a loop whose callee, inlined, is peeled with it
+// (jitWorkPeelSource); and the micro-benchmarks' asm.js kernels, compiled
+// at their module's link.
 func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	t.Helper()
 	plain := func(*Runtime) []Value { return []Value{Float(3), Float(2)} }
@@ -198,6 +199,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		}},
 		{"loops", linearLoopsSource, plain},
 		{"groups", linearGroupsSource, plain},
+		{"peel", jitWorkPeelSource, plain},
 	}
 	var items []jitWorkItem
 	for _, sh := range shapes {
@@ -213,7 +215,11 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		if e == nil || e.p == nil {
 			t.Fatalf("%s: not lowered", name)
 		}
-		items = append(items, jitWorkItem{name, jitWorkBuild(t, r, e.p, cl, cl.reg)})
+		build := jitWorkBuild(t, r, e.p, cl, cl.reg)
+		if f := build(nil); sh.name == "peel" && (f.Peel.Loops == 0 || len(f.Inlined) == 0) {
+			t.Fatalf("%s: %d loops peeled, %d callees inlined: its callee's frame is not copied", name, f.Peel.Loops, len(f.Inlined))
+		}
+		items = append(items, jitWorkItem{name, build})
 	}
 	src, err := os.ReadFile("../v8bench/microbench_extra.js")
 	if err != nil {
@@ -269,6 +275,26 @@ func jitWorkBuild(t *testing.T, r *Runtime, p *ir.Program, cl *closure, c *regCo
 		jitRegShape(f, p, cl, c)
 		return f
 	}
+}
+
+// jitWorkPeelSource is a function named name whose loop calls n callees,
+// each reading three properties of its argument, two shapes of which it
+// has met: each callee is inlined, and its frame copied for the loop's
+// peeled turn (peel.go's cloneOne), whose build asks of the same
+// property sites what the callee's asks.
+func jitWorkPeelSource(name string, n int) string {
+	var b strings.Builder
+	for i := range n / 100 {
+		fmt.Fprintf(&b, "function %s_get%d(o) { return o.x * o.y + o.z + %d }\n", name, i, i)
+	}
+	fmt.Fprintf(&b, "function %s(a, rounds) {\nconst os = [{x: 1, y: 2, z: 3}, {z: 4, y: 3, x: 2}]\nlet s = 0\n", name)
+	b.WriteString("for (let i = 0; i < rounds * 100; i++) {\nconst o = os[i & 1]\n")
+	for i := range n / 100 {
+		fmt.Fprintf(&b, "s += %s_get%d(o)\n", name, i)
+	}
+	b.WriteString("}\nreturn s + a\n}\n")
+	fmt.Fprintf(&b, "%s(1, 2)\n", name)
+	return b.String()
 }
 
 // jitWorkOf measures it's compile work (TestJITCompileWork), each figure
