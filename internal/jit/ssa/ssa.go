@@ -1552,6 +1552,13 @@ type scratch struct {
 	phiArgs      []*Value
 	dirtyLists   [][]int32
 	mergeDiff    []int32
+	// frameOfUsed, incompleteUsed, defUsed and phiArgsUsed are how far
+	// the compiles since the workspace's last rewind wrote frameOf,
+	// incomplete, the definitions' two tables (defVals, defSpareVals)
+	// and phiArgs (builder's scratchUsed): the most of each builder's
+	// slice's length. Each rewind clears that far and no further, which
+	// is what the compiles wrote: every entry past a mark is zero.
+	frameOfUsed, incompleteUsed, defUsed, phiArgsUsed int
 	// originPhis is Origins' list of the phis.
 	originPhis []*Value
 	// states is recount's list of the states it has met; slotOrder and

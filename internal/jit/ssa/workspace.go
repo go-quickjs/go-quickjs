@@ -116,6 +116,7 @@ func (w *Workspace) Rewind() { w.RewindAt(w.cycle) }
 // (arena's RewindAt).
 func (w *Workspace) RewindAt(cycle uint64) {
 	w.cycle = cycle
+	kept := w.arenaBytes()
 	w.values.RewindAt(cycle)
 	w.refs.RewindAt(cycle)
 	w.states.RewindAt(cycle)
@@ -138,26 +139,40 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.inlines.RewindAt(cycle)
 	w.frames.RewindAt(cycle)
 	// The tables that hold what the compile's frames point to, which the
-	// workspace is not to keep alive.
-	clear(w.scratch.frameOf[:cap(w.scratch.frameOf)])
-	clear(w.scratch.incomplete[:cap(w.scratch.incomplete)])
-	clear(w.scratch.defVals[:cap(w.scratch.defVals)])
-	clear(w.scratch.defSpareVals[:cap(w.scratch.defSpareVals)])
-	clear(w.scratch.phiArgs[:cap(w.scratch.phiArgs)])
-	for _, m := range w.scratch.marks {
+	// workspace is not to keep alive, as far as the compiles since the
+	// last rewind wrote them (builder's scratchUsed). Past that each is
+	// zero already, as every rewind clears what its compiles wrote, so a
+	// rewind costs what its compiles used, not what the largest compile
+	// the workspace has had made room for: cleared whole, the tables a
+	// function of zlib's size had grown cost each of Typescript's
+	// compiles after it 6.4 MB of clearing, 4 GB over its run.
+	s := &w.scratch
+	clearTo(s.frameOf, s.frameOfUsed)
+	clearTo(s.incomplete, s.incompleteUsed)
+	clearTo(s.defVals, s.defUsed)
+	clearTo(s.defSpareVals, s.defUsed)
+	clearTo(s.phiArgs, s.phiArgsUsed)
+	s.frameOfUsed, s.incompleteUsed, s.defUsed, s.phiArgsUsed = 0, 0, 0, 0
+	for _, m := range s.marks {
 		// The builder's block it marks with, which the workspace is not
 		// to keep alive.
 		m.Block = nil
 	}
 	// The arenas keep what the recent compiles needed (arena's RewindAt);
-	// the scratch tables, grown by value ID, the most any compile has. Once
-	// they hold more than the arenas, a compile bigger than the recent
-	// ones grew them, and they go with its chunks: what the workspace
-	// keeps is what the recent compiles needed, apart from any budget.
-	if w.scratchBytes() > w.arenaBytes() {
+	// the scratch tables, grown by value ID, the most any compile has.
+	// They go with the chunks of the compile that grew them: once the
+	// arenas have let go of chunks, the compile they kept them for has
+	// aged out, and once the tables hold more than the arenas, a compile
+	// bigger than the recent ones grew them. What the workspace keeps is
+	// what the recent compiles needed, apart from any budget.
+	if a := w.arenaBytes(); a < kept || w.scratchBytes() > a {
 		w.scratch = scratch{}
 	}
 }
+
+// clearTo clears t's first n entries, or all it has room for if that is
+// fewer.
+func clearTo[T any](t []T, n int) { clear(t[:min(n, cap(t))]) }
 
 // BuildIn is BuildWith, building in w.
 func BuildIn(w *Workspace, p *ir.Program, fb Feedback) (*Func, error) {

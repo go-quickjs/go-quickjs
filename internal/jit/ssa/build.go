@@ -3803,6 +3803,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	f.written = f.bools(p.Locals + p.StackSize)
 	f.assigned = p.Assigned
 	b := &builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth()}
+	defer b.scratchUsed()
 	b.root = f.newFrame()
 	*b.root = frame{p: p, fb: fb, at: -1, givenPC0: -1}
 	b.cur = b.root
@@ -3918,6 +3919,26 @@ func (b *builder) roomAtStart() {
 	v.Key, v.Const = FrameRoomLevels, ir.Value{Bits: uint64(levels)}
 	v.Aux, v.State = int(ir.HostExit), poll.State
 	v.State.addUse()
+}
+
+// scratchUsed notes in the scratch how far b wrote the tables of it that
+// hold pointers (scratch's frameOfUsed and the rest), however b's build
+// ends -- a refusal's panic too -- for the workspace's rewind to clear.
+// Each of b's slices of them is only appended to and written below its
+// length, from a table its build took from the scratch, cleared as far
+// as it takes it (idTable, defTable's reset and grow), so the most of
+// its length is as far as it wrote that table; where an append moved
+// the slice to a table of its own, the scratch's was full, and its mark
+// is past its room, which the rewind clears whole. The definitions'
+// tables change places at a growth (defTable's grow), so their one mark
+// is the most of either's length, and a build's last table is its
+// longest.
+func (b *builder) scratchUsed() {
+	sc := b.f.scr()
+	sc.frameOfUsed = max(sc.frameOfUsed, len(b.frameOf))
+	sc.incompleteUsed = max(sc.incompleteUsed, len(b.incomplete))
+	sc.defUsed = max(sc.defUsed, len(b.defs.vals), len(b.defs.spareVals))
+	sc.phiArgsUsed = max(sc.phiArgsUsed, b.phiArgsTop)
 }
 
 // makesClosure reports whether p makes a closure (ir.Closure) where it
@@ -4060,6 +4081,10 @@ type builder struct {
 	marks     []*Value
 	markDepth int
 	phiArgs   []*Value
+	// phiArgsTop is the most phiArgs has held, how far it wrote its table
+	// (scratch's phiArgsUsed), noted at each append, so that a build a
+	// refusal ends midway notes what it wrote.
+	phiArgsTop int
 	// dirtyLists and mergeDiff are stateSlots' lists of the slots to read
 	// again (mergeFrom).
 	dirtyLists [][]int32
@@ -9010,6 +9035,7 @@ func (b *builder) mergeVar(slot int, blk *Block) *Value {
 			a = b.reloadStale(p, slot, a)
 		}
 		b.phiArgs = append(b.phiArgs, a)
+		b.phiArgsTop = max(b.phiArgsTop, len(b.phiArgs))
 	}
 	args := b.phiArgs[at:]
 	phi := b.defs.get(blk.ID, slot)
@@ -9074,6 +9100,7 @@ func (b *builder) addPhiOperands(slot int, phi *Value) {
 		at := len(b.phiArgs)
 		for _, p := range preds {
 			b.phiArgs = append(b.phiArgs, b.readVar(slot, p))
+			b.phiArgsTop = max(b.phiArgsTop, len(b.phiArgs))
 		}
 		b.heapMerge(phi.Block, slot, phi, nil, b.phiArgs[at:])
 		b.phiArgs = b.phiArgs[:at]
