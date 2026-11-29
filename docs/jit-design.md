@@ -2285,6 +2285,50 @@ compile headroom.
   the V8 suite, -1.3% in Octane's; -3.9% and -1.6% with the first runs),
   but compiles grow (`-jitcompile 10`: Typescript 458.8 to 468.8 ms,
   Gameboy 92.2 to 94.5).
+- **The compile's own cost, after the stage (D7):** what a compile
+  allocates and walks for nothing, cut without changing any code it
+  makes: a call's inlining answers kept on its candidate, the plan's
+  only table by PC the loop nesting, of no pointer; a peeled callee's
+  copy asking its property answers of its original; an operation's size
+  estimate read from a table by opcode; planning reading a property
+  answer where the frame keeps it; an exit's inlined frames written up
+  the state's parents; and the values Optimize leaves numbered densely
+  in their order (`compactValues`), so that the backend's tables and
+  liveness' sets are as long as the values, a third to two thirds of
+  the IDs made being gone by then. compilediff native (`-renumber` for
+  the last) finds the same code in every compile of the five suites.
+  TestJITCompileWork: the SSA build's bytes 0.80 to 0.93 of the stage's,
+  the allocator's uses, liveness and intervals 0.30 to 0.83, Optimize's
+  0.1 to 0.2% more (the ranks' table), no step count moved. On the
+  Ryzen 5 3600 under Windows, Go 1.27.3, `-jitcompile 10`, two
+  placements, best per side, ms a run of the program's compiles:
+
+  | | stage 4 | after | change |
+  |---|---:|---:|---:|
+  | Typescript | 467.1 | 458.0 | -2.0% |
+  | Gameboy | 101.7 | 97.4 | -4.2% |
+  | Mandreel | 84.4 | 83.6 | -1.0% |
+  | zlib | 75.5 | 72.6 | -3.8% |
+  | PdfJS | 73.5 | 73.0 | -0.7% |
+  | Box2D | 38.0 | 36.7 | -3.3% |
+  | EarleyBoyer | 8.60 | 8.78 | +2.1% |
+  | RegExp | 7.33 | 7.34 | 0.0% |
+  | NavierStokes | 6.96 | 6.94 | -0.3% |
+  | DeltaBlue | 2.14 | 2.09 | -2.3% |
+
+  By phase: liveness 11 to 25% faster everywhere, the intervals 24 to
+  45%, the saves 4 to 40%, the build 1 to 6% (EarleyBoyer's +3%, within
+  its noise); optimization level (0 to +2%), the emitter level. No phase
+  is a tenth slower but EarleyBoyer's hints, 0.06 to 0.07 ms, a step of
+  the clock's rounding. This does not take back the stage's growth over
+  stage 2 that D7 holds for review. The series these come from also
+  gave the callee profitability test
+  (TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo) a wait for
+  every background compile; that change is left out: it no longer
+  caught the bug the test was written for (with that fix reverted its
+  background run passed, where it fails three times in five without the
+  wait), and the failure it was to cure did not recur here under any
+  load tried.
 
 ### Stage 5: the baseline tier
 
