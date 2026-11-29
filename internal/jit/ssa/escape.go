@@ -2095,6 +2095,28 @@ func (e *escaper) transform() {
 			v = w
 		}
 	}
+	// The phis the walks made that merge one value are that value, as the
+	// rounds' simplification makes them (simplify), here so that the pass
+	// leaves none: a loop header's phi of an object made after all keeps
+	// itself as its back edges' operand (header), which only an object
+	// left unmade has set (backEdges), and a back edge from an entry into
+	// the loop's body is one its header does not dominate.
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpPhi {
+				break
+			}
+			if !e.madeHere(v) {
+				continue
+			}
+			for i, a := range v.Args {
+				v.Args[i] = find(a)
+			}
+			if w := simplify(f, v); w != nil {
+				subst[v] = w
+			}
+		}
+	}
 	rewrite(f, find)
 	chainChecks(f)
 	for _, o := range e.objs {

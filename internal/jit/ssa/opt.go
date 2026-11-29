@@ -78,11 +78,6 @@ func Optimize(f *Func) {
 	// unboxing.
 	f.checkPass("the build")
 	escaped := false
-	// The pass the rounds' check names: escape analysis's phis are
-	// simplified by the round after it, which a phi it leaves of itself,
-	// along a path the phi's block does not dominate, needs before they
-	// are checked.
-	pass := "a round of simplification"
 rounds:
 	for round := 0; round < 32; round++ {
 		// Phis are unboxed first, so that the boxes and unboxings it makes
@@ -180,8 +175,7 @@ rounds:
 			removeDead(f)
 		}
 		f.rounds = round + 1
-		f.checkPass(pass)
-		pass = "a round of simplification"
+		f.checkPass("a round of simplification")
 		if !changed {
 			break
 		}
@@ -189,7 +183,7 @@ rounds:
 	if !escaped {
 		escaped = true
 		if scalarReplace(f) {
-			pass = "escape analysis and the round after it"
+			f.checkPass("escape analysis")
 			dom = dominators(f)
 			goto rounds
 		}

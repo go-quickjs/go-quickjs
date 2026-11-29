@@ -430,3 +430,60 @@ func TestJITEscapeLoopAccumulator(t *testing.T) {
 		t.Errorf("acc's code %v leaves %d objects unmade", code, n)
 	}
 }
+
+// Escape analysis leaves the function valid SSA itself, checked after it
+// alone (ssa.Func's CheckPasses, which this package's tests set). Its walks
+// give o, live across the loop, phis at the loop's header whose back edges'
+// operands are the phis themselves until the walk has been round the loop;
+// o is then made after all (sink), its phis left with those operands, and
+// the catch handlers are entries into the loop's body, so that the back
+// edge is from a block the header does not dominate. The pass has such a
+// phi be the one value it merges, as the next round of simplification would
+// have it: the check after escape analysis had failed with "b9 v82 (phi)'s
+// operand v82 of b9 does not dominate its predecessor b8". q is left
+// unmade, so that escape analysis changes the function and is checked.
+func TestJITEscapeLeavesNoSelfPhi(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := `
+		var keep = {}
+		function sink(x) { keep.x = x }
+		function f(i, c) {
+			let q = { a: 1 }, o = { a: 1, b: 2 }, n = 1
+			for (let j = 0; j < 1; j++) {
+				if (c > 1) {
+					if (c) {
+						sink(o)
+					} else {
+						try {
+							try { o.c = i } catch (e) { n = 3 }
+						} catch (e) { n = 4 }
+					}
+				} else {
+				}
+			}
+			return n
+		}
+		function run(n, c) { let s = 0; for (let i = 0; i < n; i++) s += f(i, c); return s }`
+	var rounds []string
+	for range 16 {
+		rounds = append(rounds, `run(30, 0)`, `run(30, 1)`)
+	}
+	for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3}, {threshold: true, budget: 1, deopt: 2}} {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("%+v: %v", c, p)
+				}
+			}()
+			virtuals, stop := jitVirtualsForTest(t)
+			r := jitAgreesForTestWith(t, c, setup, rounds...)
+			stop()
+			if code, n := virtuals(r, "f"); !code || n == 0 {
+				t.Errorf("%+v: f's code %v leaves %d objects unmade", c, code, n)
+			}
+		}()
+	}
+}
