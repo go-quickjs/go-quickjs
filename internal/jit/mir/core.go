@@ -1056,7 +1056,21 @@ func (c *core) findLazy() error {
 			}
 		}
 	}
+	// A block's chain is the entry block it is reached from alone, through
+	// blocks of one predecessor each, none a loop's header, whose values
+	// write no frame register: by block ID, the entry's ID plus one, 0 for
+	// none. clean is, by block ID, whether all of its values are such
+	// (frameKept): a block of the chain past its first block reads the
+	// slots as the entry found them up to its first value that is not.
+	chain, clean := c.int32s(numBlocks(f)), c.bools(numBlocks(f))
 	for _, b := range f.Blocks {
+		switch {
+		case len(b.Preds) == 0:
+			chain[b.ID] = int32(b.ID) + 1
+		case len(b.Preds) == 1 && !b.LoopHeader && clean[b.Preds[0].ID]:
+			chain[b.ID] = chain[b.Preds[0].ID]
+		}
+		kept := chain[b.ID] != 0
 		for _, v := range b.Values {
 			if o, ok := c.origin.Of(v); ok && (o == ssa.OriginAmbiguous || o == ssa.OriginHeap) && v.Shadow == nil {
 				return fmt.Errorf("%w: %v merges two slots' values with no shadow", ErrUnsupported, v)
@@ -1067,19 +1081,25 @@ func (c *core) findLazy() error {
 				if v.Op == ssa.OpPhi {
 					byPhi[a.ID] = true
 				}
-				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && v.Block == a.Block) {
-					// But its unboxing in its entry block, which reads the
-					// slot itself (materialize), nothing having written it
-					// since: an entry of a loop of many locals had held each
-					// in a register to its last guard, as many as it loads.
+				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
+					// But its unboxing in its entry block, or in the
+					// entry's chain before anything there may write the
+					// frame, which reads the slot itself (materialize),
+					// nothing having written it since: an entry of a loop
+					// of many locals had held each in a register to its
+					// last guard, as many as it loads, and a function's
+					// start a parameter its loop's test unboxed, first in
+					// the block after the entry's, through the loop.
 					elsewhere[a.ID] = true
 				}
 			}
+			kept = kept && frameKept(v.Op)
 			if v.Shadow != nil {
 				uses[v.Shadow.ID]++
 			}
 			ref(v.State)
 		}
+		clean[b.ID] = kept
 		if b.Control != nil {
 			uses[b.Control.ID]++
 			if b.Kind != ssa.BlockReturn {
@@ -1174,6 +1194,28 @@ func (c *core) findLazy() error {
 	}
 	c.findFused(uses)
 	return nil
+}
+
+// frameKept reports whether a value of op leaves the frame's registers as
+// they are, in its code and in whatever it may call (findLazy's chain): a
+// load, a constant, a number's box, unboxing or arithmetic, and a
+// function's or a block's poll, which is no loop's back edge's and has Go
+// write nothing into the frame (only a back edge's poll rehomes,
+// findRehomes). Each may exit, which leaves native code: an exit's record
+// writes the frame, the code goes on in the interpreter, never past it.
+func frameKept(op ssa.Op) bool {
+	switch op {
+	case ssa.OpLoadSlot, ssa.OpConst, ssa.OpConstF64, ssa.OpConstI32, ssa.OpConstI64, ssa.OpConstSource,
+		ssa.OpBoxF64, ssa.OpBoxBool, ssa.OpUnboxF64, ssa.OpPoll,
+		ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64, ssa.OpCmpF64, ssa.OpNot,
+		ssa.OpToInt32, ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32,
+		ssa.OpNotI32, ssa.OpMulI32, ssa.OpClz32, ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpBoolToF64, ssa.OpBoolToI32,
+		ssa.OpAddI32, ssa.OpSubI32, ssa.OpCmpI32, ssa.OpCheckI32,
+		ssa.OpSqrtF64, ssa.OpAbsF64, ssa.OpMaxF64, ssa.OpMinF64, ssa.OpFloorF64, ssa.OpCeilF64, ssa.OpTruncF64,
+		ssa.OpRoundF64, ssa.OpSignF64, ssa.OpFroundF64:
+		return true
+	}
+	return false
 }
 
 // fusable reports whether a boolean operation can be computed by a branch

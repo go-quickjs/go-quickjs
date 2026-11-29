@@ -13,6 +13,7 @@ import (
 	"golang.org/x/arch/x86/x86asm"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -439,7 +440,8 @@ func TestMirSplitsWhatOnlyStatesRead(t *testing.T) {
 // states, holds no register (mir's findLazy): the unboxing reads the slot
 // itself. An entry of a loop of many locals had held each loaded number
 // in a register to its last guard, as many as it loads -- the four sums'
-// loop, entered at its header, eleven, which spilled four.
+// loop, entered at its header, eleven, which spilled four. The header's
+// entry is the code compiled for the loop apart (osrBuilds).
 func TestMirEntryLoadsUnboxed(t *testing.T) {
 	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
@@ -452,24 +454,33 @@ func TestMirEntryLoadsUnboxed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s (%d): %v", src, i, err)
 		}
-		regShape(f, p)
-		ssa.Optimize(f)
-		mc, err := mir.CompileAMD64(f, enc)
+		// The function's own code, entered at its start alone, and the
+		// code for its loop, compiled apart and entered at the header,
+		// which loads every live register there (osrBuilds).
+		osr, err := osrBuilds(p, globals{})
 		if err != nil {
 			t.Fatalf("%s (%d): %v", src, i, err)
 		}
-		locs := " " + mc.Locations()
-		for _, b := range f.Blocks {
-			if b.PC >= 0 {
-				continue
+		for _, f := range append([]*ssa.Func{f}, osr...) {
+			regShape(f, p)
+			ssa.Optimize(f)
+			mc, err := mir.CompileAMD64(f, enc)
+			if err != nil {
+				t.Fatalf("%s (%d): %v", src, i, err)
 			}
-			for _, v := range b.Values {
-				if v.Op != ssa.OpLoadSlot || !onlyUnboxedIn(f, v, b) {
+			locs := " " + mc.Locations()
+			for _, b := range f.Blocks {
+				if b.PC >= 0 {
 					continue
 				}
-				checked++
-				if !strings.Contains(locs, fmt.Sprintf(" %v:lazy", v)) {
-					t.Errorf("%s (%d): %v, which only its unboxing reads, has a location:\n%s\n%s", src, i, v, f, locs)
+				for _, v := range b.Values {
+					if v.Op != ssa.OpLoadSlot || !onlyUnboxedIn(f, v, b) {
+						continue
+					}
+					checked++
+					if !strings.Contains(locs, fmt.Sprintf(" %v:lazy", v)) {
+						t.Errorf("%s (%d): %v, which only its unboxing reads, has a location:\n%s\n%s", src, i, v, f, locs)
+					}
 				}
 			}
 		}
@@ -479,9 +490,130 @@ func TestMirEntryLoadsUnboxed(t *testing.T) {
 	}
 }
 
+// A parameter only a loop's test unboxes, n of i<n, holds no register or
+// slot of its own through the loop (mir's findLazy): the function's own
+// code, entered at its start alone, unboxes it first in the block after
+// its entry block, where the loop's test is copied before the loop, and
+// the code for the loop, compiled apart, in its peeled turn after the
+// header's entry; nothing between writes the frame, and the unboxing reads
+// the slot. A generator's code, entered again after each yield, has an
+// entry block of its own at each resumption, whose loads the same rule
+// covers from that entry. On both targets; held in a register or a spill
+// slot, n had cost the loop of f(o,n) a slot (TestMirPhisCoalesced's
+// spills 18 where they had been 12).
+func TestMirStartLoadsUnboxed(t *testing.T) {
+	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
+		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
+		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
+		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	checked := map[string]int{}
+	check := func(name, kind string, f *ssa.Func, p *ir.Program) {
+		regShape(f, p)
+		ssa.Optimize(f)
+		var loads []*ssa.Value
+		for _, b := range f.Blocks {
+			if len(b.Preds) != 0 {
+				continue
+			}
+			for _, v := range b.Values {
+				if v.Op == ssa.OpLoadSlot && onlyUnboxedIn(f, v, b) && !onlyUnboxedInBlock(f, v, b) {
+					loads = append(loads, v)
+				}
+			}
+		}
+		for _, arch := range arches {
+			compile := mir.CompileAMD64
+			if arch == "arm64" {
+				compile = mir.CompileARM64
+			}
+			mc, err := compile(f, enc)
+			if err != nil {
+				t.Fatalf("%s, %s, %s: %v", name, kind, arch, err)
+			}
+			locs := " " + mc.Locations()
+			for _, v := range loads {
+				checked[kind]++
+				if !strings.Contains(locs, fmt.Sprintf(" %v:lazy", v)) {
+					t.Errorf("%s, %s, %s: %v, which only its unboxing past the entry block reads, has a location:\n%s\n%s", name, kind, arch, v, f, locs)
+				}
+			}
+		}
+	}
+	for _, src := range []string{
+		`function f(o,n){for(let i=0;i<n;i++){const p=o.a;o.a=o.b;o.b=p;o=p}return o}`,
+		`function f(a,b,c,d,n){let s0=0,s1=0,s2=0,s3=0;for(let i=0;i<n;i++){s0=(s0+i)|0;s1=(s1+s0)|0;s2=(s2^s1)|0;s3=(s3+s2)|0}return(a+b+c+d+s0+s1+s2+s3)|0}`,
+	} {
+		for i, p := range lowered(t, src) {
+			name := fmt.Sprintf("%s (%d)", src, i)
+			f, err := ssa.BuildWith(p, globals{})
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			check(name, "start", f, p)
+			osr, err := osrBuilds(p, globals{})
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			for _, f := range osr {
+				check(name, "loop", f, p)
+			}
+		}
+	}
+	for _, src := range genCorpus {
+		for i, p := range lowered(t, src) {
+			f, err := ssa.BuildWith(p, gens{})
+			if err != nil {
+				continue
+			}
+			for _, in := range p.Code {
+				if in.Suspend {
+					f.GenEntry = true
+				}
+			}
+			if !f.GenEntry {
+				continue
+			}
+			f.GenResumes = genResumes(p, f)
+			check(fmt.Sprintf("%s (%d)", src, i), "resumption", f, p)
+		}
+	}
+	if checked["start"] == 0 || checked["loop"] == 0 {
+		t.Fatalf("loads unboxed past their entry block checked: %v", checked)
+	}
+	t.Logf("loads unboxed past their entry block checked: %v", checked)
+}
+
+// onlyUnboxedInBlock reports whether v's only operation is an unboxing in
+// b itself, and some is: findLazy's rule before its chain.
+func onlyUnboxedInBlock(f *ssa.Func, v *ssa.Value, b *ssa.Block) bool {
+	n := 0
+	for _, c := range f.Blocks {
+		for _, u := range c.Values {
+			for _, a := range u.Args {
+				if a == v {
+					if u.Op != ssa.OpUnboxF64 || c != b {
+						return false
+					}
+					n++
+				}
+			}
+		}
+	}
+	return n != 0
+}
+
 // onlyUnboxedIn reports whether v's only operation, of every block's, is
-// an unboxing in b, and some is.
+// an unboxing in entry block b or in a block b alone leads to, through
+// blocks of one predecessor each and no loop's header (mir's findLazy's
+// chain: the corpus has nothing there that may write the frame), and
+// some is.
 func onlyUnboxedIn(f *ssa.Func, v *ssa.Value, b *ssa.Block) bool {
+	reached := func(c *ssa.Block) bool {
+		for c != b && len(c.Preds) == 1 && !c.LoopHeader {
+			c = c.Preds[0]
+		}
+		return c == b
+	}
 	n := 0
 	for _, c := range f.Blocks {
 		for _, u := range c.Values {
@@ -489,7 +621,7 @@ func onlyUnboxedIn(f *ssa.Func, v *ssa.Value, b *ssa.Block) bool {
 				if a != v {
 					continue
 				}
-				if u.Op != ssa.OpUnboxF64 || c != b {
+				if u.Op != ssa.OpUnboxF64 || !reached(c) {
 					return false
 				}
 				n++

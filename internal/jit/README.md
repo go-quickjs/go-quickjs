@@ -3215,11 +3215,23 @@ straight after it.
 
 An entry block loads each slot the code reads (`OpLoadSlot`) and unboxes the
 numbers among them, each unboxing a guard. A load whose only use but frame
-states' -- which leave its slot as it is -- is an unboxing in its own block
-is made by none (`findLazy`): the unboxing reads the slot, which nothing in
-an entry block writes, so that an entry at a loop's header, which loads
-every live register, holds no general register for the loads across its
-guards.
+states' -- which leave its slot as it is -- is an unboxing in its own block,
+or in its entry's chain, is made by none (`findLazy`): the unboxing reads
+the slot, which nothing has written since the entry. The chain is the
+blocks the entry block alone leads to, each of one predecessor and no
+loop's header, up to the first value that may write the frame
+(`frameKept`): what they hold -- loads, constants, numbers' boxes,
+unboxings and arithmetic, the start's poll -- writes no frame register.
+Native code writes the frame only at its exits, which leave it, at a catch
+continuation, which goes on at a handler's entry, past the chain, and where
+a back edge's poll has Go write the header's state (`findRehomes`), which no
+block of the chain is; a resumption's entry, a generator's, is an entry
+block of its own, with a chain of its own. So an entry at a loop's header,
+which loads every live register, holds no general register for the loads
+across its guards -- the code for a loop, compiled apart, unboxes them in
+its peeled turn after the header's entry -- and a function's start holds
+none through its loop for a parameter only the loop's test unboxes, first
+in the block after the entry's, where the test is copied before the loop.
 
 An int32 operation's result takes the register of an operand whose interval
 ends at it (`takesOperand`): each backend reads the operands before it
