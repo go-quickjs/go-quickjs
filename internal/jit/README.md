@@ -4046,8 +4046,17 @@ are kept that far when they are given back (`jitShrinkContexts`, the VM's
 checks them at the end of its start's entry, before the loop, where a call
 enters it, and Go where it enters elsewhere, a loop's header by on-stack
 replacement among them: left at each inlined call, the check had been made
-at every turn of the loop. Code that suspends, whose resumptions native
-code enters past its start, checks them at each inlined call as before.
+at every turn of the loop. Code compiled for a frame at a loop's header
+(`ssa.Func`'s `FrameAt`) has no start: Go makes its every entry, the
+header's and a resume's, and checks both there, so the code checks
+neither. Kept at each inlined call, the contexts' check had been made at
+every turn there too, and with no `FrameLevels` Go had made no contexts at
+the entry: the first turn to take the deepest inlined path left at its
+check -- Octane's Richards' schedule, entered with four contexts, at its
+fourth level -- and the function, called once, was compiled again for the
+entry after the call it left at. Code that suspends, whose resumptions
+native code enters past its start, checks them at each inlined call as
+before.
 
 A callee that keeps its arguments is inlined too (`forwardInline`). One
 that reads them by index

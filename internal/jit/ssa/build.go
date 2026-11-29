@@ -3851,14 +3851,19 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 // -- a loop's header Go enters by on-stack replacement among them. A start
 // that is a loop's header, which has no such poll, has the check at the
 // end of its entry's block, where a call enters, before the loop: kept at
-// each inlined call, it had been made at every turn of the loop. Code that
-// suspends, a generator's or an async function's, whose resumptions native
-// code enters past its start (Func's GenEntry), keeps the checks where
-// they are.
+// each inlined call, it had been made at every turn of the loop. Code
+// compiled for a frame at a loop's header (Func's FrameAt) has no start:
+// Go makes its every entry -- the header's, a resume's -- and checks both
+// there, so the code checks neither; kept at each inlined call, the
+// contexts' check had been made at every turn of the loop, and with no
+// FrameLevels Go had made no contexts at the entry: the first turn to take
+// the deepest inlined path left there. Code that suspends, a generator's
+// or an async function's, whose resumptions native code enters past its
+// start (Func's GenEntry), keeps the checks where they are.
 func (b *builder) roomAtStart() {
 	poll := b.startPoll
 	var entry *Block
-	if poll == nil {
+	if poll == nil && b.f.FrameAt == 0 {
 		for _, e := range b.f.Entries {
 			if e.PC == 0 && !e.Resume && !e.OSR && e.Block != nil && e.Block.Header != nil {
 				entry = e.Block
@@ -3890,7 +3895,7 @@ func (b *builder) roomAtStart() {
 		blk.Values = values
 	}
 	f.FrameRoom, f.FrameLevels = room, levels
-	if levels == 0 {
+	if levels == 0 || poll == nil && entry == nil {
 		return
 	}
 	if poll == nil {
