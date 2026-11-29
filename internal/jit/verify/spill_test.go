@@ -186,19 +186,11 @@ func slotCorpus() []string {
 	return out
 }
 
-// slotTraffic is how often code mc of f reads or writes a spill slot as it
-// runs, in all and in its edges' moves: each access weighed as the
-// allocator weighs its block (mir's edgeWeights), 16 to the power of the
-// loops holding it, at most three -- an edge's, the loops holding both its
-// ends -- and an exit's or a cold path's as the function's entry.
-func slotTraffic(f *ssa.Func, mc *mir.Code) (all, edges int) {
-	// Each loop, a bit: its header and the blocks that reach one of its
-	// back edges without passing it.
+// loopMasks is, by block ID, the loops holding each block of f, a bit
+// each: a loop's header and the blocks that reach one of its back edges
+// without passing it.
+func loopMasks(f *ssa.Func) map[int]uint64 {
 	in := map[int]uint64{}
-	byID := map[int]*ssa.Block{}
-	for _, b := range f.Blocks {
-		byID[b.ID] = b
-	}
 	bit := 0
 	for _, h := range f.Blocks {
 		if !h.LoopHeader || bit == 64 {
@@ -223,13 +215,42 @@ func slotTraffic(f *ssa.Func, mc *mir.Code) (all, edges int) {
 			}
 		}
 	}
+	return in
+}
+
+// loopWeight is slotTraffic's weight of a block in loops mask: 16 to the
+// power of the loops holding it, at most three.
+func loopWeight(mask uint64) int { return []int{1, 16, 256, 4096}[min(bits.OnesCount64(mask), 3)] }
+
+// propertyLoads is how often code of f loads a property's value or a
+// cell's as it runs, each weighed as slotTraffic weighs a slot's access:
+// the memory a property's read reads, OpPropRead's and OpLoadCell's.
+func propertyLoads(f *ssa.Func) int {
+	in, n := loopMasks(f), 0
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ssa.OpPropRead || v.Op == ssa.OpLoadCell {
+				n += loopWeight(in[b.ID])
+			}
+		}
+	}
+	return n
+}
+
+// slotTraffic is how often code mc of f reads or writes a spill slot as it
+// runs, in all and in its edges' moves: each access weighed as the
+// allocator weighs its block (mir's edgeWeights), 16 to the power of the
+// loops holding it, at most three -- an edge's, the loops holding both its
+// ends -- and an exit's or a cold path's as the function's entry.
+func slotTraffic(f *ssa.Func, mc *mir.Code) (all, edges int) {
+	in := loopMasks(f)
 	block := map[string]int{}
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			block[fmt.Sprintf("v%d", v.ID)] = b.ID
 		}
 	}
-	weight := func(mask uint64) int { return []int{1, 16, 256, 4096}[min(bits.OnesCount64(mask), 3)] }
+	weight := loopWeight
 	id := func(s string) int { n, _ := strconv.Atoi(strings.TrimPrefix(s, "b")); return n }
 	for k, m := range mc.Marks {
 		w, edge := 1, false
@@ -267,14 +288,29 @@ func slotTraffic(f *ssa.Func, mc *mir.Code) (all, edges int) {
 // spilling a value whose uses but frame states' are behind: 906328 and
 // 542378, a store more at four functions' entries. At 8be778b6, 201150
 // and 53986; with the spill classes (mir's spillClasses), 199934 and
-// 52770.
+// 52770: 165784 of it in the first three forms, 34150 in the fourth,
+// a(j)=o.p(j%4)+a(k), which loaded o's properties 56992 times more
+// (propertyLoads), 58240 in all.
+//
+// Load elimination (ssa's facts' walk) reads each of o's four properties
+// once, before the loops, which do not write them, and carries the values
+// through: the fourth form's loads become values live through its loops,
+// spilled and reloaded where its registers run out, as TurboFan's
+// LoadElimination replaces a field's load the loop does not kill with the
+// value before the loop (load-elimination.cc, ComputeLoopState kills only
+// the fields the loop writes) and its allocator spills what that leaves
+// live. So the traffic held is the memory the code reads and writes as it
+// runs: the spill slots' and the property loads' (propertyLoads), at most
+// 258174, the record's 199934 and its loads' 58240; the first three forms,
+// which load o's properties only before their loops, are held to their
+// slots' 165784 alone; and the edges to 52770, as before.
 func TestMirSlotsOfLoops(t *testing.T) {
 	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
 		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
 		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
-	edges, all := 0, 0
-	for _, src := range slotCorpus() {
+	edges, all, loads, first := 0, 0, 0, 0
+	for k, src := range slotCorpus() {
 		for i, p := range lowered(t, src) {
 			f, err := ssa.BuildWith(p, stepping{props{p: p}})
 			if err != nil {
@@ -287,12 +323,15 @@ func TestMirSlotsOfLoops(t *testing.T) {
 				t.Fatalf("%s (%d): %v", src, i, err)
 			}
 			a, e := slotTraffic(f, mc)
-			all, edges = all+a, edges+e
+			all, edges, loads = all+a, edges+e, loads+propertyLoads(f)
+			if form := k / 2 % 4; form < 3 {
+				first += a
+			}
 		}
 	}
-	t.Logf("slot traffic %d, %d of it in edges", all, edges)
-	if all > 199934 || edges > 52770 {
-		t.Errorf("slot traffic %d, %d of it in edges: want at most 199934 and 52770", all, edges)
+	t.Logf("slot traffic %d, %d of it in edges, %d in the first three forms; property loads %d", all, edges, first, loads)
+	if all+loads > 258174 || first > 165784 || edges > 52770 {
+		t.Errorf("slot traffic %d and property loads %d, %d of the traffic in edges, %d in the first three forms: want at most 258174 in all, 52770 and 165784", all, loads, edges, first)
 	}
 }
 
