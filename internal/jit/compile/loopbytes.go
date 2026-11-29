@@ -6,8 +6,8 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // for rc's instructions before it, operation by operation as InlineSize
 // counts the whole, and the whole past the last (ir.Program's Bytes): a
 // loop's size, its header's instruction to its back edge's, is the
-// difference of two, in the unit Maglev's loop peeling bounds a loop by
-// (the builder's peel.go).
+// difference of two, in the unit the builder's loop peeling bounds a loop
+// by (ssa's peel.go).
 func RegBytes(rc *bytecode.RegCode) []int32 {
 	if rc == nil {
 		return nil

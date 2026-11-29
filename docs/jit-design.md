@@ -2163,8 +2163,22 @@ compile headroom.
   NavierStokes. The projection's +3 to 8% on loop-heavy compiles holds
   for zlib, Gameboy, Typescript and Mandreel and not for PdfJS, Box2D or
   the gate's three small suites, whose compiles are mostly a loop under
-  the bound. Not yet timed. Projected for the stage: the composite +5 / +8 /
-  +11%, which W2 and W3 are to make.
+  the bound. Not yet timed.
+  Then `licm`, the WebAssembly optimizer's order over the facts' walk's
+  loops, after it: a pure value whose operands are outside its loop
+  computed in the header's dominator, from blocks that dominate the
+  loop's exits, as TurboFan's scheduler hoists, none of a loop that
+  calls, and no branch's condition, which the backend fuses with its
+  jump, as Maglev builds a branch on a comparison of the comparison's
+  operands. Of the pure values in innermost loops with operands outside
+  them, counted as before: NavierStokes 11 to 0, Box2D 30 to 13, PdfJS
+  26 to 11, Gameboy 26 to 16, zlib 66 to 51, Mandreel 305 to 266 (what
+  is left is branches' conditions, in blocks that do not dominate the
+  exits, or in loops that call), the others level; code bytes level,
+  spills +9 on Box2D, +27 on zlib, +22 on Mandreel; `TestJITCompileWork`
+  within its record. Not yet timed. Projected
+  for the stage: the composite +5 / +8 / +11%, which W2 and W3 are to
+  make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

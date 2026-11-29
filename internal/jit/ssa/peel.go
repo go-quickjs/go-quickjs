@@ -9,9 +9,7 @@ import (
 // Loop peeling.
 //
 // The builder builds each innermost loop it peels twice: once as the loop's
-// first turn, its peeled iteration, then as the loop, as Maglev's graph
-// builder visits a peeled loop's bytecode twice (PeelLoop,
-// BuildLoopForPeeling, maglev-graph-builder.cc 15382-15553). The peeled
+// first turn, its peeled iteration, then as the loop. The peeled
 // iteration's blocks are a copy of the loop's, planned beside them over the
 // same instructions (roleCopy): every edge into the loop from outside it
 // goes to the copy, the copy's edges within the loop to its own blocks, its
@@ -33,30 +31,23 @@ import (
 // peeled one, which dominates it (its repeated), and the loop runs without
 // it.
 //
-// Which loops (peelable): Maglev's test, CalculatePredecessorCounts,
-// maglev-graph-builder.cc 18006-18021: a loop innermost in its frame's
-// code, not resumable -- no suspension inside it, as a generator's loops
-// irreducible are -- whose header's instruction is not its back edge's, of
-// fewer than maglev_loop_peeling_max_size bytes, 400, with the loops the
-// compile peeled before it fewer than
-// maglev_loop_peeling_max_size_cumulative, 900 (flag-definitions.h
-// 654-657). The bytes are V8's bytecode's, estimated from the loop's own
-// register instructions (ir.Program's Bytes), its header's to its back
+// Which loops (peelable): a loop innermost in its frame's code, not
+// resumable -- no suspension inside it, which makes a generator's loops
+// irreducible -- whose header's instruction is not its back edge's, of
+// fewer than peelBytes, with the loops the compile peeled before it fewer
+// than peelTotal. The bytes are V8's bytecode's, estimated from the loop's
+// own register instructions (ir.Program's Bytes), its header's to its back
 // edge's: the callees inlined in it are not counted, but a callee's loops
-// are candidates, each inlining of them counted, as each of Maglev's
-// inlined graph builders peels its function's loops against the graph's
-// total. A loop inside a peeled loop's copy is not peeled again: an
-// innermost loop has none. Code compiled for a loop (Func's FrameAt) peels
-// none before its header, which it does not build, and its entry at the
-// header goes to the peeled iteration, as Maglev's builder for on-stack
-// replacement begins its candidates at its entry point. A loop of a
-// callback inlined while the blocks are filled (inlineCallback) is not
-// peeled: its blocks are planned then.
+// are candidates, each inlining of them counted against the total. A loop
+// inside a peeled loop's copy is not peeled again: an innermost loop has
+// none. Code compiled for a loop (Func's FrameAt) peels none before its
+// header, which it does not build, and its entry at the header goes to the
+// peeled iteration. A loop of a callback inlined while the blocks are
+// filled (inlineCallback) is not peeled: its blocks are planned then.
 
 const (
-	// peelBytes and peelTotal are Maglev's bounds on a loop it peels and on
-	// all it peels in a compile (maglev_loop_peeling_max_size and
-	// maglev_loop_peeling_max_size_cumulative).
+	// peelBytes and peelTotal bound a loop peeled and all a compile peels,
+	// in ir.Program's Bytes.
 	peelBytes = 400
 	peelTotal = 900
 )

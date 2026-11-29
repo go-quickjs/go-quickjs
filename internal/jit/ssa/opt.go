@@ -194,6 +194,10 @@ rounds:
 		removeDead(f)
 	}
 	subst = sc.subst
+	// The loops' invariant pure values computed before them, once the
+	// facts have found what the loops read again, over the loops the
+	// facts' walk found: nothing since has changed the blocks.
+	licm(f, dom, &sc.facts.loops)
 	numberEqualities(f)
 	sinkLoopBoxes(f, false)
 	sinkLoopBoxes(f, true)

@@ -8582,10 +8582,8 @@ func frameWork(fr *frame) int {
 // but what comes round the loop. A loop around it is left at its header
 // (jumpTo): its back edge leaves to the interpreter's state there, and the
 // frame goes on in code compiled for that loop, so that the header is the
-// code's outermost loop and nothing but its own back edges reaches it,
-// as a frame entered by on-stack replacement that comes to a loop around
-// it in Maglev's code leaves there (kOSREarlyExit,
-// maglev-graph-builder.cc 18035-18040). Each header with no entry is listed in
+// code's outermost loop and nothing but its own back edges reaches it.
+// Each header with no entry is listed in
 // Unentered, the code for a frame there compiled apart (the VM's
 // jitRegLoopCode), and is none Go goes on at after what it ran
 // (Unresumed): a frame there goes on in that code.

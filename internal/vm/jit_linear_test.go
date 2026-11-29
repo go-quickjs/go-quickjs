@@ -158,6 +158,20 @@ func linearBreaksSource(name string, n int) string {
 	return b.String()
 }
 
+// linearNestsSource is n loops nested four deep, each nest's innermost
+// adding an invariant product: licm's walk takes each loop's values once
+// for each loop around them it moves them out of.
+func linearNestsSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s(a, rounds) {\nvar s = 0;\n", name)
+	for i := range n / 4 {
+		fmt.Fprintf(&b, "for (var i%d = 0; i%d < rounds; i%d++) for (var j%d = 0; j%d < 2; j%d++) for (var k%d = 0; k%d < 2; k%d++) for (var l%d = 0; l%d < 2; l%d++) s = s + a * %d;\n",
+			i, i, i, i, i, i, i, i, i, i, i, i, i)
+	}
+	b.WriteString("return s;\n}\n")
+	return b.String()
+}
+
 // linearGroupsSource is n variables a loop carries, each a phi group of
 // its header's phi and its new value, past every register: each turn reads
 // them all into n temporaries, live till the second half of the turn
@@ -377,6 +391,7 @@ func TestJITCompileLinear(t *testing.T) {
 		{"deep", linearDeepSource(false), plain},
 		{"deepdo", linearDeepSource(true), plain},
 		{"breaks", linearBreaksSource, plain},
+		{"nests", linearNestsSource, plain},
 		{"groups", linearGroupsSource, plain},
 		{"stores", linearStoresSource, plain},
 		{"rotate", linearRotateSource(false), plain},

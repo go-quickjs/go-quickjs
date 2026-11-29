@@ -1315,8 +1315,10 @@ type Func struct {
 	// run through the call does natively, which the code's profit counts
 	// beside the function's own instructions (the VM's workAt).
 	InlineWork []InlineWork
-	// Peel is what the builder's loop peeling did (peel.go).
-	Peel PeelCounts
+	// Peel is what the builder's loop peeling did (peel.go), and Hoisted
+	// how many values Optimize moved out of loops (licm.go).
+	Peel    PeelCounts
+	Hoisted int
 	// HostsLeft are the PCs of the function's own host operations (ir.Host)
 	// the code leaves to Go -- at an exit, or a call Go makes from native
 	// code (GoCall) -- none it makes natively, nor a call it makes or

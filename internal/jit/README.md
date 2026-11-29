@@ -1901,6 +1901,44 @@ one of each copy: the closures only called are checked at each call's
 own state (`calledClosures`), and Object.create's pool gives up by its
 own count (its `Retargets`), whichever of the site's calls fills it.
 
+**Loop-invariant code motion.** Once Optimize's rounds, escape analysis
+and the facts' walk are done, before the boxes are sunk, a loop's pure
+values -- arithmetic, conversions and comparisons of doubles, int32s,
+booleans and int64 words, which cannot exit (ssa's `licm.go`,
+`hoistable`) -- whose operands are defined outside it, or are a number's
+constant, which the value is given one of its own, are computed in the
+header's immediate dominator, inner loops first, so that a value moved
+out of an inner loop may go on out of the loop around it, in the
+WebAssembly optimizer's order (its `licm`). After the facts' walk, a
+value whose operand was a load the walk found again before the loop is
+invariant too. As TurboFan's scheduler hoists (`GetHoistBlock`,
+scheduler.cc 1700-1717), a value moves only from a block that dominates
+every block of the loop that leaves it, tested against their nearest
+common dominator, so that no path out of the loop computes what it would
+not have; and a loop that calls keeps its values, which would live
+across each call. A branch's condition stays with its branch. The
+backend makes a branch on a comparison one comparison of the branch's
+own operands and a jump (mir's compare-and-branch fusion), and the
+operands of an invariant comparison are live across the loop anyway;
+moved out, the loop tests a boolean it keeps live instead, no less work
+a turn and a register more. Without the rule, `TestJITCompileWork`'s
+blocks shape kept 400 such booleans live across its loop, its liveness
+steps 1.6 times and bytes 1.9 times the record. Maglev's branches are the
+same: a branch on an int32's or a double's comparison is built as a
+node of the comparison's operands (`BranchIfInt32Compare`,
+`BranchIfFloat64Compare`, maglev-graph-builder.cc 15910-15920), whose
+code compares and jumps (maglev-ir.cc 7957-7988), wherever the
+comparison's own node goes. TurboFan has no such rule: its scheduler
+hoists a comparison like any pure node (scheduler.cc 1562-1577), and its
+instruction selector covers a comparison with its branch only in the
+branch's block (`CanCover`, instruction-selector.cc 361-365), so that a
+comparison hoisted is computed to a boolean before the loop. The loops
+are the facts' walk's (`loopForest`, ssa's `loops.go`), by dominance; a
+loop whose header does not dominate all of it, an entry inside it, keeps
+its values, and so does each loop around it. Guards, reads, boxes and
+cells stay: what of them is invariant leaves the loop by its peeled
+iteration. Func's `Hoisted` counts the values moved.
+
 **Compiler panics are refusals.** The lowering, the build and the backend
 recover a panic into a refusal, and the function runs in the interpreter.
 
