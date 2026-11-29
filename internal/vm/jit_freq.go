@@ -16,7 +16,8 @@ import (
 // (internal/vm/internal/nativegen, feedback.go), the dispatcher of a
 // runtime that runs the JIT, into its function's closure's code's
 // jitRegCounts -- slot 0 its runs, ended by a return the interpreter
-// makes, slot 1+C the calls made at call site C, counted as the call
+// makes or by a call in tail position that gave its frame up (regTickTail),
+// slot 1+C the calls made at call site C, counted as the call
 // instruction runs -- and nothing else counts: a runtime without the JIT
 // runs the plain dispatcher, and native code counts neither its calls nor
 // its returns, as V8's optimized code counts none. A run on-stack

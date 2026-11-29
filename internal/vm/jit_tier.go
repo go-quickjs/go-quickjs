@@ -210,6 +210,28 @@ func regTickRet(cc *closureCode) {
 	}
 }
 
+// regTickTail counts a run of cc's function that ended at a call in tail
+// position, its frame given up or given to the callee in place
+// (regTailCallW), as a return counts the run it ends: the budget's runs
+// left (regTickRet), and, where the feedback dispatcher runs the frame,
+// the function's runs its call frequencies are counted against
+// (jitRegCounts' slot 0, jit_freq.go). No return ends such a run. Uncounted,
+// a function whose runs end so -- a strict function's return f(...) once
+// the stack is tailCallDepth deep, each of the components a React render
+// calls -- never spent its budget, and native callers, which call a
+// function warming up through Go until its budget is spent
+// (jitRegLongWarming), called it through Go for good.
+func (r *Runtime) regTickTail(cc *closureCode) {
+	if cc == nil || !r.jitOn() {
+		// A runtime that runs no JIT, whose dispatchers count no budget.
+		return
+	}
+	if c := cc.jitRegCounts; regNativeBuilt && r.runNative && len(c) != 0 {
+		c[0]++
+	}
+	regTickRet(cc)
+}
+
 // jitRegHas reports whether cl's function has native code made from its
 // register code: the template's, while the cache holds it (jitRegEntry's
 // cached).

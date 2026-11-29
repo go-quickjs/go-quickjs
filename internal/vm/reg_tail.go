@@ -116,16 +116,20 @@ func (r *Runtime) regTailEntryEnd(v Value, err error, saved int) (Value, error) 
 // call_method_w in tail position. Once the stack is tailCallDepth deep, the
 // frame f, an ordinary call's, is given to the callee in place
 // (regTailInPlace, errRegRestart) or given up (regTail, errTailCall), the
-// error the frame ends with; otherwise, or where neither can be,
-// the call is call_w's (rhCallW), and it reports false.
+// error the frame ends with, and its run counted as ended there
+// (regTickTail); otherwise, or where neither can be, the call is call_w's
+// (rhCallW), whose return the frame makes after it, and it reports false.
 //
 //go:noinline
 func (r *Runtime) regTailCallW(f *frame, c *regCode, pc int, w bytecode.RInstr, wb int) (error, bool) {
 	f.pc = uint32(pc) + 1
+	cc := f.cl.closureCode
 	if r.regTailInPlace(f, c, w, wb) {
+		r.regTickTail(cc)
 		return errRegRestart, true
 	}
 	if r.regTail(f, w, wb) {
+		r.regTickTail(cc)
 		return errTailCall, true
 	}
 	return nil, false

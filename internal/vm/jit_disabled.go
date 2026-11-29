@@ -125,6 +125,9 @@ func (r *Runtime) frameAt(i int) *frame {
 // regTickRet counts nothing: there is no budget.
 func regTickRet(*closureCode) {}
 
+// regTickTail counts nothing: there is no budget.
+func (*Runtime) regTickTail(*closureCode) {}
+
 // regEdgeTick counts nothing: there is no budget.
 func regEdgeTick(*regState, int32) {}
 
