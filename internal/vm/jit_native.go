@@ -143,6 +143,8 @@ type jitRegEntry struct {
 	// at is, for each register pc, the program's first instruction of its
 	// lowering, -1 for none (ipc).
 	at []int32
+	// returns are the program's returns, by PC (retAt).
+	returns []int32
 	// unresumed are the register pcs after calls the code has no entry
 	// after, Go not having gone on there (ssa.Func's Unresumed): where Go
 	// goes on at one, the code is compiled again with the entry
@@ -183,6 +185,18 @@ func (e *jitRegEntry) ipc(rpc int) int {
 		return int(e.at[rpc])
 	}
 	return e.p.At(uint32(rpc))
+}
+
+// retAt is the return that ends the block of the program starting at its
+// instruction pc, a return's exit site (abi.Context's ExitSite): the
+// first of the program's returns at or after it, since a block of the
+// function's own is the program's instructions from its start to its
+// last; pc itself where there is none.
+func (e *jitRegEntry) retAt(pc int) int {
+	if i, _ := slices.BinarySearch(e.returns, int32(pc)); i < len(e.returns) {
+		return int(e.returns[i])
+	}
+	return pc
 }
 
 // jitRegFor is cl's register code c compiled, from the cache or anew; nil
@@ -830,6 +844,13 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	for rpc := range e.at {
 		e.at[rpc] = int32(p.At(uint32(rpc)))
 	}
+	var returns []int32
+	for pc, in := range p.Code {
+		if in.Op == ir.Return {
+			returns = append(returns, int32(pc))
+		}
+	}
+	e.returns = returns
 	e.loopMean = e.irLoopMean(c)
 	e.callsNative = len(mc.Calls) != 0
 	// Register pcs both: a header's PC is its register pc (ssa.Header's PC,
@@ -859,7 +880,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.room, e.inlineLevels = x.room, x.inlineLevels
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
-	e.rc, e.at, e.loopMean, e.callsNative = x.rc, x.at, x.loopMean, x.callsNative
+	e.rc, e.at, e.returns, e.loopMean, e.callsNative = x.rc, x.at, x.returns, x.loopMean, x.callsNative
 	e.unresumed, e.unentered, e.kept, e.kinds = x.unresumed, x.unentered, x.kept, x.kinds
 }
 
@@ -2787,8 +2808,13 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 	} else if ctx.ExitKind == abi.ExitReturn {
 		// A return writes no exit PC, but its block's instruction, as
 		// ExitSite: the exit PC is the last call of Go's, or an earlier
-		// exit's, of whatever code ran in the context before.
-		if x := int(int64(ctx.ExitSite)); x > ipc {
+		// exit's, of whatever code ran in the context before. The stretch
+		// went as far as the return that block ends at (retAt): taken at
+		// the block's start, a function of no branch, whose one block
+		// starts at its first instruction, was judged to have done no work
+		// at all -- Octane's Gameboy's generateGBCTileLineBank1, 134
+		// instructions a call, slow.
+		if x := e.retAt(int(int64(ctx.ExitSite))); x > ipc {
 			work += uint64(x - ipc)
 		}
 	}
