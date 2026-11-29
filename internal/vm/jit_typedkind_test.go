@@ -287,6 +287,11 @@ func TestJITTypedSiteMeetsAnotherNatively(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// Compiled again for what its code learned at its exits: its
+	// function's code compiled at the first check (osrAtCompile), which
+	// learns. Compiled at a later call, after code for a frame's loop
+	// alone learned it, its first compile already knows it.
+	jitOSRAtCompileForTest(t)
 	runtime.GC()
 	holdCollector(t)
 	jitNoInlineForTest(t, "put")

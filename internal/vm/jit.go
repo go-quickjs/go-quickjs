@@ -62,6 +62,13 @@ const (
 	// its budget to so many invocations' worth, never lowering it, as
 	// TieringManager::NotifyICChanged does.
 	jitInvocationsAfterICUpdate = 500
+	// jitInvocationsForMaglevOSR is invocation_count_for_maglev_osr: once
+	// a function's code is asked for at a back edge's check (jitEntry's
+	// requested), the work its frames' back edges do before each later
+	// check, which a frame still in its loop raises the function's OSR
+	// urgency at (tiering-manager.cc's InterruptBudgetFor, for a function
+	// with a request for Maglev).
+	jitInvocationsForMaglevOSR = 100
 )
 
 // jitBuilt guards the JIT's hooks in the interpreter; see jit_disabled.go.
@@ -89,6 +96,11 @@ type jitFields struct {
 	// entered there.
 	jitFrameFn *bytecode.Function
 	jitFramePC int
+	// jitFrameOnly says the compile a back edge's check asks for is of a
+	// function's code for the frame at jitFramePC alone, the function's
+	// code asked for and not compiled (jitEntry's requested, jitRegEntry's
+	// frameOnly).
+	jitFrameOnly bool
 	// jitMemoryLimit is Config's JITMemoryLimit: the JIT's budget, if more
 	// than 0 (jitBudget).
 	jitMemoryLimit int64
@@ -894,6 +906,21 @@ type jitEntry struct {
 	// (jitRegHot), which holds its budget, tierBudget, and its caches'
 	// mark, tierMark, while the interpreter spends it (jitRegWarmUp).
 	warming bool
+	// requested marks a function whose budget a frame's back edges spent
+	// in one of its loops, which a function's code has no entry at: its
+	// code is asked for there and compiled at its next call (jitRegHot),
+	// and the frame goes on in the interpreter. Until then its frames'
+	// back edges count osrBudget, and each time they have spent it, a
+	// check finding a frame still in a loop raises osrUrgency; once that
+	// is past the loop's depth, the code compiled is the function's built
+	// at that loop's header for the frame (jitRegEntry's frameOnly), as
+	// top-level code is. Compiled at the check, the function's code of a
+	// function called once -- an emulator's set-up loop over 65,536
+	// addresses -- was never entered, and was compiled again at each of
+	// its loop's deoptimizations.
+	requested  bool
+	osrUrgency uint8
+	osrBudget  int64
 	// regFed says the back edges of a register function's frames have
 	// spent the work its caches are given before its budget begins
 	// (jitRegLoop).

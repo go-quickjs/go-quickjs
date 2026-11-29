@@ -319,11 +319,14 @@ func TestJITDeoptTiersUpByOSR(t *testing.T) {
 	run(`g(10)`)
 	run(`g(10)`)
 	e := jitNativeForTest(t, r, "g")
-	osrs, serial := r.jit.osrs, e.ssaSerial
+	osrs, serial, learned := r.jit.osrs, e.ssaSerial, r.jit.osrLearned
 	run(`g(20000)`)
 	// Register code's compiles after an invalidation are counted in its
-	// function's state (ssaSerial), as any compile again of it is.
-	tieredUp := uint64(e.ssaSerial - serial)
+	// function's state (ssaSerial), as any compile again of it is; the
+	// frame still in its loop has its function's code asked for and code
+	// for that loop alone compiled (frameOnly), counted with the code for
+	// loops (osrLearned).
+	tieredUp := uint64(e.ssaSerial-serial) + r.jit.osrLearned - learned
 	if e.deopts == 0 || e.invalid || tieredUp == 0 || r.jit.osrs == osrs || e.ssaStats.entries == 0 {
 		t.Fatalf("g did not go on natively by on-stack replacement: deopts %d, invalid %v, tiered up %d, entered at loops %d", e.deopts, e.invalid, tieredUp, r.jit.osrs-osrs)
 	}

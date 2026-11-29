@@ -245,6 +245,11 @@ func TestJITSuperSetIndexWhole(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// Its assignments' keys learned at its exits and compiled for: its
+	// function's code compiled at the first check (osrAtCompile), which
+	// learns. Compiled at a later call, after code for a frame's loop
+	// alone learned it, its first compile already knows it.
+	jitOSRAtCompileForTest(t)
 	setup := `
 		class A { set s(v) { this.seen = v * 2 } }
 		Object.defineProperty(A.prototype, 'ro', { value: 1, writable: false })

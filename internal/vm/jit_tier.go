@@ -162,6 +162,10 @@ func (r *Runtime) jitRegArmEdges(cl *closure, c *regCode) {
 		switch {
 		case cc.jitReg != nil && !cc.jitReg.invalid:
 			left = jitRegCounted
+		case life.requested && !life.invalid:
+			// Asked for: what is left of the work before its urgency's next
+			// raise (jitRegHot).
+			left = max(life.osrBudget, 1)
 		case (life.warming || life.invalid) && life.tierBudget > 0:
 			left = life.tierBudget
 		case life.warming || life.invalid:
@@ -303,7 +307,9 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 	if cc == nil || cc.jitRegRefused || !r.jitEnabled {
 		return
 	}
-	if e := cc.jitReg; e != nil && !r.jitRegLetGoOf(cl, e) {
+	if e := cc.jitReg; e != nil && !e.frameOnly && !r.jitRegLetGoOf(cl, e) {
+		// Code its native callers call, but code for a frame's loop alone,
+		// which a call compiles the function's code in place of.
 		return
 	}
 	if !jitRegCalled(cl, c) {
@@ -387,6 +393,11 @@ func (r *Runtime) jitRegLongWarming(cl *closure, c *regCode, life *jitEntry) boo
 		// which, spent, is refused again: counted as its native callers'
 		// warm-up, it had them call it through Go for good -- CD's
 		// isInVoxel, let go of once, 3.2 million calls.
+		return false
+	}
+	if life.requested {
+		// Its budget spent at a back edge's check, its code asked for:
+		// compiled at its next call (jitRegHot), a native caller's too.
 		return false
 	}
 	if life.warming {
@@ -528,7 +539,7 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 // Json's JsonString, JsonNumber, JsonArray and JsonObject, Havlak's
 // IdentitySet and IdentityDictionary.
 func (r *Runtime) jitRegScopedTier(cl *closure, c *regCode) {
-	if e := cl.closureCode.jitReg; e != nil && !r.jitRegLetGoOf(cl, e) {
+	if e := cl.closureCode.jitReg; e != nil && !e.frameOnly && !r.jitRegLetGoOf(cl, e) {
 		// Code, which its native callers call.
 		return
 	}
@@ -578,20 +589,50 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// Parked as the runtime returned to its host (jitRegUnpark).
 			r.jit.jitRegUnpark(e)
 		}
-		if !e.invalid && e.code != nil && e.cached {
+		switch {
+		case !e.invalid && e.code != nil && e.cached && e.frameOnly && r.jitFrameFn != cl.fn:
+			// Code for a frame's loop alone, which a call does not enter:
+			// the function's code is compiled now, in its place (below).
+			// Its frames' loops go on in it until then.
+		case !e.invalid && e.code != nil && e.cached:
 			if e.life.reopt && r.jitRegLearnedDue(cl, e) {
 				if ne := r.jitRegReoptimize(cl, c, e, -1); ne != nil {
 					return ne
 				}
 			}
 			return e
-		}
-		if !r.jitRegLetGoOf(cl, e) {
+		case !r.jitRegLetGoOf(cl, e):
 			cc.setJITReg(nil)
 		}
 	}
 	life := r.jitRegLifeOf(cl)
+	frameOnly := false
 	switch {
+	case life.requested && !life.invalid && r.jitFrameFn != cl.fn:
+		// Asked for at a back edge's check: compiled at this, its next
+		// call, as V8's tiering request is at the function's next call
+		// (js-function.cc's RequestOptimization sets the dispatch entry to
+		// the tiering builtin).
+	case life.requested && !life.invalid:
+		// Asked for, and a frame still in a loop at a back edge's check:
+		// each time the work since the last such raise is spent, the
+		// function's OSR urgency rises (tiering-manager.cc's
+		// MaybeOptimizeFrame, TryIncrementOsrUrgency); once past the
+		// loop's depth, the loops it is inside of (the interpreter's
+		// JumpLoop), the code compiled is the function's for that loop's
+		// frames alone (frameOnly). An outermost loop's at the first such
+		// raise; a loop inside another at a later one.
+		if life.osrBudget -= work; life.osrBudget > 0 {
+			return nil
+		}
+		life.osrBudget = r.jitRegOSRBudget(c)
+		if life.osrUrgency < 0xff {
+			life.osrUrgency++
+		}
+		if int(life.osrUrgency) <= regLoopDepth(c, r.jitFramePC) {
+			return nil
+		}
+		frameOnly = true
 	case life.invalid:
 		// Invalidated: compiled again once a fresh budget is spent.
 		if !r.jitRegWarmUp(cl, c, life, work) {
@@ -615,21 +656,48 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		cc.jitRegRefused = true
 		return nil
 	}
+	if !frameOnly && r.jitFrameFn == cl.fn && jitRegCalled(cl, c) && !r.jitTest.osrAtCompile {
+		// Spent by a frame's back edges in a loop, which a function's
+		// code has no entry at: its code asked for, compiled at its next
+		// call (above), the frame going on in the interpreter -- as V8's
+		// tick that decides to optimize requests the function's code and
+		// returns (MaybeOptimizeFrame's Optimize). A later check's urgency
+		// compiles code for the frame's loop, should it still be there.
+		// Asked for after a deoptimization too, its fresh budget spent:
+		// warmed up (invalid no more), as V8's tick after a deoptimization
+		// requests the function's code anew.
+		life.requested, life.osrUrgency, life.osrBudget = true, 0, r.jitRegOSRBudget(c)
+		life.invalid = false
+		cc.jitEnters = true
+		return nil
+	}
 	var submitted uint64
 	if r.jit != nil {
 		submitted = r.jit.bgSubmitted
 	}
+	r.jitFrameOnly = frameOnly
 	e := r.jitRegFor(cl, c)
+	r.jitFrameOnly = false
 	switch {
 	case e == nil:
+		if !frameOnly {
+			// The request answered: handed to the background, or put off
+			// for want of room. Asked for again as any function warming
+			// up is, once its budget is spent.
+			life.requested = false
+		}
 		if life.deferred && life.generation == r.jit.generation || !jitCompiles(cl.fn, r.jitBudget()) {
 			// No room for it now: it warms up again, and is asked for again
 			// once it has spent another budget (jitRegArmEdges, jitRegArm)
 			// -- which then costs a lookup until the cache lets code go
 			// (jitRegForAs). Its budget left spent, every back edge's check
 			// and every call Go made for it asked again: millions of asks
-			// in a run whose JIT memory was full.
+			// in a run whose JIT memory was full. Code for a frame's loop
+			// asked for by its urgency waits the same.
 			life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
+			if frameOnly {
+				life.osrBudget = life.tierBudget
+			}
 			return nil
 		}
 		if j := r.jit.regPendingJobs[r.jitRegKeyOf(cl)]; j != nil {
@@ -658,6 +726,11 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		// budget spent -- its loops' at the interrupt budget's checks
 		// (jitRegArmEdges).
 		return nil
+	case e.code == nil && e.frameOnly:
+		// Code for the frame's loop alone refused: the function's code
+		// is still compiled at its next call (jitRegForAs), and the
+		// refusal kept answers the loop's checks meanwhile.
+		return nil
 	case e.code == nil:
 		// Refused for good, but for host operations alone, asked again once
 		// a budget more is spent (jitRegCompile).
@@ -674,6 +747,15 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 // is compiled, or compiled again: calls invocations, each its length.
 func jitRegBudget(calls uint16, c *regCode) int64 {
 	return int64(max(calls, 1)) * int64(max(len(c.rc.Code), 1))
+}
+
+// jitRegOSRBudget is the work a requested function's frames' back edges do
+// between the checks that raise its OSR urgency (jitEntry's requested):
+// jitInvocationsForMaglevOSR invocations, in the proportion to the
+// runtime's budget for a compile that V8's are, each its length.
+func (r *Runtime) jitRegOSRBudget(c *regCode) int64 {
+	calls := max(int(r.jitCallThreshold)*jitInvocationsForMaglevOSR/jitInvocationsForMaglev, 1)
+	return jitRegBudget(uint16(calls), c)
 }
 
 // jitRegWarmUp spends work of the budget life holds for cl's function, its
@@ -733,6 +815,9 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 		}
 		if c := cl.reg; c != nil {
 			life.invalid, life.warming, life.reopt, life.learning = true, true, false, false
+			// A request goes with it, as the deoptimizer resets the
+			// function's tiering requests and its budget.
+			life.requested = false
 			life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
 			if h := r.jitTierHook(); h != nil {
 				r.jitTierInvalidated(h, cl, c, e, why, at, life.tierBudget)
@@ -881,7 +966,14 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 			e.resumeAt(int(s.ssaCtxs[k].ExitPC) + 1)
 		}
 	}
+	// Code for a frame's loop alone, its function's code asked for and not
+	// compiled (frameOnly), is compiled again as such for the frame at the
+	// loop the check or the exit is in: compiled as the function's, it was
+	// never entered at its start.
+	only := e.frameOnly && r.jitFrameFn == cl.fn && r.jitFramePC > 0
+	r.jitFrameOnly = only
 	ne := r.jitRegCompileFor(cl, c, e.key, e.callee)
+	r.jitFrameOnly = false
 	switch {
 	case ne == nil:
 		life.reopt, life.learning = true, false
@@ -1407,10 +1499,23 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 			}
 		}
 	}
-	if e == nil && start == 0 {
+	if fo := e != nil && e.frameOnly; (e == nil || fo) && start == 0 {
 		// Its calls' runs have spent what was left of its budget: compiled
-		// now if it is spent, counted on otherwise (jitRegCallTier).
-		e = r.jitRegCallTier(cl, c)
+		// now if it is spent, counted on otherwise (jitRegCallTier). Code
+		// for a frame's loop alone is not the function's: its call compiles
+		// the function's code (jitRegHot).
+		if e = r.jitRegCallTier(cl, c); fo && e == nil || e != nil && e.frameOnly {
+			// Not compiled now -- in the background, or no room: the call
+			// is the interpreter's, and its frame's first back edge a
+			// check, which enters the code for the loop where it is that
+			// loop's, as at a frame's every back edge V8's JumpLoop enters
+			// the code its OSR cache holds for the loop. Left to the
+			// interrupt budget's checks, a call of a thousand turns had
+			// run them all in the interpreter, the code for them there.
+			cc := cl.closureCode
+			cc.jitRegEdges, cc.jitRegEdgesSet = 1, 1
+			return r.runRegFor(f, c, start)
+		}
 	}
 	if e != nil && e.life.entrySlow && !resume && !e.life.reopt {
 		// Code that does not pay (jitRegStretchWork): the interpreter runs
@@ -1607,15 +1712,18 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		}
 		if compiled && !e.hasLoopEntry(target) {
 			// Compiled now, at the check of the frame that spent the budget
-			// in this loop: the function's code, which its next calls
-			// enter at its start. The frame goes on in the interpreter;
-			// code for the loop is compiled for it only where a later
-			// check finds it still in the loop (jitRegLoopCode's urgency).
-			// Compiled at once, the loop's code was entered once in most
-			// cases, by this frame alone, about to leave the loop: 30 of
-			// Octane's Mandreel's 33 compiles of such code, 61 of
-			// Gameboy's 64, 57 of Typescript's 63, which doubled
-			// Mandreel's compiles' liveness work.
+			// in this loop -- the function's code asked for here is
+			// compiled at its next call (jitRegHot's requested) but for a
+			// test's (osrAtCompile), or code compiled again for what it
+			// learned: the function's code, which its next calls enter at
+			// its start. The frame goes on in the interpreter; code for
+			// the loop is compiled for it only where a later check finds
+			// it still in the loop (jitRegLoopCode's urgency). Compiled at
+			// once, the loop's code was entered once in most cases, by
+			// this frame alone, about to leave the loop: 30 of Octane's
+			// Mandreel's 33 compiles of such code, 61 of Gameboy's 64, 57
+			// of Typescript's 63, which doubled Mandreel's compiles'
+			// liveness work.
 			if !r.jitTest.osrAtCompile {
 				return target
 			}

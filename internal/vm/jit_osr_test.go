@@ -162,10 +162,12 @@ func TestJITOSRNotCalledNatively(t *testing.T) {
 }
 
 // A compile asked for at a loop's check has a frame waiting at the loop:
-// the function's code has no entry there, and the frame goes on in code
-// compiled for the loop, entered there alone, as V8 compiles code for
-// on-stack replacement once a frame is still in its loop after its
-// function was marked to be optimized.
+// the function's code, which would have no entry there, is asked for and
+// compiled at its next call, and the frame goes on in code compiled for
+// the loop, entered there alone, as V8 compiles code for on-stack
+// replacement once a frame is still in its loop after its function was
+// marked to be optimized. A second call compiles the function's code,
+// entered at its start alone.
 func TestJITFrameGoesOnApart(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -176,12 +178,13 @@ func TestJITFrameGoesOnApart(t *testing.T) {
 	if re == nil || re.code == nil || r.jit.ssaEntries == 0 {
 		t.Fatalf("once never ran natively: %+v", re)
 	}
-	if len(re.loops) != 0 || len(re.unentered) != 1 {
-		t.Fatalf("the function's code has entries at its loop: loops %v, unentered %v", re.loops, re.unentered)
+	if r.jit.osrLearned != 1 || !re.frameOnly || len(re.loops) != 1 || len(re.unentered) != 0 || re.code.HasEntry(0) || !re.life.requested {
+		t.Fatalf("the frame did not go on in code entered at its loop alone: %d learned, %+v", r.jit.osrLearned, re)
 	}
-	oe := osrOne(re)
-	if r.jit.osrLearned != 1 || oe == nil || oe.code == nil || !oe.isLoop(re.unentered[0]) || oe.code.HasEntry(0) || oe.osrAt != re.unentered[0] {
-		t.Fatalf("the frame did not go on in code entered at its loop alone: %d learned, %+v", r.jit.osrLearned, oe)
+	r = jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, `once(200000)`, `once(200000)`)
+	_, re = jitNamedForTest(r, "once")
+	if re == nil || re.code == nil || re.frameOnly || len(re.loops) != 0 || len(re.unentered) != 1 || re.life.starts == 0 {
+		t.Fatalf("the second call did not enter the function's code, which has no entry at its loop, at its start: %+v", re)
 	}
 }
 
@@ -439,7 +442,9 @@ func TestJITFramesLeave(t *testing.T) {
 // A compile asked for in a run, for what the code learned at its exits, has
 // a frame in a function hardly called yet: the function's code compiled
 // again has no entry at the loop, and the frame goes on in code kept for
-// it.
+// it -- or, the function called once, its code asked for and not compiled,
+// in code for the loop's frame alone (frameOnly), which its next call
+// replaces with the function's.
 func TestJITCompileInARunGoesOnApart(t *testing.T) {
 	// Asked before the test runs in parallel, which AllocsPerRun may not.
 	ordinary := allocsOrdinary()
@@ -469,6 +474,12 @@ func TestJITCompileInARunGoesOnApart(t *testing.T) {
 	if re == nil || re.code == nil || r.jit.ssaEntries == 0 {
 		t.Fatalf("run never ran natively: %+v", re)
 	}
+	if re.frameOnly {
+		if len(re.loops) == 0 || re.code.HasEntry(0) || !re.life.requested {
+			t.Fatalf("the frame did not go on in code for its loop alone: loops %v, %+v", re.loops, re)
+		}
+		return
+	}
 	if len(re.loops) != 0 || r.jit.osrLearned == 0 || osrOne(re) == nil {
 		t.Fatalf("the frame did not go on in code kept for its loop: loops %v, %d learned", re.loops, r.jit.osrLearned)
 	}
@@ -483,6 +494,12 @@ func TestJITOSRInTheBackground(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// Code for a loop compiled in the background beside its function's
+	// code, which the function's code compiled at the first check makes
+	// (osrAtCompile): asked for there, the function's code waits for a
+	// call, and a deoptimization of the code for the first frame's loop
+	// alone throws away the function's compile under way.
+	jitOSRAtCompileForTest(t)
 	setup := osrSetup + `
 		function carried(n, k) {
 			let c = new P(0)

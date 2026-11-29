@@ -2111,7 +2111,21 @@ compile headroom.
   -5.5%, PdfJS -3.0%, NavierStokes +3.2%, Gameboy +2.0%, in the background
   NavierStokes +1.7% and Gameboy +2.3% (+4.9% and +3.3% against the base
   before); in steady state Typescript -6.2% and PdfJS -2.4% on the spot,
-  the rest level. Then `parseInt` of what is no number a call of Go that goes on, not a
+  the rest level. Counted per code for a loop on Gameboy, NavierStokes and
+  Mandreel, the urgency compiled each 38 to 1,495 invocations' work after
+  its function's code, later than V8's tick (100 invocations a loop's
+  depth); what remained was the function's code compiled at the check
+  that spent its budget, which V8 only asks for, compiled at the
+  function's next call: of Gameboy's 9.6 MB of code a run, 3.6 MB were
+  such functions' code, 39 compiles, never entered -- an emulator's
+  set-up loop over 65,536 addresses compiled again at each deoptimization
+  of its loop's code. Now that check asks for the function's code, and a
+  later one compiles code for the frame's loop alone, 100 invocations'
+  work later a level of depth: Gameboy's compiles a run 396 to 365 and its
+  code 9.6 to 6.2 MB, PdfJS's 144 to 130 and 3.9 to 3.2 MB, Mandreel's
+  8.2 to 7.6 MB, Typescript's level, the gate's five 1 compile fewer or
+  the same (`-mode fixed -n 1`). Not yet timed. Then
+  `parseInt` of what is no number a call of Go that goes on, not a
   guard's exit: Typescript's host exits at call_w 218 to 7 a run on the
   spot, 204 to 4 in the background (`-mode fixed -n 3`), its exits to Go
   451 to 244; measured, Typescript in steady state +0.3% on the spot and

@@ -180,9 +180,10 @@ function longs(n) {
 
 // TestJITRegLongFrameApart has a function compiled at its loop, for the
 // frame waiting there, then called again and again, from Go and natively:
-// its code has no entry at the loop -- the frame goes on in the code kept
-// for the loop, entered there alone -- and its object is unmade for every
-// call. Exact answers, idle and marking.
+// the frame goes on in code for the loop, entered there alone, the
+// function's code asked for and compiled at its next call, which has no
+// entry at the loop, and its object is unmade for every call. Exact
+// answers, idle and marking.
 func TestJITRegLongFrameApart(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -196,16 +197,15 @@ func TestJITRegLongFrameApart(t *testing.T) {
 			rts := regNativeRuntimes(t, regCarriedLongSrc)
 			rts[0].jitStress = jitStressConfig{primLeave: true}
 			regCarriedCall(t, rts, "6000000", "warm", 20000)
-			for range 2 {
-				regCarriedCall(t, rts, "600000", "long", 200000, -1)
-			}
-			e := regCodeNamed(t, rts[0], "long")
-			if e == nil || e.code == nil || len(e.loops) != 0 || len(e.unentered) != 1 {
-				t.Fatalf("long's code has an entry at its loop: %+v", e)
-			}
-			o := osrOne(e)
-			if o == nil || o.code == nil || !o.isLoop(e.unentered[0]) || o.code.HasEntry(0) {
+			regCarriedCall(t, rts, "600000", "long", 200000, -1)
+			o := regCodeNamed(t, rts[0], "long")
+			if o == nil || o.code == nil || !o.frameOnly || len(o.loops) != 1 || o.code.HasEntry(0) {
 				t.Fatalf("the long frame did not go on in code entered at its loop alone: %+v", o)
+			}
+			regCarriedCall(t, rts, "600000", "long", 200000, -1)
+			e := regCodeNamed(t, rts[0], "long")
+			if e == nil || e.code == nil || e.frameOnly || len(e.loops) != 0 || len(e.unentered) != 1 {
+				t.Fatalf("long's code has an entry at its loop: %+v", e)
 			}
 			for range 5 {
 				regCarriedCall(t, rts, "150", "long", 50, -1)

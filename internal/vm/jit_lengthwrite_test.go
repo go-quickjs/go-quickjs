@@ -61,6 +61,11 @@ func TestJITLengthWrites(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The function's code compiled again at the loop's check after a
+	// deoptimization, which this is not about (osrAtCompile): a frame in
+	// its loop then has the function's code asked for and code for that
+	// loop alone compiled, which the next call replaces.
+	jitOSRAtCompileForTest(t)
 	for _, marking := range []bool{false, true} {
 		var flag *uint8
 		if marking {

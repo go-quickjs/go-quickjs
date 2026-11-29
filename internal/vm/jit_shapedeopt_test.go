@@ -97,6 +97,11 @@ func TestJITShapeMissesDeoptimize(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The function's code compiled again at the loop's check after a
+	// deoptimization, which this is not about (osrAtCompile): a frame in
+	// its loop then has the function's code asked for and code for that
+	// loop alone compiled, which the next call replaces.
+	jitOSRAtCompileForTest(t)
 	setup := `function A(){} A.prototype.x=1; function B(){this.y=0} B.prototype.x=2;
 		var as=[new A(),new A()], bs=[new B(),new B()], mixed=[new A(),new B()];
 		function sum(os,n){let s=0;for(let i=0;i<n;i++)s=(s+os[i&1].x)|0;return s}`

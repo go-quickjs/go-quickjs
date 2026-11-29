@@ -5796,6 +5796,11 @@ func TestJITCallsThroughParentsWithoutCode(t *testing.T) {
 		Leaf.prototype = Object.create(Span.prototype)
 		function make(n) { let s = 0; for (let i = 0; i < n; i++) { const a = new AST(i), b = new Leaf(i); s = (s + a.k + a.min + b.k + b.lim) | 0 } return s }
 	`
+	// make's code compiled at its first call's check, which a code for
+	// that loop alone replaced at its next call would not leave the
+	// cache's room as it is (jitRegEntry's frameOnly): Span's deferral
+	// lasts until the cache releases code.
+	jitOSRAtCompileForTest(t)
 	both := jitBothForTest(t, setup)
 	r := both.jit
 	s := r.jitState()
@@ -6284,6 +6289,11 @@ func TestJITSSAProfitReturns(t *testing.T) {
 		function heavy(n){let s=0;for(let i=0;i<n;i++){s=(s*31+i)|0;s^=s>>>7}return s}
 		function drive(){let s=0;for(let i=0;i<300;i++)s=(s+t.step.apply(t,[i]))|0;return [s,t.n,heavy(500)].join()}
 		var t=new T;`
+	// drive's code compiled at its first call's check, its run in the
+	// second round judged: the judgement is of the stretches since its
+	// compile, whose probes code for its first call's loop alone, run
+	// before it (jitRegEntry's frameOnly), moves to before heavy's.
+	jitOSRAtCompileForTest(t)
 	want := newTestRuntime(t, Config{})
 	defer func() { want.Close(); want.ReleaseClosed() }()
 	r := jitRuntimeForTest(t, Config{JIT: true})

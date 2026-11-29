@@ -104,6 +104,11 @@ func TestJITEntriesAtStartAndLoopsOnly(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The function's code compiled again at the loop's check after a
+	// deoptimization, which this is not about (osrAtCompile): a frame in
+	// its loop then has the function's code asked for and code for that
+	// loop alone compiled, which the next call replaces.
+	jitOSRAtCompileForTest(t)
 	// A number's property written, at a site megamorphic for it, is left
 	// to Go at an exit with no entry after it. The register JIT learns such
 	// a write and makes it Go's from native code, with no exit

@@ -47,6 +47,12 @@ func TestJITCallsOfGoAtLoops(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The judgement of a loop's code as it runs, which this is about: its
+	// function's code compiled at the first check, the frame going on in
+	// code for its loop beside it (osrAtCompile). Compiled at the second
+	// call in place of code for the first call's loop alone, the
+	// function's code is judged afresh (jitRegCached).
+	jitOSRAtCompileForTest(t)
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	r, want := jitAnswersWithForTest(t, `function integers(n) { let s = 0; for (let i = 0; i < n; i++) s += framedCall('xy', i & 1) === 120 ? 1 : 2; return s }`, jitFramedCallForTest)
@@ -81,6 +87,12 @@ func TestJITLoopExitsAtEachTurn(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The judgement of a loop's code as it runs, which this is about: its
+	// function's code compiled at the first check, the frame going on in
+	// code for its loop beside it (osrAtCompile). Compiled at the second
+	// call in place of code for the first call's loop alone, the
+	// function's code is judged afresh (jitRegCached).
+	jitOSRAtCompileForTest(t)
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	r, want := jitAnswersForTest(t, `

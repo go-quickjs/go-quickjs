@@ -918,7 +918,7 @@ func (s *jitState) regUnparkFailed(key jitKey, e *jitRegEntry) {
 		}
 	}
 	if l := e.life; l != nil {
-		l.invalid, l.warming, l.reopt, l.learning = false, false, false, false
+		l.invalid, l.warming, l.reopt, l.learning, l.requested = false, false, false, false, false
 		// The copy its function's state holds is what regForget keeps.
 		l.regFlushed = true
 		s.regAccount(l)

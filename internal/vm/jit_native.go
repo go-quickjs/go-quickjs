@@ -143,6 +143,14 @@ type jitRegEntry struct {
 	osrAt      int
 	osrJob     *jitRegJob
 	osrUrgency uint8
+	// frameOnly marks a function's code built at a loop's header for a
+	// frame waiting there (ssa.Func's FrameAt), its function's code asked
+	// for and not compiled yet (jitEntry's requested): entered at that
+	// loop, and at others by code for them kept beside it, but not by a
+	// call, whose check compiles the function's code in its place
+	// (jitRegHot, jitRegForAs); a native caller's call of it is Go's
+	// (no call entry).
+	frameOnly bool
 	// at is, for each register pc, the program's first instruction of its
 	// lowering, -1 for none (ipc).
 	at []int32
@@ -275,7 +283,9 @@ func (r *Runtime) jitRegForAs(cl *closure, c *regCode, callee bool) *jitRegEntry
 		return nil
 	}
 	if e := s.regCache[key]; e != nil {
-		if !e.invalid && !e.hostOnly {
+		if !e.invalid && !e.hostOnly && (!e.frameOnly || r.jitFrameFn == cl.fn) {
+			// Not code for a frame's loop alone, which a call's check
+			// replaces with the function's (jitRegEntry's frameOnly).
 			return e
 		}
 		if s.regCalled(e) {
@@ -331,18 +341,29 @@ func (r *Runtime) jitRegCached(key jitKey, e *jitRegEntry) {
 	if s.regCache == nil {
 		s.regCache = map[jitKey]*jitRegEntry{}
 	}
-	if old := s.regCache[key]; old != nil && old != e {
+	old := s.regCache[key]
+	// Code for a frame's loop alone that the function's code replaces,
+	// which ran as the function's (jitRegEntry's frameOnly).
+	afterFrame := old != nil && old.frameOnly && old.code != nil && !e.frameOnly
+	if old != nil && old != e {
 		s.dropReg(key, old)
 	}
 	s.regCache[key] = e
 	e.cached = true
 	s.regHeld += e.bytes
 	s.regPoolsTaken(e)
-	if life := e.life; life != nil && e.code != nil && life.ssaSerial != 0 {
-		// Compiled again: what it leaves on is counted afresh, and it is
-		// judged afresh -- it may have left on what it is compiled for now
-		// -- so Go enters it and native callers call it until the new code
-		// is found not to pay in turn; its backoffs stay.
+	if life := e.life; life != nil && e.code != nil && !e.frameOnly {
+		// The function's code, asked for at a back edge's check (requested)
+		// or not: asked no more, its urgency begun afresh.
+		life.requested, life.osrUrgency = false, 0
+	}
+	if life := e.life; life != nil && e.code != nil && (life.ssaSerial != 0 || afterFrame) {
+		// Compiled again, or in place of code for a frame's loop alone
+		// (frameOnly), whose runs, all begun at the loop, judged it: what
+		// it leaves on is counted afresh, and it is judged afresh -- it
+		// may have left on what it is compiled for now -- so Go enters it
+		// and native callers call it until the new code is found not to
+		// pay in turn; its backoffs stay.
 		if l := s.regLinks[key]; l != nil {
 			life.calledIn += l.in
 			l.in = 0
@@ -381,9 +402,17 @@ func (r *Runtime) jitRegCached(key jitKey, e *jitRegEntry) {
 			life.regFlushed = false
 			s.recompiled++
 		}
-		if life.ssaSerial++; life.ssaSerial == 1 {
+		switch {
+		case e.frameOnly:
+			// Code for a frame's loop, counted with the code kept beside a
+			// function's for its loops (regKeepOSR), not as the function's
+			// compile, which its next call makes.
+			s.osrLearned++
+		case life.ssaSerial == 0:
+			life.ssaSerial++
 			s.compiled++
-		} else {
+		default:
+			life.ssaSerial++
 			s.reoptimized++
 			if life.reopts < ^uint8(0) {
 				life.reopts++
@@ -462,7 +491,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		beside.busy++
 		defer func() { beside.busy-- }()
 	}
-	if frameAt == 0 && !jitRegCalled(cl, c) && !c.suspends {
+	if frameAt == 0 && (!jitRegCalled(cl, c) || r.jitFrameOnly) && !c.suspends {
 		frameAt = r.jitRegFrameAt(cl)
 	}
 	if !jitCompiles(cl.fn, r.jitBudget()) {
@@ -488,7 +517,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		s.refusedRoom++
 		return nil
 	}
-	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt}
+	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt, frameOnly: osrAt == 0 && frameAt != 0 && jitRegCalled(cl, c)}
 	// Its id (jitRegSelf), taken for its compile, given back where the
 	// compile made no code -- a refusal, no room -- unless a compile in the
 	// background has it, whose install gives it back so (jitRegInstall).
@@ -498,7 +527,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 			s.regSelfFree(e)
 		}
 	}()
-	e.tier = jitTierReason(life, callee, osrAt != 0)
+	e.tier = jitTierReason(life, callee, osrAt != 0 || e.frameOnly)
 	// Its state kept while the compile fills and counts it: the room made
 	// for the code would otherwise let go of the state of the very function
 	// it is made for (regLifeSpare), whose build then filled a state the
@@ -1696,7 +1725,7 @@ func (s *jitState) regLetGo(key jitKey, e *jitRegEntry) {
 	had := e.code != nil
 	s.dropReg(key, e)
 	if l := e.life; l != nil {
-		l.invalid, l.warming, l.reopt, l.learning = false, false, false, false
+		l.invalid, l.warming, l.reopt, l.learning, l.requested = false, false, false, false, false
 		regForget(l)
 		l.regFlushed = l.regFlushed || had
 		s.regAccount(l)

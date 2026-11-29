@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,12 +102,21 @@ function props(n) { var j, o = { x: 1, y: 2 }, s = 0; for (j = 0; j < n; j++) s 
 			// Compiled as the code asks, not as stress configures it.
 			rts[0].jitStress = jitStressConfig{}
 			var got [2]string
+			// The code the first call's frame went on in: the function's
+			// code is asked for there, and compiled at the second call,
+			// which lets this go. Its loops, while it had them.
+			var first []uint32
 			for k, r := range rts {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("props"))
-				for range 4 {
+				for i := range 4 {
 					v, err := r.Call(fn, Undefined, []Value{Float(300000)})
 					res, _ := r.GetProp(Obj(r.Global()), r.Intern("res"))
 					got[k] = regNativeShow(r, v, err) + ":" + regNativeShow(r, res, nil)
+					if k == 0 && i == 0 {
+						if e := r.jit.regCache[r.jitKeyOf(fn.Object().fn().closure.fn)]; e != nil && e.frameOnly && e.code != nil {
+							first = slices.Clone(e.loops)
+						}
+					}
 				}
 			}
 			if want := "300000:900000"; got[0] != got[1] || got[1] != want {
@@ -122,15 +132,18 @@ function props(n) { var j, o = { x: 1, y: 2 }, s = 0; for (j = 0; j < n; j++) s 
 			// The loop's entry kept: in the function's code, compiled for
 			// the frame waiting at the loop (jitRegFrameAt), or, where that
 			// code dropped it (Unentered), in code compiled for the frame
-			// apart (osr) -- and entered.
-			code := e
+			// apart -- beside it (osr), or before it, the function's code
+			// asked for (frameOnly) -- and entered.
+			loops := e.loops
 			if len(e.unentered) != 0 {
-				if code = osrOne(e); code == nil || code.code == nil {
+				if o := osrOne(e); o != nil && o.code != nil {
+					loops = o.loops
+				} else if loops = first; first == nil {
 					t.Fatalf("no code compiled for the frame waiting at the loop at %d", e.unentered[0])
 				}
 			}
-			if len(code.loops) == 0 || code.life.ssaStats.entries == 0 {
-				t.Errorf("the loop's code has entries %v, entered %d times", code.loops, code.life.ssaStats.entries)
+			if len(loops) == 0 || e.life.ssaStats.entries == 0 {
+				t.Errorf("the loop's code has entries %v, entered %d times", loops, e.life.ssaStats.entries)
 			}
 		})
 	}

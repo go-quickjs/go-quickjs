@@ -352,6 +352,12 @@ func TestJITSpreadFramedAtLoops(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The judgement of a loop's code as it runs, which this is about: its
+	// function's code compiled at the first check, the frame going on in
+	// code for its loop beside it (osrAtCompile). Compiled at the second
+	// call in place of code for the first call's loop alone, the
+	// function's code is judged afresh (jitRegCached).
+	jitOSRAtCompileForTest(t)
 	r, want := jitAnswersForTest(t, `
 		var src = { a: 1, get g() { return this.a + 1 } };
 		function spreads(n) { let s = 0; for (let i = 0; i < n; i++) { const o = { ...src, k: i }; s += o.g + (o.k & 1) } return s }

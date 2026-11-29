@@ -416,8 +416,99 @@ function long(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i * 5) | 0; r
 	if e.life.ssaStats.entries == 0 {
 		t.Errorf("short's code never entered")
 	}
-	if l := jitRegEntryNamedForTest(r, "long"); l == nil || len(l.osr) != 1 || l.osr[0].code == nil {
+	// Its one call's loop: its code asked for, and code for its loop's
+	// frame alone compiled at a later check (jitRegEntry's frameOnly).
+	if l := jitRegEntryNamedForTest(r, "long"); l == nil || !l.frameOnly || len(l.loops) != 1 {
 		t.Errorf("long has no code for its loop: %+v", l)
+	}
+}
+
+// TestJITRegOSRWithoutTheFunctionsCode checks that a function whose one
+// invocation's loop spends its budget has its code asked for, not
+// compiled: a later check finds the frame still in the loop and compiles
+// the function's code for that loop's frame alone, which the frame goes on
+// in, and the function's code is compiled at its next call, which enters
+// it at its start. Compiled at the check that spent the budget, the code
+// of a function called once was never entered: 39 of Octane's Gameboy's
+// compiles, 3.6 of its 9.6 MB of code.
+func TestJITRegOSRWithoutTheFunctionsCode(t *testing.T) {
+	t.Parallel()
+	const src = `
+function once(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i * 5) | 0; return s }
+function nested(n) {
+	var s = 0
+	for (var i = 0; i < 4; i++) for (var j = 0; j < n; j++) s = (s + i * j) | 0
+	return s
+}
+function ranges(n) {
+	var p = { x: 1 }, q = { y: 0, x: 2 }, r = { z: 0, y: 0, x: 3 }, s = 0
+	for (var i = 0; i < n; i++) {
+		var t = i < n / 3 ? p : i < n * 2 / 3 ? q : r
+		s += t.x
+	}
+	return s
+}
+`
+	rts := regNativeRuntimes(t, src)
+	r := rts[0]
+	r.SetJITWarmUp(10, 10)
+	var got [2][5]string
+	for k, rt := range rts {
+		of, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("once"))
+		nf, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("nested"))
+		v, err := rt.Call(of, Undefined, []Value{Float(400000)})
+		got[k][0] = regNativeShow(rt, v, err)
+		v, err = rt.Call(nf, Undefined, []Value{Float(100000)})
+		got[k][1] = regNativeShow(rt, v, err)
+		rf, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("ranges"))
+		v, err = rt.Call(rf, Undefined, []Value{Float(400000)})
+		got[k][4] = regNativeShow(rt, v, err)
+		if k == 0 {
+			// A loop whose code deoptimizes at each shape it comes to, which
+			// the code was not compiled for: code for the loop again after
+			// each, a fresh budget and a request later, never the
+			// function's.
+			if e := jitCodeEntryNamedForTest(r, "ranges"); e == nil || e.deopts == 0 || e.ssaSerial != 0 {
+				t.Errorf("ranges, called once, its loop deoptimized: %+v, want code for its loop alone again, the function's never compiled", e)
+			}
+			for _, name := range []string{"once", "nested"} {
+				e := jitRegEntryNamedForTest(r, name)
+				if e == nil || e.code == nil || !e.frameOnly {
+					t.Fatalf("%s's code after its one call: %+v, want code for its loop's frame alone", name, e)
+				}
+				if !e.life.requested {
+					t.Errorf("%s's code no more asked for, never compiled", name)
+				}
+				if e.life.ssaSerial != 0 {
+					t.Errorf("%s's code compiled %d times, want none: code for its loop alone", name, e.life.ssaSerial)
+				}
+				if e.life.ssaStats.entries == 0 {
+					t.Errorf("%s's code for its loop never entered", name)
+				}
+			}
+		}
+		v, err = rt.Call(of, Undefined, []Value{Float(10)})
+		got[k][2] = regNativeShow(rt, v, err)
+		v, err = rt.Call(nf, Undefined, []Value{Float(10)})
+		got[k][3] = regNativeShow(rt, v, err)
+	}
+	if got[0] != got[1] {
+		t.Fatalf("got %q, interpreter %q", got[0], got[1])
+	}
+	for _, name := range []string{"once", "nested"} {
+		e := jitRegEntryNamedForTest(r, name)
+		if e == nil || e.code == nil || e.frameOnly {
+			t.Fatalf("%s's code after its second call: %+v, want the function's", name, e)
+		}
+		if e.life.requested {
+			t.Errorf("%s's code compiled, still asked for", name)
+		}
+		if e.life.ssaSerial != 1 {
+			t.Errorf("%s's code compiled %d times, want once, at its second call", name, e.life.ssaSerial)
+		}
+		if e.life.starts == 0 {
+			t.Errorf("%s's code never entered at its start", name)
+		}
 	}
 }
 

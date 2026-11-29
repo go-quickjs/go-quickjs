@@ -83,9 +83,17 @@ func TestJITBackgroundFirstCompile(t *testing.T) {
 		}
 		break
 	}
-	if s := r.jit; s.bgSubmitted != 1 || s.bgDiscarded != 0 || len(s.regJobs) != 0 || len(s.regPendingJobs) != 0 || s.compiled != 1 {
+	// The compile is the function's, or, its code asked for at a back
+	// edge's check and a frame still in the loop at a later one, the
+	// code for that frame's loop alone (jitRegEntry's frameOnly), counted
+	// with the code for loops.
+	compiled := r.jit.compiled
+	if e := r.jit.regCache[key]; e != nil && e.frameOnly {
+		compiled = r.jit.osrLearned
+	}
+	if s := r.jit; s.bgSubmitted != 1 || s.bgDiscarded != 0 || len(s.regJobs) != 0 || len(s.regPendingJobs) != 0 || compiled != 1 {
 		t.Fatalf("submitted %d, discarded %d, jobs %d, pending %d, compiled %d: want 1, 0, 0, 0, 1",
-			s.bgSubmitted, s.bgDiscarded, len(s.regJobs), len(s.regPendingJobs), s.compiled)
+			s.bgSubmitted, s.bgDiscarded, len(s.regJobs), len(s.regPendingJobs), compiled)
 	}
 }
 

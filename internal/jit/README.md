@@ -1425,17 +1425,41 @@ it was compiled beside; `osrFor`), and goes with that code (`dropReg`,
   raised at each interrupt tick of a frame still in its loop once its
   function has code, against `JumpLoop`'s loop depth.
 
-The check that compiles the function's code, for the frame whose back
-edges spent its budget in a loop, compiles that code alone: its next calls
-enter it at its start, and the frame goes on in the interpreter, the code
-for the loop compiled at a later check that finds it still there (its
-urgency), as V8's tick that decides to optimize requests the function's
-code and returns. Compiled at that first check too, the code for the loop
-was entered once, by that frame about to leave the loop: 30 of Octane's
-Mandreel's 33 such compiles, 57 of Typescript's 63, whose liveness work
-had equalled all of Mandreel's function codes'. A test whose one
-invocation's loop is to run natively makes it at the first check still
-(the VM's `jitTestConfig.osrAtCompile`).
+The check of a frame whose back edges spent its function's budget in a
+loop compiles nothing: it asks for the function's code (`jitEntry`'s
+`requested`), which the function's next call compiles and enters at its
+start, and the frame goes on in the interpreter -- as V8's tick that
+decides to optimize requests the function's code, which its dispatch entry
+then compiles at the function's next call. While the code is asked for,
+the function's frames' back edges count a budget of
+`jitInvocationsForMaglevOSR` (100) invocations, V8's budget for a function
+with a request for Maglev, and each time they have spent it, a check that
+finds a frame still in a loop raises the function's urgency
+(`jitEntry`'s `osrUrgency`); once that is past the loop's depth, the code
+compiled is the function's built at that loop's header for the frame
+(`jitRegEntry`'s `frameOnly`), as top-level code is: entered there, and at
+the function's other loops by code kept beside it, but not by a call,
+whose check compiles the function's code in its place (`jitRegHot`,
+`jitRegForAs`), nor by a native caller, whose call of it is Go's; a call
+whose compile is not made at once -- in the background, or put off for
+room -- runs in the interpreter with its first back edge a check, which
+enters the code for the loop where the frame is at that loop. A
+deoptimization of that code ends the request, as V8's deoptimizer resets
+a function's tiering requests and budget: the check that spends the fresh
+budget asks again, and a later one compiles code for the loop again;
+compiled again for what it learned at its exits, it is such code again.
+It is
+counted as code for a loop, not as a compile of the function's
+(`osrLearned`). So a function called once whose loop runs long -- an
+emulator's set-up loop over its 65,536 addresses -- is compiled for its
+frame alone: compiled at the check, its code had never been entered and
+was compiled again, with the loop's, at each deoptimization of its loop's
+code, 39 of Octane's Gameboy's compiles, 3.6 of its 9.6 MB. Compiled at that check
+with the code for the loop too, the code for the loop was entered once, by
+that frame about to leave the loop: 30 of Mandreel's 33 such compiles, 57
+of Typescript's 63. A test whose one invocation's loop is to run natively
+in the function's code makes both at the first check still (the VM's
+`jitTestConfig.osrAtCompile`).
 
 Compiled in the background, the job (`osrAt`) waits beside the function's
 code, and the frame goes on in the interpreter until its install keeps it
