@@ -2076,8 +2076,11 @@ compile headroom.
   phis at loop headers fell from 38 to 11 on DeltaBlue, 25 to 21 on
   Richards, 34 to 21 on RayTrace, 191 to 85 on NavierStokes and 150 to 46
   on Crypto, the entries a compile from 1.24-3.25 to 1.00-1.12, for 4, 1,
-  1, 10 and 9 more compiles. Not yet timed. Projected for the stage: the
-  composite +5 / +8 / +11%, which W2 and W3 are to make.
+  1, 10 and 9 more compiles. Then `parseInt` of what is no number a call
+  of Go that goes on, not a guard's exit: Typescript's host exits at
+  call_w 218 to 7 a run on the spot, 204 to 4 in the background (`-mode
+  fixed -n 3`), its exits to Go 451 to 244. Not yet timed. Projected for
+  the stage: the composite +5 / +8 / +11%, which W2 and W3 are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

@@ -1484,40 +1484,79 @@ func (b *builder) parseIntAt(pc int) (uintptr, bool) {
 }
 
 // parseIntCall makes parseInt(x), the call at pc of the realm's parseInt at
-// fn, of a number, as V8's JSCallReducer reduces it: its integer part,
-// where ToString writes the number in decimal with no exponent -- its
-// magnitude below 1e21, and 1 or more, or 0, or at least 1e-6 where it is
-// positive -- the integer part of a zero or of a fraction +0, as the
-// string "0.5" or "0" parses. Any other number -- NaN, an infinity, one
-// of an exponent, one in (-1, 0), which parses as -0 -- and any other
-// argument or function, are Go's call.
-func (b *builder) parseIntCall(blk *Block, pc int, fn uintptr, gd *guarder, boxF func(*Value) *Value) {
+// fn: of a number, natively, its integer part, where ToString writes the
+// number in decimal with no exponent -- its magnitude below 1e21, and 1 or
+// more, or 0, or at least 1e-6 where it is positive -- the integer part of
+// a zero or of a fraction +0, as the string "0.5" or "0" parses. Anything
+// else -- a string, NaN, an infinity, a number of an exponent, one in (-1,
+// 0), which parses as -0 -- is the site's call of Go (a GoCall), on a
+// branch of its own (split), native code going on after either: told by
+// x's word and the number's tests, not guarded, so that a site whose
+// argument is a string, a scanner's digits, calls Go at each call rather
+// than leaving native code there. Another function is Go's call after an
+// exit.
+func (b *builder) parseIntCall(blk *Block, pc int, fn uintptr, gd *guarder) {
 	f := b.f
 	cs, _ := b.callSlotsOf(pc, 1, false)
-	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, b.read(cs.fn, blk))
+	callee := b.read(cs.fn, blk)
+	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, callee)
 	same := gd.guard(OpSameObject, None, ir.HostExit, object)
 	same.Const = ir.Value{Bits: uint64(fn)}
-	x := gd.guard(OpUnboxF64, Float64, ir.HostExit, b.read(cs.arg, blk))
+	arg := b.read(cs.arg, blk)
+	st := b.state(blk, pc)
+	// What no fast path takes: the site's call of Go, of the function and
+	// its argument, its result to the call's register.
+	goCall := func(at *Block) {
+		call := f.newValue(at, OpCall, Tagged, callee, arg)
+		f.cache(call).Calls = b.callsAt(pc)
+		call.Aux, call.State, call.Index = int(ir.HostExit), st, b.callKeepAt(pc)
+		st.addUse()
+		if in := &b.p.Code[pc]; in.Window {
+			call.IC.Consumed = b.windowConsumed(pc, *in)
+		}
+		kept := f.newValue(at, OpCallCell, Source, call)
+		r := f.newValue(at, OpKept, Tagged, kept, call)
+		r.Shadow = kept
+		b.assign(cs.dest, at, r)
+		// Its argument's conversion may run script, which may assign a
+		// captured binding, as a callee may.
+		if b.hasCells() {
+			b.reloadAfterCall(at)
+		}
+	}
+	f.HostsLeft = append(f.HostsLeft, pc)
+	is := f.newValue(blk, OpTypeIs, Bool, arg)
+	is.Index, is.Aux, is.State = int(ir.TypeNumber), int(ir.HostExit), st
+	st.addUse()
+	num, other, cont := b.split(blk, is, true)
+	goCall(other)
+	gd.blk = num
+	x := gd.guard(OpUnboxF64, Float64, ir.HostExit, arg)
 	constant := func(c float64) *Value {
-		v := f.newValue(blk, OpConstF64, Float64)
+		v := f.newValue(num, OpConstF64, Float64)
 		v.Const = ir.Float(c)
 		return v
 	}
 	cmp := func(op ir.Operator, l, r *Value) *Value {
-		v := f.newValue(blk, OpCmpF64, Bool, l, r)
+		v := f.newValue(num, OpCmpF64, Bool, l, r)
 		v.Aux = int(op)
 		return v
 	}
-	number := func(test *Value) *Value { return f.newValue(blk, OpBoolToF64, Float64, test) }
-	a := f.newValue(blk, OpAbsF64, Float64, x)
-	gd.guard(OpCheckTrue, None, ir.HostExit, f.newValue(blk, OpBoxBool, Tagged, cmp(ir.Lt, a, constant(1e21))))
-	some := f.newValue(blk, OpMaxF64, Float64, number(cmp(ir.Ge, a, constant(1))),
-		f.newValue(blk, OpMaxF64, Float64, number(cmp(ir.Eq, x, constant(0))), number(cmp(ir.Ge, x, constant(1e-6)))))
-	gd.guard(OpCheckTrue, None, ir.HostExit, f.newValue(blk, OpBoxBool, Tagged, cmp(ir.Gt, some, constant(0))))
+	number := func(test *Value) *Value { return f.newValue(num, OpBoolToF64, Float64, test) }
+	a := f.newValue(num, OpAbsF64, Float64, x)
+	some := f.newValue(num, OpMaxF64, Float64, number(cmp(ir.Ge, a, constant(1))),
+		f.newValue(num, OpMaxF64, Float64, number(cmp(ir.Eq, x, constant(0))), number(cmp(ir.Ge, x, constant(1e-6)))))
+	// Both: below 1e21, and some of the three.
+	fits := cmp(ir.Gt, f.newValue(num, OpMulF64, Float64, number(cmp(ir.Lt, a, constant(1e21))), some), constant(0))
+	fast, slow, _ := b.split(num, fits, true)
 	// The integer part, a zero's +0: the only number left whose integer
 	// part is -0 is -0 itself.
-	r := f.newValue(blk, OpAddF64, Float64, f.newValue(blk, OpTruncF64, Float64, x), constant(0))
-	b.assign(cs.dest, blk, boxF(r))
+	r := f.newValue(fast, OpAddF64, Float64, f.newValue(fast, OpTruncF64, Float64, x), constant(0))
+	b.assign(cs.dest, fast, f.newValue(fast, OpBoxF64, Tagged, r))
+	goCall(slow)
+	// The instruction's code goes on where both branches of the test of x's
+	// word meet.
+	gd.blk, b.next = cont, cont
 }
 
 // SubstringFeedback is Feedback that knows a method call at a PC calls
@@ -11152,7 +11191,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			break
 		}
 		if fn, ok := b.parseIntAt(pc); ok && in.Op == ir.Host {
-			b.parseIntCall(blk, pc, fn, gd, boxF)
+			b.parseIntCall(blk, pc, fn, gd)
 			break
 		}
 		if fn, kind, ok := b.indexOfAt(pc); ok && in.Op == ir.Host {

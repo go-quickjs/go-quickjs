@@ -128,11 +128,12 @@ func (f *jitRegFeedback) BigString(pc int) (uintptr, bool) {
 
 // jitRegCallMissed learns from a host exit of e's code at register pc
 // rpc of c, its frame's window at wb, before Go runs the instruction: a
-// call of parseInt, the realm's, that native code makes of a number
-// (ParseInt), met an argument that is none -- built generic, a call of
-// Go, from the next compile on (jitNumberMissed), compiled again from here
-// (jitRegReopt); or a replace's leaf met operands its check never takes
-// (below).
+// replace's leaf met operands its check never takes (below) -- built
+// generic, a call of Go, from the next compile on (jitNumberMissed),
+// compiled again from here (jitRegReopt). A call of parseInt, the
+// realm's, that native code makes of a number (ParseInt) needs nothing
+// learned: it calls Go for anything else and goes on (ssa's
+// parseIntCall).
 func (r *Runtime) jitRegCallMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) {
 	if rpc < 0 || rpc >= len(c.rc.Code) {
 		return
@@ -146,10 +147,6 @@ func (r *Runtime) jitRegCallMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	switch a := wb + int(w.A()) + 2; {
 	case !callee.IsObject():
 		return
-	case op == bytecode.RCallW && w.X() == 1 && r.jitParseInt != nil && callee.Object() == r.jitParseInt:
-		if r.stack[a].IsNumber() {
-			return
-		}
 	case op == bytecode.RCallMW && w.X() == 2 && r.strReplaceFn != nil && callee.Object() == r.strReplaceFn:
 		// The replace leaf's (Leaf), of a pattern that is no RegExp or a
 		// template that is no string -- s.replace('b', f) -- which its

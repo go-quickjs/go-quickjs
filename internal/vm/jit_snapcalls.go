@@ -344,9 +344,8 @@ func (d *jitCallsData) indexOf(pc int, k *jitFeedback) (uintptr, int, bool) {
 func (d *jitCallsData) parseInt(pc int, nd *jitNativeData, k *jitFeedback) (uintptr, bool) {
 	o, n, ok := d.methodCall(pc, false)
 	if !ok || n != 1 || o == nil || o != d.realm.parseInt || nd.generic(pc) {
-		// Not where its argument was met not a number (jitRegCallMissed): a
-		// call of Go there, which had been a host exit at every call --
-		// parseInt('7').
+		// Not where a guard of the site failed (Generic): the site's call
+		// of Go alone.
 		return 0, false
 	}
 	k.holders = append(k.holders, o)

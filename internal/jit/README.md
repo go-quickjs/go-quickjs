@@ -2008,7 +2008,14 @@ by `push`'s leaf (below), native code going on after it (`a7abd0b4`) --
 and `new Array()` or `new Array(n)` from a pool. Strings' and arrays' `indexOf`, `lastIndexOf`
 and `includes` are a call of Go of their own (`ssa.GoIndexOf`), which
 answers where the built-in runs nothing. Anything else such a call meets is
-Go's.
+Go's. `parseInt`'s argument is told by its word and the number's tests, not
+guarded: a string, or a number whose string has an exponent, is the site's
+call of Go on a branch of its own, native code going on after it, as V8's
+code calls its ParseInt builtin for an argument not known to be a safe
+integer (`JSGenericLowering::LowerJSParseInt`). A guard there had left
+native code at every call of a scanner's `parseInt` of its digits'
+substring until the code was compiled again for it, a budget later:
+Octane's Typescript's two scanners, 211 exits a run.
 
 **A string's code unit.** `charCodeAt`, `s[i]` and the one-character
 `substring`, `slice`, `substr` and `charAt` read the unit at an index below
