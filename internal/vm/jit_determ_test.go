@@ -117,11 +117,20 @@ func TestJITKeyedStoreKeyEvicted(t *testing.T) {
 				t.Fatalf("the evicted keys' stores taught set's code (reopt %v, invalid %v, replaced %v):\n%s", e.life.reopt, e.invalid, cl.closureCode.jitReg != e, jitTierLines(*events))
 			}
 			// A key the site did not meet, its entry evicted: the store
-			// deoptimizes, as it does with the entry there.
+			// deoptimizes, as it does with the entry there -- set's events
+			// alone: flood, called again, may be compiled meanwhile, its own
+			// code at its call once its loop ran in code compiled for the
+			// frame at the loop.
 			flood()
 			run("set({ a: 1 }, other, 1).z")
-			if got := jitTierLines(*events); !strings.HasPrefix(got, "D set ") {
-				t.Errorf("a key the site never met, its entry evicted, did not deoptimize the store:\n%s", got)
+			var sets []JITTierEvent
+			for _, e := range *events {
+				if e.Func.Name == "set" {
+					sets = append(sets, e)
+				}
+			}
+			if got := jitTierLines(sets); !strings.HasPrefix(got, "D set ") {
+				t.Errorf("a key the site never met, its entry evicted, did not deoptimize the store:\n%s", jitTierLines(*events))
 			}
 		})
 	}

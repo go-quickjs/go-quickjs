@@ -1612,7 +1612,21 @@ function's start, at its loops' headers, and after what Go is sure to run --
 an instruction left to it whole, a call -- where Go has gone on there
 before (`ResumeFeedback`, `Func.Unresumed`): until then the PC has no
 entry, and where Go goes on there the function is compiled again with one
-(the VM's `jitRegResumeSeen`). An entry merges every value live there with
+(the VM's `jitRegResumeSeen`). Inside a loop that has code of its own,
+valid -- the code the frame was in, compiled for a frame at that loop, or
+the code kept beside the function's for it -- the frame goes on in that
+code where it has the entry; where the exit taught nothing and Go has not
+gone on there before, the entry is learned for the next compile and the
+frame goes on in the interpreter to the loop's back edge, whose check
+enters that code at its header (`jitRegLoopResume`), as V8's frame left
+inside a loop goes on in the interpreter and enters the code cached for
+the loop at its next `JumpLoop` (interpreter-assembler.cc's
+`OnStackReplacement`, its first case), compiling such code anew only once
+it is deoptimized; and where the exit taught what the code is to be
+compiled again for, or Go goes on there again, code for a frame at a loop
+is compiled again as such, with the entry, and the frame goes on in it.
+Compiled again as the function's code, such code had been a compile no
+call entered: Richards' schedule, called once. An entry merges every value live there with
 what it loads, and what the code knows of those values -- their shapes,
 what was read from them -- is lost at every merge after it; of the V8
 suite's, Octane's and Are We Fast Yet's compiles, a resume is taken a few

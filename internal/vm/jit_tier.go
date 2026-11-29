@@ -1385,6 +1385,104 @@ func (r *Runtime) jitRegResumeSeen(f *frame, c *regCode, e *jitRegEntry, rpc int
 	return ne
 }
 
+// jitRegLoopResume is where f, running c with its window at wb, goes on
+// at register pc rpc of e's code, valid, which has no entry there after
+// what Go ran (unresumed), inside a loop -- as V8's frame left inside a
+// loop goes on in the interpreter and enters the code cached for the loop
+// at its next JumpLoop, compiling such code anew only once it is
+// deoptimized:
+//
+//   - in the loop's own code, valid -- e itself, compiled for a frame at
+//     that loop, or the code kept beside its function's for it (osrFor)
+//     -- where that has an entry at rpc: it is returned, the frame going
+//     on in it now;
+//   - where the exit taught nothing (no reopt) and Go has not gone on at
+//     rpc before, in the interpreter to the loop's back edge, whose check
+//     enters that code at its header (jitRegLeaveTo): wait, the entry
+//     learned for the next compile (jitRegFeedback's Resumed). Compiled
+//     again at once with the entry, as the function's code, it had been a
+//     compile for an entry no call used: Octane's Richards' schedule,
+//     called once, its loop left once;
+//   - where e is code for a frame at a loop (frameOnly, or kept beside its
+//     function's) and the exit taught what it is to be compiled again for,
+//     or Go has gone on at rpc before -- an exit its loop takes again --
+//     in e compiled again, as such code, with the entry: returned, nil and
+//     wait where it was not (a compile in the background, no room).
+//
+// nil and not wait for any other: the function's code is compiled again
+// with the entry (jitRegResumeSeen).
+func (r *Runtime) jitRegLoopResume(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) (o *jitRegEntry, wait bool) {
+	if e.invalid || e.code == nil || e.life == nil || f.cl.reg != c || !slices.Contains(e.unresumed, rpc) {
+		return nil, false
+	}
+	h := regLoopAround(c, rpc)
+	fe := e.function()
+	if h <= 0 || fe.invalid || fe.code == nil {
+		return nil, false
+	}
+	var loop *jitRegEntry
+	switch {
+	case e.hasLoopEntry(h):
+		loop = e
+	case fe.hasLoopEntry(h):
+		loop = fe
+	default:
+		if x := fe.osrFor(h); x != nil && !x.invalid && x.code != nil && x.hasLoopEntry(h) {
+			loop = x
+		}
+	}
+	if loop != nil && loop != e && r.jitRegEntersAt(loop, wb, rpc) {
+		return loop, false
+	}
+	apart := e.osrOf != nil || e.frameOnly
+	l := e.life
+	seen := slices.Contains(l.resumed, uint32(rpc))
+	if loop != nil && !l.reopt && !seen {
+		l.resumed = append(l.resumed, uint32(rpc))
+		return nil, true
+	}
+	if !apart {
+		return nil, false
+	}
+	if !seen {
+		l.resumed = append(l.resumed, uint32(rpc))
+	}
+	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalled(fe) {
+		r.jitRegReopt(f.cl, fe)
+		return nil, true
+	}
+	var ne *jitRegEntry
+	if e.osrOf == nil {
+		// The function's code for a frame at its loop: compiled again as
+		// such, at that loop (jitRegReoptimize's frameOnly).
+		if len(e.loops) == 0 {
+			return nil, true
+		}
+		r.jitFrameFn, r.jitFramePC = f.cl.fn, int(e.loops[0])
+		ne = r.jitRegReoptimize(f.cl, c, e, -1)
+		r.jitFrameFn = nil
+	} else {
+		// Kept beside the function's code: compiled again beside it, in
+		// its place (regKeepOSR).
+		s := r.jit
+		s.settleAfter++
+		ne = r.jitRegCompile(f.cl, c, fe.key, false, e.osrAt, fe)
+		func() {
+			defer func() {
+				s.settleAfter--
+				s.settleKeeping(ne, fe)
+			}()
+			if ne != nil {
+				s.regKeepOSR(fe, ne)
+			}
+		}()
+	}
+	if ne == nil || !r.jitRegEntersAt(ne, wb, rpc) {
+		return nil, true
+	}
+	return ne, false
+}
+
 // jitRegHostSeen learns from a host exit at register pc rpc of c, before Go
 // runs its instruction: a property read native code left to Go -- a
 // megamorphic site's receiver that neither its table nor the megamorphic

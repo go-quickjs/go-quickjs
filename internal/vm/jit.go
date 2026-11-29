@@ -140,6 +140,12 @@ type jitTestConfig struct {
 	// goCallWork, if set, is called at each of native code's calls of Go
 	// but a leaf's, which it sends through jitHostCall's dispatch.
 	goCallWork func()
+	// callUnlearned, if set, is asked at each host exit (jitRegLeft),
+	// before Go runs its instruction: true has Go run it learning nothing
+	// of a call there -- not its function, not that it left again -- for
+	// the tests of a frame left after what Go ran, where the code has
+	// no entry, by an exit that taught nothing.
+	callUnlearned func() bool
 	// levelFound, if set, is called at each level of a native call Go
 	// finds (jitRegLevelAt), with its context's index and the code it
 	// found the level running.

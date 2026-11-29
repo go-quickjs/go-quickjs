@@ -2186,13 +2186,25 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 						continue
 					}
 				}
-				if ne := r.jitRegResumeSeen(f, c, e, rpc); ne != nil {
-					// Compiled again with the entry, gone on in from here.
-					e = ne
+				o, wait := r.jitRegLoopResume(f, c, e, wb, rpc)
+				if o != nil {
+					// The code for the loop the frame is in, which has the
+					// entry: gone on in from here.
+					e = o
 					continue
+				}
+				if !wait {
+					if ne := r.jitRegResumeSeen(f, c, e, rpc); ne != nil {
+						// Compiled again with the entry, gone on in from here.
+						e = ne
+						continue
+					}
 				}
 				if r.jit.reporting {
 					r.jit.regEndWhy = jitRegNoEntryWhy(f, c, e, wb, ipc)
+					if wait {
+						r.jit.regEndWhy = "loop's code entered at its header"
+					}
 				}
 				pc := r.jitRegLeaveTo(f, c, e, rpc, loop)
 				r.jit.regUnhold(held)
@@ -2440,7 +2452,10 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			}
 			seen := r.jitRegHostSeen(f, c, wb, exitPC)
 			r.jitRegPrivateSeen(f, c, e, wb, exitPC)
-			r.jitRegCallMissed(f, c, e, wb, exitPC)
+			unlearned := r.jitTest.callUnlearned != nil && r.jitTest.callUnlearned()
+			if !unlearned {
+				r.jitRegCallMissed(f, c, e, wb, exitPC)
+			}
 			if r.jitRegBigIntExit(f, e, wb, int(int64(ctx.ExitSite))) {
 				// A generic operator that met BigInts, which the code
 				// compiled again calls Go for (ssa.GoArith).
@@ -2477,7 +2492,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				// deoptimization.
 				r.jitRegReopt(f.cl, e)
 			}
-			if err == nil && ran {
+			if err == nil && ran && !unlearned {
 				// A call native code did not make, which it may once
 				// compiled again -- a loop's built-in's too, whose checks
 				// failed: a callback made anew at each call of its maker,
