@@ -9,6 +9,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
@@ -64,35 +65,52 @@ func TestMirBigTypedRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", src, err)
 			}
-			f, err := ssa.BuildWith(p, bigTyped{unsigned: i == 1})
+			fb := bigTyped{unsigned: i == 1}
+			f, err := ssa.BuildWith(p, fb)
 			if err != nil {
 				t.Fatalf("%s: %v", src, err)
 			}
-			regShape(f, p)
-			ssa.Optimize(f)
-			for _, b := range f.Blocks {
-				for _, v := range b.Values {
-					if v.Op == ssa.OpBigElemRead {
-						reads[v.Type]++
-					}
-				}
+			// The function's own code exits at its start, where Go makes
+			// the BigInt constant 0n; its loop runs natively in the code
+			// compiled for it apart.
+			osr, err := osrBuilds(p, fb)
+			if err != nil {
+				t.Fatalf("%s: %v", src, err)
 			}
-			for _, arch := range arches {
-				compile := mir.CompileAMD64
-				if arch == "arm64" {
-					compile = mir.CompileARM64
-				}
-				mc, err := compile(f, enc)
-				if err != nil {
-					t.Fatalf("%s, %s: %v", src, arch, err)
-				}
-				if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
-					t.Fatalf("%s, %s: %v", src, arch, err)
-				}
+			for _, f := range append([]*ssa.Func{f}, osr...) {
+				compileBigTyped(t, src, p, f, enc, reads)
 			}
 		}
 	}
 	if reads[ssa.Int64] < 1 || reads[ssa.Uint64] < 2 {
 		t.Errorf("BigInt typed reads made natively: %v", reads)
+	}
+}
+
+// compileBigTyped optimizes f, of src's program p, counts its BigInt typed
+// reads by type in reads, and compiles it for both targets, checked.
+func compileBigTyped(t *testing.T, src string, p *ir.Program, f *ssa.Func, enc abi.Encoding, reads map[ssa.Type]int) {
+	t.Helper()
+	regShape(f, p)
+	ssa.Optimize(f)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ssa.OpBigElemRead {
+				reads[v.Type]++
+			}
+		}
+	}
+	for _, arch := range arches {
+		compile := mir.CompileAMD64
+		if arch == "arm64" {
+			compile = mir.CompileARM64
+		}
+		mc, err := compile(f, enc)
+		if err != nil {
+			t.Fatalf("%s, %s: %v", src, arch, err)
+		}
+		if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+			t.Fatalf("%s, %s: %v", src, arch, err)
+		}
 	}
 }

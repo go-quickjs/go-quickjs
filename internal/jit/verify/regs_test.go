@@ -248,3 +248,30 @@ func regConstOperand(p *ir.Program, pc, slot int) (float64, bool) {
 	}
 	return math.Float64frombits(in.Left.Literal.Bits), true
 }
+
+// osrBuilds are p's code for each of its loops, compiled apart and entered
+// at its header alone (ssa.BuildInAt), as the VM compiles it for a frame
+// waiting there (its jitRegBuild with a frameAt): a function's own code has
+// no entry at its loops' headers, and what it does not reach before its
+// first exit -- a loop past a constant Go makes -- only that code runs
+// natively.
+func osrBuilds(p *ir.Program, fb ssa.Feedback) ([]*ssa.Func, error) {
+	var fs []*ssa.Func
+	seen := map[int]bool{}
+	for pc, in := range p.Code {
+		if (in.Op != ir.Jump && in.Op != ir.Branch) || in.Target > pc {
+			continue
+		}
+		rpc := int(p.Maps[in.Target].PC)
+		if rpc == 0 || seen[rpc] {
+			continue
+		}
+		seen[rpc] = true
+		f, err := ssa.BuildInAt(new(ssa.Workspace), p, fb, rpc)
+		if err != nil {
+			return nil, err
+		}
+		fs = append(fs, f)
+	}
+	return fs, nil
+}
