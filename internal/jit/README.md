@@ -1362,7 +1362,9 @@ an exit, a call of Go -- costs what an exit and an entry would
 its back edges, at the mean length of the function's loops in the
 program's instructions (`irLoopMean`), and the distance to where it left
 -- for a return, to the return its block ends at (`retAt`): a return's
-exit site is its block's start.
+exit site is its block's start. Both count each call the code inlines at
+the instructions of what it inlines there, at every depth (`workAt`,
+`ssa.Func`'s `InlineWork`): the callee's body is work the code does.
 Every `jitSSAProbe` stretches, code whose work does not make up for
 them Go no longer enters (`entrySlow`), native callers calling it still;
 stretches begun at a loop are judged apart (`loopSlow`) -- and so are a

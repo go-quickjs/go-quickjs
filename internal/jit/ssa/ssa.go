@@ -1309,6 +1309,13 @@ type Func struct {
 	// (maxInlineTotal) is spent in, in inlineSize's unit, estimated bytes
 	// of V8's bytecode.
 	InlinedCode int
+	// InlineWork is, for each of the function's own calls inlined, by its
+	// program's PC, the instructions of what it inlines there: the
+	// callee's program's and those of the callees inlined in it, at every
+	// depth; for a call of several functions, their mean. It is the work a
+	// run through the call does natively, which the code's profit counts
+	// beside the function's own instructions (the VM's workAt).
+	InlineWork []InlineWork
 	// HostsLeft are the PCs of the function's own host operations (ir.Host)
 	// the code leaves to Go -- at an exit, or a call Go makes from native
 	// code (GoCall) -- none it makes natively, nor a call it makes or
@@ -1749,4 +1756,10 @@ func (f *Func) keepLimit() int {
 		return f.KeepLimit
 	}
 	return VirtualKeeps
+}
+
+// InlineWork is a call the function inlines, at its program's PC, and the
+// instructions of what it inlines there (Func's InlineWork).
+type InlineWork struct {
+	PC, Instrs int
 }

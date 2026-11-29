@@ -145,6 +145,10 @@ type jitRegEntry struct {
 	at []int32
 	// returns are the program's returns, by PC (retAt).
 	returns []int32
+	// inlineWork are the calls the code inlines, by the program's PC, each
+	// with the instructions of what the calls up to it inline, summed
+	// (ssa.Func's InlineWork): what workAt counts past the program's own.
+	inlineWork []ssa.InlineWork
 	// unresumed are the register pcs after calls the code has no entry
 	// after, Go not having gone on there (ssa.Func's Unresumed): where Go
 	// goes on at one, the code is compiled again with the entry
@@ -197,6 +201,23 @@ func (e *jitRegEntry) retAt(pc int) int {
 		return int(e.returns[i])
 	}
 	return pc
+}
+
+// workAt is the work native code does from the program's start to its
+// instruction ipc, straight through: ipc, and the instructions of what
+// each call before it inlines (inlineWork). A stretch's distance is
+// measured in it (jitRegStretchWork), and a loop's length (irLoopMean):
+// an inlined callee's body is work the code does, as it would have been
+// counted had the callee run as code of its own.
+func (e *jitRegEntry) workAt(ipc int) int {
+	n := 0
+	for _, w := range e.inlineWork {
+		if w.PC >= ipc {
+			break
+		}
+		n = w.Instrs
+	}
+	return ipc + n
 }
 
 // jitRegFor is cl's register code c compiled, from the cache or anew; nil
@@ -851,6 +872,10 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 		}
 	}
 	e.returns = returns
+	e.inlineWork = slices.Clone(f.InlineWork)
+	for i := 1; i < len(e.inlineWork); i++ {
+		e.inlineWork[i].Instrs += e.inlineWork[i-1].Instrs
+	}
 	e.loopMean = e.irLoopMean(c)
 	e.callsNative = len(mc.Calls) != 0
 	// Register pcs both: a header's PC is its register pc (ssa.Header's PC,
@@ -881,6 +906,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
 	e.rc, e.at, e.returns, e.loopMean, e.callsNative = x.rc, x.at, x.returns, x.loopMean, x.callsNative
+	e.inlineWork = x.inlineWork
 	e.unresumed, e.unentered, e.kept, e.kinds = x.unresumed, x.unentered, x.kept, x.kinds
 }
 
@@ -2758,7 +2784,7 @@ func (e *jitRegEntry) irLoopMean(c *regCode) int {
 			end = int(e.at[q+1])
 		}
 		if from := int(e.at[t]); from >= 0 && end > from {
-			total += end - from
+			total += e.workAt(end) - e.workAt(from)
 			loops++
 		}
 	}
@@ -2803,7 +2829,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 	}
 	if ctx.ExitKind == abi.ExitHost || ctx.ExitKind == abi.ExitDeopt {
 		if x := e.ipc(int(ctx.ExitPC)); x > ipc {
-			work += uint64(x - ipc)
+			work += uint64(e.workAt(x) - e.workAt(ipc))
 		}
 	} else if ctx.ExitKind == abi.ExitReturn {
 		// A return writes no exit PC, but its block's instruction, as
@@ -2815,7 +2841,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 		// at all -- Octane's Gameboy's generateGBCTileLineBank1, 134
 		// instructions a call, slow.
 		if x := e.retAt(int(int64(ctx.ExitSite))); x > ipc {
-			work += uint64(x - ipc)
+			work += uint64(e.workAt(x) - e.workAt(ipc))
 		}
 	}
 	st.work += work
@@ -2885,7 +2911,7 @@ func (r *Runtime) jitRegRunGoProfit(e *jitRegEntry, run *jitRegRun, rpc int) boo
 	if back := run.edges - edges; back > 0 {
 		st.runWork += uint64(back) * uint64(e.loopMean)
 	} else if run.rpc >= 0 && rpc > run.rpc {
-		st.runWork += uint64(e.ipc(rpc) - e.ipc(run.rpc))
+		st.runWork += uint64(e.workAt(e.ipc(rpc)) - e.workAt(e.ipc(run.rpc)))
 	}
 	run.edges, run.rpc = edges, rpc
 	st.runGoCalls++
@@ -2942,7 +2968,7 @@ func (r *Runtime) jitRegCalleeProfit(e *jitRegEntry, rpc int) {
 		st.calleeWork += uint64(back) * uint64(e.loopMean)
 	}
 	if m.e == e && m.stretch == s.entries && rpc > m.rpc {
-		st.calleeWork += uint64(max(e.ipc(rpc)-e.ipc(m.rpc), 0))
+		st.calleeWork += uint64(max(e.workAt(e.ipc(rpc))-e.workAt(e.ipc(m.rpc)), 0))
 	}
 	st.calleeGoCalls++
 	l := s.regLinkFor(e)

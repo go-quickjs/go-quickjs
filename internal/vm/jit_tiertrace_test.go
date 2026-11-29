@@ -67,16 +67,23 @@ func TestJITTierTrace(t *testing.T) {
 	// natively for the twelve calls after, up to the thirteenth's failure:
 	// their invocations and the work its native stretches counted, fewer
 	// where the Go table (QJS_NONATIVE) calls g with a frame of its own:
-	// each stretch's at most its function's length, an invocation's worth,
-	// to where it returned.
-	if deopt.Deopts != 1 || deopt.Compiles != 1 || deopt.Age < 1 || deopt.Age > 26 || deopt.Budget != 8 {
-		t.Errorf("deoptimization: %+v", deopt)
+	// each stretch's at most its code's work to its return, its function's
+	// length and the body of g where its code inlines it (workAt), in
+	// invocations' worth.
+	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	e := r.jit.regCache[r.jitRegKeyOf(cl)]
+	if e == nil || e.p == nil {
+		t.Fatalf("f has no code after its deoptimization")
+	}
+	n := len(cl.reg.rc.Code)
+	most := int64(13 + (13*e.workAt(len(e.p.Code))+n-1)/n)
+	if deopt.Deopts != 1 || deopt.Compiles != 1 || deopt.Age < 1 || deopt.Age > most || deopt.Budget != 8 {
+		t.Errorf("deoptimization, its age at most %d: %+v", most, deopt)
 	}
 	if again.Deopts != 1 || again.Compiles != 1 {
 		t.Errorf("compile after it: %+v", again)
 	}
 	// Where it failed: f's read of o.x, by its register pc.
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
 	if deopt.At.Name != "f" || deopt.PC < 0 || deopt.PC >= len(cl.reg.rc.Code) || regAt(cl.reg.code, deopt.PC).Op() != bytecode.RGetProp {
 		t.Errorf("deoptimization's site: %s at %d, not f's read", deopt.At.Name, deopt.PC)
 	}

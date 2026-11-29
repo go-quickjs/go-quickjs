@@ -7946,7 +7946,36 @@ func (b *builder) plan() error {
 		b.markBackedges(blk)
 	}
 	b.f.InlinedCode = total.all
+	b.f.InlineWork = b.f.InlineWork[:0]
+	for pc, fr := range b.inlined {
+		b.f.InlineWork = append(b.f.InlineWork, InlineWork{PC: pc, Instrs: siteWork(fr)})
+	}
+	slices.SortFunc(b.f.InlineWork, func(x, y InlineWork) int { return x.PC - y.PC })
 	return nil
+}
+
+// siteWork is the instructions of what a call inlines whose frame is fr
+// (Func's InlineWork): its frame's, or for a call of several functions,
+// the mean of theirs.
+func siteWork(fr *frame) int {
+	if len(fr.poly) > 1 {
+		n := 0
+		for _, f := range fr.poly {
+			n += frameWork(f)
+		}
+		return n / len(fr.poly)
+	}
+	return frameWork(fr)
+}
+
+// frameWork is the instructions of an inlined frame's program and of
+// what its own calls inline (siteWork).
+func frameWork(fr *frame) int {
+	n := len(fr.p.Code)
+	for _, c := range fr.inlined {
+		n += siteWork(c)
+	}
+	return n
 }
 
 // markBackedges marks the edges into blk from blocks of its frame at or
