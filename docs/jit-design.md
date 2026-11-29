@@ -2118,9 +2118,17 @@ compile headroom.
   guard's pointer's: counted over one run each, guards of what a value is
   that check nothing Richards 21 of 222, RayTrace 7 of 491, Crypto 6 of
   180, NavierStokes 3 of 199, Box2D 685 of 2,636 (one of them known by a
-  merge alone, seven by an Array's guard implying another), and with them
-  shape checks known Richards 180 to 195, RayTrace 161 to 167, Box2D 1,806
-  to 2,421, loads found again Box2D 832 to 1,011; not yet timed.
+  merge alone, seven by an Array's guard implying another), and with
+  them shape checks known Richards 180 to 195, RayTrace 161 to 167,
+  Box2D 1,806 to 2,421, loads found again Box2D 832 to 1,011. Then an
+  element store's kills no coarser than V8's load elimination's: an
+  allocation's array apart from other allocations, constants and the
+  values the function was entered with, an Array's constant indexes apart,
+  lengths killed only by a store that may grow the array and by writes by
+  a key, and allocations killing nothing: loads found again RayTrace 54
+  to 57, Box2D 1,011 to 1,021, shape checks known RayTrace 167 to 171,
+  Box2D 2,421 to 2,430, the rest level, as the element reads of the
+  gate's suites have no fact a store had killed; not yet timed.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

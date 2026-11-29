@@ -1908,11 +1908,34 @@ of an `OpPropCell` or an `OpElemCell`, `OpElemRead`, `OpLength`), and a
 cell found again is the one found before. A store kills its cell's class,
 the cells of its shape at its index on every object, two names of one
 object having one shape; a store by a key (megamorphic, scanning) or to a
-global binding kills every property's cell; any element store kills
-every element and length, two typed arrays viewing one buffer, a store at
-an array's length growing it; calls kill everything, as for shapes, and
-a sort's call of Go that writes its sorted copy back to the array, which
-changes no shape, every element. An
+global binding kills every property's cell and every length. An element
+store kills the elements of the arrays that may be its own, as
+load-elimination.cc's MayAlias (41-66) tells them apart: an array an
+allocation made -- a literal, `new Array()`, a construction's receiver,
+the array a map or a filter fills -- is no other allocation's, no
+constant and none of the values the function was entered with (the
+start's loaded slots; an OSR entry's and a resume's are any value), which
+may each be the other; any other value may be any array, an allocation
+that escaped among them. A store at a constant index into an Array kills
+no element at another constant index, as AbstractElements::Kill (170-191)
+keeps an element whose index cannot be the store's: an Array's elements
+are its own, where two typed arrays may view one buffer, so a typed
+array's store kills every index of the arrays that may share it. Lengths
+are killed apart: V8's element stores (ReduceStoreElement, 1186-1201)
+leave an array's length, a field, alone, and a store that grows the array
+is a MaybeGrowFastElements, which kills its elements' backing store
+(846-871; 1394-1400 in a loop's effects), and a store of the length
+field. So here a store that may grow an Array -- an Array's, or one into
+what may be one, never a typed array's -- kills the lengths of the
+arrays that may be its own and the cells of their elements, which
+growing moves; a write by a key, which may be a length's, and a call
+kill every length; a string's length nothing kills. The classes are
+interned, an element's by its group and index, and each fact holds while
+no class of its place has a version later than the one it was found at,
+a store bumping at most four. Calls kill everything, as for shapes, but
+an allocation, which kills nothing, and a sort's call of Go that writes
+its sorted copy back to the array, which changes no shape, every
+element. An
 Array's element store is forwarded as stored, a typed array's not, which
 converts it. The walk runs once the rounds and escape analysis are done
 and before the keeps: a value found again is used further on, and kept

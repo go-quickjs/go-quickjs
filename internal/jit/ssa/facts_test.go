@@ -600,8 +600,13 @@ func TestFactsElementLoads(t *testing.T) {
 		a, i := arr(c, OpIndexedOf), c.num(0)
 		r1 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
 		r2 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		// Another constant of the same index is the same element; one of
+		// another, another.
 		r3 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, c.num(0))
-		c.run(map[*Value]*Value{c.use(0, r2): r1, c.use(0, r3): r3})
+		one := c.num(0)
+		one.Const.Bits = 0x3ff0000000000000
+		r4 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, one)
+		c.run(map[*Value]*Value{c.use(0, r2): r1, c.use(0, r3): r1, c.use(0, r4): r4})
 	})
 	t.Run("store between", func(t *testing.T) {
 		c := newLoadsCase(t, 1)
