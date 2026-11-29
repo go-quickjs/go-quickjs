@@ -956,7 +956,26 @@ these are the gaps that widen on the M5 Max (RegExp's by 14%, Splay's by
   27,318); and its liveness, 64 registers at once, cheaper than mir's
   on all five programs. Each part is judged first by the
   shadow's own measures on the same input -- spill cost, edge cost,
-  slots, against both mir's and lsra's -- and then as code runs.
+  slots, against both mir's and lsra's -- and then as code runs. A named
+  case among them, rematerialization: a value cheap to make again from
+  an operand that stays live -- a `toi32` of a double that stays live,
+  which stage 4's value numbering keeps across blocks as an int32
+  beside the double, where each block had made it again -- is made again
+  where it is used rather than spilled (the numbering added 48 spills
+  over Gameboy's compiles and 25 over Typescript's). Another: a guard's
+  pointer whose root is an entry's slot load is read again from its
+  slot rather than spilled. Of the pointers from outside an innermost
+  loop that its body uses while the loop's header's state holds their
+  tagged value too, most have such a root (87 of 114 over the V8 suite,
+  261 of 448 over Octane); every such guard reading its pointer again,
+  in a build for counting with W2's peeling, took the spills' accesses
+  inside loops 6.3% lower over the V8 suite and 0.7% over Octane, the
+  code 0.3 to 0.4% larger. The rest -- kept copies,
+  loads from cells, phis: 27 values over the V8 suite, 187 over Octane
+  -- a frame state that held the guard's pointer, re-tagged at the exit,
+  would free, a change of the states' representation taken here rather
+  than in stage 4, its design and costs in the design note on pointers
+  in exit states.
 
 W5 to W7 together are +1.6 / +3.3 / +6.8% of the composite,
 compile-neutral or cheaper, changes in ssa and mir alone that touch
@@ -2186,7 +2205,29 @@ compile headroom.
   to 24% up on the 400-value shapes and 13 to 27% (2 to 3 KB) on the
   asm.js kernels, from the table and the sweep after the walk, which
   their replacements now ask for; spill400's saves 15% fewer, its
-  allocator's prepare and scan 7 to 8%.
+  allocator's prepare and scan 7 to 8%. Pointer guards across a loop's
+  header, which peeling multiplies: a body's guard of a value a guard
+  before the header found is replaced by that guard's pointer, as now
+  and as TurboFan's redundancy elimination does. Counted on W2's peeling and
+  licm merged with W3 and its extensions, a build for counting only, one
+  run each: the guards of an operand from outside an innermost loop left
+  in it are, over the V8 suite, arrayof 11, unbox 7, indexedof 5 and
+  objectof 4; over Octane objectof 412, unbox 100, indexedof 20 and
+  arrayof 11; over the asm.js micro-benchmarks objectof 1. The pointers
+  from outside an innermost loop that its body uses number 206 over the
+  V8 suite, 114 of them with their tagged value in the header's state
+  too, two values live for one object; 674 and 448 over Octane, 15 and
+  15 over the asm.js micro-benchmarks. am3 has 5 spills there, none of
+  them read or written in its loop, which before peeling reloads one a
+  turn. With those guards made `Known` instead, one value live for each
+  object, the spills' accesses inside loops (counted in the code, by
+  each polled back edge's range) go from 2,020 to 1,893 over the V8
+  suite, 42,244 to 41,945 over Octane's compiles both builds make, and
+  153 to 125 over the asm.js micro-benchmarks, the V8 suite's and
+  Octane's code 0.3 to 0.4% larger for the pointers found again. A
+  frame state that held the pointer itself, re-tagged at the exit, is a
+  change of representation, not of redundancy: it goes to stage 7b,
+  with W8 (above).
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

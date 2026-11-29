@@ -2173,6 +2173,24 @@ shape and places are the facts of the value a guard found it in, not of
 the guard's pointer, so that two guards of one value -- two arms', or two
 that a load found again made of one value -- share them.
 
+**Pointer guards across a loop's header.** A guard of a pointer that a
+guard of the same value before a loop's header dominates -- one before
+the loop, or a peeled first iteration's -- is replaced by that guard's
+pointer, by Optimize's `repeated` and by the walk's kinds alike, and the
+pointer is live across the loop beside the tagged value the loop's
+frame states hold: TurboFan's redundancy elimination replaces a check
+with the dominating check (`redundancy-elimination.cc` 368-377) and
+takes a loop's checks from its entry edge (384-391). A check's value
+there is its input's word, a tagged pointer, and the check is replaced
+by its input when lowered (`simplified-lowering.cc` 3968-3978), so one
+value stays live; here the pointer is a value of its own, and the
+states, which name tagged values alone, keep the tagged one. Making the
+body's guard `Known` instead -- the pointer found again from the tagged
+value at each guard -- keeps one value live at the cost of that read; a
+state that held the pointer itself, re-tagged where the code exits,
+would keep one without it, a change of the states' representation, not
+of the redundancy, left to the allocator's work.
+
 **Primitive cases.** A method read whose receivers have been strings, BigInts,
 numbers or booleans reads the method off the prototype the realm fixed for
 the kind, where that has it as its own data (`OpStringProp`,
