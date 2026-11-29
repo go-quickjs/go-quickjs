@@ -5,6 +5,8 @@ package vm
 import (
 	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // cellsBackSetup's functions capture their locals and parameters only in
@@ -78,11 +80,17 @@ func TestJITCellsBack(t *testing.T) {
 	}
 	// Each a loop of 2,000 native calls -- deep's of itself five deep --
 	// which had each taken a block of cells, and turns a block at each of
-	// its three turns.
+	// its three turns. Counted at the program's second run, its loop's
+	// code compiled at the first: the compile's own allocations, which
+	// grow with what the compiler does and are none of the calls', had
+	// been most of the count -- some 430 of 520 before inlining's and
+	// loops' compiles grew, 640 of 720 after, past the bound -- where the
+	// calls make some 15, and 2,064 with each call's block of cells.
 	for _, f := range []string{"scale(i, -1)", "turns(i)", "deep(4, i)"} {
-		src := `(() => { let r = 0; for (let i = 0; i < 2000; i++) r += ` + f + `; return r })()`
-		jitCallbackMallocs(t, r, src)
-		if n := jitCallbackMallocs(t, r, src); n > 600 {
+		prog := compileForTest(t, `(() => { let r = 0; for (let i = 0; i < 2000; i++) r += `+f+`; return r })()`)
+		jitRunMallocs(t, r, prog)
+		n := jitRunMallocs(t, r, prog)
+		if n > 600 {
 			t.Errorf("2,000 calls of %s: %d allocations", f, n)
 		}
 	}
@@ -92,10 +100,25 @@ func TestJITCellsBack(t *testing.T) {
 	jitMarkingForTest(t)
 	r = jitAgreesForTestWith(t, jitStressConfig{}, cellsBackSetup, rounds[:7]...)
 	for _, f := range []string{"scale(i, -1)", "turns(i)", "deep(4, i)"} {
-		src := `(() => { let r = 0; for (let i = 0; i < 2000; i++) r += ` + f + `; return r })()`
-		jitCallbackMallocs(t, r, src)
-		if n := jitCallbackMallocs(t, r, src); n > 600 {
+		prog := compileForTest(t, `(() => { let r = 0; for (let i = 0; i < 2000; i++) r += `+f+`; return r })()`)
+		jitRunMallocs(t, r, prog)
+		n := jitRunMallocs(t, r, prog)
+		if n > 600 {
 			t.Errorf("while marking, 2,000 calls of %s: %d allocations", f, n)
 		}
 	}
+}
+
+// jitRunMallocs is the allocations of a run of prog in r, the collector
+// held off.
+func jitRunMallocs(t *testing.T, r *Runtime, prog *bytecode.Function) uint64 {
+	t.Helper()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if _, err := r.Run(prog); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	return after.Mallocs - before.Mallocs
 }
