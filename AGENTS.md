@@ -881,6 +881,8 @@ carries from turn to turn and what keeping them out of the heap may cost --
 functions run once, loops left early or on most turns -- JSON.parse and
 JSON.stringify, over records, numbers, strings, dictionaries, layouts
 that vary, with a reviver, a replacer and toJSON --
+arrays made at each turn and an array given, read and written in one
+loop, and an Array's elements at constant indexes stored at others --
 written as
 its tests are: each test is given
 the same work every run -- what QuickJS takes about 150 ms for, the work

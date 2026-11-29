@@ -360,3 +360,23 @@ func TestStringUnitMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+// The rows of arrays an allocation made, an array given, and an Array's
+// constant indexes give Node's answers.
+func TestElementAliasMicrobenchmarks(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, res string }{
+		{"array_fresh_pair", "2464"},
+		{"array_fresh_param", "480"},
+		{"array_const_index", "944"},
+	} {
+		v, err := rt.Eval(tc.name + "(32) + ':' + global_res")
+		if want := "32:" + tc.res; err != nil || v.String() != want {
+			t.Fatalf("%s: got %v, %v; want %q", tc.name, v, err, want)
+		}
+	}
+}

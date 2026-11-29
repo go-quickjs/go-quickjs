@@ -5570,3 +5570,51 @@ function string_charat_latin1(n)
     global_res = h;
     return n;
 }
+
+/* two arrays made at each turn, each read and written: a store into one
+   kills nothing of the other, and their lengths survive their stores */
+function array_fresh_pair(n)
+{
+    var s = 0, j;
+    for (j = 0; j < n; j++) {
+        var a = [j, 1, 2], b = [3, j, 5];
+        a[1] = b[0] + a[0];
+        b[2] = a[1] + b[1];
+        s += a[0] + a[1] + b[0] + b[2] + a.length + b.length;
+    }
+    global_res = s;
+    return n;
+}
+
+/* an array the test is given, read at each turn, and one made there,
+   written: no store into the new one kills the given one's elements */
+function extra_fresh_param(p, n)
+{
+    var s = 0, j;
+    for (j = 0; j < n; j++) {
+        var t = [0, 0];
+        t[0] = p[0] + p[1];
+        t[1] = p[2] + p[3] + t[0];
+        s += t[1] + p[0] + p.length;
+    }
+    return s;
+}
+
+function array_fresh_param(n)
+{
+    global_res = extra_fresh_param([1, 2, 3, 4], n);
+    return n;
+}
+
+/* an Array's elements at constant indexes, stored at others */
+function array_const_index(n)
+{
+    var a = [1, 2, 3, 4], s = 0, j;
+    for (j = 0; j < n; j++) {
+        a[0] = a[1] + j;
+        a[2] = a[3] + a[1];
+        s += a[1] + a[3] + a[0] + a[2];
+    }
+    global_res = s;
+    return n;
+}
