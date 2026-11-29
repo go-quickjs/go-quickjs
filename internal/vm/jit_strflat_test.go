@@ -5,12 +5,12 @@ package vm
 import "testing"
 
 // A string native code cannot read by its code units -- a rope, a flat
-// string not of ASCII whose units Go has not made yet -- is made readable
-// by Go from native code (abi.GoStubFlat) and read again natively, as V8's
-// runtime flattens a string its code reads: charCodeAt and s[i] of a
-// string a loop builds, and of a string made anew each call of characters
-// past ASCII, leave native code at no read, where each had left at every
-// call. Each answer is the interpreter's, idle and marking.
+// string not of ASCII whose units Go has not made yet -- is flattened or
+// given its units by Go from native code, which hands the unit back
+// (ssa.GoCharCode), as V8's runtime flattens a string its code reads:
+// charCodeAt and s[i] of a string a loop builds, and of a string made
+// anew each call of characters past ASCII, leave native code at no read,
+// where each had left at every call. Each answer is the interpreter's, idle and marking.
 func TestJITStringFlattened(t *testing.T) {
 	t.Parallel()
 	const src = `

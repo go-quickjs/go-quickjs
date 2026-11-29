@@ -2062,7 +2062,11 @@ compile headroom.
   and writes' kinds and types recorded by the interpreter's feedback
   handlers and known to the first compile; a rope and a string not of
   ASCII given to native code by Go; a loose equality of an object and a
-  primitive a continuing call of Go that may run script. Element reads
+  primitive a continuing call of Go that may run script. At integration
+  the rope and the string not of ASCII are given by the base's plain
+  call of Go for a code unit (`ssa.GoCharCode`), which does the same and
+  replaced this work's own mechanism; the figures below are as measured
+  with this work's. Element reads
   had not been in any of the stage's plans: their exits were most of
   Gameboy's, Typescript's and PdfJS's (get_index 1,612, 1,634 and 2,269
   in a run; none now). Measured on a Ryzen 5 3600 against the base, four
@@ -2232,12 +2236,23 @@ compile headroom.
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:
   18% more allocations and RayTrace 10% slower steady (counted and timed
-  on B1's branch). V8 turns the call away whole only because Maglev gave
-  both targets code first; the whole-candidate gate (`polyFits`) is in
-  place for when ours have code. Sphere.intersect's own compile is
+  with B1's commits). V8 turns the call away whole only because Maglev
+  gave both targets code first; the whole-candidate gate (`polyFits`) is
+  in place for when ours have code. Sphere.intersect's own compile is
   refused for host operations alone at its budget's end, while every
   callee it would inline is still warming (`jitRegCallsNatively`), where
-  V8 compiles it.
+  V8 compiles it. Two answers were timed at integration (Ryzen 5 3600,
+  placements -k 4, steady state and first runs with steady state). A
+  forward's settle recompiling only its plain native callers, in the
+  stage: RayTrace -4.7% steady in the V8 suite, about -10 to -20% in
+  Octane's, -13.4% and -13.5% with the first runs, its `-jitcompile 10`
+  15.4 to 10.6 ms (23 compiles to 16); the totals -0.4% steady and -1.1%
+  with the first runs on the V8 suite, +0.1% and -0.5% on Octane. A
+  function of host operations compiled for the calls it would inline,
+  held for this stage's review: RayTrace's steady loss gone (+0.2% in
+  the V8 suite, -1.3% in Octane's; -3.9% and -1.6% with the first runs),
+  but compiles grow (`-jitcompile 10`: Typescript 458.8 to 468.8 ms,
+  Gameboy 92.2 to 94.5).
 
 ### Stage 5: the baseline tier
 
