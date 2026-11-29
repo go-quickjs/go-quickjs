@@ -18,13 +18,23 @@ import (
 // their headers and to poll many times there, each with registers that
 // the loop reassigns.
 const rehomeSetup = `
+	// One loop, whose a is live at its header, the entry's load: code
+	// for an inner loop leaves at the header of the loop around it, where
+	// the code for that loop is entered with a dead, its register cleared
+	// (the VM's jitRegClearDead).
 	function fill(turns, len) {
-		let pool = mkpool(turns), a, s = 0
-		for (let j = 0; j < turns; j++) {
-			a = pool[j]
-			pool[j] = null
-			for (let i = 0; i < len; i++) a[i] = i + j
-			s += a[len - 1]
+		let pool = mkpool(turns), a = pool[0], s = 0, j = 0
+		pool[0] = null
+		for (let k = 0; k < turns * len; k++) {
+			const i = k % len
+			a[i] = i + j
+			if (i === len - 1) {
+				s += a[len - 1]
+				if (++j < turns) {
+					a = pool[j]
+					pool[j] = null
+				}
+			}
 		}
 		return s
 	}

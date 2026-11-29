@@ -1435,6 +1435,20 @@ it was compiled beside; `osrFor`), and goes with that code (`dropReg`,
   raised at each interrupt tick of a frame still in its loop once its
   function has code, against `JumpLoop`'s loop depth.
 
+The code for a loop inside another is built from its header to the end
+of the function, and a back edge to the header of a loop around it leaves
+there (the builder's `jumpTo`): a block that exits to the interpreter's
+state at that header as a poll does (`ir.BudgetExit`, `abi.ExitPoll`),
+where the frame goes on in code compiled for that loop -- the second way
+above. Nothing before the code's header is built, and the header is
+reached by its entry and its own back edges alone: it is the code's
+outermost loop, as loop peeling and the facts at a loop's header need.
+Built too, the outer loops had been inside the inner loop's natural
+loop, every outer turn and its calls with them. One more code is
+compiled for each level of a nest a frame comes to, each entered once,
+as Maglev's code for on-stack replacement leaves at an outer loop's
+`JumpLoop` (`kOSREarlyExit`, maglev-graph-builder.cc 18035-18040).
+
 The check of a frame whose back edges spent its function's budget in a
 loop compiles nothing: it asks for the function's code (`jitEntry`'s
 `requested`), which the function's next call compiles and enters at its

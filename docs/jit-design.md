@@ -2103,8 +2103,7 @@ compile headroom.
   to none, NavierStokes' 9 to 8. Not yet timed. Then `parseInt` of what is no number a call
   of Go that goes on, not a guard's exit: Typescript's host exits at
   call_w 218 to 7 a run on the spot, 204 to 4 in the background (`-mode
-  fixed -n 3`), its exits to Go 451 to 244. Not yet timed. Projected for
-  the stage: the composite +5 / +8 / +11%, which W2 and W3 are to make.
+  fixed -n 3`), its exits to Go 451 to 244. Not yet timed.
   W3's first part: `knownShapes` made one walk of the dominator tree, its
   facts met at merges by intersection and kept through a loop's header for
   what the loop's effects summary (`ssa/loops.go`) does not kill, a
@@ -2129,6 +2128,19 @@ compile headroom.
   to 57, Box2D 1,011 to 1,021, shape checks known RayTrace 167 to 171,
   Box2D 2,421 to 2,430, the rest level, as the element reads of the
   gate's suites have no fact a store had killed; not yet timed.
+  Then the code for a loop inside another leaves at the header of each
+  loop around it, where the frame goes on in code for that loop, as Maglev's
+  code for on-stack replacement leaves at an outer `JumpLoop`: each code's
+  header is its outermost loop, reached by its entry and its own back
+  edges alone, where NavierStokes' `lin_solve` had had its middle and
+  outer loops, and the call between them, inside the inner loop's
+  natural loop. One more code a level of a nest a frame comes to: over
+  one run (`-mode fixed -n 1 -jitheld`) NavierStokes' compiles 18 to
+  23, PdfJS's 144 to 150, Mandreel's 102 to 103, Gameboy's 396 to 397,
+  zlib's, Box2D's, Typescript's and the gate's other four level;
+  `compilediff native` the same to the first such code. Not yet
+  timed. Projected for the stage: the composite +5 / +8 / +11%, which W2
+  and W3 are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

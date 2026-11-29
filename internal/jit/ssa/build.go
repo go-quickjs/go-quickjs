@@ -4031,6 +4031,12 @@ type builder struct {
 
 	entryPCs []int
 	blockAt  []*Block // by the PC a block starts at
+	// osr is, in code compiled for a loop (Func's FrameAt), the PC of its
+	// header, never 0; 0 otherwise (loopEntries).
+	osr int
+	// role is, by block ID, the role of a block planning made besides
+	// those of a frame's instructions (roleOf); nil where it made none.
+	role []uint8
 	// endOf is the last PC of each block, by block ID.
 	endOf []int
 
@@ -8399,10 +8405,10 @@ func (b *builder) plan() error {
 		switch last.Op {
 		case ir.Jump:
 			blk.Kind = BlockPlain
-			b.edge(blk, b.blockAt[last.Target])
+			b.edge(blk, b.jumpTo(last.Target))
 		case ir.Branch:
 			blk.Kind = BlockIf
-			taken, fall := b.blockAt[last.Target], b.blockAt[end+1]
+			taken, fall := b.jumpTo(last.Target), b.blockAt[end+1]
 			if last.When {
 				b.edge(blk, taken)
 				b.edge(blk, fall)
@@ -8536,7 +8542,13 @@ func frameWork(fr *frame) int {
 // loop, and the code is entered only there, so that it has no entry --
 // the start's, a resume's -- that a path from the header does not reach:
 // the code before the loop is not built, and nothing merges at the header
-// but what comes round the loop. Each header with no entry is listed in
+// but what comes round the loop. A loop around it is left at its header
+// (jumpTo): its back edge leaves to the interpreter's state there, and the
+// frame goes on in code compiled for that loop, so that the header is the
+// code's outermost loop and nothing but its own back edges reaches it,
+// as a frame entered by on-stack replacement that comes to a loop around
+// it in Maglev's code leaves there (kOSREarlyExit,
+// maglev-graph-builder.cc 18035-18040). Each header with no entry is listed in
 // Unentered, the code for a frame there compiled apart (the VM's
 // jitRegLoopCode), and is none Go goes on at after what it ran
 // (Unresumed): a frame there goes on in that code.
@@ -8559,6 +8571,7 @@ func (b *builder) loopEntries(entries []bool) {
 		rpc := int(p.Maps[pc].PC)
 		if osr < 0 && b.f.FrameAt != 0 && rpc == b.f.FrameAt {
 			osr = pc
+			b.osr = pc
 			entries[pc] = true
 			continue
 		}
@@ -8593,6 +8606,11 @@ func (b *builder) loopEntries(entries []bool) {
 		default:
 			next[0] = pc + 1
 		}
+		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target < osr {
+			// A loop around the header's: the code leaves at its header
+			// (jumpTo), and builds nothing before the header.
+			next[0] = -1
+		}
 		if pc < len(p.HandlerAt) && p.HandlerAt[pc] != 0 {
 			next[2] = int(p.Handlers[p.HandlerAt[pc]-1].PC)
 		}
@@ -8620,13 +8638,70 @@ func (b *builder) markBackedges(blk *Block) {
 		// call's own PC -- or the call made natively past them: no loop's.
 		return
 	}
+	if b.roleOf(blk) != 0 {
+		// A leave, which has no loop.
+		return
+	}
 	fr := b.frameAt(blk)
 	for i, pred := range blk.Preds {
-		if pred.PC >= 0 && blk.PC >= 0 && pred.PC >= blk.PC && b.frameAt(pred) == fr && (fr == b.root || pred != fr.start) {
+		if pred.PC >= 0 && blk.PC >= 0 && pred.PC >= blk.PC && b.frameAt(pred) == fr && (fr == b.root || pred != fr.start) && b.roleOf(pred) == 0 {
 			blk.Backedge[i] = true
 			blk.LoopHeader = true
 		}
 	}
+}
+
+// jumpTo is the block a jump of the root's to target goes to: target's,
+// or, in code compiled for a loop (Func's FrameAt), where target is the
+// header of a loop around the code's (loopEntries), a block that leaves
+// there, to the interpreter's state at the header (roleLeave): a poll's
+// exit (ir.BudgetExit), after which the frame goes on in code for that
+// loop, where it has some.
+func (b *builder) jumpTo(target int) *Block {
+	if b.osr == 0 || target >= b.osr {
+		return b.blockAt[target]
+	}
+	blk := b.planBlock(target, -1, nil, roleLeave)
+	blk.Kind = BlockExit
+	return blk
+}
+
+// The roles of blocks planning makes besides those of a frame's
+// instructions (builder's role).
+const (
+	// roleLeave is a jump to a header that leaves there (jumpTo).
+	roleLeave uint8 = 1 + iota
+)
+
+// roleOf is blk's role, or 0 for a block of a frame's instructions.
+func (b *builder) roleOf(blk *Block) uint8 {
+	if blk.ID < len(b.role) {
+		return b.role[blk.ID]
+	}
+	return 0
+}
+
+// planBlock is a block planning makes at pc in fr, nil for the root
+// frame, its instructions to end, with role.
+func (b *builder) planBlock(pc, end int, fr *frame, role uint8) *Block {
+	blk := b.f.newBlock(pc)
+	for len(b.endOf) <= blk.ID {
+		b.endOf = append(b.endOf, 0)
+	}
+	b.endOf[blk.ID] = end
+	if b.frameOf != nil || fr != nil {
+		for len(b.frameOf) <= blk.ID {
+			b.frameOf = append(b.frameOf, nil)
+		}
+		b.frameOf[blk.ID] = fr
+	}
+	if role != 0 {
+		for len(b.role) <= blk.ID {
+			b.role = append(b.role, 0)
+		}
+		b.role[blk.ID] = role
+	}
+	return blk
 }
 
 func (b *builder) edge(from, to *Block) {
@@ -9416,6 +9491,12 @@ func (b *builder) fill(blk *Block) {
 		// A captured binding is what its cell holds, which native code
 		// assigns (ir.UpvalueWrite), with its pointer word there.
 		b.reloadUpvalues(blk)
+		return
+	}
+	if b.roleOf(blk) == roleLeave {
+		// The header of a loop around the code's: left there (jumpTo).
+		blk.State, blk.ExitKind = b.state(blk, blk.PC), ir.BudgetExit
+		blk.State.Site = -1
 		return
 	}
 	if blk.LoopHeader {

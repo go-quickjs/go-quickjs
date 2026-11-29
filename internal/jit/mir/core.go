@@ -3388,8 +3388,14 @@ func strBytes(n int, chunk func(at, size int)) {
 }
 
 func exitKind(aux int) uint64 {
-	if ir.ExitKind(aux) == ir.HostExit {
+	switch ir.ExitKind(aux) {
+	case ir.HostExit:
 		return abi.ExitHost
+	case ir.BudgetExit:
+		// A leave at a loop's header (ssa's BlockExit of a loop around
+		// on-stack replacement's), where the frame goes on as after a
+		// poll.
+		return abi.ExitPoll
 	}
 	return abi.ExitDeopt
 }

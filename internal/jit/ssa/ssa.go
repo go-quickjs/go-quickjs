@@ -1123,7 +1123,7 @@ const (
 	BlockPlain  Kind = iota // goes to Succs[0]
 	BlockIf                 // Control is a bool: Succs[0] if true, Succs[1] if false
 	BlockReturn             // Control is the tagged result
-	BlockExit               // leaves to State with ExitKind (a host exit or a guard)
+	BlockExit               // leaves to State with ExitKind (a host exit, a guard, or a header's poll)
 )
 
 // Block is a basic block.
