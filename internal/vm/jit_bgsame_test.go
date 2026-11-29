@@ -209,11 +209,24 @@ func TestJITSnapshotAsksEveryPCMethod(t *testing.T) {
 // not to pay at each such spell, its native callers calling it through Go
 // and the interpreter running it: 9,000 calls on the spot, up to 54,000 in
 // the background.
+//
+// The calls counted are those native code makes of forEach while it may
+// call forEach's code natively (jitCalleeWindow): forEach's code placed and
+// valid, and a code that calls it -- sum's, xor's, count's or round's,
+// which may inline them -- placed while forEach had valid code. A caller
+// compiled before forEach had code calls it through Go until it is
+// compiled again for what it learned, which compiling in the background
+// waits in the shared workers' queue. So the rounds go on, each with
+// objects of new layouts, until such a caller is placed -- in the
+// background, each round's compiles let finish and installed -- within
+// ten times the rounds the learning's budget takes; then eight rounds more
+// are run as they come, which are the measured ones.
 func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	const turns = 10000
 	src := `
 		class Vec {
 			constructor() { this.s = []; this.n = 0 }
@@ -232,28 +245,118 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 		function sum(v, k) { let s = 0; v.forEach((o) => { s += o.m() + k }); return s }
 		function xor(v) { let s = 0; v.forEach((o) => { s ^= o.a }); return s }
 		function count(v) { let s = 0; v.forEach((o) => { if (o.m() > 2) s++ }); return s }
-		let total = 0
-		for (let k = 0; k < 8; k++) {
+		function round(k) {
 			const v = make(k)
-			for (let r = 0; r < 10000; r++) total += sum(v, r) + xor(v) + count(v)
+			let total = 0
+			for (let r = 0; r < ` + fmt.Sprint(turns) + `; r++) total += sum(v, r) + xor(v) + count(v)
+			return total
 		}`
+	// A caller learns forEach's code once it has spent the learning's
+	// budget, at most jitInvocationsForMaglev + jitInvocationsAfterICUpdate
+	// invocations (jitRegLearnedDueWith), a round's turns invoking each
+	// caller once: ten times the rounds that takes.
+	bound := 10 * ((jitInvocationsForMaglev + jitInvocationsAfterICUpdate + turns - 1) / turns)
 	for _, background := range []bool{false, true} {
 		t.Run(fmt.Sprintf("background=%v", background), func(t *testing.T) {
 			t.Parallel()
-			r := newTestRuntime(t, Config{JIT: true})
+			var r *Runtime
+			w := jitCalleeWindow{callee: "forEach", callers: []string{"sum", "xor", "count", "round"},
+				calls: func() uint64 { return r.RegNativeStats().GoCallOps["call_method_w->function with code"] }}
+			jitTestSwitch(t, func(c *jitTestConfig) { c.tierHook = w.note })
+			r = newTestRuntime(t, Config{JIT: true})
 			r.jitStress = jitStressConfig{}
 			r.SetJITBackground(background)
 			r.SetJITReport(true)
 			if _, err := r.Run(compileForTest(t, src)); err != nil {
 				t.Fatal(err)
 			}
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("round"))
+			k, warm := 0, 0
+			for ; !w.opened; k++ {
+				if warm == bound || k == 10*bound {
+					t.Fatalf("no code calling forEach placed while forEach had code in %d rounds, %d after forEach's code was (%d calls of it through Go in all; forEach placed %v, valid %v; its callers with code, by whether placed while it was valid, %v)", k, warm, w.calls(), w.placed, w.valid, w.knows)
+				}
+				if _, err := r.Call(fn, Undefined, []Value{Float(float64(k))}); err != nil {
+					t.Fatal(err)
+				}
+				if background {
+					jitParkPoolsSettle(t, r)
+				}
+				if w.placed {
+					warm++
+				}
+			}
+			before := w.counted()
+			for range 8 {
+				if _, err := r.Call(fn, Undefined, []Value{Float(float64(k))}); err != nil {
+					t.Fatal(err)
+				}
+				k++
+			}
 			// Before, 820 on the spot and 1,025 in the background: the
 			// retry after a judgment (jitNativeRetry).
-			if n := r.RegNativeStats().GoCallOps["call_method_w->function with code"]; n > 100 {
-				t.Errorf("forEach called through Go %d times of 240,000, its code native callers may call", n)
+			if n := w.counted() - before; n > 100 {
+				t.Errorf("forEach called through Go %d times of %d while a native caller's code could call its code, %d in all", n, 8*3*turns, w.calls())
 			}
 		})
 	}
+}
+
+// jitCalleeWindow counts, from a runtime's tier trace (JITTierHook), the
+// calls of Go made while native code may call callee's code natively: the
+// callee's code placed and valid, and a caller's code placed while the
+// callee had valid code. calls is the count to take, read at each change
+// of the window; counted is what it grew by while the window was open.
+type jitCalleeWindow struct {
+	callee  string
+	callers []string
+	calls   func() uint64
+	// placed says the callee's code has been placed; valid that it is
+	// placed and valid. knows has, for each caller with code, whether the
+	// callee had valid code when it was placed.
+	placed, valid bool
+	knows         map[string]bool
+	open, opened  bool
+	at, sum       uint64
+}
+
+func (w *jitCalleeWindow) note(e JITTierEvent) {
+	if w.knows == nil {
+		w.knows = map[string]bool{}
+	}
+	name := e.Func.Name
+	switch {
+	case name == w.callee && e.Deopt:
+		w.valid = false
+	case name == w.callee && !strings.HasSuffix(e.Reason, "+osr"):
+		// The function's code, not a loop's alone.
+		w.placed, w.valid = true, true
+	case slices.Contains(w.callers, name) && e.Deopt:
+		delete(w.knows, name)
+	case slices.Contains(w.callers, name):
+		w.knows[name] = w.valid
+	}
+	open := false
+	for _, k := range w.knows {
+		open = open || k
+	}
+	open = open && w.valid
+	if open != w.open {
+		if n := w.calls(); open {
+			w.at = n
+		} else {
+			w.sum += n - w.at
+		}
+		w.open, w.opened = open, w.opened || open
+	}
+}
+
+// counted is the calls made while the window was open, to now.
+func (w *jitCalleeWindow) counted() uint64 {
+	if w.open {
+		return w.sum + w.calls() - w.at
+	}
+	return w.sum
 }
 
 // A compile in the background is built from feedback asked when it was
