@@ -225,7 +225,8 @@ func TestMirCallsLean(t *testing.T) {
 // A native call that does not make its call natively -- its callee past
 // the deepest context, or with no code -- has Go make it from native code,
 // out of line: one such call of Go a call, whichever way leads there, on
-// both targets (mir's call). Each way had had its own copy, the same
+// both targets (mir's call) -- a call a peeled loop's first turn copies
+// has its own. Each way had had its own copy, the same
 // instructions and a description of their own each time: a twentieth of
 // Typescript's code.
 func TestMirCallsOneGoFallback(t *testing.T) {
@@ -252,16 +253,21 @@ func TestMirCallsOneGoFallback(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %s (%d): %v", target.name, src, i, err)
 				}
+				// The calls by their PC: a loop's peeled turn has a copy of
+				// each of its calls, at the same PC, a call of its own.
 				keeps := map[int]bool{}
+				calls := map[uint32]int{}
 				for _, b := range f.Blocks {
 					for _, v := range b.Values {
 						if v.Op == ssa.OpCall && len(v.Calls()) != 0 && v.Calls()[0].Go == 0 {
 							made++
 							keeps[v.Index] = true
+							calls[uint32(v.State.PC)]++
 						}
 					}
 				}
-				// By the call's PC, which each call of Go in its place says.
+				// By the call's PC, which each call of Go in its place says:
+				// at most one for each call there.
 				per := map[uint32]int{}
 				for _, st := range mc.GoCalls {
 					if ssa.GoOp(st.Op&0xff) == ssa.GoCall && keeps[int(st.Keep)] {
@@ -270,8 +276,8 @@ func TestMirCallsOneGoFallback(t *testing.T) {
 					}
 				}
 				for pc, n := range per {
-					if n > 1 {
-						t.Errorf("%s: %s (%d): the call at %d has %d calls of Go in its place", target.name, src, i, pc, n)
+					if n > calls[pc] {
+						t.Errorf("%s: %s (%d): the %d calls at %d have %d calls of Go in their place", target.name, src, i, calls[pc], pc, n)
 					}
 				}
 			}
