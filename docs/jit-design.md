@@ -2216,9 +2216,86 @@ compile headroom.
   The compile cost is accepted for now by the maintainer, re-timed at
   integration, reviewed at the stage's end. W2 stays as it is, is timed
   again on top of W3's extensions at integration, and is reviewed with P1
-  and W3 at the stage's end. Projected
-  for the stage: the composite +5 / +8 / +11%, which W2 and W3 are to
-  make.
+  and W3 at the stage's end.
+
+  Then TurboFan's rule for which loops are peeled, taken before W2 meets
+  the inlining of P4, whose depth would otherwise multiply the copies.
+  Maglev's test is made per frame on its own code, so a loop innermost
+  there was peeled with a callee's loop inside it, the callee planned
+  again for the copy and its loop peeled in both: the leaf body of k
+  frames with loops built 2^k times, bounded only by the inlining's depth
+  (3 here) and the 900-byte total. TurboFan's rule:
+  - Leaf loops after inlining (loop-peeling.cc 218-236): a loop with a
+    loop inside it of its own code, of a callee inlined in it, or a
+    forEach the root makes a loop of, is not peeled. Each leaf loop is
+    built at most twice whatever the depth around it. Loops nested
+    through two and three frames peel 1 loop, not 3 and 7: their values
+    1.25 and 1.16 times, their code 1.28 and 1.29 times the build that
+    peels nothing.
+  - Its size counted with its callees, under 900 bytes of estimated
+    bytecode. TurboFan's bound is 1,000 nodes after typed lowering
+    (`kMaxPeeledNodes`). Of three loop bodies measured on Node 26's
+    graphs, the densest in nodes reaches 1,000 at 3,016 bytes, the others
+    at 3,770 and 5,630. The rule was first committed at 3,000, TurboFan's
+    bound at its tightest, and timed so against a 900-byte bound (below):
+    the loops of 900 to 3,000 bytes made nothing faster and Gameboy's
+    compiles 45% longer, so the maintainer chose 900. No loop TurboFan
+    would refuse is peeled, and some it would peel are not.
+  - No total for the compile.
+  - No marked-exits test. The peel is planned on the blocks before any
+    value is built, so every way out of the loop is an edge Braun's
+    construction makes the phis of.
+  - A loop the lowering left entered at its test is not peeled; its copy
+    had been the test alone. TurboFan's pipeline rotates no loop.
+  - OSR is unchanged: code for a loop leaves at an outer header, and
+    peels its own leaf loops.
+
+  Counted against the commit before it, one run of each benchmark in a
+  process of its own (`-jit -jitheld -mode fixed -n 1`), at 3,000 bytes
+  and at 900:
+  - V8 suite: peels 129 to 123 and 122; values built +4.1% and +0.3%,
+    after Optimize +4.7% and +0.3%; amd64 code +3.6% and +0.3%.
+    RayTrace's code is +20.3% at 3,000, a loop of more than 900 bytes
+    peeled, and level at 900. EarleyBoyer's 7 test-only copies are gone.
+  - Octane: peels 879 to 930 and 863; values built +11.8% and +4.0%,
+    after Optimize +11.6% and +2.2%; amd64 code +18.5% and +1.8%.
+    - Gameboy's code is +69.2% at 3,000, 55 loops of 400 to 3,000 bytes
+      peeled, and +2.3% at 900, 42 of them refused.
+    - zlib +11.0% and +7.4%, Typescript +5.3% and +2.8%, RegExp +22.0%
+      both (none of its loops is over 900 bytes).
+    - Mandreel's 101 loops entered at their test, which were test-only
+      copies, are not peeled: code -0.4%.
+  - Every run gives its right answers.
+
+  Timed (Ryzen 5 3600, `placements -k 4 -jit`), the commit before
+  against the rule at 3,000 bytes, then 3,000 against 900:
+  - Steady state: the V8 suite level; Octane's total +0.8%, then -0.9%.
+    Gameboy +4.7% at 3,000, slower at every placement (114.0 to 117.0 ms
+    against 119.1 to 122.1), and 900 takes it back (-3.8%). zlib +2.2%,
+    then -1.7%; Typescript +0.7%, then -0.6%; RegExp +2.0%, then +0.4%;
+    Splay -4.5%, then -5.6%. Nothing is faster at 3,000 than at 900.
+  - Compile work, `-jitcompile 10`, with the same compiles, against the
+    commit before, at 3,000 and at 900: Gameboy +44.7% (every phase +26
+    to 69%) and +1.1%; zlib +17.9% and +21.4%; RegExp +18.7% and
+    +19.1%; Typescript +4.2% and -1.5%; Mandreel -6.2% and -4.7%; PdfJS
+    level.
+  - First runs on the spot, medians of 8 (the commit before, 3,000,
+    900): Gameboy 273.5, 326.7 and 275.4 ms; Typescript 1,900, 1,891 and
+    1,881; RayTrace 36.9, 40.3 and 37.4.
+
+  So the maintainer kept TurboFan's structure, leaf loops after inlining
+  with their size counted with their callees, at a 900-byte bound
+  (2026-11-28). zlib's and RegExp's compile cost at 900, loops newly
+  peeled under the leaf rule, is open, counted before integration.
+
+  Reviewed at the stage's end, once every change is integrated:
+  - The compile cost of P1, W3 and W2, above.
+  - Which loops W2 peels: decided before integration, TurboFan's rule
+    at 900 bytes (above). The review times it against Maglev's test, the
+    rule before it, as a label of its own.
+
+  Projected for the stage: the composite +5 / +8 / +11%, which W2 and W3
+  are to make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

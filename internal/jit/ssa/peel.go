@@ -8,7 +8,7 @@ import (
 
 // Loop peeling.
 //
-// The builder builds each innermost loop it peels twice: once as the loop's
+// The builder builds each leaf loop it peels twice: once as the loop's
 // first turn, its peeled iteration, then as the loop. The peeled
 // iteration's blocks are a copy of the loop's, planned beside them over the
 // same instructions (roleCopy): every edge into the loop from outside it
@@ -31,40 +31,54 @@ import (
 // peeled one, which dominates it (its repeated), and the loop runs without
 // it.
 //
-// Which loops (peelable): a loop innermost in its frame's code, not
-// resumable -- no suspension inside it, which makes a generator's loops
-// irreducible -- whose header's instruction is not its back edge's, of
-// fewer than peelBytes, with the loops the compile peeled before it fewer
-// than peelTotal. The bytes are V8's bytecode's, estimated from the loop's
-// own register instructions (ir.Program's Bytes), its header's to its back
-// edge's: the callees inlined in it are not counted, but a callee's loops
-// are candidates, each inlining of them counted against the total. A loop
-// inside a peeled loop's copy is not peeled again: an innermost loop has
-// none. Code compiled for a loop (Func's FrameAt) peels none before its
-// header, which it does not build, and its entry at the header goes to the
-// peeled iteration. A loop of a callback inlined while the blocks are
-// filled (inlineCallback) is not peeled: its blocks are planned then.
+// Which loops (peelable): a leaf loop, with no loop inside it once its
+// callees are inlined -- none of its frame's own code, none of a callee
+// inlined in it or in that callee's callees, no forEach the root makes a
+// loop of -- not resumable (no suspension inside it, which makes a
+// generator's loops irreducible), whose header's instruction is not its
+// back edge's, entered from outside at its header alone, and of fewer than
+// peelSize bytes, its callees' counted in. So a peeled loop's copy holds no
+// loop, and no loop is peeled twice, in a copy and in the loop: each leaf
+// loop is built at most twice whatever the depth of the callees around
+// it, and no total for the compile bounds the copies. The bytes are V8's
+// bytecode's, estimated from register instructions (ir.Program's Bytes):
+// the loop's own, its header's to its back edge's, and the whole of each
+// callee inlined in it. A loop the lowering left entered at its test, not
+// at its header, is not peeled: its copy would be the test alone. Code
+// compiled for a loop (Func's FrameAt) peels none before its header,
+// which it does not build, and its entry at the header goes to the peeled
+// iteration. A loop of a callback inlined while the blocks are filled
+// (inlineCallback) is not peeled: its blocks are planned then.
+//
+// A loop exits as any code does: an exit, a throw, a return or a branch
+// out of it is an edge of the blocks planned, and Braun's construction
+// makes the phis where the copy's and the loop's edges meet, so that no
+// exit needs a mark for the peeling to find what leaves the loop.
 
-const (
-	// peelBytes and peelTotal bound a loop peeled and all a compile peels,
-	// in ir.Program's Bytes.
-	peelBytes = 400
-	peelTotal = 900
-)
+// peelSize bounds a loop peeled, its callees inlined, in ir.Program's
+// Bytes. TurboFan's bound is 1,000 nodes after inlining and typed lowering
+// (kMaxPeeledNodes), which in this unit is 3,016 bytes for a loop of
+// "s = s + a[(i + k) & 7] * c" statements, the densest in nodes of three
+// bodies measured, 3,770 for property reads and 5,630 for arithmetic.
+// peelSize is tighter than any of them: loops of 900 to 3,000 bytes,
+// peeled, ran no faster on the V8 suite or Octane, and made Gameboy's
+// compiles 45% longer, its first run 274 ms to 327.
+const peelSize = 900
 
 // PeelCounts are the builder's loop peeling's counts for a Func: the loops
-// it peeled and the bytes of their instructions (peelable's unit), and the
-// loops it did not, by the reason.
+// it peeled and the bytes of their instructions, their callees' counted in
+// (peelable's unit), and the loops it did not, by the reason.
 type PeelCounts struct {
 	Loops, Bytes int
-	// Inner is loops with a loop inside them; Resumable, loops that
-	// suspend; Empty, loops of their back edge alone; Large, loops of
-	// peelBytes or more; Total, loops past the compile's peelTotal; Keeps,
-	// frames whose loops a build with its keep cells limited did not peel.
-	Inner, Resumable, Empty, Large, Total, Keeps int
+	// Inner is loops with a loop inside them, their own or a callee's;
+	// Resumable, loops that suspend; Empty, loops of their back edge
+	// alone; Entered, loops entered from outside past their header;
+	// Large, loops of peelSize or more; Keeps, frames whose loops a build
+	// with its keep cells limited did not peel.
+	Inner, Resumable, Empty, Entered, Large, Keeps int
 }
 
-// peelLoops peels the innermost loops of fr's code (peelable), its blocks
+// peelLoops peels the leaf loops of fr's code (peelable), its blocks
 // blockAt by PC and its callees inlined (by the PC of their call), once
 // its blocks and their edges are planned, before those callees are: a
 // callee inlined in a loop's copy is planned again (fr's copyInlined).
@@ -109,23 +123,23 @@ func (b *builder) peelLoops(fr *frame, blockAt []*Block, inlined map[int]*frame)
 			continue
 		}
 		e := end[h] - 1
-		bytes, why := b.peelable(p, h, e, next[h])
+		bytes, why := b.peelable(fr, blockAt, inlined, h, e, next[h])
 		if why != nil {
 			*why++
 			continue
 		}
-		b.peelTotal += bytes
 		b.f.Peel.Loops++
 		b.f.Peel.Bytes += bytes
 		b.peel(fr, blockAt, inlined, h, e)
 	}
 }
 
-// peelable is the size of the loop of p with its header at h and its last
-// back edge at e, the next header after h at next, and nil if it is to be
-// peeled; or else the count of why not (PeelCounts).
-func (b *builder) peelable(p *ir.Program, h, e, next int) (int, *int) {
-	c := &b.f.Peel
+// peelable is the size of fr's loop with its header at h and its last
+// back edge at e, the next header after h at next, its callees inlined
+// included, and nil if it is to be peeled; or else the count of why not
+// (PeelCounts).
+func (b *builder) peelable(fr *frame, blockAt []*Block, inlined map[int]*frame, h, e, next int) (int, *int) {
+	p, c := fr.p, &b.f.Peel
 	if next <= e {
 		return 0, &c.Inner
 	}
@@ -139,13 +153,54 @@ func (b *builder) peelable(p *ir.Program, h, e, next int) (int, *int) {
 		return 0, &c.Empty
 	}
 	bytes := int(p.Bytes[re+1] - p.Bytes[rh])
-	if bytes >= peelBytes {
+	for pc := h; pc <= e; pc++ {
+		if _, ok := b.forEaches[pc]; ok && fr == b.root {
+			return 0, &c.Inner
+		}
+		if callee := inlined[pc]; callee != nil {
+			n, loops := calleeBytes(callee)
+			if loops {
+				return 0, &c.Inner
+			}
+			bytes += n
+		}
+	}
+	for pc := h + 1; pc <= e; pc++ {
+		o := blockAt[pc]
+		if o == nil || o.PC != pc {
+			continue
+		}
+		for _, pr := range o.Preds {
+			if pr.PC < h || pr.PC > e || blockAt[pr.PC] != pr || b.roleOf(pr) != 0 {
+				return 0, &c.Entered
+			}
+		}
+	}
+	if bytes >= peelSize {
 		return 0, &c.Large
 	}
-	if b.peelTotal+bytes >= peelTotal {
-		return 0, &c.Total
-	}
 	return bytes, nil
+}
+
+// calleeBytes is the size of fr, a callee inlined, and of the callees
+// inlined in it, in ir.Program's Bytes, and whether any of them has a
+// loop; one without the sizes counts as peelSize.
+func calleeBytes(fr *frame) (int, bool) {
+	if looping(fr.p) {
+		return 0, true
+	}
+	n := peelSize
+	if len(fr.p.Bytes) != 0 {
+		n = int(fr.p.Bytes[len(fr.p.Bytes)-1])
+	}
+	for _, child := range fr.inlined {
+		m, loops := calleeBytes(child)
+		if loops {
+			return 0, true
+		}
+		n += m
+	}
+	return n, false
 }
 
 // peel plans the copy of fr's loop from header h to its last back edge at

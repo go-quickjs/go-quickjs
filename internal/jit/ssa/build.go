@@ -4038,10 +4038,8 @@ type builder struct {
 	// those of a frame's instructions (roleOf); nil where it made none.
 	role []uint8
 	// peeled are the first blocks of the root's peeled iterations, by the
-	// PC of their loops' headers (peeledAt); peelTotal the bytes of the
-	// loops the build peeled (peelable).
-	peeled    map[int]*Block
-	peelTotal int
+	// PC of their loops' headers (peeledAt).
+	peeled map[int]*Block
 	// endOf is the last PC of each block, by block ID.
 	endOf []int
 

@@ -271,10 +271,11 @@ func lowered(t *testing.T, p *ir.Program, frame int) *Func {
 	return f
 }
 
-// Which loops are peeled: Maglev's test, a loop innermost, not resumable,
-// not its back edge alone, of fewer than 400 bytes, with those peeled
-// before it fewer than 900 (peelable); each loop not peeled is counted by
-// why. Peeling refuses nothing: every one of these is built.
+// Which loops are peeled: TurboFan's leaf loops, a loop with no loop
+// inside it, not resumable, not its back edge alone, of fewer than
+// peelSize bytes, with no total for the compile (peelable); each loop not
+// peeled is counted by why. Peeling refuses nothing: every one of these is
+// built.
 func TestPeelChoice(t *testing.T) {
 	body := func(n int) string { return strings.Repeat(`s += x[i] * a; `, n) }
 	for _, c := range []struct {
@@ -289,11 +290,13 @@ func TestPeelChoice(t *testing.T) {
 			PeelCounts{Resumable: 1}},
 		{`function f(x, a, n) { if (n) for (;;) {} return 1 }`,
 			PeelCounts{Empty: 1}},
-		{`function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) { ` + body(30) + `} return s }`,
+		// 920 bytes, past the bound.
+		{`function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) { ` + body(60) + `} return s }`,
 			PeelCounts{Large: 1}},
-		// Three of some 320 bytes: the third past 900.
-		{`function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) { ` + body(20) + `} for (var i = 0; i < n; i++) { ` + body(20) + `} for (var i = 0; i < n; i++) { ` + body(20) + `} return s }`,
-			PeelCounts{Loops: 2, Total: 1}},
+		// Three of 650 bytes, 1,950 together, more than Maglev's total
+		// of 900, each peeled: no total bounds a compile's.
+		{`function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) { ` + body(42) + `} for (var i = 0; i < n; i++) { ` + body(42) + `} for (var i = 0; i < n; i++) { ` + body(42) + `} return s }`,
+			PeelCounts{Loops: 3}},
 	} {
 		p := lowerRegProgram(t, c.src)
 		f, err := Build(p)
@@ -305,7 +308,7 @@ func TestPeelChoice(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %+v, want %+v (%d bytes)", c.src, f.Peel, c.want, f.Peel.Bytes)
 		}
-		if f.Peel.Loops != 0 && (f.Peel.Bytes <= 0 || f.Peel.Bytes >= 900) {
+		if f.Peel.Loops != 0 && (f.Peel.Bytes <= 0 || f.Peel.Bytes >= 3*peelSize) {
 			t.Errorf("%s: %d bytes peeled", c.src, f.Peel.Bytes)
 		}
 	}

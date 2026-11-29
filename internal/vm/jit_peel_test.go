@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -184,10 +185,10 @@ func TestJITPeeledLoops(t *testing.T) {
 					t.Errorf("%s: %d loops peeled, code %v", name, peeled[name], e != nil && e.code != nil)
 				}
 			}
-			// outer's own, and inner's, inlined in outer's loop and in its
-			// peeled iteration, each of them peeled.
-			if peeled["outer"] != 3 {
-				t.Errorf("outer: %d loops peeled, want 3", peeled["outer"])
+			// inner's, inlined in outer's loop, which holds it and is not
+			// peeled.
+			if peeled["outer"] != 1 {
+				t.Errorf("outer: %d loops peeled, want 1", peeled["outer"])
 			}
 			if r.jit.ssaEntries == 0 {
 				t.Error("no native code entered")
@@ -439,4 +440,76 @@ func firstInlineCallee(blk *ssa.Block) uintptr {
 		blk = blk.Succs[0]
 	}
 	return 0
+}
+
+// Loops nested through inlined callees -- a loop calling a small leaf
+// loop, and a loop calling a callee whose loop calls the closure it is
+// given, itself a leaf loop -- peel the leaf loop alone, once, whatever
+// the depth of the frames around it: the loops holding it are not peeled,
+// so no callee is planned again for a copy and its loop peeled in both.
+// Every inlined loop is built: the compile's values and its code are at
+// most twice those of the build that peels nothing (its keep cells
+// limited, as a rebuild's are). Each answer is the interpreter's.
+func TestJITPeelsInlinedLeafLoopsOnce(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		function leaf(a, k) { var s = 0; for (var i = 0; i < 4; i++) s = s + a[i] * k; return s }
+		function two(a, n) { var s = 0; for (var i = 0; i < n; i++) s = s + leaf(a, i); return s }
+		function each(a, f) { var s = 0; for (var j = 0; j < 3; j++) s = s + f(a, j); return s }
+		function three(a, n) {
+			var s = 0
+			for (var i = 0; i < n; i++) s = s + each(a, function (x, k) { var q = 0; for (var i = 0; i < 4; i++) q = q + x[i] * k; return q })
+			return s
+		}
+		var arr = [1, 2, 3, 4, 5, 6, 7, 8]
+	`
+	rounds := []string{}
+	for range 30 {
+		rounds = append(rounds, `two(arr, 20)`, `three(arr, 20)`)
+	}
+	rounds = append(rounds, `two(arr, 0)`, `three(arr, 1)`, `two([1, 'b', 3, 4], 3)`, `three([1, 2, 'c', 4], 3)`)
+	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	for _, c := range []struct {
+		name  string
+		inner int
+	}{{"two", 1}, {"three", 2}} {
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(c.name))
+		cl := fn.Object().fn().closure
+		e := r.jit.regCache[r.jitRegKeyOf(cl)]
+		if e == nil || e.p == nil || e.code == nil {
+			t.Fatalf("%s: not compiled", c.name)
+		}
+		var values, code [2]int
+		var peel ssa.PeelCounts
+		for k, limited := range []bool{false, true} {
+			fb := r.jitRegFeedbackFor(cl, e.p)
+			if limited {
+				fb.fb.keepLimit = ssa.VirtualKeeps
+			}
+			f, err := ssa.BuildWith(e.p, fb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jitRegShape(f, e.p, cl, cl.reg)
+			if !limited {
+				peel = f.Peel
+			}
+			values[k] = f.NumValues()
+			ssa.Optimize(f)
+			mc, err := mir.CompileWith(new(mir.Workspace), f, jitEncoding, mir.Settings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			code[k] = len(mc.Bytes)
+		}
+		t.Logf("%s: %+v; values %d, %d peeling nothing; code %d bytes, %d", c.name, peel, values[0], values[1], code[0], code[1])
+		if peel.Loops != 1 || peel.Inner != c.inner {
+			t.Errorf("%s: %d loops peeled, %d holding a loop, want 1 and %d", c.name, peel.Loops, peel.Inner, c.inner)
+		}
+		if values[0] > 2*values[1] || code[0] > 2*code[1] {
+			t.Errorf("%s: %d values and %d bytes of code, peeling nothing %d and %d", c.name, values[0], code[0], values[1], code[1])
+		}
+	}
 }
