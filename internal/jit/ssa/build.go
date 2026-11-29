@@ -3504,7 +3504,9 @@ func (b *builder) inlineExit(pc int) bool {
 // that object:
 // while the count is unchanged the binding is where it was, plain data,
 // unshadowed, and the read checks the count and the object rather than
-// each of those. 0 for none.
+// each of those. 0 for none. ScopeShape, with an Epoch, is that object's
+// shape then, its own (a unique layout): a property write of an object of
+// that shape is a write of the global object's binding at its index.
 type GlobalSite struct {
 	Key        uint32
 	Index      int32
@@ -3517,6 +3519,8 @@ type GlobalSite struct {
 	TypedKind  uint8
 	Epoch      uint32
 	Scope      uintptr
+	ScopeShape uintptr
+	_          [0]func() // never compared: no equality function
 }
 
 // PropertySite is a property site: its key, the VM's atom; and, if the
@@ -8015,6 +8019,11 @@ func (b *builder) globalCell(site GlobalSite, gd *guarder, kind ir.ExitKind) *Va
 		cell.Const, cell.Global = ir.Value{Bits: uint64(site.Holder)}, site.Shadowable
 	} else if site.Epoch != 0 && cell.Op == OpGlobalCell {
 		cell.Const, cell.Epoch = ir.Value{Bits: uint64(site.Scope)}, site.Epoch
+		if site.ScopeShape != 0 {
+			// The global object with its shape, the binding's cell its
+			// property's (knownFacts).
+			b.f.cache(cell).Holders = b.f.holderChain(HolderChain{Holders: [2]Holder{{Object: site.Scope, Shape: site.ScopeShape}}})
+		}
 	}
 	return cell
 }

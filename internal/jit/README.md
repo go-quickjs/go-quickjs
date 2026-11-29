@@ -2080,6 +2080,20 @@ each activation still makes, and one changed during the activation only
 by what the walk kills on. Stage 7's dependencies (W1) are what would
 take that first check away too.
 
+**Global bindings found again.** A global object's binding read at its
+position (`OpGlobalCell` with an `Epoch`) is a property of the global
+object, whose shape is its own: its cell is a place of the binding's
+index and the cell's class of the global object's shape when the code
+was compiled (`GlobalSite`'s `ScopeShape`, which the cell's `Holders`
+carry), so a write through a value of that shape -- the global object
+read as an object, `this.x = v` at the top -- kills it as it kills any
+object's cell of the shape, a binding's write (`OpPropWrite`'s
+`Global`) or a write by a key kills every property's, and a call
+everything. A script-level lexical binding's cell (`OpLexCell`) is no
+object's: only a binding's write, a write by a key and a call kill it.
+The cell found again is the one found before -- the global object's
+table moves only in Go -- and its load the value read there before.
+
 **Kinds known.** The walk also knows of each value the kinds it may
 still be -- a number, a string, a boolean, undefined, null, a symbol, a
 BigInt, the uninitialized binding, an Array, a typed array, an unmapped

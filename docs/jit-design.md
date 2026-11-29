@@ -2145,7 +2145,13 @@ compile headroom.
   reads known DeltaBlue 6, Richards 8, RayTrace 6, Box2D 46. The first
   read in an activation still checks its object and holders -- 35 such
   checks over DeltaBlue's 14 compiles, 144 over Box2D's 68 -- until
-  stage 7's dependencies (W1).
+  stage 7's dependencies (W1). Then global bindings' cells as places, a
+  global object's of the cell's class of its own shape: counted over one
+  run each, cells found again DeltaBlue 6, RayTrace 36, Crypto 5,
+  NavierStokes 7, Box2D 7, Mandreel 4,004, and with them loads found again
+  DeltaBlue 4 to 16, RayTrace 60 to 167, NavierStokes 0 to 6, Mandreel 3
+  to 3,895, shape checks known RayTrace 176 to 269, DeltaBlue 75 to 81;
+  code 1.7% smaller over the V8 suite, 9.7% on Mandreel.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

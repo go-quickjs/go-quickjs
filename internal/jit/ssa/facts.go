@@ -335,11 +335,13 @@ type factWalk struct {
 // nothing, and of them those only a merge's meet knew; and the typeof
 // answers it found known; and the reads its object's prototypes answered
 // (readsHolders) whose object and holders it found known, which check
-// nothing, and those that check them.
+// nothing, and those that check them; and the global bindings' cells it
+// found again.
 type FactCounts struct {
 	Shapes, Loads, Cells, Stores int
 	Kinds, KindsMet, Types       int
 	Holders, HolderChecks        int
+	Globals                      int
 }
 
 // factScratch is knownFacts' tables, kept in the scratch.
@@ -1430,6 +1432,9 @@ func (k *factScratch) value(v *Value) {
 	case OpElemRead, OpElemCell, OpLength:
 		k.element(v)
 		return
+	case OpGlobalCell, OpLexCell:
+		k.globalCell(v)
+		return
 	case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit:
 		if guardKinds(v) != 0 {
 			k.kindGuard(v)
@@ -1535,6 +1540,51 @@ func (k *factScratch) property(v *Value) {
 // is what it is known to be of (a fact's shape), and the cells of its
 // table.
 const holderBase = math.MaxInt32
+
+// globalBase is the base of the places of the global bindings' cells, by
+// the binding's index, where no value is: the global object's
+// (OpGlobalCell), and the script-level lexical bindings' (OpLexCell), the
+// index's 33rd bit set.
+const globalBase = math.MaxInt32 - 1
+
+// globalCell is block's walk of a global binding's cell: the cell found
+// before, or the place whose value the cell's load reads. A global
+// object's binding, read at its position while the object's bindings
+// have changed but by appends (Value's Epoch), is its property at its
+// index: a write of a property of the global object's shape there, which
+// is its own, kills its value, as a write to a binding or by a key, which
+// kills every property's, and a call do; its cell, where the object's
+// table is, moves only in Go. A lexical binding is no object's property:
+// a write to a binding, or by a key, and a call kill its value.
+func (k *factScratch) globalCell(v *Value) {
+	var in placeInfo
+	var o objFact
+	key := uint64(uint32(v.Index))
+	switch {
+	case v.Op == OpGlobalCell && v.Epoch != 0 && v.Holders() != nil:
+		shape := uint64(v.Holders().Holders[0].Shape)
+		in = placeInfo{cls: k.cellClass(shape, v.Index), wide: fieldsClass, index: memoryClass, all: memoryClass}
+		o = k.found(shape)
+	case v.Op == OpLexCell:
+		key |= 1 << 32
+		in = placeInfo{cls: fieldsClass, wide: fieldsClass, index: memoryClass, all: memoryClass}
+		o = objFact{cls: memoryClass, ver: k.versions[memoryClass], mem: k.versions[memoryClass], wide: k.versions[shapesClass]}
+	default:
+		return
+	}
+	p := k.place(globalBase, key, in)
+	if x := k.cells[p]; x.v != nil && k.shapeHeld(x) {
+		k.subst[v.ID] = x.v
+		k.counts.Cells++
+		k.counts.Globals++
+		return
+	}
+	// Found here: what was known of the value there, of a cell the code
+	// may since have found elsewhere, is what is found now.
+	k.setIn(factTagged, p, placeFact{})
+	k.setCell(p, fact{v: v, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
+	k.placeOf[v.ID] = p + 1
+}
 
 // holderPlace is the place of what the walk knows of holder x's shape.
 func (k *factScratch) holderPlace(x Holder) int32 {

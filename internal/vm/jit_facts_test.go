@@ -94,6 +94,15 @@ function protoShadowN(o, f) { var a = o.get; o.get = f; return which(a) * 10 + w
 function protoLoopN(o, n) { var s = 0; for (var i = 0; i < n; i++) s += o.k + which(o.get); return s; }
 function protoLoopWriteN(o, p, n) { var s = 0; for (var i = 0; i < n; i++) { s += o.k; p.k = i; } return s; }
 var gm = new M(5), gn = new N(7);
+var GD = {F: 1, B: 2}, GN = 5, gg = this;
+let GL = 7;
+function setGN(v) { GN = v; }
+function globRead(n) { var s = 0; for (var i = 0; i < n; i++) s += GD.F * 10 + GD.F + GN + GN + GL + GL; return s; }
+function globWrite(n, v) { var s = 0; for (var i = 0; i < n; i++) { s += GN; GN = v + i; s += GN * 3; } return s; }
+function globThisWrite(g, n) { var s = 0; for (var i = 0; i < n; i++) { s += GN; g.GN = i; s += GN * 3; } return s; }
+function globLexWrite(n) { var s = 0; for (var i = 0; i < n; i++) { s += GL; GL = i; s += GL * 3; } return s; }
+function globCall(f, n) { var s = 0; for (var i = 0; i < n; i++) { s += GD.F + GN; f(i); s += (GD.F + GN) * 3; } return s; }
+function globObj(o, n) { var s = 0; for (var i = 0; i < n; i++) { s += GD.F; o.F = i; s += GD.F * 3; } return s; }
 function resetProto() { M.prototype.get = function () { return this.v; }; M.prototype.k = 3; }
 `
 
@@ -138,6 +147,10 @@ var jitFactsRounds = []string{
 	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) r.push(protoLoopWrite(gm, M.prototype, 10), protoLoopWriteN(gn, M.prototype, i)); resetProto(); return r.join(); })()`,
 	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) { if (i == 15) { M.prototype.get = getNeg; delete M.prototype.k; } r.push(viaProto(gm), protoLoopN(gn, 5)); } resetProto(); return r.join(); })()`,
 	`(function(){ resetProto(); var r = []; for (var i = 0; i < 30; i++) { if (i == 15) { Object.setPrototypeOf(gn, {get: getTwice, k: 9}); } r.push(viaProtoN(gn), protoLoopN(gn, 5)); } Object.setPrototypeOf(gn, N.prototype); return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(globRead(10)); GN = 6; GD = {F: 3, B: 4}; GL = 8; for (var i = 0; i < 30; i++) r.push(globRead(10)); GN = 5; GD = {F: 1, B: 2}; GL = 7; return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(globWrite(5, i), globThisWrite(gg, 5), globLexWrite(5)); GN = 5; GL = 7; return r.join(); })()`,
+	`(function(){ var r = [], f = function (i) { setGN(i); GD.F = i; }, g = function (i) { GD = {F: i, B: 0}; }; for (var i = 0; i < 30; i++) r.push(globCall(i & 1 ? f : g, 5), globObj(i & 2 ? GD : {F: 0}, 4)); GN = 5; GD = {F: 1, B: 2}; return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 30; i++) { if (i == 15) { delete gg.GN; gg.GN = 9; } r.push(globRead(5), globWrite(3, i)); } GN = 5; return r.join(); })()`,
 }
 
 // The values the walk finds again (knownFacts) are those the interpreter
@@ -156,22 +169,25 @@ func TestJITFactsAgree(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
-			var loads, shapes, kinds, holders int
+			var loads, shapes, kinds, holders, globals int
 			jitTestSwitch(t, func(jc *jitTestConfig) {
 				jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
 					loads += f.FactCounts.Loads
 					shapes += f.FactCounts.Shapes
 					kinds += f.FactCounts.Kinds
 					holders += f.FactCounts.Holders
+					globals += f.FactCounts.Globals
 				}
 			})
 			r := jitAgreesForTest(t, jitFactsSetup, rounds...)
 			for _, name := range []string{"callBetween", "am3", "loopRead", "kindArms", "kindImplied", "sortBetween", "freshPair", "escGlobal", "escField", "constIdx", "lenFresh",
-				"viaProto", "protoWrite", "protoNum", "protoCall", "protoLoop", "protoLoopWrite"} {
+				"viaProto", "protoWrite", "protoNum", "protoCall", "protoLoop", "protoLoopWrite",
+				"globRead", "globWrite", "globThisWrite", "globLexWrite", "globCall", "globObj"} {
 				jitNativeForTest(t, r, name)
 			}
-			if loads == 0 || shapes == 0 || kinds == 0 || holders == 0 {
-				t.Errorf("the walk found %d loads, %d shapes, %d kinds and %d prototypes' reads known, want some of each", loads, shapes, kinds, holders)
+			if loads == 0 || shapes == 0 || kinds == 0 || holders == 0 || globals == 0 {
+				t.Errorf("the walk found %d loads, %d shapes, %d kinds, %d prototypes' reads and %d globals' cells known, want some of each",
+					loads, shapes, kinds, holders, globals)
 			}
 			for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
 				jitAgreesForTestWith(t, c, jitFactsSetup, rounds...)

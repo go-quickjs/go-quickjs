@@ -4668,6 +4668,7 @@ func (fb *jitFeedback) globalSite(name Atom, siteIdx int, write, check bool) (ss
 		// has been declared (globalEpoch), which the read checks rather
 		// than each of those.
 		site.Epoch, site.Scope = uint32(s.tree.globalEpoch)+1, uintptr(unsafe.Pointer(env))
+		site.ScopeShape = uintptr(unsafe.Pointer(s))
 	}
 	site.Typed = jitTypedArray(env.vals()[i])
 	site.TypedKind = jitTypedKind(site.Typed, env.vals()[i])

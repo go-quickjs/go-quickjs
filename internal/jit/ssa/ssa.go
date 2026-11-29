@@ -900,7 +900,9 @@ func (v *Value) String() string { return fmt.Sprintf("v%d", v.ID) }
 // none of.
 type InlineCache struct {
 	// Holders, for a property read the receiver's prototypes answered, are
-	// those prototypes (PropertySite); nil otherwise. Cases, for a read or
+	// those prototypes (PropertySite); for a global's cell read at its
+	// position (OpGlobalCell's Epoch), the global object with the shape it
+	// had (GlobalSite's ScopeShape); nil otherwise. Cases, for a read or
 	// a write that met objects of other shapes, are those (PropertyCase),
 	// checked after Const's: a write's are own properties.
 	Holders *HolderChain
