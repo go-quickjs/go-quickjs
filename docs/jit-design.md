@@ -2137,7 +2137,14 @@ compile headroom.
   and states. Its tables of its own, kills asked only of what kills, the
   replacements made as the walk goes and removeDead's live ops by a
   table took the optimize phase to +22%, +29%, +20%, +15% and +8%,
-  still over D7's 10% on four of them. Then reads through prototypes:
+  still over D7's 10% on four of them. Against it, the gate's five
+  2.7% faster on the spot and 3.8% in the background, Crypto 6%, Box2D
+  6.3%, and the code 1.3 to 7% smaller. Under D7: accepted for now by
+  the maintainer, pending a further cut of the walk, and reviewed again
+  at the stage's end with D7's other items (optimize phase +21.6% on
+  Typescript, +29.0% on Gameboy, +19.6% on Box2D, +15.1% on PdfJS,
+  +8.3% on Mandreel; the compiles' totals +2 to +6%). Then reads through
+  prototypes:
   a holder's shape known by its address and its cell as a place, a read
   whose object and holders are known checking nothing or found again;
   counted over one run each, shape checks known DeltaBlue 47 to 75,
