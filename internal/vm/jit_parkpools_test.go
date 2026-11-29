@@ -195,7 +195,11 @@ func jitParkPoolsRuntime(t *testing.T, native, bg, framed bool, k jitParkPoolKin
 		if err != nil || v.Number() != 0 {
 			t.Fatalf("round %d: %v, %v", i, v, err)
 		}
-		r.jitDrain()
+		if bg {
+			jitParkPoolsSettle(t, r)
+		} else {
+			r.jitDrain()
+		}
 	}
 	return r
 }
