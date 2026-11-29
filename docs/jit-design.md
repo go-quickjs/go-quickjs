@@ -2100,83 +2100,15 @@ compile headroom.
   the function is already to tier up (`TieringManager::MaybeOptimizeFrame`):
   Mandreel's codes for loops 33 to 15 and their liveness work a third,
   Gameboy's 64 to 56, Typescript's 63 to 9, DeltaBlue's 3 and Crypto's 7
-  to none, NavierStokes' 9 to 8. Measured so, against the code before that
-  change: `-jitcompile 10` Typescript's compiles 695 to 635 (projected
-  about 642) and their work -20.8%, Mandreel's 120 to 102 (projected about
-  102) and -26.6%, PdfJS -11.9%, Gameboy's 408 to 396 and -2.0%, zlib
-  +2.8% -- against the base before OSR was compiled apart, about
-  Typescript -9%, PdfJS -18%, Mandreel +13%, Gameboy +21%, zlib -50%,
-  where +14%, -7%, +54%, +24% and -52% had been; first runs, on
-  the spot, DeltaBlue -15.4%, Crypto -8.1%, Richards -7.0%, Typescript
-  -5.5%, PdfJS -3.0%, NavierStokes +3.2%, Gameboy +2.0%, in the background
-  NavierStokes +1.7% and Gameboy +2.3% (+4.9% and +3.3% against the base
-  before); in steady state Typescript -6.2% and PdfJS -2.4% on the spot,
-  the rest level. Counted per code for a loop on Gameboy, NavierStokes and
-  Mandreel, the urgency compiled each 38 to 1,495 invocations' work after
-  its function's code, later than V8's tick (100 invocations a loop's
-  depth); what remained was the function's code compiled at the check
-  that spent its budget, which V8 only asks for, compiled at the
-  function's next call: of Gameboy's 9.6 MB of code a run, 3.6 MB were
-  such functions' code, 39 compiles, never entered -- an emulator's
-  set-up loop over 65,536 addresses compiled again at each deoptimization
-  of its loop's code. Now that check asks for the function's code, and a
-  later one compiles code for the frame's loop alone, 100 invocations'
-  work later a level of depth: Gameboy's compiles a run 396 to 365 and its
-  code 9.6 to 6.2 MB, PdfJS's 144 to 130 and 3.9 to 3.2 MB, Mandreel's
-  8.2 to 7.6 MB, Typescript's level, the gate's five 1 compile fewer or
-  the same (`-mode fixed -n 1`). Measured on a Ryzen 5 3600:
-  `-jitcompile 10` Gameboy's compiles' work -23.2%, PdfJS's -16.9%,
-  Mandreel's -10.0%, Typescript's -0.8%, zlib's -1.2%, no phase more
-  than a tenth slower; steady state on the spot Gameboy -5.9%, Mandreel
-  -1.7%; first runs on the spot DeltaBlue -14.6%, Gameboy -13.8%, PdfJS
-  -7.7%, NavierStokes -5.9%, in the background Gameboy -5.4%, Crypto
-  -2.8%, but NavierStokes +14.0% and RayTrace +3.6%. Counted in the
-  background, NavierStokes' solver's frames had their code for the loop
-  sooner than before (its queue waits tens of microseconds a job), but
-  that code's job was asked for again at each raise of the urgency while
-  queued -- taken back onto the runtime's goroutine at the second, one or
-  two a run where one worker serves the queue -- and, while the function's
-  code was compiled after it, its second calls had code for their other
-  loops compiled beside the code for the loop alone, thrown away at the
-  install: 21 to 23 jobs a run against the base's 14, four of them
-  thrown away, the workers' time 8.2 to 9.8 ms against 4.9 to 5.5. Now
-  code for a frame's loop alone is never taken back and raises nothing
-  while queued, and no code for a loop is compiled beside a function's
-  whose compile is queued or under way: 18 to 19 jobs, none thrown away
-  with eight workers, one with one (a frame left at a loop's header by
-  code compiled again), the workers' time 6.0 to 7.6 ms. RayTrace's two
-  requests (testIntersection, rayTrace) move their compiles from the
-  check to the next call; nothing else of its differs. Not yet timed. Then
-  a frame in code for its loop alone stays in it when its function's code
-  is installed while it runs, as OSR code stays valid for its frame:
-  NavierStokes' project, whose call of lin_solve Go makes, had left that
-  code at the call's return for the function's code installed meanwhile,
-  which had no entry there -- compiled again and finished in the
-  interpreter in 19 of 20 first runs in the background (one worker), 1
-  of 20 now, that one another function's code for a loop replaced by a
-  recompile; project compiled once a run, not twice, and its interpreted
-  work 690k to 406k a run, lin_solve's level (261k to 250k). Measured
-  (four placements, medians of 20 first runs in the background):
-  NavierStokes 20.9 to 19.8 ms (-5.7%, faster at every placement),
-  RayTrace level, Gameboy -0.8%; `-jitcompile 10` level on Typescript,
-  zlib and PdfJS, Gameboy +2.3%, Mandreel +7.6% in one process, whose
-  compiles the change leaves the same (`compilediff native`, `-jitheld`:
-  every listing the same, its code no further from the base than the
-  base from itself). Then any frame in valid code newer code replaced
-  goes on in it -- at its calls of Go and its exits -- the newer code
-  entered at the next call, or at a loop's header by its code for the
-  loop, and an install waits only for a native call whose context names
-  no code: over Octane in fixed mode, 5 frames on the spot and 8 in the
-  background had left valid code for newer code; now 2 stay in it, 2
-  enter the newer code's code for their loop at a poll, and 4 go on in
-  the newer code where theirs had no entry, the V8 suite having none.
-  Not yet timed. Then
-  `parseInt` of what is no number a call of Go that goes on, not a
-  guard's exit: Typescript's host exits at call_w 218 to 7 a run on the
-  spot, 204 to 4 in the background (`-mode fixed -n 3`), its exits to Go
-  451 to 244; measured, Typescript in steady state +0.3% on the spot and
-  -1.1% in the background, level. Projected for the stage: the composite
-  +5 / +8 / +11%, which W2 and W3 are to make.
+  to none, NavierStokes' 9 to 8. Not yet timed. Then `parseInt` of what is no number a call
+  of Go that goes on, not a guard's exit: Typescript's host exits at
+  call_w 218 to 7 a run on the spot, 204 to 4 in the background (`-mode
+  fixed -n 3`), its exits to Go 451 to 244. Not yet timed. Projected for
+  the stage: the composite +5 / +8 / +11%, which W2 and W3 are to make.
+  W3's first part: `knownShapes` made one walk of the dominator tree, its
+  facts met at merges by intersection and kept through a loop's header
+  for what the loop's effects summary (`ssa/loops.go`) does not kill, a
+  transition forgetting its own shape's objects alone; not yet measured.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

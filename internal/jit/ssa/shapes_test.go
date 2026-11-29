@@ -2,20 +2,22 @@ package ssa
 
 import "testing"
 
-// knownShapes marks a property operation of the shape an earlier one on the
-// same object checked, with nothing between them that may change a shape:
-// not after a write that adds a property (to any object), a call of Go that
+// knownFacts marks a property operation of the shape an earlier one on the
+// same object checked, with nothing between them that may change that
+// shape: not after a write that adds a property from it, a call of Go that
 // may write or run code, or a megamorphic operation, which checks nothing
-// it fails on; not of another shape; across blocks only into one of one
-// predecessor.
+// it fails on; not of another shape; not at a merge one of whose paths
+// changed it.
 func TestKnownShapes(t *testing.T) {
 	const s1, s2, s3 = 0x1000, 0x2000, 0x3000
 	f := &Func{ThisSlot: -1}
 	a := f.newBlock(0)
 	b := f.newBlock(1)
 	c := f.newBlock(2)
-	b.Preds = []*Block{a}
-	c.Preds = []*Block{a, b}
+	f.Entries = []Entry{{Block: a}}
+	link(a, b)
+	link(a, c)
+	link(b, c)
 	obj := f.newValue(a, OpObjectOf, Ptr, f.newValue(a, OpConst, Tagged))
 	other := f.newValue(a, OpObjectOf, Ptr, f.newValue(a, OpConst, Tagged))
 	prop := func(blk *Block, op Op, o *Value, shape uint64) *Value {
@@ -41,8 +43,9 @@ func TestKnownShapes(t *testing.T) {
 	call(a, GoAdd)
 	read(a, obj, s1, true)
 	read(a, other, s1, false)
+	// An addition from s1 forgets the objects of s1 alone.
 	add := prop(a, OpPropWrite, other, 0)
-	add.IC = &InlineCache{Add: &PropertyAdd{}}
+	add.IC = &InlineCache{Add: &PropertyAdd{From: s1}}
 	read(a, obj, s1, false)
 	read(a, obj, s2, false)
 	read(a, obj, s2, true)
@@ -62,10 +65,12 @@ func TestKnownShapes(t *testing.T) {
 	read(b, other, s1, true)
 	call(b, GoLeaf)
 	read(b, obj, s3, false)
-	// c joins a and b: nothing known.
-	read(c, obj, s3, false)
+	read(b, other, s1, false)
+	// c joins a and b, whose call forgot both shapes and whose reads after
+	// it found them again: each predecessor ends knowing both.
 	read(c, obj, s3, true)
-	knownShapes(f)
+	read(c, other, s1, true)
+	knownFacts(f, dominators(f))
 	for v, known := range want {
 		if v.ShapeKnown != known {
 			t.Errorf("%v (%v of %v, shape %#x, in b%d): ShapeKnown %v, want %v", v, v.Op, v.Args[0], v.Const.Bits, v.Block.ID, v.ShapeKnown, known)

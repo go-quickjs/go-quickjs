@@ -1874,6 +1874,29 @@ callee, whose exits all leave their operation to Go, such an exit has the
 code that inlined it compiled again so, and is not counted as the callee's
 leaving.
 
+**Shapes known across the graph.** A map check another made checks
+nothing (`ssa.Value`'s `ShapeKnown`): `knownFacts` (`ssa/facts.go`) walks
+the dominator tree once, forward, an undo log putting back what a block
+learned as the walk leaves it, and knows at each block that an object is
+of a shape a dominating operation checked, nothing on any path between
+them killing it. What kills a shape is by class, each with a version a
+kill makes new: a transition kills the objects of the shape it adds from
+alone, its own object then of the shape it adds to; a megamorphic write,
+whose cache's entry may add a property to an object of any shape, kills
+every shape; a call kills everything but a call of Go that runs nothing
+(`shapeSafeGo`); mir's poll at a back edge runs no script. A merge knows
+what its dominator knew and no path to it killed, and what each of its
+predecessors established and ends with, met by intersection: exactly for
+an arm whose dominator is the merge's, by its own block's facts for a
+deeper one. A loop's header knows what the loop is entered with less what
+its body may kill, the loop's effects summary (`ssa/loops.go`: the loops
+nested by one walk back from each header's back edges, innermost first,
+each loop's kill classes its blocks' and its inner loops'), so an object
+the loop does not touch is checked once before it; a loop entered other
+than at its header kills everything. Each merge walks its predecessors'
+dominator chains up to its own dominator once, so the walk is linear in
+the function but for the merges around a block, as many as nest.
+
 **Primitive cases.** A method read whose receivers have been strings, BigInts,
 numbers or booleans reads the method off the prototype the realm fixed for
 the kind, where that has it as its own data (`OpStringProp`,

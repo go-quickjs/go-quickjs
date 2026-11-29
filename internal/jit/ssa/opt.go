@@ -21,8 +21,9 @@ import (
 //     the earlier one;
 //   - values nothing uses are deleted. A guard that can fail is never
 //     deleted: it is an effect;
-//   - a property operation whose object's shape an earlier one checked,
-//     nothing between them changing shapes, checks nothing (knownShapes).
+//   - a property operation whose object's shape a dominating one checked,
+//     or each predecessor of a merge did, nothing on the paths between
+//     them changing that shape, checks nothing (knownFacts).
 func Optimize(f *Func) {
 	// Shadows, and the stores' checks of them, are made at the end, for
 	// the phis that are left, and again if they were made already.
@@ -219,7 +220,7 @@ rounds:
 		checkKeeps(f)
 	}
 	recount(f)
-	knownShapes(f)
+	knownFacts(f, dom)
 }
 
 // idTable returns t cleared and n long, reusing its storage.

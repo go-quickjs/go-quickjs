@@ -875,7 +875,7 @@ type Value struct {
 	Global bool
 	// ShapeKnown marks a property operation whose object is known to be of
 	// the shape it names (Const.Bits), checked by an earlier operation on
-	// it since which nothing may have changed a shape (knownShapes): it
+	// it since which nothing may have changed that shape (knownFacts): it
 	// checks nothing.
 	ShapeKnown bool
 	// State is the frame to exit to, for guards.
@@ -1542,14 +1542,8 @@ type scratch struct {
 	slotWalk  []slotAt
 	// aliases is the store passes' answers (newAliases).
 	aliases aliases
-	// shapes, shapeHeld, shapeEnds, shapeStarts and blockPos are
-	// knownShapes': the shape known of each value, the values known, what
-	// each block ends knowing, where in it, and each block's place.
-	shapes      []uint64
-	shapeHeld   []int
-	shapeEnds   []shapeFact
-	shapeStarts []int
-	blockPos    []int
+	// facts is knownFacts' tables.
+	facts factScratch
 }
 
 // guardSeen is a guard Optimize has met, keyed by its op, and the index
