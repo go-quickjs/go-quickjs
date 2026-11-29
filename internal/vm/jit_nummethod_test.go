@@ -54,6 +54,7 @@ function boolMixed(n) { return boolLoop([true, 4.5, false, new Boolean(false), '
 // gains is read, Object.prototype's do not shadow the prototype's, and a
 // receiver of another kind is read by Go.
 func TestJITNumberMethods(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

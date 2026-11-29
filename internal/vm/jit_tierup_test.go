@@ -313,6 +313,10 @@ func TestJITDeoptTiersUpByOSR(t *testing.T) {
 	}
 	r, run := jitTierRuntimeForTest(t, 1, jitTierSetup+`
 		function g(n){let s=0;for(let i=0;i<n;i++){const o=i<1000?a:b;s=(s+o.x)|0}return s}`)
+	// Its code compiled at the first call's check, entered at the second's
+	// start: on-stack replacement is left to the long call (no
+	// osrAtCompile).
+	run(`g(10)`)
 	run(`g(10)`)
 	e := jitNativeForTest(t, r, "g")
 	osrs, serial := r.jit.osrs, e.ssaSerial
@@ -879,6 +883,10 @@ func TestJITSlowCodeEnteredByOSR(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r, run := jitTierRuntimeForTest(t, 1, `function sum(n){let s=0;for(let i=0;i<n;i++)s=(s+i)|0;return s}`)
+	// Its code compiled at the first call's check, entered at the second's
+	// start: on-stack replacement is left to the long call (no
+	// osrAtCompile).
+	run(`sum(10)`)
 	run(`sum(10)`)
 	e := jitNativeForTest(t, r, "sum")
 	e.entrySlow = true

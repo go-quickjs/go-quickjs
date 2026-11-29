@@ -79,6 +79,7 @@ func arrowThisRounds(exits bool) []string {
 // inside it, under budgets of polls and of finished invocations or not.
 func TestJITArrowThisInlined(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	built := jitBuiltIfRegForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")

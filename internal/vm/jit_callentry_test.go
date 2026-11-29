@@ -15,6 +15,7 @@ import (
 // in a frame where the call before wrote its third argument, the same slot,
 // past the VM's stack's top: left as it was, it reads 777.
 func TestJITCallEntryClearsLocals(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	jitNoLoopInlineForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")

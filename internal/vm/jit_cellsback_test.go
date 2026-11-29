@@ -51,6 +51,7 @@ const cellsBackSetup = `
 // Each answer is the interpreter's, under every stress setting, and a
 // driver's loop of native calls makes no block of cells for them.
 func TestJITCellsBack(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

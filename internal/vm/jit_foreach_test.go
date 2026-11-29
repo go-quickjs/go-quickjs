@@ -285,6 +285,7 @@ const stackSetup = `
 // past it, as the interpreter's is during one.
 func TestJITForEachStackTrace(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

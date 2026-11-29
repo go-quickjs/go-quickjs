@@ -58,6 +58,7 @@ func TestJITPropertyABI(t *testing.T) {
 // called again, it never leaves.
 func TestJITNumericProperties(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	v, err := r.Run(compileForTest(t, `function f(o,n){let s=0;for(let i=0;i<n;i++){s=(s+o.x)|0;o.x=o.x+1}return s}let o={a:7,x:3};f(o,1000)===502500&&o.x===1003&&o.a===7`))
 	if err != nil || !v.IsBool() || !v.Truthy() || r.jit == nil || r.jit.entries == 0 || jitOtherHosts(r) != 0 || jitOtherGuards(r) != 0 || r.jit.shapeDeopts > 3 {
@@ -351,6 +352,7 @@ func TestJITLexicalGlobals(t *testing.T) {
 // (markingTake), and leaves for Go no more often: under GOGC=5 one loop
 // had left at 686 of its 1,000 iterations.
 func TestJITSSARegExpLiterals(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	t.Run("marking", func(t *testing.T) {
 		jitMarkingForTest(t)
 		testJITSSARegExpLiterals(t)
@@ -717,6 +719,7 @@ func TestJITSSAArrays(t *testing.T) {
 // dead zone.
 func TestJITSSACaptured(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -1365,6 +1368,7 @@ func TestJITDataPropertyRootLimit(t *testing.T) {
 
 func TestJITReferenceFields(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	for _, source := range []string{
 		`function f(o,n){let s=0;for(let i=0;i<n;i++)s+=o.array[0];return s}f({array:[3]},1000)===3000`,
 		`function f(o,n){let s=0;for(let i=0;i<n;i++)s+=o.m.array[0];return s}f({m:{array:[3]}},1000)===3000`,
@@ -1413,6 +1417,7 @@ func TestJITReferenceFieldFallbacks(t *testing.T) {
 }
 
 func TestJITReferenceCallbackRelease(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	calls := 0
 	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
@@ -1429,6 +1434,7 @@ func TestJITReferenceCallbackRelease(t *testing.T) {
 
 func TestJITReferenceCancellation(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	entries, hosts, budgets := jitCancelledNativeForTest(t, r,
 		`function sum(o,n){let s=0;for(let i=0;i!==n;i++)s+=o.array[0];return s}`,
@@ -1440,6 +1446,7 @@ func TestJITReferenceCancellation(t *testing.T) {
 
 func TestJITReferenceMemoryRefusal(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	for _, limit := range []int64{256 << 10, 32 << 20} {
 		r := jitRuntimeForTest(t, Config{JIT: true, MemoryLimit: limit})
 		v, err := r.Run(compileForTest(t, `function f(o,n){let s=0;for(let i=0;i<n;i++)s+=o.array[0];return s}f({array:[3]},1000)`))
@@ -2217,6 +2224,7 @@ func TestJITRuntimeGuardReentry(t *testing.T) {
 }
 
 func TestJITRuntimeCancellation(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	entries, hosts, budgets := jitCancelledNativeForTest(t, r,
 		`function spin(n) { for (let i = 0; i !== n; i++); }`, `spin(1000)`, `spin(-1)`)
@@ -2226,6 +2234,7 @@ func TestJITRuntimeCancellation(t *testing.T) {
 }
 
 func TestJITPropertyLoopCancellation(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	entries, hosts, budgets := jitCancelledNativeForTest(t, r,
 		`function spin(o, n) { for (let i = 0; i !== n; i++) o.x = (o.x + 1) | 0 }`, `spin({x: 0}, 1000)`, `spin({x: 0}, -1)`)
@@ -2296,6 +2305,7 @@ func TestJITRuntimeCloseAfterGuard(t *testing.T) {
 // an ordinary call (the call coordinator) or an accessor (the plain loop).
 func TestJITHaltAfterHostExit(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	for _, tc := range []struct{ name, source string }{
 		{"call", `var arr = [0,0,0,0,0,0,0,0,0,0];
 			function f(a) { for (let i = 0; i < a.length; i++) { a[i] = 1; stop(i) } return 0 }
@@ -2790,6 +2800,7 @@ func TestJITMemoryLimitKeepsEighth(t *testing.T) {
 // again, so that a runtime held more than its budget between -- a few
 // hundred bytes past 2 MB, at budgets that left no slack, such as macOS's.
 func TestJITCallersCountedAsTheyJoin(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -3035,6 +3046,7 @@ func TestJITLoopPromotionCancellation(t *testing.T) {
 
 func TestJITLoopGuardErrors(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	for _, tc := range []struct{ name, source, message string }{
 		{"bigint", `function f(n,a) { var s=0; for(var i=0;i<n;i++) { s+=i; if(i===2000) s+=a } return s } f(10000,1n)`,
 			"TypeError: cannot mix BigInt and other types"},
@@ -3312,6 +3324,7 @@ var jitStressCorpus = []string{
 // code had got to.
 func TestJITStressDifferential(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	configs := []jitStressConfig{
 		{threshold: true},
 		{threshold: true, budget: 1},
@@ -7597,6 +7610,7 @@ func TestJITSSAMathIntrinsics(t *testing.T) {
 // garbage now and then); a string too long throws its RangeError. Each
 // answer is the interpreter's.
 func TestJITSSAStringAddCallsGo(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -9750,6 +9764,7 @@ func TestJITSSACharCodeAtReplacedWhileNative(t *testing.T) {
 // is under way. It had been dropped at once, and the run's return to Go
 // read a nil state.
 func TestJITSSAReleasedWhileNative(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

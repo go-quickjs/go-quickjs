@@ -169,6 +169,7 @@ function poly(n) {
 // left to Go at exits only where their speculation failed.
 func TestJITRegAddPropPush(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

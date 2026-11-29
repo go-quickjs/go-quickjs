@@ -1405,9 +1405,6 @@ is kept beside the function's code, one for each loop a frame waited at
 it was compiled beside; `osrFor`), and goes with that code (`dropReg`,
 `regDropOSR`). A frame comes to it (`jitRegLoopCode`):
 
-- at the check that compiled the function's code, for the frame whose back
-  edges spent its budget in the loop: the code for the loop compiled at
-  once, the frame entered there;
 - at the check made due at once for a frame the code left to the
   interpreter in a loop (`jitRegLeaveTo`): compiled at once if it is not
   there, the frame gone on in it -- the code it left for a frame there
@@ -1427,6 +1424,18 @@ it was compiled beside; `osrFor`), and goes with that code (`dropReg`,
   compiled, which runs more of the function natively -- V8's OSR urgency,
   raised at each interrupt tick of a frame still in its loop once its
   function has code, against `JumpLoop`'s loop depth.
+
+The check that compiles the function's code, for the frame whose back
+edges spent its budget in a loop, compiles that code alone: its next calls
+enter it at its start, and the frame goes on in the interpreter, the code
+for the loop compiled at a later check that finds it still there (its
+urgency), as V8's tick that decides to optimize requests the function's
+code and returns. Compiled at that first check too, the code for the loop
+was entered once, by that frame about to leave the loop: 30 of Octane's
+Mandreel's 33 such compiles, 57 of Typescript's 63, whose liveness work
+had equalled all of Mandreel's function codes'. A test whose one
+invocation's loop is to run natively makes it at the first check still
+(the VM's `jitTestConfig.osrAtCompile`).
 
 Compiled in the background, the job (`osrAt`) waits beside the function's
 code, and the frame goes on in the interpreter until its install keeps it

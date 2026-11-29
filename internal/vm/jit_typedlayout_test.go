@@ -173,6 +173,7 @@ var typedLayoutSetup = func() string {
 // native code and by Go's methods alike, with the collector idle and
 // while it marks.
 func TestJITTypedLayout(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

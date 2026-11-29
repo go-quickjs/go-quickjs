@@ -171,6 +171,7 @@ const jitSpreadProgram = `
 // catches them. Every answer is the interpreter's, under each of the stress
 // settings' exits (jitDifferential).
 func TestJITSpreadOperations(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

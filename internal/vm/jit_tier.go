@@ -1598,17 +1598,28 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		before := cc.jitReg
 		e = r.jitRegHot(cl, c, work)
 		r.jitFrameFn = nil
-		if e != nil && e != before && e.code != nil {
-			// Compiled now, for the frame that spent the budget in this
-			// loop: the code for the loop is compiled for it at once
-			// (jitRegLoopCode), as for a frame the code left here.
-			from = e
-		}
+		compiled := e != nil && e != before && e.code != nil
 		r.jitRegArmEdges(cl, c)
 		if e != nil {
 			// The interpreter's work in the loop, which Go enters, counted
 			// toward what the code spends (jitRegSpent).
 			e.life.osrWork += work
+		}
+		if compiled && !e.hasLoopEntry(target) {
+			// Compiled now, at the check of the frame that spent the budget
+			// in this loop: the function's code, which its next calls
+			// enter at its start. The frame goes on in the interpreter;
+			// code for the loop is compiled for it only where a later
+			// check finds it still in the loop (jitRegLoopCode's urgency).
+			// Compiled at once, the loop's code was entered once in most
+			// cases, by this frame alone, about to leave the loop: 30 of
+			// Octane's Mandreel's 33 compiles of such code, 61 of
+			// Gameboy's 64, 57 of Typescript's 63, which doubled
+			// Mandreel's compiles' liveness work.
+			if !r.jitTest.osrAtCompile {
+				return target
+			}
+			from = e
 		}
 	}
 	if e != nil && e.life.loopSlow && !forced {
@@ -1682,9 +1693,7 @@ func (r *Runtime) jitRegLoopGoOn(st *regState, e *jitRegEntry, target int, osr b
 // start alone (ssa.Func's Unentered). A frame found at the header with no
 // such code has it compiled -- at once where e's run left the frame to the
 // interpreter in the loop, from being the code whose run left it, the check
-// made due at once for it (jitRegLeaveTo), or where e was compiled at this
-// check, from being e, for the frame that spent its budget in the loop;
-// otherwise once e's urgency -- one more at each check that finds a frame
+// made due at once for it (jitRegLeaveTo); otherwise once e's urgency -- one more at each check that finds a frame
 // of its function in a loop it has no such code for, none for code
 // compiled anew -- is past the loop's depth, the loops it is inside of:
 // at the first check for an outermost loop, at a later one for a loop

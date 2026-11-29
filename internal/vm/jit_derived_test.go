@@ -616,6 +616,7 @@ func TestJITDerivedSuperNotInlined(t *testing.T) {
 // of the classes whose arrows come after super() are native calls, with
 // no call of Go of the constructing function's.
 func TestJITDerivedNativeConstructArrows(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

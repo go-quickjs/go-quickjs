@@ -52,6 +52,7 @@ func TestJITBackgroundWaitCountsABudget(t *testing.T) {
 // goroutine costs.
 func TestJITBackgroundTakeBack(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	r := jitUnstartedForTest(t)
 	cl := jitGlobalClosureForTest(r, "loop")
 	key := r.jitRegKeyOf(cl)

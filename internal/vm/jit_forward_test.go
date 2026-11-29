@@ -115,6 +115,7 @@ const forwardSetup = `
 // deoptimizations.
 func TestJITForwardingCalls(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

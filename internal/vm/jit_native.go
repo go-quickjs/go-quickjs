@@ -183,6 +183,13 @@ func (e *jitRegEntry) loopEntry(rpc int) (int, bool) {
 	return e.ipc(rpc), true
 }
 
+// hasLoopEntry reports whether e's code has an entry at the header of the
+// loop at register pc rpc (loopEntry).
+func (e *jitRegEntry) hasLoopEntry(rpc int) bool {
+	_, ok := slices.BinarySearch(e.loops, uint32(rpc))
+	return ok
+}
+
 // ipc is the first instruction of the program's lowering of register pc
 // rpc (ir.Program's At), -1 where there is none, by a table made as the
 // code is placed (at): every entry, at a call, a loop or after an exit,

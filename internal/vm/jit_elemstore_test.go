@@ -383,6 +383,7 @@ func TestJITTypedGlobals(t *testing.T) {
 // sorts were, a dozen times each -- 40% of its time.
 func TestJITTypedGlobalsNative(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

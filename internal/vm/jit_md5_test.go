@@ -32,6 +32,7 @@ func TestJITStringPacking(t *testing.T) {
 // between them see every committed element and none beyond.
 func TestJITStringArrayGrowth(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	v, err := r.Run(compileForTest(t, `function pack(s){let a=[];for(let i=0;i<64;i++)a[i]=s.charCodeAt(i);return a}let a=pack('A'.repeat(64));a.length===64&&a.every(n=>n===65)`))
 	if err != nil || !v.IsBool() || !v.Truthy() || r.JITStats().SSAEntries == 0 {
@@ -67,6 +68,7 @@ func TestJITStringArrayGrowth(t *testing.T) {
 
 func TestJITArrayGrowthCancellation(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	entries, hosts, budgets := jitCancelledNativeForTest(t, r,
 		`function pack(s,n){let a=[];for(let i=0,k=0;k!==n;k++,i=(i+1)&15)a[i]=s.charCodeAt(i);return a}`,

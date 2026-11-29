@@ -105,6 +105,7 @@ var plainRounds = [][2]string{
 // code.
 func TestJITPlainGoCalls(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

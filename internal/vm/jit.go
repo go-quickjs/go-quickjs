@@ -132,6 +132,13 @@ type jitTestConfig struct {
 	// finds (jitRegLevelAt), with its context's index and the code it
 	// found the level running.
 	levelFound func(r *Runtime, i int, e *jitRegEntry)
+	// osrAtCompile makes code for the loop at the check that compiles a
+	// function's code, for the frame at that check, which goes on in it
+	// at once: for tests that need one invocation's loop to run natively.
+	// Without it the frame goes on in the interpreter, and code for its
+	// loop is compiled at a later check that finds it still there
+	// (jitRegLoop).
+	osrAtCompile bool
 	// selfStrict has a context's Code that names no entry of its
 	// function's panic (jitRegCodeNamed): the package's tests' runtimes'.
 	selfStrict bool

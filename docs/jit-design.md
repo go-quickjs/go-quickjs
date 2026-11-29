@@ -2076,7 +2076,31 @@ compile headroom.
   phis at loop headers fell from 38 to 11 on DeltaBlue, 25 to 21 on
   Richards, 34 to 21 on RayTrace, 191 to 85 on NavierStokes and 150 to 46
   on Crypto, the entries a compile from 1.24-3.25 to 1.00-1.12, for 4, 1,
-  1, 10 and 9 more compiles. Then `parseInt` of what is no number a call
+  1, 10 and 9 more compiles. Measured on a Ryzen 5 3600, four placements,
+  with the JIT: in steady state the gate's five -1.7% on the spot and
+  -2.0% in the background against the base (NavierStokes -3.6% and
+  -3.8%, Richards -1.9% and -3.5%), E2's own part -1.9% and -2.0%
+  (DeltaBlue -5.5% in the background); Are We Fast Yet's Richards -3.7%
+  and -5.3%; Octane's Typescript +4.0%, Gameboy +4.0% and PdfJS +2.1% on
+  the spot, slower at every placement, -1.0%, +1.1% and 0.0% in the
+  background. First runs, fresh processes, medians of 20, on the spot:
+  Richards +13.6%, DeltaBlue +9.5%, NavierStokes +9.4%, Crypto +6.2%,
+  Typescript +2.0%, Gameboy -1.6%, PdfJS -6.1%; in the background
+  NavierStokes +9.4%, the others level to -3.7%. `-jitcompile 10`:
+  Mandreel's compiles 85 to 120, its compile work +54% (liveness +104%),
+  Gameboy's 355 to 408 (+24%), Typescript's 628 to 696 (+14%), PdfJS
+  -7%, zlib -52%. The extra compiles were code for a loop compiled at the
+  check that compiled its function's code, for a frame about to leave the
+  loop: of Mandreel's 33 such codes 30, of Gameboy's 64 61, of
+  Typescript's 63 57, and 85-97% of them entered once, while every later
+  call entered the function's code at its start; Mandreel's liveness work
+  for them equalled all its function codes'. That check now compiles the
+  function's code alone, and code for the loop only where a later check
+  finds the frame still there, as V8 raises its OSR urgency only once
+  the function is already to tier up (`TieringManager::MaybeOptimizeFrame`):
+  Mandreel's codes for loops 33 to 15 and their liveness work a third,
+  Gameboy's 64 to 56, Typescript's 63 to 9, DeltaBlue's 3 and Crypto's 7
+  to none, NavierStokes' 9 to 8. Not yet timed. Then `parseInt` of what is no number a call
   of Go that goes on, not a guard's exit: Typescript's host exits at
   call_w 218 to 7 a run on the spot, 204 to 4 in the background (`-mode
   fixed -n 3`), its exits to Go 451 to 244. Not yet timed. Projected for

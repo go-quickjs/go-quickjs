@@ -374,3 +374,59 @@ function grid(n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < 
 		t.Fatalf("grid(3000) = %q", got)
 	}
 }
+
+// TestJITRegOSRNotAtTheCompile: a function compiled at a loop's check --
+// the check of a frame that spent its budget in the loop -- is its code,
+// which its next calls enter at its start; the frame goes on in the
+// interpreter, and code for the loop is compiled for it only where a
+// later check finds it still there. short's loops are shorter than the
+// checks' interval: no code for its loop, every later call native from
+// its start. long's one call stays in its loop past the next check: code
+// for the loop, which it goes on in.
+func TestJITRegOSRNotAtTheCompile(t *testing.T) {
+	t.Parallel()
+	const src = `
+function short(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i * 3) | 0; return s }
+function long(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i * 5) | 0; return s }
+`
+	rts := regNativeRuntimes(t, src)
+	r := rts[0]
+	r.SetJITWarmUp(10, 10)
+	var got [2][2]string
+	for k, rt := range rts {
+		sf, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("short"))
+		lf, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("long"))
+		for range 400 {
+			v, err := rt.Call(sf, Undefined, []Value{Float(200)})
+			got[k][0] = regNativeShow(rt, v, err)
+		}
+		v, err := rt.Call(lf, Undefined, []Value{Float(200000)})
+		got[k][1] = regNativeShow(rt, v, err)
+	}
+	if got[0] != got[1] {
+		t.Fatalf("got %q, interpreter %q", got[0], got[1])
+	}
+	e := jitRegEntryNamedForTest(r, "short")
+	if e == nil || e.code == nil {
+		t.Fatal("short has no code")
+	}
+	if len(e.osr) != 0 {
+		t.Errorf("short has code for %d loops, want none: its frames' loops end before a second check", len(e.osr))
+	}
+	if e.life.ssaStats.entries == 0 {
+		t.Errorf("short's code never entered")
+	}
+	if l := jitRegEntryNamedForTest(r, "long"); l == nil || len(l.osr) != 1 || l.osr[0].code == nil {
+		t.Errorf("long has no code for its loop: %+v", l)
+	}
+}
+
+// jitOSRAtCompileForTest has t's runtimes make code for a loop at the check
+// that compiles its function's code, for the frame there, which goes on in
+// it at once (jitTestConfig's osrAtCompile): for a test whose one
+// invocation's loop -- f(1000) -- is to run natively, which production
+// leaves to the interpreter unless a later check finds it still looping.
+func jitOSRAtCompileForTest(t *testing.T) {
+	t.Helper()
+	jitTestSwitch(t, func(c *jitTestConfig) { c.osrAtCompile = true })
+}

@@ -56,6 +56,7 @@ function symbols() { try { return templateLoop(['a', 'b', 'c', Symbol('s')], 4) 
 // primitives, then given objects that log their conversions -- and a
 // template of one part, which no concat reads, stays a string.
 func TestJITLongConcats(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

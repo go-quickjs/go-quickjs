@@ -280,6 +280,7 @@ func jitCollectEvery() int {
 // captured (ssa.GoCells). A callback made once and given to the loop each
 // time is inlined too, the loop checking it.
 func TestJITCallbackNotMade(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

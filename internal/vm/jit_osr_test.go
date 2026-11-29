@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"strconv"
@@ -824,19 +825,29 @@ func TestJITOSRUnderStress(t *testing.T) {
 	}
 	rounds := []string{`once(5000)`, `late(3000)`, `late(3000)`, `throws(2000)`, `caller(4000)`, `thrower(100)`,
 		`nested(400)`, `again(3000)`, `carried(5000)`, `gens(3000)`, `once(7) + nested(9) + again(11)`, `late(50)`}
+	// QJS_JIT_STRESS's mixes, whose checks come every few back edges, make
+	// code for loops as production does, at a later check that finds the
+	// frame still in its loop; the defaults' checks come further apart
+	// than some of these calls' loops run, which make it at the compiling
+	// check (osrAtCompile).
 	for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}, {budget: 1}, {threshold: true, budget: 2, deopt: 2}, {threshold: true, budget: 3, miss: true}} {
-		r := jitAgreesForTestWith(t, c, osrStressSetup, rounds...)
-		if r.jit.osrLearned == 0 || r.jit.guards == 0 {
-			t.Errorf("%+v: %d codes compiled for a loop, %d guards failed: want both", c, r.jit.osrLearned, r.jit.guards)
-		}
-		if c != (jitStressConfig{}) {
-			continue
-		}
-		for _, name := range []string{"once", "throws", "nested", "again", "carried"} {
-			if e := regEntryNamedForTest(r, name); e == nil || !slices.ContainsFunc(e.osr, func(o *jitRegEntry) bool { return o.code != nil }) {
-				t.Errorf("%s: no code compiled for its loop: %+v", name, e)
+		t.Run(fmt.Sprintf("%+v", c), func(t *testing.T) {
+			if c == (jitStressConfig{}) {
+				jitOSRAtCompileForTest(t)
 			}
-		}
+			r := jitAgreesForTestWith(t, c, osrStressSetup, rounds...)
+			if r.jit.osrLearned == 0 || r.jit.guards == 0 {
+				t.Errorf("%+v: %d codes compiled for a loop, %d guards failed: want both", c, r.jit.osrLearned, r.jit.guards)
+			}
+			if c != (jitStressConfig{}) {
+				return
+			}
+			for _, name := range []string{"once", "throws", "nested", "again", "carried"} {
+				if e := regEntryNamedForTest(r, name); e == nil || !slices.ContainsFunc(e.osr, func(o *jitRegEntry) bool { return o.code != nil }) {
+					t.Errorf("%s: no code compiled for its loop: %+v", name, e)
+				}
+			}
+		})
 	}
 }
 

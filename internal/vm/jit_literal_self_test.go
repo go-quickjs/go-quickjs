@@ -4,8 +4,11 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // literalSelfSetup builds, in a loop, values each of which holds the one
@@ -161,36 +164,55 @@ func TestJITLiteralHoldsWhatItReplaces(t *testing.T) {
 					}
 				}
 			})
-			t.Run("defaults", func(t *testing.T) {
-				// As a program meets it: 5,000 calls of a chain of 3, then
-				// one of 1,000.
-				r := jitRuntimeForTest(t, Config{JIT: true})
-				jitDefaultsForTest(r)
-				if _, err := r.Run(compileForTest(t, literalSelfSetup)); err != nil {
-					t.Fatal(err)
-				}
-				for _, c := range literalSelfCases {
-					if c.at == "" {
-						continue
+			// As a program meets it: 5,000 calls of a chain of 3, then one
+			// of 1,000. Each function runs its own code, many's call of them
+			// inlining none (own), and inlined in many's code, which
+			// inlines each target its call meets (inlined): there each runs
+			// natively in its own code or in code that inlines it.
+			for _, inline := range []bool{false, true} {
+				t.Run(map[bool]string{false: "defaults/own", true: "defaults/inlined"}[inline], func(t *testing.T) {
+					if !inline {
+						jitTestSwitch(t, func(jc *jitTestConfig) {
+							jc.noInline = func(fn *bytecode.Function) bool {
+								return slices.ContainsFunc(literalSelfCases, func(c struct{ name, at string }) bool { return c.name == fn.Name })
+							}
+						})
 					}
-					src := "many(" + c.name + ", " + c.at + ", 5000, 3)"
-					if got, want := literalSelfRun(t, r, src), literalSelfWant(c.name, 3)+"; 0 differ"; got != want {
-						t.Errorf("%s: %s, want %s", src, got, want)
+					r := jitRuntimeForTest(t, Config{JIT: true})
+					jitDefaultsForTest(r)
+					if _, err := r.Run(compileForTest(t, literalSelfSetup)); err != nil {
+						t.Fatal(err)
 					}
-					if got, want := literalSelfRun(t, r, literalSelfWalk(c.name, c.at, 1000)), literalSelfWant(c.name, 1000); got != want {
-						t.Errorf("%s(1000): %s, want %s", c.name, got, want)
+					for _, c := range literalSelfCases {
+						if c.at == "" {
+							continue
+						}
+						src := "many(" + c.name + ", " + c.at + ", 5000, 3)"
+						if got, want := literalSelfRun(t, r, src), literalSelfWant(c.name, 3)+"; 0 differ"; got != want {
+							t.Errorf("%s: %s, want %s", src, got, want)
+						}
+						if got, want := literalSelfRun(t, r, literalSelfWalk(c.name, c.at, 1000)), literalSelfWant(c.name, 1000); got != want {
+							t.Errorf("%s(1000): %s, want %s", c.name, got, want)
+						}
+						if inline && !jitInlinedAnywhereForTest(r, c.name) {
+							// Not inlined in many's code as it is now: its own.
+							jitNativeForTest(t, r, c.name)
+						}
 					}
-				}
-				for _, run := range []struct{ d, n int }{{3, 5000}, {1000, 20}} {
-					src := fmt.Sprintf("(() => { let s, bad = 0; for (let k = 0; k < %d; k++) { const w = %s; if (k === 0) s = w; else if (w !== s) bad++ } return s + '; ' + bad + ' differ' })()", run.n, literalSelfWalk("wrapGen", "", run.d))
-					if got, want := literalSelfRun(t, r, src), literalSelfWant("wrapGen", run.d)+"; 0 differ"; got != want {
-						t.Errorf("wrapGen(%d) %d times: %s, want %s", run.d, run.n, got, want)
+					for _, run := range []struct{ d, n int }{{3, 5000}, {1000, 20}} {
+						src := fmt.Sprintf("(() => { let s, bad = 0; for (let k = 0; k < %d; k++) { const w = %s; if (k === 0) s = w; else if (w !== s) bad++ } return s + '; ' + bad + ' differ' })()", run.n, literalSelfWalk("wrapGen", "", run.d))
+						if got, want := literalSelfRun(t, r, src), literalSelfWant("wrapGen", run.d)+"; 0 differ"; got != want {
+							t.Errorf("wrapGen(%d) %d times: %s, want %s", run.d, run.n, got, want)
+						}
 					}
-				}
-				for _, c := range literalSelfCases {
-					jitNativeForTest(t, r, c.name)
-				}
-			})
+					for _, c := range literalSelfCases {
+						if inline && (c.at != "" || jitInlinedAnywhereForTest(r, c.name)) {
+							continue
+						}
+						jitNativeForTest(t, r, c.name)
+					}
+				})
+			}
 		})
 	}
 }
@@ -203,4 +225,18 @@ func literalSelfRun(t *testing.T, r *Runtime, src string) string {
 		t.Fatalf("%s: %v", src, err)
 	}
 	return v.String().Go()
+}
+
+// jitInlinedAnywhereForTest reports whether some code of r's register
+// cache inlines the global function name (jitCodeView's inlined).
+func jitInlinedAnywhereForTest(r *Runtime, name string) bool {
+	if r.jit == nil {
+		return false
+	}
+	for _, e := range r.jit.regCache {
+		if e.code != nil && e.keep != nil && slices.ContainsFunc(e.keep.inlined, func(cl *closure) bool { return cl.fn.Name == name }) {
+			return true
+		}
+	}
+	return false
 }

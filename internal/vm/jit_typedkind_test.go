@@ -113,6 +113,7 @@ func typedKindCells(t *testing.T, r *Runtime, name string) (kinds uint64, sites 
 // left native code at their first typed array and been compiled again for
 // it.
 func TestJITTypedKinds(t *testing.T) {
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -207,6 +208,7 @@ func TestJITTypedKindsWant(t *testing.T) {
 // every answer the interpreter's.
 func TestJITTypedUpvalues(t *testing.T) {
 	t.Parallel()
+	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
