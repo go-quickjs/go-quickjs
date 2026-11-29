@@ -196,6 +196,10 @@ func TestJITReportCountsEachBenchmark(t *testing.T) {
 		}
 	}
 	_, third, _ := strings.Cut(string(report), "three\n")
+	// Past the tier's lines (reportGoroutineTimes), the counters'.
+	for strings.HasPrefix(third, "  jit tier: ") {
+		_, third, _ = strings.Cut(third, "\n")
+	}
 	want := fmt.Sprintf("  jit: %d compiled, %d compiled again, %d entries, %d guard failures, %d exits to Go, %d finished in the interpreter\n",
 		own.Compiled, own.Reoptimized, own.Entries, own.Guards, own.Hosts, own.Interpreted)
 	if !strings.HasPrefix(third, want) {

@@ -246,6 +246,13 @@ type JITGoroutineTimes struct {
 	// ProgramsAgain counts the snapshots gathered of no program that
 	// asked of it after all (jitRegSnapshotOf), asked again of it.
 	ProgramsAgain int
+	// QueuedFunction and QueuedLoop are the time the compiles in the
+	// background installed waited from their hand-over to their worker's
+	// start, of a function's code and of code for a loop, QueuedFunctions
+	// and QueuedLoops how many; QueuedTakenBack that of those taken back,
+	// from the hand-over to the take-back (TakeBacks of them).
+	QueuedFunction, QueuedLoop, QueuedTakenBack time.Duration
+	QueuedFunctions, QueuedLoops                int
 }
 
 // jitCompileClock is the runtime's JITCompileClock: the host's, or what a

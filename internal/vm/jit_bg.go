@@ -41,6 +41,12 @@ type jitRegJob struct {
 	key    jitKey
 	realm  *Realm
 	callee bool
+	// clock is the runtime's JITCompileClock where it was set when j was
+	// handed over, at submitted, and began when its worker began it: the
+	// wait in the queue, which its install counts (JITGoroutineTimes's
+	// Queued).
+	clock            func() time.Duration
+	submitted, began time.Duration
 	// deopts is the function's deoptimizations when it was prepared: a
 	// compile its function deoptimized since is thrown away, what that
 	// taught asked for anew. asks is its marks to be compiled again for
@@ -229,6 +235,9 @@ func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 		}
 	}
 	s.bgSubmitted++
+	if j.clock = r.jitCompileClock(); j.clock != nil {
+		j.submitted = j.clock()
+	}
 	j.seen = -1
 	// Under QJS_JIT_STRESS's takeback, no worker is given a compile its
 	// function waits for in the interpreter, which it takes back
@@ -319,6 +328,9 @@ func (j *jitRegJob) run() {
 		return
 	}
 	defer close(j.done)
+	if j.clock != nil {
+		j.began = j.clock()
+	}
 	j.workRecovering()
 	if !j.state.CompareAndSwap(jitJobWorking, jitJobDone) {
 		j.letGo()
@@ -464,6 +476,9 @@ func (r *Runtime) jitRegTakeBack(j *jitRegJob) bool {
 	s.compileBegin()
 	if clock := r.jitCompileClock(); clock != nil && !s.timingGoroutine {
 		from := clock()
+		if j.clock != nil {
+			s.goroutineTimes.QueuedTakenBack += from - j.submitted
+		}
 		j.workRecovering()
 		s.goroutineTimes.TakenBack += clock() - from
 		s.goroutineTimes.TakeBacks++
@@ -519,6 +534,16 @@ func (r *Runtime) jitRegDrainJobs(stress bool, k int) {
 			// compiles the install makes among it.
 			s.timingGoroutine = true
 			from, hooks := clock(), s.hookTime
+			if j.clock != nil && j.began != 0 {
+				t := &s.goroutineTimes
+				if j.osrAt != 0 {
+					t.QueuedLoop += j.began - j.submitted
+					t.QueuedLoops++
+				} else {
+					t.QueuedFunction += j.began - j.submitted
+					t.QueuedFunctions++
+				}
+			}
 			r.jitRegInstall(j)
 			s.goroutineTimes.Installed += clock() - from - (s.hookTime - hooks)
 			s.goroutineTimes.Installs++

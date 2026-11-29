@@ -85,6 +85,11 @@ func reportStart(r runtimeOf) {
 	if *jitTierFlag != "" && vm.JITTierHook == nil {
 		startTierTrace(*jitTierFlag)
 	}
+	if *jitReportFlag && vm.JITCompileClock == nil {
+		// The runtime goroutine's part of the compiles, which the report
+		// prints (reportGoroutineTimes), timed without the tier trace too.
+		vm.JITCompileClock = v8bench.Clock
+	}
 	if *jitHeldFlag && vm.JITCompileRepeat == 0 {
 		// Held for the first runtime: the arm64 compiles are its repeats.
 		debug.SetGCPercent(-1)
@@ -370,6 +375,10 @@ func (r runtimeOf) Report(name string) {
 	if !*jitReportFlag {
 		return
 	}
+	if vm.JITTierHook == nil {
+		// Without -jittier, which prints them with its counts.
+		reportGoroutineTimes(r)
+	}
 	v := hostaccess.VM(r.rt)
 	st := v.JITStats()
 	if was := jitReport.stats; jitReport.rt.Value() != v || st.Compiled < was.Compiled || st.Entries < was.Entries {
@@ -629,9 +638,33 @@ func startTierTrace(path string) {
 	}
 }
 
+// reportGoroutineTimes prints, for -jittier or -jitreport, the runtime
+// goroutine's part of the compiles since the last benchmark
+// (vm.JITGoroutineTimes): what it spent on them, the background queue's
+// waits by kind of job and the code taken back, and the background's
+// callees.
+func reportGoroutineTimes(r runtimeOf) {
+	gt := hostaccess.VM(r.rt).TakeJITGoroutineTimes()
+	ms := func(t time.Duration) float64 { return float64(t.Microseconds()) / 1e3 }
+	each := func(t time.Duration, n int) float64 {
+		if n == 0 {
+			return 0
+		}
+		return float64(t.Microseconds()) / float64(n)
+	}
+	fmt.Printf("  jit tier: the runtime goroutine's part: %d compiles on the spot %.1f ms (%.0f us each); in the background %d prepared %.1f ms (%.0f us each), %d installed %.1f ms (%.0f us each), %d taken back %.1f ms, %d derived there when thrown away\n",
+		gt.Spots, ms(gt.Spot), each(gt.Spot, gt.Spots), gt.Prepares, ms(gt.Prepared), each(gt.Prepared, gt.Prepares),
+		gt.Installs, ms(gt.Installed), each(gt.Installed, gt.Installs), gt.TakeBacks, ms(gt.TakenBack), gt.FinishDerives)
+	fmt.Printf("  jit tier: the background's queue, from the hand-over to the worker's start: %d functions' code %.1f ms (%.0f us each), %d loops' code %.1f ms (%.0f us each); %d taken back after %.1f ms (%.0f us each)\n",
+		gt.QueuedFunctions, ms(gt.QueuedFunction), each(gt.QueuedFunction, gt.QueuedFunctions), gt.QueuedLoops, ms(gt.QueuedLoop), each(gt.QueuedLoop, gt.QueuedLoops),
+		gt.TakeBacks, ms(gt.QueuedTakenBack), each(gt.QueuedTakenBack, gt.TakeBacks))
+	fmt.Printf("  jit tier: the background's callees: %d gathered, %d taken, %d untaken whose learning the gather changed, %d asked anew on the goroutine; %d compiles missed one; inline sites asked on the goroutine: %d forwarder, %d parked, %d typed, %d sites, %d callees late\n",
+		gt.GatheredCallees, gt.TakenCallees, gt.UntakenLearned, gt.NodesAskedAnew, gt.CalleeMisses, gt.EagerForwarders, gt.EagerParked, gt.EagerTyped, gt.EagerSites, gt.EagerLate)
+}
+
 // reportTier prints, for -jittier, the compiles and deoptimizations since
 // the last benchmark, by reason, and the runtime goroutine's part of the
-// compiles (vm.JITGoroutineTimes).
+// compiles (reportGoroutineTimes).
 func reportTier(r runtimeOf) {
 	if vm.JITTierHook == nil || tierCounts.compiles == nil {
 		return
@@ -649,19 +682,7 @@ func reportTier(r runtimeOf) {
 	d, ds := line(tierCounts.deopts)
 	fmt.Printf("  jit tier: %d compiles:%s\n", n, cs)
 	fmt.Printf("  jit tier: %d deoptimizations, %d of code younger than %d invocations:%s\n", d, tierCounts.early, tierEarly, ds)
-	gt := hostaccess.VM(r.rt).TakeJITGoroutineTimes()
-	ms := func(t time.Duration) float64 { return float64(t.Microseconds()) / 1e3 }
-	each := func(t time.Duration, n int) float64 {
-		if n == 0 {
-			return 0
-		}
-		return float64(t.Microseconds()) / float64(n)
-	}
-	fmt.Printf("  jit tier: the runtime goroutine's part: %d compiles on the spot %.1f ms (%.0f us each); in the background %d prepared %.1f ms (%.0f us each), %d installed %.1f ms (%.0f us each), %d taken back %.1f ms, %d derived there when thrown away\n",
-		gt.Spots, ms(gt.Spot), each(gt.Spot, gt.Spots), gt.Prepares, ms(gt.Prepared), each(gt.Prepared, gt.Prepares),
-		gt.Installs, ms(gt.Installed), each(gt.Installed, gt.Installs), gt.TakeBacks, ms(gt.TakenBack), gt.FinishDerives)
-	fmt.Printf("  jit tier: the background's callees: %d gathered, %d taken, %d untaken whose learning the gather changed, %d asked anew on the goroutine; %d compiles missed one; inline sites asked on the goroutine: %d forwarder, %d parked, %d typed, %d sites, %d callees late\n",
-		gt.GatheredCallees, gt.TakenCallees, gt.UntakenLearned, gt.NodesAskedAnew, gt.CalleeMisses, gt.EagerForwarders, gt.EagerParked, gt.EagerTyped, gt.EagerSites, gt.EagerLate)
+	reportGoroutineTimes(r)
 	most := func(m map[string]int) (string, int) {
 		k, n := "", 0
 		for _, x := range slices.Sorted(maps.Keys(m)) {
