@@ -5902,10 +5902,8 @@ type inlineAsked struct {
 	// given says the site is a closure the root makes, called where a
 	// callee calls what it is given (givenSite).
 	given bool
-	// loops is how many of the root's loops hold the PC (loopNesting);
-	// end, at a loop's header, is one past its furthest back edge, and
-	// ends how many loops end at the PC.
-	loops, end, ends int32
+	// loops is how many of the root's loops hold the PC (loopNesting).
+	loops int32
 	// freq is how often the call is made for each invocation of the
 	// function, where known (siteFrequency).
 	freq  float64
@@ -6077,9 +6075,9 @@ func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool
 }
 
 // inlineCandidate is a call the plan may inline, waiting in its queue
-// (inlineQueue): the root's call at pc (parent nil), asked in plan's
-// table, or, at pc in parent, an inlined callee's, made natively from its
-// frame until taken (frameCall), asked as k. freq is how often it is made
+// (inlineQueue): the root's call at pc (parent nil), or, at pc in parent,
+// an inlined callee's, made natively from its frame until taken
+// (frameCall), each asked as k. freq is how often it is made
 // for each invocation of the root (callFrequency), size its callee's
 // (inlineAsked's totalSize), small whether it is inlined whatever the
 // budget has spent (smallCandidate), loops how many loops hold it, its
@@ -6205,13 +6203,13 @@ func (q *inlineQueue) drop(n int) {
 }
 
 // inlineQueued inlines the queue's candidates, best first, until none is
-// left: the root's calls, asked as asked has them, and the calls of the
+// left: the root's calls and the calls of the
 // callees inlined, each in its caller's frame; each callee inlined offers
 // its frame's calls (planCall), which join the queue. A root's call not
 // inlined is made natively or by Go, as the plan decides after; a
 // callee's, natively from its caller's frame, as planned when it was
 // offered.
-func (b *builder) inlineQueued(asked []inlineAsked, total *inlineBudget) {
+func (b *builder) inlineQueued(total *inlineBudget) {
 	q := &b.queue
 	for {
 		for i := range q.pend {
@@ -6227,9 +6225,10 @@ func (b *builder) inlineQueued(asked []inlineAsked, total *inlineBudget) {
 			continue
 		}
 		pc := int(q.cands[at].pc)
-		k := &asked[pc]
+		// Inlining can grow the queue: keep the answer off its backing array.
+		k := q.cands[at].k
 		inlined := len(b.f.Inlined)
-		fr, ok := b.inlineSiteAt(pc, total, k)
+		fr, ok := b.inlineSiteAt(pc, total, &k)
 		if pc0, called := b.called[pc]; ok && called {
 			fr.given, fr.givenPC0 = true, pc0
 		}
@@ -6273,21 +6272,25 @@ func (b *builder) inlineCandidate(at int32, total *inlineBudget) {
 	}
 }
 
-// loopNesting has asked, by PC, how many of p's loops hold each PC, and
+// inlineNesting holds a PC's loop count and, at a header, one past its
+// furthest back edge; ends counts the loops ending at the PC.
+type inlineNesting struct{ loops, end, ends int32 }
+
+// loopNesting has nesting, by PC, how many of p's loops hold each PC, and
 // returns the most: a loop is a header, which a backward branch or jump
 // goes to, and the code from it to the furthest such branch.
-func loopNesting(p *ir.Program, asked []inlineAsked) int {
+func loopNesting(p *ir.Program, nesting []inlineNesting) int {
 	for pc, in := range p.Code {
 		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc && reachable(p, pc) {
-			asked[in.Target].end = max(asked[in.Target].end, int32(pc+1))
+			nesting[in.Target].end = max(nesting[in.Target].end, int32(pc+1))
 		}
 	}
 	open, most := int32(0), int32(0)
-	for pc := range asked {
-		k := &asked[pc]
+	for pc := range nesting {
+		k := &nesting[pc]
 		if k.end != 0 {
 			open++
-			asked[k.end-1].ends++
+			nesting[k.end-1].ends++
 		}
 		k.loops = open
 		most = max(most, open)
@@ -8091,24 +8094,23 @@ func (b *builder) plan() error {
 	// had taken the bounds once callees reading globals and making
 	// constructions of their own could be inlined, and RayTrace's
 	// constructions of its colors and intersections were made by Go. By
-	// PC, from the workspace's scratch,
-	// taken while planning: an InlineSite a PC, made afresh at each
-	// compile, had been a fifth of what Typescript's compiles allocated.
+	// PC, from the workspace's scratch. Only loop counts are by PC;
+	// the feedback answers live on the queue's call candidates.
 	sc := b.f.scr()
-	asked := idTable(sc.asked, len(p.Code))
-	sc.asked = nil
+	nesting := idTable(sc.nesting, len(p.Code))
+	sc.nesting = nesting
 	b.queue.start(sc)
-	defer func() { clear(asked); sc.asked = asked[:0]; b.queue.done(sc) }()
-	loopNesting(p, asked)
+	defer b.queue.done(sc)
+	loopNesting(p, nesting)
 	for pc := range p.Code {
 		if !reachable(p, pc) || b.inlined[pc] != nil {
 			continue
 		}
-		k := &asked[pc]
 		_, isAccessor := b.accessor(pc)
 		if p.Code[pc].Op != ir.Host && !isAccessor {
 			continue
 		}
+		k := inlineAsked{loops: nesting[pc].loops}
 		if k.freq, k.known = b.siteFrequency(pc); k.known && k.freq < minInliningFrequency {
 			// Made too seldom to inline whatever the feedback would
 			// inline (inlineSiteAt): not asked.
@@ -8127,10 +8129,10 @@ func (b *builder) plan() error {
 			continue
 		}
 		k.size = int32(k.totalSize(b.accessor(pc)))
-		b.queue.push(inlineCandidate{pc: int32(pc), loops: k.loops, small: b.smallCandidate(k, pc, &total),
+		b.queue.push(inlineCandidate{pc: int32(pc), k: k, loops: k.loops, small: b.smallCandidate(&k, pc, &total),
 			construct: k.ok && k.site.Construct, freq: k.frequency(), size: k.size})
 	}
-	b.inlineQueued(asked, &total)
+	b.inlineQueued(&total)
 	b.unmakeCalled()
 	// What the build inlines, which a build inlining the function prices
 	// it with (InlineSite's Inlined).
@@ -8218,7 +8220,7 @@ func (b *builder) plan() error {
 					b.f.Loops, b.f.LoopsEnd = true, b.nslots
 					planned := b.planCallback(pc, &fp, &total)
 					// What the callback's frame offers the queue (inlineQueued).
-					b.inlineQueued(nil, &total)
+					b.inlineQueued(&total)
 					if site.Kind&abi.LoopKindMask == abi.LoopSort && !planned {
 						// A sort is made natively with its comparator
 						// inlined, or not at all: the call is Go's.

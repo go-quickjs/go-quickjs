@@ -53,6 +53,36 @@ func TestWorkspaceMetadata(t *testing.T) {
 	}
 }
 
+// A long body with no calls needs loop counts by PC, but no inlining
+// candidates or feedback records. Reusing the workspace clears the counts.
+func TestInlinePlanScratch(t *testing.T) {
+	var w Workspace
+	for _, src := range []string{
+		`function f(n){let s=0;for(let i=0;i<n;i++){` + strings.Repeat(`s+=i;`, 400) + `}return s}`,
+		`function f(n){return n+1}`,
+	} {
+		fn := compiledFunctionForTest(t, src)
+		p, err := jitcompile.LowerReg(fn.RegCode(), fn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BuildIn(&w, p, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.scratch.nesting) != len(p.Code) || cap(w.scratch.cands) != 0 {
+			t.Fatalf("%d instructions: %d loop records, room for %d candidates", len(p.Code), len(w.scratch.nesting), cap(w.scratch.cands))
+		}
+		if !looping(p) {
+			for pc, n := range w.scratch.nesting {
+				if n != (inlineNesting{}) {
+					t.Fatalf("PC %d kept a previous compile's nesting: %+v", pc, n)
+				}
+			}
+		}
+		w.Rewind()
+	}
+}
+
 // A workspace outlives its compile in the process's pool, so the tables that
 // hold what points into a compile's frames, and through them into its
 // runtime, are emptied with the rest. A rewind clears them only as far as
