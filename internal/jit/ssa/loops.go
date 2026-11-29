@@ -2,7 +2,7 @@ package ssa
 
 // Loops and what they do.
 //
-// A loop is a header (Block's LoopHeader) and its body: the blocks that
+// A loop is a header, a block a back edge goes to, and its body: the blocks that
 // reach one of its back edges' sources without passing the header. The
 // loops of a function nest -- a loop's header is in its parent's body --
 // and loopForest finds them in one pass over the headers, innermost first:
@@ -55,7 +55,7 @@ func (lf *loopForest) build(f *Func, dom *domTree) {
 	lf.header, lf.parent, lf.irreducible, lf.up = lf.header[:0], lf.parent[:0], lf.irreducible[:0], lf.up[:0]
 	for id := n - 1; id >= 0; id-- {
 		h := f.Blocks[id]
-		if !h.LoopHeader || dom.idom[id] == -2 {
+		if dom.idom[id] == -2 || !hasBackedge(dom, h) {
 			continue
 		}
 		l := int32(len(lf.header))
@@ -72,7 +72,7 @@ func (lf *loopForest) build(f *Func, dom *domTree) {
 		lf.of[id] = l + 1
 		work := lf.work[:0]
 		for i, p := range h.Preds {
-			if i < len(h.Backedge) && h.Backedge[i] {
+			if backEdge(dom, h, i) {
 				work = append(work, p)
 			}
 		}
@@ -92,7 +92,7 @@ func (lf *loopForest) build(f *Func, dom *domTree) {
 				lf.parent[inner], lf.up[inner] = l+1, l+1
 				ih := f.Blocks[lf.header[inner]]
 				for i, p := range ih.Preds {
-					if i >= len(ih.Backedge) || !ih.Backedge[i] {
+					if !backEdge(dom, ih, i) {
 						work = append(work, p)
 					}
 				}
@@ -107,6 +107,26 @@ func (lf *loopForest) build(f *Func, dom *domTree) {
 		}
 		lf.work = work[:0]
 	}
+}
+
+// backEdge reports whether h's i'th predecessor's edge is a back edge:
+// one from a block h dominates, that runs. The builder's marks (Block's
+// Backedge) are by PC, and may name a forward edge a loop's; an edge from
+// an entry block, made after the blocks it enters, comes after its target
+// in the blocks' order without closing a loop.
+func backEdge(dom *domTree, h *Block, i int) bool {
+	p := h.Preds[i]
+	return dom.idom[p.ID] != -2 && dom.dominates(h, p)
+}
+
+// hasBackedge reports whether a back edge goes to h.
+func hasBackedge(dom *domTree, h *Block) bool {
+	for i := range h.Preds {
+		if backEdge(dom, h, i) {
+			return true
+		}
+	}
+	return false
 }
 
 // outer is the outermost loop loop l is known to be in, l itself if none:

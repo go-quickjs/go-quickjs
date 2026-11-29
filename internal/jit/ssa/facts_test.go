@@ -350,51 +350,39 @@ func TestFactsLoops(t *testing.T) {
 	})
 }
 
-// A back edge from a block its header does not dominate makes a loop the
-// forest calls irreducible, whose summary kills everything.
+// An edge the builder marked a loop's (Block's Backedge) from the block
+// before its target in the blocks' order is a forward edge: the target
+// is no loop's header, and knows what the block before it ends knowing.
+func TestFactsMarkedForward(t *testing.T) {
+	c := newFactsCase(t, 3, [2]int{0, 1}, [2]int{1, 2})
+	c.blocks[1].LoopHeader, c.blocks[1].Backedge[0] = true, true
+	o := c.obj(0)
+	c.read(0, o, shape1, false)
+	c.call(1, GoCall)
+	c.read(1, o, shape1, false)
+	c.read(1, o, shape1, true)
+	c.read(2, o, shape1, true)
+	c.check()
+}
+
+// A cycle entered at two blocks closes with no back edge -- neither
+// dominates the other -- and is no loop of the forest's: the walk, which
+// meets a predecessor at the first it enters before entering it, knows
+// nothing there.
 func TestFactsIrreducible(t *testing.T) {
-	// 0 -> 1, 0 -> 2 -> 3 (header) -> 4 -> 3, 1 -> 4: 4 is entered from 1
-	// as well as from the header.
+	// 0 -> 1, 0 -> 2 -> 3 -> 4 -> 3, 1 -> 4: 3 and 4 each enter the other.
 	c := newFactsCase(t, 5, [2]int{0, 1}, [2]int{0, 2}, [2]int{2, 3}, [2]int{3, 4}, [2]int{4, 3}, [2]int{1, 4})
 	o := c.obj(0)
 	c.read(0, o, shape1, false)
+	c.read(0, o, shape1, true)
+	c.read(2, o, shape1, true)
 	c.read(3, o, shape1, false)
 	c.check()
 	var lf loopForest
 	lf.build(c.f, dominators(c.f))
-	if len(lf.irreducible) != 1 || !lf.irreducible[0] {
-		t.Errorf("irreducible %v, want [true]", lf.irreducible)
+	if len(lf.header) != 0 {
+		t.Errorf("loops at %v, want none", lf.header)
 	}
-}
-
-// What the walk knows at a block entered from Go -- the code's start, a
-// loop's for on-stack replacement, a handler's -- is nothing, and at a
-// block that one enters as well as code that runs before it, nothing too.
-func TestFactsEntries(t *testing.T) {
-	t.Run("handler", func(t *testing.T) {
-		// 0 -> 1 -> 3; 2, a handler's entry, -> 3.
-		c := newFactsCase(t, 4, [2]int{0, 1}, [2]int{1, 3}, [2]int{2, 3})
-		c.f.Entries = append(c.f.Entries, Entry{Block: c.blocks[2]})
-		o := c.obj(0)
-		c.read(0, o, shape1, false)
-		c.read(1, o, shape1, true)
-		c.read(3, o, shape1, false)
-		c.check()
-	})
-	t.Run("on-stack replacement", func(t *testing.T) {
-		// 0, the header's entry, -> 1 (header) -> 2 -> 1; 1 -> 3: the
-		// code compiled for a loop, entered at its header alone.
-		c := newFactsCase(t, 4, [2]int{0, 1}, [2]int{1, 2}, [2]int{2, 1}, [2]int{1, 3})
-		c.f.Entries[0].OSR = true
-		o, p := c.obj(0), c.obj(0)
-		c.read(1, o, shape1, false)
-		c.read(2, o, shape1, true)
-		c.read(2, p, shape2, false)
-		c.add(2, c.obj(2), shape3, shape1)
-		c.read(3, o, shape1, true)
-		c.read(3, p, shape2, false)
-		c.check()
-	})
 }
 
 // The loop forest: each block's innermost loop, the loops' parents, and

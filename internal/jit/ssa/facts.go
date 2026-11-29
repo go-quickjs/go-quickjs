@@ -118,7 +118,9 @@ type factScratch struct {
 	// ID, the merge whose chains walked it last; meets, by block ID, its
 	// forward predecessors that run.
 	stamp, visit, meets []int32
-	epoch               int32
+	// entered is, by block ID, 1 once the walk has entered the block.
+	entered []int32
+	epoch   int32
 	// groupHead is, by block ID, one past the index of a merge's first
 	// group (factGroup); seen and seenAt, by value ID, a stamp and an
 	// index or a shape of the walk's dedup.
@@ -263,13 +265,14 @@ func knownFacts(f *Func, dom *domTree) {
 	k.meets = growInt32(k.meets, n)
 	k.visit = growInt32(k.visit, n)
 	k.groupHead = growInt32(k.groupHead, n)
+	k.entered = growInt32(k.entered, n)
 	for _, b := range f.Blocks {
 		if dom.idom[b.ID] < 0 {
 			continue
 		}
 		k.epoch++
 		for i, p := range b.Preds {
-			if i < len(b.Backedge) && b.Backedge[i] || dom.idom[p.ID] == -2 || k.visit[p.ID] == k.epoch {
+			if backEdge(dom, b, i) || dom.idom[p.ID] == -2 || k.visit[p.ID] == k.epoch {
 				continue
 			}
 			k.visit[p.ID] = k.epoch
@@ -324,10 +327,12 @@ func knownFacts(f *Func, dom *domTree) {
 // holding what its dominator ended knowing: the kills of the paths to it
 // from there are made, and a merge's predecessors' facts met.
 func (k *factScratch) enter(f *Func, dom *domTree, b *Block) {
+	k.entered[b.ID] = 1
 	k.regionAt[2*b.ID] = int32(len(k.region))
 	k.regionAt[2*b.ID+1] = int32(len(k.region))
 	d := dom.idom[b.ID]
-	if d < 0 || k.meets[b.ID] <= 1 && !b.LoopHeader {
+	header := hasBackedge(dom, b)
+	if d < 0 || k.meets[b.ID] <= 1 && !header {
 		return
 	}
 	k.epoch++
@@ -343,7 +348,7 @@ func (k *factScratch) enter(f *Func, dom *domTree, b *Block) {
 	// The union of the paths' kills: each predecessor's dominator chain
 	// up to d, each block of them once.
 	for i, p := range b.Preds {
-		if i < len(b.Backedge) && b.Backedge[i] || dom.idom[p.ID] == -2 {
+		if backEdge(dom, b, i) || dom.idom[p.ID] == -2 {
 			continue
 		}
 		for x := p.ID; x != d; x = dom.idom[x] {
@@ -353,6 +358,12 @@ func (k *factScratch) enter(f *Func, dom *domTree, b *Block) {
 				break
 			}
 			if k.visit[x] == ep {
+				break
+			}
+			if k.entered[x] == 0 {
+				// A block the walk has not entered, its own paths' kills not
+				// found yet: a cycle no back edge closes.
+				add(memoryClass)
 				break
 			}
 			k.visit[x] = ep
@@ -379,7 +390,7 @@ func (k *factScratch) enter(f *Func, dom *domTree, b *Block) {
 		}
 	}
 	k.cands = k.cands[:0]
-	if b.LoopHeader {
+	if header {
 		// The body's kills, once the facts the loop is entered with are
 		// set: what the loop does not kill holds at its header.
 		if l := k.loops.loopOf(b.ID); l >= 0 && int(k.loops.header[l]) == b.ID {
@@ -426,7 +437,7 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 	// Every predecessor but d gave a group; d's ends with what it knew.
 	direct := false
 	for i, p := range b.Preds {
-		if p.ID == d && (i >= len(b.Backedge) || !b.Backedge[i]) {
+		if p.ID == d && !backEdge(dom, b, i) {
 			direct = true
 		}
 	}
@@ -494,7 +505,7 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 		}
 		back := false
 		for i, p := range s.Preds {
-			if p == b && i < len(s.Backedge) && s.Backedge[i] {
+			if p == b && backEdge(dom, s, i) {
 				back = true
 			}
 		}

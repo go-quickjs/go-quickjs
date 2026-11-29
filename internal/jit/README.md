@@ -1890,10 +1890,11 @@ predecessors established and ends with, met by intersection: exactly for
 an arm whose dominator is the merge's, by its own block's facts for a
 deeper one. A loop's header knows what the loop is entered with less what
 its body may kill, the loop's effects summary (`ssa/loops.go`: the loops
-nested by one walk back from each header's back edges, innermost first,
-each loop's kill classes its blocks' and its inner loops'), so an object
-the loop does not touch is checked once before it; a loop entered other
-than at its header kills everything. Each merge walks its predecessors'
+nested by one walk back from each header's back edges -- edges from a
+block the header dominates, whatever the builder marked by PC --
+innermost first, each loop's kill classes its blocks' and its inner
+loops'), so an object the loop does not touch is checked once before it;
+a cycle no back edge closes kills everything where the walk meets it. Each merge walks its predecessors'
 dominator chains up to its own dominator once, so the walk is linear in
 the function but for the merges around a block, as many as nest.
 
