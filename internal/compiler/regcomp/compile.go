@@ -4644,6 +4644,7 @@ func (g *gen) closureConst(k, d int) {
 func (g *gen) finish() *bytecode.RegCode {
 	g.reuseSites()
 	g.markSole()
+	g.trailingRet()
 	// Each instruction's position, an entry where it changes; and past the
 	// code, the position of each error an instruction places apart from
 	// its own (storeAt), whose pc its Aux holds.
@@ -4723,6 +4724,74 @@ func (g *gen) finish() *bytecode.RegCode {
 		return nil
 	}
 	return rc
+}
+
+// trailingRet gives code with a loop whose every ret returns a register a
+// closure captures one ret more, past its end, which nothing jumps to: of
+// a register no closure captures, a temporary the code has where one is
+// free, else one more. Native code entered at a loop's header by
+// on-stack replacement, which returns, has the interpreter end the frame
+// at such a ret, the value written to its register (the VM's findReturns):
+// a captured register's written so would change what the closure sees,
+// and code with no other ret was never entered at its loops. The ret
+// takes the position of the instruction before it, so that it adds no
+// entry to the line table and has no statement of its own.
+func (g *gen) trailingRet() {
+	if len(g.backLive) == 0 || len(g.code) == 0 {
+		return
+	}
+	captured := map[int]bool{}
+	for _, w := range g.code {
+		if w.Op() != bytecode.RClosureW {
+			continue
+		}
+		k := int(w.BC())
+		if k >= len(g.caps) || k >= len(g.fn.Constants) || g.fn.Constants[k].Fn == nil {
+			continue
+		}
+		ups := g.fn.Constants[k].Fn.Upvalues
+		for i, r := range g.caps[k] {
+			if i < len(ups) && ups[i].FromParent {
+				captured[int(r)] = true
+			}
+		}
+	}
+	rets := false
+	for _, w := range g.code {
+		if w.Op() == bytecode.RRet {
+			if !captured[int(w.A())] {
+				return
+			}
+			rets = true
+		}
+	}
+	if !rets {
+		return
+	}
+	// A temporary: no binding's, nor the function's, the receiver's or a
+	// parameter's register, which an arguments object may alias.
+	bound := map[int]bool{0: true, 1: true}
+	for i := range g.fn.ParamCount {
+		bound[2+i] = true
+	}
+	for _, r := range g.slotReg {
+		if r < farReg {
+			bound[int(r)] = true
+		}
+	}
+	reg := -1
+	for r := g.max; r >= 2; r-- {
+		if !bound[r] && !captured[r] {
+			reg = r
+			break
+		}
+	}
+	if reg < 0 {
+		g.max++
+		reg = g.max
+	}
+	g.code = append(g.code, bytecode.MakeR(bytecode.RRet, 0, r16(reg), 0, 0))
+	g.pos = append(g.pos, g.pos[len(g.pos)-1])
 }
 
 // exactly is a copy of s, of its length, never nil: the code's copy of a
