@@ -1330,6 +1330,12 @@ type Func struct {
 	// code (GoCall) -- none it makes natively, nor a call it makes or
 	// inlines.
 	HostsLeft []int
+	// UnfedGuards are the PCs of the function's own property sites that
+	// knew nothing to make their operation with (unfed), or are reads of
+	// no shape that search the receiver's table (PropertySite's Scan),
+	// and may deoptimize: a report of a deoptimization there names the
+	// site by this, not by what its cache holds once a miss has filled it.
+	UnfedGuards []int
 	// Unresumed are the PCs, the interpreter's, after what Go may run --
 	// a call the code makes or inlines, an instruction a host exit leaves
 	// to it whole -- that the code has no entry after, Go not having gone

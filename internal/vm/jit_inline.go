@@ -260,7 +260,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			if (x.kind == abi.ExitDeopt || miss) && r.jitTierHook() != nil {
 				// What the callee's instruction failed on, before Go runs
 				// it: the tier trace's.
-				why += "/" + r.jitTierDeoptWhy(f, x.cl.reg, x.wb, x.pc, 0)
+				why += "/" + r.jitTierDeoptWhy(f, x.cl.reg, x.wb, x.pc, 0, jitSiteUnknown)
 			}
 			var learned bool
 			v, err, learned = r.jitRegInlineLeft(f, x, owner, miss)

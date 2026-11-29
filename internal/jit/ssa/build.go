@@ -10612,6 +10612,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// insufficient feedback: the interpreter makes the operation,
 			// its cache learning the shape (unfed).
 			blk.ExitKind = ir.GuardExit
+			if b.cur == b.root {
+				f.UnfedGuards = append(f.UnfedGuards, pc)
+			}
 			blk.State = state()
 			blk.State.addUse()
 			break
@@ -10624,6 +10627,12 @@ func (b *builder) instruction(blk *Block, pc int) {
 		kind := ir.GuardExit
 		if site.Megamorphic || in.Private {
 			kind = ir.HostExit
+		}
+		if b.cur == b.root && site.Scan && site.Shape == 0 && len(site.Cases) == 0 {
+			// A read of no shape that searches the receiver's own table,
+			// deoptimizing where it does not have the key: a site the code
+			// was compiled with no feedback for, as an unfed one.
+			f.UnfedGuards = append(f.UnfedGuards, pc)
 		}
 		if in.Private {
 			// The key this evaluation of the class minted, the one the

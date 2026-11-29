@@ -155,9 +155,10 @@ type JITTierEvent struct {
 	// (again, after the cache let its code go), again (any other), with
 	// "+osr" for code compiled for a frame waiting at a loop. For a
 	// deoptimization, it is what failed: a property site by its kind --
-	// read, method, write, update -- and what its cache held then --
-	// unfed (no shape), mono, poly or mega (past what native code is
-	// compiled for) -- or the instruction's name; entry for an entry's
+	// read, method, write, update -- and what it was: unfed (the code
+	// was compiled with no feedback for it), or by what its cache held
+	// then, mono, poly or mega (past what native code is compiled for) --
+	// or the instruction's name; entry for an entry's
 	// speculation, call for a call of a target the code was not compiled
 	// for, inlined for a guard of an inlined callee's, loop for a loop of
 	// a built-in's call.
@@ -392,11 +393,32 @@ type jitTierSite struct {
 	pc int
 }
 
+// jitSiteClass is what a property site was when its code was compiled,
+// for the tier trace's name of a deoptimization there (jitTierDeoptWhy):
+// unfed (no feedback, ssa.Func's UnfedGuards), fed, or not known -- an
+// inlined callee's site.
+type jitSiteClass uint8
+
+const (
+	jitSiteUnknown jitSiteClass = iota
+	jitSiteFed
+	jitSiteUnfed
+)
+
 // jitTierDeoptWhy is what a guard that failed at register pc rpc of f's
 // code c, its window at wb, failed on, for the tier trace: a property
 // site by its kind and what its cache held, or the instruction; entry for
-// an entry's speculation (site < 0).
-func (r *Runtime) jitTierDeoptWhy(f *frame, c *regCode, wb, rpc int, site int64) string {
+// an entry's speculation (site < 0). A property site is unfed where the
+// code was compiled with no feedback for it (at); one compiled with feedback
+// whose own cache holds no shape but the receiver's -- compiled from what
+// its runs inlined in a caller learned, its own cache never filled --
+// missed at a shape it was not compiled for, mono: taken from the cache
+// alone, such a miss had been named unfed, and of Octane's Typescript's 82
+// "unfed" deoptimizations 2 were at sites compiled with no feedback, 7 at
+// reads that searched the receiver's table, the rest misses at fed sites.
+// An inlined callee's site, whose class the code does not keep, is named
+// by its cache as before.
+func (r *Runtime) jitTierDeoptWhy(f *frame, c *regCode, wb, rpc int, site int64, at jitSiteClass) string {
 	if site < 0 {
 		return "entry"
 	}
@@ -417,7 +439,7 @@ func (r *Runtime) jitTierDeoptWhy(f *frame, c *regCode, wb, rpc int, site int64)
 		kind = "method"
 	}
 	x := op.c
-	if x == nil {
+	if at == jitSiteUnfed || x == nil {
 		return kind + "/unfed"
 	}
 	// The shapes its cache holds but the receiver's, which a miss in Go
@@ -446,6 +468,8 @@ func (r *Runtime) jitTierDeoptWhy(f *frame, c *regCode, wb, rpc int, site int64)
 	switch {
 	case x.fills >= maxCacheFills || n > jitPropertyCases:
 		return kind + "/mega"
+	case n == 0 && at == jitSiteFed:
+		return kind + "/mono"
 	case n == 0:
 		return kind + "/unfed"
 	case n == 1:

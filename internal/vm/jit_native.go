@@ -165,6 +165,11 @@ type jitRegEntry struct {
 	// on there (ssa.Func's Unresumed): where Go goes on at one, the code is
 	// compiled again with the entry (jitRegResumeSeen).
 	unresumed []int
+	// unfedGuards are the register pcs of the property sites the code was
+	// compiled with no feedback for, which deoptimize (ssa.Func's
+	// UnfedGuards): the tier trace names a deoptimization there unfed, and
+	// one at any other site by what its cache held (jitTierDeoptWhy).
+	unfedGuards []int32
 	// targets are the calls' targets its function had learned when the code
 	// was placed (jitTargetsOf), which it is compiled for
 	// (jitRegCallRepeats).
@@ -958,6 +963,11 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 			sh.hostsLeft = append(sh.hostsLeft, int32(p.Origin[pc]))
 		}
 	}
+	for _, pc := range f.UnfedGuards {
+		if pc >= 0 && pc < len(p.Origin) {
+			e.unfedGuards = append(e.unfedGuards, int32(p.Origin[pc]))
+		}
+	}
 	e.unentered = slices.Clone(f.Unentered)
 	e.kinds = f.Kinds
 	return sh
@@ -979,6 +989,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.rc, e.at, e.returns, e.loopMean, e.callsNative = x.rc, x.at, x.returns, x.loopMean, x.callsNative
 	e.inlineWork = x.inlineWork
 	e.unresumed, e.unentered, e.kinds = x.unresumed, x.unentered, x.kinds
+	e.unfedGuards = x.unfedGuards
 }
 
 // jitRegPlaceWith is jitRegPlace of code a compile in the background
@@ -2430,7 +2441,11 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 		why := "guard"
 		if r.jitTierHook() != nil {
 			// What its cache held before the failure taught it the shape.
-			why = r.jitTierDeoptWhy(f, c, wb, exitPC, int64(ctx.ExitSite))
+			at := jitSiteFed
+			if slices.Contains(e.unfedGuards, int32(exitPC)) {
+				at = jitSiteUnfed
+			}
+			why = r.jitTierDeoptWhy(f, c, wb, exitPC, int64(ctx.ExitSite), at)
 		}
 		if int64(ctx.ExitSite) < 0 {
 			// An entry's speculation, at a loop's header or the start: the

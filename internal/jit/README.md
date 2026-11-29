@@ -5700,7 +5700,8 @@ TEST262_DIR=/path/to/test262 go test -tags quickjs_jit ./conformance \
   `--trace-deopt`: a line for each compile placed, with what it was for
   (first, callee, deopt, learned, flushed, again, `+osr`), and each
   deoptimization that invalidates code, with what failed -- a property
-  site by its kind and what its cache held (unfed, mono, poly, mega), or
+  site by its kind and what it was -- unfed, the code compiled with no
+  feedback for it, or by what its cache held, mono, poly, mega -- or
   the instruction -- the code's age in invocations' worth (`jitRegAge`),
   the budget before the next compile, and where it failed, the function's
   own instruction or an inlined callee's by its register pc (`top` where
