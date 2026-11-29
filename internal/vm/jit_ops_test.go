@@ -570,10 +570,36 @@ func TestJITRegArrayAllocComputedLength(t *testing.T) {
 		}
 	}
 	// Go makes those of the code compiled before it learned the sites,
-	// in the first runs (5,461 constructions each), and none after.
-	if n := rts[0].RegNativeStats().GoCallOps["new_w->Array"]; n > 200 || n != first {
-		t.Errorf("%d constructions of Array made by Go, %d in the first two runs", n, first)
+	// in the first runs (5,461 constructions each), and none after: from
+	// the compile for what it learned on, every construction is from a
+	// pool. Until that compile is due Go makes one construction an
+	// invocation of buildTreeDepth, its code calling Go for it. The compile
+	// is due once the function has spent a learning budget
+	// (jitRegLearnedDueWith): jitRegBudget(jitCallThreshold) begun at the
+	// learning, raised to jitRegBudget(jitICThreshold) on learning more --
+	// at most 400 + 500 invocations of its register code's length -- which
+	// its native work spends: a run of this recursion, 7 deep, runs 4,096
+	// leaves of 10 instructions (pc 0 to 9) and 1,365 inner invocations of
+	// 34 (8 to the loop, 4 turns of 6, the loop's end and the return),
+	// 87,370 instructions for its 5,461 constructions, 15 a construction
+	// in whole instructions.
+	// So Go makes at most (400 + 500) x length / 15 of them, 1,440.
+	bound := uint64(jitInvocationsForMaglev+jitInvocationsAfterICUpdate) * uint64(storageTreeLen(t, rts[0])) / (87370 / 5461)
+	if n := rts[0].RegNativeStats().GoCallOps["new_w->Array"]; n > bound || n != first {
+		t.Errorf("%d constructions of Array made by Go, %d in the first two runs, at most %d", n, first, bound)
 	}
+}
+
+// storageTreeLen is the length of Storage's buildTreeDepth's register
+// code.
+func storageTreeLen(t *testing.T, r *Runtime) int {
+	t.Helper()
+	fn, err := r.Run(compileForTest(t, "Storage.prototype.buildTreeDepth"))
+	if err != nil || !fn.IsObject() || fn.Object().fn() == nil {
+		t.Fatalf("no buildTreeDepth: %v", err)
+	}
+	cl := fn.Object().fn().closure
+	return len(r.regOf(cl).rc.Code)
 }
 
 // regArrowThisSrc's methods and functions make arrows that read their

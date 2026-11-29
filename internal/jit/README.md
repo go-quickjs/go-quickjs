@@ -1602,7 +1602,14 @@ the run leaves once that call is made (`jitRegRun`'s `leave`). A native
 callee's calls of Go are judged too, beyond its native callers' calls in
 (`jitRegCalleeProfit`), unless it calls functions natively, as for a run:
 code that does not pay is neither entered nor called natively
-(`notNative`). Go
+(`notNative`). A call of Go the code learned to make natively since it
+was compiled -- its function among the calls learned past the code's own
+(`jitRegEntry`'s `learnedCalls`), or a generator a step resumes -- is left
+out of all three judgments while the compile for it is pending
+(`jitRegGoLearned`): the learning's price, which that compile removes, as
+V8 starts a function's interrupt budget anew when its feedback changes;
+from a refusal, a compile put off for want of room with none queued
+(`reoptStuck`), or an invalidation on, it counts again. Go
 enters such code again after `jitNativeRetry` calls of it, doubled each
 time (`jitRegRetrySlow`), a loop's checks of code judged slow at loops
 counting as such calls. Native

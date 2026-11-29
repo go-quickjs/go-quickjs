@@ -991,7 +991,12 @@ type jitEntry struct {
 	// makes natively, its callee now inlining its own calls
 	// (jitRegCallersReopt), and unwindReopts the times it was for leaving
 	// native code on too many of its native callers' calls (jitRegUnwound).
-	inlineReopt   bool
+	inlineReopt bool
+	// reoptStuck says the compile reopt asks for was put off for want of
+	// room, none queued in the background (jitRegReoptimize): the calls of
+	// Go its learning would remove count in the code's judgments again
+	// (jitRegGoLearned) until it learns more (jitRegReopt).
+	reoptStuck    bool
 	upgradeReopts uint8
 	unwindReopts  uint8
 	// entrySlow marks code Go no longer enters (jitRegStretchWork); loopSlow

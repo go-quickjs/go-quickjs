@@ -2413,7 +2413,8 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	// A native callee's call of Go, judged (jitRegCalleeProfit), the next
 	// one's work counted from it.
 	cpc := int(ctx.ExitPC)
-	r.jitRegCalleeProfit(l.e, cpc)
+	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
+	r.jitRegCalleeProfitOf(l.e, cpc, learned)
 	ok := r.jitRegGoCallOn(ctx, idx, jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
 	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 	s.ctxTop = ctxTop
@@ -2510,7 +2511,8 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 		// A native callee's call of Go, judged (jitRegCalleeProfit), the
 		// next one's work counted from it.
 		cpc := int(ctx.ExitPC)
-		r.jitRegCalleeProfit(last.e, cpc)
+		learned := r.jitRegGoLearned(last.e, last.c, ctx, cpc)
+		r.jitRegCalleeProfitOf(last.e, cpc, learned)
 		ok = r.jitRegGoCallOn(ctx, idx, jitRegRun{f: frames[len(frames)-1], c: last.c, e: last.e, wb: last.wb, own: -1, root: root})
 		s.regGoMark = jitRegGoMark{e: last.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 		s.ctxTop = ctxTop

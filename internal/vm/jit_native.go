@@ -177,6 +177,11 @@ type jitRegEntry struct {
 	// parked is, for code parked as the runtime returned to its host
 	// (jitRegPark), what it holds weakly meanwhile; nil for any other.
 	parked *jitParked
+	// learnedCalls and learnedSteps are how many native calls and
+	// generators of steps its function had learned when it was compiled
+	// (jitEntry's nativeCalls, genSteps): those past them it learned since,
+	// which a compile again is pending for (jitRegGoLearned).
+	learnedCalls, learnedSteps int
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -531,7 +536,8 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		s.refusedRoom++
 		return nil
 	}
-	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt, frameOnly: osrAt == 0 && frameAt != 0 && jitRegCalled(cl, c)}
+	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt, frameOnly: osrAt == 0 && frameAt != 0 && jitRegCalled(cl, c),
+		learnedCalls: len(life.nativeCalls), learnedSteps: jitGenStepsCount(life.genSteps)}
 	// Its id (jitRegSelf), taken for its compile, given back where the
 	// compile made no code -- a refusal, no room -- unless a compile in the
 	// background has it, whose install gives it back so (jitRegInstall).
@@ -3061,6 +3067,15 @@ type jitRegGoMark struct {
 // running it, for 9,000 calls on the spot and up to 54,000 in the
 // background.
 func (r *Runtime) jitRegCalleeProfit(e *jitRegEntry, rpc int) {
+	r.jitRegCalleeProfitOf(e, rpc, false)
+}
+
+// jitRegCalleeProfitOf is jitRegCalleeProfit, where learned says the call
+// is one the code learned to make natively, its compile pending
+// (jitRegGoLearned): the work done natively since the last call still
+// counted toward the code's budget (jitRegSpent's calleeWork), which that
+// compile is due by, but the call neither counted nor judged.
+func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 	s := r.jit
 	life := e.life
 	if life == nil || e.invalid || e.code == nil || life.typed {
@@ -3073,6 +3088,9 @@ func (r *Runtime) jitRegCalleeProfit(e *jitRegEntry, rpc int) {
 	}
 	if m.e == e && m.stretch == s.entries && rpc > m.rpc {
 		st.calleeWork += uint64(max(e.workAt(e.ipc(rpc))-e.workAt(e.ipc(m.rpc)), 0))
+	}
+	if learned {
+		return
 	}
 	st.calleeGoCalls++
 	l := s.regLinkFor(e)
@@ -3194,7 +3212,7 @@ func (r *Runtime) jitRegGoCall(ctx *abi.Context, idx int) bool {
 		return true
 	}
 	rpc := int(ctx.ExitPC)
-	judged := run.osr && run.e != nil && run.e.life != nil && r.jitRegGoSettled(ctx, run.c, rpc)
+	judged := run.osr && run.e != nil && run.e.life != nil && r.jitRegGoSettled(ctx, run.c, rpc) && !r.jitRegGoLearned(run.e, run.c, ctx, rpc)
 	run.leave = judged && r.jitRegRunGoProfit(run.e, run, rpc)
 	ok := r.jitRegGoCallOn(ctx, idx, *run)
 	if judged && !ok && ctx.GoStatus == abi.GoCaught {
@@ -3312,7 +3330,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 	if rpc >= len(c.rc.Code) {
 		return false
 	}
-	if run.e != nil && run.e.life != nil {
+	if run.e != nil && run.e.life != nil && !r.jitRegGoLearned(run.e, c, ctx, rpc) {
 		run.e.life.ssaStats.goCalls++
 	}
 	w := regAt(c.code, rpc)
@@ -5074,4 +5092,80 @@ func (r *Runtime) jitRegStretchDid(e *jitRegEntry, ctx *abi.Context, ipc, edges 
 		}
 	}
 	return work
+}
+
+// jitRegGoLearned reports whether the call of Go at register pc rpc of e's
+// code, c's, as ctx describes it, is one e's code has learned to make
+// natively -- its function among the calls it learned (nativeCalls), or
+// the generator a step resumes among the steps it learned (genSteps) --
+// while the compile for it is pending: e valid, compiled again once its
+// learning's budget is spent (jitRegReopt), the compile not refused (reopt
+// cleared), not invalidated, the learning not cleared, nor put off for
+// want of room with no compile queued (reoptStuck) -- and learned since the
+// code was compiled (jitRegEntry's learnedCalls). Such a call is the
+// learning's price, which that compile removes: the judgments of e's code
+// (jitRegStretchWork's stretches, jitRegRunGoProfit, jitRegCalleeProfit)
+// leave it out, as V8 starts a function's interrupt budget anew when its
+// feedback changes (tiering-manager.cc's NotifyICChanged), judging its code
+// by what it learned once compiled for it. From a refusal, an abandoned
+// compile or an invalidation on, the calls count again.
+func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, rpc int) bool {
+	l := e.life
+	if l == nil || !l.reopt || l.reoptStuck || e.invalid || e.code == nil || c == nil || uint(rpc) >= uint(len(c.rc.Code)) {
+		return false
+	}
+	// Only what was learned since the code was compiled: what it learned
+	// before, it was compiled with, and a call of Go of it is the code's.
+	switch w := regAt(c.code, rpc); w.Op() {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW:
+		// The function, past a method call's receiver, or in the window
+		// past the stack's top where the operands are more than the
+		// context holds (jitRegGoCallMade).
+		at := 0
+		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
+			at = 1
+		}
+		fn := jitGoArg(ctx, at)
+		if jitRegWideCall(w) {
+			fn = r.stack[r.stackTop]
+		}
+		if !fn.IsObject() || e.learnedCalls >= len(l.nativeCalls) {
+			return false
+		}
+		o := fn.Object()
+		fd := o.fn()
+		for _, x := range l.nativeCalls[e.learnedCalls:] {
+			if int(x.pc) == rpc && (x.obj == o || x.byCode && fd != nil && fd.closure != nil && x.cl != nil && jitRegSameClosureCode(x.cl, fd.closure)) {
+				return true
+			}
+		}
+	case bytecode.RIterNext:
+		st := cursorOf(jitGoArg(ctx, 0))
+		if st == nil || !st.iter.IsObject() || st.iter.Object().class != ClassGenerator {
+			return false
+		}
+		g := genOf(st.iter.Object())
+		if g == nil || g.cl == nil {
+			return false
+		}
+		if jitGenStepsCount(l.genSteps) <= e.learnedSteps {
+			return false
+		}
+		for _, gs := range l.genSteps {
+			if int(gs.pc) == rpc && slices.ContainsFunc(gs.cls, func(x *closure) bool { return x.fn == g.cl.fn }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jitGenStepsCount is how many generators the steps learned resume, all
+// told (jitRegEntry's learnedSteps).
+func jitGenStepsCount(steps []jitGenStep) int {
+	n := 0
+	for _, gs := range steps {
+		n += len(gs.cls)
+	}
+	return n
 }

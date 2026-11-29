@@ -954,7 +954,7 @@ func (r *Runtime) jitRegReopt(cl *closure, e *jitRegEntry) {
 	if e.invalid || e.life == nil {
 		return
 	}
-	e.life.reopt = true
+	e.life.reopt, e.life.reoptStuck = true, false
 	e.life.reoptAsks++
 }
 
@@ -1094,6 +1094,7 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 	switch {
 	case ne == nil:
 		life.reopt, life.learning = true, false
+		life.reoptStuck = r.jit.regPendingJobs[e.key] == nil
 		return nil
 	case ne.code == nil:
 		// The code it had stays (jitRegCompileFor).
