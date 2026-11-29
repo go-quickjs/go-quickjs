@@ -2,7 +2,14 @@
 
 package vm
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+)
 
 // builderDifferential runs src in the interpreter and natively, the JIT
 // compiling each function at its first call and at its tenth, and wants
@@ -264,5 +271,103 @@ func TestJITStringBuilderAppendsInPlace(t *testing.T) {
 	// native code makes allocates, its pointers' conversions escaping.
 	if n := r.jit.appended - appended; n < 20*(10000-2) {
 		t.Errorf("20 strings of 10,000 characters had %d appends in place", n)
+	}
+}
+
+// A peeled loop's string builder is one buffer, the string flat when the
+// loop is done, as an unpeeled loop's is. The peeled iteration's s += p of
+// the empty string is p itself (the builder's emptyAdd), so the loop's
+// first append meets a string that is not building, the start: a start
+// whose join with what is appended is shorter than ropeThreshold is copied
+// into the builder's buffer, as concat makes so short a join flat, where it
+// had been the left of a rope that the string's first read flattened -- a
+// node and a copy of the whole string at every build. A longer start stays
+// the rope's left, copied nowhere. Each append after the loop's first is in
+// place, n-2 of a call's n.
+func TestJITPeeledStringBuilderFlat(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := `
+		const e = String.fromCharCode(0xe9), high = String.fromCharCode(0xd83d), low = String.fromCharCode(0xde00)
+		function empty(p, n) { let s = ''; for (let i = 0; i < n; i++) s += p; return s }
+		function bracket(p, n) { let s = '['; for (let i = 0; i < n; i++) s += p; return s }
+		function accent(p, n) { let s = e; for (let i = 0; i < n; i++) s += p; return s }
+		function long(p, n) { let s = '` + strings.Repeat("0123456789", 7) + `'; for (let i = 0; i < n; i++) s += p; return s }
+		function pair(p, n) { let s = high; for (let i = 0; i < n; i++) s += p; return s }`
+	cases := []struct {
+		name, piece string
+		flat        bool
+	}{
+		{"empty", "'chunk'", true}, {"bracket", "'chunk'", true}, {"accent", "'chunk'", true},
+		{"empty", "e + 't' + e", true}, {"long", "'chunk'", false},
+		// A high surrogate's join with a low one is no append (jitAppend):
+		// Go makes each, the answer the interpreter's.
+		{"pair", "low + high", false},
+	}
+	for _, native := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {
+				if marking {
+					jitMarkingForTest(t)
+				}
+				peeled := map[string]int{}
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) { peeled[fn.Name] += f.Peel.Loops }
+				})
+				want := newTestRuntime(t, Config{}.withNative(native))
+				t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
+				r := newTestRuntime(t, Config{JIT: true}.withNative(native))
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+				if r.jitCallThreshold <= 1 {
+					t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
+				}
+				// Compiled at the tenth call, the additions' feedback taken.
+				r.jitCallThreshold, r.jitICThreshold = 10, 10
+				for _, rt := range []*Runtime{want, r} {
+					if _, err := rt.Run(compileForTest(t, setup)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				const n = 16
+				for _, c := range cases {
+					call := fmt.Sprintf("%s(%s, %d)", c.name, c.piece, n)
+					for range 20 {
+						if _, err := r.Run(compileForTest(t, call)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					jitNativeForTest(t, r, c.name)
+					if peeled[c.name] == 0 {
+						t.Fatalf("%s: its loop not peeled", c.name)
+					}
+					wv, err := want.Run(compileForTest(t, call))
+					if err != nil {
+						t.Fatal(err)
+					}
+					appended := r.jit.appended
+					for range 10 {
+						v, err := r.Run(compileForTest(t, call))
+						if err != nil {
+							t.Fatal(err)
+						}
+						s := v.String()
+						if got := s.left == nil; got != c.flat {
+							t.Errorf("%s: flat %v, want %v", call, got, c.flat)
+						}
+						if got, want := s.Go(), wv.String().Go(); got != want {
+							t.Fatalf("%s = %q, interpreter's %q", call, got, want)
+						}
+					}
+					inPlace := uint64(10 * (n - 2))
+					if c.name == "pair" {
+						inPlace = 0
+					}
+					if got := r.jit.appended - appended; got != inPlace {
+						t.Errorf("%s: %d appends in place in 10 calls, want %d", call, got, inPlace)
+					}
+				}
+			})
+		}
 	}
 }

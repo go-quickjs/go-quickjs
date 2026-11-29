@@ -14,8 +14,11 @@ import "unsafe"
 // where it uses it after (ssa.OpFreeze) -- but native code itself, which
 // may leave for Go at any exit with it in a slot, where Go freezes every
 // builder (jitFreezeBuilders). An append to a string that is not building
-// makes a builder of it and what is appended, the string its left side,
-// copied nowhere.
+// makes a builder of it and what is appended: one flat buffer of the two
+// where their join is shorter than ropeThreshold, as concat makes so short
+// a join flat, and otherwise a rope whose left side is the string, copied
+// nowhere, so that a string a loop goes on building at each entry is not
+// copied again at each.
 
 // jitBuilder is a building string, s, and its tail: s itself, or s's right
 // side, the flat string over buf that appends grow.
@@ -64,11 +67,20 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 		return nil, false
 	}
 	xs := x.Go()
-	buf := make([]byte, len(xs), max(32, 2*len(xs)))
-	copy(buf, xs)
-	t := &String{s: unsafe.String(unsafe.SliceData(buf), len(buf)), length: x.length, ascii: x.ascii, endsHigh: x.endsHigh, startsLow: x.startsLow}
+	head := ""
+	if s.left == nil && len(s.s)+len(xs) < ropeThreshold {
+		head = s.s
+	}
+	n := len(head) + len(xs)
+	buf := make([]byte, n, max(32, 2*n))
+	copy(buf[copy(buf, head):], xs)
+	t := &String{s: unsafe.String(unsafe.SliceData(buf), n), length: x.length, ascii: x.ascii, endsHigh: x.endsHigh, startsLow: x.startsLow}
 	b := t
-	if s.length != 0 {
+	switch {
+	case head != "":
+		// s begins the buffer: the builder is its tail alone.
+		t.length, t.ascii, t.startsLow = s.length+x.length, s.ascii && x.ascii, s.startsLow
+	case s.length != 0:
 		b = &String{left: s, aux: unsafe.Pointer(t), length: s.length + x.length, ascii: s.ascii && x.ascii,
 			endsHigh: x.endsHigh, startsLow: s.startsLow}
 	}
