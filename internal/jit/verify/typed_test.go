@@ -28,6 +28,12 @@ func (typedFeedback) Inline(int) (ssa.InlineSite, bool)     { return ssa.InlineS
 func (typedFeedback) NativeCalls(int) []ssa.CallSite        { return nil }
 func (typedFeedback) GoCalls() bool                         { return true }
 func (typedFeedback) Heap() uintptr                         { return 0x71000 }
+
+// Resumed says Go has gone on after every instruction it ran, a call of a
+// function of the module among them, as where the VM has compiled the
+// function again (ssa.ResumeFeedback): the code after each call is built.
+func (typedFeedback) Resumed(int) bool { return true }
+
 func (typedFeedback) RawMath(int) (ssa.Intrinsic, bool) {
 	return ssa.Intrinsic{Op: ssa.OpMathCall, Go: ssa.GoMath, Fn: 1}, true
 }

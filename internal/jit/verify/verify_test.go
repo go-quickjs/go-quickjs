@@ -359,6 +359,11 @@ type genForOfs struct {
 	p *ir.Program
 }
 
+// Resumed says Go has gone on after every instruction it ran, as after the
+// call of G that makes the generator: the cursor's step after it is in the
+// code (ssa.ResumeFeedback).
+func (genForOfs) Resumed(int) bool { return true }
+
 func (g genForOfs) NativeCalls(pc int) []ssa.CallSite {
 	// Register code's for_of_start, an instruction Go runs whole
 	// (regWhole), as the VM's regWholeSite makes its site.
@@ -424,6 +429,12 @@ type spreads struct {
 }
 
 func (spreads) GoCalls() bool { return true }
+
+// Resumed says Go has gone on after every instruction it ran (the VM's
+// ResumeFeedback, the code it compiles again once Go goes on there): the
+// sites after a literal Go made are in the code.
+func (spreads) Resumed(int) bool { return true }
+
 func (s spreads) NativeCalls(pc int) []ssa.CallSite {
 	w, argc, ok := regWhole(s.p, pc)
 	if !ok || argc != 2 {
