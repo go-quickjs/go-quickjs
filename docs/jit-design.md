@@ -1936,15 +1936,46 @@ compile headroom.
   inlined 50 deep), V8 DeltaBlue 4.75 to 10.6 (paid in its later runs,
   its steady state 38% faster), NavierStokes +34% and RegExp 4.0 to 7.4
   (peeling), against +5 to 15% projected for inlining and +3 to 8% for
-  peeling. Open after the landing, each timed against the same base:
-  the stretch judged by the calls it makes natively, and a learned call
-  of Go left out of the judgment while its compile is pending; a frame
-  Go entered giving itself to its tail callee natively; the arguments
-  object read past its count and written natively; the peeled loop's
-  register pressure on its header's phis and a parameter's own slot as
-  its spill operand; the megamorphic cache's fill made without an
+  peeling. The follow-ups, landed through 31b34a6b7 (2026-11-29): a
+  learned call of Go left out of the judgment while its compile is
+  pending, and counted once toward calling a notNative callee again; a
+  built-in's callback entering its function's code and spending its
+  budget; a frame Go entered giving itself to its tail callee natively;
+  the arguments object read past its count, read when made, and written
+  natively, and callees that keep their arguments inlined in loops and
+  tail-jumped to; a sparse array's store made by Go from native code; a
+  built-in's loop peeled with its callback inlined, and the string
+  builder begun by a peeled addition; a parameter's own slot as its
+  spill operand; the megamorphic cache's fill made without an
   allocation and `{}`'s room across setPrototypeOf; a big compile's
-  memory kept a cycle past it. What follows is the stage's record as
+  memory no longer kept a cycle past it; a host-only refusal asked
+  again only once what it was judged on changed. The stretch judged by
+  the calls it makes natively was measured and left to stage 5: a
+  native round trip from the interpreter costs about 215 ns against an
+  interpreted call's 75 ns and 3 ns an instruction, so jitSSAMinWork's
+  20 instructions stay until the baseline tier changes what a crossing
+  costs. Measured at 983989351 on a Ryzen 5 3600 under Windows, Go
+  1.27.3, against 47c56870d at four placements each: with the JIT,
+  steady state the V8 suite -5.8%, Octane -5.3%, Are We Fast Yet -9.8%,
+  the server render -15.7%, first runs included -0.5%, -8.6%, -10.4%
+  and -18.8%; without the JIT level; the micro-benchmarks 0.909 of the
+  base's by the geometric mean. Still slower at every placement: first
+  runs of NavierStokes (+22%), Box2D (+12%), EarleyBoyer, RegExp and
+  Richards (+6% each), whose compiles grew most; Typescript's steady
+  state +2.2%; and 29 micro rows by 3% or more, among them tail_mutual
+  +79%, upvalue_sum +35% (stage 5's OSR warm-up), async_await +22%,
+  array_map_tail_args +17% and the callback rows (+3 to 8%). The
+  compiles' cost per run against the same base: Typescript 406.8 to
+  466.4 ms (+14.7%), Gameboy 79.0 to 100.2 (+27%), Box2D 28.1 to 44.3
+  (+57%), EarleyBoyer 5.9 to 8.9, RegExp 4.2 to 7.6 and NavierStokes 3.3
+  to 7.1 (with 12 compiles against 8 and 21 against 11, OSR's code
+  compiled apart), Mandreel +4.5%, PdfJS -9.9%, zlib -40%, DeltaBlue
+  -19%; the SSA's build and Optimize carry nearly all of it, the
+  allocator's hints and scan 13 to 85% cheaper. Profiled, the compile
+  has no function above 4.7% of it: its growth is the code it compiles
+  -- inlined bytes 4.6 to 18 times the base's, peeling 9 to 54% more
+  values -- each as V8 decides it, and no cut that leaves the code the
+  same was found above about 2%. What follows is the stage's record as
   it was built.
   Landed during the stage: the sizes, a callee's estimated bytes of
   V8's bytecode at Turbofan's bounds (460, 920, 30 small and counted

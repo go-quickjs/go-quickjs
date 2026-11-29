@@ -802,7 +802,7 @@ hints and scan, the calls' saves, the instruction selection and the
 encoding (`mir.Times`) -- and what the repeated compiles allocated. That
 is the compiler's own CPU and garbage, apart from the program's; with
 `-cpuprofile` or `-memprofile` the profile is mostly the compiler's, and
-`pprof -focus=jitCompileAgain` is nothing else.
+`pprof -focus=jitRegCompileRepeat` is nothing else.
 
 ```sh
 go run -tags quickjs_jit ./internal/cmd/v8bench -jit -bench octane -dir /tmp/octane -suite Typescript -mode fixed -n 1 -jitcompile 10
