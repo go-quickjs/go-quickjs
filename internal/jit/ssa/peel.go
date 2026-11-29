@@ -407,3 +407,55 @@ func (b *builder) keepsApart() {
 		}
 	}
 }
+
+// peelForEach peels the loop forEachCall makes at blk, cont the block
+// after it, of the callback inlined in fr, as TurboFan peels
+// the innermost loops once their calls are inlined: the loop's first turn,
+// at index from where it is below n, the length, is filled before the loop
+// (turn), the callback's frame planned again for it (cloneFrame), and goes
+// on at the loop's header, whose phis meet the turn's values and the loop's; an
+// empty loop goes to cont. Each check and load the callback makes of a
+// value defined before the loop -- a captured binding's, read once and
+// unboxed at every element -- the peeled turn's dominates, and Optimize's
+// rounds take it out of the loop's turns (its repeated), as they do a
+// peeled leaf loop's (the file's comment). The turn is the loop's own: an
+// exit in it writes the loop's slots at its index, and Go goes on from
+// there, as from any turn's. A callback with a loop in it, which makes the
+// loop no leaf, or of peelSize bytes or more with the callees inlined in
+// it, is not peeled, nor one in a build with its keep cells limited
+// (keepsApart).
+func (b *builder) peelForEach(blk, cont *Block, fr *frame, from, n *Value, turn func(*Block, *Value, *frame) *Block) {
+	f, c := b.f, &b.f.Peel
+	if f.KeepLimit > 0 {
+		c.Keeps++
+		return
+	}
+	bytes, loops := calleeBytes(fr)
+	switch {
+	case loops:
+		c.Inner++
+		return
+	case bytes >= peelSize:
+		c.Large++
+		return
+	}
+	// blk goes to check, which goes to the turn, first, or to cont; the
+	// turn ends as blk did, at head.
+	check, first := b.blockAfter(blk), b.blockAfter(blk)
+	b.placeAfter(blk, []*Block{check, first}, first)
+	blk.Kind, blk.Control, blk.State, blk.ExitKind = BlockPlain, nil, nil, 0
+	blk.Succs = []*Block{check}
+	check.Kind, check.Succs, check.Preds, check.Backedge = BlockIf, []*Block{first, cont}, []*Block{blk}, []bool{false}
+	first.Preds, first.Backedge = []*Block{check}, []bool{false}
+	cont.Preds, cont.Backedge = append(cont.Preds, check), append(cont.Backedge, false)
+	b.seal(check)
+	b.seal(first)
+	b.splits = append(b.splits, check, first)
+	more := f.newValue(check, OpCmpF64, Bool, from, n)
+	more.Aux = int(ir.Lt)
+	check.Control = more
+	more.Uses++
+	turn(first, from, b.cloneFrame(fr, fr.parent))
+	c.Loops++
+	c.Bytes += bytes
+}

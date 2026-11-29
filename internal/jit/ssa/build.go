@@ -601,7 +601,116 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 		}
 		return s
 	}
+	keepsElem := kind == abi.LoopFilter || kind == abi.LoopFind
 	head, body, cont := b.loop(blk)
+	// turn fills body, the loop's turn at index k, the callback inlined
+	// in fr's frame (nil: called natively), and returns the block it ends
+	// in, past the index's step.
+	turn := func(body *Block, k *Value, fr *frame) *Block {
+		elem := element(body, state(body, 0), k, !finds)
+		// The element, for what the callback's result does with it.
+		if keepsElem {
+			b.write(base+loopElem, body, elem)
+		}
+		ops := []*Value{b.read(base+loopThis, body), cb, elem, boxF(body, k), recv}
+		if reduce {
+			ops = []*Value{undefined(body), cb, b.read(base+loopThis, body), elem, boxF(body, k), recv}
+		}
+		for i, v := range ops {
+			b.write(base+loopLocals+i, body, v)
+		}
+		var v *Value
+		if fr != nil {
+			// The callback inlined: its result the value its returns give,
+			// and the body goes on after it. Its assignments of captured
+			// bindings are its own.
+			v, body = b.inlineCallback(body, fr, ops, base+loopLocals+2, state(body, len(ops)))
+		} else {
+			site := fp.site.Callback
+			c := at(body, state(body, len(ops)), OpCall, Tagged, ops...)
+			f.cache(c).Calls, c.Index = []*CallSite{&site}, fp.keep
+			// The callback may have assigned a captured binding, as a callee
+			// may.
+			if b.hasCells() {
+				b.reloadAfterCall(body)
+			}
+			if kind != abi.LoopForEach {
+				// Its result, kept where the call left it.
+				kept := f.newValue(body, OpCallCell, Source, c)
+				v = f.newValue(body, OpKept, Tagged, kept, c)
+				v.Shadow = kept
+			}
+		}
+		step := body
+		if kind != abi.LoopForEach {
+			// Its result: the loop's, which an exit before the next index
+			// gives Go to finish the index with.
+			b.write(base+loopResult, body, v)
+			switch kind {
+			case abi.LoopReduce:
+				b.write(base+loopThis, body, v)
+			case abi.LoopMap:
+				st := state(body, 0)
+				if typed && big != None {
+					// A BigInt typed array's: the result's low 64 bits, a
+					// BigInt held in its value (OpBigLow), stored at the
+					// index as its type's word; anything else leaves for Go.
+					w := at(body, st, OpBigElemWrite, None, at(body, st, OpIndexedOf, Ptr, out), k, at(body, st, OpBigLow, Uint64, v))
+					if big == Uint64 {
+						w.Index = 1
+					}
+					break
+				}
+				if typed {
+					// Stored at the index of the typed array of the length,
+					// as a number, converted to its type as a store converts
+					// one (OpElemWrite); anything else -- a BigInt, an object
+					// whose valueOf runs -- leaves for Go to store, and go on.
+					at(body, st, OpElemWrite, None, at(body, st, OpIndexedOf, Ptr, out), k, at(body, st, OpUnboxF64, Float64, v))
+					break
+				}
+				// Appended at the index, which is the array's length: the
+				// elements before it all appended.
+				at(body, st, OpElemStore, None, at(body, st, OpArrayOf, Ptr, out), k, v).Index = StoreFresh
+			default:
+				test := at(body, state(body, 0), OpTruth, Bool, v)
+				if kind == abi.LoopEvery {
+					test = f.newValue(body, OpNot, Bool, test)
+				}
+				var yes *Block
+				yes, step = b.loopTest(body, cont, test, kind != abi.LoopFilter)
+				switch kind {
+				case abi.LoopFilter:
+					// The element appended at the array's length.
+					st := state(yes, 0)
+					to := at(yes, st, OpLength, Float64, out)
+					at(yes, st, OpElemStore, None, at(yes, st, OpArrayOf, Ptr, out), to, b.read(base+loopElem, yes)).Index = StoreFresh
+				case abi.LoopSome:
+					b.assign(dest, yes, constant(yes, ir.Bool(true)))
+				case abi.LoopEvery:
+					b.assign(dest, yes, constant(yes, ir.Bool(false)))
+				case abi.LoopFind:
+					b.assign(dest, yes, b.read(base+loopElem, yes))
+				case abi.LoopFindIndex:
+					b.assign(dest, yes, boxF(yes, k))
+				}
+			}
+		}
+		one := f.newValue(step, OpConstF64, Float64)
+		one.Const = ir.Float(1)
+		next := f.newValue(step, OpAddF64, Float64, k, one)
+		b.write(base+loopIndex, step, boxF(step, next))
+		if kind != abi.LoopForEach {
+			b.write(base+loopResult, step, none(step))
+		}
+		if keepsElem {
+			b.write(base+loopElem, step, undefined(step))
+		}
+		return step
+	}
+	if fr := fp.inline; fr != nil {
+		b.peelForEach(blk, cont, fr, from, n, turn)
+	}
 	head.Header = state(head, 0)
 	head.Header.Site = -1
 	k := at(head, state(head, 0), OpUnboxF64, Float64, b.read(base+loopIndex, head))
@@ -609,105 +718,7 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 	more.Aux = int(ir.Lt)
 	head.Control = more
 	more.Uses++
-	elem := element(body, state(body, 0), k, !finds)
-	// The element, for what the callback's result does with it.
-	keepsElem := kind == abi.LoopFilter || kind == abi.LoopFind
-	if keepsElem {
-		b.write(base+loopElem, body, elem)
-	}
-	ops := []*Value{b.read(base+loopThis, body), cb, elem, boxF(body, k), recv}
-	if reduce {
-		ops = []*Value{undefined(body), cb, b.read(base+loopThis, body), elem, boxF(body, k), recv}
-	}
-	for i, v := range ops {
-		b.write(base+loopLocals+i, body, v)
-	}
-	var v *Value
-	if fr := fp.inline; fr != nil {
-		// The callback inlined: its result the value its returns give, and
-		// the body goes on after it. Its assignments of captured bindings
-		// are its own.
-		v, body = b.inlineCallback(body, fr, ops, base+loopLocals+2, state(body, len(ops)))
-	} else {
-		site := fp.site.Callback
-		c := at(body, state(body, len(ops)), OpCall, Tagged, ops...)
-		f.cache(c).Calls, c.Index = []*CallSite{&site}, fp.keep
-		// The callback may have assigned a captured binding, as a callee may.
-		if b.hasCells() {
-			b.reloadAfterCall(body)
-		}
-		if kind != abi.LoopForEach {
-			// Its result, kept where the call left it.
-			kept := f.newValue(body, OpCallCell, Source, c)
-			v = f.newValue(body, OpKept, Tagged, kept, c)
-			v.Shadow = kept
-		}
-	}
-	step := body
-	if kind != abi.LoopForEach {
-		// Its result: the loop's, which an exit before the next index gives
-		// Go to finish the index with.
-		b.write(base+loopResult, body, v)
-		switch kind {
-		case abi.LoopReduce:
-			b.write(base+loopThis, body, v)
-		case abi.LoopMap:
-			st := state(body, 0)
-			if typed && big != None {
-				// A BigInt typed array's: the result's low 64 bits, a
-				// BigInt held in its value (OpBigLow), stored at the
-				// index as its type's word; anything else leaves for Go.
-				w := at(body, st, OpBigElemWrite, None, at(body, st, OpIndexedOf, Ptr, out), k, at(body, st, OpBigLow, Uint64, v))
-				if big == Uint64 {
-					w.Index = 1
-				}
-				break
-			}
-			if typed {
-				// Stored at the index of the typed array of the length,
-				// as a number, converted to its type as a store converts
-				// one (OpElemWrite); anything else -- a BigInt, an object
-				// whose valueOf runs -- leaves for Go to store, and go on.
-				at(body, st, OpElemWrite, None, at(body, st, OpIndexedOf, Ptr, out), k, at(body, st, OpUnboxF64, Float64, v))
-				break
-			}
-			// Appended at the index, which is the array's length: the
-			// elements before it all appended.
-			at(body, st, OpElemStore, None, at(body, st, OpArrayOf, Ptr, out), k, v).Index = StoreFresh
-		default:
-			test := at(body, state(body, 0), OpTruth, Bool, v)
-			if kind == abi.LoopEvery {
-				test = f.newValue(body, OpNot, Bool, test)
-			}
-			var yes *Block
-			yes, step = b.loopTest(body, cont, test, kind != abi.LoopFilter)
-			switch kind {
-			case abi.LoopFilter:
-				// The element appended at the array's length.
-				st := state(yes, 0)
-				to := at(yes, st, OpLength, Float64, out)
-				at(yes, st, OpElemStore, None, at(yes, st, OpArrayOf, Ptr, out), to, b.read(base+loopElem, yes)).Index = StoreFresh
-			case abi.LoopSome:
-				b.assign(dest, yes, constant(yes, ir.Bool(true)))
-			case abi.LoopEvery:
-				b.assign(dest, yes, constant(yes, ir.Bool(false)))
-			case abi.LoopFind:
-				b.assign(dest, yes, b.read(base+loopElem, yes))
-			case abi.LoopFindIndex:
-				b.assign(dest, yes, boxF(yes, k))
-			}
-		}
-	}
-	one := f.newValue(step, OpConstF64, Float64)
-	one.Const = ir.Float(1)
-	next := f.newValue(step, OpAddF64, Float64, k, one)
-	b.write(base+loopIndex, step, boxF(step, next))
-	if kind != abi.LoopForEach {
-		b.write(base+loopResult, step, none(step))
-	}
-	if keepsElem {
-		b.write(base+loopElem, step, undefined(step))
-	}
+	turn(body, k, fp.inline)
 	b.seal(head)
 	if typed && kind == abi.LoopFilter {
 		// The typed array of the elements kept, which Go makes of them as

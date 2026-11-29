@@ -1974,8 +1974,22 @@ the inlined frames around it, and no total for the compile bounds the
 copies. A loop the lowering left entered at
 its test is not peeled, as its copy would be the test alone. A loop not
 peeled is built as before, and peeling refuses nothing (`Func`'s `Peel`
-counts both by reason). A loop of a callback inlined while the blocks are
-filled (`inlineCallback`) is not peeled. Code for a loop (on-stack
+counts both by reason). A loop the builder makes of a built-in's call --
+forEach, some, every, find, findIndex, map, filter, reduce -- its callback
+inlined (`inlineCallback`), is peeled as it is made (`peelForEach`), by the
+same rule: its first turn, at the index it starts from where that is below
+the length, is filled before the loop, the callback's frame planned again
+for it (`cloneFrame`), and goes on at the loop's header, whose phis meet
+it; an empty loop goes past it. The turn is the loop's own, its exits
+writing the loop's slots at its index for Go to go on from, so what the
+built-in does -- its length read once, an index past a length the callback
+shrank or a hole it made skipped, an element it appended not visited, its
+throw ending the loop -- the peeled turn does as every turn does. A
+callback with a loop in it is not peeled, nor one of 900 bytes or more with
+its callees. Unpeeled, an inlined callback's check of a binding its maker
+captured, read once at the loop's entry, was made at every element: a
+typed array's some of x === len - 1 unboxed len and subtracted at each,
+five of its 44 instructions a turn. Code for a loop (on-stack
 replacement) leaves at the header of a loop around it, so its own loop is
 its outermost; it peels its leaf loops by the same rule, none before its
 header. Since a peeled loop's instructions are built twice, what a pass
