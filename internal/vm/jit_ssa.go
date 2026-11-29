@@ -5337,10 +5337,36 @@ type jitSSAStats struct {
 // at whether its native code pays (jitRegStretchWork), and jitSSAMinWork
 // the work a stretch must do, on average, for it to: an entry, and the exit
 // or return that ends the stretch, cost what the interpreter takes for
-// about that many instructions (the V8 suite's medians of five, measured
-// with an earlier interpreter: 10 left Richards' task methods, called from
-// the interpreter and calling out again, native at a loss; 20 was best
-// overall, 1,374.8 ms against 1,413.6).
+// about that many instructions. 20 came from the V8 suite's medians with
+// an earlier interpreter (10 left Richards' task methods, called from the
+// interpreter and calling out again, native at a loss). The crossing
+// itself, measured: an interpreted loop calling a function of N register
+// instructions -- an element read and N-2 additions, whose work a stretch
+// counts one for one (other code's lowered instructions run to 1.4 times
+// its register instructions) -- its code always entered against never
+// compiled, ns a call, the best of two placements' runs, on a Ryzen 5
+// 3600:
+//
+//	N    interpreted  native  native - interpreted
+//	5         90.4     192.2        +101.8
+//	10       100.6     196.0         +95.4
+//	20       145.0     196.0         +51.0
+//	40       198.7     203.6          +4.9
+//	80       316.3     228.9         -87.4
+//
+// Native code pays from about 42 (40 + 40 × 4.9/92.3): the round trip from
+// the interpreter costs some 190 ns, against the 75 ns of the interpreter's
+// own call, and the interpreter about 3 ns an instruction of this kind,
+// native code about 0.5. The threshold stays at 20 all the same, since
+// the measure is blind where code calls natively. A stretch counts a
+// native call only as its callee's start poll, a back edge at the
+// caller's own loops' mean length, and none of the callee's work. Most
+// of the code 42 judged slow was such code: of the functions Octane's
+// Typescript first judged slow at 42, 55 of 66 call natively. A rule
+// that left code with native call sites unjudged also left code whose
+// calls went through Go or exited at every entry. What the round trip
+// costs is the baseline tier's to remove, and what a stretch's native
+// calls did is for a count per run.
 const (
 	jitSSAProbe   = 64
 	jitSSAMinWork = 20
