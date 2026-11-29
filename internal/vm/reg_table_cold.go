@@ -531,9 +531,15 @@ func rhEndParams(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 	return st.done(st.r.regSuspend(st.at(pc), st.c, &st.kept, w, regs))
 }
 
-// rhAwait is await.
+// rhAwait is await. One the frame goes on past in place is a resumption of
+// it, which goes on in its function's code where that has an entry there
+// (jitAwaitResume).
 func rhAwait(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	return st.done(st.r.regSuspend(st.at(pc), st.c, &st.kept, w, regs))
+	err := st.r.regSuspend(st.at(pc), st.c, &st.kept, w, regs)
+	if err == nil && jitBuilt {
+		return st.r.jitAwaitResume(st)
+	}
+	return st.done(err)
 }
 
 // rhYieldStar is yield_star.

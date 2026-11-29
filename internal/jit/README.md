@@ -1422,6 +1422,16 @@ its loops' headers are found from the program (`jitRegShape`).
 - by on-stack replacement at the loop whose back edge took the sample
   (`jitRegLoop`), from inside the dispatcher that runs the frame, in the
   code compiled for that loop (below);
+- at an await the interpreter goes on past in place (`rhAwait`,
+  `jitAwaitResume`): a resumption of the frame, as the job the await would
+  have queued would make it, which goes on in the function's code where
+  that has an entry after the await, as `regGenRun`'s resumption enters it
+  -- judged as a run begun inside its loop where the await is in one. An
+  async function whose loop awaits a settled value at every turn never
+  resumes through `regGenRun`: its frame had run its whole invocation in
+  the interpreter until code for its loop was compiled apart for it, a
+  second compile, where V8, whose every await suspends, enters the
+  function's code at the resumption;
 - at the next back edge of a frame whose valid code left it where it has
   no entry (`jitRegLeaveTo`), the interpreter's check made due there at
   once (`regGoOn`, `regForced`) and spending no budget: the interpreter runs

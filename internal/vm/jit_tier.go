@@ -2445,3 +2445,40 @@ func (r *Runtime) jitRegHostOnlySame(cl *closure, c *regCode) bool {
 	_, l, _ := r.jitRegLowering(cl, c.rc)
 	return l != nil && l.done[jitLowerSSA]
 }
+
+// jitAwaitResume is the register pc the interpreter goes on at after an
+// await of st's frame it went on past in place (regSuspend): a resumption
+// of the frame, as the job the await would have queued, the queue's next,
+// would make it -- which goes on in the function's code where that has an
+// entry after the await, as regGenRun's resumption enters it (jitRegEnter),
+// and in the interpreter otherwise. Left to the interpreter, an async
+// function whose loop awaits a settled value at every turn never resumed
+// through regGenRun: compiled at its loop's check, its code was entered by
+// no resumption, the frame running the whole invocation in the interpreter
+// until a later check's urgency compiled code for its loop apart, a second
+// compile (jitRegLoopCode), as V8, whose every await suspends, never makes:
+// its resumption enters the function's code at the await's resume point.
+func (r *Runtime) jitAwaitResume(st *regState) int {
+	pc := st.kept.pc
+	f, c := st.f, st.c
+	cl := f.cl
+	if !r.jitOn() || cl == nil || cl.reg != c || !r.jitRegHas(cl) {
+		return pc
+	}
+	e := cl.closureCode.jitReg
+	if e.invalid || e.code == nil || e.frameOnly || e.life == nil || !e.goesOn || e.life.entrySlow || !r.jitRegContextFree() {
+		// Not entered where a resumption Go makes would not enter it: code
+		// for a frame's loop alone, whose one entry is its loop's header,
+		// and code judged slow, whose resumptions Go retries (jitRegEnter).
+		return pc
+	}
+	if ipc := e.ipc(pc); ipc < 0 || !e.code.HasEntry(ipc) {
+		return pc
+	}
+	// Inside a loop, the run is begun inside it, as on-stack replacement's
+	// are, and judged as they are (jitRegRunGoProfit): judged as begun at
+	// the code's start, an async function's loop that calls another at
+	// each turn, its awaits gone on past in place, ran natively at the cost
+	// of a call of Go a turn (async_call, 1.7 times the interpreter's time).
+	return r.jitRegLoopGoOn(st, e, pc, regLoopAround(c, pc) > 0)
+}
