@@ -8536,20 +8536,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	}
 	c.cold = append(c.cold, func() {
 		c.a.Bind(marked)
-		for i := range staged {
-			c.a.AddImm(a64A, a64Ctx, int64(abi.OffShade), true)
-			switch {
-			case i == 0 && fnDirect:
-				c.a.Load(a64C, a64Ctx, abi.OffCallCallee)
-			case unstaged(i):
-				continue
-			default:
-				c.a.Load(a64C, a64Ctx, abi.OffGoArgs+int32(i)*size+c.enc.RefOffset)
-			}
-			c.refStore()
-		}
-		// Shaded, kept no longer (abi.Context's Shade).
-		c.a.Store(a64Ctx, abi.OffShade, arm64.ZR)
+		c.tailShade(staged, fnDirect, unstaged)
 		c.a.B(shaded)
 	})
 	other := c.a.NewLabel()
@@ -8635,8 +8622,12 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		c.a.B(stub)
 		return
 	}
-	c.a.Load(a64A, a64Ctx, abi.OffReturnTo)
-	c.a.Cbz(a64A, stub, true)
+	if !window || c.enc.CallGo == 0 {
+		// As amd64's: a native callee's frame, or register code's in a
+		// frame Go entered too (windowTailJump).
+		c.a.Load(a64A, a64Ctx, abi.OffReturnTo)
+		c.a.Cbz(a64A, stub, true)
+	}
 	for _, t := range sites {
 		next := c.a.NewLabel()
 		c.a.Load(a64C, a64Ctx, abi.OffCallCallee)
@@ -8648,13 +8639,33 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 			c.a.BCond(arm64.NE, next)
 		}
 		if window {
-			c.windowTailJump(t, len(args), fnDirect, thisUndef, guard)
+			c.windowTailJump(v, t, len(args), fnDirect, thisUndef, guard)
 		} else {
 			c.tailJump(t, len(args), this != nil, guard)
 		}
 		c.a.Bind(next)
 	}
 	c.a.B(stub)
+}
+
+// tailShade is amd64's: the staged operands of a call in tail position
+// shaded while the collector marks.
+func (c *a64Compiler) tailShade(staged int, fnDirect bool, unstaged func(int) bool) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	for i := range staged {
+		c.a.AddImm(a64A, a64Ctx, int64(abi.OffShade), true)
+		switch {
+		case i == 0 && fnDirect:
+			c.a.Load(a64C, a64Ctx, abi.OffCallCallee)
+		case unstaged(i):
+			continue
+		default:
+			c.a.Load(a64C, a64Ctx, abi.OffGoArgs+int32(i)*size+c.enc.RefOffset)
+		}
+		c.refStore()
+	}
+	// Shaded, kept no longer (abi.Context's Shade).
+	c.a.Store(a64Ctx, abi.OffShade, arm64.ZR)
 }
 
 // tailEntry is register code's entry for another function's call in tail
@@ -8690,7 +8701,7 @@ func (c *a64Compiler) tailEntry() {
 
 // windowTailJump is tailSelf's call of t, register code's callee, as
 // amd64's.
-func (c *a64Compiler) windowTailJump(t *ssa.CallSite, n int, fn, this bool, guard a64Guard) {
+func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this bool, guard a64Guard) {
 	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
 	link := uint64(t.Entry) - uint64(c.enc.LinkEntry)
 	c.movImm(a64A, link)
@@ -8703,6 +8714,35 @@ func (c *a64Compiler) windowTailJump(t *ssa.CallSite, n int, fn, this bool, guar
 	c.a.Load(a64A, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64B, a64A, true)
 	guard.jump(arm64.HI)
+	if c.enc.CallGo != 0 {
+		// As amd64's: in a frame Go entered, Go gives it to the callee
+		// first (ssa.GoTailTo), or the call leaves at v's exit.
+		callee := c.a.NewLabel()
+		c.a.Load(a64A, a64Ctx, abi.OffReturnTo)
+		c.a.Cbnz(a64A, callee, true)
+		if fn {
+			// As amd64's: the callee in an operand the collector sees.
+			c.movImm(a64A, c.enc.Object)
+			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.NumOffset, a64A)
+			c.a.Load(a64A, a64Ctx, abi.OffCallCallee)
+			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64A)
+		}
+		st, _ := c.goState(ssa.TailToOp(this, v.State.PC), 0, v, nil)
+		stub := c.stubLabel(v.State, exitKind(v.Aux))
+		c.goCalling(st, &stub)
+		// As amd64's: shaded if the collector began to mark meanwhile.
+		marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+		c.movImm(a64B, c.enc.WriteBarrier)
+		c.a.LoadU8(a64B, a64B, 0)
+		c.a.Cbnz(a64B, marked, false)
+		c.a.Bind(shaded)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(marked)
+			c.tailShade(n, fn, func(i int) bool { return i == 0 && fn || i == 1 && this })
+			c.a.B(shaded)
+		})
+		c.a.Bind(callee)
+	}
 	// As amd64's: its function, receiver and parameters alone, the
 	// function the callee and the receiver undefined where fn and this.
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {

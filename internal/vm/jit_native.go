@@ -2065,7 +2065,14 @@ func (r *Runtime) jitRegMadeIn(f *frame, e *jitRegEntry, wb int, spans [][2]int)
 // register pc rpc, an entry's, until it returns, and goes on in the
 // register interpreter where the code leaves for good.
 func (r *Runtime) jitRegRun(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) (Value, error) {
+	r.jit.regGives = true
 	pc, v, done, err := r.jitRegGoOn(f, c, e, wb, rpc)
+	if g := r.jit.regGaveTo; g != nil {
+		// The frame given to another function's code (jitRegTailTo): the
+		// interpreter goes on in its register code, as after the
+		// interpreter's own call in tail position (regRestartRun).
+		r.jit.regGaveTo, c = nil, g
+	}
 	switch {
 	case err != nil:
 		return Undefined, err
@@ -2091,8 +2098,9 @@ func (r *Runtime) jitRegGoOn(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) 
 // frame's level of a native call Go finished the callee of (jitRegUnwind),
 // the call's result in the next context's RetValue.
 func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at int, resume uintptr) (pc int, v Value, done bool, err error) {
-	run := r.jit.regGoOnRun
-	r.jit.regGoOnRun = 0
+	run, gives := r.jit.regGoOnRun, r.jit.regGives
+	r.jit.regGoOnRun, r.jit.regGives = 0, false
+	from := c
 	if resume == 0 && !r.jitRegThisBound(f, wb) {
 		return rpc, Undefined, false, nil
 	}
@@ -2219,8 +2227,20 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 		if resume == 0 && ipc != 0 {
 			r.jitRegClearDead(c, e, wb, ipc)
 		}
-		ctx, ret, ok := r.jitRegStretch(f, c, e, wb, ipc, at, resume, loop)
+		ctx, ret, ok, nc, ne := r.jitRegStretch(f, c, e, wb, ipc, at, resume, loop, gives)
 		at, resume = -1, 0
+		if ne != e && ne != nil {
+			// The frame given to another function's code meanwhile
+			// (jitRegTailTo), the stretch's hold on it.
+			c, e = nc, ne
+		}
+		if c != from {
+			r.jit.regGaveTo = c
+		} else {
+			// Given back to the function the run began with: its own
+			// continuation, as jitRegRun has it.
+			r.jit.regGaveTo = nil
+		}
 		if !ok {
 			pc := r.jitRegLeaveTo(f, c, e, rpc, loop)
 			r.jit.regUnhold(held)
@@ -2640,7 +2660,12 @@ func jitRegNoEntryWhy(f *frame, c *regCode, e *jitRegEntry, wb, ipc int) string 
 // cache had dropped during the run was closed before it, its feedback gone,
 // and a callback it had not made was handed to the call Go ran as its
 // template: TypedArray.prototype.map threw that it was no function.
-func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, at int, resume uintptr, loop bool) (ctx *abi.Context, ret Value, ok bool) {
+//
+// gives says the frame may be given to another function's code by a call
+// in tail position (jitRegTailTo), and nc and ne are the register code and
+// the code it runs as the stretch ends: c and e, or the last function's it
+// was given to, which the stretch holds instead.
+func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, at int, resume uintptr, loop, gives bool) (ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) {
 	s := r.jit
 	idx := s.ctxTop
 	if at >= 0 {
@@ -2648,24 +2673,11 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	}
 	if idx >= len(s.ssaCtxs)-1 && !r.jitGrowContexts() {
 		s.regEndWhy = "no context"
-		return nil, Undefined, false
+		return nil, Undefined, false, c, e
 	}
-	if e.inlineLevels != 0 {
-		// The contexts its exits make its inlined frames in, which its
-		// code checks at its start alone (ssa.Func's FrameLevels): more of
-		// them where the contexts, not the frames the VM allows
-		// (jitShareContexts' levelBound), limit them, or the interpreter
-		// goes on.
-		need, bound := uint64(idx+e.inlineLevels), uint64(idx+max(0, r.maxFrames-r.frameDepth))
-		for need >= uint64(len(s.ssaCtxs)) && need < bound {
-			if !r.jitGrowContexts() {
-				break
-			}
-		}
-		if need >= min(uint64(len(s.ssaCtxs)), bound) {
-			s.regEndWhy = "no context"
-			return nil, Undefined, false
-		}
+	if !r.jitRegLevelsFit(idx, e) {
+		s.regEndWhy = "no context"
+		return nil, Undefined, false, c, e
 	}
 	top := s.ctxTop
 	s.ctxTop = idx + 1
@@ -2673,49 +2685,8 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	ctx = s.ssaCtxs[idx]
 	s.ssaCtx = ctx
 	ctx.ReturnTo, ctx.Live, ctx.TailReturn = 0, 0, 0
-	r.jitShareContexts(idx, f)
+	r.jitRegContextFor(ctx, idx, f, c, e, wb, resume)
 	p := e.p
-	ctx.Locals = unsafe.Pointer(&r.stack[wb])
-	ctx.Stack = unsafe.Add(ctx.Locals, (p.Regs+e.scratch)*int(jitEncoding.ValueSize))
-	ctx.Upvalues = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
-	if resume == 0 {
-		ctx.Cells, ctx.Loop = nil, 0
-	}
-	ctx.Open = uint64(len(f.openUpvalues))
-	if fn := f.cl.fn; fn.Async && !fn.Generator {
-		// An async function's awaits go on in place natively where its
-		// await's job resumed the frame (ssa.OpAwaitReady, jitAwaitJob).
-		ctx.AwaitJob = jitAwaitJob(f)
-	}
-	if f.cl.fn.HasTailCall {
-		// Its calls of itself in tail position, deep in the stack, give
-		// the frame to the call in place natively where the interpreter
-		// would (ssa.OpTailSelf, regTailTo): its closure, and whether it
-		// would -- a call's frame, or regEnterW's of no construction, that
-		// shares no derived constructor's this and keeps no arguments --
-		// and its receiver's home, which a call with another rewrites.
-		ctx.Closure, ctx.TailFrame, ctx.FrameThis = unsafe.Pointer(f.cl), 0, unsafe.Pointer(&f.this)
-		if (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) && f.thisRef == nil &&
-			f.args == nil && f.withScopes == nil && f.evalVars == nil && !c.suspends {
-			ctx.TailFrame = 1
-		}
-	}
-	if p.This {
-		// A derived constructor's: its this binding -- its this slot --
-		// and what its super() natively needs, as a native construction's
-		// context has them (ssa.CallSite's Super). Code going on where a
-		// native call returns to finds the binding a super() it made
-		// natively bound in the context, which the frame is given first.
-		if resume != 0 {
-			jitBindThis(f, ctx)
-		}
-		jitRegDerivedContext(ctx, f)
-	}
-	if p.Forwards {
-		// Its f.apply(x, arguments) hands the frame's arguments on natively
-		// (ssa.CallSite's Forward), from its context (jitForwardEntry).
-		jitForwardEntry(ctx, f.args)
-	}
 	// No frame in goRuns (jitGoRun) for Go's calls from the code to read:
 	// they leave what needs one to an exit.
 	if idx >= len(s.goRuns) {
@@ -2730,7 +2701,8 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	// of Go are judged as they come (jitRegRunGoProfit) -- or going on
 	// after a host exit of one: loop, as jitRegGoOnAt judges it.
 	osr := loop
-	s.regRuns[idx] = jitRegRun{f: f, c: c, e: e, wb: wb, osr: osr, edges: r.backEdges - s.pollCredit, rpc: -1, stretch: r.backEdges - s.pollCredit}
+	s.regRuns[idx] = jitRegRun{f: f, c: c, e: e, wb: wb, osr: osr, edges: r.backEdges - s.pollCredit, rpc: -1, stretch: r.backEdges - s.pollCredit,
+		gives: gives && resume == 0, ipc: ipc}
 	s.regPending = jitGoPending{}
 	s.entries++
 	s.ssaEntries++
@@ -2758,6 +2730,11 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 		r.gcYieldNow()
 	}
 	for err == nil {
+		if run := &s.regRuns[idx]; run.given {
+			// Given to another function's code meanwhile (jitRegTailTo):
+			// the stretch is that code's from the call on.
+			c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
+		}
 		cj := s.calleeCtxOf(idx)
 		if cj >= len(s.ssaCtxs) || s.ssaCtxs[cj].Live != abi.LiveCall {
 			break
@@ -2794,6 +2771,19 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 		s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: uerr, step: !gen}
 		break
 	}
+	if run := &s.regRuns[idx]; run.given {
+		c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
+	}
+	keeps := e.keeps
+	for _, g := range s.regGiveHeld {
+		// The code of each function the frame was given away from, which
+		// the stretch held until it ended (jitRegTailTo).
+		keeps = max(keeps, g.keeps)
+		g.runs--
+		s.regClose(g)
+	}
+	clear(s.regGiveHeld)
+	s.regGiveHeld = s.regGiveHeld[:0]
 	s.regRunAt = runAt
 	if r.stackTop == raised {
 		r.stackTop = saved
@@ -2842,7 +2832,7 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	// What the run kept, and what its native calls' callees ran with in the
 	// contexts past it -- closure, keeps, records, result -- each a frame
 	// gone once it returned, up to the first context no call ran in.
-	clear(ctx.Keep[:e.keeps])
+	clear(ctx.Keep[:keeps])
 	ctx.This, ctx.Upvalues, ctx.Instance = abi.Slot{}, nil, abi.Slot{}
 	ctx.Closure, ctx.FrameThis = nil, nil
 	if n := max(ctx.RecordHigh, s.callRefs); n != 0 {
@@ -2893,9 +2883,9 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 				s.regEndWhy = err.Error()
 			}
 		}
-		return nil, Undefined, false
+		return nil, Undefined, false, c, e
 	}
-	return ctx, ret, true
+	return ctx, ret, true, c, e
 }
 
 // irLoopMean is the mean length of the loops of c's register code, in the
@@ -2957,27 +2947,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 		return
 	}
 	st := &life.ssaStats
-	work := uint64(0)
-	if back := edges - (r.backEdges - r.jit.pollCredit); back > 0 {
-		work = uint64(back) * uint64(e.loopMean)
-	}
-	if ctx.ExitKind == abi.ExitHost || ctx.ExitKind == abi.ExitDeopt {
-		if x := e.ipc(int(ctx.ExitPC)); x > ipc {
-			work += uint64(e.workAt(x) - e.workAt(ipc))
-		}
-	} else if ctx.ExitKind == abi.ExitReturn {
-		// A return writes no exit PC, but its block's instruction, as
-		// ExitSite: the exit PC is the last call of Go's, or an earlier
-		// exit's, of whatever code ran in the context before. The stretch
-		// went as far as the return that block ends at (retAt): taken at
-		// the block's start, a function of no branch, whose one block
-		// starts at its first instruction, was judged to have done no work
-		// at all -- Octane's Gameboy's generateGBCTileLineBank1, 134
-		// instructions a call, slow.
-		if x := e.retAt(int(int64(ctx.ExitSite))); x > ipc {
-			work += uint64(e.workAt(x) - e.workAt(ipc))
-		}
-	}
+	work := r.jitRegStretchDid(e, ctx, ipc, edges)
 	st.work += work
 	if ctx.ExitKind == abi.ExitPoll {
 		// The interrupt budget's poll, which the code goes on after at
@@ -3187,9 +3157,15 @@ type jitRegRun struct {
 	// leaving unwinds (jitRegCompileDueNow): none for the run's own, and,
 	// -1, counted when asked for a call of Go from a native callee's code
 	// (jitRegGoCallNested), whose run is in context root.
-	leave bool
-	own   int
-	root  int
+	//
+	// gives says the frame may be given to another function's code by a
+	// call in tail position (jitRegTailTo): a run jitRegRun began or went
+	// on with at an entry, none other's; given says it was, the run's c
+	// and e that code's from then on, its stretch begun at ipc.
+	leave, gives, given bool
+	own                 int
+	root                int
+	ipc                 int
 }
 
 // jitRegGoCall is a call of Go (ssa.GoCall) native code made from register
@@ -4517,6 +4493,9 @@ type RegNativeStats struct {
 	// WholeLeft counts the instructions Go ran whole for native code,
 	// called from it, that it finished at an exit (jitRegWhole).
 	WholeLeft uint64
+	// TailsGiven counts the frames Go entered code with that native code
+	// gave to another function's code by a call in tail position.
+	TailsGiven uint64
 	// NestedGoCalls counts the calls of Go from native callees' code
 	// (jitRegGoCallNested); Levels the levels of native calls whose code
 	// Go found and pinned (jitRegLevelAt) -- a call's calling level, and
@@ -4542,7 +4521,7 @@ func (r *Runtime) RegNativeStats() RegNativeStats {
 	return RegNativeStats{Entries: s.ssaEntries, Hosts: s.hosts, Guards: s.guards, Polls: s.budgets,
 		Interpreted: s.interpreted, Records: s.ssaRecords, Materialized: s.materialized, GoCalls: s.goCalls,
 		Unwound: s.unwound, Resumed: s.resumed, HostOps: s.regHostCounts(), WholeLeft: s.wholeLeft,
-		GoCallOps: s.regGoOpsByName(), NestedGoCalls: s.regNestedCalls, Levels: s.regLevelsFound, LevelsMade: s.regLazyMade, LevelsPutOff: s.regLazyLevelsPut,
+		TailsGiven: s.tailsGiven, GoCallOps: s.regGoOpsByName(), NestedGoCalls: s.regNestedCalls, Levels: s.regLevelsFound, LevelsMade: s.regLazyMade, LevelsPutOff: s.regLazyLevelsPut,
 		Ended: maps.Clone(s.regEnded), PlainWrites: s.plainWrites}
 }
 
@@ -4885,4 +4864,214 @@ func (r *Runtime) jitRegCodeNow(cl *closure) *jitRegEntry {
 		}
 	}
 	return r.jit.regCache[r.jitRegKeyOf(cl)]
+}
+
+// jitRegLevelsFit reports whether e's code, entered in context idx, has
+// the contexts its inlined frames take past it.
+func (r *Runtime) jitRegLevelsFit(idx int, e *jitRegEntry) bool {
+	s := r.jit
+	if e.inlineLevels == 0 {
+		return true
+	}
+	// The contexts its exits make its inlined frames in, which its
+	// code checks at its start alone (ssa.Func's FrameLevels): more of
+	// them where the contexts, not the frames the VM allows
+	// (jitShareContexts' levelBound), limit them, or the interpreter
+	// goes on.
+	need, bound := uint64(idx+e.inlineLevels), uint64(idx+max(0, r.maxFrames-r.frameDepth))
+	for need >= uint64(len(s.ssaCtxs)) && need < bound {
+		if !r.jitGrowContexts() {
+			break
+		}
+	}
+	if need >= min(uint64(len(s.ssaCtxs)), bound) {
+		return false
+	}
+	return true
+}
+
+// jitRegContextFor writes what context ctx, at idx, needs of f's frame,
+// running c with its window at wb, in e's code -- or, resume not 0, going
+// on where a native call it made returns to -- for the code to run there:
+// the run's entry (jitRegStretch), and a frame Go entered given to another
+// function's code by a call in tail position (jitRegTailTo).
+func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) {
+	r.jitShareContexts(idx, f)
+	p := e.p
+	// The window's base, which a call in tail position checks the room
+	// past for its callee's window (mir's windowTailJump), as a native
+	// callee's context has it.
+	ctx.Base = uint64(wb)
+	ctx.Locals = unsafe.Pointer(&r.stack[wb])
+	ctx.Stack = unsafe.Add(ctx.Locals, (p.Regs+e.scratch)*int(jitEncoding.ValueSize))
+	ctx.Upvalues = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
+	if resume == 0 {
+		ctx.Cells, ctx.Loop = nil, 0
+	}
+	ctx.Open = uint64(len(f.openUpvalues))
+	if fn := f.cl.fn; fn.Async && !fn.Generator {
+		// An async function's awaits go on in place natively where its
+		// await's job resumed the frame (ssa.OpAwaitReady, jitAwaitJob).
+		ctx.AwaitJob = jitAwaitJob(f)
+	}
+	if f.cl.fn.HasTailCall {
+		// Its calls of itself in tail position, deep in the stack, give
+		// the frame to the call in place natively where the interpreter
+		// would (ssa.OpTailSelf, regTailTo): its closure, and whether it
+		// would -- a call's frame, or regEnterW's of no construction, that
+		// shares no derived constructor's this and keeps no arguments --
+		// and its receiver's home, which a call with another rewrites.
+		ctx.Closure, ctx.TailFrame, ctx.FrameThis = unsafe.Pointer(f.cl), 0, unsafe.Pointer(&f.this)
+		if (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) && f.thisRef == nil &&
+			f.args == nil && f.withScopes == nil && f.evalVars == nil && !c.suspends {
+			ctx.TailFrame = 1
+		}
+	}
+	if p.This {
+		// A derived constructor's: its this binding -- its this slot --
+		// and what its super() natively needs, as a native construction's
+		// context has them (ssa.CallSite's Super). Code going on where a
+		// native call returns to finds the binding a super() it made
+		// natively bound in the context, which the frame is given first.
+		if resume != 0 {
+			jitBindThis(f, ctx)
+		}
+		jitRegDerivedContext(ctx, f)
+	}
+	if p.Forwards {
+		// Its f.apply(x, arguments) hands the frame's arguments on natively
+		// (ssa.CallSite's Forward), from its context (jitForwardEntry).
+		jitForwardEntry(ctx, f.args)
+	}
+}
+
+// jitRegTailTo is ssa.GoTailTo: a call in tail position, deep in the
+// stack, of another function's code, by native code running in the run's
+// own frame, the one Go entered the code with in context ctx. Go gives the
+// frame to the callee as the interpreter's call does (regTailTo): its
+// captured registers closed, its function, receiver and code the callee's
+// -- the frame's record, which Go reads at every call of Go the code
+// makes, at its exits and in a stack trace -- the run's code the callee's
+// (jitRegRun's given), which the stretch holds, and the context the
+// callee's code's (jitRegContextFor); native code then writes the window
+// and jumps to that code in place. The frame's function's run is counted
+// as ended at the call (regTickTail), the stretch to it as its code's
+// (jitRegStretchWork), and the callee's as an entry of its code, as Go's
+// own entry counts one. It refuses -- the call leaving for Go at its exit,
+// which makes it as before -- wherever Go's call would not enter the
+// callee's code at once (jitRegEnter): code not cached or invalid, judged
+// slow, due to be compiled again, not called natively, in the background
+// to install, or no context for it; a frame or a callee regTailTo does
+// not give; a run Go did not begin at an entry of the code jitRegRun goes
+// on with, or begun at a loop's header; and a call due to check the
+// runtime's interrupt, which Go's makes.
+func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
+	s := r.jit
+	idx := int(ctx.Level)
+	if ctx.Live != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || s.inFlight() || r.interruptCounter <= 1 {
+		return false
+	}
+	run := &s.regRuns[idx]
+	f, from := run.f, run.e
+	if f == nil || from == nil || !run.gives || run.osr {
+		return false
+	}
+	callee := jitGoArg(ctx, 0)
+	if !callee.IsObject() {
+		return false
+	}
+	o := callee.Object()
+	fd := o.fn()
+	if fd == nil || fd.closure == nil || fd.bound || fd.native != nil || fd.closure.realm != r.Realm {
+		return false
+	}
+	cl := fd.closure
+	rc := cl.reg
+	if rc == nil || isClassConstructorKind(cl.fn.Kind) || !cl.jitEnters || !r.regTailGives(f, cl, rc) {
+		return false
+	}
+	this := Undefined
+	if ctx.GoOp>>abi.GoOpIndexShift&1 == 0 {
+		this = jitGoArg(ctx, 1)
+	}
+	if x := fd.extra; x != nil {
+		if !fd.arrow || x.lexThisRef != nil || x.rare != nil {
+			return false
+		}
+		this = x.lexThis
+	} else if rc.coerceThis && !this.IsObject() {
+		return false
+	}
+	e := cl.closureCode.jitReg
+	if e == nil || e.frameOnly || e.invalid || e.code == nil || !e.cached || !r.jitEnabled || e.life == nil ||
+		e.life.entrySlow || e.life.notNative || s.regPendingJobs[e.key] != nil || e.life.reopt && r.jitRegLearnedDue(cl, e) {
+		return false
+	}
+	if l := s.regLinkFor(e); l == nil || l.body == 0 || l.body != e.code.TailEntry() || !r.jitRegContextFree() || !r.jitRegLevelsFit(idx, e) {
+		return false
+	}
+	// The work to the call, its code's, as at an exit there: no stretch of
+	// its own, nor of the callee's, as no exit and no entry ends or begins
+	// one -- the run's stretch goes on in the callee's code, and its end
+	// counts the callee's work from the call (jitRegStretchWork).
+	kind, pc := ctx.ExitKind, ctx.ExitPC
+	ctx.ExitKind, ctx.ExitPC = abi.ExitHost, ctx.GoOp>>(abi.GoOpIndexShift+1)
+	if !from.life.typed {
+		from.life.ssaStats.work += r.jitRegStretchDid(from, ctx, run.ipc, run.stretch)
+	}
+	ctx.ExitKind, ctx.ExitPC = kind, pc
+	if len(f.openUpvalues) != 0 {
+		regCloseUpvalues(f)
+		f.openUpvalues = f.openUpvalues[:0]
+	}
+	r.regTickTail(f.cl.closureCode)
+	r.interruptCounter--
+	f.cl, f.callee, f.this, f.pc = cl, o, this, 0
+	if rc.newTarget {
+		f.newTarget = Undefined
+	}
+	// The code given away from, which native code is in until it jumps,
+	// held until the stretch ends; the callee's held from now.
+	held := slices.Contains(s.regGiveHeld, from)
+	if held {
+		from.runs--
+	} else {
+		s.regGiveHeld = append(s.regGiveHeld, from)
+	}
+	e.runs++
+	wb := run.wb
+	edges := r.backEdges - s.pollCredit
+	*run = jitRegRun{f: f, c: rc, e: e, wb: wb, edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
+	s.regPending = jitGoPending{}
+	r.jitRegContextFor(ctx, idx, f, rc, e, wb, 0)
+	s.tailsGiven++
+	return true
+}
+
+// jitRegStretchDid is the work a stretch of e's code did natively, begun at
+// instruction ipc with the back-edge counter, less the polls' credit, at
+// edges, and left as ctx says (jitRegStretchWork).
+func (r *Runtime) jitRegStretchDid(e *jitRegEntry, ctx *abi.Context, ipc, edges int) uint64 {
+	work := uint64(0)
+	if back := edges - (r.backEdges - r.jit.pollCredit); back > 0 {
+		work = uint64(back) * uint64(e.loopMean)
+	}
+	if ctx.ExitKind == abi.ExitHost || ctx.ExitKind == abi.ExitDeopt {
+		if x := e.ipc(int(ctx.ExitPC)); x > ipc {
+			work += uint64(e.workAt(x) - e.workAt(ipc))
+		}
+	} else if ctx.ExitKind == abi.ExitReturn {
+		// A return writes no exit PC, but its block's instruction, as
+		// ExitSite: the exit PC is the last call of Go's, or an earlier
+		// exit's, of whatever code ran in the context before. The stretch
+		// went as far as the return that block ends at (retAt): taken at
+		// the block's start, a function of no branch, whose one block
+		// starts at its first instruction, was judged to have done no work
+		// at all -- Octane's Gameboy's generateGBCTileLineBank1, 134
+		// instructions a call, slow.
+		if x := e.retAt(int(int64(ctx.ExitSite))); x > ipc {
+			work += uint64(e.workAt(x) - e.workAt(ipc))
+		}
+	}
+	return work
 }

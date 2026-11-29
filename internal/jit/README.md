@@ -305,8 +305,32 @@ where this frame would have: two functions calling each other in tail
 position run as deep as they like in one frame, natively. A call of the
 function itself writes its bindings and leaves its temporaries so too. Not a
 callee that keeps its arguments, an arrow reading its this, a sloppy one
-given the global object, a generic call's, nor a call in a frame Go entered
-(`abi.Context`'s `ReturnTo`), which the interpreter gives up. Any other call
+given the global object, a generic call's, nor, in the stack form's code, a
+call in a frame Go entered (`abi.Context`'s `ReturnTo`), which the
+interpreter gives up. Register code's call in a frame Go entered -- the
+VM's frame, which names its function, receiver and code for Go at every
+call of Go the code makes, at its exits and in a stack trace -- makes one
+call of Go first, past the room's check (`ssa.GoTailTo`, the VM's
+`jitRegTailTo`), which rewrites that record as the interpreter's own call
+does (`regTailTo`, `regTailGives`): the frame's captured registers closed,
+its function, receiver and code the callee's, the run's code the callee's
+from then on (the run's `given`, which nothing else sets: a
+deoptimization, a loop's code replaced, a reentry, a nested run leave it
+alone), the context the callee's code's (`jitRegContextFor`, which the
+run's entry writes too, the window's base among it), the frame's
+function's run counted as ended at the call (`regTickTail`) and the work
+to the call its code's -- no stretch of its own, as no exit and no entry
+ends or begins one; then the jump is made as in a native callee's frame,
+the operands it stores shaded again where the collector began to mark
+meanwhile. As V8's callee pushes its function into its frame as the jump
+enters it, the record is rewritten at the jump, not found later from the
+context. Go refuses where its own call would not enter the callee's code
+at once (`jitRegEnter`: invalid or not cached, judged slow, due to be
+compiled again, not called natively, a compile to install, too few
+contexts), where the interpreter would not give the frame in place, for a
+run Go did not begin at an entry its continuation runs (`jitRegRun`), one
+begun at a loop's header, and for a call due to check the interrupt: the
+call then leaves at its exit, as before. Any other call
 there leaves for the interpreter (`ssa.OpTailRoom`'s, or `OpTailSelf`'s
 exit), so that native code keeps no frame a tail call gives up, and the
 frame ends after it. A call of Go native code makes (`jitRegGoCallOn`) whose

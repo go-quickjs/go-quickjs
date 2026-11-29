@@ -1140,6 +1140,20 @@ type jitState struct {
 	regForced    bool
 	regGoOnOSR   bool
 	regGoOnRun   uint8
+	// regGives says the run jitRegRun is about to go on with
+	// (jitRegGoOnAt) may have its frame given to another function's code
+	// by a call in tail position (jitRegTailTo): its continuation in the
+	// interpreter is jitRegRun's, which runs the code the frame has then,
+	// regGaveTo, where that is not the code it began with. regGiveHeld
+	// holds the code of each function the frame of the stretch under way
+	// was given away from, whose native code the stretch may still be in,
+	// let go of as the stretch ends.
+	regGives    bool
+	regGaveTo   *regCode
+	regGiveHeld []*jitRegEntry
+	// tailsGiven counts the frames Go entered code with that native code
+	// gave to another function's code in place (jitRegTailTo).
+	tailsGiven uint64
 	// regPaused is the frame of a native call a poll unwound, which Go goes
 	// on with in its code (jitRegFinishLevel): a poll is a pause, and the
 	// call leaves native code, as its native callers count it

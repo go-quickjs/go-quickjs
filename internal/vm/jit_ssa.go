@@ -2189,6 +2189,8 @@ func jitHostCall(ctx *abi.Context) bool {
 			ctx.GoArgs[0].Num = math.Float64bits(v)
 		}
 		return ok
+	case ssa.GoTailTo:
+		return r.jitRegTailTo(ctx)
 	case ssa.GoPoll:
 		// A debugger's interrupt may stop and show the frames, which the
 		// exit makes; stress (QJS_JIT_STRESS's budget) wants the exits.

@@ -5965,21 +5965,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	}
 	c.cold = append(c.cold, func() {
 		c.a.Bind(marked)
-		for i := range staged {
-			c.a.Lea(scratchA, regCtx, abi.OffShade)
-			switch {
-			case i == 0 && fnDirect:
-				// The callee, which the frame's register 0 is given.
-				c.a.Load(scratchC, regCtx, abi.OffCallCallee)
-			case unstaged(i):
-				continue
-			default:
-				c.a.Load(scratchC, regCtx, abi.OffGoArgs+int32(i)*size+c.enc.RefOffset)
-			}
-			c.refStore()
-		}
-		// Shaded, kept no longer (abi.Context's Shade).
-		c.storeImm(regCtx, abi.OffShade, 0, scratchB)
+		c.tailShade(staged, fnDirect, unstaged)
 		c.a.Jmp(shaded)
 	})
 	other := c.a.NewLabel()
@@ -6068,10 +6054,14 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		c.a.Jmp(stub)
 		return
 	}
-	// A native callee's frame, which returns to native code.
-	c.a.Load(scratchA, regCtx, abi.OffReturnTo)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	guard.jump(amd64.CondE)
+	if !window || c.enc.CallGo == 0 {
+		// A native callee's frame, which returns to native code: register
+		// code's in a frame Go entered too, which Go gives to the callee
+		// first (windowTailJump).
+		c.a.Load(scratchA, regCtx, abi.OffReturnTo)
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		guard.jump(amd64.CondE)
+	}
 	for _, t := range sites {
 		next := c.a.NewLabel()
 		c.a.Load(scratchC, regCtx, abi.OffCallCallee)
@@ -6082,13 +6072,37 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 			c.a.Jcc(amd64.CondNE, next)
 		}
 		if window {
-			c.windowTailJump(t, len(args), fnDirect, thisUndef, guard)
+			c.windowTailJump(v, t, len(args), fnDirect, thisUndef, guard)
 		} else {
 			c.tailJump(t, len(args), this != nil, guard)
 		}
 		c.a.Bind(next)
 	}
 	c.a.Jmp(stub)
+}
+
+// tailShade shades, while the collector marks, the staged operands of a
+// call in tail position (tailDeep) -- the first staged of them, the
+// callee the context's CallCallee keeps where fnDirect, unstaged(i) those
+// not staged -- through the barrier's routine, as the frame is written
+// with them. It uses every scratch register.
+func (c *compiler) tailShade(staged int, fnDirect bool, unstaged func(int) bool) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	for i := range staged {
+		c.a.Lea(scratchA, regCtx, abi.OffShade)
+		switch {
+		case i == 0 && fnDirect:
+			// The callee, which the frame's register 0 is given.
+			c.a.Load(scratchC, regCtx, abi.OffCallCallee)
+		case unstaged(i):
+			continue
+		default:
+			c.a.Load(scratchC, regCtx, abi.OffGoArgs+int32(i)*size+c.enc.RefOffset)
+		}
+		c.refStore()
+	}
+	// Shaded, kept no longer (abi.Context's Shade).
+	c.storeImm(regCtx, abi.OffShade, 0, scratchB)
 }
 
 // tailInits reports whether register code's tail entry (tailEntry) has
@@ -6164,7 +6178,14 @@ func (c *compiler) tailEntry() {
 //
 // Its function, where fn, is the callee the context's CallCallee keeps,
 // and its receiver, where this, undefined: neither staged (tailUnstaged).
-func (c *compiler) windowTailJump(t *ssa.CallSite, n int, fn, this bool, guard guardTo) {
+//
+// In a frame Go entered the code with (the context's ReturnTo 0), the
+// frame is Go's record too -- its function, receiver and code, which Go
+// reads at every call of Go the code makes and at its exits -- so that Go
+// gives it to the callee first, as the interpreter's tail call does
+// (ssa.GoTailTo), and refuses where the interpreter would make the call,
+// the call then leaving for Go at v's exit, as it did before.
+func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this bool, guard guardTo) {
 	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
 	link := uint64(t.Entry) - uint64(c.enc.LinkEntry)
 	c.movImm(scratchA, link)
@@ -6176,6 +6197,36 @@ func (c *compiler) windowTailJump(t *ssa.CallSite, n int, fn, this bool, guard g
 	c.a.Load(scratchA, regCtx, abi.OffStackEnd)
 	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
 	guard.jump(amd64.CondA)
+	if c.enc.CallGo != 0 {
+		callee := c.a.NewLabel()
+		c.a.Load(scratchA, regCtx, abi.OffReturnTo)
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondNE, callee)
+		if fn {
+			// The callee for Go, in an operand the collector sees: the
+			// context's CallCallee is a word it does not.
+			c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
+			c.a.Load(scratchA, regCtx, abi.OffCallCallee)
+			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+		}
+		st, _ := c.goState(ssa.TailToOp(this, v.State.PC), 0, v, nil)
+		stub := c.stubLabel(v.State, exitKind(v.Aux))
+		c.goCalling(st, &stub)
+		// The collector may have begun to mark while Go ran: the operands
+		// shaded as the frame is written with them, as tailDeep shades
+		// them before.
+		marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+		c.movImm(scratchB, c.enc.WriteBarrier)
+		c.a.TestMem8(scratchB, 0, 0xFF)
+		c.a.Jcc(amd64.CondNE, marked)
+		c.a.Bind(shaded)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(marked)
+			c.tailShade(n, fn, func(i int) bool { return i == 0 && fn || i == 1 && this })
+			c.a.Jmp(shaded)
+		})
+		c.a.Bind(callee)
+	}
 	// Its window's function, receiver and parameters, undefined past the
 	// operands, as a native call writes them (windowSetup): the rest of its
 	// bindings its tail entry makes, as its call entry does, and its

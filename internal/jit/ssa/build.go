@@ -2615,6 +2615,16 @@ type GoOp uint8
 // code goes on at the loop's header; Go refuses it, for the code to leave
 // there, if one is due.
 //
+// GoTailTo is a call in tail position, deep in the stack, of another
+// function's register code in a frame Go entered the code with (its
+// context's ReturnTo 0): Go gives the frame to the callee, whose function
+// object the context's CallCallee holds and whose receiver its GoArgs[1]
+// does -- undefined where the index's bit 0 says so -- as the
+// interpreter's regTailTo gives it, the run's frame and code the callee's
+// from then on, and native code then jumps to the callee's code in place;
+// Go refuses it, for the code to leave at the call, where the interpreter
+// would make it.
+//
 // GoElemWrite is a store of a number to an element native code does not
 // make (OpElemWrite): to a hole, or at the array's length, which grows it,
 // as V8's code calls its grow stub; or to a typed array's element where
@@ -2891,7 +2901,21 @@ const (
 	GoAwait
 	GoKeyFill
 	GoCharCode
+	GoTailTo
 )
+
+// TailToOp is GoTailTo's operation for a call at register pc of the code
+// the frame runs, this saying the receiver is undefined: the pc in the
+// index's bits past the first, which is this's -- not the call's PC, which
+// a call of Go that sets it leaves in the context's ExitPC for exits after
+// it, of the code the frame is given to then.
+func TailToOp(this bool, pc uint32) uint64 {
+	op := uint64(GoTailTo) | uint64(pc)<<(abi.GoOpIndexShift+1)
+	if this {
+		op |= 1 << abi.GoOpIndexShift
+	}
+	return op
+}
 
 // GoNewArray's flags, in its CallSite's Argc. With NewArraySort, the
 // first operand is what a sort is called on, a typed array of a number

@@ -264,19 +264,10 @@ func (r *Runtime) regTailInPlace(f *frame, c *regCode, w bytecode.RInstr, wb int
 // regTailTo is regTailInPlace's frame given to o, of closure cl and
 // register code rc, called with this, which its caller has found.
 func (r *Runtime) regTailTo(f *frame, w bytecode.RInstr, wb int, o *Object, cl *closure, rc *regCode, this Value) bool {
-	// A call's frame (rhCallW's) has no new.target, whatever its record
-	// holds: rhCallW writes it only for a callee that reads it.
-	if f.regKind != regFrameCall && (f.regKind != regFrameEnter || !f.newTarget.IsUndefined()) ||
-		f.thisRef != nil || f.args != nil || f.withScopes != nil || f.evalVars != nil ||
-		!rc.wide || rc.suspends || rc.args || rc.locals != 0 || !cl.fn.Strict {
-		// A sloppy callee is given a frame of its own: its f.arguments
-		// reads its count from its caller's instruction (regLegacyArgs).
+	if !r.regTailGives(f, cl, rc) {
 		return false
 	}
 	base := f.base
-	if base+int(rc.numRegs) > len(r.stack) {
-		return false
-	}
 	if len(f.openUpvalues) != 0 {
 		regCloseUpvalues(f)
 		f.openUpvalues = f.openUpvalues[:0]
@@ -301,6 +292,22 @@ func (r *Runtime) regTailTo(f *frame, w bytecode.RInstr, wb int, o *Object, cl *
 	}
 	r.regRestart = rc
 	return true
+}
+
+// regTailGives reports whether frame f may be given in place to closure
+// cl, of register code rc, by a call in tail position (regTailTo, and
+// native code's, jitRegTailTo): an ordinary call's frame -- rhCallW's,
+// which has no new.target whatever its record holds, as rhCallW writes it
+// only for a callee that reads it, or regEnterW's of no construction --
+// that shares no derived constructor's this, keeps no arguments and has
+// no with or eval scope, to strict register code of the form's own layout
+// that keeps no arguments and does not suspend, with room on the stack.
+// A sloppy callee is given a frame of its own: its f.arguments reads its
+// count from its caller's instruction (regLegacyArgs).
+func (r *Runtime) regTailGives(f *frame, cl *closure, rc *regCode) bool {
+	return (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) &&
+		f.thisRef == nil && f.args == nil && f.withScopes == nil && f.evalVars == nil &&
+		rc.wide && !rc.suspends && !rc.args && rc.locals == 0 && cl.fn.Strict && f.base+int(rc.numRegs) <= len(r.stack)
 }
 
 // regTail is call_w or call_method_w of a call in tail position once the

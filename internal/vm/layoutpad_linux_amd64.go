@@ -131,7 +131,7 @@ const (
 	layoutPadNSH  = 589
 	layoutPadNGSH = -1
 	layoutPadNMSH = -1
-	layoutPadNR   = 735
+	layoutPadNR   = 740
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
 	layoutPadNS   = 644
