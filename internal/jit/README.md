@@ -1135,21 +1135,31 @@ made on the goroutine alone, never by a derivation. Put back at the
 install, they had been about 12 of its 40 us on Octane's Typescript. A question the snapshot was not asked
 is a miss (`jitSnapMiss`): the compile is built at the install instead
 (`regSnapMisses` counts them). A compile done while the code it replaces is
-run by a native call under way waits (`jitRegInstallWaits`): kept, no
+the callee of a native call under way whose context names no code -- Go
+runs the callee (`abi.ExitEnter`), and finds that level's code in the
+cache -- waits (`jitRegInstallWaits`, `regCalledUnnamed`): kept, no
 longer one of the `jitJobsMax` compiles the background has room for, it is
 installed at the first check after that call is done, as a compile on the
 spot is not made meanwhile (`jitRegForAs`), rather than thrown away and asked
-again: a call of Go the replaced code makes from its own run, with no native
-call of it below, is due for it (`jitRegCompileDueNow`), the run leaving and
-its exit installing it (`jitRegGoOnAt`), as for a compile due on the spot. A function with a compile under way or waiting is not asked for
+again. A native call whose context names the code it runs (`abi.Context`'s
+`Code`) holds no install back: it goes on in that code, which is kept until
+it returns (`regInUse`), and the calls after the install run the new code.
+A function with a compile under way or waiting is not asked for
 another (`jitRegCompile`). Meanwhile the function runs in the
 interpreter, or in the code the compile replaces, valid and called by its
 native callers, and is not compiled again (`regPendingJobs`). A run of the
-code an install replaced leaves it at its next call of Go
-(`jitRegCompileDueNow`'s `jitRegRunReplaced`), where no native call of that
-code below it is under way, and its exit goes on in the new code
-(`jitRegGoOnAt`), as it goes on in a compile made on the spot at its leaving
-for one due. So a compile in the background makes the code the compile on
+code an install replaced goes on in it, valid (`jitRegReplacedBy`), as a
+frame in code that newer code replaced goes on in it until it returns or
+deoptimizes: its calls of Go do not leave for the new code
+(`jitRegCompileDueNow`), nor its exits, where its code has an entry
+(`jitRegGoOnAt`); the new code runs from the function's next call, and
+the frame enters it at a loop's header -- a poll there exits where the new
+code has code for the loop, or it can be compiled at once, and the exit
+goes on in it, as newer code is entered by on-stack replacement at a loop
+(`jitRegPollOSR`); in the background that code is asked for at the poll
+and entered at a poll after its install. Only an exit the frame's code
+cannot go on after -- no entry there (`jitRegResumeSeen`), no room on the
+stack -- has it go on in the new code at once. So a compile in the background makes the code the compile on
 the spot makes from the same feedback, and the frames that ran the code it
 replaces go on in it where they would have gone on in that. What the code
 it replaces learned at its exits meanwhile, after the feedback was asked,
@@ -1443,7 +1453,23 @@ whose check compiles the function's code in its place (`jitRegHot`,
 `jitRegForAs`), nor by a native caller, whose call of it is Go's; a call
 whose compile is not made at once -- in the background, or put off for
 room -- runs in the interpreter with its first back edge a check, which
-enters the code for the loop where the frame is at that loop. In the
+enters the code for the loop where the frame is at that loop. A frame
+running in such code, or in the code kept for a loop, goes on in it when
+its function's code is installed or compiled again meanwhile -- during a
+call it makes, say -- as any frame goes on in valid code newer code
+replaced (`jitRegReplacedBy`, above): only an invalidation and the code's
+own exits -- a guard's failure, an exit with no entry to go on at
+(`jitRegResumeSeen`), a leave for what the code learned at its own calls
+of Go once that is due (`jitRegLearnedDueWith`) -- take the frame out, and
+the code, retired from the cache, is kept until the frame leaves it (a
+run's hold across its stretches, `regInUse`). Left for the newer code at
+the return of a call it had Go make, the frame had no entry to go on at --
+the function's code has none in its loops, nor its own after a call of Go
+it had not gone on past -- and its function was compiled again and the
+frame finished in the interpreter: NavierStokes' project at its call of
+lin_solve, in 19 of 20 first runs in the background, and reset, in code
+for its loop beside its function's code, which was compiled again for
+what it learned. In the
 background, code for a frame's loop alone is code for a loop, as the
 job kept beside a function's is: urgent in the workers' queue, never taken
 back onto the runtime's goroutine; while it is queued or under way the

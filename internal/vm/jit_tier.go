@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -2019,45 +2020,87 @@ func (r *Runtime) jitRegCompileDueNow(run *jitRegRun, idx int) bool {
 			r.jitDrain()
 		}
 	}
-	if r.jitRegRunReplaced(run, e) && !r.jit.regCalledBelow(e, limit) {
-		// Replaced meanwhile: the function's code is another now, a
-		// compile in the background installed at a check while this run
-		// went on in the code it replaced. The run leaves for it, and its
-		// exit goes on in the new code (jitRegGoOnAt), as it goes on in the
-		// code compiled on the spot at its leaving for a compile due: a
-		// loop run once had gone on in its first code to its end, AWFY
-		// DeltaBlue's chainTest making 12,000 constructions through Go its
-		// code compiled again made natively.
-		return true
-	}
 	if !e.life.reopt {
 		return false
 	}
-	if j := r.jit.regPendingJobs[e.key]; j != nil && j.waiting && !e.invalid && e.code != nil && !r.jit.regCalledBelow(e, limit) {
-		// Compiled again in the background, the install waiting for the
-		// native calls of this code under way (jitRegInstallWaits), of
-		// which none is left once this run leaves: it leaves for it, the
-		// exit installing it (jitRegGoOnAt) as it compiles one due on the
-		// spot. Its installs had been tried only at the checks of calls
-		// it made, each under way inside it: AWFY's DeltaBlue's
-		// constructors waited out tens of thousands of them, their
-		// super() calls Go's meanwhile.
-		return true
+	// Code replaced meanwhile -- a compile in the background installed at a
+	// check while this run went on in the code it replaced, or one waiting
+	// for the native calls of this code under way (jitRegInstallWaits) --
+	// is no reason to leave: the run goes on in its code, valid, the new
+	// code entered at the next call or at a loop's header (jitRegGoOnAt,
+	// jitRegPollOSR). What leaves is what the code learned at its own calls
+	// of Go, once due: an exit of its own for what it was not compiled for,
+	// as a site's missing feedback has the code deoptimize, its exit
+	// compiling it again and going on in that code: the one way code only
+	// native callers call, a derived constructor's super()'s parent, is
+	// compiled again. Not code replaced meanwhile, whose learning is its
+	// replacement's to act on.
+	if r.jitRegReplacedBy(run.f, run.c, e) != nil {
+		return false
 	}
 	return r.jitRegLearnedDueWith(run.f.cl, e, limit, pending)
 }
 
-// jitRegRunReplaced reports whether run's code e is no longer its
-// function's: the closure's code is another, valid, which the run's exit
-// goes on in (jitRegGoOnAt) -- not the function's code that e, code kept
-// for a loop, was compiled beside (jitRegLoopCode).
-func (r *Runtime) jitRegRunReplaced(run *jitRegRun, e *jitRegEntry) bool {
-	f := run.f
-	if f == nil || f.cl == nil || f.cl.reg != run.c || f.cl.closureCode == nil {
-		return false
+// jitRegReplacedBy is the code that replaced e, which a run of f's code c
+// is in, as its function's: the closure's code, another and valid -- not
+// the function's code that e, code kept for a loop, was compiled beside
+// (jitRegLoopCode) -- nil where e is still its function's. The run goes
+// on in e, valid, at its exits and calls of Go, as a frame in code that
+// newer code replaced goes on in it until it returns or deoptimizes; the
+// newer code is entered at the next call, or at a loop's header, by its
+// code for that loop (jitRegGoOnAt, jitRegPollOSR). Before, the run left
+// at its next call of Go for the newer code, which mostly had no entry
+// there -- none inside a loop, none after a call of Go not yet gone on
+// past (jitRegResumeSeen) -- and its function was compiled again with one
+// or the frame finished in the interpreter: NavierStokes' project, run in
+// code for its loop's frame alone, at its call of lin_solve, when its
+// function's code was installed during that call, in 19 of 20 first runs
+// in the background.
+func (r *Runtime) jitRegReplacedBy(f *frame, c *regCode, e *jitRegEntry) *jitRegEntry {
+	if f == nil || f.cl == nil || f.cl.reg != c || f.cl.closureCode == nil {
+		return nil
 	}
 	ne := f.cl.closureCode.jitReg
-	return ne != nil && ne != e && ne != e.osrOf && !ne.invalid && ne.code != nil
+	if ne == nil || ne == e || ne == e.osrOf || ne.invalid || ne.code == nil {
+		return nil
+	}
+	return ne
+}
+
+// jitRegPollOSR reports whether the poll at a loop's header that run's
+// code, which ne replaced (jitRegReplacedBy), made in ctx is to leave
+// there for the frame to go on in ne's code for that loop, as a frame in
+// older code enters newer code by on-stack replacement at a loop: where ne
+// has that code, or it is compiled at once at the exit (jitRegGoOnAt). In
+// the background it is asked for now, and the frame goes on natively in
+// its own code, entering the new code's at a poll after the install. Not
+// where ne has no code to make for the loop -- refused, being compiled,
+// or the function deoptimized -- nor at a poll of an inlined callee's
+// loop.
+func (r *Runtime) jitRegPollOSR(run *jitRegRun, ne *jitRegEntry, ctx *abi.Context) bool {
+	st := jitGoCallState(ctx)
+	if st == nil || st.Inline != 0 || st.Rehome == nil || st.Rehome.Desc == nil {
+		return false
+	}
+	// The header the poll's exit goes on at: its description's.
+	h, c := int(st.Rehome.Desc.PC), run.c
+	if h <= 0 || h >= len(c.rc.Code) || regLoopAround(c, h) != h {
+		return false
+	}
+	if ne.hasLoopEntry(h) {
+		return true
+	}
+	if o := ne.osrFor(h); o != nil {
+		return !o.invalid && o.code != nil && o.hasLoopEntry(h)
+	}
+	if ne.osrJob != nil || !slices.Contains(ne.unentered, h) || ne.life == nil || ne.life.invalid {
+		return false
+	}
+	if !r.jitInBackground(run.f.cl.fn) {
+		return true
+	}
+	r.jitRegLoopCode(run.f, c, ne, h, ne)
+	return false
 }
 
 // regForgetTopLevel lets go of e, a refusal the cache holds, where its

@@ -2159,7 +2159,15 @@ func jitHostCall(ctx *abi.Context) bool {
 			return false
 		}
 		if idx := int(ctx.Level); ctx.Live == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx {
-			if e := s.regRuns[idx].e; e != nil && e.life != nil && e.life.reopt && !e.invalid {
+			run := &s.regRuns[idx]
+			if ne := r.jitRegReplacedBy(run.f, run.c, run.e); ne != nil {
+				// The run's code replaced meanwhile: the loop leaves at its
+				// header where the new code's code for it is there to go on
+				// in (jitRegPollOSR), and goes on natively otherwise.
+				if r.jitRegPollOSR(run, ne, ctx) {
+					return false
+				}
+			} else if e := run.e; e != nil && e.life != nil && e.life.reopt && !e.invalid {
 				// Register code that learned what to be compiled again for
 				// (jitRegReopt), at a call of Go its loop goes on after: the
 				// loop leaves at its header (abi.ExitPoll), where its work is

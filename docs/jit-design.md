@@ -2147,6 +2147,30 @@ compile headroom.
   code compiled again), the workers' time 6.0 to 7.6 ms. RayTrace's two
   requests (testIntersection, rayTrace) move their compiles from the
   check to the next call; nothing else of its differs. Not yet timed. Then
+  a frame in code for its loop alone stays in it when its function's code
+  is installed while it runs, as OSR code stays valid for its frame:
+  NavierStokes' project, whose call of lin_solve Go makes, had left that
+  code at the call's return for the function's code installed meanwhile,
+  which had no entry there -- compiled again and finished in the
+  interpreter in 19 of 20 first runs in the background (one worker), 1
+  of 20 now, that one another function's code for a loop replaced by a
+  recompile; project compiled once a run, not twice, and its interpreted
+  work 690k to 406k a run, lin_solve's level (261k to 250k). Measured
+  (four placements, medians of 20 first runs in the background):
+  NavierStokes 20.9 to 19.8 ms (-5.7%, faster at every placement),
+  RayTrace level, Gameboy -0.8%; `-jitcompile 10` level on Typescript,
+  zlib and PdfJS, Gameboy +2.3%, Mandreel +7.6% in one process, whose
+  compiles the change leaves the same (`compilediff native`, `-jitheld`:
+  every listing the same, its code no further from the base than the
+  base from itself). Then any frame in valid code newer code replaced
+  goes on in it -- at its calls of Go and its exits -- the newer code
+  entered at the next call, or at a loop's header by its code for the
+  loop, and an install waits only for a native call whose context names
+  no code: over Octane in fixed mode, 5 frames on the spot and 8 in the
+  background had left valid code for newer code; now 2 stay in it, 2
+  enter the newer code's code for their loop at a poll, and 4 go on in
+  the newer code where theirs had no entry, the V8 suite having none.
+  Not yet timed. Then
   `parseInt` of what is no number a call of Go that goes on, not a
   guard's exit: Typescript's host exits at call_w 218 to 7 a run on the
   spot, 204 to 4 in the background (`-mode fixed -n 3`), its exits to Go

@@ -2120,13 +2120,32 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 	// the stretch it paused: no new one, nor one begun at the loop it polled
 	// at.
 	polled := resume == 0 && r.jit.regPaused == f
+	// held is the code of the stretch before, which the run holds (its
+	// runs) until the next stretch has taken its own hold, or the run
+	// ends: code the cache let go of while the frame ran in it stays open
+	// for the frame to go on in, never closed, flushed or its arena's room
+	// used again between two of its stretches.
+	var held *jitRegEntry
 	for {
 		ipc := 0
 		if resume == 0 && f.cl.reg == c {
-			if ne := f.cl.closureCode.jitReg; ne != nil && ne != e && ne != e.osrOf && !ne.invalid && ne.code != nil {
-				// Replaced meanwhile (jitRegCached): on in the function's
-				// code now.
-				e = ne
+			if ne := r.jitRegReplacedBy(f, c, e); ne != nil {
+				// Replaced meanwhile (jitRegReplacedBy): the frame goes on
+				// in its code, valid, where that has an entry; at a loop's
+				// header, in the new code's code for the loop, compiled now
+				// if it is not there, as it enters newer code by on-stack
+				// replacement there. Code that cannot go on here -- no
+				// entry, no room on the stack -- the frame leaves for the
+				// new code, as before.
+				if rpc > 0 && regLoopAround(c, rpc) == rpc {
+					if o := r.jitRegLoopCode(f, c, ne, rpc, ne); o != nil && o != e {
+						e = o
+					} else if !r.jitRegEntersAt(e, wb, rpc) {
+						e = ne
+					}
+				} else if !r.jitRegEntersAt(e, wb, rpc) {
+					e = ne
+				}
 			} else if e.life != nil && e.life.reopt && r.jitRegLearnedDue(f.cl, e) {
 				// Due to be compiled again for what it learned: compiled
 				// now, at the exit, and gone on in that code -- code for
@@ -2175,7 +2194,9 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 				if r.jit.reporting {
 					r.jit.regEndWhy = jitRegNoEntryWhy(f, c, e, wb, ipc)
 				}
-				return r.jitRegLeaveTo(f, c, e, rpc, loop), Undefined, false, nil
+				pc := r.jitRegLeaveTo(f, c, e, rpc, loop)
+				r.jit.regUnhold(held)
+				return pc, Undefined, false, nil
 			}
 		}
 		if !fixed && !polled && resume == 0 && ipc < len(e.p.Origin) && e.isLoop(int(e.p.Origin[ipc])) {
@@ -2187,8 +2208,12 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 		ctx, ret, ok := r.jitRegStretch(f, c, e, wb, ipc, at, resume, loop)
 		at, resume = -1, 0
 		if !ok {
-			return r.jitRegLeaveTo(f, c, e, rpc, loop), Undefined, false, nil
+			pc := r.jitRegLeaveTo(f, c, e, rpc, loop)
+			r.jit.regUnhold(held)
+			return pc, Undefined, false, nil
 		}
+		r.jit.regUnhold(held)
+		held = nil
 		if polled {
 			e.life.ssaStats.resumed++
 		}
@@ -2199,17 +2224,19 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 			r.jitRegUnwound(e)
 		}
 		polled = ctx.ExitKind == abi.ExitPoll
-		// The run's hold on e let go of (jitRegStretch): code the cache let
-		// go of while it was in it, closed now if no other run is; what
-		// goes on goes on in its replacement.
-		e.runs--
-		r.jit.regClose(e)
+		// The run's hold on e (jitRegStretch): let go of where the frame
+		// leaves native code -- code the cache let go of while it was in
+		// it closed now if no other run is -- and kept for its next
+		// stretch otherwise (held).
 		if !native {
+			e.runs--
+			r.jit.regClose(e)
 			if !done && err == nil {
 				pc = r.jitRegLeaveTo(f, c, e, pc, loop)
 			}
 			return pc, v, done, err
 		}
+		held = e
 		if loop && ctx.ExitKind == abi.ExitHost && e.life != nil && e.life.loopSlow {
 			// A loop that leaves at its turns, judged not to pay for its
 			// exits (loopSlow): the interpreter goes on with it after the
@@ -2218,10 +2245,33 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 			if r.jit.reporting {
 				r.jit.regEndWhy = "slow loop"
 			}
-			return r.jitRegLeaveTo(f, c, e, next, loop), Undefined, false, nil
+			pc := r.jitRegLeaveTo(f, c, e, next, loop)
+			r.jit.regUnhold(held)
+			return pc, Undefined, false, nil
 		}
 		rpc = next
 	}
+}
+
+// regUnhold lets go of a run's hold on e, its code's of the stretch before
+// (jitRegGoOnAt's held): e closed now where the cache let go of it and
+// nothing else is in it. Nothing for nil.
+func (s *jitState) regUnhold(e *jitRegEntry) {
+	if e != nil {
+		e.runs--
+		s.regClose(e)
+	}
+}
+
+// jitRegEntersAt reports whether e's code can be entered at register pc
+// rpc on a window at wb: valid, with an entry there, and room on the
+// stack for its frame.
+func (r *Runtime) jitRegEntersAt(e *jitRegEntry, wb, rpc int) bool {
+	if e.invalid || e.code == nil {
+		return false
+	}
+	ipc := e.ipc(rpc)
+	return ipc >= 0 && e.code.HasEntry(ipc) && wb+e.p.Regs+e.scratch+e.frame <= len(r.stack)
 }
 
 // jitRegThisBound reports whether native code may run f, its window at wb:
