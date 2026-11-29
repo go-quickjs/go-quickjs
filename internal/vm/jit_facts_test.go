@@ -42,6 +42,7 @@ var big = []; for (var j = 0; j < 64; j++) big.push(j * 1000 + 17);
 var prox = new Proxy(new P(1, 2), {});
 var gp = new P(1, 2), gp2 = gp, gq = new P(3, 4), gs = new S(), gw = {x: 0, y: 0, q: {z: 1}};
 var ga = [1, 2, 3], gb = [4, 5, 6], gh = [1, , 3], gl = [];
+function sortBetween(a) { var x = a[0]; a.sort(function (p, q) { return p - q; }); return x * 100 + a[0]; }
 function kindArms(a, c) { var s = c ? a[0] : a[1]; return s + a[2] + a.length; }
 function kindArmsApart(a, c) { var s = c ? a[0] : a.k; var t = a[1]; return s > 1 ? t : s; }
 function kindTypeof(f) { if (typeof f === 'function') return f.k + 1; if (typeof f === 'object' && f !== null) return f.k + 2; return 3; }
@@ -71,6 +72,7 @@ var jitFactsRounds = []string{
 	`(function(){ var p = gp, r = []; for (var i = 0; i < 10; i++) r.push(loopRead(p, 40), loopWrite(new P(i, 2), 40), loopCall(p, 20, bump), loopCall(p, 20, same)); return r.join(); })()`,
 	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(am3(big, i % 32, 30)); return r.join(); })()`,
 	`(function(){ var p = gp, r = []; for (var i = 0; i < 30; i++) r.push(branches(p, i & 1)); return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(sortBetween([3 + i % 4, 1, 2]), sortBetween(new Float64Array([5, i, 4]))); return r.join(); })()`,
 	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(kindArms(ka, i & 1), kindArms(i < 20 ? ka : kt, i & 2)); return r.join(); })()`,
 	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(kindArmsApart(ka, i & 1), kindArmsApart(i < 20 ? ka : ko2, 0)); return r.join(); })()`,
 	`(function(){ var r = [], v = [kf, ko, null, 's', 5, kf]; for (var i = 0; i < 30; i++) r.push(kindTypeof(v[i % (i < 15 ? 2 : 6)])); return r.join(); })()`,
@@ -104,7 +106,7 @@ func TestJITFactsAgree(t *testing.T) {
 				}
 			})
 			r := jitAgreesForTest(t, jitFactsSetup, rounds...)
-			for _, name := range []string{"callBetween", "am3", "loopRead", "kindArms", "kindImplied"} {
+			for _, name := range []string{"callBetween", "am3", "loopRead", "kindArms", "kindImplied", "sortBetween"} {
 				jitNativeForTest(t, r, name)
 			}
 			if loads == 0 || shapes == 0 || kinds == 0 {

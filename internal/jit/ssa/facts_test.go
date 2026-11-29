@@ -611,6 +611,17 @@ func TestFactsElementLoads(t *testing.T) {
 		r2 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
 		c.run(map[*Value]*Value{c.use(0, r2): r2})
 	})
+	t.Run("a sort's write-back", func(t *testing.T) {
+		// Go writes the sorted copy back to the array (GoNewArray's
+		// NewArraySort and NewArrayFill), a call that changes no shape.
+		c := newLoadsCase(t, 1)
+		a, i := arr(c, OpArrayOf), c.num(0)
+		c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		back := c.f.newValue(c.blocks[0], OpCall, Tagged, a.Args[0], c.f.newValue(c.blocks[0], OpConst, Tagged))
+		back.IC = &InlineCache{Calls: []*CallSite{{Go: GoNewArray, Argc: NewArraySort | NewArrayFill}}}
+		r := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		c.run(map[*Value]*Value{c.use(0, r): r})
+	})
 	t.Run("forwarded into an Array", func(t *testing.T) {
 		c := newLoadsCase(t, 1)
 		a, i, x := arr(c, OpArrayOf), c.num(0), c.num(0)

@@ -53,7 +53,8 @@ import (
 //     two typed arrays may view one buffer and a store at an array's
 //     length grows it.
 //   - A call kills everything but a call of Go that runs nothing and
-//     writes nothing (shapeSafeGo). A loop's poll runs no script.
+//     writes nothing (shapeSafeGo), and a sort's write-back of its copy
+//     every element. A loop's poll runs no script.
 //
 // A place's value is replaced only where its object's shape is known,
 // the check it would have made made before; an element stored into an
@@ -479,6 +480,8 @@ func (k *factScratch) kills(v *Value, kill func(int32)) {
 	case OpCall:
 		if changesShapes(v) {
 			kill(memoryClass)
+		} else if writesElements(v) {
+			kill(elementsClass)
 		}
 	case OpElemWrite, OpElemStore, OpBigElemWrite, OpHeapStore:
 		// Any element of any array or typed array: two typed arrays may
@@ -516,6 +519,20 @@ func (k *factScratch) kills(v *Value, kill func(int32)) {
 			kill(k.class(uint64(add.From)))
 		}
 	}
+}
+
+// writesElements reports whether a call of Go that changes no shape
+// writes elements: a sort's, which writes its sorted copy back to the
+// array (GoNewArray's NewArraySort with NewArrayFill). The other calls of
+// Go that change no shape write only their keep cells, or make what is
+// new.
+func writesElements(v *Value) bool {
+	for _, s := range v.Calls() {
+		if s.Go == GoNewArray && s.Argc&NewArraySort != 0 && s.Argc&NewArrayFill != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // added is what a write that adds a property knows after it, its kills

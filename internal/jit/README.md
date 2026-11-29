@@ -1910,7 +1910,9 @@ the cells of its shape at its index on every object, two names of one
 object having one shape; a store by a key (megamorphic, scanning) or to a
 global binding kills every property's cell; any element store kills
 every element and length, two typed arrays viewing one buffer, a store at
-an array's length growing it; calls kill everything, as for shapes. An
+an array's length growing it; calls kill everything, as for shapes, and
+a sort's call of Go that writes its sorted copy back to the array, which
+changes no shape, every element. An
 Array's element store is forwarded as stored, a typed array's not, which
 converts it. The walk runs once the rounds and escape analysis are done
 and before the keeps: a value found again is used further on, and kept
