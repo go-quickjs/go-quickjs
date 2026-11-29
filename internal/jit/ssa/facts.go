@@ -324,7 +324,7 @@ type factCand struct {
 // when the walk entered it, and the next of its children to walk (-2 until
 // the block is entered).
 type factWalk struct {
-	b, mark, child int32
+	b, mark, child, path int32
 }
 
 // FactCounts is what knownFacts did in a compile (Func's FactCounts):
@@ -369,7 +369,12 @@ type factScratch struct {
 	// it.
 	placeOf []int32
 	subst   []*Value
-	counts  FactCounts
+	// f is the function walked; slotSeen, the nodes of its states' slots
+	// rewritten (rewriteState), made when one first is; inSlot, find.
+	f        *Func
+	slotSeen []bool
+	inSlot   func(*Value) *Value
+	counts   FactCounts
 	// own and region are each block's kills, by block ID the ranges
 	// ownAt and regionAt (two entries each) of them: its own, and those of
 	// the paths to it from its dominator (a loop's header's, its body's
@@ -901,7 +906,8 @@ func (k *factScratch) bytes() int {
 
 // knownFacts marks the property operations whose object's shape is known
 // (Value's Known) and replaces the values found again, dom f's
-// dominator tree; it reports whether it replaced any.
+// dominator tree; it reports whether it replaced any, its replacements
+// made where they are used.
 func knownFacts(f *Func, dom *domTree) bool {
 	n := len(f.Blocks)
 	k := &f.scr().facts
@@ -990,6 +996,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	k.subst = idTable(sc.subst, f.nextID)
 	sc.subst = k.subst
 	k.undo, k.groups, k.entries = k.undo[:0], k.groups[:0], k.entries[:0]
+	k.f, k.slotSeen = f, nil
 
 	// The dominator tree's children, each block's first and the next of
 	// its siblings, in the blocks' order: a merge's forward predecessors
@@ -1012,15 +1019,18 @@ func knownFacts(f *Func, dom *domTree) bool {
 		for len(walk) > 0 {
 			top := &walk[len(walk)-1]
 			if top.child == -2 {
+				// path is, on entering a block, the replacements of values
+				// a state may name that its dominators made, and at its end
+				// its own too.
 				b := f.Blocks[top.b]
 				k.enter(f, dom, b)
-				k.block(b)
+				top.path = k.block(b, top.path)
 				k.leave(dom, b, int(top.mark))
 				top.child = int32(first[b.ID])
 			}
 			if c := top.child; c >= 0 {
 				top.child = int32(next[c])
-				walk = append(walk, factWalk{b: int32(c), mark: int32(len(k.undo)), child: -2})
+				walk = append(walk, factWalk{b: int32(c), mark: int32(len(k.undo)), child: -2, path: top.path})
 				continue
 			}
 			k.undoTo(int(top.mark))
@@ -1031,15 +1041,55 @@ func knownFacts(f *Func, dom *domTree) bool {
 	f.FactCounts = k.counts
 	replaced := k.counts.Loads+k.counts.Cells+k.counts.Kinds != 0
 	if replaced {
-		rewriteChain(f, k.subst)
+		// What the walk's blocks did not replace: the blocks no entry
+		// reaches, which it does not walk, and the operands their
+		// successors' phis take from them.
+		for _, b := range f.Blocks {
+			if dom.idom[b.ID] == -2 {
+				k.unwalked(b)
+				k.phisFrom(b)
+			}
+		}
 	}
 	// What points into the compile goes, as the workspace outlives it.
+	k.slotSeen, k.f = nil, nil
 	clear(k.subst)
 	clear(k.vals)
 	clear(k.cells)
 	clear(k.tagged)
 	clear(k.numbers)
 	return replaced
+}
+
+// unwalked replaces in b, a block no entry reaches, what the walk
+// replaced, as block does.
+func (k *factScratch) unwalked(b *Block) {
+	kept := b.Values[:0]
+	var last *FrameState
+	for _, v := range b.Values {
+		if k.subst[v.ID] != nil {
+			continue
+		}
+		for i, a := range v.Args {
+			if a != nil {
+				v.Args[i] = k.find(a)
+			}
+		}
+		if v.Op == OpLoadCell || v.Op == OpKept {
+			v.Shadow = v.Args[0]
+		}
+		if v.State != last {
+			k.rewriteState(v.State)
+			last = v.State
+		}
+		kept = append(kept, v)
+	}
+	b.Values = kept
+	if b.Control != nil {
+		b.Control = k.find(b.Control)
+	}
+	k.rewriteState(b.State)
+	k.rewriteState(b.Header)
 }
 
 // enter makes, at block b, what the walk knows at its start, the tables
@@ -1263,62 +1313,152 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 	}
 }
 
-// block walks b's values: their operands replaced by what replaces them,
-// what each finds known, then what each kills and makes known.
-func (k *factScratch) block(b *Block) {
+// block walks b's values (value), and makes the replacements known
+// where they are used: the frame states that may name a value replaced
+// -- those of the values a replacement dominates -- rewritten, the values
+// replaced taken out of the block, and its control replaced. A state names
+// only values that dominate it, so one no replacement dominates names none;
+// and only values a slot may hold, never a pointer or a cell (Ptr,
+// Source), so the replacements of guards' pointers and of cells found
+// again rewrite no state.
+func (k *factScratch) block(b *Block, path int32) int32 {
+	if path > 0 {
+		k.rewriteState(b.Header)
+	}
+	kept := b.Values[:0]
+	var last *FrameState
 	for _, v := range b.Values {
-		for i, a := range v.Args {
-			if a != nil && a.ID < len(k.subst) && k.subst[a.ID] != nil {
-				v.Args[i] = k.find(a)
+		k.value(v)
+		if k.subst[v.ID] != nil {
+			if v.Type != Ptr && v.Type != Source {
+				path++
 			}
+			continue
 		}
-		switch v.Op {
-		case OpLoadCell:
-			if p := k.placeOf[v.Args[0].ID] - 1; p >= 0 {
-				if x := k.tagged[p]; k.holds(p, x) {
-					k.subst[v.ID] = x.v
-					k.counts.Loads++
-					continue
-				}
-				k.setIn(factTagged, p, k.at(v))
+		if v.State != last {
+			if path > 0 {
+				k.rewriteState(v.State)
 			}
+			last = v.State
+		}
+		kept = append(kept, v)
+	}
+	b.Values = kept
+	if b.Control != nil {
+		b.Control = k.find(b.Control)
+	}
+	if path > 0 {
+		k.rewriteState(b.State)
+	}
+	k.phisFrom(b)
+	return path
+}
+
+// phisFrom replaces the operands that the phis of b's successors the walk
+// has entered take from b, b's values walked: a loop's header, whose phis'
+// operands along its back edges the walk meets before the values replaced
+// there, and a block the walk entered before b though b is not on a back
+// edge to it -- an entry's, one of a function's several, which another
+// entry's blocks reach after (the blocks' reverse post-order puts a block
+// first met from an earlier entry before those of a later one). A
+// successor not entered yet replaces them itself (value), as it does every
+// operand. Left to a rewrite after the walk, the header's alone, a phi of
+// TypeScript's Parser.parseExpr at an entry kept a read the walk had found
+// again in a later entry's block, taken out of its block: no value of the
+// function, which the backend refused the compile for.
+func (k *factScratch) phisFrom(b *Block) {
+	for _, s := range b.Succs {
+		if k.entered[s.ID] == 0 {
 			continue
-		case OpElemRead, OpElemCell, OpLength:
-			k.element(v)
-			continue
-		case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit:
-			if guardKinds(v) != 0 {
-				k.kindGuard(v)
+		}
+		for i, p := range s.Preds {
+			if p != b {
 				continue
 			}
-		case OpKept:
-			// An Array an allocation made.
-			if len(v.Args) == 2 && v.Args[1].Op == OpCall && allocates(v.Args[1]) && allocatesArray(v.Args[1]) {
-				k.setKinds(v.ID, kindAll&^kindArray)
-			}
-		case OpTypeIs:
-			if may, sure := typeKinds(v.Index); may != 0 {
-				if is := kindAll &^ k.notOf(v.Args[0].ID); is&^sure == 0 || is&may == 0 {
-					k.counts.Types++
+			for _, v := range s.Values {
+				if v.Op != OpPhi {
+					break
+				}
+				if a := v.Args[i]; a != nil {
+					v.Args[i] = k.find(a)
 				}
 			}
-			continue
-		case OpPropRead, OpPropCell, OpPropWrite:
-			if checksShape(v) {
-				k.property(v)
-				continue
+		}
+	}
+}
+
+// rewriteState replaces in s's slots the values replaced, each node of
+// them once (rewriteSlots).
+func (k *factScratch) rewriteState(s *FrameState) {
+	if s == nil {
+		return
+	}
+	if k.slotSeen == nil {
+		k.slotSeen = k.f.bools(int(k.f.nextNode))
+	}
+	if k.inSlot == nil {
+		k.inSlot = k.find
+	}
+	rewriteSlots(s, k.slotSeen, k.inSlot)
+}
+
+// value is block's walk of v: its operands replaced by what replaces them,
+// what it finds known, then what it kills and makes known.
+func (k *factScratch) value(v *Value) {
+	for i, a := range v.Args {
+		if a != nil && a.ID < len(k.subst) && k.subst[a.ID] != nil {
+			v.Args[i] = k.find(a)
+			if i == 0 && (v.Op == OpLoadCell || v.Op == OpKept) {
+				v.Shadow = v.Args[0]
 			}
 		}
-		if !killing(v.Op) {
-			continue
+	}
+	switch v.Op {
+	case OpLoadCell:
+		if p := k.placeOf[v.Args[0].ID] - 1; p >= 0 {
+			if x := k.tagged[p]; k.holds(p, x) {
+				k.subst[v.ID] = x.v
+				k.counts.Loads++
+				return
+			}
+			k.setIn(factTagged, p, k.at(v))
 		}
-		k.kills(v, k.bump)
-		switch v.Op {
-		case OpPropWrite:
-			k.added(v)
-		case OpElemWrite, OpElemStore:
-			k.stored(v)
+		return
+	case OpElemRead, OpElemCell, OpLength:
+		k.element(v)
+		return
+	case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit:
+		if guardKinds(v) != 0 {
+			k.kindGuard(v)
+			return
 		}
+	case OpKept:
+		// An Array an allocation made.
+		if len(v.Args) == 2 && v.Args[1].Op == OpCall && allocates(v.Args[1]) && allocatesArray(v.Args[1]) {
+			k.setKinds(v.ID, kindAll&^kindArray)
+		}
+	case OpTypeIs:
+		if may, sure := typeKinds(v.Index); may != 0 {
+			if is := kindAll &^ k.notOf(v.Args[0].ID); is&^sure == 0 || is&may == 0 {
+				k.counts.Types++
+			}
+		}
+		return
+	case OpPropRead, OpPropCell, OpPropWrite:
+		if checksShape(v) {
+			k.property(v)
+			return
+		}
+	}
+	if !killing(v.Op) {
+		return
+	}
+	k.kills(v, k.bump)
+	switch v.Op {
+	case OpPropWrite:
+		k.added(v)
+	case OpElemWrite, OpElemStore:
+		k.stored(v)
 	}
 }
 

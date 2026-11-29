@@ -576,6 +576,35 @@ func TestFactsPropertyLoads(t *testing.T) {
 		r4 := c.prop(3, OpPropRead, Float64, o, shape1, 1)
 		c.run(map[*Value]*Value{c.use(3, r3): r1, c.use(3, r4): r4})
 	})
+	// Entries 0 and 2; 0 -> 1, 2 -> 3 -> 1: block 1, an entry's merge, is
+	// walked before 3, which reaches it from the later entry by a forward
+	// edge, and 3's read, found again, is what 1's phi takes from it. The
+	// phi had kept the read, taken out of its block: Parser.parseExpr's
+	// compile in Octane's TypeScript, which the backend refused for it.
+	t.Run("merge before a later entry's block", func(t *testing.T) {
+		c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{2, 3})
+		forward := func(a, b *Block) {
+			a.Succs = append(a.Succs, b)
+			b.Preds = append(b.Preds, a)
+			b.Backedge = append(b.Backedge, false)
+		}
+		forward(c.blocks[3], c.blocks[1])
+		c.f.Entries = append(c.f.Entries, Entry{Block: c.blocks[2]})
+		x := c.num(0)
+		o := c.obj(2)
+		r1 := c.prop(2, OpPropRead, Float64, o, shape1, 0)
+		r2 := c.prop(3, OpPropRead, Float64, o, shape1, 0)
+		phi := c.f.newValue(c.blocks[1], OpPhi, Float64, x, r2)
+		c.run(nil)
+		if phi.Args[1] != r1 {
+			t.Errorf("the phi takes %v (%v) from b3, want %v, the read found again", phi.Args[1], phi.Args[1].Op, r1)
+		}
+		for _, v := range c.blocks[3].Values {
+			if v == r2 {
+				t.Errorf("%v, found again, is still in b3", r2)
+			}
+		}
+	})
 	// 0 -> 1 (header) -> 2 -> 1; 1 -> 3: a loop that stores one cell.
 	t.Run("loop", func(t *testing.T) {
 		c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{1, 2}, [2]int{2, 1}, [2]int{1, 3})
