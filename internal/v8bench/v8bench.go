@@ -109,7 +109,7 @@ func Main(name string, e Engine) {
 	fetch := flag.Bool("fetch", false, "download the suite into -dir first")
 	mode := flag.String("mode", "fixed", "score, fixed, compile (the front end alone: parser, compiler and every function's register code) or micro")
 	n := flag.Int("n", 5, "runs of each benchmark (fixed, micro), or compiles of the suite (compile)")
-	only := flag.String("suite", "", "comma-separated suites to run, all by default (fixed); tests by the start of their names (micro)")
+	only := flag.String("suite", "", "comma-separated suites to run, all by default (fixed); tests by the start of their names, or a whole name ending in $ (micro)")
 	cpu := flag.String("cpuprofile", "", "write a CPU profile to this file")
 	mem := flag.String("memprofile", "", "write an allocation profile to this file")
 	flag.BoolVar(&perRun, "perrun", false, "fixed mode: after each benchmark's line, print each of its runs' time, \"NAME runs ms: T1 T2 ...\"")

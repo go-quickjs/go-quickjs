@@ -1093,12 +1093,15 @@ at the base and refused or never compiled at the change, a kind of call of Go
 from native code that grew more than twofold, more runs finished in the
 interpreter or entries judged slow, and the compiles, deoptimizations and
 invalidations by reason. Each is explained as the change's design or treated
-as a regression. Its timing covers every suite its code can reach, Are We Fast
-Yet included. A change that made host-only constructors wait on their own
-budget, and so refused them for good, turned each construction from native
-code into a call of Go -- 6 such calls in Are We Fast Yet's Json became 276,526
--- and was timed on the V8 suite and Octane alone: Are We Fast Yet ran 36%
-slower with the JIT, which `-jitreport` showed plainly and nobody read.
+as a regression.
+`go run ./internal/cmd/v8bench/jitdiff -base REV -tip REV -out DIR` makes the
+runs and lists each difference. Its timing covers every suite its code can
+reach, Are We Fast Yet included. A change that made every function wait on its
+own budget, while a derived class's constructor never spent its own, turned
+each construction from native code into a call of Go -- 6 such calls in Are We
+Fast Yet's Json became 276,526 -- and was timed on the V8 suite and Octane
+alone: Are We Fast Yet ran 36% slower with the JIT, which `-jitreport` showed
+plainly and nobody read.
 
 ## Releases
 

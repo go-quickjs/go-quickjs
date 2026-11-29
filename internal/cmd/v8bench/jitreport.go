@@ -44,6 +44,12 @@ func init() {
 	ssa.InlineDepthLimit, _ = strconv.Atoi(os.Getenv("V8BENCH_JITDEPTH"))
 }
 
+// reportAll is V8BENCH_JITREPORTALL: where set, -jitreport lists every
+// function the JIT compiled that ran, with the calls of Go each made, and
+// every kind of host exit, call of Go and finish in the interpreter, not
+// the busiest alone -- what internal/cmd/v8bench/jitdiff compares.
+var reportAll = os.Getenv("V8BENCH_JITREPORTALL") != ""
+
 // jitHeldLimit is the memory limit -jitheld runs at where GOMEMLIMIT sets
 // none: the collector off, a heap grows without bound, and at the limit
 // it collects. Two runs of one build at 3 GiB make the same compiles,
@@ -413,7 +419,7 @@ func (r runtimeOf) Report(name string) {
 	}
 	jitReport.hostOps = rs.HostOps
 	slices.SortFunc(ops, func(a, b hostOp) int { return cmp.Or(cmp.Compare(b.n, a.n), cmp.Compare(a.op, b.op)) })
-	if len(ops) > 8 {
+	if len(ops) > 8 && !reportAll {
 		ops = ops[:8]
 	}
 	if len(ops) != 0 {
@@ -433,7 +439,7 @@ func (r runtimeOf) Report(name string) {
 	}
 	jitReport.goCallOps = rs.GoCallOps
 	slices.SortFunc(ops, func(a, b hostOp) int { return cmp.Or(cmp.Compare(b.n, a.n), cmp.Compare(a.op, b.op)) })
-	if len(ops) > 8 {
+	if len(ops) > 8 && !reportAll {
 		ops = ops[:8]
 	}
 	if len(ops) != 0 {
@@ -462,7 +468,7 @@ func (r runtimeOf) Report(name string) {
 	}
 	jitReport.ended = rs.Ended
 	slices.SortFunc(ops, func(a, b hostOp) int { return cmp.Or(cmp.Compare(b.n, a.n), cmp.Compare(a.op, b.op)) })
-	if len(ops) > 8 {
+	if len(ops) > 8 && !reportAll {
 		ops = ops[:8]
 	}
 	if len(ops) != 0 {
@@ -496,9 +502,14 @@ func (r runtimeOf) Report(name string) {
 		return cmp.Compare(b.Native+b.Declined, a.Native+a.Declined)
 	})
 	for i, f := range used {
-		if i == 15 {
+		if i == 15 && !reportAll {
 			fmt.Printf("    ... %d more compiled\n", len(used)-i)
 			break
+		}
+		if reportAll {
+			fmt.Printf("    %-8s %10d native %10d not entered %8d exits %10d go calls  %s:%d %s\n",
+				f.Status, f.Native, f.Declined, f.Hosts+f.Guards+f.Ended, f.GoCalls, f.Script, f.Line, f.Name)
+			continue
 		}
 		fmt.Printf("    %-8s %10d native %10d not entered %8d exits  %s:%d %s\n",
 			f.Status, f.Native, f.Declined, f.Hosts+f.Guards+f.Ended, f.Script, f.Line, f.Name)

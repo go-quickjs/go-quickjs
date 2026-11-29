@@ -1,0 +1,1061 @@
+// Command jitdiff compares what the JIT did at two builds, by counts, not
+// time: it runs every benchmark of the suites -- the V8 suite, Octane, Are
+// We Fast Yet, the micro-benchmarks and ssr -- in a process of its own,
+// with -jit -jitreport -jittier, on a v8bench binary of each build, and
+// prints the differences AGENTS.md says a JIT change accounts for:
+//
+//   - a function compiled at the base and refused, or never compiled, at
+//     the change, and one whose code ran natively at the base and is slow
+//     or invalidated at the change;
+//   - a kind of host exit or call of Go from native code that grew more
+//     than twofold, and the calls of Go from native callees;
+//   - more than twice the runs finished in the interpreter, or the entries
+//     of functions judged slow;
+//   - the compiles and deoptimizations by reason, and the JIT's counters,
+//     each changed one listed.
+//
+// Each benchmark's answer is checked as it runs: a run that exits with an
+// error, prints one, or does not print its benchmark's line is reported
+// first, as a failure.
+//
+//	go build -tags quickjs_jit -o base.exe ./internal/cmd/v8bench   # at the base
+//	go build -tags quickjs_jit -o tip.exe ./internal/cmd/v8bench    # at the change
+//	go run ./internal/cmd/v8bench/jitdiff -base base.exe -tip tip.exe -out /tmp/jd
+//
+// -base and -tip each take a binary or a revision, which jitdiff checks out
+// in a worktree of its own under -out and builds as the placements tool does
+// (CGO_ENABLED=0, -buildvcs=false, -tags quickjs_jit). The runs go to
+// -out/<label>/<suite>/<benchmark>.txt with the tier trace beside them
+// (.tier), the table to -out/flags.md and stdout. `jitdiff -diff` makes the
+// table again from runs kept in -out, and -resume runs only what is not
+// there yet.
+//
+// -suites picks the suites (v8,octane,awfy,micro,ssr by default), -only
+// benchmarks by name. The suites' directories are -v8, -octane, -awfy and
+// -ssr; the micro-benchmarks' names are read from -micro, the
+// internal/v8bench/micro.go of a checkout (the tip's where -tip is a
+// revision), and a test the other build does not have is said to be absent.
+//
+// A run is made with -n 1 and -jitheld, which holds the JIT's clocks and
+// turns the collector off, so that two runs of one build compile the same.
+// What Math.random or the clock steers still differs: the benchmarks of
+// -repeat (Crypto, Typescript and the micro-benchmarks by default) are run a
+// second time on each build, and a flag that the two runs of one build
+// show as well is marked noise.
+//
+// The binaries run with V8BENCH_JITREPORTALL=1, which has -jitreport list
+// every function and every kind of exit and call. A binary older than it
+// lists the busiest; jitdiff then marks what it cannot see as truncated,
+// and a micro-benchmark is run by the start of its name, the tests whose
+// names begin with it beside it.
+package main
+
+import (
+	"bufio"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+var (
+	baseFlag   = flag.String("base", "", "the base: a v8bench binary built with -tags quickjs_jit, or a revision to build")
+	tipFlag    = flag.String("tip", "", "the change: a v8bench binary or a revision")
+	outFlag    = flag.String("out", "", "the directory the runs, the builds and flags.md go to")
+	suitesFlag = flag.String("suites", "v8,octane,awfy,micro,ssr", "the suites to run")
+	onlyFlag   = flag.String("only", "", "comma-separated benchmarks (micro-benchmarks' names) to run alone, all by default")
+	repeatFlag = flag.String("repeat", "Crypto,Typescript,micro", "benchmarks (or whole suites) run twice on each build, to tell noise from the change")
+	v8Flag     = flag.String("v8", "/tmp/v8-v7", "the V8 suite's directory")
+	octFlag    = flag.String("octane", "/tmp/octane", "Octane's directory")
+	awfyFlag   = flag.String("awfy", "/tmp/awfy", "Are We Fast Yet's directory")
+	ssrFlag    = flag.String("ssr", "/tmp/ssr", "ssr's directory")
+	microFlag  = flag.String("micro", "internal/v8bench/micro.go", "the micro.go the micro-benchmarks' names are read from")
+	heldFlag   = flag.Bool("held", true, "run with -jitheld")
+	diffFlag   = flag.Bool("diff", false, "make the table from the runs in -out, running nothing")
+	resumeFlag = flag.Bool("resume", false, "run only the benchmarks -out has no complete run of")
+	minFlag    = flag.Uint64("min", 100, "a count is flagged only if it grew by at least this much")
+	extraFlag  = flag.String("args", "", "more arguments for v8bench, space-separated")
+)
+
+func main() {
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, "usage: jitdiff -base BIN|REV -tip BIN|REV -out DIR [flags]\n       jitdiff -diff -out DIR\n")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	if *outFlag == "" || (!*diffFlag && (*baseFlag == "" || *tipFlag == "")) {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err := os.MkdirAll(*outFlag, 0o755); err != nil {
+		fatal(err)
+	}
+	if !*diffFlag {
+		base := binary("base", *baseFlag)
+		tip := binary("tip", *tipFlag)
+		benches := benchmarks()
+		for _, b := range benches {
+			for _, side := range []struct{ label, bin string }{{"base", base}, {"tip", tip}} {
+				runs := 1
+				if repeated(b) {
+					runs = 2
+				}
+				for i := 1; i <= runs; i++ {
+					run(side.label, side.bin, b, i)
+				}
+			}
+		}
+	}
+	var buf strings.Builder
+	table(&buf)
+	if err := os.WriteFile(filepath.Join(*outFlag, "flags.md"), []byte(buf.String()), 0o644); err != nil {
+		fatal(err)
+	}
+	fmt.Print(buf.String())
+}
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, "jitdiff:", err)
+	os.Exit(1)
+}
+
+// A bench is one benchmark of a suite.
+type bench struct{ suite, name string }
+
+func (b bench) file(label string, run int) string {
+	n := b.name
+	if run > 1 {
+		n += "." + strconv.Itoa(run)
+	}
+	return filepath.Join(*outFlag, label, b.suite, n)
+}
+
+var suiteBenchmarks = map[string][]string{
+	"v8":     {"Richards", "DeltaBlue", "Crypto", "RayTrace", "EarleyBoyer", "RegExp", "Splay", "NavierStokes"},
+	"octane": {"Richards", "DeltaBlue", "Crypto", "RayTrace", "EarleyBoyer", "RegExp", "Splay", "NavierStokes", "PdfJS", "Mandreel", "Gameboy", "CodeLoad", "Box2D", "zlib", "Typescript"},
+	"awfy":   {"DeltaBlue", "Richards", "Json", "CD", "Havlak", "Bounce", "List", "Mandelbrot", "NBody", "Permute", "Queens", "Sieve", "Storage", "Towers"},
+	"ssr":    {"FirstRender", "Render"},
+}
+
+func benchmarks() []bench {
+	only := set(*onlyFlag)
+	var bs []bench
+	for _, s := range strings.Split(*suitesFlag, ",") {
+		names := suiteBenchmarks[s]
+		if s == "micro" {
+			names = microNames()
+		} else if names == nil {
+			fatal(fmt.Errorf("unknown suite %q", s))
+		}
+		for _, n := range names {
+			if len(only) == 0 || only[n] {
+				bs = append(bs, bench{s, n})
+			}
+		}
+	}
+	return bs
+}
+
+func set(list string) map[string]bool {
+	m := map[string]bool{}
+	for _, s := range strings.Split(list, ",") {
+		if s != "" {
+			m[s] = true
+		}
+	}
+	return m
+}
+
+func repeated(b bench) bool {
+	r := set(*repeatFlag)
+	return r[b.name] || r[b.suite]
+}
+
+// microNames are the micro-benchmarks of -micro's microWork, in its order.
+func microNames() []string {
+	src, err := os.ReadFile(*microFlag)
+	if err != nil {
+		fatal(fmt.Errorf("the micro-benchmarks' names: %w (set -micro)", err))
+	}
+	s := string(src)
+	start := strings.Index(s, "var microWork = ")
+	if start < 0 {
+		fatal(fmt.Errorf("%s: no microWork", *microFlag))
+	}
+	s = s[start:]
+	if end := strings.Index(s, "\n}\n"); end >= 0 {
+		s = s[:end]
+	}
+	var names []string
+	for _, m := range regexp.MustCompile(`\{"(\w+)", \d+\}`).FindAllStringSubmatch(s, -1) {
+		names = append(names, m[1])
+	}
+	return names
+}
+
+// binary is the v8bench binary of a side: arg itself where it is a file, or
+// arg built as a revision, in a worktree under -out.
+func binary(label, arg string) string {
+	if st, err := os.Stat(arg); err == nil && !st.IsDir() {
+		abs, _ := filepath.Abs(arg)
+		return abs
+	}
+	bin, _ := filepath.Abs(filepath.Join(*outFlag, label+".exe"))
+	if *resumeFlag {
+		if _, err := os.Stat(bin); err == nil {
+			return bin
+		}
+	}
+	wt, _ := filepath.Abs(filepath.Join(*outFlag, "wt-"+label))
+	git := func(args ...string) {
+		c := exec.Command("git", args...)
+		c.Stdout, c.Stderr = os.Stderr, os.Stderr
+		if err := c.Run(); err != nil {
+			fatal(fmt.Errorf("git %s: %w", strings.Join(args, " "), err))
+		}
+	}
+	git("worktree", "add", "--detach", wt, arg)
+	defer git("worktree", "remove", "--force", wt)
+	fmt.Fprintf(os.Stderr, "jitdiff: building %s at %s\n", label, arg)
+	c := exec.Command("go", "build", "-buildvcs=false", "-tags", "quickjs_jit", "-o", bin, "./internal/cmd/v8bench")
+	c.Dir = wt
+	c.Env = append(os.Environ(), "CGO_ENABLED=0")
+	c.Stdout, c.Stderr = os.Stderr, os.Stderr
+	if err := c.Run(); err != nil {
+		fatal(fmt.Errorf("building %s: %w", arg, err))
+	}
+	if label == "tip" && *microFlag == "internal/v8bench/micro.go" {
+		// The tip's micro-benchmarks, read before the worktree goes.
+		if src, err := os.ReadFile(filepath.Join(wt, "internal/v8bench/micro.go")); err == nil {
+			keep := filepath.Join(*outFlag, "micro.go.txt")
+			os.WriteFile(keep, src, 0o644)
+			*microFlag = keep
+		}
+	}
+	return bin
+}
+
+// run runs one benchmark on a binary, its output to its .txt and its tier
+// trace to its .tier.
+func run(label, bin string, b bench, i int) {
+	out := b.file(label, i)
+	if *resumeFlag {
+		if txt, err := os.ReadFile(out + ".txt"); err == nil && strings.Contains(string(txt), "\nTOTAL ") {
+			return
+		}
+	}
+	os.MkdirAll(filepath.Dir(out), 0o755)
+	try := func(suite string) []byte {
+		mode := "fixed"
+		if b.suite == "micro" {
+			mode = "micro"
+		}
+		args := []string{"-mode", mode, "-n", "1", "-jit", "-jitreport", "-jittier", out + ".tier"}
+		if *heldFlag {
+			args = append(args, "-jitheld")
+		}
+		switch b.suite {
+		case "v8":
+			args = append(args, "-dir", *v8Flag)
+		case "octane":
+			args = append(args, "-bench", "octane", "-dir", *octFlag)
+		case "awfy":
+			args = append(args, "-bench", "awfy", "-dir", *awfyFlag)
+		case "ssr":
+			args = append(args, "-bench", "ssr", "-dir", *ssrFlag)
+		}
+		args = append(args, "-suite", suite)
+		args = append(args, strings.Fields(*extraFlag)...)
+		c := exec.Command(bin, args...)
+		c.Env = append(os.Environ(), "V8BENCH_JITREPORTALL=1")
+		o, err := c.CombinedOutput()
+		if err != nil {
+			o = append(o, fmt.Sprintf("\njitdiff: exit: %v\n", err)...)
+		}
+		return o
+	}
+	fmt.Fprintf(os.Stderr, "jitdiff: %s %s/%s run %d\n", label, b.suite, b.name, i)
+	var o []byte
+	if b.suite == "micro" {
+		o = try(b.name + "$")
+		if !microRan(o) {
+			// A binary from before exact names: the tests whose names begin
+			// with this one's run beside it.
+			o = append(try(b.name), "\njitdiff: run by the start of its name\n"...)
+		}
+	} else {
+		o = try(b.name)
+	}
+	if err := os.WriteFile(out+".txt", o, 0o644); err != nil {
+		fatal(err)
+	}
+}
+
+var microLine = regexp.MustCompile(`^(\w+)\s+\d+\s+[-\d.]+$|^(\w+)\s+\d+\s+(Infinity|NaN)$`)
+
+func microRan(o []byte) bool {
+	for _, l := range strings.Split(string(o), "\n") {
+		if m := microLine.FindStringSubmatch(strings.TrimRight(l, "\r")); m != nil && m[1] != "TEST" {
+			return true
+		}
+	}
+	return false
+}
+
+// A report is what one run's output and tier trace say.
+type report struct {
+	missing   bool     // no run was made
+	problems  []string // errors, wrong answers, the benchmark not run
+	truncated bool     // the binary listed the busiest functions and kinds alone
+	grouped   bool     // a micro-benchmark run with those its name begins
+	counters  map[string]uint64
+	hostExits map[string]uint64
+	goCalls   map[string]uint64
+	ended     map[string]uint64
+	compiles  map[string]uint64 // by reason
+	deopts    map[string]uint64 // by reason
+	funcs     map[string]*fn
+	compiled  map[string]int            // the tier trace's compiles, by function
+	why       map[string]map[string]int // and by their reasons
+	deopted   map[string]int            // its deoptimizations, by function
+}
+
+type fn struct {
+	status, reason                   string
+	native, declined, exits, goCalls uint64
+	hasGoCalls                       bool
+}
+
+var (
+	reStats   = regexp.MustCompile(`^  jit: (\d+) compiled, (\d+) compiled again, (\d+) entries, (\d+) guard failures, (\d+) exits to Go, (\d+) finished in the interpreter`)
+	reInlined = regexp.MustCompile(`^  jit: (\d+) callees inlined, (\d+) instructions`)
+	reRoom    = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
+	reNested  = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
+	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
+	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
+	reMore    = regexp.MustCompile(`^    \.\.\. \d+ more compiled`)
+	reTierC   = regexp.MustCompile(`^  jit tier: (\d+) compiles:(.*)$`)
+	reTierD   = regexp.MustCompile(`^  jit tier: (\d+) deoptimizations, (\d+) of code younger than \d+ invocations:(.*)$`)
+	reBench   = regexp.MustCompile(`^(\S+)\s+[\d.]+ ms\s`)
+	reProblem = regexp.MustCompile(`(?i)incorrect|wrong|error|fail|panic|exception|jitdiff: exit`)
+)
+
+// funcKey names a function by where it starts and its name, as both the
+// report and the tier trace give it: "script:line name", without the
+// report's tier mark ("[reg]").
+func funcKey(at, name string) string {
+	name = strings.TrimSpace(name)
+	if i := strings.LastIndex(name, " ["); i >= 0 && strings.HasSuffix(name, "]") {
+		name = name[:i]
+	}
+	return at + " " + name
+}
+
+// pairs parses "a 1 b 2 ..." into a map, a name of several words joined.
+func pairs(s string, into map[string]uint64) {
+	var name []string
+	for _, t := range strings.Fields(s) {
+		if n, err := strconv.ParseUint(t, 10, 64); err == nil && len(name) > 0 {
+			into[strings.Join(name, " ")] += n
+			name = name[:0]
+			continue
+		}
+		name = append(name, t)
+	}
+}
+
+// semis parses "a b 1; c 2;" into a map.
+func semis(s string, into map[string]uint64) {
+	for _, part := range strings.Split(s, ";") {
+		part = strings.TrimSpace(part)
+		i := strings.LastIndex(part, " ")
+		if i < 0 {
+			continue
+		}
+		if n, err := strconv.ParseUint(part[i+1:], 10, 64); err == nil {
+			into[part[:i]] += n
+		}
+	}
+}
+
+func parse(b bench, label string, i int) *report { return parseFile(b, b.file(label, i)) }
+
+// parseFile reads the run of b at path: path.txt, its output, and
+// path.tier, its tier trace.
+func parseFile(b bench, path string) *report {
+	r := &report{
+		counters: map[string]uint64{}, hostExits: map[string]uint64{}, goCalls: map[string]uint64{},
+		ended: map[string]uint64{}, compiles: map[string]uint64{}, deopts: map[string]uint64{},
+		funcs: map[string]*fn{}, compiled: map[string]int{}, deopted: map[string]int{},
+		why: map[string]map[string]int{},
+	}
+	txt, err := os.ReadFile(path + ".txt")
+	if err != nil {
+		r.missing = true
+		return r
+	}
+	ran, total := false, false
+	for _, l := range strings.Split(string(txt), "\n") {
+		l = strings.TrimRight(l, "\r")
+		num := func(s string) uint64 { n, _ := strconv.ParseUint(s, 10, 64); return n }
+		switch m := reStats.FindStringSubmatch(l); {
+		case m != nil:
+			for j, k := range []string{"compiled", "compiled again", "entries", "guard failures", "exits to Go", "finished in the interpreter"} {
+				r.counters[k] += num(m[j+1])
+			}
+			continue
+		}
+		if m := reInlined.FindStringSubmatch(l); m != nil {
+			r.counters["callees inlined"] += num(m[1])
+			r.counters["inlined instructions"] += num(m[2])
+			continue
+		}
+		if m := reRoom.FindStringSubmatch(l); m != nil {
+			r.counters["dropped to make room"] += num(m[1])
+			r.counters["compiles refused room"] += num(m[2])
+			r.counters["flushed unused"] += num(m[3])
+			continue
+		}
+		if m := reNested.FindStringSubmatch(l); m != nil {
+			r.counters["calls of Go from native callees"] += num(m[1])
+			r.counters["levels found"] += num(m[2])
+			continue
+		}
+		if s, ok := strings.CutPrefix(l, "  jit: register host exits:"); ok {
+			pairs(s, r.hostExits)
+			continue
+		}
+		if s, ok := strings.CutPrefix(l, "  jit: register calls of Go:"); ok {
+			semis(s, r.goCalls)
+			continue
+		}
+		if s, ok := strings.CutPrefix(l, "  jit: register runs ended in the interpreter:"); ok {
+			semis(s, r.ended)
+			continue
+		}
+		if m := reTierC.FindStringSubmatch(l); m != nil {
+			pairs(m[2], r.compiles)
+			continue
+		}
+		if m := reTierD.FindStringSubmatch(l); m != nil {
+			pairs(m[3], r.deopts)
+			r.counters["deoptimizations of young code"] += num(m[2])
+			continue
+		}
+		if m := reUsed.FindStringSubmatch(l); m != nil {
+			k := funcKey(m[6], m[7])
+			f := r.funcs[k]
+			if f == nil {
+				f = &fn{}
+				r.funcs[k] = f
+			}
+			f.status = m[1]
+			f.native += num(m[2])
+			f.declined += num(m[3])
+			f.exits += num(m[4])
+			if m[5] != "" {
+				f.goCalls += num(m[5])
+				f.hasGoCalls = true
+			}
+			continue
+		}
+		if m := reOther.FindStringSubmatch(l); m != nil {
+			k := funcKey(m[2], m[3])
+			if f := r.funcs[k]; f == nil || f.status != "native" {
+				r.funcs[k] = &fn{status: m[1], reason: m[4]}
+			}
+			continue
+		}
+		if reMore.MatchString(l) {
+			r.truncated = true
+			continue
+		}
+		if strings.HasPrefix(l, "jitdiff: run by the start of its name") {
+			r.grouped = true
+			continue
+		}
+		if strings.HasPrefix(l, "TOTAL ") {
+			total = true
+			continue
+		}
+		if strings.HasPrefix(l, "  ") {
+			continue
+		}
+		if m := microLine.FindStringSubmatch(l); b.suite == "micro" && m != nil {
+			ran = ran || m[1] == b.name
+			continue
+		}
+		if m := reBench.FindStringSubmatch(l); b.suite != "micro" && m != nil {
+			ran = ran || m[1] == b.name
+			continue
+		}
+		if reProblem.MatchString(l) {
+			r.problems = append(r.problems, l)
+		}
+	}
+	if !ran && b.suite == "micro" && len(r.problems) == 0 && total {
+		// A test this build does not have.
+		r.missing = true
+		return r
+	}
+	if !ran {
+		r.problems = append(r.problems, "the benchmark's line is missing")
+	}
+	if !total {
+		r.problems = append(r.problems, "the run did not finish (no TOTAL line)")
+	}
+	if !r.truncated {
+		// Eight kinds listed may be eight of more.
+		for _, m := range []map[string]uint64{r.hostExits, r.goCalls, r.ended} {
+			if len(m) == 8 && !strings.Contains(string(txt), " go calls  ") {
+				r.truncated = true
+			}
+		}
+	}
+	if f, err := os.Open(path + ".tier"); err == nil {
+		sc := bufio.NewScanner(f)
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			t := strings.Split(sc.Text(), "\t")
+			if len(t) < 3 {
+				continue
+			}
+			sp := strings.LastIndex(t[1], " ")
+			if sp < 0 {
+				continue
+			}
+			k := funcKey(t[1][sp+1:], t[1][:sp])
+			switch t[0] {
+			case "C":
+				r.compiled[k]++
+				if r.why[k] == nil {
+					r.why[k] = map[string]int{}
+				}
+				r.why[k][t[2]]++
+			case "D":
+				r.deopted[k]++
+			}
+		}
+		f.Close()
+	}
+	return r
+}
+
+// splitKey is a function key's script, line and name.
+func splitKey(k string) (script string, line int, name string) {
+	at, name, _ := strings.Cut(k, " ")
+	i := strings.LastIndex(at, ":")
+	if i < 0 {
+		return at, 0, name
+	}
+	line, _ = strconv.Atoi(at[i+1:])
+	return at[:i], line, name
+}
+
+// keys are every function a report names.
+func (r *report) keys() map[string]bool {
+	m := map[string]bool{}
+	for k := range r.funcs {
+		m[k] = true
+	}
+	for k := range r.compiled {
+		m[k] = true
+	}
+	for k := range r.deopted {
+		m[k] = true
+	}
+	return m
+}
+
+// align renames base's functions to the lines tip's sources have them at,
+// where code added or removed above them moved them -- a micro-benchmark
+// added to microbench_extra.js moves every function after it. The
+// functions whose names each build has once in a script are the anchors: a
+// function at a line base has and tip does not is moved by the nearest
+// anchor's offset above it, if tip has a function of its name there.
+func align(base, tip *report) {
+	bk, tk := base.keys(), tip.keys()
+	type anchor struct{ line, delta int }
+	anchors := map[string][]anchor{}
+	count := func(m map[string]bool) map[string]int {
+		c := map[string]int{}
+		for k := range m {
+			script, _, name := splitKey(k)
+			c[script+"|"+name]++
+		}
+		return c
+	}
+	bc, tc := count(bk), count(tk)
+	tline := map[string]int{}
+	for k := range tk {
+		script, line, name := splitKey(k)
+		if tc[script+"|"+name] == 1 {
+			tline[script+"|"+name] = line
+		}
+	}
+	for k := range bk {
+		script, line, name := splitKey(k)
+		id := script + "|" + name
+		if bc[id] == 1 && name != "(anonymous)" {
+			if tl, ok := tline[id]; ok {
+				anchors[script] = append(anchors[script], anchor{line, tl - line})
+			}
+		}
+	}
+	rename := map[string]string{}
+	for k := range bk {
+		if tk[k] {
+			continue
+		}
+		script, line, name := splitKey(k)
+		as := anchors[script]
+		// The anchors nearest first, those above before those below at
+		// the same distance: the first whose offset finds a function of
+		// this name at the tip, where the base has none, moved it.
+		order := slices.Clone(as)
+		dist := func(a anchor) int {
+			if a.line <= line {
+				return 2 * (line - a.line)
+			}
+			return 2*(a.line-line) + 1
+		}
+		slices.SortStableFunc(order, func(a, b anchor) int { return dist(a) - dist(b) })
+		for _, a := range order {
+			if a.delta == 0 {
+				continue
+			}
+			to := fmt.Sprintf("%s:%d %s", script, line+a.delta, name)
+			if tk[to] && !bk[to] {
+				rename[k] = to
+				break
+			}
+		}
+	}
+	for from, to := range rename {
+		if f, ok := base.funcs[from]; ok {
+			delete(base.funcs, from)
+			base.funcs[to] = f
+		}
+		if n, ok := base.compiled[from]; ok {
+			delete(base.compiled, from)
+			base.compiled[to] = n
+			base.why[to] = base.why[from]
+			delete(base.why, from)
+		}
+		if n, ok := base.deopted[from]; ok {
+			delete(base.deopted, from)
+			base.deopted[to] = n
+		}
+	}
+}
+
+// A flag is one difference to account for.
+type flagRow struct {
+	bench      bench
+	kind, what string
+	base, tip  string
+	noise      bool
+	id         string
+}
+
+// grew says whether tip is more than twice base and more than -min above it.
+func grew(base, tip uint64) bool {
+	return tip > 2*base && tip-base >= *minFlag
+}
+
+func ratio(base, tip uint64) string {
+	if base == 0 {
+		return "new"
+	}
+	return fmt.Sprintf("%.1fx", float64(tip)/float64(base))
+}
+
+func compiledAt(r *report, k string) bool {
+	if r.compiled[k] > 0 {
+		return true
+	}
+	f := r.funcs[k]
+	return f != nil && (f.status == "native" || f.status == "slow" || f.status == "invalid")
+}
+
+// flags are the differences of tip from base.
+func flags(b bench, base, tip *report) []flagRow {
+	var rows []flagRow
+	add := func(kind, what, bv, tv string) {
+		rows = append(rows, flagRow{bench: b, kind: kind, what: what, base: bv, tip: tv, id: kind + "|" + what})
+	}
+	// Functions compiled at the base, refused or never compiled at the tip.
+	keys := slices.Sorted(func(yield func(string) bool) {
+		seen := map[string]bool{}
+		for k := range base.compiled {
+			seen[k] = true
+		}
+		for k, f := range base.funcs {
+			if f.status == "native" || f.status == "slow" || f.status == "invalid" {
+				seen[k] = true
+			}
+		}
+		for k := range seen {
+			if !yield(k) {
+				return
+			}
+		}
+	})
+	for _, k := range keys {
+		bf := base.funcs[k]
+		bdesc := fmt.Sprintf("compiled %dx", base.compiled[k])
+		if w := base.why[k]; len(w) > 0 {
+			var rs []string
+			for _, r := range slices.Sorted(maps.Keys(w)) {
+				rs = append(rs, fmt.Sprintf("%s %d", r, w[r]))
+			}
+			bdesc += " (" + strings.Join(rs, ", ") + ")"
+		}
+		if bf != nil && bf.status != "" {
+			bdesc += ", " + bf.status
+			if bf.native > 0 {
+				bdesc += fmt.Sprintf(" %d native", bf.native)
+			}
+		}
+		if !compiledAt(tip, k) {
+			tf := tip.funcs[k]
+			switch {
+			case tf != nil && (tf.status == "refused" || tf.status == "skipped"):
+				add("refused at tip", k, bdesc, tf.status+": "+tf.reason)
+			default:
+				add("never compiled at tip", k, bdesc, "not in the tip's report")
+			}
+			continue
+		}
+		tf := tip.funcs[k]
+		if bf != nil && tf != nil && bf.status == "native" && (tf.status == "slow" || tf.status == "invalid") {
+			add("newly "+tf.status, k, bdesc, fmt.Sprintf("%s, %d native, %d not entered", tf.status, tf.native, tf.declined))
+		}
+	}
+	// Kinds of exits and calls of Go.
+	kinds := func(kind string, bm, tm map[string]uint64) {
+		for _, k := range slices.Sorted(keysOf(bm, tm)) {
+			if grew(bm[k], tm[k]) {
+				add(kind, k, strconv.FormatUint(bm[k], 10), fmt.Sprintf("%d (%s)", tm[k], ratio(bm[k], tm[k])))
+			}
+		}
+	}
+	kinds("Go call", base.goCalls, tip.goCalls)
+	// The calls of Go by operation, whatever was called.
+	byOp := func(m map[string]uint64) map[string]uint64 {
+		o := map[string]uint64{}
+		for k, n := range m {
+			op, _, _ := strings.Cut(k, "->")
+			o[op] += n
+		}
+		return o
+	}
+	flagged := map[string]bool{}
+	for _, f := range rows {
+		if f.kind == "Go call" {
+			op, _, _ := strings.Cut(f.what, "->")
+			flagged[op] = true
+		}
+	}
+	bo, to := byOp(base.goCalls), byOp(tip.goCalls)
+	for _, k := range slices.Sorted(keysOf(bo, to)) {
+		if grew(bo[k], to[k]) && !flagged[k] {
+			add("Go call, by op", k, strconv.FormatUint(bo[k], 10), fmt.Sprintf("%d (%s)", to[k], ratio(bo[k], to[k])))
+		}
+	}
+	kinds("host exit", base.hostExits, tip.hostExits)
+	kinds("finished in interpreter", base.ended, tip.ended)
+	for _, c := range []string{"finished in the interpreter", "calls of Go from native callees", "exits to Go", "guard failures"} {
+		if grew(base.counters[c], tip.counters[c]) {
+			add("total", c, strconv.FormatUint(base.counters[c], 10), fmt.Sprintf("%d (%s)", tip.counters[c], ratio(base.counters[c], tip.counters[c])))
+		}
+	}
+	// Slow functions' entries the interpreter made without them.
+	slow := func(r *report) (n, declined uint64) {
+		for _, f := range r.funcs {
+			if f.status == "slow" {
+				n++
+				declined += f.declined
+			}
+		}
+		return
+	}
+	bn, bd := slow(base)
+	tn, td := slow(tip)
+	if grew(bd, td) || (tn > 2*bn && tn-bn >= 3) {
+		add("slow", "slow functions, their entries not entered", fmt.Sprintf("%d, %d", bn, bd), fmt.Sprintf("%d, %d", tn, td))
+	}
+	// Each function's calls of Go and slow entries, where both list them.
+	for _, k := range slices.Sorted(keysOf(fnMap(base.funcs), fnMap(tip.funcs))) {
+		bf, tf := base.funcs[k], tip.funcs[k]
+		if tf == nil {
+			continue
+		}
+		var bg, bdl uint64
+		if bf != nil {
+			bg, bdl = bf.goCalls, bf.declined
+		}
+		if tf.hasGoCalls && (bf == nil || bf.hasGoCalls) && grew(bg, tf.goCalls) {
+			add("function's Go calls", k, strconv.FormatUint(bg, 10), fmt.Sprintf("%d (%s)", tf.goCalls, ratio(bg, tf.goCalls)))
+		}
+		if tf.status == "slow" && grew(bdl, tf.declined) {
+			add("slow entries", k, strconv.FormatUint(bdl, 10), fmt.Sprintf("%d (%s)", tf.declined, ratio(bdl, tf.declined)))
+		}
+	}
+	return rows
+}
+
+func fnMap(m map[string]*fn) map[string]uint64 {
+	o := map[string]uint64{}
+	for k := range m {
+		o[k] = 1
+	}
+	return o
+}
+
+func keysOf(a, b map[string]uint64) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range a {
+			if !yield(k) {
+				return
+			}
+		}
+		for k := range b {
+			if _, ok := a[k]; ok {
+				continue
+			}
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// changes lists each count by reason and each counter that differs.
+func changes(base, tip *report) []string {
+	var out []string
+	list := func(title string, bm, tm map[string]uint64) {
+		var parts []string
+		for _, k := range slices.Sorted(keysOf(bm, tm)) {
+			if bm[k] != tm[k] {
+				parts = append(parts, fmt.Sprintf("%s %d→%d", k, bm[k], tm[k]))
+			}
+		}
+		if len(parts) > 0 {
+			out = append(out, title+": "+strings.Join(parts, ", "))
+		}
+	}
+	list("compiles", base.compiles, tip.compiles)
+	list("deopts", base.deopts, tip.deopts)
+	list("counters", base.counters, tip.counters)
+	// Invalidated functions, and those deoptimized much more.
+	var inv []string
+	for _, k := range slices.Sorted(keysOf(intMap(base.deopted), intMap(tip.deopted))) {
+		if b, t := base.deopted[k], tip.deopted[k]; t > 2*b && t-b >= 3 {
+			inv = append(inv, fmt.Sprintf("%s %d→%d", k, b, t))
+		}
+	}
+	if len(inv) > 0 {
+		out = append(out, "deopts of a function grown: "+strings.Join(inv, ", "))
+	}
+	return out
+}
+
+func intMap(m map[string]int) map[string]uint64 {
+	o := map[string]uint64{}
+	for k, v := range m {
+		o[k] = uint64(v)
+	}
+	return o
+}
+
+func table(w io.Writer) {
+	benches := listedBenchmarks()
+	fmt.Fprintf(w, "# jitdiff: base %s, tip %s\n\n", sideName("base"), sideName("tip"))
+	fmt.Fprintf(w, "A count is flagged where it grew more than twofold and by %d or more. Noise: the two runs of one build differ there too.\n", *minFlag)
+	var problems []string
+	var all []flagRow
+	var notes []string
+	perSuite := map[string][]string{}
+	for _, b := range benches {
+		base, tip := parse(b, "base", 1), parse(b, "tip", 1)
+		for _, side := range []struct {
+			l string
+			r *report
+		}{{"base", base}, {"tip", tip}} {
+			for _, p := range side.r.problems {
+				problems = append(problems, fmt.Sprintf("%s/%s %s: %s", b.suite, b.name, side.l, p))
+			}
+		}
+		if base.missing || tip.missing {
+			if base.missing != tip.missing {
+				notes = append(notes, fmt.Sprintf("%s/%s: absent at the %s", b.suite, b.name, map[bool]string{true: "base", false: "tip"}[base.missing]))
+			}
+			continue
+		}
+		if base.truncated || tip.truncated {
+			notes = append(notes, fmt.Sprintf("%s/%s: a report lists the busiest alone (truncated)", b.suite, b.name))
+		}
+		if base.grouped || tip.grouped {
+			notes = append(notes, fmt.Sprintf("%s/%s: run with the tests whose names begin with its own", b.suite, b.name))
+		}
+		align(base, tip)
+		rows := flags(b, base, tip)
+		noise := map[string]bool{}
+		for _, label := range []string{"base", "tip"} {
+			if r2 := parse(b, label, 2); !r2.missing {
+				r1 := parse(b, label, 1)
+				for _, f := range flags(b, r1, r2) {
+					noise[f.id] = true
+				}
+				for _, f := range flags(b, r2, r1) {
+					noise[f.id] = true
+				}
+				for _, c := range changes(r1, r2) {
+					perSuite[b.suite] = append(perSuite[b.suite], fmt.Sprintf("- %s (%s run 1 → run 2, noise) %s", b.name, label, c))
+				}
+			}
+		}
+		for i := range rows {
+			rows[i].noise = noise[rows[i].id]
+		}
+		all = append(all, rows...)
+		for _, c := range changes(base, tip) {
+			// After align, the functions' deoptimizations compare by tip's lines.
+			perSuite[b.suite] = append(perSuite[b.suite], fmt.Sprintf("- %s: %s", b.name, c))
+		}
+	}
+	fmt.Fprintf(w, "\n## Runs that failed or printed an error\n\n")
+	if len(problems) == 0 {
+		fmt.Fprintln(w, "None.")
+	}
+	for _, p := range problems {
+		fmt.Fprintln(w, "- "+p)
+	}
+	if len(notes) > 0 {
+		fmt.Fprintf(w, "\n## Notes\n\n")
+		for _, n := range notes {
+			fmt.Fprintln(w, "- "+n)
+		}
+	}
+	all = collapse(all, benches)
+	fmt.Fprintf(w, "\n## Flags\n\n| suite | benchmark | kind | function or kind | base | tip | noise |\n|---|---|---|---|---|---|---|\n")
+	for _, f := range all {
+		n := ""
+		if f.noise {
+			n = "noise"
+		}
+		fmt.Fprintf(w, "| %s | %s | %s | `%s` | %s | %s | %s |\n", f.bench.suite, f.bench.name, f.kind, strings.ReplaceAll(f.what, "|", "\\|"), esc(f.base), esc(f.tip), n)
+	}
+	fmt.Fprintf(w, "\n## Compiles, deoptimizations and counters that changed\n")
+	for _, s := range strings.Split(*suitesFlag, ",") {
+		if len(perSuite[s]) == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "\n### %s\n\n", s)
+		for _, l := range perSuite[s] {
+			fmt.Fprintln(w, l)
+		}
+	}
+}
+
+func esc(s string) string { return strings.ReplaceAll(s, "|", "\\|") }
+
+func sideName(label string) string {
+	if label == "base" && *baseFlag != "" {
+		return *baseFlag
+	}
+	if label == "tip" && *tipFlag != "" {
+		return *tipFlag
+	}
+	return label
+}
+
+// listedBenchmarks are the benchmarks -out has runs of, in the suites'
+// order, for -diff, or those run.
+func listedBenchmarks() []bench {
+	var bs []bench
+	only := set(*onlyFlag)
+	for _, s := range strings.Split(*suitesFlag, ",") {
+		names := suiteBenchmarks[s]
+		if s == "micro" {
+			if _, err := os.Stat(*microFlag); err == nil {
+				names = microNames()
+			} else if keep := filepath.Join(*outFlag, "micro.go.txt"); fileExists(keep) {
+				*microFlag = keep
+				names = microNames()
+			} else {
+				names = runNames(s)
+			}
+		}
+		for _, n := range names {
+			if (len(only) == 0 || only[n]) && (fileExists(bench{s, n}.file("base", 1)+".txt") || fileExists(bench{s, n}.file("tip", 1)+".txt")) {
+				bs = append(bs, bench{s, n})
+			}
+		}
+	}
+	return bs
+}
+
+func runNames(suite string) []string {
+	var names []string
+	for _, label := range []string{"base", "tip"} {
+		es, _ := os.ReadDir(filepath.Join(*outFlag, label, suite))
+		for _, e := range es {
+			if n, ok := strings.CutSuffix(e.Name(), ".txt"); ok && !strings.Contains(n, ".") && !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// collapse folds the flags most micro-benchmarks share into one row each:
+// every test is a process that loads microbench.js, whose top level builds
+// data with calls of its own before the test runs, and what the JIT does
+// with those calls is flagged at every test alike.
+func collapse(rows []flagRow, benches []bench) []flagRow {
+	tests := 0
+	for _, b := range benches {
+		if b.suite == "micro" {
+			tests++
+		}
+	}
+	if tests < 4 {
+		return rows
+	}
+	count := map[string]int{}
+	for _, f := range rows {
+		if f.bench.suite == "micro" {
+			count[f.id]++
+		}
+	}
+	var out []flagRow
+	done := map[string]bool{}
+	for _, f := range rows {
+		if f.bench.suite != "micro" || 2*count[f.id] <= tests {
+			out = append(out, f)
+			continue
+		}
+		if done[f.id] {
+			continue
+		}
+		done[f.id] = true
+		f.bench.name = fmt.Sprintf("(%d of %d tests: the file's load)", count[f.id], tests)
+		out = append(out, f)
+	}
+	return out
+}

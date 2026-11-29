@@ -220,8 +220,8 @@ var microWork = []struct {
 }
 
 // microLoop is the driver's loop: each test of __work whose name begins with
-// one of __only, or all of them, run __runs times, timed by microbench.js's
-// own clock. A test is found by its name with eval, which sees the file's
+// one of __only -- or is one, where it ends in a $, left out -- or all of
+// them, run __runs times, timed by microbench.js's own clock. A test is found by its name with eval, which sees the file's
 // functions whether it runs as a script or as node's module. The loop is an
 // async function's, so that it can await what a test of async functions
 // returns.
@@ -231,7 +231,7 @@ var __work = %s, __only = %s, __runs = %d;
 	console.log(pad("TEST", 24) + pad_left("N", 10) + pad_left("TIME (ns)", 12));
 	for (var __i = 0; __i < __work.length; __i++) {
 		var __name = __work[__i][0], __n = __work[__i][1];
-		if (__only.length && !__only.some(function (p) { return __name.startsWith(p); })) continue;
+		if (__only.length && !__only.some(function (p) { return p.endsWith("$") ? __name === p.slice(0, -1) : __name.startsWith(p); })) continue;
 		var __f = eval(__name), __best = Infinity;
 		for (var __r = 0; __r < __runs; __r++) {
 			var __t = get_clock(), __ops = __f(__n);
