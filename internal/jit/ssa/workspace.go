@@ -38,7 +38,7 @@ type Workspace struct {
 	frames     arena.Arena[frame]
 	scratch    scratch
 	ready      bool
-	// cycle is the collector's cycle the last compile ended in (RewindAt).
+	// cycle is the cycle the last compile ended in (RewindAt).
 	cycle uint64
 }
 
@@ -107,11 +107,11 @@ func capBytes[T any](s []T) int {
 }
 
 // Rewind takes back everything built in the workspace: RewindAt in the
-// collector's cycle of the last compile.
+// cycle of the last compile.
 func (w *Workspace) Rewind() { w.RewindAt(w.cycle) }
 
 // RewindAt takes back everything built in the workspace by a compile that
-// ended in the collector's cycle cycle, which the caller counts: the
+// ended in cycle cycle, which the caller counts (jit's workClock): the
 // arenas keep what the compiles of this cycle and the one before needed
 // (arena's RewindAt).
 func (w *Workspace) RewindAt(cycle uint64) {

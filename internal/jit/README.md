@@ -3325,17 +3325,24 @@ only for a successful answer; a rejected inline keeps just its asked bit.
 `TestJITRejectedInlineAllocations` checks that rejected probes allocate no
 site once the answer table has room.
 
-A workspace keeps what the compiles of the collector's current and last
-cycle needed, as `sync.Pool` keeps what was put in it for a cycle more.
+A workspace keeps what the compiles of the pool's current and last cycle
+needed, as `sync.Pool` keeps what was put in it for a cycle more. The
+pool's cycle (`workClock`) advances at each of the collector's cycles and
+at each look of a runtime's flush (`DropIdleWorkspaces`, once a second of
+a program's running), whichever comes first: counted by the collector's
+alone, a cycle was long in a program with a large heap -- Octane run
+whole has 13 -- and zlib's chunks, some 65 MB, were kept through
+Typescript's run and to the suite's end, the live heap there 204 to 217
+MB against 139 to 147 without them.
 Each arena keeps chunks for the most any of those compiles reached
 (`arena.RewindAt`), and `mir`'s scratch tables -- the assemblers', the
 move schedule's, the exits' -- go once they hold more than twice the most
 any of them used. So a big compile's tables serve the next as big without
 being made again, and go once a whole cycle has passed with none as big.
 `jit.PutWorkspace` and `jit.ReturnWorkspace` stamp a workspace with the
-pool's count of cycles as it is given back, and its rewind -- there, or on
+pool's cycle as it is given back, and its rewind -- there, or on
 the worker that takes one given back unrewound -- passes that. A pooled
-workspace goes whole after two idle cycles, or once a runtime's flush
+workspace goes whole after two of the pool's cycles idle, or once a runtime's flush
 has looked twice with no compile giving it back between, a flush age of
 the program's running idle (`DropIdleWorkspaces`): not at each return to
 the host, of which a turn has many -- reading a result's string is one --
@@ -3370,8 +3377,7 @@ takes one rewound first): the rewind had been more than half of an
 install's time on the runtime's goroutine, and handing it to a worker as a
 task of its own -- the queue's lock, often a worker started -- a quarter of
 what was left. A workspace given back unrewound is kept, aged and let go of
-as one rewound is (the collector's last two cycles, a runtime's return to
-its host).
+as one rewound is (the pool's last two cycles, a runtime's flush).
 `TestJITRegWorkspaceBackAfterPlace` holds the order, with the code placed by
 the worker and by the install from the backend's bytes, arm64's buffer.
 

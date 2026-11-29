@@ -31,8 +31,9 @@ type Arena[T any] struct {
 }
 
 // jobs are the most slots the chunks a job cut from held (its reach) of
-// the jobs that ended in the collector's cycle the last job ended in
-// (cycle), this, and of those that ended in the cycle before it, last.
+// the jobs that ended in the cycle the last job ended in (cycle), this,
+// and of those that ended in the cycle before it, last: cycles the
+// caller counts (RewindAt).
 // Not generic, as what decides a trim is not: an Arena's
 // methods are compiled for each T, and kept to the size they had, for the
 // code laid out after them.
@@ -111,14 +112,15 @@ func (a *Arena[T]) Append(s []T, v T) []T {
 
 // Rewind takes back everything the arena handed out, clearing it, and
 // keeps the chunks for what is made next. Nothing made before may be used
-// after. It is RewindAt in the collector's cycle the last job ended in.
+// after. It is RewindAt in the cycle the last job ended in.
 func (a *Arena[T]) Rewind() { a.RewindAt(a.jobs.cycle) }
 
-// RewindAt is Rewind at the end of a job that ended in the collector's
-// cycle cycle, which the caller counts: an arena that keeps big requests
-// (KeepBig) keeps chunks for as much as the jobs that ended in this cycle
-// and the one before it, this one among them, reached, and lets the rest
-// go (trim).
+// RewindAt is Rewind at the end of a job that ended in cycle cycle,
+// which the caller counts: an arena that keeps big requests (KeepBig)
+// keeps chunks for as much as the jobs that ended in this cycle and the
+// one before it, this one among them, reached, and lets the rest go
+// (trim). The JIT's workspaces count a cycle at each of the collector's
+// cycles and at each look of a runtime's flush, whichever comes first.
 func (a *Arena[T]) RewindAt(cycle uint64) {
 	if a.keepBig {
 		a.trim(cycle)
@@ -145,8 +147,11 @@ func (a *Arena[T]) RewindAt(cycle uint64) {
 // 54 of the 94 MB a run of -jitcompile's repeats allocated on Typescript;
 // kept for the sixteen jobs after it, a program's next big compile still
 // made them again, some 30 MB a run of Typescript. What the jobs of two
-// cycles needed, the heap held while they ran. What it drops Rewind does
-// not clear: nothing points to it.
+// cycles needed, the heap held while they ran. Counted by the
+// collector's cycles alone, a cycle is long in a program whose heap is
+// large: in Octane run whole, 13 of the collector's cycles, zlib's
+// chunks, 65 MB, were kept through Typescript's run. What it drops Rewind
+// does not clear: nothing points to it.
 func (a *Arena[T]) trim(cycle uint64) {
 	// The chunks' lengths, which do not depend on T.
 	chunks := *(*[][]struct{})(unsafe.Pointer(&a.chunks))

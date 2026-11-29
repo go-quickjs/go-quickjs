@@ -19,6 +19,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -984,6 +985,77 @@ func TestJITWorkspacesDroppedAtTheFlush(t *testing.T) {
 	}
 	if s.workLooks != looks+2 {
 		t.Fatalf("%d looks at the workspaces over two flush ages, want 2", s.workLooks-looks)
+	}
+}
+
+// A big compile's chunks go from the pooled workspace by the flush's
+// looks, not only by the collector's cycles (internal/jit's workClock):
+// the compiles of the pool's cycle the big one ended in and of the next
+// keep them, and the first compile after a second look keeps no more than
+// a small compile does. Counted by the collector's cycles alone, of which
+// Octane run whole has 13, zlib's chunks, some 65 MB, were kept through
+// Typescript's run and to the suite's end. The collector is held off and
+// the runtime's flush clock stopped, so that the test's looks alone count.
+func TestJITBigCompileChunksGoAtTheFlush(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	holdCollector(t)
+	jitFlushForTest(t)
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	var big strings.Builder
+	big.WriteString("function big(a) { var s = 0;\n")
+	for i := 0; i < 1500; i++ {
+		fmt.Fprintf(&big, "s = (s + a * %d + (a >> %d)) | 0;\n", i+1, i%31)
+	}
+	big.WriteString("return s }\n")
+	small := func(i int) string {
+		return fmt.Sprintf("function small%d(a) { var s = 0; for (var i = 0; i < a; i++) s = (s + i * %d) | 0; return s }", i, i+2)
+	}
+	src := big.String()
+	for i := 0; i < 4; i++ {
+		src += small(i) + "\n"
+	}
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	compile := func(name string) {
+		t.Helper()
+		for i := 0; i < 20; i++ {
+			if _, err := r.Run(compileForTest(t, name+"(3)")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if r.jit == nil {
+			t.Fatalf("%s: nothing compiled", name)
+		}
+		if _, code := jitCachedForTest(r, name); !code {
+			t.Fatalf("%s not compiled", name)
+		}
+	}
+	// No workspace kept from before: two looks with no compile between.
+	jit.DropIdleWorkspaces()
+	jit.DropIdleWorkspaces()
+	compile("small0")
+	low := jit.PooledWorkspaceBytes()
+	compile("big")
+	high := jit.PooledWorkspaceBytes()
+	if high < 8*low {
+		t.Fatalf("the big compile keeps %d bytes, a small one %d", high, low)
+	}
+	compile("small1")
+	if n := jit.PooledWorkspaceBytes(); n < high-low {
+		t.Fatalf("a compile of the big one's cycle keeps %d bytes, the big one %d", n, high)
+	}
+	jit.DropIdleWorkspaces()
+	compile("small2")
+	if n := jit.PooledWorkspaceBytes(); n < high-low {
+		t.Fatalf("a compile of the cycle after keeps %d bytes, the big one %d", n, high)
+	}
+	jit.DropIdleWorkspaces()
+	compile("small3")
+	if n := jit.PooledWorkspaceBytes(); n > low {
+		t.Fatalf("a compile after a second look keeps %d bytes, a small one %d", n, low)
 	}
 }
 

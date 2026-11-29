@@ -20,15 +20,18 @@ import (
 // held 12.6 MiB of them a runtime after two renders, beside the 6.5 the
 // JIT's budget counts. Pooled, the process keeps as many as compile at
 // once, as big as the recent compiles needed, and lets them go once
-// nothing has compiled in them for workspaceAge of the collector's cycles,
-// or for a flush age of a runtime's program (DropIdleWorkspaces), as V8
-// gives a compile's zone back.
+// nothing has compiled in them for workspaceAge of the pool's cycles, or
+// for a flush age of a runtime's program (DropIdleWorkspaces), as V8 gives
+// a compile's zone back. The pool's cycle (workClock) advances at each of
+// the collector's cycles and at each flush's look, whichever comes first:
+// what a compile's tables keep (ssa's and mir's RewindAt) and how long a
+// pooled workspace is kept are counted on it.
 type Workspace struct {
 	SSA ssa.Workspace
 	MIR mir.Workspace
-	// cycle is the collector's cycle (workCycle) it was given back in,
-	// turn the runtimes' flushes' count (workTurn) then, and bytes what
-	// it kept.
+	// cycle is the pool's cycle (workClock) it was given back in, turn
+	// the runtimes' flushes' count (workTurn) then, and bytes what it
+	// kept.
 	cycle uint64
 	turn  uint64
 	bytes int
@@ -37,8 +40,8 @@ type Workspace struct {
 	dirty bool
 }
 
-// workspaceAge is how many of the collector's cycles a pooled workspace
-// is kept unused.
+// workspaceAge is how many of the pool's cycles (workClock) a pooled
+// workspace is kept unused.
 const workspaceAge = 2
 
 var (
@@ -54,8 +57,10 @@ var (
 	workPooled atomic.Int64
 	workIdle   atomic.Int64
 	// workCycle counts the collector's cycles, from the first workspace
-	// given back (workArm).
+	// given back (workArm), and workLooks the runtimes' flushes' looks at
+	// the pool (DropIdleWorkspaces), whatever they found.
 	workCycle atomic.Uint64
+	workLooks atomic.Uint64
 	workOnce  sync.Once
 	// workTurn counts the looks at the pool as runtimes flush their code
 	// (DropIdleWorkspaces) that found it holding a workspace.
@@ -103,8 +108,8 @@ func getWorkspace(dirty bool) *Workspace {
 	return w
 }
 
-// rewind clears what the last compile built in w, at the collector's
-// cycle it ended in (workStamp), and measures what it keeps.
+// rewind clears what the last compile built in w, at the pool's cycle it
+// ended in (workStamp), and measures what it keeps.
 func (w *Workspace) rewind() {
 	w.SSA.RewindAt(w.cycle)
 	w.MIR.RewindAt(w.cycle)
@@ -113,9 +118,9 @@ func (w *Workspace) rewind() {
 }
 
 // PutWorkspace gives back w, rewound: nothing built in it may be used
-// after. Its tables keep what the compiles of the collector's cycle and
-// the one before needed (ssa's and mir's RewindAt), as the pool keeps a
-// workspace given back for workspaceAge cycles.
+// after. Its tables keep what the compiles of the pool's cycle and the one
+// before needed (ssa's and mir's RewindAt), as the pool keeps a workspace
+// given back for workspaceAge cycles.
 func PutWorkspace(w *Workspace) {
 	workStamp(w)
 	w.rewind()
@@ -137,12 +142,21 @@ func ReturnWorkspace(w *Workspace) {
 	workGiveBack(w)
 }
 
-// workStamp records in w the collector's cycle its compile ended in,
-// which its rewind and its age are counted from.
+// workStamp records in w the pool's cycle its compile ended in, which its
+// rewind and its age are counted from.
 func workStamp(w *Workspace) {
 	workOnce.Do(workArm)
-	w.cycle = workCycle.Load()
+	w.cycle = workClock()
 }
+
+// workClock is the pool's cycle: the collector's cycles and the flushes'
+// looks counted together, so that it advances at whichever of them comes
+// first. Counted by the collector's alone, a big compile's chunks were
+// kept for two of its cycles, which a program with a large heap takes
+// long to reach: in Octane run whole, 13 cycles in all, zlib's chunks,
+// some 65 MB, were kept through Typescript's run and to the end. A
+// flush's look comes once a second of a program's running.
+func workClock() uint64 { return workCycle.Load() + workLooks.Load() }
 
 // workGiveBack puts w in the pool, the last given back.
 func workGiveBack(w *Workspace) {
@@ -170,8 +184,10 @@ func workGiveBack(w *Workspace) {
 // megabyte in each of Octane's benchmarks run once. A workspace given
 // back since the last look is kept; a compile under way, its workspace
 // out of the pool, keeps it; the compiles a turn makes share one as
-// before.
+// before. Each look is a cycle of the pool's (workClock), whatever it
+// finds.
 func DropIdleWorkspaces() {
+	workLooks.Add(1)
 	if workIdle.Load() == 0 {
 		return
 	}
@@ -197,17 +213,18 @@ func PooledWorkspaceBytes() int64 { return workPooled.Load() }
 type workMark struct{ _ *byte }
 
 // workArm counts the collector's cycles: a finalizer it runs once a cycle
-// lets go the workspaces unused for workspaceAge of them, and sets itself
-// again.
+// lets go the workspaces unused for workspaceAge of the pool's cycles, and
+// sets itself again.
 func workArm() {
 	runtime.SetFinalizer(&workMark{}, func(*workMark) {
-		workAge(workCycle.Add(1))
+		workCycle.Add(1)
+		workAge(workClock())
 		workArm()
 	})
 }
 
-// workAge lets go the pooled workspaces given back workspaceAge cycles
-// before cycle or earlier: the oldest, at the pool's start.
+// workAge lets go the pooled workspaces given back workspaceAge of the
+// pool's cycles before cycle or earlier: the oldest, at the pool's start.
 func workAge(cycle uint64) {
 	workPool.Lock()
 	defer workPool.Unlock()

@@ -55,10 +55,10 @@ type Workspace struct {
 	kv                   []*ssa.Value
 	gpool                []uint64
 	xusesUsed, gpoolUsed int
-	// need is the most the compiles that ended in the collector's cycle
-	// cycle used of the scratch tables (scratchUsed), and needBefore the
-	// most of those of the cycle before: the tables keep what those
-	// needed, as the arenas keep theirs (arena's RewindAt).
+	// need is the most the compiles that ended in the cycle cycle used
+	// of the scratch tables (scratchUsed), and needBefore the most of
+	// those of the cycle before: the tables keep what those needed, as
+	// the arenas keep theirs (arena's RewindAt).
 	need, needBefore int
 	cycle            uint64
 	ready            bool
@@ -180,11 +180,11 @@ func capBytes[T any](s []T) int {
 }
 
 // Rewind takes back everything a compile in the workspace used: RewindAt
-// in the collector's cycle of the last compile.
+// in the cycle of the last compile.
 func (w *Workspace) Rewind() { w.RewindAt(w.cycle) }
 
 // RewindAt takes back everything a compile in the workspace used, which
-// ended in the collector's cycle cycle, which the caller counts: the
+// ended in cycle cycle, which the caller counts (jit's workClock): the
 // arenas and the scratch tables keep what the compiles of this cycle and
 // the one before needed.
 func (w *Workspace) RewindAt(cycle uint64) {
