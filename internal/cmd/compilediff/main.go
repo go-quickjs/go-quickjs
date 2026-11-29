@@ -56,6 +56,9 @@
 // Math.random is seeded anew for each run, so a program it steers, as Octane's
 // Crypto and Typescript are, does not compile the same from one run to the
 // next. native -any compares such runs function by function, in no order.
+// native -renumber names each compile's SSA values by their rank among
+// those its listing names, for a change that numbers the same values
+// otherwise; the two flags go together.
 package main
 
 import (
@@ -94,14 +97,20 @@ func main() {
 		same, err = foldReport(args, os.Stdout)
 	case "native":
 		compare := compareNative
-		if len(args) > 0 && args[0] == "-any" {
-			compare, args = compareNativeAnyOrder, args[1:]
+		var prep func(*nativeRecord)
+		for len(args) > 0 && (args[0] == "-any" || args[0] == "-renumber") {
+			if args[0] == "-any" {
+				compare = compareNativeAnyOrder
+			} else {
+				prep = renumber
+			}
+			args = args[1:]
 		}
 		if len(args) != 2 {
 			err = errors.New("native takes two -jitcode files")
 			break
 		}
-		same, err = compare(args[0], args[1], os.Stdout)
+		same, err = compare(args[0], args[1], os.Stdout, prep)
 	default:
 		same, err = run(cmd, args)
 	}

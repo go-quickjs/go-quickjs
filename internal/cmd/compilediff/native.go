@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 )
 
 // nativeRecord is what native compares of a line of v8bench's -jitcode.
@@ -30,7 +32,7 @@ type nativeRecord struct {
 // parted. Their code is the same if it is the same but for addresses: the
 // words amd64 loads an address from, and the moves arm64 builds one with,
 // whose number varies with the address.
-func compareNative(a, b string, w io.Writer) (same bool, err error) {
+func compareNative(a, b string, w io.Writer, prep func(*nativeRecord)) (same bool, err error) {
 	x, err := os.Open(a)
 	if err != nil {
 		return false, err
@@ -58,6 +60,10 @@ func compareNative(a, b string, w io.Writer) (same bool, err error) {
 		}
 		if ey != nil {
 			return false, fmt.Errorf("%s: %w", b, ey)
+		}
+		if prep != nil {
+			prep(&p)
+			prep(&q)
 		}
 		compiles++
 		code += len(p.Bytes)
@@ -87,7 +93,7 @@ func compareNative(a, b string, w io.Writer) (same bool, err error) {
 // in different orders, as a program whose work depends on Math.random
 // does: the nth compile of a function in one run is compared with the
 // nth in the other, and a compile only one run made is counted.
-func compareNativeAnyOrder(a, b string, w io.Writer) (same bool, err error) {
+func compareNativeAnyOrder(a, b string, w io.Writer, prep func(*nativeRecord)) (same bool, err error) {
 	load := func(path string) (map[string][]nativeRecord, error) {
 		f, err := os.Open(path)
 		if err != nil {
@@ -101,6 +107,9 @@ func compareNativeAnyOrder(a, b string, w io.Writer) (same bool, err error) {
 				return m, nil
 			} else if err != nil {
 				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			if prep != nil {
+				prep(&r)
 			}
 			k := fmt.Sprint(r.Arch, " ", r.Script, " ", r.Line, " ", r.Name)
 			m[k] = append(m[k], r)
@@ -139,6 +148,34 @@ func compareNativeAnyOrder(a, b string, w io.Writer) (same bool, err error) {
 }
 
 var hexNumber = regexp.MustCompile(`0x[0-9a-f]{6,}`)
+
+// valueName is an SSA value's name in a listing or a mark: v and its ID.
+var valueName = regexp.MustCompile(`\bv([0-9]+)\b`)
+
+// renumber names r's SSA values, in its listing and its marks, by their
+// rank among the IDs its listing names, so that two builds numbering the
+// same values apart compare as the same -- one that numbers only the
+// values Optimize leaves, densely in their order, against one that keeps
+// every ID it made. A name the listing does not have becomes v? and its
+// ID, which compares equal only to the same.
+func renumber(r *nativeRecord) {
+	var ids []int
+	for _, m := range valueName.FindAllStringSubmatch(r.Listing, -1) {
+		id, _ := strconv.Atoi(m[1])
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	name := func(b []byte) []byte {
+		id, _ := strconv.Atoi(string(b[1:]))
+		if k, ok := slices.BinarySearch(ids, id); ok {
+			return []byte("v" + strconv.Itoa(k))
+		}
+		return []byte("v?" + string(b[1:]))
+	}
+	r.Listing = string(valueName.ReplaceAllFunc([]byte(r.Listing), name))
+	r.Marks = valueName.ReplaceAllFunc(r.Marks, name)
+}
 
 // differs says how two records of one compile differ, or nothing.
 func differs(p, q *nativeRecord) string {

@@ -45,3 +45,35 @@ func TestARM64NativeListing(t *testing.T) {
 		t.Fatal("a different listing compares equal")
 	}
 }
+
+// renumber makes two compiles that number the same values apart compare
+// as the same, the values in the same order of their IDs, and no others:
+// not code whose instruction differs, nor values numbered in another
+// order, nor a mark naming a value the listing does not.
+func TestNativeRenumber(t *testing.T) {
+	record := func(listing, marks string) nativeRecord {
+		return nativeRecord{Arch: "amd64", Text: 4, Bytes: []byte{1, 2, 3, 4}, Listing: listing, Marks: []byte(marks)}
+	}
+	kept := record("b0\n  v3 = load tagged\n  v7 = add v3 v3\n  return v7\n", `[{"Off":0,"Tag":"v3 load"},{"Off":2,"Tag":"v7 add"}]`)
+	dense := record("b0\n  v0 = load tagged\n  v1 = add v0 v0\n  return v1\n", `[{"Off":0,"Tag":"v0 load"},{"Off":2,"Tag":"v1 add"}]`)
+	for _, tc := range []struct {
+		name string
+		q    nativeRecord
+		same bool
+	}{
+		{"numbered densely", dense, true},
+		{"another instruction", record("b0\n  v0 = load tagged\n  v1 = sub v0 v0\n  return v1\n", `[{"Off":0,"Tag":"v0 load"},{"Off":2,"Tag":"v1 sub"}]`), false},
+		{"another order", record("b0\n  v1 = load tagged\n  v0 = add v1 v1\n  return v0\n", `[{"Off":0,"Tag":"v1 load"},{"Off":2,"Tag":"v0 add"}]`), false},
+		{"a mark of no listed value", record("b0\n  v0 = load tagged\n  v1 = add v0 v0\n  return v1\n", `[{"Off":0,"Tag":"v0 load"},{"Off":2,"Tag":"v9 add"}]`), false},
+	} {
+		p, q := kept, tc.q
+		if why := differs(&p, &q); why == "" {
+			t.Errorf("%s: the same before renumbering", tc.name)
+		}
+		renumber(&p)
+		renumber(&q)
+		if why := differs(&p, &q); (why == "") != tc.same {
+			t.Errorf("%s: renumbered, %q; want the same %v", tc.name, why, tc.same)
+		}
+	}
+}
