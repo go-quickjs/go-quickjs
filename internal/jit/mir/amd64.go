@@ -6045,7 +6045,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	window := v.Key&ssa.TailWindow != 0
 	var sites []*ssa.CallSite
 	for _, t := range v.Calls() {
-		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && t.Via == 0 && t.Pool == 0 && !t.Coerce && t.Entry != 0 && !t.FrameArgs && !t.Function &&
+		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && t.Via == 0 && t.Pool == 0 && !t.Coerce && t.Entry != 0 && (!t.FrameArgs || window) && !t.Function &&
 			(t.Window != 0) == window && (!window || !t.ArrowThis && t.Global == 0 && !t.Generic && !t.Forward && !t.Super) {
 			sites = append(sites, t)
 		}
@@ -6267,6 +6267,24 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	c.storeImm(regCtx, abi.OffLoop, 0, scratchA)
 	if t.Tail {
 		c.storeImm(regCtx, abi.OffTailFrame, b2u(t.TailFrame), scratchA)
+	}
+	if t.FrameArgs {
+		// A callee that keeps its arguments (ssa.CallSite's FrameArgs):
+		// all of them and their count in the context, now its own, as a
+		// native call writes them (abi.Context's Args) -- from the
+		// operands staged past the function and the receiver, each
+		// pointer shaded there while the collector marks. Left to Go, a
+		// render's every createElement in tail position deep in the stack
+		// had left native code at its call.
+		c.storeImm(regCtx, abi.OffArgc, uint64(n-2), scratchA)
+		for i := 2; i < n; i++ {
+			g := abi.OffGoArgs + int32(i)*size
+			at := abi.OffArgs + int32(i-2)*size
+			c.a.Load(scratchA, regCtx, g+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
+			c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), scratchA)
+			c.a.Load(scratchA, regCtx, g+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
+			c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), scratchA)
+		}
 	}
 	if t.Count != 0 {
 		c.movImm(scratchA, uint64(t.Count))

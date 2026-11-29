@@ -8613,7 +8613,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	window := v.Key&ssa.TailWindow != 0
 	var sites []*ssa.CallSite
 	for _, t := range v.Calls() {
-		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && t.Via == 0 && t.Pool == 0 && !t.Coerce && t.Entry != 0 && !t.FrameArgs && !t.Function &&
+		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && t.Via == 0 && t.Pool == 0 && !t.Coerce && t.Entry != 0 && (!t.FrameArgs || window) && !t.Function &&
 			(t.Window != 0) == window && (!window || !t.ArrowThis && t.Global == 0 && !t.Generic && !t.Forward && !t.Super) {
 			sites = append(sites, t)
 		}
@@ -8784,6 +8784,20 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	if t.Tail {
 		c.movImm(a64A, b2u(t.TailFrame))
 		c.a.Store(a64Ctx, abi.OffTailFrame, a64A)
+	}
+	if t.FrameArgs {
+		// As amd64's: all its arguments and their count in the context,
+		// from the operands staged past the function and the receiver.
+		c.movImm(a64A, uint64(n-2))
+		c.a.Store(a64Ctx, abi.OffArgc, a64A)
+		for i := 2; i < n; i++ {
+			g := abi.OffGoArgs + int32(i)*size
+			at := abi.OffArgs + int32(i-2)*size
+			c.a.Load(a64A, a64Ctx, g+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
+			c.a.Store(a64Ctx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), a64A)
+			c.a.Load(a64A, a64Ctx, g+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
+			c.a.Store(a64Ctx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), a64A)
+		}
 	}
 	if t.Count != 0 {
 		c.movImm(a64A, uint64(t.Count))

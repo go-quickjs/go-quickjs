@@ -282,6 +282,18 @@ func (r *Runtime) jitRegInlineArgs(c *regCode, cwb, at int, args []Value) []Valu
 	return nil
 }
 
+// jitInlineArgsAt is a copy of the arguments an inlined callee's frame
+// keeps, its window at wb in stack, where args, its context's InlineArgs
+// (abi.Context's, ssa's InlineState Args), says they are: 1 plus their
+// count, shifted 32 bits, and how far below wb the first is. Nil for none.
+func jitInlineArgsAt(stack []Value, wb int, args uint64) []Value {
+	n, off := int(args>>32)-1, int(uint32(args))
+	if n < 0 || off > wb || wb-off+n > len(stack) {
+		return nil
+	}
+	return append([]Value(nil), stack[wb-off:wb-off+n]...)
+}
+
 // jitRegForwardGuess is f of the apply_args at register pc rpc of cl's
 // code, f.apply(x, arguments), as the read of f just before it finds it now
 // -- a global's, a captured binding's: what a forwarding construction

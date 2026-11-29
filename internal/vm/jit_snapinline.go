@@ -592,6 +592,15 @@ func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, site 
 		return ssa.InlineSite{}, false
 	}
 	reg := src.reg(cl)
+	// One that keeps its arguments only to read them by index and count
+	// them (jitRegReadsArguments) reads the loop's call's (InlineSite's
+	// ReadsArguments), as Inline's callees do; any other that keeps them
+	// is called. Turned away, a map's callback reading arguments[1] was a
+	// native call at every element, its frame's entry ten times the body.
+	reads := reg.args
+	if reads && !src.readsArgs(cl) {
+		return ssa.InlineSite{}, false
+	}
 	p, err := src.lower(cl, reg.rc, jitLowerInline)
 	if err != nil {
 		return ssa.InlineSite{}, false
@@ -601,7 +610,7 @@ func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, site 
 	in := ssa.InlineSite{
 		Program: p, Feedback: src.madeOf(cl, src.code(cl.fn), p), Inlined: src.inlinedOf(cl), Callee: site.Callee, Closure: site.Closure,
 		Argc: argc, Method: true, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
-		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl),
+		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl), ReadsArguments: reads,
 	}
 	if byCode {
 		// No object, the closure the caller makes: its captured bindings

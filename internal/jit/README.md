@@ -303,8 +303,14 @@ stack's top and high water -- and its bindings past its parameters
 undefined, as its call entry does, then goes on at its start, returning
 where this frame would have: two functions calling each other in tail
 position run as deep as they like in one frame, natively. A call of the
-function itself writes its bindings and leaves its temporaries so too. Not a
-callee that keeps its arguments, an arrow reading its this, a sloppy one
+function itself writes its bindings and leaves its temporaries so too. A
+register callee that keeps its arguments (`ssa.CallSite`'s `FrameArgs`) is
+given all of them and their count in the context, now its own, as a native
+call gives them (`abi.Context`'s `Args`), copied from the operands staged
+past its function and receiver: left to the interpreter, a React render's
+`createElement` called in tail position deep in the stack had left native
+code at its every call, 4,492 times a render. Not a stack code callee that
+keeps its arguments, an arrow reading its this, a sloppy one
 given the global object, a generic call's, nor, in the stack form's code, a
 call in a frame Go entered (`abi.Context`'s `ReturnTo`), which the
 interpreter gives up. Register code's call in a frame Go entered -- the
@@ -2718,7 +2724,13 @@ register, its slots past the window and the scratch slots, where the
 frame's homes and loops' slots are. Its callback is called natively
 through its link, its window made from the loop's operands
 (`ssa.CallSite`'s `Window`), or, the one closure the loop has been given,
-inlined in the loop, its frame its window (`callbackInline`); one made
+inlined in the loop, its frame its window (`callbackInline`) -- one that
+reads its arguments by index and counts them alone, no object made
+(`jitRegReadsArguments`), reads the loop's call's operands (`ssa.InlineSite`'s
+`ReadsArguments`), and the frame Go makes of it at an exit inside it is
+given them where its context says (`InlineArgs`, `jitInlineArgsAt`): turned
+away, a map's callback reading `arguments[1]` was a native call at every
+element, its frame's entry ten times its body; one made
 anew at each call is called by its code. A loop that leaves -- a check of
 its own, its poll, a callback with no code to call or that left native
 code -- Go goes on with on the register frame from its index

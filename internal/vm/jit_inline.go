@@ -239,7 +239,14 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			if k > 0 {
 				cwb, cargs = levels[k-1].wb, frames[k-1].args
 			}
-			lv.args = r.jitRegInlineArgs(caller, cwb, at, cargs)
+			if loopFrame && k == 0 {
+				// A loop's callback's: the operands of the loop's call of
+				// it, which the state wrote where its context says
+				// (abi.Context's InlineArgs), not the built-in's call's.
+				lv.args = jitInlineArgsAt(r.stack, x.wb, s.ssaCtxs[idx+1].InlineArgs)
+			} else {
+				lv.args = r.jitRegInlineArgs(caller, cwb, at, cargs)
+			}
 		}
 		frames = append(frames, r.jitRegPushLevel(&lv, pc))
 	}
