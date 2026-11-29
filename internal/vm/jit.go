@@ -1167,6 +1167,10 @@ type jitState struct {
 	// tailsGiven counts the frames Go entered code with that native code
 	// gave to another function's code in place (jitRegTailTo).
 	tailsGiven uint64
+	// hostRefusals counts the compiles refused for host operations alone
+	// (jitRegCompile's hostOnly), which a refusal not made again is not
+	// (jitRegHostOnlySame).
+	hostRefusals uint64
 	// regPaused is the frame of a native call a poll unwound, which Go goes
 	// on with in its code (jitRegFinishLevel): a poll is a pause, and the
 	// call leaves native code, as its native callers count it

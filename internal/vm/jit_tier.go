@@ -756,6 +756,12 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 	case !r.jitRegWarmUp(cl, c, life, work):
 		return nil
 	}
+	if !frameOnly && r.jitRegHostOnlySame(cl, c) {
+		// Refused for host operations alone, and nothing it was judged on
+		// has changed: its budget begins again, and nothing is asked.
+		life.warming = false
+		return nil
+	}
 	if !jitRegTakes(cl, c) {
 		cc.jitRegRefused = true
 		return nil
@@ -2330,4 +2336,32 @@ func (r *Runtime) runRegFor(f *frame, c *regCode, start int) (Value, error) {
 func jitRegSlowEntered(cl *closure) bool {
 	e := cl.closureCode.jitReg
 	return e != nil && e.life != nil && e.life.entrySlow && !e.life.reopt
+}
+
+// jitRegHostOnlySame reports whether cl's function, c its register code,
+// has a refusal for host operations alone (jitRegCompile's hostOnly) that
+// would be made again: no call it makes is native now
+// (jitRegCallsNatively) -- a callee compiled, or one learned, since --
+// and its lowering for an entry is still the one kept, with the hints it
+// was made with (jitRegLowering). Asked again at every budget's end
+// regardless, such a function was refused there each time, a new entry
+// made and cached each time: microbench's using_scope's dispose method,
+// which Go calls at every turn, 20,971 times in a run, the code of none.
+// As V8 stops optimizing a function whose optimization failed, but
+// lifted by a change: a refused function whose call is native now is
+// compiled at its next budget's end (LowerRegHot), and native callers'
+// calls compile it for them as before (LowerRegInline).
+func (r *Runtime) jitRegHostOnlySame(cl *closure, c *regCode) bool {
+	s := r.jit
+	if s == nil {
+		return false
+	}
+	if e := s.regCache[r.jitRegKeyOf(cl)]; e == nil || e.code != nil || !e.hostOnly || e.invalid {
+		return false
+	}
+	if r.jitRegCallsNatively(cl, c) {
+		return false
+	}
+	_, l, _ := r.jitRegLowering(cl, c.rc)
+	return l != nil && l.done[jitLowerSSA]
 }

@@ -4838,8 +4838,13 @@ again if it runs again. Its key gone, the rest goes with it (`regAge`).
 
 **Refusals.** A refusal is an entry with no code, and marks the template
 refused (`closureCode`'s `jitRegRefused`), so that its samples ask nothing
-more -- but a function of host operations alone, which is lowered again once
-a budget more is spent (`hostOnly`). Code of any length is placed (see
+more -- but a function of host operations alone (`hostOnly`), which is asked
+again at a budget's end once something it was judged on has changed: a call
+it makes is native now (`jitRegCallsNatively`), or its lowering's hints are
+new (`jitRegHostOnlySame`). Nothing changed, its budget begins again and
+nothing is asked: asked at every budget's end, a disposer Go calls at each
+turn of a `using` loop was refused 20,971 times in one run. Native callers'
+calls still compile it for them (`LowerRegInline`). Code of any length is placed (see
 Allocation). A compile the budget has no room for leaves
 no entry, and is not compiled again until the cache has let some code go
 (its `life`'s `deferred` and `generation`), so that a function the budget

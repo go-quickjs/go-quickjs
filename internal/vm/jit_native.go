@@ -590,6 +590,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 			p, err = r.jitRegLower(cl, c.rc, jitLowerHot)
 		default:
 			e.hostOnly = true
+			s.hostRefusals++
 		}
 	}
 	if err != nil {
