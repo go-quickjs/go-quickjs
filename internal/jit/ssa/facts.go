@@ -342,7 +342,7 @@ type FactCounts struct {
 // factScratch is knownFacts' tables, kept in the scratch.
 type factScratch struct {
 	loops    loopForest
-	classes  map[[2]uint64]int32
+	classes  keyTable
 	versions []int32
 	next     int32
 	// vals is what the walk knows of the values it knows anything of, each
@@ -357,7 +357,7 @@ type factScratch struct {
 	// numbers and info are by place: a property's cell as found with its
 	// shape (fact), an element's cell, the value there, the number there,
 	// and its classes.
-	places          map[[2]uint64]int32
+	places          keyTable
 	cells           []fact
 	tagged, numbers []placeFact
 	info            []placeInfo
@@ -395,6 +395,71 @@ type factScratch struct {
 	walk      []factWalk
 }
 
+// keyTable is a set of keys, each with a number: a table of open
+// addressing, its slots twice as many as the keys it is sized for, which a
+// compile clears in a time of its own size, where a map's clear takes the
+// time of the most it ever held.
+type keyTable struct {
+	keys [][2]uint64
+	vals []int32
+	used []bool
+	n    int
+	mask uint64
+	_    [0]func() // never compared: no equality function
+}
+
+// reset empties t, sized for about n keys.
+func (t *keyTable) reset(n int) {
+	size := 16
+	for size < 2*n {
+		size <<= 1
+	}
+	t.n, t.mask = 0, uint64(size-1)
+	if cap(t.used) < size {
+		t.keys, t.vals, t.used = make([][2]uint64, size), make([]int32, size), make([]bool, size)
+		return
+	}
+	t.keys, t.vals, t.used = t.keys[:size], t.vals[:size], t.used[:size]
+	clear(t.used)
+}
+
+// find is the slot of key in t, and whether t has it there; or the slot
+// it goes in.
+func (t *keyTable) find(key [2]uint64) (int, bool) {
+	h := (key[0]*0x9e3779b97f4a7c15 ^ key[1]*0xc2b2ae3d27d4eb4f)
+	h ^= h >> 29
+	for i := h & t.mask; ; i = (i + 1) & t.mask {
+		if !t.used[i] {
+			return int(i), false
+		}
+		if t.keys[i] == key {
+			return int(i), true
+		}
+	}
+}
+
+// put sets key's number, at slot at, which find gave for it, growing t
+// past half full.
+func (t *keyTable) put(at int, key [2]uint64, v int32) {
+	t.keys[at], t.vals[at], t.used[at] = key, v, true
+	t.n++
+	if 2*t.n <= len(t.used) {
+		return
+	}
+	keys, vals, used := t.keys, t.vals, t.used
+	size := 2 * len(used)
+	t.keys, t.vals, t.used, t.mask = make([][2]uint64, size), make([]int32, size), make([]bool, size), uint64(size-1)
+	for i, u := range used {
+		if u {
+			j, _ := t.find(keys[i])
+			t.keys[j], t.vals[j], t.used[j] = keys[i], vals[i], true
+		}
+	}
+}
+
+// bytes is what t keeps.
+func (t *keyTable) bytes() int { return capBytes(t.keys) + capBytes(t.vals) + capBytes(t.used) }
+
 // class is the class of the objects of shape, interned.
 func (k *factScratch) class(shape uint64) int32 {
 	return k.intern([2]uint64{shape, 0})
@@ -408,13 +473,14 @@ func (k *factScratch) cellClass(shape uint64, index int) int32 {
 }
 
 func (k *factScratch) intern(key [2]uint64) int32 {
-	c, ok := k.classes[key]
-	if !ok {
-		c = int32(firstClass + len(k.classes))
-		k.classes[key] = c
-		k.versions = append(k.versions, 0)
-		k.stamp = append(k.stamp, 0)
+	at, ok := k.classes.find(key)
+	if ok {
+		return k.classes.vals[at]
 	}
+	c := int32(firstClass + k.classes.n)
+	k.classes.put(at, key, c)
+	k.versions = append(k.versions, 0)
+	k.stamp = append(k.stamp, 0)
 	return c
 }
 
@@ -422,10 +488,12 @@ func (k *factScratch) intern(key [2]uint64) int32 {
 // hold it, the classes that kill it in.
 func (k *factScratch) place(base int, key uint64, in placeInfo) int32 {
 	pk := [2]uint64{uint64(base)<<32 | uint64(uint32(in.cls)), key}
-	p, ok := k.places[pk]
-	if !ok {
-		p = int32(len(k.info))
-		k.places[pk] = p
+	at, ok := k.places.find(pk)
+	p := int32(len(k.info))
+	if ok {
+		p = k.places.vals[at]
+	} else {
+		k.places.put(at, pk, p)
 		k.cells = append(k.cells, fact{})
 		k.tagged = append(k.tagged, placeFact{})
 		k.numbers = append(k.numbers, placeFact{})
@@ -717,6 +785,15 @@ func (k *factScratch) find(v *Value) *Value {
 	return v
 }
 
+// killing reports whether an operation of op may kill a class (kills).
+func killing(op Op) bool {
+	switch op {
+	case OpCall, OpElemWrite, OpElemStore, OpBigElemWrite, OpHeapStore, OpCellNumStore, OpPropWrite:
+		return true
+	}
+	return false
+}
+
 // kills calls kill with each class v kills (see the file's comment).
 func (k *factScratch) kills(v *Value, kill func(int32)) {
 	switch v.Op {
@@ -818,7 +895,8 @@ func (k *factScratch) bytes() int {
 	return capBytes(k.versions) + capBytes(k.stamp) + capBytes(k.vals) + capBytes(k.undo) + capBytes(k.cells) + capBytes(k.tagged) +
 		capBytes(k.numbers) + capBytes(k.info) + capBytes(k.own) + capBytes(k.region) + capBytes(k.ownAt) + capBytes(k.regionAt) +
 		capBytes(k.visit) + capBytes(k.meets) + capBytes(k.entered) + capBytes(k.groupHead) + capBytes(k.groups) + capBytes(k.entries) +
-		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + k.loops.bytes()
+		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + k.loops.bytes() + k.classes.bytes() +
+		k.places.bytes()
 }
 
 // knownFacts marks the property operations whose object's shape is known
@@ -841,11 +919,8 @@ func knownFacts(f *Func, dom *domTree) bool {
 			}
 		}
 	}
-	if k.classes == nil {
-		k.classes, k.places = make(map[[2]uint64]int32, 2*places), make(map[[2]uint64]int32, places)
-	}
-	clear(k.classes)
-	clear(k.places)
+	k.classes.reset(2 * places)
+	k.places.reset(places)
 	k.cells, k.tagged = slices.Grow(k.cells[:0], places), slices.Grow(k.tagged[:0], places)
 	k.numbers, k.info = slices.Grow(k.numbers[:0], places), slices.Grow(k.info[:0], places)
 	k.start = nil
@@ -882,7 +957,9 @@ func knownFacts(f *Func, dom *domTree) bool {
 		k.ownAt[2*b.ID] = int32(len(k.own))
 		for _, v := range b.Values {
 			v.Known = false
-			k.kills(v, addOwn)
+			if killing(v.Op) {
+				k.kills(v, addOwn)
+			}
 		}
 		k.ownAt[2*b.ID+1] = int32(len(k.own))
 	}
@@ -1191,7 +1268,7 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 func (k *factScratch) block(b *Block) {
 	for _, v := range b.Values {
 		for i, a := range v.Args {
-			if a != nil {
+			if a != nil && a.ID < len(k.subst) && k.subst[a.ID] != nil {
 				v.Args[i] = k.find(a)
 			}
 		}
@@ -1231,6 +1308,9 @@ func (k *factScratch) block(b *Block) {
 				k.property(v)
 				continue
 			}
+		}
+		if !killing(v.Op) {
+			continue
 		}
 		k.kills(v, k.bump)
 		switch v.Op {
