@@ -1640,6 +1640,7 @@ func (s *jitState) regKeepOSR(e, o *jitRegEntry) {
 	o.osrOf, e.osr = e, o
 	s.regHeld += o.bytes
 	s.osrLearned++
+	s.regPoolsTaken(o)
 }
 
 // jitRegFramesLeave counts a frame of e's function, cl's, its register code

@@ -4258,6 +4258,13 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 		jitRefillCells(pool)
 		return pool.Count != 0
 	}
+	if s := r.jit; s != nil && len(s.parkedPools) != 0 && s.parkedPools[pool] != nil {
+		// Parked, its source cleared: no code that may run takes such a
+		// pool (jitParked's pool), and none is filled from one; counted,
+		// and its site's object left to Go.
+		s.parkedRefills++
+		return false
+	}
 	src := (*jitPoolSource)(pool.Source)
 	if src != nil && src.made != ssa.MadeNone {
 		// A rest parameter's arrays, or arguments objects (mir's

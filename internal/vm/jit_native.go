@@ -284,6 +284,7 @@ func (r *Runtime) jitRegCached(key jitKey, e *jitRegEntry) {
 	s.regCache[key] = e
 	e.cached = true
 	s.regHeld += e.bytes
+	s.regPoolsTaken(e)
 	if life := e.life; life != nil && e.code != nil && life.ssaSerial != 0 {
 		// Compiled again: what it leaves on is counted afresh, and it is
 		// judged afresh -- it may have left on what it is compiled for now

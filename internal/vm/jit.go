@@ -1526,6 +1526,11 @@ type jitState struct {
 	// unparked the code put back in the cache as it was (jitRegUnpark),
 	// for tests and the report (JITStats).
 	parkings, parkedCount, unparked uint64
+	// poolsTakenParked counts the parked pools code was installed taking,
+	// and parkedRefills the refills asked of a parked pool, which Go then
+	// leaves to make the site's objects (jitRefillPool): neither happens
+	// where parking keeps its rule (jitParked's pool), for tests.
+	poolsTakenParked, parkedRefills uint64
 	// workLooks counts the flushes that looked for idle workspaces to let
 	// go of (jit.DropIdleWorkspaces), for tests.
 	workLooks uint64

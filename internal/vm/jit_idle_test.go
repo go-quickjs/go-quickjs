@@ -606,14 +606,17 @@ func jitParkPlanCheck(t *testing.T, su jitParkPlanSuite) {
 	for _, key := range keys {
 		e := s.regCache[key]
 		want := &jitParkWalkForTest{s: s, poolSlots: map[*abi.ObjectPool][]*unsafe.Pointer{}}
+		// Its function's state first, whose pools a parking parks.
+		if l := e.life; l != nil && l.jitLearned != nil {
+			want.own = true
+			want.walk(reflect.ValueOf(l.jitLearned).Elem())
+			want.own = false
+		}
 		if e.keep != nil {
 			want.walk(reflect.ValueOf(e.keep).Elem())
 		}
 		want.walk(reflect.ValueOf(&e.targets).Elem())
-		if l := e.life; l != nil && l.jitLearned != nil {
-			want.walk(reflect.ValueOf(l.jitLearned).Elem())
-		}
-		s.regParkEntry(key, e, s.flushNow(), weaks)
+		s.regParkEntry(key, e, s.flushNow(), weaks, nil)
 		p := e.parked
 		var got []*unsafe.Pointer
 		for _, sl := range p.slots {
@@ -666,10 +669,12 @@ func cmpBool(a, b bool) int {
 
 // jitParkWalkForTest is the walk parking made by reflect before its plans,
 // which reads, and leaves, what a parking would hold: the slots, in the
-// order it meets them, the pools it would empty, and what the pools'
-// sources hold that no parking emptied yet.
+// order it meets them, the pools it meets, and what the sources hold of
+// the pools of the function's own state (own) that no parking emptied yet,
+// which it parks, but for a source's sample, which it lets go of.
 type jitParkWalkForTest struct {
 	s         *jitState
+	own       bool
 	slots     []*unsafe.Pointer
 	pools     []*abi.ObjectPool
 	poolSlots map[*abi.ObjectPool][]*unsafe.Pointer
@@ -727,10 +732,11 @@ func (w *jitParkWalkForTest) walk(v reflect.Value) {
 				return
 			}
 			w.pools = append(w.pools, pool)
-			if w.s.parkedPools[pool] != nil {
+			if !w.own || w.s.parkedPools[pool] != nil {
 				return
 			}
 			if src := (*jitPoolSource)(pool.Source); src != nil {
+				src.sample = nil
 				var ss []*unsafe.Pointer
 				sw := &jitParkWalkForTest{src: &ss}
 				sw.walk(reflect.ValueOf(src).Elem())

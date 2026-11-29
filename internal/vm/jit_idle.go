@@ -197,18 +197,24 @@ type jitParked struct {
 	slots   []jitParkSlot
 	learned *jitLearned
 	// pools are the object pools the entry's code and state take from,
-	// each parked once for all the entries that share it (jitState's
-	// parkedPools): an inlined callee's literal is made from the callee's
-	// pool. Whichever of them is first put back puts the pool back.
+	// its function's and its inlined callees' (an inlined callee's literal
+	// is made from the callee's pool), each parked once, if at all, for all
+	// the entries that share it (jitState's parkedPools; see pool).
+	// Whichever of them is first put back puts the pool back.
 	pools []*abi.ObjectPool
 	// s is the state parking the entry; seen are the structures walked,
 	// so that each is walked once; weaks, the parking's, the weak pointer
 	// made for each object, so that each is made once a parking however
 	// many slots hold it (weak.Make finds an object's handle under a lock,
-	// by a search of its span's specials).
+	// by a search of its span's specials). own marks the walk of the
+	// function's own learned state, whose pools are the ones a parking may
+	// park, and inUse are the pools the code the cache keeps takes, which
+	// none parks.
 	s     *jitState
 	seen  map[unsafe.Pointer]bool
 	weaks map[unsafe.Pointer]weak.Pointer[byte]
+	own   bool
+	inUse map[*abi.ObjectPool]bool
 }
 
 // jitParkSlot is a pointer slot a parked entry cleared, and a weak pointer
@@ -460,23 +466,38 @@ func (p *jitParked) once(x unsafe.Pointer) bool {
 	return true
 }
 
-// pool empties pool of the objects made for it, which only it holds, and
-// holds weakly what its source holds (jitPoolSource): the code has Go
-// fill it again when it next runs out (ssa's GoRefill), from its source,
-// as for a pool any run empties.
+// pool parks pool, one the entry's code or state takes from: it empties
+// it of the objects made for it, which only it holds, and holds weakly
+// what its source holds (jitPoolSource), so that the code has Go fill it
+// again when it next runs out (ssa's GoRefill), from its source put back,
+// as for a pool any run empties. A pool is its function's learned
+// state's, kept across that function's compiles, and taken by the code of
+// the function and of every caller that inlines it, at any depth, each
+// listing it in its keep's pools. Code that may run fills it again from
+// its source when it runs out, and a compile of the function gives it to
+// the code it makes: so a pool is parked only with its function's state
+// (own), and only where no code the cache keeps takes it (inUse) --
+// emptied under such code, its source cleared, it had been filled again
+// with objects of no source, plain objects for new Array(n)'s arrays.
+// Every pool the entry meets is the entry's to find dead or put back as
+// it is put back (poolsAlive, restorePools), whoever parked it. The
+// source's sample, the last array the pool gave, which only teaches the
+// room of the next filling's (jitFillLiteral), is let go of, not held:
+// its death says nothing of the pool.
 func (p *jitParked) pool(pool *abi.ObjectPool) {
 	if pool == nil || !p.once(unsafe.Pointer(pool)) {
 		return
 	}
 	p.pools = append(p.pools, pool)
 	s := p.s
-	if s.parkedPools[pool] != nil {
+	if !p.own || p.inUse[pool] || s.parkedPools[pool] != nil {
 		return
 	}
 	clear(pool.Objects[:min(pool.Count, uint64(len(pool.Objects)))])
 	pool.Count, pool.Proto = 0, nil
 	rp := &jitParked{weaks: p.weaks}
 	if src := (*jitPoolSource)(pool.Source); src != nil {
+		src.sample = nil
 		rp.walk(jitParkPlans.source, unsafe.Pointer(src))
 	}
 	rp.weaks = nil
@@ -525,6 +546,59 @@ func (p *jitParked) restore() {
 	}
 }
 
+// poolPutBack ends the parking of pool, parked with rp: put back as it was
+// where all its source held lives, cut loose otherwise (jitPoolCutLoose).
+func (s *jitState) poolPutBack(pool *abi.ObjectPool, rp *jitParked) {
+	delete(s.parkedPools, pool)
+	if rp.alive() {
+		rp.restore()
+	} else {
+		jitPoolCutLoose(pool)
+	}
+}
+
+// jitPoolCutLoose has pool, an object of whose source died while it was
+// parked, leave its sites to Go: empty and of no source, it is filled
+// again with nothing (jitRefillPool), and Go makes the objects of the code
+// that takes it, which a source missing what it was made with would have
+// made wrong.
+func jitPoolCutLoose(pool *abi.ObjectPool) {
+	clear(pool.Objects[:min(pool.Count, uint64(len(pool.Objects)))])
+	pool.Count, pool.Proto, pool.Source = 0, nil, nil
+}
+
+// regPoolsTaken has the pools e's code takes be in use as it is put in
+// the cache to run (jitRegCached), or beside its code for a loop
+// (regKeepOSR): none
+// of them is parked, as parking parks a pool only with its function's
+// state and none that code the cache keeps takes, and a compile reads a
+// function's state only unparked (jitRegCalleeOf), its pools put back.
+// One parked still, which the code would fill again from a source parking
+// cleared, is put back or cut loose (poolPutBack), and counted
+// (poolsTakenParked).
+func (s *jitState) regPoolsTaken(e *jitRegEntry) {
+	if len(s.parkedPools) == 0 || e.keep == nil {
+		return
+	}
+	for _, pool := range e.keep.pools {
+		if rp := s.parkedPools[pool]; rp != nil {
+			s.poolsTakenParked++
+			s.poolPutBack(pool, rp)
+		}
+	}
+}
+
+// regPoolsLetGo ends the parking of the pools parked still as the last
+// parked code goes (regAgeParked): those whose sources' objects died,
+// which no parked code takes from any longer (regUnparkFailed), cut loose,
+// and any whose source lives put back (poolPutBack), so that no pool is
+// left of a source parking cleared.
+func (s *jitState) regPoolsLetGo() {
+	for pool, rp := range s.parkedPools {
+		s.poolPutBack(pool, rp)
+	}
+}
+
 // regForgotten is a copy of o that holds no object: what regForget keeps.
 func regForgotten(o *jitLearned) *jitLearned {
 	return &jitLearned{reg: o.reg, regLink: o.regLink,
@@ -552,7 +626,7 @@ func (s *jitState) regAgeParked(tick uint64, all bool) {
 		// What is left are pools whose sources' objects died, which no
 		// parked code takes from any longer (regUnparkFailed).
 		if len(s.parkedPools) != 0 {
-			clear(s.parkedPools)
+			s.regPoolsLetGo()
 		}
 		return
 	}
@@ -595,7 +669,7 @@ func (s *jitState) regAgeParked(tick uint64, all bool) {
 	}
 	s.parkedOldest = oldest
 	if len(s.regParked) == 0 {
-		clear(s.parkedPools)
+		s.regPoolsLetGo()
 	}
 }
 
@@ -642,8 +716,9 @@ func (s *jitState) jitRegParkSome(n int) {
 	}
 	// Each object's weak pointer made once, for every slot that holds it.
 	weaks := map[unsafe.Pointer]weak.Pointer[byte]{}
+	inUse := s.regPoolsInUse(cands)
 	for _, c := range cands {
-		s.regParkEntry(c.key, c.e, tick, weaks)
+		s.regParkEntry(c.key, c.e, tick, weaks, inUse)
 	}
 	if len(cands) == 0 {
 		// A look that parked nothing costs what it did besides what the
@@ -691,8 +766,40 @@ func (s *jitState) regUsedAt(e *jitRegEntry) uint64 {
 	return e.used
 }
 
-// regParkEntry parks e, the code of the function whose key is key.
-func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks map[unsafe.Pointer]weak.Pointer[byte]) {
+// regPoolsInUse are the pools taken by the code the cache keeps but for
+// cands, which a parking parks: each entry's keep's, which list every
+// pool its code takes, its function's and its inlined callees' at any
+// depth (jitFeedback's keep); nil where the parking parks all the cache
+// holds. A look at each entry's list, not a walk of the entry.
+func (s *jitState) regPoolsInUse(cands jitParkCands) map[*abi.ObjectPool]bool {
+	if len(cands) == 0 || len(cands) == len(s.regCache) {
+		return nil
+	}
+	parking := make(map[*jitRegEntry]bool, len(cands))
+	for _, c := range cands {
+		parking[c.e] = true
+	}
+	inUse := map[*abi.ObjectPool]bool{}
+	for _, e := range s.regCache {
+		if parking[e] {
+			continue
+		}
+		for _, fb := range [2]*jitFeedback{e.keep, osrKeep(e)} {
+			if fb == nil {
+				continue
+			}
+			for _, pool := range fb.pools {
+				inUse[pool] = true
+			}
+		}
+	}
+	return inUse
+}
+
+// regParkEntry parks e, the code of the function whose key is key, and
+// the pools of its function's state that no code the cache keeps takes
+// (inUse).
+func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks map[unsafe.Pointer]weak.Pointer[byte], inUse map[*abi.ObjectPool]bool) {
 	if o := e.osr; o != nil {
 		// Its code for on-stack replacement goes, as with its entry
 		// (dropReg).
@@ -703,17 +810,21 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 	}
 	jitParkPlansOnce.Do(jitParkPlansMake)
 	plans := &jitParkPlans
-	p := &jitParked{s: s, at: tick, weaks: weaks}
+	p := &jitParked{s: s, at: tick, weaks: weaks, inUse: inUse}
+	// Its function's state first, whose pools are those it may park
+	// (own), each walked once.
+	if l := e.life; l != nil && l.jitLearned != nil {
+		p.learned = l.jitLearned
+		l.jitLearned = regForgotten(p.learned)
+		p.own = true
+		p.walk(plans.learned, unsafe.Pointer(p.learned))
+		p.own = false
+	}
 	if e.keep != nil {
 		p.walk(plans.keep, unsafe.Pointer(e.keep))
 	}
 	p.walk(plans.targets, unsafe.Pointer(&e.targets))
-	if l := e.life; l != nil && l.jitLearned != nil {
-		p.learned = l.jitLearned
-		l.jitLearned = regForgotten(p.learned)
-		p.walk(plans.learned, unsafe.Pointer(p.learned))
-	}
-	p.seen, p.weaks = nil, nil
+	p.seen, p.weaks, p.inUse = nil, nil, nil
 	e.parked = p
 	delete(s.regCache, key)
 	if s.regParked == nil {

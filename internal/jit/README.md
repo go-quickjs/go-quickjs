@@ -4214,8 +4214,25 @@ object's weak pointer once, however many slots hold it -- Octane's code,
 114,000 slots, holds 4,900 objects. A walk by reflection of each value
 had cost a parking of DeltaBlue's 14 entries 170 us on a Ryzen 5 3600,
 two thirds of it reflection's and a third the weak pointers'; by the
-plans, 57. Its pools are emptied of the objects made for them, filled again from
-their sources when the code next runs out, and its function's learned
+plans, 57. A pool is its function's learned state's, kept across that
+function's compiles and taken by the code of the function and of every
+caller that inlines it, each listing it in its keep's `pools`: a parking
+parks only the pools of the parked function's own state, and of those
+only the ones no code the cache keeps takes (`regPoolsInUse`, a look at
+each kept entry's list). A parked pool is emptied of the objects made for
+it, what its source holds held weakly; it is put back as the first code
+that takes it is -- an entry unparked, or code put in the cache
+(`regPoolsTaken`) -- and filled again from its source when that code
+next runs out; one whose source's objects died is cut loose, of no
+source, when the last parked code goes (`regPoolsLetGo`), so that Go
+makes its objects. No code that may run fills a parked pool
+(`jitRefillPool` leaves such a site to Go): emptied under code that ran
+on, its source cleared, a pool had been filled with objects of no source
+-- `new Array(n)`'s arrays plain objects, a literal of constants' arrays
+empty. Code allocates only from sites wholly alive, as V8's optimized
+code holds its `AllocationSite`s strongly, its weak objects only maps,
+receivers and contexts, and deoptimizes code one of whose weak objects
+died. Its function's learned
 state, which other functions' compiles read, is a copy that holds no
 object meanwhile (`regForgotten`). No compile is under way then: the
 parking waits for the background's. The first use after -- Go's call of
