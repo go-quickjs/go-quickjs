@@ -260,8 +260,9 @@ func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 func (j *jitRegJob) waitedWork() int64 { return j.waited.Load() }
 
 // urgent reports whether j is code for a loop, a frame waiting at it in
-// the interpreter (jitTask).
-func (j *jitRegJob) urgent() bool { return j.osrAt != 0 }
+// the interpreter (jitTask): kept beside the function's code, or the
+// function's built for that loop's frames alone (jitRegEntry's frameOnly).
+func (j *jitRegJob) urgent() bool { return j.osrAt != 0 || j.e.frameOnly }
 
 // jitRegWaited counts work, the work of a sample of cl's function, toward
 // its compile in the background, if one is queued (jitRegJob's waited).
@@ -469,10 +470,12 @@ const jitTakeBackAsks = 2
 // begun, on the runtime's goroutine, and installs it at once, as the
 // compile on the spot would be: it reports whether it took it. A worker
 // that comes to it after leaves it (run). Not under QJS_JIT_STRESS's
-// background, whose installs come at the checks it says, nor for code kept
-// for a loop (jitRegLoopCode), whose frame goes on in the interpreter.
+// background, whose installs come at the checks it says, nor for code for
+// a loop -- kept beside the function's (jitRegLoopCode), or the function's
+// for that loop's frames alone (jitRegEntry's frameOnly) -- whose frame
+// goes on in the interpreter.
 func (r *Runtime) jitRegTakeBack(j *jitRegJob) bool {
-	if j.osrAt != 0 || r.jitScheduled() || !j.state.CompareAndSwap(jitJobQueued, jitJobTaken) {
+	if j.osrAt != 0 || j.e.frameOnly || r.jitScheduled() || !j.state.CompareAndSwap(jitJobQueued, jitJobTaken) {
 		return false
 	}
 	s := r.jit

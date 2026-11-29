@@ -1443,7 +1443,24 @@ whose check compiles the function's code in its place (`jitRegHot`,
 `jitRegForAs`), nor by a native caller, whose call of it is Go's; a call
 whose compile is not made at once -- in the background, or put off for
 room -- runs in the interpreter with its first back edge a check, which
-enters the code for the loop where the frame is at that loop. A
+enters the code for the loop where the frame is at that loop. In the
+background, code for a frame's loop alone is code for a loop, as the
+job kept beside a function's is: urgent in the workers' queue, never taken
+back onto the runtime's goroutine; while it is queued or under way the
+function's frames' checks raise no urgency and ask for nothing, and a call
+keeps the function's code asked for, compiled at the call after its
+install -- as V8's tick returns at once for a function whose compile, its
+OSR compile among them, is in progress (`MaybeOptimizeFrame`). Asked
+again at each raise, such a job had been taken back at the second, and a
+call's ask had ended the request. And while the function's code is
+queued or under way -- in place of code for a frame's loop alone, or
+again -- a check compiles no code for a loop beside the code it has
+(`jitRegLoopCode`): V8 resets a function's OSR urgency when its compile
+is queued, and its ticks raise none while it is in progress, so that
+`JumpLoop` enters only the OSR code it has. Compiled beside that code,
+code for the loop was thrown away at the install, the code it was beside
+no longer the function's: four compiles of NavierStokes' first run in the
+background, beside its solver's code for its frames' loops alone. A
 deoptimization of that code ends the request, as V8's deoptimizer resets
 a function's tiering requests and budget: the check that spends the fresh
 budget asks again, and a later one compiles code for the loop again;

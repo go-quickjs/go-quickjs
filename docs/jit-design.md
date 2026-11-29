@@ -2124,7 +2124,29 @@ compile headroom.
   work later a level of depth: Gameboy's compiles a run 396 to 365 and its
   code 9.6 to 6.2 MB, PdfJS's 144 to 130 and 3.9 to 3.2 MB, Mandreel's
   8.2 to 7.6 MB, Typescript's level, the gate's five 1 compile fewer or
-  the same (`-mode fixed -n 1`). Not yet timed. Then
+  the same (`-mode fixed -n 1`). Measured on a Ryzen 5 3600:
+  `-jitcompile 10` Gameboy's compiles' work -23.2%, PdfJS's -16.9%,
+  Mandreel's -10.0%, Typescript's -0.8%, zlib's -1.2%, no phase more
+  than a tenth slower; steady state on the spot Gameboy -5.9%, Mandreel
+  -1.7%; first runs on the spot DeltaBlue -14.6%, Gameboy -13.8%, PdfJS
+  -7.7%, NavierStokes -5.9%, in the background Gameboy -5.4%, Crypto
+  -2.8%, but NavierStokes +14.0% and RayTrace +3.6%. Counted in the
+  background, NavierStokes' solver's frames had their code for the loop
+  sooner than before (its queue waits tens of microseconds a job), but
+  that code's job was asked for again at each raise of the urgency while
+  queued -- taken back onto the runtime's goroutine at the second, one or
+  two a run where one worker serves the queue -- and, while the function's
+  code was compiled after it, its second calls had code for their other
+  loops compiled beside the code for the loop alone, thrown away at the
+  install: 21 to 23 jobs a run against the base's 14, four of them
+  thrown away, the workers' time 8.2 to 9.8 ms against 4.9 to 5.5. Now
+  code for a frame's loop alone is never taken back and raises nothing
+  while queued, and no code for a loop is compiled beside a function's
+  whose compile is queued or under way: 18 to 19 jobs, none thrown away
+  with eight workers, one with one (a frame left at a loop's header by
+  code compiled again), the workers' time 6.0 to 7.6 ms. RayTrace's two
+  requests (testIntersection, rayTrace) move their compiles from the
+  check to the next call; nothing else of its differs. Not yet timed. Then
   `parseInt` of what is no number a call of Go that goes on, not a
   guard's exit: Typescript's host exits at call_w 218 to 7 a run on the
   spot, 204 to 4 in the background (`-mode fixed -n 3`), its exits to Go

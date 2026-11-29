@@ -253,3 +253,90 @@ func TestJITBackgroundAutoOneP(t *testing.T) {
 		}
 	}
 }
+
+// twoLoopsForTest is two(n, m)'s value: m turns of its first loop, n of
+// its second, each wrapping as an int32.
+func twoLoopsForTest(n, m int) float64 {
+	var s int32
+	for i := 0; i < m; i++ {
+		s += int32(i)
+	}
+	for j := 0; j < n; j++ {
+		s += int32(j) * 3
+	}
+	return float64(s)
+}
+
+const twoLoopsSrc = `function two(n, m) {
+	var s = 0
+	for (var i = 0; i < m; i++) s = (s + i) | 0
+	for (var j = 0; j < n; j++) s = (s + j * 3) | 0
+	return s
+}`
+
+// Code for a frame's loop alone (jitRegEntry's frameOnly) waiting in the
+// background is never taken back, as code kept beside a function's for a
+// loop is not: its frame goes on in the interpreter. Nor do the frame's
+// checks meanwhile ask for it again, nor raise its function's urgency, and
+// a call meanwhile keeps the function's code asked for. Asked again at each
+// raise, it had been taken back onto the runtime's goroutine at the second;
+// a call had ended the request, the function warming up a fresh budget.
+func TestJITBackgroundFrameOnlyNotTakenBack(t *testing.T) {
+	t.Parallel()
+	r := jitBackgroundRuntime(t)
+	r.jitTest.bgUnstarted = true
+	r.SetJITWarmUp(10, 10)
+	if _, err := r.Run(compileForTest(t, twoLoopsSrc)); err != nil {
+		t.Fatal(err)
+	}
+	cl := jitGlobalClosureForTest(r, "two")
+	key := r.jitRegKeyOf(cl)
+	for call := 1; call <= 2; call++ {
+		jitCallForTest(t, r, `two(200000, 1)`, twoLoopsForTest(200000, 1))
+		j := r.jit.regPendingJobs[key]
+		if j == nil || !j.e.frameOnly {
+			t.Fatalf("call %d: pending %+v, want the code for the frame's loop alone waiting", call, j)
+		}
+		life := r.jitRegLifeOf(cl)
+		if s := r.jit; s.bgTakenBack != 0 || j.asked != 0 || s.bgSubmitted != 1 || !life.requested || jitHasCodeOfForTest(r, cl) {
+			t.Fatalf("call %d: taken back %d, asks %d, submitted %d, asked for %v, code %v: want it waiting, asked for once, the function's code still asked for",
+				call, s.bgTakenBack, j.asked, s.bgSubmitted, life.requested, jitHasCodeOfForTest(r, cl))
+		}
+	}
+}
+
+// While the function's code is compiled in the background, in place of
+// the code for a frame's loop alone that its first call ran in, its second
+// call's frame has no code compiled beside the code for the loop at its
+// other loop: the install of the function's code threw such code away.
+// The frame goes on in the interpreter there, and has code for that loop
+// compiled beside the function's once it is installed.
+func TestJITBackgroundNoLoopCodeBesideAPendingCompile(t *testing.T) {
+	t.Parallel()
+	r := jitBackgroundRuntime(t)
+	r.jitStress = jitStressConfig{background: true, checks: 3}
+	r.SetJITWarmUp(10, 10)
+	if _, err := r.Run(compileForTest(t, twoLoopsSrc)); err != nil {
+		t.Fatal(err)
+	}
+	cl := jitGlobalClosureForTest(r, "two")
+	key := r.jitRegKeyOf(cl)
+	jitCallForTest(t, r, `two(200000, 1)`, twoLoopsForTest(200000, 1))
+	if e := r.jit.regCache[key]; e == nil || e.code == nil || !e.frameOnly || e.life.ssaStats.entries == 0 {
+		t.Fatalf("after the first call: %+v, want code for its frame's second loop alone, entered", e)
+	}
+	jitCallForTest(t, r, `two(1, 200000)`, twoLoopsForTest(1, 200000))
+	e := r.jit.regCache[key]
+	if e == nil || e.code == nil || e.frameOnly || e.life.ssaSerial != 1 {
+		t.Fatalf("after the second call: %+v, want the function's code, compiled once", e)
+	}
+	if s := r.jit; s.bgDiscarded != 0 || len(s.regJobs) != 0 {
+		t.Fatalf("discarded %d, jobs %d: want no compile thrown away, none left", s.bgDiscarded, len(s.regJobs))
+	}
+	// The first loop's header, the first of those the function's code has
+	// no entry at.
+	pc := slices.Min(e.unentered)
+	if o := e.osrFor(pc); o == nil || o.code == nil {
+		t.Fatalf("no code for the first loop (header %d) beside the function's: %+v", pc, e.unentered)
+	}
+}

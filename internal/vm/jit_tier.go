@@ -608,6 +608,15 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 	life := r.jitRegLifeOf(cl)
 	frameOnly := false
 	switch {
+	case life.requested && !life.invalid && r.jitRegFrameOnlyJob(cl) != nil:
+		// Asked for, and the code for a frame's loop alone being compiled
+		// in the background: nothing asked meanwhile, the urgency where it
+		// is, the request kept -- answered at the call after its install
+		// (below). A call or a check that asked again had taken the job
+		// back onto the runtime's goroutine at the second ask, and a call's
+		// ask had ended the request, the function warming up a fresh budget
+		// before it asked again.
+		return nil
 	case life.requested && !life.invalid && r.jitFrameFn != cl.fn:
 		// Asked for at a back edge's check: compiled at this, its next
 		// call, as V8's tiering request is at the function's next call
@@ -741,6 +750,19 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 	}
 	cc.setJITReg(e)
 	return e
+}
+
+// jitRegFrameOnlyJob is the compile in the background of code for a
+// frame's loop alone of cl's function (jitRegEntry's frameOnly) that is
+// queued or under way, nil for none.
+func (r *Runtime) jitRegFrameOnlyJob(cl *closure) *jitRegJob {
+	if r.jit == nil {
+		return nil
+	}
+	if j := r.jit.regPendingJobs[r.jitRegKeyOf(cl)]; j != nil && j.e.frameOnly {
+		return j
+	}
+	return nil
 }
 
 // jitRegBudget is the work the interpreter does with c's function before it
@@ -1821,6 +1843,18 @@ func (r *Runtime) jitRegLoopCode(f *frame, c *regCode, e *jitRegEntry, target in
 		// No loop of its own to compile code for; or code for one being
 		// compiled in the background, which the frame waits out in the
 		// interpreter (jitRegInstall).
+		return nil
+	}
+	if from == nil && r.jit.regPendingJobs[e.key] != nil {
+		// The function's code being compiled in the background -- in
+		// place of code for a frame's loop alone (frameOnly), or again:
+		// the frame goes on in the interpreter, its urgency where it is,
+		// and enters what the install brings, or has code for the loop
+		// compiled beside it at a later check. Code compiled beside e now
+		// was thrown away at that install, e no longer the function's:
+		// NavierStokes' first run in the background compiled four such a
+		// run, beside its solver's code for its frames' loops alone, while
+		// the solver's second calls waited for the function's code.
 		return nil
 	}
 	if o := e.osrFor(target); o != nil && o.code == nil {
