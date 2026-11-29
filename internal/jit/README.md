@@ -3855,8 +3855,10 @@ made, as V8's code reads an arguments object it never made from its frame
 (`mir`'s `argRead`, the value to the read's keep cell, its pointer word
 through `storeRef` while the collector marks, the context's words being
 none the collector sees); by Go otherwise (`GoArgument`: a key that is no
-index of them, the object made, the frame Go entered the code with, whose
-context holds no call's arguments, and a sloppy function's parameter
+index of them, the object made -- an unmapped one's dense element and its
+own data length Go reads, as the interpreter's read would with nothing run
+(`jitArgumentMade`), anything else leaving -- the frame Go entered the
+code with, whose context holds no call's arguments, and a sloppy function's parameter
 its object would alias read as the code has it, `ArgumentParams`, which
 `jitArgument` reads: the registers from `ParamBase`, 2, past the function's
 and its this, live at each read of the arguments, for the object the

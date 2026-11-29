@@ -512,16 +512,20 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 // of fn: their count, or the argument the call's key names, or undefined
 // for an index past them that nothing up the object's chain has, where no
 // arguments object is made and no parameter a mapped one would alias is in
-// play -- or false.
+// play; where the object is made, what the interpreter's read of it reads
+// with nothing run (jitArgumentMade) -- or false.
 func (r *Runtime) jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Function) (Value, bool) {
 	if ctx.GoOp>>abi.GoOpArgcShift&0xff == 1 {
-		if jitGoArg(ctx, 0).IsObject() {
-			return Undefined, false
+		if o := jitGoArg(ctx, 0); o.IsObject() {
+			return jitArgumentMade(o, Undefined, true)
 		}
 		return Int(len(args)), true
 	}
 	k := jitGoArg(ctx, 0)
-	if jitGoArg(ctx, 1).IsObject() || !k.IsNumber() {
+	if o := jitGoArg(ctx, 1); o.IsObject() {
+		return jitArgumentMade(o, k, false)
+	}
+	if !k.IsNumber() {
 		return Undefined, false
 	}
 	if i := uint32(k.num); float64(i) == k.num && uint(i) < uint(len(args)) {
@@ -547,6 +551,35 @@ func (r *Runtime) jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Fun
 		return Undefined, true
 	}
 	return Undefined, false
+}
+
+// jitArgumentMade is arguments[k], or with length arguments.length, of o,
+// the arguments object the frame has made, as the interpreter's
+// args_index and args_len read it (getIndexed, getValueProp) where that
+// runs nothing: an unmapped object's element there, dense and no hole --
+// one frozen, sealed or given attributes for its elements has them in its
+// table, none dense (jitArgsElemReadable) -- or its own length, a data
+// property; false for any other, which Go reads after an exit. A mapped
+// object's elements alias the frame's parameters, which the registers
+// hold. Refused whenever the object was made, such a read had left
+// native code at each call: a strict function storing into its arguments
+// and reading them back, found slow at its entries.
+func jitArgumentMade(o, k Value, length bool) (Value, bool) {
+	obj := o.Object()
+	if obj.class != ClassArguments {
+		return Undefined, false
+	}
+	if !length {
+		if !jitArgsElemReadable(o, k) {
+			return Undefined, false
+		}
+		return obj.elemsOf()[uint32(k.num)], true
+	}
+	i := obj.findOwn(atomLength)
+	if i < 0 || obj.shape.keys[i].flags&(propAccessor|propDeleted|propPrivate|propUninit) != 0 {
+		return Undefined, false
+	}
+	return obj.vals()[i], true
 }
 
 // jitRegClearDead writes undefined to the registers of the window at wb
