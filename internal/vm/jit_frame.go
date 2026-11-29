@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -160,7 +161,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 			}
 			args = unsafe.Slice((*Value)(unsafe.Pointer(&ctx.Args[0])), min(int(ctx.Argc), len(ctx.Args)))
 		}
-		v, ok := jitArgumentOf(ctx, args, f.cl.fn)
+		v, ok := r.jitArgumentOf(ctx, args, f.cl.fn)
 		if ok {
 			keep(v)
 		}
@@ -508,10 +509,11 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 }
 
 // jitArgumentOf is GoArgument's answer of args, the arguments of a frame
-// of fn: their count, or the argument the call's key names, where no
+// of fn: their count, or the argument the call's key names, or undefined
+// for an index past them that nothing up the object's chain has, where no
 // arguments object is made and no parameter a mapped one would alias is in
 // play -- or false.
-func jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Function) (Value, bool) {
+func (r *Runtime) jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Function) (Value, bool) {
 	if ctx.GoOp>>abi.GoOpArgcShift&0xff == 1 {
 		if jitGoArg(ctx, 0).IsObject() {
 			return Undefined, false
@@ -531,6 +533,18 @@ func jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Function) (Value
 			return jitGoArg(ctx, 2+int(i)), true
 		}
 		return args[i], true
+	} else if float64(i) == k.num && i != math.MaxUint32 && jitElemAbsent(r.proto.object, k.num) {
+		// Past the arguments: the object, made, would have no element
+		// there, and nothing up its chain -- the realm's Object.prototype,
+		// the object's until one is made and given another -- has one,
+		// asked at each read, so that an element put on the prototype
+		// later is found. As V8 loads an index past an object's elements
+		// as undefined under its NoElementsProtector, the receiver's
+		// prototype the initial Object.prototype (ic.cc's
+		// AllowConvertHoleElementToUndefined, KeyedAccessLoadMode's
+		// kHandleOOB). Refused, such a read had left native code at each
+		// call, the interpreter making the object to read it.
+		return Undefined, true
 	}
 	return Undefined, false
 }
