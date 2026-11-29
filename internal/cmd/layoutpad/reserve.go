@@ -14,6 +14,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"sort"
 )
 
@@ -43,7 +44,7 @@ func padRoom(l lever, v int) int64 {
 // pad needs for its reserve, and every anchor after it by as much; v is
 // c's levers as solved. It reports whether it moved one, which a solve
 // then pads to.
-func reservePages(c *config, syms *symtab, v map[string]int, forced map[string]bool) bool {
+func reservePages(out io.Writer, c *config, syms *symtab, v map[string]int, forced map[string]bool) bool {
 	type item struct {
 		i    int
 		addr uint64
@@ -67,7 +68,7 @@ func reservePages(c *config, syms *symtab, v map[string]int, forced map[string]b
 			if need := reserveOf(a.lever) - padRoom(l, v[a.lever]); need > 0 {
 				pages := uint64(need+codeMod-1) / codeMod
 				shift += pages * codeMod
-				fmt.Printf("%s: anchor %s a further %d page(s) on, for its pad's reserve of %d bytes\n", c, a.lever, pages, reserveOf(a.lever))
+				fmt.Fprintf(out, "%s: anchor %s a further %d page(s) on, for its pad's reserve of %d bytes\n", c, a.lever, pages, reserveOf(a.lever))
 			}
 		}
 		if shift != 0 {

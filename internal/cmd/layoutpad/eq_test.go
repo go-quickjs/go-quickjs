@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -88,8 +89,8 @@ func TestFreshAnchor(t *testing.T) {
 	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "anchor JS new github.com/x/vm.jitHostCall\n") {
 		t.Fatalf("written\n%s", b)
 	}
-	if !recordFresh(c, parseNM([]byte("  140001fa0  64 T github.com/x/vm.jitHostCall\n"))) {
-		t.Fatal("not recorded")
+	if found, err := recordFresh(io.Discard, c, parseNM([]byte("  140001fa0  64 T github.com/x/vm.jitHostCall\n"))); err != nil || !found {
+		t.Fatal("not recorded", err)
 	}
 	if err := writeTargets(path, tg); err != nil {
 		t.Fatal(err)

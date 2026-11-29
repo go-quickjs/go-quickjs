@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -284,7 +285,6 @@ func TestSolveCodeKeepsRecordedPage(t *testing.T) {
 		{"wrapped-assembly", "H", 1, 32, 0xff000, 129},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clear(leverBefore)
 			l, _ := leverByName(tc.lever)
 			c := &config{anchors: []anchor{{lever: tc.lever, symbol: "anchor", at: 0x100000}}}
 			syms := &symtab{byName: map[string]symbol{
@@ -292,7 +292,7 @@ func TestSolveCodeKeepsRecordedPage(t *testing.T) {
 				"anchor": {addr: tc.addr},
 			}}
 			v := map[string]int{tc.lever: tc.k}
-			changed, err := solveCode(c, syms, v, false)
+			changed, err := newSolver(c, io.Discard, false).solveCode(syms, v)
 			if err != nil || !changed || v[tc.lever] != tc.want {
 				t.Fatalf("changed %v, error %v, stores/slots %d, want %d", changed, err, v[tc.lever], tc.want)
 			}
@@ -304,7 +304,6 @@ func TestSolveCodeKeepsRecordedPage(t *testing.T) {
 // is left where the solve modulo 4 KB puts it, and the page check reports
 // it.
 func TestSolveCodeCannotRecoverRecordedPage(t *testing.T) {
-	clear(leverBefore)
 	l, _ := leverByName("J")
 	c := &config{anchors: []anchor{{lever: "J", symbol: "anchor", at: 0x100000}}}
 	// Even an empty pad cannot move this anchor back to its recorded page.
@@ -313,7 +312,7 @@ func TestSolveCodeCannotRecoverRecordedPage(t *testing.T) {
 		"anchor": {addr: 0x101000},
 	}}
 	v := map[string]int{"J": 2}
-	changed, err := solveCode(c, syms, v, false)
+	changed, err := newSolver(c, io.Discard, false).solveCode(syms, v)
 	if err != nil || changed || v["J"] != 2 {
 		t.Fatalf("changed %v, error %v, stores %d", changed, err, v["J"])
 	}
@@ -326,7 +325,6 @@ func TestSolveCodeCannotRecoverRecordedPage(t *testing.T) {
 // anchor, on its recorded address once the first pad has grown, leaves
 // its own pad as it is.
 func TestSolveCodeAccountsForEarlierPad(t *testing.T) {
-	clear(leverBefore)
 	j, _ := leverByName("J")
 	n, _ := leverByName("N")
 	c := &config{anchors: []anchor{
@@ -340,7 +338,7 @@ func TestSolveCodeAccountsForEarlierPad(t *testing.T) {
 		"next":  {addr: 0x10ff20},
 	}}
 	v := map[string]int{"J": 576, "N": 2}
-	changed, err := solveCode(c, syms, v, false)
+	changed, err := newSolver(c, io.Discard, false).solveCode(syms, v)
 	if err != nil || !changed || v["J"] != 608 || v["N"] != 2 {
 		t.Fatalf("changed %v, error %v, stores %v", changed, err, v)
 	}
@@ -414,7 +412,6 @@ func TestJITConfigsAtPlainTargets(t *testing.T) {
 // -pages records the page it is then on, lower than the one recorded.
 // The XJ anchor so lost 9.4 KB when the facts' walk's maps went.
 func TestSolveCodeWrapsPastRoom(t *testing.T) {
-	clear(leverBefore)
 	l, _ := leverByName("J")
 	const target, recorded = 0x340, 0x100340
 	c := &config{anchors: []anchor{{lever: "J", symbol: "anchor", target: target, at: recorded}}}
@@ -432,8 +429,9 @@ func TestSolveCodeWrapsPastRoom(t *testing.T) {
 	// whole number of slots, and a store perStore bytes.
 	v := map[string]int{"J": k}
 	now := at
+	sv := newSolver(c, io.Discard, false)
 	for range 8 {
-		changed, err := solveCode(c, syms, v, false)
+		changed, err := sv.solveCode(syms, v)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -200,8 +200,11 @@ plain, with the JIT, with the WebAssembly engine and with both, for the
 toolchain the targets were recorded with -- and `internal/cmd/layoutpad`,
 which `go generate ./internal/vm` runs,
 builds `internal/cmd/v8bench` as the targets were recorded and sizes the
-pads until every anchor is at its target. `TestLayoutLock` fails when one
-has drifted.
+pads until every anchor is at its target. It solves the configurations at
+once, each with its own builds (`-j`, by default as many as the free
+memory holds at 2 GB a build), and writes the same files as it does one
+after another (`-j 1`): a configuration's builds read its own constants
+alone. `TestLayoutLock` fails when one has drifted.
 
 The present targets were recorded from the tree as the stack interpreter
 and the tree tier were removed, where the code was then, not chosen by

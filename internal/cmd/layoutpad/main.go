@@ -102,6 +102,13 @@
 //	go run ./internal/cmd/layoutpad -record     # set the targets to the tree's present layout
 //	go run ./internal/cmd/layoutpad -pages      # pad, and record the anchors' pages as they are
 //
+// The configurations are solved, checked and recorded at once (-j, by
+// default every one the free memory holds): a configuration's builds read
+// its own constants' files alone, each written whole through a rename, so
+// that every solve is the one it would be alone, and the output is printed
+// in the targets file's order. -j 1 solves them one after another, with
+// the same files written and the same output.
+//
 // -record, run at a base revision with the tool built beforehand and the
 // pad files moved out of the tree, takes the base's layout as the targets:
 // the anchors named in the targets file (-targets FILE, outside the tree),
@@ -115,6 +122,7 @@ import (
 	"flag"
 	"fmt"
 	"go/format"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +131,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -398,6 +407,7 @@ func main() {
 	hotDist := flag.Int64("hotdist", 8192, "with -hot, the bytes past its range's anchor that a hot function may lie")
 	reserve := flag.String("reserve", "", "with -pages, the levers, comma-separated, whose pads take their reserve now, their anchors and every one after them recorded as many pages on as that needs (XJ,CZ)")
 	recordEq := flag.Bool("eq", false, "pad as by default, and record the builds' equality functions (type:.eq.*) in "+eqRel+", where a new one is meant")
+	jobs := flag.Int("j", 0, "the configurations solved or built at once (default: all of them, as many as the free memory holds at 2 GB a build); the files written are the same whatever it is")
 	flag.Parse()
 	root, err := repoRoot()
 	if err == nil {
@@ -441,6 +451,9 @@ func main() {
 		}
 		fatal(errors.New("no configuration picked"))
 	}
+	if *jobs <= 0 {
+		*jobs = defaultJobs(len(picked))
+	}
 	switch {
 	case *hot:
 		found := false
@@ -469,30 +482,37 @@ func main() {
 			os.Exit(1)
 		}
 	case *check:
+		var mu sync.Mutex
 		drift, paged, eqFailed := false, false, false
-		for _, c := range picked {
+		err := forEachConfig(os.Stdout, picked, *jobs, func(c *config, out io.Writer) error {
 			syms, err := build(c)
 			if err != nil {
-				fatal(err)
+				return err
 			}
 			lines := compare(c, syms)
 			for _, line := range lines {
-				fmt.Printf("%s: %s\n", c, line)
+				fmt.Fprintf(out, "%s: %s\n", c, line)
 			}
 			moved := pageDrift(c, syms)
 			for _, line := range moved {
-				fmt.Printf("%s: %s\n", c, line)
+				fmt.Fprintf(out, "%s: %s\n", c, line)
 			}
 			eqLines, eqNew := eqCheck(c, syms, eqs)
 			for _, line := range eqLines {
-				fmt.Printf("%s: %s\n", c, line)
+				fmt.Fprintf(out, "%s: %s\n", c, line)
 			}
 			if len(lines)+len(moved) == 0 && !eqNew {
-				fmt.Printf("%s: every anchor at its target, on its page, and no new equality function\n", c)
+				fmt.Fprintf(out, "%s: every anchor at its target, on its page, and no new equality function\n", c)
 			}
+			mu.Lock()
 			drift = drift || len(lines) > 0
 			paged = paged || len(moved) > 0
 			eqFailed = eqFailed || eqNew
+			mu.Unlock()
+			return nil
+		})
+		if err != nil {
+			fatal(err)
 		}
 		if drift {
 			fmt.Println("layoutpad: the layout has drifted from its targets: run go generate ./internal/vm (go run ./internal/cmd/layoutpad)")
@@ -526,23 +546,28 @@ func main() {
 				}
 			}
 		}
-		for _, c := range picked {
+		err := forEachConfig(os.Stdout, picked, *jobs, func(c *config, out io.Writer) error {
 			syms, err := build(c)
 			if err != nil {
-				fatal(err)
+				return err
 			}
-			showLayout(c, syms)
+			showLayout(out, c, syms)
+			return nil
+		})
+		if err != nil {
+			fatal(err)
 		}
 	case *record:
-		for _, c := range picked {
+		recorded := make([][]string, len(picked))
+		err := forEachConfig(os.Stdout, picked, *jobs, func(c *config, out io.Writer) error {
 			syms, err := build(c)
 			if err != nil {
-				fatal(err)
+				return err
 			}
 			for i, a := range c.anchors {
 				s, ok := syms.byName[a.symbol]
 				if !ok {
-					fatal(fmt.Errorf("%s: anchor %s is not in the build", c, a.symbol))
+					return fmt.Errorf("%s: anchor %s is not in the build", c, a.symbol)
 				}
 				c.anchors[i].target = s.addr % modOf(a.lever)
 				c.anchors[i].at = 0
@@ -550,8 +575,15 @@ func main() {
 					c.anchors[i].at = s.addr
 				}
 			}
-			eqs[c.String()] = eqOf(syms)
-			fmt.Printf("%s: recorded\n", c)
+			recorded[slices.Index(picked, c)] = eqOf(syms)
+			fmt.Fprintf(out, "%s: recorded\n", c)
+			return nil
+		})
+		if err != nil {
+			fatal(err)
+		}
+		for i, c := range picked {
+			eqs[c.String()] = recorded[i]
 		}
 		t.toolchain = goVersion()
 		if err := writeTargets(*targetsPath, t); err != nil {
@@ -564,40 +596,64 @@ func main() {
 		if err := writeSources(t); err != nil {
 			fatal(err)
 		}
-		paged, freshRecorded, eqFailed := false, false, false
-		for _, c := range picked {
-			syms, err := solve(c, *verbose)
+		// Each configuration is solved by itself, its results kept to be
+		// merged in configuration order once every one is solved: the
+		// targets each changes are its own config's anchors, and the
+		// equality lists one entry a configuration.
+		type result struct {
+			fresh, paged, eqFailed bool
+			eq                     []string
+		}
+		results := make([]result, len(picked))
+		err := forEachConfig(os.Stdout, picked, *jobs, func(c *config, out io.Writer) error {
+			r := &results[slices.Index(picked, c)]
+			s := newSolver(c, out, *verbose)
+			syms, err := s.solve()
 			if err != nil {
-				fatal(err)
+				return err
 			}
-			if recordFresh(c, syms) {
-				freshRecorded = true
+			if r.fresh, err = recordFresh(out, c, syms); err != nil {
+				return err
 			}
 			if *recordEq {
-				eqs[c.String()] = eqOf(syms)
+				r.eq = eqOf(syms)
 			} else {
 				lines, failed := eqCheck(c, syms, eqs)
 				for _, line := range lines {
-					fmt.Printf("%s: %s\n", c, line)
+					fmt.Fprintf(out, "%s: %s\n", c, line)
 				}
-				eqFailed = eqFailed || failed
+				r.eqFailed = failed
 			}
 			if *recordPages {
 				forced := map[string]bool{}
 				for _, name := range strings.Split(*reserve, ",") {
 					forced[name] = name != ""
 				}
-				if reservePages(c, syms, readValues(c), forced) {
-					if syms, err = solve(c, *verbose); err != nil {
-						fatal(err)
+				if reservePages(out, c, syms, readValues(c), forced) {
+					if syms, err = s.solve(); err != nil {
+						return err
 					}
 				}
 				setPages(c, syms)
-				continue
+				return nil
 			}
 			for _, line := range pageDrift(c, syms) {
-				fmt.Printf("%s: %s\n", c, line)
-				paged = true
+				fmt.Fprintf(out, "%s: %s\n", c, line)
+				r.paged = true
+			}
+			return nil
+		})
+		if err != nil {
+			fatal(err)
+		}
+		paged, freshRecorded, eqFailed := false, false, false
+		for i, c := range picked {
+			r := results[i]
+			freshRecorded = freshRecorded || r.fresh
+			paged = paged || r.paged
+			eqFailed = eqFailed || r.eqFailed
+			if *recordEq {
+				eqs[c.String()] = r.eq
 			}
 		}
 		if *recordPages || freshRecorded {
@@ -635,7 +691,7 @@ const pageAdvice = "layoutpad: an anchor is a page from where " + targetsRel + "
 
 // recordFresh records each of c's new anchors where syms has it, its pad
 // at its least, and says whether there was one.
-func recordFresh(c *config, syms *symtab) bool {
+func recordFresh(out io.Writer, c *config, syms *symtab) (bool, error) {
 	found := false
 	for i, a := range c.anchors {
 		if !a.fresh {
@@ -643,13 +699,13 @@ func recordFresh(c *config, syms *symtab) bool {
 		}
 		s, ok := syms.byName[a.symbol]
 		if !ok {
-			fatal(fmt.Errorf("%s: anchor %s is not in the build", c, a.symbol))
+			return false, fmt.Errorf("%s: anchor %s is not in the build", c, a.symbol)
 		}
 		c.anchors[i].target, c.anchors[i].at, c.anchors[i].fresh = s.addr%codeMod, s.addr, false
-		fmt.Printf("%s: anchor %s recorded at %#x\n", c, a.lever, s.addr)
+		fmt.Fprintf(out, "%s: anchor %s recorded at %#x\n", c, a.lever, s.addr)
 		found = true
 	}
-	return found
+	return found, nil
 }
 
 // setPages records each code anchor's address in syms as its page.
@@ -1024,25 +1080,25 @@ func (t *symtab) next(addr uint64) (symbol, bool) {
 	return symbol{}, false
 }
 
-func showLayout(c *config, syms *symtab) {
-	fmt.Printf("%s:\n", c)
+func showLayout(out io.Writer, c *config, syms *symtab) {
+	fmt.Fprintf(out, "%s:\n", c)
 	for _, l := range levers() {
 		if l.kind == 'd' {
 			continue
 		}
 		p, ok := syms.byName[l.pad]
 		if !ok {
-			fmt.Printf("  %-2s (not in the build)\n", l.name)
+			fmt.Fprintf(out, "  %-2s (not in the build)\n", l.name)
 			continue
 		}
 		n, _ := syms.next(p.addr)
-		fmt.Printf("  %-2s pad at %#x, %5d bytes; then %s at %#x\n", l.name, p.addr, p.size, n.name, n.addr%codeMod)
+		fmt.Fprintf(out, "  %-2s pad at %#x, %5d bytes; then %s at %#x\n", l.name, p.addr, p.size, n.name, n.addr%codeMod)
 	}
 	for _, a := range c.anchors {
 		if s, ok := syms.byName[a.symbol]; ok {
-			fmt.Printf("  anchor %-2s %-60s %#x (target %#x)\n", a.lever, a.symbol, s.addr%modOf(a.lever), a.target)
+			fmt.Fprintf(out, "  anchor %-2s %-60s %#x (target %#x)\n", a.lever, a.symbol, s.addr%modOf(a.lever), a.target)
 		} else {
-			fmt.Printf("  anchor %-2s %-60s missing\n", a.lever, a.symbol)
+			fmt.Fprintf(out, "  anchor %-2s %-60s missing\n", a.lever, a.symbol)
 		}
 	}
 }
@@ -1098,12 +1154,12 @@ func asmSource(c *config, a asmPad, n int) (string, error) {
 	return b.String(), nil
 }
 
-// writeFile writes src to path unless it holds it already.
+// writeFile writes src to path unless it holds it already, whole (replaceFile).
 func writeFile(path, src string) error {
 	if old, err := os.ReadFile(path); err == nil && string(old) == src {
 		return nil
 	}
-	return os.WriteFile(path, []byte(src), 0o644)
+	return replaceFile(path, []byte(src))
 }
 
 // readValues reads a configuration's constants, -1 for a lever its file
@@ -1179,7 +1235,7 @@ func writeGo(path, src string) error {
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, formatted) {
 		return nil
 	}
-	return os.WriteFile(path, formatted, 0o644)
+	return replaceFile(path, formatted)
 }
 
 // everyGeneric has writeSources write every generic pad, for -show -all
@@ -1400,7 +1456,8 @@ var dataLevers = []struct {
 }{{"DH", dataVars, "[%s]*byte"}, {"DW", dataVars, "[8 * %s]byte"}, {"DG", dataVars / 2, "[16 * %s]byte"}}
 
 // solve sets c's levers so that every anchor is at its target.
-func solve(c *config, verbose bool) (*symtab, error) {
+func (s *solver) solve() (*symtab, error) {
+	c := s.c
 	v := readValues(c)
 	active := map[string]bool{}
 	for _, a := range c.anchors {
@@ -1419,7 +1476,7 @@ func solve(c *config, verbose bool) (*symtab, error) {
 			v[l.name] = 0
 		}
 	}
-	clear(leverBefore)
+	clear(s.leverBefore)
 	for iter := 0; iter < 12; iter++ {
 		if err := writeValues(c, v); err != nil {
 			return nil, err
@@ -1428,26 +1485,26 @@ func solve(c *config, verbose bool) (*symtab, error) {
 		if err != nil {
 			return nil, err
 		}
-		if verbose {
+		if s.verbose {
 			for _, line := range compare(c, syms) {
-				fmt.Printf("  %s: %s\n", c, line)
+				fmt.Fprintf(s.out, "  %s: %s\n", c, line)
 			}
 		}
-		code, err := solveCode(c, syms, v, verbose)
+		code, err := s.solveCode(syms, v)
 		if err != nil {
 			return nil, err
 		}
 		if code {
 			continue
 		}
-		data, err := solveData(c, syms, v)
+		data, err := s.solveData(syms, v)
 		if err != nil {
 			return nil, err
 		}
 		if data {
 			continue
 		}
-		fmt.Printf("%s: every anchor at its target (%s)\n", c, describe(v))
+		fmt.Fprintf(s.out, "%s: every anchor at its target (%s)\n", c, describe(v))
 		return syms, nil
 	}
 	return nil, fmt.Errorf("%s: the levers did not settle", c)
@@ -1465,11 +1522,8 @@ func describe(v map[string]int) string {
 
 // solveCode moves each code lever's anchor to its target, in the order the
 // pads are laid out, and says whether it changed a lever.
-// leverBefore is each code lever's value before its last change, in the
-// configuration being solved.
-var leverBefore = map[string]int{}
-
-func solveCode(c *config, syms *symtab, v map[string]int, verbose bool) (bool, error) {
+func (s *solver) solveCode(syms *symtab, v map[string]int) (bool, error) {
+	c, leverBefore := s.c, s.leverBefore
 	type item struct {
 		l   lever
 		pad symbol
@@ -1519,8 +1573,8 @@ func solveCode(c *config, syms *symtab, v map[string]int, verbose bool) (bool, e
 			if nk*slot == width {
 				continue
 			}
-			if verbose {
-				fmt.Printf("    %s: slots %d at %#x delta %d -> %d\n", it.l.name, width/slot, it.at.addr%codeMod, delta, nk)
+			if s.verbose {
+				fmt.Fprintf(s.out, "    %s: slots %d at %#x delta %d -> %d\n", it.l.name, width/slot, it.at.addr%codeMod, delta, nk)
 			}
 			v[it.l.name] = int(nk)
 			shift += nk*slot - width
@@ -1573,8 +1627,8 @@ func solveCode(c *config, syms *symtab, v map[string]int, verbose bool) (bool, e
 		if nk > maxStores {
 			return false, fmt.Errorf("%s: lever %s needs more than %d stores", c, it.l.name, maxStores)
 		}
-		if verbose {
-			fmt.Printf("    %s: k %d size %d at %#x delta %d width %d want %d base %d -> %d\n", it.l.name, k, it.pad.size, it.at.addr%codeMod, delta, width, want, base, nk)
+		if s.verbose {
+			fmt.Fprintf(s.out, "    %s: k %d size %d at %#x delta %d width %d want %d base %d -> %d\n", it.l.name, k, it.pad.size, it.at.addr%codeMod, delta, width, want, base, nk)
 		}
 		v[it.l.name] = nk
 		shift += want - width
@@ -1589,7 +1643,8 @@ func roundUp(n, m uint64) uint64 { return (n + m - 1) / m * m }
 // says whether it changed one. A data lever moves its anchor by the linker's
 // rules for sorting and aligning data, which are cheaper to try than to
 // model: the next value is tried, and solve builds again.
-func solveData(c *config, syms *symtab, v map[string]int) (bool, error) {
+func (s *solver) solveData(syms *symtab, v map[string]int) (bool, error) {
+	c := s.c
 	for _, name := range []string{"DH", "DW", "DG"} {
 		var a *anchor
 		for i := range c.anchors {
@@ -1600,18 +1655,18 @@ func solveData(c *config, syms *symtab, v map[string]int) (bool, error) {
 		if a == nil {
 			continue
 		}
-		s, ok := syms.byName[a.symbol]
+		at, ok := syms.byName[a.symbol]
 		if !ok {
 			return false, fmt.Errorf("%s: anchor %s is not in the build", c, a.symbol)
 		}
-		if s.addr%dataMod == a.target {
+		if at.addr%dataMod == a.target {
 			continue
 		}
 		l, _ := leverByName(name)
-		tried := dataTried[c.String()+name]
+		tried := s.dataTried[name]
 		if tried == nil {
 			tried = map[int]bool{}
-			dataTried[c.String()+name] = tried
+			s.dataTried[name] = tried
 		}
 		tried[v[name]] = true
 		for n := 0; n <= l.max; n++ {
@@ -1624,5 +1679,3 @@ func solveData(c *config, syms *symtab, v map[string]int) (bool, error) {
 	}
 	return false, nil
 }
-
-var dataTried = map[string]map[int]bool{}

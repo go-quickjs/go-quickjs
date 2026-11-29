@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"io"
+	"testing"
+)
 
 // An anchor whose page was lost, or whose lever is forced, is recorded as
 // many pages on as its pad's reserve needs, and every anchor after it by
@@ -17,7 +20,7 @@ func TestReservePages(t *testing.T) {
 	// XJ keeps its page but is forced: 100 stores are 700 bytes of room,
 	// 7,492 short of 8 KB, two pages. Q lost its page and has none.
 	v := map[string]int{"A": 0, "XJ": 100, "Q": 0}
-	if !reservePages(c, syms, v, map[string]bool{"XJ": true}) {
+	if !reservePages(io.Discard, c, syms, v, map[string]bool{"XJ": true}) {
 		t.Fatal("nothing moved")
 	}
 	want := []uint64{0x140001000, 0x140003000 + 2*codeMod, 0x140006000 + 3*codeMod}
@@ -28,7 +31,7 @@ func TestReservePages(t *testing.T) {
 	}
 	// With room enough, nothing moves.
 	c.anchors[1].at, c.anchors[2].at = 0x140003000, 0x140006000
-	if reservePages(c, syms, map[string]int{"XJ": 1200, "Q": 300}, map[string]bool{"XJ": true}) {
+	if reservePages(io.Discard, c, syms, map[string]int{"XJ": 1200, "Q": 300}, map[string]bool{"XJ": true}) {
 		t.Fatal("moved with room")
 	}
 }
