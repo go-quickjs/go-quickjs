@@ -328,15 +328,16 @@ func (r *Runtime) jitRegCompileFor(cl *closure, c *regCode, key jitKey, callee b
 	if old := r.jit.regCache[key]; e.code == nil && old != nil && old.code != nil && !old.invalid {
 		return e
 	}
-	r.jitRegCached(key, e)
+	r.jitRegCached(cl, key, e)
 	return e
 }
 
-// jitRegCached keeps e, the code of the function whose key is key, in the
-// cache, its link the code's, in place of what the cache held for it,
-// which is let go of; and counts the compile, the function's first or
-// again (JITStats' Compiled and Reoptimized, JITReport's Reopts).
-func (r *Runtime) jitRegCached(key jitKey, e *jitRegEntry) {
+// jitRegCached keeps e, the code of the function whose key is key, cl's
+// function's, in the cache, its link the code's, in place of what the
+// cache held for it, which is let go of; and counts the compile, the
+// function's first or again (JITStats' Compiled and Reoptimized,
+// JITReport's Reopts).
+func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 	s := r.jit
 	if s.regCache == nil {
 		s.regCache = map[jitKey]*jitRegEntry{}
@@ -354,7 +355,20 @@ func (r *Runtime) jitRegCached(key jitKey, e *jitRegEntry) {
 	s.regPoolsTaken(e)
 	if life := e.life; life != nil && e.code != nil && !e.frameOnly {
 		// The function's code, asked for at a back edge's check (requested)
-		// or not: asked no more, its urgency begun afresh.
+		// or not: asked no more, its urgency begun afresh -- and its
+		// frames' back edges, which the request armed with the work
+		// between its urgency's raises (jitRegArmEdges), count as those of
+		// a function with code do (jitRegCounted), as the install of the
+		// code a request asked for resets the function's OSR urgency and
+		// its tiering request and sets its interrupt budget for the code's
+		// tier. Left armed, the interpreter's frames of a function with
+		// valid code -- its calls judged not to pay (entrySlow), which Go
+		// leaves to the interpreter -- raised the urgency of a request no
+		// longer there at every such stretch of work, and had code for a
+		// loop compiled that nothing asked for.
+		if cc := cl.closureCode; life.requested && cc != nil && cl.reg != nil {
+			cc.jitRegEdges, cc.jitRegEdgesSet = jitRegCounted, jitRegCounted
+		}
 		life.requested, life.osrUrgency = false, 0
 	}
 	if life := e.life; life != nil && e.code != nil && (life.ssaSerial != 0 || afterFrame) {

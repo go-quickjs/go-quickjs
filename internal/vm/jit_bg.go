@@ -760,7 +760,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		old.life.reopt, old.life.learning = learned, false
 		return
 	}
-	r.jitRegCached(j.key, e)
+	r.jitRegCached(j.cl, j.key, e)
 	if learned && e.code != nil {
 		// Compiled again once it has spent a budget, as code that learned
 		// is (jitRegLearnedDue): React's createElement, compiled again in

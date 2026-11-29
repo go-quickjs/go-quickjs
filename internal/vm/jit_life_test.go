@@ -4,7 +4,9 @@ package vm
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -289,7 +291,7 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 		if kept == nil || kept.code == nil || kept.isLoop(header) || len(kept.unentered) != 1 {
 			t.Fatalf("a compile for a frame at the header has an entry there: %+v", kept)
 		}
-		r.jitRegCached(key, e)
+		r.jitRegCached(cl, key, e)
 		cl.closureCode.setJITReg(e)
 		// A frame found at the header with no entry: compiled apart.
 		f := &frame{cl: cl}
@@ -351,7 +353,7 @@ function grid(n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < 
 	if e == nil || e.code == nil || e.osrUrgency != 0 {
 		t.Fatalf("grid not compiled, or compiled urgent: %+v", e)
 	}
-	r.jitRegCached(key, e)
+	r.jitRegCached(cl, key, e)
 	cl.closureCode.setJITReg(e)
 	f := &frame{cl: cl}
 	if o := r.jitRegLoopCode(f, c, e, inner, nil); o != nil {
@@ -520,4 +522,95 @@ function ranges(n) {
 func jitOSRAtCompileForTest(t *testing.T) {
 	t.Helper()
 	jitTestSwitch(t, func(c *jitTestConfig) { c.osrAtCompile = true })
+}
+
+// A function's code asked for at a loop's check is compiled at its next
+// call; the request's arming of its frames' back edges -- the work between
+// its urgency's raises -- goes with it, and they count as those of a
+// function with code do (jitRegCounted). Left armed, H's calls the code
+// was judged not to pay for (entrySlow: a call of Go at each other turn,
+// valueOf's), which Go leaves to the interpreter, raised the urgency of a
+// request no longer there, and code for H's loop was compiled ("again+osr")
+// that nothing asked for. With the collector idle and marking, on the
+// native handlers and the Go table; every answer the interpreter's.
+func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		let late = false
+		const o = { n: 0 }
+		const val = { valueOf() { return 7 } }
+		function H(n, a, b) { let t = 0; for (let i = 0; i < n; i++) { o.n = i; if (late) t = (t + (i & 1 ? a : b) * 2) | 0; else t = (t + i) | 0 } return t }
+	`
+	for _, native := range []bool{true, false} {
+		for _, marking := range jitMarkingModes() {
+			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {
+				nativeForTest(t, native)
+				if marking {
+					jitMarkingForTest(t)
+				}
+				events := jitTierTraceForTest(t)
+				want := newTestRuntime(t, Config{})
+				t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
+				r := jitRuntimeForTest(t, Config{JIT: true})
+				r.jitCallThreshold, r.jitICThreshold = 30, 30
+				r.SetJITBackground(false)
+				run := func(src string) {
+					t.Helper()
+					wv, werr := want.Run(compileForTest(t, src))
+					gv, gerr := r.Run(compileForTest(t, src))
+					if werr != nil || gerr != nil || !gv.StrictEquals(wv) {
+						t.Fatalf("%s: got %v, %v; interpreter %v, %v", src, gv, gerr, wv, werr)
+					}
+				}
+				run(setup)
+				// Asked for at its loop's check, compiled at its next call:
+				// its back edges then count as a function's with code. On
+				// the Go table the code is invalidated at once, at an
+				// entry, and the function warms up again.
+				cl := jitGlobalClosure(r, "H")
+				asked, answered := false, false
+				for range 40 {
+					run(`H(2, 3, '4')`)
+					life, re := jitNamedForTest(r, "H")
+					if life != nil && life.requested {
+						asked = true
+					}
+					if asked && !answered && re != nil && re.code != nil && !re.frameOnly && !re.invalid {
+						answered = true
+						if set := cl.closureCode.jitRegEdgesSet; set != jitRegCounted {
+							t.Errorf("H's back edges armed with %d once its code answered the request, want %d (counted)", set, int64(jitRegCounted))
+						}
+					}
+				}
+				if native && !answered {
+					t.Fatalf("H's code not compiled at its call after a request (asked %v):\n%s", asked, jitTierLines(*events))
+				}
+				run(`late = true`)
+				for range 120 {
+					run(`H(10, 3, '4')`)
+				}
+				// Its code judged not to pay, its calls run in the
+				// interpreter: no code for its loop is compiled for them.
+				life, slow, seen := jitRegLifeForTest(r, "H"), 0, len(*events)
+				for range 80 {
+					left, n := life.entrySlow, len(*events)
+					run(`H(10, 3, val)`)
+					if !left {
+						continue
+					}
+					slow++
+					for _, e := range (*events)[n:] {
+						if !e.Deopt && e.Func.Name == "H" && strings.HasSuffix(e.Reason, "+osr") {
+							t.Errorf("code for H's loop compiled for a call the interpreter ran:\n%s", jitTierLines((*events)[seen:]))
+						}
+					}
+				}
+				if slow == 0 || life.slowCalls == 0 {
+					t.Fatalf("H's calls never left to the interpreter (%d slow calls): the test tests nothing", life.slowCalls)
+				}
+			})
+		}
+	}
 }
