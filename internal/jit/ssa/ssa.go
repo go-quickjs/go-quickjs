@@ -1349,6 +1349,12 @@ type Func struct {
 	// keeps the entry, and has the objects it would have dropped it for
 	// made.
 	FrameAt int
+	// CheckPasses has Optimize check the function (Check) after each of
+	// its passes and panic, naming the pass, where one breaks it: set by
+	// internal/vm's tests for every compile their runtimes make, and on
+	// whatever it says in a build with the quickjs_verify tag. Off, each
+	// pass costs a test of it.
+	CheckPasses bool
 	// Self is the word the code names itself by in the context of a native
 	// call that runs it (abi.Context's Code), which every entry that makes
 	// a native call's frame stores: the VM's id of the code, opaque here

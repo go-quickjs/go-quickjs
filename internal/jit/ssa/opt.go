@@ -76,7 +76,13 @@ func Optimize(f *Func) {
 	// operations as simple as they get, then the rounds again for what it
 	// leaves: a property's value read where it was stored, its box's
 	// unboxing.
+	f.checkPass("the build")
 	escaped := false
+	// The pass the rounds' check names: escape analysis's phis are
+	// simplified by the round after it, which a phi it leaves of itself,
+	// along a path the phi's block does not dominate, needs before they
+	// are checked.
+	pass := "a round of simplification"
 rounds:
 	for round := 0; round < 32; round++ {
 		// Phis are unboxed first, so that the boxes and unboxings it makes
@@ -174,6 +180,8 @@ rounds:
 			removeDead(f)
 		}
 		f.rounds = round + 1
+		f.checkPass(pass)
+		pass = "a round of simplification"
 		if !changed {
 			break
 		}
@@ -181,6 +189,7 @@ rounds:
 	if !escaped {
 		escaped = true
 		if scalarReplace(f) {
+			pass = "escape analysis and the round after it"
 			dom = dominators(f)
 			goto rounds
 		}
@@ -195,19 +204,25 @@ rounds:
 	if knownFacts(f, dom) {
 		removeDead(f)
 	}
+	f.checkPass("the facts' walk")
 	subst = sc.subst
 	// The loops' invariant pure values computed before them, once the
 	// facts have found what the loops read again, over the loops the
 	// facts' walk found: nothing since has changed the blocks.
 	licm(f, dom, &sc.facts.loops)
 	numberEqualities(f)
+	f.checkPass("numberEqualities")
 	sinkLoopBoxes(f, false)
 	sinkLoopBoxes(f, true)
+	f.checkPass("sinkLoopBoxes")
 	if rematerializeUpvalues(f) {
 		removeDead(f)
 	}
+	f.checkPass("rematerializeUpvalues")
 	stringBuilders(f)
+	f.checkPass("stringBuilders")
 	shadowMerges(f)
+	f.checkPass("shadowMerges")
 	if kept, stores, live := keepAcrossStores(f); kept && stores != nil {
 		// The phis' shadows mended (keepAcrossStores), and what was live
 		// across the stores live still.
@@ -234,11 +249,13 @@ rounds:
 	clear(subst)
 	sc.subst = subst[:0]
 	f.shadowed, f.originsKept = true, true
+	f.checkPass("keepAcrossStores")
 	fuseKeepRefs(f)
 	if verifyLiveness {
 		checkKeeps(f)
 	}
 	recount(f)
+	f.checkPass("fuseKeepRefs")
 }
 
 // idTable returns t cleared and n long, reusing its storage.

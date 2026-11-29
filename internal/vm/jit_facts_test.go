@@ -9,6 +9,15 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
+// The package's tests' runtimes have each compile's SSA checked after
+// every pass of Optimize (ssa.Func's CheckPasses): a pass that leaves a
+// use of a value no longer in the function, or one that does not dominate
+// its use, panics there, naming the pass, where the backend had refused
+// the compile and the test passed on the interpreter's answer.
+func init() {
+	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.ssaChecked = true })
+}
+
 // jitFactsSetup's functions read what they read before, or what they
 // stored, where something between may have written it -- through another
 // name of the object, a setter, a proxy, a call, another view of a typed

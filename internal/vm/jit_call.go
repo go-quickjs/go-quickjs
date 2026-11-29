@@ -3134,6 +3134,7 @@ func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.P
 	if err != nil {
 		return rf, nil, nil, nil, err
 	}
+	f.CheckPasses = r.jitTest.ssaChecked
 	f.Self = r.jit.regSelfTake(e)
 	looped := jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)

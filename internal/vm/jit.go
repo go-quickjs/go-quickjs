@@ -160,6 +160,9 @@ type jitTestConfig struct {
 	// selfStrict has a context's Code that names no entry of its
 	// function's panic (jitRegCodeNamed): the package's tests' runtimes'.
 	selfStrict bool
+	// ssaChecked has each compile's SSA checked after each of Optimize's
+	// passes (ssa.Func's CheckPasses): the package's tests' runtimes'.
+	ssaChecked bool
 	// ssaOptimized, if set, is given each compile's SSA once optimized,
 	// and has the runtime compile on the spot.
 	ssaOptimized func(fn *bytecode.Function, f *ssa.Func)

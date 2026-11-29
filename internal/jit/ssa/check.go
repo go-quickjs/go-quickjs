@@ -135,77 +135,189 @@ func Check(f *Func) error {
 // dominates the other's.
 func checkDominance(f *Func) error {
 	d := dominators(f)
-	at := make(map[*Value]int)
+	// Each value's place in its block, by ID, from the scratch: a check
+	// between Optimize's passes (checkPass) makes no garbage, and names
+	// what it found wrong only when it finds it.
+	at := f.ints(f.nextID)
 	for _, b := range f.Blocks {
 		for i, v := range b.Values {
-			at[v] = i
+			at[v.ID] = i
 		}
 	}
 	// made reports whether x is made before position i of block b: i is
 	// len(b.Values) for its end, -1 for its start, where its phis are.
 	made := func(x *Value, b *Block, i int) bool {
 		if x.Block == b {
-			return x.Op == OpPhi || at[x] < i
+			return x.Op == OpPhi || at[x.ID] < i
 		}
 		return d.dominates(x.Block, b)
 	}
-	state := func(where string, s *FrameState, b *Block, i int) error {
+	name := func(b *Block, v *Value) string {
+		if v == nil {
+			return fmt.Sprintf("b%d", b.ID)
+		}
+		return fmt.Sprintf("b%d %v (%v)", b.ID, v, v.Op)
+	}
+	// state checks s, taken at position i of b, by v or, where v is nil,
+	// the block, what saying which of the block's.
+	state := func(s *FrameState, b *Block, v *Value, what string, i int) error {
 		if s == nil {
 			return nil
 		}
 		for k, x := range s.All() {
 			if x != nil && !made(x, b, i) {
-				return fmt.Errorf("ssa: %s's state names %v of b%d in slot %d, which does not dominate it", where, x, x.Block.ID, k)
+				return fmt.Errorf("ssa: %s%s's state names %v of b%d in slot %d, which does not dominate it", name(b, v), what, x, x.Block.ID, k)
 			}
 		}
 		return nil
 	}
 	for _, b := range f.Blocks {
-		where := fmt.Sprintf("b%d", b.ID)
 		for i, v := range b.Values {
-			w := fmt.Sprintf("%s %v (%v)", where, v, v.Op)
 			if v.Op == OpPhi {
 				for k, x := range v.Args {
 					if p := b.Preds[k]; x != nil && !made(x, p, len(p.Values)) {
-						return fmt.Errorf("ssa: %s's operand %v of b%d does not dominate its predecessor b%d", w, x, x.Block.ID, p.ID)
+						return fmt.Errorf("ssa: %s's operand %v of b%d does not dominate its predecessor b%d", name(b, v), x, x.Block.ID, p.ID)
 					}
 				}
 				if s := v.Shadow; s != nil && !made(s, b, -1) {
-					return fmt.Errorf("ssa: %s's shadow %v of b%d does not dominate it", w, s, s.Block.ID)
+					return fmt.Errorf("ssa: %s's shadow %v of b%d does not dominate it", name(b, v), s, s.Block.ID)
 				}
 				continue
 			}
 			for _, x := range v.Args {
 				if x != nil && !made(x, b, i) {
-					return fmt.Errorf("ssa: %s's operand %v of b%d does not dominate it", w, x, x.Block.ID)
+					return fmt.Errorf("ssa: %s's operand %v of b%d does not dominate it", name(b, v), x, x.Block.ID)
 				}
 			}
 			if s := v.Shadow; s != nil && !made(s, b, i) {
-				return fmt.Errorf("ssa: %s's shadow %v of b%d does not dominate it", w, s, s.Block.ID)
+				return fmt.Errorf("ssa: %s's shadow %v of b%d does not dominate it", name(b, v), s, s.Block.ID)
 			}
-			if err := state(w, v.State, b, i); err != nil {
+			if err := state(v.State, b, v, "", i); err != nil {
 				return err
 			}
 		}
 		if x := b.Control; x != nil && !made(x, b, len(b.Values)) {
-			return fmt.Errorf("ssa: %s's control %v of b%d does not dominate it", where, x, x.Block.ID)
+			return fmt.Errorf("ssa: %s's control %v of b%d does not dominate it", name(b, nil), x, x.Block.ID)
 		}
-		if err := state(where, b.State, b, len(b.Values)); err != nil {
+		if err := state(b.State, b, nil, "", len(b.Values)); err != nil {
 			return err
 		}
 		switch {
 		case b.PC < 0:
-			if err := state(where+" entry", b.Header, b, len(b.Values)); err != nil {
+			if err := state(b.Header, b, nil, " entry", len(b.Values)); err != nil {
 				return err
 			}
 		case b.LoopHeader:
 			// At its start, where it is taken, but naming its own block's
 			// boxes of its phis too, which Optimize's unboxing puts after
 			// them and the allocator makes where they are read.
-			if err := state(where+" header", b.Header, b, len(b.Values)); err != nil {
+			if err := state(b.Header, b, nil, " header", len(b.Values)); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// checkDefined is the part of Check that a pass of Optimize keeps
+// whatever it is in the middle of (checkPass): every value used -- an
+// operand, a shadow, a control, a frame state's slot -- is one of f's, in
+// the block it records; a phi has an operand for each predecessor and
+// leads its block. Its table is the scratch's, and it names what it found
+// wrong only when it finds it.
+func checkDefined(f *Func) error {
+	defined := f.bools(f.nextID)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Block != b {
+				return fmt.Errorf("ssa: b%d %v (%v) records block b%d", b.ID, v, v.Op, v.Block.ID)
+			}
+			defined[v.ID] = true
+		}
+	}
+	use := func(b *Block, v *Value, what string, x *Value) error {
+		if x == nil || x.ID < len(defined) && defined[x.ID] {
+			return nil
+		}
+		if v == nil {
+			return fmt.Errorf("ssa: b%d%s uses an undefined value %v (%v)", b.ID, what, x, x.Op)
+		}
+		return fmt.Errorf("ssa: b%d %v (%v)%s uses an undefined value %v (%v)", b.ID, v, v.Op, what, x, x.Op)
+	}
+	state := func(b *Block, v *Value, what string, s *FrameState) error {
+		if s == nil {
+			return nil
+		}
+		for _, x := range s.All() {
+			if err := use(b, v, what, x); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, b := range f.Blocks {
+		inPhis := true
+		var last *FrameState
+		for _, v := range b.Values {
+			if v.Op == OpPhi {
+				if !inPhis {
+					return fmt.Errorf("ssa: b%d %v (phi) follows other values", b.ID, v)
+				}
+				if len(v.Args) != len(b.Preds) {
+					return fmt.Errorf("ssa: b%d %v (phi) has %d arguments for %d predecessors", b.ID, v, len(v.Args), len(b.Preds))
+				}
+			} else {
+				inPhis = false
+			}
+			for _, x := range v.Args {
+				if err := use(b, v, "", x); err != nil {
+					return err
+				}
+			}
+			if err := use(b, v, "'s shadow", v.Shadow); err != nil {
+				return err
+			}
+			if v.State != last {
+				if err := state(b, v, "'s state", v.State); err != nil {
+					return err
+				}
+				last = v.State
+			}
+		}
+		if err := use(b, nil, " control", b.Control); err != nil {
+			return err
+		}
+		if err := state(b, nil, "'s state", b.State); err != nil {
+			return err
+		}
+		if err := state(b, nil, "'s header", b.Header); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkPass checks f once Optimize's pass, named so, is done
+// (checkDefined, checkDominance), where
+// CheckPasses is set or the build has quickjs_verify, and panics with
+// what the pass broke, which names it: a pass that leaves a use of a
+// value it took out of the function fails there, not as the backend's
+// refusal of the compile later. Off, it costs a test of the field.
+func (f *Func) checkPass(pass string) {
+	if verifyLiveness || f.CheckPasses {
+		f.checkPassNow(pass)
+	}
+}
+
+// checkPassNow is checkPass's check, out of line.
+//
+//go:noinline
+func (f *Func) checkPassNow(pass string) {
+	err := checkDefined(f)
+	if err == nil {
+		err = checkDominance(f)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("ssa: after %s: %v", pass, err))
+	}
 }

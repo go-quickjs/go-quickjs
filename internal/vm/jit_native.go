@@ -633,6 +633,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
 		return e
 	}
+	f.CheckPasses = r.jitTest.ssaChecked
 	f.Self = s.regSelfTake(e)
 	looped := jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)
@@ -679,7 +680,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 func (r *Runtime) jitRegJobOf(cl *closure, c *regCode, key jitKey, e *jitRegEntry, rf *jitRegFeedback, snap *jitRegSnapshot, callee bool, frameAt, osrAt int, beside *jitRegEntry) *jitRegJob {
 	s := r.jit
 	j := &jitRegJob{cl: cl, c: c, key: key, realm: r.Realm, callee: callee, e: e, self: s.regSelfTake(e), rf: rf, snap: snap, deopts: e.life.deopts, asks: e.life.reoptAsks, frameAt: frameAt,
-		enc: s.enc, opts: s.opts, miss: r.jitStress.miss, arena: s.arena, backHook: r.jitTest.workspaceBack, replayHook: r.jitTest.bgReplayed,
+		enc: s.enc, opts: s.opts, checked: r.jitTest.ssaChecked, miss: r.jitStress.miss, arena: s.arena, backHook: r.jitTest.workspaceBack, replayHook: r.jitTest.bgReplayed,
 		links: slices.Clone(rf.fb.keep().links)}
 	if r.jitTest.placeAtInstall {
 		// Placed by the install, from the backend's code in the
@@ -720,6 +721,7 @@ func (r *Runtime) jitRegCompileRepeat(cl *closure, c *regCode, p *ir.Program, ke
 		rf := r.jitRegFeedbackFor(cl, p)
 		rf.fb.keepLimit = keepLimit
 		if f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt); err == nil {
+			f.CheckPasses = r.jitTest.ssaChecked
 			jitRegShape(f, p, cl, c)
 			jitRegLap(mir.PhaseBuild)
 			ssa.Optimize(f)

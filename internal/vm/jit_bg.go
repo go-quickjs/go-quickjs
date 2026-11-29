@@ -111,7 +111,9 @@ type jitRegJob struct {
 	shaped *jitRegShaped
 	// w is the compile's workspace, taken by its worker (workRecovering),
 	// f the function built in it, enc and opts the encoding and the
-	// backend's switches as they were when it was prepared. backHook is
+	// backend's switches as they were when it was prepared, and checked
+	// whether its SSA is checked after each pass (jitTestConfig's
+	// ssaChecked). backHook is
 	// the test's hook of the workspace's give-back (jitTestConfig's
 	// workspaceBack), replayHook its hook of the replay (bgReplayed).
 	w          *jit.Workspace
@@ -120,6 +122,7 @@ type jitRegJob struct {
 	f          *ssa.Func
 	enc        abi.Encoding
 	opts       mir.Options
+	checked    bool
 	// looped are the register pcs of the loops' headers the build has
 	// entries at (jitRegShape).
 	looped map[uint32]bool
@@ -424,6 +427,7 @@ func (j *jitRegJob) workRecovering() {
 		return
 	}
 	f.Self = j.self
+	f.CheckPasses = j.checked
 	j.f = f
 	// What the build's questions appended to the feedback's lists, taken
 	// back, put back here as the build from the feedback would have left
@@ -745,6 +749,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 			e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
 		} else {
 			f.Self = s.regSelfTake(e)
+			f.CheckPasses = j.checked
 			j.looped = jitRegShape(f, j.p, j.cl, j.c)
 			ssa.Optimize(f)
 			j.f = f
