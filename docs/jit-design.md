@@ -2165,7 +2165,9 @@ compile headroom.
   and RayTrace one each, DeltaBlue none (its EqualityConstraint's second
   `this.direction`, `Direction` and `FORWARD` are found again already, by
   shapes and global cells; its second compare is the same `eqtagged`,
-  GVN's).
+  GVN's). Then identity guards (`OpSameObject`) known of a value: a
+  dominated one of the same value and function goes; counted over one
+  run each, Box2D 13, RayTrace 10, DeltaBlue 1.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

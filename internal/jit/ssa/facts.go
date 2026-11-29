@@ -272,6 +272,7 @@ const (
 	factNumbers
 	factKinds
 	factPtrs
+	factIdents
 )
 
 // valueFacts is what the walk knows of a value: of its object, the shape
@@ -281,6 +282,10 @@ type valueFacts struct {
 	shape objFact
 	not   uint16
 	ptr   *Value
+	// is is the object the value is known to be, at its address, by a
+	// guard of its identity (OpSameObject), or 0.
+	is uint64
+	_  [0]func() // never compared: no equality function
 }
 
 // factUndo is an entry of the walk's tables it changed, and what it was.
@@ -337,12 +342,13 @@ type factWalk struct {
 // answers it found known; and the reads its object's prototypes answered
 // (readsHolders) whose object and holders it found known, which check
 // nothing, and those that check them; the global bindings' cells it
-// found again; and the reads of several shapes it found again.
+// found again; the reads of several shapes it found again; and the guards
+// of an object's identity a dominating one made, which go.
 type FactCounts struct {
 	Shapes, Loads, Cells, Stores int
 	Kinds, KindsMet, Types       int
 	Holders, HolderChecks        int
-	Globals, Cases               int
+	Globals, Cases, Idents       int
 }
 
 // factScratch is knownFacts' tables, kept in the scratch.
@@ -745,6 +751,8 @@ func (k *factScratch) undoTo(mark int) {
 			k.vals[u.at].shape = objFact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}
 		case factKinds:
 			k.vals[u.at].not = uint16(u.old.cls)
+		case factIdents:
+			k.vals[u.at].is = u.old.shape
 		case factPtrs:
 			k.vals[u.at].ptr = u.old.v
 		case factTagged:
@@ -944,7 +952,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 				if readsCases(v) {
 					k.polyOps = append(k.polyOps, v)
 				}
-			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs:
+			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs, OpSameObject:
 				guards++
 			}
 		}
@@ -1080,7 +1088,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	}
 	k.walk = walk[:0]
 	f.FactCounts = k.counts
-	replaced := k.counts.Loads+k.counts.Cells+k.counts.Kinds != 0
+	replaced := k.counts.Loads+k.counts.Cells+k.counts.Kinds+k.counts.Idents != 0
 	if replaced {
 		// What the walk's blocks did not replace: the blocks no entry
 		// reaches, which it does not walk, and the operands their
@@ -1481,6 +1489,11 @@ func (k *factScratch) value(v *Value) {
 		if len(v.Args) == 2 && v.Args[1].Op == OpCall && allocates(v.Args[1]) && allocatesArray(v.Args[1]) {
 			k.setKinds(v.ID, kindAll&^kindArray)
 		}
+	case OpSameObject:
+		if v.Index == 0 {
+			k.sameObject(v)
+		}
+		return
 	case OpTypeIs:
 		if may, sure := typeKinds(v.Index); may != 0 {
 			if is := kindAll &^ k.notOf(v.Args[0].ID); is&^sure == 0 || is&may == 0 {
@@ -1982,6 +1995,22 @@ func (k *factScratch) kindGuard(v *Value) {
 	if ptr && k.ptrOf(x) == nil {
 		k.setPtr(x, v)
 	}
+}
+
+// sameObject is block's walk of a guard that an object is the one at an
+// address (OpSameObject): none where a dominating guard found the value's
+// object to be that one -- what a value is, no store or call changes --
+// and otherwise what it makes known.
+func (k *factScratch) sameObject(v *Value) {
+	x := root(v.Args[0]).ID
+	if i := k.vidx[x]; i != 0 && k.vals[i-1].is == v.Const.Bits {
+		v.Op, v.Args, v.State = OpInvalid, nil, nil
+		k.counts.Idents++
+		return
+	}
+	i := k.slot(x)
+	k.undo = append(k.undo, factUndo{at: i, table: factIdents, old: fact{shape: k.vals[i].is}})
+	k.vals[i].is = v.Const.Bits
 }
 
 // edge is what b, the one successor of p's branch it is, knows of the

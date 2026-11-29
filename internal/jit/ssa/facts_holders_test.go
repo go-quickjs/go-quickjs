@@ -164,3 +164,26 @@ func TestFactsCases(t *testing.T) {
 		c.run(map[*Value]*Value{c.use(2, y): y, c.use(2, cell2): cell})
 	})
 }
+
+// A guard of an object's identity (OpSameObject) a dominating one of the
+// same value made goes; one of another object, or of another value, stays.
+func TestFactsSameObject(t *testing.T) {
+	same := func(c loadsCase, i int, p *Value, at uint64, index int) *Value {
+		v := c.f.newValue(c.blocks[i], OpSameObject, None, p)
+		v.Const.Bits, v.Index = at, index
+		return v
+	}
+	// 0 -> 1, 2 -> 3: a call in one arm, which changes no value's object.
+	c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{0, 2}, [2]int{1, 3}, [2]int{2, 3})
+	o, q := c.obj(0), c.obj(0)
+	first := same(c, 0, o, 0x5000, 0)
+	c.call(1, GoCall)
+	again := same(c, 3, c.f.newValue(c.blocks[3], OpObjectOf, Ptr, o.Args[0]), 0x5000, 0)
+	other := same(c, 3, o, 0x6000, 0)
+	another := same(c, 3, q, 0x5000, 0)
+	typed := same(c, 3, o, 0x5000, 1)
+	c.run(nil)
+	if first.Op != OpSameObject || again.Op != OpInvalid || other.Op != OpSameObject || another.Op != OpSameObject || typed.Op != OpSameObject {
+		t.Errorf("ops %v %v %v %v %v, want the second guard of 0x5000 alone gone", first.Op, again.Op, other.Op, another.Op, typed.Op)
+	}
+}

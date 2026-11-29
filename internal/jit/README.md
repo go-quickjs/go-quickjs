@@ -2106,6 +2106,16 @@ and of its cells' classes (`cellClass` of each case's last holder's
 shape, or its own, at its index), interned before the walk with the
 blocks' own kills so that a loop's effects have them.
 
+**Identities known.** Which object a value is no store or call changes:
+a guard that it is the function an inlined call was compiled for
+(`OpSameObject`) makes it known of the value, as a kind is, and a later
+guard of the same value and object, dominated by it, goes. The rounds'
+`repeated` finds those of one pointer; the walk finds those of one value
+through any of its guards' pointers, and those load elimination made one
+value: a method read again through its prototype is the method read
+before, and the call's identity check before its inlined body is the
+first's.
+
 **Kinds known.** The walk also knows of each value the kinds it may
 still be -- a number, a string, a boolean, undefined, null, a symbol, a
 BigInt, the uninitialized binding, an Array, a typed array, an unmapped
