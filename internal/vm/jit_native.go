@@ -2249,13 +2249,23 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 			return pc, v, done, err
 		}
 		held = e
-		if loop && ctx.ExitKind == abi.ExitHost && e.life != nil && e.life.loopSlow {
-			// A loop that leaves at its turns, judged not to pay for its
-			// exits (loopSlow): the interpreter goes on with it after the
-			// instruction Go ran -- array_fill_down's stores to a sparse
-			// array had left and gone on natively at each turn.
+		if ctx.ExitKind == abi.ExitHost && e.life != nil && (loop && e.life.loopSlow || !loop && e.life.entrySlow) {
+			// Code that leaves at its turns, judged not to pay for its
+			// exits -- a run begun at a loop's header, the loop's
+			// (loopSlow), or at the code's start, its entries' (entrySlow),
+			// which Go no longer enters: the interpreter goes on with it
+			// after the instruction Go ran, as it would have from the
+			// start, and enters the code again at a loop's header
+			// (jitRegLoop) where the loop's own runs pay. array_fill_down's
+			// stores to a sparse array, which native code leaves to Go, had
+			// left and gone on natively at each turn: 6,144 of a call begun
+			// at the start once its code was judged slow.
 			if r.jit.reporting {
-				r.jit.regEndWhy = "slow loop"
+				if loop {
+					r.jit.regEndWhy = "slow loop"
+				} else {
+					r.jit.regEndWhy = "slow code"
+				}
 			}
 			pc := r.jitRegLeaveTo(f, c, e, next, loop)
 			r.jit.regUnhold(held)

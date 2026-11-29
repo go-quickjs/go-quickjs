@@ -1553,8 +1553,10 @@ them Go no longer enters (`entrySlow`), native callers calling it still;
 stretches begun at a loop are judged apart (`loopSlow`) -- and so are a
 run's stretches after its host exits, where native code goes on at once,
 a run that left at a
-loop judged slow leaving to the interpreter after the instruction Go ran
--- and so are the settled calls of Go -- not a call of a function it may come to call
+loop judged slow leaving to the interpreter after the instruction Go ran,
+as one begun at the code's start does once its entries are judged slow
+(`jitRegGoOnAt`): what Go no longer enters, it no longer goes on in after
+an exit -- and so are the settled calls of Go -- not a call of a function it may come to call
 natively, but an async function's, which native code never calls
 (`jitRegGoSettled`) -- of a run begun at a loop (`jitRegRunGoProfit`), unless the code
 calls functions natively (`jitRegCodeCallsNatively`): judged slow there,
