@@ -448,12 +448,20 @@ func reloads(f *ssa.Func, mc *mir.Code, blocks map[*ssa.Block]bool) []string {
 // instructions on): stored and loaded back each turn. Split, the cells
 // and the function are stored as they are made and nothing the turn
 // stores is loaded back in it.
+//
+// The global's reads are found again (ssa's facts' walk): a loop that
+// writes no binding reads BigInt's cell and function once, before it, and
+// carries them through, as TurboFan's code reads a global's constant cell
+// at its compile, so bigCorpus's loop reads neither again. Its turn here
+// ends with a write of a global binding, which kills what the loop knew of
+// the global object's properties: the function is read each turn again.
+// Some value of the loop's own blocks is split.
 func TestMirSplitsWhatOnlyStatesRead(t *testing.T) {
 	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
 		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
 		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
-	src := bigCorpus[0]
+	src := `function f(n,x){for(let i=0;i<n;i++){x^=BigInt.asUintN(64,x<<13n);x^=x>>7n;x^=BigInt.asIntN(64,x<<17n);g=x}return x}`
 	for i, p := range lowered(t, src) {
 		f, err := ssa.BuildWith(p, bigs{p: p})
 		if err != nil {
@@ -466,8 +474,20 @@ func TestMirSplitsWhatOnlyStatesRead(t *testing.T) {
 			t.Fatalf("%s (%d): %v", src, i, err)
 		}
 		locs := mc.Locations()
-		if !strings.Contains(locs, "+spill") {
-			t.Errorf("%s (%d): nothing split: %s", src, i, locs)
+		at := map[string]string{}
+		for _, l := range strings.Fields(locs) {
+			if v, loc, ok := strings.Cut(l, ":"); ok {
+				at[v] = loc
+			}
+		}
+		split := false
+		for b := range loopBlocks(f) {
+			for _, v := range b.Values {
+				split = split || strings.Contains(at[v.String()], "+spill")
+			}
+		}
+		if !split {
+			t.Errorf("%s (%d): nothing in the loop split: %s", src, i, locs)
 		}
 		for _, r := range reloads(f, mc, loopBlocks(f)) {
 			t.Errorf("%s (%d): %s\n%s\n%s", src, i, r, f, locs)
