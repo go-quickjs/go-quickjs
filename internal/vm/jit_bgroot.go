@@ -126,12 +126,12 @@ func (r *Runtime) jitRegHandOver(cl *closure, c *regCode, key jitKey, e *jitRegE
 		return false
 	}
 	s.regSerial++
-	e.serial = s.regSerial
+	e.serial, e.learned = s.regSerial, jitLearnedCount(e.life)
 	if n := r.jitTest.compileNote; n != nil {
 		n(r, cl, osrAt)
 	}
 	root := &jitRegRoot{rc: c.rc, h: h, cached: cached, callee: callee, callsNatively: callsNatively}
-	j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt, beside)
+	j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt)
 	j.root = root
 	r.jitRegSubmit(j)
 	return true

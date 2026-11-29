@@ -412,8 +412,8 @@ function long(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i * 5) | 0; r
 	if e == nil || e.code == nil {
 		t.Fatal("short has no code")
 	}
-	if len(e.osr) != 0 {
-		t.Errorf("short has code for %d loops, want none: its frames' loops end before a second check", len(e.osr))
+	if len(e.loopCodes()) != 0 {
+		t.Errorf("short has code for %d loops, want none: its frames' loops end before a second check", len(e.loopCodes()))
 	}
 	if e.life.ssaStats.entries == 0 {
 		t.Errorf("short's code never entered")

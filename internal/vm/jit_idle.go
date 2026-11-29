@@ -568,7 +568,7 @@ func jitPoolCutLoose(pool *abi.ObjectPool) {
 }
 
 // regPoolsTaken has the pools e's code takes be in use as it is put in
-// the cache to run (jitRegCached), or beside its code for a loop
+// the cache to run (jitRegCached), or as its function's code for a loop
 // (regKeepOSR): none
 // of them is parked, as parking parks a pool only with its function's
 // state and none that code the cache keeps takes, and a compile reads a
@@ -705,7 +705,7 @@ func (s *jitState) jitRegParkSome(n int) {
 	var cands jitParkCands
 	for key, e := range s.regCache {
 		if e.code == nil || e.parked != nil || s.regInUseOf(e, called) || key.gone() ||
-			e == s.regGoOnFrom || e == s.regGoMark.e || e.osrJob != nil {
+			e == s.regGoOnFrom || e == s.regGoMark.e || e.life != nil && e.life.osrJob != nil {
 			continue
 		}
 		cands = append(cands, jitParkCand{key, e, s.regUsedAt(e), s.regVictimSerial(key, uint64(e.serial))})
@@ -784,7 +784,7 @@ func (s *jitState) regPoolsInUse(cands jitParkCands) map[*abi.ObjectPool]bool {
 		if parking[e] {
 			continue
 		}
-		for _, x := range append([]*jitRegEntry{e}, e.osr...) {
+		for _, x := range append([]*jitRegEntry{e}, e.loopCodes()...) {
 			if x.keep == nil {
 				continue
 			}
@@ -930,7 +930,7 @@ func (s *jitState) regUnparkFailed(key jitKey, e *jitRegEntry) {
 // replacement.
 func regKeeps(e *jitRegEntry) []*jitFeedback {
 	fbs := []*jitFeedback{e.keep}
-	for _, o := range e.osr {
+	for _, o := range e.loopCodes() {
 		fbs = append(fbs, o.keep)
 	}
 	return fbs

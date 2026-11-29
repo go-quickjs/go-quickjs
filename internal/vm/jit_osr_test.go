@@ -105,7 +105,7 @@ func TestJITOSRCodeApart(t *testing.T) {
 	if oe == nil || oe.code == nil || !oe.isLoop(pc) || r.jit.osrLearned == 0 {
 		t.Fatalf("the frame did not go on in code of its own: %+v", oe)
 	}
-	if oe.osrOf != re || oe.life != life {
+	if !oe.keptLoopCode() || r.jit.regFunction(oe) != re || oe.life != life {
 		t.Fatalf("not the function's: %+v", oe)
 	}
 	if slices.Contains(life.resumed, uint32(pc)) {
@@ -526,8 +526,8 @@ func TestJITOSRInTheBackground(t *testing.T) {
 	// The first long call's frame waited at the loop: its code was
 	// compiled for it, in the background.
 	oe := re.osrFor(pc)
-	if oe == nil || oe.code == nil || !oe.isLoop(pc) || r.jit.osrLearned == 0 || re.osrJob != nil {
-		t.Fatalf("the frame did not go on in code of its own: %+v, %d learned, pending %v", oe, r.jit.osrLearned, re.osrJob != nil)
+	if oe == nil || oe.code == nil || !oe.isLoop(pc) || r.jit.osrLearned == 0 || re.life.osrJob != nil {
+		t.Fatalf("the frame did not go on in code of its own: %+v, %d learned, pending %v", oe, r.jit.osrLearned, re.life.osrJob != nil)
 	}
 	submitted, entries := r.jit.bgSubmitted, r.JITStats().SSAEntries
 	jitCallForTest(t, r, rounds[len(rounds)-1], 200000)
@@ -650,22 +650,29 @@ func TestJITOSRTellsTheFunction(t *testing.T) {
 	life.polyReopt = false
 }
 
-// The function's code compiled again, the code kept for its loops goes: it
-// is out of date, and holds a compile's bytes for frames that may not come
-// back. A frame that stays in a loop then learns it afresh. Not while a
-// run is in it, which goes on there and lets it go when it ends.
+// The function's code compiled again for what it learned since its code
+// for its loops was compiled, that code goes: it is out of date, and holds
+// a compile's bytes for frames that may not come back. A frame that stays
+// in a loop then learns it afresh. Not while a run is in it, which goes on
+// there and lets it go when it ends. (Code for a loop built from all the
+// function learned stays its function's: TestJITOSRCodeOutlivesLearnedReopt.)
 func TestJITOSRGoesWithTheCode(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r := jitAgreesForTestWith(t, jitStressConfig{primLeave: true}, osrSetup, osrRounds("sum", "")...)
-	_, re := jitNamedForTest(r, "sum")
+	life, re := jitNamedForTest(r, "sum")
 	if re == nil || osrOne(re) == nil {
 		t.Fatalf("no code kept for the loop: %+v", re)
 	}
 	oe, s := osrOne(re), r.jit
 	cl := jitGlobalClosure(r, "sum")
+	// Learned since the code for the loop was compiled: a call not to
+	// inline, at no call there is, which changes no code; its bytes
+	// counted in the function's state.
+	life.notInline = append(life.notInline, -1)
+	s.regAccount(life)
 	held := s.regHeld
 
 	// A run in it.
@@ -759,10 +766,10 @@ func TestJITOSRCounted(t *testing.T) {
 // osrOne is the code kept beside e for on-stack replacement last, nil for
 // none.
 func osrOne(e *jitRegEntry) *jitRegEntry {
-	if len(e.osr) == 0 {
+	if len(e.loopCodes()) == 0 {
 		return nil
 	}
-	return e.osr[len(e.osr)-1]
+	return e.loopCodes()[len(e.loopCodes())-1]
 }
 
 // The function's code and its code for on-stack replacement are compiled
@@ -860,7 +867,7 @@ func TestJITOSRUnderStress(t *testing.T) {
 				return
 			}
 			for _, name := range []string{"once", "throws", "nested", "again", "carried"} {
-				if e := regEntryNamedForTest(r, name); e == nil || !slices.ContainsFunc(e.osr, func(o *jitRegEntry) bool { return o.code != nil }) {
+				if e := regEntryNamedForTest(r, name); e == nil || !slices.ContainsFunc(e.loopCodes(), func(o *jitRegEntry) bool { return o.code != nil }) {
 					t.Errorf("%s: no code compiled for its loop: %+v", name, e)
 				}
 			}
@@ -920,7 +927,7 @@ func TestJITOSRBesideHeldWhileAsked(t *testing.T) {
 			s, held := r.jit, 0
 			for _, x := range s.regCache {
 				held += x.bytes
-				for _, o := range x.osr {
+				for _, o := range x.loopCodes() {
 					held += o.bytes
 				}
 			}

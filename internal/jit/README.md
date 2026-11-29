@@ -1210,12 +1210,13 @@ of a function deoptimized since it was prepared is thrown away at the install
 call still runs (`jitRegEntry`'s `levels`), that code asked to be compiled
 again. Code for a frame waiting at a loop whose entry escape analysis
 dropped (`jitRegLoopCode`) is compiled in the background
-too, as V8's OSR compiles are concurrent: the job (`osrAt`) waits beside the
-function's code it was asked for (`jitRegEntry`'s `osrJob`), the frame goes
-on in the interpreter meanwhile, and the install keeps the code beside that
-code (`regKeepOSR`) -- or throws it away where the function deoptimized or
-its code was compiled again or let go of since, its loops then the new
-code's to learn of. Top-level code is compiled on the spot.
+too, as V8's OSR compiles are concurrent: the job (`osrAt`) is the
+function's (`jitEntry`'s `osrJob`), the frame goes on in the interpreter
+meanwhile, and the install keeps the code as the function's
+(`regKeepOSR`) -- or throws it away where the function deoptimized, its
+code was let go of, or its code was compiled since from more than the job
+learned (`jitRegEntry`'s `learned`), its loops then that code's to learn
+of. Top-level code is compiled on the spot.
 
 While a function's compile waits, its budget begins anew (`jitRegHot`), as
 V8 begins a function's interrupt budget anew while its compile is under way:
@@ -1448,10 +1449,27 @@ merges at the header but the entry and the loop's back edges. Its entry
 (`ssa.Entry`'s `OSR`) is by the instruction the header's register pc
 lowers to first (`p.At`), the registers live there loaded from the window,
 and escape analysis keeps it, the objects the loop carries made there. It
-is kept beside the function's code, one for each loop a frame waited at
-(`jitRegEntry`'s `osr`, each with its header, `osrAt`, and `osrOf` the code
-it was compiled beside; `osrFor`), and goes with that code (`dropReg`,
-`regDropOSR`). A frame comes to it (`jitRegLoopCode`):
+is the function's, one for each loop a frame waited at, by its header
+(`jitEntry`'s `osr`, each with its header, `osrAt`; `osrFor`), as V8 keeps
+a function's code for on-stack replacement in its feedback vector's slot
+of the loop (`FeedbackVector::SetOptimizedOsrCode`), whatever code of its
+own the function is given. The function's code installed -- compiled for
+the first time, again for what it learned, or after a deoptimization --
+lets go of the code for its loops built from less than it learned at its
+exits (`jitRegEntry`'s `learned`, `jitLearnedCount` when it was compiled;
+`regOSRAtInstall`), which would leave where the new code does not, and of
+the refusals, asked again of the new code; the rest stays, and a frame at
+its loop goes on in it from the new code. Code for a loop built from all
+the function's code was had been compiled again, the same, once that
+code's install let it go: NavierStokes' reset, its loop's code compiled,
+then its function's for what both had learned, then its loop's again --
+15 compiles in a run of the V8 suite and Octane. The function's code let
+go of with nothing in its place -- flushed, parked, made room for -- takes
+it along (`dropReg`, `regParkEntry`, `regDropOSR`). Its bytes are counted
+once, as the function's (`regHeld`), and an install counts as given back
+those of what it lets go of (`regReplaced`); the cache's walk marks its
+feedback through the function's state. A frame comes to it
+(`jitRegLoopCode`):
 
 - at the check made due at once for a frame the code left to the
   interpreter in a loop (`jitRegLeaveTo`): compiled at once if it is not
@@ -1519,9 +1537,9 @@ the return of a call it had Go make, the frame had no entry to go on at --
 the function's code has none in its loops, nor its own after a call of Go
 it had not gone on past -- and its function was compiled again and the
 frame finished in the interpreter: NavierStokes' project at its call of
-lin_solve, in 19 of 20 first runs in the background, and reset, in code
-for its loop beside its function's code, which was compiled again for
-what it learned. In the
+lin_solve, in 19 of 20 first runs in the background, and reset, in its
+function's code for its loop when its function's code was compiled again
+for what it learned since. In the
 background, code for a frame's loop alone is code for a loop, as the
 job kept beside a function's is: urgent in the workers' queue, never taken
 back onto the runtime's goroutine; while it is queued or under way the
@@ -1556,22 +1574,31 @@ of Typescript's 63. A test whose one invocation's loop is to run natively
 in the function's code makes both at the first check still (the VM's
 `jitTestConfig.osrAtCompile`).
 
-Compiled in the background, the job (`osrAt`) waits beside the function's
-code, and the frame goes on in the interpreter until its install keeps it
+Compiled in the background, the job (`osrAt`) is the function's, and the
+frame goes on in the interpreter until its install keeps it
 (`regKeepOSR`). A refusal is kept too, so that the loop asks no more until
-the function's code is compiled again. A run in it stays in it at its exits
-while the function's code is the one it was compiled beside; what it learns
-is the function's (`jitLearned`), and once that is due the function's code
-is compiled again for it, the frame going on from there in the interpreter
-and at its loop in code for it compiled anew.
+the function's code is installed again. A run in it stays in it at its
+exits while the function keeps it (`jitRegReplacedBy`); what it learns is
+the function's (`jitLearned`), and once that is due the function's code is
+compiled again for it, the frame going on from there in the interpreter
+and at its loop in code for it compiled anew, the old one built from less
+than the new code learned.
 
 The two codes are one speculation, compiled from one feedback: the code for
-a loop fails where its function's code, compiled before it, would. So a
-deoptimization of the code for a loop invalidates the function's code too
-(`jitRegInvalidate`), and the function's code compiled next has what the
-failure taught -- kept, the function's code had failed at the same site at
-its next call, two deoptimizations, and two compiles, for each change of
-feedback. A frame still running the other code may fail there all the
+a loop fails where its function's code, compiled from no more learning
+(`learned`), would. So a deoptimization of the code for a loop invalidates
+the function's code too (`jitRegInvalidate`), and the function's code
+compiled next has what the failure taught -- kept, the function's code had
+failed at the same site at its next call, two deoptimizations, and two
+compiles, for each change of feedback. A deoptimization of the function's
+code inside one of its loops -- its exit's register pc, or the call an
+inlined callee's is inlined at, from the loop's header to one of its back
+edges (`regLoopHolds`) -- invalidates the code for that loop compiled from
+no more learning, as V8's deoptimizer marks the code for on-stack
+replacement of each loop that holds the exit
+(`DeoptAllOsrLoopsContainingDeoptExit`, runtime-compiler.cc 352-397); the
+code for its other loops stays, entered while the function warms up
+again. A frame still running the other code may fail there all the
 same, as a frame in the function's code fails where the code for its loop
 already did: a deoptimization of code compiled no later than the site's
 last one counted teaches nothing more (`jitSiteDeopt`'s `mark`,
@@ -1685,7 +1712,7 @@ before (`ResumeFeedback`, `Func.Unresumed`): until then the PC has no
 entry, and where Go goes on there the function is compiled again with one
 (the VM's `jitRegResumeSeen`). Inside a loop that has code of its own,
 valid -- the code the frame was in, compiled for a frame at that loop, or
-the code kept beside the function's for it -- the frame goes on in that
+the function's code for that loop -- the frame goes on in that
 code where it has the entry; where the exit taught nothing and Go has not
 gone on there before, the entry is learned for the next compile and the
 frame goes on in the interpreter to the loop's back edge, whose check

@@ -220,7 +220,7 @@ func TestJITOneMissNoEntry(t *testing.T) {
 	if pcs, _ := jitEntryPCsOfForTest(cv, cl); !slices.Equal(pcs, []int{0}) {
 		t.Fatalf("entries at %v; want its start, [0]", pcs)
 	}
-	for _, o := range cv.reg.osr {
+	for _, o := range cv.reg.loopCodes() {
 		if o.code == nil {
 			continue
 		}

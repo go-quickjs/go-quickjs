@@ -202,7 +202,7 @@ func TestJITFrameOnlyCallerInvalidated(t *testing.T) {
 			if ne := jitRegEntryNamedForTest(r, "project"); ne == nil || ne == zapped || ne.frameOnly {
 				t.Errorf("project's code in the cache: %+v, want the function's, installed by the inner call", ne)
 			}
-			r.jitRegInvalidate(jitGlobalClosure(r, "project"), zapped, "test", jitTierSite{nil, -1})
+			r.jitRegInvalidate(jitGlobalClosure(r, "project"), zapped, "test", jitTierSite{nil, -1, -1})
 		})
 		if zapped == nil {
 			t.Fatal("zap never ran")

@@ -233,7 +233,7 @@ func (r *Runtime) jitRegLoopLeft(f *frame, c *regCode, e *jitRegEntry, wb int, c
 		e.life.ssaStats.guards++
 		// A check of the loop's: at its site's top, Go's call (ForEach).
 		r.jitRegSiteDeopted(f, c, e, wb, exitPC, jitSiteGuard)
-		r.jitRegInvalidate(f.cl, e, "loop", jitTierSite{nil, exitPC})
+		r.jitRegInvalidate(f.cl, e, "loop", jitTierSite{nil, exitPC, exitPC})
 	case abi.ExitPoll:
 		s.budgets++
 		r.backEdges = s.backEdgeBudget()

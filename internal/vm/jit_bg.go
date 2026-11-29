@@ -29,7 +29,7 @@ import (
 // running, valid, called by its native callers, as V8's does; a compile of
 // a function deoptimized since is thrown away (jitRegJob's deopts). Code
 // for a frame waiting at a loop (jitRegLoopCode) is compiled so too, and
-// kept beside the function's code at its install (jitRegInstall's osrAt).
+// kept as the function's at its install (jitRegInstall's osrAt).
 // A build that asked what the snapshot was not asked (a miss), or whose
 // questions took back what they cannot, is built on the runtime's
 // goroutine at the install instead.
@@ -57,12 +57,11 @@ type jitRegJob struct {
 	asks   uint32
 	// frameAt is the loop's header a frame waits at for the compile
 	// (jitRegFrameAt), whose entry escape analysis keeps. osrAt, where not
-	// 0, is that header for code kept for a loop (jitRegLoopCode), to be
-	// kept beside osrBeside, the function's code it was asked beside,
-	// if that is still the function's at the install (jitRegInstall).
-	frameAt   int
-	osrAt     int
-	osrBeside *jitRegEntry
+	// 0, is that header for code kept for a loop (jitRegLoopCode), the
+	// function's at the install if it was built from no less learning
+	// than the function's code then (jitRegInstall).
+	frameAt int
+	osrAt   int
 	// miss has the worker leave the build as a miss (QJS_JIT_STRESS's
 	// miss), built on the runtime's goroutine at the install.
 	miss bool
@@ -223,10 +222,10 @@ func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 	j.done = make(chan struct{})
 	s.regJobs = append(s.regJobs, j)
 	if j.osrAt != 0 {
-		// Code for a loop, which the function's code it is asked beside
-		// waits for: its frames waiting at the loop go on in the
-		// interpreter meanwhile (jitRegLoopCode).
-		j.osrBeside.osrJob = j
+		// Code for a loop, which the function waits for: its frames
+		// waiting at the loop go on in the interpreter meanwhile
+		// (jitRegLoopCode).
+		j.e.life.osrJob = j
 	} else {
 		if s.regPendingJobs == nil {
 			s.regPendingJobs = map[jitKey]*jitRegJob{}
@@ -264,8 +263,9 @@ func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 func (j *jitRegJob) waitedWork() int64 { return j.waited.Load() }
 
 // urgent reports whether j is code for a loop, a frame waiting at it in
-// the interpreter (jitTask): kept beside the function's code, or the
-// function's built for that loop's frames alone (jitRegEntry's frameOnly).
+// the interpreter (jitTask): the function's code for that loop (jitEntry's
+// osr), or its code built for that loop's frames alone (jitRegEntry's
+// frameOnly).
 func (j *jitRegJob) urgent() bool { return j.osrAt != 0 || j.e.frameOnly }
 
 // jitRegWaited counts work, the work of a sample of cl's function, toward
@@ -476,8 +476,8 @@ const jitTakeBackAsks = 2
 // compile on the spot would be: it reports whether it took it. A worker
 // that comes to it after leaves it (run). Not under QJS_JIT_STRESS's
 // background, whose installs come at the checks it says, nor for code for
-// a loop -- kept beside the function's (jitRegLoopCode), or the function's
-// for that loop's frames alone (jitRegEntry's frameOnly) -- whose frame
+// a loop -- the function's for that loop (jitRegLoopCode), or its code for
+// that loop's frames alone (jitRegEntry's frameOnly) -- whose frame
 // goes on in the interpreter.
 func (r *Runtime) jitRegTakeBack(j *jitRegJob) bool {
 	if j.osrAt != 0 || j.e.frameOnly || r.jitScheduled() || !j.state.CompareAndSwap(jitJobQueued, jitJobTaken) {
@@ -621,8 +621,8 @@ func (s *jitState) jitRegAbandonJobs() {
 		if cc := j.cl.closureCode; cc != nil {
 			cc.jitEnters = cc.jitReg != nil
 		}
-		if b := j.osrBeside; b != nil && b.osrJob == j {
-			b.osrJob = nil
+		if l := j.e.life; j.osrAt != 0 && l.osrJob == j {
+			l.osrJob = nil
 		}
 		for {
 			st := j.state.Load()
@@ -700,13 +700,14 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 	}
 	old := s.regCache[j.key]
 	if j.osrAt != 0 {
-		if b := j.osrBeside; b.osrJob == j {
-			b.osrJob = nil
+		if l := e.life; l.osrJob == j {
+			l.osrJob = nil
 		}
-		if j.key.gone() || e.life.deopts != j.deopts || old != j.osrBeside || old.invalid || old.code == nil || old.dropped {
-			// Gone; deoptimized since; or the code it was asked beside
-			// compiled again, invalid or let go of: frames in the
-			// function's loops are the new code's to learn of.
+		if j.key.gone() || e.life.deopts != j.deopts || old == nil || old.invalid || old.code == nil || old.dropped || e.learned < old.learned {
+			// Gone; deoptimized since; the function's code invalid or let
+			// go of; or compiled since from more than this learned:
+			// frames in the function's loops are that code's to learn
+			// of.
 			s.bgDiscarded++
 			return
 		}
@@ -785,10 +786,10 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 	}
 	if j.osrAt != 0 {
 		if e.code != nil {
-			// Kept beside the function's code, which a frame waiting at
-			// the loop goes on in at its next check (jitRegLoopCode); a
-			// refusal keeps nothing, as on the spot.
-			s.regKeepOSR(old, e)
+			// The function's, which a frame waiting at the loop goes on
+			// in at its next check (jitRegLoopCode); a refusal keeps
+			// nothing, as on the spot.
+			s.regKeepOSR(e)
 		}
 		return
 	}

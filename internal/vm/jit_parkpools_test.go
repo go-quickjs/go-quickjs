@@ -115,7 +115,7 @@ var jitParkPoolOrders = []jitParkPoolOrder{
 // which it would fill again from a source parking cleared.
 func jitParkPoolsHeld(s *jitState) error {
 	for key, e := range s.regCache {
-		for _, x := range append([]*jitRegEntry{e}, e.osr...) {
+		for _, x := range append([]*jitRegEntry{e}, e.loopCodes()...) {
 			if x.keep == nil {
 				continue
 			}
@@ -332,7 +332,7 @@ func TestJITParkedPoolRefillLeftToGo(t *testing.T) {
 					jitParkPlansOnce.Do(jitParkPlansMake)
 					p := &jitParked{s: s, own: true}
 					var pools []*abi.ObjectPool
-					for _, x := range append([]*jitRegEntry{e}, e.osr...) {
+					for _, x := range append([]*jitRegEntry{e}, e.loopCodes()...) {
 						if x.keep != nil {
 							pools = append(pools, x.keep.pools...)
 						}

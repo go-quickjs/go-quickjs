@@ -77,7 +77,7 @@ func codeStays(t *testing.T, stress jitStressConfig, hook func(r *Runtime, b int
 // first, or nil; osr says whether it is to be code kept for a loop.
 func codeStaysRun(r *Runtime, name string, osr bool) *jitRegEntry {
 	for i := range r.jit.regRuns {
-		if e := r.jit.regRuns[i].e; e != nil && e.key.Value().Name == name && (e.osrOf != nil) == osr {
+		if e := r.jit.regRuns[i].e; e != nil && e.key.Value().Name == name && (e.osrAt != 0) == osr {
 			return e
 		}
 	}
@@ -99,7 +99,13 @@ func codeStaysReplace(t *testing.T, r *Runtime, name string, osr bool, setEpoch 
 		return nil, 0, 0
 	}
 	cl := jitGlobalClosure(r, name)
-	fe := old.function()
+	fe := r.jit.regFunction(old)
+	if osr {
+		// Learned since the code for the loop was compiled, which the
+		// install of the function's code compiled again lets go of
+		// (regOSRAtInstall): a call not to inline, at no call there is.
+		fe.life.notInline = append(fe.life.notInline, -1)
+	}
 	r.jitRegReopt(cl, fe)
 	ne := r.jitRegReoptimize(cl, cl.reg, fe, -1)
 	if ne == nil || ne == fe || ne.code == nil || jitRegEntryNamedForTest(r, name) != ne {
@@ -178,8 +184,8 @@ func TestJITReplacedCodeEnteredAtALoop(t *testing.T) {
 			t.Errorf("%d runs finished in the interpreter after the replacement: want none", n)
 		}
 		ne := jitRegEntryNamedForTest(r, "work")
-		if len(ne.osr) != 1 || ne.osr[0].code == nil {
-			t.Errorf("the new code's code for the loop: %+v, want it compiled", ne.osr)
+		if len(ne.loopCodes()) != 1 || ne.loopCodes()[0].code == nil {
+			t.Errorf("the new code's code for the loop: %+v, want it compiled", ne.loopCodes())
 		}
 		if old.code != nil || len(s.regRetired) != 0 {
 			t.Errorf("the replaced code open %v, %d codes retired, after the frame left it", old.code != nil, len(s.regRetired))
@@ -187,11 +193,11 @@ func TestJITReplacedCodeEnteredAtALoop(t *testing.T) {
 	})
 }
 
-// A frame running in the code kept for its loop beside its function's code
-// goes on in it when the function's code is compiled again during a call
-// the loop makes -- the code for the loop goes with the code it was kept
-// beside, and is kept open for the frame until it leaves. The frame had
-// left at the call's return: NavierStokes' reset, its function's code
+// A frame running in its function's code for its loop goes on in it when
+// the function's code is compiled again, for what it learned since that
+// code was, during a call the loop makes -- the code for the loop goes at
+// the install, and is kept open for the frame until it leaves. The frame
+// had left at the call's return: NavierStokes' reset, its function's code
 // compiled again for what it learned.
 func TestJITReplacedLoopCodeStays(t *testing.T) {
 	frameStaysModes(t, func(t *testing.T) {

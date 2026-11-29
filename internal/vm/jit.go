@@ -853,6 +853,19 @@ func (r *Runtime) jitRegKeyOf(cl *closure) jitKey {
 }
 
 type jitEntry struct {
+	// osr is the code compiled for frames waiting at the function's loops
+	// (jitRegLoopCode), each for the loop whose header is its osrAt, or a
+	// refusal there: the function's, as V8 keeps a function's code for
+	// on-stack replacement in its feedback vector's slot of the loop,
+	// whatever code of its own the function has. It goes at its own
+	// deoptimization, at one of the function's code inside its loop, at
+	// the install of function code built from more learning than it was
+	// (jitRegCached), and with the function's code when that is let go of
+	// (regDropOSR). osrJob is such code's compile in the background,
+	// which the frames waiting at the loop wait out in the interpreter
+	// until it is installed (jitRegInstall).
+	osr    []*jitRegEntry
+	osrJob *jitRegJob
 	// ssaSerial counts the code's compiles: which code a site's
 	// deoptimization was in (jitPolySite's missed).
 	ssaSerial uint32

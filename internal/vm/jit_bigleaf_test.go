@@ -339,7 +339,7 @@ func TestJITBigLeaf(t *testing.T) {
 			t.Fatalf("%s has no code", name)
 		}
 		off := false
-		for _, c := range append([]*jitRegEntry{e}, e.osr...) {
+		for _, c := range append([]*jitRegEntry{e}, e.loopCodes()...) {
 			if c.code == nil {
 				continue
 			}

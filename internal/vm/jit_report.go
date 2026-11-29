@@ -391,6 +391,10 @@ func (r *Runtime) jitTierInvalidated(h func(JITTierEvent), cl *closure, c *regCo
 type jitTierSite struct {
 	cl *closure
 	pc int
+	// root is the register pc of the code's own function the exit left
+	// at: pc, or, for an inlined callee's site, the call it is inlined
+	// at; -1 where it is not known.
+	root int
 }
 
 // jitSiteClass is what a property site was when its code was compiled,

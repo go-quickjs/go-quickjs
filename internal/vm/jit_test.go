@@ -2086,7 +2086,7 @@ func TestJITArenaMappings(t *testing.T) {
 			fns++
 			codes = append(codes, e.code)
 		}
-		for _, o := range e.osr {
+		for _, o := range e.loopCodes() {
 			if o.code != nil {
 				codes = append(codes, o.code)
 			}

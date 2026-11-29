@@ -132,7 +132,7 @@ func TestJITRegReoptimizeRoom(t *testing.T) {
 	if !jitCompiles(cl.fn, r.jitBudget()) {
 		t.Fatalf("a budget of %d admits no compile of %d bytes (jitCompiles): tests nothing", r.jitBudget(), jitCompileBytes(cl.fn))
 	}
-	r.jitRegInvalidate(cl, old, "test", jitTierSite{nil, -1})
+	r.jitRegInvalidate(cl, old, "test", jitTierSite{nil, -1, -1})
 	refused, life := s.refusedRoom, old.life
 	ne := r.jitRegCompileFor(cl, cl.reg, key, false)
 	if ne == nil || ne.code == nil {

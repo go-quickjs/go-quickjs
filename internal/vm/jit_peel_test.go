@@ -53,7 +53,7 @@ func TestJITOSRNestLeavesAtTheOuterHeader(t *testing.T) {
 		t.Fatal("nest has no code")
 	}
 	var at []int
-	for _, o := range e.osr {
+	for _, o := range e.loopCodes() {
 		if o.code != nil {
 			at = append(at, o.osrAt)
 		}
@@ -224,7 +224,7 @@ func TestJITOSRIntoAPeeledLoop(t *testing.T) {
 	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, `long(nums, 2, 300000)`, `long(nums, 3, 2)`, `long(nums, 3, 100)`,
 		`long(nums, 'k', 5)`, `long(nums, 2, 300000)`)
 	e := regEntryNamedForTest(r, "long")
-	if e == nil || !slices.ContainsFunc(e.osr, func(o *jitRegEntry) bool { return o.code != nil }) {
+	if e == nil || !slices.ContainsFunc(e.loopCodes(), func(o *jitRegEntry) bool { return o.code != nil }) {
 		t.Fatalf("long: no code compiled for its loop: %+v", e)
 	}
 }
