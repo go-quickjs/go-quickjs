@@ -210,10 +210,20 @@ func TestJITSnapshotAsksEveryPCMethod(t *testing.T) {
 // and the interpreter running it: 9,000 calls on the spot, up to 54,000 in
 // the background.
 //
+// Here most of forEach's calls are of a built-in, Object.keys, which its
+// code calls through Go at every element, a turn of its loop between two
+// such calls, while the arrows sum, xor and count pass it, which it calls
+// natively, met in the first turns of each round and seldom after: judged
+// by its calls of Go alone, it is found not to pay at once, on the spot as
+// in the background, and its native callers call it through Go. Before,
+// with every turn of the round calling each arrow, its calls of Go were
+// too few against its native work for the judgment to come on the spot,
+// and the test passed there without the fix.
+//
 // The calls counted are those native code makes of forEach while it may
 // call forEach's code natively (jitCalleeWindow): forEach's code placed and
-// valid, and a code that calls it -- sum's, xor's, count's or round's,
-// which may inline them -- placed while forEach had valid code. A caller
+// valid, and a code that calls it -- sum's, xor's, count's, keys's or
+// round's, which may inline them -- placed while forEach had valid code. A caller
 // compiled before forEach had code calls it through Go until it is
 // compiled again for what it learned, which compiling in the background
 // waits in the shared workers' queue. So the rounds go on, each with
@@ -231,7 +241,7 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 		class Vec {
 			constructor() { this.s = []; this.n = 0 }
 			push(x) { this.s[this.n++] = x }
-			forEach(fn) { for (let i = 0; i < this.n; i++) fn(this.s[i]) }
+			forEach(fn) { const s = this.s, n = this.n; for (let i = 0; i < n; i++) fn(s[i]) }
 		}
 		function make(k) {
 			const v = new Vec()
@@ -245,10 +255,11 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 		function sum(v, k) { let s = 0; v.forEach((o) => { s += o.m() + k }); return s }
 		function xor(v) { let s = 0; v.forEach((o) => { s ^= o.a }); return s }
 		function count(v) { let s = 0; v.forEach((o) => { if (o.m() > 2) s++ }); return s }
+		function keys(v) { v.forEach(Object.keys); return 1 }
 		function round(k) {
 			const v = make(k)
 			let total = 0
-			for (let r = 0; r < ` + fmt.Sprint(turns) + `; r++) total += sum(v, r) + xor(v) + count(v)
+			for (let r = 0; r < ` + fmt.Sprint(turns) + `; r++) total += keys(v) + (r < 2000 || r % 64 === 0 ? sum(v, r) + xor(v) + count(v) : 0)
 			return total
 		}`
 	// A caller learns forEach's code once it has spent the learning's
@@ -260,7 +271,7 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 		t.Run(fmt.Sprintf("background=%v", background), func(t *testing.T) {
 			t.Parallel()
 			var r *Runtime
-			w := jitCalleeWindow{callee: "forEach", callers: []string{"sum", "xor", "count", "round"},
+			w := jitCalleeWindow{callee: "forEach", callers: []string{"sum", "xor", "count", "keys", "round"},
 				calls: func() uint64 { return r.RegNativeStats().GoCallOps["call_method_w->function with code"] }}
 			jitTestSwitch(t, func(c *jitTestConfig) { c.tierHook = w.note })
 			r = newTestRuntime(t, Config{JIT: true})
@@ -293,10 +304,12 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 				}
 				k++
 			}
-			// Before, 820 on the spot and 1,025 in the background: the
-			// retry after a judgment (jitNativeRetry).
+			// Judged by its calls of Go alone, some 91,000 on the spot and
+			// 91,000 to 114,000 in the background: forEach called through Go
+			// at nearly every call, its retries (jitNativeRetry) judged at
+			// once again.
 			if n := w.counted() - before; n > 100 {
-				t.Errorf("forEach called through Go %d times of %d while a native caller's code could call its code, %d in all", n, 8*3*turns, w.calls())
+				t.Errorf("forEach called through Go %d times of %d while a native caller's code could call its code, %d in all", n, 8*turns, w.calls())
 			}
 		})
 	}
