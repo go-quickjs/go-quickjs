@@ -2176,7 +2176,47 @@ compile headroom.
   is left is branches' conditions, in blocks that do not dominate the
   exits, or in loops that call), the others level; code bytes level,
   spills +9 on Box2D, +27 on zlib, +22 on Mandreel; `TestJITCompileWork`
-  within its record. Not yet timed. Projected
+  within its record.
+  Timed together, the commit for a loop's nest, peeling and `licm` on top
+  of W3's facts (Ryzen 5 3600, `placements -k 4 -jit`, on the spot and in
+  the background):
+  - The gate's five: NavierStokes -7.0% and -6.0%, Crypto -2.5% and
+    -3.6%, DeltaBlue +3.9% in the background (its peel waits on reads
+    through prototypes), the rest within 1%; the total -2.7% both ways.
+  - Octane: zlib +2.4% (+2.2% in the background), Box2D +1.8% (+1.1%),
+    Typescript +1.8%, PdfJS +0.7%, Gameboy and Mandreel level.
+  - First runs on the spot, median of 20: DeltaBlue +14.3%, NavierStokes
+    +11.4%, Box2D +8.8%, PdfJS +4.4%, zlib +3.3%, Crypto +2.3%, Richards
+    -5.3%. In the background, within 3%.
+  - Compile work, `-jitcompile 10`, the phases following the values:
+    Box2D +19.4% (liveness +34%), PdfJS +14.8%, Mandreel +7.4%, Gameboy
+    +7.2%, Typescript +6.4%, zlib +5.5%. Box2D and PdfJS are past the
+    projection's +3 to 8%.
+
+  What the steady-state costs are, counted from the interpreter's turns
+  per loop and the listings block by block:
+  - zlib's and Box2D's hot loops run the same code each turn as before,
+    with spills equal or fewer and headers aligned as before, and each
+    copy runs once an entry.
+  - Box2D's main loop, 15% of its work at 1.98 turns an entry, runs 9%
+    fewer instructions an entry (spill loads 36 to 13 a turn).
+  - What grows is the hot code: zlib 33.7 to 35.6 KB, Box2D 114.9 to
+    125.6 KB, while the bytes executed are level and 2.7% fewer. A loop
+    of about two turns an entry runs both its copy and its body. Maglev
+    peels such loops too: its test reads no feedback, the loop being
+    innermost, not resumable, not empty and under the bounds alone.
+  - Box2D's live sets +38.9%: the copies' own blocks +46.5 points, the
+    loops' and the code after them -16.3 (guards and loads no longer
+    redone), values a copy made live outside it +8.7 (guard results and
+    loads, none a comparison).
+  - No peeled loop holds another loop, of its own code or an inlined
+    callee's: 0 of Box2D's 54 peels and 0 of PdfJS's 171. So a rule of
+    innermost loops alone, in TurboFan's sense, changes nothing there.
+
+  The compile cost is accepted for now by the maintainer, re-timed at
+  integration, reviewed at the stage's end. W2 stays as it is, is timed
+  again on top of W3's extensions at integration, and is reviewed with P1
+  and W3 at the stage's end. Projected
   for the stage: the composite +5 / +8 / +11%, which W2 and W3 are to
   make.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
