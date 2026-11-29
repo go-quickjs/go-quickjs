@@ -58,7 +58,11 @@ func jitParkRuntime(t *testing.T, bg bool) (*Runtime, func(uint64)) {
 		if err != nil || v.Number() != jitParkWant {
 			t.Fatalf("round %d: %v, %v", i, v, err)
 		}
-		r.jitDrain()
+		// Each compile handed over to the background done and installed
+		// before the next round, as a compile on the spot is: the rounds
+		// take a few milliseconds, which a worker may not be given -- at
+		// GOMAXPROCS=1 it never ran, and f had no code.
+		jitParkPoolsSettle(t, r)
 	}
 	fl := jitGlobalClosure(r, "f")
 	if e := r.jit.regCache[r.jitRegKeyOf(fl)]; e == nil || e.code == nil || len(e.life.nativeCalls) == 0 {
@@ -122,7 +126,9 @@ func TestJITParkedCodeLetsGoOfDeadObjects(t *testing.T) {
 					if err != nil || v.Number() != jitParkWant {
 						t.Fatalf("after the park, round %d: %v, %v", i, v, err)
 					}
-					r.jitDrain()
+					// f's compile again, in the background, done and
+					// installed before the next round (jitParkRuntime).
+					jitParkPoolsSettle(t, r)
 				}
 				if r.jit.regParked[key] != nil || e.code != nil || e.parked != nil {
 					t.Fatalf("f's parked code, whose target died, was not let go of: %+v", e)
