@@ -2365,7 +2365,17 @@ and 2.
   RayTrace's compile order and testIntersection's inlining counted
   against V8's `--trace-opt` and `--trace-turbo-inlining`, with Maglev
   and without.
-- **Status:** not started.
+- **Status:** not started. Carried to it from stage 4's follow-ups: the
+  judgment of a stretch entered from the interpreter prices the
+  crossing between the interpreter and native code; crediting a
+  stretch's native calls by a count on the call path cost 1 to 5% in
+  steady state (Are We Fast Yet's DeltaBlue and Richards, the V8
+  suite's Richards) and made Box2D and Typescript compile more, for
+  0.9% of CD's callback's entries, so it waits for this tier, which
+  removes the crossing it prices. The callbacks' and `async_await`'s
+  first rounds (7 to 17% slower on their first round only) and the
+  extra interpreter check before a loop's OSR code are this tier's
+  too.
 
 ### Stage 6: the call path
 
@@ -2391,7 +2401,22 @@ frame record.
 - **Takes up:** performance-plan.md's "A construction Go makes from native
   code" and the fixed registers for `abi.GoStub`'s operands, under "Calls
   of Go".
-- **Status:** not started.
+- **Status:** not started. Its first step, separable on today's
+  generic call: a call site that learned no target compiled as the
+  generic call through the callee's link (calls and method calls;
+  constructions with the native generic construction), Go called only
+  where the link has no code. Then no caller need be compiled again only
+  to call a callee it has learned, as in V8, where new code comes from a
+  deopt or the function's own budget: without those recompiles stage 4's
+  tip makes 34% fewer compiles (11,763 to 7,819 over the five suites),
+  but its target-less sites then make millions of calls of Go to
+  functions with code (Richards 6.6 million method calls, Havlak 1.2
+  million, Json 277 thousand super calls), where with them they make
+  few (Octane 505, Are We Fast Yet 74). The same design replaces the
+  learned recompile's budget, which counts a native callee's own
+  invocations not at all (Are We Fast Yet's Storage: 247 constructions
+  made by Go before its learned compile, against 107 while the callee
+  was judged slow).
 
 ### Stage 7: the object model, dependencies and numbers
 
