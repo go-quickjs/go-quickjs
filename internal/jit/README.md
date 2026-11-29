@@ -2094,6 +2094,18 @@ object's: only a binding's write, a write by a key and a call kill it.
 The cell found again is the one found before -- the global object's
 table moves only in Go -- and its load the value read there before.
 
+**Reads of several shapes.** A read that met objects of several shapes
+(its `Cases`, up to four, each with its index and holders) leaves its
+object known to be of one of them: a fact of the list of cases, as V8's
+load elimination keeps a set of maps for an object. A read of the same
+cases, in the same order, of an object so known finds the cell found
+before, since each shape's case names one, and its load the value read
+there. Each list of cases has two classes of its own -- its objects', its
+cells' -- which the kills of its shapes' and its holders' classes kill,
+and of its cells' classes (`cellClass` of each case's last holder's
+shape, or its own, at its index), interned before the walk with the
+blocks' own kills so that a loop's effects have them.
+
 **Kinds known.** The walk also knows of each value the kinds it may
 still be -- a number, a string, a boolean, undefined, null, a symbol, a
 BigInt, the uninitialized binding, an Array, a typed array, an unmapped

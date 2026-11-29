@@ -100,3 +100,67 @@ func TestFactsHolders(t *testing.T) {
 		c.run(map[*Value]*Value{c.use(2, yArm): x, c.use(2, cellArm): cell, c.use(3, y3): y3, c.use(3, cell3): cell3})
 	})
 }
+
+// A read of several shapes (Cases) makes its object known to be of one of
+// them; a read of the same cases, in the same order, then finds the cell
+// found before, each shape's case naming one, and its load the value read
+// there, until something changes one of those shapes or writes a cell of
+// a case.
+func TestFactsCases(t *testing.T) {
+	read := func(c loadsCase, i int, o *Value, cases ...PropertyCase) (*Value, *Value) {
+		cell := c.prop(i, OpPropCell, Source, o, shape1, 2)
+		cell.IC = &InlineCache{Cases: cases}
+		return cell, c.f.newValue(c.blocks[i], OpLoadCell, Tagged, cell)
+	}
+	two := []PropertyCase{{Shape: shape2, Index: 3}}
+	t.Run("found again", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		cell, x := read(c, 0, o, two...)
+		cell2, y := read(c, 0, o, two...)
+		c.run(map[*Value]*Value{c.use(0, y): x, c.use(0, cell2): cell})
+		if c.f.FactCounts.Cases != 1 {
+			t.Errorf("counts %+v, want one read of several shapes found again", c.f.FactCounts)
+		}
+	})
+	t.Run("a case's cell written", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o, p := c.obj(0), c.obj(0)
+		cell, _ := read(c, 0, o, two...)
+		c.prop(0, OpPropWrite, None, p, shape2, 3, c.box(0, c.num(0)))
+		cell2, y := read(c, 0, o, two...)
+		c.run(map[*Value]*Value{c.use(0, y): y, c.use(0, cell2): cell})
+	})
+	t.Run("a cell of no case written", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o, p := c.obj(0), c.obj(0)
+		_, x := read(c, 0, o, two...)
+		c.prop(0, OpPropWrite, None, p, shape2, 4, c.box(0, c.num(0)))
+		_, y := read(c, 0, o, two...)
+		c.run(map[*Value]*Value{c.use(0, y): x})
+	})
+	t.Run("a transition from a case's shape", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o, p := c.obj(0), c.obj(0)
+		read(c, 0, o, two...)
+		c.add(0, p, shape2, shape3)
+		cell2, y := read(c, 0, o, two...)
+		c.run(map[*Value]*Value{c.use(0, y): y, c.use(0, cell2): cell2})
+	})
+	t.Run("other cases", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		read(c, 0, o, two...)
+		cell2, y := read(c, 0, o, PropertyCase{Shape: shape2, Index: 4})
+		c.run(map[*Value]*Value{c.use(0, y): y, c.use(0, cell2): cell2})
+	})
+	t.Run("a loop that writes a case's cell", func(t *testing.T) {
+		// 0 -> 1 -> 2 -> 1, 1 -> 3.
+		c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{1, 2}, [2]int{2, 1}, [2]int{1, 3})
+		o, p := c.obj(0), c.obj(0)
+		cell, _ := read(c, 0, o, two...)
+		cell2, y := read(c, 2, o, two...)
+		c.prop(2, OpPropWrite, None, p, shape1, 2, c.box(2, c.num(2)))
+		c.run(map[*Value]*Value{c.use(2, y): y, c.use(2, cell2): cell})
+	})
+}

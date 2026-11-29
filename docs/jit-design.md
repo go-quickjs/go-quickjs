@@ -2158,7 +2158,14 @@ compile headroom.
   NavierStokes 7, Box2D 7, Mandreel 4,004, and with them loads found again
   DeltaBlue 4 to 16, RayTrace 60 to 167, NavierStokes 0 to 6, Mandreel 3
   to 3,895, shape checks known RayTrace 176 to 269, DeltaBlue 75 to 81;
-  code 1.7% smaller over the V8 suite, 9.7% on Mandreel.
+  code 1.7% smaller over the V8 suite, 9.7% on Mandreel. Then reads of
+  several shapes: an object known to be of one of a read's cases, a read
+  of the same cases finding the cell and the value again; counted over
+  one run each, Box2D 29 such reads, loads found again 751 to 782, Crypto
+  and RayTrace one each, DeltaBlue none (its EqualityConstraint's second
+  `this.direction`, `Direction` and `FORWARD` are found again already, by
+  shapes and global cells; its second compare is the same `eqtagged`,
+  GVN's).
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

@@ -124,6 +124,7 @@ const (
 	tagIndex
 	tagLengths
 	tagGroup
+	tagPolys
 )
 
 // The kinds of value a tagged word may be, a set of them a uint16: the
@@ -335,13 +336,13 @@ type factWalk struct {
 // nothing, and of them those only a merge's meet knew; and the typeof
 // answers it found known; and the reads its object's prototypes answered
 // (readsHolders) whose object and holders it found known, which check
-// nothing, and those that check them; and the global bindings' cells it
-// found again.
+// nothing, and those that check them; the global bindings' cells it
+// found again; and the reads of several shapes it found again.
 type FactCounts struct {
 	Shapes, Loads, Cells, Stores int
 	Kinds, KindsMet, Types       int
 	Holders, HolderChecks        int
-	Globals                      int
+	Globals, Cases               int
 }
 
 // factScratch is knownFacts' tables, kept in the scratch.
@@ -374,6 +375,15 @@ type factScratch struct {
 	// it.
 	placeOf []int32
 	subst   []*Value
+	// polyOps are the reads of several shapes (readsCases), polys their
+	// lists of cases by number, polyKeys the numbers by a hash of the
+	// list; aliasAt is, by class, one past the index of the first of the
+	// classes its kill kills too (aliases).
+	polyOps  []*Value
+	polys    []polyInfo
+	polyKeys keyTable
+	aliasAt  []int32
+	aliases  []aliasEntry
 	// f is the function walked; slotSeen, the nodes of its states' slots
 	// rewritten (rewriteState), made when one first is; inSlot, find.
 	f        *Func
@@ -491,6 +501,7 @@ func (k *factScratch) intern(key [2]uint64) int32 {
 	k.classes.put(at, key, c)
 	k.versions = append(k.versions, 0)
 	k.stamp = append(k.stamp, 0)
+	k.aliasAt = append(k.aliasAt, 0)
 	return c
 }
 
@@ -715,6 +726,11 @@ func (k *factScratch) bump(c int32) {
 	k.undo = append(k.undo, factUndo{at: c, table: factVersions, old: fact{ver: k.versions[c]}})
 	k.next++
 	k.versions[c] = k.next
+	for a := k.aliasAt[c]; a != 0; a = k.aliases[a-1].next {
+		to := k.aliases[a-1].to
+		k.undo = append(k.undo, factUndo{at: to, table: factVersions, old: fact{ver: k.versions[to]}})
+		k.versions[to] = k.next
+	}
 }
 
 // undoTo puts back every entry changed since the log was mark long.
@@ -745,7 +761,7 @@ func (k *factScratch) undoTo(mark int) {
 
 // found is the fact that an object is of shape, found now.
 func (k *factScratch) found(shape uint64) objFact {
-	c := k.class(shape)
+	c := k.shapeClass(shape)
 	return objFact{shape: shape, cls: c, ver: k.versions[c], mem: k.versions[memoryClass], wide: k.versions[shapesClass]}
 }
 
@@ -925,6 +941,9 @@ func knownFacts(f *Func, dom *domTree) bool {
 			switch v.Op {
 			case OpPropRead, OpPropCell, OpPropWrite, OpElemRead, OpElemCell, OpElemWrite, OpElemStore, OpBigElemWrite, OpLength:
 				places++
+				if readsCases(v) {
+					k.polyOps = append(k.polyOps, v)
+				}
 			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs:
 				guards++
 			}
@@ -946,6 +965,17 @@ func knownFacts(f *Func, dom *domTree) bool {
 	k.versions = append(slices.Grow(k.versions[:0], firstClass+2*places), make([]int32, firstClass)...)
 	k.stamp = append(slices.Grow(k.stamp[:0], firstClass+2*places), make([]int32, firstClass)...)
 	k.next, k.epoch = 0, 0
+	// The reads of several shapes, each list of cases a class of the
+	// objects of one of its shapes, and one of the cells it reads, which
+	// the kills of the classes of its shapes and its cells kill too.
+	k.aliasAt = append(k.aliasAt[:0], make([]int32, firstClass)...)
+	k.aliases, k.polys = k.aliases[:0], k.polys[:0]
+	k.polyKeys.reset(len(k.polyOps))
+	for _, v := range k.polyOps {
+		k.polyOf(v, true)
+	}
+	clear(k.polyOps)
+	k.polyOps = k.polyOps[:0]
 	// What the walk knows of each value's kinds, nothing yet while it
 	// finds the blocks' own kills.
 	sc := f.scr()
@@ -961,6 +991,12 @@ func knownFacts(f *Func, dom *domTree) bool {
 		if k.stamp[c] != k.epoch {
 			k.stamp[c] = k.epoch
 			k.own = append(k.own, c)
+		}
+		for a := k.aliasAt[c]; a != 0; a = k.aliases[a-1].next {
+			if to := k.aliases[a-1].to; k.stamp[to] != k.epoch {
+				k.stamp[to] = k.epoch
+				k.own = append(k.own, to)
+			}
 		}
 	}
 	for _, b := range f.Blocks {
@@ -1204,7 +1240,7 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 				k.seen[e.obj], k.seenAt[e.obj] = ep, int32(len(k.cands))
 				c := factCand{obj: e.obj, not: kindAll, shape: e.shape, alive: e.shape != 0}
 				if e.shape != 0 {
-					c.cls, c.base = k.class(e.shape), k.shapeAt(e.obj) == e.shape
+					c.cls, c.base = k.shapeClass(e.shape), k.shapeAt(e.obj) == e.shape
 				}
 				k.cands = append(k.cands, c)
 			} else if c := &k.cands[k.seenAt[e.obj]]; c.shape != e.shape {
@@ -1461,6 +1497,10 @@ func (k *factScratch) value(v *Value) {
 			k.holderRead(v)
 			return
 		}
+		if readsCases(v) {
+			k.casesRead(v)
+			return
+		}
 	}
 	if !killing(v.Op) {
 		return
@@ -1540,6 +1580,167 @@ func (k *factScratch) property(v *Value) {
 // is what it is known to be of (a fact's shape), and the cells of its
 // table.
 const holderBase = math.MaxInt32
+
+// polyTag marks what the walk knows of an object's shape where it is one
+// of a read's cases' (casesRead), the number of the list of cases below
+// it: no shape's address has the bit.
+const polyTag uint64 = 1 << 63
+
+// polyInfo is a list of a read's cases (readsCases), as a value whose
+// cases they are: its class, of the objects of one of its shapes, and its
+// cells', of the cells it reads.
+type polyInfo struct {
+	rep       *Value
+	cls, cell int32
+}
+
+// aliasEntry is a class a kill of another kills too, and the next of
+// them, one past its index, or 0.
+type aliasEntry struct{ to, next int32 }
+
+// shapeClass is the class of the objects of shape, or of one of a list of
+// cases' shapes (polyTag).
+func (k *factScratch) shapeClass(shape uint64) int32 {
+	if shape&polyTag != 0 {
+		return k.polys[shape&^polyTag].cls
+	}
+	return k.class(shape)
+}
+
+// alias makes a kill of class c kill class to too.
+func (k *factScratch) alias(c, to int32) {
+	k.aliases = append(k.aliases, aliasEntry{to: to, next: k.aliasAt[c]})
+	k.aliasAt[c] = int32(len(k.aliases))
+}
+
+// readsCases reports whether v is a read of several shapes (Cases), each
+// with its index and holders, and nothing more: it exits unless its object
+// is of one of them, with the holders that one's case names.
+func readsCases(v *Value) bool {
+	if v.Op != OpPropRead && v.Op != OpPropCell || v.Const.Bits == 0 || v.Upvalue || v.Global || len(v.Args) == 0 {
+		return false
+	}
+	ic := v.IC
+	return ic != nil && len(ic.Cases) != 0 && ic.Add == nil && len(ic.Adds) == 0 && !ic.Mega && !ic.Scan && !ic.Try
+}
+
+// caseOf is the i'th of v's cases (readsCases), its own first.
+func caseOf(v *Value, i int) PropertyCase {
+	if i == 0 {
+		c := PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index)}
+		if h := v.Holders(); h != nil {
+			c.Holders, c.More = h.Holders, h.More
+		}
+		return c
+	}
+	return v.IC.Cases[i-1]
+}
+
+// sameCase reports whether two cases are one: a shape, an index, holders.
+func sameCase(a, b PropertyCase) bool {
+	return a.Shape == b.Shape && a.Index == b.Index && a.Holders == b.Holders && slices.Equal(a.More, b.More)
+}
+
+// polyOf is the number of v's list of cases (readsCases), made with its
+// classes and their kills if make says so and none is, or -1: two reads
+// whose cases are the same, in the same order, have one.
+func (k *factScratch) polyOf(v *Value, make bool) int {
+	n := 1 + len(v.IC.Cases)
+	h := uint64(n)
+	for i := range n {
+		c := caseOf(v, i)
+		h = (h ^ uint64(c.Shape) ^ uint64(uint32(c.Index))<<40 ^ uint64(c.Holders[0].Shape)) * 0x9e3779b97f4a7c15
+	}
+	key := [2]uint64{tagElements, h}
+	at, ok := k.polyKeys.find(key)
+	if ok {
+		id := int(k.polyKeys.vals[at])
+		r := k.polys[id].rep
+		if 1+len(r.IC.Cases) != n {
+			return -1
+		}
+		for i := range n {
+			if !sameCase(caseOf(r, i), caseOf(v, i)) {
+				return -1
+			}
+		}
+		return id
+	}
+	if !make {
+		return -1
+	}
+	id := len(k.polys)
+	k.polyKeys.put(at, key, int32(id))
+	cls, cell := k.intern([2]uint64{tagPolys, uint64(id) << 1}), k.intern([2]uint64{tagPolys, uint64(id)<<1 | 1})
+	k.polys = append(k.polys, polyInfo{rep: v, cls: cls, cell: cell})
+	for i := range n {
+		c := caseOf(v, i)
+		k.alias(k.class(uint64(c.Shape)), cls)
+		last := Holder{Shape: c.Shape}
+		h := HolderChain{Holders: c.Holders, More: c.More}
+		for j := 0; ; j++ {
+			x, ok := h.At(j)
+			if !ok {
+				break
+			}
+			k.alias(k.class(uint64(x.Shape)), cls)
+			last = x
+		}
+		k.alias(k.cellClass(uint64(last.Shape), int(c.Index)), cell)
+	}
+	return id
+}
+
+// casesRead is block's walk of a read of several shapes (readsCases):
+// what its object is known to be of -- one of its shapes -- and its cell
+// and the value there. A read whose object a read of the same cases, in
+// the same order, found of one of them, nothing since changing the shape
+// of an object of one of them or of their holders, finds the cell found
+// before, each shape's case naming one; and its load the value read
+// there before, nothing since writing a cell of one of the cases', of any
+// object of its shape, or by a key, or calling.
+func (k *factScratch) casesRead(v *Value) {
+	id := k.polyOf(v, false)
+	if id < 0 {
+		return
+	}
+	obj, tag := root(v.Args[0]).ID, polyTag|uint64(id)
+	known := k.shapeOf(obj) == tag
+	p := k.place(obj, tag, placeInfo{cls: k.polys[id].cell, wide: fieldsClass, index: memoryClass, all: memoryClass})
+	if !known {
+		// Checked here: the object is of one of the shapes, unless it is
+		// known to be of one alone, which the walk keeps.
+		if k.shapeOf(obj) != 0 {
+			return
+		}
+		k.set(obj, k.found(tag))
+		k.setCell(p, fact{})
+		k.setIn(factTagged, p, placeFact{})
+		k.setIn(factNumbers, p, placeFact{})
+	}
+	switch v.Op {
+	case OpPropCell:
+		if x := k.cells[p]; known && x.v != nil && k.shapeHeld(x) {
+			k.subst[v.ID] = x.v
+			k.counts.Cells++
+			k.counts.Cases++
+			return
+		}
+		o := k.found(tag)
+		k.setCell(p, fact{v: v, shape: tag, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
+		k.placeOf[v.ID] = p + 1
+	case OpPropRead:
+		if known {
+			if x := k.numbers[p]; k.holds(p, x) {
+				k.subst[v.ID] = x.v
+				k.counts.Loads++
+				k.counts.Cases++
+				return
+			}
+		}
+		k.setIn(factNumbers, p, k.at(v))
+	}
+}
 
 // globalBase is the base of the places of the global bindings' cells, by
 // the binding's index, where no value is: the global object's
