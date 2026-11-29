@@ -4,12 +4,14 @@ package verify
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
 	"golang.org/x/arch/x86/x86asm"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -79,45 +81,63 @@ func TestMirPhisCoalesced(t *testing.T) {
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
 		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
 		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	// Each function with its loops peeled, as the builder peels them, and
+	// with none (ir.Program's Bytes cleared, which peeling bounds a loop
+	// by): the totals below are of the unpeeled code, the code they were
+	// recorded on; peeled, the moves on the edges a loop's turn runs are
+	// held per edge.
 	total, loops, spills := 0, 0, 0
+	inLoop, inLoopEdges := 0, 0
 	for _, src := range append(append(moveCorpus, jsCorpus...), keepCorpus...) {
 		for i, p := range lowered(t, src) {
-			f, err := ssa.BuildWith(p, stepping{props{p: p}})
-			if err != nil {
-				continue
-			}
-			regShape(f, p)
-			ssa.Optimize(f)
-			mc, err := mir.CompileAMD64With(f, enc, annotated())
-			if err != nil {
-				t.Fatalf("%s (%d): %v", src, i, err)
-			}
-			a, l := edgeMoves(f, mc)
-			total, loops = total+a, loops+l
-			if src == moveCorpus[0] || src == moveCorpus[3] {
-				// try_catch's loop, and List's walk: the sum and the
-				// counter, or the two tails, each one move at most.
-				if a > 2 {
-					t.Errorf("%s (%d): %d moves on its edges, not 2", src, i, a)
+			unpeeled := *p
+			unpeeled.Bytes = nil
+			for _, q := range []*ir.Program{&unpeeled, p} {
+				peeled := q == p
+				f, err := ssa.BuildWith(q, stepping{props{p: p}})
+				if err != nil {
+					continue
 				}
-			}
-			if strings.HasPrefix(src, "function array_write") && a > 6 {
-				// Groups that vie for registers: a register spoken for
-				// only where a waiting group's member would find it taken
-				// had put 27 moves on its edges (allocate's spoken).
-				t.Errorf("%s (%d): %d moves on its edges, not 6", src, i, a)
-			}
-			if src == moveCorpus[len(moveCorpus)-1] && a > 3 {
-				// array_for_of: two groups, its sum's and its iterator's,
-				// that waited for one register had put the iterator through
-				// a move on both its inner loop's edges (5); so had a value
-				// taking, by its hint from an entry's edge, the register of
-				// the iterator's group.
-				t.Errorf("%s (%d): %d moves on its edges, not 3", src, i, a)
-			}
-			spills += strings.Count(mc.Locations(), "spill")
-			if testing.Verbose() {
-				t.Logf("%3d edge moves, %3d into headers, %2d spilled: %s (%d)", a, l, strings.Count(mc.Locations(), "spill"), src, i)
+				regShape(f, q)
+				ssa.Optimize(f)
+				mc, err := mir.CompileAMD64With(f, enc, annotated())
+				if err != nil {
+					t.Fatalf("%s (%d): %v", src, i, err)
+				}
+				a, l := edgeMoves(f, mc)
+				if peeled {
+					m, e := loopEdgeMoves(f, mc)
+					inLoop, inLoopEdges = inLoop+m, inLoopEdges+e
+				} else {
+					total, loops = total+a, loops+l
+				}
+				if src == moveCorpus[0] || src == moveCorpus[3] {
+					// try_catch's loop, and List's walk: the sum and the
+					// counter, or the two tails, each one move at most.
+					if a > 2 {
+						t.Errorf("%s (%d): %d moves on its edges, not 2", src, i, a)
+					}
+				}
+				if strings.HasPrefix(src, "function array_write") && a > 6 {
+					// Groups that vie for registers: a register spoken for
+					// only where a waiting group's member would find it taken
+					// had put 27 moves on its edges (allocate's spoken).
+					t.Errorf("%s (%d): %d moves on its edges, not 6", src, i, a)
+				}
+				if src == moveCorpus[len(moveCorpus)-1] && a > 3 {
+					// array_for_of: two groups, its sum's and its iterator's,
+					// that waited for one register had put the iterator through
+					// a move on both its inner loop's edges (5); so had a value
+					// taking, by its hint from an entry's edge, the register of
+					// the iterator's group.
+					t.Errorf("%s (%d): %d moves on its edges, not 3", src, i, a)
+				}
+				if !peeled {
+					spills += strings.Count(mc.Locations(), "spill")
+				}
+				if testing.Verbose() {
+					t.Logf("%3d edge moves, %3d into headers, %2d spilled, peeled %v: %s (%d)", a, l, strings.Count(mc.Locations(), "spill"), peeled, src, i)
+				}
 			}
 		}
 	}
@@ -155,8 +175,55 @@ func TestMirPhisCoalesced(t *testing.T) {
 	// 106 in all as before. The loops run fewer instructions a turn
 	// with them -- array_write's inner loop 302 where it ran 419, one
 	// check that tab is an array where it made ten; the other 248 where
-	// it ran 270 -- and have no entries' blocks: 106, 76, 12.
+	// it ran 270 -- and have no entries' blocks: 106, 76, 12. With a
+	// function's code entered at its start alone, its loops' headers no
+	// entries, unpeeled: 102, 68, 12.
 	if total > 108 || loops > 76 || spills > 12 {
 		t.Errorf("%d edge moves, %d into loop headers, %d values spilled: want at most 108, 76, 12", total, loops, spills)
 	}
+	// Peeled, a loop's first turn is a copy of its body before it, whose
+	// values meet the loop's at the header and at the exits: the moves on
+	// the exits' edges, run once a loop, are new code, and those on the
+	// edges inside loops, which each turn runs (loopEdgeMoves), are held
+	// per edge. They were 92 on 98 edges, where the unpeeled code has 80
+	// on 88: the peeled turn makes the checks of what the loop does not
+	// change -- f(o,p,n)'s objectof(p) and p.x's cell -- once, and those
+	// values, live through the loop, took the register of a header phi's
+	// group under the pressure (two moves a turn more, two checks a turn
+	// fewer), which is the allocator's to give to the group and split or
+	// spill the invariant around the loop instead.
+	t.Logf("peeled: %d moves on %d edges inside loops", inLoop, inLoopEdges)
+	if inLoopEdges == 0 || inLoop*98 > 92*inLoopEdges {
+		t.Errorf("peeled: %d moves on %d edges inside loops: want at most 92 on 98", inLoop, inLoopEdges)
+	}
+}
+
+// loopEdgeMoves counts the register-to-register moves on the edges of mc
+// whose two ends are in one loop (loopMasks), which each of its turns
+// runs, and those edges.
+func loopEdgeMoves(f *ssa.Func, mc *mir.Code) (moves, edges int) {
+	in := loopMasks(f)
+	id := func(s string) int { n, _ := strconv.Atoi(strings.TrimPrefix(s, "b")); return n }
+	for k, m := range mc.Marks {
+		if !strings.HasPrefix(m.Tag, "edge ") {
+			continue
+		}
+		ends := strings.Split(strings.Fields(m.Tag)[1], "->")
+		if in[id(ends[0])]&in[id(ends[1])] == 0 {
+			continue
+		}
+		edges++
+		end := mc.Text
+		if k+1 < len(mc.Marks) {
+			end = min(end, mc.Marks[k+1].Off)
+		}
+		for _, in := range insts(mc.Bytes, m.Off, end) {
+			_, r0 := in.Args[0].(x86asm.Reg)
+			_, r1 := in.Args[1].(x86asm.Reg)
+			if (in.Op == x86asm.MOV || in.Op == x86asm.MOVAPD) && r0 && r1 {
+				moves++
+			}
+		}
+	}
+	return moves, edges
 }
