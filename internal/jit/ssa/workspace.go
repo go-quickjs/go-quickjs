@@ -116,7 +116,6 @@ func (w *Workspace) Rewind() { w.RewindAt(w.cycle) }
 // (arena's RewindAt).
 func (w *Workspace) RewindAt(cycle uint64) {
 	w.cycle = cycle
-	kept := w.arenaBytes()
 	w.values.RewindAt(cycle)
 	w.refs.RewindAt(cycle)
 	w.states.RewindAt(cycle)
@@ -159,13 +158,14 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		m.Block = nil
 	}
 	// The arenas keep what the recent compiles needed (arena's RewindAt);
-	// the scratch tables, grown by value ID, the most any compile has.
-	// They go with the chunks of the compile that grew them: once the
-	// arenas have let go of chunks, the compile they kept them for has
-	// aged out, and once the tables hold more than the arenas, a compile
-	// bigger than the recent ones grew them. What the workspace keeps is
-	// what the recent compiles needed, apart from any budget.
-	if a := w.arenaBytes(); a < kept || w.scratchBytes() > a {
+	// the scratch tables, grown by value ID, the most any compile has. Once
+	// they hold more than the arenas, a compile bigger than the recent
+	// ones grew them, and they go with its chunks: what the workspace
+	// keeps is what the recent compiles needed, apart from any budget.
+	// Let go of whenever the arenas let go of chunks, they went where the
+	// arenas had shrunk a little, and the next compiles made them again,
+	// some 15 MB more in Octane run whole, for no memory given back.
+	if w.scratchBytes() > w.arenaBytes() {
 		w.scratch = scratch{}
 	}
 }
