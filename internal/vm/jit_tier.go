@@ -2322,3 +2322,12 @@ func (r *Runtime) runRegFor(f *frame, c *regCode, start int) (Value, error) {
 	}
 	return r.runReg(f, c, start)
 }
+
+// jitRegSlowEntered reports whether cl's function's code is judged slow at
+// its entries (entrySlow), learning nothing it is to be compiled again for:
+// Go would not enter it (jitRegEnter), which a caller with a faster way
+// to run the function in the interpreter asks first (regCallback's call).
+func jitRegSlowEntered(cl *closure) bool {
+	e := cl.closureCode.jitReg
+	return e != nil && e.life != nil && e.life.entrySlow && !e.life.reopt
+}

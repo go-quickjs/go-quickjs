@@ -1,0 +1,54 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import "testing"
+
+// TestJITCallbackEntersCode checks that a function a built-in calls back
+// from Go (regCallback: sort's comparator, replace's function) is compiled
+// once its runs have spent its budget and its code entered at those calls,
+// as an ordinary call's (regEnterW, jitRegEnter): map's and filter's, of
+// bodies no leaf's frameless run takes (regLeafRun),
+// called from an interpreted caller. The callback's call never looked at
+// whether its function had code: armed to enter it, it was run by the
+// interpreter at every call, never compiled -- ssr's Render 6,332 such
+// calls a run.
+func TestJITCallbackEntersCode(t *testing.T) {
+	t.Parallel()
+	const src = `
+var data = []; for (var i = 0; i < 64; i++) data.push(i);
+function twice(x, k) { var s = 0; for (var j = 0; j < 3; j++) s += x * j + k; return s }
+function mapped(n) { var s = 0; for (var j = 0; j < n; j++) s += data.map(twice).length; return s }
+function keep(x) { var s = 0; for (var j = 0; j < 3; j++) s += x & j; return s !== 1 }
+function filtered(n) { var s = 0; for (var j = 0; j < n; j++) s += data.filter(keep).length; return s }
+`
+	test := func(t *testing.T) {
+		for _, tc := range []struct{ entry, cb string }{{"mapped", "twice"}, {"filtered", "keep"}} {
+			t.Run(tc.cb, func(t *testing.T) {
+				rts := regNativeRuntimes(t, src)
+				r := rts[0]
+				// The caller kept in the interpreter, whose built-in's call
+				// calls the callback from Go (regCallback), as ssr's
+				// components' map calls do.
+				fwdClosure(r, tc.entry).closureCode.jitRegRefused = true
+				for range 20 {
+					tailGiveRun(t, rts, tc.entry, Float(20))
+				}
+				before := r.RegNativeStats().Entries
+				tailGiveRun(t, rts, tc.entry, Float(20))
+				e := fwdClosure(r, tc.cb).closureCode.jitReg
+				if e == nil || e.code == nil {
+					t.Fatalf("the callback %s never compiled", tc.cb)
+				}
+				if r.RegNativeStats().Entries == before {
+					t.Errorf("the callback's code never entered")
+				}
+			})
+		}
+	}
+	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
+	t.Run("nonative", func(t *testing.T) {
+		nativeForTest(t, false)
+		regBothMarking(t, test)
+	})
+}

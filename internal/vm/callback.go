@@ -191,9 +191,24 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 	f.regKind = regFrameEnter
 	var v Value
 	var err error
-	if cb.st != nil {
+	switch {
+	case jitBuilt && cb.cl.jitEnters && !jitRegSlowEntered(cb.cl):
+		// Native code made from its register code, or its budget spent
+		// and the compile due, as regEnterW's call (jitRegEnter): a
+		// built-in's callback is a call like any other, its runs spending
+		// its budget and entering its code. Not code judged slow at its
+		// entries, which Go would not enter (jitRegEnter's entrySlow): the
+		// kept callback's handlers run it, as the interpreter would.
+		v, err = r.jitRegEnter(f, cb.cl, c, cb.base, 0)
+	case cb.st != nil:
 		v, err = r.nativeCallbackRun(cb, f, w)
-	} else {
+		if jitBuilt {
+			// The run counted toward its function's budget, as a return
+			// the Go table or the feedback dispatcher runs counts it
+			// (regTickRet): the kept callback's handlers count none.
+			regTickRet(cb.cl.closureCode)
+		}
+	default:
 		v, err = r.runReg(f, c, 0)
 	}
 	f.regKind = 0

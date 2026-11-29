@@ -134,3 +134,6 @@ func regEdgeTick(*regState, int32) {}
 
 // regEdgesOff counts nothing: there is no budget.
 func regEdgesOff(*closure) {}
+
+// jitRegSlowEntered reports nothing: there is no code.
+func jitRegSlowEntered(*closure) bool { return false }
