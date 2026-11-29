@@ -1914,7 +1914,39 @@ compile headroom.
   `QJS_JIT_STRESS`.
 - **Takes up:** performance-plan.md's "Inlining sizes calibrated to V8's
   bytecode".
-- **Status:** under way. Landed: the sizes, a callee's estimated bytes of
+- **Status:** landed, b2a17e331 (2026-11-29). Measured on a Ryzen 5 3600
+  under Windows, Go 1.27.3, the stage's tip against its base 47c56870d at
+  four placements each, the fixed work's median: with the JIT, steady
+  state the V8 suite -5.5%, Octane -4.3%, Are We Fast Yet -10.2%, the
+  server render -1.4%, each faster at every placement; first runs
+  included, +0.9%, -7.9%, -10.2% and -8.1%; without the JIT level (-0.4%,
+  +0.1%, 0.0%); the micro-benchmarks with the JIT 0.914 of the base's by
+  the geometric mean. Against the projection's middle (the composite +8%,
+  DeltaBlue 1.33x, Richards 1.12x, NavierStokes and Crypto 1.07x): the
+  V8 suite's DeltaBlue 1.61x and RayTrace 1.11x faster in steady state,
+  Octane's Richards 1.19x in steady state and the V8 suite's Richards
+  +4.9% in its first run (OSR's code compiled apart), and the
+  composite at the stage's integration before its last fixes 9,335
+  against stage 3's 8,248 (+13%). Typescript, projected level, is 5.1%
+  faster in its first run and 3.2% slower in steady state, which the
+  follow-up that judges a stretch by the calls it makes natively is for.
+  The compile cost (D7), the maintainer's to review at the stage's end:
+  per run of a benchmark's compiles, Box2D 15.6 to 24.2 ms (the sizes +3,
+  the peeling and the facts' walk +5), EarleyBoyer 3.6 to 6.0 (recursion
+  inlined 50 deep), V8 DeltaBlue 4.75 to 10.6 (paid in its later runs,
+  its steady state 38% faster), NavierStokes +34% and RegExp 4.0 to 7.4
+  (peeling), against +5 to 15% projected for inlining and +3 to 8% for
+  peeling. Open after the landing, each timed against the same base:
+  the stretch judged by the calls it makes natively, and a learned call
+  of Go left out of the judgment while its compile is pending; a frame
+  Go entered giving itself to its tail callee natively; the arguments
+  object read past its count and written natively; the peeled loop's
+  register pressure on its header's phis and a parameter's own slot as
+  its spill operand; the megamorphic cache's fill made without an
+  allocation and `{}`'s room across setPrototypeOf; a big compile's
+  memory kept a cycle past it. What follows is the stage's record as
+  it was built.
+  Landed during the stage: the sizes, a callee's estimated bytes of
   V8's bytecode at Turbofan's bounds (460, 920, 30 small and counted
   apart, the budget's fifth to spare, candidates by frequency over
   size); the frame's room checked once, at register code's start, its
