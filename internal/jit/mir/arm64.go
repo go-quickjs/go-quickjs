@@ -2058,9 +2058,13 @@ func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.setBool(v, to, t, 1)
 }
 
-// arrayOf finds the array a value is and checks its class.
+// arrayOf finds the array a value is and checks its class, as amd64's.
 func (c *a64Compiler) arrayOf(v *ssa.Value, guard a64Guard) {
 	if !c.objectOf(v, guard) {
+		return
+	}
+	if v.Known {
+		c.setG(v, a64C)
 		return
 	}
 	c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
@@ -2220,6 +2224,18 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 }
 
 func (c *a64Compiler) objectOf(v *ssa.Value, guard a64Guard) bool {
+	if v.Known {
+		// Known to be an object, as amd64's: no word compared.
+		fail := c.stubLabel(v.State, exitKind(v.Aux))
+		a := v.Args[0]
+		if a.Shadow == nil && c.origin.At(a) < 0 {
+			c.a.B(fail)
+			return false
+		}
+		c.sourceRef(a, guard)
+		c.a.Cbz(a64C, fail, true)
+		return true
+	}
 	return c.reference(v, v.Args[0], c.enc.Object, guard)
 }
 
@@ -3502,10 +3518,10 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) {
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
 		// As amd64's: the shape the site knows inline, unless an earlier
-		// operation checked it (ssa.Value's ShapeKnown); any other out of
+		// operation checked it (ssa.Value's Known); any other out of
 		// line.
 		p := c.gpr(v.Args[0], a64A)
-		if !v.ShapeKnown {
+		if !v.Known {
 			scan := c.a.NewLabel()
 			c.a.Load(a64B, p, c.enc.ObjectShape)
 			c.movImm(a64C, v.Const.Bits)
@@ -10351,6 +10367,10 @@ func (c *a64Compiler) element(array *ssa.Value, guard a64Guard) {
 // indexedOf finds an array or a typed array (OpIndexedOf), as amd64's.
 func (c *a64Compiler) indexedOf(v *ssa.Value, guard a64Guard) {
 	if !c.objectOf(v, guard) {
+		return
+	}
+	if v.Known {
+		c.setG(v, a64C)
 		return
 	}
 	ok := c.a.NewLabel()

@@ -79,8 +79,8 @@ func TestKnownShapes(t *testing.T) {
 	read(c, other, s1, true)
 	knownFacts(f, dominators(f))
 	for v, known := range want {
-		if v.ShapeKnown != known {
-			t.Errorf("%v (%v of %v, shape %#x, in b%d): ShapeKnown %v, want %v", v, v.Op, v.Args[0], v.Const.Bits, v.Block.ID, v.ShapeKnown, known)
+		if v.Known != known {
+			t.Errorf("%v (%v of %v, shape %#x, in b%d): Known %v, want %v", v, v.Op, v.Args[0], v.Const.Bits, v.Block.ID, v.Known, known)
 		}
 	}
 }

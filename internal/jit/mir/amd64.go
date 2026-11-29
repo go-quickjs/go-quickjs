@@ -8606,9 +8606,14 @@ func (c *compiler) setBool(v *ssa.Value, to *target, t target, yes uint64) {
 }
 
 // arrayOf finds the array a value is, as objectOf finds an object, and
-// checks its class.
+// checks its class, unless the value is known to be of it (ssa.Value's
+// Known).
 func (c *compiler) arrayOf(v *ssa.Value, guard guardTo) {
 	if !c.objectOf(v, guard) {
+		return
+	}
+	if v.Known {
+		c.setG(v, scratchC)
 		return
 	}
 	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
@@ -8839,8 +8844,12 @@ func (c *compiler) primitive(v *ssa.Value, guard guardTo) {
 // the slot it came from, which still holds it (origin.go). A value with an
 // object's word is its origin's object, since native code makes no such
 // word. It reports false when the value can never be one, having emitted
-// the jump to the exit.
+// the jump to the exit. A guard whose value is known to be an object
+// (ssa.Value's Known) compares no word.
 func (c *compiler) objectOf(v *ssa.Value, guard guardTo) bool {
+	if v.Known {
+		return c.knownReference(v, v.Args[0], guard)
+	}
 	return c.reference(v, v.Args[0], c.enc.Object, guard)
 }
 
@@ -9756,8 +9765,8 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) {
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
 		// The shape the site knows, inline, unless an earlier operation
-		// checked it (ssa.Value's ShapeKnown); any other, out of line.
-		if !v.ShapeKnown {
+		// checked it (ssa.Value's Known); any other, out of line.
+		if !v.Known {
 			scan := c.a.NewLabel()
 			p := c.gpr(v.Args[0], scratchA)
 			c.a.Load(scratchB, p, c.enc.ObjectShape)
@@ -11766,6 +11775,10 @@ func (c *compiler) element(array *ssa.Value, fail guardTo) {
 // the two apart as it runs (typedElement).
 func (c *compiler) indexedOf(v *ssa.Value, guard guardTo) {
 	if !c.objectOf(v, guard) {
+		return
+	}
+	if v.Known {
+		c.setG(v, scratchC)
 		return
 	}
 	ok := c.a.NewLabel()

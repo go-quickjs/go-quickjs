@@ -873,11 +873,13 @@ type Value struct {
 	// its first operand is the binding's cell (OpGlobalCell, OpLexCell),
 	// not an object.
 	Global bool
-	// ShapeKnown marks a property operation whose object is known to be of
+	// Known marks a guard whose check is known to hold (knownFacts), which
+	// makes it checking nothing: a property operation whose object is of
 	// the shape it names (Const.Bits), checked by an earlier operation on
-	// it since which nothing may have changed that shape (knownFacts): it
-	// checks nothing.
-	ShapeKnown bool
+	// it since which nothing may have changed that shape; an OpObjectOf,
+	// OpArrayOf or OpIndexedOf whose operand is known to be an object of
+	// the classes it takes, which finds the object's pointer alone.
+	Known bool
 	// State is the frame to exit to, for guards.
 	State *FrameState
 	// Shadow is a tagged value's origin at run time, where no compiler can

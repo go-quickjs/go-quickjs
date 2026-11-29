@@ -13,7 +13,7 @@ package ssa
 // reads or makes something new (shapeSafeGo); a loop's poll, which mir
 // makes at a back edge, runs no script. An operation of the same shape on
 // the same object as one before it, with nothing between them that may
-// change that shape, checks nothing (Value's ShapeKnown): knownFacts
+// change that shape, checks nothing (Value's Known): knownFacts
 // (facts.go) finds them across the function's blocks. Which object is a
 // value's: two values that may be the same object are each checked once.
 

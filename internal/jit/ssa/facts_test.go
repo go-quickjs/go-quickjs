@@ -72,8 +72,8 @@ func (c *factsCase) check() {
 	c.t.Helper()
 	knownFacts(c.f, dominators(c.f))
 	for v, known := range c.want {
-		if v.ShapeKnown != known {
-			c.t.Errorf("%v (%v of %v, shape %#x, in b%d): ShapeKnown %v, want %v", v, v.Op, v.Args[0], v.Const.Bits, v.Block.ID, v.ShapeKnown, known)
+		if v.Known != known {
+			c.t.Errorf("%v (%v of %v, shape %#x, in b%d): Known %v, want %v", v, v.Op, v.Args[0], v.Const.Bits, v.Block.ID, v.Known, known)
 		}
 	}
 }

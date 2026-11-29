@@ -1875,7 +1875,7 @@ code that inlined it compiled again so, and is not counted as the callee's
 leaving.
 
 **Shapes known across the graph.** A map check another made checks
-nothing (`ssa.Value`'s `ShapeKnown`): `knownFacts` (`ssa/facts.go`) walks
+nothing (`ssa.Value`'s `Known`): `knownFacts` (`ssa/facts.go`) walks
 the dominator tree once, forward, an undo log putting back what a block
 learned as the walk leaves it, and knows at each block that an object is
 of a shape a dominating operation checked, nothing on any path between
@@ -1917,6 +1917,34 @@ and before the keeps: a value found again is used further on, and kept
 across the stores that may write its cell (`keep.go`) as any is; a
 frame state that held the value read holds the one found, the same
 value.
+
+**Kinds known.** The walk also knows of each value the kinds it may
+still be -- a number, a string, a boolean, undefined, null, a symbol, a
+BigInt, the uninitialized binding, an Array, a typed array, an unmapped
+arguments object, a function, another object, another word -- a set no
+store or call changes, as Maglev's node types are: a guard narrows it to
+what it takes (`OpObjectOf` the objects, `OpArrayOf` Arrays, `OpIndexedOf`
+Arrays and typed arrays, `OpUnboxF64` numbers, `OpCheckInit` all but the
+uninitialized), and a branch on `typeof` (`OpTypeIs`) to the type's kinds
+on one edge and to all but those surely of it on the other -- an object
+with [[IsHTMLDDA]] answering undefined, a proxy left to Go. The
+implications are the kinds' sets': an Array is an object and an Array or
+a typed array, as Maglev's `NodeType` lattice has `JSArray` within
+`JSReceiver` (maglev-node-type.h 51 and 86-87). A guard all of whose
+operand's kinds it takes checks nothing: an unboxing is the number's word
+(`OpNumberF64`), an initialization check goes, and a guard of a pointer is
+the pointer a dominating guard of the same value found -- of any of the
+three, all finding the one object -- or, where none dominates it, finds
+the pointer alone (`Known`: no word compared, no class). A merge knows a
+value that dominates it of every kind one of its forward predecessors
+leaves it, met by union (Maglev's `NodeInfo::MergeWith`,
+maglev-known-node-aspects.h 160-163, inside the intersection of the
+values known, maglev-known-node-aspects.cc 147-153), a predecessor
+counted by what its own block found or, for any other value, by what the
+merge's dominator knew; a loop's header keeps every kind. An object's
+shape and places are the facts of the value a guard found it in, not of
+the guard's pointer, so that two guards of one value -- two arms', or two
+that a load found again made of one value -- share them.
 
 **Primitive cases.** A method read whose receivers have been strings, BigInts,
 numbers or booleans reads the method off the prototype the realm fixed for

@@ -1,6 +1,10 @@
 package ssa
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
+)
 
 // Facts across the control flow graph.
 //
@@ -12,7 +16,7 @@ import "slices"
 // follows those facts in one forward walk of the dominator tree, an undo
 // log putting back what a block changed when the walk leaves it: it
 // marks each property operation whose object is known to be of the shape
-// it names (Value's ShapeKnown), which checks nothing, and replaces a
+// it names (Value's Known), which checks nothing, and replaces a
 // read of a place whose value is known with that value, and a cell found
 // again with the one found before.
 //
@@ -57,6 +61,24 @@ import "slices"
 // is not known. The values' facts meet at a merge as the dominator's,
 // less what the paths kill.
 
+// What a value is, of the kinds a tagged word may be -- a number, a
+// string, an Array, a typed array, a function... -- is a fact no store or
+// call changes: a guard that found it (OpObjectOf, OpArrayOf, OpIndexedOf,
+// OpUnboxF64, OpCheckInit) found it for as long as the value is, and a
+// branch on typeof (OpTypeIs) found it on each of its edges. The walk
+// knows of each value the kinds it may still be, the ones every guard
+// and branch on the way to a block left it; a guard whose kinds those are
+// all among checks nothing -- replaced by a dominating guard of the same
+// value whose pointer it finds (an Array is an object, and an Array or a
+// typed array), or, where none dominates it, found Known -- and a typeof
+// whose answer they decide is counted. A merge knows a value of every kind
+// one of its predecessors left it -- the kinds met by union, so a fact
+// every predecessor knows holds -- of the values that dominate it; a
+// loop's header keeps them all, since no loop changes them. An object's
+// facts -- its shape, its places -- are of the value a guard found it in,
+// not of the guard's pointer, so that two guards' pointers of one value
+// share them.
+
 // Kill classes: the one a call makes new; the one a megamorphic write
 // makes of every shape; the one of every property's cell, which a write
 // by a key or to a global binding makes; the one of every element and
@@ -68,6 +90,102 @@ const (
 	elementsClass = 3
 	firstClass    = 4
 )
+
+// The kinds of value a tagged word may be, a set of them a uint16: the
+// primitives by their words, the uninitialized binding's word, an object
+// by its class -- an Array, a typed array, an unmapped arguments object,
+// a function -- or of any other (a plain object, a proxy, a mapped
+// arguments object, one with [[IsHTMLDDA]]), and any other word. kindMet,
+// beside them, marks what the walk knows of a value as a merge's meet
+// found it, for the counts.
+const (
+	kindNumber uint16 = 1 << iota
+	kindString
+	kindBoolean
+	kindUndefined
+	kindNull
+	kindSymbol
+	kindBigInt
+	kindUninit
+	kindArray
+	kindTyped
+	kindArguments
+	kindFunction
+	kindObject
+	kindOther
+
+	kindAll     = kindOther<<1 - 1
+	kindObjects = kindArray | kindTyped | kindArguments | kindFunction | kindObject
+	kindMet     = 1 << 15
+)
+
+// guardKinds is the kinds a guard takes, its operand of any other failing
+// it: OpObjectOf's objects, OpArrayOf's Arrays (and unmapped arguments
+// objects for one of ArrayOfArguments), OpIndexedOf's Arrays and typed
+// arrays, OpUnboxF64's numbers, OpCheckInit's all but the uninitialized
+// binding; 0 for any other value, or OpObjectOf's of ObjectOfTry, which
+// fails no operand.
+func guardKinds(v *Value) uint16 {
+	switch v.Op {
+	case OpObjectOf:
+		if v.Index != ObjectOfTry {
+			return kindObjects
+		}
+	case OpArrayOf:
+		if v.Index == ArrayOfArguments {
+			return kindArray | kindArguments
+		}
+		return kindArray
+	case OpIndexedOf:
+		return kindArray | kindTyped
+	case OpUnboxF64:
+		return kindNumber
+	case OpCheckInit:
+		return kindAll &^ kindUninit
+	}
+	return 0
+}
+
+// typeKinds is, for typeof's answer t (ir.TypeNumber...), the kinds of
+// value it may be the answer of, and those it is surely the answer of:
+// an object with [[IsHTMLDDA]] is undefined, a proxy -- whose type its
+// target decides -- OpTypeIs leaves to Go, and every other object is a
+// function if it is of ClassFunction and an object otherwise.
+func typeKinds(t int) (may, sure uint16) {
+	switch t {
+	case ir.TypeNumber:
+		return kindNumber, kindNumber
+	case ir.TypeString:
+		return kindString, kindString
+	case ir.TypeBoolean:
+		return kindBoolean, kindBoolean
+	case ir.TypeSymbol:
+		return kindSymbol, kindSymbol
+	case ir.TypeBigInt:
+		return kindBigInt, kindBigInt
+	case ir.TypeUndefined:
+		return kindUndefined | kindObject, kindUndefined
+	case ir.TypeFunction:
+		return kindFunction, kindFunction
+	case ir.TypeObject:
+		return kindNull | kindArray | kindTyped | kindArguments | kindObject, kindNull | kindArray | kindTyped | kindArguments
+	}
+	return 0, 0
+}
+
+// root is the value whose object a pointer p is: a guard's operand, the
+// object it found; p itself for any other.
+func root(p *Value) *Value {
+	switch p.Op {
+	case OpObjectOf:
+		if p.Index != ObjectOfTry {
+			return p.Args[0]
+		}
+	case OpArrayOf, OpIndexedOf:
+		return p.Args[0]
+	}
+	return p
+}
 
 // fact is one thing the walk knows, found at versions ver of its class
 // cls, mem of memoryClass and wide of the class that kills all of its
@@ -98,6 +216,8 @@ const (
 	factCells
 	factTagged
 	factNumbers
+	factKinds
+	factPtrs
 )
 
 // factUndo is an entry of the walk's tables it changed, and what it was.
@@ -109,9 +229,11 @@ type factUndo struct {
 }
 
 // factEntry is a fact a predecessor of a merge established and ends with:
-// the object's value ID, and its shape there, or 0 for none.
+// the object's value ID, its shape there, or 0 for none, and the kinds it
+// is known not to be.
 type factEntry struct {
 	obj   int32
+	not   uint16
 	shape uint64
 	_     [0]func() // never compared: no equality function
 }
@@ -124,9 +246,12 @@ type factGroup struct {
 }
 
 // factCand is a fact a merge may start with, from its predecessors'
-// groups: base if its dominator ended knowing it, cls its shape's class.
+// groups: base if its dominator ended knowing it, cls its shape's class,
+// alive while every group knows it; not, the kinds no predecessor leaves
+// the value.
 type factCand struct {
 	obj         int32
+	not         uint16
 	shape       uint64
 	cls         int32
 	base, alive bool
@@ -143,10 +268,13 @@ type factWalk struct {
 // FactCounts is what knownFacts did in a compile (Func's FactCounts):
 // the property operations it found the shape of known, which check
 // nothing; the loads it found the value of known, an earlier load's or
-// what a store stored; the cells it found again; and the stores whose
-// value it knew after them.
+// what a store stored; the cells it found again; the stores whose value
+// it knew after them; the guards it found the kinds of known, which check
+// nothing, and of them those only a merge's meet knew; and the typeof
+// answers it found known.
 type FactCounts struct {
 	Shapes, Loads, Cells, Stores int
+	Kinds, KindsMet, Types       int
 }
 
 // factScratch is knownFacts' tables, kept in the scratch.
@@ -155,8 +283,12 @@ type factScratch struct {
 	classes  map[[2]uint64]int32
 	versions []int32
 	next     int32
-	// shapes is, by value ID, what is known of the object.
+	// shapes is, by value ID, what is known of the object; kinds, the
+	// kinds the value is known not to be; ptrs, a guard that found its
+	// object's pointer, which dominates the walk's block.
 	shapes []objFact
+	kinds  []uint16
+	ptrs   []*Value
 	undo   []factUndo
 	// places interns a place -- an object and a cell's class, an array and
 	// an index, a length's operand -- by its key (place); cells, tagged and
@@ -262,6 +394,20 @@ func (k *factScratch) setIn(t uint8, at int32, x fact) {
 	tab[at] = x
 }
 
+// setKinds makes not the kinds the value of ID x is known not to be,
+// logged for the walk to undo.
+func (k *factScratch) setKinds(x int, not uint16) {
+	k.undo = append(k.undo, factUndo{at: int32(x), table: factKinds, old: fact{cls: int32(k.kinds[x])}})
+	k.kinds[x] = not
+}
+
+// setPtr makes p the guard that found the object of the value of ID x,
+// logged for the walk to undo.
+func (k *factScratch) setPtr(x int, p *Value) {
+	k.undo = append(k.undo, factUndo{at: int32(x), table: factPtrs, old: fact{v: k.ptrs[x]}})
+	k.ptrs[x] = p
+}
+
 // bump gives class c a new version: whatever was found at the old one no
 // longer holds.
 func (k *factScratch) bump(c int32) {
@@ -280,6 +426,10 @@ func (k *factScratch) undoTo(mark int) {
 		case factShapes:
 			o := u.old
 			k.shapes[u.at] = objFact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}
+		case factKinds:
+			k.kinds[u.at] = uint16(u.old.cls)
+		case factPtrs:
+			k.ptrs[u.at] = u.old.v
 		default:
 			k.table(u.table)[u.at] = u.old
 		}
@@ -376,7 +526,7 @@ func (k *factScratch) added(v *Value) {
 	if add == nil && len(v.Adds()) == 0 || v.Upvalue || v.Global || len(v.Args) == 0 {
 		return
 	}
-	obj := v.Args[0].ID
+	obj := root(v.Args[0]).ID
 	if add != nil && len(v.Adds()) == 0 && v.Const.Bits == 0 && len(v.Cases()) == 0 && !v.Megamorphic() && v.Type != Bool && add.Next != 0 {
 		k.set(obj, k.found(uint64(add.Next)))
 		return
@@ -385,7 +535,7 @@ func (k *factScratch) added(v *Value) {
 }
 
 // knownFacts marks the property operations whose object's shape is known
-// (Value's ShapeKnown) and replaces the values found again, dom f's
+// (Value's Known) and replaces the values found again, dom f's
 // dominator tree; it reports whether it replaced any.
 func knownFacts(f *Func, dom *domTree) bool {
 	n := len(f.Blocks)
@@ -416,7 +566,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 		k.epoch++
 		k.ownAt[2*b.ID] = int32(len(k.own))
 		for _, v := range b.Values {
-			v.ShapeKnown = false
+			v.Known = false
 			k.kills(v, addOwn)
 		}
 		k.ownAt[2*b.ID+1] = int32(len(k.own))
@@ -442,6 +592,8 @@ func knownFacts(f *Func, dom *domTree) bool {
 		}
 	}
 	k.shapes = idTable(k.shapes, f.nextID)
+	k.kinds = idTable(k.kinds, f.nextID)
+	k.ptrs = idTable(k.ptrs, f.nextID)
 	k.placeOf = growInt32(k.placeOf, f.nextID)
 	// Optimize's replacements' table, which its rounds are done with.
 	sc := f.scr()
@@ -489,13 +641,14 @@ func knownFacts(f *Func, dom *domTree) bool {
 	}
 	k.walk = walk[:0]
 	f.FactCounts = k.counts
-	replaced := k.counts.Loads+k.counts.Cells != 0
+	replaced := k.counts.Loads+k.counts.Cells+k.counts.Kinds != 0
 	if replaced {
 		rewriteChain(f, k.subst)
 	}
 	// What points into the compile goes, as the workspace outlives it.
 	clear(k.subst)
 	clear(k.shapes)
+	clear(k.ptrs)
 	clear(k.cells)
 	clear(k.tagged)
 	clear(k.numbers)
@@ -511,6 +664,9 @@ func (k *factScratch) enter(f *Func, dom *domTree, b *Block) {
 	k.regionAt[2*b.ID+1] = int32(len(k.region))
 	d := dom.idom[b.ID]
 	header := hasBackedge(dom, b)
+	if len(b.Preds) == 1 && d >= 0 {
+		k.edge(b.Preds[0], b)
+	}
 	if d < 0 || k.meets[b.ID] <= 1 && !header {
 		return
 	}
@@ -567,6 +723,9 @@ func (k *factScratch) enter(f *Func, dom *domTree, b *Block) {
 		if c.alive {
 			k.set(int(c.obj), k.found(c.shape))
 		}
+		if not := k.kinds[c.obj]; c.not&kindAll&^not != 0 {
+			k.setKinds(int(c.obj), not|c.not|kindMet)
+		}
 	}
 	k.cands = k.cands[:0]
 	if header {
@@ -599,12 +758,13 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 		groups++
 		gr := k.groups[g-1]
 		for _, e := range k.entries[gr.start:gr.end] {
-			if e.shape == 0 {
-				continue
-			}
 			if k.seen[e.obj] != ep {
 				k.seen[e.obj], k.seenAt[e.obj] = ep, int32(len(k.cands))
-				k.cands = append(k.cands, factCand{obj: e.obj, shape: e.shape, cls: k.class(e.shape), base: k.shapeOf(int(e.obj)) == e.shape, alive: true})
+				c := factCand{obj: e.obj, not: kindAll, shape: e.shape, alive: e.shape != 0}
+				if e.shape != 0 {
+					c.cls, c.base = k.class(e.shape), k.shapeOf(int(e.obj)) == e.shape
+				}
+				k.cands = append(k.cands, c)
 			} else if c := &k.cands[k.seenAt[e.obj]]; c.shape != e.shape {
 				c.alive = false
 			}
@@ -624,9 +784,11 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 	if direct {
 		want--
 		for i := range k.cands {
-			if !k.cands[i].base {
-				k.cands[i].alive = false
+			c := &k.cands[i]
+			if !c.base {
+				c.alive = false
 			}
+			c.not &= k.kinds[c.obj]
 		}
 	}
 	if groups != want {
@@ -655,6 +817,13 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 		}
 		for i := range k.cands {
 			c := &k.cands[i]
+			// A value's kinds: as the group's block left them, or as the
+			// merge's dominator did, which every path from it keeps.
+			if k.seen[c.obj] == gep {
+				c.not &= k.entries[k.seenAt[c.obj]].not
+			} else {
+				c.not &= k.kinds[c.obj]
+			}
 			if !c.alive {
 				continue
 			}
@@ -696,11 +865,11 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 		ep := k.epoch
 		start := int32(len(k.entries))
 		for _, u := range k.undo[mark:] {
-			if u.table != factShapes || k.seen[u.at] == ep {
+			if u.table != factShapes && u.table != factKinds || k.seen[u.at] == ep {
 				continue
 			}
 			k.seen[u.at] = ep
-			k.entries = append(k.entries, factEntry{obj: u.at, shape: k.shapeOf(int(u.at))})
+			k.entries = append(k.entries, factEntry{obj: u.at, not: k.kinds[u.at], shape: k.shapeOf(int(u.at))})
 		}
 		k.groups = append(k.groups, factGroup{pred: int32(b.ID), start: start, end: int32(len(k.entries)), next: k.groupHead[s.ID]})
 		k.groupHead[s.ID] = int32(len(k.groups))
@@ -730,6 +899,18 @@ func (k *factScratch) block(b *Block) {
 		case OpElemRead, OpElemCell, OpLength:
 			k.element(v)
 			continue
+		case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit:
+			if guardKinds(v) != 0 {
+				k.kindGuard(v)
+				continue
+			}
+		case OpTypeIs:
+			if may, sure := typeKinds(v.Index); may != 0 {
+				if is := kindAll &^ k.kinds[v.Args[0].ID]; is&^sure == 0 || is&may == 0 {
+					k.counts.Types++
+				}
+			}
+			continue
 		case OpPropRead, OpPropCell, OpPropWrite:
 			if checksShape(v) {
 				k.property(v)
@@ -750,10 +931,10 @@ func (k *factScratch) block(b *Block) {
 // (checksShape): what its object is known to be of, and its place's cell
 // and value.
 func (k *factScratch) property(v *Value) {
-	obj, shape := v.Args[0].ID, v.Const.Bits
+	obj, shape := root(v.Args[0]).ID, v.Const.Bits
 	known := k.shapeOf(obj) == shape
 	if known {
-		v.ShapeKnown = true
+		v.Known = true
 		k.counts.Shapes++
 	} else {
 		k.set(obj, k.found(shape))
@@ -819,7 +1000,7 @@ func (k *factScratch) elementPlace(v *Value) int32 {
 	if v.Op == OpLength {
 		return k.place(v.Args[0].ID, 1, elementsClass, elementsClass)
 	}
-	return k.place(v.Args[0].ID, uint64(v.Args[1].ID)+2, elementsClass, elementsClass)
+	return k.place(root(v.Args[0]).ID, uint64(v.Args[1].ID)+2, elementsClass, elementsClass)
 }
 
 // element is block's walk of an element's read, an element's cell or a
@@ -857,7 +1038,7 @@ func (k *factScratch) element(v *Value) {
 // element is the value stored, in an Array; a typed array's store
 // converts it to the element's type, which a read gives back instead.
 func (k *factScratch) stored(v *Value) {
-	if v.Op == OpElemWrite && v.Args[0].Op != OpArrayOf {
+	if v.Op == OpElemWrite && v.Args[0].Op != OpArrayOf && (kindAll&^k.kinds[root(v.Args[0]).ID])&^kindArray != 0 {
 		return
 	}
 	p := k.elementPlace(v)
@@ -873,5 +1054,64 @@ func (k *factScratch) stored(v *Value) {
 		k.setIn(factNumbers, p, k.at(p, x.Args[0]))
 	} else {
 		k.setIn(factNumbers, p, fact{})
+	}
+}
+
+// kindGuard is block's walk of a guard of what its operand is
+// (guardKinds): known where every kind the operand may be is one it
+// takes -- an unboxing then a number's word, an initialization check
+// none, a guard of a pointer the dominating one's of the same value or,
+// where none dominates, Known -- and the kinds it leaves the operand
+// otherwise.
+func (k *factScratch) kindGuard(v *Value) {
+	x := v.Args[0].ID
+	takes, not := guardKinds(v), k.kinds[x]
+	ptr := v.Op != OpUnboxF64 && v.Op != OpCheckInit
+	if (kindAll&^not)&^takes == 0 {
+		k.counts.Kinds++
+		if not&kindMet != 0 {
+			k.counts.KindsMet++
+		}
+		switch {
+		case v.Op == OpUnboxF64:
+			v.Op, v.State, v.Aux = OpNumberF64, nil, 0
+		case v.Op == OpCheckInit:
+			v.Op, v.Args, v.State = OpInvalid, nil, nil
+		case k.ptrs[x] != nil:
+			k.subst[v.ID] = k.ptrs[x]
+			return
+		default:
+			v.Known = true
+		}
+	} else {
+		k.setKinds(x, not|kindAll&^takes)
+	}
+	if ptr && k.ptrs[x] == nil {
+		k.setPtr(x, v)
+	}
+}
+
+// edge is what b, the one successor of p's branch it is, knows of the
+// value p's branch asks typeof of (OpTypeIs): of the type's kinds where
+// the branch went there because it is of the type, of none surely of it
+// where because it is not.
+func (k *factScratch) edge(p, b *Block) {
+	c := p.Control
+	if p.Kind != BlockIf || c == nil || c.Op != OpTypeIs || len(p.Succs) != 2 || p.Succs[0] == p.Succs[1] {
+		return
+	}
+	may, sure := typeKinds(c.Index)
+	if may == 0 {
+		return
+	}
+	x := c.Args[0].ID
+	not := k.kinds[x]
+	if (p.Succs[0] == b) == (c.Const.Bits == 0) {
+		not |= kindAll &^ may
+	} else {
+		not |= sure
+	}
+	if not != k.kinds[x] {
+		k.setKinds(x, not)
 	}
 }

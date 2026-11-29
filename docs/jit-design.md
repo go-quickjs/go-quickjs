@@ -2113,7 +2113,14 @@ compile headroom.
   180 of 287, RayTrace 133 to 161 of 449, Crypto 42 to 51 of 105, Box2D
   1,511 to 1,792 of 3,577. Then load elimination and store forwarding in
   the same walk, of properties, elements and lengths, through the places'
-  cells and values; not yet measured.
+  cells and values. Then the kinds a value may be, met by union at merges
+  and kept through loops, and an object's facts made its value's, not its
+  guard's pointer's: counted over one run each, guards of what a value is
+  that check nothing Richards 21 of 222, RayTrace 7 of 491, Crypto 6 of
+  180, NavierStokes 3 of 199, Box2D 685 of 2,636 (one of them known by a
+  merge alone, seven by an Array's guard implying another), and with them
+  shape checks known Richards 180 to 195, RayTrace 161 to 167, Box2D 1,806
+  to 2,421, loads found again Box2D 832 to 1,011; not yet timed.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:
