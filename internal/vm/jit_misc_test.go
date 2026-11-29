@@ -263,7 +263,9 @@ func TestJITRegBigIntFirstCompile(t *testing.T) {
 // regLoopSlowSrc is loops whose turns leave native code: using
 // declarations' resources (made whole now, never left at) and a downward
 // fill of an array past its length, whose stores to the sparse array
-// leave at each turn, which the interpreter then runs (loopSlow).
+// leave at each turn -- its prototype an array that holds an index, which
+// Go's store from native code does not answer for (jitStoreSparse) --
+// which the interpreter then runs (loopSlow).
 const regLoopSlowSrc = `
 var res = { count: 0 };
 res[Symbol.dispose] = function () { this.count++ };
@@ -276,10 +278,13 @@ function using(n) {
 	}
 	return s + ":" + res.count;
 }
+var proto = [];
+proto[100000] = 0;
 function fillDown(n) {
 	var i, j, a, s = 0, len = 4096;
 	for (j = 0; j < n; j += len) {
 		a = [];
+		Object.setPrototypeOf(a, proto);
 		for (i = len - 1; i >= 0; i--) a[i] = i;
 		for (i = 0; i < len; i++) s += a[i];
 	}

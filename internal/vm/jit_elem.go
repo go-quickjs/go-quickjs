@@ -445,7 +445,7 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 		learned = true
 	}
 	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !slices.Contains(l.keyedWrites, int32(rpc)) &&
-		o.IsObject() && o.Object().class != ClassArray && o.Object().class != ClassTypedArray && r.jitKeyedWrite(o, k, v, false) {
+		o.IsObject() && (o.Object().class != ClassArray && o.Object().class != ClassTypedArray || jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false) {
 		l.keyedWrites = append(l.keyedWrites, int32(rpc))
 		learned = true
 	}

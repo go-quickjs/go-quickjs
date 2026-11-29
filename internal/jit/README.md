@@ -574,7 +574,15 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   exit, an element read by its cell that met a typed array's, a BigInt typed
   array's or a string's element, or an object's property by its name
   (`TypedRead`, `TypedBigRead`, `StringRead`, `KeyedRead`), and a write to
-  an object native code does not store to (`KeyedWrite`), the code to be
+  an object native code does not store to (`KeyedWrite`) -- an Array's
+  among them whose elements are sparse or that the write would make so,
+  far past its end, which Go stores as the interpreter does where nothing
+  runs or throws, a plain index of its table written over or a new one
+  added (`jitStoreSparse`), as V8's keyed store of a dictionary's elements
+  calls its stub: native code's store leaves to Go (`GoElemStore`) what
+  its dense storage does not hold, a call that changes no shape, and an
+  array filled from its end down had left native code at each of its
+  first 3,072 stores -- the code to be
   compiled again from there (`jitRegReopt`); at a deoptimization, an element
   read made as a number that met what is none; and at a deoptimization or a
   host exit, of the code's own or of a callee inlined in it, an addition

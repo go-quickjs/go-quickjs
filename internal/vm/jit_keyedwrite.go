@@ -9,22 +9,26 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// jitKeyedWrite is o[k] = v where storing it runs nothing and throws
-// nothing (ssa.GoKeyedWrite), made if store is set, or only asked: an
-// array's or a typed array's element as native code's call of Go stores it
-// (jitStoreElem); or an ordinary object's property by a key that is a
-// number, a string or a symbol -- converted with nothing called -- as
-// setIndexed stores it: its own element or writable data property, or a
-// new property of an object that may be extended, where nothing up its
-// chain -- ordinary objects and arrays, no proxy among them -- has the key
-// as an accessor or a property not to be written, or an element or a
-// synthesized length to say anything about it. It reports false for any
-// other, which it leaves as it was, and Go stores after an exit.
+// jitKeyedWrite is o[k] = v where storing it runs nothing and throws nothing
+// (ssa.GoKeyedWrite), made if store is set, or only asked: an array's or a
+// typed array's element as native code's call of Go stores it
+// (jitStoreElem), and an Array's that its dense storage does not hold, in
+// its table (jitStoreSparse), asked as well; or an ordinary object's
+// property by a key that is a number, a string or a symbol -- converted with
+// nothing called -- as setIndexed stores it: its own element or writable
+// data property, or a new property of an object that may be extended, where
+// nothing up its chain -- ordinary objects and arrays, no proxy among them
+// -- has the key as an accessor or a property not to be written, or an
+// element or a synthesized length to say anything about it. It reports false
+// for any other, which it leaves as it was, and Go stores after an exit.
 func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 	if !o.IsObject() {
 		return false
 	}
 	obj := o.Object()
+	if obj.class == ClassArray && k.IsNumber() {
+		return store && jitStoreElem(obj, k.num, v) || jitStoreSparse(obj, k.num, v, store)
+	}
 	if obj.class == ClassArray || obj.class == ClassTypedArray {
 		return store && k.IsNumber() && jitStoreElem(obj, k.num, v)
 	}
