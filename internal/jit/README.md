@@ -2099,6 +2099,19 @@ lives across them rather than every register. What only a call's refusal
 reads after it, its state's, is restored on the refusal's way alone (mir's
 cold saves).
 
+**Calls of Go that run script.** A call of Go that may run script reloads
+what script may change, whatever made it a call: the captured bindings, the
+locals a closure assigns and the typed heaps the code reads
+(`reloadAfterCall`), on the path that goes on after it -- a call of a
+function, an accessor's, and as much a call the builder makes of what has
+no native form: `parseInt` of what is no number, whose conversion runs a
+`toString` or a `valueOf` (`parseIntCall`), a loose equality Go compares
+whole, whose `ToPrimitive` runs `valueOf`, `toString` or
+`Symbol.toPrimitive` (`wholeEqual`). A routine that runs no script reloads
+nothing: Math's, and the read of a code unit native code does not read
+in place (`ssa.GoCharCode`), which flattens a rope or makes a string's
+units and calls nothing of the program's.
+
 ### BigInts
 
 As V8's code makes its BigInt64 values, an operator of BigInts the
