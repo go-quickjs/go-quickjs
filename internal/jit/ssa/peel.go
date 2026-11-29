@@ -182,23 +182,29 @@ func (b *builder) peelable(fr *frame, blockAt []*Block, inlined map[int]*frame, 
 	return bytes, nil
 }
 
-// calleeBytes is the size of fr, a callee inlined, and of the callees
-// inlined in it, in ir.Program's Bytes, and whether any of them has a
-// loop; one without the sizes counts as peelSize.
+// calleeBytes is the size of fr, a callee inlined -- with, at a call of
+// several functions inlined at once, each of the others (frame's poly),
+// every one a branch of the call's code -- and of the callees inlined in
+// them, in ir.Program's Bytes, and whether any of them has a loop; one
+// without the sizes counts as peelSize.
 func calleeBytes(fr *frame) (int, bool) {
-	if looping(fr.p) {
-		return 0, true
-	}
-	n := peelSize
-	if len(fr.p.Bytes) != 0 {
-		n = int(fr.p.Bytes[len(fr.p.Bytes)-1])
-	}
-	for _, child := range fr.inlined {
-		m, loops := calleeBytes(child)
-		if loops {
+	n := 0
+	for _, x := range fr.frames() {
+		if looping(x.p) {
 			return 0, true
 		}
-		n += m
+		if len(x.p.Bytes) != 0 {
+			n += int(x.p.Bytes[len(x.p.Bytes)-1])
+		} else {
+			n += peelSize
+		}
+		for _, child := range x.inlined {
+			m, loops := calleeBytes(child)
+			if loops {
+				return 0, true
+			}
+			n += m
+		}
 	}
 	return n, false
 }

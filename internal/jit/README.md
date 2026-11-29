@@ -1890,12 +1890,14 @@ its factor at an inner turn, Crypto's `am3` none of its arrays. Which
 loops: TurboFan's (`PeelInnerLoops`, loop-peeling.cc 218-236), a leaf
 loop of the function with its callees inlined -- no loop inside it of
 its frame's own code, of a callee inlined in it or that callee's
-callees, nor a forEach the root makes a loop of -- not resumable, not of
+callees, each of the functions a call of several inlines at once among
+them, nor a forEach the root makes a loop of -- not resumable, not of
 its back edge alone, entered from outside at its header alone, and of
 fewer than 900 bytes, its callees counted in (`peelSize`). The bytes
 are V8's bytecode's, estimated from register instructions (ir.Program's
 `Bytes`, the compile package's `RegBytes`, by its `InlineSize`'s
-operations): the loop's own and the whole of each callee inlined in it.
+operations): the loop's own and the whole of each callee inlined in it,
+every function of a call of several, each a branch of its code.
 TurboFan's bound, `kMaxPeeledNodes`, is 1,000 nodes after inlining and
 typed lowering (loop-peeling.h 54). In this unit, of three loop bodies
 measured on Node 26's graphs, the densest in nodes, keyed reads and

@@ -5,9 +5,11 @@ package vm
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -510,6 +512,78 @@ func TestJITPeelsInlinedLeafLoopsOnce(t *testing.T) {
 		}
 		if values[0] > 2*values[1] || code[0] > 2*code[1] {
 			t.Errorf("%s: %d values and %d bytes of code, peeling nothing %d and %d", c.name, values[0], code[0], values[1], code[1])
+		}
+	}
+}
+
+// peelArmsSetup's loops call one of two functions inlined at once: plain
+// and leaf, a leaf loop small enough to inline, checked in either order
+// (leafLast, leafFirst); and armA and armB, each some 350 bytes, whose
+// loop's own instructions are some 250 (sized).
+var peelArmsSetup = `
+	function plain(a, k) { return a[0] * k }
+	function leaf(a, k) { var s = 0; for (var i = 0; i < 4; i++) s = s + a[i] * k; return s }
+	function armA(a, k) { var x = k | 0; ` + strings.Repeat(`x = (x * 31 + a[1]) | 0; `, 16) + `return x }
+	function armB(a, k) { var x = (k * 3) | 0; ` + strings.Repeat(`x = (x * 17 + a[2]) | 0; `, 16) + `return x }
+	var pl = [plain, leaf], lp = [leaf, plain], ab = [armA, armB]
+	function leafLast(fs, a, n) { var s = 0; for (var i = 0; i < n; i++) s = s + fs[i & 1](a, i); return s }
+	function leafFirst(fs, a, n) { var s = 0; for (var i = 0; i < n; i++) s = s + fs[i & 1](a, i); return s }
+	function sized(fs, a, n) {
+		var s = 0
+		for (var i = 0; i < n; i++) { s = (s + fs[i & 1](a, i)) | 0; ` + strings.Repeat(`s = (s * 7 + a[3]) | 0; `, 16) + `}
+		return s
+	}
+	var arr = [1, 2, 3, 4, 5, 6, 7, 8]
+`
+
+// A loop's size and its leafness count every function a call of several
+// inlines at once, as TurboFan's peeling counts the nodes of the graph
+// after inlining (loop-peeling.cc 218-236), where each function inlined
+// is a branch of the call: a loop calling plain or leaf, a function with
+// a loop, holds a loop whichever the call checks first, and is not
+// peeled, leaf's loop alone is; one calling armA or armB is 900 bytes or
+// more with both counted. Counting the first function the call checks
+// alone, the loop had been peeled where leaf was the second, and leaf's
+// loop peeled in both the copy and the loop, and the loop of armA and
+// armB had been peeled under the bound.
+func TestJITPeelCountsEveryFunctionInlined(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	rounds := []string{}
+	for range 30 {
+		rounds = append(rounds, `leafLast(pl, arr, 20)`, `leafFirst(lp, arr, 20)`, `sized(ab, arr, 20)`)
+	}
+	rounds = append(rounds, `leafLast(pl, arr, 0)`, `leafFirst(lp, [1, 'b', 3, 4], 3)`, `sized(ab, [1, 2, 'c', 4], 3)`)
+	peel, inlined := map[string]ssa.PeelCounts{}, map[string]int{}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			peel[fn.Name], inlined[fn.Name] = f.Peel, len(f.Inlined)
+		}
+	})
+	r := jitAgreesForTestWith(t, jitStressConfig{}, peelArmsSetup, rounds...)
+	for _, name := range []string{"armA", "armB"} {
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+		if n := jitcompile.InlineSize(fn.Object().fn().closure.reg.rc); n < 300 || n > ssa.MaxInline {
+			t.Errorf("%s: %d bytes; want 300 to %d", name, n, ssa.MaxInline)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		want ssa.PeelCounts
+	}{
+		{"leafLast", ssa.PeelCounts{Loops: 1, Inner: 1}},
+		{"leafFirst", ssa.PeelCounts{Loops: 1, Inner: 1}},
+		{"sized", ssa.PeelCounts{Large: 1}},
+	} {
+		got := peel[c.name]
+		got.Bytes = 0
+		t.Logf("%s: %+v, %d functions inlined", c.name, peel[c.name], inlined[c.name])
+		if inlined[c.name] < 2 {
+			t.Errorf("%s: %d functions inlined; want both of its call's", c.name, inlined[c.name])
+		}
+		if got != c.want {
+			t.Errorf("%s: %+v; want %+v", c.name, got, c.want)
 		}
 	}
 }
