@@ -208,7 +208,6 @@ func lowerTyped(rc *bytecode.RegCode, fn *bytecode.Function) (*ir.Program, error
 	p := &ir.Program{Code: slices.Clone(l.code), Origin: slices.Clone(l.origin), Starts: starts, Maps: make([]ir.StateMap, len(l.code)),
 		Regs: rc.NumRegs, Locals: locals, ParamBase: 2, Params: rc.Params,
 		UpvalueBase: rc.NumRegs, Upvalues: len(fn.Upvalues), Kinds: l.kinds[:locals],
-		Size: InlineSize(rc),
 	}
 	for i := range p.Maps {
 		p.Maps[i] = ir.StateMap{PC: l.origin[i]}
@@ -217,6 +216,7 @@ func lowerTyped(rc *bytecode.RegCode, fn *bytecode.Function) (*ir.Program, error
 		}
 	}
 	p.Bytes = RegBytes(rc)
+	p.Size = int(p.Bytes[len(p.Bytes)-1])
 	selectNumericProperties(p, true)
 	liveRegs(p, rc, false)
 	if err := p.Validate(); err != nil {

@@ -4345,6 +4345,11 @@ it, a constant folded into its user, a fused step and branch V8's step,
 test and JumpLoop -- fitted to V8 14.6's lengths for the functions of Are
 We Fast Yet, Octane and the micro-benchmarks, half of which it has
 within 7%; a typed callee is measured by its function's ordinary code.
+Each operation's estimate is read from a table by opcode, ordinary code's
+and typed code's, made at the package's start from the rules
+(`regByteSizes`), and a lowering takes the program's size from the sizes'
+running sum it makes for peeling's bounds (`RegBytes`), whose last entry
+it is.
 The calls get the budget in the order of what they save for what they
 spend, a call's frequency over its callee's size -- its own and its code's
 inlined bytes, V8's `total_size` -- the largest first, as V8 orders its

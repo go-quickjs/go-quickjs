@@ -12,16 +12,15 @@ func RegBytes(rc *bytecode.RegCode) []int32 {
 	if rc == nil {
 		return nil
 	}
+	sizes := &regByteSizes[0]
+	if rc.Typed {
+		sizes = &regByteSizes[1]
+	}
 	at := make([]int32, len(rc.Code)+1)
 	n := 0
 	for pc, w := range rc.Code {
 		at[pc] = int32(n)
-		op := w.Op()
-		if rc.Typed && op.Typed() {
-			n += typedBytes(op)
-			continue
-		}
-		n += inlineBytes(op)
+		n += int(sizes[w.Op()])
 	}
 	at[len(rc.Code)] = int32(n)
 	return at

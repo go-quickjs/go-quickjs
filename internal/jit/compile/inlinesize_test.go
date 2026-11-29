@@ -4,8 +4,60 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
+
+// The tables give each opcode, all 256 values, the rules' estimate
+// (inlineBytes, typedBytes), in ordinary and in typed code: RegBytes'
+// running sum and InlineSize over code of each opcode once are the
+// rules' sums, which an estimate past a byte's 255 would not be.
+func TestRegByteSizes(t *testing.T) {
+	for _, typed := range []bool{false, true} {
+		rc := &bytecode.RegCode{Typed: typed}
+		want := 0
+		for i := range 256 {
+			op := bytecode.ROp(i)
+			rc.Code = append(rc.Code, bytecode.RInstr(op))
+		}
+		at := RegBytes(rc)
+		for pc, w := range rc.Code {
+			if int(at[pc]) != want {
+				t.Fatalf("typed %v, PC %d: %d bytes, want %d", typed, pc, at[pc], want)
+			}
+			n := inlineBytes(w.Op())
+			if typed && w.Op().Typed() {
+				n = typedBytes(w.Op())
+			}
+			want += n
+		}
+		if got := InlineSize(rc); got != want || int(at[len(rc.Code)]) != want {
+			t.Fatalf("typed %v: size %d, final offset %d; want %d", typed, got, at[len(rc.Code)], want)
+		}
+	}
+}
+
+// BenchmarkInlineSize is InlineSize over code of 1,024 instructions.
+func BenchmarkInlineSize(b *testing.B) {
+	for _, typed := range []bool{false, true} {
+		b.Run(map[bool]string{false: "plain", true: "typed"}[typed], func(b *testing.B) {
+			rc := &bytecode.RegCode{Typed: typed}
+			for range 4 {
+				for i := range 256 {
+					rc.Code = append(rc.Code, bytecode.RInstr(bytecode.ROp(i)))
+				}
+			}
+			want := InlineSize(rc)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if InlineSize(rc) != want {
+					b.Fatal("size changed")
+				}
+			}
+		})
+	}
+}
 
 // InlineabilityOf refuses, of a function's register code alone, what is
 // too long to inline, has exception handlers, is a derived constructor,

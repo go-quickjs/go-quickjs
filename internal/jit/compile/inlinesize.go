@@ -5,6 +5,22 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
+// regByteSizes is each operation's estimate by opcode, every value of one
+// a table: inlineBytes, and, for typed code, typedBytes of a typed
+// operation, which InlineSize and RegBytes read for each instruction.
+var regByteSizes = func() [2][256]uint8 {
+	var sizes [2][256]uint8
+	for i := range sizes[0] {
+		op := bytecode.ROp(i)
+		sizes[0][i] = uint8(inlineBytes(op))
+		sizes[1][i] = sizes[0][i]
+		if op.Typed() {
+			sizes[1][i] = uint8(typedBytes(op))
+		}
+	}
+	return sizes
+}()
+
 // InlineabilityOf is what fn's register code rc alone decides of its
 // inlining (ir.Inlineability), within inlining's bounds: maxSize the
 // largest a callee may be, maxLoop the largest a callee with a loop may be
@@ -73,14 +89,13 @@ func InlineSize(rc *bytecode.RegCode) int {
 	if rc == nil {
 		return 0
 	}
+	sizes := &regByteSizes[0]
+	if rc.Typed {
+		sizes = &regByteSizes[1]
+	}
 	n := 0
 	for _, w := range rc.Code {
-		op := w.Op()
-		if rc.Typed && op.Typed() {
-			n += typedBytes(op)
-			continue
-		}
-		n += inlineBytes(op)
+		n += int(sizes[w.Op()])
 	}
 	return n
 }
