@@ -10578,7 +10578,9 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 	fail := a64GuardLabel(c, slow)
 	typed := c.a.NewLabel()
 	fresh := v.Index == ssa.StoreFresh && c.enc.ValueSize == 16
-	if !fresh {
+	// No typed array's, as amd64's (argumentsOf).
+	untyped := fresh || argumentsOf(v.Args[0])
+	if !untyped {
 		c.typedArray(v.Args[0], typed)
 	}
 	words := func() {
@@ -10626,7 +10628,7 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 	c.a.Store(a64A, c.enc.NumOffset, c.gpr(x, a64B))
 	c.a.Store(a64A, c.enc.RefOffset, a64C)
 	c.a.Bind(done)
-	if !fresh {
+	if !untyped {
 		c.cold = append(c.cold, func() {
 			// A typed array's element: a number stored natively, as amd64's.
 			c.a.Bind(typed)
@@ -10869,9 +10871,12 @@ func (c *a64Compiler) storageFree(array *ssa.Value, checks []*ssa.Value, stub ar
 	}
 	free := c.a.NewLabel()
 	p := c.gpr(array, a64C)
-	c.a.LoadU8(a64A, p, c.enc.ObjectClass)
-	c.a.CmpImm(a64A, int64(c.enc.ClassArray), false)
-	c.a.BCond(arm64.NE, free)
+	if !argumentsOf(array) {
+		// An unmapped arguments object's elements are cells, as amd64's.
+		c.a.LoadU8(a64A, p, c.enc.ObjectClass)
+		c.a.CmpImm(a64A, int64(c.enc.ClassArray), false)
+		c.a.BCond(arm64.NE, free)
+	}
 	c.a.Load(a64A, p, c.enc.ObjectElems)
 	c.a.Load(a64B, p, c.enc.ObjectElems+16)
 	c.a.AddLsl(a64B, a64A, a64B, 4)
@@ -11667,13 +11672,15 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Bind(done)
 			break
 		}
-		c.cold = append(c.cold, func() {
-			c.a.Bind(typed)
-			again := c.a.NewLabel()
-			c.a.Bind(again)
-			c.typedWrite(v, done, slow, again, value, false)
-		})
-		c.typedArray(arg(0), typed)
+		if !argumentsOf(arg(0)) {
+			c.cold = append(c.cold, func() {
+				c.a.Bind(typed)
+				again := c.a.NewLabel()
+				c.a.Bind(again)
+				c.typedWrite(v, done, slow, again, value, false)
+			})
+			c.typedArray(arg(0), typed)
+		}
 		c.index(arg(1), fail)
 		// Shared elements (FlagShared) are Go's to copy before the store.
 		c.a.LoadU8(a64B, c.gpr(arg(0), a64C), c.enc.ObjectFlags)

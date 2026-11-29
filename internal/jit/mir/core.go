@@ -3554,6 +3554,13 @@ func exactF64(x *ssa.Value) bool {
 	return false
 }
 
+// argumentsOf reports whether array, an element store's object, is what
+// an OpArrayOf of ssa.ArrayOfArguments found: an Array or an unmapped
+// arguments object, never a typed array, whose elements are cells.
+func argumentsOf(array *ssa.Value) bool {
+	return array.Op == ssa.OpArrayOf && array.Index == ssa.ArrayOfArguments
+}
+
 // takesOperand reports an operation whose result may take the register of
 // an operand whose interval ends at it (allocate's scan): each backend's
 // code for it reads its operands -- into scratch registers, or in its one

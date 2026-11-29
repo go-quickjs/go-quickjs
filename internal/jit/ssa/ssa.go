@@ -815,9 +815,10 @@ const ObjectOfTry = 1
 
 // ArrayOfArguments, an OpArrayOf's Index, has it take an unmapped arguments
 // object too, whose elements are an array's, for an element read by its
-// cell (OpElemCell) at a site that has met one (ArgumentsFeedback): no
-// write takes such an OpArrayOf, and it is never one with an OpArrayOf of
-// an Array alone (repeated compares their Index).
+// cell (OpElemCell) or a store (OpElemStore, OpElemWrite) at a site that
+// has met one (ArgumentsFeedback): a store into such an object is over an
+// element it has, any other leaving, and it is never one with an
+// OpArrayOf of an Array alone (repeated compares their Index).
 const ArrayOfArguments = 1
 
 // isGuard reports whether an op exits when its operand is not what it needs.

@@ -390,7 +390,14 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 // that fails where it is marked is learned as any other receiver's -- the
 // element Go's (keyedReads), the length generic. Each had been a call of
 // Go, which cost native code more than the interpreter's read:
-// microbench's arguments_object ran slower with the JIT than without.
+// microbench's arguments_object ran slower with the JIT than without. An
+// element write whose receiver has been such an object, at an index it has
+// an element at, is marked the same way (jitRegElemSeen), and native code
+// stores over such an element in place, an index it has none at left to
+// Go, as V8's keyed store handles an arguments object's elements in
+// bounds alone (src/ic/ic.cc:2591-2596, and :2794-2800, which keeps such a
+// receiver's store mode kInBounds): each had left native code, Go
+// storing it.
 const jitArgsRead = 1 << 28
 
 // jitArgsElemReadable reports whether o[k] is an unmapped arguments
@@ -471,13 +478,14 @@ func jitArgsLengthAt(s *shape) int32 {
 }
 
 // ArgumentsRead is ssa.ArgumentsFeedback's (argumentsAt), at the
-// program's instruction pc.
+// program's instruction pc: an element's read or write, or a length's
+// read.
 func (f *jitRegFeedback) ArgumentsRead(pc int) (ssa.ArgumentsSite, bool) {
 	if pc < 0 || pc >= len(f.p.Code) || pc >= len(f.p.Origin) {
 		return ssa.ArgumentsSite{}, false
 	}
 	op := f.p.Code[pc].Op
-	if op != ir.ArrayRead && op != ir.ArrayLength {
+	if op != ir.ArrayRead && op != ir.ArrayWrite && op != ir.ArrayLength {
 		return ssa.ArgumentsSite{}, false
 	}
 	rpc := int(f.p.Origin[pc])
@@ -488,8 +496,8 @@ func (f *jitRegFeedback) ArgumentsRead(pc int) (ssa.ArgumentsSite, bool) {
 }
 
 // argumentsAt is ArgumentsRead's answer of the register code: whether the
-// element read or the get_length at register pc rpc is marked as an
-// arguments object's (jitArgsRead), and, a length's, the shapes of the
+// element read or write or the get_length at register pc rpc is marked as
+// an arguments object's (jitArgsRead), and, a length's, the shapes of the
 // realm's arguments objects, unmapped and mapped, that have it where the
 // first has (jitArgsLengthAt), kept with the code.
 func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {

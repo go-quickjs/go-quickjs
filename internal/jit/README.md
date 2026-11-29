@@ -3881,7 +3881,14 @@ read that met an unmapped one reads it by its cell, as an Array's
 the realm's arguments objects have reads its own length from its table
 there, a number (`mir`'s `argumentsLength`); a mapped object's elements,
 which alias its parameters, and what the shapes do not describe -- a
-length deleted or made an accessor -- Go reads.
+length deleted or made an accessor -- Go reads. An element write that met
+an unmapped one, at an index it had an element at, is learned the same
+way and stores over such an element in place, as an Array's (`mir`'s
+`elemStore`, `argumentsOf`), as V8's keyed store handles an arguments
+object's elements in bounds alone (`src/ic/ic.cc` 2591-2596): an object
+frozen, sealed or given attributes for its elements has them in its
+table, none dense, and a hole or an index past them leaves, Go storing
+it. Each had left native code.
 A mapped arguments object, whose callee native code does not have, more
 arguments than an arguments object's allocation holds, and the frame Go
 entered the code with have Go make them from the arguments

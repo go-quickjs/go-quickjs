@@ -12,7 +12,8 @@ import (
 // runtime's goroutine (gatherArguments) and put at the program's PCs
 // lowered of each (bindArguments): a length's answer names the realm's
 // arguments objects' shapes, which the code keeps, and is asked of the
-// register code, at the reads its function marked (jitArgsRead).
+// register code, at the reads and writes its function marked
+// (jitArgsRead).
 
 // jitArgumentsData is a snapshot's ArgumentsRead answers, by register pc.
 type jitArgumentsData struct {
@@ -52,8 +53,8 @@ func gatherArguments(s *jitSnapshot, fb *jitRegFeedback) {
 
 // bindArguments puts the answers gatherArguments asked by register pc at
 // each PC of s's program lowered of it whose op asks ArgumentsRead: an
-// element read's, of any register instruction but a get_length, and a
-// length's, of a get_length.
+// element read's or write's, of any register instruction but a
+// get_length, and a length's, of a get_length.
 func bindArguments(s *jitSnapshot) {
 	d := &s.d.args
 	for pc, op := range s.ops {

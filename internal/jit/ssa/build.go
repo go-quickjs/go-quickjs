@@ -1693,13 +1693,14 @@ type ElementFeedback interface {
 }
 
 // ArgumentsFeedback is Feedback that knows the element reads, read as they
-// are, whose receivers have been unmapped arguments objects, and the
-// lengths read of arguments objects (ir.ArrayLength), as V8's keyed loads
-// and its loads of length follow what their feedback met: native code
-// reads such an element by its cell, as an Array's (ArrayOfArguments), and
-// such a length, an own data property, at Index of the shapes Shapes names
-// -- the realm's arguments objects', unmapped and mapped, 0 where it has
-// none -- leaving to Go for any other.
+// are, and the element writes, whose receivers have been unmapped
+// arguments objects, and the lengths read of arguments objects
+// (ir.ArrayLength), as V8's keyed loads and stores and its loads of length
+// follow what their feedback met: native code reads such an element by
+// its cell, as an Array's (ArrayOfArguments), and stores over one that is
+// there, and reads such a length, an own data property, at Index of the
+// shapes Shapes names -- the realm's arguments objects', unmapped and
+// mapped, 0 where it has none -- leaving to Go for any other.
 type ArgumentsFeedback interface {
 	ArgumentsRead(pc int) (ArgumentsSite, bool)
 }
@@ -10416,6 +10417,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// Any receiver's, by Go from native code; what Go does not
 			// store leaves, and native code goes on after it.
 			b.goKeyedWrite(blk, in, operand, gd)
+			break
+		}
+		if _, ok := b.argumentsRead(pc); ok {
+			// An unmapped arguments object's element, stored over in
+			// place, as an Array's (ArrayOfArguments); any other store,
+			// an index it has no element at among them, leaves, Go
+			// storing it, as V8's keyed store stores an arguments
+			// object's element in bounds alone (src/ic/ic.cc:2591-2596;
+			// Maglev bounds a store into an object no array by its
+			// elements' length, maglev-graph-builder.cc:6408-6413). Each
+			// had left native code.
+			array := gd.guard(OpArrayOf, Ptr, ir.HostExit, operand(in.Left))
+			array.Index = ArrayOfArguments
+			gd.guard(OpElemStore, None, ir.HostExit, array, number(in.Right, ir.HostExit), operand(in.Third))
 			break
 		}
 		// Any value, by its words; a number's, once it is known to be one,

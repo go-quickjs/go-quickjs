@@ -588,7 +588,7 @@ var jitSnapOps = [...][]ir.Op{
 	snapStringProperty: {ir.ReferenceRead},
 	snapGenSteps:       {ir.IterStep},
 	snapKeyedRead:      {ir.ArrayRead},
-	snapArgumentsRead:  {ir.ArrayRead, ir.ArrayLength},
+	snapArgumentsRead:  {ir.ArrayRead, ir.ArrayWrite, ir.ArrayLength},
 	snapBigIntFailed:   {ir.Binary},
 	snapSubstring:      {ir.Host},
 	snapKeyedWrite:     {ir.ArrayWrite},

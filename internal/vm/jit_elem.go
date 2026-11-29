@@ -423,8 +423,10 @@ func (r *Runtime) jitRegElemWrite(c *regCode, wb, rpc int) (o, k, v Value, ok bo
 // object's property by its name, which the next compile reads as such, or
 // Go from native code (ssa's StringRead, TypedRead, TypedBigRead,
 // KeyedRead) -- and a write to an object native code does not store to,
-// which Go stores from native code (KeyedWrite); at a deoptimization, a
-// read made as a number that met what is none, read as it is from the next
+// which Go stores from native code (KeyedWrite), or an unmapped arguments
+// object's element there to be written over, which native code stores
+// from then on (ArgumentsRead's answer at the write); at a deoptimization,
+// a read made as a number that met what is none, read as it is from the next
 // lowering on (Hints' ElementReads, StringReads). It reports whether it
 // learned anything.
 func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference bool) bool {
@@ -436,6 +438,10 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 		return learned
 	}
 	if o, _, _, ok := r.jitRegElemWrite(c, wb, rpc); ok && r.jitTypedWriteSeen(c, rpc, o) {
+		learned = true
+	}
+	if o, k, _, ok := r.jitRegElemWrite(c, wb, rpc); ok && jitRegArgsElemSeen(l, rpc, o, k) {
+		// Stored natively from here, by its cell (jitArgsRead).
 		learned = true
 	}
 	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !slices.Contains(l.keyedWrites, int32(rpc)) &&

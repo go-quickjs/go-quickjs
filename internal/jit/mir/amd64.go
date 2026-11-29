@@ -12054,7 +12054,12 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	fail := guardLabel(c, slow)
 	typed := c.a.NewLabel()
 	fresh := v.Index == ssa.StoreFresh && c.enc.ValueSize == 16
-	if !fresh {
+	// An object an OpArrayOf of ArrayOfArguments found is an Array or an
+	// unmapped arguments object, never a typed array: storeCell stores
+	// into the second's element there, and arrayGuards, which take an
+	// Array alone, fail it anywhere else.
+	untyped := fresh || argumentsOf(v.Args[0])
+	if !untyped {
 		c.typedArray(v.Args[0], typed)
 	}
 	// The value's pointer word, as propStore finds it, in xScratch2.
@@ -12101,7 +12106,7 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	c.a.Store(scratchA, c.enc.NumOffset, c.gpr(x, scratchB))
 	c.a.Store(scratchA, c.enc.RefOffset, scratchC)
 	c.a.Bind(done)
-	if !fresh {
+	if !untyped {
 		c.cold = append(c.cold, func() {
 			// A typed array's element: a number stored natively, converted
 			// to its type, as OpElemWrite stores one.
@@ -12385,9 +12390,13 @@ func (c *compiler) storageFree(array *ssa.Value, checks []*ssa.Value, stub amd64
 	}
 	free := c.a.NewLabel()
 	p := c.gpr(array, scratchC)
-	c.a.LoadU8(scratchA, p, c.enc.ObjectClass)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassArray), false)
-	c.a.Jcc(amd64.CondNE, free)
+	if !argumentsOf(array) {
+		// An unmapped arguments object's elements are cells as an
+		// Array's are.
+		c.a.LoadU8(scratchA, p, c.enc.ObjectClass)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassArray), false)
+		c.a.Jcc(amd64.CondNE, free)
+	}
 	c.a.Load(scratchA, p, c.enc.ObjectElems)
 	c.a.Load(scratchB, p, c.enc.ObjectElems+16)
 	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
@@ -13239,13 +13248,15 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Bind(done)
 			break
 		}
-		c.cold = append(c.cold, func() {
-			c.a.Bind(typed)
-			again := c.a.NewLabel()
-			c.a.Bind(again)
-			c.typedWrite(v, done, slow, again, value, false)
-		})
-		c.typedArray(arg(0), typed)
+		if !argumentsOf(arg(0)) {
+			c.cold = append(c.cold, func() {
+				c.a.Bind(typed)
+				again := c.a.NewLabel()
+				c.a.Bind(again)
+				c.typedWrite(v, done, slow, again, value, false)
+			})
+			c.typedArray(arg(0), typed)
+		}
 		c.index(arg(1), fail)
 		// Shared elements (FlagShared) are Go's to copy before the store.
 		c.a.TestMem8(c.gpr(arg(0), scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
