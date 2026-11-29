@@ -85,7 +85,7 @@ func (w *Workspace) arenaBytes() int {
 // scratchBytes is what the passes' scratch tables keep.
 func (w *Workspace) scratchBytes() int {
 	s := &w.scratch
-	n := capBytes(s.flags) + capBytes(s.vals) + capBytes(s.phis) + capBytes(s.ordered) + capBytes(s.front) +
+	n := capBytes(s.flags) + capBytes(s.vals) + capBytes(s.phis) + capBytes(s.ordered) + capBytes(s.compact) + capBytes(s.front) +
 		capBytes(s.boxes) + capBytes(s.rest) + capBytes(s.work) + capBytes(s.first) + capBytes(s.last) +
 		capBytes(s.guards) + capBytes(s.liveStores) + capBytes(s.liveCands) + capBytes(s.liveFlat) +
 		capBytes(s.live) + capBytes(s.liveFrom) + capBytes(s.liveWords) + capBytes(s.liveCand) + capBytes(s.liveAt) + capBytes(s.liveIn) + capBytes(s.liveOut) +

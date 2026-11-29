@@ -1620,6 +1620,15 @@ linear in the blocks, as a function of 65,600 statements needs. The builder
 reads only the IR and the feedback: `ssa` and `mir` do not import
 `internal/bytecode`.
 
+Optimize ends by numbering the values left 0 to n-1 in the order of their
+IDs (`compactValues`), a value's new ID its rank among those left, read
+from a bit of each ID and a count by 64 of them: the backend's tables by
+value ID and its liveness' sets are then as long as the function's
+values, not as every ID the build and the passes made -- a third to
+two thirds of them gone in the compile-work corpus -- and the order the
+backend breaks its ties by is kept. The origins kept are numbered with
+them.
+
 **States and entries.** A state's PC is its origin's register pc, its depth
 0, and it holds the registers live there: the builder leaves every slot past
 `Regs` out of every frame state (`stateSlots`), so no entry loads a scratch

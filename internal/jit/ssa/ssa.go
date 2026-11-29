@@ -1486,6 +1486,9 @@ type Func struct {
 type scratch struct {
 	flags                                         []bool
 	vals, phis, ordered, front, boxes, rest, work []*Value
+	// compact is compactValues' bit of each value ID left and, after
+	// them, the count of the IDs left below each word of them.
+	compact []uint64
 	// intPhis is intPhis' list of phis of doubles; intNo, by value ID, the
 	// phis a round's budget dropped (intPhiBudgets), which the rounds after
 	// do not take again: cleared at each Optimize.

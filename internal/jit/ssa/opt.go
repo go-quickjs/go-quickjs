@@ -2,6 +2,7 @@ package ssa
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -249,7 +250,70 @@ rounds:
 		checkKeeps(f)
 	}
 	recount(f)
+	compactValues(f)
 	f.checkPass("fuseKeepRefs")
+}
+
+// compactValues numbers the values f has left 0 to n-1, in the order of
+// their IDs, so that the backend's tables by value ID, and its liveness'
+// sets, are as long as the values there are rather than every ID the
+// build and the passes made; the order is the one the backend's ties are
+// broken by, which it keeps. The origins kept (OriginMap) are numbered so
+// too, and a value newer than them gets none, as before.
+//
+// A value's new ID is its rank among the IDs left, read from a bit of
+// each ID left and, for each word of them, how many are in the words
+// below it (scratch's compact): two words for each 64 IDs, which hold no
+// pointer.
+func compactValues(f *Func) {
+	n := 0
+	for _, b := range f.Blocks {
+		n += len(b.Values)
+	}
+	if n == f.nextID {
+		return
+	}
+	sc := f.scr()
+	words := (f.nextID + 63) / 64
+	sc.compact = idTable(sc.compact, 2*words)
+	live, below := sc.compact[:words], sc.compact[words:]
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			live[v.ID>>6] |= 1 << (v.ID & 63)
+		}
+	}
+	k := 0
+	for w, word := range live {
+		below[w] = uint64(k)
+		k += bits.OnesCount64(word)
+	}
+	// The origins, in the order of the IDs: each written at its rank, at
+	// most its ID, so that a table long enough is written in place.
+	old := f.origins.of
+	of := old
+	if cap(of) < n {
+		of = f.ints(n)
+	}
+	of = of[:n]
+	k = 0
+	for w, word := range live {
+		for ; word != 0; word &= word - 1 {
+			id := w<<6 | bits.TrailingZeros64(word)
+			o := originAbsent
+			if id < len(old) {
+				o = old[id]
+			}
+			of[k] = o
+			k++
+		}
+	}
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			w, bit := v.ID>>6, uint(v.ID&63)
+			v.ID = int(below[w]) + bits.OnesCount64(live[w]&(1<<bit-1))
+		}
+	}
+	f.nextID, f.origins.of = n, of
 }
 
 // idTable returns t cleared and n long, reusing its storage.
