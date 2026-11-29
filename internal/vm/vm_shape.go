@@ -334,9 +334,9 @@ type shapeTree struct {
 	// The room of the realm's shared, which was the tree's, so that no field
 	// the interpreter reads moves.
 	_ uintptr
-	// sharedTurn says which of a pair of a shared cache's entries a fill
-	// replaces next (sharedProp).
-	sharedTurn bool
+	// The room of sharedTurn, which said which entry of a shared cache's
+	// pair a fill replaced, so that no field the interpreter reads moves.
+	_ bool
 	// The room of the realm's deep, which was the tree's.
 	_ uintptr
 	// poly is the root of the layouts of the objects whose prototype is in
@@ -1572,7 +1572,6 @@ func (r *Runtime) sharedProp(o *Object, key Atom) (Value, bool) {
 		// dictionary's of its own, which no entry would meet again.
 		return Undefined, false
 	}
-	t := r.shapes
 	if r.shared == nil {
 		r.shared = new(sharedCache)
 	}
@@ -1607,9 +1606,16 @@ func (r *Runtime) sharedProp(o *Object, key Atom) (Value, bool) {
 	if verifyShapes {
 		r.verifyPropCache(o, h, &c, key)
 	}
-	// The pair's entries are filled in turn, each replacing the older.
-	if t.sharedTurn = !t.sharedTurn; t.sharedTurn {
-		e = f
+	// The new entry goes first in its pair, the one there moving second
+	// and the second's leaving, as V8's stub cache retires its primary
+	// entry to its secondary table (stub-cache.cc 98-117): of two keys of
+	// one pair each keeps an entry, whatever is filled between their reads.
+	// An entry of the shape and the key that answers no more is replaced
+	// where it is. One turn for the whole cache, which every fill flipped,
+	// had given two keys filled an even number of fills apart the same
+	// entry of their pair, each read replacing the other's for good.
+	if !(e.shape == s && e.key == key) {
+		*f = *e
 	}
 	*e = sharedEntry{shape: c.shape, p1: c.p1, p2: c.p2, s1: c.s1, s2: c.s2, cell: c.cell, key: key, idx: c.idx}
 	return h.vals()[c.idx], true
