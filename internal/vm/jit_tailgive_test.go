@@ -217,8 +217,9 @@ func TestJITTailGivenFrames(t *testing.T) {
 // place, native code does not give the frame Go entered either: the call
 // leaves at its exit for Go to make, as before (jitRegTailTo's refusals,
 // and the room the jump checks first). Each kind once: a sloppy callee,
-// one that keeps its arguments, one judged slow, one whose code was
-// invalidated, a run begun at a loop's header, no room on the stack.
+// one that keeps its arguments, one whose code was invalidated, a run
+// begun at a loop's header, no room on the stack. A callee judged slow
+// is no refusal (TestJITTailGivesToSlowCode).
 func TestJITTailGiveRefused(t *testing.T) {
 	t.Parallel()
 	closureOf := func(r *Runtime, name string) *closure {
@@ -233,10 +234,6 @@ func TestJITTailGiveRefused(t *testing.T) {
 	}{
 		{"sloppy", "deepR", nil},
 		{"arguments", "deepAA", nil},
-		{"slow", "deepA", func(r *Runtime) *jitRegEntry {
-			closureOf(r, "aTwo").closureCode.jitReg.life.entrySlow = true
-			return nil
-		}},
 		{"invalid", "deepA", func(r *Runtime) *jitRegEntry {
 			cl := closureOf(r, "aTwo")
 			e := cl.closureCode.jitReg
@@ -315,6 +312,59 @@ function gNested(n) { "use strict"; var v = Reflect.apply(deep, undefined, [40, 
 function drive(name, k, a) { var f = globalThis[name], s = 0; for (var j = 0; j < k; j++) s += f(a); return s }
 function driveD(k) { var s = 0; for (var j = 0; j < k; j++) s += gDeopt(j < k - 1 ? { v: j } : { w: 0, v: j }); return s }
 `
+
+// TestJITTailGivesToSlowCode checks that native code gives the frame Go
+// entered to a callee whose code is judged slow at its entries
+// (entrySlow): the judgment prices Go's entering code from the
+// interpreter, which a jump in place does not do. Two functions calling
+// each other in tail position, judged slow in the window where one had
+// code and the other none -- each entry of the first leaving at its call
+// of the second -- had the frame refused at every call to the other, so
+// that each run of Go's left native code at every call in tail position
+// past tailCallDepth (943 exits in a round of the micro-benchmark
+// tail_mutual), and no stretch was ever long enough to clear the
+// judgment.
+func TestJITTailGivesToSlowCode(t *testing.T) {
+	t.Parallel()
+	test := func(t *testing.T) {
+		regNoInline(t)
+		rts := regNativeRuntimes(t, tailGiveCasesSrc)
+		r := rts[0]
+		for range 10 {
+			tailGiveRun(t, rts, "shallow", Str(NewString("deepA")), Float(8))
+		}
+		for range 30 {
+			tailGiveRun(t, rts, "both", Str(NewString("deepA")), Float(8))
+		}
+		// The callee judged slow, the function Go enters not: each frame
+		// Go enters aOne's code with is given to aTwo's at its call.
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("aTwo"))
+		e := fn.Object().fn().closure.closureCode.jitReg
+		if e == nil || e.code == nil || e.life == nil {
+			t.Fatal("aTwo not compiled")
+		}
+		e.life.entrySlow = true
+		before := r.RegNativeStats().HostOps
+		_, given := tailGiveRun(t, rts, "both", Str(NewString("deepA")), Float(8))
+		exits := uint64(0)
+		for op, n := range r.RegNativeStats().HostOps {
+			if strings.HasPrefix(op, "tail_call") {
+				exits += n - before[op]
+			}
+		}
+		// 4 of the 8 calls 40 deep in the interpreter, past tailCallDepth
+		// at every level: one in interruptCheckInterval of their calls in
+		// tail position leaves, for Go to check the interrupt.
+		if calls := 4 * (200 - tailCallDepth); given == 0 || exits > uint64(calls/(interruptCheckInterval-1)+2) {
+			t.Errorf("%d frames given natively, %d calls in tail position left native code: want frames given, at most %d left", given, exits, calls/(interruptCheckInterval-1)+2)
+		}
+	}
+	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
+	t.Run("nonative", func(t *testing.T) {
+		nativeForTest(t, false)
+		regBothMarking(t, test)
+	})
+}
 
 // TestJITTailGivenOnlyByTheJump checks that a run's code changed any other
 // way than by native code giving its frame to another function's code

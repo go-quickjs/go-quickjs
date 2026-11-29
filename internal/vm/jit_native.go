@@ -5034,12 +5034,13 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 // (jitRegStretchWork), and the callee's as an entry of its code, as Go's
 // own entry counts one. It refuses -- the call leaving for Go at its exit,
 // which makes it as before -- wherever Go's call would not enter the
-// callee's code at once (jitRegEnter): code not cached or invalid, judged
-// slow, due to be compiled again, not called natively, in the background
-// to install, or no context for it; a frame or a callee regTailTo does
-// not give; a run Go did not begin at an entry of the code jitRegRun goes
-// on with, or begun at a loop's header; and a call due to check the
-// runtime's interrupt, which Go's makes.
+// callee's code at once (jitRegEnter): code not cached or invalid, due to
+// be compiled again, not called natively, in the background to install,
+// or no context for it -- but not code judged slow at its entries, which
+// a native jump enters no more than a native caller's call does; a frame
+// or a callee regTailTo does not give; a run Go did not begin at an entry
+// of the code jitRegRun goes on with, or begun at a loop's header; and a
+// call due to check the runtime's interrupt, which Go's makes.
 func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	s := r.jit
 	idx := int(ctx.Level)
@@ -5078,8 +5079,15 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 		return false
 	}
 	e := cl.closureCode.jitReg
+	// Code judged slow at its entries (entrySlow) is given the frame all
+	// the same: that judgment prices Go's entering the code from the
+	// interpreter, and native code that jumps to its callee in place
+	// enters nothing -- the frame goes on natively, as a native caller's
+	// call of such code does. Refused there, two functions calling each
+	// other in tail position, each judged slow while the other had no
+	// code, left native code at every call for good.
 	if e == nil || e.frameOnly || e.invalid || e.code == nil || !e.cached || !r.jitEnabled || e.life == nil ||
-		e.life.entrySlow || e.life.notNative || s.regPendingJobs[e.key] != nil || e.life.reopt && r.jitRegLearnedDue(cl, e) {
+		e.life.notNative || s.regPendingJobs[e.key] != nil || e.life.reopt && r.jitRegLearnedDue(cl, e) {
 		return false
 	}
 	if l := s.regLinkFor(e); l == nil || l.body == 0 || l.body != e.code.TailEntry() || !r.jitRegContextFree() || !r.jitRegLevelsFit(idx, e) {

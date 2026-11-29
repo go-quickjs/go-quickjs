@@ -331,10 +331,13 @@ the operands it stores shaded again where the collector began to mark
 meanwhile. As V8's callee pushes its function into its frame as the jump
 enters it, the record is rewritten at the jump, not found later from the
 context. Go refuses where its own call would not enter the callee's code
-at once (`jitRegEnter`: invalid or not cached, judged slow, due to be
-compiled again, not called natively, a compile to install, too few
-contexts), where the interpreter would not give the frame in place, for a
-run Go did not begin at an entry its continuation runs (`jitRegRun`), one
+at once (`jitRegEnter`: invalid or not cached, due to be compiled again,
+not called natively, a compile to install, too few contexts) -- but not
+for code judged slow at its entries (`entrySlow`), which prices Go's
+entering code from the interpreter, and which the jump, like a native
+caller's call, does not do -- where the interpreter would not give the
+frame in place, for a run Go did not begin at an entry its continuation
+runs (`jitRegRun`), one
 begun at a loop's header, and for a call due to check the interrupt: the
 call then leaves at its exit, as before. Any other call
 there leaves for the interpreter (`ssa.OpTailRoom`'s, or `OpTailSelf`'s
