@@ -2106,9 +2106,14 @@ compile headroom.
   fixed -n 3`), its exits to Go 451 to 244. Not yet timed. Projected for
   the stage: the composite +5 / +8 / +11%, which W2 and W3 are to make.
   W3's first part: `knownShapes` made one walk of the dominator tree, its
-  facts met at merges by intersection and kept through a loop's header
-  for what the loop's effects summary (`ssa/loops.go`) does not kill, a
-  transition forgetting its own shape's objects alone; not yet measured.
+  facts met at merges by intersection and kept through a loop's header for
+  what the loop's effects summary (`ssa/loops.go`) does not kill, a
+  transition forgetting its own shape's objects alone; counted over one
+  run each, shape checks known DeltaBlue 47 to 63 of 201, Richards 155 to
+  180 of 287, RayTrace 133 to 161 of 449, Crypto 42 to 51 of 105, Box2D
+  1,511 to 1,792 of 3,577. Then load elimination and store forwarding in
+  the same walk, of properties, elements and lengths, through the places'
+  cells and values; not yet measured.
 - **For the stage's review:** RayTrace's testIntersection, stage 5's
   named case. With B1 its call of the two intersects inlines both, as V8
   without Maglev does, and the vector helpers in them go out of line:

@@ -1429,6 +1429,9 @@ type Func struct {
 	shadowed bool
 	// rounds is how many rounds Optimize took.
 	rounds int
+	// FactCounts is what knownFacts did: the checks and loads it found
+	// known, the cells found again, the stores whose value it knew after.
+	FactCounts FactCounts
 	// origins is what Origins returns while originsKept: from the last
 	// shadowMerges, kept once Optimize or Finish is done, as what follows
 	// it changes no tagged value.

@@ -23,7 +23,9 @@ import (
 //     deleted: it is an effect;
 //   - a property operation whose object's shape a dominating one checked,
 //     or each predecessor of a merge did, nothing on the paths between
-//     them changing that shape, checks nothing (knownFacts).
+//     them changing that shape, checks nothing; a property, an element or
+//     a length read again, nothing between that may write it, is the
+//     value read before, or the value a store stored (knownFacts).
 func Optimize(f *Func) {
 	// Shadows, and the stores' checks of them, are made at the end, for
 	// the phis that are left, and again if they were made already.
@@ -181,6 +183,13 @@ rounds:
 			goto rounds
 		}
 	}
+	// What the code knows across its blocks, once the rounds and escape
+	// analysis have left the operations as simple as they get, and before
+	// anything keeps a value read from a cell: a value found again is
+	// kept where it is used, as any is.
+	if knownFacts(f, dom) {
+		removeDead(f)
+	}
 	numberEqualities(f)
 	sinkLoopBoxes(f, false)
 	sinkLoopBoxes(f, true)
@@ -220,7 +229,6 @@ rounds:
 		checkKeeps(f)
 	}
 	recount(f)
-	knownFacts(f, dom)
 }
 
 // idTable returns t cleared and n long, reusing its storage.

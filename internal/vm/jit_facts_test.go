@@ -1,0 +1,103 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+)
+
+// jitFactsSetup's functions read what they read before, or what they
+// stored, where something between may have written it -- through another
+// name of the object, a setter, a proxy, a call, another view of a typed
+// array's buffer -- or not, each answer the interpreter's.
+const jitFactsSetup = `
+function P(x, y) { this.x = x; this.y = y; this.q = {z: 1}; }
+function twoNames(a, b) { var s = a.x; b.x = s + 1; return a.x + s; }
+function forward(o, v) { o.x = v; return o.x * 2 + o.y; }
+function viaCall(o, f) { var a = o.x; f(o); return o.x - a; }
+function bump(p) { p.x += 7; }
+function same(p) { return p.y; }
+function bumpCalled(p, n) { if (n > 0) { p.x += 7; bumpCalled(p, n - 1); } }
+function bumpWith(p) { with (p) { x += 7; } }
+function callBetween(o) { var a = o.x; bumpCalled(o, 2); var b = o.x; bumpWith(o); return o.x - a + b; }
+function S() { this._v = 1; }
+S.prototype = { set v(n) { this._v = n * 10; }, get v() { return this._v; } };
+function viaSetter(o) { var a = o._v; o.v = a + 2; return o._v + a; }
+function viaProxy(o) { var a = o.x; o.x = a + 5; return o.x + a; }
+function elems(a, b, i) { var s = a[i]; b[i] = s + 1; return a[i] + s; }
+function trunc(t, i, v) { t[i] = v; return t[i] + t[i]; }
+function holes(a, i) { var x = a[i]; var y = a[i]; return x === y ? String(x) : 'differ'; }
+function lens(a) { var n = a.length; a.push(1); var m = a.length; return m - n + a.length; }
+function deoptAfter(o, v) { o.x = v; var y = o.x; return y + o.q.z; }
+function loopRead(o, n) { var s = 0; for (var i = 0; i < n; i++) s += o.x + o.y; return s; }
+function loopWrite(o, n) { for (var i = 0; i < n; i++) o.x = o.x + o.y; return o.x; }
+function loopCall(o, n, f) { var s = 0; for (var i = 0; i < n; i++) { s += o.x; f(o); } return s; }
+function am3(a, i, n) { var c = 0; for (var k = 0; k < n; k++) { var l = a[i] & 0x3fff; var h = a[i++] >> 14; c += l + h; } return c; }
+function branches(o, c) { var s = o.x; if (c) { o.y = s; } else { s += o.y; } return s + o.x + o.y; }
+var buf = new ArrayBuffer(64), fa = new Float64Array(buf), fb = new Float64Array(buf), i8 = new Int8Array(4);
+var big = []; for (var j = 0; j < 64; j++) big.push(j * 1000 + 17);
+var prox = new Proxy(new P(1, 2), {});
+var gp = new P(1, 2), gp2 = gp, gq = new P(3, 4), gs = new S(), gw = {x: 0, y: 0, q: {z: 1}};
+var ga = [1, 2, 3], gb = [4, 5, 6], gh = [1, , 3], gl = [];
+`
+
+// jitFactsRounds are the rounds each run makes, twice over: the first
+// compiles, the rest run the code, what it met widening it.
+var jitFactsRounds = []string{
+	`(function(){ var p = gp, q = gq, r = []; for (var i = 0; i < 30; i++) { r.push(twoNames(p, q), twoNames(p, p), twoNames(p, gp2)); } return r.join(); })()`,
+	`(function(){ var p = gp, r = []; for (var i = 0; i < 30; i++) r.push(forward(p, i), forward(p, 'a' + i)); return r.join(); })()`,
+	`(function(){ var p = gp, r = []; for (var i = 0; i < 30; i++) r.push(viaCall(p, bump), viaCall(gp2, same)); return r.join(); })()`,
+	`callBetween(gp)`, `callBetween(gp)`, `callBetween(gp2)`, `callBetween(gp)`, `callBetween(gp)`, `callBetween(gp)`, `callBetween(gp2)`, `callBetween(gp)`,
+	`(function(){ var s = gs, r = []; for (var i = 0; i < 30; i++) r.push(viaSetter(s)); return r.join(); })()`,
+	`(function(){ var p = gp, r = []; for (var i = 0; i < 30; i++) r.push(viaProxy(i % 5 ? p : prox)); return r.join(); })()`,
+	`(function(){ var a = ga, b = gb, r = []; for (var i = 0; i < 30; i++) r.push(elems(a, b, i % 3), elems(a, a, i % 3)); return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(elems(fa, fb, i % 8), elems(fa, fa, i % 8)); return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(trunc(i8, i % 4, i * 37), trunc(fa, i % 8, i / 3)); return r.join(); })()`,
+	`(function(){ var a = gh, r = []; for (var i = 0; i < 30; i++) r.push(holes(a, i % 4), holes(big, i)); return r.join(); })()`,
+	`(function(){ Array.prototype[1] = 'proto'; var a = gh, r = []; for (var i = 0; i < 30; i++) r.push(holes(a, i % 3)); delete Array.prototype[1]; return r.join(); })()`,
+	`(function(){ var a = gl, r = []; for (var i = 0; i < 30; i++) r.push(lens(a)); return r.join(); })()`,
+	`(function(){ var p = gp, w = gw, r = []; for (var i = 0; i < 30; i++) r.push(deoptAfter(i < 20 ? p : w, i)); return r.join(); })()`,
+	`(function(){ var p = gp, r = []; for (var i = 0; i < 10; i++) r.push(loopRead(p, 40), loopWrite(new P(i, 2), 40), loopCall(p, 20, bump), loopCall(p, 20, same)); return r.join(); })()`,
+	`(function(){ var r = []; for (var i = 0; i < 30; i++) r.push(am3(big, i % 32, 30)); return r.join(); })()`,
+	`(function(){ var p = gp, r = []; for (var i = 0; i < 30; i++) r.push(branches(p, i & 1)); return r.join(); })()`,
+}
+
+// The values the walk finds again (knownFacts) are those the interpreter
+// reads, whatever may write them between, idle and while the collector
+// marks, compiled at the first call and under the stress mixes: deopts
+// after a forwarded load, budgets of a few calls. A store that skips a
+// kill -- of its cell's class, of every element, a call of Go's -- fails
+// its round (checked by taking each out).
+func TestJITFactsAgree(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	rounds := append(append([]string(nil), jitFactsRounds...), jitFactsRounds...)
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			var loads, shapes int
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+					loads += f.FactCounts.Loads
+					shapes += f.FactCounts.Shapes
+				}
+			})
+			r := jitAgreesForTest(t, jitFactsSetup, rounds...)
+			for _, name := range []string{"callBetween", "am3", "loopRead"} {
+				jitNativeForTest(t, r, name)
+			}
+			if loads == 0 || shapes == 0 {
+				t.Errorf("the walk found %d loads and %d shapes known, want some of each", loads, shapes)
+			}
+			for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
+				jitAgreesForTestWith(t, c, jitFactsSetup, rounds...)
+			}
+		})
+	}
+}

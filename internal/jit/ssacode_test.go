@@ -2276,15 +2276,29 @@ func TestSSANativeStoresPastTheKeeps(t *testing.T) {
 // A function keeps up to abi.MaxKeeps values read from cells across the
 // stores that may write them: here 80 reads across one store of the cell
 // are all kept, past the 64 there were. Crypto's bnModPow, whose calls are
-// stores of any cell, left every call to Go for want of them.
+// stores of any cell, left every call to Go for want of them. Each read is
+// of a receiver of its own slot, so that the facts' walk, which finds a
+// read of one object's property again, cannot make them one -- 80 reads of
+// slot 0's object had been one read, and one keep cell; every slot holds
+// the same object, which the store writes, so each read's value is one
+// the store may change, and the code is right only where it keeps them.
 func TestSSAKeepsManyValues(t *testing.T) {
 	cached := ssa.PropertySite{Key: 10, Shape: testShapes[0].shape, Index: 0}
 	for _, tc := range []struct{ reads, stores int }{{80, 1}} {
-		p := &ir.Program{Locals: tc.reads + 4}
+		// Slot 0 the first read's receiver and the store's, 1 the value
+		// stored, 2 another object, then the reads' values, the last
+		// read's, and the other reads' receivers.
+		p := &ir.Program{Locals: 2*tc.reads + 3}
+		receiver := func(i int) ir.Operand {
+			if i == 0 {
+				return ir.Slot(0)
+			}
+			return ir.Slot(tc.reads + 3 + i)
+		}
 		sites := map[int]site{}
 		for i := range tc.reads {
 			sites[len(p.Code)] = cached
-			p.Code = append(p.Code, ir.Instruction{Op: ir.ReferenceRead, Dest: 3 + i, Left: ir.Slot(0), Key: 10})
+			p.Code = append(p.Code, ir.Instruction{Op: ir.ReferenceRead, Dest: 3 + i, Left: receiver(i), Key: 10})
 		}
 		for range tc.stores {
 			sites[len(p.Code)] = cached
@@ -2319,6 +2333,9 @@ func TestSSAKeepsManyValues(t *testing.T) {
 			slots[0], slots[1], slots[2] = ir.Value{Kind: ir.Opaque, Bits: 0}, value, ir.Value{Kind: ir.Opaque, Bits: 2}
 			for i := 3; i < len(slots); i++ {
 				slots[i] = ir.Float(0)
+			}
+			for i := 1; i < tc.reads; i++ {
+				slots[tc.reads+3+i] = slots[0]
 			}
 			if why := nativeMismatch(c, 0, slots, 0, heap); why != "" {
 				t.Fatalf("%d reads, %v stored: %s", tc.reads, value, why)

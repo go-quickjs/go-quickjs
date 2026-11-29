@@ -6,11 +6,15 @@ import "slices"
 //
 // What a property operation checked stays true until something changes
 // it: an object of the shape one checked is of that shape until a
-// transition from that shape or a call that may run code. knownFacts
+// transition from that shape or a call that may run code; a value read
+// from a place -- a property's cell, an element, a length -- or stored
+// there is the value there until a store that may write it. knownFacts
 // follows those facts in one forward walk of the dominator tree, an undo
-// log putting back what a block changed when the walk leaves it, and marks
-// each property operation whose object is known to be of the shape it
-// names (Value's ShapeKnown): it checks nothing.
+// log putting back what a block changed when the walk leaves it: it
+// marks each property operation whose object is known to be of the shape
+// it names (Value's ShapeKnown), which checks nothing, and replaces a
+// read of a place whose value is known with that value, and a cell found
+// again with the one found before.
 //
 // A block of one predecessor, its dominator, starts with what that one
 // ends knowing. A merge starts with what its dominator ended knowing less
@@ -38,33 +42,70 @@ import "slices"
 //     along one transition alone.
 //   - A megamorphic write, which may add a property its cache's entry
 //     names to an object of any shape, kills every object's shape.
+//   - A store to a property kills its cell's class, the cells of its shape
+//     at its index: two names of one object have one shape. A store by a
+//     key, megamorphic or scanning, or to a global binding kills every
+//     property's cell; any element store, every element and length, as
+//     two typed arrays may view one buffer and a store at an array's
+//     length grows it.
 //   - A call kills everything but a call of Go that runs nothing and
-//     changes no shape (shapeSafeGo). A loop's poll runs no script.
+//     writes nothing (shapeSafeGo). A loop's poll runs no script.
+//
+// A place's value is replaced only where its object's shape is known,
+// the check it would have made made before; an element stored into an
+// Array is the value stored, one into a typed array, which converts it,
+// is not known. The values' facts meet at a merge as the dominator's,
+// less what the paths kill.
 
-// Kill classes: the one a call makes new, the one a megamorphic write
-// does; the shapes' classes follow, interned.
+// Kill classes: the one a call makes new; the one a megamorphic write
+// makes of every shape; the one of every property's cell, which a write
+// by a key or to a global binding makes; the one of every element and
+// length; the shapes' and the cells' classes follow, interned.
 const (
-	memoryClass = 0
-	shapesClass = 1
-	firstClass  = 2
+	memoryClass   = 0
+	shapesClass   = 1
+	fieldsClass   = 2
+	elementsClass = 3
+	firstClass    = 4
 )
 
-// fact is one thing the walk knows of an object: that it is of shape (0
-// for nothing known), found at versions ver of its shape's class cls, mem
-// of memoryClass and wide of shapesClass.
+// fact is one thing the walk knows, found at versions ver of its class
+// cls, mem of memoryClass and wide of the class that kills all of its
+// kind: of an object, that it is of shape (0 for nothing known); of a
+// place -- a property's cell, an element, a length -- its cell, or the
+// value there, v.
 type fact struct {
+	v              *Value
 	shape          uint64
 	cls            int32
 	ver, mem, wide int32
 }
 
-// factUndo is an entry of the walk's tables it changed, and what it was:
-// an object's fact (by value ID), or, version, a class's version.
+// objFact is what the walk knows of an object, as fact's shape is: by
+// value ID, a table of every value's.
+type objFact struct {
+	shape          uint64
+	cls            int32
+	ver, mem, wide int32
+}
+
+// The walk's tables, for its undo log: by value ID, what is known of an
+// object; by class, its version; by place, its cell, the value there as
+// it is, and the number there.
+const (
+	factShapes uint8 = iota
+	factVersions
+	factCells
+	factTagged
+	factNumbers
+)
+
+// factUndo is an entry of the walk's tables it changed, and what it was.
 type factUndo struct {
-	at      int32
-	version bool
-	old     fact
-	_       [0]func() // never compared: no equality function
+	at    int32
+	table uint8
+	old   fact
+	_     [0]func() // never compared: no equality function
 }
 
 // factEntry is a fact a predecessor of a merge established and ends with:
@@ -99,15 +140,37 @@ type factWalk struct {
 	b, mark, child int32
 }
 
+// FactCounts is what knownFacts did in a compile (Func's FactCounts):
+// the property operations it found the shape of known, which check
+// nothing; the loads it found the value of known, an earlier load's or
+// what a store stored; the cells it found again; and the stores whose
+// value it knew after them.
+type FactCounts struct {
+	Shapes, Loads, Cells, Stores int
+}
+
 // factScratch is knownFacts' tables, kept in the scratch.
 type factScratch struct {
 	loops    loopForest
-	classes  map[uint64]int32
+	classes  map[[2]uint64]int32
 	versions []int32
 	next     int32
 	// shapes is, by value ID, what is known of the object.
-	shapes []fact
+	shapes []objFact
 	undo   []factUndo
+	// places interns a place -- an object and a cell's class, an array and
+	// an index, a length's operand -- by its key (place); cells, tagged and
+	// numbers are by place, and placeCls and placeWide each place's
+	// classes.
+	places                 map[[2]uint64]int32
+	cells, tagged, numbers []fact
+	placeCls, placeWide    []int32
+	// placeOf is, by the ID of a cell (OpPropCell, OpElemCell), one past
+	// its place; subst, by value ID, the value found again that replaces
+	// it.
+	placeOf []int32
+	subst   []*Value
+	counts  FactCounts
 	// own and region are each block's kills, by block ID the ranges
 	// ownAt and regionAt (two entries each) of them: its own, and those of
 	// the paths to it from its dominator (a loop's header's, its body's
@@ -123,38 +186,86 @@ type factScratch struct {
 	epoch   int32
 	// groupHead is, by block ID, one past the index of a merge's first
 	// group (factGroup); seen and seenAt, by value ID, a stamp and an
-	// index or a shape of the walk's dedup.
+	// index, of a candidate or an entry, of the walk's dedup.
 	groupHead []int32
 	groups    []factGroup
 	entries   []factEntry
 	seen      []int32
-	seenAt    []uint64
+	seenAt    []int32
 	cands     []factCand
 	walk      []factWalk
 }
 
 // class is the class of the objects of shape, interned.
 func (k *factScratch) class(shape uint64) int32 {
-	c, ok := k.classes[shape]
+	return k.intern([2]uint64{shape, 0})
+}
+
+// cellClass is the class of the cells at index of the objects of shape,
+// interned: two objects that may be one, of one shape at once, have the
+// same cells.
+func (k *factScratch) cellClass(shape uint64, index int) int32 {
+	return k.intern([2]uint64{shape, uint64(index) + 1})
+}
+
+func (k *factScratch) intern(key [2]uint64) int32 {
+	c, ok := k.classes[key]
 	if !ok {
 		c = int32(firstClass + len(k.classes))
-		k.classes[shape] = c
+		k.classes[key] = c
 		k.versions = append(k.versions, 0)
 		k.stamp = append(k.stamp, 0)
 	}
 	return c
 }
 
+// place is the place of base, a value's ID, and key, its tables grown to
+// hold it: cls its class, and wide the class that kills all of its kind.
+func (k *factScratch) place(base int, key uint64, cls, wide int32) int32 {
+	pk := [2]uint64{uint64(base)<<32 | uint64(uint32(cls)), key}
+	p, ok := k.places[pk]
+	if !ok {
+		p = int32(len(k.placeCls))
+		k.places[pk] = p
+		k.cells = append(k.cells, fact{})
+		k.tagged = append(k.tagged, fact{})
+		k.numbers = append(k.numbers, fact{})
+		k.placeCls = append(k.placeCls, cls)
+		k.placeWide = append(k.placeWide, wide)
+	}
+	return p
+}
+
+// table is t's entries.
+func (k *factScratch) table(t uint8) []fact {
+	switch t {
+	case factCells:
+		return k.cells
+	case factTagged:
+		return k.tagged
+	default:
+		return k.numbers
+	}
+}
+
 // set makes x what is known of object obj, logged for the walk to undo.
-func (k *factScratch) set(obj int, x fact) {
-	k.undo = append(k.undo, factUndo{at: int32(obj), old: k.shapes[obj]})
+func (k *factScratch) set(obj int, x objFact) {
+	o := k.shapes[obj]
+	k.undo = append(k.undo, factUndo{at: int32(obj), table: factShapes, old: fact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}})
 	k.shapes[obj] = x
+}
+
+// setIn makes x entry at of table t, logged for the walk to undo.
+func (k *factScratch) setIn(t uint8, at int32, x fact) {
+	tab := k.table(t)
+	k.undo = append(k.undo, factUndo{at: at, table: t, old: tab[at]})
+	tab[at] = x
 }
 
 // bump gives class c a new version: whatever was found at the old one no
 // longer holds.
 func (k *factScratch) bump(c int32) {
-	k.undo = append(k.undo, factUndo{at: c, version: true, old: fact{ver: k.versions[c]}})
+	k.undo = append(k.undo, factUndo{at: c, table: factVersions, old: fact{ver: k.versions[c]}})
 	k.next++
 	k.versions[c] = k.next
 }
@@ -163,19 +274,24 @@ func (k *factScratch) bump(c int32) {
 func (k *factScratch) undoTo(mark int) {
 	for i := len(k.undo) - 1; i >= mark; i-- {
 		u := &k.undo[i]
-		if u.version {
+		switch u.table {
+		case factVersions:
 			k.versions[u.at] = u.old.ver
-		} else {
-			k.shapes[u.at] = u.old
+		case factShapes:
+			o := u.old
+			k.shapes[u.at] = objFact{shape: o.shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide}
+		default:
+			k.table(u.table)[u.at] = u.old
 		}
+		u.old.v = nil
 	}
 	k.undo = k.undo[:mark]
 }
 
 // found is the fact that an object is of shape, found now.
-func (k *factScratch) found(shape uint64) fact {
+func (k *factScratch) found(shape uint64) objFact {
 	c := k.class(shape)
-	return fact{shape: shape, cls: c, ver: k.versions[c], mem: k.versions[memoryClass], wide: k.versions[shapesClass]}
+	return objFact{shape: shape, cls: c, ver: k.versions[c], mem: k.versions[memoryClass], wide: k.versions[shapesClass]}
 }
 
 // shapeOf is the shape the object of value ID obj is known to be of, or 0.
@@ -187,6 +303,26 @@ func (k *factScratch) shapeOf(obj int) uint64 {
 	return x.shape
 }
 
+// at is the fact that v is found at place p, now.
+func (k *factScratch) at(p int32, v *Value) fact {
+	cls, wide := k.placeCls[p], k.placeWide[p]
+	return fact{v: v, cls: cls, ver: k.versions[cls], mem: k.versions[memoryClass], wide: k.versions[wide]}
+}
+
+// holds reports whether x, a fact of place p, holds now: none of its
+// classes has a new version.
+func (k *factScratch) holds(p int32, x fact) bool {
+	return x.v != nil && x.ver == k.versions[x.cls] && x.mem == k.versions[memoryClass] && x.wide == k.versions[k.placeWide[p]]
+}
+
+// find is v, or the value found again that replaces it.
+func (k *factScratch) find(v *Value) *Value {
+	for v.ID < len(k.subst) && k.subst[v.ID] != nil {
+		v = k.subst[v.ID]
+	}
+	return v
+}
+
 // kills calls kill with each class v kills (see the file's comment).
 func (k *factScratch) kills(v *Value, kill func(int32)) {
 	switch v.Op {
@@ -194,13 +330,34 @@ func (k *factScratch) kills(v *Value, kill func(int32)) {
 		if changesShapes(v) {
 			kill(memoryClass)
 		}
+	case OpElemWrite, OpElemStore, OpBigElemWrite, OpHeapStore:
+		// Any element of any array or typed array: two typed arrays may
+		// view one buffer, and a store at an array's length grows it.
+		kill(elementsClass)
+	case OpCellNumStore:
+		// A module's binding, in a cell no property's walk tells apart.
+		kill(fieldsClass)
 	case OpPropWrite:
-		if v.Upvalue || v.Global {
-			// A binding's cell, no object's.
+		if v.Upvalue {
+			// A captured binding's cell, no object's.
 			return
 		}
-		if v.Megamorphic() {
+		if v.Global {
+			// A global binding is a property of the global object's.
+			kill(fieldsClass)
+			return
+		}
+		if v.Megamorphic() || v.Scans() || v.Type == Bool || v.Const.Bits == 0 && v.Add() == nil && len(v.Cases()) == 0 {
+			// By the key, in any object's table or along a cache's entry,
+			// which may add the property.
 			kill(shapesClass)
+			kill(fieldsClass)
+		}
+		if v.Const.Bits != 0 {
+			kill(k.cellClass(v.Const.Bits, v.Index))
+		}
+		for _, c := range v.Cases() {
+			kill(k.cellClass(uint64(c.Shape), int(c.Index)))
 		}
 		if add := v.Add(); add != nil {
 			kill(k.class(uint64(add.From)))
@@ -224,18 +381,23 @@ func (k *factScratch) added(v *Value) {
 		k.set(obj, k.found(uint64(add.Next)))
 		return
 	}
-	k.set(obj, fact{})
+	k.set(obj, objFact{})
 }
 
 // knownFacts marks the property operations whose object's shape is known
-// (Value's ShapeKnown), dom f's dominator tree.
-func knownFacts(f *Func, dom *domTree) {
+// (Value's ShapeKnown) and replaces the values found again, dom f's
+// dominator tree; it reports whether it replaced any.
+func knownFacts(f *Func, dom *domTree) bool {
 	n := len(f.Blocks)
 	k := &f.scr().facts
 	if k.classes == nil {
-		k.classes = map[uint64]int32{}
+		k.classes, k.places = map[[2]uint64]int32{}, map[[2]uint64]int32{}
 	}
 	clear(k.classes)
+	clear(k.places)
+	k.cells, k.tagged, k.numbers = k.cells[:0], k.tagged[:0], k.numbers[:0]
+	k.placeCls, k.placeWide = k.placeCls[:0], k.placeWide[:0]
+	k.counts = FactCounts{}
 	k.versions = append(k.versions[:0], make([]int32, firstClass)...)
 	k.stamp = append(k.stamp[:0], make([]int32, firstClass)...)
 	k.next, k.epoch = 0, 0
@@ -280,8 +442,13 @@ func knownFacts(f *Func, dom *domTree) {
 		}
 	}
 	k.shapes = idTable(k.shapes, f.nextID)
+	k.placeOf = growInt32(k.placeOf, f.nextID)
+	// Optimize's replacements' table, which its rounds are done with.
+	sc := f.scr()
+	k.subst = idTable(sc.subst, f.nextID)
+	sc.subst = k.subst
 	k.seen = growInt32(k.seen, f.nextID)
-	k.seenAt = idTable(k.seenAt, f.nextID)
+	k.seenAt = growInt32(k.seenAt, f.nextID)
 	k.undo, k.groups, k.entries = k.undo[:0], k.groups[:0], k.entries[:0]
 
 	// The dominator tree's children, each block's first and the next of
@@ -321,6 +488,18 @@ func knownFacts(f *Func, dom *domTree) {
 		}
 	}
 	k.walk = walk[:0]
+	f.FactCounts = k.counts
+	replaced := k.counts.Loads+k.counts.Cells != 0
+	if replaced {
+		rewriteChain(f, k.subst)
+	}
+	// What points into the compile goes, as the workspace outlives it.
+	clear(k.subst)
+	clear(k.shapes)
+	clear(k.cells)
+	clear(k.tagged)
+	clear(k.numbers)
+	return replaced
 }
 
 // enter makes, at block b, what the walk knows at its start, the tables
@@ -424,7 +603,7 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 				continue
 			}
 			if k.seen[e.obj] != ep {
-				k.seen[e.obj], k.seenAt[e.obj] = ep, uint64(len(k.cands))
+				k.seen[e.obj], k.seenAt[e.obj] = ep, int32(len(k.cands))
 				k.cands = append(k.cands, factCand{obj: e.obj, shape: e.shape, cls: k.class(e.shape), base: k.shapeOf(int(e.obj)) == e.shape, alive: true})
 			} else if c := &k.cands[k.seenAt[e.obj]]; c.shape != e.shape {
 				c.alive = false
@@ -458,8 +637,9 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 		gr := k.groups[g-1]
 		k.epoch++
 		gep := k.epoch
-		for _, e := range k.entries[gr.start:gr.end] {
-			k.seen[e.obj], k.seenAt[e.obj] = gep, e.shape
+		for j := gr.start; j < gr.end; j++ {
+			e := k.entries[j]
+			k.seen[e.obj], k.seenAt[e.obj] = gep, j
 		}
 		// An arm of one block, whose dominator is d: its kills are its own
 		// and its paths', which its region lists.
@@ -479,7 +659,7 @@ func (k *factScratch) meet(dom *domTree, b *Block, d int) {
 				continue
 			}
 			if k.seen[c.obj] == gep {
-				c.alive = k.seenAt[c.obj] == c.shape
+				c.alive = k.entries[k.seenAt[c.obj]].shape == c.shape
 				continue
 			}
 			c.alive = shallow && c.base && k.stamp[memoryClass] != gep && k.stamp[shapesClass] != gep && k.stamp[c.cls] != gep
@@ -516,7 +696,7 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 		ep := k.epoch
 		start := int32(len(k.entries))
 		for _, u := range k.undo[mark:] {
-			if u.version || k.seen[u.at] == ep {
+			if u.table != factShapes || k.seen[u.at] == ep {
 				continue
 			}
 			k.seen[u.at] = ep
@@ -527,21 +707,171 @@ func (k *factScratch) leave(dom *domTree, b *Block, mark int) {
 	}
 }
 
-// block walks b's values: what each finds known, then what each kills and
-// makes known.
+// block walks b's values: their operands replaced by what replaces them,
+// what each finds known, then what each kills and makes known.
 func (k *factScratch) block(b *Block) {
 	for _, v := range b.Values {
-		if checksShape(v) {
-			obj := v.Args[0].ID
-			if k.shapeOf(obj) == v.Const.Bits {
-				v.ShapeKnown = true
-			} else {
-				k.set(obj, k.found(v.Const.Bits))
+		for i, a := range v.Args {
+			if a != nil {
+				v.Args[i] = k.find(a)
+			}
+		}
+		switch v.Op {
+		case OpLoadCell:
+			if p := k.placeOf[v.Args[0].ID] - 1; p >= 0 {
+				if x := k.tagged[p]; k.holds(p, x) {
+					k.subst[v.ID] = x.v
+					k.counts.Loads++
+					continue
+				}
+				k.setIn(factTagged, p, k.at(p, v))
+			}
+			continue
+		case OpElemRead, OpElemCell, OpLength:
+			k.element(v)
+			continue
+		case OpPropRead, OpPropCell, OpPropWrite:
+			if checksShape(v) {
+				k.property(v)
+				continue
 			}
 		}
 		k.kills(v, k.bump)
-		if v.Op == OpPropWrite {
+		switch v.Op {
+		case OpPropWrite:
 			k.added(v)
+		case OpElemWrite, OpElemStore:
+			k.stored(v)
 		}
+	}
+}
+
+// property is block's walk of a property operation of one shape
+// (checksShape): what its object is known to be of, and its place's cell
+// and value.
+func (k *factScratch) property(v *Value) {
+	obj, shape := v.Args[0].ID, v.Const.Bits
+	known := k.shapeOf(obj) == shape
+	if known {
+		v.ShapeKnown = true
+		k.counts.Shapes++
+	} else {
+		k.set(obj, k.found(shape))
+	}
+	ccls := k.cellClass(shape, v.Index)
+	p := k.place(obj, 0, ccls, fieldsClass)
+	if !known {
+		// Checked here: what was known of the place, under a shape the
+		// object may not have kept, is what is found now.
+		k.setIn(factCells, p, fact{})
+		k.setIn(factTagged, p, fact{})
+		k.setIn(factNumbers, p, fact{})
+	}
+	switch v.Op {
+	case OpPropCell:
+		// The cell found before, of the same object and shape: the object's
+		// table moves only where something adds to it, which kills the
+		// shape.
+		if x := k.cells[p]; known && x.v != nil && k.shapeHeld(x) {
+			k.subst[v.ID] = x.v
+			k.counts.Cells++
+			return
+		}
+		o := k.found(shape)
+		k.setIn(factCells, p, fact{v: v, shape: shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
+		k.placeOf[v.ID] = p + 1
+	case OpPropRead:
+		if known {
+			if x := k.numbers[p]; k.holds(p, x) {
+				k.subst[v.ID] = x.v
+				k.counts.Loads++
+				return
+			}
+			if x := k.tagged[p]; k.holds(p, x) && x.v.Op == OpBoxF64 {
+				k.subst[v.ID] = x.v.Args[0]
+				k.counts.Loads++
+				return
+			}
+		}
+		k.setIn(factNumbers, p, k.at(p, v))
+	case OpPropWrite:
+		k.bump(ccls)
+		x := v.Args[1]
+		k.setIn(factTagged, p, k.at(p, x))
+		if x.Op == OpBoxF64 {
+			k.setIn(factNumbers, p, k.at(p, x.Args[0]))
+		} else {
+			k.setIn(factNumbers, p, fact{})
+		}
+		k.counts.Stores++
+	}
+}
+
+// shapeHeld reports whether x, a fact found with an object's shape (found),
+// holds: no transition of its shape, megamorphic write or call since.
+func (k *factScratch) shapeHeld(x fact) bool {
+	return x.ver == k.versions[x.cls] && x.mem == k.versions[memoryClass] && x.wide == k.versions[shapesClass]
+}
+
+// elementPlace is the place of an element's read or store, its array and
+// index, or of a length's operand.
+func (k *factScratch) elementPlace(v *Value) int32 {
+	if v.Op == OpLength {
+		return k.place(v.Args[0].ID, 1, elementsClass, elementsClass)
+	}
+	return k.place(v.Args[0].ID, uint64(v.Args[1].ID)+2, elementsClass, elementsClass)
+}
+
+// element is block's walk of an element's read, an element's cell or a
+// length.
+func (k *factScratch) element(v *Value) {
+	p := k.elementPlace(v)
+	switch v.Op {
+	case OpElemRead, OpLength:
+		if x := k.numbers[p]; k.holds(p, x) {
+			k.subst[v.ID] = x.v
+			k.counts.Loads++
+			return
+		}
+		if x := k.tagged[p]; v.Op == OpElemRead && k.holds(p, x) && x.v.Op == OpBoxF64 {
+			k.subst[v.ID] = x.v.Args[0]
+			k.counts.Loads++
+			return
+		}
+		k.setIn(factNumbers, p, k.at(p, v))
+	case OpElemCell:
+		// The cell found before, of the same array and index: no store to
+		// an element since, nor one that grew an array, moving its
+		// elements.
+		if x := k.cells[p]; k.holds(p, x) && x.v.Index == v.Index {
+			k.subst[v.ID] = x.v
+			k.counts.Cells++
+			return
+		}
+		k.setIn(factCells, p, k.at(p, v))
+		k.placeOf[v.ID] = p + 1
+	}
+}
+
+// stored is what an element's store knows after it, its kills made: the
+// element is the value stored, in an Array; a typed array's store
+// converts it to the element's type, which a read gives back instead.
+func (k *factScratch) stored(v *Value) {
+	if v.Op == OpElemWrite && v.Args[0].Op != OpArrayOf {
+		return
+	}
+	p := k.elementPlace(v)
+	x := v.Args[2]
+	k.counts.Stores++
+	if v.Op == OpElemWrite {
+		k.setIn(factNumbers, p, k.at(p, x))
+		k.setIn(factTagged, p, fact{})
+		return
+	}
+	k.setIn(factTagged, p, k.at(p, x))
+	if x.Op == OpBoxF64 {
+		k.setIn(factNumbers, p, k.at(p, x.Args[0]))
+	} else {
+		k.setIn(factNumbers, p, fact{})
 	}
 }

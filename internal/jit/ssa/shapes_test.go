@@ -22,6 +22,10 @@ func TestKnownShapes(t *testing.T) {
 	other := f.newValue(a, OpObjectOf, Ptr, f.newValue(a, OpConst, Tagged))
 	prop := func(blk *Block, op Op, o *Value, shape uint64) *Value {
 		v := f.newValue(blk, op, Float64, o)
+		if op == OpPropWrite {
+			v.Type = None
+			v.Args = append(v.Args, f.newValue(blk, OpConst, Tagged))
+		}
 		v.Const.Bits = shape
 		return v
 	}
@@ -59,7 +63,10 @@ func TestKnownShapes(t *testing.T) {
 	megaWrite := prop(a, OpPropWrite, other, s1)
 	megaWrite.Type = Bool
 	want[megaWrite] = false
+	// A megamorphic write, which may add a property to any object,
+	// forgets every shape.
 	read(a, other, s1, false)
+	read(a, obj, s3, false)
 	// b's one predecessor ends knowing obj is of s3, and other of s1.
 	read(b, obj, s3, true)
 	read(b, other, s1, true)

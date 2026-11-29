@@ -448,3 +448,200 @@ func TestLoopForest(t *testing.T) {
 		t.Errorf("second's effects %v, want [7]", got)
 	}
 }
+
+// loadsCase adds to factsCase the operations of loads and stores.
+type loadsCase struct {
+	*factsCase
+}
+
+func newLoadsCase(t *testing.T, n int, edges ...[2]int) loadsCase {
+	return loadsCase{newFactsCase(t, n, edges...)}
+}
+
+// prop is a property operation op of o, of shape at index, in block i.
+func (c loadsCase) prop(i int, op Op, t Type, o *Value, shape uint64, index int, args ...*Value) *Value {
+	v := c.f.newValue(c.blocks[i], op, t, append([]*Value{o}, args...)...)
+	v.Const.Bits, v.Index = shape, index
+	return v
+}
+
+// num is a number made in block i, and box it boxed.
+func (c loadsCase) num(i int) *Value {
+	return c.f.newValue(c.blocks[i], OpConstF64, Float64)
+}
+
+func (c loadsCase) box(i int, x *Value) *Value {
+	return c.f.newValue(c.blocks[i], OpBoxF64, Tagged, x)
+}
+
+// use is a value of block i that uses x, to see what replaced it.
+func (c loadsCase) use(i int, x *Value) *Value {
+	return c.f.newValue(c.blocks[i], OpNegF64, Float64, x)
+}
+
+// run runs the walk; want is, for each use, the value it should use after.
+func (c loadsCase) run(want map[*Value]*Value) {
+	c.t.Helper()
+	knownFacts(c.f, dominators(c.f))
+	for u, w := range want {
+		if u.Args[0] != w {
+			c.t.Errorf("%v uses %v (%v), want %v (%v)", u, u.Args[0], u.Args[0].Op, w, w.Op)
+		}
+	}
+}
+
+// A property read again is the value read before, or the value stored
+// since, while nothing may have written its cell: no store to a cell of
+// its shape and index, of any object, no store by a key, no call.
+func TestFactsPropertyLoads(t *testing.T) {
+	t.Run("read again", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		r2 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.run(map[*Value]*Value{c.use(0, r1): r1, c.use(0, r2): r1})
+		if c.f.FactCounts.Loads != 1 || c.f.FactCounts.Shapes != 1 {
+			t.Errorf("counts %+v, want a load and a shape", c.f.FactCounts)
+		}
+	})
+	t.Run("stored", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		x := c.num(0)
+		c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.prop(0, OpPropWrite, None, o, shape1, 2, c.box(0, x))
+		r := c.prop(0, OpPropRead, Float64, o, shape1, 2)
+		c.run(map[*Value]*Value{c.use(0, r): x})
+	})
+	t.Run("another name", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o, p := c.obj(0), c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.prop(0, OpPropRead, Float64, p, shape1, 0)
+		c.prop(0, OpPropWrite, None, p, shape1, 0, c.box(0, c.num(0)))
+		r2 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.prop(0, OpPropWrite, None, p, shape1, 1, c.box(0, c.num(0)))
+		r3 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.run(map[*Value]*Value{c.use(0, r1): r1, c.use(0, r2): r2, c.use(0, r3): r2})
+	})
+	t.Run("call", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.call(0, GoMath)
+		r2 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.call(0, GoCall)
+		r3 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.run(map[*Value]*Value{c.use(0, r2): r1, c.use(0, r3): r3})
+	})
+	t.Run("megamorphic store", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		w := c.prop(0, OpPropWrite, None, c.obj(0), shape2, 3, c.box(0, c.num(0)))
+		w.IC = &InlineCache{Mega: true}
+		r2 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.run(map[*Value]*Value{c.use(0, r1): r1, c.use(0, r2): r2})
+	})
+	t.Run("global store", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		g := c.f.newValue(c.blocks[0], OpGlobalCell, Source)
+		w := c.f.newValue(c.blocks[0], OpPropWrite, None, g, c.box(0, c.num(0)))
+		w.Global = true
+		r2 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.run(map[*Value]*Value{c.use(0, r2): r2})
+	})
+	t.Run("cell", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		c1 := c.prop(0, OpPropCell, Source, o, shape1, 0)
+		l1 := c.f.newValue(c.blocks[0], OpLoadCell, Tagged, c1)
+		c2 := c.prop(0, OpPropCell, Source, o, shape1, 0)
+		l2 := c.f.newValue(c.blocks[0], OpLoadCell, Tagged, c2)
+		u1 := c.f.newValue(c.blocks[0], OpCheckInit, None, l2)
+		c3 := c.prop(0, OpPropCell, Source, o, shape1, 0)
+		u2 := c.f.newValue(c.blocks[0], OpCheckInit, None, c3)
+		c.run(map[*Value]*Value{u1: l1, u2: c1})
+	})
+	// 0 -> 1, 2 -> 3: a diamond, one arm of which stores.
+	t.Run("merge", func(t *testing.T) {
+		c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{0, 2}, [2]int{1, 3}, [2]int{2, 3})
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.prop(0, OpPropRead, Float64, o, shape1, 1)
+		c.prop(2, OpPropWrite, None, c.obj(0), shape1, 1, c.box(2, c.num(2)))
+		r3 := c.prop(3, OpPropRead, Float64, o, shape1, 0)
+		r4 := c.prop(3, OpPropRead, Float64, o, shape1, 1)
+		c.run(map[*Value]*Value{c.use(3, r3): r1, c.use(3, r4): r4})
+	})
+	// 0 -> 1 (header) -> 2 -> 1; 1 -> 3: a loop that stores one cell.
+	t.Run("loop", func(t *testing.T) {
+		c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{1, 2}, [2]int{2, 1}, [2]int{1, 3})
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.prop(0, OpPropRead, Float64, o, shape1, 1)
+		r3 := c.prop(2, OpPropRead, Float64, o, shape1, 0)
+		r4 := c.prop(2, OpPropRead, Float64, o, shape1, 1)
+		c.prop(2, OpPropWrite, None, o, shape1, 1, c.box(2, c.num(2)))
+		c.run(map[*Value]*Value{c.use(2, r3): r1, c.use(2, r4): r4})
+	})
+}
+
+// An element or a length read again is the one read before, or the value
+// an Array's store stored, while no element of any array was stored.
+func TestFactsElementLoads(t *testing.T) {
+	arr := func(c loadsCase, op Op) *Value {
+		return c.f.newValue(c.blocks[0], op, Ptr, c.f.newValue(c.blocks[0], OpConst, Tagged))
+	}
+	t.Run("read again", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		a, i := arr(c, OpIndexedOf), c.num(0)
+		r1 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		r2 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		r3 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, c.num(0))
+		c.run(map[*Value]*Value{c.use(0, r2): r1, c.use(0, r3): r3})
+	})
+	t.Run("store between", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		a, b, i := arr(c, OpIndexedOf), arr(c, OpIndexedOf), c.num(0)
+		c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		c.f.newValue(c.blocks[0], OpElemWrite, None, b, c.num(0), c.num(0))
+		r2 := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		c.run(map[*Value]*Value{c.use(0, r2): r2})
+	})
+	t.Run("forwarded into an Array", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		a, i, x := arr(c, OpArrayOf), c.num(0), c.num(0)
+		c.f.newValue(c.blocks[0], OpElemWrite, None, a, i, x)
+		r := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		c.run(map[*Value]*Value{c.use(0, r): x})
+	})
+	t.Run("not into a typed array", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		a, i, x := arr(c, OpIndexedOf), c.num(0), c.num(0)
+		c.f.newValue(c.blocks[0], OpElemWrite, None, a, i, x)
+		r := c.f.newValue(c.blocks[0], OpElemRead, Float64, a, i)
+		c.run(map[*Value]*Value{c.use(0, r): r})
+	})
+	t.Run("length", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		s := c.f.newValue(c.blocks[0], OpConst, Tagged)
+		l1 := c.f.newValue(c.blocks[0], OpLength, Float64, s)
+		l2 := c.f.newValue(c.blocks[0], OpLength, Float64, s)
+		c.f.newValue(c.blocks[0], OpElemStore, None, arr(c, OpArrayOf), c.num(0), s)
+		l3 := c.f.newValue(c.blocks[0], OpLength, Float64, s)
+		c.run(map[*Value]*Value{c.use(0, l2): l1, c.use(0, l3): l3})
+	})
+	t.Run("cell", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		a, i := arr(c, OpArrayOf), c.num(0)
+		v := c.f.newValue(c.blocks[0], OpConst, Tagged)
+		c.f.newValue(c.blocks[0], OpElemStore, None, a, i, v)
+		e := c.f.newValue(c.blocks[0], OpElemCell, Source, a, i)
+		l := c.f.newValue(c.blocks[0], OpLoadCell, Tagged, e)
+		u := c.f.newValue(c.blocks[0], OpCheckInit, None, l)
+		c.run(map[*Value]*Value{u: v})
+	})
+}

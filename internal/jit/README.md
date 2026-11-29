@@ -1898,6 +1898,26 @@ a cycle no back edge closes kills everything where the walk meets it. Each merge
 dominator chains up to its own dominator once, so the walk is linear in
 the function but for the merges around a block, as many as nest.
 
+**Loads found again.** The same walk knows, of each place -- an object's
+property cell, by the object and the cell's class (a shape and an
+index); an array's element, by the array and the index; a length, by its
+operand -- the cell found there and the value there: a read of a place
+whose object's shape is known, nothing since that may write it, is the
+value read before, or the one a store stored (`OpPropRead`, `OpLoadCell`
+of an `OpPropCell` or an `OpElemCell`, `OpElemRead`, `OpLength`), and a
+cell found again is the one found before. A store kills its cell's class,
+the cells of its shape at its index on every object, two names of one
+object having one shape; a store by a key (megamorphic, scanning) or to a
+global binding kills every property's cell; any element store kills
+every element and length, two typed arrays viewing one buffer, a store at
+an array's length growing it; calls kill everything, as for shapes. An
+Array's element store is forwarded as stored, a typed array's not, which
+converts it. The walk runs once the rounds and escape analysis are done
+and before the keeps: a value found again is used further on, and kept
+across the stores that may write its cell (`keep.go`) as any is; a
+frame state that held the value read holds the one found, the same
+value.
+
 **Primitive cases.** A method read whose receivers have been strings, BigInts,
 numbers or booleans reads the method off the prototype the realm fixed for
 the kind, where that has it as its own data (`OpStringProp`,
