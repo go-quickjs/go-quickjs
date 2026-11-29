@@ -27,8 +27,11 @@ package ssa
 // a loop whose header does not dominate all of it -- an entry inside it
 // -- and a loop around one, keep their values. The walk is the loops'
 // blocks, each value once for each loop around its block it is moved out
-// of: linear in the values for a nest of bounded depth
-// (TestJITCompileLinear).
+// of, and each exit once for each loop it leaves, the exits' common
+// dominator found up the dominator tree: linear in the values and in the
+// sum over the exits of the loops each leaves, which a nest with exits
+// from its innermost loop out of every level makes quadratic in its depth
+// (TestJITCompileLinear, Func's LicmSteps).
 //
 // A branch's condition stays with its branch: the backend makes a branch
 // on a comparison one comparison and jump, the comparison of the branch's
@@ -73,14 +76,33 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 	for l := range near {
 		near[l] = -1
 	}
+	// Each loop's place in a walk of the forest that takes a loop and then
+	// the loops inside it, and how many loops that is (pre, size): loop l is
+	// k or inside it where its place is among k's. Each loop is after the
+	// loops inside it, so the sizes are summed in the loops' order and the
+	// places given in the reverse. A walk up the loops around l had been
+	// taken for each operand and each exit, the depth's steps each: a nest
+	// of d loops d^2 steps a value, d^3 its exits.
+	pre, size, next := f.ints(nl), f.ints(nl), f.ints(nl)
+	for l := range nl {
+		size[l]++
+		if p := parent(l); p >= 0 {
+			size[p] += size[l]
+		}
+	}
+	top := 0
+	for l := nl - 1; l >= 0; l-- {
+		if p := parent(l); p >= 0 {
+			pre[l], next[p] = next[p], next[p]+size[l]
+		} else {
+			pre[l], top = top, top+size[l]
+		}
+		next[l] = pre[l] + 1
+	}
 	// within reports whether loop l is k or inside it.
 	within := func(l, k int) bool {
-		for ; l >= 0; l = parent(l) {
-			if l == k {
-				return true
-			}
-		}
-		return false
+		f.LicmSteps++
+		return l >= 0 && pre[k] <= pre[l] && pre[l] < pre[k]+size[k]
 	}
 	// Each loop's blocks, those whose innermost loop it is, in the
 	// blocks' order: blocks[start[l]:start[l+1]].
@@ -112,11 +134,13 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 			// dominates them all.
 			sl := lf.loopOf(s.ID)
 			for k := l; k >= 0 && (sl < 0 || !within(sl, k)); k = parent(k) {
+				f.LicmSteps++
 				switch {
 				case near[k] < 0:
 					near[k] = b.ID
 				case !open[k]:
 					for x := near[k]; ; x = dom.idom[x] {
+						f.LicmSteps++
 						if x < 0 {
 							// Past the entries: the loop is not one the
 							// header dominates.
@@ -169,6 +193,7 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 				continue
 			}
 			keep := b.Values[:0]
+			f.LicmSteps += len(b.Values)
 			for _, v := range b.Values {
 				if hoistable(v) && !control[v.ID] && invariantIn(v, l, inLoop) {
 					for i, a := range v.Args {

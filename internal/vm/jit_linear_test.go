@@ -137,6 +137,14 @@ func linearDeepSource(doWhile bool) func(name string, n int) string {
 	}
 }
 
+// linearBreaksExits is the sum over the exits of linearBreaksSource's
+// nest of n values of the loops each leaves: each loop's own, one, and
+// the break out of the i'th loop from the innermost, d - i of them.
+func linearBreaksExits(n int) int {
+	d := n / 20
+	return d + d*(d+1)/2
+}
+
 // linearBreaksSource is linearDeepSource's nest of while loops whose
 // innermost body leaves each of them by a labeled break of its own, a
 // test of each level's, which the loops around it walk from their own
@@ -227,8 +235,18 @@ type linearCompile struct {
 	took, backend      time.Duration
 	live, exits        int
 	// steps and bytes are each phase's of the compile for the host
-	// (mir.Times' Steps, and its Ticks read from the heap's allocation).
+	// (mir.Times' Steps, and its Ticks read from the heap's allocation),
+	// made in no workspace: every table the phase asks for is made on the
+	// heap as it asks, so its bytes are what it asks for. In a workspace a
+	// phase is charged for the chunk its first ask past the arena's last
+	// opens, half again the last's size, whatever later phases then cut
+	// from it: the deep nest's saves read nothing at 1,000 values, their
+	// tables cut from the chunk the scan had opened, and 549 KB at 8,000.
+	// What a compile costs a workspace grown by the compiles before it is
+	// TestJITCompileWork's warm figures.
 	steps, bytes [mir.NumPhases]int64
+	// licm is the steps of Optimize's licm (ssa.Func's LicmSteps).
+	licm int
 }
 
 func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value) linearCompile {
@@ -286,6 +304,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	}
 	jitRegShape(f, e.p, cl, cl.reg)
 	ssa.Optimize(f)
+	c.licm = f.LicmSteps
 	a2 := alloc()
 	opts := mir.Settings()
 	opts.CheckAllocations = false
@@ -313,12 +332,17 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 				c.backend = d
 			}
 		}
-		// Its work: each phase's steps and what it allocated.
+		// Its work: each phase's steps and what it allocated, in no
+		// workspace (linearCompile's bytes).
 		tm := &mir.Times{Clock: func() int64 { return int64(alloc()) }}
 		wopts := opts
 		wopts.Timing = tm
 		tm.Start()
-		if _, err := mir.CompileWith(new(mir.Workspace), f, jitEncoding, wopts); err != nil {
+		compile := mir.CompileAMD64With
+		if runtime.GOARCH == "arm64" {
+			compile = mir.CompileARM64With
+		}
+		if _, err := compile(f, jitEncoding, wopts); err != nil {
 			t.Fatal(err)
 		}
 		c.steps, c.bytes = tm.Steps, tm.Ticks
@@ -330,6 +354,10 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	}
 	return c
 }
+
+// linearLicmExits are the shapes whose licm walk is held to the sum over
+// their exits of the loops each leaves, by that sum (TestJITCompileLinear).
+var linearLicmExits = map[string]func(int) int{"breaks": linearBreaksExits}
 
 // A function's compile takes memory linear in its size, however its values
 // are live: n values live across n ends of branches (blocks), whose first
@@ -348,10 +376,11 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 // And each phase of the compile for the host does some eight times the
 // work for eight times the values, not sixty-four: its steps in the loops
 // whose length is not the item's own (mir.Times' Steps) and what it
-// allocates, at most three and two times eight. The allocator's liveness
-// of values over blocks had walked each value's blocks back from its
-// uses, as many steps as values are live in each block summed over the
-// blocks -- n values live across 2n blocks 2n² steps, 40 s of a compile
+// allocates, at most three and two times eight, compiled with no
+// workspace, so that a phase's bytes are its own (linearCompile's
+// bytes). The allocator's liveness of values over blocks had walked each
+// value's blocks back from its uses, as many steps as values are live in
+// each block summed over the blocks -- n values live across 2n blocks 2n² steps, 40 s of a compile
 // of 16,000 -- where its sets now take what changes from block to block
 // (mir's blockLiveness); and n loops one after another (loops) had each
 // cleared a table of every block and looked at every block, to find its
@@ -411,6 +440,7 @@ func TestJITCompileLinear(t *testing.T) {
 			for p := mir.Phase(0); p < mir.NumPhases; p++ {
 				t.Logf("%-9s steps %9d -> %9d (%5.2fx), bytes %10d -> %10d (%5.2fx)", p, s.steps[p], b.steps[p], float64(b.steps[p])/float64(max(s.steps[p], 1)), s.bytes[p], b.bytes[p], float64(b.bytes[p])/float64(max(s.bytes[p], 1)))
 			}
+			t.Logf("licm      steps %9d -> %9d (%5.2fx)", s.licm, b.licm, float64(b.licm)/float64(max(s.licm, 1)))
 			t.Logf("%d values: lower %.1f MB, build %.1f MB, code %.1f MB, %v (backend %v), liveness %d bytes, exits %d bytes",
 				big, float64(b.lower)/(1<<20), float64(b.build)/(1<<20), float64(b.code)/(1<<20), b.took.Round(time.Millisecond), b.backend.Round(time.Millisecond), b.live, b.exits)
 			for _, c := range []struct {
@@ -426,6 +456,18 @@ func TestJITCompileLinear(t *testing.T) {
 				if c.big > 16*c.small {
 					t.Errorf("%s: eight times the values took %.1f times the memory", c.what, float64(c.big)/float64(c.small))
 				}
+			}
+			// licm's walk: linear in the values, and in the sum over the
+			// exits of the loops each leaves (licm.go), which breaks' nest
+			// makes quadratic in its depth: held to that sum there.
+			if exits := linearLicmExits[sh.name]; exits != nil {
+				for k, n := range []int{small, big} {
+					if l := cs[k].licm; l > 8*exits(n) {
+						t.Errorf("licm at %d values: %d steps, more than 8 times the %d loops its exits leave", n, l, exits(n))
+					}
+				}
+			} else if b.licm > 24*max(s.licm, 1) {
+				t.Errorf("licm: eight times the values took %.1f times the steps", float64(b.licm)/float64(max(s.licm, 1)))
 			}
 			for p := mir.Phase(0); p < mir.NumPhases; p++ {
 				if b.steps[p] > 24*max(s.steps[p], 1) {
