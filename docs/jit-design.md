@@ -1975,7 +1975,22 @@ compile headroom.
   has no function above 4.7% of it: its growth is the code it compiles
   -- inlined bytes 4.6 to 18 times the base's, peeling 9 to 54% more
   values -- each as V8 decides it, and no cut that leaves the code the
-  same was found above about 2%. What follows is the stage's record as
+  same was found above about 2%. Then, at b16684136: a loop's code
+  owned by its function and keyed by its header, as V8's OSR cache in
+  the feedback vector, so that a learned recompile of the function
+  keeps loop code built from no less learning and drops only stale
+  code (loop code compiled, dropped and compiled again 26 times a run
+  across the suites, now 18, the rest stale; PdfJS's compiles 186 to
+  180 and 5.7% less compile time a run, the suites level); a callee
+  judged slow at its entries tail-jumped to natively all the same,
+  since a native jump makes no crossing (tail_mutual 15.1 to 8.8 ns,
+  the base's); an await the interpreter goes on past in place
+  resuming the frame in the function's code, as V8's every await
+  resumes there (async_await's second compile gone, 5.3 to 5.1 ns);
+  and the function's code compiled from the same learning as its
+  loop's code keeping that code's verdict on its calls of Go, the two
+  being one speculation (json_parse_small 533 to 445 ns, the base's
+  448). What follows is the stage's record as
   it was built.
   Landed during the stage: the sizes, a callee's estimated bytes of
   V8's bytecode at Turbofan's bounds (460, 920, 30 small and counted
@@ -2447,10 +2462,13 @@ and 2.
   steady state (Are We Fast Yet's DeltaBlue and Richards, the V8
   suite's Richards) and made Box2D and Typescript compile more, for
   0.9% of CD's callback's entries, so it waits for this tier, which
-  removes the crossing it prices. The callbacks' and `async_await`'s
-  first rounds (7 to 17% slower on their first round only) and the
-  extra interpreter check before a loop's OSR code are this tier's
-  too.
+  removes the crossing it prices. The callbacks' and generators' first
+  rounds (3 to 17% slower on their first round only, level in steady
+  state: a loop's code comes one check later, the frame waiting in the
+  interpreter meanwhile) are this tier's too, as is `upvalue_sum`'s:
+  its loop's code reloads and unboxes a captured cell every turn where
+  the function's code carried it in a phi, 35% slower in its first
+  round and faster in steady state.
 
 ### Stage 6: the call path
 
