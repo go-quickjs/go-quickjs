@@ -1677,6 +1677,14 @@ called natively, until the new code is found not to pay in turn
 before, a loop whose first code left at an inlined callee's exit at each
 turn, the inlining given up for it after 16 such exits while 64 stretches
 found the loop slow, ran in the interpreter for the rest of its invocation.
+But the function's code compiled in place of its code for a frame's loop
+alone from no newer learning -- what its code learned at its exits and
+its deoptimizations the same (`jitRegEntry`'s `fed`, `jitRegFed`) -- keeps
+the verdict that code's runs reached: the two are one speculation, as a
+deoptimization of either invalidates both. Judged afresh, a loop of
+`JSON.parse` found slow in its loop's code had its function's code,
+compiled at the next call and entered at its start, make all of that
+run's 262,208 calls of Go natively (`json_parse_small`).
 Its calls of Go as a native callee are counted afresh with its native callers' calls into it
 (its link's `in`) wherever those are -- compiled again, compiled again for
 leaving (`jitRegUnwound`), called natively again -- as its stats

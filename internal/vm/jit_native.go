@@ -187,6 +187,11 @@ type jitRegEntry struct {
 	// (jitEntry's nativeCalls, genSteps): those past them it learned since,
 	// which a compile again is pending for (jitRegGoLearned).
 	learnedCalls, learnedSteps int
+	// fed is what its function had learned when it was compiled
+	// (jitRegFed): code compiled after it from no newer learning is one
+	// speculation with it, and keeps the verdict its runs reached
+	// (jitRegCached).
+	fed uint64
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -381,6 +386,11 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		}
 		life.requested, life.osrUrgency = false, 0
 	}
+	// The function's code compiled from what its code for a frame's loop
+	// alone was compiled from, and nothing newer: one speculation, which
+	// keeps the verdict that code's runs reached (below), as a
+	// deoptimization of either invalidates both (jitRegInvalidate).
+	sameFed := afterFrame && old.fed == e.fed
 	if life := e.life; life != nil && e.code != nil && (life.ssaSerial != 0 || afterFrame) {
 		// Compiled again, or in place of code for a frame's loop alone
 		// (frameOnly), whose runs, all begun at the loop, judged it: what
@@ -392,6 +402,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 			life.calledIn += l.in
 			l.in = 0
 		}
+		slow, loopSlow := life.entrySlow, life.loopSlow
 		life.nativeOut, life.notNative, life.nativeRetry, life.entrySlow = 0, false, 0, false
 		// Judged by what it does from now on (its ssaStats begun afresh),
 		// at its loops too (loopSlow); what it did stays counted for its
@@ -414,6 +425,16 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		// against -- CD's putIntoMap, AWFY's Json's callbacks, judged not
 		// to pay on their first look. Reset with the link's in.
 		st.calleeGoCalls, st.calleeWork = 0, 0
+		if sameFed {
+			// Judged afresh, a function whose loop's code was found not to
+			// pay at its calls of Go had its code compiled at its next call,
+			// entered at its start and never judged in that run: the
+			// micro-benchmark json_parse_small's helper, judged slow in
+			// json_parse_records' loop, made all of its 262,208 calls of
+			// JSON.parse from native code, each dearer than the
+			// interpreter's. Code from newer learning is judged afresh.
+			life.entrySlow, life.loopSlow = slow, loopSlow
+		}
 	}
 	s.regLinkUpdate(key, e)
 	if e.code != nil && e.keep != nil {
@@ -542,7 +563,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		return nil
 	}
 	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt, frameOnly: osrAt == 0 && frameAt != 0 && jitRegCalled(cl, c),
-		learnedCalls: len(life.nativeCalls), learnedSteps: jitGenStepsCount(life.genSteps)}
+		learnedCalls: len(life.nativeCalls), learnedSteps: jitGenStepsCount(life.genSteps), fed: jitRegFed(life)}
 	// Its id (jitRegSelf), taken for its compile, given back where the
 	// compile made no code -- a refusal, no room -- unless a compile in the
 	// background has it, whose install gives it back so (jitRegInstall).
@@ -5233,4 +5254,15 @@ func jitGenStepsCount(steps []jitGenStep) int {
 		n += len(gs.cls)
 	}
 	return n
+}
+
+// jitRegFed is what a function, life its state, has learned for its
+// compiles from its code: what that learned at its exits (jitLearnedCount)
+// and its deoptimizations -- not what the interpreter's caches filled
+// meanwhile, which a frame's run of the rest of its invocation in the
+// interpreter does past the loop, as invalidation's one speculation
+// (jitRegInvalidate) does not ask. Two compiles of the same fed are of one
+// speculation.
+func jitRegFed(life *jitEntry) uint64 {
+	return uint64(jitLearnedCount(life)) + uint64(life.deopts)<<32
 }
