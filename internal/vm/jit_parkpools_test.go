@@ -146,7 +146,10 @@ func jitParkPoolsHeld(s *jitState) error {
 // no code is put in the cache taking one (poolsTakenParked). g with code
 // of its own and as a leaf; native and with the Go table, the collector
 // idle and marking, compiled on the spot and, natively, in the background
-// (-short: natively, the collector idle).
+// (-short: natively, the collector idle). Each case's runtime, clocks and
+// switches are its own, and the cases run in parallel: one after another
+// they were the package's longest serial test, 48 seconds of a native
+// lane's 213 on four CPUs.
 func TestJITParkedPoolsOfInlinedCallees(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -166,6 +169,7 @@ func TestJITParkedPoolsOfInlinedCallees(t *testing.T) {
 				for _, o := range jitParkPoolOrders {
 					name := fmt.Sprintf("native=%v/marking=%v/background=%v/framed=%v/%s/%s", m.native, m.marking, m.bg, framed, k.name, o.name)
 					t.Run(name, func(t *testing.T) {
+						t.Parallel()
 						if m.marking {
 							jitMarkingForTest(t)
 						}
