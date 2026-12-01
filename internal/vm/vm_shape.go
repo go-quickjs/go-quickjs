@@ -72,8 +72,9 @@ type shape struct {
 	// prototype in their table instead, which say none (objPolyProto,
 	// polyproto.go).
 	proto *Object
-	// more is the transitions out of the shape past the first (next).
-	more map[shapeEdge]*shape
+	// more is the transitions out of the shape past the first (next), by
+	// their edges' words (shapeEdge.word).
+	more map[uint64]*shape
 	// budget is, on the layout of an object that is another's prototype,
 	// the budget of the shapes made with it (protoRoots).
 	budget *budgetSlot
@@ -317,6 +318,16 @@ type shapeEdge struct {
 	key   Atom
 	flags propFlags
 }
+
+// word is e as one integer, the key of a shape's transitions past its
+// first (shape.more): a map by an integer hashes and compares it as one
+// word, where a map by the struct, whose padding is not hashed, hashed
+// and compared its fields one by one through the map's generic path,
+// about 19 ns a lookup against 5. A shape's transitions past its first are
+// searched at every addition from it that is not its first: a parse of
+// JSON objects whose keys vary, as the tree of their layouts grows, made
+// 0.3 to 1 million searches a run of a micro-benchmark.
+func (e shapeEdge) word() uint64 { return uint64(e.key)<<8 | uint64(e.flags) }
 
 // shapeTree is a runtime's shapes. It is the runtime's own: atoms are, and
 // runtimes run on separate goroutines.
@@ -882,7 +893,7 @@ func (s *shape) child(e shapeEdge) *shape {
 		if s.nextEdge() == e {
 			return s.next
 		}
-		if c := s.more[e]; c != nil {
+		if c := s.more[e.word()]; c != nil {
 			return c
 		}
 	}
@@ -915,9 +926,9 @@ func (s *shape) child(e shapeEdge) *shape {
 		s.setNext(c, e)
 	} else {
 		if s.more == nil {
-			s.more = map[shapeEdge]*shape{}
+			s.more = map[uint64]*shape{}
 		}
-		s.more[e] = c
+		s.more[e.word()] = c
 	}
 	return c
 }

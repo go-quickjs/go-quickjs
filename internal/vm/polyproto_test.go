@@ -340,9 +340,9 @@ func TestEmptyLiteralSetProtoTakesPolyRoot(t *testing.T) {
 		edges++
 	}
 	slot := shapeEdge{key: atomProtoSlot, flags: propPrivate}
-	if root.next != nil && root.nextEdge() == slot || root.more[slot] != nil || edges != 1 {
+	if root.next != nil && root.nextEdge() == slot || root.more[slot.word()] != nil || edges != 1 {
 		t.Errorf("the realm's root for {} has %d transitions, the prototype's slot among them %v; want 1, e's", edges,
-			root.next != nil && root.nextEdge() == slot || root.more[slot] != nil)
+			root.next != nil && root.nextEdge() == slot || root.more[slot.word()] != nil)
 	}
 	a, b, c := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "c")
 	if a.shape != b.shape || a.shape != c.shape || a.shape.parent != r.shapes.poly {

@@ -113,7 +113,7 @@ func (p *jsonParser) nextShape(s *shape, key string) *shape {
 		if s.nextEdge() == e {
 			return s.next
 		}
-		if c := s.more[e]; c != nil {
+		if c := s.more[e.word()]; c != nil {
 			return c
 		}
 	}

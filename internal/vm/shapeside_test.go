@@ -106,7 +106,7 @@ func TestShapeChildKeys(t *testing.T) {
 	if x.next != o1.shape.parent || x.nextEdge() != shapeEdge(o1.shape.keys[3]) {
 		t.Errorf("x's first transition is not o1's by d")
 	}
-	if len(x.more) != 2 || x.more[shapeEdge(o2.shape.keys[3])] != o2.shape || x.more[shapeEdge(o3.shape.keys[3])] != o3.shape {
+	if len(x.more) != 2 || x.more[shapeEdge(o2.shape.keys[3]).word()] != o2.shape || x.more[shapeEdge(o3.shape.keys[3]).word()] != o3.shape {
 		t.Errorf("x's other transitions: %d, want o2's and o3's", len(x.more))
 	}
 	// x's array has room for a fourth key: its first child's is in it.
