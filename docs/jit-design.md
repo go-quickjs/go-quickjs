@@ -1990,7 +1990,28 @@ compile headroom.
   and the function's code compiled from the same learning as its
   loop's code keeping that code's verdict on its calls of Go, the two
   being one speculation (json_parse_small 533 to 445 ns, the base's
-  448). What follows is the stage's record as
+  448). After v0.46.0, of the parked follow-ups, the runtime's,
+  memory's, compile cost's and size's (Ryzen 9 9950X3D2, two
+  placements): a sparse array made dense again by a V8-like memory
+  rule as an element is added, of ShouldConvertToFastElements' kind
+  (dense storage at most twice the memory it holds) but with our
+  storage's sizes, 16 bytes a dense element and 40 a table entry, so
+  the threshold is ours, not V8's figure -- an array filled from its
+  end down dense at its 821st store of 4,096, where V8 converts at
+  about its 342nd, not its 3,073rd as before (array_fill_down -45% without the JIT, -40% with it); a shape's
+  transitions past its first kept by their edges' words, a map's fast
+  path (json_parse_varied -7 and -10%, set_proto_fresh -9% without the
+  JIT); the liveness across stores reading a state's candidates by its
+  nodes, once a node (Optimize 0.6 to 1.5% faster, the code the same);
+  and a snapshot's tables sorted by one order, the binary with the JIT
+  616 KB smaller. Counted and left as they are: a big compile's arenas
+  regrowing after their trim, 7.5 MB of the 1,018 MB Octane allocates
+  a run; the notNative retry, a mark or none a benchmark and 417 calls
+  of Go over every suite, which stage 5's deopts into baseline code and
+  stage 6's native calls of interpreted callees remove the reason for;
+  regCallback's budget, spent and its code entered since 641d97a56;
+  and the compile record's two other cuts, no cut there leaving the
+  code the same. What follows is the stage's record as
   it was built.
   Landed during the stage: the sizes, a callee's estimated bytes of
   V8's bytecode at Turbofan's bounds (460, 920, 30 small and counted
