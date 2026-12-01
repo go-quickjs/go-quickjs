@@ -262,14 +262,45 @@ func (e *jitSnapEntry[T]) merge(eff int32, answered bool, v T) {
 }
 
 // seal sorts t's answers by argument where they were put out of that
-// order, those to one question merged in the order they were put.
+// order, those to one question merged in the order they were put. The
+// order is found over the arguments alone, by one function for every
+// table (jitSnapOrder), and the answers moved to it here: sorted by
+// their own type, the tables had a stable sort of their own made for
+// each of their answers' types, 39 of them, some 230 KB of code.
 func (t *jitSnapTable[T]) seal() {
 	r := t.r
 	if r == nil || !r.unsorted {
 		return
 	}
 	r.unsorted = false
-	slices.SortStableFunc(r.e, func(a, b jitSnapEntry[T]) int { return cmp.Compare(a.arg, b.arg) })
+	var argBuf [32]int64
+	var orderBuf [32]int
+	args, order := argBuf[:0], orderBuf[:0]
+	if len(r.e) > len(argBuf) {
+		args, order = make([]int64, 0, len(r.e)), make([]int, 0, len(r.e))
+	}
+	for i := range r.e {
+		args = append(args, r.e[i].arg)
+	}
+	order = jitSnapOrder[struct{}](args, order)
+	// Each cycle of the order moved round, order[i] the answer that goes
+	// to i, marked done (-1) as it is.
+	for i := range order {
+		if order[i] < 0 || order[i] == i {
+			continue
+		}
+		hold, j := r.e[i], i
+		for {
+			k := order[j]
+			order[j] = -1
+			if k == i {
+				r.e[j] = hold
+				break
+			}
+			r.e[j] = r.e[k]
+			j = k
+		}
+	}
 	out := r.e[:0]
 	for _, e := range r.e {
 		if n := len(out); n > 0 && out[n-1].arg == e.arg {
@@ -280,6 +311,19 @@ func (t *jitSnapTable[T]) seal() {
 	}
 	clear(r.e[len(out):])
 	r.e = out
+}
+
+// jitSnapOrder is, in order, the order that sorts args: order[i] the index
+// in args of the i-th smallest, equal ones in the order they came. It is
+// generic only to be laid out with the generics, instantiated with
+// struct{} alone, rather than among the package's functions, ahead of the
+// layout lock's anchors after it (docs/optimizing.md, "The layout lock").
+func jitSnapOrder[_ any](args []int64, order []int) []int {
+	for i := range args {
+		order = append(order, i)
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(args[a], args[b]) })
+	return order
 }
 
 // reserve makes t, of s's method m, room at its first answer for as many
@@ -311,17 +355,31 @@ func (s *jitSnapshot) roomOf(m jitSnapMethod) int {
 	return n
 }
 
-// find is the answer to the question of arg, nil for none.
+// find is the answer to the question of arg, nil for none. Not inlined:
+// its search, in each of the snapshot's methods that ask it, grew them by
+// 6 KB, the code before the layout lock's anchors after them with them.
+//
+//go:noinline
 func (t *jitSnapTable[T]) find(arg int64) *jitSnapEntry[T] {
 	if t.r == nil {
 		return nil
 	}
+	// A search of its own, not slices.BinarySearchFunc's, made for each
+	// table's type.
 	es := t.r.e
-	i, ok := slices.BinarySearchFunc(es, arg, func(e jitSnapEntry[T], arg int64) int { return cmp.Compare(e.arg, arg) })
-	if !ok {
+	lo, hi := 0, len(es)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if es[m].arg < arg {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	if lo == len(es) || es[lo].arg != arg {
 		return nil
 	}
-	return &es[i]
+	return &es[lo]
 }
 
 // answered counts the questions t answered.
