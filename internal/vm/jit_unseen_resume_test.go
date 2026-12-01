@@ -25,6 +25,10 @@ import (
 // ended in the interpreter until the code was compiled again for what its
 // exits had taught it: 41 to 53 of the first 400, none after.
 //
+// An addition whose result is made an int32 is lowered to two
+// instructions; Go makes the whole register instruction at the exit and
+// goes on at the next one, which is the place listed.
+//
 // A truth test and a test for null native code makes whatever it meets:
 // the runs that ended in the interpreter in those cases ended at the
 // unseen additions after the branches, never at a branch.
@@ -44,6 +48,9 @@ func TestJITUnseenBranchResumes(t *testing.T) {
 		// listed: the branches' ways on must be entries or listed; where
 		// lattice, only with the operand lattice, which makes them unseen.
 		listed, lattice bool
+		// straight: ops are no branches, whose way on is the next
+		// instruction.
+		straight bool
 	}{
 		{
 			name:    "relational",
@@ -51,6 +58,17 @@ func TestJITUnseenBranchResumes(t *testing.T) {
 			ops:     []bytecode.ROp{bytecode.RJLe, bytecode.RJNLe},
 			listed:  true,
 			lattice: true,
+		},
+		{
+			// Each addition is lowered to the addition and its ToInt32:
+			// Go makes the whole register instruction at the exit, and
+			// goes on after it, not after the addition alone.
+			name:     "int32",
+			body:     `s = (x + 5) | 0; s += (y + q) | 0;`,
+			ops:      []bytecode.ROp{bytecode.RAddII32, bytecode.RAddI32},
+			listed:   true,
+			lattice:  true,
+			straight: true,
 		},
 		{
 			name: "truth",
@@ -103,6 +121,9 @@ func TestJITUnseenBranchResumes(t *testing.T) {
 				}
 				has = true
 				ways := []int{pc + 1, pc + 1 + int(w.SC())}
+				if tc.straight {
+					ways = ways[:1]
+				}
 				for _, at := range ways {
 					listed = listed || cv.hasEntry(at) || slices.Contains(cv.unresumed(), at)
 				}

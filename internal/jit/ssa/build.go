@@ -8274,7 +8274,18 @@ func (b *builder) plan() error {
 			b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc].PC))
 		}
 	}
-	resumeAfter := func(pc int) { resumeAt(pc + 1) }
+	// Go goes on after what it ran at the register instruction after pc's:
+	// at a host exit anywhere in a register instruction lowered to several
+	// (ir.Program's Origin) it runs the whole instruction, so the place to
+	// list is the first instruction of the next one, not pc+1.
+	resumeAfter := func(pc int) {
+		if o := p.Origin; o != nil {
+			for pc+1 < len(p.Code) && o[pc+1] == o[pc] {
+				pc++
+			}
+		}
+		resumeAt(pc + 1)
+	}
 	resumes := func(pc int) bool {
 		switch op := p.Code[pc].Op; {
 		case b.host(pc), b.keyedRead(pc), op == ir.ObjectLiteral, op == ir.ArrayLiteral, op == ir.StringAdd, op == ir.StringConcat, op == ir.StringPart, op == ir.ArrayWrite, op == ir.IterStep,
