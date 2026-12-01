@@ -8257,9 +8257,20 @@ func (b *builder) plan() error {
 		suspends = suspends || in.Suspend
 	}
 	resumeAt := func(pc int) {
-		if suspends || b.resumed(pc) {
+		switch {
+		case foldedLoad(p, pc):
+			// A load of a comparison's boolean, which the lowering folded
+			// into the comparison (foldedLoad), native code does nothing
+			// for: an entry there would skip what the interpreter has yet
+			// to do. Listed until Go first goes on there, so that the code
+			// is compiled again for what the exit taught, as at any other
+			// place, and never an entry.
+			if !suspends && !b.resumed(pc) {
+				b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc].PC))
+			}
+		case suspends || b.resumed(pc):
 			entries[pc] = true
-		} else {
+		default:
 			b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc].PC))
 		}
 	}
@@ -8337,9 +8348,11 @@ func (b *builder) plan() error {
 				resumeAfter(pc)
 			}
 		case ir.Unary, ir.Update:
-			if b.generic(pc) && resumes(pc) {
+			if b.unseen(pc) || b.generic(pc) && resumes(pc) {
 				// An operand not a number once its guard has failed: Go
 				// converts it, as for a binary operator's, and resumes after.
+				// So it does at a site whose operands met nothing yet
+				// (unseen), Go's at a host exit.
 				resumeAfter(pc)
 			}
 		case ir.Raw:
@@ -8426,9 +8439,10 @@ func (b *builder) plan() error {
 				resumeAfter(pc)
 			}
 		case ir.Binary:
-			if (in.Operator == ir.Eq || in.Operator == ir.Ne || in.Operator == ir.Mod || b.generic(pc)) && resumes(pc) {
+			if b.unseen(pc) || (in.Operator == ir.Eq || in.Operator == ir.Ne || in.Operator == ir.Mod || b.generic(pc)) && resumes(pc) {
 				// A comparison or remainder of non-numbers exits to Go, which
-				// resumes after it.
+				// resumes after it, as it does after a site whose operands
+				// met nothing yet (unseen), Go's at a host exit.
 				resumeAfter(pc)
 			}
 		case ir.Jump:
@@ -8441,9 +8455,9 @@ func (b *builder) plan() error {
 			if in.Target <= pc {
 				entries[in.Target] = true
 			}
-			if leavesWhole(b, pc, in) {
-				// A comparison Go makes whole at a host exit goes on where
-				// the branch goes: after it, or at its target.
+			if goMakes(b, pc, in) {
+				// A comparison Go makes at a host exit goes on where the
+				// branch goes: after it, or at its target.
 				resumeAt(pc + 1)
 				if in.Target > pc {
 					resumeAt(in.Target)
@@ -12062,11 +12076,56 @@ func sortedKeys(m map[int]*frame) []int {
 	return keys
 }
 
-// leavesWhole reports whether the branch in, at pc, leaves to Go at a host
-// exit that makes it whole: a relational comparison whose speculation
-// failed, where what it meets is no primitive Go compares from native code
-// (goCompare) -- an object, before it is learned as one Go compares whole
-// (ir's Whole).
-func leavesWhole(b *builder, pc int, in ir.Instruction) bool {
-	return relational(in.Operator) && b.generic(pc)
+// foldedLoad reports whether the instruction at pc is one of the three
+// register instructions after a comparison whose boolean the lowering
+// folded into it (the compile package's boolBranch) -- its loads of false
+// and true and the jump between them -- each a Nop of its own register pc
+// after the comparison's Binary, or after its Not where the boolean is
+// negated. Native code does nothing for them: the comparison wrote the
+// register they load.
+func foldedLoad(p *ir.Program, pc int) bool {
+	o := p.Origin
+	if o == nil {
+		return false
+	}
+	for s := pc; s > 0 && s >= pc-2; s-- {
+		if p.Code[s].Op != ir.Nop || o[s]+uint32(pc-s) != o[pc] || o[s-1]+1 != o[s] {
+			return false
+		}
+		c := p.Code[s-1]
+		if c.Op == ir.Nop {
+			continue
+		}
+		if c.Op == ir.Unary && c.Operator == ir.Not && s >= 2 && o[s-2] == o[s-1] {
+			c = p.Code[s-2]
+		}
+		if c.Op != ir.Binary {
+			return false
+		}
+		switch c.Operator {
+		case ir.Eq, ir.Lt, ir.Le, ir.Gt, ir.Ge:
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// goMakes reports whether the branch in, at pc, may leave to Go at a host
+// exit that makes it whole and goes on where it goes: a relational
+// comparison whose operands met nothing yet (unseen), its block ending at
+// the exit, or one whose speculation failed, where what it meets is no
+// primitive Go compares from native code (goCompare) -- an object, before
+// it is learned as one Go compares whole (ir's Whole); and a loose
+// equality, == or !=, which meets an object compared with a primitive
+// neither null nor undefined (GoEqual's refusal) before it is learned so.
+// Only a relational branch is an operand site (operandSite), so an unseen
+// branch is one; a truth test, ?? and ?.'s test and a strict equality are
+// made natively whatever they meet.
+func goMakes(b *builder, pc int, in ir.Instruction) bool {
+	switch in.Operator {
+	case ir.Eq, ir.Ne:
+		return !in.Strict
+	}
+	return relational(in.Operator) && (b.unseen(pc) || b.generic(pc))
 }

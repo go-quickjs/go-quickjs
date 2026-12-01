@@ -1728,10 +1728,17 @@ them.
 slot and no exit's record writes one, and the scratch slots' writes are no
 captured binding's (`capturedUnchanged`). Code is entered only at a
 function's start, at its loops' headers, and after what Go is sure to run --
-an instruction left to it whole, a call -- where Go has gone on there
+an instruction left to it whole, a call, a site whose operands met nothing
+yet, and a comparison's branch Go makes at a host exit, at its target and
+after it -- where Go has gone on there
 before (`ResumeFeedback`, `Func.Unresumed`): until then the PC has no
 entry, and where Go goes on there the function is compiled again with one
-(the VM's `jitRegResumeSeen`). Inside a loop that has code of its own,
+(the VM's `jitRegResumeSeen`). A place native code does nothing for, such as
+a load of a boolean whose comparison the lowering folded into a value
+(compile's `boolBranch`), never gets an entry, which would skip what the
+interpreter has yet to do there: it is listed only until Go first goes on
+there, so that the code is compiled again for what that exit taught. Inside
+a loop that has code of its own,
 valid -- the code the frame was in, compiled for a frame at that loop, or
 the function's code for that loop -- the frame goes on in that
 code where it has the entry; where the exit taught nothing and Go has not
@@ -3865,9 +3872,11 @@ then takes. `jlt_upval`'s bound, which the lowering reads from its cell
 into a scratch slot before the branch, is the instruction's own read, no
 operand of the call (ir's `WholeAlone`). Octane's Box2D's pair search's
 callback, comparing its tree's nodes so, had left native code at each of
-its runs. A branch Go makes whole at an exit goes on at its target or after
-it, where code has an entry only once Go has gone on there (`ssa.Func`'s
-`Unresumed`), as after anything else Go makes whole. What throws
+its runs. A branch Go makes whole at an exit -- either kind before it is
+learned, or a relational one whose operands met nothing when the code was
+compiled -- goes on at its target or after it, where code has an entry only
+once Go has gone on there (`ssa.Func`'s `Unresumed`, which the builder's
+`goMakes` decides for every branch), as after anything else Go makes whole. What throws
 or does not go on there leaves at the call, as for any whole Host. An
 inlined callee has no frame to run it on, so a callee with one lists it
 among the operations it leaves to Go (`InlineCalls`) and is called rather
