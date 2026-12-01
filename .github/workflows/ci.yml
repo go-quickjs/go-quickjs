@@ -23,11 +23,20 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The account runs 20 jobs at once, 5 of them on macOS, and queues the rest:
+# a run of more jobs than that has its last ones start minutes late, the
+# long ones among them. So a check short enough is a step of a job of the
+# same Go and runner, not a job of its own -- the formatting, vet, the loop
+# hoists and the fuzzing one job, the race detector with the portability
+# builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
+# spec with the JIT's test262 -- and the run is 19 jobs.
 jobs:
+  # Format, vet, the loop-invariant pointer sums and the JIT's differential
+  # fuzzing: the newest Go's checks of the module, about 15 minutes in all.
   verify:
-    name: Format and vet
+    name: Format, vet, loop hoists and fuzzing (Go 1.27)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -53,6 +62,36 @@ jobs:
 
       - name: Run go vet
         run: go vet ./...
+
+      # Go 1.27's loop invariant pass moves unsafe.Add's sums out of the
+      # branch that guards them, which with a nil base leaves nil+32 in a
+      # pointer slot live across calls (jitSortCopy's a.extAt()). hoistcheck
+      # builds the toolchain's compiler with a report of each sum the pass
+      # moves, builds every package and test binary with it, with and
+      # without the JIT and checkptr, and fails for a sum it does not know
+      # to be safe.
+      - name: Check the sums the compiler moves
+        run: go run ./internal/cmd/hoistcheck
+
+      # Generated programs, run in the interpreter, the tree tier and the
+      # JIT under stress, must give the same answer.
+      - name: Fuzz
+        id: fuzz
+        env:
+          CGO_ENABLED: "0"
+          QUICKJS_REQUIRE_JIT: "1"
+        run: go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITDifferential$' -fuzztime=5m
+
+      # The input that failed, which the log does not show: the fuzzer
+      # starts from the corpus the cache keeps, so a failure it finds in
+      # CI may take hours to find again from the seeds alone.
+      - name: Keep the failing input
+        if: failure() && steps.fuzz.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failure
+          path: internal/vm/testdata/fuzz/FuzzJITDifferential
+          if-no-files-found: ignore
 
   test:
     name: Test (${{ matrix.os }})
@@ -114,7 +153,7 @@ jobs:
     # this one tests what only a newer Go builds as well.
     name: Test (Go 1.27)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -132,12 +171,41 @@ jobs:
       - name: Run the WebAssembly namespace's tests
         run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
 
+      - name: Check out the WebAssembly spec
+        uses: actions/checkout@v4
+        with:
+          repository: WebAssembly/spec
+          ref: f3268fa9dcb7d3a60d09546e743e7281e75cddb0
+          path: wasm-spec
+
+      - name: Check out the threads proposal
+        uses: actions/checkout@v4
+        with:
+          repository: WebAssembly/threads
+          ref: cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0
+          path: wasm-threads
+
+      # The WebAssembly spec and threads suites interpreted on 386, the
+      # other targets' in the JIT's test262 job. The JS API scripts build
+      # modules of a million types, functions and imports, more than a
+      # 32-bit process's address space holds: on 386 the namespace's own
+      # tests run without them.
+      - name: Run the spec scripts on 386
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: "386"
+        run: |
+          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
+          go test -tags quickjs_wasm ./wasm/wasmjs -count=1
+
   # Every target builds, plain and with the JIT's tag, whatever builds it
   # natively: an int is 32 bits on 386 and arm, where a constant past it
   # fails the build (the spill slots' heaps had packed a gap and an index
-  # into an int), and a length past an int32 is checked on 386.
+  # into an int), and a length past an int32 is checked on 386. Then the
+  # race detector's steps, which build with go.mod's Go too.
   portability:
-    name: Portability builds
+    name: Portability builds and race detector
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -163,28 +231,20 @@ jobs:
       - name: Test lengths past an int32 on 386
         run: GOARCH=386 go test . -run TestLengthsPastAnInt32
 
-  # Go 1.27's loop invariant pass moves unsafe.Add's sums out of the branch
-  # that guards them, which with a nil base leaves nil+32 in a pointer slot
-  # live across calls (jitSortCopy's a.extAt()). hoistcheck builds the
-  # toolchain's compiler with a report of each sum the pass moves, builds
-  # every package and test binary with it, with and without the JIT and
-  # checkptr, and fails for a sum it does not know to be safe.
-  loop-hoists:
-    name: Loop-invariant pointer sums (Go 1.27)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Test runtimes sharing go-intl's data
+        run: go test -race -count=1 -run TestIntlConcurrentRuntimes .
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
+      # The JIT's compiles on the process's workers, which share a compile
+      # with the runtime's goroutine (WithJITBackground): its tests, and the
+      # differential tests that compile in the background among their
+      # settings.
+      - name: Test compiling in the background
+        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential' ./internal/vm .
 
-      - name: Check the sums the compiler moves
-        run: go run ./internal/cmd/hoistcheck
+      # The WebAssembly JIT's optimizing tier compiling on the process's
+      # workers, its code placed while other code runs.
+      - name: Test the WebAssembly JIT compiling in the background
+        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp' ./wasm/internal/engine ./internal/jit
 
   native-boundary:
     name: Native boundary (${{ matrix.os }}, Go ${{ matrix.go }})
@@ -283,29 +343,47 @@ jobs:
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 
-  # The WebAssembly spec and threads suites, interpreted and with every
-  # function compiled at its first call, and the interpreter and the JIT
-  # compared over every spec module's exports.
-  wasm-spec:
-    name: WebAssembly spec tests (${{ matrix.os }}, ${{ matrix.arch }})
+  # test262 with the JIT made to compile on the first call, poll Go every
+  # few back edges and finish in the interpreter from wherever it got to
+  # (QJS_JIT_STRESS, internal/vm), the VM's own tests under the same stress,
+  # and the WebAssembly spec and threads suites, interpreted and under the
+  # JIT: one job of the newest Go on each runner. The runner fails a run in
+  # which no test ran native code.
+  jit-conformance:
+    name: JIT test262 under stress, WebAssembly spec (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15, ubuntu-24.04-arm]
-        arch: [native]
-        include:
-          - os: ubuntu-latest
-            arch: "386"
     env:
       CGO_ENABLED: "0"
     steps:
+      # The machine, as the native boundary's jobs print it: a crash on a
+      # Windows runner here is told from a change's by its CPU.
+      - name: Machine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Get-CimInstance Win32_Processor
+          "CPU: " + $p.Name + " | " + $p.Caption
+          "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
+
+      # test262 counts a source's bytes and line terminators, and the spec
+      # scripts are read as they are: keep their LFs on Windows.
       - name: Keep line endings
         run: git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Check out test262
+        uses: actions/checkout@v4
+        with:
+          repository: tc39/test262
+          ref: e4fbf57745c6aae3d1f12f181ecef78b1665d812
+          path: test262
 
       - name: Check out the WebAssembly spec
         uses: actions/checkout@v4
@@ -327,103 +405,58 @@ jobs:
           go-version: "1.27"
           cache: true
 
-      - name: Run the spec scripts
-        shell: bash
-        run: |
-          if [ "${{ matrix.arch }}" = "386" ]; then export GOARCH=386; fi
-          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-          # The JS API scripts build modules of a million types, functions and
-          # imports, more than a 32-bit process's address space holds: on 386
-          # the namespace's own tests run without them.
-          if [ "${{ matrix.arch }}" = "386" ]; then
-            go test -tags quickjs_wasm ./wasm/wasmjs -count=1
-          else
-            WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_wasm ./wasm/wasmjs -count=1
-          fi
-
-      # Every function compiled at its first call, where the wasm JIT runs
-      # (amd64 on Linux and Windows, arm64 on macOS and Linux): as by
+      # Two lanes at once (.github/lanes.sh). One is the VM's own tests
+      # under the stress: those that count native calls, exits and compiles
+      # take the JIT's own thresholds (jitRuntimeForTest,
+      # jitDefaultsForTest), the rest run stressed, and the same tests
+      # compiling in the background run in the Test job. Beside them,
+      # test262 under the stress, then the spec scripts, interpreted and
+      # with every function compiled at its first call where the wasm JIT
+      # runs (amd64 on Linux and Windows, arm64 on macOS and Linux): as by
       # default, no body compiled for the interpreter but the refused
       # functions' (WASM_JIT=on), and the first call of a function with
       # loops entering its native code at its first back edge (eager);
       # then every call of a function with loops going on natively from a
-      # loop's head at its first back edge (WASM_JIT=osr); the JIT
-      # checked against the interpreter call by call; and both again with
-      # each module's native code held to 8 KiB, its code dropped and
-      # compiles refused at every turn.
-      - name: Run the spec scripts under the JIT
-        if: matrix.arch == 'native'
+      # loop's head at its first back edge (WASM_JIT=osr); the JIT checked
+      # against the interpreter call by call; and both again with each
+      # module's native code held to 8 KiB, its code dropped and compiles
+      # refused at every turn.
+      #
+      # The vm tests keep about one and a half of the runner's four CPUs
+      # busy through most of their run, and test262 and the spec scripts
+      # all four for a few minutes each: together the lanes take about what
+      # the vm tests and test262 took one after the other, and the spec
+      # scripts' job of its own is gone. The namespace's spec tests, whose
+      # JS API scripts take 8 GB, run after the lanes (the next step), never
+      # beside the vm tests, whose heaviest take up to 10 GB, on runners of
+      # 16 GB. macOS's runners, of 3 CPUs and 7 GB, run the lanes one after
+      # the other. The vm tests keep 45 minutes: on macOS they took 1,256 to
+      # 1,661 seconds before the JIT's abandoned code was released.
+      - name: Run test262, the VM's tests and the spec scripts
         shell: bash
         run: |
-          WASM_JIT=on WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test -tags quickjs_jit ./wasm/internal/spectest -count=1 -v 2>&1 | tee on.log | grep -E "spec:|jit:|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-          WASM_JIT=eager WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee jit.log | grep -E "spec:|jit:|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-          WASM_JIT=osr WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee osr.log | grep -E "spec:|jit:|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test -tags quickjs_jit ./wasm/internal/spectest -run TestJITDifferential -count=1 -v 2>&1 | tee diff.log | grep -E "modules|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-          WASM_JIT=eager WASM_JIT_MEMLIMIT=8192 WASM_JIT_CLOCK=step WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test -tags quickjs_jit ./wasm/internal/spectest -run 'TestSpec$|TestJITDifferential' -count=1 -v 2>&1 | tee mem.log | grep -E "spec:|dropped|modules|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
+          if [ "$RUNNER_OS" = macOS ]; then export LANES_SERIAL=1; fi
+          export WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads"
+          export TEST262_DIR="$GITHUB_WORKSPACE/test262"
+          stress="QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7"
+          bash .github/lanes.sh \
+            "the VM's tests under stress" "$stress go test -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
+            "test262 under stress, then the spec scripts" "
+          $stress go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
+          go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'
+          WASM_JIT=on go test -tags quickjs_jit ./wasm/internal/spectest -count=1 -v 2>&1 | tee on.log | grep -E 'spec:|jit:|FAIL|^ok'
+          WASM_JIT=eager go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee jit.log | grep -E 'spec:|jit:|FAIL|^ok'
+          WASM_JIT=osr go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee osr.log | grep -E 'spec:|jit:|FAIL|^ok'
+          go test -tags quickjs_jit ./wasm/internal/spectest -run TestJITDifferential -count=1 -v 2>&1 | tee diff.log | grep -E 'modules|FAIL|^ok'
+          WASM_JIT=eager WASM_JIT_MEMLIMIT=8192 WASM_JIT_CLOCK=step go test -tags quickjs_jit ./wasm/internal/spectest -run 'TestSpec$|TestJITDifferential' -count=1 -v 2>&1 | tee mem.log | grep -E 'spec:|dropped|modules|FAIL|^ok'"
+
+      # The namespace's tests with the spec's JS API scripts, plain and with
+      # the JIT.
+      - name: Run the WebAssembly namespace's spec tests
+        shell: bash
+        run: |
+          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_wasm ./wasm/wasmjs -count=1
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_jit,quickjs_wasm ./wasm/wasmjs -count=1
-
-  # test262 with the JIT made to compile on the first call, poll Go every
-  # few back edges and finish in the interpreter from wherever it got to
-  # (QJS_JIT_STRESS, internal/vm). The runner fails a run in which no
-  # test ran native code.
-  jit-conformance:
-    name: JIT test262 under stress (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-15, ubuntu-24.04-arm]
-    env:
-      CGO_ENABLED: "0"
-      QUICKJS_REQUIRE_JIT: "1"
-      QJS_JIT_STRESS: threshold,budget=3,deopt=7
-    steps:
-      # The machine, as the native boundary's jobs print it: a crash on a
-      # Windows runner here is told from a change's by its CPU.
-      - name: Machine
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $p = Get-CimInstance Win32_Processor
-          "CPU: " + $p.Name + " | " + $p.Caption
-          "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
-
-      # test262 counts a source's bytes and line terminators: keep its LFs on
-      # Windows.
-      - name: Keep line endings
-        run: git config --global core.autocrlf false
-
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Check out test262
-        uses: actions/checkout@v4
-        with:
-          repository: tc39/test262
-          ref: e4fbf57745c6aae3d1f12f181ecef78b1665d812
-          path: test262
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      # amd64 on Linux and Windows, arm64 on macOS and Linux.
-      - name: Run test262
-        shell: bash
-        run: TEST262_DIR="$GITHUB_WORKSPACE/test262" go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E "test262:|native code ran|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-
-      # The VM's own tests under the same stress: those that count native
-      # calls, exits and compiles take the JIT's own thresholds
-      # (jitRuntimeForTest, jitDefaultsForTest); the rest run stressed. The
-      # same tests compiling in the background run in the Test job. On
-      # macOS they have taken 1,256 to 1,661 seconds, so they have 45
-      # minutes, and the job's 60 holds them with test262's 4 or so.
-      - name: Run the VM's tests
-        shell: bash
-        run: go test -tags quickjs_jit -count=1 -timeout 45m ./internal/vm
 
   # The JIT's kernels and the tree tier's, on arm64 (macOS and Linux)
   # and amd64 (Linux). A shared
@@ -492,65 +525,3 @@ jobs:
           print(table)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write(f"### {os.environ['RUNNER_OS']} {os.environ['RUNNER_ARCH']}\n\n{table}\n")
-
-  # Generated programs, run in the interpreter, the tree tier and the JIT
-  # under stress, must give the same answer.
-  jit-fuzz:
-    name: JIT differential fuzzing
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      CGO_ENABLED: "0"
-      QUICKJS_REQUIRE_JIT: "1"
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      - name: Fuzz
-        run: go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITDifferential$' -fuzztime=5m
-
-      # The input that failed, which the log does not show: the fuzzer
-      # starts from the corpus the cache keeps, so a failure it finds in
-      # CI may take hours to find again from the seeds alone.
-      - name: Keep the failing input
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fuzz-failure
-          path: internal/vm/testdata/fuzz/FuzzJITDifferential
-          if-no-files-found: ignore
-
-  race:
-    name: Race detector
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Test runtimes sharing go-intl's data
-        run: go test -race -count=1 -run TestIntlConcurrentRuntimes .
-
-      # The JIT's compiles on the process's workers, which share a compile
-      # with the runtime's goroutine (WithJITBackground): its tests, and the
-      # differential tests that compile in the background among their
-      # settings.
-      - name: Test compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential' ./internal/vm .
-
-      # The WebAssembly JIT's optimizing tier compiling on the process's
-      # workers, its code placed while other code runs.
-      - name: Test the WebAssembly JIT compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp' ./wasm/internal/engine ./internal/jit
