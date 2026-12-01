@@ -8277,14 +8277,21 @@ func (b *builder) plan() error {
 	// Go goes on after what it ran at the register instruction after pc's:
 	// at a host exit anywhere in a register instruction lowered to several
 	// (ir.Program's Origin) it runs the whole instruction, so the place to
-	// list is the first instruction of the next one, not pc+1.
+	// list is the first instruction of the next one, not pc+1. After a
+	// comparison whose boolean the lowering folded into it, Go goes on at
+	// either load of the boolean (foldedLoad): each is listed.
 	resumeAfter := func(pc int) {
 		if o := p.Origin; o != nil {
 			for pc+1 < len(p.Code) && o[pc+1] == o[pc] {
 				pc++
 			}
 		}
-		resumeAt(pc + 1)
+		for pc++; ; pc++ {
+			resumeAt(pc)
+			if pc+1 >= len(p.Code) || !foldedLoad(p, pc+1) {
+				break
+			}
+		}
 	}
 	resumes := func(pc int) bool {
 		switch op := p.Code[pc].Op; {

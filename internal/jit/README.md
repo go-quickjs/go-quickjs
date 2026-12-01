@@ -1737,7 +1737,9 @@ entry, and where Go goes on there the function is compiled again with one
 a load of a boolean whose comparison the lowering folded into a value
 (compile's `boolBranch`), never gets an entry, which would skip what the
 interpreter has yet to do there: it is listed only until Go first goes on
-there, so that the code is compiled again for what that exit taught. Inside
+there, so that the code is compiled again for what that exit taught. Go,
+having made such a comparison at a host exit, goes on at either load, and
+both are listed. Inside
 a loop that has code of its own,
 valid -- the code the frame was in, compiled for a frame at that loop, or
 the function's code for that loop -- the frame goes on in that

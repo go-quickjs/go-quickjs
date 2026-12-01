@@ -25,6 +25,13 @@ import (
 // ended in the interpreter until the code was compiled again for what its
 // exits had taught it: 41 to 53 of the first 400, none after.
 //
+// A comparison whose boolean is a value is lowered as the comparison, the
+// loads of its boolean doing nothing natively (the compile package's
+// boolBranch): Go, having made it, goes on at one of the loads, where the
+// code can have no entry, which would skip the load. That place is listed
+// until Go first goes on there, which compiles the code again for what the
+// exit taught, and never made an entry.
+//
 // An addition whose result is made an int32 is lowered to two
 // instructions; Go makes the whole register instruction at the exit and
 // goes on at the next one, which is the place listed.
@@ -48,6 +55,9 @@ func TestJITUnseenBranchResumes(t *testing.T) {
 		// listed: the branches' ways on must be entries or listed; where
 		// lattice, only with the operand lattice, which makes them unseen.
 		listed, lattice bool
+		// folded: the branches are a boolean's comparisons, whose loads
+		// may never be entries.
+		folded bool
 		// straight: ops are no branches, whose way on is the next
 		// instruction.
 		straight bool
@@ -58,6 +68,12 @@ func TestJITUnseenBranchResumes(t *testing.T) {
 			ops:     []bytecode.ROp{bytecode.RJLe, bytecode.RJNLe},
 			listed:  true,
 			lattice: true,
+		},
+		{
+			name:   "folded",
+			body:   `var c = p <= q, e = !(q < p); s = c ? 10 : 20; s += e ? 3 : 4;`,
+			ops:    []bytecode.ROp{bytecode.RJLe, bytecode.RJNLe, bytecode.RJLt, bytecode.RJNLt},
+			folded: true,
 		},
 		{
 			// Each addition is lowered to the addition and its ToInt32:
@@ -147,6 +163,18 @@ func TestJITUnseenBranchResumes(t *testing.T) {
 			}
 			if n := both.jit.JITStats().Interpreted - mid.Interpreted; n != 0 {
 				t.Errorf("%d of the path's next 400 runs finished in the interpreter", n)
+			}
+			if !tc.folded {
+				return
+			}
+			cv, ok = jitViewNamedForTest(both.jit, "f")
+			if !ok {
+				t.Fatal("f has no native code after its runs")
+			}
+			for pc, w := range cl.reg.rc.Code {
+				if slices.Contains(tc.ops, w.Op()) && pc+3 < len(cl.reg.rc.Code) && (cv.hasEntry(pc+1) || cv.hasEntry(pc+3)) {
+					t.Errorf("f's code has an entry at a load of the boolean of its comparison at %d", pc)
+				}
 			}
 		})
 	}
