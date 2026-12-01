@@ -3849,15 +3849,25 @@ for feedback any and goes on after it. Each had left native code at every
 turn -- `s += o`, `new Date() - start`, `o * 2` -- 64 exits, the loop then
 run in the interpreter. A loose equality's branch, `==` or `!=` (`jeq`,
 `jne` and their immediates), that compared an object with a primitive
-neither null nor undefined at a host exit (`jitRegLooseEqSeen`, in the
-function's own frame or an inlined one) joins `WholeOps` too, where native
-code's comparison (`ssa.GoEqual`) refuses it: the conversion may run script.
-The lowering keeps the branch (`boolBranch` does not fold it into a value)
-and marks it whole (ir's `Whole` on a `Branch`), and the builder makes its
-condition a call of Go that runs the instruction on the register frame
-(`wholeEqual`), as V8's code calls its Equal builtin, and branches on its
-boolean: Go reports the equality from where the instruction went on, its
-target or the next instruction, which native code then takes. What throws
+neither null nor undefined, and a relational comparison's branch -- `jlt`,
+`jnge` and the rest, their immediates' and `jlt_upval`'s kind, which compare
+a register with a captured binding -- whose register operand was an object,
+at a host exit or a deoptimization (`jitRegCompareSeen`, in the function's
+own frame or an inlined one) join `WholeOps` too, where native code's
+comparison (`ssa.GoEqual`, `GoCompare`) refuses them: the conversion may run
+script. The lowering keeps the branch (`boolBranch` does not fold it into a
+value) and marks it whole (ir's `Whole` on a `Branch`), and the builder makes
+its condition a call of Go that runs the instruction on the register frame
+(`wholeEqual`), as V8's code calls its Equal or LessThan builtin, and
+branches on its boolean: Go reports the comparison from where the
+instruction went on, its target or the next instruction, which native code
+then takes. `jlt_upval`'s bound, which the lowering reads from its cell
+into a scratch slot before the branch, is the instruction's own read, no
+operand of the call (ir's `WholeAlone`). Octane's Box2D's pair search's
+callback, comparing its tree's nodes so, had left native code at each of
+its runs. A branch Go makes whole at an exit goes on at its target or after
+it, where code has an entry only once Go has gone on there (`ssa.Func`'s
+`Unresumed`), as after anything else Go makes whole. What throws
 or does not go on there leaves at the call, as for any whole Host. An
 inlined callee has no frame to run it on, so a callee with one lists it
 among the operations it leaves to Go (`InlineCalls`) and is called rather

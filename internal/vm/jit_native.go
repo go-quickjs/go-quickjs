@@ -2538,7 +2538,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				// lowering on.
 				r.jitRegReopt(f.cl, e)
 			}
-			if l := r.jitRegLearnedFor(f, e); r.jitRegObjectArithSeen(l, c, wb, exitPC) || r.jitRegLooseEqSeen(l, c, wb, exitPC) {
+			if l := r.jitRegLearnedFor(f, e); r.jitRegObjectArithSeen(l, c, wb, exitPC) || r.jitRegCompareSeen(l, c, wb, exitPC) {
 				// An operator that met an object, run whole by Go from the
 				// next lowering on.
 				r.jitRegReopt(f.cl, e)
@@ -4112,10 +4112,12 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 		return false
 	}
 	ipc := e.ipc(rpc)
-	if ipc < 0 || ipc+1 >= len(e.p.Code) {
-		return false
+	if ipc >= 0 && ipc+1 < len(e.p.Code) && e.p.Code[ipc].Op == ir.UpvalueRead && e.p.Origin[ipc+1] == e.p.Origin[ipc] {
+		// The bound of a branch compared whole, read from its cell first
+		// (ir's WholeAlone): the branch's.
+		ipc++
 	}
-	if e.p.Origin[ipc+1] == e.p.Origin[ipc] || ipc > 0 && e.p.Origin[ipc-1] == e.p.Origin[ipc] {
+	if ipc < 0 || ipc+1 >= len(e.p.Code) || !e.p.WholeAlone(ipc) {
 		return false
 	}
 	ops, argc, dest, ok := e.p.Code[ipc].WholeOperands(e.p.Regs)
@@ -4133,9 +4135,9 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 	if !ok || whole && int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc || wb+e.p.Regs > len(r.stack) {
 		return false
 	}
-	// A loose equality's branch compared whole (ir's Whole on a Branch):
-	// it goes on after it or at its target, its result whether the
-	// operands are equal.
+	// A branch compared whole (ir's Whole on a Branch), a loose
+	// equality's or a relational comparison's: it goes on after it or at
+	// its target, its result the comparison's.
 	in := &e.p.Code[ipc]
 	branch, target := in.Op == ir.Branch, -1
 	if branch {
@@ -4208,8 +4210,8 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 		v, done = uninitialized, true
 	}
 	if branch && err == nil && (next == after || next == target) {
-		// Taken where the equality holds for ==, where it does not for !=
-		// (the branch's When).
+		// Taken where the comparison holds for == and <, where it does
+		// not for != and a negated one (the branch's When).
 		v, done = Bool((next == target) == in.When), next == target
 	}
 	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, &run, idx, rpc, r.stack[wb+int(h.Reg)]) {

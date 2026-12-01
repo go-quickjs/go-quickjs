@@ -598,15 +598,22 @@ func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bo
 	return true
 }
 
-// jitRegLooseEqSeen learns, at a host exit of register code at register pc
-// rpc of c, whose frame's window at wb holds the state at the
-// instruction's start, a loose equality's branch, == or !=, that compares
-// an object with a primitive neither null nor undefined, whose conversion
-// to a primitive may run script, which native code's comparison leaves to
-// Go (ssa's GoEqual): every lowering from here has Go compare it whole on
-// the register frame (Hints' WholeOps), native code going on at the branch's
-// target or after it. It reports whether it learned one.
-func (r *Runtime) jitRegLooseEqSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
+// jitRegCompareSeen learns, at a deoptimization or a host exit of register
+// code at register pc rpc of c, whose frame's window at wb holds the state
+// at the instruction's start, a comparison's branch whose operands'
+// conversion to a primitive may run script, which native code's comparison
+// leaves to Go: a loose equality's, == or !=, that compares an object with
+// a primitive neither null nor undefined (ssa's GoEqual); a relational
+// comparison's, <, <=, > or >= or their negations, of two registers one of
+// which is an object, or of an object's register and an immediate or a
+// captured binding. Every lowering from here has Go compare it whole on the
+// register frame (Hints' WholeOps), native code going on at the branch's
+// target or after it, as V8's generic comparison calls the runtime, which
+// converts the operands, and goes on. Left to an exit, a relational
+// comparison of objects -- Octane's Box2D's pair callback compares its
+// tree's nodes so -- had left native code at each run. It reports whether
+// it learned one.
+func (r *Runtime) jitRegCompareSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
 	if rpc < 0 || rpc >= len(c.rc.Code) || slices.Contains(l.regHints.WholeOps, int32(rpc)) {
 		return false
 	}
@@ -623,6 +630,19 @@ func (r *Runtime) jitRegLooseEqSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
 	}
 	var y Value
 	switch w.Op() {
+	case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe:
+		if y, ok = at(w.B()); !ok || !x.IsObject() && !y.IsObject() {
+			return false
+		}
+		l.regHints.WholeOps = append(l.regHints.WholeOps, int32(rpc))
+		return true
+	case bytecode.RJLtI, bytecode.RJNLtI, bytecode.RJLeI, bytecode.RJNLeI, bytecode.RJGtI, bytecode.RJNGtI, bytecode.RJGeI, bytecode.RJNGeI,
+		bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU:
+		if !x.IsObject() {
+			return false
+		}
+		l.regHints.WholeOps = append(l.regHints.WholeOps, int32(rpc))
+		return true
 	case bytecode.RJEq, bytecode.RJNe:
 		if y, ok = at(w.B()); !ok {
 			return false

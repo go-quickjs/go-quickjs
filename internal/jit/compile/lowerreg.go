@@ -113,11 +113,12 @@ func regHints(rc *bytecode.RegCode, p *ir.Program, h Hints, after bool) []int32 
 			if host := regHostAt(rc, int(rpc)); host.Whole {
 				*in = host
 			}
-		case !after && in.Op == ir.Branch && in.Operator == ir.Eq && !in.Strict && regHinted(h.WholeOps, rpc) && regSoleOrigin(p, pc) &&
-			regLooseEq(rc.Code[rpc].Op()):
-			// A loose equality that compared an object with a primitive:
-			// compared whole by Go, which may run the object's conversion,
-			// the branch taken on its answer.
+		case !after && in.Op == ir.Branch && regHinted(h.WholeOps, rpc) &&
+			(in.Operator == ir.Eq && !in.Strict && regLooseEq(rc.Code[rpc].Op()) && regSoleOrigin(p, pc) || regRelational(rc.Code[rpc].Op()) && regWholeBranch(p, pc)):
+			// A loose equality that compared an object with a primitive, a
+			// relational comparison that met an object: compared whole by
+			// Go, which may run the object's conversion, the branch taken
+			// on its answer.
 			in.Whole = true
 		case !after && in.Op == ir.Binary && in.Operator == ir.Add && regHinted(h.StringAdds, rpc):
 			w := rc.Code[rpc]
@@ -595,6 +596,31 @@ func regLooseEq(op bytecode.ROp) bool {
 		return true
 	}
 	return false
+}
+
+// regRelational reports whether op is a relational comparison's branch, <,
+// <=, > or >= or their negations, of two registers, of one and its
+// immediate, or of one and a captured binding.
+func regRelational(op bytecode.ROp) bool {
+	switch op {
+	case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe,
+		bytecode.RJLtI, bytecode.RJNLtI, bytecode.RJLeI, bytecode.RJNLeI, bytecode.RJGtI, bytecode.RJNGtI, bytecode.RJGeI, bytecode.RJNGeI,
+		bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU:
+		return true
+	}
+	return false
+}
+
+// regWholeBranch reports whether the branch at pc of p may be compared
+// whole: the only instruction of its origin, or one whose bound its origin
+// reads from a cell before it (ir's WholeAlone, which asks it marked).
+func regWholeBranch(p *ir.Program, pc int) bool {
+	in := &p.Code[pc]
+	was := in.Whole
+	in.Whole = true
+	ok := p.WholeAlone(pc)
+	in.Whole = was
+	return ok
 }
 
 // regGoBranches reports whether the instruction w is one Go runs that may

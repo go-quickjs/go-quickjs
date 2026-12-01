@@ -477,12 +477,12 @@ type Instruction struct {
 	// register frame, called from native code (ssa's GoCall, Whole), which
 	// goes on after it: the registers it reads, Extra of them, at Left,
 	// Right, Third and Fourth in order, and the one it writes at Dest, or
-	// -1. On a Branch of register code's loose equality (Eq, not Strict),
-	// it marks one Go compares whole, called from native code where an
-	// operand's conversion to a primitive may run script: its operands
-	// the registers at Left and Right, a literal being the instruction's
-	// immediate, its result whether the operands are equal, which the
-	// branch takes as its condition.
+	// -1. On a Branch of register code's loose equality (Eq, not Strict)
+	// or relational comparison, it marks one Go compares whole, called
+	// from native code where an operand's conversion to a primitive may
+	// run script: its operands the registers at Left and Right, a literal
+	// being the instruction's immediate, its result the comparison's,
+	// which the branch takes as its condition.
 	Whole bool
 	// Generic marks a component of a register instruction's expansion
 	// (Program's Origin) that follows one that may have committed: it never
@@ -608,8 +608,10 @@ func (in *Instruction) Writes() (int, int) {
 // whose operands are its register instruction's own -- a field's
 // definition, a destructuring's step, an element's or a property's read
 // or write, a length's read, a private member's with its key's register
-// last, in, delete, a loose equality's branch compared whole --
-// a literal operand being the instruction's immediate; ok is false for any other, or for a slot past the regs
+// last, in, delete, a loose equality's or a relational comparison's branch
+// compared whole -- a literal operand being the instruction's immediate, a
+// captured bound read into a scratch slot the instruction's own read (Program's
+// WholeAlone); ok is false for any other, or for a slot past the regs
 // registers.
 func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, ok bool) {
 	// The operands' slots, -1 for a literal: no Operand copied, as Go asks
@@ -650,12 +652,37 @@ func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, o
 			continue
 		}
 		if slot >= regs {
+			if in.Op == Branch && in.Whole && slot == in.Right.Slot {
+				// The bound a branch compared whole read from its cell
+				// (Program's WholeAlone), which its register instruction
+				// reads itself.
+				continue
+			}
 			return reads, 0, -1, false
 		}
 		reads[k] = slot
 		k++
 	}
 	return reads, k, dest, true
+}
+
+// WholeAlone reports whether p's instruction at pc, of register code, may
+// be run whole by Go as its register instruction (WholeOperands): the only
+// one of its origin; or a branch compared whole (Whole) whose origin's one
+// other instruction, before it, reads its bound from its cell into the
+// scratch slot it compares (register code's jlt_upval and its kind), which
+// the register instruction reads itself and which commits nothing.
+func (p *Program) WholeAlone(pc int) bool {
+	o := p.Origin
+	if o == nil || pc < 0 || pc >= len(o) || pc+1 < len(o) && o[pc+1] == o[pc] {
+		return false
+	}
+	if pc == 0 || o[pc-1] != o[pc] {
+		return true
+	}
+	in, prev := &p.Code[pc], &p.Code[pc-1]
+	return in.Op == Branch && in.Whole && prev.Op == UpvalueRead && prev.Dest == in.Right.Slot && prev.Dest >= p.Regs &&
+		(pc == 1 || o[pc-2] != o[pc])
 }
 
 // genericOp reports whether an instruction of op may be Generic: one whose

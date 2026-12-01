@@ -3352,7 +3352,7 @@ func InlineCalls(p *ir.Program) ([]int, bool) {
 			calls = append(calls, pc)
 		case ir.Jump, ir.Branch:
 			if in.Whole {
-				// A loose equality Go compares whole, which an inlined frame
+				// A comparison Go compares whole, which an inlined frame
 				// leaves to Go at.
 				calls = append(calls, pc)
 			}
@@ -8236,13 +8236,14 @@ func (b *builder) plan() error {
 	for _, in := range p.Code {
 		suspends = suspends || in.Suspend
 	}
-	resumeAfter := func(pc int) {
-		if suspends || b.resumed(pc+1) {
-			entries[pc+1] = true
+	resumeAt := func(pc int) {
+		if suspends || b.resumed(pc) {
+			entries[pc] = true
 		} else {
-			b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc+1].PC))
+			b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc].PC))
 		}
 	}
+	resumeAfter := func(pc int) { resumeAt(pc + 1) }
 	resumes := func(pc int) bool {
 		switch op := p.Code[pc].Op; {
 		case b.host(pc), b.keyedRead(pc), op == ir.ObjectLiteral, op == ir.ArrayLiteral, op == ir.StringAdd, op == ir.StringConcat, op == ir.StringPart, op == ir.ArrayWrite, op == ir.IterStep,
@@ -8419,6 +8420,14 @@ func (b *builder) plan() error {
 			leaders[in.Target] = true
 			if in.Target <= pc {
 				entries[in.Target] = true
+			}
+			if leavesWhole(b, pc, in) {
+				// A comparison Go makes whole at a host exit goes on where
+				// the branch goes: after it, or at its target.
+				resumeAt(pc + 1)
+				if in.Target > pc {
+					resumeAt(in.Target)
+				}
 			}
 		case ir.Host, ir.Call:
 			switch {
@@ -11625,12 +11634,12 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 	return true
 }
 
-// wholeEqual is the condition of a loose equality's branch Go compares
-// whole (ir's Whole on a Branch), at the root, where an operand's
-// conversion to a primitive may run script: a call of Go that runs the
-// register instruction on the register frame (CallSite's Whole), its
-// result whether the operands are equal,
-// which the branch takes. What Go refuses, or what does not go on at the
+// wholeEqual is the condition of a branch Go compares whole (ir's Whole on
+// a Branch) -- a loose equality's, a relational comparison's -- at the
+// root, where an operand's conversion to a primitive may run script: a
+// call of Go that runs the register instruction on the register frame
+// (CallSite's Whole), its result the comparison's, which the branch
+// takes. What Go refuses, or what does not go on at the
 // branch's target or after it -- a throw, code found invalid -- leaves at
 // the call, Go finishing it there. The result is a boolean, whose truth
 // never leaves.
@@ -11690,8 +11699,7 @@ func (b *builder) wholeStringSelf(blk *Block, pc int, site *CallSite, reg int) {
 // operands its register instruction's own.
 func (b *builder) wholeAt(pc int) bool {
 	p := b.p
-	if b.cur != b.root || !b.goCalls() || p.Origin == nil || pc+1 >= len(p.Code) || p.Origin[pc+1] == p.Origin[pc] ||
-		pc > 0 && p.Origin[pc-1] == p.Origin[pc] {
+	if b.cur != b.root || !b.goCalls() || p.Origin == nil || pc+1 >= len(p.Code) || !p.WholeAlone(pc) {
 		return false
 	}
 	_, _, _, ok := p.Code[pc].WholeOperands(p.Regs)
@@ -12032,4 +12040,13 @@ func sortedKeys(m map[int]*frame) []int {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// leavesWhole reports whether the branch in, at pc, leaves to Go at a host
+// exit that makes it whole: a relational comparison whose speculation
+// failed, where what it meets is no primitive Go compares from native code
+// (goCompare) -- an object, before it is learned as one Go compares whole
+// (ir's Whole).
+func leavesWhole(b *builder, pc int, in ir.Instruction) bool {
+	return relational(in.Operator) && b.generic(pc)
 }

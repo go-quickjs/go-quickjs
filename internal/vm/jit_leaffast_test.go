@@ -304,9 +304,10 @@ function oddRuns(n) { conv = 0; return mixed(['a', 'q', { valueOf() { conv++; re
 // Every other call of Go whose site saves its live registers goes through
 // the VM's routine for them (abi.Encoding's GoFast, jitGoDirect), past
 // jit's callGo and its call of jit.HostCall and the code's own routine:
-// each answer is Node's (v26.10.0), the loop's calls made so, and a
-// comparison Go refuses leaves for the interpreter, which converts the
-// object.
+// each answer is Node's (v26.10.0), the loop's calls made so, at least one
+// a turn of the plain runs, before and after the object's. A comparison Go
+// refuses, of the object, leaves at first, and is then compared whole by Go
+// from native code (jitRegCompareSeen), which converts the object.
 func TestJITGoFast(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -317,12 +318,13 @@ func TestJITGoFast(t *testing.T) {
 		rounds = append(rounds, "plainRuns(40)")
 	}
 	r := jitAgreesForTest(t, goFastSetup, rounds...)
-	fast := r.jit.goFast
+	plain := uint64(0)
 	for _, rd := range [][2]string{
 		{"plainRuns(40)", "1457902686:kb39"},
 		{"oddRuns(40)", "-1317125250:ka39:26"},
 		{"plainRuns(40)", "1457902686:kb39"},
 	} {
+		fast := r.jit.goFast
 		v, err := r.Run(compileForTest(t, "''+("+rd[0]+")"))
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
@@ -330,10 +332,13 @@ func TestJITGoFast(t *testing.T) {
 		if got := v.String().Go(); got != rd[1] {
 			t.Errorf("%s = %q, want Node's %q", rd[0], got, rd[1])
 		}
+		if rd[0] == "plainRuns(40)" {
+			plain += r.jit.goFast - fast
+		}
 	}
 	jitNativeForTest(t, r, "mixed")
-	if r.jit.goFast-fast < 3*40 {
-		t.Errorf("%d calls of Go through the routine in 120 turns, want at least one a turn", r.jit.goFast-fast)
+	if plain < 2*40 {
+		t.Errorf("%d calls of Go through the routine in the plain runs' 80 turns, want at least one a turn", plain)
 	}
 }
 
