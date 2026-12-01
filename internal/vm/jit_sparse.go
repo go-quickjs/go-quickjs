@@ -62,7 +62,7 @@ func jitStoreSparse(o *Object, n float64, v Value, store bool) bool {
 			return false
 		}
 	}
-	if store && !o.setElem(i, v) {
+	if store && !o.setElem(i, v) && !densifyAdd[struct{}](o, i, v) {
 		o.noteArrayIndex(i)
 		o.setOwnRaw(key, v, propDefault)
 	}

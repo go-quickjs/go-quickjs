@@ -727,7 +727,7 @@ func (r *Runtime) createOwnProp(o *Object, key Atom, val Value, strict bool) (bo
 				return false, r.assignFailed(atomLength, strict,
 					"cannot assign to read-only property %q")
 			}
-			if o.setElem(ix, val) {
+			if o.setElem(ix, val) || densifyAdd[struct{}](o, ix, val) {
 				return true, nil
 			}
 			// Too sparse for dense storage; fall through to an ordinary
@@ -994,7 +994,7 @@ func (r *Runtime) defineOwnProp(o *Object, key Atom, val Value, flags propFlags)
 	// twice, and deleting it would remove only one of the two.
 	if o.class == ClassArray && key.IsIndex() && flags == propDefault &&
 		(o.flags&objHasSparseElements == 0 || !o.getOwn(key).ok()) {
-		if o.setElem(key.Index(), val) {
+		if o.setElem(key.Index(), val) || densifyAdd[struct{}](o, key.Index(), val) {
 			return nil
 		}
 		o.markSparse()

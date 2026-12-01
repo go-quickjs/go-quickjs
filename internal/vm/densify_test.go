@@ -146,3 +146,51 @@ func TestDensifyMakesDense(t *testing.T) {
 		}
 	}
 }
+
+// TestDensifyByMemory pins the V8-like rule, with our sizes, asked
+// as an element is added to a sparse array: dense again once dense storage
+// of its length would take no more than twice what it holds, its n dense
+// elements 16 bytes each and its k elements in the table 40, that is once
+// its length is at most 2n + 5k. An array filled from index 4095 down is
+// sparse after 820 stores, all of them in the table, and dense at the
+// 821st, the 820 moved and the element stored with them; before, its
+// first 3,072 stores went to the table, until dense storage reached them.
+// One with an index of other attributes in its table stays sparse, as V8's
+// dictionary that requires slow elements does. Named properties count as
+// the table's keys until it is looked at, and then put the next look off
+// until the measure has doubled: 400 of them, and the array is dense at
+// its 1,241st store, not its 821st.
+func TestDensifyByMemory(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function down(len, k, setup) { var a = []; if (setup) setup(a); for (var i = len - 1; i >= len - k; i--) a[i] = i; return a }
+		function frozen(a) { Object.defineProperty(a, 100, { value: 1, writable: false, configurable: true }) }
+		function named(a) { for (var j = 0; j < 400; j++) a["p" + j] = j }
+		[down(4096, 820), down(4096, 821), down(4096, 4096), down(4096, 821, frozen), down(4096, 1240, named), down(4096, 1241, named)]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		dense       bool
+		elems, valn int
+	}{{false, 0, 820}, {true, 4096, 0}, {true, 4096, 0}, {false, 0, 822}, {false, 0, 1640}, {true, 4096, 400}} {
+		e, err := r.getIndexed(v, Int(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := e.Object()
+		if dense := o.flags&objHasSparseElements == 0; dense != want.dense || len(o.elemsOf()) != want.elems || int(o.valn) != want.valn {
+			t.Errorf("array %d: dense %v, %d dense elements and %d properties, want %v, %d and %d",
+				i, dense, len(o.elemsOf()), o.valn, want.dense, want.elems, want.valn)
+		}
+	}
+	got, err := r.Run(compileForTest(t, `var a = down(4096, 821); var s = 0; for (var i = 0; i < a.length; i++) if (i in a) s += a[i]; a.length + "/" + Object.keys(a).length + "/" + s`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "4096/821/3025385"; got.String().Go() != want {
+		t.Errorf("got %s, want %s", got.String().Go(), want)
+	}
+}

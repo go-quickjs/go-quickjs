@@ -292,9 +292,10 @@ type arrayExt struct {
 	// beyond the highest index -- `a.length = 4294967295` leaves no keys at all
 	// -- and because an array is not required to have its last index present.
 	arrayLen uint32
-	// densifyAt is, on a sparse array, how many dense elements it has to
-	// have before densify looks at it again (densify.go). It fills what
-	// would be padding.
+	// densifyAt is, on a sparse array, what densify's measure of it, twice
+	// its dense elements and five times its table's keys, has to reach
+	// before densify looks at it again (densify.go). It fills what would
+	// be padding.
 	densifyAt uint32
 }
 
