@@ -7,8 +7,9 @@ import "testing"
 // TestJITCallbackEntersCode checks that a function a built-in calls back
 // from Go (regCallback: sort's comparator, replace's function) is compiled
 // once its runs have spent its budget and its code entered at those calls,
-// as an ordinary call's (regEnterW, jitRegEnter): map's and filter's, of
-// bodies no leaf's frameless run takes (regLeafRun),
+// as an ordinary call's (regEnterW, jitRegEnter): map's, filter's, sort's
+// comparator and forEach's, of bodies no leaf's frameless run takes
+// (regLeafRun),
 // called from an interpreted caller. The callback's call never looked at
 // whether its function had code: armed to enter it, it was run by the
 // interpreter at every call, never compiled -- ssr's Render 6,332 such
@@ -21,9 +22,14 @@ function twice(x, k) { var s = 0; for (var j = 0; j < 3; j++) s += x * j + k; re
 function mapped(n) { var s = 0; for (var j = 0; j < n; j++) s += data.map(twice).length; return s }
 function keep(x) { var s = 0; for (var j = 0; j < 3; j++) s += x & j; return s !== 1 }
 function filtered(n) { var s = 0; for (var j = 0; j < n; j++) s += data.filter(keep).length; return s }
+function cmp(a, b) { var s = 0; for (var j = 0; j < 3; j++) s += a * j; return a - b }
+function sorted(n) { var s = 0; for (var j = 0; j < n; j++) s += data.slice().reverse().sort(cmp)[3]; return s }
+var acc = 0;
+function each(x) { var s = 0; for (var j = 0; j < 3; j++) s += x * j; acc += s }
+function eached(n) { for (var j = 0; j < n; j++) data.forEach(each); return acc }
 `
 	test := func(t *testing.T) {
-		for _, tc := range []struct{ entry, cb string }{{"mapped", "twice"}, {"filtered", "keep"}} {
+		for _, tc := range []struct{ entry, cb string }{{"mapped", "twice"}, {"filtered", "keep"}, {"sorted", "cmp"}, {"eached", "each"}} {
 			t.Run(tc.cb, func(t *testing.T) {
 				rts := regNativeRuntimes(t, src)
 				r := rts[0]
