@@ -36,7 +36,28 @@ type SSACode struct {
 	// footprint is what the code holds (Footprint), which never changes
 	// while it is open.
 	footprint int
+	// cleanup releases the executable memory once the code is unreachable,
+	// for a host that abandons it (releaseAbandoned); Close stops it.
+	cleanup runtime.Cleanup
 }
+
+// placedCode is an SSACode's executable memory and its arena: what its
+// cleanup releases, which refers to nothing of the code's.
+type placedCode struct {
+	arena *Arena
+	code  []byte
+}
+
+// releaseAbandoned releases the executable memory of code nothing reaches
+// any more, an SSACode's or a RawCode's whose runtime was collected
+// without Close. A cleanup, not a finalizer: an SSACode reaches what it
+// holds -- its function and closure, its targets, through them its
+// runtime and the cache that holds the code -- and a finalizer's object
+// in such a cycle is never collected, nor anything the cycle holds, so
+// that every runtime that compiled code and was dropped without
+// ReleaseClosed stayed in memory with its stack and its heap for the life
+// of the process.
+func releaseAbandoned(p placedCode) { _ = p.arena.release(p.code) }
 
 // NewSSACode publishes compiled code in a, a runtime's arena (nil gives it
 // one of its own): written, then sealed executable.
@@ -80,7 +101,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
 		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs}
 	s.footprint = footprint(len(code), cap(entries), c)
-	runtime.SetFinalizer(s, func(s *SSACode) { _ = s.Close() })
+	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
 	return s
 }
 
@@ -262,7 +283,7 @@ func (s *SSACode) Close() error {
 		return err
 	}
 	s.code, s.arena = nil, nil
-	runtime.SetFinalizer(s, nil)
+	s.cleanup.Stop()
 	return nil
 }
 

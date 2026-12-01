@@ -19,6 +19,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -825,13 +826,20 @@ func TestJITParkSomeOldestFirst(t *testing.T) {
 	if s.parkings != 0 {
 		t.Fatalf("%d parkings of a cache that held no code", s.parkings)
 	}
+	// The turns' programs are kept to the test's end: a turn's loop has
+	// code of its own, which the cache parks with the rest, and a program
+	// dropped takes its parked code with it once collected.
+	var progs []*bytecode.Function
+	defer runtime.KeepAlive(&progs)
 	hot := func(from, to int) {
 		t.Helper()
 		var b strings.Builder
 		for i := from; i <= to; i++ {
 			fmt.Fprintf(&b, "for (var k = 0; k < 300; k++) f%d(100);\n", i)
 		}
-		if _, err := r.Run(compileForTest(t, b.String())); err != nil {
+		prog := compileForTest(t, b.String())
+		progs = append(progs, prog)
+		if _, err := r.Run(prog); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -5027,7 +5027,7 @@ executable memory, the runtime marks the JIT unavailable for good.
   chunk's first code does, so that a benchmark's placements move the code
   compiled in the background too.
 - A chunk is unmapped when the last function in it is released. The arena
-  locks, since a finalizer can release code on another goroutine.
+  locks, since a cleanup can release code on another goroutine.
 - Windows flushes the instruction cache with `FlushInstructionCache`.
 - Darwin uses `ic ivau` with barriers, over 64-byte lines: Apple's data
   caches are coherent with instruction fetch, and reading `CTR_EL0` traps
@@ -5311,7 +5311,13 @@ regular expression's compile, a back edge's flush.
   runs beside native callees pins its code (see [Native
   calls](#native-calls)).
 - A failed release keeps ownership for a retry.
-- A finalizer on `SSACode` reclaims what a host abandoned.
+- A cleanup (`runtime.AddCleanup`) on each `SSACode` and `RawCode`
+  releases the code of a runtime the host dropped without `Close`, once
+  the collector finds the code unreachable; `Close` stops it. Not a
+  finalizer: an `SSACode` reaches its function, its closure and its
+  targets, and through them its runtime and the cache that holds the code,
+  and a finalizer's object in such a cycle is never collected -- nor
+  anything it reaches, so that every such runtime had stayed in memory.
 
 ## The write barrier and the marking rule
 

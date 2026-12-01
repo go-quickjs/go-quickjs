@@ -321,7 +321,7 @@ anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x000 runtime.gcController
 
 config linux/amd64 jit
-anchor A  0x00f40 @0x9e5f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
+anchor A  0x00f40 @0x9e6f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor I  0x00700 @0x9ea700 github.com/go-quickjs/go-quickjs/internal/vm.bigParts
 anchor E  0x00b40 @0x9f7b40 github.com/go-quickjs/go-quickjs/internal/vm.firstElem
 anchor T  0x00ba0 @0xa18ba0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonEncoder).encode

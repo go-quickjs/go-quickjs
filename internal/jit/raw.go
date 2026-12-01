@@ -19,6 +19,17 @@ import (
 type RawCode struct {
 	code  []byte
 	arena *Arena
+	// cleanup releases the code once it is unreachable, for a runtime
+	// collected without Close (releaseAbandoned); Close stops it.
+	cleanup runtime.Cleanup
+}
+
+// newRawCode is the RawCode of code placed in a, released by a cleanup if
+// it is abandoned.
+func newRawCode(a *Arena, code []byte) *RawCode {
+	c := &RawCode{code: code, arena: a}
+	c.cleanup = runtime.AddCleanup(c, releaseAbandoned, placedCode{a, code})
+	return c
 }
 
 // PlaceRaw publishes code in a, written then sealed executable.
@@ -27,7 +38,7 @@ func PlaceRaw(a *Arena, code []byte) (*RawCode, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	return &RawCode{code: placed, arena: a}, nil
+	return newRawCode(a, placed), nil
 }
 
 // PlaceRawApart publishes codes in a, as PlaceRaw does each, on pages no
@@ -41,7 +52,7 @@ func PlaceRawApart(a *Arena, codes ...[]byte) ([]*RawCode, error) {
 	}
 	raws := make([]*RawCode, len(placed))
 	for i, p := range placed {
-		raws[i] = &RawCode{code: p, arena: a}
+		raws[i] = newRawCode(a, p)
 	}
 	return raws, nil
 }
@@ -77,6 +88,7 @@ func (c *RawCode) Close() error {
 		return err
 	}
 	c.code, c.arena = nil, nil
+	c.cleanup.Stop()
 	return nil
 }
 
