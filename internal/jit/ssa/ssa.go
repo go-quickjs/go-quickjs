@@ -1526,14 +1526,18 @@ type scratch struct {
 	live                            [][]*Value
 	liveFrom                        []int
 	liveWords                       []uint64
-	liveCand, liveAt                []int32
-	liveIn, liveOut, liveHead       []int32
-	liveCur, liveListed             []int32
-	liveMembers, liveEmit           []int32
-	liveFlags                       []uint8
-	liveUses                        []liveUse
-	liveNodes                       []liveNode
-	liveStack                       []*Block
+	// liveNodeWords and liveNodeAt are liveBits' bitsets of the states'
+	// nodes, and where each is, by node ID.
+	liveNodeWords             []uint64
+	liveNodeAt                []int32
+	liveCand, liveAt          []int32
+	liveIn, liveOut, liveHead []int32
+	liveCur, liveListed       []int32
+	liveMembers, liveEmit     []int32
+	liveFlags                 []uint8
+	liveUses                  []liveUse
+	liveNodes                 []liveNode
+	liveStack                 []*Block
 	// nesting is plan's loop nesting by PC;
 	// cands, order and pend its queue's (inlineQueue): its candidates,
 	// their heap and those offered while a callee is planned.

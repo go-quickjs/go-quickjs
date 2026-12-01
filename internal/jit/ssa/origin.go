@@ -814,7 +814,7 @@ func liveAcrossSets(f *Func, how int) ([]*Value, [][]*Value) {
 	// TestJITLongCode's longest function's had been 1.3 GB.
 	bits := 5*nb*((len(cands)+63)/64) <= 16*values
 	if bits && how != liveByWalks {
-		liveBits(f, sc, stores, cands, live)
+		liveBits(f, sc, stores, cands, live, values)
 	} else {
 		liveWalks(f, sc, nb, stores, cands, live)
 	}
@@ -824,8 +824,15 @@ func liveAcrossSets(f *Func, how int) ([]*Value, [][]*Value) {
 // liveBits is liveAcrossSets by bitsets over the candidates: each block's,
 // live at its start and at its end, to a fixed point, then a walk back
 // through each block with a store, from its end, past each value: its own
-// value dies, what it uses lives.
-func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value) {
+// value dies, what it uses lives. A frame state's candidates are its
+// slots' nodes' (slots.go), each node's found once, as a bitset of the
+// candidates in it and the nodes it has, which every state that has the
+// node shares: read slot by slot, each state's slots had been read again
+// for each state, each guard's and each value's of the walk back: 5% of
+// Optimize's time over Octane's larger compiles. Their words, the nodes' by the
+// candidates', are bounded as the blocks' are (liveAcrossSets), by the
+// values; past that, the slots are read state by state.
+func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, values int) {
 	nb := 0
 	for _, b := range f.Blocks {
 		nb = max(nb, b.ID+1)
@@ -849,8 +856,48 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value) {
 			s[k/64] |= 1 << (k % 64)
 		}
 	}
+	// nodeAt is, by node ID, where a node's bitset is in nodeWords, plus
+	// one, 0 for one not found yet.
+	var nodeAt []int32
+	nodeWords := sc.liveNodeWords[:0]
+	memo := int(f.nextNode)*w <= 16*values
+	if memo {
+		nodeAt = idTable(sc.liveNodeAt, int(f.nextNode))
+		sc.liveNodeAt = nodeAt
+	}
+	var nodeBits func(nd *slotNode, h int) int
+	nodeBits = func(nd *slotNode, h int) int {
+		if at := nodeAt[nd.id]; at != 0 {
+			return int(at - 1)
+		}
+		at := len(nodeWords)
+		for range w {
+			nodeWords = append(nodeWords, 0)
+		}
+		if h == 0 {
+			for _, v := range nd.vals {
+				add(nodeWords[at:at+w], v)
+			}
+		} else {
+			for _, kid := range nd.kids {
+				k := nodeBits(kid, h-1)
+				for j := range w {
+					nodeWords[at+j] |= nodeWords[k+j]
+				}
+			}
+		}
+		nodeAt[nd.id] = int32(at + 1)
+		return at
+	}
 	states := func(s []uint64, st *FrameState) {
-		if st != nil {
+		switch {
+		case st == nil || st.slots == nil:
+		case memo:
+			at := nodeBits(st.slots, st.height)
+			for j, x := range nodeWords[at : at+w] {
+				s[j] |= x
+			}
+		default:
 			for _, x := range st.All() {
 				add(s, x)
 			}
@@ -952,6 +999,7 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value) {
 		}
 	}
 	sc.liveFlat, sc.liveFrom = flat[:0], from[:0]
+	sc.liveNodeWords = nodeWords[:0]
 }
 
 // liveWalks is liveAcrossSets by walks back from each candidate's uses:
