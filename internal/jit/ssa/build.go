@@ -3146,7 +3146,8 @@ func (s *InlineSite) resolve() bool {
 // in its unit, the bytes of V8's bytecode for a callee, which register
 // code's program estimates (inlineSize): a callee's size (maxInline, V8's
 // max_inlined_bytecode_size), what a function inlines in all
-// (maxInlineTotal, max_inlined_bytecode_size_cumulative), and how deep a
+// (maxInlineTotal, max_inlined_bytecode_size_cumulative, and
+// maxInlineAbsolute, max_inlined_bytecode_size_absolute), and how deep a
 // callee's calls are inlined in it (maxInlineDepth). A small callee --
 // maxInlineSmall or smaller, the callees inlined in it counted in, V8's
 // max_inlined_bytecode_size_small -- is inlined whatever the function has
@@ -3166,6 +3167,14 @@ const (
 	maxInlineTotal      = 920
 	maxInlineSmall      = 30
 	maxInlineSmallTotal = 30000
+	// maxInlineAbsolute is V8's max_inlined_bytecode_size_absolute: once
+	// a function has inlined this much, not counting its small callees,
+	// it takes no callee that is not small, nor any more of a call's
+	// several functions (js-inlining-heuristic.cc 326-328, 844-845). It
+	// never binds where maxInlineTotal holds every callee with
+	// inlineReserve to spare, as here and in V8's Finalize; it is the
+	// bound past which nothing else is asked.
+	maxInlineAbsolute = 4600
 	// maxInlineDepth is V8's kMaxDepthForInlining (js-inlining.cc): a
 	// callee is inlined in a frame inlined fewer than 50 deep.
 	maxInlineDepth = 50
@@ -3225,13 +3234,24 @@ func (t *inlineBudget) small(own, inlined int, numbers bool) bool {
 }
 
 // fits reports whether a callee of size own, whose own code inlines
-// inlined bytes (InlineSite's Inlined), may be inlined: small, or within
-// the function's budget with inlineReserve to spare of what it costs with
-// them, as V8's candidate's total_size is priced (Finalize) -- what its
-// code inlined when it was compiled, not what the build would inline in
-// it now.
+// inlined bytes (InlineSite's Inlined), may be inlined: small, or, while
+// the function has inlined less than maxInlineAbsolute, within its budget
+// with inlineReserve to spare of what it costs with them, as V8's
+// candidate's total_size is priced (Finalize) -- what its code inlined when
+// it was compiled, not what the build would inline in it now. The priced
+// size is rounded down, as V8 casts it to an int (inlineReserved).
 func (t *inlineBudget) fits(own, inlined int, numbers bool) bool {
-	return t.small(own, inlined, numbers) || t.inlined*10+(own+inlined)*inlineReserve <= maxInlineTotal*10
+	return t.small(own, inlined, numbers) ||
+		t.inlined < maxInlineAbsolute && t.inlined+inlineReserved(own+inlined) <= maxInlineTotal
+}
+
+// inlineReserved is a candidate of size bytes priced with inlineReserve to
+// spare, rounded down: Finalize's static_cast<int> of total_size times
+// reserve_inline_budget_scale_factor (js-inlining-heuristic.cc 364-367).
+// The tenths had rounded nothing: a callee of 767 bytes, 920.4 so priced,
+// did not fit an empty budget of 920 where V8's does.
+func inlineReserved(size int) int {
+	return size * inlineReserve / 10
 }
 
 // charge counts a callee of size own inlined, whose own code inlines
@@ -5218,7 +5238,7 @@ func (b *builder) polyFits(pc int, total *inlineBudget, sites []InlineSite) bool
 			size += s.size() + s.Inlined
 		}
 	}
-	return total.inlined*10+size*inlineReserve <= maxInlineTotal*10
+	return total.inlined < maxInlineAbsolute && total.inlined+inlineReserved(size) <= maxInlineTotal
 }
 
 // polyThrough reports whether the frame being translated's call at pc, a

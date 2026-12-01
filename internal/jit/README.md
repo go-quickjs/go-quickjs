@@ -4466,8 +4466,11 @@ of at most 460 (`ssa`'s `maxInline`, V8's `max_inlined_bytecode_size`);
 a budget of 920 for all a function inlines (`maxInlineTotal`,
 `max_inlined_bytecode_size_cumulative`), which a callee is taken into
 only where it holds its size with a fifth to spare (`inlineReserve`,
-`reserve_inline_budget_scale_factor`), so that the small callees it
-exposes are inlined too; and past it small callees, of 30 bytes or less
+`reserve_inline_budget_scale_factor`, the priced size rounded down as V8
+casts it to an int), so that the small callees it exposes are inlined
+too, and none past 4,600 (`maxInlineAbsolute`,
+`max_inlined_bytecode_size_absolute`), which the reserve keeps the budget
+from reaching; and past it small callees, of 30 bytes or less
 with the callees inlined in them (`maxInlineSmall`,
 `max_inlined_bytecode_size_small`), counted apart, up to 30,000 of them
 (`maxInlineSmallTotal`, `max_inlined_bytecode_size_small_total`), as

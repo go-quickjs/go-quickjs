@@ -71,11 +71,12 @@ func TestInlineSizeRegister(t *testing.T) {
 		t.Errorf("a small callee counted as %+v, want it counted apart", b)
 	}
 	// A callee is taken where the budget holds a fifth more than its size
-	// (inlineReserve): 766 bytes of 920, not 767.
+	// (inlineReserve), rounded down as V8's Finalize casts it to an int:
+	// 767 bytes of 920 (920.4), not 768 (921.6).
 	for _, c := range []struct {
 		n  int
 		ok bool
-	}{{766, true}, {767, false}} {
+	}{{766, true}, {767, true}, {768, false}} {
 		var b inlineBudget
 		if b.fits(c.n, 0, false) != c.ok {
 			t.Errorf("%d bytes fit %v, want %v", c.n, b.fits(c.n, 0, false), c.ok)
