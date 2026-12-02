@@ -433,13 +433,14 @@ func TestArraySliceToObjectMicrobenchmark(t *testing.T) {
 	}
 }
 
-func TestSpreadCall64Microbenchmark(t *testing.T) {
+func TestArrayCall64Microbenchmarks(t *testing.T) {
+	t.Parallel()
 	rt := quickjs.New()
 	defer rt.Close()
 	v, err := rt.Eval("var global_res;\n" + microbenchExtra + `
 		extra_sum3 = function () { return arguments.length + arguments[63] };
-		spread_call_64(2) + ":" + global_res`)
-	if err != nil || v.String() != "2:256" {
-		t.Fatalf("spread_call_64: got %v, %v", v, err)
+		[spread_call_64(2), global_res, apply_call_64(2), global_res].join(":")`)
+	if err != nil || v.String() != "2:256:2:256" {
+		t.Fatalf("64-argument calls: got %v, %v", v, err)
 	}
 }
