@@ -116,7 +116,7 @@ var microWork = []struct {
 	{"array_in", 2097152}, {"prop_delete_last", 1048576},
 	{"object_spread", 262144}, {"object_spread_plain", 262144}, {"object_spread_class", 262144},
 	{"object_spread_large", 65536}, {"object_getter_spread", 262144}, {"object_rest", 262144},
-	{"object_computed", 1048576}, {"array_spread", 262144}, {"spread_call", 262144}, {"spread_call_64", 262144}, {"apply_call_64", 262144},
+	{"object_computed", 1048576}, {"array_spread", 262144}, {"spread_call", 262144}, {"spread_call_64", 262144}, {"spread_call_64_helper", 262144}, {"apply_call_64", 262144},
 	{"array_forEach", 32768}, {"array_reduce", 32768},
 	{"array_map", 16384}, {"array_filter", 16384}, {"array_some", 32768},
 	{"array_map_tail", 4096}, {"array_map_call", 4096}, {"array_map_tail_args", 4096},

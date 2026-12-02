@@ -439,8 +439,8 @@ func TestArrayCall64Microbenchmarks(t *testing.T) {
 	defer rt.Close()
 	v, err := rt.Eval("var global_res;\n" + microbenchExtra + `
 		extra_sum3 = function () { return arguments.length + arguments[63] };
-		[spread_call_64(2), global_res, apply_call_64(2), global_res].join(":")`)
-	if err != nil || v.String() != "2:256:2:256" {
+		[spread_call_64(2), global_res, spread_call_64_helper(2), global_res, apply_call_64(2), global_res].join(":")`)
+	if err != nil || v.String() != "2:256:2:256:2:256" {
 		t.Fatalf("64-argument calls: got %v, %v", v, err)
 	}
 }

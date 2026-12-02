@@ -1832,6 +1832,23 @@ function extra_args64()
 /* The same callee with a longer immutable argument list. */
 function spread_call_64(n)
 {
+    var args = [1, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16,
+            17, 18, 19, 20, 21, 22, 23, 24,
+            25, 26, 27, 28, 29, 30, 31, 32,
+            33, 34, 35, 36, 37, 38, 39, 40,
+            41, 42, 43, 44, 45, 46, 47, 48,
+            49, 50, 51, 52, 53, 54, 55, 56,
+            57, 58, 59, 60, 61, 62, 63, 64], sum = 0;
+    for (var j = 0; j < n; j++)
+        sum += extra_sum3(...args);
+    global_res = sum;
+    return n;
+}
+
+/* Obtain the same literal from a function before entering the loop. */
+function spread_call_64_helper(n)
+{
     var args = extra_args64(), sum = 0;
     for (var j = 0; j < n; j++)
         sum += extra_sum3(...args);
