@@ -228,9 +228,11 @@ func (r *Runtime) jitDenseElems(src Value) ([]Value, bool) {
 		return r.plainDenseElems(src)
 	}
 	els := o.elemsOf()
-	for i := range els {
-		if holeAt(&els[i]) {
-			return nil, false
+	if o.flags&objSharedElems == 0 {
+		for i := range els {
+			if holeAt(&els[i]) {
+				return nil, false
+			}
 		}
 	}
 	return els, true
@@ -267,7 +269,7 @@ var _ [0]struct{} = [unsafe.Offsetof(jitArrayIter{}.nextFns) - abi.IterNextFn]st
 // intrinsics still.
 func (r *Runtime) jitArrayIterates() bool {
 	c := &r.jit.arrayIter
-	if c.array == nil || !c.array.valid || !c.iter.valid {
+	if c.proto != r.proto.array || c.array == nil || !c.array.valid || !c.iter.valid {
 		*c = jitArrayIter{}
 		ap, ip := r.proto.array, r.proto.arrayIter
 		key := r.atoms.internSymbol(r.wellKnown.iterator)

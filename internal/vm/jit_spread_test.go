@@ -500,3 +500,52 @@ func jitCollectingForTest(t *testing.T) func() {
 		<-finished
 	}
 }
+
+func TestJITDenseSpreadCall(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	defer r.Close()
+	r.jitState().reporting = true
+	v, err := r.Run(compileForTest(t, `
+		let calls = 0, fail = false;
+		function args() { return [1,2,3] }
+		function add(a,b,c) {
+			calls++;
+			if (fail) throw new TypeError("stop");
+			return this.x + a+b+c;
+		}
+		let obj = {x: 4, add};
+		function run(n) {
+			let a = args(), sum = 0;
+			for (let i=0; i<n; i++) sum += obj.add(...a);
+			return sum;
+		}
+		let total = 0;
+		for (let i=0; i<20; i++) total += run(100);
+		fail = true;
+		try { run(2) } catch (e) { total += e instanceof TypeError }
+		total + ":" + calls`))
+	if err != nil || v.String().Go() != "20001:2001" {
+		t.Fatalf("spread call: %v, %v", v, err)
+	}
+	for name, n := range r.jit.regGoOpsByName() {
+		if strings.HasPrefix(name, "call_spread->") && n > 0 {
+			return
+		}
+	}
+	t.Fatalf("no direct spread call: %v", r.jit.regGoOpsByName())
+}
+
+func TestJITArrayIteratorCacheChangesRealm(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	defer r.Close()
+	r.jitState()
+	first, second := r.Realm, r.NewRealm()
+	for _, realm := range []*Realm{first, second, first} {
+		r.Realm = realm
+		if !r.jitArrayIterates() || r.jit.arrayIter.proto != realm.proto.array {
+			t.Fatal("intrinsic array iterator cache belongs to a different realm")
+		}
+	}
+}

@@ -3843,6 +3843,14 @@ that runs a getter Go makes on the operands with the frame (`jitRegOpMade`),
 not run whole: neither writes a register, so nothing is saved and put back;
 a throw goes to the frame's handlers as a call's does (`regFinishCall`).
 
+For a call with one spread argument, `jitRegSpreadCall` reads the callee,
+receiver and array from the compiled operands when the array has dense
+elements and its ordinary iterator. It uses the interpreter's argument
+snapshot and call routines. Captured operands, nested native frames and
+metered execution use the whole-instruction path. A call that throws or
+invalidates the caller is finished at the exit with its saved result or
+exception, so the callee runs once.
+
 **Loops' steps.** A for...of's or a for...in's step (`iter_next`, an
 `ir.IterStep` native code does not make itself) is a call of Go of the
 step (`ssa.CallSite`'s `Step`). Of a cursor over an iterator whose `next`

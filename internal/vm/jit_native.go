@@ -3438,6 +3438,9 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		// or its rest element: made here.
 		return r.jitRegIterMade(ctx, idx, run, rpc, w)
 	}
+	if kind == abi.GoCallWhole && op == bytecode.RCallSpread && w.X() == bytecode.RCallSpreadIterable && w.C() == 0 {
+		return r.jitRegSpreadCall(ctx, idx, run, rpc, w)
+	}
 	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps) {
 		// A class linked to its parent, an object spread that runs a
 		// getter: made on the operands, not run whole.
@@ -4106,6 +4109,43 @@ func jitRegCallSettle(e *jitRegEntry, c *regCode, rpc int, callee Value) {
 	if l.callSites[rpc]++; l.callSites[rpc] >= jitCallsToInline {
 		l.callSites[rpc] = jitCallDone
 	}
+}
+
+// jitRegSpreadCall uses the operands already passed by compiled code when
+// the argument array can be read directly and the caller needs no cell
+// synchronization. A callee that throws or invalidates the caller has
+// already run when regFinishCall delivers its result at the exit.
+func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
+	if ctx.Live != 0 || ctx.Cells != nil || r.meter != nil || run.e == nil || run.e.p == nil ||
+		int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 3 {
+		return r.jitRegWhole(ctx, idx, run, rpc)
+	}
+	p, base := run.e.p, int(w.A())
+	if p.IsCaptured(base) || p.IsCaptured(base+1) || p.IsCaptured(base+2) || p.IsCaptured(int(w.B())) {
+		return r.jitRegWhole(ctx, idx, run, rpc)
+	}
+	args := jitGoArg(ctx, 2)
+	elems, ok := r.jitDenseElems(args)
+	if !ok {
+		return r.jitRegWhole(ctx, idx, run, rpc)
+	}
+	target, this := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+	run.f.pc = uint32(rpc) + 1
+	s := r.jit
+	s.goCalls++
+	r.noteRegGoCall(w, false, target)
+	last, shared := s.ssaCtx, s.ssaSharedGen
+	v, err := r.callSpreadArgs(target, this, args.Object(), elems)
+	s.ssaCtx = last
+	if shared != s.ssaSharedGen {
+		r.jitShareContexts(idx, run.f)
+	}
+	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		return false
+	}
+	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	return true
 }
 
 // jitRegWhole runs, for native code, register code's instruction at
