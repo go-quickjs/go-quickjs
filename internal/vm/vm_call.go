@@ -310,6 +310,20 @@ func (r *Runtime) applyCall(target, this Value, args []Value) (Value, error) {
 	return v, err
 }
 
+// callSpreadArgs calls with a snapshot of the dense array's elements.
+// Shared literal storage already is a snapshot: writing the array detaches
+// it. A compiled callee binds its arguments into its own frame. A native
+// callee can write its argument slice, so it must still receive a copy.
+func (r *Runtime) callSpreadArgs(target, this Value, source *Object, elems []Value) (Value, error) {
+	if source.flags&objSharedElems != 0 && target.IsObject() {
+		o := target.Object()
+		if fd := o.fn(); fd != nil && fd.closure != nil && !fd.bound && fd.native == nil {
+			return r.callObject(o, this, elems, Undefined)
+		}
+	}
+	return r.callCopiedArgs(target, this, elems)
+}
+
 // callCopiedArgs keeps a snapshot while the target runs. Nested calls reserve
 // their own space above it, and a callee that keeps arguments copies them.
 func (r *Runtime) callCopiedArgs(target, this Value, elems []Value) (Value, error) {

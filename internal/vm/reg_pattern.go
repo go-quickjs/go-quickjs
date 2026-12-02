@@ -246,7 +246,7 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 	var err error
 	if w.X() == bytecode.RCallSpreadIterable {
 		if elems, ok := r.plainDenseElems(args); ok && r.meter == nil {
-			v, err = r.callCopiedArgs(callee, this, elems)
+			v, err = r.callSpreadArgs(callee, this, args.Object(), elems)
 		} else {
 			list := r.newArrayFrom(nil)
 			if err := r.spreadInto(list, args); err != nil {

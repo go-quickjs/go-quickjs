@@ -5281,6 +5281,18 @@ func TestStringIndexOfClampsPosition(t *testing.T) {
 	}
 }
 
+func TestSpreadSharedArguments(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `function make() { return [1, 2, 3] }
+		let a = make(), b = make()
+		function save(x, y, z) { a[1] = 9; arguments[0] = 7; return arguments }
+		let saved = save(...a)
+		function* later() { yield arguments[1] }
+		let g = later(...b)
+		b[1] = 4
+		;[saved[0], saved[1], a[0], a[1], b[0], g.next().value, make().join("")].join(",")`, "7,2,1,9,1,2,123")
+}
+
 func TestApplySnapshotsDenseElements(t *testing.T) {
 	t.Parallel()
 	checkEval(t, `var a = ["a","b","c"]
