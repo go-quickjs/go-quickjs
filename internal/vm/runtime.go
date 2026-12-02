@@ -731,6 +731,8 @@ type Realm struct {
 	// prototype chain, with the chain's cell; see primProp. Made when
 	// first needed.
 	primAbsent *[64]primAbsentEntry
+	// Original own slots, checked against the current property layouts.
+	arrayIteratorSlot, arrayNextSlot int32
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the

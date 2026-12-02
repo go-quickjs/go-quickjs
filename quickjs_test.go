@@ -1446,6 +1446,21 @@ func TestRestParameters(t *testing.T) {
 	}
 }
 
+func TestSpreadProxyIteratorLookup(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `Object.prototype[Symbol.iterator] = Array.prototype.values;
+		let calls = 0;
+		let p = new Proxy([1, 2], { get(target, key, receiver) {
+			if (key === Symbol.iterator) {
+				calls++;
+				return function* () { yield 7; yield 8; };
+			}
+			return Reflect.get(target, key, receiver);
+		}});
+		function pair(a, b) { return a + "," + b; }
+		pair(...p) + ";" + calls`, "7,8;1")
+}
+
 func TestSpreadArguments(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ src, want string }{

@@ -653,20 +653,38 @@ func (r *Runtime) plainDenseElems(src Value) ([]Value, bool) {
 // the one that matters most: without an iterator, destructuring an array is a
 // TypeError, and a fast path that skipped the lookup would quietly succeed.
 func (r *Runtime) usesIntrinsicArrayIterator(o *Object) bool {
+	key := r.atoms.internSymbol(r.wellKnown.iterator)
+	if o.class == ClassArray && o.valn == 0 && o.proto() == r.proto.array &&
+		intrinsicSlot(r.proto.array, r.arrayIteratorSlot, key, r.arrayValuesFn) &&
+		intrinsicSlot(r.proto.arrayIter, r.arrayNextSlot, atomNext, r.arrayIterNextFn) {
+		return true
+	}
 	// The iterator's next is called for each element, so a replaced one is
 	// as much a different way of iterating as a replaced Symbol.iterator.
 	if p := r.proto.arrayIter.getOwn(atomNext); !p.ok() || p.isAccessor() ||
 		!p.value().IsObject() || p.value().Object() != r.arrayIterNextFn {
 		return false
 	}
-	key := r.atoms.internSymbol(r.wellKnown.iterator)
 	for cur := o; cur != nil; cur = cur.proto() {
+		if cur.class == ClassProxy {
+			return false
+		}
 		if p := cur.getOwn(key); p.ok() {
 			return !p.isAccessor() && p.value().IsObject() &&
 				p.value().Object() == r.arrayValuesFn
 		}
 	}
 	return false
+}
+
+// intrinsicSlot checks the original slot directly. Deleting, replacing
+// or redefining a method is observable even if its slot number survives.
+func intrinsicSlot(o *Object, i int32, key Atom, fn *Object) bool {
+	if uint32(i) >= o.valn {
+		return false
+	}
+	k := o.shape.keys[i]
+	return k.key == key && k.flags&(propDeleted|propAccessor|propPrivate) == 0 && o.valAt(int(i)).sameBits(Obj(fn))
 }
 
 // generatorIteration is the next method a for-of loop over the generator o

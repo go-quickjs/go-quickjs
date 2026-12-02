@@ -2186,6 +2186,7 @@ func (r *Runtime) initArrayIteratorProto() {
 		}
 		return Obj(rt.iterResult(v, !ok)), nil
 	})
+	r.arrayNextSlot = p.findOwn(atomNext)
 	r.arrayIterNextFn.fn().iterNext = iterNextArray
 	p.setOwnRaw(r.atoms.internSymbol(r.wellKnown.toStringTag),
 		Str(NewString("Array Iterator")), propConfigurable)

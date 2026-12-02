@@ -260,8 +260,9 @@ func (r *Runtime) initArrayExtras2() {
 		return rt.newArrayIterator(this)
 	})
 	r.arrayValuesFn = values
-	p.setOwnRaw(r.atoms.internSymbol(r.wellKnown.iterator), Obj(values),
-		propWritable|propConfigurable)
+	key := r.atoms.internSymbol(r.wellKnown.iterator)
+	p.setOwnRaw(key, Obj(values), propWritable|propConfigurable)
+	r.arrayIteratorSlot = p.findOwn(key)
 	r.defMethod(p, "keys", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return rt.newArrayIteratorKind(this, iterKeys)
 	})
