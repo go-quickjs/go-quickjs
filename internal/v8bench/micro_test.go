@@ -460,3 +460,13 @@ func TestBoundedBigIntReads(t *testing.T) {
 		t.Fatalf("bounded BigInt reads: got %v, %v", v, err)
 	}
 }
+
+func TestUnicodePaddingMicrobenchmark(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\nstring_pad_unicode_prefix(2) + ':' + global_res")
+	if err != nil || v.String() != "2:112189" {
+		t.Fatalf("Unicode padding: got %v, %v", v, err)
+	}
+}

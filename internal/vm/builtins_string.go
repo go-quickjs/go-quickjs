@@ -670,12 +670,17 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 	// The filler is counted in code units, as the result is: in runes a lone
 	// surrogate is three, and the result came out short. It is built with
 	// the halves of a pair joined where one copy meets the next.
-	sb := r.newParts()
-	for i, copies := 0, need/pad.Len()+1; i < copies; i++ {
-		sb.WriteString(pad.Go())
+	var filler *String
+	if need <= pad.Len() {
+		filler = r.kept(pad, pad.Substring(0, need))
+	} else {
+		sb := r.newParts()
+		for copies := (need-1)/pad.Len() + 1; copies > 0; copies-- {
+			sb.WriteString(pad.Go())
+		}
+		all := NewString(sb.String())
+		filler = r.kept(all, all.Substring(0, need))
 	}
-	all := NewString(sb.String())
-	filler := r.kept(all, all.Substring(0, need))
 	if atStart {
 		return Str(filler.Concat(s)), nil
 	}

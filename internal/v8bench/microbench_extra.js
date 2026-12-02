@@ -2088,6 +2088,18 @@ function string_pad_start(n)
     return n;
 }
 
+/* Cut the filler at alternating UTF-16 boundaries, including inside a pair. */
+function string_pad_unicode_prefix(n)
+{
+    var fill = "é😀".repeat(256), sum = 0;
+    for (var j = 0; j < n; j++) {
+        var s = "x".padStart(3 + (j & 1), fill);
+        sum += s.charCodeAt(s.length - 2);
+    }
+    global_res = sum;
+    return n;
+}
+
 function string_repeat(n)
 {
     var j, s = 0;
