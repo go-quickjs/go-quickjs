@@ -343,6 +343,20 @@ function extra_random_map_inputs(mixed)
     return [m, keys];
 }
 
+/* Build from existing pairs so entry allocation is outside the measured loop. */
+function map_from_entries(n)
+{
+    var entries = [], sum = 0;
+    for (var i = 0; i < 256; i++)
+        entries.push([i, i + 1]);
+    for (var j = 0; j < n; j++) {
+        var m = new Map(entries);
+        sum += m.size + m.get(j & 255);
+    }
+    global_res = sum;
+    return n * 256;
+}
+
 /* Measure the two loops in map_set_int independently. */
 function map_insert_int(n)
 {

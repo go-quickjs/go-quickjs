@@ -1074,7 +1074,7 @@ func (r *Runtime) seedFromEntries(o *Object, src Value, name string) error {
 		return err
 	}
 	return r.eachEntry(src, func(k, v Value) error {
-		_, err := r.call(adder, Obj(o), []Value{k, v})
+		_, err := r.call2(adder, Obj(o), k, v)
 		return err
 	})
 }
