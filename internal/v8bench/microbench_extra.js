@@ -1899,6 +1899,30 @@ function string_concat(n)
     return n;
 }
 
+function string_concat_apply(n)
+{
+    var tab, i, len = 50;
+    tab = [];
+    for(i = 0; i < len; i++)
+        tab.push("x" + i);
+    for(i = 0; i < n; i++) {
+        global_res = String.prototype.concat.apply("", tab);
+    }
+    return n * len;
+}
+
+function array_join_strings(n)
+{
+    var tab, i, len = 50;
+    tab = [];
+    for(i = 0; i < len; i++)
+        tab.push("x" + i);
+    for(i = 0; i < n; i++) {
+        global_res = tab.join("");
+    }
+    return n * len;
+}
+
 function string_from_code_point(n)
 {
     var j, s = 0;
