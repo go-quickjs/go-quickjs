@@ -54,40 +54,42 @@ const regTailReceiverSetup = `"use strict";
 // compiled at its first call, with the native handlers and with the Go
 // table, the collector idle and marking: the frame Go makes of a native
 // level that a plain call called keeps the receiver a call in tail position
-// gave it (jitRegConstructs). The first round's loop is the script's own,
+// gave it (jitRegConstructs). The first case's loop is the script's own,
 // which calls expr from Go at each turn: in a function, the loop's code
 // inlined expr, run and the closure, and no native call was left to give
-// its frame.
+// its frame. Each case runs on a runtime of its own, in parallel.
 func TestJITRegTailReceiver(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	t.Parallel()
+	cases := []struct{ name, src, want string }{
+		{"expr", "var p = new P(); for (var i = 0; i < 300; i++) p.expr(i % 80); '' + p.n", "11550"},
+		{"self", "self(300)", "180600:1200"},
+		{"arrows", "arrows(300)", "300:300"},
+	}
 	for _, native := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
-			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {
-				if marking {
-					jitMarkingForTest(t)
-				}
-				r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
-				r.jitStress = jitStressConfig{threshold: true}
-				if _, err := r.Run(compileForTest(t, regTailReceiverSetup)); err != nil {
-					t.Fatal(err)
-				}
-				for _, c := range []struct{ src, want string }{
-					{"var p = new P(); for (var i = 0; i < 300; i++) p.expr(i % 80); '' + p.n", "11550"},
-					{"self(300)", "180600:1200"},
-					{"arrows(300)", "300:300"},
-				} {
+			for _, c := range cases {
+				t.Run(fmt.Sprintf("native=%v/marking=%v/%s", native, marking, c.name), func(t *testing.T) {
+					t.Parallel()
+					if marking {
+						jitMarkingForTest(t)
+					}
+					r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
+					r.jitStress = jitStressConfig{threshold: true}
+					if _, err := r.Run(compileForTest(t, regTailReceiverSetup)); err != nil {
+						t.Fatal(err)
+					}
 					v, err := r.Run(compileForTest(t, c.src))
 					if err != nil {
-						t.Errorf("%s: %v", c.src, err)
-						continue
+						t.Fatalf("%s: %v", c.src, err)
 					}
 					if got := v.String().Go(); got != c.want {
 						t.Errorf("%s = %s, want %s", c.src, got, c.want)
 					}
-				}
-			})
+				})
+			}
 		}
 	}
 }

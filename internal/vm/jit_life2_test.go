@@ -21,6 +21,38 @@ func regBothMarking(t *testing.T, f func(t *testing.T)) {
 	})
 }
 
+// regBothMarkingParallel is regBothMarking with the two runs parallel
+// subtests, for a test whose runs make their own runtimes and hold
+// nothing of the process's -- the collector's percent, a count of
+// allocations or exits: f with the collector idle and, native code seeing
+// it mark, marking.
+func regBothMarkingParallel(t *testing.T, f func(t *testing.T)) {
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			f(t)
+		})
+	}
+}
+
+// regFourParallel runs f in parallel subtests with the native handlers
+// and with the Go table, each with the collector idle and marking
+// (regBothMarkingParallel), for a test as that one asks.
+func regFourParallel(t *testing.T, f func(t *testing.T)) {
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		regBothMarkingParallel(t, f)
+	})
+	t.Run("nonative", func(t *testing.T) {
+		t.Parallel()
+		nativeForTest(t, false)
+		regBothMarkingParallel(t, f)
+	})
+}
+
 // TestJITRegNoContextDeclines runs a recursion of native calls deeper than
 // the JIT has contexts at first, whose deepest levels call a compiled leaf,
 // and checks that the contexts grow to its depth and Go never enters code

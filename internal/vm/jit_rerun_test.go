@@ -83,7 +83,8 @@ func TestJITShapeReruns(t *testing.T) {
 // built after the sweep take the same layouts again (weakChild), so that no
 // guard of the code fails for them and nothing is compiled again.
 func TestJITShapeSweep(t *testing.T) {
-	regBothMarking(t, func(t *testing.T) {
+	t.Parallel()
+	regBothMarkingParallel(t, func(t *testing.T) {
 		const src = `function make(i) { var o = {}; o.sa = i; o.sb = i + 1; return o }
 			function read(o) { return o.sa + o.sb }
 			function loop(n) { var s = 0; for (var i = 0; i < n; i++) s += read(make(i)); return s }`

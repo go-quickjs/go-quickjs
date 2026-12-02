@@ -419,11 +419,7 @@ func TestJITTailGivenLeavesAfterGo(t *testing.T) {
 			t.Error("no frame given natively")
 		}
 	}
-	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
-	t.Run("nonative", func(t *testing.T) {
-		nativeForTest(t, false)
-		regBothMarking(t, test)
-	})
+	regFourParallel(t, test)
 }
 
 // TestJITTailGivenOnlyByTheJump checks that a run's code changed any other
@@ -543,9 +539,5 @@ func TestJITTailGivenCapturesClosed(t *testing.T) {
 			t.Error("no frame given natively")
 		}
 	}
-	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
-	t.Run("nonative", func(t *testing.T) {
-		nativeForTest(t, false)
-		regBothMarking(t, test)
-	})
+	regFourParallel(t, test)
 }

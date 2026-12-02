@@ -312,6 +312,7 @@ func TestShapesReclaimed(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, nativeConfig(native))
 			defer r.Close()
 			if _, err := r.Run(compileForTest(t, `function Node() { this.type = 0 }`)); err != nil {
@@ -351,6 +352,7 @@ func TestShapeSweepKeepsIdentity(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, nativeConfig(native))
 			defer r.Close()
 			run := func(src string) string {
