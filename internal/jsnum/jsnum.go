@@ -10,6 +10,7 @@
 package jsnum
 
 import (
+	"encoding/binary"
 	"math"
 	"math/bits"
 	"strconv"
@@ -498,11 +499,23 @@ func plainDecimal(s string) (float64, bool) {
 	if len(t) == 0 || len(t) > 15 {
 		return 0, false
 	}
+	canHavePoint := len(t) > 1
 	var n int64
+	for len(t) >= 4 {
+		word := binary.LittleEndian.Uint32([]byte(t[:4]))
+		// A decimal byte has high nibble 3, including after adding 6.
+		if word&0xf0f0f0f0 != 0x30303030 || (word+0x06060606)&0xf0f0f0f0 != 0x30303030 {
+			break
+		}
+		digits := word - 0x30303030
+		pairs := (digits*10 + digits>>8) & 0x00ff00ff
+		n = n*10000 + int64((pairs&255)*100+pairs>>16)
+		t = t[4:]
+	}
 	for i := 0; i < len(t); i++ {
 		c := t[i] - '0'
 		if c > 9 {
-			if t[i] == '.' && len(t) > 1 {
+			if t[i] == '.' && canHavePoint {
 				return decimalFraction(n, t[i+1:], neg)
 			}
 			return 0, false

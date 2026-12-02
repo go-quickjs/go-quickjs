@@ -3,6 +3,7 @@ package jsnum
 import (
 	"math"
 	"math/rand"
+	"strconv"
 	"testing"
 )
 
@@ -350,6 +351,29 @@ func TestToInt32FastPath(t *testing.T) {
 	for _, v := range values {
 		if got, want := ToInt32(v), exact(v); got != want {
 			t.Errorf("ToInt32(%v) = %d, want %d", v, got, want)
+		}
+	}
+}
+
+func TestPlainDecimalDigitGroups(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{"1234", "12345.", ".1234", "12345678.9012", "-123456789012345", "-0000.0000"} {
+		want, err := strconv.ParseFloat(s, 64)
+		got, ok := plainDecimal(s)
+		if err != nil || !ok || math.Float64bits(got) != math.Float64bits(want) {
+			t.Fatalf("%q: got %g (%t), want %g", s, got, ok, want)
+		}
+	}
+	for pos := 0; pos < 8; pos++ {
+		for c := 0; c < 256; c++ {
+			if c >= '0' && c <= '9' || c == '.' || pos == 0 && c == '-' {
+				continue
+			}
+			b := []byte("12345678")
+			b[pos] = byte(c)
+			if got, ok := plainDecimal(string(b)); ok {
+				t.Fatalf("accepted %q as %g", b, got)
+			}
 		}
 	}
 }
