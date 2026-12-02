@@ -636,12 +636,17 @@ func (r *Runtime) plainDenseElems(src Value) ([]Value, bool) {
 	if !o.IsArray() || o.flags&objHasSparseElements != 0 || !r.usesIntrinsicArrayIterator(o) {
 		return nil, false
 	}
-	for _, el := range o.elemsOf() {
-		if isHole(el) {
-			return nil, false
+	// Shared literal storage contains constants at every index. A write
+	// that could introduce a hole detaches the array first.
+	elems := o.elemsOf()
+	if o.flags&objSharedElems == 0 {
+		for _, el := range elems {
+			if isHole(el) {
+				return nil, false
+			}
 		}
 	}
-	return o.elemsOf(), true
+	return elems, true
 }
 
 // usesIntrinsicArrayIterator reports whether an array still iterates the way

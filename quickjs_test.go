@@ -5284,6 +5284,12 @@ func TestStringIndexOfClampsPosition(t *testing.T) {
 func TestSpreadSharedArguments(t *testing.T) {
 	t.Parallel()
 	checkEval(t, `function make() { return [1, 2, 3] }
+		let original = make(), copy = original.slice()
+		delete copy[1]
+		Array.prototype[1] = 9
+		function mid(a,b,c) { return b }
+		mid(...original) + ":" + mid(...copy)`, "2:9")
+	checkEval(t, `function make() { return [1, 2, 3] }
 		let a = make(), b = make()
 		function save(x, y, z) { a[1] = 9; arguments[0] = 7; return arguments }
 		let saved = save(...a)

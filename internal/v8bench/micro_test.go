@@ -432,3 +432,14 @@ func TestArraySliceToObjectMicrobenchmark(t *testing.T) {
 		t.Fatalf("slice to object: got %v, %v", v, err)
 	}
 }
+
+func TestSpreadCall64Microbenchmark(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + `
+		extra_sum3 = function () { return arguments.length + arguments[63] };
+		spread_call_64(2) + ":" + global_res`)
+	if err != nil || v.String() != "2:256" {
+		t.Fatalf("spread_call_64: got %v, %v", v, err)
+	}
+}
