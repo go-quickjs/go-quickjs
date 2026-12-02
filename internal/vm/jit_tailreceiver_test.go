@@ -19,7 +19,25 @@ import (
 // whose receiver is the one the tail call gave. Written over with the plain
 // call's undefined, base's this.n++ threw "cannot read property "n" of
 // undefined", as Babel's second transform of a file threw at this.match.
+//
+// An arrow's register 1 is the this it captured. NP's go makes an arrow that
+// calls this.scope.rb(name) in tail position, deep in the stack: a jump to
+// rb's code in the arrow's frame, which Go gives rb first (jitRegTailTo),
+// rb's receiver the call's, this.scope. The jump took the arrow's register
+// 1 for the receiver, as a call of the arrow itself keeps it, and rb, whose
+// loop has it compiled, ran with the NodePath for this: "undefined is not a
+// function" at this.get1, as babel-minify threw in Scope's removeBinding,
+// called so from NodePath's _removeFromScope. count's arrow calls itself in
+// tail position, its register 1 kept.
 const regTailReceiverSetup = `"use strict";
+	class S { constructor() { this.u = { a: 1 }; this.parent = null } get1(name) { return 0 }
+		rb(name) { this.get1(name); let s = this; do { if (s.u[name]) s.u[name] = 0; s = s.parent } while (s); return 1 } }
+	class NP { constructor(s) { this.scope = s }
+		go() { const f = name => this.scope.rb(name); return f("a") }
+		count(k) { const g = j => j > 0 ? g(j - 1) : this.scope.u.a; return g(k) } }
+	function deepArrow(d) { if (d > 0) return deepArrow(d - 1) + 0; const s = new S(); return new NP(s).go() + s.u.a }
+	function deepSelf(d) { if (d > 0) return deepSelf(d - 1) + 0; return new NP(new S()).count(50) }
+	function arrows(n) { var s = 0, c = 0; for (var i = 0; i < n; i++) { s += deepArrow(40); c += deepSelf(40) } return s + ':' + c }
 	function P() { this.n = 0 }
 	P.prototype.run = function (e) { return e() }
 	P.prototype.m = function () {}
@@ -58,6 +76,7 @@ func TestJITRegTailReceiver(t *testing.T) {
 				for _, c := range []struct{ src, want string }{
 					{"var p = new P(); for (var i = 0; i < 300; i++) p.expr(i % 80); '' + p.n", "11550"},
 					{"self(300)", "180600:1200"},
+					{"arrows(300)", "300:300"},
 				} {
 					v, err := r.Run(compileForTest(t, c.src))
 					if err != nil {

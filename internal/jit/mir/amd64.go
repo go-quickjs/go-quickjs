@@ -5992,6 +5992,11 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 			c.a.Store(rb, rd, scratchA)
 			continue
 		}
+		if i == 1 && v.Key&ssa.TailArrow != 0 {
+			// An arrow's register 1, the this it captured, which a call
+			// of itself keeps: the receiver staged is the call's.
+			continue
+		}
 		if i < v.Index && i < len(args) && !unstaged(i) {
 			at := abi.OffGoArgs + int32(i)*size
 			c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
@@ -6029,7 +6034,15 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		c.a.Load(scratchC, regCtx, abi.OffFrameThis)
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, none)
-		if thisUndef {
+		if v.Key&ssa.TailArrow != 0 {
+			// An arrow's: the this it captured, its register 1, kept.
+			nb, nd := c.slotAddr(1, false, scratchB)
+			rb, rd := c.slotAddr(1, true, scratchB)
+			c.a.Load(scratchA, nb, nd)
+			c.a.Store(scratchC, c.enc.NumOffset, scratchA)
+			c.a.Load(scratchA, rb, rd)
+			c.a.Store(scratchC, c.enc.RefOffset, scratchA)
+		} else if thisUndef {
 			c.storeImm(scratchC, c.enc.NumOffset, c.enc.Undefined, scratchA)
 			c.storeImm(scratchC, c.enc.RefOffset, 0, scratchA)
 		} else {

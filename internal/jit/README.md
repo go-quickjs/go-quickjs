@@ -272,11 +272,16 @@ and leaves use the same specialization and target guards in tail position.
 Deeper, where the interpreter gives the frame to the callee in place
 (`regTailTo`), a call of
 the closure the frame runs is a jump to the code's start (`ssa.OpTailSelf`,
-`ssa.TailWindow`): the window's function, receiver -- a method call's, an
-arrow's the this it captured, its register 1, undefined for a plain call --
-and arguments written to the frame's registers from 0, undefined in the
-rest, the receiver to the VM's frame too where Go entered the code with it
-(`abi.Context`'s `FrameThis`), which `load_this` reads; the jump goes to the
+`ssa.TailWindow`): the window's function, receiver -- a method call's,
+undefined for a plain call -- and arguments written to the frame's
+registers from 0, undefined in the rest, the receiver to the VM's frame too
+where Go entered the code with it (`abi.Context`'s `FrameThis`), which
+`load_this` reads. An arrow's register 1 is the this it captured, which a
+call of the arrow itself keeps, the VM's frame's receiver with it
+(`ssa.TailArrow`); the receiver staged is the call's all the same, for a
+jump to another function's code (below), whose receiver it is: an arrow's
+own staged there had a method an arrow called in tail position, deep in
+Babel's traversal, run with the arrow's this. The jump goes to the
 start's poll (`ssa.TailPolled`), so that a recursion through such calls is a
 loop in the frame, as many calls deep as it likes. That is strict code of a
 plain function, a method, an arrow, a getter or a setter (`ir.Program`'s

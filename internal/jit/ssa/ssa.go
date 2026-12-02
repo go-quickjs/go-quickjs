@@ -712,11 +712,15 @@ const (
 )
 
 // OpTailSelf's Key bits for register code's call (OpTailSelf): its Args
-// its window (TailWindow), and the code's start, which the jump goes to,
-// a poll (TailPolled).
+// its window (TailWindow), the code's start, which the jump goes to, a
+// poll (TailPolled), and the code an arrow's, whose register 1 is the this
+// it captured (TailArrow): a call of itself keeps the register, and the
+// VM's frame's receiver, as they are, the receiver in Args being the
+// call's, which a call of another function gives that function.
 const (
 	TailWindow = 4
 	TailPolled = 8
+	TailArrow  = 16
 )
 
 // OpKeyIs's Index bits: KeyIsAny for a string the VM's table of key

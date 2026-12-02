@@ -11416,8 +11416,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// in place (the VM's regTailTo), a call of the closure the frame
 			// runs is a jump to the code's start (OpTailSelf): the window's function, receiver and arguments
 			// its registers 0, 1 and on -- the receiver a method call's,
-			// an arrow's the this it captured, its register 1, undefined
-			// otherwise -- undefined in the rest. Any other call there
+			// undefined otherwise -- undefined in the rest; an arrow's
+			// register 1 is the this it captured, which a call of itself
+			// keeps (TailArrow) and a call of another function, which
+			// takes the call's receiver, does not. Any other call there
 			// leaves for the interpreter to make (OpTailRoom's), as does
 			// one in an inlined frame, or in code whose frame holds what
 			// it may not give up: registers a closure captures, the
@@ -11428,8 +11430,6 @@ func (b *builder) instruction(blk *Block, pc int) {
 				fn := b.read(a, blk)
 				args = append(args, fn, fn)
 				switch {
-				case p.ArrowThis:
-					args = append(args, b.read(1, blk))
 				case in.When:
 					args = append(args, b.read(a+1, blk))
 				default:
@@ -11443,6 +11443,14 @@ func (b *builder) instruction(blk *Block, pc int) {
 				v := gd.guard(OpTailSelf, None, ir.HostExit, args...)
 				v.Index, v.Const = p.ParamBase+p.Params, ir.Value{Bits: uint64(p.Regs)}
 				v.Key = TailWindow
+				if p.ArrowThis {
+					// The call's receiver went to register 1 in a call of
+					// the arrow itself too, and so to the callee of a call
+					// of another function that its jump made -- Babel's
+					// name => this.scope.removeBinding(name), deep in a
+					// traversal, ran removeBinding with the arrow's this.
+					v.Key |= TailArrow
+				}
 				if p.Origin != nil && !looped(p, 0) {
 					// The start polls (OpPoll), which the jump goes to.
 					v.Key |= TailPolled

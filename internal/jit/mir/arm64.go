@@ -8564,6 +8564,11 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 			c.a.Store(rb, rd, a64A)
 			continue
 		}
+		if i == 1 && v.Key&ssa.TailArrow != 0 {
+			// An arrow's register 1, the this it captured, which a call
+			// of itself keeps (amd64's).
+			continue
+		}
 		if i < v.Index && i < len(args) && !unstaged(i) {
 			at := abi.OffGoArgs + int32(i)*size
 			c.a.Load(a64A, a64Ctx, at+c.enc.NumOffset)
@@ -8596,7 +8601,15 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		none := c.a.NewLabel()
 		c.a.Load(a64C, a64Ctx, abi.OffFrameThis)
 		c.a.Cbz(a64C, none, true)
-		if thisUndef {
+		if v.Key&ssa.TailArrow != 0 {
+			// An arrow's: the this it captured, its register 1, kept.
+			nb, nd := c.slotAddr(1, false, a64B)
+			rb, rd := c.slotAddr(1, true, a64B)
+			c.a.Load(a64A, nb, nd)
+			c.a.Store(a64C, c.enc.NumOffset, a64A)
+			c.a.Load(a64A, rb, rd)
+			c.a.Store(a64C, c.enc.RefOffset, a64A)
+		} else if thisUndef {
 			c.movImm(a64A, c.enc.Undefined)
 			c.a.Store(a64C, c.enc.NumOffset, a64A)
 			c.a.Store(a64C, c.enc.RefOffset, arm64.ZR)
