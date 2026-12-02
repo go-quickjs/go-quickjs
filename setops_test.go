@@ -369,6 +369,15 @@ func TestCollectionConstructorUsesAdder(t *testing.T) {
 		  class S extends Set { add(v) { log.push(v); return super.add(v) } }
 		  var s = new S([1, 2])
 		  log.join() + "|" + s.has(2)`, "1,2|true"},
+		// The intrinsic add, which the constructor applies without a frame,
+		// keeps the first of equal values, -0 as 0 and NaN as NaN; one
+		// replaced on the prototype is called for each value.
+		{`var s = new Set([1, -0, 0, NaN, NaN, "a", "a", 1n, 1n, 1]);
+		  [...s].map(v => Object.is(v, -0) ? "-0" : String(v)).join() + "|" + s.size`, "1,0,NaN,a,1|5"},
+		{`var add = Set.prototype.add, log = []
+		  Set.prototype.add = function (v) { log.push(v); return add.call(this, v) }
+		  var s = new Set(["x", "y", "x"]); Set.prototype.add = add
+		  log.join() + "|" + s.size`, "x,y,x|2"},
 		{`var log = []
 		  class W extends WeakMap { set(k, v) { log.push(v); return super.set(k, v) } }
 		  var k1 = {}, k2 = {}

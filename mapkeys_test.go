@@ -27,3 +27,16 @@ func TestMapKeyKinds(t *testing.T) {
 		checkEval(t, tc.src, tc.want)
 	}
 }
+
+func TestMapConstructorEntryReadsAndSetter(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `var pair = ["before", 1]
+		Object.defineProperty(pair, 0, {get() { pair[1] = 7; return "key" }})
+		var direct = new Map([pair])
+		var calls = []
+		class Custom extends Map {
+			set(k, v) { calls.push(k + v); return super.set(k, v + 1) }
+		}
+		var custom = new Custom([["key", 2], pair]);
+		[direct.get("key"), custom.get("key"), ...calls].join()`, "7,8,key2,key7")
+}
