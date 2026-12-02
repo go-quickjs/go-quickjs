@@ -276,6 +276,20 @@ function iterator_for_of(n)
     return n * 100;
 }
 
+/* Repeated integer-key lookups in a populated Map, half hits and half misses. */
+function map_has_int(n)
+{
+    var m = new Map(), j, hits = 0;
+    for (j = 0; j < 1024; j++)
+        m.set(j, j);
+    for (j = 0; j < n; j++) {
+        if (m.has(j & 2047))
+            hits++;
+    }
+    global_res = hits;
+    return n;
+}
+
 /* a for-of loop over a Map's values */
 function map_for_of(n)
 {

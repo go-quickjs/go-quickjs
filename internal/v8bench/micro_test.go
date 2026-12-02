@@ -402,3 +402,15 @@ func TestElementAliasMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+func TestMapHasIntMicrobenchmark(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	v, err := rt.Eval("map_has_int(2050) + ':' + global_res")
+	if err != nil || v.String() != "2050:1026" {
+		t.Fatalf("integer key lookups: got %v, %v", v, err)
+	}
+}

@@ -101,6 +101,9 @@ func mixHash(x uint64) uint32 {
 // address, which Go's collector never moves.
 func keyHash(k Value) uint32 {
 	bits := math.Float64bits(k.num)
+	if k.ref == nil {
+		return mixHash(bits)
+	}
 	if bits&tagMask == tagBase && Kind(bits&0xFF) == KindString {
 		return strKeyHash(k.String().Go())
 	}
