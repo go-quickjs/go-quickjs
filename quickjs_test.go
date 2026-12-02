@@ -5283,6 +5283,19 @@ func TestApplySnapshotsDenseElements(t *testing.T) {
 		dense + "/" + read.apply(null, a)`, "abc/Anewc")
 }
 
+// A later call can reuse the argument stack while a generator or arguments
+// object from an earlier call still holds the original arguments.
+func TestAppliedArgumentsOutliveCall(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `function* later() { yield arguments[0] }
+		function save() { return arguments }
+		const a = [1, 2], gen = Reflect.apply(later, null, a);
+		const saved = save.apply(null, a);
+		a[0] = 9;
+		function nested() { save(...a); return arguments[0] }
+		[gen.next().value, saved[0], nested.apply(null, [7])].join()`, "1,1,7")
+}
+
 // TestApplyRefusesAnImpossibleArgumentList pins that apply and its relatives
 // refuse an argument list too long to pass as soon as its length is known,
 // rather than reading element after element into memory first.

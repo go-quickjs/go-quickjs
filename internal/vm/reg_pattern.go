@@ -242,27 +242,28 @@ func (r *Runtime) regArraySpread(f *frame, rc *regCode, pc int, w bytecode.RInst
 func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	base := int(w.A())
 	callee, this, args := regs[base], regs[base+1], regs[base+2]
-	var callArgs []Value
+	var v Value
+	var err error
 	if w.X() == bytecode.RCallSpreadIterable {
 		if elems, ok := r.plainDenseElems(args); ok && r.meter == nil {
-			// The callee can mutate the source array while using its arguments.
-			callArgs = slices.Clone(elems)
+			v, err = r.callCopiedArgs(callee, this, elems)
 		} else {
 			list := r.newArrayFrom(nil)
 			if err := r.spreadInto(list, args); err != nil {
 				return err
 			}
-			callArgs = list.elemsOf()
+			v, err = r.call(callee, this, list.elemsOf())
 		}
-	} else if args.IsObject() {
-		callArgs = args.Object().elemsOf()
-	}
-	var v Value
-	var err error
-	if w.C() == 1 {
-		v, err = r.construct(callee, callArgs)
 	} else {
-		v, err = r.call(callee, this, callArgs)
+		var callArgs []Value
+		if args.IsObject() {
+			callArgs = args.Object().elemsOf()
+		}
+		if w.C() == 1 {
+			v, err = r.construct(callee, callArgs)
+		} else {
+			v, err = r.call(callee, this, callArgs)
+		}
 	}
 	if err != nil {
 		return err

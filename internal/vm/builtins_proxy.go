@@ -1065,11 +1065,7 @@ func (r *Runtime) initReflectBuiltins() {
 		// Unlike Function.prototype.apply, there is no shorthand for "no
 		// arguments" here: the list is read as an array-like whatever it is,
 		// and a primitive is refused.
-		callArgs, err := rt.argumentList(arg(args, 2))
-		if err != nil {
-			return Undefined, err
-		}
-		return rt.call(arg(args, 0), arg(args, 1), callArgs)
+		return rt.callArgumentList(arg(args, 0), arg(args, 1), arg(args, 2))
 	})
 
 	r.reflectConstructFn = r.defMethod(rf, "construct", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {

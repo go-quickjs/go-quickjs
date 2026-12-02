@@ -695,15 +695,10 @@ func (r *Runtime) initFunctionBuiltins() {
 
 	r.applyFn = r.defMethod(p, "apply", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		list := arg(args, 1)
-		var callArgs []Value
-		if !list.IsNullish() {
-			var err error
-			callArgs, err = rt.argumentList(list)
-			if err != nil {
-				return Undefined, err
-			}
+		if list.IsNullish() {
+			return rt.call(this, arg(args, 0), nil)
 		}
-		return rt.call(this, arg(args, 0), callArgs)
+		return rt.callArgumentList(this, arg(args, 0), list)
 	})
 
 	r.defMethod(p, "bind", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -843,6 +838,24 @@ func (r *Runtime) initFunctionBuiltins() {
 		// this package depend on it. The host can supply the capability instead.
 		return Undefined, rt.throwTypeError("the Function constructor is disabled")
 	})
+}
+
+// callArgumentList snapshots a short dense array on the argument stack.
+func (r *Runtime) callArgumentList(target, this, list Value) (Value, error) {
+	if o := r.plainArray(list); o != nil && r.meter == nil {
+		elems := o.elemsOf()
+		n := len(elems)
+		if n <= len(r.stack)-r.stackTop &&
+			n < r.interruptCounter && !slices.ContainsFunc(elems, isHole) {
+			r.interruptCounter -= n
+			return r.callCopiedArgs(target, this, elems)
+		}
+	}
+	args, err := r.argumentList(list)
+	if err != nil {
+		return Undefined, err
+	}
+	return r.call(target, this, args)
 }
 
 // argumentList reads an array-like as a list of arguments, which requires it to

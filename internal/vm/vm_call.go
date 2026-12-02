@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"slices"
+
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 )
@@ -306,6 +308,23 @@ func (r *Runtime) applyCall(target, this Value, args []Value) (Value, error) {
 	clear(r.argStack[i:])
 	r.argStack = r.argStack[:i]
 	return v, err
+}
+
+// callCopiedArgs keeps a snapshot while the target runs. Nested calls reserve
+// their own space above it, and a callee that keeps arguments copies them.
+func (r *Runtime) callCopiedArgs(target, this Value, elems []Value) (Value, error) {
+	// A large one-off spread need not enlarge the stack for later calls.
+	if len(elems) > interruptCheckInterval {
+		return r.call(target, this, slices.Clone(elems))
+	}
+	start := len(r.argStack)
+	r.argStack = append(r.argStack, elems...)
+	end := len(r.argStack)
+	defer func() {
+		clear(r.argStack[start:])
+		r.argStack = r.argStack[:start]
+	}()
+	return r.call(target, this, r.argStack[start:end:end])
 }
 
 // callClosure calls a compiled function, in the realm it belongs to.
