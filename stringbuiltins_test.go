@@ -272,3 +272,17 @@ func TestStringBuiltinsMatchNode(t *testing.T) {
 		}
 	}
 }
+
+// String.prototype.repeat converts its receiver by ToString, which asks a
+// String wrapper's own Symbol.toPrimitive with the hint "string" before its
+// string, as node does: "xyxy", and the hint, where the wrapper's string had
+// been taken as it was.
+func TestRepeatConvertsAWrapper(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `const events = [], boxed = new String("unused")
+		boxed[Symbol.toPrimitive] = hint => { events.push(hint); return "xy" }
+		const plain = new String("ab")
+		const count = {valueOf() { events.push("count"); return 2 }}
+		;[boxed.repeat(count), plain.repeat(2), String.prototype.valueOf.call(boxed), ...events].join("|")`,
+		"xyxy|abab|unused|string|count")
+}

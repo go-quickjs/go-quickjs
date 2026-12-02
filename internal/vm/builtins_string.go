@@ -1286,8 +1286,9 @@ func (r *Runtime) isRegExp(v Value) (bool, error) {
 	return v.Object().class == ClassRegExp, nil
 }
 
-// stringReceiver is a String method's receiver as a string: a primitive, a
-// wrapper's, or what any other value converts to. A named function, not a
+// stringReceiver is a String method's receiver as a string: a primitive, or
+// what any other value converts to -- a String wrapper too, whose own
+// Symbol.toPrimitive, toString or valueOf may answer for it (ToString). A named function, not a
 // closure of initStringBuiltins, as stringRepeat: the closures are laid out
 // after every function, where nothing the layout lock pins holds them, and
 // a closure added anywhere before them moves them (docs/optimizing.md,
@@ -1296,10 +1297,6 @@ func stringReceiver(rt *Runtime, this Value) (*String, error) {
 	switch {
 	case this.IsString():
 		return this.String(), nil
-	case this.IsObject() && this.Object().class == ClassStringWrapper:
-		if s, ok := this.Object().dataOf().(*String); ok {
-			return s, nil
-		}
 	case this.IsNullish():
 		return nil, rt.throwTypeError("String.prototype method called on %s", this.Kind())
 	}
