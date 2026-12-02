@@ -423,3 +423,12 @@ func TestMapLookupMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+func TestArraySliceToObjectMicrobenchmark(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\narray_slice_to_object(1025) + ':' + global_res")
+	if err != nil || v.String() != "1049600:15378" {
+		t.Fatalf("slice to object: got %v, %v", v, err)
+	}
+}

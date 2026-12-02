@@ -9,6 +9,24 @@
  * as microbench.js is.
  */
 
+/* Slice an integer array, then store an object at a different index on
+ * each pass. Read both arrays so that sharing and conversion errors show
+ * up in the checksum. As in array_slice, one operation is one element. */
+function array_slice_to_object(n)
+{
+    var source = [], marker = {value: 17}, sum = 0;
+    for (var i = 0; i < 1024; i++)
+        source[i] = i - 512;
+    for (var j = 0; j < n; j++) {
+        var at = j & 1023, copy = source.slice();
+        copy[at] = marker;
+        sum += source[at] + copy[at].value + copy[(at + 1) & 1023];
+        global_res = copy;
+    }
+    global_res = sum;
+    return n * 1024;
+}
+
 function* extra_count_gen(n)
 {
     for (var i = 0; i < n; i++)
