@@ -353,6 +353,7 @@ func TestStringUnitMicrobenchmarks(t *testing.T) {
 		{"string_at_negative", "2"},
 		{"string_charat_local", "2"},
 		{"string_charat_latin1", "2"},
+		{"string_trim_varied", "144"},
 	} {
 		v, err := rt.Eval(tc.name + "(32) + ':' + global_res")
 		if want := "32:" + tc.res; err != nil || v.String() != want {

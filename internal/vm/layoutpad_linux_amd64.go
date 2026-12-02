@@ -32,7 +32,7 @@ const (
 	layoutPadNBM  = 594
 	layoutPadNGBM = -1
 	layoutPadNMBM = -1
-	layoutPadNTA  = 315
+	layoutPadNTA  = 306
 	layoutPadNGTA = -1
 	layoutPadNMTA = -1
 	layoutPadNCB  = 338
@@ -142,9 +142,9 @@ const (
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 918
 	layoutPadNHJ  = -1
-	layoutPadNH   = 492
+	layoutPadNH   = 489
 	layoutPadNHT  = 108
-	layoutPadNDH  = 3
+	layoutPadNDH  = 0
 	layoutPadNDW  = 2
 	layoutPadNDG  = 0
 )

@@ -1866,6 +1866,17 @@ function string_trim(n)
     return n;
 }
 
+/* Distinct short results on consecutive calls. */
+function string_trim_varied(n)
+{
+    var inputs = [" a ", "  bc", "def  ", " ghij ", "klmno ", " pqrstu", " vwxyz01 ", "23456789  "];
+    var j, sum = 0;
+    for (j = 0; j < n; j++)
+        sum += inputs[j & 7].trim().length;
+    global_res = sum;
+    return n;
+}
+
 function string_starts_with(n)
 {
     var j, s = 0;
