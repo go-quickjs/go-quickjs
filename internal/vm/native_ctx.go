@@ -215,6 +215,10 @@ type nativeCtx struct {
 	// (the native initializer): words the collector does not read, for
 	// values the forwarder's window or code holds while they are here.
 	fwdArgs [2 * 8]uint64
+	// dictShape is the address of the shape a site's entry for dictionary
+	// objects holds (dictShape), which the handlers' megamorphic reads and
+	// writes compare the entry's with (nativegen's megaRead and megaWrite).
+	dictShape uintptr
 }
 
 // nativeTypedCtx is a typed code entry's context (native_typed.go):

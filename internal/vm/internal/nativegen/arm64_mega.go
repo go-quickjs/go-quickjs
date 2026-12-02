@@ -53,12 +53,13 @@ func (g *armGen) megaRead(miss, ret, indexed Label) {
 	a := g.a
 	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	dict := a.NewLabel()
 	esz := size("sharedEntry")
 	a.Bind(miss)
 	g.site(rC)
 	a.LoadU8(r8, rC, off("propCache.fills"))
 	a.CmpImm(r8, int64(maxCacheFills), false)
-	a.BCond(LO, g.exit)
+	a.BCond(LO, dict)
 	g.siteKey(rD)
 	a.ShiftImm(Lsr, r9, rD, 31, false)
 	a.Cbnz(r9, g.exit, false)
@@ -149,6 +150,104 @@ func (g *armGen) megaRead(miss, ret, indexed Label) {
 	a.AddImm(rC, rC, int64(size("propKey")), true)
 	a.SubsImm(r9, r9, 1, false)
 	a.B(ownLoop)
+	g.dictRead(dict, own, ret)
+}
+
+// dictRead is amd64's: megaRead's read at a site that has not given up,
+// whose entry is for dictionary objects, of such an object, as vm's
+// dictRead makes it -- its own plain data property (own's scan), or the
+// property the entry found on its prototypes, the object having none of
+// the key. The site in rC, the object in rS, the instruction in rW; back at
+// ret with the value's address in rC. r8, r9, rD, rT and rK are its
+// scratch.
+func (g *armGen) dictRead(dict, own, ret Label) {
+	a := g.a
+	scan, absent, p2, have, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(dict)
+	g.dictObject(rC)
+	g.siteKey(rD)
+	a.Load(r9, rC, off("propCache.p1"))
+	a.Cbz(r9, own, true)
+	a.Load(r9, r8, off("shape.index"))
+	a.Cbnz(r9, indexed, true)
+	a.LoadU32(r9, rS, off("Object.valn"))
+	a.Load(rC, r8, off("shape.keys"))
+	a.Bind(scan)
+	a.Cbz(r9, absent, false)
+	a.LoadU32(r8, rC, off("propKey.key"))
+	a.Cmp(r8, rD, false)
+	a.BCond(EQ, g.exit)
+	a.AddImm(rC, rC, int64(size("propKey")), true)
+	a.SubsImm(r9, r9, 1, false)
+	a.B(scan)
+	a.Bind(absent)
+	g.site(rC)
+	a.Load(r8, rS, off("Object.shape"))
+	a.Load(r8, r8, off("shape.proto"))
+	a.Load(rK, rC, off("propCache.p1"))
+	a.Cmp(r8, rK, true)
+	a.BCond(NE, g.exit)
+	a.Load(r9, r8, off("Object.shape"))
+	a.Load(rK, rC, off("propCache.s1"))
+	a.Cmp(r9, rK, true)
+	a.BCond(NE, g.exit)
+	a.Load(r9, rC, off("propCache.p2"))
+	a.Cbnz(r9, p2, true)
+	a.MovRR(rS, r8)
+	a.B(have)
+	a.Bind(p2)
+	a.LoadU16(rD, r8, offObjFlags)
+	a.MovImm(rK, uint64(objPolyProto))
+	a.Tst(rD, rK, false)
+	a.BCond(NE, g.exit)
+	a.Load(rD, r8, off("Object.shape"))
+	a.Load(rD, rD, off("shape.proto"))
+	a.Cmp(r9, rD, true)
+	a.BCond(NE, g.exit)
+	a.Load(rD, r9, off("Object.shape"))
+	a.Load(rK, rC, off("propCache.s2"))
+	a.Cmp(rD, rK, true)
+	a.BCond(NE, g.exit)
+	a.MovRR(rS, r9)
+	a.Bind(have)
+	a.LoadS32(r8, rC, off("propCache.idx"))
+	a.ShiftImm(Lsl, r8, r8, 4, true)
+	a.Load(rK, rS, off("Object.valp"))
+	a.Op(Add, rC, r8, rK, true)
+	a.B(ret)
+	a.Bind(indexed)
+	g.indexFind(rD, r8, rC, r9, rT, rK, g.exit, absent)
+}
+
+// dictObject is amd64's: it exits unless the site in site has an entry
+// for dictionary objects and the object in rS is one, and leaves the
+// object's shape in r8. r9 and rK are its scratch.
+func (g *armGen) dictObject(site Reg) {
+	a := g.a
+	ok := a.NewLabel()
+	a.Load(r8, site, off("propCache.shape"))
+	a.Load(rK, rCtx, ncDictShape)
+	a.Cmp(r8, rK, true)
+	a.BCond(NE, g.exit)
+	a.LoadU8(r9, rS, offObjClass)
+	a.CmpImm(r9, int64(ClassObject), false)
+	a.BCond(NE, g.exit)
+	a.LoadU16(r9, rS, offObjFlags)
+	a.MovImm(rK, uint64(objPolyProto))
+	a.Tst(r9, rK, false)
+	a.BCond(NE, g.exit)
+	a.Load(r9, rCtx, ncRT)
+	a.Load(r9, r9, rtRel(0))
+	a.Load(r9, r9, offRealmGlobal)
+	a.Cmp(rS, r9, true)
+	a.BCond(EQ, g.exit)
+	a.Load(r8, rS, off("Object.shape"))
+	a.Cbz(r8, g.exit, true)
+	a.LoadU8(r9, r8, off("shape.unique"))
+	a.Cbnz(r9, ok, false)
+	a.LoadU8(r9, r8, off("shape.loose"))
+	a.Cbz(r9, g.exit, false)
+	a.Bind(ok)
 }
 
 // megaWrite is amd64's: set_prop's miss at a site that has given up, an
@@ -162,11 +261,13 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 	scan, scanNext, found, chain, end := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	dsz := size("deepAdd")
 	ksz := size("propKey")
+	dict, given := a.NewLabel(), a.NewLabel()
 	a.Bind(miss)
 	g.site(rC)
 	a.LoadU8(r8, rC, off("propCache.fills"))
 	a.CmpImm(r8, int64(maxCacheFills), false)
-	a.BCond(LO, g.exit)
+	a.BCond(LO, dict)
+	a.Bind(given)
 	a.LoadU8(r8, rS, offObjClass)
 	a.CmpImm(r8, int64(ClassObject), false)
 	a.BCond(NE, g.exit)
@@ -265,6 +366,11 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 	a.Load(r8, r9, off("deepAdd.next"))
 	a.Load(rD, rCtx, scr(sI))
 	a.B(store)
+	// As amd64's: a site whose entry is for dictionary objects, and a
+	// dictionary object, written as at a site that has given up.
+	a.Bind(dict)
+	g.dictObject(rC)
+	a.B(given)
 }
 
 // indexFind is amd64's: vm's findOwn of the key in key in the table of the

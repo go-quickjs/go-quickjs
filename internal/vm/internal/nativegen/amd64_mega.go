@@ -70,13 +70,14 @@ func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 	a := g.a
 	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	dict := a.NewLabel()
 	esz := size("sharedEntry")
 	a.Bind(miss)
 	// The site again: its entries' probe has left another there.
 	g.site(RCX)
 	a.LoadU8(R8, RCX, off("propCache.fills"))
 	a.OpImm(Cmp, R8, maxCacheFills, false)
-	a.Jcc(CondB, g.exit)
+	a.Jcc(CondB, dict)
 	g.siteKey(RDX)
 	// An index, which sharedProp answers nothing of.
 	a.MovRR32(R9, RDX)
@@ -177,6 +178,109 @@ func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 	a.OpImm(Add, RCX, size("propKey"), true)
 	a.OpImm(Sub, R9, 1, true)
 	a.Jmp(ownLoop)
+	g.dictRead(dict, own, ret)
+}
+
+// dictRead is megaRead's read at a site that has not given up, whose entry
+// is for dictionary objects (vm's dictShape: one entry for every object
+// whose layout is its own), of such an object, as vm's dictRead makes it:
+// its own plain data property, found by own's scan of its table; or,
+// where the entry names prototypes, the object having no property of the
+// key, the property the entry found on them, each of its shape. The site
+// in RCX, the object in RSI and the instruction in RAX; back at ret with
+// the value's address in RCX. Anything else exits, Go's dictRead then
+// answering as before. R8, R9 and RDX are its scratch.
+func (g *nativeGen) dictRead(dict, own, ret Label) {
+	a := g.a
+	scan, absent, p2, have, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(dict)
+	g.dictObject(RCX)
+	g.siteKey(RDX)
+	a.Load(R9, RCX, off("propCache.p1"))
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, own)
+	// The entry's prototypes: the object has no property of the key, its
+	// keys scanned, or its index asked (indexFind).
+	a.CmpMemImm8(R8, off("shape.index"), 0)
+	a.Jcc(CondNE, indexed)
+	a.LoadU32(R9, RSI, off("Object.valn"))
+	a.Load(RCX, R8, off("shape.keys"))
+	a.Bind(scan)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, absent)
+	a.LoadU32(R8, RCX, off("propKey.key"))
+	a.Op(Cmp, R8, RDX, false)
+	a.Jcc(CondE, g.exit)
+	a.OpImm(Add, RCX, size("propKey"), true)
+	a.OpImm(Sub, R9, 1, true)
+	a.Jmp(scan)
+	// Its prototype the entry's p1, of its s1, and p1's the entry's p2, of
+	// its s2, where it names one.
+	a.Bind(absent)
+	g.site(RCX)
+	a.Load(R8, RSI, off("Object.shape"))
+	a.Load(R8, R8, off("shape.proto"))
+	a.CmpMem(R8, RCX, off("propCache.p1"), true)
+	a.Jcc(CondNE, g.exit)
+	a.Load(R9, R8, off("Object.shape"))
+	a.CmpMem(R9, RCX, off("propCache.s1"), true)
+	a.Jcc(CondNE, g.exit)
+	a.Load(R9, RCX, off("propCache.p2"))
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondNE, p2)
+	a.MovRR(RSI, R8)
+	a.Jmp(have)
+	a.Bind(p2)
+	a.LoadU16(RDX, R8, offObjFlags)
+	a.OpImm(And, RDX, int32(objPolyProto), false)
+	a.Jcc(CondNE, g.exit)
+	a.Load(RDX, R8, off("Object.shape"))
+	a.CmpMem(R9, RDX, off("shape.proto"), true)
+	a.Jcc(CondNE, g.exit)
+	a.Load(RDX, R9, off("Object.shape"))
+	a.CmpMem(RDX, RCX, off("propCache.s2"), true)
+	a.Jcc(CondNE, g.exit)
+	a.MovRR(RSI, R9)
+	a.Bind(have)
+	a.LoadS32(R8, RCX, off("propCache.idx"))
+	a.ShiftImm(Shl, R8, 4, true)
+	a.AddMem(R8, RSI, off("Object.valp"))
+	a.MovRR(RCX, R8)
+	a.Jmp(ret)
+	a.Bind(indexed)
+	g.indexFind(RDX, R8, RCX, R9, g.exit, absent)
+}
+
+// dictObject exits unless the site in site has an entry for dictionary
+// objects and the object in RSI is one (vm's dictObject): an ordinary
+// object, whose layout is its own, not the global object, its prototype
+// its layout's. It leaves the object's shape in R8. R9 is its scratch.
+func (g *nativeGen) dictObject(site Reg) {
+	a := g.a
+	a.Load(R8, site, off("propCache.shape"))
+	a.CmpMem(R8, RDI, ncDictShape, true)
+	a.Jcc(CondNE, g.exit)
+	a.LoadU8(R9, RSI, offObjClass)
+	a.OpImm(Cmp, R9, int32(ClassObject), false)
+	a.Jcc(CondNE, g.exit)
+	a.LoadU16(R9, RSI, offObjFlags)
+	a.OpImm(And, R9, int32(objPolyProto), false)
+	a.Jcc(CondNE, g.exit)
+	a.Load(R9, RDI, ncRT)
+	a.Load(R9, R9, rtRel(0))
+	a.CmpMem(RSI, R9, offRealmGlobal, true)
+	a.Jcc(CondE, g.exit)
+	a.Load(R8, RSI, off("Object.shape"))
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, g.exit)
+	ok := a.NewLabel()
+	a.LoadU8(R9, R8, off("shape.unique"))
+	a.Op(Test, R9, R9, false)
+	a.Jcc(CondNE, ok)
+	a.LoadU8(R9, R8, off("shape.loose"))
+	a.Op(Test, R9, R9, false)
+	a.Jcc(CondE, g.exit)
+	a.Bind(ok)
 }
 
 // megaWrite is set_prop's miss at a site that has given up, from
@@ -197,12 +301,14 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 	scan, scanNext, found, chain, end := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	dsz := size("deepAdd")
 	ksz := size("propKey")
+	dict, given := a.NewLabel(), a.NewLabel()
 	a.Bind(miss)
 	// The site again: its entries' probe has left another there.
 	g.site(RCX)
 	a.LoadU8(R8, RCX, off("propCache.fills"))
 	a.OpImm(Cmp, R8, maxCacheFills, false)
-	a.Jcc(CondB, g.exit)
+	a.Jcc(CondB, dict)
+	a.Bind(given)
 	a.LoadU8(R8, RSI, offObjClass)
 	a.OpImm(Cmp, R8, int32(ClassObject), false)
 	a.Jcc(CondNE, g.exit)
@@ -309,6 +415,13 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 	a.Load(R8, R9, off("deepAdd.next"))
 	a.Load(RDX, RDI, scr(sI))
 	a.Jmp(store)
+	// A site that has not given up, whose entry is for dictionary objects
+	// (vm's dictShape), and a dictionary object: written as at a site that
+	// has, as vm's setPropCached writes a plain writable property such an
+	// entry finds.
+	a.Bind(dict)
+	g.dictObject(RCX)
+	a.Jmp(given)
 }
 
 // indexFind is vm's findOwn of the key in key in the table of the object in

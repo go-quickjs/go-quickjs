@@ -493,6 +493,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.newFn = *(*uintptr)(unsafe.Pointer(&nativeNewFn))
 	ctx.hasInst = unsafe.Offsetof(Realm{}.hasInstanceFn)
 	ctx.superFn = *(*uintptr)(unsafe.Pointer(&nativeSuperFn))
+	ctx.dictShape = uintptr(unsafe.Pointer(dictShape))
 	ctx.callFn = unsafe.Offsetof(Realm{}.callFn)
 	ctx.applyFn = *(*uintptr)(unsafe.Pointer(&nativeApplyFn))
 	ctx.reflectFn = *(*uintptr)(unsafe.Pointer(&nativeReflectFn))

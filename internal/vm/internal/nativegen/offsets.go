@@ -236,20 +236,26 @@ var (
 	// The native initializer's (init.go): the realm's apply, the
 	// forwarded arguments' words, the plans of a callee's code, a
 	// forwarder's table of its method's reads, a function's closure.
-	ncApplyAt     int32
-	ncFwdArgs     int32
-	offRCInitPlan int32
-	offRCFwdKind  int32
-	offRCFwdSites int32
-	offRCFwdArgs  int32
-	offRCInitNew  int32
-	offCCInit     int32
-	offCCFwd      int32
-	offFdClosure  int32
-	offUpSlot     int32
-	offUpClosed   int32
-	offRCLeafUp   int32
-	offRCTailTo   int32
+	ncApplyAt int32
+	ncFwdArgs int32
+	// ncDictShape is where the context has the shape of a site's entry
+	// for dictionary objects (megaRead's dictRead), and offRealmGlobal
+	// where a Realm has its global object, which is no dictionary object
+	// (vm's dictObject).
+	ncDictShape    int32
+	offRealmGlobal int32
+	offRCInitPlan  int32
+	offRCFwdKind   int32
+	offRCFwdSites  int32
+	offRCFwdArgs   int32
+	offRCInitNew   int32
+	offCCInit      int32
+	offCCFwd       int32
+	offFdClosure   int32
+	offUpSlot      int32
+	offUpClosed    int32
+	offRCLeafUp    int32
+	offRCTailTo    int32
 
 	offFiKeys      int32
 	offFiObj       int32
@@ -509,6 +515,8 @@ func loadOffsets() {
 	ncMiss = off("nativeCtx.miss")
 	ncApplyAt = off("nativeCtx.applyAt")
 	ncFwdArgs = off("nativeCtx.fwdArgs")
+	ncDictShape = off("nativeCtx.dictShape")
+	offRealmGlobal = off("Realm.global")
 	offRCInitPlan = off("regCode.initPlan")
 	offRCFwdKind = off("regCode.fwdKind")
 	offRCFwdSites = off("regCode.fwdSites")
