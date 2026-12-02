@@ -3159,6 +3159,31 @@ function typed_i64_read(n)
     return len * n;
 }
 
+/* The same ten loads and additions, with a net change of -1 per pass. */
+function typed_i64_read_bounded(n)
+{
+    var tab, sum, j, len = 10;
+    tab = extra_i64s(len);
+    for (var i = 0; i < len / 2; i++)
+        tab[len - 1 - i] = -tab[i];
+    tab[len - 1] -= 1n;
+    sum = 0n;
+    for (j = 0; j < n; j++) {
+        sum += tab[0];
+        sum += tab[1];
+        sum += tab[2];
+        sum += tab[3];
+        sum += tab[4];
+        sum += tab[5];
+        sum += tab[6];
+        sum += tab[7];
+        sum += tab[8];
+        sum += tab[9];
+    }
+    global_res = sum;
+    return len * n;
+}
+
 /* typed_array_write over a BigInt64Array of ten, of a BigInt stepped by 3 */
 function typed_i64_write(n)
 {

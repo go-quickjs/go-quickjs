@@ -444,3 +444,13 @@ func TestArrayCall64Microbenchmarks(t *testing.T) {
 		t.Fatalf("64-argument calls: got %v, %v", v, err)
 	}
 }
+
+func TestBoundedBigIntReads(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\ntyped_i64_read_bounded(37) + ':' + global_res")
+	if err != nil || v.String() != "370:-37" {
+		t.Fatalf("bounded BigInt reads: got %v, %v", v, err)
+	}
+}
