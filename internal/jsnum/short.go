@@ -19,9 +19,24 @@ import (
 // appendDecimal writes v, of absolute value a, which is no whole number, as
 // plain digits: a number in the range where JavaScript writes no exponent.
 func appendDecimal(dst []byte, v, a float64) []byte {
+	// Use fewer decimal places as the integer part grows, so the scaled
+	// integer has at most fifteen digits. At that precision two different
+	// decimals cannot round to the same float. If division recovers a,
+	// dropping trailing zeros gives its shortest decimal representation.
 	if a < maxPlacesValue {
 		if r := math.Round(a * placesScale); r/placesScale == a && r >= 1 {
-			return appendPlaces(dst, uint64(r), v < 0)
+			n := uint64(r)
+			return appendPlaces(dst, n/placesScale, uint32(n%placesScale), v < 0)
+		}
+	} else if a < 1e12 {
+		if r := math.Round(a * 1000); r/1000 == a {
+			n := uint64(r)
+			return appendPlaces(dst, n/1000, uint32(n%1000)*1000, v < 0)
+		}
+	} else if a < 1e14 {
+		if r := math.Round(a * 10); r/10 == a {
+			n := uint64(r)
+			return appendPlaces(dst, n/10, uint32(n%10)*100000, v < 0)
 		}
 	}
 	return strconv.AppendFloat(dst, v, 'f', -1, 64)
@@ -70,30 +85,21 @@ func IntDigits(room []byte, i int64) []byte {
 	return room[at:]
 }
 
-// A number with few decimal places -- a price, a coordinate, a measure -- is
-// tried as an integer of so many millionths. If that integer over a million is
-// the number again, a decimal of at most fifteen digits rounds to it, and no
-// other of as few digits does, so that the digits are the shortest that
-// identify it: those of the integer, with its zeros off the end. A number
-// that needs more of them is tried once, for one multiplication and one
-// division, and goes on to find its digits as it would have.
 const (
 	placesScale    = 1e6
 	maxPlacesValue = 1e9
 )
 
-// appendPlaces writes the decimal r millionths, which is no whole number.
-func appendPlaces(dst []byte, r uint64, neg bool) []byte {
+// appendPlaces writes whole with a nonzero fraction given in millionths.
+func appendPlaces(dst []byte, whole uint64, frac uint32, neg bool) []byte {
 	if neg {
 		dst = append(dst, '-')
 	}
-	whole, frac := r/placesScale, r%placesScale
 	dst = strconv.AppendUint(dst, whole, 10)
 	dst = append(dst, '.')
 	// Emit hundredths, then ten-thousandths, then millionths. Once the
 	// remaining pairs are zero, only the last digit can need trimming.
-	f := uint32(frac)
-	hi, rest := f/10000, f%10000
+	hi, rest := frac/10000, frac%10000
 	dst = append(dst, digitPairs[2*hi], digitPairs[2*hi+1])
 	if rest != 0 {
 		mid, lo := rest/100, rest%100

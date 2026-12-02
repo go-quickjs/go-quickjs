@@ -245,7 +245,7 @@ func TestAppendFloatPlaces(t *testing.T) {
 	}
 	// Either side of where the shortcut's range ends, a whole number away
 	// from its top and an ulp at a time at its bottom.
-	for _, edge := range []float64{1e9, 1e-6, 1, 1e15 / 1e6} {
+	for _, edge := range []float64{1e9, 1e-6, 1, 1e12, 1e14} {
 		for _, dir := range []float64{0, math.Inf(1)} {
 			v := edge
 			for range 2000 {
@@ -256,6 +256,15 @@ func TestAppendFloatPlaces(t *testing.T) {
 		}
 	}
 	r := rand.New(rand.NewPCG(5, 6))
+	for _, scale := range []float64{10, 1000} {
+		for range 10000 {
+			v := float64(r.Uint64N(1e15)) / scale
+			check(v)
+			check(-v)
+			check(math.Nextafter(v, 0))
+			check(math.Nextafter(v, math.Inf(1)))
+		}
+	}
 	n := 3000000
 	if testing.Short() {
 		n = 100000
