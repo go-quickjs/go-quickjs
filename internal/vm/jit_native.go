@@ -2124,19 +2124,36 @@ func (r *Runtime) jitRegMadeIn(f *frame, e *jitRegEntry, wb int, spans [][2]int)
 func (r *Runtime) jitRegRun(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) (Value, error) {
 	r.jit.regGives = true
 	pc, v, done, err := r.jitRegGoOn(f, c, e, wb, rpc)
+	given := false
 	if g := r.jit.regGaveTo; g != nil {
 		// The frame given to another function's code (jitRegTailTo): the
 		// interpreter goes on in its register code, as after the
 		// interpreter's own call in tail position (regRestartRun).
-		r.jit.regGaveTo, c = nil, g
+		r.jit.regGaveTo, c, given = nil, g, true
 	}
-	switch {
-	case err != nil:
+	if err == nil && !done {
+		v, err = r.runRegFor(f, c, pc)
+	}
+	if given && len(f.openUpvalues) != 0 {
+		// The captures of the code the frame was given, open on its
+		// registers, closed as the frame ends -- returned, thrown, or
+		// given up to a call in tail position Go makes after it -- as
+		// regRestartRun closes them: the frame's caller closes them only
+		// where the code it entered the frame with captures any (the
+		// call handlers' rc.ncap), and a frame given to code that does
+		// went on with its cells open on registers the stack's next
+		// frames took. Babel's get calls this._getKey(key) in tail
+		// position deep in the stack; _getKey's container.map(callback)
+		// left the frame for Go, which gave it up to the built-in's call,
+		// and the callback, whose cell for container was still open on
+		// the frame's register, read the next frame's value there: a
+		// function, "cannot read property of undefined".
+		regCloseUpvalues(f)
+	}
+	if err != nil {
 		return Undefined, err
-	case done:
-		return v, nil
 	}
-	return r.runRegFor(f, c, pc)
+	return v, nil
 }
 
 // jitRegGoOn runs f, running c with its window at wb, in e's code from

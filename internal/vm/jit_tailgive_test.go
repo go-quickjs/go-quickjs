@@ -423,3 +423,69 @@ function probe(n) { var s = ""; for (var i = 0; i < n; i++) s += even(40 + (i & 
 		regBothMarking(t, test)
 	})
 }
+
+// tailGiveCapturesSrc is Babel's NodePath.get and _getKey reduced: get,
+// which captures nothing, calls _getKey in tail position deep in the
+// stack, and _getKey, whose callback captures container, makes the
+// callback and calls container.map with it in tail position. Given the
+// frame natively (jitRegTailTo), _getKey's code opens the callback's cell
+// on the frame's register; its call of map leaves for Go, which gives
+// the frame up to the built-in's call.
+const tailGiveCapturesSrc = `"use strict";
+function NodePath(node) { this.node = node }
+NodePath.make = function (o) { return new NodePath(o.container[o.key]) };
+NodePath.prototype.get = function (key) { return this._getKey(key) };
+NodePath.prototype._getKey = function (key) {
+	var node = this.node; var container = node[key];
+	if (Array.isArray(container)) {
+		return container.map(function (_, i) { return NodePath.make({ container: container, key: i }) });
+	}
+	return NodePath.make({ container: node, key: key });
+};
+function tree(d) { return d === 0 ? { type: "Leaf", v: 1 } : { type: "Block", body: [tree(d - 1), tree(d - 1)] } }
+function walk(path) {
+	var node = path.node;
+	if (node.type === "Leaf") return node.v;
+	var s = 0, kids = path.get("body");
+	for (var i = 0; i < kids.length; i++) s += walk(kids[i]);
+	return s;
+}
+function deep(d, f) { if (d === 0) return f(); var v = deep(d - 1, f); return v }
+function run(n) { var t = tree(3), s = 0; for (var k = 0; k < n; k++) s += deep(33, function () { return walk(new NodePath(t)) }); return s }
+`
+
+// TestJITTailGivenCapturesClosed checks that a frame native code gave to
+// code that captures (jitRegTailTo) closes that code's cells as it ends:
+// its caller closes the frame's captures only where the code it entered
+// the frame with captures any (the call handlers' rc.ncap), which get's
+// does not. Left open on the frame's register, the callback's cell for
+// container read what the frames after took the register for -- the
+// callback itself -- and walk read the type of undefined, as the Web
+// Tooling Benchmark's Babel threw "cannot read property of undefined".
+// Every function compiled at
+// its first call (QJS_JIT_STRESS's threshold), native and with the Go
+// table, the collector idle and marking: 8, the interpreter's answer.
+func TestJITTailGivenCapturesClosed(t *testing.T) {
+	t.Parallel()
+	test := func(t *testing.T) {
+		rts := regNativeRuntimes(t, tailGiveCapturesSrc)
+		regStressForTest(rts[0], jitStressConfig{})
+		for i, rt := range rts {
+			fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("run"))
+			for range 3 {
+				v, err := rt.Call(fn, Undefined, []Value{Float(4)})
+				if got := regNativeShow(rt, v, err); got != "32" {
+					t.Fatalf("runtime %d: run(4) gave %s, want 32", i, got)
+				}
+			}
+		}
+		if rts[0].RegNativeStats().TailsGiven == 0 {
+			t.Error("no frame given natively")
+		}
+	}
+	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
+	t.Run("nonative", func(t *testing.T) {
+		nativeForTest(t, false)
+		regBothMarking(t, test)
+	})
+}
