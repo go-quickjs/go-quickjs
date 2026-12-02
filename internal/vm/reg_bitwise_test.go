@@ -1,6 +1,9 @@
 package vm
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // TestRegBitwiseToInt32 pins the bitwise operators' ToInt32 and ToUint32
 // in both modes, fast path and slow: fractions, numbers past 2^31 and
@@ -41,3 +44,40 @@ const regBitwiseWant = "3,-3,0,0,-2147483648,5,2147483647,-1486618624,1486618624
 	" 12,-3,-15,-2147483648,0,0,12,12,96,6" +
 	" 0,2,2,2,2,2,2,2,16,1" +
 	" true"
+
+// A string operand of a numeric operator -- binary, bitwise, and with an
+// immediate -- is converted where it is, a rope flattened once
+// (numericOperand), in the native handlers' exits and the Go table alike:
+// hex, exponents, spaces, -0, NaN for what is no number, ToInt32's
+// wrap-around. The answers are node's.
+func TestRegStringOperands(t *testing.T) {
+	t.Parallel()
+	const src = `(function () {
+	function sub(a, b) { return a - b } function mul(a, b) { return a * b }
+	function div(a, b) { return a / b } function mod(a, b) { return a % b }
+	function pow(a, b) { return a ** b } function or(a, b) { return a | b }
+	function and(a, b) { return a & b } function shl(a, b) { return a << b }
+	function ushr(a, b) { return a >>> b } function orI(a) { return a | 0 }
+	function shrI(a) { return a >> 1 } function mulI(a) { return a * 3 }
+	const rope = " ".repeat(80) + "4294967297"
+	const out = []
+	for (let i = 0; i < 3; i++) out.push(
+		sub("12", 5), sub(10, "2.75"), mul("3", "4"), div("7", "2"), mod("7", "-4"),
+		pow("2", "10"), or("0x10", "1"), and("1e3", 255), shl("1", "31"), ushr("-1", "0"),
+		orI(rope), orI("-2147483649"), shrI(" 42 "), mulI("-0"), 1 / mulI("-0"),
+		sub("abc", 1), mul("", 7), orI("1n"), sub("Infinity", "1"), orI(".5e1"))
+	return out.join()
+})()`
+	const want = "7,7.25,12,3.5,3,1024,17,232,-2147483648,4294967295,1,2147483647,21,0,-Infinity,NaN,0,0,Infinity,5,7,7.25,12,3.5,3,1024,17,232,-2147483648,4294967295,1,2147483647,21,0,-Infinity,NaN,0,0,Infinity,5,7,7.25,12,3.5,3,1024,17,232,-2147483648,4294967295,1,2147483647,21,0,-Infinity,NaN,0,0,Infinity,5"
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{}.withNative(native))
+			defer r.Close()
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil || v.String().Go() != want {
+				t.Fatalf("got %v, %v, want %s", v, err, want)
+			}
+		})
+	}
+}

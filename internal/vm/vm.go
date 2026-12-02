@@ -1278,6 +1278,15 @@ func (r *Runtime) arith(op bytecode.Op, a, b Value) (Value, error) {
 		// Two BigInts, which convert to themselves.
 		return r.bigOp(op, a, b)
 	}
+	if op != bytecode.OpAdd {
+		// Numbers and strings, as most operands that are no two numbers
+		// are, converted where they are.
+		if x, ok := numericOperand(a); ok {
+			if y, ok := numericOperand(b); ok {
+				return Float(numericOp(op, x, y)), nil
+			}
+		}
+	}
 	na, err := r.toNumeric(a)
 	if err != nil {
 		return Undefined, err
@@ -1293,6 +1302,25 @@ func (r *Runtime) arith(op bytecode.Op, a, b Value) (Value, error) {
 		return r.bigOp(op, na, nb)
 	}
 	return Float(numericOp(op, na.Number(), nb.Number())), nil
+}
+
+// numericOperand is ToNumber of v where v is a number or a string, which
+// converting runs nothing and throws nothing for: the numeric operators'
+// slow paths (arith, bitwise, regBinImm) take a string operand -- s | 0,
+// n - s, s * 2 -- this way rather than through toNumeric. A rope is
+// flattened where it is, so that it is read once.
+func numericOperand(v Value) (float64, bool) {
+	if v.IsNumber() {
+		return v.num, true
+	}
+	if v.IsString() {
+		s := v.String()
+		if s.left != nil {
+			s.flatten()
+		}
+		return jsnum.ToNumber(s.s), true
+	}
+	return 0, false
 }
 
 // int32Op applies a bitwise or shift operator to two numbers.
@@ -1326,6 +1354,11 @@ func (r *Runtime) bitwise(op bytecode.Op, a, b Value) (Value, error) {
 	if a.IsBigInt() && b.IsBigInt() && op != bytecode.OpUShr {
 		// Two BigInts, which convert to themselves.
 		return r.bigBits(op, a, b)
+	}
+	if x, ok := numericOperand(a); ok {
+		if y, ok := numericOperand(b); ok {
+			return int32Op(op, x, y), nil
+		}
 	}
 	na, err := r.toNumeric(a)
 	if err != nil {

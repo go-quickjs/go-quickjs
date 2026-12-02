@@ -36,8 +36,13 @@ func (st *regState) stringSeen(pc int, v Value) {
 func (r *Runtime) regBinImm(op bytecode.Op, a Value, imm int32) (Value, error) {
 	if op != bytecode.OpAdd && a.IsString() {
 		// A string's number, which converting it throws nothing for, as
-		// the number it is: s | 0, s * 1.
-		a = Float(jsnum.ToNumber(a.String().Go()))
+		// the number it is: s | 0, s * 1. A rope is flattened where it
+		// is, as numericOperand does, so that it is read once.
+		s := a.String()
+		if s.left != nil {
+			s.flatten()
+		}
+		a = Float(jsnum.ToNumber(s.s))
 	}
 	if a.IsNumber() {
 		x, y := a.Number(), imm
