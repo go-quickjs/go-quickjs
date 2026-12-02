@@ -1445,6 +1445,9 @@ func nativeEmit(v *variant) (*block, error) {
 		a.Jcc(CondNE, copyByte)
 		g.next()
 	})
+	for _, emit := range g.counterLeaves {
+		emit()
+	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}

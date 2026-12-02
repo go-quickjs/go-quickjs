@@ -5,6 +5,8 @@ package vm
 import (
 	"sync/atomic"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 func TestRegNativeBinaryLeaf(t *testing.T) {
@@ -64,4 +66,28 @@ func TestRegNativeBinaryLeafFrameless(t *testing.T) {
 			t.Fatalf("marking %v: arithmetic leaves entered %d native frames", marking, n)
 		}
 	}
+}
+
+func TestRegNativeUpvalueStep(t *testing.T) {
+	const mixed = `function make(x) {
+		return [() => x, function() { x++ }, function() { x -= 17 }]
+	}
+	let out = []
+	for (let seed of [1, -0, NaN, Infinity, "7", 1n, {valueOf() { return 5 }}]) {
+		let [read, inc, sub] = make(seed)
+		for (let f of [inc, sub, inc]) {
+			try { out.push(String(f()), String(read())) }
+			catch (e) { out.push(e.name, String(read())) }
+		}
+	}
+	out.join("|")`
+	const fast = `function run() {
+		let x = 1
+		function inc() { x++ }
+		function sub() { x -= 17 }
+		for (let i = 0; i < 500; i++) { inc(); sub() }
+		return x
+	}
+	String(run())`
+	nativeCheck(t, mixed, fast, bytecode.RCallW)
 }

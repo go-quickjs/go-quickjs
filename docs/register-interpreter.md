@@ -965,6 +965,12 @@ the existing native handlers so that adding them moves none of those
 handlers. The JIT's feedback dispatcher retains its ordinary call path and
 counts the callee for compilation.
 
+A four-instruction leaf that reads a captured binding, adds or subtracts
+a constant, stores it back and returns undefined can update a numeric
+slot directly. The compiler marks this shape with `StepsUpvalue`. All
+checks precede the store so a non-number gets the full conversion in
+the ordinary call.
+
 A pure helper comparing `typeof` of a parameter or captured binding with
 any type name also has a `leafNative` descriptor, for equality or inequality.
 The plain native handler uses the ordinary type classifier and returns the

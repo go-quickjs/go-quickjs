@@ -1271,6 +1271,9 @@ func armEmit(v *variant) (*block, error) {
 		a.BCond(NE, copyByte)
 		g.next()
 	})
+	for _, emit := range g.counterLeaves {
+		emit()
+	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}

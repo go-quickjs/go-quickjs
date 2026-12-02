@@ -93,6 +93,8 @@ type armGen struct {
 	genObj Label
 	// after is appended after every handler, keeping their layout intact.
 	after []func()
+	// Counter leaves have a call-specific miss target and follow the handlers.
+	counterLeaves []func()
 	// last follows the existing out-of-line helpers as well as the handlers.
 	last []func()
 	// end is amd64's, after the numbered exits.

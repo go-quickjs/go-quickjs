@@ -14,6 +14,7 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 func leafOf(fn *bytecode.Function, rc *bytecode.RegCode) {
 	rc.Leaf, rc.PureTail, rc.PureCalls = bytecode.LeafNone, 0, false
 	rc.Stores, rc.Forward = nil, nil
+	rc.StepsUpvalue = false
 	if fn.Debug != nil || fn.Generator || fn.Async || fn.HasRest || fn.HasDirectEval || !fn.HasSimpleParams || fn.ParamsAreLexical {
 		return
 	}
@@ -179,6 +180,16 @@ func pureBody(fn *bytecode.Function, rc *bytecode.RegCode) {
 		}
 	}
 	rc.Leaf, rc.PureTail, rc.PureCalls = bytecode.LeafPure, int32(tail), calls
+	if len(code) == 4 && code[0].Op() == bytecode.RGetUpval && code[0].BC() <= 0xffff &&
+		code[1].B() == code[0].A() && code[2].Op() == bytecode.RSetUpval &&
+		code[2].BC() == code[0].BC() && code[2].A() == code[1].A() && code[3].Op() == bytecode.RRetUndef {
+		switch code[1].Op() {
+		case bytecode.RInc, bytecode.RDec:
+			rc.StepsUpvalue = true
+		case bytecode.RAddI, bytecode.RSubI:
+			rc.StepsUpvalue = code[1].SC() != 0
+		}
+	}
 }
 
 // pureSafe reports whether an instruction of a pure body is one its

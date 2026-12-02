@@ -36,6 +36,8 @@ type nativeGen struct {
 	late []func()
 	// after is appended after every handler, including the cursors.
 	after []func()
+	// Counter leaves have a call-specific miss target and follow the handlers.
+	counterLeaves []func()
 	// last follows the existing out-of-line helpers as well as the handlers.
 	last []func()
 	// end is laid after the call handler's numbered exits, the block's

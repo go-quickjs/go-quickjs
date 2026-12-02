@@ -995,6 +995,9 @@ type RegCode struct {
 	// a body frameless where it can, since its calls are frameless with it,
 	// while one that calls nothing may be run as its code.
 	PureCalls bool
+	// StepsUpvalue marks a pure leaf that adds a signed constant to one
+	// captured binding and returns undefined.
+	StepsUpvalue bool
 	// PureTail is, for a LeafPure body, where the code begins that has no
 	// instruction a frameless evaluation could give up at. A store is only
 	// at its start, so that nothing can give up after one, and so is a call

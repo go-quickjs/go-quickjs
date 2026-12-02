@@ -5,9 +5,15 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // regBinaryLeaf describes a leaf that returns a binary arithmetic operation
 // of parameters or upvalues. The low byte is its register opcode; each
 // operand uses 17 bits, starting at bits 8 and 32: its 16-bit index and a
-// flag at bit 16 for an upvalue. Nothing the caller could observe is stored.
-func regBinaryLeaf(c *regCode) uint64 {
+// flag at bit 16 for an upvalue. The all-ones low byte marks a counter, above the arithmetic and typeof
+// descriptors so the existing dispatch can reach its out-of-line handler.
+func regBinaryLeaf(c *regCode, stepsUpvalue bool) uint64 {
 	ops := c.leafOps
+	// The register compiler checked this counter's load, step and store.
+	if stepsUpvalue {
+		step := uint32(int32(ops[1].k.num))
+		return 0xff | uint64(ops[0].b)<<8 | uint64(step)<<32
+	}
 	for i, o := range ops {
 		var op bytecode.ROp
 		switch o.op {
