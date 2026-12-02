@@ -168,13 +168,9 @@ func load64(s string) uint64 {
 		uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
 }
 
-// sameKey is SameValueZero for an entry's key and a key canonicalKey has made,
-// which are the same key when their bits are -- but for strings and BigInts,
-// which are compared by what they hold.
-func sameKey(a, k Value) bool {
-	if a.sameBits(k) {
-		return true
-	}
+// equalKeyContent compares keys with different representations that can
+// still be equal by SameValueZero.
+func equalKeyContent(a, k Value) bool {
 	switch k.Kind() {
 	case KindString:
 		return a.IsString() && a.String().Equals(k.String())
@@ -217,7 +213,8 @@ func (m *jsMap) find(k Value, h uint32) (int, uint32) {
 			continue
 		}
 		j := int(s.at - 1)
-		if sameKey(m.entries[j].key, k) {
+		stored := m.entries[j].key
+		if stored.sameBits(k) || equalKeyContent(stored, k) {
 			// A deleted entry's key matches nothing.
 			return j, 0
 		}

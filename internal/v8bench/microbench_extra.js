@@ -290,6 +290,49 @@ function map_has_int(n)
     return n;
 }
 
+/* Deterministic random queries, half hits on average. Both rows use
+   the same shuffled insertion order, keys and values. */
+function extra_random_map_inputs(mixed)
+{
+    var m = new Map(), keys = [], pool = [], state = 123456789, i;
+    for (i = 0; i < 2048; i++) {
+        if (mixed && i % 3 === 0) pool.push("key" + i);
+        else if (mixed && i % 3 === 1) pool.push({ id: i });
+        else pool.push(i);
+    }
+    for (i = 0; i < 1024; i++)
+        m.set(pool[(i * 683) & 1023], i + 1);
+    for (i = 0; i < 8192; i++) {
+        state = (Math.imul(state, 1664525) + 1013904223) | 0;
+        keys.push(pool[state >>> 21]);
+    }
+    return [m, keys];
+}
+
+function map_has_int_random(n) { return extra_map_random_has(n, false); }
+function map_has_mixed_random(n) { return extra_map_random_has(n, true); }
+
+function extra_map_random_has(n, mixed)
+{
+    var inputs = extra_random_map_inputs(mixed), m = inputs[0], keys = inputs[1], sum = 0;
+    for (var j = 0; j < n; j++)
+        if (m.has(keys[j & 8191])) sum++;
+    global_res = sum;
+    return n;
+}
+
+function map_get_int_random(n) { return extra_map_random_get(n, false); }
+function map_get_mixed_random(n) { return extra_map_random_get(n, true); }
+
+function extra_map_random_get(n, mixed)
+{
+    var inputs = extra_random_map_inputs(mixed), m = inputs[0], keys = inputs[1], sum = 0;
+    for (var j = 0; j < n; j++)
+        sum += m.get(keys[j & 8191]) || 0;
+    global_res = sum;
+    return n;
+}
+
 /* a for-of loop over a Map's values */
 function map_for_of(n)
 {

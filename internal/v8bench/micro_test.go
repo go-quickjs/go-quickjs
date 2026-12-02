@@ -403,14 +403,23 @@ func TestElementAliasMicrobenchmarks(t *testing.T) {
 	}
 }
 
-func TestMapHasIntMicrobenchmark(t *testing.T) {
+func TestMapLookupMicrobenchmarks(t *testing.T) {
+	t.Parallel()
 	rt := quickjs.New()
 	defer rt.Close()
 	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
 		t.Fatal(err)
 	}
-	v, err := rt.Eval("map_has_int(2050) + ':' + global_res")
-	if err != nil || v.String() != "2050:1026" {
-		t.Fatalf("integer key lookups: got %v, %v", v, err)
+	for _, tc := range []struct{ name, want string }{
+		{"map_has_int", "2050:1026"},
+		{"map_has_int_random", "2050:1041"},
+		{"map_get_int_random", "2050:543555"},
+		{"map_has_mixed_random", "2050:1041"},
+		{"map_get_mixed_random", "2050:543555"},
+	} {
+		v, err := rt.Eval(tc.name + "(2050) + ':' + global_res")
+		if err != nil || v.String() != tc.want {
+			t.Fatalf("%s: got %v, %v, want %s", tc.name, v, err, tc.want)
+		}
 	}
 }
