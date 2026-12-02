@@ -343,6 +343,20 @@ function extra_random_map_inputs(mixed)
     return [m, keys];
 }
 
+/* Construct from a reusable array containing both fresh and duplicate keys. */
+function set_from_values(n)
+{
+    var values = [], sum = 0;
+    for (var i = 0; i < 256; i++)
+        values.push(i % 192);
+    for (var j = 0; j < n; j++) {
+        var set = new Set(values);
+        sum += set.size + set.has(j & 255);
+    }
+    global_res = sum;
+    return n * 256;
+}
+
 /* Build from existing pairs so entry allocation is outside the measured loop. */
 function map_from_entries(n)
 {

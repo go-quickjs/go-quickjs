@@ -361,6 +361,10 @@ func TestCollectionConstructorUsesAdder(t *testing.T) {
 		  class M extends Map { set() { calls.push(arguments) } }
 		  new M([[1, "a"], [2, "b"]])
 		  calls.map(args => Array.from(args).join(":")).join()`, "1:a,2:b"},
+		{`var calls = []
+		  class S extends Set { add(v) { calls.push(arguments); new Map([[v, v]]) } }
+		  new S(["a", "b"])
+		  calls.map(args => args[0]).join()`, "a,b"},
 		{`var log = []
 		  class S extends Set { add(v) { log.push(v); return super.add(v) } }
 		  var s = new S([1, 2])

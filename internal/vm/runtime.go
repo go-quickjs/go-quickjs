@@ -97,7 +97,7 @@ type Runtime struct {
 	// regexpCache is the patterns the runtime has compiled; see
 	// compileRegExp.
 	regexpCache map[regexpKey]*regexp.Regexp
-	// argStack holds the arguments of the calls callIntrinsic1 and call2 make.
+	// argStack holds the arguments of the calls call1 and call2 make.
 	argStack []Value
 	// capsBuf holds the indices of each match a global replace or match, or
 	// a split, is reading; exec reads its into the legacy statics' room
@@ -544,7 +544,7 @@ type Realm struct {
 	throwTypeErrorFn *Object
 	// hasInstanceFn and regexpExecFn are Function.prototype[Symbol.hasInstance]
 	// and RegExp.prototype.exec, which instanceof and the RegExp methods call
-	// with callIntrinsic1.
+	// with call1.
 	hasInstanceFn, regexpExecFn *Object
 	// applyFn is Function.prototype.apply, which a call of apply given a
 	// function's own arguments stands in for; see regApplyArgs.

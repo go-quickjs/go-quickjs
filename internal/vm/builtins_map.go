@@ -1058,7 +1058,7 @@ func (r *Runtime) seedFromValues(o *Object, src Value, name string) error {
 		return err
 	}
 	return r.iterate(src, func(v Value) error {
-		_, err := r.call(adder, Obj(o), []Value{v})
+		_, err := r.call1(adder.Object(), Obj(o), v)
 		return err
 	})
 }
