@@ -776,7 +776,7 @@ func (t *shapeTree) ctorRoot(fd *funcData, proto *Object) *shape {
 	return s
 }
 
-// maxSlack is the most room an object carries in its own allocation; room
+// maxSlack is the ordinary inline capacity limit outside learned {} sites; room
 // for more is a table of its own, made at that size (newLiteralObject).
 const maxSlack = 8
 

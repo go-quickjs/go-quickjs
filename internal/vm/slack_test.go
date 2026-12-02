@@ -47,6 +47,27 @@ func TestSlackOutgrown(t *testing.T) {
 	}
 }
 
+// An empty literal with learned room keeps that exact capacity even when
+// its inline allocation has spare slots. Growing past it preserves every value.
+func TestEmptyLiteralLearnedCapacity(t *testing.T) {
+	t.Parallel()
+	for n := 9; n <= 21; n++ {
+		root := &shape{rootClass: emptyRootClass, tree: new(shapeTree)}
+		o := newShapedLiteral(root, ClassObject, n)
+		if int(o.valc) != n || (o.flags&objInlineProps != 0) != (n <= 20) {
+			t.Fatalf("learned capacity %d: got %d slots, flags %x", n, o.valc, o.flags)
+		}
+		for i := 0; i <= n; i++ {
+			o.appendVal(Int(i))
+		}
+		for i, v := range o.vals() {
+			if v != Int(i) {
+				t.Fatalf("learned capacity %d: slot %d lost its value", n, i)
+			}
+		}
+	}
+}
+
 // A constructor's objects are made with room for the properties its body
 // assigns to this by name, as many as V8 keeps in an object (maxRoom):
 // Gameboy's emulator, of 215, had been made with room for 16 and grown

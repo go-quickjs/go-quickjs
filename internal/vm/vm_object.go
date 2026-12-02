@@ -589,9 +589,23 @@ type literalObject2 struct {
 	inline [2]Value
 }
 
-// largeLiteralObject is literalObject for an object that says it will have
-// four to eight properties, each in the size class its count needs: 96 to
-// 160 bytes, a class of 16 for each.
+// wideLiteral stores a learned property table beside the header. The two
+// arrays of Value have the same alignment and form one contiguous table.
+type wideLiteral[A [4]Value | [8]Value | [12]Value] struct {
+	_ [0]func()
+	Object
+	first [8]Value
+	tail  A
+}
+
+func newWideInline[A [4]Value | [8]Value | [12]Value](s *shape, class Class, n int) *Object {
+	lo := new(wideLiteral[A])
+	lo.class, lo.flags, lo.valc = class, objExtensible|objInlineProps, uint32(n)
+	lo.shape, lo.valp = s, &lo.first[0]
+	return &lo.Object
+}
+
+// largeLiteralObject holds four to eight property slots beside the header.
 type largeLiteralObject[A [4]Value | [5]Value | [6]Value | [7]Value | [8]Value] struct {
 	Object
 	inline A
@@ -639,14 +653,32 @@ func newShapedLiteral(s *shape, class Class, n int) *Object {
 		return newLargeLiteralObject[[8]Value](s, class)
 	}
 	if n > len(literalObject{}.inline) {
-		o := &Object{shape: s, class: class, flags: objExtensible}
-		o.setVals(make([]Value, 0, n))
-		return o
+		return newWideLiteral(s, class, n)
 	}
 	lo := new(literalObject)
 	lo.class, lo.flags, lo.valc = class, objExtensible|objInlineProps, uint32(len(lo.inline))
 	lo.shape, lo.valp = s, &lo.inline[0]
 	return &lo.Object
+}
+
+// newWideLiteral allocates the property table for a literal with more than eight slots.
+// An empty-literal site learns its capacity from earlier objects. Keep that
+// capacity when its table fits in one of the inline allocations.
+func newWideLiteral(s *shape, class Class, n int) *Object {
+	if s != nil && s.rootClass == emptyRootClass && n <= 20 {
+		switch {
+		case n <= 12:
+			return newWideInline[[4]Value](s, class, n)
+		case n <= 16:
+			return newWideInline[[8]Value](s, class, n)
+		default:
+			return newWideInline[[12]Value](s, class, n)
+		}
+	}
+
+	o := &Object{shape: s, class: class, flags: objExtensible}
+	o.setVals(make([]Value, 0, n))
+	return o
 }
 
 // newLiteralPair makes an ordinary object of shape s with its two values.
