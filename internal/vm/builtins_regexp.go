@@ -694,20 +694,27 @@ func (r *Runtime) builtinExecOf(rx Value) bool {
 // with lastIndex written at the end, and the legacy statics for the last
 // match. Where one fails, lastIndex is left where that call found it.
 func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []int) ([]int, error) {
-	o := rx.Object()
+	// The frame is pushed and popped here, and the loop is a function of
+	// its own, rather than the two undone by deferred closures, which are
+	// laid out where the layout lock holds nothing (stringFromCharCode).
+	i := len(r.argStack)
+	r.argStack = append(r.argStack, Str(s))
+	err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined)
+	if err == nil {
+		spans, err = r.execMatchAllFrom(rx.Object(), s, fullUnicode, spans)
+		r.frameDepth--
+	}
+	r.argStack[i] = Undefined
+	r.argStack = r.argStack[:i]
+	return spans, err
+}
+
+// execMatchAllFrom is execMatchAll's loop, in exec's frame, of o, the
+// regexp.
+func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans []int) ([]int, error) {
 	d := o.dataOf().(*regexpData)
 	re := d.re
 	j := subjectOf(s)
-	i := len(r.argStack)
-	r.argStack = append(r.argStack, Str(s))
-	defer func() {
-		r.argStack[i] = Undefined
-		r.argStack = r.argStack[:i]
-	}()
-	if err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined); err != nil {
-		return spans, err
-	}
-	defer func() { r.frameDepth-- }()
 	var check func() error
 	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
 		check = r.checkInterruptNow
@@ -773,19 +780,25 @@ func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []in
 // position. It runs in exec's frame, and the legacy statics are those of the
 // last match, as they would have been.
 func (r *Runtime) splitBuiltin(splitter Value, d *regexpData, j *subject, limit int64, fullUnicode bool) (Value, error) {
+	// The frame is pushed and popped as execMatchAll's is.
+	i := len(r.argStack)
+	r.argStack = append(r.argStack, Str(j.s))
+	var v Value
+	err := r.pushNativeFrame(r.regexpExecFn, splitter, r.argStack[i:i+1:i+1], Undefined)
+	if err == nil {
+		v, err = r.splitBuiltinFrom(d, j, limit, fullUnicode)
+		r.frameDepth--
+	}
+	r.argStack[i] = Undefined
+	r.argStack = r.argStack[:i]
+	return v, err
+}
+
+// splitBuiltinFrom is splitBuiltin's loop, in exec's frame.
+func (r *Runtime) splitBuiltinFrom(d *regexpData, j *subject, limit int64, fullUnicode bool) (Value, error) {
 	re := d.re
 	s := j.s
 	size := j.len()
-	i := len(r.argStack)
-	r.argStack = append(r.argStack, Str(s))
-	defer func() {
-		r.argStack[i] = Undefined
-		r.argStack = r.argStack[:i]
-	}()
-	if err := r.pushNativeFrame(r.regexpExecFn, splitter, r.argStack[i:i+1:i+1], Undefined); err != nil {
-		return Undefined, err
-	}
-	defer func() { r.frameDepth-- }()
 	var check func() error
 	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
 		check = r.checkInterruptNow
@@ -797,46 +810,20 @@ func (r *Runtime) splitBuiltin(splitter Value, d *regexpData, j *subject, limit 
 	// another (newPieces).
 	var lastRoom [8]int
 	spans, last := r.takeSpans(), lastRoom[:0]
-	done := func(err error) (Value, error) {
-		if len(last) > 0 {
-			r.recordLegacyMatch(d.legacy(), s, last)
-		}
-		if err != nil {
-			r.giveSpans(spans)
-			return Undefined, err
-		}
-		arr := newArrayObject(r.proto.array, len(spans)/2)
-		elems := arr.elemsOf()
-		strs := newPieces(s, spans, 2)
-		for k := range elems {
-			lo, hi := spans[2*k], spans[2*k+1]
-			switch {
-			case lo < 0:
-				elems[k] = Undefined
-			case strs != nil && ownPiece(s, lo, hi):
-				elems[k] = Str(r.kept(s, s.substringInto(&strs[0], lo, hi)))
-				strs = strs[1:]
-			default:
-				elems[k] = Str(r.kept(s, s.Substring(lo, hi)))
-			}
-		}
-		r.giveSpans(spans)
-		return Obj(arr), nil
-	}
 	p, q := 0, 0
 	for q < size {
 		if err := r.tick(); err != nil {
-			return done(err)
+			return r.splitPieces(d, s, spans, last, err)
 		}
 		caps, err := j.search(re, r.capsBuf, q, check)
 		if caps != nil {
 			r.capsBuf = caps
 		}
 		if errors.Is(err, regexp.ErrComplexity) {
-			return done(r.throwError(errSyntax, "%s", err.Error()))
+			return r.splitPieces(d, s, spans, last, r.throwError(errSyntax, "%s", err.Error()))
 		}
 		if err != nil {
-			return done(err)
+			return r.splitPieces(d, s, spans, last, err)
 		}
 		if caps == nil || caps[0] >= size {
 			// No position left before the end matches.
@@ -853,7 +840,7 @@ func (r *Runtime) splitBuiltin(splitter Value, d *regexpData, j *subject, limit 
 		}
 		spans = append(spans, p, at)
 		if int64(len(spans)/2) == limit {
-			return done(nil)
+			return r.splitPieces(d, s, spans, last, nil)
 		}
 		p = e
 		// A capturing separator contributes its groups to the result.
@@ -864,13 +851,43 @@ func (r *Runtime) splitBuiltin(splitter Value, d *regexpData, j *subject, limit 
 			}
 			spans = append(spans, lo, hi)
 			if int64(len(spans)/2) == limit {
-				return done(nil)
+				return r.splitPieces(d, s, spans, last, nil)
 			}
 		}
 		q = p
 	}
 	spans = append(spans, p, size)
-	return done(nil)
+	return r.splitPieces(d, s, spans, last, nil)
+}
+
+// splitPieces ends splitBuiltin's loop: it sets the legacy statics to last,
+// the last match, and makes the array of the pieces whose indices spans
+// holds -- or, where err is not nil, gives spans back and returns err.
+func (r *Runtime) splitPieces(d *regexpData, s *String, spans, last []int, err error) (Value, error) {
+	if len(last) > 0 {
+		r.recordLegacyMatch(d.legacy(), s, last)
+	}
+	if err != nil {
+		r.giveSpans(spans)
+		return Undefined, err
+	}
+	arr := newArrayObject(r.proto.array, len(spans)/2)
+	elems := arr.elemsOf()
+	strs := newPieces(s, spans, 2)
+	for k := range elems {
+		lo, hi := spans[2*k], spans[2*k+1]
+		switch {
+		case lo < 0:
+			elems[k] = Undefined
+		case strs != nil && ownPiece(s, lo, hi):
+			elems[k] = Str(r.kept(s, s.substringInto(&strs[0], lo, hi)))
+			strs = strs[1:]
+		default:
+			elems[k] = Str(r.kept(s, s.Substring(lo, hi)))
+		}
+	}
+	r.giveSpans(spans)
+	return Obj(arr), nil
 }
 
 // execMatch is what calling the built-in exec on rx does -- its frame, the
@@ -1131,9 +1148,7 @@ func (r *Runtime) initStringRegExpMethods() {
 	// is what lets a RegExp subclass -- or any object at all -- define how it
 	// matches. The regexp behaviour lives on RegExp.prototype under the symbol;
 	// only the fallback for a non-regexp argument is here.
-	r.strMatchFn = r.defMethod(p, "match", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return rt.dispatchStringRegExp(this, args, rt.wellKnown.match, "", nil)
-	})
+	r.strMatchFn = r.defMethod(p, "match", 1, stringMatch)
 
 	r.defMethod(p, "matchAll", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		// matchAll is the one that insists on the global flag, and it checks
@@ -1244,26 +1259,13 @@ func (r *Runtime) matchIntrinsic(pattern Value) bool {
 // that is where a subclass can override them, and because String.prototype
 // reaches them by lookup rather than by knowing what a RegExp is.
 func (r *Runtime) initRegExpSymbolMethods(p *Object) {
-	r.defSymbolMethod(p, r.wellKnown.match, "[Symbol.match]", 1,
-		func(rt *Runtime, this Value, args []Value) (Value, error) {
-			return rt.regExpSymbolMatch(this, args)
-		})
-	r.defSymbolMethod(p, r.wellKnown.matchAll, "[Symbol.matchAll]", 1,
-		func(rt *Runtime, this Value, args []Value) (Value, error) {
-			return rt.regExpSymbolMatchAll(this, args)
-		})
-	r.defSymbolMethod(p, r.wellKnown.search, "[Symbol.search]", 1,
-		func(rt *Runtime, this Value, args []Value) (Value, error) {
-			return rt.regExpSymbolSearch(this, args)
-		})
-	r.defSymbolMethod(p, r.wellKnown.split, "[Symbol.split]", 2,
-		func(rt *Runtime, this Value, args []Value) (Value, error) {
-			return rt.regExpSymbolSplit(this, args)
-		})
-	r.defSymbolMethod(p, r.wellKnown.replace, "[Symbol.replace]", 2,
-		func(rt *Runtime, this Value, args []Value) (Value, error) {
-			return rt.regExpSymbolReplace(this, args)
-		})
+	// Each is its named function itself, with no closure around it
+	// (stringFromCharCode).
+	r.defSymbolMethod(p, r.wellKnown.match, "[Symbol.match]", 1, (*Runtime).regExpSymbolMatch)
+	r.defSymbolMethod(p, r.wellKnown.matchAll, "[Symbol.matchAll]", 1, (*Runtime).regExpSymbolMatchAll)
+	r.defSymbolMethod(p, r.wellKnown.search, "[Symbol.search]", 1, (*Runtime).regExpSymbolSearch)
+	r.defSymbolMethod(p, r.wellKnown.split, "[Symbol.split]", 2, (*Runtime).regExpSymbolSplit)
+	r.defSymbolMethod(p, r.wellKnown.replace, "[Symbol.replace]", 2, (*Runtime).regExpSymbolReplace)
 	i := p.findOwn(r.atoms.internSymbol(r.wellKnown.replace))
 	r.regexpReplaceProps = []builtinProp{{i: int(i), p: p.propAt(i)}}
 	i = p.findOwn(r.atoms.internSymbol(r.wellKnown.split))
@@ -1425,4 +1427,10 @@ func escapeRegExpSource(src string) string {
 		}
 	}
 	return sb.String()
+}
+
+// stringMatch is String.prototype.match, named as stringFromCharCode is
+// (builtins_string.go).
+func stringMatch(rt *Runtime, this Value, args []Value) (Value, error) {
+	return rt.dispatchStringRegExp(this, args, rt.wellKnown.match, "", nil)
 }

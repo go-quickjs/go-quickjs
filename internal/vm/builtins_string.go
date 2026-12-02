@@ -41,26 +41,7 @@ func (r *Runtime) initStringBuiltins() {
 	// construction is never.
 	setElemOp(r, ctor, elemStringOf)
 
-	r.defMethod(ctor, "fromCharCode", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		// Each argument becomes one UTF-16 code unit, so this is the usual way
-		// a script produces a lone surrogate. The text is written as the
-		// units come, on the stack while it is short.
-		var buf [64]byte
-		b := buf[:0]
-		if len(args) > len(buf) {
-			b = make([]byte, 0, len(args))
-		}
-		ascii := true
-		for _, a := range args {
-			n, err := rt.toUint32(a)
-			if err != nil {
-				return Undefined, err
-			}
-			b = appendUnit(b, uint16(n))
-			ascii = ascii && uint16(n) < 0x80
-		}
-		return Str(rt.unitsText(b, len(args), ascii)), nil
-	})
+	r.defMethod(ctor, "fromCharCode", 1, stringFromCharCode)
 
 	r.defMethod(ctor, "fromCodePoint", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		var buf [64]byte
@@ -347,32 +328,7 @@ func (r *Runtime) initStringBuiltins() {
 		return Str(rt.kept(s, s.Substring(start, end))), nil
 	})
 
-	r.defMethod(p, "substring", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		s, err := thisStr(rt, this)
-		if err != nil {
-			return Undefined, err
-		}
-		n := s.Len()
-		start, err := rt.clampIndex(arg(args, 0), n, 0)
-		if err != nil {
-			return Undefined, err
-		}
-		end, err := rt.clampIndex(arg(args, 1), n, n)
-		if err != nil {
-			return Undefined, err
-		}
-		// substring swaps its arguments when they are out of order, unlike
-		// slice, which returns empty.
-		if start > end {
-			start, end = end, start
-		}
-		// One character, as a tokenizer takes them, is the runtime's string
-		// of it (unitString), as s[i] is: Json's had made a string for each.
-		if end-start == 1 {
-			return Str(rt.unitString(s, start)), nil
-		}
-		return Str(rt.kept(s, s.Substring(start, end))), nil
-	})
+	r.defMethod(p, "substring", 2, stringSubstring)
 
 	r.defMethod(p, "toUpperCase", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStr(rt, this)
@@ -495,91 +451,7 @@ func (r *Runtime) initStringBuiltins() {
 
 	r.defMethod(p, "repeat", 1, stringRepeat)
 
-	r.strSplitFn = r.defMethod(p, "split", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if this.IsNullish() {
-			return Undefined, rt.throwTypeError(
-				"String.prototype.split called on %s", this.Kind())
-		}
-		// An object separator is asked for its symbol method first, so anything
-		// can act as one. A primitive is not asked: it would find one on its
-		// own prototype, which is not a separator the caller supplied.
-		if sep := arg(args, 0); sep.IsObject() {
-			m, err := rt.getValueProp(sep, rt.atoms.internSymbol(rt.wellKnown.split))
-			if err != nil {
-				return Undefined, err
-			}
-			if !m.IsNullish() {
-				if !isCallable(m) {
-					return Undefined, rt.throwTypeError(
-						"the separator's split method is not callable")
-				}
-				return rt.call2(m, sep, this, arg(args, 1))
-			}
-		}
-		s, err := thisStr(rt, this)
-		if err != nil {
-			return Undefined, err
-		}
-		// The limit is settled before the separator is looked at, so a limit of
-		// zero produces an empty array whatever the separator is -- including
-		// none at all, which otherwise yields the whole string.
-		limit := math.MaxInt32
-		if lv := arg(args, 1); !lv.IsUndefined() {
-			n, err := rt.toUint32(lv)
-			if err != nil {
-				return Undefined, err
-			}
-			// No string splits into more pieces than an int32 counts, and
-			// an int may be no wider.
-			limit = int(min(n, math.MaxInt32))
-		}
-		// The separator is converted before the limit is looked at, so a
-		// toString that throws is heard even for a limit of zero. Undefined is
-		// the exception in both directions: converting it has no effect, and
-		// with a limit above zero it yields the whole string rather than
-		// splitting on "undefined".
-		sepVal := arg(args, 0)
-		var sep *String
-		if !sepVal.IsUndefined() {
-			sep, err = rt.toString(sepVal)
-			if err != nil {
-				return Undefined, err
-			}
-		}
-		if limit == 0 {
-			return Obj(rt.newArrayFrom(nil)), nil
-		}
-		if sepVal.IsUndefined() {
-			return Obj(rt.newArrayFrom([]Value{Str(s)})), nil
-		}
-		// The pieces are collected in the runtime's buffer and copied into
-		// the array once there are all of them: nothing in the walk can run
-		// a script, which might split as well.
-		out := rt.splitBuf[:0]
-		if sep.Len() == 0 {
-			// An empty separator splits into individual code units.
-			for i := 0; i < s.Len() && len(out) < limit; i++ {
-				out = append(out, Str(rt.unitString(s, i)))
-			}
-			return Obj(rt.splitArray(out)), nil
-		}
-		// The search is over code units rather than bytes: a separator that is
-		// half of a surrogate pair matches inside the pair, which shares no
-		// bytes with the half on its own.
-		for pos := 0; ; {
-			if len(out) >= limit {
-				break
-			}
-			i := s.IndexOf(sep, pos)
-			if i < 0 {
-				out = append(out, Str(rt.kept(s, s.Substring(pos, s.Len()))))
-				break
-			}
-			out = append(out, Str(rt.kept(s, s.Substring(pos, i))))
-			pos = i + sep.Len()
-		}
-		return Obj(rt.splitArray(out)), nil
-	})
+	r.strSplitFn = r.defMethod(p, "split", 2, stringSplit)
 
 	// One argument each: the padding string is optional, and a function's
 	// length counts only what it requires.
@@ -1365,4 +1237,147 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 	out.length, out.ascii = s.length*int(n), s.ascii
 	out.endsHigh, out.startsLow = s.endsHigh, s.startsLow
 	return Str(out), nil
+}
+
+// stringFromCharCode is String.fromCharCode. It and the other String
+// methods a regular expression's work calls -- substring, split, match --
+// are named functions, not closures of initStringBuiltins, as stringRepeat
+// is: the closures are laid out after every function, where the layout
+// lock holds none of them, and one grown anywhere before them moves them
+// (docs/optimizing.md, "The closure block").
+func stringFromCharCode(rt *Runtime, this Value, args []Value) (Value, error) {
+	// Each argument becomes one UTF-16 code unit, so this is the usual way
+	// a script produces a lone surrogate. The text is written as the
+	// units come, on the stack while it is short.
+	var buf [64]byte
+	b := buf[:0]
+	if len(args) > len(buf) {
+		b = make([]byte, 0, len(args))
+	}
+	ascii := true
+	for _, a := range args {
+		n, err := rt.toUint32(a)
+		if err != nil {
+			return Undefined, err
+		}
+		b = appendUnit(b, uint16(n))
+		ascii = ascii && uint16(n) < 0x80
+	}
+	return Str(rt.unitsText(b, len(args), ascii)), nil
+}
+
+// stringSubstring is String.prototype.substring, named as
+// stringFromCharCode is.
+func stringSubstring(rt *Runtime, this Value, args []Value) (Value, error) {
+	s, err := stringReceiver(rt, this)
+	if err != nil {
+		return Undefined, err
+	}
+	n := s.Len()
+	start, err := rt.clampIndex(arg(args, 0), n, 0)
+	if err != nil {
+		return Undefined, err
+	}
+	end, err := rt.clampIndex(arg(args, 1), n, n)
+	if err != nil {
+		return Undefined, err
+	}
+	// substring swaps its arguments when they are out of order, unlike
+	// slice, which returns empty.
+	if start > end {
+		start, end = end, start
+	}
+	// One character, as a tokenizer takes them, is the runtime's string
+	// of it (unitString), as s[i] is: Json's had made a string for each.
+	if end-start == 1 {
+		return Str(rt.unitString(s, start)), nil
+	}
+	return Str(rt.kept(s, s.Substring(start, end))), nil
+}
+
+// stringSplit is String.prototype.split, named as stringFromCharCode is.
+func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
+	if this.IsNullish() {
+		return Undefined, rt.throwTypeError(
+			"String.prototype.split called on %s", this.Kind())
+	}
+	// An object separator is asked for its symbol method first, so anything
+	// can act as one. A primitive is not asked: it would find one on its
+	// own prototype, which is not a separator the caller supplied.
+	if sep := arg(args, 0); sep.IsObject() {
+		m, err := rt.getValueProp(sep, rt.atoms.internSymbol(rt.wellKnown.split))
+		if err != nil {
+			return Undefined, err
+		}
+		if !m.IsNullish() {
+			if !isCallable(m) {
+				return Undefined, rt.throwTypeError(
+					"the separator's split method is not callable")
+			}
+			return rt.call2(m, sep, this, arg(args, 1))
+		}
+	}
+	s, err := stringReceiver(rt, this)
+	if err != nil {
+		return Undefined, err
+	}
+	// The limit is settled before the separator is looked at, so a limit of
+	// zero produces an empty array whatever the separator is -- including
+	// none at all, which otherwise yields the whole string.
+	limit := math.MaxInt32
+	if lv := arg(args, 1); !lv.IsUndefined() {
+		n, err := rt.toUint32(lv)
+		if err != nil {
+			return Undefined, err
+		}
+		// No string splits into more pieces than an int32 counts, and
+		// an int may be no wider.
+		limit = int(min(n, math.MaxInt32))
+	}
+	// The separator is converted before the limit is looked at, so a
+	// toString that throws is heard even for a limit of zero. Undefined is
+	// the exception in both directions: converting it has no effect, and
+	// with a limit above zero it yields the whole string rather than
+	// splitting on "undefined".
+	sepVal := arg(args, 0)
+	var sep *String
+	if !sepVal.IsUndefined() {
+		sep, err = rt.toString(sepVal)
+		if err != nil {
+			return Undefined, err
+		}
+	}
+	if limit == 0 {
+		return Obj(rt.newArrayFrom(nil)), nil
+	}
+	if sepVal.IsUndefined() {
+		return Obj(rt.newArrayFrom([]Value{Str(s)})), nil
+	}
+	// The pieces are collected in the runtime's buffer and copied into
+	// the array once there are all of them: nothing in the walk can run
+	// a script, which might split as well.
+	out := rt.splitBuf[:0]
+	if sep.Len() == 0 {
+		// An empty separator splits into individual code units.
+		for i := 0; i < s.Len() && len(out) < limit; i++ {
+			out = append(out, Str(rt.unitString(s, i)))
+		}
+		return Obj(rt.splitArray(out)), nil
+	}
+	// The search is over code units rather than bytes: a separator that is
+	// half of a surrogate pair matches inside the pair, which shares no
+	// bytes with the half on its own.
+	for pos := 0; ; {
+		if len(out) >= limit {
+			break
+		}
+		i := s.IndexOf(sep, pos)
+		if i < 0 {
+			out = append(out, Str(rt.kept(s, s.Substring(pos, s.Len()))))
+			break
+		}
+		out = append(out, Str(rt.kept(s, s.Substring(pos, i))))
+		pos = i + sep.Len()
+	}
+	return Obj(rt.splitArray(out)), nil
 }
