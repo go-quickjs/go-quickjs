@@ -85,25 +85,109 @@ function prop_in_keyed(n)
 // alike.
 // (A key made anew at each in is a new string, which no entry, noted by
 // the string's pointer, ever answers.) Twenty such keys of one layout:
-// none called Go once each had been asked.
+// none called Go once each had been asked, but for the keys of a set of
+// hasCache that more of them than it has ways fall in, by their addresses
+// (hasSetOf): those evict each other in turn, each of their asks a call of
+// Go. Five of the twenty in one set of four had failed the test in about
+// one run in 3,000, with 50 calls -- five keys asked ten times each.
 func TestJITInRopeKeys(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	if _, err := r.Run(compileForTest(t, `var global_res, keys = [], obj = {}
-var prefix = "a_property_name_prefix_long_enough_that_its_concatenations_are_ropes_"
-for (var i = 0; i < 20; i++) { keys.push(prefix + i); if (i % 3) obj[prefix + i] = i }
+	if _, err := r.Run(compileForTest(t, ropeKeysSrc(20)+`
 function inRopes(n) { var s = 0; for (var j = 0; j < n; j++) if (keys[j % 20] in obj) s++; global_res = s; return n }`)); err != nil {
 		t.Fatal(err)
 	}
+	keys := ropeKeys(t, r)
+	crowded := ropeKeysCrowded(r, keys)
+	calls := ropeKeysAsked(t, r, 130)
+	if want := 10 * crowded; calls > want || crowded == 0 && calls != 0 {
+		t.Errorf("%d calls of Go in 200 turns over %d keys made as ropes, %d of them in sets they overfill; want %d at most", calls, len(keys), crowded, want)
+	}
+}
+
+// TestJITInRopeKeysCrowded is TestJITInRopeKeys with five keys chosen of
+// two hundred so that their addresses put them in one set of hasCache, and
+// fifteen others in sets of their own: the five call Go at their asks, as
+// the cache keeps four, and the fifteen never.
+func TestJITInRopeKeysCrowded(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	if _, err := r.Run(compileForTest(t, ropeKeysSrc(200))); err != nil {
+		t.Fatal(err)
+	}
+	all := ropeKeys(t, r)
+	o := globalObject(r, "obj")
+	bySet := map[uint64][]int{}
+	for i, k := range all {
+		s := hasSetOf(k.ref, o.shape)
+		bySet[s] = append(bySet[s], i)
+	}
+	var chosen []int
+	for _, ks := range bySet {
+		if len(ks) > hasCacheWays {
+			chosen = append(chosen, ks[:hasCacheWays+1]...)
+			break
+		}
+	}
+	if chosen == nil {
+		t.Skip("no set of hasCache holds five of the two hundred keys")
+	}
+	for _, ks := range bySet {
+		if len(chosen) < 20 && len(ks) <= hasCacheWays && hasSetOf(all[ks[0]].ref, o.shape) != hasSetOf(all[chosen[0]].ref, o.shape) {
+			chosen = append(chosen, ks[0])
+		}
+	}
+	if len(chosen) != 20 {
+		t.Skipf("%d keys chosen, want 20", len(chosen))
+	}
+	src := "var all = keys; keys = ["
+	for _, i := range chosen {
+		src += fmt.Sprintf("all[%d],", i)
+	}
+	src += "]; function inRopes(n) { var s = 0; for (var j = 0; j < n; j++) if (keys[j % 20] in obj) s++; global_res = s; return n }"
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	crowded := ropeKeysCrowded(r, ropeKeys(t, r))
+	if crowded != hasCacheWays+1 {
+		t.Fatalf("%d keys in sets they overfill, want %d", crowded, hasCacheWays+1)
+	}
+	want := 0
+	for _, i := range chosen {
+		if i%3 != 0 {
+			want += 10
+		}
+	}
+	calls := ropeKeysAsked(t, r, want)
+	if calls == 0 || calls > 10*crowded {
+		t.Errorf("%d calls of Go in 200 turns, five keys in one set of four ways; want some, %d at most", calls, 10*crowded)
+	}
+}
+
+// ropeKeysSrc makes n keys of a rope's length, keys, and gives obj two of
+// each three of them.
+func ropeKeysSrc(n int) string {
+	return fmt.Sprintf(`var global_res, keys = [], obj = {}
+var prefix = "a_property_name_prefix_long_enough_that_its_concatenations_are_ropes_"
+for (var i = 0; i < %d; i++) { keys.push(prefix + i); if (i %% 3) obj[prefix + i] = i }`, n)
+}
+
+// ropeKeys is the script's keys, some of them ropes.
+func ropeKeys(t *testing.T, r *Runtime) []Value {
+	t.Helper()
 	ka, err := r.GetProp(Obj(r.Global()), r.Intern("keys"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys := ka.Object().elemsOf()
 	ropes := 0
-	for _, k := range ka.Object().elemsOf() {
+	for _, k := range keys {
 		if k.String().left != nil {
 			ropes++
 		}
@@ -111,6 +195,30 @@ function inRopes(n) { var s = 0; for (var j = 0; j < n; j++) if (keys[j % 20] in
 	if ropes == 0 {
 		t.Fatal("no key is a rope: the test asks nothing of ropes")
 	}
+	return keys
+}
+
+// ropeKeysCrowded is how many of keys are in sets of hasCache, for obj's
+// layout, that more than hasCacheWays of them are in.
+func ropeKeysCrowded(r *Runtime, keys []Value) int {
+	o := globalObject(r, "obj")
+	n := map[uint64]int{}
+	for _, k := range keys {
+		n[hasSetOf(k.ref, o.shape)]++
+	}
+	crowded := 0
+	for _, c := range n {
+		if c > hasCacheWays {
+			crowded += c
+		}
+	}
+	return crowded
+}
+
+// ropeKeysAsked runs inRopes twice over 40 turns, then counts the calls of
+// Go of a run of 200, whose count of keys found must be want.
+func ropeKeysAsked(t *testing.T, r *Runtime, want int) int {
+	t.Helper()
 	fn, err := r.GetProp(Obj(r.Global()), r.Intern("inRopes"))
 	if err != nil {
 		t.Fatal(err)
@@ -126,12 +234,10 @@ function inRopes(n) { var s = 0; for (var j = 0; j < n; j++) if (keys[j % 20] in
 	if res := r.RegNativeCall(fn, []Value{Float(200)}, false); res.Err != nil {
 		t.Fatal(res.Err)
 	}
-	if got, err := r.GetProp(Obj(r.Global()), r.Intern("global_res")); err != nil || got.Number() != 130 {
-		t.Fatalf("global_res %v, %v; want 130", got, err)
+	if got, err := r.GetProp(Obj(r.Global()), r.Intern("global_res")); err != nil || got.Number() != float64(want) {
+		t.Fatalf("global_res %v, %v; want %d", got, err, want)
 	}
-	if calls != 0 {
-		t.Errorf("%d calls of Go in 200 turns over %d keys made as ropes, want none", calls, ropes)
-	}
+	return calls
 }
 
 // Four keys of one layout whose addresses put them in one set of hasCache
