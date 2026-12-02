@@ -65,7 +65,7 @@ var microWork = []struct {
 	{"global_destruct", 524288}, {"global_destruct_strict", 524288}, {"global_func_call", 2097152},
 	{"func_call", 2097152}, {"func_closure_call", 2097152}, {"int_arith", 16384},
 	{"float_arith", 8192}, {"map_set_string", 512}, {"map_set_int", 1024},
-	{"set_from_values", 512}, {"map_from_entries", 512}, {"map_insert_int", 1024}, {"map_has_int_sequential", 1024},
+	{"set_from_values", 512}, {"map_from_entries", 512}, {"map_from_entries_duplicates", 512}, {"map_insert_int", 1024}, {"map_has_int_sequential", 1024},
 	{"map_set_bigint", 1024}, {"map_delete", 1024}, {"weak_map_set", 2048},
 	{"weak_map_delete", 1024}, {"weak_map_delete_live", 1024}, {"array_for", 131072}, {"array_for_in", 32768},
 	{"array_for_of", 32768}, {"math_min", 4096}, {"regexp_ascii", 1024},

@@ -511,6 +511,17 @@ func TestMapFromEntriesMicrobenchmark(t *testing.T) {
 	}
 }
 
+func TestMapFromEntriesDuplicatesMicrobenchmark(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\nmap_from_entries_duplicates(4) + ':' + global_res")
+	// The four lookups return the final values 253 through 256, each plus the map size.
+	if err != nil || v.String() != "1024:1034" {
+		t.Fatalf("Map from duplicate entries: got %v, %v", v, err)
+	}
+}
+
 func TestSetFromValuesMicrobenchmark(t *testing.T) {
 	t.Parallel()
 	rt := quickjs.New()

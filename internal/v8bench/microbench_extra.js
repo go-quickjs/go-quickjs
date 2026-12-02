@@ -417,6 +417,20 @@ function map_from_entries(n)
     return n * 256;
 }
 
+/* Each of four keys is overwritten 63 times in the same 256-entry input. */
+function map_from_entries_duplicates(n)
+{
+    var entries = [], sum = 0;
+    for (var i = 0; i < 256; i++)
+        entries.push([i & 3, i + 1]);
+    for (var j = 0; j < n; j++) {
+        var m = new Map(entries);
+        sum += m.size + m.get(j & 3);
+    }
+    global_res = sum;
+    return n * 256;
+}
+
 /* Measure the two loops in map_set_int independently. */
 function map_insert_int(n)
 {
