@@ -198,16 +198,17 @@ func canonicalKey(k Value) Value {
 	return k
 }
 
-// find is where the canonical key's entry is in entries, or -1.
-func (m *jsMap) find(k Value, h uint32) int {
+// find returns the entry index on a hit. On a miss it returns -1 and the
+// empty index slot, which an insertion can use until the table is rebuilt.
+func (m *jsMap) find(k Value, h uint32) (int, uint32) {
 	if len(m.index) == 0 {
-		return -1
+		return -1, 0
 	}
 	mask := uint32(len(m.index) - 1)
 	for i := h & mask; ; i = (i + 1) & mask {
 		s := m.index[i]
 		if s.at == 0 {
-			return -1
+			return -1, i
 		}
 		if s.hash != h {
 			continue
@@ -215,7 +216,7 @@ func (m *jsMap) find(k Value, h uint32) int {
 		j := int(s.at - 1)
 		if sameKey(m.entries[j].key, k) {
 			// A deleted entry's key matches nothing.
-			return j
+			return j, 0
 		}
 	}
 }
@@ -223,7 +224,8 @@ func (m *jsMap) find(k Value, h uint32) int {
 // lookup is find for any key a script passes.
 func (m *jsMap) lookup(k Value) int {
 	k = canonicalKey(k)
-	return m.find(k, keyHash(k))
+	j, _ := m.find(k, keyHash(k))
+	return j
 }
 
 // hashAt is the hash of entry j's key, which is live.
@@ -233,23 +235,28 @@ func (m *jsMap) hashAt(j int) uint32 {
 
 // place gives entry j a slot in the index, which has a free one.
 func (m *jsMap) place(h uint32, j int) {
+	m.index[m.freeSlot(h)] = mapSlot{hash: h, at: int32(j + 1)}
+}
+
+func (m *jsMap) freeSlot(h uint32) uint32 {
 	mask := uint32(len(m.index) - 1)
 	i := h & mask
 	for m.index[i].at != 0 {
 		i = (i + 1) & mask
 	}
-	m.index[i] = mapSlot{hash: h, at: int32(j + 1)}
+	return i
 }
 
 // add appends an entry for a key find did not find, with its hash.
-func (m *jsMap) add(k, v Value, h uint32) {
+func (m *jsMap) add(k, v Value, h, slot uint32) {
 	if 2*(len(m.entries)+1) > len(m.index) {
 		m.rebuild()
+		slot = m.freeSlot(h)
 	}
 	j := len(m.entries)
 	m.seq++
 	m.entries = append(m.entries, mapEntry{key: k, value: v, seq: m.seq})
-	m.place(h, j)
+	m.index[slot] = mapSlot{hash: h, at: int32(j + 1)}
 	m.size++
 }
 
@@ -322,12 +329,13 @@ func (m *jsMap) get(r *Runtime, k Value) (Value, bool) {
 func (m *jsMap) set(r *Runtime, k, v Value) {
 	k = canonicalKey(k)
 	h := keyHash(k)
-	if j := m.find(k, h); j >= 0 {
+	j, slot := m.find(k, h)
+	if j >= 0 {
 		// Re-setting an existing key updates the value and keeps its position.
 		m.entries[j].value = v
 		return
 	}
-	m.add(k, v, h)
+	m.add(k, v, h, slot)
 }
 
 func (m *jsMap) delete(k Value) bool {
