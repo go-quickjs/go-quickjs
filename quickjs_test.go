@@ -1472,6 +1472,11 @@ func TestSpreadArguments(t *testing.T) {
 		{`function f(...a) { return a.join(","); } f(...[1,2], 3, ...[4])`, "1,2,3,4"},
 		{`[...[1,2],3].join(",")`, "1,2,3"},
 		{`[..."abc"].join("-")`, "a-b-c"},
+		// A spread snapshots the arguments before entering the callee.
+		{`const a = [1,2]; function f() { a[0] = 9; return arguments[0] } f(...a)`, "1"},
+		{`const a = [1,2]; a[Symbol.iterator] = function*() { yield 7 };
+			((...xs) => xs.join(","))(...a)`, "7"},
+		{`const a = [,2]; Array.prototype[0] = 8; ((x,y) => x+y)(...a)`, "10"},
 		// A spread call on a method still binds `this`.
 		{`const o = {n: 2, f(a) { return this.n * a; }}; o.f(...[3])`, "6"},
 		{`new (class { constructor(...a) { this.n = a.length; } })(1,2).n`, "2"},

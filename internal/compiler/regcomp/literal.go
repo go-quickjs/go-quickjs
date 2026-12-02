@@ -370,10 +370,19 @@ func (g *gen) spreadCall(n *ast.Call, dst int) int {
 		}
 		g.nullishJump(w, g.chain.nullish)
 	}
-	g.spreadArray(n.Args, w+2)
+	var flags uint8
+	if len(n.Args) == 1 {
+		if spread, ok := n.Args[0].(*ast.Spread); ok {
+			g.into(spread.Arg, w+2)
+			flags = bytecode.RCallSpreadIterable
+		}
+	}
+	if flags == 0 {
+		g.spreadArray(n.Args, w+2)
+	}
 	d := g.dest(dst)
 	g.at(n.TracePos())
-	g.emit(bytecode.MakeR(bytecode.RCallSpread, 0, r16(w), r16(d), 0))
+	g.emit(bytecode.MakeR(bytecode.RCallSpread, flags, r16(w), r16(d), 0))
 	return d
 }
 

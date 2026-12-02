@@ -43,6 +43,9 @@ type ROp uint8
 // (RAdd).
 const RAddAppend uint8 = 1
 
+// RCallSpreadIterable marks a single spread argument in R[A+2].
+const RCallSpreadIterable uint8 = 1
+
 // RAppendPrefix puts the prefix in R[B] before the owned binding in R[A].
 const RAppendPrefix uint8 = 1
 
@@ -497,6 +500,7 @@ const (
 	// what iterating R[B] gives (array_spread); RCallSpread calls R[A]
 	// with this R[A+1] and the elements of array R[A+2] as its arguments,
 	// or constructs it where C is 1, into R[B] (call_spread, new_spread).
+	// With X = RCallSpreadIterable, R[A+2] is the iterable itself.
 	RArrayPush
 	RArraySpread
 	RCallSpread

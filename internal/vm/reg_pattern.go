@@ -241,9 +241,20 @@ func (r *Runtime) regArraySpread(f *frame, rc *regCode, pc int, w bytecode.RInst
 // regCallSpread is call_spread.
 func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	base := int(w.A())
-	callee, args := regs[base], regs[base+2]
+	callee, this, args := regs[base], regs[base+1], regs[base+2]
 	var callArgs []Value
-	if args.IsObject() {
+	if w.X() == bytecode.RCallSpreadIterable {
+		if elems, ok := r.plainDenseElems(args); ok && r.meter == nil {
+			// The callee can mutate the source array while using its arguments.
+			callArgs = slices.Clone(elems)
+		} else {
+			list := r.newArrayFrom(nil)
+			if err := r.spreadInto(list, args); err != nil {
+				return err
+			}
+			callArgs = list.elemsOf()
+		}
+	} else if args.IsObject() {
 		callArgs = args.Object().elemsOf()
 	}
 	var v Value
@@ -251,7 +262,7 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 	if w.C() == 1 {
 		v, err = r.construct(callee, callArgs)
 	} else {
-		v, err = r.call(callee, regs[base+1], callArgs)
+		v, err = r.call(callee, this, callArgs)
 	}
 	if err != nil {
 		return err
