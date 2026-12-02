@@ -1520,6 +1520,18 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 			return Undefined, rt.throwTypeError(
 				"a BigInt typed array and a Number one cannot stand in for each other")
 		}
+		if t.kind == nt.kind && t.buffer != nt.buffer && end > start {
+			src, dst := t.storage(), nt.storage()
+			// Separate engine-owned buffers cannot alias. Copying the bytes
+			// preserves the representation of same-kind elements, including NaNs.
+			if !src.shared && !dst.shared && !src.external && !dst.external && src.host == nil && dst.host == nil {
+				size := t.info().size
+				first := t.byteOffset + start*size
+				n := min(end-start, nt.count()) * size
+				copy(dst.bytes[nt.byteOffset:nt.byteOffset+n], src.bytes[first:first+n])
+				return res, nil
+			}
+		}
 		for i := 0; i < end-start && i < nt.count(); i++ {
 			if err := rt.setElem(nt, i, t.getElem(start+i)); err != nil {
 				return Undefined, err

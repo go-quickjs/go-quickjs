@@ -881,6 +881,16 @@ func TestBase64Decoding(t *testing.T) {
 func TestTypedArraySliceSpecies(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ src, want string }{
+		// The source and the species result can each start inside a buffer.
+		// Even a signaling NaN retains its exact bits in a same-kind copy.
+		{`var bits = new Uint32Array([0, 0, 0x7f812345, 0x80000000])
+          var source = new Float32Array(bits.buffer, 4)
+          var dest = new Uint32Array([7, 8, 9, 10])
+          source.constructor = {[Symbol.species]: function(n) {
+            return new Float32Array(dest.buffer, 4, n)
+          }}
+          source.slice(1, 3)
+          Array.from(dest, x => x.toString(16)).join(",")`, "7,7f812345,80000000,a"},
 		// Nothing to copy, so the source is never looked at again.
 		{`var sample, other, counter = 0
 		  var ctor = {[Symbol.species]: function (count) {
