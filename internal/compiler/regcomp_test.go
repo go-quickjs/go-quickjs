@@ -68,7 +68,7 @@ func TestRegisterBackendCode(t *testing.T) {
 		function initLoop(n) { var i, a; for (i = 0; i < n; i++) a = i; return a }
 		function initRead() { var a, b = a; a = 1; return b }
 		function initCaptured() { var a = 1; return () => a }
-		function initOwned(n) { var a = n * 3n; a = a * 2n; return a }
+		function initOwned(n) { var a = n * 3n; a = a * 2n; return a > 0n }
 		function initSwitch(p) { var a; switch (p) { case 1: a = 2; break; case 2: return a } return a }`)
 	want := map[string]string{
 		"fib": `

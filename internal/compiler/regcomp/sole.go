@@ -1,10 +1,6 @@
 package regcomp
 
-import (
-	"slices"
-
-	"github.com/go-quickjs/go-quickjs/internal/bytecode"
-)
+import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 
 // The locals that hold their values alone: the interpreter and the JIT
 // give back a BigInt such a local held when it is assigned the next result
@@ -52,8 +48,7 @@ func (g *gen) soleLocals() uint64 {
 			cand &^= 1 << uint(k)
 		}
 	}
-	var labels []bool
-	for pc, w := range g.code {
+	for _, w := range g.code {
 		reads, _, known := regRoles(w)
 		if !known {
 			for r := range of {
@@ -78,18 +73,6 @@ func (g *gen) soleLocals() uint64 {
 			// append's, whose string is its binding's; str_freeze's,
 			// which leaves the value where it is.
 			continue
-		case bytecode.RRet:
-			// The value the instruction before made, returned, as the
-			// stack form's return of it took it from the stack: the frame
-			// ends, and nothing is assigned the binding again.
-			if labels == nil {
-				labels = g.labels()
-			}
-			if pc > 0 && !labels[pc] {
-				if _, writes, ok := regRoles(g.code[pc-1]); ok && slices.Contains(writes, int(w.A())) {
-					continue
-				}
-			}
 		}
 		for _, r := range reads {
 			escape(r)

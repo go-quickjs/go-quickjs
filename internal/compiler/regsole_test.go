@@ -6,14 +6,9 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
-// TestRegSoleLocals pins which operators are marked RArithOwnA, a
-// binding's old BigInt given back as the operator's result replaces it:
-// those whose binding holds its values alone, read only as an operand. An
-// append to another binding -- a string built of the BigInts' digits --,
-// the str_freeze before a read of it, the int32 forms (x + y) | 0, and a
-// return of the value the instruction before stored, as the stack form's
-// return took it, leave the bindings alone; a return of a binding read
-// later, a copy and a call's argument do not.
+// TestRegSoleLocals checks which arithmetic results stay private to a
+// binding. Returning the binding publishes its value even when the
+// instruction immediately before the return wrote it.
 func TestRegSoleLocals(t *testing.T) {
 	fns := regFunctions(t, `
 		function digits(n) {
@@ -47,7 +42,7 @@ func TestRegSoleLocals(t *testing.T) {
 		name string
 		want int
 	}{
-		{"digits", 3}, {"int32s", 1}, {"returned", 2}, {"readLater", 0}, {"copied", 0}, {"called", 0},
+		{"digits", 3}, {"int32s", 1}, {"returned", 0}, {"readLater", 0}, {"copied", 0}, {"called", 0},
 	} {
 		if got := owned(c.name); got != c.want {
 			t.Errorf("%s: %d operators RArithOwnA, want %d:\n%s", c.name, got, c.want, fns[c.name].RegCode())
