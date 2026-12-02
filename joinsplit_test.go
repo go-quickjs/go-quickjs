@@ -9,6 +9,18 @@ import "testing"
 func TestJoinAndSplit(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ src, want string }{
+		{`var a = ["", "a", "bc", "def", "ghij", "klmno", "", "p"]
+		  a.join("-") + "/" + "prefix".concat(...a)`, "-a-bc-def-ghij-klmno--p/prefixabcdefghijklmnop"},
+		{`var a = Array.from({length: 50}, (_, i) => "x" + i)
+		  var s = a.join(":"), c = "".concat(...a)
+		  a[0] = "changed";
+		  [s.length, c.length, s.slice(-7), c.slice(0,4)].join("|")`, "189|140|x48:x49|x0x1"},
+		{`var a = ["a","b","c"]
+		  var sep = { toString() { a.pop(); return "-" } }
+		  a.join(sep)`, "a-b-"},
+		{`var a = ["a", "b", "c"]
+		  a[1] = { toString() { a[2] = "new"; return "B" } }
+		  a.join("")`, "aBnew"},
 		{`var r = []
 		  r.push(["\uD83D", "\uDE00"].join("") === "😀", ["\uD83D", "\uDE00"].join() === "\uD83D,\uDE00",
 		    ["a\uD83D", "b"].join("\uDE00") === "a😀b", ["x", "y"].join("😀") === "x😀y",

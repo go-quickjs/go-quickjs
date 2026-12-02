@@ -425,6 +425,11 @@ func (r *Runtime) initStringBuiltins() {
 		if len(args) == 0 {
 			return Str(s), nil
 		}
+		if len(args) >= 8 && rt.meter == nil && s.ascii && s.left == nil {
+			if out := joinASCII(s.s, args, ""); out != nil {
+				return Str(out), nil
+			}
+		}
 		// The arguments are converted in order, a length past a string's
 		// refused where it is reached. A short result is written once,
 		// into its own allocation, as Concat writes one of two parts:

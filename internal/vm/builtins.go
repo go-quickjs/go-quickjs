@@ -1441,6 +1441,14 @@ func (r *Runtime) initArrayBuiltins() {
 			return Str(NewString("")), nil
 		}
 		defer rt.joinDone()
+		if a.o.class == ClassArray && rt.meter == nil && sep.ascii && sep.left == nil && a.n < int64(rt.interruptCounter) {
+			if elems := a.o.elemsOf(); int64(len(elems)) == a.n {
+				if s := joinASCII("", elems, sep.s); s != nil {
+					rt.interruptCounter -= int(a.n)
+					return Str(s), nil
+				}
+			}
+		}
 		// The pieces are joined rather than merely appended: two elements can
 		// end and begin with the halves of one character.
 		sb := rt.newParts()
