@@ -169,6 +169,9 @@ func TestOwnedAppends(t *testing.T) {
 		{`function f(g) { var out; out += g(1); return out }`, 0, 0},
 		{`function f(g) { var out = g(); out += g(1); return out }`, 0, 0},
 		{`function f(out, g) { out += g(1); return out }`, 0, 0},
+		{`function f(out, g) { out = ""; out += g(); return out }`, 1, 1},
+		{`function f(out) { out = ""; out += "x"; return arguments[0] }`, 0, 0},
+		{`function f(out) { out = ""; out += "x"; return () => out }`, 0, 0},
 		// A read compiled first.
 		{`function f(g) { var out = ""; var r = out; out += g(1); return out }`, 0, 0},
 		// The value used.
@@ -200,6 +203,22 @@ func TestOwnedAppends(t *testing.T) {
 	// Code for a debugger, which reads any binding, has none.
 	if s, n := marked(compileStrict(t, `function f() { var s = ""; const add = x => { s += x }; return s }`, Options{Debug: true})); s != 0 || n != 0 {
 		t.Errorf("code for a debugger: %d marked stores, %d str_freezes", s, n)
+	}
+}
+
+func TestParameterAppendWithNodeQuirks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		src  string
+		want int
+	}{
+		{`function f(s) { s = ""; s += "x"; return s }`, 0},
+		{`function f(s) { "use strict"; s = ""; s += "x"; return s }`, 1},
+	} {
+		n, _ := appended(compileStrict(t, tc.src, Options{NodeQuirks: true}))
+		if n != tc.want {
+			t.Errorf("%s: got %d appends, want %d", tc.src, n, tc.want)
+		}
 	}
 }
 

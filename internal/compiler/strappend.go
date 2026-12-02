@@ -238,8 +238,22 @@ func (c *compiler) localAppend(e ast.Expr) ast.Expr {
 		return nil
 	}
 	l, ok := c.resolveLocal(id.Name)
-	if !ok || !l.stringy || !l.initialized || l.kind != bindVar && l.kind != bindLet || l.copied || l.paramScoped ||
-		l.read && !l.appended || c.evalInside() || c.mentionedInside(id.Name) {
+	if !ok || !l.stringy || !l.initialized || l.copied || l.paramScoped || l.read && !l.appended {
+		return nil
+	}
+	switch l.kind {
+	case bindVar, bindLet:
+	case bindParam:
+		// A plain parameter can be private to the frame too. arguments
+		// may alias it, and a sloppy function's f.arguments can read
+		// it from another activation under Node's quirks.
+		if !c.fn.HasSimpleParams || c.fn.UsesArguments || c.opts.NodeQuirks && !c.fn.Strict {
+			return nil
+		}
+	default:
+		return nil
+	}
+	if c.evalInside() || c.mentionedInside(id.Name) {
 		return nil
 	}
 	w := &argumentsScanner{seekName: id.Name}

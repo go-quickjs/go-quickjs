@@ -85,3 +85,36 @@ func TestStringAssignedSum(t *testing.T) {
 		}
 	}
 }
+
+func TestParameterAppendSnapshots(t *testing.T) {
+	t.Parallel()
+	const source = `
+		function build(s, read) {
+			s = "a".repeat(70)
+			for (let i = 0; i < 20; i++) s += "x"
+			const saved = read()
+			s += "!"
+			return saved
+		}
+		function mapped(s) {
+			s = "a".repeat(70)
+			for (let i = 0; i < 20; i++) s += "x"
+			const saved = arguments[0]
+			s += (arguments[0] = "other", "!")
+			return saved === prefix && arguments[0] === prefix + "!"
+		}
+		const prefix = "a".repeat(70) + "x".repeat(20)
+		mapped("") && build("", () => build.arguments[0]) === prefix
+	`
+	for _, opts := range [][]quickjs.Option{
+		{quickjs.WithNodeQuirks()},
+		{quickjs.WithNodeQuirks(), quickjs.WithJIT()},
+	} {
+		rt := quickjs.New(opts...)
+		v, err := rt.Eval(source)
+		rt.Close()
+		if err != nil || !v.Bool() {
+			t.Fatalf("parameter snapshot: got %v, %v", v, err)
+		}
+	}
+}
