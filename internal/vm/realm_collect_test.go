@@ -457,7 +457,7 @@ func TestShapeBudgetRealms(t *testing.T) {
 	}
 	// What is left is the tree's own roots and a chunk of budgets' realms,
 	// which the tree holds until the next (liveShapes).
-	if n := liveShapes(r); n > 2*budgetSlots*8 {
+	if n := liveShapes(r); n > sweepSlack {
 		t.Errorf("%d shapes left of %d realms'", n, realms)
 	}
 }

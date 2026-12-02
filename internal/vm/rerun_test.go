@@ -63,7 +63,7 @@ func liveShapesAfter(t *testing.T, r *Runtime, n int, run func(i int) error) int
 // a shared layout. Whether the host runs it as a Program, whose literals'
 // roots are kept, or otherwise, whose shapes go with each run.
 func TestShapeReruns(t *testing.T) {
-	testShapeReruns(t, 2*budgetSlots, func() *Runtime { return newTestRuntime(t, Config{}) })
+	testShapeReruns(t, sweepSlack, func() *Runtime { return newTestRuntime(t, Config{}) })
 }
 
 // testShapeReruns is TestShapeReruns for runtimes newRuntime makes, the tree
@@ -123,7 +123,7 @@ func TestShapeRerunsAlternating(t *testing.T) {
 			first := liveShapesAfter(t, r, 200*len(fns), run)
 			second := liveShapesAfter(t, r, 800*len(fns), run)
 			t.Logf("after 200 and 1000 rounds: %d, %d shapes", first, second)
-			if second > first+4*budgetSlots {
+			if second > first+sweepSlack {
 				t.Errorf("after 200 and 1000 rounds the tree holds %d and %d shapes; want it flat", first, second)
 			}
 		})
@@ -143,7 +143,7 @@ func TestShapeFreshCodeRuns(t *testing.T) {
 	first := liveShapesAfter(t, r, 200, run)
 	second := liveShapesAfter(t, r, 1800, run)
 	t.Logf("after 200 and 2000 runs: %d, %d shapes", first, second)
-	if second > first+2*budgetSlots {
+	if second > first+sweepSlack {
 		t.Errorf("after 200 and 2000 runs the tree holds %d and %d shapes; want it flat", first, second)
 	}
 }
@@ -341,7 +341,7 @@ func TestProgramRerunsLetGo(t *testing.T) {
 		if n := realmsAlive(r, refs); n != 0 {
 			t.Fatalf("%d realms alive", n)
 		}
-		if n := liveShapes(r); n > 2*budgetSlots*8 {
+		if n := liveShapes(r); n > sweepSlack {
 			t.Errorf("%d shapes left of %d realms'", n, realms)
 		}
 	})
@@ -396,7 +396,7 @@ func TestProgramRerunsMakingUpKeys(t *testing.T) {
 			lets++
 		}
 	}
-	t.Logf("roots made %d times; %d shapes of the last; count %d", lets, kept.budget.b.n.Load(), r.shapes.count)
+	t.Logf("roots made %d times; %d shapes of the last; count %d", lets, kept.budget.n, r.shapes.count)
 	if lets < 2 {
 		t.Errorf("roots made %d times; the program's were not let go", lets)
 	}
@@ -408,34 +408,52 @@ func TestProgramRerunsMakingUpKeys(t *testing.T) {
 	}
 }
 
-// A shape takes its budget from its parent, which is what a literal's root
-// took at its first child: nothing it costs grows with its depth. Asked of
-// the root, the shapes of an object of a thousand properties had walked half
-// a million parents, and each new shape of any kind paid for its own.
+// A shape takes its budget from its parent: nothing it costs grows with its
+// depth. Asked of the root, the shapes of an object of a thousand properties
+// had walked half a million parents, and each new shape of any kind paid
+// for its own. A literal of a thousand keys grows from a root of its site's
+// own (siteRoot), which has no budget -- the tree's sweeps count its shapes,
+// where a budget of the root's had counted them to give them back with it --
+// and an object given a thousand keys one at a time from {} grows from the
+// realm's root for {}, whose budget bounds what the realm's literals' roots
+// grow (literalShapes).
 func TestShapeChargedFromItsParent(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	var b strings.Builder
-	b.WriteString("var o = {")
-	for i := range 1000 {
-		fmt.Fprintf(&b, "k%d: %d,", i, i)
-	}
-	b.WriteString("}; o")
-	v, err := r.Run(compileForTest(t, b.String()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := v.Object().shape
-	if s == nil || s.unique || s.n != 1000 {
-		t.Fatalf("no shared layout of a thousand keys: %+v", s)
-	}
-	root := s.root()
-	if root.budget == nil {
-		t.Fatal("the literal's root has no budget")
-	}
-	for c := s; c != root; c = c.parent {
-		if c.budget != root.budget {
-			t.Fatalf("the shape of %d keys has not its root's budget", c.n)
-		}
+	for _, c := range []struct {
+		name   string
+		budget bool
+		key    func(b *strings.Builder, i int)
+		start  string
+		end    string
+	}{
+		{"literal", false, func(b *strings.Builder, i int) { fmt.Fprintf(b, "k%d: %d,", i, i) }, "var o = {", "}; o"},
+		{"additions", true, func(b *strings.Builder, i int) { fmt.Fprintf(b, "o.k%d = %d;", i, i) }, "var o = {};", "o"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newTestRuntime(t, Config{})
+			var b strings.Builder
+			b.WriteString(c.start)
+			for i := range 1000 {
+				c.key(&b, i)
+			}
+			b.WriteString(c.end)
+			v, err := r.Run(compileForTest(t, b.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := v.Object().shape
+			if s == nil || s.unique || s.n != 1000 {
+				t.Fatalf("no shared layout of a thousand keys: %+v", s)
+			}
+			root := s.root()
+			if (root.budget != nil) != c.budget {
+				t.Fatalf("the root has a budget %v, want %v", root.budget != nil, c.budget)
+			}
+			for sh := s; sh != root; sh = sh.parent {
+				if sh.budget != root.budget {
+					t.Fatalf("the shape of %d keys has not its root's budget", sh.n)
+				}
+			}
+		})
 	}
 }

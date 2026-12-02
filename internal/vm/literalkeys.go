@@ -76,9 +76,9 @@ const emptyLiteralRoom = 4
 type literalRoots struct {
 	// byKeys is by the hash of the keys (RegCode.ObjKeysHash).
 	byKeys map[uint64]*shape
-	// budget is the slot of a budget of its own, which all the roots hold
-	// (chargeChild).
-	budget *budgetSlot
+	// budget is how many shapes have grown from the roots, which all hold
+	// it (chargeChild).
+	budget *shapeBudget
 }
 
 // keysOf is the hash of the keys of rc's object literal at pc, a
@@ -274,11 +274,9 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 		side.programs = ps
 	}
 	l := ps.roots
-	if l == nil || l.budget.b.n.Load() >= literalShapes {
+	if l == nil || l.budget.n >= literalShapes {
 		p.flags |= objProtoMet
-		t.chunk = nil
-		l = &literalRoots{byKeys: map[uint64]*shape{}, budget: budgetSlotOf[struct{}](t)}
-		t.chunk = nil // The chunk is the realm's roots' alone.
+		l = &literalRoots{byKeys: map[uint64]*shape{}, budget: &shapeBudget{}}
 		ps.roots = l
 	}
 	root := l.byKeys[keys]
@@ -286,7 +284,7 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 		if !takeShape[struct{}](t, nil) {
 			return nil
 		}
-		l.budget.b.n.Add(1)
+		l.budget.n++
 		root = &shape{tree: t, proto: p, budget: l.budget}
 		if keys == noKeysHash {
 			root.rootClass, root.slack = emptyRootClass, emptyLiteralRoom

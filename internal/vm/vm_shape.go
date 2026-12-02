@@ -2,7 +2,6 @@ package vm
 
 import (
 	"slices"
-	"sync/atomic"
 	"unsafe"
 	"weak"
 )
@@ -75,9 +74,10 @@ type shape struct {
 	// more is the transitions out of the shape past the first (next), by
 	// their edges' words (shapeEdge.word).
 	more map[uint64]*shape
-	// budget is, on the layout of an object that is another's prototype,
-	// the budget of the shapes made with it (protoRoots).
-	budget *budgetSlot
+	// budget is, on a root of a realm's literals or a program's and on the
+	// shapes grown from it, how many shapes have grown from such roots
+	// (shapeBudget).
+	budget *shapeBudget
 	// side is what few layouts have, nil on the rest (shapeSide).
 	side   *shapeSide
 	keys   []propKey
@@ -336,8 +336,8 @@ type shapeTree struct {
 	// count bounds the tree: past maxShapes, an object that would have
 	// needed a new shape is given a unique one instead, so that a program
 	// making objects with keys of its own invention cannot grow the tree
-	// without end. The shapes of a prototype since collected are taken
-	// back from it, from freed, once it is spent (shapeBudget).
+	// without end. A sweep counts the shapes anew, those no object, cache
+	// or code holds collected (sweepShapes).
 	count int
 	// building says the runtime is making a realm: what is made then is one
 	// of a kind, and gets a unique shape.
@@ -360,14 +360,15 @@ type shapeTree struct {
 	keyed *Object
 	// The room of the realm's has, which was the tree's.
 	_ uintptr
-	// freed is how many shapes the cleanups of collected prototypes have
-	// given back since count last took them (reclaimShapes), made with the
-	// first prototype's budget; chunk is the budget prototypes are given
-	// slots of, chunkUsed of its slots given (budgetSlotOf).
-	freed     *atomic.Int64
-	chunk     *budgetChunk
-	chunkUsed int
-	// settled is how much of count is of shapes a budget counts, or the
+	// swept is a weak pointer to what the last sweep dropped, which a
+	// collection since has cleared (shapeRoom); the zero pointer before
+	// the first.
+	swept weak.Pointer[sweepMark]
+	// The room of the budgets' chunk and the slots of it given, which were
+	// the tree's, so that no field the interpreter reads moves.
+	_ uintptr
+	_ int
+	// settled is how much of count is of shapes grown or kept, or the
 	// tree's for good (settleSites): what count is past it is the literals'
 	// roots made since it last was, which are not kept in the count.
 	settled int
@@ -379,6 +380,18 @@ type shapeTree struct {
 	// Native code reads a global's binding at its position while the count
 	// is what it was compiled with (abi.Context's GlobalEpoch).
 	globalEpoch uint64
+	// weakEdges is the transitions a sweep made weak (sweepShapes): the
+	// shape each leads to, by the shape it leaves and its edge, until a
+	// child of that shape by that edge is asked for again (weakChild).
+	weakEdges map[shapeEdgeKey]weak.Pointer[shape]
+	// rootsAt is the roots the tree was told of (noteRoot), for its sweeps
+	// to walk from, held weakly; rootsRoom is how many it holds before the
+	// collected among them are dropped.
+	rootsAt   []weak.Pointer[shape]
+	rootsRoom int
+	// sweeps is how many sweeps the tree has had, and sweepAt the count
+	// the next is due at (shapeRoom).
+	sweeps, sweepAt int
 }
 
 const (
@@ -402,6 +415,11 @@ const (
 	maxRootFanout = 1536
 	// maxShapes is the most shapes a tree holds.
 	maxShapes = 1 << 16
+	// firstSweep is the count a tree's first sweep is due at
+	// (sweepShapes): three quarters of its cap, so that what the sweep
+	// made weak has been through a collection by the time the count
+	// reaches the cap.
+	firstSweep = maxShapes / 4 * 3
 	// fastPropertiesSoftLimit is how many properties a keyed store adds
 	// to an object beyond its layout's room before the object is a
 	// dictionary, V8's fast_properties_soft_limit (Map's
@@ -704,11 +722,11 @@ func (s *shape) orRoot(c Class, p *Object) *shape {
 // different properties, and a root of their own saves each of them a search
 // among the others' transitions out of their class's root. What a literal
 // whose keys are known, and {}, start from is had before it asks, its cache
-// then holding the realm's root for them (literalkeys.go). It is nil once the
-// tree is full, while the realm is being made, and for a prototype other than
-// the one the literal's objects have had, proto (orRoot). A root is counted
-// only until the code stops running (settleSites), and the shapes grown from
-// it against a budget of its own (chargeChild).
+// then holding the realm's root for them (literalkeys.go). It is nil while the
+// realm is being made, for a prototype other than the one the literal's
+// objects have had, proto (orRoot), and while the tree is full, which the
+// site asks again at its next run. A root is counted only until the code
+// stops running (settleSites).
 func (t *shapeTree) siteRoot(c *propCache, proto *Object) *shape {
 	if s := c.shape; s != noShape {
 		if s != nil && s.proto != proto {
@@ -716,8 +734,16 @@ func (t *shapeTree) siteRoot(c *propCache, proto *Object) *shape {
 		}
 		return s
 	}
+	if t.count >= maxShapes {
+		// None for now, and the cache stays as it was, so that the site
+		// asks again as it next runs, once a sweep has made room
+		// (shapeRoom, which the next shape made asks): kept, the none had
+		// had its objects grow from their class's root for as long as its
+		// code lived.
+		return nil
+	}
 	var s *shape
-	if !t.building && t.count < maxShapes {
+	if !t.building {
 		s = &shape{tree: t, proto: proto}
 		t.count++
 	}
@@ -741,7 +767,8 @@ func (t *shapeTree) ctorRoot(fd *funcData, proto *Object) *shape {
 	if t.building || t.count >= maxShapes || proto.flags&objProtoMet == 0 && fd.closure != nil && fd.closure.freshProtos {
 		// None, and the object is made of its class's root, or, on a
 		// prototype no object has had, of a class a factory makes, with the
-		// prototype in its table (newOrdinary).
+		// prototype in its table (newOrdinary). A full tree has room again
+		// once the next shape made has swept it (shapeRoom).
 		return nil
 	}
 	s := &shape{tree: t, proto: proto, rootClass: ctorRootClass}
@@ -858,10 +885,12 @@ func newLooseShape(proto *Object, keys []propKey) *shape {
 }
 
 // extendKeys is s's keys with k after them, for a child of s: in s's array
-// if it is s's first (next), or in a copy.
+// if it is s's first (next), or in a copy -- as it is for a shape whose
+// first transition a sweep made weak, whose shape may hold the room past
+// s's keys still (lentKey).
 func (s *shape) extendKeys(k propKey) []propKey {
 	keys := s.keys[:s.n:s.n]
-	if s.next == nil && !s.unique {
+	if s.next == nil && s.nextKey != lentKey && !s.unique {
 		keys = s.keys[:s.n]
 	}
 	return append(keys, k)
@@ -903,13 +932,24 @@ func (s *shape) child(e shapeEdge) *shape {
 		}
 	}
 	t := s.tree
-	if s.n >= maxShapeDepth || t.count >= maxShapes && !reclaimShapes[struct{}](t) ||
+	if len(t.weakEdges) != 0 {
+		if c := weakChild[struct{}](s, e); c != nil {
+			return c
+		}
+	}
+	if s.n >= maxShapeDepth || t.count >= t.sweepAt && !shapeRoom[struct{}](t) ||
 		len(s.more) >= maxShapeFanout && (s.parent != nil || len(s.more) >= maxRootFanout) {
 		return nil
 	}
+	if s.next == nil && s.parent == nil && !s.unique {
+		// A root's first transition, or its first since a sweep: the
+		// sweeps walk from it.
+		noteRoot[struct{}](t, s)
+	}
 	// A constructor's root may have a first transition that is no child of
-	// its own (ctorChild), but has no keys to extend.
-	inPlace := s.next == nil
+	// its own (ctorChild), but has no keys to extend. One whose first
+	// transition a sweep made weak may have lent its keys' room.
+	inPlace := s.next == nil && s.nextKey != lentKey
 	c := &shape{tree: t, parent: s, proto: s.proto, key: e.key, flags: e.flags, n: s.n + 1, keys: s.extendKeys(propKey(e))}
 	if inPlace && s.index != nil {
 		// Its keys extend s's in place, and its index s's, as V8's maps

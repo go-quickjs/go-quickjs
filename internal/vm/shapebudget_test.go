@@ -1,43 +1,43 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
-	"time"
+	"weak"
 )
 
-// liveShapes is how many shapes r's tree holds, the cleanups of its
-// collected prototypes run first: what its count is once it takes back what
-// they freed (reclaimShapes).
+// liveShapes is how many shapes r's tree holds that something but the tree
+// holds: a sweep makes its transitions weak, a collection takes what nothing
+// else holds, and a sweep again counts what is left (sweepShapes).
 func liveShapes(r *Runtime) int {
 	t := r.shapes
 	// The runtime's caches of megamorphic sites hold a bounded number of
 	// shapes, as many as their entries, which hashes of their addresses
 	// pick: made again when next needed.
 	r.shared, r.deep, r.has = nil, nil, nil
-	// The chunk of budgets being given out is the tree's, which holds it.
-	t.chunk = nil
-	freed := int64(-1)
-	for i := 0; i < 100; i++ {
+	for range 2 {
 		runtime.GC()
-		if t.freed == nil {
-			break
-		}
-		// The cleanups run on a goroutine of their own, after the cycle.
-		time.Sleep(time.Millisecond)
-		if n := t.freed.Load(); n == freed && i > 3 {
-			break
-		} else {
-			freed = n
-		}
+		sweepShapes[struct{}](t)
 	}
-	reclaimShapes[struct{}](t)
 	return t.count
 }
 
+// fillTreeForTest has r's tree full, unswept until the test ends: no
+// collection frees what a sweep would find.
+func fillTreeForTest(t testing.TB, r *Runtime) {
+	mark := new(sweepMark)
+	r.shapes.count, r.shapes.settled, r.shapes.swept = maxShapes, maxShapes, weak.Make(mark)
+	t.Cleanup(func() { runtime.KeepAlive(mark) })
+}
+
+// sweepSlack is how many shapes more than its first a tree swept exactly
+// may hold as a program runs on: what the run under way holds.
+const sweepSlack = 8
+
 // Objects made on prototypes made and dropped, or alternating between
 // prototypes, leave the tree no bigger than they found it: a prototype's
-// shapes are given back to the budget once it is collected, the first
+// shapes are out of the count at the sweep after it is collected, the first
 // ordinary object made on a prototype joins no tree, and a constructor
 // meeting a prototype it has met before grows its objects from the root it
 // did then.
@@ -64,10 +64,10 @@ func TestShapeBudgetChurn(t *testing.T) {
 		var last
 	`
 	// want is the shapes the tree holds after the pattern's 20,000
-	// iterations, and after 20,000 more: its own few, the realm's, those of
-	// the first prototypes it made and the first literals, whose budgets
-	// share a chunk with prototypes that live (budgetChunk), and those of
-	// the objects whose prototype is in their table, the first made on each
+	// iterations, and after 20,000 more, those that live counted exactly
+	// (liveShapes): its own few, the realm's, those of what the setup made
+	// and the last iteration's objects, and those of the objects whose
+	// prototype is in their table, the first made on each
 	// prototype (polyproto.go) -- which, past the first, are all a class
 	// made by a factory makes. No literal's root is among them (settleSites)
 	// but the realm's for a literal's keys and for {}, and the shapes grown
@@ -78,17 +78,17 @@ func TestShapeBudgetChurn(t *testing.T) {
 		name, body string
 		want       int
 	}{
-		{"Object.create", `var p = Object.create({x: i}); p.y = 1`, 18},
-		{"Object.create twice", `var q = {x: i}, p = Object.create(q), p2 = Object.create(q); p.y = 1; p2.y = 2`, 72},
-		{"__proto__ literal", `var o = {__proto__: {z: i}, w: 1}`, 19},
-		{"setPrototypeOf", `var o = Object.setPrototypeOf({}, {k: i}); o.v = 1`, 19},
-		{"scope chain", `var a = frame(scope, i); var b = frame(a, i)`, 20},
-		{"Reflect.construct alternating", `var o = Reflect.construct(F, [], i & 1 ? G : H)`, 24},
-		{"prototype reassigned", `R.prototype = i & 1 ? P1 : P2; var o = new R()`, 20},
-		{"Babel _createSuper", `var o = i & 1 ? Reflect.construct(A, [i], B) : new A(i)`, 22},
-		{"subclasses alternating", `var o = i & 1 ? new Sub1() : new Sub2()`, 21},
-		{"class factory", `var K = class { constructor() { this.q = i; this.t = 1 } }; var o = new K()`, 20},
-		{"subclass churn", `var D = class extends Base { constructor() { super(); this.d = i } }; var o = new D()`, 20},
+		{"Object.create", `var p = Object.create({x: i}); p.y = 1`, 17},
+		{"Object.create twice", `var q = {x: i}, p = Object.create(q), p2 = Object.create(q); p.y = 1; p2.y = 2`, 25},
+		{"__proto__ literal", `var o = {__proto__: {z: i}, w: 1}`, 18},
+		{"setPrototypeOf", `var o = Object.setPrototypeOf({}, {k: i}); o.v = 1`, 17},
+		{"scope chain", `var a = frame(scope, i); var b = frame(a, i)`, 17},
+		{"Reflect.construct alternating", `var o = Reflect.construct(F, [], i & 1 ? G : H)`, 21},
+		{"prototype reassigned", `R.prototype = i & 1 ? P1 : P2; var o = new R()`, 18},
+		{"Babel _createSuper", `var o = i & 1 ? Reflect.construct(A, [i], B) : new A(i)`, 21},
+		{"subclasses alternating", `var o = i & 1 ? new Sub1() : new Sub2()`, 20},
+		{"class factory", `var K = class { constructor() { this.q = i; this.t = 1 } }; var o = new K()`, 19},
+		{"subclass churn", `var D = class extends Base { constructor() { super(); this.d = i } }; var o = new D()`, 18},
 	}
 	for _, p := range patterns {
 		t.Run(p.name, func(t *testing.T) {
@@ -121,10 +121,9 @@ func TestShapeBudgetAfterChurn(t *testing.T) {
 		for (var i = 0; i < 65536; i++) { var q = {x: i}, p = Object.create(q), p2 = Object.create(q); p.y = 1; p.z = 2 }`)); err != nil {
 		t.Fatal(err)
 	}
-	// Its own few, and what the last chunk of budgets holds, of up to
-	// budgetSlots prototypes, as many as 65536 leaves in it.
-	if got := liveShapes(r); got > budgetSlots+8 {
-		t.Fatalf("after the churn the tree holds %d shapes, want %d at most", got, budgetSlots+8)
+	// Its own few.
+	if got := liveShapes(r); got > sweepSlack {
+		t.Fatalf("after the churn the tree holds %d shapes, want %d at most", got, sweepSlack)
 	}
 	v, err := r.Run(compileForTest(t, `
 		function Q(a) { this.a = a; this.b = a + 1 }
@@ -277,5 +276,152 @@ func TestShapeSubclassesShareLayout(t *testing.T) {
 	}
 	if !first.shape.unique || first.proto() != globalObject(r, "B") {
 		t.Errorf("first subclass: unique %v; want a layout of its own", first.shape.unique)
+	}
+}
+
+// shapeProgramsSrc is the k-th of a sequence of short programs, each giving
+// 4,000 objects of a constructor that lives as long as the runtime, Node,
+// keys of its own -- a key of the program's, then three of forty each, some
+// 5,600 layouts grown from the root its prototype keeps, none with more
+// transitions out of it than a layout keeps (maxShapeFanout) -- and dropping
+// them, as a sequence of tools does, each with the layouts of its own data:
+// and two objects it keeps, built alike, and a read of both.
+func shapeProgramsSrc(k int) string {
+	return fmt.Sprintf(`(function () {
+		var made = 0
+		for (var i = 0; i < 4000; i++) {
+			var o = new Node(); o.k%d = 1; o["a" + i %% 40] = 1; o["b" + (i / 40 | 0) %% 40] = 1; o["c" + i %% 37] = 1
+			made += o.k%d
+		}
+		return made
+	})()
+	var last1 = new Node(); last1.p%d = 1; last1.q = 2
+	var last2 = new Node(); last2.p%d = 3; last2.q = 4
+	function readQ(o) { return o.q }
+	readQ(last1) + readQ(last2)`, k, k, k, k)
+}
+
+// A runtime running one short program after another, each with layouts of
+// its own that it drops, keeps its tree under its cap: the shapes of
+// objects long gone, grown from the realm's root for {}, which lives as long
+// as the realm, are out of it once a sweep has made the transitions to them
+// weak and a collection has taken them (sweepShapes). Past the cap, every
+// object made after had had a layout of its own, which no cache holds, and
+// a read of two objects built alike was megamorphic.
+func TestShapesReclaimed(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			r := newTestRuntime(t, nativeConfig(native))
+			defer r.Close()
+			if _, err := r.Run(compileForTest(t, `function Node() { this.type = 0 }`)); err != nil {
+				t.Fatal(err)
+			}
+			const programs = 40
+			for k := range programs {
+				v, err := r.Run(compileForTest(t, shapeProgramsSrc(k)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v.Number() != 6 {
+					t.Fatalf("program %d: got %v, want 6", k, v)
+				}
+				runtime.GC()
+			}
+			if r.shapes.sweeps == 0 || r.shapes.count >= maxShapes {
+				t.Fatalf("after %d programs: %d sweeps, count %d of %d", programs, r.shapes.sweeps, r.shapes.count, maxShapes)
+			}
+			a, b := globalObject(r, "last1"), globalObject(r, "last2")
+			if a.shape != b.shape || a.shape.unique {
+				t.Errorf("the last program's objects: layouts %p and %p, unique %v; want one shared", a.shape, b.shape, a.shape.unique)
+			}
+			if n := liveShapes(r); n > 1024 {
+				t.Errorf("the tree holds %d shapes after the programs", n)
+			}
+		})
+	}
+}
+
+// A shape that lives keeps its identity through a sweep and a collection:
+// an object kept across them keeps its layout, and objects built alike after
+// them take it, through the weak transition, which holds it again. A layout
+// whose first transition was made weak, its shape alive, extends a copy of
+// its keys for another transition, not the array the live shape reads.
+func TestShapeSweepKeepsIdentity(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			r := newTestRuntime(t, nativeConfig(native))
+			defer r.Close()
+			run := func(src string) string {
+				t.Helper()
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v.String().Go()
+			}
+			run(`var kept = {}; kept.ka = 1; kept.kb = 2; function read(o) { return o.kb }; read(kept) + ""`)
+			s := globalObject(r, "kept").shape
+			for range 2 {
+				runtime.GC()
+				sweepShapes[struct{}](r.shapes)
+			}
+			if c := s.parent; c == nil || c.next != nil || c.nextKey != lentKey || len(r.shapes.weakEdges) == 0 {
+				t.Fatalf("the sweep left kept's parent's transition strong: %+v", c)
+			}
+			got := run(`var other = {}; other.ka = 5; other.kc = 6;
+				var again = {}; again.ka = 7; again.kb = 8;
+				[Object.keys(kept), kept.kb, Object.keys(other), other.kc, read(kept), read(again)].join(";")`)
+			if want := "ka,kb;2;ka,kc;6;2;8"; got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+			if k := globalObject(r, "kept").shape; k != s {
+				t.Errorf("kept's layout changed")
+			}
+			if a := globalObject(r, "again").shape; a != s {
+				t.Errorf("an object built as kept was after the sweep has another layout: unique %v", a.unique)
+			}
+			if o := globalObject(r, "other").shape; o.unique || o.parent != s.parent || &o.keys[0] == &s.keys[0] {
+				t.Errorf("other's layout: unique %v, parent kept's %v, keys kept's array %v", o.unique, o.parent == s.parent, &o.keys[0] == &s.keys[0])
+			}
+		})
+	}
+}
+
+// A literal that says no list of keys, first run while the tree is full,
+// asks for its root again at its next run: once a sweep has made room, its
+// objects grow from a root of the site's own. Its cache had kept the none
+// for as long as its code lived, and its objects grew from the class's
+// root, among the transitions of every object made with Object.prototype.
+func TestShapeSiteRootAfterFull(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	mark := new(sweepMark)
+	r.shapes.count, r.shapes.settled, r.shapes.swept = maxShapes, maxShapes, weak.Make(mark)
+	src := `function make(k, v) { return {[k]: v, w: 2} }
+		var full1 = make("a", 1), full2 = make("a", 2)`
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	if a := globalObject(r, "full1").shape; !a.unique {
+		t.Fatalf("a literal's object made while the tree is full has a shared layout")
+	}
+	runtime.KeepAlive(mark)
+	// A collection since the last sweep: the next one may run.
+	r.shapes.swept = weak.Pointer[sweepMark]{}
+	// The next shape made sweeps the tree, and the site has its root at
+	// its next run.
+	if _, err := r.Run(compileForTest(t, `var other = {}; other.zz = 1; var room1 = make("a", 3), room2 = make("a", 4)`)); err != nil {
+		t.Fatal(err)
+	}
+	if r.shapes.count >= maxShapes {
+		t.Fatalf("no room after the sweep: count %d", r.shapes.count)
+	}
+	a, b := globalObject(r, "room1").shape, globalObject(r, "room2").shape
+	if a != b || a.unique || a.root().generic {
+		t.Errorf("the literal's objects after the sweep: layouts %p and %p, unique %v, of a class's root %v; want one shared of the site's",
+			a, b, a.unique, a.root().generic)
 	}
 }

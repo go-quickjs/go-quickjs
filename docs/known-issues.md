@@ -543,16 +543,20 @@ Paths are relative to this repository; `go-intl:` paths are in
   entry, as V8 keeps a literal's AllocationSite in its feedback vector, the
   map shared (`TestEmptySiteLearnsItsRoom`, `TestJITEmptySitePoolLearns`,
   `TestEmptySiteProgramRerun`). What remains:
-  - Shapes are given back by a cleanup, after a collection. A host with a heap
-    so large that it allocates 65,536 shapes between two collections, running
-    new code for each request, finds the tree full until the next one, as
-    prototypes made and dropped always could. New code's literals that name
-    their keys, and `{}`, make none.
-  - One object kept of a run holds the budget of the sixteen roots its root
-    shares one with; one kept of a `Program`'s roots let go holds the whole
-    program's, up to a quarter of the tree.
+  - Shapes are taken back by a sweep of the tree (`sweepShapes`), which counts
+    what lives and needs a collection to have run since the last. A host with
+    a heap so large that it allocates a quarter of the tree's shapes between
+    two collections, running new code for each request, finds the tree full
+    until the next one. New code's literals that name their keys, and `{}`,
+    make none.
+  - A sweep is a pause, and only a program whose tree passes three quarters
+    of its cap, 49,152 shapes, has one. On a Ryzen 5 3600 the first, which
+    makes every transition weak, took 19 to 27 ms for 49,152 shapes; while
+    a program goes on making layouts and dropping them, a sweep of 5 to 18
+    ms followed every 20,000 to 25,000 new shapes (`TestShapesReclaimed`).
   - A realm's roots for literals' keys stay for as long as the realm, up to a
-    quarter of the tree, what grew from them with them.
+    quarter of the tree; what grew from them goes at a sweep once no object,
+    cache or code holds it.
   - Objects that live, of literals of new code that say no list of keys -- a
     spread, an accessor, a computed key, `__proto__` -- hold their sites'
     roots and what grew from them. `{}` had too, until it took the realm's
@@ -564,18 +568,29 @@ Paths are relative to this repository; `go-intl:` paths are in
     With the JIT, the objects a native construction's pool held then shared
     one such layout, each adding its keys to the others' table, until each
     was given its own (`jitPoolRoot`, `TestJITPoolObjectsTreeFull`).
-  - A tree full of live layouts that differ, or of keys a program makes up
-    under roots that live long -- a prototype's, which its layout keeps with
-    every transition out of it -- still gives each object made after it a
-    layout of its own. V8 has no such bound: its transitions are weak, the
-    collector clearing a transition to a map nothing else reaches
-    (`src/objects/transitions.h:67-74`; `MarkCompactCollector::
-    ClearPotentialSimpleMapTransition` and `ClearFullMapTransitions`,
-    `src/heap/mark-compact.cc:3527`, `:3841`), and a map's transitions are
-    bounded only by `kMaxNumberOfTransitions` (`transitions.h:150`). Here
-    `shape.next` and `shape.more` hold their shapes, which native handlers and
-    the JIT read directly, and `maxShapes` stands in for the collector. Weak
-    transitions with no cap are a stage of their own.
+  - A tree full of layouts that live -- 65,536 of them, which objects, caches
+    or code hold -- still gives each object made after it a layout of its
+    own. Layouts that no longer live go: the tree's transitions are V8-like,
+    weak as its count nears `maxShapes` (`shapebudget.go`). A sweep, first
+    at three quarters of the cap and then halfway from what lived at the
+    last to the cap, makes every transition it walks weak, an entry of the
+    tree's `weakEdges` by the shape it leaves and its edge, and counts what
+    it finds; a transition followed again holds its shape again. V8's
+    transitions are weak always, the collector clearing a transition to a
+    map nothing else reaches (`src/objects/transitions.h:67-74`;
+    `MarkCompactCollector::ClearPotentialSimpleMapTransition` and
+    `ClearFullMapTransitions`, `src/heap/mark-compact.cc:3527`, `:3841`),
+    and a map's transitions are bounded only by `kMaxNumberOfTransitions`
+    (`transitions.h:150`). Here they are strong until a sweep: a Go weak
+    pointer costs some 0.3 us to make and 7 ns to follow, and
+    `shape.next`, which native handlers and the JIT read directly, stays a
+    pointer. Before, a sequence of programs, each with layouts of its own
+    under roots that live long -- a prototype's, which its layout keeps
+    with every transition out of it -- filled the tree for good: the Web
+    Tooling Benchmark's acorn, Babel, babel-minify and babylon left it
+    full for esprima, every object of which had a layout of its own
+    (`TestShapesReclaimed`, `TestShapeSweepKeepsIdentity`,
+    `TestShapeSiteRootAfterFull`, `TestJITShapeSweep`).
 
 ### KI-68 Code run once stays for what it left in a realm's tables
 - **Where:** `internal/vm/vm.go` (`templateObject`), `vm_shape.go` (`chainCell`)

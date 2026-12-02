@@ -191,7 +191,7 @@ func TestLiteralKeysTreeFull(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	r.shapes.count, r.shapes.settled = maxShapes, maxShapes
+	fillTreeForTest(t, r)
 	v, err := r.Run(compileForTest(t, `var o = {new1: 1, new2: 2}; o.new1 + o.new2`))
 	if err != nil {
 		t.Fatal(err)

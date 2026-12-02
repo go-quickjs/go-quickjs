@@ -112,7 +112,7 @@ func New(cfg Config) *Runtime {
 
 	r := &Runtime{
 		atoms:  newAtomTable(),
-		shapes: &shapeTree{},
+		shapes: &shapeTree{sweepAt: firstSweep},
 		stack:  newStack(stackSize),
 		// The frames are allocated in blocks as the depth grows. None of the
 		// blocks ever moves, which is what lets the interpreter hold a *frame

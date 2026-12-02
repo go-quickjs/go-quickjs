@@ -110,7 +110,7 @@ func TestJITPoolObjectsTreeFull(t *testing.T) {
 		defer r.Close()
 		r.jitCallThreshold, r.jitICThreshold = 1, 1
 		r.jitStress = c
-		r.shapes.count, r.shapes.settled = maxShapes, maxShapes
+		fillTreeForTest(t, r)
 		got, _ := jitRunWithin(t, r, jitFullTreeSrc, jitTestWindow)
 		return got, r.JITStats()
 	}

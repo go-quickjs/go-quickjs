@@ -89,9 +89,9 @@ type programSites struct {
 	// fns is the functions with literals, or making functions that do, each
 	// before the functions it makes: the program's, then, the first.
 	fns []programFn
-	// budget is the slot of a budget of its own, which all the roots hold
-	// (chargeChild).
-	budget *budgetSlot
+	// budget is how many shapes have grown from the roots, which all hold
+	// it (chargeChild).
+	budget *shapeBudget
 	// listed says the sites are listed of the code the program's first run
 	// compiled (relistSites): a function's register code is compiled at its
 	// first call, so a program listed before its first run lists the sites
@@ -217,7 +217,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 		maps.DeleteFunc(ps.byCode, func(k weak.Pointer[bytecode.Function], _ *programSites) bool { return k.Value() == nil })
 		ps.at = max(32, 2*len(ps.byCode))
 	}
-	if p == nil || p.budget.b.n.Load() >= programShapes || p.from != nil && (p.from != ps.roots || p.from.budget.b.n.Load() >= literalShapes) {
+	if p == nil || p.budget.n >= programShapes || p.from != nil && (p.from != ps.roots || p.from.budget.n >= literalShapes) {
 		p = newProgramSites[struct{}](r, cl)
 		ps.byCode[key] = p
 	}
@@ -233,9 +233,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 func newProgramSites[_ any](r *Runtime, cl *closure) *programSites {
 	t := r.shapes
 	r.proto.object.flags |= objProtoMet
-	t.chunk = nil
-	p := &programSites{budget: budgetSlotOf[struct{}](t)}
-	t.chunk = nil // The chunk is the program's alone.
+	p := &programSites{budget: &shapeBudget{}}
 	listSites[struct{}](p, cl.fn, 0)
 	p.roots = make([]*shape, len(p.at))
 	for _, keys := range p.keys {

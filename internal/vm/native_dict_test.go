@@ -59,7 +59,7 @@ func TestNativeDictObjectsPastTheCap(t *testing.T) {
 		defer r.Close()
 		if full {
 			// The tree full, as another program's shapes leave it.
-			r.shapes.count, r.shapes.settled = maxShapes, maxShapes
+			fillTreeForTest(t, r)
 		}
 		if _, err := r.Run(compileForTest(t, nativeDictSrc)); err != nil {
 			t.Fatal(err)
