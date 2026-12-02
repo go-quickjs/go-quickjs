@@ -1877,6 +1877,17 @@ function string_trim_varied(n)
     return n;
 }
 
+/* Decimal strings of different lengths and signs, including int32 wraparound. */
+function string_to_int_varied(n)
+{
+    var inputs = ["7", "-42", "00319", "12345", "-7654321", "98765432", "2147483648", "4294967295"];
+    var j, sum = 0;
+    for (j = 0; j < n; j++)
+        sum += inputs[j & 7] | 0;
+    global_res = sum;
+    return n;
+}
+
 function string_starts_with(n)
 {
     var j, s = 0;
