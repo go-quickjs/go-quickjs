@@ -343,6 +343,30 @@ function extra_random_map_inputs(mixed)
     return [m, keys];
 }
 
+/* Measure the two loops in map_set_int independently. */
+function map_insert_int(n)
+{
+    for (var j = 0; j < n; j++) {
+        var m = new Map();
+        for (var i = 0; i < 1000; i++)
+            m.set(i, i);
+        global_res = m;
+    }
+    return n * 1000;
+}
+
+function map_has_int_sequential(n)
+{
+    var m = new Map();
+    for (var i = 0; i < 1000; i++)
+        m.set(i, i);
+    for (var j = 0; j < n; j++)
+        for (i = 0; i < 1000; i++)
+            if (!m.has(i))
+                throw Error("missing integer key");
+    return n * 1000;
+}
+
 function map_has_int_random(n) { return extra_map_random_has(n, false); }
 function map_has_mixed_random(n) { return extra_map_random_has(n, true); }
 

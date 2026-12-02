@@ -470,3 +470,15 @@ func TestUnicodePaddingMicrobenchmark(t *testing.T) {
 		t.Fatalf("Unicode padding: got %v, %v", v, err)
 	}
 }
+
+func TestIntegerMapInsertionMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + `
+		[map_insert_int(2), global_res.size, global_res.get(999),
+		 map_has_int_sequential(3)].join(":")`)
+	if err != nil || v.String() != "2000:1000:999:3000" {
+		t.Fatalf("integer Map workloads: got %v, %v", v, err)
+	}
+}
