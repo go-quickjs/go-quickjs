@@ -424,6 +424,24 @@ func TestMapLookupMicrobenchmarks(t *testing.T) {
 	}
 }
 
+func TestArraySliceNumericMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, want string }{
+		{"array_slice_fractional", "2000:1000:0:1.5:999.5"},
+		{"array_slice_above_int32", "2000:1000:0:2147483649:2147484647"},
+	} {
+		v, err := rt.Eval("[" + tc.name + "(2), global_res.length, global_res[0], global_res[1], global_res[999]].join(':')")
+		if err != nil || v.String() != tc.want {
+			t.Fatalf("%s: got %v, %v", tc.name, v, err)
+		}
+	}
+}
+
 func TestArraySliceObjectMicrobenchmarks(t *testing.T) {
 	t.Parallel()
 	rt := quickjs.New()

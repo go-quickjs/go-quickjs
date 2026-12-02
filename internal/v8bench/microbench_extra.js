@@ -43,6 +43,35 @@ function array_slice_objects(n)
     return n * 1024;
 }
 
+/* Match array_slice, varying only the numbers used to fill the source. */
+function array_slice_fractional(n)
+{
+    var source = [], len = 1000;
+    for (var i = 0; i < len; i++)
+        source[i] = i + 0.5;
+    for (var j = 0; j < n; j++) {
+        source[0] = j;
+        var copy = source.slice();
+        copy[0] = 0;
+        global_res = copy;
+    }
+    return len * n;
+}
+
+function array_slice_above_int32(n)
+{
+    var source = [], len = 1000;
+    for (var i = 0; i < len; i++)
+        source[i] = i + 2147483648;
+    for (var j = 0; j < n; j++) {
+        source[0] = j;
+        var copy = source.slice();
+        copy[0] = 0;
+        global_res = copy;
+    }
+    return len * n;
+}
+
 function* extra_count_gen(n)
 {
     for (var i = 0; i < n; i++)
