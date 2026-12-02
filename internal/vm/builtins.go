@@ -1164,15 +1164,8 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "pop", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if o := rt.plainArray(this); o != nil && len(o.elemsOf()) > 0 && o.flags&objArrayLengthWritable != 0 {
-			// The last element of a dense array, its own, is read, deleted
-			// and the length shortened past it -- unless it is a hole,
-			// which the prototypes answer for.
-			n := len(o.elemsOf()) - 1
-			if v := o.elemsOf()[n]; !isHole(v) {
-				o.ownElems()
-				o.extOf().elems[n] = Undefined
-				o.extOf().elems = o.elemsOf()[:n]
+		if o := rt.plainArray(this); o != nil {
+			if v, ok := popDense(o); ok {
 				return v, nil
 			}
 		}

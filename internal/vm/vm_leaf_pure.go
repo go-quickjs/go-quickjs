@@ -619,18 +619,23 @@ func (r *Runtime) pureElemOp(op uint8, this Value, args []Value, mayStore bool) 
 		o.extOf().elems = els
 		return Float(float64(len(els))), true
 	case elemPop:
-		els := o.elemsOf()
-		n := len(els) - 1
-		if n < 0 || o.flags&objArrayLengthWritable == 0 || isHole(els[n]) {
-			return Undefined, false
-		}
-		v := els[n]
-		o.ownElems()
-		o.extOf().elems[n] = Undefined
-		o.extOf().elems = o.elemsOf()[:n]
-		return v, true
+		return popDense(o)
 	}
 	return Undefined, false
+}
+
+// popDense removes an own last element from an array with writable length.
+func popDense(o *Object) (Value, bool) {
+	side := o.extAt()
+	n := len(side.elems) - 1
+	if n < 0 || o.flags&objArrayLengthWritable == 0 || isHole(side.elems[n]) {
+		return Undefined, false
+	}
+	v := side.elems[n]
+	o.ownElems()
+	side.elems[n] = Undefined
+	side.elems = side.elems[:n]
+	return v, true
 }
 
 // pureGlobal is get_global's fast paths: a script-level lexical binding
