@@ -597,3 +597,12 @@ func (r *Runtime) ThrowURIError(format string, args ...any) error {
 	}
 	return r.rt.ThrowURIError(format, args...)
 }
+
+// SetCanBlock controls whether JavaScript may suspend the runtime in
+// Atomics.wait. New runtimes permit blocking. When disabled, a valid
+// Atomics.wait call throws a TypeError. Atomics.waitAsync stays available.
+func (r *Runtime) SetCanBlock(canBlock bool) {
+	if !r.closed {
+		vm.HostSetCanBlock(r.rt, canBlock)
+	}
+}

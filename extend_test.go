@@ -747,3 +747,27 @@ func TestImportMetaIsEmptyWithoutAHost(t *testing.T) {
 		t.Errorf("import.meta had %d keys, want none", keys.Int())
 	}
 }
+
+// A host that will not have its runtime suspended (an event loop's thread,
+// as a browser's main thread) refuses Atomics.wait with a TypeError,
+// [[CanBlock]] false; Atomics.waitAsync, which suspends nothing, is still
+// there, and allowing blocking again lets a wait that times out return.
+func TestSetCanBlock(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	const wait = `(() => {
+		const i32 = new Int32Array(new SharedArrayBuffer(8))
+		let r
+		try { r = Atomics.wait(i32, 0, 0, 0) } catch (e) { r = e.constructor.name }
+		return r + "," + typeof Atomics.waitAsync(i32, 0, 0, 0).async
+	})()`
+	rt.SetCanBlock(false)
+	if got := evalString(t, rt, wait); got != "TypeError,boolean" {
+		t.Errorf("unable to block: %s, want TypeError,boolean", got)
+	}
+	rt.SetCanBlock(true)
+	if got := evalString(t, rt, wait); got != "timed-out,boolean" {
+		t.Errorf("able to block: %s, want timed-out,boolean", got)
+	}
+}

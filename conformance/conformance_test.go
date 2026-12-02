@@ -348,7 +348,7 @@ func runOne(suite *conformance.Suite, tc *conformance.Test,
 	rt := newRuntime()
 	defer rt.Close()
 	if tc.Meta.Flags["CanBlockIsFalse"] {
-		vm.HostSetCanBlock(hostaccess.VM(rt), false)
+		rt.SetCanBlock(false)
 	}
 	defer func() { *jitStats = hostaccess.VM(rt).JITStats() }()
 	// Agents are runtimes of their own, stopped when the test is over.

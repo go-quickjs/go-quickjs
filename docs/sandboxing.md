@@ -98,6 +98,11 @@ rt := quickjs.New(quickjs.WithLocale("de-DE"))
 rt.SetTimeZone(time.UTC)   // and the zone its local-time methods use
 ```
 
+A host whose thread must not be suspended -- an event loop's, as a
+browser's main thread is -- says so with `rt.SetCanBlock(false)`:
+`Atomics.wait` then throws a `TypeError`, and `Atomics.waitAsync` is
+still there.
+
 Standards-conforming behavior is the default. A host that needs exact Node.js
 compatibility for known Node divergences can opt in with
 `quickjs.WithNodeQuirks()`; the command-line equivalent is `--node-quirks`.
