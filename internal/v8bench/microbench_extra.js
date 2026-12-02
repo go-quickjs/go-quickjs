@@ -343,6 +343,23 @@ function extra_random_map_inputs(mixed)
     return [m, keys];
 }
 
+/* Delete live keys explicitly. weak_map_delete instead drops references. */
+function weak_map_delete_live(n)
+{
+    var keys = [], m = new WeakMap(), deleted = 0;
+    for (var i = 0; i < 1000; i++)
+        keys.push({key: i});
+    for (var j = 0; j < n; j++) {
+        for (i = 0; i < keys.length; i++)
+            m.set(keys[i], i);
+        for (i = 0; i < keys.length; i++)
+            if (m.delete(keys[i]))
+                deleted++;
+    }
+    global_res = deleted;
+    return n * keys.length;
+}
+
 /* Construct from a reusable array containing both fresh and duplicate keys. */
 function set_from_values(n)
 {
