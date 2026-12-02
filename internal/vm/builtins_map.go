@@ -281,6 +281,14 @@ func (m *jsMap) rebuild() {
 		n <<= 1
 	}
 	if !compacted && n != len(old) && len(old) != 0 {
+		// The index will accept n/2 entries before its next growth.
+		// Reserve that many together to avoid copying the ordered list
+		// again while filling the new index.
+		if cap(m.entries) < n/2 {
+			entries := make([]mapEntry, len(m.entries), n/2)
+			copy(entries, m.entries)
+			m.entries = entries
+		}
 		m.index = make([]mapSlot, n)
 		for _, s := range old {
 			if s.at != 0 {
