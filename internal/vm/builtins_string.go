@@ -48,16 +48,21 @@ func (r *Runtime) initStringBuiltins() {
 		b := buf[:0]
 		units, ascii := 0, true
 		for _, a := range args {
-			n, err := rt.toNumber(a)
-			if err != nil {
-				return Undefined, err
+			n := a.num
+			if !a.IsNumber() {
+				var err error
+				n, err = rt.toNumber(a)
+				if err != nil {
+					return Undefined, err
+				}
 			}
-			if n != math.Trunc(n) || n < 0 || n > 0x10FFFF {
+			cp := uint32(n)
+			if cp > utf8.MaxRune || float64(cp) != n {
 				return Undefined, rt.throwRangeError("invalid code point %v", n)
 			}
-			switch cp := rune(n); {
+			switch {
 			case cp > 0xFFFF:
-				b = utf8.AppendRune(b, cp)
+				b = utf8.AppendRune(b, rune(cp))
 				units += 2
 				ascii = false
 			default:
