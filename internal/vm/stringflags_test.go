@@ -61,3 +61,19 @@ func TestPartsBuilderSurrogateChain(t *testing.T) {
 		t.Fatalf("joined text %q, %d UTF-16 units", got, b.units)
 	}
 }
+
+func TestRepeatedSurrogateBoundaries(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	v, err := r.Run(compileForTest(t, `
+		let fill = "\ude00é\ud83d";
+		let twice = "\ude00é😀é\ud83d";
+		[fill.repeat(2) === twice,
+		 "x".padEnd(7, fill) === "x" + twice,
+		 "x".padEnd(8, fill) === "x\ude00é😀é😀",
+		 "x".padStart(9, fill) === "\ude00é😀é😀éx"].every(Boolean)
+	`))
+	if err != nil || !v.IsBool() || !v.BoolValue() {
+		t.Fatalf("repeat and padding at surrogate boundaries: got %v, %v", v, err)
+	}
+}

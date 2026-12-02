@@ -674,12 +674,10 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 	if need <= pad.Len() {
 		filler = r.kept(pad, pad.Substring(0, need))
 	} else {
-		sb := r.newParts()
-		for copies := (need-1)/pad.Len() + 1; copies > 0; copies-- {
-			sb.WriteString(pad.Go())
+		filler = repeatFlatString(pad, pad.Go(), need/pad.Len())
+		if tail := need % pad.Len(); tail != 0 {
+			filler = filler.Concat(r.kept(pad, pad.Substring(0, tail)))
 		}
-		all := NewString(sb.String())
-		filler = r.kept(all, all.Substring(0, need))
 	}
 	if atStart {
 		return Str(filler.Concat(s)), nil
@@ -1230,28 +1228,44 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 	if err := rt.reserveMemory(stringBytes(s) * int(n)); err != nil {
 		return Undefined, err
 	}
-	if s.endsHigh && s.startsLow {
-		// Each copy's high half meets the next one's low half, which
-		// together are one character, spelled as one.
-		sb := rt.newParts()
-		for i := 0; i < int(n); i++ {
-			sb.WriteString(s.Go())
-		}
-		return rt.builtString(sb.String())
-	}
 	if n == 1 {
 		return Str(s), nil
 	}
-	// The copies are written once, into the String's own allocation
-	// where they are short, with what the String knows of itself from
-	// s's: a copy's ends are s's, and no two that meet make a pair.
-	g := s.Go()
-	out, b := newFlatBytes(len(g) * int(n))
-	fillRepeat(b, g)
+	return Str(repeatFlatString(s, s.Go(), int(n))), nil
+}
+
+// repeatFlatString writes n complete copies of s from its flat text g.
+func repeatFlatString(s *String, g string, n int) *String {
+	if n == 1 {
+		return s
+	}
+	size := len(g) * n
+	joins := s.endsHigh && s.startsLow
+	if joins {
+		size -= 2 * (n - 1) // Two three-byte halves become one four-byte rune.
+	}
+	out, b := newFlatBytes(size)
+	if joins {
+		end := len(g) - 3
+		// Keep the first low half and the last high half. Each interior
+		// boundary has the same pair followed by the same middle bytes.
+		at := copy(b, g[:end])
+		interior := b[at : size-3]
+		hi, _ := wtf8.DecodeSurrogateAt(g, end)
+		lo, _ := wtf8.DecodeSurrogateAt(g, 0)
+		written := utf8.EncodeRune(interior, utf16.DecodeRune(hi, lo))
+		written += copy(interior[written:], g[3:end])
+		for written < len(interior) {
+			written += copy(interior[written:], interior[:written])
+		}
+		copy(b[size-3:], g[end:])
+	} else {
+		fillRepeat(b, g)
+	}
 	out.setBytes(b)
-	out.length, out.ascii = s.length*int(n), s.ascii
+	out.length, out.ascii = s.length*n, s.ascii
 	out.endsHigh, out.startsLow = s.endsHigh, s.startsLow
-	return Str(out), nil
+	return out
 }
 
 // stringFromCharCode is String.fromCharCode. It and the other String
