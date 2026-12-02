@@ -11566,11 +11566,11 @@ func (c *compiler) oddball(v *ssa.Value, fail guardTo) {
 
 // digits converts x, a value OpOddballF64 meets that is no number and no
 // constant, to its number in xScratch0 where it is a flat string of one
-// to maxDigits ASCII bytes, decimal digits with at most one decimal point
+// to maxDigits ASCII bytes, an optional sign and digits with at most one decimal point
 // among them and a digit after it, which ToNumber reads as the number
 // they spell, leading zeros and all; and jumps to other for anything
-// else -- another string, a rope, a sign, a space, an exponent, an object
-// -- which Go converts. The digits make an integer m below 10^9, and k
+// else -- another string, a rope, a space, an exponent, an object
+// -- which Go converts. The digits make an integer m below 10^15, and k
 // after the point make the number m / 10^k, both exact doubles, whose
 // quotient the division rounds correctly (Clinger's fast path). It reads
 // the string where it is, as strictConst does: its pointer word from its
@@ -11607,6 +11607,19 @@ func (c *compiler) digits(x *ssa.Value, other amd64.Label) {
 	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
 	c.movImm(scratchA, 0)
 	c.a.Store(regCtx, dot, scratchA)
+	first := dot + int32(unsafe.Sizeof(abi.GoArg{}))
+	c.a.LoadU8(scratchC, scratchB, 0)
+	c.a.Store(regCtx, first, scratchC)
+	digits, sign := c.a.NewLabel(), c.a.NewLabel()
+	c.a.OpImm(amd64.Cmp, scratchC, '-', false)
+	c.a.Jcc(amd64.CondE, sign)
+	c.a.OpImm(amd64.Cmp, scratchC, '+', false)
+	c.a.Jcc(amd64.CondNE, digits)
+	c.a.Bind(sign)
+	c.a.Lea(scratchB, scratchB, 1)
+	c.a.CmpMem(scratchB, regCtx, abi.OffSpillTemp, true)
+	c.a.Jcc(amd64.CondE, other)
+	c.a.Bind(digits)
 	loop, next, point := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(loop)
 	c.a.LoadU8(scratchC, scratchB, 0)
@@ -11651,13 +11664,19 @@ func (c *compiler) digits(x *ssa.Value, other amd64.Label) {
 	c.a.Store(regCtx, dot, scratchC)
 	c.a.Jmp(next)
 	c.a.Bind(end)
+	positive := c.a.NewLabel()
+	c.a.Load(scratchC, regCtx, first)
+	c.a.OpImm(amd64.Cmp, scratchC, '-', false)
+	c.a.Jcc(amd64.CondNE, positive)
+	c.movImm(scratchA, 1<<63)
+	c.a.MovQToX(xScratch1, scratchA)
+	c.a.SSEOp(amd64.XorPD, xScratch0, xScratch1)
+	c.a.Bind(positive)
 }
 
-// maxDigits is the most bytes digits converts natively: nine, of which
-// the digits make an integer below 10^9, which an int32 holds -- what
-// s | 0 wants -- and a double exactly, as it does 10^8, the most a point
-// among them divides by.
-const maxDigits = 9
+// With at most fifteen bytes the integer significand and the power of ten
+// used as its divisor are both exactly representable in float64.
+const maxDigits = 15
 
 // freeze is ssa.OpFreeze: the building byte of the string v's operand is,
 // if it is one and the byte is set, cleared; nothing else is touched. A read
