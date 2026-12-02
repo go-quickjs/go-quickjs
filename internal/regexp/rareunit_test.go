@@ -82,3 +82,41 @@ func TestIndexUnitsRare(t *testing.T) {
 		t.Errorf("the search from 24: %v, want none", got)
 	}
 }
+
+func TestIndexUnitsAlignment(t *testing.T) {
+	t.Parallel()
+	lit := newLiteral([]uint16{'n', 'e', 'e', 'd', 'l', 'e'})
+	s := make([]uint16, 128)
+	copy(unitBytes(s)[3:], unitBytes(lit.units))
+	if got := indexUnits(s, lit, 1); got != -1 {
+		t.Fatalf("unaligned byte match at unit %d", got)
+	}
+	copy(s[90:], lit.units)
+	if got := indexUnits(s, lit, 1); got != 90 {
+		t.Fatalf("match after unaligned bytes at %d, want 90", got)
+	}
+}
+
+func TestIndexUnitBytes(t *testing.T) {
+	t.Parallel()
+	// Units whose high byte is the low byte sought, a unit sought whose low
+	// byte is 0, and runs long enough for the byte search, against the
+	// search a unit at a time.
+	alphabet := []uint16{'e', 'd', 0x6500, 0x6564, 0x0100, 0x0165, 0x6565, 'x', 0x430, 0x0400}
+	rng := rand.New(rand.NewSource(1))
+	for trial := 0; trial < 2000; trial++ {
+		s := make([]uint16, rng.Intn(80))
+		for i := range s {
+			s[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		u := alphabet[rng.Intn(len(alphabet))]
+		pos := rng.Intn(len(s) + 1)
+		want := pos
+		for want < len(s) && s[want] != u {
+			want++
+		}
+		if got := indexUnit(s, pos, u); got != want {
+			t.Fatalf("indexUnit(%x, %d, %#x) = %d, want %d", s, pos, u, got, want)
+		}
+	}
+}
