@@ -342,6 +342,31 @@ func TestNodeQuirks(t *testing.T) {
 	}
 }
 
+// --random-seed draws node's numbers for the same seed: those of node
+// --random-seed=42, both spellings of the flag, and a worker's runtime
+// starts from the same seed, as each of node's isolates does.
+func TestRandomSeed(t *testing.T) {
+	t.Parallel()
+	const want = "0.6159659788862542 0.31941034811783175 0.8773338456887839"
+	for _, flag := range [][]string{{"--random-seed=42"}, {"--random-seed", "42"}} {
+		code, out, errOut := exec(t, "", append(flag, "-e",
+			`console.log([Math.random(), Math.random(), Math.random()].join(" "))`)...)
+		if code != 0 || strings.TrimSpace(out) != want {
+			t.Errorf("%v: code=%d out=%q err=%q", flag, code, out, errOut)
+		}
+	}
+	code, out, errOut := exec(t, "", "--random-seed=42", "-e", `
+		const { Worker } = require("node:worker_threads")
+		const w = new Worker("require('node:worker_threads').parentPort.postMessage(Math.random())", { eval: true })
+		w.on("message", n => { console.log(n === 0.6159659788862542); w.terminate() })`)
+	if code != 0 || strings.TrimSpace(out) != "true" {
+		t.Errorf("worker: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, _, _ := exec(t, "", "--random-seed=x", "-e", `1`); code != 2 {
+		t.Error("a seed that is no integer should have been refused")
+	}
+}
+
 func TestHelpAndVersion(t *testing.T) {
 	if code, _, _ := exec(t, "", "--help"); code != 0 {
 		t.Errorf("--help exited %d", code)

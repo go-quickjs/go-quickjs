@@ -3078,8 +3078,10 @@ func (r *Runtime) refillRandom() *mathRandom {
 		x ^= y
 		x ^= y >> 26
 		s1 = x
-		// 52 of its bits as a double's in [1, 2), less one: V8's ToDouble.
-		m.numbers[i] = math.Float64frombits(s0>>12|0x3FF0000000000000) - 1
+		// The top 53 bits of the generator's output, s0 + s1, over 2^53,
+		// an exact division: V8's ToDouble of XorShift128's result, so that
+		// a seed's numbers are V8's to the bit (WithRandomSeed).
+		m.numbers[i] = float64((s0+s1)>>11) / (1 << 53)
 	}
 	m.s0, m.s1 = s0, s1
 	m.count = mathRandomCache
@@ -3098,6 +3100,26 @@ func (r *Runtime) mathRandom() *mathRandom {
 		r.rnd = m
 	}
 	return r.rnd
+}
+
+// seedRandom sets Math.random's generator to the state seed gives, the
+// state V8 starts a context's generator in under --random-seed
+// (MathRandom::RefillCache): each word MurmurHash3's finalizer of the seed
+// and of its complement, which are never both zero. Its cache starts
+// empty, so that the first number is the first the state makes.
+func (r *Runtime) seedRandom(seed uint64) {
+	r.rnd = &mathRandom{s0: murmurMix(seed), s1: murmurMix(^seed)}
+}
+
+// murmurMix is MurmurHash3's 64-bit finalizer, V8's
+// RandomNumberGenerator::MurmurHash3.
+func murmurMix(h uint64) uint64 {
+	h ^= h >> 33
+	h *= 0xFF51AFD7ED558CCD
+	h ^= h >> 33
+	h *= 0xC4CEB9FE1A85EC53
+	h ^= h >> 33
+	return h
 }
 
 // SetRandomSource changes the generator without moving the cache that native

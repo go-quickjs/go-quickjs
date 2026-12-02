@@ -101,6 +101,9 @@ rt.SetTimeZone(time.UTC)   // and the zone its local-time methods use
 `Math.random` draws from a generator of the runtime's own, seeded from the
 process's source; `rt.SetRandomSource(src)` gives it a `math/rand/v2`
 source of the host's instead, one number drawn from it at each call.
+`quickjs.WithRandomSeed(n)` makes the sequence the same on every run, and
+node's for the same seed (`node --random-seed=n`); the command-line
+equivalent is `--random-seed=n`.
 
 A host whose thread must not be suspended -- an event loop's, as a
 browser's main thread is -- says so with `rt.SetCanBlock(false)`:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -5807,5 +5808,96 @@ func TestSetRandomSource(t *testing.T) {
 				t.Fatal(got)
 			}
 		}()
+	}
+}
+
+// v8Random is the numbers node --random-seed=seed draws: V8's MathRandom,
+// its state each word MurmurHash3's finalizer of the seed and of its
+// complement, its cache of 64 xorshift128+ outputs taken from the end, each
+// output's top 53 bits over 2^53.
+func v8Random(seed int64, n int) []float64 {
+	mix := func(h uint64) uint64 {
+		h ^= h >> 33
+		h *= 0xFF51AFD7ED558CCD
+		h ^= h >> 33
+		h *= 0xC4CEB9FE1A85EC53
+		return h ^ h>>33
+	}
+	s0, s1 := mix(uint64(seed)), mix(^uint64(seed))
+	var out []float64
+	for len(out) < n {
+		var cache [64]float64
+		for i := range cache {
+			x, y := s0, s1
+			s0 = y
+			x ^= x << 23
+			x ^= x >> 17
+			x ^= y ^ y>>26
+			s1 = x
+			cache[i] = float64((s0+s1)>>11) / (1 << 53)
+		}
+		for i := len(cache) - 1; i >= 0; i-- {
+			out = append(out, cache[i])
+		}
+	}
+	return out[:n]
+}
+
+// A seeded runtime draws node --random-seed's numbers, in the interpreter
+// and with the JIT alike; the same seed the same numbers, others
+// others; and an unseeded runtime its own.
+func TestRandomSeed(t *testing.T) {
+	t.Parallel()
+	// node --random-seed=N -e "console.log(Math.random(), Math.random())"
+	node := map[int64][2]float64{
+		1:         {0.34158532233056826, 0.4213390223720658},
+		42:        {0.6159659788862542, 0.31941034811783175},
+		-7:        {0.5251056794090939, 0.7556213385419353},
+		123456789: {0.0823314445211899, 0.3552102902974431},
+	}
+	for seed, first := range node {
+		if got := v8Random(seed, 2); got[0] != first[0] || got[1] != first[1] {
+			t.Fatalf("reference for seed %d: %v, node %v", seed, got, first)
+		}
+	}
+	draw := func(t *testing.T, opts ...quickjs.Option) []float64 {
+		rt := quickjs.New(opts...)
+		defer rt.Close()
+		v, err := rt.Eval(`function draw() { return Math.random() }
+			const out = []; for (let i = 0; i < 3000; i++) out.push(draw()); out`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []float64
+		if err := v.Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, mode := range []struct {
+		name string
+		opts []quickjs.Option
+	}{{"interpreter", nil}, {"jit", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBackground(false)}}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			for seed := range node {
+				want := v8Random(seed, 3000)
+				got := draw(t, append(mode.opts, quickjs.WithRandomSeed(seed))...)
+				for i := range want {
+					if got[i] != want[i] {
+						t.Fatalf("seed %d: draw %d = %v, want %v", seed, i, got[i], want[i])
+					}
+				}
+			}
+			a, b := draw(t, mode.opts...), draw(t, mode.opts...)
+			if slices.Equal(a, b) {
+				t.Fatal("two unseeded runtimes drew the same numbers")
+			}
+			for _, n := range a {
+				if n < 0 || n >= 1 {
+					t.Fatalf("unseeded draw %v outside [0, 1)", n)
+				}
+			}
+		})
 	}
 }

@@ -135,6 +135,8 @@ type config struct {
 	sourceMaps       bool
 	sourceMapLoader  SourceMapLoader
 	gcYield          bool
+	randomSeeded     bool
+	randomSeed       int64
 }
 
 // WithJIT enables the experimental JIT: hot functions are compiled to native
@@ -324,6 +326,20 @@ func WithMemoryLimit(bytes int64) Option {
 	return func(c *config) { c.memoryLimit = bytes }
 }
 
+// WithRandomSeed makes Math.random deterministic: a runtime made with a
+// seed draws the same numbers every time, and they are the numbers Node
+// draws under node --random-seed=seed, whose generator, V8's xorshift128+,
+// Math.random's is, seeded as V8 seeds it. Without it each runtime starts
+// from a state drawn from the process's random source.
+//
+// The runtime's realms share one sequence, where each of Node's contexts
+// starts its own: a realm made after the first draws where the runtime's
+// sequence has got to. SetRandomSource replaces the generator. A seed of 0
+// is a seed like any other, where node --random-seed=0 means none.
+func WithRandomSeed(seed int64) Option {
+	return func(c *config) { c.randomSeeded, c.randomSeed = true, seed }
+}
+
 // WithStackSize sets the number of value slots shared by all call frames.
 //
 // This bounds recursion depth: exhausting it raises "maximum call stack size
@@ -492,6 +508,8 @@ func New(opts ...Option) *Runtime {
 		NodeQuirks:     c.nodeQuirks,
 		Debug:          c.debug,
 		GCYield:        c.gcYield,
+		RandomSeeded:   c.randomSeeded,
+		RandomSeed:     c.randomSeed,
 	}), nodeQuirks: c.nodeQuirks, noCodeGeneration: c.noCodeGeneration,
 		moduleFetchLimit: c.moduleFetchLimit, debug: c.debug}
 	switch c.jitBackground {

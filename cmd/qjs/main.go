@@ -90,6 +90,8 @@ type options struct {
 	timeout     time.Duration
 	nodeQuirks  bool
 	noCodegen   bool
+	// randomSeed is --random-seed's, 0 for none, as node's.
+	randomSeed int64
 
 	// inspect is where --inspect and its kin listen, empty for none; wait
 	// holds the program until a debugger says to run it, and brk then stops
@@ -248,6 +250,9 @@ func newRuntime(opts *options) (*quickjs.Runtime, error) {
 	}
 	if opts.noCodegen {
 		rtOpts = append(rtOpts, quickjs.WithoutCodeGeneration())
+	}
+	if opts.randomSeed != 0 {
+		rtOpts = append(rtOpts, quickjs.WithRandomSeed(opts.randomSeed))
 	}
 	if opts.inspect != "" {
 		rtOpts = append(rtOpts, quickjs.WithDebugger())
@@ -1333,6 +1338,16 @@ func parseArgs(argv []string, stdout io.Writer) (*options, error) {
 				return nil, fmt.Errorf("--stack-size wants a number, not %q", v)
 			}
 			opts.stackSize = n
+		case "--random-seed":
+			v, err := next("a number")
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("--random-seed wants an integer, not %q", v)
+			}
+			opts.randomSeed = n
 		case "--timeout":
 			v, err := next("a duration")
 			if err != nil {
@@ -1465,6 +1480,8 @@ bounds:
 
 compatibility:
       --node-quirks       reproduce known Node.js deviations from standards
+      --random-seed N     Math.random's numbers the same on every run: node's
+                          for the same N, for every runtime; 0 for none
 
 debugging:
       --enable-source-maps          say where in the source a script was

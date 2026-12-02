@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// xorshift128 is V8's XorShift128 and ToDouble, written out apart from
-// refillRandom: the numbers a state makes, in the order they are made.
+// xorshift128 is V8 14.6's XorShift128 and ToDouble, written out apart
+// from refillRandom: the numbers a state makes, in the order they are
+// made, each the top 53 bits of the generator's output, s0 + s1, over 2^53.
 func xorshift128(s0, s1 uint64, n int) []float64 {
 	out := make([]float64, n)
 	for i := range out {
@@ -19,7 +20,7 @@ func xorshift128(s0, s1 uint64, n int) []float64 {
 		x ^= y
 		x ^= y >> 26
 		s1 = x
-		out[i] = math.Float64frombits(s0>>12|0x3FF0000000000000) - 1
+		out[i] = float64((s0+s1)>>11) / (1 << 53)
 	}
 	return out
 }
@@ -32,8 +33,8 @@ func seedRandomForTest(r *Runtime, s0, s1 uint64) {
 }
 
 // Math.random takes its numbers as V8's does: xorshift128+ fills a cache of
-// 64 at a time, taken from its end, each 52 of the generator's bits as a
-// double in [1, 2), less one. So from a state, a run of calls gives each
+// 64 at a time, taken from its end, each 53 of the generator's bits over
+// 2^53. So from a state, a run of calls gives each
 // cache's numbers last made first.
 func TestMathRandomSequence(t *testing.T) {
 	t.Parallel()
@@ -129,7 +130,7 @@ func TestMathRandomRange(t *testing.T) {
 	sum := 0.0
 	for _, s := range strings.Split(v.String().Go(), ",") {
 		f := parseFloatForTest(t, s)
-		if f < 0 || f >= 1 || f*(1<<52) != math.Trunc(f*(1<<52)) {
+		if f < 0 || f >= 1 || f*(1<<53) != math.Trunc(f*(1<<53)) {
 			t.Fatalf("Math.random() gave %v", f)
 		}
 		sum += f

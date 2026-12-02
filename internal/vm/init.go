@@ -36,6 +36,11 @@ type Config struct {
 	// Debug makes the runtime for a debugger, which runs code compiled for
 	// one; see debug.go.
 	Debug bool
+	// RandomSeeded starts Math.random's generator in the state RandomSeed
+	// gives (seedRandom), the same in every runtime made with it, rather
+	// than in one drawn from the process's source.
+	RandomSeeded bool
+	RandomSeed   int64
 	// GCYield has the runtime wait while the collector marks, when the
 	// process has one P (writebarrier.go).
 	GCYield bool
@@ -146,6 +151,9 @@ func New(cfg Config) *Runtime {
 	r.setMemoryLimit(cfg.MemoryLimit)
 	r.initJIT(cfg.JIT, cfg.JITMemoryLimit)
 	r.gcYield.on = cfg.GCYield
+	if cfg.RandomSeeded {
+		r.seedRandom(uint64(cfg.RandomSeed))
+	}
 	return r
 }
 
