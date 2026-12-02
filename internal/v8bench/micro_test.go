@@ -424,12 +424,18 @@ func TestMapLookupMicrobenchmarks(t *testing.T) {
 	}
 }
 
-func TestArraySliceToObjectMicrobenchmark(t *testing.T) {
+func TestArraySliceObjectMicrobenchmarks(t *testing.T) {
+	t.Parallel()
 	rt := quickjs.New()
 	defer rt.Close()
-	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\narray_slice_to_object(1025) + ':' + global_res")
-	if err != nil || v.String() != "1049600:15378" {
-		t.Fatalf("slice to object: got %v, %v", v, err)
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"array_slice_to_object", "array_slice_objects"} {
+		v, err := rt.Eval(name + "(1025) + ':' + global_res")
+		if err != nil || v.String() != "1049600:15378" {
+			t.Fatalf("%s: got %v, %v", name, v, err)
+		}
 	}
 }
 

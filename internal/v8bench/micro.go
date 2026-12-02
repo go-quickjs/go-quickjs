@@ -77,7 +77,7 @@ var microWork = []struct {
 	{"string_to_int", 2097152}, {"string_to_float", 1048576}, {"bigint32_arith", 8192},
 	{"bigint64_arith", 4096}, {"bigint256_arith", 2048},
 	// microbench_extra.js's.
-	{"array_slice_to_object", 8192},
+	{"array_slice_to_object", 8192}, {"array_slice_objects", 8192},
 	{"generator_for_of", 32768}, {"generator_next", 8192}, {"generator_busy", 8192},
 	{"generator_create", 524288}, {"generator_delegate", 4096}, {"generator_objects", 16384}, {"async_await", 2048},
 	{"async_busy", 8192}, {"async_call", 131072}, {"async_chain", 65536}, {"async_generator", 1024},

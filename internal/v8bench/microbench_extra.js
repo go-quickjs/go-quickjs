@@ -27,6 +27,22 @@ function array_slice_to_object(n)
     return n * 1024;
 }
 
+/* The same copy and replacement with object references in every source slot. */
+function array_slice_objects(n)
+{
+    var source = [], marker = {value: 17}, sum = 0;
+    for (var i = 0; i < 1024; i++)
+        source[i] = {value: i - 512};
+    for (var j = 0; j < n; j++) {
+        var at = j & 1023, copy = source.slice();
+        copy[at] = marker;
+        sum += source[at].value + copy[at].value + copy[(at + 1) & 1023].value;
+        global_res = copy;
+    }
+    global_res = sum;
+    return n * 1024;
+}
+
 function* extra_count_gen(n)
 {
     for (var i = 0; i < n; i++)
