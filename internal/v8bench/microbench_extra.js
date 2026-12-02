@@ -1878,6 +1878,24 @@ function string_trim_varied(n)
 }
 
 /* Decimal strings of different lengths and signs, including int32 wraparound. */
+function int_to_string_cached(n)
+{
+    var j, sum = 0;
+    for (j = 0; j < n; j++)
+        sum += ((1000 + (j & 15)) + "").length;
+    global_res = sum;
+    return n;
+}
+
+function int_to_string_uncached(n)
+{
+    var j, sum = 0;
+    for (j = 0; j < n; j++)
+        sum += ((1024 + (j & 15)) + "").length;
+    global_res = sum;
+    return n;
+}
+
 function string_to_int_varied(n)
 {
     var inputs = ["7", "-42", "00319", "12345", "-7654321", "98765432", "2147483648", "4294967295"];
