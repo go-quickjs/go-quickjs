@@ -438,6 +438,9 @@ func (r *Runtime) initStringBuiltins() {
 		}
 		parts = append(parts, s)
 		n, size, pairs := s.length, s.byteLenShallow(), false
+		// The end the next part joins: an empty part has none, and leaves
+		// the one before it to meet the part after.
+		endsHigh := s.endsHigh
 		for _, a := range args {
 			o, err := rt.toString(a)
 			if err != nil {
@@ -449,7 +452,10 @@ func (r *Runtime) initStringBuiltins() {
 			if size < ropeThreshold {
 				size += o.byteLenShallow()
 			}
-			pairs = pairs || parts[len(parts)-1].endsHigh && o.startsLow
+			if o.length != 0 {
+				pairs = pairs || endsHigh && o.startsLow
+				endsHigh = o.endsHigh
+			}
 			parts = append(parts, o)
 		}
 		if n == 0 {

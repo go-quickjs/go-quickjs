@@ -225,6 +225,9 @@ var stringBuiltinCases = []struct{ src, want string }{
 	{`"x".concat("\ud83d", "") + "\ude00" === "x\ud83d\ude00"`, `boolean true`},
 	{`"\ud83d" + "".concat("", "\ude00", "y") === "\ud83d\ude00y"`, `boolean true`},
 	{`"".concat("", "")`, `""`},
+	// Empty parts between the halves leave them to meet, as one code point.
+	{`"\ud83d".concat("", "", "\ude00") === "😀"`, `boolean true`},
+	{`encodeURIComponent("\ud83d".concat("", "\ude00", ""))`, `"%F0%9F%98%80"`},
 	{`"x".repeat(300).concat("y").length`, `number 301`},
 	{`"x".repeat(100).concat("y", "z").slice(-3)`, `"xyz"`},
 	{`"x".repeat(30).concat("y".repeat(30), "\u00e9".repeat(30)).slice(28, 33)`, `"xxyyy"`},
