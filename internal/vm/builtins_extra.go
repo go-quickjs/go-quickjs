@@ -1639,6 +1639,9 @@ func (r *Runtime) sliceDense(this Value, args []Value) (Value, bool, error) {
 	if err := r.countWalk(end - start); err != nil {
 		return Undefined, true, err
 	}
+	if o.flags&objSharedElems != 0 && start == 0 && end == n && sharedCount(elems).num < sharedGiveUp {
+		return Obj(r.arrayOverShared(elems)), true, nil
+	}
 	return Obj(r.newArrayFrom(elems[start:end])), true, nil
 }
 

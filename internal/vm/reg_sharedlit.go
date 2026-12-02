@@ -110,9 +110,15 @@ func init() {
 			ic.idx = -1
 			return r.newArrayFrom(e)
 		}
-		o := newObject(r.proto.array, ClassArray)
-		o.flags |= objSharedElems
-		o.extAt().elems = e
-		return o
+		return r.arrayOverShared(e)
 	}
+}
+
+// arrayOverShared makes a distinct array over a complete shared store.
+// ownElems reads the counter immediately before its first element.
+func (r *Runtime) arrayOverShared(e []Value) *Object {
+	o := newObject(r.proto.array, ClassArray)
+	o.flags |= objSharedElems
+	o.extAt().elems = e
+	return o
 }

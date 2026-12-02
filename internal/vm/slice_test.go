@@ -178,3 +178,26 @@ func TestDenseCopiesCountTowardsTheCheck(t *testing.T) {
 		cancel()
 	}
 }
+
+func TestSliceSharedStorage(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	vals := []Value{Int(1), Int(2), Int(3)}
+	src := sharedMade(r, vals)
+	clone, ok, err := r.sliceDense(Obj(src), nil)
+	if err != nil || !ok {
+		t.Fatalf("sliceDense: %v, %v", ok, err)
+	}
+	o := clone.Object()
+	if o == src || o.flags&objSharedElems == 0 || &o.elemsOf()[0] != &src.elemsOf()[0] {
+		t.Fatal("whole slice should share the store with a distinct array")
+	}
+	v, err := r.Run(compileForTest(t, `function make() { return [1,2,3,4,5,6,7,8] }
+		let a = make(), b = a.slice(), c = b.slice(), d = c.slice(1,4);
+		a[0] = 9; b.reverse(); c.pop(); d[0] = 0;
+		[a.join(''), b.join(''), c.join(''), d.join('')].join('|')`))
+	if err != nil || v.String().Go() != "92345678|87654321|1234567|034" {
+		t.Fatalf("independent arrays: %v, %v", v, err)
+	}
+}
