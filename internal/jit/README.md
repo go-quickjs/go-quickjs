@@ -195,7 +195,12 @@ differ (`Liveness.Changed`). Under `WithNodeQuirks`, a sloppy function's
 parameters stay live throughout too (`Hints.KeepParams`): legacy
 `Function.arguments` can read them at any call, even when its body never
 reads the parameter. Native and inlined frames therefore reconstruct the
-current parameter values before reflection runs.
+current parameter values before reflection runs. A call that does not
+exit runs reflection too, while the parameters are in machine
+registers: where such a function assigns a parameter
+(`ir.Program.HomeParams`), each assignment is written to the
+parameter's frame slot as well, as a captured local's is where it has no
+cell of its own, and Function.arguments reads it there.
 
 **One register instruction, one or more IR instructions.** Most register
 instructions are one IR instruction with their operands named: `add r4, r2,

@@ -195,3 +195,45 @@ func TestJITRegTailMutual(t *testing.T) {
 		})
 	}
 }
+
+// Under WithNodeQuirks a sloppy function's parameters are what legacy
+// Function.arguments reads from another activation, at any call: native
+// code that assigns one writes it to the frame's slot as well
+// (ir.Program's HomeParams), as the interpreter's register is, rather
+// than only at its exits. build's s, assigned and appended to in a loop,
+// is read through build.arguments by a callback after each loop: its
+// value then, 90 characters, at every call, the frame compiled from the
+// first; it had been the value at the last exit, "" or a prefix.
+func TestJITLegacyArgumentsAssignedParams(t *testing.T) {
+	modes := jitMarkingModes() // before t.Parallel: it may count allocations
+	t.Parallel()
+	for _, marking := range modes {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			jitLegacyArgumentsAssigned(t)
+		})
+	}
+}
+
+func jitLegacyArgumentsAssigned(t *testing.T) {
+	r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: true})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function build(s, read) {
+			s = "a".repeat(70)
+			for (let i = 0; i < 20; i++) s += "x"
+			const saved = read()
+			s += "!"
+			return saved
+		}
+		const lengths = new Set()
+		for (let k = 0; k < 200; k++) lengths.add(build("", () => build.arguments[0]).length)
+		Array.from(lengths).join()`))
+	if err != nil || v.String().Go() != "90" {
+		t.Fatalf("lengths read through build.arguments: %v, %v, want 90", v, err)
+	}
+	jitNativeForTest(t, r, "build")
+}

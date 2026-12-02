@@ -9040,8 +9040,25 @@ func (b *builder) assign(slot int, blk *Block, v *Value) {
 	}
 	if b.cur == b.root && b.p.IsCaptured(slot) {
 		b.storeCaptured(blk, slot, v)
+	} else if b.cur == b.root && b.p.HomeParams && slot >= b.p.ParamBase && slot < b.p.ParamBase+b.p.Params {
+		b.storeHome(blk, slot, v)
 	}
 	b.write(slot, blk, v)
+}
+
+// storeHome writes v, a parameter's new value, to the parameter's slot in
+// the frame as well (ir.Program's HomeParams), where legacy
+// Function.arguments reads it from another activation while this code
+// runs: the frame slot of a captured local without cells of its own
+// (cellOf), exiting, if it must, to the root frame's state.
+func (b *builder) storeHome(blk *Block, slot int, v *Value) {
+	st := b.rootState()
+	cell := b.f.newValue(blk, OpLocalCell, Source)
+	cell.Index = slot
+	w := b.f.newValue(blk, OpPropWrite, None, cell, v)
+	w.Aux, w.State = int(ir.HostExit), st
+	st.addUse()
+	w.Key, w.Upvalue = localKey(slot), true
 }
 
 func (b *builder) write(slot int, blk *Block, v *Value) {

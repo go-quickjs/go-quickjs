@@ -909,6 +909,13 @@ type Program struct {
 	// closure captured one -- and Go answers a key that is one's alias
 	// with it, the call's argument otherwise, as the object would.
 	ArgumentParams int
+	// HomeParams marks a sloppy function under WithNodeQuirks that
+	// assigns its parameters: legacy Function.arguments, which any call
+	// may run, reads them from the frame's slots of another activation,
+	// so native code writes each assignment of one there too, as the
+	// interpreter's register does (the ssa builder's assign), rather than
+	// only at its exits. It reads them as ever.
+	HomeParams bool
 	// Forwards marks code whose apply_arguments -- f.apply(x, arguments),
 	// a Host -- hands on the arguments its frame was given, which it reads
 	// natively from its context (abi.Context's Args): a native call writes
