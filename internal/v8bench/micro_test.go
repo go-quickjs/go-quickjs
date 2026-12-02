@@ -532,6 +532,16 @@ func TestSetFromValuesMicrobenchmark(t *testing.T) {
 	}
 }
 
+func TestSetFromValuesDuplicatesMicrobenchmark(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\nset_from_values_duplicates(8) + ':' + global_res")
+	if err != nil || v.String() != "2048:36" {
+		t.Fatalf("Set from duplicate values: got %v, %v", v, err)
+	}
+}
+
 func TestWeakMapDeleteLiveMicrobenchmark(t *testing.T) {
 	t.Parallel()
 	rt := quickjs.New()

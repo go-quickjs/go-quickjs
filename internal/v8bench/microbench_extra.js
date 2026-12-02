@@ -403,6 +403,20 @@ function set_from_values(n)
     return n * 256;
 }
 
+/* Only four distinct values occur in this 256-element input. */
+function set_from_values_duplicates(n)
+{
+    var values = [], sum = 0;
+    for (var i = 0; i < 256; i++)
+        values.push(i & 3);
+    for (var j = 0; j < n; j++) {
+        var set = new Set(values);
+        sum += set.size + set.has(j & 7);
+    }
+    global_res = sum;
+    return n * 256;
+}
+
 /* Build from existing pairs so entry allocation is outside the measured loop. */
 function map_from_entries(n)
 {
