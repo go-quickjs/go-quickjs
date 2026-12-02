@@ -418,6 +418,17 @@ func (r *Runtime) HasPendingJobs() bool {
 // Without a handler, an unhandled rejection is silent, which is what a host
 // that means to ignore them gets by doing nothing.
 func (r *Runtime) OnUnhandledRejection(fn func(reason Value)) {
+	if fn == nil {
+		r.OnUnhandledPromiseRejection(nil)
+		return
+	}
+	r.OnUnhandledPromiseRejection(func(reason, promise Value) { fn(reason) })
+}
+
+// OnUnhandledPromiseRejection installs a handler for an unhandled rejection,
+// passing the reason and the promise that rejected. It replaces the handler
+// installed by OnUnhandledRejection or a previous call. Pass nil to clear it.
+func (r *Runtime) OnUnhandledPromiseRejection(fn func(reason, promise Value)) {
 	if r.closed {
 		return
 	}
@@ -426,8 +437,8 @@ func (r *Runtime) OnUnhandledRejection(fn func(reason Value)) {
 		return
 	}
 	rt := r.rt
-	r.rt.OnUnhandledRejection(func(reason vm.Value, _ vm.Value) {
-		fn(Value{v: reason, rt: rt})
+	r.rt.OnUnhandledRejection(func(reason, promise vm.Value) {
+		fn(Value{v: reason, rt: rt}, Value{v: promise, rt: rt})
 	})
 }
 

@@ -180,10 +180,10 @@ func Processes(rt *quickjs.Runtime, cfg *Process) error {
 		}
 	}
 	unhandled := cfg.Unhandled
-	rt.OnUnhandledRejection(func(reason quickjs.Value) {
+	rt.OnUnhandledPromiseRejection(func(reason, promise quickjs.Value) {
 		if listening(p, "unhandledRejection") {
 			if emit, err := p.Get("emit"); err == nil && emit.IsFunction() {
-				emit.CallWithThis(p, "unhandledRejection", reason)
+				emit.CallWithThis(p, "unhandledRejection", reason, promise)
 				return
 			}
 		}

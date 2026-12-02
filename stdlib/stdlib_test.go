@@ -1276,10 +1276,10 @@ func TestProcessEvents(t *testing.T) {
 		process.on("custom", (a, b) => console.log("heard", a, b))
 		console.log(process.emit("custom", 1, 2))
 		console.log(process.emit("nobody-listening"))
-		process.on("unhandledRejection", (reason) => console.log("rejected:", reason.message))
-		Promise.reject(new Error("nobody caught me"))
+		process.on("unhandledRejection", (reason, promise) => console.log("rejected:", reason.message, promise === child))
+		const child = Promise.reject(new Error("nobody caught me")).then(() => {})
 	`)
-	want := "heard 1 2\ntrue\nfalse\nrejected: nobody caught me"
+	want := "heard 1 2\ntrue\nfalse\nrejected: nobody caught me true"
 	if out != want {
 		t.Errorf("process events output =\n%s\nwant\n%s", out, want)
 	}

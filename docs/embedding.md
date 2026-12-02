@@ -391,7 +391,9 @@ method made, as in `p.RejectError(rt.ThrowTypeError("not a file: %s", name))`.
 
 `NewObject`, `NewArray`, `NewBytes`, `NewError` and `Throw` build the values a
 marshalled Go value cannot express; `Value.Bytes` reads a typed array back.
-`OnUnhandledRejection` reports a promise nobody took, and
+`OnUnhandledRejection` reports the reason of a promise nobody took
+(`OnUnhandledPromiseRejection` the promise as well, as node's
+`unhandledRejection` event has both), and
 `OnUncaughtException` an exception nothing in the script can catch: one a
 `queueMicrotask` or `FinalizationRegistry` callback throws, or a `Promise`
 subclass's resolve or reject when a `then` settles the subclass's promise.
