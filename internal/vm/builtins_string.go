@@ -763,13 +763,17 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 	if target <= float64(s.Len()) {
 		return Str(s), nil
 	}
-	pad := r.asciiCharString(' ')
-	if pv := arg(args, 1); !pv.IsUndefined() {
-		ps, err := r.toString(pv)
+	var pad *String
+	switch pv := arg(args, 1); {
+	case pv.IsString():
+		pad = pv.String()
+	case pv.IsUndefined():
+		pad = r.asciiCharString(' ')
+	default:
+		pad, err = r.toString(pv)
 		if err != nil {
 			return Undefined, err
 		}
-		pad = ps
 	}
 	if pad.Len() == 0 {
 		return Str(s), nil
@@ -822,9 +826,9 @@ func padASCII(s *String, f string, need int, atStart bool) *String {
 		out.length, out.ascii = s.length+need, s.ascii
 		return out
 	}
-	_, b := newFlatBytes(need)
+	filler, b := newFlatBytes(need)
 	fillRepeat(b, f)
-	filler := &String{length: need, ascii: true}
+	filler.length, filler.ascii = need, true
 	filler.setBytes(b)
 	if atStart {
 		return filler.Concat(s)
