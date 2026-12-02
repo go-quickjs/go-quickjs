@@ -357,6 +357,7 @@ func TestStringUnitMicrobenchmarks(t *testing.T) {
 		{"string_to_int_varied", "-8225439636"},
 		{"int_to_string_cached", "128"},
 		{"int_to_string_uncached", "128"},
+		{"int_to_string_distinct", "1680"},
 	} {
 		v, err := rt.Eval(tc.name + "(32) + ':' + global_res")
 		if want := "32:" + tc.res; err != nil || v.String() != want {

@@ -422,6 +422,10 @@ type Runtime struct {
 	// or the turn's end (emptySamplesLetGo), nil when none is held. After
 	// every field the interpreter and the native code read, as test is.
 	emptySamples map[*propCache]*Object
+	// numberStrings is the number string cache (numberString): numbers
+	// formatted again, past intStrings, its table here rather than behind a
+	// pointer, and after every field the interpreter and native code read.
+	numberStrings [numberStringsSize]numberStringEntry
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
 	// a build with the tier moves none of their offsets, and before the last

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math"
 	"math/rand"
 	"slices"
 	"strings"
@@ -8,6 +9,73 @@ import (
 	"unicode/utf16"
 	"unsafe"
 )
+
+// The number string cache: every number formats as ToString says, a
+// number formatted again is the cached string from its second visit on,
+// and a stream of numbers each formatted once leaves it there. Numbers that
+// share an entry -- integers 64 apart, a double whose words land there,
+// an integer and a double -- each keep their own string however
+// they alternate, and the edges of the safe integers, which past 2^53 are
+// placed as doubles, -0, NaN and the infinities give node's strings.
+func TestRecurringDecimalStrings(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	slot := func(f float64) uint32 {
+		bits := math.Float64bits(f)
+		if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
+			return uint32(i) & (numberStringsSize - 1)
+		}
+		return (uint32(bits) ^ uint32(bits>>32)) * 0x9E3779B9 >> (32 - numberStringsBits)
+	}
+	// A double in the slot of 1024 + 64k: 3.25, whose words, xored and
+	// spread, fall there too (checked below).
+	const double = 3.25
+	cases := []struct {
+		f    float64
+		want string
+	}{
+		{1024, "1024"}, {1088, "1088"}, {-1088, "-1088"}, {double, "3.25"},
+		{-1024, "-1024"}, {1056, "1056"}, {0.1, "0.1"}, {-2.5e-7, "-2.5e-7"},
+		{1e21, "1e+21"}, {123456789012, "123456789012"}, {5e-324, "5e-324"},
+		{math.NaN(), "NaN"}, {math.Inf(1), "Infinity"}, {math.Inf(-1), "-Infinity"},
+		{math.Copysign(0, -1), "0"},
+		{1 << 53, "9007199254740992"}, {1<<53 - 1, "9007199254740991"}, {1<<53 - 2, "9007199254740990"},
+		{1<<53 + 2, "9007199254740994"}, {-(1 << 53), "-9007199254740992"}, {-(1 << 53) - 2, "-9007199254740994"},
+		{-(1<<53 - 1), "-9007199254740991"},
+	}
+	if slot(1024) != slot(1088) || slot(1024) != slot(double) {
+		t.Fatalf("slots %d, %d, %d: the test's numbers should share one", slot(1024), slot(1088), slot(double))
+	}
+	check := func(round int, c int) {
+		t.Helper()
+		if got := r.numberString(cases[c].f).Go(); got != cases[c].want {
+			t.Fatalf("round %d: %v formatted %q, want %q", round, cases[c].f, got, cases[c].want)
+		}
+	}
+	for round := range 3 {
+		for c := range cases {
+			check(round, c)
+		}
+		// Alternating in the shared slot, twice in a row, and back.
+		for _, c := range []int{0, 1, 3, 0, 0, 3, 3, 1, 0, 2, 2} {
+			check(round, c)
+		}
+	}
+	// A second visit in a row admits a number; then it is the cached string,
+	// before and after 10,000 numbers each formatted once.
+	r.numberString(0.25)
+	kept := r.numberString(0.25)
+	if r.numberString(0.25) != kept {
+		t.Fatal("a number formatted again is not the cached string")
+	}
+	for i := range 10000 {
+		r.numberString(float64(i) + 0.5)
+	}
+	if r.numberString(0.25) != kept {
+		t.Fatal("numbers formatted once displaced a recurring one")
+	}
+}
 
 func TestStringLengthIsInCodeUnits(t *testing.T) {
 	t.Parallel()

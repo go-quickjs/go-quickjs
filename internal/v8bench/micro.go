@@ -156,7 +156,7 @@ var microWork = []struct {
 	{"map_forEach", 32768}, {"set_forEach", 32768},
 	{"string_indexOf", 16384}, {"array_indexOf", 524288},
 	{"string_at", 2097152}, {"string_code_point_at", 2097152}, {"string_upper", 524288},
-	{"int_to_string_cached", 1048576}, {"int_to_string_uncached", 1048576},
+	{"int_to_string_cached", 1048576}, {"int_to_string_uncached", 1048576}, {"int_to_string_distinct", 1048576},
 	{"string_trim", 1048576}, {"string_trim_varied", 1048576}, {"string_to_int_varied", 1048576}, {"string_starts_with", 2097152}, {"string_pad_start", 1048576},
 	{"string_repeat", 1048576}, {"string_slice", 1048576}, {"string_concat", 1048576},
 	{"string_from_code_point", 1048576}, {"string_concat_apply", 65536}, {"array_join_strings", 131072},

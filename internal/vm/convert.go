@@ -156,6 +156,58 @@ func (r *Runtime) numberString(f float64) *String {
 	if i := uint32(f); float64(i) == f && i < 1024 {
 		return r.intString(i)
 	}
+	if r.meter != nil {
+		return formatNumber(f)
+	}
+	// Any other number a program formats again comes from the number
+	// string cache, V8-like (src/objects/number-string-cache-inl.h): a
+	// safe integer is placed by its low bits, as V8's SmiStringCache
+	// places a Smi, any other number by its two words xored, as its
+	// DoubleStringCache does, and the key is the number's bits, one
+	// compare for both kinds. What differs: one table of 64 entries in the
+	// Runtime itself, where V8 keeps two and grows each from 128 entries to
+	// thousands; the xored words spread over those 64 by a multiplicative
+	// step, as V8's few thousand do not need -- decimals alike in their low
+	// mantissa bits, 0.1 to 9.1, fell on two entries by their low bits;
+	// and a number takes its entry on its second visit (the entry's
+	// candidate), where V8 stores every miss, so that a stream of numbers
+	// each formatted once leaves the recurring ones in place.
+	bits := math.Float64bits(f)
+	var at uint32
+	if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
+		at = uint32(i) & (numberStringsSize - 1)
+	} else {
+		at = (uint32(bits) ^ uint32(bits>>32)) * 0x9E3779B9 >> (32 - numberStringsBits)
+	}
+	e := &r.numberStrings[at]
+	if e.text != nil && e.key == bits {
+		return e.text
+	}
+	s := formatNumber(f)
+	if e.candidate == bits {
+		e.key, e.text = bits, s
+	} else {
+		e.candidate = bits
+	}
+	return s
+}
+
+// numberStringsBits sizes the number string cache: 64 entries.
+const (
+	numberStringsBits = 6
+	numberStringsSize = 1 << numberStringsBits
+)
+
+// numberStringEntry is an entry of the number string cache: the string of
+// the number whose bits are key, and the last number that missed, which a
+// second miss admits.
+type numberStringEntry struct {
+	candidate, key uint64
+	text           *String
+}
+
+// formatNumber is ToString of a number, written into a String of its own.
+func formatNumber(f float64) *String {
 	// A safe integer is written into the String's own allocation. Anything
 	// else is formatted as a Go string, which the String keeps; either is
 	// ASCII, with nothing to scan for.

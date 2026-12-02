@@ -1877,7 +1877,6 @@ function string_trim_varied(n)
     return n;
 }
 
-/* Decimal strings of different lengths and signs, including int32 wraparound. */
 function int_to_string_cached(n)
 {
     var j, sum = 0;
@@ -1896,6 +1895,18 @@ function int_to_string_uncached(n)
     return n;
 }
 
+function int_to_string_distinct(n)
+{
+    var j, s, sum = 0;
+    for (j = 0; j < n; j++) {
+        s = (1024 + j) + "";
+        sum += s.charCodeAt(s.length - 1);
+    }
+    global_res = sum;
+    return n;
+}
+
+/* Decimal strings of different lengths and signs, including int32 wraparound. */
 function string_to_int_varied(n)
 {
     var inputs = ["7", "-42", "00319", "12345", "-7654321", "98765432", "2147483648", "4294967295"];
