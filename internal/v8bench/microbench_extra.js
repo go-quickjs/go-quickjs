@@ -417,6 +417,17 @@ function set_from_values_duplicates(n)
     return n * 256;
 }
 
+/* Add the same four keys to an existing Set. */
+function set_add_duplicates(n)
+{
+    var set = new Set([0, 1, 2, 3]);
+    for (var j = 0; j < n; j++)
+        for (var i = 0; i < 256; i++)
+            set.add(i & 3);
+    global_res = set.size;
+    return n * 256;
+}
+
 /* Build from existing pairs so entry allocation is outside the measured loop. */
 function map_from_entries(n)
 {
