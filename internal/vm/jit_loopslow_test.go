@@ -226,3 +226,27 @@ func TestJITLoopJudgedAfreshCompiledAgain(t *testing.T) {
 		t.Fatal("sum compiled again: still judged slow at its loop")
 	}
 }
+
+func TestJITSpreadLoopAfterSetupCall(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitOSRAtCompileForTest(t)
+	r, want := jitAnswersForTest(t, `
+		function args() { return [1, 2, 3, 4] }
+		function sum(a, b, c) { return a + b + c }
+		function spread(n) {
+			const xs = args()
+			let total = 0
+			for (let i = 0; i < n; ++i) total += sum(...xs)
+			return total
+		}`)
+	for range 4 {
+		want("spread(200000)", "1200000")
+	}
+	e := jitNativeForTest(t, r, "spread")
+	if !e.loopSlow {
+		t.Fatal("the setup call kept the spread loop in compiled code")
+	}
+}

@@ -3090,7 +3090,7 @@ func (r *Runtime) jitRegRunWork(run *jitRegRun) int64 {
 // since the call before -- the back edges taken, at the loops' mean length,
 // or the distance from it -- and every jitSSAProbe such calls, code whose
 // calls do not pay Go no longer enters (entrySlow, loopSlow), unless it
-// calls functions natively (jitRegCodeCallsNatively), whose work the back
+// calls functions natively (jitRegLoopCallsNatively), whose work the back
 // edges count only in part. It reports whether the code is judged so, for
 // the run to leave once the call is made (jitRegRun's leave).
 func (r *Runtime) jitRegRunGoProfit(e *jitRegEntry, run *jitRegRun, rpc int) bool {
@@ -3107,10 +3107,30 @@ func (r *Runtime) jitRegRunGoProfit(e *jitRegEntry, run *jitRegRun, rpc int) boo
 	}
 	run.edges, run.rpc = edges, rpc
 	st.runGoCalls++
-	if st.runGoCalls%jitSSAProbe == 0 && st.runWork < st.runGoCalls*jitSSAMinWork && !e.jitRegCodeCallsNatively() {
+	if st.runGoCalls%jitSSAProbe == 0 && st.runWork < st.runGoCalls*jitSSAMinWork && !e.jitRegLoopCallsNatively(rpc) {
 		life.entrySlow, life.loopSlow = true, true
 	}
 	return life.loopSlow
+}
+
+// jitRegLoopCallsNatively excludes setup calls before the loop. Leaving a
+// frame also gives up its native work after the loop, so later calls count.
+func (e *jitRegEntry) jitRegLoopCallsNatively(rpc int) bool {
+	if e.callsNative || len(e.life.nativeCalls) == 0 {
+		return e.callsNative
+	}
+	for i := 0; i+1 < len(e.rc.BackLive); i += 2 {
+		end := int(e.rc.BackLive[i])
+		start := end + 1 + int(regJumpOff(e.rc.Code[end]))
+		if start <= rpc && rpc <= end {
+			for _, call := range e.life.nativeCalls {
+				if start <= int(call.pc) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // jitRegCodeCallsNatively reports whether e's code calls functions

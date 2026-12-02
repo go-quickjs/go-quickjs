@@ -1665,8 +1665,8 @@ as one begun at the code's start does once its entries are judged slow
 (`jitRegGoOnAt`): what Go no longer enters, it no longer goes on in after
 an exit -- and so are the settled calls of Go -- not a call of a function it may come to call
 natively, but an async function's, which native code never calls
-(`jitRegGoSettled`) -- of a run begun at a loop (`jitRegRunGoProfit`), unless the code
-calls functions natively (`jitRegCodeCallsNatively`): judged slow there,
+(`jitRegGoSettled`) -- of a run begun at a loop (`jitRegRunGoProfit`), unless the compiled code contains native calls or has learned a native call
+in or after the loop (`jitRegLoopCallsNatively`). Judged slow there,
 the run leaves once that call is made (`jitRegRun`'s `leave`). A native
 callee's calls of Go are judged too, beyond its native callers' calls in
 (`jitRegCalleeProfit`), unless it calls functions natively, as for a run:
