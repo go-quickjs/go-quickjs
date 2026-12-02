@@ -5266,6 +5266,18 @@ func TestStringIndexOfClampsPosition(t *testing.T) {
 	}
 }
 
+func TestApplySnapshotsDenseElements(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `var a = ["a","b","c"]
+		function read(x,y,z) { a[1] = "changed"; return x+y+z }
+		var dense = read.apply(null, a)
+		delete a[0]
+		var proto = Object.create(Array.prototype)
+		Object.defineProperty(proto, 0, {get() { a[1] = "new"; return "A" }})
+		Object.setPrototypeOf(a, proto)
+		dense + "/" + read.apply(null, a)`, "abc/Anewc")
+}
+
 // TestApplyRefusesAnImpossibleArgumentList pins that apply and its relatives
 // refuse an argument list too long to pass as soon as its length is known,
 // rather than reading element after element into memory first.

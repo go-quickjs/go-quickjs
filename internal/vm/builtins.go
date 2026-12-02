@@ -887,6 +887,15 @@ func (r *Runtime) arrayLikeToSlice(v Value, limit int64) ([]Value, error) {
 		}
 		return nil, r.throwRangeError("maximum call stack size exceeded")
 	}
+	// A dense list with no holes needs no property reads. Copy it before
+	// the callee can change the array. Only batch reads up to the next
+	// interrupt check, which may give control to a debugger.
+	if o.class == ClassArray && r.meter == nil && n > 0 && n < int64(r.interruptCounter) {
+		if elems := o.elemsOf(); int64(len(elems)) == n && !slices.ContainsFunc(elems, isHole) {
+			r.interruptCounter -= int(n)
+			return slices.Clone(elems), nil
+		}
+	}
 	out := make([]Value, 0, int(min(n, 1024)))
 	// The list is in no value the memory meter's walk can reach, so it is
 	// charged as a builder's output is.
