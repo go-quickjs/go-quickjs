@@ -495,7 +495,7 @@ type weakRefsHolder struct {
 // of it. The maps' weak reference to the key is to the holder, which
 // nothing but the key reaches and so goes when it does (weakmap.go).
 func (o *Object) newWeakMapRefs(h *weakRefsHolder) *weakMapRefs {
-	o.setOwnRaw(atomWeakMapRefs, Obj(&h.Object), propPrivate)
+	o.appendProp(Property{key: atomWeakMapRefs, flags: propPrivate, value: Obj(&h.Object)})
 	return &h.refs
 }
 
