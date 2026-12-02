@@ -1,5 +1,6 @@
 //go:build quickjs_jit && !android && !ios && (darwin || linux)
 
+#include "go_asm.h"
 #include "funcdata.h"
 #include "textflag.h"
 
@@ -114,7 +115,100 @@ TEXT name(SB), NOSPLIT|NOFRAME, $0-0; \
 	ADD $48, RSP; \
 	JMP (R15)
 
-GO_STUB(·jitAppendStub, ·jitAppendGo)
+// Extend the most recent ASCII builder when its keep cell already roots it.
+TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
+	MOVD const_appendHost(R0), R1
+	MOVBU const_appendSetsPC(R17), R2
+	CBNZ R2, slow
+	MOVBU const_appendYield(R1), R2
+	CBNZ R2, slow
+	MOVD const_appendHook(R1), R2
+	CBNZ R2, slow
+	MOVD Runtime_meter(R1), R2
+	CBNZ R2, slow
+	// Both operands are strings. The left is an owned ASCII builder,
+	// the right a short flat ASCII string.
+	MOVD $const_appendTag, R3
+	MOVD const_appendArgs(R0), R2
+	CMP R2, R3
+	BNE slow
+	MOVD const_appendArgs+16(R0), R2
+	CMP R2, R3
+	BNE slow
+	MOVD const_appendArgs+8(R0), R4
+	MOVBU String_building(R4), R2
+	CBZ R2, slow
+	MOVBU String_ascii(R4), R2
+	CBZ R2, slow
+	MOVD String_length(R4), R2
+	MOVD $const_appendCeiling, R5
+	CMP R5, R2
+	BHS slow
+	MOVD const_appendArgs+24(R0), R5
+	MOVD String_left(R5), R2
+	CBNZ R2, slow
+	MOVBU String_ascii(R5), R2
+	CBZ R2, slow
+	MOVD String_s+8(R5), R10
+	SUB $1, R10, R2
+	CMP $(const_nativeAppendMax-1), R2
+	BHI slow
+	// The result already roots the left operand. Match it against the
+	// runtime's last builder and its flat tail before touching the buffer.
+	MOVD const_appendSiteKeep(R17), R6
+	ADD R6<<4, R0, R7
+	MOVD const_appendKeep+8(R7), R2
+	CMP R4, R2
+	BNE slow
+	MOVD const_appendJIT(R1), R1
+	MOVD jitState_builders+8(R1), R2
+	CBZ R2, slow
+	SUB $1, R2
+	MOVD $jitBuilder__size, R8
+	MUL R8, R2
+	MOVD jitState_builders(R1), R8
+	ADD R2, R8
+	MOVD jitBuilder_s(R8), R2
+	CMP R4, R2
+	BNE slow
+	MOVD jitBuilder_buf+8(R8), R2
+	MOVD jitBuilder_buf+16(R8), R9
+	ADD R2, R10, R10
+	CMP R9, R10
+	BHI slow
+	// All guards passed. Only scalar stores follow.
+	MOVD String_s(R5), R5
+	MOVD jitBuilder_buf(R8), R9
+copyByte:
+	MOVBU.P 1(R5), R12
+	MOVB R12, (R9)(R2)
+	ADD $1, R2
+	CMP R10, R2
+	BNE copyByte
+	MOVD jitBuilder_buf+8(R8), R9
+	SUB R9, R2, R10
+	MOVD String_length(R4), R9
+	ADD R10, R9
+	MOVD R9, String_length(R4)
+	MOVD R2, jitBuilder_buf+8(R8)
+	MOVD jitBuilder_tail(R8), R10
+	MOVD R2, String_s+8(R10)
+	MOVD R2, String_length(R10)
+	MOVD jitState_appended(R1), R2
+	ADD $1, R2
+	MOVD R2, jitState_appended(R1)
+	MOVD R3, const_appendKeep(R7)
+	MOVD R17, const_appendLast(R0)
+	MOVD ZR, const_appendState(R0)
+	MOVD ZR, const_appendStatus(R0)
+	MOVD const_appendSiteOp(R17), R2
+	MOVD R2, const_appendOp(R0)
+	MOVD R6, const_appendKeepIndex(R0)
+	JMP (R15)
+slow:
+	JMP ·jitAppendSlowStub(SB)
+
+GO_STUB(·jitAppendSlowStub, ·jitAppendGo)
 GO_STUB(·jitAddStub, ·jitAddGo)
 GO_STUB(·jitConcatStub, ·jitConcatGo)
 GO_STUB(·jitDeleteStub, ·jitDeleteGo)

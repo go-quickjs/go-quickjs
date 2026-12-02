@@ -56,6 +56,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[primEntry](),
 		reflect.TypeFor[hasEntry](),
 		reflect.TypeFor[String](),
+		reflect.TypeFor[strTail](),
 		reflect.TypeFor[typedArrayData](),
 		reflect.TypeFor[iterObject](),
 		reflect.TypeFor[iterState](),
@@ -113,6 +114,9 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"shortBigBase":    shortBigBase,
 		"shortBigLowBits": shortBigLowBits,
 		"heapBigBits":     heapBigBits,
+
+		"maxStringLength": maxStringLength,
+		"nativeAppendMax": nativeAppendMax,
 
 		"KindUndefined": uint64(KindUndefined),
 		"KindNull":      uint64(KindNull),

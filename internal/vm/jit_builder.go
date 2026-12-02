@@ -42,10 +42,26 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 	if s.building {
 		for i := len(j.builders) - 1; i >= 0; i-- {
 			if b := &j.builders[i]; b.s == s {
+				// A flat ASCII builder with spare room keeps its backing address.
+				// Its byte count is also its UTF-16 length.
+				if b.tail == s && s.ascii && x.left == nil && len(x.s) == 1 && len(b.buf) < cap(b.buf) {
+					n := len(b.buf) + 1
+					b.buf = b.buf[:n]
+					b.buf[n-1] = x.s[0]
+					s.s = unsafe.String(unsafe.StringData(s.s), n)
+					s.length = n
+					j.appended++
+					return s, true
+				}
 				if b.tail.endsHigh && x.startsLow {
 					return nil, false
 				}
-				b.buf = append(b.buf, x.Go()...)
+				text := x.Go()
+				if len(text) > cap(b.buf)-len(b.buf) {
+					b.buf = growStringBuffer(b.buf, text)
+				} else {
+					b.buf = append(b.buf, text...)
+				}
 				t := b.tail
 				t.s = unsafe.String(unsafe.SliceData(b.buf), len(b.buf))
 				t.length += x.length

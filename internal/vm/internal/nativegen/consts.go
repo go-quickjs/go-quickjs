@@ -86,6 +86,8 @@ var (
 	keySetShift, keyWaysLog, keyAddrShift uint8
 
 	rtBase, ccBase uint64
+	appendLimit    uint64
+	appendMax      uint64
 )
 
 // The call handler's scratch words (vm's nativeCtx.scratch).
@@ -153,6 +155,8 @@ func loadConsts() {
 	keySlotMul, intStringsLen = k("keySlotMul"), k("intStringsLen")
 	keySetShift, keyWaysLog = uint8(k("keySetShift")), uint8(k("keyWaysLog"))
 	keyAddrShift = uint8(k("keyAddrShift"))
+	appendLimit = k("maxStringLength")
+	appendMax = k("nativeAppendMax")
 	rtBase, ccBase = k("rtBase"), k("ccBase")
 	for _, c := range []struct {
 		p    *int

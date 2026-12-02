@@ -3758,6 +3758,14 @@ what it cannot without (`jitGoCall`), as `jitGoDirect` does. Go gives the
 context what `ExpandGoCall` gives it but the operands (`jitStubCall`) and
 makes the operation with the function `jitHostCall`'s case calls; what that
 refuses goes on `Fail` bytes past, to the call's exit, as from `GoFast`.
+The append routine on amd64 and arm64 handles appends of 1 to 64 flat ASCII bytes to the
+most recent ASCII builder while its tail buffer has room. The destination
+keep cell must already hold the builder's pointer. The routine copies the
+bytes, extends the buffer and string lengths, and records a successful
+call in the context. All pointer words keep their values during marking
+as well. Growth, a different destination or builder, a memory meter,
+and calls requiring the Go hooks take the ordinary append routine.
+
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.
 

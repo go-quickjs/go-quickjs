@@ -2,7 +2,7 @@
 
 #include "textflag.h"
 
-// regNativeHandlers is the register interpreter's native handlers, 93508
+// regNativeHandlers is the register interpreter's native handlers, 93764
 // bytes of position-independent machine code made by armEmit: every
 // address it needs is in the context it is given in R25. Its handlers, in
 // order:
@@ -141,6 +141,7 @@
 //	83360  define_index
 //	92452  get_global_instanceof
 //	93360  args_len
+//	93508  append
 TEXT ·regNativeHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	PCALIGN $32
 	WORD $0x14005081; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
@@ -5987,6 +5988,22 @@ TEXT ·regNativeHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	WORD $0xf9404331; WORD $0xd61f0220; WORD $0xf9400333; WORD $0xf9400f34
 	WORD $0xf9401335; WORD $0xf9401736; WORD $0xf9401b37; WORD $0xf9402338
 	WORD $0x91002273; WORD $0xf9400260; WORD $0xd3401c10; WORD $0xf8707ab0
+	WORD $0xd61f0200; WORD $0xf9405f23; WORD $0xf9403861; WORD $0xb5f496e1
+	WORD $0xd3507c02; WORD $0x8b021282; WORD $0xf9400045; WORD $0xf9407726
+	WORD $0xeb0600bf; WORD $0x54f49621; WORD $0xf9400443; WORD $0xf9400861
+	WORD $0xb4f495c1; WORD $0x3940ac61; WORD $0x34f49581; WORD $0x3940b861
+	WORD $0x34f49541; WORD $0x3940a061; WORD $0x34f49501; WORD $0xf9401061
+	WORD $0xd29ff522; WORD $0xf2a3ffe2; WORD $0xeb02003f; WORD $0x54f49462
+	WORD $0xd360bc02; WORD $0x8b021282; WORD $0xf9400045; WORD $0xf9407726
+	WORD $0xeb0600bf; WORD $0x54f493a1; WORD $0xf9400442; WORD $0xf9400845
+	WORD $0xb5f49345; WORD $0x3940a045; WORD $0x34f49305; WORD $0xf9400445
+	WORD $0xd10004a1; WORD $0xf100fc3f; WORD $0x54f49288; WORD $0xf9400c64
+	WORD $0xf9401c81; WORD $0x8b0100a5; WORD $0xf9402086; WORD $0xeb0600bf
+	WORD $0x54f491c8; WORD $0xf9001c85; WORD $0xf9000485; WORD $0xf9001085
+	WORD $0xf9401066; WORD $0xf9400450; WORD $0x8b1000c6; WORD $0xf9001066
+	WORD $0xf9400042; WORD $0xf9401883; WORD $0x39400046; WORD $0x38216866
+	WORD $0x91000442; WORD $0x91000421; WORD $0xeb05003f; WORD $0x54ffff61
+	WORD $0x91002273; WORD $0xf9400260; WORD $0xd3401c10; WORD $0xf8707ab0
 	WORD $0xd61f0200
 
 // regNativeTable is the native table: each operation's handler's address,
@@ -6113,7 +6130,7 @@ DATA ·regNativeTable+944(SB)/8, $·regNativeHandlers+58404(SB)
 DATA ·regNativeTable+952(SB)/8, $·regNativeHandlers+21800(SB)
 DATA ·regNativeTable+960(SB)/8, $·regNativeHandlers+40(SB)
 DATA ·regNativeTable+968(SB)/8, $·regNativeHandlers+58140(SB)
-DATA ·regNativeTable+976(SB)/8, $·regNativeHandlers+40(SB)
+DATA ·regNativeTable+976(SB)/8, $·regNativeHandlers+93508(SB)
 DATA ·regNativeTable+984(SB)/8, $·regNativeHandlers+58332(SB)
 DATA ·regNativeTable+992(SB)/8, $·regNativeHandlers+49368(SB)
 DATA ·regNativeTable+1000(SB)/8, $·regNativeHandlers+40(SB)

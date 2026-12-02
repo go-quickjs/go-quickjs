@@ -53,6 +53,9 @@ const strAppendRopes = 3
 // again, with room for four times the last.
 const strTailLongest = 1024
 
+// nativeAppendMax bounds the byte copy between native dispatches.
+const nativeAppendMax = 64
+
 // strTail is the right side of an append's string: a flat string over buf,
 // which is grown in place. Bytes below len(buf) are never written again, so a
 // flat string cut from s stays right however far buf goes on.
@@ -126,13 +129,18 @@ func strAppend[_ any](r *Runtime, a, b *String) (*String, error) {
 //
 //go:noinline
 func strTailGrow[_ any](t *strTail, text string) {
-	if cap(t.buf) >= 16384 {
-		b := make([]byte, len(t.buf), max(2*cap(t.buf), len(t.buf)+len(text)))
-		copy(b, t.buf)
-		t.buf = b
-	}
-	t.buf = append(t.buf, text...)
+	t.buf = growStringBuffer(t.buf, text)
 	t.s = unsafe.String(unsafe.SliceData(t.buf), len(t.buf))
+}
+
+// growStringBuffer appends text when the tail needs a larger backing array.
+func growStringBuffer(buf []byte, text string) []byte {
+	if cap(buf) >= 16384 {
+		b := make([]byte, len(buf), max(2*cap(buf), len(buf)+len(text)))
+		copy(b, buf)
+		buf = b
+	}
+	return append(buf, text...)
 }
 
 // strAppendOp is an add marked bytecode.AddOwned: a + b, a a local's value. A

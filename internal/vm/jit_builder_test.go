@@ -455,3 +455,47 @@ func TestJITPeeledStringBuilderStart(t *testing.T) {
 		}
 	}
 }
+
+// A warmed append site only needs Go to start a builder and grow its buffer.
+func TestJITAppendStub(t *testing.T) {
+	modes := jitMarkingModes() // before t.Parallel: it may count allocations
+	t.Parallel()
+	for _, marking := range modes {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := newTestRuntime(t, Config{JIT: true})
+			defer r.Close()
+			// Whatever QJS_JIT_STRESS says: its deoptimizations and budgets
+			// leave the loop for the interpreter, whose appends these counts
+			// are not about.
+			r.jitStress = jitStressConfig{}
+			const setup = `function build(n, x) {
+				let s = ""; for (let i = 0; i < n; i++) s += x; return s
+			}`
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			call := compileForTest(t, `build(1000, "q")`)
+			for range 30 {
+				if _, err := r.Run(call); err != nil {
+					t.Fatal(err)
+				}
+			}
+			jitNativeForTest(t, r, "build")
+			for _, piece := range []string{"q", "xy", strings.Repeat("abc", 21), strings.Repeat("abcd", 16)} {
+				call := compileForTest(t, fmt.Sprintf("build(1000, %q)", piece))
+				calls, appends := r.jit.goStub, r.jit.appended
+				v, err := r.Run(call)
+				if err != nil || v.String().Go() != strings.Repeat(piece, 1000) {
+					t.Fatalf("unexpected builder result for %q: %v", piece, err)
+				}
+				if grew, crossed := r.jit.appended-appends, r.jit.goStub-calls; grew < 990 || crossed > 32 {
+					t.Fatalf("1000 additions of %q grew the builder %d times and called Go %d times", piece, grew, crossed)
+				}
+			}
+		})
+	}
+}

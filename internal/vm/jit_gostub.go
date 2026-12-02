@@ -10,6 +10,27 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
+// The append stub reads the same operands and destination as jitAppendGo.
+// The assembler gets vm's own struct offsets from go_asm.h.
+const (
+	appendArgs      = unsafe.Offsetof(abi.Context{}.GoArgs)
+	appendHost      = unsafe.Offsetof(abi.Context{}.Host)
+	appendKeep      = unsafe.Offsetof(abi.Context{}.Keep)
+	appendLast      = unsafe.Offsetof(abi.Context{}.GoLast)
+	appendStatus    = unsafe.Offsetof(abi.Context{}.GoStatus)
+	appendState     = unsafe.Offsetof(abi.Context{}.GoState)
+	appendOp        = unsafe.Offsetof(abi.Context{}.GoOp)
+	appendKeepIndex = unsafe.Offsetof(abi.Context{}.GoKeep)
+	appendSiteOp    = unsafe.Offsetof(abi.GoCallState{}.Op)
+	appendSiteKeep  = unsafe.Offsetof(abi.GoCallState{}.Keep)
+	appendSetsPC    = unsafe.Offsetof(abi.GoCallState{}.SetsPC)
+	appendJIT       = unsafe.Offsetof(Runtime{}.jit)
+	appendYield     = unsafe.Offsetof(Runtime{}.gcYield) + unsafe.Offsetof(gcYieldState{}.on)
+	appendHook      = unsafe.Offsetof(Runtime{}.jitTest) + unsafe.Offsetof(jitTestConfig{}.goCallWork)
+	appendTag       = tagBase | uint64(KindString)
+	appendCeiling   = maxStringLength - 64 - nativeAppendMax + 1
+)
+
 // A call of Go from native code that has a routine of its own
 // (abi.Encoding's GoStubs, abi.GoStub) is made as V8's optimized code calls
 // a builtin at its own entry, with its descriptor's registers: native code

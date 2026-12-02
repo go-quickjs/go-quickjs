@@ -305,7 +305,10 @@ the instruction. The families:
   constants), `new_array_empty`, `closure_w`, `regexp_lit`.
 - **Strings:** `concat` and `str_part` (a template's or a chain's parts,
   one string made where each addition would make one), `append` and
-  `str_freeze` (a local's appends grown in place), `char_code_at`.
+  `str_freeze` (a local's appends grown in place), `char_code_at`. The native
+  `append` handler copies 1 to 64 flat ASCII bytes into the spare capacity of an
+  owned ASCII tail and updates its lengths. Growth, conversion and metered
+  appends go through the Go handler.
 - **Calls:** `call_w`, `call_method_w`, `new_w`, `tail_call_w`,
   `tail_call_method_w`, `ret`, `ret_undef`, `call_spread`, `apply_args`,
   `args_len`, `args_index`.

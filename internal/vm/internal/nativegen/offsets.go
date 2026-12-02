@@ -112,6 +112,9 @@ var (
 	offStrAux       int32
 	offStrASCII     int32
 	offStrBuilding  int32
+	offStrTailed    int32
+	offTailBuf      int32
+	offRtMeter      int32
 	offFDElemOp     int32
 	offFDBound      int32
 	offStF          int32
@@ -398,6 +401,9 @@ func loadOffsets() {
 	offStrLeft = off("String.left")
 	offStrAux = off("String.aux")
 	offStrASCII = off("String.ascii")
+	offStrTailed = off("String.tailed")
+	offTailBuf = off("strTail.buf")
+	offRtMeter = rtRel(off("Runtime.meter"))
 	offStrBuilding = off("String.building")
 	offFDElemOp = off("funcData.elemOp")
 	offFDBound = off("funcData.bound")
