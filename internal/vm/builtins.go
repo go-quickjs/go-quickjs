@@ -2335,6 +2335,9 @@ func (r *Runtime) initNumberBuiltins() {
 	}
 
 	r.defMethod(p, "toString", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		if len(args) == 0 && this.IsNumber() {
+			return Str(rt.numberString(this.num)), nil
+		}
 		n, err := rt.thisNumber(this)
 		if err != nil {
 			return Undefined, err
