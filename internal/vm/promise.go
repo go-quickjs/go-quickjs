@@ -294,10 +294,12 @@ func (r *Runtime) reportUnhandledRejections() {
 	}
 	pending := r.maybeUnhandled
 	r.maybeUnhandled = nil
-	if r.onUnhandledRejection == nil {
-		return
-	}
 	for _, o := range pending {
+		// The preceding callback may have cleared or replaced the handler.
+		handler := r.onUnhandledRejection
+		if handler == nil {
+			return
+		}
 		p, ok := o.dataOf().(*promiseData)
 		if !ok || p.state != promiseRejected || p.handled {
 			continue
@@ -305,7 +307,7 @@ func (r *Runtime) reportUnhandledRejections() {
 		// Reporting counts as handling: a promise is reported once, however
 		// many turns it survives.
 		p.handled = true
-		r.onUnhandledRejection(p.value, Obj(o))
+		handler(p.value, Obj(o))
 	}
 }
 
@@ -501,9 +503,17 @@ func (r *Runtime) DrainJobs() error {
 	// The turn is over, so a rejection nothing has taken by now is one nothing
 	// is going to take. Reporting may itself queue jobs -- a handler that
 	// prints is script -- so the queue is drained again.
-	r.reportUnhandledRejections()
-	if err := r.runMicrotasks(); err != nil {
-		return err
+	for len(r.maybeUnhandled) != 0 {
+		r.reportUnhandledRejections()
+		if err := r.runMicrotasks(); err != nil {
+			return err
+		}
+		// A host callback may reject another promise without queuing a job.
+		if len(r.maybeUnhandled) != 0 {
+			if err := r.checkInterrupt(); err != nil {
+				return err
+			}
+		}
 	}
 	r.endTurn()
 	return nil

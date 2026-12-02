@@ -771,3 +771,41 @@ func TestSetCanBlock(t *testing.T) {
 		t.Errorf("able to block: %s, want timed-out,boolean", got)
 	}
 }
+
+func TestRejectionHandlerClearsItself(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	var reasons []string
+	rt.OnUnhandledPromiseRejection(func(reason, promise quickjs.Value) {
+		reasons = append(reasons, reason.String())
+		rt.OnUnhandledRejection(nil)
+	})
+	if _, err := rt.Eval(`Promise.reject("first"); Promise.reject("second")`); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(reasons, ","); got != "first" {
+		t.Fatalf("reported %q, want first", got)
+	}
+}
+
+func TestRejectionHandlerQueuesRejection(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	var reasons []string
+	rt.OnUnhandledRejection(func(reason quickjs.Value) {
+		reasons = append(reasons, reason.String())
+		if reason.String() == "first" {
+			if _, err := rt.Eval(`Promise.resolve().then(() => { throw "second" })`); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if _, err := rt.Eval(`Promise.reject("first")`); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(reasons, ","); got != "first,second" {
+		t.Fatalf("reported %q, want first,second", got)
+	}
+}
