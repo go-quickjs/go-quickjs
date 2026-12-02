@@ -52,44 +52,44 @@ func errNoRegCode(fn *bytecode.Function) error {
 // closure is first given its register code (cl.reg), which every entry
 // into the code reads but those a plan makes (regBindPlan).
 func (r *Runtime) regExtend(cl *closure, c *regCode) {
-	if jitBuilt {
-		// The operand lattice the feedback dispatcher records into
-		// (jit_lattice.go), from the template's first run.
-		r.jitLatticeMake(cl.closureCode, c)
-	}
 	if c.initPlan != nil && cl.ctorInit == nil {
 		// The native initializer's cache, which it fills.
 		cl.ctorInit = newInitCache(c.initPlan)
 	}
-	rc := c.rc
-	if rc.Names == nil {
-		return
-	}
-	if n := len(rc.Names); len(cl.names) < n {
-		names := make([]Atom, n)
-		copy(names, cl.names)
-		for i := len(cl.names); i < n; i++ {
-			// The compiler's names and strings are slices of the source,
-			// which under a limit a value made of them must not hold
-			// (ownEvaluator).
-			names[i] = r.atoms.intern(r.ownText(rc.Names[i]))
+	if rc := c.rc; rc.Names != nil {
+		if n := len(rc.Names); len(cl.names) < n {
+			names := make([]Atom, n)
+			copy(names, cl.names)
+			for i := len(cl.names); i < n; i++ {
+				// The compiler's names and strings are slices of the source,
+				// which under a limit a value made of them must not hold
+				// (ownEvaluator).
+				names[i] = r.atoms.intern(r.ownText(rc.Names[i]))
+			}
+			cl.names = names
 		}
-		cl.names = names
-	}
-	if n := len(rc.Constants); len(cl.consts) < n {
-		consts := make([]Value, n)
-		copy(consts, cl.consts)
-		for i := len(cl.consts); i < n; i++ {
-			k := rc.Constants[i]
-			k.Str, k.Flags = r.ownText(k.Str), r.ownText(k.Flags)
-			consts[i] = r.materialize(k, cl.env)
+		if n := len(rc.Constants); len(cl.consts) < n {
+			consts := make([]Value, n)
+			copy(consts, cl.consts)
+			for i := len(cl.consts); i < n; i++ {
+				k := rc.Constants[i]
+				k.Str, k.Flags = r.ownText(k.Str), r.ownText(k.Flags)
+				consts[i] = r.materialize(k, cl.env)
+			}
+			cl.consts = consts
 		}
-		cl.consts = consts
+		if len(cl.ic) <= int(rc.PropSites) {
+			ic := newPropCaches(int(rc.PropSites))
+			copy(ic, cl.ic)
+			cl.ic = ic
+		}
 	}
-	if len(cl.ic) <= int(rc.PropSites) {
-		ic := newPropCaches(int(rc.PropSites))
-		copy(ic, cl.ic)
-		cl.ic = ic
+	if jitBuilt {
+		// The operand lattice the feedback dispatcher records into
+		// (jit_lattice.go), from the template's first run, once the
+		// tables are the code's: the baseline code a first run gives the
+		// template reads them.
+		r.jitLatticeMake(cl.closureCode, c)
 	}
 }
 

@@ -133,7 +133,19 @@ func (r *Runtime) regBackEdgeJIT(st *regState, target int) int {
 			// function a script runs a loop of once -- SmallEval's 5,000
 			// scripts held 7.7 MiB more a run, which the collector
 			// marked.
-			r.jitBLSpend(st.f.cl, st.c, jitRegEdgeWork(cc))
+			work := jitRegEdgeWork(cc)
+			r.jitBLSpend(st.f.cl, st.c, work)
+			if life := r.jitRegLifeIfAny(st.f.cl); life != nil && life.blCapEdges > work {
+				// A check the baseline's budget armed alone: the back
+				// edges armed again as the optimizing tier arms them now
+				// (jitRegArmEdges), from its own state, which this check
+				// leaves as it was. What it had armed when the cap was
+				// made may be stale by now: a count of no end for code
+				// since invalidated had left the frame's loop checking
+				// never again, and never entering code for the loop.
+				r.jitRegArmEdges(st.f.cl, st.c)
+				return target
+			}
 		}
 	}
 	if r.jitOn() {
@@ -201,8 +213,13 @@ func (r *Runtime) jitRegArmEdges(cl *closure, c *regCode) {
 		}
 	}
 	// No more than the baseline tier's budget has left, where it is counted
-	// beside (jitBLLeft).
-	left = min(left, r.jitBLLeft(cl, c))
+	// beside (jitBLLeft): what the optimizing tier armed kept, for the
+	// check that comes first to be the baseline's alone.
+	if b := r.jitBLLeft(cl, c); b < left {
+		r.jitRegLifeOf(cl).blCapEdges, left = left, b
+	} else if life := r.jitRegLifeIfAny(cl); life != nil {
+		life.blCapEdges = 0
+	}
 	cc.jitRegEdges, cc.jitRegEdgesSet = left, left
 }
 
@@ -608,6 +625,11 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 			return nil
 		}
 		r.jitBLSpend(cl, c, runs*int64(max(len(c.rc.Code), 1)))
+		if life := r.jitRegLifeIfAny(cl); life != nil && life.blCapRuns > runs {
+			// A check the baseline's budget armed alone.
+			r.jitBLRearm(cl, c, life, life.blCapRuns-runs, 0)
+			return nil
+		}
 	}
 	if !r.jitEnabled || cc.jitRegRefused || !jitRegCalled(cl, c) {
 		// Never compiled for its calls: they count nothing more.
@@ -755,11 +777,15 @@ func (r *Runtime) jitRegArm(cl *closure, c *regCode) {
 		n := int64(max(len(c.rc.Code), 1))
 		left = max((life.tierBudget+n-1)/n, 1)
 	}
+	life.blCapRuns = 0
 	if b := r.jitBLLeft(cl, c); b != math.MaxInt64 {
 		// No more runs than the baseline tier's budget, counted beside,
-		// has left.
+		// has left: what the optimizing tier armed kept, for the check
+		// that comes first to be the baseline's alone.
 		n := int64(max(len(c.rc.Code), 1))
-		left = min(left, max((b+n-1)/n, 1))
+		if capped := max((b+n-1)/n, 1); capped < left {
+			life.blCapRuns, left = left, capped
+		}
 	}
 	cc.jitRegTick, cc.jitRegTickSet = left, left
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil

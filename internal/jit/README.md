@@ -5776,6 +5776,37 @@ budgets are counted side by side (`jitBLSpend`, `jitBLLeft`): the
 optimizing tier's checks are armed with no more than the baseline's has
 left, and the optimizing tier compiles at its own budget as without.
 
+**One code for every template.** The code is the function's: one for
+its register code in a runtime (`blCodes`, which holds the register code
+weakly), which every template of the function runs -- a program run
+again, a function's closures made anew -- as V8's Sparkplug code is its
+SharedFunctionInfo's. What a template has of its own -- its operand
+lattice, its counts, its back edges' work, its constants and its global
+sites' epochs -- the code reads through the context's closure code as it
+runs (`Template.Shared`; `Layout.CtxCC` and its CC offsets), its cache
+entries by R15 as the handlers do: two dependent loads (the context's
+closure code, then the slice's data) where the code had an address, at a
+constant that is no number and a lattice guard, and one at a back edge
+and a call's count. A block's global sites find their template's epochs'
+base and the global epoch once and keep them in the context (its fv word
+and a scratch word, `epochsAt`) -- as Sparkplug reaches its feedback
+through the frame once, not through the closure at each site -- so that
+a site loads both from the context and compares: the register cache's
+state, cleared wherever the cache resets (every call out of the block,
+after which another frame may have set the words) and found again at
+every entry into a pc where it is held, and in a loop of one block found
+by the prologue. What the compile makes of
+feedback is the compiling template's,
+and every fast path it chooses is guarded, so that another template's
+feedback only misses. A template is given the code at its first run
+where the function has it, or else at its budget's check (`blAdopt`,
+`blGive`), with its counts and epochs made where it has none, and the
+compile's lattice ORed into its own: the code records only at sites
+whose feedback the compile had not met, so the bits it takes as recorded
+must be the template's too (V8-like: Sparkplug's code records at every
+site). A drop takes the code from every template given it. Typed code and
+the stencils' code (`JITBaselineStencils`) are their template's alone.
+
 **Feedback.** The code's property sites feed the optimizing tier as the
 handlers' do: a miss is the handler's, which fills the site's entries,
 until the site gives them up (`MaxFills`); only then does a site compiled
@@ -5797,10 +5828,13 @@ map (`closureCode.jitBLTypedMap`). A linked module's functions are given
 it at the link (`jitBLTypedCompile`), before the optimizing tier's
 compile there.
 
-**Memory.** The code marks its template used at its entry from the table
-(the pc map's entry 0 is a mark before pc 0's code) and where a back edge
-spends its budget (`closureCode.jitBLUsed`). The flush lets go of code
-unmarked between two of its looks (`blFlush`). What the code holds, with
+**Memory.** The code marks itself used at its entry from the table (the
+pc map's entry 0 is a mark before pc 0's code) and where a back edge
+spends its budget (`blUse.used`). The flush lets go of code unmarked
+between two of its looks (`blFlush`); the code of a register code
+collected -- a program dropped -- is given back as the tier next looks
+(`blDropDead`), and a program kept keeps its code for its next run until
+it ages. What the code holds, with
 its maps (`blBytes`), is bounded apart from the optimizing tier's budget,
 by a quarter of it (`jitBLShare`, `blBudget`), and never takes that
 tier's room, as V8 charges Sparkplug's code to none of its optimizing

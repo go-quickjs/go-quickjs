@@ -2518,6 +2518,41 @@ and 2.
     only, zlib's first run 787 to 245 ms, Mandreel's 1,075 to 819. With the
     optimizing tier its link compile installs first, and typed code's
     tier-up stays the link.
+  - *One code per function:* the code is the function's register
+    code's, one per runtime, which every template of it runs, as
+    Sparkplug's is its SharedFunctionInfo's (internal/jit/README.md, "One
+    code for every template"). A program run again compiles nothing, and
+    a program kept keeps its code until it ages. Diagnostic, on an AMD
+    Ryzen Threadripper PRO 9985WX:
+    - ProgramBundle with both tiers 8.5% faster at one thread and 7.6% at
+      the default. The tier's cost there against the optimizing tier
+      alone falls from +16.2% and +9.2% to +5.0% and +0.7%, and in the
+      background to +1.0%.
+    - EvalBundle, FirstRender and Typescript level.
+    - Peak heap +8 MB at one thread for the kept code.
+    - The micro rows level. Reading the global sites' epochs through the
+      closure code at each site had cost global_read 16%; a block now
+      finds them once.
+  - *Where the batches compile:* in the background where the runtime
+    compiles there (`jitBackgroundNow`, the optimizing tier's own test).
+    The library's default, `SetJITBackgroundAuto` (WithJITBackground
+    unset), does that wherever GOMAXPROCS is more than 1; v8bench's
+    figures without `-jitbackground` were taken compiling on the spot.
+    The budget stays 8 runs of the function's length: at 16, 32 and 64,
+    EvalBundle was up to 25% slower at one thread. A check the
+    baseline's budget arms leaves the optimizing tier's warm-up and
+    budget as they were (`jitBLRearm`): before, such a check had ended
+    the warm-up early, and EvalBundle compiled 4,600 optimizing tier
+    functions with the tier against 4,400 without (4,406 now).
+    Both tiers against the optimizing tier alone, diagnostic, on an AMD
+    Ryzen Threadripper PRO 9985WX:
+
+    | Workload | On the spot, 1 thread | On the spot, default | Background |
+    |---|---|---|---|
+    | EvalBundle | +4.0% | +4.8% | +3.0% |
+    | ProgramBundle | +4.3% | +0.5% | +2.1% |
+    | FirstRender | | +1.7% | |
+    | Typescript first+steady | | +0.9% | +1.0% |
   - *The tier-up policy, timed:* baseline code beside the optimizing
     tier at 8 x length: mixed (Box2D and PdfJS gain, Typescript, RayTrace
     and FirstRender lose a little), not the default. Now: its sites feed

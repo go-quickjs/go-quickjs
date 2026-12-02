@@ -30,14 +30,14 @@ func TestBaselineOnStackKept(t *testing.T) {
 	slot := r.stackTop + 1
 	r.stack[slot].num = math.Float64frombits(uint64(b.code.Base()) + 16)
 	defer func() { r.stack[slot].num = 0 }()
-	cc.jitBLUsed = 0
+	blClearUsed(s)
 	s.blFlush(math.MaxUint64 / 2)
 	if cc.jitBL != b {
 		t.Fatal("the flush dropped code a record returns into")
 	}
 	now := s.epoch() + 1<<20
 	for _, v := range s.blVictims(nil, now) {
-		if v.bl == cc {
+		if v.bl.Value() == cc.reg {
 			s.reclaim(&v, now)
 		}
 	}
@@ -45,9 +45,17 @@ func TestBaselineOnStackKept(t *testing.T) {
 		t.Fatal("makeRoom's victim dropped code a record returns into")
 	}
 	r.stack[slot].num = 0
-	cc.jitBLUsed = 0
+	blClearUsed(s)
 	s.blFlush(math.MaxUint64 / 2)
 	if cc.jitBL != nil {
 		t.Fatal("the flush kept code no record returns into")
+	}
+}
+
+// blClearUsed clears the use of s's baseline code, as a look that found
+// it unused since the one before leaves it.
+func blClearUsed(s *jitState) {
+	for _, u := range s.blCodes {
+		u.used = 0
 	}
 }

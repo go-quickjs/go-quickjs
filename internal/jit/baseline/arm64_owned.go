@@ -10,8 +10,8 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	l := c.l
 	c.endBlock()
 	c.leader[pc+1] = true
-	if at := c.countAddr(w); at != 0 {
-		c.lit(x4, at)
+	if off := c.countOff(w); off != 0 {
+		c.countAt(x4, off)
 		a.Load(x5, x4, 0)
 		a.AddImm(x5, x5, 1, true)
 		a.Store(x4, 0, x5)

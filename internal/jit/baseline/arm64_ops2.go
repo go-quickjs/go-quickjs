@@ -16,11 +16,19 @@ import (
 func (c *Compiler) globalSlot(C int, miss Label) {
 	a := &c.a
 	l := c.l
-	a.Load(x3, ctx, l.CtxEpoch)
-	a.Load(x3, x3, 0)
-	a.AddImm(x3, x3, 1, true)
-	c.litUnique(x1, uint64(c.t.EpochsAddr)+8*uint64(C))
-	c.cmpMem(x3, x1, 0)
+	if c.t.Shared {
+		// The running template's epochs, and the global epoch past one,
+		// as the block found them.
+		c.epochsAt(x1)
+		a.Load(x3, ctx, l.CtxEpochNext)
+		c.cmpMem(x3, x1, int32(8*C))
+	} else {
+		a.Load(x3, ctx, l.CtxEpoch)
+		a.Load(x3, x3, 0)
+		a.AddImm(x3, x3, 1, true)
+		c.litUnique(x1, uint64(c.t.EpochsAddr)+8*uint64(C))
+		c.cmpMem(x3, x1, 0)
+	}
 	a.BCond(NE, miss)
 	c.icEntry(C)
 	a.Load(x3, x1, l.CacheP1)
@@ -512,7 +520,6 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	a.LoadU8(x2, x3, l.ObjClass)
 	a.CmpImm(x2, int64(l.ClassArray), false)
 	a.BCond(NE, other)
-	lat := uint64(c.t.LatticeAddr) + uint64(pc)
 	// The site's one typed element type, where its lattice records one,
 	// read in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, false)
@@ -521,7 +528,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		zero = c.zeroWords()
 	}
 	routine := c.typedRoutine()
-	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, n: lat}
+	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, pc: int32(pc)}
 	if inline {
 		k.b |= 1
 	}
@@ -535,7 +542,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	if c.t.Lattice[pc]&l.ElemArray == 0 {
 		// An Array read, recorded as the feedback dispatcher records it.
 		learn, back := a.NewLabel(), a.NewLabel()
-		c.lit(x2, lat)
+		c.latticeAt(x2, pc)
 		a.LoadU8(x6, x2, 0)
 		a.TstImm(x6, uint64(l.ElemArray), false)
 		a.BCond(EQ, learn)
@@ -1271,7 +1278,7 @@ func (c *Compiler) layLengthStr(k *coldItem) {
 func (c *Compiler) layIndexTyped(k *coldItem) {
 	a := &c.a
 	other, merge, miss, zero, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
-	inline, kind, lat := k.b&1 != 0, uint8(k.b>>1), k.n
+	inline, kind, pc := k.b&1 != 0, uint8(k.b>>1), int(k.pc)
 	a.Bind(other)
 	if inline {
 		generic := a.NewLabel()
@@ -1280,7 +1287,7 @@ func (c *Compiler) layIndexTyped(k *coldItem) {
 		a.B(merge)
 		a.Bind(generic)
 	}
-	c.lit(x5, lat)
+	c.latticeAt(x5, pc)
 	c.link(merge)
 	a.AdrJump(x0, miss)
 	c.jmpTo(routine)
@@ -1330,7 +1337,7 @@ func (c *Compiler) layIndexTypedStore(k *coldItem) {
 		a.B(done)
 		a.Bind(generic)
 	}
-	c.litUnique(x5, uint64(c.t.LatticeAddr)+uint64(pc))
+	c.latticeAt(x5, pc)
 	c.link(done)
 	a.AdrJump(x0, miss)
 	c.jmpTo(routine)

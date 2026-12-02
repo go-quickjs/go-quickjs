@@ -337,7 +337,7 @@ func (c *Compiler) latticeSet(pc int, bits uint8) bool {
 // cache holds as the prologue holds them, its head where not.
 func (c *Compiler) backTo(target int) Label {
 	h := c.headOf(target)
-	if h == nil || !h.bound {
+	if h == nil || !h.bound || h.ep && !c.cache.ep {
 		return c.labels[target]
 	}
 	for _, e := range c.snapOf(h.regs) {

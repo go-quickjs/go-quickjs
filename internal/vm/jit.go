@@ -806,8 +806,9 @@ type jitCodeFields struct {
 	// (jitRegArmEdges). 0, the template's at first, has its first back
 	// edge's check begin it.
 	jitRegEdges, jitRegEdgesSet int64
-	// jitBL is the template's baseline code (jit_baseline.go), nil until
-	// made, and jitBLMap its pc map's address, which the baseline table's
+	// jitBL is the template's baseline code (jit_baseline.go), its
+	// function's, which every template of it is given (blGive), nil until
+	// then, and jitBLMap its pc map's address, which the baseline table's
 	// resume stub reads: 0 while there is none.
 	jitBL    *jitBaseline
 	jitBLMap uintptr
@@ -820,10 +821,9 @@ type jitCodeFields struct {
 	// table's resume stub reads: 0 while there is none.
 	jitBLTyped    *jitBaseline
 	jitBLTypedMap uintptr
-	// jitBLUsed is set by the baseline code at its function's entry from
-	// the table and at a back edge's spent budget, and cleared by the
-	// cache's looks (blFlush, blVictims): code unused between two is
-	// flushed, the least recently used reclaimed for room.
+	// jitBLUsed is set by the typed code's baseline code at its entry from
+	// the table and at a back edge's spent budget; the function's baseline
+	// code sets its own word (blUse's used).
 	jitBLUsed uint64
 }
 
@@ -1149,6 +1149,14 @@ type jitEntry struct {
 	// own beside it (jitBLSpend). It is last, after every field the native
 	// handlers read (NativeLayout).
 	blWork int64
+	// blCapRuns and blCapEdges are, where the baseline tier's budget left
+	// less than the optimizing tier armed the checks of the function's
+	// calls and of its back edges with (jitBLLeft), what the optimizing
+	// tier had armed them with: a check that comes before is the baseline
+	// tier's alone, which spends its budget and arms the checks with what
+	// the optimizing tier has left (jitBLRearm), as if none had been
+	// made. 0 where the baseline's budget does not bound them.
+	blCapRuns, blCapEdges int64
 }
 
 // jitLink is where native callers call a function's code, as V8's code
@@ -1409,9 +1417,14 @@ type jitState struct {
 	blFirst, blOnly, blTier bool
 	blHot, blCold           []byte
 	blFix                   []blFixup
-	// blCodes are the templates with baseline code and when each was
-	// last seen used (jitBLUsed): the flush's tick and the cache's epoch.
-	blCodes map[*closureCode]*blUse
+	// blCodes are the functions' baseline code, by their register code,
+	// and when each was last seen used: the flush's tick and the cache's
+	// epoch. The register codes are held weakly, so that the code of a
+	// program dropped is collected with it, and kept while its program
+	// is, for the program's next run; what a collected register code's
+	// baseline code held is given back as the tier next looks
+	// (blDropDead).
+	blCodes map[weak.Pointer[regCode]]*blUse
 	// blLook is the cache's epoch at its last look at them (blVictims).
 	blLook uint64
 	// blTyped counts the typed codes given baseline code (jitBLTypedCompile).
@@ -1438,10 +1451,10 @@ type jitState struct {
 	blQueue  []blQueued
 	blQueued int
 	// blJobs are the batches compiled in the background, blPending their
-	// templates, blBgTime what their workers took, and blSerial numbers the
-	// compiles.
+	// functions' register codes, blBgTime what their workers took, and
+	// blSerial numbers the compiles.
 	blJobs    []*blJob
-	blPending map[*closureCode]bool
+	blPending map[*regCode]bool
 	blBgTime  time.Duration
 	blSerial  int
 	// blBgCompiles counts the compiles installed from the background, and
@@ -1858,11 +1871,32 @@ type jitState struct {
 	// native context there (jitInAttach), which the attaches count
 	// against (jitInMissed's attach reasons).
 	jitInLastCode []uintptr
+	// blRoomLook and blRoomFull are the epoch of blMakeRoom's last look
+	// and whether it found no room then: the room asked for again within
+	// that epoch is not looked for again, nothing there aging meanwhile;
+	// blVictimBuf is its list of victims, reused. After the fields the
+	// handlers read, which they would move.
+	blRoomLook  uint64
+	blRoomFull  bool
+	blVictimBuf []jitVictim
 	// blMegaMisses counts the misses of baseline code that went to the
 	// handlers' megamorphic steps, by baseline.MegaOps' index, where the
 	// runtime counts (baseline's Template.MegaMisses): after the fields the
 	// handlers read, which it would move.
 	blMegaMisses [3]uint64
+	// blTypedCodes are the typed codes given baseline code at their links
+	// (jitBLTypedCompile), which nothing lets go of before the state is
+	// released (blReleaseTyped): after the fields the handlers read, which
+	// it would move.
+	blTypedCodes []blTypedUse
+	// blAt holds the address of each register code blCodes has code for
+	// (blUse's at): a template's first run asks it before blCodes
+	// (blAdopt), whose key would make the register code's weak handle --
+	// for every function each of a host's one-shot scripts ran, which the
+	// collector then processed. A dead code's address that a new code
+	// takes says it may have code, and blCodes says it has none. After
+	// the fields the handlers read, which it would move.
+	blAt map[uintptr]struct{}
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {
@@ -2070,8 +2104,8 @@ func (s *jitState) seesCollections() bool {
 // lowering or an entry, by its class.
 type jitVictim struct {
 	key jitKey
-	// bl is a baseline code victim's template.
-	bl *closureCode
+	// bl is a baseline code victim's register code.
+	bl weak.Pointer[regCode]
 	// e is the register state of a state's victim (regReclaim).
 	e            *jitEntry
 	re           *jitRegEntry
@@ -2211,9 +2245,10 @@ func (s *jitState) reclaim(x *jitVictim, now uint64) {
 			s.dropLowering(x.key.Pointer, x.l)
 		}
 	case jitVictimBaseline:
-		if x.bl.jitBL != nil && !s.blOnStack(x.bl) {
-			s.jitBLDrop(x.bl)
+		if u := s.blCodes[x.bl]; u != nil && u.b != nil && !s.blOnStack(u.b) {
+			s.jitBLDrop(x.bl, u)
 		}
+		x.bl = weak.Pointer[regCode]{}
 	default:
 		s.regReclaim(x, now)
 	}
@@ -2537,11 +2572,14 @@ func (r *Runtime) releaseJIT() {
 	// The baseline code, whose chunks are unmapped (or kept as the
 	// process's spares) once no code is left in them: a closed runtime's
 	// had stayed mapped for the process's life.
-	for cc := range r.jit.blCodes {
-		if !r.jit.blOnStack(cc) {
-			r.jit.jitBLDrop(cc)
+	for k, u := range r.jit.blCodes {
+		if k.Value() == nil {
+			r.jit.blDropDead(k, u)
+		} else if !r.jit.blOnStack(u.b) {
+			r.jit.jitBLDrop(k, u)
 		}
 	}
+	r.jit.blReleaseTyped()
 	// Not while a native run is under way, suspended in a call of Go that
 	// released it: it goes on with the state its contexts and pins are in.
 	if len(r.jit.regCache) == 0 && r.jit.ctxTop == 0 {

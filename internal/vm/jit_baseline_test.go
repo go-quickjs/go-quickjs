@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"unsafe"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
 )
@@ -1586,5 +1588,73 @@ func TestBaselineBatch(t *testing.T) {
 		t.Errorf("the queue holds %d instructions, past its batch of %d", r.jit.blQueued, jitBLBatch)
 	} else if n, _, _, _, _ := r.jitBLStats(); n == 0 {
 		t.Errorf("a template due again and again not compiled")
+	}
+}
+
+// TestBaselineDeadTemplatesCollected checks that the baseline tier holds
+// no template of a program run and done, and the program's code for as
+// long as the program: a Program run again makes its closures anew, which
+// are given the code its first run made, compiling nothing, and the last
+// run's are collected; once the program is dropped, its functions' code
+// is given back as the tier next looks (blDropDead), not kept until it
+// ages out.
+func TestBaselineDeadTemplatesCollected(t *testing.T) {
+	t.Parallel()
+	baselineForTest(t, false)
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	fn := compileForTest(t, `function f(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s } f(100)`)
+	cc := func() *closureCode {
+		f, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
+		return f.Object().fn().closure.closureCode
+	}
+	if _, err := r.Run(fn); err != nil {
+		t.Fatal(err)
+	}
+	first := cc()
+	if first.jitBL == nil {
+		t.Fatal("no baseline code made")
+	}
+	code := first.jitBL
+	w := weak.Make(first)
+	first = nil
+	compiles := r.jit.blCompiles
+	for range 3 {
+		if _, err := r.Run(fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := cc().jitBL
+	if last != code {
+		t.Fatal("the last run's f was not given the first run's code")
+	}
+	if n := r.jit.blCompiles - compiles; n != 0 {
+		t.Errorf("the runs after the first compiled %d templates, want none", n)
+	}
+	for range 4 {
+		runtime.GC()
+	}
+	if w.Value() != nil {
+		t.Fatal("the first run's template is kept alive")
+	}
+	r.jit.blVictims(nil, r.jit.epoch())
+	held := 0
+	for _, u := range r.jit.blCodes {
+		held += u.b.bytes + 4*len(u.b.pcmap)
+	}
+	if want := last.bytes + 4*len(last.pcmap); held < want || r.jit.blBytes != held {
+		t.Errorf("the tier holds %d bytes of code, %d counted, want f's %d among them", held, r.jit.blBytes, want)
+	}
+	// The program dropped: its functions' code given back.
+	fn, last, code = nil, nil, nil
+	if _, err := r.Run(compileForTest(t, `f = null`)); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		runtime.GC()
+	}
+	r.jit.blVictims(nil, r.jit.epoch())
+	if n := len(r.jit.blCodes); n != 0 || r.jit.blBytes != 0 {
+		t.Errorf("the tier holds %d functions' code, %d bytes, of a program dropped", n, r.jit.blBytes)
 	}
 }

@@ -280,19 +280,36 @@ func (c *Compiler) count(counts uintptr, op bytecode.ROp) {
 // and where one is not, the instruction run by its handler. The fall
 // through from the instruction before goes on past it.
 func (c *Compiler) entryStub(pc int) {
+	var ep uint16
+	if c.cache.ep {
+		ep = 1
+	}
+	if c.cache.n == 0 {
+		// The epochs' base alone held.
+		c.laterK(coldItem{f: ckEntry, l: labs(-1), pc: int32(pc), r: [2]uint16{ep}})
+		return
+	}
 	load := c.cacheLoader()
 	word, ok := c.missWord(pc, c.t.Code[pc])
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
 	}
-	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word})
+	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word, r: [2]uint16{ep}})
 }
 
 // layEntry is the entry of the instruction at k.pc in a block whose slots
-// are held (amd64_routines.go's).
+// are held (amd64_routines.go's), the epochs' base found again first
+// where the block holds it.
 func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
 	a.Bind(c.entry[k.pc])
+	if k.r[0] != 0 {
+		c.epochsFind()
+	}
+	if k.l[0] < 0 {
+		a.B(c.labels[k.pc])
+		return
+	}
 	a.MovImm(ip, k.n)
 	a.AdrJump(x1, c.labels[k.pc])
 	a.B(k.lab(0))

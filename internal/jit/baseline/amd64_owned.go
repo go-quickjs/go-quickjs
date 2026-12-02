@@ -14,8 +14,8 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	l := c.l
 	c.endBlock()
 	c.leader[pc+1] = true
-	if at := c.countAddr(w); at != 0 {
-		a.MovAddr(RCX, at)
+	if off := c.countOff(w); off != 0 {
+		c.countAt(RCX, off)
 		a.IncMem(RCX, 0)
 	}
 	cont := a.NewLabel()

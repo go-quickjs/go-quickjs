@@ -95,13 +95,11 @@ func baselineOwnedWait(t *testing.T, how string) {
 		}
 		probes++
 		s := r.jit
-		if s.blOnStack(rec) {
+		if rec.jitBL != nil && s.blOnStack(rec.jitBL) {
 			kept++
 		}
 		b := rec.jitBL
-		for cc := range s.blCodes {
-			cc.jitBLUsed = 0
-		}
+		blClearUsed(s)
 		switch how {
 		case "flush":
 			s.blFlush(math.MaxUint64 / 2)
@@ -151,9 +149,7 @@ func baselineOwnedWait(t *testing.T, how string) {
 		t.Error("no record returned into rec's baseline code: its calls are not the owned variant's")
 	}
 	// Once every frame has returned, the code may go.
-	for cc := range r.jit.blCodes {
-		cc.jitBLUsed = 0
-	}
+	blClearUsed(r.jit)
 	r.jit.blFlush(math.MaxUint64 / 2)
 	if rec.jitBL != nil {
 		t.Error("the flush kept code no record returns into")

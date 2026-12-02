@@ -22,6 +22,74 @@ func (c *Compiler) markUsed() {
 	c.a.StoreImm(RCX, 0, 1)
 }
 
+// ccElem puts in r the address of byte at of the running template's
+// slice whose data's word is at off past the context's closure code
+// (Layout's CC offsets): shared code's.
+func (c *Compiler) ccElem(r Reg, off int32, at uint64) {
+	a := &c.a
+	a.Load(r, RDI, c.l.CtxCC)
+	a.Load(r, r, off)
+	if at != 0 {
+		a.Lea(r, r, int32(at))
+	}
+}
+
+// latticeAt puts in r the address of the lattice byte of the instruction
+// at pc: the running template's, in shared code.
+func (c *Compiler) latticeAt(r Reg, pc int) {
+	if c.t.Shared {
+		c.ccElem(r, c.l.CCOps, uint64(pc))
+		return
+	}
+	c.a.MovAddr(r, uint64(c.t.LatticeAddr)+uint64(pc))
+}
+
+// epochsHold finds the running template's global sites' epochs' base and
+// the global epoch past one, and keeps them in the context's CtxFV and
+// CtxEpochNext words for the block's sites (cache's ep). It uses RCX and
+// RSI.
+func (c *Compiler) epochsHold() {
+	c.epochsFind()
+	c.cache.ep = true
+}
+
+// epochsFind is epochsHold's loads and stores, RCX the base after them.
+func (c *Compiler) epochsFind() {
+	a := &c.a
+	l := c.l
+	a.Load(RSI, RDI, l.CtxEpoch)
+	a.Load(RSI, RSI, 0)
+	a.OpImm(Add, RSI, 1, true)
+	a.Store(RDI, l.CtxEpochNext, RSI)
+	a.Load(RCX, RDI, l.CtxCC)
+	a.Load(RCX, RCX, l.CCEpochs)
+	a.Store(RDI, l.CtxFV, RCX)
+}
+
+// epochsAt puts in r the running template's global sites' epochs' base:
+// the context's word where the block has found it, else found and kept
+// there.
+func (c *Compiler) epochsAt(r Reg) {
+	if c.cache.ep {
+		c.a.Load(r, RDI, c.l.CtxFV)
+		return
+	}
+	c.epochsHold()
+	if r != RCX {
+		c.a.MovRR(r, RCX)
+	}
+}
+
+// countAt puts in r the address of the count at byte off of the template's
+// counts (countOff): the running template's, in shared code.
+func (c *Compiler) countAt(r Reg, off uint64) {
+	if c.t.Shared {
+		c.ccElem(r, c.l.CCCounts, off)
+		return
+	}
+	c.a.MovAddr(r, uint64(c.t.CountsAddr)+off)
+}
+
 // stress is the stress mode's check before the instruction at pc: the
 // count at StressAddr taken down, and where it reaches 0, set again and
 // the instruction run by its handler as its miss, its block's registers
@@ -476,7 +544,7 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 	}
 	a := &c.a
 	learn, back := a.NewLabel(), a.NewLabel()
-	a.MovAddr(RCX, uint64(c.t.LatticeAddr)+uint64(pc))
+	c.latticeAt(RCX, pc)
 	a.TestMem8(RCX, 0, bits)
 	a.Jcc(CondE, learn)
 	a.Bind(back)
@@ -824,7 +892,11 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 		}
 	}
 	c.cache.drop(A)
-	a.MovAddr(RCX, uint64(c.t.ConstsAddr)+16*uint64(i))
+	if c.t.Shared {
+		c.ccElem(RCX, c.l.CCConsts, 16*uint64(i))
+	} else {
+		a.MovAddr(RCX, uint64(c.t.ConstsAddr)+16*uint64(i))
+	}
 	a.Load(R9, RCX, 0)
 	c.storeValue(A, 8, RCX)
 	c.stats.Owned++
@@ -920,8 +992,14 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond bcond, 
 	}
 	spent, edgesEnd := a.NewLabel(), a.NewLabel()
 	if DebugX&1 == 0 {
-		a.MovAddr(R9, uint64(c.t.EdgesAddr))
-		a.AddMemImm(R9, 0, int32(target-pc-1))
+		if c.t.Shared {
+			// The running template's work.
+			a.Load(R9, RDI, c.l.CtxCC)
+			a.AddMemImm(R9, c.l.CCEdges, int32(target-pc-1))
+		} else {
+			a.MovAddr(R9, uint64(c.t.EdgesAddr))
+			a.AddMemImm(R9, 0, int32(target-pc-1))
+		}
 		a.Jcc(CondLE, edgesEnd)
 	}
 	a.OpImm(Sub, R11, 1, true)
@@ -1079,7 +1157,7 @@ func (c *Compiler) object(r uint16, miss Label) {
 func (c *Compiler) icEntry(C int) {
 	a := &c.a
 	off := int64(C) * int64(c.l.CacheSize)
-	if DebugX&8 != 0 {
+	if DebugX&8 != 0 && c.t.ICAddr != 0 {
 		// A debugging run's check that R15 is the template's.
 		ok := a.NewLabel()
 		a.MovAddr(RCX, uint64(c.t.ICAddr))
@@ -1101,11 +1179,19 @@ func (c *Compiler) icEntry(C int) {
 func (c *Compiler) globalSlot(C int, miss Label) {
 	a := &c.a
 	l := c.l
-	a.Load(RSI, RDI, l.CtxEpoch)
-	a.Load(RSI, RSI, 0)
-	a.OpImm(Add, RSI, 1, true)
-	a.MovAddr(RCX, uint64(c.t.EpochsAddr)+8*uint64(C))
-	a.CmpMem(RSI, RCX, 0, true)
+	if c.t.Shared {
+		// The running template's epochs, and the global epoch past one,
+		// as the block found them.
+		c.epochsAt(RCX)
+		a.Load(RSI, RDI, l.CtxEpochNext)
+		a.CmpMem(RSI, RCX, int32(8*C), true)
+	} else {
+		a.Load(RSI, RDI, l.CtxEpoch)
+		a.Load(RSI, RSI, 0)
+		a.OpImm(Add, RSI, 1, true)
+		a.MovAddr(RCX, uint64(c.t.EpochsAddr)+8*uint64(C))
+		a.CmpMem(RSI, RCX, 0, true)
+	}
 	a.Jcc(CondNE, miss)
 	c.icEntry(C)
 	a.Load(RSI, RCX, l.CacheP1)
@@ -1858,7 +1944,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		zero = c.zeroWords()
 	}
 	routine := c.typedRoutine()
-	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, n: uint64(c.t.LatticeAddr) + uint64(pc)}
+	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, pc: int32(pc)}
 	if inline {
 		k.b |= 1
 	}
@@ -1878,7 +1964,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	if c.t.Lattice[pc]&l.ElemArray == 0 {
 		// An Array read, recorded as the feedback dispatcher records it.
 		learn, back := a.NewLabel(), a.NewLabel()
-		a.MovAddr(RDX, uint64(c.t.LatticeAddr)+uint64(pc))
+		c.latticeAt(RDX, pc)
 		a.TestMem8(RDX, 0, l.ElemArray)
 		a.Jcc(CondE, learn)
 		a.Bind(back)
@@ -3824,7 +3910,7 @@ func (c *Compiler) layLengthStr(k *coldItem) {
 func (c *Compiler) layIndexTyped(k *coldItem) {
 	a := &c.a
 	other, merge, miss, zero, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
-	inline, kind, lat := k.b&1 != 0, uint8(k.b>>1), k.n
+	inline, kind, pc := k.b&1 != 0, uint8(k.b>>1), int(k.pc)
 	a.Bind(other)
 	if inline {
 		generic := a.NewLabel()
@@ -3833,7 +3919,7 @@ func (c *Compiler) layIndexTyped(k *coldItem) {
 		a.Jmp(merge)
 		a.Bind(generic)
 	}
-	a.MovAddr(R9, lat)
+	c.latticeAt(R9, pc)
 	a.LeaLabel(R14, merge)
 	a.LeaLabel(RAX, miss)
 	c.jmpTo(routine)
@@ -3882,7 +3968,7 @@ func (c *Compiler) layIndexTypedStore(k *coldItem) {
 		a.Jmp(done)
 		a.Bind(generic)
 	}
-	a.MovAddr(R9, uint64(c.t.LatticeAddr)+uint64(pc))
+	c.latticeAt(R9, pc)
 	a.LeaLabel(R14, done)
 	a.LeaLabel(RAX, miss)
 	c.jmpTo(routine)

@@ -42,13 +42,14 @@ func (c *Compiler) owned(pc int, w bytecode.RInstr) int {
 	return -1
 }
 
-// countAddr is the address of the count of the calls at w's call site
-// where the code counts them (CountsAddr), else 0: the calls', not a
-// construction's, which the feedback dispatcher counts none of.
-func (c *Compiler) countAddr(w bytecode.RInstr) uint64 {
+// countOff is the byte offset in the template's counts of the count of the
+// calls at w's call site where the code counts them (countAt), else 0: the
+// calls', not a construction's, which the feedback dispatcher counts none
+// of.
+func (c *Compiler) countOff(w bytecode.RInstr) uint64 {
 	C := int(uint64(w) >> 48)
-	if c.t.Plain || c.t.CountsAddr == 0 || 1+C >= c.t.Counts || w.Op() == bytecode.RNewW {
+	if c.t.Plain || c.t.CountsAddr == 0 && !c.t.Shared || 1+C >= c.t.Counts || w.Op() == bytecode.RNewW {
 		return 0
 	}
-	return uint64(c.t.CountsAddr) + 8*uint64(1+C)
+	return 8 * uint64(1+C)
 }

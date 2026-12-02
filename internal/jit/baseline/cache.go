@@ -2,7 +2,10 @@
 
 package baseline
 
-import "github.com/go-quickjs/go-quickjs/internal/jit/zone"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
+)
 
 // The register cache: the frame slots a block holds in registers, each a
 // number's word in a float register. A slot held is known to be a number;
@@ -34,9 +37,37 @@ type cache struct {
 	// (cacheLoader) and a miss's descriptor (cacheDesc) are the last
 	// asked for while they are unchanged.
 	ver, dver uint32
+	// ep says the context's CtxFV word holds the running template's
+	// global sites' epochs' base (epochsAt): set where the block found it,
+	// cleared with the entries, at every point past which the code may
+	// have called out -- a handler, a call, Go -- and so another frame
+	// may have set the word. An entry into a pc where it is held finds it
+	// again (layEntry).
+	ep bool
 }
 
-func (k *cache) reset() { k.n = 0; k.ver++; k.dver++ }
+func (k *cache) reset() { k.n = 0; k.ver++; k.dver++; k.ep = false }
+
+// blockEpochs reports whether the block at pc, shared code's, has a
+// global site whose epoch its code checks (globalSlot): a loop of one
+// block's prologue finds the epochs' base for them once.
+func (c *Compiler) blockEpochs(pc int) bool {
+	if !c.t.Shared {
+		return false
+	}
+	for i := pc; i < len(c.t.Code); i++ {
+		if i > pc && c.leader[i] {
+			break
+		}
+		w := c.t.Code[i]
+		if op := w.Op(); op == bytecode.RGetGlobal || op == bytecode.RSetGlobal {
+			if C := int(w.C()); C < c.t.ICSites && C < c.t.Epochs {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // find is the index of slot's entry, or -1.
 func (k *cache) find(slot uint16) int {

@@ -2,7 +2,10 @@
 
 package vm
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // A function whose callees have baseline code is compiled for its calls
 // as one whose callees have the optimizing tier's: a call of baseline code
@@ -47,5 +50,39 @@ func TestBaselineStateHasBudget(t *testing.T) {
 	}
 	if got, want := r.jit.budget, r.jitBudget(); got != want {
 		t.Errorf("the state's budget %d before any optimizing compile, want %d", got, want)
+	}
+}
+
+// A loop's back-edge check that the baseline tier's budget armed alone
+// re-arms the back edges as the optimizing tier arms them now
+// (jitRegArmEdges), not with what it had armed when the cap was made:
+// that was a count of no end for code compiled then and invalidated
+// since (a call with a string for k), so the frame's loop -- 300,000
+// turns -- checked never again and never went on in code for its loop.
+// V8's baseline JumpLoop reads the feedback vector's OSR state at every
+// turn; here the check's arming is that state.
+func TestBaselineCappedLoopCheckReArms(t *testing.T) {
+	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
+		t.Skip("no baseline code in this build")
+	}
+	setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = true })
+	// Code for the loop compiled at the check that compiles the function's
+	// (TestJITOSRIntoAPeeledLoop's), so that the loop's code is the
+	// question, not when its urgency rises.
+	jitOSRAtCompileForTest(t)
+	setup := `
+		function long(a, k, n) {
+			var s = 0
+			for (var i = 0; i < n; i++) s += a[i % a.length] * k
+			return s
+		}
+		var nums = []
+		for (var i = 0; i < 100; i++) nums.push(i)
+	`
+	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, `long(nums, 2, 300000)`, `long(nums, 3, 2)`, `long(nums, 3, 100)`,
+		`long(nums, 'k', 5)`, `long(nums, 2, 300000)`)
+	e := regEntryNamedForTest(r, "long")
+	if e == nil || !slices.ContainsFunc(e.loopCodes(), func(o *jitRegEntry) bool { return o.code != nil }) {
+		t.Fatalf("long: no code compiled for its loop with both tiers: %v", e != nil)
 	}
 }

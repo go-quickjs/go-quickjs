@@ -1,0 +1,86 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import "testing"
+
+// blDropForTest lets go of the baseline code of cl's function, as the
+// flush and the cache's reclaim do (jitBLDrop).
+func blDropForTest(t *testing.T, r *Runtime, cl *closure) {
+	t.Helper()
+	for k, u := range r.jit.blCodes {
+		if k.Value() == cl.reg && u.b != nil {
+			r.jit.jitBLDrop(k, u)
+			return
+		}
+	}
+	t.Fatalf("%s has no baseline code to let go of", cl.fn.Name)
+}
+
+// TestBaselineDroppedComesBack lets go of a function's baseline code, as
+// the flush does code unused for a while, and runs the function again
+// past the baseline tier's budget: its baseline code is made again, for a
+// function the optimizing tier refused too, and with the baseline tier
+// alone, by its calls and by its loop.
+// Its budget left spent and its counts as they were -- of no end for a
+// refused function -- it had stayed on the handlers for good.
+func TestBaselineDroppedComesBack(t *testing.T) {
+	if !blArch() || nativeBaselineTable == 0 {
+		t.Skip("no baseline code in this build")
+	}
+	const src = `function f(o) { var a = [o.x, o]; return a[0] + a.length }
+	function g(n) { var s = 0; for (var i = 0; i < n; i++) s = s + i; return s }
+	var o = {x: 1}; "0"`
+	for _, mode := range []string{"both", "refused", "alone"} {
+		t.Run(mode, func(t *testing.T) {
+			refused := mode == "refused"
+			r := blTierRuntime(t, true)
+			if mode == "alone" {
+				setTestSwitch(t, func(c *testConfig) { c.jit.baselineOnly = true })
+				r = newTestRuntime(t, Config{JIT: true}.withNative(true))
+			}
+			// The tiers' own budgets, not QJS_JIT_STRESS's, which
+			// compiles at the first call before any baseline code.
+			r.jitStress = jitStressConfig{}
+			blRun(t, r, src)
+			f, g := jitGlobalClosure(r, "f"), jitGlobalClosure(r, "g")
+			for i := 0; i <= jitBLRuns; i++ {
+				blRun(t, r, "String(f(o))")
+			}
+			if got := blRun(t, r, "String(g(5000))"); got != "12497500" {
+				t.Fatalf("g(5000) = %s", got)
+			}
+			if f.closureCode.jitBL == nil || g.closureCode.jitBL == nil {
+				t.Fatalf("no baseline code before the drop: f %v, g %v", f.closureCode.jitBL != nil, g.closureCode.jitBL != nil)
+			}
+			if refused {
+				// As a refusal leaves a function: its counts of no end.
+				for _, cl := range []*closure{f, g} {
+					cc := cl.closureCode
+					cc.jitRegRefused = true
+					cc.jitRegTick, cc.jitRegTickSet = 1<<63-1, 1<<63-1
+					cc.jitRegEdges, cc.jitRegEdgesSet = 1<<63-1, 1<<63-1
+				}
+			}
+			blDropForTest(t, r, f)
+			blDropForTest(t, r, g)
+			if f.closureCode.jitBL != nil || g.closureCode.jitBL != nil {
+				t.Fatal("baseline code kept after the drop")
+			}
+			for i := 0; i <= 2*jitBLRuns; i++ {
+				if got := blRun(t, r, "String(f(o))"); got != "3" {
+					t.Fatalf("f(o) = %s", got)
+				}
+			}
+			if f.closureCode.jitBL == nil {
+				t.Errorf("f was not given baseline code again in %d runs", 2*jitBLRuns+1)
+			}
+			if got := blRun(t, r, "String(g(5000))"); got != "12497500" {
+				t.Fatalf("g(5000) = %s", got)
+			}
+			if g.closureCode.jitBL == nil {
+				t.Errorf("g's loop did not give it baseline code again")
+			}
+		})
+	}
+}

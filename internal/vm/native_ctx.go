@@ -169,7 +169,10 @@ type nativeCtx struct {
 	// through the frame's cc (jit_lattice.go) instead, as it does the
 	// counts, since a pinned vector would have plain's call and return
 	// handlers, which a runtime without the JIT runs, switch it; baseline
-	// code, which has no plain variant, may pin it.
+	// code, which has no plain variant, may pin it. Baseline code keeps
+	// its template's global sites' epochs' base here within a block
+	// (baseline's CtxFV), found again after anything that may run another
+	// frame; the calls' handlers clear it.
 	fv uintptr
 	// tickAt and countsAt are where a closureCode has, past ccBase, its
 	// budget's runs left (jitRegTick) and its counts (jitRegCounts), in a
@@ -398,6 +401,10 @@ const (
 	// arguments, which start at sKa on the argument stack.
 	sEnt
 	sKa
+	// sBLEpoch is baseline code's: the global epoch past one, which its
+	// block keeps beside its epochs' base (fv; baseline's CtxEpochNext).
+	// No handler and no routine of the baseline code uses it.
+	sBLEpoch
 )
 
 // A construction's and a super()'s entry (nativeNew, nativeSuper) are

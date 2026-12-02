@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unsafe"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -64,7 +65,11 @@ const (
 	blHoleMiss
 )
 
-// jitBaseline is a template's baseline code.
+// jitBaseline is a function's baseline code: its register code's, in a
+// runtime, which every template of the function runs (blGive); V8-like:
+// Sparkplug's code is its SharedFunctionInfo's. What a template has of its
+// own the code reads through the context's closure code as it runs
+// (baseline.Template's Shared).
 type jitBaseline struct {
 	// code is the code placed in the runtime's arena.
 	code *jit.RawCode
@@ -76,6 +81,17 @@ type jitBaseline struct {
 	// many bytes of code it holds, stencils of the instructions how many
 	// are stencils.
 	insns, bytes, stencils int
+	// lattice is the compiling template's operand lattice as the compile
+	// read it, whose bits the code's guards take as recorded: ORed into
+	// the lattice of each template given the code (blGive). icSites,
+	// consts, epochs and counts are how many cache entries, constants,
+	// global sites' epochs and counts the code reads of a template.
+	lattice                         []uint8
+	icSites, consts, epochs, counts int
+	// solo says the code is its template's alone, which no other template
+	// of the function is given: the stencils' (JITBaselineStencils), whose
+	// addresses of the lattice are the template's.
+	solo bool
 }
 
 // JITBaselineFirst gives every template baseline code at its function's
@@ -96,6 +112,71 @@ func (r *Runtime) SetJITBaselineFirst(on bool) {
 	if s := r.jit; s != nil {
 		s.blFirst, s.blOnly = on || JITBaselineFirst, on || JITBaselineOnly
 	}
+}
+
+// blAdopt gives cc, a template of c's function whose code is not the
+// baseline tier's yet, the function's baseline code where the runtime has
+// made it, as a closure of a function whose SharedFunctionInfo has
+// Sparkplug code runs it in V8: a program run again, or a function's
+// closures made anew, compile nothing. It reports whether it did.
+func (r *Runtime) blAdopt(cc *closureCode, c *regCode) bool {
+	s := r.jit
+	if s == nil || len(s.blCodes) == 0 || cc.jitBL != nil {
+		return false
+	}
+	if _, ok := s.blAt[uintptr(unsafe.Pointer(c))]; !ok {
+		return false
+	}
+	u := s.blCodes[weak.Make(c)]
+	return u != nil && r.blGive(cc, c, u)
+}
+
+// blGive gives cc, a template of c's function, the function's baseline
+// code u: what the code reads of a template made where cc has none yet --
+// its counts, its global sites' epochs, its lattice -- and the compile's
+// lattice's bits ORed into its own, which the code's guards take as
+// recorded (V8-like: Sparkplug code records feedback at every site, this
+// code at the sites whose feedback the compile had not met). It reports
+// whether it did: not where cc's tables are not those the code reads.
+func (r *Runtime) blGive(cc *closureCode, c *regCode, u *blUse) bool {
+	b := u.b
+	n := len(c.rc.Code)
+	if b == nil || b.solo && cc.jitBL != b || len(cc.ic) < b.icSites || len(cc.consts) < b.consts {
+		return false
+	}
+	if b.counts > 0 {
+		r.jitRegCountsMake(cc, c.rc.CallSites)
+		if len(cc.jitRegCounts) < b.counts {
+			return false
+		}
+	}
+	if len(cc.regEpochs) < b.epochs {
+		// Zero, an epoch never current: the sites' handlers fill them.
+		e := make([]uint64, max(b.epochs, len(cc.ic)))
+		copy(e, cc.regEpochs)
+		cc.regEpochs = e
+	}
+	if cc.jitRegOps == nil {
+		cc.jitRegOps = make([]uint8, n+2)
+	}
+	if len(cc.jitRegOps) < n+2 {
+		return false
+	}
+	if cc.jitBL != b {
+		ops := cc.jitRegOps[:n]
+		for i, bits := range b.lattice[:min(n, len(b.lattice))] {
+			ops[i] |= bits
+		}
+	}
+	cc.jitBL = b
+	cc.jitBLMap = uintptr(unsafe.Pointer(&b.pcmap[0]))
+	cc.jitBLEntry = uintptr(b.code.Base()) + uintptr(b.pcmap[2])
+	if len(u.users) == cap(u.users) {
+		// The templates collected let go of before the slice grows.
+		u.users = slices.DeleteFunc(u.users, func(k weak.Pointer[closureCode]) bool { return k.Value() == nil })
+	}
+	u.users = append(u.users, weak.Make(cc))
+	return true
 }
 
 // JITBaselineOnly keeps the optimizing tier from compiling, in a runtime
@@ -207,6 +288,14 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 			cc.jitRegEdges, cc.jitRegEdgesSet = jitBLRuns*n, jitBLRuns*n
 		}
 	}
+	if r.blAdopt(cc, c) {
+		if s.blOnly {
+			// Its budget counted no more, as jitBLDue leaves it.
+			cc.jitRegTick, cc.jitRegTickSet = math.MaxInt64, math.MaxInt64
+			cc.jitRegEdges, cc.jitRegEdgesSet = math.MaxInt64, math.MaxInt64
+		}
+		return
+	}
 	if (s.blFirst || JITBaselineFirst) && cc.jitBL == nil {
 		if cc.jitRegOps == nil {
 			cc.jitRegOps = make([]uint8, len(c.rc.Code)+2)
@@ -301,13 +390,13 @@ func (r *Runtime) jitBLDue(cl *closure, c *regCode) {
 		// The lattice, where the template's first run made none.
 		cc.jitRegOps = make([]uint8, len(c.rc.Code)+2)
 	}
-	if cc.jitBL == nil {
+	if cc.jitBL == nil && !r.blAdopt(cc, c) {
 		r.jitBLEnqueue(cc, c)
 	}
 	if !s.blOnly {
 		return
 	}
-	if cc.jitBL == nil && (s.blQueued > 0 || s.blPending[cc]) {
+	if cc.jitBL == nil && (s.blQueued > 0 || s.blPending[c]) {
 		// Waiting for its batch: due again after as much work again,
 		// which counts towards the batch once more.
 		n := int64(max(len(c.rc.Code), 1))
@@ -364,7 +453,9 @@ func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 		return false
 	}
 	s := r.jitState()
-	if s.unavailable {
+	if s.unavailable || s.blCodes[weak.Make(c)] != nil {
+		// The stencils' code is its template's alone, and one template of
+		// a function holds it at a time.
 		return false
 	}
 	clock := jitBLClock()
@@ -507,7 +598,7 @@ func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 		return false
 	}
 	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
-	b := &jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(all), stencils: stencils}
+	b := &jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(all), stencils: stencils, solo: true}
 	if h := JITBaselineHook; h != nil {
 		ops := make([]bytecode.ROp, n)
 		for pc := range n {
@@ -516,9 +607,7 @@ func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 		h(placed.Base(), len(all), coldAt, ops, pcmap[2:], nil, nil)
 	}
 	cc.jitBL = b
-	cc.jitBLMap = uintptr(unsafe.Pointer(&pcmap[0]))
-	cc.jitBLEntry = uintptr(placed.Base()) + uintptr(pcmap[2])
-	s.blInstalled(cc)
+	s.blInstalled(cc, c, &blUse{b: b})
 	s.blBytes += b.bytes + 4*len(pcmap)
 	s.blCompiles++
 	s.blInsns += n
@@ -559,8 +648,37 @@ func jitBLClock() func() time.Duration {
 // the same, or, with pcBit, an instruction's code.
 type blFixup struct{ at, to int }
 
+// blTypedUse is a typed code's baseline code and the templates given it,
+// the linked closure's and its twin's (jitBLTypedCompile).
+type blTypedUse struct {
+	b     *jitBaseline
+	users [2]weak.Pointer[closureCode]
+}
+
+// blReleaseTyped gives back, as the state is released (releaseJIT), the
+// typed codes' baseline code no frame's record returns into: the
+// templates given it run their typed code on the typed table again.
+func (s *jitState) blReleaseTyped() {
+	kept := s.blTypedCodes[:0]
+	for _, t := range s.blTypedCodes {
+		if s.blOnStack(t.b) {
+			kept = append(kept, t)
+			continue
+		}
+		for _, w := range t.users {
+			if cc := w.Value(); cc != nil && cc.jitBLTyped == t.b {
+				cc.jitBLTyped, cc.jitBLTypedMap = nil, 0
+			}
+		}
+		s.blBytes -= t.b.bytes + 4*len(t.b.pcmap)
+		t.b.code.Close()
+	}
+	clear(s.blTypedCodes[len(kept):])
+	s.blTypedCodes = kept
+}
+
 // blOnStack reports whether a frame's record holds a return address in
-// cc's baseline code: a call its code made, whose callee has not returned,
+// baseline code b: a call its code made, whose callee has not returned,
 // returns into it (the owned calls' continuations). Such code is kept --
 // its template's reference to it, which its pages' cleanup waits on, and
 // so the code itself -- by every way the tier lets code go (the flush,
@@ -569,8 +687,7 @@ type blFixup struct{ at, to int }
 // number word of the register two below a window; every such word of the
 // stack in use is looked at, a number that happens to fall in the code's
 // range keeping it a while longer, which is harmless.
-func (s *jitState) blOnStack(cc *closureCode) bool {
-	b := cc.jitBL
+func (s *jitState) blOnStack(b *jitBaseline) bool {
 	r := s.rt
 	if b == nil || r == nil || b.code == nil {
 		return false
@@ -586,37 +703,148 @@ func (s *jitState) blOnStack(cc *closureCode) bool {
 	return false
 }
 
-// jitBLDrop drops cc's baseline code: its frames go on in the interpreter
-// at their next dispatch (the resume stub's), and no frame is in the code
+// jitBLDrop drops the baseline code u of the function whose register code
+// is k's: the templates given it run in the interpreter from their frames'
+// next dispatch (the resume stub's), and no frame is in the code
 // meanwhile, which holds no native pc across an exit or a call of Go that
 // runs script.
-func (s *jitState) jitBLDrop(cc *closureCode) {
-	b := cc.jitBL
+func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
+	b := u.b
 	if b == nil {
 		return
 	}
-	cc.jitBL, cc.jitBLMap, cc.jitBLEntry = nil, 0, 0
-	s.blBytes -= b.bytes + 4*len(b.pcmap)
-	if tb := cc.jitBLTyped; tb != nil {
-		// Its typed code's too.
-		cc.jitBLTyped, cc.jitBLTypedMap = nil, 0
-		s.blBytes -= tb.bytes + 4*len(tb.pcmap)
-		tb.code.Close()
+	for _, w := range u.users {
+		cc := w.Value()
+		if cc == nil || cc.jitBL != b {
+			continue
+		}
+		// Not its typed code's: the link's, which a template of a module's
+		// function made more than once has beside the ordinary code's that
+		// the other instance's closures run (regTypedOf), and which
+		// frames of the linked instance may be under way in. Let go of
+		// with the ordinary code -- unused, the flush's own guards looking
+		// at that code alone -- it was closed under them, their records
+		// returning into it. It is given back when the state is
+		// (blReleaseTyped).
+		cc.jitBL, cc.jitBLMap, cc.jitBLEntry = nil, 0, 0
 	}
-	delete(s.blCodes, cc)
+	s.blBytes -= b.bytes + 4*len(b.pcmap)
+	delete(s.blCodes, k)
+	delete(s.blAt, u.at)
+	if c := k.Value(); c != nil {
+		s.blRearm(c, u.users)
+	}
+	u.b, u.users = nil, nil
 	b.code.Close()
 }
 
-// blUse is when a template's baseline code was last seen used -- the
-// flush's tick and the cache's epoch -- and the order it was made in.
-type blUse struct{ tick, epoch, serial uint64 }
-
-// blInstalled notes cc's baseline code, just made, used now.
-func (s *jitState) blInstalled(cc *closureCode) {
-	if s.blCodes == nil {
-		s.blCodes = map[*closureCode]*blUse{}
+// blRearm gives c's function, whose baseline code was just let go of
+// (jitBLDrop), its baseline budget again, and has users, the templates
+// that had the code, count it: the tier's check compiles the function
+// again once it is hot again, as V8 begins a function's budget anew once
+// its code is flushed. Its budget left spent, and the templates' counts
+// as they were -- of no end for a function the optimizing tier refused or
+// has code for, beside the tier -- the function stayed on the handlers
+// for good. Beside the optimizing tier, the counts are capped as that
+// tier's arming is (jitRegArm, jitRegArmEdges): what it armed kept
+// (blCapRuns, blCapEdges), what it counted since kept, for the check that
+// comes first to be the baseline's alone.
+func (s *jitState) blRearm(c *regCode, users []weak.Pointer[closureCode]) {
+	if c.typed || !s.blTier && !s.blOnly {
+		return
 	}
-	s.blCodes[cc] = &blUse{tick: s.flushNow(), epoch: s.epoch(), serial: uint64(s.blCompiles)}
+	runs, work := int64(jitBLRuns), jitBLWork(c)
+	if s.blOnly {
+		// Armed as the template's first run arms it (jitBLFirstRun).
+		for _, w := range users {
+			if cc := w.Value(); cc != nil && cc.jitBL == nil {
+				cc.jitRegTick, cc.jitRegTickSet = runs, runs
+				cc.jitRegEdges, cc.jitRegEdgesSet = work, work
+			}
+		}
+		return
+	}
+	var life *jitEntry
+	for _, w := range users {
+		if cc := w.Value(); cc != nil && cc.jitRegKey.Pointer != (weak.Pointer[bytecode.Function]{}) {
+			if life = s.regLearned[cc.jitRegKey]; life != nil {
+				break
+			}
+		}
+	}
+	if life == nil {
+		// No budget kept for the function: its next check begins one.
+		return
+	}
+	life.blWork = 0
+	for _, w := range users {
+		cc := w.Value()
+		if cc == nil || cc.jitBL != nil {
+			continue
+		}
+		if cc.jitRegTick > runs {
+			// What was counted since the arming kept: the arming moved
+			// down by what is no longer left of it.
+			life.blCapRuns = max(life.blCapRuns, cc.jitRegTickSet)
+			cc.jitRegTick, cc.jitRegTickSet = runs, cc.jitRegTickSet-(cc.jitRegTick-runs)
+		}
+		if cc.jitRegEdges > work {
+			life.blCapEdges = max(life.blCapEdges, cc.jitRegEdgesSet)
+			cc.jitRegEdges, cc.jitRegEdgesSet = work, cc.jitRegEdgesSet-(cc.jitRegEdges-work)
+		}
+	}
+}
+
+// blDropDead gives back what the baseline code u of a collected register
+// code, k's, held: no template of it is left, nor a frame in it.
+func (s *jitState) blDropDead(k weak.Pointer[regCode], u *blUse) {
+	delete(s.blCodes, k)
+	delete(s.blAt, u.at)
+	if b := u.b; b != nil {
+		s.blBytes -= b.bytes + 4*len(b.pcmap)
+		b.code.Close()
+	}
+	u.b, u.users = nil, nil
+}
+
+// blUse is a function's baseline code in a runtime (blCodes): when it was
+// last seen used -- the flush's tick and the cache's epoch -- the order it
+// was made in, the code, given back if its register code is collected
+// (blDropDead), and the templates given it.
+type blUse struct {
+	tick, epoch, serial uint64
+	b                   *jitBaseline
+	// used is set by the code at its function's entry from the table and
+	// at a back edge's spent budget (baseline.Template's UsedAddr), and
+	// cleared by the cache's looks (blFlush, blVictims): code unused
+	// between two is flushed, the least recently used reclaimed for room.
+	used uint64
+	// users are the templates given the code (blGive), whose words of it
+	// a drop clears.
+	users []weak.Pointer[closureCode]
+	// at is the register code's address, blAt's key.
+	at uintptr
+}
+
+// blInstalled notes u, the baseline code of c just made, used now, and
+// gives it to cc, the template it was made for.
+func (s *jitState) blInstalled(cc *closureCode, c *regCode, u *blUse) {
+	if s.blCodes == nil {
+		s.blCodes, s.blAt = map[weak.Pointer[regCode]]*blUse{}, map[uintptr]struct{}{}
+	}
+	u.tick, u.epoch, u.serial = s.flushNow(), s.epoch(), uint64(s.blCompiles)
+	s.blCodes[weak.Make(c)] = u
+	u.at = uintptr(unsafe.Pointer(c))
+	s.blAt[u.at] = struct{}{}
+	s.rt.blGive(cc, c, u)
+}
+
+// blUsed reports whether u's code was used since the last look, and
+// clears the word that says so.
+func (u *blUse) blUsed() bool {
+	used := u.used != 0
+	u.used = 0
+	return used
 }
 
 // blFlush drops, at the flush's look (flush), the baseline code no entry
@@ -624,13 +852,17 @@ func (s *jitState) blInstalled(cc *closureCode) {
 // on in the interpreter, and the template is given code again once it is
 // hot again.
 func (s *jitState) blFlush(tick uint64) {
-	for cc, u := range s.blCodes {
-		if cc.jitBLUsed != 0 {
-			cc.jitBLUsed, u.tick, u.epoch = 0, tick, s.epoch()
+	for k, u := range s.blCodes {
+		if k.Value() == nil {
+			s.blDropDead(k, u)
 			continue
 		}
-		if tick >= u.tick+s.flushAge() && !s.blOnStack(cc) {
-			s.jitBLDrop(cc)
+		if u.blUsed() {
+			u.tick, u.epoch = tick, s.epoch()
+			continue
+		}
+		if tick >= u.tick+s.flushAge() && !s.blOnStack(u.b) {
+			s.jitBLDrop(k, u)
 		}
 	}
 }
@@ -665,21 +897,40 @@ func (s *jitState) blMakeRoom(need int) bool {
 		return false
 	}
 	now := s.epoch()
-	v := s.blVictims(nil, now)
-	slices.SortFunc(v, func(a, b jitVictim) int {
-		if a.used != b.used {
-			return cmp.Compare(a.used, b.used)
-		}
-		return cmp.Compare(a.serial, b.serial)
-	})
-	for i := range v {
-		if s.blBytes+need <= bound {
-			break
-		}
-		s.reclaim(&v[i], now)
+	if s.blRoomFull && s.blRoomLook == now {
+		// Nothing has aged since the last look found no room.
+		return false
 	}
-	return s.blBytes+need <= bound
+	// The collected templates' code is given back as the look finds it,
+	// the rest sorted only where that is not room enough.
+	v := s.blVictims(s.blVictimBuf[:0], now)
+	if s.blBytes+need > bound {
+		slices.SortFunc(v, func(a, b jitVictim) int {
+			if a.used != b.used {
+				return cmp.Compare(a.used, b.used)
+			}
+			return cmp.Compare(a.serial, b.serial)
+		})
+		// Down to a low-water mark, a quarter of the bound below it, so
+		// that one look makes room for the compiles after it too.
+		low := min(bound-need, bound-bound/blRoomSlack)
+		for i := range v {
+			if s.blBytes <= low {
+				break
+			}
+			s.reclaim(&v[i], now)
+		}
+	}
+	clear(v)
+	s.blVictimBuf = v[:0]
+	ok := s.blBytes+need <= bound
+	s.blRoomLook, s.blRoomFull = now, !ok
+	return ok
 }
+
+// blRoomSlack is the share of the baseline tier's bound blMakeRoom makes
+// room below it, once it must: a quarter.
+const blRoomSlack = 4
 
 // blVictims adds to v the baseline code the tier may reclaim at epoch now
 // for room (blMakeRoom): what has gone unused for jitCodeAge epochs, or,
@@ -692,15 +943,19 @@ func (s *jitState) blMakeRoom(need int) bool {
 func (s *jitState) blVictims(v []jitVictim, now uint64) []jitVictim {
 	last := s.blLook
 	s.blLook = now
-	for cc, u := range s.blCodes {
-		if cc.jitBLUsed != 0 {
-			cc.jitBLUsed, u.epoch = 0, max(u.epoch, last)
+	for k, u := range s.blCodes {
+		if k.Value() == nil {
+			s.blDropDead(k, u)
+			continue
+		}
+		if u.blUsed() {
+			u.epoch = max(u.epoch, last)
 		}
 		if u.epoch+jitCodeAge > now && !s.settling {
 			continue
 		}
-		b := cc.jitBL
-		v = append(v, jitVictim{bl: cc, class: jitVictimBaseline, used: u.epoch, serial: u.serial, bytes: b.bytes + 4*len(b.pcmap)})
+		b := u.b
+		v = append(v, jitVictim{bl: k, class: jitVictimBaseline, used: u.epoch, serial: u.serial, bytes: b.bytes + 4*len(b.pcmap)})
 	}
 	return v
 }
@@ -714,4 +969,42 @@ func (r *Runtime) jitBLStats() (compiles, insns, stencils, bytes int, took time.
 	}
 	s := r.jit
 	return s.blCompiles, s.blInsns, s.blStencilInsns, s.blBytes, s.blTime
+}
+
+// jitBLRearm arms the checks of cl's function, its register code c, after
+// one the baseline tier's budget armed alone (jitEntry's blCapRuns and
+// blCapEdges): its calls' with runs and its back edges' with edges, where
+// not 0, what the optimizing tier has left of its own arming, no more than
+// the baseline's budget has left. The check leaves the optimizing tier's
+// state as it was: its feedback's warm-up and its budget are its own
+// arming's, not ended early by the baseline's. V8-like: V8 counts one
+// interrupt budget, which Sparkplug's and TurboFan's thresholds each
+// read; here each tier arms the one count of checks, and a check the
+// other's arming made changes nothing of its own.
+func (r *Runtime) jitBLRearm(cl *closure, c *regCode, life *jitEntry, runs, edges int64) {
+	cc := cl.closureCode
+	b := r.jitBLLeft(cl, c)
+	if runs > 0 {
+		// The runs counted so far kept, as jitRegArm keeps them: the
+		// optimizing tier's ratio of a callee's runs to its native
+		// callers' reads them (jitRegCalledOften).
+		life.invoked = jitRegInvoked(cl, life)
+		left := runs
+		life.blCapRuns = 0
+		if b != math.MaxInt64 {
+			n := int64(max(len(c.rc.Code), 1))
+			if capped := max((b+n-1)/n, 1); capped < left {
+				life.blCapRuns, left = left, capped
+			}
+		}
+		cc.jitRegTick, cc.jitRegTickSet = left, left
+	}
+	if edges > 0 {
+		left := edges
+		life.blCapEdges = 0
+		if b < left {
+			life.blCapEdges, left = left, b
+		}
+		cc.jitRegEdges, cc.jitRegEdgesSet = left, left
+	}
 }

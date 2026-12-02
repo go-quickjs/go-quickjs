@@ -230,6 +230,22 @@ type Layout struct {
 	// property sites' names and CCNames the closure code's names, as atoms
 	// (past ccBase): a site's key, from its entry's place (siteKeyOf).
 	CtxRC, RCSiteName, CtxCC, CCNames int32
+	// CCOps, CCCounts, CCConsts and CCEpochs are where a closure code has,
+	// past the context's CtxCC word, the data words of its operand
+	// lattice, its counts, its constants and its global sites' epochs, and
+	// CCEdges its count of its back edges' work: what shared code
+	// (Template's Shared) reads of the template running it.
+	CCOps, CCCounts, CCConsts, CCEpochs, CCEdges int32
+	// CtxFV is the context's word of the top frame's feedback, which
+	// shared code keeps its template's global sites' epochs' base in once
+	// a block has found it (epochsAt), as Sparkplug reaches its feedback
+	// through the frame once rather than through the closure at each
+	// site.
+	CtxFV int32
+	// CtxEpochNext is the context's scratch word shared code keeps the
+	// global epoch past one in beside CtxFV, for the block's global sites:
+	// only Go moves the global epoch, at a call out of the block.
+	CtxEpochNext int32
 	// LatticeInt32 and LatticeNumber are the operand lattice's bits of an
 	// int32 and of another number.
 	LatticeInt32, LatticeNumber uint8
@@ -343,6 +359,17 @@ type Template struct {
 	// how many.
 	ConstsAddr uintptr
 	Consts     int
+	// Shared says the code is its function's register code's, which every
+	// template of the function runs: what a template has of its own -- its
+	// lattice, its counts, its back edges' work, its constants and its
+	// global sites' epochs -- is read through the context's closure code
+	// (Layout's CtxCC and CC offsets) as the code runs, not at the
+	// compiling template's addresses (LatticeAddr, CountsAddr, EdgesAddr,
+	// ConstsAddr and EpochsAddr, which it leaves 0). Lattice, ICKind and
+	// SiteKey are still the compiling template's: what the code makes of
+	// them is guarded, so that another template's feedback only misses.
+	// Counts, Consts and Epochs are how many every template has.
+	Shared bool
 	// WantAt asks for the instructions' offsets in the code's own path
 	// (Stats' At).
 	WantAt bool
@@ -555,6 +582,9 @@ type loopHead struct {
 	regs  [2]uint32
 	body  Label
 	bound bool
+	// ep says the prologue left the epochs' base found (cache's ep),
+	// which a back edge to the body must have too.
+	ep bool
 }
 
 // headOf is the head of the loop of one block that pc heads, or nil.
@@ -718,7 +748,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 			c.endBlock()
 		}
 		a.Bind(c.labels[pc])
-		if c.cache.n == 0 {
+		if c.cache.n == 0 && !c.cache.ep {
 			a.Bind(c.entry[pc])
 			if h := c.headOf(pc); h != nil && !t.Typed {
 				c.prologue(pc, h)
@@ -1076,8 +1106,12 @@ func (c *Compiler) prologue(pc int, h *loopHead) {
 	for _, s := range slots {
 		c.num(s, miss)
 	}
+	if c.blockEpochs(pc) {
+		// The epochs' base found once, before the loop's turns.
+		c.epochsHold()
+	}
 	c.a.Bind(h.body)
-	h.regs, h.bound = c.snapRef(), true
+	h.regs, h.bound, h.ep = c.snapRef(), true, c.cache.ep
 }
 
 // target0 reports whether w at pc is a branch the compiler owns.

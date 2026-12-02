@@ -400,19 +400,38 @@ func (c *Compiler) layLoadDone(k *coldItem) {
 // and where one is not, the instruction run by its handler. The fall
 // through from the instruction before goes on past it.
 func (c *Compiler) entryStub(pc int) {
+	var ep uint16
+	if c.cache.ep {
+		ep = 1
+	}
+	if c.cache.n == 0 {
+		// The epochs' base alone held.
+		c.laterK(coldItem{f: ckEntry, l: labs(-1), pc: int32(pc), r: [2]uint16{ep}})
+		return
+	}
 	load := c.cacheLoader()
 	word, ok := c.missWord(pc, c.t.Code[pc])
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
 	}
-	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word})
+	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word, r: [2]uint16{ep}})
 }
 
 // layEntry is the entry of the instruction at k.pc in a block whose slots
 // are held: RBX its miss word k.n, RCX its code, and the loads k.lab(0).
+// Where the block holds the epochs' base (k.r[0]), the entry finds it
+// again first: another frame may have set the word since; where it holds
+// no slot, the entry goes on at the code.
 func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
 	a.Bind(c.entry[k.pc])
+	if k.r[0] != 0 {
+		c.epochsFind()
+	}
+	if k.l[0] < 0 {
+		a.Jmp(c.labels[k.pc])
+		return
+	}
 	a.MovImm(RBX, k.n)
 	a.LeaLabel(RCX, c.labels[k.pc])
 	a.Jmp(k.lab(0))

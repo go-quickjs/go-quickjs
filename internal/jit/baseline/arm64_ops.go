@@ -58,6 +58,74 @@ func (c *Compiler) markUsed() {
 	c.a.Store(x1, 0, x6)
 }
 
+// ccElem puts in r the address of byte at of the running template's
+// slice whose data's word is at off past the context's closure code
+// (Layout's CC offsets): shared code's.
+func (c *Compiler) ccElem(r Reg, off int32, at uint64) {
+	a := &c.a
+	a.Load(r, ctx, c.l.CtxCC)
+	a.Load(r, r, off)
+	if at != 0 {
+		a.AddImm(r, r, int64(at), true)
+	}
+}
+
+// latticeAt puts in r the address of the lattice byte of the instruction
+// at pc: the running template's, in shared code.
+func (c *Compiler) latticeAt(r Reg, pc int) {
+	if c.t.Shared {
+		c.ccElem(r, c.l.CCOps, uint64(pc))
+		return
+	}
+	c.litUnique(r, uint64(c.t.LatticeAddr)+uint64(pc))
+}
+
+// epochsHold finds the running template's global sites' epochs' base and
+// the global epoch past one, and keeps them in the context's CtxFV and
+// CtxEpochNext words for the block's sites (cache's ep). It uses x1 and
+// x3.
+func (c *Compiler) epochsHold() {
+	c.epochsFind()
+	c.cache.ep = true
+}
+
+// epochsFind is epochsHold's loads and stores, x1 the base after them.
+func (c *Compiler) epochsFind() {
+	a := &c.a
+	l := c.l
+	a.Load(x3, ctx, l.CtxEpoch)
+	a.Load(x3, x3, 0)
+	a.AddImm(x3, x3, 1, true)
+	a.Store(ctx, l.CtxEpochNext, x3)
+	a.Load(x1, ctx, l.CtxCC)
+	a.Load(x1, x1, l.CCEpochs)
+	a.Store(ctx, l.CtxFV, x1)
+}
+
+// epochsAt puts in r the running template's global sites' epochs' base:
+// the context's word where the block has found it, else found and kept
+// there.
+func (c *Compiler) epochsAt(r Reg) {
+	if c.cache.ep {
+		c.a.Load(r, ctx, c.l.CtxFV)
+		return
+	}
+	c.epochsHold()
+	if r != x1 {
+		c.a.MovRR(r, x1)
+	}
+}
+
+// countAt puts in r the address of the count at byte off of the template's
+// counts (countOff): the running template's, in shared code.
+func (c *Compiler) countAt(r Reg, off uint64) {
+	if c.t.Shared {
+		c.ccElem(r, c.l.CCCounts, off)
+		return
+	}
+	c.lit(r, uint64(c.t.CountsAddr)+off)
+}
+
 // stress is the stress mode's check before the instruction at pc: the
 // count at StressAddr taken down, and where it reaches 0, set again and
 // the instruction run by its handler as its miss.
@@ -216,7 +284,7 @@ func (c *Compiler) object(r uint16, miss Label) {
 func (c *Compiler) icEntry(C int) {
 	a := &c.a
 	off := int64(C) * int64(c.l.CacheSize)
-	if DebugX&8 != 0 {
+	if DebugX&8 != 0 && c.t.ICAddr != 0 {
 		// A debugging run's check that x22 is the template's.
 		ok := a.NewLabel()
 		c.lit(x1, uint64(c.t.ICAddr))
@@ -579,7 +647,7 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 	}
 	a := &c.a
 	learn, back := a.NewLabel(), a.NewLabel()
-	c.litUnique(x1, uint64(c.t.LatticeAddr)+uint64(pc))
+	c.latticeAt(x1, pc)
 	a.LoadU8(x6, x1, 0)
 	a.TstImm(x6, uint64(bits), false)
 	a.BCond(EQ, learn)
@@ -925,7 +993,11 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 		}
 	}
 	c.cache.drop(A)
-	c.lit(x1, uint64(c.t.ConstsAddr)+16*uint64(i))
+	if c.t.Shared {
+		c.ccElem(x1, c.l.CCConsts, 16*uint64(i))
+	} else {
+		c.lit(x1, uint64(c.t.ConstsAddr)+16*uint64(i))
+	}
 	a.Load(x5, x1, 0)
 	c.storeValue(A, 8, x1)
 	c.stats.Owned++
@@ -1020,10 +1092,18 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond Cond, s
 	}
 	spent, edgesEnd := a.NewLabel(), a.NewLabel()
 	if DebugX&1 == 0 {
-		c.lit(x5, uint64(c.t.EdgesAddr))
-		a.Load(x6, x5, 0)
-		a.AddsImm(x6, x6, int64(target-pc-1), true)
-		a.Store(x5, 0, x6)
+		if c.t.Shared {
+			// The running template's work.
+			a.Load(x5, ctx, c.l.CtxCC)
+			a.Load(x6, x5, c.l.CCEdges)
+			a.AddsImm(x6, x6, int64(target-pc-1), true)
+			a.Store(x5, c.l.CCEdges, x6)
+		} else {
+			c.lit(x5, uint64(c.t.EdgesAddr))
+			a.Load(x6, x5, 0)
+			a.AddsImm(x6, x6, int64(target-pc-1), true)
+			a.Store(x5, 0, x6)
+		}
 		a.BCond(LE, edgesEnd)
 	}
 	a.SubsImm(bud, bud, 1, true)

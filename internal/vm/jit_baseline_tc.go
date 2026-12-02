@@ -262,6 +262,14 @@ var blLayout = func() *baseline.Layout {
 	l.CtxScrMiss = int32(unsafe.Offsetof(ctx.scratch)) + 8*sBase
 	l.CtxRC, l.RCSiteName = int32(unsafe.Offsetof(ctx.rc)), int32(unsafe.Offsetof(regCode{}.siteName))
 	l.CtxCC, l.CCNames = int32(unsafe.Offsetof(ctx.cc)), int32(unsafe.Offsetof(closureCode{}.names))-int32(ccBase)
+	l.CCOps = int32(unsafe.Offsetof(closureCode{}.jitRegOps)) - int32(ccBase)
+	l.CCCounts = int32(unsafe.Offsetof(closureCode{}.jitRegCounts)) - int32(ccBase)
+	l.CCConsts = int32(unsafe.Offsetof(closureCode{}.consts)) - int32(ccBase)
+	l.CCEpochs = int32(unsafe.Offsetof(closureCode{}.regEpochs)) - int32(ccBase)
+	l.CCEdges = int32(unsafe.Offsetof(closureCode{}.jitRegEdges)) - int32(ccBase)
+	l.CtxFV = int32(unsafe.Offsetof(ctx.fv))
+	_ = ctx.scratch[sBLEpoch] // a word of the scratch
+	l.CtxEpochNext = int32(unsafe.Offsetof(ctx.scratch)) + 8*sBLEpoch
 	for i, e := range (*[256 + len(baseline.MegaOps)]uintptr)(nativePtr(&l.PlainTable))[256:] {
 		if e != nativeExitAddr {
 			l.MegaEntry[i] = uint64(e)
@@ -564,6 +572,7 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 	for _, cc := range []*closureCode{tw.closureCode, cl.closureCode} {
 		cc.jitBLTyped, cc.jitBLTypedMap = bl, m
 	}
+	s.blTypedCodes = append(s.blTypedCodes, blTypedUse{b: bl, users: [2]weak.Pointer[closureCode]{weak.Make(tw.closureCode), weak.Make(cl.closureCode)}})
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++
 	s.blZoneGrows += b.st.ZoneGrows
@@ -584,7 +593,8 @@ var blDebugRepeat, _ = strconv.Atoi(os.Getenv("QJS_BLREPEAT"))
 // own.
 var blRepeatC baseline.Compiler
 
-// jitBLCompileTC is jitBLCompile by the compiler: cc's baseline code of c.
+// jitBLCompileTC is jitBLCompile by the compiler: the baseline code of c,
+// made for cc.
 func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
 	clock := jitBLClock()
 	t0 := clock()
@@ -626,22 +636,28 @@ func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
 // using, kept across collections (a sync.Pool's are dropped at each).
 var blCompilers = make(chan *baseline.Compiler, 8)
 
-// blBuilt is a template's baseline code made and not yet placed.
+// blBuilt is a function's baseline code made for its template cc and not
+// yet placed: u is the code's use, whose word the code sets, and t the
+// template it was compiled from.
 type blBuilt struct {
 	cc    *closureCode
 	c     *regCode
+	u     *blUse
 	code  []byte
 	pcmap []uint32
 	st    baseline.Stats
+	t     *baseline.Template
 }
 
-// blInput is what a template's baseline compile reads: its register
-// code, which never changes, and what the template has learned, copied
-// on the runtime's goroutine (jitBLInput) -- the lattice, the kinds of its
-// cache entries -- so that a worker compiles it apart from the runtime.
+// blInput is what a function's baseline compile reads: its register code,
+// which never changes, and what the template it is made for has learned,
+// copied on the runtime's goroutine (jitBLInput) -- the lattice, the kinds
+// of its cache entries -- so that a worker compiles it apart from the
+// runtime. u is the code's use, made for it.
 type blInput struct {
 	cc *closureCode
 	c  *regCode
+	u  *blUse
 	t  baseline.Template
 	// serial numbers the compile for a debugging run's dumps.
 	serial int
@@ -672,8 +688,12 @@ func blRoutinesUse() {
 	}
 }
 
-// jitBLInput is cc's template's input to its baseline compile of c, or
-// false where it gets none.
+// jitBLInput is the input of the baseline compile of c, the function's
+// register code, made for its template cc, or false where it gets none.
+// The code is the function's (baseline.Template's Shared), which reads
+// what a template has of its own through the context: its compile reads
+// cc's feedback, and how many counts, constants and epochs cc has, which
+// every template given the code has (blGive).
 func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 	if !blArch() || len(cc.jitRegOps) < len(c.rc.Code)+2 {
 		return blInput{}, false
@@ -682,25 +702,23 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 	if s.unavailable {
 		return blInput{}, false
 	}
+	u := new(blUse)
 	t := baseline.Template{
-		Code:        c.rc.Code,
-		CodeAddr:    uintptr(c.code),
-		Lattice:     slices.Clone(cc.jitRegOps),
-		LatticeAddr: uintptr(unsafe.Pointer(&cc.jitRegOps[0])),
-		EdgesAddr:   uintptr(unsafe.Pointer(&cc.jitRegEdges)),
-		ICSites:     len(cc.ic),
-		Plain:       !r.jitFeed,
-		WantAt:      JITBaselineHook != nil || blDebugDump != "",
-		UsedAddr:    uintptr(unsafe.Pointer(&cc.jitBLUsed)),
+		Code:     c.rc.Code,
+		CodeAddr: uintptr(c.code),
+		Lattice:  slices.Clone(cc.jitRegOps),
+		Shared:   true,
+		ICSites:  len(cc.ic),
+		Plain:    !r.jitFeed,
+		WantAt:   JITBaselineHook != nil || blDebugDump != "",
+		UsedAddr: uintptr(unsafe.Pointer(&u.used)),
 	}
 	if !t.Plain {
-		// The counts its calls count in (Template's CountsAddr): made now
-		// where its first calls have not made them yet, once and kept
-		// (jitRegCountsMake), as long as the code.
+		// The counts its calls count in: made now where its first calls
+		// have not made them yet, once and kept (jitRegCountsMake), as
+		// long as the code.
 		r.jitRegCountsMake(cc, c.rc.CallSites)
-		if n := len(cc.jitRegCounts); n > 0 {
-			t.CountsAddr, t.Counts = uintptr(unsafe.Pointer(&cc.jitRegCounts[0])), n
-		}
+		t.Counts = len(cc.jitRegCounts)
 	}
 	if n := r.jitTest.blStress; n > 0 || n == 0 && blStressDefault > 0 {
 		if n == 0 {
@@ -710,7 +728,6 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 	}
 	t.CheckStamps = r.jitTest.blCheckStamps
 	if len(cc.ic) > 0 {
-		t.ICAddr = uintptr(unsafe.Pointer(&cc.ic[0]))
 		kinds := make([]uint8, len(cc.ic))
 		for i := range cc.ic {
 			kinds[i] = uint8(blICKind(&cc.ic[i]))
@@ -738,7 +755,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 	if len(cc.consts) > 0 {
 		// The constants never change.
 		consts := cc.consts
-		t.ConstsAddr, t.Consts = uintptr(unsafe.Pointer(&consts[0])), len(consts)
+		t.Consts = len(consts)
 		t.ConstNumber = func(i int) (uint64, bool) {
 			v := consts[i]
 			if !v.IsNumber() {
@@ -751,8 +768,9 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		}
 	}
 	if len(cc.regEpochs) > 0 {
-		// Made once, at a global site's first use, and kept.
-		t.EpochsAddr, t.Epochs = uintptr(unsafe.Pointer(&cc.regEpochs[0])), len(cc.regEpochs)
+		// Made at a global site's first use, and kept: a template given
+		// the code has them made by then (blGive).
+		t.Epochs = len(cc.regEpochs)
 	}
 	if r.jitFeed {
 		// The marks a runtime that reads them has its slow paths make
@@ -773,7 +791,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		t.MegaMisses = uintptr(unsafe.Pointer(&s.blMegaMisses))
 	}
 	s.blSerial++
-	return blInput{cc: cc, c: c, t: t, serial: s.blSerial}, true
+	return blInput{cc: cc, c: c, u: u, t: t, serial: s.blSerial}, true
 }
 
 // blICKind is the kind of cache entry e at a compile (baseline's ICKind).
@@ -855,7 +873,7 @@ func blCompile(in *blInput, out *[]byte, oz *zone.Zone) (blBuilt, error) {
 		}
 		blRepeatMu.Unlock()
 	}
-	return blBuilt{cc: in.cc, c: in.c, code: code, pcmap: pcmap, st: st}, nil
+	return blBuilt{cc: in.cc, c: in.c, u: in.u, code: code, pcmap: pcmap, st: st, t: t}, nil
 }
 
 // blOut is a batch buffer (blCompile's out), its memory a zone's,
@@ -970,14 +988,22 @@ var blDebugDump = os.Getenv("QJS_BLDUMP")
 // blRepeatMu guards blRepeatC.
 var blRepeatMu sync.Mutex
 
-// jitBLInstall gives b's template its code, placed.
+// jitBLInstall gives b's function its code, placed, and gives the code to
+// the template it was made for. Where the function has code already -- a
+// compile of the stencils' -- the code is given back.
 func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 	s := r.jit
 	cc, c := b.cc, b.c
+	if s.blCodes[weak.Make(c)] != nil {
+		placed.Close()
+		return
+	}
 	n := len(c.rc.Code)
 	pcmap := b.pcmap
 	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
-	bl := &jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(b.code), stencils: b.st.Owned}
+	t := b.t
+	bl := &jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(b.code), stencils: b.st.Owned,
+		lattice: t.Lattice, icSites: t.ICSites, consts: t.Consts, epochs: t.Epochs, counts: t.Counts}
 	if h := JITBaselineHook; h != nil {
 		ops := make([]bytecode.ROp, n)
 		for pc := range n {
@@ -989,10 +1015,8 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 		}
 		h(placed.Base(), len(b.code), b.st.Hot, ops, at, b.st.ColdAt, b.st.ColdTags)
 	}
-	cc.jitBL = bl
-	cc.jitBLMap = uintptr(unsafe.Pointer(&pcmap[0]))
-	cc.jitBLEntry = uintptr(placed.Base()) + uintptr(pcmap[2])
-	s.blInstalled(cc)
+	b.u.b = bl
+	s.blInstalled(cc, c, b.u)
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++
 	s.blZoneGrows += b.st.ZoneGrows
@@ -1039,19 +1063,19 @@ func (r *Runtime) jitBLEnqueue(cc *closureCode, c *regCode) {
 		return
 	}
 	r.jitBLDrain()
-	if cc.jitBL != nil || s.blPending[cc] {
+	if cc.jitBL != nil || s.blPending[c] {
 		return
 	}
-	wcc := weak.Make(cc)
+	wc := weak.Make(c)
 	queued := false
 	for _, q := range s.blQueue {
-		if q.cc == wcc {
+		if q.c == wc {
 			queued = true
 			break
 		}
 	}
 	if !queued {
-		s.blQueue = append(s.blQueue, blQueued{cc: wcc, c: weak.Make(c)})
+		s.blQueue = append(s.blQueue, blQueued{cc: weak.Make(cc), c: wc})
 	}
 	s.blQueued += len(c.rc.Code)
 	if s.blQueued >= batch {
@@ -1084,7 +1108,7 @@ func (r *Runtime) jitBLCompileBatch() {
 			// Collected while it waited.
 			continue
 		}
-		if cc.jitBL != nil || s.blPending[cc] {
+		if cc.jitBL != nil || s.blPending[c] || s.blCodes[q.c] != nil {
 			continue
 		}
 		in, ok := r.jitBLInput(cc, c)
@@ -1105,10 +1129,10 @@ func (r *Runtime) jitBLCompileBatch() {
 	if r.jitBackgroundNow() {
 		j := &blJob{ins: ins, arena: s.arena, room: r.jitTest.blRoom, done: make(chan struct{})}
 		if s.blPending == nil {
-			s.blPending = map[*closureCode]bool{}
+			s.blPending = map[*regCode]bool{}
 		}
 		for _, in := range ins {
-			s.blPending[in.cc] = true
+			s.blPending[in.c] = true
 		}
 		s.blJobs = append(s.blJobs, j)
 		jitWorkers.submit(j)
@@ -1348,7 +1372,7 @@ func (r *Runtime) jitBLDrain() {
 			continue
 		}
 		for _, in := range j.ins {
-			delete(s.blPending, in.cc)
+			delete(s.blPending, in.c)
 		}
 		size := 0
 		for i := range j.built {
@@ -1359,7 +1383,7 @@ func (r *Runtime) jitBLDrain() {
 			continue
 		}
 		for i := range j.built {
-			if b := &j.built[i]; b.cc.jitBL == nil && b.cc.jitRegOps != nil {
+			if b := &j.built[i]; b.cc.jitRegOps != nil && s.blCodes[weak.Make(b.c)] == nil {
 				r.jitBLInstall(b, j.placed[i])
 				s.blBgCompiles++
 			} else {
