@@ -30,9 +30,11 @@ import (
 // or not) and BigInt marks. The pieces of cold code, stubs and
 // descriptors those compiles make are measured with them, and the
 // routines, of a fixed shape, by building the process's (RoutinesRoom):
-// the largest piece of all, 992 bytes of the 1,024 on amd64 when this was
-// written. A routine that grows past the room raises the room
-// (baseline's pieceBytes), not the routine trimmed to fit it.
+// the largest pieces of all, the reads and writes of a site's entry for
+// dictionary objects: 1,189 bytes of the 2,048 on amd64 and 1,088 on arm64
+// when the room was last raised (from 1,024, for them). A routine that
+// grows past the room raises the room (baseline's pieceBytes), not the
+// routine trimmed to fit it; the test fails until it does.
 // What it does not cover: variants that differ in a coordinate the search
 // did not reach from the others' largest -- a template whose largest
 // piece needs two coordinates at values that are each not their largest

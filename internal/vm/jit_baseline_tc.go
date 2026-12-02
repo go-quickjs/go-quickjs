@@ -20,6 +20,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
+	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
 )
@@ -233,6 +234,34 @@ var blLayout = func() *baseline.Layout {
 	// steps of get_prop, get_method_w and set_prop (nativegen's
 	// noteMegaEntry).
 	l.PlainMegaSlot = 8 * 256
+	// The reads of an object's own table and of a site's entry for
+	// dictionary objects, the handlers' (nativegen's propLayout).
+	var ix propIndex
+	l.Props = propread.Layout{
+		CacheShape: int32(unsafe.Offsetof(pc.shape)), CacheP1: int32(unsafe.Offsetof(pc.p1)),
+		CacheS1: int32(unsafe.Offsetof(pc.s1)), CacheP2: int32(unsafe.Offsetof(pc.p2)),
+		CacheS2: int32(unsafe.Offsetof(pc.s2)), CacheIdx: int32(unsafe.Offsetof(pc.idx)),
+		ObjShape: l.ObjShape, ObjValp: l.ObjValp, ObjValn: l.ObjValn, ObjClass: l.ObjClass, ObjFlags: l.ObjFlags,
+		ShapeKeys: l.ShapeKeys, ShapeIndex: l.ShapeIndex, ShapeProto: l.ShapeProto,
+		ShapeUnique: int32(unsafe.Offsetof(shape{}.unique)), ShapeLoose: int32(unsafe.Offsetof(shape{}.loose)),
+		ShapePristine: int32(unsafe.Offsetof(shape{}.pristine)),
+		KeySize:       int32(unsafe.Sizeof(propKey{})), KeyKey: int32(unsafe.Offsetof(propKey{}.key)), KeyFlags: l.KeyFlags,
+		IdxRecent: int32(unsafe.Offsetof(ix.recent)), IdxSlots: int32(unsafe.Offsetof(ix.slots) + unsafe.Offsetof(slotTable{}.e)),
+		RecentSize: int32(unsafe.Sizeof(recentKey{})), RecentKey: int32(unsafe.Offsetof(recentKey{}.key)),
+		RecentIdx: int32(unsafe.Offsetof(recentKey{}.idx)),
+		SlotSize:  int32(unsafe.Sizeof(slotEntry{})), SlotKey: int32(unsafe.Offsetof(slotEntry{}.key)),
+		SlotIdx:     int32(unsafe.Offsetof(slotEntry{}.idx)),
+		SlotHomeMul: slotHomeMul, SlotHomeShift: slotHomeShift, SlotEmpty: slotEmpty,
+		RealmGlobal: int32(unsafe.Offsetof(Realm{}.global)), CtxDictShape: int32(unsafe.Offsetof(ctx.dictShape)),
+		CtxScratchKey: int32(unsafe.Offsetof(ctx.scratch)) + 8*sEnd,
+		ClassObject:   int32(ClassObject), PolyProto: int32(objPolyProto),
+		OddKey: int32(propAccessor | propPrivate | propDeleted | propUninit), Deleted: int32(propDeleted),
+		Writable: int32(propWritable),
+	}
+	l.CtxScrSite = int32(unsafe.Offsetof(ctx.scratch)) + 8*sI
+	l.CtxScrMiss = int32(unsafe.Offsetof(ctx.scratch)) + 8*sBase
+	l.CtxRC, l.RCSiteName = int32(unsafe.Offsetof(ctx.rc)), int32(unsafe.Offsetof(regCode{}.siteName))
+	l.CtxCC, l.CCNames = int32(unsafe.Offsetof(ctx.cc)), int32(unsafe.Offsetof(closureCode{}.names))-int32(ccBase)
 	for i, e := range (*[256 + len(baseline.MegaOps)]uintptr)(nativePtr(&l.PlainTable))[256:] {
 		if e != nativeExitAddr {
 			l.MegaEntry[i] = uint64(e)
@@ -750,6 +779,8 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 // blICKind is the kind of cache entry e at a compile (baseline's ICKind).
 func blICKind(e *propCache) int {
 	switch {
+	case e.shape == dictShape:
+		return baseline.ICDict
 	case e.getter || e.shape == nil || e.ownShape == e.shape:
 		return baseline.ICOwn
 	case e.cell != nil:

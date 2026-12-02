@@ -224,8 +224,8 @@ var microWork = []struct {
 	{"array_fresh_pair", 1048576}, {"array_fresh_param", 2097152}, {"array_const_index", 2097152},
 	{"stale_site_strings", 1048576}, {"stale_site_objects", 524288}, {"stale_site_bigints", 262144},
 	{"relational_objects", 524288},
-	// dict_past_cap fills the runtime's tree of layouts: the last.
-	{"mega_late", 1048576}, {"dict_past_cap", 4194304},
+	// The dict_past_cap tests fill the runtime's tree of layouts: the last.
+	{"mega_late", 1048576}, {"dict_past_cap", 4194304}, {"dict_past_cap_inline", 4194304},
 }
 
 // microLoop is the driver's loop: each test of __work whose name begins with

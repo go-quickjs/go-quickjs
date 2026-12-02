@@ -14,6 +14,7 @@ import (
 // a page past it, so that sealing that code seals no page the reservation
 // is still writing; and the reservation's code is released as a batch's.
 func TestReserveApart(t *testing.T) {
+	t.Parallel()
 	if !Supported() {
 		t.Skip("no native code")
 	}
@@ -95,6 +96,7 @@ func TestReserveApart(t *testing.T) {
 // its room back: a chunk mapped for it is unmapped, and the arena places
 // code where it would have.
 func TestReserveApartCancel(t *testing.T) {
+	t.Parallel()
 	if !Supported() {
 		t.Skip("no native code")
 	}

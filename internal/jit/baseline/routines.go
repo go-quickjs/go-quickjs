@@ -37,6 +37,10 @@ const (
 	rPrim
 	rStrEq
 	rProto
+	rDict
+	rDictW
+	rDictMiss
+	rDictWMiss
 	rWB
 	// The misses' ways into their handlers, without and with a
 	// write-back, by the feedback table and by the plain handlers
@@ -112,6 +116,10 @@ func buildRoutines(l *Layout, room *Room) (r *Routines, err error) {
 	labels[rPrim] = c.primRoutine()
 	labels[rStrEq] = c.strEqRoutine()
 	labels[rProto] = c.protoRoutine()
+	labels[rDict] = c.dictRoutine()
+	labels[rDictW] = c.dictWriteRoutine()
+	labels[rDictMiss] = c.dictMissRoutine()
+	labels[rDictWMiss] = c.dictWriteMissRoutine()
 	labels[rWB] = c.wbRoutine()
 	// The misses' ways by the plain handlers, then by the table.
 	c.t.Plain = true

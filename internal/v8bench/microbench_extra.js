@@ -4333,34 +4333,85 @@ function mega_late(n)
 /* reads and writes of objects made once the runtime's tree of layouts is
    full, as a long-lived runtime's is after enough programs: each object's
    layout is its own, and a site keeps one entry for them all. The setup
-   fills the tree once, which every test after it then runs with, so this
-   test is the last */
-var extra_dict_objs = null, extra_dict_fill = null;
+   fills the tree once (extra_dict_fill_tree), which every test after it
+   then runs with, so these tests are the last. dict_past_cap's sites are
+   a function's of their own, which meets the objects before it is
+   compiled; dict_past_cap_inline's are the test's own, its setup written
+   out in it, which runs it past the budget it is compiled at before the
+   sites meet any object */
+var extra_dict_fill = null, extra_dict_objs = null, extra_dict_inline = null;
+function extra_dict_fill_tree()
+{
+    var text, keys, j, k;
+    if (extra_dict_fill !== null)
+        return;
+    /* 1400 kinds of object of 50 properties each, a layout for each of
+       their prefixes: 70,000 */
+    text = [];
+    for (j = 0; j < 1400; j++) {
+        keys = [];
+        for (k = 0; k < 50; k++)
+            keys.push('"c' + j + "_" + k + '":' + k);
+        text.push("{" + keys.join(",") + "}");
+    }
+    extra_dict_fill = JSON.parse("[" + text.join(",") + "]");
+}
+function extra_dict_make()
+{
+    var objs = [], p = { z: 1 }, j, o;
+    for (j = 0; j < 64; j++) {
+        o = Object.create(p);
+        o.x = j;
+        o.y = 0;
+        objs.push(o);
+    }
+    return objs;
+}
+function extra_dict_sum(objs, n)
+{
+    var j, s = 0, o;
+    for (j = 0; j < n; j++) {
+        o = objs[j & 63];
+        o.y = j;
+        s += o.x + o.y + o.z;
+    }
+    return s;
+}
 function dict_past_cap(n)
 {
-    var j, s = 0, o, p, text, keys, k;
     if (extra_dict_objs === null) {
-        /* 1400 kinds of object of 50 properties each, a layout for each
-           of their prefixes: 70,000 */
-        text = [];
-        for (j = 0; j < 1400; j++) {
-            keys = [];
-            for (k = 0; k < 50; k++)
-                keys.push('"c' + j + "_" + k + '":' + k);
-            text.push("{" + keys.join(",") + "}");
+        extra_dict_fill_tree();
+        extra_dict_objs = extra_dict_make();
+    }
+    global_res = extra_dict_sum(extra_dict_objs, n);
+    return n;
+}
+function dict_past_cap_inline(n)
+{
+    var j, s = 0, o, p, text, keys, k, objs;
+    if (extra_dict_inline === null) {
+        if (extra_dict_fill === null) {
+            text = [];
+            for (j = 0; j < 1400; j++) {
+                keys = [];
+                for (k = 0; k < 50; k++)
+                    keys.push('"c' + j + "_" + k + '":' + k);
+                text.push("{" + keys.join(",") + "}");
+            }
+            extra_dict_fill = JSON.parse("[" + text.join(",") + "]");
         }
-        extra_dict_fill = JSON.parse("[" + text.join(",") + "]");
         p = { z: 1 };
-        extra_dict_objs = [];
+        extra_dict_inline = [];
         for (j = 0; j < 64; j++) {
             o = Object.create(p);
             o.x = j;
             o.y = 0;
-            extra_dict_objs.push(o);
+            extra_dict_inline.push(o);
         }
     }
+    objs = extra_dict_inline;
     for (j = 0; j < n; j++) {
-        o = extra_dict_objs[j & 63];
+        o = objs[j & 63];
         o.y = j;
         s += o.x + o.y + o.z;
     }

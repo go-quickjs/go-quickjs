@@ -10,10 +10,37 @@ type AMD64 struct {
 	// Fail is where a read the code does not answer goes.
 	Fail Label
 	// Site puts the address of the site's entry in dst again; it may use
-	// R8.
+	// R8. Where it is nil, the address is the word at SiteFrom+SiteOff.
 	Site func(dst Reg)
-	// Realm puts the address of the realm in dst.
+	// Realm puts the address of the realm in dst. Where it is nil, the
+	// realm is the word at RealmOff[1] past the word at
+	// RealmFrom+RealmOff[0].
 	Realm func(dst Reg)
+	// SiteFrom, SiteOff, RealmFrom and RealmOff say Site's and Realm's
+	// loads as data, for an emitter that keeps no func values (the
+	// baseline compiler's, whose compile allocates nothing).
+	SiteFrom, RealmFrom Reg
+	SiteOff             int32
+	RealmOff            [2]int32
+}
+
+// site is Site, or its load as data.
+func (e *AMD64) site(dst Reg) {
+	if e.Site != nil {
+		e.Site(dst)
+		return
+	}
+	e.A.Load(dst, e.SiteFrom, e.SiteOff)
+}
+
+// realm is Realm, or its loads as data.
+func (e *AMD64) realm(dst Reg) {
+	if e.Realm != nil {
+		e.Realm(dst)
+		return
+	}
+	e.A.Load(dst, e.RealmFrom, e.RealmOff[0])
+	e.A.Load(dst, dst, e.RealmOff[1])
 }
 
 // DictObject goes to Fail unless the site's entry in site is the entry for
@@ -32,7 +59,7 @@ func (e *AMD64) DictObject(site Reg) {
 	a.LoadU16(R9, RSI, l.ObjFlags)
 	a.OpImm(And, R9, l.PolyProto, false)
 	a.Jcc(CondNE, e.Fail)
-	e.Realm(R9)
+	e.realm(R9)
 	a.CmpMem(RSI, R9, l.RealmGlobal, true)
 	a.Jcc(CondE, e.Fail)
 	a.Load(R8, RSI, l.ObjShape)
@@ -72,7 +99,7 @@ func (e *AMD64) DictProto(done func()) {
 	a.OpImm(Sub, R9, 1, true)
 	a.Jmp(scan)
 	a.Bind(absent)
-	e.Site(RCX)
+	e.site(RCX)
 	a.Load(R8, RSI, l.ObjShape)
 	a.Load(R8, R8, l.ShapeProto)
 	a.CmpMem(R8, RCX, l.CacheP1, true)

@@ -24,10 +24,37 @@ type ARM64 struct {
 	// Fail is where a read the code does not answer goes.
 	Fail Label
 	// Site puts the address of the site's entry in dst again; it may use
-	// x6.
+	// x6. Where it is nil, the address is the word at SiteFrom+SiteOff.
 	Site func(dst Reg)
-	// Realm puts the address of the realm in dst.
+	// Realm puts the address of the realm in dst. Where it is nil, the
+	// realm is the word at RealmOff[1] past the word at
+	// RealmFrom+RealmOff[0].
 	Realm func(dst Reg)
+	// SiteFrom, SiteOff, RealmFrom and RealmOff say Site's and Realm's
+	// loads as data, for an emitter that keeps no func values (the
+	// baseline compiler's, whose compile allocates nothing).
+	SiteFrom, RealmFrom Reg
+	SiteOff             int32
+	RealmOff            [2]int32
+}
+
+// site is Site, or its load as data.
+func (e *ARM64) site(dst Reg) {
+	if e.Site != nil {
+		e.Site(dst)
+		return
+	}
+	e.A.Load(dst, e.SiteFrom, e.SiteOff)
+}
+
+// realm is Realm, or its loads as data.
+func (e *ARM64) realm(dst Reg) {
+	if e.Realm != nil {
+		e.Realm(dst)
+		return
+	}
+	e.A.Load(dst, e.RealmFrom, e.RealmOff[0])
+	e.A.Load(dst, dst, e.RealmOff[1])
 }
 
 // DictObject is AMD64's: Fail unless the site's entry in site is for
@@ -47,7 +74,7 @@ func (e *ARM64) DictObject(site Reg) {
 	a.MovImm(rK, uint64(l.PolyProto))
 	a.Tst(r9, rK, false)
 	a.BCond(NE, e.Fail)
-	e.Realm(r9)
+	e.realm(r9)
 	a.Load(r9, r9, l.RealmGlobal)
 	a.Cmp(rS, r9, true)
 	a.BCond(EQ, e.Fail)
@@ -80,7 +107,7 @@ func (e *ARM64) DictProto(done func()) {
 	a.SubsImm(r9, r9, 1, false)
 	a.B(scan)
 	a.Bind(absent)
-	e.Site(rC)
+	e.site(rC)
 	a.Load(r8, rS, l.ObjShape)
 	a.Load(r8, r8, l.ShapeProto)
 	a.Load(rK, rC, l.CacheP1)

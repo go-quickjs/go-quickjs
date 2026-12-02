@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
 )
 
 // The amd64 compiler's templates: each operation the compiler owns in
@@ -1294,12 +1295,23 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	c.object(A, miss)
 	c.icEntry(C)
 	store, other := a.NewLabel(), a.NewLabel()
-	a.Load(R8, RCX, l.CacheOwnShape)
-	a.CmpMem(R8, RSI, l.ObjShape, true)
-	a.Jcc(CondNE, other)
-	a.LoadS32(RAX, RCX, l.CacheIdx)
-	a.ShiftImm(Shl, RAX, 4, true)
-	a.AddMem(RAX, RSI, l.ObjValp)
+	dict := c.dictKey(C)
+	if dict != 0 {
+		// The entry for dictionary objects: the slot found by the
+		// routine as the handlers' write finds it; an object it does not
+		// answer, the shared lookup's.
+		a.MovImm(RDX, uint64(dict))
+		a.LeaLabel(R14, store)
+		a.LeaLabel(RAX, other)
+		c.jmpTo(c.dictWriteRoutine())
+	} else {
+		a.Load(R8, RCX, l.CacheOwnShape)
+		a.CmpMem(R8, RSI, l.ObjShape, true)
+		a.Jcc(CondNE, other)
+		a.LoadS32(RAX, RCX, l.CacheIdx)
+		a.ShiftImm(Shl, RAX, 4, true)
+		a.AddMem(RAX, RSI, l.ObjValp)
+	}
 	a.Bind(store)
 	routine := c.setRoutine()
 	B := w.B()
@@ -1309,7 +1321,7 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		hx, held = c.cache.e[i].x, true
 	}
 	after := a.NewLabel()
-	if key != l.AtomLength && !mega {
+	if dict != 0 || key != l.AtomLength && !mega {
 		c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
 	} else {
 		c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
@@ -1319,6 +1331,197 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	a.Bind(after)
 	c.stats.Owned++
 	return true
+}
+
+// dictWriteRoutine is the compile's write of a site's entry for
+// dictionary objects (vm's dictShape), at RCX, for the object at RSI and
+// the key in EDX, as the handlers' write at such an entry finds its slot
+// (propread's OwnWrite): the object a dictionary object, its own plain
+// writable data property, of a layout Go is not told of the writes of. On
+// at R14 with the slot's address in RAX for the value's store; anything
+// else on at RAX as it came, with the entry's address in RCX again. It
+// uses RDX, R8 and R9, and the scratch's words CtxScrSite, CtxScrMiss and
+// the one IndexFind keeps the key in.
+func (c *Compiler) dictWriteRoutine() Label {
+	if c.dictW >= 0 {
+		return c.dictW
+	}
+	if c.sharedRoutine(&c.dictW, rDictW) {
+		return c.dictW
+	}
+	a := &c.a
+	c.dictW = a.NewLabel()
+	c.laterK(coldItem{f: ckDictWriteRoutine})
+	return c.dictW
+}
+
+// layDictWriteRoutine is dictWriteRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictWriteRoutine(k *coldItem) {
+	a := &c.a
+	none, indexed := a.NewLabel(), a.NewLabel()
+	e := c.propsAMD64(none)
+	done := func() { a.JmpReg(R14) }
+	a.Bind(c.dictW)
+	c.layDictWrite(&e, indexed, none, done)
+}
+
+// layDictWrite is dictWriteRoutine's body, the key in EDX.
+func (c *Compiler) layDictWrite(e *propread.AMD64, indexed, none Label, done func()) {
+	a := &c.a
+	l := c.l
+	a.Store(RDI, l.CtxScrSite, RCX)
+	a.Store(RDI, l.CtxScrMiss, RAX)
+	e.DictObject(RCX)
+	a.MovRR(RCX, RDX)
+	e.OwnWrite(indexed, none, done)
+	e.OwnWriteIndexed(indexed, none, done)
+	a.Bind(none)
+	a.Load(RCX, RDI, l.CtxScrSite)
+	a.Load(RAX, RDI, l.CtxScrMiss)
+	a.JmpReg(RAX)
+}
+
+// dictWriteMissRoutine is setRoutine's miss: where the site's entry at
+// RCX is the one for dictionary objects -- a site that met them after its
+// code was compiled -- the write dictWriteRoutine makes, the key found
+// from the entry's place (siteKeyOf); anything else on at RAX, a miss.
+func (c *Compiler) dictWriteMissRoutine() Label {
+	if c.dictWMiss >= 0 {
+		return c.dictWMiss
+	}
+	if c.sharedRoutine(&c.dictWMiss, rDictWMiss) {
+		return c.dictWMiss
+	}
+	a := &c.a
+	c.dictWMiss = a.NewLabel()
+	c.laterK(coldItem{f: ckDictWriteMissRoutine})
+	return c.dictWMiss
+}
+
+// layDictWriteMissRoutine is dictWriteMissRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictWriteMissRoutine(k *coldItem) {
+	a := &c.a
+	none, indexed, miss := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := c.propsAMD64(none)
+	a.Bind(c.dictWMiss)
+	c.isDictEntry(miss)
+	c.siteKeyOf(RDX)
+	c.layDictWrite(&e, indexed, none, func() { a.JmpReg(R14) })
+	a.Bind(miss)
+	a.JmpReg(RAX)
+}
+
+// dictMissRoutine is protoRoutine's miss: where the site's entry at RCX
+// is the one for dictionary objects -- a site that met them after its code
+// was compiled -- the read dictRoutine makes, the key found from the
+// entry's place (siteKeyOf), on at R14, protoRoutine's holder, with RSI
+// the holder and RCX an entry of the slot's index: the context's scratch
+// word CtxScrMiss, as an entry's index is read. Anything else on at RAX
+// with the entry's address in RCX again.
+func (c *Compiler) dictMissRoutine() Label {
+	if c.dictMiss >= 0 {
+		return c.dictMiss
+	}
+	if c.sharedRoutine(&c.dictMiss, rDictMiss) {
+		return c.dictMiss
+	}
+	a := &c.a
+	c.dictMiss = a.NewLabel()
+	c.laterK(coldItem{f: ckDictMissRoutine})
+	return c.dictMiss
+}
+
+// layDictMissRoutine is dictMissRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictMissRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	none, own, indexed, miss := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := c.propsAMD64(none)
+	// The slot at addr as the holder's index, in the scratch's word
+	// the entry RCX is made to name.
+	holder := func(addr Reg) func() {
+		return func() {
+			a.Load(R9, RSI, l.ObjValp)
+			a.Op(Sub, addr, R9, true)
+			a.ShiftImm(Shr, addr, 4, true)
+			a.Store(RDI, l.CtxScrMiss, addr)
+			a.Lea(RCX, RDI, l.CtxScrMiss-l.CacheIdx)
+			a.JmpReg(R14)
+		}
+	}
+	a.Bind(c.dictMiss)
+	c.isDictEntry(miss)
+	a.Store(RDI, l.CtxScrSite, RCX)
+	c.siteKeyOf(RDX)
+	e.DictObject(RCX)
+	a.Load(R9, RCX, l.Props.CacheP1)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, own)
+	e.DictProto(holder(R8))
+	e.Own(own, indexed, holder(RCX))
+	e.OwnIndexed(indexed, holder(RCX))
+	a.Bind(none)
+	a.Load(RCX, RDI, l.CtxScrSite)
+	a.Bind(miss)
+	a.JmpReg(RAX)
+}
+
+// isDictEntry goes to miss unless the site's entry at RCX is the one for
+// dictionary objects (vm's dictShape). It uses R8.
+func (c *Compiler) isDictEntry(miss Label) {
+	a := &c.a
+	l := c.l
+	a.Load(R8, RCX, l.Props.CacheShape)
+	a.CmpMem(R8, RDI, l.Props.CtxDictShape, true)
+	a.Jcc(CondNE, miss)
+}
+
+// siteKeyOf puts in dst the key of the site whose entry is at RCX: its
+// number, from its place past the frame's first entry's (R15, entryDiv),
+// the register code's name of it, the closure code's atom of the name. It
+// uses R9.
+func (c *Compiler) siteKeyOf(dst Reg) {
+	a := &c.a
+	l := c.l
+	shift, inv := entryDiv(l.CacheSize)
+	a.MovRR(dst, RCX)
+	a.Op(Sub, dst, R15, true)
+	if shift > 0 {
+		a.ShiftImm(Shr, dst, shift, true)
+	}
+	if inv != 1 {
+		a.MovImm(R9, inv)
+		a.Imul(dst, R9)
+	}
+	a.Load(R9, RDI, l.CtxRC)
+	a.Load(R9, R9, l.RCSiteName)
+	a.LeaIdx(R9, R9, dst, 4, 0)
+	a.LoadU32(dst, R9, 0)
+	a.Load(R9, RDI, l.CtxCC)
+	a.Load(R9, R9, l.CCNames)
+	a.LeaIdx(R9, R9, dst, 4, 0)
+	a.LoadU32(dst, R9, 0)
+}
+
+// propsAMD64 is propread's emitter for the routines: a miss at fail, the
+// site's entry kept in the scratch's word CtxScrSite.
+func (c *Compiler) propsAMD64(fail Label) propread.AMD64 {
+	l := c.l
+	return propread.AMD64{A: &c.a, L: &l.Props, Fail: fail,
+		SiteFrom: RDI, SiteOff: l.CtxScrSite,
+		RealmFrom: RDI, RealmOff: [2]int32{l.CtxRT, l.RtRealm}}
+}
+
+// layDictHolder is readSlot's way from the shared lookup's holder at a
+// site of the entry for dictionary objects (label 0): the slot's address
+// in R8, from the entry's index, on at label 1.
+func (c *Compiler) layDictHolder(k *coldItem) {
+	a, l := &c.a, c.l
+	a.Bind(k.lab(0))
+	a.LoadS32(R8, RCX, l.CacheIdx)
+	a.ShiftImm(Shl, R8, 4, true)
+	a.AddMem(R8, RSI, l.ObjValp)
+	a.Jmp(k.lab(1))
 }
 
 // setPropOther is a write's other case where the site writes an array's
@@ -1986,6 +2189,25 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	if c.t.ICKind != nil {
 		kind = c.t.ICKind(C)
 	}
+	if kind == ICDict {
+		if key := c.dictKey(C); key != 0 {
+			// The entry for dictionary objects: read by the routine,
+			// which looks in the object's table as the handlers' read
+			// does, and comes back with the slot's address; an object it
+			// does not answer -- of a layout the site's polymorphic
+			// entries hold, say -- the shared lookup's, as at any other
+			// site.
+			back, other, holder := a.NewLabel(), a.NewLabel(), a.NewLabel()
+			a.MovImm(RDX, uint64(key))
+			a.LeaLabel(R14, back)
+			a.LeaLabel(RAX, other)
+			c.jmpTo(c.dictRoutine())
+			c.laterK(coldItem{f: ckRoutine2, l: labs(other, holder, miss, c.protoRoutine())})
+			c.laterK(coldItem{f: ckDictHolder, l: labs(holder, back)})
+			a.Bind(back)
+			return
+		}
+	}
 	holder, proto := a.NewLabel(), a.NewLabel()
 	if kind == ICOwn {
 		a.Load(R8, RCX, l.CacheOwnShape)
@@ -2158,6 +2380,53 @@ func (c *Compiler) protoRoutine() Label {
 	c.proto = a.NewLabel()
 	c.laterK(coldItem{f: ckProtoRoutine})
 	return c.proto
+}
+
+// dictRoutine is the compile's read of a site's entry for dictionary
+// objects (vm's dictShape), at RCX, for the object at RSI and the key in
+// EDX, as the handlers' read of such an entry makes it (propread): the
+// object a dictionary object, its own plain data property, found by its
+// keys or its index; or, where the entry names prototypes, the object
+// having none of the key, the property the entry found on them, each of
+// its shape. On at R14 with the slot's address in R8; anything else on at
+// RAX with the entry's address in RCX again, and the object in RSI. It
+// uses RDX, R8 and R9, and the scratch's word CtxScrSite and the one
+// IndexFind keeps the key in.
+func (c *Compiler) dictRoutine() Label {
+	if c.dict >= 0 {
+		return c.dict
+	}
+	if c.sharedRoutine(&c.dict, rDict) {
+		return c.dict
+	}
+	a := &c.a
+	c.dict = a.NewLabel()
+	c.laterK(coldItem{f: ckDictRoutine})
+	return c.dict
+}
+
+// layDictRoutine is dictRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	none, own, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := c.propsAMD64(none)
+	back := func() {
+		a.MovRR(R8, RCX)
+		a.JmpReg(R14)
+	}
+	a.Bind(c.dict)
+	a.Store(RDI, l.CtxScrSite, RCX)
+	e.DictObject(RCX)
+	a.Load(R9, RCX, l.Props.CacheP1)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, own)
+	e.DictProto(func() { a.JmpReg(R14) })
+	e.Own(own, indexed, back)
+	e.OwnIndexed(indexed, back)
+	a.Bind(none)
+	a.Load(RCX, RDI, l.CtxScrSite)
+	a.JmpReg(RAX)
 }
 
 // polyEntry looks, for the object at RSI, through the polymorphic
@@ -2438,7 +2707,7 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a := &c.a
 	l := c.l
 	barrier := k.lab(0)
-	loop, hit, add, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	loop, hit, add, fail, full := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Bind(c.set)
 	// The polymorphic entries' own properties.
@@ -2501,11 +2770,11 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.LoadU32(RDX, RSI, l.ObjValn)
 	a.LoadU32(R9, RSI, l.ObjValc)
 	a.Op(Cmp, RDX, R9, true)
-	a.Jcc(CondAE, fail)
+	a.Jcc(CondAE, full)
 	a.CmpMemImm8(R8, l.ShapeIndex, 0)
 	a.Jcc(CondNE, idxok)
 	a.OpImm(Cmp, RDX, l.LinearScanLimit, true)
-	a.Jcc(CondAE, fail)
+	a.Jcc(CondAE, full)
 	a.Bind(idxok)
 	// The value's slot at valn, valn past it, then the shape, a
 	// pointer's store; the value is stored at R14.
@@ -2531,8 +2800,14 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.Load(RAX, RDI, l.CtxScratch+56)
 	a.Load(R14, RDI, l.CtxScratch+48)
 	a.JmpReg(R14)
-	a.Bind(fail)
+	// No room: a miss, from the addition's own entry (setAdd) too,
+	// which is given no site's entry.
+	a.Bind(full)
 	a.JmpReg(RAX)
+	a.Bind(fail)
+	// The entry for dictionary objects, met after the code was
+	// compiled: written, if it can be, as the code writes it.
+	c.jmpTo(c.dictWriteMissRoutine())
 }
 
 // layStrEqRoutine lays strEqRoutine's routine.
@@ -3382,7 +3657,9 @@ func (c *Compiler) layProtoRoutine(k *coldItem) {
 	a.Bind(poly)
 	c.polyEntry(none, done, entry)
 	a.Bind(none)
-	a.JmpReg(RAX)
+	// The entry for dictionary objects, met after the code was
+	// compiled: read, if it can be, as the code reads it.
+	c.jmpTo(c.dictMissRoutine())
 	a.Bind(done)
 	a.JmpReg(R14)
 }

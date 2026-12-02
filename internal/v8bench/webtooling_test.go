@@ -18,6 +18,7 @@ import (
 // that runs it is replaced, and a cli.js with none, or more than one,
 // fails.
 func TestWebtoolingFixed(t *testing.T) {
+	t.Parallel()
 	got, err := webtoolingFixed("const suite = f();\nsuite.run();\n// suite.run();\n")
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +36,7 @@ func TestWebtoolingFixed(t *testing.T) {
 // cli.js is read only if it has the pinned SHA-256, as a fetched file of
 // the other suites is.
 func TestWebtoolingPin(t *testing.T) {
+	t.Parallel()
 	s := suiteNamed("webtooling")
 	if p := s.pins["cli.js"]; p.sha256 != webtooling.sum {
 		t.Fatalf("cli.js's pin %q, want %q", p.sha256, webtooling.sum)
@@ -53,6 +55,7 @@ func TestWebtoolingPin(t *testing.T) {
 // unpack extracts zip and gzipped tar archives without their top
 // directory, and writes nothing out of it.
 func TestWebtoolingUnpack(t *testing.T) {
+	t.Parallel()
 	var zb bytes.Buffer
 	zw := zip.NewWriter(&zb)
 	for name, body := range map[string]string{"top/a.txt": "a", "top/d/b.txt": "b"} {

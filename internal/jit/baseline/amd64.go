@@ -272,6 +272,11 @@ func init() {
 	coldFns[ckToHandler] = (*Compiler).layToHandler
 	coldFns[ckWide32] = (*Compiler).layWide32
 	coldFns[ckWord] = (*Compiler).layWord
+	coldFns[ckDictRoutine] = (*Compiler).layDictRoutine
+	coldFns[ckDictWriteRoutine] = (*Compiler).layDictWriteRoutine
+	coldFns[ckDictMissRoutine] = (*Compiler).layDictMissRoutine
+	coldFns[ckDictWriteMissRoutine] = (*Compiler).layDictWriteMissRoutine
+	coldFns[ckDictHolder] = (*Compiler).layDictHolder
 }
 
 // archRelease lets go of what the architecture's state holds of the zone.

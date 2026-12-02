@@ -5,6 +5,7 @@ package baseline
 import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	a64 "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
 )
 
 // The arm64 templates of property reads through the caches: the inline
@@ -24,6 +25,20 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	kind := ICOwn
 	if c.t.ICKind != nil {
 		kind = c.t.ICKind(C)
+	}
+	if kind == ICDict {
+		if key := c.dictKey(C); key != 0 {
+			// The entry for dictionary objects, as amd64's.
+			back, other, holder := a.NewLabel(), a.NewLabel(), a.NewLabel()
+			a.MovImm(x2, uint64(key))
+			c.link(back)
+			a.AdrJump(x0, other)
+			c.jmpTo(c.dictRoutine())
+			c.laterK(coldItem{f: ckRoutine2, l: labs(other, holder, miss, c.protoRoutine())})
+			c.laterK(coldItem{f: ckDictHolder, l: labs(holder, back)})
+			a.Bind(back)
+			return
+		}
 	}
 	holder, proto := a.NewLabel(), a.NewLabel()
 	if kind == ICOwn {
@@ -306,6 +321,218 @@ func (c *Compiler) megaWriteRoutine() Label {
 	c.megaW = a.NewLabel()
 	c.laterK(coldItem{f: ckMegaWriteRoutine})
 	return c.megaW
+}
+
+// dictRoutine is amd64's: the read of a site's entry for dictionary
+// objects at x1, for the object at x3 and the key in x2 (propread), on at
+// lnk with the slot's address in x4, or else at x0 with the entry's
+// address in x1 again.
+func (c *Compiler) dictRoutine() Label {
+	if c.dict >= 0 {
+		return c.dict
+	}
+	if c.sharedRoutine(&c.dict, rDict) {
+		return c.dict
+	}
+	a := &c.a
+	c.dict = a.NewLabel()
+	c.laterK(coldItem{f: ckDictRoutine})
+	return c.dict
+}
+
+// layDictRoutine is dictRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	none, own, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := c.propsARM64(none)
+	back := func() {
+		a.MovRR(x4, x1)
+		a.Br(lnk)
+	}
+	a.Bind(c.dict)
+	a.Store(ctx, l.CtxScrSite, x1)
+	e.DictObject(x1)
+	a.Load(x5, x1, l.Props.CacheP1)
+	a.Cbz(x5, own, true)
+	e.DictProto(back)
+	e.Own(own, indexed, back)
+	e.OwnIndexed(indexed, back)
+	a.Bind(none)
+	a.Load(x1, ctx, l.CtxScrSite)
+	a.Br(x0)
+}
+
+// dictWriteRoutine is amd64's: the write of a site's entry for
+// dictionary objects at x1, for the object at x3 and the key in x2
+// (propread's OwnWrite), on at lnk with the slot's address in x0, or else
+// at x0 as it came with the entry's address in x1 again.
+func (c *Compiler) dictWriteRoutine() Label {
+	if c.dictW >= 0 {
+		return c.dictW
+	}
+	if c.sharedRoutine(&c.dictW, rDictW) {
+		return c.dictW
+	}
+	a := &c.a
+	c.dictW = a.NewLabel()
+	c.laterK(coldItem{f: ckDictWriteRoutine})
+	return c.dictW
+}
+
+// layDictWriteRoutine is dictWriteRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictWriteRoutine(k *coldItem) {
+	a := &c.a
+	none, indexed := a.NewLabel(), a.NewLabel()
+	e := c.propsARM64(none)
+	done := func() { a.Br(lnk) }
+	a.Bind(c.dictW)
+	c.layDictWrite(&e, indexed, none, done)
+}
+
+// layDictWrite is dictWriteRoutine's body, the key in x2.
+func (c *Compiler) layDictWrite(e *propread.ARM64, indexed, none Label, done func()) {
+	a := &c.a
+	l := c.l
+	a.Store(ctx, l.CtxScrSite, x1)
+	a.Store(ctx, l.CtxScrMiss, x0)
+	e.DictObject(x1)
+	a.MovRR(x1, x2)
+	e.OwnWrite(indexed, none, done)
+	e.OwnWriteIndexed(indexed, none, done)
+	a.Bind(none)
+	a.Load(x1, ctx, l.CtxScrSite)
+	a.Load(x0, ctx, l.CtxScrMiss)
+	a.Br(x0)
+}
+
+// dictWriteMissRoutine is amd64's: setRoutine's miss, the write of the
+// entry for dictionary objects at x1 where it is one, the key found from
+// the entry's place; else on at x0.
+func (c *Compiler) dictWriteMissRoutine() Label {
+	if c.dictWMiss >= 0 {
+		return c.dictWMiss
+	}
+	if c.sharedRoutine(&c.dictWMiss, rDictWMiss) {
+		return c.dictWMiss
+	}
+	a := &c.a
+	c.dictWMiss = a.NewLabel()
+	c.laterK(coldItem{f: ckDictWriteMissRoutine})
+	return c.dictWMiss
+}
+
+// layDictWriteMissRoutine is dictWriteMissRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictWriteMissRoutine(k *coldItem) {
+	a := &c.a
+	none, indexed, miss := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := c.propsARM64(none)
+	a.Bind(c.dictWMiss)
+	c.isDictEntry(miss)
+	c.siteKeyOf(x2)
+	c.layDictWrite(&e, indexed, none, func() { a.Br(lnk) })
+	a.Bind(miss)
+	a.Br(x0)
+}
+
+// dictMissRoutine is amd64's: protoRoutine's miss, the read of the entry
+// for dictionary objects at x1 where it is one, the key found from the
+// entry's place, on at lnk, protoRoutine's holder, with x3 the holder and
+// x1 an entry of the slot's index (the scratch's word CtxScrMiss); else on
+// at x0 with the entry's address in x1 again.
+func (c *Compiler) dictMissRoutine() Label {
+	if c.dictMiss >= 0 {
+		return c.dictMiss
+	}
+	if c.sharedRoutine(&c.dictMiss, rDictMiss) {
+		return c.dictMiss
+	}
+	a := &c.a
+	c.dictMiss = a.NewLabel()
+	c.laterK(coldItem{f: ckDictMissRoutine})
+	return c.dictMiss
+}
+
+// layDictMissRoutine is dictMissRoutine's routine, laid with the cold code.
+func (c *Compiler) layDictMissRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	none, own, indexed, miss := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := c.propsARM64(none)
+	holder := func() {
+		a.Load(x5, x3, l.ObjValp)
+		a.Op(a64.Sub, x1, x1, x5, true)
+		a.ShiftImm(a64.Lsr, x1, x1, 4, true)
+		a.Store(ctx, l.CtxScrMiss, x1)
+		a.AddImm(x1, ctx, int64(l.CtxScrMiss-l.CacheIdx), true)
+		a.Br(lnk)
+	}
+	a.Bind(c.dictMiss)
+	c.isDictEntry(miss)
+	a.Store(ctx, l.CtxScrSite, x1)
+	c.siteKeyOf(x2)
+	e.DictObject(x1)
+	a.Load(x5, x1, l.Props.CacheP1)
+	a.Cbz(x5, own, true)
+	e.DictProto(holder)
+	e.Own(own, indexed, holder)
+	e.OwnIndexed(indexed, holder)
+	a.Bind(none)
+	a.Load(x1, ctx, l.CtxScrSite)
+	a.Bind(miss)
+	a.Br(x0)
+}
+
+// isDictEntry is amd64's: on at miss unless the entry at x1 is the one
+// for dictionary objects. It uses x4 and x6.
+func (c *Compiler) isDictEntry(miss Label) {
+	a := &c.a
+	l := c.l
+	a.Load(x4, x1, l.Props.CacheShape)
+	a.Load(x6, ctx, l.Props.CtxDictShape)
+	a.Cmp(x4, x6, true)
+	a.BCond(NE, miss)
+}
+
+// siteKeyOf is amd64's: the key of the site whose entry is at x1, in dst.
+// It uses x5 and x6.
+func (c *Compiler) siteKeyOf(dst Reg) {
+	a := &c.a
+	l := c.l
+	shift, inv := entryDiv(l.CacheSize)
+	a.Op(a64.Sub, dst, x1, icr, true)
+	if shift > 0 {
+		a.ShiftImm(a64.Lsr, dst, dst, shift, true)
+	}
+	if inv != 1 {
+		a.MovImm(x6, inv)
+		a.Mul(dst, dst, x6)
+	}
+	a.Load(x5, ctx, l.CtxRC)
+	a.Load(x5, x5, l.RCSiteName)
+	a.AddLsl(x5, x5, dst, 2)
+	a.LoadU32(dst, x5, 0)
+	a.Load(x5, ctx, l.CtxCC)
+	a.Load(x5, x5, l.CCNames)
+	a.AddLsl(x5, x5, dst, 2)
+	a.LoadU32(dst, x5, 0)
+}
+
+// propsARM64 is propsAMD64's.
+func (c *Compiler) propsARM64(fail Label) propread.ARM64 {
+	l := c.l
+	return propread.ARM64{A: &c.a, L: &l.Props, Fail: fail,
+		SiteFrom: ctx, SiteOff: l.CtxScrSite,
+		RealmFrom: ctx, RealmOff: [2]int32{l.CtxRT, l.RtRealm}}
+}
+
+// layDictHolder is amd64's: the slot's address in x4, on at label 1.
+func (c *Compiler) layDictHolder(k *coldItem) {
+	a, l := &c.a, c.l
+	a.Bind(k.lab(0))
+	a.LoadS32(x4, x1, l.CacheIdx)
+	c.valp(x4, x3, x4)
+	a.B(k.lab(1))
 }
 
 // protoRoutine is the compile's one lookup, for the object at x3, of the
@@ -662,7 +889,8 @@ func (c *Compiler) layProtoRoutine(k *coldItem) {
 	a.Bind(poly)
 	c.polyEntry(none, done, entry)
 	a.Bind(none)
-	a.Br(x0)
+	// The entry for dictionary objects, as amd64's.
+	c.jmpTo(c.dictMissRoutine())
 	a.Bind(done)
 	a.Br(lnk)
 }

@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -151,7 +152,7 @@ String(t)`
 // after their compile, by the step's fills and then the realm's shared
 // cache, and -- the shape tree full, as other programs leave it, every
 // object's layout its own -- at sites whose one entry is the dictionary
-// objects', read and written natively by the step. Once the sites have
+// objects', which the code reads and writes itself. Once the sites have
 // filled, 60 rounds of 96 objects leave native code a few times, with the
 // collector idle and marking.
 func TestBaselineMissEntersMegaStep(t *testing.T) {
@@ -196,7 +197,9 @@ func TestBaselineMissEntersMegaStep(t *testing.T) {
 					t.Fatal("no baseline code made")
 				}
 				for i, op := range []bytecode.ROp{bytecode.RGetProp, bytecode.RGetMethodW, bytecode.RSetProp} {
-					if r.jit.blMegaMisses[i] == 0 {
+					// The reads and writes of dictionary objects are the
+					// code's own (TestBaselineDictEntryRead).
+					if r.jit.blMegaMisses[i] == 0 && !full {
 						t.Errorf("no miss of %s went to its megamorphic step", op)
 					}
 					if n := after[op] - before[op]; n > 16 {
@@ -208,5 +211,160 @@ func TestBaselineMissEntersMegaStep(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// baselineDictSrc reads and writes objects made once the shape tree is
+// full, each of a layout of its own, at sites whose one entry is the
+// dictionary objects' (vm's dictShape): own properties of tables scanned
+// and of tables with an index, a method and a field of the prototype, and
+// of the prototype's prototype. make makes them, and loop runs the sites.
+const baselineDictSrc = `
+var Base = { k: 3 };
+var Proto = Object.create(Base);
+Proto.m = function () { return this.x + 1 };
+Proto.z = 2;
+// fresh gives each a key of its own first, so that its layout is new:
+// past the tree's room, its own.
+function point(i, fresh) { var o = Object.create(Proto); if (fresh) o["n" + i] = i; o.x = i; o.y = -i; return o }
+// Half of them with more properties than a table is scanned for.
+function wide(i, fresh) { var o = point(i, fresh); for (var k = 0; k < 12; k++) o["f" + k] = k; return o }
+function make(fresh) { var a = []; for (var i = 0; i < 64; i++) a.push(i & 1 ? wide(i, fresh) : point(i, fresh)); return a }
+var objs = make(false);
+function loop(n) {
+	var s = 0;
+	for (var k = 0; k < n; k++)
+		for (var i = 0; i < objs.length; i++) {
+			var o = objs[i];
+			o.y = k - i;
+			s += o.x + o.y + o.z + o.k + o.m();
+		}
+	return String(s);
+}
+`
+
+// TestBaselineDictEntryRead checks that baseline code reads and writes a
+// site's entry for dictionary objects itself: by the routines its sites
+// call where the entry was the one for them at the compile (baseline's
+// dictRoutine and dictWriteRoutine), and by the routines their misses
+// try first where the code was compiled before the sites met any
+// (dictMissRoutine, dictWriteMissRoutine) -- the handlers' read and write
+// of such an entry, propread's. get_prop, get_method_w and set_prop miss
+// nothing once their sites are filled, and leave native code never; the
+// interpreter's answers, with the collector idle and marking.
+func TestBaselineDictEntryRead(t *testing.T) {
+	if blLayout.Props.CtxDictShape == 0 {
+		t.Skip("no reads of dictionary objects' entries in this build")
+	}
+	baselineTierForTest(t)
+	// Its misses counted as the code makes them: not stressed, whatever
+	// QJS_BLSTRESS says, whose misses are the stress's.
+	setTestSwitch(t, func(c *testConfig) { c.jit.blCount, c.jit.blStress = true, -1 })
+	want := nativeRunSrc(t, baselineDictSrc+"loop(4) + loop(50)", false)
+	call := func(t *testing.T, r *Runtime, name string, args ...Value) Value {
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+		v, err := r.Call(fn, Undefined, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for _, early := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("early=%v/marking=%v", early, marking), func(t *testing.T) {
+				nativeCounting(t)
+				nativeMarking(t, marking)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				if !early {
+					fillTreeForTest(t, r)
+				}
+				if _, err := r.Run(compileForTest(t, baselineDictSrc)); err != nil {
+					t.Fatal(err)
+				}
+				if early {
+					// The code compiled on objects of shared layouts, then
+					// the tree full and the objects made anew.
+					call(t, r, "loop", Float(40))
+					if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+						t.Fatal("no baseline code made before the tree was full")
+					}
+					fillTreeForTest(t, r)
+					if _, err := r.Run(compileForTest(t, "objs = make(true)")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if o := globalObject(r, "objs").elemsOf()[1].Object(); !r.dictObject(o) {
+					t.Fatal("an object past the cap is no dictionary object")
+				}
+				first := call(t, r, "loop", Float(4))
+				misses, mega := r.jit.blMisses, r.jit.blMegaMisses
+				before := nativeExitOps(t)
+				v := call(t, r, "loop", Float(50))
+				after := nativeExitOps(t)
+				if got := first.String().Go() + v.String().Go(); got != want {
+					t.Fatalf("baseline %s, the interpreter %s", got, want)
+				}
+				if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+					t.Fatal("no baseline code made")
+				}
+				for i, op := range []bytecode.ROp{bytecode.RGetProp, bytecode.RGetMethodW, bytecode.RSetProp} {
+					if n := r.jit.blMisses[op] - misses[op]; n != 0 {
+						t.Errorf("%s missed %d times in 50 rounds (%d of them to its megamorphic step)", op, n, r.jit.blMegaMisses[i]-mega[i])
+					}
+					if n := after[op] - before[op]; n != 0 {
+						t.Errorf("%s left native code %d times in 50 rounds", op, n)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestBaselineMegaAddNoRoom adds a property, in baseline code, at a site
+// that has given up its entries, to objects of literals of many layouts,
+// whose tables have no room past their own properties: the realm's cache
+// of additions finds the addition (megaWriteRoutine), and the set
+// routine's addition (setAdd) finds no room, a miss -- which had gone to
+// the read of a site's entry for dictionary objects with no entry in RCX,
+// and faulted (Octane's Typescript). The interpreter's answers, the
+// collector idle and marking.
+func TestBaselineMegaAddNoRoom(t *testing.T) {
+	t.Parallel()
+	baselineTierForTest(t)
+	var b strings.Builder
+	b.WriteString("function kinds(i) {\n\tswitch (i % 24) {\n")
+	for k := range 24 {
+		fmt.Fprintf(&b, "\tcase %d: return {", k)
+		for p := 0; p <= k%6; p++ {
+			fmt.Fprintf(&b, "k%d_%d: %d, ", k, p, p)
+		}
+		b.WriteString("}\n")
+	}
+	b.WriteString(`	}
+}
+function run(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) { var o = kinds(i); o.q = i; o.r = -i; s += o.q + o.r + Object.keys(o).length }
+	return s;
+}
+var t = 0;
+for (var k = 0; k < 40; k++) t += run(96);
+String(t)`)
+	src := b.String()
+	want := nativeRunSrc(t, src, false)
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprint("marking=", marking), func(t *testing.T) {
+			t.Parallel()
+			nativeMarking(t, marking)
+			got, r := baselineRunSrc(t, src)
+			defer r.Close()
+			if got != want {
+				t.Errorf("baseline %s, the interpreter %s", got, want)
+			}
+			if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+				t.Error("no baseline code made")
+			}
+		})
 	}
 }

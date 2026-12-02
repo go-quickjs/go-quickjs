@@ -204,10 +204,19 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	c.object(A, miss)
 	c.icEntry(C)
 	store, other := a.NewLabel(), a.NewLabel()
-	c.shapeCmp(x4, x3, x1, l.CacheOwnShape)
-	a.BCond(NE, other)
-	a.LoadS32(x0, x1, l.CacheIdx)
-	c.valp(x0, x3, x0)
+	dict := c.dictKey(C)
+	if dict != 0 {
+		// The entry for dictionary objects, as amd64's.
+		a.MovImm(x2, uint64(dict))
+		c.link(store)
+		a.AdrJump(x0, other)
+		c.jmpTo(c.dictWriteRoutine())
+	} else {
+		c.shapeCmp(x4, x3, x1, l.CacheOwnShape)
+		a.BCond(NE, other)
+		a.LoadS32(x0, x1, l.CacheIdx)
+		c.valp(x0, x3, x0)
+	}
 	a.Bind(store)
 	routine := c.setRoutine()
 	B := w.B()
@@ -217,7 +226,7 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		hx, held = c.cache.e[i].x, true
 	}
 	after := a.NewLabel()
-	if key != l.AtomLength && !mega {
+	if dict != 0 || key != l.AtomLength && !mega {
 		c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
 	} else {
 		c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
@@ -834,7 +843,7 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a := &c.a
 	l := c.l
 	barrier := k.lab(0)
-	loop, hit, add, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	loop, hit, add, fail, full := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Bind(c.set)
 	// The polymorphic entries' own properties.
@@ -888,11 +897,11 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.LoadU32(x2, x3, l.ObjValn)
 	a.LoadU32(x5, x3, l.ObjValc)
 	a.Cmp(x2, x5, true)
-	a.BCond(HS, fail)
+	a.BCond(HS, full)
 	a.Load(x6, x4, l.ShapeIndex)
 	a.Cbnz(x6, idxok, true)
 	a.CmpImm(x2, int64(l.LinearScanLimit), true)
-	a.BCond(HS, fail)
+	a.BCond(HS, full)
 	a.Bind(idxok)
 	// The value's slot at valn, valn past it, then the shape, a
 	// pointer's store; the value is stored at lnk.
@@ -915,8 +924,12 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.Load(x0, ctx, l.CtxScratch+56)
 	a.Load(lnk, ctx, l.CtxScratch+48)
 	a.Br(lnk)
-	a.Bind(fail)
+	// No room: a miss, as amd64's.
+	a.Bind(full)
 	a.Br(x0)
+	a.Bind(fail)
+	// The entry for dictionary objects, as amd64's.
+	c.jmpTo(c.dictWriteMissRoutine())
 }
 
 // layStrEqRoutine lays strEqRoutine's routine.

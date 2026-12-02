@@ -47,6 +47,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
 
@@ -216,6 +217,19 @@ type Layout struct {
 	// PlainMegaSlot is the offset in the plain dispatcher's table of the
 	// word of MegaOps[0]'s step, the others' after it.
 	PlainMegaSlot int32
+	// Props is what the reads of an object's own table and of a site's
+	// entry for dictionary objects need (propread), as the handlers' are
+	// emitted from it; CtxScrSite is the context's scratch word the read
+	// of the entry for dictionary objects keeps the entry's address in
+	// (dictRoutine), and CtxScrMiss the one the write of such an entry
+	// keeps its miss's way in (dictWriteRoutine).
+	Props                  propread.Layout
+	CtxScrSite, CtxScrMiss int32
+	// CtxRC and CtxCC are the context's words of the running code's
+	// register code and closure code, RCSiteName the register code's
+	// property sites' names and CCNames the closure code's names, as atoms
+	// (past ccBase): a site's key, from its entry's place (siteKeyOf).
+	CtxRC, RCSiteName, CtxCC, CCNames int32
 	// LatticeInt32 and LatticeNumber are the operand lattice's bits of an
 	// int32 and of another number.
 	LatticeInt32, LatticeNumber uint8
@@ -339,7 +353,8 @@ type Template struct {
 	// ICKind reports what cache entry C holds at the compile: ICOwn (an
 	// own data property, or nothing the code reads in line), ICCell (a
 	// property past the prototype found by a validity cell), ICProto1 or
-	// ICProto2 (the prototype's, or its prototype's, by their shapes).
+	// ICProto2 (the prototype's, or its prototype's, by their shapes), or
+	// ICDict (the entry for dictionary objects, vm's dictShape).
 	ICKind func(C int) int
 	// SiteKey reports the key, an atom, of site C (0 where it has none),
 	// and whether the site's entry has been filled again by the compile
@@ -377,6 +392,7 @@ const (
 	ICCell
 	ICProto1
 	ICProto2
+	ICDict
 )
 
 // Stats are what a compile made.
@@ -437,6 +453,14 @@ type Compiler struct {
 	// handler, and clear the clearing of a pointer word, -1 until asked
 	// for.
 	loadDone, loadFail, clear, slotStore, set, typed, zero16, typedStore, appendR, fillR, wide32, mega, megaW, setAdd, prim, strEq Label
+	// dict and dictW are the read and the write of a site's entry for
+	// dictionary objects (dictRoutine, dictWriteRoutine), -1 until asked
+	// for.
+	dict, dictW Label
+	// dictMiss and dictWMiss are the same at a miss of an entry of another
+	// kind, the key found from the entry (dictMissRoutine,
+	// dictWriteMissRoutine), -1 until asked for.
+	dictMiss, dictWMiss Label
 	// maxX is the last of the cache's registers the compile uses.
 	maxX XReg
 	// wb is the shared write-back by a descriptor (wbRoutine), spill the
@@ -819,6 +843,7 @@ func (c *Compiler) reset(n int) {
 	}
 	c.loaders.reset(&c.tz)
 	c.barrier, c.proto, c.clear, c.loadDone, c.loadFail, c.slotStore, c.set = -1, -1, -1, -1, -1, -1, -1
+	c.dict, c.dictW, c.dictMiss, c.dictWMiss = -1, -1, -1, -1
 	c.typed, c.zero16, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 	c.maxX = cacheRegs[0]
 	c.wb, c.spill, c.wbRegs, c.wbLaid = -1, [2]Label{-1, -1}, 0, false
@@ -841,11 +866,13 @@ func (c *Compiler) reset(n int) {
 // The most code, labels and fixups the compiler makes between two of its
 // checks of the assembler's room (ensure): of one instruction's own path,
 // of a piece of its cold code, a stub or a routine -- the micro suite's
-// most are 359 bytes (amd64), 31 labels and 19 fixups, in each mode. The
+// most are 359 bytes (amd64), 31 labels and 19 fixups, in each mode, and
+// the largest routine's, the read or the write of a site's entry for
+// dictionary objects, 1,189 bytes (amd64), 41 labels and 53 fixups. The
 // compile's reservation has room for one past its instructions'
 // (reserve), so that a function's first check grows nothing.
 const (
-	pieceBytes  = 1024
+	pieceBytes  = 2048
 	pieceLabels = 64
 	pieceFixups = 64
 )
@@ -1254,6 +1281,11 @@ const (
 	ckIndexLearn
 	ckJmpTo
 	ckIndexTypedStore
+	ckDictRoutine
+	ckDictWriteRoutine
+	ckDictMissRoutine
+	ckDictWriteMissRoutine
+	ckDictHolder
 	numColdKinds
 )
 
@@ -1410,6 +1442,37 @@ func (c *Compiler) missWord(pc int, w bytecode.RInstr) (uint64, bool) {
 		return 0, false
 	}
 	return uint64(pc)<<missHandlerBits | uint64(h), true
+}
+
+// dictKey is the key of site C where its entry, at the compile, is the
+// one for dictionary objects (ICDict) and the code reads and writes it
+// itself (dictRoutine, dictWriteRoutine): a name's, not an index's nor
+// length's; 0 where not.
+func (c *Compiler) dictKey(C int) uint32 {
+	if c.t.ICKind == nil || c.t.SiteKey == nil || c.l.Props.CtxDictShape == 0 || c.t.ICKind(C) != ICDict {
+		return 0
+	}
+	if key, _ := c.t.SiteKey(C); key>>31 == 0 && key != c.l.AtomLength {
+		return key
+	}
+	return 0
+}
+
+// entryDiv is how the place of a site's entry past the first's is made
+// its number: shifted right by shift, then multiplied by inv, the inverse
+// of the entry's size's odd part modulo 2^64 -- an exact division, the
+// place being a multiple of the size.
+func entryDiv(size int32) (shift uint8, inv uint64) {
+	odd := uint64(size)
+	for odd&1 == 0 {
+		odd >>= 1
+		shift++
+	}
+	inv = odd
+	for range 6 {
+		inv *= 2 - odd*inv
+	}
+	return shift, inv
 }
 
 // MegaOps are the operations whose handlers' megamorphic steps a
