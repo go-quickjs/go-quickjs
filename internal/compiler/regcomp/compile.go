@@ -4426,10 +4426,18 @@ func (g *gen) newExpr(n *ast.New, dst int) int {
 	if wideArgs(n.Args) {
 		w := g.allocN(3)
 		g.into(n.Callee, w)
-		g.spreadArray(n.Args, w+2)
+		// new F(...xs), one spread alone, as spreadCall's f(...xs): the
+		// iterable itself, which the construct snapshots.
+		var flags uint8
+		if spread, ok := n.Args[0].(*ast.Spread); ok && len(n.Args) == 1 {
+			g.into(spread.Arg, w+2)
+			flags = bytecode.RCallSpreadIterable
+		} else {
+			g.spreadArray(n.Args, w+2)
+		}
 		d := g.dest(dst)
 		g.at(n.Start)
-		g.emit(bytecode.MakeR(bytecode.RCallSpread, 0, r16(w), r16(d), 1))
+		g.emit(bytecode.MakeR(bytecode.RCallSpread, flags, r16(w), r16(d), 1))
 		return d
 	}
 	argc := len(n.Args)

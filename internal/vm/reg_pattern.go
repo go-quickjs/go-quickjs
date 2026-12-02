@@ -245,14 +245,24 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 	var v Value
 	var err error
 	if w.X() == bytecode.RCallSpreadIterable {
-		if elems, ok := r.plainDenseElems(args); ok && r.meter == nil {
+		elems, dense := r.plainDenseElems(args)
+		switch {
+		case dense && r.meter == nil && w.C() == 0:
 			v, err = r.callSpreadArgs(callee, this, args.Object(), elems)
-		} else {
+		case dense && r.meter == nil:
+			// The constructor may write the array while it reads its
+			// arguments: it is given a copy.
+			v, err = r.construct(callee, slices.Clone(elems))
+		default:
 			list := r.newArrayFrom(nil)
 			if err := r.spreadInto(list, args); err != nil {
 				return err
 			}
-			v, err = r.call(callee, this, list.elemsOf())
+			if w.C() == 1 {
+				v, err = r.construct(callee, list.elemsOf())
+			} else {
+				v, err = r.call(callee, this, list.elemsOf())
+			}
 		}
 	} else {
 		var callArgs []Value

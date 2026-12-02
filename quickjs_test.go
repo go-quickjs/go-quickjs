@@ -1480,6 +1480,17 @@ func TestSpreadArguments(t *testing.T) {
 		// A spread call on a method still binds `this`.
 		{`const o = {n: 2, f(a) { return this.n * a; }}; o.f(...[3])`, "6"},
 		{`new (class { constructor(...a) { this.n = a.length; } })(1,2).n`, "2"},
+		// new F(...xs) snapshots the same way: the constructor's writes to
+		// the array, an iterator of its own, a hole the prototype answers,
+		// a derived constructor handing its arguments on, and a string.
+		{`const a = [1,2]; function F() { a[0] = 9; this.v = arguments[0] } new F(...a).v + a[0]`, "10"},
+		{`const a = [1,2]; a[Symbol.iterator] = function*() { yield 7 }
+			function F(...xs) { this.v = xs.join(",") } new F(...a).v`, "7"},
+		{`const a = [,2]; Array.prototype[0] = 8; function F(x, y) { this.v = x + y } new F(...a).v`, "10"},
+		{`class A { constructor(...xs) { this.v = xs.join("") } }
+			class B extends A { constructor(...xs) { super(...xs) } }
+			new B(...["p", "q"]).v + new Date(...[2020, 0, 2]).getDate()`, "pq2"},
+		{`function F(...xs) { this.v = xs.length } new F(..."héllo").v`, "5"},
 	}
 	for _, tt := range tests {
 		checkEval(t, tt.src, tt.want)
