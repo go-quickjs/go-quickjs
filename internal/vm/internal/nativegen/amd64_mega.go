@@ -1,6 +1,9 @@
 package nativegen
 
-import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
+import (
+	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
+)
 
 // The megamorphic paths of get_prop and set_prop: a site whose cache has
 // given up (maxCacheFills) answered by the realm's caches of such sites,
@@ -94,7 +97,7 @@ func (g *nativeGen) noteMegaEntry(l Label) {
 func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 	a := g.a
 	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	own := a.NewLabel()
 	dict := a.NewLabel()
 	esz := size("sharedEntry")
 	a.Bind(miss)
@@ -177,32 +180,7 @@ func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 	// property, of an ordinary object's table of no index, found by its
 	// keys as plainOwnAt finds it -- a site's own reads, which the shared
 	// cache never holds (vm's ownScan answers them first).
-	a.Bind(own)
-	a.LoadU8(R9, RSI, offObjClass)
-	a.OpImm(Cmp, R9, int32(ClassObject), false)
-	a.Jcc(CondNE, g.exit)
-	a.CmpMemImm8(R8, off("shape.index"), 0)
-	a.Jcc(CondNE, indexed)
-	a.LoadU32(R9, RSI, off("Object.valn"))
-	a.Load(RCX, R8, off("shape.keys"))
-	a.Bind(ownLoop)
-	a.Op(Test, R9, R9, true)
-	a.Jcc(CondE, g.exit)
-	a.LoadU32(R8, RCX, off("propKey.key"))
-	a.Op(Cmp, R8, RDX, false)
-	a.Jcc(CondNE, ownNext)
-	a.LoadU8(R8, RCX, off("propKey.flags"))
-	a.OpImm(And, R8, propOddKey, false)
-	a.Jcc(CondNE, g.exit)
-	a.LoadU32(RCX, RSI, off("Object.valn"))
-	a.Op(Sub, RCX, R9, true)
-	a.ShiftImm(Shl, RCX, 4, true)
-	a.AddMem(RCX, RSI, off("Object.valp"))
-	a.Jmp(ret)
-	a.Bind(ownNext)
-	a.OpImm(Add, RCX, size("propKey"), true)
-	a.OpImm(Sub, R9, 1, true)
-	a.Jmp(ownLoop)
+	g.props().Own(own, indexed, func() { a.Jmp(ret) })
 	g.dictRead(dict, own, ret)
 }
 
@@ -217,96 +195,24 @@ func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 // answering as before. R8, R9 and RDX are its scratch.
 func (g *nativeGen) dictRead(dict, own, ret Label) {
 	a := g.a
-	scan, absent, p2, have, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := g.props()
 	a.Bind(dict)
-	g.dictObject(RCX)
+	e.DictObject(RCX)
 	g.siteKey(RDX)
 	a.Load(R9, RCX, off("propCache.p1"))
 	a.Op(Test, R9, R9, true)
 	a.Jcc(CondE, own)
-	// The entry's prototypes: the object has no property of the key, its
-	// keys scanned, or its index asked (indexFind).
-	a.CmpMemImm8(R8, off("shape.index"), 0)
-	a.Jcc(CondNE, indexed)
-	a.LoadU32(R9, RSI, off("Object.valn"))
-	a.Load(RCX, R8, off("shape.keys"))
-	a.Bind(scan)
-	a.Op(Test, R9, R9, true)
-	a.Jcc(CondE, absent)
-	a.LoadU32(R8, RCX, off("propKey.key"))
-	a.Op(Cmp, R8, RDX, false)
-	a.Jcc(CondE, g.exit)
-	a.OpImm(Add, RCX, size("propKey"), true)
-	a.OpImm(Sub, R9, 1, true)
-	a.Jmp(scan)
-	// Its prototype the entry's p1, of its s1, and p1's the entry's p2, of
-	// its s2, where it names one.
-	a.Bind(absent)
-	g.site(RCX)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.Load(R8, R8, off("shape.proto"))
-	a.CmpMem(R8, RCX, off("propCache.p1"), true)
-	a.Jcc(CondNE, g.exit)
-	a.Load(R9, R8, off("Object.shape"))
-	a.CmpMem(R9, RCX, off("propCache.s1"), true)
-	a.Jcc(CondNE, g.exit)
-	a.Load(R9, RCX, off("propCache.p2"))
-	a.Op(Test, R9, R9, true)
-	a.Jcc(CondNE, p2)
-	a.MovRR(RSI, R8)
-	a.Jmp(have)
-	a.Bind(p2)
-	a.LoadU16(RDX, R8, offObjFlags)
-	a.OpImm(And, RDX, int32(objPolyProto), false)
-	a.Jcc(CondNE, g.exit)
-	a.Load(RDX, R8, off("Object.shape"))
-	a.CmpMem(R9, RDX, off("shape.proto"), true)
-	a.Jcc(CondNE, g.exit)
-	a.Load(RDX, R9, off("Object.shape"))
-	a.CmpMem(RDX, RCX, off("propCache.s2"), true)
-	a.Jcc(CondNE, g.exit)
-	a.MovRR(RSI, R9)
-	a.Bind(have)
-	a.LoadS32(R8, RCX, off("propCache.idx"))
-	a.ShiftImm(Shl, R8, 4, true)
-	a.AddMem(R8, RSI, off("Object.valp"))
-	a.MovRR(RCX, R8)
-	a.Jmp(ret)
-	a.Bind(indexed)
-	g.indexFind(RDX, R8, RCX, R9, g.exit, absent)
+	e.DictProto(func() {
+		a.MovRR(RCX, R8)
+		a.Jmp(ret)
+	})
 }
 
 // dictObject exits unless the site in site has an entry for dictionary
 // objects and the object in RSI is one (vm's dictObject): an ordinary
 // object, whose layout is its own, not the global object, its prototype
 // its layout's. It leaves the object's shape in R8. R9 is its scratch.
-func (g *nativeGen) dictObject(site Reg) {
-	a := g.a
-	a.Load(R8, site, off("propCache.shape"))
-	a.CmpMem(R8, RDI, ncDictShape, true)
-	a.Jcc(CondNE, g.exit)
-	a.LoadU8(R9, RSI, offObjClass)
-	a.OpImm(Cmp, R9, int32(ClassObject), false)
-	a.Jcc(CondNE, g.exit)
-	a.LoadU16(R9, RSI, offObjFlags)
-	a.OpImm(And, R9, int32(objPolyProto), false)
-	a.Jcc(CondNE, g.exit)
-	a.Load(R9, RDI, ncRT)
-	a.Load(R9, R9, rtRel(0))
-	a.CmpMem(RSI, R9, offRealmGlobal, true)
-	a.Jcc(CondE, g.exit)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, g.exit)
-	ok := a.NewLabel()
-	a.LoadU8(R9, R8, off("shape.unique"))
-	a.Op(Test, R9, R9, false)
-	a.Jcc(CondNE, ok)
-	a.LoadU8(R9, R8, off("shape.loose"))
-	a.Op(Test, R9, R9, false)
-	a.Jcc(CondE, g.exit)
-	a.Bind(ok)
-}
+func (g *nativeGen) dictObject(site Reg) { g.props().DictObject(site) }
 
 // megaWrite is set_prop's miss at a site that has given up, from
 // arrayLength at miss, an ordinary object in RSI and the value's address
@@ -323,9 +229,8 @@ func (g *nativeGen) dictObject(site Reg) {
 // the value's address.
 func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 	a := g.a
-	scan, scanNext, found, chain, end := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	found, chain, end := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	dsz := size("deepAdd")
-	ksz := size("propKey")
 	dict, given := a.NewLabel(), a.NewLabel()
 	a.Bind(miss)
 	// The site again: its entries' probe has left another there.
@@ -344,37 +249,10 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 	a.Load(R8, RSI, off("Object.shape"))
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondE, g.exit)
-	// Its own, in a table of no index: the keys scanned.
-	a.CmpMemImm8(R8, off("shape.index"), 0)
-	a.Jcc(CondNE, indexed)
-	a.LoadU32(R9, RSI, off("Object.valn"))
-	a.Load(RAX, R8, off("shape.keys"))
-	a.Bind(scan)
-	a.Op(Test, R9, R9, true)
-	a.Jcc(CondE, deep)
-	a.LoadU32(R8, RAX, off("propKey.key"))
-	a.Op(Cmp, R8, RCX, false)
-	a.Jcc(CondNE, scanNext)
-	a.LoadU8(R8, RAX, off("propKey.flags"))
-	a.OpImm(And, R8, propOddKey|propWritable, false)
-	a.OpImm(Cmp, R8, propWritable, false)
-	a.Jcc(CondNE, g.exit)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.LoadU8(R8, R8, off("shape.pristine"))
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondNE, g.exit)
-	// The value's place: the table's length less the keys left, the one
-	// found among them.
-	a.LoadU32(RAX, RSI, off("Object.valn"))
-	a.Op(Sub, RAX, R9, true)
-	a.ShiftImm(Shl, RAX, 4, true)
-	a.AddMem(RAX, RSI, off("Object.valp"))
-	g.loadValue(RDX)
-	g.storeValue()
-	a.Bind(scanNext)
-	a.OpImm(Add, RAX, ksz, true)
-	a.OpImm(Sub, R9, 1, true)
-	a.Jmp(scan)
+	g.props().OwnWrite(indexed, deep, func() {
+		g.loadValue(RDX)
+		g.storeValue()
+	})
 	// An addition the realm's cache holds, to an object extensible and of
 	// its prototype in its layout, which the cache holds none for else
 	// (fillDeepStore): its set, deepWays entries, by the shape and the key.
@@ -460,94 +338,7 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 // s, i and t are its scratch, and the scratch's sEnd holds the key while
 // the slots are probed.
 func (g *nativeGen) indexFind(key, s, i, t Reg, found, absent Label) {
-	a := g.a
-	slots, loop, hit, none, remember := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	recent := off("propIndex.recent")
-	e := off("propIndex.slots") + off("slotTable.e")
-	if size("recentKey") != 8 || size("slotEntry") != 8 || size("propKey") != 8 ||
-		off("recentKey.key") != 0 || off("slotEntry.key") != 0 || off("slotEntry.idx") != 4 {
-		panic("nativegen: an index's entries are not as indexFind reads them")
-	}
-	// The recent entry: a position, which the table's key there and its
-	// length confirm, or none.
-	a.Load(t, RSI, off("Object.shape"))
-	a.Load(t, t, offShapeIndex)
-	a.MovRR32(i, key)
-	a.OpImm(And, i, 15, false)
-	a.LeaIdx(s, t, i, 8, recent)
-	a.CmpMem(key, s, off("recentKey.key"), false)
-	a.Jcc(CondNE, slots)
-	a.LoadS32(i, s, off("recentKey.idx"))
-	a.Op(Test, i, i, true)
-	a.Jcc(CondS, absent)
-	a.LoadU32(t, RSI, off("Object.valn"))
-	a.Op(Cmp, i, t, true)
-	a.Jcc(CondAE, absent)
-	a.Load(s, RSI, off("Object.shape"))
-	a.Load(s, s, off("shape.keys"))
-	a.LeaIdx(s, s, i, 8, 0)
-	a.CmpMem(key, s, off("propKey.key"), false)
-	a.Jcc(CondNE, slots)
-	a.LoadU8(t, s, off("propKey.flags"))
-	a.OpImm(And, t, propDeleted, false)
-	a.Jcc(CondNE, slots)
-	a.Jmp(found)
-	// The slots, from the key's home on, to the key's entry or an empty
-	// one: s their base, t their mask, i the entry, key the entry's word
-	// while the key waits in sEnd.
-	a.Bind(slots)
-	a.Load(t, RSI, off("Object.shape"))
-	a.Load(t, t, offShapeIndex)
-	a.Load(s, t, e)
-	a.Load(t, t, e+8)
-	a.OpImm(Sub, t, 1, true)
-	a.MovImm(i, slotHomeMul)
-	a.Imul32(i, key)
-	a.ShiftImm(Shr, i, uint8(slotHomeShift), false)
-	a.Store(RDI, scr(sEnd), key)
-	a.Bind(loop)
-	a.Op(And, i, t, true)
-	a.LoadIdx(key, s, i, 8, 0)
-	a.CmpMem(key, RDI, scr(sEnd), false)
-	a.Jcc(CondE, hit)
-	a.ShiftImm(Shr, key, 32, true)
-	a.OpImm(Cmp, key, slotEmpty, false)
-	a.Jcc(CondE, none)
-	a.OpImm(Add, i, 1, true)
-	a.Jmp(loop)
-	a.Bind(hit)
-	a.LeaIdx(t, s, i, 8, 0)
-	a.LoadS32(i, t, off("slotEntry.idx"))
-	a.Op(Test, i, i, true)
-	a.Jcc(CondNS, remember)
-	a.Bind(none)
-	a.MovImm(i, ^uint64(0))
-	// What the slots say, remembered: the key, and its position or -1 --
-	// a deleted entry's too, as get reports it missing -- then checked
-	// against the table, as findOwn checks it.
-	a.Bind(remember)
-	a.Load(key, RDI, scr(sEnd))
-	a.Load(t, RSI, off("Object.shape"))
-	a.Load(t, t, offShapeIndex)
-	a.MovRR32(s, key)
-	a.OpImm(And, s, 15, false)
-	a.LeaIdx(t, t, s, 8, recent)
-	a.Store32(t, off("recentKey.key"), key)
-	a.Store32(t, off("recentKey.idx"), i)
-	a.Op(Test, i, i, true)
-	a.Jcc(CondS, absent)
-	a.LoadU32(t, RSI, off("Object.valn"))
-	a.Op(Cmp, i, t, true)
-	a.Jcc(CondAE, absent)
-	a.Load(s, RSI, off("Object.shape"))
-	a.Load(s, s, off("shape.keys"))
-	a.LeaIdx(s, s, i, 8, 0)
-	a.CmpMem(key, s, off("propKey.key"), false)
-	a.Jcc(CondNE, absent)
-	a.LoadU8(t, s, off("propKey.flags"))
-	a.OpImm(And, t, propDeleted, false)
-	a.Jcc(CondNE, absent)
-	a.Jmp(found)
+	g.props().IndexFind(key, s, i, t, found, absent)
 }
 
 // megaReadIndexed is megaRead's read of the object's own property where
@@ -557,16 +348,7 @@ func (g *nativeGen) indexFind(key, s, i, t Reg, found, absent Label) {
 // or of no plain data property, exits.
 func (g *nativeGen) megaReadIndexed(indexed, ret Label) {
 	a := g.a
-	found := a.NewLabel()
-	a.Bind(indexed)
-	g.indexFind(RDX, R8, RCX, R9, found, g.exit)
-	a.Bind(found)
-	a.LoadU8(R9, R8, off("propKey.flags"))
-	a.OpImm(And, R9, propOddKey, false)
-	a.Jcc(CondNE, g.exit)
-	a.ShiftImm(Shl, RCX, 4, true)
-	a.AddMem(RCX, RSI, off("Object.valp"))
-	a.Jmp(ret)
+	g.props().OwnIndexed(indexed, func() { a.Jmp(ret) })
 }
 
 // megaWriteIndexed is megaWrite's write of the object's own property
@@ -576,21 +358,18 @@ func (g *nativeGen) megaReadIndexed(indexed, ret Label) {
 // not pristine, as megaWrite's scan writes one; a key the object has not
 // goes on to deep, the realm's cache of additions; anything else exits.
 func (g *nativeGen) megaWriteIndexed(indexed, deep Label) {
-	a := g.a
-	found := a.NewLabel()
-	a.Bind(indexed)
-	g.indexFind(RCX, R8, RAX, R9, found, deep)
-	a.Bind(found)
-	a.LoadU8(R9, R8, off("propKey.flags"))
-	a.OpImm(And, R9, propOddKey|propWritable, false)
-	a.OpImm(Cmp, R9, propWritable, false)
-	a.Jcc(CondNE, g.exit)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.LoadU8(R8, R8, off("shape.pristine"))
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondNE, g.exit)
-	a.ShiftImm(Shl, RAX, 4, true)
-	a.AddMem(RAX, RSI, off("Object.valp"))
-	g.loadValue(RDX)
-	g.storeValue()
+	g.props().OwnWriteIndexed(indexed, deep, func() {
+		g.loadValue(RDX)
+		g.storeValue()
+	})
+}
+
+// props is the emitter of the reads propread holds for the handler being
+// emitted: its exit, its site again from the instruction, its realm from
+// the context.
+func (g *nativeGen) props() *propread.AMD64 {
+	return &propread.AMD64{A: g.a, L: propLayout(), Fail: g.exit, Site: g.site, Realm: func(dst Reg) {
+		g.a.Load(dst, RDI, ncRT)
+		g.a.Load(dst, dst, rtRel(0))
+	}}
 }

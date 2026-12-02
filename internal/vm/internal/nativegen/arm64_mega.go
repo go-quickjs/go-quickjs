@@ -1,6 +1,9 @@
 package nativegen
 
-import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+import (
+	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
+)
 
 // The megamorphic paths of get_prop and set_prop, as amd64's
 // (amd64_mega.go): a site that has given up answered by the realm's caches
@@ -69,7 +72,7 @@ func (g *armGen) noteMegaEntry(l Label) {
 func (g *armGen) megaRead(miss, ret, indexed Label) {
 	a := g.a
 	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	own := a.NewLabel()
 	dict := a.NewLabel()
 	esz := size("sharedEntry")
 	a.Bind(miss)
@@ -140,33 +143,7 @@ func (g *armGen) megaRead(miss, ret, indexed Label) {
 	a.B(ret)
 	// As amd64's: none for the shape and the key, the object's own plain
 	// data property of a table of no index.
-	a.Bind(own)
-	a.LoadU8(r9, rS, offObjClass)
-	a.CmpImm(r9, int64(ClassObject), false)
-	a.BCond(NE, g.exit)
-	a.Load(r9, r8, off("shape.index"))
-	a.Cbnz(r9, indexed, true)
-	a.LoadU32(r9, rS, off("Object.valn"))
-	a.Load(rC, r8, off("shape.keys"))
-	a.Bind(ownLoop)
-	a.Cbz(r9, g.exit, false)
-	a.LoadU32(r8, rC, off("propKey.key"))
-	a.Cmp(r8, rD, false)
-	a.BCond(NE, ownNext)
-	a.LoadU8(r8, rC, off("propKey.flags"))
-	a.MovImm(rK, uint64(uint32(propOddKey)))
-	a.Tst(r8, rK, false)
-	a.BCond(NE, g.exit)
-	a.LoadU32(rC, rS, off("Object.valn"))
-	a.Op(Sub, rC, rC, r9, true)
-	a.ShiftImm(Lsl, rC, rC, 4, true)
-	a.Load(rK, rS, off("Object.valp"))
-	a.Op(Add, rC, rC, rK, true)
-	a.B(ret)
-	a.Bind(ownNext)
-	a.AddImm(rC, rC, int64(size("propKey")), true)
-	a.SubsImm(r9, r9, 1, false)
-	a.B(ownLoop)
+	g.props().Own(own, indexed, func() { a.B(ret) })
 	g.dictRead(dict, own, ret)
 }
 
@@ -179,93 +156,19 @@ func (g *armGen) megaRead(miss, ret, indexed Label) {
 // scratch.
 func (g *armGen) dictRead(dict, own, ret Label) {
 	a := g.a
-	scan, absent, p2, have, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	e := g.props()
 	a.Bind(dict)
-	g.dictObject(rC)
+	e.DictObject(rC)
 	g.siteKey(rD)
 	a.Load(r9, rC, off("propCache.p1"))
 	a.Cbz(r9, own, true)
-	a.Load(r9, r8, off("shape.index"))
-	a.Cbnz(r9, indexed, true)
-	a.LoadU32(r9, rS, off("Object.valn"))
-	a.Load(rC, r8, off("shape.keys"))
-	a.Bind(scan)
-	a.Cbz(r9, absent, false)
-	a.LoadU32(r8, rC, off("propKey.key"))
-	a.Cmp(r8, rD, false)
-	a.BCond(EQ, g.exit)
-	a.AddImm(rC, rC, int64(size("propKey")), true)
-	a.SubsImm(r9, r9, 1, false)
-	a.B(scan)
-	a.Bind(absent)
-	g.site(rC)
-	a.Load(r8, rS, off("Object.shape"))
-	a.Load(r8, r8, off("shape.proto"))
-	a.Load(rK, rC, off("propCache.p1"))
-	a.Cmp(r8, rK, true)
-	a.BCond(NE, g.exit)
-	a.Load(r9, r8, off("Object.shape"))
-	a.Load(rK, rC, off("propCache.s1"))
-	a.Cmp(r9, rK, true)
-	a.BCond(NE, g.exit)
-	a.Load(r9, rC, off("propCache.p2"))
-	a.Cbnz(r9, p2, true)
-	a.MovRR(rS, r8)
-	a.B(have)
-	a.Bind(p2)
-	a.LoadU16(rD, r8, offObjFlags)
-	a.MovImm(rK, uint64(objPolyProto))
-	a.Tst(rD, rK, false)
-	a.BCond(NE, g.exit)
-	a.Load(rD, r8, off("Object.shape"))
-	a.Load(rD, rD, off("shape.proto"))
-	a.Cmp(r9, rD, true)
-	a.BCond(NE, g.exit)
-	a.Load(rD, r9, off("Object.shape"))
-	a.Load(rK, rC, off("propCache.s2"))
-	a.Cmp(rD, rK, true)
-	a.BCond(NE, g.exit)
-	a.MovRR(rS, r9)
-	a.Bind(have)
-	a.LoadS32(r8, rC, off("propCache.idx"))
-	a.ShiftImm(Lsl, r8, r8, 4, true)
-	a.Load(rK, rS, off("Object.valp"))
-	a.Op(Add, rC, r8, rK, true)
-	a.B(ret)
-	a.Bind(indexed)
-	g.indexFind(rD, r8, rC, r9, rT, rK, g.exit, absent)
+	e.DictProto(func() { a.B(ret) })
 }
 
 // dictObject is amd64's: it exits unless the site in site has an entry
 // for dictionary objects and the object in rS is one, and leaves the
 // object's shape in r8. r9 and rK are its scratch.
-func (g *armGen) dictObject(site Reg) {
-	a := g.a
-	ok := a.NewLabel()
-	a.Load(r8, site, off("propCache.shape"))
-	a.Load(rK, rCtx, ncDictShape)
-	a.Cmp(r8, rK, true)
-	a.BCond(NE, g.exit)
-	a.LoadU8(r9, rS, offObjClass)
-	a.CmpImm(r9, int64(ClassObject), false)
-	a.BCond(NE, g.exit)
-	a.LoadU16(r9, rS, offObjFlags)
-	a.MovImm(rK, uint64(objPolyProto))
-	a.Tst(r9, rK, false)
-	a.BCond(NE, g.exit)
-	a.Load(r9, rCtx, ncRT)
-	a.Load(r9, r9, rtRel(0))
-	a.Load(r9, r9, offRealmGlobal)
-	a.Cmp(rS, r9, true)
-	a.BCond(EQ, g.exit)
-	a.Load(r8, rS, off("Object.shape"))
-	a.Cbz(r8, g.exit, true)
-	a.LoadU8(r9, r8, off("shape.unique"))
-	a.Cbnz(r9, ok, false)
-	a.LoadU8(r9, r8, off("shape.loose"))
-	a.Cbz(r9, g.exit, false)
-	a.Bind(ok)
-}
+func (g *armGen) dictObject(site Reg) { g.props().DictObject(site) }
 
 // megaWrite is amd64's: set_prop's miss at a site that has given up, an
 // ordinary object in rS and the value's address in rD -- an own plain
@@ -275,9 +178,8 @@ func (g *armGen) dictObject(site Reg) {
 // scratch, and the scratch's sI keeps the value's address.
 func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 	a := g.a
-	scan, scanNext, found, chain, end := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	found, chain, end := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	dsz := size("deepAdd")
-	ksz := size("propKey")
 	dict, given := a.NewLabel(), a.NewLabel()
 	a.Bind(miss)
 	g.site(rC)
@@ -293,34 +195,10 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 	a.Cbnz(r9, g.exit, false)
 	a.Load(r8, rS, off("Object.shape"))
 	a.Cbz(r8, g.exit, true)
-	// Its own, in a table of no index: the keys scanned.
-	a.Load(r9, r8, off("shape.index"))
-	a.Cbnz(r9, indexed, true)
-	a.LoadU32(r9, rS, off("Object.valn"))
-	a.Load(rK, r8, off("shape.keys"))
-	a.Bind(scan)
-	a.Cbz(r9, deep, false)
-	a.LoadU32(rT, rK, off("propKey.key"))
-	a.Cmp(rT, rC, false)
-	a.BCond(NE, scanNext)
-	a.LoadU8(rT, rK, off("propKey.flags"))
-	a.MovImm(r8, uint64(uint32(propOddKey|propWritable)))
-	a.Op(And, rT, rT, r8, false)
-	a.CmpImm(rT, int64(propWritable), false)
-	a.BCond(NE, g.exit)
-	a.Load(r8, rS, off("Object.shape"))
-	a.LoadU8(r8, r8, off("shape.pristine"))
-	a.Cbnz(r8, g.exit, false)
-	a.LoadU32(rW, rS, off("Object.valn"))
-	a.Op(Sub, rW, rW, r9, true)
-	a.ShiftImm(Lsl, rW, rW, 4, true)
-	g.addMem(rW, rS, off("Object.valp"))
-	g.loadValue(rD)
-	g.storeValue()
-	a.Bind(scanNext)
-	a.AddImm(rK, rK, int64(ksz), true)
-	a.SubsImm(r9, r9, 1, false)
-	a.B(scan)
+	g.props().OwnWrite(indexed, deep, func() {
+		g.loadValue(rD)
+		g.storeValue()
+	})
 	// An addition the realm's cache holds, as amd64's: the object's flags
 	// first.
 	a.Bind(deep)
@@ -397,90 +275,7 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 // at absent, the object has none of the key. key is kept; s, i, t, u and v
 // are its scratch.
 func (g *armGen) indexFind(key, s, i, t, u, v Reg, found, absent Label) {
-	a := g.a
-	slots, loop, hit, none, remember := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	recent := off("propIndex.recent")
-	e := off("propIndex.slots") + off("slotTable.e")
-	if size("recentKey") != 8 || size("slotEntry") != 8 || size("propKey") != 8 ||
-		off("recentKey.key") != 0 || off("slotEntry.key") != 0 || off("slotEntry.idx") != 4 {
-		panic("nativegen: an index's entries are not as indexFind reads them")
-	}
-	// The recent entry, confirmed by the table's key there and its length.
-	a.Load(t, rS, off("Object.shape"))
-	a.Load(t, t, offShapeIndex)
-	a.AndImm(i, key, 15, false)
-	a.AddLsl(s, t, i, 3)
-	a.AddImm(s, s, int64(recent), true)
-	a.LoadU32(u, s, off("recentKey.key"))
-	a.Cmp(u, key, false)
-	a.BCond(NE, slots)
-	a.LoadS32(i, s, off("recentKey.idx"))
-	a.CmpImm(i, 0, true)
-	a.BCond(LT, absent)
-	a.LoadU32(t, rS, off("Object.valn"))
-	a.Cmp(i, t, true)
-	a.BCond(HS, absent)
-	a.Load(s, rS, off("Object.shape"))
-	a.Load(s, s, off("shape.keys"))
-	a.AddLsl(s, s, i, 3)
-	a.LoadU32(u, s, off("propKey.key"))
-	a.Cmp(u, key, false)
-	a.BCond(NE, slots)
-	a.LoadU8(u, s, off("propKey.flags"))
-	a.TstImm(u, uint64(uint32(propDeleted)), false)
-	a.BCond(NE, slots)
-	a.B(found)
-	// The slots, from the key's home on: s their base, t their mask, u
-	// the entry's address.
-	a.Bind(slots)
-	a.Load(t, rS, off("Object.shape"))
-	a.Load(t, t, offShapeIndex)
-	a.Load(s, t, e)
-	a.Load(t, t, e+8)
-	a.SubsImm(t, t, 1, true)
-	a.MovImm(i, slotHomeMul)
-	a.MulW(i, i, key)
-	a.ShiftImm(Lsr, i, i, uint8(slotHomeShift), false)
-	a.Bind(loop)
-	a.Op(And, i, i, t, true)
-	a.AddLsl(u, s, i, 3)
-	a.LoadU32(v, u, off("slotEntry.key"))
-	a.Cmp(v, key, false)
-	a.BCond(EQ, hit)
-	a.LoadS32(v, u, off("slotEntry.idx"))
-	a.CmpImm(v, int64(slotEmpty), false)
-	a.BCond(EQ, none)
-	a.AddImm(i, i, 1, true)
-	a.B(loop)
-	a.Bind(hit)
-	a.LoadS32(i, u, off("slotEntry.idx"))
-	a.CmpImm(i, 0, true)
-	a.BCond(GE, remember)
-	a.Bind(none)
-	a.MovImm(i, ^uint64(0))
-	// Remembered, then checked against the table, as amd64's.
-	a.Bind(remember)
-	a.Load(t, rS, off("Object.shape"))
-	a.Load(t, t, offShapeIndex)
-	a.AndImm(u, key, 15, false)
-	a.AddLsl(t, t, u, 3)
-	a.Store32(t, recent+off("recentKey.key"), key)
-	a.Store32(t, recent+off("recentKey.idx"), i)
-	a.CmpImm(i, 0, true)
-	a.BCond(LT, absent)
-	a.LoadU32(t, rS, off("Object.valn"))
-	a.Cmp(i, t, true)
-	a.BCond(HS, absent)
-	a.Load(s, rS, off("Object.shape"))
-	a.Load(s, s, off("shape.keys"))
-	a.AddLsl(s, s, i, 3)
-	a.LoadU32(u, s, off("propKey.key"))
-	a.Cmp(u, key, false)
-	a.BCond(NE, absent)
-	a.LoadU8(u, s, off("propKey.flags"))
-	a.TstImm(u, uint64(uint32(propDeleted)), false)
-	a.BCond(NE, absent)
-	a.B(found)
+	g.props().IndexFind(key, s, i, t, u, v, found, absent)
 }
 
 // megaReadIndexed is amd64's: megaRead's own property of a table that has
@@ -488,38 +283,24 @@ func (g *armGen) indexFind(key, s, i, t, u, v Reg, found, absent Label) {
 // value's address in rC.
 func (g *armGen) megaReadIndexed(indexed, ret Label) {
 	a := g.a
-	found := a.NewLabel()
-	a.Bind(indexed)
-	g.indexFind(rD, r8, rC, r9, rT, rK, found, g.exit)
-	a.Bind(found)
-	a.LoadU8(r9, r8, off("propKey.flags"))
-	a.TstImm(r9, uint64(uint32(propOddKey)), false)
-	a.BCond(NE, g.exit)
-	a.ShiftImm(Lsl, rC, rC, 4, true)
-	a.Load(r9, rS, off("Object.valp"))
-	a.Op(Add, rC, rC, r9, true)
-	a.B(ret)
+	g.props().OwnIndexed(indexed, func() { a.B(ret) })
 }
 
 // megaWriteIndexed is amd64's: megaWrite's own property of a table that
 // has an index, the object in rS, the key in rC and the value's address in
 // rD, written in place; a key the object has not goes on to deep.
 func (g *armGen) megaWriteIndexed(indexed, deep Label) {
-	a := g.a
-	found := a.NewLabel()
-	a.Bind(indexed)
-	g.indexFind(rC, r8, rW, r9, rT, rK, found, deep)
-	a.Bind(found)
-	a.LoadU8(r9, r8, off("propKey.flags"))
-	a.MovImm(rT, uint64(uint32(propOddKey|propWritable)))
-	a.Op(And, r9, r9, rT, false)
-	a.CmpImm(r9, int64(propWritable), false)
-	a.BCond(NE, g.exit)
-	a.Load(r8, rS, off("Object.shape"))
-	a.LoadU8(r8, r8, off("shape.pristine"))
-	a.Cbnz(r8, g.exit, false)
-	a.ShiftImm(Lsl, rW, rW, 4, true)
-	g.addMem(rW, rS, off("Object.valp"))
-	g.loadValue(rD)
-	g.storeValue()
+	g.props().OwnWriteIndexed(indexed, deep, func() {
+		g.loadValue(rD)
+		g.storeValue()
+	})
+}
+
+// props is amd64's: the emitter of propread's reads for the handler being
+// emitted.
+func (g *armGen) props() *propread.ARM64 {
+	return &propread.ARM64{A: g.a, L: propLayout(), Fail: g.exit, Site: g.site, Realm: func(dst Reg) {
+		g.a.Load(dst, rCtx, ncRT)
+		g.a.Load(dst, dst, rtRel(0))
+	}}
 }
