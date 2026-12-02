@@ -431,7 +431,7 @@ func parsePow2(s string, k int) float64 {
 // ToNumber operation: the whole string must be numeric, and an empty or
 // all-whitespace string is 0.
 func ToNumber(s string) float64 {
-	if f, ok := plainInteger(s); ok {
+	if f, ok := plainDecimal(s); ok {
 		return f
 	}
 	t := TrimSpace(s)
@@ -487,12 +487,12 @@ func ToNumber(s string) float64 {
 	return f
 }
 
-// plainInteger reads s where it is nothing but up to 15 decimal digits,
-// after a minus sign or not -- what most strings converted to numbers are --
-// whose value a double holds exactly. -0 is -0.
-func plainInteger(s string) (float64, bool) {
+// plainDecimal reads a short integer or fixed-point decimal. Its digits
+// and the divisor are exact doubles, so the division rounds just once.
+func plainDecimal(s string) (float64, bool) {
 	t := s
-	if len(t) > 0 && t[0] == '-' {
+	neg := len(t) > 0 && t[0] == '-'
+	if neg {
 		t = t[1:]
 	}
 	if len(t) == 0 || len(t) > 15 {
@@ -502,12 +502,32 @@ func plainInteger(s string) (float64, bool) {
 	for i := 0; i < len(t); i++ {
 		c := t[i] - '0'
 		if c > 9 {
+			if t[i] == '.' && len(t) > 1 {
+				return decimalFraction(n, t[i+1:], neg)
+			}
 			return 0, false
 		}
 		n = n*10 + int64(c)
 	}
 	f := float64(n)
-	if len(t) != len(s) {
+	if neg {
+		f = -f
+	}
+	return f, true
+}
+
+// decimalFraction finishes plainDecimal after the point. The whole
+// part and fraction together have at most fourteen digits.
+func decimalFraction(n int64, tail string, neg bool) (float64, bool) {
+	for i := 0; i < len(tail); i++ {
+		d := tail[i] - '0'
+		if d > 9 {
+			return 0, false
+		}
+		n = n*10 + int64(d)
+	}
+	f := float64(n) / exactPowers[len(tail)]
+	if neg {
 		f = -f
 	}
 	return f, true
