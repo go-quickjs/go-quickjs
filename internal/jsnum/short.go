@@ -79,7 +79,6 @@ func IntDigits(room []byte, i int64) []byte {
 // division, and goes on to find its digits as it would have.
 const (
 	placesScale    = 1e6
-	places         = 6
 	maxPlacesValue = 1e9
 )
 
@@ -91,17 +90,22 @@ func appendPlaces(dst []byte, r uint64, neg bool) []byte {
 	whole, frac := r/placesScale, r%placesScale
 	dst = strconv.AppendUint(dst, whole, 10)
 	dst = append(dst, '.')
-	n := places
-	for frac%10 == 0 {
-		frac /= 10
-		n--
+	// Emit hundredths, then ten-thousandths, then millionths. Once the
+	// remaining pairs are zero, only the last digit can need trimming.
+	f := uint32(frac)
+	hi, rest := f/10000, f%10000
+	dst = append(dst, digitPairs[2*hi], digitPairs[2*hi+1])
+	if rest != 0 {
+		mid, lo := rest/100, rest%100
+		dst = append(dst, digitPairs[2*mid], digitPairs[2*mid+1])
+		if lo != 0 {
+			dst = append(dst, digitPairs[2*lo], digitPairs[2*lo+1])
+		}
 	}
-	var digits [places]byte
-	for i := n - 1; i >= 0; i-- {
-		digits[i] = byte('0' + frac%10)
-		frac /= 10
+	if dst[len(dst)-1] == '0' {
+		dst = dst[:len(dst)-1]
 	}
-	return append(dst, digits[:n]...)
+	return dst
 }
 
 // ParseShort reads the number JSON's grammar gives at s[i:] -- an optional
