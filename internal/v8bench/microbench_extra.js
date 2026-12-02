@@ -1895,6 +1895,18 @@ function int_to_string_uncached(n)
     return n;
 }
 
+function int_concat_affix(n)
+{
+    var j, left, right, sum = 0;
+    for (j = 0; j < n; j++) {
+        left = "k" + j;
+        right = j + "!";
+        sum += left.charCodeAt(1) + right.charCodeAt(right.length - 2);
+    }
+    global_res = sum;
+    return n * 2;
+}
+
 function int_to_string_distinct(n)
 {
     var j, s, sum = 0;

@@ -364,6 +364,10 @@ func TestStringUnitMicrobenchmarks(t *testing.T) {
 			t.Fatalf("%s: got %v, %v; want %q", tc.name, v, err, want)
 		}
 	}
+	v, err := rt.Eval("int_concat_affix(32) + ':' + global_res")
+	if err != nil || v.String() != "64:3289" {
+		t.Fatalf("integer affixes: got %v, %v", v, err)
+	}
 }
 
 func TestPrependReadMicrobenchmark(t *testing.T) {

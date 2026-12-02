@@ -3,7 +3,6 @@ package vm
 import (
 	"errors"
 	"math"
-	"strconv"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/fdlibm"
@@ -1249,12 +1248,12 @@ func (r *Runtime) concatInt(s *String, f float64, numFirst bool) (*String, bool)
 		return nil, false
 	}
 	var buf [24]byte
-	d := strconv.AppendInt(buf[:0], i, 10)
+	d := jsnum.IntDigits(buf[:], i)
 	n := len(s.s) + len(d)
 	if n >= ropeThreshold {
 		return nil, false
 	}
-	out, b := newStringBytes(n)
+	out, b := newFlatBytes(n)
 	if numFirst {
 		copy(b[copy(b, d):], s.s)
 		out.endsHigh = s.endsHigh
