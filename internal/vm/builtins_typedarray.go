@@ -1569,7 +1569,16 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 			return Undefined, err
 		}
 		end = min(end, t.count())
-		for i := start; i < end; i++ {
+		if start >= end {
+			return this, nil
+		}
+		if err := rt.setElem(t, start, v); err != nil {
+			return Undefined, err
+		}
+		if end-start > 1 && repeatTypedElement[struct{}](t, start, end) {
+			return this, nil
+		}
+		for i := start + 1; i < end; i++ {
 			if err := rt.setElem(t, i, v); err != nil {
 				return Undefined, err
 			}
@@ -2232,4 +2241,19 @@ func compareNumeric(x, y Value) int {
 		}
 	}
 	return 0
+}
+
+// repeatTypedElement copies the encoded first element over the rest of a
+// validated range. Shared and host-backed buffers use individual stores.
+func repeatTypedElement[_ any](t *typedArrayData, start, end int) bool {
+	st := t.storage()
+	if st.shared || st.external || st.host != nil {
+		return false
+	}
+	size := t.info().size
+	data := st.bytes[t.byteOffset+start*size : t.byteOffset+end*size]
+	for written := size; written < len(data); {
+		written += copy(data[written:], data[:written])
+	}
+	return true
 }

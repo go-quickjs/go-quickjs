@@ -876,6 +876,18 @@ func TestBase64Decoding(t *testing.T) {
 	}
 }
 
+func TestTypedArrayFillRepeatedBytes(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `var words = new Uint32Array(15), view = new Uint32Array(words.buffer, 4, 13)
+        view.fill(0x12345678, 1, -1)
+        Array.from(words).join() === [0,0,...Array(11).fill(0x12345678),0,0].join()`, "true")
+	checkEval(t, `var a = new Float64Array(11).fill(-0)
+        Array.from(a).every(x => Object.is(x,-0))`, "true")
+	checkEval(t, `var n = 0, a = new BigInt64Array(9)
+        a.fill({valueOf() { n++; return (1n << 64n) + 17n }})
+        n + ":" + a.every(x => x === 17n)`, "1:true")
+}
+
 // TestTypedArraySliceSpecies covers what slice does once the species has built
 // the result: it looks at the source again, because building it ran user code.
 func TestTypedArraySliceSpecies(t *testing.T) {
