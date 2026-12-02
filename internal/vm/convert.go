@@ -338,14 +338,18 @@ const keySlotMul = 0x9E3779B97F4A7C15
 // name -- so each is made once per runtime; a string is never changed, so it
 // can be shared.
 func (r *Runtime) intString(i uint32) *String {
+	if r.intStrings != nil && r.intStrings[i] != nil {
+		return r.intStrings[i]
+	}
+	return r.makeIntString(i)
+}
+
+func (r *Runtime) makeIntString(i uint32) *String {
 	if r.intStrings == nil {
 		r.intStrings = new([1024]*String)
 	}
-	s := r.intStrings[i]
-	if s == nil {
-		s = NewString(strconv.FormatUint(uint64(i), 10))
-		r.intStrings[i] = s
-	}
+	s := NewString(strconv.FormatUint(uint64(i), 10))
+	r.intStrings[i] = s
 	return s
 }
 
