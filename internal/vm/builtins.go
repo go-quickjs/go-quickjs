@@ -3041,6 +3041,7 @@ type mathRandom struct {
 	count   int64
 	s0, s1  uint64
 	numbers [mathRandomCache]float64
+	source  *rand.Rand
 }
 
 // random returns a pseudo-random number in [0, 1): the next in the cache,
@@ -3061,6 +3062,12 @@ func (r *Runtime) random() float64 {
 // same sequence, and building a runtime does nothing for it.
 func (r *Runtime) refillRandom() *mathRandom {
 	m := r.mathRandom()
+	if m.source != nil {
+		// A host source advances once per call, including calls from native code.
+		m.numbers[0] = m.source.Float64()
+		m.count = 1
+		return m
+	}
 	s0, s1 := m.s0, m.s1
 	for i := range m.numbers {
 		// xorshift128+, V8's XorShift128.
@@ -3091,6 +3098,21 @@ func (r *Runtime) mathRandom() *mathRandom {
 		r.rnd = m
 	}
 	return r.rnd
+}
+
+// SetRandomSource changes the generator without moving the cache that native
+// code holds. Discard any numbers drawn before the switch.
+func (r *Runtime) SetRandomSource(src rand.Source) {
+	if src == nil && r.rnd == nil {
+		return
+	}
+	m := r.mathRandom()
+	m.count = 0
+	if src == nil {
+		m.source = nil
+	} else {
+		m.source = rand.New(src)
+	}
 }
 
 // initArrayExtras defines the array methods that take a relative index or are

@@ -98,6 +98,10 @@ rt := quickjs.New(quickjs.WithLocale("de-DE"))
 rt.SetTimeZone(time.UTC)   // and the zone its local-time methods use
 ```
 
+`Math.random` draws from a generator of the runtime's own, seeded from the
+process's source; `rt.SetRandomSource(src)` gives it a `math/rand/v2`
+source of the host's instead, one number drawn from it at each call.
+
 A host whose thread must not be suspended -- an event loop's, as a
 browser's main thread is -- says so with `rt.SetCanBlock(false)`:
 `Atomics.wait` then throws a `TypeError`, and `Atomics.waitAsync` is

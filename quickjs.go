@@ -70,6 +70,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"runtime/debug"
 	"time"
 
@@ -945,6 +946,15 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 		return
 	}
 	r.rt.SetClock(fn)
+}
+
+// SetRandomSource installs the source for Math.random across the runtime's
+// realms. Each call draws one value as rand.New(src).Float64 would. Passing
+// nil restores the default generator. The source must not reenter the runtime.
+func (r *Runtime) SetRandomSource(src rand.Source) {
+	if !r.closed {
+		r.rt.SetRandomSource(src)
+	}
 }
 
 // SetTimeZone installs the zone that local-time Date methods use. A location
