@@ -651,6 +651,11 @@ V8's optimizer does on its BinaryOperation and CompareOperation hints:
   (`abi.Operands.Generic`) -- generic (`generic`), Go making what native
   code does not, an addition by `GoAdd`, a comparison by `GoCompare`.
 
+When either operand of an addition is the constant empty string, a string
+operand on the other side is already the result. A boxed floating-point
+result goes straight to the conversion call. For an operand of unknown
+type, native code checks the tag before choosing either path.
+
 A pure body's runs pureCall answers without a frame, numbers alone,
 which the dispatcher never sees: its sites answer numbers besides what
 their bytes hold. The BigInt marks (below) stay beside the lattice: they

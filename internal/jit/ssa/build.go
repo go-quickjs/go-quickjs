@@ -7053,6 +7053,10 @@ func (b *builder) emptyAdd(blk *Block, in ir.Instruction, args []*Value) bool {
 	default:
 		return false
 	}
+	// A boxed arithmetic result always takes the conversion call.
+	if x.Op == OpBoxF64 {
+		return false
+	}
 	f := b.f
 	if f.Keeps >= f.keepLimit() {
 		return false
