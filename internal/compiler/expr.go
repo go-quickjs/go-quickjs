@@ -54,15 +54,17 @@ func (c *compiler) compileExprForEffect(e ast.Expr) {
 	case *ast.Logical:
 		// A short circuit around an append whose value nothing uses: the
 		// append stores, and leaves nothing for a drop.
-		if n.Op != "??" && c.ownedAppend(n.Right) {
-			c.compileExpr(n.Left)
-			c.compileOwnedAppend(n.Right.(*ast.Assign))
-			return
-		}
-		if n.Op != "??" && c.localAppend(n.Right) {
-			c.compileExpr(n.Left)
-			c.compileLocalAppend(n.Right.(*ast.Assign))
-			return
+		if n.Op != "??" {
+			if c.ownedAppend(n.Right) {
+				c.compileExpr(n.Left)
+				c.compileOwnedAppend(n.Right.(*ast.Assign))
+				return
+			}
+			if operand := c.localAppend(n.Right); operand != nil {
+				c.compileExpr(n.Left)
+				c.compileLocalAppend(n.Right.(*ast.Assign), operand)
+				return
+			}
 		}
 
 	case *ast.Assign:
@@ -71,8 +73,8 @@ func (c *compiler) compileExprForEffect(e ast.Expr) {
 			c.compileOwnedAppend(n)
 			return
 		}
-		if c.localAppend(n) {
-			c.compileLocalAppend(n)
+		if operand := c.localAppend(n); operand != nil {
+			c.compileLocalAppend(n, operand)
 			return
 		}
 		// A store to a property carries its value out the same way, by copying

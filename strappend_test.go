@@ -62,3 +62,26 @@ func TestStrAppendEval(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", got, strAppendEvalWant)
 	}
 }
+
+func TestStringAssignedSum(t *testing.T) {
+	t.Parallel()
+	const src = `(function () {
+		let s = "a".repeat(70), saved
+		for (let i = 0; i < 100; i++) {
+			s = s + "x"
+			if (i === 49) saved = s
+		}
+		let before = s
+		s = s + (s = "other", "!")
+		return saved === "a".repeat(70) + "x".repeat(50) &&
+			before === "a".repeat(70) + "x".repeat(100) && s === before + "!"
+	})()`
+	for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
+		rt := quickjs.New(opts...)
+		v, err := rt.Eval(src)
+		rt.Close()
+		if err != nil || !v.Bool() {
+			t.Fatalf("assigned sum: got %v, %v", v, err)
+		}
+	}
+}

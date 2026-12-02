@@ -139,6 +139,11 @@ func TestOwnedAppends(t *testing.T) {
 		{`function f(g) { var out = ""; out += g(1); out += "x"; if (g) return out }`, 2, 1},
 		{`function f(g) { let out = "a" + g; out += g(1); if (g) return out + out }`, 1, 2},
 		{`function f(g) { var out = "<ul>"; for (var i = 0; i < 9; i++) { out += g(i) } return out }`, 1, 1},
+		// A sum assigned back to its left operand.
+		{`function f(g) { var s = ""; s = s + "x"; var t = s; g && (s = s + g()); return t + s }`, 2, 2},
+		{`function f(g) { var s = ""; s = s + g(s); return s }`, 0, 0},
+		{`function f(g) { var s = ""; s = g + s; return s }`, 0, 0},
+		{`function f(g) { var s = ""; return s = s + g }`, 0, 0},
 		// The last of a sequence too, whose value nothing uses.
 		{`function f(g) { var t = "", r = 0; for (var i = 0; i < 9; i++) { r !== i && (t += g()), r = i, t += g() } return t }`, 2, 1},
 		{`function f(g) { var out; out = ""; g && (out += g()); if (g) return out }`, 1, 1},

@@ -93,7 +93,7 @@ type Record struct {
 	// (localAppend) or to an upvalue (ownedAppend), and Freezes the reads
 	// of a binding an append grows that a str_freeze follows: what reads
 	// one and may keep it must not see it grow after.
-	Appends map[*ast.Assign]bool
+	Appends map[*ast.Assign]ast.Expr
 	Freezes map[*ast.Ident]bool
 	// Catches is the slot of each catch clause's binding, where it
 	// is an identifier.
@@ -483,15 +483,15 @@ func (r *Record) NoteTop(op TopOp) {
 	}
 }
 
-// NoteAppend records that n is an append to a local or an upvalue.
-func (r *Record) NoteAppend(n *ast.Assign) {
+// NoteAppend records the operand n appends to a local or an upvalue.
+func (r *Record) NoteAppend(n *ast.Assign, operand ast.Expr) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
 	if r.Appends == nil {
-		r.Appends = map[*ast.Assign]bool{}
+		r.Appends = map[*ast.Assign]ast.Expr{}
 	}
-	r.Appends[n] = true
+	r.Appends[n] = operand
 }
 
 // NoteTail records that call n is in tail position.

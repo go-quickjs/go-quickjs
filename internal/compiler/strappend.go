@@ -210,37 +210,59 @@ func (c *compiler) mentionedInside(name string) bool {
 	return w.found
 }
 
-// localAppend reports whether e is an addition to a local that may grow what
-// the local holds in place, and notes that it does.
-func (c *compiler) localAppend(e ast.Expr) bool {
+// localAppend returns the part appended by x += y or x = x + y when the
+// local may grow in place, and marks the binding for its subsequent reads.
+func (c *compiler) localAppend(e ast.Expr) ast.Expr {
 	a, ok := e.(*ast.Assign)
-	if !ok || a.Op != "+=" || c.opts.Debug || c.lit == nil {
-		return false
+	if !ok || c.opts.Debug || c.lit == nil {
+		return nil
 	}
 	id, ok := a.Target.(*ast.Ident)
 	if !ok || c.withLimit(id.Name) > 0 {
-		return false
+		return nil
+	}
+	operand := a.Value
+	switch a.Op {
+	case "+=":
+	case "=":
+		sum, ok := a.Value.(*ast.Binary)
+		if !ok || sum.Op != "+" {
+			return nil
+		}
+		left, ok := sum.Left.(*ast.Ident)
+		if !ok || left.Name != id.Name {
+			return nil
+		}
+		operand = sum.Right
+	default:
+		return nil
 	}
 	l, ok := c.resolveLocal(id.Name)
 	if !ok || !l.stringy || !l.initialized || l.kind != bindVar && l.kind != bindLet || l.copied || l.paramScoped ||
 		l.read && !l.appended || c.evalInside() || c.mentionedInside(id.Name) {
-		return false
+		return nil
 	}
 	w := &argumentsScanner{seekName: id.Name}
-	if w.expr(a.Value); w.found {
-		return false
+	if w.expr(operand); w.found {
+		return nil
 	}
 	l.appended = true
-	return true
+	return operand
 }
 
 // compileLocalAppend compiles an addition localAppend took.
-func (c *compiler) compileLocalAppend(n *ast.Assign) {
-	l, _ := c.resolveLocal(n.Target.(*ast.Ident).Name)
-	c.reg.NoteRead(n.Target.(*ast.Ident), regcomp.Res{Kind: regcomp.ResLocal, Index: l.slot})
-	c.noteWrite(n.Target.(*ast.Ident), regcomp.Res{Kind: regcomp.ResLocal, Index: l.slot})
-	c.reg.NoteAppend(n)
-	c.compileExpr(n.Value)
+func (c *compiler) compileLocalAppend(n *ast.Assign, operand ast.Expr) {
+	id := n.Target.(*ast.Ident)
+	l, _ := c.resolveLocal(id.Name)
+	read := id
+	if n.Op == "=" {
+		read = n.Value.(*ast.Binary).Left.(*ast.Ident)
+	}
+	res := regcomp.Res{Kind: regcomp.ResLocal, Index: l.slot}
+	c.reg.NoteRead(read, res)
+	c.noteWrite(id, res)
+	c.reg.NoteAppend(n, operand)
+	c.compileExpr(operand)
 }
 
 // compileOwnedAppend compiles an addition ownedAppend took.
@@ -248,6 +270,6 @@ func (c *compiler) compileOwnedAppend(n *ast.Assign) {
 	idx, _ := c.resolveUpvalue(n.Target.(*ast.Ident).Name)
 	c.reg.NoteRead(n.Target.(*ast.Ident), regcomp.Res{Kind: regcomp.ResUpval, Index: idx})
 	c.noteWrite(n.Target.(*ast.Ident), regcomp.Res{Kind: regcomp.ResUpval, Index: idx})
-	c.reg.NoteAppend(n)
+	c.reg.NoteAppend(n, n.Value)
 	c.compileExpr(n.Value)
 }

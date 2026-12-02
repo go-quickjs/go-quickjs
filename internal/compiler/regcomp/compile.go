@@ -1940,7 +1940,7 @@ func (g *gen) discard(e ast.Expr) {
 	case *ast.Logical:
 		// A short circuit around an append whose value nothing uses:
 		// the append stores, and leaves nothing.
-		if a, ok := n.Right.(*ast.Assign); ok && n.Op != "??" && g.rec.Appends[a] {
+		if a, ok := n.Right.(*ast.Assign); ok && n.Op != "??" && g.rec.Appends[a] != nil {
 			skip := g.newMark()
 			g.cond(n.Left, n.Op == "||", skip)
 			g.discard(a)
@@ -3212,7 +3212,7 @@ func (g *gen) freeze(n *ast.Ident, r int) {
 // appendLocal compiles n, an append to a local whose value nothing uses
 // (Record's Appends), as append, and returns the local's register and
 // whether it did.
-func (g *gen) appendLocal(n *ast.Assign) (int, bool) {
+func (g *gen) appendLocal(n *ast.Assign, operand ast.Expr) (int, bool) {
 	id, ok := n.Target.(*ast.Ident)
 	if !ok {
 		return 0, false
@@ -3222,8 +3222,12 @@ func (g *gen) appendLocal(n *ast.Assign) (int, bool) {
 		return 0, false
 	}
 	r := int(g.slotReg[res.Index])
-	v := g.expr(n.Value, -1)
-	g.at(int(n.Start))
+	v := g.expr(operand, -1)
+	pos := n.Pos()
+	if n.Op == "=" {
+		pos = n.Value.Pos()
+	}
+	g.at(pos)
 	g.emit(bytecode.MakeR(bytecode.RAppend, 0, r16(r), r16(v), 0))
 	return r, true
 }
@@ -3234,8 +3238,8 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		// is never made.
 		return g.place(g.callTarget(call, int(n.Start)), dst)
 	}
-	if !keep && dst < 0 && n.Op == "+=" && g.rec.Appends[n] {
-		if r, ok := g.appendLocal(n); ok {
+	if operand := g.rec.Appends[n]; !keep && dst < 0 && operand != nil {
+		if r, ok := g.appendLocal(n, operand); ok {
 			return r
 		}
 	}
@@ -3305,7 +3309,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		}
 		old := g.guard(g.readForWrite(t, -1), n.Value)
 		v := g.operate(text, op, nil, n.Value, old, -1, int(n.Start))
-		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.Appends[n] {
+		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.Appends[n] != nil {
 			// An append to an upvalue the walk found one (Record.Appends):
 			// the add marked, which grows the string the
 			// binding alone holds in place.
