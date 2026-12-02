@@ -281,6 +281,10 @@ func (m *jsMap) rebuild() {
 		n <<= 1
 	}
 	if !compacted && n != len(old) && len(old) != 0 {
+		// Skip an intermediate rebuild while the index is small.
+		if len(old) <= 512 && n > len(old) {
+			n = max(n, 4*len(old))
+		}
 		// The index will accept n/2 entries before its next growth.
 		// Reserve that many together to avoid copying the ordered list
 		// again while filling the new index.
