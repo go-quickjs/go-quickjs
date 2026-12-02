@@ -1150,6 +1150,9 @@ func (r *Runtime) instanceOfAt(ic *propCache, obj, ctor Value) (bool, error) {
 // add implements the + operator, which is the only arithmetic operator that
 // also concatenates.
 func (r *Runtime) add(a, b Value) (Value, error) {
+	if a.IsNumber() && b.IsString() && b.String().length == 0 && r.meter == nil {
+		return Str(r.numberString(a.num)), nil
+	}
 	if a.isShortBig() && b.isShortBig() {
 		if v, ok := shortArith(bytecode.OpAdd, a, b); ok {
 			return v, nil
@@ -1235,14 +1238,15 @@ func (r *Runtime) add(a, b Value) (Value, error) {
 // The digits are ASCII, so no surrogate can pair across the join, and only
 // the string's own end carries an unpaired one to the result's.
 func (r *Runtime) concatInt(s *String, f float64, numFirst bool) (*String, bool) {
-	i := int64(f)
-	if float64(i) != f || f <= -1<<53 || f >= 1<<53 || s.left != nil || r.meter != nil {
+	if r.meter != nil {
 		return nil, false
 	}
 	if s.length == 0 {
-		// n + "" is the number's string, which below 1024 the runtime
-		// keeps.
 		return r.numberString(f), true
+	}
+	i := int64(f)
+	if float64(i) != f || f <= -1<<53 || f >= 1<<53 || s.left != nil {
+		return nil, false
 	}
 	var buf [24]byte
 	d := strconv.AppendInt(buf[:0], i, 10)

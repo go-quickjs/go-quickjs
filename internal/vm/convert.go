@@ -160,8 +160,17 @@ func (r *Runtime) numberString(f float64) *String {
 	// else is formatted as a Go string, which the String keeps; either is
 	// ASCII, with nothing to scan for.
 	if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
-		var buf [24]byte
-		return asciiString(strconv.AppendInt(buf[:0], i, 10))
+		// A safe integer has at most sixteen digits and a sign.
+		// Format it directly into the bytes beside its string header.
+		roomSize := 16
+		if i <= -1_000_000_000_000_000 {
+			roomSize++
+		}
+		s, room := newStringBytes(roomSize)
+		b := strconv.AppendInt(room[:0], i, 10)
+		s.setBytes(b)
+		s.length, s.ascii = len(b), true
+		return s
 	}
 	// Anything else is written the same way, into the String's own room.
 	var buf [32]byte
