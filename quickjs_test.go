@@ -1718,6 +1718,16 @@ func TestWeakCollections(t *testing.T) {
 	checkEval(t, `try { new WeakMap().set(1, 2); "no" } catch (e) { "rejected" }`, "rejected")
 }
 
+func TestDateIndexedProperties(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `class D extends Date {}
+		let d = new D(42);
+		for (let i = 0; i < 40; i++) d[i] = i;
+		let copy = new Date(d);
+		d.setTime(-1);
+		[d[0], d[39], d.valueOf(), copy.getTime()].join(",")`, "0,39,-1,42")
+}
+
 func TestDate(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ src, want string }{

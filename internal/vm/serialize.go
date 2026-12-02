@@ -1,9 +1,5 @@
 package vm
 
-import (
-	"github.com/go-quickjs/go-intl/date"
-)
-
 // Structured serialization, as HTML defines it for postMessage and
 // structuredClone.
 //
@@ -349,8 +345,8 @@ func (s *serializer) value(v Value) (int, error) {
 		return 0, &DataCloneError{"[object Symbol] could not be cloned."}
 	case ClassDate:
 		n.kind = snDate
-		d, ok := o.dataOf().(*date.Date)
-		if !ok {
+		d := inlineDate(o)
+		if d == nil {
 			return 0, s.uncloneable(o)
 		}
 		n.num = d.Value()

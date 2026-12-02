@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 	"time"
+	"unsafe"
 
 	intl "github.com/go-quickjs/go-intl"
 	"github.com/go-quickjs/go-intl/date"
@@ -28,8 +29,8 @@ func (r *Runtime) dateOf(this Value, name string) (*date.Date, error) {
 	if !this.IsObject() || this.Object().class != ClassDate {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	d, ok := this.Object().dataOf().(*date.Date)
-	if !ok {
+	d := inlineDate(this.Object())
+	if d == nil {
 		return nil, r.throwTypeError("%s called on an uninitialized Date", name)
 	}
 	return d, nil
@@ -69,16 +70,23 @@ func (r *Runtime) dateEnv() *date.Environment {
 // allocation.
 type dateObject struct {
 	Object
-	side objectExt
+	side extElems
 	d    date.Date
 }
 
 // newDateObject is a Date object of prototype proto, and its date, to be set.
 func newDateObject(proto *Object) (*Object, *date.Date) {
-	x := &dateObject{Object: Object{shape: rootFor(ClassDate, proto), class: ClassDate, flags: objExtensible}}
-	x.embedExt(&x.side)
-	x.side.data = &x.d
+	x := &dateObject{Object: Object{shape: rootFor(ClassDate, proto), class: ClassDate, flags: objExtensible | objHasExt}}
 	return &x.Object, &x.d
+}
+
+// inlineDate returns the embedded state of an initialized Date. A generic
+// object of this class has the ordinary data extension instead.
+func inlineDate(o *Object) *date.Date {
+	if o.flags&(objHasExt|objHasData) != objHasExt {
+		return nil
+	}
+	return &(*dateObject)(unsafe.Pointer(o)).d
 }
 
 // newDateObjectAt is a Date object of prototype proto with a time value,
@@ -136,7 +144,7 @@ func (r *Runtime) initDateBuiltins() {
 			// whatever toString the object happens to carry.
 			if v := args[0]; v.IsObject() && v.Object().class == ClassDate {
 				t := math.NaN()
-				if d, ok := v.Object().dataOf().(*date.Date); ok {
+				if d := inlineDate(v.Object()); d != nil {
 					t = d.Value()
 				}
 				return Obj(rt.newDateObjectAt(rt.proto.date, t)), nil

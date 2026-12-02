@@ -513,6 +513,8 @@ func (m *memoryMeter) object(o *Object) {
 	switch {
 	case o.flags&objHasData != 0:
 		m.total += extSize
+	case o.class == ClassDate && o.flags&objHasExt != 0:
+		m.total += int64(unsafe.Sizeof(dateObject{})) - objectSize
 	case o.flags&objHasExt != 0:
 		m.total += arrayExtSize
 	}

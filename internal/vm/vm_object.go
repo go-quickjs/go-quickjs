@@ -273,7 +273,7 @@ type objectExt struct {
 	elems []Value
 
 	// data carries the internal slots of an exotic object: *funcData for a
-	// function, *dateData for a Date, and so on. It is nil for an ordinary
+	// function, *regexpData for a RegExp, and so on. It is nil for an ordinary
 	// object. An array's side fields have none (arrayExt).
 	data any
 }
