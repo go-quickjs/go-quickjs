@@ -86,6 +86,7 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.Bind(l)
 		labels[op] = l
 		order = append(order, op)
+		g.op = op
 		body()
 	}
 	var far []bytecode.ROp
@@ -1404,6 +1405,12 @@ func armEmitWith(g *armGen) (*block, error) {
 
 	for _, op := range order {
 		b.at[op] = a.Offset(labels[op])
+	}
+	for i, l := range g.megaEntry {
+		b.megaEntries[i] = -1
+		if v == plain && l != 0 {
+			b.megaEntries[i] = a.Offset(l)
+		}
 	}
 	return b, nil
 }

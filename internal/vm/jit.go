@@ -1858,6 +1858,11 @@ type jitState struct {
 	// native context there (jitInAttach), which the attaches count
 	// against (jitInMissed's attach reasons).
 	jitInLastCode []uintptr
+	// blMegaMisses counts the misses of baseline code that went to the
+	// handlers' megamorphic steps, by baseline.MegaOps' index, where the
+	// runtime counts (baseline's Template.MegaMisses): after the fields the
+	// handlers read, which it would move.
+	blMegaMisses [3]uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {

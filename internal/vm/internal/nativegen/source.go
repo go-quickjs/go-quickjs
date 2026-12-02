@@ -42,6 +42,21 @@ func (ar *arch) source(v *variant, p, b *block) []byte {
 	}
 	table := "regNative" + v.sym + "Table"
 	t := v.table(p, b)
+	if v == plain {
+		// After the operations', the megamorphic steps of get_prop,
+		// get_method_w and set_prop (megaEntryOps), which baseline code's
+		// misses enter past the handlers' checks (noteMegaEntry); the exit
+		// stub's where the block has none. In the table, data, so that
+		// nothing is laid after the block.
+		s.WriteString("// After the operations', the megamorphic steps of get_prop,\n// get_method_w and set_prop, which baseline code's misses enter.\n")
+		for _, off := range p.megaEntries {
+			if off <= 0 {
+				// None: 0 is the block's entry, no handler's step.
+				off = p.exit
+			}
+			t = append(t, Slot{Off: off})
+		}
+	}
 	writeTable(&s, v, table, t)
 	if v != plain {
 		fmt.Fprintf(&s, "\n// native%sTableAddr is the table's address.\n", v.sym)

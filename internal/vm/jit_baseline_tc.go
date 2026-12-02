@@ -81,6 +81,7 @@ var blLayout = func() *baseline.Layout {
 		CacheS2:            int32(unsafe.Offsetof(pc.s2)),
 		CellValid:          int32(unsafe.Offsetof(protoCell{}.valid)),
 		CtxScratch:         int32(unsafe.Offsetof(ctx.scratch)),
+		CtxScrV0:           int32(unsafe.Offsetof(ctx.scratch)) + 8*sV0,
 		CtxBLX:             int32(unsafe.Offsetof(ctx.blX)),
 		CtxNaN:             int32(unsafe.Offsetof(ctx.nan)),
 		CtxTrue:            int32(unsafe.Offsetof(ctx.trueB)),
@@ -228,6 +229,15 @@ var blLayout = func() *baseline.Layout {
 		l.Handler[op] = 8 * blHandlerSlot(h)
 	}
 	l.PlainTable = nativePlain.addr
+	// Plain's table holds, after the operations', the handlers' megamorphic
+	// steps of get_prop, get_method_w and set_prop (nativegen's
+	// noteMegaEntry).
+	l.PlainMegaSlot = 8 * 256
+	for i, e := range (*[256 + len(baseline.MegaOps)]uintptr)(nativePtr(&l.PlainTable))[256:] {
+		if e != nativeExitAddr {
+			l.MegaEntry[i] = uint64(e)
+		}
+	}
 	plain := (*[256]uintptr)(nativePtr(&nativePlain.addr))
 	for op := range 256 {
 		if plain[op] != nativeExitAddr {
@@ -731,6 +741,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 	if JITBaselineCount || r.jitTest.blCount {
 		t.Runs, t.Misses = uintptr(unsafe.Pointer(&s.blRuns)), uintptr(unsafe.Pointer(&s.blMisses))
 		t.EntryFails = uintptr(unsafe.Pointer(&s.blEntryFails))
+		t.MegaMisses = uintptr(unsafe.Pointer(&s.blMegaMisses))
 	}
 	s.blSerial++
 	return blInput{cc: cc, c: c, t: t, serial: s.blSerial}, true

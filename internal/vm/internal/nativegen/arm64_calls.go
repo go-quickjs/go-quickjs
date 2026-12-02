@@ -117,6 +117,7 @@ func (g *armGen) addProp(own Label) {
 	mega, store, trans := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.tail = append(g.tail, func() { g.polyOwnStore(poly, own, trans, length) }, func() { g.arrayLength(length, mega) })
 	indexed, deep := a.NewLabel(), a.NewLabel()
+	g.noteMegaEntry(mega)
 	g.mega = append(g.mega, func() { g.megaWrite(mega, store, indexed, deep) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaWriteIndexed(indexed, deep) })
 	a.Load(r8, rC, off("propCache.shape"))

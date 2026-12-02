@@ -141,6 +141,7 @@ func (g *nativeGen) addProp(add, own Label) {
 	mega, store := a.NewLabel(), a.NewLabel()
 	g.tail = append(g.tail, func() { g.polyOwnStore(poly, own, add, length) }, func() { g.arrayLength(length, mega) })
 	indexed, deep := a.NewLabel(), a.NewLabel()
+	g.noteMegaEntry(mega)
 	g.mega = append(g.mega, func() { g.megaWrite(mega, store, indexed, deep) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaWriteIndexed(indexed, deep) })
 	// A miss of the entry's shape goes to the probe of the site's entries

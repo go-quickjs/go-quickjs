@@ -38,11 +38,28 @@ func (g *armGen) megaReadSlot() {
 	a := g.a
 	miss, indexed := a.NewLabel(), a.NewLabel()
 	g.megaMiss = miss
+	g.noteMegaEntry(miss)
 	g.readSlot()
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
 	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaReadIndexed(indexed, ret) })
+}
+
+// noteMegaEntry is amd64's: l, the megamorphic step of the handler being
+// emitted, recorded where its operation is one of megaEntryOps. Its entry
+// is a contract with baseline code as amd64's: rCtx the context, the
+// instruction's address in the register code and rW the instruction as
+// at the handler's entry, the frame's, the table's and the caches'
+// registers as the handlers keep them; rS the object; for get_method_w the
+// receiver also in the scratch's sV0; for set_prop rD the address of the
+// value's register.
+func (g *armGen) noteMegaEntry(l Label) {
+	for i, op := range megaEntryOps {
+		if g.op == op && g.megaEntry[i] == 0 {
+			g.megaEntry[i] = l
+		}
+	}
 }
 
 // megaRead is amd64's: get_prop's miss at a site that has given up, the

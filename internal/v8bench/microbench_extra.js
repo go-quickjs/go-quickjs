@@ -4287,6 +4287,87 @@ function mega_add(n)
     return n;
 }
 
+/* reads and writes at sites that met objects of two layouts when their
+   function was compiled and meet objects of 24 after: the sites give up
+   their entries past the compile, and their misses are answered by the
+   realm's cache of such reads and writes */
+var extra_late_objs = null;
+function extra_late_make(i, m, p)
+{
+    var o = Object.create(p);
+    o.x = i;
+    o["k" + (i % m)] = i;
+    o.y = 0;
+    return o;
+}
+function extra_late_sum(objs)
+{
+    var i, s = 0, o;
+    for (i = 0; i < objs.length; i++) {
+        o = objs[i];
+        o.y = i;
+        s += o.x + o.y + o.z;
+    }
+    return s;
+}
+function mega_late(n)
+{
+    var j, s = 0, two, p;
+    if (extra_late_objs === null) {
+        p = { z: 1 };
+        two = [];
+        extra_late_objs = [];
+        for (j = 0; j < 64; j++) {
+            two.push(extra_late_make(j, 2, p));
+            extra_late_objs.push(extra_late_make(j, 24, p));
+        }
+        for (j = 0; j < 400; j++)
+            s += extra_late_sum(two);
+    }
+    for (j = 0; j < n; j += 64)
+        s += extra_late_sum(extra_late_objs);
+    global_res = s;
+    return n;
+}
+
+/* reads and writes of objects made once the runtime's tree of layouts is
+   full, as a long-lived runtime's is after enough programs: each object's
+   layout is its own, and a site keeps one entry for them all. The setup
+   fills the tree once, which every test after it then runs with, so this
+   test is the last */
+var extra_dict_objs = null, extra_dict_fill = null;
+function dict_past_cap(n)
+{
+    var j, s = 0, o, p, text, keys, k;
+    if (extra_dict_objs === null) {
+        /* 1400 kinds of object of 50 properties each, a layout for each
+           of their prefixes: 70,000 */
+        text = [];
+        for (j = 0; j < 1400; j++) {
+            keys = [];
+            for (k = 0; k < 50; k++)
+                keys.push('"c' + j + "_" + k + '":' + k);
+            text.push("{" + keys.join(",") + "}");
+        }
+        extra_dict_fill = JSON.parse("[" + text.join(",") + "]");
+        p = { z: 1 };
+        extra_dict_objs = [];
+        for (j = 0; j < 64; j++) {
+            o = Object.create(p);
+            o.x = j;
+            o.y = 0;
+            extra_dict_objs.push(o);
+        }
+    }
+    for (j = 0; j < n; j++) {
+        o = extra_dict_objs[j & 63];
+        o.y = j;
+        s += o.x + o.y + o.z;
+    }
+    global_res = s;
+    return n;
+}
+
 /* a literal whose prototype is an object made with it: { __proto__: p } */
 function proto_literal_fresh(n)
 {

@@ -72,6 +72,9 @@ func (c *Compiler) layStub(s stub) {
 		c.jmpTo(s.stubTo())
 	case stubMiss:
 		c.count(c.t.Misses, s.op)
+		if h := int(s.imm & (1<<missHandlerBits - 1)); h >= missMegaSlot {
+			c.count(c.t.MegaMisses, bytecode.ROp(h-missMegaSlot))
+		}
 		a.MovImm(RCX, s.imm)
 		c.jmpTo(s.stubTo())
 	}
@@ -111,8 +114,9 @@ func (c *Compiler) laySpillOf(k *coldItem) {
 
 // spillRoutine is the misses' shared way into a handler: the instruction
 // ECX says -- its pc above its handler's slot in the table
-// (missHandlerBits) -- run by its handler, the slots of the write-back
-// descriptor at RDX written first where wb.
+// (missHandlerBits) -- run by its handler, or entered at its megamorphic
+// step where the slot is missMegaSlot or past (megaTails); the slots of
+// the write-back descriptor at RDX written first where wb.
 func (c *Compiler) spillRoutine(wb bool) Label {
 	a := &c.a
 	if c.shared() {
@@ -162,6 +166,10 @@ func (c *Compiler) laySpillRoutine(k *coldItem) {
 	a.Load(RBX, RDI, c.l.CtxCodeBase)
 	a.Op(Add, RBX, RCX, true)
 	a.Load(RAX, RBX, 0)
+	if c.megaSteps() {
+		// A miss of a site's entries, at a step of MegaOps'.
+		c.megaTails(RDX)
+	}
 	if plain {
 		// The instruction's plain handler, by its operation, as
 		// the plain dispatcher dispatches it.
@@ -171,6 +179,71 @@ func (c *Compiler) laySpillRoutine(k *coldItem) {
 	} else {
 		a.JmpIdx(R13, RDX, 8, 0)
 	}
+}
+
+// megaTails goes on, from a miss's way, where the miss's word's slot, in
+// slot, is missMegaSlot or past -- a miss of a site's entries, or of the
+// object check before them -- to the handler's megamorphic step of the
+// MegaOps it says (megaStep), and falls through where not.
+func (c *Compiler) megaTails(slot Reg) {
+	a := &c.a
+	handler := a.NewLabel()
+	var tails [len(MegaOps)]Label
+	a.OpImm(Cmp, slot, int32(missMegaSlot), false)
+	a.Jcc(CondB, handler)
+	for i := range len(MegaOps) - 1 {
+		tails[i] = a.NewLabel()
+		a.OpImm(Cmp, slot, int32(missMegaSlot+i), false)
+		a.Jcc(CondE, tails[i])
+	}
+	c.megaStep(len(MegaOps)-1, handler)
+	for i := range len(MegaOps) - 1 {
+		a.Bind(tails[i])
+		c.megaStep(i, handler)
+	}
+	a.Bind(handler)
+}
+
+// megaStep goes from a miss's way, the instruction's address in RBX and
+// the instruction in RAX, to the handler's megamorphic step of MegaOps[i]
+// (Layout's MegaEntry, by the plain table), entered past its own checks
+// with its registers as at its entry and the object in RSI -- for
+// get_method_w the receiver in the scratch's word too, for set_prop the
+// address of the value's register in RDX (nativegen's noteMegaEntry):
+// the object, B's register or set_prop's A's, read from the instruction
+// as the handler reads it. Where that register holds no object -- the
+// code's object check that missed -- it goes to handler with the
+// handler's slot in RDX, as the miss's word would have said it.
+func (c *Compiler) megaStep(i int, handler Label) {
+	a := &c.a
+	op := MegaOps[i]
+	obj := uint8(32 - 4) // B, above its register's 16-byte slot
+	if op == bytecode.RSetProp {
+		obj = 16 - 4 // A
+	}
+	notObject := a.NewLabel()
+	a.MovRR(RCX, RAX)
+	a.ShiftImm(Shr, RCX, obj, true)
+	a.OpImm(And, RCX, 0xffff<<4, true)
+	a.LoadIdx(RSI, R12, RCX, 1, slotOff(0))
+	a.CmpMem(RSI, RDI, c.l.CtxObjBits, true)
+	a.Jcc(CondNE, notObject)
+	a.LoadIdx(RSI, R12, RCX, 1, slotOff(0)+8)
+	switch op {
+	case bytecode.RGetMethodW:
+		a.Store(RDI, c.l.CtxScrV0, RSI)
+	case bytecode.RSetProp:
+		// B, the value's register.
+		a.MovRR(RDX, RAX)
+		a.ShiftImm(Shr, RDX, 32-4, true)
+		a.OpImm(And, RDX, 0xffff<<4, true)
+		a.Op(Add, RDX, R12, true)
+	}
+	a.Load(RCX, RDI, c.l.CtxPlainTable)
+	a.JmpMem(RCX, c.l.PlainMegaSlot+8*int32(i))
+	a.Bind(notObject)
+	a.MovImm(RDX, uint64(c.handlerOff(op)/8))
+	a.Jmp(handler)
 }
 
 // layWB lays the write-back routine (wbRoutine), of the registers the

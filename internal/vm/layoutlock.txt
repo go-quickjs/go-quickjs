@@ -230,7 +230,7 @@ anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
 
 config windows/amd64 jit
-anchor A  0x00cc0 @0x140621cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
+anchor A  0x00cc0 @0x140622cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor I  0x004c0 @0x1406264c0 github.com/go-quickjs/go-quickjs/internal/vm.bigParts
 anchor E  0x008c0 @0x1406338c0 github.com/go-quickjs/go-quickjs/internal/vm.firstElem
 anchor T  0x00960 @0x140654960 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonEncoder).encode
@@ -444,7 +444,7 @@ anchor DW 0x020 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
 
 config windows/amd64 jit+wasm
-anchor A  0x00cc0 @0x140628cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
+anchor A  0x00cc0 @0x140629cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor I  0x004c0 @0x14062d4c0 github.com/go-quickjs/go-quickjs/internal/vm.bigParts
 anchor E  0x008c0 @0x14063a8c0 github.com/go-quickjs/go-quickjs/internal/vm.firstElem
 anchor T  0x00960 @0x14065b960 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonEncoder).encode

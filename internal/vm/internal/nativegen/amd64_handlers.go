@@ -117,6 +117,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Bind(l)
 		labels[op] = l
 		order = append(order, op)
+		g.op = op
 		if g.s != nil {
 			g.s.begin(g, op)
 			body()
@@ -1628,6 +1629,12 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 
 	if v == plain && g.s == nil {
 		b.builtin = a.Offset(g.builtinAt)
+	}
+	for i, l := range g.megaEntry {
+		b.megaEntries[i] = -1
+		if v == plain && g.s == nil && l != 0 {
+			b.megaEntries[i] = a.Offset(l)
+		}
 	}
 	for _, op := range order {
 		b.at[op] = a.Offset(labels[op])

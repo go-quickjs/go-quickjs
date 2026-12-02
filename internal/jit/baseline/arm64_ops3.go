@@ -378,7 +378,9 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 		c.cache.drop(B)
 	}
 	c.room(1)
-	miss := c.miss(pc, w)
+	// A primitive's miss, the object's and the entries' alike: the
+	// megamorphic step's way finds which (megaStep).
+	miss := c.megaMiss(pc, w)
 	prim, done := a.NewLabel(), a.NewLabel()
 	if key == 0 || l.PrimSize == 0 {
 		prim = miss

@@ -142,7 +142,7 @@ func (v *variant) slotPlain(op bytecode.ROp) int {
 // tableSize is the size in bytes of v's table.
 func (v *variant) tableSize() int {
 	if v == plain {
-		return 8 * 256
+		return 8 * (256 + len(megaEntryOps))
 	}
 	n := variantSlots + len(v.overrides)
 	if v.blSlot {

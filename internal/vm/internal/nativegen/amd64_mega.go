@@ -52,11 +52,36 @@ func (g *nativeGen) megaReadSlot() {
 	a := g.a
 	miss, indexed := a.NewLabel(), a.NewLabel()
 	g.megaMiss = miss
+	g.noteMegaEntry(miss)
 	g.readSlot()
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
 	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaReadIndexed(indexed, ret) })
+}
+
+// noteMegaEntry records l, the megamorphic step of the handler being
+// emitted, where its operation is one of megaEntryOps. The step's entry is
+// a contract with baseline code, which enters it past the handler's own
+// entry and its checks, at a miss of its own: RDI the context, RBX the
+// instruction's address in the register code and RAX the instruction, as
+// at the handler's entry; R12, R13, R15, R10 and R11 the frame's
+// registers, the table, the site caches, the tag base and the budget, as
+// the handlers keep them; RSI the object, an ordinary object (get_prop's
+// and get_method_w's B, set_prop's A); for get_method_w the receiver also
+// in the scratch's sV0, which the handler keeps it in; for set_prop RDX
+// the address of the value's register. The step goes on as the handler
+// does from there: the answer stored and the next instruction dispatched
+// by R13, or an exit.
+func (g *nativeGen) noteMegaEntry(l Label) {
+	if g.s != nil {
+		return
+	}
+	for i, op := range megaEntryOps {
+		if g.op == op && g.megaEntry[i] == 0 {
+			g.megaEntry[i] = l
+		}
+	}
 }
 
 // megaRead is a read's miss at a site that has given up (megaReadSlot),

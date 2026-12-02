@@ -201,6 +201,21 @@ type Layout struct {
 	Plain [256]uint64
 	// PlainTable is the plain dispatcher's table's address.
 	PlainTable uintptr
+	// CtxScrV0 is the context's scratch word in which get_method_w's
+	// handler keeps the receiver across its read (MegaEntry's contract).
+	CtxScrV0 int32
+	// MegaEntry is the address of the megamorphic step of get_prop,
+	// get_method_w and set_prop in the handlers' block (MegaOps), which a
+	// stencil's miss of the site's entries enters, past the handler's own
+	// checks (nativegen's noteMegaEntry, whose registers it sets), or 0.
+	// The code reaches it by the plain dispatcher's table, at
+	// PlainMegaSlot and the words after, whose address the context holds
+	// (CtxPlainTable): the routines that enter it are laid before a
+	// process places the handlers.
+	MegaEntry [len(MegaOps)]uint64
+	// PlainMegaSlot is the offset in the plain dispatcher's table of the
+	// word of MegaOps[0]'s step, the others' after it.
+	PlainMegaSlot int32
 	// LatticeInt32 and LatticeNumber are the operand lattice's bits of an
 	// int32 and of another number.
 	LatticeInt32, LatticeNumber uint8
@@ -345,6 +360,10 @@ type Template struct {
 	// by operation, of the instructions run by their handlers and of the
 	// owned instructions' misses into theirs ([256]uint64 each).
 	Runs, Misses uintptr
+	// MegaMisses, where not 0, is the address of a tool's counts, by
+	// MegaOps' index, of the misses that go to the handlers' megamorphic
+	// steps (megaMiss; [len(MegaOps)]uint64).
+	MegaMisses uintptr
 	// EntryFails, where not 0, is the address of a tool's count of the
 	// entries whose loads found a slot their block holds no number, the
 	// instruction run by its handler (loaderOf).
@@ -1352,16 +1371,60 @@ func (c *Compiler) layMissLate(k *coldItem) {
 	c.toHandler(int(k.pc), k.w)
 }
 
+// megaMiss is the label of the miss of the entries of the site of w at
+// pc, a get_prop's, a get_method_w's or a set_prop's whose object the
+// code has found an ordinary object: a miss's stub, as miss's, whose word
+// says the handler's megamorphic step (missMegaSlot) in place of its
+// slot, which the misses' way (spillRoutine) enters past the write-back
+// (Layout's MegaEntry), so that a miss costs what the handler's own does
+// -- its shared cache, its own-table scan, a dictionary entry's read --
+// with no second probe of the site's entries. Where the layout has no
+// such step, for typed code, and where the word cannot say the pc, the
+// handler's miss (miss).
+func (c *Compiler) megaMiss(pc int, w bytecode.RInstr) Label {
+	i := megaIndex(w.Op())
+	if i < 0 || c.l.MegaEntry[i] == 0 || c.t.Typed {
+		return c.miss(pc, w)
+	}
+	word, ok := c.missWord(pc, w)
+	if !ok {
+		return c.miss(pc, w)
+	}
+	word += uint64(missMegaSlot + i - int(c.handlerOff(w.Op())/8))
+	l := c.a.NewLabel()
+	c.stub(stub{kind: stubMiss, at: int32(l), to: int32(c.spillOf(c.cacheDesc())), imm: word, op: w.Op()})
+	return l
+}
+
+// megaSteps reports whether the misses' ways go to the megamorphic steps
+// too (megaTails): where the layout has any.
+func (c *Compiler) megaSteps() bool { return c.l.MegaEntry != [len(MegaOps)]uint64{} }
+
 // missWord is the word the spill routine runs the instruction w at pc by
 // its handler from: its pc above its handler's slot in the table
 // (missHandlerBits). It reports false where either is past what the word
 // holds.
 func (c *Compiler) missWord(pc int, w bytecode.RInstr) (uint64, bool) {
 	h := c.handlerOff(w.Op()) / 8
-	if h >= 1<<missHandlerBits || pc >= 1<<(32-missHandlerBits) {
+	if h >= int32(missMegaSlot) || pc >= 1<<(32-missHandlerBits) {
 		return 0, false
 	}
 	return uint64(pc)<<missHandlerBits | uint64(h), true
+}
+
+// MegaOps are the operations whose handlers' megamorphic steps a
+// stencil's miss of its site's entries enters (Layout's MegaEntry), by
+// their index there.
+var MegaOps = [...]bytecode.ROp{bytecode.RGetProp, bytecode.RGetMethodW, bytecode.RSetProp}
+
+// megaIndex is op's index in MegaOps, or -1.
+func megaIndex(op bytecode.ROp) int {
+	for i, o := range MegaOps {
+		if o == op {
+			return i
+		}
+	}
+	return -1
 }
 
 // A stub is a piece of cold code of one site that a compile makes many
@@ -1396,7 +1459,8 @@ const (
 	// stubStoreAt stores R8 at [RAX+8], a pointer word, where it differs,
 	// by the barrier's routine to, on at back.
 	stubStoreAt
-	// stubMiss counts the miss of op where a tool counts them, puts imm
+	// stubMiss counts the miss of op where a tool counts them (and as a
+	// miss to a megamorphic step where imm says one, megaMiss), puts imm
 	// in RCX and goes to the spill routine to.
 	stubMiss
 )
@@ -1415,6 +1479,11 @@ func (c *Compiler) stub(s stub) {
 // (spillRoutine) that say its handler's slot in the table; the
 // instruction's pc is the bits above.
 const missHandlerBits = 10
+
+// missMegaSlot is the first of the slots a miss's word says that are no
+// handler's but MegaOps' megamorphic steps (megaMiss), one for each, at
+// the top of what the word holds.
+const missMegaSlot = 1<<missHandlerBits - len(MegaOps)
 
 // descOf is the label of the write-back descriptor of snap's dirty slots,
 // or -1 where none is: for each cache register, the slot it holds dirty

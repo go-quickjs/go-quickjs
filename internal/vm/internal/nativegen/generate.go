@@ -18,6 +18,12 @@ type File struct {
 	Data []byte
 }
 
+// megaEntryOps are the operations whose megamorphic step (megaRead,
+// megaWrite) plain's block exports, in its table after the operations', for
+// baseline code's misses (jit/baseline's megaMiss): get_prop,
+// get_method_w and set_prop.
+var megaEntryOps = [3]bytecode.ROp{bytecode.RGetProp, bytecode.RGetMethodW, bytecode.RSetProp}
+
 // block is an emitter's code for a variant: its bytes, where its exits
 // and each handler start, and the operations in the code's order.
 type block struct {
@@ -41,6 +47,11 @@ type block struct {
 	// blCont is, in the owned variant's block, its blCont routine's
 	// offset.
 	blCont int
+	// megaEntries are, in plain's block, the offsets of the megamorphic
+	// steps of get_prop, get_method_w and set_prop (megaEntryOps), which
+	// baseline code's misses enter past the handlers' own entries'
+	// checks (noteMegaEntry's contract), or -1.
+	megaEntries [3]int
 	// bridgeCheck and bridgeIn are, in the feedback variant's block, the
 	// bridge's routines (regNativeBridgeTable), 0 where it has none.
 	bridgeCheck, bridgeIn int

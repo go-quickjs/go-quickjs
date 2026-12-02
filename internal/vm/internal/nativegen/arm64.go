@@ -131,6 +131,10 @@ type armGen struct {
 	// mega, megaIdx, megaMiss and megaRet are amd64's (arm64_mega.go).
 	mega, megaIdx     []func()
 	megaMiss, megaRet Label
+	// op is the operation whose handler is being emitted, and megaEntry
+	// each megaEntryOps' megamorphic step's label, as amd64's.
+	op        bytecode.ROp
+	megaEntry [3]Label
 	// entFast is amd64's.
 	entFast bool
 	// calls, near, fill and farBarrier are amd64's: the calls' code out

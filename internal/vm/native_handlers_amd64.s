@@ -7609,6 +7609,8 @@ TEXT ·regNativeHandlers(SB), NOSPLIT|NOFRAME, $0-0
 
 // regNativeTable is the native table: each operation's handler's address,
 // the exit stub's where it has none.
+// After the operations', the megamorphic steps of get_prop,
+// get_method_w and set_prop, which baseline code's misses enter.
 DATA ·regNativeTable+0(SB)/8, $·regNativeHandlers+1088(SB)
 DATA ·regNativeTable+8(SB)/8, $·regNativeHandlers+1104(SB)
 DATA ·regNativeTable+16(SB)/8, $·regNativeHandlers+1648(SB)
@@ -7865,4 +7867,7 @@ DATA ·regNativeTable+2016(SB)/8, $·regNativeHandlers+48(SB)
 DATA ·regNativeTable+2024(SB)/8, $·regNativeHandlers+48(SB)
 DATA ·regNativeTable+2032(SB)/8, $·regNativeHandlers+48(SB)
 DATA ·regNativeTable+2040(SB)/8, $·regNativeHandlers+48(SB)
-GLOBL ·regNativeTable(SB), RODATA, $2048
+DATA ·regNativeTable+2048(SB)/8, $·regNativeHandlers+93383(SB)
+DATA ·regNativeTable+2056(SB)/8, $·regNativeHandlers+92337(SB)
+DATA ·regNativeTable+2064(SB)/8, $·regNativeHandlers+95475(SB)
+GLOBL ·regNativeTable(SB), RODATA, $2072

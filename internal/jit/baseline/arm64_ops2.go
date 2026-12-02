@@ -84,7 +84,9 @@ func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
 		goMiss = c.goPropMiss(pc, w)
 	}
 	c.room(1)
-	miss := c.miss(pc, w)
+	// The object check's miss and the entries' alike: the megamorphic
+	// step's way finds which (megaStep).
+	miss := c.megaMiss(pc, w)
 	if c.getPropOwn(A, B, C, miss) {
 		c.stats.Owned++
 		return true
@@ -184,7 +186,20 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	if c.megaProp(pc, w, C) {
 		goMiss = c.goPropMiss(pc, w)
 	}
-	miss := c.miss(pc, w)
+	var key uint32
+	mega := false
+	if c.t.SiteKey != nil && l.SharedSize != 0 {
+		key, mega = c.t.SiteKey(C)
+	}
+	// The object check's miss and the entries' alike go to the handler's
+	// megamorphic step (megaMiss), whose way finds which; an array
+	// length's write's to the handler.
+	var miss Label
+	if key == l.AtomLength {
+		miss = c.miss(pc, w)
+	} else {
+		miss = c.megaMiss(pc, w)
+	}
 	A := w.A()
 	c.object(A, miss)
 	c.icEntry(C)
@@ -195,11 +210,6 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	c.valp(x0, x3, x0)
 	a.Bind(store)
 	routine := c.setRoutine()
-	var key uint32
-	mega := false
-	if c.t.SiteKey != nil && l.SharedSize != 0 {
-		key, mega = c.t.SiteKey(C)
-	}
 	B := w.B()
 	var hx XReg
 	held := false

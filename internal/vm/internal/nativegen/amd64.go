@@ -44,6 +44,11 @@ type nativeGen struct {
 	owned bool
 	// blCont is the owned variant's blCont routine.
 	blCont Label
+	// op is the operation whose handler is being emitted, and megaEntry
+	// each megaEntryOps' megamorphic step's label (noteMegaEntry), 0 where
+	// it has none.
+	op        bytecode.ROp
+	megaEntry [3]Label
 	// adapter is, where the variant makes the bridge (bridges), the
 	// routine a level the bridge entered returns to (bridgeAdapter);
 	// bridging says enter is emitted as the bridge's copy (bridgeTry),
