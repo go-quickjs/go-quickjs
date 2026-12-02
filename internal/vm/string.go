@@ -524,8 +524,18 @@ func (b *partsBuilder) WriteStr(s *String) {
 // write adds a piece that is not empty, with its unpaired ends.
 func (b *partsBuilder) write(s string, endsHigh, startsLow bool) {
 	if b.endsHigh && startsLow {
-		b.last = wtf8.Join(b.last, s)
-		b.endsHigh, _ = wtf8.UnpairedEnds(b.last)
+		// Only the two boundary units can change. Commit the prefix and
+		// their pair now so a chain of joins copies each piece once.
+		at := len(b.last) - 3
+		hi, _ := wtf8.DecodeSurrogateAt(b.last, at)
+		lo, _ := wtf8.DecodeSurrogateAt(s, 0)
+		b.last = b.last[:at]
+		b.flush()
+		b.sb.WriteRune(utf16.DecodeRune(hi, lo))
+		if b.counting {
+			b.units += 2
+		}
+		b.last, b.endsHigh = s[3:], endsHigh
 		return
 	}
 	b.flush()

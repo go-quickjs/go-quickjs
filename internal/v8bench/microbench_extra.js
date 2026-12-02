@@ -2100,6 +2100,18 @@ function string_pad_unicode_prefix(n)
     return n;
 }
 
+/* Neighboring copies of the filler complete a surrogate pair. */
+function string_pad_surrogate_joins(n)
+{
+    var sum = 0;
+    for (var j = 0; j < n; j++) {
+        var s = "x".padEnd(513 + (j & 1), "\ude00\ud83d");
+        sum += s.codePointAt(2) + s.charCodeAt(s.length - 1);
+    }
+    global_res = sum;
+    return n;
+}
+
 function string_repeat(n)
 {
     var j, s = 0;

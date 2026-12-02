@@ -1,6 +1,9 @@
 package vm
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestBuiltStringsKnowThemselves pins that the strings String's methods
 // write themselves -- trimmed, padded, repeated, joined, converted, made of
@@ -41,5 +44,20 @@ func TestBuiltStringsKnowThemselves(t *testing.T) {
 					s.length, s.ascii, s.endsHigh, s.startsLow, want.length, want.ascii, want.endsHigh, want.startsLow)
 			}
 		}
+	}
+}
+
+func TestPartsBuilderSurrogateChain(t *testing.T) {
+	t.Parallel()
+	const hi, lo = "\xed\xa0\xbd", "\xed\xb8\x80"
+	var b partsBuilder
+	b.counting = true
+	b.WriteString("a" + hi)
+	for range 128 {
+		b.WriteString(lo + "é" + hi)
+	}
+	b.WriteString(lo)
+	if got := b.String(); got != "a"+strings.Repeat("😀é", 128)+"😀" || b.units != 387 {
+		t.Fatalf("joined text %q, %d UTF-16 units", got, b.units)
 	}
 }
