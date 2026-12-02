@@ -146,6 +146,12 @@ type jitTestConfig struct {
 	// the tests of a frame left after what Go ran, where the code has
 	// no entry, by an exit that taught nothing.
 	callUnlearned func() bool
+	// noResumeCompile, if set, is asked where a run's code has no entry
+	// where its frame goes on, before the code is compiled again with one
+	// (jitRegResumeSeen): true leaves the frame to the interpreter there,
+	// as where that compile is in the background and not yet installed,
+	// for the tests of a frame left so.
+	noResumeCompile func() bool
 	// levelFound, if set, is called at each level of a native call Go
 	// finds (jitRegLevelAt), with its context's index and the code it
 	// found the level running.
@@ -1164,13 +1170,12 @@ type jitState struct {
 	// regGives says the run jitRegRun is about to go on with
 	// (jitRegGoOnAt) may have its frame given to another function's code
 	// by a call in tail position (jitRegTailTo): its continuation in the
-	// interpreter is jitRegRun's, which runs the code the frame has then,
-	// regGaveTo, where that is not the code it began with. regGiveHeld
+	// interpreter is jitRegRun's, which runs the code of the closure the
+	// frame has then, where that is not the one it began with. regGiveHeld
 	// holds the code of each function the frame of the stretch under way
 	// was given away from, whose native code the stretch may still be in,
 	// let go of as the stretch ends.
 	regGives    bool
-	regGaveTo   *regCode
 	regGiveHeld []*jitRegEntry
 	// regGoCallee is the closure a call of Go native code made is about to
 	// enter, and regGoEntered the one Go entered for it (jitRegEnter): the

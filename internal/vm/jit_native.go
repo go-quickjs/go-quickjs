@@ -2123,13 +2123,21 @@ func (r *Runtime) jitRegMadeIn(f *frame, e *jitRegEntry, wb int, spans [][2]int)
 // register interpreter where the code leaves for good.
 func (r *Runtime) jitRegRun(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) (Value, error) {
 	r.jit.regGives = true
+	cl := f.cl
 	pc, v, done, err := r.jitRegGoOn(f, c, e, wb, rpc)
-	given := false
-	if g := r.jit.regGaveTo; g != nil {
+	given := f.cl != cl
+	if given {
 		// The frame given to another function's code (jitRegTailTo): the
 		// interpreter goes on in its register code, as after the
-		// interpreter's own call in tail position (regRestartRun).
-		r.jit.regGaveTo, c, given = nil, g, true
+		// interpreter's own call in tail position (regRestartRun). The
+		// frame says whose: a global the run wrote after each stretch was
+		// the last any run wrote, and a run Go made meanwhile -- the call
+		// an exit of the given code left for Go (jitRegLeft's regWhole) --
+		// had left it nil, so that Acorn's parseIfStatement, given the
+		// frame of parseStatement, went on as parseStatement from its pc
+		// 2, its sites read by parseIfStatement's numbers ("value is not a
+		// function").
+		c = f.cl.reg
 	}
 	if err == nil && !done {
 		v, err = r.runRegFor(f, c, pc)
@@ -2174,7 +2182,6 @@ func (r *Runtime) jitRegGoOn(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) 
 func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at int, resume uintptr) (pc int, v Value, done bool, err error) {
 	run, gives := r.jit.regGoOnRun, r.jit.regGives
 	r.jit.regGoOnRun, r.jit.regGives = 0, false
-	from := c
 	if resume == 0 && !r.jitRegThisBound(f, wb) {
 		return rpc, Undefined, false, nil
 	}
@@ -2277,7 +2284,7 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 					e = o
 					continue
 				}
-				if !wait {
+				if !wait && (r.jitTest.noResumeCompile == nil || !r.jitTest.noResumeCompile()) {
 					if ne := r.jitRegResumeSeen(f, c, e, rpc); ne != nil {
 						// Compiled again with the entry, gone on in from here.
 						e = ne
@@ -2307,13 +2314,6 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 			// The frame given to another function's code meanwhile
 			// (jitRegTailTo), the stretch's hold on it.
 			c, e = nc, ne
-		}
-		if c != from {
-			r.jit.regGaveTo = c
-		} else {
-			// Given back to the function the run began with: its own
-			// continuation, as jitRegRun has it.
-			r.jit.regGaveTo = nil
 		}
 		if !ok {
 			pc := r.jitRegLeaveTo(f, c, e, rpc, loop)

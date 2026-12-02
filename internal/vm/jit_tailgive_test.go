@@ -119,6 +119,13 @@ function oA(n, k) { "use strict"; var s = 0; for (var i = 0; i < k; i++) s += i;
 function oB(n, k) { "use strict"; return n === 0 ? -1 : oA(n - 1, 0) }
 function warmO(k) { var s = 0; for (var j = 0; j < k; j++) s += oB(0, 0); return s }
 function deepO(d, n, k) { with ({}) { if (d === 0) return oA(n, k) } var v = deepO(d - 1, n, k); return v }
+function gOne(n, k, h) { "use strict"; return n === 0 ? 0 : gTwo(n - 1, k, h) }
+function gTwo(n, k, h) { "use strict"; var v = n % 64 === 9 ? h(k) : 0; return n === 0 ? v + k : gOne(n - 1, k, h) }
+function gH(k) { var s = 0; for (var i = 0; i < k; i++) s += i; return s }
+function gH2(k) { var a = [1]; for (var i = 0; i < k; i++) a.push(i); return a.length }
+function deepG(d, n, k, h) { with ({}) { if (d === 0) return gOne(n, k, h) } var v = deepG(d - 1, n, k, h); return v }
+function shallowG(k) { var s = ""; for (var j = 0; j < k; j++) s += deepG(0, 200 + (j & 1), 1, gH) + ";"; return s }
+function bothG(k, c, two) { var s = ""; for (var j = 0; j < k; j++) s += deepG(j & 2 ? 40 : 0, 200 + (j & 1), c, two ? gH2 : gH) + ";"; return s }
 function shallow(name, k) { var f = globalThis[name], s = ""; for (var j = 0; j < k; j++) s += f(0, 200 + (j & 1)) + ";"; return s }
 function both(name, k) { var f = globalThis[name], s = ""; for (var j = 0; j < k; j++) s += f(j & 2 ? 40 : 0, 200 + (j & 1)) + ";"; return s }
 function shallowD(k) { var o = { v: 1 }, s = ""; for (var j = 0; j < k; j++) s += deepD(0, 200 + (j & 1), o) + ";"; return s }
@@ -357,6 +364,58 @@ func TestJITTailGivesToSlowCode(t *testing.T) {
 		// tail position leaves, for Go to check the interrupt.
 		if calls := 4 * (200 - tailCallDepth); given == 0 || exits > uint64(calls/(interruptCheckInterval-1)+2) {
 			t.Errorf("%d frames given natively, %d calls in tail position left native code: want frames given, at most %d left", given, exits, calls/(interruptCheckInterval-1)+2)
+		}
+	}
+	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
+	t.Run("nonative", func(t *testing.T) {
+		nativeForTest(t, false)
+		regBothMarking(t, test)
+	})
+}
+
+// TestJITTailGivenLeavesAfterGo checks a frame native code gave to
+// another function's code (jitRegTailTo), gTwo's, whose code then leaves
+// for Go at a call of a function it was not compiled for, gH2, and has no
+// entry after it: Go makes the call, entering gH2's code (a run of its
+// own), and the interpreter goes on with the frame after the call, in
+// gTwo's code. The code had been taken from a global each run wrote after
+// its stretches, which the run Go made for the call had left nil: the
+// interpreter went on with the code the frame began with, gOne's, on
+// gTwo's closure, which threw "undefined is not a function" -- Acorn's
+// parseIfStatement run as parseStatement in the Web Tooling Benchmark's
+// espree ("value is not a function"), React's aa as ob in the fresh
+// suite's ProgramBundle. gH2's body makes an array, so that Go enters its
+// code rather than evaluating it without a frame (pureCall).
+func TestJITTailGivenLeavesAfterGo(t *testing.T) {
+	t.Parallel()
+	test := func(t *testing.T) {
+		regNoInline(t)
+		// Once armed, the code is not compiled again with an entry after
+		// the call (jitRegResumeSeen): the run leaves the frame to the
+		// interpreter there, as where that compile is in the background,
+		// not yet installed.
+		armed := false
+		jitTestSwitch(t, func(jc *jitTestConfig) { jc.noResumeCompile = func() bool { return armed } })
+		rts := regNativeRuntimes(t, tailGiveCasesSrc)
+		// gH2 compiled, whose code Go enters; gOne and gTwo compiled
+		// shallow in the stack, gTwo's call of h compiled for gH, then
+		// given each other's frames deep in it.
+		for range 500 {
+			tailGiveRun(t, rts, "gH2", Float(3))
+		}
+		for range 150 {
+			tailGiveRun(t, rts, "shallowG", Float(8))
+		}
+		for range 60 {
+			tailGiveRun(t, rts, "bothG", Float(8), Float(1), Bool(false))
+		}
+		armed = true
+		got, given := tailGiveRun(t, rts, "bothG", Float(8), Float(5), Bool(true))
+		if want := "0;5;0;5;0;5;0;5;"; got != want {
+			t.Errorf("bothG(8, 5, gH2) = %q, want %q", got, want)
+		}
+		if given == 0 {
+			t.Error("no frame given natively")
 		}
 	}
 	t.Run("native", func(t *testing.T) { regBothMarking(t, test) })
