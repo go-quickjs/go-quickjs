@@ -55,6 +55,9 @@ func Add(z, x, y []uint) []uint {
 	if len(x) < len(y) {
 		x, y = y, x
 	}
+	if len(x) == 2 && len(y) == 1 {
+		return AddTwoWord(z, x, y[0])
+	}
 	var c uint
 	if len(y) < 4 {
 		// Fewer words than a call of the kernel costs.
@@ -77,6 +80,18 @@ func Add(z, x, y []uint) []uint {
 		return z[:i+1]
 	}
 	return z[:i]
+}
+
+// AddTwoWord adds w to a two-word magnitude x in the three words of z.
+func AddTwoWord(z, x []uint, w uint) []uint {
+	lo, carry := bits.Add(x[0], w, 0)
+	hi, carry := bits.Add(x[1], 0, carry)
+	z[0], z[1] = lo, hi
+	if carry != 0 {
+		z[2] = carry
+		return z[:3]
+	}
+	return z[:2]
 }
 
 // AddWord writes x+w to z, which has room for len(x)+1 words and may be x.

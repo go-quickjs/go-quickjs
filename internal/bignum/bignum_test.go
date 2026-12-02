@@ -105,6 +105,18 @@ func TestArithmetic(t *testing.T) {
 	}
 }
 
+// The carry may extend a two-word magnitude even when the shorter
+// operand supplies the destination storage.
+func TestAddCarryIntoThirdWord(t *testing.T) {
+	t.Parallel()
+	z := []uint{1, 0, 0}
+	x := []uint{^uint(0), ^uint(0)}
+	got := Add(z, z[:1], x)
+	if len(got) != 3 || got[0] != 0 || got[1] != 0 || got[2] != 1 {
+		t.Fatalf("sum = %v, want [0 0 1]", got)
+	}
+}
+
 func TestWords(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
 	for _, n := range sizes {

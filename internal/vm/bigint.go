@@ -243,6 +243,10 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 		if op == bytecode.OpSub {
 			bn = !bn
 		}
+		if bits.UintSize == 64 && len(x) == 2 && len(y) == 1 && an == bn {
+			blk, z := r.bigInPlace(3)
+			return bigDone(blk, an, bignum.AddTwoWord(z, x, y[0])), nil
+		}
 		if max(len(x), len(y)) >= bigWordsNear && max(bignum.BitLen(x), bignum.BitLen(y))+1 > maxBigIntBits {
 			// The one case where a sum could exceed the limit.
 			neg, z := bigSum(r.bigRoom(max(len(x), len(y))+1), an, x, bn, y)
