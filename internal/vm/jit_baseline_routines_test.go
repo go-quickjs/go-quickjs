@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
 	"github.com/go-quickjs/go-quickjs/internal/vm/internal/baselinegen"
 )
@@ -233,59 +234,193 @@ func TestBaselineCompilersHoldNoRuntime(t *testing.T) {
 	}
 }
 
-// TestBaselineCompileOffHeap compiles a large function's baseline code
-// with a compiler made for it, and again: its buffers are a zone's,
-// outside the collected heap, so that the compile allocates no more of the
-// Go heap than its maps' few entries and the pc map it returns -- not the
-// hundreds of kilobytes its buffers take, which had started a collection
-// in a page's first render and had it pay the collector's assists.
+// TestBaselineCompileOffHeap compiles the baseline code of every template
+// the micro suite has compiled -- at each template's first run, at its
+// budget, in the background's batches, typed code's -- in each of the
+// stress mode's settings (none, 1, 3 and 7), and a large function's
+// twice: each compile allocates nothing of the Go heap. Its buffers are a
+// zone's, outside the collected heap, and a buffer that outgrows the room
+// the compile reserved grows within the zone, as V8's ZoneVector does
+// (zone.Grow) -- not in the Go heap, where an append past a zone slice's
+// capacity had made it: 190,912 bytes for a function of 2,107
+// instructions in the stress mode, whose misses took more stubs than
+// reserved, which had started a collection in a page's first render and
+// had it pay the collector's assists. A compile into a buffer of a fixed
+// size (an arena's reservation) that has no room answers ErrNoRoom, the
+// buffer as it was, rather than copying the code elsewhere.
 func TestBaselineCompileOffHeap(t *testing.T) {
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
-	baselineTierForTest(t)
+	if !zone.Mapped() {
+		t.Skip("a zone's memory is the Go heap's on this platform: nothing to keep off it")
+	}
 	defer holdCollectorNow(t)()
-	const n = 300
-	var b strings.Builder
-	b.WriteString("function big(a, rounds) {\nvar s = 0, o = {p: 1, q: 2};\n")
-	for i := range n {
-		fmt.Fprintf(&b, "s = s + a.p * %d; o.q = s; s = s - o.p + %d;\n", i, i)
+	type gathered struct {
+		mode string
+		in   blInput
 	}
-	b.WriteString("return s;\n}\n")
-	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-	if _, err := r.Run(compileForTest(t, b.String())); err != nil {
-		t.Fatal(err)
+	var all []gathered
+	var mode string
+	setTestSwitch(t, func(c *testConfig) {
+		c.jit.blInputs = func(in blInput) { all = append(all, gathered{mode, in}) }
+	})
+	src, _ := microSuiteSrc(t)
+	var big strings.Builder
+	big.WriteString("function big(a, rounds) {\nvar s = 0, o = {p: 1, q: 2};\n")
+	for i := range 300 {
+		fmt.Fprintf(&big, "s = s + a.p * %d; o.q = s; s = s - o.p + %d;\n", i, i)
 	}
-	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("big"))
-	r.RegNativeCall(fn, []Value{Obj(r.Global()), Int32(2)}, false)
-	cl := fn.Object().fn().closure
-	in, ok := r.jitBLInput(cl.closureCode, cl.reg)
-	if !ok {
-		t.Fatal("no input")
+	big.WriteString("return s;\n}\nbig(globalThis, 2)\n")
+	for _, m := range []struct {
+		name string
+		set  func(*testConfig)
+		bg   bool
+	}{
+		{"first", func(c *testConfig) { c.jit.baselineFirst, c.jit.baselineOnly, c.jit.baselineTier = true, true, false }, false},
+		{"budget", func(c *testConfig) { c.jit.baselineFirst, c.jit.baselineOnly, c.jit.baselineTier = false, true, true }, false},
+		{"background", func(c *testConfig) { c.jit.baselineFirst, c.jit.baselineOnly, c.jit.baselineTier = false, true, true }, true},
+	} {
+		mode = m.name
+		setTestSwitch(t, m.set)
+		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+		defer r.Close()
+		if m.bg {
+			r.SetJITBackground(true)
+		}
+		for _, s := range []string{src, big.String()} {
+			if _, err := r.Run(compileForTest(t, s)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if m.bg {
+			// The background's compiles done, which allocate as they
+			// will while the compiles below are measured.
+			jitParkPoolsSettle(t, r)
+		}
+		r.jitBLDrain()
 	}
-	insns := len(cl.reg.rc.Code)
+	counts := map[string]int{}
+	typed := 0
+	for _, g := range all {
+		counts[g.mode]++
+		if g.in.t.Typed {
+			typed++
+		}
+	}
+	t.Logf("%d inputs: %v, %d typed", len(all), counts, typed)
+	if counts["first"] == 0 || counts["budget"] == 0 || counts["background"] == 0 {
+		t.Fatalf("no input in a mode: %v", counts)
+	}
 	c := new(baseline.Compiler)
 	defer c.Release()
+	out := blOutGet(1 << 12)
+	defer blOutPut(out)
 	var ms runtime.MemStats
-	for round := range 2 {
-		runtime.ReadMemStats(&ms)
-		before := ms.TotalAlloc
-		code, offs, _, err := c.Compile(blLayout, &in.t)
-		runtime.ReadMemStats(&ms)
-		if err != nil {
-			t.Fatal(err)
+	// What the runs left of the collector's and the runtime's own work
+	// done before the first compile is measured.
+	runtime.GC()
+	// The process's count of allocations sees the runtime's own besides
+	// a compile's -- a thread started for a goroutine while a compile's
+	// mapping of memory blocks, under qemu -- so a compile's are told by
+	// their stacks: every allocation sampled while the compiles run.
+	rate := runtime.MemProfileRate
+	runtime.MemProfileRate = 1
+	defer func() { runtime.MemProfileRate = rate }()
+	before := compileAllocs()
+	compiles, grows, seen := 0, 0, 0
+	for _, stress := range []int32{0, 1, 3, 7} {
+		for _, g := range all {
+			in := g.in
+			in.t.Stress, in.t.StressAddr = stress, 0
+			if stress > 0 {
+				in.t.StressAddr = uintptr(unsafe.Pointer(&blStressCount))
+			}
+			out.b = out.b[:0]
+			runtime.ReadMemStats(&ms)
+			before, n := ms.TotalAlloc, ms.Mallocs
+			code, _, st, err := c.CompileInto(blLayout, &in.t, &out.b, &out.z)
+			runtime.ReadMemStats(&ms)
+			if err != nil {
+				continue
+			}
+			compiles++
+			grows += st.ZoneGrows
+			if st.Outgrown {
+				t.Errorf("%s, stress %d: a compile of %d instructions outgrew the room made for a piece", g.mode, stress, len(in.t.Code))
+			}
+			if got := ms.TotalAlloc - before; got != 0 {
+				if seen++; seen <= 3 {
+					t.Logf("%s, stress %d: while a compile of %d instructions (%d bytes of code, typed %v) ran, the process allocated %d bytes in %d objects", g.mode, stress, len(in.t.Code), len(code), in.t.Typed, got, ms.Mallocs-n)
+				}
+			}
 		}
-		got := ms.TotalAlloc - before
-		// The maps' entries and their growth, a few kilobytes: far below
-		// the buffers', which the zone holds.
-		if limit := uint64(32 << 10); got > limit {
-			t.Errorf("round %d: %d instructions' compile allocated %d bytes of the Go heap, more than %d (%d bytes of code, the zone %d)", round, insns, got, limit, len(code), c.ZoneBytes())
-		}
-		if len(offs) != insns || c.ZoneBytes() < len(code) {
-			t.Fatalf("round %d: %d offsets of %d instructions, a zone of %d bytes for %d of code", round, len(offs), insns, c.ZoneBytes(), len(code))
-		}
-		t.Logf("round %d: %d instructions, %d bytes of code, %d of the heap, a zone of %d", round, insns, len(code), got, c.ZoneBytes())
 	}
+	t.Logf("%d compiles, %d zone growths, %d with an allocation of the process's meanwhile", compiles, grows, seen)
+	if compiles == 0 {
+		t.Fatal("nothing compiled")
+	}
+	for stack, n := range compileAllocs() {
+		if n -= before[stack]; n > 0 {
+			t.Errorf("the compiles allocated %d bytes of the Go heap at%s", n, stack)
+		}
+	}
+	// Into a buffer of a fixed size with no room: no code, the buffer as
+	// it was, nothing allocated.
+	var largest *gathered
+	for i := range all {
+		if largest == nil || len(all[i].in.t.Code) > len(largest.in.t.Code) {
+			largest = &all[i]
+		}
+	}
+	fixed := make([]byte, 3, 64)
+	was := compileAllocs()
+	_, _, _, err := c.CompileInto(blLayout, &largest.in.t, &fixed, nil)
+	if err != baseline.ErrNoRoom || len(fixed) != 3 {
+		t.Errorf("a compile of %d instructions into 61 bytes of room: %v, %d bytes", len(largest.in.t.Code), err, len(fixed))
+	}
+	for stack, n := range compileAllocs() {
+		if n -= was[stack]; n > 0 {
+			t.Errorf("a compile into a buffer of no room allocated %d bytes of the Go heap at%s", n, stack)
+		}
+	}
+}
+
+// compileAllocs is the bytes the process's memory profile has seen
+// allocated under baseline.Compiler's CompileInto, by stack, as of a
+// collection it runs.
+func compileAllocs() map[string]int64 {
+	runtime.GC()
+	runtime.GC()
+	var recs []runtime.MemProfileRecord
+	n, _ := runtime.MemProfile(nil, true)
+	for {
+		recs = make([]runtime.MemProfileRecord, n+64)
+		var ok bool
+		if n, ok = runtime.MemProfile(recs, true); ok {
+			break
+		}
+	}
+	m := map[string]int64{}
+	for _, rc := range recs[:n] {
+		var stack strings.Builder
+		under := false
+		frames := runtime.CallersFrames(rc.Stack())
+		for {
+			f, more := frames.Next()
+			fmt.Fprintf(&stack, "\n\t%s", f.Function)
+			if strings.HasSuffix(f.Function, "baseline.(*Compiler).CompileInto") {
+				under = true
+			}
+			if !more {
+				break
+			}
+		}
+		if under {
+			m[stack.String()] += rc.AllocBytes
+		}
+	}
+	return m
 }
 
 // TestBaselineStampsSame runs the micro suite in baseline code with each

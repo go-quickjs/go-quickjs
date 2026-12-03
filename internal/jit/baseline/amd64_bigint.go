@@ -49,27 +49,36 @@ func (c *Compiler) bigWords(lo, hi Reg, wide bool, miss Label) {
 	if !wide {
 		return
 	}
-	c.later(func() {
-		// One past the int64 range: the low bits of its 65 from the
-		// number word, the next ones and the 65th the byte of the wide
-		// table.
-		a.Bind(notInt)
-		a.MovImm(RCX, l.ShortBigBase)
-		a.Op(Cmp, lo, RCX, true)
-		a.Jcc(CondB, miss)
-		a.ShiftImm(Shl, lo, 64-low, true)
-		a.ShiftImm(Shr, lo, 64-low, true)
-		a.Load(RCX, RDI, l.CtxBigHighX)
-		a.Op(Sub, RDX, RCX, true)
-		a.MovRR(hi, RDX)
-		a.ShiftImm(Shr, hi, 64-low, true)
-		a.ShiftImm(Shl, hi, 63, true)
-		a.ShiftImm(Sar, hi, 63, true)
-		a.OpImm(And, RDX, 1<<(64-low)-1, true)
-		a.ShiftImm(Shl, RDX, low, true)
-		a.Op(Or, lo, RDX, true)
-		a.Jmp(done)
-	})
+	c.laterK(coldItem{f: ckBigWordsWide, l: labs(notInt, miss, done), r: [2]uint16{uint16(lo), uint16(hi)}})
+}
+
+// layBigWordsWide is bigWords' wide path, k's labels notInt, miss and
+// done, its registers lo and hi.
+func (c *Compiler) layBigWordsWide(k *coldItem) {
+	a := &c.a
+	l := c.l
+	low := l.ShortBigLowBits
+	notInt, miss, done := k.lab(0), k.lab(1), k.lab(2)
+	lo, hi := Reg(k.r[0]), Reg(k.r[1])
+	// One past the int64 range: the low bits of its 65 from the
+	// number word, the next ones and the 65th the byte of the wide
+	// table.
+	a.Bind(notInt)
+	a.MovImm(RCX, l.ShortBigBase)
+	a.Op(Cmp, lo, RCX, true)
+	a.Jcc(CondB, miss)
+	a.ShiftImm(Shl, lo, 64-low, true)
+	a.ShiftImm(Shr, lo, 64-low, true)
+	a.Load(RCX, RDI, l.CtxBigHighX)
+	a.Op(Sub, RDX, RCX, true)
+	a.MovRR(hi, RDX)
+	a.ShiftImm(Shr, hi, 64-low, true)
+	a.ShiftImm(Shl, hi, 63, true)
+	a.ShiftImm(Sar, hi, 63, true)
+	a.OpImm(And, RDX, 1<<(64-low)-1, true)
+	a.ShiftImm(Shl, RDX, low, true)
+	a.Op(Or, lo, RDX, true)
+	a.Jmp(done)
 }
 
 // bigStore stores the 128-bit integer R8:R9 to register A as a BigInt held
@@ -101,27 +110,34 @@ func (c *Compiler) bigStore(A uint16, wide bool, miss Label) {
 	if !wide {
 		return
 	}
-	c.later(func() {
-		pos, store := a.NewLabel(), a.NewLabel()
-		a.Bind(past)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, pos)
-		a.OpImm(Cmp, R8, -1, true)
-		a.Jcc(CondNE, miss)
-		a.Op(Test, R9, R9, true)
-		a.Jcc(CondE, miss)
-		a.MovImm(R8, 1<<(64-low))
-		a.Jmp(store)
-		a.Bind(pos)
-		a.Op(Xor, R8, R8, false)
-		a.Bind(store)
-		a.MovRR(RDX, R9)
-		a.ShiftImm(Shr, RDX, low, true)
-		a.Op(Add, R8, RDX, true)
-		a.AddMem(R8, RDI, l.CtxBigHighX)
-		a.MovImm(RCX, l.ShortBigBase)
-		a.Jmp(done)
-	})
+	c.laterK(coldItem{f: ckBigStoreWide, l: labs(past, miss, done)})
+}
+
+// layBigStoreWide is bigStore's wide path, k's labels past, miss and done.
+func (c *Compiler) layBigStoreWide(k *coldItem) {
+	a := &c.a
+	l := c.l
+	low := l.ShortBigLowBits
+	past, miss, done := k.lab(0), k.lab(1), k.lab(2)
+	pos, store := a.NewLabel(), a.NewLabel()
+	a.Bind(past)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, pos)
+	a.OpImm(Cmp, R8, -1, true)
+	a.Jcc(CondNE, miss)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, miss)
+	a.MovImm(R8, 1<<(64-low))
+	a.Jmp(store)
+	a.Bind(pos)
+	a.Op(Xor, R8, R8, false)
+	a.Bind(store)
+	a.MovRR(RDX, R9)
+	a.ShiftImm(Shr, RDX, low, true)
+	a.Op(Add, R8, RDX, true)
+	a.AddMem(R8, RDI, l.CtxBigHighX)
+	a.MovImm(RCX, l.ShortBigBase)
+	a.Jmp(done)
 }
 
 // bigArith is R[A] = R[B] op R[C] of two BigInts held in their Values,

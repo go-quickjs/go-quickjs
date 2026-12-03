@@ -192,7 +192,7 @@ func (c *Compiler) archReset() {
 	// a megabyte's, which a compile makes with pools (Compile).
 	c.a.Unpooled = !c.unsized
 	c.arch.gen++
-	c.arch.lits.reset()
+	c.arch.lits.reset(&c.tz)
 }
 
 // archCode is the assembler's code, a view of its buffer (FinishView): the
@@ -212,7 +212,9 @@ func (c *Compiler) litOff(dst Reg, base, off uint64) {
 // archReserve makes the assembler's buffers ready for n instructions'
 // code (reserve): about the most a large function of the suites needs an
 // instruction, 135 bytes, 9 labels and 12 fixups.
-func (c *Compiler) archReserve(n int) { c.a.ReserveIn(&c.z, 136*n+1024, 10*n+64, 12*n+64) }
+func (c *Compiler) archReserve(n int) {
+	c.a.ReserveIn(&c.z, 136*n+pieceBytes, 10*n+pieceLabels, 12*n+pieceFixups)
+}
 
 // condReach is a conditional branch's reach, a megabyte either way, which
 // a branch in code without pools must be within.
@@ -223,7 +225,7 @@ const condReach = 1 << 20
 // branch's reach: compiled without pools, such a function's code had a
 // branch past it, and was compiled again with them (Compile), twice the
 // compile's work.
-func (c *Compiler) archPastReach(n int) bool { return 136*n+2048 > condReach }
+func (c *Compiler) archPastReach(n int) bool { return 136*n+pieceBytes > condReach }
 
 // archFinish places the tables no pool has placed, after the cold code.
 func (c *Compiler) archFinish() { c.a.Tables() }
@@ -346,6 +348,39 @@ func (c *Compiler) eorAsr63(dst, n Reg) {
 
 func init() {
 	coldFns[ckEntry] = (*Compiler).layEntry
+	coldFns[ckTypedOutZero] = (*Compiler).layTypedOutZero
+	coldFns[ckTypedDivZero] = (*Compiler).layTypedDivZero
+	coldFns[ckTypedOutNaN] = (*Compiler).layTypedOutNaN
+	coldFns[ckSpillOf] = (*Compiler).laySpillOf
+	coldFns[ckLoadDone] = (*Compiler).layLoadDone
+	coldFns[ckLoadFail] = (*Compiler).layLoadFail
+	coldFns[ckSpillRoutine] = (*Compiler).laySpillRoutine
+	coldFns[ckIndexTypedStore] = (*Compiler).layIndexTypedStore
+	coldFns[ckJmpTo] = (*Compiler).layJmpTo
+	coldFns[ckIndexLearn] = (*Compiler).layIndexLearn
+	coldFns[ckIndexTyped] = (*Compiler).layIndexTyped
+	coldFns[ckLengthStr] = (*Compiler).layLengthStr
+	coldFns[ckStepBound] = (*Compiler).layStepBound
+	coldFns[ckSetPropOther] = (*Compiler).laySetPropOther
+	coldFns[ckTypeofOdd] = (*Compiler).layTypeofOdd
+	coldFns[ckStepEnd] = (*Compiler).layStepEnd
+	coldFns[ckCharCodeWide] = (*Compiler).layCharCodeWide
+	coldFns[ckBigStoreWide] = (*Compiler).layBigStoreWide
+	coldFns[ckBigWordsWide] = (*Compiler).layBigWordsWide
+	coldFns[ckZeroWords] = (*Compiler).layZeroWords
+	coldFns[ckClearRoutine] = (*Compiler).layClearRoutine
+	coldFns[ckPrimRoutine] = (*Compiler).layPrimRoutine
+	coldFns[ckProtoRoutine] = (*Compiler).layProtoRoutine
+	coldFns[ckMegaWriteRoutine] = (*Compiler).layMegaWriteRoutine
+	coldFns[ckMegaRoutine] = (*Compiler).layMegaRoutine
+	coldFns[ckTypedRoutine] = (*Compiler).layTypedRoutine
+	coldFns[ckTypedStoreRoutine] = (*Compiler).layTypedStoreRoutine
+	coldFns[ckAppendRoutine] = (*Compiler).layAppendRoutine
+	coldFns[ckStrEqRoutine] = (*Compiler).layStrEqRoutine
+	coldFns[ckSetRoutine] = (*Compiler).laySetRoutine
+	coldFns[ckSlotStoreRoutine] = (*Compiler).laySlotStoreRoutine
+	coldFns[ckLearnRoutine] = (*Compiler).layLearnRoutine
+	coldFns[ckWide32Routine] = (*Compiler).layWide32Routine
 	coldFns[ckLearn] = (*Compiler).layLearn
 	coldFns[ckLoader] = (*Compiler).layLoader
 	coldFns[ckMegaRead] = (*Compiler).layMegaRead
@@ -358,3 +393,6 @@ func init() {
 	coldFns[ckToHandler] = (*Compiler).layToHandler
 	coldFns[ckWide32] = (*Compiler).layWide32
 }
+
+// archRelease lets go of what the architecture's state holds of the zone.
+func (c *Compiler) archRelease() { c.arch.lits = ltab[uint64]{} }

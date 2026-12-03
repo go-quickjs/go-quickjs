@@ -448,3 +448,12 @@ func table[T any](m map[bytecode.ROp]T) *opTable[T] {
 
 // get is op's entry, and whether it has one.
 func (t *opTable[T]) get(op bytecode.ROp) (T, bool) { return t.k[op], t.has[op] }
+
+// Templated reports whether op has a template the compiler may own it by,
+// in typed code where typed: a test's, which compiles each.
+func Templated(op bytecode.ROp, typed bool) bool {
+	if typed {
+		return typedTemplated(op)
+	}
+	return templated(op)
+}

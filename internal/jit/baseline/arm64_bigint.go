@@ -61,22 +61,7 @@ func (c *Compiler) bigWords(lo, hi Reg, wide bool, miss Label) {
 	if !wide {
 		return
 	}
-	c.later(func() {
-		// One past the int64 range: the low bits of its 65 from the
-		// number word, the next ones and the 65th the byte of the wide
-		// table.
-		a.Bind(notInt)
-		c.const64(x6, l.ShortBigBase)
-		a.Cmp(lo, x6, true)
-		a.BCond(LO, miss)
-		a.Ubfx(lo, lo, 0, low)
-		a.Load(x6, ctx, l.CtxBigHighX)
-		a.Op(a64.Sub, x2, x2, x6, true)
-		a.Sbfx(hi, x2, 64-low, 1)
-		a.Ubfx(x2, x2, 0, 64-low)
-		c.shifted(opOrrShifted, lo, lo, x2, shLsl, uint32(low))
-		a.B(done)
-	})
+	c.laterK(coldItem{f: ckBigWordsWide, l: labs(notInt, miss, done), r: [2]uint16{uint16(lo), uint16(hi)}})
 }
 
 // bigStore stores the 128-bit integer x4:x5 to register A as a BigInt held
@@ -105,24 +90,7 @@ func (c *Compiler) bigStore(A uint16, wide bool, miss Label) {
 	if !wide {
 		return
 	}
-	c.later(func() {
-		pos, store := a.NewLabel(), a.NewLabel()
-		a.Bind(past)
-		a.Cbz(x4, pos, true)
-		a.CmpImm(x4, -1, true)
-		a.BCond(NE, miss)
-		a.Cbz(x5, miss, true)
-		a.MovImm(x4, 1<<(64-low))
-		a.B(store)
-		a.Bind(pos)
-		a.MovImm(x4, 0)
-		a.Bind(store)
-		c.shifted(opAddShifted, x4, x4, x5, shLsr, uint32(low))
-		a.Load(x6, ctx, l.CtxBigHighX)
-		a.Op(a64.Add, x4, x4, x6, true)
-		c.const64(x6, l.ShortBigBase)
-		a.B(done)
-	})
+	c.laterK(coldItem{f: ckBigStoreWide, l: labs(past, miss, done)})
 }
 
 // bigArith is R[A] = R[B] op R[C] of two BigInts held in their Values,
@@ -469,4 +437,52 @@ func (c *Compiler) typedWriteInline(kind uint8, miss Label) {
 	default: // U8, I8
 		a.Store8Idx(x4, x1, x5)
 	}
+}
+
+// layBigWordsWide is bigWords' wide path, k's labels notInt, miss and done, its registers
+// lo and hi.
+func (c *Compiler) layBigWordsWide(k *coldItem) {
+	a := &c.a
+	l := c.l
+	low := l.ShortBigLowBits
+	notInt, miss, done := k.lab(0), k.lab(1), k.lab(2)
+	lo, hi := Reg(k.r[0]), Reg(k.r[1])
+	// One past the int64 range: the low bits of its 65 from the
+	// number word, the next ones and the 65th the byte of the wide
+	// table.
+	a.Bind(notInt)
+	c.const64(x6, l.ShortBigBase)
+	a.Cmp(lo, x6, true)
+	a.BCond(LO, miss)
+	a.Ubfx(lo, lo, 0, low)
+	a.Load(x6, ctx, l.CtxBigHighX)
+	a.Op(a64.Sub, x2, x2, x6, true)
+	a.Sbfx(hi, x2, 64-low, 1)
+	a.Ubfx(x2, x2, 0, 64-low)
+	c.shifted(opOrrShifted, lo, lo, x2, shLsl, uint32(low))
+	a.B(done)
+}
+
+// layBigStoreWide is bigStore's wide path, k's labels past, miss and done.
+func (c *Compiler) layBigStoreWide(k *coldItem) {
+	a := &c.a
+	l := c.l
+	low := l.ShortBigLowBits
+	past, miss, done := k.lab(0), k.lab(1), k.lab(2)
+	pos, store := a.NewLabel(), a.NewLabel()
+	a.Bind(past)
+	a.Cbz(x4, pos, true)
+	a.CmpImm(x4, -1, true)
+	a.BCond(NE, miss)
+	a.Cbz(x5, miss, true)
+	a.MovImm(x4, 1<<(64-low))
+	a.B(store)
+	a.Bind(pos)
+	a.MovImm(x4, 0)
+	a.Bind(store)
+	c.shifted(opAddShifted, x4, x4, x5, shLsr, uint32(low))
+	a.Load(x6, ctx, l.CtxBigHighX)
+	a.Op(a64.Add, x4, x4, x6, true)
+	c.const64(x6, l.ShortBigBase)
+	a.B(done)
 }

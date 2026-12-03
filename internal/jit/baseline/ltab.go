@@ -2,17 +2,21 @@
 
 package baseline
 
+import "github.com/go-quickjs/go-quickjs/internal/jit/zone"
+
 // An ltab is a compile's table of labels by key, in place of a map: open
 // addressing over slots that a generation marks as the compile's, so that
 // a compile empties it by counting its generation on (reset) rather than
 // clearing it, and a lookup is a few compares, not the runtime's map code
-// -- a compile touches less code and data, and allocates nothing but the
-// table's growth past a function larger than any before. The caller gives
-// each key's hash.
+// -- a compile touches less code and data. Its slots are a zone's the
+// compiler keeps from one compile to the next (Compiler's tz), which the
+// table's growth past a function larger than any before takes from: no
+// memory of the Go heap. The caller gives each key's hash.
 type ltab[K comparable] struct {
 	slots []lslot[K]
 	gen   uint32
 	n     int
+	z     *zone.Zone
 }
 
 type lslot[K comparable] struct {
@@ -22,8 +26,9 @@ type lslot[K comparable] struct {
 	l   Label
 }
 
-// reset empties t.
-func (t *ltab[K]) reset() {
+// reset empties t, whose slots, as it grows, are z's.
+func (t *ltab[K]) reset(z *zone.Zone) {
+	t.z = z
 	t.gen++
 	t.n = 0
 	if t.gen == 0 {
@@ -69,10 +74,12 @@ func (t *ltab[K]) place(s lslot[K]) {
 	t.slots[i] = s
 }
 
-// grow doubles t's slots, its entries placed again.
+// grow doubles t's slots, from its zone, its entries placed again.
 func (t *ltab[K]) grow() {
 	old := t.slots
-	t.slots = make([]lslot[K], max(64, 2*len(old)))
+	n := max(64, 2*len(old))
+	t.slots = zone.Alloc[lslot[K]](t.z, n)[:n]
+	clear(t.slots)
 	if t.gen == 0 {
 		t.gen = 1
 	}

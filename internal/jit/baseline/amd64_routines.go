@@ -97,12 +97,16 @@ func (c *Compiler) spillOf(desc Label) Label {
 	c.spills.put(desc, hs, l)
 	c.lastSpill.desc, c.lastSpill.l = desc, l
 	spill := c.spillRoutine(true)
-	c.later(func() {
-		a.Bind(l)
-		LeaData(a, RDX, desc)
-		c.jmpTo(spill)
-	})
+	c.laterK(coldItem{f: ckSpillOf, l: labs(l, desc, spill)})
 	return l
+}
+
+// laySpillOf is spillOf's way at k's label 0: the descriptor at its label
+// 1, and the spill routine at its label 2.
+func (c *Compiler) laySpillOf(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	LeaData(&c.a, RDX, k.lab(1))
+	c.jmpTo(k.lab(2))
 }
 
 // spillRoutine is the misses' shared way into a handler: the instruction
@@ -125,38 +129,48 @@ func (c *Compiler) spillRoutine(wb bool) Label {
 		c.spill[0], c.spill[1] = a.NewLabel(), a.NewLabel()
 		routine := c.wbRoutine()
 		plain := c.t.Plain && c.l.CtxPlainTable != 0
-		l0, l1 := c.spill[0], c.spill[1]
-		c.later(func() {
-			a.Bind(l1)
-			cont := a.NewLabel()
-			a.Store(RDI, c.l.CtxScratch+16, RCX)
-			a.LeaLabel(R14, cont)
-			c.jmpTo(routine)
-			a.Bind(cont)
-			a.Load(RCX, RDI, c.l.CtxScratch+16)
-			a.Bind(l0)
-			a.MovRR32(RDX, RCX)
-			a.OpImm(And, RDX, 1<<missHandlerBits-1, false)
-			a.ShiftImm(Shr, RCX, missHandlerBits-3, false)
-			a.OpImm(And, RCX, -8, false)
-			a.Load(RBX, RDI, c.l.CtxCodeBase)
-			a.Op(Add, RBX, RCX, true)
-			a.Load(RAX, RBX, 0)
-			if plain {
-				// The instruction's plain handler, by its operation, as
-				// the plain dispatcher dispatches it.
-				a.MovZX8(RDX, RAX)
-				a.Load(RCX, RDI, c.l.CtxPlainTable)
-				a.JmpIdx(RCX, RDX, 8, 0)
-			} else {
-				a.JmpIdx(R13, RDX, 8, 0)
-			}
-		})
+		k := coldItem{f: ckSpillRoutine, l: labs(c.spill[0], c.spill[1], routine)}
+		if plain {
+			k.b = 1
+		}
+		c.laterK(k)
 	}
 	if wb {
 		return c.spill[1]
 	}
 	return c.spill[0]
+}
+
+// laySpillRoutine lays spillRoutine's routine: at k's label 1 the
+// write-back routine at its label 2 first, at its label 0 without; to the
+// plain handler where k.b is 1.
+func (c *Compiler) laySpillRoutine(k *coldItem) {
+	a := &c.a
+	l0, l1, routine, plain := k.lab(0), k.lab(1), k.lab(2), k.b == 1
+	a.Bind(l1)
+	cont := a.NewLabel()
+	a.Store(RDI, c.l.CtxScratch+16, RCX)
+	a.LeaLabel(R14, cont)
+	c.jmpTo(routine)
+	a.Bind(cont)
+	a.Load(RCX, RDI, c.l.CtxScratch+16)
+	a.Bind(l0)
+	a.MovRR32(RDX, RCX)
+	a.OpImm(And, RDX, 1<<missHandlerBits-1, false)
+	a.ShiftImm(Shr, RCX, missHandlerBits-3, false)
+	a.OpImm(And, RCX, -8, false)
+	a.Load(RBX, RDI, c.l.CtxCodeBase)
+	a.Op(Add, RBX, RCX, true)
+	a.Load(RAX, RBX, 0)
+	if plain {
+		// The instruction's plain handler, by its operation, as
+		// the plain dispatcher dispatches it.
+		a.MovZX8(RDX, RAX)
+		a.Load(RCX, RDI, c.l.CtxPlainTable)
+		a.JmpIdx(RCX, RDX, 8, 0)
+	} else {
+		a.JmpIdx(R13, RDX, 8, 0)
+	}
 }
 
 // layWB lays the write-back routine (wbRoutine), of the registers the
@@ -236,10 +250,7 @@ func (c *Compiler) loaderOf(snap []centry) Label {
 		if c.loadDone < 0 && !c.sharedRoutine(&c.loadDone, rLoadDone) {
 			a := &c.a
 			c.loadDone = a.NewLabel()
-			c.later(func() {
-				a.Bind(c.loadDone)
-				a.JmpReg(RCX)
-			})
+			c.laterK(coldItem{f: ckLoadDone, l: labs(c.loadDone)})
 		}
 		return c.loadDone
 	}
@@ -287,17 +298,28 @@ func (c *Compiler) loadFailRoutine() Label {
 	a := &c.a
 	c.loadFail = a.NewLabel()
 	spill := c.spillRoutine(false)
-	l, fails := c.loadFail, c.t.EntryFails
-	c.later(func() {
-		a.Bind(l)
-		if fails != 0 {
-			a.MovAddr(RAX, uint64(fails))
-			a.IncMem(RAX, 0)
-		}
-		a.MovRR32(RCX, RBX)
-		c.jmpTo(spill)
-	})
+	c.laterK(coldItem{f: ckLoadFail, l: labs(c.loadFail, spill), n: uint64(c.t.EntryFails)})
 	return c.loadFail
+}
+
+// layLoadFail lays loadFailRoutine's routine at k's label 0: the count of
+// entry failures at k.n where it counts, and on to the spill routine at its
+// label 1 with the instruction's word.
+func (c *Compiler) layLoadFail(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	if fails := k.n; fails != 0 {
+		a.MovAddr(RAX, fails)
+		a.IncMem(RAX, 0)
+	}
+	a.MovRR32(RCX, RBX)
+	c.jmpTo(k.lab(1))
+}
+
+// layLoadDone lays the loaders' last jump, at k's label 0.
+func (c *Compiler) layLoadDone(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.a.JmpReg(RCX)
 }
 
 // entryStub is the entry of the instruction at pc in a block whose slots

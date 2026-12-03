@@ -15,6 +15,7 @@ package zone
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -28,12 +29,18 @@ type Zone struct {
 	// it, kept from one Reset to the next so that their pages, once
 	// written, are not faulted in again.
 	chunks []chunk
+	// room is chunks' memory, so that the zone's mappings are noted
+	// without an allocation of the Go heap: each at least twice the size
+	// of all before it, as many as any zone maps.
+	room [48]chunk
 	// cur is the chunk being bumped, and used how much of it is handed
 	// out.
 	cur  int
 	used uintptr
 	// total is the size of every chunk.
 	total uintptr
+	// grows counts the slices Grow grew.
+	grows uint64
 }
 
 // chunk is one mapping.
@@ -42,6 +49,42 @@ type chunk struct{ mem []byte }
 // minChunk is a zone's smallest mapping, and the size of the process's
 // spare chunks (spares).
 const minChunk = 1 << 20
+
+// Grow is s with room for at least n more elements: s itself where it has
+// it, or else s's elements copied to a slice from z at least twice as
+// long, as V8's ZoneVector and assembler buffer grow within their zone --
+// a buffer cut from z that outgrows its room stays z's memory, never
+// becoming the Go heap's. The old slice is z's until z's next Reset. With
+// a nil z, s grows in the Go heap.
+func Grow[T any](z *Zone, s []T, n int) []T {
+	if cap(s)-len(s) >= n {
+		return s
+	}
+	return grow(z, s, n)
+}
+
+// grow is Grow's growing, out of line, which its callers' hot paths --
+// an assembler's every instruction -- do not take.
+//
+//go:noinline
+func grow[T any](z *Zone, s []T, n int) []T {
+	if z == nil {
+		return slices.Grow(s, n)
+	}
+	t := Alloc[T](z, max(2*cap(s), len(s)+n, 16))[:len(s)]
+	copy(t, s)
+	z.grows++
+	return t
+}
+
+// Grows is how many slices Grow grew in z, a count kept from z's making:
+// a hint that what a compile reserves at first is too small, not an error.
+func (z *Zone) Grows() uint64 {
+	if z == nil {
+		return 0
+	}
+	return z.grows
+}
 
 // Alloc is a slice of n elements of T from z, with length 0 and capacity
 // n, its memory not zeroed: z's until z's next Reset or Release. T holds no
@@ -86,6 +129,9 @@ func (z *Zone) bump(size, align uintptr) unsafe.Pointer {
 	}
 	if mem == nil {
 		mem = mapMem(int(n))
+	}
+	if z.chunks == nil {
+		z.chunks = z.room[:0]
 	}
 	z.chunks = append(z.chunks, chunk{mem})
 	z.total += uintptr(len(mem))
@@ -149,18 +195,34 @@ func hasPointers(t reflect.Type) bool {
 // The process's spare chunks: mappings of minChunk whose pages are in
 // memory already, which a zone takes before it maps one anew, so that a
 // compile writes no page the first time. They come from a zone that let
-// go of its chunk, or from a mapping a goroutine of the pool's own made
-// and wrote (Prefill), off the compile's path. At most maxSpares are
-// kept, maxSpares * minChunk bytes; a chunk let go of past that is
-// unmapped, and a flush that finds none taken since its last unmaps them
-// all (DropIdleSpares).
-var spares struct {
+// go of its chunk, or from a mapping the pool's goroutine made and wrote
+// (Prefill), off the compile's path. At most maxSpares are kept,
+// maxSpares * minChunk bytes; a chunk let go of past that is unmapped, and
+// a flush that finds none taken since its last unmaps them all
+// (DropIdleSpares). Their list is an array of the pool's own, and its
+// goroutine one started once and woken for each fill, so that taking a
+// spare, and filling the pool again, allocates nothing of the Go heap: a
+// goroutine started for each fill had been one in a compile that took a
+// spare.
+var spares sparesT
+
+// sparesT is the type of spares.
+type sparesT struct {
 	mu      sync.Mutex
 	free    [][]byte
+	room    [maxSpares][]byte
 	filling bool
 	// taken counts the spares taken, and looked is what it was at the
 	// last DropIdleSpares.
 	taken, looked uint64
+}
+
+// add puts mem on spares' list, of its array, which has room for it.
+func (s *sparesT) add(mem []byte) {
+	if s.free == nil {
+		s.free = s.room[:0]
+	}
+	s.free = append(s.free, mem)
 }
 
 // maxSpares is how many spare chunks the process keeps.
@@ -192,7 +254,7 @@ func giveSpare(mem []byte) bool {
 	if len(spares.free) >= maxSpares {
 		return false
 	}
-	spares.free = append(spares.free, mem)
+	spares.add(mem)
 	return true
 }
 
@@ -211,7 +273,24 @@ func Prefill() {
 	}
 	spares.filling = true
 	spares.mu.Unlock()
-	go func() {
+	fillStart.Do(func() { go fill() })
+	select {
+	case fillWake <- struct{}{}:
+	default:
+	}
+}
+
+// fillStart starts the pool's goroutine (fill), which fillWake wakes for
+// each fill: at most one is asked for at a time (spares' filling).
+var (
+	fillStart sync.Once
+	fillWake  = make(chan struct{}, 1)
+)
+
+// fill is the pool's goroutine: at each wake, spare chunks mapped and
+// each of their pages written until the pool is full.
+func fill() {
+	for range fillWake {
 		for {
 			mem := mapMem(minChunk)
 			for i := 0; i < len(mem); i += 4096 {
@@ -222,19 +301,19 @@ func Prefill() {
 				spares.filling = false
 				spares.mu.Unlock()
 				unmapMem(mem)
-				return
+				break
 			}
-			spares.free = append(spares.free, mem)
+			spares.add(mem)
 			full := len(spares.free) >= maxSpares
 			if full {
 				spares.filling = false
 			}
 			spares.mu.Unlock()
 			if full {
-				return
+				break
 			}
 		}
-	}()
+	}
 }
 
 // DropIdleSpares unmaps the spare chunks where none was taken since the
@@ -242,15 +321,18 @@ func Prefill() {
 // once and went quiet keeps none of them.
 func DropIdleSpares() {
 	spares.mu.Lock()
-	var drop [][]byte
+	var drop [maxSpares][]byte
 	if spares.taken == spares.looked {
-		drop = spares.free
-		spares.free = nil
+		copy(drop[:], spares.free)
+		clear(spares.room[:])
+		spares.free = spares.room[:0]
 	}
 	spares.looked = spares.taken
 	spares.mu.Unlock()
 	for _, mem := range drop {
-		unmapMem(mem)
+		if mem != nil {
+			unmapMem(mem)
+		}
 	}
 }
 
@@ -260,3 +342,8 @@ func Spares() int {
 	defer spares.mu.Unlock()
 	return len(spares.free)
 }
+
+// Mapped reports whether a zone's memory is mappings of the system's,
+// outside the Go heap; false where the platform has none here, and a
+// zone's memory is the Go heap's.
+func Mapped() bool { return mapped }

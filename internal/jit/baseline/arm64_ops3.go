@@ -283,69 +283,8 @@ func (c *Compiler) megaRoutine() Label {
 		return c.mega
 	}
 	a := &c.a
-	l := c.l
 	c.mega = a.NewLabel()
-	c.later(func() {
-		fail, found, nocell, p1, have, noShared, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		esz := l.SharedSize
-		a.Bind(c.mega)
-		a.Load(x4, x3, l.ObjShape)
-		a.Cbz(x4, fail, true)
-		c.sharedPair(0, 0, esz, l.RealmShared, noShared)
-		for k := int32(0); k < 2; k++ {
-			next := a.NewLabel()
-			c.cmpMem(x4, x5, k*esz+l.SharedShape)
-			a.BCond(NE, next)
-			a.LoadU32(x1, x5, k*esz+l.SharedKey)
-			a.Cmp(x1, x2, false)
-			a.BCond(NE, next)
-			if k != 0 {
-				a.AddImm(x5, x5, int64(esz), true)
-			}
-			a.B(found)
-			a.Bind(next)
-		}
-		a.Bind(noShared)
-		// None for the shape and the key: the object's own plain data
-		// property, of an ordinary object.
-		a.Load(x4, x3, l.ObjShape)
-		a.LoadU8(x5, x3, l.ObjClass)
-		a.CmpImm(x5, int64(l.ClassObject), false)
-		a.BCond(NE, fail)
-		a.Load(x6, x4, l.ShapeIndex)
-		a.Cbnz(x6, indexed, true)
-		c.ownScan(x4, false, fail, fail)
-		a.Bind(indexed)
-		a.Load(x4, x4, l.ShapeIndex)
-		c.indexFind(x4, false, fail, fail)
-		a.Bind(fail)
-		a.Br(x0)
-		a.Bind(found)
-		a.Load(x1, x5, l.SharedCell)
-		a.Cbz(x1, nocell, true)
-		a.LoadU8(x6, x1, l.CellValid)
-		a.Cbz(x6, fail, false)
-		a.Load(x3, x5, l.SharedP2)
-		a.Cbz(x3, fail, true)
-		a.B(have)
-		a.Bind(nocell)
-		a.Load(x1, x5, l.SharedP1)
-		a.Cbz(x1, have, true)
-		c.shapeCmp(x4, x1, x5, l.SharedS1)
-		a.BCond(NE, fail)
-		a.Load(x4, x5, l.SharedP2)
-		a.Cbz(x4, p1, true)
-		c.shapeCmp(x2, x4, x5, l.SharedS2)
-		a.BCond(NE, fail)
-		a.MovRR(x3, x4)
-		a.B(have)
-		a.Bind(p1)
-		a.MovRR(x3, x1)
-		a.Bind(have)
-		a.LoadS32(x4, x5, l.SharedIdx)
-		c.valp(x4, x3, x4)
-		a.Br(lnk)
-	})
+	c.laterK(coldItem{f: ckMegaRoutine})
 	return c.mega
 }
 
@@ -364,94 +303,8 @@ func (c *Compiler) megaWriteRoutine() Label {
 		return c.megaW
 	}
 	a := &c.a
-	l := c.l
 	c.megaW = a.NewLabel()
-	c.later(func() {
-		fail, deep, indexed, out := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		add := c.setAddLabel()
-		a.Bind(c.megaW)
-		// The slot's address is made in x9, x0 the miss's way until it is
-		// found.
-		a.Load(x4, x3, l.ObjShape)
-		// An object with no layout -- no property and no prototype, as
-		// Object.create(null) makes one -- is the handler's.
-		a.Cbz(x4, fail, true)
-		// A layout RegExp's fast paths trust (pristine) is Go's to write.
-		a.LoadU8(x6, x4, l.ShapePristine)
-		a.Cbnz(x6, fail, false)
-		a.LoadU8(x5, x3, l.ObjClass)
-		a.CmpImm(x5, int64(l.ClassObject), false)
-		a.BCond(NE, fail)
-		a.Load(x6, x4, l.ShapeIndex)
-		a.Cbnz(x6, indexed, true)
-		cont := a.NewLabel()
-		a.Store(ctx, l.CtxScratch+80, lnk)
-		c.link(cont)
-		c.ownScan(x9, true, deep, fail)
-		a.Bind(indexed)
-		a.Store(ctx, l.CtxScratch+80, lnk)
-		c.link(cont)
-		a.Load(x4, x4, l.ShapeIndex)
-		c.indexFind(x9, true, deep, fail)
-		a.Bind(cont)
-		a.Load(lnk, ctx, l.CtxScratch+80)
-		a.Bind(out)
-		a.MovRR(x0, x9)
-		a.Br(lnk)
-		a.Bind(fail)
-		a.Br(x0)
-		// An addition the realm's cache holds, to an object extensible and
-		// of its prototype in its layout: its set's entries, by the shape
-		// and the key; its chain the entry's, each prototype the one it
-		// names, of its shape, none past the last; made by the set
-		// routine's addition with the entry's next shape in x4.
-		dsz := l.DeepSize
-		dfound, chain, chainEnd := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(deep)
-		a.Load(lnk, ctx, l.CtxScratch+80)
-		a.LoadU16(x8, x3, l.ObjFlags)
-		a.AndImm(x8, x8, uint64(l.FlagExtensible|l.FlagPolyProto), false)
-		a.CmpImm(x8, int64(l.FlagExtensible), false)
-		a.BCond(NE, fail)
-		a.Load(x4, x3, l.ObjShape)
-		c.sharedPair(uint8(l.DeepWaysLog), uint8(l.DeepWaysLog), dsz, l.RealmDeep, fail)
-		for k := int32(0); k < 1<<l.DeepWaysLog; k++ {
-			next := a.NewLabel()
-			a.LoadU32(x8, x5, k*dsz+l.DeepKey)
-			a.Cmp(x8, x2, false)
-			a.BCond(NE, next)
-			c.cmpMem(x4, x5, k*dsz+l.DeepFrom)
-			a.BCond(NE, next)
-			if k != 0 {
-				a.AddImm(x5, x5, int64(k*dsz), true)
-			}
-			a.B(dfound)
-			a.Bind(next)
-		}
-		a.B(fail)
-		a.Bind(dfound)
-		a.Load(x8, x4, l.ShapeProto)
-		a.LoadS32(x1, x5, l.DeepN)
-		a.AddImm(x4, x5, int64(l.DeepUp), true)
-		a.Bind(chain)
-		a.Cbz(x1, chainEnd, true)
-		c.cmpMem(x8, x4, 0)
-		a.BCond(NE, fail)
-		c.shapeCmp(x2, x8, x4, l.DeepShapes-l.DeepUp)
-		a.BCond(NE, fail)
-		a.LoadU16(x2, x8, l.ObjFlags)
-		a.TstImm(x2, uint64(l.FlagPolyProto), false)
-		a.BCond(NE, fail)
-		a.Load(x8, x8, l.ObjShape)
-		a.Load(x8, x8, l.ShapeProto)
-		a.AddImm(x4, x4, 8, true)
-		a.SubsImm(x1, x1, 1, true)
-		a.B(chain)
-		a.Bind(chainEnd)
-		a.Cbnz(x8, fail, true)
-		a.Load(x4, x5, l.DeepNext)
-		a.B(add)
-	})
+	c.laterK(coldItem{f: ckMegaWriteRoutine})
 	return c.megaW
 }
 
@@ -469,44 +322,8 @@ func (c *Compiler) protoRoutine() Label {
 		return c.proto
 	}
 	a := &c.a
-	l := c.l
 	c.proto = a.NewLabel()
-	c.later(func() {
-		noCell, p1Holder, poly, none, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		entry := a.NewLabel()
-		a.Bind(c.proto)
-		a.Bind(entry)
-		c.shapeCmp(x4, x3, x1, l.CacheShape)
-		a.BCond(NE, poly)
-		a.LoadU8(x4, x1, l.CacheGetter)
-		a.Cbnz(x4, none, false)
-		a.Load(x4, x1, l.CacheCell)
-		a.Cbz(x4, noCell, true)
-		a.LoadU8(x4, x4, l.CellValid)
-		a.Cbz(x4, none, false)
-		a.Load(x3, x1, l.CacheP2)
-		a.Br(lnk)
-		a.Bind(noCell)
-		a.Load(x4, x1, l.CacheP1)
-		a.Cbz(x4, done, true)
-		c.shapeCmp(x5, x4, x1, l.CacheS1)
-		a.BCond(NE, none)
-		a.Load(x5, x1, l.CacheP2)
-		a.Cbz(x5, p1Holder, true)
-		c.shapeCmp(x2, x5, x1, l.CacheS2)
-		a.BCond(NE, none)
-		a.MovRR(x3, x5)
-		a.Br(lnk)
-		a.Bind(p1Holder)
-		a.MovRR(x3, x4)
-		a.Br(lnk)
-		a.Bind(poly)
-		c.polyEntry(none, done, entry)
-		a.Bind(none)
-		a.Br(x0)
-		a.Bind(done)
-		a.Br(lnk)
-	})
+	c.laterK(coldItem{f: ckProtoRoutine})
 	return c.proto
 }
 
@@ -648,65 +465,264 @@ func (c *Compiler) primRoutine() Label {
 		return c.prim
 	}
 	a := &c.a
-	l := c.l
 	c.prim = a.NewLabel()
-	c.later(func() {
-		num, have, fail := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.prim)
-		a.Store(ctx, l.CtxScratch+104, x0)
-		a.Store(ctx, l.CtxScratch+112, lnk)
-		a.Load(x3, ctx, l.CtxRT)
-		a.Load(x3, x3, l.RtRealm)
-		a.Cmp(x5, tag, true)
-		a.BCond(LO, num)
-		c.isString(x5, fail)
-		a.Load(x4, ctx, l.CtxProtoStr)
-		a.B(have)
-		a.Bind(num)
-		a.Load(x4, ctx, l.CtxProtoNum)
-		a.Bind(have)
-		a.LoadIdx(x4, x3, x4, false)
-		a.Cbz(x4, fail, true)
-		// Its entry, primProps[key&63], of this prototype and its shape.
-		a.AndImm(x1, x2, 63, false)
-		a.MovImm(x5, uint64(l.PrimSize))
-		a.Mul(x1, x1, x5)
-		a.Load(x6, ctx, l.CtxPrimProps)
-		a.Op(a64.Add, x1, x1, x6, true)
-		a.Op(a64.Add, x1, x1, x3, true)
-		a.LoadU32(x5, x1, l.PrimKey)
-		a.Cmp(x5, x2, false)
-		a.BCond(NE, fail)
-		c.cmpMem(x4, x1, l.PrimProto)
-		a.BCond(NE, fail)
-		c.shapeCmp(x5, x4, x1, l.PrimShape)
-		a.BCond(NE, fail)
-		a.LoadS32(x5, x1, l.PrimIdx)
-		c.valp(x5, x4, x5)
-		a.Store(ctx, l.CtxScratch+88, x5)
-		// The receiver, R[B], to A+1.
-		a.Load(x2, ctx, l.CtxScratch+104)
-		a.ShiftImm(a64.Lsr, x1, x2, 32, true)
-		a.MovRR32(x2, x2)
-		a.Op(a64.Add, x1, rgs, x1, true)
-		a.Load(x5, x1, 0)
-		a.Load(x4, x1, 8)
-		a.Op(a64.Add, x0, rgs, x2, true)
-		a.AddImm(x0, x0, 16, true)
-		c.storeAt()
-		// The method to A.
-		a.Load(x1, ctx, l.CtxScratch+88)
-		a.Load(x5, x1, 0)
-		a.Load(x4, x1, 8)
-		a.Load(x2, ctx, l.CtxScratch+104)
-		a.MovRR32(x2, x2)
-		a.Op(a64.Add, x0, rgs, x2, true)
-		c.storeAt()
-		a.Load(lnk, ctx, l.CtxScratch+112)
-		a.Br(lnk)
-		a.Bind(fail)
-		a.Load(x6, ctx, l.CtxScratch+96)
-		a.Br(x6)
-	})
+	c.laterK(coldItem{f: ckPrimRoutine})
 	return c.prim
+}
+
+// layMegaRoutine lays megaRoutine's routine.
+func (c *Compiler) layMegaRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, found, nocell, p1, have, noShared, indexed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	esz := l.SharedSize
+	a.Bind(c.mega)
+	a.Load(x4, x3, l.ObjShape)
+	a.Cbz(x4, fail, true)
+	c.sharedPair(0, 0, esz, l.RealmShared, noShared)
+	for k := int32(0); k < 2; k++ {
+		next := a.NewLabel()
+		c.cmpMem(x4, x5, k*esz+l.SharedShape)
+		a.BCond(NE, next)
+		a.LoadU32(x1, x5, k*esz+l.SharedKey)
+		a.Cmp(x1, x2, false)
+		a.BCond(NE, next)
+		if k != 0 {
+			a.AddImm(x5, x5, int64(esz), true)
+		}
+		a.B(found)
+		a.Bind(next)
+	}
+	a.Bind(noShared)
+	// None for the shape and the key: the object's own plain data
+	// property, of an ordinary object.
+	a.Load(x4, x3, l.ObjShape)
+	a.LoadU8(x5, x3, l.ObjClass)
+	a.CmpImm(x5, int64(l.ClassObject), false)
+	a.BCond(NE, fail)
+	a.Load(x6, x4, l.ShapeIndex)
+	a.Cbnz(x6, indexed, true)
+	c.ownScan(x4, false, fail, fail)
+	a.Bind(indexed)
+	a.Load(x4, x4, l.ShapeIndex)
+	c.indexFind(x4, false, fail, fail)
+	a.Bind(fail)
+	a.Br(x0)
+	a.Bind(found)
+	a.Load(x1, x5, l.SharedCell)
+	a.Cbz(x1, nocell, true)
+	a.LoadU8(x6, x1, l.CellValid)
+	a.Cbz(x6, fail, false)
+	a.Load(x3, x5, l.SharedP2)
+	a.Cbz(x3, fail, true)
+	a.B(have)
+	a.Bind(nocell)
+	a.Load(x1, x5, l.SharedP1)
+	a.Cbz(x1, have, true)
+	c.shapeCmp(x4, x1, x5, l.SharedS1)
+	a.BCond(NE, fail)
+	a.Load(x4, x5, l.SharedP2)
+	a.Cbz(x4, p1, true)
+	c.shapeCmp(x2, x4, x5, l.SharedS2)
+	a.BCond(NE, fail)
+	a.MovRR(x3, x4)
+	a.B(have)
+	a.Bind(p1)
+	a.MovRR(x3, x1)
+	a.Bind(have)
+	a.LoadS32(x4, x5, l.SharedIdx)
+	c.valp(x4, x3, x4)
+	a.Br(lnk)
+}
+
+// layMegaWriteRoutine lays megaWriteRoutine's routine.
+func (c *Compiler) layMegaWriteRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, deep, indexed, out := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	add := c.setAddLabel()
+	a.Bind(c.megaW)
+	// The slot's address is made in x9, x0 the miss's way until it is
+	// found.
+	a.Load(x4, x3, l.ObjShape)
+	// An object with no layout -- no property and no prototype, as
+	// Object.create(null) makes one -- is the handler's.
+	a.Cbz(x4, fail, true)
+	// A layout RegExp's fast paths trust (pristine) is Go's to write.
+	a.LoadU8(x6, x4, l.ShapePristine)
+	a.Cbnz(x6, fail, false)
+	a.LoadU8(x5, x3, l.ObjClass)
+	a.CmpImm(x5, int64(l.ClassObject), false)
+	a.BCond(NE, fail)
+	a.Load(x6, x4, l.ShapeIndex)
+	a.Cbnz(x6, indexed, true)
+	cont := a.NewLabel()
+	a.Store(ctx, l.CtxScratch+80, lnk)
+	c.link(cont)
+	c.ownScan(x9, true, deep, fail)
+	a.Bind(indexed)
+	a.Store(ctx, l.CtxScratch+80, lnk)
+	c.link(cont)
+	a.Load(x4, x4, l.ShapeIndex)
+	c.indexFind(x9, true, deep, fail)
+	a.Bind(cont)
+	a.Load(lnk, ctx, l.CtxScratch+80)
+	a.Bind(out)
+	a.MovRR(x0, x9)
+	a.Br(lnk)
+	a.Bind(fail)
+	a.Br(x0)
+	// An addition the realm's cache holds, to an object extensible and
+	// of its prototype in its layout: its set's entries, by the shape
+	// and the key; its chain the entry's, each prototype the one it
+	// names, of its shape, none past the last; made by the set
+	// routine's addition with the entry's next shape in x4.
+	dsz := l.DeepSize
+	dfound, chain, chainEnd := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(deep)
+	a.Load(lnk, ctx, l.CtxScratch+80)
+	a.LoadU16(x8, x3, l.ObjFlags)
+	a.AndImm(x8, x8, uint64(l.FlagExtensible|l.FlagPolyProto), false)
+	a.CmpImm(x8, int64(l.FlagExtensible), false)
+	a.BCond(NE, fail)
+	a.Load(x4, x3, l.ObjShape)
+	c.sharedPair(uint8(l.DeepWaysLog), uint8(l.DeepWaysLog), dsz, l.RealmDeep, fail)
+	for k := int32(0); k < 1<<l.DeepWaysLog; k++ {
+		next := a.NewLabel()
+		a.LoadU32(x8, x5, k*dsz+l.DeepKey)
+		a.Cmp(x8, x2, false)
+		a.BCond(NE, next)
+		c.cmpMem(x4, x5, k*dsz+l.DeepFrom)
+		a.BCond(NE, next)
+		if k != 0 {
+			a.AddImm(x5, x5, int64(k*dsz), true)
+		}
+		a.B(dfound)
+		a.Bind(next)
+	}
+	a.B(fail)
+	a.Bind(dfound)
+	a.Load(x8, x4, l.ShapeProto)
+	a.LoadS32(x1, x5, l.DeepN)
+	a.AddImm(x4, x5, int64(l.DeepUp), true)
+	a.Bind(chain)
+	a.Cbz(x1, chainEnd, true)
+	c.cmpMem(x8, x4, 0)
+	a.BCond(NE, fail)
+	c.shapeCmp(x2, x8, x4, l.DeepShapes-l.DeepUp)
+	a.BCond(NE, fail)
+	a.LoadU16(x2, x8, l.ObjFlags)
+	a.TstImm(x2, uint64(l.FlagPolyProto), false)
+	a.BCond(NE, fail)
+	a.Load(x8, x8, l.ObjShape)
+	a.Load(x8, x8, l.ShapeProto)
+	a.AddImm(x4, x4, 8, true)
+	a.SubsImm(x1, x1, 1, true)
+	a.B(chain)
+	a.Bind(chainEnd)
+	a.Cbnz(x8, fail, true)
+	a.Load(x4, x5, l.DeepNext)
+	a.B(add)
+}
+
+// layProtoRoutine lays protoRoutine's routine.
+func (c *Compiler) layProtoRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	noCell, p1Holder, poly, none, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	entry := a.NewLabel()
+	a.Bind(c.proto)
+	a.Bind(entry)
+	c.shapeCmp(x4, x3, x1, l.CacheShape)
+	a.BCond(NE, poly)
+	a.LoadU8(x4, x1, l.CacheGetter)
+	a.Cbnz(x4, none, false)
+	a.Load(x4, x1, l.CacheCell)
+	a.Cbz(x4, noCell, true)
+	a.LoadU8(x4, x4, l.CellValid)
+	a.Cbz(x4, none, false)
+	a.Load(x3, x1, l.CacheP2)
+	a.Br(lnk)
+	a.Bind(noCell)
+	a.Load(x4, x1, l.CacheP1)
+	a.Cbz(x4, done, true)
+	c.shapeCmp(x5, x4, x1, l.CacheS1)
+	a.BCond(NE, none)
+	a.Load(x5, x1, l.CacheP2)
+	a.Cbz(x5, p1Holder, true)
+	c.shapeCmp(x2, x5, x1, l.CacheS2)
+	a.BCond(NE, none)
+	a.MovRR(x3, x5)
+	a.Br(lnk)
+	a.Bind(p1Holder)
+	a.MovRR(x3, x4)
+	a.Br(lnk)
+	a.Bind(poly)
+	c.polyEntry(none, done, entry)
+	a.Bind(none)
+	a.Br(x0)
+	a.Bind(done)
+	a.Br(lnk)
+}
+
+// layPrimRoutine lays primRoutine's routine.
+func (c *Compiler) layPrimRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	num, have, fail := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.prim)
+	a.Store(ctx, l.CtxScratch+104, x0)
+	a.Store(ctx, l.CtxScratch+112, lnk)
+	a.Load(x3, ctx, l.CtxRT)
+	a.Load(x3, x3, l.RtRealm)
+	a.Cmp(x5, tag, true)
+	a.BCond(LO, num)
+	c.isString(x5, fail)
+	a.Load(x4, ctx, l.CtxProtoStr)
+	a.B(have)
+	a.Bind(num)
+	a.Load(x4, ctx, l.CtxProtoNum)
+	a.Bind(have)
+	a.LoadIdx(x4, x3, x4, false)
+	a.Cbz(x4, fail, true)
+	// Its entry, primProps[key&63], of this prototype and its shape.
+	a.AndImm(x1, x2, 63, false)
+	a.MovImm(x5, uint64(l.PrimSize))
+	a.Mul(x1, x1, x5)
+	a.Load(x6, ctx, l.CtxPrimProps)
+	a.Op(a64.Add, x1, x1, x6, true)
+	a.Op(a64.Add, x1, x1, x3, true)
+	a.LoadU32(x5, x1, l.PrimKey)
+	a.Cmp(x5, x2, false)
+	a.BCond(NE, fail)
+	c.cmpMem(x4, x1, l.PrimProto)
+	a.BCond(NE, fail)
+	c.shapeCmp(x5, x4, x1, l.PrimShape)
+	a.BCond(NE, fail)
+	a.LoadS32(x5, x1, l.PrimIdx)
+	c.valp(x5, x4, x5)
+	a.Store(ctx, l.CtxScratch+88, x5)
+	// The receiver, R[B], to A+1.
+	a.Load(x2, ctx, l.CtxScratch+104)
+	a.ShiftImm(a64.Lsr, x1, x2, 32, true)
+	a.MovRR32(x2, x2)
+	a.Op(a64.Add, x1, rgs, x1, true)
+	a.Load(x5, x1, 0)
+	a.Load(x4, x1, 8)
+	a.Op(a64.Add, x0, rgs, x2, true)
+	a.AddImm(x0, x0, 16, true)
+	c.storeAt()
+	// The method to A.
+	a.Load(x1, ctx, l.CtxScratch+88)
+	a.Load(x5, x1, 0)
+	a.Load(x4, x1, 8)
+	a.Load(x2, ctx, l.CtxScratch+104)
+	a.MovRR32(x2, x2)
+	a.Op(a64.Add, x0, rgs, x2, true)
+	c.storeAt()
+	a.Load(lnk, ctx, l.CtxScratch+112)
+	a.Br(lnk)
+	a.Bind(fail)
+	a.Load(x6, ctx, l.CtxScratch+96)
+	a.Br(x6)
 }

@@ -11,10 +11,11 @@ import (
 // TestBaselineForInStep runs for-in loops over an array and an object in
 // baseline code: iter_next after its for_in_start is its handler's from
 // the compile, not the array template's miss at every turn, and each
-// answer is the interpreter's.
+// answer is the interpreter's. Its runtimes run without the stress mode
+// (QJS_BLSTRESS), whose misses into the handlers are counted as any.
 func TestBaselineForInStep(t *testing.T) {
 	baselineTierForTest(t)
-	setTestSwitch(t, func(c *testConfig) { c.jit.blCount = true })
+	setTestSwitch(t, func(c *testConfig) { c.jit.blCount, c.jit.blStress = true, -1 })
 	src := `function f(o) { var s = 0, k; for (k in o) s += o[k] + k.length; return s }
 	var a = [], o = {}; for (var i = 0; i < 50; i++) { a.push(i); o["p" + i] = i }
 	var t = 0; for (var j = 0; j < 400; j++) t += f(j & 1 ? a : o); String(t)`

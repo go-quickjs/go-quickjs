@@ -35,12 +35,15 @@ func (c *Compiler) megaProp(pc int, w bytecode.RInstr, C int) bool {
 // ran may have written there through a binding it captured.
 func (c *Compiler) goPropMiss(pc int, w bytecode.RInstr) Label {
 	l := c.a.NewLabel()
-	snap := c.snapshot()
-	c.later(func() {
-		c.a.Bind(l)
-		c.count(c.t.Misses, w.Op())
-		c.writeBack(snap)
-		c.goProp(pc, w)
-	})
+	c.laterK(coldItem{f: ckGoPropMiss, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()})
 	return l
+}
+
+// layGoPropMiss is goPropMiss's way: k.s's slots written back, and Go's
+// slow path of k.w at k.pc.
+func (c *Compiler) layGoPropMiss(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.count(c.t.Misses, k.w.Op())
+	c.writeBack(c.snapOf(k.s))
+	c.goProp(int(k.pc), k.w)
 }

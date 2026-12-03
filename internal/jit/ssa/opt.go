@@ -954,9 +954,12 @@ func sinkLoopBoxes(f *Func, ints bool) {
 			}
 			clear(in)
 			in[h.ID] = true
+			// The worklist, a block's predecessors pushed at its first
+			// visit, may hold more than the blocks: grown in the workspace
+			// (appendBlock), not copied out of it.
 			for i, p := range h.Preds {
 				if h.Backedge[i] {
-					work = append(work, p)
+					work = f.appendBlock(work, p)
 				}
 			}
 			for len(work) != 0 {
@@ -964,7 +967,9 @@ func sinkLoopBoxes(f *Func, ints bool) {
 				work = work[:len(work)-1]
 				if !in[x.ID] {
 					in[x.ID] = true
-					work = append(work, x.Preds...)
+					for _, p := range x.Preds {
+						work = f.appendBlock(work, p)
+					}
 				}
 			}
 			for _, b := range f.Blocks {

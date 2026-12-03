@@ -2,23 +2,29 @@
 
 package zone
 
-import "golang.org/x/sys/unix"
+import (
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
 
 // mapMem maps n bytes, readable and writable, at least, rounded up to
-// pages.
+// pages. By the mapping's address (MmapPtr), not unix.Mmap, which notes
+// each mapping in a map of the Go heap: a compile that maps a chunk
+// allocates nothing there.
 func mapMem(n int) []byte {
 	page := unix.Getpagesize()
 	n = (n + page - 1) &^ (page - 1)
-	mem, err := unix.Mmap(-1, 0, n, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	p, err := unix.MmapPtr(-1, 0, nil, uintptr(n), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
 	if err != nil {
 		panic("zone: " + err.Error())
 	}
-	return mem
+	return unsafe.Slice((*byte)(p), n)
 }
 
 // unmapMem gives back mapMem's mem.
 func unmapMem(mem []byte) {
-	if err := unix.Munmap(mem); err != nil {
+	if err := unix.MunmapPtr(unsafe.Pointer(unsafe.SliceData(mem)), uintptr(len(mem))); err != nil {
 		panic("zone: " + err.Error())
 	}
 }

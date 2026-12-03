@@ -2,6 +2,8 @@
 
 package baseline
 
+import "github.com/go-quickjs/go-quickjs/internal/jit/zone"
+
 // The register cache: the frame slots a block holds in registers, each a
 // number's word in a float register. A slot held is known to be a number;
 // a dirty one's register holds a value the frame does not have yet;
@@ -80,7 +82,7 @@ func (c *Compiler) snapshot() []centry { return c.keep(c.cache.e[:c.cache.n]) }
 // compile reuses.
 func (c *Compiler) keep(s []centry) []centry {
 	i := len(c.pool)
-	c.pool = append(c.pool, s...)
+	c.pool = append(zone.Grow(&c.z, c.pool, len(s)), s...)
 	return c.pool[i:len(c.pool):len(c.pool)]
 }
 

@@ -144,7 +144,13 @@ type JITBaselineStats struct {
 	BgTime time.Duration
 	// Dues counts the templates' budget checks, BgCompiles the compiles
 	// made in the background.
-	Dues, BgCompiles    int
+	Dues, BgCompiles int
+	// ZoneGrows counts the buffers the compiles grew within their zones
+	// past what they reserved: a sign the reservation is too small, which
+	// costs a copy, not memory of the Go heap; Outgrown the compiles whose
+	// assembler's buffer outgrew the room made for its next piece and was
+	// made again in the Go heap, which none should be.
+	ZoneGrows, Outgrown int
 	Misses, HandlerRuns [256]uint64
 	// EntryFails counts the entries whose loads found a slot their block
 	// holds no number, the instruction run by its handler.
@@ -162,7 +168,7 @@ func (r *Runtime) JITBaselineStats() JITBaselineStats {
 	}
 	s := r.jit
 	return JITBaselineStats{Compiles: s.blCompiles, Insns: s.blInsns, Stencils: s.blStencilInsns, Bytes: s.blBytes,
-		Time: s.blTime, BgTime: s.blBgTime, Dues: s.blDues, BgCompiles: s.blBgCompiles, Misses: s.blMisses, HandlerRuns: s.blRuns, EntryFails: s.blEntryFails, Phases: s.blPhases}
+		Time: s.blTime, BgTime: s.blBgTime, Dues: s.blDues, BgCompiles: s.blBgCompiles, ZoneGrows: s.blZoneGrows, Outgrown: s.blOutgrown, Misses: s.blMisses, HandlerRuns: s.blRuns, EntryFails: s.blEntryFails, Phases: s.blPhases}
 }
 
 // jitBLFirstRun is the baseline tier's hook at a template's first run

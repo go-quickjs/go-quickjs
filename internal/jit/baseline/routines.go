@@ -4,7 +4,7 @@ package baseline
 
 import (
 	"fmt"
-	"slices"
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
 
 // The routines: the code every compile's templates share -- the
@@ -65,7 +65,20 @@ type Routines struct {
 // BuildRoutines lays every routine of l's layout, which a process places
 // once and gives every compile by their addresses (Layout's Routines). l's
 // Routines are not read.
-func BuildRoutines(l *Layout) (r *Routines, err error) {
+func BuildRoutines(l *Layout) (r *Routines, err error) { return buildRoutines(l, nil) }
+
+// RoutinesRoom is the largest piece BuildRoutines makes of l's routines --
+// a routine, a stub, a descriptor -- which must be within PieceRoom: a
+// test's (Room).
+func RoutinesRoom(l *Layout) (Room, error) {
+	var room Room
+	_, err := buildRoutines(l, &room)
+	return room, err
+}
+
+// buildRoutines is BuildRoutines, its pieces measured into room where it
+// is not nil.
+func buildRoutines(l *Layout, room *Room) (r *Routines, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			r, err = nil, errorf("routines: %v", p)
@@ -73,8 +86,12 @@ func BuildRoutines(l *Layout) (r *Routines, err error) {
 	}()
 	c := new(Compiler)
 	c.blob = true
-	c.l, c.t = l, &Template{}
+	c.l, c.t = l, &Template{Room: room}
 	c.reset(0)
+	if room != nil {
+		c.at.Bytes = c.a.Len()
+		c.at.Labels, c.at.Fixups = c.a.Counts()
+	}
 	a := &c.a
 	// Every register of the cache, which the barrier keeps and the
 	// write-back writes, whatever the code that reaches them holds.
@@ -110,13 +127,20 @@ func BuildRoutines(l *Layout) (r *Routines, err error) {
 	for i, x := range cacheRegs {
 		labels[rLearn+i] = c.learnRoutine(x)
 	}
+	c.ensure()
 	c.layCold()
 	c.layDescs()
 	for _, s := range c.stubs {
+		c.ensure()
 		c.layStub(s)
 	}
+	c.ensure()
 	c.layWB()
+	c.ensure()
 	c.layBarrier()
+	if room != nil {
+		c.measure()
+	}
 	c.archFinish()
 	code, err := c.archCode()
 	if err != nil {
@@ -145,11 +169,11 @@ func (c *Compiler) routine(id int) Label {
 	}
 	l := c.a.NewLabel()
 	c.rlab[id], c.rword[id] = l, c.a.NewLabel()
-	c.rused = append(c.rused, uint8(id))
+	c.rused = append(zone.Grow(&c.z, c.rused, 1), uint8(id))
 	if n := int(l) + 1; len(c.rof) < n {
 		// Grown at once, the labels since the last routine's none's.
 		m := len(c.rof)
-		c.rof = slices.Grow(c.rof, n-m)[:n]
+		c.rof = zone.Grow(&c.z, c.rof, n-m)[:n]
 		clear(c.rof[m:])
 	}
 	c.rof[l] = uint8(id) + 1

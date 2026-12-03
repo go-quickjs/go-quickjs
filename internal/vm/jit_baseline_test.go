@@ -256,13 +256,11 @@ func TestBaselineMicroSuiteBudget(t *testing.T) {
 	baselineMicroSuiteWith(t, func(*Runtime) {})
 }
 
-// baselineMicroSuiteWith is TestBaselineMicroSuite, each baseline
-// runtime given setup's before it runs, where setup is not nil: then the
-// runtime's tiers are the test's switches', not baselineForTest's.
-func baselineMicroSuiteWith(t *testing.T, setup func(*Runtime)) {
-	if !blArch() {
-		t.Skip("no baseline code on this architecture")
-	}
+// microSuiteSrc is a script of the micro suite's tests, QuickJS's and ours
+// (internal/v8bench), that runs each with 24 and joins their answers, and
+// the tests' names.
+func microSuiteSrc(t testing.TB) (string, []string) {
+	t.Helper()
 	var defs string
 	for _, f := range []string{"../v8bench/microbench.js", "../v8bench/microbench_extra.js"} {
 		b, err := os.ReadFile(f)
@@ -284,6 +282,17 @@ func baselineMicroSuiteWith(t *testing.T, setup func(*Runtime)) {
 		"\nvar out = []; var names = " + string(quoted) + ";\n" +
 		`for (var i = 0; i < names.length; i++) { global_res = undefined; try { out.push(String(globalThis[names[i]](24)) + " " + String(global_res)) } catch (e) { out.push(String(e)) } }
 		out.join("\u0001")`
+	return src, names
+}
+
+// baselineMicroSuiteWith is TestBaselineMicroSuite, each baseline
+// runtime given setup's before it runs, where setup is not nil: then the
+// runtime's tiers are the test's switches', not baselineForTest's.
+func baselineMicroSuiteWith(t *testing.T, setup func(*Runtime)) {
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	src, names := microSuiteSrc(t)
 	run := func(baseline bool) []string {
 		var got string
 		if baseline && setup != nil {

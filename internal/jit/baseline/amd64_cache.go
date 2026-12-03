@@ -70,15 +70,20 @@ func (c *Compiler) clearRoutine() Label {
 	a := &c.a
 	c.clear = a.NewLabel()
 	barrier := c.barrierRoutine()
-	c.later(func() {
-		a.Bind(c.clear)
-		a.Op(Xor, RCX, RCX, false)
-		TestMarking(a)
-		a.Jcc(CondNE, barrier)
-		a.Store(RAX, 0, RCX)
-		a.JmpReg(R14)
-	})
+	c.laterK(coldItem{f: ckClearRoutine, l: labs(c.clear, barrier)})
 	return c.clear
+}
+
+// layClearRoutine lays clearRoutine's routine at k's label 0, the
+// barrier's routine its label 1.
+func (c *Compiler) layClearRoutine(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	a.Op(Xor, RCX, RCX, false)
+	TestMarking(a)
+	a.Jcc(CondNE, k.lab(1))
+	a.Store(RAX, 0, RCX)
+	a.JmpReg(R14)
 }
 
 // layBarrier lays the barrier's routine (barrierRoutine).

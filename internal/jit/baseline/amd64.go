@@ -193,12 +193,12 @@ func (c *Compiler) archCode() ([]byte, error) { return c.a.Finish() }
 // code (reserve): about the most a large function of the suites needs an
 // instruction, 171 bytes, 9 labels and 11 fixups.
 func (c *Compiler) archReserve(n int) {
-	if d := c.into; d != nil && cap(*d)-len(*d) >= 176*n+1024 {
+	if d := c.into; d != nil && cap(*d)-len(*d) >= 176*n+pieceBytes {
 		// The code made in the room CompileInto's buffer has.
-		c.a.ReserveInto(&c.z, (*d)[len(*d):len(*d)], 10*n+64, 12*n+64)
+		c.a.ReserveInto(&c.z, (*d)[len(*d):len(*d)], 10*n+pieceLabels, 12*n+pieceFixups)
 		return
 	}
-	c.a.ReserveIn(&c.z, 176*n+1024, 10*n+64, 12*n+64)
+	c.a.ReserveIn(&c.z, 176*n+pieceBytes, 10*n+pieceLabels, 12*n+pieceFixups)
 }
 
 // nearMissed reports whether err is Finish's of a near jump past its
@@ -227,6 +227,39 @@ func (c *Compiler) jccNear(cc Cond, l Label) {
 
 func init() {
 	coldFns[ckEntry] = (*Compiler).layEntry
+	coldFns[ckIndexTypedStore] = (*Compiler).layIndexTypedStore
+	coldFns[ckJmpTo] = (*Compiler).layJmpTo
+	coldFns[ckIndexLearn] = (*Compiler).layIndexLearn
+	coldFns[ckIndexTyped] = (*Compiler).layIndexTyped
+	coldFns[ckLengthStr] = (*Compiler).layLengthStr
+	coldFns[ckSetPropOther] = (*Compiler).laySetPropOther
+	coldFns[ckStepBound] = (*Compiler).layStepBound
+	coldFns[ckTypeofOdd] = (*Compiler).layTypeofOdd
+	coldFns[ckPrimRoutine] = (*Compiler).layPrimRoutine
+	coldFns[ckProtoRoutine] = (*Compiler).layProtoRoutine
+	coldFns[ckMegaWriteRoutine] = (*Compiler).layMegaWriteRoutine
+	coldFns[ckMegaRoutine] = (*Compiler).layMegaRoutine
+	coldFns[ckZeroWords] = (*Compiler).layZeroWords
+	coldFns[ckTypedRoutine] = (*Compiler).layTypedRoutine
+	coldFns[ckTypedStoreRoutine] = (*Compiler).layTypedStoreRoutine
+	coldFns[ckAppendRoutine] = (*Compiler).layAppendRoutine
+	coldFns[ckStrEqRoutine] = (*Compiler).layStrEqRoutine
+	coldFns[ckSetRoutine] = (*Compiler).laySetRoutine
+	coldFns[ckSlotStoreRoutine] = (*Compiler).laySlotStoreRoutine
+	coldFns[ckLearnRoutine] = (*Compiler).layLearnRoutine
+	coldFns[ckStepEnd] = (*Compiler).layStepEnd
+	coldFns[ckCharCodeWide] = (*Compiler).layCharCodeWide
+	coldFns[ckWide32Routine] = (*Compiler).layWide32Routine
+	coldFns[ckTypedOutZero] = (*Compiler).layTypedOutZero
+	coldFns[ckTypedDivZero] = (*Compiler).layTypedDivZero
+	coldFns[ckTypedOutNaN] = (*Compiler).layTypedOutNaN
+	coldFns[ckClearRoutine] = (*Compiler).layClearRoutine
+	coldFns[ckSpillOf] = (*Compiler).laySpillOf
+	coldFns[ckSpillRoutine] = (*Compiler).laySpillRoutine
+	coldFns[ckLoadDone] = (*Compiler).layLoadDone
+	coldFns[ckLoadFail] = (*Compiler).layLoadFail
+	coldFns[ckBigWordsWide] = (*Compiler).layBigWordsWide
+	coldFns[ckBigStoreWide] = (*Compiler).layBigStoreWide
 	coldFns[ckLearn] = (*Compiler).layLearn
 	coldFns[ckLoader] = (*Compiler).layLoader
 	coldFns[ckMegaRead] = (*Compiler).layMegaRead
@@ -240,3 +273,6 @@ func init() {
 	coldFns[ckWide32] = (*Compiler).layWide32
 	coldFns[ckWord] = (*Compiler).layWord
 }
+
+// archRelease lets go of what the architecture's state holds of the zone.
+func (c *Compiler) archRelease() {}

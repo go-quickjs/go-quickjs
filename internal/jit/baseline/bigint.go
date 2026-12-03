@@ -106,11 +106,15 @@ func (c *Compiler) bigGeneric(pc int, w bytecode.RInstr, end Label) Label {
 	a := &c.a
 	l := a.NewLabel()
 	fail := c.goMiss(pc, w, false)
-	c.later(func() {
-		a.Bind(l)
-		c.lightCall(pc, w, c.l.BLBigFn, fail, end)
-	})
+	c.laterK(coldItem{f: ckBigGeneric, l: labs(l, fail, end), pc: int32(pc), w: w})
 	return l
+}
+
+// layBigGeneric is bigGeneric's path: Go's BigInt operator called for
+// k.w at k.pc, on at k's label 2, its label 1 where it makes nothing.
+func (c *Compiler) layBigGeneric(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.lightCall(int(k.pc), k.w, c.l.BLBigFn, k.lab(1), k.lab(2))
 }
 
 // bigRule reports whether the code may make the BigInt operator at pc

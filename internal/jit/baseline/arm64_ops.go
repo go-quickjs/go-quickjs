@@ -172,26 +172,7 @@ func (c *Compiler) wide32Routine() Label {
 	}
 	a := &c.a
 	c.wide32 = a.NewLabel()
-	c.later(func() {
-		zero, pos := a.NewLabel(), a.NewLabel()
-		a.Bind(c.wide32)
-		a.FMovFromF(x5, 0)
-		a.Ubfx(x2, x5, 52, 11)
-		a.SubsImm(x2, x2, 1075, false)
-		a.CmpImm(x2, 32, false)
-		a.BCond(HS, zero)
-		a.ShiftReg(a64.Lsl, x4, x5, x2, true)
-		a.CmpImm(x5, 0, true)
-		a.BCond(GE, pos)
-		a.Neg(x5, x4, false)
-		a.Br(lnk)
-		a.Bind(pos)
-		a.MovRR32(x5, x4)
-		a.Br(lnk)
-		a.Bind(zero)
-		a.MovImm(x5, 0)
-		a.Br(lnk)
-	})
+	c.laterK(coldItem{f: ckWide32Routine, l: labs(c.wide32)})
 	return c.wide32
 }
 
@@ -454,17 +435,7 @@ func (c *Compiler) charCodeAt(pc int, w bytecode.RInstr) bool {
 	a.Bind(done)
 	xa := c.defCanon(A, true)
 	a.FMov(xa, 0)
-	c.later(func() {
-		a.Bind(wide)
-		a.Load(x2, x3, l.StrAux)
-		a.Cbz(x2, miss, true)
-		a.AddLsl(x2, x2, x1, 1)
-		a.LoadU16(x1, x2, 0)
-		a.B(have)
-		a.Bind(nan)
-		a.LoadF(0, ctx, l.CtxNaN)
-		a.B(done)
-	})
+	c.laterK(coldItem{f: ckCharCodeWide, l: labs(wide, miss, have, nan, done)})
 	c.stats.Owned++
 	return true
 }
@@ -512,13 +483,7 @@ func (c *Compiler) iterNext(pc int, w bytecode.RInstr) bool {
 	a.Store(x3, l.ItIdx, x6)
 	c.cache.drop(A)
 	c.storeValue(A, 8, x1)
-	c.later(func() {
-		// Past the end: the cursor done, the loop left.
-		a.Bind(end)
-		a.MovImm(x1, 1)
-		a.Store8(x3, l.ItDone, x1)
-		a.B(c.labels[t])
-	})
+	c.laterK(coldItem{f: ckStepEnd, l: labs(end), pc: int32(t)})
 	c.stats.Owned++
 	return true
 }
@@ -661,33 +626,9 @@ func (c *Compiler) learnRoutine(x XReg) Label {
 		return c.learns[i]
 	}
 	a := &c.a
-	l := c.l
 	r := a.NewLabel()
 	c.learns[i] = r
-	c.later(func() {
-		a.Bind(r)
-		double, have, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.LoadU8(x4, x1, 0)
-		a.TstImm(x4, uint64(l.LatticeInt32|l.LatticeNumber), false)
-		a.BCond(NE, next)
-		a.Fcvtz(x5, x, true, false, false)
-		a.Scvtf(3, x5, false)
-		a.FCmp(x, 3)
-		a.BCond(NE, double)
-		a.MovImm(x3, uint64(l.LatticeInt32))
-		a.Cbnz(x5, have, false)
-		a.FMovFromF(x4, x)
-		a.CmpImm(x4, 0, true)
-		a.BCond(GE, have)
-		a.Bind(double)
-		a.MovImm(x3, uint64(l.LatticeNumber))
-		a.Bind(have)
-		a.LoadU8(x4, x1, 0)
-		a.Op(a64.Orr, x4, x4, x3, false)
-		a.Store8(x1, 0, x4)
-		a.Bind(next)
-		a.Br(lnk)
-	})
+	c.laterK(coldItem{f: ckLearnRoutine, l: labs(r), x: x})
 	return r
 }
 
@@ -941,15 +882,7 @@ func (c *Compiler) jumpTypeof(pc int, w bytecode.RInstr) bool {
 	if !held {
 		// A value of no type typeof names -- an uninitialized binding's
 		// -- the handler's.
-		c.later(func() {
-			a.Bind(odd)
-			a.Cmp(x5, tag, true)
-			a.BCond(LO, other)
-			a.Ubfx(x1, x5, 0, 8)
-			a.CmpImm(x1, int64(l.KindUndefined), false)
-			a.BCond(LO, miss)
-			a.B(other)
-		})
+		c.laterK(coldItem{f: ckTypeofOdd, l: labs(odd, other, miss)})
 	} else {
 		a.Bind(odd)
 	}
@@ -1227,18 +1160,7 @@ func (c *Compiler) slotStoreRoutine() Label {
 	a := &c.a
 	c.slotStore = a.NewLabel()
 	barrier := c.barrierRoutine()
-	c.later(func() {
-		same := a.NewLabel()
-		a.Bind(c.slotStore)
-		a.LoadIdx(x6, rgs, x0, false)
-		a.Cmp(x4, x6, true)
-		a.BCond(EQ, same)
-		a.Op(a64.Add, x0, rgs, x0, true)
-		a.MovRR(x1, x4)
-		c.jmpTo(barrier)
-		a.Bind(same)
-		a.Br(lnk)
-	})
+	c.laterK(coldItem{f: ckSlotStoreRoutine, l: labs(barrier)})
 	return c.slotStore
 }
 
@@ -1255,4 +1177,117 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	a.Cbnz(x6, clr, true)
 	a.Bind(back)
 	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
+}
+
+// layWide32Routine lays wide32Routine's routine at k's label 0.
+func (c *Compiler) layWide32Routine(k *coldItem) {
+	a := &c.a
+	zero, pos := a.NewLabel(), a.NewLabel()
+	a.Bind(c.wide32)
+	a.FMovFromF(x5, 0)
+	a.Ubfx(x2, x5, 52, 11)
+	a.SubsImm(x2, x2, 1075, false)
+	a.CmpImm(x2, 32, false)
+	a.BCond(HS, zero)
+	a.ShiftReg(a64.Lsl, x4, x5, x2, true)
+	a.CmpImm(x5, 0, true)
+	a.BCond(GE, pos)
+	a.Neg(x5, x4, false)
+	a.Br(lnk)
+	a.Bind(pos)
+	a.MovRR32(x5, x4)
+	a.Br(lnk)
+	a.Bind(zero)
+	a.MovImm(x5, 0)
+	a.Br(lnk)
+}
+
+// layLearnRoutine lays learnRoutine's routine of register k.x at k's label 0.
+func (c *Compiler) layLearnRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	r, x := k.lab(0), k.x
+	a.Bind(r)
+	double, have, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.LoadU8(x4, x1, 0)
+	a.TstImm(x4, uint64(l.LatticeInt32|l.LatticeNumber), false)
+	a.BCond(NE, next)
+	a.Fcvtz(x5, x, true, false, false)
+	a.Scvtf(3, x5, false)
+	a.FCmp(x, 3)
+	a.BCond(NE, double)
+	a.MovImm(x3, uint64(l.LatticeInt32))
+	a.Cbnz(x5, have, false)
+	a.FMovFromF(x4, x)
+	a.CmpImm(x4, 0, true)
+	a.BCond(GE, have)
+	a.Bind(double)
+	a.MovImm(x3, uint64(l.LatticeNumber))
+	a.Bind(have)
+	a.LoadU8(x4, x1, 0)
+	a.Op(a64.Orr, x4, x4, x3, false)
+	a.Store8(x1, 0, x4)
+	a.Bind(next)
+	a.Br(lnk)
+}
+
+// laySlotStoreRoutine lays slotStoreRoutine's routine, the barrier's at k's label 0.
+func (c *Compiler) laySlotStoreRoutine(k *coldItem) {
+	a := &c.a
+	barrier := k.lab(0)
+	same := a.NewLabel()
+	a.Bind(c.slotStore)
+	a.LoadIdx(x6, rgs, x0, false)
+	a.Cmp(x4, x6, true)
+	a.BCond(EQ, same)
+	a.Op(a64.Add, x0, rgs, x0, true)
+	a.MovRR(x1, x4)
+	c.jmpTo(barrier)
+	a.Bind(same)
+	a.Br(lnk)
+}
+
+// layCharCodeWide is a charCodeAt's cold paths: a two-byte string's at k's label 0, NaN at
+// its label 3, its labels miss, have and done 1, 2 and 4.
+func (c *Compiler) layCharCodeWide(k *coldItem) {
+	a := &c.a
+	l := c.l
+	wide, miss, have, nan, done := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	a.Bind(wide)
+	a.Load(x2, x3, l.StrAux)
+	a.Cbz(x2, miss, true)
+	a.AddLsl(x2, x2, x1, 1)
+	a.LoadU16(x1, x2, 0)
+	a.B(have)
+	a.Bind(nan)
+	a.LoadF(0, ctx, l.CtxNaN)
+	a.B(done)
+}
+
+// layStepEnd is a for-in step's path past the end at k's label 0: the cursor done,
+// and on to the loop's exit at k.pc.
+func (c *Compiler) layStepEnd(k *coldItem) {
+	a := &c.a
+	l := c.l
+	end, t := k.lab(0), int(k.pc)
+	// Past the end: the cursor done, the loop left.
+	a.Bind(end)
+	a.MovImm(x1, 1)
+	a.Store8(x3, l.ItDone, x1)
+	a.B(c.labels[t])
+}
+
+// layTypeofOdd is jumpTypeof's value of no type typeof names, at k's label 0: an
+// uninitialized binding's the handler's (its label 2), any other its label 1.
+func (c *Compiler) layTypeofOdd(k *coldItem) {
+	a := &c.a
+	l := c.l
+	odd, other, miss := k.lab(0), k.lab(1), k.lab(2)
+	a.Bind(odd)
+	a.Cmp(x5, tag, true)
+	a.BCond(LO, other)
+	a.Ubfx(x1, x5, 0, 8)
+	a.CmpImm(x1, int64(l.KindUndefined), false)
+	a.BCond(LO, miss)
+	a.B(other)
 }

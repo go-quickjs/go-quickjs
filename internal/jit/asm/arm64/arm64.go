@@ -107,9 +107,14 @@ type Asm struct {
 	// all, Finish reports ErrOutOfRange, and the caller emits the code
 	// again with pools.
 	Unpooled bool
-	buf      []uint32
-	labels   []int32
-	fixups   []fixup
+	// z is the zone ReserveIn took the buffers from, which Ensure grows
+	// them within, nil where they are the Go heap's; given is their
+	// capacities as last given (OutgrewRoom).
+	z      *zone.Zone
+	given  [9]int
+	buf    []uint32
+	labels []int32
+	fixups []fixup
 	// near and far are the fixups, by their index, of conditional
 	// branches and of Bs to labels unbound when they were made, oldest
 	// first from nearAt and farAt: what a pool may have to take.
@@ -189,6 +194,9 @@ const (
 // Len is the bytes emitted so far.
 func (a *Asm) Len() int { return 4 * len(a.buf) }
 
+// Counts is how many labels and fixups the code has so far.
+func (a *Asm) Counts() (labels, fixups int) { return len(a.labels), len(a.fixups) }
+
 // Reset empties the assembler for the next function, keeping its memory.
 func (a *Asm) Reset() {
 	a.buf, a.labels, a.fixups = a.buf[:0], a.labels[:0], a.fixups[:0]
@@ -203,6 +211,10 @@ func (a *Asm) Reset() {
 // known to need about: each buffer made at once, of that or of twice what
 // it was, not grown a doubling at a time by its appends.
 func (a *Asm) Reserve(n, labels, fixups int) {
+	if a.z != nil {
+		// Off a zone's buffers, which its next Reset takes back.
+		a.Drop()
+	}
 	if cap(a.buf) < n/4 {
 		a.buf = append(make([]uint32, 0, max(n/4, 2*cap(a.buf))), a.buf...)
 	}
@@ -216,17 +228,86 @@ func (a *Asm) Reserve(n, labels, fixups int) {
 
 // ReserveIn is Reserve with the buffers taken from z, made anew from it
 // for each function, which must not outlive z's next Reset: memory the
-// collector neither counts nor scans (zone). A buffer that outgrows them
-// is made again in the Go heap.
+// collector neither counts nor scans (zone), the branches' queues and the
+// tables' records among them. The caller keeps them within their room as
+// it goes (Ensure), each grown within z where it has less than the caller
+// asks for: an append past a buffer's room would make it again in the Go
+// heap (OutgrewRoom).
 func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
+	a.z = z
 	a.buf = zone.Alloc[uint32](z, n/4)
 	a.labels = zone.Alloc[int32](z, labels)
 	a.fixups = zone.Alloc[fixup](z, fixups)
 	a.tableOf = zone.Alloc[int32](z, labels)
+	a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, labels), zone.Alloc[Label](z, labels)
+	// Tables of sixty-four labels past the code's quarter: a piece's.
+	a.tableBytes = zone.Alloc[byte](z, n/4+16*64)
+	a.noteRoom()
 }
 
+// Ensure has the buffers ReserveIn gave room for n more bytes of code,
+// labels more labels and fixups more fixups, and for the branches' queues
+// and the tables' records they may make, each grown within its zone where
+// it has less (zone.Grow): the caller asks for what the code it emits next
+// may need at most -- an instruction's, a piece's -- so that no append
+// makes a buffer again in the Go heap. Its buffers are grown in place of a
+// check at every word, which the encoders' appends, inlined, could not
+// afford.
+func (a *Asm) Ensure(n, labels, fixups int) {
+	z := a.z
+	if z == nil {
+		return
+	}
+	if cap(a.buf)-len(a.buf) < n/4 {
+		a.buf = zone.Grow(z, a.buf, n/4)
+	}
+	if cap(a.labels)-len(a.labels) < labels {
+		a.labels = zone.Grow(z, a.labels, labels)
+	}
+	if cap(a.tableOf) < cap(a.labels) {
+		a.tableOf = zone.Grow(z, a.tableOf, cap(a.labels)-len(a.tableOf))
+	}
+	if cap(a.fixups)-len(a.fixups) < fixups {
+		a.fixups = zone.Grow(z, a.fixups, fixups)
+	}
+	if cap(a.near)-len(a.near) < fixups {
+		a.near = zone.Grow(z, a.near, fixups)
+	}
+	if cap(a.far)-len(a.far) < fixups {
+		a.far = zone.Grow(z, a.far, fixups)
+	}
+	if cap(a.tableRefs)-len(a.tableRefs) < labels {
+		a.tableRefs = zone.Grow(z, a.tableRefs, labels)
+	}
+	if cap(a.tableOrder)-len(a.tableOrder) < labels {
+		a.tableOrder = zone.Grow(z, a.tableOrder, labels)
+	}
+	// Each table is a label's, sixteen bytes at most.
+	if cap(a.tableBytes)-len(a.tableBytes) < 16*labels {
+		a.tableBytes = zone.Grow(z, a.tableBytes, 16*labels)
+	}
+	a.noteRoom()
+}
+
+// caps is the capacities of the buffers Ensure keeps room in.
+func (a *Asm) caps() [9]int {
+	return [9]int{cap(a.buf), cap(a.labels), cap(a.tableOf), cap(a.fixups), cap(a.near), cap(a.far), cap(a.tableRefs), cap(a.tableOrder), cap(a.tableBytes)}
+}
+
+// noteRoom notes the buffers' capacities, which OutgrewRoom compares.
+func (a *Asm) noteRoom() { a.given = a.caps() }
+
+// OutgrewRoom reports whether a buffer of the zone's outgrew its room
+// since ReserveIn or the last Ensure gave it, and was made again in the Go
+// heap: an append past what its caller made room for.
+func (a *Asm) OutgrewRoom() bool { return a.z != nil && a.caps() != a.given }
+
 // Drop lets go of the assembler's buffers, a zone's memory given back.
-func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.tableOf = nil, nil, nil, nil }
+func (a *Asm) Drop() {
+	a.buf, a.labels, a.fixups, a.tableOf, a.z = nil, nil, nil, nil, nil
+	a.near, a.far, a.tableRefs, a.tableBytes, a.tableOrder = nil, nil, nil, nil, nil
+}
 
 // Bytes is the memory the assembler keeps for the next function.
 func (a *Asm) Bytes() int {
@@ -455,6 +536,8 @@ func (a *Asm) isTable(l Label) bool { return int(l) < len(a.tableOf) && a.tableO
 // Tables places, here and in the order Table made them, the tables no pool
 // has placed.
 func (a *Asm) Tables() {
+	// Room for every table, each padded to its alignment.
+	a.Ensure(len(a.tableBytes)+16*len(a.tableOrder)+16, len(a.tableOrder), 4*len(a.tableOrder))
 	if a.Unpooled {
 		// No pool to keep out: each table's words appended where it goes.
 		for _, l := range a.tableOrder {
@@ -599,6 +682,10 @@ func (a *Asm) farAdr(dst Reg, l Label) {
 // has come far enough to need one, and drops from them the branches whose
 // labels are bound. A table an Adr of the pool's takes is placed in it.
 func (a *Asm) pool() {
+	// Room for what the pool may take: a branch over it, a veneer of each
+	// branch queued, and the tables they reach, each padded.
+	q := len(a.near) + len(a.far) - a.nearAt - a.farAt
+	a.Ensure(4*q+len(a.tableBytes)+16*len(a.tableOrder)+16, q+1, q+1)
 	a.blocked++
 	a.limit = math.MaxInt
 	pos, over := len(a.buf), Label(-1)

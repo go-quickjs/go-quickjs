@@ -101,6 +101,11 @@ type Asm struct {
 	// often and fast -- the baseline tier's -- is made so: Finish's rounds
 	// of shortening had been a fifth of its compile.
 	Sized bool
+	// z is the zone ReserveIn or ReserveInto took the buffers from, which
+	// Ensure grows them within, nil where they are the Go heap's; given is
+	// their capacities as last given (OutgrewRoom).
+	z     *zone.Zone
+	given struct{ buf, labels, fixups int }
 }
 
 // label is a label's place: its offset, or -1 while unbound, and the
@@ -178,6 +183,9 @@ var opLens = [8]uint8{fixLea: 3, fixJmp: 1, fixJcc: 2, fixAlign: 0, fixJmp8: 1, 
 // Len is the number of bytes emitted so far.
 func (a *Asm) Len() int { return len(a.buf) }
 
+// Counts is how many labels and fixups the code has so far.
+func (a *Asm) Counts() (labels, fixups int) { return len(a.labels), len(a.fixups) }
+
 // Reset empties the assembler for the next function, keeping its memory.
 func (a *Asm) Reset() {
 	a.buf, a.labels, a.fixups = a.buf[:0], a.labels[:0], a.fixups[:0]
@@ -191,6 +199,10 @@ func (a *Asm) Reset() {
 // known to need about: each buffer made at once, of that or of twice what
 // it was, not grown a doubling at a time by its appends.
 func (a *Asm) Reserve(n, labels, fixups int) {
+	if a.z != nil {
+		// Off a zone's buffers, which its next Reset takes back.
+		a.Drop()
+	}
 	if cap(a.buf) < n {
 		a.buf = append(make([]byte, 0, max(n, 2*cap(a.buf))), a.buf...)
 	}
@@ -204,24 +216,66 @@ func (a *Asm) Reserve(n, labels, fixups int) {
 
 // ReserveIn is Reserve with the buffers taken from z, made anew from it
 // for each function, which must not outlive z's next Reset: memory the
-// collector neither counts nor scans (zone). A buffer that outgrows them
-// is made again in the Go heap.
+// collector neither counts nor scans (zone). The caller keeps them
+// within their room as it goes (Ensure), each grown within z where it has
+// less than the caller asks for: an append past a buffer's room would make
+// it again in the Go heap (OutgrewRoom).
 func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
+	a.z = z
 	a.buf = zone.Alloc[byte](z, n)
 	a.labels = zone.Alloc[label](z, labels)
 	a.fixups = zone.Alloc[fixup](z, fixups)
+	a.noteRoom()
 }
 
 // ReserveInto is ReserveIn with the code made in buf's room, a buffer of
 // the caller's, which must not be written while the assembler holds it.
 func (a *Asm) ReserveInto(z *zone.Zone, buf []byte, labels, fixups int) {
+	a.z = z
 	a.buf = buf[:0]
 	a.labels = zone.Alloc[label](z, labels)
 	a.fixups = zone.Alloc[fixup](z, fixups)
+	a.noteRoom()
+}
+
+// Ensure has the buffers ReserveIn or ReserveInto gave room for n more
+// bytes of code, labels more labels and fixups more fixups, each grown
+// within its zone where it has less (zone.Grow): the caller asks for what
+// the code it emits next may need at most -- an instruction's, a piece's
+// -- so that no append makes a buffer again in the Go heap. Its buffers are
+// grown in place of a check at every byte, which the encoders' appends,
+// inlined, could not afford. A buffer given by its caller (ReserveInto) is
+// copied into the zone.
+func (a *Asm) Ensure(n, labels, fixups int) {
+	if a.z == nil {
+		return
+	}
+	if cap(a.buf)-len(a.buf) < n {
+		a.buf = zone.Grow(a.z, a.buf, n)
+	}
+	if cap(a.labels)-len(a.labels) < labels {
+		a.labels = zone.Grow(a.z, a.labels, labels)
+	}
+	if cap(a.fixups)-len(a.fixups) < fixups {
+		a.fixups = zone.Grow(a.z, a.fixups, fixups)
+	}
+	a.noteRoom()
+}
+
+// noteRoom notes the buffers' capacities, which OutgrewRoom compares.
+func (a *Asm) noteRoom() {
+	a.given.buf, a.given.labels, a.given.fixups = cap(a.buf), cap(a.labels), cap(a.fixups)
+}
+
+// OutgrewRoom reports whether a buffer of the zone's outgrew its room
+// since ReserveIn, ReserveInto or the last Ensure gave it, and was made
+// again in the Go heap: an append past what its caller made room for.
+func (a *Asm) OutgrewRoom() bool {
+	return a.z != nil && (cap(a.buf) != a.given.buf || cap(a.labels) != a.given.labels || cap(a.fixups) != a.given.fixups)
 }
 
 // Drop lets go of the assembler's buffers, a zone's memory given back.
-func (a *Asm) Drop() { a.buf, a.labels, a.fixups = nil, nil, nil }
+func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.z = nil, nil, nil, nil }
 
 // Bytes is the memory the assembler keeps for the next function.
 func (a *Asm) Bytes() int {

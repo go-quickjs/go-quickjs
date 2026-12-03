@@ -850,7 +850,7 @@ func reportBaseline(v *vm.Runtime) {
 		n, insns, 100*float64(st.Stencils-was.Stencils)/float64(max(insns, 1)), float64(st.Bytes)/(1<<20),
 		float64(st.Bytes)/float64(max(st.Insns, 1)), (took+bg).Seconds()*1e6/float64(max(insns, 1)),
 		took.Seconds()*1e3, bg.Seconds()*1e3)
-	fmt.Printf("  baseline: %d budget checks, %d compiles in the background\n", st.Dues-was.Dues, st.BgCompiles-was.BgCompiles)
+	fmt.Printf("  baseline: %d budget checks, %d compiles in the background, %d zone growths, %d buffers outgrown into the heap\n", st.Dues-was.Dues, st.BgCompiles-was.BgCompiles, st.ZoneGrows-was.ZoneGrows, st.Outgrown-was.Outgrown)
 	var ph [4]float64
 	for i := range ph {
 		ph[i] = (st.Phases[i] - was.Phases[i]).Seconds() * 1e6 / float64(max(insns, 1))

@@ -91,12 +91,16 @@ func (c *Compiler) spillOf(desc Label) Label {
 	c.spills.put(desc, hs, l)
 	c.lastSpill.desc, c.lastSpill.l = desc, l
 	spill := c.spillRoutine(true)
-	c.later(func() {
-		a.Bind(l)
-		a.Adr(x2, desc)
-		c.jmpTo(spill)
-	})
+	c.laterK(coldItem{f: ckSpillOf, l: labs(l, desc, spill)})
 	return l
+}
+
+// laySpillOf is spillOf's way at k's label 0: the descriptor at its label
+// 1, and the spill routine at its label 2.
+func (c *Compiler) laySpillOf(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.a.Adr(x2, k.lab(1))
+	c.jmpTo(k.lab(2))
 }
 
 // spillRoutine is the misses' shared way into a handler: the instruction
@@ -119,32 +123,11 @@ func (c *Compiler) spillRoutine(wb bool) Label {
 		c.spill[0], c.spill[1] = a.NewLabel(), a.NewLabel()
 		routine := c.wbRoutine()
 		plain := c.t.Plain && c.l.CtxPlainTable != 0
-		l0, l1 := c.spill[0], c.spill[1]
-		c.later(func() {
-			a.Bind(l1)
-			cont := a.NewLabel()
-			a.Store(ctx, c.l.CtxScratch+16, x1)
-			c.link(cont)
-			a.B(routine)
-			a.Bind(cont)
-			a.Load(x1, ctx, c.l.CtxScratch+16)
-			a.Bind(l0)
-			a.AndImm(x2, x1, 1<<missHandlerBits-1, true)
-			a.ShiftImm(a64.Lsr, x1, x1, missHandlerBits, true)
-			a.Load(ip, ctx, c.l.CtxCodeBase)
-			a.AddLsl(ip, ip, x1, 3)
-			a.Load(x0, ip, 0)
-			if plain {
-				// The instruction's plain handler, by its operation, as
-				// the plain dispatcher dispatches it.
-				a.Ubfx(x2, x0, 0, 8)
-				a.Load(x1, ctx, c.l.CtxPlainTable)
-				a.LoadIdx(x16, x1, x2, true)
-			} else {
-				a.LoadIdx(x16, tab, x2, true)
-			}
-			a.Br(x16)
-		})
+		k := coldItem{f: ckSpillRoutine, l: labs(c.spill[0], c.spill[1], routine)}
+		if plain {
+			k.b = 1
+		}
+		c.laterK(k)
 	}
 	if wb {
 		return c.spill[1]
@@ -275,10 +258,7 @@ func (c *Compiler) loaderOf(snap []centry) Label {
 		if c.loadDone < 0 && !c.sharedRoutine(&c.loadDone, rLoadDone) {
 			a := &c.a
 			c.loadDone = a.NewLabel()
-			c.later(func() {
-				a.Bind(c.loadDone)
-				a.Br(x1)
-			})
+			c.laterK(coldItem{f: ckLoadDone, l: labs(c.loadDone)})
 		}
 		return c.loadDone
 	}
@@ -323,19 +303,30 @@ func (c *Compiler) loadFailRoutine() Label {
 	a := &c.a
 	c.loadFail = a.NewLabel()
 	spill := c.spillRoutine(false)
-	l, fails := c.loadFail, c.t.EntryFails
-	c.later(func() {
-		a.Bind(l)
-		if fails != 0 {
-			c.lit(x0, uint64(fails))
-			a.Load(x6, x0, 0)
-			a.AddImm(x6, x6, 1, true)
-			a.Store(x0, 0, x6)
-		}
-		a.MovRR(x1, ip)
-		c.jmpTo(spill)
-	})
+	c.laterK(coldItem{f: ckLoadFail, l: labs(c.loadFail, spill), n: uint64(c.t.EntryFails)})
 	return c.loadFail
+}
+
+// layLoadFail lays loadFailRoutine's routine at k's label 0: the count of
+// entry failures at k.n where it counts, and on to the spill routine at its
+// label 1 with the instruction's word.
+func (c *Compiler) layLoadFail(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	if fails := k.n; fails != 0 {
+		c.lit(x0, fails)
+		a.Load(x6, x0, 0)
+		a.AddImm(x6, x6, 1, true)
+		a.Store(x0, 0, x6)
+	}
+	a.MovRR(x1, ip)
+	c.jmpTo(k.lab(1))
+}
+
+// layLoadDone lays the loaders' last jump, at k's label 0.
+func (c *Compiler) layLoadDone(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.a.Br(x1)
 }
 
 // plainAddr is never asked for on arm64, whose templates load a plain
@@ -365,4 +356,35 @@ func (c *Compiler) layRoutineJumps() {
 		}
 		a.Br(x16)
 	}
+}
+
+// laySpillRoutine lays spillRoutine's routine: at k's label 1 the write-back routine at
+// its label 2 first, at its label 0 without; to the plain handler where k.b
+// is 1.
+func (c *Compiler) laySpillRoutine(k *coldItem) {
+	a := &c.a
+	l0, l1, routine, plain := k.lab(0), k.lab(1), k.lab(2), k.b == 1
+	a.Bind(l1)
+	cont := a.NewLabel()
+	a.Store(ctx, c.l.CtxScratch+16, x1)
+	c.link(cont)
+	a.B(routine)
+	a.Bind(cont)
+	a.Load(x1, ctx, c.l.CtxScratch+16)
+	a.Bind(l0)
+	a.AndImm(x2, x1, 1<<missHandlerBits-1, true)
+	a.ShiftImm(a64.Lsr, x1, x1, missHandlerBits, true)
+	a.Load(ip, ctx, c.l.CtxCodeBase)
+	a.AddLsl(ip, ip, x1, 3)
+	a.Load(x0, ip, 0)
+	if plain {
+		// The instruction's plain handler, by its operation, as
+		// the plain dispatcher dispatches it.
+		a.Ubfx(x2, x0, 0, 8)
+		a.Load(x1, ctx, c.l.CtxPlainTable)
+		a.LoadIdx(x16, x1, x2, true)
+	} else {
+		a.LoadIdx(x16, tab, x2, true)
+	}
+	a.Br(x16)
 }

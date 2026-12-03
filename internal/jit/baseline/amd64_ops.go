@@ -122,34 +122,7 @@ func (c *Compiler) wide32Routine() Label {
 	}
 	a := &c.a
 	c.wide32 = a.NewLabel()
-	c.later(func() {
-		zero, pos := a.NewLabel(), a.NewLabel()
-		a.Bind(c.wide32)
-		a.MovQFromX(R9, 0)
-		a.MovRR(RDX, R9)
-		a.ShiftImm(Shr, RDX, 52, true)
-		a.OpImm(And, RDX, 0x7FF, false)
-		a.OpImm(Sub, RDX, 1075, false)
-		a.OpImm(Cmp, RDX, 32, false)
-		a.Jcc(CondAE, zero)
-		a.MovRR(R8, RCX)
-		a.MovRR(RCX, RDX)
-		a.MovRR(RDX, R9)
-		a.ShiftCL(Shl, RDX, true)
-		a.MovRR(RCX, R8)
-		a.Op(Test, R9, R9, true)
-		a.Jcc(CondNS, pos)
-		a.Op(Xor, R9, R9, false)
-		a.Op(Sub, R9, RDX, true)
-		a.MovRR32(R9, R9)
-		a.JmpReg(R14)
-		a.Bind(pos)
-		a.MovRR32(R9, RDX)
-		a.JmpReg(R14)
-		a.Bind(zero)
-		a.Op(Xor, R9, R9, false)
-		a.JmpReg(R14)
-	})
+	c.laterK(coldItem{f: ckWide32Routine, l: labs(c.wide32)})
 	return c.wide32
 }
 
@@ -354,18 +327,7 @@ func (c *Compiler) charCodeAt(pc int, w bytecode.RInstr) bool {
 	a.Bind(done)
 	xa := c.defCanon(A, true)
 	a.SSEOp(MovAPD, xa, 0)
-	c.later(func() {
-		a.Bind(wide)
-		a.Load(RDX, RSI, l.StrAux)
-		a.Op(Test, RDX, RDX, true)
-		a.Jcc(CondE, miss)
-		a.LeaIdx(RDX, RDX, RCX, 2, 0)
-		a.LoadU16(RCX, RDX, 0)
-		a.Jmp(have)
-		a.Bind(nan)
-		a.LoadSD(0, RDI, l.CtxNaN)
-		a.Jmp(done)
-	})
+	c.laterK(coldItem{f: ckCharCodeWide, l: labs(wide, miss, have, nan, done)})
 	c.stats.Owned++
 	return true
 }
@@ -412,13 +374,7 @@ func (c *Compiler) iterNext(pc int, w bytecode.RInstr) bool {
 	a.IncMem(RSI, l.ItIdx)
 	c.cache.drop(A)
 	c.storeValue(A, 8, RCX)
-	c.later(func() {
-		// Past the end: the cursor done, the loop left.
-		a.Bind(end)
-		a.MovImm(RCX, 1)
-		a.Store8(RSI, l.ItDone, RCX)
-		a.Jmp(c.labels[t])
-	})
+	c.laterK(coldItem{f: ckStepEnd, l: labs(end), pc: int32(t)})
 	c.stats.Owned++
 	return true
 }
@@ -567,34 +523,9 @@ func (c *Compiler) learnRoutine(x XReg) Label {
 		return c.learns[i]
 	}
 	a := &c.a
-	l := c.l
 	r := a.NewLabel()
 	c.learns[i] = r
-	c.later(func() {
-		a.Bind(r)
-		double, have, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.TestMem8(RCX, 0, l.LatticeInt32|l.LatticeNumber)
-		a.Jcc(CondNE, next)
-		a.Cvttsd2si32(R9, x)
-		a.Cvtsi2sd(3, R9, false)
-		a.SSEOp(UcomiSD, x, 3)
-		a.Jcc(CondNE, double)
-		a.Jcc(CondP, double)
-		a.MovImm(RSI, uint64(l.LatticeInt32))
-		a.Op(Test, R9, R9, false)
-		a.Jcc(CondNE, have)
-		a.MovQFromX(R8, x)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondNS, have)
-		a.Bind(double)
-		a.MovImm(RSI, uint64(l.LatticeNumber))
-		a.Bind(have)
-		a.LoadU8(R8, RCX, 0)
-		a.Op(Or, R8, RSI, false)
-		a.Store8(RCX, 0, R8)
-		a.Bind(next)
-		a.JmpReg(R14)
-	})
+	c.laterK(coldItem{f: ckLearnRoutine, l: labs(r), x: x})
 	return r
 }
 
@@ -855,15 +786,7 @@ func (c *Compiler) jumpTypeof(pc int, w bytecode.RInstr) bool {
 	if !held {
 		// A value of no type typeof names -- an uninitialized binding's
 		// -- the handler's.
-		c.later(func() {
-			a.Bind(odd)
-			a.Op(Cmp, R9, R10, true)
-			a.Jcc(CondB, other)
-			a.MovZX8(RCX, R9)
-			a.OpImm(Cmp, RCX, int32(l.KindUndefined), false)
-			a.Jcc(CondB, miss)
-			a.Jmp(other)
-		})
+		c.laterK(coldItem{f: ckTypeofOdd, l: labs(odd, other, miss)})
 	} else {
 		a.Bind(odd)
 	}
@@ -1136,17 +1059,7 @@ func (c *Compiler) slotStoreRoutine() Label {
 	a := &c.a
 	c.slotStore = a.NewLabel()
 	barrier := c.barrierRoutine()
-	c.later(func() {
-		same := a.NewLabel()
-		a.Bind(c.slotStore)
-		a.CmpIdx(R8, R12, RAX, 1, 0)
-		a.Jcc(CondE, same)
-		a.LeaIdx(RAX, R12, RAX, 1, 0)
-		a.MovRR(RCX, R8)
-		c.jmpTo(barrier)
-		a.Bind(same)
-		a.JmpReg(R14)
-	})
+	c.laterK(coldItem{f: ckSlotStoreRoutine, l: labs(barrier)})
 	return c.slotStore
 }
 
@@ -1402,47 +1315,14 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 // length or has met many shapes (setProp); the shared cache's miss is
 // goMiss where it is not -1 (prop.go).
 func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
-	a := &c.a
-	l := c.l
-	c.later(func() {
-		a.Bind(other)
-		if key == l.AtomLength {
-			// An array's length, which no entry holds.
-			notArray := a.NewLabel()
-			c.arrayLength(B, hx, held, notArray, miss, after)
-			a.Bind(notArray)
-		}
-		a.LeaLabel(R14, store)
-		filling := a.NewLabel()
-		if mega {
-			// A site that has not given up its entries yet (MaxFills):
-			// its misses the handler's, which fills them (layMegaRead).
-			a.LoadU8(R8, RCX, l.CacheFills)
-			a.OpImm(Cmp, R8, int32(l.MaxFills), false)
-			a.Jcc(CondB, filling)
-		} else {
-			a.LeaLabel(RAX, miss)
-			c.jmpTo(routine)
-			return
-		}
-		// A site that has given up its entries: the object's own property
-		// written in place where the entries find nothing.
-		megaW := a.NewLabel()
-		a.LeaLabel(RAX, megaW)
-		c.jmpTo(routine)
-		a.Bind(megaW)
-		a.MovImm(RDX, uint64(key))
-		a.LeaLabel(R14, store)
-		if goMiss >= 0 {
-			a.LeaLabel(RAX, goMiss)
-		} else {
-			a.LeaLabel(RAX, miss)
-		}
-		c.jmpTo(c.megaWriteRoutine())
-		a.Bind(filling)
-		a.LeaLabel(RAX, miss)
-		c.jmpTo(routine)
-	})
+	k := coldItem{f: ckSetPropOther, l: labs(other, store, miss, goMiss, after, routine), r: [2]uint16{B}, x: hx, n: uint64(key)}
+	if held {
+		k.b |= 1
+	}
+	if mega {
+		k.b |= 2
+	}
+	c.laterK(k)
 }
 
 // setRoutine is the compile's way of a store whose object, at RSI, is
@@ -1462,106 +1342,9 @@ func (c *Compiler) setRoutine() Label {
 		return c.set
 	}
 	a := &c.a
-	l := c.l
 	c.set, c.setAdd = a.NewLabel(), a.NewLabel()
 	barrier := c.barrierRoutine()
-	c.later(func() {
-		loop, hit, add, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.set)
-		// The polymorphic entries' own properties.
-		a.Load(R9, RCX, l.CachePoly)
-		a.Op(Test, R9, R9, true)
-		a.Jcc(CondE, add)
-		a.LoadU8(RDX, R9, l.PolyN)
-		a.Op(Test, RDX, RDX, false)
-		a.Jcc(CondE, add)
-		a.Lea(R9, R9, l.PolyEntries)
-		a.Load(R8, RSI, l.ObjShape)
-		a.Bind(loop)
-		a.CmpMem(R8, R9, l.CacheOwnShape, true)
-		a.Jcc(CondE, hit)
-		a.OpImm(Add, R9, l.CacheSize, true)
-		a.OpImm(Sub, RDX, 1, false)
-		a.Jcc(CondNE, loop)
-		a.Jmp(add)
-		a.Bind(hit)
-		a.LoadS32(RAX, R9, l.CacheIdx)
-		a.ShiftImm(Shl, RAX, 4, true)
-		a.AddMem(RAX, RSI, l.ObjValp)
-		a.JmpReg(R14)
-		// The addition by the entry's transition.
-		a.Bind(add)
-		a.Load(R8, RCX, l.CacheShape)
-		a.CmpMem(R8, RSI, l.ObjShape, true)
-		a.Jcc(CondNE, fail)
-		a.Load(R8, RCX, l.CacheNext)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, fail)
-		a.CmpMem(R8, RDI, l.CtxSetterNext, true)
-		a.Jcc(CondE, fail)
-		a.LoadU16(RDX, RSI, l.ObjFlags)
-		a.OpImm(And, RDX, int32(l.FlagExtensible), false)
-		a.Jcc(CondE, fail)
-		a.Load(RDX, RCX, l.CacheP1)
-		a.Op(Test, RDX, RDX, true)
-		a.Jcc(CondE, p1ok)
-		a.Load(RDX, RDX, l.ObjShape)
-		a.CmpMem(RDX, RCX, l.CacheS1, true)
-		a.Jcc(CondE, p1ok)
-		a.Load(RDX, RCX, l.CacheCell)
-		a.Op(Test, RDX, RDX, true)
-		a.Jcc(CondE, fail)
-		a.LoadU8(RDX, RDX, l.CellValid)
-		a.Op(Test, RDX, RDX, false)
-		a.Jcc(CondE, fail)
-		a.Bind(p1ok)
-		a.Load(RDX, RCX, l.CacheP2)
-		a.Op(Test, RDX, RDX, true)
-		a.Jcc(CondE, p2ok)
-		a.Load(RDX, RDX, l.ObjShape)
-		a.CmpMem(RDX, RCX, l.CacheS2, true)
-		a.Jcc(CondNE, fail)
-		a.Bind(p2ok)
-		a.Bind(c.setAdd)
-		// Room for the value; a shape of no index past the linear scan's
-		// values is given one by Go.
-		a.LoadU32(RDX, RSI, l.ObjValn)
-		a.LoadU32(R9, RSI, l.ObjValc)
-		a.Op(Cmp, RDX, R9, true)
-		a.Jcc(CondAE, fail)
-		a.CmpMemImm8(R8, l.ShapeIndex, 0)
-		a.Jcc(CondNE, idxok)
-		a.OpImm(Cmp, RDX, l.LinearScanLimit, true)
-		a.Jcc(CondAE, fail)
-		a.Bind(idxok)
-		// The value's slot at valn, valn past it, then the shape, a
-		// pointer's store; the value is stored at R14.
-		a.MovRR(RAX, RDX)
-		a.ShiftImm(Shl, RAX, 4, true)
-		a.AddMem(RAX, RSI, l.ObjValp)
-		a.OpImm(Add, RDX, 1, false)
-		a.Store32(RSI, l.ObjValn, RDX)
-		a.Store(RDI, l.CtxScratch+56, RAX)
-		a.Lea(RAX, RSI, l.ObjShape)
-		a.MovRR(RCX, R8)
-		TestMarking(a)
-		a.Jcc(CondNE, shaped)
-		a.Store(RAX, 0, RCX)
-		a.Load(RAX, RDI, l.CtxScratch+56)
-		a.JmpReg(R14)
-		a.Bind(shaped)
-		cont := a.NewLabel()
-		a.Store(RDI, l.CtxScratch+48, R14)
-		a.LeaLabel(R14, cont)
-		c.jmpTo(barrier)
-		a.Bind(cont)
-		a.Load(RAX, RDI, l.CtxScratch+56)
-		a.Load(R14, RDI, l.CtxScratch+48)
-		a.JmpReg(R14)
-		a.Bind(fail)
-		a.JmpReg(RAX)
-	})
+	c.laterK(coldItem{f: ckSetRoutine, l: labs(barrier)})
 	return c.set
 }
 
@@ -1588,12 +1371,7 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	if bound != 1 {
 		// A bound that is no number: on at the partner, the step made.
 		cont := a.NewLabel()
-		snap := c.snapshot()
-		c.later(func() {
-			a.Bind(cont)
-			c.writeBack(snap)
-			a.Jmp(c.labels[pc+1])
-		})
+		c.laterK(coldItem{f: ckStepBound, l: labs(cont), pc: int32(pc), s: c.snapRef()})
 		xb = c.num(w.B(), cont)
 	}
 	// The partner's byte, of the counter stepped and the bound.
@@ -1775,52 +1553,8 @@ func (c *Compiler) strEqRoutine() Label {
 		return c.strEq
 	}
 	a := &c.a
-	l := c.l
 	c.strEq = a.NewLabel()
-	c.later(func() {
-		loop, tail, differ, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.strEq)
-		a.Store(RDI, l.CtxScratch+96, RCX)
-		a.CmpMemImm8(RSI, l.StrLeft, 0)
-		a.Jcc(CondNE, fail)
-		a.CmpMemImm8(R8, l.StrLeft, 0)
-		a.Jcc(CondNE, fail)
-		a.Load(RCX, RSI, l.StrS+8)
-		a.CmpMem(RCX, R8, l.StrS+8, true)
-		a.Jcc(CondNE, differ)
-		a.OpImm(Cmp, RCX, 1024, true)
-		a.Jcc(CondA, fail)
-		a.Load(RSI, RSI, l.StrS)
-		a.Load(RDX, R8, l.StrS)
-		a.Bind(loop)
-		a.OpImm(Cmp, RCX, 8, true)
-		a.Jcc(CondB, tail)
-		a.Load(R9, RSI, 0)
-		a.CmpMem(R9, RDX, 0, true)
-		a.Jcc(CondNE, differ)
-		a.OpImm(Add, RSI, 8, true)
-		a.OpImm(Add, RDX, 8, true)
-		a.OpImm(Sub, RCX, 8, true)
-		a.Jmp(loop)
-		a.Bind(tail)
-		a.Op(Test, RCX, RCX, true)
-		same := a.NewLabel()
-		a.Jcc(CondE, same)
-		a.LoadU8(R9, RSI, 0)
-		a.LoadU8(R8, RDX, 0)
-		a.Op(Cmp, R9, R8, false)
-		a.Jcc(CondNE, differ)
-		a.OpImm(Add, RSI, 1, true)
-		a.OpImm(Add, RDX, 1, true)
-		a.OpImm(Sub, RCX, 1, true)
-		a.Jmp(tail)
-		a.Bind(same)
-		a.JmpReg(R14)
-		a.Bind(differ)
-		a.JmpReg(RAX)
-		a.Bind(fail)
-		a.JmpMem(RDI, l.CtxScratch+96)
-	})
+	c.laterK(coldItem{f: ckStrEqRoutine})
 	return c.strEq
 }
 
@@ -1851,14 +1585,7 @@ func (c *Compiler) getLength(pc int, w bytecode.RInstr) bool {
 	a.Bind(num)
 	xa := c.defCanon(A, true)
 	a.Cvtsi2sd(xa, RCX, true)
-	c.later(func() {
-		a.Bind(str)
-		a.MovImm(RCX, l.StringWord)
-		a.Op(Cmp, R9, RCX, true)
-		a.Jcc(CondNE, miss)
-		a.Load(RCX, R8, l.StrLen)
-		a.Jmp(num)
-	})
+	c.laterK(coldItem{f: ckLengthStr, l: labs(str, miss, num)})
 	c.stats.Owned++
 	return true
 }
@@ -1918,21 +1645,11 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		zero = c.zeroWords()
 	}
 	routine := c.typedRoutine()
-	lat := uint64(c.t.LatticeAddr) + uint64(pc)
-	c.later(func() {
-		a.Bind(other)
-		if inline {
-			generic := a.NewLabel()
-			c.typedReadInline(kind, generic)
-			LeaData(a, RCX, zero)
-			a.Jmp(merge)
-			a.Bind(generic)
-		}
-		a.MovAddr(R9, lat)
-		a.LeaLabel(R14, merge)
-		a.LeaLabel(RAX, miss)
-		c.jmpTo(routine)
-	})
+	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, n: uint64(c.t.LatticeAddr) + uint64(pc)}
+	if inline {
+		k.b |= 1
+	}
+	c.laterK(k)
 	a.LoadU16(RDX, RSI, l.ObjFlags)
 	a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagExt), false)
 	a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
@@ -1952,13 +1669,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.TestMem8(RDX, 0, l.ElemArray)
 		a.Jcc(CondE, learn)
 		a.Bind(back)
-		c.later(func() {
-			a.Bind(learn)
-			a.LoadU8(R8, RDX, 0)
-			a.OpImm(Or, R8, int32(l.ElemArray), false)
-			a.Store8(RDX, 0, R8)
-			a.Jmp(back)
-		})
+		c.laterK(coldItem{f: ckIndexLearn, l: labs(learn, back)})
 	}
 	c.cache.drop(A)
 	a.Bind(merge)
@@ -2052,10 +1763,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// which records the kind in the site's write lattice as the feedback
 	// dispatcher records it.
 	if pc >= len(c.t.Lattice) {
-		c.later(func() {
-			a.Bind(other)
-			a.Jmp(miss)
-		})
+		c.laterK(coldItem{f: ckJmpTo, l: labs(other, miss)})
 		c.stats.Owned++
 		return true
 	}
@@ -2069,27 +1777,14 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// written in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, true)
 	routine := c.typedStoreRoutine()
-	c.later(func() {
-		a.Bind(other)
-		if held {
-			a.SSEOp(MovAPD, 0, xc)
-		} else {
-			a.Load(R9, R12, slotOff(C))
-			a.Op(Cmp, R9, R10, true)
-			a.Jcc(CondAE, miss)
-			a.MovQToX(0, R9)
-		}
-		if inline {
-			generic := a.NewLabel()
-			c.typedWriteInline(kind, generic)
-			a.Jmp(done)
-			a.Bind(generic)
-		}
-		a.MovAddr(R9, uint64(c.t.LatticeAddr)+uint64(pc))
-		a.LeaLabel(R14, done)
-		a.LeaLabel(RAX, miss)
-		c.jmpTo(routine)
-	})
+	k := coldItem{f: ckIndexTypedStore, l: labs(other, miss, done, routine), b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
+	if held {
+		k.b |= 1
+	}
+	if inline {
+		k.b |= 2
+	}
+	c.laterK(k)
 	c.stats.Owned++
 	return true
 }
@@ -2110,87 +1805,8 @@ func (c *Compiler) appendRoutine() Label {
 		return c.appendR
 	}
 	a := &c.a
-	l := c.l
 	c.appendR, c.fillR = a.NewLabel(), a.NewLabel()
-	c.later(func() {
-		fail, loop, done, ok, noElems := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		noIndexKeys := func(obj Reg) { c.noIndexKeys(obj, fail) }
-		// The array's own: extensible, dense, of its own elements and
-		// prototype word, and no index key; where append, a writable
-		// length, the index at it and room past it.
-		own := func(append bool) {
-			a.LoadU8(RDX, RSI, l.ObjClass)
-			a.OpImm(Cmp, RDX, int32(l.ClassArray), false)
-			a.Jcc(CondNE, fail)
-			want := int32(l.FlagExtensible | l.FlagExt)
-			if append {
-				want |= int32(l.FlagLengthWritable)
-			}
-			a.LoadU16(RDX, RSI, l.ObjFlags)
-			a.OpImm(And, RDX, want|int32(l.FlagSparse|l.FlagMapped|l.FlagShared|l.FlagPolyProto), false)
-			a.OpImm(Cmp, RDX, want, false)
-			a.Jcc(CondNE, fail)
-			if append {
-				a.CmpMem(RCX, RSI, l.ObjSize+8, true)
-				a.Jcc(CondNE, fail)
-				a.CmpMem(RCX, RSI, l.ObjSize+16, true)
-				a.Jcc(CondAE, fail)
-			}
-			noIndexKeys(RSI)
-		}
-		// A hole's fill: the array's own, then its chain's, the
-		// element's address in RCX kept.
-		chain, fill := a.NewLabel(), a.NewLabel()
-		a.Bind(c.fillR)
-		own(false)
-		a.Op(Xor, R9, R9, false)
-		a.Jmp(chain)
-		a.Bind(c.appendR)
-		own(true)
-		a.MovImm(R9, 1)
-		a.Bind(chain)
-		a.MovQToX(1, R9)
-		// The chain: ordinary objects and arrays of no elements, no index
-		// keys, no prototype of their own word.
-		a.MovRR(R8, RSI)
-		a.Bind(loop)
-		a.Load(R8, R8, l.ObjShape)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, done)
-		a.Load(R8, R8, l.ShapeProto)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, done)
-		a.LoadU8(RDX, R8, l.ObjClass)
-		a.OpImm(Cmp, RDX, int32(l.ClassObject), false)
-		a.Jcc(CondE, ok)
-		a.OpImm(Cmp, RDX, int32(l.ClassArray), false)
-		a.Jcc(CondNE, fail)
-		a.Bind(ok)
-		a.LoadU16(RDX, R8, l.ObjFlags)
-		a.MovRR(R9, RDX)
-		a.OpImm(And, R9, int32(l.FlagPolyProto), false)
-		a.Jcc(CondNE, fail)
-		a.OpImm(And, RDX, int32(l.FlagExt), false)
-		a.Jcc(CondE, noElems)
-		a.CmpMemImm8(R8, l.ObjSize+8, 0)
-		a.Jcc(CondNE, fail)
-		a.Bind(noElems)
-		noIndexKeys(R8)
-		a.Jmp(loop)
-		a.Bind(done)
-		a.MovQFromX(R9, 1)
-		a.Op(Test, R9, R9, false)
-		a.Jcc(CondE, fill)
-		// The length past the index, and the element's address.
-		a.Lea(R9, RCX, 1)
-		a.Store(RSI, l.ObjSize+8, R9)
-		a.ShiftImm(Shl, RCX, 4, true)
-		a.AddMem(RCX, RSI, l.ObjSize)
-		a.Bind(fill)
-		a.JmpReg(R14)
-		a.Bind(fail)
-		a.JmpReg(RAX)
-	})
+	c.laterK(coldItem{f: ckAppendRoutine})
 	return c.appendR
 }
 
@@ -2307,93 +1923,8 @@ func (c *Compiler) typedStoreRoutine() Label {
 		return c.typedStore
 	}
 	a := &c.a
-	l := c.l
 	c.typedStore = a.NewLabel()
-	c.later(func() {
-		fail, met, recorded := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.typedStore)
-		a.LoadU8(RDX, RSI, l.ObjClass)
-		a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
-		a.Jcc(CondNE, fail)
-		a.LoadU16(RDX, RSI, l.ObjFlags)
-		a.OpImm(And, RDX, int32(l.FlagHasData), false)
-		a.Jcc(CondE, fail)
-		a.Load(R8, RSI, l.ObjExtData)
-		a.CmpMem(R8, RDI, l.CtxTypedType, true)
-		a.Jcc(CondNE, fail)
-		a.Load(R8, RSI, l.ObjExtData+8)
-		a.Load(RDX, RDI, l.CtxTypedEpoch)
-		a.Load(RDX, RDX, 0)
-		a.CmpMem(RDX, R8, l.TEpoch, true)
-		a.Jcc(CondNE, fail)
-		a.CmpMem(RCX, R8, l.TLength, true)
-		a.Jcc(CondAE, fail)
-		// The kind and the read-only flag past it, one word: a kind's
-		// alone where the view may be written.
-		a.LoadU16(RDX, R8, l.TKind)
-		a.OpImm(Cmp, RDX, 0xFF, false)
-		a.Jcc(CondA, fail)
-		// The kind recorded: where the byte has met none, its kind plus
-		// one; where it has met another, several.
-		a.Store(RDI, l.CtxScratch+56, R8)
-		a.TestMem8(R9, 0, l.ElemWroteTyped)
-		a.Jcc(CondNE, met)
-		a.Lea(R8, RDX, int32(l.ElemWroteTyped)+1)
-		a.Store8(R9, 0, R8)
-		a.Jmp(recorded)
-		a.Bind(met)
-		a.LoadU8(R8, R9, 0)
-		a.OpImm(And, R8, int32(l.ElemWroteKind), false)
-		a.Lea(RDX, RDX, 1)
-		a.Op(Cmp, R8, RDX, false)
-		a.Lea(RDX, RDX, -1)
-		a.Jcc(CondE, recorded)
-		a.LoadU8(R8, R9, 0)
-		a.OpImm(Or, R8, int32(l.ElemWroteSeveral), false)
-		a.Store8(R9, 0, R8)
-		a.Bind(recorded)
-		a.Load(R8, RDI, l.CtxScratch+56)
-		a.Load(R8, R8, l.TData)
-		a.Cvttsd2si(R9, 0)
-		type store struct {
-			kinds []uint8
-			scale uint8
-			float bool
-			emit  func()
-		}
-		for _, k := range []store{
-			{[]uint8{l.ElemF64}, 8, true, func() { a.StoreSD(R8, 0, 0) }},
-			{[]uint8{l.ElemF32}, 4, true, func() {
-				a.Cvtsd2ss(0, 0)
-				a.MovQFromX(R9, 0)
-				a.Store32(R8, 0, R9)
-			}},
-			{[]uint8{l.ElemI32, l.ElemU32}, 4, false, func() { a.Store32(R8, 0, R9) }},
-			{[]uint8{l.ElemU8, l.ElemI8}, 1, false, func() { a.Store8(R8, 0, R9) }},
-			{[]uint8{l.ElemI16, l.ElemU16}, 2, false, func() { a.Store16(R8, 0, R9) }},
-		} {
-			this, next := a.NewLabel(), a.NewLabel()
-			for i, kind := range k.kinds {
-				a.OpImm(Cmp, RDX, int32(kind), false)
-				if i == len(k.kinds)-1 {
-					a.Jcc(CondNE, next)
-				} else {
-					a.Jcc(CondE, this)
-				}
-			}
-			a.Bind(this)
-			if !k.float {
-				a.OpImm(Cmp, R9, 1, true)
-				a.Jcc(CondO, fail)
-			}
-			a.LeaIdx(R8, R8, RCX, k.scale, 0)
-			k.emit()
-			a.JmpReg(R14)
-			a.Bind(next)
-		}
-		a.Bind(fail)
-		a.JmpReg(RAX)
-	})
+	c.laterK(coldItem{f: ckTypedStoreRoutine})
 	return c.typedStore
 }
 
@@ -2413,116 +1944,9 @@ func (c *Compiler) typedRoutine() Label {
 		return c.typed
 	}
 	a := &c.a
-	l := c.l
 	c.typed = a.NewLabel()
 	zero := c.zeroWords()
-	c.later(func() {
-		fail, done, canon := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.typed)
-		a.LoadU8(RDX, RSI, l.ObjClass)
-		a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
-		a.Jcc(CondNE, fail)
-		a.LoadU16(RDX, RSI, l.ObjFlags)
-		a.OpImm(And, RDX, int32(l.FlagHasData), false)
-		a.Jcc(CondE, fail)
-		a.Load(R8, RSI, l.ObjExtData)
-		a.CmpMem(R8, RDI, l.CtxTypedType, true)
-		a.Jcc(CondNE, fail)
-		a.Load(R8, RSI, l.ObjExtData+8)
-		a.Load(RDX, RDI, l.CtxTypedEpoch)
-		a.Load(RDX, RDX, 0)
-		a.CmpMem(RDX, R8, l.TEpoch, true)
-		a.Jcc(CondNE, fail)
-		a.CmpMem(RCX, R8, l.TLength, true)
-		a.Jcc(CondAE, fail)
-		// The lattice byte: the element type merged in as the feedback
-		// dispatcher merges it -- recorded where the byte has met
-		// Arrays at most, several where it records another, a plain
-		// typed array's bit where it has met other receivers. RCX is
-		// kept in X1 meanwhile.
-		seen, kinded, plain, store := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.MovQToX(1, RCX)
-		a.LoadU8(RCX, R9, 0)
-		a.LoadU8(RDX, R8, l.TKind)
-		a.OpImm(Add, RDX, 1, false)
-		a.ShiftImm(Shl, RDX, l.ElemKindShift, false)
-		a.OpImm(Or, RDX, int32(l.ElemKinded|l.ElemTyped), false)
-		a.TestMem8(R9, 0, l.ElemKinded)
-		a.Jcc(CondNE, kinded)
-		a.TestMem8(R9, 0, ^l.ElemArray)
-		a.Jcc(CondNE, plain)
-		a.Op(Or, RCX, RDX, false)
-		a.Jmp(store)
-		a.Bind(kinded)
-		a.Op(Xor, RDX, RCX, false)
-		a.OpImm(And, RDX, int32(l.ElemKindMask), false)
-		a.Jcc(CondE, seen)
-		a.TestMem8(R9, 0, l.ElemSeveral)
-		a.Jcc(CondNE, seen)
-		a.OpImm(Or, RCX, int32(l.ElemSeveral), false)
-		a.Jmp(store)
-		a.Bind(plain)
-		a.TestMem8(R9, 0, l.ElemTyped)
-		a.Jcc(CondNE, seen)
-		a.OpImm(Or, RCX, int32(l.ElemTyped), false)
-		a.Bind(store)
-		a.Store8(R9, 0, RCX)
-		a.Bind(seen)
-		a.MovQFromX(RCX, 1)
-		a.LoadU8(RDX, R8, l.TKind)
-		a.Load(R8, R8, l.TData)
-		type load struct {
-			kinds []uint8
-			scale uint8
-			float bool
-			emit  func()
-		}
-		for _, k := range []load{
-			{[]uint8{l.ElemF64}, 8, true, func() { a.LoadSD(0, R8, 0) }},
-			{[]uint8{l.ElemI32}, 4, false, func() { a.LoadS32(R9, R8, 0) }},
-			{[]uint8{l.ElemU8, l.ElemU8C}, 1, false, func() { a.LoadU8(R9, R8, 0) }},
-			{[]uint8{l.ElemF32}, 4, true, func() {
-				a.LoadU32(R9, R8, 0)
-				a.MovQToX(0, R9)
-				a.Cvtss2sd(0, 0)
-			}},
-			{[]uint8{l.ElemU32}, 4, false, func() { a.LoadU32(R9, R8, 0) }},
-			{[]uint8{l.ElemI16}, 2, false, func() { a.LoadS16(R9, R8, 0) }},
-			{[]uint8{l.ElemU16}, 2, false, func() { a.LoadU16(R9, R8, 0) }},
-			{[]uint8{l.ElemI8}, 1, false, func() { a.LoadS8(R9, R8, 0) }},
-		} {
-			this, next := a.NewLabel(), a.NewLabel()
-			for i, kind := range k.kinds {
-				a.OpImm(Cmp, RDX, int32(kind), false)
-				if i == len(k.kinds)-1 {
-					a.Jcc(CondNE, next)
-				} else {
-					a.Jcc(CondE, this)
-				}
-			}
-			a.Bind(this)
-			a.LeaIdx(R8, R8, RCX, k.scale, 0)
-			k.emit()
-			if k.float {
-				a.Jmp(canon)
-			} else {
-				// An integer: made a number, never a NaN.
-				a.Cvtsi2sd(0, R9, true)
-				a.Jmp(done)
-			}
-			a.Bind(next)
-		}
-		a.Bind(fail)
-		a.JmpReg(RAX)
-		a.Bind(canon)
-		a.SSEOp(UcomiSD, 0, 0)
-		a.Jcc(CondNP, done)
-		a.LoadSD(0, RDI, l.CtxNaN)
-		a.Bind(done)
-		a.MovQFromX(R9, 0)
-		LeaData(a, RCX, zero)
-		a.JmpReg(R14)
-	})
+	c.laterK(coldItem{f: ckTypedRoutine, l: labs(zero)})
 	return c.typed
 }
 
@@ -2534,12 +1958,7 @@ func (c *Compiler) zeroWords() Label {
 	}
 	a := &c.a
 	c.zero16 = a.NewLabel()
-	c.later(func() {
-		a.Align(8)
-		a.Bind(c.zero16)
-		a.Quad(0)
-		a.Quad(0)
-	})
+	c.laterK(coldItem{f: ckZeroWords})
 	return c.zero16
 }
 
@@ -2688,193 +2107,8 @@ func (c *Compiler) megaRoutine() Label {
 		return c.mega
 	}
 	a := &c.a
-	l := c.l
 	c.mega = a.NewLabel()
-	c.later(func() {
-		fail, found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		esz := l.SharedSize
-		a.Bind(c.mega)
-		a.Load(R8, RSI, l.ObjShape)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, fail)
-		// (shape>>4 ^ key<<24) * 0x9e3779b97f4a7c15, its top bits the
-		// pair's index.
-		a.MovRR(R9, R8)
-		a.ShiftImm(Shr, R9, 4, true)
-		a.MovRR32(RCX, RDX)
-		a.ShiftImm(Shl, RCX, 24, true)
-		a.Op(Xor, R9, RCX, true)
-		a.MovImm(RCX, 0x9e3779b97f4a7c15)
-		a.Imul(R9, RCX)
-		a.ShiftImm(Shr, R9, uint8(64-l.SharedBits), true)
-		a.OpImm(And, R9, -2, true)
-		a.MovImm(RCX, uint64(esz))
-		a.Imul(R9, RCX)
-		a.Load(RCX, RDI, l.CtxRT)
-		a.Load(RCX, RCX, l.RtRealm)
-		a.Load(RCX, RCX, l.RealmShared)
-		a.Op(Test, RCX, RCX, true)
-		noShared := a.NewLabel()
-		a.Jcc(CondE, noShared)
-		a.Op(Add, R9, RCX, true)
-		for k := int32(0); k < 2; k++ {
-			next := a.NewLabel()
-			a.CmpMem(R8, R9, k*esz+l.SharedShape, true)
-			a.Jcc(CondNE, next)
-			a.LoadU32(RCX, R9, k*esz+l.SharedKey)
-			a.Op(Cmp, RCX, RDX, false)
-			a.Jcc(CondNE, next)
-			if k != 0 {
-				a.OpImm(Add, R9, esz, true)
-			}
-			a.Jmp(found)
-			a.Bind(next)
-		}
-		a.Bind(noShared)
-		// None for the shape and the key: the object's own plain data
-		// property, of an ordinary object's table of no index, found by
-		// its keys as the handlers' scan finds it.
-		own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Jmp(own)
-		a.Bind(fail)
-		a.JmpReg(RAX)
-		a.Bind(own)
-		a.Load(R8, RSI, l.ObjShape)
-		a.LoadU8(R9, RSI, l.ObjClass)
-		a.OpImm(Cmp, R9, int32(l.ClassObject), false)
-		a.Jcc(CondNE, fail)
-		indexed := a.NewLabel()
-		a.CmpMemImm8(R8, l.ShapeIndex, 0)
-		a.Jcc(CondNE, indexed)
-		a.LoadU32(R9, RSI, l.ObjValn)
-		a.Load(RCX, R8, l.ShapeKeys)
-		a.Bind(ownLoop)
-		a.Op(Test, R9, R9, true)
-		a.Jcc(CondE, fail)
-		a.LoadU32(R8, RCX, l.KeyKey)
-		a.Op(Cmp, R8, RDX, false)
-		a.Jcc(CondNE, ownNext)
-		a.LoadU8(R8, RCX, l.KeyFlags)
-		a.OpImm(And, R8, int32(l.KeyOdd), false)
-		a.Jcc(CondNE, fail)
-		a.LoadU32(R8, RSI, l.ObjValn)
-		a.Op(Sub, R8, R9, true)
-		a.ShiftImm(Shl, R8, 4, true)
-		a.AddMem(R8, RSI, l.ObjValp)
-		a.JmpReg(R14)
-		a.Bind(ownNext)
-		a.OpImm(Add, RCX, l.KeySize, true)
-		a.OpImm(Sub, R9, 1, true)
-		a.Jmp(ownLoop)
-		// An indexed table's: the key found as the handlers' indexFind
-		// finds it -- the index's recent entry for the key, confirmed by
-		// the table; else the slots from the key's home on, what they say
-		// remembered in the recent entry -- a plain data property's.
-		{
-			slots, loop, hit, none, remember, found := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-			a.Bind(indexed)
-			// R8 the shape's index, R9 the recent entry.
-			a.Load(R8, R8, l.ShapeIndex)
-			a.MovRR32(RCX, RDX)
-			a.OpImm(And, RCX, 15, false)
-			a.LeaIdx(R9, R8, RCX, 8, l.IdxRecent)
-			a.CmpMem(RDX, R9, 0, false)
-			a.Jcc(CondNE, slots)
-			a.LoadS32(RCX, R9, 4)
-			a.Jmp(remember)
-			a.Bind(slots)
-			// R9 the entries, R8 their mask, RCX the entry.
-			a.Load(R9, R8, l.IdxSlots)
-			a.Load(R8, R8, l.IdxSlots+8)
-			a.OpImm(Sub, R8, 1, true)
-			a.MovImm(RCX, uint64(uint32(l.SlotHomeMul)))
-			a.Imul32(RCX, RDX)
-			a.ShiftImm(Shr, RCX, uint8(l.SlotHomeShift), false)
-			a.Store(RDI, l.CtxScratch+80, R14)
-			a.Bind(loop)
-			a.Op(And, RCX, R8, true)
-			a.LoadIdx(R14, R9, RCX, 8, 0)
-			a.Op(Cmp, R14, RDX, false)
-			a.Jcc(CondE, hit)
-			a.ShiftImm(Shr, R14, 32, true)
-			a.OpImm(Cmp, R14, l.SlotEmpty, false)
-			a.Jcc(CondE, none)
-			a.OpImm(Add, RCX, 1, true)
-			a.Jmp(loop)
-			a.Bind(hit)
-			a.LeaIdx(R14, R9, RCX, 8, 0)
-			a.LoadS32(RCX, R14, 4)
-			a.Load(R14, RDI, l.CtxScratch+80)
-			a.Op(Test, RCX, RCX, true)
-			rem := a.NewLabel()
-			a.Jcc(CondNS, rem)
-			a.Bind(none)
-			a.Load(R14, RDI, l.CtxScratch+80)
-			a.MovImm(RCX, ^uint64(0))
-			a.Bind(rem)
-			// What the slots say, remembered: the key and its position or
-			// -1.
-			a.Load(R8, RSI, l.ObjShape)
-			a.Load(R8, R8, l.ShapeIndex)
-			a.MovRR32(R9, RDX)
-			a.OpImm(And, R9, 15, false)
-			a.LeaIdx(R9, R8, R9, 8, l.IdxRecent)
-			a.Store32(R9, 0, RDX)
-			a.Store32(R9, 4, RCX)
-			a.Bind(remember)
-			// RCX the position: checked against the table.
-			a.Op(Test, RCX, RCX, true)
-			a.Jcc(CondS, fail)
-			a.LoadU32(R9, RSI, l.ObjValn)
-			a.Op(Cmp, RCX, R9, true)
-			a.Jcc(CondAE, fail)
-			a.Load(R8, RSI, l.ObjShape)
-			a.Load(R8, R8, l.ShapeKeys)
-			a.LeaIdx(R8, R8, RCX, 8, 0)
-			a.CmpMem(RDX, R8, l.KeyKey, false)
-			a.Jcc(CondNE, fail)
-			a.LoadU8(R9, R8, l.KeyFlags)
-			a.OpImm(And, R9, int32(l.KeyOdd), false)
-			a.Jcc(CondNE, fail)
-			a.Bind(found)
-			a.ShiftImm(Shl, RCX, 4, true)
-			a.AddMem(RCX, RSI, l.ObjValp)
-			a.MovRR(R8, RCX)
-			a.JmpReg(R14)
-		}
-		a.Bind(found)
-		a.Load(RCX, R9, l.SharedCell)
-		a.Op(Test, RCX, RCX, true)
-		a.Jcc(CondE, nocell)
-		a.TestMem8(RCX, l.CellValid, 0xFF)
-		a.Jcc(CondE, fail)
-		a.Load(RSI, R9, l.SharedP2)
-		a.Op(Test, RSI, RSI, true)
-		a.Jcc(CondE, fail)
-		a.Jmp(have)
-		a.Bind(nocell)
-		a.Load(RCX, R9, l.SharedP1)
-		a.Op(Test, RCX, RCX, true)
-		a.Jcc(CondE, have)
-		a.Load(R8, RCX, l.ObjShape)
-		a.CmpMem(R8, R9, l.SharedS1, true)
-		a.Jcc(CondNE, fail)
-		a.Load(R8, R9, l.SharedP2)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, p1)
-		a.Load(RDX, R8, l.ObjShape)
-		a.CmpMem(RDX, R9, l.SharedS2, true)
-		a.Jcc(CondNE, fail)
-		a.MovRR(RSI, R8)
-		a.Jmp(have)
-		a.Bind(p1)
-		a.MovRR(RSI, RCX)
-		a.Bind(have)
-		a.LoadS32(R8, R9, l.SharedIdx)
-		a.ShiftImm(Shl, R8, 4, true)
-		a.AddMem(R8, RSI, l.ObjValp)
-		a.JmpReg(R14)
-	})
+	c.laterK(coldItem{f: ckMegaRoutine})
 	return c.mega
 }
 
@@ -2892,278 +2126,8 @@ func (c *Compiler) megaWriteRoutine() Label {
 		return c.megaW
 	}
 	a := &c.a
-	l := c.l
 	c.megaW = a.NewLabel()
-	c.later(func() {
-		fail, found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		ownW, deep := a.NewLabel(), a.NewLabel()
-		add := c.setAddLabel()
-		esz := l.SharedSize
-		a.Bind(c.megaW)
-		a.Jmp(ownW)
-		a.Load(R8, RSI, l.ObjShape)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, fail)
-		// (shape>>4 ^ key<<24) * 0x9e3779b97f4a7c15, its top bits the
-		// pair's index.
-		a.MovRR(R9, R8)
-		a.ShiftImm(Shr, R9, 4, true)
-		a.MovRR32(RCX, RDX)
-		a.ShiftImm(Shl, RCX, 24, true)
-		a.Op(Xor, R9, RCX, true)
-		a.MovImm(RCX, 0x9e3779b97f4a7c15)
-		a.Imul(R9, RCX)
-		a.ShiftImm(Shr, R9, uint8(64-l.SharedBits), true)
-		a.OpImm(And, R9, -2, true)
-		a.MovImm(RCX, uint64(esz))
-		a.Imul(R9, RCX)
-		a.Load(RCX, RDI, l.CtxRT)
-		a.Load(RCX, RCX, l.RtRealm)
-		a.Load(RCX, RCX, l.RealmShared)
-		a.Op(Test, RCX, RCX, true)
-		noShared := a.NewLabel()
-		a.Jcc(CondE, noShared)
-		a.Op(Add, R9, RCX, true)
-		for k := int32(0); k < 2; k++ {
-			next := a.NewLabel()
-			a.CmpMem(R8, R9, k*esz+l.SharedShape, true)
-			a.Jcc(CondNE, next)
-			a.LoadU32(RCX, R9, k*esz+l.SharedKey)
-			a.Op(Cmp, RCX, RDX, false)
-			a.Jcc(CondNE, next)
-			if k != 0 {
-				a.OpImm(Add, R9, esz, true)
-			}
-			a.Jmp(found)
-			a.Bind(next)
-		}
-		a.Bind(noShared)
-		// None for the shape and the key: the object's own plain data
-		// property, of an ordinary object's table of no index, found by
-		// its keys as the handlers' scan finds it.
-		own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Jmp(own)
-		a.Bind(fail)
-		a.JmpReg(RAX)
-		a.Bind(own)
-		a.Bind(ownW)
-		a.Load(R8, RSI, l.ObjShape)
-		// An object with no layout -- no property and no prototype, as
-		// Object.create(null) makes one -- is the handler's.
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, fail)
-		// A layout RegExp's fast paths trust (pristine) is Go's to write.
-		a.TestMem8(R8, l.ShapePristine, 0xFF)
-		a.Jcc(CondNE, fail)
-		a.LoadU8(R9, RSI, l.ObjClass)
-		a.OpImm(Cmp, R9, int32(l.ClassObject), false)
-		a.Jcc(CondNE, fail)
-		indexed := a.NewLabel()
-		a.CmpMemImm8(R8, l.ShapeIndex, 0)
-		a.Jcc(CondNE, indexed)
-		a.LoadU32(R9, RSI, l.ObjValn)
-		a.Load(RCX, R8, l.ShapeKeys)
-		a.Bind(ownLoop)
-		a.Op(Test, R9, R9, true)
-		a.Jcc(CondE, deep)
-		a.LoadU32(R8, RCX, l.KeyKey)
-		a.Op(Cmp, R8, RDX, false)
-		a.Jcc(CondNE, ownNext)
-		a.LoadU8(R8, RCX, l.KeyFlags)
-		a.OpImm(And, R8, int32(l.KeyOdd|l.KeyWritable), false)
-		a.OpImm(Cmp, R8, int32(l.KeyWritable), false)
-		a.Jcc(CondNE, fail)
-		a.LoadU32(R8, RSI, l.ObjValn)
-		a.Op(Sub, R8, R9, true)
-		a.ShiftImm(Shl, R8, 4, true)
-		a.AddMem(R8, RSI, l.ObjValp)
-		a.MovRR(RAX, R8)
-		a.JmpReg(R14)
-		a.Bind(ownNext)
-		a.OpImm(Add, RCX, l.KeySize, true)
-		a.OpImm(Sub, R9, 1, true)
-		a.Jmp(ownLoop)
-		// An indexed table's: the key found as the handlers' indexFind
-		// finds it -- the index's recent entry for the key, confirmed by
-		// the table; else the slots from the key's home on, what they say
-		// remembered in the recent entry -- a plain data property's.
-		{
-			slots, loop, hit, none, remember, found := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-			a.Bind(indexed)
-			// R8 the shape's index, R9 the recent entry.
-			a.Load(R8, R8, l.ShapeIndex)
-			a.MovRR32(RCX, RDX)
-			a.OpImm(And, RCX, 15, false)
-			a.LeaIdx(R9, R8, RCX, 8, l.IdxRecent)
-			a.CmpMem(RDX, R9, 0, false)
-			a.Jcc(CondNE, slots)
-			a.LoadS32(RCX, R9, 4)
-			a.Jmp(remember)
-			a.Bind(slots)
-			// R9 the entries, R8 their mask, RCX the entry.
-			a.Load(R9, R8, l.IdxSlots)
-			a.Load(R8, R8, l.IdxSlots+8)
-			a.OpImm(Sub, R8, 1, true)
-			a.MovImm(RCX, uint64(uint32(l.SlotHomeMul)))
-			a.Imul32(RCX, RDX)
-			a.ShiftImm(Shr, RCX, uint8(l.SlotHomeShift), false)
-			a.Store(RDI, l.CtxScratch+80, R14)
-			a.Bind(loop)
-			a.Op(And, RCX, R8, true)
-			a.LoadIdx(R14, R9, RCX, 8, 0)
-			a.Op(Cmp, R14, RDX, false)
-			a.Jcc(CondE, hit)
-			a.ShiftImm(Shr, R14, 32, true)
-			a.OpImm(Cmp, R14, l.SlotEmpty, false)
-			a.Jcc(CondE, none)
-			a.OpImm(Add, RCX, 1, true)
-			a.Jmp(loop)
-			a.Bind(hit)
-			a.LeaIdx(R14, R9, RCX, 8, 0)
-			a.LoadS32(RCX, R14, 4)
-			a.Load(R14, RDI, l.CtxScratch+80)
-			a.Op(Test, RCX, RCX, true)
-			rem := a.NewLabel()
-			a.Jcc(CondNS, rem)
-			a.Bind(none)
-			a.Load(R14, RDI, l.CtxScratch+80)
-			a.MovImm(RCX, ^uint64(0))
-			a.Bind(rem)
-			// What the slots say, remembered: the key and its position or
-			// -1.
-			a.Load(R8, RSI, l.ObjShape)
-			a.Load(R8, R8, l.ShapeIndex)
-			a.MovRR32(R9, RDX)
-			a.OpImm(And, R9, 15, false)
-			a.LeaIdx(R9, R8, R9, 8, l.IdxRecent)
-			a.Store32(R9, 0, RDX)
-			a.Store32(R9, 4, RCX)
-			a.Bind(remember)
-			// RCX the position: checked against the table.
-			a.Op(Test, RCX, RCX, true)
-			a.Jcc(CondS, deep)
-			a.LoadU32(R9, RSI, l.ObjValn)
-			a.Op(Cmp, RCX, R9, true)
-			a.Jcc(CondAE, deep)
-			a.Load(R8, RSI, l.ObjShape)
-			a.Load(R8, R8, l.ShapeKeys)
-			a.LeaIdx(R8, R8, RCX, 8, 0)
-			a.CmpMem(RDX, R8, l.KeyKey, false)
-			a.Jcc(CondNE, deep)
-			a.LoadU8(R9, R8, l.KeyFlags)
-			a.OpImm(And, R9, int32(l.KeyOdd|l.KeyWritable), false)
-			a.OpImm(Cmp, R9, int32(l.KeyWritable), false)
-			a.Jcc(CondNE, fail)
-			a.Bind(found)
-			a.ShiftImm(Shl, RCX, 4, true)
-			a.AddMem(RCX, RSI, l.ObjValp)
-			a.MovRR(RAX, RCX)
-			a.JmpReg(R14)
-		}
-		a.Bind(found)
-		a.Load(RCX, R9, l.SharedCell)
-		a.Op(Test, RCX, RCX, true)
-		a.Jcc(CondE, nocell)
-		a.TestMem8(RCX, l.CellValid, 0xFF)
-		a.Jcc(CondE, fail)
-		a.Load(RSI, R9, l.SharedP2)
-		a.Op(Test, RSI, RSI, true)
-		a.Jcc(CondE, fail)
-		a.Jmp(have)
-		a.Bind(nocell)
-		a.Load(RCX, R9, l.SharedP1)
-		a.Op(Test, RCX, RCX, true)
-		a.Jcc(CondE, have)
-		a.Load(R8, RCX, l.ObjShape)
-		a.CmpMem(R8, R9, l.SharedS1, true)
-		a.Jcc(CondNE, fail)
-		a.Load(R8, R9, l.SharedP2)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, p1)
-		a.Load(RDX, R8, l.ObjShape)
-		a.CmpMem(RDX, R9, l.SharedS2, true)
-		a.Jcc(CondNE, fail)
-		a.MovRR(RSI, R8)
-		a.Jmp(have)
-		a.Bind(p1)
-		a.MovRR(RSI, RCX)
-		a.Bind(have)
-		a.LoadS32(R8, R9, l.SharedIdx)
-		a.ShiftImm(Shl, R8, 4, true)
-		a.AddMem(R8, RSI, l.ObjValp)
-		a.JmpReg(R14)
-		// An addition the realm's cache holds, to an object extensible
-		// and of its prototype in its layout: its set's entries, by the
-		// shape and the key; its chain the entry's, each prototype the
-		// one it names, of its shape, none past the last; made by the
-		// set routine's addition with the entry's next shape in R8.
-		{
-			dsz := l.DeepSize
-			dfound, chain, chainEnd := a.NewLabel(), a.NewLabel(), a.NewLabel()
-			a.Bind(deep)
-			a.LoadU16(RBX, RSI, l.ObjFlags)
-			a.OpImm(And, RBX, int32(l.FlagExtensible|l.FlagPolyProto), false)
-			a.OpImm(Cmp, RBX, int32(l.FlagExtensible), false)
-			a.Jcc(CondNE, fail)
-			a.Load(R8, RSI, l.ObjShape)
-			a.MovRR(R9, R8)
-			a.ShiftImm(Shr, R9, 4, true)
-			a.MovRR32(RCX, RDX)
-			a.ShiftImm(Shl, RCX, 24, true)
-			a.Op(Xor, R9, RCX, true)
-			a.MovImm(RCX, 0x9e3779b97f4a7c15)
-			a.Imul(R9, RCX)
-			a.ShiftImm(Shr, R9, uint8(64-l.SharedBits+l.DeepWaysLog), true)
-			a.ShiftImm(Shl, R9, uint8(l.DeepWaysLog), true)
-			a.MovImm(RCX, uint64(dsz))
-			a.Imul(R9, RCX)
-			a.Load(RCX, RDI, l.CtxRT)
-			a.Load(RCX, RCX, l.RtRealm)
-			a.Load(RCX, RCX, l.RealmDeep)
-			a.Op(Test, RCX, RCX, true)
-			a.Jcc(CondE, fail)
-			a.Op(Add, R9, RCX, true)
-			for k := int32(0); k < 1<<l.DeepWaysLog; k++ {
-				next := a.NewLabel()
-				a.LoadU32(RBX, R9, k*dsz+l.DeepKey)
-				a.Op(Cmp, RBX, RDX, false)
-				a.Jcc(CondNE, next)
-				a.CmpMem(R8, R9, k*dsz+l.DeepFrom, true)
-				a.Jcc(CondNE, next)
-				if k != 0 {
-					a.OpImm(Add, R9, k*dsz, true)
-				}
-				a.Jmp(dfound)
-				a.Bind(next)
-			}
-			a.Jmp(fail)
-			a.Bind(dfound)
-			a.Load(RBX, R8, l.ShapeProto)
-			a.LoadS32(RCX, R9, l.DeepN)
-			a.Lea(R8, R9, l.DeepUp)
-			a.Bind(chain)
-			a.Op(Test, RCX, RCX, true)
-			a.Jcc(CondE, chainEnd)
-			a.CmpMem(RBX, R8, 0, true)
-			a.Jcc(CondNE, fail)
-			a.Load(RDX, RBX, l.ObjShape)
-			a.CmpMem(RDX, R8, l.DeepShapes-l.DeepUp, true)
-			a.Jcc(CondNE, fail)
-			a.LoadU16(RDX, RBX, l.ObjFlags)
-			a.OpImm(And, RDX, int32(l.FlagPolyProto), false)
-			a.Jcc(CondNE, fail)
-			a.Load(RBX, RBX, l.ObjShape)
-			a.Load(RBX, RBX, l.ShapeProto)
-			a.OpImm(Add, R8, 8, true)
-			a.OpImm(Sub, RCX, 1, true)
-			a.Jmp(chain)
-			a.Bind(chainEnd)
-			a.Op(Test, RBX, RBX, true)
-			a.Jcc(CondNE, fail)
-			a.Load(R8, R9, l.DeepNext)
-			a.Jmp(add)
-		}
-	})
+	c.laterK(coldItem{f: ckMegaWriteRoutine})
 	return c.megaW
 }
 
@@ -3181,52 +2145,8 @@ func (c *Compiler) protoRoutine() Label {
 		return c.proto
 	}
 	a := &c.a
-	l := c.l
 	c.proto = a.NewLabel()
-	c.later(func() {
-		noCell, p1Holder, poly, none, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		entry := a.NewLabel()
-		a.Bind(c.proto)
-		a.Bind(entry)
-		a.Load(R8, RCX, l.CacheShape)
-		a.CmpMem(R8, RSI, l.ObjShape, true)
-		a.Jcc(CondNE, poly)
-		a.LoadU8(R8, RCX, l.CacheGetter)
-		a.Op(Test, R8, R8, false)
-		a.Jcc(CondNE, none)
-		a.Load(R8, RCX, l.CacheCell)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, noCell)
-		a.LoadU8(R8, R8, l.CellValid)
-		a.Op(Test, R8, R8, false)
-		a.Jcc(CondE, none)
-		a.Load(RSI, RCX, l.CacheP2)
-		a.JmpReg(R14)
-		a.Bind(noCell)
-		a.Load(R8, RCX, l.CacheP1)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, done)
-		a.Load(R9, R8, l.ObjShape)
-		a.CmpMem(R9, RCX, l.CacheS1, true)
-		a.Jcc(CondNE, none)
-		a.Load(R9, RCX, l.CacheP2)
-		a.Op(Test, R9, R9, true)
-		a.Jcc(CondE, p1Holder)
-		a.Load(RDX, R9, l.ObjShape)
-		a.CmpMem(RDX, RCX, l.CacheS2, true)
-		a.Jcc(CondNE, none)
-		a.MovRR(RSI, R9)
-		a.JmpReg(R14)
-		a.Bind(p1Holder)
-		a.MovRR(RSI, R8)
-		a.JmpReg(R14)
-		a.Bind(poly)
-		c.polyEntry(none, done, entry)
-		a.Bind(none)
-		a.JmpReg(RAX)
-		a.Bind(done)
-		a.JmpReg(R14)
-	})
+	c.laterK(coldItem{f: ckProtoRoutine})
 	return c.proto
 }
 
@@ -3373,73 +2293,8 @@ func (c *Compiler) primRoutine() Label {
 		return c.prim
 	}
 	a := &c.a
-	l := c.l
 	c.prim = a.NewLabel()
-	c.later(func() {
-		num, have, fail := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.prim)
-		a.Store(RDI, l.CtxScratch+104, RAX)
-		a.Store(RDI, l.CtxScratch+112, R14)
-		a.Load(RSI, RDI, l.CtxRT)
-		a.Load(RSI, RSI, l.RtRealm)
-		a.Op(Cmp, R9, R10, true)
-		a.Jcc(CondB, num)
-		a.MovRR(RCX, R9)
-		a.Op(Xor, RCX, R10, true)
-		a.ShiftImm(Shr, RCX, 16, true)
-		a.Jcc(CondNE, fail)
-		a.MovZX8(RCX, R9)
-		a.OpImm(Cmp, RCX, int32(l.KindString), false)
-		a.Jcc(CondNE, fail)
-		a.Load(R8, RDI, l.CtxProtoStr)
-		a.Jmp(have)
-		a.Bind(num)
-		a.Load(R8, RDI, l.CtxProtoNum)
-		a.Bind(have)
-		a.LoadIdx(R8, RSI, R8, 1, 0)
-		a.Op(Test, R8, R8, true)
-		a.Jcc(CondE, fail)
-		// Its entry, primProps[key&63], of this prototype and its shape.
-		a.MovRR32(RCX, RDX)
-		a.OpImm(And, RCX, 63, false)
-		a.MovImm(R9, uint64(l.PrimSize))
-		a.Imul(RCX, R9)
-		a.AddMem(RCX, RDI, l.CtxPrimProps)
-		a.Op(Add, RCX, RSI, true)
-		a.LoadU32(R9, RCX, l.PrimKey)
-		a.Op(Cmp, R9, RDX, false)
-		a.Jcc(CondNE, fail)
-		a.CmpMem(R8, RCX, l.PrimProto, true)
-		a.Jcc(CondNE, fail)
-		a.Load(R9, RCX, l.PrimShape)
-		a.CmpMem(R9, R8, l.ObjShape, true)
-		a.Jcc(CondNE, fail)
-		a.LoadS32(R9, RCX, l.PrimIdx)
-		a.ShiftImm(Shl, R9, 4, true)
-		a.AddMem(R9, R8, l.ObjValp)
-		a.Store(RDI, l.CtxScratch+88, R9)
-		// The receiver, R[B], to A+1.
-		a.Load(RDX, RDI, l.CtxScratch+104)
-		a.MovRR(RCX, RDX)
-		a.ShiftImm(Shr, RCX, 32, true)
-		a.MovRR32(RDX, RDX)
-		a.LoadIdx(R9, R12, RCX, 1, 0)
-		a.LoadIdx(R8, R12, RCX, 1, 8)
-		a.LeaIdx(RAX, R12, RDX, 1, 16)
-		c.storeAt()
-		// The method to A.
-		a.Load(RCX, RDI, l.CtxScratch+88)
-		a.Load(R9, RCX, 0)
-		a.Load(R8, RCX, 8)
-		a.Load(RDX, RDI, l.CtxScratch+104)
-		a.MovRR32(RDX, RDX)
-		a.LeaIdx(RAX, R12, RDX, 1, 0)
-		c.storeAt()
-		a.Load(R14, RDI, l.CtxScratch+112)
-		a.JmpReg(R14)
-		a.Bind(fail)
-		a.JmpMem(RDI, l.CtxScratch+96)
-	})
+	c.laterK(coldItem{f: ckPrimRoutine})
 	return c.prim
 }
 
@@ -3457,3 +2312,1289 @@ func (c *Compiler) loadEmpty(A uint16) {
 
 // jmp is an unconditional jump of the instruction w at pc to target.
 func (c *Compiler) jmp(pc int, w bytecode.RInstr, target int) { c.jump(pc, w, target, bcAlways) }
+
+// layWide32Routine lays the routine at k's label 0 of a number's low 32 bits as an integer, the
+// wide32 routine.
+func (c *Compiler) layWide32Routine(k *coldItem) {
+	a := &c.a
+	zero, pos := a.NewLabel(), a.NewLabel()
+	a.Bind(k.lab(0))
+	a.MovQFromX(R9, 0)
+	a.MovRR(RDX, R9)
+	a.ShiftImm(Shr, RDX, 52, true)
+	a.OpImm(And, RDX, 0x7FF, false)
+	a.OpImm(Sub, RDX, 1075, false)
+	a.OpImm(Cmp, RDX, 32, false)
+	a.Jcc(CondAE, zero)
+	a.MovRR(R8, RCX)
+	a.MovRR(RCX, RDX)
+	a.MovRR(RDX, R9)
+	a.ShiftCL(Shl, RDX, true)
+	a.MovRR(RCX, R8)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondNS, pos)
+	a.Op(Xor, R9, R9, false)
+	a.Op(Sub, R9, RDX, true)
+	a.MovRR32(R9, R9)
+	a.JmpReg(R14)
+	a.Bind(pos)
+	a.MovRR32(R9, RDX)
+	a.JmpReg(R14)
+	a.Bind(zero)
+	a.Op(Xor, R9, R9, false)
+	a.JmpReg(R14)
+}
+
+// layCharCodeWide is a charCodeAt's cold paths: a two-byte string's at k's label 0, NaN at
+// its label 3, its labels miss, have and done 1, 2 and 4.
+func (c *Compiler) layCharCodeWide(k *coldItem) {
+	a := &c.a
+	l := c.l
+	wide, miss, have, nan, done := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	a.Bind(wide)
+	a.Load(RDX, RSI, l.StrAux)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, miss)
+	a.LeaIdx(RDX, RDX, RCX, 2, 0)
+	a.LoadU16(RCX, RDX, 0)
+	a.Jmp(have)
+	a.Bind(nan)
+	a.LoadSD(0, RDI, l.CtxNaN)
+	a.Jmp(done)
+}
+
+// layStepEnd is a for-in step's path past the end at k's label 0: the cursor done,
+// and on to the loop's exit at k.pc.
+func (c *Compiler) layStepEnd(k *coldItem) {
+	a := &c.a
+	l := c.l
+	end, t := k.lab(0), int(k.pc)
+	// Past the end: the cursor done, the loop left.
+	a.Bind(end)
+	a.MovImm(RCX, 1)
+	a.Store8(RSI, l.ItDone, RCX)
+	a.Jmp(c.labels[t])
+}
+
+// layLearnRoutine lays learnRoutine's routine of register k.x at k's label 0.
+func (c *Compiler) layLearnRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	r, x := k.lab(0), k.x
+	a.Bind(r)
+	double, have, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.TestMem8(RCX, 0, l.LatticeInt32|l.LatticeNumber)
+	a.Jcc(CondNE, next)
+	a.Cvttsd2si32(R9, x)
+	a.Cvtsi2sd(3, R9, false)
+	a.SSEOp(UcomiSD, x, 3)
+	a.Jcc(CondNE, double)
+	a.Jcc(CondP, double)
+	a.MovImm(RSI, uint64(l.LatticeInt32))
+	a.Op(Test, R9, R9, false)
+	a.Jcc(CondNE, have)
+	a.MovQFromX(R8, x)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondNS, have)
+	a.Bind(double)
+	a.MovImm(RSI, uint64(l.LatticeNumber))
+	a.Bind(have)
+	a.LoadU8(R8, RCX, 0)
+	a.Op(Or, R8, RSI, false)
+	a.Store8(RCX, 0, R8)
+	a.Bind(next)
+	a.JmpReg(R14)
+}
+
+// laySlotStoreRoutine lays slotStoreRoutine's routine, the barrier's at k's label 0.
+func (c *Compiler) laySlotStoreRoutine(k *coldItem) {
+	a := &c.a
+	barrier := k.lab(0)
+	same := a.NewLabel()
+	a.Bind(c.slotStore)
+	a.CmpIdx(R8, R12, RAX, 1, 0)
+	a.Jcc(CondE, same)
+	a.LeaIdx(RAX, R12, RAX, 1, 0)
+	a.MovRR(RCX, R8)
+	c.jmpTo(barrier)
+	a.Bind(same)
+	a.JmpReg(R14)
+}
+
+// laySetRoutine lays setRoutine's routines, the barrier's at k's label 0.
+func (c *Compiler) laySetRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	barrier := k.lab(0)
+	loop, hit, add, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.set)
+	// The polymorphic entries' own properties.
+	a.Load(R9, RCX, l.CachePoly)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, add)
+	a.LoadU8(RDX, R9, l.PolyN)
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondE, add)
+	a.Lea(R9, R9, l.PolyEntries)
+	a.Load(R8, RSI, l.ObjShape)
+	a.Bind(loop)
+	a.CmpMem(R8, R9, l.CacheOwnShape, true)
+	a.Jcc(CondE, hit)
+	a.OpImm(Add, R9, l.CacheSize, true)
+	a.OpImm(Sub, RDX, 1, false)
+	a.Jcc(CondNE, loop)
+	a.Jmp(add)
+	a.Bind(hit)
+	a.LoadS32(RAX, R9, l.CacheIdx)
+	a.ShiftImm(Shl, RAX, 4, true)
+	a.AddMem(RAX, RSI, l.ObjValp)
+	a.JmpReg(R14)
+	// The addition by the entry's transition.
+	a.Bind(add)
+	a.Load(R8, RCX, l.CacheShape)
+	a.CmpMem(R8, RSI, l.ObjShape, true)
+	a.Jcc(CondNE, fail)
+	a.Load(R8, RCX, l.CacheNext)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, fail)
+	a.CmpMem(R8, RDI, l.CtxSetterNext, true)
+	a.Jcc(CondE, fail)
+	a.LoadU16(RDX, RSI, l.ObjFlags)
+	a.OpImm(And, RDX, int32(l.FlagExtensible), false)
+	a.Jcc(CondE, fail)
+	a.Load(RDX, RCX, l.CacheP1)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, p1ok)
+	a.Load(RDX, RDX, l.ObjShape)
+	a.CmpMem(RDX, RCX, l.CacheS1, true)
+	a.Jcc(CondE, p1ok)
+	a.Load(RDX, RCX, l.CacheCell)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, fail)
+	a.LoadU8(RDX, RDX, l.CellValid)
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondE, fail)
+	a.Bind(p1ok)
+	a.Load(RDX, RCX, l.CacheP2)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, p2ok)
+	a.Load(RDX, RDX, l.ObjShape)
+	a.CmpMem(RDX, RCX, l.CacheS2, true)
+	a.Jcc(CondNE, fail)
+	a.Bind(p2ok)
+	a.Bind(c.setAdd)
+	// Room for the value; a shape of no index past the linear scan's
+	// values is given one by Go.
+	a.LoadU32(RDX, RSI, l.ObjValn)
+	a.LoadU32(R9, RSI, l.ObjValc)
+	a.Op(Cmp, RDX, R9, true)
+	a.Jcc(CondAE, fail)
+	a.CmpMemImm8(R8, l.ShapeIndex, 0)
+	a.Jcc(CondNE, idxok)
+	a.OpImm(Cmp, RDX, l.LinearScanLimit, true)
+	a.Jcc(CondAE, fail)
+	a.Bind(idxok)
+	// The value's slot at valn, valn past it, then the shape, a
+	// pointer's store; the value is stored at R14.
+	a.MovRR(RAX, RDX)
+	a.ShiftImm(Shl, RAX, 4, true)
+	a.AddMem(RAX, RSI, l.ObjValp)
+	a.OpImm(Add, RDX, 1, false)
+	a.Store32(RSI, l.ObjValn, RDX)
+	a.Store(RDI, l.CtxScratch+56, RAX)
+	a.Lea(RAX, RSI, l.ObjShape)
+	a.MovRR(RCX, R8)
+	TestMarking(a)
+	a.Jcc(CondNE, shaped)
+	a.Store(RAX, 0, RCX)
+	a.Load(RAX, RDI, l.CtxScratch+56)
+	a.JmpReg(R14)
+	a.Bind(shaped)
+	cont := a.NewLabel()
+	a.Store(RDI, l.CtxScratch+48, R14)
+	a.LeaLabel(R14, cont)
+	c.jmpTo(barrier)
+	a.Bind(cont)
+	a.Load(RAX, RDI, l.CtxScratch+56)
+	a.Load(R14, RDI, l.CtxScratch+48)
+	a.JmpReg(R14)
+	a.Bind(fail)
+	a.JmpReg(RAX)
+}
+
+// layStrEqRoutine lays strEqRoutine's routine.
+func (c *Compiler) layStrEqRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	loop, tail, differ, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.strEq)
+	a.Store(RDI, l.CtxScratch+96, RCX)
+	a.CmpMemImm8(RSI, l.StrLeft, 0)
+	a.Jcc(CondNE, fail)
+	a.CmpMemImm8(R8, l.StrLeft, 0)
+	a.Jcc(CondNE, fail)
+	a.Load(RCX, RSI, l.StrS+8)
+	a.CmpMem(RCX, R8, l.StrS+8, true)
+	a.Jcc(CondNE, differ)
+	a.OpImm(Cmp, RCX, 1024, true)
+	a.Jcc(CondA, fail)
+	a.Load(RSI, RSI, l.StrS)
+	a.Load(RDX, R8, l.StrS)
+	a.Bind(loop)
+	a.OpImm(Cmp, RCX, 8, true)
+	a.Jcc(CondB, tail)
+	a.Load(R9, RSI, 0)
+	a.CmpMem(R9, RDX, 0, true)
+	a.Jcc(CondNE, differ)
+	a.OpImm(Add, RSI, 8, true)
+	a.OpImm(Add, RDX, 8, true)
+	a.OpImm(Sub, RCX, 8, true)
+	a.Jmp(loop)
+	a.Bind(tail)
+	a.Op(Test, RCX, RCX, true)
+	same := a.NewLabel()
+	a.Jcc(CondE, same)
+	a.LoadU8(R9, RSI, 0)
+	a.LoadU8(R8, RDX, 0)
+	a.Op(Cmp, R9, R8, false)
+	a.Jcc(CondNE, differ)
+	a.OpImm(Add, RSI, 1, true)
+	a.OpImm(Add, RDX, 1, true)
+	a.OpImm(Sub, RCX, 1, true)
+	a.Jmp(tail)
+	a.Bind(same)
+	a.JmpReg(R14)
+	a.Bind(differ)
+	a.JmpReg(RAX)
+	a.Bind(fail)
+	a.JmpMem(RDI, l.CtxScratch+96)
+}
+
+// layAppendRoutine lays appendRoutine's routines.
+func (c *Compiler) layAppendRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, loop, done, ok, noElems := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	noIndexKeys := func(obj Reg) { c.noIndexKeys(obj, fail) }
+	// The array's own: extensible, dense, of its own elements and
+	// prototype word, and no index key; where append, a writable
+	// length, the index at it and room past it.
+	own := func(append bool) {
+		a.LoadU8(RDX, RSI, l.ObjClass)
+		a.OpImm(Cmp, RDX, int32(l.ClassArray), false)
+		a.Jcc(CondNE, fail)
+		want := int32(l.FlagExtensible | l.FlagExt)
+		if append {
+			want |= int32(l.FlagLengthWritable)
+		}
+		a.LoadU16(RDX, RSI, l.ObjFlags)
+		a.OpImm(And, RDX, want|int32(l.FlagSparse|l.FlagMapped|l.FlagShared|l.FlagPolyProto), false)
+		a.OpImm(Cmp, RDX, want, false)
+		a.Jcc(CondNE, fail)
+		if append {
+			a.CmpMem(RCX, RSI, l.ObjSize+8, true)
+			a.Jcc(CondNE, fail)
+			a.CmpMem(RCX, RSI, l.ObjSize+16, true)
+			a.Jcc(CondAE, fail)
+		}
+		noIndexKeys(RSI)
+	}
+	// A hole's fill: the array's own, then its chain's, the
+	// element's address in RCX kept.
+	chain, fill := a.NewLabel(), a.NewLabel()
+	a.Bind(c.fillR)
+	own(false)
+	a.Op(Xor, R9, R9, false)
+	a.Jmp(chain)
+	a.Bind(c.appendR)
+	own(true)
+	a.MovImm(R9, 1)
+	a.Bind(chain)
+	a.MovQToX(1, R9)
+	// The chain: ordinary objects and arrays of no elements, no index
+	// keys, no prototype of their own word.
+	a.MovRR(R8, RSI)
+	a.Bind(loop)
+	a.Load(R8, R8, l.ObjShape)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, done)
+	a.Load(R8, R8, l.ShapeProto)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, done)
+	a.LoadU8(RDX, R8, l.ObjClass)
+	a.OpImm(Cmp, RDX, int32(l.ClassObject), false)
+	a.Jcc(CondE, ok)
+	a.OpImm(Cmp, RDX, int32(l.ClassArray), false)
+	a.Jcc(CondNE, fail)
+	a.Bind(ok)
+	a.LoadU16(RDX, R8, l.ObjFlags)
+	a.MovRR(R9, RDX)
+	a.OpImm(And, R9, int32(l.FlagPolyProto), false)
+	a.Jcc(CondNE, fail)
+	a.OpImm(And, RDX, int32(l.FlagExt), false)
+	a.Jcc(CondE, noElems)
+	a.CmpMemImm8(R8, l.ObjSize+8, 0)
+	a.Jcc(CondNE, fail)
+	a.Bind(noElems)
+	noIndexKeys(R8)
+	a.Jmp(loop)
+	a.Bind(done)
+	a.MovQFromX(R9, 1)
+	a.Op(Test, R9, R9, false)
+	a.Jcc(CondE, fill)
+	// The length past the index, and the element's address.
+	a.Lea(R9, RCX, 1)
+	a.Store(RSI, l.ObjSize+8, R9)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, RSI, l.ObjSize)
+	a.Bind(fill)
+	a.JmpReg(R14)
+	a.Bind(fail)
+	a.JmpReg(RAX)
+}
+
+// layTypedStoreRoutine lays typedStoreRoutine's routine.
+func (c *Compiler) layTypedStoreRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, met, recorded := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.typedStore)
+	a.LoadU8(RDX, RSI, l.ObjClass)
+	a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
+	a.Jcc(CondNE, fail)
+	a.LoadU16(RDX, RSI, l.ObjFlags)
+	a.OpImm(And, RDX, int32(l.FlagHasData), false)
+	a.Jcc(CondE, fail)
+	a.Load(R8, RSI, l.ObjExtData)
+	a.CmpMem(R8, RDI, l.CtxTypedType, true)
+	a.Jcc(CondNE, fail)
+	a.Load(R8, RSI, l.ObjExtData+8)
+	a.Load(RDX, RDI, l.CtxTypedEpoch)
+	a.Load(RDX, RDX, 0)
+	a.CmpMem(RDX, R8, l.TEpoch, true)
+	a.Jcc(CondNE, fail)
+	a.CmpMem(RCX, R8, l.TLength, true)
+	a.Jcc(CondAE, fail)
+	// The kind and the read-only flag past it, one word: a kind's
+	// alone where the view may be written.
+	a.LoadU16(RDX, R8, l.TKind)
+	a.OpImm(Cmp, RDX, 0xFF, false)
+	a.Jcc(CondA, fail)
+	// The kind recorded: where the byte has met none, its kind plus
+	// one; where it has met another, several.
+	a.Store(RDI, l.CtxScratch+56, R8)
+	a.TestMem8(R9, 0, l.ElemWroteTyped)
+	a.Jcc(CondNE, met)
+	a.Lea(R8, RDX, int32(l.ElemWroteTyped)+1)
+	a.Store8(R9, 0, R8)
+	a.Jmp(recorded)
+	a.Bind(met)
+	a.LoadU8(R8, R9, 0)
+	a.OpImm(And, R8, int32(l.ElemWroteKind), false)
+	a.Lea(RDX, RDX, 1)
+	a.Op(Cmp, R8, RDX, false)
+	a.Lea(RDX, RDX, -1)
+	a.Jcc(CondE, recorded)
+	a.LoadU8(R8, R9, 0)
+	a.OpImm(Or, R8, int32(l.ElemWroteSeveral), false)
+	a.Store8(R9, 0, R8)
+	a.Bind(recorded)
+	a.Load(R8, RDI, l.CtxScratch+56)
+	a.Load(R8, R8, l.TData)
+	a.Cvttsd2si(R9, 0)
+	type store struct {
+		kinds []uint8
+		scale uint8
+		float bool
+		emit  func()
+	}
+	for _, k := range []store{
+		{[]uint8{l.ElemF64}, 8, true, func() { a.StoreSD(R8, 0, 0) }},
+		{[]uint8{l.ElemF32}, 4, true, func() {
+			a.Cvtsd2ss(0, 0)
+			a.MovQFromX(R9, 0)
+			a.Store32(R8, 0, R9)
+		}},
+		{[]uint8{l.ElemI32, l.ElemU32}, 4, false, func() { a.Store32(R8, 0, R9) }},
+		{[]uint8{l.ElemU8, l.ElemI8}, 1, false, func() { a.Store8(R8, 0, R9) }},
+		{[]uint8{l.ElemI16, l.ElemU16}, 2, false, func() { a.Store16(R8, 0, R9) }},
+	} {
+		this, next := a.NewLabel(), a.NewLabel()
+		for i, kind := range k.kinds {
+			a.OpImm(Cmp, RDX, int32(kind), false)
+			if i == len(k.kinds)-1 {
+				a.Jcc(CondNE, next)
+			} else {
+				a.Jcc(CondE, this)
+			}
+		}
+		a.Bind(this)
+		if !k.float {
+			a.OpImm(Cmp, R9, 1, true)
+			a.Jcc(CondO, fail)
+		}
+		a.LeaIdx(R8, R8, RCX, k.scale, 0)
+		k.emit()
+		a.JmpReg(R14)
+		a.Bind(next)
+	}
+	a.Bind(fail)
+	a.JmpReg(RAX)
+}
+
+// layTypedRoutine lays typedRoutine's routine, zeroWords' at k's label 0.
+func (c *Compiler) layTypedRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	zero := k.lab(0)
+	fail, done, canon := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.typed)
+	a.LoadU8(RDX, RSI, l.ObjClass)
+	a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
+	a.Jcc(CondNE, fail)
+	a.LoadU16(RDX, RSI, l.ObjFlags)
+	a.OpImm(And, RDX, int32(l.FlagHasData), false)
+	a.Jcc(CondE, fail)
+	a.Load(R8, RSI, l.ObjExtData)
+	a.CmpMem(R8, RDI, l.CtxTypedType, true)
+	a.Jcc(CondNE, fail)
+	a.Load(R8, RSI, l.ObjExtData+8)
+	a.Load(RDX, RDI, l.CtxTypedEpoch)
+	a.Load(RDX, RDX, 0)
+	a.CmpMem(RDX, R8, l.TEpoch, true)
+	a.Jcc(CondNE, fail)
+	a.CmpMem(RCX, R8, l.TLength, true)
+	a.Jcc(CondAE, fail)
+	// The lattice byte: the element type merged in as the feedback
+	// dispatcher merges it -- recorded where the byte has met
+	// Arrays at most, several where it records another, a plain
+	// typed array's bit where it has met other receivers. RCX is
+	// kept in X1 meanwhile.
+	seen, kinded, plain, store := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.MovQToX(1, RCX)
+	a.LoadU8(RCX, R9, 0)
+	a.LoadU8(RDX, R8, l.TKind)
+	a.OpImm(Add, RDX, 1, false)
+	a.ShiftImm(Shl, RDX, l.ElemKindShift, false)
+	a.OpImm(Or, RDX, int32(l.ElemKinded|l.ElemTyped), false)
+	a.TestMem8(R9, 0, l.ElemKinded)
+	a.Jcc(CondNE, kinded)
+	a.TestMem8(R9, 0, ^l.ElemArray)
+	a.Jcc(CondNE, plain)
+	a.Op(Or, RCX, RDX, false)
+	a.Jmp(store)
+	a.Bind(kinded)
+	a.Op(Xor, RDX, RCX, false)
+	a.OpImm(And, RDX, int32(l.ElemKindMask), false)
+	a.Jcc(CondE, seen)
+	a.TestMem8(R9, 0, l.ElemSeveral)
+	a.Jcc(CondNE, seen)
+	a.OpImm(Or, RCX, int32(l.ElemSeveral), false)
+	a.Jmp(store)
+	a.Bind(plain)
+	a.TestMem8(R9, 0, l.ElemTyped)
+	a.Jcc(CondNE, seen)
+	a.OpImm(Or, RCX, int32(l.ElemTyped), false)
+	a.Bind(store)
+	a.Store8(R9, 0, RCX)
+	a.Bind(seen)
+	a.MovQFromX(RCX, 1)
+	a.LoadU8(RDX, R8, l.TKind)
+	a.Load(R8, R8, l.TData)
+	type load struct {
+		kinds []uint8
+		scale uint8
+		float bool
+		emit  func()
+	}
+	for _, k := range []load{
+		{[]uint8{l.ElemF64}, 8, true, func() { a.LoadSD(0, R8, 0) }},
+		{[]uint8{l.ElemI32}, 4, false, func() { a.LoadS32(R9, R8, 0) }},
+		{[]uint8{l.ElemU8, l.ElemU8C}, 1, false, func() { a.LoadU8(R9, R8, 0) }},
+		{[]uint8{l.ElemF32}, 4, true, func() {
+			a.LoadU32(R9, R8, 0)
+			a.MovQToX(0, R9)
+			a.Cvtss2sd(0, 0)
+		}},
+		{[]uint8{l.ElemU32}, 4, false, func() { a.LoadU32(R9, R8, 0) }},
+		{[]uint8{l.ElemI16}, 2, false, func() { a.LoadS16(R9, R8, 0) }},
+		{[]uint8{l.ElemU16}, 2, false, func() { a.LoadU16(R9, R8, 0) }},
+		{[]uint8{l.ElemI8}, 1, false, func() { a.LoadS8(R9, R8, 0) }},
+	} {
+		this, next := a.NewLabel(), a.NewLabel()
+		for i, kind := range k.kinds {
+			a.OpImm(Cmp, RDX, int32(kind), false)
+			if i == len(k.kinds)-1 {
+				a.Jcc(CondNE, next)
+			} else {
+				a.Jcc(CondE, this)
+			}
+		}
+		a.Bind(this)
+		a.LeaIdx(R8, R8, RCX, k.scale, 0)
+		k.emit()
+		if k.float {
+			a.Jmp(canon)
+		} else {
+			// An integer: made a number, never a NaN.
+			a.Cvtsi2sd(0, R9, true)
+			a.Jmp(done)
+		}
+		a.Bind(next)
+	}
+	a.Bind(fail)
+	a.JmpReg(RAX)
+	a.Bind(canon)
+	a.SSEOp(UcomiSD, 0, 0)
+	a.Jcc(CondNP, done)
+	a.LoadSD(0, RDI, l.CtxNaN)
+	a.Bind(done)
+	a.MovQFromX(R9, 0)
+	LeaData(a, RCX, zero)
+	a.JmpReg(R14)
+}
+
+// layZeroWords lays zeroWords' routine.
+func (c *Compiler) layZeroWords(k *coldItem) {
+	a := &c.a
+	a.Align(8)
+	a.Bind(c.zero16)
+	a.Quad(0)
+	a.Quad(0)
+}
+
+// layMegaRoutine lays megaRoutine's routine.
+func (c *Compiler) layMegaRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	esz := l.SharedSize
+	a.Bind(c.mega)
+	a.Load(R8, RSI, l.ObjShape)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, fail)
+	// (shape>>4 ^ key<<24) * 0x9e3779b97f4a7c15, its top bits the
+	// pair's index.
+	a.MovRR(R9, R8)
+	a.ShiftImm(Shr, R9, 4, true)
+	a.MovRR32(RCX, RDX)
+	a.ShiftImm(Shl, RCX, 24, true)
+	a.Op(Xor, R9, RCX, true)
+	a.MovImm(RCX, 0x9e3779b97f4a7c15)
+	a.Imul(R9, RCX)
+	a.ShiftImm(Shr, R9, uint8(64-l.SharedBits), true)
+	a.OpImm(And, R9, -2, true)
+	a.MovImm(RCX, uint64(esz))
+	a.Imul(R9, RCX)
+	a.Load(RCX, RDI, l.CtxRT)
+	a.Load(RCX, RCX, l.RtRealm)
+	a.Load(RCX, RCX, l.RealmShared)
+	a.Op(Test, RCX, RCX, true)
+	noShared := a.NewLabel()
+	a.Jcc(CondE, noShared)
+	a.Op(Add, R9, RCX, true)
+	for k := int32(0); k < 2; k++ {
+		next := a.NewLabel()
+		a.CmpMem(R8, R9, k*esz+l.SharedShape, true)
+		a.Jcc(CondNE, next)
+		a.LoadU32(RCX, R9, k*esz+l.SharedKey)
+		a.Op(Cmp, RCX, RDX, false)
+		a.Jcc(CondNE, next)
+		if k != 0 {
+			a.OpImm(Add, R9, esz, true)
+		}
+		a.Jmp(found)
+		a.Bind(next)
+	}
+	a.Bind(noShared)
+	// None for the shape and the key: the object's own plain data
+	// property, of an ordinary object's table of no index, found by
+	// its keys as the handlers' scan finds it.
+	own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Jmp(own)
+	a.Bind(fail)
+	a.JmpReg(RAX)
+	a.Bind(own)
+	a.Load(R8, RSI, l.ObjShape)
+	a.LoadU8(R9, RSI, l.ObjClass)
+	a.OpImm(Cmp, R9, int32(l.ClassObject), false)
+	a.Jcc(CondNE, fail)
+	indexed := a.NewLabel()
+	a.CmpMemImm8(R8, l.ShapeIndex, 0)
+	a.Jcc(CondNE, indexed)
+	a.LoadU32(R9, RSI, l.ObjValn)
+	a.Load(RCX, R8, l.ShapeKeys)
+	a.Bind(ownLoop)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, fail)
+	a.LoadU32(R8, RCX, l.KeyKey)
+	a.Op(Cmp, R8, RDX, false)
+	a.Jcc(CondNE, ownNext)
+	a.LoadU8(R8, RCX, l.KeyFlags)
+	a.OpImm(And, R8, int32(l.KeyOdd), false)
+	a.Jcc(CondNE, fail)
+	a.LoadU32(R8, RSI, l.ObjValn)
+	a.Op(Sub, R8, R9, true)
+	a.ShiftImm(Shl, R8, 4, true)
+	a.AddMem(R8, RSI, l.ObjValp)
+	a.JmpReg(R14)
+	a.Bind(ownNext)
+	a.OpImm(Add, RCX, l.KeySize, true)
+	a.OpImm(Sub, R9, 1, true)
+	a.Jmp(ownLoop)
+	// An indexed table's: the key found as the handlers' indexFind
+	// finds it -- the index's recent entry for the key, confirmed by
+	// the table; else the slots from the key's home on, what they say
+	// remembered in the recent entry -- a plain data property's.
+	{
+		slots, loop, hit, none, remember, found := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Bind(indexed)
+		// R8 the shape's index, R9 the recent entry.
+		a.Load(R8, R8, l.ShapeIndex)
+		a.MovRR32(RCX, RDX)
+		a.OpImm(And, RCX, 15, false)
+		a.LeaIdx(R9, R8, RCX, 8, l.IdxRecent)
+		a.CmpMem(RDX, R9, 0, false)
+		a.Jcc(CondNE, slots)
+		a.LoadS32(RCX, R9, 4)
+		a.Jmp(remember)
+		a.Bind(slots)
+		// R9 the entries, R8 their mask, RCX the entry.
+		a.Load(R9, R8, l.IdxSlots)
+		a.Load(R8, R8, l.IdxSlots+8)
+		a.OpImm(Sub, R8, 1, true)
+		a.MovImm(RCX, uint64(uint32(l.SlotHomeMul)))
+		a.Imul32(RCX, RDX)
+		a.ShiftImm(Shr, RCX, uint8(l.SlotHomeShift), false)
+		a.Store(RDI, l.CtxScratch+80, R14)
+		a.Bind(loop)
+		a.Op(And, RCX, R8, true)
+		a.LoadIdx(R14, R9, RCX, 8, 0)
+		a.Op(Cmp, R14, RDX, false)
+		a.Jcc(CondE, hit)
+		a.ShiftImm(Shr, R14, 32, true)
+		a.OpImm(Cmp, R14, l.SlotEmpty, false)
+		a.Jcc(CondE, none)
+		a.OpImm(Add, RCX, 1, true)
+		a.Jmp(loop)
+		a.Bind(hit)
+		a.LeaIdx(R14, R9, RCX, 8, 0)
+		a.LoadS32(RCX, R14, 4)
+		a.Load(R14, RDI, l.CtxScratch+80)
+		a.Op(Test, RCX, RCX, true)
+		rem := a.NewLabel()
+		a.Jcc(CondNS, rem)
+		a.Bind(none)
+		a.Load(R14, RDI, l.CtxScratch+80)
+		a.MovImm(RCX, ^uint64(0))
+		a.Bind(rem)
+		// What the slots say, remembered: the key and its position or
+		// -1.
+		a.Load(R8, RSI, l.ObjShape)
+		a.Load(R8, R8, l.ShapeIndex)
+		a.MovRR32(R9, RDX)
+		a.OpImm(And, R9, 15, false)
+		a.LeaIdx(R9, R8, R9, 8, l.IdxRecent)
+		a.Store32(R9, 0, RDX)
+		a.Store32(R9, 4, RCX)
+		a.Bind(remember)
+		// RCX the position: checked against the table.
+		a.Op(Test, RCX, RCX, true)
+		a.Jcc(CondS, fail)
+		a.LoadU32(R9, RSI, l.ObjValn)
+		a.Op(Cmp, RCX, R9, true)
+		a.Jcc(CondAE, fail)
+		a.Load(R8, RSI, l.ObjShape)
+		a.Load(R8, R8, l.ShapeKeys)
+		a.LeaIdx(R8, R8, RCX, 8, 0)
+		a.CmpMem(RDX, R8, l.KeyKey, false)
+		a.Jcc(CondNE, fail)
+		a.LoadU8(R9, R8, l.KeyFlags)
+		a.OpImm(And, R9, int32(l.KeyOdd), false)
+		a.Jcc(CondNE, fail)
+		a.Bind(found)
+		a.ShiftImm(Shl, RCX, 4, true)
+		a.AddMem(RCX, RSI, l.ObjValp)
+		a.MovRR(R8, RCX)
+		a.JmpReg(R14)
+	}
+	a.Bind(found)
+	a.Load(RCX, R9, l.SharedCell)
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, nocell)
+	a.TestMem8(RCX, l.CellValid, 0xFF)
+	a.Jcc(CondE, fail)
+	a.Load(RSI, R9, l.SharedP2)
+	a.Op(Test, RSI, RSI, true)
+	a.Jcc(CondE, fail)
+	a.Jmp(have)
+	a.Bind(nocell)
+	a.Load(RCX, R9, l.SharedP1)
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, have)
+	a.Load(R8, RCX, l.ObjShape)
+	a.CmpMem(R8, R9, l.SharedS1, true)
+	a.Jcc(CondNE, fail)
+	a.Load(R8, R9, l.SharedP2)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, p1)
+	a.Load(RDX, R8, l.ObjShape)
+	a.CmpMem(RDX, R9, l.SharedS2, true)
+	a.Jcc(CondNE, fail)
+	a.MovRR(RSI, R8)
+	a.Jmp(have)
+	a.Bind(p1)
+	a.MovRR(RSI, RCX)
+	a.Bind(have)
+	a.LoadS32(R8, R9, l.SharedIdx)
+	a.ShiftImm(Shl, R8, 4, true)
+	a.AddMem(R8, RSI, l.ObjValp)
+	a.JmpReg(R14)
+}
+
+// layMegaWriteRoutine lays megaWriteRoutine's routine.
+func (c *Compiler) layMegaWriteRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	ownW, deep := a.NewLabel(), a.NewLabel()
+	add := c.setAddLabel()
+	esz := l.SharedSize
+	a.Bind(c.megaW)
+	a.Jmp(ownW)
+	a.Load(R8, RSI, l.ObjShape)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, fail)
+	// (shape>>4 ^ key<<24) * 0x9e3779b97f4a7c15, its top bits the
+	// pair's index.
+	a.MovRR(R9, R8)
+	a.ShiftImm(Shr, R9, 4, true)
+	a.MovRR32(RCX, RDX)
+	a.ShiftImm(Shl, RCX, 24, true)
+	a.Op(Xor, R9, RCX, true)
+	a.MovImm(RCX, 0x9e3779b97f4a7c15)
+	a.Imul(R9, RCX)
+	a.ShiftImm(Shr, R9, uint8(64-l.SharedBits), true)
+	a.OpImm(And, R9, -2, true)
+	a.MovImm(RCX, uint64(esz))
+	a.Imul(R9, RCX)
+	a.Load(RCX, RDI, l.CtxRT)
+	a.Load(RCX, RCX, l.RtRealm)
+	a.Load(RCX, RCX, l.RealmShared)
+	a.Op(Test, RCX, RCX, true)
+	noShared := a.NewLabel()
+	a.Jcc(CondE, noShared)
+	a.Op(Add, R9, RCX, true)
+	for k := int32(0); k < 2; k++ {
+		next := a.NewLabel()
+		a.CmpMem(R8, R9, k*esz+l.SharedShape, true)
+		a.Jcc(CondNE, next)
+		a.LoadU32(RCX, R9, k*esz+l.SharedKey)
+		a.Op(Cmp, RCX, RDX, false)
+		a.Jcc(CondNE, next)
+		if k != 0 {
+			a.OpImm(Add, R9, esz, true)
+		}
+		a.Jmp(found)
+		a.Bind(next)
+	}
+	a.Bind(noShared)
+	// None for the shape and the key: the object's own plain data
+	// property, of an ordinary object's table of no index, found by
+	// its keys as the handlers' scan finds it.
+	own, ownLoop, ownNext := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Jmp(own)
+	a.Bind(fail)
+	a.JmpReg(RAX)
+	a.Bind(own)
+	a.Bind(ownW)
+	a.Load(R8, RSI, l.ObjShape)
+	// An object with no layout -- no property and no prototype, as
+	// Object.create(null) makes one -- is the handler's.
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, fail)
+	// A layout RegExp's fast paths trust (pristine) is Go's to write.
+	a.TestMem8(R8, l.ShapePristine, 0xFF)
+	a.Jcc(CondNE, fail)
+	a.LoadU8(R9, RSI, l.ObjClass)
+	a.OpImm(Cmp, R9, int32(l.ClassObject), false)
+	a.Jcc(CondNE, fail)
+	indexed := a.NewLabel()
+	a.CmpMemImm8(R8, l.ShapeIndex, 0)
+	a.Jcc(CondNE, indexed)
+	a.LoadU32(R9, RSI, l.ObjValn)
+	a.Load(RCX, R8, l.ShapeKeys)
+	a.Bind(ownLoop)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, deep)
+	a.LoadU32(R8, RCX, l.KeyKey)
+	a.Op(Cmp, R8, RDX, false)
+	a.Jcc(CondNE, ownNext)
+	a.LoadU8(R8, RCX, l.KeyFlags)
+	a.OpImm(And, R8, int32(l.KeyOdd|l.KeyWritable), false)
+	a.OpImm(Cmp, R8, int32(l.KeyWritable), false)
+	a.Jcc(CondNE, fail)
+	a.LoadU32(R8, RSI, l.ObjValn)
+	a.Op(Sub, R8, R9, true)
+	a.ShiftImm(Shl, R8, 4, true)
+	a.AddMem(R8, RSI, l.ObjValp)
+	a.MovRR(RAX, R8)
+	a.JmpReg(R14)
+	a.Bind(ownNext)
+	a.OpImm(Add, RCX, l.KeySize, true)
+	a.OpImm(Sub, R9, 1, true)
+	a.Jmp(ownLoop)
+	// An indexed table's: the key found as the handlers' indexFind
+	// finds it -- the index's recent entry for the key, confirmed by
+	// the table; else the slots from the key's home on, what they say
+	// remembered in the recent entry -- a plain data property's.
+	{
+		slots, loop, hit, none, remember, found := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Bind(indexed)
+		// R8 the shape's index, R9 the recent entry.
+		a.Load(R8, R8, l.ShapeIndex)
+		a.MovRR32(RCX, RDX)
+		a.OpImm(And, RCX, 15, false)
+		a.LeaIdx(R9, R8, RCX, 8, l.IdxRecent)
+		a.CmpMem(RDX, R9, 0, false)
+		a.Jcc(CondNE, slots)
+		a.LoadS32(RCX, R9, 4)
+		a.Jmp(remember)
+		a.Bind(slots)
+		// R9 the entries, R8 their mask, RCX the entry.
+		a.Load(R9, R8, l.IdxSlots)
+		a.Load(R8, R8, l.IdxSlots+8)
+		a.OpImm(Sub, R8, 1, true)
+		a.MovImm(RCX, uint64(uint32(l.SlotHomeMul)))
+		a.Imul32(RCX, RDX)
+		a.ShiftImm(Shr, RCX, uint8(l.SlotHomeShift), false)
+		a.Store(RDI, l.CtxScratch+80, R14)
+		a.Bind(loop)
+		a.Op(And, RCX, R8, true)
+		a.LoadIdx(R14, R9, RCX, 8, 0)
+		a.Op(Cmp, R14, RDX, false)
+		a.Jcc(CondE, hit)
+		a.ShiftImm(Shr, R14, 32, true)
+		a.OpImm(Cmp, R14, l.SlotEmpty, false)
+		a.Jcc(CondE, none)
+		a.OpImm(Add, RCX, 1, true)
+		a.Jmp(loop)
+		a.Bind(hit)
+		a.LeaIdx(R14, R9, RCX, 8, 0)
+		a.LoadS32(RCX, R14, 4)
+		a.Load(R14, RDI, l.CtxScratch+80)
+		a.Op(Test, RCX, RCX, true)
+		rem := a.NewLabel()
+		a.Jcc(CondNS, rem)
+		a.Bind(none)
+		a.Load(R14, RDI, l.CtxScratch+80)
+		a.MovImm(RCX, ^uint64(0))
+		a.Bind(rem)
+		// What the slots say, remembered: the key and its position or
+		// -1.
+		a.Load(R8, RSI, l.ObjShape)
+		a.Load(R8, R8, l.ShapeIndex)
+		a.MovRR32(R9, RDX)
+		a.OpImm(And, R9, 15, false)
+		a.LeaIdx(R9, R8, R9, 8, l.IdxRecent)
+		a.Store32(R9, 0, RDX)
+		a.Store32(R9, 4, RCX)
+		a.Bind(remember)
+		// RCX the position: checked against the table.
+		a.Op(Test, RCX, RCX, true)
+		a.Jcc(CondS, deep)
+		a.LoadU32(R9, RSI, l.ObjValn)
+		a.Op(Cmp, RCX, R9, true)
+		a.Jcc(CondAE, deep)
+		a.Load(R8, RSI, l.ObjShape)
+		a.Load(R8, R8, l.ShapeKeys)
+		a.LeaIdx(R8, R8, RCX, 8, 0)
+		a.CmpMem(RDX, R8, l.KeyKey, false)
+		a.Jcc(CondNE, deep)
+		a.LoadU8(R9, R8, l.KeyFlags)
+		a.OpImm(And, R9, int32(l.KeyOdd|l.KeyWritable), false)
+		a.OpImm(Cmp, R9, int32(l.KeyWritable), false)
+		a.Jcc(CondNE, fail)
+		a.Bind(found)
+		a.ShiftImm(Shl, RCX, 4, true)
+		a.AddMem(RCX, RSI, l.ObjValp)
+		a.MovRR(RAX, RCX)
+		a.JmpReg(R14)
+	}
+	a.Bind(found)
+	a.Load(RCX, R9, l.SharedCell)
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, nocell)
+	a.TestMem8(RCX, l.CellValid, 0xFF)
+	a.Jcc(CondE, fail)
+	a.Load(RSI, R9, l.SharedP2)
+	a.Op(Test, RSI, RSI, true)
+	a.Jcc(CondE, fail)
+	a.Jmp(have)
+	a.Bind(nocell)
+	a.Load(RCX, R9, l.SharedP1)
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, have)
+	a.Load(R8, RCX, l.ObjShape)
+	a.CmpMem(R8, R9, l.SharedS1, true)
+	a.Jcc(CondNE, fail)
+	a.Load(R8, R9, l.SharedP2)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, p1)
+	a.Load(RDX, R8, l.ObjShape)
+	a.CmpMem(RDX, R9, l.SharedS2, true)
+	a.Jcc(CondNE, fail)
+	a.MovRR(RSI, R8)
+	a.Jmp(have)
+	a.Bind(p1)
+	a.MovRR(RSI, RCX)
+	a.Bind(have)
+	a.LoadS32(R8, R9, l.SharedIdx)
+	a.ShiftImm(Shl, R8, 4, true)
+	a.AddMem(R8, RSI, l.ObjValp)
+	a.JmpReg(R14)
+	// An addition the realm's cache holds, to an object extensible
+	// and of its prototype in its layout: its set's entries, by the
+	// shape and the key; its chain the entry's, each prototype the
+	// one it names, of its shape, none past the last; made by the
+	// set routine's addition with the entry's next shape in R8.
+	{
+		dsz := l.DeepSize
+		dfound, chain, chainEnd := a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Bind(deep)
+		a.LoadU16(RBX, RSI, l.ObjFlags)
+		a.OpImm(And, RBX, int32(l.FlagExtensible|l.FlagPolyProto), false)
+		a.OpImm(Cmp, RBX, int32(l.FlagExtensible), false)
+		a.Jcc(CondNE, fail)
+		a.Load(R8, RSI, l.ObjShape)
+		a.MovRR(R9, R8)
+		a.ShiftImm(Shr, R9, 4, true)
+		a.MovRR32(RCX, RDX)
+		a.ShiftImm(Shl, RCX, 24, true)
+		a.Op(Xor, R9, RCX, true)
+		a.MovImm(RCX, 0x9e3779b97f4a7c15)
+		a.Imul(R9, RCX)
+		a.ShiftImm(Shr, R9, uint8(64-l.SharedBits+l.DeepWaysLog), true)
+		a.ShiftImm(Shl, R9, uint8(l.DeepWaysLog), true)
+		a.MovImm(RCX, uint64(dsz))
+		a.Imul(R9, RCX)
+		a.Load(RCX, RDI, l.CtxRT)
+		a.Load(RCX, RCX, l.RtRealm)
+		a.Load(RCX, RCX, l.RealmDeep)
+		a.Op(Test, RCX, RCX, true)
+		a.Jcc(CondE, fail)
+		a.Op(Add, R9, RCX, true)
+		for k := int32(0); k < 1<<l.DeepWaysLog; k++ {
+			next := a.NewLabel()
+			a.LoadU32(RBX, R9, k*dsz+l.DeepKey)
+			a.Op(Cmp, RBX, RDX, false)
+			a.Jcc(CondNE, next)
+			a.CmpMem(R8, R9, k*dsz+l.DeepFrom, true)
+			a.Jcc(CondNE, next)
+			if k != 0 {
+				a.OpImm(Add, R9, k*dsz, true)
+			}
+			a.Jmp(dfound)
+			a.Bind(next)
+		}
+		a.Jmp(fail)
+		a.Bind(dfound)
+		a.Load(RBX, R8, l.ShapeProto)
+		a.LoadS32(RCX, R9, l.DeepN)
+		a.Lea(R8, R9, l.DeepUp)
+		a.Bind(chain)
+		a.Op(Test, RCX, RCX, true)
+		a.Jcc(CondE, chainEnd)
+		a.CmpMem(RBX, R8, 0, true)
+		a.Jcc(CondNE, fail)
+		a.Load(RDX, RBX, l.ObjShape)
+		a.CmpMem(RDX, R8, l.DeepShapes-l.DeepUp, true)
+		a.Jcc(CondNE, fail)
+		a.LoadU16(RDX, RBX, l.ObjFlags)
+		a.OpImm(And, RDX, int32(l.FlagPolyProto), false)
+		a.Jcc(CondNE, fail)
+		a.Load(RBX, RBX, l.ObjShape)
+		a.Load(RBX, RBX, l.ShapeProto)
+		a.OpImm(Add, R8, 8, true)
+		a.OpImm(Sub, RCX, 1, true)
+		a.Jmp(chain)
+		a.Bind(chainEnd)
+		a.Op(Test, RBX, RBX, true)
+		a.Jcc(CondNE, fail)
+		a.Load(R8, R9, l.DeepNext)
+		a.Jmp(add)
+	}
+}
+
+// layProtoRoutine lays protoRoutine's routine.
+func (c *Compiler) layProtoRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	noCell, p1Holder, poly, none, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	entry := a.NewLabel()
+	a.Bind(c.proto)
+	a.Bind(entry)
+	a.Load(R8, RCX, l.CacheShape)
+	a.CmpMem(R8, RSI, l.ObjShape, true)
+	a.Jcc(CondNE, poly)
+	a.LoadU8(R8, RCX, l.CacheGetter)
+	a.Op(Test, R8, R8, false)
+	a.Jcc(CondNE, none)
+	a.Load(R8, RCX, l.CacheCell)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, noCell)
+	a.LoadU8(R8, R8, l.CellValid)
+	a.Op(Test, R8, R8, false)
+	a.Jcc(CondE, none)
+	a.Load(RSI, RCX, l.CacheP2)
+	a.JmpReg(R14)
+	a.Bind(noCell)
+	a.Load(R8, RCX, l.CacheP1)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, done)
+	a.Load(R9, R8, l.ObjShape)
+	a.CmpMem(R9, RCX, l.CacheS1, true)
+	a.Jcc(CondNE, none)
+	a.Load(R9, RCX, l.CacheP2)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, p1Holder)
+	a.Load(RDX, R9, l.ObjShape)
+	a.CmpMem(RDX, RCX, l.CacheS2, true)
+	a.Jcc(CondNE, none)
+	a.MovRR(RSI, R9)
+	a.JmpReg(R14)
+	a.Bind(p1Holder)
+	a.MovRR(RSI, R8)
+	a.JmpReg(R14)
+	a.Bind(poly)
+	c.polyEntry(none, done, entry)
+	a.Bind(none)
+	a.JmpReg(RAX)
+	a.Bind(done)
+	a.JmpReg(R14)
+}
+
+// layPrimRoutine lays primRoutine's routine.
+func (c *Compiler) layPrimRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	num, have, fail := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.prim)
+	a.Store(RDI, l.CtxScratch+104, RAX)
+	a.Store(RDI, l.CtxScratch+112, R14)
+	a.Load(RSI, RDI, l.CtxRT)
+	a.Load(RSI, RSI, l.RtRealm)
+	a.Op(Cmp, R9, R10, true)
+	a.Jcc(CondB, num)
+	a.MovRR(RCX, R9)
+	a.Op(Xor, RCX, R10, true)
+	a.ShiftImm(Shr, RCX, 16, true)
+	a.Jcc(CondNE, fail)
+	a.MovZX8(RCX, R9)
+	a.OpImm(Cmp, RCX, int32(l.KindString), false)
+	a.Jcc(CondNE, fail)
+	a.Load(R8, RDI, l.CtxProtoStr)
+	a.Jmp(have)
+	a.Bind(num)
+	a.Load(R8, RDI, l.CtxProtoNum)
+	a.Bind(have)
+	a.LoadIdx(R8, RSI, R8, 1, 0)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, fail)
+	// Its entry, primProps[key&63], of this prototype and its shape.
+	a.MovRR32(RCX, RDX)
+	a.OpImm(And, RCX, 63, false)
+	a.MovImm(R9, uint64(l.PrimSize))
+	a.Imul(RCX, R9)
+	a.AddMem(RCX, RDI, l.CtxPrimProps)
+	a.Op(Add, RCX, RSI, true)
+	a.LoadU32(R9, RCX, l.PrimKey)
+	a.Op(Cmp, R9, RDX, false)
+	a.Jcc(CondNE, fail)
+	a.CmpMem(R8, RCX, l.PrimProto, true)
+	a.Jcc(CondNE, fail)
+	a.Load(R9, RCX, l.PrimShape)
+	a.CmpMem(R9, R8, l.ObjShape, true)
+	a.Jcc(CondNE, fail)
+	a.LoadS32(R9, RCX, l.PrimIdx)
+	a.ShiftImm(Shl, R9, 4, true)
+	a.AddMem(R9, R8, l.ObjValp)
+	a.Store(RDI, l.CtxScratch+88, R9)
+	// The receiver, R[B], to A+1.
+	a.Load(RDX, RDI, l.CtxScratch+104)
+	a.MovRR(RCX, RDX)
+	a.ShiftImm(Shr, RCX, 32, true)
+	a.MovRR32(RDX, RDX)
+	a.LoadIdx(R9, R12, RCX, 1, 0)
+	a.LoadIdx(R8, R12, RCX, 1, 8)
+	a.LeaIdx(RAX, R12, RDX, 1, 16)
+	c.storeAt()
+	// The method to A.
+	a.Load(RCX, RDI, l.CtxScratch+88)
+	a.Load(R9, RCX, 0)
+	a.Load(R8, RCX, 8)
+	a.Load(RDX, RDI, l.CtxScratch+104)
+	a.MovRR32(RDX, RDX)
+	a.LeaIdx(RAX, R12, RDX, 1, 0)
+	c.storeAt()
+	a.Load(R14, RDI, l.CtxScratch+112)
+	a.JmpReg(R14)
+	a.Bind(fail)
+	a.JmpMem(RDI, l.CtxScratch+96)
+}
+
+// layTypeofOdd is jumpTypeof's value of no type typeof names, at k's label 0: an
+// uninitialized binding's the handler's (its label 2), any other its label 1.
+func (c *Compiler) layTypeofOdd(k *coldItem) {
+	a := &c.a
+	l := c.l
+	odd, other, miss := k.lab(0), k.lab(1), k.lab(2)
+	a.Bind(odd)
+	a.Op(Cmp, R9, R10, true)
+	a.Jcc(CondB, other)
+	a.MovZX8(RCX, R9)
+	a.OpImm(Cmp, RCX, int32(l.KindUndefined), false)
+	a.Jcc(CondB, miss)
+	a.Jmp(other)
+}
+
+// layStepBound is step's bound that is no number, at k's label 0: k.s's slots written
+// back, on at the partner's, k.pc+1.
+func (c *Compiler) layStepBound(k *coldItem) {
+	a := &c.a
+	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
+	a.Bind(cont)
+	c.writeBack(snap)
+	a.Jmp(c.labels[pc+1])
+}
+
+// laySetPropOther is setPropOther's case, its arguments k's labels 0 to 5, k.r[0], k.x,
+// k.b's bits 1 and 2 and k.n.
+func (c *Compiler) laySetPropOther(k *coldItem) {
+	a := &c.a
+	l := c.l
+	other, store, miss, goMiss, after, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4), k.lab(5)
+	B, hx, held, key, mega := k.r[0], k.x, k.b&1 != 0, uint32(k.n), k.b&2 != 0
+	a.Bind(other)
+	if key == l.AtomLength {
+		// An array's length, which no entry holds.
+		notArray := a.NewLabel()
+		c.arrayLength(B, hx, held, notArray, miss, after)
+		a.Bind(notArray)
+	}
+	a.LeaLabel(R14, store)
+	filling := a.NewLabel()
+	if mega {
+		// A site that has not given up its entries yet (MaxFills):
+		// its misses the handler's, which fills them (layMegaRead).
+		a.LoadU8(R8, RCX, l.CacheFills)
+		a.OpImm(Cmp, R8, int32(l.MaxFills), false)
+		a.Jcc(CondB, filling)
+	} else {
+		a.LeaLabel(RAX, miss)
+		c.jmpTo(routine)
+		return
+	}
+	// A site that has given up its entries: the object's own property
+	// written in place where the entries find nothing.
+	megaW := a.NewLabel()
+	a.LeaLabel(RAX, megaW)
+	c.jmpTo(routine)
+	a.Bind(megaW)
+	a.MovImm(RDX, uint64(key))
+	a.LeaLabel(R14, store)
+	if goMiss >= 0 {
+		a.LeaLabel(RAX, goMiss)
+	} else {
+		a.LeaLabel(RAX, miss)
+	}
+	c.jmpTo(c.megaWriteRoutine())
+	a.Bind(filling)
+	a.LeaLabel(RAX, miss)
+	c.jmpTo(routine)
+}
+
+// layLengthStr is getLength's string at k's label 0: its length, on at its label 2,
+// anything else its label 1.
+func (c *Compiler) layLengthStr(k *coldItem) {
+	a := &c.a
+	l := c.l
+	str, miss, num := k.lab(0), k.lab(1), k.lab(2)
+	a.Bind(str)
+	a.MovImm(RCX, l.StringWord)
+	a.Op(Cmp, R9, RCX, true)
+	a.Jcc(CondNE, miss)
+	a.Load(RCX, R8, l.StrLen)
+	a.Jmp(num)
+}
+
+// layIndexTyped is getIndex's typed array's element at k's label 0: the site's one
+// element type (k.b>>1) read in line where k.b&1, else the typed routine at
+// its label 4, the lattice's byte at k.n.
+func (c *Compiler) layIndexTyped(k *coldItem) {
+	a := &c.a
+	other, merge, miss, zero, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	inline, kind, lat := k.b&1 != 0, uint8(k.b>>1), k.n
+	a.Bind(other)
+	if inline {
+		generic := a.NewLabel()
+		c.typedReadInline(kind, generic)
+		LeaData(a, RCX, zero)
+		a.Jmp(merge)
+		a.Bind(generic)
+	}
+	a.MovAddr(R9, lat)
+	a.LeaLabel(R14, merge)
+	a.LeaLabel(RAX, miss)
+	c.jmpTo(routine)
+}
+
+// layIndexLearn is getIndex's record of an Array read at k's label 0, on at its label 1.
+func (c *Compiler) layIndexLearn(k *coldItem) {
+	a := &c.a
+	l := c.l
+	learn, back := k.lab(0), k.lab(1)
+	a.Bind(learn)
+	a.LoadU8(R8, RDX, 0)
+	a.OpImm(Or, R8, int32(l.ElemArray), false)
+	a.Store8(RDX, 0, R8)
+	a.Jmp(back)
+}
+
+// layJmpTo is a jump at k's label 0 to its label 1.
+func (c *Compiler) layJmpTo(k *coldItem) {
+	a := &c.a
+	other, miss := k.lab(0), k.lab(1)
+	a.Bind(other)
+	a.Jmp(miss)
+}
+
+// layIndexTypedStore is setIndex's typed array's element at k's label 0: its number, held
+// in k.x where k.b&1, else register k.r[0]'s, written in line as the site's
+// one element type (k.b>>2) where k.b&2, else by the typed store routine at
+// its label 3.
+func (c *Compiler) layIndexTypedStore(k *coldItem) {
+	a := &c.a
+	other, miss, done, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3)
+	held, inline, kind, xc, C, pc := k.b&1 != 0, k.b&2 != 0, uint8(k.b>>2), k.x, k.r[0], int(k.pc)
+	a.Bind(other)
+	if held {
+		a.SSEOp(MovAPD, 0, xc)
+	} else {
+		a.Load(R9, R12, slotOff(C))
+		a.Op(Cmp, R9, R10, true)
+		a.Jcc(CondAE, miss)
+		a.MovQToX(0, R9)
+	}
+	if inline {
+		generic := a.NewLabel()
+		c.typedWriteInline(kind, generic)
+		a.Jmp(done)
+		a.Bind(generic)
+	}
+	a.MovAddr(R9, uint64(c.t.LatticeAddr)+uint64(pc))
+	a.LeaLabel(R14, done)
+	a.LeaLabel(RAX, miss)
+	c.jmpTo(routine)
+}

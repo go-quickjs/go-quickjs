@@ -39,6 +39,7 @@ package baseline
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -337,6 +338,9 @@ type Template struct {
 	// whose result was one too (bigs), and any mark at all. Nil where
 	// nothing reads the marks (Plain).
 	BigMarks func(pc int) (bigs, any bool)
+	// Room, where not nil, is told the largest piece the compile makes
+	// (measure): a test's.
+	Room *Room
 	// Runs and Misses, where not 0, are the addresses of a tool's counts,
 	// by operation, of the instructions run by their handlers and of the
 	// owned instructions' misses into theirs ([256]uint64 each).
@@ -363,10 +367,20 @@ type Stats struct {
 	Owned, Handlers int
 	// Hot is the bytes of the code's own path, before its cold part.
 	Hot int
+	// ZoneGrows counts the buffers that outgrew the room the compile
+	// reserved for them, and grew within its zone (zone.Grow): a sign that
+	// the reservation's estimates are too small for the function, not an
+	// error.
+	ZoneGrows int
 	// Passes is how many times the template was compiled for the code: 1,
 	// or 2 where the first compile's branch fell past its reach and the
 	// compile was made again (Compile).
 	Passes int
+	// Outgrown says a buffer of the assembler's outgrew the room the
+	// compiler made for the code it emitted next (ensure), and was made
+	// again in the Go heap: a piece larger than the compiler's bound on
+	// one, which the off-heap test of the micro suite never meets.
+	Outgrown bool
 	// At is, where the template asks (WantAt), the offset of each
 	// instruction's code in the code's own path, for a tool's profile;
 	// ColdAt and ColdTags the offsets in the cold part where each piece of
@@ -469,6 +483,11 @@ type Compiler struct {
 	// a compile allocates nothing the collector sees, so that a large
 	// function's first compile starts no collection and pays no assist.
 	z zone.Zone
+	// at is where the last check of the room was (measure).
+	at Room
+	// tz is the memory of the compiler's tables (ltab), kept from one
+	// compile to the next, as the tables are, which a table grows from.
+	tz zone.Zone
 	// compiles counts the compiles, and looked is what it was at the last
 	// Idle.
 	compiles, looked uint64
@@ -552,9 +571,13 @@ func (c *Compiler) Compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 // length and dst lengthened by it: a batch's code made where the batch
 // gathers it, not copied there after. Where dst has less room than the
 // compile reserves, or the assembler makes its code elsewhere (arm64),
-// the code is copied to dst. The code returned is dst's.
-func (c *Compiler) CompileInto(l *Layout, t *Template, dst *[]byte) (code []byte, offs []uint32, st Stats, err error) {
+// the code is copied to dst, grown within dz where it has too little room
+// (zone.Grow) -- dst a slice of dz's -- or, where dz is nil, a buffer of a
+// fixed size, not at all: the compile then answers ErrNoRoom, dst as it
+// was. The code returned is dst's.
+func (c *Compiler) CompileInto(l *Layout, t *Template, dst *[]byte, dz *zone.Zone) (code []byte, offs []uint32, st Stats, err error) {
 	c.into = dst
+	grows := dz.Grows()
 	code, offs, st, err = c.Compile(l, t)
 	c.into = nil
 	if err != nil {
@@ -564,11 +587,23 @@ func (c *Compiler) CompileInto(l *Layout, t *Template, dst *[]byte) (code []byte
 	if len(code) > 0 && cap(*dst)-n >= len(code) && &code[0] == &(*dst)[:n+1][n] {
 		*dst = (*dst)[:n+len(code)]
 	} else {
-		*dst = append(*dst, code...)
+		if dz == nil && cap(*dst)-n < len(code) {
+			return nil, nil, st, ErrNoRoom
+		}
+		*dst = append(zone.Grow(dz, *dst, len(code)), code...)
 		IntoCopies.Add(1)
 	}
+	st.ZoneGrows += int(dz.Grows() - grows)
 	return (*dst)[n : n+len(code) : n+len(code)], offs, st, nil
 }
+
+// ErrNoRoom is CompileInto's answer where its destination, of a fixed
+// size, has no room for the code.
+var ErrNoRoom = errors.New("baseline: no room for the code")
+
+// Outgrown counts the compiles whose assembler's buffer outgrew its room
+// (Stats' Outgrown).
+var Outgrown atomic.Int64
 
 // IntoCopies counts the compiles whose code CompileInto copied to its
 // buffer rather than made there, which a test reads.
@@ -616,8 +651,14 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	}()
 	c.l, c.t = l, t
 	n := len(t.Code)
+	grows := c.z.Grows()
+	defer func() { st.ZoneGrows = int(c.z.Grows() - grows) }()
 	c.reset(n)
 	a := &c.a
+	if t.Room != nil {
+		c.at.Bytes = a.Len()
+		c.at.Labels, c.at.Fixups = a.Counts()
+	}
 	c.blocks()
 	c.loops()
 	c.cache.reset()
@@ -629,6 +670,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	}
 	for pc := range n {
 		w := t.Code[pc]
+		c.ensure()
 		if c.leader[pc] {
 			c.endBlock()
 		}
@@ -666,6 +708,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		}
 	}
 	// Past the last instruction, which never falls through: a trap.
+	c.ensure()
 	hot := a.NewLabel()
 	a.Bind(hot)
 	c.trap()
@@ -678,21 +721,34 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		c.markTags = append(c.markTags, "stubs")
 	}
 	for _, s := range c.stubs {
+		c.ensure()
 		c.layStub(s)
 	}
+	c.ensure()
 	if c.wb >= 0 && !c.shared() {
 		// Last, once every descriptor is known.
 		c.layWB()
 	}
 	if c.barrier >= 0 && !c.shared() {
 		// Last, once every register the cache uses is known.
+		c.ensure()
 		c.layBarrier()
 	}
+	c.ensure()
 	c.layRoutineJumps()
+	if t.Room != nil {
+		c.measure()
+	}
 	c.archFinish()
 	code, err = c.archCode()
 	if err != nil {
 		return nil, nil, c.stats, err
+	}
+	if c.a.OutgrewRoom() {
+		// A piece past what ensure made room for: a buffer made again
+		// in the Go heap, which the next compile's reservation leaves.
+		c.stats.Outgrown = true
+		Outgrown.Add(1)
 	}
 	c.stats.Hot = a.Offset(hot)
 	if DebugX&4 != 0 {
@@ -742,7 +798,7 @@ func (c *Compiler) reset(n int) {
 	for pc := range n {
 		c.labels[pc], c.entry[pc] = first+Label(pc), first+Label(n+pc)
 	}
-	c.loaders.reset()
+	c.loaders.reset(&c.tz)
 	c.barrier, c.proto, c.clear, c.loadDone, c.loadFail, c.slotStore, c.set = -1, -1, -1, -1, -1, -1, -1
 	c.typed, c.zero16, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 	c.maxX = cacheRegs[0]
@@ -753,22 +809,67 @@ func (c *Compiler) reset(n int) {
 	for i := range c.rlab {
 		c.rlab[i] = -1
 	}
-	c.rused = c.rused[:0]
-	c.lastLoad.l, c.lastDesc.l, c.descList = -1, -1, c.descList[:0]
+	c.lastLoad.l, c.lastDesc.l = -1, -1
 	c.lastSpill.desc = -2
 	c.memoLoad.ok, c.memoDesc.ok = false, false
-	c.words8.reset()
-	c.descs.reset()
-	c.spills.reset()
-	c.plains.reset()
+	c.words8.reset(&c.tz)
+	c.descs.reset(&c.tz)
+	c.spills.reset(&c.tz)
+	c.plains.reset(&c.tz)
 	c.archReset()
 }
 
+// The most code, labels and fixups the compiler makes between two of its
+// checks of the assembler's room (ensure): of one instruction's own path,
+// of a piece of its cold code, a stub or a routine -- the micro suite's
+// most are 359 bytes (amd64), 31 labels and 19 fixups, in each mode. The
+// compile's reservation has room for one past its instructions'
+// (reserve), so that a function's first check grows nothing.
+const (
+	pieceBytes  = 1024
+	pieceLabels = 64
+	pieceFixups = 64
+)
+
+// ensure has the assembler's buffers room for the code the compiler makes
+// next, up to its next check, grown within the zone where they have less
+// (Asm's Ensure), so that no buffer is made again in the Go heap.
+func (c *Compiler) ensure() {
+	if c.t.Room != nil {
+		c.measure()
+	}
+	c.a.Ensure(pieceBytes, pieceLabels, pieceFixups)
+}
+
+// Room is the most code, labels and fixups one piece of a compile made --
+// what the compiler made between two of its checks of the assembler's
+// room (ensure) -- which a test measures (Template's Room): each must be
+// within PieceRoom.
+type Room struct{ Bytes, Labels, Fixups int }
+
+// PieceRoom is the room the compiler makes for each piece.
+var PieceRoom = Room{pieceBytes, pieceLabels, pieceFixups}
+
+// measure notes in the template's Room the piece made since the last
+// check, and starts the next.
+func (c *Compiler) measure() {
+	r := c.t.Room
+	n := c.a.Len()
+	l, f := c.a.Counts()
+	r.Bytes = max(r.Bytes, n-c.at.Bytes)
+	r.Labels = max(r.Labels, l-c.at.Labels)
+	r.Fixups = max(r.Fixups, f-c.at.Fixups)
+	c.at = Room{n, l, f}
+}
+
 // reserve makes the compiler's buffers for a compile of n instructions
-// from its zone, about as large as it needs (bytes, labels, fixups, cold
+// from its zone, about as large as they grow (bytes, labels, fixups, cold
 // pieces and stubs an instruction, about the most a large function of the
 // suites needs: 1.3 cold pieces and 1.4 stubs on average, 3 and 1.8 at
-// most). A buffer that outgrows its room is made again in the Go heap.
+// most), so that few grow. A buffer that outgrows its room grows within
+// the zone, as V8's ZoneVector does (zone.Grow): its contents copied to a
+// piece twice as large, never to the Go heap. The estimates are the
+// compile's speed alone.
 func (c *Compiler) reserve(n int) {
 	c.z.Reset()
 	c.archReserve(n)
@@ -781,6 +882,8 @@ func (c *Compiler) reserve(n int) {
 	// rof by label, about as many as the assembler's (routine).
 	c.rof = zone.Alloc[uint8](&c.z, 10*n+64)
 	c.pool = zone.Alloc[centry](&c.z, n/2+64)
+	c.descList = zone.Alloc[descWords](&c.z, n/8+16)
+	c.rused = zone.Alloc[uint8](&c.z, NumRoutines)
 }
 
 // Release gives back the memory of the compiler's buffers (its zone): a
@@ -789,6 +892,10 @@ func (c *Compiler) reserve(n int) {
 func (c *Compiler) Release() {
 	c.a.Drop()
 	c.cold, c.stubs, c.labels, c.entry, c.leader, c.rof, c.pool = nil, nil, nil, nil, nil, nil, nil
+	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
+	c.loaders, c.descs, c.spills, c.plains, c.words8 = ltab[loadKey]{}, ltab[[len(cacheRegs)]uint16]{}, ltab[Label]{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
+	c.archRelease()
+	c.tz.Release()
 	c.z.Release()
 }
 
@@ -813,7 +920,7 @@ func (c *Compiler) ZoneBytes() int { return c.z.Bytes() }
 // caller is done with the last compile's code and pc map, which are the
 // zone's.
 func (c *Compiler) Trim() {
-	if c.z.Bytes() > zoneKept {
+	if c.z.Bytes()+c.tz.Bytes() > zoneKept {
 		c.Release()
 	}
 }
@@ -833,7 +940,7 @@ func (c *Compiler) blocks() {
 		if t, ok := c.target(pc, w); ok && t >= 0 && t < len(code) {
 			if t <= pc {
 				// A branch back, a loop's maybe (loops).
-				c.backs = append(c.backs, int32(pc), int32(t))
+				c.backs = append(zone.Grow(&c.z, c.backs, 2), int32(pc), int32(t))
 			}
 			c.leader[t] = true
 			if pc+1 < len(code) {
@@ -866,7 +973,7 @@ func (c *Compiler) loops() {
 			}
 		}
 		if one && c.heads[t] == 0 {
-			c.loopHeads = append(c.loopHeads, loopHead{body: c.a.NewLabel()})
+			c.loopHeads = append(zone.Grow(&c.z, c.loopHeads, 1), loopHead{body: c.a.NewLabel()})
 			c.heads[t] = int32(len(c.loopHeads))
 		}
 	}
@@ -881,7 +988,8 @@ func (c *Compiler) prologue(pc int, h *loopHead) {
 	// The slots the block's numeric instructions read. A site whose
 	// lattice met other values than numbers is its handler's, and asks
 	// nothing of the cache.
-	var slots []uint16
+	var room [8]uint16
+	slots := room[:0]
 	has := func(list []uint16, r uint16) bool {
 		for _, s := range list {
 			if s == r {
@@ -1044,7 +1152,7 @@ func (c *Compiler) later(f func()) {
 		}
 	}
 	c.closures = append(c.closures, f)
-	c.cold = append(c.cold, coldItem{n: uint64(len(c.closures) - 1)})
+	c.cold = append(zone.Grow(&c.z, c.cold, 1), coldItem{n: uint64(len(c.closures) - 1)})
 }
 
 // coldItem is a piece of the compile's cold code: a function of the
@@ -1054,7 +1162,9 @@ func (c *Compiler) later(f func()) {
 type coldItem struct {
 	w bytecode.RInstr
 	n uint64
-	l [4]int32
+	// m is a second word, and b a few flags, of the kinds that keep them.
+	m uint64
+	l [6]int32
 	// s is a snapshot of the cache's entries (snapRef): where in the
 	// compile's pool, and how many.
 	s  [2]uint32
@@ -1062,6 +1172,7 @@ type coldItem struct {
 	r  [2]uint16
 	f  coldKind
 	x  XReg
+	b  uint8
 }
 
 // coldKind is a coldItem's function, an index of coldFns: a number, not
@@ -1087,6 +1198,43 @@ const (
 	ckToHandler
 	ckWide32
 	ckWord
+	ckMissLate
+	ckGoPropMiss
+	ckBigGeneric
+	ckBigWordsWide
+	ckBigStoreWide
+	ckClearRoutine
+	ckToExit
+	ckSpillOf
+	ckSpillRoutine
+	ckLoadDone
+	ckLoadFail
+	ckTypedOutZero
+	ckTypedDivZero
+	ckTypedOutNaN
+	ckWide32Routine
+	ckCharCodeWide
+	ckStepEnd
+	ckLearnRoutine
+	ckSlotStoreRoutine
+	ckSetRoutine
+	ckStrEqRoutine
+	ckAppendRoutine
+	ckTypedStoreRoutine
+	ckTypedRoutine
+	ckZeroWords
+	ckMegaRoutine
+	ckMegaWriteRoutine
+	ckProtoRoutine
+	ckPrimRoutine
+	ckTypeofOdd
+	ckStepBound
+	ckSetPropOther
+	ckLengthStr
+	ckIndexTyped
+	ckIndexLearn
+	ckJmpTo
+	ckIndexTypedStore
 	numColdKinds
 )
 
@@ -1097,10 +1245,14 @@ var coldFns [numColdKinds]func(c *Compiler, k *coldItem)
 func init() {
 	coldFns[ckGoMiss] = (*Compiler).layGoMiss
 	coldFns[ckGoCompareMiss] = (*Compiler).layGoCompareMiss
+	coldFns[ckMissLate] = (*Compiler).layMissLate
+	coldFns[ckGoPropMiss] = (*Compiler).layGoPropMiss
+	coldFns[ckBigGeneric] = (*Compiler).layBigGeneric
+	coldFns[ckToExit] = (*Compiler).layToExit
 }
 
-// labs is up to four labels, as a coldItem keeps them.
-func labs(l ...Label) (v [4]int32) {
+// labs is up to six labels, as a coldItem keeps them.
+func labs(l ...Label) (v [6]int32) {
 	for i, x := range l {
 		v[i] = int32(x)
 	}
@@ -1114,7 +1266,7 @@ func (k *coldItem) lab(i int) Label { return Label(k.l[i]) }
 // keeps it: its place in the compile's pool and its length.
 func (c *Compiler) snapRef() [2]uint32 {
 	i := len(c.pool)
-	c.pool = append(c.pool, c.cache.e[:c.cache.n]...)
+	c.pool = append(zone.Grow(&c.z, c.pool, c.cache.n), c.cache.e[:c.cache.n]...)
 	return [2]uint32{uint32(i), uint32(c.cache.n)}
 }
 
@@ -1128,7 +1280,7 @@ func (c *Compiler) laterK(k coldItem) {
 		c.laterTagged(k)
 		return
 	}
-	c.cold = append(c.cold, k)
+	c.cold = append(zone.Grow(&c.z, c.cold, 1), k)
 }
 
 // laterTagged is laterK as a closure, which later marks with where it
@@ -1141,6 +1293,7 @@ func (c *Compiler) layCold() {
 	for i := 0; i < len(c.cold); i++ {
 		// The item where it is: a piece's own asks may grow the list,
 		// whose earlier array keeps it.
+		c.ensure()
 		if k := &c.cold[i]; k.f == ckClosure {
 			c.closures[k.n]()
 		} else {
@@ -1176,18 +1329,27 @@ func (c *Compiler) miss(pc int, w bytecode.RInstr) Label {
 	l := a.NewLabel()
 	word, ok := c.missWord(pc, w)
 	if !ok {
-		snap := c.snapshot()
-		c.later(func() {
-			a.Bind(l)
-			c.count(c.t.Misses, w.Op())
-			c.writeBack(snap)
-			c.toHandler(pc, w)
-		})
+		c.laterK(coldItem{f: ckMissLate, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()})
 		return l
 	}
 	spill := c.spillOf(c.cacheDesc())
 	c.stub(stub{kind: stubMiss, at: int32(l), to: int32(spill), imm: word, op: w.Op()})
 	return l
+}
+
+// layToExit is the way at k's label 0 to the exit of k.w at k.pc.
+func (c *Compiler) layToExit(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.toExit(int(k.pc), k.w)
+}
+
+// layMissLate is miss's way where its word cannot say the instruction
+// (missWord): k.s's slots written back, and k.w at k.pc its handler's.
+func (c *Compiler) layMissLate(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.count(c.t.Misses, k.w.Op())
+	c.writeBack(c.snapOf(k.s))
+	c.toHandler(int(k.pc), k.w)
 }
 
 // missWord is the word the spill routine runs the instruction w at pc by
@@ -1246,7 +1408,7 @@ func (c *Compiler) stub(s stub) {
 		c.later(func() { c.layStub(s) })
 		return
 	}
-	c.stubs = append(c.stubs, s)
+	c.stubs = append(zone.Grow(&c.z, c.stubs, 1), s)
 }
 
 // missHandlerBits is the bits of a miss's word to its routine
@@ -1291,7 +1453,7 @@ func (c *Compiler) descOf(snap []centry) Label {
 			n = i + 1
 		}
 	}
-	c.descList = append(c.descList, descWords{l: l, d: d, n: uint16(n)})
+	c.descList = append(zone.Grow(&c.z, c.descList, 1), descWords{l: l, d: d, n: uint16(n)})
 	return l
 }
 
@@ -1311,6 +1473,7 @@ type descWords struct {
 // not looked at.
 func (c *Compiler) layDescs() {
 	for _, e := range c.descList {
+		c.ensure()
 		var q [len(e.d)/4 + 1]uint64
 		for i := range len(e.d) / 4 {
 			q[i] = uint64(e.d[4*i]) | uint64(e.d[4*i+1])<<16 | uint64(e.d[4*i+2])<<32 | uint64(e.d[4*i+3])<<48

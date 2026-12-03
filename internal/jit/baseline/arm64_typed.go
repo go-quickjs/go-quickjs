@@ -114,11 +114,7 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 		addr(shift, out)
 		load(x4, x3, 0)
 		stI(x4)
-		c.later(func() {
-			a.Bind(out)
-			stI(xzr)
-			a.B(done)
-		})
+		c.laterK(coldItem{f: ckTypedOutZero, l: labs(out, done), r: [2]uint16{A}})
 		a.Bind(done)
 	}
 	storeI := func(shift uint8, store func(base Reg, disp int32, src Reg)) {
@@ -159,11 +155,7 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 		}
 		a.Bind(done)
 		stI(x5)
-		c.later(func() {
-			a.Bind(zero)
-			a.MovImm(x5, 0)
-			a.B(done)
-		})
+		c.laterK(coldItem{f: ckTypedDivZero, l: labs(zero, done)})
 	}
 	switch op {
 	case bytecode.RNop:
@@ -409,12 +401,7 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 			a.LoadF(0, x3, 0)
 		}
 		stF(0)
-		c.later(func() {
-			a.Bind(out)
-			a.Load(x4, ctx, l.CtxNaN)
-			stI(x4)
-			a.B(done)
-		})
+		c.laterK(coldItem{f: ckTypedOutNaN, l: labs(out, done), r: [2]uint16{A}})
 		a.Bind(done)
 	case bytecode.TSt8:
 		storeI(0, a.Store8)
@@ -464,4 +451,32 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 	}
 	c.stats.Owned++
 	return true
+}
+
+// layTypedOutZero is a typed integer load's path past the heap, at k's
+// label 0: zero stored to register k.r[0], on at its label 1.
+func (c *Compiler) layTypedOutZero(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	a.Store(rgs, slotOff(k.r[0]), xzr)
+	a.B(k.lab(1))
+}
+
+// layTypedDivZero is a typed division's path of a zero divisor, at k's
+// label 0: zero in x5, on at its label 1.
+func (c *Compiler) layTypedDivZero(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	a.MovImm(x5, 0)
+	a.B(k.lab(1))
+}
+
+// layTypedOutNaN is a typed float load's path past the heap, at k's label
+// 0: NaN stored to register k.r[0], on at its label 1.
+func (c *Compiler) layTypedOutNaN(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	a.Load(x4, ctx, c.l.CtxNaN)
+	a.Store(rgs, slotOff(k.r[0]), x4)
+	a.B(k.lab(1))
 }

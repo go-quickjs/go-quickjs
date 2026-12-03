@@ -222,46 +222,14 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 // setPropOther is a write's other case where the site writes an array's
 // length or has met many shapes (setProp).
 func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
-	a := &c.a
-	l := c.l
-	c.later(func() {
-		a.Bind(other)
-		if key == l.AtomLength {
-			// An array's length, which no entry holds.
-			notArray := a.NewLabel()
-			c.arrayLength(B, hx, held, notArray, miss, after)
-			a.Bind(notArray)
-		}
-		c.link(store)
-		if !mega {
-			a.AdrJump(x0, miss)
-			c.jmpTo(routine)
-			return
-		}
-		// A site that has not given up its entries yet (MaxFills): its
-		// misses the handler's, which fills them (amd64's layMegaRead).
-		filling := a.NewLabel()
-		a.LoadU8(x4, x1, l.CacheFills)
-		a.CmpImm(x4, int64(l.MaxFills), false)
-		a.BCond(LO, filling)
-		// A site that has given up its entries: the object's own property
-		// written in place where the entries find nothing.
-		megaW := a.NewLabel()
-		a.AdrJump(x0, megaW)
-		c.jmpTo(routine)
-		a.Bind(megaW)
-		a.MovImm(x2, uint64(key))
-		c.link(store)
-		if goMiss >= 0 {
-			a.AdrJump(x0, goMiss)
-		} else {
-			a.AdrJump(x0, miss)
-		}
-		c.jmpTo(c.megaWriteRoutine())
-		a.Bind(filling)
-		a.AdrJump(x0, miss)
-		c.jmpTo(routine)
-	})
+	k := coldItem{f: ckSetPropOther, l: labs(other, store, miss, goMiss, after, routine), r: [2]uint16{B}, x: hx, n: uint64(key)}
+	if held {
+		k.b |= 1
+	}
+	if mega {
+		k.b |= 2
+	}
+	c.laterK(k)
 }
 
 // setRoutine is the compile's way of a store whose object, at x3, is not
@@ -282,94 +250,9 @@ func (c *Compiler) setRoutine() Label {
 		return c.set
 	}
 	a := &c.a
-	l := c.l
 	c.set, c.setAdd = a.NewLabel(), a.NewLabel()
 	barrier := c.barrierRoutine()
-	c.later(func() {
-		loop, hit, add, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.set)
-		// The polymorphic entries' own properties.
-		a.Load(x5, x1, l.CachePoly)
-		a.Cbz(x5, add, true)
-		a.LoadU8(x2, x5, l.PolyN)
-		a.Cbz(x2, add, false)
-		a.AddImm(x5, x5, int64(l.PolyEntries), true)
-		a.Load(x4, x3, l.ObjShape)
-		a.Bind(loop)
-		c.cmpMem(x4, x5, l.CacheOwnShape)
-		a.BCond(EQ, hit)
-		a.AddImm(x5, x5, int64(l.CacheSize), true)
-		a.SubsImm(x2, x2, 1, false)
-		a.BCond(NE, loop)
-		a.B(add)
-		a.Bind(hit)
-		a.LoadS32(x0, x5, l.CacheIdx)
-		c.valp(x0, x3, x0)
-		a.Br(lnk)
-		// The addition by the entry's transition.
-		a.Bind(add)
-		c.shapeCmp(x4, x3, x1, l.CacheShape)
-		a.BCond(NE, fail)
-		a.Load(x4, x1, l.CacheNext)
-		a.Cbz(x4, fail, true)
-		c.cmpMem(x4, ctx, l.CtxSetterNext)
-		a.BCond(EQ, fail)
-		a.LoadU16(x2, x3, l.ObjFlags)
-		a.TstImm(x2, uint64(l.FlagExtensible), false)
-		a.BCond(EQ, fail)
-		a.Load(x2, x1, l.CacheP1)
-		a.Cbz(x2, p1ok, true)
-		a.Load(x2, x2, l.ObjShape)
-		c.cmpMem(x2, x1, l.CacheS1)
-		a.BCond(EQ, p1ok)
-		a.Load(x2, x1, l.CacheCell)
-		a.Cbz(x2, fail, true)
-		a.LoadU8(x2, x2, l.CellValid)
-		a.Cbz(x2, fail, false)
-		a.Bind(p1ok)
-		a.Load(x2, x1, l.CacheP2)
-		a.Cbz(x2, p2ok, true)
-		a.Load(x2, x2, l.ObjShape)
-		c.cmpMem(x2, x1, l.CacheS2)
-		a.BCond(NE, fail)
-		a.Bind(p2ok)
-		a.Bind(c.setAdd)
-		// Room for the value; a shape of no index past the linear scan's
-		// values is given one by Go.
-		a.LoadU32(x2, x3, l.ObjValn)
-		a.LoadU32(x5, x3, l.ObjValc)
-		a.Cmp(x2, x5, true)
-		a.BCond(HS, fail)
-		a.Load(x6, x4, l.ShapeIndex)
-		a.Cbnz(x6, idxok, true)
-		a.CmpImm(x2, int64(l.LinearScanLimit), true)
-		a.BCond(HS, fail)
-		a.Bind(idxok)
-		// The value's slot at valn, valn past it, then the shape, a
-		// pointer's store; the value is stored at lnk.
-		c.valp(x8, x3, x2)
-		a.AddImm(x2, x2, 1, false)
-		a.Store32(x3, l.ObjValn, x2)
-		a.AddImm(x0, x3, int64(l.ObjShape), true)
-		a.MovRR(x1, x4)
-		c.testMarking(shaped)
-		a.Store(x0, 0, x1)
-		a.MovRR(x0, x8)
-		a.Br(lnk)
-		a.Bind(shaped)
-		cont := a.NewLabel()
-		a.Store(ctx, l.CtxScratch+56, x8)
-		a.Store(ctx, l.CtxScratch+48, lnk)
-		c.link(cont)
-		c.jmpTo(barrier)
-		a.Bind(cont)
-		a.Load(x0, ctx, l.CtxScratch+56)
-		a.Load(lnk, ctx, l.CtxScratch+48)
-		a.Br(lnk)
-		a.Bind(fail)
-		a.Br(x0)
-	})
+	c.laterK(coldItem{f: ckSetRoutine, l: labs(barrier)})
 	return c.set
 }
 
@@ -394,12 +277,7 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	if bound != 1 {
 		// A bound that is no number: on at the partner, the step made.
 		cont := a.NewLabel()
-		snap := c.snapshot()
-		c.later(func() {
-			a.Bind(cont)
-			c.writeBack(snap)
-			a.B(c.labels[pc+1])
-		})
+		c.laterK(coldItem{f: ckStepBound, l: labs(cont), pc: int32(pc), s: c.snapRef()})
 		xb = c.num(w.B(), cont)
 	}
 	// The partner's byte, of the counter stepped and the bound.
@@ -544,50 +422,8 @@ func (c *Compiler) strEqRoutine() Label {
 		return c.strEq
 	}
 	a := &c.a
-	l := c.l
 	c.strEq = a.NewLabel()
-	c.later(func() {
-		loop, tail, differ, fail, same := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.strEq)
-		a.Load(x6, x3, l.StrLeft)
-		a.Cbnz(x6, fail, true)
-		a.Load(x6, x4, l.StrLeft)
-		a.Cbnz(x6, fail, true)
-		a.Load(x8, x3, l.StrS+8)
-		c.cmpMem(x8, x4, l.StrS+8)
-		a.BCond(NE, differ)
-		a.CmpImm(x8, 1024, true)
-		a.BCond(HI, fail)
-		a.Load(x3, x3, l.StrS)
-		a.Load(x2, x4, l.StrS)
-		a.Bind(loop)
-		a.CmpImm(x8, 8, true)
-		a.BCond(LO, tail)
-		a.Load(x5, x3, 0)
-		a.Load(x6, x2, 0)
-		a.Cmp(x5, x6, true)
-		a.BCond(NE, differ)
-		a.AddImm(x3, x3, 8, true)
-		a.AddImm(x2, x2, 8, true)
-		a.SubsImm(x8, x8, 8, true)
-		a.B(loop)
-		a.Bind(tail)
-		a.Cbz(x8, same, true)
-		a.LoadU8(x5, x3, 0)
-		a.LoadU8(x6, x2, 0)
-		a.Cmp(x5, x6, false)
-		a.BCond(NE, differ)
-		a.AddImm(x3, x3, 1, true)
-		a.AddImm(x2, x2, 1, true)
-		a.SubsImm(x8, x8, 1, true)
-		a.B(tail)
-		a.Bind(same)
-		a.Br(lnk)
-		a.Bind(differ)
-		a.Br(x0)
-		a.Bind(fail)
-		a.Br(x1)
-	})
+	c.laterK(coldItem{f: ckStrEqRoutine})
 	return c.strEq
 }
 
@@ -614,14 +450,7 @@ func (c *Compiler) getLength(pc int, w bytecode.RInstr) bool {
 	a.Bind(num)
 	xa := c.defCanon(A, true)
 	a.Scvtf(xa, x1, true)
-	c.later(func() {
-		a.Bind(str)
-		c.const64(x1, l.StringWord)
-		a.Cmp(x5, x1, true)
-		a.BCond(NE, miss)
-		a.Load(x1, x3, l.StrLen)
-		a.B(num)
-	})
+	c.laterK(coldItem{f: ckLengthStr, l: labs(str, miss, num)})
 	c.stats.Owned++
 	return true
 }
@@ -673,20 +502,11 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		zero = c.zeroWords()
 	}
 	routine := c.typedRoutine()
-	c.later(func() {
-		a.Bind(other)
-		if inline {
-			generic := a.NewLabel()
-			c.typedReadInline(kind, generic)
-			a.Adr(x1, zero)
-			a.B(merge)
-			a.Bind(generic)
-		}
-		c.lit(x5, lat)
-		c.link(merge)
-		a.AdrJump(x0, miss)
-		c.jmpTo(routine)
-	})
+	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, n: lat}
+	if inline {
+		k.b |= 1
+	}
+	c.laterK(k)
 	c.elemsDense(l.FlagMapped|l.FlagExt, miss)
 	c.elemAt(x1, x1, miss)
 	a.Load(x5, x1, 0)
@@ -701,13 +521,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.TstImm(x6, uint64(l.ElemArray), false)
 		a.BCond(EQ, learn)
 		a.Bind(back)
-		c.later(func() {
-			a.Bind(learn)
-			a.LoadU8(x4, x2, 0)
-			c.logic(a64.Orr, x4, x4, uint64(l.ElemArray), false)
-			a.Store8(x2, 0, x4)
-			a.B(back)
-		})
+		c.laterK(coldItem{f: ckIndexLearn, l: labs(learn, back)})
 	}
 	c.cache.drop(A)
 	a.Bind(merge)
@@ -772,10 +586,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// as the handlers go on, a typed array's store.
 	c.laterK(coldItem{f: ckRoutine2, l: labs(past, store, other, c.appendRoutine())})
 	if pc >= len(c.t.Lattice) {
-		c.later(func() {
-			a.Bind(other)
-			a.B(miss)
-		})
+		c.laterK(coldItem{f: ckJmpTo, l: labs(other, miss)})
 		c.stats.Owned++
 		return true
 	}
@@ -789,27 +600,14 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// written in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, true)
 	routine := c.typedStoreRoutine()
-	c.later(func() {
-		a.Bind(other)
-		if held {
-			a.FMov(0, xc)
-		} else {
-			c.ldSlot(x5, C)
-			a.Cmp(x5, tag, true)
-			a.BCond(HS, miss)
-			a.FMovToF(0, x5)
-		}
-		if inline {
-			generic := a.NewLabel()
-			c.typedWriteInline(kind, generic)
-			a.B(done)
-			a.Bind(generic)
-		}
-		c.litUnique(x5, uint64(c.t.LatticeAddr)+uint64(pc))
-		c.link(done)
-		a.AdrJump(x0, miss)
-		c.jmpTo(routine)
-	})
+	k := coldItem{f: ckIndexTypedStore, l: labs(other, miss, done, routine), b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
+	if held {
+		k.b |= 1
+	}
+	if inline {
+		k.b |= 2
+	}
+	c.laterK(k)
 	c.stats.Owned++
 	return true
 }
@@ -831,75 +629,8 @@ func (c *Compiler) appendRoutine() Label {
 		return c.appendR
 	}
 	a := &c.a
-	l := c.l
 	c.appendR, c.fillR = a.NewLabel(), a.NewLabel()
-	c.later(func() {
-		fail, loop, done, ok, noElems := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		own := func(append bool) {
-			a.LoadU8(x2, x3, l.ObjClass)
-			a.CmpImm(x2, int64(l.ClassArray), false)
-			a.BCond(NE, fail)
-			want := l.FlagExtensible | l.FlagExt
-			if append {
-				want |= l.FlagLengthWritable
-			}
-			a.LoadU16(x2, x3, l.ObjFlags)
-			a.AndImm(x2, x2, uint64(want|l.FlagSparse|l.FlagMapped|l.FlagShared|l.FlagPolyProto), false)
-			a.CmpImm(x2, int64(want), false)
-			a.BCond(NE, fail)
-			if append {
-				c.cmpMem(x1, x3, l.ObjSize+8)
-				a.BCond(NE, fail)
-				c.cmpMem(x1, x3, l.ObjSize+16)
-				a.BCond(HS, fail)
-			}
-			c.noIndexKeys(x3, fail)
-		}
-		chain, fill := a.NewLabel(), a.NewLabel()
-		a.Bind(c.fillR)
-		own(false)
-		a.MovImm(x9, 0)
-		a.B(chain)
-		a.Bind(c.appendR)
-		own(true)
-		a.MovImm(x9, 1)
-		a.Bind(chain)
-		// The chain: ordinary objects and arrays of no elements, no index
-		// keys, no prototype of their own word.
-		a.MovRR(x4, x3)
-		a.Bind(loop)
-		a.Load(x4, x4, l.ObjShape)
-		a.Cbz(x4, done, true)
-		a.Load(x4, x4, l.ShapeProto)
-		a.Cbz(x4, done, true)
-		a.LoadU8(x2, x4, l.ObjClass)
-		a.CmpImm(x2, int64(l.ClassObject), false)
-		a.BCond(EQ, ok)
-		a.CmpImm(x2, int64(l.ClassArray), false)
-		a.BCond(NE, fail)
-		a.Bind(ok)
-		a.LoadU16(x2, x4, l.ObjFlags)
-		a.TstImm(x2, uint64(l.FlagPolyProto), false)
-		a.BCond(NE, fail)
-		a.TstImm(x2, uint64(l.FlagExt), false)
-		a.BCond(EQ, noElems)
-		a.Load(x6, x4, l.ObjSize+8)
-		a.Cbnz(x6, fail, true)
-		a.Bind(noElems)
-		c.noIndexKeys(x4, fail)
-		a.B(loop)
-		a.Bind(done)
-		a.Cbz(x9, fill, true)
-		// The length past the index, and the element's address.
-		a.AddImm(x5, x1, 1, true)
-		a.Store(x3, l.ObjSize+8, x5)
-		a.Load(x6, x3, l.ObjSize)
-		a.AddLsl(x1, x6, x1, 4)
-		a.Bind(fill)
-		a.Br(lnk)
-		a.Bind(fail)
-		a.Br(x0)
-	})
+	c.laterK(coldItem{f: ckAppendRoutine})
 	return c.appendR
 }
 
@@ -1050,67 +781,8 @@ func (c *Compiler) typedStoreRoutine() Label {
 		return c.typedStore
 	}
 	a := &c.a
-	l := c.l
 	c.typedStore = a.NewLabel()
-	c.later(func() {
-		fail, met, recorded := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.typedStore)
-		c.typedData(fail)
-		// The kind and the read-only flag past it, one half-word: a
-		// kind's alone where the view may be written.
-		a.LoadU16(x2, x4, l.TKind)
-		a.CmpImm(x2, 0xFF, false)
-		a.BCond(HI, fail)
-		// The kind recorded: where the byte has met none, its kind plus
-		// one; where it has met another, several.
-		a.LoadU8(x8, x5, 0)
-		a.TstImm(x8, uint64(l.ElemWroteTyped), false)
-		a.BCond(NE, met)
-		a.AddImm(x8, x2, int64(l.ElemWroteTyped)+1, false)
-		a.Store8(x5, 0, x8)
-		a.B(recorded)
-		a.Bind(met)
-		a.AndImm(x8, x8, uint64(l.ElemWroteKind), false)
-		a.AddImm(x6, x2, 1, false)
-		a.Cmp(x8, x6, false)
-		a.BCond(EQ, recorded)
-		a.LoadU8(x8, x5, 0)
-		c.logic(a64.Orr, x8, x8, uint64(l.ElemWroteSeveral), false)
-		a.Store8(x5, 0, x8)
-		a.Bind(recorded)
-		a.Load(x4, x4, l.TData)
-		a.Fcvtzs(x5, 0)
-		// An integer's store: the truncation's low bits, where it did not
-		// saturate.
-		intStore := func(scale uint8, st func(base Reg, disp int32, src Reg)) func() {
-			return func() {
-				c.eorAsr63(x6, x5)
-				a.AddsImm(xzr, x6, 1, true)
-				a.BCond(VS, fail)
-				a.AddLsl(x4, x4, x1, scale)
-				st(x4, 0, x5)
-				a.Br(lnk)
-			}
-		}
-		c.kindSwitch([]kindCase{
-			{[]uint8{l.ElemF64}, func() {
-				a.AddLsl(x4, x4, x1, 3)
-				a.StoreF(x4, 0, 0)
-				a.Br(lnk)
-			}},
-			{[]uint8{l.ElemF32}, func() {
-				a.FCvtToSingle(0, 0)
-				a.AddLsl(x4, x4, x1, 2)
-				a.StoreS(x4, 0, 0)
-				a.Br(lnk)
-			}},
-			{[]uint8{l.ElemI32, l.ElemU32}, intStore(2, a.Store32)},
-			{[]uint8{l.ElemU8, l.ElemI8}, intStore(0, a.Store8)},
-			{[]uint8{l.ElemI16, l.ElemU16}, intStore(1, a.Store16)},
-		})
-		a.Bind(fail)
-		a.Br(x0)
-	})
+	c.laterK(coldItem{f: ckTypedStoreRoutine})
 	return c.typedStore
 }
 
@@ -1130,85 +802,9 @@ func (c *Compiler) typedRoutine() Label {
 		return c.typed
 	}
 	a := &c.a
-	l := c.l
 	c.typed = a.NewLabel()
 	zero := c.zeroWords()
-	c.later(func() {
-		fail, done, canon := a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.Bind(c.typed)
-		c.typedData(fail)
-		// The lattice byte: the element type merged in as the feedback
-		// dispatcher merges it -- recorded where the byte has met Arrays
-		// at most, several where it records another, a plain typed
-		// array's bit where it has met other receivers.
-		seen, kinded, plain, store := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-		a.LoadU8(x8, x5, 0)
-		a.LoadU8(x2, x4, l.TKind)
-		a.AddImm(x2, x2, 1, false)
-		a.ShiftImm(a64.Lsl, x2, x2, l.ElemKindShift, false)
-		c.logic(a64.Orr, x2, x2, uint64(l.ElemKinded|l.ElemTyped), false)
-		a.TstImm(x8, uint64(l.ElemKinded), false)
-		a.BCond(NE, kinded)
-		a.TstImm(x8, uint64(^l.ElemArray), false)
-		a.BCond(NE, plain)
-		a.Op(a64.Orr, x8, x8, x2, false)
-		a.B(store)
-		a.Bind(kinded)
-		a.Op(a64.Eor, x2, x2, x8, false)
-		a.TstImm(x2, uint64(l.ElemKindMask), false)
-		a.BCond(EQ, seen)
-		a.TstImm(x8, uint64(l.ElemSeveral), false)
-		a.BCond(NE, seen)
-		c.logic(a64.Orr, x8, x8, uint64(l.ElemSeveral), false)
-		a.B(store)
-		a.Bind(plain)
-		a.TstImm(x8, uint64(l.ElemTyped), false)
-		a.BCond(NE, seen)
-		c.logic(a64.Orr, x8, x8, uint64(l.ElemTyped), false)
-		a.Bind(store)
-		a.Store8(x5, 0, x8)
-		a.Bind(seen)
-		a.LoadU8(x2, x4, l.TKind)
-		a.Load(x4, x4, l.TData)
-		intLoad := func(scale uint8, ld func(dst, base Reg, disp int32)) func() {
-			return func() {
-				a.AddLsl(x4, x4, x1, scale)
-				ld(x5, x4, 0)
-				// An integer: made a number, never a NaN.
-				a.Scvtf(0, x5, true)
-				a.B(done)
-			}
-		}
-		c.kindSwitch([]kindCase{
-			{[]uint8{l.ElemF64}, func() {
-				a.AddLsl(x4, x4, x1, 3)
-				a.LoadF(0, x4, 0)
-				a.B(canon)
-			}},
-			{[]uint8{l.ElemI32}, intLoad(2, a.LoadS32)},
-			{[]uint8{l.ElemU8, l.ElemU8C}, intLoad(0, a.LoadU8)},
-			{[]uint8{l.ElemF32}, func() {
-				a.AddLsl(x4, x4, x1, 2)
-				a.LoadS(0, x4, 0)
-				a.FCvtFromSingle(0, 0)
-				a.B(canon)
-			}},
-			{[]uint8{l.ElemU32}, intLoad(2, a.LoadU32)},
-			{[]uint8{l.ElemI16}, intLoad(1, a.LoadS16)},
-			{[]uint8{l.ElemU16}, intLoad(1, a.LoadU16)},
-			{[]uint8{l.ElemI8}, intLoad(0, a.LoadS8)},
-		})
-		a.Bind(fail)
-		a.Br(x0)
-		a.Bind(canon)
-		a.FCmp(0, 0)
-		a.BCond(VC, done)
-		a.LoadF(0, ctx, l.CtxNaN)
-		a.Bind(done)
-		a.FMovFromF(x5, 0)
-		a.Adr(x1, zero)
-		a.Br(lnk)
-	})
+	c.laterK(coldItem{f: ckTypedRoutine, l: labs(zero)})
 	return c.typed
 }
 
@@ -1219,6 +815,500 @@ func (c *Compiler) zeroWords() Label {
 		return c.zero16
 	}
 	c.zero16 = c.a.NewLabel()
-	c.later(func() { c.words(c.zero16, 0, 0) })
+	c.laterK(coldItem{f: ckZeroWords, l: labs(c.zero16)})
 	return c.zero16
+}
+
+// laySetRoutine lays setRoutine's routines, the barrier's at k's label 0.
+func (c *Compiler) laySetRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	barrier := k.lab(0)
+	loop, hit, add, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.set)
+	// The polymorphic entries' own properties.
+	a.Load(x5, x1, l.CachePoly)
+	a.Cbz(x5, add, true)
+	a.LoadU8(x2, x5, l.PolyN)
+	a.Cbz(x2, add, false)
+	a.AddImm(x5, x5, int64(l.PolyEntries), true)
+	a.Load(x4, x3, l.ObjShape)
+	a.Bind(loop)
+	c.cmpMem(x4, x5, l.CacheOwnShape)
+	a.BCond(EQ, hit)
+	a.AddImm(x5, x5, int64(l.CacheSize), true)
+	a.SubsImm(x2, x2, 1, false)
+	a.BCond(NE, loop)
+	a.B(add)
+	a.Bind(hit)
+	a.LoadS32(x0, x5, l.CacheIdx)
+	c.valp(x0, x3, x0)
+	a.Br(lnk)
+	// The addition by the entry's transition.
+	a.Bind(add)
+	c.shapeCmp(x4, x3, x1, l.CacheShape)
+	a.BCond(NE, fail)
+	a.Load(x4, x1, l.CacheNext)
+	a.Cbz(x4, fail, true)
+	c.cmpMem(x4, ctx, l.CtxSetterNext)
+	a.BCond(EQ, fail)
+	a.LoadU16(x2, x3, l.ObjFlags)
+	a.TstImm(x2, uint64(l.FlagExtensible), false)
+	a.BCond(EQ, fail)
+	a.Load(x2, x1, l.CacheP1)
+	a.Cbz(x2, p1ok, true)
+	a.Load(x2, x2, l.ObjShape)
+	c.cmpMem(x2, x1, l.CacheS1)
+	a.BCond(EQ, p1ok)
+	a.Load(x2, x1, l.CacheCell)
+	a.Cbz(x2, fail, true)
+	a.LoadU8(x2, x2, l.CellValid)
+	a.Cbz(x2, fail, false)
+	a.Bind(p1ok)
+	a.Load(x2, x1, l.CacheP2)
+	a.Cbz(x2, p2ok, true)
+	a.Load(x2, x2, l.ObjShape)
+	c.cmpMem(x2, x1, l.CacheS2)
+	a.BCond(NE, fail)
+	a.Bind(p2ok)
+	a.Bind(c.setAdd)
+	// Room for the value; a shape of no index past the linear scan's
+	// values is given one by Go.
+	a.LoadU32(x2, x3, l.ObjValn)
+	a.LoadU32(x5, x3, l.ObjValc)
+	a.Cmp(x2, x5, true)
+	a.BCond(HS, fail)
+	a.Load(x6, x4, l.ShapeIndex)
+	a.Cbnz(x6, idxok, true)
+	a.CmpImm(x2, int64(l.LinearScanLimit), true)
+	a.BCond(HS, fail)
+	a.Bind(idxok)
+	// The value's slot at valn, valn past it, then the shape, a
+	// pointer's store; the value is stored at lnk.
+	c.valp(x8, x3, x2)
+	a.AddImm(x2, x2, 1, false)
+	a.Store32(x3, l.ObjValn, x2)
+	a.AddImm(x0, x3, int64(l.ObjShape), true)
+	a.MovRR(x1, x4)
+	c.testMarking(shaped)
+	a.Store(x0, 0, x1)
+	a.MovRR(x0, x8)
+	a.Br(lnk)
+	a.Bind(shaped)
+	cont := a.NewLabel()
+	a.Store(ctx, l.CtxScratch+56, x8)
+	a.Store(ctx, l.CtxScratch+48, lnk)
+	c.link(cont)
+	c.jmpTo(barrier)
+	a.Bind(cont)
+	a.Load(x0, ctx, l.CtxScratch+56)
+	a.Load(lnk, ctx, l.CtxScratch+48)
+	a.Br(lnk)
+	a.Bind(fail)
+	a.Br(x0)
+}
+
+// layStrEqRoutine lays strEqRoutine's routine.
+func (c *Compiler) layStrEqRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	loop, tail, differ, fail, same := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.strEq)
+	a.Load(x6, x3, l.StrLeft)
+	a.Cbnz(x6, fail, true)
+	a.Load(x6, x4, l.StrLeft)
+	a.Cbnz(x6, fail, true)
+	a.Load(x8, x3, l.StrS+8)
+	c.cmpMem(x8, x4, l.StrS+8)
+	a.BCond(NE, differ)
+	a.CmpImm(x8, 1024, true)
+	a.BCond(HI, fail)
+	a.Load(x3, x3, l.StrS)
+	a.Load(x2, x4, l.StrS)
+	a.Bind(loop)
+	a.CmpImm(x8, 8, true)
+	a.BCond(LO, tail)
+	a.Load(x5, x3, 0)
+	a.Load(x6, x2, 0)
+	a.Cmp(x5, x6, true)
+	a.BCond(NE, differ)
+	a.AddImm(x3, x3, 8, true)
+	a.AddImm(x2, x2, 8, true)
+	a.SubsImm(x8, x8, 8, true)
+	a.B(loop)
+	a.Bind(tail)
+	a.Cbz(x8, same, true)
+	a.LoadU8(x5, x3, 0)
+	a.LoadU8(x6, x2, 0)
+	a.Cmp(x5, x6, false)
+	a.BCond(NE, differ)
+	a.AddImm(x3, x3, 1, true)
+	a.AddImm(x2, x2, 1, true)
+	a.SubsImm(x8, x8, 1, true)
+	a.B(tail)
+	a.Bind(same)
+	a.Br(lnk)
+	a.Bind(differ)
+	a.Br(x0)
+	a.Bind(fail)
+	a.Br(x1)
+}
+
+// layAppendRoutine lays appendRoutine's routines.
+func (c *Compiler) layAppendRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, loop, done, ok, noElems := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	own := func(append bool) {
+		a.LoadU8(x2, x3, l.ObjClass)
+		a.CmpImm(x2, int64(l.ClassArray), false)
+		a.BCond(NE, fail)
+		want := l.FlagExtensible | l.FlagExt
+		if append {
+			want |= l.FlagLengthWritable
+		}
+		a.LoadU16(x2, x3, l.ObjFlags)
+		a.AndImm(x2, x2, uint64(want|l.FlagSparse|l.FlagMapped|l.FlagShared|l.FlagPolyProto), false)
+		a.CmpImm(x2, int64(want), false)
+		a.BCond(NE, fail)
+		if append {
+			c.cmpMem(x1, x3, l.ObjSize+8)
+			a.BCond(NE, fail)
+			c.cmpMem(x1, x3, l.ObjSize+16)
+			a.BCond(HS, fail)
+		}
+		c.noIndexKeys(x3, fail)
+	}
+	chain, fill := a.NewLabel(), a.NewLabel()
+	a.Bind(c.fillR)
+	own(false)
+	a.MovImm(x9, 0)
+	a.B(chain)
+	a.Bind(c.appendR)
+	own(true)
+	a.MovImm(x9, 1)
+	a.Bind(chain)
+	// The chain: ordinary objects and arrays of no elements, no index
+	// keys, no prototype of their own word.
+	a.MovRR(x4, x3)
+	a.Bind(loop)
+	a.Load(x4, x4, l.ObjShape)
+	a.Cbz(x4, done, true)
+	a.Load(x4, x4, l.ShapeProto)
+	a.Cbz(x4, done, true)
+	a.LoadU8(x2, x4, l.ObjClass)
+	a.CmpImm(x2, int64(l.ClassObject), false)
+	a.BCond(EQ, ok)
+	a.CmpImm(x2, int64(l.ClassArray), false)
+	a.BCond(NE, fail)
+	a.Bind(ok)
+	a.LoadU16(x2, x4, l.ObjFlags)
+	a.TstImm(x2, uint64(l.FlagPolyProto), false)
+	a.BCond(NE, fail)
+	a.TstImm(x2, uint64(l.FlagExt), false)
+	a.BCond(EQ, noElems)
+	a.Load(x6, x4, l.ObjSize+8)
+	a.Cbnz(x6, fail, true)
+	a.Bind(noElems)
+	c.noIndexKeys(x4, fail)
+	a.B(loop)
+	a.Bind(done)
+	a.Cbz(x9, fill, true)
+	// The length past the index, and the element's address.
+	a.AddImm(x5, x1, 1, true)
+	a.Store(x3, l.ObjSize+8, x5)
+	a.Load(x6, x3, l.ObjSize)
+	a.AddLsl(x1, x6, x1, 4)
+	a.Bind(fill)
+	a.Br(lnk)
+	a.Bind(fail)
+	a.Br(x0)
+}
+
+// layTypedStoreRoutine lays typedStoreRoutine's routine.
+func (c *Compiler) layTypedStoreRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	fail, met, recorded := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.typedStore)
+	c.typedData(fail)
+	// The kind and the read-only flag past it, one half-word: a
+	// kind's alone where the view may be written.
+	a.LoadU16(x2, x4, l.TKind)
+	a.CmpImm(x2, 0xFF, false)
+	a.BCond(HI, fail)
+	// The kind recorded: where the byte has met none, its kind plus
+	// one; where it has met another, several.
+	a.LoadU8(x8, x5, 0)
+	a.TstImm(x8, uint64(l.ElemWroteTyped), false)
+	a.BCond(NE, met)
+	a.AddImm(x8, x2, int64(l.ElemWroteTyped)+1, false)
+	a.Store8(x5, 0, x8)
+	a.B(recorded)
+	a.Bind(met)
+	a.AndImm(x8, x8, uint64(l.ElemWroteKind), false)
+	a.AddImm(x6, x2, 1, false)
+	a.Cmp(x8, x6, false)
+	a.BCond(EQ, recorded)
+	a.LoadU8(x8, x5, 0)
+	c.logic(a64.Orr, x8, x8, uint64(l.ElemWroteSeveral), false)
+	a.Store8(x5, 0, x8)
+	a.Bind(recorded)
+	a.Load(x4, x4, l.TData)
+	a.Fcvtzs(x5, 0)
+	// An integer's store: the truncation's low bits, where it did not
+	// saturate.
+	intStore := func(scale uint8, st func(base Reg, disp int32, src Reg)) func() {
+		return func() {
+			c.eorAsr63(x6, x5)
+			a.AddsImm(xzr, x6, 1, true)
+			a.BCond(VS, fail)
+			a.AddLsl(x4, x4, x1, scale)
+			st(x4, 0, x5)
+			a.Br(lnk)
+		}
+	}
+	c.kindSwitch([]kindCase{
+		{[]uint8{l.ElemF64}, func() {
+			a.AddLsl(x4, x4, x1, 3)
+			a.StoreF(x4, 0, 0)
+			a.Br(lnk)
+		}},
+		{[]uint8{l.ElemF32}, func() {
+			a.FCvtToSingle(0, 0)
+			a.AddLsl(x4, x4, x1, 2)
+			a.StoreS(x4, 0, 0)
+			a.Br(lnk)
+		}},
+		{[]uint8{l.ElemI32, l.ElemU32}, intStore(2, a.Store32)},
+		{[]uint8{l.ElemU8, l.ElemI8}, intStore(0, a.Store8)},
+		{[]uint8{l.ElemI16, l.ElemU16}, intStore(1, a.Store16)},
+	})
+	a.Bind(fail)
+	a.Br(x0)
+}
+
+// layTypedRoutine lays typedRoutine's routine, zeroWords' at k's label 0.
+func (c *Compiler) layTypedRoutine(k *coldItem) {
+	a := &c.a
+	l := c.l
+	zero := k.lab(0)
+	fail, done, canon := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(c.typed)
+	c.typedData(fail)
+	// The lattice byte: the element type merged in as the feedback
+	// dispatcher merges it -- recorded where the byte has met Arrays
+	// at most, several where it records another, a plain typed
+	// array's bit where it has met other receivers.
+	seen, kinded, plain, store := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.LoadU8(x8, x5, 0)
+	a.LoadU8(x2, x4, l.TKind)
+	a.AddImm(x2, x2, 1, false)
+	a.ShiftImm(a64.Lsl, x2, x2, l.ElemKindShift, false)
+	c.logic(a64.Orr, x2, x2, uint64(l.ElemKinded|l.ElemTyped), false)
+	a.TstImm(x8, uint64(l.ElemKinded), false)
+	a.BCond(NE, kinded)
+	a.TstImm(x8, uint64(^l.ElemArray), false)
+	a.BCond(NE, plain)
+	a.Op(a64.Orr, x8, x8, x2, false)
+	a.B(store)
+	a.Bind(kinded)
+	a.Op(a64.Eor, x2, x2, x8, false)
+	a.TstImm(x2, uint64(l.ElemKindMask), false)
+	a.BCond(EQ, seen)
+	a.TstImm(x8, uint64(l.ElemSeveral), false)
+	a.BCond(NE, seen)
+	c.logic(a64.Orr, x8, x8, uint64(l.ElemSeveral), false)
+	a.B(store)
+	a.Bind(plain)
+	a.TstImm(x8, uint64(l.ElemTyped), false)
+	a.BCond(NE, seen)
+	c.logic(a64.Orr, x8, x8, uint64(l.ElemTyped), false)
+	a.Bind(store)
+	a.Store8(x5, 0, x8)
+	a.Bind(seen)
+	a.LoadU8(x2, x4, l.TKind)
+	a.Load(x4, x4, l.TData)
+	intLoad := func(scale uint8, ld func(dst, base Reg, disp int32)) func() {
+		return func() {
+			a.AddLsl(x4, x4, x1, scale)
+			ld(x5, x4, 0)
+			// An integer: made a number, never a NaN.
+			a.Scvtf(0, x5, true)
+			a.B(done)
+		}
+	}
+	c.kindSwitch([]kindCase{
+		{[]uint8{l.ElemF64}, func() {
+			a.AddLsl(x4, x4, x1, 3)
+			a.LoadF(0, x4, 0)
+			a.B(canon)
+		}},
+		{[]uint8{l.ElemI32}, intLoad(2, a.LoadS32)},
+		{[]uint8{l.ElemU8, l.ElemU8C}, intLoad(0, a.LoadU8)},
+		{[]uint8{l.ElemF32}, func() {
+			a.AddLsl(x4, x4, x1, 2)
+			a.LoadS(0, x4, 0)
+			a.FCvtFromSingle(0, 0)
+			a.B(canon)
+		}},
+		{[]uint8{l.ElemU32}, intLoad(2, a.LoadU32)},
+		{[]uint8{l.ElemI16}, intLoad(1, a.LoadS16)},
+		{[]uint8{l.ElemU16}, intLoad(1, a.LoadU16)},
+		{[]uint8{l.ElemI8}, intLoad(0, a.LoadS8)},
+	})
+	a.Bind(fail)
+	a.Br(x0)
+	a.Bind(canon)
+	a.FCmp(0, 0)
+	a.BCond(VC, done)
+	a.LoadF(0, ctx, l.CtxNaN)
+	a.Bind(done)
+	a.FMovFromF(x5, 0)
+	a.Adr(x1, zero)
+	a.Br(lnk)
+}
+
+// layZeroWords lays zeroWords' sixteen bytes of zeros at k's label 0.
+func (c *Compiler) layZeroWords(k *coldItem) { c.words(k.lab(0), 0, 0) }
+
+// laySetPropOther is setPropOther's case, its arguments k's labels 0 to 5, k.r[0], k.x,
+// k.b's bits 1 and 2 and k.n.
+func (c *Compiler) laySetPropOther(k *coldItem) {
+	a := &c.a
+	l := c.l
+	other, store, miss, goMiss, after, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4), k.lab(5)
+	B, hx, held, key, mega := k.r[0], k.x, k.b&1 != 0, uint32(k.n), k.b&2 != 0
+	a.Bind(other)
+	if key == l.AtomLength {
+		// An array's length, which no entry holds.
+		notArray := a.NewLabel()
+		c.arrayLength(B, hx, held, notArray, miss, after)
+		a.Bind(notArray)
+	}
+	c.link(store)
+	if !mega {
+		a.AdrJump(x0, miss)
+		c.jmpTo(routine)
+		return
+	}
+	// A site that has not given up its entries yet (MaxFills): its
+	// misses the handler's, which fills them (amd64's layMegaRead).
+	filling := a.NewLabel()
+	a.LoadU8(x4, x1, l.CacheFills)
+	a.CmpImm(x4, int64(l.MaxFills), false)
+	a.BCond(LO, filling)
+	// A site that has given up its entries: the object's own property
+	// written in place where the entries find nothing.
+	megaW := a.NewLabel()
+	a.AdrJump(x0, megaW)
+	c.jmpTo(routine)
+	a.Bind(megaW)
+	a.MovImm(x2, uint64(key))
+	c.link(store)
+	if goMiss >= 0 {
+		a.AdrJump(x0, goMiss)
+	} else {
+		a.AdrJump(x0, miss)
+	}
+	c.jmpTo(c.megaWriteRoutine())
+	a.Bind(filling)
+	a.AdrJump(x0, miss)
+	c.jmpTo(routine)
+}
+
+// layStepBound is step's bound that is no number, at k's label 0: k.s's slots written
+// back, on at the partner's, k.pc+1.
+func (c *Compiler) layStepBound(k *coldItem) {
+	a := &c.a
+	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
+	a.Bind(cont)
+	c.writeBack(snap)
+	a.B(c.labels[pc+1])
+}
+
+// layLengthStr is getLength's string at k's label 0: its length, on at its label 2,
+// anything else its label 1.
+func (c *Compiler) layLengthStr(k *coldItem) {
+	a := &c.a
+	l := c.l
+	str, miss, num := k.lab(0), k.lab(1), k.lab(2)
+	a.Bind(str)
+	c.const64(x1, l.StringWord)
+	a.Cmp(x5, x1, true)
+	a.BCond(NE, miss)
+	a.Load(x1, x3, l.StrLen)
+	a.B(num)
+}
+
+// layIndexTyped is getIndex's typed array's element at k's label 0: the site's one
+// element type (k.b>>1) read in line where k.b&1, else the typed routine at
+// its label 4, the lattice's byte at k.n.
+func (c *Compiler) layIndexTyped(k *coldItem) {
+	a := &c.a
+	other, merge, miss, zero, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	inline, kind, lat := k.b&1 != 0, uint8(k.b>>1), k.n
+	a.Bind(other)
+	if inline {
+		generic := a.NewLabel()
+		c.typedReadInline(kind, generic)
+		a.Adr(x1, zero)
+		a.B(merge)
+		a.Bind(generic)
+	}
+	c.lit(x5, lat)
+	c.link(merge)
+	a.AdrJump(x0, miss)
+	c.jmpTo(routine)
+}
+
+// layIndexLearn is getIndex's record of an Array read at k's label 0, the lattice's
+// byte's address in x2, on at its label 1.
+func (c *Compiler) layIndexLearn(k *coldItem) {
+	a := &c.a
+	l := c.l
+	learn, back := k.lab(0), k.lab(1)
+	a.Bind(learn)
+	a.LoadU8(x4, x2, 0)
+	c.logic(a64.Orr, x4, x4, uint64(l.ElemArray), false)
+	a.Store8(x2, 0, x4)
+	a.B(back)
+}
+
+// layJmpTo is a jump at k's label 0 to its label 1.
+func (c *Compiler) layJmpTo(k *coldItem) {
+	a := &c.a
+	other, miss := k.lab(0), k.lab(1)
+	a.Bind(other)
+	a.B(miss)
+}
+
+// layIndexTypedStore is setIndex's typed array's element at k's label 0: its number, held
+// in k.x where k.b&1, else register k.r[0]'s, written in line as the site's
+// one element type (k.b>>2) where k.b&2, else by the typed store routine at
+// its label 3.
+func (c *Compiler) layIndexTypedStore(k *coldItem) {
+	a := &c.a
+	other, miss, done, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3)
+	held, inline, kind, xc, C, pc := k.b&1 != 0, k.b&2 != 0, uint8(k.b>>2), k.x, k.r[0], int(k.pc)
+	a.Bind(other)
+	if held {
+		a.FMov(0, xc)
+	} else {
+		c.ldSlot(x5, C)
+		a.Cmp(x5, tag, true)
+		a.BCond(HS, miss)
+		a.FMovToF(0, x5)
+	}
+	if inline {
+		generic := a.NewLabel()
+		c.typedWriteInline(kind, generic)
+		a.B(done)
+		a.Bind(generic)
+	}
+	c.litUnique(x5, uint64(c.t.LatticeAddr)+uint64(pc))
+	c.link(done)
+	a.AdrJump(x0, miss)
+	c.jmpTo(routine)
 }

@@ -136,8 +136,11 @@ type jitTestConfig struct {
 	// and JITBaselineOnly.
 	baselineFirst, baselineOnly, baselineTier bool
 	// blStress is the runtime's QJS_BLSTRESS (baseline.Template's
-	// Stress).
+	// Stress): 0 for the process's default, -1 for none.
 	blStress int32
+	// blInputs, if set, is given the input of each baseline compile the
+	// runtime asks for, on its goroutine.
+	blInputs func(blInput)
 	// blCheckStamps has each baseline compile checked against one made
 	// without stamps (baseline.Template's CheckStamps).
 	blCheckStamps bool
@@ -1444,6 +1447,11 @@ type jitState struct {
 	// blBgCompiles counts the compiles installed from the background, and
 	// blDues the templates' budget checks.
 	blBgCompiles, blDues int
+	// blZoneGrows counts the buffers the installed compiles grew within
+	// their zones past what they reserved (baseline.Stats' ZoneGrows), and
+	// blOutgrown the compiles whose assembler's buffer outgrew its room
+	// into the Go heap (Outgrown).
+	blZoneGrows, blOutgrown int
 	// regexpHost places the runtime's patterns' native code in the arena,
 	// within the budget (jitRegExpNative); nil until the first pattern.
 	regexpHost *regexp.NativeHost

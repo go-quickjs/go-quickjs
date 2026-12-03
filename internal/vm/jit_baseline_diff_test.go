@@ -4,8 +4,14 @@ package vm
 
 import (
 	"fmt"
+	"os"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
 )
 
 // blDiffOperands are the operands every function of the differential is
@@ -150,11 +156,24 @@ var lines = [];
 // blDiffCompare runs src in a runtime with the interpreter alone and in
 // one with baseline code alone made by switch, and reports the first lines
 // that differ.
-func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), stress int32, operands []string) {
+func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), stress int32, operands []string) map[int]bool {
 	t.Helper()
+	var mu sync.Mutex
+	seen := map[int]bool{}
 	setTestSwitch(t, func(c *testConfig) {
 		sw(c)
 		c.jit.blStress = stress
+		c.jit.blInputs = func(in blInput) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, w := range in.t.Code {
+				op := int(w.Op())
+				if in.t.Typed {
+					op |= 0x100
+				}
+				seen[op] = true
+			}
+		}
 	})
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
@@ -191,6 +210,7 @@ func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), s
 		t.Errorf("%s: no baseline code made", what)
 	}
 	t.Logf("%s: %d baseline compiles, %d of typed code", what, r.jit.blCompiles, r.jit.blTyped)
+	return seen
 }
 
 // TestBaselineDifferential runs every value and branch template of the
@@ -201,6 +221,8 @@ func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), s
 // blDiffOperands; with every owned instruction a miss (the stress mode's
 // 1) and every third, and while the collector marks. The answers must be
 // the interpreter's exactly. Typed code: TestBaselineTypedDifferential.
+// It logs the templated operations its compiles made and those they did
+// not.
 func TestBaselineDifferential(t *testing.T) {
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
@@ -217,6 +239,7 @@ func TestBaselineDifferential(t *testing.T) {
 	}
 	want := v.String().Go()
 	ref.Close()
+	seen := map[int]bool{}
 	for _, mode := range []string{"first", "budget"} {
 		for _, stress := range []int32{0, 1, 3} {
 			for _, marking := range []bool{false, true} {
@@ -232,10 +255,42 @@ func TestBaselineDifferential(t *testing.T) {
 						c.jit.baselineTier, c.jit.baselineOnly, c.jit.baselineFirst = true, true, mode == "first"
 						c.jit.blBatch = -1
 					}
-					blDiffCompare(t, src, want, what, sw, stress, blDiffOperands)
+					for op := range blDiffCompare(t, src, want, what, sw, stress, blDiffOperands) {
+						seen[op] = true
+					}
 				})
 			}
 		}
+	}
+	blDiffCoverage(t, seen, false)
+}
+
+// blDiffCoverage logs the templated operations of typed or untyped code
+// the compiles made, and those they did not.
+func blDiffCoverage(t *testing.T, seen map[int]bool, typed bool) {
+	var made, not []string
+	for o := 0; o < int(bytecode.ROpCount); o++ {
+		op := bytecode.ROp(o)
+		if !baseline.Templated(op, typed) {
+			continue
+		}
+		name, key := op.String(), int(op)
+		if typed {
+			key |= 0x100
+			if n := bytecode.TypedName(op); n != "" {
+				name = n
+			}
+		}
+		if seen[key] {
+			made = append(made, name)
+		} else {
+			not = append(not, name)
+		}
+	}
+	sort.Strings(not)
+	t.Logf("typed %v: %d templated operations compiled and run, %d not: %s", typed, len(made), len(not), strings.Join(not, " "))
+	if os.Getenv("QUICKJS_BLDIFF_LIST") != "" {
+		t.Logf("compiled: %s", strings.Join(made, " "))
 	}
 }
 
@@ -423,7 +478,8 @@ lines.join('\n')
 // module, its typed code given baseline code alone at the module's link,
 // with every owned instruction a miss (the stress mode's 1) and every
 // third, and while the collector marks. The answers must be the typed
-// interpreter's exactly.
+// interpreter's exactly. It logs the typed templated operations its
+// compiles made and those they did not.
 func TestBaselineTypedDifferential(t *testing.T) {
 	if nativeTypedBaselineTable == 0 || !blArch() {
 		t.Skip("no typed baseline table in this build")
@@ -442,6 +498,7 @@ func TestBaselineTypedDifferential(t *testing.T) {
 		}
 	}
 	ref.Close()
+	seen := map[int]bool{}
 	for _, stress := range []int32{0, 1, 3} {
 		for _, marking := range []bool{false, true} {
 			if marking && stress != 0 {
@@ -455,10 +512,13 @@ func TestBaselineTypedDifferential(t *testing.T) {
 				sw := func(c *testConfig) {
 					c.jit.baselineTier, c.jit.baselineOnly, c.jit.baselineFirst = true, true, false
 				}
-				blDiffCompare(t, blTypedDiffSource, want, what, sw, stress, nil)
+				for op := range blDiffCompare(t, blTypedDiffSource, want, what, sw, stress, nil) {
+					seen[op] = true
+				}
 			})
 		}
 	}
+	blDiffCoverage(t, seen, true)
 }
 
 // asmTypedOf reports, for each function of the module object mod of r by

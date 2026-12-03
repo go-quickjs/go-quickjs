@@ -73,10 +73,7 @@ func (c *Compiler) goCompare(pc int, w bytecode.RInstr, cold bool) {
 	a.Load(R10, RDI, l.CtxTagBase)
 	a.OpImm(Cmp, RAX, 3, false)
 	a.Jcc(CondE, exit)
-	c.later(func() {
-		a.Bind(exit)
-		c.toExit(pc, w)
-	})
+	c.laterK(coldItem{f: ckToExit, l: labs(exit), pc: int32(pc), w: w})
 	target := pc + 1 + int(w.SC())
 	if target < 0 || target >= len(c.t.Code) || !c.leader[target] {
 		// Never the case of verified code: Go's.

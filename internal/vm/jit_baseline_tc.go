@@ -496,7 +496,7 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 		Floats:    t.rc.Floats,
 		WantAt:    blDebugDump != "",
 	}
-	if n := r.jitTest.blStress; n > 0 || blStressDefault > 0 {
+	if n := r.jitTest.blStress; n > 0 || n == 0 && blStressDefault > 0 {
 		if n == 0 {
 			n = blStressDefault
 		}
@@ -504,10 +504,14 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 	}
 	tm.CheckStamps = r.jitTest.blCheckStamps
 	out := blOutGet(len(t.rc.Code))
-	b, ok := blCompile(&blInput{t: tm, cc: tw.closureCode, c: t, serial: s.blSerial}, &out.b)
+	in := blInput{t: tm, cc: tw.closureCode, c: t, serial: s.blSerial}
+	if h := r.jitTest.blInputs; h != nil {
+		h(in)
+	}
+	b, err := blCompile(&in, &out.b, &out.z)
 	defer func() { blOutPut(out) }()
 	s.blSerial++
-	if !ok || !s.blMakeRoom(len(b.code)+4*len(b.pcmap)) {
+	if err != nil || !s.blMakeRoom(len(b.code)+4*len(b.pcmap)) {
 		return false
 	}
 	placed, err := jit.PlaceRaw(s.arena, b.code)
@@ -523,6 +527,10 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 	}
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++
+	s.blZoneGrows += b.st.ZoneGrows
+	if b.st.Outgrown {
+		s.blOutgrown++
+	}
 	s.blTyped++
 	s.blInsns += bl.insns
 	s.blTime += clock() - t0
@@ -545,12 +553,15 @@ func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
 	if !ok {
 		return false
 	}
+	if h := r.jitTest.blInputs; h != nil {
+		h(in)
+	}
 	s := r.jit
 	t1 := clock()
 	out := blOutGet(len(c.rc.Code))
-	b, ok := blCompile(&in, &out.b)
+	b, err := blCompile(&in, &out.b, &out.z)
 	defer func() { blOutPut(out) }()
-	if !ok {
+	if err != nil {
 		return false
 	}
 	if !s.blMakeRoom(len(b.code) + 4*len(b.pcmap)) {
@@ -652,7 +663,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 			t.CountsAddr, t.Counts = uintptr(unsafe.Pointer(&cc.jitRegCounts[0])), n
 		}
 	}
-	if n := r.jitTest.blStress; n > 0 || blStressDefault > 0 {
+	if n := r.jitTest.blStress; n > 0 || n == 0 && blStressDefault > 0 {
 		if n == 0 {
 			n = blStressDefault
 		}
@@ -742,9 +753,12 @@ func blICKind(e *propCache) int {
 
 // blCompile compiles in's baseline code, the code appended to *out, where
 // it stays until it is placed: the batch's code in one buffer, which its
-// owner reuses, rather than a copy of each compile's. It reads nothing of
-// the runtime's but in and out, and runs on any goroutine.
-func blCompile(in *blInput, out *[]byte) (blBuilt, bool) {
+// owner reuses, rather than a copy of each compile's. out is a slice of
+// oz's, which it grows within, or, where oz is nil, a buffer of a fixed
+// size, too small for the code where blCompile answers baseline's
+// ErrNoRoom. It reads nothing of the runtime's but in and out, and runs on
+// any goroutine.
+func blCompile(in *blInput, out *[]byte, oz *zone.Zone) (blBuilt, error) {
 	// The process's compilers, each reusing its memory from one compile to
 	// the next whichever runtime asks: a runtime made for each request
 	// compiles its templates anew, and a compiler of its own grew its
@@ -770,9 +784,9 @@ func blCompile(in *blInput, out *[]byte) (blBuilt, bool) {
 	t := &in.t
 	// The code made in the batch's buffer (CompileInto), where it is
 	// placed from.
-	code, offs, st, err := blc.CompileInto(blLayout, t, out)
+	code, offs, st, err := blc.CompileInto(blLayout, t, out, oz)
 	if err != nil {
-		return blBuilt{}, false
+		return blBuilt{}, err
 	}
 	if d := blDebugDump; d != "" {
 		// A debugging run's dump of each compile's code and pc map.
@@ -799,7 +813,7 @@ func blCompile(in *blInput, out *[]byte) (blBuilt, bool) {
 		}
 		blRepeatMu.Unlock()
 	}
-	return blBuilt{cc: in.cc, c: in.c, code: code, pcmap: pcmap, st: st}, true
+	return blBuilt{cc: in.cc, c: in.c, code: code, pcmap: pcmap, st: st}, nil
 }
 
 // blOut is a batch buffer (blCompile's out), its memory a zone's,
@@ -939,6 +953,10 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 	s.blInstalled(cc)
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++
+	s.blZoneGrows += b.st.ZoneGrows
+	if b.st.Outgrown {
+		s.blOutgrown++
+	}
 	s.blInsns += n
 	s.blStencilInsns += b.st.Owned
 }
@@ -1031,6 +1049,9 @@ func (r *Runtime) jitBLCompileBatch() {
 		if !ok {
 			continue
 		}
+		if h := r.jitTest.blInputs; h != nil {
+			h(in)
+		}
 		ins = append(ins, in)
 	}
 	clear(queue)
@@ -1106,12 +1127,13 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 	}
 	rsv, err := arena.ReserveApart(room)
 	var buf *[]byte
+	var bz *zone.Zone
 	if err == nil {
 		bt.rsv = rsv
 		buf = &rsv.B
 	} else {
 		bt.out = blOutGet(n)
-		buf = &bt.out.b
+		buf, bz = &bt.out.b, &bt.out.z
 	}
 	for i := range ins {
 		if stop != nil && stop() {
@@ -1120,10 +1142,17 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 		}
 		if bt.rsv != nil && !bt.rsv.Start() {
 			bt.spill()
-			buf = &bt.out.b
+			buf, bz = &bt.out.b, &bt.out.z
 		}
-		b, ok := blCompile(&ins[i], buf)
-		if !ok {
+		b, err := blCompile(&ins[i], buf, bz)
+		if err == baseline.ErrNoRoom {
+			// Past the reservation's room: the batch copied out of it, and
+			// the function compiled again into the batch buffer.
+			bt.spill()
+			buf, bz = &bt.out.b, &bt.out.z
+			b, err = blCompile(&ins[i], buf, bz)
+		}
+		if err != nil {
 			continue
 		}
 		bt.built = append(bt.built, b)
@@ -1161,7 +1190,7 @@ func (bt *blBatch) spill() {
 	bt.out = blOutGet(n/160 + 1)
 	for i, code := range bt.codes {
 		at := len(bt.out.b)
-		bt.out.b = append(bt.out.b, code...)
+		bt.out.b = append(zone.Grow(&bt.out.z, bt.out.b, len(code)), code...)
 		bt.codes[i] = bt.out.b[at:len(bt.out.b):len(bt.out.b)]
 		bt.built[i].code = bt.codes[i]
 	}

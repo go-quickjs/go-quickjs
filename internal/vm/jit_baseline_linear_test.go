@@ -57,10 +57,10 @@ func blLinearCompile(t *testing.T, src, name string) (blBuilt, int, time.Duratio
 	}
 	out := blOutGet(len(cl.reg.rc.Code))
 	start := time.Now()
-	b, ok := blCompile(&in, &out.b)
+	b, err := blCompile(&in, &out.b, &out.z)
 	took := time.Since(start)
-	if !ok {
-		t.Fatalf("%s: not compiled", name)
+	if err != nil {
+		t.Fatalf("%s: not compiled: %v", name, err)
 	}
 	b.code = append([]byte(nil), b.code...)
 	blOutPut(out)
