@@ -136,13 +136,23 @@ func (r *Runtime) regBackEdgeJIT(st *regState, target int) int {
 			work := jitRegEdgeWork(cc)
 			r.jitBLSpend(st.f.cl, st.c, work)
 			if life := r.jitRegLifeIfAny(st.f.cl); life != nil && life.blCapEdges > work {
-				// A check the baseline's budget armed alone: the back
-				// edges armed again as the optimizing tier arms them now
-				// (jitRegArmEdges), from its own state, which this check
-				// leaves as it was. What it had armed when the cap was
-				// made may be stale by now: a count of no end for code
-				// since invalidated had left the frame's loop checking
-				// never again, and never entering code for the loop.
+				// A check the baseline's budget armed alone: the work its
+				// back edges counted spent of what the optimizing tier
+				// armed them from (jitRegArmEdges) as its own check spends
+				// it (jitRegHot), and the back edges armed again as that
+				// tier arms them now, from its state. What it had armed
+				// when the cap was made may be stale by now: a count of no
+				// end for code since invalidated had left the frame's loop
+				// checking never again, and never entering code for the
+				// loop. Unspent, the work was lost to it, its check as
+				// much work late as the baseline's had counted.
+				switch e := st.f.cl.closureCode.jitReg; {
+				case e != nil && !e.invalid:
+				case life.requested && !life.invalid:
+					life.osrBudget = max(life.osrBudget-work, 1)
+				case (life.warming || life.invalid) && life.tierBudget > 0:
+					life.tierBudget = max(life.tierBudget-work, 1)
+				}
 				r.jitRegArmEdges(st.f.cl, st.c)
 				return target
 			}
@@ -625,8 +635,22 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 			return nil
 		}
 		r.jitBLSpend(cl, c, runs*int64(max(len(c.rc.Code), 1)))
-		if life := r.jitRegLifeIfAny(cl); life != nil && life.blCapRuns > runs {
-			// A check the baseline's budget armed alone.
+		if life := r.jitRegLifeIfAny(cl); life != nil && life.blCapRuns > runs && !life.requested {
+			// A check the baseline's budget armed alone. The runs it
+			// counted are the optimizing tier's too, spent of the budget
+			// its calls were armed from (jitRegArm) as its own check
+			// spends them (jitRegWarmUp). Unspent, they were lost to it:
+			// its check, armed with what it had left, spent that much
+			// less, and its compile came as many runs late as the
+			// baseline's check had counted. Not a call that a back edge's
+			// check asked the function's code at (requested), which comes
+			// to Go whatever the count has left: taken for the baseline's,
+			// the request waited, the frame's loop raised its urgency and
+			// was compiled for first, and the function's code at the call
+			// after -- two compiles for one.
+			if life.warming || life.invalid {
+				life.tierBudget = max(life.tierBudget-runs*int64(max(len(c.rc.Code), 1)), 1)
+			}
 			r.jitBLRearm(cl, c, life, life.blCapRuns-runs, 0)
 			return nil
 		}

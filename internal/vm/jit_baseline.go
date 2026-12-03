@@ -975,12 +975,13 @@ func (r *Runtime) jitBLStats() (compiles, insns, stencils, bytes int, took time.
 // one the baseline tier's budget armed alone (jitEntry's blCapRuns and
 // blCapEdges): its calls' with runs and its back edges' with edges, where
 // not 0, what the optimizing tier has left of its own arming, no more than
-// the baseline's budget has left. The check leaves the optimizing tier's
-// state as it was: its feedback's warm-up and its budget are its own
-// arming's, not ended early by the baseline's. V8-like: V8 counts one
-// interrupt budget, which Sparkplug's and TurboFan's thresholds each
-// read; here each tier arms the one count of checks, and a check the
-// other's arming made changes nothing of its own.
+// the baseline's budget has left. The check ends nothing of the
+// optimizing tier's: its feedback's warm-up and its budget are its own
+// arming's, of which its caller has spent the work the check counted, no
+// more. V8-like: V8 counts one interrupt budget, which Sparkplug's and
+// TurboFan's thresholds each read; here each tier arms the one count of
+// checks, and a check the other's arming made spends of its own only
+// what it counted.
 func (r *Runtime) jitBLRearm(cl *closure, c *regCode, life *jitEntry, runs, edges int64) {
 	cc := cl.closureCode
 	b := r.jitBLLeft(cl, c)
@@ -998,6 +999,10 @@ func (r *Runtime) jitBLRearm(cl *closure, c *regCode, life *jitEntry, runs, edge
 			}
 		}
 		cc.jitRegTick, cc.jitRegTickSet = left, left
+		// Its calls go on in their tiers until the runs are counted, as
+		// jitRegArm has them: the call that ended the budget had sent
+		// every call after it to Go, each a check of one run.
+		cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
 	}
 	if edges > 0 {
 		left := edges

@@ -206,11 +206,13 @@ func TestBaselineEpochsAfterCalls(t *testing.T) {
 // TestBaselineTierLeavesOptimizingChecks runs a function as many times in
 // a runtime whose baseline tier counts its budget beside the optimizing
 // tier's as in one with the optimizing tier alone, short of the optimizing
-// tier's warm-up: the optimizing tier's budget is as unspent in both. A
-// check the baseline's budget armed alone (jitBLRearm) had ended the
-// optimizing tier's warm-up early, its budget spent from there, and a
-// function a bundle runs a few hundred times was compiled with the tier and
-// not without it.
+// tier's warm-up: the optimizing tier's budget is as unspent in both --
+// what its last check left, less the runs counted since. A check the
+// baseline's budget armed alone (jitBLRearm) had ended the optimizing
+// tier's warm-up early, its budget spent from there, and a function a
+// bundle runs a few hundred times was compiled with the tier and not
+// without it; and, until it spent what it counted of the optimizing
+// tier's budget, had left the budget that much less spent.
 func TestBaselineTierLeavesOptimizingChecks(t *testing.T) {
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
@@ -233,7 +235,9 @@ func TestBaselineTierLeavesOptimizingChecks(t *testing.T) {
 		}
 		cl := jitGlobalClosure(r, "f")
 		life := r.jitRegLifeOf(cl)
-		return life.tierBudget, jitRegInvoked(cl, life), int64(len(cl.reg.rc.Code)), cl.closureCode.jitBL != nil
+		n := int64(len(cl.reg.rc.Code))
+		left := life.tierBudget - jitRegTicked(cl.closureCode)*n
+		return left, jitRegInvoked(cl, life), n, cl.closureCode.jitBL != nil
 	}
 	var alone, both, invAlone, invBoth, n int64
 	var bl bool
