@@ -30,13 +30,16 @@ globalThis.__v8benchNow = function () { return os.now(); };
 `,
 	// node, where a file is a module of its own: a script loaded into the
 	// global context declares its names there, as load does elsewhere.
+	// print keeps console.log as it was, which a suite may replace (the
+	// Web Tooling Benchmark's quiet console).
 	"node": `var __dir = %q;
 var __fs = require("fs"), __vm = require("vm");
 var __v8benchPerformance = require("perf_hooks").performance;
 globalThis.__v8benchNow = function () { return __v8benchPerformance.now(); };
 globalThis.load = function (f) { __vm.runInThisContext(__fs.readFileSync(__dir + "/" + f, "utf8"), { filename: f }); };
 globalThis.read = function (f) { return __fs.readFileSync(__dir + "/" + f, "utf8"); };
-globalThis.print = function (s) { console.log(s); };
+var __v8benchLog = console.log.bind(console);
+globalThis.print = function (s) { __v8benchLog(s); };
 `,
 }
 
@@ -77,6 +80,29 @@ for (var s of BenchmarkSuite.suites) {
 		b.TearDown();
 	}
 	print(pad(s.name, 13) + " " + pad((__v8benchNow() - t0).toFixed(1), 9, true) + " ms");
+}
+})();
+`
+
+// webtoolingDriver is the fixed mode of the Web Tooling Benchmark in
+// JavaScript: cli.js with its suite kept rather than run
+// (webtoolingFixed), evaluated in the global scope, then each benchmark's
+// function n times, those a comma-separated list names, or all.
+const webtoolingDriver = `%s
+%s
+(function () {
+var src = read("cli.js");
+var run = %s;
+if (src.split(run).length !== 2) throw new Error("cli.js: not one line that runs the suite");
+(0, eval)(src.replace(run, "\nglobalThis.__webtoolingSuite = suite;\n"));
+var only = %q;
+function pad(s, n, left) { s = String(s); while (s.length < n) s = left ? " " + s : s + " "; return s; }
+for (var i = 0; i < __webtoolingSuite.length; i++) {
+	var b = __webtoolingSuite[i];
+	if (only && ("," + only + ",").indexOf("," + b.name + ",") < 0) continue;
+	var t0 = __v8benchNow();
+	for (var k = 0; k < %d; k++) b.fn();
+	print(pad(b.name, 13) + " " + pad((__v8benchNow() - t0).toFixed(1), 9, true) + " ms");
 }
 })();
 `
@@ -216,6 +242,22 @@ func suiteDriver(s *suite, prelude, dir string, fetch bool, mode, only string, n
 		driver = ssrExternal(s, prelude, only, n)
 	case s.ssr:
 		fail(fmt.Errorf("ssr has no scores: run it in the fixed mode"))
+	case s.webtooling:
+		b, err := os.ReadFile(filepath.Join(dir, "cli.js"))
+		if err != nil {
+			fail(fmt.Errorf("%w (run with -fetch to build the suite)", err))
+		}
+		if err := checkPin(s, "cli.js", b); err != nil {
+			fail(err)
+		}
+		if mode == "score" {
+			driver = prelude + `load("cli.js");` + "\n"
+			break
+		}
+		if mode != "fixed" {
+			fail(fmt.Errorf("mode %q is not one an external engine runs", mode))
+		}
+		driver = fmt.Sprintf(webtoolingDriver, prelude, webtoolingQuiet, strconv.Quote(webtoolingRun), only, n)
 	case mode == "score":
 		driver = prelude + `load("run.js");` + "\n"
 	case mode == "fixed":

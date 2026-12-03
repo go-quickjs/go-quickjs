@@ -1,0 +1,195 @@
+package v8bench
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	quickjs "github.com/go-quickjs/go-quickjs"
+)
+
+// The fixed mode keeps cli.js's suite rather than run it: the one line
+// that runs it is replaced, and a cli.js with none, or more than one,
+// fails.
+func TestWebtoolingFixed(t *testing.T) {
+	got, err := webtoolingFixed("const suite = f();\nsuite.run();\n// suite.run();\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "const suite = f();\nglobalThis.__webtoolingSuite = suite;\n// suite.run();\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, src := range []string{"suite.run();", "x\nsuite.run();\ny\nsuite.run();\n"} {
+		if _, err := webtoolingFixed(src); err == nil {
+			t.Errorf("%q: no error", src)
+		}
+	}
+}
+
+// cli.js is read only if it has the pinned SHA-256, as a fetched file of
+// the other suites is.
+func TestWebtoolingPin(t *testing.T) {
+	s := suiteNamed("webtooling")
+	if p := s.pins["cli.js"]; p.sha256 != webtooling.sum {
+		t.Fatalf("cli.js's pin %q, want %q", p.sha256, webtooling.sum)
+	}
+	err := checkPin(s, "cli.js", []byte("not the bundle"))
+	if err == nil || !strings.Contains(err.Error(), "want "+webtooling.sum) {
+		t.Fatalf("other bytes: %v", err)
+	}
+	for key, a := range webtooling.archives {
+		if len(a.sha256) != 64 || !strings.Contains(a.url, webtooling.node) {
+			t.Errorf("%s: Node's archive %q, SHA-256 %q", key, a.url, a.sha256)
+		}
+	}
+}
+
+// unpack extracts zip and gzipped tar archives without their top
+// directory, and writes nothing out of it.
+func TestWebtoolingUnpack(t *testing.T) {
+	var zb bytes.Buffer
+	zw := zip.NewWriter(&zb)
+	for name, body := range map[string]string{"top/a.txt": "a", "top/d/b.txt": "b"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte(body))
+	}
+	zw.Close()
+	var tb bytes.Buffer
+	gz := gzip.NewWriter(&tb)
+	tw := tar.NewWriter(gz)
+	for name, body := range map[string]string{"top/a.txt": "a", "top/d/b.txt": "b"} {
+		tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+		tw.Write([]byte(body))
+	}
+	tw.Close()
+	gz.Close()
+	archives := map[string][]byte{"x.tar.gz": tb.Bytes()}
+	if runtime.GOOS != "linux" {
+		// Linux's tar, GNU's, reads no zip archive; Node's for Linux are
+		// gzipped tar archives.
+		archives["x.zip"] = zb.Bytes()
+	}
+	for name, b := range archives {
+		dir := filepath.Join(t.TempDir(), "out")
+		if err := unpack(b, name, dir); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for f, want := range map[string]string{"a.txt": "a", "d/b.txt": "b"} {
+			got, err := os.ReadFile(filepath.Join(dir, f))
+			if err != nil || string(got) != want {
+				t.Errorf("%s: %s is %q (%v), want %q", name, f, got, err, want)
+			}
+		}
+	}
+	var eb bytes.Buffer
+	gz = gzip.NewWriter(&eb)
+	tw = tar.NewWriter(gz)
+	tw.WriteHeader(&tar.Header{Name: "top/../../escape.txt", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg})
+	tw.Write([]byte("x"))
+	tw.Close()
+	gz.Close()
+	root := t.TempDir()
+	unpack(eb.Bytes(), "e.tar.gz", filepath.Join(root, "a", "out"))
+	for _, p := range []string{filepath.Join(root, "escape.txt"), filepath.Join(root, "a", "escape.txt")} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("a path out of the archive's directory unpacked to %s", p)
+		}
+	}
+}
+
+// The suite runs to its end, every benchmark once, without and with the
+// JIT, in a directory internal/cmd/v8bench/webtooling built cli.js into.
+func TestWebtoolingRuns(t *testing.T) {
+	dir := os.Getenv("V8BENCH_WEBTOOLING_DIR")
+	if dir == "" {
+		t.Skip("set V8BENCH_WEBTOOLING_DIR to a directory internal/cmd/v8bench/webtooling built cli.js into")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "cli.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPin(suiteNamed("webtooling"), "cli.js", b); err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := webtoolingFixed(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
+		rt := quickjs.New(opts...)
+		if _, err := rt.Eval(`globalThis.print = function () {}; globalThis.now = () => Date.now();` + webtoolingQuiet); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.EvalFile("cli.js", fixed); err != nil {
+			t.Fatalf("cli.js: %v", err)
+		}
+		names, err := rt.Eval(webtoolingNames)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := strings.Split(names.String(), ",")
+		if len(list) != 18 {
+			t.Errorf("%d benchmarks, want 18: %v", len(list), list)
+		}
+		for _, name := range list {
+			if _, err := rt.Eval(webtoolingScript(name, 1, true)); err != nil {
+				t.Errorf("%s (options %d): %v", name, len(opts), err)
+			}
+		}
+		rt.Close()
+	}
+}
+
+// -want fails a run whose tool answered otherwise than the reference did:
+// every run's result hash is checked against the reference's first, and a
+// tool the reference has no line for fails as well.
+func TestWebtoolingCheckHashes(t *testing.T) {
+	t.Parallel()
+	want := webtoolingParseHashes("acorn 1a2b/10 1a2b/10\nbabel 9f9f/400\n")
+	if err := webtoolingCheckHashes("acorn", []string{"1a2b/10", "1a2b/10", "1a2b/10"}, want); err != nil {
+		t.Errorf("the same results: %v", err)
+	}
+	err := webtoolingCheckHashes("babel", []string{"9f9f/400", "9f9e/400"}, want)
+	if err == nil || !strings.Contains(err.Error(), "run 2's result hash 9f9e/400, the reference's 9f9f/400") {
+		t.Errorf("a different result: %v", err)
+	}
+	if err := webtoolingCheckHashes("prepack", []string{"1/1"}, want); err == nil {
+		t.Error("a tool with no reference: no error")
+	}
+	if err := webtoolingCheckHashes("prepack", []string{"1/1"}, nil); err != nil {
+		t.Errorf("no reference: %v", err)
+	}
+}
+
+// The result hash tells answers apart by their values and their shape,
+// cycles included, and gives the same answer the same hash.
+func TestWebtoolingResultHash(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval(webtoolingHashJS); err != nil {
+		t.Fatal(err)
+	}
+	v, err := rt.Eval(`(() => {
+		const a = {x: 1, y: [1, "2", null]}, b = {x: 1, y: [1, "2", null]}, c = {x: 1, y: [1, 2, null]};
+		const d = {k: 1}; d.self = d;
+		const e = {k: 1}; e.self = e;
+		return [__wtHash(a) === __wtHash(b), __wtHash(a) !== __wtHash(c), __wtHash(d) === __wtHash(e),
+			__wtHash({p: 1, q: 2}) !== __wtHash({q: 2, p: 1}), __wtHash(undefined) !== __wtHash(null)].join()
+	})()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String(); got != "true,true,true,true,true" {
+		t.Errorf("hashes: %s", got)
+	}
+}

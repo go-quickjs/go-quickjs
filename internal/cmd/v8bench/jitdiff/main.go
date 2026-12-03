@@ -1,6 +1,6 @@
 // Command jitdiff compares what the JIT did at two builds, by counts, not
 // time: it runs every benchmark of the suites -- the V8 suite, Octane, Are
-// We Fast Yet, the micro-benchmarks and ssr -- in a process of its own,
+// We Fast Yet, the micro-benchmarks, ssr and Web Tooling -- in a process of its own,
 // with -jit -jitreport -jittier, on a v8bench binary of each build, and
 // prints the differences AGENTS.md says a JIT change accounts for:
 //
@@ -30,9 +30,10 @@
 // table again from runs kept in -out, and -resume runs only what is not
 // there yet.
 //
-// -suites picks the suites (v8,octane,awfy,micro,ssr by default), -only
-// benchmarks by name. The suites' directories are -v8, -octane, -awfy and
-// -ssr; the micro-benchmarks' names are read from -micro, the
+// -suites picks the suites (v8,octane,awfy,micro,ssr,webtooling by default), -only
+// benchmarks by name. The suites' directories are -v8, -octane, -awfy,
+// -ssr and -webtooling; a build whose v8bench has no Web Tooling fails
+// its runs, which are listed as failures. The micro-benchmarks' names are read from -micro, the
 // internal/v8bench/micro.go of a checkout (the tip's where -tip is a
 // revision), and a test the other build does not have is said to be absent.
 //
@@ -69,13 +70,14 @@ var (
 	baseFlag   = flag.String("base", "", "the base: a v8bench binary built with -tags quickjs_jit, or a revision to build")
 	tipFlag    = flag.String("tip", "", "the change: a v8bench binary or a revision")
 	outFlag    = flag.String("out", "", "the directory the runs, the builds and flags.md go to")
-	suitesFlag = flag.String("suites", "v8,octane,awfy,micro,ssr", "the suites to run")
+	suitesFlag = flag.String("suites", "v8,octane,awfy,micro,ssr,webtooling", "the suites to run")
 	onlyFlag   = flag.String("only", "", "comma-separated benchmarks (micro-benchmarks' names) to run alone, all by default")
 	repeatFlag = flag.String("repeat", "Crypto,Typescript,micro", "benchmarks (or whole suites) run twice on each build, to tell noise from the change")
 	v8Flag     = flag.String("v8", "/tmp/v8-v7", "the V8 suite's directory")
 	octFlag    = flag.String("octane", "/tmp/octane", "Octane's directory")
 	awfyFlag   = flag.String("awfy", "/tmp/awfy", "Are We Fast Yet's directory")
 	ssrFlag    = flag.String("ssr", "/tmp/ssr", "ssr's directory")
+	wtFlag     = flag.String("webtooling", "/tmp/webtooling", "Web Tooling's directory, with the cli.js internal/cmd/v8bench/webtooling builds")
 	microFlag  = flag.String("micro", "internal/v8bench/micro.go", "the micro.go the micro-benchmarks' names are read from")
 	heldFlag   = flag.Bool("held", true, "run with -jitheld")
 	diffFlag   = flag.Bool("diff", false, "make the table from the runs in -out, running nothing")
@@ -142,6 +144,8 @@ var suiteBenchmarks = map[string][]string{
 	"octane": {"Richards", "DeltaBlue", "Crypto", "RayTrace", "EarleyBoyer", "RegExp", "Splay", "NavierStokes", "PdfJS", "Mandreel", "Gameboy", "CodeLoad", "Box2D", "zlib", "Typescript"},
 	"awfy":   {"DeltaBlue", "Richards", "Json", "CD", "Havlak", "Bounce", "List", "Mandelbrot", "NBody", "Permute", "Queens", "Sieve", "Storage", "Towers"},
 	"ssr":    {"FirstRender", "Render"},
+	"webtooling": {"acorn", "babel", "babel-minify", "babylon", "buble", "chai", "coffeescript", "espree", "esprima",
+		"jshint", "lebab", "postcss", "prepack", "prettier", "source-map", "terser", "typescript", "uglify-js"},
 }
 
 func benchmarks() []bench {
@@ -270,6 +274,8 @@ func run(label, bin string, b bench, i int) {
 			args = append(args, "-bench", "awfy", "-dir", *awfyFlag)
 		case "ssr":
 			args = append(args, "-bench", "ssr", "-dir", *ssrFlag)
+		case "webtooling":
+			args = append(args, "-bench", "webtooling", "-dir", *wtFlag)
 		}
 		args = append(args, "-suite", suite)
 		args = append(args, strings.Fields(*extraFlag)...)

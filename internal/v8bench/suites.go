@@ -27,6 +27,9 @@ import (
 //     builds, the page this repository's own.
 //   - fresh is code run again and new code run on a kept runtime (fresh.go):
 //     ssr's files, as a bundle and a request's script.
+//   - webtooling is V8's Web Tooling Benchmark (webtooling.go): the tools a
+//     web developer's build runs, Babel, Prettier, TypeScript and more, each
+//     once over inputs of its own -- warm code, seldom hot.
 type suite struct {
 	name string
 	// url is where the files are fetched from.
@@ -46,6 +49,9 @@ type suite struct {
 	ssr bool
 	// fresh marks the suite of code run on a kept runtime (fresh.go).
 	fresh bool
+	// webtooling marks the Web Tooling Benchmark (webtooling.go), whose
+	// cli.js -fetch builds.
+	webtooling bool
 }
 
 // A pin is where a file is fetched from, and its SHA-256, in hex.
@@ -111,7 +117,7 @@ func checkPin(s *suite, file string, b []byte) error {
 func suiteNamed(name string) *suite {
 	s, ok := suites[name]
 	if !ok {
-		fail(fmt.Errorf("unknown suite %q: v8, octane, awfy, ssr or fresh", name))
+		fail(fmt.Errorf("unknown suite %q: v8, octane, awfy, ssr, fresh or webtooling", name))
 	}
 	return s
 }

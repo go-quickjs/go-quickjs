@@ -105,7 +105,7 @@ type Reporter interface {
 // what it prints.
 func Main(name string, e Engine) {
 	dir := flag.String("dir", "", "the directory the suite is in")
-	which := flag.String("bench", "v8", "the suite: v8, octane, awfy, ssr or fresh")
+	which := flag.String("bench", "v8", "the suite: v8, octane, awfy, ssr, fresh or webtooling")
 	fetch := flag.Bool("fetch", false, "download the suite into -dir first")
 	mode := flag.String("mode", "fixed", "score, fixed, compile (the front end alone: parser, compiler and every function's register code) or micro")
 	n := flag.Int("n", 5, "runs of each benchmark (fixed, micro), or compiles of the suite (compile)")
@@ -113,6 +113,8 @@ func Main(name string, e Engine) {
 	cpu := flag.String("cpuprofile", "", "write a CPU profile to this file")
 	mem := flag.String("memprofile", "", "write an allocation profile to this file")
 	flag.BoolVar(&perRun, "perrun", false, "fixed mode: after each benchmark's line, print each of its runs' time, \"NAME runs ms: T1 T2 ...\"")
+	flag.StringVar(&wtHashes, "hashes", "", "fixed mode, -bench webtooling: write each run's result hash, a line a tool, \"NAME H1 H2 ...\", to this file")
+	flag.StringVar(&wtWant, "want", "", "fixed mode, -bench webtooling: fail where a run's result hash differs from this file's (-hashes of a reference run)")
 	flag.Parse()
 	s := suiteNamed(*which)
 	src := map[string]string{}
@@ -183,6 +185,10 @@ func Main(name string, e Engine) {
 		if s.awfy || s.ssr || s.fresh {
 			fail(fmt.Errorf("%s has no scores: run it in the fixed mode", s.name))
 		}
+		if s.webtooling {
+			rt = webtoolingScore(e, src)
+			break
+		}
 		rt = newRuntime(e, src)
 		if err := rt.Run("run.js", src["run.js"]); err != nil {
 			fail(err)
@@ -195,6 +201,8 @@ func Main(name string, e Engine) {
 			rt = runFresh(e, s, src, *n, *only)
 		case s.awfy:
 			rt = runAWFY(e, s, src, *n, *only)
+		case s.webtooling:
+			rt = runWebtooling(e, s, src, *n, *only)
 		default:
 			rt = runFixed(e, s, src, *n, *only)
 		}
@@ -414,8 +422,13 @@ func newRuntime(e Engine, src map[string]string) Runtime {
 	return rt
 }
 
-// download fetches the suite's sources into dir.
+// download fetches the suite's sources into dir. The Web Tooling
+// Benchmark's cli.js is built, by internal/cmd/v8bench/webtooling
+// (BuildWebtooling), not fetched.
 func download(s *suite, dir string) error {
+	if s.webtooling {
+		return fmt.Errorf("webtooling: build cli.js into %s with go run ./internal/cmd/v8bench/webtooling -dir %s", dir, dir)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

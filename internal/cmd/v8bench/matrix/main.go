@@ -11,11 +11,11 @@
 // runner for QuickJS and Node, and the goja module's -- and runs every
 // suite (-suites) on every engine (-engines) that runs it, -runs times,
 // each run a fresh process: the V8 suite's fixed work -n 3 times in a run,
-// Octane's and Are We Fast Yet's once (-n), QuickJS's micro-benchmarks,
-// and the V8 suite's own scores. A figure is the median of the runs; a
-// micro-benchmark's, the fastest. The tables follow, with each go-quickjs
-// column's time over QuickJS's where QuickJS ran, and the micro-benchmarks'
-// largest gaps either way.
+// Octane's, Are We Fast Yet's and the Web Tooling Benchmark's once (-n),
+// QuickJS's micro-benchmarks, and the V8 suite's own scores. A figure is
+// the median of the runs; a micro-benchmark's, the fastest. The tables
+// follow, with each go-quickjs column's time over QuickJS's where QuickJS
+// ran, and the micro-benchmarks' largest gaps either way.
 //
 // Engines it cannot find are left out: QuickJS where -qjs gives none and
 // none is on the PATH, Node where none is. goja runs the V8 suite and its
@@ -76,7 +76,7 @@ type engine struct {
 	suites []string
 }
 
-var allSuites = []string{"v8", "octane", "awfy", "ssr", "micro", "score"}
+var allSuites = []string{"v8", "octane", "awfy", "ssr", "webtooling", "micro", "score"}
 
 func main() {
 	if err := run(); err != nil {
@@ -87,16 +87,17 @@ func main() {
 
 func run() error {
 	engines := flag.String("engines", "gq,gqjit,qjs,node-jitless,node,goja", "the engines, of gq, gqjit, gqjitbg (JIT with background compilation), qjs, node-jitless, node and goja")
-	suites := flag.String("suites", strings.Join(allSuites, ","), "the suites: v8, octane, awfy, ssr, micro, score")
+	suites := flag.String("suites", strings.Join(allSuites, ","), "the suites: v8, octane, awfy, ssr, webtooling, micro, score")
 	gojaSuites := flag.String("goja-suites", "v8,score", "the suites goja runs")
 	runs := flag.Int("runs", 3, "fresh-process runs of each suite on each engine")
 	nV8 := flag.Int("n-v8", 3, "the V8 suite's runs of its fixed work in a run")
-	nLong := flag.Int("n", 1, "Octane's and Are We Fast Yet's runs of their fixed work in a run")
+	nLong := flag.Int("n", 1, "Octane's, Are We Fast Yet's and the Web Tooling Benchmark's runs of their fixed work in a run")
 	nSSR := flag.Int("n-ssr", 5, "the ssr suite's runs of its fixed work in a run: FirstRender's fresh runtimes, Render's runs of its renders")
 	v8Dir := flag.String("v8", filepath.Join(os.TempDir(), "v8-v7"), "the V8 suite's directory")
 	octaneDir := flag.String("octane", filepath.Join(os.TempDir(), "octane"), "Octane's directory")
 	awfyDir := flag.String("awfy", filepath.Join(os.TempDir(), "awfy"), "Are We Fast Yet's directory")
 	ssrDir := flag.String("ssr", filepath.Join(os.TempDir(), "ssr"), "the ssr suite's directory")
+	webtoolingDir := flag.String("webtooling", filepath.Join(os.TempDir(), "webtooling"), "the Web Tooling Benchmark's directory")
 	fetch := flag.Bool("fetch", false, "download the suites that are missing first")
 	qjs := flag.String("qjs", "", "C QuickJS's qjs, by default the PATH's")
 	node := flag.String("node", "", "node, by default the PATH's")
@@ -128,7 +129,7 @@ func run() error {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		return err
 	}
-	dirs := map[string]string{"v8": *v8Dir, "octane": *octaneDir, "awfy": *awfyDir, "ssr": *ssrDir, "score": *v8Dir}
+	dirs := map[string]string{"v8": *v8Dir, "octane": *octaneDir, "awfy": *awfyDir, "ssr": *ssrDir, "webtooling": *webtoolingDir, "score": *v8Dir}
 	exe := func(name string) string {
 		if runtime.GOOS == "windows" {
 			return name + ".exe"
@@ -213,7 +214,7 @@ func run() error {
 		usable = append(usable, e)
 	}
 	if *fetch {
-		for _, s := range []string{"v8", "octane", "awfy", "ssr"} {
+		for _, s := range []string{"v8", "octane", "awfy", "ssr", "webtooling"} {
 			if !slices.Contains(wanted, s) && !(s == "v8" && slices.Contains(wanted, "score")) {
 				continue
 			}
@@ -226,6 +227,11 @@ func run() error {
 			}
 			fmt.Println("fetching", s, "into", dirs[s])
 			cmd := exec.Command(filepath.Join(bin, exe("gq")), args...)
+			if s == "webtooling" {
+				// Built, not fetched, by a command of its own.
+				cmd = exec.Command("go", "run", "./internal/cmd/v8bench/webtooling", "-dir", dirs[s])
+				cmd.Dir = root
+			}
 			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 			if err := cmd.Run(); err != nil {
 				return fmt.Errorf("fetching %s: %w", s, err)
@@ -510,7 +516,7 @@ func render(dir string, microRows int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	run := regexp.MustCompile(`^(.+)-(v8|octane|awfy|ssr|micro|score)-(\d+)\.txt$`)
+	run := regexp.MustCompile(`^(.+)-(v8|octane|awfy|ssr|webtooling|micro|score)-(\d+)\.txt$`)
 	// res[suite][engine] is each run's figures; order the engines' and the
 	// benchmarks' order.
 	res := map[string]map[string][]map[string]float64{}
@@ -574,8 +580,8 @@ func render(dir string, microRows int) (string, error) {
 		return (xs[len(xs)/2-1] + xs[len(xs)/2]) / 2, true
 	}
 	suiteTitles := map[string]string{"v8": "V8 suite, version 7", "octane": "Octane 2.0", "awfy": "Are We Fast Yet",
-		"ssr": "Server rendering, React 18"}
-	for _, s := range []string{"v8", "octane", "awfy", "ssr"} {
+		"ssr": "Server rendering, React 18", "webtooling": "Web Tooling Benchmark"}
+	for _, s := range []string{"v8", "octane", "awfy", "ssr", "webtooling"} {
 		if res[s] == nil {
 			continue
 		}

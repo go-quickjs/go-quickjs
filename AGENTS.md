@@ -795,7 +795,18 @@ first render, what a host making a runtime for each request pays, and
 kept runtime (`internal/v8bench/fresh.go`): a bundle run again as a Program
 and evaluated anew, a request's data as a script of literals over code the
 runtime keeps, and a small script run thousands of times, each new and as
-one Program. The goja and external runners below take `-bench` too; an
+one Program -- and `webtooling`, V8's Web Tooling Benchmark: Babel,
+Prettier, TypeScript, acorn, terser, postcss and twelve more tools, each
+once over inputs of its own, code that is warm and seldom hot, which no
+other suite measures. Its `cli.js`, a webpack bundle no release
+publishes, `go run ./internal/cmd/v8bench/webtooling -dir DIR` builds,
+a command of its own so that v8bench links nothing of the build: the
+v0.5.3 commit's lockfile installed by `npm ci` of the Node its `.nvmrc`
+names (10, downloaded and checked against Node's SHA-256), whose npm
+reads that lockfile as written, the bundle then checked against its
+pinned SHA-256; it needs git, tar and the network. A run of a benchmark is one call of its tool's function; `-mode
+score` runs the suite's own Benchmark.js harness, its runs a second and
+geometric mean. The goja and external runners below take `-bench` too; an
 external engine runs `Render` alone, and `fresh` needs a runtime kept from
 Go. They reach far more of the JIT than the V8 suite does. With
 `-jit`, `-jitreport` prints after each benchmark what the

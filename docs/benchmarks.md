@@ -423,7 +423,13 @@ docs/optimizing.md, "Builds and the machine"), as the previous figures
 were. To reproduce these figures, the suites below and
 the micro-benchmarks, run `go run ./internal/cmd/v8bench/matrix -engines
 gq,gqjit,qjs -qjs /path/to/qjs -v8 /tmp/v8-v7 -octane /tmp/octane -awfy
-/tmp/awfy -ssr /tmp/ssr -fetch`.
+/tmp/awfy -ssr /tmp/ssr -fetch`. The matrix also runs V8's Web Tooling
+Benchmark (`-webtooling /tmp/webtooling`, `-suites webtooling`): the
+tools a web developer's build runs, Babel, Prettier, TypeScript and
+fifteen more, each once over inputs of its own -- warm code, seldom hot --
+whose bundle `internal/cmd/v8bench/webtooling` builds at a pinned commit
+and checks against its SHA-256 (AGENTS.md), as the matrix's `-fetch`
+does.
 
 ### Octane and Are We Fast Yet
 
