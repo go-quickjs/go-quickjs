@@ -97,21 +97,18 @@ func (r *Runtime) newDateObjectAt(proto *Object, t float64) *Object {
 	return o
 }
 
-// parseDate is Date.parse of s. The parser reads code units, and a short
-// ASCII string -- as a date string almost always is -- is widened into the
-// runtime's buffer for it, which the parser does not keep, rather than given
-// a copy of its own that the string would then keep. A string that has its
-// units already is read in them.
+// parseDate widens short ASCII input into stack storage for the parser.
+// Other strings supply their UTF-16 code units directly.
 func (r *Runtime) parseDate(s *String) float64 {
-	if !s.ascii || s.length > 64 || s.units16() != nil {
+	var buf [128]uint16
+	if !s.ascii || s.length > len(buf) || s.units16() != nil {
 		return r.dateEnv().Parse(s.codeUnits())
 	}
-	s.flatten()
-	u := r.dateUnits[:0]
-	for i := 0; i < len(s.s); i++ {
-		u = append(u, uint16(s.s[i]))
+	text := s.Go()
+	u := buf[:len(text)]
+	for i := range u {
+		u[i] = uint16(text[i])
 	}
-	r.dateUnits = u
 	return r.dateEnv().Parse(u)
 }
 
@@ -139,10 +136,12 @@ func (r *Runtime) initDateBuiltins() {
 		case 0:
 			return Obj(rt.newDateObjectAt(rt.proto.date, rt.now())), nil
 		case 1:
-			// A Date is taken at its time value rather than through its string
-			// form, so that `new Date(d)` copies d exactly -- and does not run
-			// whatever toString the object happens to carry.
-			if v := args[0]; v.IsObject() && v.Object().class == ClassDate {
+			v := args[0]
+			if v.IsNumber() {
+				return Obj(rt.newDateObjectAt(rt.proto.date, v.Number())), nil
+			}
+			// Copy a Date's time value without invoking its conversion methods.
+			if v.IsObject() && v.Object().class == ClassDate {
 				t := math.NaN()
 				if d := inlineDate(v.Object()); d != nil {
 					t = d.Value()

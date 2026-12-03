@@ -237,9 +237,9 @@ type Runtime struct {
 	evaluator     Evaluator
 	compileModule func(specifier, source string) (*Module, error)
 
-	// dateUnits is where Date.parse widens a short ASCII string; see
-	// parseDate.
-	dateUnits []uint16
+	// dateRoom is read by nothing: it keeps the offsets of the fields after
+	// it, which the interpreter's hot code and the native handlers read.
+	dateRoom [3]uintptr
 
 	// pendingTail is the call a frame ended in, for run to make in its place.
 	pendingTail tailCall
