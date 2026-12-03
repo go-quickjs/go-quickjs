@@ -792,7 +792,7 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 		return false
 	}
 	if run.e != nil && run.e.life != nil {
-		run.e.life.ssaStats.goCalls++
+		run.e.life.ssaStats.goCall(run.own)
 	}
 	rpc, _ := jit.CallPC(ctx)
 	run.f.pc = uint32(rpc) + 1

@@ -3165,12 +3165,30 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 	}
 }
 
+// goCall counts a call of Go the code made in a run whose own is own
+// (jitRegRun's): a native callee's, own -1, among nestedGoCalls too.
+func (st *jitSSAStats) goCall(own int) {
+	st.goCalls++
+	if own == -1 {
+		st.nestedGoCalls++
+	}
+}
+
 // stretches is how many stretches the code's profit is judged by
-// (jitRegStretchWork): its entries and its calls of Go, but for the entries
-// that went on after a poll (resumed), each the stretch the poll paused,
-// and the calls whose throw native code took at the frame's handler
-// (caught), whose cost is the throw's, which the interpreter pays alike.
-func (st *jitSSAStats) stretches() uint64 { return st.entries - st.resumed + st.goCalls - st.caught }
+// (jitRegStretchWork): its entries and the calls of Go made in the
+// stretches they began, but for the entries that went on after a poll
+// (resumed), each the stretch the poll paused, and the calls whose throw
+// native code took at the frame's handler (caught), whose cost is the
+// throw's, which the interpreter pays alike. The calls of Go the code made
+// as a native callee (nestedGoCalls) are not among them: the work done
+// before them is not the stretches' (work) but calleeWork, by which
+// jitRegCalleeProfit judges them. Counted here against the entries' work
+// alone, they had judged a function run mostly as a native callee slow at
+// whichever of Go's few entries of it came after jitSSAProbe of them:
+// Typescript's IfStatement and VarDecl emit after their second.
+func (st *jitSSAStats) stretches() uint64 {
+	return st.entries - st.resumed + st.goCalls - st.nestedGoCalls - (st.caught - st.nestedCaught)
+}
 
 // jitRegRunWork is the work run's stretch has done natively so far, as
 // its end will count it (jitRegStretchWork): the back edges it has taken,
@@ -3536,7 +3554,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		return false
 	}
 	if run.e != nil && run.e.life != nil && !r.jitRegGoLearned(run.e, c, ctx, rpc) {
-		run.e.life.ssaStats.goCalls++
+		run.e.life.ssaStats.goCall(run.own)
 	}
 	w := regAt(c.code, rpc)
 	op := w.Op()
@@ -4544,8 +4562,11 @@ func (r *Runtime) jitRegCaughtValue(ctx *abi.Context, run *jitRegRun, idx, rpc i
 	}
 	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
 	ctx.GoStatus = abi.GoCaught
-	if run.e.life != nil {
-		run.e.life.ssaStats.caught++
+	if life := run.e.life; life != nil {
+		life.ssaStats.caught++
+		if run.own == -1 {
+			life.ssaStats.nestedCaught++
+		}
 	}
 	return true
 }

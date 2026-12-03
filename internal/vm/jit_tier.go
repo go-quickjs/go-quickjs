@@ -1259,6 +1259,18 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 		life.reopt, life.learning = true, false
 		life.reoptStuck = r.jit.regPendingJobs[e.key] == nil
 		return nil
+	case ne.code == nil && e.inlineDue:
+		// Code that leaves a callee it inlined at every call, due at once
+		// for it (jitRegInlineDue), refused -- host operations alone, its
+		// calls not native now: invalidated (V8-like: V8 deoptimizes such
+		// code at its inlined call's first failure), rather than kept leaving
+		// at every call for the rest of its life. The function warms
+		// again and is compiled on the first compile's path, or refused
+		// for now and asked again a budget later. The code compiled next
+		// does not inline the callee at that call (jitInlineLeft's
+		// notInline).
+		r.jitRegInvalidate(cl, e, "inlined-refused", jitTierSite{cl, -1, -1})
+		return nil
 	case ne.code == nil:
 		// The code it had stays (jitRegCompileFor).
 		life.reopt, life.learning = false, false

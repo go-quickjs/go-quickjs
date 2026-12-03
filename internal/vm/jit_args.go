@@ -361,7 +361,7 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 	}
 	target, this := jitGoArg(ctx, 0), jitGoArg(ctx, 2)
 	if run.e != nil && run.e.life != nil {
-		run.e.life.ssaStats.goCalls++
+		run.e.life.ssaStats.goCall(run.own)
 	}
 	s.goCalls++
 	r.noteRegGoCall(regAt(c.code, rpc), false, target)

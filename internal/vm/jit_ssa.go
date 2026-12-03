@@ -5316,8 +5316,12 @@ type jitSSAStats struct {
 	resumed uint64
 	// goCalls counts the calls native code had Go make (jitGoCall), and
 	// caught those of them whose throw native code took at the frame's
-	// handler (jitRegCaughtValue).
-	goCalls, caught uint64
+	// handler (jitRegCaughtValue); nestedGoCalls and nestedCaught count
+	// those of each the code made as a native callee (jitRegRun's own -1),
+	// which its callers' stretches hold, not one of its own: their work is
+	// calleeWork, and jitRegCalleeProfit judges them.
+	goCalls, caught             uint64
+	nestedGoCalls, nestedCaught uint64
 	// calleeGoCalls counts those it made as a native callee
 	// (jitRegGoCallNested), and calleeWork the work it did natively before
 	// each, as jitRegStretchWork counts a stretch's (jitRegCalleeProfit),
