@@ -10,8 +10,7 @@ import (
 func (g *armGen) keepArgs() {
 	a := g.a
 	done, loop, end := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.cmpMemImm(rCtx, scr(sEnt), 0)
-	a.BCond(EQ, done)
+	g.entJump(EQ, done)
 	a.Load(r9, rCtx, ncRT)
 	a.Load(rC, r9, offRtArgStack+8)
 	a.Store(rCtx, scr(sKa), rC)
@@ -50,8 +49,7 @@ func (g *armGen) keepArgs() {
 func (g *armGen) frameArgs() {
 	a := g.a
 	ent, done, zero, haveP, cleared := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.cmpMemImm(rCtx, scr(sEnt), 0)
-	a.BCond(NE, ent)
+	g.entJump(NE, ent)
 	a.Load(rS, rCtx, scr(sNF))
 	g.cmpMemImm(rS, offFArgs, 0)
 	a.BCond(EQ, done)
@@ -193,6 +191,20 @@ func (g *armGen) addTransition(store ...Label) {
 	g.next()
 }
 
+// entJump is amd64's: a jump to l on sEnt by cond, or, in a fast entry,
+// a jump or nothing.
+func (g *armGen) entJump(cond Cond, l Label) {
+	a := g.a
+	if g.entFast {
+		if cond == EQ {
+			a.B(l)
+		}
+		return
+	}
+	g.cmpMemImm(rCtx, scr(sEnt), 0)
+	a.BCond(cond, l)
+}
+
 // ptrTo stores the pointer in rC at the address in rW, by ptrStore,
 // where the word there differs.
 func (g *armGen) ptrTo() {
@@ -286,6 +298,20 @@ func (g *armGen) call() {
 	a.Load(rD, r9, 8)
 	a.B(leafStore)
 	a.Bind(notLeaf)
+	// Not a leaf, which goes first: a callee entered as it is or with the
+	// cache's this, of no mark, as amd64's: enter's fast entry.
+	fast, kinds := a.NewLabel(), a.NewLabel()
+	a.LoadU8(r9, rC, offEKind)
+	a.CmpImm(r9, int64(regCallThis), false)
+	a.BCond(EQ, fast)
+	a.CmpImm(r9, int64(regCallEnter), false)
+	a.BCond(NE, kinds)
+	a.Bind(fast)
+	jitCall := a.NewLabel()
+	g.entFast = true
+	g.enter(enterCall, jitCall)
+	g.entFast = false
+	a.Bind(kinds)
 	// A callee rhCallW leaves to regCallMiss (regCallOut) that keeps its
 	// arguments, entered as regEnterW enters it (sEnt), and a leaf Go
 	// answers without a frame (regCallLeaf); its kind the cache's
@@ -312,58 +338,59 @@ func (g *armGen) call() {
 	g.cmpMem(r8, rCtx, ncObjBits)
 	a.BCond(NE, g.ex(5))
 	a.Bind(ok)
-	jitCall := a.NewLabel()
 	g.enter(enterCall, jitCall)
 
 	// Another closure of the cached callee's template, as amd64's: the
 	// cache made the new callee's and the call made again.
-	a.Bind(tmpl)
-	a.LoadU8(r8, rC, offEKind)
-	a.AndImm(r8, r8, uint64(^(regCallOut|regCallLeaf)&0xff), false)
-	a.CmpImm(r8, int64(regCallEnter), false)
-	a.BCond(LO, miss)
-	a.CmpImm(r8, int64(regCallObjThis), false)
-	a.BCond(HI, miss)
-	a.LoadU16(rD, r9, offObjFlags)
-	a.TstImm(rD, uint64(objHasData), false)
-	a.BCond(EQ, miss)
-	a.Load(rD, r9, sizeObj+offExtData)
-	g.cmpMem(rD, rCtx, ncFuncT)
-	a.BCond(NE, miss)
-	a.Load(rD, r9, sizeObj+offExtData+8)
-	a.LoadU8(r8, rD, offFDBound)
-	a.Cbnz(r8, miss, false)
-	a.LoadU8(r8, rD, off("funcData.arrow"))
-	a.Cbnz(r8, miss, false)
-	a.Load(r8, rD, off("funcData.extra"))
-	a.Cbnz(r8, miss, true)
-	a.Load(rD, rD, off("funcData.closure"))
-	a.Cbz(rD, miss, true)
-	a.Load(r8, rC, offECl)
-	a.Cbz(r8, miss, true)
-	a.Load(rJ, rD, offClCode)
-	g.cmpMem(rJ, r8, offClCode)
-	a.BCond(NE, miss)
-	a.Load(rJ, rD, off("closure.realm"))
-	g.cmpMem(rJ, r8, off("closure.realm"))
-	a.BCond(NE, miss)
-	a.Load(rJ, rD, offClCode)
-	g.addMem(rJ, rCtx, ncCCBase)
-	a.Load(rJ, rJ, offCCReg)
-	a.Cbz(rJ, miss, true)
-	g.cmpMem(rJ, rC, offERC)
-	a.BCond(NE, miss)
-	a.Store(rCtx, scr(sE), rC)
-	a.Store(rCtx, scr(sV0), rD)
-	a.AddImm(rW, rC, int64(offECallee), true)
-	a.MovRR(rC, r9)
-	g.ptrTo()
-	a.Load(rW, rCtx, scr(sE))
-	a.AddImm(rW, rW, int64(offECl), true)
-	a.Load(rC, rCtx, scr(sV0))
-	g.ptrTo()
-	a.Load(rW, rIP, 0)
-	a.B(start)
+	g.outOfLine(func() {
+		a.Bind(tmpl)
+		a.LoadU8(r8, rC, offEKind)
+		a.AndImm(r8, r8, uint64(^(regCallOut|regCallLeaf)&0xff), false)
+		a.CmpImm(r8, int64(regCallEnter), false)
+		a.BCond(LO, miss)
+		a.CmpImm(r8, int64(regCallObjThis), false)
+		a.BCond(HI, miss)
+		a.LoadU16(rD, r9, offObjFlags)
+		a.TstImm(rD, uint64(objHasData), false)
+		a.BCond(EQ, miss)
+		a.Load(rD, r9, sizeObj+offExtData)
+		g.cmpMem(rD, rCtx, ncFuncT)
+		a.BCond(NE, miss)
+		a.Load(rD, r9, sizeObj+offExtData+8)
+		a.LoadU8(r8, rD, offFDBound)
+		a.Cbnz(r8, miss, false)
+		a.LoadU8(r8, rD, off("funcData.arrow"))
+		a.Cbnz(r8, miss, false)
+		a.Load(r8, rD, off("funcData.extra"))
+		a.Cbnz(r8, miss, true)
+		a.Load(rD, rD, off("funcData.closure"))
+		a.Cbz(rD, miss, true)
+		a.Load(r8, rC, offECl)
+		a.Cbz(r8, miss, true)
+		a.Load(rJ, rD, offClCode)
+		g.cmpMem(rJ, r8, offClCode)
+		a.BCond(NE, miss)
+		a.Load(rJ, rD, off("closure.realm"))
+		g.cmpMem(rJ, r8, off("closure.realm"))
+		a.BCond(NE, miss)
+		a.Load(rJ, rD, offClCode)
+		g.addMem(rJ, rCtx, ncCCBase)
+		a.Load(rJ, rJ, offCCReg)
+		a.Cbz(rJ, miss, true)
+		g.cmpMem(rJ, rC, offERC)
+		a.BCond(NE, miss)
+		a.Store(rCtx, scr(sE), rC)
+		a.Store(rCtx, scr(sV0), rD)
+		a.AddImm(rW, rC, int64(offECallee), true)
+		a.MovRR(rC, r9)
+		g.ptrTo()
+		a.Load(rW, rCtx, scr(sE))
+		a.AddImm(rW, rW, int64(offECl), true)
+		a.Load(rC, rCtx, scr(sV0))
+		g.ptrTo()
+		a.Load(rW, rIP, 0)
+		a.B(start)
+	})
 
 	// A built-in the site cached (regCallNative), as amd64's: push of one
 	// argument is the code's own, any other called with no exit.
@@ -401,6 +428,8 @@ func (g *armGen) call() {
 // callee, and a super()'s regFrameSuper, as amd64's.
 func (g *armGen) enter(mode int, jitCall Label) {
 	a := g.a
+	g.farBarrier = true
+	defer func() { g.farBarrier = false }()
 	noThis, noTop, loop, loopEnd, skip, high := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// A callee whose calls go to the JIT (closureCode's jitEnters), as
 	// amd64's: nativeJITCall's, called with no exit.
@@ -423,8 +452,7 @@ func (g *armGen) enter(mode int, jitCall Label) {
 		a.Store(rCtx, scr(sArgc), rD)
 	}
 	kept := a.NewLabel()
-	g.cmpMemImm(rCtx, scr(sEnt), 0)
-	a.BCond(NE, kept)
+	g.entJump(NE, kept)
 	a.LoadU16(r9, r8, offRCKeep)
 	a.Cmp(rD, r9, true)
 	a.BCond(HI, g.ex(6))
@@ -450,40 +478,68 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	a.BCond(GE, g.ex(9))
 	g.cmpMemImm(r9, offRtInterrupt, 1)
 	a.BCond(LE, g.ex(10))
+	// The Go frame at the depth, in the block at hand or a later one, as
+	// amd64's.
+	other, slot := a.NewLabel(), a.NewLabel()
 	a.Load(r8, r9, offRtFrameBase)
 	a.Op(Sub, rS, rD, r8, true)
 	g.cmpMem(rS, r9, offRtCur+8)
-	a.BCond(HS, g.ex(11))
+	a.BCond(HS, other)
 	a.MovImm(r8, uint64(sizeFrame))
 	a.Mul(rS, rS, r8)
 	g.addMem(rS, r9, offRtCur)
-	// What a frame's last user left set: one test of the five words or'd.
-	a.Load(r8, rS, offFThisRef)
-	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
-		a.Load(r9, rS, off)
-		a.Op(Orr, r8, r8, r9, true)
+	a.Bind(slot)
+	g.outOfLine(func() { g.otherBlock(other, slot) })
+	// A call's frame that keeps no arguments, whose Go frame Go makes from
+	// its record (nativeMake), as amd64's; what a frame that keeps them
+	// alone needs out of line (args).
+	lazy := mode == enterCall || mode == enterThrough || mode == enterApply
+	args := func(at, back Label, f func()) {
+		switch {
+		case !lazy:
+			f()
+		case g.entFast:
+		default:
+			g.entJump(NE, at)
+			a.Bind(back)
+			ool := g.outOfLine
+			if mode == enterCall {
+				ool = g.outOfLineNear
+			}
+			ool(func() {
+				a.Bind(at)
+				f()
+				a.B(back)
+			})
+		}
 	}
-	a.Cbnz(r8, g.ex(12), true)
-	a.Store(rCtx, scr(sNF), rS)
-	// The arguments an entered frame keeps go on the runtime's argument
-	// stack, which must have the room: Go grows it.
-	noKeep := a.NewLabel()
-	g.cmpMemImm(rCtx, scr(sEnt), 0)
-	a.BCond(EQ, noKeep)
-	a.Load(r9, rCtx, ncRT)
-	g.cmpMemImm(r9, offRtArgStack, 0)
-	a.BCond(EQ, g.ex(14))
-	a.Load(rC, r9, offRtArgStack+8)
-	g.addMem(rC, rCtx, scr(sArgc))
-	g.cmpMem(rC, r9, offRtArgStack+16)
-	a.BCond(HI, g.ex(14))
-	a.Bind(noKeep)
-	a.Load(r8, rCtx, ncDepth)
-	g.cmpMem(r8, rCtx, ncCap)
-	a.BCond(GE, g.exitRet)
+	if lazy {
+		a.Store(rCtx, scr(sNF), rS)
+	}
+	args(a.NewLabel(), a.NewLabel(), func() {
+		// What a frame's last user left set: one test of the five words or'd.
+		a.Load(r8, rS, offFThisRef)
+		for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
+			a.Load(r9, rS, off)
+			a.Op(Orr, r8, r8, r9, true)
+		}
+		a.Cbnz(r8, g.ex(12), true)
+		a.Store(rCtx, scr(sNF), rS)
+		// The arguments an entered frame keeps go on the runtime's argument
+		// stack, which must have the room: Go grows it.
+		noKeep := a.NewLabel()
+		g.entJump(EQ, noKeep)
+		a.Load(r9, rCtx, ncRT)
+		g.cmpMemImm(r9, offRtArgStack, 0)
+		a.BCond(EQ, g.ex(14))
+		a.Load(rC, r9, offRtArgStack+8)
+		g.addMem(rC, rCtx, scr(sArgc))
+		g.cmpMem(rC, r9, offRtArgStack+16)
+		a.BCond(HI, g.ex(14))
+		a.Bind(noKeep)
+	})
 
-	// Nothing is written before here; the caller's pc is Go's to write
-	// (nativeFillPCs). The this the cache gives.
+	// Nothing is written before here. The this the cache gives.
 	a.Load(r9, rCtx, scr(sKind))
 	a.CmpImm(r9, int64(regCallThis), false)
 	a.BCond(NE, noThis)
@@ -512,7 +568,7 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	a.BCond(LE, noTop)
 	a.Store(r9, offRtStackHigh, rD)
 	a.Bind(noTop)
-	g.keepArgs()
+	args(a.NewLabel(), a.NewLabel(), g.keepArgs)
 	// Parameters no argument was given for, and the bindings past them:
 	// undefined, from min(argc, params) to params+inits.
 	a.Load(r8, rCtx, scr(sRC))
@@ -556,94 +612,29 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	a.BCond(LE, high)
 	a.Store(r9, offRtFrameHigh, rC)
 	a.Bind(high)
-	// The frame record: its base, pc 0, no open upvalues, a call's kind;
-	// its closure and callee, written where they differ.
-	a.Load(rS, rCtx, scr(sNF))
-	a.Load(rC, rCtx, scr(sBase))
-	a.Store(rS, offFBase, rC)
-	a.Store32(rS, offFPC, ZR)
-	a.Store(rS, offFOpenUp+8, ZR)
-	a.MovImm(rC, uint64(regFrameCall))
-	a.Store8(rS, offFRegKind, rC)
-	g.frameArgs()
-	if mode == enterNew || mode == enterSuper || mode == enterReflect {
-		// A construction's or a super()'s, as amd64's.
-		kind := regFrameConstruct
-		if mode == enterSuper {
-			kind = regFrameSuper
-		}
+	// A call's Go frame, which Go makes: its kind, no open upvalues and no
+	// arguments, which the handlers read; a frame that keeps them, its Go
+	// frame whole (args).
+	written := a.NewLabel()
+	if lazy {
 		a.Load(rS, rCtx, scr(sNF))
-		a.MovImm(rC, uint64(kind))
+		a.Store(rS, offFOpenUp+8, ZR)
+		a.Store(rS, offFArgs+8, ZR)
+		a.MovImm(rC, uint64(regFrameCall))
 		a.Store8(rS, offFRegKind, rC)
-		a.Load(r8, rCtx, ncObjBits)
-		a.Store(rS, offFNewTgt, r8)
-		if mode == enterSuper || mode == enterReflect {
-			a.Load(rC, rCtx, scr(sV1))
-		} else {
-			a.Load(rC, rCtx, scr(sE))
-			a.Load(rC, rC, offECallee)
-		}
-		a.AddImm(rW, rS, int64(offFNewTgt+8), true)
-		g.ptrTo()
-		noRef := a.NewLabel()
-		a.Load(rT, rCtx, scr(sV0))
-		a.Cbz(rT, noRef, true)
-		a.Load(rS, rCtx, scr(sNF))
-		a.Load(rC, rCtx, scr(sV0))
-		a.AddImm(rW, rS, int64(offFThisRef), true)
-		g.ptrStore()
-		a.Load(rS, rCtx, scr(sNF))
-		a.Load(rD, rCtx, scr(sWin))
-		a.Load(r8, rD, 16)
-		a.Store(rS, offFThis, r8)
-		a.Load(rC, rD, 24)
-		a.AddImm(rW, rS, int64(offFThis+8), true)
-		g.ptrTo()
-		a.Bind(noRef)
 	}
-	for _, f := range [][2]int32{{offECl, offFCl}, {offECallee, offFCallee}} {
-		same := a.NewLabel()
-		a.Load(rC, rCtx, scr(sE))
-		a.Load(r8, rC, f[0])
-		a.Load(rS, rCtx, scr(sNF))
-		a.AddImm(rW, rS, int64(f[1]), true)
-		g.cmpMem(r8, rW, 0)
-		a.BCond(EQ, same)
-		a.MovRR(rC, r8)
-		g.ptrStore()
-		a.Bind(same)
+	args(a.NewLabel(), written, func() { g.wholeFrame(mode) })
+	if !lazy {
+		a.Bind(written)
 	}
-	// The caller's state, on the native frame stack.
-	a.Load(r8, rCtx, ncDepth)
-	a.MovImm(r9, uint64(recSize))
-	a.Mul(r8, r8, r9)
-	g.addMem(r8, rCtx, ncFrames)
-	a.MovRR(rS, r8)
-	a.Store(rS, recRetIP, rIP)
-	for _, f := range nativeTopFields {
-		a.Load(rC, rCtx, f[1])
-		a.Store(rS, f[0], rC)
-	}
-	a.Load(rC, rCtx, scr(sSaved))
-	a.Store(rS, recSaved, rC)
-	a.Load(rW, rIP, 0)
-	if mode == enterSuper || mode == enterApply {
-		// super()'s R[A], which its return writes (superRet), and
-		// apply_args's.
-		a.Ubfx(rC, rW, 16, 16)
-	} else {
-		a.Ubfx(rC, rW, 32, 16)
-	}
-	a.ShiftImm(Lsl, rC, rC, 4, true)
-	a.Store(rS, recBOff, rC)
-	g.incMem(rCtx, ncDepth, 1)
-	g.storeImm(rCtx, ncTopOK, 0)
+	g.record(mode, scr(sWin))
 	// The callee's, the top frame's: its window, its closure's caches,
 	// constants, epochs and call sites, its code and frame record.
 	a.Load(rRegs, rCtx, scr(sWin))
 	a.Store(rCtx, ncRegs, rRegs)
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(r8, rC, offECl)
+	a.Store(rCtx, ncCl, r8)
 	a.Load(r8, r8, offClCode)
 	g.addMem(r8, rCtx, ncCCBase)
 	a.Store(rCtx, ncCC, r8)
@@ -1062,7 +1053,7 @@ func (g *armGen) ret(undef bool) {
 	value()
 	valued := a.NewLabel()
 	a.Bind(valued)
-	g.retPop(nil)
+	g.retPop()
 	// The base frame's return: its value in the scratch, retDone set, and
 	// nativeRun returns it, as runReg would.
 	a.Bind(base)
@@ -1075,11 +1066,90 @@ func (g *armGen) ret(undef bool) {
 	g.ctorRet(undef, valued, superRet)
 	a.Bind(superRet)
 	g.superRet(undef)
+	if !undef {
+		// The continuations of an interpreted caller, once, after every
+		// handler.
+		g.outOfLineNear(func() {
+			a.Bind(g.contB)
+			g.cont(false, nil)
+		})
+		g.outOfLine(func() {
+			a.Bind(g.contA)
+			g.cont(true, nil)
+			a.Bind(g.contSuper)
+			g.cont(true, g.superPost)
+		})
+	}
+}
+
+// wholeFrame is amd64's.
+func (g *armGen) wholeFrame(mode int) {
+	a := g.a
+	// The frame record: its base, pc 0, no open upvalues, a call's kind;
+	// its closure and callee, written where they differ.
+	a.Load(rS, rCtx, scr(sNF))
+	a.Load(rC, rCtx, scr(sBase))
+	a.Store(rS, offFBase, rC)
+	a.Store32(rS, offFPC, ZR)
+	a.Store(rS, offFOpenUp+8, ZR)
+	a.MovImm(rC, uint64(regFrameCall))
+	a.Store8(rS, offFRegKind, rC)
+	g.frameArgs()
+	if mode == enterNew || mode == enterSuper || mode == enterReflect {
+		// A construction's or a super()'s, as amd64's.
+		kind := regFrameConstruct
+		if mode == enterSuper {
+			kind = regFrameSuper
+		}
+		a.Load(rS, rCtx, scr(sNF))
+		a.MovImm(rC, uint64(kind))
+		a.Store8(rS, offFRegKind, rC)
+		a.Load(r8, rCtx, ncObjBits)
+		a.Store(rS, offFNewTgt, r8)
+		if mode == enterSuper || mode == enterReflect {
+			a.Load(rC, rCtx, scr(sV1))
+		} else {
+			a.Load(rC, rCtx, scr(sE))
+			a.Load(rC, rC, offECallee)
+		}
+		a.AddImm(rW, rS, int64(offFNewTgt+8), true)
+		g.ptrTo()
+		noRef := a.NewLabel()
+		a.Load(rT, rCtx, scr(sV0))
+		a.Cbz(rT, noRef, true)
+		a.Load(rS, rCtx, scr(sNF))
+		a.Load(rC, rCtx, scr(sV0))
+		a.AddImm(rW, rS, int64(offFThisRef), true)
+		g.ptrStore()
+		a.Load(rS, rCtx, scr(sNF))
+		a.Load(rD, rCtx, scr(sWin))
+		a.Load(r8, rD, 16)
+		a.Store(rS, offFThis, r8)
+		a.Load(rC, rD, 24)
+		a.AddImm(rW, rS, int64(offFThis+8), true)
+		g.ptrTo()
+		a.Bind(noRef)
+	}
+	for _, f := range [][2]int32{{offECl, offFCl}, {offECallee, offFCallee}} {
+		same := a.NewLabel()
+		a.Load(rC, rCtx, scr(sE))
+		a.Load(r8, rC, f[0])
+		a.Load(rS, rCtx, scr(sNF))
+		a.AddImm(rW, rS, int64(f[1]), true)
+		g.cmpMem(r8, rW, 0)
+		a.BCond(EQ, same)
+		a.MovRR(rC, r8)
+		g.ptrStore()
+		a.Bind(same)
+	}
+	g.framedUp()
 }
 
 // retPop is ret's end of a frame the code entered, its value in the
-// scratch's sV0 and sV1, and post's code, as amd64's.
-func (g *armGen) retPop(post func()) {
+// scratch's sV0 and sV1, as amd64's: the frame closed, the depth one
+// less, and on at the continuation its frame record holds, rIP the
+// caller's call and rRegs its window.
+func (g *armGen) retPop() {
 	a := g.a
 	// The frame closed; an entered frame's arguments given back to the
 	// argument stack, as regEnterW gives them.
@@ -1096,44 +1166,185 @@ func (g *armGen) retPop(post func()) {
 	a.Bind(notEnt)
 	a.Store8(rS, offFRegKind, ZR)
 	g.incMem(r9, offRtFrameDepth, -1)
+	g.popDepth()
+	// The frame record: the caller's call and window, and its
+	// continuation.
+	a.MovRR(r8, rRegs)
+	a.Load(rIP, r8, recPC)
+	a.Load(rRegs, r8, recBase)
+	a.Load(rJ, r8, recRet)
+	a.Br(rJ)
+}
+
+// otherBlock is amd64's, the depth in rD.
+func (g *armGen) otherBlock(other, slot Label) {
+	a := g.a
+	a.Bind(other)
+	a.ShiftImm(Lsr, rS, rD, uint8(frameBlockShift), true)
+	g.cmpMem(rS, r9, offRtFrames+8)
+	a.BCond(HS, g.ex(11))
+	a.MovRR(rS, rD)
+	g.goFrame(rS)
+	a.B(slot)
+}
+
+// framedUp is amd64's.
+func (g *armGen) framedUp() {
+	a := g.a
+	not := a.NewLabel()
+	a.Load(r8, rCtx, ncDepth)
+	a.Load(rT, rCtx, ncFramed)
+	a.Cmp(r8, rT, true)
+	a.BCond(NE, not)
+	g.incMem(rCtx, ncFramed, 1)
+	a.Bind(not)
+}
+
+// popDepth is amd64's.
+func (g *armGen) popDepth() {
+	a := g.a
+	low := a.NewLabel()
 	a.Load(r8, rCtx, ncDepth)
 	a.AddImm(r8, r8, -1, true)
 	a.Store(rCtx, ncDepth, r8)
-	g.storeImm(rCtx, ncTopOK, 0)
-	low := a.NewLabel()
-	g.cmpMem(r8, rCtx, ncFilled)
+	a.Load(rT, rCtx, ncFramed)
+	a.Cmp(r8, rT, true)
 	a.BCond(GE, low)
-	a.Store(rCtx, ncFilled, r8)
+	a.Store(rCtx, ncFramed, r8)
 	a.Bind(low)
-	a.MovImm(rC, uint64(recSize))
-	a.Mul(r8, r8, rC)
-	g.addMem(r8, rCtx, ncFrames)
-	a.MovRR(rS, r8)
-	a.Load(rC, rS, recSaved)
-	a.Store(r9, offRtStackTop, rC)
-	for _, f := range nativeTopFields {
-		a.Load(rC, rS, f[0])
-		a.Store(rCtx, f[1], rC)
+	g.storeImm(rCtx, ncTopOK, 0)
+}
+
+// record writes the caller's pc, the frame record of the frame entered as
+// mode, its window at the scratch word win, and the depth one more, as
+// amd64's.
+func (g *armGen) record(mode int, win int32) {
+	a := g.a
+	// The caller's pc, which a stack trace reads.
+	a.Load(rC, rCtx, ncCodeBase)
+	a.Op(Sub, rC, rIP, rC, true)
+	a.ShiftImm(Lsr, rC, rC, 3, true)
+	a.AddImm(rC, rC, 1, false)
+	a.Load(rS, rCtx, ncNF)
+	a.Store32(rS, offFPC, rC)
+	cont := g.contB
+	switch mode {
+	case enterApply:
+		cont = g.contA
+	case enterSuper:
+		cont = g.contSuper
 	}
-	// The caller at its call; the value in its register B.
-	a.Load(rIP, rS, recRetIP)
-	a.Load(rW, rCtx, ncRegs)
-	g.addMem(rW, rS, recBOff)
+	a.Load(rS, rCtx, win)
+	a.Adr(r8, cont)
+	a.Store(rS, recRet, r8)
+	a.Store(rS, recPC, rIP)
+	a.AddImm(rW, rS, recBase, true)
+	a.MovRR(rC, rRegs)
+	g.ptrTo()
+	a.Load(rS, rCtx, win)
+	a.AddImm(rW, rS, recClos, true)
+	a.Load(rC, rCtx, ncCl)
+	g.ptrTo()
+	g.incMem(rCtx, ncDepth, 1)
+	g.storeImm(rCtx, ncTopOK, 0)
+}
+
+// cont is an interpreted caller's continuation, as amd64's, rIP the
+// caller's call and rRegs its window.
+func (g *armGen) cont(dstA bool, post func()) {
+	a := g.a
+	g.callerState(1)
+	a.Load(rW, rIP, 0)
+	if dstA {
+		g.regA(rD)
+	} else {
+		g.regB(rD)
+	}
 	a.Load(rC, rCtx, scr(sV0))
-	a.Store(rW, 0, rC)
-	a.AddImm(rW, rW, 8, true)
+	a.Store(rD, 0, rC)
+	a.AddImm(rW, rD, 8, true)
 	a.Load(rC, rCtx, scr(sV1))
-	same := a.NewLabel()
-	g.cmpMem(rC, rW, 0)
-	a.BCond(EQ, same)
-	g.ptrStore()
-	a.Bind(same)
-	a.Load(rRegs, rCtx, ncRegs)
-	a.Load(rIC, rCtx, ncIC)
+	g.ptrTo()
 	if post != nil {
 		post()
 	}
 	g.next()
+}
+
+// callerState makes the frame whose window is rRegs the top frame again,
+// as amd64's. rIC is its caches; rW, rC, rD, rS, r8, r9 and rT are its
+// scratch.
+func (g *armGen) callerState(step int) {
+	a := g.a
+	base, have, rcOK := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Store(rCtx, ncRegs, rRegs)
+	g.storeImm(rCtx, ncFV, 0)
+	a.Load(r9, rCtx, ncRT)
+	a.Load(rT, rCtx, ncDepth)
+	a.Cbz(rT, base, true)
+	a.Load(rC, r8, recClos)
+	a.Store(rCtx, ncCl, rC)
+	a.Load(rC, rC, offClCode)
+	g.addMem(rC, rCtx, ncCCBase)
+	a.Load(rD, rCtx, ncRCOff)
+	a.LoadIdx(r8, rC, rD, false)
+	a.Cbnz(r8, rcOK, true)
+	a.Load(r8, rC, offCCReg)
+	a.Bind(rcOK)
+	// The stack top past its registers.
+	a.Load(rW, r9, offRtStack)
+	a.Op(Sub, rW, rRegs, rW, true)
+	a.ShiftImm(Lsr, rW, rW, 4, true)
+	a.LoadS32(rD, r8, offRCNumRegs)
+	a.Op(Add, rW, rW, rD, true)
+	a.Store(r9, offRtStackTop, rW)
+	// Its Go frame, the runtime's top one, as amd64's.
+	a.Load(rS, r9, offRtFrameDepth)
+	if step == 1 {
+		block := a.NewLabel()
+		a.AndImm(rD, rS, uint64(frameBlockSize-1), true)
+		a.Cbz(rD, block, true)
+		a.Load(rS, rCtx, ncNF)
+		a.AddImm(rS, rS, -int64(sizeFrame), true)
+		a.B(have)
+		a.Bind(block)
+	}
+	a.AddImm(rS, rS, -1, true)
+	g.goFrame(rS)
+	a.B(have)
+	a.Bind(base)
+	a.Load(rW, rCtx, ncBaseTop)
+	a.Store(r9, offRtStackTop, rW)
+	a.Load(rD, rCtx, ncSt)
+	a.Load(r8, rD, offStC)
+	a.Load(rS, rD, offStF)
+	a.Load(rC, rS, offFCl)
+	a.Store(rCtx, ncCl, rC)
+	a.Load(rC, rC, offClCode)
+	g.addMem(rC, rCtx, ncCCBase)
+	a.Bind(have)
+	a.Store(rCtx, ncCC, rC)
+	a.Load(rIC, rC, offCCIC)
+	a.Store(rCtx, ncIC, rIC)
+	a.Store(rCtx, ncRC, r8)
+	a.Load(rD, r8, offRCCode)
+	a.Store(rCtx, ncCodeBase, rD)
+	a.Store(rCtx, ncNF, rS)
+}
+
+// goFrame puts in d the address of the runtime's Go frame at the depth in
+// d, as amd64's, r9 the context's rt; rD and rT are its scratch.
+func (g *armGen) goFrame(d Reg) {
+	a := g.a
+	a.ShiftImm(Lsr, rD, d, uint8(frameBlockShift), true)
+	a.AddLsl(rD, rD, rD, 1)
+	a.ShiftImm(Lsl, rD, rD, 3, true)
+	g.addMem(rD, r9, offRtFrames)
+	a.Load(rD, rD, 0)
+	a.AndImm(d, d, uint64(frameBlockSize-1), true)
+	a.MovImm(rT, uint64(sizeFrame))
+	a.Mul(d, d, rT)
+	a.Op(Add, d, d, rD, true)
 }
 
 // ctorRet is ret's of a construction's frame (regFrameConstruct), rS its
@@ -1214,13 +1425,19 @@ func (g *armGen) endThisRef() {
 // superRet is ret's of a super()'s frame, as amd64's.
 func (g *armGen) superRet(undef bool) {
 	a := g.a
-	noCap, keep := a.NewLabel(), a.NewLabel()
-	a.Load(r8, rCtx, ncDepth)
-	a.AddImm(r8, r8, -1, true)
-	a.MovImm(rC, uint64(recSize))
-	a.Mul(r8, r8, rC)
-	g.addMem(r8, rCtx, ncFrames)
-	a.Load(r8, r8, recNFOff)
+	noCap, have, base := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// The caller's Go frame: the base frame's, or the one below the top's.
+	g.cmpMemImm(rCtx, ncDepth, 1)
+	a.BCond(EQ, base)
+	a.Load(r9, rCtx, ncRT)
+	a.Load(r8, r9, offRtFrameDepth)
+	a.AddImm(r8, r8, -2, true)
+	g.goFrame(r8)
+	a.B(have)
+	a.Bind(base)
+	a.Load(r8, rCtx, ncSt)
+	a.Load(r8, r8, offStF)
+	a.Bind(have)
 	a.Load(r8, r8, offFThisRef)
 	a.Cbz(r8, g.exit, true)
 	a.LoadU8(r9, r8, off("thisBinding.init"))
@@ -1247,44 +1464,49 @@ func (g *armGen) superRet(undef bool) {
 	a.Load(rS, rCtx, ncNF)
 	a.MovImm(rC, uint64(regFrameEnter))
 	a.Store8(rS, offFRegKind, rC)
-	g.retPop(func() {
-		a.Load(rS, rCtx, ncNF)
-		a.Load(r8, rCtx, scr(sV0))
-		g.cmpMem(r8, rCtx, ncObjBits)
-		a.BCond(NE, keep)
-		a.Load(rC, rCtx, scr(sV1))
-		g.cmpMem(rC, rS, offFThis+8)
-		a.BCond(EQ, keep)
-		a.Store(rS, offFThis, r8)
-		a.AddImm(rW, rS, int64(offFThis+8), true)
-		g.ptrStore()
-		a.Bind(keep)
-		a.Load(rS, rCtx, ncNF)
-		a.Load(rW, rS, offFThisRef)
-		a.Load(r8, rS, offFThis)
-		a.Store(rW, off("thisBinding.value"), r8)
-		a.Load(rC, rS, offFThis+8)
-		a.AddImm(rW, rW, int64(off("thisBinding.value")+8), true)
-		g.ptrTo()
-		a.Load(rS, rCtx, ncNF)
-		a.Load(rW, rS, offFThisRef)
-		a.MovImm(rC, 1)
-		a.Store8(rW, off("thisBinding.init"), rC)
-		for _, dst := range []bool{true, false} {
-			if dst {
-				a.Load(rW, rIP, 0)
-				g.regA(rD)
-			} else {
-				a.AddImm(rD, rRegs, 16, true)
-			}
-			a.Load(rS, rCtx, ncNF)
-			a.Load(r8, rS, offFThis)
-			a.Store(rD, 0, r8)
-			a.Load(rC, rS, offFThis+8)
-			a.AddImm(rW, rD, 8, true)
-			g.ptrTo()
+	g.retPop()
+}
+
+// superPost is super()'s continuation's end, as amd64's.
+func (g *armGen) superPost() {
+	a := g.a
+	keep := a.NewLabel()
+	a.Load(rS, rCtx, ncNF)
+	a.Load(r8, rCtx, scr(sV0))
+	g.cmpMem(r8, rCtx, ncObjBits)
+	a.BCond(NE, keep)
+	a.Load(rC, rCtx, scr(sV1))
+	g.cmpMem(rC, rS, offFThis+8)
+	a.BCond(EQ, keep)
+	a.Store(rS, offFThis, r8)
+	a.AddImm(rW, rS, int64(offFThis+8), true)
+	g.ptrStore()
+	a.Bind(keep)
+	a.Load(rS, rCtx, ncNF)
+	a.Load(rW, rS, offFThisRef)
+	a.Load(r8, rS, offFThis)
+	a.Store(rW, off("thisBinding.value"), r8)
+	a.Load(rC, rS, offFThis+8)
+	a.AddImm(rW, rW, int64(off("thisBinding.value")+8), true)
+	g.ptrTo()
+	a.Load(rS, rCtx, ncNF)
+	a.Load(rW, rS, offFThisRef)
+	a.MovImm(rC, 1)
+	a.Store8(rW, off("thisBinding.init"), rC)
+	for _, dst := range []bool{true, false} {
+		if dst {
+			a.Load(rW, rIP, 0)
+			g.regA(rD)
+		} else {
+			a.AddImm(rD, rRegs, 16, true)
 		}
-	})
+		a.Load(rS, rCtx, ncNF)
+		a.Load(r8, rS, offFThis)
+		a.Store(rD, 0, r8)
+		a.Load(rC, rS, offFThis+8)
+		a.AddImm(rW, rD, 8, true)
+		g.ptrTo()
+	}
 }
 
 // tailTo is tail_call_w's and tail_call_method_w's call once the stack is
@@ -1296,16 +1518,30 @@ func (g *armGen) tailTo() {
 	thisOK, loop, loopEnd, undef, undefEnd, skip, noTop, argc := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.cmpMemImm(rCtx, ncDepth, 0)
 	a.BCond(EQ, g.exit)
+	// The frame's Go frame: a call's, keeping no arguments and with no
+	// upvalues open on it, what every entry writes; its this binding,
+	// with scopes and eval scope read only where Go has made it, by the
+	// invariants amd64's states and vm's tests check.
 	a.Load(rS, rCtx, ncNF)
 	a.LoadU8(r8, rS, offFRegKind)
 	a.CmpImm(r8, int64(regFrameCall), false)
 	a.BCond(NE, g.exit)
+	a.Load(r8, rS, offFArgs+8)
+	a.Load(r9, rS, offFOpenUp+8)
+	a.Op(Orr, r8, r8, r9, true)
+	a.Cbnz(r8, g.exit, true)
+	made := a.NewLabel()
+	a.Load(r8, rCtx, ncDepth)
+	a.Load(r9, rCtx, ncFramed)
+	a.Cmp(r8, r9, true)
+	a.BCond(GT, made)
 	a.Load(r8, rS, offFThisRef)
-	for _, o := range []int32{offFArgs, offFWith, offFEvalVars, offFOpenUp + 8} {
+	for _, o := range []int32{offFWith, offFEvalVars} {
 		a.Load(r9, rS, o)
 		a.Op(Orr, r8, r8, r9, true)
 	}
 	a.Cbnz(r8, g.exit, true)
+	a.Bind(made)
 	// e := &calls[C], its callee the window's.
 	a.ShiftImm(Lsr, rC, rW, 48, true)
 	a.Load(r9, rCtx, ncCC)
@@ -1341,8 +1577,12 @@ func (g *armGen) tailTo() {
 	a.Store(rCtx, scr(sRC), rD)
 	a.Store(rCtx, scr(sV0), r8)
 	a.Store(rCtx, scr(sV1), r9)
+	// The frame's window, its base in the stack, as makeOne writes it.
 	a.Load(rS, rCtx, ncNF)
-	a.Load(rC, rS, offFBase)
+	a.Load(rC, rCtx, ncRT)
+	a.Load(rT, rC, offRtStack)
+	a.Op(Sub, rC, rRegs, rT, true)
+	a.ShiftImm(Lsr, rC, rC, 4, true)
 	a.LoadS32(r9, rD, offRCNumRegs)
 	a.Op(Add, r9, r9, rC, true)
 	a.Load(rC, rCtx, ncRT)
@@ -1360,8 +1600,29 @@ func (g *armGen) tailTo() {
 	a.Bind(argc)
 	a.Store(rCtx, scr(sArgc), r8)
 
-	// Nothing is written before here. The arguments moved down to the
-	// parameters, in order, as amd64's.
+	// Nothing is written before here. The run the frame ends here
+	// counted, where the context counts runs, as amd64's.
+	noTick, noCount := a.NewLabel(), a.NewLabel()
+	a.Load(rD, rCtx, ncTickAt)
+	a.Cbz(rD, noTick, true)
+	a.Load(r9, rCtx, ncCC)
+	a.Load(r8, rCtx, ncCountsAt)
+	a.Op(Add, r8, r9, r8, true)
+	a.Load(rC, r8, 8)
+	a.Cbz(rC, noCount, true)
+	a.Load(rC, r8, 0)
+	g.incMem(rC, 0, 1)
+	a.Bind(noCount)
+	a.Op(Add, rD, r9, rD, true)
+	a.Load(rC, rD, 0)
+	a.AddImm(rC, rC, -1, true)
+	a.Store(rD, 0, rC)
+	a.CmpImm(rC, 0, true)
+	a.BCond(GT, noTick)
+	a.MovImm(rC, 1)
+	a.Store8(r9, offCCJITEnters, rC)
+	a.Bind(noTick)
+	// The arguments moved down to the parameters, in order, as amd64's.
 	a.MovImm(rC, 0)
 	a.Bind(loop)
 	g.cmpMem(rC, rCtx, scr(sArgc))
@@ -1429,21 +1690,16 @@ func (g *armGen) tailTo() {
 	a.BCond(LE, noTop)
 	a.Store(r9, offRtStackHigh, rD)
 	a.Bind(noTop)
-	// The frame record the callee's: pc 0, its this, closure and callee.
-	a.Load(rS, rCtx, ncNF)
-	a.Store32(rS, offFPC, ZR)
-	a.Load(r8, rCtx, scr(sV0))
-	a.Store(rS, offFThis, r8)
-	a.Load(rC, rCtx, scr(sV1))
-	a.AddImm(rW, rS, int64(offFThis+8), true)
-	g.ptrTo()
-	for _, f := range [][2]int32{{offECl, offFCl}, {offECallee, offFCallee}} {
-		a.Load(rC, rCtx, scr(sE))
-		a.Load(rC, rC, f[0])
-		a.Load(rS, rCtx, ncNF)
-		a.AddImm(rW, rS, int64(f[1]), true)
-		g.ptrTo()
-	}
+	// The Go frame the callee's, a call's, which Go makes when it needs it,
+	// as amd64's.
+	low := a.NewLabel()
+	a.Load(r8, rCtx, ncDepth)
+	a.AddImm(r8, r8, -1, true)
+	a.Load(rT, rCtx, ncFramed)
+	a.Cmp(r8, rT, true)
+	a.BCond(GE, low)
+	a.Store(rCtx, ncFramed, r8)
+	a.Bind(low)
 	// new.target undefined, where the callee reads it, as call_w's.
 	nt := a.NewLabel()
 	a.Load(r8, rCtx, scr(sRC))
@@ -1460,6 +1716,7 @@ func (g *armGen) tailTo() {
 	// the frame's state again at its next exit (topOK).
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(r8, rC, offECl)
+	a.Store(rCtx, ncCl, r8)
 	a.Load(r8, r8, offClCode)
 	g.addMem(r8, rCtx, ncCCBase)
 	a.Store(rCtx, ncCC, r8)

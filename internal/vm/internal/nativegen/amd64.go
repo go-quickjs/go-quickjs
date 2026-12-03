@@ -3,6 +3,8 @@ package nativegen
 import (
 	"math"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
 
@@ -30,6 +32,18 @@ type nativeGen struct {
 	// genObj is genStep's entry with the generator's object in R8, which
 	// a call of next() takes (genNext).
 	genObj Label
+	// contB, contA and contSuper are the continuations of an interpreted
+	// caller, a frame record's first word, where a return from a frame
+	// the code entered goes on (cont): the value in R[B] of the call, in
+	// R[A] of apply_args, and super()'s, which binds the caller's this.
+	contB, contA, contSuper Label
+	// argsNear is set while call_method_w's handler is emitted: the entry
+	// of a frame that keeps its arguments out of line (enter's args).
+	argsNear bool
+	// builtinFill is the bytes laid before call_method_w's way to its
+	// built-ins (builtinAt) that put it at its place (amd64BuiltinAt).
+	builtinFill int
+	builtinAt   Label
 	// late is code a handler leaves out of line, its rarer paths, laid
 	// after the last handler, so that what a later round adds to an
 	// early handler moves none of the handlers after it.
@@ -61,6 +75,26 @@ type nativeGen struct {
 	// megaMiss, while set, is where readSlot's last miss goes in place of
 	// the exit, and megaRet where it binds its end (megaRead).
 	megaMiss, megaRet Label
+	// calls is the calls' and returns' code laid out of line, their
+	// entries' rarer parts (enter's args) and the continuations of an
+	// interpreted caller (cont): last of all, after every handler, so that
+	// every handler keeps its place (amd64HandlerAt).
+	calls []func()
+	// near is out-of-line code of the calls that runs most -- a call's
+	// return's continuation, the arguments a call's frame keeps -- laid
+	// after the handlers' rarer paths, nearer the call handlers than calls.
+	near []func()
+	// fill is the bytes laid before each handler that put it at its place
+	// (amd64HandlerAt, nativeEmit).
+	fill map[bytecode.ROp]int
+	// farBarrier, while set, lays the barrier's call of every pointer
+	// store out of line (ptrStore): enter's and makeTop's, which their
+	// handlers' places leave no room for.
+	farBarrier bool
+	// entFast, while set, says enter emits a call's fast entry: of a
+	// callee its cache enters as it is or with its this, which keeps no
+	// arguments (entJump).
+	entFast bool
 	// initL is the native initializer's run (initRun), emitted after the
 	// handlers once one has asked for it (initMade).
 	initL    Label
@@ -150,12 +184,30 @@ func (g *nativeGen) toInt32(dst Reg, x XReg) {
 	a.Jcc(CondE, g.exit)
 }
 
+// outOfLine lays f's code past every handler (calls); in a stencil's
+// emission (s), where nothing is laid past the handlers, at once.
+func (g *nativeGen) outOfLine(f func()) {
+	if g.s != nil {
+		f()
+		return
+	}
+	g.calls = append(g.calls, f)
+}
+
+// outOfLineNear is outOfLine nearer the handlers (near).
+func (g *nativeGen) outOfLineNear(f func()) {
+	if g.s != nil {
+		f()
+		return
+	}
+	g.near = append(g.near, f)
+}
+
 // upval puts in dst the address of the value of the frame closure's
 // upvalue whose index is in idx, or exits past the closure's upvalues.
 func (g *nativeGen) upval(dst, idx Reg) {
 	a := g.a
-	a.Load(dst, RDI, ncNF)
-	a.Load(dst, dst, offFCl)
+	a.Load(dst, RDI, ncCl)
 	a.CmpMem(idx, dst, offClUpvals+8, true)
 	a.Jcc(CondAE, g.exit)
 	a.Load(dst, dst, offClUpvals)
@@ -613,14 +665,20 @@ func (g *nativeGen) exitStub() {
 	a.Load(RAX, RDI, ncW)
 	a.Load(RCX, RDI, ncPC)
 	a.Bind(ready)
-	// Counted where a test counts.
-	a.Load(RDX, RDI, ncCntExits)
-	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, noCount)
-	a.MovZX8(R8, RAX)
-	a.LeaIdx(RDX, RDX, R8, 8, 0)
-	a.LockIncMem(RDX, 0)
+	// Counted where a test counts, out of line (outOfLine), so that the
+	// exit stub keeps its size before the handlers.
+	count := a.NewLabel()
+	a.CmpMemImm8(RDI, ncCntExits, 0)
+	a.Jcc(CondNE, count)
 	a.Bind(noCount)
+	g.outOfLine(func() {
+		a.Bind(count)
+		a.Load(RDX, RDI, ncCntExits)
+		a.MovZX8(R8, RAX)
+		a.LeaIdx(RDX, RDX, R8, 8, 0)
+		a.LockIncMem(RDX, 0)
+		a.Jmp(noCount)
+	})
 	a.Load(RDX, RDI, ncRT)
 	a.Store(RDX, offRtBackEdges, R11)
 	a.LeaLabel(R8, g.exitAfter)
@@ -751,45 +809,39 @@ func (g *nativeGen) primMethod() {
 
 // makeTop makes the top frame's state for Go, as nativeTop makes it --
 // the base frame's its own; a frame the code entered itself the state Go
-// made for its depth before, its frame, code, closure and window written,
-// and the callers' pcs (nativeFillPCs) -- or goes to slow where Go must:
-// a depth Go has made no state for yet, one that holds an error.
+// made for its depth before, its frame, code, closure and window written
+// -- or goes to slow where Go must: a depth Go has made no state for yet,
+// one that holds an error.
 func (g *nativeGen) makeTop(slow Label) {
 	a := g.a
-	deep, fill, filled, set := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// The barrier's calls out of line, so that the exit stub keeps its
+	// size before the handlers.
+	g.farBarrier = true
+	defer func() { g.farBarrier = false }()
+	deep, set := a.NewLabel(), a.NewLabel()
 	a.Load(R8, RDI, ncDepth)
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondNE, deep)
 	a.Load(RCX, RDI, ncSt)
 	a.Jmp(set)
 	a.Bind(deep)
+	// The frames Go has made: the top frame's made here where it is the
+	// only one Go has not, a call's with nothing of its last user's left
+	// (nativeMake), Go's otherwise.
+	made, one := a.NewLabel(), a.NewLabel()
+	a.CmpMem(R8, RDI, ncFramed, true)
+	a.Jcc(CondLE, made)
+	g.makeOne(one, made, slow)
+	a.Bind(made)
 	// The state Go made for the depth, holding no error.
+	a.CmpMem(R8, RDI, ncStatesLen, true)
+	a.Jcc(CondA, slow)
 	a.Load(RSI, RDI, ncStates)
 	a.LoadIdx(RSI, RSI, R8, 8, -8)
 	a.Op(Test, RSI, RSI, true)
 	a.Jcc(CondE, slow)
 	a.CmpMemImm8(RSI, offStErr, 0)
 	a.Jcc(CondNE, slow)
-	// The callers' pcs: frames[filled:depth].
-	a.Load(R9, RDI, ncFilled)
-	a.Bind(fill)
-	a.Op(Cmp, R9, R8, true)
-	a.Jcc(CondGE, filled)
-	a.MovImm(RCX, uint64(recSize))
-	a.MovRR(RDX, R9)
-	a.Imul(RDX, RCX)
-	a.AddMem(RDX, RDI, ncFrames)
-	a.Load(RCX, RDX, recRetIP)
-	a.Load(RAX, RDX, recCodeBaseOff)
-	a.Op(Sub, RCX, RAX, true)
-	a.ShiftImm(Shr, RCX, 3, true)
-	a.OpImm(Add, RCX, 1, false)
-	a.Load(RAX, RDX, recNFOff)
-	a.Store32(RAX, offFPC, RCX)
-	a.OpImm(Add, R9, 1, true)
-	a.Jmp(fill)
-	a.Bind(filled)
-	a.Store(RDI, ncFilled, R8)
 	// The depth among those the run has used (used), which its end
 	// clears.
 	used := a.NewLabel()
@@ -810,8 +862,7 @@ func (g *nativeGen) makeTop(slow Label) {
 		a.Load(RSI, RDI, scr(sV0))
 		switch f[0] {
 		case -1:
-			a.Load(RCX, RDI, ncNF)
-			a.Load(RCX, RCX, offFCl)
+			a.Load(RCX, RDI, ncCl)
 		case -2:
 			// regWindow(r.stack, wb).
 			a.Load(RCX, RSI, offStWb)
@@ -829,6 +880,44 @@ func (g *nativeGen) makeTop(slow Label) {
 	a.Lea(RAX, RDI, ncTop)
 	g.ptrTo()
 	a.StoreImm(RDI, ncTopOK, 1)
+}
+
+// makeOne is makeTop's make of the top frame, depth R8, where it is the
+// only frame Go has not made, a call's with nothing of its last user's
+// left set (nativeMake), going on at made with R8 the depth again; Go's
+// otherwise (slow).
+func (g *nativeGen) makeOne(one, made, slow Label) {
+	a := g.a
+	a.Bind(one)
+	a.Lea(R9, R8, -1)
+	a.CmpMem(R9, RDI, ncFramed, true)
+	a.Jcc(CondNE, slow)
+	a.Load(RSI, RDI, ncNF)
+	a.LoadU8(R9, RSI, offFRegKind)
+	a.OpImm(Cmp, R9, regFrameCall, false)
+	a.Jcc(CondNE, slow)
+	a.Load(R9, RSI, offFThisRef)
+	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8, offFArgs} {
+		a.Load(RCX, RSI, off)
+		a.Op(Or, R9, RCX, true)
+	}
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondNE, slow)
+	a.MovRR(RCX, R12)
+	a.Load(R9, RDI, ncRT)
+	a.OpMem(Sub, RCX, R9, offRtStack, true)
+	a.ShiftImm(Shr, RCX, 4, true)
+	a.Store(RSI, offFBase, RCX)
+	a.Lea(RAX, RSI, offFCl)
+	a.Load(RCX, RDI, ncCl)
+	g.ptrTo()
+	a.Load(RAX, RDI, ncNF)
+	a.Lea(RAX, RAX, offFCallee)
+	a.Load(RCX, R12, 8)
+	g.ptrTo()
+	a.Load(R8, RDI, ncDepth)
+	a.Store(RDI, ncFramed, R8)
+	a.Jmp(made)
 }
 
 // primSlot puts in RCX the address of the data property of the prototype
@@ -1635,6 +1724,25 @@ func (g *nativeGen) ptrStore() {
 		a.Store(RAX, 0, RCX)
 		a.Bind(done)
 		g.s.cold = append(g.s.cold, func() {
+			a.Bind(barrier)
+			a.Store(RDI, ncIP, RBX)
+			a.Store(RDI, ncBudget, R11)
+			a.LeaLabel(R11, cont)
+			a.JmpMem(RDI, ncStore)
+			a.Bind(cont)
+			g.reload()
+			a.Jmp(done)
+		})
+		return
+	}
+	if g.farBarrier {
+		// The barrier's call out of line (outOfLine), as a stencil's, so
+		// that the code the store is in -- enter's -- takes no room for it.
+		done := a.NewLabel()
+		g.wbTest(barrier, RSI)
+		a.Store(RAX, 0, RCX)
+		a.Bind(done)
+		g.outOfLine(func() {
 			a.Bind(barrier)
 			a.Store(RDI, ncIP, RBX)
 			a.Store(RDI, ncBudget, R11)

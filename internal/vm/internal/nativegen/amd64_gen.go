@@ -185,9 +185,11 @@ func (g *nativeGen) genStep() {
 	a.LoadS32(R8, RCX, offRCGenFrom)
 	a.Store(RDI, scr(sEnt), R8)
 	a.Bind(pcOK)
-	// The window at the stack's top, with room.
+	// The window at the stack's top, past its frame record's two
+	// registers, with room.
 	a.Load(R9, RDI, ncRT)
 	a.Load(RDX, R9, offRtStackTop)
+	a.OpImm(Add, RDX, -recRet/16, true)
 	a.Store(RDI, scr(sBase), RDX)
 	a.LoadS32(R8, RCX, offRCNumRegs)
 	a.Op(Add, R8, RDX, true)
@@ -211,10 +213,6 @@ func (g *nativeGen) genStep() {
 	a.Imul(RCX, R8)
 	a.AddMem(RCX, R9, offRtCur)
 	a.Store(RDI, scr(sNF), RCX)
-	// Room on the native frame stack: Go grows it.
-	a.Load(R8, RDI, ncDepth)
-	a.CmpMem(R8, RDI, ncCap, true)
-	a.Jcc(CondGE, g.exitRet)
 
 	// Nothing is written before here.
 	//
@@ -367,26 +365,10 @@ func (g *nativeGen) genStep() {
 		a.Load(RCX, RDX, offGThis+8)
 	})
 	a.Bind(whole)
-	// The caller's state on the native frame stack, the value to go to
-	// its register A, the generator kept for the yield.
-	a.Load(R8, RDI, ncDepth)
-	a.MovImm(R9, uint64(recSize))
-	a.Imul(R8, R9)
-	a.AddMem(R8, RDI, ncFrames)
-	a.MovRR(RSI, R8)
-	a.Store(RSI, recRetIP, RBX)
-	for _, f := range nativeTopFields {
-		a.Load(RCX, RDI, f[1])
-		a.Store(RSI, f[0], RCX)
-	}
-	a.Load(RCX, RDI, scr(sBase))
-	a.Store(RSI, recSaved, RCX)
-	a.Load(RCX, RDI, scr(sV1))
-	a.Store(RSI, recBOff, RCX)
-	a.Load(RCX, RDI, scr(sE))
-	a.Store(RSI, recGen, RCX)
-	a.IncMem(RDI, ncDepth)
-	a.StoreImm(RDI, ncTopOK, 0)
+	// The caller's pc and the frame record, the generator's closure its
+	// closure; the step's frames whole.
+	g.framedUp()
+	g.record(enterGen, scr(sWin))
 	// The generator's frame the top: its window, its closure's caches,
 	// constants, epochs and call sites, its code and frame record; on at
 	// the continuation.
@@ -394,6 +376,7 @@ func (g *nativeGen) genStep() {
 	a.Store(RDI, ncRegs, R12)
 	a.Load(RCX, RDI, scr(sE))
 	a.Load(R8, RCX, offGCl)
+	a.Store(RDI, ncCl, R8)
 	a.Load(R8, R8, offClCode)
 	a.AddMem(R8, RDI, ncCCBase)
 	a.Store(RDI, ncCC, R8)
@@ -505,13 +488,8 @@ func (g *nativeGen) genYield() {
 	a.Store(RDI, scr(sV0), R9)
 	a.LoadIdx(R9, R12, R8, 1, 8)
 	a.Store(RDI, scr(sV1), R9)
-	// The generator, its pc and state.
-	a.Load(R8, RDI, ncDepth)
-	a.OpImm(Sub, R8, 1, true)
-	a.MovImm(R9, uint64(recSize))
-	a.Imul(R8, R9)
-	a.AddMem(R8, RDI, ncFrames)
-	a.Load(RDX, R8, recGen)
+	// The generator, next's frame's this, its pc and state.
+	g.genOfStep(RDX)
 	a.Store(RDI, scr(sE), RDX)
 	a.MovRR(RCX, RBX)
 	a.Load(R9, RDI, ncCodeBase)
@@ -537,47 +515,16 @@ func (g *nativeGen) genYield() {
 	a.Load(RCX, RDX, offGVals)
 	a.Store(RDI, scr(sTop), RCX)
 	g.genCopy(sTop, sWin)
-	// The frame no step's; next's and its own popped, the stack top
-	// given back.
+	// The frame no step's; next's and its own popped.
 	a.Load(RSI, RDI, ncNF)
 	a.Op(Xor, RCX, RCX, false)
 	a.Store8(RSI, offFRegKind, RCX)
-	a.Load(R9, RDI, ncRT)
-	a.Load(RCX, R9, offRtFrameDepth)
-	a.OpImm(Sub, RCX, 2, true)
-	a.Store(R9, offRtFrameDepth, RCX)
-	a.Load(R8, RDI, ncDepth)
-	a.OpImm(Sub, R8, 1, true)
-	a.Store(RDI, ncDepth, R8)
-	a.StoreImm(RDI, ncTopOK, 0)
-	low := a.NewLabel()
-	a.CmpMem(R8, RDI, ncFilled, true)
-	a.Jcc(CondGE, low)
-	a.Store(RDI, ncFilled, R8)
-	a.Bind(low)
-	a.MovImm(RCX, uint64(recSize))
-	a.Imul(R8, RCX)
-	a.AddMem(R8, RDI, ncFrames)
-	a.MovRR(RSI, R8)
-	a.Load(RCX, RSI, recSaved)
-	a.Store(R9, offRtStackTop, RCX)
-	for _, f := range nativeTopFields {
-		a.Load(RCX, RSI, f[0])
-		a.Store(RDI, f[1], RCX)
-	}
-	// The caller past its iter_next, the value in its register A.
-	a.Load(RBX, RSI, recRetIP)
+	g.genPop()
+	// The caller past its iter_next, the value in its register A (B of a
+	// call of next()).
+	g.genValue()
 	a.OpImm(Add, RBX, 8, true)
 	a.Store(RDI, ncIP, RBX)
-	a.Load(R12, RDI, ncRegs)
-	a.Load(R15, RDI, ncIC)
-	a.MovRR(RAX, R12)
-	a.AddMem(RAX, RSI, recBOff)
-	a.Load(RCX, RDI, scr(sV0))
-	a.Store(RAX, 0, RCX)
-	a.Lea(RAX, RAX, 8)
-	a.Load(RCX, RDI, scr(sV1))
-	g.ptrTo()
 	g.genWrap(false)
 	// The base frame's, a generator's body Go resumed (regGenRun): its
 	// value in the scratch, retDone 2, and nativeRun suspends it, as
@@ -618,53 +565,23 @@ func (g *nativeGen) genReturn() {
 	a.Store(RDI, scr(sV1), R9)
 	a.Op(Xor, RCX, RCX, false)
 	a.Store8(RSI, offFRegKind, RCX)
-	a.Load(R8, RDI, ncDepth)
-	a.OpImm(Sub, R8, 1, true)
-	a.Store(RDI, ncDepth, R8)
-	a.StoreImm(RDI, ncTopOK, 0)
-	low := a.NewLabel()
-	a.CmpMem(R8, RDI, ncFilled, true)
-	a.Jcc(CondGE, low)
-	a.Store(RDI, ncFilled, R8)
-	a.Bind(low)
-	a.MovImm(RCX, uint64(recSize))
-	a.Imul(R8, RCX)
-	a.AddMem(R8, RDI, ncFrames)
-	a.MovRR(RSI, R8)
-	a.Load(RDX, RSI, recGen)
+	g.genOfStep(RDX)
 	a.MovImm(RCX, uint64(genCompleted))
 	a.Store8(RDX, offGState, RCX)
-	a.Load(R9, RDI, ncRT)
-	a.Load(RCX, R9, offRtFrameDepth)
-	a.OpImm(Sub, RCX, 2, true)
-	a.Store(R9, offRtFrameDepth, RCX)
-	a.Load(RCX, RSI, recSaved)
-	a.Store(R9, offRtStackTop, RCX)
-	for _, f := range nativeTopFields {
-		a.Load(RCX, RSI, f[0])
-		a.Store(RDI, f[1], RCX)
-	}
+	g.genPop()
 	// The caller at its iter_next: the cursor done, the loop left; at a
 	// call of next(), on past it with the value made its result.
 	cursor := a.NewLabel()
-	a.Load(RBX, RSI, recRetIP)
-	a.Load(R12, RDI, ncRegs)
-	a.Load(R15, RDI, ncIC)
 	a.Load(RAX, RBX, 0)
 	a.MovZX8(RCX, RAX)
 	a.OpImm(Cmp, RCX, int32(bytecode.RCallMW), false)
 	a.Jcc(CondNE, cursor)
+	g.genValue()
 	a.OpImm(Add, RBX, 8, true)
 	a.Store(RDI, ncIP, RBX)
-	a.MovRR(RAX, R12)
-	a.AddMem(RAX, RSI, recBOff)
-	a.Load(RCX, RDI, scr(sV0))
-	a.Store(RAX, 0, RCX)
-	a.Lea(RAX, RAX, 8)
-	a.Load(RCX, RDI, scr(sV1))
-	g.ptrTo()
 	g.genWrap(true)
 	a.Bind(cursor)
+	a.Load(RAX, RBX, 0)
 	g.decB(RSI)
 	a.LoadIdx(RSI, R12, RSI, 1, 8)
 	a.MovImm(RCX, 1)
@@ -672,4 +589,53 @@ func (g *nativeGen) genReturn() {
 	g.immSC(RCX)
 	a.LeaIdx(RBX, RBX, RCX, 8, 8)
 	g.dispatch()
+}
+
+// genOfStep puts in r the generator of the top frame, a step genStep
+// entered: next's frame's this, the Go frame below the generator's.
+func (g *nativeGen) genOfStep(r Reg) {
+	a := g.a
+	a.Load(r, RDI, ncNF)
+	a.Load(r, r, offFThis+8-sizeFrame)
+	a.OpImm(Add, r, offGen, true)
+}
+
+// genPop pops a step genStep entered, the top frame: next's frame and the
+// generator's, the depth one less, and its caller, RBX its iter_next or
+// its call of next() and R12 its window, the top frame again
+// (callerState).
+func (g *nativeGen) genPop() {
+	a := g.a
+	a.Load(R9, RDI, ncRT)
+	a.Load(RCX, R9, offRtFrameDepth)
+	a.OpImm(Sub, RCX, 2, true)
+	a.Store(R9, offRtFrameDepth, RCX)
+	g.popDepth()
+	a.MovRR(R8, R12)
+	a.Load(RBX, R8, recPC)
+	a.Load(R12, R8, recBase)
+	g.callerState(2)
+}
+
+// genValue stores the value of a step in the scratch's sV0 and sV1 in the
+// register of its caller's instruction at RBX it goes to: B of a call of
+// next(), A of iter_next.
+func (g *nativeGen) genValue() {
+	a := g.a
+	b, have := a.NewLabel(), a.NewLabel()
+	a.Load(RAX, RBX, 0)
+	a.MovZX8(RCX, RAX)
+	a.OpImm(Cmp, RCX, int32(bytecode.RCallMW), false)
+	a.Jcc(CondE, b)
+	g.decA(RDX)
+	a.Jmp(have)
+	a.Bind(b)
+	g.decB(RDX)
+	a.Bind(have)
+	a.LeaIdx(RAX, R12, RDX, 1, 0)
+	a.Load(RCX, RDI, scr(sV0))
+	a.Store(RAX, 0, RCX)
+	a.Lea(RAX, RAX, 8)
+	a.Load(RCX, RDI, scr(sV1))
+	g.ptrTo()
 }

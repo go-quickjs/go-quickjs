@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -28,13 +29,15 @@ import (
 // parameters in this, which leafCall has done, R[B] the object; and 0
 // where the construction is Go's (rsNewW): a prototype that is no data
 // property holding an object, a root whose room is not settled, a leaf
-// body leafCall does not answer. It throws nothing and runs no code.
+// body leafCall does not answer. It throws nothing and runs no code, and
+// reads of the top frame its closure alone, the context's: a frame Go has
+// not made stays Go's to make (nativeMake), the constructor's frame,
+// written whole, above it.
 //
 //go:nocheckptr
 func nativeNew(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
-	f := (*frame)(nativePtr(&ctx.nf))
 	r := ctx.st.r
-	e := &f.cl.regCalls[w.C()]
+	e := &(*closure)(nativePtr(&ctx.cl)).regCalls[w.C()]
 	o := e.callee
 	fd := o.fn()
 	obj := r.regCtorThis(e, fd)
@@ -88,6 +91,9 @@ func nativeNew(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) 
 //
 //go:nocheckptr
 func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+	if ctx.framed < ctx.depth {
+		ctx.st.r.nativeMakeTop(ctx)
+	}
 	f := (*frame)(nativePtr(&ctx.nf))
 	r := ctx.st.r
 	if f.cl.fn.Kind != bytecode.KindDerivedConstructor || f.thisRef == nil || f.thisRef.init || !f.this.IsObject() ||
@@ -122,7 +128,8 @@ func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		lo := int(w.C())
 		args = regs[lo : lo+int(w.B()) : lo+int(w.B())]
 	}
-	wb := r.stackTop
+	// Past the frame record's two registers (nativeRecord).
+	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {
 		return 0
 	}
@@ -158,6 +165,9 @@ func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 //
 //go:nocheckptr
 func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+	if ctx.framed < ctx.depth {
+		ctx.st.r.nativeMakeTop(ctx)
+	}
 	f := (*frame)(nativePtr(&ctx.nf))
 	r := ctx.st.r
 	b := int(w.B())
@@ -200,7 +210,8 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 			}
 		}
 	}
-	wb := r.stackTop
+	// Past the frame record's two registers (nativeRecord).
+	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {
 		return 0
 	}
@@ -248,6 +259,9 @@ func regNextFrameClear(r *Runtime) {
 //
 //go:nocheckptr
 func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+	if ctx.framed < ctx.depth {
+		ctx.st.r.nativeMakeTop(ctx)
+	}
 	r := ctx.st.r
 	a, argc := int(w.A()), int(w.X())
 	if argc < 2 || !regs[a+2].IsObject() || !regs[a+3].IsObject() {
@@ -293,7 +307,8 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 	// new.targets has a root made for each prototype in turn, which no
 	// count of objects built would settle; the room is the body's count.
 	root := r.shapes.ctorRoot(fd, proto)
-	wb := r.stackTop
+	// Past the frame record's two registers (nativeRecord).
+	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {
 		return 0
 	}
@@ -337,33 +352,122 @@ var nativeNewFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int
 // nativeIterResFn is nativeIterRes's func value, set by init.
 var nativeIterResFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx)
 
-// nativeFillPCs writes the pc of each caller on the native frame stack
-// that has none written yet: its source position past its call, as
-// rhCallW writes it before runReg, so that what Go runs -- a stack trace,
-// the debugger -- reads the frames runReg would have made.
-//
-//go:nocheckptr
-func nativeFillPCs(ctx *nativeCtx) {
-	for d := ctx.filled; d < ctx.depth; d++ {
-		rec := &ctx.recs[d]
-		nf := (*frame)(nativePtr(&rec.nf))
-		nf.pc = uint32((rec.retIP-rec.codeBase)/8) + 1
-	}
-	ctx.filled = ctx.depth
-}
-
 // nativePtr is the pointer the address at p holds: an object that is
-// kept alive elsewhere, which the context and the frame stack hold as
-// addresses.
+// kept alive elsewhere, which the context holds as addresses.
 func nativePtr(p *uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(p)) }
 
-// nativePop makes the caller rec records the top frame again.
-func nativePop(ctx *nativeCtx, rec *nativeRec) {
-	ctx.regs, ctx.ic, ctx.codeBase = rec.regs, rec.ic, rec.codeBase
-	ctx.rc, ctx.nf, ctx.cc, ctx.fv = rec.rc, rec.nf, rec.cc, rec.fv
+// nativeRecord is the frame record of the native frame whose window is at
+// wb (recRet): its caller's call instruction's address and window.
+func (r *Runtime) nativeRecord(wb int) (pc uintptr, callerWb int) {
+	rec := &r.stack[wb-1]
+	pc = uintptr(math.Float64bits(rec.num))
+	callerWb = int((uintptr(rec.ref) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+	return pc, callerWb
+}
+
+// nativeRegOf is the register code a frame of closure cl runs in ctx's
+// code entry: its reg, or a typed entry's regTyped (rcOff), as a return's
+// continuation finds it.
+func nativeRegOf(ctx *nativeCtx, cl *closure) *regCode {
+	cc := cl.closureCode
+	if rc := *(**regCode)(unsafe.Add(unsafe.Pointer(cc), ccBase+ctx.rcOff)); rc != nil {
+		return rc
+	}
+	return cc.reg
+}
+
+// nativePop makes the caller of the top frame, whose window is at wb, the
+// top frame again, as a return's continuation does, once Go has popped
+// the top frame's Go frames: the depth one less, the caller's window,
+// closure and code from its frame record -- the base frame's from its
+// state -- and the stack top the caller's, the base frame's as its run
+// was entered. It gives the pc of the caller's call and that stack top.
+//
+//go:nocheckptr
+func (r *Runtime) nativePop(ctx *nativeCtx, wb int) (retPC, saved int) {
+	pc, cwb := r.nativeRecord(wb)
 	ctx.depth--
-	ctx.filled = min(ctx.filled, ctx.depth)
+	ctx.framed = min(ctx.framed, ctx.depth)
 	ctx.topOK = 0
+	if ctx.depth == 0 {
+		st := ctx.st
+		nativeSetState(ctx, uintptr(unsafe.Pointer(st.regs)), st.f, st.f.cl, st.c)
+		saved = int(ctx.baseTop)
+	} else {
+		cl := (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref)
+		rc := nativeRegOf(ctx, cl)
+		nativeSetState(ctx, uintptr(unsafe.Pointer(&r.stack[cwb])), r.frameAt(r.frameDepth-1), cl, rc)
+		saved = cwb + int(rc.numRegs)
+	}
+	r.stackTop = saved
+	return int((pc - ctx.codeBase) / 8), saved
+}
+
+// nativeMake makes the Go frames of the frames the code entered above
+// ctx.framed, from the top down, from the context and their records: a
+// call's frame its closure (the top frame's the context's, every other's
+// in the record of the frame above it), function (register 0) and window,
+// what its last user left cleared, as rhCallW makes it. A frame of another
+// kind the code made itself, and each frame's caller's pc the call wrote.
+//
+//go:nocheckptr
+func (r *Runtime) nativeMake(ctx *nativeCtx) {
+	wb := int((ctx.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+	cl := (*closure)(nativePtr(&ctx.cl))
+	i := r.frameDepth - 1
+	for d := ctx.depth; d > ctx.framed; d-- {
+		f := r.frameAt(i)
+		if f.regKind == regFrameCall {
+			r.nativeMakeCall(f, cl, wb)
+		} else if f.regKind == regFrameGenStep {
+			// next's frame and the generator's are a step's.
+			i--
+		}
+		i--
+		_, cwb := r.nativeRecord(wb)
+		cl = (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref)
+		wb = cwb
+	}
+	ctx.framed = ctx.depth
+}
+
+// nativeMakeTop makes the top frame's Go frame where it is a call's Go has
+// not made, as nativeMake makes it, for a Go function the handlers call
+// with no exit that reads the top frame alone, throws nothing and runs no
+// code (nativeClosure, nativeSuper, nativeApply, nativeReflect): the
+// frames below it Go's to make when it needs them.
+//
+//go:nocheckptr
+func (r *Runtime) nativeMakeTop(ctx *nativeCtx) {
+	if f := (*frame)(nativePtr(&ctx.nf)); f.regKind == regFrameCall {
+		r.nativeMakeCall(f, (*closure)(nativePtr(&ctx.cl)), int((ctx.regs-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})))
+	}
+	if ctx.framed == ctx.depth-1 {
+		// Every frame below it made: the frames Go has made are all.
+		ctx.framed = ctx.depth
+	}
+}
+
+// nativeMakeCall makes f the Go frame of a call's frame of closure cl
+// whose window is at wb, as rhCallW makes it.
+func (r *Runtime) nativeMakeCall(f *frame, cl *closure, wb int) {
+	f.cl = cl
+	f.callee = (*Object)(r.stack[wb].ref)
+	f.base = wb
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || f.native != "" || f.args != nil {
+		regClearFrame(f)
+	}
+}
+
+// nativeDst is where in its window the value of the call ins goes, which
+// a frame the code entered returns to: R[A] of apply_args and super(),
+// R[B] of every other call.
+func nativeDst(ins bytecode.RInstr) int {
+	switch ins.Op() {
+	case bytecode.RApplyArgs, bytecode.RSuperCall, bytecode.RSuperForward:
+		return int(ins.A())
+	}
+	return int(ins.B())
 }
 
 // nativeBase is the handlers' block's address, where the code is entered.

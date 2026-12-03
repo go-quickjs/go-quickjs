@@ -1,5 +1,7 @@
 package nativegen
 
+import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+
 // The offsets the handlers read: the native context's (nc), the
 // frame record's (rec), and the other types' (off, size), from vm's
 // layout (loadOffsets). Runtime's and closureCode's are relative to
@@ -43,7 +45,11 @@ var (
 	ncCC        int32
 	ncCCBase    int32
 	ncMade      int32
-	ncFilled    int32
+	ncBaseTop   int32
+	ncFramed    int32
+	ncCl        int32
+	ncTickAt    int32
+	ncCountsAt  int32
 	ncUsed      int32
 	ncTopOK     int32
 	ncRetDone   int32
@@ -62,10 +68,10 @@ var (
 	ncSetterNx  int32
 	ncPolyEnt   int32
 	ncScratch   int32
-	ncFrames    int32
-	ncCap       int32
+	ncRCOff     int32
+	ncStatesLen int32
 	ncFV        int32
-	recSize     int32
+	offRtFrames int32
 
 	offObjClass int32
 	offObjFlags int32
@@ -123,8 +129,6 @@ var (
 	offStWb         int32
 	offStErr        int32
 	offRCLocals     int32
-	recNFOff        int32
-	recCodeBaseOff  int32
 	offItDone       int32
 	offItArr        int32
 	offItIdx        int32
@@ -182,11 +186,6 @@ var (
 	offEThis   int32
 	offEKind   int32
 	sizeE      int32
-
-	recRetIP int32
-	recSaved int32
-	recBOff  int32
-	recGen   int32
 
 	// A generator's step (genStep, genYield): the cursor's, the
 	// generator's and its frame's fields.
@@ -291,11 +290,6 @@ var (
 	offSwOther    int32
 )
 
-// nativeTopFields are the record's fields that the top frame's state is
-// copied from and to, with the context's (the call handler, nativePop):
-// a call saves them, a return puts them back.
-var nativeTopFields [][2]int32
-
 // loadOffsets sets the offsets from the layout being generated from.
 func loadOffsets() {
 	ncIP = off("nativeCtx.ip")
@@ -336,7 +330,11 @@ func loadOffsets() {
 	ncCC = off("nativeCtx.cc")
 	ncCCBase = off("nativeCtx.ccBase")
 	ncMade = off("nativeCtx.made")
-	ncFilled = off("nativeCtx.filled")
+	ncBaseTop = off("nativeCtx.baseTop")
+	ncFramed = off("nativeCtx.framed")
+	ncCl = off("nativeCtx.cl")
+	ncTickAt = off("nativeCtx.tickAt")
+	ncCountsAt = off("nativeCtx.countsAt")
 	ncUsed = off("nativeCtx.used")
 	ncTopOK = off("nativeCtx.topOK")
 	ncRetDone = off("nativeCtx.retDone")
@@ -355,10 +353,10 @@ func loadOffsets() {
 	ncSetterNx = off("nativeCtx.setterNext")
 	ncPolyEnt = off("nativeCtx.polyEntries")
 	ncScratch = off("nativeCtx.scratch")
-	ncFrames = off("nativeCtx.frames")
-	ncCap = off("nativeCtx.cap")
+	ncRCOff = off("nativeCtx.rcOff")
+	ncStatesLen = off("nativeCtx.states") + 8
 	ncFV = off("nativeCtx.fv")
-	recSize = size("nativeRec")
+	offRtFrames = rtRel(off("Runtime.frames"))
 
 	offObjClass = off("Object.class")
 	offObjFlags = off("Object.flags")
@@ -413,8 +411,6 @@ func loadOffsets() {
 	offStWb = off("regState.wb")
 	offStErr = off("regState.err")
 	offRCLocals = off("regCode.locals")
-	recNFOff = off("nativeRec.nf")
-	recCodeBaseOff = off("nativeRec.codeBase")
 	offItDone = off("iterObject.st") + off("iterState.done")
 	offItArr = off("iterObject.st") + off("iterState.arr")
 	offItIdx = off("iterObject.st") + off("iterState.idx")
@@ -472,11 +468,6 @@ func loadOffsets() {
 	offEThis = off("regCallCache.this")
 	offEKind = off("regCallCache.kind")
 	sizeE = size("regCallCache")
-
-	recRetIP = off("nativeRec.retIP")
-	recSaved = off("nativeRec.saved")
-	recBOff = off("nativeRec.bOff")
-	recGen = off("nativeRec.gen")
 
 	offItIter = off("iterObject.st") + off("iterState.iter")
 	offItNext = off("iterObject.st") + off("iterState.next")
@@ -561,15 +552,6 @@ func loadOffsets() {
 	offSwNums = off("regSwitchTable.nums")
 	offSwOther = off("regSwitchTable.other")
 
-	nativeTopFields = [][2]int32{
-		{off("nativeRec.regs"), ncRegs},
-		{off("nativeRec.ic"), ncIC},
-		{off("nativeRec.cc"), ncCC},
-		{off("nativeRec.codeBase"), ncCodeBase},
-		{off("nativeRec.rc"), ncRC},
-		{off("nativeRec.nf"), ncNF},
-		{off("nativeRec.fv"), ncFV},
-	}
 }
 
 // scr is scratch word i.
@@ -580,3 +562,15 @@ func scr(i int) int32 { return ncScratch + int32(8*i) }
 func rtRel(off int32) int32 { return off - int32(rtBase) }
 
 func ccRel(off int32) int32 { return off - int32(ccBase) }
+
+// A native frame's record (vm's nativeRecord), the two registers below
+// its window that register code reserves (bytecode.RFrameRecRegs), by its
+// words' offsets from the window: the continuation its return goes to and
+// its caller's closure; its caller's call instruction's address and the
+// caller's window.
+const (
+	recRet  = -16 * bytecode.RFrameRecRegs
+	recClos = recRet + 8
+	recPC   = recRet + 16
+	recBase = recRet + 24
+)

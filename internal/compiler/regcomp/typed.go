@@ -69,7 +69,12 @@ func CompileTyped(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, m *asmjs
 	// past which every call's window is.
 	t := &tgen{m: m, f: f, fn: fn, rec: rec, lit: lit, sites: g.CallSites, win: 1 << 15}
 	t.compile()
+	// The window's frame record's registers below it (gen.window), where
+	// the code calls: the window is the return's register too.
 	win := t.nregs
+	if t.calls > 0 {
+		win += WindowRecordRegs
+	}
 	// Then as many as it takes for every branch to reach: one whose
 	// offset is past 16 bits is made far in the next (tgen.far), as the
 	// ordinary code's jumps are (generate).
@@ -1423,7 +1428,11 @@ func (t *tgen) finish(g *bytecode.RegCode) *bytecode.RegCode {
 		}
 	}
 	nregs := t.win + 2 + t.maxArgs
-	for i := 0; i < 2+t.maxArgs; i++ {
+	from := 0
+	if t.calls > 0 {
+		from = -WindowRecordRegs
+	}
+	for i := from; i < 2+t.maxArgs; i++ {
 		t.reg(t.win+i, bytecode.RegValue)
 	}
 	rc := &bytecode.RegCode{

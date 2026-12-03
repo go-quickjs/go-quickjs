@@ -2019,13 +2019,13 @@ func rhStrFreeze(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 
 func rhNewArrayE(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.kept.pc = pc + 1
-	st.r.regNewArrayE(st.f, st.c, &st.kept, regs)
+	st.r.regNewArrayE(st.f.cl, st.c, &st.kept, regs)
 	return pc + 1
 }
 
 func rhNewObjectLit(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.kept.pc = pc + 1
-	st.r.regNewObjectLit(st.f, st.c, &st.kept, regs)
+	st.r.regNewObjectLit(st.f.cl, st.c, &st.kept, regs)
 	return pc + 1
 }
 

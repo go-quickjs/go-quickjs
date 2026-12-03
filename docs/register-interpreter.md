@@ -760,9 +760,8 @@ gives the handler its arguments in Go's registers and its frame the room
 they spill to. Where the handler gives back `^pc`, the stub calls the slow
 function the same way; the code goes on at the pc they give, the pinned
 registers put back from the context. Where the frame has ended, where Go
-has no state for the depth yet, where the native frame stack is full, and
-at the base frame's return, the stub returns to `nativeRun`, which does the
-rest and enters the code again. A handler whose miss the Go handler would
+has no state for the depth yet, and at the base frame's return, the stub
+returns to `nativeRun`, which does the rest and enters the code again. A handler whose miss the Go handler would
 only send to its slow function calls the slow function at once
 (`nativeSlowOnMiss`).
 
@@ -830,9 +829,8 @@ The feedback dispatcher counts the call again as it dispatches it again, and
 **The context.** What the code reads beyond the pinned registers is the
 context (`nativeCtx`), kept by a frame's `regState` and made at its first
 native run: the top frame's code, caches and closure, the runtime's fields
-it reads, and the native frame stack, one record a call the code made
-itself, which starts at 8 records and doubles up to 128 (a call past that
-is Go's). A realm's fields -- its prototypes, its caches of the in
+it reads, and how many frames the code has entered above the base frame,
+each with its frame record in the value stack (below). A realm's fields -- its prototypes, its caches of the in
 operator's answers and of the primitives' methods -- are read through the
 realm running now, the Runtime's first word, at offsets the context gives,
 never by an address saved in the context, since the collector does not see
@@ -935,7 +933,15 @@ left set, cleared where they are (`regEnterW`). The this, new.target and
 arguments are the window's: a frame's `regKind` says so to the readers that
 find them through the record. One decrement and one compare make the depth
 and interrupt checks. Natively, `call_w` enters a callee as `rhCallW` does
-and pushes the caller's state on the native frame stack; `ret` pops it.
+and writes the callee's frame record; `ret` returns through it.
+
+**The native frame record** is two registers of the caller's below every
+call's window, which register code reserves there
+(`bytecode.RFrameRecRegs`, `gen.window`): the continuation, the
+caller's closure, its call and its window, one chain through the value
+stack. A call's Go frame is made from the record only when Go needs it.
+docs/calls.md is their design: "The frame record", "The plain call
+handlers", "Go's frames from the records" and "Exits during calls".
 
 The interpreter recurses on the Go stack in Go, a call of `runReg` for each
 JavaScript call; natively it does not, and Go is entered only at an exit.
@@ -1135,8 +1141,8 @@ the stack is shallower than `tailCallDepth` they are ordinary calls. Deeper,
 a strict callee that keeps no arguments and does not suspend is given the
 frame in place (`regTailTo`): the arguments moved to the parameters, the
 bindings past them undefined, the frame record the callee's; natively the
-caller's state stays on the native frame stack, so that the callee returns
-to the frame's caller. A chain of such calls runs in one frame however long
+frame's native record stays as it is, its caller the same, so that the
+callee returns to the frame's caller. A chain of such calls runs in one frame however long
 it is.
 
 **Arguments.** `arguments.length` and `arguments[i]` of a function whose

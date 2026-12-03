@@ -98,6 +98,7 @@ func (r *Runtime) newNativeCtxTyped(st *regState) *nativeCtx {
 	ctx.goTable = uintptr(unsafe.Pointer(&nativeTypedExitTable[0]))
 	ctx.slowTable = uintptr(unsafe.Pointer(&nativeTypedSlowTable[0]))
 	ctx.callMissFn = *(*uintptr)(unsafe.Pointer(&nativeCallMissTypedFn))
+	ctx.rcOff = unsafe.Offsetof(closureCode{}.regTyped) - ccBase
 	return ctx
 }
 
@@ -106,7 +107,7 @@ var nativeCallMissTypedFn func(*[1 << 16]Value, bytecode.RInstr, int, *regState)
 
 // nativeLoopTyped is nativeLoop over the typed table.
 func (r *Runtime) nativeLoopTyped(st *regState, ctx *nativeCtx, f *frame, c *regCode, start int) (Value, error) {
-	ctx.depth, ctx.filled = 0, 0
+	ctx.depth, ctx.framed = 0, 0
 	nativeSetTop(ctx, uintptr(unsafe.Pointer(st.regs)), f, c)
 	ctx.ip = uintptr(c.code) + uintptr(start)*8
 	ctx.top, ctx.topOK = st, 1
@@ -163,13 +164,6 @@ func (r *Runtime) nativeLoopTyped(st *regState, ctx *nativeCtx, f *frame, c *reg
 		ctx.miss = 0
 		if n := r.nativeCounts; n != nil {
 			atomic.AddInt64(&n.exits[op], 1)
-		}
-		if ctx.depth == ctx.cap && ctx.cap < nativeMaxDepth && (op == bytecode.RCallW || op == bytecode.RCallMW || op == bytecode.RCallWT || op == bytecode.RCallMWT || op == bytecode.RIterNext) {
-			// A call, or a generator's step, the frame stack has no room
-			// for: the stack grown, the call tried again, nothing of it
-			// done.
-			ctx.grow()
-			continue
 		}
 		if miss {
 			pc = nativeCallMissTyped(s.regs, w, pc, s)

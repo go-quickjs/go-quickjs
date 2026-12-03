@@ -132,8 +132,7 @@ func (c *Compiler) storeAt() {
 func (c *Compiler) upvalAddr(idx uint32, miss Label) {
 	a := &c.a
 	l := c.l
-	a.Load(x3, ctx, l.CtxNF)
-	a.Load(x3, x3, l.FrameCl)
+	a.Load(x3, ctx, l.CtxCl)
 	a.Load(x6, x3, l.ClUpvals+8)
 	a.CmpImm(x6, int64(idx), true)
 	a.BCond(LS, miss)

@@ -1,6 +1,11 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"math"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
 
 // The register interpreter's calls and slow path, after its loop
 // (reg_run.go): rhCallW first, which the layout lock's pad W
@@ -154,6 +159,13 @@ func rhCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 					nf.newTarget = Undefined
 				}
 				nf.regKind = regFrameCall
+				// The frame record, in the two registers below the window,
+				// as the native call writes it: Go's continuation (none),
+				// the caller's closure, the call's address and the
+				// caller's window (nativeRecord).
+				rec := regWindow(r.stack, base-bytecode.RFrameRecRegs)
+				rec[0] = Value{ref: unsafe.Pointer(f.cl)}
+				rec[1] = Value{num: math.Float64frombits(uint64(uintptr(c.code) + uintptr(pc)*8)), ref: unsafe.Pointer(regs)}
 				var v Value
 				var err error
 				if jitBuilt && cl.jitEnters {

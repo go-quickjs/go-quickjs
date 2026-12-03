@@ -32,7 +32,6 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 	for _, t := range []reflect.Type{
 		reflect.TypeFor[nativeCtx](),
 		reflect.TypeFor[nativeTypedCtx](),
-		reflect.TypeFor[nativeRec](),
 		reflect.TypeFor[Runtime](),
 		reflect.TypeFor[regState](),
 		reflect.TypeFor[regCode](),
@@ -181,6 +180,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"regFrameCall":     uint64(regFrameCall),
 		"regFrameEnter":    uint64(regFrameEnter),
 
+		"frameBlockSize":  frameBlockSize,
 		"tailCallDepth":   uint64(tailCallDepth),
 		"linearScanLimit": uint64(linearScanLimit),
 		"maxCacheFills":   uint64(maxCacheFills),

@@ -96,7 +96,7 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 		// spread call's.
 		argc = 1
 	}
-	w := g.allocN(2 + argc)
+	w := g.window(2 + argc)
 	op := bytecode.RCallW
 	if m, ok := n.Tag.(*ast.Member); ok && !m.Optional && special(m) {
 		g.specialCallee(m, w)
@@ -330,7 +330,7 @@ func (g *gen) arrayFrom(pre int, els []ast.Expr, dst int) int {
 // (call_spread): the function, its this -- a method's receiver,
 // or undefined -- and an array of the arguments in a window.
 func (g *gen) spreadCall(n *ast.Call, dst int) int {
-	w := g.allocN(3)
+	w := g.window(3)
 	if m, ok := n.Callee.(*ast.Member); ok && special(m) {
 		mm := *m
 		if m.Optional {
@@ -489,7 +489,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 		// The arguments in an array, as a spread call's.
 		argc = 1
 	}
-	w := g.allocN(2 + argc)
+	w := g.window(2 + argc)
 	op := bytecode.RCallW
 	callee := n.Callee
 	var outer *chainCtx

@@ -67,8 +67,9 @@ type Layout struct {
 	// ElemStrCharCodeAt String.prototype.charCodeAt's kind.
 	StrAux, StrASCII, FDElemOp, FDBound int32
 	ElemStrCharCodeAt                   uint8
-	// A frame record's closure, and a closure's upvalues (a slice).
-	FrameCl, ClUpvals int32
+	// The context's word of the top frame's closure, and a closure's
+	// upvalues (a slice).
+	CtxCl, ClUpvals int32
 	// An object's shape and values, a cache entry's size, own shape and
 	// slot index.
 	ObjShape, ObjValp, CacheSize, CacheOwnShape, CacheIdx int32

@@ -1251,8 +1251,7 @@ func (c *Compiler) storeAt() {
 func (c *Compiler) upvalAddr(idx uint32, miss Label) {
 	a := &c.a
 	l := c.l
-	a.Load(RSI, RDI, l.CtxNF)
-	a.Load(RSI, RSI, l.FrameCl)
+	a.Load(RSI, RDI, l.CtxCl)
 	a.MovImm(RCX, uint64(idx))
 	a.CmpMem(RCX, RSI, l.ClUpvals+8, true)
 	a.Jcc(CondAE, miss)

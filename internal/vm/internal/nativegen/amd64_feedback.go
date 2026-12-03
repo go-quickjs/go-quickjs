@@ -248,18 +248,17 @@ func feedbackEdgeAMD64(a *Asm, bc, up bool) {
 }
 
 // blCallerAMD64 makes R13, and the context's table, the baseline table
-// where the caller a return goes back to has baseline code, its frame
-// record on the native frame stack: the return's dispatch then goes on in
-// the caller's code. At the base frame, Go picks the table (nativeSetTop).
-// It uses R8 and R9, and goes on at skip, which its caller binds after it.
+// where the caller a return goes back to has baseline code: its closure's
+// template, the top frame's record's closure. The return's dispatch then
+// goes on in the caller's code. At the base frame, Go picks the table
+// (nativeSetTop). It uses R8 and R9, and goes on at skip, which its caller
+// binds after it.
 func blCallerAMD64(a *Asm, skip Label) {
-	a.Load(R8, RDI, ncDepth)
-	a.Op(Test, R8, R8, true)
+	a.CmpMemImm8(RDI, ncDepth, 0)
 	a.Jcc(CondE, skip)
-	a.MovImm(R9, uint64(recSize))
-	a.Imul(R8, R9)
-	a.AddMem(R8, RDI, ncFrames)
-	a.Load(R8, R8, off("nativeRec.cc")-recSize)
+	a.Load(R8, R12, recClos)
+	a.Load(R8, R8, offClCode)
+	a.AddMem(R8, RDI, ncCCBase)
 	a.CmpMemImm8(R8, ccRel(off("closureCode.jitBLMap")), 0)
 	a.Jcc(CondE, skip)
 	a.Load(R13, R13, 8*int32(blSlotBL()))

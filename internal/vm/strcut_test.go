@@ -21,10 +21,10 @@ func heapNow() int64 {
 	return int64(ms.HeapAlloc)
 }
 
-// strCutCase is a built-in that returns a cut string: each of twelve parents,
-// mk(i), is held by nothing but its turn of the loop, and keep gets the cut.
-// A short cut is copied, and leaves almost nothing live; a long one, at least
-// half of its parent, shares, is counted at its size, and goes over the limit.
+// strCutCase is a built-in that returns a cut string: each parent, mk(i), is
+// held by nothing but its turn of the loop, and keep gets the cut. A short cut
+// is copied, and leaves almost nothing live; a long one, at least half of its
+// parent, shares, is counted at its size, and goes over the limit.
 type strCutCase struct {
 	name string
 	// mk makes parent p, 4 MB or so, from the turn i.
@@ -33,6 +33,22 @@ type strCutCase struct {
 	// past half of it.
 	short, long string
 }
+
+// strCutRoots are the sizes of the cases' parents of other than 4 MB.
+var strCutRoots = map[string]int64{"Segmenter": 1 << 20}
+
+// strCutLimit is the memory limit the cuts run under: room for a handful
+// of dead parents of 4 MB, eight, which the frame's registers may hold
+// until the code writes them again -- dead values the meter counts, as an
+// interpreter's register file keeps them, whatever the cut rule; which of
+// them stay is the register allocation's. A loop of strCutTurns parents,
+// each held by a cut that shares with it, passes three times the limit: a
+// broken cut rule grows past it by far, a working one stays flat.
+const strCutLimit = 8 * 4 << 20
+
+// strCutTurns is how many parents of root bytes a loop makes under limit:
+// three times the limit's worth.
+func strCutTurns(limit, root int64) int64 { return 3 * limit / root }
 
 const (
 	strCutPlain = `"  ab,cd " + i + "x".repeat(4e6) + i + ",ef  "`
@@ -79,7 +95,10 @@ var strCutCases = []strCutCase{
 	{"RegExp.leftContext", strCutPlain, `(/ab/.test(p), RegExp.leftContext)`, ``},
 	{"RegExp.rightContext", strCutPlain, `(/,ef/.test(p), RegExp.rightContext)`, ``},
 	{"padEnd's filler", `"é".repeat(2e6) + i`, `"x".padEnd(40, p)`, ``},
-	{"Segmenter", strCutPlain, `new Intl.Segmenter("en").segment(p.slice(0, 2e6)).containing(4).segment`, ``},
+	// Of a parent of 1 MB: the segments of half of it, dead after the turn,
+	// are counted at some 12 MB, of 2 MB's at some 50.
+	{"Segmenter", `"  ab,cd " + i + "x".repeat(1e6) + i + ",ef  "`,
+		`new Intl.Segmenter("en").segment(p.slice(0, 5e5)).containing(4).segment`, ``},
 	{"JSON.parse", `'["ab",' + JSON.stringify("x".repeat(4e6) + i) + ']'`, `JSON.parse(p)[0]`, `JSON.parse(p)[1]`},
 	{"JSON.parse, not ASCII", `'["éb",' + JSON.stringify("é".repeat(2e6) + i) + ']'`, `JSON.parse(p)[0]`, `JSON.parse(p)[1]`},
 	{"JSON.parse, escaped", `'["a\\nb",' + JSON.stringify("x".repeat(4e6) + i) + ']'`, `JSON.parse(p)[0]`, ``},
@@ -102,21 +121,31 @@ var strCutCases = []strCutCase{
 // TestStringCutsUnderALimit runs every built-in that returns a cut string,
 // under a limit, with a parent nothing else holds: a short cut leaves nothing
 // of its parent, with no error, and a long one is counted, and ends in
-// ErrMemoryLimit. KI-77: twelve parents of 4 MB each held by their short cuts
-// are 48 MB past a limit of 16 that nothing sees.
+// ErrMemoryLimit. KI-77: parents of 4 MB each held by their short cuts are
+// past the limit, and nothing sees them. The limit has room for the dead
+// values a frame keeps until it writes their registers again, which the
+// register allocation decides, and the loop makes three times the limit's
+// worth of parents (strCutLimit, strCutTurns): what the test tells apart is
+// a memory that grows with the turns from one that stays flat.
 func TestStringCutsUnderALimit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("makes gigabytes of strings")
 	}
-	run := func(t *testing.T, r *Runtime, mk, cut string) error {
-		t.Helper()
-		_, err := r.Run(compileForTest(t, fmt.Sprintf(
-			`for (let i = 0; i < 12; i++) { let p = %s; keep.push(%s) }`, mk, cut)))
-		return err
-	}
+	const limit = strCutLimit
 	for _, c := range strCutCases {
+		root := strCutRoots[c.name]
+		if root == 0 {
+			root = 4 << 20
+		}
+		turns := strCutTurns(limit, root)
+		run := func(t *testing.T, r *Runtime, cut string) error {
+			t.Helper()
+			_, err := r.Run(compileForTest(t, fmt.Sprintf(
+				`for (let i = 0; i < %d; i++) { let p = %s; keep.push(%s) }`, turns, c.mk, cut)))
+			return err
+		}
 		t.Run(c.name, func(t *testing.T) {
-			r := newTestRuntime(t, Config{MemoryLimit: 16 << 20})
+			r := newTestRuntime(t, Config{MemoryLimit: limit})
 			defer r.Close()
 			r.SetEvaluator(func(source string, _ EvalRequest) (*bytecode.Function, error) {
 				return compileForTest(t, source), nil
@@ -125,22 +154,27 @@ func TestStringCutsUnderALimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			before, at := heapNow(), r.meter.walk(r)
-			if err := run(t, r, c.mk, c.short); err != nil {
+			if err := run(t, r, c.short); err != nil {
 				t.Fatalf("short cut: %v", err)
 			}
-			if held, counted := heapNow()-before, r.meter.walk(r)-at; held-counted > 1<<20 {
-				t.Errorf("twelve short cuts hold %.1f MB, counted at %.1f", float64(held)/(1<<20), float64(counted)/(1<<20))
+			// What the heap holds and the meter does not count: the cuts'
+			// parents where the rule is broken, three times the limit;
+			// where it works, the dead values the stack's registers past
+			// its top keep, which no walk counts, the collector sees, and
+			// the next frames overwrite -- a handful at most.
+			if held, counted := heapNow()-before, r.meter.walk(r)-at; held-counted > limit/2 {
+				t.Errorf("%d short cuts hold %.1f MB, counted at %.1f", turns, float64(held)/(1<<20), float64(counted)/(1<<20))
 			}
 			if c.long == "" {
 				return
 			}
-			r2 := newTestRuntime(t, Config{MemoryLimit: 16 << 20})
+			r2 := newTestRuntime(t, Config{MemoryLimit: limit})
 			defer r2.Close()
 			r2.SetEvaluator(r.evaluator)
 			if _, err := r2.Run(compileForTest(t, `var keep = []`)); err != nil {
 				t.Fatal(err)
 			}
-			if err := run(t, r2, c.mk, c.long); !errors.Is(err, ErrMemoryLimit) {
+			if err := run(t, r2, c.long); !errors.Is(err, ErrMemoryLimit) {
 				t.Errorf("long cut: %v, want ErrMemoryLimit", err)
 			}
 		})

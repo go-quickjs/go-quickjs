@@ -355,7 +355,7 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 		if g.err != "" {
 			break
 		}
-		w := g.allocN(2)
+		w := g.window(2)
 		g.closureConst(int(st.Const), w)
 		g.cold(bytecode.RSetHomeObject, w, ctor, 0)
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(w+1), r16(ctor), 0))

@@ -39,7 +39,7 @@ func TestHandlerTables(t *testing.T) {
 // portableHandlerTables lists the tables every architecture has.
 func portableHandlerTables() []string {
 	var out []string
-	out = append(out, handlerTableLines("regTable", &regTable)...)
+	out = append(out, handlerTableLines("regTable", &regTableUnchecked)...)
 	out = append(out, handlerTableLines("regSlowTable", &regSlowTable)...)
 	out = append(out, handlerTableLines("regTypedTable", &regTypedTable)...)
 	out = append(out, handlerTableLines("regTypedSlowTable", &regTypedSlowTable)...)

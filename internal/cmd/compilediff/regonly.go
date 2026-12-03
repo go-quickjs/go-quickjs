@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -249,12 +251,47 @@ func (d *writer) regSymbolic(fn *bytecode.Function) {
 			n++
 		}
 	}
+	cr := canonRegs{}
 	for pc, w := range rc.Code {
+		if canonRegsFlag {
+			// The instruction as Format writes it, its registers renamed,
+			// then what regInstr names past its raw operands.
+			ins := regInstr(t, fn, rc, pc, w)
+			fmt.Fprintf(d.w, "r%5d %s | %s ; pos %s\n", pc, cr.line(rc.Format(pc)), rawOperands.ReplaceAllString(ins, ""), regPos(fn, rc, pc))
+			continue
+		}
 		fmt.Fprintf(d.w, "r%5d %s ; pos %s\n", pc, regInstr(t, fn, rc, pc, w), regPos(fn, rc, pc))
 	}
 	v := reflect.ValueOf(rc).Elem()
 	for i := range v.NumField() {
 		f := regCodeType.Field(i)
+		if canonRegsFlag {
+			switch f.Name {
+			case "NumRegs":
+				continue
+			case "This":
+				fmt.Fprintln(d.w, "reg This:", cr.reg(rc.This))
+				continue
+			case "LocalReg":
+				fmt.Fprint(d.w, "reg LocalReg:")
+				for _, r := range rc.LocalReg {
+					fmt.Fprint(d.w, " ", cr.reg(int(r)))
+				}
+				fmt.Fprintln(d.w)
+				continue
+			case "Caps":
+				for k, caps := range rc.Caps {
+					if caps != nil {
+						fmt.Fprintf(d.w, "reg caps %s", t.konst(uint32(k)))
+						for _, r := range caps {
+							fmt.Fprint(d.w, " ", cr.reg(int(r)))
+						}
+						fmt.Fprintln(d.w)
+					}
+				}
+				continue
+			}
+		}
 		switch f.Name {
 		case "Code", "SrcPC", "SiteName", "Names", "Constants", "PropSites", "Aux", "FarNames", "Lines",
 			"Leaf", "PureCalls", "PureTail":
@@ -306,6 +343,42 @@ func (d *writer) regSymbolic(fn *bytecode.Function) {
 		d.value(v.Field(i))
 		fmt.Fprintln(d.w)
 	}
+}
+
+// canonRegsFlag (-canonregs) writes each function's registers by the
+// order they first appear in its code and tables rather than by number,
+// and leaves its frame size out: two compiles that number the frame
+// differently -- the call windows' frame records reserved below them --
+// write the same output where their code is otherwise the same.
+var canonRegsFlag bool
+
+// canonRegs is one function's renaming of its registers by first
+// appearance.
+type canonRegs map[int]int
+
+func (c canonRegs) reg(r int) string {
+	if r < 0 {
+		return fmt.Sprint(r)
+	}
+	n, ok := c[r]
+	if !ok {
+		n = len(c)
+		c[r] = n
+	}
+	return fmt.Sprintf("R%d", n)
+}
+
+var regToken = regexp.MustCompile(`\br(\d+)\b`)
+
+// rawOperands are regInstr's operands written as numbers.
+var rawOperands = regexp.MustCompile(`\b[abcx]\d+\b`)
+
+// line is Format's text with each register renamed.
+func (c canonRegs) line(s string) string {
+	return regToken.ReplaceAllStringFunc(s, func(m string) string {
+		n, _ := strconv.Atoi(m[1:])
+		return c.reg(n)
+	})
 }
 
 // regInstr writes the instruction w at pc with the operands that index

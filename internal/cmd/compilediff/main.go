@@ -137,7 +137,17 @@ func run(cmd string, args []string) (same bool, err error) {
 	fs.BoolVar(&o.reg, "reg", false, "the register code alone, its operands as what they name")
 	fs.BoolVar(&noPos, "nopos", false, "-reg: no positions")
 	fs.BoolVar(&noLeaf, "noleaf", false, "-reg: no leaf kinds")
+	fs.BoolVar(&canonRegsFlag, "canonregs", false, "-reg: registers by their first appearance in each function, frame sizes left out")
+	for _, f := range hereFlags {
+		f(fs)
+	}
 	fs.Parse(args)
+	var here []string
+	for _, f := range hereApply {
+		if flag, on := f(); on {
+			here = append(here, flag)
+		}
+	}
 	roots := fs.Args()
 	if len(roots) == 0 {
 		return false, errors.New("no directories given")
@@ -160,8 +170,16 @@ func run(cmd string, args []string) (same bool, err error) {
 	if base == "" {
 		return false, errors.New("give -base REV, or one of dump, diff and show")
 	}
-	return compareWith(base, roots, o)
+	return compareWith(base, roots, o, here)
 }
+
+// hereFlags and hereApply are the flags of this side's tool alone
+// (*_here.go), and what each does once parsed, which reports the flag
+// where it is set: given to this side's dumps, never the base's.
+var (
+	hereFlags []func(*flag.FlagSet)
+	hereApply []func() (string, bool)
+)
 
 // flags are what passes o on to the other side's tool.
 func (o options) flags() []string {
@@ -172,6 +190,9 @@ func (o options) flags() []string {
 	if noPos {
 		f = append(f, "-nopos")
 	}
+	if canonRegsFlag {
+		f = append(f, "-canonregs")
+	}
 	if noLeaf {
 		f = append(f, "-noleaf")
 	}
@@ -179,7 +200,7 @@ func (o options) flags() []string {
 }
 
 // compareWith runs this build and one of base.
-func compareWith(rev string, roots []string, o options) (same bool, err error) {
+func compareWith(rev string, roots []string, o options, here []string) (same bool, err error) {
 	dir, err := os.MkdirTemp("", "compilediff")
 	if err != nil {
 		return false, err
@@ -201,7 +222,7 @@ func compareWith(rev string, roots []string, o options) (same bool, err error) {
 		return false, err
 	}
 	fmt.Fprintln(os.Stderr, "compiling here")
-	b, err := output(self, dumpArgs...)
+	b, err := output(self, append(append([]string{"dump"}, here...), dumpArgs[1:]...)...)
 	if err != nil {
 		return false, err
 	}
@@ -217,7 +238,7 @@ func compareWith(rev string, roots []string, o options) (same bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	tb, err := output(self, showArgs...)
+	tb, err := output(self, append(append([]string{"show"}, here...), showArgs[1:]...)...)
 	if err != nil {
 		return false, err
 	}
@@ -260,7 +281,7 @@ func buildBase(rev, dir string) (string, error) {
 		return "", err
 	}
 	for _, p := range src {
-		if strings.HasSuffix(p, "_test.go") {
+		if strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, "_here.go") {
 			continue
 		}
 		b, err := os.ReadFile(p)

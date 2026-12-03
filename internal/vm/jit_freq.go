@@ -97,26 +97,3 @@ func jitCountedCallee(cl *closure) bool {
 	}
 	return false
 }
-
-// nativeGrowUncount takes back the count of the call the frame stack had
-// no room for: the feedback dispatcher counted it where it dispatched it,
-// and counts it again as it dispatches it once the stack has grown, as
-// nativeCallMiss's call made again is (jitRegUncount), so that the site's
-// frequency, which the JIT inlines by, counts the call once; nothing where
-// the plain dispatcher, which counts nothing, runs. Only a build with the
-// JIT has it, and nativeDrive calls it before grow, the dispatcher's test
-// here: called from grow, it made grow too large to inline there, and
-// nativeDrive another function with the JIT built in than without it.
-//
-//go:noinline
-func nativeGrowUncount(ctx *nativeCtx) {
-	if len(ctx.recs) == 0 || ctx.disp != nativeFeedback {
-		return
-	}
-	switch w := bytecode.RInstr(ctx.w); w.Op() {
-	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
-		if s := ctx.top; jitBuilt && s != nil && s.cl != nil {
-			s.cl.closureCode.jitRegUncount(int(w.C()))
-		}
-	}
-}

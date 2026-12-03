@@ -911,6 +911,13 @@ const (
 	SwitchNull
 )
 
+// RFrameRecRegs is how many registers below a call's window hold the
+// callee's frame record (docs/register-interpreter.md, "Frames and
+// calls"): its caller's continuation, its position and window, and the
+// callee's closure where the window's register 0 does not hold it. The
+// caller reserves them with the window and reads none of them.
+const RFrameRecRegs = 2
+
 // RegCode is a function's code in the register form.
 type RegCode struct {
 	Code []RInstr

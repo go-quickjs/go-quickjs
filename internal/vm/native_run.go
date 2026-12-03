@@ -196,7 +196,7 @@ func (r *Runtime) nativeCallback(c *regCode) (*regState, *nativeCtx) {
 // again after each instruction it leaves to Go, until the frame returns
 // or throws (nativeDrive).
 func (r *Runtime) nativeLoop(st *regState, ctx *nativeCtx, f *frame, c *regCode, start int) (Value, error) {
-	ctx.depth, ctx.filled = 0, 0
+	ctx.depth, ctx.framed = 0, 0
 	nativeSetTop(ctx, uintptr(unsafe.Pointer(st.regs)), f, c)
 	ctx.ip = uintptr(c.code) + uintptr(start)*8
 	ctx.top, ctx.topOK = st, 1
@@ -261,18 +261,6 @@ func (r *Runtime) nativeDrive(st *regState, ctx *nativeCtx, entered bool) (Value
 		if n := r.nativeCounts; n != nil {
 			atomic.AddInt64(&n.exits[op], 1)
 		}
-		if ctx.depth == ctx.cap && ctx.cap < nativeMaxDepth && (op == bytecode.RCallW || op == bytecode.RCallMW || op == bytecode.RCallWT || op == bytecode.RCallMWT || op == bytecode.RIterNext || op == bytecode.RNewW) {
-			// A call, or a generator's step, the frame stack has no room
-			// for: the stack grown, the call tried again, nothing of it
-			// done. The feedback dispatcher's count of the call taken back
-			// first (nativeGrowUncount), here rather than in grow, which
-			// stays small enough to inline with the JIT built in too.
-			if jitBuilt {
-				nativeGrowUncount(ctx)
-			}
-			ctx.grow()
-			continue
-		}
 		if miss {
 			pc = nativeCallMiss(s.regs, w, pc, s)
 		} else {
@@ -320,10 +308,11 @@ func (r *Runtime) nativeCallbackRun(cb *regCallback, f *frame, regs *[1 << 16]Va
 		st.f, st.c, st.cl, st.err = f, c, cb.cl, nil
 		st.wb = cb.base
 		st.regs = regs
-		ctx.depth, ctx.filled = 0, 0
+		ctx.depth, ctx.framed = 0, 0
 		nativeSetTop(ctx, uintptr(unsafe.Pointer(regs)), f, c)
 		cb.set = f
 	}
+	ctx.baseTop = int64(r.stackTop)
 	// The base frame the top one: a call the last run made and returned
 	// from natively left the deeper state's.
 	if ctx.top != st {
@@ -518,21 +507,12 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.reflectFn = *(*uintptr)(unsafe.Pointer(&nativeReflectFn))
 	ctx.reflect = unsafe.Offsetof(Realm{}.reflectConstructFn)
 	ctx.applyAt = unsafe.Offsetof(Realm{}.applyFn)
-	ctx.grow()
+	ctx.rcOff = unsafe.Offsetof(closureCode{}.reg) - ccBase
+	if ctx.disp == nativeFeedback && nativeFeedback != nativePlain {
+		ctx.tickAt, ctx.countsAt = nativeTickAt()
+	}
+	ctx.states = make([]*regState, 8)
 	st.native = ctx
-}
-
-// grow gives the native frame stack twice the room, 8 records at first,
-// up to nativeMaxDepth.
-func (ctx *nativeCtx) grow() {
-	n := min(max(2*len(ctx.recs), 8), nativeMaxDepth)
-	recs := make([]nativeRec, n)
-	copy(recs, ctx.recs)
-	states := make([]*regState, n)
-	copy(states, ctx.states)
-	ctx.recs, ctx.states = recs, states
-	ctx.frames = uintptr(unsafe.Pointer(&recs[0]))
-	ctx.cap = int64(n)
 }
 
 // nativeLeave ends nativeRun once the base frame has returned or thrown:
@@ -541,8 +521,8 @@ func (ctx *nativeCtx) grow() {
 // below may be none: each the run gave a frame (ctx.used) is cleared, or a
 // deep one would keep its frame's closure, and so its realm, for as long
 // as the base frame's state. Those past it were cleared by the run that
-// used them: a callback's entry clears what it used, not the 128 states a
-// recursion once grew the stack to.
+// used them: a callback's entry clears what it used, not every state a
+// recursion once grew the list to.
 func (r *Runtime) nativeLeave(st *regState, ctx *nativeCtx) {
 	nativeReset(ctx)
 	r.regLeave(st)
@@ -571,9 +551,25 @@ func nativeReset(ctx *nativeCtx) {
 func nativeTypeWord(v any) uintptr { return (*[2]uintptr)(unsafe.Pointer(&v))[0] }
 
 // nativeSetTop makes frame f, running c with its registers at regs, the
-// context's top frame.
+// context's top frame, in its template's tier's table; the base frame's,
+// at depth 0, with the stack top a return to it gives back.
 func nativeSetTop(ctx *nativeCtx, regs uintptr, f *frame, c *regCode) {
 	cl := f.cl
+	nativeSetState(ctx, regs, f, cl, c)
+	if ctx.depth == 0 {
+		ctx.baseTop = int64(ctx.st.r.stackTop)
+	}
+	if jitBuilt {
+		// The template's tier: its baseline code's table where it has
+		// some (jit_baseline.go).
+		ctx.table = jitBLTable(ctx, cl.closureCode)
+	}
+}
+
+// nativeSetState makes frame f, of closure cl, running c with its
+// registers at regs, the context's top frame's state: what a return's
+// continuation reloads. f may be one Go has not made (nativeMake).
+func nativeSetState(ctx *nativeCtx, regs uintptr, f *frame, cl *closure, c *regCode) {
 	ctx.regs = regs
 	ctx.ic = 0
 	if len(cl.ic) > 0 {
@@ -582,21 +578,17 @@ func nativeSetTop(ctx *nativeCtx, regs uintptr, f *frame, c *regCode) {
 	ctx.codeBase = uintptr(c.code)
 	ctx.rc = uintptr(unsafe.Pointer(c))
 	ctx.nf = uintptr(unsafe.Pointer(f))
+	ctx.cl = uintptr(unsafe.Pointer(cl))
 	ctx.cc = uintptr(unsafe.Pointer(cl.closureCode)) + ccBase
 	ctx.fv = 0
-	if jitBuilt {
-		// The template's tier: its baseline code's table where it has
-		// some (jit_baseline.go).
-		ctx.table = jitBLTable(ctx, cl.closureCode)
-	}
 }
 
 // nativeTop is the top frame's state, depth above the base frame: one
-// made from the native frame stack's top, the frame record, its register
-// code and its window, for Go to run an instruction of it as runReg would.
-// The one made is kept while the top frame is the same (topOK, which a
-// call and a return of the code's and Go's clear), and the callers' pcs
-// are written first (nativeFillPCs).
+// made from the context's top frame, its frame record, register code and
+// window, for Go to run an instruction of it as runReg would. The one made
+// is kept while the top frame is the same (topOK, which a call and a
+// return of the code's and Go's clear). Each caller's pc its call wrote
+// (the call handler's enter), as rhCallW writes it before runReg.
 //
 //go:nocheckptr
 func (r *Runtime) nativeTop(st0 *regState, ctx *nativeCtx) *regState {
@@ -605,8 +597,13 @@ func (r *Runtime) nativeTop(st0 *regState, ctx *nativeCtx) *regState {
 		ctx.top, ctx.topOK = st0, 1
 		return st0
 	}
-	if ctx.filled < d {
-		nativeFillPCs(ctx)
+	if ctx.framed < d {
+		r.nativeMake(ctx)
+	}
+	if int(d) > len(ctx.states) {
+		states := make([]*regState, max(2*len(ctx.states), int(d)))
+		copy(states, ctx.states)
+		ctx.states = states
 	}
 	s := ctx.states[d-1]
 	if ctx.topOK != 0 {
@@ -664,9 +661,8 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 		}
 		// Frame d is done: its caller goes on, as rhCallW does after
 		// runReg, or meets the throw.
-		rec := ctx.recs[d-1]
 		if s.f.regKind == regFrameGenStep {
-			s, pc, w = r.nativeGenEnd(s, ctx, &rec, v)
+			s, pc, w = r.nativeGenEnd(s, ctx, v)
 			continue
 		}
 		nf, rc := s.f, s.c
@@ -700,16 +696,14 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 			regCloseUpvalues(nf)
 		}
 		r.frameDepth--
-		r.stackTop = int(rec.saved)
 		if a := nf.args; kind == regFrameEnter && a != nil {
 			// The arguments kept for it, the last on the argument stack,
 			// as regEnterW gives them back.
 			r.argStack = r.argStack[:len(r.argStack)-len(a)]
 		}
-		nativePop(ctx, &rec)
+		retPC, saved := r.nativePop(ctx, s.wb)
 		caller := r.nativeTop(ctx.st, ctx)
-		retPC := int((rec.retIP - rec.codeBase) / 8)
-		dst := caller.wb + int(rec.bOff/16)
+		dst := caller.wb + nativeDst(regAt(caller.c.code, retPC))
 		if derivedBad {
 			caller.at(retPC)
 			s.err = r.throwTypeError(errDerivedReturn)
@@ -743,7 +737,7 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 				caller.kept.pc = retPC + 1
 				pc = caller.fail(err)
 			}
-		} else if err = r.regCallWEnd(nf, regFrameCall, err, int(rec.saved), dst); err == nil {
+		} else if err = r.regCallWEnd(nf, regFrameCall, err, saved, dst); err == nil {
 			pc = retPC + 1
 		} else {
 			caller.kept.pc = retPC + 1
@@ -762,15 +756,16 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 // made (a yield with captures open, a yield*), a return with v, a throw
 // -- as regGenRun, regGenNext and regGenStep end a step, and goes on in
 // the caller as regIterNext does with what the step gave: its caller's
-// state, the pc it goes on at, and its iter_next.
+// state, the pc it goes on at, and its iter_next. The generator is
+// next's frame's this, the frame below the generator's.
 //
 //go:nocheckptr
-func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, rec *nativeRec, v Value) (*regState, int, bytecode.RInstr) {
+func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, v Value) (*regState, int, bytecode.RInstr) {
 	f, c := s.f, s.c
 	f.regKind = 0
 	err := s.err
 	s.err = nil
-	g := (*generator)(nativePtr(&rec.gen))
+	g := genOf(r.frameAt(r.frameDepth - 2).this.Object())
 	raw, done := false, false
 	if sig, ok := err.(*suspendSignal); ok {
 		err = nil
@@ -801,10 +796,8 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, rec *nativeRec, v Va
 	f.detachSuspended()
 	// The generator's frame and next's.
 	r.frameDepth -= 2
-	r.stackTop = int(rec.saved)
-	nativePop(ctx, rec)
+	retPC, _ := r.nativePop(ctx, s.wb)
 	caller := r.nativeTop(ctx.st, ctx)
-	retPC := int((rec.retIP - rec.codeBase) / 8)
 	w := regAt(caller.c.code, retPC)
 	caller.kept.pc = retPC + 1
 	if w.Op() == bytecode.RCallMW {
@@ -850,6 +843,9 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, rec *nativeRec, v Va
 //
 //go:nocheckptr
 func nativeClosure(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) *Object {
+	if ctx.framed < ctx.depth {
+		ctx.st.r.nativeMakeTop(ctx)
+	}
 	f := (*frame)(nativePtr(&ctx.nf))
 	c := (*regCode)(nativePtr(&ctx.rc))
 	f.pc = uint32(pc) + 1
@@ -865,19 +861,19 @@ var nativeClosureFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) *Obj
 // calls them, through callH with no exit, as closure_w's calls
 // nativeClosure: the top frame's literal made into R[A] as
 // rhNewObjectLit and rhNewArrayE make it, which throws nothing, runs no
-// code and reads no state of the frame's but its frame, code and
-// registers.
+// code and reads no state of the frame's but its closure, the context's,
+// its code and registers: a frame Go has not made stays Go's to make.
 //
 //go:nocheckptr
 func nativeLit(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) {
-	f := (*frame)(nativePtr(&ctx.nf))
+	cl := (*closure)(nativePtr(&ctx.cl))
 	c := (*regCode)(nativePtr(&ctx.rc))
 	k := regKept{pc: pc + 1}
 	if w.Op() == bytecode.RNewObjectLit {
-		ctx.st.r.regNewObjectLit(f, c, &k, regs)
+		ctx.st.r.regNewObjectLit(cl, c, &k, regs)
 		return
 	}
-	ctx.st.r.regNewArrayE(f, c, &k, regs)
+	ctx.st.r.regNewArrayE(cl, c, &k, regs)
 }
 
 // nativeLitFn is nativeLit's func value, set by init, as

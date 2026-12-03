@@ -1,6 +1,10 @@
 package vm
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
 
 // The native handlers' context and frame records, the bases of the
 // fields they read relative to it, the call handler's scratch words and
@@ -12,9 +16,10 @@ import "unsafe"
 
 // nativeCtx is what the code reads and writes: ip in, where to start, and
 // out, the instruction it left to Go; the top frame's registers, caches,
-// constants and code; and the native frame stack, frames, one record for
-// each call the code made itself, depth of them. A frame's regState keeps
-// one, made at its first native run and kept with the state.
+// constants and code; and depth, how many frames the code entered itself
+// above the base frame, each with its frame record in the two registers
+// below its window (nativeRecord). A frame's regState keeps one, made at
+// its first native run and kept with the state.
 type nativeCtx struct {
 	ip uintptr
 	// pc and w are, at an exit, the instruction's index in the top frame's
@@ -59,9 +64,16 @@ type nativeCtx struct {
 	ccBase uintptr
 	// made counts the calls the code made itself (a test's count).
 	made int64
-	// filled is how many of the frame stack's callers have their pc
-	// written (nativeFillPCs); a return below it lowers it.
-	filled int64
+	// baseTop is the stack top a return to the base frame gives back: the
+	// runtime's as the base frame's run was entered (nativeSetTop).
+	baseTop int64
+	// framed is how many of the frames the code entered Go has made the
+	// frame of since it was entered (nativeMake): a call's frame (kind
+	// regFrameCall) is made from its record when Go needs it, the code
+	// writing only its kind and what its own handlers read; every other
+	// kind's the code makes itself, but for its caller's pc. A return
+	// below it lowers it.
+	framed int64
 	// topOK says states[depth-1] is the top frame's, made by nativeTop
 	// since the last call or return.
 	topOK int64
@@ -100,13 +112,13 @@ type nativeCtx struct {
 	// polyEntries is where a site's propPoly has its entries, which the
 	// JIT's tag moves.
 	polyEntries uintptr
-	// frames is the native frame stack's first record (recs), and cap
-	// how many it has room for: frames[d-1] is the caller's state that
-	// frame d returns to. A call past cap exits; Go grows the stack
-	// (nativeGrow) up to nativeMaxDepth, and past it makes the call
-	// itself, in a code entry of its own.
-	frames uintptr
-	cap    int64
+	// rcOff is where in a closureCode, past ccBase, the register code a
+	// frame of this context runs is: its reg, or, in a typed code entry's,
+	// its regTyped, its reg where that is nil (a twin's, asmTwin). A
+	// return's continuation finds its caller's code by it.
+	rcOff uintptr
+	// cl is the top frame's closure, whose upvalues the code reads.
+	cl uintptr
 	// scratch is what a handler keeps across a store by storeRef, which
 	// keeps no register but DI.
 	scratch [16]uint64
@@ -159,12 +171,19 @@ type nativeCtx struct {
 	// handlers, which a runtime without the JIT runs, switch it; baseline
 	// code, which has no plain variant, may pin it.
 	fv uintptr
+	// tickAt and countsAt are where a closureCode has, past ccBase, its
+	// budget's runs left (jitRegTick) and its counts (jitRegCounts), in a
+	// context whose dispatcher counts them (the feedback dispatcher's,
+	// nativeTickAt); tickAt 0 in every other. A call in tail position
+	// that gives its frame to the callee counts the run it ends there, as
+	// regTickTail counts it.
+	tickAt   uintptr
+	countsAt uintptr
 
-	// What only Go reads: the frame's state, the records frames points
-	// into, and the states of the frames above the base frame, made when
-	// an exit leaves one of them to Go (nativeTop).
+	// What only Go reads: the frame's state, and the states of the frames
+	// above the base frame, made when an exit leaves one of them to Go
+	// (nativeTop).
 	st     *regState
-	recs   []nativeRec
 	states []*regState
 	// top is the top frame's state while topOK says so (nativeTop).
 	top *regState
@@ -240,27 +259,20 @@ type nativeTypedCtx struct {
 // typedCtx is ctx's nativeTypedCtx, ctx a typed entry's.
 func (ctx *nativeCtx) typedCtx() *nativeTypedCtx { return (*nativeTypedCtx)(unsafe.Pointer(ctx)) }
 
-// nativeMaxDepth is how deep the native frame stack goes.
-const nativeMaxDepth = 128
-
-// nativeRec is a native frame's record of its caller: the call's
-// instruction, the caller's top-frame state, the stack top to give back
-// and where the value goes (B times 16, or a for-of's step's A); and for a
-// generator's step the code entered (regFrameGenStep), the generator,
-// which the caller's cursor keeps alive.
-type nativeRec struct {
-	retIP    uintptr
-	regs     uintptr
-	ic       uintptr
-	codeBase uintptr
-	rc       uintptr
-	nf       uintptr
-	cc       uintptr
-	saved    int64
-	bOff     int64
-	fv       uintptr
-	gen      uintptr
-}
+// A native frame's record (nativeRecord) is the two registers below its
+// window, which register code reserves below every call's window
+// (bytecode.RFrameRecRegs): in the first, the continuation its return
+// goes to, a code address, and its caller's closure, whose state the
+// continuation reloads; in the second, the caller's call instruction's
+// address and the caller's window. A frame given to a callee in place
+// keeps its record as it is: its caller is the same. Its words,
+// from the window down, by their offsets from it.
+const (
+	recRet  = -16 * bytecode.RFrameRecRegs
+	recClos = recRet + 8
+	recPC   = recRet + 16
+	recBase = recRet + 24
+)
 
 // The Runtime's and a closureCode's fields the code reads are at offsets
 // that the JIT's tag changes: the context's rt and cc point at the first

@@ -1,5 +1,7 @@
 package nativegen
 
+import "math/bits"
+
 // vm's constants that the handlers test values and states against, by
 // vm's names and of vm's types, from vm's layout (loadConsts).
 
@@ -47,6 +49,10 @@ var (
 
 	// A generator's states.
 	genSuspendedYield, genExecuting, genCompleted int32
+
+	// frameBlockSize is how many Go frames a block of the runtime's has,
+	// a power of two, and frameBlockShift its log (goFrame).
+	frameBlockSize, frameBlockShift int32
 
 	tailCallDepth, linearScanLimit int32
 	// maxCacheFills is when a site gives up; fwdApply and fwdCall a
@@ -140,7 +146,7 @@ func loadConsts() {
 		{&regFrameCall, "regFrameCall"}, {&regFrameEnter, "regFrameEnter"}, {&regFrameGenStep, "regFrameGenStep"}, {&regFrameConstruct, "regFrameConstruct"}, {&regFrameSuper, "regFrameSuper"}, {&regCallConstruct, "regCallConstruct"}, {&regCallThrough, "regCallThrough"},
 		{&genSuspendedYield, "genSuspendedYield"}, {&genExecuting, "genExecuting"},
 		{&genCompleted, "genCompleted"},
-		{&tailCallDepth, "tailCallDepth"}, {&linearScanLimit, "linearScanLimit"},
+		{&tailCallDepth, "tailCallDepth"}, {&linearScanLimit, "linearScanLimit"}, {&frameBlockSize, "frameBlockSize"},
 		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"}, {&fwdShift, "fwdShift"},
 		{&atomIndexTag, "atomIndexTag"}, {&atomPrototype, "atomPrototype"}, {&propOddKey, "propOddKey"},
 		{&atomLength, "atomLength"}, {&propWritable, "propWritable"},
@@ -157,6 +163,7 @@ func loadConsts() {
 	keyAddrShift = uint8(k("keyAddrShift"))
 	appendLimit = k("maxStringLength")
 	appendMax = k("nativeAppendMax")
+	frameBlockShift = int32(bits.TrailingZeros32(uint32(frameBlockSize)))
 	rtBase, ccBase = k("rtBase"), k("ccBase")
 	for _, c := range []struct {
 		p    *int

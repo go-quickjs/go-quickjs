@@ -65,6 +65,9 @@ func (s *stencilGen) start(g *nativeGen) {
 	a.Bind(g.exit)
 	a.Bind(g.exitRet)
 	a.Bind(g.exitAfter)
+	a.Bind(g.contB)
+	a.Bind(g.contA)
+	a.Bind(g.contSuper)
 	a.Quad(0xCCCCCCCCCCCCCCCC)
 	s.exit, s.ret = g.exit, g.exitRet
 }

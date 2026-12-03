@@ -39,6 +39,16 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 		return t >= 0 && t < int64(len(code))
 	}
 	site := func(s uint16) bool { return int(s) < len(rc.SiteName) && int(s) <= int(fn.PropSites) }
+	// A call's window has its frame record's registers below it, which are
+	// none of the frame's own: past the parameters and the bindings the
+	// code starts with (gen.window).
+	recordRoom := func(a uint16) bool {
+		first := WindowRecordRegs
+		if rc.Wide {
+			first += regParams + rc.Params + rc.Inits
+		}
+		return int(a) >= first
+	}
 	for pc, w := range code {
 		a, b, c := w.A(), w.B(), w.C()
 		ok := true
@@ -150,7 +160,7 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 		case bytecode.RNewArray:
 			ok = reg(a) && int(b)+int(c) <= n
 		case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
-			ok = reg(b) && int(a)+int(w.X())+2 <= n && int(c) < rc.CallSites
+			ok = reg(b) && int(a)+int(w.X())+2 <= n && int(c) < rc.CallSites && recordRoom(a)
 			if m := markAt(rc, pc); ok && m != 0 {
 				aux := auxAt(rc, pc)
 				switch {
@@ -171,7 +181,7 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 				ok = reg(b) && int(a)+3 <= n && pc < len(rc.Aux) && virtual(rc.Aux[pc])
 			}
 		case bytecode.RNewW:
-			ok = reg(b) && int(a)+int(w.X())+2 <= n && int(c) < rc.CallSites
+			ok = reg(b) && int(a)+int(w.X())+2 <= n && int(c) < rc.CallSites && recordRoom(a)
 		case bytecode.RJmp:
 			ok = in(pc, int64(int32(w.BC())))
 		case bytecode.RIterNext:

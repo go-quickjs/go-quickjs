@@ -2,6 +2,7 @@ package nativegen
 
 import (
 	"fmt"
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
@@ -91,6 +92,9 @@ type armGen struct {
 	genRet    Label
 	// genObj is amd64's.
 	genObj Label
+	// contB, contA and contSuper are amd64's: an interpreted caller's
+	// continuations, a frame record's first word.
+	contB, contA, contSuper Label
 	// after is appended after every handler, keeping their layout intact.
 	after []func()
 	// final is the block's last code, after every handler, the ones
@@ -111,10 +115,26 @@ type armGen struct {
 	// mega, megaIdx, megaMiss and megaRet are amd64's (arm64_mega.go).
 	mega, megaIdx     []func()
 	megaMiss, megaRet Label
+	// entFast is amd64's.
+	entFast bool
+	// calls, near, fill and farBarrier are amd64's: the calls' code out
+	// of line, past every handler and nearer them; the bytes before each
+	// handler that put it at its place (arm64HandlerAt); the barrier's
+	// calls out of line.
+	calls, near []func()
+	fill        map[bytecode.ROp]int
+	farBarrier  bool
 	// initL and initMade are amd64's.
 	initL    Label
 	initMade bool
 }
+
+// outOfLine is amd64's; outOfLineNear lays its code past every handler
+// too, the room before the handlers laid after the rarer paths being
+// none on arm64.
+func (g *armGen) outOfLine(f func()) { g.calls = append(g.calls, f) }
+
+func (g *armGen) outOfLineNear(f func()) { g.calls = append(g.calls, f) }
 
 func (g *armGen) ex(n int) Label {
 	for len(g.exits) <= n {
@@ -252,8 +272,7 @@ func (g *armGen) toInt32(dst Reg, x FReg) {
 // upvalue whose index is in idx, or exits past the closure's upvalues.
 func (g *armGen) upval(dst, idx Reg) {
 	a := g.a
-	a.Load(dst, rCtx, ncNF)
-	a.Load(dst, dst, offFCl)
+	a.Load(dst, rCtx, ncCl)
 	g.cmpMem(idx, dst, offClUpvals+8)
 	a.BCond(HS, g.exit)
 	a.Load(dst, dst, offClUpvals)
@@ -753,38 +772,59 @@ func (g *armGen) primMethod() {
 // slow where Go must.
 func (g *armGen) makeTop(slow Label) {
 	a := g.a
-	deep, fill, filled, set := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// The barrier's calls out of line, as amd64's.
+	g.farBarrier = true
+	defer func() { g.farBarrier = false }()
+	deep, set := a.NewLabel(), a.NewLabel()
 	a.Load(r8, rCtx, ncDepth)
 	a.Cbnz(r8, deep, true)
 	a.Load(rC, rCtx, ncSt)
 	a.B(set)
 	a.Bind(deep)
+	// The frames Go has made: the top frame's made here where it is the
+	// only one Go has not, as amd64's.
+	made := a.NewLabel()
+	a.Load(rT, rCtx, ncFramed)
+	a.Cmp(r8, rT, true)
+	a.BCond(LE, made)
+	a.AddImm(r9, r8, -1, true)
+	a.Cmp(r9, rT, true)
+	a.BCond(NE, slow)
+	a.Load(rS, rCtx, ncNF)
+	a.LoadU8(rT, rS, offFRegKind)
+	a.CmpImm(rT, int64(regFrameCall), false)
+	a.BCond(NE, slow)
+	a.Load(r9, rS, offFThisRef)
+	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8, offFArgs} {
+		a.Load(rT, rS, off)
+		a.Op(Orr, r9, r9, rT, true)
+	}
+	a.Cbnz(r9, slow, true)
+	a.Load(r9, rCtx, ncRT)
+	a.Load(rT, r9, offRtStack)
+	a.Op(Sub, rC, rRegs, rT, true)
+	a.ShiftImm(Lsr, rC, rC, 4, true)
+	a.Store(rS, offFBase, rC)
+	a.AddImm(rW, rS, int64(offFCl), true)
+	a.Load(rC, rCtx, ncCl)
+	g.ptrTo()
+	a.Load(rW, rCtx, ncNF)
+	a.AddImm(rW, rW, int64(offFCallee), true)
+	a.Load(rC, rRegs, 8)
+	g.ptrTo()
+	a.Load(r8, rCtx, ncDepth)
+	a.Store(rCtx, ncFramed, r8)
+	a.Bind(made)
 	// The state Go made for the depth, holding no error.
+	a.Load(rT, rCtx, ncStatesLen)
+	a.Cmp(r8, rT, true)
+	a.BCond(HI, slow)
 	a.Load(rS, rCtx, ncStates)
 	a.AddLsl(rS, rS, r8, 3)
 	a.Load(rS, rS, -8)
 	a.Cbz(rS, slow, true)
 	a.Load(rT, rS, offStErr)
 	a.Cbnz(rT, slow, true)
-	// The callers' pcs: frames[filled:depth].
-	a.Load(r9, rCtx, ncFilled)
-	a.Bind(fill)
-	a.Cmp(r9, r8, true)
-	a.BCond(GE, filled)
-	a.MovImm(rC, uint64(recSize))
-	a.Mul(rD, r9, rC)
-	g.addMem(rD, rCtx, ncFrames)
-	a.Load(rC, rD, recRetIP)
-	a.Load(rW, rD, recCodeBaseOff)
-	a.Op(Sub, rC, rC, rW, true)
-	a.ShiftImm(Lsr, rC, rC, 3, true)
-	a.AddImm(rC, rC, 1, false)
-	a.Load(rW, rD, recNFOff)
-	a.Store32(rW, offFPC, rC)
-	a.AddImm(r9, r9, 1, true)
-	a.B(fill)
-	a.Bind(filled)
-	a.Store(rCtx, ncFilled, r8)
 	// The depth among those the run has used (used), which its end
 	// clears.
 	used := a.NewLabel()
@@ -806,8 +846,7 @@ func (g *armGen) makeTop(slow Label) {
 		a.Load(rS, rCtx, scr(sV0))
 		switch f[0] {
 		case -1:
-			a.Load(rC, rCtx, ncNF)
-			a.Load(rC, rC, offFCl)
+			a.Load(rC, rCtx, ncCl)
 		case -2:
 			// regWindow(r.stack, wb).
 			a.Load(rC, rS, offStWb)
@@ -1513,6 +1552,22 @@ func (g *armGen) ptrStore() {
 	barrier, cont, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.wbTest(barrier)
 	a.Store(rW, 0, rC)
+	if g.farBarrier {
+		// The barrier's call out of line, as amd64's.
+		a.Bind(done)
+		g.outOfLine(func() {
+			a.Bind(barrier)
+			a.Store(rCtx, ncIP, rIP)
+			a.Store(rCtx, ncBudget, rBud)
+			a.Adr(rJ, cont)
+			a.Load(rK, rCtx, ncStore)
+			a.Br(rK)
+			a.Bind(cont)
+			g.reload()
+			a.B(done)
+		})
+		return
+	}
 	a.B(done)
 	a.Bind(barrier)
 	a.Store(rCtx, ncIP, rIP)

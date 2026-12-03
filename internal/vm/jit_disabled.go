@@ -79,8 +79,10 @@ func (*Runtime) regGenCaught(*frame, *regCode) int { return 0 }
 // regBackEdgeJIT is the jump: no JIT samples it.
 func (*Runtime) regBackEdgeJIT(_ *regState, target int) int { return target }
 
-// nativeGrowUncount takes nothing back: no feedback dispatcher counts.
-func nativeGrowUncount(*nativeCtx) {}
+// JITBaselineFirst and JITBaselineOnly are the baseline tier's process
+// defaults (jit_baseline.go), which a build without the JIT has, and which
+// change nothing there.
+var JITBaselineFirst, JITBaselineOnly bool
 
 // Typed code has no native code (jit_typed.go).
 func (*Runtime) jitTypedLinked(*closure, *regCode) {}

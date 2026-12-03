@@ -59,7 +59,7 @@ var blLayout = func() *baseline.Layout {
 		FDBound:            int32(unsafe.Offsetof(funcData{}.bound)),
 		ElemStrCharCodeAt:  uint8(elemStrCharCodeAt),
 		CtxNF:              int32(unsafe.Offsetof(ctx.nf)),
-		FrameCl:            int32(unsafe.Offsetof(frame{}.cl)),
+		CtxCl:              int32(unsafe.Offsetof(ctx.cl)),
 		ClUpvals:           int32(unsafe.Offsetof(closure{}.upvalues)),
 		ObjShape:           int32(unsafe.Offsetof(o.shape)),
 		ObjValp:            int32(unsafe.Offsetof(o.valp)),

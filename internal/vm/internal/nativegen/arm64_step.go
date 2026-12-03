@@ -33,8 +33,7 @@ func (g *armGen) stepJ(bound int, swap bool, cond cc) {
 		// The upvalue, as upval and cmpU read it, a miss going on at the
 		// partner rather than exiting.
 		a.Ubfx(rC, rW, 32, 16)
-		a.Load(rS, rCtx, ncNF)
-		a.Load(rS, rS, offFCl)
+		a.Load(rS, rCtx, ncCl)
 		g.cmpMem(rC, rS, offClUpvals+8)
 		a.BCond(HS, cont)
 		a.Load(rS, rS, offClUpvals)

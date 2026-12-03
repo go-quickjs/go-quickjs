@@ -745,6 +745,20 @@ func (g *gen) allocN(n int) int {
 	return r
 }
 
+// window takes a call's window of n registers, the callee's register
+// first, and the bytecode.RFrameRecRegs registers below it, where the call
+// writes the callee's frame record: the caller reads and writes none of
+// them while it has the window.
+func (g *gen) window(n int) int {
+	return g.allocN(WindowRecordRegs+n) + WindowRecordRegs
+}
+
+// WindowRecordRegs is how many registers gen.window reserves below a
+// call's window, bytecode.RFrameRecRegs: a tool's switch (compilediff's
+// -norecords), set to 0 to show that the reservation is all a change of
+// it changes. Code compiled without them runs in no runtime.
+var WindowRecordRegs = bytecode.RFrameRecRegs
+
 // freeAbove gives back the registers an expression took from mark on but
 // its value's, d: a call's window and what its callee and arguments took,
 // dead once the call is made. Kept until the statement's end, a chain of
@@ -3787,7 +3801,7 @@ func (g *gen) directEval(n *ast.Call, idx uint32, dst int) int {
 		argc = 1
 		idx |= bytecode.RDirectEvalSpread
 	}
-	w := g.allocN(2 + argc)
+	w := g.window(2 + argc)
 	static := func() {
 		g.into(n.Callee, w)
 		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
@@ -3873,7 +3887,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 		// must not take.
 		recvTemp = recv >= m
 	}
-	w := g.allocN(2 + argc)
+	w := g.window(2 + argc)
 	op := bytecode.RCallW
 	argLit, mname := false, ""
 	switch c := n.Callee.(type) {
@@ -4026,7 +4040,7 @@ func (g *gen) regexpLitCall(n *ast.Call, dst int, dead bool) (int, bool) {
 		// One argument that the method's read cannot change, put in the
 		// window first: the literal made, its method read and called by
 		// one operation.
-		w := g.allocN(3)
+		w := g.window(3)
 		g.into(n.Args[0], w+2)
 		d := dst
 		if d < 0 {
@@ -4045,7 +4059,7 @@ func (g *gen) regexpLitCall(n *ast.Call, dst int, dead bool) (int, bool) {
 		return d, true
 	}
 	argc := len(n.Args)
-	w := g.allocN(2 + argc)
+	w := g.window(2 + argc)
 	g.at(lit.Start)
 	g.emit(bytecode.MakeR(bytecode.RLit, litTest(name), r16(w), 0, uint16(k)))
 	g.args(n.Args, w+2)
@@ -4335,7 +4349,7 @@ func (g *gen) applyArgs(n *ast.Call, m *ast.Member, dst int) int {
 		g.fail("super")
 		return g.dest(dst)
 	}
-	w := g.allocN(3)
+	w := g.window(3)
 	g.into(m.Object, w)
 	g.at(m.Property.Pos())
 	g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(w+1), r16(w), g.propSite(bytecode.OpGetProp, g.nameIdx("apply"))))
@@ -4424,7 +4438,7 @@ func (g *gen) sharedCallSite(op bytecode.ROp) uint16 {
 
 func (g *gen) newExpr(n *ast.New, dst int) int {
 	if wideArgs(n.Args) {
-		w := g.allocN(3)
+		w := g.window(3)
 		g.into(n.Callee, w)
 		// new F(...xs), one spread alone, as spreadCall's f(...xs): the
 		// iterable itself, which the construct snapshots.
@@ -4441,7 +4455,7 @@ func (g *gen) newExpr(n *ast.New, dst int) int {
 		return d
 	}
 	argc := len(n.Args)
-	w := g.allocN(2 + argc)
+	w := g.window(2 + argc)
 	g.into(n.Callee, w)
 	g.args(n.Args, w+2)
 	d := dst

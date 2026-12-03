@@ -15,18 +15,67 @@ import (
 // alone, which reach plain's code through the variant's table, R21, by a
 // load into R16 and a jump through it: arm64 has no jump through memory.
 func armEmit(v *variant) (*block, error) {
-	g := &armGen{a: &Asm{}, v: v}
+	if v != plain {
+		return armEmitWith(&armGen{a: &Asm{}, v: v})
+	}
+	// Each handler at its place (arm64HandlerAt), as amd64's: emitted
+	// again with the NOPs before each that put it there.
+	fill := map[bytecode.ROp]int{}
+	at := map[bytecode.ROp]int{}
+	for op := range 256 {
+		if o, ok := arm64HandlerAt[bytecode.ROp(op).String()]; ok {
+			at[bytecode.ROp(op)] = o
+		}
+	}
+	for pass := 0; ; pass++ {
+		b, err := armEmitWith(&armGen{a: &Asm{}, v: v, fill: fill})
+		if err != nil {
+			return nil, err
+		}
+		shift, moved := 0, false
+		for _, op := range b.order {
+			want, ok := at[op]
+			if !ok {
+				continue
+			}
+			if d := want - (b.at[op] + shift); d != 0 {
+				fill[op] += d
+				shift += d
+				moved = true
+				if fill[op] < 0 {
+					return nil, fmt.Errorf("arm64: %s's handler %d bytes past its place %d (arm64HandlerAt): the code before it has grown, which goes out of line", op, -fill[op], want)
+				}
+			}
+		}
+		if !moved {
+			return b, nil
+		}
+		if pass == 8 {
+			return nil, fmt.Errorf("arm64: the handlers' places not met after %d passes", pass+1)
+		}
+	}
+}
+
+// armEmitWith is armEmit's work with g.
+func armEmitWith(g *armGen) (*block, error) {
+	v := g.v
 	a := g.a
 	g.exit, g.exitRet, g.exitAfter = a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.genRet, g.genObj = g.exit, g.exit
 	if v.has(bytecode.RYield) {
 		g.genRet, g.genObj = a.NewLabel(), a.NewLabel()
 	}
+	g.contB, g.contA, g.contSuper = a.NewLabel(), a.NewLabel(), a.NewLabel()
 	labels := map[bytecode.ROp]Label{}
 	var order []bytecode.ROp
 	h := func(op bytecode.ROp, body func()) {
 		if !v.has(op) {
 			return
+		}
+		// What a handler before it no longer takes of its place
+		// (arm64HandlerAt): NOPs, never run.
+		for n := g.fill[op]; n > 0; n -= 4 {
+			a.Data([]byte{0x1f, 0x20, 0x03, 0xd5})
 		}
 		l := a.NewLabel()
 		a.Bind(l)
@@ -1033,8 +1082,10 @@ func armEmit(v *variant) (*block, error) {
 		g.genYield()
 		a.Bind(genStep)
 		g.genStep()
-		a.Bind(g.genRet)
-		g.genReturn()
+		g.outOfLine(func() {
+			a.Bind(g.genRet)
+			g.genReturn()
+		})
 	})
 	// Closures and the upvalues they capture (arm64_closure.go).
 	h(bytecode.RCloseRegs, g.closeRegs)
@@ -1133,9 +1184,15 @@ func armEmit(v *variant) (*block, error) {
 	for i := 0; i < len(g.after); i++ {
 		g.after[i]()
 	}
+	// The calls' code out of line that runs most, nearer the handlers
+	// (near), as amd64's.
+	for i := 0; i < len(g.near); i++ {
+		g.near[i]()
+	}
 	for _, emit := range g.last {
 		emit()
 	}
+	exitsBound := len(g.exits)
 	for n, l := range g.exits {
 		if n == 0 {
 			continue
@@ -1275,6 +1332,26 @@ func armEmit(v *variant) (*block, error) {
 	})
 	for _, emit := range g.final {
 		emit()
+	}
+	// The calls' code, and what it leaves out of line itself, as amd64's.
+	lists := []*[]func(){&g.calls, &g.after, &g.last, &g.end, &g.tail, &g.reloads, &g.near, &g.final}
+	done := make([]int, len(lists))
+	for i := 1; i < len(lists); i++ {
+		done[i] = len(*lists[i])
+	}
+	for more := true; more; {
+		more = false
+		for i, l := range lists {
+			for ; done[i] < len(*l); done[i]++ {
+				(*l)[done[i]]()
+				more = true
+			}
+		}
+	}
+	for n := max(exitsBound, 1); n < len(g.exits); n++ {
+		a.Bind(g.exits[n])
+		g.storeImm(rCtx, scr(15), int64(n))
+		a.B(g.exit)
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)

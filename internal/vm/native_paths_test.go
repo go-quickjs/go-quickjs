@@ -649,7 +649,7 @@ func TestRegNativeExitSlow(t *testing.T) {
 		}
 	}
 	for op := range nativeExitTable {
-		want, what := regTable[op], "Go handler"
+		want, what := regTableUnchecked[op], "Go handler"
 		if slow[bytecode.ROp(op)] {
 			want, what = regSlowTable[op], "slow function"
 		}

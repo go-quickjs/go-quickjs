@@ -61,10 +61,9 @@ func regReuseSites(rc *bytecode.RegCode) []*execReuseSite {
 // defined as define_field defines it, the values read from their
 // registers. A fresh ordinary object takes each new key by a transition,
 // and defining one can neither throw nor run code.
-func (r *Runtime) regNewObjectLit(f *frame, c *regCode, k *regKept, regs *[1 << 16]Value) {
+func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 << 16]Value) {
 	pc := k.pc - 1
 	w := regAt(c.code, pc)
-	cl := f.cl
 	n := int(w.X())
 	ic := &cl.ic[w.C()]
 	r.regLiteralKeyedRoot(c, pc, ic)
@@ -118,11 +117,11 @@ func (r *Runtime) regNewObjectLit(f *frame, c *regCode, k *regKept, regs *[1 << 
 // here, its site in the closure's arrays, named to native code by its
 // pc. Making an array throws nothing, so the frame's pc is
 // left as it is.
-func (r *Runtime) regNewArrayE(f *frame, c *regCode, k *regKept, regs *[1 << 16]Value) {
+func (r *Runtime) regNewArrayE(cl *closure, c *regCode, k *regKept, regs *[1 << 16]Value) {
 	pc := k.pc - 1
 	w := regAt(c.code, pc)
 	n := arrayEmptyNode[struct{}]{site: int(w.B()), pc: int32(uint32(pc))}
-	regs[w.A()] = n.make(r, f.cl.closureCode)
+	regs[w.A()] = n.make(r, cl.closureCode)
 }
 
 // regCharCodeAtSlow is char_code_at as get_method_w and call_method_w make

@@ -7,6 +7,9 @@ package vm
 // So it is in the build that reads the layout for the generator.
 var nativeFeedback = nativePlain
 
+// nativeTickAt is none: no dispatcher counts a budget.
+func nativeTickAt() (tick, counts uintptr) { return 0, 0 }
+
 // nativeBaselineTable is 0: no baseline tier without the feedback
 // dispatcher.
 var nativeBaselineTable uintptr

@@ -160,9 +160,11 @@ func (g *armGen) genStep() {
 	a.LoadS32(r8, rC, offRCGenFrom)
 	a.Store(rCtx, scr(sEnt), r8)
 	a.Bind(pcOK)
-	// The window at the stack's top, with room.
+	// The window at the stack's top, past its frame record's two
+	// registers, with room.
 	a.Load(r9, rCtx, ncRT)
 	a.Load(rD, r9, offRtStackTop)
+	a.AddImm(rD, rD, int64(-recRet/16), true)
 	a.Store(rCtx, scr(sBase), rD)
 	a.LoadS32(r8, rC, offRCNumRegs)
 	a.Op(Add, r8, r8, rD, true)
@@ -186,10 +188,6 @@ func (g *armGen) genStep() {
 	a.Mul(rC, rC, r8)
 	g.addMem(rC, r9, offRtCur)
 	a.Store(rCtx, scr(sNF), rC)
-	// Room on the native frame stack: Go grows it.
-	a.Load(r8, rCtx, ncDepth)
-	g.cmpMem(r8, rCtx, ncCap)
-	a.BCond(GE, g.exitRet)
 
 	// Nothing is written before here.
 	//
@@ -335,30 +333,16 @@ func (g *armGen) genStep() {
 		a.Load(rC, rD, offGThis+8)
 	})
 	a.Bind(whole)
-	// The caller's state on the native frame stack.
-	a.Load(r8, rCtx, ncDepth)
-	a.MovImm(r9, uint64(recSize))
-	a.Mul(r8, r8, r9)
-	g.addMem(r8, rCtx, ncFrames)
-	a.MovRR(rS, r8)
-	a.Store(rS, recRetIP, rIP)
-	for _, f := range nativeTopFields {
-		a.Load(rC, rCtx, f[1])
-		a.Store(rS, f[0], rC)
-	}
-	a.Load(rC, rCtx, scr(sBase))
-	a.Store(rS, recSaved, rC)
-	a.Load(rC, rCtx, scr(sV1))
-	a.Store(rS, recBOff, rC)
-	a.Load(rC, rCtx, scr(sE))
-	a.Store(rS, recGen, rC)
-	g.incMem(rCtx, ncDepth, 1)
-	g.storeImm(rCtx, ncTopOK, 0)
+	// The caller's pc and the frame record, the generator's closure its
+	// closure; the step's frames whole.
+	g.framedUp()
+	g.record(enterGen, scr(sWin))
 	// The generator's frame the top; on at the continuation.
 	a.Load(rRegs, rCtx, scr(sWin))
 	a.Store(rCtx, ncRegs, rRegs)
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(r8, rC, offGCl)
+	a.Store(rCtx, ncCl, r8)
 	a.Load(r8, r8, offClCode)
 	g.addMem(r8, rCtx, ncCCBase)
 	a.Store(rCtx, ncCC, r8)
@@ -398,13 +382,8 @@ func (g *armGen) genYield() {
 	a.Store(rCtx, scr(sV0), r9)
 	a.Load(r9, r8, 8)
 	a.Store(rCtx, scr(sV1), r9)
-	// The generator, its pc and state.
-	a.Load(r8, rCtx, ncDepth)
-	a.AddImm(r8, r8, -1, true)
-	a.MovImm(r9, uint64(recSize))
-	a.Mul(r8, r8, r9)
-	g.addMem(r8, rCtx, ncFrames)
-	a.Load(rD, r8, recGen)
+	// The generator, next's frame's this, its pc and state.
+	g.genOfStep(rD)
 	a.Store(rCtx, scr(sE), rD)
 	a.Load(r9, rCtx, ncCodeBase)
 	a.Op(Sub, rC, rIP, r9, true)
@@ -430,40 +409,12 @@ func (g *armGen) genYield() {
 	// The frame no step's; next's and its own popped.
 	a.Load(rS, rCtx, ncNF)
 	a.Store8(rS, offFRegKind, ZR)
-	a.Load(r9, rCtx, ncRT)
-	g.incMem(r9, offRtFrameDepth, -2)
-	a.Load(r8, rCtx, ncDepth)
-	a.AddImm(r8, r8, -1, true)
-	a.Store(rCtx, ncDepth, r8)
-	g.storeImm(rCtx, ncTopOK, 0)
-	low := a.NewLabel()
-	g.cmpMem(r8, rCtx, ncFilled)
-	a.BCond(GE, low)
-	a.Store(rCtx, ncFilled, r8)
-	a.Bind(low)
-	a.MovImm(rC, uint64(recSize))
-	a.Mul(r8, r8, rC)
-	g.addMem(r8, rCtx, ncFrames)
-	a.MovRR(rS, r8)
-	a.Load(rC, rS, recSaved)
-	a.Store(r9, offRtStackTop, rC)
-	for _, f := range nativeTopFields {
-		a.Load(rC, rS, f[0])
-		a.Store(rCtx, f[1], rC)
-	}
-	// The caller past its iter_next, the value in its register A.
-	a.Load(rIP, rS, recRetIP)
+	g.genPop()
+	// The caller past its iter_next, the value in its register A (B of a
+	// call of next()).
+	g.genValue()
 	a.AddImm(rIP, rIP, 8, true)
 	a.Store(rCtx, ncIP, rIP)
-	a.Load(rRegs, rCtx, ncRegs)
-	a.Load(rIC, rCtx, ncIC)
-	a.MovRR(rW, rRegs)
-	g.addMem(rW, rS, recBOff)
-	a.Load(rC, rCtx, scr(sV0))
-	a.Store(rW, 0, rC)
-	a.AddImm(rW, rW, 8, true)
-	a.Load(rC, rCtx, scr(sV1))
-	g.ptrTo()
 	g.genWrap(false)
 	// The base frame's, as amd64's: retDone 2, and nativeRun suspends it.
 	a.Bind(base)
@@ -556,51 +507,23 @@ func (g *armGen) genReturn() {
 	a.Store(rCtx, scr(sV0), r8)
 	a.Store(rCtx, scr(sV1), r9)
 	a.Store8(rS, offFRegKind, ZR)
-	a.Load(r8, rCtx, ncDepth)
-	a.AddImm(r8, r8, -1, true)
-	a.Store(rCtx, ncDepth, r8)
-	g.storeImm(rCtx, ncTopOK, 0)
-	low := a.NewLabel()
-	g.cmpMem(r8, rCtx, ncFilled)
-	a.BCond(GE, low)
-	a.Store(rCtx, ncFilled, r8)
-	a.Bind(low)
-	a.MovImm(rC, uint64(recSize))
-	a.Mul(r8, r8, rC)
-	g.addMem(r8, rCtx, ncFrames)
-	a.MovRR(rS, r8)
-	a.Load(rD, rS, recGen)
+	g.genOfStep(rD)
 	a.MovImm(rC, uint64(genCompleted))
 	a.Store8(rD, offGState, rC)
-	a.Load(r9, rCtx, ncRT)
-	g.incMem(r9, offRtFrameDepth, -2)
-	a.Load(rC, rS, recSaved)
-	a.Store(r9, offRtStackTop, rC)
-	for _, f := range nativeTopFields {
-		a.Load(rC, rS, f[0])
-		a.Store(rCtx, f[1], rC)
-	}
+	g.genPop()
 	// The caller at its iter_next: the cursor done, the loop left; at a
 	// call of next(), on past it with the value made its result.
 	cursor := a.NewLabel()
-	a.Load(rIP, rS, recRetIP)
-	a.Load(rRegs, rCtx, ncRegs)
-	a.Load(rIC, rCtx, ncIC)
 	a.Load(rW, rIP, 0)
 	a.Ubfx(rC, rW, 0, 8)
 	a.CmpImm(rC, int64(bytecode.RCallMW), false)
 	a.BCond(NE, cursor)
+	g.genValue()
 	a.AddImm(rIP, rIP, 8, true)
 	a.Store(rCtx, ncIP, rIP)
-	a.MovRR(rW, rRegs)
-	g.addMem(rW, rS, recBOff)
-	a.Load(rC, rCtx, scr(sV0))
-	a.Store(rW, 0, rC)
-	a.AddImm(rW, rW, 8, true)
-	a.Load(rC, rCtx, scr(sV1))
-	g.ptrTo()
 	g.genWrap(true)
 	a.Bind(cursor)
+	a.Load(rW, rIP, 0)
 	g.regB(rS)
 	a.Load(rS, rS, 8)
 	a.MovImm(rC, 1)
@@ -609,4 +532,45 @@ func (g *armGen) genReturn() {
 	a.AddLsl(rIP, rIP, rC, 3)
 	a.AddImm(rIP, rIP, 8, true)
 	g.dispatch()
+}
+
+// genOfStep puts in r the generator of the top frame, a step genStep
+// entered, as amd64's.
+func (g *armGen) genOfStep(r Reg) {
+	a := g.a
+	a.Load(r, rCtx, ncNF)
+	a.Load(r, r, offFThis+8-sizeFrame)
+	a.AddImm(r, r, int64(offGen), true)
+}
+
+// genPop pops a step genStep entered, as amd64's.
+func (g *armGen) genPop() {
+	a := g.a
+	a.Load(r9, rCtx, ncRT)
+	g.incMem(r9, offRtFrameDepth, -2)
+	g.popDepth()
+	a.MovRR(r8, rRegs)
+	a.Load(rIP, r8, recPC)
+	a.Load(rRegs, r8, recBase)
+	g.callerState(2)
+}
+
+// genValue stores a step's value in its caller's register, as amd64's.
+func (g *armGen) genValue() {
+	a := g.a
+	b, have := a.NewLabel(), a.NewLabel()
+	a.Load(rW, rIP, 0)
+	a.Ubfx(rC, rW, 0, 8)
+	a.CmpImm(rC, int64(bytecode.RCallMW), false)
+	a.BCond(EQ, b)
+	g.regA(rD)
+	a.B(have)
+	a.Bind(b)
+	g.regB(rD)
+	a.Bind(have)
+	a.Load(rC, rCtx, scr(sV0))
+	a.Store(rD, 0, rC)
+	a.AddImm(rW, rD, 8, true)
+	a.Load(rC, rCtx, scr(sV1))
+	g.ptrTo()
 }

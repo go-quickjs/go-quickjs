@@ -74,13 +74,13 @@ func TestRegisterBackendCode(t *testing.T) {
 		"fib": `
    0  jnlt_imm r2, 2 -> 2
    1  ret r2
-   2  get_global r3, name0 @1
-   3  sub_imm r5, r2, 1
-   4  call_w r3 = r3(1)
-   5  get_global r4, name0 @2
-   6  sub_imm r6, r2, 2
-   7  call_w r4 = r4(1)
-   8  add r3, r3, r4
+   2  get_global r5, name0 @1
+   3  sub_imm r7, r2, 1
+   4  call_w r5 = r5(1)
+   5  get_global r8, name0 @2
+   6  sub_imm r10, r2, 2
+   7  call_w r8 = r8(1)
+   8  add r3, r5, r8
    9  ret r3
   10  ret_undef`,
 		"locals": `

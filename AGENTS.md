@@ -208,6 +208,10 @@ concurrently.
   difference; its list of known breaches only shrinks. Test a native path
   under `jitMarkingForTest` too; holding the collector off in a test hides a
   breach.
+- docs/calls.md is the design of calls in native code -- the frame
+  record, the call handlers, the frames Go makes from the records and
+  what the tiers add -- which a change to any of them updates in the same
+  commit, saying how calls work now.
 - internal/jit/README.md is the JIT's design. A change to that design -- what
   the inliner takes, how registers are allocated and spilled, what a frame
   state or an exit holds, a new kind of native path -- updates it in the same

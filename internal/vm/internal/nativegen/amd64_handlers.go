@@ -16,7 +16,66 @@ import (
 // slots after the operations' (slotExit, slotExitRet), another handler
 // through that operation's entry.
 func nativeEmit(v *variant) (*block, error) {
-	return nativeEmitWith(&nativeGen{a: &Asm{}, v: v})
+	if v != plain {
+		return nativeEmitWith(&nativeGen{a: &Asm{}, v: v})
+	}
+	// Each handler at its place (amd64HandlerAt): emitted again with the
+	// fill before each that puts it there, until none moves.
+	fill := map[bytecode.ROp]int{}
+	builtinFill := 0
+	at := map[bytecode.ROp]int{}
+	for op := range 256 {
+		if o, ok := amd64HandlerAt[bytecode.ROp(op).String()]; ok {
+			at[bytecode.ROp(op)] = o
+		}
+	}
+	for pass := 0; ; pass++ {
+		b, err := nativeEmitWith(&nativeGen{a: &Asm{}, v: v, fill: fill, builtinFill: builtinFill})
+		if err != nil {
+			return nil, err
+		}
+		shift, moved := 0, false
+		// call_method_w's way to its built-ins at its place too
+		// (amd64BuiltinAt), in its order among the handlers.
+		builtinDone := false
+		placeBuiltin := func() error {
+			builtinDone = true
+			if d := amd64BuiltinAt - (b.builtin + shift); d != 0 {
+				builtinFill += d
+				shift += d
+				moved = true
+				if builtinFill < 0 {
+					return fmt.Errorf("amd64: call_method_w's way to its built-ins %d bytes past its place %d (amd64BuiltinAt): the code before it has grown", -builtinFill, amd64BuiltinAt)
+				}
+			}
+			return nil
+		}
+		for _, op := range b.order {
+			if !builtinDone && b.at[op] > b.builtin {
+				if err := placeBuiltin(); err != nil {
+					return nil, err
+				}
+			}
+			want, ok := at[op]
+			if !ok {
+				continue
+			}
+			if d := want - (b.at[op] + shift); d != 0 {
+				fill[op] += d
+				shift += d
+				moved = true
+				if fill[op] < 0 {
+					return nil, fmt.Errorf("amd64: %s's handler %d bytes past its place %d (amd64HandlerAt): the code before it has grown, which goes out of line", op, -fill[op], want)
+				}
+			}
+		}
+		if !moved {
+			return b, nil
+		}
+		if pass == 8 {
+			return nil, fmt.Errorf("amd64: the handlers' places not met after %d passes", pass+1)
+		}
+	}
 }
 
 // nativeEmitWith is nativeEmit's work with g, whose s, where set, makes
@@ -31,6 +90,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	if v.has(bytecode.RYield) {
 		g.genRet, g.genObj = a.NewLabel(), a.NewLabel()
 	}
+	g.contB, g.contA, g.contSuper = a.NewLabel(), a.NewLabel(), a.NewLabel()
 	if g.s != nil {
 		g.s.start(g)
 	}
@@ -41,6 +101,11 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 			return
 		}
 		if g.s == nil {
+			// What a handler before it no longer takes of its place
+			// (amd64HandlerAt): code never run.
+			for n := g.fill[op]; n > 0; n -= min(n, 9) {
+				a.Nop(min(n, 9))
+			}
 			a.Align(16)
 		}
 		l := a.NewLabel()
@@ -964,7 +1029,11 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	})
 	{
 		h(bytecode.RCallW, g.call)
-		h(bytecode.RCallMW, g.call)
+		h(bytecode.RCallMW, func() {
+			g.argsNear = true
+			g.call()
+			g.argsNear = false
+		})
 		h(bytecode.RRet, func() { g.ret(false) })
 		h(bytecode.RRetUndef, func() { g.ret(true) })
 	}
@@ -1195,8 +1264,10 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.genYield()
 		a.Bind(genStep)
 		g.genStep()
-		a.Bind(g.genRet)
-		g.genReturn()
+		g.outOfLine(func() {
+			a.Bind(g.genRet)
+			g.genReturn()
+		})
 	})
 	// Closures and the upvalues they capture (amd64_closure.go).
 	h(bytecode.RCloseRegs, g.closeRegs)
@@ -1310,8 +1381,18 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	h(bytecode.RApplyArgs, g.applyW)
 	h(bytecode.RArgsIndex, g.argsIndex)
 
-	for i := 0; i < len(g.late); i++ {
-		g.late[i]()
+	late := 0
+	for ; late < len(g.late); late++ {
+		g.late[late]()
+	}
+	// The calls' code out of line that runs most (near), after the
+	// handlers' rarer paths, nearer the call handlers, in the room their
+	// rarer paths left before the cursors' places (amd64HandlerAt).
+	for i := 0; i < len(g.near); i++ {
+		g.near[i]()
+	}
+	for ; late < len(g.late); late++ {
+		g.late[late]()
 	}
 	// A cursor's close and a destructuring's step (amd64_cursor.go),
 	// after the rarer paths, so that they move none of them.
@@ -1324,6 +1405,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	for _, emit := range g.last {
 		emit()
 	}
+	exitsBound := len(g.exits)
 	for n, l := range g.exits {
 		if n == 0 {
 			continue
@@ -1467,6 +1549,27 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	for _, emit := range g.final {
 		emit()
 	}
+	// The calls' code, and what it leaves out of line itself.
+	lists := []*[]func(){&g.calls, &g.late, &g.after, &g.last, &g.end, &g.tail, &g.near, &g.final}
+	done := make([]int, len(lists))
+	for i := 1; i < len(lists); i++ {
+		done[i] = len(*lists[i])
+	}
+	for more := true; more; {
+		more = false
+		for i, l := range lists {
+			for ; done[i] < len(*l); done[i]++ {
+				(*l)[done[i]]()
+				more = true
+			}
+		}
+	}
+	// The numbered exits the calls' code made first.
+	for n := max(exitsBound, 1); n < len(g.exits); n++ {
+		a.Bind(g.exits[n])
+		a.StoreImm(RDI, scr(15), int32(n))
+		a.Jmp(g.exit)
+	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}
@@ -1495,6 +1598,9 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		return b, nil
 	}
 	b.code, b.exit, b.exitRet = code, a.Offset(g.exit), a.Offset(g.exitRet)
+	if v == plain && g.s == nil {
+		b.builtin = a.Offset(g.builtinAt)
+	}
 	for _, op := range order {
 		b.at[op] = a.Offset(labels[op])
 	}

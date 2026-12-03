@@ -49,8 +49,7 @@ func (g *nativeGen) stepJ(bound int, swap bool, cond Cond) {
 		// partner rather than exiting.
 		g.decB(RCX)
 		a.ShiftImm(Shr, RCX, 4, true)
-		a.Load(RSI, RDI, ncNF)
-		a.Load(RSI, RSI, offFCl)
+		a.Load(RSI, RDI, ncCl)
 		a.CmpMem(RCX, RSI, offClUpvals+8, true)
 		a.Jcc(CondAE, cont)
 		a.Load(RSI, RSI, offClUpvals)
