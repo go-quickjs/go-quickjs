@@ -28,6 +28,12 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"github.com/go-quickjs/go-quickjs/internal/v8bench"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
+
+	// Imported after vm, in a group of its own: the linker lays out the
+	// packages linked before vm in the order they are first imported, and
+	// a benchmark tool's imports must not decide where the engine's
+	// packages -- jsnum, fdlibm, wtf8, go-intl's -- lie.
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // V8BENCH_JITPAD is where the JIT places its first code in its arena
@@ -65,6 +71,9 @@ const jitHeldLimit = 3 << 30
 var jitReport jitReportState
 
 type jitReportState struct {
+	// baseline is the baseline tier's at the last report.
+	baseline           vm.JITBaselineStats
+	exits              map[string]int64
 	rt                 weak.Pointer[vm.Runtime]
 	stats              vm.JITStats
 	flushed            uint64
@@ -114,6 +123,42 @@ func reportStart(r runtimeOf) {
 	}
 	if *jitReportFlag {
 		hostaccess.VM(r.rt).SetJITReport(true)
+	}
+	if n, ic := *warmUpFlag, *afterICFlag; n > 0 || ic > 0 {
+		if n == 0 {
+			n = 400
+		}
+		if ic == 0 {
+			ic = n * 500 / 400
+		}
+		hostaccess.VM(r.rt).SetJITWarmUp(n, ic)
+	}
+	baselineSwitches()
+	vm.JITBaselineCount = *blCountFlag
+	vm.JITBaselineStencils = *blStencilFlag
+	if *blCodeFlag != "" && vm.JITBaselineHook == nil {
+		f, err := os.Create(*blCodeFlag)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "v8bench:", err)
+			os.Exit(1)
+		}
+		w := bufio.NewWriter(f)
+		vm.JITBaselineHook = func(base uintptr, size, cold int, ops []bytecode.ROp, offs []uint32, coldAt []uint32, coldTags []string) {
+			names := make([]string, len(ops))
+			for i, op := range ops {
+				names[i] = op.String()
+			}
+			b, _ := json.Marshal(struct {
+				Base       uint64
+				Size, Cold int
+				Ops        []string
+				Offs       []uint32
+				ColdAt     []uint32
+				ColdTags   []string
+			}{uint64(base), size, cold, names, offs, coldAt, coldTags})
+			w.Write(append(b, '\n'))
+			w.Flush()
+		}
 	}
 }
 
@@ -404,6 +449,7 @@ func (r runtimeOf) Report(name string) {
 	fmt.Printf("  jit: parked %d times as the runtime returned to its host, %d functions' code, %d put back as it was\n",
 		st.Parkings-was.Parkings, st.Parked-was.Parked, st.Unparked-was.Unparked)
 	jitReport.stats, jitReport.flushed = st, flushed
+	reportBaseline(v)
 	// Register code's host exits by the register instruction Go ran
 	// whole, the most first.
 	rs := v.RegNativeStats()
@@ -711,4 +757,80 @@ func reportTier(r runtimeOf) {
 	clear(tierCounts.byFunc)
 	clear(tierCounts.bySite)
 	tierCounts.early, tierCounts.mostSite, tierCounts.mostAt, tierCounts.top = 0, 0, "", 0
+}
+
+// reportBaseline prints what the baseline tier did since the last report:
+// its compiles, their instructions, the share of them that are stencils,
+// code bytes an instruction, compile time an instruction, and where
+// -jitbaselinecount counted them, the operations whose stencils missed
+// most and whose instructions their handlers ran most.
+func reportBaseline(v *vm.Runtime) {
+	st := v.JITBaselineStats()
+	was := jitReport.baseline
+	jitReport.baseline = st
+	type opCount struct {
+		op string
+		n  uint64
+	}
+	top := func(cur, old *[256]uint64) (all uint64, list []opCount) {
+		for op := range 256 {
+			if d := cur[op] - old[op]; d != 0 {
+				all += d
+				list = append(list, opCount{bytecode.ROp(op).String(), d})
+			}
+		}
+		slices.SortFunc(list, func(a, b opCount) int { return cmp.Compare(b.n, a.n) })
+		return all, list[:min(len(list), 12)]
+	}
+	var exits, wasExits [256]uint64
+	for name, n := range v.NativeExits() {
+		for op := range 256 {
+			if bytecode.ROp(op).String() == name {
+				exits[op] = uint64(n)
+			}
+		}
+	}
+	for name, n := range jitReport.exits {
+		for op := range 256 {
+			if bytecode.ROp(op).String() == name {
+				wasExits[op] = uint64(n)
+			}
+		}
+	}
+	jitReport.exits = v.NativeExits()
+	if all, list := top(&exits, &wasExits); all > 0 {
+		fmt.Printf("  baseline: %d exits to Go: %v\n", all, list)
+	}
+	n, insns := st.Compiles-was.Compiles, st.Insns-was.Insns
+	if n == 0 {
+		return
+	}
+	took, bg := st.Time-was.Time, st.BgTime-was.BgTime
+	fmt.Printf("  baseline: %d compiled, %d instructions, %.1f%% stencils, holds %.2f MiB, %.1f bytes an instruction, %.3f µs an instruction (%.2f ms on the goroutine, %.2f ms in the background)\n",
+		n, insns, 100*float64(st.Stencils-was.Stencils)/float64(max(insns, 1)), float64(st.Bytes)/(1<<20),
+		float64(st.Bytes)/float64(max(st.Insns, 1)), (took+bg).Seconds()*1e6/float64(max(insns, 1)),
+		took.Seconds()*1e3, bg.Seconds()*1e3)
+	fmt.Printf("  baseline: %d budget checks, %d compiles in the background\n", st.Dues-was.Dues, st.BgCompiles-was.BgCompiles)
+	var ph [4]float64
+	for i := range ph {
+		ph[i] = (st.Phases[i] - was.Phases[i]).Seconds() * 1e6 / float64(max(insns, 1))
+	}
+	fmt.Printf("  baseline: on the goroutine, µs an instruction: input %.3f, compile %.3f, place %.3f, install %.3f\n", ph[0], ph[1], ph[2], ph[3])
+	if all, list := top(&st.Misses, &was.Misses); all > 0 {
+		fmt.Printf("  baseline: %d misses into handlers: %v\n", all, list)
+	}
+	if all, list := top(&st.HandlerRuns, &was.HandlerRuns); all > 0 {
+		fmt.Printf("  baseline: %d instructions run by their handlers: %v\n", all, list)
+	}
+	if d := st.EntryFails - was.EntryFails; d > 0 {
+		fmt.Printf("  baseline: %d entries whose held slots met no number, run by their handlers\n", d)
+	}
+}
+
+// baselineSwitches sets the baseline tier's switches from the flags,
+// before a runtime is made, which reads them.
+func baselineSwitches() {
+	vm.JITBaselineFirst = *blFlag
+	vm.JITBaselineTier = *blOnlyFlag || *blTierFlag
+	vm.JITBaselineOnly = *blOnlyFlag || *noOptFlag
 }

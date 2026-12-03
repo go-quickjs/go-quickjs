@@ -34,4 +34,6 @@ type JITStats struct {
 	Contexts, ContextsMost                                                         int
 	ContextsShrunk                                                                 uint64
 	Parkings, Parked, Unparked                                                     uint64
+	// Baseline is how many templates the baseline tier gave code.
+	Baseline uint64
 }

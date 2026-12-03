@@ -1,0 +1,438 @@
+//go:build amd64 || arm64
+
+package baseline
+
+import (
+	"os"
+	"strconv"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
+
+// The operations' tables and the choice of what the compiler owns, which
+// the architectures share; each architecture's templates make the code
+// (amd64_ops.go, arm64_ops.go).
+
+// bcond is a branch's condition, after a compare of numbers (or, in typed
+// code, of int32s), named and numbered as amd64's: each architecture's
+// templates make it of their own flags. After a compare of two numbers an
+// unordered pair is below (B, BE) and not equal, as after UCOMISD.
+type bcond uint8
+
+const (
+	bcO bcond = iota
+	bcNO
+	bcB
+	bcAE
+	bcE
+	bcNE
+	bcBE
+	bcA
+	bcS
+	bcNS
+	bcP
+	bcNP
+	bcL
+	bcGE
+	bcLE
+	bcG
+)
+
+// bcAlways is jump's condition of an unconditional jump.
+const bcAlways bcond = 0xFF
+
+// invert is the opposite condition.
+func (b bcond) invert() bcond { return b ^ 1 }
+
+// fop is a float operation of two numbers.
+type fop uint8
+
+const (
+	fAdd fop = iota + 1
+	fSub
+	fMul
+	fDiv
+)
+
+// bitKind is a bitwise operation or a shift of int32s.
+type bitKind uint8
+
+const (
+	bAnd bitKind = iota + 1
+	bOr
+	bXor
+	bShl
+	bSar
+	bShr
+)
+
+// cmpOps are the compare-and-branches the compiler owns: whether the
+// second operand is the immediate SB, whether the compare is of B with A
+// (swap), and the condition the jump is taken on, the native handlers'
+// (an unordered pair takes none of these but the negations', whose
+// conditions include it).
+var cmpOps = table(map[bytecode.ROp]cmpOp{
+	bytecode.RJLt:   {false, true, bcA},
+	bytecode.RJNLt:  {false, true, bcBE},
+	bytecode.RJLe:   {false, true, bcAE},
+	bytecode.RJNLe:  {false, true, bcB},
+	bytecode.RJGt:   {false, false, bcA},
+	bytecode.RJNGt:  {false, false, bcBE},
+	bytecode.RJGe:   {false, false, bcAE},
+	bytecode.RJNGe:  {false, false, bcB},
+	bytecode.RJLtI:  {true, true, bcA},
+	bytecode.RJNLtI: {true, true, bcBE},
+	bytecode.RJLeI:  {true, true, bcAE},
+	bytecode.RJNLeI: {true, true, bcB},
+	bytecode.RJGtI:  {true, false, bcA},
+	bytecode.RJNGtI: {true, false, bcBE},
+	bytecode.RJGeI:  {true, false, bcAE},
+	bytecode.RJNGeI: {true, false, bcB},
+})
+
+type cmpOp struct {
+	imm, swap bool
+	cond      bcond
+}
+
+// arithOps are the arithmetic the compiler owns: the operation, and its
+// second operand -- register C (0), the immediate SC (1), or one (2).
+var arithOps = table(map[bytecode.ROp]arithOp{
+	bytecode.RAdd:  {fAdd, 0},
+	bytecode.RSub:  {fSub, 0},
+	bytecode.RMul:  {fMul, 0},
+	bytecode.RAddI: {fAdd, 1},
+	bytecode.RSubI: {fSub, 1},
+	bytecode.RMulI: {fMul, 1},
+	bytecode.RInc:  {fAdd, 2},
+	bytecode.RDec:  {fSub, 2},
+})
+
+type arithOp struct {
+	op      fop
+	operand int
+}
+
+// bitOps are the bitwise operators and shifts the compiler owns: R[A] =
+// R[B] op R[C], or op SC where imm, of int32s made of numbers.
+var bitOps = table(map[bytecode.ROp]bitOp{
+	bytecode.RBitAnd: {op: bAnd},
+	bytecode.RBitOr:  {op: bOr},
+	bytecode.RBitXor: {op: bXor},
+	bytecode.RShl:    {op: bShl, isShift: true},
+	bytecode.RShr:    {op: bSar, isShift: true},
+	bytecode.RUShr:   {op: bShr, isShift: true, unsigned: true},
+	bytecode.RAndI:   {op: bAnd, imm: true},
+	bytecode.ROrI:    {op: bOr, imm: true},
+	bytecode.RXorI:   {op: bXor, imm: true},
+	bytecode.RShlI:   {op: bShl, isShift: true, imm: true},
+	bytecode.RShrI:   {op: bSar, isShift: true, imm: true},
+	bytecode.RUShrI:  {op: bShr, isShift: true, unsigned: true, imm: true},
+})
+
+type bitOp struct {
+	op                     bitKind
+	isShift, imm, unsigned bool
+}
+
+// templated reports whether op is one op has a template for, which it may
+// own: every other runs by its handler, and ends its block. op's cases
+// and tables, listed here as well, for loops to know before the compile.
+func templated(op bytecode.ROp) bool {
+	switch op {
+	case bytecode.RNop, bytecode.RLoadInt, bytecode.RMove, bytecode.RJmp, bytecode.RJmpT, bytecode.RJmpF,
+		bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RSetProp, bytecode.RGetMethodW, bytecode.RGetLength,
+		bytecode.RGetIndex, bytecode.RGetIndexI, bytecode.RSetIndex, bytecode.RSetIndexI,
+		bytecode.RLoadUndef, bytecode.RLoadNull, bytecode.RLoadTrue, bytecode.RLoadFalse, bytecode.RLoadEmpty,
+		bytecode.RGetUpval, bytecode.RGetGlobal, bytecode.RSetGlobal, bytecode.RPostInc, bytecode.RPostDec,
+		bytecode.RAddI32, bytecode.RSubI32, bytecode.RAddII32, bytecode.RCharCodeAt, bytecode.RIterNext,
+		bytecode.RAddProp, bytecode.RAddPropI, bytecode.RAddIndex, bytecode.RAddIndexK, bytecode.RAddIndexI,
+		bytecode.RJTypeof, bytecode.RJNull, bytecode.RJNotNull, bytecode.RLoadConst, bytecode.RSetUpval,
+		bytecode.RUnary, bytecode.RBin:
+		return true
+	}
+	if _, ok := stepOps.get(op); ok {
+		return true
+	}
+	if _, ok := eqOps.get(op); ok {
+		return true
+	}
+	if _, ok := arithOps.get(op); ok {
+		return true
+	}
+	if _, ok := bitOps.get(op); ok {
+		return true
+	}
+	if _, ok := cmpOps.get(op); ok {
+		return true
+	}
+	_, ok := cmpUpvalOps.get(op)
+	return ok
+}
+
+// op compiles the instruction w at pc where the compiler owns it, and
+// reports whether it did; where not, its handler runs it. An operation
+// it may own is templated's.
+func (c *Compiler) op(pc int, w bytecode.RInstr) bool {
+	switch op := w.Op(); op {
+	case bytecode.RNop:
+		c.stats.Owned++
+		return true
+	case bytecode.RLoadInt:
+		c.room(1)
+		c.loadInt(c.defCanon(w.A(), true), int32(w.BC()))
+		c.stats.Owned++
+		return true
+	case bytecode.RMove:
+		c.move(pc, w)
+		c.stats.Owned++
+		return true
+	case bytecode.RJmp:
+		c.endBlock()
+		c.jmp(pc, w, pc+1+int(int32(w.BC())))
+		c.stats.Owned++
+		return true
+	case bytecode.RJmpT, bytecode.RJmpF:
+		return c.truth(pc, w, op == bytecode.RJmpT)
+	case bytecode.RGetProp, bytecode.RGetPropNext:
+		// get_prop_next is its get_prop, then its partner's, the next
+		// instruction's, as the interpreter runs them unfused.
+		return c.getProp(pc, w)
+	case bytecode.RSetProp:
+		return c.setProp(pc, w)
+	case bytecode.RGetMethodW:
+		return c.getMethod(pc, w)
+	case bytecode.RGetLength:
+		return c.getLength(pc, w)
+	case bytecode.RGetIndex, bytecode.RGetIndexI:
+		return c.getIndex(pc, w, op == bytecode.RGetIndexI)
+	case bytecode.RSetIndex, bytecode.RSetIndexI:
+		return c.setIndex(pc, w, op == bytecode.RSetIndexI)
+	case bytecode.RLoadUndef:
+		c.literal(w, c.l.UndefWord)
+		c.stats.Owned++
+		return true
+	case bytecode.RLoadNull:
+		c.literal(w, c.l.NullWord)
+		c.stats.Owned++
+		return true
+	case bytecode.RLoadTrue:
+		c.literal(w, c.l.TrueWord)
+		c.stats.Owned++
+		return true
+	case bytecode.RLoadFalse:
+		c.literal(w, c.l.FalseWord)
+		c.stats.Owned++
+		return true
+	case bytecode.RLoadEmpty:
+		// The empty string, the context's.
+		c.cache.drop(w.A())
+		c.loadEmpty(w.A())
+		c.stats.Owned++
+		return true
+	case bytecode.RGetUpval:
+		return c.getUpval(pc, w)
+	case bytecode.RGetGlobal:
+		return c.getGlobal(pc, w)
+	case bytecode.RSetGlobal:
+		return c.setGlobal(pc, w)
+	case bytecode.RPostInc, bytecode.RPostDec:
+		return c.postStep(pc, w, op == bytecode.RPostInc)
+	case bytecode.RAddI32:
+		return c.arithInt32(pc, w, fAdd, false)
+	case bytecode.RSubI32:
+		return c.arithInt32(pc, w, fSub, false)
+	case bytecode.RAddII32:
+		return c.arithInt32(pc, w, fAdd, true)
+	case bytecode.RCharCodeAt:
+		return c.charCodeAt(pc, w)
+	case bytecode.RIterNext:
+		return c.iterNext(pc, w)
+	case bytecode.RAddProp, bytecode.RAddPropI:
+		return c.addProp(pc, w, op == bytecode.RAddPropI)
+	case bytecode.RAddIndex, bytecode.RAddIndexK, bytecode.RAddIndexI:
+		return c.addIndex(pc, w, op)
+	case bytecode.RJTypeof:
+		return c.jumpTypeof(pc, w)
+	case bytecode.RJNull, bytecode.RJNotNull:
+		return c.nullJump(pc, w, op == bytecode.RJNull)
+	case bytecode.RLoadConst:
+		return c.loadConst(pc, w)
+	case bytecode.RSetUpval:
+		return c.setUpval(pc, w)
+	}
+	if owned, site := c.bigOp(pc, w); site {
+		// An operator whose operands have been BigInts.
+		return owned
+	}
+	if k, ok := stepOps.get(w.Op()); ok {
+		return c.step(pc, w, k.bound, k.swap, k.cond)
+	}
+	if k, ok := eqOps.get(w.Op()); ok {
+		return c.equality(pc, w, k.loose, k.eq, k.imm)
+	}
+	if k, ok := arithOps.get(w.Op()); ok {
+		return c.arith(pc, w, k.op, k.operand)
+	}
+	if w.Op() == bytecode.RUnary && bytecode.Op(w.X()) == bytecode.OpNeg {
+		return c.negate(pc, w)
+	}
+	if w.Op() == bytecode.RBin && bytecode.Op(w.X()) == bytecode.OpDiv {
+		// A division, of two registers.
+		return c.arith(pc, w, fDiv, 0)
+	}
+	if w.Op() == bytecode.RBin && bytecode.Op(w.X()) == bytecode.OpMod {
+		return c.mod(pc, w)
+	}
+	if k, ok := bitOps.get(w.Op()); ok {
+		return c.bitwise(pc, w, k)
+	}
+	if k, ok := cmpOps.get(w.Op()); ok {
+		return c.cmp(pc, w, k.imm, k.swap, k.cond)
+	}
+	if k, ok := cmpUpvalOps.get(w.Op()); ok {
+		return c.cmpUpval(pc, w, k)
+	}
+	return false
+}
+
+// cmpUpvalOps are the compare-and-branches of R[A] with upvalue B, by
+// SC: the condition of a compare of the upvalue with R[A].
+var cmpUpvalOps = table(map[bytecode.ROp]bcond{
+	bytecode.RJLtU:  bcA,
+	bytecode.RJNLtU: bcBE,
+	bytecode.RJLeU:  bcAE,
+	bytecode.RJNLeU: bcB,
+})
+
+// notNumbers reports whether the instruction at pc's operand lattice has
+// met what is no number: its operations are its handler's then, which a
+// miss of the code's own would only reach the long way round.
+func (c *Compiler) notNumbers(pc int) bool {
+	return pc < len(c.t.Lattice) && c.t.Lattice[pc]&c.l.LatticeOther != 0
+}
+
+// latticeSet reports whether the instruction at pc's lattice byte has
+// any of bits: its handler would record nothing more for numbers, which
+// the compiled fast path then records nothing of. Where the byte has none,
+// the instruction is its handler's until a compile finds it set.
+func (c *Compiler) latticeSet(pc int, bits uint8) bool {
+	return pc < len(c.t.Lattice) && c.t.Lattice[pc]&bits != 0
+}
+
+// backTo is where a back edge to target goes: past the loop head's
+// prologue where target heads a loop of one block whose registers the
+// cache holds as the prologue holds them, its head where not.
+func (c *Compiler) backTo(target int) Label {
+	h := c.heads[target]
+	if h == nil || !h.bound {
+		return c.labels[target]
+	}
+	for _, e := range h.regs {
+		i := c.cache.find(e.slot)
+		if i < 0 || c.cache.e[i].x != e.x {
+			return c.labels[target]
+		}
+	}
+	return h.body
+}
+
+// setAddLabel is where the set routine's addition goes on once the
+// transition is known, the next shape and the object in its registers:
+// the object's room, its count of values and its shape, as there
+// (setRoutine).
+func (c *Compiler) setAddLabel() Label {
+	c.setRoutine()
+	return c.setAdd
+}
+
+// stepOps are the step-and-branches: R[A] += k, X's low seven bits, then
+// R[A] compared with the bound -- register B, the immediate SB, or the
+// closure's upvalue B -- as their partner at pc+1 compares it, the jump
+// taken to pc+1+SC, else on past the partner to pc+2. A bound that is no
+// number goes on at the partner, which compares it as it does unfused.
+var stepOps = table(map[bytecode.ROp]stepOp{
+	bytecode.RStepJLt:  {0, true, bcA},
+	bytecode.RStepJLe:  {0, true, bcAE},
+	bytecode.RStepJLtI: {1, true, bcA},
+	bytecode.RStepJGtI: {1, false, bcA},
+	bytecode.RStepJGeI: {1, false, bcAE},
+})
+
+type stepOp struct {
+	bound int
+	swap  bool
+	cond  bcond
+}
+
+// DebugX disables parts of the compiled code for experiments (QJS_BLX).
+var DebugX = func() int { n, _ := strconv.Atoi(os.Getenv("QJS_BLX")); return n }()
+
+// eqOps are the equality branches the compiler owns: loose (==) or
+// strict, the jump taken where equal (eq) or not, and whether the second
+// operand is the immediate SB.
+var eqOps = table(map[bytecode.ROp]eqOp{
+	bytecode.RJEq:   {true, true, false},
+	bytecode.RJNe:   {true, false, false},
+	bytecode.RJEqI:  {true, true, true},
+	bytecode.RJNeI:  {true, false, true},
+	bytecode.RJSEq:  {false, true, false},
+	bytecode.RJSNe:  {false, false, false},
+	bytecode.RJSEqI: {false, true, true},
+	bytecode.RJSNeI: {false, false, true},
+})
+
+type eqOp struct{ loose, eq, imm bool }
+
+// bigElems reports whether the element read's or, where write, the
+// element write's lattice byte at pc records one element type whose
+// elements the compiled code leaves to the handler -- a BigInt's or
+// float16's: the site's elements are its handler's, which a miss of the
+// code's own would only reach the long way round. (BigInts' are the
+// code's where the site meets one type, bigElemKind, as Uint8Clamped
+// stores are, typedKind.)
+func (c *Compiler) bigElems(pc int, write bool) bool {
+	l := c.l
+	if pc >= len(c.t.Lattice) {
+		return false
+	}
+	b := c.t.Lattice[pc]
+	var kind uint8
+	switch {
+	case write && b&l.ElemWroteTyped != 0 && b&l.ElemWroteSeveral == 0 && b&l.ElemWroteKind != 0:
+		kind = b&l.ElemWroteKind - 1
+	case !write && b&l.ElemKinded != 0 && b&l.ElemSeveral == 0 && b&l.ElemKindMask != 0:
+		kind = (b&l.ElemKindMask)>>l.ElemKindShift - 1
+	default:
+		return false
+	}
+	return kind == l.ElemBigI64 || kind == l.ElemBigU64 || kind == l.ElemF16
+}
+
+// fillRoutine is appendRoutine's entry for a hole's fill: the array
+// extensible, dense, of its own elements, with no index key on it or up
+// its chain of ordinary objects and arrays of no elements, as fillHole
+// fills one (each architecture's appendRoutine says in which registers).
+func (c *Compiler) fillRoutine() Label {
+	c.appendRoutine()
+	return c.fillR
+}
+
+// opTable is a table of the operations of one kind the compiler owns, by
+// operation: a lookup is an index, which the compile makes several times
+// an instruction.
+type opTable[T any] struct {
+	has [256]bool
+	k   [256]T
+}
+
+func table[T any](m map[bytecode.ROp]T) *opTable[T] {
+	t := new(opTable[T])
+	for op, k := range m {
+		t.has[op], t.k[op] = true, k
+	}
+	return t
+}
+
+// get is op's entry, and whether it has one.
+func (t *opTable[T]) get(op bytecode.ROp) (T, bool) { return t.k[op], t.has[op] }

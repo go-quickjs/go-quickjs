@@ -45,6 +45,14 @@ type variant struct {
 	// typedOps says the variant's own handlers are typed operations,
 	// which plain's order (handlerOps) does not have: typedNativeOps'.
 	typedOps bool
+	// blSlot says the variant's table has, last, the baseline table's
+	// address (blSlotBL), which its handlers switch R13 to: the feedback
+	// variant's.
+	blSlot bool
+	// baseline says the variant's file has the baseline tier's table
+	// (stencil.go), its block the resume stub, and its table, last, the
+	// baseline table's address (blSlotBL): the feedback variant's.
+	baseline bool
 }
 
 // jitBuild is the JIT's build constraint (internal/vm's jit.go and jit_*.go).
@@ -71,7 +79,7 @@ const jitBuild = "quickjs_jit && !android && !ios && ((linux && amd64) || (windo
 var variants = []*variant{
 	{name: "plain"},
 	{name: "feedback", sym: "Feedback", build: jitBuild + " && !" + layoutTag, tags: []string{"quickjs_jit"},
-		overrides: feedbackOps},
+		overrides: feedbackOps, baseline: true, blSlot: true},
 	{name: "typed", sym: "Typed", build: "(amd64 || arm64) && !" + layoutTag, plainOps: bytecode.TypedTableOps(),
 		overrides: typedNativeOps, typedOps: true},
 }
@@ -120,14 +128,23 @@ func (v *variant) tableSize() int {
 	if v == plain {
 		return 8 * 256
 	}
-	return 8 * (variantSlots + len(v.overrides))
+	n := variantSlots + len(v.overrides)
+	if v.blSlot {
+		n++
+	}
+	return 8 * n
 }
 
 // Slot is a table entry: an offset in the variant's own block, or in
-// plain's.
+// plain's; or, where Sym is set, that symbol's address, a table's.
 type Slot struct {
 	Own bool
 	Off int
+	Sym string
+	// In, where set, is the block the offset is in, by its symbol, in
+	// place of the variant's or plain's: a table of one variant's file
+	// that holds another's handlers.
+	In string
 }
 
 // table is v's table, plain's block p and v's own b.
@@ -154,7 +171,58 @@ func (v *variant) table(p, b *block) []Slot {
 	for _, op := range v.overrides {
 		t = append(t, Slot{Off: p.entry(op)})
 	}
+	if v.blSlot {
+		t = append(t, Slot{Sym: "regNativeBaselineTable"})
+	}
 	return t
+}
+
+// typedVariant is the typed dispatcher's variant.
+func typedVariant() *variant {
+	for _, v := range variants {
+		if v.typedOps {
+			return v
+		}
+	}
+	panic("nativegen: no typed variant")
+}
+
+// The typed baseline table (typedBaselineTable): every operation's entry
+// the typed resume stub, then the typed table's slots past its
+// operations', from typedBLHandlerBase each operation's entry of the
+// typed table -- what the baseline code's misses and handler runs jump
+// through -- and last the typed table's address, the one a frame goes
+// back to where its template's typed baseline code is gone.
+func typedBLHandlerBase() int { return typedVariant().tableSize() / 8 }
+
+func typedBLSlotInterp() int { return typedBLHandlerBase() + 256 }
+
+// typedBaselineTable is the typed baseline table of tt, the typed
+// variant's table, resume its entries' resume stub.
+func typedBaselineTable(tt []Slot, resume Slot) []Slot {
+	bt := make([]Slot, 0, typedBLSlotInterp()+1)
+	for range 256 {
+		bt = append(bt, resume)
+	}
+	bt = append(bt, tt[256:]...)
+	bt = append(bt, tt[:256]...)
+	bt = append(bt, Slot{Sym: "regNativeTypedTable"})
+	return bt
+}
+
+// baselineTable is the baseline table (stencil.go) of t, the feedback
+// variant's table, its operations' entries resume, interp the table a
+// frame whose template's baseline code is gone goes back to: the feedback
+// one.
+func baselineTable(t []Slot, resume Slot, interpTable string) []Slot {
+	bt := make([]Slot, 0, blSlotInterp()+1)
+	for range 256 {
+		bt = append(bt, resume)
+	}
+	bt = append(bt, t[256:]...)
+	bt = append(bt, t[:256]...)
+	bt = append(bt, Slot{Sym: interpTable})
+	return bt
 }
 
 // HasJIT reports whether a build for goos and goarch with the quickjs_jit

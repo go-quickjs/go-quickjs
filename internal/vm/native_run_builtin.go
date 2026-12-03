@@ -137,6 +137,12 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 	r, f, wb := st.r, st.f, st.wb
 	e := &f.cl.regCalls[w.C()]
 	if e.kind&(regCallOut|regCallLeaf) != 0 {
+		if jitBuilt && r.jitBLTierOn() {
+			// Its budget spent: the baseline tier's check, which a call
+			// Go answers without a frame would not reach, and which sends
+			// the function's calls here no more.
+			r.jitRegScopedTier(e.cl, e.rc)
+		}
 		return rhCallW(regs, w, pc, st)
 	}
 	st.kept.pc = pc + 1

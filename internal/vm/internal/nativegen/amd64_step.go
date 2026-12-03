@@ -67,8 +67,12 @@ func (g *nativeGen) stepJ(bound int, swap bool, cond Cond) {
 		a.SSEOp(UcomiSD, 0, 1)
 	}
 	a.Jcc(cond, tk)
-	a.OpImm(Add, RBX, 16, true)
-	g.dispatch()
+	if g.s != nil {
+		g.s.skip(g)
+	} else {
+		a.OpImm(Add, RBX, 16, true)
+		g.dispatch()
+	}
 	// Taken: as taken, the budget's end going on at the partner.
 	a.Bind(tk)
 	g.immSC(RCX)
@@ -78,8 +82,12 @@ func (g *nativeGen) stepJ(bound int, swap bool, cond Cond) {
 	a.Jcc(CondLE, cont)
 	a.OpImm(Sub, R11, 1, true)
 	a.Bind(fwd)
-	a.LeaIdx(RBX, RBX, RCX, 8, 8)
-	g.dispatch()
+	if g.s != nil {
+		g.s.taken(g, RCX)
+	} else {
+		a.LeaIdx(RBX, RBX, RCX, 8, 8)
+		g.dispatch()
+	}
 	a.Bind(cont)
 	g.next()
 }

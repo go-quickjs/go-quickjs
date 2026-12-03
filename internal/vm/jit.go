@@ -76,6 +76,12 @@ const jitBuilt = true
 
 type jitFields struct {
 	jitEnabled bool
+	// jitFeed says the runtime's frames give the optimizing tier its
+	// feedback (jitOn): the JIT on and its optimizing tier not off
+	// (JITBaselineOnly), where the baseline tier's budget alone is
+	// counted and the interpreter's paths that run a body without its
+	// frame are taken as with the JIT off.
+	jitFeed bool
 	// jitBackground is SetJITBackground's and SetJITBackgroundAuto's:
 	// whether compiles are made on the process's workers (jitRegSubmit),
 	// as under QJS_JIT_STRESS's background (jitInBackground) --
@@ -125,6 +131,14 @@ type jitFields struct {
 // options' are read when the runtime's JIT state is made, and changed on
 // it after by jitSetEncoding; the rest where they are used.
 type jitTestConfig struct {
+	// baselineFirst and baselineOnly are the runtime's JITBaselineFirst
+	// and JITBaselineOnly.
+	baselineFirst, baselineOnly, baselineTier bool
+	// blStress is the runtime's QJS_BLSTRESS (baseline.Template's
+	// Stress).
+	blStress int32
+	// blCount is the runtime's JITBaselineCount.
+	blCount bool
 	// marking, if set, is the flag the runtime's compiles read for the
 	// collector's (abi.Encoding's WriteBarrier), and storeRef and callGo
 	// the routines its code stores pointers and calls Go through
@@ -404,7 +418,7 @@ func (r *Runtime) JITStats() JITStats {
 		Held: int64(s.held()), Budget: int64(r.jitBudget()), Evicted: s.evicted, Refused: s.refusedRoom,
 		Reoptimized: s.reoptimized, Inlined: s.inlined, InlinedCode: s.inlinedCode,
 		Pooled: jit.PooledWorkspaceBytes(), Contexts: len(s.ssaCtxs), ContextsMost: s.ctxMost, ContextsShrunk: s.ctxShrunk,
-		Parkings: s.parkings, Parked: s.parkedCount, Unparked: s.unparked}
+		Parkings: s.parkings, Parked: s.parkedCount, Unparked: s.unparked, Baseline: uint64(s.blCompiles)}
 }
 
 // The runtime's modes of compiling (jitBackground): on the spot, the
@@ -778,6 +792,21 @@ type jitCodeFields struct {
 	// (jitRegArmEdges). 0, the template's at first, has its first back
 	// edge's check begin it.
 	jitRegEdges, jitRegEdgesSet int64
+	// jitBL is the template's baseline code (jit_baseline.go), nil until
+	// made, and jitBLMap its pc map's address, which the baseline table's
+	// resume stub reads: 0 while there is none.
+	jitBL    *jitBaseline
+	jitBLMap uintptr
+	// jitBLTyped is the template's typed code's baseline code, and
+	// jitBLTypedMap its pc map's address, which the typed baseline
+	// table's resume stub reads: 0 while there is none.
+	jitBLTyped    *jitBaseline
+	jitBLTypedMap uintptr
+	// jitBLUsed is set by the baseline code at its function's entry from
+	// the table and at a back edge's spent budget, and cleared by the
+	// cache's looks (blFlush, blVictims): code unused between two is
+	// flushed, the least recently used reclaimed for room.
+	jitBLUsed uint64
 }
 
 // hint is the hint of the code of cl's function, its template's closures'
@@ -1314,6 +1343,46 @@ type jitState struct {
 	// arena holds the code of every entry: a few mappings, however many
 	// functions the runtime compiles.
 	arena *jit.Arena
+	// blFirst says every template is given baseline code at its first
+	// run, and blOnly that the optimizing tier compiles nothing
+	// (JITBaselineFirst, JITBaselineOnly, jitTestConfig's baselineFirst).
+	// blHot, blCold and blFix are the baseline compiles' reused buffers;
+	// blBytes what the baseline code made holds, with its maps, which the
+	// budget counts (held); blCompiles, blInsns, blStencilInsns and
+	// blTime what the compiles made and took.
+	blFirst, blOnly, blTier bool
+	blHot, blCold           []byte
+	blFix                   []blFixup
+	// blCodes are the templates with baseline code and when each was
+	// last seen used (jitBLUsed): the flush's tick and the cache's epoch.
+	blCodes map[*closureCode]*blUse
+	// blLook is the cache's epoch at its last look at them (blVictims).
+	blLook uint64
+	// blTyped counts the typed codes given baseline code (jitBLTypedCompile).
+	blTyped                                      int
+	blBytes, blCompiles, blInsns, blStencilInsns int
+	blTime                                       time.Duration
+	blMisses, blRuns                             [256]uint64
+	// blEntryFails counts the baseline code's entries whose loads found
+	// no number (baseline's Template.EntryFails).
+	blEntryFails uint64
+	// blPhases is JITBaselineStats' Phases.
+	blPhases [4]time.Duration
+	// blQueue are the templates due their baseline code that wait for
+	// their batch (jitBLEnqueue), and blQueued its count of their
+	// instructions.
+	blQueue  []blBuilt
+	blQueued int
+	// blJobs are the batches compiled in the background, blPending their
+	// templates, blBgTime what their workers took, and blSerial numbers the
+	// compiles.
+	blJobs    []*blJob
+	blPending map[*closureCode]bool
+	blBgTime  time.Duration
+	blSerial  int
+	// blBgCompiles counts the compiles installed from the background, and
+	// blDues the templates' budget checks.
+	blBgCompiles, blDues int
 	// regexpHost places the runtime's patterns' native code in the arena,
 	// within the budget (jitRegExpNative); nil until the first pattern.
 	regexpHost *regexp.NativeHost
@@ -1663,6 +1732,7 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {
 	if t := r.test; t != nil {
 		r.jitTest = t.jit
 	}
+	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !r.jitTest.baselineOnly
 	if r.jitStress.threshold {
 		r.jitCallThreshold, r.jitICThreshold = 1, 1
 	}
@@ -1758,7 +1828,7 @@ func jitPoolBytes(pool *abi.ObjectPool) int {
 // functions' state (regHeld), the programs it has lowered (jitRegLower),
 // and what it holds besides (sharedBytes).
 func (s *jitState) held() int {
-	return s.lowerBytes + s.sharedBytes() + s.regHeld
+	return s.lowerBytes + s.sharedBytes() + s.regHeld + s.blBytes
 }
 
 // spillShare is what each context holds of spill slots past its own
@@ -1848,6 +1918,8 @@ func (s *jitState) seesCollections() bool {
 // lowering or an entry, by its class.
 type jitVictim struct {
 	key jitKey
+	// bl is a baseline code victim's template.
+	bl *closureCode
 	// e is the register state of a state's victim (regReclaim).
 	e            *jitEntry
 	re           *jitRegEntry
@@ -1865,6 +1937,7 @@ type jitVictim struct {
 const (
 	jitVictimLowering = iota
 	jitVictimRefusal
+	jitVictimBaseline
 	jitVictimCode
 )
 
@@ -1947,6 +2020,7 @@ func (s *jitState) listVictims(now uint64, need int) bool {
 		v = append(v, jitVictim{key: jitKey{Pointer: key}, l: l, class: jitVictimLowering, used: l.used, serial: l.made, bytes: l.bytes})
 	}
 	v = s.regVictims(v, now)
+	v = s.blVictims(v, now)
 	for i := range v {
 		reclaimable += v[i].bytes
 	}
@@ -1984,6 +2058,10 @@ func (s *jitState) reclaim(x *jitVictim, now uint64) {
 		}
 		if l := s.lowered[x.key.Pointer]; l == x.l {
 			s.dropLowering(x.key.Pointer, x.l)
+		}
+	case jitVictimBaseline:
+		if x.bl.jitBL != nil {
+			s.jitBLDrop(x.bl)
 		}
 	default:
 		s.regReclaim(x, now)
@@ -2071,6 +2149,7 @@ func (s *jitState) flush() {
 	s.workLooks++
 	s.jitShrinkContexts()
 	s.regFlush(tick, s.epoch())
+	s.blFlush(tick)
 	jitFlushRealms[struct{}](s)
 	s.keepWithin()
 }
@@ -2375,8 +2454,15 @@ func jitCompileBytes(fn *bytecode.Function) int64 {
 // jitState is the runtime's JIT state, made at its first use.
 func (r *Runtime) jitState() *jitState {
 	if r.jit == nil {
-		r.jit = &jitState{rt: r, arena: jit.NewArena(), stressBudget: int(r.jitStress.budget)}
+		r.jit = &jitState{rt: r, arena: jit.NewArena(), stressBudget: int(r.jitStress.budget),
+			blFirst: JITBaselineFirst || r.jitTest.baselineFirst, blOnly: JITBaselineOnly || r.jitTest.baselineOnly,
+			blTier: JITBaselineTier || r.jitTest.baselineTier}
 		r.jit.jitSetEncoding()
+		// The budget the state is held to from its making, as the
+		// optimizing tier's compiles set it: a state the baseline tier
+		// made first, at a template's first run, had none (0) until the
+		// optimizing tier's first compile, every byte it held past it.
+		r.jit.budget = r.jitBudget()
 		// Parking's period begins with the state (parkDue).
 		r.jit.parkRun = r.jit.parkClock()
 		jitEpochOnce.Do(jitArmEpoch)
@@ -2384,10 +2470,15 @@ func (r *Runtime) jitState() *jitState {
 	return r.jit
 }
 
-// jitOn reports whether this runtime runs the JIT. The call path tests it
-// before each hook, so with the JIT off a call pays this flag test and
-// nothing else; without the JIT built in it is the constant false.
-func (r *Runtime) jitOn() bool { return r.jitEnabled }
+// jitOn reports whether this runtime runs the JIT's optimizing tier,
+// whose feedback its frames give (jitFeed). The call path tests it before
+// each hook, so with the JIT off a call pays this flag test and nothing
+// else; without the JIT built in it is the constant false.
+func (r *Runtime) jitOn() bool { return r.jitFeed }
+
+// jitCounting reports whether this runtime's frames count the JIT's
+// budgets, the feedback dispatcher's (nativeDispatch): any tier's.
+func (r *Runtime) jitCounting() bool { return r.jitEnabled }
 
 // backEdgeBudget is the back-edge budget after a check: about
 // backEdgeCheckInterval, varied from one check to the next. The budget is

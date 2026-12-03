@@ -138,6 +138,9 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 	if jitBuilt && r.jitOn() {
 		// Compiled natively, from the typed code (jitTypedLinked).
 		r.jitTypedLinked(cl, t)
+	} else if jitBuilt && r.jitBLTierOn() {
+		// The baseline tier alone: its typed code's baseline code.
+		r.jitBLTypedCompile(cl, cl, t)
 	}
 	return t
 }

@@ -15,6 +15,13 @@ type jitFields struct{}
 
 // jitTestConfig is testConfig's for the JIT: nothing, without one.
 type jitTestConfig struct{}
+
+// jitBLTable keeps ctx's table: no baseline tier without the JIT.
+func jitBLTable(ctx *nativeCtx, _ *closureCode) uintptr { return ctx.table }
+
+// jitBLTierOn reports false: no baseline tier without the JIT.
+func (*Runtime) jitBLTierOn() bool { return false }
+
 type jitCodeFields struct{}
 type jitRealmFields struct{}
 
@@ -40,6 +47,9 @@ func (*Runtime) recordJITStringIntrinsic(*Object) {}
 func (*Runtime) recordJITSubstrings()             {}
 
 func (*Runtime) jitOn() bool { return false }
+
+// jitCounting reports false: no JIT, no budgets.
+func (*Runtime) jitCounting() bool { return false }
 
 // regBigOf marks nothing: no JIT reads the marks. The slow paths call it
 // only where jitOn, which is false here, as they call the rest of these
@@ -108,6 +118,9 @@ func (*Runtime) SetJITBackground(bool) {}
 // background.
 func (*Runtime) SetJITBackgroundAuto() {}
 
+// SetJITBaselineFirst does nothing: there is no JIT to give code.
+func (*Runtime) SetJITBaselineFirst(bool) {}
+
 // JITBackground is false: there is no JIT to compile in the background.
 func (*Runtime) JITBackground() bool { return false }
 
@@ -138,3 +151,6 @@ func regEdgesOff(*closure) {}
 
 // jitRegSlowEntered reports nothing: there is no code.
 func jitRegSlowEntered(*closure) bool { return false }
+
+// jitBLTypedCompile makes nothing: no baseline tier without the JIT.
+func (*Runtime) jitBLTypedCompile(_, _ *closure, _ *regCode) bool { return false }

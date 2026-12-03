@@ -102,6 +102,10 @@ func (r *Runtime) jitTypedLinked(cl *closure, t *regCode) {
 		}
 	}
 	s := r.jitState()
+	if s.blTier {
+		// Baseline code of its own, the typed interpreter's no more.
+		r.jitBLTypedCompile(cl, tw, t)
+	}
 	if !s.unavailable {
 		s.regLearnedOf(r.jitRegKeyOf(tw)).typed = true
 	}

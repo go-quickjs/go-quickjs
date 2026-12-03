@@ -197,7 +197,7 @@ func feedbackCounts() int32 {
 // feedbackBlock is a variant's block of the handlers emit laid out for v's
 // overrides in handlerOps' order, each starting at its label.
 func feedbackBlock(v *variant, code []byte, at map[bytecode.ROp]int) *block {
-	b := &block{at: at}
+	b := &block{at: at, resume: -1, typedResume: -1}
 	for _, op := range handlerOps {
 		if _, ok := at[op]; ok && v.has(op) {
 			b.order = append(b.order, op)

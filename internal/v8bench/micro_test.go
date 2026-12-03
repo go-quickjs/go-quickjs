@@ -551,3 +551,23 @@ func TestWeakMapDeleteLiveMicrobenchmark(t *testing.T) {
 		t.Fatalf("WeakMap live deletion: got %v, %v", v, err)
 	}
 }
+
+// The rows of sites that met numbers or BigInts of the int64 range alone
+// meeting others give Node's answers.
+func TestStaleSiteMicrobenchmarks(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, res string }{
+		{"stale_site_strings", "ab72016"},
+		{"stale_site_objects", "10"},
+		{"stale_site_bigints", "5070602400912917605986812821504"},
+	} {
+		v, err := rt.Eval(tc.name + "(32) + ':' + global_res")
+		if want := "32:" + tc.res; err != nil || v.String() != want {
+			t.Fatalf("%s: got %v, %v; want %q", tc.name, v, err, want)
+		}
+	}
+}

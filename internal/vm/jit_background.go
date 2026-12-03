@@ -78,7 +78,7 @@ func (s *jitState) jobsFull() bool {
 // inFlight reports whether the runtime has compiles or lowerings in the
 // background, which a check installs (jitDrain).
 func (s *jitState) inFlight() bool {
-	return len(s.regJobs) != 0
+	return len(s.regJobs) != 0 || len(s.blJobs) != 0
 }
 
 // jitDrain installs the compiles in the background that are done, in the
@@ -100,6 +100,7 @@ func (r *Runtime) jitDrain() {
 	defer func() { s.draining = false }()
 	stress, k := r.jitScheduled(), int(r.jitStress.checks)
 	r.jitRegDrainJobs(stress, k)
+	r.jitBLDrain()
 }
 
 // abandonJobs lets the runtime's compiles in the background go, as it
@@ -108,6 +109,7 @@ func (r *Runtime) jitDrain() {
 // has it.
 func (s *jitState) abandonJobs() {
 	s.jitRegAbandonJobs()
+	s.jitBLAbandon()
 }
 
 // jitWorkers are the process's compile workers, shared by its runtimes:

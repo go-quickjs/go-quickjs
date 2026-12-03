@@ -6044,3 +6044,49 @@ function array_const_index(n)
     global_res = s;
     return n;
 }
+
+/* sites whose code a tier made of what they had met by then, numbers
+   alone or BigInts of the int64 range alone, meeting others from then on:
+   strings, objects, BigInts past 2**64 */
+function extra_stale_add(a, b)
+{
+    return a + b;
+}
+
+function extra_stale_big(a, b)
+{
+    return a * b + a;
+}
+
+function stale_site_strings(n)
+{
+    var j, s = 0, t = "";
+    for (j = 0; j < 64; j++)
+        s = extra_stale_add(s, j);
+    for (j = 0; j < n; j++)
+        t = extra_stale_add("ab", j & 7);
+    global_res = t + s;
+    return n;
+}
+
+function stale_site_objects(n)
+{
+    var j, s = 0, o = { valueOf: function () { return 3; } };
+    for (j = 0; j < 64; j++)
+        s = extra_stale_add(s, j);
+    for (j = 0; j < n; j++)
+        s = extra_stale_add(o, j & 7);
+    global_res = s;
+    return n;
+}
+
+function stale_site_bigints(n)
+{
+    var j, s = 0n, x = 2n ** 100n;
+    for (j = 0; j < 64; j++)
+        s = extra_stale_big(s, 3n);
+    for (j = 0; j < n; j++)
+        s = extra_stale_big(x, 3n);
+    global_res = s;
+    return n;
+}

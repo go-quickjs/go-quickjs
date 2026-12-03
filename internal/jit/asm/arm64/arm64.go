@@ -154,7 +154,7 @@ const (
 	fixCond           // imm19 at bit 5
 	fixAdr            // ADR's imm21, of bytes: immhi at bit 5, immlo (0) at 29
 	fixAdrJump        // fixAdr's, of an address only jumped to (AdrJump)
-	fixLit            // a literal load's imm19 at bit 5, of a Table (LoadQTable)
+	fixLit            // a literal load's imm19 at bit 5, of a Table (LoadQTable, LoadTable)
 )
 
 // Len is the bytes emitted so far.
@@ -276,8 +276,8 @@ func (a *Asm) Data(b []byte) {
 
 // Table makes a label for b, data of a whole number of words, which the
 // assembler places itself: in the first pool an Adr or a LoadQTable of the
-// label needs it in, or at Tables. Only Adr and LoadQTable refer to the
-// label.
+// label needs it in, or at Tables. Only Adr, LoadQTable and LoadTable
+// refer to the label.
 func (a *Asm) Table(b []byte) Label {
 	if len(b)%4 != 0 {
 		panic("arm64: table not a whole number of words")

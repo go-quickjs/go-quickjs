@@ -222,6 +222,7 @@ var microWork = []struct {
 	{"string_at_local", 2097152}, {"string_at_negative", 2097152},
 	{"string_charat_local", 2097152}, {"string_charat_latin1", 2097152},
 	{"array_fresh_pair", 1048576}, {"array_fresh_param", 2097152}, {"array_const_index", 2097152},
+	{"stale_site_strings", 1048576}, {"stale_site_objects", 524288}, {"stale_site_bigints", 262144},
 }
 
 // microLoop is the driver's loop: each test of __work whose name begins with

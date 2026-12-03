@@ -267,7 +267,7 @@ func (r *Runtime) jitRegFor(cl *closure, c *regCode) *jitRegEntry {
 // that is not kept: asked again, the function is lowered again.
 func (r *Runtime) jitRegForAs(cl *closure, c *regCode, callee bool) *jitRegEntry {
 	s := r.jitState()
-	if s.unavailable {
+	if s.unavailable || s.blOnly {
 		return nil
 	}
 	key := r.jitRegKeyOf(cl)

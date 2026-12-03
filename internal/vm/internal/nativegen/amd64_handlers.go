@@ -16,12 +16,23 @@ import (
 // slots after the operations' (slotExit, slotExitRet), another handler
 // through that operation's entry.
 func nativeEmit(v *variant) (*block, error) {
-	g := &nativeGen{a: &Asm{}, v: v}
+	return nativeEmitWith(&nativeGen{a: &Asm{}, v: v})
+}
+
+// nativeEmitWith is nativeEmit's work with g, whose s, where set, makes
+// the stencils of the baseline tier rather than the handlers' block
+// (amd64_stencil.go): each handler then a stencil, the entry and the exit
+// stub left out.
+func nativeEmitWith(g *nativeGen) (*block, error) {
+	v := g.v
 	a := g.a
 	g.exit, g.exitRet, g.exitAfter = a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.genRet, g.genObj = g.exit, g.exit
 	if v.has(bytecode.RYield) {
 		g.genRet, g.genObj = a.NewLabel(), a.NewLabel()
+	}
+	if g.s != nil {
+		g.s.start(g)
 	}
 	labels := map[bytecode.ROp]Label{}
 	var order []bytecode.ROp
@@ -29,11 +40,19 @@ func nativeEmit(v *variant) (*block, error) {
 		if !v.has(op) {
 			return
 		}
-		a.Align(16)
+		if g.s == nil {
+			a.Align(16)
+		}
 		l := a.NewLabel()
 		a.Bind(l)
 		labels[op] = l
 		order = append(order, op)
+		if g.s != nil {
+			g.s.begin(g, op)
+			body()
+			g.s.end(g)
+			return
+		}
 		body()
 	}
 	// label is op's handler's label, for a jump to it: in a variant's
@@ -59,7 +78,7 @@ func nativeEmit(v *variant) (*block, error) {
 		return farLabels[op]
 	}
 
-	if v == plain {
+	if v == plain && g.s == nil {
 		// The entry, at the code's start: the pinned registers from the
 		// context, and the first dispatch.
 		a.Load(RBX, RDI, ncIP)
@@ -276,8 +295,7 @@ func nativeEmit(v *variant) (*block, error) {
 	h(bytecode.RShrI, func() { g.bitImm(func() { a.ShiftCL(Sar, R9, false) }) })
 	h(bytecode.RBitAnd, func() { g.bitReg(func() { a.Op(And, R9, RCX, false) }) })
 	h(bytecode.RJmp, func() {
-		a.MovRR(RCX, RAX)
-		a.ShiftImm(Sar, RCX, 32, true)
+		g.immBC(RCX)
 		g.taken(RCX)
 	})
 	// Compares: A op B is ucomisd A, B (swap false) or B, A (swap true).
@@ -326,16 +344,14 @@ func nativeEmit(v *variant) (*block, error) {
 			a.Jcc(CondE, isFalse)
 			a.Bind(isTrue)
 			if jumpIf {
-				a.MovRR(RCX, RAX)
-				a.ShiftImm(Sar, RCX, 32, true)
+				g.immBC(RCX)
 				g.taken(RCX)
 				a.Bind(isFalse)
 				g.next()
 			} else {
 				g.next()
 				a.Bind(isFalse)
-				a.MovRR(RCX, RAX)
-				a.ShiftImm(Sar, RCX, 32, true)
+				g.immBC(RCX)
 				g.taken(RCX)
 			}
 			// undefined and null are false, a string true unless empty;
@@ -1473,6 +1489,10 @@ func nativeEmit(v *variant) (*block, error) {
 	code, err := a.Finish()
 	if err != nil {
 		return nil, err
+	}
+	if g.s != nil {
+		g.s.finish(a, code)
+		return b, nil
 	}
 	b.code, b.exit, b.exitRet = code, a.Offset(g.exit), a.Offset(g.exitRet)
 	for _, op := range order {

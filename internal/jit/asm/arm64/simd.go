@@ -279,3 +279,21 @@ func (a *Asm) LoadQTable(d FReg, l Label) {
 	}
 	a.branch(0x9C000000|uint32(d), l, fixLit)
 }
+
+// LoadTable is dst = the first 8 bytes of table l (Table), 64 bits, in
+// code of any length, as LoadQTable loads 16: an LDR literal, the table
+// placed where LoadQTable's is; bound behind past the literal's reach,
+// the table's address built in the temporary and loaded from.
+func (a *Asm) LoadTable(dst Reg, l Label) {
+	if !a.isTable(l) {
+		panic("arm64: LoadTable of a label not a table's")
+	}
+	if to := a.labels[l]; to >= 0 && to-len(a.buf) < -a.nearReach() {
+		a.block()
+		a.farAdr(tmp, l)
+		a.Load(dst, tmp, 0)
+		a.unblock()
+		return
+	}
+	a.branch(0x58000000|uint32(dst), l, fixLit)
+}

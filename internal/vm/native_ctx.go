@@ -219,6 +219,10 @@ type nativeCtx struct {
 	// objects holds (dictShape), which the handlers' megamorphic reads and
 	// writes compare the entry's with (nativegen's megaRead and megaWrite).
 	dictShape uintptr
+	// blX is where baseline code keeps the XMM registers its blocks hold
+	// numbers in while the barrier's routine (storeRef), which keeps
+	// none, runs.
+	blX [12]uint64
 }
 
 // nativeTypedCtx is a typed code entry's context (native_typed.go):

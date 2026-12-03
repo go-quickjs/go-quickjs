@@ -6,6 +6,9 @@ package vm
 // (native_run.go's): here there is none to count, and no runtime counts.
 type nativeCounters struct{}
 
+// NativeCountExits counts nothing here: no native code.
+var NativeCountExits bool
+
 // The native handlers are amd64's and arm64's (native_run.go):
 // every other architecture runs register frames by the Go table's loop
 // alone, whatever a test asks (testConfig).

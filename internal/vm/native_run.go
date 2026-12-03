@@ -75,6 +75,25 @@ const regNativeBuilt = true
 
 // nativeCounters are a test's counts of the native code's work in the
 // runtimes that count into them (Runtime's nativeCounts).
+// NativeCountExits has every runtime made while it is set count its
+// native code's exits to Go by operation (NativeExits): a tool's switch
+// (v8bench's -jitbaselinecount), which makes every exit a little dearer.
+var NativeCountExits bool
+
+// NativeExits is how many times r's native code left each operation to
+// Go, by operation's name, where NativeCountExits had it count them.
+func (r *Runtime) NativeExits() map[string]int64 {
+	m := map[string]int64{}
+	if c := r.nativeCounts; c != nil {
+		for op, n := range c.exits {
+			if n != 0 {
+				m[bytecode.ROp(op).String()] = n
+			}
+		}
+	}
+	return m
+}
+
 type nativeCounters struct {
 	// exits counts the exits to Go by operation: first, so that the
 	// address the contexts' cntExits holds is its, which the exit's call
@@ -565,6 +584,11 @@ func nativeSetTop(ctx *nativeCtx, regs uintptr, f *frame, c *regCode) {
 	ctx.nf = uintptr(unsafe.Pointer(f))
 	ctx.cc = uintptr(unsafe.Pointer(cl.closureCode)) + ccBase
 	ctx.fv = 0
+	if jitBuilt {
+		// The template's tier: its baseline code's table where it has
+		// some (jit_baseline.go).
+		ctx.table = jitBLTable(ctx, cl.closureCode)
+	}
 }
 
 // nativeTop is the top frame's state, depth above the base frame: one

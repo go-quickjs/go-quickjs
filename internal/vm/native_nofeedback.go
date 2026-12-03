@@ -6,3 +6,11 @@ package vm
 // no feedback dispatcher: no runtime runs the JIT there (nativeDispatch).
 // So it is in the build that reads the layout for the generator.
 var nativeFeedback = nativePlain
+
+// nativeBaselineTable is 0: no baseline tier without the feedback
+// dispatcher.
+var nativeBaselineTable uintptr
+
+// nativeTypedBaselineTable is 0: no baseline tier of typed code without
+// the feedback dispatcher, whose block holds its resume stub.
+var nativeTypedBaselineTable uintptr

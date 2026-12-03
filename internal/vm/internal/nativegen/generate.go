@@ -25,6 +25,19 @@ type block struct {
 	exit, exitRet int
 	at            map[bytecode.ROp]int
 	order         []bytecode.ROp
+	// resume is the baseline tier's resume stub's offset, in a block of a
+	// variant that has the baseline table (variant's baseline), or -1
+	// where the architecture has none yet.
+	resume int
+	// typedResume is, in the feedback variant's block where the
+	// architecture has one, the typed baseline table's resume stub
+	// (typedBaselineTable), or -1.
+	typedResume int
+	// resumes are, where the block has them, the resume stub's copy for
+	// each operation's entry of the baseline table: each its own indirect
+	// jump, as each handler has its own dispatch, so that the branch
+	// predictor keeps a history for each.
+	resumes []int
 }
 
 // entry is op's table entry, its handler's offset in b, the exit stub's
@@ -125,6 +138,9 @@ type Dispatcher struct {
 type Output struct {
 	Files       []File
 	Dispatchers []Dispatcher
+	// TypedCode is the typed variant's block the feedback variant's build
+	// made for the typed baseline table, nil where it made none.
+	TypedCode []byte
 }
 
 func lookup(goarch string) (*arch, error) {
@@ -178,8 +194,54 @@ func (ar *arch) build(l *Layout, want func(*variant) bool) (*Output, error) {
 		}
 		out.Dispatchers = append(out.Dispatchers, Dispatcher{Name: v.name, Code: b.code, Table: v.table(p, b)})
 		out.Files = append(out.Files, File{Name: ar.file(v), Data: ar.source(v, p, b)})
+		if v.baseline && b.typedResume >= 0 {
+			// The typed baseline table, of the typed variant's block as
+			// this layout makes it, which its own file's build makes the
+			// same (GenerateReadable checks).
+			tv := typedVariant()
+			tb, err := ar.emitFrom(l, tv)
+			if err != nil {
+				return nil, err
+			}
+			out.TypedCode = tb.code
+			out.Files = append(out.Files, File{Name: "native_typed_baseline_" + ar.goarch + ".s", Data: ar.typedBaselineSource(v, tv, p, b, tb)})
+		}
+		if v.baseline {
+			// The baseline tier's stencils, from the same layout: the
+			// feedback variant's part of a handler reads the JIT's fields.
+			set, err := ar.stencilsFrom(l)
+			if err != nil {
+				return nil, err
+			}
+			out.Files = append(out.Files, stencilFile(ar.goarch, set))
+		}
 	}
 	return out, nil
+}
+
+// stencilsFrom makes ar's stencils (stencil.go) from layout l: none on an
+// architecture whose emitter has no stencil mode yet.
+func (ar *arch) stencilsFrom(l *Layout) ([]Stencil, error) {
+	if ar.goarch != "amd64" {
+		return nil, nil
+	}
+	genMu.Lock()
+	defer genMu.Unlock()
+	lay = &reader{l: l}
+	defer func() { lay = nil }()
+	loadConsts()
+	loadOffsets()
+	if err := lay.err(); err != nil {
+		return nil, err
+	}
+	set, err := stencilsAMD64()
+	if err != nil {
+		return nil, err
+	}
+	if err := lay.err(); err != nil {
+		return nil, err
+	}
+	return set, nil
 }
 
 // in reports whether a build for goarch, on this host's GOOS, with the
@@ -222,9 +284,14 @@ func Generate() ([]File, error) {
 // every file it can and naming those it leaves out.
 func GenerateReadable() (files []File, unread []string, err error) {
 	layouts := map[string]*Layout{}
+	typedCode, typedOwn := map[string][]byte{}, map[string][]byte{}
 	for _, ar := range arches {
 		var base *Output
 		for _, v := range variants {
+			if v.own != nil && v.own[ar.goarch] == nil {
+				// A variant the architecture has no emitter of yet.
+				continue
+			}
 			needJIT := slices.Contains(v.tags, "quickjs_jit") && jitTarget[ar.goarch]
 			if needJIT && !hostJIT(ar.goarch) {
 				unread = append(unread, ar.file(v))
@@ -253,7 +320,16 @@ func GenerateReadable() (files []File, unread []string, err error) {
 			if !bytes.Equal(out.Files[0].Data, base.Files[0].Data) {
 				return nil, nil, fmt.Errorf("nativegen: %s: a build with tags %q makes another %s than a build without", ar.goarch, v.tags, base.Files[0].Name)
 			}
-			files = append(files, out.Files[1])
+			files = append(files, out.Files[1:]...)
+			if out.TypedCode != nil {
+				typedCode[ar.goarch] = out.TypedCode
+			}
+			if v.typedOps {
+				typedOwn[ar.goarch] = out.Dispatchers[1].Code
+			}
+		}
+		if a, b := typedCode[ar.goarch], typedOwn[ar.goarch]; a != nil && b != nil && !bytes.Equal(a, b) {
+			return nil, nil, fmt.Errorf("nativegen: %s: the typed variant's block a build with the JIT makes is not its own file's", ar.goarch)
 		}
 	}
 	return files, unread, nil

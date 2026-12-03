@@ -76,7 +76,7 @@ budget, and its compiles are `-jitreport`'s and Node's own traces.
 
 | Tier | Today | V8 | Target |
 |---|---|---|---|
-| baseline | none | Sparkplug 8.2 µs a function, Typescript's 692 in 5.7 ms | at most 0.25 µs a register instruction, about 10 µs for Typescript's mean function of 38; 0.5 µs is the kill gate |
+| baseline | none | Sparkplug 8.2 µs a function, Typescript's 692 in 5.7 ms | at most 0.25 µs a register instruction, about 10 µs for Typescript's mean function of 38; 0.5 µs is the kill gate (as measured: below) |
 | optimizing, a Typescript compile | 0.69 to 0.74 ms | Maglev 0.33 ms a job, on a worker | at most 0.40 ms, all phases |
 | optimizing, the runtime goroutine's share in the background | about 0.3 ms a compile | Maglev 6 µs, TurboFan 15 µs | at most 30 µs |
 | Typescript's compile CPU in a run | 466 ms, 156 of 627 compiles after deopts | 446 ms over 609 jobs | at most 250 ms, recompiles after deopts at most 10% of compiles |
@@ -2427,7 +2427,13 @@ and 2.
 - **Compile time:** baseline compiles at 0.25 µs an instruction or less,
   about 15 to 25 ms over Typescript's warm functions; optimizing compiles
   unchanged unless D4's experiment raises the threshold.
-- **Gate:** the baseline's compile speed against the kill gate of 0.5 µs;
+- **Gate:** the baseline's compile speed against the kill gate of 0.5 µs
+  -- *for the owner to confirm:* a register instruction's share of the
+  baseline tier's time on the runtime's goroutine and its workers -- the
+  compile, the batch's placing and the install -- over the first runs of
+  Typescript, Box2D, PdfJS, RayTrace and FirstRender, with
+  `-jit -jitbaselineonly`, on a Ryzen 5 3600, median of three at two
+  padded placements; the code's bytes an instruction reported beside;
   `TestRegNativePlainSameWithJIT`; a differential test running every
   register operation in baseline code against the handlers, on both
   architectures; test262 with `-conformance.jit`, every function
@@ -2476,20 +2482,51 @@ and 2.
   RayTrace's compile order and testIntersection's inlining counted
   against V8's `--trace-opt` and `--trace-turbo-inlining`, with Maglev
   and without.
-- **Status:** not started. Carried to it from stage 4's follow-ups: the
-  judgment of a stretch entered from the interpreter prices the
-  crossing between the interpreter and native code; crediting a
-  stretch's native calls by a count on the call path cost 1 to 5% in
-  steady state (Are We Fast Yet's DeltaBlue and Richards, the V8
-  suite's Richards) and made Box2D and Typescript compile more, for
-  0.9% of CD's callback's entries, so it waits for this tier, which
-  removes the crossing it prices. The callbacks' and generators' first
-  rounds (3 to 17% slower on their first round only, level in steady
-  state: a loop's code comes one check later, the frame waiting in the
-  interpreter meanwhile) are this tier's too, as is `upvalue_sum`'s:
-  its loop's code reloads and unboxes a captured cell every turn where
-  the function's code carried it in a phi, 35% slower in its first
-  round and faster in steady state.
+- **Status:** built, as a template compiler rather than copy and patch
+  (internal/jit/README.md, "The baseline tier"): stencils copied from the
+  handlers cost up to 205 bytes an instruction and missed the kill gate's
+  first measurement; templates that do less than the handlers -- the
+  fast path of the kinds the feedback says, a miss into the handler for
+  the rest -- compile at 0.3 to 0.45 us an instruction in 83 to 124 bytes.
+  A compiler for each architecture, amd64's and arm64's, from one list
+  of templates. Calls and returns run by the handlers, the resume stub
+  finding each frame's code.
+  - *The gate, split by the owner:* (i) the baseline beats the
+    interpreter on every target's first run and its ten runs -- with
+    background compiles, Typescript 7,172 to 6,309 ms over ten runs,
+    Box2D 373 to 295, PdfJS 645 to 567: met; RayTrace (9.3 to 9.9 ms first
+    run, 88.2 to 90.7 ten) and FirstRender (14.8 to 15.6, 123 to 125) are
+    calls and returns, the handlers' in both, and wait for stage 6; (ii)
+    the owned operations at 1.5x their handlers on register-code time,
+    calls left out: Typescript 1.40x (1.54x with the interpreter's
+    out-of-line paths counted on its side), Box2D 1.57x, PdfJS 1.34x,
+    RayTrace 1.29x. The 1.5x over all register code moves to after stage
+    6's call convention.
+  - *The micro suite* (427 tests, baseline only against the
+    interpreter): geomean 0.843, 225 tests 5% or more faster, 44 slower
+    -- the call path's (call_mutual 1.5x, forwarders, literal sites),
+    callbacks from built-ins, misses the handlers too exit to Go on (fresh
+    prototypes, keyed string stores, for-in cursors), BigInt arithmetic
+    by the handlers.
+  - *Typed code:* given baseline code at its module's link; baseline
+    only, zlib's first run 787 to 245 ms, Mandreel's 1,075 to 819. With the
+    optimizing tier its link compile installs first, and typed code's
+    tier-up stays the link.
+  - *The tier-up policy, timed:* baseline code beside the optimizing
+    tier at 8 x length: mixed (Box2D and PdfJS gain, Typescript, RayTrace
+    and FirstRender lose a little), not the default; D4's 2x and 4x
+    thresholds worse on every target but PdfJS, 400 stays; the back-off
+    (a deopt doubling the next budget) 4 to 9% worse, dropped; the raise
+    mixed, 500 stays; the delay bit not tried, no count of a compiled
+    code's runs telling young code.
+  - *Correctness:* test262 with every function given baseline code at its
+    first run: 100,277 passed, 0 failed; the micro suite against the
+    interpreter under a stress that makes every owned instruction a miss
+    and with both tiers under the JIT's stress; arm64 under qemu.
+  - *Carried to stage 6:* from stage 4's follow-ups, the judgment of a
+    stretch entered from the interpreter, which prices the crossing; the
+    callbacks' and generators' first rounds; `upvalue_sum`'s reloaded
+    cell. And RayTrace's and FirstRender's rows of (i).
 
 ### Stage 6: the call path
 

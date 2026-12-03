@@ -13,3 +13,18 @@ var nativeFeedback = newNativeTable(nativeFeedbackTableAddr())
 
 // nativeFeedbackTableAddr is the feedback dispatcher's table's address.
 func nativeFeedbackTableAddr() uintptr
+
+// nativeBaselineTable is the baseline tier's table (jit_baseline.go,
+// nativegen's stencil.go), generated with the feedback dispatcher's.
+var nativeBaselineTable = nativeBaselineTableAddr()
+
+// nativeBaselineTableAddr is the baseline table's address.
+func nativeBaselineTableAddr() uintptr
+
+// nativeTypedBaselineTable is the baseline tier's table of typed code
+// (nativegen's typedBaselineTable), generated with the feedback
+// dispatcher's.
+var nativeTypedBaselineTable = nativeTypedBaselineTableAddr()
+
+// nativeTypedBaselineTableAddr is the typed baseline table's address.
+func nativeTypedBaselineTableAddr() uintptr

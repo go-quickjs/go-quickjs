@@ -39,6 +39,7 @@ import (
 var (
 	jitFlag    = flag.Bool("conformance.jit", false, "enable the optional JIT (WithJIT)")
 	jitBgFlag  = flag.Bool("conformance.jitbackground", false, "with -conformance.jit, compile in the background (WithJITBackground(true)) rather than on the spot")
+	blFlag     = flag.Bool("conformance.baseline", false, "with -conformance.jit, give every function baseline code at its first run, the optimizing tier off (each runtime's SetJITBaselineFirst)")
 	reportPath = flag.String("conformance.report", "",
 		"write the list of failing tests to this file")
 	subdirFlag = flag.String("conformance.dir", "",
@@ -181,8 +182,9 @@ func TestConformance(t *testing.T) {
 			st = &areaStats{}
 			byArea[area] = st
 		}
-		if js := outcomes[i].jit; js.Entries != 0 {
+		if js := outcomes[i].jit; js.Entries != 0 || js.Baseline != 0 {
 			st.native++
+			st.jit.Baseline += js.Baseline
 			st.jit.Entries += js.Entries
 			st.jit.Guards += js.Guards
 			st.jit.Interpreted += js.Interpreted
@@ -271,7 +273,7 @@ type areaStats struct {
 // internal/vm) compiles on the first call and drives exits and fallbacks.
 func reportJIT(t *testing.T, byArea map[string]*areaStats) {
 	areas := make([]string, 0, len(byArea))
-	var native, compiled, entries, guards, interpreted, records uint64
+	var native, compiled, entries, guards, interpreted, records, baseline uint64
 	for a, st := range byArea {
 		areas = append(areas, a)
 		native += uint64(st.native)
@@ -280,14 +282,21 @@ func reportJIT(t *testing.T, byArea map[string]*areaStats) {
 		guards += st.jit.Guards
 		interpreted += st.jit.Interpreted
 		records += st.jit.SSARecords
+		baseline += st.jit.Baseline
 	}
 	sort.Strings(areas)
 	t.Logf("native code ran in %d tests: %d programs compiled, %d entries, %d guard failures, %d finished in the interpreter, %d slots left to Go at exits",
 		native, compiled, entries, guards, interpreted, records)
+	if *blFlag {
+		t.Logf("baseline code made for %d templates", baseline)
+	}
 	for _, a := range areas {
 		if st := byArea[a]; st.native != 0 {
 			t.Logf("  %-44s %5d of %5d tests native, %d entries", a, st.native, st.pass+st.fail, st.jit.Entries)
 		}
+	}
+	if *blFlag && jit.Supported() && baseline == 0 {
+		t.Errorf("-conformance.baseline: no template was given baseline code")
 	}
 	if jit.Supported() && native == 0 {
 		t.Errorf("-conformance.jit: no test ran native code; the JIT fell back everywhere")
@@ -343,7 +352,13 @@ func runOne(suite *conformance.Suite, tc *conformance.Test,
 			// On the spot unless told otherwise, as before.
 			opts = append(opts, quickjs.WithJITBackground(*jitBgFlag))
 		}
-		return quickjs.New(opts...)
+		rt := quickjs.New(opts...)
+		if *blFlag {
+			// Every template's code the baseline tier's from its first
+			// run, before the runtime runs any code.
+			hostaccess.VM(rt).SetJITBaselineFirst(true)
+		}
+		return rt
 	}
 	rt := newRuntime()
 	defer rt.Close()

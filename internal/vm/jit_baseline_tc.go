@@ -1,0 +1,907 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
+)
+
+// The baseline tier's compiler (internal/jit/baseline): a template's
+// register code compiled by templates that hold the block's numbers in
+// registers, prove their types locally and read the property caches at
+// their fixed addresses, every operation it does not own run by its
+// handler. JITBaselineStencils keeps the copy-and-patch stencils instead
+// (jitBLCompile's), for comparing the two.
+
+// JITBaselineStencils has the baseline tier copy the stencils rather than
+// compile its templates: a tool's switch (v8bench's -jitbaselinestencils).
+var JITBaselineStencils bool
+
+// blLayout is the compiler's view of the package's layout (baseline.Layout).
+var blLayout = func() *baseline.Layout {
+	var ctx nativeCtx
+	var o Object
+	var pc propCache
+	l := &baseline.Layout{
+		CtxIP:              int32(unsafe.Offsetof(ctx.ip)),
+		CtxRegs:            int32(unsafe.Offsetof(ctx.regs)),
+		CtxTable:           int32(unsafe.Offsetof(ctx.table)),
+		CtxIC:              int32(unsafe.Offsetof(ctx.ic)),
+		CtxBudget:          int32(unsafe.Offsetof(ctx.budget)),
+		CtxTagBase:         int32(unsafe.Offsetof(ctx.tagBase)),
+		CtxStore:           int32(unsafe.Offsetof(ctx.storeRef)),
+		CtxObjBits:         int32(unsafe.Offsetof(ctx.objBits)),
+		CtxStrBits:         int32(unsafe.Offsetof(ctx.strBits)),
+		CtxEmptyStr:        int32(unsafe.Offsetof(ctx.emptyStr)),
+		AtomLength:         uint32(atomLength),
+		ClassCursor:        uint8(ClassCursor),
+		ItDone:             int32(unsafe.Offsetof(iterObject{}.st) + unsafe.Offsetof(iterState{}.done)),
+		ItArr:              int32(unsafe.Offsetof(iterObject{}.st) + unsafe.Offsetof(iterState{}.arr)),
+		ItIdx:              int32(unsafe.Offsetof(iterObject{}.st) + unsafe.Offsetof(iterState{}.idx)),
+		StrAux:             int32(unsafe.Offsetof(String{}.aux)),
+		StrASCII:           int32(unsafe.Offsetof(String{}.ascii)),
+		FDElemOp:           int32(unsafe.Offsetof(funcData{}.elemOp)),
+		FDBound:            int32(unsafe.Offsetof(funcData{}.bound)),
+		ElemStrCharCodeAt:  uint8(elemStrCharCodeAt),
+		CtxNF:              int32(unsafe.Offsetof(ctx.nf)),
+		FrameCl:            int32(unsafe.Offsetof(frame{}.cl)),
+		ClUpvals:           int32(unsafe.Offsetof(closure{}.upvalues)),
+		ObjShape:           int32(unsafe.Offsetof(o.shape)),
+		ObjValp:            int32(unsafe.Offsetof(o.valp)),
+		CacheSize:          int32(unsafe.Sizeof(pc)),
+		CacheOwnShape:      int32(unsafe.Offsetof(pc.ownShape)),
+		CacheIdx:           int32(unsafe.Offsetof(pc.idx)),
+		CacheShape:         int32(unsafe.Offsetof(pc.shape)),
+		CacheGetter:        int32(unsafe.Offsetof(pc.getter)),
+		CacheCell:          int32(unsafe.Offsetof(pc.cell)),
+		CacheP1:            int32(unsafe.Offsetof(pc.p1)),
+		CacheP2:            int32(unsafe.Offsetof(pc.p2)),
+		CacheS1:            int32(unsafe.Offsetof(pc.s1)),
+		CacheS2:            int32(unsafe.Offsetof(pc.s2)),
+		CellValid:          int32(unsafe.Offsetof(protoCell{}.valid)),
+		CtxScratch:         int32(unsafe.Offsetof(ctx.scratch)),
+		CtxBLX:             int32(unsafe.Offsetof(ctx.blX)),
+		CtxNaN:             int32(unsafe.Offsetof(ctx.nan)),
+		CtxTrue:            int32(unsafe.Offsetof(ctx.trueB)),
+		CtxFalse:           int32(unsafe.Offsetof(ctx.falseB)),
+		CtxUndef:           int32(unsafe.Offsetof(ctx.undef)),
+		CtxEpoch:           int32(unsafe.Offsetof(ctx.epoch)),
+		ObjValn:            int32(unsafe.Offsetof(o.valn)),
+		CacheNext:          int32(unsafe.Offsetof(pc.next)),
+		CtxSetterNext:      int32(unsafe.Offsetof(ctx.setterNext)),
+		ObjValc:            int32(unsafe.Offsetof(o.valc)),
+		ShapeIndex:         int32(unsafe.Offsetof(shape{}.index)),
+		FlagExtensible:     uint16(objExtensible),
+		LinearScanLimit:    linearScanLimit,
+		CtxNull:            int32(unsafe.Offsetof(ctx.null)),
+		FlagHTMLDDA:        uint16(objHTMLDDA),
+		CtxTypedType:       int32(unsafe.Offsetof(ctx.typedType)),
+		CtxTypedEpoch:      int32(unsafe.Offsetof(ctx.typedEpoch)),
+		ObjExtData:         int32(unsafe.Sizeof(o) + unsafe.Offsetof(objectExt{}.data)),
+		TData:              int32(unsafe.Offsetof(typedArrayData{}.data)),
+		TLength:            int32(unsafe.Offsetof(typedArrayData{}.length)),
+		TEpoch:             int32(unsafe.Offsetof(typedArrayData{}.epoch)),
+		TKind:              int32(unsafe.Offsetof(typedArrayData{}.kind)),
+		FlagHasData:        uint16(objHasData),
+		ClassTyped:         uint8(ClassTypedArray),
+		FlagShared:         uint16(objSharedElems),
+		ElemWroteTyped:     uint8(abi.ElemWroteTyped),
+		FlagLengthWritable: uint16(objArrayLengthWritable),
+		FlagPolyProto:      uint16(objPolyProto),
+		ShapeProto:         int32(unsafe.Offsetof(shape{}.proto)),
+		IdxIndexKeys:       int32(unsafe.Offsetof(propIndex{}.indexKeys)),
+		ClassObject:        uint8(ClassObject),
+		CtxRT:              int32(unsafe.Offsetof(ctx.rt)),
+		RtRealm:            int32(unsafe.Offsetof(Runtime{}.Realm)) - int32(rtBase),
+		RealmShared:        int32(unsafe.Offsetof(Realm{}.shared)),
+		SharedSize:         int32(unsafe.Sizeof(sharedEntry{})),
+		SharedShape:        int32(unsafe.Offsetof(sharedEntry{}.shape)),
+		SharedP1:           int32(unsafe.Offsetof(sharedEntry{}.p1)),
+		SharedP2:           int32(unsafe.Offsetof(sharedEntry{}.p2)),
+		SharedS1:           int32(unsafe.Offsetof(sharedEntry{}.s1)),
+		SharedS2:           int32(unsafe.Offsetof(sharedEntry{}.s2)),
+		SharedCell:         int32(unsafe.Offsetof(sharedEntry{}.cell)),
+		SharedKey:          int32(unsafe.Offsetof(sharedEntry{}.key)),
+		SharedIdx:          int32(unsafe.Offsetof(sharedEntry{}.idx)),
+		SharedBits:         sharedCacheBits,
+		CacheFills:         int32(unsafe.Offsetof(pc.fills)),
+		MaxFills:           maxCacheFills,
+		ShapeKeys:          int32(unsafe.Offsetof(shape{}.keys)),
+		KeySize:            int32(unsafe.Sizeof(propKey{})),
+		KeyKey:             int32(unsafe.Offsetof(propKey{}.key)),
+		KeyFlags:           int32(unsafe.Offsetof(propKey{}.flags)),
+		KeyOdd:             uint32(propAccessor | propPrivate | propDeleted | propUninit),
+		IdxRecent:          int32(unsafe.Offsetof(propIndex{}.recent)),
+		IdxSlots:           int32(unsafe.Offsetof(propIndex{}.slots) + unsafe.Offsetof(slotTable{}.e)),
+		KeyDeleted:         uint32(propDeleted),
+		SlotHomeMul:        func() int32 { m := uint32(slotHomeMul); return int32(m) }(),
+		SlotHomeShift:      slotHomeShift,
+		SlotEmpty:          slotEmpty,
+		KeyWritable:        uint32(propWritable),
+		ShapePristine:      int32(unsafe.Offsetof(shape{}.pristine)),
+		RealmDeep:          int32(unsafe.Offsetof(Realm{}.deep)),
+		DeepSize:           int32(unsafe.Sizeof(deepAdd{})),
+		DeepKey:            int32(unsafe.Offsetof(deepAdd{}.key)),
+		DeepN:              int32(unsafe.Offsetof(deepAdd{}.n)),
+		DeepFrom:           int32(unsafe.Offsetof(deepAdd{}.from)),
+		DeepNext:           int32(unsafe.Offsetof(deepAdd{}.next)),
+		DeepUp:             int32(unsafe.Offsetof(deepAdd{}.up)),
+		DeepShapes:         int32(unsafe.Offsetof(deepAdd{}.shapes)),
+		DeepWaysLog:        deepWaysLog,
+		CtxProtoStr:        int32(unsafe.Offsetof(ctx.protoStr)),
+		CtxProtoNum:        int32(unsafe.Offsetof(ctx.protoNum)),
+		CtxPrimProps:       int32(unsafe.Offsetof(ctx.primProps)),
+		PrimSize:           int32(unsafe.Sizeof(primEntry{})),
+		PrimKey:            int32(unsafe.Offsetof(primEntry{}.key)),
+		PrimIdx:            int32(unsafe.Offsetof(primEntry{}.idx)),
+		PrimProto:          int32(unsafe.Offsetof(primEntry{}.proto)),
+		PrimShape:          int32(unsafe.Offsetof(primEntry{}.shape)),
+		KindString:         uint8(KindString),
+		StrS:               int32(unsafe.Offsetof(String{}.s)),
+		StrLeft:            int32(unsafe.Offsetof(String{}.left)),
+		CtxFuncType:        int32(unsafe.Offsetof(ctx.funcType)),
+		CtxProxyType:       int32(unsafe.Offsetof(ctx.proxyType)),
+		CmpTrue:            uint8(bytecode.RCmpTrue),
+		KindUndefined:      uint8(KindUndefined),
+		ElemWroteKind:      uint8(abi.ElemWroteKind),
+		ElemWroteSeveral:   uint8(abi.ElemWroteSeveral),
+		ElemTyped:          uint8(abi.ElemSeenTyped),
+		ElemF64:            uint8(elemFloat64),
+		ElemI32:            uint8(elemInt32),
+		ElemU8:             uint8(elemUint8),
+		ElemU8C:            uint8(elemUint8Clamped),
+		ElemF32:            uint8(elemFloat32),
+		ElemU32:            uint8(elemUint32),
+		ElemI16:            uint8(elemInt16),
+		ElemU16:            uint8(elemUint16),
+		ElemI8:             uint8(elemInt8),
+		ElemBigI64:         uint8(elemBigInt64),
+		ElemBigU64:         uint8(elemBigUint64),
+		ElemF16:            uint8(elemFloat16),
+		CachePoly:          int32(unsafe.Offsetof(pc.poly)),
+		PolyN:              int32(unsafe.Offsetof(propPoly{}.n)),
+		PolyEntries:        int32(unsafe.Offsetof(propPoly{}.entries)),
+		UndefWord:          math.Float64bits(Undefined.num),
+		NullWord:           math.Float64bits(Null.num),
+		TrueWord:           trueBits,
+		FalseWord:          falseBits,
+		CanonNaN:           canonicalNaN,
+		StringWord:         math.Float64bits(mkTag(KindString, 0)),
+		HoleWord:           holeBits,
+		ObjClass:           int32(unsafe.Offsetof(o.class)),
+		ObjFlags:           int32(unsafe.Offsetof(o.flags)),
+		ObjSize:            int32(unsafe.Sizeof(o)),
+		StrLen:             int32(unsafe.Offsetof(String{}.length)),
+		ClassArray:         uint8(ClassArray),
+		FlagSparse:         uint16(objHasSparseElements),
+		FlagExt:            uint16(objHasExt),
+		FlagMapped:         uint16(objMappedArguments),
+		ElemArray:          uint8(abi.ElemSeenArray),
+		ElemKinded:         uint8(abi.ElemSeenKinded),
+		ElemSeveral:        uint8(abi.ElemSeenSeveral),
+		ElemKindMask:       uint8(abi.ElemSeenKindMask),
+		ElemKindShift:      uint8(abi.ElemSeenKindShift),
+		ElemKeyString:      uint8(abi.ElemSeenKeyString),
+		LatticeInt32:       uint8(abi.OperandInt32),
+		LatticeNumber:      uint8(abi.OperandNumber),
+		LatticeOther: uint8(abi.OperandOddball | abi.OperandBigInt64 | abi.OperandBigInt |
+			abi.OperandString | abi.OperandOther),
+		LatticeBig64:   uint8(abi.OperandBigInt64),
+		LatticeBigHeap: uint8(abi.OperandBigInt),
+		ExitSlot:       8 * blSlotExit,
+		CtxCallH:       int32(unsafe.Offsetof(ctx.callH)),
+		CtxAfter:       int32(unsafe.Offsetof(ctx.after)),
+
+		ShortIntBase:    shortIntBase,
+		ShortBigBase:    shortBigBase,
+		ShortBigLowBits: shortBigLowBits,
+		CtxBigHigh:      int32(unsafe.Offsetof(ctx.bigHigh)),
+		CtxBigHighX:     int32(unsafe.Offsetof(ctx.bigHighX)),
+		TReadonly:       int32(unsafe.Offsetof(typedArrayData{}.readonly)),
+	}
+	for op := range 256 {
+		h := bytecode.ROp(op)
+		if u := blUnfused[op]; u != 0 {
+			h = bytecode.ROp(u)
+		}
+		l.Handler[op] = 8 * blHandlerSlot(h)
+	}
+	l.PlainTable = nativePlain.addr
+	plain := (*[256]uintptr)(nativePtr(&nativePlain.addr))
+	for op := range 256 {
+		if plain[op] != nativeExitAddr {
+			l.Plain[op] = uint64(plain[op])
+		}
+	}
+	for op := range 256 {
+		l.TypedHandler[op] = int32(8 * (blTypedHandlerBase + op))
+	}
+	var tc nativeTypedCtx
+	l.CtxHeapBase = int32(unsafe.Offsetof(tc.heapBase))
+	l.CtxHeapLen = int32(unsafe.Offsetof(tc.heapLen))
+	return l
+}()
+
+// nativeBLBigFn is nativeBLBig's func value, which baseline code calls
+// through callH (baseline.Layout's BLBigFn), as nativeLitFn is
+// nativeLit's: set by init, which a variable's initializer could not,
+// nativeBLBig reaching the layout through the code it calls.
+var nativeBLBigFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int
+
+func init() {
+	nativeBLBigFn = nativeBLBig
+	blLayout.BLBigFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLBigFn)))
+}
+
+// nativeBLBig is an operator of two BigInts as baseline code calls it,
+// through callH with no exit, where its code does not make it -- one on
+// the heap, a result past 2^64 -- in its own code, returning to it with the
+// registers its block holds: R[A] = R[B] op R[C] as the slow paths make
+// it, the marks theirs where the runtime reads them (regBigOf). It
+// reports 1 where it made it; 0, anything else -- an operand that is no
+// BigInt, an operator that throws -- leaves the instruction to its
+// handler, nothing done: an operator of BigInts runs no code, and what it
+// makes before it throws is only allocated.
+//
+//go:nocheckptr
+func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+	a, b := regs[w.B()], regs[w.C()]
+	if !a.IsBigInt() || !b.IsBigInt() {
+		return 0
+	}
+	var op bytecode.Op
+	switch w.Op() {
+	case bytecode.RAdd:
+		op = bytecode.OpAdd
+	case bytecode.RSub:
+		op = bytecode.OpSub
+	case bytecode.RMul:
+		op = bytecode.OpMul
+	case bytecode.RBitAnd:
+		op = bytecode.OpBitAnd
+	case bytecode.RBitOr:
+		op = bytecode.OpBitOr
+	case bytecode.RBitXor:
+		op = bytecode.OpBitXor
+	case bytecode.RShl:
+		op = bytecode.OpShl
+	case bytecode.RShr:
+		op = bytecode.OpShr
+	case bytecode.RBin:
+		op = bytecode.Op(w.X())
+		if op != bytecode.OpDiv && op != bytecode.OpMod {
+			return 0
+		}
+	default:
+		return 0
+	}
+	r := ctx.st.r
+	var v Value
+	var err error
+	switch op {
+	case bytecode.OpAdd:
+		v, err = r.add(a, b)
+	case bytecode.OpSub, bytecode.OpMul, bytecode.OpDiv, bytecode.OpMod:
+		v, err = r.arith(op, a, b)
+	default:
+		v, err = r.regBinary(op, a, b)
+	}
+	if err != nil {
+		return 0
+	}
+	if r.jitOn() {
+		// The feedback the slow paths make: the marks, and the operands'
+		// kinds in the lattice, as the feedback dispatcher records them.
+		r.regBigOf((*regCode)(nativePtr(&ctx.rc)), pc, a, b, v)
+		cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
+		if pc < len(cc.jitRegOps) {
+			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))
+		}
+	}
+	if (op == bytecode.OpAdd || op == bytecode.OpSub || op == bytecode.OpMul) && v.isHeapBig() && w.X()&regBigMarks != 0 && regBigGives(regs, w, v) {
+		// The blocks the operands' marks give back, as the slow paths
+		// give them (rsAdd): add's, sub's and mul's, whose X holds the
+		// marks; RBin's is its operator.
+		r.regBigRelease(regs, w, v)
+	}
+	regs[w.A()] = v
+	return 1
+}
+
+// blSlotExit is the baseline table's slot of the exit stub, nativegen's
+// slotExit, the first past the operations' (TestBaselineExitSlot).
+const blSlotExit = 256
+
+// blTypedEdges is the back-edge work typed baseline code counts down,
+// which no tier reads: typed code's tier-up is its module's link.
+var blTypedEdges int64 = math.MaxInt64 / 2
+
+// jitBLTypedCompile gives t, the typed code linked for cl, whose twin tw
+// typed call sites enter, baseline code of its own (the compiler's typed
+// mode), on the spot: cl's template's and tw's typed pc map, which the
+// typed baseline table's resume stub reads. It reports whether it did.
+func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
+	s := r.jit
+	if s == nil || s.unavailable || !blArch() || nativeTypedBaselineTable == 0 || cl.closureCode == nil || tw.closureCode.jitBLTyped != nil {
+		return false
+	}
+	clock := jitBLClock()
+	t0 := clock()
+	tm := baseline.Template{
+		Code:      t.rc.Code,
+		CodeAddr:  uintptr(t.code),
+		EdgesAddr: uintptr(unsafe.Pointer(&blTypedEdges)),
+		UsedAddr:  uintptr(unsafe.Pointer(&tw.closureCode.jitBLUsed)),
+		Typed:     true,
+		Floats:    t.rc.Floats,
+		WantAt:    blDebugDump != "",
+	}
+	if n := r.jitTest.blStress; n > 0 || blStressDefault > 0 {
+		if n == 0 {
+			n = blStressDefault
+		}
+		tm.Stress, tm.StressAddr = n, uintptr(unsafe.Pointer(&blStressCount))
+	}
+	b, ok := blCompile(&blInput{t: tm, cc: tw.closureCode, c: t, serial: s.blSerial})
+	s.blSerial++
+	if !ok || !s.makeRoom(len(b.code)+4*len(b.pcmap)) {
+		return false
+	}
+	placed, err := jit.PlaceRaw(s.arena, b.code)
+	if err != nil {
+		return false
+	}
+	pcmap := b.pcmap
+	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
+	bl := &jitBaseline{code: placed, pcmap: pcmap, insns: len(t.rc.Code), bytes: len(b.code), stencils: b.st.Owned}
+	m := uintptr(unsafe.Pointer(&pcmap[0]))
+	for _, cc := range []*closureCode{tw.closureCode, cl.closureCode} {
+		cc.jitBLTyped, cc.jitBLTypedMap = bl, m
+	}
+	s.blBytes += bl.bytes + 4*len(pcmap)
+	s.blCompiles++
+	s.blTyped++
+	s.blInsns += bl.insns
+	s.blTime += clock() - t0
+	return true
+}
+
+// blDebugRepeat is QJS_BLREPEAT: how many times a debugging run compiles
+// each template again, its code thrown away, for a profile of the compile.
+var blDebugRepeat, _ = strconv.Atoi(os.Getenv("QJS_BLREPEAT"))
+
+// blRepeatC is the debugging repeats' compiler, kept as a runtime keeps its
+// own.
+var blRepeatC baseline.Compiler
+
+// jitBLCompileTC is jitBLCompile by the compiler: cc's baseline code of c.
+func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
+	clock := jitBLClock()
+	t0 := clock()
+	in, ok := r.jitBLInput(cc, c)
+	if !ok {
+		return false
+	}
+	s := r.jit
+	t1 := clock()
+	b, ok := blCompile(&in)
+	if !ok {
+		return false
+	}
+	if !s.makeRoom(len(b.code) + 4*len(b.pcmap)) {
+		return false
+	}
+	t2 := clock()
+	placed, err := jit.PlaceRaw(s.arena, b.code)
+	if err != nil {
+		return false
+	}
+	t3 := clock()
+	r.jitBLInstall(&b, placed)
+	t4 := clock()
+	s.blTime += t4 - t0
+	s.blPhases[0] += t1 - t0
+	s.blPhases[1] += t2 - t1
+	s.blPhases[2] += t3 - t2
+	s.blPhases[3] += t4 - t3
+	return true
+}
+
+// blCompilers are the process's baseline compilers that no compile is
+// using, kept across collections (a sync.Pool's are dropped at each).
+var blCompilers = make(chan *baseline.Compiler, 8)
+
+// blBuilt is a template's baseline code made and not yet placed.
+type blBuilt struct {
+	cc    *closureCode
+	c     *regCode
+	code  []byte
+	pcmap []uint32
+	st    baseline.Stats
+}
+
+// blInput is what a template's baseline compile reads: its register
+// code, which never changes, and what the template has learned, copied
+// on the runtime's goroutine (jitBLInput) -- the lattice, the kinds of its
+// cache entries -- so that a worker compiles it apart from the runtime.
+type blInput struct {
+	cc *closureCode
+	c  *regCode
+	t  baseline.Template
+	// serial numbers the compile for a debugging run's dumps.
+	serial int
+}
+
+// blArch reports whether the template compiler makes code on this
+// architecture, whose feedback dispatcher has the baseline table and its
+// resume stub: amd64's and arm64's.
+func blArch() bool {
+	return nativeBaselineTable != 0 && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+}
+
+// jitBLInput is cc's template's input to its baseline compile of c, or
+// false where it gets none.
+func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
+	if !blArch() || len(cc.jitRegOps) < len(c.rc.Code)+2 {
+		return blInput{}, false
+	}
+	s := r.jitState()
+	if s.unavailable {
+		return blInput{}, false
+	}
+	t := baseline.Template{
+		Code:        c.rc.Code,
+		CodeAddr:    uintptr(c.code),
+		Lattice:     slices.Clone(cc.jitRegOps),
+		LatticeAddr: uintptr(unsafe.Pointer(&cc.jitRegOps[0])),
+		EdgesAddr:   uintptr(unsafe.Pointer(&cc.jitRegEdges)),
+		ICSites:     len(cc.ic),
+		Plain:       !r.jitFeed,
+		WantAt:      JITBaselineHook != nil || blDebugDump != "",
+		UsedAddr:    uintptr(unsafe.Pointer(&cc.jitBLUsed)),
+	}
+	if n := r.jitTest.blStress; n > 0 || blStressDefault > 0 {
+		if n == 0 {
+			n = blStressDefault
+		}
+		t.Stress, t.StressAddr = n, uintptr(unsafe.Pointer(&blStressCount))
+	}
+	if len(cc.ic) > 0 {
+		t.ICAddr = uintptr(unsafe.Pointer(&cc.ic[0]))
+		kinds := make([]uint8, len(cc.ic))
+		for i := range cc.ic {
+			kinds[i] = uint8(blICKind(&cc.ic[i]))
+		}
+		t.ICKind = func(C int) int { return int(kinds[C]) }
+		// The read sites' keys where their entries have been filled
+		// again, as a site's are that meets more shapes than they hold,
+		// and gives them up at its maxCacheFills-th: the realm's shared
+		// cache, read by the key, holds what such sites have found.
+		keys := make([]uint32, len(cc.ic))
+		for C := range cc.ic {
+			if C < len(c.siteName) && int(c.siteName[C]) < len(cc.names) {
+				keys[C] = uint32(cc.names[c.siteName[C]])
+			}
+			if cc.ic[C].fills >= 2 && C < len(c.siteName) && int(c.siteName[C]) < len(cc.names) {
+				if k := uint32(cc.names[c.siteName[C]]); k>>31 == 0 {
+					// Not an index's, which the shared cache holds none of.
+					kinds[C] |= 0x80
+				}
+			}
+		}
+		t.SiteKey = func(C int) (uint32, bool) { return keys[C], kinds[C]&0x80 != 0 }
+		t.ICKind = func(C int) int { return int(kinds[C] &^ 0x80) }
+	}
+	if len(cc.consts) > 0 {
+		// The constants never change.
+		consts := cc.consts
+		t.ConstsAddr, t.Consts = uintptr(unsafe.Pointer(&consts[0])), len(consts)
+		t.ConstNumber = func(i int) (uint64, bool) {
+			v := consts[i]
+			if !v.IsNumber() {
+				return 0, false
+			}
+			if f := v.Number(); f != f {
+				return canonicalNaN, true
+			}
+			return math.Float64bits(v.Number()), true
+		}
+	}
+	if len(cc.regEpochs) > 0 {
+		// Made once, at a global site's first use, and kept.
+		t.EpochsAddr, t.Epochs = uintptr(unsafe.Pointer(&cc.regEpochs[0])), len(cc.regEpochs)
+	}
+	if r.jitFeed {
+		// The marks a runtime that reads them has its slow paths make
+		// (regBigOf), as they are at the compile: they only grow.
+		t.BigMarks = func(pc int) (bigs, any bool) {
+			s := c.bigSeen.Load()
+			if s == nil || pc>>5 >= len(s.bigs) {
+				return false, false
+			}
+			bit := uint32(1) << (pc & 31)
+			bigs = s.bigs[pc>>5].Load()&bit != 0
+			return bigs, bigs || s.wide[pc>>5].Load()&bit != 0 || s.heap[pc>>5].Load()&bit != 0
+		}
+	}
+	if JITBaselineCount || r.jitTest.blCount {
+		t.Runs, t.Misses = uintptr(unsafe.Pointer(&s.blRuns)), uintptr(unsafe.Pointer(&s.blMisses))
+		t.EntryFails = uintptr(unsafe.Pointer(&s.blEntryFails))
+	}
+	s.blSerial++
+	return blInput{cc: cc, c: c, t: t, serial: s.blSerial}, true
+}
+
+// blICKind is the kind of cache entry e at a compile (baseline's ICKind).
+func blICKind(e *propCache) int {
+	switch {
+	case e.getter || e.shape == nil || e.ownShape == e.shape:
+		return baseline.ICOwn
+	case e.cell != nil:
+		return baseline.ICCell
+	case e.p1 != nil && e.p2 == nil:
+		return baseline.ICProto1
+	case e.p1 != nil:
+		return baseline.ICProto2
+	}
+	return baseline.ICOwn
+}
+
+// blCompile compiles in's baseline code, the code a copy of its own. It
+// reads nothing of the runtime's but in, and runs on any goroutine.
+func blCompile(in *blInput) (blBuilt, bool) {
+	// The process's compilers, each reusing its memory from one compile to
+	// the next whichever runtime asks: a runtime made for each request
+	// compiles its templates anew, and a compiler of its own grew its
+	// buffers anew each time.
+	var blc *baseline.Compiler
+	select {
+	case blc = <-blCompilers:
+	default:
+		blc = new(baseline.Compiler)
+	}
+	defer func() {
+		select {
+		case blCompilers <- blc:
+		default:
+		}
+	}()
+	t := &in.t
+	code, offs, st, err := blc.Compile(blLayout, t)
+	if err != nil {
+		return blBuilt{}, false
+	}
+	if d := blDebugDump; d != "" {
+		// A debugging run's dump of each compile's code and pc map.
+		name := fmt.Sprintf("%s/%d", d, in.serial)
+		os.WriteFile(name+".bin", code, 0o644)
+		os.WriteFile(name+".hot", fmt.Append(nil, st.Hot), 0o644)
+		var m []byte
+		at := offs
+		if st.At != nil {
+			at = st.At
+		}
+		for pc, o := range at {
+			m = fmt.Appendf(m, "%d %d %s\n", pc, o, regAt(in.c.code, pc).Op())
+		}
+		os.WriteFile(name+".map", m, 0o644)
+	}
+	// The code the compiler's, until its next compile.
+	code = append([]byte(nil), code...)
+	pcmap := make([]uint32, 2+len(in.c.rc.Code))
+	copy(pcmap[2:], offs)
+	if blDebugRepeat > 0 {
+		blRepeatMu.Lock()
+		for range blDebugRepeat {
+			// A debugging run's repeats of the compile, for profiling it.
+			blRepeatC.Compile(blLayout, t)
+		}
+		blRepeatMu.Unlock()
+	}
+	return blBuilt{cc: in.cc, c: in.c, code: code, pcmap: pcmap, st: st}, true
+}
+
+// blStressDefault is QJS_BLSTRESS, the process's default of the stress
+// mode (baseline.Template's Stress): every Nth instruction the baseline
+// code owns that runs is run by its handler, as a miss, so that every
+// pc's resumption is taken. A test sets its runtimes' (jitTestConfig's
+// blStress).
+var blStressDefault = func() int32 {
+	n, _ := strconv.Atoi(os.Getenv("QJS_BLSTRESS"))
+	return int32(n)
+}()
+
+// blStressCount is the stress mode's count, shared by every runtime's
+// code: which instruction a run's stress picks may differ from run to
+// run, never what it does.
+var blStressCount int64
+
+// blDebugDump is QJS_BLDUMP: a directory a debugging run dumps each
+// compile's code and map into.
+var blDebugDump = os.Getenv("QJS_BLDUMP")
+
+// blRepeatMu guards blRepeatC.
+var blRepeatMu sync.Mutex
+
+// jitBLInstall gives b's template its code, placed.
+func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
+	s := r.jit
+	cc, c := b.cc, b.c
+	n := len(c.rc.Code)
+	pcmap := b.pcmap
+	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
+	bl := &jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(b.code), stencils: b.st.Owned}
+	if h := JITBaselineHook; h != nil {
+		ops := make([]bytecode.ROp, n)
+		for pc := range n {
+			ops[pc] = regAt(c.code, pc).Op()
+		}
+		at := b.st.At
+		if at == nil {
+			at = pcmap[2:]
+		}
+		h(placed.Base(), len(b.code), b.st.Hot, ops, at, b.st.ColdAt, b.st.ColdTags)
+	}
+	cc.jitBL = bl
+	cc.jitBLMap = uintptr(unsafe.Pointer(&pcmap[0]))
+	s.blInstalled(cc)
+	s.blBytes += bl.bytes + 4*len(pcmap)
+	s.blCompiles++
+	s.blInsns += n
+	s.blStencilInsns += b.st.Owned
+}
+
+// jitBLBatch is how many instructions of templates due their baseline
+// code the tier compiles together, placing their code at once: a
+// placing makes the arena's pages writable and executable again, which
+// costs more than compiling a small template.
+var jitBLBatch = func() int {
+	if v, err := strconv.Atoi(os.Getenv("QJS_BLBATCH")); err == nil {
+		return v
+	}
+	return 256
+}()
+
+// jitBLEnqueue has cc's template, due its baseline code, compiled with
+// the batch it joins once the batch is big enough: its own instructions
+// counted towards it each time it is due, so that a template due again
+// and again compiles the batch itself.
+func (r *Runtime) jitBLEnqueue(cc *closureCode, c *regCode) {
+	s := r.jitState()
+	if jitBLBatch <= 0 || s.blFirst || JITBaselineFirst || JITBaselineStencils {
+		r.jitBLCompile(cc, c)
+		return
+	}
+	r.jitBLDrain()
+	if cc.jitBL != nil || s.blPending[cc] {
+		return
+	}
+	queued := false
+	for _, q := range s.blQueue {
+		if q.cc == cc {
+			queued = true
+			break
+		}
+	}
+	if !queued {
+		s.blQueue = append(s.blQueue, blBuilt{cc: cc, c: c})
+	}
+	s.blQueued += len(c.rc.Code)
+	if s.blQueued >= jitBLBatch {
+		r.jitBLCompileBatch()
+	}
+}
+
+// jitBLCompileBatch compiles the queued templates and places their code
+// together: in the background where the runtime compiles there
+// (jitBackgroundNow, WithJITBackground's modes; at one P on the spot), the
+// code installed at a later check (jitBLDrain), as V8 compiles Sparkplug's
+// batches concurrently (flag-definitions.h's concurrent_sparkplug); on the
+// spot otherwise.
+func (r *Runtime) jitBLCompileBatch() {
+	s := r.jit
+	clock := jitBLClock()
+	t0 := clock()
+	queue := s.blQueue
+	s.blQueue, s.blQueued = s.blQueue[:0], 0
+	ins := make([]blInput, 0, len(queue))
+	for _, q := range queue {
+		if q.cc.jitBL != nil || s.blPending[q.cc] {
+			continue
+		}
+		in, ok := r.jitBLInput(q.cc, q.c)
+		if !ok {
+			continue
+		}
+		ins = append(ins, in)
+	}
+	clear(queue)
+	if len(ins) == 0 {
+		return
+	}
+	t1 := clock()
+	s.blPhases[0] += t1 - t0
+	if r.jitBackgroundNow() {
+		j := &blJob{ins: ins, arena: s.arena, done: make(chan struct{})}
+		if s.blPending == nil {
+			s.blPending = map[*closureCode]bool{}
+		}
+		for _, in := range ins {
+			s.blPending[in.cc] = true
+		}
+		s.blJobs = append(s.blJobs, j)
+		jitWorkers.submit(j)
+		s.blTime += clock() - t0
+		if r.jitTest.bgDone {
+			<-j.done
+			r.jitBLDrain()
+		}
+		return
+	}
+	built := make([]blBuilt, 0, len(ins))
+	codes := make([][]byte, 0, len(ins))
+	size := 0
+	for i := range ins {
+		b, ok := blCompile(&ins[i])
+		if !ok {
+			continue
+		}
+		built = append(built, b)
+		codes = append(codes, b.code)
+		size += len(b.code) + 4*len(b.pcmap)
+	}
+	if len(built) == 0 || !s.makeRoom(size) {
+		return
+	}
+	t2 := clock()
+	placed, err := jit.PlaceRawApart(s.arena, codes...)
+	if err != nil {
+		return
+	}
+	t3 := clock()
+	for i := range built {
+		r.jitBLInstall(&built[i], placed[i])
+	}
+	t4 := clock()
+	s.blTime += t4 - t0
+	s.blPhases[1] += t2 - t1
+	s.blPhases[2] += t3 - t2
+	s.blPhases[3] += t4 - t3
+}
+
+// blJob is a batch of baseline compiles in the background: a worker
+// compiles its inputs and places their code apart from the code running
+// meanwhile (PlaceRawApart), touching nothing of the runtime's, and the
+// runtime's goroutine installs it at a later check (jitBLDrain).
+type blJob struct {
+	ins   []blInput
+	arena *jit.Arena
+	// built and placed are the worker's, the runtime's once done is
+	// closed; took is the worker's time.
+	built  []blBuilt
+	placed []*jit.RawCode
+	took   time.Duration
+	// state is blJobRunning, then blJobDone (the worker's) or
+	// blJobAbandoned (the runtime's, letting the job go): whichever comes
+	// second gives the placed code back.
+	state atomic.Int32
+	done  chan struct{}
+}
+
+const (
+	blJobRunning = iota
+	blJobDone
+	blJobAbandoned
+)
+
+func (j *blJob) run() {
+	defer close(j.done)
+	clock := jitBLClock()
+	t0 := clock()
+	var codes [][]byte
+	for i := range j.ins {
+		if j.state.Load() == blJobAbandoned {
+			return
+		}
+		b, ok := blCompile(&j.ins[i])
+		if !ok {
+			continue
+		}
+		j.built = append(j.built, b)
+		codes = append(codes, b.code)
+	}
+	if len(codes) != 0 {
+		placed, err := jit.PlaceRawApart(j.arena, codes...)
+		if err != nil {
+			j.built = nil
+		} else {
+			j.placed = placed
+		}
+	}
+	j.took = clock() - t0
+	if !j.state.CompareAndSwap(blJobRunning, blJobDone) {
+		j.release()
+	}
+}
+
+// release gives j's placed code back to its arena.
+func (j *blJob) release() {
+	for _, p := range j.placed {
+		p.Close()
+	}
+	j.placed, j.built = nil, nil
+}
+
+func (j *blJob) waitedWork() int64 { return 0 }
+func (j *blJob) urgent() bool      { return false }
+
+// jitBLDrain installs the baseline compiles done in the background, at a
+// check of the runtime's goroutine: a template's budget check, a drain of
+// the optimizing tier's.
+func (r *Runtime) jitBLDrain() {
+	s := r.jit
+	if s == nil || len(s.blJobs) == 0 {
+		return
+	}
+	clock := jitBLClock()
+	t0 := clock()
+	kept := s.blJobs[:0]
+	for _, j := range s.blJobs {
+		select {
+		case <-j.done:
+		default:
+			kept = append(kept, j)
+			continue
+		}
+		for _, in := range j.ins {
+			delete(s.blPending, in.cc)
+		}
+		size := 0
+		for i := range j.built {
+			size += len(j.built[i].code) + 4*len(j.built[i].pcmap)
+		}
+		if len(j.placed) == 0 || !s.makeRoom(size) {
+			j.release()
+			continue
+		}
+		for i := range j.built {
+			if b := &j.built[i]; b.cc.jitBL == nil && b.cc.jitRegOps != nil {
+				r.jitBLInstall(b, j.placed[i])
+				s.blBgCompiles++
+			} else {
+				j.placed[i].Close()
+			}
+		}
+		s.blBgTime += j.took
+	}
+	clear(s.blJobs[len(kept):])
+	s.blJobs = kept
+	s.blTime += clock() - t0
+}
+
+// jitBLAbandon lets the runtime's baseline compiles in the background go,
+// as it releases its JIT.
+func (s *jitState) jitBLAbandon() {
+	for _, j := range s.blJobs {
+		if !j.state.CompareAndSwap(blJobRunning, blJobAbandoned) {
+			<-j.done
+			j.release()
+		}
+	}
+	s.blJobs, s.blPending = nil, nil
+}

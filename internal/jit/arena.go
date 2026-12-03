@@ -364,8 +364,13 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			last = segs[k+1].first
 		}
 		pages := s.c.mem[s.from/page*page : min(alignUp(s.to, page), len(s.c.mem))]
-		if err := protectCode(pages, false); err != nil {
-			return nil, errors.Join(fmt.Errorf("open code: %w", err), undo())
+		if a.reuse {
+			// Pages a reusing arena hands out again may have been sealed.
+			// Any other arena's are as mapped, writable: a segment begins
+			// at a page past everything placed in its chunk.
+			if err := protectCode(pages, false); err != nil {
+				return nil, errors.Join(fmt.Errorf("open code: %w", err), undo())
+			}
 		}
 		for i := s.first; i < last; i++ {
 			copy(out[i], list[i])
@@ -373,10 +378,10 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		if err := protectCode(pages, true); err != nil {
 			return nil, errors.Join(fmt.Errorf("seal code: %w", err), undo())
 		}
-		for i := s.first; i < last; i++ {
-			if err := flushCode(out[i]); err != nil {
-				return nil, errors.Join(fmt.Errorf("flush instruction cache: %w", err), undo())
-			}
+		// The segment's codes lie one after another: published to
+		// instruction fetch at once.
+		if err := flushCode(s.c.mem[s.from:s.to]); err != nil {
+			return nil, errors.Join(fmt.Errorf("flush instruction cache: %w", err), undo())
 		}
 	}
 	return out, nil

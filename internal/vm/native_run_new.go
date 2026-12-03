@@ -394,7 +394,7 @@ var nativePlain = newNativeTable(nativeTableAddr())
 
 // nativeDispatch is the dispatcher r's contexts give the code.
 func (r *Runtime) nativeDispatch() *nativeTable {
-	if r.jitOn() {
+	if r.jitCounting() {
 		return nativeFeedback
 	}
 	return nativePlain

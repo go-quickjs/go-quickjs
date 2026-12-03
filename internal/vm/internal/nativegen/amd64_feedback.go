@@ -14,7 +14,6 @@ import (
 // and R9, which plain's handlers set before they read them.
 func feedbackAMD64(v *variant) (*block, error) {
 	a := &Asm{}
-	counts, tick, enters := feedbackCounts(), feedbackTick(), feedbackEnters()
 	at := map[bytecode.ROp]int{}
 	labels := map[bytecode.ROp]Label{}
 	for _, op := range handlerOps {
@@ -25,90 +24,18 @@ func feedbackAMD64(v *variant) (*block, error) {
 		l := a.NewLabel()
 		a.Bind(l)
 		labels[op] = l
-		if unfused, ok := feedbackUnfused[op]; ok {
-			a.JmpMem(R13, 8*int32(unfused))
-			continue
+		if !feedbackPartAMD64(a, v, op, feedbackHooks{
+			plain: func(bool) { a.JmpMem(R13, 8*int32(v.slotPlain(op))) },
+			later: func(f func()) { f() },
+		}) {
+			a.JmpMem(R13, 8*int32(feedbackUnfused[op]))
 		}
-		if jumps, bc := feedbackJumps(op); jumps {
-			feedbackEdgeAMD64(a, bc)
-		}
-		if partner, ok := latticeStepPartner(op); ok {
-			// A step-and-branch: its partner's lattice, which plain's
-			// step compares for.
-			tail := latticeStepAMD64(a, partner)
-			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
-			tail()
-			continue
-		}
-		if elemWriteRecords(op) {
-			// The element write's type, then plain's handler.
-			elemWriteAMD64(a, op)
-			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
-			continue
-		}
-		if elemLatticeRecords(op) {
-			// The element lattice, then plain's handler.
-			elemLatticeAMD64(a, op)
-			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
-			continue
-		}
-		if latticeRecords(op) {
-			// The lattice, then, for an operator that marks BigInts, the
-			// marks, of the words the lattice loaded: numbers go on in
-			// plain's handler at once.
-			var x *latticeExitsAMD64
-			big, ab := feedbackMarksBig(op)
-			if big {
-				x = &latticeExitsAMD64{none: a.NewLabel(), known: a.NewLabel(), check: a.NewLabel()}
-			}
-			tail := latticeAMD64(a, op, x)
-			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
-			if big {
-				feedbackBigAMD64(a, v, op, ab, x)
-			}
-			tail()
-			continue
-		}
-		if big, ab := feedbackMarksBig(op); big {
-			feedbackBigAMD64(a, v, op, ab, nil)
-			continue
-		}
-		if jumps, _ := feedbackJumps(op); jumps {
-			a.JmpMem(R13, 8*int32(v.slotPlain(op)))
-			continue
-		}
-		skip := a.NewLabel()
-		a.Load(R9, RDI, ncCC)
-		if feedbackCountsReturn(op) {
-			// counts[0]++, the function's runs.
-			a.CmpMemImm8(R9, counts+8, 0)
-			a.Jcc(CondE, skip)
-			a.Load(R8, R9, counts)
-			a.IncMem(R8, 0)
-			// The budget's runs left, and the next call Go's at none.
-			a.Bind(skip)
-			skip = a.NewLabel()
-			a.DecMem(R9, tick)
-			a.Jcc(CondG, skip)
-			a.MovImm(R8, 1)
-			a.Store8(R9, enters, R8)
-			// The lattice's last byte: the function has run to a return.
-			a.Bind(skip)
-			skip = a.NewLabel()
-			latticeRanAMD64(a, skip)
-		} else {
-			// counts[1+C]++, the calls at site C.
-			a.MovRR(RCX, RAX)
-			a.ShiftImm(Shr, RCX, 48, true)
-			a.OpImm(Add, RCX, 1, true)
-			a.CmpMem(RCX, R9, counts+8, true)
-			a.Jcc(CondAE, skip)
-			a.Load(R8, R9, counts)
-			a.LeaIdx(R8, R8, RCX, 8, 0)
-			a.IncMem(R8, 0)
-		}
-		a.Bind(skip)
-		a.JmpMem(R13, 8*int32(v.slotPlain(op)))
+	}
+	resume, typedResume := Label(-1), Label(-1)
+	var stubs []Label
+	if v.baseline {
+		resume, stubs = blResumeAMD64(a)
+		typedResume = blResumeTypedAMD64(a)
 	}
 	code, err := a.Finish()
 	if err != nil {
@@ -117,7 +44,162 @@ func feedbackAMD64(v *variant) (*block, error) {
 	for op, l := range labels {
 		at[op] = a.Offset(l)
 	}
-	return feedbackBlock(v, code, at), nil
+	b := feedbackBlock(v, code, at)
+	if v.baseline {
+		b.resume = a.Offset(resume)
+		b.typedResume = a.Offset(typedResume)
+		for _, l := range stubs {
+			b.resumes = append(b.resumes, a.Offset(l))
+		}
+	}
+	return b, nil
+}
+
+// feedbackHooks are how feedbackPartAMD64's code goes on in plain's
+// handler, and where it lays its out-of-line code.
+type feedbackHooks struct {
+	// plain goes on in plain's handler of the operation: from the end of
+	// the part's own path where main, from its out-of-line code where not.
+	plain func(main bool)
+	// later lays out-of-line code: at once in the variant's block, after
+	// the stencil's own path in a stencil (amd64_stencil.go).
+	later func(func())
+	// stencil says the part is a stencil's, whose frame runs in baseline
+	// code already: a back edge has no table to switch.
+	stencil bool
+}
+
+// feedbackPartAMD64 is the feedback variant's own part of op's handler:
+// what it records before it goes on in plain's handler, by h.plain. It
+// reports false for an unfused operation, whose handler is another's
+// (feedbackUnfused), and makes nothing then. In the variant's block h.plain
+// jumps through the table and h.later lays the code at once, so that the
+// block is what it was before the stencils were made from the same code.
+func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) bool {
+	if _, ok := feedbackUnfused[op]; ok {
+		return false
+	}
+	counts, tick, enters := feedbackCounts(), feedbackTick(), feedbackEnters()
+	if jumps, bc := feedbackJumps(op); jumps {
+		feedbackEdgeAMD64(a, bc, !h.stencil)
+	}
+	if partner, ok := latticeStepPartner(op); ok {
+		// A step-and-branch: its partner's lattice, which plain's
+		// step compares for.
+		tail := latticeStepAMD64(a, partner)
+		h.plain(true)
+		h.later(tail)
+		return true
+	}
+	if elemWriteRecords(op) {
+		// The element write's type, then plain's handler.
+		elemWriteAMD64(a, op)
+		h.plain(true)
+		return true
+	}
+	if elemLatticeRecords(op) {
+		// The element lattice, then plain's handler.
+		elemLatticeAMD64(a, op)
+		h.plain(true)
+		return true
+	}
+	if latticeRecords(op) {
+		// The lattice, then, for an operator that marks BigInts, the
+		// marks, of the words the lattice loaded: numbers go on in
+		// plain's handler at once.
+		var x *latticeExitsAMD64
+		big, ab := feedbackMarksBig(op)
+		if big {
+			x = &latticeExitsAMD64{none: a.NewLabel(), known: a.NewLabel(), check: a.NewLabel()}
+		}
+		tail := latticeAMD64(a, op, x)
+		h.plain(true)
+		if big {
+			h.later(func() { feedbackBigAMD64(a, v, op, ab, x, h.plain) })
+		}
+		h.later(tail)
+		return true
+	}
+	if big, ab := feedbackMarksBig(op); big {
+		feedbackBigAMD64(a, v, op, ab, nil, h.plain)
+		return true
+	}
+	if jumps, _ := feedbackJumps(op); jumps {
+		h.plain(true)
+		return true
+	}
+	skip := a.NewLabel()
+	a.Load(R9, RDI, ncCC)
+	if feedbackCountsReturn(op) {
+		// counts[0]++, the function's runs.
+		a.CmpMemImm8(R9, counts+8, 0)
+		a.Jcc(CondE, skip)
+		a.Load(R8, R9, counts)
+		a.IncMem(R8, 0)
+		// The budget's runs left, and the next call Go's at none.
+		a.Bind(skip)
+		skip = a.NewLabel()
+		a.DecMem(R9, tick)
+		a.Jcc(CondG, skip)
+		a.MovImm(R8, 1)
+		a.Store8(R9, enters, R8)
+		// The lattice's last byte: the function has run to a return.
+		a.Bind(skip)
+		skip = a.NewLabel()
+		latticeRanAMD64(a, skip)
+		// The caller's tier: the baseline table where its template has
+		// baseline code, for the return's dispatch to go on there.
+		a.Bind(skip)
+		skip = a.NewLabel()
+		blCallerAMD64(a, skip)
+	} else {
+		// counts[1+C]++, the calls at site C.
+		a.MovRR(RCX, RAX)
+		a.ShiftImm(Shr, RCX, 48, true)
+		a.OpImm(Add, RCX, 1, true)
+		a.CmpMem(RCX, R9, counts+8, true)
+		a.Jcc(CondAE, skip)
+		a.Load(R8, R9, counts)
+		a.LeaIdx(R8, R8, RCX, 8, 0)
+		a.IncMem(R8, 0)
+		if !h.stencil {
+			// The callee's tier, where the site's cache holds it.
+			a.Bind(skip)
+			skip = a.NewLabel()
+			blCalleeAMD64(a, skip)
+		}
+	}
+	a.Bind(skip)
+	h.plain(true)
+	return true
+}
+
+// blCalleeAMD64 makes R13, and the context's table, the baseline table
+// where the callee call site C's cache holds has baseline code, so that
+// the call handler's entry of it, through the table, goes on in that code.
+// Another callee, or a call the handler leaves to Go, goes on through the
+// resume stub, which finds the frame's tier whatever the table. It uses
+// RCX, R8 and R9, and goes on at skip, which its caller binds after it.
+func blCalleeAMD64(a *Asm, skip Label) {
+	a.MovRR(RCX, RAX)
+	a.ShiftImm(Shr, RCX, 48, true)
+	a.Load(R9, RDI, ncCC)
+	a.CmpMem(RCX, R9, offCCRegCalls+8, true)
+	a.Jcc(CondAE, skip)
+	a.MovImm(R8, uint64(sizeE))
+	a.Imul(RCX, R8)
+	a.AddMem(RCX, R9, offCCRegCalls)
+	a.Load(R8, RCX, offECl)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, skip)
+	a.Load(R8, R8, offClCode)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, skip)
+	a.AddMem(R8, RDI, ncCCBase)
+	a.CmpMemImm8(R8, ccRel(off("closureCode.jitBLMap")), 0)
+	a.Jcc(CondE, skip)
+	a.Load(R13, R13, 8*int32(blSlotBL()))
+	a.Store(RDI, ncTable, R13)
 }
 
 // feedbackEdgeAMD64 counts a backward jump, its offset int32(BC) where bc,
@@ -126,13 +208,23 @@ func feedbackAMD64(v *variant) (*block, error) {
 // interrupt budget, R11, so that plain's handler, the jump taken, leaves
 // it to Go's check. It uses RCX, R8 and R9, which plain's handlers set
 // before they read them.
-func feedbackEdgeAMD64(a *Asm, bc bool) {
-	fwd := a.NewLabel()
-	a.MovRR(RCX, RAX)
-	if bc {
-		a.ShiftImm(Sar, RCX, 32, true)
+func feedbackEdgeAMD64(a *Asm, bc, up bool) {
+	fwd, toBL := a.NewLabel(), a.NewLabel()
+	if st := latticeStencil; st != nil {
+		// A stencil's offset, a constant of its instruction.
+		kind := uint8(holeSC)
+		if bc {
+			kind = holeBC
+		}
+		a.MovImm(RCX, 0xFFFFFFFF80000000)
+		st.cur.holes = append(st.cur.holes, stencilHolePos{pos: a.Len() - 4, kind: kind})
 	} else {
-		a.ShiftImm(Sar, RCX, 48, true)
+		a.MovRR(RCX, RAX)
+		if bc {
+			a.ShiftImm(Sar, RCX, 32, true)
+		} else {
+			a.ShiftImm(Sar, RCX, 48, true)
+		}
 	}
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondNS, fwd)
@@ -140,9 +232,98 @@ func feedbackEdgeAMD64(a *Asm, bc bool) {
 	a.Load(R8, R9, feedbackEdges())
 	a.Op(Add, R8, RCX, true)
 	a.Store(R9, feedbackEdges(), R8)
-	a.Jcc(CondG, fwd)
+	a.Jcc(CondG, toBL)
 	a.MovImm(R11, 1)
+	// A frame of a template with baseline code goes on in it at its back
+	// edge: the jump's dispatch, through the baseline table, finds the
+	// target's code. Its loop entered so, it is the interpreter's no more.
+	a.Bind(toBL)
+	if up {
+		a.CmpMemImm8(R9, ccRel(off("closureCode.jitBLMap")), 0)
+		a.Jcc(CondE, fwd)
+		a.Load(R13, R13, 8*int32(blSlotBL()))
+		a.Store(RDI, ncTable, R13)
+	}
 	a.Bind(fwd)
+}
+
+// blCallerAMD64 makes R13, and the context's table, the baseline table
+// where the caller a return goes back to has baseline code, its frame
+// record on the native frame stack: the return's dispatch then goes on in
+// the caller's code. At the base frame, Go picks the table (nativeSetTop).
+// It uses R8 and R9, and goes on at skip, which its caller binds after it.
+func blCallerAMD64(a *Asm, skip Label) {
+	a.Load(R8, RDI, ncDepth)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, skip)
+	a.MovImm(R9, uint64(recSize))
+	a.Imul(R8, R9)
+	a.AddMem(R8, RDI, ncFrames)
+	a.Load(R8, R8, off("nativeRec.cc")-recSize)
+	a.CmpMemImm8(R8, ccRel(off("closureCode.jitBLMap")), 0)
+	a.Jcc(CondE, skip)
+	a.Load(R13, R13, 8*int32(blSlotBL()))
+	a.Store(RDI, ncTable, R13)
+}
+
+// blResumeAMD64 is the resume stub, every operation's entry of the
+// baseline table (stencil.go): at a dispatch in a frame whose template
+// has baseline code -- RBX the instruction, RAX its word -- it jumps to the
+// instruction's code by the template's pc map (closureCode's jitBLMap: the
+// code's address, then a 32-bit offset in it for each instruction), and
+// keeps the baseline table the context's. Where the template has no
+// baseline code (dropped), the frame goes on in the interpreter: R13 and
+// the context's table the feedback table, the instruction dispatched again
+// through it.
+func blResumeAMD64(a *Asm) (Label, []Label) {
+	resume, down := a.NewLabel(), a.NewLabel()
+	a.Align(16)
+	a.Bind(resume)
+	a.Load(RDX, RDI, ncCC)
+	a.Load(RDX, RDX, ccRel(off("closureCode.jitBLMap")))
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, down)
+	a.MovRR(RCX, RBX)
+	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+	a.ShiftImm(Shr, RCX, 1, true)
+	a.LoadU32Idx(RCX, RDX, RCX, 8)
+	a.AddMem(RCX, RDX, 0)
+	a.Store(RDI, ncTable, R13)
+	a.JmpReg(RCX)
+	a.Bind(down)
+	a.Load(R13, R13, 8*int32(blSlotInterp()))
+	a.Store(RDI, ncTable, R13)
+	a.MovZX8(RCX, RAX)
+	a.JmpIdx(R13, RCX, 8, 0)
+	return resume, nil
+}
+
+// blResumeTypedAMD64 is the typed baseline table's resume stub, every
+// operation's entry of it (typedBaselineTable): blResumeAMD64's, by the
+// template's typed pc map (closureCode's jitBLTypedMap) of its typed
+// code; where the template has none, the frame goes on in the typed
+// table, the instruction dispatched again through it.
+func blResumeTypedAMD64(a *Asm) Label {
+	resume, down := a.NewLabel(), a.NewLabel()
+	a.Align(16)
+	a.Bind(resume)
+	a.Load(RDX, RDI, ncCC)
+	a.Load(RDX, RDX, ccRel(off("closureCode.jitBLTypedMap")))
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, down)
+	a.MovRR(RCX, RBX)
+	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+	a.ShiftImm(Shr, RCX, 1, true)
+	a.LoadU32Idx(RCX, RDX, RCX, 8)
+	a.AddMem(RCX, RDX, 0)
+	a.Store(RDI, ncTable, R13)
+	a.JmpReg(RCX)
+	a.Bind(down)
+	a.Load(R13, R13, 8*int32(typedBLSlotInterp()))
+	a.Store(RDI, ncTable, R13)
+	a.MovZX8(RCX, RAX)
+	a.JmpIdx(R13, RCX, 8, 0)
+	return resume
 }
 
 // feedbackBigAMD64 is the feedback variant's handler of op, an operator
@@ -156,7 +337,7 @@ func feedbackEdgeAMD64(a *Asm, bc bool) {
 // loads them; at x.check, they are, and are looked at; at x.known, both
 // are such BigInts. It uses RSI, RDX, RCX, R8 and R9, which plain's
 // handlers and the exit stub set before they read them.
-func feedbackBigAMD64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeExitsAMD64) {
+func feedbackBigAMD64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeExitsAMD64, plain func(main bool)) {
 	plainOp, exit := a.NewLabel(), a.NewLabel()
 	seen, kinds := feedbackBigSeen(), feedbackBigKinds()
 	// The operands' registers' offsets in the window, as decA, decB and
@@ -215,5 +396,5 @@ func feedbackBigAMD64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeEx
 	a.Bind(exit)
 	a.JmpMem(R13, 8*slotExit)
 	a.Bind(plainOp)
-	a.JmpMem(R13, 8*int32(v.slotPlain(op)))
+	plain(x == nil)
 }

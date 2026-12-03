@@ -1149,6 +1149,12 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 		return r.construct(callee, args)
 	}
 	cl := fd.closure
+	if jitBuilt && cl.jitEnters && cl.reg != nil && r.jitBLTierOn() {
+		// Its baseline budget spent: the tier's check, which a
+		// construction that makes no frame (leafForward) would not reach;
+		// none for a function whose register code is not made yet.
+		r.jitRegScopedTier(cl, cl.reg)
+	}
 	if leafKind(cl) == bytecode.LeafForward {
 		// What hands its arguments on, the construction answers without a
 		// frame (leafForward); the native handler enters it with one,

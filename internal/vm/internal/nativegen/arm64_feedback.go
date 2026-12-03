@@ -101,6 +101,12 @@ func feedbackARM64(v *variant) (*block, error) {
 		a.AddImm(rS, rS, 1, true)
 		a.Store(r8, 0, rS)
 		a.Bind(skip)
+		if !feedbackCountsReturn(op) {
+			// The callee's tier, where the site's cache holds it.
+			skip = a.NewLabel()
+			blCalleeARM64(a, skip)
+			a.Bind(skip)
+		}
 		if feedbackCountsReturn(op) {
 			// The budget's runs left, and the next call Go's at none, as
 			// amd64's.
@@ -114,9 +120,19 @@ func feedbackARM64(v *variant) (*block, error) {
 			a.Bind(left)
 			// The lattice's last byte: the function has run to a return.
 			latticeRanARM64(a)
+			// The caller's tier: the baseline table where its template
+			// has baseline code, for the return's dispatch to go on there.
+			skip = a.NewLabel()
+			blCallerARM64(a, skip)
+			a.Bind(skip)
 		}
 		a.Load(rJ, rTab, 8*int32(v.slotPlain(op)))
 		a.Br(rJ)
+	}
+	resume, typedResume := Label(-1), Label(-1)
+	if v.baseline {
+		resume = blResumeARM64(a)
+		typedResume = blResumeTypedARM64(a)
 	}
 	code, err := a.Finish()
 	if err != nil {
@@ -125,7 +141,97 @@ func feedbackARM64(v *variant) (*block, error) {
 	for op, l := range labels {
 		at[op] = a.Offset(l)
 	}
-	return feedbackBlock(v, code, at), nil
+	b := feedbackBlock(v, code, at)
+	if v.baseline {
+		b.resume = a.Offset(resume)
+		b.typedResume = a.Offset(typedResume)
+	}
+	return b, nil
+}
+
+// blCalleeARM64 is blCalleeAMD64 on arm64: rTab, and the context's table,
+// the baseline table where the callee call site C's cache holds has
+// baseline code. It uses rC, rD, r8 and r9, and goes on at skip, which its
+// caller binds after it.
+func blCalleeARM64(a *Asm, skip Label) {
+	a.ShiftImm(Lsr, rC, rW, 48, true)
+	a.Load(r9, rCtx, ncCC)
+	a.Load(rD, r9, offCCRegCalls+8)
+	a.Cmp(rC, rD, true)
+	a.BCond(HS, skip)
+	a.MovImm(r8, uint64(sizeE))
+	a.Mul(rC, rC, r8)
+	a.Load(rD, r9, offCCRegCalls)
+	a.Op(Add, rC, rC, rD, true)
+	a.Load(r8, rC, offECl)
+	a.Cbz(r8, skip, true)
+	a.Load(r8, r8, offClCode)
+	a.Cbz(r8, skip, true)
+	a.Load(rD, rCtx, ncCCBase)
+	a.Op(Add, r8, r8, rD, true)
+	a.Load(rD, r8, ccRel(off("closureCode.jitBLMap")))
+	a.Cbz(rD, skip, true)
+	a.Load(rTab, rTab, 8*int32(blSlotBL()))
+	a.Store(rCtx, ncTable, rTab)
+}
+
+// blCallerARM64 is blCallerAMD64 on arm64: rTab, and the context's table,
+// the baseline table where the caller a return goes back to has baseline
+// code. It uses rD, r8 and r9, and goes on at skip, which its caller binds
+// after it.
+func blCallerARM64(a *Asm, skip Label) {
+	a.Load(r8, rCtx, ncDepth)
+	a.Cbz(r8, skip, true)
+	a.MovImm(r9, uint64(recSize))
+	a.Mul(r8, r8, r9)
+	a.Load(rD, rCtx, ncFrames)
+	a.Op(Add, r8, r8, rD, true)
+	a.Load(r8, r8, off("nativeRec.cc")-recSize)
+	a.Load(rD, r8, ccRel(off("closureCode.jitBLMap")))
+	a.Cbz(rD, skip, true)
+	a.Load(rTab, rTab, 8*int32(blSlotBL()))
+	a.Store(rCtx, ncTable, rTab)
+}
+
+// blResumeARM64 is blResumeAMD64 on arm64, the resume stub: at a dispatch
+// in a frame whose template has baseline code -- rIP the instruction, rW
+// its word -- a jump to the instruction's code by the template's pc map,
+// the baseline table kept the context's; where the template has none, the
+// frame goes on in the interpreter, rTab and the context's table the
+// feedback table, the instruction dispatched again through it.
+func blResumeARM64(a *Asm) Label { return blResumeOfARM64(a, "closureCode.jitBLMap", blSlotInterp()) }
+
+// blResumeTypedARM64 is blResumeTypedAMD64 on arm64: the typed baseline
+// table's resume stub, by the template's typed pc map.
+func blResumeTypedARM64(a *Asm) Label {
+	return blResumeOfARM64(a, "closureCode.jitBLTypedMap", typedBLSlotInterp())
+}
+
+// blResumeOfARM64 is a resume stub by the pc map at the cc's field
+// mapField, going back to the table at its table's slot interp where the
+// template has none.
+func blResumeOfARM64(a *Asm, mapField string, interp int) Label {
+	resume, down := a.NewLabel(), a.NewLabel()
+	a.Bind(resume)
+	a.Load(rD, rCtx, ncCC)
+	a.Load(rD, rD, ccRel(off(mapField)))
+	a.Cbz(rD, down, true)
+	a.Load(rT, rCtx, ncCodeBase)
+	a.Op(Sub, rC, rIP, rT, true)
+	a.ShiftImm(Lsr, rC, rC, 1, true)
+	a.Op(Add, rC, rC, rD, true)
+	a.LoadU32(rC, rC, 8)
+	a.Load(rT, rD, 0)
+	a.Op(Add, rC, rC, rT, true)
+	a.Store(rCtx, ncTable, rTab)
+	a.Br(rC)
+	a.Bind(down)
+	a.Load(rTab, rTab, 8*int32(interp))
+	a.Store(rCtx, ncTable, rTab)
+	a.AndImm(rC, rW, 0xFF, true)
+	a.LoadIdx(rJ, rTab, rC, true)
+	a.Br(rJ)
+	return resume
 }
 
 // feedbackEdgeARM64 counts a backward jump, as amd64's feedbackEdgeAMD64:
@@ -146,9 +252,17 @@ func feedbackEdgeARM64(a *Asm, bc bool) {
 	a.Load(r8, r9, feedbackEdges())
 	a.Op(Add, r8, r8, rC, true)
 	a.Store(r9, feedbackEdges(), r8)
+	toBL := a.NewLabel()
 	a.CmpImm(r8, 0, true)
-	a.BCond(GT, fwd)
+	a.BCond(GT, toBL)
 	a.MovImm(rBud, 1)
+	// A frame of a template with baseline code goes on in it at its back
+	// edge, as amd64's.
+	a.Bind(toBL)
+	a.Load(r8, r9, ccRel(off("closureCode.jitBLMap")))
+	a.Cbz(r8, fwd, true)
+	a.Load(rTab, rTab, 8*int32(blSlotBL()))
+	a.Store(rCtx, ncTable, rTab)
 	a.Bind(fwd)
 }
 

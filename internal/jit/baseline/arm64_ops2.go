@@ -1,0 +1,1182 @@
+//go:build arm64
+
+package baseline
+
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	a64 "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+)
+
+// The arm64 templates of properties, globals, upvalues, elements and the
+// equalities (amd64_ops.go's in amd64's).
+
+// globalSlot puts in x1 the address of the global slot site C remembers
+// while the global epoch is the site's, as get_global's and set_global's
+// handlers find it; anything else goes to miss. It uses x3, x4 and x6.
+func (c *Compiler) globalSlot(C int, miss Label) {
+	a := &c.a
+	l := c.l
+	a.Load(x3, ctx, l.CtxEpoch)
+	a.Load(x3, x3, 0)
+	a.AddImm(x3, x3, 1, true)
+	c.lit(x1, uint64(c.t.EpochsAddr)+8*uint64(C))
+	c.cmpMem(x3, x1, 0)
+	a.BCond(NE, miss)
+	c.icEntry(C)
+	a.Load(x3, x1, l.CacheP1)
+	a.LoadS32(x1, x1, l.CacheIdx)
+	a.LoadU32(x4, x3, l.ObjValn)
+	a.Cmp(x1, x4, true)
+	a.BCond(HS, miss)
+	c.valp(x1, x3, x1)
+}
+
+// setGlobal is set_global, the global Names[B] = R[A] by site C: the
+// slot the site remembers while the global epoch is its written, its
+// pointer word as the handlers store one. Anything else its handler's.
+func (c *Compiler) setGlobal(pc int, w bytecode.RInstr) bool {
+	C := int(w.C())
+	if C >= c.t.ICSites || C >= c.t.Epochs {
+		return false
+	}
+	miss := c.miss(pc, w)
+	c.globalSlot(C, miss)
+	c.valueOf(w.A())
+	c.a.MovRR(x0, x1)
+	c.storeAt()
+	c.stats.Owned++
+	return true
+}
+
+// getGlobal is R[A] = a global's value, by the site's cache entry C while
+// the global epoch is the one the site remembers. Anything else its
+// handler's, which fills the entry.
+func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
+	C := int(w.C())
+	if C >= c.t.ICSites || C >= c.t.Epochs {
+		return false
+	}
+	A := w.A()
+	miss := c.miss(pc, w)
+	c.globalSlot(C, miss)
+	c.a.Load(x5, x1, 0)
+	c.cache.drop(A)
+	c.storeValue(A, 8, x1)
+	c.stats.Owned++
+	return true
+}
+
+// getProp is R[A] = R[B].name by the site's cache entry read at its fixed
+// address (readSlot). Any other case the handler's, which fills the
+// entry.
+func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
+	C := int(w.C())
+	if C >= c.t.ICSites {
+		return false
+	}
+	A, B := w.A(), w.B()
+	if c.cache.find(B) >= 0 {
+		// A number has no own data property.
+		return false
+	}
+	c.room(1)
+	miss := c.miss(pc, w)
+	c.object(B, miss)
+	c.icEntry(C)
+	c.readSlot(miss, C)
+	c.a.Load(x5, x4, 0)
+	c.cache.drop(A)
+	c.storeValue(A, 8, x4)
+	c.stats.Owned++
+	return true
+}
+
+// valueOf puts register r's Value's words in x5 (number) and x4
+// (pointer): a held number's from its register, any other's from the
+// frame.
+func (c *Compiler) valueOf(r uint16) {
+	a := &c.a
+	if i := c.cache.find(r); i >= 0 {
+		x := c.cache.e[i].x
+		nan, done := a.NewLabel(), a.NewLabel()
+		a.FCmp(x, x)
+		a.BCond(VS, nan)
+		a.FMovFromF(x5, x)
+		a.Bind(done)
+		a.MovImm(x4, 0)
+		c.later(func() {
+			a.Bind(nan)
+			a.Load(x5, ctx, c.l.CtxNaN)
+			a.B(done)
+		})
+		return
+	}
+	c.ldSlot(x5, r)
+	c.ldPtr(x4, r)
+}
+
+// storeAt stores the Value in x5 and x4 at [x0]: its pointer word as the
+// handlers store one.
+func (c *Compiler) storeAt() {
+	a := &c.a
+	marking, done := a.NewLabel(), a.NewLabel()
+	a.Store(x0, 0, x5)
+	c.testMarking(marking)
+	a.Store(x0, 8, x4)
+	a.Bind(done)
+	c.stub(stub{kind: stubStoreAt, at: marking, back: done, to: c.barrierRoutine()})
+}
+
+// upvalAddr puts in x3 the address of the Value of the frame closure's
+// upvalue idx, going to miss past the closure's upvalues.
+func (c *Compiler) upvalAddr(idx uint32, miss Label) {
+	a := &c.a
+	l := c.l
+	a.Load(x3, ctx, l.CtxNF)
+	a.Load(x3, x3, l.FrameCl)
+	a.Load(x6, x3, l.ClUpvals+8)
+	a.CmpImm(x6, int64(idx), true)
+	a.BCond(LS, miss)
+	a.Load(x3, x3, l.ClUpvals)
+	a.Load(x3, x3, int32(idx)*8)
+	a.Load(x3, x3, 0)
+}
+
+// getUpval is R[A] = upvalue BC, copied to the frame.
+func (c *Compiler) getUpval(pc int, w bytecode.RInstr) bool {
+	miss := c.miss(pc, w)
+	c.upvalAddr(w.BC(), miss)
+	c.a.Load(x5, x3, 0)
+	A := w.A()
+	c.cache.drop(A)
+	c.storeValue(A, 8, x3)
+	c.stats.Owned++
+	return true
+}
+
+// setUpval is upvalue BC = R[A].
+func (c *Compiler) setUpval(pc int, w bytecode.RInstr) bool {
+	miss := c.miss(pc, w)
+	c.upvalAddr(w.BC(), miss)
+	c.valueOf(w.A())
+	c.a.MovRR(x0, x3)
+	c.storeAt()
+	c.stats.Owned++
+	return true
+}
+
+// setProp is R[A].name = R[B] by the site's cache entry read at its fixed
+// address: an own data property's, of the entry's own shape or of one of
+// its polymorphic entries, or the addition the entry's transition makes
+// (setRoutine). Anything else -- a setter, another shape, no room -- the
+// handler's, which fills the entry.
+func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
+	a := &c.a
+	l := c.l
+	C := int(w.C())
+	if C >= c.t.ICSites || c.cache.find(w.A()) >= 0 {
+		return false
+	}
+	miss := c.miss(pc, w)
+	A := w.A()
+	c.object(A, miss)
+	c.icEntry(C)
+	store, other := a.NewLabel(), a.NewLabel()
+	c.shapeCmp(x4, x3, x1, l.CacheOwnShape)
+	a.BCond(NE, other)
+	a.LoadS32(x0, x1, l.CacheIdx)
+	c.valp(x0, x3, x0)
+	a.Bind(store)
+	routine := c.setRoutine()
+	var key uint32
+	mega := false
+	if c.t.SiteKey != nil && l.SharedSize != 0 {
+		key, mega = c.t.SiteKey(C)
+	}
+	B := w.B()
+	var hx XReg
+	held := false
+	if i := c.cache.find(B); i >= 0 {
+		hx, held = c.cache.e[i].x, true
+	}
+	after := a.NewLabel()
+	c.later(func() {
+		a.Bind(other)
+		if key == l.AtomLength {
+			// An array's length, which no entry holds.
+			notArray := a.NewLabel()
+			c.arrayLength(B, hx, held, notArray, miss, after)
+			a.Bind(notArray)
+		}
+		c.link(store)
+		if !mega {
+			a.AdrJump(x0, miss)
+			a.B(routine)
+			return
+		}
+		// A site that has met many shapes: the object's own property
+		// written in place where the entries find nothing.
+		megaW := a.NewLabel()
+		a.AdrJump(x0, megaW)
+		a.B(routine)
+		a.Bind(megaW)
+		a.MovImm(x2, uint64(key))
+		c.link(store)
+		a.AdrJump(x0, miss)
+		a.B(c.megaWriteRoutine())
+	})
+	c.valueOf(w.B())
+	c.storeAt()
+	a.Bind(after)
+	c.stats.Owned++
+	return true
+}
+
+// setRoutine is the compile's way of a store whose object, at x3, is not
+// of the shape its site's entry, at x1, holds its own property for: the
+// slot of a polymorphic entry of its shape, or the addition the entry's
+// transition makes as the handler's addTransition makes it -- the object
+// of the entry's shape, extensible, with room for one more value, and
+// nothing up the chain the entry found changed -- its count of values and
+// its shape the transition's. On at lnk with the slot's address in x0 for
+// the value's store; anything else on at x0, a miss. It uses x2, x4, x5
+// and x8.
+func (c *Compiler) setRoutine() Label {
+	if c.set >= 0 {
+		return c.set
+	}
+	a := &c.a
+	l := c.l
+	c.set, c.setAdd = a.NewLabel(), a.NewLabel()
+	barrier := c.barrierRoutine()
+	c.later(func() {
+		loop, hit, add, fail := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Bind(c.set)
+		// The polymorphic entries' own properties.
+		a.Load(x5, x1, l.CachePoly)
+		a.Cbz(x5, add, true)
+		a.LoadU8(x2, x5, l.PolyN)
+		a.Cbz(x2, add, false)
+		a.AddImm(x5, x5, int64(l.PolyEntries), true)
+		a.Load(x4, x3, l.ObjShape)
+		a.Bind(loop)
+		c.cmpMem(x4, x5, l.CacheOwnShape)
+		a.BCond(EQ, hit)
+		a.AddImm(x5, x5, int64(l.CacheSize), true)
+		a.SubsImm(x2, x2, 1, false)
+		a.BCond(NE, loop)
+		a.B(add)
+		a.Bind(hit)
+		a.LoadS32(x0, x5, l.CacheIdx)
+		c.valp(x0, x3, x0)
+		a.Br(lnk)
+		// The addition by the entry's transition.
+		a.Bind(add)
+		c.shapeCmp(x4, x3, x1, l.CacheShape)
+		a.BCond(NE, fail)
+		a.Load(x4, x1, l.CacheNext)
+		a.Cbz(x4, fail, true)
+		c.cmpMem(x4, ctx, l.CtxSetterNext)
+		a.BCond(EQ, fail)
+		a.LoadU16(x2, x3, l.ObjFlags)
+		a.TstImm(x2, uint64(l.FlagExtensible), false)
+		a.BCond(EQ, fail)
+		a.Load(x2, x1, l.CacheP1)
+		a.Cbz(x2, p1ok, true)
+		a.Load(x2, x2, l.ObjShape)
+		c.cmpMem(x2, x1, l.CacheS1)
+		a.BCond(EQ, p1ok)
+		a.Load(x2, x1, l.CacheCell)
+		a.Cbz(x2, fail, true)
+		a.LoadU8(x2, x2, l.CellValid)
+		a.Cbz(x2, fail, false)
+		a.Bind(p1ok)
+		a.Load(x2, x1, l.CacheP2)
+		a.Cbz(x2, p2ok, true)
+		a.Load(x2, x2, l.ObjShape)
+		c.cmpMem(x2, x1, l.CacheS2)
+		a.BCond(NE, fail)
+		a.Bind(p2ok)
+		a.Bind(c.setAdd)
+		// Room for the value; a shape of no index past the linear scan's
+		// values is given one by Go.
+		a.LoadU32(x2, x3, l.ObjValn)
+		a.LoadU32(x5, x3, l.ObjValc)
+		a.Cmp(x2, x5, true)
+		a.BCond(HS, fail)
+		a.Load(x6, x4, l.ShapeIndex)
+		a.Cbnz(x6, idxok, true)
+		a.CmpImm(x2, int64(l.LinearScanLimit), true)
+		a.BCond(HS, fail)
+		a.Bind(idxok)
+		// The value's slot at valn, valn past it, then the shape, a
+		// pointer's store; the value is stored at lnk.
+		c.valp(x8, x3, x2)
+		a.AddImm(x2, x2, 1, false)
+		a.Store32(x3, l.ObjValn, x2)
+		a.AddImm(x0, x3, int64(l.ObjShape), true)
+		a.MovRR(x1, x4)
+		c.testMarking(shaped)
+		a.Store(x0, 0, x1)
+		a.MovRR(x0, x8)
+		a.Br(lnk)
+		a.Bind(shaped)
+		cont := a.NewLabel()
+		a.Store(ctx, l.CtxScratch+56, x8)
+		a.Store(ctx, l.CtxScratch+48, lnk)
+		c.link(cont)
+		a.B(barrier)
+		a.Bind(cont)
+		a.Load(x0, ctx, l.CtxScratch+56)
+		a.Load(lnk, ctx, l.CtxScratch+48)
+		a.Br(lnk)
+		a.Bind(fail)
+		a.Br(x0)
+	})
+	return c.set
+}
+
+// step compiles a step-and-branch (stepOps).
+func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bcond) bool {
+	if pc+2 > len(c.t.Code) {
+		return false
+	}
+	bits := c.l.LatticeInt32 | c.l.LatticeNumber
+	if bound == 1 {
+		bits = c.l.LatticeInt32
+	}
+	a := &c.a
+	c.room(2)
+	miss := c.miss(pc, w)
+	xa := c.num(w.A(), miss)
+	k := int64(int8(byte(w>>8)<<1) >> 1)
+	c.fconst(0, k)
+	xd := c.defCanon(w.A(), c.canon(w.A()))
+	a.FArith(a64.FAdd, xd, 0, xa)
+	var xb XReg = 1
+	if bound != 1 {
+		// A bound that is no number: on at the partner, the step made.
+		cont := a.NewLabel()
+		snap := c.snapshot()
+		c.later(func() {
+			a.Bind(cont)
+			c.writeBack(snap)
+			a.B(c.labels[pc+1])
+		})
+		xb = c.num(w.B(), cont)
+	}
+	// The partner's byte, of the counter stepped and the bound.
+	if bound == 1 {
+		c.latticeGuard(pc+1, bits, []XReg{xd}, true)
+	} else {
+		c.latticeGuard(pc+1, bits, []XReg{xd, xb}, false)
+	}
+	c.flush()
+	if bound == 1 {
+		c.fconst(1, int64(int16(w.B())))
+	}
+	if swap {
+		a.FCmp(xb, xd)
+	} else {
+		a.FCmp(xd, xb)
+	}
+	// The budget spent at a backward jump: the partner's, which has its
+	// own handler compare and leave the check to Go, the step made.
+	c.jumpSpent(pc, w, pc+1+int(w.SC()), cond.f(), pc+1)
+	c.cache.reset()
+	a.B(c.labels[pc+2])
+	c.stats.Owned++
+	return true
+}
+
+// equality is ==, !=, === or !== that branches, of two numbers -- equal
+// where neither is NaN and they compare equal -- or of one Value and
+// itself, equal however compared, or of two objects, equal where they are
+// one, or of two flat strings of the same text; anything else its
+// handler's. Against an immediate, a strict compare of what is no number
+// is unequal.
+func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool {
+	a := &c.a
+	c.room(2)
+	miss := c.miss(pc, w)
+	A, B := w.A(), w.B()
+	yes, no := a.NewLabel(), a.NewLabel()
+	ia, ib := c.cache.find(A), -1
+	if !imm {
+		ib = c.cache.find(B)
+	}
+	c.flush()
+	if imm || ia >= 0 && ib >= 0 {
+		// Numbers, or a number and what may not be one.
+		var xa XReg = 0
+		if ia >= 0 {
+			xa = c.cache.e[ia].x
+		} else {
+			c.ldSlot(x5, A)
+			a.Cmp(x5, tag, true)
+			if loose {
+				a.BCond(HS, miss)
+			} else {
+				a.BCond(HS, no)
+			}
+			a.FMovToF(0, x5)
+		}
+		var xb XReg = 1
+		if imm {
+			c.fconst(1, int64(int16(B)))
+		} else {
+			xb = c.cache.e[ib].x
+		}
+		a.FCmp(xa, xb)
+		a.BCond(NE, no)
+		a.B(yes)
+	} else {
+		words, objs := a.NewLabel(), a.NewLabel()
+		c.valueOf(A)
+		a.MovRR(x2, x5)
+		a.MovRR(x3, x4)
+		c.valueOf(B)
+		a.Cmp(x2, tag, true)
+		a.BCond(HS, words)
+		a.Cmp(x5, tag, true)
+		a.BCond(HS, miss)
+		a.FMovToF(0, x2)
+		a.FMovToF(1, x5)
+		a.FCmp(0, 1)
+		a.BCond(NE, no)
+		a.B(yes)
+		a.Bind(words)
+		// The same Value: equal. Two objects: equal where one. Strictly,
+		// two words that differ are two Values of different types or of
+		// one held one way, a BigInt's, never equal.
+		a.Cmp(x2, x5, true)
+		if loose {
+			a.BCond(NE, miss)
+		} else {
+			a.BCond(NE, no)
+		}
+		a.Cmp(x3, x4, true)
+		a.BCond(EQ, yes)
+		c.cmpMem(x2, ctx, c.l.CtxObjBits)
+		a.BCond(EQ, objs)
+		if c.l.StrS == 0 && c.l.StrLeft == 0 {
+			a.B(miss)
+		} else {
+			// Two strings: their texts compared, where both are flat.
+			c.isString(x2, miss)
+			c.link(yes)
+			a.AdrJump(x0, no)
+			a.AdrJump(x1, miss)
+			a.B(c.strEqRoutine())
+		}
+		a.Bind(objs)
+		a.B(no)
+	}
+	target := pc + 1 + int(w.SC())
+	next := a.NewLabel()
+	if eq {
+		a.Bind(yes)
+		c.jump(pc, w, target, always)
+		a.Bind(no)
+	} else {
+		a.Bind(no)
+		c.jump(pc, w, target, always)
+		a.Bind(yes)
+	}
+	a.Bind(next)
+	c.cache.reset()
+	c.stats.Owned++
+	return true
+}
+
+// strEqRoutine is the compile's comparison of the strings at x3 and x4, as
+// the handlers' flatEq compares them: where both are flat and their
+// lengths no more than the handlers' longest, their texts eight bytes at a
+// time, on at lnk where equal and at x0 where not; anything else on at
+// x1, a miss. It uses x2, x5, x6 and x8.
+func (c *Compiler) strEqRoutine() Label {
+	if c.strEq >= 0 {
+		return c.strEq
+	}
+	a := &c.a
+	l := c.l
+	c.strEq = a.NewLabel()
+	c.later(func() {
+		loop, tail, differ, fail, same := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Bind(c.strEq)
+		a.Load(x6, x3, l.StrLeft)
+		a.Cbnz(x6, fail, true)
+		a.Load(x6, x4, l.StrLeft)
+		a.Cbnz(x6, fail, true)
+		a.Load(x8, x3, l.StrS+8)
+		c.cmpMem(x8, x4, l.StrS+8)
+		a.BCond(NE, differ)
+		a.CmpImm(x8, 1024, true)
+		a.BCond(HI, fail)
+		a.Load(x3, x3, l.StrS)
+		a.Load(x2, x4, l.StrS)
+		a.Bind(loop)
+		a.CmpImm(x8, 8, true)
+		a.BCond(LO, tail)
+		a.Load(x5, x3, 0)
+		a.Load(x6, x2, 0)
+		a.Cmp(x5, x6, true)
+		a.BCond(NE, differ)
+		a.AddImm(x3, x3, 8, true)
+		a.AddImm(x2, x2, 8, true)
+		a.SubsImm(x8, x8, 8, true)
+		a.B(loop)
+		a.Bind(tail)
+		a.Cbz(x8, same, true)
+		a.LoadU8(x5, x3, 0)
+		a.LoadU8(x6, x2, 0)
+		a.Cmp(x5, x6, false)
+		a.BCond(NE, differ)
+		a.AddImm(x3, x3, 1, true)
+		a.AddImm(x2, x2, 1, true)
+		a.SubsImm(x8, x8, 1, true)
+		a.B(tail)
+		a.Bind(same)
+		a.Br(lnk)
+		a.Bind(differ)
+		a.Br(x0)
+		a.Bind(fail)
+		a.Br(x1)
+	})
+	return c.strEq
+}
+
+// getLength is R[A] = R[B].length of a dense array or of a string: a
+// number, held. Anything else its handler's.
+func (c *Compiler) getLength(pc int, w bytecode.RInstr) bool {
+	a := &c.a
+	l := c.l
+	A, B := w.A(), w.B()
+	if c.cache.find(B) >= 0 {
+		return false
+	}
+	c.room(1)
+	miss := c.miss(pc, w)
+	str, num := a.NewLabel(), a.NewLabel()
+	c.ldSlot(x5, B)
+	c.ldPtr(x3, B)
+	c.isObject(x5, str)
+	a.LoadU8(x1, x3, l.ObjClass)
+	a.CmpImm(x1, int64(l.ClassArray), false)
+	a.BCond(NE, miss)
+	c.elemsDense(l.FlagSparse|l.FlagExt, miss)
+	a.Load(x1, x3, l.ObjSize+8)
+	a.Bind(num)
+	xa := c.defCanon(A, true)
+	a.Scvtf(xa, x1, true)
+	c.later(func() {
+		a.Bind(str)
+		c.const64(x1, l.StringWord)
+		a.Cmp(x5, x1, true)
+		a.BCond(NE, miss)
+		a.Load(x1, x3, l.StrLen)
+		a.B(num)
+	})
+	c.stats.Owned++
+	return true
+}
+
+// getIndex is R[A] = R[B][R[C]] of a dense array and a number index an
+// element of it -- no hole -- copied to the frame, or of a typed array's
+// element (typedRoutine); anything else its handler's. get_index_imm's
+// index is the immediate C.
+func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
+	a := &c.a
+	l := c.l
+	A, B, C := w.A(), w.B(), w.C()
+	if pc >= len(c.t.Lattice) || c.cache.find(B) >= 0 {
+		return false
+	}
+	if kind, ok := c.bigElemKind(pc, false); ok {
+		return c.bigElemRead(pc, w, imm, kind)
+	}
+	if c.bigElems(pc, false) {
+		return false
+	}
+	if c.t.Lattice[pc]&(l.ElemKinded|l.ElemKeyString) == l.ElemKeyString {
+		// A string key's read, a for-in's of an array's index among
+		// them: its handler's.
+		return false
+	}
+	c.room(1)
+	miss := c.miss(pc, w)
+	var xc XReg
+	if !imm {
+		xc = c.num(C, miss)
+	}
+	c.object(B, miss)
+	if imm {
+		a.MovImm(x1, uint64(C))
+	} else {
+		c.index(x1, xc, miss)
+	}
+	other, merge := a.NewLabel(), a.NewLabel()
+	a.LoadU8(x2, x3, l.ObjClass)
+	a.CmpImm(x2, int64(l.ClassArray), false)
+	a.BCond(NE, other)
+	lat := uint64(c.t.LatticeAddr) + uint64(pc)
+	// The site's one typed element type, where its lattice records one,
+	// read in line; any other the routine's, the site's generic path.
+	kind, inline := c.typedKind(pc, false)
+	var zero Label = -1
+	if inline {
+		zero = c.zeroWords()
+	}
+	routine := c.typedRoutine()
+	c.later(func() {
+		a.Bind(other)
+		if inline {
+			generic := a.NewLabel()
+			c.typedReadInline(kind, generic)
+			a.Adr(x1, zero)
+			a.B(merge)
+			a.Bind(generic)
+		}
+		c.lit(x5, lat)
+		c.link(merge)
+		a.AdrJump(x0, miss)
+		a.B(routine)
+	})
+	c.elemsDense(l.FlagMapped|l.FlagExt, miss)
+	c.elemAt(x1, x1, miss)
+	a.Load(x5, x1, 0)
+	c.const64(x2, l.HoleWord)
+	a.Cmp(x5, x2, true)
+	a.BCond(EQ, miss)
+	if c.t.Lattice[pc]&l.ElemArray == 0 {
+		// An Array read, recorded as the feedback dispatcher records it.
+		learn, back := a.NewLabel(), a.NewLabel()
+		c.lit(x2, lat)
+		a.LoadU8(x6, x2, 0)
+		a.TstImm(x6, uint64(l.ElemArray), false)
+		a.BCond(EQ, learn)
+		a.Bind(back)
+		c.later(func() {
+			a.Bind(learn)
+			a.LoadU8(x4, x2, 0)
+			c.logic(a64.Orr, x4, x4, uint64(l.ElemArray), false)
+			a.Store8(x2, 0, x4)
+			a.B(back)
+		})
+	}
+	c.cache.drop(A)
+	a.Bind(merge)
+	c.storeValue(A, 8, x1)
+	c.stats.Owned++
+	return true
+}
+
+// setIndex is R[A][R[B]] = R[C] of an object with dense elements of its
+// own -- an array's, not a literal's shared ones, not mapped arguments --
+// and a number index an element of it, no hole, or one past them (an
+// append), or a typed array's element (typedStoreRoutine): any value
+// stored, its pointer word as the handlers store one. Anything else its
+// handler's. set_index_imm's index is the immediate B.
+func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
+	a := &c.a
+	l := c.l
+	A, B := w.A(), w.B()
+	if c.cache.find(A) >= 0 {
+		return false
+	}
+	if kind, ok := c.bigElemKind(pc, true); ok {
+		return c.bigElemWrite(pc, w, imm, kind)
+	}
+	if c.bigElems(pc, true) {
+		return false
+	}
+	c.room(1)
+	miss := c.miss(pc, w)
+	var xb XReg
+	if !imm {
+		xb = c.num(B, miss)
+	}
+	c.object(A, miss)
+	if imm {
+		a.MovImm(x1, uint64(B))
+	} else {
+		c.index(x1, xb, miss)
+	}
+	other, done := a.NewLabel(), a.NewLabel()
+	if pc < len(c.t.Lattice) && c.t.Lattice[pc]&l.ElemWroteTyped != 0 {
+		// A site that has stored to typed arrays: theirs first.
+		a.LoadU8(x2, x3, l.ObjClass)
+		a.CmpImm(x2, int64(l.ClassTyped), false)
+		a.BCond(EQ, other)
+	}
+	c.elemsDense(l.FlagMapped|l.FlagShared|l.FlagExt, other)
+	past, store, hole := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	c.elemAt(x1, x1, past)
+	c.const64(x2, l.HoleWord)
+	c.cmpMem(x2, x1, 0)
+	a.BCond(EQ, hole)
+	fillR := c.fillRoutine()
+	c.later(func() {
+		// A hole: filled where nothing on the array or its chain can see
+		// the store, the compile's.
+		a.Bind(hole)
+		c.link(store)
+		a.AdrJump(x0, miss)
+		a.B(fillR)
+	})
+	a.Bind(store)
+	c.valueOf(w.C())
+	a.MovRR(x0, x1)
+	c.storeAt()
+	a.Bind(done)
+	appendR := c.appendRoutine()
+	c.later(func() {
+		// Past the elements: an append at the length, the compile's;
+		// else, as the handlers go on, a typed array's store.
+		a.Bind(past)
+		c.link(store)
+		a.AdrJump(x0, other)
+		a.B(appendR)
+	})
+	if pc >= len(c.t.Lattice) {
+		c.later(func() {
+			a.Bind(other)
+			a.B(miss)
+		})
+		c.stats.Owned++
+		return true
+	}
+	C := w.C()
+	var xc XReg = 0
+	held := false
+	if i := c.cache.find(C); i >= 0 {
+		xc, held = c.cache.e[i].x, true
+	}
+	// The site's one typed element type, where its lattice records one,
+	// written in line; any other the routine's, the site's generic path.
+	kind, inline := c.typedKind(pc, true)
+	routine := c.typedStoreRoutine()
+	c.later(func() {
+		a.Bind(other)
+		if held {
+			a.FMov(0, xc)
+		} else {
+			c.ldSlot(x5, C)
+			a.Cmp(x5, tag, true)
+			a.BCond(HS, miss)
+			a.FMovToF(0, x5)
+		}
+		if inline {
+			generic := a.NewLabel()
+			c.typedWriteInline(kind, generic)
+			a.B(done)
+			a.Bind(generic)
+		}
+		c.lit(x5, uint64(c.t.LatticeAddr)+uint64(pc))
+		c.link(done)
+		a.AdrJump(x0, miss)
+		a.B(routine)
+	})
+	c.stats.Owned++
+	return true
+}
+
+// appendRoutine is the compile's room for an element appended to the
+// array at x3 at its length, the index in x1, as the handlers' append
+// makes it: the array's own, extensible, of a writable length, dense, not
+// a literal's shared elements, with room past its elements, and no index
+// key on it or up its chain of ordinary objects and arrays of no elements.
+// The length one past the index, and on at lnk with x1 the element's
+// address; anything else on at x0, a miss. fillRoutine's entry fills a
+// hole of the element at x1, which it keeps. They use x2, x4, x5 and x9.
+func (c *Compiler) appendRoutine() Label {
+	if c.appendR >= 0 {
+		return c.appendR
+	}
+	a := &c.a
+	l := c.l
+	c.appendR, c.fillR = a.NewLabel(), a.NewLabel()
+	c.later(func() {
+		fail, loop, done, ok, noElems := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		own := func(append bool) {
+			a.LoadU8(x2, x3, l.ObjClass)
+			a.CmpImm(x2, int64(l.ClassArray), false)
+			a.BCond(NE, fail)
+			want := l.FlagExtensible | l.FlagExt
+			if append {
+				want |= l.FlagLengthWritable
+			}
+			a.LoadU16(x2, x3, l.ObjFlags)
+			a.AndImm(x2, x2, uint64(want|l.FlagSparse|l.FlagMapped|l.FlagShared|l.FlagPolyProto), false)
+			a.CmpImm(x2, int64(want), false)
+			a.BCond(NE, fail)
+			if append {
+				c.cmpMem(x1, x3, l.ObjSize+8)
+				a.BCond(NE, fail)
+				c.cmpMem(x1, x3, l.ObjSize+16)
+				a.BCond(HS, fail)
+			}
+			c.noIndexKeys(x3, fail)
+		}
+		chain, fill := a.NewLabel(), a.NewLabel()
+		a.Bind(c.fillR)
+		own(false)
+		a.MovImm(x9, 0)
+		a.B(chain)
+		a.Bind(c.appendR)
+		own(true)
+		a.MovImm(x9, 1)
+		a.Bind(chain)
+		// The chain: ordinary objects and arrays of no elements, no index
+		// keys, no prototype of their own word.
+		a.MovRR(x4, x3)
+		a.Bind(loop)
+		a.Load(x4, x4, l.ObjShape)
+		a.Cbz(x4, done, true)
+		a.Load(x4, x4, l.ShapeProto)
+		a.Cbz(x4, done, true)
+		a.LoadU8(x2, x4, l.ObjClass)
+		a.CmpImm(x2, int64(l.ClassObject), false)
+		a.BCond(EQ, ok)
+		a.CmpImm(x2, int64(l.ClassArray), false)
+		a.BCond(NE, fail)
+		a.Bind(ok)
+		a.LoadU16(x2, x4, l.ObjFlags)
+		a.TstImm(x2, uint64(l.FlagPolyProto), false)
+		a.BCond(NE, fail)
+		a.TstImm(x2, uint64(l.FlagExt), false)
+		a.BCond(EQ, noElems)
+		a.Load(x6, x4, l.ObjSize+8)
+		a.Cbnz(x6, fail, true)
+		a.Bind(noElems)
+		c.noIndexKeys(x4, fail)
+		a.B(loop)
+		a.Bind(done)
+		a.Cbz(x9, fill, true)
+		// The length past the index, and the element's address.
+		a.AddImm(x5, x1, 1, true)
+		a.Store(x3, l.ObjSize+8, x5)
+		a.Load(x6, x3, l.ObjSize)
+		a.AddLsl(x1, x6, x1, 4)
+		a.Bind(fill)
+		a.Br(lnk)
+		a.Bind(fail)
+		a.Br(x0)
+	})
+	return c.appendR
+}
+
+// noIndexKeys goes to fail where the object in obj may have an index key:
+// its layout's index says it has one, or, with no index, it has values.
+// It uses x2.
+func (c *Compiler) noIndexKeys(obj Reg, fail Label) {
+	a := &c.a
+	l := c.l
+	noIdx, fine := a.NewLabel(), a.NewLabel()
+	a.Load(x2, obj, l.ObjShape)
+	a.Cbz(x2, noIdx, true)
+	a.Load(x2, x2, l.ShapeIndex)
+	a.Cbz(x2, noIdx, true)
+	a.LoadU8(x2, x2, l.IdxIndexKeys)
+	a.Cbnz(x2, fail, false)
+	a.B(fine)
+	a.Bind(noIdx)
+	a.LoadU32(x2, obj, l.ObjValn)
+	a.Cbnz(x2, fail, false)
+	a.Bind(fine)
+}
+
+// arrayLength lays set_prop of an array's own length, the object in x3,
+// the value register B's, held in hx where held: an ordinary array of its
+// own dense elements (no index key, its length writable, its storage not
+// shared with a literal's) given a number that is a length no more than
+// its own, its elements past the new length cleared, the last first, then
+// the length, as the handlers truncate it; the same length writes nothing.
+// Then on at done. Another class goes to other; anything else to miss,
+// before anything is written.
+func (c *Compiler) arrayLength(B uint16, hx XReg, held bool, other, miss, done Label) {
+	a := &c.a
+	l := c.l
+	loop, cleared, back := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.LoadU8(x4, x3, l.ObjClass)
+	a.CmpImm(x4, int64(l.ClassArray), false)
+	a.BCond(NE, other)
+	want := l.FlagLengthWritable | l.FlagExt
+	a.LoadU16(x4, x3, l.ObjFlags)
+	a.AndImm(x4, x4, uint64(want|l.FlagSparse|l.FlagShared), false)
+	a.CmpImm(x4, int64(want), false)
+	a.BCond(NE, miss)
+	if held {
+		a.FMov(1, hx)
+	} else {
+		c.ldSlot(x5, B)
+		a.Cmp(x5, tag, true)
+		a.BCond(HS, miss)
+		a.FMovToF(1, x5)
+	}
+	// A number whose uint32 is itself, no more than the length.
+	c.index(x5, 1, miss)
+	c.cmpMem(x5, x3, l.ObjSize+8)
+	a.BCond(HI, miss)
+	c.noIndexKeys(x3, miss)
+	// From the last element down, each cleared, then the length one less:
+	// the array and the new length kept in the scratch across a pointer's
+	// clearing, which keeps no register.
+	a.Store(ctx, l.CtxScratch+48, x3)
+	a.Store(ctx, l.CtxScratch+56, x5)
+	a.Bind(loop)
+	a.Load(x3, ctx, l.CtxScratch+48)
+	a.Load(x5, x3, l.ObjSize+8)
+	c.cmpMem(x5, ctx, l.CtxScratch+56)
+	a.BCond(LS, done)
+	a.SubsImm(x5, x5, 1, true)
+	a.Load(x6, x3, l.ObjSize)
+	a.AddLsl(x0, x6, x5, 4)
+	a.Store(x0, 0, xzr)
+	a.Load(x6, x0, 8)
+	a.Cbz(x6, cleared, true)
+	a.AddImm(x0, x0, 8, true)
+	c.link(back)
+	a.B(c.clearRoutine())
+	a.Bind(back)
+	a.Load(x3, ctx, l.CtxScratch+48)
+	a.Load(x5, x3, l.ObjSize+8)
+	a.SubsImm(x5, x5, 1, true)
+	a.Bind(cleared)
+	a.Store(x3, l.ObjSize+8, x5)
+	a.B(loop)
+}
+
+// typedData puts in x4 the typed array data of the object at x3 where it
+// is a typed array of the views' epoch and x1, the index, is within its
+// length; anything else goes to fail. It uses x2 and x6.
+func (c *Compiler) typedData(fail Label) {
+	a := &c.a
+	l := c.l
+	a.LoadU8(x2, x3, l.ObjClass)
+	a.CmpImm(x2, int64(l.ClassTyped), false)
+	a.BCond(NE, fail)
+	a.LoadU16(x2, x3, l.ObjFlags)
+	a.TstImm(x2, uint64(l.FlagHasData), false)
+	a.BCond(EQ, fail)
+	a.Load(x4, x3, l.ObjExtData)
+	c.cmpMem(x4, ctx, l.CtxTypedType)
+	a.BCond(NE, fail)
+	a.Load(x4, x3, l.ObjExtData+8)
+	a.Load(x2, ctx, l.CtxTypedEpoch)
+	a.Load(x2, x2, 0)
+	c.cmpMem(x2, x4, l.TEpoch)
+	a.BCond(NE, fail)
+	c.cmpMem(x1, x4, l.TLength)
+	a.BCond(HS, fail)
+}
+
+// kindSwitch lays, for each case, a compare of the kind in x2 with its
+// kinds, the case's code where one is, on to the next case where none.
+func (c *Compiler) kindSwitch(cases []kindCase) {
+	a := &c.a
+	for _, k := range cases {
+		this, next := a.NewLabel(), a.NewLabel()
+		for i, kind := range k.kinds {
+			a.CmpImm(x2, int64(kind), false)
+			if i == len(k.kinds)-1 {
+				a.BCond(NE, next)
+			} else {
+				a.BCond(EQ, this)
+			}
+		}
+		a.Bind(this)
+		k.emit()
+		a.Bind(next)
+	}
+}
+
+type kindCase struct {
+	kinds []uint8
+	emit  func()
+}
+
+// typedStoreRoutine is the compile's store of the number in D0 to a typed
+// array's element, the object at x3 and the index, a uint32, in x1, as
+// the handlers store one: a view of the views' epoch that may be written,
+// the index within its length: an integer's of the number's int32 (ToInt32
+// of a number within 2^63; past, the handler's), a float's of the number,
+// its kind recorded in the site's write lattice byte, at x5, as the
+// feedback dispatcher records it. Uint8Clamped, float16 and BigInt kinds
+// are the handler's. On at lnk; anything else on at x0, a miss. It uses
+// x2, x4, x5, x6 and x8.
+func (c *Compiler) typedStoreRoutine() Label {
+	if c.typedStore >= 0 {
+		return c.typedStore
+	}
+	a := &c.a
+	l := c.l
+	c.typedStore = a.NewLabel()
+	c.later(func() {
+		fail, met, recorded := a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Bind(c.typedStore)
+		c.typedData(fail)
+		// The kind and the read-only flag past it, one half-word: a
+		// kind's alone where the view may be written.
+		a.LoadU16(x2, x4, l.TKind)
+		a.CmpImm(x2, 0xFF, false)
+		a.BCond(HI, fail)
+		// The kind recorded: where the byte has met none, its kind plus
+		// one; where it has met another, several.
+		a.LoadU8(x8, x5, 0)
+		a.TstImm(x8, uint64(l.ElemWroteTyped), false)
+		a.BCond(NE, met)
+		a.AddImm(x8, x2, int64(l.ElemWroteTyped)+1, false)
+		a.Store8(x5, 0, x8)
+		a.B(recorded)
+		a.Bind(met)
+		a.AndImm(x8, x8, uint64(l.ElemWroteKind), false)
+		a.AddImm(x6, x2, 1, false)
+		a.Cmp(x8, x6, false)
+		a.BCond(EQ, recorded)
+		a.LoadU8(x8, x5, 0)
+		c.logic(a64.Orr, x8, x8, uint64(l.ElemWroteSeveral), false)
+		a.Store8(x5, 0, x8)
+		a.Bind(recorded)
+		a.Load(x4, x4, l.TData)
+		a.Fcvtzs(x5, 0)
+		// An integer's store: the truncation's low bits, where it did not
+		// saturate.
+		intStore := func(scale uint8, st func(base Reg, disp int32, src Reg)) func() {
+			return func() {
+				c.eorAsr63(x6, x5)
+				a.AddsImm(xzr, x6, 1, true)
+				a.BCond(VS, fail)
+				a.AddLsl(x4, x4, x1, scale)
+				st(x4, 0, x5)
+				a.Br(lnk)
+			}
+		}
+		c.kindSwitch([]kindCase{
+			{[]uint8{l.ElemF64}, func() {
+				a.AddLsl(x4, x4, x1, 3)
+				a.StoreF(x4, 0, 0)
+				a.Br(lnk)
+			}},
+			{[]uint8{l.ElemF32}, func() {
+				a.FCvtToSingle(0, 0)
+				a.AddLsl(x4, x4, x1, 2)
+				a.StoreS(x4, 0, 0)
+				a.Br(lnk)
+			}},
+			{[]uint8{l.ElemI32, l.ElemU32}, intStore(2, a.Store32)},
+			{[]uint8{l.ElemU8, l.ElemI8}, intStore(0, a.Store8)},
+			{[]uint8{l.ElemI16, l.ElemU16}, intStore(1, a.Store16)},
+		})
+		a.Bind(fail)
+		a.Br(x0)
+	})
+	return c.typedStore
+}
+
+// typedRoutine is the compile's read of a typed array's element, the
+// object at x3 and the index, a uint32, in x1, as the handlers read one: a
+// view of the views' epoch, the index within its length, an element of a
+// number's kind (no float16's, no BigInt's) made a number, a NaN the
+// canonical one, the typed array recorded in the site's element lattice
+// byte, at x5, where it lacks it. On at lnk with its word in x5 and x1 the
+// address of a zero pointer word; anything else on at x0, a miss. It uses
+// x2, x4, x6, x8 and D0.
+func (c *Compiler) typedRoutine() Label {
+	if c.typed >= 0 {
+		return c.typed
+	}
+	a := &c.a
+	l := c.l
+	c.typed = a.NewLabel()
+	zero := c.zeroWords()
+	c.later(func() {
+		fail, done, canon := a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Bind(c.typed)
+		c.typedData(fail)
+		// The lattice byte: the element type merged in as the feedback
+		// dispatcher merges it -- recorded where the byte has met Arrays
+		// at most, several where it records another, a plain typed
+		// array's bit where it has met other receivers.
+		seen, kinded, plain, store := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.LoadU8(x8, x5, 0)
+		a.LoadU8(x2, x4, l.TKind)
+		a.AddImm(x2, x2, 1, false)
+		a.ShiftImm(a64.Lsl, x2, x2, l.ElemKindShift, false)
+		c.logic(a64.Orr, x2, x2, uint64(l.ElemKinded|l.ElemTyped), false)
+		a.TstImm(x8, uint64(l.ElemKinded), false)
+		a.BCond(NE, kinded)
+		a.TstImm(x8, uint64(^l.ElemArray), false)
+		a.BCond(NE, plain)
+		a.Op(a64.Orr, x8, x8, x2, false)
+		a.B(store)
+		a.Bind(kinded)
+		a.Op(a64.Eor, x2, x2, x8, false)
+		a.TstImm(x2, uint64(l.ElemKindMask), false)
+		a.BCond(EQ, seen)
+		a.TstImm(x8, uint64(l.ElemSeveral), false)
+		a.BCond(NE, seen)
+		c.logic(a64.Orr, x8, x8, uint64(l.ElemSeveral), false)
+		a.B(store)
+		a.Bind(plain)
+		a.TstImm(x8, uint64(l.ElemTyped), false)
+		a.BCond(NE, seen)
+		c.logic(a64.Orr, x8, x8, uint64(l.ElemTyped), false)
+		a.Bind(store)
+		a.Store8(x5, 0, x8)
+		a.Bind(seen)
+		a.LoadU8(x2, x4, l.TKind)
+		a.Load(x4, x4, l.TData)
+		intLoad := func(scale uint8, ld func(dst, base Reg, disp int32)) func() {
+			return func() {
+				a.AddLsl(x4, x4, x1, scale)
+				ld(x5, x4, 0)
+				// An integer: made a number, never a NaN.
+				a.Scvtf(0, x5, true)
+				a.B(done)
+			}
+		}
+		c.kindSwitch([]kindCase{
+			{[]uint8{l.ElemF64}, func() {
+				a.AddLsl(x4, x4, x1, 3)
+				a.LoadF(0, x4, 0)
+				a.B(canon)
+			}},
+			{[]uint8{l.ElemI32}, intLoad(2, a.LoadS32)},
+			{[]uint8{l.ElemU8, l.ElemU8C}, intLoad(0, a.LoadU8)},
+			{[]uint8{l.ElemF32}, func() {
+				a.AddLsl(x4, x4, x1, 2)
+				a.LoadS(0, x4, 0)
+				a.FCvtFromSingle(0, 0)
+				a.B(canon)
+			}},
+			{[]uint8{l.ElemU32}, intLoad(2, a.LoadU32)},
+			{[]uint8{l.ElemI16}, intLoad(1, a.LoadS16)},
+			{[]uint8{l.ElemU16}, intLoad(1, a.LoadU16)},
+			{[]uint8{l.ElemI8}, intLoad(0, a.LoadS8)},
+		})
+		a.Bind(fail)
+		a.Br(x0)
+		a.Bind(canon)
+		a.FCmp(0, 0)
+		a.BCond(VC, done)
+		a.LoadF(0, ctx, l.CtxNaN)
+		a.Bind(done)
+		a.FMovFromF(x5, 0)
+		a.Adr(x1, zero)
+		a.Br(lnk)
+	})
+	return c.typed
+}
+
+// zeroWords is the label of the compile's two zero words, laid with its
+// cold code: a Value's pointer word of none at their address plus 8.
+func (c *Compiler) zeroWords() Label {
+	if c.zero16 >= 0 {
+		return c.zero16
+	}
+	c.zero16 = c.a.NewLabel()
+	c.later(func() { c.words(c.zero16, 0, 0) })
+	return c.zero16
+}

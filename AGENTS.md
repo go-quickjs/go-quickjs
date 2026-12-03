@@ -720,6 +720,12 @@ a debugger has an instruction at each statement no other code has, and must
 do exactly what other code does. A passing Go test command is not enough if
 its log reports newly introduced conformance failures.
 
+`-conformance.jit -conformance.baseline` gives every function baseline
+code at its first run, the optimizing tier off: a change to the baseline
+tier or to what its code reaches runs test262 so, and internal/vm's
+`TestBaseline*` with `QJS_BLSTRESS=3` too, which makes every third owned
+instruction a miss into its handler.
+
 `-conformance.jit` (with `-tags quickjs_jit`) runs every test with the JIT
 on, and logs per area how many tests ran native code. A run in which no test
 runs natively fails, by design: a pass means nothing for code that never

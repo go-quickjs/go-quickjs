@@ -83,6 +83,12 @@ type Asm struct {
 	// finished says Finish has made the code: a label's place is then
 	// where movedLabel says.
 	finished bool
+	// Long keeps every jump's displacement at 32 bits: Finish shortens
+	// none. Code that another program copies in parts and relocates --
+	// the baseline tier's stencils (internal/vm/internal/nativegen) -- is
+	// made so, since a part's jump to another reaches wherever the parts
+	// are laid.
+	Long bool
 }
 
 // label is a label's place: its offset, or -1 while unbound, and the
@@ -276,7 +282,7 @@ func (a *Asm) Finish() ([]byte, error) {
 		}
 		past := a.labels[f.label].first
 		a.candPast[i] = int32(len(cand))
-		if k := f.kind(); k == fixLea || k == fixAlign || k == fixJmp8 {
+		if k := f.kind(); k == fixLea || k == fixAlign || k == fixJmp8 || a.Long {
 			continue
 		}
 		d, between := at-(int(f.start)+2), int(past)-i-1
@@ -472,12 +478,37 @@ func (a *Asm) moved(at int) int { return a.movedPast(at, a.after(at)) }
 // Finish returned.
 func (a *Asm) Moved(at int) int { return a.moved(at) }
 
+// Branches calls fn, after Finish, for each displacement to a label in the
+// code Finish returned -- a jump's, a conditional jump's, a lea's or a
+// load's -- with where it is, its size in bytes (1 or 4) and where its
+// label is: what a program that copies the code apart relocates.
+func (a *Asm) Branches(fn func(at, size, to int)) {
+	for i, f := range a.fixups {
+		k := f.kind()
+		if k == fixAlign {
+			continue
+		}
+		to := a.movedLabel(a.labels[f.label])
+		switch {
+		case a.short[i]:
+			fn(a.movedPast(int(f.start), i)+1, 1, to)
+		case k == fixJmp8:
+			fn(a.movedPast(int(f.at), i), 1, to)
+		default:
+			fn(a.movedPast(int(f.at), i), 4, to)
+		}
+	}
+}
+
 // emit, emit2 and emit3 append one, two and three bytes: appends of a
 // fixed number, which the compiler makes a capacity check and stores, not
 // a variadic append's copy of a slice made for it.
 func (a *Asm) emit(b byte) { a.buf = append(a.buf, b) }
 
 func (a *Asm) emit2(b0, b1 byte) { a.buf = append(a.buf, b0, b1) }
+
+// Ud2 is a trap: code that must never run.
+func (a *Asm) Ud2() { a.emit2(0x0F, 0x0B) }
 
 func (a *Asm) emit3(b0, b1, b2 byte) { a.buf = append(a.buf, b0, b1, b2) }
 
@@ -801,6 +832,15 @@ func (a *Asm) Store(base Reg, disp int32, src Reg) {
 func (a *Asm) StoreImm(base Reg, disp int32, imm int32) {
 	a.rex(true, 0, byte(base), false)
 	a.emit(0xC7)
+	a.modrmMem(0, base, disp)
+	a.imm32(imm)
+}
+
+// AddMemImm adds imm to the 64 bits at [base + disp], setting the flags
+// by the sum.
+func (a *Asm) AddMemImm(base Reg, disp int32, imm int32) {
+	a.rex(true, 0, byte(base), false)
+	a.emit(0x81)
 	a.modrmMem(0, base, disp)
 	a.imm32(imm)
 }

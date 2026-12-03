@@ -41,19 +41,69 @@ func (ar *arch) source(v *variant, p, b *block) []byte {
 		s.WriteString(".\n")
 	}
 	table := "regNative" + v.sym + "Table"
-	for i, e := range v.table(p, b) {
-		sym := "regNativeHandlers"
-		if e.Own {
-			sym = "regNative" + v.sym + "Handlers"
-		}
-		fmt.Fprintf(&s, "DATA ·%s+%d(SB)/8, $·%s+%d(SB)\n", table, 8*i, sym, e.Off)
-	}
-	fmt.Fprintf(&s, "GLOBL ·%s(SB), RODATA, $%d\n", table, v.tableSize())
+	t := v.table(p, b)
+	writeTable(&s, v, table, t)
 	if v != plain {
 		fmt.Fprintf(&s, "\n// native%sTableAddr is the table's address.\n", v.sym)
 		s.WriteString(ar.tableAddr("native"+v.sym+"TableAddr", table))
 	}
+	if v.baseline {
+		// The resume stub where the architecture's block has one; the exit
+		// stub where not, whose table no runtime picks then.
+		resume := Slot{Off: p.exit}
+		if b.resume >= 0 {
+			resume = Slot{Own: true, Off: b.resume}
+		}
+		s.WriteString("\n// regNativeBaselineTable is the baseline tier's table (nativegen's\n// stencil.go): every operation's entry the resume stub, then the\n// feedback table's slots past its operations', its operations'\n// entries, and its address.\n")
+		interp := "regNativeFeedbackTable"
+		writeTable(&s, v, "regNativeBaselineTable", baselineTable(t, resume, interp))
+		s.WriteString("\n// nativeBaselineTableAddr is the baseline table's address.\n")
+		s.WriteString(ar.tableAddr("nativeBaselineTableAddr", "regNativeBaselineTable"))
+	}
 	return []byte(s.String())
+}
+
+// typedBaselineSource is the typed baseline table's file (built with the
+// JIT, as the feedback variant fv's): the typed variant tv's table, of
+// plain's block p and its own tb, made the typed baseline table, its
+// entries the resume stub in fv's block fb.
+func (ar *arch) typedBaselineSource(fv, tv *variant, p, fb, tb *block) []byte {
+	var s strings.Builder
+	fmt.Fprintf(&s, "//go:build %s\n\n", fv.build)
+	s.WriteString(header)
+	tt := tv.table(p, tb)
+	for i := range tt {
+		if tt[i].Own {
+			tt[i].In = "regNative" + tv.sym + "Handlers"
+		}
+	}
+	resume := Slot{In: "regNative" + fv.sym + "Handlers", Off: fb.typedResume}
+	s.WriteString("// regNativeTypedBaselineTable is the baseline tier's table of typed code\n// (nativegen's typedBaselineTable): every operation's entry the typed\n// resume stub, then the typed table's slots past its operations', its\n// operations' entries, and its address.\n")
+	writeTable(&s, fv, "regNativeTypedBaselineTable", typedBaselineTable(tt, resume))
+	s.WriteString("\n// nativeTypedBaselineTableAddr is the typed baseline table's address.\n")
+	s.WriteString(ar.tableAddr("nativeTypedBaselineTableAddr", "regNativeTypedBaselineTable"))
+	return []byte(s.String())
+}
+
+// writeTable writes t, v's table or another of its file's, as the RODATA
+// symbol table: each entry an offset in plain's block or in v's own, or a
+// symbol's address.
+func writeTable(s *strings.Builder, v *variant, table string, t []Slot) {
+	for i, e := range t {
+		if e.Sym != "" {
+			fmt.Fprintf(s, "DATA ·%s+%d(SB)/8, $·%s(SB)\n", table, 8*i, e.Sym)
+			continue
+		}
+		sym := "regNativeHandlers"
+		if e.Own {
+			sym = "regNative" + v.sym + "Handlers"
+		}
+		if e.In != "" {
+			sym = e.In
+		}
+		fmt.Fprintf(s, "DATA ·%s+%d(SB)/8, $·%s+%d(SB)\n", table, 8*i, sym, e.Off)
+	}
+	fmt.Fprintf(s, "GLOBL ·%s(SB), RODATA, $%d\n", table, 8*len(t))
 }
 
 // writeBlock writes block b as the TEXT symbol sym, after the list of its

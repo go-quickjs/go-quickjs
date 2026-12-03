@@ -48,18 +48,10 @@ func latticeAMD64(a *Asm, op bytecode.ROp, x *latticeExitsAMD64) (tail func()) {
 	// The byte: the register pc's, (RBX - codeBase) / 8, if the lattice
 	// has it.
 	a.Load(R9, RDI, ncCC)
-	a.MovRR(RCX, RBX)
-	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
-	a.ShiftImm(Shr, RCX, 3, true)
-	a.CmpMem(RCX, R9, ops+8, true)
-	a.Jcc(CondAE, none)
-	a.AddMem(RCX, R9, ops)
+	latticeByteAMD64(a, ops, 0, none)
 	for i, lsb := range lsbs {
 		// The register's word: its index times 16 in the window.
-		a.MovRR(RSI, RAX)
-		a.ShiftImm(Shr, RSI, lsb-4, true)
-		a.OpImm(And, RSI, 0xFFFF0, false)
-		a.LoadIdx(words[i], R12, RSI, 1, 0)
+		latticeRegAMD64(a, words[i], lsb)
 	}
 	// Numbers, below the least tag, R10, whose low bit, the barrier's
 	// flag, no tag's word is told by.
@@ -141,20 +133,11 @@ func latticeStepAMD64(a *Asm, partner bytecode.ROp) (tail func()) {
 	// The partner's byte: the register pc's, (RBX - codeBase) / 8, and
 	// one, if the lattice has it.
 	a.Load(R9, RDI, ncCC)
-	a.MovRR(RCX, RBX)
-	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
-	a.ShiftImm(Shr, RCX, 3, true)
-	a.OpImm(Add, RCX, 1, true)
-	a.CmpMem(RCX, R9, ops+8, true)
-	a.Jcc(CondAE, done)
-	a.AddMem(RCX, R9, ops)
+	latticeByteAMD64(a, ops, 1, done)
 	// The counter, the first, and the bound where it is a register, the
 	// partner's A and B, which are the step's.
 	for i, lsb := range lsbs {
-		a.MovRR(RSI, RAX)
-		a.ShiftImm(Shr, RSI, lsb-4, true)
-		a.OpImm(And, RSI, 0xFFFF0, false)
-		a.LoadIdx(words[i], R12, RSI, 1, 0)
+		latticeRegAMD64(a, words[i], lsb)
 	}
 	// What is no number the partner records.
 	for _, w := range words {
@@ -319,18 +302,10 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	ops := latticeOps()
 	done, have, notObj, typed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(R9, RDI, ncCC)
-	a.MovRR(RCX, RBX)
-	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
-	a.ShiftImm(Shr, RCX, 3, true)
-	a.CmpMem(RCX, R9, ops+8, true)
-	a.Jcc(CondAE, done)
-	a.AddMem(RCX, R9, ops)
+	latticeByteAMD64(a, ops, 0, done)
 	// The receiver, R[B]: a number, an object by its class, a string by
 	// its kind, or anything else.
-	a.MovRR(RSI, RAX)
-	a.ShiftImm(Shr, RSI, 28, true)
-	a.OpImm(And, RSI, 0xFFFF0, false)
-	a.LoadIdx(R8, R12, RSI, 1, 0)
+	latticeRegAMD64(a, R8, 32)
 	a.MovImm(RDX, uint64(elemOther))
 	a.Op(Cmp, R8, R10, true)
 	a.Jcc(CondB, have)
@@ -468,17 +443,9 @@ func elemWriteAMD64(a *Asm, op bytecode.ROp) {
 	ops := latticeOps()
 	done := a.NewLabel()
 	a.Load(R9, RDI, ncCC)
-	a.MovRR(RCX, RBX)
-	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
-	a.ShiftImm(Shr, RCX, 3, true)
-	a.CmpMem(RCX, R9, ops+8, true)
-	a.Jcc(CondAE, done)
-	a.AddMem(RCX, R9, ops)
+	latticeByteAMD64(a, ops, 0, done)
 	// The receiver, R[A]: a typed array's data, its element type.
-	a.MovRR(RSI, RAX)
-	a.ShiftImm(Shr, RSI, 12, true)
-	a.OpImm(And, RSI, 0xFFFF0, false)
-	a.LoadIdx(R8, R12, RSI, 1, 0)
+	latticeRegAMD64(a, R8, 16)
 	a.CmpMem(R8, RDI, ncObjBits, true)
 	a.Jcc(CondNE, done)
 	a.LoadIdx(R9, R12, RSI, 1, 8)
@@ -509,4 +476,47 @@ func elemWriteAMD64(a *Asm, op bytecode.ROp) {
 	a.Bind(store)
 	a.Store8(RCX, 0, RDX)
 	a.Bind(done)
+}
+
+// latticeStencil is the stencil whose feedback part is being emitted
+// (amd64_stencil.go's begin), nil while the handlers are: a stencil's
+// lattice byte and operands are constants of its instruction.
+var latticeStencil *stencilGen
+
+// latticeByteAMD64 puts in RCX the address of the lattice byte of the
+// instruction at RBX, plus plus, going on at none where the cc's lattice
+// has none; R9 is the cc. In a stencil, the byte's address is a hole the
+// compile fills (holeLattice), the template's lattice made before its
+// baseline code.
+func latticeByteAMD64(a *Asm, ops int32, plus int, none Label) {
+	if st := latticeStencil; st != nil {
+		a.MovAddr(RCX, 0x7FFFFFFFFFFFFFF0)
+		st.cur.holes = append(st.cur.holes, stencilHolePos{pos: a.Len() - 8, kind: holeLattice, arg: int32(plus)})
+		return
+	}
+	a.MovRR(RCX, RBX)
+	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+	a.ShiftImm(Shr, RCX, 3, true)
+	if plus != 0 {
+		a.OpImm(Add, RCX, int32(plus), true)
+	}
+	a.CmpMem(RCX, R9, ops+8, true)
+	a.Jcc(CondAE, none)
+	a.AddMem(RCX, R9, ops)
+}
+
+// latticeRegAMD64 loads into w the number word of the register whose
+// field's lowest bit in the instruction is lsb, RSI its offset in the
+// window: decoded from RAX, or a stencil's constant.
+func latticeRegAMD64(a *Asm, w Reg, lsb uint8) {
+	if st := latticeStencil; st != nil {
+		kind := map[uint8]uint8{16: holeA16, 32: holeB16, 48: holeC16}[lsb]
+		a.MovImm(RSI, 0x7FFF0000)
+		st.cur.holes = append(st.cur.holes, stencilHolePos{pos: a.Len() - 4, kind: kind})
+	} else {
+		a.MovRR(RSI, RAX)
+		a.ShiftImm(Shr, RSI, lsb-4, true)
+		a.OpImm(And, RSI, 0xFFFF0, false)
+	}
+	a.LoadIdx(w, R12, RSI, 1, 0)
 }

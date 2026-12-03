@@ -46,6 +46,7 @@ This file states the design and the contracts the code keeps.
 - [The write barrier and the marking
   rule](#the-write-barrier-and-the-marking-rule)
 - [Regular expressions](#regular-expressions)
+- [The baseline tier](#the-baseline-tier)
 - [Typed code](#typed-code)
 - [Zero cost when off](#zero-cost-when-off)
 - [Validation](#validation)
@@ -5591,6 +5592,118 @@ throws; the match already found past the budget is remembered
 whether `RegExp.prototype` and `RegExp` are as the realm made them
 (`propsIntact`), which a pristine layout answers at once, as V8's protectors
 do, and every way of changing a watched property clears.
+
+## The baseline tier
+
+The baseline tier gives a template machine code of the register code as
+it is, one template an instruction, between the interpreter and the
+optimizing tier: no SSA, no speculation it must undo, a compile of a
+fraction of a microsecond an instruction. It is
+`internal/jit/baseline` (the compiler) and `internal/vm`'s
+`jit_baseline.go` and `jit_baseline_tc.go` (when it runs, where its code
+goes).
+
+**The compiler.** `baseline.Compiler.Compile` walks a template's
+instructions once. For each it emits the template the compiler owns
+(`op`), or a jump to the instruction's handler (`handler`). An owned
+instruction's fast path is the handler's fast path for the kinds the
+template's feedback says it meets -- the operand lattice, the element
+lattice, the inline caches' kinds and keys read at the compile
+(`Template.ICKind`, `Template.SiteKey`) -- and anything else is a
+**miss**: the instruction run by its handler. A miss and a handler run
+end where every handler ends, in the table's dispatch of the next
+instruction, whose entry in the **baseline table** is the **resume stub**:
+it jumps to that instruction's code by the template's **pc map**
+(`closureCode.jitBLMap`: the code's address, then an offset for each
+instruction), so the frame goes on in baseline code at any pc. Where the
+template has no baseline code the stub goes back to the feedback table.
+Calls and returns run by the handlers: the call handler's dispatch of the
+callee, and the return's of the caller, find each frame's code the same
+way.
+
+**Blocks and the register cache.** The compiler holds numbers in XMM4 to
+XMM15 within a block (`cache.go`): a slot read as a number is loaded
+once, checked to be one (`cmp r10,[slot]; jbe; movsd`), and kept; a
+number written is kept dirty and written back at the block's end, at a
+miss (by a descriptor of the dirty slots, one routine a compile), before
+a handler run and before a jump. A block starts at a jump's target, after
+a jump and after an instruction its handler runs (`blocks`, `target`,
+`templated`); `jump` panics where a target is no block's start. Each
+instruction whose block holds slots has an **entry** that loads them
+from the frame, which the resume stub enters. Where a slot it loads is
+no number -- a site compiled before it ran, whose code holds its result
+in a register, meeting a string, an object or a BigInt -- the entry runs
+its instruction by its handler, as a miss with nothing to write back,
+the frame staying in the baseline table: the rest of the block runs by
+the handlers, each entry failing in turn while the slot is no number,
+and the next block, which holds nothing at its start, is the code's
+again. No frame goes on in the interpreter's table but one whose code
+was dropped. A loop of one block keeps its numbers in registers across
+its back edge (`loops`, `prologue`).
+
+**Routines.** What many sites share is laid once a compile, past the hot
+code: the barrier's store, the clear of a pointer word, megamorphic reads
+and writes (the realm's shared cache, the object's own table, its
+indexed table), prototype reads, primitives' methods, appends and hole
+fills, typed arrays' reads and stores, string equality, the learning of
+a lattice byte, ToInt32 of a number past 2^63. A routine's way back is
+R14.
+
+**Feedback.** Baseline code records what the feedback dispatcher records,
+byte for byte (`TestBaselineFeedbackSame`): an instruction whose lattice
+byte lacks what its fast path meets learns it out of line. A site whose
+lattice has met what its template never handles -- strings at an
+arithmetic site, BigInt or float16 elements, string keys -- is left to
+its handler at the compile rather than missing at every run.
+
+**Both architectures.** The compiler writes amd64's instructions through
+package `blasm`: on amd64 the amd64 assembler itself; on arm64 an
+assembler of the same instructions in arm64's, on the registers arm64's
+register interpreter keeps for amd64's (RAX..R9 X0..X5, RBX X19,
+R12/R13/R15/R11/R10/RDI X20 to X25, R14 X15; X6, X16, X17 its own; the
+barrier flag X7, `TestMarking`). The flags are amd64's as arm64 can have
+them: each branch's condition is chosen by what set them -- a compare, an
+addition, a test, a float compare -- and a branch on flags nothing known
+set panics at the compile. CVTTSD2SI's 1<<63 is made from FCVTZS's
+saturation. arm64's feedback dispatcher has amd64's resume stub and
+table switches.
+
+**When.** A template is given baseline code when it has spent its
+baseline budget, 8 runs of its length in its runs or its back edges
+(`jitBLRuns`, `jitBLDue`), in batches of about 256 instructions placed
+together (`jitBLEnqueue`, `jitBLCompileBatch`), in the background where
+the runtime compiles there (`blJob`), installed at a check
+(`jitBLDrain`). `JITBaselineFirst` compiles at a template's first run.
+With the optimizing tier on (`JITBaselineTier` beside it) the optimizing
+tier compiles at its own budget as without.
+
+**Typed code.** Typed code (asm.js's T) has a mode of its own
+(`typed.go`, `Template.Typed`): each T operation's template over its
+raw slots, nothing held across instructions, a miss only where the
+typed handlers leave to Go; the ordinary operations it holds run by
+their handlers through the **typed baseline table**
+(`native_typed_baseline_<arch>.s`), whose resume stub reads the typed pc
+map (`closureCode.jitBLTypedMap`). A linked module's functions are given
+it at the link (`jitBLTypedCompile`), before the optimizing tier's
+compile there.
+
+**Memory.** The code marks its template used at its entry from the table
+(the pc map's entry 0 is a mark before pc 0's code) and where a back edge
+spends its budget (`closureCode.jitBLUsed`). The flush lets go of code
+unmarked between two of its looks (`blFlush`); `makeRoom` reclaims it,
+the least recently used first, none young, after refusals and before
+optimized code (`jitVictimBaseline`). Its frames go on in the
+interpreter, and the template is given code again once hot again.
+
+**Tests.** `TestBaseline*`: each owned operation against the
+interpreter, idle and while the collector marks; the micro suite's every
+benchmark (`TestBaselineMicroSuite`), under a stress that makes every
+Nth owned instruction a miss (`QJS_BLSTRESS`, `TestBaselineStress`) and
+with both tiers under the JIT's stress (`TestBaselineTieredStress`);
+transitions (generators, callbacks, async functions), the flush and the
+budget, typed code. test262 runs with `-conformance.jit
+-conformance.baseline`, every function given baseline code at its first
+run.
 
 ## Typed code
 

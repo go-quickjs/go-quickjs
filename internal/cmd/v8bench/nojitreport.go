@@ -12,8 +12,8 @@ import (
 // reportStart refuses -jitreport, -jitcode, -jittier and -jitcompile: a
 // build without the JIT has nothing to report.
 func reportStart(runtimeOf) {
-	if *jitReportFlag || *jitCodeFlag != "" || *jitTierFlag != "" || *jitTimeFlag != 0 {
-		fmt.Fprintln(os.Stderr, "v8bench: -jitreport, -jitcode, -jittier and -jitcompile require a supported build with -tags quickjs_jit")
+	if *jitReportFlag || *jitCodeFlag != "" || *jitTierFlag != "" || *jitTimeFlag != 0 || *blFlag || *blOnlyFlag || *blTierFlag || *blCountFlag || *noOptFlag || *blCodeFlag != "" {
+		fmt.Fprintln(os.Stderr, "v8bench: -jitreport, -jitcode, -jittier, -jitcompile and -jitbaseline* require a supported build with -tags quickjs_jit")
 		os.Exit(1)
 	}
 }
@@ -21,3 +21,6 @@ func reportStart(runtimeOf) {
 // Report prints, after each benchmark, the register tier's crossings where
 // QJS_REGREPORT asks for them (docs/register-interpreter.md).
 func (runtimeOf) Report(string) { vm.RegReport() }
+
+// baselineSwitches sets nothing: no JIT, no baseline tier.
+func baselineSwitches() {}

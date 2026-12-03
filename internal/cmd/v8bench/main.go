@@ -37,6 +37,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 	"github.com/go-quickjs/go-quickjs/internal/v8bench"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 func main() { v8bench.Main("go-quickjs", engine{}) }
@@ -52,6 +53,15 @@ var (
 	jitCodeFlag   = flag.String("jitcode", "", "write each function's native code to this file as it is compiled, as JSON lines, for internal/jit/verify's jitprof (with -jit)")
 	jitTierFlag   = flag.String("jittier", "", "write the JIT's tier trace to this file, a line for each compile and each deoptimization that invalidates code, and print each benchmark's counts of them (with -jit)")
 	jitTimeFlag   = flag.Int("jitcompile", 0, "time the JIT's compiles phase by phase, each compile run this many times, and print the times per run after each benchmark (fixed and micro modes, with -jit)")
+	blFlag        = flag.Bool("jitbaseline", false, "with -jit, give every function baseline code at its first run (the baseline tier, internal/jit/README.md)")
+	blOnlyFlag    = flag.Bool("jitbaselineonly", false, "with -jit, give each function baseline code once it has run 8 times its length (the baseline tier's budget) and compile nothing with the optimizing tier: the interpreter's and the baseline tier's code alone")
+	warmUpFlag    = flag.Int("jitwarmup", 0, "with -jit, compile a function with the optimizing tier once this many invocations' worth of its budget are spent (V8's 400), the wait after a cache's change scaled with it (V8's 500); 0 keeps V8's")
+	afterICFlag   = flag.Int("jitafteric", 0, "with -jit, the invocations' worth of budget a change of a function's caches leaves its compile to wait (V8's 500); 0 keeps it, or -jitwarmup's scaled")
+	blTierFlag    = flag.Bool("jitbaselinetier", false, "with -jit, give each function baseline code once it has run 8 times its length (the baseline tier's budget), the optimizing tier compiling it later as it does without")
+	noOptFlag     = flag.Bool("jitnoopt", false, "with -jit, compile nothing with the optimizing tier: the feedback dispatcher's interpreter alone, or with -jitbaseline the baseline tier's code")
+	blCodeFlag    = flag.String("jitbaselinecode", "", "write each template's baseline code's address, size, cold part and instructions' operations and offsets to this file, a JSON line each, for joining a profile with it")
+	blStencilFlag = flag.Bool("jitbaselinestencils", false, "with -jitbaseline or -jitbaselineonly, copy the stencils rather than compile the baseline tier's templates")
+	blCountFlag   = flag.Bool("jitbaselinecount", false, "with -jitbaseline or -jitbaselineonly and -jitreport, count the baseline code's misses into its handlers and the runs of instructions their handlers run, by operation")
 	gcYieldFlag   = flag.Bool("gcyield", false, "make each runtime with WithGCYield(true), which waits while the collector marks when GOMAXPROCS is 1 whatever else runs")
 	noGCYieldFlag = flag.Bool("nogcyield", false, "make each runtime with WithGCYield(false), which never waits while the collector marks; without either flag a runtime waits at GOMAXPROCS 1 unless Go's accounts of the P's time over its waits find another goroutine holding the P")
 	spinFlag      = flag.Int("spin", 0, "run this many goroutines that spin while the benchmarks run, as another goroutine of a host that wants the CPU")
@@ -117,6 +127,8 @@ func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 			go spin()
 		}
 	})
+	vm.NativeCountExits = *blCountFlag
+	baselineSwitches()
 	rt := quickjs.New(opts...)
 	if installWasm != nil {
 		if err := installWasm(rt); err != nil {

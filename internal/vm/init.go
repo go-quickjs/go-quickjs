@@ -149,6 +149,9 @@ func New(cfg Config) *Runtime {
 		runNative:        regNativeDefault,
 		regTyped:         regTypedDefault,
 	}
+	if NativeCountExits {
+		r.nativeCounts = new(nativeCounters)
+	}
 	if t := cfg.test; t != nil {
 		r.test, r.nativeCounts = t, t.counters
 		r.runNative = regNativeBuilt && t.native.or(regNativeDefault)

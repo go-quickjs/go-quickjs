@@ -45,6 +45,7 @@ func (r *Runtime) jitLatticeMake(cc *closureCode, c *regCode) {
 	if r.jitEnabled && r.runNative && cc.jitRegOps == nil && !c.typed {
 		cc.jitRegOps = make([]uint8, len(c.rc.Code)+2)
 	}
+	r.jitBLFirstRun(cc, c)
 }
 
 // jitLatticeRan reports whether a site of cl's function whose byte is

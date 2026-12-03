@@ -131,6 +131,11 @@ func TestRegNativeLinked(t *testing.T) {
 			}
 		}
 		for n, e := range d.Table {
+			if e.Sym != "" {
+				// Another table's address (the baseline table's), which
+				// the linker resolves (TestBaselineTables).
+				continue
+			}
 			want := base + uintptr(e.Off)
 			if e.Own {
 				want = own + uintptr(e.Off)
