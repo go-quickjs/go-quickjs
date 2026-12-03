@@ -110,28 +110,40 @@ after delete=true
 not callable=TypeError`
 
 func TestInstanceOfKnown(t *testing.T) {
-	// The entries are forgotten each time the collector has run, which a
-	// collection during the run would do before they are counted.
+	// The entries are forgotten at the first sweep after the collector has
+	// run (gcEpoch), which a collection during the run would do before they
+	// are counted. Holding the collector off stops new cycles, but not the
+	// finalizer of one that ran just before, nor a cycle another test forces
+	// with runtime.GC: so a cycle is run and seen first, and a run whose
+	// epoch still moved is run again.
 	defer holdCollectorNow(t)()
-	r := newTestRuntime(t, Config{})
-	v, err := r.Run(compileForTest(t, instanceOfChangesSrc))
-	if err != nil {
-		r.Close()
-		t.Fatal(err)
-	}
-	if got := v.String().Go(); got != instanceOfChangesWant {
-		t.Error(firstDifference(got, instanceOfChangesWant))
-	}
-	known := 0
-	for _, e := range r.ctorsKnown {
-		if e.ctor != nil {
-			known++
+	for try := 0; ; try++ {
+		waitCollection(t)
+		e := gcEpoch.Load()
+		r := newTestRuntime(t, Config{})
+		v, err := r.Run(compileForTest(t, instanceOfChangesSrc))
+		if err != nil {
+			r.Close()
+			t.Fatal(err)
 		}
+		if got := v.String().Go(); got != instanceOfChangesWant {
+			t.Error(firstDifference(got, instanceOfChangesWant))
+		}
+		known := 0
+		for _, e := range r.ctorsKnown {
+			if e.ctor != nil {
+				known++
+			}
+		}
+		r.Close()
+		if gcEpoch.Load() != e && try < 5 {
+			continue
+		}
+		if known == 0 {
+			t.Errorf("no constructor remembered")
+		}
+		return
 	}
-	if known == 0 {
-		t.Errorf("no constructor remembered")
-	}
-	r.Close()
 }
 
 // A remembered constructor is answered from its entry: a test of one that
@@ -140,15 +152,33 @@ func TestInstanceOfKnownEntry(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) == 8 && unsafe.Sizeof(propCache{}) != 80 {
 		t.Fatalf("property cache grew to %d bytes", unsafe.Sizeof(propCache{}))
 	}
+	// As in TestInstanceOfKnown: a collection seen during the run forgets
+	// the entry, so a cycle is run and seen first, and a run whose epoch
+	// still moved is run again.
 	defer holdCollectorNow(t)()
-	r := newTestRuntime(t, Config{})
-	defer r.Close()
-	v, err := r.Run(compileForTest(t, `function F() {}; const o = new F(); for (let i = 0; i < 3; i++) o instanceof F; F`))
-	if err != nil {
-		t.Fatal(err)
+	var (
+		r *Runtime
+		c *Object
+		e instanceOfEntry
+	)
+	for try := 0; ; try++ {
+		waitCollection(t)
+		epoch := gcEpoch.Load()
+		r = newTestRuntime(t, Config{})
+		v, err := r.Run(compileForTest(t, `function F() {}; const o = new F(); for (let i = 0; i < 3; i++) o instanceof F; F`))
+		if err != nil {
+			r.Close()
+			t.Fatal(err)
+		}
+		c = v.Object()
+		e = r.ctorsKnown[instanceOfSlot(c)]
+		if (e.ctor != c || e.shape != c.shape) && gcEpoch.Load() != epoch && try < 5 {
+			r.Close()
+			continue
+		}
+		break
 	}
-	c := v.Object()
-	e := r.ctorsKnown[instanceOfSlot(c)]
+	defer r.Close()
 	if e.ctor != c || e.shape != c.shape {
 		t.Fatalf("F not remembered: %+v", e)
 	}
