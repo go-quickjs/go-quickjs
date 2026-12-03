@@ -686,6 +686,15 @@ func (s *jitState) jitRegPark() {
 // (parkDue) while the cache's code is parked a slice at a time, the code a
 // program no longer runs first; and measures what that cost (parkEach).
 func (s *jitState) jitRegParkSome(n int) {
+	if len(s.regCache) == 0 {
+		// No code to park: nothing looked at, nothing made. A runtime
+		// whose JIT state holds the baseline tier's code alone -- a host's
+		// small scripts, each run once -- had made the look's maps and
+		// lists at every return to it, about 1% of SmallEval's run. The
+		// list of what makeRoom may reclaim is let go of as at any look.
+		s.victims, s.victimsAt, s.victimPos, s.victimLeft = nil, 0, 0, 0
+		return
+	}
 	if s.inFlight() || len(s.regBuilds) != 0 {
 		// A compile under way reads the feedback of the functions it
 		// inlines and calls, which a parked entry's state is not: the
