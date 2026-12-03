@@ -55,6 +55,9 @@ var (
 	frameBlockSize, frameBlockShift int32
 
 	tailCallDepth, linearScanLimit int32
+	// jitBridgeSample is how many calls in a row the bridge enters a
+	// code by before it leaves one to Go (vm's jitRegEntry.bridgeLeft).
+	jitBridgeSample int32
 	// maxCacheFills is when a site gives up; fwdApply and fwdCall a
 	// forwarder's kinds, and fwdWays and fwdShift its table of its
 	// method's reads (vm's fwdSite).
@@ -146,7 +149,7 @@ func loadConsts() {
 		{&regFrameCall, "regFrameCall"}, {&regFrameEnter, "regFrameEnter"}, {&regFrameGenStep, "regFrameGenStep"}, {&regFrameConstruct, "regFrameConstruct"}, {&regFrameSuper, "regFrameSuper"}, {&regCallConstruct, "regCallConstruct"}, {&regCallThrough, "regCallThrough"},
 		{&genSuspendedYield, "genSuspendedYield"}, {&genExecuting, "genExecuting"},
 		{&genCompleted, "genCompleted"},
-		{&tailCallDepth, "tailCallDepth"}, {&linearScanLimit, "linearScanLimit"}, {&frameBlockSize, "frameBlockSize"},
+		{&tailCallDepth, "tailCallDepth"}, {&jitBridgeSample, "jitBridgeSample"}, {&linearScanLimit, "linearScanLimit"}, {&frameBlockSize, "frameBlockSize"},
 		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"}, {&fwdShift, "fwdShift"},
 		{&atomIndexTag, "atomIndexTag"}, {&atomPrototype, "atomPrototype"}, {&propOddKey, "propOddKey"},
 		{&atomLength, "atomLength"}, {&propWritable, "propWritable"},

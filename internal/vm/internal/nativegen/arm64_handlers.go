@@ -56,6 +56,11 @@ func armEmit(v *variant) (*block, error) {
 	}
 }
 
+// ownedARM64 makes the owned variant's handlers (variant.go's owned).
+func ownedARM64(v *variant) (*block, error) {
+	return armEmitWith(&armGen{a: &Asm{}, v: v, owned: true})
+}
+
 // armEmitWith is armEmit's work with g.
 func armEmitWith(g *armGen) (*block, error) {
 	v := g.v
@@ -1333,6 +1338,15 @@ func armEmitWith(g *armGen) (*block, error) {
 	for _, emit := range g.final {
 		emit()
 	}
+	if g.owned {
+		// blCont, as amd64's, its way back in X15.
+		g.blCont = a.NewLabel()
+		a.Bind(g.blCont)
+		g.callerState(1)
+		a.Br(15)
+		g.afterTail()
+	}
+
 	// The calls' code, and what it leaves out of line itself, as amd64's.
 	lists := []*[]func(){&g.calls, &g.after, &g.last, &g.end, &g.tail, &g.reloads, &g.near, &g.final}
 	done := make([]int, len(lists))
@@ -1357,6 +1371,9 @@ func armEmitWith(g *armGen) (*block, error) {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}
 	b := &block{at: map[bytecode.ROp]int{}, order: order}
+	if g.owned && len(far) > 0 {
+		return nil, fmt.Errorf("%s: jumps to other operations' handlers %v", v.name, far)
+	}
 	if v != plain {
 		if len(order) == 0 {
 			// No handler of its own: its table is plain's.
@@ -1381,6 +1398,10 @@ func armEmitWith(g *armGen) (*block, error) {
 		return nil, err
 	}
 	b.code, b.exit, b.exitRet = code, a.Offset(g.exit), a.Offset(g.exitRet)
+	if g.owned {
+		b.blCont = a.Offset(g.blCont)
+	}
+
 	for _, op := range order {
 		b.at[op] = a.Offset(labels[op])
 	}

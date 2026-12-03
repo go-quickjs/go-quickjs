@@ -449,10 +449,14 @@ func TestRegNativeCallExits(t *testing.T) {
 	for _, c := range nativeCallCases {
 		src := c.src + fmt.Sprintf("; String(run(%d))", n)
 		want := nativeRunSrc(t, src, false)
-		before := nativeExitOps(t)
+		before, throws := nativeExitOps(t), atomic.LoadInt64(&nativeCountsOf(t).throws)
 		got := nativeRunSrc(t, src, true)
 		after := nativeExitOps(t)
-		exits := after[bytecode.RCallW] - before[bytecode.RCallW] + after[bytecode.RCallMW] - before[bytecode.RCallMW]
+		// A throw the callee ends with meets the call at its second
+		// address by the exit stub (nativeThrow): the call's handler
+		// search, not a call left to Go.
+		exits := after[bytecode.RCallW] - before[bytecode.RCallW] + after[bytecode.RCallMW] - before[bytecode.RCallMW] -
+			(atomic.LoadInt64(&nativeCountsOf(t).throws) - throws)
 		if got != want {
 			t.Errorf("%s: %s, want %s", c.name, got, want)
 		}

@@ -426,6 +426,10 @@ func rhGetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 
 func rsGetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
+	if st.pend != nil && st.pendPC == pc {
+		// Made in baseline code, which threw (nativeBLProp).
+		return st.fail(st.takePend())
+	}
 	v, err := st.r.regGetProp(st.cl, st.c, w, regs[w.B()])
 	return st.put(regs, w, v, err)
 }
@@ -500,6 +504,11 @@ func rhSetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 // intercepts it -- storeCached's addition, written out -- and the store's
 // slow path otherwise.
 func rsSetProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+	if st.pend != nil && st.pendPC == pc {
+		// Made in baseline code, which threw (nativeBLProp).
+		st.at(pc)
+		return st.fail(st.takePend())
+	}
 	if o := regs[w.A()]; o.IsObject() {
 		obj := o.Object()
 		cl := st.cl
@@ -1797,6 +1806,16 @@ func rhJNotNull(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 func rsCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	r := st.r
 	st.at(pc)
+	if st.pendPC == pc && (st.pend != nil || st.pendJump) {
+		// Its comparison made in baseline code (nativeBLCompare): what it
+		// threw, or its backward branch taken, whose budget is spent here.
+		err, jump := st.pend, st.pendJump
+		st.pend, st.pendJump = nil, false
+		if jump {
+			return regJumpSlow(st, pc, w.SC())
+		}
+		return st.fail(err)
+	}
 	k := regJumpCmp[w.Op()]
 	b := Int32(w.SB())
 	if k.reg {

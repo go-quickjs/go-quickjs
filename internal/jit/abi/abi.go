@@ -704,6 +704,12 @@ type Context struct {
 	// At the end, as GoLast.
 	GenObject, GenCursor uint64
 	GenEntry             uintptr
+	// Native is, in the context of a level the register interpreter's
+	// handlers entered (vm's bridge), their context, which the level's
+	// return (ReturnTo, vm's adapter) finds through the context before its
+	// own (Prev's Next) and goes on in: an address, which the handlers'
+	// context's owner keeps alive. 0 in every other context.
+	Native uintptr
 	// A native call of a function whose code reads its call's arguments
 	// past its parameters -- a rest parameter's, the arguments object's,
 	// a super() of them (ir.Program's FrameArgs) -- writes their count to
@@ -1400,6 +1406,7 @@ var (
 	OffGoState   = int32(unsafe.Offsetof(Context{}.GoState))
 
 	OffGenObject = int32(unsafe.Offsetof(Context{}.GenObject))
+	OffNative    = int32(unsafe.Offsetof(Context{}.Native))
 	OffGenCursor = int32(unsafe.Offsetof(Context{}.GenCursor))
 	OffGenEntry  = int32(unsafe.Offsetof(Context{}.GenEntry))
 

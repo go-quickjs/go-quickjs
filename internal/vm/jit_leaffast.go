@@ -60,6 +60,12 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	r := (*Runtime)(ctx.Host)
 	if r != nil && r.jit != nil {
 		r.jit.goFast++
+		if r.jit.bridged != 0 {
+			// Levels the handlers' bridge entered, Go's first, as
+			// jitHostCall takes them (jitBridgeTake): the calls made here
+			// are of the run they make.
+			r.jitBridgeTakeAll(ctx)
+		}
 	}
 	ok := false
 	switch op := ssa.GoOp(ctx.GoOp & 0xff); {

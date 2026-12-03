@@ -261,6 +261,24 @@ func (a *Asm) unblock() {
 	}
 }
 
+// Fixed emits body's instructions, no pool among them, NOPs after them to
+// n bytes, and binds l after those: a run of a fixed length right before
+// l, as a continuation's second address is. A pool held off comes after
+// l, a branch over it first.
+func (a *Asm) Fixed(n int, l Label, body func()) {
+	a.block()
+	start := len(a.buf)
+	body()
+	for 4*(len(a.buf)-start) < n {
+		a.emit(nop)
+	}
+	if 4*(len(a.buf)-start) != n {
+		panic("arm64: a fixed run past its length")
+	}
+	a.Bind(l)
+	a.unblock()
+}
+
 // Data emits b, a whole number of words, as data among the instructions: a
 // table the code reads (Adr finds it), which no pool comes into.
 func (a *Asm) Data(b []byte) {

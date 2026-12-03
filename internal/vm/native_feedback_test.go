@@ -6,7 +6,10 @@ import (
 	"testing"
 )
 
-func init() { nativeTestTables["feedback"] = nativeFeedback.addr }
+func init() {
+	nativeTestTables["feedback"] = nativeFeedback.addr
+	nativeTestTables["owned"] = nativeOwnedTableAddr()
+}
 
 // TestRegNativeFeedbackSelected checks that each runtime picks its native
 // dispatcher, through its contexts' table: the feedback one where it runs

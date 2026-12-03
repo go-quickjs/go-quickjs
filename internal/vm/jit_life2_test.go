@@ -156,17 +156,23 @@ function g(n) { var o = [1], s = 0; for (var i = 0; i < n; i++) s += f(o, i); re
 		gcl.closureCode.jitRegRefused = true
 		const n = 2000
 		exits := atomic.LoadInt64(&nativeCountsOf(t).exits[bytecode.RCallW])
+		bridged, _, _ := r.JITBridgeCounts()
 		v, err := r.Call(gv, Undefined, []Value{Float(n)})
 		if got := regNativeShow(r, v, err); got != "2001000" {
 			t.Fatalf("g(%d) = %q, want 2001000", n, got)
 		}
-		if d := atomic.LoadInt64(&nativeCountsOf(t).exits[bytecode.RCallW]) - exits; d > 2 {
+		// But the bridge's samples (jitBridgeSample), each Go's call after
+		// a bridged call's frame popped natively, which leaves the top
+		// frame's state for an exit to make (topOK).
+		if d := atomic.LoadInt64(&nativeCountsOf(t).exits[bytecode.RCallW]) - exits; d > 2+n/(jitBridgeSample+1)+1 {
 			t.Errorf("%d of %d calls left the native handlers by an exit", d, n)
 		}
-		// Each call goes to the JIT, which enters the code or, judged
-		// slow, declines it (jitRegStretchWork).
-		if l := fcl.closureCode.jitReg.life; l.starts+l.slowCalls < n {
-			t.Errorf("f's code entered %d times and declined %d for %d calls", l.starts, l.slowCalls, n)
+		// Each call goes to the JIT, which enters the code -- by the
+		// bridge, or by Go -- or, judged slow, declines it
+		// (jitRegStretchWork).
+		ins, _, _ := r.JITBridgeCounts()
+		if l := fcl.closureCode.jitReg.life; l.starts+l.slowCalls+(ins-bridged) < n {
+			t.Errorf("f's code entered %d times by Go and %d by the bridge, and declined %d, for %d calls", l.starts, ins-bridged, l.slowCalls, n)
 		}
 	})
 }

@@ -206,6 +206,14 @@ type regState struct {
 	// runs (native_run.go), made at its first native run and
 	// kept with the state.
 	native *nativeCtx
+	// pend is what a comparison baseline code had Go make threw
+	// (nativeBLCompare), which the instruction's exit throws
+	// (rsCompare) rather than compare again; pendJump says it was a
+	// backward branch taken whose budget is Go's to spend, at the
+	// exit; pendPC is the instruction's.
+	pend     error
+	pendJump bool
+	pendPC   int
 }
 
 // regEnter is a state for frame f running c.
@@ -225,7 +233,7 @@ func (r *Runtime) regEnter(f *frame, c *regCode) *regState {
 // regLeave gives st back, holding nothing of its frame's that the
 // collector would keep: its registers' window is the runtime's stack.
 func (r *Runtime) regLeave(st *regState) {
-	st.f, st.c, st.cl, st.err = nil, nil, nil, nil
+	st.f, st.c, st.cl, st.err, st.pend, st.pendJump = nil, nil, nil, nil, nil, false
 	st.next = r.regFree
 	r.regFree = st
 }
@@ -249,6 +257,15 @@ func (st *regState) done(err error) int {
 }
 
 // put stores v in R[A] and goes on past the instruction, or fails with err.
+// takePend is what baseline code had Go make threw (pend), taken.
+//
+//go:noinline
+func (st *regState) takePend() error {
+	err := st.pend
+	st.pend = nil
+	return err
+}
+
 func (st *regState) put(regs *[1 << 16]Value, w bytecode.RInstr, v Value, err error) int {
 	if err != nil {
 		return st.fail(err)

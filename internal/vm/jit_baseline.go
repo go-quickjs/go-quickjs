@@ -462,6 +462,7 @@ func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 	}
 	cc.jitBL = b
 	cc.jitBLMap = uintptr(unsafe.Pointer(&pcmap[0]))
+	cc.jitBLEntry = uintptr(placed.Base()) + uintptr(pcmap[2])
 	s.blInstalled(cc)
 	s.blBytes += b.bytes + 4*len(pcmap)
 	s.blCompiles++
@@ -503,6 +504,33 @@ func jitBLClock() func() time.Duration {
 // the same, or, with pcBit, an instruction's code.
 type blFixup struct{ at, to int }
 
+// blOnStack reports whether a frame's record holds a return address in
+// cc's baseline code: a call its code made, whose callee has not returned,
+// returns into it (the owned calls' continuations). Such code is kept --
+// its template's reference to it, which its pages' cleanup waits on, and
+// so the code itself -- by every way the tier lets code go (the flush,
+// makeRoom's victims), as V8's collector keeps the code a frame on the
+// stack is in and its flushing skips it. A record's return address is the
+// number word of the register two below a window; every such word of the
+// stack in use is looked at, a number that happens to fall in the code's
+// range keeping it a while longer, which is harmless.
+func (s *jitState) blOnStack(cc *closureCode) bool {
+	b := cc.jitBL
+	r := s.rt
+	if b == nil || r == nil || b.code == nil {
+		return false
+	}
+	lo := uint64(b.code.Base())
+	hi := lo + uint64(b.bytes)
+	n := min(max(r.stackHigh, r.stackTop)+bytecode.RFrameRecRegs+1, len(r.stack))
+	for i := range n {
+		if w := math.Float64bits(r.stack[i].num); w >= lo && w < hi {
+			return true
+		}
+	}
+	return false
+}
+
 // jitBLDrop drops cc's baseline code: its frames go on in the interpreter
 // at their next dispatch (the resume stub's), and no frame is in the code
 // meanwhile, which holds no native pc across an exit or a call of Go that
@@ -512,7 +540,7 @@ func (s *jitState) jitBLDrop(cc *closureCode) {
 	if b == nil {
 		return
 	}
-	cc.jitBL, cc.jitBLMap = nil, 0
+	cc.jitBL, cc.jitBLMap, cc.jitBLEntry = nil, 0, 0
 	s.blBytes -= b.bytes + 4*len(b.pcmap)
 	if tb := cc.jitBLTyped; tb != nil {
 		// Its typed code's too.
@@ -546,7 +574,7 @@ func (s *jitState) blFlush(tick uint64) {
 			cc.jitBLUsed, u.tick, u.epoch = 0, tick, s.epoch()
 			continue
 		}
-		if tick >= u.tick+s.flushAge() {
+		if tick >= u.tick+s.flushAge() && !s.blOnStack(cc) {
 			s.jitBLDrop(cc)
 		}
 	}

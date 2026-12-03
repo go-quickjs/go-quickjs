@@ -1,0 +1,18 @@
+//go:build quickjs_nativelayout && quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import "reflect"
+
+// The JIT's types the bridge reads (jit_bridge.go): a code's entry and
+// state, its function's link, the runtime's contexts and what they share.
+func init() {
+	nativeLayoutJIT = append(nativeLayoutJIT,
+		reflect.TypeFor[jitRegEntry](),
+		reflect.TypeFor[jitEntry](),
+		reflect.TypeFor[jitSSAStats](),
+		reflect.TypeFor[jitLink](),
+		reflect.TypeFor[jitState](),
+		reflect.TypeFor[jitShared](),
+	)
+}

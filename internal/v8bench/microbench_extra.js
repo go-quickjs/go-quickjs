@@ -6090,3 +6090,20 @@ function stale_site_bigints(n)
     global_res = s;
     return n;
 }
+
+/* relational comparisons of objects -- of two registers, of one and an
+   immediate, of one and a captured binding -- and a loose equality, each
+   object converted by its valueOf: sites that meet objects from the start */
+function relational_objects(n)
+{
+    var j, s = 0, o = { valueOf: function () { return 3; } }, p = { valueOf: function () { return 5; } };
+    function inner(k) { return k < p ? 1 : 2; }
+    for (j = 0; j < n; j++) {
+        if (o < p) s += 1;
+        if (p >= 4) s += 2;
+        if (o == 3) s += 4;
+        s += inner(j & 7);
+    }
+    global_res = s;
+    return n;
+}

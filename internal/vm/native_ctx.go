@@ -242,7 +242,43 @@ type nativeCtx struct {
 	// numbers in while the barrier's routine (storeRef), which keeps
 	// none, runs.
 	blX [12]uint64
+	// blRet and blNext are, while baseline code makes a call by the owned
+	// variant's handlers (nativegen's owned), the caller's continuation in
+	// its code, which the callee's record returns to, and its code past
+	// the call, where a call answered with no frame goes on.
+	blRet, blNext uintptr
+	// enterAt is, where set, where nativeEnter enters the code in place of
+	// the entry it is given, the pinned registers loaded from the context
+	// as the entry loads them, and nativeEnter clears it: a frame's
+	// baseline code's entry word, where Go enters the frame at its start
+	// (nativeEntryOf), and a frame record's continuation's second address,
+	// where Go has a throw meet the caller (nativeThrow).
+	enterAt uintptr
+	// jitCtx and jitEdges are, while a level of the optimizing tier's code
+	// the handlers entered by its call entry runs (the bridge, retDone 3),
+	// its context (an *abi.Context, which the runtime's contexts keep) and
+	// the interrupt budget it was entered with, which Go reads where the
+	// level leaves its code for Go (nativeJITExit).
+	jitCtx   uintptr
+	jitEdges int64
+	// bridge and bridgeIn are the bridge's routines a call handler jumps
+	// to (jit_bridge.go): its check and its entry of the code -- the
+	// feedback dispatcher's, in a context of a runtime that runs the JIT
+	// (nativeBridgeFor), nativeBridgeNo, which sends every call to Go, in
+	// every other.
+	bridge, bridgeIn uintptr
 }
+
+// jitBridgeSample is how many calls of a code in a row the bridge
+// (jit_bridge.go) enters it by before it leaves one to Go (jitRegEntry's
+// bridgeLeft, which the bridge's check counts down and sets again), whose
+// entry is a stretch judged as any (jitRegStretchWork): code that does not
+// pay is judged so by a sample of its calls, wherever they are made, its
+// calls then Go's, which declines it to the interpreter (entrySlow) until
+// it retries it. A sampled call costs a round trip through Go, about
+// 190 ns on a Ryzen 5 3600 (jitSSAMinWork), a 129th of it a call; the code
+// is judged after jitSSAProbe samples, 8,256 calls.
+const jitBridgeSample = 128
 
 // nativeTypedCtx is a typed code entry's context (native_typed.go):
 // a nativeCtx, and past it the entry's heap -- its base and its length in

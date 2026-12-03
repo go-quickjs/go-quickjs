@@ -37,3 +37,26 @@ var nativeTypedBaselineTable = nativeTypedBaselineTableAddr()
 
 // nativeTypedBaselineTableAddr is the typed baseline table's address.
 func nativeTypedBaselineTableAddr() uintptr
+
+// nativeBridgeTableAddr is the bridge's table's address: its check and its
+// entry of the code (jit_bridge.go), generated with the feedback
+// dispatcher's.
+func nativeBridgeTableAddr() uintptr
+
+// nativeBridgeCheck and nativeBridgeIn are the bridge's routines.
+var nativeBridgeCheck, nativeBridgeIn = func() (uintptr, uintptr) {
+	addr := nativeBridgeTableAddr()
+	t := (*[2]uintptr)(nativePtr(&addr))
+	return t[0], t[1]
+}()
+
+// nativeBridgeFor is the bridge's routines a context of dispatcher d
+// jumps to (nativeCtx's bridge, bridgeIn): the feedback dispatcher's,
+// whose runtime runs the JIT; nativeBridgeNo, every call Go's, for
+// another.
+func nativeBridgeFor(d *nativeTable) (uintptr, uintptr) {
+	if d == nativeFeedback {
+		return nativeBridgeCheck, nativeBridgeIn
+	}
+	return nativeBridgeNo, 0
+}

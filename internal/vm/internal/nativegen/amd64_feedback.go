@@ -33,6 +33,7 @@ func feedbackAMD64(v *variant) (*block, error) {
 	}
 	resume, typedResume := Label(-1), Label(-1)
 	var stubs []Label
+	bridge := bridgeAMD64(a, v)
 	if v.baseline {
 		resume, stubs = blResumeAMD64(a)
 		typedResume = blResumeTypedAMD64(a)
@@ -45,6 +46,7 @@ func feedbackAMD64(v *variant) (*block, error) {
 		at[op] = a.Offset(l)
 	}
 	b := feedbackBlock(v, code, at)
+	bridge(b)
 	if v.baseline {
 		b.resume = a.Offset(resume)
 		b.typedResume = a.Offset(typedResume)

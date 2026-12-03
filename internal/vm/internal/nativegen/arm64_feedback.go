@@ -130,6 +130,7 @@ func feedbackARM64(v *variant) (*block, error) {
 		a.Br(rJ)
 	}
 	resume, typedResume := Label(-1), Label(-1)
+	bridge := bridgeARM64(a, v)
 	if v.baseline {
 		resume = blResumeARM64(a)
 		typedResume = blResumeTypedARM64(a)
@@ -142,6 +143,7 @@ func feedbackARM64(v *variant) (*block, error) {
 		at[op] = a.Offset(l)
 	}
 	b := feedbackBlock(v, code, at)
+	bridge(b)
 	if v.baseline {
 		b.resume = a.Offset(resume)
 		b.typedResume = a.Offset(typedResume)

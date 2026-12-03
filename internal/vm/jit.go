@@ -414,7 +414,7 @@ func (r *Runtime) JITStats() JITStats {
 		return JITStats{}
 	}
 	return JITStats{Compiled: s.compiled, Entries: s.entries, Guards: s.guards,
-		Hosts: s.hosts, Budgets: s.budgets, Interpreted: s.interpreted, SSAEntries: s.ssaEntries, SSARecords: s.ssaRecords,
+		Hosts: s.hosts, Budgets: s.budgets, Interpreted: s.interpreted, InBaseline: s.inBaseline, SSAEntries: s.ssaEntries, SSARecords: s.ssaRecords,
 		Held: int64(s.held()), Budget: int64(r.jitBudget()), Evicted: s.evicted, Refused: s.refusedRoom,
 		Reoptimized: s.reoptimized, Inlined: s.inlined, InlinedCode: s.inlinedCode,
 		Pooled: jit.PooledWorkspaceBytes(), Contexts: len(s.ssaCtxs), ContextsMost: s.ctxMost, ContextsShrunk: s.ctxShrunk,
@@ -797,6 +797,10 @@ type jitCodeFields struct {
 	// resume stub reads: 0 while there is none.
 	jitBL    *jitBaseline
 	jitBLMap uintptr
+	// jitBLEntry is the template's entry word: its baseline code's start,
+	// where the owned calls enter a callee (nativegen's enterDispatch); 0
+	// where it has none.
+	jitBLEntry uintptr
 	// jitBLTyped is the template's typed code's baseline code, and
 	// jitBLTypedMap its pc map's address, which the typed baseline
 	// table's resume stub reads: 0 while there is none.
@@ -921,6 +925,22 @@ type jitEntry struct {
 	// of: the calls its report counts (JITReport's Native) went down at
 	// each, -jitreport's figures for the function negative.
 	calledIn uint64
+	// bridgeWork is the work of the runs the handlers' bridge entered and
+	// that returned with no call of Go (jit_bridge.go): the back edges they
+	// took, each at its code's loops' mean length, which the bridge's
+	// return counts natively. It is the function's work toward its next
+	// compile (jitRegSpent) as a run Go entered counts its stretches'
+	// (ssaStats' work), and judges nothing: without it, a function the
+	// bridge entered spent its budget at its calls alone, and its code was
+	// compiled again later (Typescript's walker, 1,254 invocations at the
+	// base and 1,577 with the bridge).
+	bridgeWork uint64
+	// bridgeAt is the judgment (ssaStats' judged) after which the bridge
+	// may enter the function's code (jitBridgeLink): each window of
+	// judgment begun afresh -- the first, a compile's, a retry's of code
+	// judged slow -- Go's entries judge, as before the bridge, and the
+	// bridge's samples only the windows after.
+	bridgeAt uint64
 	// reoptAsks counts the times the code was marked to be compiled again
 	// for what it learned (jitRegReopt): a compile in the background
 	// prepared before the last of them (jitRegJob's asks) was built from
@@ -1366,6 +1386,12 @@ type jitState struct {
 	// blEntryFails counts the baseline code's entries whose loads found
 	// no number (baseline's Template.EntryFails).
 	blEntryFails uint64
+	// blGoCompares counts the comparisons baseline code had Go make
+	// (nativeBLCompare), where the runtime counts (JITBaselineCount).
+	blGoCompares uint64
+	// blGoProps counts the property reads and writes of megamorphic sites
+	// baseline code had Go make (nativeBLProp), where the runtime counts.
+	blGoProps uint64
 	// blPhases is JITBaselineStats' Phases.
 	blPhases [4]time.Duration
 	// blQueue are the templates due their baseline code that wait for
@@ -1457,6 +1483,9 @@ type jitState struct {
 	// be inlined (its jitLowerInline lowering's error).
 	lowered     map[weak.Pointer[bytecode.Function]]*jitLowering
 	interpreted uint64
+	// inBaseline counts those of interpreted whose template had baseline
+	// code to go on in (JITStats' InBaseline).
+	inBaseline uint64
 	// slowResumes counts the looks at code judged slow that resumptions
 	// made, each for the next jitSSAProbe too (jitRegEnter).
 	slowResumes uint64
@@ -1519,6 +1548,22 @@ type jitState struct {
 	// callee's code is of (jitRegRootOf), known without a walk down its
 	// levels.
 	regRunAt int
+	// bridged counts the levels the handlers entered by their code's call
+	// entry (the bridge) that run natively, not taken by Go: each call of
+	// Go from native code takes them first (jitBridgeTakeAll), while it is
+	// not 0. The bridge counts it up and its return down, natively.
+	// regBridge is, by context, the stretch of a level Go took
+	// (jitBridgeTake) until its code leaves (nativeJITExit).
+	bridged   int
+	regBridge []jitStretch
+	// bridgeIns counts the bridge's entries; bridgeNoCtx its calls left
+	// to Go for want of a context free; noContext the runs Go did not
+	// enter for the same want (jitRegStretch), each a call the
+	// interpreter ran (JITBridgeCounts).
+	bridgeIns, bridgeNoCtx, noContext uint64
+	// bridgeCleaned is bridgeIns when the contexts were last cleaned of
+	// what the bridge's levels left in them (jitBridgeClean).
+	bridgeCleaned uint64
 	// regLazyLevels and regLazyFrames hold, as a stack, the levels of
 	// calls of Go from native callees' code that put them off
 	// (jitLazyLevels' reg) and the frames Go made of them once one was
@@ -2060,7 +2105,7 @@ func (s *jitState) reclaim(x *jitVictim, now uint64) {
 			s.dropLowering(x.key.Pointer, x.l)
 		}
 	case jitVictimBaseline:
-		if x.bl.jitBL != nil {
+		if x.bl.jitBL != nil && !s.blOnStack(x.bl) {
 			s.jitBLDrop(x.bl)
 		}
 	default:

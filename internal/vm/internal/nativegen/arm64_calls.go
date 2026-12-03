@@ -256,7 +256,7 @@ func (g *armGen) call() {
 	a.BCond(EQ, upLeaf)
 	a.CmpImm(r9, int64(regLeafArg), false)
 	thisLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		thisLeaf = upLeaf
 	}
 	a.BCond(LO, thisLeaf)
@@ -284,7 +284,7 @@ func (g *armGen) call() {
 	a.LoadS32(rD, r8, offRCLeafUp)
 	a.SubsImm(rD, rD, 1, true)
 	mathLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		mathLeaf = a.NewLabel()
 		g.after = append(g.after, func() { g.binaryLeaf(mathLeaf, notLeaf) })
 	}
@@ -418,6 +418,7 @@ func (g *armGen) call() {
 	// A callee whose calls go to the JIT, as amd64's: nativeJITCall called
 	// with no exit.
 	a.Bind(jitCall)
+	g.bridgeCall()
 	g.light(ncJITCallFn)
 }
 
@@ -433,11 +434,13 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	noThis, noTop, loop, loopEnd, skip, high := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// A callee whose calls go to the JIT (closureCode's jitEnters), as
 	// amd64's: nativeJITCall's, called with no exit.
-	a.Load(r8, rC, offECl)
-	a.Load(r8, r8, offClCode)
-	g.addMem(r8, rCtx, ncCCBase)
-	a.LoadU8(rD, r8, offCCJITEnters)
-	a.Cbnz(rD, jitCall, false)
+	if !g.bridging {
+		a.Load(r8, rC, offECl)
+		a.Load(r8, r8, offClCode)
+		g.addMem(r8, rCtx, ncCCBase)
+		a.LoadU8(rD, r8, offCCJITEnters)
+		a.Cbnz(rD, jitCall, false)
+	}
 	a.Store(rCtx, scr(sE), rC)
 	a.Store(rCtx, scr(sWin), rS)
 	a.Store(rCtx, scr(sKind), r9)
@@ -650,7 +653,7 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	g.storeImm(rCtx, ncFV, 0)
 	// Run it, counted (made).
 	g.incMem(rCtx, ncMade, 1)
-	g.dispatch()
+	g.enterDispatch()
 }
 
 // newW is new_w of the constructor its site's cache holds, as amd64's:
@@ -1070,13 +1073,13 @@ func (g *armGen) ret(undef bool) {
 		// The continuations of an interpreted caller, once, after every
 		// handler.
 		g.outOfLineNear(func() {
-			a.Bind(g.contB)
+			g.throwPrefix(g.contB)
 			g.cont(false, nil)
 		})
 		g.outOfLine(func() {
-			a.Bind(g.contA)
+			g.throwPrefix(g.contA)
 			g.cont(true, nil)
-			a.Bind(g.contSuper)
+			g.throwPrefix(g.contSuper)
 			g.cont(true, g.superPost)
 		})
 	}
@@ -1235,7 +1238,12 @@ func (g *armGen) record(mode int, win int32) {
 		cont = g.contSuper
 	}
 	a.Load(rS, rCtx, win)
-	a.Adr(r8, cont)
+	if g.owned {
+		// The caller's continuation in its baseline code.
+		a.Load(r8, rCtx, ncBLRet)
+	} else {
+		a.Adr(r8, cont)
+	}
 	a.Store(rS, recRet, r8)
 	a.Store(rS, recPC, rIP)
 	a.AddImm(rW, rS, recBase, true)
@@ -1728,7 +1736,7 @@ func (g *armGen) tailTo() {
 	a.Store(rCtx, ncCodeBase, rIP)
 	g.storeImm(rCtx, ncFV, 0)
 	g.storeImm(rCtx, ncTopOK, 0)
-	g.dispatch()
+	g.enterDispatch()
 }
 
 // pop is amd64's: Array.prototype.pop of a dense array's own last
@@ -1791,3 +1799,6 @@ func (g *armGen) pop(miss Label) {
 	a.Load(r8, rCtx, scr(sWin))
 	g.storeValue()
 }
+
+// leaves is amd64's (nativeGen's).
+func (g *armGen) leaves() bool { return g.v == plain || g.owned }

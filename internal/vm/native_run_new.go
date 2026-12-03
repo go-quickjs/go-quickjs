@@ -473,6 +473,13 @@ func nativeDst(ins bytecode.RInstr) int {
 // nativeBase is the handlers' block's address, where the code is entered.
 var nativeBase = nativeHandlersAddr()
 
+// nativeBridgeNo is the bridge's check of the contexts of runtimes that do
+// not run the JIT (nativeBridgeFor): every call Go's (native_<arch>.s).
+var nativeBridgeNo = nativeBridgeNoAddr()
+
+// nativeBridgeNoAddr is nativeBridgeNo's address.
+func nativeBridgeNoAddr() uintptr
+
 // newNativeTable is the dispatcher whose table is at addr.
 func newNativeTable(addr uintptr) *nativeTable {
 	d := &nativeTable{addr: addr}

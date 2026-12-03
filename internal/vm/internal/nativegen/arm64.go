@@ -95,6 +95,15 @@ type armGen struct {
 	// contB, contA and contSuper are amd64's: an interpreted caller's
 	// continuations, a frame record's first word.
 	contB, contA, contSuper Label
+	// owned and blCont are amd64's: the owned variant's handlers, and its
+	// blCont routine, whose way back is X15, the baseline code's link.
+	owned  bool
+	blCont Label
+	// adapter, bridging, bridgeCheckL and bridgeInL are amd64's: the
+	// bridge's.
+	adapter                 Label
+	bridging                bool
+	bridgeCheckL, bridgeInL Label
 	// after is appended after every handler, keeping their layout intact.
 	after []func()
 	// final is the block's last code, after every handler, the ones
@@ -152,7 +161,41 @@ func (g *armGen) dispatch() {
 }
 
 func (g *armGen) next() {
+	if g.owned {
+		// On after the call in the caller's baseline code.
+		g.a.Load(rJ, rCtx, ncBLNext)
+		g.a.Br(rJ)
+		return
+	}
 	g.a.AddImm(rIP, rIP, 8, true)
+	g.dispatch()
+}
+
+// throwPrefix is amd64's: the second address of the continuation cont,
+// bound right after it, throwAt bytes, a branch to the exit stub.
+func (g *armGen) throwPrefix(cont Label) {
+	a := g.a
+	a.Fixed(throwAt, cont, func() { a.B(g.exit) })
+}
+
+// enterDispatch is amd64's: the callee's entry word, where the owned
+// variant enters one that has baseline code.
+func (g *armGen) enterDispatch() {
+	if g.bridging {
+		g.bridgeEnter()
+		return
+	}
+	if !g.owned {
+		g.dispatch()
+		return
+	}
+	a := g.a
+	noCode := a.NewLabel()
+	a.Load(rJ, rCtx, ncCC)
+	a.Load(rJ, rJ, ccRel(off("closureCode.jitBLEntry")))
+	a.Cbz(rJ, noCode, true)
+	a.Br(rJ)
+	a.Bind(noCode)
 	g.dispatch()
 }
 
@@ -1665,4 +1708,47 @@ func (g *armGen) typeIndex(addr Reg) {
 	g.cmpMem(r9, rCtx, ncProxyT)
 	a.BCond(EQ, g.exit)
 	a.Bind(idx)
+}
+
+// afterTail is amd64's.
+func (g *armGen) afterTail() {
+	a := g.a
+	back, end, afterSlow := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(g.exitAfter)
+	a.CmpImm(rW, 0, true)
+	a.BCond(GE, back)
+	a.MovImm(rC, uint64(1)<<63)
+	a.Cmp(rW, rC, true)
+	a.BCond(EQ, end)
+	a.Adr(r8, afterSlow)
+	a.Store(rCtx, ncAfter, r8)
+	a.Mvn(rD, rW, true)
+	a.Load(r8, rCtx, ncCodeBase)
+	a.LoadIdx(rC, r8, rD, true)
+	a.Ubfx(r8, rC, 0, 8)
+	a.Load(r9, rCtx, ncSlowTable)
+	a.LoadIdx(rFn, r9, r8, true)
+	a.Load(rS, rCtx, ncTop)
+	a.Load(rW, rS, offStRegs)
+	a.Load(rJ, rCtx, ncCallH)
+	a.Br(rJ)
+	a.Bind(afterSlow)
+	a.CmpImm(rW, 0, true)
+	a.BCond(LT, end)
+	a.Bind(back)
+	a.Load(rD, rCtx, ncRT)
+	a.Load(rBud, rD, offRtBackEdges)
+	a.Load(rIP, rCtx, ncCodeBase)
+	a.AddLsl(rIP, rIP, rW, 3)
+	a.Load(rRegs, rCtx, ncRegs)
+	a.Load(rTab, rCtx, ncTable)
+	a.Load(rIC, rCtx, ncIC)
+	a.Load(rTag, rCtx, ncTagBase)
+	g.dispatch()
+	a.Bind(end)
+	g.storeImm(rCtx, ncEnded, 1)
+	a.Load(rD, rCtx, ncRT)
+	a.Load(rBud, rD, offRtBackEdges)
+	a.Store(rCtx, ncBudget, rBud)
+	a.Ret()
 }

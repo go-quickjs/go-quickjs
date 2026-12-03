@@ -5617,9 +5617,34 @@ it jumps to that instruction's code by the template's **pc map**
 (`closureCode.jitBLMap`: the code's address, then an offset for each
 instruction), so the frame goes on in baseline code at any pc. Where the
 template has no baseline code the stub goes back to the feedback table.
-Calls and returns run by the handlers: the call handler's dispatch of the
-callee, and the return's of the caller, find each frame's code the same
-way.
+
+**Calls.** call_w, call_method_w, their tail calls and new_w are made by
+the **owned variant**'s handlers (`native_owned_<arch>.s`, nativegen's
+`owned`, built with the JIT alone; vm's `native_owned.go`), which write
+the code's continuation as the callee's record's return and enter the
+callee at its template's entry word: docs/calls.md, "Calls baseline code
+makes", "The entry word" and "Code a record returns into". The code
+writes its block back before the call; a call left to Go goes on by the
+resume stub, as any exit; returns run by their handlers, through the
+table.
+
+**Throws.** Every continuation a frame record's return names has a
+second address 16 bytes before it, the continuation's handler search;
+Go enters it where the caller's handler table catches the throw its
+callee ended with, and drops a frame with no handler itself:
+docs/calls.md, "Throws". In baseline code each owned call's
+continuation has its own (`throwPrefix`).
+
+**The bridge: the interpreter's calls of optimized code.** A call
+handler's call of a callee whose calls go to the JIT enters its
+optimized code by the code's call entry, with no call of Go, where
+nothing of Go's per-call policy applies (`bridgeCheck`, `bridgeIn`, the
+adapter `bridgeAdapter` in the feedback block; vm's `jit_bridge.go`);
+where the code leaves for Go, Go takes the level over (`jitBridgeTake`)
+and drives it to its end. docs/calls.md, "The bridge" and "Judging code
+the bridge enters", is its design; `JITBridgeCounts` counts its entries
+and the calls it left to Go for want of a context, and `-jitreport`
+prints them.
 
 **Blocks and the register cache.** The compiler holds numbers in XMM4 to
 XMM15 within a block (`cache.go`): a slot read as a number is loaded
@@ -5648,6 +5673,21 @@ indexed table), prototype reads, primitives' methods, appends and hole
 fills, typed arrays' reads and stores, string equality, the learning of
 a lattice byte, ToInt32 of a number past 2^63. A routine's way back is
 R14.
+
+**Comparisons of objects.** A relational compare-and-branch whose
+operand lattice has met what is no number is a call of Go's comparison
+from the code (vm's `nativeBLCompare`, through callH with no exit, as the
+BigInt operators' generic paths call Go), and so is the miss of a compare
+of a register and an upvalue, which has no lattice, and of a loose
+equality: no exit and no handler run. An operand's conversion may run
+script -- its valueOf, which may assign a binding it captured, a frame
+slot the block holds -- so the block's slots are written back before the
+call and none is held after it; the code goes on at the branch's target's
+start or after it. A backward branch taken counts its back edge and spends
+the interrupt budget in the call. What Go does not finish there -- a throw,
+a back edge whose budget is spent -- it finishes at the instruction's exit
+(`toExit`), where `rsCompare` throws the error or takes the branch the call
+made (`regState.pend`) rather than compare again.
 
 **Feedback.** Baseline code records what the feedback dispatcher records,
 byte for byte (`TestBaselineFeedbackSame`): an instruction whose lattice
@@ -5693,7 +5733,12 @@ spends its budget (`closureCode.jitBLUsed`). The flush lets go of code
 unmarked between two of its looks (`blFlush`); `makeRoom` reclaims it,
 the least recently used first, none young, after refusals and before
 optimized code (`jitVictimBaseline`). Its frames go on in the
-interpreter, and the template is given code again once hot again.
+interpreter, and the template is given code again once hot again. Code a
+frame record's return address points into -- a call its code made whose
+callee has not returned -- is kept by both, and by the memory limit's
+settle, which is makeRoom's (`blOnStack`, a look at the number words of
+the stack in use), as a collector keeps the code a frame on the stack
+runs.
 
 **Tests.** `TestBaseline*`: each owned operation against the
 interpreter, idle and while the collector marks; the micro suite's every

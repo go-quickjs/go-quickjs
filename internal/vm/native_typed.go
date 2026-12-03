@@ -199,8 +199,13 @@ func (r *Runtime) nativeLoopTyped(st *regState, ctx *nativeCtx, f *frame, c *reg
 }
 
 // nativeCallMissTyped is nativeCallMiss at a site of typed code, which
-// enters a typed callee alone.
+// enters a typed callee alone, and a throw's handler search as
+// nativeCallMiss's.
 func nativeCallMissTyped(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+	if st.pend != nil && st.pendPC == pc {
+		st.kept.pc = pc + 1
+		return st.fail(st.takePend())
+	}
 	r, f, c := st.r, st.f, st.c
 	win := regWindow(r.stack, st.wb+int(w.A()))
 	calls := f.cl.regCalls

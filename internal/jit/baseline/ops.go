@@ -246,7 +246,19 @@ func (c *Compiler) op(pc int, w bytecode.RInstr) bool {
 		return c.arithInt32(pc, w, fAdd, true)
 	case bytecode.RCharCodeAt:
 		return c.charCodeAt(pc, w)
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW:
+		if i := c.owned(pc, w); i >= 0 {
+			c.ownedCall(pc, w, i)
+			return true
+		}
+		return false
 	case bytecode.RIterNext:
+		if pc > 0 && c.t.Code[pc-1].Op() == bytecode.RForInStart && c.t.Code[pc-1].A() == w.B() {
+			// A for-in's step, its cursor the for_in_start's before it:
+			// no array's, which the template takes, so its handler's at
+			// once, not a miss at every turn.
+			return false
+		}
 		return c.iterNext(pc, w)
 	case bytecode.RAddProp, bytecode.RAddPropI:
 		return c.addProp(pc, w, op == bytecode.RAddPropI)

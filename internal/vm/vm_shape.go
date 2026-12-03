@@ -1884,11 +1884,19 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 			// first such entry is made, and counts as no fill: a site
 			// meeting a fresh prototype each time keeps its first rather
 			// than making one for each. A cache of no site's (the
-			// realm's shared one, the JIT's) keeps none.
+			// realm's shared one, the JIT's) keeps none. Each miss after
+			// it, a fill refused, counts as one: a site whose misses no
+			// entry can hold moves on to giving up (maxCacheFills), as an
+			// inline cache's every miss that reaches the runtime moves its
+			// state on, where it had stayed with its first entry for good
+			// -- and its code, the baseline tier's, kept probing it and
+			// missing into the handler.
 			if c.shape != nil && c.shape != dictShape {
 				fills := c.fills
 				r.fillDictCache(c, o, key)
 				c.fills = fills
+			} else if c.shape == dictShape {
+				c.fills++
 			}
 			return
 		}

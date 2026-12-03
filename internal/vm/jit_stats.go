@@ -34,6 +34,8 @@ type JITStats struct {
 	Contexts, ContextsMost                                                         int
 	ContextsShrunk                                                                 uint64
 	Parkings, Parked, Unparked                                                     uint64
-	// Baseline is how many templates the baseline tier gave code.
-	Baseline uint64
+	// Baseline is how many templates the baseline tier gave code, and
+	// InBaseline how many of Interpreted's invocations had baseline code
+	// to go on in, which the native dispatcher's table finds (jitBLTable).
+	Baseline, InBaseline uint64
 }

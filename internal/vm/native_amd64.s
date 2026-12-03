@@ -8,13 +8,28 @@
 // from Go refreshes the barrier flag in the tag threshold's low byte,
 // which the handlers reload into R10. R14 keeps Go's goroutine pointer.
 
+// nativeEnter enters the code at code, or, where the context's enterAt
+// is set, at that address, cleared, the pinned registers loaded as the
+// entry at the block's start loads them.
 TEXT ·nativeEnter(SB), NOSPLIT|NOFRAME, $0-16
 	MOVQ code+0(FP), AX
 	MOVQ ctx+8(FP), DI
 	MOVQ nativeCtx_wb(DI), R10
 	MOVBLZX (R10), R10
 	MOVB R10, nativeCtx_tagBase(DI)
+	MOVQ nativeCtx_enterAt(DI), CX
+	TESTQ CX, CX
+	JNE at
 	JMP AX
+at:
+	MOVQ $0, nativeCtx_enterAt(DI)
+	MOVQ nativeCtx_ip(DI), BX
+	MOVQ nativeCtx_regs(DI), R12
+	MOVQ nativeCtx_table(DI), R13
+	MOVQ nativeCtx_ic(DI), R15
+	MOVQ nativeCtx_budget(DI), R11
+	MOVQ nativeCtx_tagBase(DI), R10
+	JMP CX
 
 TEXT ·nativeStoreRef(SB), NOSPLIT|NOFRAME, $0-0
 	ADJSP $40
@@ -71,5 +86,16 @@ TEXT ·nativeCallH(SB), NOSPLIT|NOFRAME, $0-0
 
 TEXT ·nativeCallHAddr(SB), NOSPLIT, $0-8
 	LEAQ ·nativeCallH(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
+// nativeBridgeNo is the bridge's check where there is no bridge (vm's
+// nativeBridgeFor): back at R8, the call Go's (DX 0).
+TEXT ·nativeBridgeNoCode(SB), NOSPLIT|NOFRAME, $0-0
+	XORL DX, DX
+	JMP R8
+
+TEXT ·nativeBridgeNoAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeBridgeNoCode(SB), AX
 	MOVQ AX, ret+0(FP)
 	RET

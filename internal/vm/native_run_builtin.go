@@ -80,7 +80,15 @@ func nativeIterRes(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 // leaves to Go anyway is its Go handler's then (rhCallW, rhCallWT for the
 // calls in tail position whose handlers are call_w's). Anything else is
 // the Go handler's.
+//
+// It is also a continuation's handler search, which a throw Go has the
+// call meet goes to (nativeThrow): the error pending on the state at the
+// call thrown, as the call itself would throw it.
 func nativeCallMiss(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+	if st.pend != nil && st.pendPC == pc {
+		st.kept.pc = pc + 1
+		return st.fail(st.takePend())
+	}
 	r, f, c := st.r, st.f, st.c
 	win := regWindow(r.stack, st.wb+int(w.A()))
 	calls := f.cl.regCalls
@@ -147,6 +155,11 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 	}
 	st.kept.pc = pc + 1
 	f.pc = uint32(pc) + 1
+	if jitBuilt {
+		// The link the handlers' bridge enters its code by from now on,
+		// where it may.
+		r.jitBridgeLink(e.cl, e.rc)
+	}
 	base := wb + int(w.A())
 	win := regWindow(r.stack, base)
 	if e.kind == regCallThis {

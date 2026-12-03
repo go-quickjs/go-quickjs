@@ -83,6 +83,9 @@ type jitReportState struct {
 	nested, levels     uint64
 	levelsMade, putOff uint64
 	ended              map[string]uint64
+	// bridge is the runtime's bridge counts at the last report
+	// (JITBridgeCounts).
+	bridge [3]uint64
 }
 
 // codeDump is -jitcode's file, open until the process exits.
@@ -438,17 +441,26 @@ func (r runtimeOf) Report(name string) {
 		jitReport = jitReportState{rt: weak.Make(v)}
 	}
 	was := jitReport.stats
-	fmt.Printf("  jit: %d compiled, %d compiled again, %d entries, %d guard failures, %d exits to Go, %d finished in the interpreter\n",
+	fmt.Printf("  jit: %d compiled, %d compiled again, %d entries, %d guard failures, %d exits to Go, %d finished in the interpreter",
 		st.Compiled-was.Compiled, st.Reoptimized-was.Reoptimized, st.Entries-was.Entries, st.Guards-was.Guards, st.Hosts-was.Hosts, st.Interpreted-was.Interpreted)
+	if st.Baseline != 0 {
+		// Those whose template had baseline code, which they went on in.
+		fmt.Printf(", %d of them in baseline code", st.InBaseline-was.InBaseline)
+	}
+	fmt.Println()
 	fmt.Printf("  jit: %d callees inlined, %d instructions of them\n", st.Inlined-was.Inlined, st.InlinedCode-was.InlinedCode)
 	flushed := v.JITCacheCounts()
 	fmt.Printf("  jit: %d dropped to make room, %d compiles refused it; %d flushed unused; holds %.1f of %.1f MiB\n",
 		st.Evicted-was.Evicted, st.Refused-was.Refused, flushed-jitReport.flushed,
 		float64(st.Held)/(1<<20), float64(st.Budget)/(1<<20))
 	fmt.Printf("  jit: %d contexts, %d at most, given back %d times\n", st.Contexts, st.ContextsMost, st.ContextsShrunk-was.ContextsShrunk)
+	ins, noCtx, goNoCtx := v.JITBridgeCounts()
+	fmt.Printf("  jit: %d calls entered code by the bridge, %d left to Go for no context free, %d runs Go did not enter for none\n",
+		ins-jitReport.bridge[0], noCtx-jitReport.bridge[1], goNoCtx-jitReport.bridge[2])
 	fmt.Printf("  jit: parked %d times as the runtime returned to its host, %d functions' code, %d put back as it was\n",
 		st.Parkings-was.Parkings, st.Parked-was.Parked, st.Unparked-was.Unparked)
 	jitReport.stats, jitReport.flushed = st, flushed
+	jitReport.bridge = [3]uint64{ins, noCtx, goNoCtx}
 	reportBaseline(v)
 	// Register code's host exits by the register instruction Go ran
 	// whole, the most first.

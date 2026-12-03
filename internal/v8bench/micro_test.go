@@ -564,6 +564,7 @@ func TestStaleSiteMicrobenchmarks(t *testing.T) {
 		{"stale_site_strings", "ab72016"},
 		{"stale_site_objects", "10"},
 		{"stale_site_bigints", "5070602400912917605986812821504"},
+		{"relational_objects", "268"},
 	} {
 		v, err := rt.Eval(tc.name + "(32) + ':' + global_res")
 		if want := "32:" + tc.res; err != nil || v.String() != want {

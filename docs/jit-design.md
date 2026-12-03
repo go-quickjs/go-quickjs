@@ -2489,8 +2489,9 @@ and 2.
   fast path of the kinds the feedback says, a miss into the handler for
   the rest -- compile at 0.3 to 0.45 us an instruction in 83 to 124 bytes.
   A compiler for each architecture, amd64's and arm64's, from one list
-  of templates. Calls and returns run by the handlers, the resume stub
-  finding each frame's code.
+  of templates. Calls and returns are the code's own, by the owned
+  handlers and the entry word (docs/calls.md, "Calls baseline code
+  makes").
   - *The gate, split by the owner:* (i) the baseline beats the
     interpreter on every target's first run and its ten runs -- with
     background compiles, Typescript 7,172 to 6,309 ms over ten runs,
@@ -2552,7 +2553,39 @@ frame record.
 - **Takes up:** performance-plan.md's "A construction Go makes from native
   code" and the fixed registers for `abi.GoStub`'s operands, under "Calls
   of Go".
-- **Status:** not started. Its first step, separable on today's
+- **Status:** started, from the baseline tier's frame record and owned
+  calls (stage 5). Landed: the optimizing tier's driver made resumable,
+  a stretch at a time (`jitDriveStep`), for one native run of every tier;
+  exceptional completion: every continuation a frame record names has
+  its second address 16 bytes before it, a jump to its handler search,
+  where Go has a throw its callee ended with meet the caller
+  (docs/calls.md, "Throws") -- the handlers' and the baseline's
+  continuations now, the optimizing tier's with its native calls of
+  interpreted and baseline callees. What it measured, against the base on a Ryzen
+  5 3600 at two placements: the call, try and callback micro rows level,
+  in the interpreter and with baseline code; a throw caught one frame up
+  +7% (220 to 236 ns) and four frames up +6% (424 to 449), the price of
+  the handler search run from the continuation rather than by Go, whose
+  frames with no handler Go still drops itself. Then the bridge: the
+  interpreter's handlers enter a callee's optimized code by its call
+  entry with no call of Go, each of Go's per-call policies a flag its
+  event sets, the slow judgment Go's first and then a sample of one
+  call in 129 (docs/calls.md, "The bridge" and "Judging code the bridge enters"). Measured on a
+  Ryzen 5 3600 at two placements: the call and callback rows with the
+  JIT geomean 0.991 (array_forEach_this +10.1%, its JIT work the same),
+  the interpreter's 1.004; Typescript -4.6% first run and -1.5% over
+  ten, Box2D and PdfJS level, RayTrace and FirstRender +0.5 to +6.2%
+  over ten -- short of the stage's projected gain, which needs the
+  baseline tier's calls of optimized code and the optimizing tier's
+  frames on the value stack too.
+  - *Planned:* the optimizing tier's levels on the value stack beside
+    the records, rather than in the array of contexts, which removes the
+    context limit and the bridge's fallback for want of a context (4
+    calls over every suite); the bridge's re-judgment counted natively --
+    a stretch's work measured at its return -- rather than by a sample of
+    its calls; baseline code's calls of optimized code by the entry
+    word.
+  A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;
   constructions with the native generic construction), Go called only

@@ -515,6 +515,10 @@ func (c *Compiler) cmpUpval(pc int, w bytecode.RInstr, cond bcond) bool {
 	a := &c.a
 	c.room(1)
 	miss := c.miss(pc, w)
+	if c.goCompareOK(w) {
+		// What is no number Go's comparison's (compare.go).
+		miss = c.goCompareMiss(pc, w)
+	}
 	xa := c.num(w.A(), miss)
 	c.upvalAddr(uint32(w.B()), miss)
 	a.Load(x5, x3, 0)
@@ -977,7 +981,15 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 // SB, the jump taken on cond.
 func (c *Compiler) cmp(pc int, w bytecode.RInstr, imm, swap bool, cond bcond) bool {
 	if c.notNumbers(pc) {
-		return false
+		// A site that has met what is no number: Go's comparison, called
+		// (compare.go).
+		if !c.goCompareOK(w) {
+			return false
+		}
+		c.endBlock()
+		c.goCompare(pc, w, false)
+		c.stats.Owned++
+		return true
 	}
 	bits := c.l.LatticeInt32 | c.l.LatticeNumber
 	if imm {

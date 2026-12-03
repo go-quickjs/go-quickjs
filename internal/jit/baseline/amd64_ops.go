@@ -414,6 +414,10 @@ func (c *Compiler) cmpUpval(pc int, w bytecode.RInstr, cond bcond) bool {
 	a := &c.a
 	c.room(1)
 	miss := c.miss(pc, w)
+	if c.goCompareOK(w) {
+		// What is no number Go's comparison's (compare.go).
+		miss = c.goCompareMiss(pc, w)
+	}
 	xa := c.num(w.A(), miss)
 	c.upvalAddr(uint32(w.B()), miss)
 	a.Load(R9, RSI, 0)
@@ -877,7 +881,15 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 // immediate SB, the jump taken on cond.
 func (c *Compiler) cmp(pc int, w bytecode.RInstr, imm, swap bool, cond bcond) bool {
 	if c.notNumbers(pc) {
-		return false
+		// A site that has met what is no number: Go's comparison, called
+		// (compare.go).
+		if !c.goCompareOK(w) {
+			return false
+		}
+		c.endBlock()
+		c.goCompare(pc, w, false)
+		c.stats.Owned++
+		return true
 	}
 	bits := c.l.LatticeInt32 | c.l.LatticeNumber
 	if imm {
@@ -1197,11 +1209,15 @@ func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
 		// A number has no own data property.
 		return false
 	}
+	var goMiss Label = -1
+	if c.megaProp(pc, w, C) {
+		goMiss = c.goPropMiss(pc, w)
+	}
 	c.room(1)
 	miss := c.miss(pc, w)
 	c.object(B, miss)
 	c.icEntry(C)
-	c.readSlot(miss, C)
+	c.readSlot(miss, goMiss, C)
 	a.Load(R9, R8, 0)
 	c.cache.drop(A)
 	c.storeValue(A, 8, R8)
@@ -1297,6 +1313,10 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	if C >= c.t.ICSites || c.cache.find(w.A()) >= 0 {
 		return false
 	}
+	var goMiss Label = -1
+	if c.megaProp(pc, w, C) {
+		goMiss = c.goPropMiss(pc, w)
+	}
 	miss := c.miss(pc, w)
 	A := w.A()
 	c.object(A, miss)
@@ -1344,7 +1364,11 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		a.Bind(megaW)
 		a.MovImm(RDX, uint64(key))
 		a.LeaLabel(R14, store)
-		a.LeaLabel(RAX, miss)
+		if goMiss >= 0 {
+			a.LeaLabel(RAX, goMiss)
+		} else {
+			a.LeaLabel(RAX, miss)
+		}
 		a.Jmp(c.megaWriteRoutine())
 	})
 	c.valueOf(w.B())
@@ -1556,6 +1580,11 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 	a := &c.a
 	c.room(2)
 	miss := c.miss(pc, w)
+	if loose && c.goCompareOK(w) {
+		// A loose equality of what the code does not compare: Go's
+		// (compare.go).
+		miss = c.goCompareMiss(pc, w)
+	}
 	A, B := w.A(), w.B()
 	yes, no := a.NewLabel(), a.NewLabel()
 	ia, ib := c.cache.find(A), -1
@@ -2439,8 +2468,10 @@ func (c *Compiler) zeroWords() Label {
 // RCX, finds for the object at RSI: the object's own, or a prototype's
 // its entry names and still holds, as the handlers' readSlot finds it
 // but for a polymorphic site's other entries, which miss. A getter's, or
-// a chain whose validity cell has gone, misses.
-func (c *Compiler) readSlot(miss Label, C int) {
+// a chain whose validity cell has gone, misses; at a megamorphic site,
+// whose misses are Go's where goMiss is not -1 (prop.go), the shared
+// cache's miss goes to goMiss.
+func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	a := &c.a
 	l := c.l
 	kind := ICOwn
@@ -2531,7 +2562,11 @@ func (c *Compiler) readSlot(miss Label, C int) {
 		a.Bind(other)
 		a.MovImm(RDX, uint64(key))
 		a.LeaLabel(R14, slot)
-		a.LeaLabel(RAX, miss)
+		if goMiss >= 0 {
+			a.LeaLabel(RAX, goMiss)
+		} else {
+			a.LeaLabel(RAX, miss)
+		}
 		a.Jmp(megaR)
 	})
 }
@@ -3166,7 +3201,7 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 		a.Jmp(recv)
 	})
 	c.icEntry(C)
-	c.readSlot(miss, C)
+	c.readSlot(miss, -1, C)
 	a.Load(R9, R8, 0)
 	c.cache.drop(A)
 	c.cache.drop(A + 1)

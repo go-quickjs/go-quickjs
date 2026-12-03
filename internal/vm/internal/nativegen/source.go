@@ -59,6 +59,10 @@ func (ar *arch) source(v *variant, p, b *block) []byte {
 		writeTable(&s, v, "regNativeBaselineTable", baselineTable(t, resume, interp))
 		s.WriteString("\n// nativeBaselineTableAddr is the baseline table's address.\n")
 		s.WriteString(ar.tableAddr("nativeBaselineTableAddr", "regNativeBaselineTable"))
+		s.WriteString("\n// regNativeBridgeTable is the bridge's routines (vm's jit_bridge.go):\n// its check and its entry of the code.\n")
+		writeTable(&s, v, "regNativeBridgeTable", []Slot{{Own: true, Off: b.bridgeCheck}, {Own: true, Off: b.bridgeIn}})
+		s.WriteString("\n// nativeBridgeTableAddr is the bridge's table's address.\n")
+		s.WriteString(ar.tableAddr("nativeBridgeTableAddr", "regNativeBridgeTable"))
 	}
 	return []byte(s.String())
 }

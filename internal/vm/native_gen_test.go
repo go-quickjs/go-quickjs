@@ -61,7 +61,8 @@ func nativeBuild(t *testing.T, tags ...string) *nativegen.Output {
 
 // nativeTestTables are the dispatchers' tables this binary has, by the
 // generator's names: plain's, the typed dispatcher's, and the feedback
-// dispatcher's in a build with the JIT (native_feedback_test.go).
+// dispatcher's and the owned variant's in a build with the JIT
+// (native_feedback_test.go).
 var nativeTestTables = map[string]uintptr{"plain": nativePlain.addr, "typed": nativeTyped.addr}
 
 // TestRegNativeGenerated checks that every generated file -- the

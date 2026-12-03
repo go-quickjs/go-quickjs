@@ -1083,7 +1083,7 @@ func (r *Runtime) jitRegSpentLen(n int, e *jitRegEntry) int64 {
 		calls += l.in
 	}
 	st := &life.ssaStats
-	return int64(calls)*int64(max(n, 1)) + int64(st.work+st.calleeWork) + life.osrWork
+	return int64(calls)*int64(max(n, 1)) + int64(st.work+st.calleeWork+life.bridgeWork) + life.osrWork
 }
 
 // jitRegAge is the work e, cl's function's code c, has done since it was

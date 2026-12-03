@@ -295,7 +295,7 @@ func (g *nativeGen) call() {
 	a.Jcc(CondE, upLeaf)
 	a.OpImm(Cmp, R9, regLeafArg, false)
 	thisLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		thisLeaf = upLeaf
 	}
 	a.Jcc(CondB, thisLeaf)
@@ -328,7 +328,7 @@ func (g *nativeGen) call() {
 	a.LoadS32(RDX, R8, offRCLeafUp)
 	a.OpImm(Sub, RDX, 1, true)
 	mathLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		mathLeaf = a.NewLabel()
 		g.after = append(g.after, func() { g.binaryLeaf(mathLeaf, notLeaf) })
 	}
@@ -500,6 +500,9 @@ func (g *nativeGen) call() {
 		g.reflect(light)
 		rest := func() {
 			a.Bind(jitCall)
+			if g.s == nil {
+				g.bridgeCall()
+			}
 			g.light(ncJITCallFn)
 			a.Bind(through)
 			g.through()
@@ -599,13 +602,16 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	noThis, noTop, loop, loopEnd, skip, high := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// A callee whose calls go to the JIT (closureCode's jitEnters): one
 	// with native code, or whose runs spent what was left of its budget,
-	// entered by nativeJITCall, called with no exit (light).
-	a.Load(R8, RCX, offECl)
-	a.Load(R8, R8, offClCode)
-	a.AddMem(R8, RDI, ncCCBase)
-	a.LoadU8(RDX, R8, offCCJITEnters)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondNE, jitCall)
+	// entered by nativeJITCall, called with no exit (light) -- or by the
+	// bridge (bridgeTry), whose copy of this goes on past it.
+	if !g.bridging {
+		a.Load(R8, RCX, offECl)
+		a.Load(R8, R8, offClCode)
+		a.AddMem(R8, RDI, ncCCBase)
+		a.LoadU8(RDX, R8, offCCJITEnters)
+		a.Op(Test, RDX, RDX, false)
+		a.Jcc(CondNE, jitCall)
+	}
 	a.Store(RDI, scr(sE), RCX)
 	a.Store(RDI, scr(sWin), RSI)
 	a.Store(RDI, scr(sKind), R9)
@@ -864,7 +870,7 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	a.StoreImm(RDI, ncFV, 0)
 	// Run it, counted (made).
 	a.IncMem(RDI, ncMade)
-	g.dispatch()
+	g.enterDispatch()
 }
 
 // newW is new_w of the constructor its site's cache holds
@@ -1130,8 +1136,9 @@ func (g *nativeGen) applyW() {
 	g.enter(enterApply, g.exit)
 	if g.s == nil {
 		// The continuation of an interpreted caller that takes the value
-		// in its register A, apply's, in its handler.
-		a.Bind(g.contA)
+		// in its register A, apply's, in its handler, its second address
+		// before it.
+		g.throwPrefix(g.contA)
 		g.cont(true, nil)
 	}
 }
@@ -1366,8 +1373,9 @@ func (g *nativeGen) ret(undef bool) {
 	g.retPop()
 	if !undef && g.s == nil {
 		// The continuation of an interpreted caller that takes the value
-		// in its register B, in ret's handler, every return's.
-		a.Bind(g.contB)
+		// in its register B, in ret's handler, every return's; its second
+		// address before it.
+		g.throwPrefix(g.contB)
 		g.cont(false, nil)
 	}
 	// The base frame's return: its value in the scratch, retDone set, and
@@ -1396,7 +1404,7 @@ func (g *nativeGen) ret(undef bool) {
 			// The other continuations of an interpreted caller, once.
 			g.outOfLine(func() {
 				a.Align(16)
-				a.Bind(g.contSuper)
+				g.throwPrefix(g.contSuper)
 				g.cont(true, g.superPost)
 			})
 		}
@@ -1503,7 +1511,12 @@ func (g *nativeGen) record(mode int, win int32) {
 		cont = g.contSuper
 	}
 	a.Load(RSI, RDI, win)
-	a.LeaLabel(R8, cont)
+	if g.owned {
+		// The caller's continuation in its baseline code.
+		a.Load(R8, RDI, ncBLRet)
+	} else {
+		a.LeaLabel(R8, cont)
+	}
 	a.Store(RSI, recRet, R8)
 	a.Store(RSI, recPC, RBX)
 	a.Lea(RAX, RSI, recBase)
@@ -2067,7 +2080,7 @@ func (g *nativeGen) tailTo() {
 	a.Store(RDI, ncCodeBase, RBX)
 	a.StoreImm(RDI, ncFV, 0)
 	a.StoreImm(RDI, ncTopOK, 0)
-	g.dispatch()
+	g.enterDispatch()
 }
 
 // pop handles a cached zero-argument method call of Array.prototype.pop
@@ -2136,3 +2149,9 @@ func (g *nativeGen) pop(miss Label) {
 	a.Load(R8, RDI, scr(sWin))
 	g.storeValue()
 }
+
+// leaves reports whether the call handlers answer every kind of leaf
+// themselves -- a constant's, a binary operation's (binaryLeaf) -- as
+// plain's and the owned variant's do; the typed variant's enter those
+// callees with a frame.
+func (g *nativeGen) leaves() bool { return g.v == plain || g.owned }

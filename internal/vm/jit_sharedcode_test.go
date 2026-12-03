@@ -4,6 +4,7 @@ package vm
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -102,39 +103,53 @@ func TestJITClosuresShareCode(t *testing.T) {
 	}
 }
 
-// Code judged not to pay at Go's entries (entrySlow), on empty loops, is
+// Code judged not to pay at its entries (entrySlow), on empty loops, is
 // taken back by on-stack replacement in a long invocation that left it
 // once -- here at a call of a function its call had not met, which leaves
 // for Go to learn it, its code compiled again for it -- as at any long
 // loop: kept out of the invocation the interpreter goes on with, AWFY
 // DeltaBlue's forEach had run the rest of each of
 // its long loops in the interpreter, a million calls of its callbacks a
-// run.
+// run. Judged so whether the interpreter's handlers call it, which enter
+// the code by the bridge and leave a sample of its calls to Go
+// (jitBridgeSample), or Go does, as Function.prototype.call's call.
 func TestJITSlowLoopGoesBackNative(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	// each entered from Go by a caller the JIT refuses, a with's, on empty
-	// arrays, which judges it slow; and called natively by one compiled, on
+	for _, call := range []string{"each(none, inc)", "each.call(undefined, none, inc)"} {
+		t.Run(strings.Fields(strings.ReplaceAll(call, "(", " "))[0], func(t *testing.T) {
+			testJITSlowLoopGoesBackNative(t, call)
+		})
+	}
+}
+
+func testJITSlowLoopGoesBackNative(t *testing.T, call string) {
+	// each entered by a caller the JIT refuses, a with's, on empty arrays,
+	// which judges it slow; and called natively by one compiled, on
 	// arrays of one, its call learning inc: a long invocation's call of dbl
 	// leaves, for Go to learn it, and Go finishes the level
 	// (jitRegUnwind), the interpreter going on with the rest. An empty
 	// array's call returns at once, at its first instructions: a stretch's
 	// work is the instructions to where it returned (jitRegStretchWork),
 	// and a return past the loop counts the loop's too.
-	setup := `
+	setup := strings.Replace(`
 		function each(a, fn) { if (a.length === 0) return 0; let s = 0; for (let i = 0; i < a.length; i++) s = (s + fn(a[i])) | 0; return s }
 		function inc(x) { return x + 1 }
 		function dbl(x) { return x * 2 }
 		var none = [], one = [1], big = []
 		for (var i = 0; i < 50000; i++) big.push(i & 255)
-		function short(n) { with ({}) { let s = 0; for (let j = 0; j < n; j++) s += each(none, inc); return s } }
+		function short(n) { with ({}) { let s = 0; for (let j = 0; j < n; j++) s += CALL; return s } }
 		function calls(a, fn, n) { let s = 0; for (let j = 0; j < n; j++) s += each(a, fn); return s }
 		function long(fn) { return calls(big, fn, 1) }
-	`
+	`, "CALL", call, 1)
+	// The handlers' calls are Go's until its first judgment
+	// (jitBridgeLink), which its first calls, on arrays of one too, pass;
+	// then the bridge's: calls enough for its samples (jitBridgeSample) to
+	// judge it again (jitSSAProbe of them), 8,256 calls a judgment.
 	rounds := []string{}
 	for range 6 {
-		rounds = append(rounds, `short(2000)`, `calls(one, inc, 500)`)
+		rounds = append(rounds, `short(20000)`, `calls(one, inc, 500)`)
 	}
 	r := jitAgreesForTest(t, setup, rounds...)
 	each := jitNativeForTest(t, r, "each")

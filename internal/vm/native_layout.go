@@ -27,9 +27,13 @@ import (
 // layout gives.
 var slotEmptyPos int32 = slotEmpty
 
+// nativeLayoutJIT are the JIT's types the generator reads, in a build with
+// it (native_layout_jit.go): the bridge's (jit_bridge.go).
+var nativeLayoutJIT []reflect.Type
+
 func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64) {
 	offsets, sizes = map[string]uintptr{}, map[string]uintptr{}
-	for _, t := range []reflect.Type{
+	for _, t := range append([]reflect.Type{
 		reflect.TypeFor[nativeCtx](),
 		reflect.TypeFor[nativeTypedCtx](),
 		reflect.TypeFor[Runtime](),
@@ -75,7 +79,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[slotTable](),
 		reflect.TypeFor[slotEntry](),
 		reflect.TypeFor[recentKey](),
-	} {
+	}, nativeLayoutJIT...) {
 		sizes[t.Name()] = t.Size()
 		depth := map[string]int{}
 		for _, f := range reflect.VisibleFields(t) {
@@ -182,6 +186,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 
 		"frameBlockSize":  frameBlockSize,
 		"tailCallDepth":   uint64(tailCallDepth),
+		"jitBridgeSample": jitBridgeSample,
 		"linearScanLimit": uint64(linearScanLimit),
 		"maxCacheFills":   uint64(maxCacheFills),
 		"fwdApply":        uint64(fwdApply),

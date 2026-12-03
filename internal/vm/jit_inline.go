@@ -562,6 +562,9 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		}
 	}
 	s.interpreted++
+	if cc := f.cl.closureCode; cc != nil && cc.jitBLMap != 0 {
+		s.inBaseline++
+	}
 	if s.reporting {
 		s.regEndWhy = "inlined callee left"
 		s.noteRegEnded(c, pc)

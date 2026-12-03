@@ -16,8 +16,9 @@ import (
 // x1, finds for the object at x3: the object's own, or a prototype's its
 // entry names and still holds, as the handlers' readSlot finds it but for
 // a polymorphic site's other entries, which miss. A getter's, or a chain
-// whose validity cell has gone, misses.
-func (c *Compiler) readSlot(miss Label, C int) {
+// whose validity cell has gone, misses; the shared cache's miss goes to
+// goMiss where it is not -1, as amd64's.
+func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	a := &c.a
 	l := c.l
 	kind := ICOwn
@@ -99,7 +100,11 @@ func (c *Compiler) readSlot(miss Label, C int) {
 		a.Bind(other)
 		a.MovImm(x2, uint64(key))
 		c.link(slot)
-		a.AdrJump(x0, miss)
+		if goMiss >= 0 {
+			a.AdrJump(x0, goMiss)
+		} else {
+			a.AdrJump(x0, miss)
+		}
 		a.B(megaR)
 	})
 }
@@ -563,7 +568,7 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 		a.B(recv)
 	})
 	c.icEntry(C)
-	c.readSlot(miss, C)
+	c.readSlot(miss, -1, C)
 	a.Load(x5, x4, 0)
 	c.cache.drop(A)
 	c.cache.drop(A + 1)

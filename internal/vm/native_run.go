@@ -104,6 +104,9 @@ type nativeCounters struct {
 	enters int64
 	// calls counts the calls the code made itself.
 	calls int64
+	// throws counts the throws Go had meet a caller at its continuation's
+	// second address (nativeThrow).
+	throws int64
 }
 
 // nativeExitTable is the Go functions the exit stub calls for an
@@ -217,11 +220,27 @@ func (r *Runtime) nativeDrive(st *regState, ctx *nativeCtx, entered bool) (Value
 			if n := r.nativeCounts; n != nil {
 				atomic.AddInt64(&n.enters, 1)
 			}
-			nativeEnter(nativeBase, unsafe.Pointer(ctx))
-			r.backEdges = int(ctx.budget)
+			nativeEnter(nativeEntryOf(ctx), unsafe.Pointer(ctx))
+			if ctx.retDone != 3 {
+				r.backEdges = int(ctx.budget)
+			}
 		}
 		entered = false
 		if d := ctx.retDone; d != 0 {
+			if d == 3 {
+				// The code of a level the bridge entered left for Go,
+				// which goes on with it (nativeJITExit), the budget the
+				// code counted in the runtime's.
+				ctx.retDone = 0
+				if v, done := r.nativeJITExit(st, ctx); done {
+					if st.err == errRegRestart && r.nativeRestart(st, ctx) {
+						restarted = true
+						continue
+					}
+					return r.nativeFinish(st, ctx, v, restarted)
+				}
+				continue
+			}
 			// The base frame returned, or yielded (2): its value in the
 			// scratch.
 			ctx.retDone = 0
@@ -324,8 +343,10 @@ func (r *Runtime) nativeCallbackRun(cb *regCallback, f *frame, regs *[1 << 16]Va
 	if n := r.nativeCounts; n != nil {
 		atomic.AddInt64(&n.enters, 1)
 	}
-	nativeEnter(nativeBase, unsafe.Pointer(ctx))
-	r.backEdges = int(ctx.budget)
+	nativeEnter(nativeEntryOf(ctx), unsafe.Pointer(ctx))
+	if ctx.retDone != 3 {
+		r.backEdges = int(ctx.budget)
+	}
 	if ctx.retDone == 1 && ctx.used == 0 {
 		// The frame returned with no exit: its value in the scratch.
 		ctx.retDone = 0
@@ -453,6 +474,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	// for the context's life, as the runtime's are.
 	ctx.cntExits = uintptr(unsafe.Pointer(r.nativeCounts))
 	ctx.disp = r.nativeDispatch()
+	ctx.bridge, ctx.bridgeIn = nativeBridgeFor(ctx.disp)
 	ctx.table = ctx.disp.addr
 	ctx.objBits = objectBits
 	ctx.tagBase = tagBase
@@ -641,13 +663,27 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 		// typed code (nativeRunTyped).
 		pc = (*[256]regHandler)(nativePtr(&ctx.slowTable))[w.Op()](s.regs, w, pc, s)
 	}
-	for pc < 0 {
-		// The frame is done: what ret returns the instruction it ended at
-		// says, as runReg reads it.
-		v := Undefined
-		if s.err == nil && w.Op() == bytecode.RRet {
-			v = s.regs[w.A()]
-		}
+	if pc >= 0 {
+		ctx.ip = uintptr(s.c.code) + uintptr(pc)*8
+		return Undefined, false
+	}
+	// The frame is done: what ret returns the instruction it ended at
+	// says, as runReg reads it.
+	v := Undefined
+	if s.err == nil && w.Op() == bytecode.RRet {
+		v = s.regs[w.A()]
+	}
+	return r.nativeEndFrame(s, ctx, v)
+}
+
+// nativeEndFrame is nativeEnd's end of the top frame s, done with v, or
+// with s.err: its caller goes on, or meets the throw, and each frame that
+// ends with it in turn. It reports whether the base frame has returned or
+// thrown, with what it returns (its error in its state).
+func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, bool) {
+	var pc int
+	var w bytecode.RInstr
+	for {
 		d := ctx.depth
 		if d == 0 {
 			return v, true
@@ -663,6 +699,13 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 		// runReg, or meets the throw.
 		if s.f.regKind == regFrameGenStep {
 			s, pc, w = r.nativeGenEnd(s, ctx, v)
+			if pc >= 0 {
+				break
+			}
+			v = Undefined
+			if s.err == nil && w.Op() == bytecode.RRet {
+				v = s.regs[w.A()]
+			}
 			continue
 		}
 		nf, rc := s.f, s.c
@@ -701,6 +744,9 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 			// as regEnterW gives them back.
 			r.argStack = r.argStack[:len(r.argStack)-len(a)]
 		}
+		// The record's continuation, whose second address a throw goes
+		// to, read before the record is the caller's stack again.
+		ret := uintptr(math.Float64bits(r.stack[s.wb-bytecode.RFrameRecRegs].num))
 		retPC, saved := r.nativePop(ctx, s.wb)
 		caller := r.nativeTop(ctx.st, ctx)
 		dst := caller.wb + nativeDst(regAt(caller.c.code, retPC))
@@ -733,12 +779,18 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 			// regCallMiss's end of regEnterW's frame.
 			if err = r.regMissEnd(err, dst); err == nil {
 				pc = retPC + 1
+			} else if regCatches(caller.c, retPC, err) {
+				s.err = nil
+				return r.nativeThrow(caller, ctx, ret, retPC, err), false
 			} else {
 				caller.kept.pc = retPC + 1
 				pc = caller.fail(err)
 			}
 		} else if err = r.regCallWEnd(nf, regFrameCall, err, saved, dst); err == nil {
 			pc = retPC + 1
+		} else if regCatches(caller.c, retPC, err) {
+			s.err = nil
+			return r.nativeThrow(caller, ctx, ret, retPC, err), false
 		} else {
 			caller.kept.pc = retPC + 1
 			pc = caller.fail(err)
@@ -746,9 +798,56 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 		s.err = nil
 		s = caller
 		w = regAt(s.c.code, retPC)
+		if pc >= 0 {
+			break
+		}
+		v = Undefined
+		if s.err == nil && w.Op() == bytecode.RRet {
+			v = s.regs[w.A()]
+		}
 	}
 	ctx.ip = uintptr(s.c.code) + uintptr(pc)*8
 	return Undefined, false
+}
+
+// nativeThrowAt is how many bytes before a frame record's continuation
+// its second address is (nativegen's throwAt, baseline's): a jump to the
+// continuation's handler search, which every continuation has before it.
+const nativeThrowAt = 16
+
+// regCatches reports whether a handler of c's catches err thrown at its
+// instruction at pc (regCatch's). Go meets a throw at the continuation's
+// second address of the frame that catches it alone: one with no handler
+// there it ends with the throw itself, as an unwinder drops a frame whose
+// handler table has none, the same in any tier, the table being the
+// function's register code's.
+func regCatches(c *regCode, pc int, err error) bool {
+	if len(c.rc.Handlers) == 0 {
+		return false
+	}
+	if _, ok := err.(*Thrown); !ok {
+		return false
+	}
+	return c.rc.HandlerAt(pc) != nil
+}
+
+// nativeThrow has caller, whose call at retPC returned err, meet the throw
+// at its frame record's continuation's second address (ret less
+// nativeThrowAt), where nativeDrive enters the code next: the caller is
+// the top frame, err pending on its state at the call (pend), and the
+// context's miss set, so that the continuation's jump to the exit stub
+// has the call's miss function (nativeCallMiss) throw it -- caught by a
+// handler of the caller's, which the code goes on at (regCatches says it
+// has one).
+func (r *Runtime) nativeThrow(caller *regState, ctx *nativeCtx, ret uintptr, retPC int, err error) Value {
+	if n := r.nativeCounts; n != nil {
+		atomic.AddInt64(&n.throws, 1)
+	}
+	caller.pend, caller.pendJump, caller.pendPC = err, false, retPC
+	ctx.ip = ctx.codeBase + uintptr(retPC)*8
+	ctx.miss = 1
+	ctx.enterAt = ret - nativeThrowAt
+	return Undefined
 }
 
 // nativeGenEnd ends s, the frame of a generator the iter_next handler

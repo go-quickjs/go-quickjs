@@ -1923,6 +1923,10 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep >= abi.MaxKeeps {
 		return false
 	}
+	if r.jit.bridged != 0 {
+		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
+		r.jitBridgeTakeAll(ctx)
+	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}
@@ -5547,6 +5551,15 @@ func (r *Runtime) jitGrowContexts() bool {
 	for i := max(old, 1); i < len(s.ssaCtxs); i++ {
 		c, prev := s.ssaCtxs[i], s.ssaCtxs[i-1]
 		prev.Next, c.Prev = unsafe.Pointer(c), unsafe.Pointer(prev)
+	}
+	if old == 0 {
+		// The first context's Prev: a stand-in whose Next is it, where a
+		// level the handlers' bridge entered in it returns (mir's
+		// returnTail reads the Prev's frame addresses, the bridge's
+		// adapter its Next).
+		stub := new(jitCtxStub)
+		stub.next = unsafe.Pointer(s.ssaCtxs[0])
+		s.ssaCtxs[0].Prev = unsafe.Pointer(stub)
 	}
 	s.ctxMost = max(s.ctxMost, len(s.ssaCtxs))
 	if old == 0 {

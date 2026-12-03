@@ -156,3 +156,12 @@ func jitRegSlowEntered(*closure) bool { return false }
 
 // jitBLTypedCompile makes nothing: no baseline tier without the JIT.
 func (*Runtime) jitBLTypedCompile(_, _ *closure, _ *regCode) bool { return false }
+
+// jitBridgeLink is nothing: no optimized code to enter.
+func (r *Runtime) jitBridgeLink(*closure, *regCode) {}
+
+// JITBridgeCounts is none: no JIT.
+func (r *Runtime) JITBridgeCounts() (ins, noContext, goNoContext uint64) { return 0, 0, 0 }
+
+// JITBridgeOff is the JIT build's switch, which nothing reads here.
+var JITBridgeOff bool

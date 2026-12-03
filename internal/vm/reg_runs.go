@@ -636,6 +636,14 @@ func (r *Runtime) regApplyArgs(f *frame, target, apply, this Value, slot *Value)
 		}
 		return r.call(apply, target, []Value{this, o})
 	}
+	if jitBuilt && target.IsObject() && r.jitBLTierOn() {
+		if fd := target.Object().fn(); fd != nil && fd.closure != nil && fd.closure.jitEnters && fd.closure.reg != nil {
+			// Its baseline budget spent: the tier's check, which a call
+			// apply answers without a frame (a leaf's) would not reach,
+			// and every apply of it after would be Go's.
+			r.jitRegScopedTier(fd.closure, fd.closure.reg)
+		}
+	}
 	args := f.args
 	if f.cl.fn.MappedArguments {
 		n := min(f.cl.fn.ParamCount, len(args), len(f.locals))

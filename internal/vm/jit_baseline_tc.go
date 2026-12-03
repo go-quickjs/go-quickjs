@@ -243,9 +243,128 @@ var blLayout = func() *baseline.Layout {
 // nativeBLBig reaching the layout through the code it calls.
 var nativeBLBigFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int
 
+// nativeBLCompareFn is nativeBLCompare's func value, which baseline code
+// calls through callH (baseline.Layout's BLCompareFn).
+var nativeBLCompareFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int
+
+// nativeBLPropFn is nativeBLProp's func value, which baseline code calls
+// through callH (baseline.Layout's BLPropFn).
+var nativeBLPropFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int
+
 func init() {
 	nativeBLBigFn = nativeBLBig
 	blLayout.BLBigFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLBigFn)))
+	nativeBLCompareFn = nativeBLCompare
+	blLayout.BLCompareFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLCompareFn)))
+	nativeBLPropFn = nativeBLProp
+	blLayout.BLPropFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLPropFn)))
+}
+
+// nativeBLProp is get_prop or set_prop at a site that has given up its
+// own entries (megamorphic), as baseline code calls it through callH with
+// no exit once its own probes -- the site's entries, the realm's shared
+// cache, the object's own table and, for a store, the realm's cache of
+// additions, the probes the instruction's handler makes -- have found
+// nothing: the slow path the handler's miss would reach (rsGetProp's
+// regGetProp, rsSetProp's regSetProp), the top frame's state made first
+// as an exit makes it (nativeTop), the block written back before the call,
+// and the code on after the instruction, with no handler run and no pc
+// map looked up. The slow path may run script -- a getter, a setter, a
+// proxy's trap. It reports 1 where it made the instruction; 3 where it
+// threw, the error Go's to throw at the instruction's exit (toExit), where
+// rsGetProp and rsSetProp throw it rather than run the instruction again
+// (pend).
+//
+//go:nocheckptr
+func nativeBLProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+	r := ctx.st.r
+	st := r.nativeTop(ctx.st, ctx)
+	st.at(pc)
+	if JITBaselineCount || r.jitTest.blCount {
+		r.jit.blGoProps++
+	}
+	var err error
+	if w.Op() == bytecode.RSetProp {
+		err = r.regSetProp(st.cl, st.c, w, regs[w.A()], regs[w.B()])
+	} else {
+		var v Value
+		if v, err = r.regGetProp(st.cl, st.c, w, regs[w.B()]); err == nil {
+			regs[w.A()] = v
+		}
+	}
+	if err != nil {
+		st.pend, st.pendJump, st.pendPC = err, false, pc
+		return 3
+	}
+	return 1
+}
+
+// nativeBLCompare is a compare-and-branch -- a relational one of two
+// registers, of a register and its immediate or of a register and an
+// upvalue, or a loose equality -- as baseline code calls it, through
+// callH with no exit, where an operand is no number: the comparison
+// rsCompare makes, which may convert an object by its valueOf or
+// toString and so run script, the top frame's state made first as an
+// exit makes it (nativeTop), the block's slots written back before the
+// call and read again after it. It reports 1 where the branch is taken,
+// 2 where it is not, and 3 where it is Go's to finish at the
+// instruction's exit (toExit), where rsCompare finishes it rather than
+// compare again (pend): what the comparison threw, or a backward branch
+// taken whose budget is spent, the back edges' work counted and the
+// interrupt budget as baseline code's jumps leave them (jumpSpent). A
+// backward branch taken within its budget is counted here, the code's
+// budget, R11, read back from the context after the call.
+//
+//go:nocheckptr
+func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+	r := ctx.st.r
+	st := r.nativeTop(ctx.st, ctx)
+	st.at(pc)
+	if JITBaselineCount || r.jitTest.blCount {
+		r.jit.blGoCompares++
+	}
+	k := regJumpCmp[w.Op()]
+	a, b := regs[w.A()], Int32(w.SB())
+	if k.reg {
+		b = regs[w.B()]
+	} else if k.upval {
+		b = st.cl.upvalues[w.B()].get()
+	}
+	if r.jitOn() && w.Op().Lattice() != bytecode.LatticeNone {
+		// The operands' kinds, as the feedback dispatcher records them.
+		cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
+		if pc < len(cc.jitRegOps) {
+			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))
+		}
+	}
+	res, err := r.regCompare(k.op, a, b)
+	if err != nil {
+		st.pend, st.pendJump, st.pendPC = err, false, pc
+		return 3
+	}
+	if r.jitOn() && b.IsBigInt() {
+		r.regBigOf(st.c, pc, a, b, a)
+	}
+	if res == k.not {
+		return 2
+	}
+	if off := w.SC(); off < 0 {
+		cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
+		cc.jitRegEdges += int64(off)
+		if cc.jitRegEdges <= 0 {
+			// The template's work for back edges spent: the interrupt
+			// budget ended, the jump Go's.
+			ctx.budget = 1
+			st.pendJump, st.pendPC = true, pc
+			return 3
+		}
+		if ctx.budget <= 1 {
+			st.pendJump, st.pendPC = true, pc
+			return 3
+		}
+		ctx.budget--
+	}
+	return 1
 }
 
 // nativeBLBig is an operator of two BigInts as baseline code calls it,
@@ -475,6 +594,15 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		WantAt:      JITBaselineHook != nil || blDebugDump != "",
 		UsedAddr:    uintptr(unsafe.Pointer(&cc.jitBLUsed)),
 	}
+	if !t.Plain {
+		// The counts its calls count in (Template's CountsAddr): made now
+		// where its first calls have not made them yet, once and kept
+		// (jitRegCountsMake), as long as the code.
+		r.jitRegCountsMake(cc, c.rc.CallSites)
+		if n := len(cc.jitRegCounts); n > 0 {
+			t.CountsAddr, t.Counts = uintptr(unsafe.Pointer(&cc.jitRegCounts[0])), n
+		}
+	}
 	if n := r.jitTest.blStress; n > 0 || blStressDefault > 0 {
 		if n == 0 {
 			n = blStressDefault
@@ -659,6 +787,7 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 	}
 	cc.jitBL = bl
 	cc.jitBLMap = uintptr(unsafe.Pointer(&pcmap[0]))
+	cc.jitBLEntry = uintptr(placed.Base()) + uintptr(pcmap[2])
 	s.blInstalled(cc)
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++

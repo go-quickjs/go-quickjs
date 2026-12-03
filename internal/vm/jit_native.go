@@ -34,8 +34,20 @@ import (
 // jitRegEntry is a function's code compiled from its register code, in
 // the JIT's cache (jitState's regCache), or the reason none is.
 type jitRegEntry struct {
-	p    *ir.Program
-	code *jit.SSACode
+	// in is the link the register interpreter's handlers enter the code
+	// by, with no call of Go (the bridge, jitBridgeLink), nil where the
+	// function needs Go at its entry; inEntry is the code's own call entry,
+	// which they jump to -- not the link's, which may name another code of
+	// the function's by then. The handlers ask the code's state at each
+	// call besides (jitBridgeTake). bridgeLeft is how many more of its
+	// calls the bridge enters before it leaves one to Go (jitBridgeSample),
+	// which then judges the code at its entry as at any of its own; the
+	// bridge's check counts it down and, at the sample, sets it again.
+	in         *jitLink
+	inEntry    uintptr
+	bridgeLeft int64
+	p          *ir.Program
+	code       *jit.SSACode
 	// took is what compiling its code took, on the runtime's goroutine
 	// and a worker's: what letting the code go costs again, which parking
 	// counts as its own where it does (parkCost).
@@ -416,6 +428,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		st := &life.ssaStats
 		st.judged = st.stretches()
 		st.workBase, st.stretchBase = st.work, st.judged
+		life.bridgeAt = st.judged
 		st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
 		life.loopSlow = false
 		// Its calls of Go as a native callee too, against its native
@@ -2216,159 +2229,191 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 	// ends: code the cache let go of while the frame ran in it stays open
 	// for the frame to go on in, never closed, flushed or its arena's room
 	// used again between two of its stretches.
-	var held *jitRegEntry
+	d := &jitDrive{f: f, c: c, e: e, wb: wb, rpc: rpc, at: at, resume: resume, loop: loop, fixed: fixed, polled: polled, gives: gives}
 	for {
-		ipc := 0
-		if resume == 0 && f.cl.reg == c {
-			if ne := r.jitRegReplacedBy(f, c, e); ne != nil {
-				// Replaced meanwhile (jitRegReplacedBy): the frame goes on
-				// in its code, valid, where that has an entry; at a loop's
-				// header, in the new code's code for the loop, compiled now
-				// if it is not there, as it enters newer code by on-stack
-				// replacement there. Code that cannot go on here -- no
-				// entry, no room on the stack -- the frame leaves for the
-				// new code, as before.
-				if rpc > 0 && regLoopAround(c, rpc) == rpc {
-					if o := r.jitRegLoopCode(f, c, ne, rpc, ne); o != nil && o != e {
-						e = o
-					} else if !r.jitRegEntersAt(e, wb, rpc) {
-						e = ne
-					}
-				} else if !r.jitRegEntersAt(e, wb, rpc) {
-					e = ne
-				}
-			} else if e.life != nil && e.life.reopt && r.jitRegLearnedDue(f.cl, e) {
-				// Due to be compiled again for what it learned: compiled
-				// now, at the exit, and gone on in that code -- code for
-				// on-stack replacement for its loop again, and top-level
-				// code at the loop around where the frame goes on
-				// (jitRegFrameAt).
-				h := regLoopAround(c, rpc)
-				r.jitFrameFn, r.jitFramePC = f.cl.fn, h
-				ne := r.jitRegReoptimize(f.cl, c, e, rpc)
-				r.jitFrameFn = nil
-				if ne != nil {
-					e = ne
-					if ipc := ne.ipc(rpc); h > 0 && (ipc < 0 || ne.code == nil || !ne.code.HasEntry(ipc)) {
-						// In a loop the function's code has no entry in:
-						// on in the code for the loop, compiled now, which
-						// has an entry where the frame goes on, learned
-						// as resumed (jitRegReoptimize), rather than in
-						// the interpreter to the loop's header.
-						if o := r.jitRegLoopCode(f, c, ne, h, ne); o != nil {
-							e = o
-						}
-					}
-				}
-			}
-		}
-		if resume == 0 {
-			ipc = e.ipc(rpc)
-			if e.invalid || e.code == nil || ipc < 0 || !e.code.HasEntry(ipc) || wb+e.p.Regs+e.scratch+e.pastWindow() > len(r.stack) {
-				if fe := r.jit.regFunction(e); fe != nil && !fe.invalid && fe.code != nil && f.cl.reg == c && rpc > 0 && regLoopAround(c, rpc) == rpc {
-					// A loop's header, which the code left at -- a poll
-					// that counted its work, a call Go finished there --
-					// and has no entry at: on in the code for the loop,
-					// compiled now for the frame its code left in it
-					// (jitRegLoopCode), not in the interpreter to its next
-					// back edge.
-					if o := r.jitRegLoopCode(f, c, fe, rpc, fe); o != nil && o != e {
-						e = o
-						continue
-					}
-				}
-				o, wait := r.jitRegLoopResume(f, c, e, wb, rpc)
-				if o != nil {
-					// The code for the loop the frame is in, which has the
-					// entry: gone on in from here.
-					e = o
-					continue
-				}
-				if !wait && (r.jitTest.noResumeCompile == nil || !r.jitTest.noResumeCompile()) {
-					if ne := r.jitRegResumeSeen(f, c, e, rpc); ne != nil {
-						// Compiled again with the entry, gone on in from here.
-						e = ne
-						continue
-					}
-				}
-				if r.jit.reporting {
-					r.jit.regEndWhy = jitRegNoEntryWhy(f, c, e, wb, ipc)
-					if wait {
-						r.jit.regEndWhy = "loop's code entered at its header"
-					}
-				}
-				pc := r.jitRegLeaveTo(f, c, e, rpc, loop)
-				r.jit.regUnhold(held)
-				return pc, Undefined, false, nil
-			}
-		}
-		if !fixed && !polled && resume == 0 && ipc < len(e.p.Origin) && e.isLoop(int(e.p.Origin[ipc])) {
-			loop = true
-		}
-		if resume == 0 && ipc != 0 {
-			r.jitRegClearDead(c, e, wb, ipc)
-		}
-		ctx, ret, ok, nc, ne := r.jitRegStretch(f, c, e, wb, ipc, at, resume, loop, gives)
-		at, resume = -1, 0
-		if ne != e && ne != nil {
-			// The frame given to another function's code meanwhile
-			// (jitRegTailTo), the stretch's hold on it.
-			c, e = nc, ne
-		}
-		if !ok {
-			pc := r.jitRegLeaveTo(f, c, e, rpc, loop)
-			r.jit.regUnhold(held)
-			return pc, Undefined, false, nil
-		}
-		r.jit.regUnhold(held)
-		held = nil
-		if polled {
-			e.life.ssaStats.resumed++
-		}
-		next, pc, v, done, err, native := r.jitRegLeft(f, c, e, wb, ctx, ret)
-		if s := r.jit; s.regPaused == f && ctx.ExitKind != abi.ExitPoll && ctx.ExitKind != abi.ExitReturn {
-			// A native call a poll paused (jitRegFinishLevel), left now.
-			s.regPaused = nil
-			r.jitRegUnwound(e)
-		}
-		polled = ctx.ExitKind == abi.ExitPoll
-		// The run's hold on e (jitRegStretch): let go of where the frame
-		// leaves native code -- code the cache let go of while it was in
-		// it closed now if no other run is -- and kept for its next
-		// stretch otherwise (held).
-		if !native {
-			e.runs--
-			r.jit.regClose(e)
-			if !done && err == nil {
-				pc = r.jitRegLeaveTo(f, c, e, pc, loop)
-			}
+		if pc, v, done, err, end := r.jitDriveStep(d); end {
 			return pc, v, done, err
 		}
-		held = e
-		if ctx.ExitKind == abi.ExitHost && e.life != nil && (loop && e.life.loopSlow || !loop && e.life.entrySlow) {
-			// Code that leaves at its turns, judged not to pay for its
-			// exits -- a run begun at a loop's header, the loop's
-			// (loopSlow), or at the code's start, its entries' (entrySlow),
-			// which Go no longer enters: the interpreter goes on with it
-			// after the instruction Go ran, as it would have from the
-			// start, and enters the code again at a loop's header
-			// (jitRegLoop) where the loop's own runs pay. array_fill_down's
-			// stores to a sparse array, which native code leaves to Go, had
-			// left and gone on natively at each turn: 6,144 of a call begun
-			// at the start once its code was judged slow.
-			if r.jit.reporting {
-				if loop {
-					r.jit.regEndWhy = "slow loop"
-				} else {
-					r.jit.regEndWhy = "slow code"
+	}
+}
+
+// jitDrive is the state of a run of a frame in the optimizing tier's code
+// (jitRegGoOnAt), from one stretch to the next (jitDriveStep): the frame,
+// its register code and the code it runs, its window, the register pc it
+// goes on at, a resumption's context and address, how its stretches are
+// judged (loop, fixed, polled), the code the stretch before held, and
+// whether it may give its frame away.
+type jitDrive struct {
+	f                          *frame
+	c                          *regCode
+	e, held                    *jitRegEntry
+	wb, rpc, at                int
+	resume                     uintptr
+	loop, fixed, polled, gives bool
+}
+
+// jitDriveStep runs one stretch of d's frame and handles how it left
+// (jitRegStretch, jitRegLeft). It reports end where the run is over, with
+// what jitRegGoOnAt returns; else d holds where it goes on.
+func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err error, end bool) {
+	ipc := 0
+	if d.resume == 0 && d.f.cl.reg == d.c {
+		if ne := r.jitRegReplacedBy(d.f, d.c, d.e); ne != nil {
+			// Replaced meanwhile (jitRegReplacedBy): the frame goes on
+			// in its code, valid, where that has an entry; at a loop's
+			// header, in the new code's code for the loop, compiled now
+			// if it is not there, as it enters newer code by on-stack
+			// replacement there. Code that cannot go on here -- no
+			// entry, no room on the stack -- the frame leaves for the
+			// new code, as before.
+			if d.rpc > 0 && regLoopAround(d.c, d.rpc) == d.rpc {
+				if o := r.jitRegLoopCode(d.f, d.c, ne, d.rpc, ne); o != nil && o != d.e {
+					d.e = o
+				} else if !r.jitRegEntersAt(d.e, d.wb, d.rpc) {
+					d.e = ne
+				}
+			} else if !r.jitRegEntersAt(d.e, d.wb, d.rpc) {
+				d.e = ne
+			}
+		} else if d.e.life != nil && d.e.life.reopt && r.jitRegLearnedDue(d.f.cl, d.e) {
+			// Due to be compiled again for what it learned: compiled
+			// now, at the exit, and gone on in that code -- code for
+			// on-stack replacement for its loop again, and top-level
+			// code at the loop around where the frame goes on
+			// (jitRegFrameAt).
+			h := regLoopAround(d.c, d.rpc)
+			r.jitFrameFn, r.jitFramePC = d.f.cl.fn, h
+			ne := r.jitRegReoptimize(d.f.cl, d.c, d.e, d.rpc)
+			r.jitFrameFn = nil
+			if ne != nil {
+				d.e = ne
+				if ipc := ne.ipc(d.rpc); h > 0 && (ipc < 0 || ne.code == nil || !ne.code.HasEntry(ipc)) {
+					// In a loop the function's code has no entry in:
+					// on in the code for the loop, compiled now, which
+					// has an entry where the frame goes on, learned
+					// as resumed (jitRegReoptimize), rather than in
+					// the interpreter to the loop's header.
+					if o := r.jitRegLoopCode(d.f, d.c, ne, h, ne); o != nil {
+						d.e = o
+					}
 				}
 			}
-			pc := r.jitRegLeaveTo(f, c, e, next, loop)
-			r.jit.regUnhold(held)
-			return pc, Undefined, false, nil
 		}
-		rpc = next
 	}
+	if d.resume == 0 {
+		ipc = d.e.ipc(d.rpc)
+		if d.e.invalid || d.e.code == nil || ipc < 0 || !d.e.code.HasEntry(ipc) || d.wb+d.e.p.Regs+d.e.scratch+d.e.pastWindow() > len(r.stack) {
+			if fe := r.jit.regFunction(d.e); fe != nil && !fe.invalid && fe.code != nil && d.f.cl.reg == d.c && d.rpc > 0 && regLoopAround(d.c, d.rpc) == d.rpc {
+				// A loop's header, which the code left at -- a poll
+				// that counted its work, a call Go finished there --
+				// and has no entry at: on in the code for the loop,
+				// compiled now for the frame its code left in it
+				// (jitRegLoopCode), not in the interpreter to its next
+				// back edge.
+				if o := r.jitRegLoopCode(d.f, d.c, fe, d.rpc, fe); o != nil && o != d.e {
+					d.e = o
+					return 0, Undefined, false, nil, false
+				}
+			}
+			o, wait := r.jitRegLoopResume(d.f, d.c, d.e, d.wb, d.rpc)
+			if o != nil {
+				// The code for the loop the frame is in, which has the
+				// entry: gone on in from here.
+				d.e = o
+				return 0, Undefined, false, nil, false
+			}
+			if !wait && (r.jitTest.noResumeCompile == nil || !r.jitTest.noResumeCompile()) {
+				if ne := r.jitRegResumeSeen(d.f, d.c, d.e, d.rpc); ne != nil {
+					// Compiled again with the entry, gone on in from here.
+					d.e = ne
+					return 0, Undefined, false, nil, false
+				}
+			}
+			if r.jit.reporting {
+				r.jit.regEndWhy = jitRegNoEntryWhy(d.f, d.c, d.e, d.wb, ipc)
+				if wait {
+					r.jit.regEndWhy = "loop's code entered at its header"
+				}
+			}
+			pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
+			r.jit.regUnhold(d.held)
+			return pc, Undefined, false, nil, true
+		}
+	}
+	if !d.fixed && !d.polled && d.resume == 0 && ipc < len(d.e.p.Origin) && d.e.isLoop(int(d.e.p.Origin[ipc])) {
+		d.loop = true
+	}
+	if d.resume == 0 && ipc != 0 {
+		r.jitRegClearDead(d.c, d.e, d.wb, ipc)
+	}
+	ctx, ret, ok, nc, ne := r.jitRegStretch(d.f, d.c, d.e, d.wb, ipc, d.at, d.resume, d.loop, d.gives)
+	return r.jitDriveRest(d, ctx, ret, ok, nc, ne)
+}
+
+// jitDriveRest is jitDriveStep past its stretch, which left with ctx
+// (jitRegStretch's answers): how the code left handled, and where the run
+// goes on.
+func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) (pc int, v Value, done bool, err error, end bool) {
+	d.at, d.resume = -1, 0
+	if ne != d.e && ne != nil {
+		// The frame given to another function's code meanwhile
+		// (jitRegTailTo), the stretch's hold on it.
+		d.c, d.e = nc, ne
+	}
+	if !ok {
+		pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
+		r.jit.regUnhold(d.held)
+		return pc, Undefined, false, nil, true
+	}
+	r.jit.regUnhold(d.held)
+	d.held = nil
+	if d.polled {
+		d.e.life.ssaStats.resumed++
+	}
+	next, pc, v, done, err, native := r.jitRegLeft(d.f, d.c, d.e, d.wb, ctx, ret)
+	if s := r.jit; s.regPaused == d.f && ctx.ExitKind != abi.ExitPoll && ctx.ExitKind != abi.ExitReturn {
+		// A native call a poll paused (jitRegFinishLevel), left now.
+		s.regPaused = nil
+		r.jitRegUnwound(d.e)
+	}
+	d.polled = ctx.ExitKind == abi.ExitPoll
+	// The run's hold on e (jitRegStretch): let go of where the frame
+	// leaves native code -- code the cache let go of while it was in
+	// it closed now if no other run is -- and kept for its next
+	// stretch otherwise (held).
+	if !native {
+		d.e.runs--
+		r.jit.regClose(d.e)
+		if !done && err == nil {
+			pc = r.jitRegLeaveTo(d.f, d.c, d.e, pc, d.loop)
+		}
+		return pc, v, done, err, true
+	}
+	d.held = d.e
+	if ctx.ExitKind == abi.ExitHost && d.e.life != nil && (d.loop && d.e.life.loopSlow || !d.loop && d.e.life.entrySlow) {
+		// Code that leaves at its turns, judged not to pay for its
+		// exits -- a run begun at a loop's header, the loop's
+		// (loopSlow), or at the code's start, its entries' (entrySlow),
+		// which Go no longer enters: the interpreter goes on with it
+		// after the instruction Go ran, as it would have from the
+		// start, and enters the code again at a loop's header
+		// (jitRegLoop) where the loop's own runs pay. array_fill_down's
+		// stores to a sparse array, which native code leaves to Go, had
+		// left and gone on natively at each turn: 6,144 of a call begun
+		// at the start once its code was judged slow.
+		if r.jit.reporting {
+			if d.loop {
+				r.jit.regEndWhy = "slow loop"
+			} else {
+				r.jit.regEndWhy = "slow code"
+			}
+		}
+		pc := r.jitRegLeaveTo(d.f, d.c, d.e, next, d.loop)
+		r.jit.regUnhold(d.held)
+		return pc, Undefined, false, nil, true
+	}
+	d.rpc = next
+	return 0, Undefined, false, nil, false
 }
 
 // regUnhold lets go of a run's hold on e, its code's of the stretch before
@@ -2426,6 +2471,9 @@ func (r *Runtime) jitRegThisBound(f *frame, wb int) bool {
 func (r *Runtime) jitRegLeaveTo(f *frame, c *regCode, e *jitRegEntry, rpc int, osr bool) int {
 	s := r.jit
 	s.interpreted++
+	if cc := f.cl.closureCode; cc != nil && cc.jitBLMap != 0 {
+		s.inBaseline++
+	}
 	if s.reporting {
 		s.noteRegEnded(c, rpc)
 	}
@@ -2751,10 +2799,12 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	}
 	if idx >= len(s.ssaCtxs)-1 && !r.jitGrowContexts() {
 		s.regEndWhy = "no context"
+		s.noContext++
 		return nil, Undefined, false, c, e
 	}
 	if !r.jitRegLevelsFit(idx, e) {
 		s.regEndWhy = "no context"
+		s.noContext++
 		return nil, Undefined, false, c, e
 	}
 	top := s.ctxTop
@@ -2811,6 +2861,35 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	} else {
 		err = e.code.Run(ipc, ctx)
 	}
+	st := jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, osr: osr}
+	return r.jitRegStretchEnd(&st, err)
+}
+
+// jitStretch is a stretch of native code a level runs, from its entry to
+// where it leaves (jitRegStretch), as its end needs it (jitRegStretchEnd):
+// its frame, register code, code and context, the context's index and
+// the one before it, its window, its entry, the budget it began with, the
+// stack's top as it found it and as it raised it, the run calls of Go
+// were of before, and whether it was begun at a loop's header.
+type jitStretch struct {
+	f                                              *frame
+	c                                              *regCode
+	e                                              *jitRegEntry
+	ctx                                            *abi.Context
+	idx, top, wb, ipc, edges, saved, raised, runAt int
+	osr                                            bool
+}
+
+// jitRegStretchEnd is jitRegStretch's end, its code having left with err:
+// the native calls Go finishes and goes on after, then what the stretch
+// leaves -- the exit's records applied, its work judged, its result -- and
+// what it held let go of.
+func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) {
+	s := r.jit
+	f, c, e, ctx := st.f, st.c, st.e, st.ctx
+	idx, top, wb, ipc, edges := st.idx, st.top, st.wb, st.ipc, st.edges
+	saved, raised, runAt, osr := st.saved, st.raised, st.runAt, st.osr
+	p := e.p
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}
@@ -3233,6 +3312,11 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	st.judged = st.stretches()
 	st.workBase, st.stretchBase = st.work, st.judged
 	st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
+	// Judged afresh by Go's entries, not the bridge's samples
+	// (jitBridgeLink): retried by a sample's judgment, a function judged
+	// slow -- ssr's makeData's closure, its calls a few hundred -- ran by
+	// the bridge for good.
+	life.bridgeAt, e.in = st.judged, nil
 }
 
 // jitRegDerivedContext gives ctx, the context native code runs f in, a

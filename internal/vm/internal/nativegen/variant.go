@@ -49,6 +49,10 @@ type variant struct {
 	// address (blSlotBL), which its handlers switch R13 to: the feedback
 	// variant's.
 	blSlot bool
+	// owned says the variant is the calls baseline code makes itself
+	// (nativeGen's owned): its table has, past its overrides', its blCont
+	// routine (slotBLCont).
+	owned bool
 	// baseline says the variant's file has the baseline tier's table
 	// (stencil.go), its block the resume stub, and its table, last, the
 	// baseline table's address (blSlotBL): the feedback variant's.
@@ -82,13 +86,25 @@ var variants = []*variant{
 		overrides: feedbackOps, baseline: true, blSlot: true},
 	{name: "typed", sym: "Typed", build: "(amd64 || arm64) && !" + layoutTag, plainOps: bytecode.TypedTableOps(),
 		overrides: typedNativeOps, typedOps: true},
+	{name: "owned", sym: "Owned", build: jitBuild + " && !" + layoutTag, tags: []string{"quickjs_jit"},
+		overrides: ownedOps, owned: true},
 }
+
+// ownedOps are the operations baseline code makes by the owned variant's
+// handlers: the calls it enters at their callees' entry words, whose
+// records return into its code.
+var ownedOps = []bytecode.ROp{bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW}
+
+// slotBLCont is the owned variant's table's slot of its blCont routine,
+// past its overrides'.
+func slotBLCont() int { return variantSlots + len(ownedOps) }
 
 func init() {
 	// Set here: the emitters read the variants (has), which their
 	// initializer would then depend on.
 	variants[1].own = map[string]func(*variant) (*block, error){"amd64": feedbackAMD64, "arm64": feedbackARM64}
 	variants[2].own = map[string]func(*variant) (*block, error){"amd64": typedAMD64, "arm64": typedARM64}
+	variants[3].own = map[string]func(*variant) (*block, error){"amd64": ownedAMD64, "arm64": ownedARM64}
 }
 
 // plain is the base variant.
@@ -132,6 +148,9 @@ func (v *variant) tableSize() int {
 	if v.blSlot {
 		n++
 	}
+	if v.owned {
+		n++
+	}
 	return 8 * n
 }
 
@@ -173,6 +192,9 @@ func (v *variant) table(p, b *block) []Slot {
 	}
 	if v.blSlot {
 		t = append(t, Slot{Sym: "regNativeBaselineTable"})
+	}
+	if v.owned {
+		t = append(t, Slot{Own: true, Off: b.blCont})
 	}
 	return t
 }

@@ -61,6 +61,7 @@ var (
 	noOptFlag     = flag.Bool("jitnoopt", false, "with -jit, compile nothing with the optimizing tier: the feedback dispatcher's interpreter alone, or with -jitbaseline the baseline tier's code")
 	blCodeFlag    = flag.String("jitbaselinecode", "", "write each template's baseline code's address, size, cold part and instructions' operations and offsets to this file, a JSON line each, for joining a profile with it")
 	blStencilFlag = flag.Bool("jitbaselinestencils", false, "with -jitbaseline or -jitbaselineonly, copy the stencils rather than compile the baseline tier's templates")
+	noBridgeFlag  = flag.Bool("nobridge", false, "with -jit, have the interpreter's calls of optimized code go through Go rather than the bridge (vm.JITBridgeOff), as before it")
 	blCountFlag   = flag.Bool("jitbaselinecount", false, "with -jitbaseline or -jitbaselineonly and -jitreport, count the baseline code's misses into its handlers and the runs of instructions their handlers run, by operation")
 	gcYieldFlag   = flag.Bool("gcyield", false, "make each runtime with WithGCYield(true), which waits while the collector marks when GOMAXPROCS is 1 whatever else runs")
 	noGCYieldFlag = flag.Bool("nogcyield", false, "make each runtime with WithGCYield(false), which never waits while the collector marks; without either flag a runtime waits at GOMAXPROCS 1 unless Go's accounts of the P's time over its waits find another goroutine holding the P")
@@ -128,6 +129,7 @@ func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 		}
 	})
 	vm.NativeCountExits = *blCountFlag
+	vm.JITBridgeOff = *noBridgeFlag
 	baselineSwitches()
 	rt := quickjs.New(opts...)
 	if installWasm != nil {

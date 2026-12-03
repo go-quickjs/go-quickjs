@@ -249,11 +249,14 @@ func TestJITCharCodeAtByTarget(t *testing.T) {
 			}
 			e := jitNativeForTest(t, r, "sum")
 			hosts, goCalls, entries := e.ssaStats.hosts, e.ssaStats.goCalls, r.JITStats().SSAEntries
+			bridged, _, _ := r.JITBridgeCounts()
 			v, err := r.Run(compileForTest(t, `(() => { let t = 0; for (let k = 0; k < 20; k++) t += sum(s); return t })()`))
 			if want := 20 * 100 * float64('a'+'b'+'c'+'d'+'e'+'f'+'g'+'h'+'i'+'j'); err != nil || v.Number() != want {
 				t.Fatalf("= %v, %v; want %v", v, err, want)
 			}
-			if n := r.JITStats().SSAEntries - entries; n < 20 {
+			// Entered by Go or by the bridge.
+			ins, _, _ := r.JITBridgeCounts()
+			if n := r.JITStats().SSAEntries - entries + (ins - bridged); n < 20 {
 				t.Errorf("native code entered %d times in 20 calls", n)
 			}
 			if n := e.ssaStats.hosts - hosts; n >= 20*1000/10 {

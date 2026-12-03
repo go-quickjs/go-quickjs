@@ -79,11 +79,15 @@ func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
 		// A number has no own data property.
 		return false
 	}
+	var goMiss Label = -1
+	if c.megaProp(pc, w, C) {
+		goMiss = c.goPropMiss(pc, w)
+	}
 	c.room(1)
 	miss := c.miss(pc, w)
 	c.object(B, miss)
 	c.icEntry(C)
-	c.readSlot(miss, C)
+	c.readSlot(miss, goMiss, C)
 	c.a.Load(x5, x4, 0)
 	c.cache.drop(A)
 	c.storeValue(A, 8, x4)
@@ -176,6 +180,10 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	if C >= c.t.ICSites || c.cache.find(w.A()) >= 0 {
 		return false
 	}
+	var goMiss Label = -1
+	if c.megaProp(pc, w, C) {
+		goMiss = c.goPropMiss(pc, w)
+	}
 	miss := c.miss(pc, w)
 	A := w.A()
 	c.object(A, miss)
@@ -221,7 +229,11 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		a.Bind(megaW)
 		a.MovImm(x2, uint64(key))
 		c.link(store)
-		a.AdrJump(x0, miss)
+		if goMiss >= 0 {
+			a.AdrJump(x0, goMiss)
+		} else {
+			a.AdrJump(x0, miss)
+		}
 		a.B(c.megaWriteRoutine())
 	})
 	c.valueOf(w.B())
@@ -399,6 +411,11 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 	a := &c.a
 	c.room(2)
 	miss := c.miss(pc, w)
+	if loose && c.goCompareOK(w) {
+		// A loose equality of what the code does not compare: Go's
+		// (compare.go).
+		miss = c.goCompareMiss(pc, w)
+	}
 	A, B := w.A(), w.B()
 	yes, no := a.NewLabel(), a.NewLabel()
 	ia, ib := c.cache.find(A), -1

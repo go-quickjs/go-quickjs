@@ -198,12 +198,14 @@ func TestJITBooleansAsNumbersNative(t *testing.T) {
 	}
 	e := jitNativeForTest(t, r, "f")
 	entries, hosts := e.ssaStats.entries, e.ssaStats.hosts
+	bridged, _, _ := r.JITBridgeCounts()
 	if _, err := r.Run(compileForTest(t, `for (let k = 0; k < 50; k++) f(k, 4, k & 7, 6)`)); err != nil {
 		t.Fatal(err)
 	}
-	// Entered at each call: one that left at each was judged not to pay,
-	// and the interpreter ran it.
-	if n := e.ssaStats.entries - entries; n < 50 {
+	// Entered at each call, by Go or by the handlers' bridge: one that
+	// left at each was judged not to pay, and the interpreter ran it.
+	ins, _, _ := r.JITBridgeCounts()
+	if n := e.ssaStats.entries - entries + (ins - bridged); n < 50 {
 		t.Fatalf("f ran natively %d times of 50", n)
 	}
 	if n := e.ssaStats.hosts - hosts; n > 5 {

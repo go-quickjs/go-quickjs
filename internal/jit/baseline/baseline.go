@@ -211,9 +211,27 @@ type Layout struct {
 	// A call of Go with no exit, as the handlers' light calls make one:
 	// the context's callH routine and the word of the code's address it
 	// goes on at; BLBigFn the func value of the BigInt operators' call
-	// (vm's nativeBLBig), 0 where there is none.
+	// (vm's nativeBLBig), 0 where there is none; BLCompareFn that of a
+	// comparison of what is no number (vm's nativeBLCompare); BLPropFn
+	// that of a megamorphic site's read or write its probes found nothing
+	// for (vm's nativeBLProp).
 	CtxCallH, CtxAfter int32
 	BLBigFn            uint64
+	BLCompareFn        uint64
+	BLPropFn           uint64
+	// The owned calls (vm's native_owned.go): Owned the owned variant's
+	// handlers of call_w, call_method_w, call_w_t, call_mw_t and new_w, 0 where
+	// there are none; OwnedCont its blCont routine, which a return into a
+	// caller's code finishes the caller's state by, back at R14; CtxBLRet
+	// and CtxBLNext the context's words the code gives the handler its
+	// continuation and its code past the call in; CtxV0 and CtxV1 the
+	// scratch words a return leaves its value in; BLTable the baseline
+	// table's address, R13 once the code has it back.
+	Owned               [5]uint64
+	OwnedCont           uint64
+	CtxBLRet, CtxBLNext int32
+	CtxV0, CtxV1        int32
+	BLTable             uint64
 	// A BigInt held in its Value: from ShortIntBase up, one of the int64
 	// range, its low ShortBigLowBits bits in its number word and its high
 	// ones the byte of the context's CtxBigHigh table its pointer word
@@ -262,6 +280,13 @@ type Template struct {
 	// (closureCode's regEpochs), 0 while it has none, and Epochs how many.
 	EpochsAddr uintptr
 	Epochs     int
+	// CountsAddr is the address of the template's counts of its runs and
+	// of its call sites' calls (closureCode's jitRegCounts), 0 while it
+	// has none, and Counts how many: where the code records feedback (not
+	// Plain), a call it makes counts at 1+C, as the feedback dispatcher
+	// counts it.
+	CountsAddr uintptr
+	Counts     int
 	// ConstsAddr is the address of the template's constants, and Consts
 	// how many.
 	ConstsAddr uintptr

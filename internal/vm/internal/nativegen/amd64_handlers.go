@@ -78,6 +78,11 @@ func nativeEmit(v *variant) (*block, error) {
 	}
 }
 
+// ownedAMD64 makes the owned variant's handlers (variant.go's owned).
+func ownedAMD64(v *variant) (*block, error) {
+	return nativeEmitWith(&nativeGen{a: &Asm{}, v: v, owned: true})
+}
+
 // nativeEmitWith is nativeEmit's work with g, whose s, where set, makes
 // the stencils of the baseline tier rather than the handlers' block
 // (amd64_stencil.go): each handler then a stencil, the entry and the exit
@@ -1549,6 +1554,20 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	for _, emit := range g.final {
 		emit()
 	}
+	if g.owned {
+		// blCont: a return's continuation in a caller's baseline code
+		// comes here with R14 its way back, R8 the window of the frame
+		// that ended and R12 the caller's, as retPop leaves them: the
+		// caller made the top frame again (callerState), the value still
+		// in the scratch's sV0 and sV1.
+		a.Align(16)
+		g.blCont = a.NewLabel()
+		a.Bind(g.blCont)
+		g.callerState(1)
+		a.JmpReg(R14)
+		g.afterTail()
+	}
+
 	// The calls' code, and what it leaves out of line itself.
 	lists := []*[]func(){&g.calls, &g.late, &g.after, &g.last, &g.end, &g.tail, &g.near, &g.final}
 	done := make([]int, len(lists))
@@ -1574,6 +1593,11 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}
 	b := &block{at: map[bytecode.ROp]int{}, order: order}
+	if g.owned && len(far) > 0 {
+		// A jump through R13, the baseline table in these handlers,
+		// would find the resume stub, not the operation's handler.
+		return nil, fmt.Errorf("%s: jumps to other operations' handlers %v", v.name, far)
+	}
 	if v != plain {
 		if len(order) == 0 {
 			// No handler of its own: its table is plain's.
@@ -1598,6 +1622,10 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		return b, nil
 	}
 	b.code, b.exit, b.exitRet = code, a.Offset(g.exit), a.Offset(g.exitRet)
+	if g.owned {
+		b.blCont = a.Offset(g.blCont)
+	}
+
 	if v == plain && g.s == nil {
 		b.builtin = a.Offset(g.builtinAt)
 	}

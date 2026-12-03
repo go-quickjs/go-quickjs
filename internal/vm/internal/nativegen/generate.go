@@ -38,6 +38,12 @@ type block struct {
 	// jump, as each handler has its own dispatch, so that the branch
 	// predictor keeps a history for each.
 	resumes []int
+	// blCont is, in the owned variant's block, its blCont routine's
+	// offset.
+	blCont int
+	// bridgeCheck and bridgeIn are, in the feedback variant's block, the
+	// bridge's routines (regNativeBridgeTable), 0 where it has none.
+	bridgeCheck, bridgeIn int
 	// builtin is, in amd64's plain block, the offset of call_method_w's
 	// way to its built-ins but push (amd64BuiltinAt).
 	builtin int

@@ -4,7 +4,9 @@ How a JavaScript call runs in native code, between the register
 interpreter's native handlers, the baseline tier's code and the
 optimizing tier's: the frame record every call writes in the value
 stack, the handlers that make calls, how Go makes the frames it needs
-from the records. docs/register-interpreter.md describes the
+from the records, the calls baseline code makes, the entry word, a
+throw's way to its caller, and the bridge by which the interpreter
+enters optimized code. docs/register-interpreter.md describes the
 interpreter's call path in Go and the native handlers in general,
 internal/jit/README.md the baseline and optimizing tiers' code; this
 document is the design of the calls they share.
@@ -15,6 +17,13 @@ document is the design of the calls they share.
 - [The plain call handlers](#the-plain-call-handlers)
 - [Go's frames from the records](#gos-frames-from-the-records)
 - [Exits during calls](#exits-during-calls)
+- [Calls baseline code makes](#calls-baseline-code-makes)
+- [The entry word](#the-entry-word)
+- [Code a record returns into](#code-a-record-returns-into)
+- [The optimizing tier's driver](#the-optimizing-tiers-driver)
+- [Throws](#throws)
+- [The bridge](#the-bridge)
+- [Judging code the bridge enters](#judging-code-the-bridge-enters)
 
 ## The frame record
 
@@ -99,3 +108,137 @@ native code returned to it. Native code calls native code without
 recursing on the Go stack: the native loop (`nativeDrive`) enters the
 code once and again after each exit Go finishes, however deep the
 records are.
+
+## Calls baseline code makes
+
+`call_w`, `call_method_w`, their tail calls and `new_w` in baseline
+code are made by the owned handlers (`native_owned_<arch>.s`, built with
+the JIT alone): the interpreter's call handlers but for three things.
+The record's continuation is the caller's baseline code past the call,
+which the code puts in the context (`nativeCtx.blRet`); the callee is
+entered at its entry word (below); and a call answered with no frame --
+a leaf, a built-in -- goes on at the code past the call (`blNext`). The
+return, `ret`'s handler as every return, jumps to the continuation,
+which makes the caller's state the top frame's again, stores the value
+and takes the baseline table back. A call between two functions with
+baseline code so meets no dispatch table and no pc map either way, as a
+call between two of V8's Sparkplug frames meets no interpreter. Where
+the code records feedback it counts the call at its site itself, at an
+address fixed at the compile; the plain handlers are byte for byte what
+they were.
+
+## The entry word
+
+A template's entry word (`closureCode.jitBLEntry`) is the address its
+calls enter: its baseline code's start where it has some, 0 where not,
+and then the call goes through the dispatch table as an interpreted
+call does. The owned handlers jump to it; Go enters a frame it starts at
+its first instruction -- a callback a built-in calls, a frame Go makes
+-- at the entry word too (`nativeEntryOf`, the context's `enterAt`),
+the pinned registers loaded as the handlers' entry loads them. The
+events that change a function's code change the word: the baseline
+compile's install sets it, the flush and a template's code let go of
+clear it. Nothing is asked at the call, as V8's Call builtin jumps to
+the code its function's entry names.
+
+## Code a record returns into
+
+A record's continuation may be an address in a template's baseline code
+while a callee runs. The JIT's flush, the cache's victims when it makes
+room and the memory limit's settle keep code a live record returns into
+(`blOnStack`): Go scans the value stack's number words up to its high
+water for addresses in the code's range, and keeps what one falls in.
+
+## The optimizing tier's driver
+
+Go drives a frame in optimized code a stretch at a time: one stretch of
+native code and how it left (`jitDriveStep`, over the run's state in a
+`jitDrive`: the frame, its code, its window, where it goes on, how its
+stretches are judged, the code held), then the next, until the frame
+ends. A run's state lives in that value, not in a loop's Go locals, so
+that the native loop can drive a level the interpreter's handlers
+entered as Go drives one it entered itself.
+
+## Throws
+
+Every continuation a record names has a second address 16 bytes before
+it (`throwPrefix`: the interpreter's `contB`, `contA` and `contSuper`,
+and each owned call's continuation in baseline code): a jump to the
+continuation's handler search, through the exit stub. A callee that ends
+with a throw ends in Go (`nativeEnd`), which pops its frame as for a
+return and makes the caller the top frame. Where the caller's handler
+table -- its register code's, the same in every tier -- has a handler at
+the call (`regCatches`), Go leaves the error pending on the caller's
+state at the call (`regState.pend`), sets the context's miss and enters
+the code at the record's continuation less 16 (`nativeThrow`); the exit
+stub there runs the call's miss function (`nativeCallMiss`), which
+throws what is pending, and the code goes on at the handler, in the
+caller's tier. Where it has none, Go ends the caller with the throw
+itself and goes on to its record in turn, as V8's unwinder drops a frame
+whose handler table has no entry for its pc: a throw caught n frames up
+enters the code once. The normal return tests no flag: an exceptional
+completion is the other return address. A continuation of another tier
+has its own search at its second address, which Go reaches the same
+way, not knowing the caller's tier.
+
+## The bridge
+
+A call the interpreter's handlers make of a function whose calls go to
+the optimizing tier (`jitEnters`) enters its optimized code with no call
+of Go where nothing of Go's per-call policy applies, as V8's
+interpreter's Call builtin jumps to a function's optimized code. The
+handler asks the feedback dispatcher's check (`bridgeCheck`, through
+the context's word `bridge`; a context made with the JIT off has
+`bridgeNo` there, an answer of no):
+
+- the code's link for the bridge set (`jitRegEntry.in`, given by
+  `jitBridgeLink` at a call Go makes, for a function whose code has a
+  call entry and needs nothing of Go at its entry: no call in tail
+  position that gives its frame away, no suspension, no derived
+  constructor's this, no arguments handed on or kept, no captured
+  registers, not typed code);
+- the code valid, cached, not parked, not a loop's alone, not judged
+  slow, not due to be compiled again, not Go's alone; the JIT on;
+- a context free for the level and its inlined frames, within the VM's
+  frame limit (counted when not, `JITBridgeCounts`, the call then Go's);
+- the contexts' shared stack and scope the callee's.
+
+Each of those is a flag or a word the event that changes it sets -- an
+install, an invalidation, a flush, a park, a slow judgment and its
+retry -- not a question Go answers at the call. Then the handler makes
+the callee's frame as for any call, its record returning to the
+caller's continuation, and `bridgeIn` enters the code's call entry
+(`jitRegEntry.inEntry`) in the next context (`ssaCtxs[ctxTop]`), as a
+native caller of the optimizing tier enters it, its return an adapter
+that lets the level go and pops the record as `ret` does. A call the
+check refuses is Go's (`nativeJITCall`), which applies every policy.
+
+Where the code leaves for Go -- an exit, which returns to the native
+loop with `retDone` 3, or a call of Go (`jitHostCall`, `jitGoDirect`,
+the stubs) -- Go first takes the level over as a run of its own
+(`jitBridgeTake`: the callee's frame made from its record, the level's
+run and stretch, a call of Go its native callees made still pending)
+and drives it with the optimizing tier's driver to its end; the frame
+then ends as the handlers' frames end in Go, a throw meeting the
+caller's second address. Finished background compiles are installed at
+the budget's checks, not at calls.
+
+## Judging code the bridge enters
+
+Go judges whether a function's native code pays at its entries: each
+stretch -- an entry, a call of Go -- costs about what a round trip
+through Go does, and code whose work does not make up for it is not
+entered again until it is retried (`jitRegStretchWork`, `entrySlow`).
+The bridge's entries cost no round trip, and are judged by a sample:
+
+- a window of judgment begun afresh -- the function's first, a
+  compile's, a retry's -- is Go's, so that its judgment is what it was
+  without the bridge (`jitEntry.bridgeAt`: the bridge is given only once
+  Go has judged the window);
+- after it, the check counts the code's `bridgeLeft` down and leaves one
+  call past each `jitBridgeSample` (128) to Go, whose entry Go judges as
+  any of its own; a sample costs a 129th of a round trip a call;
+- the work a bridged level did -- its back edges, at its code's loops'
+  mean length -- counts toward its function's next compile
+  (`jitEntry.bridgeWork`, in `jitRegSpent`), as a stretch's work does,
+  so that the code is compiled again when it would have been.
