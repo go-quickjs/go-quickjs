@@ -25,7 +25,7 @@ func (g *nativeGen) binaryLeaf(start, fallback Label) {
 	a.OpImm(Cmp, RDX, int32(bytecode.RGetProp), false)
 	a.Jcc(CondE, getter)
 	counter, predicate := a.NewLabel(), a.NewLabel()
-	g.counterLeaves = append(g.counterLeaves, func() {
+	g.final = append(g.final, func() {
 		a.Bind(counter)
 		// The dispatch compared the tag with RJTypeof. Equality is the
 		// predicate; the larger counter tag takes the update below.

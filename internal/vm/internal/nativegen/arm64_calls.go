@@ -1473,3 +1473,64 @@ func (g *armGen) tailTo() {
 	g.storeImm(rCtx, ncTopOK, 0)
 	g.dispatch()
 }
+
+// pop is amd64's: Array.prototype.pop of a dense array's own last
+// element, any value, its pointer words stored through the barrier's
+// routine while the collector marks. All checks precede the length change.
+func (g *armGen) pop(miss Label) {
+	a := g.a
+	a.LoadU16(rD, r9, offObjFlags)
+	a.TstImm(rD, uint64(objHasData), false)
+	a.BCond(EQ, miss)
+	a.Load(rD, r9, sizeObj+offExtData)
+	g.cmpMem(rD, rCtx, ncFuncT)
+	a.BCond(NE, miss)
+	a.Load(r9, r9, sizeObj+offExtData+8)
+	a.LoadU8(rD, r9, offFDElemOp)
+	a.CmpImm(rD, int64(elemPop), false)
+	a.BCond(NE, miss)
+	a.LoadU8(rD, r9, offFDBound)
+	a.Cbnz(rD, miss, false)
+	a.Load(r8, rS, 16)
+	g.cmpMem(r8, rCtx, ncObjBits)
+	a.BCond(NE, miss)
+	a.Load(r8, rS, 24)
+	a.LoadU8(rD, r8, offObjClass)
+	a.CmpImm(rD, int64(ClassArray), false)
+	a.BCond(NE, miss)
+	want := objHasExt | objArrayLengthWritable
+	a.LoadU16(rD, r8, offObjFlags)
+	a.AndImm(rD, rD, uint64(want|objHasSparseElements|objSharedElems), false)
+	a.CmpImm(rD, int64(want), false)
+	a.BCond(NE, miss)
+	a.Load(rD, r8, sizeObj+8)
+	a.Cbz(rD, miss, true)
+	a.AddImm(rD, rD, -1, true)
+	a.Load(r9, r8, sizeObj)
+	a.AddLsl(r9, r9, rD, 4)
+	a.Load(rT, rCtx, ncHole)
+	a.Load(rJ, r9, 0)
+	a.Cmp(rJ, rT, true)
+	a.BCond(EQ, miss)
+	// The element's words kept in the scratch words across the barrier's
+	// routine, as amd64's.
+	a.Store(rCtx, scr(sI), rJ)
+	a.Load(rT, r9, 8)
+	a.Store(rCtx, scr(sWin), rT)
+	a.Load(rJ, rCtx, ncUndef)
+	a.Store(r9, 0, rJ)
+	a.Store(r8, sizeObj+8, rD)
+	cleared := a.NewLabel()
+	a.Cbz(rT, cleared, true)
+	a.AddImm(rW, r9, 8, true)
+	a.MovImm(rC, 0)
+	g.ptrStore()
+	a.Bind(cleared)
+	// R[B], the element: its pointer word by the barrier's routine too.
+	a.Load(rW, rIP, 0)
+	g.regB(rD)
+	a.MovRR(rW, rD)
+	a.Load(r9, rCtx, scr(sI))
+	a.Load(r8, rCtx, scr(sWin))
+	g.storeValue()
+}

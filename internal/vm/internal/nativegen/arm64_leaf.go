@@ -22,7 +22,7 @@ func (g *armGen) binaryLeaf(start, miss Label) {
 	a.CmpImm(rD, int64(bytecode.RGetProp), true)
 	a.BCond(EQ, getter)
 	counter, predicate := a.NewLabel(), a.NewLabel()
-	g.counterLeaves = append(g.counterLeaves, func() {
+	g.final = append(g.final, func() {
 		a.Bind(counter)
 		// The dispatch compared the tag with RJTypeof. Equality is the
 		// predicate; the larger counter tag takes the update below.

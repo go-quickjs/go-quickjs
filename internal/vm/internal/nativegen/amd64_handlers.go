@@ -1448,7 +1448,7 @@ func nativeEmit(v *variant) (*block, error) {
 		a.Jcc(CondNE, copyByte)
 		g.next()
 	})
-	for _, emit := range g.counterLeaves {
+	for _, emit := range g.final {
 		emit()
 	}
 	if len(missing) > 0 {

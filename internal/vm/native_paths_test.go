@@ -915,6 +915,32 @@ func TestRegNativePush(t *testing.T) {
 		String(s) + " " + a.length`, bytecode.RCallMW)
 }
 
+// TestRegNativePop checks the last element and the new length against the
+// Go table, idle and marking, including receivers whose pop must follow
+// the property protocol; and that popping numbers, objects and arrays
+// alike takes no exit.
+func TestRegNativePop(t *testing.T) {
+	nativeCheck(t, `
+		function pop(a) { return a.pop() }
+		var out = [], shared = () => [1, 2, 3]
+		for (var j = 0; j < 80; j++) {
+			var a = [null, false, undefined, -0, {v: 4}, "x"]
+			out.push(pop(a), pop(a).v, 1/pop(a), typeof pop(a), pop(a), pop(a), typeof pop(a), a.length)
+			var b = shared(); out.push(pop(b), shared().length)
+			var h = [0,,]; Object.setPrototypeOf(h, {1: 7, pop: Array.prototype.pop})
+			out.push(pop(h), h.length)
+			var f = Object.freeze([1])
+			try { pop(f) } catch (e) { out.push(e.name, f.length) }
+			var borrowed = {0: 3, length: 1, pop: Array.prototype.pop}
+			out.push(pop(borrowed), borrowed.length)
+		}
+		out.join("|")`, `
+		var a = [], total = 0
+		for (var i = 0; i < 1000; i++) a[i] = i % 3 == 0 ? {v: i} : i % 3 == 1 ? [i] : i
+		while (a.length) { var x = a.pop(); total += typeof x === "object" ? (x.v === undefined ? x[0] : x.v) : x }
+		String(total)`, bytecode.RCallMW)
+}
+
 // nativeLitSrc makes object literals and empty arrays natively: one site
 // of fixed keys in a loop, sites of one first key and others of their
 // own, literals of many keys, of values of every kind and of nested

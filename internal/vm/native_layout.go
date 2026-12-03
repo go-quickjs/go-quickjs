@@ -165,6 +165,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"elemStrAt":          uint64(elemStrAt),
 		"elemStrCharAt":      uint64(elemStrCharAt),
 		"elemStrCodePointAt": uint64(elemStrCodePointAt),
+		"elemPop":            uint64(elemPop),
 		"elemPush":           uint64(elemPush),
 
 		"regCallEnter":     uint64(regCallEnter),

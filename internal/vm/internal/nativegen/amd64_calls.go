@@ -1692,3 +1692,70 @@ func (g *nativeGen) tailTo() {
 	a.StoreImm(RDI, ncTopOK, 0)
 	g.dispatch()
 }
+
+// pop handles a cached zero-argument method call of Array.prototype.pop
+// on a dense array whose last element is its own: the element, taken
+// out and replaced by undefined, its pointer word cleared and stored in
+// R[B] through the write barrier's routine while the collector marks.
+// All checks precede the length change.
+func (g *nativeGen) pop(miss Label) {
+	a := g.a
+	a.LoadU16(RDX, R9, offObjFlags)
+	a.OpImm(And, RDX, int32(objHasData), false)
+	a.Jcc(CondE, miss)
+	a.Load(RDX, R9, sizeObj+offExtData)
+	a.CmpMem(RDX, RDI, ncFuncT, true)
+	a.Jcc(CondNE, miss)
+	a.Load(R9, R9, sizeObj+offExtData+8)
+	a.LoadU8(RDX, R9, offFDElemOp)
+	a.OpImm(Cmp, RDX, int32(elemPop), false)
+	a.Jcc(CondNE, miss)
+	a.LoadU8(RDX, R9, offFDBound)
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondNE, miss)
+	a.Load(R8, RSI, 16)
+	a.CmpMem(R8, RDI, ncObjBits, true)
+	a.Jcc(CondNE, miss)
+	a.Load(R8, RSI, 24)
+	a.LoadU8(RDX, R8, offObjClass)
+	a.OpImm(Cmp, RDX, int32(ClassArray), false)
+	a.Jcc(CondNE, miss)
+	want := objHasExt | objArrayLengthWritable
+	a.LoadU16(RDX, R8, offObjFlags)
+	a.OpImm(And, RDX, int32(want|objHasSparseElements|objSharedElems), false)
+	a.OpImm(Cmp, RDX, int32(want), false)
+	a.Jcc(CondNE, miss)
+	a.Load(RDX, R8, sizeObj+8)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, miss)
+	a.Lea(RDX, RDX, -1)
+	a.MovRR(R9, RDX)
+	a.ShiftImm(Shl, R9, 4, true)
+	a.Load(RCX, R8, sizeObj)
+	a.Op(Add, R9, RCX, true)
+	a.Load(RCX, R9, 0)
+	a.CmpMem(RCX, RDI, ncHole, true)
+	a.Jcc(CondE, miss)
+	// The element's words kept in the scratch words across the barrier's
+	// routine, which the clearing of a pointer word may call.
+	a.Store(RDI, scr(sI), RCX)
+	a.Load(RCX, R9, 8)
+	a.Store(RDI, scr(sWin), RCX)
+	a.Load(RCX, RDI, ncUndef)
+	a.Store(R9, 0, RCX)
+	a.Store(R8, sizeObj+8, RDX)
+	cleared := a.NewLabel()
+	a.CmpMemImm8(R9, 8, 0)
+	a.Jcc(CondE, cleared)
+	a.Lea(RAX, R9, 8)
+	a.Op(Xor, RCX, RCX, false)
+	g.ptrStore()
+	a.Bind(cleared)
+	// R[B], the element: its pointer word by the barrier's routine too.
+	a.Load(RAX, RBX, 0)
+	g.decB(RDX)
+	a.LeaIdx(RAX, R12, RDX, 1, 0)
+	a.Load(R9, RDI, scr(sI))
+	a.Load(R8, RDI, scr(sWin))
+	g.storeValue()
+}

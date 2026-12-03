@@ -695,7 +695,8 @@ are, a BigInt the Value holds being held one way), a string's `charCodeAt`
 (fused, or the built-in a method call's site has cached) and the built-ins
 `codePointAt`, `at` and `charAt` a method call's site has cached,
 an element written at an array's length where it has room,
-`Array.prototype.push` of one argument, a `switch`'s table, a for-in's step
+`Array.prototype.push` of one argument, a zero-argument `pop` of a dense
+array's own last element, a `switch`'s table, a for-in's step
 over an array's indices or a snapshot of keys, a for-of's step over a dense
 array or a generator of register code, a destructuring's step over an array
 by the intrinsic iterator (`iter_step`), a cursor's close where nothing is

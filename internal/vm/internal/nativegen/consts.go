@@ -34,7 +34,7 @@ var (
 // Calls, leaves and caches; and the bases of the Runtime's and a
 // closureCode's fields the code reads relative to the context's rt and cc.
 var (
-	elemStrCharCodeAt, elemPush int32
+	elemStrCharCodeAt, elemPush, elemPop int32
 	// elemStrAt, elemStrCharAt and elemStrCodePointAt are the elemOps of
 	// String.prototype's at, charAt and codePointAt, which with
 	// charCodeAt's are four in a row (strIntrinsic).
@@ -133,7 +133,7 @@ func loadConsts() {
 	for _, c := range []struct {
 		p    *int32
 		name string
-	}{{&elemStrCharCodeAt, "elemStrCharCodeAt"}, {&elemPush, "elemPush"},
+	}{{&elemStrCharCodeAt, "elemStrCharCodeAt"}, {&elemPush, "elemPush"}, {&elemPop, "elemPop"},
 		{&elemStrAt, "elemStrAt"}, {&elemStrCharAt, "elemStrCharAt"}, {&elemStrCodePointAt, "elemStrCodePointAt"}, {&regCallNative, "regCallNative"},
 		{&regCallEnter, "regCallEnter"}, {&regCallThis, "regCallThis"}, {&regCallObjThis, "regCallObjThis"},
 		{&regCallOut, "regCallOut"}, {&regCallLeaf, "regCallLeaf"}, {&regLeafArg, "regLeafArg"}, {&regLeafCode, "regLeafCode"},
