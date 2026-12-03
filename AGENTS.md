@@ -232,6 +232,21 @@ concurrently.
   `appendTransition`'s bookkeeping and `regCtorThis`, rather than a copy.
   The Go table (other architectures, `QJS_NONATIVE`) keeps its existing
   leaf paths (`leafCall`, `pureCall`) and gains no new Go-side evaluator.
+- internal/vm's tests run every Go handler of `regTable` after two
+  checks, which a `_test` file's init puts before each
+  (`stacktop_check_test.go`; production code has neither):
+  `checkStackTop`, that the runtime's stack top is past the top frame's
+  registers, where a call Go makes from the frame puts its window; and
+  `checkTailToInvariants`, what lets the native handlers' tail call
+  (nativegen's `tailTo`) skip the fields of a Go frame not yet made -- a
+  call's frame has no this binding, and `with_push`, which alone sets a
+  frame's with and eval scopes, runs only where Go has made every frame
+  (`TestNativeMakeTopClearsFrame` holds the third: `nativeMakeTop` leaves
+  none of the three on the frame it makes). A stale stack top a tail
+  call left had put a getter's call over its caller's registers.
+  `TestHandlerTables` pins the table as the inits made it
+  (`regTableUnchecked`). A change to the frames, the calls or the native
+  handlers keeps the checks, and a new invariant of the kind gets one.
 - Add a regression test for every semantic bug. Prefer an exact result and
   error type over a broad smoke test.
 - Do not weaken conformance expectations, add skips, or change expected
@@ -716,6 +731,16 @@ Under qemu, a test that runs its own binary as a child
 its child form directly: set the environment variable that marks the
 child, and the `GODEBUG` the parent would give it.
 
+Nor can qemu-user (10.2.1, on amd64) be trusted with native code under
+load. Run beside other test processes, the vm suite with the JIT has, at a
+base and at its change alike, dereferenced a nil string or met an empty
+element in `TestJITRegExpNative`, made the collector report a pointer to a
+free object or a bad pointer in the Go heap, and given
+`TestBaselineStress`'s `random_shuffle` a wrong answer. Every such test
+passed alone, and 30 runs of the suite on an Apple M5 Max had none of
+these. Their cause is not known. A failure that appears only under qemu
+says nothing about a change until it reproduces on an arm64 machine.
+
 For Intl changes, also run the exact golden tests:
 
 ```sh
@@ -1147,6 +1172,27 @@ each construction from native code into a call of Go -- 6 such calls in Are We
 Fast Yet's Json became 276,526 -- and was timed on the V8 suite and Octane
 alone: Are We Fast Yet ran 36% slower with the JIT, which `-jitreport` showed
 plainly and nobody read.
+
+A change to the JIT, the baseline tier or the native handlers runs V8's
+Web Tooling Benchmark to its end before it lands: its 18 tools in 20
+processes with both tiers and 20 with the optimizing tier alone, each
+tool's result in each run equal to the interpreter's. `-hashes` writes
+each run's result hash, a line a tool; `-want` fails a process whose
+tool answered otherwise than that file says. A wrong answer may not throw:
+a stack top a native tail call left stale had Prepack fail its own
+invariant, and only after Babel's run in the same process. Two runs of
+the interpreter give the reference, and must agree with each other.
+
+```sh
+go run ./internal/cmd/v8bench/webtooling -dir /tmp/webtooling
+go build -tags quickjs_jit -o /tmp/v8bench ./internal/cmd/v8bench
+/tmp/v8bench -bench webtooling -dir /tmp/webtooling -mode fixed -n 1 -hashes /tmp/wt-ref.txt
+/tmp/v8bench -bench webtooling -dir /tmp/webtooling -mode fixed -n 1 -want /tmp/wt-ref.txt
+for i in $(seq 20); do
+  /tmp/v8bench -jit -bench webtooling -dir /tmp/webtooling -mode fixed -n 1 -want /tmp/wt-ref.txt || echo FAIL
+  /tmp/v8bench -jit -jitnobaseline -bench webtooling -dir /tmp/webtooling -mode fixed -n 1 -want /tmp/wt-ref.txt || echo FAIL
+done
+```
 
 ## Releases
 

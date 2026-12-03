@@ -344,7 +344,7 @@ levels below it; a closure of other code than the state's; a slot past
 the frames' block at hand. Levels the bridge entered from the handlers'
 frames, and their native callees, are given native contexts by Go, which
 takes the bridge's level over first (`jitBridgeTake`): the one-loop
-driver (docs/jit-design.md, item 1b) removes that.
+driver (docs/jit-design.md, stage 6's "One loop") removes that.
 
 `jitIn` makes the callee's frame past the level's: it raises the
 runtime's frame depth to the level's frame's (`nativeCtx`'s `jitDepth`),

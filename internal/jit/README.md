@@ -1658,7 +1658,12 @@ exit site is its block's start. Both count each call the code inlines at
 the instructions of what it inlines there, at every depth (`workAt`,
 `ssa.Func`'s `InlineWork`): the callee's body is work the code does.
 Every `jitSSAProbe` stretches, code whose work does not make up for
-them Go no longer enters (`entrySlow`), native callers calling it still;
+them Go no longer enters (`entrySlow`), native callers calling it still.
+The stretches are Go's entries and the calls of Go made in them; a call
+of Go the code makes as a native callee's level (`jitRegRun`'s own -1)
+is counted apart (`nestedGoCalls`, `nestedCaught`), its work being the
+callee's, which `jitRegCalleeProfit` judges by `calleeGoCalls` against
+`calleeWork`;
 stretches begun at a loop are judged apart (`loopSlow`) -- and so are a
 run's stretches after its host exits, where native code goes on at once,
 a run that left at a
@@ -4765,6 +4770,16 @@ of the callee's -- a property's read or write whose site is not
 megamorphic, a construction whose pool ran out (`jitRegLeftAtSite`) --
 nor one of code to be compiled again, nor one whose operation threw, which the callee
 called natively leaves native code for just the same.
+Past `jitInlineExits` such exits the compile again is due at once
+(`jitRegInlineDue`, the entry's `reoptNow`), not after the learned
+budget, since there is no feedback to settle: the code leaves native code
+at every call of the callee meanwhile. Where that compile is refused --
+a function of host operations alone, compiled for a call that was native
+and no longer is -- the code is invalidated ("inlined-refused" in the
+tier trace) and the function warms again on the first compile's path,
+the call not inlined in the code compiled next (V8-like: V8 deoptimizes
+at the first such exit; here the code is kept for `jitInlineExits` exits
+and a refused compile).
 
 An inlined typed callee's window has its raw slots: the function's slot
 kinds (`ssa.Func`'s `Kinds`, the exits' `abi.ExitFrame` `Kinds`) are its

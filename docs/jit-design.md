@@ -2570,10 +2570,10 @@ and 2.
     compiling on the spot and at one thread, where each function the
     bundle runs a few times is given baseline code on the goroutine;
     Typescript's first+steady 2.2% slower compiling in the background,
-    3.2 to 4.5% on the spot. So the tier stays opt-in
-    (`-jitbaselinetier`); its compile's cost on the goroutine, and
-    whether a function a bundle runs a handful of times should earn
-    baseline code at all, come first. D4's 2x and 4x
+    3.2 to 4.5% on the spot. So the tier stayed opt-in until its first
+    landing (below); its compile's cost on the goroutine, and whether a
+    function a bundle runs a handful of times should earn baseline code
+    at all, are still its first follow-ups. D4's 2x and 4x
     thresholds worse on every target but PdfJS, 400 stays; the back-off
     (a deopt doubling the next budget) 4 to 9% worse, dropped; the raise
     mixed, 500 stays; the delay bit not tried, no count of a compiled
@@ -2586,6 +2586,41 @@ and 2.
     stretch entered from the interpreter, which prices the crossing; the
     callbacks' and generators' first rounds; `upvalue_sum`'s reloaded
     cell. And RayTrace's and FirstRender's rows of (i).
+  - *The first landing:* the tier is on wherever the JIT is, by the
+    owner's decision on the figures above; `WithJITBaseline(false)`,
+    `qjs --no-baseline` and v8bench's `-jitnobaseline` run the optimizing
+    tier alone, which is what every figure above with the optimizing tier
+    alone measured. Landed with it, from stage 6: the optimizing tier's
+    calls by the handlers (`jitIn`), the comparisons Go makes whole by a
+    routine of their own and the reoptimization of an inlined callee that
+    leaves at every call (stage 6's status).
+  - *Against the projection,* this landing's head on a Ryzen 5 3600,
+    both tiers against the optimizing tier alone where not said:
+
+    | | Projected | Measured |
+    |---|---|---|
+    | Compile, an instruction | 0.25 us or less | 0.46 us (Typescript's first run, 514 compiles of 33,436 instructions); Box2D 0.58, PdfJS 0.54, RayTrace 0.75, FirstRender 0.84, DeltaBlue 0.74 |
+    | Typescript | 1,530 to 1,330 ms, both tiers | against main: steady +0.1 to 2.0%, first run and steady +3.5% on the spot, +2.1% in the background, +3.5% at one thread |
+    | ssr's first render | at or below the interpreter's 35.5 ms, from 65 | -0.3% (default), 0.0% (background), +0.4% (one thread); against main -2.3% steady, -1.6% first run; the interpreter's 28.3 ms steady and 33.8 ms first run against the JIT's 44.1 and 55.9 ms, at main and here |
+    | Box2D, PdfJS, RayTrace first runs | 6 to 22% faster | first run and steady, both tiers against main: Box2D -5.6%, PdfJS -0.4%, RayTrace -1.2% |
+    | The V8 suite's composite | +0.5 to 1% | against main, 4 placements of 3 rounds: both tiers 9,558 to 9,687 (+1.3%), the optimizing tier alone 9,627 to 9,683 (+0.6%), the interpreter 3,095 to 3,175 (+2.6%) |
+
+    The projection counted the interpreted share recovered at 1.5 to 2x
+    and runs after deopts and exits continuing natively; the owned
+    operations reached 1.29 to 1.57x their handlers (the gate's (ii)
+    above), with the calls still the handlers'.
+  - *Open, landed as a listed cost:* compile speed on large functions and
+    on first runs. Octane's Mandreel, whose functions are long, compiles
+    its 114 templates' 26,757 instructions at 0.6 us an instruction, past
+    the kill gate's 0.5, 16 ms on the runtime's goroutine of its first
+    run: its first run and steady, both tiers, 6.1% slower than before
+    this landing, against 1.5% faster with the optimizing tier alone --
+    the tier's 7.7%. The V8 suite's DeltaBlue compiles its templates in
+    its first run, on the runtime's goroutine where compiles are on the
+    spot: its first run, both tiers, 23.6% (the V8 suite) to 26.4%
+    (Octane) slower than before this landing, 25 to 27% at one thread;
+    and 2.4 to 9.4% slower, across runs, where they go to the background.
+    Follow-ups of the tier.
 
 ### Stage 6: the call path
 
@@ -2636,6 +2671,37 @@ frame record.
   over ten -- short of the stage's projected gain, which needs the
   baseline tier's calls of optimized code and the optimizing tier's
   frames on the value stack too.
+  Then, with the baseline tier's first landing: optimized code calls a
+  callee it does not compile by the handlers, from native code, its level
+  given a native context the handlers run on (`jitIn`; docs/calls.md,
+  "Optimized code's calls by the handlers"), from inlined frames and
+  native callees' levels too, a site's targets learned there; a callee its
+  native callers call often judged by their sites' call frequency, V8's
+  form (`jitRegCalledOften`), its own budget counted until then; a
+  branch's comparison that may run script through a routine of its own
+  (below); and an inlined callee that leaves at every call compiled for
+  again at once, the compile's refusal invalidating the code. What that
+  leaves to Go, and what it costs, in Typescript and relational_objects:
+  "One loop" and "A comparison that runs script from optimized code",
+  below.
+  - *Landed as listed costs,* on a Ryzen 5 3600 at every placement:
+    carried_exit_loops with the JIT, +4.6%, the frame records' slot
+    bound (`abi.MaxRecords`) raised to 320 letting a large function
+    inline more than its size budget would (the follow-ups, below); and
+    args_read in the interpreter, +7.4%, a cost of the frame records for
+    a callee that keeps its arguments: its call writes the record's two
+    words in the value stack, tests at its entry whether its arguments
+    are kept, puts them on the argument stack out of line (`keepArgs`, a
+    jump there and back), and writes its whole Go frame, as before the
+    records, with none of a lazy frame's saving; Are We Fast Yet's Json
+    in the interpreter, 3.3 to 3.9% slower, with 1 to 4% more
+    instructions retired, the same work of the call path; and Octane's
+    Typescript, whose compiles the call-frequency rule
+    (`jitRegCalledOften`) makes 11% more of -- 613 against 551 a run,
+    620 with the optimizing tier alone -- each compile's phases level
+    with the base's: 36 to 52 ms more compile work a run, and 1 to 4%
+    more run time, as the compiles are made on the spot or in the
+    background.
   - *Planned:* the optimizing tier's levels on the value stack beside
     the records, rather than in the array of contexts, which removes the
     context limit and the bridge's fallback for want of a context (4
@@ -2660,9 +2726,9 @@ frame record.
   made by Go before its learned compile, against 107 while the callee
   was judged slow).
 
-#### 1b: one loop
+#### One loop
 
-Scope:
+The call path's next step, planned. Scope:
 
 - `nativeDrive` becomes the only loop. An optimized level is a frame of
   the native frame stack: a state of its own, its context and its
@@ -2713,7 +2779,7 @@ Scope:
     - What it runs is nearly the same: 354 native and 3,072 not entered
       at stage 4's tip, against 384 and 3,249.
     - One loop makes such an entry a frame push, not Go's entry, whose
-      cost that minimum stands for, so 1b sets the judgment again.
+      cost that minimum stands for, so one loop sets the judgment again.
   - With the baseline tier on, two more are newly judged slow.
     - `VarDecl.prototype.emit` (typescript-compiler.js:1796) is judged
       as `IfStatement`'s `emit` is. It forwards to the emitter's
@@ -2793,18 +2859,18 @@ pinned and popped around the call, `jitRegGoCallNested`), and Go's call
 path into `valueOf` (`callObject`, `regRunFD`, the JIT's entry checks),
 then back.
 
-What it costs: relational_objects, Ryzen 9 9950X3D2, -jit, ns per
-operation:
+What it costs: relational_objects, Ryzen 5 3600, ns per operation, at
+4 placements:
 
 | | relational_objects |
 |---|---|
-| stage 4's tip, at two placements | 372 |
-| the interpreter alone | about 300 |
-| this landing, compares Go makes whole through the routine, at two placements | 529 |
+| main (2eae4dcf6), -jit | 1,069 |
+| the interpreter alone | 892 at main, 909 here |
+| this landing, compares Go makes whole through the routine, -jit | 1,451, 35.7% slower than main at all 4 placements |
 
 Putting off a native callee's own frame for such a call, as the levels
-below it are put off, measured 447 at one placement. It is not taken: 1b
-removes the frame setup as a whole, and the step would only stand in for
+below it are put off, measured 447 at one placement. It is not taken: one
+loop removes the frame setup as a whole, and the step would only stand in for
 it.
 
 Stage 4's tip was fast only by accident: its loop finished in the
@@ -2815,7 +2881,7 @@ target of the round after it.
 
 The fix, in order:
 
-1. One loop (1b), so that a call of script from native code is a frame
+1. One loop (above), so that a call of script from native code is a frame
    push, not Go's call path and its setup.
 2. The comparison's slow path as native routines that call `valueOf` and
    `toString` natively, not through Go: `GoStubCompare`'s routine made a
@@ -2824,6 +2890,220 @@ The fix, in order:
 
 The gate: relational_objects within 3% of the interpreter's time or
 better, so that the JIT no longer loses to our own interpreter on it.
+
+### Follow-ups after the baseline tier's first landing
+
+What stage 5 and 6's first landing leaves open, each with what it is, the
+evidence for it and, where it has one, V8's mechanism. The first group's
+two items are worked on at the same time; the groups after it are listed
+as they stand.
+
+#### Next: two items worked on at the same time
+
+Neither waits for the other.
+
+- *relational_objects.* A comparison that may run script, made from
+  optimized code, goes through Go's call path, and the JIT is slower on
+  it than our own interpreter. The cost, V8's mechanism (`LessThan` and
+  `ToPrimitive` calling `valueOf` through the `Call` builtin on the same
+  stack), the fix in order and its gate: "A comparison that runs script
+  from optimized code", above.
+- *The optimizing tier's code against Maglev's on DeltaBlue.* With Maglev
+  alone, Node 26 runs a steady DeltaBlue run in 0.19 ms; the optimizing
+  tier, in 0.79 ms (Ryzen 5 3600). On DeltaBlue its compiles cost about
+  what Maglev's do for the same amount of code, and the warm runs are
+  native code throughout: the functions it refuses cost nothing, the 8
+  it refuses being inlined where they run. The gap is the code it makes.
+  The profile's ranked list (shares from a Ryzen 9 9950X3D2):
+  1. Allocation of objects and `new Array()` natively: the pools' refills
+     are 14% of the run. V8 allocates inline in the young generation, a
+     bump of the allocation top in the optimized code itself.
+  2. Field representations kept in the shape, so that a field read needs
+     no check of what it holds. V8's maps record each field's
+     representation (Smi, double, heap object) and its field type.
+  3. Dependencies on stable prototypes and protector cells, in place of
+     checks in the code. V8's optimized code registers dependencies on
+     stable maps and on protectors, and is deoptimized when one breaks.
+  4. Loop counters as int32. Maglev keeps a loop phi in an int32
+     representation where its feedback and range allow.
+  5. The cost of a native call and of an inlined `push`. Maglev calls a
+     function of known arity directly and inlines `Array.prototype.push`.
+  6. Values stored for exits and loaded again. V8's frame states are
+     metadata of the deoptimization data: the values stay in their
+     registers and stack slots, and nothing is stored at an exit's point.
+  7. Property reads made again, in part or in whole, though nothing
+     between could change them. TurboFan's load elimination, and
+     Maglev's known node aspects, reuse a loaded property.
+  8. Int-to-string concatenation done natively. V8's `NumberToString`
+     builtin, with its cache, and `StringAdd`.
+
+#### First runs
+
+- *The optimizing tier's compile speed.* Each compile is the cost of
+  everything the tier decides to compile, and the call-frequency rule
+  has made that 11% more of Typescript's functions (stage 6's listed
+  costs): 613 compiles a run, 36 to 52 ms more compile work, the phases
+  each level with the base's. Node compiles the same program's functions
+  as Octane's own harness runs it, repeating the benchmark for about a
+  second (Node 26, Ryzen 5 3600): at one thread, 669 Maglev compiles in
+  291 ms, about 0.43 ms each, and 169 TurboFan compiles in 429 ms, about
+  2.5 ms each; by default 729 Maglev compiles in 450 ms and 365 TurboFan
+  compiles in 549 ms, mostly on background threads. Ours are 613 in 513 ms
+  a run, about 0.84 ms each, on the runtime's goroutine where they
+  are made on the spot: about twice Maglev's a compile. The harnesses
+  differ -- Octane's repeats the benchmark, ours times one run's
+  compiles -- so the totals compare roughly, the figures a compile more
+  closely. The compiler is to be made much faster, phase by phase, with
+  `-jitcompile` and `TestJITCompileWork` holding each step to its
+  measured work: the SSA's build and optimization, the backend's
+  analyses, the register allocation and the encoding, and the garbage
+  each compile leaves. Every compile the rules add is paid at this
+  price, so the price comes first.
+- *The JIT's fixed cost.* DeltaBlue's first run takes 8.9 ms with every
+  compile in the background, against 5.1 ms interpreted, and allocates
+  2.2 MB against 0.5 MB (Ryzen 5 3600). What makes up the difference is
+  to be measured before anything is fixed.
+- *When to compile.* Our interpreter runs close to Sparkplug's speed, and
+  V8's budgets, which are set for Ignition, compile earlier than pays
+  here. The thresholds are to be decided by measured cost and benefit,
+  not by taking V8's. V8's are the interrupt budget and the invocation
+  counts for Sparkplug, Maglev and TurboFan.
+- *The baseline tier's compile speed.* 0.6 to 0.7 us an instruction, 90%
+  of it in the stencils, and the background batches. This closes the two
+  listed costs in stage 5's status: Mandreel's and DeltaBlue's first
+  runs. V8 compiles Sparkplug code in batches.
+- *A baseline compile's work, counted.* The baseline compiler counts its
+  passes over a function (`Stats.Passes`) and the bytes it emits, which
+  `TestBaselineCompileLinear` judges its growth with a function's size
+  by, but no steps within a pass, so that a pass that grows faster than
+  its function shows only in time. `TestJITCompileWork` holds the
+  optimizing tier's compiler to a record of its work, each backend
+  phase's steps among it (`mir.Times`); step counters in the baseline
+  compiler's loops would let a test judge its compiles the same way.
+
+#### The baseline tier and calls
+
+- *Baseline code calls optimized code through Go.* Sparkplug code calls a
+  function through the `Call` builtin, which jumps to whatever code the
+  function has. Ours goes through Go, whose round trip the judgment of
+  the callee's entries counts: Octane's Game Boy's `graphicsJIT`
+  (gbemu-part2.js:7298) is judged slow for its baseline callers'
+  crossings, not for its own code.
+- *Typed baseline code is never flushed or reclaimed.* The baseline
+  tier's drop leaves typed code alone, so that code a frame still runs
+  is never closed under it. Nothing reclaims it later. V8 flushes the
+  baseline code of functions that have gone unused.
+- *A budget's restart reads the caches' mark when the budget is spent.*
+  A change since the budget began restarts it at the check, when the
+  budget is spent, not at the change. V8 raises the budget when an IC
+  changes (`NotifyICChanged`). Since this landing the mark is compared
+  only on the template it was taken from (`jitRegMarkMoved`). Compared
+  across a kept Program's runs, it had kept React DOM's renderer out of
+  optimized code for good in the fresh suite's ProgramBundle.
+- *A kept Program's counted runs, lost with each template.* Not yet
+  checked before this landing. In a Program run again, a function
+  called fewer times a run than its budget's armed count loses the runs
+  counted on each run's template when the next run makes a new one. In
+  a test program whose function is called 300 times a run, the function
+  was never compiled in 100 runs. Like the restart above, it comes from
+  a budget kept per template rather than per function. The follow-up
+  starts by checking whether the code before this landing shares it.
+- *A target learned by its code is called, not inlined.* A call that
+  has met a closure of one function made from another template -- a kept
+  Program's functions, made anew at each run -- learns its target by
+  the code and is checked by it (`jitRegSameTemplate`, ssa.CallSite's
+  `ByCode`), and the call is made natively, never inlined
+  (`jitInlineTarget`): an inlined call is guarded by its closure's
+  object (`OpSameObject`), and an inlined body has no closure at run time
+  to read its captured bindings from, only the one the site learned. In
+  the fresh suite's ProgramBundle, React DOM's `la` (bundle.js:74),
+  whose callees each run makes anew, calls all 27 callees it had inlined
+  by their objects. Those with no code of their own -- `u`, judged slow --
+  are called through Go where the base inlined them, which more than
+  doubles the program's calls of Go of functions (18,874 against 8,459
+  over 200 runs). Two steps would win the inlining back, both on a guard
+  that compares the closure's function, environment and realm rather
+  than its object ("same code"): inlining a by-code target whose body
+  reads nothing of its closure -- no upvalues, home object, arrow's this,
+  reference to itself or `arguments` -- 3 of `la`'s 27 (`U` twice, `J`);
+  and inlining any such target with its captured bindings read from the
+  call's target at run time, as V8's TurboFan inlines a target its
+  feedback cell names, taking the context from the call's target value:
+  the call has the closure it calls, and the inlined body reads from it.
+  The second covers the other 24.
+- *Calls of React's components left to Go by jitIn.* In ProgramBundle,
+  about 28,000 calls a 40-iteration run (Price, Tags, Reviews, Rating and
+  Product) are left to Go for a reason jitIn's classification of its
+  refusals does not name ("left: other"). The check that refuses them is
+  to be named first.
+- *Leaf calls without a frame from native code.* These are counted
+  nowhere, as before this landing. Whether to count them is a choice to
+  make by timing.
+- *The frame records' slot bound decides how much a large function
+  inlines.* The bound on a frame's record slots (`abi.MaxRecords`, 320
+  since the baseline tier's compile, 256 before) stops a large
+  function's inlining before the inliner's own size budget does.
+  `extra_carried_loops` in the micro-benchmarks' carried_exit_loops, a
+  function of 85 registers, inlines 44 callees against 38 before this
+  landing -- 36 with the frame records at 256 slots, which take two
+  registers of each call window: the `s.add(d)` sites of its loops 3 to
+  6 fit only under the larger bound, which costs 8.7 KB of code (139.7
+  against 131.0 KB) and 48 more exits (486 against 438), and the row is
+  4.6% slower on a Ryzen 5 3600 -- a listed cost of this landing. The
+  bound was raised for small frames: at 256 call_mutual inlined 60
+  callees against 76 at 320, and was 39% slower. V8 decides how much to
+  inline by its inlining budgets -- the inlined bytecode's cumulative
+  size and each callee's -- the frame's layout only a hard ceiling. The
+  follow-up has the inliner's own size budget decide, the slot bound a
+  ceiling alone.
+- *The call of a callee that keeps its arguments.* Since the frame
+  records, such a callee's entry tests whether its arguments are kept,
+  keeps them out of line (`keepArgs`) and writes its whole Go frame,
+  with the record's two words besides: args_read, whose callee reads
+  `arguments` in a loop, is 7.4% slower in the interpreter on a Ryzen 5
+  3600, and Are We Fast Yet's Json 3.3 to 3.9% slower with 1 to 4% more
+  instructions retired, listed costs of stage 6. V8 has one frame layout
+  for every interpreted and baseline frame: the caller pushes the actual
+  arguments and the frame holds their count, with no frame of its own
+  for an argument count that differs from the parameters' (the arguments
+  adaptor frame is gone); a function that uses `arguments` makes the
+  object in its own prologue, by bytecode (`CreateMappedArguments`,
+  `CreateUnmappedArguments`), from the arguments already on the stack;
+  and TurboFan's escape analysis removes the object where only its
+  length and indexed reads use it and no parameter is mapped to it,
+  reading them from the frame. So the follow-up does not trim the
+  heavier entry: a callee that keeps its arguments takes the same lazy
+  entry as any other, and its argument reads (`args_len`, `args_index`)
+  and the object's making read the arguments where the caller's call
+  window already holds them. To be judged by its own measurement on that
+  machine.
+
+#### Older items
+
+- Call feedback from the interpreter's caches, and an inlined polymorphic
+  call's miss made as a call rather than an exit. V8 reads call targets
+  from the feedback vector, and an inlined polymorphic call falls back
+  to a generic call.
+- Learned targets shared across the copies of a site that inlining
+  makes.
+- An inlined walker's call of `this.pre` that cannot be made as a frame
+  call (Typescript's `walkListChildren`, `AstWalker`'s walk inlined in
+  it).
+- An epoch in the inline cache's entry for the handlers' reads of
+  globals. V8's global loads depend on the property cell, which is
+  invalidated when the global changes.
+- The memory of the test suite on 386.
+- The baseline tier's stress test's failures, seen only under qemu-user
+  under load (AGENTS.md, Validation). They need a native reproduction
+  before anyone chases them.
+
+#### Not pursued, with why
+
+- *A fast mode of the optimizing compiler:* a second, cheaper pipeline
+  beside it. On DeltaBlue its compiles cost about what Maglev's do for
+  the same code; on Typescript about twice Maglev's a compile. Making the
+  one compiler faster is the follow-up above (First runs), not a second
+  mode.
 
 ### Stage 7: the object model, dependencies and numbers
 

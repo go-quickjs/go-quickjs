@@ -229,6 +229,38 @@ their own were not slower (Gameboy 969 to 977 ms, against 987 to 994; zlib
 `GOGC` trades in the same way, more plainly: `GOGC=400` took 20% off fifty
 renders at one thread, and the peak heap went from 60 MB to 136.
 
+## The JIT's baseline tier
+
+With `WithJIT`, a runtime runs two tiers: the baseline tier, which gives a
+function code made from its register code by templates once it has run
+about eight times its length, and the optimizing tier, which compiles the
+functions that stay hot. The baseline code is the function's, shared by
+every closure of it in the runtime, so a program run again compiles
+nothing anew; it never deoptimizes, and it records what its sites meet
+for the optimizing tier as the interpreter does.
+
+`WithJITBaseline(false)` turns the baseline tier off, the optimizing tier
+then compiling alone, as Node's `--no-sparkplug` does; `qjs --no-baseline`
+is the same for the command. What the tier costs against the optimizing
+tier alone, on a Ryzen 5 3600:
+
+| Workload | On the runtime's goroutine, one thread | On the goroutine, default | In the background |
+|---|---|---|---|
+| EvalBundle, a bundle evaluated anew | +6.0% | +5.3% | -1.0% |
+| ProgramBundle, a bundle run again as a Program | +1.1% | +7.6% | -5.4% |
+| FirstRender, a fresh runtime's first React render | +0.4% | -0.3% | 0.0% |
+| Octane's Typescript, first run and steady | +1.7% | +1.4% | +1.0% |
+
+Code kept on a runtime, whose functions run warm rather than hot, gains:
+v8bench's fresh workloads of kept code ran 1 to 3% faster with the tier
+(KeptRender and KeptProgram 3.0% faster than before this landing with both
+tiers, 1.6% with the optimizing tier alone). Turn it off for a host that
+runs each program once and briefly, or where the memory its code takes --
+held to a quarter of the JIT's budget, and no more peak heap in
+ProgramBundle at one thread, 31.7 to 31.8 MB with both tiers against
+31.7 MB with the optimizing tier alone -- counts for more than the
+warm-up.
+
 ## Moving values between runtimes
 
 `Serialize` and `Deserialize` are structured cloning, what `structuredClone`
