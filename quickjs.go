@@ -279,8 +279,10 @@ func WithJITMemoryLimit(bytes int64) Option {
 // as with the collector stopping the world (GODEBUG=gcstoptheworld=1), with
 // WithJIT and without. Waiting, when the runtime finds the
 // collector marking -- at its interrupt checks, which come at least every
-// thousand loop iterations or four thousand calls, and where the JIT's code
-// returns to Go or calls it -- it sleeps until the marking ends, its P idle,
+// thousand loop iterations or four thousand calls, in the native
+// interpreter's and the baseline tier's code at their budgets' polls, and
+// where the JIT's code returns to Go or calls it -- it sleeps until the
+// marking ends, its P idle,
 // and Go marks with the idle P at full speed: the suite took 1.02 times as
 // long as with the world stopped, 1.03 with the JIT, 85% of the difference
 // won back.

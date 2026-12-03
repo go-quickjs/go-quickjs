@@ -559,7 +559,8 @@ func nativeStoreRefGo(slot *unsafe.Pointer, p unsafe.Pointer) { *slot = p }
 // in R0 to R3, the context in R25. It is a function the Go function that
 // entered the code called, as the JIT's callGo is, and goes on at the
 // context's after with the handler's result in AX (R0) and the context
-// in DI (R25).
+// in DI (R25). Its calls do not wait while the collector marks
+// (Config.GCYield): the code's polls do (checkInterruptNow says why).
 func nativeCallH()
 
 func nativeCallHAddr() uintptr

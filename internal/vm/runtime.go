@@ -1461,6 +1461,20 @@ func (r *Runtime) checkInterruptPoll() error {
 // It is separate from the decrement so that the interpreter can inline the
 // counter into its loop and call this only when it expires. The select is what
 // makes it unsuitable for inlining.
+//
+// It is also where the runtime waits while the collector marks
+// (Config.GCYieldMode). Native code reaches it at its polls: the interrupt
+// budget its handlers and its baseline code spend (R11), a back edge's
+// spent budget and the call handlers' budget. The JIT's code reaches the
+// same wait where it returns to Go or calls it (jitStubEnter,
+// jitHostCall). Some paths reach Go without waiting: nativeDrive's exits
+// for an instruction Go runs, the light calls through nativeCallH
+// (nativeBLProp, nativeBLCompare, nativeBLBig, the closure, literal and
+// built-in calls) and nativeJITCall. Those calls are short and return to
+// native code, which reaches a poll within its budget, so a mark phase
+// waits at most one budget's work for the runtime. A check there would
+// put a branch on nativeDrive's loop, which is layout-locked hot code,
+// for no measured gain.
 func (r *Runtime) checkInterruptNow() error {
 	r.interruptCounter = interruptCheckInterval
 	if r.gcYield.on && r.gcMarking() {

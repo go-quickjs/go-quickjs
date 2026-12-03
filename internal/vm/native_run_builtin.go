@@ -141,6 +141,9 @@ var nativeCallMissFn func(*[1 << 16]Value, bytecode.RInstr, int, *regState) int
 // -- its frame, then jitRegEnter -- without rhCallW's search of the cache
 // the code has searched. A callee rhCallW leaves to regCallMiss (a leaf, a
 // frame that keeps its arguments) is rhCallW's.
+//
+// It does not wait while the collector marks (Config.GCYield): the code's
+// polls do (checkInterruptNow says why).
 func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	r, f, wb := st.r, st.f, st.wb
 	e := &f.cl.regCalls[w.C()]

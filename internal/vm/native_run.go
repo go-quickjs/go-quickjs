@@ -210,7 +210,8 @@ func (r *Runtime) nativeLoop(st *regState, ctx *nativeCtx, f *frame, c *regCode,
 // nativeDrive is nativeLoop's loop: the code entered -- but the first
 // time where entered says the caller has entered it -- and entered again
 // after each instruction it leaves to Go, until the base frame of st
-// returns or throws.
+// returns or throws. Its exits do not wait while the collector marks
+// (Config.GCYield): the code's polls do (checkInterruptNow says why).
 func (r *Runtime) nativeDrive(st *regState, ctx *nativeCtx, entered bool) (Value, error) {
 	// restarted says a tail call has given the frame to its callee in
 	// place and the code goes on with the callee's (nativeRestart).
