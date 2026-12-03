@@ -15,14 +15,18 @@ import (
 
 // fetchCounter is an AsyncModuleLoader over a map of sources that answers
 // from goroutines of its own, after delay, and counts the calls it has out at
-// once.
+// once. With gather set, no call is answered until that many have been made
+// (or a second has passed), so that how many the runtime puts out at once
+// does not depend on how soon the first answer comes back.
 type fetchCounter struct {
 	sources map[string]string
 	delay   func(specifier string) time.Duration
+	gather  int
 
 	mu          sync.Mutex
 	out, maxOut int
 	calls       []string
+	gathered    chan struct{}
 }
 
 func (f *fetchCounter) load(ctx context.Context, req quickjs.ModuleRequest, done func(quickjs.LoadedModule, error)) {
@@ -32,8 +36,21 @@ func (f *fetchCounter) load(ctx context.Context, req quickjs.ModuleRequest, done
 	f.out++
 	f.maxOut = max(f.maxOut, f.out)
 	f.calls = append(f.calls, specifier)
+	if f.gathered == nil {
+		f.gathered = make(chan struct{})
+	}
+	gathered := f.gathered
+	if len(f.calls) == f.gather {
+		close(gathered)
+	}
 	f.mu.Unlock()
 	go func() {
+		if f.gather > 0 {
+			select {
+			case <-gathered:
+			case <-time.After(time.Second):
+			}
+		}
 		if f.delay != nil {
 			time.Sleep(f.delay(specifier))
 		}
@@ -64,7 +81,9 @@ func TestAsyncModuleLoaderGraph(t *testing.T) {
 	}
 	for _, limit := range []int{1, 2, 8} {
 		rt := quickjs.New(quickjs.WithModuleFetchLimit(limit))
-		f := &fetchCounter{sources: sources, delay: func(s string) time.Duration {
+		// The first min(limit, 4) calls -- main's four imports, a1 asked for
+		// only once a has come back -- are all answered once all are out.
+		f := &fetchCounter{sources: sources, gather: min(limit, 4), delay: func(s string) time.Duration {
 			// The first named arrives last.
 			return time.Duration(10-len(s)) * time.Millisecond
 		}}
