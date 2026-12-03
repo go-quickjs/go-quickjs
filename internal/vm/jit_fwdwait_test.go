@@ -62,6 +62,31 @@ func TestJITForwarderWaitsForItsCaller(t *testing.T) {
 	})
 }
 
+// TestBaselineForwarderWaitsForItsCaller checks that the forwarder waits
+// for its caller with both tiers, as with the optimizing tier alone
+// (TestJITForwarderWaitsForItsCaller): the baseline tier's checks at a
+// call that makes no frame -- a construction of the forwarder, which
+// answers it without one (leafForward) -- are made in the caller's frame,
+// the top one, where the wait had looked one below it, at the caller's
+// caller, and the forwarder was compiled on its own budget.
+func TestBaselineForwarderWaitsForItsCaller(t *testing.T) {
+	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
+		t.Skip("no baseline code in this build")
+	}
+	setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = true })
+	nativeForTest(t, true)
+	regBothMarking(t, func(t *testing.T) {
+		rts := regNativeRuntimes(t, fwdWaitSrc)
+		tailGiveRun(t, rts, "mk", Float(5000))
+		if fwdCompiledAlone(rts[0]) {
+			t.Errorf("the forwarder compiled on its own budget before its caller's compile took it")
+		}
+		if e := fwdClosure(rts[0], "mk").closureCode.jitReg; e == nil || e.code == nil {
+			t.Errorf("mk not compiled")
+		}
+	})
+}
+
 // TestJITForwarderWaitEnds checks the wait's ends: a forwarder called by
 // Go, or by a caller whose warm-up is over -- refused, put off for want of
 // room, compiled in the background, deoptimized since the wait began --

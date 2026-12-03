@@ -696,7 +696,15 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 // run. Called from anywhere else -- a caller with code, Go, a built-in, a
 // caller never compiled -- it is compiled on its own budget.
 func (r *Runtime) jitRegForwardWaits(cl *closure, c *regCode) bool {
-	i := r.frameDepth - 2
+	i := r.frameDepth - 1
+	if i >= 0 && i >= r.jitLazyTop && r.frameAt(i).cl == cl {
+		// Its own frame, a call's check at its entry: the caller's is the
+		// one below. The baseline tier's checks at a call that makes no
+		// frame (nativeJITCall's, regConstruct's, regApplyArgs') are
+		// made in the caller's, the top one; looked for below it, the
+		// caller was its caller's, and the forwarder never waited.
+		i--
+	}
 	if i < 0 || i < r.jitLazyTop || !jitRegForwards(cl) {
 		return false
 	}
