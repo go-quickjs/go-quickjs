@@ -306,6 +306,29 @@ func nativeBLProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCt
 	return 1
 }
 
+// regCompareRight is the right operand of compare-and-branch w, as its
+// comparison reads it (regJumpCmp): the register of regs, the frame's
+// window, w names; the binding cl captured that it names; or its
+// immediate. Baseline code's comparison of what is no number
+// (nativeBLCompare) and the optimizing tier's learning of a comparison
+// that met an object (jitRegCompareSeen) read it alike. It reports false
+// for a register or a binding past what regs or cl holds.
+func regCompareRight(w bytecode.RInstr, regs []Value, cl *closure) (Value, bool) {
+	switch k := regJumpCmp[w.Op()]; {
+	case k.reg:
+		if int(w.B()) >= len(regs) {
+			return Undefined, false
+		}
+		return regs[w.B()], true
+	case k.upval:
+		if cl == nil || int(w.B()) >= len(cl.upvalues) {
+			return Undefined, false
+		}
+		return cl.upvalues[w.B()].get(), true
+	}
+	return Int32(w.SB()), true
+}
+
 // nativeBLCompare is a compare-and-branch -- a relational one of two
 // registers, of a register and its immediate or of a register and an
 // upvalue, or a loose equality -- as baseline code calls it, through
@@ -331,12 +354,8 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 		r.jit.blGoCompares++
 	}
 	k := regJumpCmp[w.Op()]
-	a, b := regs[w.A()], Int32(w.SB())
-	if k.reg {
-		b = regs[w.B()]
-	} else if k.upval {
-		b = st.cl.upvalues[w.B()].get()
-	}
+	a := regs[w.A()]
+	b, _ := regCompareRight(w, regs[:], st.cl)
 	if r.jitOn() && w.Op().Lattice() != bytecode.LatticeNone {
 		// The operands' kinds, as the feedback dispatcher records them.
 		cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))

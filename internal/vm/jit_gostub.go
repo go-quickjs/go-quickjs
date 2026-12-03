@@ -5,8 +5,10 @@ package vm
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/fdlibm"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -361,6 +363,71 @@ func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	return jitStubDone(ctx, st, back, r.jitForInPlain(ctx) || r.jitGoCall(ctx))
 }
 
+// jitCompareGo is a branch's comparison Go makes whole (abi.GoCallCompare,
+// ssa.CallSite's Compare) for its routine (abi.GoStubCompare,
+// jitCompareStub), of its two operands in GoArgs: without a frame where
+// neither converts by running script (jitGoComparePlain), with the code's
+// frame where one may (jitGoCall, jitRegCompareMade). V8-like: V8's code
+// calls its LessThan or Equal builtin, native code that calls an object's
+// valueOf itself, where here Go does. Through jitRegWhole -- the register
+// instruction found again and decoded, its registers given the operands and
+// put back, the cells opened on them again, the instruction run by its
+// handler -- relational_objects's comparisons of objects had cost twice
+// what the interpreter spends on them.
+func jitCompareGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
+	r, rare := jitStubCall(ctx, st)
+	if rare {
+		jitStubRare(ctx, st, r)
+	}
+	return jitStubDone(ctx, st, back, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
+}
+
+// jitCompareOp is the comparison of ir's operator op that a branch Go
+// compares whole makes (ssa.CallSite's Operator): a relational one, or a
+// loose equality.
+func jitCompareOp(op ir.Operator) bytecode.Op {
+	switch op {
+	case ir.Lt:
+		return bytecode.OpLt
+	case ir.Le:
+		return bytecode.OpLe
+	case ir.Gt:
+		return bytecode.OpGt
+	case ir.Ge:
+		return bytecode.OpGe
+	}
+	return bytecode.OpEq
+}
+
+// jitGoComparePlain makes a branch's comparison (jitCompareGo) where
+// neither operand converts by running script and nothing throws -- two
+// primitives that are no symbol nor BigInt, or a loose equality of no
+// object and a primitive other than null and undefined -- as GoCompare and
+// GoEqual compare theirs: its boolean to the call's keep cell. It reports
+// whether it made it; what it does not make it leaves to the frame's call,
+// untouched. A BigInt's comparison is the frame's call's, which marks the
+// site for it (regBigOf).
+func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
+	a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+	if a.IsBigInt() || b.IsBigInt() {
+		return false
+	}
+	op := jitCompareOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
+	if op == bytecode.OpEq {
+		if a.IsObject() != b.IsObject() && !a.IsNullish() && !b.IsNullish() || a.IsSymbol() || b.IsSymbol() {
+			return false
+		}
+	} else if !jitPlainOperand(a) || !jitPlainOperand(b) {
+		return false
+	}
+	res, err := r.regCompare(op, a, b)
+	if err != nil {
+		return false
+	}
+	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(res)
+	return true
+}
+
 // jitGoIndexOf is a search of a string or an array (ssa.GoIndexOf,
 // jitSearch) of what it searches for, and its position if the call gives
 // one, its result to the call's keep cell; it reports whether it made it.
@@ -479,6 +546,7 @@ func jitForOfStub()
 func jitRestStub()
 func jitStepStub()
 func jitForInStub()
+func jitCompareStub()
 func jitPowStubAddr() uintptr
 func jitModStubAddr() uintptr
 func jitAtan2StubAddr() uintptr
@@ -497,6 +565,7 @@ func jitForOfStubAddr() uintptr
 func jitRestStubAddr() uintptr
 func jitStepStubAddr() uintptr
 func jitForInStubAddr() uintptr
+func jitCompareStubAddr() uintptr
 
 // jitGoStubs is abi.Encoding's GoStubs: each routine's address.
 func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
@@ -518,5 +587,6 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubRest] = uint64(jitRestStubAddr())
 	s[abi.GoStubStep] = uint64(jitStepStubAddr())
 	s[abi.GoStubForIn] = uint64(jitForInStubAddr())
+	s[abi.GoStubCompare] = uint64(jitCompareStubAddr())
 	return s
 }

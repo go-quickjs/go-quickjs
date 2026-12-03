@@ -2041,7 +2041,10 @@ const NumberLimit = 0xFFF8000000000000
 // Whole), of the registers it reads, its result the one it writes; or a
 // loop's step's answer (GoCallStepResult, ssa.CallSite's StepResult), of
 // the cursor and the result of its iterator's next native code called,
-// the iterator protocol on it, the result as GoCallStep's.
+// the iterator protocol on it, the result as GoCallStep's; or a branch's
+// comparison Go makes whole (GoCallCompare, ssa.CallSite's Compare) of its
+// two operands, its ir.Operator in the high half (GoOpIndexShift), its
+// result a boolean.
 // GoClosurePool is the kind of a closure's (ssa.GoClosure) whose native
 // code takes it from a pool, the pool's address the first operand's
 // pointer word: Go makes it, as it makes any, and fills the pool again if
@@ -2077,6 +2080,7 @@ const (
 	GoCallForward    = 14
 	GoCallWhole      = 15
 	GoCallStepResult = 16
+	GoCallCompare    = 17
 	GoClosurePool    = 1
 )
 
@@ -2111,6 +2115,7 @@ const (
 // GoStubSet), a for...of's cursor (GoCallForOf, GoStubForOf), a
 // destructuring's rest (GoCallRest, GoStubRest), a loop's step
 // (GoCallStep, GoStubStep), a for...in's cursor (GoCallForIn, GoStubForIn),
+// a branch's comparison Go makes whole (GoCallCompare, GoStubCompare),
 // each made with its frame where it cannot be without.
 type GoStub int
 
@@ -2133,6 +2138,7 @@ const (
 	GoStubRest
 	GoStubStep
 	GoStubForIn
+	GoStubCompare
 	// NumGoStubs is how many there are.
 	NumGoStubs
 )

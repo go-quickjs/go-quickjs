@@ -2608,7 +2608,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				// lowering on.
 				r.jitRegReopt(f.cl, e)
 			}
-			if l := r.jitRegLearnedFor(f, e); r.jitRegObjectArithSeen(l, c, wb, exitPC) || r.jitRegCompareSeen(l, c, wb, exitPC) {
+			if l := r.jitRegLearnedFor(f, e); r.jitRegObjectArithSeen(l, c, wb, exitPC) || r.jitRegCompareSeen(l, f.cl, c, wb, exitPC) {
 				// An operator that met an object, run whole by Go from the
 				// next lowering on.
 				r.jitRegReopt(f.cl, e)
@@ -3564,6 +3564,10 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 	if kind == abi.GoCallWhole && op == bytecode.RCallSpread && w.X() == bytecode.RCallSpreadIterable && w.C() == 0 {
 		return r.jitRegSpreadCall(ctx, idx, run, rpc, w)
 	}
+	if kind == abi.GoCallCompare {
+		// A branch's comparison of its operands (jitCompareGo).
+		return r.jitRegCompareMade(ctx, idx, run, rpc, w)
+	}
 	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps) {
 		// A class linked to its parent, an object spread that runs a
 		// getter: made on the operands, not run whole.
@@ -4436,6 +4440,70 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 		r.stack[wb+regs[i]] = saved[i]
 	}
 	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	return true
+}
+
+// jitRegCompareMade makes, for native code, the comparison of a branch Go
+// compares whole (abi.GoCallCompare, jitCompareGo) at register pc rpc of
+// run's frame, w, of its two operands in ctx's GoArgs, by its operator
+// (ssa.CallSite's Operator): with the frame, its pc past the branch, as
+// the interpreter's slow function compares (rsCompare), an operand's
+// conversion -- its valueOf, its toString -- run as any call's, and the
+// boolean to the call's keep cell. The registers are not read nor written,
+// nor the cells opened on them, as jitRegWhole's running of the register
+// instruction needs: what runs reads a captured binding from its cell as
+// any callee does, and the code reads its own back after the call
+// (ssa's reloadAfterCall). A throw the frame's handler takes goes there as
+// regCatch sends it, natively where the call has a continuation for it
+// (jitRegCaughtValue). What does not go on -- a throw, the runtime
+// stopped, the code found invalid -- Go finishes at the exit the code then
+// takes (regPending, regFinishWhole): the error thrown or the handler's
+// register given it, or the branch's target or the instruction after it,
+// the comparison not made again.
+func (r *Runtime) jitRegCompareMade(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
+	s := r.jit
+	f, c := run.f, run.c
+	a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+	s.goCalls++
+	r.noteRegGoCall(w, true, Value{})
+	f.pc = uint32(rpc) + 1
+	last, shared := s.ssaCtx, s.ssaSharedGen
+	res, err := r.regCompare(jitCompareOp(ir.Operator(ctx.GoOp>>abi.GoOpIndexShift)), a, b)
+	s.ssaCtx = last
+	if s.ssaSharedGen != shared {
+		r.jitShareContexts(idx, f)
+	}
+	if err == nil && r.jitOn() && b.IsBigInt() {
+		// A comparison's, of the operands, as rsCompare marks it.
+		r.regBigOf(c, rpc, a, b, a)
+	}
+	if th, ok := err.(*Thrown); ok {
+		if h := c.rc.HandlerAt(rpc); h != nil {
+			// Thrown to the frame's handler, as regCatch gives it: native
+			// code goes on at the handler itself where it can
+			// (jitRegCaughtValue), the exit there otherwise, the value in
+			// the handler's register.
+			if r.jitRegCaughtValue(ctx, &run, idx, rpc, th.Value) {
+				return false
+			}
+			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: int(h.To), reg: int(h.Reg), v: th.Value}
+			s.wholeLeft++
+			return false
+		}
+	}
+	if err != nil || r.stopped != nil || run.e == nil || run.e.invalid || run.leave {
+		// Left at the call's exit: the error, or where the branch goes on
+		// -- its target where its register instruction jumps, which is
+		// where the comparison does not hold for a negated one (regJumpCmp).
+		next := rpc + 1
+		if err == nil && res != regJumpCmp[w.Op()].not {
+			next = rpc + 1 + int(w.SC())
+		}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: next, err: err, reg: -1}
+		s.wholeLeft++
+		return false
+	}
+	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(res)
 	return true
 }
 

@@ -227,6 +227,7 @@ GO_STUB(·jitForOfStub, ·jitForOfGo)
 GO_STUB(·jitRestStub, ·jitRestGo)
 GO_STUB(·jitStepStub, ·jitStepGo)
 GO_STUB(·jitForInStub, ·jitForInGo)
+GO_STUB(·jitCompareStub, ·jitCompareGo)
 
 // STUB_ADDR is a routine's address.
 #define STUB_ADDR(name, stub) \
@@ -253,3 +254,4 @@ STUB_ADDR(·jitForOfStubAddr, ·jitForOfStub)
 STUB_ADDR(·jitRestStubAddr, ·jitRestStub)
 STUB_ADDR(·jitStepStubAddr, ·jitStepStub)
 STUB_ADDR(·jitForInStubAddr, ·jitForInStub)
+STUB_ADDR(·jitCompareStubAddr, ·jitCompareStub)

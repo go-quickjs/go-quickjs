@@ -319,6 +319,81 @@ func TestJITPlainStubs(t *testing.T) {
 	}
 }
 
+// compareStubSetup's loops branch on comparisons that meet objects, which
+// Go compares whole through their routine (abi.GoStubCompare): of two
+// registers, of a register and an immediate, a loose equality -- each
+// object converted by its valueOf, which counts its calls and writes a
+// binding the loop reads -- and of primitives at the same sites, which Go
+// compares without the frame; one valueOf throws, inside a try, which
+// the exit finishes.
+const compareStubSetup = `
+let conv = 0, seen = 0
+function V(v) { this.v = v }
+V.prototype.valueOf = function () { conv++; seen = this.v; return this.v }
+const bad = { valueOf() { throw new RangeError('no') } }
+const vals = [new V(1), new V(7), 3, '5', new V(5)]
+function cmp(n) {
+	conv = 0
+	let h = 0
+	for (let i = 0; i < n; i++) {
+		const a = vals[i % vals.length], b = vals[(i + 2) % vals.length]
+		if (a < b) h = (h * 3 + 1) | 0
+		if (a >= 4) h = (h * 5 + 2 + seen) | 0
+		if (a == 5) h = (h * 7 + 3) | 0
+		for (let j = 0; j < 24; j++) h = (h * 31 + j) | 0
+	}
+	return h + ':' + conv
+}
+function thrower(n) {
+	let k = 0
+	for (let i = 0; i < n; i++) {
+		try {
+			if ((i % 50 == 49 ? bad : new V(i)) < 10) k++
+		} catch (e) { k += e instanceof RangeError ? 100 : 1000 }
+	}
+	return k
+}
+`
+
+// A branch's comparison Go makes whole (ssa.CallSite's Compare) goes
+// through its own routine (abi.GoStubCompare), of its two operands: without
+// the frame for primitives, with it for an object's valueOf, which may
+// write a binding the code reads after; a valueOf that throws is thrown
+// from the exit to the frame's handler. The interpreter's answers, with
+// collections at the calls and with the code compiled for a collector
+// that marks.
+func TestJITCompareStubs(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range jitMarkingModes() {
+		if marking {
+			jitMarkingForTest(t)
+		}
+		calls := 0
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.goCallWork = func() {
+				if calls++; calls%83 == 0 {
+					runtime.GC()
+				}
+			}
+		})
+		var rounds []string
+		for range 30 {
+			rounds = append(rounds, "cmp(210)", "thrower(200)")
+		}
+		r := jitAgreesForTest(t, compareStubSetup, rounds...)
+		jitNativeForTest(t, r, "cmp")
+		stubs := r.jit.goStub
+		if _, err := r.Run(compileForTest(t, "''+cmp(210)")); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.jit.goStub - stubs; got < 2*210 {
+			t.Errorf("marking %v: %d comparisons through their routine in 210 turns", marking, got)
+		}
+	}
+}
+
 // viaLeafSetup's loops call a leaf through Function.prototype.call --
 // hasOwnProperty.call(o, k) of a local, own and missing keys, an array's
 // index among them -- once of null, which throws the interpreter's

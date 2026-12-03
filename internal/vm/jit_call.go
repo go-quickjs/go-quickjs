@@ -73,6 +73,13 @@ func (s *jitState) regLinkOf(cl *closure, c *regCode) *jitLink {
 // such call of Go, the links of a program's stream of functions called once
 // outnumbered the functions the cache held.
 func (s *jitState) regLinkIfCached(cl *closure) {
+	if h := cl.hint(); h != 0 && int(h) < len(s.hints) {
+		if l := s.hints[h].link; l != nil && l.key == s.rt.jitRegKeyOf(cl) {
+			// Its link already, found by its hint (regLinkOf), with no
+			// lookup of the cache's map.
+			return
+		}
+	}
 	if s.regCache[s.rt.jitRegKeyOf(cl)] != nil {
 		s.regLinkOf(cl, cl.reg)
 	}
@@ -744,6 +751,44 @@ func (r *Runtime) jitRegSharedArrow(callee Value, argc int) (*Object, *closure) 
 	return o, cl
 }
 
+// jitRegCallKnownTarget answers a call Go made of callee at register pc
+// rpc of caller's code, whose learning is l, where the call has learned
+// it already -- the same function object, or one of the closure code it
+// learned by its code (jitInline's byCode) -- as jitRegCallSeenOf's search
+// of what the call learned answers it (jitRegKnownCallee, its link), with
+// no look at the site's cache: a call of a function with code is never
+// settled (jitRegCallSettle), so Go asks at each call of it it makes --
+// of a callee whose code its native callers no longer call, which Go runs
+// in the interpreter at each, or one with no code yet -- and the call
+// learns a function once, its later calls the answer alone. Whether native
+// code may call the function is the answer's own to ask
+// (jitRegNativeCalleeN). Read again at each, the site's cache and the
+// callable checks had been 7% of relational_objects's calls of a closure
+// made anew at each call of its maker. It reports whether it answered.
+func (r *Runtime) jitRegCallKnownTarget(l *jitEntry, caller *closure, rpc int, callee Value) bool {
+	if !callee.IsObject() {
+		return false
+	}
+	o := callee.Object()
+	fd := o.fn()
+	if fd == nil || fd.closure == nil || fd.bound || fd.native != nil {
+		return false
+	}
+	cl := fd.closure
+	for i := range l.nativeCalls {
+		x := &l.nativeCalls[i]
+		if int(x.pc) != rpc || x.pool != nil || x.via {
+			continue
+		}
+		if x.obj == o && x.cl == cl || x.byCode && x.cl != nil && jitRegSameClosureCode(x.cl, cl) {
+			r.jitRegKnownCallee(cl, caller, rpc)
+			r.jitState().regLinkIfCached(cl)
+			return true
+		}
+	}
+	return false
+}
+
 // jitRegCallSeenOf is jitRegCallSeen, where applied says the call, an
 // apply_args, was through the realm's apply, as its call of Go checked
 // (jitRegForwardMade): its window's registers native code may not have
@@ -752,14 +797,19 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 	if rpc >= len(c.rc.Code) {
 		return false
 	}
-	if l := r.jitRegLearnedFor(f, e); l != nil {
-		// Made: a call no longer seldom made (InlineExit).
-		l.regCallMade(len(c.rc.Code), rpc)
-	}
+	l := r.jitRegLearnedFor(f, e)
+	// Made: a call no longer seldom made (InlineExit).
+	l.regCallMade(len(c.rc.Code), rpc)
 	if e.invalid {
 		return false
 	}
 	w := regAt(c.code, rpc)
+	switch w.Op() {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
+		if r.jitRegCallKnownTarget(l, f.cl, rpc, callee) {
+			return false
+		}
+	}
 	var o, parent *Object
 	var cl *closure
 	switch w.Op() {
@@ -812,7 +862,6 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 	default:
 		return false
 	}
-	l := r.jitRegLearnedFor(f, e)
 	n := 0
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]

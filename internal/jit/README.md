@@ -3764,7 +3764,8 @@ across it. The other routines take what `GoFast` takes -- the call's
 description, which describes no operand, and where it goes on -- and their
 operands in the context's `GoArgs`, where the call's code writes them, so
 that a site differs from `GoFast`'s only in where it jumps (`goStub`): a
-string's `+` Go makes (`GoAppend`, `GoAdd`, `GoConcat`), and the keyed
+string's `+` Go makes (`GoAppend`, `GoAdd`, `GoConcat`), a branch's
+comparison Go makes whole (`GoCallCompare`), and the keyed
 operations native code leaves to Go -- a property's delete, a string's or
 an array's search, a read and a write by a key, the in operator
 (`GoDelete`, `GoDeleteStrict`, `GoIndexOf`, `GoIndex`, `GoKeyedWrite`,
@@ -3903,26 +3904,35 @@ run in the interpreter. A loose equality's branch, `==` or `!=` (`jeq`,
 `jne` and their immediates), that compared an object with a primitive
 neither null nor undefined, and a relational comparison's branch -- `jlt`,
 `jnge` and the rest, their immediates' and `jlt_upval`'s kind, which compare
-a register with a captured binding -- whose register operand was an object,
-at a host exit or a deoptimization (`jitRegCompareSeen`, in the function's
-own frame or an inlined one) join `WholeOps` too, where native code's
-comparison (`ssa.GoEqual`, `GoCompare`) refuses them: the conversion may run
-script. The lowering keeps the branch (`boolBranch` does not fold it into a
-value) and marks it whole (ir's `Whole` on a `Branch`), and the builder makes
-its condition a call of Go that runs the instruction on the register frame
-(`wholeEqual`), as V8's code calls its Equal or LessThan builtin, and
-branches on its boolean: Go reports the comparison from where the
-instruction went on, its target or the next instruction, which native code
-then takes. `jlt_upval`'s bound, which the lowering reads from its cell
-into a scratch slot before the branch, is the instruction's own read, no
-operand of the call (ir's `WholeAlone`). Octane's Box2D's pair search's
-callback, comparing its tree's nodes so, had left native code at each of
-its runs. A branch Go makes whole at an exit -- either kind before it is
-learned, or a relational one whose operands met nothing when the code was
-compiled -- goes on at its target or after it, where code has an entry only
-once Go has gone on there (`ssa.Func`'s `Unresumed`, which the builder's
-`goMakes` decides for every branch), as after anything else Go makes whole. What throws
-or does not go on there leaves at the call, as for any whole Host. An
+a register with a captured binding -- one of whose operands was an object
+(the right one read as baseline code's comparison reads it,
+`regCompareRight`), at a host exit or a deoptimization (`jitRegCompareSeen`,
+in the function's own frame or an inlined one) join `WholeOps` too, where
+native code's comparison (`ssa.GoEqual`, `GoCompare`) refuses them: the
+conversion may run script. The lowering keeps the branch (`boolBranch` does
+not fold it into a value) and marks it whole (ir's `Whole` on a `Branch`),
+and the builder makes its condition a call of Go of the comparison of its
+two operands, as values (`wholeEqual`, `ssa.CallSite`'s `Compare` and
+`Operator`, `abi.GoCallCompare`), which native code makes through the
+comparison's own routine (`abi.GoStubCompare`), and branches on its
+boolean, as V8's code calls its Equal or LessThan builtin. Go compares two
+primitives without a frame (`jitGoComparePlain`), and anything else with
+the code's frame (`jitRegCompareMade`): the frame's pc at the branch, the
+comparison made as the interpreter's slow function makes it (`regCompare`),
+its registers neither read nor written nor its cells opened, a throw sent to
+the frame's handler as `regCatch` sends it. `jlt_upval`'s bound, which the lowering
+reads from its cell into a scratch slot before the branch, is the call's
+right operand. Octane's Box2D's pair search's callback, comparing its
+tree's nodes so, had left native code at each of its runs. What is left of
+such a comparison's cost against V8's -- Go's call path into `valueOf` --
+docs/jit-design.md's stage 6 says. A branch Go makes whole at an exit -- a
+loose equality before it is learned, or a relational one whose operands met
+nothing when the code was compiled -- goes on at its target or after it,
+where code has an entry only once Go has gone on there (`ssa.Func`'s
+`Unresumed`, which the builder's `goMakes` decides for every branch), as
+after anything else Go makes whole; a relational one that meets an object
+fails its first code's guard instead. What throws or does not go on there
+leaves at the call, as for any whole Host. An
 inlined callee has no frame to run it on, so a callee with one lists it
 among the operations it leaves to Go (`InlineCalls`) and is called rather
 than inlined: PdfJS's `isEOF(v)`, `v == EOF` of a token and a sentinel

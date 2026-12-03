@@ -464,7 +464,7 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		// code compiled again calls rather than inlines (ssa's InlineCalls).
 		// Not learned, isEOF(x)'s x == EOF inlined had left native code at
 		// each call.
-		str = r.jitRegCompareSeen(l, c, x.wb, pc) || str
+		str = r.jitRegCompareSeen(l, x.cl, c, x.wb, pc) || str
 		// An operator whose operands met what the callee's lattice had not
 		// (ssa.OperandFeedback), learned before Go makes it.
 		widened := r.jitLatticeWiden(x.cl, c, x.wb, pc)

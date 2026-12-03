@@ -2625,6 +2625,171 @@ frame record.
   made by Go before its learned compile, against 107 while the callee
   was judged slow).
 
+#### 1b: one loop
+
+Scope:
+
+- `nativeDrive` becomes the only loop. An optimized level is a frame of
+  the native frame stack: a state of its own, its context and its
+  driver's state (`jitDrive`). `enterSSA` enters it where the top frame
+  is one, and `jitDriveStep` takes its exits from the loop.
+- `jitRegEnter`, called inside a native run, pushes such a frame and
+  returns to the loop. From Go outside a run (a callback, a host's
+  call) it starts one.
+- An optimized level's interpreted callee goes on the same stack, its
+  return resuming the level. The handlers' calls of a callee with code
+  push the optimized frame rather than nesting a run.
+- What it touches: the driver's three functions and their callers
+  (`jitRegEnter`, `jitRegUnwind`, `jitRegFinishLevel`, `regFinishCall`),
+  `nativeDrive`, `nativeEnd` and `nativeTop`, and the frame bookkeeping
+  between them. That is the interpreter's hot code, held by the layout
+  lock and timed at every placement, and the baseline tier's driver
+  meets it.
+- What it removes:
+  - each run's attach of a native context for the handlers' calls
+    (`jitIn`);
+  - the limit that lets a kept native context be rebound natively only
+    to a later run of the same code. In Typescript, 39,000 of the
+    handlers' calls are still left to Go to attach a level of other
+    code, and 39,000 more find their native context bound to other code;
+  - the calling level's frame that a call of Go from a native callee
+    pushes, pins and pops whenever it may run script.
+- What stage 5/6's first landing shows of these limits, against stage
+  4's tip, in Typescript:
+  - `IfStatement.prototype.emit` (typescript-compiler.js:2494) is
+    newly judged slow. It ran 846 times natively at stage 4's tip, with
+    no call of Go.
+    - Its method call at register pc 32 calls a callee that the call
+      frequency rule (`jitRegCalledOften`) no longer compiles for its
+      callers, so the handlers make that call (`jitIn`).
+    - Where `emit` runs as a native callee, its level's native context
+      is mostly bound to other code. 120 of its 159 calls of Go are such
+      misses ("missed: code"), 7 more miss on another stale field, and
+      the rest are left to Go for other reasons.
+    - Counted as stretches, those calls judged `emit` slow after 2
+      entries.
+    - With one loop the call is the handlers' with no native context to
+      attach, and `emit` makes none.
+  - `StringHashTable.prototype.lookup` (typescript-compiler.js:569) is
+    newly judged slow with no call of Go: 64 entries doing 506 units of
+    work, under the stretches' minimum. It is entered by Go from callers
+    that the frequency rule now leaves interpreted, in stretches too
+    short to pay.
+    - What it runs is nearly the same: 354 native and 3,072 not entered
+      at stage 4's tip, against 384 and 3,249.
+    - One loop makes such an entry a frame push, not Go's entry, whose
+      cost that minimum stands for, so 1b sets the judgment again.
+  - With the baseline tier on, two more are newly judged slow.
+    - `VarDecl.prototype.emit` (typescript-compiler.js:1796) is judged
+      as `IfStatement`'s `emit` is. It forwards to the emitter's
+      `emitJavascriptVarDecl`, a call the handlers make (`jitIn`) where
+      `emit` runs as `emitJavascript`'s native callee, whose level's
+      native context is mostly bound to other code: of its 1,161 calls
+      of Go, 775 miss on the code, 203 on the locals and 167 on the run.
+      Stage 4's tip made 1,052, each a run's attach, but Go entered it 5
+      times, all before the first 64 of them, and never judged it. Here
+      Go's second entry came after 748, and counted as stretches against
+      its entries' 12 units of work, they judged it slow. It runs
+      natively more than before, 2,857 times against 2,485, its native
+      callers calling it still. With one loop its call has no native
+      context to attach or miss.
+    - `Type.prototype.mergeOrdered` (typescript-compiler.js:22122) is
+      judged slow at both, by its first 64 entries: Go's, from
+      `TypeChecker.prototype.findBestCommonType` (17440) running without
+      code, 567 units of work where 64 stretches must do 1,280. Stage 4's
+      tip retried it as its run ended, the 1,024 calls Go made without
+      entering it just spent; here they were spent sooner, and the 64
+      entries after the retry, 576 units, judged it slow again: 1,407
+      calls without an entry against 1,024. `findBestCommonType`'s code
+      called it 129 times, against 527. That code is placed at its 509th
+      invocation rather than its 472nd and recompiled for what it learned
+      twice rather than seven times, the last code invalidated after 7
+      invocations' work either way, at a call of a target it was not
+      compiled for (`getLength`). Its first 8 entries at stage 4's tip did
+      49,500 units, 35,000 of them in one long call from
+      `typeCheckArrayLit`; here its 4 entries did 186, the long call
+      running without code. What judges `mergeOrdered` is `lookup`'s case, Go's entries
+      from callers running without code, which one loop makes frame
+      pushes.
+- What it does not remove: the frames of inlined callees, which Go makes
+  from the exit state (`jitRegCallFrames`), a slot reserved for each. A
+  walker that read the deoptimization data, as V8's stack walk reads an
+  optimized frame's, would need none.
+
+Follow-ups, each separable:
+
+- **Call feedback from the callee's interpreter caches.** As in V8, a
+  call site's feedback slot would be filled by the handlers' calls, those
+  `jitIn` makes among them. Today a call that `jitIn` makes learns its
+  target in the call state's four words (`abi.GoCallState`'s
+  `JITInSeen`), a miss being Go's call, which the next compile does not
+  read.
+- **An inlined polymorphic call's miss as a generic call.** Today it
+  leaves native code at its exit. V8's code makes a generic call there
+  (`Call` with no target).
+- **Learned targets shared across a call site's copies.** Each inlined
+  copy of a call site learns its targets in a call state of its own, so
+  that a polymorphic callee inlined in several places learns each target
+  once per copy (`TestJITInLearnsTargets`, whose count under
+  `QJS_JIT_STRESS` scales with the compiles).
+- **A call from an inlined frame to a known target with no code.**
+  Typescript's AstWalker's `walk`, inlined in `walkListChildren`, calls
+  its `this.pre` callback through a call that is not a frame call: the
+  call made from an inlined frame (ssa's `frameCall`, which Go makes with
+  the frames it builds) is compiled only for a target with code, and a
+  learned target compiled later is reached through an exit. It would be
+  a call of Go from the inlined frame in that case too.
+
+#### A comparison that runs script from optimized code
+
+What V8 does: TurboFan compiles `<` whose feedback is any as a call of
+the `LessThan` builtin, native code that neither calls the runtime nor
+deoptimizes. Its `ToPrimitive` calls `valueOf` through the `Call` builtin
+on the same stack, into whatever code `valueOf` has. The optimized
+frames under it are read from the deoptimization data only if something
+walks the stack. With stable maps the `valueOf` call can be specialized
+or inlined.
+
+What we do: native code jumps to its routine (`abi.GoStubCompare`),
+which calls Go. Without a frame, Go compares two primitives. With one,
+it compares an object through `jitRegCompareMade`: the native registers
+saved, the level's frame state set (for a native callee, its frame pushed,
+pinned and popped around the call, `jitRegGoCallNested`), and Go's call
+path into `valueOf` (`callObject`, `regRunFD`, the JIT's entry checks),
+then back.
+
+What it costs: relational_objects, Ryzen 9 9950X3D2, -jit, ns per
+operation:
+
+| | relational_objects |
+|---|---|
+| stage 4's tip, at two placements | 372 |
+| the interpreter alone | about 300 |
+| this landing, compares Go makes whole through the routine, at two placements | 529 |
+
+Putting off a native callee's own frame for such a call, as the levels
+below it are put off, measured 447 at one placement. It is not taken: 1b
+removes the frame setup as a whole, and the step would only stand in for
+it.
+
+Stage 4's tip was fast only by accident: its loop finished in the
+interpreter after each run's first exit at an inlined callee, which the
+reoptimization due at once (`jitRegInlineDue`) now compiles for. The
+regression is listed with stage 5/6's first landing and is the first
+target of the round after it.
+
+The fix, in order:
+
+1. One loop (1b), so that a call of script from native code is a frame
+   push, not Go's call path and its setup.
+2. The comparison's slow path as native routines that call `valueOf` and
+   `toString` natively, not through Go: `GoStubCompare`'s routine made a
+   V8-style builtin.
+3. Later, `valueOf` calls specialized by shape, and inlined.
+
+The gate: relational_objects within 3% of the interpreter's time or
+better, so that the JIT no longer loses to our own interpreter on it.
+
 ### Stage 7: the object model, dependencies and numbers
 
 10 to 14 weeks, 10,000 to 14,000 lines, medium to high risk. Depends on

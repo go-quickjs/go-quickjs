@@ -2418,6 +2418,18 @@ type CallSite struct {
 	// result the one it writes, the code going on after it, as V8's code
 	// calls a runtime function for what it has no code of.
 	Whole bool
+	// Compare, of a call of Go (GoCall), is a branch's comparison Go makes
+	// whole (ir's Whole on a Branch) -- a relational one, or a loose
+	// equality (Operator) -- of its two operands, the left and the right,
+	// as values, not registers: its result the comparison's, a boolean.
+	// Go compares them without a frame where neither converts by running
+	// script, and with the code's frame where one may (the VM's
+	// jitRegCompareMade). V8-like: V8's code calls its LessThan builtin,
+	// native code that calls an object's valueOf itself. The call goes
+	// to its routine (abi.GoStubCompare), not through the dispatch of
+	// every kind of call of Go, nor the register instruction's decoding.
+	Compare  bool
+	Operator ir.Operator
 	// StringSelf, of an operation Go makes (Instr) of one operand, says its
 	// result is the operand itself where that is a string -- a computed
 	// key's conversion, to_property_key -- which native code tests,
@@ -10314,7 +10326,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 	case ir.Branch:
 		var c *Value
 		if in.Whole && b.wholeAt(pc) {
-			c = b.wholeEqual(blk, pc, in, gd)
+			c = b.wholeEqual(blk, pc, in, operand, gd)
 		} else if in.Operator == ir.Truth {
 			c = gd.guard(OpTruth, Bool, ir.GuardExit, operand(in.Left))
 		} else if in.Operator == ir.Nullish {
@@ -11720,21 +11732,17 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 // wholeEqual is the condition of a branch Go compares whole (ir's Whole on
 // a Branch) -- a loose equality's, a relational comparison's -- at the
 // root, where an operand's conversion to a primitive may run script: a
-// call of Go that runs the register instruction on the register frame
-// (CallSite's Whole), its result the comparison's, which the branch
-// takes. What Go refuses, or what does not go on at the
-// branch's target or after it -- a throw, code found invalid -- leaves at
-// the call, Go finishing it there. The result is a boolean, whose truth
-// never leaves.
-func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, gd *guarder) *Value {
+// call of Go of the comparison of its two operands (CallSite's Compare),
+// the immediate or the bound read from its cell among them, its result
+// the comparison's, which the branch takes. What Go refuses, or what does
+// not go on at the branch's target or after it -- a throw, code found
+// invalid -- leaves at the call, Go finishing it there. The result is a
+// boolean, whose truth never leaves.
+func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
 	f := b.f
-	reads, n, _, _ := in.WholeOperands(b.p.Regs)
-	args := make([]*Value, n)
-	for i := range args {
-		args[i] = b.read(reads[i], blk)
-	}
+	args := []*Value{operand(in.Left), operand(in.Right)}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1}}, f.Keeps
+	f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Whole: true, Compare: true, Operator: in.Operator, Argc: 2, ThisSlot: -1}}, f.Keeps
 	f.Keeps++
 	f.HostsLeft = append(f.HostsLeft, pc)
 	cell := f.newValue(blk, OpCallCell, Source, call)

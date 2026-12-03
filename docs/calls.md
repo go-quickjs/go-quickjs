@@ -311,7 +311,12 @@ level that has another goes back to Go, which gives it its own.
 A context keeps its native context for the next level of the same code
 in it. As a stretch ends, Go marks the native contexts of its levels
 stale (`jitInStaleFrom`: no run's, what they held of the levels done let
-go of), and takes one back only where its context goes (the contexts
+go of). One already stale, bound to no level since an earlier stretch's
+end, is passed over: it holds nothing to let go of, and only Go's attach
+or the native rebind makes it any run's again. Reset at every stretch's
+end with the rest, the kept contexts of earlier, deeper runs cost
+Typescript 8% of its time. Go takes a native context back only where its
+context goes (the contexts
 shrunk), where a level of other code runs in it, or where a call in tail
 position gives the run's frame to another function's code
 (`jitInDetach`). Where `jitIn` finds the level of the code its native
@@ -467,7 +472,11 @@ did bookkeeping beside it, which a call `jitIn` makes does not:
   a generic site's link): kept by leaving to Go the first call of each
   function at each place the code makes the call (`abi.GoCallState`'s
   `JITInSeen`, `jitInLearn`; "left: learning"), as many as a site learns
-  targets, then any.
+  targets, then any. A call of Go of a function whose code native callers
+  no longer call, or of one with no code yet, still learns at each call,
+  since a site of a script function never settles; a target it has
+  learned is answered without the site's cache or the callable checks
+  (`jitRegCallKnownTarget`): only its known callee's answer and its link.
 - Deciding whether to compile the callee for its native callers
   (`jitRegNativeCalleeN`): asked again while the caller's frequency is not
   known (above).

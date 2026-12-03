@@ -5520,6 +5520,8 @@ func (c *core) goStub(st *abi.GoCallState) uint64 {
 			return c.enc.GoStubs[abi.GoStubStep]
 		case abi.GoCallForIn:
 			return c.enc.GoStubs[abi.GoStubForIn]
+		case abi.GoCallCompare:
+			return c.enc.GoStubs[abi.GoStubCompare]
 		}
 	}
 	return 0
@@ -5613,6 +5615,9 @@ func goOpWord(site *ssa.CallSite) uint64 {
 			op |= abi.GoCallSuper << abi.GoOpKindShift
 		case site.Forward:
 			op |= abi.GoCallForward << abi.GoOpKindShift
+		case site.Compare:
+			// A branch's comparison, its operator in the high half.
+			op |= abi.GoCallCompare<<abi.GoOpKindShift | uint64(site.Operator)<<abi.GoOpIndexShift
 		case site.Whole:
 			op |= abi.GoCallWhole << abi.GoOpKindShift
 		case site.Instr != 0:

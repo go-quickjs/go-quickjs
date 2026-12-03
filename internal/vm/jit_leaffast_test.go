@@ -307,7 +307,9 @@ function oddRuns(n) { conv = 0; return mixed(['a', 'q', { valueOf() { conv++; re
 // each answer is Node's (v26.10.0), the loop's calls made so, at least one
 // a turn of the plain runs, before and after the object's. A comparison Go
 // refuses, of the object, leaves at first, and is then compared whole by Go
-// from native code (jitRegCompareSeen), which converts the object.
+// from native code (jitRegCompareSeen), which converts the object, through
+// the comparison's own routine (abi.GoStubCompare) from then on, which the
+// plain runs after it count too.
 func TestJITGoFast(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -324,7 +326,7 @@ func TestJITGoFast(t *testing.T) {
 		{"oddRuns(40)", "-1317125250:ka39:26"},
 		{"plainRuns(40)", "1457902686:kb39"},
 	} {
-		fast := r.jit.goFast
+		fast := r.jit.goFast + r.jit.goStub
 		v, err := r.Run(compileForTest(t, "''+("+rd[0]+")"))
 		if err != nil {
 			t.Fatalf("%s: %v", rd[0], err)
@@ -333,12 +335,12 @@ func TestJITGoFast(t *testing.T) {
 			t.Errorf("%s = %q, want Node's %q", rd[0], got, rd[1])
 		}
 		if rd[0] == "plainRuns(40)" {
-			plain += r.jit.goFast - fast
+			plain += r.jit.goFast + r.jit.goStub - fast
 		}
 	}
 	jitNativeForTest(t, r, "mixed")
 	if plain < 2*40 {
-		t.Errorf("%d calls of Go through the routine in the plain runs' 80 turns, want at least one a turn", plain)
+		t.Errorf("%d calls of Go through the routines in the plain runs' 80 turns, want at least one a turn", plain)
 	}
 }
 
