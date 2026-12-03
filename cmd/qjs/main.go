@@ -106,6 +106,10 @@ type options struct {
 	// jitSync is --no-jit-background: the JIT's compiles made on the
 	// runtime's goroutine, which waits for each.
 	jitSync bool
+	// noGCYield is --no-gc-yield: the runtime never waits while the
+	// collector marks (WithGCYield(false)), where by default it waits at
+	// GOMAXPROCS 1 unless its waits find another goroutine wanting the P.
+	noGCYield bool
 }
 
 func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -238,6 +242,9 @@ func newRuntime(opts *options) (*quickjs.Runtime, error) {
 			// to wait for each compile.
 			rtOpts = append(rtOpts, quickjs.WithJITBackground(false))
 		}
+	}
+	if opts.noGCYield {
+		rtOpts = append(rtOpts, quickjs.WithGCYield(false))
 	}
 	if opts.memoryLimit > 0 {
 		rtOpts = append(rtOpts, quickjs.WithMemoryLimit(opts.memoryLimit))
@@ -1364,6 +1371,8 @@ func parseArgs(argv []string, stdout io.Writer) (*options, error) {
 			opts.jit = true
 		case "--no-jit-background":
 			opts.jitSync = true
+		case "--no-gc-yield":
+			opts.noGCYield = true
 		case "--node-quirks":
 			opts.nodeQuirks = true
 		case "--enable-source-maps":
@@ -1476,6 +1485,9 @@ bounds:
       --jit               enable the optional JIT (quickjs_jit build),
                           compiling in the background with more than one P
       --no-jit-background with --jit, wait for each compile instead
+      --no-gc-yield       at one P, never pause the script while the
+                          collector marks (by default it pauses where no
+                          other goroutine is runnable)
       --no-code-generation   remove eval and the Function constructor
 
 compatibility:

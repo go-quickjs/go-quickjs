@@ -4,12 +4,12 @@ package vm
 
 import "testing"
 
-// With the JIT, Config.GCYield waits as well when compiled code finds the
+// With the JIT, Config.GCYieldMode waits as well when compiled code finds the
 // collector marking -- where native code returns to Go or calls it, or at
 // its interrupt checks -- and the answer is the same: churn compiled, the
 // collector marking for the next three questions is one wait.
 func TestGCYieldWithJIT(t *testing.T) {
-	r := gcYieldRuntime(t, Config{GCYield: true, JIT: true})
+	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn, JIT: true})
 	jitDefaultsForTest(r)
 	r.jitStress.background = false
 	r.SetJITWarmUp(1, 1)

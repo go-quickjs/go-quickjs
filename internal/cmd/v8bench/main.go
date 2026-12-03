@@ -28,6 +28,8 @@ import (
 	"flag"
 	"os"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -50,7 +52,9 @@ var (
 	jitCodeFlag   = flag.String("jitcode", "", "write each function's native code to this file as it is compiled, as JSON lines, for internal/jit/verify's jitprof (with -jit)")
 	jitTierFlag   = flag.String("jittier", "", "write the JIT's tier trace to this file, a line for each compile and each deoptimization that invalidates code, and print each benchmark's counts of them (with -jit)")
 	jitTimeFlag   = flag.Int("jitcompile", 0, "time the JIT's compiles phase by phase, each compile run this many times, and print the times per run after each benchmark (fixed and micro modes, with -jit)")
-	gcYieldFlag   = flag.Bool("gcyield", false, "make each runtime with WithGCYield, which waits while the collector marks when GOMAXPROCS is 1")
+	gcYieldFlag   = flag.Bool("gcyield", false, "make each runtime with WithGCYield(true), which waits while the collector marks when GOMAXPROCS is 1 whatever else runs")
+	noGCYieldFlag = flag.Bool("nogcyield", false, "make each runtime with WithGCYield(false), which never waits while the collector marks; without either flag a runtime waits at GOMAXPROCS 1 unless Go's accounts of the P's time over its waits find another goroutine holding the P")
+	spinFlag      = flag.Int("spin", 0, "run this many goroutines that spin while the benchmarks run, as another goroutine of a host that wants the CPU")
 )
 
 // installWasm installs the WebAssembly namespace in a runtime; it is set in
@@ -105,9 +109,14 @@ func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 			opts = append(opts, quickjs.WithJITMemoryLimit(int64(*jitMemFlag)<<20))
 		}
 	}
-	if *gcYieldFlag {
-		opts = append(opts, quickjs.WithGCYield())
+	if *gcYieldFlag || *noGCYieldFlag {
+		opts = append(opts, quickjs.WithGCYield(*gcYieldFlag))
 	}
+	spinOnce.Do(func() {
+		for range *spinFlag {
+			go spin()
+		}
+	})
 	rt := quickjs.New(opts...)
 	if installWasm != nil {
 		if err := installWasm(rt); err != nil {
@@ -200,4 +209,22 @@ func padded(n int, f func() error) error {
 		return err
 	}
 	return f()
+}
+
+// spinOnce starts -spin's goroutines, once, with the first runtime.
+var spinOnce sync.Once
+
+// spinSink is what spin writes, so that its loop is not one the compiler
+// drops.
+var spinSink atomic.Uint64
+
+// spin runs for the process's life, wanting the CPU all the while: another
+// goroutine of a host beside the runtimes, which takes the P whenever the
+// scheduler gives it.
+func spin() {
+	for n := uint64(0); ; n++ {
+		if n&0xFFFFF == 0 {
+			spinSink.Store(n)
+		}
+	}
 }

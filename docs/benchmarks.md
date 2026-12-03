@@ -1084,9 +1084,10 @@ do well, and Splay's allocation-heavy setup.
   heavily still pays for it in CPU time: Storage and Havlak, which
   allocate most, are the least ahead. In a process of one P, where a mark
   phase lasts four times its work and the script runs under the barrier
-  all that while, a runtime made with `WithGCYield` waits while the
-  collector marks (`ec1bdc6e`); the figures here, with cores to spare, are
-  of runtimes made without it.
+  all that while, a runtime waits while the collector marks
+  (`WithGCYield(true)`, and by default unless its waits find another
+  goroutine wanting the CPU); the figures here, with cores to spare, are of
+  runtimes that never wait.
 - **Numbers as Values.** Outside asm.js's typed code every register holds
   a Value, so an element read and a `| 0` convert through a float where an
   int32 would do; raw registers for other code are designed and not

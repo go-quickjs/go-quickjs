@@ -25,7 +25,8 @@ const (
 	appendSiteKeep  = unsafe.Offsetof(abi.GoCallState{}.Keep)
 	appendSetsPC    = unsafe.Offsetof(abi.GoCallState{}.SetsPC)
 	appendJIT       = unsafe.Offsetof(Runtime{}.jit)
-	appendYield     = unsafe.Offsetof(Runtime{}.gcYield) + unsafe.Offsetof(gcYieldState{}.on)
+	appendYield     = unsafe.Offsetof(Runtime{}.gcYield) + unsafe.Offsetof(gcYieldState{}.wait)
+	appendMarking   = unsafe.Offsetof(abi.Context{}.Consts) + 7*8
 	appendHook      = unsafe.Offsetof(Runtime{}.jitTest) + unsafe.Offsetof(jitTestConfig{}.goCallWork)
 	appendTag       = tagBase | uint64(KindString)
 	appendCeiling   = maxStringLength - 64 - nativeAppendMax + 1
@@ -53,9 +54,11 @@ const (
 // jitStubEnter is what each call through a routine of its own does before
 // its operation, as jitHostCall does before its: a runtime that waits while
 // the collector marks (WithGCYield) waits at the top of every call of Go
-// from native code, and a test's work at each call of Go (jitTestConfig's
-// goCallWork) is done, both out of line (jitStubRare); the call is counted
-// (jitState's goStub). It returns ctx's runtime -- every context's Host is
+// from native code made while it marks, and a test's work at each call of
+// Go (jitTestConfig's goCallWork) is done, both out of line (jitStubRare);
+// the call is counted (jitState's goStub). The marking is read as
+// gcMarking reads it, but for the call: the flag, or a test's answer
+// there is one (jitStubMarking). It returns ctx's runtime -- every context's Host is
 // its runtime (jitGrowContexts) -- and whether jitStubRare has work to do,
 // which its caller calls: with no call in it, it inlines into each routine's
 // Go, whose own call is then the whole of what the call costs past the
@@ -63,7 +66,17 @@ const (
 func jitStubEnter(ctx *abi.Context) (*Runtime, bool) {
 	r := (*Runtime)(ctx.Host)
 	r.jit.goStub++
-	return r, r.gcYield.on || r.jitTest.goCallWork != nil
+	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil
+}
+
+// jitStubMarking reports whether a call of Go from native code is one the
+// runtime may wait at: the option on where the process has one P
+// (gcYieldState's wait), and the collector marking or a test answering for
+// it (SetGCMarkingForTest), which gcYieldNow then asks. With the option on
+// by default, a call made where the runtime cannot wait, or while the
+// collector does not mark, takes its fast way.
+func (r *Runtime) jitStubMarking() bool {
+	return r.gcYield.wait && (nativeWB.enabled || r.gcYield.marking != nil)
 }
 
 // jitStubRare is what jitStubEnter and jitStubCall do only some calls: the
@@ -146,7 +159,7 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 	r := (*Runtime)(ctx.Host)
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
 	r.jit.goStub++
-	return r, st.SetsPC || r.gcYield.on || r.jitTest.goCallWork != nil
+	return r, st.SetsPC || r.jitStubMarking() || r.jitTest.goCallWork != nil
 }
 
 // jitStubDone is where a routine's call goes on: back, its status cleared,

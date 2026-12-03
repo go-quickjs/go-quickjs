@@ -119,8 +119,14 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ const_appendHost(DI), SI
 	CMPB const_appendSetsPC(CX), $0
 	JNE slow
+	// A runtime that waits while the collector marks takes Go's way
+	// while it marks (jitStubMarking); the flag is the context's.
 	CMPB const_appendYield(SI), $0
+	JEQ unmarked
+	MOVQ const_appendMarking(DI), R8
+	CMPB (R8), $0
 	JNE slow
+unmarked:
 	CMPQ const_appendHook(SI), $0
 	JNE slow
 	CMPQ Runtime_meter(SI), $0

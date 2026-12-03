@@ -41,9 +41,11 @@ type Config struct {
 	// than in one drawn from the process's source.
 	RandomSeeded bool
 	RandomSeed   int64
-	// GCYield has the runtime wait while the collector marks, when the
-	// process has one P (writebarrier.go).
-	GCYield bool
+	// GCYieldMode is whether the runtime waits while the collector marks,
+	// where the process has one P (writebarrier.go): GCYieldAuto, the
+	// default, unless its waits find another goroutine wanting the P;
+	// GCYieldOn whatever runs beside it; GCYieldOff never.
+	GCYieldMode GCYieldMode
 
 	// test is what a test makes the runtime with in place of the
 	// process's defaults; nil is them.
@@ -78,6 +80,16 @@ type testConfig struct {
 	exits *[256]regHandler
 	// jit is what the runtime's JIT is made with (jitTestConfig).
 	jit jitTestConfig
+	// gcYieldRead, gcYieldSleep and gcYieldClock, if set, are what
+	// Config.GCYieldMode's waits read the collector's cycles and the P's
+	// free time by, sleep by and are measured by, in place of gcReader,
+	// time.Sleep and spanclock.Now.
+	gcYieldRead  func() (cycles uint64, free time.Duration)
+	gcYieldSleep func(d time.Duration)
+	gcYieldClock func() time.Duration
+	// gcYieldShared, if set, is the backoff the runtime shares in place of
+	// the process's (gcYieldProcess).
+	gcYieldShared *gcYieldShared
 }
 
 // testSwitch is a switch of testConfig: the process's default, or on or
@@ -150,7 +162,7 @@ func New(cfg Config) *Runtime {
 	r.initRealm()
 	r.setMemoryLimit(cfg.MemoryLimit)
 	r.initJIT(cfg.JIT, cfg.JITMemoryLimit)
-	r.gcYield.on = cfg.GCYield
+	r.gcYieldInit(cfg.GCYieldMode, cfg.test)
 	if cfg.RandomSeeded {
 		r.seedRandom(uint64(cfg.RandomSeed))
 	}

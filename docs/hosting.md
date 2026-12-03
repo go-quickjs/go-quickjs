@@ -130,15 +130,15 @@ Neither is for a process with more than one CPU, or more than one runtime:
   it. Thirty-two runtimes on one CPU, in test262's runner, kept taking each
   other's turns: a test that finishes in moments had waited 30 seconds.
 
-The engine has a third way, for a runtime rather than the process: make it
-with `WithGCYield`, and when the runtime finds the collector marking -- at an
+The engine has a third way, for a runtime rather than the process: have it
+wait (`WithGCYield`), and when the runtime finds the collector marking -- at an
 interrupt check, or where the JIT's code returns to Go -- it sleeps until the
 marking is done, and Go marks with the idle CPU at full speed. The script
 pauses for a mark phase, as under `gcstoptheworld=1`, and no other goroutine
 is stopped. On a Ryzen 9 at `GOMAXPROCS=1`, Go's default, `gcstoptheworld=1`
-and `WithGCYield`:
+and `WithGCYield(true)`:
 
-| | Go's default | `gcstoptheworld=1` | `WithGCYield` | its longest wait |
+| | Go's default | `gcstoptheworld=1` | `WithGCYield(true)` | its longest wait |
 |---|---|---|---|---|
 | V8 suite | 736 ms | 634 ms | 649 ms | 20 ms |
 | V8 suite, with the JIT | 439 ms | 378 ms | 388 ms | 20 ms |
@@ -148,8 +148,83 @@ and `WithGCYield`:
 It wins only while the CPU would otherwise be idle. Beside a goroutine that
 spins, the CPU goes to that goroutine while the runtime waits, the marking
 goes on at a quarter of the CPU, and the runtime waits that much longer: the V8
-suite took 12% longer with `WithGCYield` than without it, and a single wait up
-to 115 ms. It does nothing at more than one CPU.
+suite took 12% longer with `WithGCYield(true)` than without it, and a single
+wait up to 115 ms. It does nothing at more than one CPU.
+
+So a runtime waits by default, but watches its waits for that cost, by Go's
+own accounts. How long a wait takes tells nothing: Go's idle mark
+worker does not look for timers, so a waiting runtime's sleep returns only when
+the worker stops -- at the marking's end, or when Go preempts it after 10 ms,
+as it does a goroutine holding the CPU. Alone on a Ryzen 9 9950X3D2, one poll
+lasted the rest of a mark phase, up to 22 ms; beside a spinning goroutine, 8
+to 28 ms.
+What Go did with the CPU meanwhile tells: it marks with an idle CPU, or
+leaves it idle, only while no goroutine is runnable, so either while the
+runtime waited (`/cpu/classes/gc/mark/idle` and `/cpu/classes/idle` in
+`runtime/metrics`) proves the CPU was free. Beside a spinning goroutine it was
+free for none of any wait, on Windows and Linux. Alone, the idle marking by
+itself was often near none -- at one CPU, Go's fractional mark worker, which
+runs whatever else wants the CPU, often did the marking and the CPU then sat
+idle until the phase ended -- but with its idle time, the CPU was free for a
+quarter to all of every 32 ms of waiting over five suites' runs.
+
+Once the process's waits add up to 32 ms, the CPU free for under an eighth of
+them has found it taken. The process's runtimes then stop waiting for the 8
+mark phases after, twice as many after each further such finding up to 64,
+and try again, so that a goroutine that stays costs about 32 ms of waiting in
+65 phases; a finding that the CPU was free puts the backoff back at 8. A
+process pays its first 32 ms beside such a goroutine before it knows -- the
+cost of the probe. Short processes feel it most: beside a spinning goroutine
+at one CPU, a fresh process running two bundles (`v8bench -bench fresh`) took
+3.7% longer than not waiting, against 15.9% for `WithGCYield(true)`; the V8
+suite 2.3% against 25.4%. The
+waits are summed, not judged one by one, because Go measures the CPU's time
+with its own clock, which on Windows moves every 15.6 ms unless a program asks
+for more, and adds a phase's idle time to its accounts only at the next
+phase's end: alone, single waits of up to 20 ms read no free time, while sums
+of 24 ms or more always read some, and a goroutine holding the CPU leaves none
+however the clock moves. The runtime measures its waits with the performance
+counter on Windows. The backoff is the process's, not each runtime's: a
+runtime made beside a busy goroutine takes it up rather than waiting as long
+again. It does not wait where `GODEBUG=gcstoptheworld` stops the world already.
+`WithGCYield(true)` waits regardless, for a process that gives its one CPU to
+one runtime at a time; `WithGCYield(false)` never waits, as
+`qjs --no-gc-yield` does.
+
+Waiting also tightens Go's pacing. While the runtime waits, the script
+allocates nothing during the marking, so the heap ends a mark phase where it
+began it (42 to 42 MB, against 45 to 55 MB without waiting), and Go sets the
+next goal at twice what is live rather than twice what is live and what the
+script allocated meanwhile. The peak heap is lower, and the cycles come more
+often and mark less each. At one CPU, with the JIT, on a Ryzen 9 9950X3D2:
+
+| | cycles, without waiting / waiting | MB marked, all cycles, without / with |
+|---|---|---|
+| fresh bundles | 50 / 67 | 1201 / 1198 |
+| Are We Fast Yet | 101 / 142 | 2972 / 2940 |
+| A React render | 13 / 15 | 160 / 154 |
+| Octane | 12 / 13 | 1395 / 1542 |
+
+Where most of the heap dies between cycles, the marking adds up to the same;
+where a large live heap stays, an extra cycle marks it once more, as in
+Octane's.
+
+So a single benchmark's figure can move either way while the total gains, with
+where a cycle falls. In the V8 suite at one CPU, RegExp's row took 10% longer,
+its own runs unchanged, because the cycle that had fallen after it fell inside
+it once EarleyBoyer's cycles, 29% faster, ended sooner. On a Ryzen 5 3600,
+Splay's row moved in one build and not in another. In the first it took 141 to
+167 ms waiting, against 113 to 125 ms without: a cycle that had fallen after
+Splay, when its tree was dead, fell inside it and marked the whole tree, 68
+MB. In the second, with the JIT's calls of Go taking their fast way, it was
+level (144.2 ms, against 143.4), and the suite took 5.6% less time (424.4 ms,
+against 449.8). Splay run on its own was not slower (a median of 181 ms
+waiting by default and 185 ms always, against 204 ms without). Octane, where
+waiting marked 10% more in all, took 4.8% less time on the 3600 (4950 ms,
+against 5197), its rows moving both ways with where the cycles fell --
+EarleyBoyer 57% faster, Splay 46% slower -- and its long benchmarks run on
+their own were not slower (Gameboy 969 to 977 ms, against 987 to 994; zlib
+2329 to 2424, against 2412 to 2429).
 
 `GOGC` trades in the same way, more plainly: `GOGC=400` took 20% off fifty
 renders at one thread, and the peak heap went from 60 MB to 136.

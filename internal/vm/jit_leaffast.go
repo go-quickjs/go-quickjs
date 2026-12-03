@@ -72,9 +72,9 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ok = r.jitGoAppend(ctx)
 	case op == ssa.GoAdd:
 		ok = r.jitGoAdd(ctx)
-	case r.gcYield.on:
-		// A runtime that waits while the collector marks: jitHostCall
-		// asks first.
+	case r.jitStubMarking():
+		// A runtime that waits while the collector marks, called while
+		// it marks: jitHostCall asks first.
 		ok = jitHostCall(ctx)
 	case op == ssa.GoCall:
 		// The most frequent call of Go after those, made as jitHostCall

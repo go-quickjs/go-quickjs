@@ -120,8 +120,14 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD const_appendHost(R0), R1
 	MOVBU const_appendSetsPC(R17), R2
 	CBNZ R2, slow
+	// A runtime that waits while the collector marks takes Go's way
+	// while it marks (jitStubMarking); the flag is the context's.
 	MOVBU const_appendYield(R1), R2
+	CBZ R2, unmarked
+	MOVD const_appendMarking(R0), R2
+	MOVBU (R2), R2
 	CBNZ R2, slow
+unmarked:
 	MOVD const_appendHook(R1), R2
 	CBNZ R2, slow
 	MOVD Runtime_meter(R1), R2

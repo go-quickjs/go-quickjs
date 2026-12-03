@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-// WithGCYield reaches the runtime, is off without it, and changes no
-// answer: at one P, with the collector marking for the first three
-// questions (vm's SetGCMarkingForTest), a runtime made with it waits once,
-// and one made without it never asks and never waits; both compute the
-// same.
+// WithGCYield reaches the runtime and changes no answer: at one P, with
+// the collector marking for the first three questions (vm's
+// SetGCMarkingForTest), a runtime made with WithGCYield(true) waits once,
+// and one made with WithGCYield(false) never asks and never waits; both
+// compute the same.
 func TestWithGCYield(t *testing.T) {
 	const src = `(() => {
 		let keep = [], sum = 0;
@@ -22,11 +22,7 @@ func TestWithGCYield(t *testing.T) {
 	})()`
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	for _, on := range []bool{false, true} {
-		var opts []Option
-		if on {
-			opts = append(opts, WithGCYield())
-		}
-		r := New(opts...)
+		r := New(WithGCYield(on))
 		asked := 0
 		r.rt.SetGCMarkingForTest(func() bool {
 			asked++

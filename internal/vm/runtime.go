@@ -405,7 +405,7 @@ type Runtime struct {
 	// as long as its typed code does (regCode's typedExt), and its view and
 	// buffer with it.
 	asmHeaps []weak.Pointer[asmHeap]
-	// gcYield is Config.GCYield's state (writebarrier.go), after every field the
+	// gcYield is Config.GCYieldMode's state (writebarrier.go), after every field the
 	// interpreter reads, so that it moves none of them.
 	gcYield gcYieldState
 	// nativeCounts is what a test counts of the native code's work in the
@@ -426,6 +426,9 @@ type Runtime struct {
 	// formatted again, past intStrings, its table here rather than behind a
 	// pointer, and after every field the interpreter and native code read.
 	numberStrings [numberStringsSize]numberStringEntry
+	// gcYieldAuto is Config.GCYieldMode's GCYieldAuto's state
+	// (writebarrier.go), past every field the native handlers read.
+	gcYieldAuto gcYieldAutoState
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
 	// a build with the tier moves none of their offsets, and before the last

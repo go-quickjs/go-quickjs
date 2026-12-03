@@ -31,7 +31,9 @@ type jitMarkingWork struct{ calls, hosts, interpreted, records uint64 }
 // the interpreter finish as many runs and have Go apply as many records in
 // the one as in the other. A test that differs names a path that leaves
 // native code, or calls Go, for the marking's sake, which is to be brought
-// to the rule, not listed here.
+// to the rule, not listed here. Its runtimes never wait while the collector
+// marks (GCYieldOff): the rule's one exception, a runtime that waits at
+// one P, is what WithGCYield chooses, not a path's (internal/jit/README.md).
 func TestJITSameWorkWhileMarking(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -136,7 +138,7 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool) (map[
 	if marking {
 		jitMarkingForTest(t)
 	}
-	r := jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget})
+	r := jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +192,7 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool) (m
 		jitMarkingForTest(t)
 	}
 	prog := compileForTest(t, src)
-	r := jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget})
+	r := jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
 	if _, err := r.Run(prog); err != nil {
 		t.Fatal(err)
 	}

@@ -5379,9 +5379,23 @@ stores its pointer words through `storeRef` (below), takes objects from its
 pools as the paragraphs below say, and goes on. It never tests the
 write-barrier flag to leave native code, call Go instead or make an object
 by Go's hand, nor to leave to Go what it writes as it leaves, an exit's
-records (`recordsTail`, below). The rule has no exception: it holds for
-every new native path, and a path that cannot yet keep it is not compiled
-natively.
+records (`recordsTail`, below). The rule holds for every new native path,
+and a path that cannot yet keep it is not compiled natively.
+
+It has one exception, which no path makes and the embedder chooses: a
+runtime that waits while the collector marks (`WithGCYield`, on by default
+where the process has one P; `writebarrier.go`). Its point is to give the
+collector the P for the marking, so its native code's calls of Go take
+Go's way while the collector marks -- the routines' rare work
+(`jitStubEnter`, `jitStubCall`), `jitGoFast`'s calls and leaves, the
+append routine -- where the runtime waits before it goes on. It is
+bounded: only where the runtime can wait (one P and the option on,
+`gcYieldState`'s `wait`) and only while the collector marks
+(`jitStubMarking`; the append routine reads the context's write-barrier
+flag); elsewhere every such call takes its fast way. The work native code
+does is the same either way; what changes is that the runtime pauses at
+those calls. `TestJITSameWorkWhileMarking` runs its runtimes with waiting
+off, so that it checks the rule itself.
 
 The reason is more than the calls themselves. Work that leaves native code
 only while the collector marks makes code look slow, or makes it exit and be
