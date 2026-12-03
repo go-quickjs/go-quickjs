@@ -2904,6 +2904,13 @@ func TestJITBudgetAllocations(t *testing.T) {
 
 func TestJITClosureRemembersRefusal(t *testing.T) {
 	t.Parallel()
+	// The optimizing tier alone: the refusal is its own, and the test
+	// reads that it is remembered by the JIT's state, which no call
+	// makes again after the release. With the baseline tier, the
+	// function's loop checks for the baseline's budget, which its one
+	// run did not spend and the release began again, and the check
+	// makes the state.
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	v, err := jitRunFirstSourceForTest(t, r, `function f(n) { var s=0; for(var i=0;i<n;i++) with({}) s+=i; return s } f(3); f`)
 	if err != nil {
@@ -2959,6 +2966,11 @@ func TestJITPromotionRetriesMemoryRefusal(t *testing.T) {
 
 func TestJITPromotionRuntimeIsolation(t *testing.T) {
 	t.Parallel()
+	// The optimizing tier alone: the test reads promotion as the JIT's
+	// state and the function's, which the baseline tier makes at a
+	// template's first run and at its loop's first check, for its own
+	// budget.
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	p := compileForTest(t, `function sum(n) { var s=0; for(var i=0;i<n;i++) s+=i; return s } sum`)
 	var cold *Runtime
 	for _, calls := range []int{1, jitInvocationsForMaglev} {
@@ -2987,6 +2999,15 @@ func TestJITPromotionRuntimeIsolation(t *testing.T) {
 
 func TestJITPromotionKeepsFramelessCalls(t *testing.T) {
 	t.Parallel()
+	// The optimizing tier alone: f's calls give f none of its state.
+	// That holds while f's count is left at its first run's end, -1
+	// with its calls sent to Go, where each call runs frameless and none
+	// checks; a check that arms the count -- a call from Go, or with the
+	// baseline tier its check at a call that makes no frame
+	// (nativeJITCall's) -- has f's calls from native code run as frames,
+	// counted toward its budget: f is then given the optimizing tier's
+	// state and code with either tier.
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	r := newTestRuntime(t, Config{JIT: true})
 	jitDefaultsForTest(r)
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })

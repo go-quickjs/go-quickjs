@@ -130,6 +130,38 @@ func TestJITMemoryLimitOption(t *testing.T) {
 	}
 }
 
+// WithJIT runs the baseline tier beside the optimizing one by default,
+// WithJITBaseline(false) turns it off, and WithJITBaseline does nothing
+// without WithJIT, in a build without the JIT, or for a debugger's
+// runtime; the answers are the interpreter's either way.
+func TestJITBaselineOption(t *testing.T) {
+	t.Parallel()
+	src := jitHotFunctions(50)
+	plain := quickjs.New()
+	defer plain.Close()
+	want := evalString(t, plain, src)
+	for _, tc := range []struct {
+		name     string
+		opts     []quickjs.Option
+		baseline bool
+	}{
+		{"jit", []quickjs.Option{quickjs.WithJIT()}, jit.Supported()},
+		{"jit with the baseline tier", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBaseline(true)}, jit.Supported()},
+		{"jit without the baseline tier", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBaseline(false)}, false},
+		{"baseline without jit", []quickjs.Option{quickjs.WithJITBaseline(true)}, false},
+		{"jit, debugger", []quickjs.Option{quickjs.WithJIT(), quickjs.WithDebugger()}, false},
+	} {
+		r := quickjs.New(tc.opts...)
+		if got := hostaccess.VM(r).JITBaselineEnabled(); got != tc.baseline {
+			t.Errorf("%s: the baseline tier %v, want %v", tc.name, got, tc.baseline)
+		}
+		if got := evalString(t, r, src); got != want {
+			t.Errorf("%s: %s, want %s", tc.name, got, want)
+		}
+		r.Close()
+	}
+}
+
 // WithJIT compiles in the background by default where GOMAXPROCS is more
 // than 1, WithJITBackground(true) whatever it is, and
 // WithJITBackground(false) on the spot; WithJITBackground does nothing

@@ -871,10 +871,6 @@ func reportBaseline(v *vm.Runtime) {
 // before a runtime is made, which reads them.
 func baselineSwitches() {
 	vm.JITBaselineFirst = *blFlag
-	// V8BENCH_BLTIER turns -jitbaselinetier on for one label of a
-	// placements compare (NAME@V8BENCH_BLTIER=1): the same build with the
-	// baseline tier beside the optimizing tier, against it with the
-	// optimizing tier alone, as V8BENCH_NOJIT turns -jit off.
-	vm.JITBaselineTier = *blOnlyFlag || *blTierFlag || os.Getenv("V8BENCH_BLTIER") != ""
+	vm.JITBaselineTier = *blOnlyFlag
 	vm.JITBaselineOnly = *blOnlyFlag || *noOptFlag
 }

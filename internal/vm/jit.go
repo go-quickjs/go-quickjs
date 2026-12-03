@@ -123,6 +123,10 @@ type jitFields struct {
 	// Runtime's, not the JIT state's, so that frameAt's test of it is one
 	// load and frameAt stays small enough to inline.
 	jitLazyTop int
+	// jitBaseline is whether the runtime runs the baseline tier beside the
+	// optimizing one (Config.JITNoBaseline's opposite, with the JIT on):
+	// last, past every field native code reads.
+	jitBaseline bool
 }
 
 // jitTestConfig is what a test makes a runtime's JIT with, and may change
@@ -135,6 +139,10 @@ type jitTestConfig struct {
 	// baselineFirst and baselineOnly are the runtime's JITBaselineFirst
 	// and JITBaselineOnly.
 	baselineFirst, baselineOnly, baselineTier bool
+	// noBaseline turns the baseline tier off in the test's runtimes, as
+	// Config.JITNoBaseline does: for a test of the optimizing tier's own
+	// counts, whose runtimes the test's helpers make.
+	noBaseline bool
 	// blStress is the runtime's QJS_BLSTRESS (baseline.Template's
 	// Stress): 0 for the process's default, -1 for none.
 	blStress int32
@@ -1899,7 +1907,7 @@ type jitState struct {
 	blAt map[uintptr]struct{}
 }
 
-func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {
+func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
 	r.jitMemoryLimit = memoryLimit
 	// Debugger interrupt callbacks may evaluate code and mutate frames or arrays.
 	// Native budget exits retain borrowed views, so debugger runtimes stay in Go.
@@ -1909,6 +1917,7 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {
 	if t := r.test; t != nil {
 		r.jitTest = t.jit
 	}
+	r.jitBaseline = r.jitEnabled && !noBaseline && !r.jitTest.noBaseline
 	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !r.jitTest.baselineOnly
 	if r.jitEnabled {
 		// The process's spare memory for compiles and their code made in
@@ -2658,7 +2667,7 @@ func (r *Runtime) jitState() *jitState {
 	if r.jit == nil {
 		r.jit = &jitState{rt: r, arena: jit.NewArena(), stressBudget: int(r.jitStress.budget),
 			blFirst: JITBaselineFirst || r.jitTest.baselineFirst, blOnly: JITBaselineOnly || r.jitTest.baselineOnly,
-			blTier: JITBaselineTier || r.jitTest.baselineTier}
+			blTier: JITBaselineTier || r.jitTest.baselineTier || r.jitBaseline}
 		r.jit.jitSetEncoding()
 		// The budget the state is held to from its making, as the
 		// optimizing tier's compiles set it: a state the baseline tier

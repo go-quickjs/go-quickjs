@@ -264,13 +264,13 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 		// No state made for the tier where it is off, which a runtime
 		// that never compiles would otherwise hold.
 		t := &r.jitTest
-		if !JITBaselineFirst && !JITBaselineOnly && !JITBaselineTier && !t.baselineFirst && !t.baselineOnly && !t.baselineTier {
+		if !JITBaselineFirst && !JITBaselineOnly && !JITBaselineTier && !r.jitBaseline && !t.baselineFirst && !t.baselineOnly && !t.baselineTier {
 			return
 		}
 		s = r.jitState()
 	}
 	s.blOnly = s.blOnly || JITBaselineOnly
-	s.blTier = s.blTier || JITBaselineTier
+	s.blTier = s.blTier || JITBaselineTier || r.jitBaseline
 	if s.blOnly {
 		// The optimizing tier compiles nothing: no budget of its counted,
 		// no call of the template sent to Go for one (jitRegCallTier's
@@ -356,10 +356,16 @@ func (r *Runtime) jitBLLeft(cl *closure, c *regCode) int64 {
 // JITBaselineTier compiles each template to baseline code once it has
 // spent jitBLRuns runs of its length, in its runs or its loops: alone in a
 // runtime whose optimizing tier is off (JITBaselineOnly), or beside the
-// optimizing tier, whose budget is counted as without it (jitBLSpend). A
-// tool's switch until the tier-up policy is the default's (v8bench's
-// -jitbaselinetier and -jitbaselineonly).
+// optimizing tier, whose budget is counted as without it (jitBLSpend): a
+// tool's switch for every runtime of the process (v8bench's
+// -jitbaselineonly). Each runtime runs the tier by default
+// (Config.JITNoBaseline).
 var JITBaselineTier bool
+
+// JITBaselineEnabled reports whether the runtime runs the baseline tier
+// beside the optimizing one (Config.JITNoBaseline, quickjs's
+// WithJITBaseline).
+func (r *Runtime) JITBaselineEnabled() bool { return r.jitBaseline }
 
 // jitBLTierOn reports whether the runtime's templates are given baseline
 // code at their budget point.

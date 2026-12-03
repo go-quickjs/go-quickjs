@@ -19,6 +19,10 @@ type Config struct {
 	// selects the default: 64 MiB, or an eighth of MemoryLimit when that is
 	// set.
 	JITMemoryLimit int64
+	// JITNoBaseline turns the baseline tier off in a runtime with JIT: the
+	// optimizing tier compiles alone. The zero value runs both
+	// (jit_baseline.go), as WithJITBaseline's default does.
+	JITNoBaseline bool
 	// MemoryLimit caps the bytes the runtime may account for, or 0 for no
 	// limit.
 	MemoryLimit int64
@@ -164,7 +168,7 @@ func New(cfg Config) *Runtime {
 	r.initWellKnownSymbols()
 	r.initRealm()
 	r.setMemoryLimit(cfg.MemoryLimit)
-	r.initJIT(cfg.JIT, cfg.JITMemoryLimit)
+	r.initJIT(cfg.JIT, cfg.JITMemoryLimit, cfg.JITNoBaseline)
 	r.gcYieldInit(cfg.GCYieldMode, cfg.test)
 	if cfg.RandomSeeded {
 		r.seedRandom(uint64(cfg.RandomSeed))

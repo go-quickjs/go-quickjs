@@ -124,10 +124,11 @@ func (*Runtime) SetJITBackgroundAuto() {}
 func (*Runtime) SetJITBaselineFirst(bool) {}
 
 // JITBackground is false: there is no JIT to compile in the background.
-func (*Runtime) JITBackground() bool { return false }
+func (*Runtime) JITBackground() bool      { return false }
+func (*Runtime) JITBaselineEnabled() bool { return false }
 
-func (*Runtime) initJIT(bool, int64) {}
-func (*Runtime) releaseJIT()         {}
+func (*Runtime) initJIT(bool, int64, bool) {}
+func (*Runtime) releaseJIT()               {}
 
 // jitMeterValues visits nothing: no native code holds values.
 func (*Runtime) jitMeterValues(func(Value)) {}

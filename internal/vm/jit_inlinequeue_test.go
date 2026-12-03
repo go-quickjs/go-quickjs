@@ -34,6 +34,13 @@ func TestJITInlinesHotDeepBeforeColdShallow(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The optimizing tier alone: with the baseline tier, wrapA and wrapC,
+	// host operations whose callees have baseline code, are compiled on
+	// their own before spend (jitRegCallsNatively), and spend's budget
+	// prices them with their code's inlined bytes: the queue's order is
+	// the same, its candidates are not. Their calls are counted as with
+	// the optimizing tier alone (1,407 and 1,400 runs).
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	jitNativeCountsForTest(t)
 	inlined := jitInlinedForTest(t)
 	both := jitFreqBothForTest(t, `

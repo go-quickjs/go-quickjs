@@ -120,6 +120,9 @@ type Option func(*config)
 
 type config struct {
 	jit bool
+	// jitBaseline is WithJITBaseline's: 0 for none, the default (the tier
+	// on with the JIT), 1 for on, -1 for off.
+	jitBaseline int8
 	// jitBackground is WithJITBackground's: 0 for none, the default, 1
 	// for true and -1 for false.
 	jitBackground    int8
@@ -158,7 +161,40 @@ type config struct {
 // than 1, the Runtime running on meanwhile, so which code runs, and how
 // fast, may differ from one run to the next; WithJITBackground(false) has
 // it compile on the Runtime's goroutine, the same on every run.
+//
+// The JIT has two tiers, as V8 has Sparkplug and TurboFan: a baseline
+// tier, on by default (WithJITBaseline), and the optimizing tier.
 func WithJIT() Option { return func(c *config) { c.jit = true } }
+
+// WithJITBaseline says whether a runtime with WithJIT runs the baseline
+// tier beside the optimizing one. By default it does; WithJITBaseline(false)
+// turns it off, as Node's --no-sparkplug does, and the optimizing tier
+// compiles alone.
+//
+// The baseline tier makes each function's code from its register code by
+// templates, without optimizing it, once the function has run about eight
+// times its length, as V8's Sparkplug compiles from its bytecode. Its code
+// runs the function's instructions without the interpreter's dispatch,
+// reads the property caches in line, records what the sites meet for the
+// optimizing tier, and never deoptimizes: functions that run warm but not
+// hot, most of a large program's, run faster sooner. The code is the
+// function's, shared by every closure of it in the runtime, so a program
+// run again compiles nothing anew.
+//
+// Its cost is its compiles and its code, paid by functions that run
+// briefly: v8bench's fresh bundles, a program evaluated once, took 3% to
+// 7% longer with it (EvalBundle and ProgramBundle), a React render's first
+// 2% longer. Turn it off for a host that runs each program once and
+// briefly, or where the memory its code takes counts more than warm-up.
+// It does nothing in a build without the JIT, or a runtime without WithJIT.
+func WithJITBaseline(on bool) Option {
+	return func(c *config) {
+		c.jitBaseline = -1
+		if on {
+			c.jitBaseline = 1
+		}
+	}
+}
 
 // WithJITBackground says where the JIT (WithJIT) compiles. By default it
 // compiles in the background where GOMAXPROCS is more than 1 and on the
@@ -538,6 +574,7 @@ func New(opts ...Option) *Runtime {
 	}
 	r := &Runtime{rt: vm.New(vm.Config{
 		JIT:            c.jit,
+		JITNoBaseline:  c.jitBaseline < 0,
 		JITMemoryLimit: c.jitMemoryLimit,
 		MemoryLimit:    c.memoryLimit,
 		StackSize:      c.stackSize,

@@ -186,6 +186,10 @@ function odd(n) { calls = 0; return chain([1, 2, 3, 4, { valueOf() { calls++; re
 // refusals make are.
 func TestJITLeafColdSaves(t *testing.T) {
 	t.Parallel()
+	// The optimizing tier alone: it counts chain3's leaves' calls through
+	// the optimizing tier's routine, of which a run in baseline code makes
+	// none (2,098 of 2,112 with both tiers).
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

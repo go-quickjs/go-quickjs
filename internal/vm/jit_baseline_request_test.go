@@ -26,7 +26,7 @@ function item(x) { return x + 1 }
 function lp(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + item(i)) | 0; return s }
 `
 	compiles := func(t *testing.T, both bool) string {
-		setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = both; c.jit.blBatch = -1 })
+		setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = !both; c.jit.blBatch = -1 })
 		events := jitTierTraceForTest(t)
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })

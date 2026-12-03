@@ -57,7 +57,8 @@ var (
 	blOnlyFlag    = flag.Bool("jitbaselineonly", false, "with -jit, give each function baseline code once it has run 8 times its length (the baseline tier's budget) and compile nothing with the optimizing tier: the interpreter's and the baseline tier's code alone")
 	warmUpFlag    = flag.Int("jitwarmup", 0, "with -jit, compile a function with the optimizing tier once this many invocations' worth of its budget are spent (V8's 400), the wait after a cache's change scaled with it (V8's 500); 0 keeps V8's")
 	afterICFlag   = flag.Int("jitafteric", 0, "with -jit, the invocations' worth of budget a change of a function's caches leaves its compile to wait (V8's 500); 0 keeps it, or -jitwarmup's scaled")
-	blTierFlag    = flag.Bool("jitbaselinetier", false, "with -jit, give each function baseline code once it has run 8 times its length (the baseline tier's budget), the optimizing tier compiling it later as it does without")
+	blTierFlag    = flag.Bool("jitbaselinetier", false, "with -jit, the baseline tier beside the optimizing one: the default now (WithJITBaseline), kept for scripts that pass it")
+	noBlFlag      = flag.Bool("jitnobaseline", false, "with -jit, the optimizing tier alone, the baseline tier off (WithJITBaseline(false))")
 	noOptFlag     = flag.Bool("jitnoopt", false, "with -jit, compile nothing with the optimizing tier: the feedback dispatcher's interpreter alone, or with -jitbaseline the baseline tier's code")
 	blCodeFlag    = flag.String("jitbaselinecode", "", "write each template's baseline code's address, size, cold part and instructions' operations and offsets to this file, a JSON line each, for joining a profile with it")
 	blStencilFlag = flag.Bool("jitbaselinestencils", false, "with -jitbaseline or -jitbaselineonly, copy the stencils rather than compile the baseline tier's templates")
@@ -110,6 +111,13 @@ func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 		// compare (NAME@V8BENCH_NOJIT=1): the JIT's build running its
 		// interpreter alone, against the same build with the JIT.
 		opts = append(opts, quickjs.WithJIT())
+		if *noBlFlag || os.Getenv("V8BENCH_NOBASELINE") != "" {
+			// V8BENCH_NOBASELINE turns -jitnobaseline on for one label
+			// of a placements compare (NAME@V8BENCH_NOBASELINE=1): the
+			// same build with the optimizing tier alone, against it with
+			// both tiers, as V8BENCH_NOJIT turns -jit off.
+			opts = append(opts, quickjs.WithJITBaseline(false))
+		}
 		// On the spot unless -jitbackground says otherwise, which code
 		// runs the same from one run to the next, as every figure taken
 		// with -jit was; -jitbackground compiles in the background

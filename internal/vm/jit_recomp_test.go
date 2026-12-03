@@ -24,6 +24,11 @@ func TestJITRegReoptimizeResumes(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The optimizing tier alone: after an exit the frame goes on in
+	// baseline code where it has some, as V8's deoptimized frame goes on in
+	// Ignition or Sparkplug, and the resume entry it asks of is the
+	// optimizing tier's alone to learn.
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	const src = `
 function dec(x) { if (x > 5) return dec(x - 5) + 1; return x }
 var fns = [dec]

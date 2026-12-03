@@ -898,6 +898,33 @@ func TestJITFlag(t *testing.T) {
 	}
 }
 
+// --jit runs the baseline tier beside the optimizing one, as WithJIT
+// does by default, and --no-baseline turns it off (Node's --no-sparkplug);
+// without --jit it does nothing.
+func TestJITBaselineFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args     []string
+		baseline bool
+	}{
+		{[]string{"--jit", "-e", "1"}, jit.Supported()},
+		{[]string{"--jit", "--no-baseline", "-e", "1"}, false},
+		{[]string{"--no-baseline", "-e", "1"}, false},
+	} {
+		opts, err := parseArgs(tc.args, io.Discard)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.args, err)
+		}
+		r, err := newRuntime(opts)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.args, err)
+		}
+		if got := hostaccess.VM(r).JITBaselineEnabled(); got != tc.baseline {
+			t.Errorf("%q: the baseline tier %v, want %v", tc.args, got, tc.baseline)
+		}
+		r.Close()
+	}
+}
+
 // --jit compiles in the background, as WithJIT does by default where
 // GOMAXPROCS is more than 1, and --no-jit-background waits for each compile
 // instead -- unless

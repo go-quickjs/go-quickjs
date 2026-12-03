@@ -39,6 +39,7 @@ import (
 var (
 	jitFlag    = flag.Bool("conformance.jit", false, "enable the optional JIT (WithJIT)")
 	jitBgFlag  = flag.Bool("conformance.jitbackground", false, "with -conformance.jit, compile in the background (WithJITBackground(true)) rather than on the spot")
+	noBlFlag   = flag.Bool("conformance.nobaseline", false, "with -conformance.jit, the optimizing tier alone, the baseline tier off (WithJITBaseline(false))")
 	blFlag     = flag.Bool("conformance.baseline", false, "with -conformance.jit, give every function baseline code at its first run, the optimizing tier off (each runtime's SetJITBaselineFirst)")
 	reportPath = flag.String("conformance.report", "",
 		"write the list of failing tests to this file")
@@ -351,6 +352,9 @@ func runOne(suite *conformance.Suite, tc *conformance.Test,
 			opts = append(opts, quickjs.WithJIT())
 			// On the spot unless told otherwise, as before.
 			opts = append(opts, quickjs.WithJITBackground(*jitBgFlag))
+			if *noBlFlag {
+				opts = append(opts, quickjs.WithJITBaseline(false))
+			}
 		}
 		rt := quickjs.New(opts...)
 		if *blFlag {

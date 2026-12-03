@@ -113,7 +113,13 @@ func TestJITForwarderWaitEnds(t *testing.T) {
 			life := r.jitRegLifeOf(cl)
 			life.deferred, life.generation = true, r.jitState().generation
 		}, 1, true},
-		{"background", func(r *Runtime, cl *closure) { r.jitState().regPendingJobs[r.jitRegKeyOf(cl)] = &jitRegJob{} }, 1, true},
+		{"background", func(r *Runtime, cl *closure) {
+			// A job a worker has taken, its compile under way: none to
+			// take back (jitRegTakeBack), every real job's entry made.
+			j := &jitRegJob{e: &jitRegEntry{}}
+			j.state.Store(jitJobTaken)
+			r.jitState().regPendingJobs[r.jitRegKeyOf(cl)] = j
+		}, 1, true},
 		{"deoptimized", func(r *Runtime, cl *closure) {
 			// As a deoptimization leaves it: invalid, warming a fresh
 			// budget (jitRegInvalidate).

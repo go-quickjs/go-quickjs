@@ -106,6 +106,9 @@ type options struct {
 	// jitSync is --no-jit-background: the JIT's compiles made on the
 	// runtime's goroutine, which waits for each.
 	jitSync bool
+	// noBaseline is --no-baseline: the JIT's optimizing tier alone, the
+	// baseline tier off (WithJITBaseline(false)), as Node's --no-sparkplug.
+	noBaseline bool
 	// noGCYield is --no-gc-yield: the runtime never waits while the
 	// collector marks (WithGCYield(false)), where by default it waits at
 	// GOMAXPROCS 1 unless its waits find another goroutine wanting the P.
@@ -241,6 +244,9 @@ func newRuntime(opts *options) (*quickjs.Runtime, error) {
 			// the background where GOMAXPROCS is more than 1, unless told
 			// to wait for each compile.
 			rtOpts = append(rtOpts, quickjs.WithJITBackground(false))
+		}
+		if opts.noBaseline {
+			rtOpts = append(rtOpts, quickjs.WithJITBaseline(false))
 		}
 	}
 	if opts.noGCYield {
@@ -1371,6 +1377,8 @@ func parseArgs(argv []string, stdout io.Writer) (*options, error) {
 			opts.jit = true
 		case "--no-jit-background":
 			opts.jitSync = true
+		case "--no-baseline":
+			opts.noBaseline = true
 		case "--no-gc-yield":
 			opts.noGCYield = true
 		case "--node-quirks":
@@ -1485,6 +1493,8 @@ bounds:
       --jit               enable the optional JIT (quickjs_jit build),
                           compiling in the background with more than one P
       --no-jit-background with --jit, wait for each compile instead
+      --no-baseline       with --jit, the optimizing tier alone, without
+                          the baseline tier (Node's --no-sparkplug)
       --no-gc-yield       at one P, never pause the script while the
                           collector marks (by default it pauses where no
                           other goroutine is runnable)

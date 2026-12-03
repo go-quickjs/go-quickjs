@@ -5771,8 +5771,8 @@ template due again is counted here; 1,024 register instructions are some
 145 KB of code), in the background where
 the runtime compiles there (`blJob`), installed at a check
 (`jitBLDrain`). `JITBaselineFirst` compiles at a template's first run.
-With the optimizing tier on (`JITBaselineTier` beside it) the two
-budgets are counted side by side (`jitBLSpend`, `jitBLLeft`): the
+With both tiers on, the default (`WithJITBaseline`, `Config.JITNoBaseline`
+false), the two budgets are counted side by side (`jitBLSpend`, `jitBLLeft`): the
 optimizing tier's checks are armed with no more than the baseline's has
 left, and the optimizing tier compiles at its own budget as without.
 

@@ -200,8 +200,14 @@ func TestJITReportCountsEachBenchmark(t *testing.T) {
 	for strings.HasPrefix(third, "  jit tier: ") {
 		_, third, _ = strings.Cut(third, "\n")
 	}
-	want := fmt.Sprintf("  jit: %d compiled, %d compiled again, %d entries, %d guard failures, %d exits to Go, %d finished in the interpreter\n",
+	want := fmt.Sprintf("  jit: %d compiled, %d compiled again, %d entries, %d guard failures, %d exits to Go, %d finished in the interpreter",
 		own.Compiled, own.Reoptimized, own.Entries, own.Guards, own.Hosts, own.Interpreted)
+	if own.Baseline != 0 {
+		// The baseline tier, on by default, made code: the runs that
+		// finished in it are counted with them.
+		want += fmt.Sprintf(", %d of them in baseline code", own.InBaseline)
+	}
+	want += "\n"
 	if !strings.HasPrefix(third, want) {
 		t.Errorf("the second runtime's benchmark: want its own counts\n%s\ngot\n%s", want, third)
 	}
