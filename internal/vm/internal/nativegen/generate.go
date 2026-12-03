@@ -44,6 +44,13 @@ type block struct {
 	// bridgeCheck and bridgeIn are, in the feedback variant's block, the
 	// bridge's routines (regNativeBridgeTable), 0 where it has none.
 	bridgeCheck, bridgeIn int
+	// jitIn and jitOut are, in the feedback variant's block, where the
+	// optimizing tier's code calls a callee with no optimized code by the
+	// handlers, and the continuation of such a callee's frame record that
+	// Go gives it (regNativeBridgeTable's third and fourth slots), and
+	// jitInFast jitIn's entry for a call of Go that goes to GoFast (its
+	// fifth).
+	jitIn, jitOut, jitInFast int
 	// builtin is, in amd64's plain block, the offset of call_method_w's
 	// way to its built-ins but push (amd64BuiltinAt).
 	builtin int

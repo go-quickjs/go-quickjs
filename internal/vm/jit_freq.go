@@ -78,6 +78,31 @@ func (f *jitRegFeedback) Frequency(pc int) (float64, bool) {
 	return f.native().frequency(pc)
 }
 
+// jitCallFrequency is how often the call at register pc rpc of rc, its
+// function's register code whose counts (jitRegCounts) are counts, is made
+// for each run of the function: the calls counted at its site over the
+// runs counted, V8's call frequency (FeedbackNexus::ComputeCallFrequency,
+// call_count / invocation_count) -- once jitCountsEnough runs are counted,
+// a minimum of ours (V8's has none, 0 for no invocations); false before,
+// or for an instruction that is no call of a function. The one answer to
+// how often a site calls, the inliner's (Frequency) and native callers'
+// compile of a callee (jitRegCalledOften) alike.
+func jitCallFrequency(counts []uint64, rc *bytecode.RegCode, rpc int) (float64, bool) {
+	if len(counts) == 0 || counts[0] < uint64(jitCountsEnough) || rpc < 0 || rpc >= len(rc.Code) {
+		return 0, false
+	}
+	w := rc.Code[rpc]
+	switch w.Op() {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
+	default:
+		return 0, false
+	}
+	if 1+int(w.C()) >= len(counts) {
+		return 0, false
+	}
+	return float64(counts[1+int(w.C())]) / float64(counts[0]), true
+}
+
 // jitFramed reports whether the interpreter counts every call of x's
 // callee it makes (jitRegCounts): a function of the script's, called with
 // a frame of its own, through Function.prototype.call too, or a pure body

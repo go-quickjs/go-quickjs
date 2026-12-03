@@ -2648,8 +2648,20 @@ func (c *a64Compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub arm6
 	c.a.Adr(a64A, back)
 	if direct {
 		// As amd64's: through the VM's routine for calls of Go, GoFast or
-		// the operation's own.
-		c.movImm(a64B, target)
+		// the operation's own; a call of a function to JITInFast where the
+		// level has a region, as amd64's.
+		if target == c.enc.GoFast && c.enc.JITInFast != 0 && jitInOp(st.Op) {
+			fast, jump := c.a.NewLabel(), c.a.NewLabel()
+			c.a.Load(a64B, a64Ctx, abi.OffRegion)
+			c.a.Cbz(a64B, fast, true)
+			c.movImm(a64B, c.enc.JITInFast)
+			c.a.B(jump)
+			c.a.Bind(fast)
+			c.movImm(a64B, target)
+			c.a.Bind(jump)
+		} else {
+			c.movImm(a64B, target)
+		}
 		c.a.Br(a64B)
 	} else {
 		if !c.liveUsed {
@@ -3410,6 +3422,14 @@ func (c *a64Compiler) savingCall(stub bool) {
 	} else {
 		c.a.Store(a64Ctx, abi.OffGoResume, a64A)
 		c.movImm(a64A, c.enc.CallGo)
+		if c.enc.JITIn != 0 {
+			// To JITIn where the level has a region, as amd64's.
+			goOn := c.a.NewLabel()
+			c.a.Load(a64B, a64Ctx, abi.OffRegion)
+			c.a.Cbz(a64B, goOn, true)
+			c.movImm(a64A, c.enc.JITIn)
+			c.a.Bind(goOn)
+		}
 		c.a.Br(a64A)
 	}
 	c.a.Bind(back)

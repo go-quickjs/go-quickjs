@@ -779,6 +779,14 @@ type Context struct {
 	AwaitJob uint64
 	JobHead  *int
 	JobCount *int
+	// Region is, in the context of a level whose Go frame is the top frame
+	// of a native context of the register interpreter's handlers -- a run
+	// Go entered, once Go has given it one, or a level the bridge entered
+	// -- that native context: an address, its owner keeping it alive. A
+	// call of a callee with no optimized code goes to its handlers or its
+	// baseline code through it (vm's jitIn) where it is set, and is a call
+	// of Go where it is 0. At the end, as GoLast.
+	Region uintptr
 	// Records counts the Record entries an exit filled. Every other slot of
 	// its state is in the frame already. The records are last, past the
 	// words native code reads and writes at every turn -- Spill, Keep,
@@ -930,7 +938,24 @@ type GoCallState struct {
 	// Go may bring up to date there, is what it writes; nil for any other
 	// call.
 	Rehome *Rehome
+	// JITInSeen, for a call of a function, are the addresses of the
+	// functions (the VM's bytecode.Function) Go has made the call of, in
+	// the order it made them, as many as a site learns targets (the VM's
+	// jitCallTargets), the last JITInAny once a site has met more, which
+	// the VM's jitIn compares the callee's with: a call of one it may make
+	// by the handlers, where Go learns nothing; of any other, the call of
+	// Go it is, which learns its target (the VM's jitRegCallSeen) and
+	// writes it here. Integers, not references: a function's address
+	// reused by another once the first is gone only has jitIn make the
+	// other's first call there, which Go would have learned, and nothing
+	// else.
+	JITInSeen [4]uintptr
 }
+
+// JITInAny is GoCallState's JITInSeen's last word for a site that has
+// met more functions than it holds, past what a site learns: the VM's
+// jitIn makes the calls of every function there.
+const JITInAny = ^uintptr(0)
 
 // Rehome is what Go writes into a frame at a poll of a loop's back edge
 // whose code goes on after it (ssa.GoPoll; jit.Rehome): the frame's
@@ -1412,9 +1437,11 @@ var (
 	OffShade     = int32(unsafe.Offsetof(Context{}.Shade))
 	OffCallState = int32(unsafe.Offsetof(Context{}.CallState))
 	OffGoState   = int32(unsafe.Offsetof(Context{}.GoState))
+	OffGoLast    = int32(unsafe.Offsetof(Context{}.GoLast))
 
 	OffGenObject = int32(unsafe.Offsetof(Context{}.GenObject))
 	OffNative    = int32(unsafe.Offsetof(Context{}.Native))
+	OffRegion    = int32(unsafe.Offsetof(Context{}.Region))
 	OffGenCursor = int32(unsafe.Offsetof(Context{}.GenCursor))
 	OffGenEntry  = int32(unsafe.Offsetof(Context{}.GenEntry))
 
@@ -1546,6 +1573,13 @@ const (
 	// it (ExpandCall): the frame left at the call, which its callee
 	// answered, the answer Go finishes the frame with. Only Go writes it.
 	ExitCalled
+	// ExitNative: the level called a callee by the register interpreter's
+	// handlers or its baseline code (vm's jitIn), whose frames run above
+	// it in the native context its Region names, and something in them
+	// left for Go: Go goes on in those frames until the callee's returns,
+	// then resumes the level after the call as after a call of Go. The
+	// call's own continuation clears it where the callee returns natively.
+	ExitNative
 )
 
 // Encoding is how the VM represents a value in memory: a number word (a
@@ -1898,6 +1932,18 @@ type Encoding struct {
 	// stack's clobbered. Its inputs are LeafFast's. 0 sends every such call
 	// to CallGo.
 	GoFast uint64
+	// JITIn is where a call of Go that saves every register (mir's
+	// savingCall) goes, in place of CallGo, while its level's context has a
+	// Region: the VM's routine that calls a callee with no optimized code
+	// by the register interpreter's handlers, natively, or goes on to
+	// CallGo where it may not (Context's Region). Its inputs are CallGo's,
+	// the call's description in GoState and GoSite and GoResume set. 0
+	// sends every such call to CallGo.
+	JITIn uint64
+	// JITInFast is JITIn for a call of a function, a plain one or a
+	// method's, that goes to GoFast (mir's goCallingLive), whose inputs
+	// are GoFast's; 0 sends every such call to GoFast.
+	JITInFast uint64
 	// GoStubs are where native code jumps for the calls of Go that have a
 	// routine of their own (GoStub), as V8's code calls a builtin at its own
 	// entry with its descriptor's registers rather than one runtime entry

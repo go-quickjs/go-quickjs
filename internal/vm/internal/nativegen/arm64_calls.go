@@ -434,7 +434,7 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	noThis, noTop, loop, loopEnd, skip, high := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// A callee whose calls go to the JIT (closureCode's jitEnters), as
 	// amd64's: nativeJITCall's, called with no exit.
-	if !g.bridging {
+	if !g.bridging && !g.jitting {
 		a.Load(r8, rC, offECl)
 		a.Load(r8, r8, offClCode)
 		g.addMem(r8, rCtx, ncCCBase)
@@ -1238,7 +1238,10 @@ func (g *armGen) record(mode int, win int32) {
 		cont = g.contSuper
 	}
 	a.Load(rS, rCtx, win)
-	if g.owned {
+	if g.jitting {
+		// The level's way back into its code (jitIn's jitBack).
+		a.Adr(r8, g.jitBackL)
+	} else if g.owned {
 		// The caller's continuation in its baseline code.
 		a.Load(r8, rCtx, ncBLRet)
 	} else {

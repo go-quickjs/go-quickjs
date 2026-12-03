@@ -277,6 +277,45 @@ type nativeCtx struct {
 	// routine by its word here, so that no compile lays a word or a
 	// literal of each routine it goes to.
 	blRoutines [blRoutineSlots]uintptr
+	// jitL and jitFail are, while a level of the optimizing tier's code
+	// whose Go frame is this context's base frame (its Region) calls a
+	// callee by the handlers (jitIn), the level's context (an
+	// *abi.Context) and the call of Go where jitIn does not enter the
+	// callee (jit's callGo). jitE is the cache entry the callee's frame is
+	// made from as a call handler makes one (enter): its closure and
+	// register code.
+	jitL, jitFail uintptr
+	jitE          regCallCache
+	// jitIns counts the callees jitIn entered (Runtime's JITInCounts).
+	// jitLive says the call jitIn is making came by jitInFast, and
+	// jitGoFast is where such a call goes where jitIn does not enter its
+	// callee (the VM's GoFast).
+	jitIns, jitLive uint64
+	jitGoFast       uintptr
+	// jitCode and jitLocals are the level's context's Code and Locals
+	// when it was given this native context (jitInAttach), which jitIn
+	// checks the level calling it still has: a context names its native
+	// context past the level's end, for any level a later call runs in it.
+	// jitDepth is the runtime's frame depth the level's frame is at the
+	// top of, past the native levels' below it whose frames Go keeps the
+	// depths of (jitRegGoCallNested); jitDepth0, jitTop0 and jitPrevL the
+	// frame depth, the next free context (jitState's ctxTop) and the level
+	// in a region (jitState's jitInL) jitIn found, which it raised, and
+	// which jitBack and Go's end of the region put back.
+	// jitFrom and jitRunAt are the runtime's frame depth and the run calls
+	// of Go are of (jitState's regRunAt) while the level ran when it was
+	// given it, which jitIn checks too: the same code at the same window
+	// in a run that began elsewhere has the levels below it at other
+	// depths.
+	jitCode, jitLocals, jitDepth uintptr
+	jitFrom, jitRunAt            uintptr
+	jitDepth0, jitTop0, jitPrevL uintptr
+	// jitLazy0 is the Runtime's jitLazyTop jitIn found, which it raised
+	// past a native callee's level's frame -- the frames below the
+	// callee's, which Go makes when it reads one (frameAt,
+	// jitInMakeFrames) -- and which jitBack and Go's end of the region put
+	// back.
+	jitLazy0 uintptr
 }
 
 // jitBridgeSample is how many calls of a code in a row the bridge

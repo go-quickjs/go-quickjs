@@ -263,7 +263,7 @@ func TestJITBackgroundCalleeCompile(t *testing.T) {
 	// Register code: compiled for native callers (jitRegNativeCallee),
 	// lowered for them (LowerRegInline), its code theirs (callee).
 	c, key := r.regOf(cl), r.jitRegKeyOf(cl)
-	r.jitRegNativeCallee(cl, c, nil)
+	r.jitRegNativeCallee(cl, c, nil, -1)
 	if jitHasCodeOfForTest(r, cl) || cl.closureCode.jitReg != nil {
 		t.Fatalf("code at once (%s)", jitBackgroundStateForTest(r, cl))
 	}
@@ -388,7 +388,7 @@ func TestJITBackgroundStaleLink(t *testing.T) {
 	// it is never stale, and is installed as it was built. Its native
 	// calls are the link's, half compiled again meanwhile.
 	hc, hkey, lkey := r.regOf(half), r.jitRegKeyOf(half), r.jitRegKeyOf(loop)
-	r.jitRegNativeCallee(half, hc, nil)
+	r.jitRegNativeCallee(half, hc, nil, -1)
 	r.jitDrain()
 	he := jitRegOfForTest(r, half)
 	if he == nil || he.code == nil {
@@ -404,7 +404,7 @@ func TestJITBackgroundStaleLink(t *testing.T) {
 		t.Fatal("loop's compile not pending")
 	}
 	r.jit.regLetGo(hkey, he)
-	r.jitRegNativeCallee(half, hc, nil)
+	r.jitRegNativeCallee(half, hc, nil, -1)
 	r.jitDrain()
 	if ne := jitRegOfForTest(r, half); ne == nil || ne.code == nil || ne == he || r.jit.regLinks[hkey] != link {
 		t.Fatalf("half compiled again: code %v, the same link %v", ne != nil && ne.code != nil && ne != he, r.jit.regLinks[hkey] == link)

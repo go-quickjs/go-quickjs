@@ -5,8 +5,8 @@ interpreter's native handlers, the baseline tier's code and the
 optimizing tier's: the frame record every call writes in the value
 stack, the handlers that make calls, how Go makes the frames it needs
 from the records, the calls baseline code makes, the entry word, a
-throw's way to its caller, and the bridge by which the interpreter
-enters optimized code. docs/register-interpreter.md describes the
+throw's way to its caller, the bridge by which the interpreter
+enters optimized code, and the handlers' calls optimized code makes. docs/register-interpreter.md describes the
 interpreter's call path in Go and the native handlers in general,
 internal/jit/README.md the baseline and optimizing tiers' code; this
 document is the design of the calls they share.
@@ -24,6 +24,7 @@ document is the design of the calls they share.
 - [Throws](#throws)
 - [The bridge](#the-bridge)
 - [Judging code the bridge enters](#judging-code-the-bridge-enters)
+- [Optimized code's calls by the handlers](#optimized-codes-calls-by-the-handlers)
 
 ## The frame record
 
@@ -242,3 +243,253 @@ The bridge's entries cost no round trip, and are judged by a sample:
   mean length -- counts toward its function's next compile
   (`jitEntry.bridgeWork`, in `jitRegSpent`), as a stretch's work does,
   so that the code is compiled again when it would have been.
+
+## Optimized code's calls by the handlers
+
+The bridge's other way: optimized code's call of a function that has no
+optimized code -- one the interpreter's handlers run, or its baseline
+code -- is made by the handlers with no call of Go, as V8's optimized
+code calls a function's interpreted or baseline code through the Call
+builtin. Such a call is a call of Go in the code: a site the feedback
+gave no optimized callee (`ssa.GoCall`, through `GoFast`), or a native
+call whose link has no entry (its call of Go, through the routine that
+saves every register). mir sends either, while the level's context
+names a native context (`abi.Context`'s `Region`), to the feedback
+block's `jitIn` (`abi.Encoding`'s `JITIn` and `JITInFast`), one compare
+of the context's word at each; with no region it goes to Go as before.
+
+`jitIn` takes the call where a call handler would make it the same way:
+
+- a call of a function, plain or a method's, of the level's own code
+  (not one it inlined), whose operands the context holds;
+- a closure's function, not bound and with nothing of what only some
+  functions have, of this realm, which the JIT does not take
+  (`jitEnters`), with no typed code;
+- register code a call handler enters as it is (`regCode`'s `jitIn`):
+  no class constructor, no arguments kept, no `new.target`, no
+  suspension, no direct eval, not a leaf (a body a call may answer
+  without a frame, whose runs count nothing toward its compile: a native
+  caller's call of Go compiles it at once, and calls it natively from
+  then on). A plain call of a function that coerces
+  its `this` gives it the global object, and a method's call of one
+  must have an object receiver, as the call handlers' caches give them
+  (`regCallThis`, `regCallObjThis`);
+- no frame of the handlers' above the level's, room for the callee's
+  registers, a Go frame within the limit and its block, no interrupt
+  due.
+
+It then makes the level's frame the native context's top frame again
+from its base state, writes the callee's window past the stack's top
+from the call's operands (each pointer word through the barrier while
+the collector marks), makes the callee's frame as a call handler's
+`enter` makes it -- its record's continuation `jitBack` -- marks the
+level (`abi.ExitNative`) and runs the callee by the handlers. Anything
+it refuses goes to Go as the call of Go it was, with nothing written
+that Go reads. `jitBack`, where the callee's return comes, gives the
+level its stack top and the runtime its budget back, writes the
+result to the call's keep cell, clears the mark and goes on where the
+call of Go goes on (`GoResume`, which `jitInFast` sets for a `GoFast`
+call): the code after the call cannot tell the handlers' return from
+Go's.
+
+**The native context.** A level gets one at its first call of Go of a
+function `jitIn` could make (`jitInAttach`, in `jitRegGoCallMade`): a
+state of its frame, as `nativeRun` makes one, its base frame the level's.
+That call is Go's; the next go by `jitIn`. A level that never calls such a
+function gets none. The level may be a run's Go entered, or a native
+callee's level of one: a call of Go from a native callee's code makes the
+level's frame for the call at its depth past the run's frame, the depths
+of the levels between kept for their frames (`jitRegGoCallNested`,
+`jitLazyLevels`), and the native context's base frame is that frame.
+The native context records what the level had then -- its context's
+`Code` and `Locals`, the runtime's frame depth native code runs it at and
+the run calls of Go are of (`jitState`'s `regRunAt`) -- which `jitIn`
+checks the calling level still has: a context names its native context
+past the level's end, for whatever level a later call runs in it, and a
+level that has another goes back to Go, which gives it its own.
+
+A context keeps its native context for the next level of the same code
+in it. As a stretch ends, Go marks the native contexts of its levels
+stale (`jitInStaleFrom`: no run's, what they held of the levels done let
+go of), and takes one back only where its context goes (the contexts
+shrunk), where a level of other code runs in it, or where a call in tail
+position gives the run's frame to another function's code
+(`jitInDetach`). Where `jitIn` finds the level of the code its native
+context was given for at another window, frame depth or run, it rebinds
+the native context natively (`jitRebind`, laid at the feedback block's
+end), as Go's `jitInAttach` would have, and makes the call: so a level's
+first call in each run is no call of Go. The level's frame is at the
+runtime's frame depth past one for each level from the run's root
+context on, and past one more for a level a built-in's loop calls -- a
+forEach's callback, below which Go puts the built-in's frame
+(`jitInLoopBelow`: the context below it its caller's and in such a loop,
+its `Loop`) -- (`jitInLevelDepth`, the one statement of it, which Go's
+attach and the frames Go makes for the level are checked against; native
+code computes it from the runtime's frame depth, the context's `Level`,
+`regRunAt` and the context below's `Live` and `Loop`), and the
+base state's window, frame slot and closure are written anew, each
+pointer through the barrier. It rebinds only where the run's frame is the
+runtime's top frame -- native code runs the run and its native callees'
+levels, no frame of the handlers' past them -- and refuses, the call then
+Go's, where Go's attach would refuse or check what it cannot: a level
+below the run's root; the run's own level where it is a native callee's,
+its frame given away by a call in tail position, or the run not its own;
+a native callee's level where a generator's resumption may be among the
+levels below it; a closure of other code than the state's; a slot past
+the frames' block at hand. Levels the bridge entered from the handlers'
+frames, and their native callees, are given native contexts by Go, which
+takes the bridge's level over first (`jitBridgeTake`): the one-loop
+driver (docs/jit-design.md, item 1b) removes that.
+
+`jitIn` makes the callee's frame past the level's: it raises the
+runtime's frame depth to the level's frame's (`nativeCtx`'s `jitDepth`),
+the next free context to the one past the level's, which a bridge in the
+callee's frames takes, and records the level as the one in a region
+(`jitState`'s `jitInL`, an integer word, the context's address), each as it
+found it kept in the native context, which `jitBack`, a refusal and Go's
+end of the region put back.
+
+A level is refused, its call Go's, counted by why (`JITInRefusals`,
+`-jitreport`), where it is:
+
+- `nested`: a call of Go that is no native callee's level nor a run's --
+  none the suites make;
+- `generators`: a native callee's level among whose levels below it is a
+  generator's resumption, whose frames a call of Go makes at once
+  (`jitRegGoCallLevels`);
+- `bridged`: a level the bridge entered that runs natively, which Go has
+  not taken over (`jitBridgeTake`), whose exits the handlers' loop takes;
+- `given`: a frame given to another function's code by a call in tail
+  position, whose base state is the code given away from's;
+- `typed`: typed code's level, whose calls the typed table makes;
+- `tail`: a function with calls in tail position, which may give its
+  frame to another function's code natively, under the base state;
+- `not top`: a frame that is not the runtime's top frame: a script's or a
+  module's body, past whose frame Go's own frames lie.
+
+**Tier-up.** A callee's runs count toward its compile wherever they
+are called from: its returns count them down (the feedback dispatcher's
+`ret`) and, once they are spent, mark the function (`jitEnters`), whose
+next call -- `jitIn` makes none of a marked callee -- is Go's, which
+compiles it or arms the count again (`jitRegCallTier`), as for an
+interpreted caller's call. Go learns at that call what it learns of a
+call native code makes of a function with no code, as at every such
+call before `jitIn`: the site's callee for the caller's next compile, and
+whether to compile the callee for its native callers now
+(`jitRegNativeCallee`). Those compile a callee once it has warmed up, or
+at once where the caller's site calls it often (`jitRegCalledOften`): how
+often the site calls for each of the caller's runs (`jitCallFrequency`,
+the inliner's frequency too), from the calls at the site and the runs the
+feedback dispatcher counts while the caller runs without native code
+(`jitRegCounts`), against `jitInliningFrequency`. That is V8's call
+frequency (`FeedbackNexus::ComputeCallFrequency`, the site's call count
+over its function's invocations); where ours differs: the runs are
+counted at returns, not entries, the counts begin at the first call's
+caches, not with a feedback vector, and the frequency is known only once
+`jitCountsEnough` runs are counted, a minimum V8 has none of (it answers
+0 for no invocations). Being per run, once known it is decided for good.
+Until it is known -- fewer of the caller's runs counted, none counted (the
+Go table's runs, native code's, a site that is no call of a function), or
+the callee's budget not begun -- the answer is the ratio of all the
+callee's runs to all the caller's, the inliner's fallback order without
+counts too, and the callee's calls stay Go's and ask again, up to
+`jitCountsEnough` times (`jitEntry`'s `oftenAsks`; `-jitreport`'s "asked
+again: caller's frequency not known yet"). A callee whose code the cache
+let go of is learned anew by its native callers (`jitRegLetGoOf` clears
+`jitInKnown`). Before a
+function warms up its count ends at each run, so that its calls are Go's
+until then whoever makes them.
+
+`jitIn` takes a callee only once Go has learned it as its native callers'
+callee (`closureCode`'s `jitInKnown`): a site learns its callees from the
+calls of Go it makes of them -- settling together the functions it meets
+in its first calls, then each as a known callee (`jitRegCallSeen`,
+`jitRegKnownCallee`), as an interpreter's call feedback does before V8
+optimizes -- and `jitRegNativeCalleeN` marks the callee once it has decided
+what it compiles it on: its budget, a fresh
+budget after an invalidation, or nothing, for a function the JIT refuses.
+Taken by `jitIn` from its first call, a callee's sites never settled and
+it was never known: Octane's Game Boy's dispatcher of its CB-prefixed
+opcodes was compiled on its own budget at 399 runs rather than for its
+native caller at 137, and the opcodes' functions, leaves compiled at a
+native caller's first call of Go, never.
+
+**Where the callee's frames leave native code.** An exit in them
+returns, as every exit does, to the Go loop that entered native code: a
+stretch's (`jitRegStretch`), which finds the level in a region
+(`jitInL`), one of its own or past it, marked, and runs the frames by the
+native loop (`jitInRegion`, `nativeDrive`) until the frame `jitIn` made
+ends. The level is of the run it was given its native context in, not
+necessarily the stretch's: a level the bridge entered from frames the
+handlers run for a level of the stretch, which Go took over, runs on in
+the stretch's native code, and its native callees with it. For a native
+callee's level Go makes first what its call of Go made of the levels
+below it -- their depths, the level's frame (`jitRegNestedBegin`, which
+`jitRegGoCallNested` shares) -- and ends them after (`jitRegNestedEnd`). Go gives that frame's record `jitOut` for a
+continuation first, so that its native return comes back to Go
+(`retDone` 4), and a frame Go ends at it stops there
+(`nativeJITInEnd`), its value or its throw the call's. The level then
+goes on as after Go's call of the callee (jit's `goCall`): its result
+in the call's keep cell, a throw its frame's handler's where the code
+catches it at the call (`jitRegCaught`) or the call's to finish at the
+exit its refusal goes to (`regPending`), and the level's code entered
+again where the call of Go goes on (`SSACode.GoOn`). A throw never
+enters the level at its record's second address: Go meets every throw
+of the frame `jitIn` made.
+
+**The frames below the callee's, where Go reads them.** Not every entry
+of Go from the callee's frames is an exit: the handlers call Go of their
+own -- a slow path's, a getter's, a host function's -- which runs with
+no region, and a stack trace, `Function.caller` or the memory meter read
+the frames below the callee's there. A run's own level has its frame,
+Go's; a native callee's level has none, nor have the levels between it
+and its run's, whose room holds what earlier frames left. So `jitIn`, for
+a native callee's level, raises the depth below which Go makes frames
+when it reads one (the Runtime's `jitLazyTop`, `frameAt`, as a call of Go
+from a native callee puts its levels' frames off) past the level's
+frame, keeping what it found, which `jitBack`, a refusal and the region's
+end put back. A read below it makes them (`jitInMakeFrames`): for each
+level in a region, from `jitInL` through each native context's
+`jitPrevL`, that is a native callee's, what a call of Go from it makes
+(`jitRegNestedBegin`), at the depths `jitIn` made the callee's frame
+past, left made. Every reader of a frame below the top goes through
+`frameAt`; the code that indexes the frames itself pushes the top frame
+or reads the top frame or the one past it, which is never among them.
+The levels' code stays open meanwhile: their contexts name it, which
+keeps the cache from dropping it (`regInUse`), and no code is closed
+while a level is in a region (`closeSSA`, `jitCloseRetired`).
+
+**What a call of Go did besides the call.** Go's call of a function from
+a level (`jitRegGoCallMade`, `jitRegGoCallNested`, `jitRegGoCallInlined`)
+did bookkeeping beside it, which a call `jitIn` makes does not:
+
+- Learning the site's target (`jitRegCallSeen`, the site's "made" mark,
+  a generic site's link): kept by leaving to Go the first call of each
+  function at each place the code makes the call (`abi.GoCallState`'s
+  `JITInSeen`, `jitInLearn`; "left: learning"), as many as a site learns
+  targets, then any.
+- Deciding whether to compile the callee for its native callers
+  (`jitRegNativeCalleeN`): asked again while the caller's frequency is not
+  known (above).
+- Compiling the level's code again when due (`jitRegCompileDueNow`): its
+  exits check it as before; a reopt for an inlined callee that leaves at
+  every call is due at once (`jitRegInlineDue`), not after the learned
+  budget, which only settles new feedback.
+
+What stays with calls of Go, deliberately: the judgments of what calls of
+Go cost (`ssaStats`' calls of Go as stretches, `jitRegCalleeProfitOf`,
+`jitRegRunGoProfit`, `regGoMark`'s callee work), which a call by the
+handlers, no call of Go, does not cost; and reporting (`noteRegGoCall`).
+What `jitIn` does itself: an interrupt due leaves the call to Go, the
+back-edge budget goes with the call (`nativeCtx`'s `budget`), the stack's
+room and the frame limit are checked at the raised depth, and the cache's
+aging counts native callers' calls through links (`regUses`); it takes no
+context, so the contexts' growth at a call of Go has nothing to grow for.
+
+`JITInCounts` counts the calls `jitIn` made, those a level with a
+native context left to Go, the native contexts given and the times Go
+ran the callees' frames; `-jitreport` prints them, and the calls left to
+Go by why (`jitInWhyLeft`: the native context busy with another call's
+frames, too many operands, a primitive receiver of a function that
+coerces its this, the frame limit, an interrupt due, the frames' block,
+the stack's room).

@@ -225,3 +225,48 @@ function throws2(n) {
 	return s + m;
 }
 `
+
+// TestJITInlinedLeavingCalleeCompiledAgainAtOnce has a function's code be
+// asked to be compiled again for an inlined callee that left it past
+// jitInlineExits with nothing to learn (jitRegReopt, then jitRegInlineDue,
+// as jitRegInlined does at the rule's count): the compile is due at once,
+// not after the budget learned feedback settles over (jitRegLearnedDue),
+// which had kept Typescript's walkListChildren, AstWalker's walk inlined,
+// leaving native code at walk's call of its pre callback for ten thousand
+// of its runs; and once a code, a second ask of the same code waiting on
+// the budget as any reopt does. Counted (JITInlineDueNow).
+func TestJITInlinedLeavingCalleeCompiledAgainAtOnce(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	rts := regNativeRuntimes(t, `function owner(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i * 3) | 0; return s }`)
+	r := rts[0]
+	r.SetJITWarmUp(1, 1)
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("owner"))
+	for range 4 {
+		if _, err := r.Call(fn, Undefined, []Value{Float(50)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := jitRegEntryNamedForTest(r, "owner")
+	if e == nil || e.life == nil {
+		t.Fatal("owner not compiled")
+	}
+	cl := jitGlobalClosure(r, "owner")
+	r.jitRegReopt(cl, e)
+	if r.jitRegLearnedDue(cl, e) || r.jitRegLearnedDue(cl, e) {
+		t.Fatal("a reopt due at once without jitRegInlineDue: the learned budget not waited on")
+	}
+	r.jitRegInlineDue(e)
+	if !r.jitRegLearnedDue(cl, e) {
+		t.Error("an inlined callee's leaving: the compile again not due at once")
+	}
+	if r.JITInlineDueNow() != 1 {
+		t.Errorf("due at once counted %d times, want 1", r.JITInlineDueNow())
+	}
+	// Once a code: the next ask waits on the budget.
+	r.jitRegInlineDue(e)
+	if r.jitRegLearnedDue(cl, e) || r.JITInlineDueNow() != 1 {
+		t.Errorf("a second ask of the same code due at once too (counted %d)", r.JITInlineDueNow())
+	}
+}

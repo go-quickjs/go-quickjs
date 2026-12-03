@@ -508,20 +508,7 @@ func (d *jitNativeData) frequency(pc int) (float64, bool) {
 // frequencyAt is Frequency's answer at a call's instruction lowered of
 // register pc rpc.
 func (d *jitNativeData) frequencyAt(rpc int) (float64, bool) {
-	counts := d.counts
-	if len(counts) == 0 || rpc < 0 || rpc >= len(d.rc.Code) {
-		return 0, false
-	}
-	w := d.rc.Code[rpc]
-	switch w.Op() {
-	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
-	default:
-		return 0, false
-	}
-	if 1+int(w.C()) >= len(counts) {
-		return 0, false
-	}
-	return float64(counts[1+int(w.C())]) / float64(counts[0]), true
+	return jitCallFrequency(d.counts, d.rc, rpc)
 }
 
 // operands is Operands' answer, and whether its asking marks the lattice

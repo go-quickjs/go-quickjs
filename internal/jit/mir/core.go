@@ -5397,6 +5397,15 @@ func goCallWord(site *ssa.CallSite) uint64 {
 	return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Method: site.Method, New: site.Pool != 0})
 }
 
+// jitInOp reports whether op, a call of Go's word (goOpWord), is a call of
+// a function, a plain one or a method's, whose operands the context holds
+// with room for a receiver: one the VM's JITIn and JITInFast may make by
+// the handlers (abi.Encoding's).
+func jitInOp(op uint64) bool {
+	kind := op >> abi.GoOpKindShift & 0xff
+	return ssa.GoOp(op&0xff) == ssa.GoCall && (kind == 0 || kind == abi.GoCallMethod) && int(op>>abi.GoOpArgcShift&0xff)+2 <= abi.MaxGoArgs
+}
+
 // windowGoCall reports whether a call of Go, v, made where register code's
 // native call of a function does not make it natively (ssa.CallSite's
 // Window), has more operands than the context's (abi.MaxGoArgs): it

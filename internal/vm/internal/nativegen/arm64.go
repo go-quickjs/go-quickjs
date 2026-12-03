@@ -104,6 +104,13 @@ type armGen struct {
 	adapter                 Label
 	bridging                bool
 	bridgeCheckL, bridgeInL Label
+	// jitting, jitInL, jitInFastL, jitBackL and jitOutL are amd64's:
+	// jitIn's.
+	jitting                               bool
+	jitInL, jitInFastL, jitBackL, jitOutL Label
+	// jitInFailL, jitRebindL and jitCheckedL are amd64's.
+	jitInFailL, jitRebindL, jitCheckedL Label
+	jitInlineL, jitInlineBackL          Label
 	// after is appended after every handler, keeping their layout intact.
 	after []func()
 	// final is the block's last code, after every handler, the ones
@@ -183,6 +190,10 @@ func (g *armGen) throwPrefix(cont Label) {
 func (g *armGen) enterDispatch() {
 	if g.bridging {
 		g.bridgeEnter()
+		return
+	}
+	if g.jitting {
+		g.jitEnter()
 		return
 	}
 	if !g.owned {

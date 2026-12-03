@@ -831,7 +831,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				// anew at each call of its maker, the fifth a call made --
 				// AWFY's Havlak's Vector.forEach's of stepD's arrow -- was
 				// made by Go at every call.
-				r.jitRegKnownCallee(cl, f.cl)
+				r.jitRegKnownCallee(cl, f.cl, rpc)
 				if w.Op() != bytecode.RNewW {
 					r.jitState().regLinkIfCached(cl)
 				}
@@ -853,7 +853,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				// regCallTargets fills with the site's cache's first: a
 				// generic call calls it through its link, which it finds
 				// by its hint (regHint), given it here as below.
-				r.jitRegKnownCallee(cl, f.cl)
+				r.jitRegKnownCallee(cl, f.cl, rpc)
 				if w.Op() != bytecode.RNewW {
 					r.jitState().regLinkIfCached(cl)
 				}
@@ -880,7 +880,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			// finds by its hint (regHint): given one, and code native
 			// callers may call (jitRegKnownCallee). Go had made every call
 			// of one no site was compiled for.
-			r.jitRegKnownCallee(cl, f.cl)
+			r.jitRegKnownCallee(cl, f.cl, rpc)
 			r.jitState().regLinkIfCached(cl)
 		}
 		return false
@@ -1475,7 +1475,7 @@ func (r *Runtime) jitRegCallersReopt(l *jitEntry, depth int) {
 // does not enter, was never called natively again: CD's Vector, Havlak's
 // Dictionary.at, their native callers' calls made by Go, a million of them,
 // each run by the interpreter.
-func (r *Runtime) jitRegKnownCallee(cl, caller *closure) {
+func (r *Runtime) jitRegKnownCallee(cl, caller *closure, rpc int) {
 	if cc := cl.closureCode; cc != nil {
 		if e := cc.jitReg; e != nil && e.life != nil && e.life.notNative && !e.invalid && e.code != nil && e.cached {
 			if r.jit.regGoEntered != cl {
@@ -1486,7 +1486,7 @@ func (r *Runtime) jitRegKnownCallee(cl, caller *closure) {
 			return
 		}
 	}
-	r.jitRegNativeCallee(cl, cl.reg, caller)
+	r.jitRegNativeCallee(cl, cl.reg, caller, rpc)
 }
 
 // jitRegViaSeen learns, after Go made the method call at register pc rpc of
@@ -1513,7 +1513,7 @@ func (r *Runtime) jitRegViaSeen(f *frame, e *jitRegEntry, rpc int, callee, recv 
 	for _, x := range l.nativeCalls {
 		if int(x.pc) == rpc {
 			if x.obj == o && x.via {
-				r.jitRegNativeCallee(cl, cl.reg, f.cl)
+				r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
 				return false
 			}
 			n++
@@ -1523,7 +1523,7 @@ func (r *Runtime) jitRegViaSeen(f *frame, e *jitRegEntry, rpc int, callee, recv 
 		return false
 	}
 	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: cl, obj: o, via: true})
-	r.jitRegNativeCallee(cl, cl.reg, f.cl)
+	r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
 	r.jitRegReopt(f.cl, e)
 	return true
 }
@@ -2040,7 +2040,7 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 		if int(x.pc) == rpc && x.active != nil {
 			// Known: a super() Go made for want of the parent's code,
 			// which native callers call once it has some.
-			r.jitRegNativeCallee(x.cl, x.cl.reg, f.cl)
+			r.jitRegNativeCallee(x.cl, x.cl.reg, f.cl, -1)
 			return
 		}
 	}
@@ -2048,7 +2048,7 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 	if p == nil || cl.reg == nil {
 		return
 	}
-	r.jitRegNativeCallee(cl, cl.reg, f.cl)
+	r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
 	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: cl, obj: p, parent: skip, active: f.callee})
 	r.jitRegReopt(f.cl, e)
 }
@@ -2366,6 +2366,44 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	if s.regGens && r.jitRegGensIn(root, idx) {
 		return r.jitRegGoCallLevels(ctx, idx, root)
 	}
+	var n jitNestedCall
+	if !r.jitRegNestedBegin(idx, root, &n) {
+		return false
+	}
+	l, f := &n.l, n.f
+	// A native callee's call of Go, judged (jitRegCalleeProfit), the next
+	// one's work counted from it.
+	cpc := int(ctx.ExitPC)
+	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
+	r.jitRegCalleeProfitOf(l.e, cpc, learned)
+	ok := r.jitRegGoCallOn(ctx, idx, jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
+	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
+	r.jitRegNestedEnd(&n, root)
+	return ok
+}
+
+// jitNestedCall is what a call of Go from a native callee's code made of
+// the levels below it for the call (jitRegNestedBegin): the calling level
+// and its frame, the frame depth before, the levels put off past it, and
+// the next free context and the stack's top before, which its end puts
+// back (jitRegNestedEnd).
+type jitNestedCall struct {
+	l                                    jitRegLevel
+	f                                    *frame
+	root, depthBefore, lazy, ctxTop, top int
+}
+
+// jitRegNestedBegin is the start of jitRegGoCallNested, for the level in
+// context idx of the run in context root, at the runtime's frame depth:
+// the level's caller's call read for a construction's, the room of the
+// levels between the run's and it left at the depths past (jitLazyLevels),
+// its frame made at its own, its code pinned, the next free context past
+// it -- or false, nothing made, where its caller's call or its code is not
+// found. The frames the handlers run for its call by them (jitIn) are
+// made past the same depth, which Go's run of them begins with too
+// (jitInRegion).
+func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
+	s := r.jit
 	run := s.regRuns[root]
 	rpc, _ := jit.CallPC(s.ssaCtxs[root])
 	// Its caller's call, which says whether it is a construction's: its
@@ -2400,9 +2438,10 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	// level whose frame is put off: the built-in's frame below its own,
 	// as at an exit (jitRegLoopCallee) -- a stack trace a callback called
 	// natively took had left "at Array.forEach" out. It goes with the
-	// depth below.
-	if ci == idx-1 {
-		r.jitRegLoopCalleeOf(ci, caller, at, nil, 0)
+	// depth below, which jitIn's native rebinding counts it in by the same
+	// test (jitInLoopBelow, jitInLevelDepth).
+	if s.jitInLoopBelow(idx) != 0 {
+		r.jitRegPushLoopFrame(s.ssaCtxs[ci].Loop, Undefined)
 	}
 	f := r.jitRegPushLevel(&l, 0)
 	if lazy != 0 {
@@ -2411,29 +2450,28 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 		s.lazyCalls++
 		s.regLazyLevelsPut += uint64(lazy)
 	}
-	ctxTop := s.ctxTop
-	s.ctxTop = max(ctxTop, idx+1)
-	top := r.stackTop
-	// A native callee's call of Go, judged (jitRegCalleeProfit), the next
-	// one's work counted from it.
-	cpc := int(ctx.ExitPC)
-	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
-	r.jitRegCalleeProfitOf(l.e, cpc, learned)
-	ok := r.jitRegGoCallOn(ctx, idx, jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
-	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
-	s.ctxTop = ctxTop
-	r.jitRegPopLevel(f, l.wb, false)
-	if lazy != 0 {
+	*n = jitNestedCall{l: l, f: f, root: root, depthBefore: depthBefore, lazy: lazy, ctxTop: s.ctxTop, top: r.stackTop}
+	s.ctxTop = max(n.ctxTop, idx+1)
+	return true
+}
+
+// jitRegNestedEnd is the end of jitRegGoCallNested, as the call made from
+// the level n began (jitRegNestedBegin) is done: the next free context
+// and the frame depth put back, the level's frame ended and the levels
+// put off with it, its code let go of -- gone on in natively, or unwound
+// by Go at the exit it leaves at.
+func (r *Runtime) jitRegNestedEnd(n *jitNestedCall, root int) {
+	s := r.jit
+	s.ctxTop = n.ctxTop
+	r.jitRegPopLevel(n.f, n.l.wb, false)
+	if n.lazy != 0 {
 		r.jitRegLazyDone()
 	}
-	r.frameDepth = depthBefore
-	r.stackTop = top
-	// Gone on in natively once the call is done, or unwound by Go at the
-	// exit it leaves at.
-	r.jitRegPinLevel(root, l.e)
-	l.e.levels--
-	s.regClose(l.e)
-	return ok
+	r.frameDepth = n.depthBefore
+	r.stackTop = n.top
+	r.jitRegPinLevel(root, n.l.e)
+	n.l.e.levels--
+	s.regClose(n.l.e)
 }
 
 // jitRegGensIn reports whether a level of the native calls in the contexts

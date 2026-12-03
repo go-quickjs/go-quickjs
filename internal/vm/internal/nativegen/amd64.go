@@ -53,6 +53,20 @@ type nativeGen struct {
 	// bridgeCheckL and bridgeInL are the feedback variant's bridge
 	// routines' labels.
 	bridgeCheckL, bridgeInL Label
+	// jitting says enter is emitted as jitIn's copy: the callee entered
+	// from a level of the optimizing tier's code (jitIn), whose frame
+	// record returns to jitBack;
+	// jitInL, jitBackL and jitOutL are jitIn, jitBack and jitOut.
+	jitting                               bool
+	jitInL, jitInFastL, jitBackL, jitOutL Label
+	// jitInFailL, jitRebindL and jitCheckedL are jitIn's call of Go, its
+	// rebinding of a native context, laid at the block's end
+	// (jitRebind), and where the rebinding goes on in it.
+	jitInFailL, jitRebindL, jitCheckedL Label
+	// jitInlineL and jitInlineBackL are jitIn's check of a call made from
+	// a callee the level's code inlined, laid at the block's end
+	// (jitInline), and where it goes on in jitIn.
+	jitInlineL, jitInlineBackL Label
 	// argsNear is set while call_method_w's handler is emitted: the entry
 	// of a frame that keeps its arguments out of line (enter's args).
 	argsNear bool
@@ -156,6 +170,10 @@ func (g *nativeGen) throwPrefix(cont Label) {
 func (g *nativeGen) enterDispatch() {
 	if g.bridging {
 		g.bridgeEnter()
+		return
+	}
+	if g.jitting {
+		g.jitEnter()
 		return
 	}
 	if !g.owned {

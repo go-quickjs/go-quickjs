@@ -873,7 +873,13 @@ type closureCode struct {
 	// enters, and a crossing from ordinary code (regCallCross). reg stays
 	// the ordinary code, which every other entry runs.
 	regTyped *regCode
-	_        [8]byte
+	// jitInKnown says Go has learned the template's function as its
+	// native callers' callee (jitRegNativeCalleeN) -- what it compiles it
+	// for them on is settled, or nothing is to be -- so that the
+	// optimizing tier's code may call it by the handlers (jitIn), which
+	// leave its calls to Go until then. In the padding before reg.
+	jitInKnown bool
+	_          [7]byte
 	// reg is the template's register code, once a call has found it has
 	// some, for the register interpreter's calls (see reg_call.go).
 	reg *regCode

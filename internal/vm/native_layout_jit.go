@@ -14,5 +14,6 @@ func init() {
 		reflect.TypeFor[jitLink](),
 		reflect.TypeFor[jitState](),
 		reflect.TypeFor[jitShared](),
+		reflect.TypeFor[jitRegRun](),
 	)
 }

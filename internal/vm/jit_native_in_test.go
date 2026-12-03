@@ -1,0 +1,590 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"fmt"
+	"runtime"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
+
+// jitInRunForTest runs setup, then src, in a runtime that runs the JIT,
+// every function warmed up at its first call (SetJITWarmUp), the functions
+// refused kept from the optimizing tier, so that the optimized code's calls
+// of them are made by the handlers (jitIn) or by Go: src's answer, and the
+// runtime's counts (JITInCounts).
+func jitInRunForTest(t *testing.T, setup, src string, refused ...string) (string, [4]uint64) {
+	t.Helper()
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	r.SetJITWarmUp(1, 1)
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range refused {
+		jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+	}
+	v, err := r.Run(compileForTest(t, src))
+	var n [4]uint64
+	n[0], n[1], n[2], n[3] = r.JITInCounts()
+	if err != nil {
+		return "throws " + err.Error(), n
+	}
+	return v.String().Go(), n
+}
+
+// jitInWantForTest is src's answer by the interpreter, the Go table's.
+func jitInWantForTest(t *testing.T, setup, src string) string {
+	t.Helper()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil {
+		return "throws " + err.Error()
+	}
+	return v.String().Go()
+}
+
+// TestJITInCalls has optimized code call functions the JIT does not take
+// -- a plain call, a method call, arguments too few and too many, a callee
+// that calls another, one that calls Go and one whose frame Go ends, one
+// that throws to the caller's try and one that catches its own, one that
+// recurses -- and gets the interpreter's answers, the handlers having run
+// the callees for the code (jitIn), the collector idle and marking.
+func TestJITInCalls(t *testing.T) {
+	const setup = `
+	function add(a, b) { var t = a; for (var k = 0; k < 2; k++) t += b; return t - b }
+	function three(a, b, c) { return (a | 0) + (b | 0) + (c | 0) }
+	function inner(x) { return x * 2 }
+	function outer(x) { return inner(x) + 1 }
+	function host(x) { return String(x).length + Math.max(x, 3) }
+	function thrower(x) { if (x % 50 === 7) throw new Error("t" + x); if (x % 61 === 3) null.p; return x }
+	function catcher(x) { try { return thrower(x) } catch (e) { return -1 } }
+	function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }
+	var o = { k: 2, m(x) { return this.k * x } };
+	function caller(n) {
+		var s = 0, t = "";
+		for (var i = 0; i < n; i++) {
+			s += add(i, 1) + three(i) + three(i, 1, 2, 3) + outer(i) + host(i) + o.m(i) + catcher(i);
+			try { s += thrower(i) } catch (e) { t += e.constructor.name + e.message }
+		}
+		return s + ":" + t + ":" + fib(12);
+	}`
+	refused := []string{"add", "three", "inner", "outer", "host", "thrower", "catcher", "fib"}
+	want := jitInWantForTest(t, setup, "caller(400)")
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			got, n := jitInRunForTest(t, setup, "caller(400)", refused...)
+			if got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			if runtime.GOARCH == "amd64" && n[0] == 0 {
+				t.Errorf("no call made by the handlers: counts %v", n)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d", n[0], n[1], n[2], n[3])
+		})
+	}
+}
+
+// TestJITInChain alternates the tiers three levels deep -- optimized code
+// calling a function the handlers run, which calls optimized code, which
+// calls one the handlers run, and a third of the time the same from a
+// native callee's level (mid) -- and throws from the innermost, caught at
+// the outermost and at the middle level, through returns the handlers
+// make and frames Go ends: the interpreter's answers, idle and marking.
+func TestJITInChain(t *testing.T) {
+	const setup = `
+	function d(x) { if (x % 13 === 4) throw new RangeError("d" + x); if (x % 17 === 2) return String(x); return x + 1 }
+	function c(x) { var t = 0; for (var k = 0; k < 1; k++) { try { t += d(x) } catch (e) { if (x % 2) throw e; t -= 1 } } return t }
+	function b(x) { return c(x) + d(x + 1) }
+	function mid(x) { var t = 0; for (var k = 0; k < 1; k++) t = b(x); return t }
+	function a(n) {
+		var s = "";
+		for (var i = 0; i < n; i++) { try { s += i % 3 ? b(i) : mid(i) } catch (e) { s += e.message } }
+		return s;
+	}`
+	want := jitInWantForTest(t, setup, "a(500)")
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			got, n := jitInRunForTest(t, setup, "a(500)", "b", "d")
+			if got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			if runtime.GOARCH == "amd64" && n[0] == 0 {
+				t.Errorf("no call made by the handlers: counts %v", n)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d", n[0], n[1], n[2], n[3])
+		})
+	}
+}
+
+// TestJITInThrowThroughBridge has optimized code call, by the handlers, a
+// function with a with block (no native code's), which constructs a
+// derived class whose constructor calls optimized code (the bridge) that
+// throws before super(): the with block's handler, which pops its scope,
+// meets the throw at the frame the handlers run, and the caller's try
+// catches it -- the interpreter's answers, idle and marking.
+func TestJITInThrowThroughBridge(t *testing.T) {
+	const setup = `
+	class A { constructor(x) { this.x = x } }
+	function callIt(f, n) { let s = 0; for (let i = 0; i < n; i++) s += f(); return s }
+	class V extends A { constructor(x, early) { const f = () => this.x + 1; if (early) callIt(f, 1); super(x); this.f = f } }
+	function mkV(i, early) { with ({}) { return new V(i, early) } }
+	function early(n) { let s = 0; for (let i = 0; i < n; i++) { try { s += mkV(i, i % 3 === 0).x } catch (e) { s += e instanceof ReferenceError ? 1000 : -1000 } } return s }
+	for (let i = 0; i < 20; i++) callIt(() => i, 3)`
+	want := jitInWantForTest(t, setup, "early(50) + ':' + early(50)")
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			got, n := jitInRunForTest(t, setup, "early(50) + ':' + early(50)")
+			if got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d", n[0], n[1], n[2], n[3])
+		})
+	}
+}
+
+// TestJITInNested has a native callee's level -- optimized code called
+// natively by optimized code -- call functions the JIT does not take: by
+// the handlers (jitIn), its frames' depths past the levels below it kept,
+// a throw from the callee caught at the level and at the run's level, and
+// a recursion of the callee past the frame limit inside the region, its
+// RangeError the interpreter's: the interpreter's answers, idle and
+// marking, and no call left to Go for the level's nesting.
+func TestJITInNested(t *testing.T) {
+	const setup = `
+	function c(x) { if (x % 13 === 4) throw new RangeError("c" + x); return x + 1 }
+	function deep(n) { return n === 0 ? 0 : deep(n - 1) + 1 }
+	function b(x) {
+		var t = 0;
+		for (var k = 0; k < 1; k++) { try { t += c(x) } catch (e) { if (x % 2) throw e; t -= 1 } }
+		if (x === 333) { try { deep(1e7) } catch (e) { t += e instanceof RangeError ? 1000 : -1000 } }
+		return t;
+	}
+	function a(n) {
+		var s = "";
+		for (var i = 0; i < n; i++) { try { s += b(i) + "," } catch (e) { s += e.message + "," } }
+		return s;
+	}`
+	want := jitInWantForTest(t, setup, "a(600)")
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.SetJITWarmUp(1, 1)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"c", "deep"} {
+				jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+			}
+			v, err := r.Run(compileForTest(t, "a(600)"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			ins, fall, att, reg := r.JITInCounts()
+			why := r.JITInRefusals()
+			if runtime.GOARCH == "amd64" && ins == 0 {
+				t.Errorf("no call made by the handlers: %d %d %d %d %v", ins, fall, att, reg, why)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, refused %v", ins, fall, att, reg, why)
+		})
+	}
+}
+
+// TestJITInUnderBridge has the interpreter call optimized code by the
+// bridge, which calls optimized code natively, which calls functions the
+// JIT does not take: by the handlers from a native callee's level of a
+// level the bridge entered, through exits, throws and recursion: the
+// interpreter's answers, idle and marking.
+func TestJITInUnderBridge(t *testing.T) {
+	const setup = `
+	function d(x) { if (x % 13 === 4) throw new RangeError("d" + x); var o = {p: x}; o.q = x + 1; return o.q + o.p }
+	function c(x) { var t = 0; for (var k = 0; k < 1; k++) { try { t += d(x) } catch (e) { if (x % 2) throw e; t -= 1 } } return t }
+	function b(x) { var t = 0; for (var k = 0; k < 1; k++) t += c(x) + c(x + 1); return t }
+	function top(n) {
+		var s = "";
+		for (var i = 0; i < n; i++) { try { s += b(i) + "," } catch (e) { s += e.message + "," } }
+		return s;
+	}`
+	want := jitInWantForTest(t, setup, "top(800)")
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			got, n := jitInRunForTest(t, setup, "top(800)", "top", "d")
+			if got != want {
+				t.Errorf("got %.200s, want %.200s", got, want)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d", n[0], n[1], n[2], n[3])
+		})
+	}
+}
+
+// TestJITInNestedReads has callees the handlers run (jitIn) for native
+// callees' levels -- one of a function with a try, one called from a
+// callee its caller inlined -- read the frames below them by calls of Go
+// of the handlers' own, with no region of Go's around them: a stack trace
+// a slow path's TypeError takes, Function.caller, a getter that throws, and
+// a host function a getter calls, which flushes the JIT's cache under them
+// and has their callers' code compiled again. Go makes the frames below the
+// callees as it reads them (jitInMakeFrames), the levels' own and those of
+// the levels and inlined frames between them and their run's, where it had
+// read what earlier frames left in their room -- runs Go entered and runs
+// the bridge entered from the handlers alike: the interpreter's answers,
+// the frames' names among them, idle and marking, the levels' code open
+// while they run, and no frame made at another depth than jitIn's.
+func TestJITInNestedReads(t *testing.T) {
+	const setup = `
+	var o = { _v: 3, get v() { probe(); if (this._v % 11 === 7) throw new TypeError("v" + this._v); return this._v } }
+	function names() {
+		try { null.p } catch (e) { return e.stack.split(String.fromCharCode(10)).slice(1, 6).map(l => l.trim().split(" ")[1]).join("/") }
+	}
+	function h(x) {
+		if (x % 97 === 5) return names();
+		if (x % 89 === 7) return h.caller ? h.caller.name : "none";
+		if (x % 13 === 4) throw new RangeError("h" + x);
+		if (x % 7 === 3) { o._v = x; return o.v }
+		return x + String(x).length;
+	}
+	function f1(x) { try { return h(x) } catch (e) { if (x % 2) throw e; return -1 } }
+	function f2(x) { return f3(x) + "" }
+	function f3(x) { return h(x + 1) }
+	function g(n) {
+		var s = "";
+		for (var i = 0; i < n; i++) {
+			try { s += f1(i) + "," + f2(i) + ";" } catch (e) { s += e.message + ";" }
+		}
+		return s;
+	}
+	function drive(n) { var s = ""; for (var j = 0; j < n; j++) s += g(30 + j) + "|"; return s }`
+	const src = "g(500) + '#' + drive(12)"
+	want := func() string {
+		r := newTestRuntime(t, Config{}.withNative(false))
+		defer r.Close()
+		r.global.setOwnRaw(r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(*Runtime, Value, []Value) (Value, error) {
+			return Undefined, nil
+		})), propDefault)
+		if _, err := r.Run(compileForTest(t, setup)); err != nil {
+			t.Fatal(err)
+		}
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			return "throws " + err.Error()
+		}
+		return v.String().Go()
+	}()
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			setEpoch, epoch := jitFlushForTest(t), uint64(1000)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.SetJITWarmUp(1, 1)
+			probes, closed := 0, 0
+			r.global.setOwnRaw(r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+				probes++
+				if probes%5 == 0 {
+					// Under the levels: the cache flushed, and their callers'
+					// code compiled again.
+					for _, name := range []string{"f1", "f3", "g"} {
+						if e := jitRegEntryNamedForTest(rt, name); e != nil && e.code != nil {
+							cl := jitGlobalClosure(rt, name)
+							rt.jitRegReopt(cl, rt.jit.regFunction(e))
+						}
+					}
+					epoch += 4 * jitFlushAge
+					setEpoch(epoch)
+					rt.jit.flush()
+				}
+				for _, cx := range rt.jit.ssaCtxs[:rt.jit.ctxTop] {
+					if cx.Code != 0 && cx.Live == abi.LiveCall {
+						if e := rt.jitRegCodeNamed(cx); e != nil && e.code == nil {
+							closed++
+						}
+					}
+				}
+				return Undefined, nil
+			})), propDefault)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			// drive's calls of g the bridge's, from the handlers.
+			for _, name := range []string{"h", "names", "drive"} {
+				jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+			}
+			v, err := r.Run(compileForTest(t, src))
+			got := ""
+			if err != nil {
+				got = "throws " + err.Error()
+			} else {
+				got = v.String().Go()
+			}
+			if got != want {
+				i := 0
+				for i < len(got) && i < len(want) && got[i] == want[i] {
+					i++
+				}
+				t.Errorf("differs at %d: got %.200s, want %.200s", i, got[max(i-60, 0):], want[max(i-60, 0):])
+			}
+			if closed != 0 {
+				t.Errorf("%d levels' code closed under them", closed)
+			}
+			if r.jit.jitInDepthOff != 0 {
+				t.Errorf("%d levels' frames made at another depth than jitIn's", r.jit.jitInDepthOff)
+			}
+			ins, fall, att, reg := r.JITInCounts()
+			if runtime.GOARCH == "amd64" && ins == 0 {
+				t.Errorf("no call made by the handlers: %d %d %d %d", ins, fall, att, reg)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, probes %d, refused %v", ins, fall, att, reg, probes, r.JITInRefusals())
+		})
+	}
+}
+
+// TestJITInRebinds has runs Go enters again and again -- a driver's
+// calls of optimized code through Function.prototype.call, which Go makes
+// -- call functions the handlers run (jitIn), from the run's own level and
+// from a native callee's level below it, a throw and a stack trace among
+// them: each later run of a level's code in its context rebinds the
+// native context it kept (jitInStaleFrom), natively, rather than having Go
+// give it one at its first call. Then the same levels run under the
+// handlers' frames -- the bridge's entries from a driver the handlers run,
+// of the same code in the same contexts, and from a callee the handlers
+// run for an optimized run -- where their native contexts are not rebound
+// natively but given by Go. The frame depths jitIn makes the callees'
+// frames at are the ones Go makes the levels' at (jitInLevelDepth): the
+// interpreter's answers, idle and marking, a native context given in each
+// context about once for the runs Go entered, and no depth off.
+func TestJITInRebinds(t *testing.T) {
+	const setup = `
+	function c(x) { if (x % 13 === 4) throw new RangeError("c" + x); return x + 1 }
+	function stk(x) { try { null.p } catch (e) { return e.stack.split(String.fromCharCode(10)).slice(1, 5).map(l => l.trim().split(" ")[1]).join("/") } }
+	function b(x) {
+		var t = 0;
+		for (var k = 0; k < 1; k++) { try { t += c(x) } catch (e) { if (x % 2) throw e; t -= 1 } }
+		if (x % 101 === 7) t += stk(x);
+		return t;
+	}
+	function a(n) {
+		var s = "";
+		for (var i = 0; i < n; i++) { try { s += b(i * 7 + n) + "," } catch (e) { s += e.message + "," } }
+		return s;
+	}
+	function driveA(n) { var s = ""; for (var j = 0; j < n; j++) s += a.call(null, j % 5 + 1) + ";"; return s }
+	function driveB(n) { var s = ""; for (var j = 0; j < n; j++) { try { s += b.call(null, j) + ";" } catch (e) { s += e.message + ";" } } return s }
+	function bridged(n) { var s = ""; for (var j = 0; j < n; j++) s += a(j % 3 + 1) + ";"; return s }
+	function h(j) { return a(j % 4 + 1) }
+	function outer(n) { var s = ""; for (var j = 0; j < n; j++) s += h(j) + b(2 * j) + ";"; return s }`
+	const gone = "driveA(300) + '|' + driveB(300)"
+	const src = gone + " + '|' + bridged(100) + '|' + outer(100) + '|' + " + gone
+	want := jitInWantForTest(t, setup, src)
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.SetJITWarmUp(1, 1)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"c", "stk", "driveA", "driveB", "bridged", "h"} {
+				jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+			}
+			v, err := r.Run(compileForTest(t, gone))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, att, _ := r.JITInCounts()
+			rebinds, _ := r.JITInRebinds()
+			if (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (att > 10 || rebinds < 250) {
+				t.Errorf("runs Go entered: native contexts given %d, rebound %d: want a few given, the rest rebound; %v", att, rebinds, r.JITInRefusals())
+			}
+			v, err = r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				t.Errorf("got %.300s, want %.300s", got, want)
+			}
+			ins, fall, att, reg := r.JITInCounts()
+			rebinds, off := r.JITInRebinds()
+			if off != 0 {
+				t.Errorf("%d levels' frame depths off Go's", off)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, rebound %d, regions %d, refused %v", ins, fall, att, rebinds, reg, r.JITInRefusals())
+		})
+	}
+}
+
+// TestJITInLearnsTargets has a polymorphic site of optimized code -- a
+// call of one of three functions the JIT does not take, chosen at each
+// turn, with blocks the JIT neither compiles nor inlines -- run in runs
+// Go enters again and again, whose native contexts
+// jitIn rebinds natively (jitInStaleFrom): each function's first call at
+// the site is Go's, which learns it (jitInLearn, jitRegCallSeen), and its
+// calls after are the handlers' (jitIn) -- three calls left to Go for
+// learning, the site's code learning each target, not its first alone.
+func TestJITInLearnsTargets(t *testing.T) {
+	const setup = `
+	function a(x) { with ({}) { return x + 1 } }
+	function b(x) { with ({}) { return x * 2 } }
+	function c(x) { with ({}) { return x - 3 } }
+	var fs = [a, b, c]
+	function site(n) { var s = 0; for (var i = 0; i < n; i++) s += fs[(i * 7 + n) % 3](i); return s }
+	function drive(n) { var s = 0; for (var j = 0; j < n; j++) s += site.call(null, 9 + j % 4); return s }`
+	const src = "'' + drive(300)"
+	want := jitInWantForTest(t, setup, src)
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			// The site's compiles, its function's code and its codes for
+			// its loop alike, each of whose call states learns anew.
+			compiles := 0
+			jitTestSwitch(t, func(c *jitTestConfig) {
+				c.tierHook = func(e JITTierEvent) {
+					if e.Func.Name == "site" && !e.Deopt {
+						compiles++
+					}
+				}
+			})
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.SetJITWarmUp(1, 1)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"a", "b", "c", "drive"} {
+				jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+			}
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			ins, fall, att, reg := r.JITInCounts()
+			why := r.JITInRefusals()
+			if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
+				// Each target's first call at each place the site's code makes
+				// it, two (a loop's copies), past the run's first. Under
+				// QJS_JIT_STRESS, whose deoptimizations and on-stack
+				// replacements compile the site's code again and again, each
+				// code's call states learn anew: as many per compile, its
+				// function's code's and its loop's codes' alike. Counted by
+				// the function's code's compiles alone, a run whose loop's
+				// code was compiled twice beside one function code (the
+				// background's, budget=3) learned 16 against a bound of 13.
+				most := 9
+				if r.jitStress != (jitStressConfig{}) {
+					most = 3*2*max(compiles, 1) + 1
+				}
+				if n := why["left: learning"]; n < 1 || n > uint64(most) {
+					t.Errorf("calls left to Go for learning %d, want each target's first, at most %d; %v", n, most, why)
+				}
+				if ins < 2000 {
+					t.Errorf("calls made by the handlers %d, want the site's calls after its targets' first", ins)
+				}
+			}
+			// Each place the site's code makes the call (a loop's copies of it
+			// among them) learns its targets on its own.
+			sites, learned := 0, 0
+			if e := jitRegEntryNamedForTest(r, "site"); e != nil && e.code != nil {
+				for _, st := range e.code.GoCallStates() {
+					if st.JITInSeen[0] != 0 {
+						sites++
+					}
+					for _, x := range st.JITInSeen {
+						if x != 0 {
+							learned++
+						}
+					}
+				}
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, refused %v, site's compiles %d, call states learning %d, functions learned %d",
+				ins, fall, att, reg, why, jitEntryOfForTest(r, jitClosureOfForTest(t, r, "site")).ssaSerial, sites, learned)
+		})
+	}
+}
+
+// TestJITInFromInlined has optimized code call functions the handlers run
+// (jitIn) from callees it inlined, one and two deep: a result, throws the
+// inlined frames catch and the caller's code catches, a stack trace taken
+// in the callee, which names the inlined frames between the caller's and
+// the callee's, a callee that leaves for Go mid-run, and a recursion
+// through the inlined frames past the frame limit, whose RangeError comes
+// at the interpreter's depth: the interpreter's answers, idle and marking,
+// the calls made by the handlers, none left to Go for being made from an
+// inlined frame (jitIn's jitInline), and no frame depth off Go's.
+func TestJITInFromInlined(t *testing.T) {
+	const setup = `
+	var depth = 0
+	function h(x) {
+		if (x % 13 === 4) throw new RangeError("h" + x);
+		if (x % 97 === 5) { try { null.p } catch (e) { return e.stack.split(String.fromCharCode(10)).slice(1, 5).map(l => l.trim().split(" ")[1]).join("/") } }
+		return x + String(x).length;
+	}
+	function f1(x) { try { return h(x) } catch (e) { if (x % 2) throw e; return -1 } }
+	function f2(x) { return f3(x) * 2 }
+	function f3(x) { return h(x + 1) }
+	function rec(n) { depth = n; return n > 1e7 ? 0 : step(n) }
+	function step(n) { return recH(n + 1) + 1 }
+	function recH(n) { return rec(n) }
+	function g(n) {
+		var s = "";
+		for (var i = 0; i < n; i++) {
+			try { s += f1(i) + "," + f2(i) + ";" } catch (e) { s += e.message + ";" }
+		}
+		return s;
+	}
+	function deep() { try { rec(0) } catch (e) { return e.constructor.name + (depth > 100 ? " deep" : " shallow") } }`
+	const src = "g(400) + '|' + deep()"
+	want := jitInWantForTest(t, setup, src)
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.SetJITWarmUp(1, 1)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"h", "recH"} {
+				jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+			}
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				i := 0
+				for i < len(got) && i < len(want) && got[i] == want[i] {
+					i++
+				}
+				t.Errorf("differs at %d: got %.200s, want %.200s", i, got[max(i-60, 0):], want[max(i-60, 0):])
+			}
+			ins, fall, att, reg := r.JITInCounts()
+			_, off := r.JITInRebinds()
+			why := r.JITInRefusals()
+			if off != 0 {
+				t.Errorf("%d levels' frame depths off Go's", off)
+			}
+			if (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (ins == 0 || why["missed: inlined frame"] > 10) {
+				t.Errorf("calls by the handlers %d, from inlined frames left to Go %d; refused %v", ins, why["missed: inlined frame"], why)
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, refused %v", ins, fall, att, reg, why)
+		})
+	}
+}

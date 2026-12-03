@@ -145,7 +145,7 @@ func TestJITRegLongCalleeWarms(t *testing.T) {
 			if n := jitRegInlineSize(cl.reg); n <= ssa.MaxInline || c.long != (n > ssa.MaxInlineTotal) {
 				t.Fatalf("%s: %d bytes, not the size the test is about", c.name, n)
 			}
-			r.jitRegNativeCalleeN(cl, cl.reg, 1, nil)
+			r.jitRegNativeCalleeN(cl, cl.reg, 1, nil, -1)
 			if cl.closureCode.jitReg != nil && cl.closureCode.jitReg.code != nil {
 				t.Errorf("%s: compiled for a call of no known caller, before its budget was spent", c.name)
 			}

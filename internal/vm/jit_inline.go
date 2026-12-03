@@ -321,6 +321,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 				if l.inlineReopt {
 					l.inlineReopt = false
 					r.jitRegReopt(cl, owner)
+					r.jitRegInlineDue(owner)
 				}
 			}
 		} else {
@@ -613,6 +614,35 @@ func (r *Runtime) jitRegCallSite(i int, c *regCode) (*regCode, int) {
 	return nil, 0
 }
 
+// jitRegInlineDue has owner's code, to be compiled again (jitRegReopt) for a
+// callee inlined in it that left native code past jitInlineExits with nothing
+// to learn -- the call made natively in the code compiled next
+// (jitInlineLeft) -- compiled again at once, not after the budget the
+// feedback it learned settles over (jitRegLearnedDue): code that leaves at
+// every call of the callee (V8-like: V8's code at a call with no feedback
+// deoptimizes at the first such call). Once a code (jitRegEntry's inlineDue),
+// and the code compiled next does not inline the callee at the call
+// (jitInlineLeft's notInline). Waiting on the budget, Typescript's
+// walkListChildren, with AstWalker's walk inlined, left native code at walk's
+// call of its pre callback at every call for ten thousand of its runs.
+func (r *Runtime) jitRegInlineDue(owner *jitRegEntry) {
+	if owner == nil || owner.inlineDue || owner.life == nil || !owner.life.reopt {
+		return
+	}
+	owner.inlineDue = true
+	owner.life.reoptNow = true
+	r.jit.inlineDueNow++
+}
+
+// JITInlineDueNow is how many compiles again were asked for at once for an
+// inlined callee that left native code at every call (jitRegInlineDue).
+func (r *Runtime) JITInlineDueNow() uint64 {
+	if r.jit == nil {
+		return 0
+	}
+	return r.jit.inlineDueNow
+}
+
 // jitInlineClosure is the closure of inlined frame in, which the code that
 // inlined it keeps alive.
 func jitInlineClosure(in *abi.ExitInline) *closure {
@@ -750,6 +780,12 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 	if jitRegWideCall(w) || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc {
 		return false
 	}
+	if (op == bytecode.RCallW || op == bytecode.RCallMW) && jitInClosure(jitGoArg(ctx, int(kind))) {
+		// The calls of the callee after it the handlers' (jitIn), its
+		// level given a native context for them, as for a call of its own
+		// code's -- before the inlined frames are shown past the level's.
+		r.jitInGoCall(ctx, idx, &run, jitGoArg(ctx, int(kind)))
+	}
 	top := r.stackTop
 	end := top + 2 + argc
 	if end > len(r.stack) {
@@ -772,6 +808,11 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 		this, at = jitGoArg(ctx, 0), 1
 	}
 	callee := jitGoArg(ctx, at)
+	if (op == bytecode.RCallW || op == bytecode.RCallMW) && r.jitInOn() && r.jitInCallee(callee) {
+		// One jitIn may run by the handlers, left to Go (jitIn's
+		// jitInline).
+		s.jitInMissed[jitInMissedInlined]++
+	}
 	r.stack[top] = callee
 	r.stack[top+1] = this
 	for i := range argc {
@@ -794,6 +835,9 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 		if err == errTailCall {
 			v, err = r.regTailRest()
 		}
+	}
+	if err == nil && op != bytecode.RNewW && jitInClosure(callee) {
+		r.jitInLearn(ctx, callee)
 	}
 	if err == nil && r.stopped == nil {
 		// One of the call's functions, which had no code for native

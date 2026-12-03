@@ -33,11 +33,12 @@ func feedbackAMD64(v *variant) (*block, error) {
 	}
 	resume, typedResume := Label(-1), Label(-1)
 	var stubs []Label
-	bridge := bridgeAMD64(a, v)
+	bridgeLate, bridge := bridgeAMD64(a, v)
 	if v.baseline {
 		resume, stubs = blResumeAMD64(a)
 		typedResume = blResumeTypedAMD64(a)
 	}
+	bridgeLate()
 	code, err := a.Finish()
 	if err != nil {
 		return nil, err

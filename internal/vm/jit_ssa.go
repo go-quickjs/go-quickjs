@@ -71,6 +71,8 @@ var jitEncoding = abi.Encoding{
 	BigFast:          uint64(jitBigFastAddr()),
 	LeafFast:         uint64(jitLeafFastAddr()),
 	GoFast:           uint64(jitGoFastAddr()),
+	JITIn:            jitInAddr(),
+	JITInFast:        jitInFastAddr(),
 	GoStubs:          jitGoStubs(),
 	StoreRef:         jit.StoreRef(),
 	Round:            runtime.GOARCH == "arm64" || cpu.X86.HasSSE41,
@@ -2324,7 +2326,7 @@ type jitRetired struct {
 // returns there: then code and keep, what it holds -- the shapes it
 // compares, the objects and pools it reads -- stay until none is.
 func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
-	if code != nil && (len(s.lazy) != 0 || slices.Contains(s.goPinned, code)) {
+	if code != nil && (len(s.lazy) != 0 || s.jitInL != 0 || slices.Contains(s.goPinned, code)) {
 		if len(s.lazy) != 0 {
 			s.lazyHeld++
 		}
@@ -2847,9 +2849,10 @@ func (r *Runtime) jitStringAbsent(s *String, n float64) bool {
 // jitCloseRetired closes the retired code no call of Go is suspended in.
 func (r *Runtime) jitCloseRetired() {
 	s := r.jit
-	if len(s.lazy) != 0 {
+	if len(s.lazy) != 0 || s.jitInL != 0 {
 		// Native levels whose frames a call of Go put off, whose code is
-		// not pinned (jitLazyLevels): until they go on, none is closed.
+		// not pinned (jitLazyLevels), or below a callee jitIn runs
+		// (jitInMakeFrames): until they go on, none is closed.
 		return
 	}
 	kept := s.retired[:0]
@@ -5631,6 +5634,11 @@ func (s *jitState) jitShrinkContexts() {
 		return
 	}
 	for i := end; i < n; i++ {
+		if s.ssaCtxs[i].Region != 0 && i < len(s.regIns) && s.regIns[i] != nil {
+			// A native context kept for the next level of its code there
+			// (jitInStaleFrom), taken back with the context.
+			s.rt.jitInDetach(s.ssaCtxs[i], i)
+		}
 		s.ssaCtxs[i] = nil
 	}
 	s.ssaCtxs[end-1].Next = nil

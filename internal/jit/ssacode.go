@@ -208,6 +208,25 @@ func (s *SSACode) Resume(addr uintptr, ctx *abi.Context) error {
 	return nil
 }
 
+// GoOn goes on in s's code where a call of Go of its level, whose context
+// is ctx, goes on (abi.Context's GoResume: the routine that reads the
+// level's registers again and goes on at GoSite) once Go has made the call
+// as callGo's would: its result in the call's keep cell, ctx's GoStatus
+// and GoSite as goCall leaves them. It returns as Run does.
+func (s *SSACode) GoOn(ctx *abi.Context) error {
+	if s == nil || len(s.code) == 0 {
+		return ErrClosed
+	}
+	base, addr := uintptr(unsafe.Pointer(&s.code[0])), ctx.GoResume
+	if addr < base || addr >= base+uintptr(len(s.code)) {
+		return fmt.Errorf("jit: %#x is not in the code", addr)
+	}
+	enterSSA(&s.code[addr-base], ctx)
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(ctx)
+	return nil
+}
+
 // Contains reports whether addr is in s's code, which is open: where a
 // native call in it returns to (abi.Context.ReturnTo) is, and in no other
 // code, though the function was compiled again since.

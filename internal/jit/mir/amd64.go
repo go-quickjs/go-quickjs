@@ -9469,6 +9469,17 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		// GoFast, or the operation's own), which comes straight back, as a
 		// leaf's does.
 		c.movImm(scratchB, target)
+		if target == c.enc.GoFast && c.enc.JITInFast != 0 && jitInOp(st.Op) {
+			// A call of a function, which the handlers may make where the
+			// level has a region (abi.Context's Region): to the VM's
+			// routine that makes it so, which goes on to GoFast where it
+			// may not.
+			goOn := c.a.NewLabel()
+			c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
+			c.a.Jcc(amd64.CondE, goOn)
+			c.movImm(scratchB, c.enc.JITInFast)
+			c.a.Bind(goOn)
+		}
 		c.a.JmpReg(scratchB)
 	} else {
 		if !c.liveUsed {
@@ -9699,6 +9710,16 @@ func (c *compiler) savingCall(stub bool) {
 	} else {
 		c.a.Store(regCtx, abi.OffGoResume, scratchA)
 		c.movImm(scratchA, c.enc.CallGo)
+		if c.enc.JITIn != 0 {
+			// A level whose callees with no optimized code the handlers
+			// may run (abi.Context's Region): to the VM's routine that
+			// calls them so, which goes on to CallGo where it may not.
+			goOn := c.a.NewLabel()
+			c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
+			c.a.Jcc(amd64.CondE, goOn)
+			c.movImm(scratchA, c.enc.JITIn)
+			c.a.Bind(goOn)
+		}
 		c.a.JmpReg(scratchA)
 	}
 	c.a.Bind(back)

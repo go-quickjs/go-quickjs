@@ -5,6 +5,7 @@ package vm
 import (
 	"math"
 	"slices"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -286,6 +287,12 @@ func (r *Runtime) jitRegLetGoOf(cl *closure, e *jitRegEntry) bool {
 		life.invoked = jitRegInvoked(cl, life)
 	}
 	cl.closureCode.setJITReg(nil)
+	// Its native callers learn it anew (jitRegNativeCalleeN): what was
+	// settled for them went with its code, and the handlers' calls of it
+	// (jitIn) would learn nothing -- a callee the cache let go of, warming
+	// again, was never compiled for its native caller again
+	// (TestJITRegReleasedLongCallee).
+	cl.closureCode.jitInKnown = false
 	return true
 }
 
@@ -319,15 +326,20 @@ func (r *Runtime) jitRegLifeIfAny(cl *closure) *jitEntry {
 // caller, the closure of the native caller whose call Go made, calls it
 // often (jitRegCalledOften). Code invalidated is once its calls have spent
 // a fresh budget (jitRegWarmUp).
-func (r *Runtime) jitRegNativeCallee(cl *closure, c *regCode, caller *closure) {
-	r.jitRegNativeCalleeN(cl, c, 1, caller)
+func (r *Runtime) jitRegNativeCallee(cl *closure, c *regCode, caller *closure, rpc int) {
+	r.jitRegNativeCalleeN(cl, c, 1, caller, rpc)
 }
 
 // jitRegNativeCalleeN is jitRegNativeCallee after calls calls of the
 // function Go made for its native callers, caller's among them.
-func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, caller *closure) {
+func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, caller *closure, rpc int) {
 	cc := cl.closureCode
-	if cc == nil || cc.jitRegRefused || !r.jitEnabled {
+	if cc == nil {
+		return
+	}
+	if cc.jitRegRefused || !r.jitEnabled {
+		// Never compiled for them: theirs to call by the handlers.
+		cc.jitInKnown = true
 		return
 	}
 	if e := cc.jitReg; e != nil && !e.frameOnly && !r.jitRegLetGoOf(cl, e) {
@@ -336,6 +348,7 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 		return
 	}
 	if !jitRegCalled(cl, c) {
+		cc.jitInKnown = true
 		return
 	}
 	life := r.jitRegLifeOf(cl)
@@ -355,10 +368,29 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 		runs := max(calls, jitRegTicked(cc))
 		if !r.jitRegWarmUp(cl, c, life, runs*int64(max(len(c.rc.Code), 1))) {
 			r.jitRegArm(cl, c)
+			// Compiled again once its fresh budget is spent, which its
+			// returns count wherever it is called from.
+			cc.jitInKnown = true
 			return
 		}
 	}
-	if !life.invalid && c.leaf == regLeafNone && r.jitRegLongWarming(cl, c, life) && !r.jitRegCalledOften(cl, c, life, caller) {
+	often := true
+	if !life.invalid && c.leaf == regLeafNone && r.jitRegLongWarming(cl, c, life) {
+		var known bool
+		if often, known = r.jitRegCalledOften(cl, c, life, caller, rpc); !often && !known && life.oftenAsks < jitCountsEnough {
+			// Not known yet how often caller calls it: its calls Go's,
+			// which ask again, until caller's counted runs say it
+			// (jitCallFrequency) or jitCountsEnough of them have asked --
+			// as a run's first call of it had asked at each run, before
+			// jitIn kept a run's native context.
+			life.oftenAsks++
+			r.jit.jitInAsks++
+			return
+		}
+	}
+	if !life.invalid && c.leaf == regLeafNone && r.jitRegLongWarming(cl, c, life) && !often {
+		// The callee known to its native callers (jitIn's).
+		cc.jitInKnown = true
 		// Warming up: compiled once its budget is
 		// spent, as any function is -- the interpreter's runs of it Go
 		// makes for its native callers count it down (jitRegArm) -- unless
@@ -435,23 +467,49 @@ func (r *Runtime) jitRegLongWarming(cl *closure, c *regCode, life *jitEntry) boo
 // jitRegCalledOften reports whether a function warming up
 // (jitRegLongWarming), cl's, c its register code and life its state, is
 // compiled at once for caller, the closure of the native caller whose call
-// of it Go made, where V8 would inline it: with a budget begun, no longer
-// than a function inlines in all (ssa.MaxInlineTotal), and invoked
-// (jitRegInvoked) at least jitInliningFrequency hundredths as often as
-// caller -- its runs while it had no code, and since Go's entries at its
-// start, native callers' calls through its link and the calls Go made
-// without entering it.
-func (r *Runtime) jitRegCalledOften(cl *closure, c *regCode, life *jitEntry, caller *closure) bool {
-	if caller == nil || caller.closureCode == nil || !life.warming || jitRegInlineSizeOf(c, life) > ssa.MaxInlineTotal {
-		return false
+// of it at register pc rpc of caller's code Go made, where V8 would inline
+// it: with a budget begun, no longer than a function inlines in all
+// (ssa.MaxInlineTotal), and called at that site at least
+// jitInliningFrequency hundredths as often as caller runs -- the site's
+// frequency (jitCallFrequency), from what the feedback dispatcher counted
+// of caller's runs and the site's calls while caller ran without native
+// code, as V8's is the site's call count over its function's invocations.
+// known says the answer is the frequency's, which, per run, stays: asked
+// once. Where no frequency is counted yet -- fewer of caller's runs
+// counted than it is told by, or none: the Go table counts none, nor native
+// code, nor is a site that is no call of a function (rpc -1: a loop's
+// callback, a super(), an accessor) -- the answer is the ratio of all of
+// cl's runs to all of caller's (jitRegCallerRuns), the fallback the inliner
+// has too without counts, which grows as they run: asked again at the next
+// call of Go (jitRegNativeCalleeN), up to jitCountsEnough times.
+func (r *Runtime) jitRegCalledOften(cl *closure, c *regCode, life *jitEntry, caller *closure, rpc int) (often, known bool) {
+	if caller == nil || caller.closureCode == nil || jitRegInlineSizeOf(c, life) > ssa.MaxInlineTotal {
+		return false, true
 	}
-	key := r.jitRegKeyOf(caller)
+	if !life.warming {
+		// Its budget not begun: asked again once it is.
+		return false, false
+	}
+	if cr := caller.reg; cr != nil {
+		if f, ok := jitCallFrequency(caller.closureCode.jitRegCounts, cr.rc, rpc); ok {
+			return f*100 >= jitInliningFrequency, true
+		}
+	}
+	// No frequency yet -- caller's runs not counted as often as it is told
+	// by, or not counted -- the ratio of all of cl's runs to caller's, which
+	// grows as they run: an answer for now, asked again (known false).
+	return jitRegInvoked(cl, life)*100 >= jitInliningFrequency*max(r.jitRegCallerRuns(caller), 1), false
+}
+
+// jitRegCallerRuns is how many times caller's function has run, as
+// jitRegCalledOften counts them where no frequency is counted.
+func (r *Runtime) jitRegCallerRuns(caller *closure) int64 {
 	l := r.jitRegLifeOf(caller)
 	n := jitRegInvoked(caller, l) + int64(l.starts+l.slowCalls)
-	if k := r.jit.regLinks[key]; k != nil {
+	if k := r.jit.regLinks[r.jitRegKeyOf(caller)]; k != nil {
 		n += int64(k.in)
 	}
-	return jitRegInvoked(cl, life)*100 >= jitInliningFrequency*max(n, 1)
+	return n
 }
 
 // jitRegTicked is how many runs of cc's function the feedback
@@ -562,7 +620,8 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 		// which takes it as its callee: its budget counted again, the call
 		// the interpreter's.
 		if life.tierBudget -= runs * int64(max(len(c.rc.Code), 1)); life.tierBudget <= 0 {
-			life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
+			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
+			jitRegTierMark(cl, life, jitFeedbackMark(cl))
 		}
 		r.jitRegArm(cl, c)
 		return nil
@@ -793,7 +852,8 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		// lost a full budget of back edges before its back edges were
 		// counted (jitRegEdgeWork).
 		life.warming = true
-		life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
+		life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
+		jitRegTierMark(cl, life, jitFeedbackMark(cl))
 		if r.jitCallThreshold > 1 && !r.jitRegWarmUp(cl, c, life, work) {
 			return nil
 		}
@@ -848,7 +908,8 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// and every call Go made for it asked again: millions of asks
 			// in a run whose JIT memory was full. Code for a frame's loop
 			// asked for by its urgency waits the same.
-			life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
+			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
+			jitRegTierMark(cl, life, jitFeedbackMark(cl))
 			if frameOnly {
 				life.osrBudget = life.tierBudget
 			}
@@ -873,7 +934,8 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// spent, each of its loops' back edges had been a check, a
 			// call of Go, until the code was installed: the waiting
 			// slower than the interpreter.
-			life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
+			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
+			jitRegTierMark(cl, life, jitFeedbackMark(cl))
 		}
 		// Or not handed over, the background with as many compiles as it
 		// may have (jobsFull): asked for again at the next sample, the
@@ -937,8 +999,38 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 	if life.tierBudget -= work; life.tierBudget > 0 {
 		return false
 	}
-	if m := jitFeedbackMark(cl); m != life.tierMark {
+	if m := jitFeedbackMark(cl); jitRegMarkMoved(cl, life, m) {
 		life.tierBudget, life.tierMark = max(life.tierBudget, jitRegBudget(r.jitICThreshold, c)), m
+		return false
+	}
+	return true
+}
+
+// jitRegTierMark makes m, the mark of cl's caches (jitFeedbackMark,
+// jitLearnedMark), life's tierMark, and cl's template the one it was
+// taken from (tierMarkOf).
+func jitRegTierMark(cl *closure, life *jitEntry, m uint64) {
+	life.tierMark, life.tierMarkOf = m, weak.Make(cl.closureCode)
+}
+
+// jitRegMarkMoved reports whether m, the mark of cl's caches now, says they
+// learned something since life's tierMark was taken: on the template the
+// mark was taken from, a mark that differs. Another template's -- a later
+// run of the same code, a kept Program's run again, whose caches fill anew
+// from none -- says nothing of learning: it is the mark from then on, and
+// the budget's verdict stands. Compared across templates, every run's
+// caches refilling had raised the budget again at each check: a function
+// called a few hundred times a run, its budget counted by its returns
+// under native callers' calls (jitIn) and checked once spent, spent each
+// raised budget past its run's end and never compiled again after its
+// second deoptimization -- React DOM's renderer in the fresh suite's
+// ProgramBundle.
+func jitRegMarkMoved(cl *closure, life *jitEntry, m uint64) bool {
+	if m == life.tierMark {
+		return false
+	}
+	if life.tierMarkOf.Value() != cl.closureCode {
+		jitRegTierMark(cl, life, m)
 		return false
 	}
 	return true
@@ -998,7 +1090,8 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 			// A request goes with it, as the deoptimizer resets the
 			// function's tiering requests and its budget.
 			life.requested = false
-			life.tierBudget, life.tierMark = jitRegBudget(r.jitCallThreshold, c), jitFeedbackMark(cl)
+			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
+			jitRegTierMark(cl, life, jitFeedbackMark(cl))
 			if h := r.jitTierHook(); h != nil {
 				r.jitTierInvalidated(h, cl, c, e, why, at, life.tierBudget)
 			}
@@ -1054,9 +1147,15 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 	if c == nil {
 		return false
 	}
+	if life.reoptNow {
+		// No feedback to settle: due at once (jitRegInlineDue).
+		life.reoptNow = false
+		return true
+	}
 	spent := r.jitRegSpent(c, e) + pending
 	if !life.learning {
-		life.learning, life.tierBase, life.tierMark = true, spent, jitLearnedMark(cl, life)
+		life.learning, life.tierBase = true, spent
+		jitRegTierMark(cl, life, jitLearnedMark(cl, life))
 		life.tierBudget, life.tierLearned = jitRegBudget(r.jitCallThreshold, c), jitLearnedCount(life)
 		return false
 	}
@@ -1069,13 +1168,14 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 		// turn after its first spent a budget, then another, before it
 		// was compiled again for both.
 		life.tierBudget = max(life.tierBudget-(spent-life.tierBase), jitRegBudget(r.jitICThreshold, c))
-		life.tierBase, life.tierMark, life.tierLearned = spent, jitLearnedMark(cl, life), n
+		life.tierBase, life.tierLearned = spent, n
+		jitRegTierMark(cl, life, jitLearnedMark(cl, life))
 		return false
 	}
 	if spent-life.tierBase < life.tierBudget {
 		return false
 	}
-	if m := jitLearnedMark(cl, life); m != life.tierMark {
+	if m := jitLearnedMark(cl, life); jitRegMarkMoved(cl, life, m) {
 		life.tierBudget = max(life.tierBudget-(spent-life.tierBase), jitRegBudget(r.jitICThreshold, c))
 		life.tierBase, life.tierMark = spent, m
 		return false

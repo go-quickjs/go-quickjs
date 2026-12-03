@@ -344,6 +344,9 @@ var (
 	reInlined = regexp.MustCompile(`^  jit: (\d+) callees inlined, (\d+) instructions`)
 	reRoom    = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
 	reNested  = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
+	reBridge  = regexp.MustCompile(`^  jit: (\d+) calls entered code by the bridge, (\d+) left to Go for no context free, (\d+) runs Go did not enter`)
+	reIn      = regexp.MustCompile(`^  jit: (\d+) calls of code made by the handlers, (\d+) left to Go, (\d+) runs given a native context, (\d+) times Go ran`)
+	reInWhy   = regexp.MustCompile(`^  jit: (\d+) calls the handlers may make left to Go: (.*)$`)
 	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
 	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
 	reMore    = regexp.MustCompile(`^    \.\.\. \d+ more compiled`)
@@ -432,6 +435,24 @@ func parseFile(b bench, path string) *report {
 		if m := reNested.FindStringSubmatch(l); m != nil {
 			r.counters["calls of Go from native callees"] += num(m[1])
 			r.counters["levels found"] += num(m[2])
+			continue
+		}
+		if m := reBridge.FindStringSubmatch(l); m != nil {
+			r.counters["bridge's entries"] += num(m[1])
+			r.counters["bridge's calls left to Go"] += num(m[2])
+			r.counters["runs not entered for no context"] += num(m[3])
+			continue
+		}
+		if m := reIn.FindStringSubmatch(l); m != nil {
+			// Optimized code's calls by the handlers (jitIn).
+			r.counters["calls by the handlers"] += num(m[1])
+			r.counters["calls by the handlers left to Go"] += num(m[2])
+			r.counters["native contexts given"] += num(m[3])
+			r.counters["callees' frames Go ran"] += num(m[4])
+			continue
+		}
+		if m := reInWhy.FindStringSubmatch(l); m != nil {
+			r.counters["calls by the handlers refused: "+m[2]] += num(m[1])
 			continue
 		}
 		if s, ok := strings.CutPrefix(l, "  jit: register host exits:"); ok {

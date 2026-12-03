@@ -604,7 +604,7 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	// with native code, or whose runs spent what was left of its budget,
 	// entered by nativeJITCall, called with no exit (light) -- or by the
 	// bridge (bridgeTry), whose copy of this goes on past it.
-	if !g.bridging {
+	if !g.bridging && !g.jitting {
 		a.Load(R8, RCX, offECl)
 		a.Load(R8, R8, offClCode)
 		a.AddMem(R8, RDI, ncCCBase)
@@ -1511,7 +1511,10 @@ func (g *nativeGen) record(mode int, win int32) {
 		cont = g.contSuper
 	}
 	a.Load(RSI, RDI, win)
-	if g.owned {
+	if g.jitting {
+		// The level's way back into its code (jitIn's jitBack).
+		a.LeaLabel(R8, g.jitBackL)
+	} else if g.owned {
 		// The caller's continuation in its baseline code.
 		a.Load(R8, RDI, ncBLRet)
 	} else {

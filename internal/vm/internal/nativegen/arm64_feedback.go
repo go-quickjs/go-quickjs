@@ -130,11 +130,12 @@ func feedbackARM64(v *variant) (*block, error) {
 		a.Br(rJ)
 	}
 	resume, typedResume := Label(-1), Label(-1)
-	bridge := bridgeARM64(a, v)
+	bridgeLate, bridge := bridgeARM64(a, v)
 	if v.baseline {
 		resume = blResumeARM64(a)
 		typedResume = blResumeTypedARM64(a)
 	}
+	bridgeLate()
 	code, err := a.Finish()
 	if err != nil {
 		return nil, err

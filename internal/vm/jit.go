@@ -980,8 +980,10 @@ type jitEntry struct {
 	// deoptimizer invalidates a function's current code and resets its
 	// interrupt budget, and the interpreter's spending it tiers the
 	// function up again. tierMark is the function's caches' feedback
-	// (jitFeedbackMark) when the budget began: a change since delays the
-	// compile by another budget, as V8's NotifyICChanged does. deopts
+	// (jitFeedbackMark) when the budget began, taken from a template
+	// (tierMarkOf): a change since on that template delays the compile by
+	// another budget, V8-like (NotifyICChanged, which raises the budget at
+	// the change itself, not at the check once it is spent). deopts
 	// counts the code's eager deoptimizations, compiles apart, with no
 	// limit, as V8 sets none: each widens the site it failed at
 	// (jitRegSiteDeopted), so that they are bounded by the function's
@@ -1124,6 +1126,21 @@ type jitEntry struct {
 	// jitNativeRetry<<slowBackoff calls, judging it afresh (jitRegRetrySlow).
 	slowSince   uint64
 	slowBackoff uint8
+	// reoptNow says the compile again its code is due for (reopt) waits
+	// on no budget (jitRegLearnedDue): asked for an inlined callee that
+	// leaves the code at every call (jitRegInlineDue), which is no
+	// feedback to settle.
+	reoptNow bool
+	// oftenAsks counts the times Go asked whether to compile the function
+	// for a native caller while the caller's frequency of calling it was
+	// not known yet (jitRegNativeCalleeN): up to jitCountsEnough, its
+	// calls Go's meanwhile, which ask again.
+	oftenAsks uint32
+	// tierMarkOf is the template tierMark was taken from: a mark of
+	// another's is no change of what the caches learned
+	// (jitRegMarkMoved). After every field the native handlers read
+	// (NativeLayout).
+	tierMarkOf weak.Pointer[closureCode]
 	// blWork is the work a register function's runs and loops have spent
 	// of the baseline tier's budget, where the optimizing tier counts its
 	// own beside it (jitBLSpend). It is last, after every field the native
@@ -1582,6 +1599,24 @@ type jitState struct {
 	// bridgeCleaned is bridgeIns when the contexts were last cleaned of
 	// what the bridge's levels left in them (jitBridgeClean).
 	bridgeCleaned uint64
+	// regIns is, by context, the base state of the native context a run's
+	// level calls callees with no optimized code in by the handlers
+	// (jitInAttach), which holds it while the level's context names it
+	// (abi.Context's Region). jitIns, jitInFallbacks, jitInAttaches and
+	// jitInRegions count those calls, the ones such a level left to Go,
+	// the contexts given and the times Go ran the callees' frames
+	// (JITInCounts).
+	regIns                                              []*regState
+	jitIns, jitInFallbacks, jitInAttaches, jitInRegions uint64
+	// jitInRefused counts, by reason, the calls such a level could not be
+	// given a native context for (JITInRefusals).
+	jitInRefused [jitInReasons]uint64
+	// jitInL is the level whose callee jitIn runs by the handlers, an
+	// *abi.Context's address, written natively (jitIn, jitBack): an exit
+	// that finds it set with its mark (abi.ExitNative) is from the
+	// callee's frames (jitInRegion). A plain word, never the collector's
+	// to trace: the contexts are the state's (ssaCtxs).
+	jitInL uintptr
 	// regLazyLevels and regLazyFrames hold, as a stack, the levels of
 	// calls of Go from native callees' code that put them off
 	// (jitLazyLevels' reg) and the frames Go made of them once one was
@@ -1783,6 +1818,38 @@ type jitState struct {
 	// pass ends on the runtime's goroutine, and nothing it hands on points
 	// into it.
 	siteRegs []int32
+	// jitInDepthOff counts the levels whose frame depth jitInLevelDepth
+	// gives otherwise than Go makes it (jitInAttach, jitInRegion,
+	// jitInMakeFrames): none, which the tests check, the formula native
+	// code's rebinding of a native context mirrors.
+	jitInDepthOff uint64
+	// inlineDueNow counts the compiles again asked for at once for an
+	// inlined callee that left native code past jitInlineExits
+	// (jitRegInlineDue, JITInlineDueNow).
+	inlineDueNow uint64
+	// jitInMissed counts, by jitInMissedNames' reasons, the calls of Go
+	// of functions the handlers may run (jitInCallee) that jitIn could
+	// not reach: made from an inlined callee's frame, or by a level whose
+	// native context was given for an earlier run of it in its context
+	// (JITInRefusals). Last in the state, past every word native code
+	// reads.
+	jitInMissed [jitInMissedReasons]uint64
+	// jitInAsks counts the calls of Go of callees jitIn may not call yet,
+	// whose native callers' frequency of calling them is not known yet
+	// (jitRegNativeCalleeN's oftenAsks).
+	jitInAsks uint64
+	// jitInRebinds counts the times jitIn rebound a native context,
+	// natively, to a later run of its level's code in the same context
+	// (Runtime's JITInRebinds), counted by native code: an integer.
+	jitInRebinds uint64
+	// jitInAsked counts what Go asked of jitIn at its calls of Go of a
+	// function from native code: the attach (jitInGoCall) and the learning
+	// (jitInLearn), none of them a built-in's (jitInClosure).
+	jitInAsked uint64
+	// jitInLastCode is, by context, the Code of the level last given a
+	// native context there (jitInAttach), which the attaches count
+	// against (jitInMissed's attach reasons).
+	jitInLastCode []uintptr
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {

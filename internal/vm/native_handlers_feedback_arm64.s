@@ -4,7 +4,7 @@
 
 #include "textflag.h"
 
-// regNativeFeedbackHandlers is the feedback dispatcher's own handlers, 24800 bytes of
+// regNativeFeedbackHandlers is the feedback dispatcher's own handlers, 28528 bytes of
 // position-independent machine code made by armEmit, which reach the
 // handlers' block through the dispatcher's table. Its handlers, in order:
 //
@@ -1633,15 +1633,248 @@ TEXT ·regNativeFeedbackHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	WORD $0xf90020a6; WORD $0xf9405724; WORD $0xd1000484; WORD $0xf9005724
 	WORD $0xf9406f26; WORD $0xeb06009f; WORD $0x5400004a; WORD $0xf9006f24
 	WORD $0xf900733f; WORD $0xaa1403e4; WORD $0xf85f0093; WORD $0xf85f8094
-	WORD $0xf85e0090; WORD $0xd61f0200; WORD $0xf9405b22; WORD $0xf9409842
-	WORD $0xb4000142; WORD $0xf9404b26; WORD $0xcb060261; WORD $0xd341fc21
-	WORD $0x8b020021; WORD $0xb9400821; WORD $0xf9400046; WORD $0x8b060021
-	WORD $0xf9001335; WORD $0xd61f0020; WORD $0xf94956b5; WORD $0xf9001335
-	WORD $0x92401c01; WORD $0xf8617ab0; WORD $0xd61f0200; WORD $0xf9405b22
-	WORD $0xf940a442; WORD $0xb4000142; WORD $0xf9404b26; WORD $0xcb060261
-	WORD $0xd341fc21; WORD $0x8b020021; WORD $0xb9400821; WORD $0xf9400046
-	WORD $0x8b060021; WORD $0xf9001335; WORD $0xd61f0020; WORD $0xf9496ab5
-	WORD $0xf9001335; WORD $0x92401c01; WORD $0xf8617ab0; WORD $0xd61f0200
+	WORD $0xf85e0090; WORD $0xd61f0200; WORD $0xf94fa019; WORD $0xf90e3811
+	WORD $0xf90e300f; WORD $0xf90e340f; WORD $0xd2800026; WORD $0xf9031726
+	WORD $0x14000003; WORD $0xf94fa019; WORD $0xf903173f; WORD $0xaa0003f1
+	WORD $0xf902f331; WORD $0xf94ede26; WORD $0xb50051e6; WORD $0xf9406a24
+	WORD $0xf9431f26; WORD $0xeb06009f; WORD $0x54005161; WORD $0xf9400224
+	WORD $0xf9432326; WORD $0xeb06009f; WORD $0x54005d81; WORD $0xf9405f24
+	WORD $0xf9402085; WORD $0xf9432b26; WORD $0xeb0600bf; WORD $0x54005ce1
+	WORD $0xf9539c84; WORD $0xf94f7085; WORD $0xf9432f26; WORD $0xeb0600bf
+	WORD $0x54005c41; WORD $0xf94e3a24; WORD $0xb4004f64; WORD $0xf900db3f
+	WORD $0xf9402886; WORD $0xb50071a6; WORD $0xf9400085; WORD $0xd3401ca0
+	WORD $0x71001c1f; WORD $0x54004e81; WORD $0xd3505ca0; WORD $0xf100041f
+	WORD $0x54004e28; WORD $0xf900c320; WORD $0xd3483ca2; WORD $0xf900cb22
+	WORD $0x91000841; WORD $0xf100403f; WORD $0x54004d68; WORD $0x8b001221
+	WORD $0xd2838f1b; WORD $0x8b1b0021; WORD $0xf900eb21; WORD $0xf9400025
+	WORD $0xf9401f26; WORD $0xeb0600bf; WORD $0x54004c61; WORD $0xf9400423
+	WORD $0x79400462; WORD $0x721b005f; WORD $0x54004be0; WORD $0xf9401c62
+	WORD $0xf9408326; WORD $0xeb06005f; WORD $0x54004b61; WORD $0xf9402062
+	WORD $0x39410c44; WORD $0x35004b04; WORD $0xf9402446; WORD $0xb5004ac6
+	WORD $0xf9400441; WORD $0xb4004a81; WORD $0xf900e721; WORD $0xf9405f23
+	WORD $0xf9401424; WORD $0xf85c8066; WORD $0xeb06009f; WORD $0x540049c1
+	WORD $0xf9401024; WORD $0xf9406326; WORD $0x8b060084; WORD $0x3940d082
+	WORD $0x35004922; WORD $0xf9402885; WORD $0xb40048e5; WORD $0x3940fca2
+	WORD $0x340048a2; WORD $0xf9402086; WORD $0xb5004866; WORD $0x3940d882
+	WORD $0x34004822; WORD $0x39412082; WORD $0x340047e2; WORD $0xf9400022
+	WORD $0xf94e3a30; WORD $0xf9404206; WORD $0xeb06005f; WORD $0x540001a0
+	WORD $0xf9404606; WORD $0xeb06005f; WORD $0x54000140; WORD $0xf9404a06
+	WORD $0xeb06005f; WORD $0x540000e0; WORD $0xf9404e06; WORD $0xeb06005f
+	WORD $0x54000080; WORD $0xf9404e06; WORD $0xb10004df; WORD $0x540045c1
+	WORD $0xf900c725; WORD $0xf940c326; WORD $0xb40000e6; WORD $0x3940b0a2
+	WORD $0x340000a2; WORD $0xf94e3e22; WORD $0xf9401f26; WORD $0xeb06005f
+	WORD $0x540044a1; WORD $0xf9405726; WORD $0xf10000df; WORD $0x54004441
+	WORD $0xf9400c62; WORD $0x91000842; WORD $0xf900cf22; WORD $0xb98020a4
+	WORD $0x8b020084; WORD $0xf9400466; WORD $0xeb06009f; WORD $0x54004348
+	WORD $0xf9432722; WORD $0xf940db26; WORD $0x8b060042; WORD $0xf9403466
+	WORD $0xeb06005f; WORD $0x5400428a; WORD $0xf9429066; WORD $0xf10004df
+	WORD $0x5400422d; WORD $0xf9403066; WORD $0xcb060042; WORD $0xf9402866
+	WORD $0xeb06005f; WORD $0x54004182; WORD $0xf9405f25; WORD $0xf94020a6
+	WORD $0xf9033326; WORD $0xf9432726; WORD $0xf940db21; WORD $0x8b0100c6
+	WORD $0xf90020a6; WORD $0xf95454a1; WORD $0xf9033f21; WORD $0xf9432b24
+	WORD $0xeb0400df; WORD $0x54000080; WORD $0xeb0100df; WORD $0x5400004d
+	WORD $0xf91454a6; WORD $0xf9539ca4; WORD $0xf94e4886; WORD $0xf9033726
+	WORD $0xf9406626; WORD $0x910004c6; WORD $0xf90e4886; WORD $0xf94ff086
+	WORD $0xf9033b26; WORD $0xf90ff091; WORD $0xf940cf26; WORD $0xf10008c6
+	WORD $0xf9006b26; WORD $0xf9414722; WORD $0xf9401054; WORD $0xf9000f34
+	WORD $0xf9400844; WORD $0xf9004f24; WORD $0xf9400080; WORD $0xf9004b20
+	WORD $0xf9400443; WORD $0xf9005323; WORD $0xf9400c41; WORD $0xf900b721
+	WORD $0xf9401021; WORD $0xf9406326; WORD $0x8b060021; WORD $0xf9005b21
+	WORD $0xf9400c36; WORD $0xf9001736; WORD $0xf94e3a21; WORD $0xb9401033
+	WORD $0x8b130c13; WORD $0xf9000333; WORD $0xf9405f25; WORD $0xf942e0b7
+	WORD $0xf9001b37; WORD $0xf9401335; WORD $0xf9402338; WORD $0xf9403f27
+	WORD $0x394000e7; WORD $0xf940cf22; WORD $0xf94000a6; WORD $0x8b0210c2
+	WORD $0xf900bf22; WORD $0xf940bf20; WORD $0x91000000; WORD $0xaa0003e4
+	WORD $0xf940eb21; WORD $0xf9400025; WORD $0xf9000085; WORD $0xf9400421
+	WORD $0x91002080; WORD $0xf9400006; WORD $0xeb06003f; WORD $0x540000a0
+	WORD $0xd503201f; WORD $0xd503201f; WORD $0x350024a7; WORD $0xf9000001
+	WORD $0xf940c326; WORD $0xb5000466; WORD $0xf940c724; WORD $0x3940b082
+	WORD $0x34000262; WORD $0xf940bf20; WORD $0x91004000; WORD $0xaa0003e4
+	WORD $0xf9405f21; WORD $0xf85c8021; WORD $0x910a4021; WORD $0xf9400025
+	WORD $0xf9000085; WORD $0xf9400421; WORD $0x91002080; WORD $0xf9400006
+	WORD $0xeb06003f; WORD $0x540000a0; WORD $0xd503201f; WORD $0xd503201f
+	WORD $0x35002367; WORD $0xf9000001; WORD $0x1400001f; WORD $0xf940bf20
+	WORD $0xf9403324; WORD $0xf9000804; WORD $0x91006000; WORD $0xd2800001
+	WORD $0xf9400006; WORD $0xeb06003f; WORD $0x540000a0; WORD $0xd503201f
+	WORD $0xd503201f; WORD $0x35002347; WORD $0xf9000001; WORD $0x14000012
+	WORD $0xf940bf20; WORD $0x91004000; WORD $0xaa0003e4; WORD $0xf942f321
+	WORD $0xd2838f1b; WORD $0x8b1b0021; WORD $0xf9400025; WORD $0xf9000085
+	WORD $0xf9400421; WORD $0x91002080; WORD $0xf9400006; WORD $0xeb06003f
+	WORD $0x540000a0; WORD $0xd503201f; WORD $0xd503201f; WORD $0x35002287
+	WORD $0xf9000001; WORD $0xf940c724; WORD $0xb9802881; WORD $0xf940cb22
+	WORD $0xeb01005f; WORD $0x5400004d; WORD $0xaa0103e2; WORD $0xf900e322
+	WORD $0xf900df3f; WORD $0xf940df22; WORD $0xf940e326; WORD $0xeb06005f
+	WORD $0x5400032a; WORD $0xf940df22; WORD $0xf940bf20; WORD $0x8b021000
+	WORD $0x91008000; WORD $0xaa0003e4; WORD $0xf940eb21; WORD $0xf940df22
+	WORD $0x8b021021; WORD $0x91004021; WORD $0xf9400025; WORD $0xf9000085
+	WORD $0xf9400421; WORD $0x91002080; WORD $0xf9400006; WORD $0xeb06003f
+	WORD $0x540000a0; WORD $0xd503201f; WORD $0xd503201f; WORD $0x35002007
+	WORD $0xf9000001; WORD $0xf940df26; WORD $0x910004c6; WORD $0xf900df26
+	WORD $0x17ffffe5; WORD $0x9117e320; WORD $0xf940e721; WORD $0xf9400006
+	WORD $0xeb06003f; WORD $0x540000a0; WORD $0xd503201f; WORD $0xd503201f
+	WORD $0x35001fe7; WORD $0xf9000001; WORD $0x91180320; WORD $0xf940c721
+	WORD $0xf9400006; WORD $0xeb06003f; WORD $0x540000a0; WORD $0xd503201f
+	WORD $0xd503201f; WORD $0x35002047; WORD $0xf9000001; WORD $0x9117c321
+	WORD $0xf940bf23; WORD $0xd2800025; WORD $0xf940cb20; WORD $0xd378dc00
+	WORD $0xf900bb21; WORD $0xf900bf23; WORD $0xf900c325; WORD $0xf9400824
+	WORD $0xf900c724; WORD $0xd3483c02; WORD $0xf900cb22; WORD $0x79405c85
+	WORD $0xeb05005f; WORD $0x540027c8; WORD $0x3940e085; WORD $0x35002785
+	WORD $0xf9405f25; WORD $0xf94000a1; WORD $0xcb010062; WORD $0xd344fc42
+	WORD $0xf900cf22; WORD $0xb9802081; WORD $0x8b020021; WORD $0xf94004a6
+	WORD $0xeb06003f; WORD $0x54002648; WORD $0xf900d321; WORD $0xf94020a2
+	WORD $0xf94034a6; WORD $0xeb06005f; WORD $0x540025aa; WORD $0xf94290a6
+	WORD $0xf10004df; WORD $0x5400254d; WORD $0xf94030a4; WORD $0xcb040043
+	WORD $0xf94028a6; WORD $0xeb06007f; WORD $0x54001ca2; WORD $0xd2801d04
+	WORD $0x9b047c63; WORD $0xf94024a6; WORD $0x8b060063; WORD $0xf900d723
+	WORD $0xf940c325; WORD $0x710008bf; WORD $0x540001e1; WORD $0xf940bb21
+	WORD $0xf9400c24; WORD $0xf9401025; WORD $0xf940bf20; WORD $0xf9000804
+	WORD $0x91006000; WORD $0xf9400006; WORD $0xeb0600bf; WORD $0x540000c0
+	WORD $0xaa0503e1; WORD $0xd503201f; WORD $0xd503201f; WORD $0x35001c07
+	WORD $0xf9000001; WORD $0xf9405f25; WORD $0xf94290a6; WORD $0xd10004c6
+	WORD $0xf90290a6; WORD $0xf9400ca1; WORD $0xf900db21; WORD $0xf940d322
+	WORD $0xeb01005f; WORD $0x540000cd; WORD $0xf9000ca2; WORD $0xf94010a6
+	WORD $0xeb06005f; WORD $0x5400004d; WORD $0xf90010a2; WORD $0xf940c724
+	WORD $0xb9802881; WORD $0xf940cb22; WORD $0xeb01005f; WORD $0x5400004a
+	WORD $0xaa0203e1; WORD $0xb9802885; WORD $0xb9803083; WORD $0x8b0300a5
+	WORD $0xeb05003f; WORD $0x5400028a; WORD $0xd37cec20; WORD $0xf940bf26
+	WORD $0x8b060000; WORD $0xf9403324; WORD $0xf9001004; WORD $0xf9401406
+	WORD $0xb4000166; WORD $0xf900df21; WORD $0xf900e325; WORD $0x9100a000
+	WORD $0xd2800001; WORD $0xd503201f; WORD $0xd503201f; WORD $0x35001887
+	WORD $0xf9000001; WORD $0xf940df21; WORD $0xf940e325; WORD $0x91000421
+	WORD $0x17ffffec; WORD $0xf9405f25; WORD $0xf94020a6; WORD $0x910004c6
+	WORD $0xf90020a6; WORD $0xf94020a1; WORD $0xf94270a6; WORD $0xeb06003f
+	WORD $0x5400004d; WORD $0xf90270a1; WORD $0xf940d723; WORD $0xf9003c7f
+	WORD $0xf900307f; WORD $0xd2800021; WORD $0x3900b061; WORD $0xf9404b21
+	WORD $0xcb010261; WORD $0xd343fc21; WORD $0x11000421; WORD $0xf9405323
+	WORD $0xb9002861; WORD $0xf940bf23; WORD $0x10001c24; WORD $0xf81e0064
+	WORD $0xf81f0073; WORD $0xd1002060; WORD $0xaa1403e1; WORD $0xf9400006
+	WORD $0xeb06003f; WORD $0x540000a0; WORD $0xd503201f; WORD $0xd503201f
+	WORD $0x35001567; WORD $0xf9000001; WORD $0xf940bf23; WORD $0xd1006060
+	WORD $0xf940b721; WORD $0xf9400006; WORD $0xeb06003f; WORD $0x540000a0
+	WORD $0xd503201f; WORD $0xd503201f; WORD $0x350015a7; WORD $0xf9000001
+	WORD $0xf9405726; WORD $0x910004c6; WORD $0xf9005726; WORD $0xf900733f
+	WORD $0xf940bf34; WORD $0xf9000f34; WORD $0xf940bb21; WORD $0xf9400424
+	WORD $0xf900b724; WORD $0xf9401084; WORD $0xf9406326; WORD $0x8b060084
+	WORD $0xf9005b24; WORD $0xf9400c96; WORD $0xf9001736; WORD $0xf940c724
+	WORD $0xf9004f24; WORD $0xf9400093; WORD $0xf9004b33; WORD $0xf940d721
+	WORD $0xf9005321; WORD $0xf9013b3f; WORD $0xf9406726; WORD $0x910004c6
+	WORD $0xf9006726; WORD $0xf942f322; WORD $0xd28000e6; WORD $0xf9000c46
+	WORD $0xf9431326; WORD $0x910004c6; WORD $0xf9031326; WORD $0xf9400260
+	WORD $0xd3401c10; WORD $0xf8707ab0; WORD $0xd61f0200; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17fffed2; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17fffedc; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17fffedd; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17fffee3; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17fffef7; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17fffef8; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17fffef5; WORD $0xd346fc43
+	WORD $0xf94018a6; WORD $0xeb06007f; WORD $0x540007a2; WORD $0xaa0203e3
+	WORD $0xd346fc62; WORD $0x8b020442; WORD $0xd37df042; WORD $0xf94014a6
+	WORD $0x8b060042; WORD $0xf9400042; WORD $0x92401463; WORD $0xd2801d06
+	WORD $0x9b067c63; WORD $0x8b020063; WORD $0x17ffff11; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17ffff17; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17ffff33; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17ffff4c; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x17ffff4a; WORD $0xf9405f24
+	WORD $0xf9433321; WORD $0xf9002081; WORD $0xf9433f21; WORD $0xf9145481
+	WORD $0xf9539c84; WORD $0xf9433721; WORD $0xf90e4881; WORD $0xf9433b21
+	WORD $0xf90ff081; WORD $0xf942f320; WORD $0xf9431726; WORD $0xf10000df
+	WORD $0x54000061; WORD $0xf942f730; WORD $0xd61f0200; WORD $0xf94e3811
+	WORD $0xf94e300f; WORD $0xf9431b30; WORD $0xd61f0200; WORD $0xf9405f25
+	WORD $0xf902e0b7; WORD $0xf9001b37; WORD $0xf9406b21; WORD $0xf9000ca1
+	WORD $0xf9405f24; WORD $0xf9433321; WORD $0xf9002081; WORD $0xf9433f21
+	WORD $0xf9145481; WORD $0xf9539c84; WORD $0xf9433721; WORD $0xf90e4881
+	WORD $0xf9433b21; WORD $0xf90ff081; WORD $0xf942f322; WORD $0xf94e3844
+	WORD $0xf9400484; WORD $0x8b041040; WORD $0x91290000; WORD $0xf940e721
+	WORD $0xf9000001; WORD $0x91002000; WORD $0xf940eb21; WORD $0xf9400006
+	WORD $0xeb06003f; WORD $0x54000220; WORD $0xd503201f; WORD $0xd503201f
+	WORD $0x35000067; WORD $0xf9000001; WORD $0x1400000c; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0xf942f322; WORD $0xf94e3841
+	WORD $0xf90ecc41; WORD $0xf90e385f; WORD $0xf90e2c5f; WORD $0xf9000c5f
+	WORD $0xaa0203e0; WORD $0xf94e3010; WORD $0xd61f0200; WORD $0xd2800086
+	WORD $0xf9007726; WORD $0xf9000333; WORD $0xf9001b37; WORD $0xd65f03c0
+	WORD $0xf9405b22; WORD $0xf9409842; WORD $0xb4000142; WORD $0xf9404b26
+	WORD $0xcb060261; WORD $0xd341fc21; WORD $0x8b020021; WORD $0xb9400821
+	WORD $0xf9400046; WORD $0x8b060021; WORD $0xf9001335; WORD $0xd61f0020
+	WORD $0xf94956b5; WORD $0xf9001335; WORD $0x92401c01; WORD $0xf8617ab0
+	WORD $0xd61f0200; WORD $0xf9405b22; WORD $0xf940a442; WORD $0xb4000142
+	WORD $0xf9404b26; WORD $0xcb060261; WORD $0xd341fc21; WORD $0x8b020021
+	WORD $0xb9400821; WORD $0xf9400046; WORD $0x8b060021; WORD $0xf9001335
+	WORD $0xd61f0020; WORD $0xf9496ab5; WORD $0xf9001335; WORD $0x92401c01
+	WORD $0xf8617ab0; WORD $0xd61f0200; WORD $0xf9405726; WORD $0xf10000df
+	WORD $0x54fff321; WORD $0xf9405f24; WORD $0xf9539c85; WORD $0xf94f70a0
+	WORD $0xb4fff2a0; WORD $0xf1000400; WORD $0xf9406621; WORD $0xeb00003f
+	WORD $0x54fff223; WORD $0xf9402082; WORD $0xf900e722; WORD $0xf1000443
+	WORD $0xf9403086; WORD $0xcb060063; WORD $0xf9402886; WORD $0xeb06007f
+	WORD $0x54fff122; WORD $0xd2801d06; WORD $0x9b067c63; WORD $0xf9402486
+	WORD $0x8b060063; WORD $0xf94f24a6; WORD $0xeb06001f; WORD $0x54fff042
+	WORD $0xd2800c06; WORD $0x9b067c10; WORD $0xf94f20a6; WORD $0x8b060210
+	WORD $0xf9400206; WORD $0xeb06007f; WORD $0x54ffef61; WORD $0xf940e722
+	WORD $0x8b010042; WORD $0xcb000042; WORD $0xeb00003f; WORD $0x54000180
+	WORD $0xf94e3ca6; WORD $0xf1000423; WORD $0xf86378c6; WORD $0xf94114c3
+	WORD $0xb40000e3; WORD $0xf94058c3; WORD $0xf1000c7f; WORD $0x54000061
+	WORD $0xf100043f; WORD $0x54000041; WORD $0x91000442; WORD $0xf900eb22
+	WORD $0xf1000443; WORD $0xf9403086; WORD $0xcb060063; WORD $0xf9402886
+	WORD $0xeb06007f; WORD $0x54ffec82; WORD $0xd2801d06; WORD $0x9b067c63
+	WORD $0xf9402486; WORD $0x8b060063; WORD $0xf900bf23; WORD $0xeb00003f
+	WORD $0x54000121; WORD $0xf9401a26; WORD $0xb5ffeb66; WORD $0x39410a06
+	WORD $0x35ffeb26; WORD $0xf9402606; WORD $0xb5ffeae6; WORD $0xf9400062
+	WORD $0x14000008; WORD $0xd284031b; WORD $0x8b1b00bb; WORD $0x39400366
+	WORD $0x35ffea26; WORD $0xf9401a26; WORD $0xb4ffe9e6; WORD $0xf9405e22
+	WORD $0xb4ffe9a2; WORD $0xf900c722; WORD $0xf9401044; WORD $0xf9406326
+	WORD $0x8b060084; WORD $0xf9402884; WORD $0xf9414730; WORD $0xf9400a06
+	WORD $0xeb06009f; WORD $0x54ffe881; WORD $0xf9400226; WORD $0xf9032326
+	WORD $0xf940e726; WORD $0xf9032b26; WORD $0xf94f70a6; WORD $0xf9032f26
+	WORD $0xf940eb26; WORD $0xf9032726; WORD $0xf9405f24; WORD $0xf9400226
+	WORD $0xf9400082; WORD $0xcb0200c6; WORD $0xd344fcc6; WORD $0xf9001606
+	WORD $0xf9546ca6; WORD $0x910004c6; WORD $0xf9146ca6; WORD $0xf9403f27
+	WORD $0x394000e7; WORD $0xf9414720; WORD $0x91008000; WORD $0xf942f321
+	WORD $0xf9400021; WORD $0xf9400006; WORD $0xeb06003f; WORD $0x54000220
+	WORD $0xd503201f; WORD $0xd503201f; WORD $0x35000067; WORD $0xf9000001
+	WORD $0x1400000c; WORD $0xf9000333; WORD $0xf9001b37; WORD $0x10000070
+	WORD $0xf9404331; WORD $0xd61f0220; WORD $0xf9400333; WORD $0xf9400f34
+	WORD $0xf9401335; WORD $0xf9401736; WORD $0xf9401b37; WORD $0xf9402338
+	WORD $0xf9414720; WORD $0x91002000; WORD $0xf940bf21; WORD $0xf9400006
+	WORD $0xeb06003f; WORD $0x54000220; WORD $0xd503201f; WORD $0xd503201f
+	WORD $0x35000067; WORD $0xf9000001; WORD $0x1400000c; WORD $0xf9000333
+	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
+	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
+	WORD $0xf9401b37; WORD $0xf9402338; WORD $0xf9414720; WORD $0x91006000
+	WORD $0xf940c721; WORD $0xf9400006; WORD $0xeb06003f; WORD $0x54000220
+	WORD $0xd503201f; WORD $0xd503201f; WORD $0x35000067; WORD $0xf9000001
+	WORD $0x1400000c; WORD $0xf9000333; WORD $0xf9001b37; WORD $0x10000070
+	WORD $0xf9404331; WORD $0xd61f0220; WORD $0xf9400333; WORD $0xf9400f34
+	WORD $0xf9401335; WORD $0xf9401736; WORD $0xf9401b37; WORD $0xf9402338
+	WORD $0xf942f331; WORD $0x17fffc70; WORD $0xf9403e21; WORD $0xb4ffdd41
+	WORD $0x79409020; WORD $0xb4ffdd00; WORD $0xb9404c22; WORD $0x8b000042
+	WORD $0xf1000442; WORD $0xd2800a06; WORD $0x9b067c42; WORD $0xf9400823
+	WORD $0xf9403c66; WORD $0x8b060042; WORD $0xf9400043; WORD $0xf9402886
+	WORD $0xeb06007f; WORD $0x54ffdb81; WORD $0xb9405883; WORD $0xf9401846
+	WORD $0xeb06007f; WORD $0x54ffdb01; WORD $0xf900db20; WORD $0x17fffc5f
 
 // regNativeFeedbackTable is the feedback dispatcher's table: each operation's
 // handler's address, its own or the handlers' block's, the exit stub's
@@ -2001,262 +2234,262 @@ TEXT ·nativeFeedbackTableAddr(SB), NOSPLIT, $0-8
 // stencil.go): every operation's entry the resume stub, then the
 // feedback table's slots past its operations', its operations'
 // entries, and its address.
-DATA ·regNativeBaselineTable+0(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+8(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+16(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+24(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+32(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+40(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+48(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+56(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+64(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+72(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+80(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+88(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+96(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+104(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+112(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+120(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+128(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+136(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+144(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+152(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+160(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+168(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+176(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+184(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+192(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+200(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+208(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+216(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+224(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+232(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+240(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+248(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+256(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+264(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+272(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+280(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+288(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+296(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+304(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+312(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+320(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+328(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+336(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+344(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+352(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+360(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+368(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+376(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+384(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+392(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+400(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+408(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+416(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+424(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+432(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+440(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+448(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+456(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+464(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+472(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+480(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+488(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+496(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+504(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+512(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+520(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+528(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+536(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+544(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+552(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+560(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+568(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+576(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+584(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+592(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+600(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+608(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+616(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+624(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+632(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+640(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+648(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+656(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+664(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+672(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+680(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+688(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+696(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+704(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+712(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+720(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+728(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+736(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+744(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+752(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+760(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+768(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+776(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+784(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+792(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+800(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+808(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+816(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+824(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+832(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+840(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+848(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+856(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+864(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+872(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+880(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+888(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+896(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+904(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+912(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+920(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+928(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+936(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+944(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+952(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+960(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+968(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+976(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+984(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+992(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1000(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1008(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1016(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1024(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1032(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1040(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1048(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1056(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1064(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1072(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1080(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1088(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1096(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1104(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1112(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1120(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1128(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1136(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1144(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1152(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1160(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1168(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1176(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1184(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1192(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1200(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1208(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1216(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1224(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1232(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1240(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1248(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1256(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1264(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1272(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1280(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1288(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1296(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1304(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1312(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1320(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1328(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1336(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1344(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1352(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1360(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1368(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1376(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1384(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1392(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1400(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1408(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1416(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1424(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1432(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1440(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1448(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1456(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1464(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1472(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1480(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1488(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1496(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1504(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1512(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1520(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1528(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1536(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1544(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1552(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1560(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1568(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1576(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1584(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1592(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1600(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1608(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1616(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1624(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1632(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1640(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1648(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1656(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1664(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1672(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1680(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1688(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1696(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1704(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1712(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1720(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1728(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1736(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1744(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1752(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1760(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1768(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1776(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1784(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1792(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1800(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1808(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1816(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1824(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1832(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1840(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1848(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1856(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1864(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1872(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1880(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1888(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1896(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1904(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1912(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1920(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1928(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1936(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1944(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1952(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1960(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1968(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1976(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1984(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+1992(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+2000(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+2008(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+2016(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+2024(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+2032(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
-DATA ·regNativeBaselineTable+2040(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
+DATA ·regNativeBaselineTable+0(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+8(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+16(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+24(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+32(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+40(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+48(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+56(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+64(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+72(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+80(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+88(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+96(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+104(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+112(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+120(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+128(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+136(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+144(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+152(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+160(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+168(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+176(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+184(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+192(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+200(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+208(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+216(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+224(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+232(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+240(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+248(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+256(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+264(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+272(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+280(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+288(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+296(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+304(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+312(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+320(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+328(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+336(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+344(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+352(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+360(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+368(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+376(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+384(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+392(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+400(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+408(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+416(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+424(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+432(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+440(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+448(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+456(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+464(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+472(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+480(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+488(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+496(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+504(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+512(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+520(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+528(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+536(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+544(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+552(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+560(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+568(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+576(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+584(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+592(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+600(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+608(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+616(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+624(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+632(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+640(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+648(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+656(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+664(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+672(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+680(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+688(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+696(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+704(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+712(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+720(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+728(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+736(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+744(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+752(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+760(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+768(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+776(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+784(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+792(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+800(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+808(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+816(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+824(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+832(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+840(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+848(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+856(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+864(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+872(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+880(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+888(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+896(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+904(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+912(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+920(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+928(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+936(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+944(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+952(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+960(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+968(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+976(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+984(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+992(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1000(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1008(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1016(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1024(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1032(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1040(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1048(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1056(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1064(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1072(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1080(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1088(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1096(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1104(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1112(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1120(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1128(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1136(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1144(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1152(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1160(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1168(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1176(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1184(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1192(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1200(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1208(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1216(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1224(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1232(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1240(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1248(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1256(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1264(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1272(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1280(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1288(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1296(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1304(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1312(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1320(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1328(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1336(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1344(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1352(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1360(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1368(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1376(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1384(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1392(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1400(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1408(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1416(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1424(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1432(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1440(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1448(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1456(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1464(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1472(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1480(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1488(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1496(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1504(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1512(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1520(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1528(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1536(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1544(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1552(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1560(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1568(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1576(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1584(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1592(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1600(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1608(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1616(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1624(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1632(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1640(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1648(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1656(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1664(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1672(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1680(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1688(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1696(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1704(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1712(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1720(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1728(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1736(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1744(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1752(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1760(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1768(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1776(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1784(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1792(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1800(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1808(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1816(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1824(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1832(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1840(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1848(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1856(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1864(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1872(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1880(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1888(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1896(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1904(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1912(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1920(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1928(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1936(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1944(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1952(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1960(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1968(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1976(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1984(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+1992(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+2000(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+2008(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+2016(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+2024(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+2032(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
+DATA ·regNativeBaselineTable+2040(SB)/8, $·regNativeFeedbackHandlers+27600(SB)
 DATA ·regNativeBaselineTable+2048(SB)/8, $·regNativeHandlers+40(SB)
 DATA ·regNativeBaselineTable+2056(SB)/8, $·regNativeHandlers+836(SB)
 DATA ·regNativeBaselineTable+2064(SB)/8, $·regNativeHandlers+5908(SB)
@@ -2608,10 +2841,16 @@ TEXT ·nativeBaselineTableAddr(SB), NOSPLIT, $0-8
 	RET
 
 // regNativeBridgeTable is the bridge's routines (vm's jit_bridge.go):
-// its check and its entry of the code.
+// its check and its entry of the code, and the optimizing tier's
+// entry of the handlers (jitIn) and the continuation Go gives its
+// callee's frame record (jitOut), and jitIn's entry for a call of Go
+// that goes to GoFast (jitInFast).
 DATA ·regNativeBridgeTable+0(SB)/8, $·regNativeFeedbackHandlers+23844(SB)
 DATA ·regNativeBridgeTable+8(SB)/8, $·regNativeFeedbackHandlers+24212(SB)
-GLOBL ·regNativeBridgeTable(SB), RODATA, $16
+DATA ·regNativeBridgeTable+16(SB)/8, $·regNativeFeedbackHandlers+24692(SB)
+DATA ·regNativeBridgeTable+24(SB)/8, $·regNativeFeedbackHandlers+27580(SB)
+DATA ·regNativeBridgeTable+32(SB)/8, $·regNativeFeedbackHandlers+24664(SB)
+GLOBL ·regNativeBridgeTable(SB), RODATA, $40
 
 // nativeBridgeTableAddr is the bridge's table's address.
 TEXT ·nativeBridgeTableAddr(SB), NOSPLIT, $0-8

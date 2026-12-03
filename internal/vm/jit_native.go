@@ -204,6 +204,11 @@ type jitRegEntry struct {
 	// speculation with it, and keeps the verdict its runs reached
 	// (jitRegCached).
 	fed uint64
+	// inlineDue says its code was asked, once, to be compiled again at
+	// once for an inlined callee that left native code past jitInlineExits
+	// (jitInlineLeft's mark): at most once a code, so that no storm of
+	// compiles follows a callee that leaves the code compiled again too.
+	inlineDue bool
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -2900,6 +2905,17 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
 		}
 		cj := s.calleeCtxOf(idx)
+		if s.jitInL != 0 {
+			// Of this stretch's levels -- the run's, or a native callee's
+			// -- not one below it whose region Go runs this stretch in.
+			if l := (*abi.Context)(nativePtr(&s.jitInL)); int(l.Level) >= idx && l.ExitKind == abi.ExitNative {
+				// The frames the handlers run for a call a level made by
+				// them (jitIn) left native code: Go runs them, and the
+				// level goes on after the call.
+				err = r.jitInRegion(l)
+				continue
+			}
+		}
 		if cj >= len(s.ssaCtxs) || s.ssaCtxs[cj].Live != abi.LiveCall {
 			break
 		}
@@ -2937,6 +2953,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	}
 	if run := &s.regRuns[idx]; run.given {
 		c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
+	}
+	if len(s.regIns) > idx {
+		r.jitInStaleFrom(idx)
 	}
 	keeps := e.keeps
 	for _, g := range s.regGiveHeld {
@@ -3655,6 +3674,11 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		// fourth level.
 		r.jitGrowContexts()
 	}
+	if (op == bytecode.RCallW || op == bytecode.RCallMW) && !jitRegWideCall(w) && jitInClosure(jitGoArg(ctx, int(kind))) {
+		// The calls of the callee after it the handlers' (jitIn), its
+		// level given a native context for them.
+		r.jitInGoCall(ctx, idx, &run, jitGoArg(ctx, int(kind)))
+	}
 	top := r.stackTop
 	end := top + 2 + argc
 	if end > len(r.stack) {
@@ -3751,6 +3775,11 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		}
 	}
 	s.regGoCallee = nil
+	if err == nil && (op == bytecode.RCallW || op == bytecode.RCallMW) && jitInClosure(callee) {
+		// Its target learned below, the calls after of the same function
+		// the handlers' (jitIn).
+		r.jitInLearn(ctx, callee)
+	}
 	jitClearArgs(r.stack, top, end)
 	r.stackTop = top
 	s.ssaCtx = last
@@ -3995,7 +4024,7 @@ func (r *Runtime) jitRegStepNextSeen(f *frame, e *jitRegEntry, rpc int, st *iter
 	learned := false
 	if !slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool { return int(x.pc) == rpc }) {
 		l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: cl, obj: o})
-		r.jitRegKnownCallee(cl, f.cl)
+		r.jitRegKnownCallee(cl, f.cl, -1)
 		r.jitState().regLinkIfCached(cl)
 		learned = true
 	}
@@ -4098,7 +4127,7 @@ func (r *Runtime) jitRegStepCallMade(ctx *abi.Context, idx int, run jitRegRun, r
 		if fd := jitFnOf(callee); err == nil && fd != nil && fd.closure != nil && fd.closure.reg != nil {
 			// A next with no code native callers call: compiled for them
 			// (jitRegKnownCallee), as a call's known callee is.
-			r.jitRegKnownCallee(fd.closure, f.cl)
+			r.jitRegKnownCallee(fd.closure, f.cl, rpc)
 		}
 	} else {
 		v, err = r.jitRegStepAnswer(st, jitGoArg(ctx, 1), nil)
@@ -4614,7 +4643,7 @@ func (r *Runtime) jitRegAccessorSeen(f *frame, w bytecode.RInstr, write bool) {
 		return
 	}
 	if fd := a.fn.fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil && fd.native == nil && r.jit.regLinks[r.jitRegKeyOf(fd.closure)] != nil {
-		r.jitRegKnownCallee(fd.closure, f.cl)
+		r.jitRegKnownCallee(fd.closure, f.cl, -1)
 		r.jitState().regLinkIfCached(fd.closure)
 	}
 }
@@ -5309,6 +5338,10 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	wb := run.wb
 	edges := r.backEdges - s.pollCredit
 	*run = jitRegRun{f: f, c: rc, e: e, wb: wb, edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
+	if ctx.Region != 0 {
+		// Its native context's base state is the code given away from's.
+		r.jitInDetach(ctx, idx)
+	}
 	s.regPending = jitGoPending{}
 	r.jitRegContextFor(ctx, idx, f, rc, e, wb, 0)
 	s.tailsGiven++

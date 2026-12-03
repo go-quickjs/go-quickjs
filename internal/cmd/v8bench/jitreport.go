@@ -86,6 +86,15 @@ type jitReportState struct {
 	// bridge is the runtime's bridge counts at the last report
 	// (JITBridgeCounts).
 	bridge [3]uint64
+	// in is the runtime's counts of the optimizing tier's calls by the
+	// handlers at the last report (JITInCounts).
+	in [4]uint64
+	// inlineDue is the runtime's JITInlineDueNow at the last report.
+	inlineDue uint64
+	// rebinds is the runtime's JITInRebinds at the last report.
+	rebinds uint64
+	// inRefused is the runtime's JITInRefusals at the last report.
+	inRefused map[string]uint64
 }
 
 // codeDump is -jitcode's file, open until the process exits.
@@ -461,6 +470,25 @@ func (r runtimeOf) Report(name string) {
 		st.Parkings-was.Parkings, st.Parked-was.Parked, st.Unparked-was.Unparked)
 	jitReport.stats, jitReport.flushed = st, flushed
 	jitReport.bridge = [3]uint64{ins, noCtx, goNoCtx}
+	jIns, jFall, jAtt, jReg := v.JITInCounts()
+	fmt.Printf("  jit: %d calls of code made by the handlers, %d left to Go, %d runs given a native context, %d times Go ran the callees' frames\n",
+		jIns-jitReport.in[0], jFall-jitReport.in[1], jAtt-jitReport.in[2], jReg-jitReport.in[3])
+	jitReport.in = [4]uint64{jIns, jFall, jAtt, jReg}
+	if n := v.JITInlineDueNow(); n != jitReport.inlineDue {
+		fmt.Printf("  jit: %d reopts: inlined callee leaves, due at once\n", n-jitReport.inlineDue)
+		jitReport.inlineDue = n
+	}
+	if rb, _ := v.JITInRebinds(); rb != jitReport.rebinds {
+		fmt.Printf("  jit: %d native contexts rebound natively to a later run of their level's code\n", rb-jitReport.rebinds)
+		jitReport.rebinds = rb
+	}
+	inRefused := v.JITInRefusals()
+	for _, k := range slices.Sorted(maps.Keys(inRefused)) {
+		if d := inRefused[k] - jitReport.inRefused[k]; d != 0 {
+			fmt.Printf("  jit: %d calls the handlers may make left to Go: %s\n", d, k)
+		}
+	}
+	jitReport.inRefused = inRefused
 	reportBaseline(v)
 	// Register code's host exits by the register instruction Go ran
 	// whole, the most first.

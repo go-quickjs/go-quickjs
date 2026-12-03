@@ -87,7 +87,7 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i)
 			r.jitRegReopt(f.cl, e)
 		}
-		r.jitRegNativeCalleeN(cl, cl.reg, calls, f.cl)
+		r.jitRegNativeCalleeN(cl, cl.reg, calls, f.cl, -1)
 		return
 	}
 	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: o, forEach: true, cb: cl, cbObj: cb.Object(), proto: proto})
@@ -100,7 +100,7 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 		}
 		l.callSites[rpc] = jitCallNative
 	}
-	r.jitRegNativeCalleeN(cl, cl.reg, calls, f.cl)
+	r.jitRegNativeCalleeN(cl, cl.reg, calls, f.cl, -1)
 	r.jitRegReopt(f.cl, e)
 }
 

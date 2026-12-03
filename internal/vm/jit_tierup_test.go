@@ -341,9 +341,11 @@ func TestJITDeoptTiersUpByOSR(t *testing.T) {
 // invalid spends its budget, a frameless one too: plus, a pure body the
 // call path answers without a frame (pureCall), called natively, not
 // inlined (jitNoInlineForTest), compiled for its
-// native caller, loop, and invalidated, is called by Go at each of loop's
-// calls, and compiled again once four of those have spent its budget, as
-// a frame of it would have been; loop then calls it natively. Uncounted,
+// native caller, loop, and invalidated, is called by Go or by the
+// handlers (jitIn) at each of loop's calls, and compiled again once four of
+// those have spent its budget, as a frame of it would have been -- at the
+// fourth's call of Go, or at the next call after the handlers' fourth;
+// loop then calls it natively. Uncounted,
 // it was never compiled again, each call made by Go -- as AWFY's CD's
 // Vector2D.plus was, invalidated to inline its construction.
 func TestJITFramelessCallsSpendTheBudget(t *testing.T) {
@@ -382,7 +384,15 @@ func TestJITFramelessCallsSpendTheBudget(t *testing.T) {
 	if !pe.invalid || pe.ssaSerial != serial {
 		t.Fatalf("plus compiled again after three calls: invalid %v, compiles %d", pe.invalid, pe.ssaSerial-serial)
 	}
+	// The fourth spends it: by Go's call, or by the handlers' (jitIn), whose
+	// return leaves plus's next call to Go, which compiles it (jitEnters)
+	// -- as for a caller the handlers run. Before jitIn kept a run's native
+	// context, loop(1)'s call was Go's at each run (its first), which
+	// compiled it at once.
 	run(`loop(1)`)
+	if pe.ssaSerial == serial {
+		run(`loop(1)`)
+	}
 	if pe.invalid || pe.ssaSerial != serial+1 || jitLinkOfForTest(r, pcl).entry == 0 {
 		t.Fatalf("plus not compiled again at its budget's end: invalid %v, compiles %d", pe.invalid, pe.ssaSerial-serial)
 	}
@@ -677,13 +687,13 @@ func TestJITWarmingCalleeCompiledOnDemand(t *testing.T) {
 	if e == nil || !e.warming || jitHasCodeOfForTest(r, cl) {
 		t.Fatalf("g is not warming up: %+v", e)
 	}
-	r.jitRegNativeCallee(cl, c, nil)
+	r.jitRegNativeCallee(cl, c, nil, -1)
 	if e = jitEntryOfForTest(r, cl); e == nil || jitHasCodeOfForTest(r, cl) || !e.warming || cl.closureCode.jitRegRefused {
 		t.Fatalf("g, which no caller inlines, not warming up after its native caller's call: %+v, refused %v", e, cl.closureCode.jitRegRefused)
 	}
 	for i := 0; i < 4*jitInvocationsForMaglev && !jitHasCodeOfForTest(r, cl); i++ {
 		run(`g(1)`)
-		r.jitRegNativeCallee(cl, c, nil)
+		r.jitRegNativeCallee(cl, c, nil, -1)
 	}
 	if e = jitEntryOfForTest(r, cl); e == nil || !jitHasCodeOfForTest(r, cl) || cl.closureCode.jitRegRefused || cl.closureCode.jitReg == nil {
 		t.Fatalf("g not compiled once its budget was spent: %+v", jitHasCodeOfForTest(r, cl))

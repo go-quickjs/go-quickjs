@@ -757,6 +757,11 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 		// to, read before the record is the caller's stack again.
 		ret := uintptr(math.Float64bits(r.stack[s.wb-bytecode.RFrameRecRegs].num))
 		retPC, saved := r.nativePop(ctx, s.wb)
+		if ctx.jitL != 0 && ctx.depth == 0 {
+			// The frame a level of the optimizing tier's code called by the
+			// handlers (jitIn): its end the level's, Go's to go on with.
+			return r.nativeJITInEnd(s, ctx, nf, kind, saved, v)
+		}
 		caller := r.nativeTop(ctx.st, ctx)
 		dst := caller.wb + nativeDst(regAt(caller.c.code, retPC))
 		if derivedBad {

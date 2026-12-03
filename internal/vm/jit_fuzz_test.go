@@ -134,13 +134,23 @@ func (g *jitProgram) statement(depth int) string {
 func (g *jitProgram) source() string {
 	b := &g.b
 	b.WriteString("var log=[];\n")
-	switch g.pick(3) {
+	// The frames below a call, by their functions' names, which a stack
+	// trace and Function.caller read: what Go makes of the native levels
+	// and inlined frames between, wherever it reads them from -- a call of
+	// Go native code or the handlers make, a slow path's.
+	b.WriteString("function names(){try{null.p}catch(e){return e.stack.split(String.fromCharCode(10)).slice(1,6).map(l=>l.trim().split(' ')[1]).join('/')}}\n")
+	switch g.pick(4) {
 	case 0:
 		b.WriteString("function h(s,i){return (s+i)|0}\n")
 	case 1:
 		b.WriteString("function h(s,i){log.push('h'+i);return s*2-i}\n")
-	default:
+	case 2:
 		b.WriteString("function h(s,i){if(i===" + fmt.Sprint(3+g.pick(9)) + ")throw new RangeError('h'+s);return s+1}\n")
+	default:
+		// A function the JIT does not take (with), whose calls from native
+		// code the handlers make (jitIn): its frames read below it, a native
+		// callee's level's (f's, run's callee) among them.
+		b.WriteString("function h(s,i){with({}){if(i%" + fmt.Sprint(3+g.pick(9)) + "===1)log.push(names(),h.caller===f)}return s+1}\n")
 	}
 	b.WriteString("function f(a,o,n){let s=" + g.number() + ",t=" + g.value() + ";for(let i=0;i<n;i++){")
 	for k := 1 + g.pick(5); k > 0; k-- {

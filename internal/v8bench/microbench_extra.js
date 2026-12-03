@@ -300,6 +300,32 @@ function try_throw(n)
     return n;
 }
 
+/* a throw from a callee the optimizing tier does not take -- its with
+   statement keeps it the interpreter's -- caught by its caller's try at
+   every other turn */
+function extra_with_thrower(o, i)
+{
+    with (o) {
+        if (i & 1)
+            throw i;
+        return i;
+    }
+}
+
+function try_throw_callee(n)
+{
+    var i, s = 0, o = {};
+    for (i = 0; i < n; i++) {
+        try {
+            s = (s + extra_with_thrower(o, i)) | 0;
+        } catch (e) {
+            s = (s - e) | 0;
+        }
+    }
+    global_res = s;
+    return n;
+}
+
 /* a finally clause run each turn */
 function try_finally(n)
 {

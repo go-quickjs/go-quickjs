@@ -163,5 +163,17 @@ func (r *Runtime) jitBridgeLink(*closure, *regCode) {}
 // JITBridgeCounts is none: no JIT.
 func (r *Runtime) JITBridgeCounts() (ins, noContext, goNoContext uint64) { return 0, 0, 0 }
 
+// JITInCounts is none: no JIT.
+func (r *Runtime) JITInCounts() (ins, fallbacks, attaches, regions uint64) { return 0, 0, 0, 0 }
+
+// JITInlineDueNow is none: no JIT.
+func (r *Runtime) JITInlineDueNow() uint64 { return 0 }
+
+// JITInRebinds is none: no JIT.
+func (r *Runtime) JITInRebinds() (rebinds, depthOff uint64) { return 0, 0 }
+
+// JITInRefusals is none: no JIT.
+func (r *Runtime) JITInRefusals() map[string]uint64 { return nil }
+
 // JITBridgeOff is the JIT build's switch, which nothing reads here.
 var JITBridgeOff bool

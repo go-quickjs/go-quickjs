@@ -63,6 +63,10 @@ func (r *Runtime) jitMakeLazyFrames() {
 		r.jitRegMakeLazy(lz)
 	}
 	r.frameDepth = saved
+	// And those below the callees jitIn runs for native callees' levels,
+	// which no call of Go put off: the handlers' calls of Go, a host's
+	// function among them, read them as any call does.
+	r.jitInMakeFrames()
 }
 
 // jitLazyDone ends the innermost call of Go's put-off frames, as the call
@@ -78,6 +82,9 @@ func (r *Runtime) jitLazyDone() {
 		lz := s.lazy[n-1]
 		r.jitLazyTop = lz.depth + lz.idx - lz.root - 1
 	}
+	// Past the frames of the native callees' levels jitIn calls callees of
+	// (jitInLazyTop), which the call's end leaves as they were.
+	r.jitLazyTop = max(r.jitLazyTop, r.jitInLazyTop())
 }
 
 // jitFrameBlocks has the blocks of frames up to the one depth is in, as

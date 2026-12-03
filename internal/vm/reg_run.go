@@ -75,6 +75,13 @@ type regCode struct {
 	// past the regCode (typedExt). In the padding after tailTo, so that
 	// regCode keeps its size and no field the native code reads moves.
 	typed bool
+	// jitIn says a level of the optimizing tier's code may call this
+	// code by the handlers (jitIn): not a class's constructor, keeping no
+	// arguments, reading no new.target, not suspending, with no direct
+	// eval, not a leaf -- a frame a call handler makes as it is, its this
+	// the call's, or the global object for a plain call where it coerces
+	// its this. In the padding after typed.
+	jitIn bool
 	// leafArg is the parameter a regLeafArg body returns, and leafVal the
 	// value a regLeafConst body does.
 	leafArg int32

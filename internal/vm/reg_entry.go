@@ -140,6 +140,7 @@ func regBuild(fn *bytecode.Function, rc *bytecode.RegCode) *regCode {
 		c.aux = unsafe.Pointer(&rc.Aux[0])
 	}
 	c.tailTo = fn.Strict && !c.args && !c.suspends && !isClassConstructorKind(fn.Kind)
+	c.jitIn = !c.args && !c.suspends && !isClassConstructorKind(fn.Kind) && !c.newTarget && !fn.HasDirectEval
 	c.keep = uint16(rc.Params)
 	if !fn.Strict {
 		if !fn.HasSimpleParams {
@@ -221,6 +222,12 @@ func regBuild(fn *bytecode.Function, rc *bytecode.RegCode) *regCode {
 				}
 			}
 		}
+	}
+	if c.leaf != regLeafNone {
+		// A leaf: a native caller's call of Go compiles it at once
+		// (jitRegNativeCallee), its runs counting nothing, and calls it
+		// natively from then on.
+		c.jitIn = false
 	}
 	for _, cases := range rc.Switches {
 		c.switches = append(c.switches, newRegSwitchTable(cases))

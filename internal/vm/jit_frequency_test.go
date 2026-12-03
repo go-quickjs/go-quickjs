@@ -84,10 +84,14 @@ func TestJITCountsNotNative(t *testing.T) {
 		}
 		counts = append(counts, slices.Clone(c))
 	}
+	// Its calls of gw, which the JIT does not take: of Go, or by the
+	// handlers (jitIn).
 	goCalls := r.jit.goCalls
+	ins, _, _, _ := r.JITInCounts()
 	both.agree(t, `drive(1000)`)
-	if r.jit.goCalls-goCalls < 1000 {
-		t.Errorf("c2's code made %d calls of Go in 1,000 runs", r.jit.goCalls-goCalls)
+	ins2, _, _, _ := r.JITInCounts()
+	if n := r.jit.goCalls - goCalls + ins2 - ins; n < 1000 {
+		t.Errorf("c2's code made %d calls of Go and by the handlers in 1,000 runs", n)
 	}
 	for i, name := range []string{"caller", "c2"} {
 		if got := jitGlobalClosure(r, name).jitRegCounts; !slices.Equal(got, counts[i]) {
