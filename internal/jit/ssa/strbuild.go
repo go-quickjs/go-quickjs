@@ -387,7 +387,7 @@ func isGoAdd(v *Value) bool {
 		return false
 	}
 	calls := v.Calls()
-	return len(calls) == 1 && calls[0].Go == GoAdd
+	return len(calls) == 1 && calls[0].Go == GoAdd && !calls[0].Prefix
 }
 
 // loopBlocks marks in inLoop, by the blocks' places in f.Blocks (index, by

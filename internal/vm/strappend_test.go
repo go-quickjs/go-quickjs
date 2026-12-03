@@ -1065,3 +1065,117 @@ func TestStrAppendMetered(t *testing.T) {
 		t.Fatal("a metered runtime's append was marked")
 	}
 }
+
+func TestOwnedPrefixAnswers(t *testing.T) {
+	t.Parallel()
+	for _, cfg := range []Config{{}, {MemoryLimit: 1 << 30}} {
+		r := newTestRuntime(t, cfg)
+		v, err := r.Run(compileForTest(t, `(function () {
+			let s = "end", saved;
+			for (let i = 0; i < 6000; i++) {
+				s = "ab" + s;
+				if (i === 3000) saved = s;
+			}
+			s += "!";
+			s = "XY" + s;
+			let x = {valueOf() { return 42 }};
+			x = "ab" + x;
+			return saved === "ab".repeat(3001) + "end" &&
+				s === "XY" + "ab".repeat(6000) + "end!" && x === "ab42";
+		})()`))
+		r.Close()
+		if err != nil || !v.IsBool() || !v.BoolValue() {
+			t.Fatalf("got %v, %v", v, err)
+		}
+	}
+}
+
+// Prepends of two-byte text grow the head as ASCII ones do, its bytes
+// counted apart from its code units; a high surrogate ending a prefix and
+// a low one starting the string join as one code point, as concat joins
+// them, by the ordinary addition. Each answer is checked against the same
+// string built by join, and its length and code units against node's.
+func TestOwnedPrefixUnicode(t *testing.T) {
+	t.Parallel()
+	for _, cfg := range []Config{{}, {MemoryLimit: 1 << 30}} {
+		t.Run(fmt.Sprintf("limit=%v", cfg.MemoryLimit != 0), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, cfg)
+			defer r.Close()
+			v, err := r.Run(compileForTest(t, `(function () {
+				const pieces = ["é", "ab", "😀", "\u0394\u03b9", "x"], parts = []
+				let s = "end", saved
+				for (let i = 0; i < 3000; i++) {
+					const k = i % pieces.length
+					s = (k === 0 ? "é" : k === 1 ? "ab" : k === 2 ? "😀" : k === 3 ? "Δι" : "x") + s
+					parts.push(pieces[k])
+					if (i === 1500) saved = s
+				}
+				const want = parts.slice().reverse().join("") + "end"
+				let joined = "\ude00tail"
+				joined = "\ud83d" + joined
+				let lone = "\ude00" + "x".repeat(80)
+				for (let i = 0; i < 3; i++) lone = "\ud83d" + lone
+				return [s === want, saved === parts.slice(0, 1501).reverse().join("") + "end",
+					s.length, s.codePointAt(0), s.charCodeAt(s.length - 4),
+					joined === "\u{1F600}tail", joined.length, encodeURIComponent(joined),
+					lone.length, lone.codePointAt(2), lone.charCodeAt(0)].join()
+			})()`))
+			if want := "true,true,4803,120,233,true,6,%F0%9F%98%80tail,84,128512,55357"; err != nil || v.String().Go() != want {
+				t.Fatalf("got %v, %v, want %s", v, err, want)
+			}
+			// The prefixes were written into one head, not a node each.
+			v, err = r.Run(compileForTest(t, `(function () {
+				let s = "end"
+				for (let i = 0; i < 100; i++) s = (i & 1 ? "é" : "😀") + s
+				return s
+			})()`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := v.String(); cfg.MemoryLimit == 0 && (!isPrefixRope(s) || s.left.length < 100 || s.ascii) {
+				t.Fatalf("prepends made %+v, want one head of most of its 153 code units", s)
+			}
+		})
+	}
+}
+
+// A prepended rope appended to, prepended to again and flattened, past
+// the 4 KB a head holds and across two-byte text, is the string the same
+// pieces joined make: compared whole, by its length, by a slice through
+// each join and by its code units, and appended to after the comparisons
+// read it. An append to it makes a rope over it, not a tail of its suffix.
+func TestPrefixRopeAppendsAndCompares(t *testing.T) {
+	t.Parallel()
+	for _, cfg := range []Config{{}, {MemoryLimit: 1 << 30}} {
+		t.Run(fmt.Sprintf("limit=%v", cfg.MemoryLimit != 0), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, cfg)
+			defer r.Close()
+			v, err := r.Run(compileForTest(t, `(function () {
+				let s = "mid", parts = ["mid"], out = []
+				for (let i = 0; i < 3000; i++) {
+					const p = i % 3 === 0 ? "ab" : i % 3 === 1 ? "é" : "xyz"
+					s = p + s
+					parts.unshift(p)
+					if (i % 700 === 0) {
+						s += "!"
+						parts.push("!")
+					}
+				}
+				let want = parts.join("")
+				out.push(s === want, s.length === want.length,
+					s.slice(1000, 1100) === want.slice(1000, 1100),
+					s.charCodeAt(5) === want.charCodeAt(5))
+				s += "end"
+				s = "start" + s
+				want = "start" + want + "end"
+				out.push(s === want, s.indexOf("mid") === want.indexOf("mid"), s.length)
+				return out.join()
+			})()`))
+			if want := "true,true,true,true,true,true,6016"; err != nil || v.String().Go() != want {
+				t.Fatalf("got %q, %v, want %s", v.String().Go(), err, want)
+			}
+		})
+	}
+}

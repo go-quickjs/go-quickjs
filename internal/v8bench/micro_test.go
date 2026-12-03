@@ -361,6 +361,19 @@ func TestStringUnitMicrobenchmarks(t *testing.T) {
 	}
 }
 
+func TestPrependReadMicrobenchmark(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	v, err := rt.Eval("string_prepend_read(12) + ':' + global_res")
+	if err != nil || v.String() != "1536:1002" {
+		t.Fatalf("prepend and read: got %v, %v", v, err)
+	}
+}
+
 // The rows of arrays an allocation made, an array given, and an Array's
 // constant indexes give Node's answers.
 func TestElementAliasMicrobenchmarks(t *testing.T) {

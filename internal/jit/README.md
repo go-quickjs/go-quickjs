@@ -5850,3 +5850,7 @@ TEST262_DIR=/path/to/test262 go test -tags quickjs_jit ./conformance \
   `jitRegInvalidate`, never on a hot path.
 - arm64's backend is checked on CI's Linux and macOS arm64 jobs and under
   qemu (`GOARCH=arm64 go test -exec qemu-aarch64`).
+
+An owned addition with a statically string-valued prefix carries its operand order through
+SSA to the Go addition helper. It shares the interpreter's backwards-growing
+ASCII prefix buffer. Forward string-builder specialization excludes these calls.

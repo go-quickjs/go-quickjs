@@ -1651,7 +1651,11 @@ func (l *regLowering) lower(pc int) {
 		copyTo(int(a), ir.Slot(t))
 	case bytecode.RAppend:
 		// A local's append: a string's from the start.
-		l.emit(ir.Instruction{Op: ir.StringAdd, Left: reg(a), Right: reg(b), Dest: int(a), Owned: true}, false)
+		in := ir.Instruction{Op: ir.StringAdd, Left: reg(a), Right: reg(b), Dest: int(a), Owned: true}
+		if w.X() == bytecode.RAppendPrefix {
+			in.Left, in.Right, in.Prefix = reg(b), reg(a), true
+		}
+		l.emit(in, false)
 	case bytecode.RStrFreeze:
 		l.emit(ir.Instruction{Op: ir.StringFreeze, Left: reg(a)}, false)
 	case bytecode.RCharCodeAt:

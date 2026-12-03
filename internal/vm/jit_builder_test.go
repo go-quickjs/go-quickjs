@@ -56,6 +56,11 @@ func TestJITStringBuilderAnswers(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	cases := map[string]string{
+		"owned prefix": `
+			function build(n) { let s = "end", saved; for (let i = 0; i < n; i++) {
+				s = "ab" + s; if (i === 99) saved = s;
+			} s += "!"; s = "XY" + s; return [saved, s].join("|") }
+			build(300)`,
 		"plain": `
 			function build(n) { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(97 + i % 26); return s }
 			let r = []

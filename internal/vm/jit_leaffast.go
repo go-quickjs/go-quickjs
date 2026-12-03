@@ -171,7 +171,20 @@ func (r *Runtime) jitGoAdd(ctx *abi.Context) bool {
 	// The compiler's mark says the string may grow; what the operands are,
 	// only here. A left side that is no string, or a right side a conversion
 	// would run code for, is the plain addition below, which is always right.
-	if ctx.GoOp&abi.GoOpOwned != 0 && a.IsString() && (b.IsString() || b.IsNumber()) {
+	if ctx.GoOp&abi.GoOpPrefix != 0 {
+		if r.meter == nil && a.IsString() && b.IsString() {
+			p, s := a.String(), b.String()
+			if p.length+s.length > maxStringLength {
+				return false
+			}
+			v, err := r.prependString(p, s)
+			if err != nil {
+				return false
+			}
+			*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Str(v)
+			return true
+		}
+	} else if ctx.GoOp&abi.GoOpOwned != 0 && a.IsString() && (b.IsString() || b.IsNumber()) {
 		return jitStrAppend[struct{}](r, ctx, a, b)
 	}
 	if r.meter == nil {

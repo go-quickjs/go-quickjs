@@ -790,6 +790,20 @@ function local_append_once(n)
     return n;
 }
 
+/* Read the contents after building a string by prepending small pieces. */
+function string_prepend_read(n)
+{
+    var i, j, s, sum = 0;
+    for (j = 0; j < n; j++) {
+        s = "";
+        for (i = 0; i < 128; i++)
+            s = (i & 1 ? "abcdef" : "ABCDEF") + s;
+        sum += s.charCodeAt(j % s.length);
+    }
+    global_res = sum;
+    return n * 128;
+}
+
 function local_append_read(n)
 {
     var i, j, out, c = 0;

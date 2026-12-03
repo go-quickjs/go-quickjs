@@ -2339,6 +2339,8 @@ type CallSite struct {
 	// Owned, for an addition (GoAdd), says its result may be grown in place
 	// (ir's Instruction.Owned).
 	Owned bool
+	// Prefix places the unowned operand before the binding.
+	Prefix bool
 	// Big marks a BigInt's addition, subtraction, product, division or
 	// remainder Go makes (GoArith; GoAdd at a site that met BigInts), which
 	// the VM's leaf makes without Go's call where it can (abi.Encoding's
@@ -7023,7 +7025,7 @@ func (b *builder) goAdd(blk *Block, in ir.Instruction, operand func(ir.Operand) 
 	if b.f.Keeps < b.f.keepLimit() {
 		fb := b.bigFeedback()
 		big := fb != nil && b.cur == b.root && fb.BigInt(b.herePC)
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned, Prefix: in.Prefix}}, b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)

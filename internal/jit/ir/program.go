@@ -438,6 +438,8 @@ type Instruction struct {
 	// Owned is, on a StringAdd, that its result is the binding's alone and
 	// may be grown in place (compiler's ownedAppend, the VM's strAppend).
 	Owned bool
+	// Prefix makes the right operand the owned string of a StringAdd.
+	Prefix bool
 	// Private marks a PropertyRead or PropertyWrite of a private member,
 	// whose key -- a symbol each evaluation of its class mints -- is in
 	// the binding Third names: the read or write is native where the key

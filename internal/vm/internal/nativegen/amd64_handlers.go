@@ -1389,6 +1389,9 @@ func nativeEmit(v *variant) (*block, error) {
 	// Append up to 64 ASCII bytes to an owned ASCII tail with spare capacity.
 	// Its backing address stays fixed. Only the byte and lengths change.
 	h(bytecode.RAppend, func() {
+		a.MovRR32(RDX, RAX)
+		a.OpImm(And, RDX, 0xff00, false)
+		a.Jcc(CondNE, g.exit)
 		a.Load(R9, RDI, ncRT)
 		a.CmpMemImm8(R9, offRtMeter, 0)
 		a.Jcc(CondNE, g.exit)

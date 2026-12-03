@@ -3228,7 +3228,11 @@ func (g *gen) appendLocal(n *ast.Assign, operand ast.Expr) (int, bool) {
 		pos = n.Value.Pos()
 	}
 	g.at(pos)
-	g.emit(bytecode.MakeR(bytecode.RAppend, 0, r16(r), r16(v), 0))
+	var direction uint8
+	if n.Op == "=" && n.Value.(*ast.Binary).Left == operand {
+		direction = bytecode.RAppendPrefix
+	}
+	g.emit(bytecode.MakeR(bytecode.RAppend, direction, r16(r), r16(v), 0))
 	return r, true
 }
 

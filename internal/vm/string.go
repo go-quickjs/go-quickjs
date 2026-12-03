@@ -206,11 +206,12 @@ func (s *String) writeTo(b []byte) int {
 	return len(b) - end
 }
 
-// byteLen returns the number of UTF-8 bytes the string occupies, walking a rope
-// without flattening it so that flatten can size its buffer exactly: down its
-// left spine, a right side that is a rope itself walked with a stack
-// (flatten).
+// byteLen sizes the flattening buffer. ASCII has one byte per code unit;
+// other strings need the byte lengths of their leaves.
 func (s *String) byteLen() int {
+	if s.ascii {
+		return s.length
+	}
 	total := 0
 	n := s
 	for ; n.left != nil; n = n.left {

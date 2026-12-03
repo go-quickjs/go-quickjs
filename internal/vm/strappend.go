@@ -122,6 +122,93 @@ func strAppend[_ any](r *Runtime, a, b *String) (*String, error) {
 	return a, nil
 }
 
+// A prepended rope has a flat left child, its head, in a buffer filled
+// from its end, made in one allocation with the rope; its right child is
+// the original suffix, whose bytes need never move. strPrefixMark marks
+// the head, in its ropes, where no append reads it: the rope's own ropes
+// counts it as one append's rope (prefixRopes), so that an append to it
+// makes a rope over it as an append to any rope does, and appends take no
+// test of their own for it. A cut's root (strRooted) has the high bit.
+const strPrefixMark = 0x40
+
+// prefixRopes is a prepended rope's count of appends in a row.
+const prefixRopes = strAppendRopes - 2
+
+type strPrefix struct {
+	String
+	buf []byte
+}
+
+func (r *Runtime) prependString(prefix, s *String) (*String, error) {
+	// A high surrogate ending the prefix and a low one starting s join as
+	// one code point, which concat spells as one (String's endsHigh).
+	if r.meter != nil || prefix.endsHigh && s.startsLow || prefix.left != nil ||
+		prefix.length == 0 || s.length == 0 || len(prefix.s) > strTailLongest ||
+		prefix.length+s.length > maxStringLength {
+		strFreeze[struct{}](Str(s))
+		return r.concat(prefix, s)
+	}
+	if s.building && !s.tailed && isPrefixRope(s) {
+		head := (*strPrefix)(unsafe.Pointer(s.left))
+		// The head's bytes, WTF-8 of one- and two-byte text alike, are
+		// counted apart from its length in code units.
+		n := len(head.s) + len(prefix.s)
+		if n > len(head.buf) {
+			// Keep a full large segment in the rope so later prepends need no copy.
+			if len(head.buf) >= 4096 {
+				s.building = false
+				return newPrefixString(prefix, s, len(head.buf)), nil
+			}
+			buf := make([]byte, max(n, 2*len(head.buf)))
+			copy(buf[len(buf)-len(head.s):], head.s)
+			head.buf = buf
+		}
+		start := len(head.buf) - n
+		copy(head.buf[start:], prefix.s)
+		head.s = unsafe.String(&head.buf[start], n)
+		head.length += prefix.length
+		head.ascii = head.ascii && prefix.ascii
+		head.startsLow = prefix.startsLow
+		s.length += prefix.length
+		s.ascii = s.ascii && prefix.ascii
+		s.startsLow = prefix.startsLow
+		return s, nil
+	}
+	if prefix.byteLenShallow()+s.byteLenShallow() < ropeThreshold {
+		return r.concatShort(prefix, s), nil
+	}
+	strFreeze[struct{}](Str(s))
+	return newPrefixString(prefix, s, max(64, 2*len(prefix.s))), nil
+}
+
+// newPrefixString starts a writable prefix before an immutable suffix.
+func newPrefixString(prefix, s *String, room int) *String {
+	p := new(struct {
+		root String
+		head strPrefix
+	})
+	head := &p.head
+	head.buf = make([]byte, room)
+	start := len(head.buf) - len(prefix.s)
+	copy(head.buf[start:], prefix.s)
+	head.s = unsafe.String(&head.buf[start], len(prefix.s))
+	head.length, head.ascii = prefix.length, prefix.ascii
+	head.endsHigh, head.startsLow = prefix.endsHigh, prefix.startsLow
+	p.root = String{left: &head.String, aux: unsafe.Pointer(s), ascii: prefix.ascii && s.ascii,
+		length: prefix.length + s.length, endsHigh: s.endsHigh, startsLow: prefix.startsLow,
+		building: true, ropes: prefixRopes}
+	head.ropes = strPrefixMark
+	return &p.root
+}
+
+// isPrefixRope reports whether s is a rope newPrefixString made: its left
+// child marked a head and made with it, just after it, so that a head
+// another rope came to hold is not taken for its own.
+func isPrefixRope(s *String) bool {
+	return s.left != nil && s.left.ropes == strPrefixMark &&
+		unsafe.Pointer(s.left) == unsafe.Add(unsafe.Pointer(s), unsafe.Sizeof(String{}))
+}
+
 // strTailGrow appends text to a tail that needs room. Large tails double
 // rather than grow by a quarter; short tails keep Go's growth, where the
 // spare room would often go unused. A doubling past an int on a 32-bit

@@ -142,6 +142,8 @@ func TestOwnedAppends(t *testing.T) {
 		// A sum assigned back to its left operand.
 		{`function f(g) { var s = ""; s = s + "x"; var t = s; g && (s = s + g()); return t + s }`, 2, 2},
 		{`function f(g) { var s = ""; s = s + g(s); return s }`, 0, 0},
+		{`function f(g) { var s = ""; s = (g ? "p" : "q") + s; return s }`, 1, 1},
+		{`function f(g) { var s = ""; s = (g(s) ? "p" : "q") + s; return s }`, 0, 0},
 		{`function f(g) { var s = ""; s = g + s; return s }`, 0, 0},
 		{`function f(g) { var s = ""; return s = s + g }`, 0, 0},
 		// The last of a sequence too, whose value nothing uses.

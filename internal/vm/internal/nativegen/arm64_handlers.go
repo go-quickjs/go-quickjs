@@ -1216,6 +1216,8 @@ func armEmit(v *variant) (*block, error) {
 	// Append up to 64 ASCII bytes to an owned ASCII tail with spare capacity.
 	// Its backing address stays fixed. Only the byte and lengths change.
 	h(bytecode.RAppend, func() {
+		a.Ubfx(rD, rW, 8, 8)
+		a.Cbnz(rD, g.exit, false)
 		a.Load(rS, rCtx, ncRT)
 		a.Load(rC, rS, offRtMeter)
 		a.Cbnz(rC, g.exit, true)

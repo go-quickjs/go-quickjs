@@ -5552,6 +5552,9 @@ func goOpWord(site *ssa.CallSite) uint64 {
 	}
 	if site.Owned {
 		op |= abi.GoOpOwned
+		if site.Prefix {
+			op |= abi.GoOpPrefix
+		}
 	}
 	if site.Go == ssa.GoClosure || site.Go == ssa.GoClose || site.Go == ssa.GoCompare || site.Go == ssa.GoNewArray || site.Go == ssa.GoIndexOf || site.Go == ssa.GoArith ||
 		site.Go == ssa.GoBigString {

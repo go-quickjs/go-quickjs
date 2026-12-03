@@ -167,13 +167,16 @@ func (c *compiler) ownedAppend(e ast.Expr) bool {
 }
 
 // stringly reports whether e is a string by what the source shows: a string
-// literal, a template, or an addition with one of those on a side.
+// literal, a template, a conditional with two string arms, or an addition
+// with a string operand.
 func stringly(e ast.Expr) bool {
 	switch v := e.(type) {
 	case *ast.StringLit:
 		return true
 	case *ast.TemplateLit:
 		return true
+	case *ast.Conditional:
+		return stringly(v.Cons) && stringly(v.Alt)
 	case *ast.Binary:
 		return v.Op == "+" && (stringly(v.Left) || stringly(v.Right))
 	}
@@ -230,10 +233,17 @@ func (c *compiler) localAppend(e ast.Expr) ast.Expr {
 			return nil
 		}
 		left, ok := sum.Left.(*ast.Ident)
-		if !ok || left.Name != id.Name {
-			return nil
+		if ok && left.Name == id.Name {
+			operand = sum.Right
+		} else {
+			// The prefix is evaluated before the binding is read. The
+			// ownership checks below exclude access to the binding.
+			right, ok := sum.Right.(*ast.Ident)
+			if !ok || right.Name != id.Name || !stringly(sum.Left) {
+				return nil
+			}
+			operand = sum.Left
 		}
-		operand = sum.Right
 	default:
 		return nil
 	}
@@ -270,7 +280,12 @@ func (c *compiler) compileLocalAppend(n *ast.Assign, operand ast.Expr) {
 	l, _ := c.resolveLocal(id.Name)
 	read := id
 	if n.Op == "=" {
-		read = n.Value.(*ast.Binary).Left.(*ast.Ident)
+		sum := n.Value.(*ast.Binary)
+		if sum.Left == operand {
+			read = sum.Right.(*ast.Ident)
+		} else {
+			read = sum.Left.(*ast.Ident)
+		}
 	}
 	res := regcomp.Res{Kind: regcomp.ResLocal, Index: l.slot}
 	c.reg.NoteRead(read, res)

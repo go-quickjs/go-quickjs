@@ -43,6 +43,9 @@ type ROp uint8
 // (RAdd).
 const RAddAppend uint8 = 1
 
+// RAppendPrefix puts the prefix in R[B] before the owned binding in R[A].
+const RAppendPrefix uint8 = 1
+
 // WithPushEvalScope is with_push's B for the body's scope of its own for
 // what a direct eval in it declares (RWithPush).
 const WithPushEvalScope = 1
@@ -1379,6 +1382,9 @@ func (rc *RegCode) Format(pc int) string {
 	case RThrow, RArguments, RStrFreeze:
 		return fmt.Sprintf("%s %s", op, r(w.A()))
 	case RAppend:
+		if w.X() == RAppendPrefix {
+			return fmt.Sprintf("%s %s, prefix %s", op, r(w.A()), r(w.B()))
+		}
 		return fmt.Sprintf("%s %s, %s", op, r(w.A()), r(w.B()))
 	case RIterNext:
 		return fmt.Sprintf("%s %s, %s, done -> %d", op, r(w.A()), r(w.B()), pc+1+int(w.SC()))

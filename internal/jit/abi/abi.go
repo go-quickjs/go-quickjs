@@ -1997,7 +1997,9 @@ const (
 	GoOpIndexShift = 32
 	// GoOpOwned is the bit in an addition's word (ssa.GoAdd) that says its
 	// result may be grown in place (ssa.CallSite's Owned).
-	GoOpOwned        = 1 << GoOpIndexShift
+	GoOpOwned = 1 << GoOpIndexShift
+	// GoOpPrefix selects the right operand of an owned addition.
+	GoOpPrefix       = 2 << GoOpIndexShift
 	GoCallMethod     = 1
 	GoCallNew        = 2
 	GoCallStep       = 3
