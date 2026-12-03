@@ -4,6 +4,7 @@ package vm
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -256,6 +257,9 @@ func jitDifferentialIn(t *testing.T, src string, generated bool) JITStats {
 	if want == jitTimedOut && !generated {
 		t.Fatalf("the interpreter took past %v\n%s", interp, src)
 	}
+	if generated {
+		within = jitJITWindow(took, within)
+	}
 	if outOfMemory(want) || want == jitTimedOut {
 		return JITStats{}
 	}
@@ -298,6 +302,47 @@ const jitFuzzBudget = 6 * time.Second
 func jitFuzzWindows(tiers int) (interp, other time.Duration) {
 	interp = jitFuzzBudget / time.Duration(1+10*tiers)
 	return interp, 10 * interp
+}
+
+// jitSpinFloor and jitSpinFactor are a generated program's JIT run's window
+// where Go's fuzzer runs no worker that would kill it (jitJITWindow): a
+// floor, for the run's compiles, plus a factor of what the interpreter took
+// on the same machine, in the same process. A JIT run as slow as a loaded
+// runner makes it -- CI's macos-15 runner, three cores shared with test262
+// and the WebAssembly spec, ran seed 7 of FuzzJITDifferentialWarm some 300
+// times slower than the Ryzen 9 9950X3D2 does, its warm-24 run past the
+// 1.935 s of the fuzzer's window for 15 compiles that take 5 ms there --
+// passes; one that takes a hundred times the interpreter's time past the
+// floor is native code that loops where the interpreter does not, and
+// fails.
+const (
+	jitSpinFloor  = 3 * time.Second
+	jitSpinFactor = 100
+)
+
+// jitJITWindow is how long a JIT run of a generated program may take, the
+// interpreter having taken took: jitSpinFloor plus jitSpinFactor times
+// took, but, where the process is a fuzzer's, at most fuzzWindow, the
+// fuzzer's split of jitFuzzBudget (jitFuzzWindows), which its worker's
+// limit sets.
+func jitJITWindow(took, fuzzWindow time.Duration) time.Duration {
+	w := jitSpinFloor + jitSpinFactor*took
+	if jitFuzzing() {
+		w = min(w, fuzzWindow)
+	}
+	return w
+}
+
+// jitFuzzing reports whether the test process fuzzes (go test -fuzz), or
+// is one of the fuzzer's workers: a run of the fuzz targets' seeds alone,
+// as go test runs them, is neither.
+func jitFuzzing() bool {
+	for _, name := range []string{"test.fuzz", "test.fuzzworker"} {
+		if f := flag.Lookup(name); f != nil && f.Value.String() != "" && f.Value.String() != "false" {
+			return true
+		}
+	}
+	return false
 }
 
 // jitTimedOut is a run's result once it ran past its time (jitRunWithin).
@@ -364,6 +409,7 @@ func jitDifferentialWarm(t *testing.T, src string) JITStats {
 	if outOfMemory(want) || want == jitTimedOut {
 		return JITStats{}
 	}
+	within = jitJITWindow(took, within)
 	var total JITStats
 	for _, w := range warmed {
 		got, _, st := run(true, w.warm, w.c, within)
@@ -483,5 +529,22 @@ func TestJITDifferentialRandom(t *testing.T) {
 	}
 	if native < programs/3 || total.Guards == 0 || total.Interpreted == 0 {
 		t.Fatalf("generated programs no longer exercise the JIT: %d of %d native, %+v", native, programs, total)
+	}
+}
+
+// TestJITJITWindow checks the JIT runs' window outside a fuzzer: seed 7's
+// on the loaded runner (an interpreter's 8.4 ms) gets the floor and 0.84
+// s, and a run a hundred times the interpreter's past the floor is past
+// it.
+func TestJITJITWindow(t *testing.T) {
+	if jitFuzzing() {
+		t.Skip("in a fuzzer's process the fuzzer's window applies")
+	}
+	took := 8400 * time.Microsecond
+	if w := jitJITWindow(took, time.Second); w != jitSpinFloor+840*time.Millisecond {
+		t.Errorf("window %v for an interpreter's %v, want %v", w, took, jitSpinFloor+840*time.Millisecond)
+	}
+	if spin := jitSpinFloor + 101*took; spin <= jitJITWindow(took, time.Second) {
+		t.Errorf("a run of %v is within the window", spin)
 	}
 }
