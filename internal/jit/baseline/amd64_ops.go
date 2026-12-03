@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build (amd64 && !quickjs_blgen_arm64) || quickjs_blgen_amd64
 
 package baseline
 
@@ -80,18 +80,30 @@ func (c *Compiler) toInt32(r Reg, x XReg) {
 	a.Jcc(CondO, wide)
 	a.Bind(back)
 	routine := c.wide32Routine()
-	c.later(func() {
-		ret := a.NewLabel()
-		a.Bind(wide)
-		if x != 0 {
-			a.SSEOp(MovAPD, 0, x)
-		}
-		a.LeaLabel(R14, ret)
-		a.Jmp(routine)
-		a.Bind(ret)
-		a.MovRR(r, R9)
-		a.Jmp(back)
-	})
+	c.laterK(coldItem{f: ckWide32, l: labs(wide, back, routine), x: x, r: [2]uint16{uint16(r)}})
+}
+
+// layWide32 is toInt32's way past 2^63: the number in k.x by the routine
+// k.lab(2), its answer into register k.r[0], on at k.lab(1).
+func (c *Compiler) layWide32(k *coldItem) {
+	a := &c.a
+	ret := a.NewLabel()
+	a.Bind(k.lab(0))
+	if k.x != 0 {
+		a.SSEOp(MovAPD, 0, k.x)
+	}
+	a.LeaLabel(R14, ret)
+	c.jmpTo(k.lab(2))
+	a.Bind(ret)
+	a.MovRR(Reg(k.r[0]), R9)
+	a.Jmp(k.lab(1))
+}
+
+// layNaNWord is k.lab(0): R9 the canonical NaN's word, on at k.lab(1).
+func (c *Compiler) layNaNWord(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.a.Load(R9, RDI, c.l.CtxNaN)
+	c.a.Jmp(k.lab(1))
 }
 
 // wide32Routine is the compile's ToInt32 of the number in X0 whose
@@ -103,6 +115,9 @@ func (c *Compiler) toInt32(r Reg, x XReg) {
 // and keeps RAX and RCX.
 func (c *Compiler) wide32Routine() Label {
 	if c.wide32 >= 0 {
+		return c.wide32
+	}
+	if c.sharedRoutine(&c.wide32, rWide32) {
 		return c.wide32
 	}
 	a := &c.a
@@ -196,7 +211,7 @@ func (c *Compiler) numberAdd(r Reg, x XReg, miss Label) {
 	a.SSEOp(AddSD, 0, x)
 	done := a.NewLabel()
 	a.SSEOp(UcomiSD, 0, 0)
-	a.Jcc(CondNP, done)
+	c.jccNear(CondNP, done)
 	a.LoadSD(0, RDI, c.l.CtxNaN)
 	a.Bind(done)
 	a.StoreSD(r, 0, 0)
@@ -503,33 +518,40 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 		return
 	}
 	a := &c.a
-	l := c.l
 	learn, back := a.NewLabel(), a.NewLabel()
 	a.MovAddr(RCX, uint64(c.t.LatticeAddr)+uint64(pc))
 	a.TestMem8(RCX, 0, bits)
 	a.Jcc(CondE, learn)
 	a.Bind(back)
-	var learns [2]Label
+	k := coldItem{f: ckLearn, l: labs(learn, back, -1, -1), n: uint64(len(xs))}
 	for i, x := range xs {
-		learns[i] = c.learnRoutine(x)
+		k.l[2+i] = int32(c.learnRoutine(x))
 	}
-	n := len(xs)
-	c.later(func() {
-		a.Bind(learn)
-		for i := range n {
-			next := a.NewLabel()
-			a.LeaLabel(R14, next)
-			a.Jmp(learns[i])
-			a.Bind(next)
-		}
-		if imm {
-			// The immediate's kind, an int32's, where the byte lacks it.
-			a.LoadU8(R8, RCX, 0)
-			a.OpImm(Or, R8, int32(l.LatticeInt32), false)
-			a.Store8(RCX, 0, R8)
-		}
-		a.Jmp(back)
-	})
+	if imm {
+		k.r[0] = 1
+	}
+	c.laterK(k)
+}
+
+// layLearn is latticeGuard's learning: the routines k.lab(2:2+k.n) of the
+// numbers' kinds, and the immediate's, an int32's, where k.r[0]; on at
+// k.lab(1).
+func (c *Compiler) layLearn(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	for i := range int(k.n) {
+		next := a.NewLabel()
+		a.LeaLabel(R14, next)
+		c.jmpTo(k.lab(2 + i))
+		a.Bind(next)
+	}
+	if k.r[0] != 0 {
+		// The immediate's kind, an int32's, where the byte lacks it.
+		a.LoadU8(R8, RCX, 0)
+		a.OpImm(Or, R8, int32(c.l.LatticeInt32), false)
+		a.Store8(RCX, 0, R8)
+	}
+	a.Jmp(k.lab(1))
 }
 
 // learnRoutine is the compile's shared learning of the number in x, for
@@ -539,6 +561,9 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 func (c *Compiler) learnRoutine(x XReg) Label {
 	i := int(x - cacheRegs[0])
 	if c.learns[i] >= 0 {
+		return c.learns[i]
+	}
+	if c.sharedRoutine(&c.learns[i], rLearn+i) {
 		return c.learns[i]
 	}
 	a := &c.a
@@ -603,11 +628,16 @@ func (c *Compiler) arith(pc int, w bytecode.RInstr, op fop, operand int) bool {
 		a.MovImm(RAX, 1)
 		a.Cvtsi2sd(1, RAX, true)
 	}
-	a.SSEOp(MovAPD, 0, xb)
-	a.SSEOp(op.sse(), 0, xc)
 	// A sum with an immediate keeps a canonical NaN; a product with one,
 	// or an operation of two registers, may make the processor's.
 	xa := c.defCanon(w.A(), operand != 0 && op != fMul && c.canon(w.B()))
+	// Through X0, which the next template's conversion of an immediate
+	// into it (cvtsi2sd, which keeps the rest of the register) then
+	// depends on rather than on X0's value from the loop's turn before:
+	// a sum written straight to its register made loop_sum's chain of
+	// dependences a turn long, a third slower.
+	a.SSEOp(MovAPD, 0, xb)
+	a.SSEOp(op.sse(), 0, xc)
 	a.SSEOp(MovAPD, xa, 0)
 	c.stats.Owned++
 	return true
@@ -694,20 +724,20 @@ func (c *Compiler) nullJump(pc int, w bytecode.RInstr, when bool) bool {
 	if !held {
 		a.Load(R9, R12, slotOff(A))
 		a.CmpMem(R9, RDI, l.CtxNull, true)
-		a.Jcc(CondE, yes)
+		c.jccNear(CondE, yes)
 		if !strict {
 			a.CmpMem(R9, RDI, l.CtxUndef, true)
-			a.Jcc(CondE, yes)
+			c.jccNear(CondE, yes)
 			a.CmpMem(R9, RDI, l.CtxObjBits, true)
-			a.Jcc(CondNE, no)
+			c.jccNear(CondNE, no)
 			a.Load(R8, R12, slotOff(A)+8)
 			a.LoadU16(RCX, R8, l.ObjFlags)
 			a.OpImm(And, RCX, int32(l.FlagHTMLDDA), false)
 			a.Jcc(CondNE, miss)
 		}
-		a.Jmp(no)
+		c.jmpNear(no)
 	} else {
-		a.Jmp(no)
+		c.jmpNear(no)
 	}
 	if when {
 		a.Bind(yes)
@@ -962,7 +992,7 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond bcond, 
 	// the branch is not taken.
 	skip := a.NewLabel()
 	if cond != bcAlways {
-		a.Jcc(cond.invert().cc(), skip)
+		c.jccNear(cond.invert().cc(), skip)
 	}
 	spent, edgesEnd := a.NewLabel(), a.NewLabel()
 	if DebugX&1 == 0 {
@@ -974,21 +1004,27 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond bcond, 
 	a.Jcc(CondLE, spent)
 	a.Jmp(c.backTo(target))
 	a.Bind(skip)
-	c.later(func() {
-		// The template's work for back edges spent: the interrupt
-		// budget ended, as the feedback dispatcher's jumps end it, and
-		// the jump the handler's, which leaves the check to Go.
-		a.Bind(edgesEnd)
-		c.markUsed()
-		a.MovImm(R11, 1)
-		c.toHandler(spentPC, c.t.Code[spentPC])
-		// The budget spent: the jump the handler's, the budget as it
-		// found it.
-		a.Bind(spent)
-		c.markUsed()
-		a.OpImm(Add, R11, 1, true)
-		c.toHandler(spentPC, c.t.Code[spentPC])
-	})
+	c.laterK(coldItem{f: ckSpent, l: labs(edgesEnd, spent), pc: int32(spentPC)})
+}
+
+// laySpent is a backward jump's ways where its budget is spent, the
+// instruction at k.pc run by its handler.
+func (c *Compiler) laySpent(k *coldItem) {
+	a := &c.a
+	spentPC := int(k.pc)
+	// The template's work for back edges spent: the interrupt budget
+	// ended, as the feedback dispatcher's jumps end it, and the jump the
+	// handler's, which leaves the check to Go.
+	a.Bind(k.lab(0))
+	c.markUsed()
+	a.MovImm(R11, 1)
+	c.toHandler(spentPC, c.t.Code[spentPC])
+	// The budget spent: the jump the handler's, the budget as it found
+	// it.
+	a.Bind(k.lab(1))
+	c.markUsed()
+	a.OpImm(Add, R11, 1, true)
+	c.toHandler(spentPC, c.t.Code[spentPC])
 }
 
 // truth is jmp_true or jmp_false of a number, or of a boolean, the jump
@@ -1001,14 +1037,14 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 	slow := a.NewLabel()
 	a.Load(R9, R12, slotOff(w.A()))
 	a.Op(Cmp, R9, R10, true)
-	a.Jcc(CondB, isNum)
+	c.jccNear(CondB, isNum)
 	a.MovImm(R8, c.l.TrueWord)
 	a.Op(Cmp, R9, R8, true)
-	a.Jcc(CondE, yes)
+	c.jccNear(CondE, yes)
 	for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
 		a.MovImm(R8, falsy)
 		a.Op(Cmp, R9, R8, true)
-		a.Jcc(CondE, no)
+		c.jccNear(CondE, no)
 	}
 	a.Jmp(slow)
 	a.Bind(isNum)
@@ -1016,8 +1052,8 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 	a.MovQToX(0, R9)
 	a.SSEOp(XorPD, 1, 1)
 	a.SSEOp(UcomiSD, 0, 1)
-	a.Jcc(CondP, no)
-	a.Jcc(CondE, no)
+	c.jccNear(CondP, no)
+	c.jccNear(CondE, no)
 	a.Bind(yes)
 	target := pc + 1 + int(int32(w.BC()))
 	next := a.NewLabel()
@@ -1025,17 +1061,20 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 		c.jump(pc, w, target, bcAlways)
 		a.Bind(no)
 	} else {
-		a.Jmp(next)
+		c.jmpNear(next)
 		a.Bind(no)
 		c.jump(pc, w, target, bcAlways)
 	}
 	a.Bind(next)
-	c.later(func() {
-		a.Bind(slow)
-		c.toHandler(pc, w)
-	})
+	c.laterK(coldItem{f: ckToHandler, l: labs(slow), pc: int32(pc), w: w})
 	c.stats.Owned++
 	return true
+}
+
+// layToHandler is k.lab(0): the instruction k.w at k.pc run by its handler.
+func (c *Compiler) layToHandler(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.toHandler(int(k.pc), k.w)
 }
 
 // move is R[A] = R[B]: a number held in a register stays held, for A
@@ -1081,7 +1120,7 @@ func (c *Compiler) storeNumPtr(A uint16) {
 	a.Jcc(CondNE, marking)
 	a.Store(R12, off, R8)
 	a.Bind(done)
-	c.stub(stub{kind: stubImm, at: marking, back: done, to: c.slotStoreRoutine(), imm: uint64(off)})
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(off)})
 }
 
 // slotStoreRoutine is the compile's store of R8 at [R12+RAX], a frame
@@ -1089,6 +1128,9 @@ func (c *Compiler) storeNumPtr(A uint16) {
 // routine where it differs from the frame's; on at R14.
 func (c *Compiler) slotStoreRoutine() Label {
 	if c.slotStore >= 0 {
+		return c.slotStore
+	}
+	if c.sharedRoutine(&c.slotStore, rSlotStore) {
 		return c.slotStore
 	}
 	a := &c.a
@@ -1101,7 +1143,7 @@ func (c *Compiler) slotStoreRoutine() Label {
 		a.Jcc(CondE, same)
 		a.LeaIdx(RAX, R12, RAX, 1, 0)
 		a.MovRR(RCX, R8)
-		a.Jmp(barrier)
+		c.jmpTo(barrier)
 		a.Bind(same)
 		a.JmpReg(R14)
 	})
@@ -1238,11 +1280,7 @@ func (c *Compiler) valueOf(r uint16) {
 		a.MovQFromX(R9, x)
 		a.Bind(done)
 		a.Op(Xor, R8, R8, false)
-		c.later(func() {
-			a.Bind(nan)
-			a.Load(R9, RDI, c.l.CtxNaN)
-			a.Jmp(done)
-		})
+		c.laterK(coldItem{f: ckNaNWord, l: labs(nan, done)})
 		return
 	}
 	a.Load(R9, R12, slotOff(r))
@@ -1259,7 +1297,7 @@ func (c *Compiler) storeAt() {
 	a.Jcc(CondNE, marking)
 	a.Store(RAX, 8, R8)
 	a.Bind(done)
-	c.stub(stub{kind: stubStoreAt, at: marking, back: done, to: c.barrierRoutine()})
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
 }
 
 // upvalAddr puts in RSI the address of the Value of the frame closure's
@@ -1268,9 +1306,15 @@ func (c *Compiler) upvalAddr(idx uint32, miss Label) {
 	a := &c.a
 	l := c.l
 	a.Load(RSI, RDI, l.CtxCl)
-	a.MovImm(RCX, uint64(idx))
-	a.CmpMem(RCX, RSI, l.ClUpvals+8, true)
-	a.Jcc(CondAE, miss)
+	if idx < 128 {
+		// The upvalues' count past idx.
+		a.CmpMemImm8(RSI, l.ClUpvals+8, int8(idx))
+		a.Jcc(CondLE, miss)
+	} else {
+		a.MovImm(RCX, uint64(idx))
+		a.CmpMem(RCX, RSI, l.ClUpvals+8, true)
+		a.Jcc(CondAE, miss)
+	}
 	a.Load(RSI, RSI, l.ClUpvals)
 	a.Load(RSI, RSI, int32(idx)*8)
 	a.Load(RSI, RSI, 0)
@@ -1342,6 +1386,24 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		hx, held = c.cache.e[i].x, true
 	}
 	after := a.NewLabel()
+	if key != l.AtomLength && !mega {
+		c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
+	} else {
+		c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
+	}
+	c.valueOf(w.B())
+	c.storeAt()
+	a.Bind(after)
+	c.stats.Owned++
+	return true
+}
+
+// setPropOther is a write's other case where the site writes an array's
+// length or has met many shapes (setProp); the shared cache's miss is
+// goMiss where it is not -1 (prop.go).
+func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
+	a := &c.a
+	l := c.l
 	c.later(func() {
 		a.Bind(other)
 		if key == l.AtomLength {
@@ -1351,16 +1413,23 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 			a.Bind(notArray)
 		}
 		a.LeaLabel(R14, store)
-		if !mega {
+		filling := a.NewLabel()
+		if mega {
+			// A site that has not given up its entries yet (MaxFills):
+			// its misses the handler's, which fills them (layMegaRead).
+			a.LoadU8(R8, RCX, l.CacheFills)
+			a.OpImm(Cmp, R8, int32(l.MaxFills), false)
+			a.Jcc(CondB, filling)
+		} else {
 			a.LeaLabel(RAX, miss)
-			a.Jmp(routine)
+			c.jmpTo(routine)
 			return
 		}
-		// A site that has met many shapes: the object's own property
+		// A site that has given up its entries: the object's own property
 		// written in place where the entries find nothing.
 		megaW := a.NewLabel()
 		a.LeaLabel(RAX, megaW)
-		a.Jmp(routine)
+		c.jmpTo(routine)
 		a.Bind(megaW)
 		a.MovImm(RDX, uint64(key))
 		a.LeaLabel(R14, store)
@@ -1369,13 +1438,11 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		} else {
 			a.LeaLabel(RAX, miss)
 		}
-		a.Jmp(c.megaWriteRoutine())
+		c.jmpTo(c.megaWriteRoutine())
+		a.Bind(filling)
+		a.LeaLabel(RAX, miss)
+		c.jmpTo(routine)
 	})
-	c.valueOf(w.B())
-	c.storeAt()
-	a.Bind(after)
-	c.stats.Owned++
-	return true
 }
 
 // setRoutine is the compile's way of a store whose object, at RSI, is
@@ -1388,6 +1455,10 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 // RAX for the value's store; anything else on at RAX, a miss.
 func (c *Compiler) setRoutine() Label {
 	if c.set >= 0 {
+		return c.set
+	}
+	if c.sharedRoutine(&c.set, rSet) {
+		c.setAdd = c.routine(rSetAdd)
 		return c.set
 	}
 	a := &c.a
@@ -1483,7 +1554,7 @@ func (c *Compiler) setRoutine() Label {
 		cont := a.NewLabel()
 		a.Store(RDI, l.CtxScratch+48, R14)
 		a.LeaLabel(R14, cont)
-		a.Jmp(barrier)
+		c.jmpTo(barrier)
 		a.Bind(cont)
 		a.Load(RAX, RDI, l.CtxScratch+56)
 		a.Load(R14, RDI, l.CtxScratch+48)
@@ -1556,19 +1627,26 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	a := &c.a
 	A := w.A()
 	c.cache.drop(A)
-	a.MovImm(R9, word)
+	// The context's word where it has it: seven bytes, not a 64-bit
+	// immediate's ten.
+	switch l := c.l; {
+	case word == l.TrueWord && l.CtxTrue != 0:
+		a.Load(R9, RDI, l.CtxTrue)
+	case word == l.FalseWord && l.CtxFalse != 0:
+		a.Load(R9, RDI, l.CtxFalse)
+	case word == l.UndefWord && l.CtxUndef != 0:
+		a.Load(R9, RDI, l.CtxUndef)
+	case word == l.NullWord && l.CtxNull != 0:
+		a.Load(R9, RDI, l.CtxNull)
+	default:
+		a.MovImm(R9, word)
+	}
 	a.Store(R12, slotOff(A), R9)
 	clr, back := a.NewLabel(), a.NewLabel()
 	a.CmpMemImm8(R12, slotOff(A)+8, 0)
 	a.Jcc(CondNE, clr)
 	a.Bind(back)
-	clear := c.clearRoutine()
-	c.later(func() {
-		a.Bind(clr)
-		a.Lea(RAX, R12, slotOff(A)+8)
-		a.LeaLabel(R14, back)
-		a.Jmp(clear)
-	})
+	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
 }
 
 // equality is ==, !=, === or !== that branches, of two numbers -- equal
@@ -1603,7 +1681,7 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 			if loose {
 				a.Jcc(CondAE, miss)
 			} else {
-				a.Jcc(CondAE, no)
+				c.jccNear(CondAE, no)
 			}
 			a.MovQToX(0, R9)
 		}
@@ -1615,9 +1693,9 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 			xb = c.cache.e[ib].x
 		}
 		a.SSEOp(UcomiSD, xa, xb)
-		a.Jcc(CondP, no)
-		a.Jcc(CondNE, no)
-		a.Jmp(yes)
+		c.jccNear(CondP, no)
+		c.jccNear(CondNE, no)
+		c.jmpNear(yes)
 	} else {
 		words, objs := a.NewLabel(), a.NewLabel()
 		c.valueOf(A)
@@ -1625,15 +1703,15 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		a.MovRR(RSI, R8)
 		c.valueOf(B)
 		a.Op(Cmp, RDX, R10, true)
-		a.Jcc(CondAE, words)
+		c.jccNear(CondAE, words)
 		a.Op(Cmp, R9, R10, true)
 		a.Jcc(CondAE, miss)
 		a.MovQToX(0, RDX)
 		a.MovQToX(1, R9)
 		a.SSEOp(UcomiSD, 0, 1)
-		a.Jcc(CondP, no)
-		a.Jcc(CondNE, no)
-		a.Jmp(yes)
+		c.jccNear(CondP, no)
+		c.jccNear(CondNE, no)
+		c.jmpNear(yes)
 		a.Bind(words)
 		// The same Value: equal. Two objects: equal where one. Strictly,
 		// two words that differ are two Values of different types or of
@@ -1642,12 +1720,12 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		if loose {
 			a.Jcc(CondNE, miss)
 		} else {
-			a.Jcc(CondNE, no)
+			c.jccNear(CondNE, no)
 		}
 		a.Op(Cmp, RSI, R8, true)
-		a.Jcc(CondE, yes)
+		c.jccNear(CondE, yes)
 		a.CmpMem(RDX, RDI, c.l.CtxObjBits, true)
-		a.Jcc(CondE, objs)
+		c.jccNear(CondE, objs)
 		if c.l.StrS == 0 && c.l.StrLeft == 0 {
 			a.Jmp(miss)
 		} else {
@@ -1662,10 +1740,10 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 			a.LeaLabel(R14, yes)
 			a.LeaLabel(RAX, no)
 			a.LeaLabel(RCX, miss)
-			a.Jmp(c.strEqRoutine())
+			c.jmpTo(c.strEqRoutine())
 		}
 		a.Bind(objs)
-		a.Jmp(no)
+		c.jmpNear(no)
 	}
 	target := pc + 1 + int(w.SC())
 	next := a.NewLabel()
@@ -1691,6 +1769,9 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 // RCX, a miss. It uses RCX, RDX, R9 and the context's scratch.
 func (c *Compiler) strEqRoutine() Label {
 	if c.strEq >= 0 {
+		return c.strEq
+	}
+	if c.sharedRoutine(&c.strEq, rStrEq) {
 		return c.strEq
 	}
 	a := &c.a
@@ -1850,7 +1931,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.MovAddr(R9, lat)
 		a.LeaLabel(R14, merge)
 		a.LeaLabel(RAX, miss)
-		a.Jmp(routine)
+		c.jmpTo(routine)
 	})
 	a.LoadU16(RDX, RSI, l.ObjFlags)
 	a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagExt), false)
@@ -1956,29 +2037,17 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	a.CmpMem(RDX, RCX, 0, true)
 	hole := a.NewLabel()
 	a.Jcc(CondE, hole)
-	fillR := c.fillRoutine()
-	c.later(func() {
-		// A hole: filled where nothing on the array or its chain can
-		// see the store, the compile's.
-		a.Bind(hole)
-		a.LeaLabel(R14, store)
-		a.LeaLabel(RAX, miss)
-		a.Jmp(fillR)
-	})
+	// A hole: filled where nothing on the array or its chain can see the
+	// store, the compile's.
+	c.laterK(coldItem{f: ckRoutine2, l: labs(hole, store, miss, c.fillRoutine())})
 	a.Bind(store)
 	c.valueOf(w.C())
 	a.MovRR(RAX, RCX)
 	c.storeAt()
 	a.Bind(done)
-	appendR := c.appendRoutine()
-	c.later(func() {
-		// Past the elements: an append at the length, the compile's;
-		// else, as the handlers go on, a typed array's store.
-		a.Bind(past)
-		a.LeaLabel(R14, store)
-		a.LeaLabel(RAX, other)
-		a.Jmp(appendR)
-	})
+	// Past the elements: an append at the length, the compile's; else,
+	// as the handlers go on, a typed array's store.
+	c.laterK(coldItem{f: ckRoutine2, l: labs(past, store, other, c.appendRoutine())})
 	// A typed array's element: the compile's typed store of a number,
 	// which records the kind in the site's write lattice as the feedback
 	// dispatcher records it.
@@ -2019,7 +2088,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.MovAddr(R9, uint64(c.t.LatticeAddr)+uint64(pc))
 		a.LeaLabel(R14, done)
 		a.LeaLabel(RAX, miss)
-		a.Jmp(routine)
+		c.jmpTo(routine)
 	})
 	c.stats.Owned++
 	return true
@@ -2034,6 +2103,10 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 // address; anything else on at RAX, a miss. It uses RDX, R8, R9 and X1.
 func (c *Compiler) appendRoutine() Label {
 	if c.appendR >= 0 {
+		return c.appendR
+	}
+	if c.sharedRoutine(&c.appendR, rAppend) {
+		c.fillR = c.routine(rFill)
 		return c.appendR
 	}
 	a := &c.a
@@ -2206,7 +2279,7 @@ func (c *Compiler) arrayLength(B uint16, hx XReg, held bool, other, miss, done L
 	a.Jcc(CondE, cleared)
 	a.Lea(RAX, RAX, 8)
 	a.LeaLabel(R14, back)
-	a.Jmp(c.clearRoutine())
+	c.jmpTo(c.clearRoutine())
 	a.Bind(back)
 	a.Load(RSI, RDI, l.CtxScratch+48)
 	a.Load(R9, RSI, l.ObjSize+8)
@@ -2228,6 +2301,9 @@ func (c *Compiler) arrayLength(B uint16, hx XReg, held bool, other, miss, done L
 // miss. It uses RDX, R8 and R9.
 func (c *Compiler) typedStoreRoutine() Label {
 	if c.typedStore >= 0 {
+		return c.typedStore
+	}
+	if c.sharedRoutine(&c.typedStore, rTypedStore) {
 		return c.typedStore
 	}
 	a := &c.a
@@ -2331,6 +2407,9 @@ func (c *Compiler) typedStoreRoutine() Label {
 // RDX, R8 and X0.
 func (c *Compiler) typedRoutine() Label {
 	if c.typed >= 0 {
+		return c.typed
+	}
+	if c.sharedRoutine(&c.typed, rTyped) {
 		return c.typed
 	}
 	a := &c.a
@@ -2538,37 +2617,60 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 		key, mega = c.t.SiteKey(C)
 	}
 	if !mega {
-		c.later(func() {
-			// Another case -- a prototype's property, a polymorphic
-			// site's -- the compile's shared lookup, on at the holder or
-			// the miss.
-			a.Bind(proto)
-			a.LeaLabel(R14, holder)
-			a.LeaLabel(RAX, miss)
-			a.Jmp(routine)
-		})
+		c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, routine)})
 		return
 	}
 	megaR := c.megaRoutine()
-	c.later(func() {
-		// A site that has given up its own entries: the shared lookup,
-		// then the realm's shared cache of the object's shape and the
-		// site's key, on at the value's address or the miss.
-		other := a.NewLabel()
-		a.Bind(proto)
-		a.LeaLabel(R14, holder)
-		a.LeaLabel(RAX, other)
-		a.Jmp(routine)
-		a.Bind(other)
-		a.MovImm(RDX, uint64(key))
-		a.LeaLabel(R14, slot)
-		if goMiss >= 0 {
-			a.LeaLabel(RAX, goMiss)
-		} else {
-			a.LeaLabel(RAX, miss)
-		}
-		a.Jmp(megaR)
-	})
+	shared := miss
+	if goMiss >= 0 {
+		// The shared cache's miss is Go's (prop.go).
+		shared = goMiss
+	}
+	c.laterK(coldItem{f: ckMegaRead, l: labs(proto, holder, shared, slot), n: uint64(key) | uint64(uint32(miss))<<32})
+	_ = megaR
+}
+
+// layRoutine2 is k.lab(0): the routine k.lab(3), on at k.lab(1) (R14) or k.lab(2)
+// (RAX), as the routines that go on at either take them -- a read's
+// other case, a prototype's property or a polymorphic site's, the shared
+// lookup, on at the holder or the miss; a write's, an addition's; a
+// hole's fill or an append, on at the store or the miss.
+func (c *Compiler) layRoutine2(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	a.LeaLabel(R14, k.lab(1))
+	a.LeaLabel(RAX, k.lab(2))
+	c.jmpTo(k.lab(3))
+}
+
+// layMegaRead is the other case of a site whose entries had been filled
+// again at the compile (SiteKey's mega): the shared lookup, then, once the
+// site has given them up (MaxFills), the realm's shared cache of the
+// object's shape and the site's key, the low half of k.n, on at the
+// value's address or the miss. A site that has not given them up yet
+// misses into its handler, k.n's high half, which fills its entries as
+// the interpreter's misses fill them, so that the optimizing tier learns
+// every shape the site meets, and the site gives up where the
+// interpreter's does.
+func (c *Compiler) layMegaRead(k *coldItem) {
+	a := &c.a
+	l := c.l
+	other, filling := a.NewLabel(), a.NewLabel()
+	a.Bind(k.lab(0))
+	a.LeaLabel(R14, k.lab(1))
+	a.LoadU8(R8, RCX, l.CacheFills)
+	a.OpImm(Cmp, R8, int32(l.MaxFills), false)
+	a.Jcc(CondB, filling)
+	a.LeaLabel(RAX, other)
+	c.jmpTo(c.protoRoutine())
+	a.Bind(filling)
+	a.LeaLabel(RAX, Label(int32(k.n>>32)))
+	c.jmpTo(c.protoRoutine())
+	a.Bind(other)
+	a.MovImm(RDX, uint64(uint32(k.n)))
+	a.LeaLabel(R14, k.lab(3))
+	a.LeaLabel(RAX, k.lab(2))
+	c.jmpTo(c.megaRoutine())
 }
 
 // megaRoutine is the compile's read of the realm's shared cache, of the
@@ -2580,6 +2682,9 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 // at RAX, a miss. It uses RCX, RDX, R8 and R9.
 func (c *Compiler) megaRoutine() Label {
 	if c.mega >= 0 {
+		return c.mega
+	}
+	if c.sharedRoutine(&c.mega, rMega) {
 		return c.mega
 	}
 	a := &c.a
@@ -2783,6 +2888,9 @@ func (c *Compiler) megaWriteRoutine() Label {
 	if c.megaW >= 0 {
 		return c.megaW
 	}
+	if c.sharedRoutine(&c.megaW, rMegaW) {
+		return c.megaW
+	}
 	a := &c.a
 	l := c.l
 	c.megaW = a.NewLabel()
@@ -2840,6 +2948,10 @@ func (c *Compiler) megaWriteRoutine() Label {
 		a.Bind(own)
 		a.Bind(ownW)
 		a.Load(R8, RSI, l.ObjShape)
+		// An object with no layout -- no property and no prototype, as
+		// Object.create(null) makes one -- is the handler's.
+		a.Op(Test, R8, R8, true)
+		a.Jcc(CondE, fail)
 		// A layout RegExp's fast paths trust (pristine) is Go's to write.
 		a.TestMem8(R8, l.ShapePristine, 0xFF)
 		a.Jcc(CondNE, fail)
@@ -3065,6 +3177,9 @@ func (c *Compiler) protoRoutine() Label {
 	if c.proto >= 0 {
 		return c.proto
 	}
+	if c.sharedRoutine(&c.proto, rProto) {
+		return c.proto
+	}
 	a := &c.a
 	l := c.l
 	c.proto = a.NewLabel()
@@ -3188,18 +3303,7 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 	a.Jcc(CondNE, marking)
 	a.Store(R12, recvOff, RSI)
 	a.Bind(recv)
-	barrier := c.barrierRoutine()
-	c.later(func() {
-		back := a.NewLabel()
-		a.Bind(marking)
-		a.Lea(RAX, R12, recvOff)
-		a.MovRR(RCX, RSI)
-		a.LeaLabel(R14, back)
-		a.Jmp(barrier)
-		a.Bind(back)
-		a.Load(RSI, R12, slotOff(B)+8)
-		a.Jmp(recv)
-	})
+	c.laterK(coldItem{f: ckRecvStore, l: labs(marking, recv, c.barrierRoutine()), r: [2]uint16{A + 1, B}})
 	c.icEntry(C)
 	c.readSlot(miss, -1, C)
 	a.Load(R9, R8, 0)
@@ -3216,21 +3320,42 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 // (primRoutine), given the key, the registers' offsets and where to go
 // on, at done, or miss; a BigInt's, Go's, at big.
 func (c *Compiler) primMethod(prim, done, miss, big Label, A, B uint16, key uint32) {
+	c.laterK(coldItem{f: ckPrimMethod, l: labs(prim, done, miss, big), r: [2]uint16{A, B}, n: uint64(key)})
+	c.primRoutine()
+}
+
+// layPrimMethod is primMethod's way (k.l: prim, done, miss, big; k.r: A,
+// B; k.n the key).
+func (c *Compiler) layPrimMethod(k *coldItem) {
 	a := &c.a
-	routine := c.primRoutine()
-	c.later(func() {
-		a.Bind(prim)
-		// A BigInt's method, which the handler leaves to Go: Go's at once.
-		a.MovImm(RCX, c.l.ShortBigBase-1)
-		a.Op(Cmp, R9, RCX, true)
-		a.Jcc(CondAE, big)
-		a.LeaLabel(RCX, miss)
-		a.Store(RDI, c.l.CtxScratch+96, RCX)
-		a.MovImm(RDX, uint64(key))
-		a.MovImm(RAX, uint64(uint32(slotOff(A)))|uint64(uint32(slotOff(B)))<<32)
-		a.LeaLabel(R14, done)
-		a.Jmp(routine)
-	})
+	a.Bind(k.lab(0))
+	// A BigInt's method, which the handler leaves to Go: Go's at once.
+	a.MovImm(RCX, c.l.ShortBigBase-1)
+	a.Op(Cmp, R9, RCX, true)
+	a.Jcc(CondAE, k.lab(3))
+	a.LeaLabel(RCX, k.lab(2))
+	a.Store(RDI, c.l.CtxScratch+96, RCX)
+	a.MovImm(RDX, k.n)
+	a.MovImm(RAX, uint64(uint32(slotOff(k.r[0])))|uint64(uint32(slotOff(k.r[1])))<<32)
+	a.LeaLabel(R14, k.lab(1))
+	c.jmpTo(c.primRoutine())
+}
+
+// layRecvStore is get_method's store of the receiver, RSI, to register
+// k.r[0]'s pointer word while the collector marks, by the barrier's
+// routine k.lab(2), the receiver read again from register k.r[1] after it,
+// on at k.lab(1).
+func (c *Compiler) layRecvStore(k *coldItem) {
+	a := &c.a
+	back := a.NewLabel()
+	a.Bind(k.lab(0))
+	a.Lea(RAX, R12, slotOff(k.r[0])+8)
+	a.MovRR(RCX, RSI)
+	a.LeaLabel(R14, back)
+	c.jmpTo(k.lab(2))
+	a.Bind(back)
+	a.Load(RSI, R12, slotOff(k.r[1])+8)
+	a.Jmp(k.lab(1))
 }
 
 // primRoutine is the compile's read of a string's or a number's method,
@@ -3242,6 +3367,9 @@ func (c *Compiler) primMethod(prim, done, miss, big Label, A, B uint16, key uint
 // otherwise, at the context's scratch word's address.
 func (c *Compiler) primRoutine() Label {
 	if c.prim >= 0 {
+		return c.prim
+	}
+	if c.sharedRoutine(&c.prim, rPrim) {
 		return c.prim
 	}
 	a := &c.a

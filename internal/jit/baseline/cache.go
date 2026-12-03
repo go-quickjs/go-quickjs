@@ -27,9 +27,14 @@ type centry struct {
 type cache struct {
 	e [len(cacheRegs)]centry
 	n int
+	// ver counts the changes of which slots the registers hold, and dver
+	// those of their dirty and canonical marks too: an entry's loader
+	// (cacheLoader) and a miss's descriptor (cacheDesc) are the last
+	// asked for while they are unchanged.
+	ver, dver uint32
 }
 
-func (k *cache) reset() { k.n = 0 }
+func (k *cache) reset() { k.n = 0; k.ver++; k.dver++ }
 
 // find is the index of slot's entry, or -1.
 func (k *cache) find(slot uint16) int {
@@ -63,6 +68,8 @@ func (k *cache) drop(slot uint16) {
 	if i := k.find(slot); i >= 0 {
 		k.e[i] = k.e[k.n-1]
 		k.n--
+		k.ver++
+		k.dver++
 	}
 }
 
@@ -92,6 +99,7 @@ func (c *Compiler) flush() {
 	for i := range c.cache.n {
 		c.cache.e[i].dirty = false
 	}
+	c.cache.dver++
 }
 
 // num is the register holding register r's number: held, or loaded and
@@ -108,6 +116,8 @@ func (c *Compiler) num(r uint16, miss Label) XReg {
 	c.maxX = max(c.maxX, x)
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, refZero: true, canon: true}
 	c.cache.n++
+	c.cache.ver++
+	c.cache.dver++
 	return x
 }
 
@@ -119,6 +129,7 @@ func (c *Compiler) def(r uint16) XReg { return c.defCanon(r, false) }
 func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 	if i := c.cache.find(r); i >= 0 {
 		c.cache.e[i].dirty, c.cache.e[i].canon = true, canon
+		c.cache.dver++
 		return c.cache.e[i].x
 	}
 	x, ok := c.cache.free()
@@ -128,6 +139,8 @@ func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 	c.maxX = max(c.maxX, x)
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, dirty: true, canon: canon}
 	c.cache.n++
+	c.cache.ver++
+	c.cache.dver++
 	return x
 }
 
@@ -153,8 +166,39 @@ func (c *Compiler) room(k int) {
 // kept in the context meanwhile. It is laid last (layBarrier), once the
 // compile knows which those are.
 func (c *Compiler) barrierRoutine() Label {
-	if c.barrier < 0 {
+	if c.barrier < 0 && !c.sharedRoutine(&c.barrier, rBarrier) {
 		c.barrier = c.a.NewLabel()
 	}
 	return c.barrier
+}
+
+// cacheLoader is the loader of the cache's entries (loaderOf): the last
+// found while the cache holds the same slots, as at a block's entries one
+// after another.
+func (c *Compiler) cacheLoader() Label {
+	if m := &c.memoLoad; m.ok && m.ver == c.cache.ver {
+		return m.l
+	}
+	l := c.loaderOf(c.cache.e[:c.cache.n])
+	c.memoLoad.ver, c.memoLoad.l, c.memoLoad.ok = c.cache.ver, l, true
+	return l
+}
+
+// cacheDesc is the write-back descriptor of the cache's entries (descOf):
+// the last found while the cache and its marks are the same, as at the
+// misses of a block's instructions one after another.
+func (c *Compiler) cacheDesc() Label {
+	if m := &c.memoDesc; m.ok && m.ver == c.cache.dver {
+		return m.l
+	}
+	l := c.descOf(c.cache.e[:c.cache.n])
+	c.memoDesc.ver, c.memoDesc.l, c.memoDesc.ok = c.cache.dver, l, true
+	return l
+}
+
+// cacheMemo is a label found for the cache at its version ver.
+type cacheMemo struct {
+	ver uint32
+	l   Label
+	ok  bool
 }

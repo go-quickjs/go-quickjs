@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/decoder"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/module"
 	"github.com/go-quickjs/go-quickjs/wasm/wat"
@@ -322,7 +323,7 @@ func TestJITDropsAndRefuses(t *testing.T) {
 	checkAccounting(t, code, b)
 	// The arena reuses what dropped code left: it maps no more than a
 	// chunk past what it holds.
-	if m := code.JITMemory(); m.Mapped > m.Code+64<<10 {
+	if m := code.JITMemory(); m.Mapped > m.Code+jit.ChunkBytes {
 		t.Fatalf("%d bytes mapped for %d of code", m.Mapped, m.Code)
 	}
 }

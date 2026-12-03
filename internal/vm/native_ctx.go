@@ -267,6 +267,16 @@ type nativeCtx struct {
 	// (nativeBridgeFor), nativeBridgeNo, which sends every call to Go, in
 	// every other.
 	bridge, bridgeIn uintptr
+	// plainTable is the plain dispatcher's table, which baseline code
+	// whose runtime records no feedback runs an instruction's plain
+	// handler from at a miss (the baseline routines' spill, which the
+	// binary holds and so holds no address).
+	plainTable uintptr
+	// blRoutines are the baseline routines' addresses (baselineroutines), by
+	// routine (baseline.Layout's CtxRoutines): baseline code jumps to a
+	// routine by its word here, so that no compile lays a word or a
+	// literal of each routine it goes to.
+	blRoutines [blRoutineSlots]uintptr
 }
 
 // jitBridgeSample is how many calls of a code in a row the bridge
@@ -279,6 +289,15 @@ type nativeCtx struct {
 // 190 ns on a Ryzen 5 3600 (jitSSAMinWork), a 129th of it a call; the code
 // is judged after jitSSAProbe samples, 8,256 calls.
 const jitBridgeSample = 128
+
+// blRoutineSlots is the room the context has for the baseline routines'
+// addresses, at least baseline.NumRoutines (jit_baseline_tc.go checks).
+const blRoutineSlots = 48
+
+// blRoutineAddrs are the baseline routines' addresses, which each context
+// is given (initNativeCtx): the binary's, set by blRoutinesUse where the
+// JIT is built.
+var blRoutineAddrs [blRoutineSlots]uintptr
 
 // nativeTypedCtx is a typed code entry's context (native_typed.go):
 // a nativeCtx, and past it the entry's heap -- its base and its length in

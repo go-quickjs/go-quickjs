@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build (amd64 && !quickjs_blgen_arm64) || quickjs_blgen_amd64
 
 package baseline
 
@@ -15,8 +15,7 @@ func (c *Compiler) toHandler(pc int, w bytecode.RInstr) {
 	a.MovAddr(RBX, uint64(c.t.CodeAddr)+uint64(pc)*8)
 	a.MovAddr(RAX, uint64(w))
 	if op := w.Op(); c.t.Plain && c.l.Plain[op] != 0 {
-		a.LoadLabel(RDX, c.plainAddr(op))
-		a.JmpReg(RDX)
+		a.JmpLabelMem(c.plainAddr(op))
 		return
 	}
 	a.JmpMem(R13, c.handlerOff(w.Op()))
@@ -25,18 +24,14 @@ func (c *Compiler) toHandler(pc int, w bytecode.RInstr) {
 // plainAddr is the label of the compile's word of op's plain handler's
 // address, laid with its cold code.
 func (c *Compiler) plainAddr(op bytecode.ROp) Label {
-	if l, ok := c.plains[op]; ok {
+	hp := hash64(uint64(op))
+	if l, ok := c.plains.get(op, hp); ok {
 		return l
 	}
 	a := &c.a
 	l := a.NewLabel()
-	c.plains[op] = l
-	addr := c.l.Plain[op]
-	c.later(func() {
-		a.Align(8)
-		a.Bind(l)
-		a.Quad(addr)
-	})
+	c.plains.put(op, hp, l)
+	c.laterK(coldItem{f: ckWord, l: labs(l), n: c.l.Plain[op]})
 	return l
 }
 
@@ -52,33 +47,33 @@ func (c *Compiler) toExit(pc int, w bytecode.RInstr) {
 // layStub lays s's code.
 func (c *Compiler) layStub(s stub) {
 	a := &c.a
-	a.Bind(s.at)
+	a.Bind(s.stubAt())
 	switch s.kind {
 	case stubNaN:
 		a.LoadSD(s.x, RDI, c.l.CtxNaN)
-		a.Jmp(s.back)
+		a.Jmp(s.stubBack())
 	case stubLea:
 		a.Lea(RAX, R12, s.off)
-		a.LeaLabel(R14, s.back)
-		a.Jmp(s.to)
+		a.LeaLabel(R14, s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubLink:
-		a.LeaLabel(R14, s.back)
-		a.Jmp(s.to)
+		a.LeaLabel(R14, s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubImm:
 		a.MovImm(RAX, s.imm)
-		a.LeaLabel(R14, s.back)
-		a.Jmp(s.to)
+		a.LeaLabel(R14, s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubStoreAt:
 		a.Lea(RAX, RAX, 8)
 		a.CmpMem(R8, RAX, 0, true)
-		a.Jcc(CondE, s.back)
+		a.Jcc(CondE, s.stubBack())
 		a.MovRR(RCX, R8)
-		a.LeaLabel(R14, s.back)
-		a.Jmp(s.to)
+		a.LeaLabel(R14, s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubMiss:
 		c.count(c.t.Misses, s.op)
 		a.MovImm(RCX, s.imm)
-		a.Jmp(s.to)
+		c.jmpTo(s.stubTo())
 	}
 }
 
@@ -89,17 +84,23 @@ func (c *Compiler) spillOf(desc Label) Label {
 	if desc < 0 {
 		return c.spillRoutine(false)
 	}
-	if l, ok := c.spills[desc]; ok {
+	if desc == c.lastSpill.desc {
+		return c.lastSpill.l
+	}
+	hs := hash64(uint64(desc))
+	if l, ok := c.spills.get(desc, hs); ok {
+		c.lastSpill.desc, c.lastSpill.l = desc, l
 		return l
 	}
 	a := &c.a
 	l := a.NewLabel()
-	c.spills[desc] = l
+	c.spills.put(desc, hs, l)
+	c.lastSpill.desc, c.lastSpill.l = desc, l
 	spill := c.spillRoutine(true)
 	c.later(func() {
 		a.Bind(l)
 		LeaData(a, RDX, desc)
-		a.Jmp(spill)
+		c.jmpTo(spill)
 	})
 	return l
 }
@@ -110,30 +111,42 @@ func (c *Compiler) spillOf(desc Label) Label {
 // descriptor at RDX written first where wb.
 func (c *Compiler) spillRoutine(wb bool) Label {
 	a := &c.a
+	if c.shared() {
+		id := rSpill
+		if c.t.Plain {
+			id = rSpillPlain
+		}
+		if wb {
+			id++
+		}
+		return c.routine(id)
+	}
 	if c.spill[0] < 0 {
 		c.spill[0], c.spill[1] = a.NewLabel(), a.NewLabel()
 		routine := c.wbRoutine()
+		plain := c.t.Plain && c.l.CtxPlainTable != 0
+		l0, l1 := c.spill[0], c.spill[1]
 		c.later(func() {
-			a.Bind(c.spill[1])
+			a.Bind(l1)
 			cont := a.NewLabel()
 			a.Store(RDI, c.l.CtxScratch+16, RCX)
 			a.LeaLabel(R14, cont)
-			a.Jmp(routine)
+			c.jmpTo(routine)
 			a.Bind(cont)
 			a.Load(RCX, RDI, c.l.CtxScratch+16)
-			a.Bind(c.spill[0])
+			a.Bind(l0)
 			a.MovRR32(RDX, RCX)
 			a.OpImm(And, RDX, 1<<missHandlerBits-1, false)
 			a.ShiftImm(Shr, RCX, missHandlerBits-3, false)
 			a.OpImm(And, RCX, -8, false)
-			a.MovAddr(RBX, uint64(c.t.CodeAddr))
+			a.Load(RBX, RDI, c.l.CtxCodeBase)
 			a.Op(Add, RBX, RCX, true)
 			a.Load(RAX, RBX, 0)
-			if c.t.Plain && c.l.PlainTable != 0 {
+			if plain {
 				// The instruction's plain handler, by its operation, as
 				// the plain dispatcher dispatches it.
 				a.MovZX8(RDX, RAX)
-				a.MovAddr(RCX, uint64(c.l.PlainTable))
+				a.Load(RCX, RDI, c.l.CtxPlainTable)
 				a.JmpIdx(RCX, RDX, 8, 0)
 			} else {
 				a.JmpIdx(R13, RDX, 8, 0)
@@ -157,8 +170,14 @@ func (c *Compiler) layWB() {
 	a := &c.a
 	l := c.l
 	a.Bind(c.wb)
+	phase2 := a.NewLabel()
 	for i, x := range cacheRegs[:c.wbRegs] {
 		next, nan, store := a.NewLabel(), a.NewLabel(), a.NewLabel()
+		if i > 0 {
+			// Past the descriptor's last register: its pointer words.
+			a.CmpMemImm8(RDX, descCount, int8(2*i))
+			a.Jcc(CondBE, phase2)
+		}
 		a.LoadU16(RAX, RDX, int32(2*i))
 		a.Op(Test, RAX, RAX, false)
 		a.Jcc(CondE, next)
@@ -174,6 +193,7 @@ func (c *Compiler) layWB() {
 		a.Bind(next)
 	}
 	loop, next, bar, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(phase2)
 	a.Op(Xor, RCX, RCX, false)
 	a.Bind(loop)
 	a.LoadU16Idx(RAX, RDX, RCX, 0)
@@ -188,7 +208,7 @@ func (c *Compiler) layWB() {
 	a.StoreImm(RAX, 0, 0)
 	a.Bind(next)
 	a.OpImm(Add, RCX, 2, false)
-	a.OpImm(Cmp, RCX, int32(2*c.wbRegs), false)
+	a.CmpMem(RCX, RDX, descCount, true)
 	a.Jcc(CondB, loop)
 	a.JmpReg(R14)
 	a.Bind(bar)
@@ -197,7 +217,7 @@ func (c *Compiler) layWB() {
 	a.Store(RDI, l.CtxScratch+64, RCX)
 	a.Op(Xor, RCX, RCX, false)
 	a.LeaLabel(R14, back)
-	a.Jmp(c.barrier)
+	c.jmpTo(c.barrier)
 	a.Bind(back)
 	a.Load(R14, RDI, l.CtxScratch+48)
 	a.Load(RDX, RDI, l.CtxScratch+56)
@@ -213,7 +233,7 @@ func (c *Compiler) layWB() {
 // the routine of the slots before it, which the entries before share.
 func (c *Compiler) loaderOf(snap []centry) Label {
 	if len(snap) == 0 {
-		if c.loadDone < 0 {
+		if c.loadDone < 0 && !c.sharedRoutine(&c.loadDone, rLoadDone) {
 			a := &c.a
 			c.loadDone = a.NewLabel()
 			c.later(func() {
@@ -224,22 +244,23 @@ func (c *Compiler) loaderOf(snap []centry) Label {
 		return c.loadDone
 	}
 	key := loadKeyOf(snap)
-	if l, ok := c.loaders[key]; ok {
+	if c.lastLoad.l >= 0 && key == c.lastLoad.key {
+		// A block's entries one after another, holding the same.
+		return c.lastLoad.l
+	}
+	hk := key.hash()
+	if l, ok := c.loaders.get(key, hk); ok {
+		c.lastLoad.key, c.lastLoad.l = key, l
 		return l
 	}
 	a := &c.a
 	l := a.NewLabel()
-	c.loaders[key] = l
+	c.loaders.put(key, hk, l)
+	c.lastLoad.key, c.lastLoad.l = key, l
 	e := snap[len(snap)-1]
 	next := c.loaderOf(snap[:len(snap)-1])
 	fail := c.loadFailRoutine()
-	c.later(func() {
-		a.Bind(l)
-		a.CmpMem(R10, R12, slotOff(e.slot), true)
-		a.Jcc(CondBE, fail)
-		a.LoadSD(e.x, R12, slotOff(e.slot))
-		a.Jmp(next)
-	})
+	c.laterK(coldItem{f: ckLoader, l: labs(l, fail, next), r: [2]uint16{e.slot}, x: e.x})
 	return l
 }
 
@@ -254,17 +275,27 @@ func (c *Compiler) loadFailRoutine() Label {
 	if c.loadFail >= 0 {
 		return c.loadFail
 	}
+	if c.t.EntryFails == 0 {
+		id := rLoadFail
+		if c.t.Plain {
+			id = rLoadFailPlain
+		}
+		if c.sharedRoutine(&c.loadFail, id) {
+			return c.loadFail
+		}
+	}
 	a := &c.a
 	c.loadFail = a.NewLabel()
 	spill := c.spillRoutine(false)
+	l, fails := c.loadFail, c.t.EntryFails
 	c.later(func() {
-		a.Bind(c.loadFail)
-		if c.t.EntryFails != 0 {
-			a.MovAddr(RAX, uint64(c.t.EntryFails))
+		a.Bind(l)
+		if fails != 0 {
+			a.MovAddr(RAX, uint64(fails))
 			a.IncMem(RAX, 0)
 		}
 		a.MovRR32(RCX, RBX)
-		a.Jmp(spill)
+		c.jmpTo(spill)
 	})
 	return c.loadFail
 }
@@ -274,19 +305,40 @@ func (c *Compiler) loadFailRoutine() Label {
 // and where one is not, the instruction run by its handler. The fall
 // through from the instruction before goes on past it.
 func (c *Compiler) entryStub(pc int) {
-	a := &c.a
-	snap := c.snapshot()
-	load := c.loaderOf(snap)
+	load := c.cacheLoader()
 	word, ok := c.missWord(pc, c.t.Code[pc])
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
 	}
-	c.later(func() {
-		a.Bind(c.entry[pc])
-		a.MovImm(RBX, word)
-		a.LeaLabel(RCX, c.labels[pc])
-		a.Jmp(load)
-	})
+	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word})
+}
+
+// layEntry is the entry of the instruction at k.pc in a block whose slots
+// are held: RBX its miss word k.n, RCX its code, and the loads k.lab(0).
+func (c *Compiler) layEntry(k *coldItem) {
+	a := &c.a
+	a.Bind(c.entry[k.pc])
+	a.MovImm(RBX, k.n)
+	a.LeaLabel(RCX, c.labels[k.pc])
+	a.Jmp(k.lab(0))
+}
+
+// layLoader is a loader's last load (loaderOf): register k.r[0]'s number
+// into k.x, checked, on at k.lab(2); one that is no number to k.lab(1).
+func (c *Compiler) layLoader(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	a.CmpMem(R10, R12, slotOff(k.r[0]), true)
+	a.Jcc(CondBE, k.lab(1))
+	a.LoadSD(k.x, R12, slotOff(k.r[0]))
+	c.jmpTo(k.lab(2))
+}
+
+// layWord is k.lab(0): the word k.n, data the code reads.
+func (c *Compiler) layWord(k *coldItem) {
+	c.a.Align(8)
+	c.a.Bind(k.lab(0))
+	c.a.Quad(k.n)
 }
 
 // count adds one to a tool's count of op at counts, where it counts.
@@ -297,4 +349,53 @@ func (c *Compiler) count(counts uintptr, op bytecode.ROp) {
 	a := &c.a
 	a.MovAddr(RAX, uint64(counts)+8*uint64(op))
 	a.IncMem(RAX, 0)
+}
+
+// word is the label of the compile's word v, laid with its cold code: an
+// address the code reads from it (jmp [rip+w], mov r, [rip+w]) in six or
+// seven bytes, where a 64-bit immediate takes ten.
+func (c *Compiler) word(v uint64) Label {
+	hv := hash64(v)
+	if l, ok := c.words8.get(v, hv); ok {
+		return l
+	}
+	l := c.a.NewLabel()
+	c.words8.put(v, hv, l)
+	c.laterK(coldItem{f: ckWord, l: labs(l), n: v})
+	return l
+}
+
+// jmpTo jumps to l: where l is a routine's jump (routine), to the routine
+// itself, through the word of its address.
+func (c *Compiler) jmpTo(l Label) {
+	if id := c.routineOf(l); id >= 0 {
+		if off, ok := c.ctxRoutine(int(id)); ok {
+			c.a.JmpMem(RDI, off)
+			return
+		}
+		c.a.JmpLabelMem(c.rword[id])
+		return
+	}
+	c.a.Jmp(l)
+}
+
+// layRoutineJumps lays the compile's jumps to the routines it asked for
+// (routine), each through a word of the routine's address, laid past
+// them.
+func (c *Compiler) layRoutineJumps() {
+	a := &c.a
+	for _, id := range c.rused {
+		a.Bind(c.rlab[id])
+		if off, ok := c.ctxRoutine(int(id)); ok {
+			a.JmpMem(RDI, off)
+			continue
+		}
+		a.JmpLabelMem(c.rword[id])
+	}
+	for _, id := range c.rused {
+		if _, ok := c.ctxRoutine(int(id)); !ok {
+			a.Bind(c.rword[id])
+			a.Quad(c.l.Routines[id])
+		}
+	}
 }

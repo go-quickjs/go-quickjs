@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -76,37 +76,50 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 		key, mega = c.t.SiteKey(C)
 	}
 	if !mega {
-		c.later(func() {
-			// Another case -- a prototype's property, a polymorphic
-			// site's -- the compile's shared lookup, on at the holder or
-			// the miss.
-			a.Bind(proto)
-			c.link(holder)
-			a.AdrJump(x0, miss)
-			a.B(routine)
-		})
+		c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, routine)})
 		return
 	}
-	megaR := c.megaRoutine()
-	c.later(func() {
-		// A site that has given up its own entries: the shared lookup,
-		// then the realm's shared cache of the object's shape and the
-		// site's key, on at the value's address or the miss.
-		other := a.NewLabel()
-		a.Bind(proto)
-		c.link(holder)
-		a.AdrJump(x0, other)
-		a.B(routine)
-		a.Bind(other)
-		a.MovImm(x2, uint64(key))
-		c.link(slot)
-		if goMiss >= 0 {
-			a.AdrJump(x0, goMiss)
-		} else {
-			a.AdrJump(x0, miss)
-		}
-		a.B(megaR)
-	})
+	c.megaRoutine()
+	shared := miss
+	if goMiss >= 0 {
+		// The shared cache's miss is Go's (prop.go).
+		shared = goMiss
+	}
+	c.laterK(coldItem{f: ckMegaRead, l: labs(proto, holder, shared, slot), n: uint64(key) | uint64(uint32(miss))<<32})
+}
+
+// layRoutine2 is amd64's (amd64_ops.go): k.l[0], the routine k.l[3], on
+// at k.l[1] (lnk) or k.l[2] (x0).
+func (c *Compiler) layRoutine2(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	c.link(k.lab(1))
+	a.AdrJump(x0, k.lab(2))
+	c.jmpTo(k.lab(3))
+}
+
+// layMegaRead is amd64's (amd64_ops.go).
+func (c *Compiler) layMegaRead(k *coldItem) {
+	a := &c.a
+	l := c.l
+	other, filling := a.NewLabel(), a.NewLabel()
+	a.Bind(k.lab(0))
+	c.link(k.lab(1))
+	// A site that has not given up its entries yet (MaxFills): its misses
+	// the handler's, which fills them (amd64's layMegaRead).
+	a.LoadU8(x4, x1, l.CacheFills)
+	a.CmpImm(x4, int64(l.MaxFills), false)
+	a.BCond(LO, filling)
+	a.AdrJump(x0, other)
+	c.jmpTo(c.protoRoutine())
+	a.Bind(filling)
+	a.AdrJump(x0, Label(int32(k.n>>32)))
+	c.jmpTo(c.protoRoutine())
+	a.Bind(other)
+	a.MovImm(x2, uint64(uint32(k.n)))
+	c.link(k.lab(3))
+	a.AdrJump(x0, k.lab(2))
+	c.jmpTo(c.megaRoutine())
 }
 
 // sharedPair puts in x5 the address of the pair of the realm's shared
@@ -266,6 +279,9 @@ func (c *Compiler) megaRoutine() Label {
 	if c.mega >= 0 {
 		return c.mega
 	}
+	if c.sharedRoutine(&c.mega, rMega) {
+		return c.mega
+	}
 	a := &c.a
 	l := c.l
 	c.mega = a.NewLabel()
@@ -344,6 +360,9 @@ func (c *Compiler) megaWriteRoutine() Label {
 	if c.megaW >= 0 {
 		return c.megaW
 	}
+	if c.sharedRoutine(&c.megaW, rMegaW) {
+		return c.megaW
+	}
 	a := &c.a
 	l := c.l
 	c.megaW = a.NewLabel()
@@ -354,6 +373,9 @@ func (c *Compiler) megaWriteRoutine() Label {
 		// The slot's address is made in x9, x0 the miss's way until it is
 		// found.
 		a.Load(x4, x3, l.ObjShape)
+		// An object with no layout -- no property and no prototype, as
+		// Object.create(null) makes one -- is the handler's.
+		a.Cbz(x4, fail, true)
 		// A layout RegExp's fast paths trust (pristine) is Go's to write.
 		a.LoadU8(x6, x4, l.ShapePristine)
 		a.Cbnz(x6, fail, false)
@@ -441,6 +463,9 @@ func (c *Compiler) megaWriteRoutine() Label {
 // or, where none, on at x0. It uses x2, x4, x5 and x6.
 func (c *Compiler) protoRoutine() Label {
 	if c.proto >= 0 {
+		return c.proto
+	}
+	if c.sharedRoutine(&c.proto, rProto) {
 		return c.proto
 	}
 	a := &c.a
@@ -555,18 +580,7 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 	c.testMarking(marking)
 	a.Store(rgs, recvOff, x3)
 	a.Bind(recv)
-	barrier := c.barrierRoutine()
-	c.later(func() {
-		back := a.NewLabel()
-		a.Bind(marking)
-		a.AddImm(x0, rgs, int64(recvOff), true)
-		a.MovRR(x1, x3)
-		c.link(back)
-		a.B(barrier)
-		a.Bind(back)
-		c.ldPtr(x3, B)
-		a.B(recv)
-	})
+	c.laterK(coldItem{f: ckRecvStore, l: labs(marking, recv, c.barrierRoutine()), r: [2]uint16{A + 1, B}})
 	c.icEntry(C)
 	c.readSlot(miss, -1, C)
 	a.Load(x5, x4, 0)
@@ -583,21 +597,40 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 // (primRoutine), given the key, the registers' offsets and where to go on,
 // at done, or miss; a BigInt's, Go's, at big.
 func (c *Compiler) primMethod(prim, done, miss, big Label, A, B uint16, key uint32) {
+	c.laterK(coldItem{f: ckPrimMethod, l: labs(prim, done, miss, big), r: [2]uint16{A, B}, n: uint64(key)})
+	c.primRoutine()
+}
+
+// layPrimMethod is primMethod's way (k.l: prim, done, miss, big; k.r: A,
+// B; k.n the key).
+func (c *Compiler) layPrimMethod(k *coldItem) {
 	a := &c.a
-	routine := c.primRoutine()
-	c.later(func() {
-		a.Bind(prim)
-		// A BigInt's method, which the handler leaves to Go: Go's at once.
-		c.const64(x1, c.l.ShortBigBase-1)
-		a.Cmp(x5, x1, true)
-		a.BCond(HS, big)
-		a.AdrJump(x1, miss)
-		a.Store(ctx, c.l.CtxScratch+96, x1)
-		a.MovImm(x2, uint64(key))
-		a.MovImm(x0, uint64(uint32(slotOff(A)))|uint64(uint32(slotOff(B)))<<32)
-		c.link(done)
-		a.B(routine)
-	})
+	a.Bind(k.lab(0))
+	// A BigInt's method, which the handler leaves to Go: Go's at once.
+	c.const64(x1, c.l.ShortBigBase-1)
+	a.Cmp(x5, x1, true)
+	a.BCond(HS, k.lab(3))
+	a.AdrJump(x1, k.lab(2))
+	a.Store(ctx, c.l.CtxScratch+96, x1)
+	a.MovImm(x2, k.n)
+	a.MovImm(x0, uint64(uint32(slotOff(k.r[0])))|uint64(uint32(slotOff(k.r[1])))<<32)
+	c.link(k.lab(1))
+	c.jmpTo(c.primRoutine())
+}
+
+// layRecvStore is get_method's store of the receiver, x3, to register
+// k.r[0]'s pointer word while the collector marks (amd64_ops.go's).
+func (c *Compiler) layRecvStore(k *coldItem) {
+	a := &c.a
+	back := a.NewLabel()
+	a.Bind(k.lab(0))
+	a.AddImm(x0, rgs, int64(slotOff(k.r[0])+8), true)
+	a.MovRR(x1, x3)
+	c.link(back)
+	c.jmpTo(k.lab(2))
+	a.Bind(back)
+	c.ldPtr(x3, k.r[1])
+	a.B(k.lab(1))
 }
 
 // primRoutine is the compile's read of a string's or a number's method, as
@@ -609,6 +642,9 @@ func (c *Compiler) primMethod(prim, done, miss, big Label, A, B uint16, key uint
 // at the context's scratch word's address.
 func (c *Compiler) primRoutine() Label {
 	if c.prim >= 0 {
+		return c.prim
+	}
+	if c.sharedRoutine(&c.prim, rPrim) {
 		return c.prim
 	}
 	a := &c.a

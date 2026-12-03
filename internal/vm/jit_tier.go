@@ -118,10 +118,21 @@ func regEdgeTick(st *regState, off int32) {
 func (r *Runtime) regBackEdgeJIT(st *regState, target int) int {
 	if s := r.jit; s != nil && s.blTier {
 		// The baseline tier's budget, spent by the frame's loop.
-		r.jitBLDue(st.f.cl, st.c)
 		if s.blOnly {
 			// No other tier: the budget as jitBLDue left it.
+			r.jitBLDue(st.f.cl, st.c)
 			return target
+		}
+		if cc := st.f.cl.closureCode; cc.jitRegEdges <= 0 && jitRegEdgeWork(cc) > 0 {
+			// Beside the optimizing tier's, counted by the same back
+			// edges: what they counted since they were armed, once. Not
+			// at a loop's first back edge, which counted nothing, its
+			// count not armed yet (jitRegLoop arms it): spent there, the
+			// spend made the function's state for nothing, for every
+			// function a script runs a loop of once -- SmallEval's 5,000
+			// scripts held 7.7 MiB more a run, which the collector
+			// marked.
+			r.jitBLSpend(st.f.cl, st.c, jitRegEdgeWork(cc))
 		}
 	}
 	if r.jitOn() {
@@ -188,6 +199,9 @@ func (r *Runtime) jitRegArmEdges(cl *closure, c *regCode) {
 			left = jitRegBudget(r.jitCallThreshold, c)
 		}
 	}
+	// No more than the baseline tier's budget has left, where it is counted
+	// beside (jitBLLeft).
+	left = min(left, r.jitBLLeft(cl, c))
 	cc.jitRegEdges, cc.jitRegEdgesSet = left, left
 }
 
@@ -527,13 +541,15 @@ func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 // none yet.
 func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 	cc := cl.closureCode
+	runs := max(cc.jitRegTickSet-cc.jitRegTick, 1)
 	if s := r.jit; s != nil && s.blTier {
 		// The baseline tier's budget, spent by the function's runs.
-		r.jitBLDue(cl, c)
 		if s.blOnly {
 			// No other tier: the budget as jitBLDue left it.
+			r.jitBLDue(cl, c)
 			return nil
 		}
+		r.jitBLSpend(cl, c, runs*int64(max(len(c.rc.Code), 1)))
 	}
 	if !r.jitEnabled || cc.jitRegRefused || !jitRegCalled(cl, c) {
 		// Never compiled for its calls: they count nothing more.
@@ -541,7 +557,6 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 		cc.jitEnters = cc.jitReg != nil
 		return nil
 	}
-	runs := max(cc.jitRegTickSet-cc.jitRegTick, 1)
 	if life := r.jitRegLifeOf(cl); cc.jitReg == nil && life.warming && !life.invalid && !life.requested && r.jitRegForwardWaits(cl, c) {
 		// A forwarder whose caller warms toward a compile of its own,
 		// which takes it as its callee: its budget counted again, the call
@@ -680,6 +695,12 @@ func (r *Runtime) jitRegArm(cl *closure, c *regCode) {
 	if life.warming || life.invalid {
 		n := int64(max(len(c.rc.Code), 1))
 		left = max((life.tierBudget+n-1)/n, 1)
+	}
+	if b := r.jitBLLeft(cl, c); b != math.MaxInt64 {
+		// No more runs than the baseline tier's budget, counted beside,
+		// has left.
+		n := int64(max(len(c.rc.Code), 1))
+		left = min(left, max((b+n-1)/n, 1))
 	}
 	cc.jitRegTick, cc.jitRegTickSet = left, left
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil

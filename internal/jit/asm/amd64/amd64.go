@@ -6,9 +6,13 @@ package amd64
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
 
 // Reg is a general-purpose register, in the hardware's numbering.
@@ -89,6 +93,14 @@ type Asm struct {
 	// made so, since a part's jump to another reaches wherever the parts
 	// are laid.
 	Long bool
+	// Sized has each jump's length chosen as it is emitted, Finish then
+	// only patching displacements: a jump to a bound label is as short as
+	// its displacement allows, a jump to one not yet bound a 32-bit one,
+	// and JmpNear's and JccNear's a byte's, the emitter knowing its label
+	// near. Alignments are padded as emitted. A compiler that makes code
+	// often and fast -- the baseline tier's -- is made so: Finish's rounds
+	// of shortening had been a fifth of its compile.
+	Sized bool
 }
 
 // label is a label's place: its offset, or -1 while unbound, and the
@@ -123,21 +135,28 @@ func (f fixup) align() uint8 { return uint8(f.kn >> 8) }
 
 // fix notes a fixup of kind to l, its rel32 or padding at the end of the
 // code so far.
-func (a *Asm) fix(l Label, kind, n uint8) {
-	at := len(a.buf)
+func (a *Asm) fix(l Label, kind, n uint8) { a.fixAt(l, kind, n, len(a.buf)) }
+
+// fixAt is fix of a displacement or padding at at.
+func (a *Asm) fixAt(l Label, kind, n uint8, at int) {
 	a.fixups = append(a.fixups, fixup{start: int32(at - int(opLens[kind&7])), at: int32(at), label: int32(l), kn: uint16(kind) | uint16(n)<<8})
 }
 
 // The fixups' kinds: a lea's displacement, which stays 32 bits, a jump's
 // or a conditional jump's, which Finish shortens where it can -- to two
-// bytes from five and from six -- an alignment's padding, and a jump's of
-// a byte's displacement from the first (JmpNear).
+// bytes from five and from six -- an alignment's padding, a jump's and a
+// conditional jump's of a byte's displacement from the first (JmpNear,
+// JccNear), and a jump's and a conditional jump's of 32 bits that Finish
+// never shortens (Sized).
 const (
 	fixLea uint8 = iota
 	fixJmp
 	fixJcc
 	fixAlign
 	fixJmp8
+	fixJcc8
+	fixJmp32
+	fixJcc32
 )
 
 // shortened is how many bytes a fixup of kind k's jump loses shortened.
@@ -154,7 +173,7 @@ func shortened(k uint8) int {
 // opLens is how many bytes precede a fixup's displacement, by its kind, for
 // fix: a table, which costs the inliner less than a switch would, as a
 // jump's emission, which calls fix, is inlined where it is emitted.
-var opLens = [8]uint8{fixLea: 3, fixJmp: 1, fixJcc: 2, fixAlign: 0, fixJmp8: 1}
+var opLens = [8]uint8{fixLea: 3, fixJmp: 1, fixJcc: 2, fixAlign: 0, fixJmp8: 1, fixJcc8: 1, fixJmp32: 1, fixJcc32: 2}
 
 // Len is the number of bytes emitted so far.
 func (a *Asm) Len() int { return len(a.buf) }
@@ -166,6 +185,43 @@ func (a *Asm) Reset() {
 	a.open, a.openQ, a.candPast, a.sums = a.open[:0], a.openQ[:0], a.candPast[:0], a.sums[:0]
 	a.aligned, a.finished = false, false
 }
+
+// Reserve makes room, where there is less, for code of n bytes, labels
+// labels and fixups fixups, which a function about to be emitted is
+// known to need about: each buffer made at once, of that or of twice what
+// it was, not grown a doubling at a time by its appends.
+func (a *Asm) Reserve(n, labels, fixups int) {
+	if cap(a.buf) < n {
+		a.buf = append(make([]byte, 0, max(n, 2*cap(a.buf))), a.buf...)
+	}
+	if cap(a.labels) < labels {
+		a.labels = append(make([]label, 0, max(labels, 2*cap(a.labels))), a.labels...)
+	}
+	if cap(a.fixups) < fixups {
+		a.fixups = append(make([]fixup, 0, max(fixups, 2*cap(a.fixups))), a.fixups...)
+	}
+}
+
+// ReserveIn is Reserve with the buffers taken from z, made anew from it
+// for each function, which must not outlive z's next Reset: memory the
+// collector neither counts nor scans (zone). A buffer that outgrows them
+// is made again in the Go heap.
+func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
+	a.buf = zone.Alloc[byte](z, n)
+	a.labels = zone.Alloc[label](z, labels)
+	a.fixups = zone.Alloc[fixup](z, fixups)
+}
+
+// ReserveInto is ReserveIn with the code made in buf's room, a buffer of
+// the caller's, which must not be written while the assembler holds it.
+func (a *Asm) ReserveInto(z *zone.Zone, buf []byte, labels, fixups int) {
+	a.buf = buf[:0]
+	a.labels = zone.Alloc[label](z, labels)
+	a.fixups = zone.Alloc[fixup](z, fixups)
+}
+
+// Drop lets go of the assembler's buffers, a zone's memory given back.
+func (a *Asm) Drop() { a.buf, a.labels, a.fixups = nil, nil, nil }
 
 // Bytes is the memory the assembler keeps for the next function.
 func (a *Asm) Bytes() int {
@@ -187,6 +243,16 @@ func (a *Asm) NewLabel() Label {
 	return Label(len(a.labels) - 1)
 }
 
+// NewLabels makes n unbound labels, numbered from the one it returns.
+func (a *Asm) NewLabels(n int) Label {
+	first := len(a.labels)
+	a.labels = slices.Grow(a.labels, n)[:first+n]
+	for i := first; i < first+n; i++ {
+		a.labels[i] = label{pos: -1}
+	}
+	return Label(first)
+}
+
 // Bind places l at the current position.
 func (a *Asm) Bind(l Label) {
 	if a.labels[l].pos >= 0 {
@@ -203,6 +269,16 @@ func (a *Asm) Bind(l Label) {
 // nine bytes, a jump over the rest.
 func (a *Asm) Align(n int) {
 	if n <= 1 {
+		return
+	}
+	if a.Sized {
+		// Nothing before moves: padded now.
+		if k := (n - len(a.buf)%n) % n; k < len(nops) {
+			a.buf = append(a.buf, nops[k]...)
+		} else {
+			a.buf = append(a.buf, make([]byte, k)...)
+			pad(a.buf[len(a.buf)-k:])
+		}
 		return
 	}
 	end := a.NewLabel()
@@ -254,6 +330,9 @@ func (a *Asm) Finish() ([]byte, error) {
 		// within otherwise.
 		return nil, fmt.Errorf("amd64: %d bytes of code, past a rel32's reach", len(a.buf))
 	}
+	if a.Sized && !a.aligned {
+		return a.finishSized()
+	}
 	n := len(a.fixups)
 	a.short = grow(a.short, n)
 	a.removed = grow(a.removed, n)
@@ -282,7 +361,7 @@ func (a *Asm) Finish() ([]byte, error) {
 		}
 		past := a.labels[f.label].first
 		a.candPast[i] = int32(len(cand))
-		if k := f.kind(); k == fixLea || k == fixAlign || k == fixJmp8 || a.Long {
+		if k := f.kind(); k != fixJmp && k != fixJcc || a.Long {
 			continue
 		}
 		d, between := at-(int(f.start)+2), int(past)-i-1
@@ -371,7 +450,7 @@ func (a *Asm) Finish() ([]byte, error) {
 		if f.kind() != fixAlign && !a.short[i] {
 			at := int(f.at)
 			to := a.movedLabel(a.labels[f.label])
-			if f.kind() == fixJmp8 {
+			if k := f.kind(); k == fixJmp8 || k == fixJcc8 {
 				d := to - (a.movedPast(at, i) + 1)
 				if d < -128 || d > 127 {
 					return nil, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
@@ -413,6 +492,35 @@ func (a *Asm) Finish() ([]byte, error) {
 	a.buf, a.finished = buf[:w], true
 	return a.buf, nil
 }
+
+// finishSized is Finish of Sized code, whose jumps' lengths were chosen as
+// they were emitted: no code moves, and each displacement is patched where
+// it is.
+func (a *Asm) finishSized() ([]byte, error) {
+	buf := a.buf
+	for _, f := range a.fixups {
+		lb := a.labels[f.label]
+		if lb.pos < 0 {
+			return nil, fmt.Errorf("amd64: label %d never bound", f.label)
+		}
+		at := int(f.at)
+		if k := f.kind(); k == fixJmp8 || k == fixJcc8 {
+			d := int(lb.pos) - (at + 1)
+			if d < -128 || d > 127 {
+				return nil, fmt.Errorf("%w: %d bytes away", ErrNearJump, d)
+			}
+			buf[at] = byte(int8(d))
+			continue
+		}
+		binary.LittleEndian.PutUint32(buf[at:], uint32(int32(int(lb.pos)-(at+4))))
+	}
+	a.finished = true
+	return buf, nil
+}
+
+// ErrNearJump is Finish's error where a jump of a byte's displacement
+// (JmpNear, JccNear) is further from its label.
+var ErrNearJump = errors.New("amd64: a near jump's label is too far")
 
 // grow is s with n elements, cleared, from its memory where it has room.
 // openList is an empty list of room n, a's own.
@@ -462,7 +570,9 @@ func (a *Asm) after(at int) int {
 // i the index of the first fixup at or past it: a position is never inside
 // a jump, so it moves back by what the jumps before it remove.
 func (a *Asm) movedPast(at, i int) int {
-	if i == 0 {
+	if i == 0 || len(a.removed) == 0 {
+		// Before the first jump, or in Sized code, whose jumps Finish
+		// never shortens: where it was.
 		return at
 	}
 	return at - a.removed[i-1]
@@ -492,7 +602,7 @@ func (a *Asm) Branches(fn func(at, size, to int)) {
 		switch {
 		case a.short[i]:
 			fn(a.movedPast(int(f.start), i)+1, 1, to)
-		case k == fixJmp8:
+		case k == fixJmp8 || k == fixJcc8:
 			fn(a.movedPast(int(f.at), i), 1, to)
 		default:
 			fn(a.movedPast(int(f.at), i), 4, to)
@@ -563,6 +673,17 @@ func (a *Asm) Ret() { a.emit(0xC3) }
 
 // Jmp jumps to l.
 func (a *Asm) Jmp(l Label) {
+	if a.Sized {
+		if p := int(a.labels[l].pos); p >= 0 && p-(len(a.buf)+2) >= -128 {
+			a.emit2(0xEB, byte(int8(p-(len(a.buf)+2))))
+			return
+		}
+		b := a.room()
+		b[0], b[1], b[2], b[3], b[4] = 0xE9, 0, 0, 0, 0
+		a.grown(5)
+		a.fixAt(l, fixJmp32, 0, len(a.buf)-4)
+		return
+	}
 	a.emit(0xE9)
 	a.fix(l, fixJmp, 0)
 	a.imm32(0)
@@ -578,20 +699,16 @@ func (a *Asm) JmpReg(r Reg) {
 
 // JmpMem jumps to the address at [base + disp].
 func (a *Asm) JmpMem(base Reg, disp int32) {
-	a.rex(false, 0, byte(base), false)
-	a.emit(0xFF)
-	a.modrmMem(4, base, disp)
+	a.mem1(0, false, 0xFF, 4, base, disp, false)
 }
 
 // LeaLabel is dst = the address l is bound at, RIP-relative.
 func (a *Asm) LeaLabel(dst Reg, l Label) {
-	rex := byte(0x48)
-	if dst >= 8 {
-		rex |= 0x04
-	}
-	a.emit3(rex, 0x8D, byte(dst&7)<<3|5)
-	a.fix(l, fixLea, 0)
-	a.imm32(0)
+	b := a.room()
+	b[0], b[1], b[2] = 0x48|byte(dst&8)>>1, 0x8D, byte(dst&7)<<3|5
+	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
+	a.grown(7)
+	a.fixAt(l, fixLea, 0, len(a.buf)-4)
 }
 
 // LoadLabel is dst = the word at the address l is bound at, RIP-relative:
@@ -638,6 +755,17 @@ func (a *Asm) Quad(v uint64) { a.buf = binary.LittleEndian.AppendUint64(a.buf, v
 
 // Jcc jumps to l if c holds.
 func (a *Asm) Jcc(c Cond, l Label) {
+	if a.Sized {
+		if p := int(a.labels[l].pos); p >= 0 && p-(len(a.buf)+2) >= -128 {
+			a.emit2(0x70|byte(c), byte(int8(p-(len(a.buf)+2))))
+			return
+		}
+		b := a.room()
+		b[0], b[1], b[2], b[3], b[4], b[5] = 0x0F, 0x80|byte(c), 0, 0, 0, 0
+		a.grown(6)
+		a.fixAt(l, fixJcc32, 0, len(a.buf)-4)
+		return
+	}
 	a.emit2(0x0F, 0x80|byte(c))
 	a.fix(l, fixJcc, 0)
 	a.imm32(0)
@@ -645,16 +773,12 @@ func (a *Asm) Jcc(c Cond, l Label) {
 
 // MovRR is dst = src, 64 bits.
 func (a *Asm) MovRR(dst, src Reg) {
-	a.rex(true, byte(src), byte(dst), false)
-	a.emit(0x89)
-	a.modrmRR(byte(src), byte(dst))
+	a.rr1(0, true, 0x89, byte(src), byte(dst))
 }
 
 // MovRR32 is dst = src, 32 bits, clearing dst's upper half.
 func (a *Asm) MovRR32(dst, src Reg) {
-	a.rex(false, byte(src), byte(dst), false)
-	a.emit(0x89)
-	a.modrmRR(byte(src), byte(dst))
+	a.rr1(0, false, 0x89, byte(src), byte(dst))
 }
 
 // MovImm sets dst to a 64-bit constant, in the shortest form: a 32-bit move
@@ -662,9 +786,15 @@ func (a *Asm) MovRR32(dst, src Reg) {
 func (a *Asm) MovImm(dst Reg, v uint64) {
 	switch {
 	case v>>32 == 0:
-		a.rex(false, 0, byte(dst), false)
-		a.emit(0xB8 + byte(dst)&7)
-		a.imm32(int32(uint32(v)))
+		b := a.room()
+		i := 0
+		if dst >= 8 {
+			b[0] = 0x41
+			i = 1
+		}
+		b[i] = 0xB8 + byte(dst)&7
+		binary.LittleEndian.PutUint32(b[i+1:], uint32(v))
+		a.grown(i + 5)
 	case int64(v) == int64(int32(v)):
 		a.rex(true, 0, byte(dst), false)
 		a.emit(0xC7)
@@ -681,30 +811,25 @@ func (a *Asm) MovImm(dst Reg, v uint64) {
 // an address, so that the code's length does not depend on where memory
 // is.
 func (a *Asm) MovAddr(dst Reg, v uint64) {
-	a.rex(true, 0, byte(dst), false)
-	a.emit(0xB8 + byte(dst)&7)
-	a.buf = binary.LittleEndian.AppendUint64(a.buf, v)
+	b := a.room()
+	b[0], b[1] = 0x48|byte(dst)>>3, 0xB8+byte(dst)&7
+	binary.LittleEndian.PutUint64(b[2:], v)
+	a.grown(10)
 }
 
 // Load is dst = [base + disp], 64 bits.
 func (a *Asm) Load(dst, base Reg, disp int32) {
-	a.rex(true, byte(dst), byte(base), false)
-	a.emit(0x8B)
-	a.modrmMem(byte(dst), base, disp)
+	a.memW(0x8B, byte(dst), base, disp)
 }
 
 // Lea is dst = base + disp.
 func (a *Asm) Lea(dst, base Reg, disp int32) {
-	a.rex(true, byte(dst), byte(base), false)
-	a.emit(0x8D)
-	a.modrmMem(byte(dst), base, disp)
+	a.memW(0x8D, byte(dst), base, disp)
 }
 
 // LoadU32 is dst = [base + disp], 32 bits, zero-extended.
 func (a *Asm) LoadU32(dst, base Reg, disp int32) {
-	a.rex(false, byte(dst), byte(base), false)
-	a.emit(0x8B)
-	a.modrmMem(byte(dst), base, disp)
+	a.mem1(0, false, 0x8B, byte(dst), base, disp, false)
 }
 
 // Cqo sign-extends RAX into RDX.
@@ -745,30 +870,22 @@ func (a *Asm) ImulWide(src Reg) {
 
 // LoadU16 is dst = [base + disp], 16 bits, zero-extended.
 func (a *Asm) LoadU16(dst, base Reg, disp int32) {
-	a.rex(false, byte(dst), byte(base), false)
-	a.emit2(0x0F, 0xB7)
-	a.modrmMem(byte(dst), base, disp)
+	a.mem2(0, false, 0xB7, byte(dst), base, disp)
 }
 
 // LoadU8 is dst = [base + disp], a byte, zero-extended.
 func (a *Asm) LoadU8(dst, base Reg, disp int32) {
-	a.rex(false, byte(dst), byte(base), false)
-	a.emit2(0x0F, 0xB6)
-	a.modrmMem(byte(dst), base, disp)
+	a.mem2(0, false, 0xB6, byte(dst), base, disp)
 }
 
 // LoadS8, LoadS16 and LoadS32 are dst = [base + disp], a byte, 16 bits or
 // 32, sign-extended to 64 bits: a typed array's signed elements.
 func (a *Asm) LoadS8(dst, base Reg, disp int32) {
-	a.rex(true, byte(dst), byte(base), false)
-	a.emit2(0x0F, 0xBE)
-	a.modrmMem(byte(dst), base, disp)
+	a.mem2(0, true, 0xBE, byte(dst), base, disp)
 }
 
 func (a *Asm) LoadS16(dst, base Reg, disp int32) {
-	a.rex(true, byte(dst), byte(base), false)
-	a.emit2(0x0F, 0xBF)
-	a.modrmMem(byte(dst), base, disp)
+	a.mem2(0, true, 0xBF, byte(dst), base, disp)
 }
 
 // Movsxd is dst = src's low 32 bits, sign-extended to 64.
@@ -778,61 +895,44 @@ func (a *Asm) Movsxd(dst, src Reg) {
 }
 
 func (a *Asm) LoadS32(dst, base Reg, disp int32) {
-	a.rex(true, byte(dst), byte(base), false)
-	a.emit(0x63)
-	a.modrmMem(byte(dst), base, disp)
+	a.memW(0x63, byte(dst), base, disp)
 }
 
 // Store8, Store16 and Store32 are [base + disp] = src's low byte, 16 bits
 // or 32: a typed array's elements.
 func (a *Asm) Store8(base Reg, disp int32, src Reg) {
 	// SPL to DIL, not AH to BH, take a REX prefix.
-	a.rex(false, byte(src), byte(base), src >= 4)
-	a.emit(0x88)
-	a.modrmMem(byte(src), base, disp)
+	a.mem1(0, false, 0x88, byte(src), base, disp, src >= 4)
 }
 
 func (a *Asm) Store16(base Reg, disp int32, src Reg) {
-	a.emit(0x66)
-	a.rex(false, byte(src), byte(base), false)
-	a.emit(0x89)
-	a.modrmMem(byte(src), base, disp)
+	a.mem1(0x66, false, 0x89, byte(src), base, disp, false)
 }
 
 func (a *Asm) Store32(base Reg, disp int32, src Reg) {
-	a.rex(false, byte(src), byte(base), false)
-	a.emit(0x89)
-	a.modrmMem(byte(src), base, disp)
+	a.mem1(0, false, 0x89, byte(src), base, disp, false)
 }
 
 // CmpMem sets the flags for r - [base + disp], 64 bits if wide: a bound
 // compared where it is, which spares a register.
 func (a *Asm) CmpMem(r, base Reg, disp int32, wide bool) {
-	a.rex(wide, byte(r), byte(base), false)
-	a.emit(0x3B)
-	a.modrmMem(byte(r), base, disp)
+	a.mem1(0, wide, 0x3B, byte(r), base, disp, false)
 }
 
 // AddMem is r += [base + disp], 64 bits: an address's part added where it
 // is, without a register to load it into.
 func (a *Asm) AddMem(r, base Reg, disp int32) {
-	a.rex(true, byte(r), byte(base), false)
-	a.emit(0x03)
-	a.modrmMem(byte(r), base, disp)
+	a.memW(0x03, byte(r), base, disp)
 }
 
 // Store is [base + disp] = src, 64 bits.
 func (a *Asm) Store(base Reg, disp int32, src Reg) {
-	a.rex(true, byte(src), byte(base), false)
-	a.emit(0x89)
-	a.modrmMem(byte(src), base, disp)
+	a.memW(0x89, byte(src), base, disp)
 }
 
 // StoreImm stores imm, sign-extended to 64 bits, at [base + disp].
 func (a *Asm) StoreImm(base Reg, disp int32, imm int32) {
-	a.rex(true, 0, byte(base), false)
-	a.emit(0xC7)
-	a.modrmMem(0, base, disp)
+	a.mem1(0, true, 0xC7, 0, base, disp, false)
 	a.imm32(imm)
 }
 
@@ -848,17 +948,13 @@ func (a *Asm) AddMemImm(base Reg, disp int32, imm int32) {
 // TestMem8 sets the flags by the byte at [base + disp] and imm, as TEST
 // does: Z where they have no bit in common.
 func (a *Asm) TestMem8(base Reg, disp int32, imm uint8) {
-	a.rex(false, 0, byte(base), false)
-	a.emit(0xF6)
-	a.modrmMem(0, base, disp)
+	a.mem1(0, false, 0xF6, 0, base, disp, false)
 	a.emit(imm)
 }
 
 // IncMem increments the 64-bit integer at [base + disp].
 func (a *Asm) IncMem(base Reg, disp int32) {
-	a.rex(true, 0, byte(base), false)
-	a.emit(0xFF)
-	a.modrmMem(0, base, disp)
+	a.mem1(0, true, 0xFF, 0, base, disp, false)
 }
 
 // LockIncMem increments the 64-bit integer at [base + disp] atomically
@@ -870,9 +966,7 @@ func (a *Asm) LockIncMem(base Reg, disp int32) {
 
 // DecMem decrements the 64-bit integer at [base + disp], setting the flags.
 func (a *Asm) DecMem(base Reg, disp int32) {
-	a.rex(true, 0, byte(base), false)
-	a.emit(0xFF)
-	a.modrmMem(1, base, disp)
+	a.mem1(0, true, 0xFF, 1, base, disp, false)
 }
 
 // ALU is a two-register integer operation.
@@ -946,23 +1040,26 @@ func (a *Asm) Bsr(dst, src Reg, wide bool) {
 }
 
 func (a *Asm) Op(op ALU, dst, src Reg, wide bool) {
-	a.rex(wide, byte(src), byte(dst), false)
-	a.emit(byte(op))
-	a.modrmRR(byte(src), byte(dst))
+	a.rr1(0, wide, byte(op), byte(src), byte(dst))
 }
 
 // OpImm is dst op= imm, sign-extended to 64 bits if wide: in a byte where
 // it fits one, signed, as most do -- an increment, a slot's offset.
 func (a *Asm) OpImm(op ALU, dst Reg, imm int32, wide bool) {
-	a.rex(wide, 0, byte(dst), false)
+	b := a.room()
+	i := 0
+	if r := rexOf(wide, 0, byte(dst), false); r != 0 {
+		b[0] = r
+		i = 1
+	}
 	if imm >= -128 && imm <= 127 {
-		a.emit2(0x83, 0xC0|op.subcode()<<3|byte(dst)&7)
-		a.emit(byte(int8(imm)))
+		b[i], b[i+1], b[i+2] = 0x83, 0xC0|op.subcode()<<3|byte(dst)&7, byte(int8(imm))
+		a.grown(i + 3)
 		return
 	}
-	a.emit(0x81)
-	a.modrmRR(op.subcode(), byte(dst))
-	a.imm32(imm)
+	b[i], b[i+1] = 0x81, 0xC0|op.subcode()<<3|byte(dst)&7
+	binary.LittleEndian.PutUint32(b[i+2:], uint32(imm))
+	a.grown(i + 6)
 }
 
 // Shift is a shift's ModRM extension.
@@ -984,10 +1081,14 @@ func (a *Asm) ShiftCL(op Shift, dst Reg, wide bool) {
 
 // ShiftImm shifts dst by a constant, 64 bits if wide.
 func (a *Asm) ShiftImm(op Shift, dst Reg, n uint8, wide bool) {
-	a.rex(wide, 0, byte(dst), false)
-	a.emit(0xC1)
-	a.modrmRR(byte(op), byte(dst))
-	a.emit(n)
+	b := a.room()
+	i := 0
+	if r := rexOf(wide, 0, byte(dst), false); r != 0 {
+		b[0] = r
+		i = 1
+	}
+	b[i], b[i+1], b[i+2] = 0xC1, 0xC0|byte(op)<<3|byte(dst)&7, n
+	a.grown(i + 3)
 }
 
 // Bt sets CF to bit bit&63 of src: a set of 64 members tested at once, as a
@@ -1014,41 +1115,34 @@ func (a *Asm) Setcc(c Cond, dst Reg) {
 
 // MovZX8 is dst = src's low byte, zero-extended.
 func (a *Asm) MovZX8(dst, src Reg) {
-	a.rex(false, byte(dst), byte(src), src >= 4)
-	a.emit2(0x0F, 0xB6)
-	a.modrmRR(byte(dst), byte(src))
+	b := a.room()
+	i := 0
+	if r := rexOf(false, byte(dst), byte(src), src >= 4); r != 0 {
+		b[0] = r
+		i = 1
+	}
+	b[i], b[i+1], b[i+2] = 0x0F, 0xB6, 0xC0|byte(dst&7)<<3|byte(src&7)
+	a.grown(i + 3)
 }
 
 // MovQToX moves 64 bits from a general register to an SSE register.
 func (a *Asm) MovQToX(dst XReg, src Reg) {
-	a.emit(0x66)
-	a.rex(true, byte(dst), byte(src), false)
-	a.emit2(0x0F, 0x6E)
-	a.modrmRR(byte(dst), byte(src))
+	a.rr2(0x66, true, 0x6E, byte(dst), byte(src))
 }
 
 // MovQFromX moves 64 bits from an SSE register to a general register.
 func (a *Asm) MovQFromX(dst Reg, src XReg) {
-	a.emit(0x66)
-	a.rex(true, byte(src), byte(dst), false)
-	a.emit2(0x0F, 0x7E)
-	a.modrmRR(byte(src), byte(dst))
+	a.rr2(0x66, true, 0x7E, byte(src), byte(dst))
 }
 
 // LoadSD is dst = the double at [base + disp].
 func (a *Asm) LoadSD(dst XReg, base Reg, disp int32) {
-	a.emit(0xF2)
-	a.rex(false, byte(dst), byte(base), false)
-	a.emit2(0x0F, 0x10)
-	a.modrmMem(byte(dst), base, disp)
+	a.mem2(0xF2, false, 0x10, byte(dst), base, disp)
 }
 
 // StoreSD is [base + disp] = the double in src.
 func (a *Asm) StoreSD(base Reg, disp int32, src XReg) {
-	a.emit(0xF2)
-	a.rex(false, byte(src), byte(base), false)
-	a.emit2(0x0F, 0x11)
-	a.modrmMem(byte(src), base, disp)
+	a.mem2(0xF2, false, 0x11, byte(src), base, disp)
 }
 
 // SSE is a two-register double operation.
@@ -1069,15 +1163,12 @@ const (
 
 // SSEOp is dst op= src (for UcomiSD, compares dst with src).
 func (a *Asm) SSEOp(op SSE, dst, src XReg) {
+	pfx := byte(0x66)
 	switch op {
 	case AddSD, MulSD, SubSD, DivSD, SqrtSD:
-		a.emit(0xF2)
-	default:
-		a.emit(0x66)
+		pfx = 0xF2
 	}
-	a.rex(false, byte(dst), byte(src), false)
-	a.emit2(0x0F, byte(op))
-	a.modrmRR(byte(dst), byte(src))
+	a.rr2(pfx, false, byte(op), byte(dst), byte(src))
 }
 
 // Rounding modes of RoundSD: to the nearest, ties to even, and down, up
@@ -1118,16 +1209,10 @@ func (a *Asm) Cvtss2sd(dst, src XReg) {
 // Cvttsd2si truncates a double to a signed 64-bit integer. Out of range,
 // NaN and infinities give 0x8000000000000000.
 func (a *Asm) Cvttsd2si(dst Reg, src XReg) {
-	a.emit(0xF2)
-	a.rex(true, byte(dst), byte(src), false)
-	a.emit2(0x0F, 0x2C)
-	a.modrmRR(byte(dst), byte(src))
+	a.rr2(0xF2, true, 0x2C, byte(dst), byte(src))
 }
 
 // Cvtsi2sd converts a signed integer, 64 bits if wide, else 32, to a double.
 func (a *Asm) Cvtsi2sd(dst XReg, src Reg, wide bool) {
-	a.emit(0xF2)
-	a.rex(wide, byte(dst), byte(src), false)
-	a.emit2(0x0F, 0x2A)
-	a.modrmRR(byte(dst), byte(src))
+	a.rr2(0xF2, wide, 0x2A, byte(dst), byte(src))
 }

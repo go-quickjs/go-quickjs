@@ -804,3 +804,25 @@ func TestJITInlinedMegamorphicWrites(t *testing.T) {
 	both.script(t, `delete Span.prototype.lim; Object.defineProperty(rd.b, 'length', { writable: false })`)
 	both.agree(t, `guarded(400, rd)`, `rd.a.length + ':' + rd.b.length`, `guarded(400, new RD())`)
 }
+
+// TestJITInlinesSmallRecursionDeep has two small mutually recursive
+// functions called from a loop: their code inlines their chain as deep as
+// the slots its exits may name allow (abi.MaxRecords), however many
+// registers their call windows take -- each has its frame record's two
+// below it, which at 256 slots had cut the chain to 27 calls.
+func TestJITInlinesSmallRecursionDeep(t *testing.T) {
+	inlined := jitInlinedForTest(t)
+	const src = `
+	function even(k) { return k === 0 ? 1 : odd(k - 1) + 1; }
+	function odd(k) { return k === 0 ? 0 : even(k - 1) + 1; }
+	function loop(n) { var s = 0; for (var j = 0; j < n; j++) s = (s + even(64)) | 0; return s; }
+	loop(20000)`
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil || v.Number() != 20000*65%(1<<32) {
+		t.Fatalf("loop(20000) = %v, %v", v, err)
+	}
+	if n := len(inlined["even"]); n < 32 {
+		t.Errorf("even's code inlined %d calls of the chain, want 32 or more", n)
+	}
+}

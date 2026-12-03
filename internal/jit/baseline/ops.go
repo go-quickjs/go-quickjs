@@ -336,11 +336,11 @@ func (c *Compiler) latticeSet(pc int, bits uint8) bool {
 // prologue where target heads a loop of one block whose registers the
 // cache holds as the prologue holds them, its head where not.
 func (c *Compiler) backTo(target int) Label {
-	h := c.heads[target]
+	h := c.headOf(target)
 	if h == nil || !h.bound {
 		return c.labels[target]
 	}
-	for _, e := range h.regs {
+	for _, e := range c.snapOf(h.regs) {
 		i := c.cache.find(e.slot)
 		if i < 0 || c.cache.e[i].x != e.x {
 			return c.labels[target]

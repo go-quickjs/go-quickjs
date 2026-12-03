@@ -94,7 +94,8 @@ register interpreter --(samples)--> jitRegFor
 | `verify` | A module of its own that checks the code `mir` makes for both targets against `golang.org/x/arch`'s disassemblers, and `jitprof`, which joins a CPU profile with the code. |
 | `entry_amd64.s`, `entry_arm64.s` | Entry from Go (`enterSSA`, `enterRaw`), the calls of Go native code makes (`callGo`), and the barrier's store (`storeRef`). |
 | `memory_unix.go`, `memory_windows.go`, `memory_windows_amd64.s` | Executable memory: `mmap` and `mprotect`, `VirtualAlloc` and `VirtualProtect`. |
-| `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance. |
+| `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance (darwin's by `sys_icache_invalidate`, `memory_darwin.go`). |
+| `memory_darwin.go`, `libsystem_darwin_arm64.s` | darwin's code in MAP_JIT memory, written in a thread's window (`pthread_jit_write_protect_np`), reached without cgo; a megabyte a chunk. An ad-hoc-signed binary needs no entitlement; a hardened-runtime app needs `com.apple.security.cs.allow-jit`. |
 | `policy_darwin.go`, `policy_linux_arm64.go` | Each OS's policy for executable memory. |
 | `jit_disabled.go` | The stubs for builds and targets without the tier. |
 | `internal/vm/jit_tier.go` | Tier-up from the register interpreter: sampling, entry at calls and by on-stack replacement, invalidation, what exits teach. |
@@ -5092,7 +5093,7 @@ executable memory, the runtime marks the JIT unavailable for good.
   (`dc cvau`), a barrier, each instruction line invalidated (`ic ivau`), a
   barrier, and an `isb`. Code is mapped read/write and sealed read/execute
   by `mmap` and `mprotect` as on linux/amd64 (`memory_unix.go`); the arena
-  reads the page size from the OS, and its 64 KB chunks are whole pages on
+  reads the page size from the OS, and its 256 KB chunks are whole pages on
   4, 16 and 64 KB kernels alike. `TestRewrittenCodeRuns` rewrites a function
   in place thousands of times and runs each, which a missing or short flush
   fails on hardware (an emulator such as qemu sees writes to code without
@@ -5710,12 +5711,29 @@ table switches.
 
 **When.** A template is given baseline code when it has spent its
 baseline budget, 8 runs of its length in its runs or its back edges
-(`jitBLRuns`, `jitBLDue`), in batches of about 256 instructions placed
-together (`jitBLEnqueue`, `jitBLCompileBatch`), in the background where
+(`jitBLRuns`, `jitBLDue`), in batches of about 1,024 instructions placed
+together (`jitBLEnqueue`, `jitBLCompileBatch`; V8-like: V8 compiles its
+batch at 4 KB of estimated code, 7 bytes a byte of bytecode, about 585
+bytes of it, counting a function again each time it is enqueued as a
+template due again is counted here; 1,024 register instructions are some
+145 KB of code), in the background where
 the runtime compiles there (`blJob`), installed at a check
 (`jitBLDrain`). `JITBaselineFirst` compiles at a template's first run.
-With the optimizing tier on (`JITBaselineTier` beside it) the optimizing
-tier compiles at its own budget as without.
+With the optimizing tier on (`JITBaselineTier` beside it) the two
+budgets are counted side by side (`jitBLSpend`, `jitBLLeft`): the
+optimizing tier's checks are armed with no more than the baseline's has
+left, and the optimizing tier compiles at its own budget as without.
+
+**Feedback.** The code's property sites feed the optimizing tier as the
+handlers' do: a miss is the handler's, which fills the site's entries,
+until the site gives them up (`MaxFills`); only then does a site compiled
+for many shapes probe the realm's shared cache (`layMegaRead`,
+`setPropOther`). Compiled to probe it once its entries had been filled
+twice, a site had kept the two shapes it had at the compile, and the
+optimizing tier, compiled for them, was deoptimized at every other:
+Octane's Typescript with both tiers made 680 optimizing compiles and 324
+deoptimizations (127 of them read/poly, 40 read/mega, 34 write/poly),
+560 and 201 without the baseline tier, 561 and 200 with it now.
 
 **Typed code.** Typed code (asm.js's T) has a mode of its own
 (`typed.go`, `Template.Typed`): each T operation's template over its
@@ -5730,15 +5748,22 @@ compile there.
 **Memory.** The code marks its template used at its entry from the table
 (the pc map's entry 0 is a mark before pc 0's code) and where a back edge
 spends its budget (`closureCode.jitBLUsed`). The flush lets go of code
-unmarked between two of its looks (`blFlush`); `makeRoom` reclaims it,
-the least recently used first, none young, after refusals and before
-optimized code (`jitVictimBaseline`). Its frames go on in the
-interpreter, and the template is given code again once hot again. Code a
-frame record's return address points into -- a call its code made whose
-callee has not returned -- is kept by both, and by the memory limit's
-settle, which is makeRoom's (`blOnStack`, a look at the number words of
-the stack in use), as a collector keeps the code a frame on the stack
-runs.
+unmarked between two of its looks (`blFlush`). What the code holds, with
+its maps (`blBytes`), is bounded apart from the optimizing tier's budget,
+by a quarter of it (`jitBLShare`, `blBudget`), and never takes that
+tier's room, as V8 charges Sparkplug's code to none of its optimizing
+compilers: a compile its bound has no room for reclaims baseline code,
+the least recently used first, none young (`blMakeRoom`, `blVictims`,
+whose epochs count the collector's cycles as V8's bytecode ages), and
+where that makes no room the template runs in the interpreter until its
+next check finds some. Counted in the one budget, the baseline code of
+Octane's run in one process -- 11.7 MiB of 32 by its end -- had the cache
+drop 1,725 functions' optimized code in Typescript. Its frames go on in
+the interpreter, and the template is given code again once hot again.
+Code a frame record's return address points into -- a call its code
+made whose callee has not returned -- is kept by both (`blOnStack`, a
+look at the number words of the stack in use), as a collector keeps the
+code a frame on the stack runs.
 
 **Tests.** `TestBaseline*`: each owned operation against the
 interpreter, idle and while the collector marks; the micro suite's every

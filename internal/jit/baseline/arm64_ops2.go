@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -19,7 +19,7 @@ func (c *Compiler) globalSlot(C int, miss Label) {
 	a.Load(x3, ctx, l.CtxEpoch)
 	a.Load(x3, x3, 0)
 	a.AddImm(x3, x3, 1, true)
-	c.lit(x1, uint64(c.t.EpochsAddr)+8*uint64(C))
+	c.litUnique(x1, uint64(c.t.EpochsAddr)+8*uint64(C))
 	c.cmpMem(x3, x1, 0)
 	a.BCond(NE, miss)
 	c.icEntry(C)
@@ -85,6 +85,10 @@ func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
 	}
 	c.room(1)
 	miss := c.miss(pc, w)
+	if c.getPropOwn(A, B, C, miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.object(B, miss)
 	c.icEntry(C)
 	c.readSlot(miss, goMiss, C)
@@ -108,11 +112,7 @@ func (c *Compiler) valueOf(r uint16) {
 		a.FMovFromF(x5, x)
 		a.Bind(done)
 		a.MovImm(x4, 0)
-		c.later(func() {
-			a.Bind(nan)
-			a.Load(x5, ctx, c.l.CtxNaN)
-			a.B(done)
-		})
+		c.laterK(coldItem{f: ckNaNWord, l: labs(nan, done)})
 		return
 	}
 	c.ldSlot(x5, r)
@@ -128,7 +128,7 @@ func (c *Compiler) storeAt() {
 	c.testMarking(marking)
 	a.Store(x0, 8, x4)
 	a.Bind(done)
-	c.stub(stub{kind: stubStoreAt, at: marking, back: done, to: c.barrierRoutine()})
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
 }
 
 // upvalAddr puts in x3 the address of the Value of the frame closure's
@@ -207,6 +207,23 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		hx, held = c.cache.e[i].x, true
 	}
 	after := a.NewLabel()
+	if key != l.AtomLength && !mega {
+		c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
+	} else {
+		c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
+	}
+	c.valueOf(w.B())
+	c.storeAt()
+	a.Bind(after)
+	c.stats.Owned++
+	return true
+}
+
+// setPropOther is a write's other case where the site writes an array's
+// length or has met many shapes (setProp).
+func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
+	a := &c.a
+	l := c.l
 	c.later(func() {
 		a.Bind(other)
 		if key == l.AtomLength {
@@ -218,14 +235,20 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		c.link(store)
 		if !mega {
 			a.AdrJump(x0, miss)
-			a.B(routine)
+			c.jmpTo(routine)
 			return
 		}
-		// A site that has met many shapes: the object's own property
+		// A site that has not given up its entries yet (MaxFills): its
+		// misses the handler's, which fills them (amd64's layMegaRead).
+		filling := a.NewLabel()
+		a.LoadU8(x4, x1, l.CacheFills)
+		a.CmpImm(x4, int64(l.MaxFills), false)
+		a.BCond(LO, filling)
+		// A site that has given up its entries: the object's own property
 		// written in place where the entries find nothing.
 		megaW := a.NewLabel()
 		a.AdrJump(x0, megaW)
-		a.B(routine)
+		c.jmpTo(routine)
 		a.Bind(megaW)
 		a.MovImm(x2, uint64(key))
 		c.link(store)
@@ -234,13 +257,11 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		} else {
 			a.AdrJump(x0, miss)
 		}
-		a.B(c.megaWriteRoutine())
+		c.jmpTo(c.megaWriteRoutine())
+		a.Bind(filling)
+		a.AdrJump(x0, miss)
+		c.jmpTo(routine)
 	})
-	c.valueOf(w.B())
-	c.storeAt()
-	a.Bind(after)
-	c.stats.Owned++
-	return true
 }
 
 // setRoutine is the compile's way of a store whose object, at x3, is not
@@ -254,6 +275,10 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 // and x8.
 func (c *Compiler) setRoutine() Label {
 	if c.set >= 0 {
+		return c.set
+	}
+	if c.sharedRoutine(&c.set, rSet) {
+		c.setAdd = c.routine(rSetAdd)
 		return c.set
 	}
 	a := &c.a
@@ -337,7 +362,7 @@ func (c *Compiler) setRoutine() Label {
 		a.Store(ctx, l.CtxScratch+56, x8)
 		a.Store(ctx, l.CtxScratch+48, lnk)
 		c.link(cont)
-		a.B(barrier)
+		c.jmpTo(barrier)
 		a.Bind(cont)
 		a.Load(x0, ctx, l.CtxScratch+56)
 		a.Load(lnk, ctx, l.CtxScratch+48)
@@ -484,7 +509,7 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 			c.link(yes)
 			a.AdrJump(x0, no)
 			a.AdrJump(x1, miss)
-			a.B(c.strEqRoutine())
+			c.jmpTo(c.strEqRoutine())
 		}
 		a.Bind(objs)
 		a.B(no)
@@ -513,6 +538,9 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 // x1, a miss. It uses x2, x5, x6 and x8.
 func (c *Compiler) strEqRoutine() Label {
 	if c.strEq >= 0 {
+		return c.strEq
+	}
+	if c.sharedRoutine(&c.strEq, rStrEq) {
 		return c.strEq
 	}
 	a := &c.a
@@ -657,7 +685,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		c.lit(x5, lat)
 		c.link(merge)
 		a.AdrJump(x0, miss)
-		a.B(routine)
+		c.jmpTo(routine)
 	})
 	c.elemsDense(l.FlagMapped|l.FlagExt, miss)
 	c.elemAt(x1, x1, miss)
@@ -732,29 +760,17 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	c.const64(x2, l.HoleWord)
 	c.cmpMem(x2, x1, 0)
 	a.BCond(EQ, hole)
-	fillR := c.fillRoutine()
-	c.later(func() {
-		// A hole: filled where nothing on the array or its chain can see
-		// the store, the compile's.
-		a.Bind(hole)
-		c.link(store)
-		a.AdrJump(x0, miss)
-		a.B(fillR)
-	})
+	// A hole: filled where nothing on the array or its chain can see the
+	// store, the compile's.
+	c.laterK(coldItem{f: ckRoutine2, l: labs(hole, store, miss, c.fillRoutine())})
 	a.Bind(store)
 	c.valueOf(w.C())
 	a.MovRR(x0, x1)
 	c.storeAt()
 	a.Bind(done)
-	appendR := c.appendRoutine()
-	c.later(func() {
-		// Past the elements: an append at the length, the compile's;
-		// else, as the handlers go on, a typed array's store.
-		a.Bind(past)
-		c.link(store)
-		a.AdrJump(x0, other)
-		a.B(appendR)
-	})
+	// Past the elements: an append at the length, the compile's; else,
+	// as the handlers go on, a typed array's store.
+	c.laterK(coldItem{f: ckRoutine2, l: labs(past, store, other, c.appendRoutine())})
 	if pc >= len(c.t.Lattice) {
 		c.later(func() {
 			a.Bind(other)
@@ -789,10 +805,10 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 			a.B(done)
 			a.Bind(generic)
 		}
-		c.lit(x5, uint64(c.t.LatticeAddr)+uint64(pc))
+		c.litUnique(x5, uint64(c.t.LatticeAddr)+uint64(pc))
 		c.link(done)
 		a.AdrJump(x0, miss)
-		a.B(routine)
+		c.jmpTo(routine)
 	})
 	c.stats.Owned++
 	return true
@@ -808,6 +824,10 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 // hole of the element at x1, which it keeps. They use x2, x4, x5 and x9.
 func (c *Compiler) appendRoutine() Label {
 	if c.appendR >= 0 {
+		return c.appendR
+	}
+	if c.sharedRoutine(&c.appendR, rAppend) {
+		c.fillR = c.routine(rFill)
 		return c.appendR
 	}
 	a := &c.a
@@ -954,7 +974,7 @@ func (c *Compiler) arrayLength(B uint16, hx XReg, held bool, other, miss, done L
 	a.Cbz(x6, cleared, true)
 	a.AddImm(x0, x0, 8, true)
 	c.link(back)
-	a.B(c.clearRoutine())
+	c.jmpTo(c.clearRoutine())
 	a.Bind(back)
 	a.Load(x3, ctx, l.CtxScratch+48)
 	a.Load(x5, x3, l.ObjSize+8)
@@ -1024,6 +1044,9 @@ type kindCase struct {
 // x2, x4, x5, x6 and x8.
 func (c *Compiler) typedStoreRoutine() Label {
 	if c.typedStore >= 0 {
+		return c.typedStore
+	}
+	if c.sharedRoutine(&c.typedStore, rTypedStore) {
 		return c.typedStore
 	}
 	a := &c.a
@@ -1101,6 +1124,9 @@ func (c *Compiler) typedStoreRoutine() Label {
 // x2, x4, x6, x8 and D0.
 func (c *Compiler) typedRoutine() Label {
 	if c.typed >= 0 {
+		return c.typed
+	}
+	if c.sharedRoutine(&c.typed, rTyped) {
 		return c.typed
 	}
 	a := &c.a

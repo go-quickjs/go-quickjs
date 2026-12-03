@@ -233,7 +233,7 @@ func (r *Runtime) regEnter(f *frame, c *regCode) *regState {
 // regLeave gives st back, holding nothing of its frame's that the
 // collector would keep: its registers' window is the runtime's stack.
 func (r *Runtime) regLeave(st *regState) {
-	st.f, st.c, st.cl, st.err, st.pend, st.pendJump = nil, nil, nil, nil, nil, false
+	st.f, st.c, st.cl, st.err = nil, nil, nil, nil
 	st.next = r.regFree
 	r.regFree = st
 }

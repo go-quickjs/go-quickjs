@@ -52,7 +52,9 @@ func TestLinuxExecutableProtectionAndRelease(t *testing.T) {
 	if err := loop.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if permissions := mappingAt(t, address); permissions != "" {
+	// Given back, or kept as a spare chunk of the process's, writable and
+	// not executable (chunkpool.go).
+	if permissions := mappingAt(t, address); permissions != "" && !(spareAt(uintptr(address)) && permissions == "rw-p") {
 		t.Fatalf("released code is still mapped: %s", permissions)
 	}
 }
@@ -95,7 +97,10 @@ func TestLinuxArenaProtectionAndRelease(t *testing.T) {
 	if err := last.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if permissions := mappingAt(t, address); permissions != "" || a.Chunks() != 0 {
+	// Given back, or kept as a spare chunk of the process's, writable and
+	// not executable (chunkpool.go).
+	permissions := mappingAt(t, address)
+	if permissions != "" && !(spareAt(uintptr(address)) && permissions == "rw-p") || a.Chunks() != 0 {
 		t.Fatalf("released arena: %q, %d mappings", permissions, a.Chunks())
 	}
 }

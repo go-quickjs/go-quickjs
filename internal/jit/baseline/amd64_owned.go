@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build (amd64 && !quickjs_blgen_arm64) || quickjs_blgen_amd64
 
 package baseline
 
@@ -27,22 +27,26 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	a.MovAddr(RAX, uint64(w))
 	a.MovAddr(RDX, l.Owned[i])
 	a.JmpReg(RDX)
-	c.later(func() {
-		// The return: the caller's state by blCont, back at R14; the
-		// value from the scratch into R[B]; the baseline table R13 again.
-		back := a.NewLabel()
-		c.throwPrefix(cont)
-		a.LeaLabel(R14, back)
-		a.MovAddr(RDX, l.OwnedCont)
-		a.JmpReg(RDX)
-		a.Bind(back)
-		a.Load(R9, RDI, l.CtxV0)
-		c.storeValue(w.B(), l.CtxV1, RDI)
-		a.MovAddr(R13, l.BLTable)
-		a.Store(RDI, l.CtxTable, R13)
-		a.Jmp(c.labels[pc+1])
-	})
+	c.laterK(coldItem{f: ckOwnedCont, l: labs(cont), pc: int32(pc), w: w})
 	c.stats.Owned++
+}
+
+// layOwnedCont is the owned call k.w's return at k.pc: the caller's state
+// by blCont, back at R14; the value from the scratch into R[B]; the
+// baseline table R13 again.
+func (c *Compiler) layOwnedCont(k *coldItem) {
+	a := &c.a
+	l := c.l
+	back := a.NewLabel()
+	c.throwPrefix(k.lab(0))
+	a.LeaLabel(R14, back)
+	a.JmpLabelMem(c.word(l.OwnedCont))
+	a.Bind(back)
+	a.Load(R9, RDI, l.CtxV0)
+	c.storeValue(k.w.B(), l.CtxV1, RDI)
+	a.LoadLabel(R13, c.word(l.BLTable))
+	a.Store(RDI, l.CtxTable, R13)
+	a.Jmp(c.labels[k.pc+1])
 }
 
 // throwPrefix lays the second address of the continuation cont, bound

@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -21,24 +21,29 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	a.Store(ctx, l.CtxBLRet, x4)
 	a.Adr(x4, c.labels[pc+1])
 	a.Store(ctx, l.CtxBLNext, x4)
-	c.lit(ip, uint64(c.t.CodeAddr)+uint64(pc)*8)
+	c.litOff(ip, uint64(c.t.CodeAddr), uint64(pc)*8)
 	a.Load(x0, ip, 0)
 	c.lit(x16, l.Owned[i])
 	a.Br(x16)
-	c.later(func() {
-		back := a.NewLabel()
-		c.throwPrefix(cont)
-		c.link(back)
-		c.lit(x16, l.OwnedCont)
-		a.Br(x16)
-		a.Bind(back)
-		a.Load(x5, ctx, l.CtxV0)
-		c.storeValue(w.B(), l.CtxV1, ctx)
-		c.lit(tab, l.BLTable)
-		a.Store(ctx, l.CtxTable, tab)
-		a.B(c.labels[pc+1])
-	})
+	c.laterK(coldItem{f: ckOwnedCont, l: labs(cont), pc: int32(pc), w: w})
 	c.stats.Owned++
+}
+
+// layOwnedCont is the owned call's return (amd64_owned.go's).
+func (c *Compiler) layOwnedCont(k *coldItem) {
+	a := &c.a
+	l := c.l
+	back := a.NewLabel()
+	c.throwPrefix(k.lab(0))
+	c.link(back)
+	c.lit(x16, l.OwnedCont)
+	a.Br(x16)
+	a.Bind(back)
+	a.Load(x5, ctx, l.CtxV0)
+	c.storeValue(k.w.B(), l.CtxV1, ctx)
+	c.lit(tab, l.BLTable)
+	a.Store(ctx, l.CtxTable, tab)
+	a.B(c.labels[k.pc+1])
 }
 
 // throwPrefix is amd64's: the second address of the continuation cont,

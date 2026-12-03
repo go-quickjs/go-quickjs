@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 

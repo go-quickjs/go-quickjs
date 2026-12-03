@@ -2488,6 +2488,11 @@ and 2.
   first measurement; templates that do less than the handlers -- the
   fast path of the kinds the feedback says, a miss into the handler for
   the rest -- compile at 0.3 to 0.45 us an instruction in 83 to 124 bytes.
+  The tier's whole time on a first run, an instruction, on a Ryzen 5 3600
+  (`-jit -jitbaselineonly`, four padded placements): Typescript 0.481
+  us, Box2D 0.567, PdfJS 0.538, RayTrace 0.519, FirstRender 0.487 --
+  three over the kill gate, a follow-up; an Apple M5 Max at GOMAXPROCS=1
+  0.17 to 0.24.
   A compiler for each architecture, amd64's and arm64's, from one list
   of templates. Calls and returns are the code's own, by the owned
   handlers and the entry word (docs/calls.md, "Calls baseline code
@@ -2515,7 +2520,25 @@ and 2.
     tier-up stays the link.
   - *The tier-up policy, timed:* baseline code beside the optimizing
     tier at 8 x length: mixed (Box2D and PdfJS gain, Typescript, RayTrace
-    and FirstRender lose a little), not the default; D4's 2x and 4x
+    and FirstRender lose a little), not the default. Now: its sites feed
+    the optimizing tier as the handlers' do (Typescript's optimizing
+    compiles and deoptimizations those of the optimizing tier alone, 561
+    and 200 against 560 and 201, from 680 and 324), its budget 8 runs
+    counted beside the optimizing tier's, its code bounded apart (a
+    quarter of the JIT's budget: Typescript's evictions of optimized code
+    in one Octane process 0, from 1,725). Both tiers against the
+    optimizing tier alone, on a Ryzen 5 3600 at two padded placements:
+    the V8 suite's composite level (9,488 against main's 9,490); the
+    heavy suites level steady, Octane's first runs 1.0 to 1.7% slower;
+    v8bench's fresh workloads -- code kept on a runtime 2 to 7% faster,
+    but bundles run anew 30% (ProgramBundle) and 9% (EvalBundle) slower
+    compiling on the spot and at one thread, where each function the
+    bundle runs a few times is given baseline code on the goroutine;
+    Typescript's first+steady 2.2% slower compiling in the background,
+    3.2 to 4.5% on the spot. So the tier stays opt-in
+    (`-jitbaselinetier`); its compile's cost on the goroutine, and
+    whether a function a bundle runs a handful of times should earn
+    baseline code at all, come first. D4's 2x and 4x
     thresholds worse on every target but PdfJS, 400 stays; the back-off
     (a deopt doubling the next budget) 4 to 9% worse, dropped; the raise
     mixed, 500 stays; the delay bit not tried, no count of a compiled

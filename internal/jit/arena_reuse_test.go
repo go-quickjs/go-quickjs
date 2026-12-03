@@ -64,6 +64,7 @@ func TestReusingArena(t *testing.T) {
 
 // A batch placed apart in a reusing arena starts on a page of its own; the
 // space before it is placed in later, and the batch's own once released.
+// Where code is written in a thread's window, it follows the code before.
 func TestReusingArenaApart(t *testing.T) {
 	a := NewReusingArena()
 	first, err := PlaceRaw(a, make([]byte, 100))
@@ -73,6 +74,13 @@ func TestReusingArenaApart(t *testing.T) {
 	batch, err := PlaceRawApart(a, make([]byte, 64), make([]byte, 64))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if writeWindows {
+		// Written in a thread's window, a batch follows the code before it.
+		if batch[0].Base() != first.Base()+128 || batch[1].Base() != batch[0].Base()+64 {
+			t.Fatalf("batch at %#x and %#x, the first code at %#x", batch[0].Base(), batch[1].Base(), first.Base())
+		}
+		return
 	}
 	page := uintptr(os.Getpagesize())
 	if batch[0].Base()%page != 0 || batch[0].Base() <= first.Base() || batch[1].Base() != batch[0].Base()+64 {

@@ -2,6 +2,7 @@ package amd64
 
 import (
 	"encoding/binary"
+	"errors"
 	"math/rand/v2"
 	"testing"
 )
@@ -207,5 +208,69 @@ func TestFinishJmpNear(t *testing.T) {
 	a.JmpNear(to)
 	if _, err := a.Finish(); err == nil {
 		t.Fatal("a near jump 200 bytes back finished")
+	}
+}
+
+// Sized code has each jump's length chosen as it is emitted: a jump back
+// to a label within a byte's displacement two bytes, one further back or
+// to a label not yet bound its long form, JmpNear's and JccNear's two
+// bytes, alignments padded at once; Finish moves nothing, patching each
+// displacement to its label, and fails on a near jump past its reach.
+func TestFinishSized(t *testing.T) {
+	var a Asm
+	a.Sized = true
+	top, far, near, end := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(top)
+	a.Ud2()
+	a.Jmp(top)             // back, near: EB
+	a.Jcc(CondE, top)      // back, near: 74
+	a.Jmp(far)             // forward: E9 rel32
+	a.Jcc(CondNE, far)     // forward: 0F 85 rel32
+	a.JccNear(CondB, near) // 72
+	a.JmpNear(near)        // EB
+	a.Align(8)
+	if a.Len()%8 != 0 {
+		t.Fatalf("aligned at %d", a.Len())
+	}
+	a.Bind(near)
+	for range 130 {
+		a.emit(0x90)
+	}
+	a.Jcc(CondL, top) // back, past a byte: 0F 8C
+	a.Bind(far)
+	a.Jmp(end)
+	a.Bind(end)
+	n := a.Len()
+	code, err := a.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(code) != n {
+		t.Fatalf("%d bytes after Finish, %d before", len(code), n)
+	}
+	rel32 := func(at int) int { return at + 4 + int(int32(binary.LittleEndian.Uint32(code[at:]))) }
+	rel8 := func(at int) int { return at + 1 + int(int8(code[at])) }
+	if code[2] != 0xEB || rel8(3) != 0 || code[4] != 0x74 || rel8(5) != 0 {
+		t.Fatalf("back jumps: % x", code[:6])
+	}
+	if code[6] != 0xE9 || rel32(7) != a.Offset(far) || code[11] != 0x0F || code[12] != 0x85 || rel32(13) != a.Offset(far) {
+		t.Fatalf("forward jumps: % x", code[6:17])
+	}
+	if code[17] != 0x72 || rel8(18) != a.Offset(near) || code[19] != 0xEB || rel8(20) != a.Offset(near) {
+		t.Fatalf("near jumps: % x", code[17:21])
+	}
+	if at := a.Offset(near) + 130; code[at] != 0x0F || code[at+1] != 0x8C || rel32(at+2) != 0 {
+		t.Fatalf("far back jump: % x", code[at:at+6])
+	}
+	var b Asm
+	b.Sized = true
+	l := b.NewLabel()
+	b.JmpNear(l)
+	for range 200 {
+		b.emit(0x90)
+	}
+	b.Bind(l)
+	if _, err := b.Finish(); !errors.Is(err, ErrNearJump) {
+		t.Fatalf("a near jump 200 bytes away: %v", err)
 	}
 }

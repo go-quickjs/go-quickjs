@@ -12,7 +12,8 @@ import (
 // Code placed raw and abandoned -- its holder collected without Close, as
 // a runtime a host dropped is -- is released by its cleanup, so that its
 // arena maps nothing once it has run; code closed first is released once,
-// its cleanup stopped. Placed apart, each code of a batch goes on its own.
+// its cleanup stopped. Placed apart, a batch's codes share a cleanup: an
+// abandoned one goes with the last of them.
 func TestRawCodeAbandonedIsReleased(t *testing.T) {
 	waitMapped := func(a *Arena, want int) int {
 		t.Helper()
@@ -39,33 +40,40 @@ func TestRawCodeAbandonedIsReleased(t *testing.T) {
 		}
 	})
 	t.Run("apart", func(t *testing.T) {
+		// A batch's codes are released by one cleanup, the batch's: a code
+		// closed goes at once, those abandoned once none of the batch's
+		// codes is reachable.
 		a := NewArena()
 		var kept *RawCode
 		func() {
-			raws, err := PlaceRawApart(a, storeCode(1, 100), storeCode(2, 100))
+			raws, err := PlaceRawApart(a, storeCode(1, 100), storeCode(2, 100), storeCode(3, 100))
 			if err != nil {
 				t.Fatal(err)
 			}
-			kept = raws[1]
+			if err := raws[0].Close(); err != nil {
+				t.Fatal(err)
+			}
+			kept = raws[2]
 		}()
-		// The first abandoned, the second kept: the chunk they share stays,
-		// with the second's bytes alone live.
-		for i := 0; i < 10; i++ {
+		// The first closed, the second abandoned, the third kept: the
+		// second stays with the third.
+		for i := 0; i < 5; i++ {
 			runtime.GC()
 			time.Sleep(time.Millisecond << i)
-			if _, live := a.Mapped(); live == kept.Size() {
-				break
-			}
 		}
-		if _, live := a.Mapped(); live != kept.Size() {
-			t.Errorf("one of two codes abandoned: %d bytes live, want the other's %d", live, kept.Size())
+		if _, live := a.Mapped(); live != 2*kept.Size() {
+			t.Errorf("one code of three closed, one abandoned, one kept: %d bytes live, want two codes' %d", live, 2*kept.Size())
 		}
 		var got uint64
 		kept.Enter(unsafe.Pointer(&got))
-		if got != 2 {
-			t.Errorf("the code kept stored %d, want 2", got)
+		if got != 3 {
+			t.Errorf("the code kept stored %d, want 3", got)
 		}
 		runtime.KeepAlive(kept)
+		kept = nil
+		if mapped := waitMapped(a, 0); mapped != 0 {
+			t.Errorf("a batch abandoned: the arena maps %d bytes after 10 collections, want none", mapped)
+		}
 	})
 	t.Run("closed", func(t *testing.T) {
 		a := NewArena()

@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -37,6 +37,11 @@ import (
 // The code never touches x18, x26, x27 (the encoder's temporary for large
 // offsets and immediates), x28, x29 or x30. D0 to D3 are the templates'
 // scratch, D4 to D15 the register cache's.
+
+// Arch is the architecture the compiler makes code for: arm64's, the
+// build's own or, with the quickjs_blgen_arm64 tag, another host's, whose
+// generator lays arm64's routines (internal/vm/internal/baselinegen).
+const Arch = "arm64"
 
 type (
 	// Asm is the assembler.
@@ -170,15 +175,55 @@ func (f fop) farith() a64.FOp {
 // the addresses its code loads, by address, each a table the assembler
 // places within a literal load's reach (LoadTable).
 type archState struct {
-	lits map[uint64]Label
+	lits ltab[uint64]
+	// recent are the last literals by a hash of their value, good while
+	// gen is the compile's (archReset): a compile's repeats of one -- its
+	// code's address, a routine's -- found without the map's hashing.
+	recent [64]struct {
+		v   uint64
+		l   Label
+		gen uint32
+	}
+	gen uint32
 }
 
 func (c *Compiler) archReset() {
-	if c.arch.lits == nil {
-		c.arch.lits = map[uint64]Label{}
-	}
-	clear(c.arch.lits)
+	// No pool: a function's code is within every branch's reach but past
+	// a megabyte's, which a compile makes with pools (Compile).
+	c.a.Unpooled = !c.unsized
+	c.arch.gen++
+	c.arch.lits.reset()
 }
+
+// archCode is the assembler's code, a view of its buffer (FinishView): the
+// compile's until its next, as amd64's is.
+func (c *Compiler) archCode() ([]byte, error) { return c.a.FinishView() }
+
+// litOff is dst = base+off, base a literal shared by every use of it (the
+// template's code's first instruction, a tool's counts) and off added:
+// one literal of the base, not one of each sum.
+func (c *Compiler) litOff(dst Reg, base, off uint64) {
+	c.lit(dst, base)
+	if off != 0 {
+		c.a.AddImm(dst, dst, int64(off), true)
+	}
+}
+
+// archReserve makes the assembler's buffers ready for n instructions'
+// code (reserve): about the most a large function of the suites needs an
+// instruction, 135 bytes, 9 labels and 12 fixups.
+func (c *Compiler) archReserve(n int) { c.a.ReserveIn(&c.z, 136*n+1024, 10*n+64, 12*n+64) }
+
+// condReach is a conditional branch's reach, a megabyte either way, which
+// a branch in code without pools must be within.
+const condReach = 1 << 20
+
+// archPastReach reports whether n instructions' code, at the bytes an
+// instruction the compile reserves (archReserve), is past a conditional
+// branch's reach: compiled without pools, such a function's code had a
+// branch past it, and was compiled again with them (Compile), twice the
+// compile's work.
+func (c *Compiler) archPastReach(n int) bool { return 136*n+2048 > condReach }
 
 // archFinish places the tables no pool has placed, after the cold code.
 func (c *Compiler) archFinish() { c.a.Tables() }
@@ -191,16 +236,38 @@ func (c *Compiler) lit(dst Reg, v uint64) {
 		a.MovImm(dst, v)
 		return
 	}
-	l, ok := c.arch.lits[v]
-	if !ok {
-		var b [8]byte
-		for i := range b {
-			b[i] = byte(v >> (8 * i))
-		}
-		l = a.Table(b[:])
-		c.arch.lits[v] = l
+	// The last literals by a hash of their value, the map behind them.
+	h := &c.arch.recent[(v^v>>17^v>>31)&uint64(len(c.arch.recent)-1)]
+	if h.gen == c.arch.gen && h.v == v {
+		a.LoadTable(dst, h.l)
+		return
 	}
+	hv := hash64(v)
+	l, ok := c.arch.lits.get(v, hv)
+	if !ok {
+		l = c.litTable(v)
+		c.arch.lits.put(v, hv, l)
+	}
+	h.v, h.l, h.gen = v, l, c.arch.gen
 	a.LoadTable(dst, l)
+}
+
+// litUnique is lit of a value the compile loads once -- an address of
+// the instruction's own, its lattice byte or its global site's epoch --
+// which no other load shares: its table made at once, not looked up.
+func (c *Compiler) litUnique(dst Reg, v uint64) {
+	// Its MOVZ and MOVKs: an address's three, no load of a pool's word,
+	// whose table, label and fixup a compile makes and places for each.
+	c.a.MovImm(dst, v)
+}
+
+// litTable is a table of the word v.
+func (c *Compiler) litTable(v uint64) Label {
+	var b [8]byte
+	for i := range b {
+		b[i] = byte(v >> (8 * i))
+	}
+	return c.a.Table(b[:])
 }
 
 // trap is an instruction that faults (UDF), past the last instruction.
@@ -212,14 +279,8 @@ func (c *Compiler) words(l Label, v ...uint64) {
 	for a.Len()%8 != 0 {
 		a.Data([]byte{0x1f, 0x20, 0x03, 0xd5})
 	}
-	b := make([]byte, 8*len(v))
-	for i, q := range v {
-		for j := range 8 {
-			b[8*i+j] = byte(q >> (8 * j))
-		}
-	}
 	a.Bind(l)
-	a.Data(b)
+	a.Data64(v...)
 }
 
 // ldSlot and ldPtr are dst = register r's number word and its pointer
@@ -275,12 +336,25 @@ func (c *Compiler) storeCall(cont Label) {
 func (c *Compiler) link(back Label) { c.a.AdrJump(lnk, back) }
 
 // raw emits one instruction's word.
-func (c *Compiler) raw(w uint32) {
-	c.a.Data([]byte{byte(w), byte(w >> 8), byte(w >> 16), byte(w >> 24)})
-}
+func (c *Compiler) raw(w uint32) { c.a.Word(w) }
 
 // eorAsr63 is dst = n ^ (n >> 63), arithmetic: n's bits, negated where n
 // is negative (EOR, shifted register).
 func (c *Compiler) eorAsr63(dst, n Reg) {
 	c.raw(0xCA800000 | uint32(n)<<16 | 63<<10 | uint32(n)<<5 | uint32(dst))
+}
+
+func init() {
+	coldFns[ckEntry] = (*Compiler).layEntry
+	coldFns[ckLearn] = (*Compiler).layLearn
+	coldFns[ckLoader] = (*Compiler).layLoader
+	coldFns[ckMegaRead] = (*Compiler).layMegaRead
+	coldFns[ckNaNWord] = (*Compiler).layNaNWord
+	coldFns[ckOwnedCont] = (*Compiler).layOwnedCont
+	coldFns[ckPrimMethod] = (*Compiler).layPrimMethod
+	coldFns[ckRecvStore] = (*Compiler).layRecvStore
+	coldFns[ckRoutine2] = (*Compiler).layRoutine2
+	coldFns[ckSpent] = (*Compiler).laySpent
+	coldFns[ckToHandler] = (*Compiler).layToHandler
+	coldFns[ckWide32] = (*Compiler).layWide32
 }

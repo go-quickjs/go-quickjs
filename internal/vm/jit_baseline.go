@@ -3,9 +3,11 @@
 package vm
 
 import (
+	"cmp"
 	"encoding/binary"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -208,13 +210,60 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 }
 
 // jitBLRuns is the baseline tier's budget, in its function's runs:
-// V8's invocation_count_for_feedback_allocation.
+// V8's invocation_count_for_feedback_allocation, 8, the point at which a
+// function's feedback vector is made and Sparkplug's compile of it asked
+// for. Where the optimizing tier runs too, its budget is counted beside
+// this one, unchanged (jitBLSpend).
 const jitBLRuns = 8
 
+// jitBLWork is the baseline tier's budget of register code c, in work:
+// jitBLRuns runs of its length.
+func jitBLWork(c *regCode) int64 { return jitBLRuns * int64(max(len(c.rc.Code), 1)) }
+
+// jitBLSpend spends work of the baseline tier's budget of cl's function,
+// its register code c, in a runtime whose optimizing tier runs beside it,
+// at the checks the optimizing tier's budget makes, which are armed with
+// no more than the baseline's has left (jitBLLeft): once its runs and its
+// loops have done jitBLWork, its baseline code is asked for (jitBLDue),
+// and at each check after until it is made, each counting it toward its
+// batch again.
+func (r *Runtime) jitBLSpend(cl *closure, c *regCode, work int64) {
+	cc := cl.closureCode
+	if cc == nil || cc.jitBL != nil || c.typed || cl.reg != c {
+		return
+	}
+	life := r.jitRegLifeOf(cl)
+	if life.blWork += work; life.blWork >= jitBLWork(c) {
+		r.jitBLDue(cl, c)
+	}
+}
+
+// jitBLLeft is the work left of the baseline tier's budget of cl's
+// function, its register code c, where the optimizing tier's is counted
+// beside it, which arms that one with no more (jitRegArm,
+// jitRegArmEdges): math.MaxInt64 where none is left or none is counted --
+// the tier off or alone, its code made, code it is not made for.
+func (r *Runtime) jitBLLeft(cl *closure, c *regCode) int64 {
+	s := r.jit
+	if s == nil || !s.blTier || s.blOnly || !r.runNative || c.typed || cl.reg != c || cl.closureCode.jitBL != nil {
+		return math.MaxInt64
+	}
+	var spent int64
+	if life := r.jitRegLifeIfAny(cl); life != nil {
+		spent = life.blWork
+	}
+	if left := jitBLWork(c) - spent; left > 0 {
+		return left
+	}
+	return math.MaxInt64
+}
+
 // JITBaselineTier compiles each template to baseline code once it has
-// spent jitBLRuns runs of its length, in its runs or its loops, in a
-// runtime whose optimizing tier is off (JITBaselineOnly): a tool's switch
-// until the tier-up policy is the default's (v8bench's -jitbaselineonly).
+// spent jitBLRuns runs of its length, in its runs or its loops: alone in a
+// runtime whose optimizing tier is off (JITBaselineOnly), or beside the
+// optimizing tier, whose budget is counted as without it (jitBLSpend). A
+// tool's switch until the tier-up policy is the default's (v8bench's
+// -jitbaselinetier and -jitbaselineonly).
 var JITBaselineTier bool
 
 // jitBLTierOn reports whether the runtime's templates are given baseline
@@ -444,7 +493,7 @@ func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 		binary.LittleEndian.PutUint32(all[at:], uint32(int32(to-(at+4))))
 	}
 	s.blHot, s.blCold, s.blFix = hot[:0], cold[:0], fix[:0]
-	if !s.makeRoom(len(all) + 4*len(pcmap)) {
+	if !s.blMakeRoom(len(all) + 4*len(pcmap)) {
 		return false
 	}
 	placed, err := jit.PlaceRaw(s.arena, all)
@@ -580,8 +629,54 @@ func (s *jitState) blFlush(tick uint64) {
 	}
 }
 
-// blVictims adds to v the baseline code the cache may reclaim at epoch
-// now for room (makeRoom): what has gone unused for jitCodeAge epochs, or,
+// jitBLShare is the baseline tier's bound as a share of the JIT's budget
+// (jitBudget): a quarter of it, held apart from it. The baseline code
+// never takes the optimizing tier's room, nor the optimizing tier its
+// own, each bounded apart: counted in the one budget, the
+// baseline code of every function a run had made hot -- 11.7 MiB of
+// 32 by the end of Octane's run in one process, 107 to 166 bytes an
+// instruction -- had the cache drop 1,725 functions' optimized code to
+// make room in Typescript, none without the tier. A function its bound
+// has no room for runs in the interpreter until it does.
+const jitBLShare = 4
+
+// blBudget is the baseline tier's bound on what its code holds, with its
+// maps (blBytes).
+func (s *jitState) blBudget() int { return s.rt.jitBudget() / jitBLShare }
+
+// blMakeRoom makes room for need bytes of baseline code within the tier's
+// own bound (blBudget), and reports whether it did: the code the cache may
+// reclaim (blVictims) -- unused for jitCodeAge epochs, which count the
+// collector's cycles (V8-like: V8's bytecode ages at its full collections),
+// and none a frame record returns into -- the least recently used first, as
+// the flush ages the rest away (blFlush).
+func (s *jitState) blMakeRoom(need int) bool {
+	bound := s.blBudget()
+	if s.blBytes+need <= bound {
+		return true
+	}
+	if need > bound {
+		return false
+	}
+	now := s.epoch()
+	v := s.blVictims(nil, now)
+	slices.SortFunc(v, func(a, b jitVictim) int {
+		if a.used != b.used {
+			return cmp.Compare(a.used, b.used)
+		}
+		return cmp.Compare(a.serial, b.serial)
+	})
+	for i := range v {
+		if s.blBytes+need <= bound {
+			break
+		}
+		s.reclaim(&v[i], now)
+	}
+	return s.blBytes+need <= bound
+}
+
+// blVictims adds to v the baseline code the tier may reclaim at epoch now
+// for room (blMakeRoom): what has gone unused for jitCodeAge epochs, or,
 // settling, any; a template's code costs a compile of a fraction of a
 // millisecond to make again.
 //

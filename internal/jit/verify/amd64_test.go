@@ -310,6 +310,34 @@ func TestAMD64Branches(t *testing.T) {
 	}
 }
 
+// JccNear is a conditional jump of a byte's displacement in every
+// condition, and Sized code's conditional jump forward is one of 32 bits.
+func TestAMD64NearBranches(t *testing.T) {
+	for c := amd64.Cond(0); c < 16; c++ {
+		code := encode(func(a *amd64.Asm) {
+			l := a.NewLabel()
+			a.JccNear(c, l)
+			a.MovImm(amd64.RAX, 1)
+			a.Bind(l)
+			a.Ret()
+		})
+		if inst := decodeOne(t, "JccNear", code[:2]); inst.Op != jcc[c] || inst.Args[0] != x86asm.Rel(5) {
+			t.Fatalf("JccNear %d: %v", c, inst)
+		}
+		code = encode(func(a *amd64.Asm) {
+			a.Sized = true
+			l := a.NewLabel()
+			a.Jcc(c, l)
+			a.MovImm(amd64.RAX, 1)
+			a.Bind(l)
+			a.Ret()
+		})
+		if inst := decodeOne(t, "Sized Jcc", code[:6]); inst.Op != jcc[c] || inst.Args[0] != x86asm.Rel(5) {
+			t.Fatalf("Sized Jcc %d: %v", c, inst)
+		}
+	}
+}
+
 // JmpReg jumps through every register, and LeaLabel takes a label's
 // address, RIP-relative, into every register.
 func TestAMD64IndirectJumps(t *testing.T) {
@@ -345,6 +373,21 @@ func TestAMD64IndirectJumps(t *testing.T) {
 			if inst.Op != op.want || inst.Args[0] != r64(r) || !ok || m.Base != x86asm.RIP || m.Disp != 1 {
 				t.Fatalf("%s %v: % x is %v", op.name, r, code, inst)
 			}
+		}
+	}
+	// JmpLabelMem jumps through the word at a label, RIP-relative: six
+	// bytes.
+	{
+		code := encode(func(a *amd64.Asm) {
+			l := a.NewLabel()
+			a.JmpLabelMem(l)
+			a.Ret()
+			a.Bind(l)
+		})
+		inst := decodeOne(t, "JmpLabelMem", code[:6])
+		m, ok := inst.Args[0].(x86asm.Mem)
+		if inst.Op != x86asm.JMP || !ok || m.Base != x86asm.RIP || m.Disp != 1 {
+			t.Fatalf("JmpLabelMem: % x is %v", code, inst)
 		}
 	}
 	// LoadSDLabel loads the double at a label, RIP-relative, into every

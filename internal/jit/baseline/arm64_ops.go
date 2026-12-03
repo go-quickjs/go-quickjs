@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -131,19 +131,30 @@ func (c *Compiler) toInt32(r Reg, x XReg) {
 	wide, back := a.NewLabel(), a.NewLabel()
 	a.BCond(VS, wide)
 	a.Bind(back)
-	routine := c.wide32Routine()
-	c.later(func() {
-		ret := a.NewLabel()
-		a.Bind(wide)
-		if x != 0 {
-			a.FMov(0, x)
-		}
-		c.link(ret)
-		a.B(routine)
-		a.Bind(ret)
-		a.MovRR(r, x5)
-		a.B(back)
-	})
+	c.laterK(coldItem{f: ckWide32, l: labs(wide, back, c.wide32Routine()), x: x, r: [2]uint16{uint16(r)}})
+}
+
+// layWide32 is toInt32's way past 2^63 (amd64_ops.go's): its answer, in
+// x5, into register k.r[0].
+func (c *Compiler) layWide32(k *coldItem) {
+	a := &c.a
+	ret := a.NewLabel()
+	a.Bind(k.lab(0))
+	if k.x != 0 {
+		a.FMov(0, k.x)
+	}
+	c.link(ret)
+	c.jmpTo(k.lab(2))
+	a.Bind(ret)
+	a.MovRR(Reg(k.r[0]), x5)
+	a.B(k.lab(1))
+}
+
+// layNaNWord is k.l[0]: x5 the canonical NaN's word, on at k.l[1].
+func (c *Compiler) layNaNWord(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.a.Load(x5, ctx, c.l.CtxNaN)
+	c.a.B(k.lab(1))
 }
 
 // wide32Routine is the compile's ToInt32 of the number in D0 whose
@@ -154,6 +165,9 @@ func (c *Compiler) toInt32(r Reg, x XReg) {
 // and keeps x0 and x1.
 func (c *Compiler) wide32Routine() Label {
 	if c.wide32 >= 0 {
+		return c.wide32
+	}
+	if c.sharedRoutine(&c.wide32, rWide32) {
 		return c.wide32
 	}
 	a := &c.a
@@ -599,34 +613,39 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 		return
 	}
 	a := &c.a
-	l := c.l
 	learn, back := a.NewLabel(), a.NewLabel()
-	c.lit(x1, uint64(c.t.LatticeAddr)+uint64(pc))
+	c.litUnique(x1, uint64(c.t.LatticeAddr)+uint64(pc))
 	a.LoadU8(x6, x1, 0)
 	a.TstImm(x6, uint64(bits), false)
 	a.BCond(EQ, learn)
 	a.Bind(back)
-	var learns [2]Label
+	k := coldItem{f: ckLearn, l: labs(learn, back, -1, -1), n: uint64(len(xs))}
 	for i, x := range xs {
-		learns[i] = c.learnRoutine(x)
+		k.l[2+i] = int32(c.learnRoutine(x))
 	}
-	n := len(xs)
-	c.later(func() {
-		a.Bind(learn)
-		for i := range n {
-			next := a.NewLabel()
-			c.link(next)
-			a.B(learns[i])
-			a.Bind(next)
-		}
-		if imm {
-			// The immediate's kind, an int32's, where the byte lacks it.
-			a.LoadU8(x4, x1, 0)
-			c.logic(a64.Orr, x4, x4, uint64(l.LatticeInt32), false)
-			a.Store8(x1, 0, x4)
-		}
-		a.B(back)
-	})
+	if imm {
+		k.r[0] = 1
+	}
+	c.laterK(k)
+}
+
+// layLearn is latticeGuard's learning (amd64_ops.go's), the byte at x1.
+func (c *Compiler) layLearn(k *coldItem) {
+	a := &c.a
+	a.Bind(k.lab(0))
+	for i := range int(k.n) {
+		next := a.NewLabel()
+		c.link(next)
+		c.jmpTo(k.lab(2 + i))
+		a.Bind(next)
+	}
+	if k.r[0] != 0 {
+		// The immediate's kind, an int32's, where the byte lacks it.
+		a.LoadU8(x4, x1, 0)
+		c.logic(a64.Orr, x4, x4, uint64(c.l.LatticeInt32), false)
+		a.Store8(x1, 0, x4)
+	}
+	a.B(k.lab(1))
 }
 
 // learnRoutine is the compile's shared learning of the number in x, for
@@ -636,6 +655,9 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 func (c *Compiler) learnRoutine(x XReg) Label {
 	i := int(x - cacheRegs[0])
 	if c.learns[i] >= 0 {
+		return c.learns[i]
+	}
+	if c.sharedRoutine(&c.learns[i], rLearn+i) {
 		return c.learns[i]
 	}
 	a := &c.a
@@ -1075,21 +1097,28 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond Cond, s
 	a.BCond(LE, spent)
 	a.B(c.backTo(target))
 	a.Bind(skip)
-	c.later(func() {
-		// The template's work for back edges spent: the interrupt budget
-		// ended, as the feedback dispatcher's jumps end it, and the jump
-		// the handler's, which leaves the check to Go.
-		a.Bind(edgesEnd)
-		c.markUsed()
-		a.MovImm(bud, 1)
-		c.toHandler(spentPC, c.t.Code[spentPC])
-		// The budget spent: the jump the handler's, the budget as it found
-		// it.
-		a.Bind(spent)
-		c.markUsed()
-		a.AddImm(bud, bud, 1, true)
-		c.toHandler(spentPC, c.t.Code[spentPC])
-	})
+	c.laterK(coldItem{f: ckSpent, l: labs(edgesEnd, spent), pc: int32(spentPC)})
+}
+
+// laySpent is a backward jump's ways where its budget is spent
+// (amd64_ops.go's).
+func (c *Compiler) laySpent(k *coldItem) {
+	a := &c.a
+	spentPC := int(k.pc)
+	a.Bind(k.lab(0))
+	c.markUsed()
+	a.MovImm(bud, 1)
+	c.toHandler(spentPC, c.t.Code[spentPC])
+	a.Bind(k.lab(1))
+	c.markUsed()
+	a.AddImm(bud, bud, 1, true)
+	c.toHandler(spentPC, c.t.Code[spentPC])
+}
+
+// layToHandler is k.l[0]: the instruction k.w at k.pc run by its handler.
+func (c *Compiler) layToHandler(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.toHandler(int(k.pc), k.w)
 }
 
 // truth is jmp_true or jmp_false of a number, or of a boolean, the jump
@@ -1130,10 +1159,7 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 		c.jump(pc, w, target, always)
 	}
 	a.Bind(next)
-	c.later(func() {
-		a.Bind(slow)
-		c.toHandler(pc, w)
-	})
+	c.laterK(coldItem{f: ckToHandler, l: labs(slow), pc: int32(pc), w: w})
 	c.stats.Owned++
 	return true
 }
@@ -1173,14 +1199,19 @@ func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
 // storeNumPtr stores a Value to register A in the frame, its number word
 // in x5 and its pointer word in x4, as storeValue stores one.
 func (c *Compiler) storeNumPtr(A uint16) {
+	marking, done := c.a.NewLabel(), c.a.NewLabel()
+	c.storeNumPtrHot(A, marking, done)
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+}
+
+// storeNumPtrHot is storeNumPtr's hot code, its stub's labels marking and
+// done.
+func (c *Compiler) storeNumPtrHot(A uint16, marking, done Label) {
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
-	off := slotOff(A) + 8
 	a.Store(rgs, slotOff(A), x5)
 	c.testMarking(marking)
-	a.Store(rgs, off, x4)
+	a.Store(rgs, slotOff(A)+8, x4)
 	a.Bind(done)
-	c.stub(stub{kind: stubImm, at: marking, back: done, to: c.slotStoreRoutine(), imm: uint64(off)})
 }
 
 // slotStoreRoutine is the compile's store of x4 at [x20+x0], a frame
@@ -1188,6 +1219,9 @@ func (c *Compiler) storeNumPtr(A uint16) {
 // where it differs from the frame's; on at lnk.
 func (c *Compiler) slotStoreRoutine() Label {
 	if c.slotStore >= 0 {
+		return c.slotStore
+	}
+	if c.sharedRoutine(&c.slotStore, rSlotStore) {
 		return c.slotStore
 	}
 	a := &c.a
@@ -1201,7 +1235,7 @@ func (c *Compiler) slotStoreRoutine() Label {
 		a.BCond(EQ, same)
 		a.Op(a64.Add, x0, rgs, x0, true)
 		a.MovRR(x1, x4)
-		a.B(barrier)
+		c.jmpTo(barrier)
 		a.Bind(same)
 		a.Br(lnk)
 	})
@@ -1220,11 +1254,5 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	c.ldPtr(x6, A)
 	a.Cbnz(x6, clr, true)
 	a.Bind(back)
-	clear := c.clearRoutine()
-	c.later(func() {
-		a.Bind(clr)
-		a.AddImm(x0, rgs, int64(slotOff(A)+8), true)
-		c.link(back)
-		a.B(clear)
-	})
+	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
 }

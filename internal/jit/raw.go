@@ -20,8 +20,38 @@ type RawCode struct {
 	code  []byte
 	arena *Arena
 	// cleanup releases the code once it is unreachable, for a runtime
-	// collected without Close (releaseAbandoned); Close stops it.
+	// collected without Close (releaseAbandoned); Close stops it. A code
+	// PlaceRawApart placed has none of its own: its batch's (batch, at i)
+	// releases it.
 	cleanup runtime.Cleanup
+	batch   *rawBatch
+	i       int
+}
+
+// A rawBatch is the codes PlaceRawApart placed together, which a cleanup
+// of its own releases once none of their RawCodes is reachable, those
+// Close released apart: a cleanup a batch, not a code -- each a
+// registration with the collector, which had been a tenth of the
+// baseline tier's placing.
+type rawBatch struct {
+	left *rawLeft
+}
+
+// rawLeft is what a batch's cleanup releases: its codes, each nil once
+// Close released it. It refers to nothing of the batch's RawCodes.
+type rawLeft struct {
+	arena *Arena
+	codes [][]byte
+}
+
+// releaseBatch releases the codes of an abandoned batch that no Close
+// released.
+func releaseBatch(l *rawLeft) {
+	for _, code := range l.codes {
+		if code != nil {
+			_ = l.arena.release(code)
+		}
+	}
 }
 
 // newRawCode is the RawCode of code placed in a, released by a cleanup if
@@ -43,18 +73,30 @@ func PlaceRaw(a *Arena, code []byte) (*RawCode, error) {
 
 // PlaceRawApart publishes codes in a, as PlaceRaw does each, on pages no
 // code placed before them shares and that were never executable, so that
-// the arena's other code may run on other threads while they are placed.
+// the arena's other code may run on other threads while they are placed;
+// where code is written in a thread's window (darwin's MAP_JIT), which
+// leaves every page executable for the other threads, right after the code
+// before them.
 // The codes are placed together, one after another; on an error none is.
 func PlaceRawApart(a *Arena, codes ...[]byte) ([]*RawCode, error) {
 	placed, err := a.placeApart(codes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
+	return rawCodes(a, placed), nil
+}
+
+// rawCodes is a batch's placed code as RawCodes, released as one
+// (rawBatch).
+func rawCodes(a *Arena, placed [][]byte) []*RawCode {
+	left := &rawLeft{arena: a, codes: placed}
+	b := &rawBatch{left: left}
 	raws := make([]*RawCode, len(placed))
 	for i, p := range placed {
-		raws[i] = newRawCode(a, p)
+		raws[i] = &RawCode{code: p, arena: a, batch: b, i: i}
 	}
-	return raws, nil
+	runtime.AddCleanup(b, releaseBatch, left)
+	return raws
 }
 
 // Base is the address the code begins at, which its maker's addresses in
@@ -87,8 +129,12 @@ func (c *RawCode) Close() error {
 	if err := c.arena.release(c.code); err != nil {
 		return err
 	}
+	if c.batch != nil {
+		c.batch.left.codes[c.i] = nil
+	} else {
+		c.cleanup.Stop()
+	}
 	c.code, c.arena = nil, nil
-	c.cleanup.Stop()
 	return nil
 }
 

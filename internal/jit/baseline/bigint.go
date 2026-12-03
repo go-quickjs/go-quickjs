@@ -71,17 +71,24 @@ func (c *Compiler) bigHeap(pc int) bool {
 func (c *Compiler) goMiss(pc int, w bytecode.RInstr, jump bool) Label {
 	a := &c.a
 	l := a.NewLabel()
-	snap := c.snapshot()
-	c.later(func() {
-		a.Bind(l)
-		c.writeBack(snap)
-		if jump || c.l.ExitSlot == 0 {
-			c.toHandler(pc, w)
-		} else {
-			c.toExit(pc, w)
-		}
-	})
+	k := coldItem{f: ckGoMiss, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()}
+	if jump {
+		k.n = 1
+	}
+	c.laterK(k)
 	return l
+}
+
+// layGoMiss is goMiss's way: k.s's slots written back, the instruction
+// k.w at k.pc Go's at once, or its handler's (k.n 1, a jump).
+func (c *Compiler) layGoMiss(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.writeBack(c.snapOf(k.s))
+	if k.n != 0 || c.l.ExitSlot == 0 {
+		c.toHandler(int(k.pc), k.w)
+	} else {
+		c.toExit(int(k.pc), k.w)
+	}
 }
 
 // bigGeneric is the generic path of the BigInt operator w at pc, in its

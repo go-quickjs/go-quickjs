@@ -230,6 +230,7 @@ func TestBaselineDifferential(t *testing.T) {
 					}
 					sw := func(c *testConfig) {
 						c.jit.baselineTier, c.jit.baselineOnly, c.jit.baselineFirst = true, true, mode == "first"
+						c.jit.blBatch = -1
 					}
 					blDiffCompare(t, src, want, what, sw, stress, blDiffOperands)
 				})

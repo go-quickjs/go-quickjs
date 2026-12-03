@@ -50,3 +50,7 @@ func unmapCode(mem []byte) error {
 //
 //go:noescape
 func foreignBytes(address uintptr, size int) []byte
+
+// prefaults says the process keeps spare chunks (chunkpool.go): their
+// pages written before an arena takes them.
+const prefaults = true

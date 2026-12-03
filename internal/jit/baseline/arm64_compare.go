@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -46,7 +46,7 @@ func (c *Compiler) goCompare(pc int, w bytecode.RInstr, cold bool) {
 	a := &c.a
 	l := c.l
 	after, exit := a.NewLabel(), a.NewLabel()
-	c.lit(ip, uint64(c.t.CodeAddr)+uint64(pc)*8)
+	c.litOff(ip, uint64(c.t.CodeAddr), uint64(pc)*8)
 	a.Store(ctx, l.CtxIP, ip)
 	a.Store(ctx, l.CtxBudget, bud)
 	a.Adr(x4, after)
@@ -82,7 +82,7 @@ func (c *Compiler) goCompare(pc int, w bytecode.RInstr, cold bool) {
 	}
 }
 
-// goProp is amd64's (amd64_compare.go).
+// goProp is amd64's (compare_amd64.go).
 func (c *Compiler) goProp(pc int, w bytecode.RInstr) {
 	a := &c.a
 	l := c.l

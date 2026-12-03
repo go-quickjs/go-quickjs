@@ -19,6 +19,11 @@ func init() {
 	// A compile's refusal by a failed check is a bug in the tests: the
 	// interpreter would run the template and hide it.
 	baseline.PanicOnRefusal = true
+	// The package's tests' runtimes batch 256 instructions, the batch the
+	// tests were written for, where the default's 1,024 would leave a small
+	// program's templates queued at its end (TestBaselineBatch tests the
+	// default).
+	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.blBatch = 256 })
 }
 
 // baselineForTest has the runtimes t makes from now on give every
@@ -215,6 +220,11 @@ func TestBaselineStress(t *testing.T) {
 			setTestSwitch(t, func(c *testConfig) { c.jit.blStress = n })
 			baselineMicroSuite(t)
 		})
+	}
+	if n := baseline.NearRetries.Load(); n != 0 {
+		// A template's jump made near (jmpNear, jccNear) that was not:
+		// its compile made twice.
+		t.Errorf("%d compiles made again for a near jump past its reach", n)
 	}
 }
 
@@ -1235,7 +1245,7 @@ func TestBaselineFlush(t *testing.T) {
 		t.Fatal("no baseline code made")
 	}
 	s := r.jit
-	held := s.held()
+	held := s.blBytes
 	setEpoch(1000 + jitFlushAge)
 	s.flush()
 	// g used between the looks; f not.
@@ -1248,8 +1258,8 @@ func TestBaselineFlush(t *testing.T) {
 	if g.jitBL == nil {
 		t.Fatal("g's baseline code, used, was flushed")
 	}
-	if s.held() >= held {
-		t.Fatalf("the JIT holds %d bytes, %d before the flush", s.held(), held)
+	if s.blBytes >= held {
+		t.Fatalf("the baseline code holds %d bytes, %d before the flush", s.blBytes, held)
 	}
 	for i := 0; i < 200; i++ {
 		run(`f(50)`, 3675)
@@ -1270,10 +1280,11 @@ func TestBaselineFlush(t *testing.T) {
 	}
 }
 
-// TestBaselineBudget gives a runtime's JIT a budget that half of its
-// functions' baseline code fills: once that code has aged, the least
-// recently used of it goes to make room for the other half's, the JIT
-// holds no more than its budget, and every answer is the interpreter's.
+// TestBaselineBudget gives a runtime's JIT a budget whose baseline bound
+// (blBudget) half of its functions' baseline code fills: once that code
+// has aged, the least recently used of it goes to make room for the other
+// half's, the baseline code holds no more than its bound, and every answer
+// is the interpreter's.
 func TestBaselineBudget(t *testing.T) {
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
@@ -1304,8 +1315,8 @@ func TestBaselineBudget(t *testing.T) {
 		if got := v.String().Go(); got != want[i] {
 			t.Fatalf("phase %d: answers differ:\n%s\nwant\n%s", i, got, want[i])
 		}
-		if s.held() > s.budget {
-			t.Fatalf("phase %d: the JIT holds %d bytes past its budget of %d", i, s.held(), s.budget)
+		if s.blBytes > s.blBudget() {
+			t.Fatalf("phase %d: the baseline code holds %d bytes past its bound of %d", i, s.blBytes, s.blBudget())
 		}
 		if i == 0 {
 			compiles = s.blCompiles
@@ -1536,4 +1547,35 @@ func TestBaselineBigIntBlocks(t *testing.T) {
 	src := `function f(n) { var m = (1n << 521n) - 1n, b = (m >> 3n) + 5n + BigInt(n), r = 1n, e; for (e = 0xc0ffee1234567891n; e > 0n; e >>= 1n) { if (e & 1n) r = r * b % m; b = b * b % m } return String(r % 1000000007n) }
 	var o = []; for (var i = 0; i < 16; i++) o.push(f(i & 3)); o.join()`
 	baselineSameMarking(t, src)
+}
+
+// TestBaselineBatch checks the default batch (jitBLBatch, 1,024
+// instructions): a template due its baseline code waits in the queue,
+// counted each time it is due, and is compiled with its batch once the
+// batch is full -- a small program's template, due a few times, not at
+// all.
+func TestBaselineBatch(t *testing.T) {
+	if !blArch() || nativeBaselineTable == 0 {
+		t.Skip("no baseline code in this build")
+	}
+	baselineTierForTest(t)
+	setTestSwitch(t, func(c *testConfig) { c.jit.blBatch = 0 })
+	small := `function f(a, b) { return a + b; }
+	var s = 0;
+	for (var i = 0; i < 300; i++) s = f(s, i);
+	String(s)`
+	if _, r := baselineRunSrc(t, small); r.jit.blQueued == 0 {
+		t.Errorf("a small program's template not queued")
+	} else if n, _, _, _, _ := r.jitBLStats(); n != 0 {
+		t.Errorf("a small program's template compiled before its batch of %d was full: %d compiles", jitBLBatch, n)
+	}
+	long := `function f(a, b) { return a + b; }
+	var s = 0;
+	for (var i = 0; i < 200000; i++) s = f(s, i) | 0;
+	String(s)`
+	if _, r := baselineRunSrc(t, long); r.jit.blQueued >= jitBLBatch {
+		t.Errorf("the queue holds %d instructions, past its batch of %d", r.jit.blQueued, jitBLBatch)
+	} else if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+		t.Errorf("a template due again and again not compiled")
+	}
 }

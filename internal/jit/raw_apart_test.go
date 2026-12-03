@@ -36,8 +36,9 @@ func storeCode(v uint32, n int) []byte {
 	return append(code, 0xC3)
 }
 
-// Code placed apart starts on a page no code placed before it shares, and
-// is placed while the arena's other code runs on other goroutines without
+// Code placed apart starts on a page no code placed before it shares (or,
+// where code is written in a thread's window, right after it), and is
+// placed while the arena's other code runs on other goroutines without
 // stopping it: were a page that code is in made writable meanwhile, the
 // goroutines running it would fault.
 func TestPlaceRawApart(t *testing.T) {
@@ -95,7 +96,7 @@ func TestPlaceRawApart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b := raws[0].Base(); shares(b) {
+		if b := raws[0].Base(); shares(b) && !writeWindows {
 			t.Fatalf("round %d: the batch starts at %#x, on a page code placed before it is on", round, b)
 		}
 		for i, r := range raws {

@@ -1,4 +1,4 @@
-//go:build quickjs_jit && !android && !ios && ((linux && amd64) || ((darwin || linux) && arm64))
+//go:build quickjs_jit && !android && !ios && linux && (amd64 || arm64)
 
 package jit
 
@@ -19,3 +19,7 @@ func protectCode(pages []byte, executable bool) error {
 }
 
 func unmapCode(mem []byte) error { return unix.Munmap(mem) }
+
+// prefaults says the process keeps spare chunks (chunkpool.go): their
+// pages written before an arena takes them.
+const prefaults = true

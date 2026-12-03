@@ -30,14 +30,7 @@ func (c *Compiler) goCompareOK(w bytecode.RInstr) bool {
 func (c *Compiler) goCompareMiss(pc int, w bytecode.RInstr) Label {
 	a := &c.a
 	l := a.NewLabel()
-	snap := c.snapshot()
-	c.later(func() {
-		a.Bind(l)
-		c.count(c.t.Misses, w.Op())
-		c.writeBack(snap)
-		c.bigToHandler(pc, w)
-		c.goCompare(pc, w, true)
-	})
+	c.laterK(coldItem{f: ckGoCompareMiss, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()})
 	return l
 }
 
@@ -52,4 +45,14 @@ func (c *Compiler) bigUpvalOK(pc int, w bytecode.RInstr) (bcond, bool) {
 		return 0, false
 	}
 	return cond, true
+}
+
+// layGoCompareMiss is goCompareMiss's way, for the comparison k.w at k.pc,
+// k.s the block's slots at the miss.
+func (c *Compiler) layGoCompareMiss(k *coldItem) {
+	c.a.Bind(k.lab(0))
+	c.count(c.t.Misses, k.w.Op())
+	c.writeBack(c.snapOf(k.s))
+	c.bigToHandler(int(k.pc), k.w)
+	c.goCompare(int(k.pc), k.w, true)
 }

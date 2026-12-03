@@ -57,16 +57,12 @@ func (a *Asm) modrmIdx(reg byte, base, index Reg, scale uint8, disp int32) {
 
 // LoadIdx is dst = [base + index*scale + disp], 64 bits.
 func (a *Asm) LoadIdx(dst, base, index Reg, scale uint8, disp int32) {
-	a.rexX(true, byte(dst), byte(index), byte(base))
-	a.emit(0x8B)
-	a.modrmIdx(byte(dst), base, index, scale, disp)
+	a.idx1(true, 0x8B, byte(dst), base, index, scale, disp)
 }
 
 // StoreIdx is [base + index*scale + disp] = src, 64 bits.
 func (a *Asm) StoreIdx(base, index Reg, scale uint8, disp int32, src Reg) {
-	a.rexX(true, byte(src), byte(index), byte(base))
-	a.emit(0x89)
-	a.modrmIdx(byte(src), base, index, scale, disp)
+	a.idx1(true, 0x89, byte(src), base, index, scale, disp)
 }
 
 // StoreSDIdx is [base + index*scale + disp] = the double in src.
@@ -79,9 +75,7 @@ func (a *Asm) StoreSDIdx(base, index Reg, scale uint8, disp int32, src XReg) {
 
 // CmpIdx compares r with [base + index*scale + disp], 64 bits.
 func (a *Asm) CmpIdx(r, base, index Reg, scale uint8, disp int32) {
-	a.rexX(true, byte(r), byte(index), byte(base))
-	a.emit(0x3B)
-	a.modrmIdx(byte(r), base, index, scale, disp)
+	a.idx1(true, 0x3B, byte(r), base, index, scale, disp)
 }
 
 // CmpIdxImm8 compares the 64 bits at [base + index*scale + disp] with
@@ -95,23 +89,16 @@ func (a *Asm) CmpIdxImm8(base, index Reg, scale uint8, disp int32, imm int8) {
 
 // LeaIdx is dst = base + index*scale + disp.
 func (a *Asm) LeaIdx(dst, base, index Reg, scale uint8, disp int32) {
-	a.rexX(true, byte(dst), byte(index), byte(base))
-	a.emit(0x8D)
-	a.modrmIdx(byte(dst), base, index, scale, disp)
+	a.idx1(true, 0x8D, byte(dst), base, index, scale, disp)
 }
 
 // JmpIdx jumps to the address at [base + index*scale + disp].
 func (a *Asm) JmpIdx(base, index Reg, scale uint8, disp int32) {
-	a.rexX(false, 0, byte(index), byte(base))
-	a.emit(0xFF)
-	a.modrmIdx(4, base, index, scale, disp)
+	a.idx1(false, 0xFF, 4, base, index, scale, disp)
 }
 
 // CmpMemImm8 compares the 64 bits at [base + disp] with imm,
 // sign-extended.
 func (a *Asm) CmpMemImm8(base Reg, disp int32, imm int8) {
-	a.rex(true, 0, byte(base), false)
-	a.emit(0x83)
-	a.modrmMem(7, base, disp)
-	a.emit(byte(imm))
+	a.memImm8(0x83, 7, base, disp, byte(imm))
 }

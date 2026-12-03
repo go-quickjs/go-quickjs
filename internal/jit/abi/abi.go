@@ -22,7 +22,12 @@ const SpillSlots = 256
 // of its states needs no more (mir's recordRoom, callState); inlining,
 // native loops of Array.prototype's methods and escape analysis keep
 // every slot's number below it, and so take no part in such a function.
-const MaxRecords = 256
+// 320, not 256, since every call window has the two registers of its
+// frame record below it (bytecode.RFrameRecRegs): a frame a fifth larger
+// and more, which inlined callee after callee carries, at 256 had a chain
+// of small recursive callees inlined a fifth less deep than before the
+// records (microbench's call_mutual: 60 callees, not 76, 39% slower).
+const MaxRecords = 320
 
 // MaxKeeps is how many references a function's code keeps (Context.Keep).
 const MaxKeeps = 256
@@ -613,15 +618,6 @@ type Context struct {
 	// operation on the frame, the frame made of them. Native code clears it
 	// where it takes the cells from their pool.
 	CellsKept uint64
-	// Records counts the Record entries an exit filled. Every other slot of
-	// its state is in the frame already.
-	Records uint64
-	Record  [MaxRecords]Record
-	// RecordRef are direct records' pointer words (RecordDirect), where
-	// the collector sees them; RecordHigh bounds those written, which Go
-	// clears when native code returns.
-	RecordRef  [MaxRecords]unsafe.Pointer
-	RecordHigh uint64
 	// Spill holds what the allocator could not keep in registers: its
 	// first SpillSlots slots, the rest in SpillMore.
 	Spill [SpillSlots]uint64
@@ -783,6 +779,18 @@ type Context struct {
 	AwaitJob uint64
 	JobHead  *int
 	JobCount *int
+	// Records counts the Record entries an exit filled. Every other slot of
+	// its state is in the frame already. The records are last, past the
+	// words native code reads and writes at every turn -- Spill, Keep,
+	// the registers' saves: at MaxRecords' 320 they sat 2.5 KB further on
+	// than at 256, and the fresh suite's ProgramBundle ran 11% slower.
+	Records uint64
+	Record  [MaxRecords]Record
+	// RecordRef are direct records' pointer words (RecordDirect), where
+	// the collector sees them; RecordHigh bounds those written, which Go
+	// clears when native code returns.
+	RecordRef  [MaxRecords]unsafe.Pointer
+	RecordHigh uint64
 }
 
 // SpillAt is the address of spill slot n: in Spill, or past it in

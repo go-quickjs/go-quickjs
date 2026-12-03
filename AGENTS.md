@@ -123,7 +123,8 @@ concurrently.
   `reg_typed.go`'s into the typed tables, an order those names keep
   (`TestHandlerTables` pins every table's entries). And go generate runs
   in file-name order: snapgen (`generate.go`), nativegen
-  (`native_run.go`), then layoutpad (`z_layoutpad.go`).
+  (`native_run.go`), baselinegen (`native_run.go`'s next), then
+  layoutpad (`z_layoutpad.go`).
 - The register interpreter's hot code is its loop, `runReg`, its call path,
   `rhCallW`, `regEnterW`, `regCallSlow` and `regRunFD`, the native
   dispatcher's Go side, `nativeLoop` and its loop `nativeDrive`, and the
@@ -157,7 +158,8 @@ concurrently.
   change moves around it: generated pads, dead code and data, put the
   anchors of `internal/vm/layoutlock.txt` -- the built-ins, the call path,
   `runReg` and `rhCallW`, the JIT's leaf calls, the regular expression
-  matcher (a pad of its own in internal/regexp), the register
+  matcher (a pad of its own in internal/regexp), the baseline tier's
+  routines (one in internal/vm/baselineroutines), the register
   interpreter's native handlers' block (`regNativeHandlers`, by an
   assembly pad sorted before it: package vm's assembly is laid out after
   its closures, so that any closure's growth had moved it), and the Go
@@ -302,14 +304,36 @@ Do not manually edit generated files or their binary companions:
   amd64, darwin or linux arm64) gives the JIT's. `TestRegNativeGenerated`
   fails while a file is out of date; on a host with no JIT (darwin amd64,
   say), it checks every file but the feedback dispatchers'.
+- `internal/vm/baselineroutines/baseline_routines_amd64.go`,
+  `baseline_routines_amd64.s`, `baseline_routines_arm64.go` and
+  `baseline_routines_arm64.s`, the baseline tier's routines built into
+  the binary (V8's embedded builtins): machine code that
+  `internal/jit/baseline`'s `BuildRoutines` lays from package vm's
+  layout, written by `internal/vm/internal/baselinegen` through its
+  helper (`baselinegen/cmd/routines`, the `quickjs_nativelayout` tag), a
+  file of each of the JIT's tag sets whose routines differ, one where
+  they are the same. Any 64-bit host whose build has the JIT writes both
+  architectures' files: the helper is built for the host with the other
+  architecture's compiler by its tag (`quickjs_blgen_arm64` or
+  `quickjs_blgen_amd64`; the compiler's files are `amd64*.go` and
+  `arm64*.go`, the architecture first as nativegen's are, so that the
+  tag, not the file name, picks them).
+  After a change to the baseline's routines or to a layout they read, run
+  `go generate ./internal/vm` (or `go run ./internal/baselinegen/cmd` in
+  `internal/vm`). `TestBaselineRoutinesLinked` fails where the binary's
+  routines are not what its layout lays, and
+  `TestBaselineRoutinesGenerated` (skipped under `-short`) while either
+  architecture's files are out of date.
 - `internal/vm/*_layoutpad.go`, `internal/vm/layoutpad_*.go`,
   `internal/vm/native_a_layoutpad_*.s`, `internal/vm/native_ta_layoutpad_*.s`,
   `internal/vm/jit_l_layoutpad_*.s`,
   `internal/regexp/aa_layoutpad.go`, `internal/regexp/layoutpad_*.go`,
-  `internal/jit/aa_layoutpad.go` and `internal/jit/layoutpad_*.go`,
-  the layout lock's pads and the constants that size them for each
-  configuration -- plain, with the JIT, with the WebAssembly engine and
-  with both, on Windows and Linux amd64 --
+  `internal/jit/aa_layoutpad.go`, `internal/jit/layoutpad_*.go`,
+  `internal/vm/baselineroutines/aa_layoutpad.go` and
+  `internal/vm/baselineroutines/layoutpad_*.go`, the layout lock's pads
+  and the constants that size them for each configuration -- plain,
+  with the JIT, with the WebAssembly engine and with both, on Windows and
+  Linux amd64 --
   written by `internal/cmd/layoutpad` from `layoutlock.txt`'s targets.
   `go generate ./internal/vm` runs it last, after the generators above,
   since it measures what they write; `TestLayoutLock` fails while an anchor

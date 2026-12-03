@@ -91,3 +91,23 @@ func TestBaselinePolyProtoMega(t *testing.T) {
 		t.Errorf("Go made %d reads and writes from baseline code, want at least %d", n, 2*10000)
 	}
 }
+
+// A write at a site that has given up its own entries, to an object with
+// no shape -- Object.create(null) before its first property, as jshint's
+// tables are -- goes to the handler: the megamorphic write's routine read
+// the layout's fields through a nil shape and faulted. Natively, the
+// collector idle and marking.
+func TestBaselineMegaWriteShapeless(t *testing.T) {
+	baselineTierForTest(t)
+	src := `function set(o, v) { o.x = v; return o; }
+	var objs = [];
+	for (var i = 0; i < 24; i++) { var o = {}; o["p" + i] = i; objs.push(o); }
+	var s = 0;
+	for (var k = 0; k < 300; k++) {
+		for (var j = 0; j < objs.length; j++) s += set(objs[j], k).x;
+		var bare = set(Object.create(null), k);
+		s += bare.x + Object.keys(bare).length;
+	}
+	String(s)`
+	baselineSameMarking(t, src)
+}

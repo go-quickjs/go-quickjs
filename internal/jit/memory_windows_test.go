@@ -31,8 +31,11 @@ func TestWindowsExecutableProtectionAndRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	const memFree = 0x10000 // MEMORY_BASIC_INFORMATION.State's MEM_FREE value.
-	if info.State != memFree {
-		t.Fatalf("released code has state %#x, want MEM_FREE", info.State)
+	// Given back, or kept as a spare chunk of the process's, writable and
+	// not executable (chunkpool.go).
+	spare := spareAt(address) && info.State == windows.MEM_COMMIT && info.Protect == windows.PAGE_READWRITE
+	if info.State != memFree && !spare {
+		t.Fatalf("released code has state %#x, protection %#x, want MEM_FREE or a spare chunk", info.State, info.Protect)
 	}
 }
 
@@ -84,7 +87,10 @@ func TestWindowsArenaProtectionAndRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	const memFree = 0x10000
-	if info.State != memFree || a.Chunks() != 0 {
-		t.Fatalf("released arena: state %#x, %d mappings", info.State, a.Chunks())
+	// Given back, or kept as a spare chunk of the process's, writable and
+	// not executable (chunkpool.go).
+	spare := spareAt(address) && info.State == windows.MEM_COMMIT && info.Protect == windows.PAGE_READWRITE
+	if info.State != memFree && !spare || a.Chunks() != 0 {
+		t.Fatalf("released arena: state %#x, protection %#x, %d mappings", info.State, info.Protect, a.Chunks())
 	}
 }

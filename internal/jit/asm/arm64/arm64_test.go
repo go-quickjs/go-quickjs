@@ -1,6 +1,8 @@
 package arm64
 
 import (
+	"encoding/binary"
+	"fmt"
 	"math"
 	"testing"
 )
@@ -331,6 +333,34 @@ func TestFieldsAndLoads(t *testing.T) {
 				t.Errorf("%#08x, want %#08x", a.buf, tc.want)
 				break
 			}
+		}
+	}
+}
+
+// MovImm of a value under 32 bits: a MOVZ of the low half where it is
+// not 0, a MOVK of the high, the words the general case made.
+func TestMovImm32(t *testing.T) {
+	for _, c := range []struct {
+		v    uint64
+		want []uint32
+	}{
+		{0x12345, []uint32{0xD28468A3, 0xF2A00023}},
+		{0x10000, []uint32{0xD2A00023}},
+		{0xFFFF0001, []uint32{0xD2800023, 0xF2BFFFE3}},
+		{0xFFFFFFFF, []uint32{0xD29FFFE3, 0xF2BFFFE3}},
+	} {
+		var a Asm
+		a.MovImm(3, c.v)
+		b, err := a.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []uint32
+		for i := 0; i+4 <= len(b); i += 4 {
+			got = append(got, binary.LittleEndian.Uint32(b[i:]))
+		}
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("MovImm(x3, %#x): %#x, want %#x", c.v, got, c.want)
 		}
 	}
 }

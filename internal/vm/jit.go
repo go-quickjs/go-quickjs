@@ -22,6 +22,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -137,8 +138,18 @@ type jitTestConfig struct {
 	// blStress is the runtime's QJS_BLSTRESS (baseline.Template's
 	// Stress).
 	blStress int32
+	// blCheckStamps has each baseline compile checked against one made
+	// without stamps (baseline.Template's CheckStamps).
+	blCheckStamps bool
 	// blCount is the runtime's JITBaselineCount.
 	blCount bool
+	// blBatch, where not 0, is the runtime's baseline batch, in
+	// instructions, in place of jitBLBatch's (QJS_BLBATCH).
+	blBatch int
+	// blRoom, where not 0, is the bytes a baseline batch reserves for
+	// its code in the arena (blBatchCompile), in place of its room for
+	// the batch's instructions.
+	blRoom int
 	// marking, if set, is the flag the runtime's compiles read for the
 	// collector's (abi.Encoding's WriteBarrier), and storeRef and callGo
 	// the routines its code stores pointers and calls Go through
@@ -1113,6 +1124,11 @@ type jitEntry struct {
 	// jitNativeRetry<<slowBackoff calls, judging it afresh (jitRegRetrySlow).
 	slowSince   uint64
 	slowBackoff uint8
+	// blWork is the work a register function's runs and loops have spent
+	// of the baseline tier's budget, where the optimizing tier counts its
+	// own beside it (jitBLSpend). It is last, after every field the native
+	// handlers read (NativeLayout).
+	blWork int64
 }
 
 // jitLink is where native callers call a function's code, as V8's code
@@ -1395,9 +1411,11 @@ type jitState struct {
 	// blPhases is JITBaselineStats' Phases.
 	blPhases [4]time.Duration
 	// blQueue are the templates due their baseline code that wait for
-	// their batch (jitBLEnqueue), and blQueued its count of their
-	// instructions.
-	blQueue  []blBuilt
+	// their batch (jitBLEnqueue), held weakly, and blQueued its count of
+	// their instructions. A queue that never fills -- a program run and
+	// done -- keeps no closure alive (V8-like: V8's batch compiler's queue
+	// is a WeakFixedArray of its functions' SharedFunctionInfos).
+	blQueue  []blQueued
 	blQueued int
 	// blJobs are the batches compiled in the background, blPending their
 	// templates, blBgTime what their workers took, and blSerial numbers the
@@ -1778,6 +1796,13 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {
 		r.jitTest = t.jit
 	}
 	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !r.jitTest.baselineOnly
+	if r.jitEnabled {
+		// The process's spare memory for compiles and their code made in
+		// the background, ahead of the first compile (zone.Prefill,
+		// jit.Prefill): a compile writes no page the first time.
+		zone.Prefill()
+		jit.Prefill()
+	}
 	if r.jitStress.threshold {
 		r.jitCallThreshold, r.jitICThreshold = 1, 1
 	}
@@ -1871,9 +1896,11 @@ func jitPoolBytes(pool *abi.ObjectPool) int {
 
 // held is what the JIT holds for the runtime: its register code and its
 // functions' state (regHeld), the programs it has lowered (jitRegLower),
-// and what it holds besides (sharedBytes).
+// and what it holds besides (sharedBytes). The baseline tier's code is
+// not of it: it is bounded apart (blBudget), and never takes the
+// optimizing tier's room.
 func (s *jitState) held() int {
-	return s.lowerBytes + s.sharedBytes() + s.regHeld + s.blBytes
+	return s.lowerBytes + s.sharedBytes() + s.regHeld
 }
 
 // spillShare is what each context holds of spill slots past its own
@@ -2065,7 +2092,6 @@ func (s *jitState) listVictims(now uint64, need int) bool {
 		v = append(v, jitVictim{key: jitKey{Pointer: key}, l: l, class: jitVictimLowering, used: l.used, serial: l.made, bytes: l.bytes})
 	}
 	v = s.regVictims(v, now)
-	v = s.blVictims(v, now)
 	for i := range v {
 		reclaimable += v[i].bytes
 	}
@@ -2189,8 +2215,13 @@ func (s *jitState) flush() {
 	}
 	s.flushedAt = tick
 	// The process's workspaces no compile has given back since the last
-	// such look go, a flush age idle as the code the flush lets go of.
+	// such look go, a flush age idle as the code the flush lets go of, and
+	// the memory of the baseline compilers and batch buffers no compile
+	// used since, and the spare chunks no compile or placing took since.
 	jit.DropIdleWorkspaces()
+	blDropIdle()
+	jit.DropIdleSpares()
+	zone.DropIdleSpares()
 	s.workLooks++
 	s.jitShrinkContexts()
 	s.regFlush(tick, s.epoch())
@@ -2423,6 +2454,14 @@ func (r *Runtime) releaseJIT() {
 	}
 	r.jit.abandonJobs()
 	r.jit.dropRegCode()
+	// The baseline code, whose chunks are unmapped (or kept as the
+	// process's spares) once no code is left in them: a closed runtime's
+	// had stayed mapped for the process's life.
+	for cc := range r.jit.blCodes {
+		if !r.jit.blOnStack(cc) {
+			r.jit.jitBLDrop(cc)
+		}
+	}
 	// Not while a native run is under way, suspended in a call of Go that
 	// released it: it goes on with the state its contexts and pins are in.
 	if len(r.jit.regCache) == 0 && r.jit.ctxTop == 0 {

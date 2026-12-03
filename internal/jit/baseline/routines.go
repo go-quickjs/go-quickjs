@@ -1,0 +1,185 @@
+//go:build amd64 || arm64
+
+package baseline
+
+import (
+	"fmt"
+	"slices"
+)
+
+// The routines: the code every compile's templates share -- the
+// barrier's store, the write-back and the misses' way into their
+// handlers, the property lookups past an entry's own shape, the typed
+// arrays' reads and stores, appends, string equality, ToInt32's wide
+// case, the lattice's learning -- laid once for the process, as V8's
+// builtins are, and reached from each compile's code by their addresses
+// (Layout's Routines). Each keeps a fixed register contract, the one its
+// laying function states, whatever the compile that reaches it: the
+// barrier keeps every register of the cache, the write-back writes every
+// register its descriptor names, the misses' way finds the instruction
+// from the context's code base. A compile whose layout has none (Routines
+// all 0) lays its own, as BuildRoutines lays the shared ones.
+
+// A routine's number: its place in Layout's Routines.
+const (
+	rBarrier = iota
+	rClear
+	rSlotStore
+	rSet
+	rSetAdd
+	rTyped
+	rTypedStore
+	rAppend
+	rFill
+	rWide32
+	rMega
+	rMegaW
+	rPrim
+	rStrEq
+	rProto
+	rWB
+	// The misses' ways into their handlers, without and with a
+	// write-back, by the feedback table and by the plain handlers
+	// (Template's Plain).
+	rSpill
+	rSpillWB
+	rSpillPlain
+	rSpillPlainWB
+	rLoadDone
+	rLoadFail
+	rLoadFailPlain
+	// rLearn is the first of the lattice's learnings of a number, one for
+	// each of the cache's registers.
+	rLearn
+	// NumRoutines is how many routines there are.
+	NumRoutines = rLearn + len(cacheRegs)
+)
+
+// Routines is the routines' code, as BuildRoutines lays it: Off is each
+// routine's offset in Code.
+type Routines struct {
+	Code []byte
+	Off  [NumRoutines]uint32
+}
+
+// BuildRoutines lays every routine of l's layout, which a process places
+// once and gives every compile by their addresses (Layout's Routines). l's
+// Routines are not read.
+func BuildRoutines(l *Layout) (r *Routines, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			r, err = nil, errorf("routines: %v", p)
+		}
+	}()
+	c := new(Compiler)
+	c.blob = true
+	c.l, c.t = l, &Template{}
+	c.reset(0)
+	a := &c.a
+	// Every register of the cache, which the barrier keeps and the
+	// write-back writes, whatever the code that reaches them holds.
+	c.maxX, c.wbRegs = cacheRegs[len(cacheRegs)-1], len(cacheRegs)
+	var labels [NumRoutines]Label
+	labels[rBarrier] = c.barrierRoutine()
+	labels[rClear] = c.clearRoutine()
+	labels[rSlotStore] = c.slotStoreRoutine()
+	labels[rSet] = c.setRoutine()
+	labels[rSetAdd] = c.setAdd
+	labels[rTyped] = c.typedRoutine()
+	labels[rTypedStore] = c.typedStoreRoutine()
+	labels[rAppend] = c.appendRoutine()
+	labels[rFill] = c.fillR
+	labels[rWide32] = c.wide32Routine()
+	labels[rMega] = c.megaRoutine()
+	labels[rMegaW] = c.megaWriteRoutine()
+	labels[rPrim] = c.primRoutine()
+	labels[rStrEq] = c.strEqRoutine()
+	labels[rProto] = c.protoRoutine()
+	labels[rWB] = c.wbRoutine()
+	// The misses' ways by the plain handlers, then by the table.
+	c.t.Plain = true
+	labels[rSpillPlain] = c.spillRoutine(false)
+	labels[rSpillPlainWB] = c.spillRoutine(true)
+	labels[rLoadFailPlain] = c.loadFailRoutine()
+	c.t.Plain = false
+	c.spill, c.loadFail = [2]Label{-1, -1}, -1
+	labels[rSpill] = c.spillRoutine(false)
+	labels[rSpillWB] = c.spillRoutine(true)
+	labels[rLoadFail] = c.loadFailRoutine()
+	labels[rLoadDone] = c.loaderOf(nil)
+	for i, x := range cacheRegs {
+		labels[rLearn+i] = c.learnRoutine(x)
+	}
+	c.layCold()
+	c.layDescs()
+	for _, s := range c.stubs {
+		c.layStub(s)
+	}
+	c.layWB()
+	c.layBarrier()
+	c.archFinish()
+	code, err := c.archCode()
+	if err != nil {
+		return nil, err
+	}
+	r = &Routines{Code: append([]byte(nil), code...)}
+	for i, lb := range labels {
+		r.Off[i] = uint32(a.Offset(lb))
+	}
+	return r, nil
+}
+
+// shared reports whether the compile reaches the process's routines
+// rather than laying its own.
+func (c *Compiler) shared() bool { return !c.blob && c.l.Routines[0] != 0 }
+
+// routine is the label a compile's code jumps to for routine id: a jump
+// to the routine's address, laid with the compile's cold code once it is
+// asked for (layRoutineJumps).
+func (c *Compiler) routine(id int) Label {
+	if l := c.rlab[id]; l >= 0 {
+		return l
+	}
+	if c.l.Routines[id] == 0 {
+		panic(fmt.Sprintf("baseline: routine %d not laid", id))
+	}
+	l := c.a.NewLabel()
+	c.rlab[id], c.rword[id] = l, c.a.NewLabel()
+	c.rused = append(c.rused, uint8(id))
+	if n := int(l) + 1; len(c.rof) < n {
+		// Grown at once, the labels since the last routine's none's.
+		m := len(c.rof)
+		c.rof = slices.Grow(c.rof, n-m)[:n]
+		clear(c.rof[m:])
+	}
+	c.rof[l] = uint8(id) + 1
+	return l
+}
+
+// ctxRoutine is the offset of routine id's word in the context, which a
+// compile's code jumps to it through, and whether the context has one: not
+// in the routines' own laying (blob), whose jumps to each other are theirs.
+func (c *Compiler) ctxRoutine(id int) (int32, bool) {
+	if c.l.CtxRoutines == 0 || c.blob {
+		return 0, false
+	}
+	return c.l.CtxRoutines + 8*int32(id), true
+}
+
+// routineOf is the routine whose jump l is, or -1.
+func (c *Compiler) routineOf(l Label) int {
+	if int(l) < len(c.rof) {
+		return int(c.rof[l]) - 1
+	}
+	return -1
+}
+
+// sharedRoutine sets *l to routine id's jump where the compile reaches the
+// process's routines (shared), and reports whether it did.
+func (c *Compiler) sharedRoutine(l *Label, id int) bool {
+	if !c.shared() {
+		return false
+	}
+	*l = c.routine(id)
+	return true
+}

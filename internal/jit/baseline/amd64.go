@@ -1,10 +1,17 @@
-//go:build amd64
+//go:build (amd64 && !quickjs_blgen_arm64) || quickjs_blgen_amd64
 
 package baseline
 
 import (
+	"errors"
+
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
+
+// Arch is the architecture the compiler makes code for: amd64's, the
+// build's own or, with the quickjs_blgen_amd64 tag, another host's, whose
+// generator lays amd64's routines (internal/vm/internal/baselinegen).
+const Arch = "amd64"
 
 // The amd64 compiler's assembler and its names: the templates of
 // amd64_ops.go, amd64_typed.go, amd64_cache.go and amd64_routines.go
@@ -170,5 +177,66 @@ func (c *Compiler) words(l Label, v ...uint64) {
 // beyond the shared state.
 type archState struct{}
 
-func (c *Compiler) archReset()  {}
+func (c *Compiler) archReset() { c.a.Sized = !c.unsized }
+
+// archPastReach is false: every jump reaches all of a function's code, and
+// a near jump past its byte's reach is the template's to know, not the
+// code's size.
+func (c *Compiler) archPastReach(int) bool { return false }
+
 func (c *Compiler) archFinish() {}
+
+// archCode is the assembler's code, Finish's (the assembler's own).
+func (c *Compiler) archCode() ([]byte, error) { return c.a.Finish() }
+
+// archReserve makes the assembler's buffers ready for n instructions'
+// code (reserve): about the most a large function of the suites needs an
+// instruction, 171 bytes, 9 labels and 11 fixups.
+func (c *Compiler) archReserve(n int) {
+	if d := c.into; d != nil && cap(*d)-len(*d) >= 176*n+1024 {
+		// The code made in the room CompileInto's buffer has.
+		c.a.ReserveInto(&c.z, (*d)[len(*d):len(*d)], 10*n+64, 12*n+64)
+		return
+	}
+	c.a.ReserveIn(&c.z, 176*n+1024, 10*n+64, 12*n+64)
+}
+
+// nearMissed reports whether err is Finish's of a near jump past its
+// reach.
+func (c *Compiler) nearMissed(err error) bool { return errors.Is(err, amd64.ErrNearJump) }
+
+// jmpNear is a jump to l, which the template knows to be within a byte's
+// displacement of it once bound: its short form where the compile sizes
+// jumps as it emits them.
+func (c *Compiler) jmpNear(l Label) {
+	if c.a.Sized {
+		c.a.JmpNear(l)
+		return
+	}
+	c.a.Jmp(l)
+}
+
+// jccNear is jmpNear's conditional jump.
+func (c *Compiler) jccNear(cc Cond, l Label) {
+	if c.a.Sized {
+		c.a.JccNear(cc, l)
+		return
+	}
+	c.a.Jcc(cc, l)
+}
+
+func init() {
+	coldFns[ckEntry] = (*Compiler).layEntry
+	coldFns[ckLearn] = (*Compiler).layLearn
+	coldFns[ckLoader] = (*Compiler).layLoader
+	coldFns[ckMegaRead] = (*Compiler).layMegaRead
+	coldFns[ckNaNWord] = (*Compiler).layNaNWord
+	coldFns[ckOwnedCont] = (*Compiler).layOwnedCont
+	coldFns[ckPrimMethod] = (*Compiler).layPrimMethod
+	coldFns[ckRecvStore] = (*Compiler).layRecvStore
+	coldFns[ckRoutine2] = (*Compiler).layRoutine2
+	coldFns[ckSpent] = (*Compiler).laySpent
+	coldFns[ckToHandler] = (*Compiler).layToHandler
+	coldFns[ckWide32] = (*Compiler).layWide32
+	coldFns[ckWord] = (*Compiler).layWord
+}

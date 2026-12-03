@@ -257,7 +257,7 @@ func (a *Asm) StoreQIdx(base, idx Reg, s FReg) { a.memIdx(0x3D800000, Reg(s), ba
 // LoadQLabel is Vd = the 16 bytes at the address l is bound at
 // (LDR literal): a constant of the code's own, within 1 MB.
 func (a *Asm) LoadQLabel(d FReg, l Label) {
-	a.fixups = append(a.fixups, fixup{len(a.buf), l, fixCond})
+	a.fixups = append(a.fixups, fix(len(a.buf), l, fixCond))
 	a.emit(0x9C000000 | uint32(d))
 }
 
@@ -270,7 +270,7 @@ func (a *Asm) LoadQTable(d FReg, l Label) {
 	if !a.isTable(l) {
 		panic("arm64: LoadQTable of a label not a table's")
 	}
-	if to := a.labels[l]; to >= 0 && to-len(a.buf) < -a.nearReach() {
+	if to := int(a.labels[l]); to >= 0 && to-len(a.buf) < -a.nearReach() {
 		a.block()
 		a.farAdr(tmp, l)
 		a.LoadQ(d, tmp, 0)
@@ -288,7 +288,7 @@ func (a *Asm) LoadTable(dst Reg, l Label) {
 	if !a.isTable(l) {
 		panic("arm64: LoadTable of a label not a table's")
 	}
-	if to := a.labels[l]; to >= 0 && to-len(a.buf) < -a.nearReach() {
+	if to := int(a.labels[l]); to >= 0 && to-len(a.buf) < -a.nearReach() {
 		a.block()
 		a.farAdr(tmp, l)
 		a.Load(dst, tmp, 0)

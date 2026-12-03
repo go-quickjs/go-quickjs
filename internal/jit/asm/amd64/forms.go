@@ -123,6 +123,15 @@ func (a *Asm) JmpLong(l Label) {
 	a.imm32(0)
 }
 
+// JmpLabelMem jumps to the address in the word at l, RIP-relative (jmp
+// qword [l]): a routine's of the code's own constants, reached wherever it
+// is. Its displacement, a lea's, stays 32 bits.
+func (a *Asm) JmpLabelMem(l Label) {
+	a.emit2(0xFF, 0x25)
+	a.fix(l, fixLea, 0)
+	a.imm32(0)
+}
+
 // JmpNear jumps to l with a byte's displacement, which Finish patches and
 // never lengthens: l is within a byte's displacement of the jump's end as
 // the code is emitted, and Finish only shortens the code between, else
@@ -131,6 +140,14 @@ func (a *Asm) JmpLong(l Label) {
 func (a *Asm) JmpNear(l Label) {
 	a.emit(0xEB)
 	a.fix(l, fixJmp8, 0)
+	a.emit(0)
+}
+
+// JccNear jumps to l if c holds, with a byte's displacement, as JmpNear
+// jumps.
+func (a *Asm) JccNear(c Cond, l Label) {
+	a.emit(0x70 | byte(c))
+	a.fix(l, fixJcc8, 0)
 	a.emit(0)
 }
 

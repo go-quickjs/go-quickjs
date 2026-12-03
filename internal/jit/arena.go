@@ -56,6 +56,10 @@ type chunk struct {
 	mem  []byte
 	used int // bytes handed out, from the start
 	live int // bytes still owned
+	// reserved counts the reservations in the chunk not yet placed or
+	// cancelled (ReserveApart), code being made in it: it is not unmapped
+	// while one is.
+	reserved int
 	// own says the chunk is one function's, longer than chunkBytes.
 	own bool
 	// free is the space released code left below used, in a reusing
@@ -67,10 +71,11 @@ type chunk struct {
 type span struct{ off, n int }
 
 const (
-	// chunkBytes is a chunk's size: Windows' allocation granularity, and a
-	// whole number of pages everywhere. A larger function gets a mapping
-	// of its own, rounded up to a multiple of it.
-	chunkBytes = 64 << 10
+	// chunkBytes is a chunk's size (memory_*.go): Windows' allocation
+	// granularity, and a whole number of pages everywhere; darwin's a
+	// megabyte of MAP_JIT memory, which a batch of baseline code rarely
+	// maps anew. A larger function gets a mapping of its own, rounded up
+	// to a multiple of it.
 	// codeAlign aligns each function to a cache line, and to the 64 bytes
 	// arm64's instruction cache maintenance works in.
 	codeAlign = 64
@@ -225,7 +230,7 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	if o := a.open; o != nil && o.used+gap+n <= len(o.mem) {
 		c = o
 	} else {
-		mem, err := mapCode(alignUp(n, chunkBytes))
+		mem, err := mapChunk(alignUp(n, chunkBytes))
 		if err != nil {
 			return nil, fmt.Errorf("allocate code: %w", err)
 		}
@@ -249,7 +254,7 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	pages := c.mem[start/page*page : min(alignUp(start+n, page), len(c.mem))]
 	code := c.mem[start+shift : start+shift+size : start+shift+size]
 	if err := a.write(c, pages, code, instructions); err != nil {
-		if c.live == 0 {
+		if c.live == 0 && c.reserved == 0 {
 			// A chunk mapped for this code, or emptied before it, holds
 			// nothing: give it back.
 			err = errors.Join(err, a.unmap(c))
@@ -299,6 +304,16 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		first    int
 	}
 	var segs []segment
+	// apart is where a batch may begin past a chunk's code at used: the
+	// next page, which no thread runs code in -- or, where code is written
+	// in a thread's window (writeWindows), which makes no page unexecutable
+	// for the other threads, right after it.
+	apart := func(used int) int {
+		if writeWindows {
+			return used
+		}
+		return alignUp(used, page)
+	}
 	out := make([][]byte, len(list))
 	undo := func() error {
 		var errs []error
@@ -308,7 +323,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			}
 			c := a.chunkOf(code)
 			c.live -= len(code)
-			if c.live == 0 {
+			if c.live == 0 && c.reserved == 0 {
 				errs = append(errs, a.unmap(c))
 			} else if a.reuse {
 				base := uintptr(unsafe.Pointer(unsafe.SliceData(c.mem)))
@@ -326,9 +341,9 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		if k := len(segs); k > 0 && !segs[k-1].c.own && segs[k-1].c.used+n <= len(segs[k-1].c.mem) {
 			c = segs[k-1].c
 			start = c.used
-		} else if o := a.open; o != nil && alignUp(o.used, page)+a.apartPad(n, len(o.mem)-alignUp(o.used, page))+n <= len(o.mem) {
+		} else if o := a.open; o != nil && apart(o.used)+a.apartPad(n, len(o.mem)-apart(o.used))+n <= len(o.mem) {
 			c = o
-			start = alignUp(c.used, page)
+			start = apart(c.used)
 			start += a.apartPad(n, len(c.mem)-start)
 			if a.reuse && start > c.used {
 				// The rest of the page before, for code placed later.
@@ -336,7 +351,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			}
 			segs = append(segs, segment{c: c, from: start, first: i})
 		} else {
-			mem, err := mapCode(alignUp(n, chunkBytes))
+			mem, err := mapChunk(alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, errors.Join(fmt.Errorf("allocate code: %w", err), undo())
 			}
@@ -364,10 +379,12 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			last = segs[k+1].first
 		}
 		pages := s.c.mem[s.from/page*page : min(alignUp(s.to, page), len(s.c.mem))]
-		if a.reuse {
+		if a.reuse || writeWindows {
 			// Pages a reusing arena hands out again may have been sealed.
 			// Any other arena's are as mapped, writable: a segment begins
-			// at a page past everything placed in its chunk.
+			// at a page past everything placed in its chunk. Where code is
+			// written by a thread's window (writeWindows), the window is
+			// opened.
 			if err := protectCode(pages, false); err != nil {
 				return nil, errors.Join(fmt.Errorf("open code: %w", err), undo())
 			}
@@ -449,7 +466,7 @@ func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 			}
 		}
 		if c == nil {
-			mem, err := mapCode(alignUp(n, chunkBytes))
+			mem, err := mapChunk(alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, fmt.Errorf("allocate code: %w", err)
 			}
@@ -516,7 +533,7 @@ func (a *Arena) write(c *chunk, pages, code, instructions []byte) error {
 
 // unmap gives c back to the OS and drops it.
 func (a *Arena) unmap(c *chunk) error {
-	if err := unmapCode(c.mem); err != nil {
+	if err := unmapChunk(c.mem); err != nil {
 		return err
 	}
 	for i := range a.chunks {
@@ -549,7 +566,7 @@ func (a *Arena) release(code []byte) error {
 		if at < base || at >= base+uintptr(len(c.mem)) {
 			continue
 		}
-		if c.live > len(code) {
+		if c.live > len(code) || c.reserved > 0 {
 			c.live -= len(code)
 			if a.reuse {
 				c.release(int(at-base), len(code))

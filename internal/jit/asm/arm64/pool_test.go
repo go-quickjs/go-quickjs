@@ -2,6 +2,7 @@ package arm64
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand"
 	"slices"
@@ -102,7 +103,7 @@ func poolProgram(t *testing.T, seed int64, n, every int, narrow uint) {
 			if len(tables) == 0 || rng.Intn(4) == 0 {
 				var l Label
 				l = a.Table(make([]byte, 12))
-				b := a.tables[l]
+				b, _ := a.table(l)
 				for i, w := range table(l) {
 					binary.LittleEndian.PutUint32(b[4*i:], w)
 				}
@@ -163,7 +164,7 @@ func poolProgram(t *testing.T, seed int64, n, every int, narrow uint) {
 	}
 	hops, pooled, built := 0, 0, 0
 	for _, br := range brs {
-		to := a.labels[br.label]
+		to := int(a.labels[br.label])
 		var x [32]int64
 		got, steps, why := follow(code, br.at, br, true, func(pc int) bool { return pc == to }, &x)
 		if steps > 1 {
@@ -181,7 +182,7 @@ func poolProgram(t *testing.T, seed int64, n, every int, narrow uint) {
 		}
 	}
 	for _, adr := range adrs {
-		to := a.labels[adr.label]
+		to := int(a.labels[adr.label])
 		var x [32]int64
 		got, steps, why := follow(code, adr.at, adr, true, func(pc int) bool { return pc == adr.next }, &x)
 		if got != adr.next {
@@ -244,6 +245,41 @@ func TestNoPoolInShortCode(t *testing.T) {
 	for i := range n {
 		if w := binary.LittleEndian.Uint32(b[4*i:]); w != 0x54000001|uint32(n-i)<<5 {
 			t.Fatalf("word %d: %#08x", i, w)
+		}
+	}
+}
+
+// Code made Unpooled has no pool where a branch needs one: Finish reports
+// ErrOutOfRange, and the code is as it is without pools where none is
+// needed.
+func TestUnpooled(t *testing.T) {
+	for _, past := range []bool{false, true} {
+		a := Asm{Unpooled: true, narrow: 8}
+		end := a.NewLabel()
+		n := a.nearReach() - 16
+		if past {
+			n = a.nearReach() + 16
+		}
+		a.BCond(NE, end)
+		for range n {
+			a.Word(nop)
+		}
+		a.Bind(end)
+		b, err := a.Finish()
+		if past {
+			if !errors.Is(err, ErrOutOfRange) {
+				t.Fatalf("past the reach: %v, want ErrOutOfRange", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) != 4*(n+1) {
+			t.Fatalf("%d words, want %d", len(b)/4, n+1)
+		}
+		if w := binary.LittleEndian.Uint32(b); w != 0x54000001|uint32(n+1)<<5 {
+			t.Fatalf("the branch: %#08x", w)
 		}
 	}
 }

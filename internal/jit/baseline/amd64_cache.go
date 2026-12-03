@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build (amd64 && !quickjs_blgen_arm64) || quickjs_blgen_amd64
 
 package baseline
 
@@ -26,7 +26,7 @@ func (c *Compiler) writeBack(snap []centry) {
 		}
 		a.Bind(back)
 		a.StoreSD(R12, slotOff(e.slot), e.x)
-		c.stub(stub{kind: stubNaN, at: nan, back: back, x: e.x})
+		c.stub(stub{kind: stubNaN, at: int32(nan), back: int32(back), x: e.x})
 	}
 	var clear Label = -1
 	for _, e := range snap {
@@ -41,7 +41,7 @@ func (c *Compiler) writeBack(snap []centry) {
 		a.CmpMemImm8(R12, off, 0)
 		a.Jcc(CondNE, clr)
 		a.Bind(back)
-		c.stub(stub{kind: stubLea, at: clr, back: back, to: clear, off: off})
+		c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(clear), off: off})
 	}
 }
 
@@ -55,13 +55,16 @@ func (c *Compiler) storePtr() {
 	a.Store(RAX, 0, RCX)
 	a.Bind(done)
 	routine := c.barrierRoutine()
-	c.stub(stub{kind: stubLink, at: barrier, back: done, to: routine})
+	c.stub(stub{kind: stubLink, at: int32(barrier), back: int32(done), to: int32(routine)})
 }
 
 // clearRoutine is the compile's routine that stores zero at [RAX], a
 // pointer word, and goes on at R14.
 func (c *Compiler) clearRoutine() Label {
 	if c.clear >= 0 {
+		return c.clear
+	}
+	if c.sharedRoutine(&c.clear, rClear) {
 		return c.clear
 	}
 	a := &c.a

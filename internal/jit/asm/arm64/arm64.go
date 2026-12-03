@@ -7,11 +7,14 @@ package arm64
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/bits"
 	"slices"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
 
 // Reg is a general register, X0 to X30. Register 31 is ZR in the
@@ -97,27 +100,48 @@ type Label int
 // goes where the label is. So the caller never jumps by a count of
 // instructions, nor keeps a value in the temporary at a branch's target.
 type Asm struct {
-	buf    []uint32
-	labels []int
-	fixups []fixup
+	// Unpooled says the caller's code is short enough that no branch
+	// needs a pool, which the assembler then neither looks for nor keeps
+	// its branches' queues for: every table at Tables, every branch to a
+	// label not yet bound a fixup alone. Where a reach is passed after
+	// all, Finish reports ErrOutOfRange, and the caller emits the code
+	// again with pools.
+	Unpooled bool
+	buf      []uint32
+	labels   []int32
+	fixups   []fixup
 	// near and far are the fixups, by their index, of conditional
 	// branches and of Bs to labels unbound when they were made, oldest
 	// first from nearAt and farAt: what a pool may have to take.
-	near, far     []int
+	near, far     []int32
 	nearAt, farAt int
 	// due is the instruction from which the next pool is looked for, or 0
 	// for none; blocked counts the runs pools wait for.
 	due, blocked int
+	// limit is the length at which emit makes the pool: due while no run
+	// blocks pools, past any length otherwise (relimit), so that emit
+	// tests one length.
+	limit int
 	// veneers is a pool's veneer of each label it took a branch to.
 	veneers map[Label]Label
-	// tables is the data of each label Table made, which a pool or
-	// Tables places; tableOrder is their labels in the order made.
-	tables     map[Label][]byte
+	// tableOf is, by label, its Table's place in tableRefs plus one, or
+	// 0 for a label no Table made, and tableRefs each table's data in
+	// tableBytes, which a pool or Tables places; tableOrder is their labels
+	// in the order made. Slices, not a map: a compile that makes a table
+	// for each of its literals had spent a fifth of its time hashing.
+	tableOf    []int32
+	tableRefs  []tableRef
+	tableBytes []byte
 	tableOrder []Label
 	// narrow, which a test sets, narrows the branches' reaches by so many
 	// bits.
 	narrow uint
 }
+
+// ErrOutOfRange is Finish's error where a branch, an address or a literal
+// load is past its reach: in code made Unpooled, the caller's to emit
+// again with pools.
+var ErrOutOfRange = errors.New("out of range")
 
 // A pool is looked for once the oldest branch of a queue has come nearDue
 // (farDue) instructions, and takes the branches that have come nearVeneer
@@ -143,11 +167,16 @@ func (a *Asm) farReach() int   { return farReach >> a.narrow }
 func (a *Asm) farDue() int     { return a.farReach() / 2 }
 func (a *Asm) farVeneer() int  { return a.farReach() / 4 }
 
+// A fixup is 12 bytes, an instruction's index, its label's and its kind's
+// 32 bits each: a compile makes several for each instruction it compiles.
 type fixup struct {
-	at    int // instruction index
-	label Label
-	kind  int
+	at    int32 // instruction index
+	label int32
+	kind  int32
 }
+
+// fix is the fixup of kind at the instruction at, to l.
+func fix(at int, l Label, kind int) fixup { return fixup{int32(at), int32(l), int32(kind)} }
 
 const (
 	fixB       = iota // imm26
@@ -164,20 +193,51 @@ func (a *Asm) Len() int { return 4 * len(a.buf) }
 func (a *Asm) Reset() {
 	a.buf, a.labels, a.fixups = a.buf[:0], a.labels[:0], a.fixups[:0]
 	a.near, a.far, a.nearAt, a.farAt, a.due, a.blocked = a.near[:0], a.far[:0], 0, 0, 0, 0
-	clear(a.tables)
+	a.relimit()
+	a.tableOf, a.tableRefs, a.tableBytes = a.tableOf[:0], a.tableRefs[:0], a.tableBytes[:0]
 	a.tableOrder = a.tableOrder[:0]
 }
 
+// Reserve makes room, where there is less, for code of n bytes, labels
+// labels and fixups fixups, which a function about to be emitted is
+// known to need about: each buffer made at once, of that or of twice what
+// it was, not grown a doubling at a time by its appends.
+func (a *Asm) Reserve(n, labels, fixups int) {
+	if cap(a.buf) < n/4 {
+		a.buf = append(make([]uint32, 0, max(n/4, 2*cap(a.buf))), a.buf...)
+	}
+	if cap(a.labels) < labels {
+		a.labels = append(make([]int32, 0, max(labels, 2*cap(a.labels))), a.labels...)
+	}
+	if cap(a.fixups) < fixups {
+		a.fixups = append(make([]fixup, 0, max(fixups, 2*cap(a.fixups))), a.fixups...)
+	}
+}
+
+// ReserveIn is Reserve with the buffers taken from z, made anew from it
+// for each function, which must not outlive z's next Reset: memory the
+// collector neither counts nor scans (zone). A buffer that outgrows them
+// is made again in the Go heap.
+func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
+	a.buf = zone.Alloc[uint32](z, n/4)
+	a.labels = zone.Alloc[int32](z, labels)
+	a.fixups = zone.Alloc[fixup](z, fixups)
+	a.tableOf = zone.Alloc[int32](z, labels)
+}
+
+// Drop lets go of the assembler's buffers, a zone's memory given back.
+func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.tableOf = nil, nil, nil, nil }
+
 // Bytes is the memory the assembler keeps for the next function.
 func (a *Asm) Bytes() int {
-	return cap(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + cap(a.labels)*int(unsafe.Sizeof(0)) + cap(a.fixups)*int(unsafe.Sizeof(fixup{})) +
-		(cap(a.near)+cap(a.far))*int(unsafe.Sizeof(0))
+	return cap(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + cap(a.labels)*4 + cap(a.fixups)*int(unsafe.Sizeof(fixup{})) +
+		(cap(a.near)+cap(a.far))*4
 }
 
 // Used is what of Bytes the last function used: its tables' lengths.
 func (a *Asm) Used() int {
-	return len(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + len(a.labels)*int(unsafe.Sizeof(0)) + len(a.fixups)*int(unsafe.Sizeof(fixup{})) +
-		(len(a.near)+len(a.far))*int(unsafe.Sizeof(0))
+	return len(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + len(a.labels)*4 + len(a.fixups)*int(unsafe.Sizeof(fixup{})) +
+		(len(a.near)+len(a.far))*4
 }
 
 // NewLabel makes an unbound label.
@@ -186,16 +246,26 @@ func (a *Asm) NewLabel() Label {
 	return Label(len(a.labels) - 1)
 }
 
+// NewLabels makes n unbound labels, numbered from the one it returns.
+func (a *Asm) NewLabels(n int) Label {
+	first := len(a.labels)
+	a.labels = slices.Grow(a.labels, n)[:first+n]
+	for i := first; i < first+n; i++ {
+		a.labels[i] = -1
+	}
+	return Label(first)
+}
+
 // Bind places a label at the next instruction.
 func (a *Asm) Bind(l Label) {
 	if a.labels[l] >= 0 {
 		panic("arm64: label bound twice")
 	}
-	a.labels[l] = len(a.buf)
+	a.labels[l] = int32(len(a.buf))
 }
 
 // Offset is where label l is bound, in bytes from the start.
-func (a *Asm) Offset(l Label) int { return 4 * a.labels[l] }
+func (a *Asm) Offset(l Label) int { return 4 * int(a.labels[l]) }
 
 // Finish resolves the labels and returns the code.
 func (a *Asm) Finish() ([]byte, error) {
@@ -204,36 +274,65 @@ func (a *Asm) Finish() ([]byte, error) {
 
 // FinishInto is Finish using dst's backing array when it has room. The
 // returned code belongs to the caller and is overwritten if dst is reused.
-func (a *Asm) FinishInto(dst []byte) ([]byte, error) {
+// resolve patches every fixup's displacement into its instruction.
+func (a *Asm) resolve() error {
 	for _, f := range a.fixups {
-		to := a.labels[f.label]
+		to := int(a.labels[f.label])
 		if to < 0 {
-			return nil, fmt.Errorf("arm64: label %d not bound", f.label)
+			return fmt.Errorf("arm64: label %d not bound", f.label)
 		}
-		d := to - f.at
+		d := to - int(f.at)
 		switch f.kind {
 		case fixB:
 			if d < -a.farReach() || d >= a.farReach() {
-				return nil, fmt.Errorf("arm64: branch out of range")
+				return fmt.Errorf("arm64: branch out of range: %w", ErrOutOfRange)
 			}
 			a.buf[f.at] |= uint32(d) & (1<<26 - 1)
 		case fixCond:
 			if d < -a.nearReach() || d >= a.nearReach() {
-				return nil, fmt.Errorf("arm64: conditional branch out of range")
+				return fmt.Errorf("arm64: conditional branch out of range: %w", ErrOutOfRange)
 			}
 			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 		case fixAdr, fixAdrJump:
 			// d instructions are 4d bytes: immlo is 0, immhi d.
 			if d < -a.nearReach() || d >= a.nearReach() {
-				return nil, fmt.Errorf("arm64: address out of range")
+				return fmt.Errorf("arm64: address out of range: %w", ErrOutOfRange)
 			}
 			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 		case fixLit:
 			if d < -a.nearReach() || d >= a.nearReach() {
-				return nil, fmt.Errorf("arm64: literal out of range")
+				return fmt.Errorf("arm64: literal out of range: %w", ErrOutOfRange)
 			}
 			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 		}
+	}
+	return nil
+}
+
+// FinishView is Finish, the code a view of the assembler's own buffer,
+// not a copy: the assembler's until its next Reset, for a caller that
+// copies it on anyway (the baseline tier's batches). The words are laid
+// out as the code's bytes on a little-endian host, as every arm64 host
+// and amd64 is; elsewhere it copies, as Finish does.
+func (a *Asm) FinishView() ([]byte, error) {
+	if !littleEndian {
+		return a.Finish()
+	}
+	if err := a.resolve(); err != nil {
+		return nil, err
+	}
+	if len(a.buf) == 0 {
+		return nil, nil
+	}
+	return unsafe.Slice((*byte)(unsafe.Pointer(&a.buf[0])), 4*len(a.buf)), nil
+}
+
+// littleEndian says the host lays a word's bytes least significant first.
+var littleEndian = func() bool { w := uint32(1); return *(*byte)(unsafe.Pointer(&w)) == 1 }()
+
+func (a *Asm) FinishInto(dst []byte) ([]byte, error) {
+	if err := a.resolve(); err != nil {
+		return nil, err
 	}
 	out := slices.Grow(dst[:0], 4*len(a.buf))[:4*len(a.buf)]
 	for i, w := range a.buf {
@@ -244,18 +343,30 @@ func (a *Asm) FinishInto(dst []byte) ([]byte, error) {
 
 func (a *Asm) emit(w uint32) {
 	a.buf = append(a.buf, w)
-	if a.due != 0 && len(a.buf) >= a.due && a.blocked == 0 {
+	if len(a.buf) >= a.limit {
 		a.pool()
 	}
 }
 
+// relimit sets limit from due and blocked.
+func (a *Asm) relimit() {
+	a.limit = a.due
+	if a.due == 0 || a.blocked != 0 {
+		a.limit = math.MaxInt
+	}
+}
+
+// Word emits w, one instruction its caller encoded itself.
+func (a *Asm) Word(w uint32) { a.emit(w) }
+
 // block holds pools off until unblock, for a run of words that must stay
 // together.
-func (a *Asm) block() { a.blocked++ }
+func (a *Asm) block() { a.blocked++; a.limit = math.MaxInt }
 
 // unblock ends block's run, and makes the pool it held off.
 func (a *Asm) unblock() {
 	a.blocked--
+	a.relimit()
 	if a.blocked == 0 && a.due != 0 && len(a.buf) >= a.due {
 		a.pool()
 	}
@@ -276,6 +387,17 @@ func (a *Asm) Fixed(n int, l Label, body func()) {
 		panic("arm64: a fixed run past its length")
 	}
 	a.Bind(l)
+	a.unblock()
+}
+
+// Data64 emits v, 64-bit words, as data among the instructions, as Data
+// emits their bytes.
+func (a *Asm) Data64(v ...uint64) {
+	a.block()
+	for _, q := range v {
+		a.emit(uint32(q))
+		a.emit(uint32(q >> 32))
+	}
 	a.unblock()
 }
 
@@ -301,26 +423,57 @@ func (a *Asm) Table(b []byte) Label {
 		panic("arm64: table not a whole number of words")
 	}
 	l := a.NewLabel()
-	if a.tables == nil {
-		a.tables = map[Label][]byte{}
+	if n := len(a.labels); len(a.tableOf) < n {
+		// Grown at once, the new part cleared: the labels since the last
+		// table no table's.
+		m := len(a.tableOf)
+		a.tableOf = slices.Grow(a.tableOf, n-m)[:n]
+		clear(a.tableOf[m:])
 	}
-	a.tables[l] = b
+	a.tableRefs = append(a.tableRefs, tableRef{int32(len(a.tableBytes)), int32(len(b))})
+	a.tableBytes = append(a.tableBytes, b...)
+	a.tableOf[l] = int32(len(a.tableRefs))
 	a.tableOrder = append(a.tableOrder, l)
 	return l
 }
 
-// isTable reports whether l is a Table's.
-func (a *Asm) isTable(l Label) bool {
-	_, ok := a.tables[l]
-	return ok
+// tableRef is a table's data's place in tableBytes.
+type tableRef struct{ off, n int32 }
+
+// table is l's Table's data, and whether Table made l.
+func (a *Asm) table(l Label) ([]byte, bool) {
+	if int(l) >= len(a.tableOf) || a.tableOf[l] == 0 {
+		return nil, false
+	}
+	r := a.tableRefs[a.tableOf[l]-1]
+	return a.tableBytes[r.off : r.off+r.n], true
 }
+
+// isTable reports whether l is a Table's.
+func (a *Asm) isTable(l Label) bool { return int(l) < len(a.tableOf) && a.tableOf[l] != 0 }
 
 // Tables places, here and in the order Table made them, the tables no pool
 // has placed.
 func (a *Asm) Tables() {
+	if a.Unpooled {
+		// No pool to keep out: each table's words appended where it goes.
+		for _, l := range a.tableOrder {
+			if a.labels[l] >= 0 {
+				continue
+			}
+			r := a.tableRefs[a.tableOf[l]-1]
+			b := a.tableBytes[r.off : r.off+r.n]
+			a.alignTable(len(b))
+			a.labels[l] = int32(len(a.buf))
+			for j := 0; j+4 <= len(b); j += 4 {
+				a.buf = append(a.buf, binary.LittleEndian.Uint32(b[j:]))
+			}
+		}
+		return
+	}
 	for _, l := range a.tableOrder {
 		if a.labels[l] < 0 {
-			b := a.tables[l]
+			b, _ := a.table(l)
 			a.block()
 			a.alignTable(len(b))
 			a.Bind(l)
@@ -356,7 +509,7 @@ func (a *Asm) alignTable(n int) {
 // bound label past w's reach, made of instructions that reach (farBack,
 // farAdr).
 func (a *Asm) branch(w uint32, l Label, kind int) {
-	if to := a.labels[l]; to >= 0 {
+	if to := int(a.labels[l]); to >= 0 {
 		d := to - len(a.buf)
 		if kind == fixB && d < -a.farReach() || kind == fixCond && d < -a.nearReach() {
 			a.farBack(w, l, kind)
@@ -368,19 +521,30 @@ func (a *Asm) branch(w uint32, l Label, kind int) {
 			a.unblock()
 			return
 		}
-	} else if kind != fixAdr && kind != fixLit || a.isTable(l) {
+		if a.Unpooled && d >= -a.nearReach() {
+			// Behind and within every kind's reach, in code no pool moves:
+			// its offset now, no fixup.
+			if kind == fixB {
+				a.emit(w | uint32(d)&(1<<26-1))
+			} else {
+				a.emit(w | (uint32(d)&(1<<19-1))<<5)
+			}
+			return
+		}
+	} else if !a.Unpooled && (kind != fixAdr && kind != fixLit || a.isTable(l)) {
 		due := len(a.buf) + a.farDue()
 		if kind != fixB {
-			a.near = append(a.near, len(a.fixups))
+			a.near = append(a.near, int32(len(a.fixups)))
 			due = len(a.buf) + a.nearDue()
 		} else {
-			a.far = append(a.far, len(a.fixups))
+			a.far = append(a.far, int32(len(a.fixups)))
 		}
 		if a.due == 0 || due < a.due {
 			a.due = due
+			a.relimit()
 		}
 	}
-	a.fixups = append(a.fixups, fixup{len(a.buf), l, kind})
+	a.fixups = append(a.fixups, fix(len(a.buf), l, kind))
 	a.emit(w)
 }
 
@@ -398,10 +562,10 @@ func (a *Asm) farBack(w uint32, l Label, kind int) {
 		}
 		at := len(a.buf)
 		a.emit(inv)
-		if a.labels[l]-len(a.buf) < -a.farReach() {
+		if int(a.labels[l])-len(a.buf) < -a.farReach() {
 			a.farJump(l)
 		} else {
-			a.fixups = append(a.fixups, fixup{len(a.buf), l, fixB})
+			a.fixups = append(a.fixups, fix(len(a.buf), l, fixB))
 			a.emit(0x14000000)
 		}
 		a.buf[at] |= uint32(len(a.buf)-at) << 5
@@ -422,7 +586,7 @@ func (a *Asm) farJump(l Label) {
 // part under 4 KiB, then subtractions of multiples of 4 KiB, under 16 MB
 // each. No flag is changed. The caller blocks pools around it.
 func (a *Asm) farAdr(dst Reg, l Label) {
-	m := 4 * (len(a.buf) - a.labels[l])
+	m := 4 * (len(a.buf) - int(a.labels[l]))
 	a.emit(0x10000000 | (uint32(-(m%4096)/4)&(1<<19-1))<<5 | uint32(dst))
 	for k := m / 4096; k > 0; {
 		step := min(k, 0xFFF)
@@ -436,24 +600,25 @@ func (a *Asm) farAdr(dst Reg, l Label) {
 // labels are bound. A table an Adr of the pool's takes is placed in it.
 func (a *Asm) pool() {
 	a.blocked++
+	a.limit = math.MaxInt
 	pos, over := len(a.buf), Label(-1)
 	if a.veneers == nil {
 		a.veneers = map[Label]Label{}
 	}
 	clear(a.veneers)
 	take := func(i int) {
-		l := a.fixups[i].label
+		l := Label(a.fixups[i].label)
 		if a.labels[l] >= 0 {
 			return
 		}
 		if over < 0 {
 			over = a.NewLabel()
-			a.fixups = append(a.fixups, fixup{len(a.buf), over, fixB})
+			a.fixups = append(a.fixups, fix(len(a.buf), over, fixB))
 			a.buf = append(a.buf, 0x14000000)
 		}
-		if b, ok := a.tables[l]; ok {
+		if b, ok := a.table(l); ok {
 			a.alignTable(len(b))
-			a.labels[l] = len(a.buf)
+			a.labels[l] = int32(len(a.buf))
 			for j := 0; j < len(b); j += 4 {
 				a.buf = append(a.buf, binary.LittleEndian.Uint32(b[j:]))
 			}
@@ -462,24 +627,24 @@ func (a *Asm) pool() {
 		v, ok := a.veneers[l]
 		if !ok {
 			v = a.NewLabel()
-			a.labels[v] = len(a.buf)
-			a.far = append(a.far, len(a.fixups))
-			a.fixups = append(a.fixups, fixup{len(a.buf), l, fixB})
+			a.labels[v] = int32(len(a.buf))
+			a.far = append(a.far, int32(len(a.fixups)))
+			a.fixups = append(a.fixups, fix(len(a.buf), l, fixB))
 			a.buf = append(a.buf, 0x14000000)
 			a.veneers[l] = v
 		}
-		a.fixups[i].label = v
+		a.fixups[i].label = int32(v)
 	}
-	for a.nearAt < len(a.near) && pos-a.fixups[a.near[a.nearAt]].at >= a.nearVeneer() {
-		take(a.near[a.nearAt])
+	for a.nearAt < len(a.near) && pos-int(a.fixups[a.near[a.nearAt]].at) >= a.nearVeneer() {
+		take(int(a.near[a.nearAt]))
 		a.nearAt++
 	}
-	for a.farAt < len(a.far) && pos-a.fixups[a.far[a.farAt]].at >= a.farVeneer() {
-		take(a.far[a.farAt])
+	for a.farAt < len(a.far) && pos-int(a.fixups[a.far[a.farAt]].at) >= a.farVeneer() {
+		take(int(a.far[a.farAt]))
 		a.farAt++
 	}
 	if over >= 0 {
-		a.labels[over] = len(a.buf)
+		a.labels[over] = int32(len(a.buf))
 	}
 	for a.nearAt < len(a.near) && a.labels[a.fixups[a.near[a.nearAt]].label] >= 0 {
 		a.nearAt++
@@ -489,14 +654,15 @@ func (a *Asm) pool() {
 	}
 	a.due = 0
 	if a.nearAt < len(a.near) {
-		a.due = a.fixups[a.near[a.nearAt]].at + a.nearDue()
+		a.due = int(a.fixups[a.near[a.nearAt]].at) + a.nearDue()
 	}
 	if a.farAt < len(a.far) {
-		if due := a.fixups[a.far[a.farAt]].at + a.farDue(); a.due == 0 || due < a.due {
+		if due := int(a.fixups[a.far[a.farAt]].at) + a.farDue(); a.due == 0 || due < a.due {
 			a.due = due
 		}
 	}
 	a.blocked--
+	a.relimit()
 }
 
 func sf(wide bool) uint32 {
@@ -517,6 +683,23 @@ func (a *Asm) MovRR32(dst, src Reg) { a.emit(0x2A0003E0 | uint32(src)<<16 | uint
 // MovImm sets dst to a 64-bit constant: MOVZ or MOVN, then MOVK for each
 // other half-word that is not already right.
 func (a *Asm) MovImm(dst Reg, v uint64) {
+	if v < 1<<16 {
+		// The most common: a MOVZ of the low half.
+		a.emit(0xD2800000 | uint32(v)<<5 | uint32(dst))
+		return
+	}
+	if v < 1<<32 {
+		// Two halves: a MOVZ of the low where it is not 0, and the high,
+		// as the general case makes them.
+		lo, hi := uint32(v)&0xFFFF, uint32(v>>16)
+		if lo == 0 {
+			a.emit(0xD2800000 | 1<<21 | hi<<5 | uint32(dst))
+			return
+		}
+		a.emit(0xD2800000 | lo<<5 | uint32(dst))
+		a.emit(0xF2800000 | 1<<21 | hi<<5 | uint32(dst))
+		return
+	}
 	zeros, ones := 0, 0
 	for i := 0; i < 4; i++ {
 		switch uint16(v >> (16 * i)) {
@@ -585,9 +768,8 @@ func (a *Asm) mem(scaled, unscaled uint32, sz size, r, base Reg, disp int32) {
 	if base == ZR {
 		panic("arm64: SP as a base")
 	}
-	scale := int32(1) << sz
-	if disp >= 0 && disp%scale == 0 && disp/scale < 4096 {
-		a.emit(scaled | uint32(disp/scale)<<10 | uint32(base)<<5 | uint32(r))
+	if uint32(disp)&(1<<sz-1) == 0 && uint32(disp)>>sz < 4096 {
+		a.emit(scaled | uint32(disp)>>sz<<10 | uint32(base)<<5 | uint32(r))
 		return
 	}
 	if disp >= -256 && disp < 256 {

@@ -1,4 +1,4 @@
-//go:build quickjs_jit && !android && !ios && (darwin || linux)
+//go:build quickjs_jit && !android && !ios && linux
 
 package jit
 
