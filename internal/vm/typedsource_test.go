@@ -1,6 +1,9 @@
 package vm
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 // TestTypedArrayFromEndlessIterable pins that an iterable a typed array is
 // made from, which is not asked how long it is, is refused by the count of
@@ -12,8 +15,8 @@ func TestTypedArrayFromEndlessIterable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the refusal only arrives after 2 GiB of values")
 	}
-	// 2 GiB of values, and the 1.6 GiB they were grown from; on a 32-bit
-	// platform 256 MiB of them, and the slices they were grown through.
+	// 2 GiB of values on a 64-bit platform, 256 MiB of them on a 32-bit
+	// one, in chunks (typedSourceChunk).
 	heavyAlone(t)
 	const tooLarge = "RangeError: the typed array length is too large"
 	for _, src := range []string{
@@ -32,5 +35,27 @@ func TestTypedArrayFromEndlessIterable(t *testing.T) {
 		if got, want := v.String().Go(), tooLarge+", closed 1"; got != want {
 			t.Errorf("%s = %s, want %s", src, got, want)
 		}
+	}
+}
+
+// TestTypedArraySourceAcrossChunks pins that the values an iterable gives a
+// typed array, kept in chunks of typedSourceChunk, come out in order and
+// all of them, at the chunks' edges too: the constructor's and from's.
+func TestTypedArraySourceAcrossChunks(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	n := 3*typedSourceChunk + 5
+	v, err := r.Run(compileForTest(t, `
+		var n = `+strconv.Itoa(n)+`, c = `+strconv.Itoa(typedSourceChunk)+`
+		function src() { var i = 0; return {[Symbol.iterator]: () => ({next: () => i < n ? {value: 1.5 * i++, done: false} : {done: true}})} }
+		var a = new Float64Array(src()), b = Float64Array.from(src(), x => x + 1)
+		var at = [0, c - 1, c, 2 * c, 3 * c + 4];
+		[a.length, b.length].concat(at.map(k => a[k]), at.map(k => b[k])).join()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "196613,196613,0,98302.5,98304,196608,294918,1,98303.5,98305,196609,294919"
+	if got := v.String().Go(); got != want {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }

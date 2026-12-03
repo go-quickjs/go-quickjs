@@ -25,7 +25,7 @@ var heavySlots = newHeavyGate(heavyLimit())
 
 // heavyLimit is how many heavy tests run at once: QUICKJS_VM_HEAVY's
 // number, or 2 -- or 1 on a 32-bit platform, whose process has 4 GB of
-// address space, and where the heavy tests that run in parallel there,
+// address space at most, 2 GB on Windows (heavyMemoryLimit32), and where the heavy tests that run in parallel there,
 // TestStrAppendRandom's seeds and TestStrAppend, take up to 0.9 GB each
 // beside the rest (the two largest run alone there, heavyAlone).
 func heavyLimit() int {
@@ -59,9 +59,28 @@ func heavyLimit() int {
 // the collector does not run back to back.
 const heavyMemoryLimit = 10 << 30
 
+// heavyMemoryLimit32 is the package's process's memory limit on a 32-bit
+// platform where GOMEMLIMIT sets none, for the same reason, and the
+// address space's: a 386 program has 2 GB of it on Windows, whose linker
+// does not mark it as taking large addresses. A test that holds the
+// collector off (holdCollector) runs beside the parallel tests that are not
+// heavy, which allocate meanwhile with nothing collecting: the half second
+// TestFreshRunsOfTwoLiteralsStayBounded held it, on 32 CPUs, grew the heap
+// to 1.8 to 2.1 GB from 0.3 GB live, and the process ran out of memory in
+// whichever test asked next, in two runs of three. Under the limit the
+// collector runs where the heap reaches it, held off or not -- as it does
+// past heavyMemoryLimit on a 64-bit platform -- and the heap peaked at 0.9
+// to 1.04 GB, the suite 3% slower.
+const heavyMemoryLimit32 = 1 << 30
+
 func init() {
-	if strconv.IntSize == 64 && debug.SetMemoryLimit(-1) == math.MaxInt64 {
+	if debug.SetMemoryLimit(-1) != math.MaxInt64 {
+		return
+	}
+	if strconv.IntSize == 64 {
 		debug.SetMemoryLimit(heavyMemoryLimit)
+	} else {
+		debug.SetMemoryLimit(heavyMemoryLimit32)
 	}
 }
 

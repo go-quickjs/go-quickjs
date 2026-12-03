@@ -2512,6 +2512,32 @@ function typed_sort(n)
     return n * len;
 }
 
+/* a new Int32Array of an array of a hundred, its values collected from
+   the array's iterator before the view is made */
+function typed_from_array(n)
+{
+    var a = [], j;
+    for (j = 0; j < 100; j++)
+        a.push(j);
+    for (j = 0; j < n; j++)
+        global_res = new Int32Array(a);
+    return n * 100;
+}
+
+/* Int32Array.from of a generator of a hundred, its values collected before
+   the view is made */
+function typed_from_iterable(n)
+{
+    var j;
+    function* g() {
+        for (var i = 0; i < 100; i++)
+            yield i;
+    }
+    for (j = 0; j < n; j++)
+        global_res = Int32Array.from(g());
+    return n * 100;
+}
+
 /* The typed array tests above over each element type: forEach and reduce
    over all of them, the other callback methods over a Uint8Array, a
    Float64Array and a BigInt64Array, and typed_array_read's and

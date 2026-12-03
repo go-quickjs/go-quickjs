@@ -1250,14 +1250,12 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 			}
 			return Obj(o), nil
 		}
-		t, err := r.allocTypedArrayChecked(o, kind, int64(len(items.vals)))
+		t, err := r.allocTypedArrayChecked(o, kind, items.n)
 		if err != nil {
 			return Undefined, err
 		}
-		for i, v := range items.vals {
-			if err := r.setElem(t, i, v); err != nil {
-				return Undefined, err
-			}
+		if err := items.each(func(i int, v Value) error { return r.setElem(t, i, v) }); err != nil {
+			return Undefined, err
 		}
 		return Obj(o), nil
 
@@ -1275,39 +1273,103 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 
 // typedSource collects the values an iterable gives a typed array before
 // the view is made, as IterableToList does: the constructor's and from's.
-// They are a Go slice, which the memory limit's walk cannot see, so it is
-// charged to the limit as it grows; and it is bounded as a buffer is, at
-// maxBufferLength bytes of values (maxTypedSourceLength), so that an iterable that never ends is
-// a RangeError in a runtime without a limit too, rather than the end of
-// the process. The iterable is not asked how long it is: the refusal has
-// to come from the count.
+// They are Go slices, which the memory limit's walk cannot see, so they are
+// charged to the limit as they grow (charge); and they are bounded as a buffer is,
+// at maxBufferLength bytes of values (maxTypedSourceLength), so that an
+// iterable that never ends is a RangeError in a runtime without a limit
+// too, rather than the end of the process. The iterable is not asked how
+// long it is: the refusal has to come from the count.
+//
+// The values are kept in chunks of typedSourceChunk, not in one slice
+// grown by copying: near the bound such a slice needed a block of 1.25
+// times its length beside the one it was copied from, each a block larger
+// than any the heap had freed, and a 32-bit process's address space -- 2
+// GB on Windows -- had none left at 1.47 GB of heap, 0.6 GB of it live,
+// where the RangeError was due (TestTypedArrayFromEndlessIterable, in
+// internal/vm's run on Windows/386).
 type typedSource struct {
-	vals  []Value
-	meter heldMeter
+	r      *Runtime
+	chunks [][]Value
+	// n is how many values the chunks hold, and held the bytes they take.
+	n, held int64
+	// charged is what of held was charged, as of the heap's measurement
+	// numbered epoch.
+	charged int64
+	epoch   uint16
 }
+
+// typedSourceChunk is how many values a typedSource's chunk holds: its
+// first grows to it, as a slice does, so that a short source takes little,
+// and the next are made whole.
+const typedSourceChunk = 1 << 16
 
 // maxTypedSourceLength is how many values a typedSource holds at most:
 // maxBufferLength bytes of them on a 64-bit platform, and an eighth of that
-// on a 32-bit one, whose 4 GB of address space could not hold 2 GiB of
-// values beside the slice they were grown from (3.6 GB), and the process
-// would end there instead. A quarter was not little enough: growing to
-// 512 MiB passes through slices of 406, 507 and 633 MB, each needing
-// address space of its own where an earlier one's is too short, and in a
-// process whose heap had held 2.4 GB before, the 633 found none
-// (TestTypedArrayFromEndlessIterable, in internal/vm's run).
+// on a 32-bit one, whose address space, 2 to 4 GB for all the process
+// holds, could not hold 2 GiB of values, and the process would end there
+// instead.
 const maxTypedSourceLength = maxBufferLength >> ((8 - unsafe.Sizeof(uintptr(0))) * 3 / 4) / int64(unsafe.Sizeof(Value{}))
 
 func (r *Runtime) newTypedSource() *typedSource {
-	return &typedSource{meter: heldMeter{r: r}}
+	return &typedSource{r: r}
 }
 
 // add appends v, the iterable's next value.
 func (c *typedSource) add(v Value) error {
-	if int64(len(c.vals)) >= maxTypedSourceLength {
-		return c.meter.r.throwRangeError("the typed array length is too large")
+	if c.n >= maxTypedSourceLength {
+		return c.r.throwRangeError("the typed array length is too large")
 	}
-	c.vals = append(c.vals, v)
-	return c.meter.charge(int(min(int64(cap(c.vals))*valueSize, math.MaxInt)))
+	k := len(c.chunks)
+	if k == 0 || len(c.chunks[k-1]) == typedSourceChunk {
+		var next []Value
+		if k != 0 {
+			next = make([]Value, 0, typedSourceChunk)
+			c.held += typedSourceChunk * valueSize
+		}
+		c.chunks = append(c.chunks, next)
+		k++
+	}
+	last := &c.chunks[k-1]
+	had := cap(*last)
+	*last = append(*last, v)
+	c.held += int64(cap(*last)-had) * valueSize
+	c.n++
+	return c.charge()
+}
+
+// charge charges what the chunks hold, each builderChunk more, as
+// chargeElems charges an array a built-in fills: a measurement of the heap
+// made since the last charge, by the interrupt check, which no value lets
+// reach the chunks, let go of what had been charged for them, which is
+// charged again. Charged by their growth alone, chunks a measurement had
+// let go of each time were never over a limit: under 8 MB an iterable that
+// never ends ran to the count's RangeError, 256 MiB of values.
+func (c *typedSource) charge() error {
+	m := c.r.meter
+	if m == nil || c.held-c.charged < builderChunk {
+		return nil
+	}
+	from := c.charged
+	if c.epoch != m.epoch {
+		from = 0
+	}
+	err := c.r.chargeValue(Undefined, c.held-from, c.held)
+	c.charged, c.epoch = c.held, m.epoch
+	return err
+}
+
+// each calls f with each value the source gave, in order, and its index.
+func (c *typedSource) each(f func(i int, v Value) error) error {
+	i := 0
+	for _, chunk := range c.chunks {
+		for _, v := range chunk {
+			if err := f(i, v); err != nil {
+				return err
+			}
+			i++
+		}
+	}
+	return nil
 }
 
 // allocTypedArrayChecked allocates a view's buffer, refusing a length that
@@ -2122,15 +2184,12 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 					return Undefined, err
 				}
 			}
-			vals := items.vals
-			res, t, err := rt.typedArrayResultFor(this, int64(len(vals)))
+			res, t, err := rt.typedArrayResultFor(this, items.n)
 			if err != nil {
 				return Undefined, err
 			}
-			for i, el := range vals {
-				if err := put(t, int64(i), el); err != nil {
-					return Undefined, err
-				}
+			if err := items.each(func(i int, el Value) error { return put(t, int64(i), el) }); err != nil {
+				return Undefined, err
 			}
 			return res, nil
 		}
