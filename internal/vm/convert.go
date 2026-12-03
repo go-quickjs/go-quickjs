@@ -167,7 +167,7 @@ func (r *Runtime) numberString(f float64) *String {
 			roomSize++
 		}
 		s, room := newStringBytes(roomSize)
-		b := strconv.AppendInt(room[:0], i, 10)
+		b := jsnum.IntDigits(room, i)
 		s.setBytes(b)
 		s.length, s.ascii = len(b), true
 		return s

@@ -34,35 +34,40 @@ const digitPairs = "0001020304050607080910111213141516171819" +
 	"6061626364656667686970717273747576777879" +
 	"8081828384858687888990919293949596979899"
 
-// appendInt writes i in place from its end, two digits at a time.
+// appendInt appends the signed decimal form of i.
 func appendInt(dst []byte, i int64) []byte {
-	if i < 0 {
-		dst = append(dst, '-')
-		i = -i
-	}
+	var room [20]byte
+	return append(dst, IntDigits(room[:], i)...)
+}
+
+// IntDigits writes the signed decimal form of i at the end of room and
+// returns the occupied bytes. The caller supplies room for every digit
+// and the sign.
+func IntDigits(room []byte, i int64) []byte {
 	u := uint64(i)
-	n := 1
-	for x := u; x >= 10; x /= 10 {
-		n++
+	if i < 0 {
+		u = -u
 	}
-	at := len(dst) + n
-	if at > cap(dst) {
-		dst = append(dst, make([]byte, n)...)
-	}
-	dst = dst[:at]
+	at := len(room)
 	for u >= 100 {
 		q := u / 100
 		r := u - q*100
 		at -= 2
-		dst[at], dst[at+1] = digitPairs[2*r], digitPairs[2*r+1]
+		room[at], room[at+1] = digitPairs[2*r], digitPairs[2*r+1]
 		u = q
 	}
 	if u >= 10 {
-		dst[at-2], dst[at-1] = digitPairs[2*u], digitPairs[2*u+1]
+		at -= 2
+		room[at], room[at+1] = digitPairs[2*u], digitPairs[2*u+1]
 	} else {
-		dst[at-1] = byte('0' + u)
+		at--
+		room[at] = byte('0' + u)
 	}
-	return dst
+	if i < 0 {
+		at--
+		room[at] = '-'
+	}
+	return room[at:]
 }
 
 // A number with few decimal places -- a price, a coordinate, a measure -- is

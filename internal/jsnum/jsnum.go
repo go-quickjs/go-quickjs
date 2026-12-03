@@ -36,6 +36,14 @@ func AppendFloat(dst []byte, v float64) []byte {
 	const maxExactInt = 1 << 53
 	if v > -maxExactInt && v < maxExactInt {
 		if i := int64(v); float64(i) == v {
+			// One or two digits, the integers serialized most, are
+			// appended as they are.
+			if uint64(i) < 100 {
+				if i < 10 {
+					return append(dst, byte('0'+i))
+				}
+				return append(dst, digitPairs[2*i], digitPairs[2*i+1])
+			}
 			return appendInt(dst, i)
 		}
 	}

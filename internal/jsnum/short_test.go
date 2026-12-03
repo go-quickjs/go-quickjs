@@ -269,3 +269,26 @@ func TestAppendFloatPlaces(t *testing.T) {
 		check(r.Float64() * 1000)
 	}
 }
+
+func TestIntDigits(t *testing.T) {
+	t.Parallel()
+	check := func(i int64) {
+		t.Helper()
+		want := strconv.FormatInt(i, 10)
+		var room [21]byte
+		room[0] = '!'
+		got := IntDigits(room[1:1+len(want)], i)
+		if string(got) != want || room[0] != '!' {
+			t.Fatalf("IntDigits(%d) = %q, prefix %q", i, got, room[0])
+		}
+	}
+	for exponent := range 19 {
+		n := int64(math.Pow10(exponent))
+		for _, v := range []int64{n - 1, n, n + 1} {
+			check(v)
+			check(-v)
+		}
+	}
+	check(math.MinInt64)
+	check(math.MaxInt64)
+}
