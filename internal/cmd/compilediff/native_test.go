@@ -77,3 +77,51 @@ func TestNativeRenumber(t *testing.T) {
 		}
 	}
 }
+
+// TestNativeStatics has two builds' code compare the same where they load
+// one of the binary's statics from its address in each, which linux/amd64
+// puts below 1<<32 -- a mov of a 32-bit immediate on amd64, a load of two
+// moves on arm64 -- and apart where a constant of that range differs by
+// more than two builds' placements of one static do.
+func TestNativeStatics(t *testing.T) {
+	// mov r11d, imm32; test byte ptr [r11], 0xff
+	amd64 := func(imm uint32) []byte {
+		b := []byte{0x41, 0xBB, 0, 0, 0, 0, 0x41, 0xF6, 0x03, 0xFF}
+		binary.LittleEndian.PutUint32(b[2:], imm)
+		return b
+	}
+	if why := differsAMD64(amd64(0x02d6c250), amd64(0x02d6c290), 10); why != "" {
+		t.Errorf("a static's address in two builds: %s", why)
+	}
+	if why := differsAMD64(amd64(0x811c9dc5), amd64(0x01000193), 10); why == "" {
+		t.Error("two constants far apart compare the same")
+	}
+	// jae +0x44 and jae +0x48; mov ecx, imm32 -- the jump's offset no
+	// REX -- and cmp rcx, imm32; jz.
+	for _, form := range [][]byte{{0x73, 0x44, 0xB9}, {0x73, 0x48, 0xB9}, {0x90, 0x48, 0x81, 0xF9}} {
+		code := func(imm uint32) []byte {
+			b := append(append([]byte{}, form...), 0, 0, 0, 0, 0x0F, 0x84, 0, 0, 0, 0)
+			binary.LittleEndian.PutUint32(b[len(form):], imm)
+			return b
+		}
+		n := len(form) + 10
+		if why := differsAMD64(code(0x02d7fa60), code(0x02d7faa0), n); why != "" {
+			t.Errorf("% x: a static's address in two builds: %s", form, why)
+		}
+		if why := differsAMD64(code(0x811c9dc5), code(0x01000193), n); why == "" {
+			t.Errorf("% x: two constants far apart compare the same", form)
+		}
+	}
+	arm64 := func(imm uint32) []byte {
+		b := make([]byte, 8)
+		binary.LittleEndian.PutUint32(b, 0xD2800000|(imm&0xFFFF)<<5)         // movz x0, #lo
+		binary.LittleEndian.PutUint32(b[4:], 0xF2A00000|(imm>>16&0xFFFF)<<5) // movk x0, #hi, lsl 16
+		return b
+	}
+	if why := differsARM64(arm64(0x02d7fa60), arm64(0x02d7faa0), 8, 8); why != "" {
+		t.Errorf("a static's address in two builds: %s", why)
+	}
+	if why := differsARM64(arm64(0x811c9dc5), arm64(0x01000193), 8, 8); why == "" {
+		t.Error("two constants far apart compare the same")
+	}
+}

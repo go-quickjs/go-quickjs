@@ -349,7 +349,14 @@ func goCallViews(calls []*abi.GoCallState) []goCallView {
 }
 
 // codeStates is a hash of what c's code is described by. Numbers that may
-// be addresses are left out, and an empty list is a nil one.
+// be addresses are left out, and an empty list is a nil one. An address is
+// from 1<<22 up: an encoding's cells and routines (abi.Encoding's
+// UndefinedCell, WriteBarrier, FuncData, ...) are the binary's statics,
+// which linux/amd64 loads from 0x400000, below 1<<32, where every build
+// puts them apart -- left in, they had every compile that exits differ
+// between two builds there; a description's own numbers, its PCs, depths,
+// offsets and counts, are far smaller, and its words of values (NaN-boxed,
+// a double's bits) are past 1<<47.
 func codeStates(c *mir.Code) string {
 	b, err := json.Marshal(struct {
 		Entries                     map[int]int
@@ -363,7 +370,7 @@ func codeStates(c *mir.Code) string {
 		return err.Error()
 	}
 	s := addressLike.ReplaceAllFunc(b, func(n []byte) []byte {
-		if v, err := strconv.ParseUint(string(n), 10, 64); err == nil && v >= 1<<32 && v < 1<<47 {
+		if v, err := strconv.ParseUint(string(n), 10, 64); err == nil && v >= 1<<22 && v < 1<<47 {
 			return []byte("0")
 		}
 		return n
@@ -373,7 +380,7 @@ func codeStates(c *mir.Code) string {
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
-var addressLike = regexp.MustCompile(`[0-9]{10,15}`)
+var addressLike = regexp.MustCompile(`[0-9]{7,15}`)
 
 // startCodeDump has the JIT write every function's code to path as it is
 // compiled, a JSON line each, until the process exits.

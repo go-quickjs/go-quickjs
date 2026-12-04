@@ -213,14 +213,47 @@ func differs(p, q *nativeRecord) string {
 
 func isAddress(v uint64) bool { return v >= 1<<32 && v < 1<<47 }
 
+// statics reports whether u and v, which differ, may be one of the binary's
+// statics' addresses in two builds: linux/amd64 loads a binary from
+// 0x400000, below 1<<32, its statics -- an encoding's cells, the write
+// barrier's flag -- where each build puts them, a few bytes or pages
+// apart. The code loads such an address as a 32-bit immediate on amd64
+// and in two moves on arm64, where an address past 1<<32 is a movabs's or
+// takes three. Both from 1<<22 and less than 1<<20 apart: an integer
+// constant of that range that a change moves further is still a
+// difference.
+func statics(u, v uint64) bool {
+	low := func(x uint64) bool { return x >= 1<<22 && x < 1<<32 }
+	return low(u) && low(v) && max(u, v)-min(u, v) < 1<<20
+}
+
 // differsAMD64 finds a difference that is not in a movabs's immediate, or a
-// word of the code's constants, that may be an address. The constants are
-// words at a multiple of 8 bytes from the code's start, after the
-// instructions and the padding to there; code compiled before they were
-// aligned so has them at a multiple of 8 from the instructions' end.
+// word of the code's constants, that may be an address, or in a mov of a
+// 32-bit immediate that may be one of the binary's statics (statics). The
+// constants are words at a multiple of 8 bytes from the code's start,
+// after the instructions and the padding to there; code compiled before
+// they were aligned so has them at a multiple of 8 from the instructions'
+// end.
 func differsAMD64(a, b []byte, text int) string {
 	if len(a) != len(b) {
 		return fmt.Sprintf("%d bytes, against %d", len(a), len(b))
+	}
+	// imm32 reports whether the 4 bytes at o are an instruction's 32-bit
+	// immediate that may be a static's address in each build: a mov's of a
+	// register (B8+r; a byte before it that looks like REX.W's may be a
+	// jump's offset, and a movabs of an address below 1<<32 is that
+	// address in its low half), or a register's operation with one, a
+	// compare or a mov (81 /r, C7 /0, a register's ModRM).
+	imm32 := func(o int) bool {
+		if o < 2 || o >= text || o+4 > len(a) {
+			return false
+		}
+		mov := a[o-1]&^7 == 0xB8
+		op := o >= 3 && (a[o-2] == 0x81 || a[o-2] == 0xC7 && a[o-1]&0x38 == 0) && a[o-1]&0xC0 == 0xC0
+		if !mov && !op {
+			return false
+		}
+		return statics(uint64(binary.LittleEndian.Uint32(a[o:])), uint64(binary.LittleEndian.Uint32(b[o:])))
 	}
 	word := func(o int) bool {
 		if o+8 > len(a) || !isAddress(binary.LittleEndian.Uint64(a[o:])) || !isAddress(binary.LittleEndian.Uint64(b[o:])) {
@@ -240,6 +273,12 @@ next:
 		for o := max(0, i-7); o <= i; o++ {
 			if word(o) {
 				i = o + 8
+				continue next
+			}
+		}
+		for o := max(0, i-3); o <= i; o++ {
+			if imm32(o) {
+				i = o + 4
 				continue next
 			}
 		}
@@ -361,7 +400,7 @@ func differsARM64(a, b []byte, text int, textB int) string {
 		if p.refer && (p.to > 0) == (q.to > 0) && p.to > 0 && p.to != q.to {
 			return fmt.Sprintf("item %d: a branch to item %d, against %d", i, p.to, q.to)
 		}
-		if p.load && p.imm != q.imm && !(isAddress(p.imm) && isAddress(q.imm)) {
+		if p.load && p.imm != q.imm && !(isAddress(p.imm) && isAddress(q.imm)) && !statics(p.imm, q.imm) {
 			return fmt.Sprintf("item %d: loads %#x, against %#x", i, p.imm, q.imm)
 		}
 	}
