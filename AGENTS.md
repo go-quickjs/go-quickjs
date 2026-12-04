@@ -734,12 +734,15 @@ child, and the `GODEBUG` the parent would give it.
 Nor can qemu-user (10.2.1, on amd64) be trusted with native code under
 load. Run beside other test processes, the vm suite with the JIT has, at a
 base and at its change alike, dereferenced a nil string or met an empty
-element in `TestJITRegExpNative`, made the collector report a pointer to a
-free object or a bad pointer in the Go heap, and given
-`TestBaselineStress`'s `random_shuffle` a wrong answer. Every such test
-passed alone, and 30 runs of the suite on an Apple M5 Max had none of
-these. Their cause is not known. A failure that appears only under qemu
-says nothing about a change until it reproduces on an arm64 machine.
+element in `TestJITRegExpNative`, and made the collector report a pointer
+to a free object or a bad pointer in the Go heap. Every such test passed
+alone, and 30 runs of the suite on an Apple M5 Max had none of these.
+Their cause is not known. A failure that appears only under qemu says
+nothing about a change until it reproduces on an arm64 machine. (A wrong
+answer of the baseline micro suite's `random_shuffle`, once counted among
+them, was the suite's: its runtimes drew Math.random's numbers unseeded,
+and the test was compared, about once in a thousand runs on any machine,
+where the interpreter's two runs had agreed by chance.)
 
 For Intl changes, also run the exact golden tests:
 

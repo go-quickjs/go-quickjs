@@ -208,7 +208,10 @@ func TestBaselineKernels(t *testing.T) {
 // marks, and in the interpreter: each test's answer and global_res the
 // interpreter's. The benchmarks reach most register operations, in loops
 // whose code runs many times; a test whose answers differ between two
-// runs of the interpreter (Math.random, the clock) is left out.
+// runs of the interpreter (the clock) is left out. Every runtime draws
+// Math.random's numbers from one seed (microSuiteSeed), the interpreter's
+// and baseline code's alike, so that a test that draws them answers the
+// same in each and is compared.
 func TestBaselineMicroSuite(t *testing.T) { baselineMicroSuite(t) }
 
 // TestBaselineStress runs the micro suite (TestBaselineMicroSuite) with
@@ -298,7 +301,7 @@ func baselineMicroSuiteWith(t *testing.T, setup func(*Runtime)) {
 	run := func(baseline bool) []string {
 		var got string
 		if baseline && setup != nil {
-			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			r := newTestRuntime(t, microSuiteSeeded(Config{JIT: true}.withNative(true)))
 			setup(r)
 			v, err := r.Run(compileForTest(t, src))
 			if err != nil {
@@ -314,13 +317,15 @@ func baselineMicroSuiteWith(t *testing.T, setup func(*Runtime)) {
 			r.Close()
 		} else if baseline {
 			var r *Runtime
-			got, r = baselineRunSrc(t, src)
+			got, r = microSuiteRun(t, src, Config{JIT: true}.withNative(true))
 			if n, _, _, _, _ := r.jitBLStats(); n == 0 {
 				t.Error("no baseline code made")
 			}
 			r.Close()
 		} else {
-			got = nativeRunSrc(t, src, true)
+			var r *Runtime
+			got, r = microSuiteRun(t, src, nativeConfig(true))
+			r.Close()
 		}
 		return strings.Split(got, "\x01")
 	}
@@ -349,6 +354,44 @@ func baselineMicroSuiteWith(t *testing.T, setup func(*Runtime)) {
 		}
 	}
 	nativeMarking(t, false)
+	// The tests that draw Math.random's numbers are compared: their runs
+	// drew the same. Unseeded, each runtime had drawn its own, and
+	// random_shuffle, whose answer is one of a thousand, had been compared
+	// only where the interpreter's two runs agreed by chance, about once in
+	// a thousand suites, against baseline code that drew others: a wrong
+	// answer, on any machine, of no tier's making.
+	for i, name := range names {
+		if (name == "random_shuffle" || name == "math_random") && want[i] != again[i] {
+			t.Errorf("%s left out: the interpreter's two runs answered %s and %s", name, want[i], again[i])
+		}
+	}
+}
+
+// microSuiteSeed is the seed the micro suite's runtimes draw Math.random's
+// numbers from (Config's RandomSeed).
+const microSuiteSeed = 0x5eed
+
+// microSuiteSeeded is cfg with Math.random seeded by microSuiteSeed.
+func microSuiteSeeded(cfg Config) Config {
+	cfg.RandomSeeded, cfg.RandomSeed = true, microSuiteSeed
+	return cfg
+}
+
+// microSuiteRun runs src in a runtime of cfg, Math.random seeded
+// (microSuiteSeeded): its answer, and the runtime, which the caller
+// closes.
+func microSuiteRun(t testing.TB, src string, cfg Config) (string, *Runtime) {
+	t.Helper()
+	fn := compileForTest(t, src)
+	r := newTestRuntime(t, microSuiteSeeded(cfg))
+	v, err := r.Run(fn)
+	if err != nil {
+		t.Fatalf("micro suite: %v", err)
+	}
+	if r.frameDepth != 0 {
+		t.Fatalf("micro suite: frame depth %d left", r.frameDepth)
+	}
+	return v.String().Go(), r
 }
 
 // TestBaselineTransitions runs code that enters and leaves baseline code
