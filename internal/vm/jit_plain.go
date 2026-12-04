@@ -380,7 +380,10 @@ func (r *Runtime) jitPlainWrite(cl *closure, in jitInstr, obj, val Value) bool {
 	}
 	o, key := obj.Object(), cl.names[in.A]
 	if key == atomLength && o.class == ClassArray {
-		if !val.IsNumber() || o.flags&(objArrayLengthWritable|objHasSparseElements) != objArrayLengthWritable || !o.noIndexKeys() {
+		// Not of a prototype the no-elements protector watches, whose
+		// holes a longer length makes break it (setArrayLength): Go's
+		// call with a frame writes that, after which code it broke leaves.
+		if !val.IsNumber() || o.flags&(objArrayLengthWritable|objHasSparseElements|objElemsWatched) != objArrayLengthWritable || !o.noIndexKeys() {
 			return false
 		}
 		n := uint32(val.num)

@@ -178,16 +178,30 @@ func elemsBroken[_ any](o *Object) {
 	w.r.jitDepsBreak(&w.deps, "no elements")
 }
 
-// jitWriteBreaks reports whether writing o's property key, o a prototype a
-// chain's cell covers, would break code listed on a dependency: an
-// addition -- a change of o's layout, which invalidates the cell of the
-// chain from o and of every chain through it (protoChanged) -- where one
-// of those cells has code. A write of a property o has changes no layout.
+// jitBreaksCode reports whether a change of o's layout or elements would
+// break code listed on a dependency: o one of the prototypes the realm's
+// no-elements protector watches, or one whose chain's cell, or the cell of
+// a chain through it, has code (protoInfo.hasCode). A call of Go without a
+// frame refuses such a change, which Go's call with a frame makes.
+func jitBreaksCode(o *Object) bool {
+	if o.flags&objElemsWatched != 0 {
+		return true
+	}
+	s := o.shape
+	return s != nil && s.side != nil && s.side.info != nil && s.side.info.hasCode()
+}
+
+// jitWriteBreaks reports whether writing o's property key would break code
+// listed on a dependency: an addition -- a change of o's layout, which
+// invalidates the cell of the chain from o and of every chain through it
+// (protoChanged), and gives a watched prototype an index (shapeAdded) --
+// where it would (jitBreaksCode). A write of a property o has changes no
+// layout.
 func jitWriteBreaks(o *Object, key Atom) bool {
 	if o.findOwn(key) >= 0 {
 		return false
 	}
-	return o.shape.side.info.hasCode()
+	return jitBreaksCode(o)
 }
 
 // hasCode reports whether code is listed on the cell of the chain from

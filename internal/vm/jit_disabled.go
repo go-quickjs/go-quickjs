@@ -42,6 +42,9 @@ type jitDeps struct{}
 // cellBroken is never called without the JIT: no cell has code.
 func cellBroken[_ any](*jitDeps) {}
 
+// jitBreaksCode reports no code broken without the JIT: there is none.
+func jitBreaksCode(*Object) bool { return false }
+
 // The memory meter names these types; builds without the JIT have none.
 type jitState struct{}
 type jitEntry struct{}

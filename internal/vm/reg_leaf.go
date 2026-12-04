@@ -270,6 +270,12 @@ func init() {
 		if !r.canBeWeak(k) {
 			return Undefined, false
 		}
+		if k.IsObject() && k.Object().weakMapRefsOf() == nil && jitBreaksCode(k.Object()) {
+			// A key's first entry adds to its layout (newWeakMapRefs),
+			// which may break code that depends on it, the code calling
+			// among them: the call with a frame makes it (jitBreaksCode).
+			return Undefined, false
+		}
 		m.set(r, k, arg(args, 1))
 		return this, true
 	}

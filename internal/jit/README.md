@@ -4959,10 +4959,19 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   such path: native code goes on after it, in its code as it was. So a
   frameless call of Go must not invalidate its caller's code: what it
   makes that could break a dependency it refuses, and the operation is
-  the framed call's -- `jitStoreProp` refuses an addition to a prototype
-  whose chain's cell, or the cell of a chain through it, has code
-  (`jitWriteBreaks`, `protoInfo.hasCode`), as `jitStoreElem` and its
-  siblings refuse the protector's prototypes (below). Made there, an
+  the framed call's: what would change the layout of a prototype whose
+  chain's cell, or the cell of a chain through it, has code, or the
+  elements, the length or the indexes of the protector's prototypes
+  (`jitBreaksCode`, `protoInfo.hasCode`) -- `jitStoreProp`'s additions
+  (`jitWriteBreaks`), a WeakMap's first entry of a key (which adds to its
+  layout), a class's field defined on the object its base's constructor
+  returned (`define_index`), a watched prototype's longer length -- as
+  `jitStoreElem` and its siblings refuse the protector's prototypes
+  (below). The rest of the frameless calls change no such thing: they
+  read, write what a layout has (a site's cache's entry, a plain data
+  property), add along shared layouts' transitions, which no prototype
+  code depends on has, or make and fill objects of their own (literals,
+  spreads, rests, cursors), or the built-ins' own tables (`TestJITFramelessRefusals`). Made there, an
   inlined megamorphic write that gave a prototype a method let the code
   that made it go on past the write, the chain's old holder answering
   (`TestJITPlainWriteBreaksAsker`). A level running native code cannot be

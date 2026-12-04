@@ -150,7 +150,10 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			return obj, true
 		}
 		o := obj.Object()
-		if o.class != ClassObject && o.class != ClassFunction {
+		if o.class != ClassObject && o.class != ClassFunction || jitBreaksCode(o) {
+			// Or of an object code depends on the layout of -- a class's
+			// field defined on the object its base's constructor returned
+			// -- which Go's call with a frame defines (jitBreaksCode).
 			return Undefined, false
 		}
 		k, err := r.toPropertyKey(key)
