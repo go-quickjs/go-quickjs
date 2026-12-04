@@ -316,6 +316,12 @@ func Generate() ([]File, error) {
 func GenerateReadable() (files []File, unread []string, err error) {
 	layouts := map[string]*Layout{}
 	typedCode, typedOwn := map[string][]byte{}, map[string][]byte{}
+	// What the handlers of a build without the JIT and of one with it
+	// read of vm's layout, which each build's layout check compares with
+	// its own (layoutCheck).
+	read := map[bool]*readSet{false: newReadSet(), true: newReadSet()}
+	jitUnread := false
+	defer func() { reading = nil }()
 	for _, ar := range arches {
 		var base *Output
 		for _, v := range variants {
@@ -326,6 +332,7 @@ func GenerateReadable() (files []File, unread []string, err error) {
 			needJIT := slices.Contains(v.tags, "quickjs_jit") && jitTarget[ar.goarch]
 			if needJIT && !hostJIT(ar.goarch) {
 				unread = append(unread, ar.file(v))
+				jitUnread = true
 				continue
 			}
 			// The helper is built for the host where it can be, whose
@@ -339,7 +346,9 @@ func GenerateReadable() (files []File, unread []string, err error) {
 				}
 				layouts[key] = l
 			}
+			reading = read[slices.Contains(v.tags, "quickjs_jit")]
 			out, err := ar.build(l, func(w *variant) bool { return w == v })
+			reading = nil
 			if err != nil {
 				return nil, nil, err
 			}
@@ -363,5 +372,26 @@ func GenerateReadable() (files []File, unread []string, err error) {
 			return nil, nil, fmt.Errorf("nativegen: %s: the typed variant's block a build with the JIT makes is not its own file's", ar.goarch)
 		}
 	}
+	f, err := layoutCheck(layoutCheckFile, "(amd64 || arm64) && !"+layoutTag, read[false])
+	if err != nil {
+		return nil, nil, err
+	}
+	files = append(files, f)
+	if jitUnread {
+		unread = append(unread, layoutCheckJITFile)
+	} else {
+		if f, err = layoutCheck(layoutCheckJITFile, jitBuild+" && !"+layoutTag, read[true]); err != nil {
+			return nil, nil, err
+		}
+		files = append(files, f)
+	}
 	return files, unread, nil
 }
+
+// The layout checks' files: a build's without the JIT, which every build
+// of amd64 and arm64 has, and the JIT's, of the handlers only its build
+// has (layoutCheck).
+const (
+	layoutCheckFile    = "native_layoutcheck.go"
+	layoutCheckJITFile = "native_layoutcheck_jit.go"
+)

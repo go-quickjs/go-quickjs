@@ -148,6 +148,8 @@ func (r *reader) off(name string) int32 {
 	v, ok := r.l.Offsets[name]
 	if !ok {
 		r.miss("offset", name)
+	} else {
+		reading.note(name, v, false)
 	}
 	return int32(v)
 }
@@ -157,6 +159,8 @@ func (r *reader) size(name string) int32 {
 	v, ok := r.l.Sizes[name]
 	if !ok {
 		r.miss("size", name)
+	} else {
+		reading.note(name, v, true)
 	}
 	return int32(v)
 }

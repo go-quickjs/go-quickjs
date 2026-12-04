@@ -318,7 +318,13 @@ Do not manually edit generated files or their binary companions:
   arm64's layout, but only one whose build has the JIT (linux or windows
   amd64, darwin or linux arm64) gives the JIT's. `TestRegNativeGenerated`
   fails while a file is out of date; on a host with no JIT (darwin amd64,
-  say), it checks every file but the feedback dispatchers'.
+  say), it checks every file but the feedback dispatchers'. With them it
+  writes `native_layoutcheck.go` and `native_layoutcheck_jit.go`, the
+  offsets and sizes the handlers of a build without and with the JIT were
+  made for: a binary built after a layout change but before the handlers
+  were made again panics at its start ("native handlers generated for an
+  older layout"), rather than running handlers that read fields where they
+  no longer are.
 - `internal/vm/baselineroutines/baseline_routines_amd64.go`,
   `baseline_routines_amd64.s`, `baseline_routines_arm64.go` and
   `baseline_routines_arm64.s`, the baseline tier's routines built into
