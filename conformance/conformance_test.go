@@ -21,6 +21,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/conformance"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/memstat"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -110,6 +111,7 @@ func TestConformance(t *testing.T) {
 		t.Fatalf("loading tests: %v", err)
 	}
 	t.Logf("loaded %d test variants from %s", len(tests), suite.Root)
+	memstat.StartMarked()
 	forcedFeatures := make(map[string]bool)
 	for _, feature := range strings.Split(*forceFeatures, ",") {
 		if feature = strings.TrimSpace(feature); feature != "" {
@@ -228,6 +230,11 @@ func TestConformance(t *testing.T) {
 	}
 	t.Logf("test262: %d passed, %d failed, %d skipped (%.2f%% of executed)",
 		pass, fail, skip, rate)
+	// The memory the run took: the most the process had resident, and the
+	// collector's work over it (memstat), which a change that keeps memory
+	// longer moves however the tests come out.
+	runtime.GC()
+	t.Logf("memory: peak RSS %.1f MB; gc: %v", float64(memstat.PeakRSS())/(1<<20), memstat.ReadGC())
 
 	// A per-area breakdown makes it obvious where the remaining work is.
 	areas := make([]string, 0, len(byArea))

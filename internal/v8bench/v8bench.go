@@ -56,6 +56,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/memstat"
 )
 
 // An Engine is what the suite runs on.
@@ -168,6 +170,8 @@ func Main(name string, e Engine) {
 	var rt Runtime
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
+	memstat.StartMarked()
+	gc0 := memstat.ReadGC()
 	// The CPU time is read first: its first reading measures the rate
 	// it is counted at (cycleRate, about 15 ms on Windows), which the
 	// wall time is not to include.
@@ -227,6 +231,12 @@ func Main(name string, e Engine) {
 	runtime.ReadMemStats(&settled)
 	fmt.Printf("peak heap %.1f MB, live after GC %.1f MB\n",
 		float64(after.HeapSys)/(1<<20), float64(settled.HeapAlloc)/(1<<20))
+	// The collector's work over the run, the settling collection's
+	// included, and the most the process has had resident: what a change
+	// that keeps memory longer moves, which neither the time nor the live
+	// heap need show.
+	fmt.Printf("gc: %v\n", memstat.ReadGC().Sub(gc0))
+	fmt.Printf("peak RSS %.1f MB\n", float64(memstat.PeakRSS())/(1<<20))
 	runtime.KeepAlive(rt)
 
 	if *mem != "" {
