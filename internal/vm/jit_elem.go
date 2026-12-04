@@ -800,7 +800,7 @@ var (
 // gave up, or holds nothing native code is compiled for, has none.
 func (f *jitRegFeedback) KeyedStore(pc int) (ssa.KeyedStoreSite, bool) {
 	code := f.propCode()
-	return jitKeyedStoreOf(&code, pc, jitPropLive{f: f, r: f.fb.r}, f.fb)
+	return jitKeyedStoreOf(&code, pc, f.propLive(), f.fb)
 }
 
 // jitKeyedStoreOf is KeyedStore's answer at the program's instruction pc

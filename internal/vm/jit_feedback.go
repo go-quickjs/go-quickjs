@@ -47,6 +47,22 @@ type jitRegFeedback struct {
 	// calls is the record of its closure's call caches and the realm's
 	// built-ins the calls' methods answer from (callsData).
 	calls *jitCallsData
+	// live is the source its property questions read the live caches
+	// through (propLive).
+	live jitPropLive
+	// sites holds the inline sites Inline found (newSite).
+	sites []ssa.InlineSite
+}
+
+// newSite is room for an inline site Inline found, from f's chunks of
+// them, which grow as they are used: a site a heap object of its own, a
+// compile's inlined calls had been as many allocations.
+func (f *jitRegFeedback) newSite() *ssa.InlineSite {
+	if len(f.sites) == cap(f.sites) {
+		f.sites = make([]ssa.InlineSite, 0, min(max(2*cap(f.sites), 2), 16))
+	}
+	f.sites = f.sites[:len(f.sites)+1]
+	return &f.sites[len(f.sites)-1]
 }
 
 // jitRegFeedbackFor is cl's register code's feedback for p, the program
@@ -69,8 +85,23 @@ func (r *Runtime) jitRegFeedbackOf(cl *closure) *jitRegFeedback {
 	if cl == nil || cl.fn == nil || cl.fn.RegCode() == nil {
 		return nil
 	}
+	// Not made with jitRegFeedbackWith: the code keeps its jitFeedback
+	// (jitRegEntry's keep), which is to keep none of what this asked.
 	fb := &jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), keepLimit: r.jitTest.keepLimit}
 	return &jitRegFeedback{fb: fb, rc: cl.fn.RegCode()}
+}
+
+// jitRegFeedbackWith is a register feedback of rc lowered as p over fb,
+// both made in one allocation, for a callee a compile asks to inline: the
+// root's keep holds it from its list of them (regCallees) as long as the
+// code lives, and each holds the other.
+func jitRegFeedbackWith(fb jitFeedback, rc *bytecode.RegCode, p *ir.Program) *jitRegFeedback {
+	x := &struct {
+		f  jitRegFeedback
+		fb jitFeedback
+	}{fb: fb}
+	x.f = jitRegFeedback{fb: &x.fb, rc: rc, p: p}
+	return &x.f
 }
 
 // at is the register instruction of the program's instruction pc, and what
@@ -113,7 +144,18 @@ func jitRegNameOf(rc *bytecode.RegCode, cl *closure, rpc int, n uint16) (Atom, b
 // writes, of the heap as it is (jitPropCode's propertyAt).
 func (f *jitRegFeedback) propertyAt(pc int) (rpc int, key Atom, c *propCache, write, method, plain, ok bool) {
 	code := f.propCode()
-	return code.propertyAt(pc, jitPropLive{f: f, r: f.fb.r})
+	return code.propertyAt(pc, f.propLive())
+}
+
+// propLive is the source f's property questions read the live caches
+// through, kept in f and given by its address: a jitPropLive, of two
+// words, given as a jitPropSrc by value is put on the heap at each
+// question.
+func (f *jitRegFeedback) propLive() *jitPropLive {
+	if f.live.f == nil {
+		f.live = jitPropLive{f: f, r: f.fb.r}
+	}
+	return &f.live
 }
 
 // propCode is f's function as a property site's question is decoded from
@@ -284,7 +326,7 @@ func jitKnownReadWanted(c *propCache, write bool) bool {
 // program's instruction pc makes (jitPropertyOf), of the heap as it is.
 func (f *jitRegFeedback) Property(pc int) (ssa.PropertySite, bool) {
 	code := f.propCode()
-	return jitPropertyOf(&code, pc, jitPropLive{f: f, r: f.fb.r}, f.fb)
+	return jitPropertyOf(&code, pc, f.propLive(), f.fb)
 }
 
 // jitPropertyOf is Property's answer at the program's instruction pc of
@@ -838,7 +880,7 @@ func (f *jitRegFeedback) Inline(pc int) (ssa.InlineSite, bool) {
 		a.did |= askedInline
 		if ok {
 			// Taking &site would allocate it even for a rejected inline.
-			a.site = new(ssa.InlineSite)
+			a.site = f.newSite()
 			*a.site = site
 		}
 	}
@@ -908,6 +950,15 @@ func (f *jitRegFeedback) askedOf(pc int) *jitRegAsked {
 	}
 	if f.askedAt == nil {
 		f.askedAt = make([]int32, len(f.p.Code))
+		// Room for an answer at each call, which is what is asked of,
+		// made once rather than grown by doubling.
+		n := 0
+		for _, in := range f.p.Code {
+			if in.Op == ir.Call || in.Op == ir.Host {
+				n++
+			}
+		}
+		f.asked = make([]jitRegAsked, 0, n)
 	}
 	if i := f.askedAt[pc]; i != 0 {
 		return &f.asked[i-1]
@@ -937,7 +988,7 @@ func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, p *ir.Program) *ji
 		// before the caller is compiled from it (jitRegUnpark).
 		s.jitRegUnpark(e)
 	}
-	c := &jitRegFeedback{fb: &jitFeedback{r: r, fn: cl.fn, cl: cl, e: s.regLearnedOf(key), root: k}, rc: cl.fn.RegCode(), p: p}
+	c := jitRegFeedbackWith(jitFeedback{r: r, fn: cl.fn, cl: cl, e: s.regLearnedOf(key), root: k}, cl.fn.RegCode(), p)
 	k.regCallees = append(k.regCallees, c)
 	return c
 }
