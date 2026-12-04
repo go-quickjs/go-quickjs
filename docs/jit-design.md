@@ -2999,10 +2999,26 @@ Neither waits for the other.
   The profile's ranked list (shares from a Ryzen 9 9950X3D2):
   1. Allocation of objects and `new Array()` natively: the pools' refills
      are 14% of the run. V8 allocates inline in the young generation, a
-     bump of the allocation top in the optimized code itself.
+     bump of the allocation top in the optimized code itself. Slabs,
+     Go's nearest form of that bump, were measured and do not fit
+     ("Allocation in the Go heap"); what is left is the non-slab items
+     there, bounded by a refill's non-mallocgc share, 18 to 38% of a
+     refill, 2.5 to 5% of a warm DeltaBlue run.
   2. Field representations kept in the shape, so that a field read needs
      no check of what it holds. V8's maps record each field's
      representation (Smi, double, heap object) and its field type.
+     Measured first as a bound: optimized code that took every value
+     loaded from a property field as an object, with no check of its tag
+     or its pointer word -- the most a representation could save at such
+     reads, unsound in general, exact for type-stable code -- removed 42%
+     of DeltaBlue's object-check code and changed nothing measurable on
+     a Ryzen 5 3600 (DeltaBlue steady -2.6%, first run +0.3%; Richards
+     +1.9% and -1.8%; the V8 suite's totals -0.4%; 25 micro-benchmarks
+     that read object fields, geometric mean 0.999, none faster at every
+     placement). The check's samples are the field load's latency, which
+     the pointer's load keeps under any representation. Representations
+     are for later stages -- int32 fields (W9) and 8-byte values -- not
+     for reads today, and rank below 3 and 4.
   3. Dependencies on stable prototypes and protector cells, in place of
      checks in the code. V8's optimized code registers dependencies on
      stable maps and on protectors, and is deoptimized when one breaks.
