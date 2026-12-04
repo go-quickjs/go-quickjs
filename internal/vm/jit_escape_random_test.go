@@ -239,6 +239,10 @@ func TestJITEscapeRandom(t *testing.T) {
 	rounds := escapeRandomRounds()
 	var mu sync.Mutex
 	virtuals, materialized, learned := 0, uint64(0), uint64(0)
+	// ran counts the programs the first pass ran: the totals below are of
+	// all of them, which a run of some (-run's filter of the subtests)
+	// does not reach.
+	ran := uint64(0)
 	// The programs run in parallel, in two passes: the collector's
 	// write-barrier flag that jitMarkingForTest sets is the process's, so
 	// the first pass runs every program with it as the collector leaves it,
@@ -270,6 +274,9 @@ func TestJITEscapeRandom(t *testing.T) {
 						jitAgreesForTestWith(t, jitStressConfig{threshold: true, budget: 3, background: true, checks: 3}, escapeRandomSetup+prog, rounds...)
 						return
 					}
+					mu.Lock()
+					ran++
+					mu.Unlock()
 					for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
 						r := jitAgreesForTestWith(t, c, escapeRandomSetup+prog, rounds...)
 						mu.Lock()
@@ -288,6 +295,12 @@ func TestJITEscapeRandom(t *testing.T) {
 		return
 	}
 	t.Logf("%d objects left unmade, %d made by Go, %d loops' entries compiled apart", virtuals, materialized, learned)
+	if ran < programs {
+		// Some programs alone, the first pass's or the second's: its
+		// totals are not the suite's, and failed every such run.
+		t.Logf("%d of %d programs ran in the first pass: the totals are not checked", ran, programs)
+		return
+	}
 	if programs >= 60 && (virtuals == 0 || materialized == 0 || learned == 0) {
 		t.Errorf("the programs no longer reach escape analysis: %d objects left unmade, %d made by Go, %d loops' entries compiled apart", virtuals, materialized, learned)
 	}
