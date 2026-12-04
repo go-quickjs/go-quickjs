@@ -131,6 +131,12 @@ type regCode struct {
 	// only a construction runs: a forwarder's method or an apply_args's
 	// target with it is called, and a class called throws.
 	initNew uint32
+	// callIn says a native Call from optimized code -- a builtin's, as a
+	// comparison's calls valueOf (jitCompare) -- may make a frame of this
+	// code by the handlers: what jitIn says, but for a leaf too, whose
+	// marking is an optimization of a call's, not another body. In the
+	// padding after initNew, so that regCode keeps its size.
+	callIn bool
 	// stringAdds marks additions that produced strings in a runtime
 	// running the JIT. Shared code keeps only atomic speculation hints.
 	stringAdds atomic.Pointer[[]atomic.Uint32]

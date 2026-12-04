@@ -111,6 +111,8 @@ type armGen struct {
 	// jitInFailL, jitRebindL and jitCheckedL are amd64's.
 	jitInFailL, jitRebindL, jitCheckedL Label
 	jitInlineL, jitInlineBackL          Label
+	// callCount is amd64's: enter emitted as the native Call's copy.
+	callCount int32
 	// after is appended after every handler, keeping their layout intact.
 	after []func()
 	// final is the block's last code, after every handler, the ones
@@ -193,6 +195,10 @@ func (g *armGen) throwPrefix(cont Label) {
 // variant enters one that has baseline code.
 func (g *armGen) enterDispatch() {
 	if g.bridging {
+		if g.jitting {
+			// The native Call's of optimized code, as amd64's.
+			g.jitMark()
+		}
 		g.bridgeEnter()
 		return
 	}

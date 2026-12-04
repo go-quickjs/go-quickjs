@@ -141,6 +141,7 @@ func regBuild(fn *bytecode.Function, rc *bytecode.RegCode) *regCode {
 	}
 	c.tailTo = fn.Strict && !c.args && !c.suspends && !isClassConstructorKind(fn.Kind)
 	c.jitIn = !c.args && !c.suspends && !isClassConstructorKind(fn.Kind) && !c.newTarget && !fn.HasDirectEval
+	c.callIn = c.jitIn
 	c.keep = uint16(rc.Params)
 	if !fn.Strict {
 		if !fn.HasSimpleParams {

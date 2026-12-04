@@ -501,84 +501,7 @@ func (g *nativeGen) jitIn() {
 	a.OpMem(Sub, RDX, RSI, offRtFrameBase, true)
 	a.CmpMem(RDX, RSI, offRtCur+8, true)
 	a.Jcc(CondAE, fail)
-	// On: the handlers' state. The level's frame the top frame again, from
-	// the base state: its window, code, Go frame, closure and caches; RBX
-	// its call, the budget the runtime's, the barrier's flag read again.
-	a.MovRR(RDI, R10)
-	// The runtime's frame depth the level's frame's, past the native
-	// levels'; the next free context the one past the level's, which a
-	// bridge in the callee's frames takes; the level the one in a region
-	// (jitState's jitInL) -- each as it was kept, for jitBack, Go's end of
-	// the region and a refusal to put back. Integers, stored as they are.
-	a.Load(R9, RDI, ncRT)
-	a.Load(RAX, R9, offRtFrameDepth)
-	a.Store(RDI, off("nativeCtx.jitDepth0"), RAX)
-	a.Load(RAX, RDI, off("nativeCtx.jitDepth"))
-	a.AddMem(RAX, RDI, scr(sSaved))
-	a.Store(R9, offRtFrameDepth, RAX)
-	// A native callee's level -- its frame past the run's -- has no frames
-	// of Go's below the callee's, its own nor its levels', nor has a call
-	// made from inlined callees theirs: the depth below which Go makes them
-	// when it reads one (Runtime's jitLazyTop, frameAt) raised past the
-	// callee's frame's, as it was kept.
-	lazyOK := a.NewLabel()
-	a.Load(RCX, R9, rtRel(off("Runtime.jitLazyTop")))
-	a.Store(RDI, off("nativeCtx.jitLazy0"), RCX)
-	a.CmpMem(RAX, RDI, off("nativeCtx.jitFrom"), true)
-	a.Jcc(CondE, lazyOK)
-	a.Op(Cmp, RAX, RCX, true)
-	a.Jcc(CondLE, lazyOK)
-	a.Store(R9, rtRel(off("Runtime.jitLazyTop")), RAX)
-	a.Bind(lazyOK)
-	a.Load(R8, R9, rtRel(off("Runtime.jit")))
-	a.Load(RAX, R8, off("jitState.ctxTop"))
-	a.Store(RDI, off("nativeCtx.jitTop0"), RAX)
-	a.Load(RAX, RDI, off("nativeCtx.jitL"))
-	a.Load(RAX, RAX, abi.OffLevel)
-	a.Lea(RAX, RAX, 1)
-	a.Store(R8, off("jitState.ctxTop"), RAX)
-	a.Load(RAX, R8, off("jitState.jitInL"))
-	a.Store(RDI, off("nativeCtx.jitPrevL"), RAX)
-	a.Load(RAX, RDI, off("nativeCtx.jitL"))
-	a.Store(R8, off("jitState.jitInL"), RAX)
-	// The stack's top the level's at the call, which the callee's
-	// return gives back (jitBack, nativePop).
-	a.Load(RAX, RDI, scr(sBase))
-	a.Lea(RAX, RAX, -2)
-	a.Store(RDI, ncBaseTop, RAX)
-	a.Load(RDX, RDI, ncSt)
-	a.Load(R12, RDX, offStRegs)
-	a.Store(RDI, ncRegs, R12)
-	a.Load(R8, RDX, offStC)
-	a.Store(RDI, ncRC, R8)
-	a.Load(RAX, R8, offRCCode)
-	a.Store(RDI, ncCodeBase, RAX)
-	a.Load(RSI, RDX, offStF)
-	a.Store(RDI, ncNF, RSI)
-	// The closure the state's, not its Go frame's: a native callee's
-	// level's frame is made for Go's calls from it (jitRegGoCallNested),
-	// and its depth taken by other frames between them.
-	a.Load(RCX, RDX, offStCl)
-	a.Store(RDI, ncCl, RCX)
-	a.Load(RCX, RCX, offClCode)
-	a.AddMem(RCX, RDI, ncCCBase)
-	a.Store(RDI, ncCC, RCX)
-	a.Load(R15, RCX, offCCIC)
-	a.Store(RDI, ncIC, R15)
-	a.Load(RCX, RDI, off("nativeCtx.jitL"))
-	a.Load(RCX, RCX, abi.OffGoState)
-	a.LoadU32(RBX, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.PC)))
-	a.ShiftImm(Shl, RBX, 3, true)
-	a.Op(Add, RBX, RAX, true)
-	a.Store(RDI, ncIP, RBX)
-	a.Load(R9, RDI, ncRT)
-	a.Load(R11, R9, offRtBackEdges)
-	a.Store(RDI, ncBudget, R11)
-	a.Load(R13, RDI, ncTable)
-	a.Load(R10, RDI, ncWB)
-	a.LoadU8(R10, R10, 0)
-	a.Store8(RDI, ncTagBase, R10)
-	a.Load(R10, RDI, ncTagBase)
+	g.jitSetUp()
 	// The callee's window at the base: its function, its this -- the
 	// receiver, undefined for a plain call -- and as many arguments as it
 	// has parameters, each pointer word through the barrier while the
@@ -696,6 +619,96 @@ func (g *nativeGen) jitIn() {
 	a.JmpReg(R9)
 }
 
+// jitSetUp is jitIn's, and the native Call's (jitCall), making of the
+// handlers' state for the callee, R10 the native context and the scratch's
+// sBase the callee's window and sSaved its inlined frames: the level's
+// frame the native context's top frame again, from its base state; the
+// depths, contexts and the level in a region raised, as kept; RBX the
+// level's call, from its description (GoState); RDI the native context,
+// R9 the runtime, and the pinned registers the handlers', the barrier's
+// flag read again.
+func (g *nativeGen) jitSetUp() {
+	a := g.a
+	// On: the handlers' state. The level's frame the top frame again, from
+	// the base state: its window, code, Go frame, closure and caches; RBX
+	// its call, the budget the runtime's, the barrier's flag read again.
+	a.MovRR(RDI, R10)
+	// The runtime's frame depth the level's frame's, past the native
+	// levels'; the next free context the one past the level's, which a
+	// bridge in the callee's frames takes; the level the one in a region
+	// (jitState's jitInL) -- each as it was kept, for jitBack, Go's end of
+	// the region and a refusal to put back. Integers, stored as they are.
+	a.Load(R9, RDI, ncRT)
+	a.Load(RAX, R9, offRtFrameDepth)
+	a.Store(RDI, off("nativeCtx.jitDepth0"), RAX)
+	a.Load(RAX, RDI, off("nativeCtx.jitDepth"))
+	a.AddMem(RAX, RDI, scr(sSaved))
+	a.Store(R9, offRtFrameDepth, RAX)
+	// A native callee's level -- its frame past the run's -- has no frames
+	// of Go's below the callee's, its own nor its levels', nor has a call
+	// made from inlined callees theirs: the depth below which Go makes them
+	// when it reads one (Runtime's jitLazyTop, frameAt) raised past the
+	// callee's frame's, as it was kept.
+	lazyOK := a.NewLabel()
+	a.Load(RCX, R9, rtRel(off("Runtime.jitLazyTop")))
+	a.Store(RDI, off("nativeCtx.jitLazy0"), RCX)
+	a.CmpMem(RAX, RDI, off("nativeCtx.jitFrom"), true)
+	a.Jcc(CondE, lazyOK)
+	a.Op(Cmp, RAX, RCX, true)
+	a.Jcc(CondLE, lazyOK)
+	a.Store(R9, rtRel(off("Runtime.jitLazyTop")), RAX)
+	a.Bind(lazyOK)
+	a.Load(R8, R9, rtRel(off("Runtime.jit")))
+	a.Load(RAX, R8, off("jitState.ctxTop"))
+	a.Store(RDI, off("nativeCtx.jitTop0"), RAX)
+	a.Load(RAX, RDI, off("nativeCtx.jitL"))
+	a.Load(RAX, RAX, abi.OffLevel)
+	a.Lea(RAX, RAX, 1)
+	a.Store(R8, off("jitState.ctxTop"), RAX)
+	a.Load(RAX, R8, off("jitState.jitInL"))
+	a.Store(RDI, off("nativeCtx.jitPrevL"), RAX)
+	a.Load(RAX, RDI, off("nativeCtx.jitL"))
+	a.Store(R8, off("jitState.jitInL"), RAX)
+	// The stack's top the level's at the call, which the callee's
+	// return gives back (jitBack, nativePop).
+	a.Load(RAX, RDI, scr(sBase))
+	a.Lea(RAX, RAX, -2)
+	a.Store(RDI, ncBaseTop, RAX)
+	a.Load(RDX, RDI, ncSt)
+	a.Load(R12, RDX, offStRegs)
+	a.Store(RDI, ncRegs, R12)
+	a.Load(R8, RDX, offStC)
+	a.Store(RDI, ncRC, R8)
+	a.Load(RAX, R8, offRCCode)
+	a.Store(RDI, ncCodeBase, RAX)
+	a.Load(RSI, RDX, offStF)
+	a.Store(RDI, ncNF, RSI)
+	// The closure the state's, not its Go frame's: a native callee's
+	// level's frame is made for Go's calls from it (jitRegGoCallNested),
+	// and its depth taken by other frames between them.
+	a.Load(RCX, RDX, offStCl)
+	a.Store(RDI, ncCl, RCX)
+	a.Load(RCX, RCX, offClCode)
+	a.AddMem(RCX, RDI, ncCCBase)
+	a.Store(RDI, ncCC, RCX)
+	a.Load(R15, RCX, offCCIC)
+	a.Store(RDI, ncIC, R15)
+	a.Load(RCX, RDI, off("nativeCtx.jitL"))
+	a.Load(RCX, RCX, abi.OffGoState)
+	a.LoadU32(RBX, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.PC)))
+	a.ShiftImm(Shl, RBX, 3, true)
+	a.Op(Add, RBX, RAX, true)
+	a.Store(RDI, ncIP, RBX)
+	a.Load(R9, RDI, ncRT)
+	a.Load(R11, R9, offRtBackEdges)
+	a.Store(RDI, ncBudget, R11)
+	a.Load(R13, RDI, ncTable)
+	a.Load(R10, RDI, ncWB)
+	a.LoadU8(R10, R10, 0)
+	a.Store8(RDI, ncTagBase, R10)
+	a.Load(R10, RDI, ncTagBase)
+}
+
 // jitRestore puts back what jitIn raised and kept, RDI the native context:
 // the runtime's frame depth, the next free context and the level in a
 // region before the call. It uses R8 and RCX.
@@ -742,11 +755,22 @@ func (g *nativeGen) jitCopyAt(src, dst func()) {
 // (ExitNative), so that whatever of the callee's frames leaves for Go
 // meets the level's run there, and the callee run by the handlers.
 func (g *nativeGen) jitEnter() {
+	g.jitMark()
+	g.dispatch()
+}
+
+// jitMark is jitEnter's but for the dispatch: the level marked
+// (ExitNative), and the call counted -- jitIn's, or the native Call's at
+// its count (callCount).
+func (g *nativeGen) jitMark() {
 	a := g.a
 	a.Load(RAX, RDI, off("nativeCtx.jitL"))
 	a.StoreImm(RAX, abi.OffExitKind, int32(abi.ExitNative))
-	a.IncMem(RDI, off("nativeCtx.jitIns"))
-	g.dispatch()
+	if g.callCount != 0 {
+		a.IncMem(RDI, g.callCount)
+	} else {
+		a.IncMem(RDI, off("nativeCtx.jitIns"))
+	}
 }
 
 // jitBack is where the callee of a level jitIn entered returns, its frame

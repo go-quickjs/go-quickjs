@@ -400,69 +400,7 @@ func (g *armGen) jitIn() {
 	a.Op(Sub, rD, rD, rT, true)
 	g.cmpMem(rD, rS, offRtCur+8)
 	a.BCond(HS, fail)
-	// On: the frame depth, the next free context, the level in a region
-	// and the stack's top, as amd64's.
-	a.Load(r9, rCtx, ncRT)
-	a.Load(rT, r9, offRtFrameDepth)
-	a.Store(rCtx, off("nativeCtx.jitDepth0"), rT)
-	a.Load(rT, rCtx, off("nativeCtx.jitDepth"))
-	a.Load(rC, rCtx, scr(sSaved))
-	a.Op(Add, rT, rT, rC, true)
-	a.Store(r9, offRtFrameDepth, rT)
-	// The depth below which Go makes the frames below the callee's, as
-	// amd64's.
-	lazyOK := a.NewLabel()
-	a.Load(rC, r9, rtRel(off("Runtime.jitLazyTop")))
-	a.Store(rCtx, off("nativeCtx.jitLazy0"), rC)
-	a.Load(r8, rCtx, off("nativeCtx.jitFrom"))
-	a.Cmp(rT, r8, true)
-	a.BCond(EQ, lazyOK)
-	a.Cmp(rT, rC, true)
-	a.BCond(LE, lazyOK)
-	a.Store(r9, rtRel(off("Runtime.jitLazyTop")), rT)
-	a.Bind(lazyOK)
-	a.Load(r8, r9, rtRel(off("Runtime.jit")))
-	a.Load(rT, r8, off("jitState.ctxTop"))
-	a.Store(rCtx, off("nativeCtx.jitTop0"), rT)
-	a.Load(rT, rK, abi.OffLevel)
-	a.AddImm(rT, rT, 1, true)
-	a.Store(r8, off("jitState.ctxTop"), rT)
-	a.Load(rT, r8, off("jitState.jitInL"))
-	a.Store(rCtx, off("nativeCtx.jitPrevL"), rT)
-	a.Store(r8, off("jitState.jitInL"), rK)
-	a.Load(rT, rCtx, scr(sBase))
-	a.SubsImm(rT, rT, 2, true)
-	a.Store(rCtx, ncBaseTop, rT)
-	// The level's frame the top frame again, from the base state; rIP its
-	// call, the pinned registers the context's.
-	a.Load(rD, rCtx, ncSt)
-	a.Load(rRegs, rD, offStRegs)
-	a.Store(rCtx, ncRegs, rRegs)
-	a.Load(r8, rD, offStC)
-	a.Store(rCtx, ncRC, r8)
-	a.Load(rW, r8, offRCCode)
-	a.Store(rCtx, ncCodeBase, rW)
-	a.Load(rS, rD, offStF)
-	a.Store(rCtx, ncNF, rS)
-	// The closure the state's, as amd64's.
-	a.Load(rC, rD, offStCl)
-	a.Store(rCtx, ncCl, rC)
-	a.Load(rC, rC, offClCode)
-	g.addMem(rC, rCtx, ncCCBase)
-	a.Store(rCtx, ncCC, rC)
-	a.Load(rIC, rC, offCCIC)
-	a.Store(rCtx, ncIC, rIC)
-	a.Load(rC, rK, abi.OffGoState)
-	a.LoadU32(rIP, rC, int32(unsafe.Offsetof(abi.GoCallState{}.PC)))
-	a.AddLsl(rIP, rW, rIP, 3)
-	a.Store(rCtx, ncIP, rIP)
-	a.Load(r9, rCtx, ncRT)
-	a.Load(rBud, r9, offRtBackEdges)
-	a.Store(rCtx, ncBudget, rBud)
-	a.Load(rTab, rCtx, ncTable)
-	a.Load(rTag, rCtx, ncTagBase)
-	a.Load(rWB, rCtx, ncWB)
-	a.LoadU8(rWB, rWB, 0)
+	g.jitSetUp()
 	// The callee's window, as amd64's.
 	a.Load(rD, rCtx, scr(sBase))
 	a.Load(rT, r9, offRtStack)
@@ -569,6 +507,75 @@ func (g *armGen) jitIn() {
 	a.Br(rJ)
 }
 
+// jitSetUp is amd64's: rCtx the native context, rK the level's context;
+// r9 the runtime after it.
+func (g *armGen) jitSetUp() {
+	a := g.a
+	// On: the frame depth, the next free context, the level in a region
+	// and the stack's top, as amd64's.
+	a.Load(r9, rCtx, ncRT)
+	a.Load(rT, r9, offRtFrameDepth)
+	a.Store(rCtx, off("nativeCtx.jitDepth0"), rT)
+	a.Load(rT, rCtx, off("nativeCtx.jitDepth"))
+	a.Load(rC, rCtx, scr(sSaved))
+	a.Op(Add, rT, rT, rC, true)
+	a.Store(r9, offRtFrameDepth, rT)
+	// The depth below which Go makes the frames below the callee's, as
+	// amd64's.
+	lazyOK := a.NewLabel()
+	a.Load(rC, r9, rtRel(off("Runtime.jitLazyTop")))
+	a.Store(rCtx, off("nativeCtx.jitLazy0"), rC)
+	a.Load(r8, rCtx, off("nativeCtx.jitFrom"))
+	a.Cmp(rT, r8, true)
+	a.BCond(EQ, lazyOK)
+	a.Cmp(rT, rC, true)
+	a.BCond(LE, lazyOK)
+	a.Store(r9, rtRel(off("Runtime.jitLazyTop")), rT)
+	a.Bind(lazyOK)
+	a.Load(r8, r9, rtRel(off("Runtime.jit")))
+	a.Load(rT, r8, off("jitState.ctxTop"))
+	a.Store(rCtx, off("nativeCtx.jitTop0"), rT)
+	a.Load(rT, rK, abi.OffLevel)
+	a.AddImm(rT, rT, 1, true)
+	a.Store(r8, off("jitState.ctxTop"), rT)
+	a.Load(rT, r8, off("jitState.jitInL"))
+	a.Store(rCtx, off("nativeCtx.jitPrevL"), rT)
+	a.Store(r8, off("jitState.jitInL"), rK)
+	a.Load(rT, rCtx, scr(sBase))
+	a.SubsImm(rT, rT, 2, true)
+	a.Store(rCtx, ncBaseTop, rT)
+	// The level's frame the top frame again, from the base state; rIP its
+	// call, the pinned registers the context's.
+	a.Load(rD, rCtx, ncSt)
+	a.Load(rRegs, rD, offStRegs)
+	a.Store(rCtx, ncRegs, rRegs)
+	a.Load(r8, rD, offStC)
+	a.Store(rCtx, ncRC, r8)
+	a.Load(rW, r8, offRCCode)
+	a.Store(rCtx, ncCodeBase, rW)
+	a.Load(rS, rD, offStF)
+	a.Store(rCtx, ncNF, rS)
+	// The closure the state's, as amd64's.
+	a.Load(rC, rD, offStCl)
+	a.Store(rCtx, ncCl, rC)
+	a.Load(rC, rC, offClCode)
+	g.addMem(rC, rCtx, ncCCBase)
+	a.Store(rCtx, ncCC, rC)
+	a.Load(rIC, rC, offCCIC)
+	a.Store(rCtx, ncIC, rIC)
+	a.Load(rC, rK, abi.OffGoState)
+	a.LoadU32(rIP, rC, int32(unsafe.Offsetof(abi.GoCallState{}.PC)))
+	a.AddLsl(rIP, rW, rIP, 3)
+	a.Store(rCtx, ncIP, rIP)
+	a.Load(r9, rCtx, ncRT)
+	a.Load(rBud, r9, offRtBackEdges)
+	a.Store(rCtx, ncBudget, rBud)
+	a.Load(rTab, rCtx, ncTable)
+	a.Load(rTag, rCtx, ncTagBase)
+	a.Load(rWB, rCtx, ncWB)
+	a.LoadU8(rWB, rWB, 0)
+}
+
 // jitRestore is amd64's; it uses r8 and rC.
 func (g *armGen) jitRestore() {
 	a := g.a
@@ -608,12 +615,21 @@ func (g *armGen) jitCopyAt(src, dst func()) {
 
 // jitEnter is amd64's.
 func (g *armGen) jitEnter() {
+	g.jitMark()
+	g.dispatch()
+}
+
+// jitMark is amd64's.
+func (g *armGen) jitMark() {
 	a := g.a
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.MovImm(rT, uint64(abi.ExitNative))
 	a.Store(rD, abi.OffExitKind, rT)
-	g.incMem(rCtx, off("nativeCtx.jitIns"), 1)
-	g.dispatch()
+	if g.callCount != 0 {
+		g.incMem(rCtx, g.callCount, 1)
+	} else {
+		g.incMem(rCtx, off("nativeCtx.jitIns"), 1)
+	}
 }
 
 // jitBack is amd64's: x0 the level's context at its GoResume.

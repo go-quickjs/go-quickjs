@@ -6,7 +6,8 @@ optimizing tier's: the frame record every call writes in the value
 stack, the handlers that make calls, how Go makes the frames it needs
 from the records, the calls baseline code makes, the entry word, a
 throw's way to its caller, the bridge by which the interpreter
-enters optimized code, and the handlers' calls optimized code makes. docs/register-interpreter.md describes the
+enters optimized code, the handlers' calls optimized code makes, and the
+native Call by which a builtin of optimized code's calls script. docs/register-interpreter.md describes the
 interpreter's call path in Go and the native handlers in general,
 internal/jit/README.md the baseline and optimizing tiers' code; this
 document is the design of the calls they share.
@@ -25,6 +26,7 @@ document is the design of the calls they share.
 - [The bridge](#the-bridge)
 - [Judging code the bridge enters](#judging-code-the-bridge-enters)
 - [Optimized code's calls by the handlers](#optimized-codes-calls-by-the-handlers)
+- [The native Call](#the-native-call)
 
 ## The frame record
 
@@ -502,3 +504,45 @@ Go by why (`jitInWhyLeft`: the native context busy with another call's
 frames, too many operands, a primitive receiver of a function that
 coerces its this, the frame limit, an interrupt due, the frames' block,
 the stack's room).
+
+## The native Call
+
+A builtin that optimized code runs -- a routine of the feedback block's,
+entered from a level of the optimizing tier's code, as V8's builtins are
+entered from its optimized code -- calls a function of the script's the
+way V8's builtins call through the `Call` builtin: on the same stack, into
+whatever code the function has (`jitCall`, nativegen's
+`amd64_jitcall.go` and `arm64_jitcall.go`). It is the first part of the
+one loop (docs/jit-design.md, stage 6's "One loop"): a call of script
+from native code made a frame push on the native frame stack, not Go's
+entry of a function.
+
+- **The frame.** As jitIn makes a call's: in the level's native context
+  (the `Region` jitIn uses, given the level by Go, rebound natively to a
+  later run of its code), the level the top frame again from its base
+  state, the callee's window at the stack's top past its record, its this
+  the builtin's operand, each pointer word through the barrier while the
+  collector marks, and its frame made by a copy of the call handlers'
+  `enter`, its record returning to `jitBack`. `jitBack` writes the answer
+  to the builtin's call's keep cell and goes on where the builtin said
+  (the context's `GoResume`): past its call, in the builtin.
+- **The callee, whatever its code.** Its register code, run by the
+  handlers. Where its calls go to the JIT (`jitEnters`): its optimized
+  code, entered by the bridge from the frame the Call made where the
+  bridge may (`bridgeCheck`, with its sample of one call in 129 left to
+  Go); else, where Go would decline the code to the interpreter -- judged
+  slow, not due to be compiled again, its retry not due -- its register
+  code run by the handlers in place, the call counted toward the retry as
+  Go counts the calls it declines (`jitRegRetrySlow`'s `slowCalls`); else
+  the builtin leaves the call to Go. A leaf whose answer the handlers read
+  from its code, a constant, is answered by the builtin with no frame.
+  A callee may be a leaf (`regCode`'s `callIn`, jitIn's `jitIn` without
+  its refusal of leaves): what jitIn refuses for a call site's sake -- a
+  leaf, a callee the JIT takes, one Go has not learned as the site's --
+  it refuses so that the site's code is compiled again for its callee,
+  and a builtin has no site to compile again.
+- **Where its frames leave for Go.** Go runs them by `nativeDrive`
+  (`jitInRegion`), and, the callee done, goes on with the builtin's work
+  from where it stood, which the builtin says in a word of the native
+  context (`jitCallSpec`'s stage). A throw from the callee's frames always
+  ends in Go there, as jitIn's do.
