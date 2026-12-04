@@ -24,8 +24,9 @@ type SSACode struct {
 	// exit to Go looks one up.
 	entries []int32
 	// callEntry, resume and genEntry are the offsets of the code's call
-	// entry, resume routine and generator entry, or -1 (mir's Code).
-	callEntry, resume, genEntry, tailEntry int32
+	// entry, resume routine and generator entry, or -1 (mir's Code); lazy
+	// its lazy exit's (LazyExit).
+	callEntry, resume, genEntry, tailEntry, lazy int32
 	// exits are the descriptions the code's exits name by address, calls
 	// those its native calls do (abi.Context's CallState); callRefs bounds
 	// the pointer words its calls write themselves (mir's Code).
@@ -98,7 +99,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	for pc, off := range c.Entries {
 		entries[pc] = int32(off)
 	}
-	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
+	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
 		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs}
 	s.footprint = footprint(len(code), cap(entries), c)
 	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
@@ -225,6 +226,18 @@ func (s *SSACode) GoOn(ctx *abi.Context) error {
 	runtime.KeepAlive(s)
 	runtime.KeepAlive(ctx)
 	return nil
+}
+
+// LazyExit is the address of the routine a native call of s's code returns
+// to once the code is invalid (mir's Code.Lazy, abi.ExitLazy): what a
+// broken dependency sets the call's callee's ReturnTo to, as V8 sets a
+// marked activation's return pc to its lazy deoptimization exit. It is 0
+// for code that makes no native call, which no callee returns into.
+func (s *SSACode) LazyExit() uintptr {
+	if s == nil || len(s.code) == 0 || s.lazy < 0 {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(&s.code[s.lazy]))
 }
 
 // Contains reports whether addr is in s's code, which is open: where a

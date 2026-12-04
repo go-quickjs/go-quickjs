@@ -1581,6 +1581,15 @@ const (
 	// then resumes the level after the call as after a call of Go. The
 	// call's own continuation clears it where the callee returns natively.
 	ExitNative
+	// ExitLazy: a native call returned into code that was invalidated while
+	// the call was under way (a dependency it was compiled with broke),
+	// at the routine the invalidation set its callee's ReturnTo to (mir's
+	// Code.Lazy), which wrote the callee's answer to the callee's context
+	// (RetValue): Go writes the level's frame from the call's state
+	// (ExpandCall) and finishes the call with that answer in the
+	// interpreter, as V8 deoptimizes an activation lazily at its call's
+	// return.
+	ExitLazy
 )
 
 // Encoding is how the VM represents a value in memory: a number word (a

@@ -884,8 +884,10 @@ func (s *jitState) regUnpark(e *jitRegEntry) bool {
 	if s.regCache == nil {
 		s.regCache = map[jitKey]*jitRegEntry{}
 	}
-	if old := s.regCache[key]; old != nil {
-		// Compiled again meanwhile: the new code stays, and this goes.
+	if old := s.regCache[key]; old != nil || e.invalid {
+		// Compiled again meanwhile, or invalid since it was parked (a
+		// dependency of its broke): the new code stays, or none, and this
+		// goes.
 		e.dropped = true
 		s.regHeld -= e.bytes
 		s.regClose(e)

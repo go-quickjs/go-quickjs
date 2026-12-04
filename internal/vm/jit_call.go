@@ -2936,6 +2936,12 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 				// writes them before they are read.
 				s.ssaRecords += uint64(s.exitScratch.Apply(c))
 			}
+			if c.ExitKind == abi.ExitLazy {
+				// Its native call returned into its code once a dependency
+				// of the code's broke (jitLazyFrames): a host exit at the
+				// call, which the callee answered (jitLazyLeft).
+				r.jitLazyLeft(l.ctx, c, s.ssaCtxs[s.calleeCtxOf(l.ctx)])
+			}
 			l.pc = int(c.ExitPC)
 		}
 		c.Live, c.ReturnTo = 0, 0

@@ -209,6 +209,9 @@ type jitRegEntry struct {
 	// (jitInlineLeft's mark): at most once a code, so that no storm of
 	// compiles follows a callee that leaves the code compiled again too.
 	inlineDue bool
+	// deps are what the code was compiled assuming (jit_deps.go), which
+	// its install lists it on: past every field native code reads.
+	deps []*jitDeps
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -457,6 +460,12 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 	s.regLinkUpdate(key, e)
 	if e.code != nil && e.keep != nil {
 		s.regJoinCallers(key, e.keep.plainLinks)
+	}
+	if e.code != nil && !r.jitDepsCommit(cl, e) {
+		// A dependency the code was compiled with broke meanwhile: invalid
+		// at its install, as V8's Commit refuses such code.
+		s.depRefused++
+		r.jitRegInvalidate(cl, e, "dependency", jitTierSite{nil, -1, -1})
 	}
 	if life := e.life; life != nil && e.code != nil {
 		if life.regFlushed {
@@ -2950,6 +2959,12 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		jit.ExpandCall(ctx)
 		s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: uerr, step: !gen}
 		break
+	}
+	if err == nil && ctx.ExitKind == abi.ExitLazy {
+		// A native call that returned into the code once a dependency of
+		// its broke (jitLazyFrames): a host exit at the call, which the
+		// callee answered (jitLazyLeft).
+		r.jitLazyLeft(idx, ctx, s.ssaCtxs[s.calleeCtxOf(idx)])
 	}
 	if run := &s.regRuns[idx]; run.given {
 		c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch

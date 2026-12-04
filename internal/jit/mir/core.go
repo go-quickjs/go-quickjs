@@ -875,8 +875,10 @@ type Code struct {
 	// frame and the context the function runs in made once, here, not at
 	// every call. Resume is the offset of the routine Go goes on after a
 	// native call through (jit's SSACode.Resume), or -1 for code that makes
-	// none.
-	CallEntry, Resume int
+	// none. Lazy is the offset of the routine a native call of the code
+	// returns to once the code is invalid (abi.ExitLazy, jit's
+	// SSACode.LazyExit), or -1 for code that makes none.
+	CallEntry, Resume, Lazy int
 	// GenEntry is the offset of the entry a loop's step that resumes a
 	// generator of the function natively jumps to (ssa.Func's GenEntry),
 	// or -1 for none.

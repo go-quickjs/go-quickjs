@@ -207,6 +207,9 @@ type jitTestConfig struct {
 	// finds (jitRegLevelAt), with its context's index and the code it
 	// found the level running.
 	levelFound func(r *Runtime, i int, e *jitRegEntry)
+	// deps, if set, is a dependency of a test's that code installed for a
+	// closure it names has (jitDepsCommit), nil for none.
+	deps func(*closure) *jitDeps
 	// osrAtCompile makes code for the loop at the check that compiles a
 	// function's code, for the frame at that check, which goes on in it
 	// at once: for tests that need one invocation's loop to run natively.
@@ -220,6 +223,8 @@ type jitTestConfig struct {
 	// ssaChecked has each compile's SSA checked after each of Optimize's
 	// passes (ssa.Func's CheckPasses): the package's tests' runtimes'.
 	ssaChecked bool
+	// noRehome: see pollMade.
+	noRehome bool
 	// ssaOptimized, if set, is given each compile's SSA once optimized,
 	// and has the runtime compile on the spot.
 	ssaOptimized func(fn *bytecode.Function, f *ssa.Func)
@@ -240,7 +245,6 @@ type jitTestConfig struct {
 	// frame up to date there (jitRegRehome), with whether it had a
 	// description to do so by; noRehome has it bring none up to date.
 	pollMade func(described bool)
-	noRehome bool
 	// rehomeEvery, if not 0, is the runtime's jitRehomeEvery.
 	rehomeEvery int
 	// epochNow and flushNow, if set, stand in for the cache's clocks
@@ -1925,6 +1929,14 @@ type jitState struct {
 	// takes says it may have code, and blCodes says it has none. After
 	// the fields the handlers read, which it would move.
 	blAt map[uintptr]struct{}
+	// depBreaks counts the code a broken dependency invalidated or found
+	// invalid, lazyPatched the native calls under way it sent to their
+	// code's lazy exit, and lazyExits the levels that left there
+	// (jit_deps.go): past the fields the handlers read.
+	depBreaks, lazyPatched, lazyExits uint64
+	// depRefused counts the code invalid at its install, a dependency of
+	// which broke while it was compiled (jitDepsCommit).
+	depRefused uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

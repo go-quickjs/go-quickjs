@@ -1,0 +1,141 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"slices"
+	"unsafe"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
+
+// Dependencies: what compiled code assumed in place of checking it.
+//
+// Code compiled with a check left out -- a prototype's layout, a
+// protector's condition -- depends on what the check would have found
+// staying so, as V8's optimized code depends on stable maps and protector
+// cells (CompilationDependencies). The code is listed on what it depends
+// on (jitDeps), as V8 lists it in the object's DependentCode, weakly: a
+// dependency never keeps code, or what the code was compiled for, alive.
+// The install commits the code's dependencies (jitDepsCommit): each must
+// hold still, or the code is invalid at once, as V8's Commit refuses
+// code a dependency of which broke while it was compiled. When one
+// breaks (jitDepsBreak), each code listed on it is invalidated: its later
+// calls go to the interpreter or to code compiled again (jitRegInvalidate),
+// and every activation of it under way -- a level waiting for a native
+// callee to return -- is sent to Go at the return (jitLazyFrames), as V8's
+// Deoptimizer::DeoptimizeMarkedCode replaces a marked activation's return
+// pc with its lazy deoptimization exit. A level waiting on a call of Go
+// needs nothing: the call's return path finds its code invalid and leaves
+// at the call, its instruction made whole (jitRegWhole and the calls').
+
+// jitDeps is a thing compiled code may depend on: the code listed on it,
+// and whether it has broken, which it then is for good -- what is depended
+// on next is a new one (a chain's new validity cell, a protector's next).
+type jitDeps struct {
+	broken bool
+	code   []jitDepCode
+}
+
+// jitDepCode is code listed on a dependency, weakly: its entry and the
+// closure it was installed for, whose template jitRegInvalidate resets.
+type jitDepCode struct {
+	e  weak.Pointer[jitRegEntry]
+	cl weak.Pointer[closure]
+}
+
+// add lists e, installed for cl, on d: the dead let go of first where the
+// list is about to grow, as V8's DependentCode compacts.
+func (d *jitDeps) add(e *jitRegEntry, cl *closure) {
+	if len(d.code) == cap(d.code) {
+		d.code = slices.DeleteFunc(d.code, func(c jitDepCode) bool { return c.e.Value() == nil })
+	}
+	d.code = append(d.code, jitDepCode{e: weak.Make(e), cl: weak.Make(cl)})
+}
+
+// jitDepsCommit lists e, installed for cl, on each of its dependencies
+// (jitRegEntry's deps), and reports whether all of them hold still: one
+// that broke while the code was compiled makes the code invalid at its
+// install (jitRegCached), as V8's CompilationDependencies::Commit refuses
+// the code. A test's dependency (jitTestConfig's deps) is the code's too.
+func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
+	if h := r.jitTest.deps; h != nil {
+		if d := h(cl); d != nil {
+			e.deps = append(e.deps, d)
+		}
+	}
+	ok := true
+	for _, d := range e.deps {
+		if d.broken {
+			ok = false
+			continue
+		}
+		d.add(e, cl)
+	}
+	return ok
+}
+
+// jitDepsBreak breaks d: every code listed on it invalidated, and its
+// activations under way sent to Go at their native callees' returns.
+func (r *Runtime) jitDepsBreak(d *jitDeps, why string) {
+	if d == nil || d.broken {
+		return
+	}
+	d.broken = true
+	code := d.code
+	d.code = nil
+	s := r.jit
+	if s == nil {
+		return
+	}
+	for _, c := range code {
+		e, cl := c.e.Value(), c.cl.Value()
+		if e == nil || cl == nil {
+			continue
+		}
+		s.depBreaks++
+		if !e.invalid {
+			r.jitRegInvalidate(cl, e, why, jitTierSite{nil, -1, -1})
+		}
+		r.jitLazyFrames(e)
+	}
+}
+
+// jitLazyFrames sends each activation of e's code under way to Go where it
+// goes on: every native callee whose return goes into e's code (its
+// context's ReturnTo) returns instead to the code's lazy exit
+// (jit.SSACode's LazyExit, abi.ExitLazy), where Go writes the level's frame
+// from its call's state and finishes the call in the interpreter.
+func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
+	s := r.jit
+	if e.code == nil {
+		return
+	}
+	lazy := e.code.LazyExit()
+	if lazy == 0 {
+		return
+	}
+	for _, c := range s.ssaCtxs {
+		if c.Live == abi.LiveCall && c.ReturnTo != 0 && c.ReturnTo != lazy && e.code.Contains(c.ReturnTo) {
+			c.ReturnTo = lazy
+			s.lazyPatched++
+		}
+	}
+}
+
+// jitLazyLeft makes the exit of a level whose native call returned to its
+// code's lazy exit (abi.ExitLazy), in ctx, the level's context, and callee,
+// the callee's, a host exit at the call that the callee answered: the
+// level's frame written from the call's state (jit.ExpandCall), and the
+// answer pending for the call (regPending), which Go finishes the call's
+// instruction with. idx is the level's context's index.
+func (r *Runtime) jitLazyLeft(idx int, ctx, callee *abi.Context) {
+	s := r.jit
+	v := *(*Value)(unsafe.Pointer(&callee.RetValue))
+	rpc, _ := jit.CallPC(ctx)
+	jit.ExpandCall(ctx)
+	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, step: true}
+	s.lazyExits++
+}

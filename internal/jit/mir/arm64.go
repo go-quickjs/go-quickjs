@@ -297,9 +297,12 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.a.Bind(c.enter)
 		c.enterExit()
 	}
+	lazyAt := -1
 	if c.resumeUsed {
 		resumeAt = c.a.Len()
 		c.resumeCall()
+		lazyAt = c.a.Len()
+		c.lazyExit()
 	}
 	tailAt := -1
 	if c.f.TailEntry && c.f.CallEntry && c.entryAt(0) != nil {
@@ -383,7 +386,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, core: c.core}, nil
 }
 
@@ -1293,6 +1296,27 @@ func (c *a64Compiler) resumeCall() {
 	c.a.Load(a64RetNum, a64Ctx, abi.OffRetValue+c.enc.NumOffset)
 	c.a.Load(a64RetRef, a64Ctx, abi.OffRetValue+c.enc.RefOffset)
 	c.returnTail()
+}
+
+// lazyExit is where a native call of the code returns once the code is
+// invalid, as amd64's.
+func (c *a64Compiler) lazyExit() {
+	// a64CallLink, the return's own address, is free; the answer is in
+	// a64RetNum and a64RetRef, a64A and a64C.
+	c.a.Load(a64CallLink, a64Ctx, abi.OffNext)
+	c.a.Store(a64CallLink, abi.OffRetValue+c.enc.NumOffset, a64RetNum)
+	c.a.Store(a64CallLink, abi.OffRetValue+c.enc.RefOffset, a64RetRef)
+	back, done := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(back)
+	c.a.Load(a64CallLink, a64Ctx, abi.OffLive)
+	c.a.CmpImm(a64CallLink, int64(abi.LiveSkip), true)
+	c.a.BCond(arm64.NE, done)
+	c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
+	c.a.B(back)
+	c.a.Bind(done)
+	c.movImm(a64CallLink, abi.ExitLazy)
+	c.a.Store(a64Ctx, abi.OffExitKind, a64CallLink)
+	c.a.Ret()
 }
 
 // callEntry is the function's call entry, as amd64's. It uses every

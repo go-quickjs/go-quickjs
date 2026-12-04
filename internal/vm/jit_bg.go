@@ -819,7 +819,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		case e.code == nil:
 			cc.jitRegRefused = cc.jitRegRefused || !e.hostOnly && !j.callee
 			s.regForgetTopLevel(e)
-		case !cc.jitRegRefused:
+		case !cc.jitRegRefused && !e.invalid:
 			// The function's code from here, whatever it had: runs of
 			// that go on in this at their next exit (jitRegGoOnAt).
 			cc.setJITReg(e)

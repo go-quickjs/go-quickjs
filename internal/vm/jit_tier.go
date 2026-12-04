@@ -401,6 +401,8 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 	case e == nil:
 	case e.code == nil:
 		cc.jitRegRefused = true
+	case e.invalid:
+		// Invalid at its install (jitDepsCommit).
 	default:
 		cc.setJITReg(e)
 	}
@@ -956,6 +958,9 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		cc.jitRegRefused = !e.hostOnly
 		life.warming = false
 		r.jit.regForgetTopLevel(e)
+		return nil
+	case e.invalid:
+		// Invalid at its install (jitDepsCommit).
 		return nil
 	}
 	cc.setJITReg(e)

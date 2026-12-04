@@ -379,10 +379,14 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.mark("routine enter")
 		c.enterExit()
 	}
+	lazyAt := -1
 	if c.resumeUsed {
 		resumeAt = c.a.Len()
 		c.mark("routine resume")
 		c.resumeCall()
+		lazyAt = c.a.Len()
+		c.mark("routine lazy")
+		c.lazyExit()
 	}
 	tailAt := -1
 	if c.f.TailEntry && c.f.CallEntry && c.entryAt(0) != nil {
@@ -490,6 +494,9 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	for _, g := range c.goCatches {
 		g.st.Catch = int32(c.a.Offset(g.to) - c.a.Offset(g.back))
 	}
+	if lazyAt >= 0 {
+		lazyAt = c.a.Moved(lazyAt)
+	}
 	if resumeAt >= 0 {
 		resumeAt = c.a.Moved(resumeAt)
 	}
@@ -505,7 +512,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
@@ -1200,6 +1207,34 @@ func (c *compiler) resumeCall() {
 	c.a.Load(retNum, regCtx, abi.OffRetValue+c.enc.NumOffset)
 	c.a.Load(retRef, regCtx, abi.OffRetValue+c.enc.RefOffset)
 	c.returnTail()
+}
+
+// lazyExit is where a native call of the code returns once the code is
+// invalid (jit's SSACode.LazyExit, abi.ExitLazy): a callee's return has
+// left it in the caller's context, the answer in retNum and retRef. The
+// answer goes to the callee's context's RetValue, where Go reads a native
+// callee's answer -- its pointer word with no barrier, as resumeCall's
+// keep cell takes it: it is the callee's source's, or Go's -- and the
+// level returns to Go with abi.ExitLazy, writing nothing else: the call's
+// state, which it wrote before the call, describes the frame still. A call
+// made from an inlined frame returned to the context before its callee's,
+// past the level's (skipCtxs): the exit is the level's, back past the
+// contexts of the frames the call was made from (abi.LiveSkip).
+func (c *compiler) lazyExit() {
+	// callLink, the return's own address, is free; retNum and retRef are
+	// scratchA and scratchC.
+	c.a.Load(callLink, regCtx, abi.OffNext)
+	c.a.Store(callLink, abi.OffRetValue+c.enc.NumOffset, retNum)
+	c.a.Store(callLink, abi.OffRetValue+c.enc.RefOffset, retRef)
+	back, done := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(back)
+	c.a.CmpMemImm8(regCtx, abi.OffLive, int8(abi.LiveSkip))
+	c.a.Jcc(amd64.CondNE, done)
+	c.a.Load(regCtx, regCtx, abi.OffPrev)
+	c.a.Jmp(back)
+	c.a.Bind(done)
+	c.storeImm(regCtx, abi.OffExitKind, abi.ExitLazy, callLink)
+	c.a.Ret()
 }
 
 // callEntry is the function's call entry, where its native callers jump
