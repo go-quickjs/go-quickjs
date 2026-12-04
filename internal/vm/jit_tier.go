@@ -1652,10 +1652,19 @@ func (r *Runtime) jitRegResumeSeen(f *frame, c *regCode, e *jitRegEntry, rpc int
 		return nil
 	}
 	l := e.life
-	if slices.Contains(l.resumed, uint32(rpc)) {
+	if i := slices.Index(l.resumed, uint32(rpc)); i >= 0 && i < int(e.resumedN) {
+		// Learned before the code was compiled, which could make no
+		// entry there: compiled again for it, it would make none again.
 		return nil
+	} else if i < 0 {
+		l.resumed = append(l.resumed, uint32(rpc))
 	}
-	l.resumed = append(l.resumed, uint32(rpc))
+	// Learned since -- or now: a place learned where a frame went on in
+	// a loop's code (jitRegLoopResume's wait), which compiled nothing,
+	// is compiled for at the next call that leaves there. Found learned
+	// and compiled for no more, the function's code left there at every
+	// later call: Mandreel's setAabb, the loop's code made for frames
+	// that went on at its header, at 8,319 calls.
 	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalled(e) {
 		r.jitRegReopt(f.cl, e)
 		return nil

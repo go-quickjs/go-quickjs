@@ -212,6 +212,11 @@ type jitRegEntry struct {
 	// deps are what the code was compiled assuming (jit_deps.go), which
 	// its install lists it on: past every field native code reads.
 	deps []*jitDeps
+	// resumedN is how many of the places its function's frames went on
+	// at (jitEntry's resumed) its compile was asked of: one learned past
+	// them is not in it (jitRegResumeSeen). Past the fields the handlers
+	// read, which it would move.
+	resumedN uint32
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -656,6 +661,9 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	e.p = p
 	s.regSerial++
 	e.serial, e.learned = s.regSerial, jitLearnedCount(e.life)
+	if e.life != nil {
+		e.resumedN = uint32(len(e.life.resumed))
+	}
 	if n := r.jitTest.compileNote; n != nil {
 		n(r, cl, osrAt)
 	}

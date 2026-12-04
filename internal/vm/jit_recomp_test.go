@@ -77,6 +77,73 @@ function loop(n, m) { var s = 0; for (var i = 0; i < n; i++) { s = s + 1; if (i 
 	}
 }
 
+// learnedResumeSetup's f writes heap at an index of a's and of b's, each
+// a double at one turn of each call (k, then k2), which native code leaves
+// to Go there, with no entry past the write; its loop's objects stay
+// unmade (osrSetup's P), so that its frames that leave the loop go on in
+// code compiled for the loop, entered at its header.
+const learnedResumeSetup = osrSetup + `
+var heap = new Int32Array(64)
+function f(n, k, k2) {
+	const one = new P(1)
+	let s = new P(0)
+	for (let i = 0; i < n; i++) {
+		const a = i === k ? 2.5 : (i & 7)
+		heap[a + 1] = i
+		const b = i === k2 ? 3.5 : (i & 7)
+		heap[b + 2] = i
+		s = s.add(one)
+	}
+	return s.v
+}
+function g(c, k, k2) { let t = 0; for (let j = 0; j < c; j++) t = (t + f(100, k, k2)) | 0; return t }
+`
+
+// TestJITLearnedResumeCompiled has f's frames leave its code at a place
+// in its loop they had not left at, where code with an entry at the
+// loop's header is there for them to go on in -- made for the frames that
+// left at the first place: the place is learned (jitRegLoopResume), and
+// the next call that leaves there has f compiled again for it
+// (jitRegResumeSeen), the place learned since f's code was compiled.
+// Found learned and compiled for no more, f's code left there at every
+// later call: Mandreel's setAabb, its loop's code there for frames that
+// went on at its header, left its function's code at each of 8,319 calls.
+// Every answer the interpreter's.
+func TestJITLearnedResumeCompiled(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	ref := newTestRuntime(t, Config{})
+	defer ref.Close()
+	if _, err := ref.Run(compileForTest(t, learnedResumeSetup)); err != nil {
+		t.Fatal(err)
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.SetJITWarmUp(1, 1)
+	if _, err := r.Run(compileForTest(t, learnedResumeSetup)); err != nil {
+		t.Fatal(err)
+	}
+	run := func(src string) {
+		t.Helper()
+		want, err := ref.Run(compileForTest(t, "''+"+src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, err := r.Run(compileForTest(t, "''+"+src)); err != nil || v.String().Go() != want.String().Go() {
+			t.Fatalf("%s = %v, %v; want %v", src, v, err, want)
+		}
+	}
+	run("g(300, 5, -1)")
+	if r.jit.wentOn == 0 {
+		t.Fatal("no frame that left f's loop went on in code for it")
+	}
+	before := r.JITStats().Reoptimized
+	run("g(300, -1, 7)")
+	if n := r.JITStats().Reoptimized - before; n == 0 {
+		t.Error("f, left at a new place in its loop, was not compiled again for it")
+	}
+}
+
 // TestJITRegReoptimizeRoom compiles a function again, its code invalid,
 // in a budget with room for the new code only in place of the old, and
 // checks the new code is placed: the room a compile again asks for counts
