@@ -178,6 +178,34 @@ func elemsBroken[_ any](o *Object) {
 	w.r.jitDepsBreak(&w.deps, "no elements")
 }
 
+// jitWriteBreaks reports whether writing o's property key, o a prototype a
+// chain's cell covers, would break code listed on a dependency: an
+// addition -- a change of o's layout, which invalidates the cell of the
+// chain from o and of every chain through it (protoChanged) -- where one
+// of those cells has code. A write of a property o has changes no layout.
+func jitWriteBreaks(o *Object, key Atom) bool {
+	if o.findOwn(key) >= 0 {
+		return false
+	}
+	return o.shape.side.info.hasCode()
+}
+
+// hasCode reports whether code is listed on the cell of the chain from
+// info's object, or of a chain through it, which its invalidation breaks.
+func (info *protoInfo) hasCode() bool {
+	if d := info.cell.deps; d != nil && !d.broken && slices.ContainsFunc(d.code, func(c jitDepCode) bool { return c.e.Value() != nil }) {
+		return true
+	}
+	for _, w := range info.users {
+		if u := w.Value(); u != nil {
+			if ui := infoOf[struct{}](u.shape); ui != nil && ui.hasCode() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // cellBroken breaks d, the code of a prototype chain's validity cell just
 // invalidated (protoInfo's invalidate): the code took the chain as it was,
 // comparing none of its layouts, and one of them changes.

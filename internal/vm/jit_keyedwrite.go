@@ -67,6 +67,14 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 // transition. It reports false for any other, which it leaves as it was.
 func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool) bool {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit | propWritable
+	if s := obj.shape; s != nil && s.side != nil && s.side.info != nil && jitWriteBreaks(obj, key) {
+		// A write of a prototype that breaks code -- an addition, which
+		// invalidates the cells of the chains through it -- which may be
+		// the code that asks: made by Go's call with a frame, after which
+		// code it broke leaves (jitRegGoCallOn), where native code would
+		// go on in it after a call without one (jitGoCallPlain).
+		return false
+	}
 	if i := obj.findOwn(key); i >= 0 {
 		if obj.shape.keys[i].flags&plain != propWritable {
 			return false

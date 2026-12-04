@@ -4952,12 +4952,23 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   back past the contexts an inlined frame's calls skip (`LiveSkip`) and
   exits with `ExitLazy`; Go writes the level's frame from the call's state
   and finishes the call in the interpreter with the answer. A level waiting
-  on a call of Go needs nothing: the call's return path finds its code
-  invalid and leaves at the call, as it does at a refused call. A level
-  running native code cannot be the one that broke it: the break is in
-  Go, under a call. Nothing native tests anything, and no return pays for
-  it: `ReturnTo` is read at every return already, and rewriting it, a code
-  address, needs no barrier.
+  on a call of Go with a frame (`jitRegGoCall`) needs nothing: the call's
+  return path finds its code invalid and leaves at the call, what the call
+  answered given to the exit (`regPending`), as it does at a refused call.
+  A call of Go without one (`jitGoCallPlain`, the leaves' calls) has no
+  such path: native code goes on after it, in its code as it was. So a
+  frameless call of Go must not invalidate its caller's code: what it
+  makes that could break a dependency it refuses, and the operation is
+  the framed call's -- `jitStoreProp` refuses an addition to a prototype
+  whose chain's cell, or the cell of a chain through it, has code
+  (`jitWriteBreaks`, `protoInfo.hasCode`), as `jitStoreElem` and its
+  siblings refuse the protector's prototypes (below). Made there, an
+  inlined megamorphic write that gave a prototype a method let the code
+  that made it go on past the write, the chain's old holder answering
+  (`TestJITPlainWriteBreaksAsker`). A level running native code cannot be
+  the one that broke it: the break is in Go, under a call. Nothing native
+  tests anything, and no return pays for it: `ReturnTo` is read at every
+  return already, and rewriting it, a code address, needs no barrier.
 
 *Stable prototype chains*, as V8's `DependOnStablePrototypeChains`: a
 read's holders, an add's prototypes and the chain of a receiver the code
