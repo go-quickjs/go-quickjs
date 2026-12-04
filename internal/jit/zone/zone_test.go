@@ -120,9 +120,57 @@ func TestZoneSpares(t *testing.T) {
 	if n := Spares(); n > maxSpares || n == 0 {
 		t.Fatalf("%d spares, want 1 to %d", n, maxSpares)
 	}
+	// The pool's goroutine, which the first Alloc's take asked to fill
+	// (Prefill), may have given a spare an Alloc after it took: a take
+	// since the last flush, which keeps the spares at the next, as the
+	// rule says. The flush after that, with none taken since, unmaps
+	// them all.
+	DropIdleSpares()
 	DropIdleSpares()
 	if n := Spares(); n != 0 {
-		t.Fatalf("%d spares after an idle flush", n)
+		t.Fatalf("%d spares after two flushes with none taken between", n)
+	}
+	sparesIdleRule(t)
+}
+
+// TestZoneSparesTakenBeforeFlush is the rule of DropIdleSpares with a
+// spare taken between two flushes, as TestZoneSpares's Allocs may take one
+// the pool's goroutine filled while they ran: the flush after the take
+// keeps the spares, and the next, with none taken since, unmaps them all.
+// TestZoneSpares had asserted that its one flush unmaps them, which fails
+// so -- every time with the pool filled before its Allocs, as here, and
+// once in a while in CI, where the pool's goroutine filled it while they
+// ran ("2 spares after an idle flush").
+func TestZoneSparesTakenBeforeFlush(t *testing.T) {
+	if !mapped {
+		t.Skip("no mappings")
+	}
+	waitSpareFill(t)
+	DropIdleSpares()
+	DropIdleSpares()
+	Prefill()
+	waitSpareFill(t)
+	if n := Spares(); n != maxSpares {
+		t.Fatalf("%d spares after a fill, want %d", n, maxSpares)
+	}
+	var z Zone
+	Alloc[byte](&z, 100)
+	z.Release()
+	waitSpareFill(t)
+	DropIdleSpares()
+	if n := Spares(); n == 0 {
+		t.Fatal("a flush after a spare was taken unmapped the spares")
+	}
+	sparesIdleRule(t)
+}
+
+// sparesIdleRule checks the rule's other half: a flush, then another with
+// none taken between, leaves no spares.
+func sparesIdleRule(t *testing.T) {
+	t.Helper()
+	DropIdleSpares()
+	if n := Spares(); n != 0 {
+		t.Fatalf("%d spares after a flush with none taken since the last", n)
 	}
 }
 
