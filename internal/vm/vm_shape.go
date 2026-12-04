@@ -191,6 +191,10 @@ type shapeSide struct {
 	// object spreads of its objects into empty objects made, by their
 	// roots (spreadshape.go).
 	spread *spreadLayouts
+	// elems is, on the layouts of a realm's Array.prototype and
+	// Object.prototype while they are watched (objElemsWatched), the
+	// realm's no-elements protector, which elemsBroken breaks.
+	elems *elemsWatch
 }
 
 // protoCell is a prototype chain's validity cell, as V8's: valid while no
@@ -693,6 +697,9 @@ func (o *Object) ownLayout() *shape {
 // that no cache takes the object for what it was. The caller has done what
 // a prototype's change asks of the chains through o (setProtoOf).
 func (o *Object) setProto(p *Object) {
+	if o.flags&objElemsWatched != 0 && o.proto() != p {
+		elemsBroken[struct{}](o)
+	}
 	s := o.shape
 	switch {
 	case (o.flags&objPolyProto != 0 || o.valn == 0) && polySetProto[struct{}](o, p):
@@ -1009,6 +1016,9 @@ func (o *Object) shapeIndex() *propIndex {
 // shapeAdded brings the object's shape up to the property just appended to its
 // table, whose value is the last of vals.
 func (o *Object) shapeAdded(k propKey) {
+	if o.flags&objElemsWatched != 0 && k.key.IsIndex() {
+		elemsBroken[struct{}](o)
+	}
 	s := o.shape
 	n := int(o.valn)
 	if s == nil {

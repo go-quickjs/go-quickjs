@@ -737,8 +737,11 @@ func (l jitCallLive) realm() jitCallRealm { return l.f.fb.r.jitCallRealmNow() }
 // jitArrayProtos is r's jitCallProtos, now, their shapes remembered.
 func (r *Runtime) jitArrayProtos() jitCallProtos {
 	ap, op := r.proto.array, r.proto.object
+	// Only while its no-elements protector holds, which the code that
+	// takes them depends on (jit.SSACode's NoElements): once broken, the
+	// realm's arrays are given their elements in Go.
 	if ap.shape == nil || op.shape == nil || ap.shape.loose || op.shape.loose || ap.proto() != op || op.proto() != nil ||
-		!ap.noIndexKeys() || !op.noIndexKeys() {
+		(ap.flags&op.flags)&objElemsWatched == 0 || !ap.noIndexKeys() || !op.noIndexKeys() {
 		return jitCallProtos{ap: ap, op: op}
 	}
 	return jitCallProtos{ap: ap, op: op, apShape: remember(ap.shape), opShape: remember(op.shape), ok: true}

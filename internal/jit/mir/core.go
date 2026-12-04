@@ -25,8 +25,11 @@ type core struct {
 	f   *ssa.Func
 	enc abi.Encoding
 	// opts are the switches the compile runs with (Options).
-	opts  Options
-	order []*ssa.Block
+	opts Options
+	// noElements says the code left out a check of the realm's array
+	// prototypes for elements (noElementsDep): Code's NoElements.
+	noElements bool
+	order      []*ssa.Block
 	// lazy values have no location: constants used only by frame states,
 	// and boxes used only by frame states and returns, which are
 	// rematerialized where needed. lazy, locs and hasLoc are by value ID.
@@ -883,6 +886,15 @@ type Code struct {
 	// generator of the function natively jumps to (ssa.Func's GenEntry),
 	// or -1 for none.
 	GenEntry int
+	// NoElements says the code takes the realm's Array.prototype and
+	// Object.prototype (ssa.Func's ArrayProtos, a CallSite's Protos) to
+	// hold no element, no index in their tables and the first the
+	// second's prototype, without checking them: a push, an append, a
+	// store into a hole and the in operator's answer of an index. It
+	// depends on the realm's no-elements protector, which Go breaks where
+	// either is given one, as V8's code depends on its
+	// NoElementsProtector; the install lists the code on it.
+	NoElements bool
 	// TailEntry is the offset of the entry another function's call in
 	// tail position jumps to (ssa.Func's TailEntry), or -1 for none: a
 	// routine that makes what the call entry makes past the frame's window,

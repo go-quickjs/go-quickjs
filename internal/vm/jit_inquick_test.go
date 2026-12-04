@@ -80,10 +80,17 @@ func TestJITInOperator(t *testing.T) {
 	if v, err := r2.Run(compileForTest(t, `''+far(10)`)); err != nil || v.String().Go() != "10110" {
 		t.Errorf("far(10) with Object.prototype's 3000000000 and 2147483648 = %v (%v), want 10110", v, err)
 	}
-	// Array.prototype given an index, which is in its elements: the code
-	// notices, and Go answers.
-	v, _ = jitCountGoCalls(t, r, `Array.prototype[3] = 1; Array.prototype[12] = 1; ''+holes(1000)`)
-	if v.String().Go() != "101000" {
-		t.Errorf("holes(1000) with Array.prototype's 3 and 12 = %s, want 101000", v.String().Go())
+	// Array.prototype given an index, which is in its elements: the store
+	// breaks the realm's no-elements protector, which holes' code, which
+	// answers an absent index without asking the prototypes, depends on --
+	// invalidated, as V8's code is when its NoElementsProtector is -- and
+	// the interpreter and the code compiled after it answer.
+	breaks := r.jit.depBreaks
+	v, err := r.Run(compileForTest(t, `Array.prototype[3] = 1; Array.prototype[12] = 1; ''+holes(1000)`))
+	if err != nil || v.String().Go() != "101000" {
+		t.Errorf("holes(1000) with Array.prototype's 3 and 12 = %v (%v), want 101000", v, err)
+	}
+	if r.jit.depBreaks == breaks || r.proto.array.flags&objElemsWatched != 0 {
+		t.Errorf("Array.prototype given an index broke no code's dependency (%d), or is watched still", r.jit.depBreaks-breaks)
 	}
 }

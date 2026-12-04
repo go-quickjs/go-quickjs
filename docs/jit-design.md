@@ -3022,6 +3022,15 @@ Neither waits for the other.
   3. Dependencies on stable prototypes and protector cells, in place of
      checks in the code. V8's optimized code registers dependencies on
      stable maps and on protectors, and is deoptimized when one breaks.
+     Built so far: the registry, the commit at install, the eager and
+     the lazy invalidation (internal/jit/README.md, "Dependencies"), and
+     the first dependency, the realm's no-elements protector, in place of
+     the prototype checks of pushes, appends, stores into holes and the
+     in operator. Projected from the bound (every prototype check left
+     out): the push rows 11% to 16% faster, class_new 11%, DeltaBlue 7%,
+     of which the protector is the push rows' part. Measured: with the
+     timing of the change. Next: stable chains (the holder checks), then
+     watched prototype slots (a method's identity).
   4. Loop counters as int32. Maglev keeps a loop phi in an int32
      representation where its feedback and range allow.
   5. The cost of a native call and of an inlined `push`. Maglev calls a

@@ -84,6 +84,9 @@ func (r *Runtime) initRealm() {
 	// RegExp.prototype and RegExp as the RegExp methods' fast paths want
 	// them, until a script changes them.
 	armRealm(r)
+	// Array.prototype and Object.prototype, just built with no element, as
+	// the realm's no-elements protector wants them (objElemsWatched).
+	r.armElemsWatch()
 	// What a RegExp literal's call of the built-in exec or test asks of
 	// RegExp.prototype, from native code (jitRegExpPoolGive).
 	r.regexpProtoShape = r.proto.regexp.shape

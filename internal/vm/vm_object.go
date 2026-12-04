@@ -209,6 +209,16 @@ const (
 	// shape tree's globalEpoch to say none has moved, changed its
 	// attributes or gone: layoutChanged counts each change of it there.
 	objGlobalBindings
+	// objElemsWatched marks a realm's Array.prototype and Object.prototype
+	// while its no-elements protector holds (elemsWatch): neither has an
+	// element, sparse elements or an index in its table, and the first's
+	// prototype is the second, whose is none. What gives either one breaks
+	// the protector first (elemsBroken), and the code that depends on it,
+	// as V8's NoElementsProtector is invalidated where an element is added
+	// to an initial array prototype or Object.prototype. The fast paths
+	// that add an element without asking (appendElem, createIndexed)
+	// refuse an object it marks, and leave the store to setElem.
+	objElemsWatched
 )
 
 // linearScanLimit is the property count below which lookup scans the keys
@@ -1877,6 +1887,9 @@ func (o *Object) setElem(i uint32, v Value) bool {
 		o.extOf().elems[i] = v
 		return true
 	case uint(i) == uint(len(o.elemsOf())) && o.flags&objHasSparseElements == 0:
+		if o.flags&objElemsWatched != 0 {
+			elemsBroken[struct{}](o)
+		}
 		o.extOf().elems = append(o.elemsOf(), v)
 		return true
 	}
@@ -1885,6 +1898,9 @@ func (o *Object) setElem(i uint32, v Value) bool {
 	// Unsigned, as the index is: an int is 32 bits on some platforms.
 	if uint(i)-uint(len(o.elemsOf())) > maxHoleRun {
 		return false
+	}
+	if o.flags&objElemsWatched != 0 {
+		elemsBroken[struct{}](o)
 	}
 	for uint(len(o.elemsOf())) < uint(i) {
 		o.extOf().elems = append(o.elemsOf(), elemHole)
@@ -1915,6 +1931,9 @@ func (o *Object) arrayLength() uint32 {
 // It must be called before the dense elements are moved or dropped.
 func (o *Object) markSparse() {
 	if o.flags&objHasSparseElements == 0 {
+		if o.flags&objElemsWatched != 0 {
+			elemsBroken[struct{}](o)
+		}
 		// Only an array has a length to record: another object's side
 		// fields hold its data where an array's hold the length.
 		if o.class == ClassArray {
@@ -1951,6 +1970,11 @@ func (o *Object) setArrayLength(n uint32) {
 			o.arrayExt().arrayLen = n
 		}
 	case uint(n) > uint(len(o.elemsOf())):
+		if o.flags&objElemsWatched != 0 {
+			// Holes, which the protector's code takes for elements as the
+			// checks it replaced did.
+			elemsBroken[struct{}](o)
+		}
 		// Extending an array only makes it longer; the new slots are holes.
 		// Beyond a short run they are not materialized at all, since a length
 		// of four billion is a number rather than four billion holes -- unless

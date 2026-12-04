@@ -2740,8 +2740,13 @@ func jitStoreElem(o *Object, n float64, v Value) bool {
 		// through different capacities.
 		return true
 	}
+	// Not a prototype the no-elements protector watches (objElemsWatched):
+	// the element would break it, and the code that depends on it, which
+	// may be the code that called -- whose store, once made, it would go
+	// on from. Refused, the store is the interpreter's, at the exit the
+	// code takes, in a frame of its own.
 	const want = objExtensible | objArrayLengthWritable
-	if o.class != ClassArray || o.flags&(want|objHasSparseElements) != want || !o.noIndexKeys() {
+	if o.class != ClassArray || o.flags&(want|objHasSparseElements|objElemsWatched) != want || !o.noIndexKeys() {
 		return false
 	}
 	for p := o.proto(); p != nil; p = p.proto() {
@@ -3074,8 +3079,11 @@ func jitBigWords(v Value) int {
 // which native code's checks of their shapes stand for).
 func (fb *jitFeedback) ArrayProtos() ([2]ssa.Holder, bool) {
 	ap, op := fb.r.proto.array, fb.r.proto.object
+	// Only while the realm's no-elements protector holds, which the code
+	// that takes them depends on (jit.SSACode's NoElements), as for a
+	// push's (jitArrayProtos).
 	if ap.shape == nil || op.shape == nil || ap.shape.loose || op.shape.loose || ap.proto() != op || op.proto() != nil ||
-		!ap.noIndexKeys() || !op.noIndexKeys() {
+		(ap.flags&op.flags)&objElemsWatched == 0 || !ap.noIndexKeys() || !op.noIndexKeys() {
 		return [2]ssa.Holder{}, false
 	}
 	k := fb.keep()

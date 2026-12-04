@@ -25,6 +25,16 @@ func (*Runtime) jitBLTierOn() bool { return false }
 type jitCodeFields struct{}
 type jitRealmFields struct{}
 
+// elemsWatch is the no-elements protector, which only the JIT's code
+// depends on: without it nothing is watched (objElemsWatched).
+type elemsWatch struct{}
+
+// armElemsWatch watches nothing without the JIT.
+func (*Runtime) armElemsWatch() {}
+
+// elemsBroken is never called without the JIT: nothing is watched.
+func elemsBroken[_ any](*Object) {}
+
 // The memory meter names these types; builds without the JIT have none.
 type jitState struct{}
 type jitEntry struct{}

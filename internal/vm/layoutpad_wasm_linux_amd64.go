@@ -125,10 +125,10 @@ const (
 	layoutPadNO   = 338
 	layoutPadNGO  = -1
 	layoutPadNMO  = -1
-	layoutPadNPR  = 584
+	layoutPadNPR  = 575
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
-	layoutPadNSH  = 575
+	layoutPadNSH  = 580
 	layoutPadNGSH = -1
 	layoutPadNMSH = -1
 	layoutPadNR   = 722

@@ -512,7 +512,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
@@ -5628,7 +5628,7 @@ func (c *compiler) keyedStore(v *ssa.Value, slow amd64.Label) {
 // array's own data property; false where it names none, the array is
 // dense, so that no index is a property of its own, and its prototypes are
 // the function's (ssa.Func's ArrayProtos), as they were, with no element
-// nor index of theirs (protoGuards) -- the index below 2**31, which is
+// nor index of theirs (noElementsDep) -- the index below 2**31, which is
 // what an atom of an index carries, and what the VM's look at their tables
 // tells of. A key string is looked up in the VM's cache of the operator's
 // answers (ssa.Func's HasCache, abi.HasCacheBits), which Go fills: the
@@ -5710,7 +5710,7 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 		c.loadProtoPlain(scratchB, scratchC)
 		c.cmpWord(scratchB, uint64(protos[0].Object))
 		fail.jump(amd64.CondNE)
-		c.protoGuards(protos, fail)
+		c.noElementsDep()
 		answer(false)
 	}
 	if c.f.HasCache != 0 {
@@ -6899,37 +6899,21 @@ func (c *compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, guard, room guar
 	c.loadProtoPlain(scratchB, scratchC)
 	c.cmpWord(scratchB, uint64(t.Protos[0].Object))
 	guard.jump(amd64.CondNE)
-	c.protoGuards(t.Protos, guard)
+	c.noElementsDep()
 }
 
-// protoGuards checks an array's prototypes, protos, the first of which is
-// its own, are as they were: each with its shape, with no elements, the
-// second the first's prototype and the last of the chain -- none, then,
-// with an indexed property a setter could be asked about (the VM gives
-// protos only where neither has an index in its table). It uses every
-// scratch register.
-func (c *compiler) protoGuards(protos [2]ssa.Holder, guard guardTo) {
-	for _, h := range protos {
-		c.movImm(scratchA, uint64(h.Object))
-		c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
-		c.cmpWord(scratchB, uint64(h.Shape))
-		guard.jump(amd64.CondNE)
-		// No elements: no side fields, or none there. It need not be an
-		// array.
-		none := c.a.NewLabel()
-		c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags)
-		c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagExt), false)
-		c.a.Jcc(amd64.CondE, none)
-		c.a.Load(scratchB, scratchA, c.enc.ObjectExt+c.enc.ExtElems+8)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		guard.jump(amd64.CondNE)
-		c.a.Bind(none)
-		c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags)
-		c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagSparse), false)
-		guard.jump(amd64.CondNE)
-		// Its prototype, the next or none, its layout says (holder).
-	}
-}
+// noElementsDep takes the array's prototypes, the realm's Array.prototype
+// and Object.prototype (ssa.Func's ArrayProtos, a CallSite's Protos), to
+// hold no element and no index in their tables, the first the second's
+// prototype and the second the last of the chain -- none, then, with an
+// element or an indexed property a setter could be asked about -- without
+// checking them: the code depends on the realm's no-elements protector
+// (Code's NoElements), which Go breaks where either is given an element,
+// an index or a new prototype, invalidating the code, as V8's code
+// depends on its NoElementsProtector in place of checking the prototypes.
+// The receiver's prototype is still compared with the first: it is the
+// receiver's, not the protector's.
+func (c *compiler) noElementsDep() { c.noElements = true }
 
 // popGuards checks a call of Array.prototype.pop may pop as its fast path
 // does (ssa.CallSite's Pop): the receiver, recv, a dense array of the
@@ -9414,7 +9398,7 @@ func (c *compiler) arrayGuards(p amd64.Reg, protos [2]ssa.Holder, fail guardTo) 
 	c.loadProtoPlain(scratchB, p)
 	c.cmpWord(scratchB, uint64(protos[0].Object))
 	fail.jump(amd64.CondNE)
-	c.protoGuards(protos, fail)
+	c.noElementsDep()
 }
 
 // goSaving calls Go, op, its operands in the context's GoArgs, every

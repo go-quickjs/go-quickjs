@@ -31,7 +31,10 @@ func jitSparseStoreAt(o *Object, k Value) bool {
 // of its first 3,072 elements so at an exit.
 func jitStoreSparse(o *Object, n float64, v Value, store bool) bool {
 	i := uint32(n)
-	if float64(i) != n || i >= atomIndexTag || o.class != ClassArray || o.flags&objMappedArguments != 0 || o.shape == nil {
+	// A watched prototype (objElemsWatched) is refused, as jitStoreElem
+	// refuses it: the store would break the no-elements protector under
+	// the code that called.
+	if float64(i) != n || i >= atomIndexTag || o.class != ClassArray || o.flags&(objMappedArguments|objElemsWatched) != 0 || o.shape == nil {
 		return false
 	}
 	if uint(i) < uint(len(o.elemsOf())) && !isHole(o.elemsOf()[i]) {

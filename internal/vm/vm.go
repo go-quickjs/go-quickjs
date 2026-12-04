@@ -703,7 +703,7 @@ func appendElem(o *Object, n float64, v Value) bool {
 	const want = objExtensible | objArrayLengthWritable
 	i := uint32(n)
 	if o.class != ClassArray || float64(i) != n || uint(i) != uint(len(o.elemsOf())) ||
-		o.flags&(want|objHasSparseElements|objMappedArguments|objSharedElems) != want || !o.noIndexKeys() {
+		o.flags&(want|objHasSparseElements|objMappedArguments|objSharedElems|objElemsWatched) != want || !o.noIndexKeys() {
 		return false
 	}
 	for p := o.proto(); p != nil; p = p.proto() {

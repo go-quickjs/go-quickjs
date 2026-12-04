@@ -40,6 +40,12 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 		return false
 	}
 	if key.IsIndex() {
+		if obj.flags&objElemsWatched != 0 {
+			// An index of a prototype the no-elements protector watches,
+			// which has none: the store would break it under the code that
+			// called (jitStoreElem). The interpreter's, at the code's exit.
+			return false
+		}
 		if i := key.Index(); uint(i) < uint(len(obj.elemsOf())) && !isHole(obj.elemsOf()[i]) {
 			if store {
 				obj.extOf().elems[i] = v

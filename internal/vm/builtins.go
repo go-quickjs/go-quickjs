@@ -3599,7 +3599,7 @@ func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value, cb *regCallbac
 // so a define the object refuses is an error rather than something to ignore.
 func (r *Runtime) createIndexed(o *Object, i int64, v Value) error {
 	if o.class == ClassArray && i == int64(len(o.elemsOf())) && i < math.MaxUint32-1 && r.meter == nil &&
-		o.flags&(objExtensible|objArrayLengthWritable|objHasSparseElements) == objExtensible|objArrayLengthWritable {
+		o.flags&(objExtensible|objArrayLengthWritable|objHasSparseElements|objElemsWatched) == objExtensible|objArrayLengthWritable {
 		// An element defined at the end of an extensible array's dense
 		// storage, whose length is writable, is appended, as the definition
 		// would append it: Array.from's result, built from an iterable, is

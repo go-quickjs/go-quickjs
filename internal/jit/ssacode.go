@@ -27,6 +27,9 @@ type SSACode struct {
 	// entry, resume routine and generator entry, or -1 (mir's Code); lazy
 	// its lazy exit's (LazyExit).
 	callEntry, resume, genEntry, tailEntry, lazy int32
+	// noElements is mir's Code's NoElements (NoElements), in the room the
+	// offsets leave before the next word.
+	noElements bool
 	// exits are the descriptions the code's exits name by address, calls
 	// those its native calls do (abi.Context's CallState); callRefs bounds
 	// the pointer words its calls write themselves (mir's Code).
@@ -99,7 +102,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	for pc, off := range c.Entries {
 		entries[pc] = int32(off)
 	}
-	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
+	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
 		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs}
 	s.footprint = footprint(len(code), cap(entries), c)
 	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
@@ -227,6 +230,10 @@ func (s *SSACode) GoOn(ctx *abi.Context) error {
 	runtime.KeepAlive(ctx)
 	return nil
 }
+
+// NoElements reports whether s's code depends on its realm's no-elements
+// protector (mir's Code.NoElements): the install lists it on it.
+func (s *SSACode) NoElements() bool { return s != nil && s.noElements }
 
 // LazyExit is the address of the routine a native call of s's code returns
 // to once the code is invalid (mir's Code.Lazy, abi.ExitLazy): what a

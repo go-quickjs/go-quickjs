@@ -4815,6 +4815,7 @@ register pc.
 | `ExitReturn` | The code returned. | `Ret` holds the result's number word, or `RetFrom` where the result is. |
 | `ExitEnter` | A native call's callee had no code native callers may call. | Its frame is made, its arguments in it, and Go runs it from its start; its caller's code goes on after the call. |
 | `ExitTable` | The exit left its frame to Go to write. | Go writes it from the exit's description (`abi.ExitDescriptor`, `jit.ApplyExit`) and the registers it saved, then reads the exit's own kind. |
+| `ExitLazy` | A native callee returned into code invalidated while the call was under way (a dependency broke), at the code's lazy exit. | Go writes the level's frame from the call's state (`jit.ExpandCall`) and finishes the call in the interpreter with the callee's answer (`jitLazyLeft`). |
 
 **Descriptions share their states' nodes.** An `ExitTable` exit's
 description (`abi.ExitDescriptor`) is a node of its code's `ExitFrame.Tree`:
@@ -4921,6 +4922,72 @@ would write more. Its spill slots are as many as its allocation takes
 live at once, in some 1,400 and 6,700 spill slots, and one of 10,000
 compiles for both backends (`TestJITSpillMore`,
 `TestJITSpillMoreCompiles`).
+
+**Dependencies.** Code may leave a check out and depend on what the check
+would find staying so, as V8's optimized code depends on stable maps and
+protector cells (`CompilationDependencies`). A thing code may depend on is
+a `jitDeps` (internal/vm's jit_deps.go): the code listed on it, weakly --
+an entry and the closure it was installed for -- and whether it has
+broken, which it then is for good. The install commits the code's
+dependencies (`jitDepsCommit`, from `jitRegCached`): each must hold still,
+or the code is invalid at once and never installed, as V8's `Commit`
+refuses code a dependency of which broke while it was compiled -- in the
+background as on the goroutine. Breaking one (`jitDepsBreak`) invalidates
+each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
+
+- *Eagerly*, wherever the code is not running: `jitRegInvalidate`, so that
+  its later calls go to the interpreter or to code compiled again.
+- *Lazily*, for its activations under way. Every native level that is
+  waiting for a native callee and whose return goes into the code (its
+  callee context's `ReturnTo`) has that return pointed at the code's lazy
+  exit instead (`jitLazyFrames`; mir's `Code.Lazy`, `SSACode.LazyExit`), as
+  V8 replaces a marked activation's return pc with its lazy deoptimization
+  exit. The routine, laid after the resume routine on each architecture,
+  stores the callee's answer in the callee's context (`RetValue`), walks
+  back past the contexts an inlined frame's calls skip (`LiveSkip`) and
+  exits with `ExitLazy`; Go writes the level's frame from the call's state
+  and finishes the call in the interpreter with the answer. A level waiting
+  on a call of Go needs nothing: the call's return path finds its code
+  invalid and leaves at the call, as it does at a refused call. A level
+  running native code cannot be the one that broke it: the break is in
+  Go, under a call. Nothing native tests anything, and no return pays for
+  it: `ReturnTo` is read at every return already, and rewriting it, a code
+  address, needs no barrier.
+
+The first is the realm's *no-elements protector* (`elemsWatch`), V8's
+`NoElementsProtector`: the realm's Array.prototype and Object.prototype
+hold no element, no sparse elements and no index in their tables, and the
+first's prototype is the second, whose is none. Pushes, appends at an
+array's length, stores into holes and the in operator's answer of an index
+(mir's `noElementsDep`) take an array of the realm's prototype to have
+nothing up its chain to ask -- the receiver's own checks stay: an Array,
+extensible, its length writable, dense, its prototype the realm's -- and
+the code depends on the protector (`Code.NoElements`) in place of checking
+both prototypes' layouts and elements at each. The two prototypes are
+marked while it holds (`objElemsWatched`), and the protector is on their
+layouts' side, which goes with a layout's new identity. Whatever gives
+either an element (`setElem`, the holes of `setArrayLength`), sparse
+elements (`markSparse`), an index in its table (`shapeAdded`) or a new
+prototype (`setProto`) breaks it first; the paths that append without
+asking (`appendElem`, `createIndexed`) refuse a marked object and leave the
+store to `setElem`, and every other fast path that adds elements takes only
+an array of the realm's prototype, which neither prototype is, or one it
+made. The stores native code asks of Go (`jitStoreElem`, `jitStoreSparse`,
+`jitKeyedWrite`'s of an index) refuse a marked object too: made there, the
+break would invalidate the very code that asked, which would then go on
+past the store in code that no longer holds; refused, the store is the
+interpreter's, at the code's exit, in a frame of its own. Once broken, the
+realm's code is compiled without the prototypes (`jitArrayProtos`,
+`jitFeedback`'s `ArrayProtos`), and its arrays' elements so added in Go. The baseline
+tier and the native handlers keep their checks: they are their inline
+caches', as Sparkplug's are. Tests: `TestJITDepsBreakLazy` breaks a test's
+dependency from a native callee, the breaking frame, an inlined callee and
+past an inlined frame's skipped contexts, and before the install;
+`TestJITProtoElementsMidLoop` puts an element on the chain at a loop's turn
+-- from its own frame, a callee and an inlined one, each tier, idle and
+marking, the loop reading holes, pushing, storing past the end or asking
+in -- and `TestJITNoElementsBreaks` between runs, each way, with the
+changes that must not break it and another realm's break.
 
 ## The execution boundary
 

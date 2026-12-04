@@ -386,7 +386,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, core: c.core}, nil
 }
 
@@ -2637,7 +2637,7 @@ func (c *a64Compiler) arrayGuards(p arm64.Reg, protos [2]ssa.Holder, fail a64Gua
 	c.movImm(a64A, uint64(protos[0].Object))
 	c.a.Cmp(a64B, a64A, true)
 	fail.jump(arm64.NE)
-	c.protoGuards(protos, fail)
+	c.noElementsDep()
 }
 
 // goSaving calls Go, op, every allocatable register saved, as amd64's
@@ -5202,36 +5202,12 @@ func (c *a64Compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, guard, room a
 	c.movImm(a64A, uint64(t.Protos[0].Object))
 	c.a.Cmp(a64B, a64A, true)
 	guard.jump(arm64.NE)
-	c.protoGuards(t.Protos, guard)
+	c.noElementsDep()
 }
 
-// protoGuards checks an array's prototypes are as they were, as amd64's
-// does. It uses A, B and C.
-func (c *a64Compiler) protoGuards(protos [2]ssa.Holder, guard a64Guard) {
-	for _, h := range protos {
-		c.movImm(a64A, uint64(h.Object))
-		c.a.Load(a64B, a64A, c.enc.ObjectShape)
-		c.movImm(a64C, uint64(h.Shape))
-		c.a.Cmp(a64B, a64C, true)
-		guard.jump(arm64.NE)
-		// No elements: no side fields, or none there. It need not be an
-		// array.
-		none := c.a.NewLabel()
-		c.a.LoadU8(a64B, a64A, c.enc.ObjectFlags)
-		c.movImm(a64C, uint64(c.enc.FlagExt))
-		c.a.Tst(a64B, a64C, false)
-		c.a.BCond(arm64.EQ, none)
-		c.a.Load(a64B, a64A, c.enc.ObjectExt+c.enc.ExtElems+8)
-		c.a.CmpImm(a64B, 0, true)
-		guard.jump(arm64.NE)
-		c.a.Bind(none)
-		c.a.LoadU8(a64B, a64A, c.enc.ObjectFlags)
-		c.movImm(a64C, uint64(c.enc.FlagSparse))
-		c.a.Tst(a64B, a64C, false)
-		guard.jump(arm64.NE)
-		// Its prototype, its layout says, as amd64's.
-	}
-}
+// noElementsDep is amd64's: the code depends on the realm's no-elements
+// protector in place of checking the array's prototypes.
+func (c *a64Compiler) noElementsDep() { c.noElements = true }
 
 // popGuards checks a call of Array.prototype.pop may pop, as amd64's
 // does. It uses A, B and C.
@@ -8206,7 +8182,7 @@ func (c *a64Compiler) keyedHas(v *ssa.Value, slow arm64.Label) {
 		c.movImm(a64C, uint64(protos[0].Object))
 		c.a.Cmp(a64B, a64C, true)
 		fail.jump(arm64.NE)
-		c.protoGuards(protos, fail)
+		c.noElementsDep()
 		answer(false)
 	}
 	if c.f.HasCache != 0 {

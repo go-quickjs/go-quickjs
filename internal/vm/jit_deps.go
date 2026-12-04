@@ -67,6 +67,16 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 		}
 	}
 	ok := true
+	if e.code.NoElements() {
+		// Its realm's no-elements protector, the realm its key names: the
+		// one whose prototypes it was compiled with, on its Array.prototype's
+		// layout while it holds.
+		if re := e.key.realm.Value(); re == nil || re.proto.array.flags&objElemsWatched == 0 {
+			ok = false
+		} else {
+			e.deps = append(e.deps, &re.proto.array.shape.side.elems.deps)
+		}
+	}
 	for _, d := range e.deps {
 		if d.broken {
 			ok = false
@@ -101,6 +111,55 @@ func (r *Runtime) jitDepsBreak(d *jitDeps, why string) {
 		}
 		r.jitLazyFrames(e)
 	}
+}
+
+// elemsWatch is a realm's no-elements protector: its Array.prototype, ap,
+// and Object.prototype, op, hold no element, no sparse elements and no
+// index in their tables, and ap's prototype is op, whose is none, for as
+// long as they are watched (objElemsWatched) -- V8's
+// NoElementsProtector. Code that pushes, appends, stores into a hole or
+// answers the in operator of an index without checking them
+// (jit.SSACode's NoElements) depends on it (deps). What gives either an
+// element, an index or a new prototype breaks it first (elemsBroken),
+// for good: the realm's code is compiled after it without the
+// prototypes (jitArrayProtos), and its arrays' elements so added in Go.
+type elemsWatch struct {
+	r      *Runtime
+	ap, op *Object
+	deps   jitDeps
+}
+
+// armElemsWatch watches the current realm's Array.prototype and
+// Object.prototype, just built, if they hold no element and their chain is
+// as the protector says: each on a layout of its own, whose side, which
+// goes with the layout's new identities (passSide), finds the protector
+// from either.
+func (r *Runtime) armElemsWatch() {
+	ap, op := r.proto.array, r.proto.object
+	if ap == nil || op == nil || ap.shape == nil || op.shape == nil || !ap.shape.unique || !op.shape.unique ||
+		ap.proto() != op || op.proto() != nil || len(ap.elemsOf()) != 0 || len(op.elemsOf()) != 0 ||
+		(ap.flags|op.flags)&objHasSparseElements != 0 || !ap.noIndexKeys() || !op.noIndexKeys() {
+		return
+	}
+	w := &elemsWatch{r: r, ap: ap, op: op}
+	sideOf[struct{}](ap.shape).elems = w
+	sideOf[struct{}](op.shape).elems = w
+	ap.flags |= objElemsWatched
+	op.flags |= objElemsWatched
+}
+
+// elemsBroken breaks the no-elements protector of o, a watched prototype
+// (objElemsWatched) about to be given an element, an index or a new
+// prototype: neither prototype is watched after it, and the code that
+// depends on it is invalidated, its activations under way sent to Go
+// where they go on (jitDepsBreak).
+//
+//go:noinline
+func elemsBroken[_ any](o *Object) {
+	w := o.shape.side.elems
+	w.ap.flags &^= objElemsWatched
+	w.op.flags &^= objElemsWatched
+	w.r.jitDepsBreak(&w.deps, "no elements")
 }
 
 // jitLazyFrames sends each activation of e's code under way to Go where it
