@@ -1283,6 +1283,9 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 		// The code it had stays (jitRegCompileFor).
 		life.reopt, life.learning = false, false
 		return nil
+	case ne.invalid:
+		// Invalid at its install (jitDepsCommit): no template's.
+		return nil
 	}
 	if cc := cl.closureCode; cc != nil && !cc.jitRegRefused {
 		cc.setJITReg(ne)
@@ -1752,7 +1755,7 @@ func (r *Runtime) jitRegLoopResume(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 				s.settleKeeping(ne, fe)
 			}()
 			if ne != nil {
-				s.regKeepOSR(ne)
+				s.regKeepOSR(f.cl, ne)
 			}
 		}()
 	}
@@ -2276,7 +2279,7 @@ func (r *Runtime) jitRegLoopCode(f *frame, c *regCode, e *jitRegEntry, target in
 		return nil
 	}
 	// A refusal is kept too, so that the loop asks no more.
-	r.jit.regKeepOSR(o)
+	r.jit.regKeepOSR(f.cl, o)
 	if _, ok := o.loopEntry(target); ok && o.code != nil {
 		return o
 	}
@@ -2337,10 +2340,17 @@ func (e *jitRegEntry) loopCodes() []*jitRegEntry {
 }
 
 // regKeepOSR keeps o, code compiled for frames waiting at the loop whose
-// header is register pc o.osrAt of its function (jitRegLoopCode), or a
-// refusal there, as the function's, in place of what it kept for that
-// loop before.
-func (s *jitState) regKeepOSR(o *jitRegEntry) {
+// header is register pc o.osrAt of its function, cl's (jitRegLoopCode), or
+// a refusal there, as the function's, in place of what it kept for that
+// loop before. Its install commits its dependencies as the function's
+// code's does (jitRegCached, jitDepsCommit): listed on each, which
+// invalidates it when one breaks, or invalid at once where one broke while
+// it was compiled -- kept so, which no frame enters.
+func (s *jitState) regKeepOSR(cl *closure, o *jitRegEntry) {
+	if o.code != nil && !s.rt.jitDepsCommit(cl, o) {
+		s.depRefused++
+		s.rt.jitRegInvalidate(cl, o, "dependency", jitTierSite{nil, -1, -1})
+	}
 	l, at := o.life, o.osrAt
 	for i, old := range l.osr {
 		if old.osrAt == at {

@@ -789,7 +789,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 			// The function's, which a frame waiting at the loop goes on
 			// in at its next check (jitRegLoopCode); a refusal keeps
 			// nothing, as on the spot.
-			s.regKeepOSR(e)
+			s.regKeepOSR(j.cl, e)
 		}
 		return
 	}

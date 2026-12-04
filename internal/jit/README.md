@@ -4928,11 +4928,16 @@ would find staying so, as V8's optimized code depends on stable maps and
 protector cells (`CompilationDependencies`). A thing code may depend on is
 a `jitDeps` (internal/vm's jit_deps.go): the code listed on it, weakly --
 an entry and the closure it was installed for -- and whether it has
-broken, which it then is for good. The install commits the code's
-dependencies (`jitDepsCommit`, from `jitRegCached`): each must hold still,
-or the code is invalid at once and never installed, as V8's `Commit`
-refuses code a dependency of which broke while it was compiled -- in the
-background as on the goroutine. Breaking one (`jitDepsBreak`) invalidates
+broken, which it then is for good. Every install commits the code's
+dependencies (`jitDepsCommit`): the function's code's (`jitRegCached`) and
+code for a loop's (`regKeepOSR`), on the goroutine and from the background
+(`jitRegInstall`). Each must hold still, or the code is invalid at once, as
+V8's `Commit` refuses code a dependency of which broke while it was
+compiled: no template is given it (tier-up, a native callee's compile,
+re-optimization), and code for a loop is kept invalid, which no frame
+enters. Code parked while one broke is invalid, and is not unparked; the
+handlers' bridge and every entry from Go enter no invalid code
+(`TestJITInstallsCommitDependencies`). Breaking one (`jitDepsBreak`) invalidates
 each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
 
 - *Eagerly*, wherever the code is not running: `jitRegInvalidate`, so that

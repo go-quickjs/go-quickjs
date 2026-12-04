@@ -154,7 +154,7 @@ func osrOwnLoops(t *testing.T, r *Runtime, run func(string) Value) (codes []*jit
 		if o == nil || o.code == nil {
 			t.Fatalf("two's code for its loop at %d not compiled: %+v", h, o)
 		}
-		r.jit.regKeepOSR(o)
+		r.jit.regKeepOSR(cl, o)
 	}
 	codes, _ = osrOwnCodes(r, "two")
 	if len(codes) != 2 || !codes[0].keptLoopCode() || !codes[1].keptLoopCode() {

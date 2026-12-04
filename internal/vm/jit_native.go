@@ -5131,7 +5131,7 @@ func (r *Runtime) RegNativeCall(fnv Value, args []Value, osr bool) RegNativeResu
 			if o == nil {
 				return nil
 			}
-			r.jit.regKeepOSR(o)
+			r.jit.regKeepOSR(cl, o)
 			if _, ok := o.loopEntry(at); !ok || o.code == nil {
 				return nil
 			}
