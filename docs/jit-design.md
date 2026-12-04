@@ -3262,6 +3262,23 @@ Neither waits for the other.
   size and each callee's -- the frame's layout only a hard ceiling. The
   follow-up has the inliner's own size budget decide, the slot bound a
   ceiling alone.
+  The loop rule (`maxInlineLoop`, stage 4) is the other bound of ours
+  that decides before the budgets do, and DeltaBlue's planner shows what
+  it costs. `Planner.prototype.addPropagate` gives its worklist, `todo`,
+  a new `OrderedCollection`, to `addConstraintsConsumingTo` at each turn
+  of its loop. That callee has a loop and is 79 bytes by the estimate of
+  V8's bytecode, over the 62 a callee with a loop may be, so it is
+  called, and escape analysis has `todo` made where it is taken: the
+  call makes it on the loop's paths, the entry's path has it unmade, and
+  the loop's header merges the two. Counted, not timed, over forty runs
+  of DeltaBlue with the JIT, those objects are 29% of what native code
+  takes from pools (19,312 of 65,600). V8 has no such rule: TurboFan
+  inlines by the cumulative bytecode budget and each callee's, with the
+  call's frequency (`min_inlining_frequency`), and this callee is within
+  them. So the rule is to give way to the budgets with the frequency,
+  not to be raised, in stage 4's timed commit, with Crypto's `am3`, the
+  case the rule was made for, held by the timing. `todo` left unmade
+  still has its array made: `add` pushes to it (Allocation, below).
 - *The call of a callee that keeps its arguments.* Since the frame
   records, such a callee's entry tests whether its arguments are kept,
   keeps them out of line (`keepArgs`) and writes its whole Go frame,
@@ -3283,6 +3300,43 @@ Neither waits for the other.
   and the object's making read the arguments where the caller's call
   window already holds them. To be judged by its own measurement on that
   machine.
+
+#### Allocation
+
+- *Arrays as escape analysis's candidates.* Escape analysis takes object
+  literals and the receivers of constructions it inlines, no array.
+  Counted, not timed, over forty runs of DeltaBlue with the JIT, the
+  largest pool native code takes from is `OrderedCollection`'s
+  `this.elms = new Array()`, 41% of the takes (26,736 of 65,600); of the
+  objects, all but `todo` above and about 1% escape into the constraint
+  graph, made in any engine. V8 14.6's TurboFan takes an array as it
+  takes any allocation. Its escape analysis (escape-analysis.cc) tracks
+  every `Allocate` of a constant size while a graph's tracked objects
+  total under 1,300 bytes (`kTrackingBudget`), and keeps one unmade while
+  each of its uses is one it knows: a field's load or store at a known
+  offset; an element's load or store at an index typed as one
+  non-negative integer (`OffsetOfElementsAccess`), a load at any index
+  of an array of one or two elements becoming that element or a select
+  of the two; a map's check or comparison; a reference comparison; and a
+  frame state, from which the deoptimizer makes it. Any other use has it
+  made. JSCreateLowering makes an array of constant size in four forms:
+  `new Array()`, the array and a backing store of four holes
+  (`kPreallocatedArrayElements`); `new Array(n)` with n typed as one
+  integer from 0 to 16 (`kElementLoopUnrollLimit`), n holes; `new
+  Array(a, b, ...)`, its values; and a literal with an allocation site,
+  copied from its boilerplate up to 3 deep (`kMaxFastLiteralDepth`), its
+  elements shared rather than copied where they are empty (`[]`) or
+  copy-on-write. Any other `new Array(n)` allocates a backing store of a
+  variable size, which escape analysis cannot track. `push` and `pop`
+  are lowered to code that may grow the store (`MaybeGrowFastElements`,
+  a use escape analysis does not know) and reads or writes it at the
+  length, a variable index, so the array and its store are made. So
+  DeltaBlue's `elms`, which `add` pushes to and `removeFirst` pops, is
+  made in V8 too. Arrays as candidates would leave unmade the arrays a
+  function makes of a fixed size and reads at constant indices -- pairs,
+  small tuples, `new Array(3)` filled at 0, 1 and 2 -- not a worklist:
+  to be counted over the suites before it is built. DeltaBlue's 41% is
+  for the pools' refill to make cheaper.
 
 #### Older items
 
