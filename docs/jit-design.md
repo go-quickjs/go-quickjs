@@ -553,6 +553,51 @@ and RayTrace, with cores to spare only.
 times the memory; a nursery inside the Go heap, which moves objects, the
 hardest part of the engine heap for part of its payoff.
 
+The slabs were prototyped and measured after all (December 2026), as a
+bound on what they could recover: a construction's and a `new Array()`'s
+pool filled from one allocation of the site's layout per refill rather
+than one per object, its objects' headers set by Go, the native take
+unchanged, and survival fed back per site -- a weak pointer on each
+slab's base, alive while any of its objects is, judged a collection
+after the slab was used up, three of a site's last four alive sending
+it back to an object at a time. Measured by memory alone, on an AMD
+Ryzen 9 9950X3D2, against main (TestJITRetention; v8bench's and
+test262's memory lines, which count the bytes the collector marks):
+
+| | main | slabs |
+|---|---|---|
+| retention test, 1 kept of 16, graphs of dropped objects collected | 3,840 of 3,840 | 498 of 3,840 |
+| the same, heap live after it | +0.8 MB | +217 MB |
+| retention test, 1 kept of 4, graphs collected | 3,072 of 3,072 | 370 of 3,072 |
+| EarleyBoyer, live after a collection at its end | 17 MB | 640 MB |
+| EarleyBoyer, peak resident set (one thread) | 72 MB | 830 to 856 MB |
+| EarleyBoyer, bytes marked over 50 runs (one thread) | 1,051 to 1,086 MB | 1,776 to 1,986 MB |
+| DeltaBlue, live after a collection | 12 MB | 81 MB |
+| Splay, live after a collection | 13 MB | 83 MB |
+
+Two reasons, each enough. Retention is transitive: a live object keeps
+its slab, whose dead objects keep their referents in other slabs, which
+their own objects keep in turn, back through the program's history --
+objects, unlike short strings, point at each other, so the waste is the
+graph behind an object, not a multiple of its size. And survival can be
+judged only a collection after a slab is used up, so a cycle's worth of
+slabs is made, and kept for as long as its survivors live, before any is
+judged: EarleyBoyer made 103,631 slabs and judged 6, and no site fell
+back, not even one whose objects all live. Without a moving collector,
+slabs do not fit in Go's heap. The allocation items above, which keep an
+allocation for each object, are what is left of a refill's cost below
+mallocgc's: 18 to 38% of a refill, 2.5 to 5% of a warm DeltaBlue run.
+
+The retention that killed the slabs is Go's, not allocation in bulk's:
+Go marks an allocation whole, so a slab one object keeps is traced whole,
+its dead objects' referents with it. The engine heap of stage 10 ("the
+engine heap, a spike and a decision") marks per object and reclaims by
+line, as Immix does: a dead neighbour in a live line is not traced, and
+what it points to is not kept. Bump allocation belongs there, if the
+heap is built, and stage 10's spike can measure its retention with this
+gate: TestJITRetention, the live heap after a collection, the bytes the
+collector marks and the peak resident set.
+
 ### Values and the object model
 
 | Step | What | Decision | Evidence |
@@ -3240,7 +3285,10 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
   offset` arithmetic cost the interpreter; and the young collections' cost
   and fragmentation against the copying prototype's. The decision covers
   int32 fields (W9) and the property-access and barrier shares that only
-  8-byte Values and an inline barrier remove.
+  8-byte Values and an inline barrier remove. Its memory is held to the
+  gate the slabs failed ("Allocation in the Go heap"): TestJITRetention,
+  the live heap after a collection, the bytes marked and the peak
+  resident set, against main.
 - **Gain,** if taken, over stage 9: the composite +7 / +10 / +17% with
   cores to spare (the heap's +13 to 15% less what stage 8 took, plus W9's
   +0.6 to 3.0% and those shares, *estimate*); about +30% at GOMAXPROCS 1;
