@@ -3030,9 +3030,39 @@ Neither waits for the other.
      place of the holder compares of reads, adds and unmade receivers'
      chains of up to two prototypes. Projected from the bound (every
      prototype check left out): the push rows 11% to 16% faster,
-     class_new 11%, DeltaBlue 7%. Measured: with the timing of the
-     change. Next: watched prototype slots (a method's identity); the
-     chains past two prototypes, which a megamorphic site compares. A
+     class_new 11%, DeltaBlue 7%. Measured, the protector: the push rows
+     7% to 14% faster, array_in 20%, DeltaBlue 1.4% (the V8 suite); the
+     chains: class_new 15%, DeltaBlue 2.7% (the V8 suite) and 3.3%
+     (Octane), steady -- about 3 of the bound's 7 points.
+     Constant methods, measured and parked (a branch, not main): a
+     prototype's property no one has written watched, its function
+     folded and the call's identity check left out (V8's
+     DependOnFieldConstness). It folded 50 of DeltaBlue's 58 such checks
+     (the V8 suite and Octane; 285 of 363 in Are We Fast Yet's), Richards'
+     29 of 29, RayTrace's 60 of 103 (the 43 others of prototypes made as
+     literals, on shared layouts), and measured nothing: V8 +0.0%,
+     DeltaBlue -0.7%, Octane +0.5%, Are We Fast Yet +0.1%, the method_*
+     micro-benchmarks within 1%. A monomorphic identity check is a
+     compare with a constant and a branch the predictor never misses.
+     The bound left out its five kinds of checks at once, and the shares
+     the pieces were projected from were read off that one build: it is
+     not a sum of each check's cost. Measured again on the main of the
+     chains and the protector, every prototype check left out -- a
+     read's holders, the chains, an addition's chain, an array's
+     prototype, the identity of a method read from a prototype, a
+     polymorphic read's too -- DeltaBlue gains about 2.4% (the V8 suite),
+     2% (Octane) and nothing (Are We Fast Yet's), most of it the chains
+     the cells do not take (a megamorphic site's, those past two
+     prototypes); one check left out at a time, each a fraction of it
+     (exploratory, one build, a Ryzen 9 9950X3D2). The checks are not
+     where DeltaBlue's time is. Its profile (the V8 suite's): native code
+     72% of the run, of which Plan.prototype.execute's loop 41%, a sixth
+     of that loop's samples the conversion of its counter, a double, to
+     the elements' index -- item 4, the int32 counter, which the int32
+     phis' gates refuse it -- and Go refilling the native allocation's
+     pools 14% (step 1's), the collector's marking another 29% of the CPU
+     on cores of its own. Next: those two. Then the chains past two
+     prototypes, which a megamorphic site compares. A
      compile takes a chain's cell only where every prototype on it has a
      layout of its own already (taking one changes no layout); the rest
      keep their compares. Counted over every suite: 34 chains so, all of
