@@ -1769,6 +1769,9 @@ func (c *a64Compiler) test(v *ssa.Value, t a64Target) {
 		c.movImm(a64B, v.Const.Bits)
 		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
 		c.jumpIf(t, arm64.EQ)
+	case ssa.OpCodeIs:
+		c.codeIs(c.gpr(arg(0), a64C), v.Calls()[0], a64GuardLabel(c, t.no))
+		c.jumpIf(t, arm64.EQ)
 	case ssa.OpLooseNullish:
 		c.looseNullish(v, c.guardFor(v), &t)
 	case ssa.OpEqTagged:
@@ -2944,6 +2947,28 @@ func (c *a64Compiler) byCode(t *ssa.CallSite, next arm64.Label) {
 	c.a.Load(a64C, a64Ctx, abi.OffCallCallee)
 	c.a.B(next)
 	c.a.Bind(done)
+}
+
+// codeIs is amd64's: p's closure compared with t's function, environment
+// and realm, to fail where one differs, the last compare's flags left. It
+// uses A, B and C.
+func (c *a64Compiler) codeIs(p arm64.Reg, t *ssa.CallSite, fail a64Guard) {
+	c.objectData(a64B, p, a64C, c.enc.FuncData, fail)
+	c.a.Load(a64B, a64B, c.enc.FuncClosure)
+	c.a.CmpImm(a64B, 0, true)
+	fail.jump(arm64.EQ)
+	c.a.Load(a64A, a64B, c.enc.ClosureFn)
+	c.movImm(a64C, uint64(t.ByCode))
+	c.a.Cmp(a64A, a64C, true)
+	fail.jump(arm64.NE)
+	c.a.Load(a64A, a64B, c.enc.ClosureCode)
+	c.a.Load(a64A, a64A, c.enc.CodeEnv)
+	c.movImm(a64C, uint64(t.Env))
+	c.a.Cmp(a64A, a64C, true)
+	fail.jump(arm64.NE)
+	c.a.Load(a64A, a64B, c.enc.ClosureRealm)
+	c.movImm(a64C, uint64(t.Realm))
+	c.a.Cmp(a64A, a64C, true)
 }
 
 // arrowThis is amd64's: the address of the this arrow t captured, the
@@ -11253,9 +11278,15 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		if v.Aux == 1 {
 			base = abi.OffCells
 		}
-		if v.Aux == 2 {
+		switch v.Aux {
+		case 2:
 			c.movImm(d, v.Const.Bits)
-		} else {
+		case 3:
+			// Of the closure of the function object its operand is.
+			c.a.Load(d, c.gpr(arg(0), d), c.enc.ObjectExt+c.enc.ObjectData+8)
+			c.a.Load(d, d, c.enc.FuncClosure)
+			c.a.Load(d, d, c.enc.ClosureUpvalues)
+		default:
 			c.a.Load(d, a64Ctx, base)
 		}
 		c.a.Load(d, d, int32(v.Index)*8)
@@ -11440,6 +11471,10 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.movImm(a64B, v.Const.Bits)
 		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
 		guard.jump(arm64.NE)
+	case ssa.OpSameCode:
+		// As amd64's: byCode's check, as a guard.
+		c.codeIs(c.gpr(arg(0), a64C), v.Calls()[0], guard)
+		guard.jump(arm64.NE)
 	case ssa.OpHolderCell:
 		// As amd64's: the chain from the prototype on, then the last one's
 		// table.
@@ -11519,6 +11554,15 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.movImm(a64B, v.Const.Bits)
 		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
 		c.a.Cset(a64A, arm64.EQ)
+		c.setG(v, a64A)
+	case ssa.OpCodeIs:
+		miss, done := c.a.NewLabel(), c.a.NewLabel()
+		c.codeIs(c.gpr(arg(0), a64C), v.Calls()[0], a64GuardLabel(c, miss))
+		c.a.Cset(a64A, arm64.EQ)
+		c.a.B(done)
+		c.a.Bind(miss)
+		c.movImm(a64A, 0)
+		c.a.Bind(done)
 		c.setG(v, a64A)
 	case ssa.OpGlobalCell, ssa.OpBindingCell:
 		if v.Op == ssa.OpGlobalCell && v.Epoch != 0 {

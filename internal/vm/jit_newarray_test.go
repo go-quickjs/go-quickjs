@@ -71,7 +71,7 @@ func TestJITNewArrayLength(t *testing.T) {
 		e := cv.e
 		var pool *abi.ObjectPool
 		for _, x := range jitTargets(e) {
-			if x.obj == r.proto.arrayCtor && x.pool != nil {
+			if x.obj.is(r.proto.arrayCtor) && x.pool != nil {
 				pool = x.pool
 			}
 		}

@@ -290,7 +290,7 @@ func TestJITRegCallSettlesTogether(t *testing.T) {
 	var xs []jitInline
 	for k := range 4 {
 		o, _ := r.GetProp(arr, r.Intern(fmt.Sprint(k)))
-		xs = append(xs, jitInline{pc: int32(rpc), cl: o.Object().fn().closure, obj: o.Object()})
+		xs = append(xs, jitLearn(int32(rpc), o.Object().fn().closure, o.Object()))
 	}
 	l := &jitEntry{jitLearned: &jitLearned{}}
 	// Met twice, the first: the count goes on, kept once.

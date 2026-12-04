@@ -3127,29 +3127,26 @@ Neither waits for the other.
   was never compiled in 100 runs. Like the restart above, it comes from
   a budget kept per template rather than per function. The follow-up
   starts by checking whether the code before this landing shares it.
-- *A target learned by its code is called, not inlined.* A call that
-  has met a closure of one function made from another template -- a kept
-  Program's functions, made anew at each run -- learns its target by
-  the code and is checked by it (`jitRegSameTemplate`, ssa.CallSite's
-  `ByCode`), and the call is made natively, never inlined
-  (`jitInlineTarget`): an inlined call is guarded by its closure's
-  object (`OpSameObject`), and an inlined body has no closure at run time
-  to read its captured bindings from, only the one the site learned. In
-  the fresh suite's ProgramBundle, React DOM's `la` (bundle.js:74),
-  whose callees each run makes anew, calls all 27 callees it had inlined
-  by their objects. Those with no code of their own -- `u`, judged slow --
-  are called through Go where the base inlined them, which more than
-  doubles the program's calls of Go of functions (18,874 against 8,459
-  over 200 runs). Two steps would win the inlining back, both on a guard
-  that compares the closure's function, environment and realm rather
-  than its object ("same code"): inlining a by-code target whose body
-  reads nothing of its closure -- no upvalues, home object, arrow's this,
-  reference to itself or `arguments` -- 3 of `la`'s 27 (`U` twice, `J`);
-  and inlining any such target with its captured bindings read from the
-  call's target at run time, as V8's TurboFan inlines a target its
-  feedback cell names, taking the context from the call's target value:
-  the call has the closure it calls, and the inlined body reads from it.
-  The second covers the other 24.
+- *A target learned by its code is called, not inlined.* Done, both
+  steps at once. A call learns its target by its code at the second
+  closure of one function it meets, of any template instance
+  (`jitRegSameTemplate`), and inlines it behind a check of the code
+  (`ssa.OpSameCode`, `OpCodeIs` among a polymorphic call's), its captured
+  bindings read from the cells of the function the call calls
+  (`OpUpvalueCell`'s Aux 3), as V8's TurboFan inlines a target its
+  feedback cell names: a body that reads nothing of its closure but its
+  captured bindings (`jitByCodeInlinable`). Projected: `la`'s 27 callees
+  inlined again. Measured on ProgramBundle (on a Threadripper PRO
+  9985WX): callees inlined in a run 22 -> 46 (366 -> 896 instructions),
+  49 -> 76 over 200 runs; its calls of Go of functions over 200 runs
+  534,298 -> 534,475, nearly all of them of functions with code, which
+  jitIn leaves to Go (the follow-up below), so that the inlining did not
+  move them. The same change ends a leak: code compiled for a callee by
+  its object, and the learning, had held the closures a kept program's
+  runs made, and through what they captured each run's state, for as
+  long as the code lived (Typescript's live heap after 3 runs 364 MB
+  against 158 now); the learning holds its targets weakly, and code that
+  checks a callee by its code keeps none.
 - *Calls of React's components left to Go by jitIn.* In ProgramBundle,
   about 28,000 calls a 40-iteration run (Price, Tags, Reviews, Rating and
   Product) are left to Go for a reason jitIn's classification of its

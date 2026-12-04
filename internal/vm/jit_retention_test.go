@@ -116,3 +116,86 @@ func retentionNumber(t *testing.T, r *Runtime, name string) int {
 	}
 	return int(v.Number())
 }
+
+// remadeSrc's runs each make a function anew, maker's get, and the object
+// m holding another, each capturing that run's state, an array of g
+// objects registered with a FinalizationRegistry that counts the states
+// collected (freed): a call of f(i), and a method call of m.get(i), in
+// use, whose code compiled in one run calls the next run's functions --
+// a kept program's functions, made again at each of its runs, as Octane's
+// Typescript makes its checker's.
+const remadeSrc = `
+function Leaf(k) { this.k = k; }
+function state(g) { var a = new Array(); for (var k = 0; k < g; k++) a.push(new Leaf(k)); return a; }
+var freed = 0, made = 0;
+var reg = new FinalizationRegistry(function () { freed++; });
+function maker(g) {
+	var s = state(g); reg.register(s, 0); made++;
+	return function get(k) { return s[k % s.length].k; };
+}
+function methods(g) {
+	var s = state(g); reg.register(s, 0); made++;
+	return { get: function (k) { return s[k % s.length].k + 1; } };
+}
+function use(f, m, n) { var t = 0; for (var i = 0; i < n; i++) t += f(i) + m.get(i); return t; }
+function run(g, n) { return use(maker(g), methods(g), n); }
+`
+
+// TestJITRetentionRemade runs remadeSrc's run again and again, each in a
+// turn of its own, as a host runs a kept program, use compiled in the
+// first runs: the states of the runs before the last are collected, but
+// for those of the run whose functions use's code was last compiled for,
+// whatever the number of runs. Code that checks a call's function by its
+// object, and keeps it, had kept every run's state its compiles met,
+// four runs' at a call of four functions (jitCallTargets); learned by
+// their code (jitRegSameTemplate), the functions are the callee's at run
+// time, and the code keeps none of them. The logs give the live heap after
+// each count of runs (memstat), flat in it.
+func TestJITRetentionRemade(t *testing.T) {
+	if testing.Short() {
+		t.Skip("allocates some hundreds of megabytes")
+	}
+	heavyAlone(t)
+	memstat.StartMarked()
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	jitDefaultsForTest(r)
+	if _, err := r.Run(compileForTest(t, remadeSrc)); err != nil {
+		t.Fatal(err)
+	}
+	runOnce := compileForTest(t, "run(20000, 20000)")
+	const runs = 12
+	var live [runs + 1]float64
+	for i := 1; i <= runs; i++ {
+		if _, err := r.Run(runOnce); err != nil {
+			t.Fatal(err)
+		}
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		live[i] = float64(m.HeapAlloc) / (1 << 20)
+	}
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("use"))
+	if cl := fn.Object().fn().closure; !r.jitRegHas(cl) {
+		t.Fatal("use has no native code: its calls were not native code's")
+	}
+	made := retentionNumber(t, r, "made")
+	freed := 0
+	for i := 0; i < 50; i++ {
+		if err := r.DrainJobs(); err != nil {
+			t.Fatal(err)
+		}
+		if freed = retentionNumber(t, r, "freed"); freed >= made-2 {
+			break
+		}
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+	t.Logf("%d runs, %d states made, %d collected; live after 1, 2, 4, 8 and 12 runs: %.1f, %.1f, %.1f, %.1f, %.1f MB; peak RSS %.1f MB",
+		runs, made, freed, live[1], live[2], live[4], live[8], live[12], float64(memstat.PeakRSS())/(1<<20))
+	// One run's two states may be held, by use's code compiled for that
+	// run's functions by their objects, before it met another's.
+	if freed < made-2 {
+		t.Errorf("%d of %d runs' states collected: the code compiled for the runs' functions keeps them", freed, made)
+	}
+}

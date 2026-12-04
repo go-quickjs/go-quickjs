@@ -3124,6 +3124,18 @@ type InlineSite struct {
 	// not decided: the program decides then, as it does what the code
 	// cannot.
 	Inlineability ir.Inlineability
+	// ByCode, where not 0, has the call check the callee's function by its
+	// code, its template's environment and its realm (CallSite's ByCode,
+	// Env and Realm; OpSameCode), not by its object: a closure made anew
+	// -- by its maker at each call, by a kept program at each run -- is
+	// the callee's at run time, as V8 inlines a target its feedback cell
+	// names with the context taken from the call's target. Callee is 0,
+	// Upvalues 0, and Closure names the template alone (the VM's
+	// stand-in): the inlined code reads its captured bindings from the
+	// function the call calls (OpUpvalueCell's Aux 3), which its frame's
+	// register 0 holds in every state of it, where Go finds the closure
+	// whose frame it makes.
+	ByCode, Env, Realm uintptr
 }
 
 // LateSite is what an InlineSite leaves to the build to resolve once it
@@ -4313,9 +4325,9 @@ func (b *builder) hostOf(pc int) bool {
 	case ir.UpvalueRead, ir.UpvalueWrite:
 		// The function's own captured bindings, which its context has;
 		// an inlined callee's where its closure's cells are known
-		// (InlineSite's Upvalues), or are the root's own (Captured); the
-		// rest Go's.
-		return b.cur != b.root && b.cur.site.Upvalues == 0 && b.cur.site.Captured == nil
+		// (InlineSite's Upvalues), are the function's the call calls
+		// (ByCode), or are the root's own (Captured); the rest Go's.
+		return b.cur != b.root && b.cur.site.Upvalues == 0 && b.cur.site.ByCode == 0 && b.cur.site.Captured == nil
 	case ir.StringAdd, ir.StringConcat, ir.HasProperty, ir.DeleteProperty:
 		// A call of Go (GoAdd, GoConcat, GoHas, GoDelete), where the VM
 		// answers it.
@@ -5213,7 +5225,7 @@ func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*
 	frames := make([]*frame, 0, len(sites))
 	for i := range sites {
 		s := &sites[i]
-		if s.Program == nil || !s.Window || s.Callee == 0 || s.Construct || s.Forward || s.Restart || s.Arguments || s.LexThis || s.Captured != nil {
+		if s.Program == nil || !s.Window || s.Callee == 0 && s.ByCode == 0 || s.Construct || s.Forward || s.Restart || s.Arguments || s.LexThis || s.Captured != nil {
 			continue
 		}
 		if fr, ok := b.inlineSiteAt(pc, total, &inlineAsked{site: *s, ok: true}); ok {
@@ -5386,13 +5398,35 @@ func (b *builder) fillDispatch(blk *Block, x *frame) {
 		}
 		same := b.f.newValue(blk, OpSameObject, None, object)
 		same.Const = ir.Value{Bits: uint64(x.site.Callee)}
+		if x.site.ByCode != 0 {
+			same.Op = OpSameCode
+			b.f.cache(same).Calls = []*CallSite{x.site.codeCheck()}
+		}
 		same.Aux, same.State = int(kind), x.call
 		same.State.addUse()
 		return
 	}
+	blk.Control = b.calleeIs(blk, object, &x.site)
+}
+
+// calleeIs is whether the object a polymorphic call calls is site's
+// callee (fillDispatch): the object (OpObjectIs), or, for one checked by
+// its code, a closure of its function (OpCodeIs).
+func (b *builder) calleeIs(blk *Block, object *Value, site *InlineSite) *Value {
+	if site.ByCode != 0 {
+		is := b.f.newValue(blk, OpCodeIs, Bool, object)
+		b.f.cache(is).Calls = []*CallSite{site.codeCheck()}
+		return is
+	}
 	is := b.f.newValue(blk, OpObjectIs, Bool, object)
-	is.Const = ir.Value{Bits: uint64(x.site.Callee)}
-	blk.Control = is
+	is.Const = ir.Value{Bits: uint64(site.Callee)}
+	return is
+}
+
+// codeCheck is the site whose function, environment and realm a check of
+// s's callee by its code compares (OpSameCode, OpCodeIs).
+func (s *InlineSite) codeCheck() *CallSite {
+	return &CallSite{ByCode: s.ByCode, Env: s.Env, Realm: s.Realm, ThisSlot: -1}
 }
 
 // heapNumberCall reports whether the frame being translated's call at pc
@@ -5838,7 +5872,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	fr.freq, fr.known = b.callFrequency(at)
 	fr.loops = b.cur.loops + int32(b2i(loopHolds(b.p, at)))
 	fr.noCalls = b.cur.noCalls || b.noFrameCalls || site.FunctionCell != 0 || site.Restart || site.Forward || site.Arguments ||
-		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 || b.root.p.Kinds != nil || q.Kinds != nil
+		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 && site.ByCode == 0 || b.root.p.Kinds != nil || q.Kinds != nil
 	if b.provisional || b.given != nil {
 		// Its path, which only a build inlining calls of what callees are
 		// given asks for.
@@ -6810,15 +6844,19 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		for _, x := range fr.poly {
 			b.windowCallee(blk, x, gd, state, a, fn)
 		}
-		is := b.f.newValue(blk, OpObjectIs, Bool, fr.object)
-		is.Const = ir.Value{Bits: uint64(site.Callee)}
-		blk.Control = is
+		blk.Control = b.calleeIs(blk, fr.object, &site)
 		return
 	}
 	if site.Callee != 0 {
 		object := gd.guard(OpObjectOf, Ptr, ir.HostExit, fn)
 		same := gd.guard(OpSameObject, None, ir.HostExit, object)
 		same.Const = ir.Value{Bits: uint64(site.Callee)}
+	} else if site.ByCode != 0 {
+		// A function made anew, checked by its code (InlineSite's
+		// ByCode): any closure of it, its captured bindings read from it.
+		object := gd.guard(OpObjectOf, Ptr, ir.HostExit, fn)
+		same := gd.guard(OpSameCode, None, ir.HostExit, object)
+		b.f.cache(same).Calls = []*CallSite{site.codeCheck()}
 	} else if fr.given {
 		// What the call calls, which the build checks is the closure it
 		// was found to (unmadeAlone); a closure the root makes and calls
@@ -6826,6 +6864,26 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		fr.callee = fn
 	}
 	b.windowCallee(blk, fr, gd, state, a, fn)
+}
+
+// upvalueCell is the cell of the captured binding k of the inlined
+// callee being translated (OpUpvalueCell): of the closure whose cells
+// are at its site's Upvalues (Aux 2), or, for one checked by its code
+// (InlineSite's ByCode), of the function its call calls (Aux 3), its
+// frame's register 0 -- no other value of the callee's is there -- found
+// again at each binding's read, as Aux 2's cell is: no address of a
+// closure's crosses an exit.
+func (b *builder) upvalueCell(blk *Block, gd *guarder, k int) *Value {
+	site := b.cur.site
+	if site.ByCode == 0 {
+		cell := b.f.newValue(blk, OpUpvalueCell, Source)
+		cell.Index, cell.Aux, cell.Const = k, 2, ir.Value{Bits: uint64(site.Upvalues)}
+		return cell
+	}
+	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, b.read(b.cur.base, blk))
+	cell := b.f.newValue(blk, OpUpvalueCell, Source, object)
+	cell.Index, cell.Aux = k, 3
+	return cell
 }
 
 // windowCallee makes fr, a register callee inlined at a call whose window
@@ -9355,10 +9413,11 @@ func (b *builder) nullish(blk *Block, in ir.Instruction, operand func(ir.Operand
 // local's, which are in their cells; and forced, past base, live or not,
 // or -1.
 type stateFrame struct {
-	p       *ir.Program
-	base, n int
-	own     bool
-	forced  int
+	p        *ir.Program
+	base, n  int
+	own      bool
+	forced   int
+	function bool
 }
 
 // excluded reports whether no state of the frame names slot i past its
@@ -9387,7 +9446,7 @@ func (sf *stateFrame) liveEnd(n int) int {
 // names reports whether a state at pc, of n slots past the base, names
 // slot i past it.
 func (sf *stateFrame) names(pc, n, i int) bool {
-	if i == sf.forced {
+	if i == sf.forced || i == 0 && sf.function {
 		return true
 	}
 	if i >= n || sf.excluded(i) {
@@ -9424,6 +9483,9 @@ func (sf *stateFrame) slotsAt(l []int32, pc, n int) []int32 {
 		if at, found := slices.BinarySearch(l, int32(sf.forced)); !found {
 			l = slices.Insert(l, at, int32(sf.forced))
 		}
+	}
+	if sf.function && (len(l) == 0 || l[0] != 0) {
+		l = slices.Insert(l, 0, 0)
 	}
 	return l
 }
@@ -9643,6 +9705,9 @@ func (b *builder) frameState(blk *Block, pc int) *FrameState {
 			// ("Number.leaf" for "Leaf.leaf").
 			sf.forced = 1
 		}
+		// A callee checked by its code (InlineSite's ByCode): its function,
+		// register 0, live or not, which Go makes its frame of.
+		sf.function = fr.site.ByCode != 0
 		b.stateSlots(s, blk, pc, &sf, call)
 		s.Inline = b.f.inlineState(InlineState{Parent: call.Inline, Closure: fr.site.Closure, Callee: fr.site.Callee, Base: fr.base, Locals: b.p.Locals, ThisSlot: fr.site.ThisSlot,
 			PC: b.p.Maps[pc].PC, Depth: depth, Site: pc})
@@ -11267,11 +11332,13 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.write(slot, blk, x)
 			break
 		}
-		if b.cur != b.root && b.cur.site.Upvalues != 0 {
+		if b.cur != b.root && (b.cur.site.Upvalues != 0 || b.cur.site.ByCode != 0) {
 			// An inlined callee's captured binding, read from its cell
 			// anew each time (OpUpvalueCell's Aux 2): a call may assign it.
-			cell := f.newValue(blk, OpUpvalueCell, Source)
-			cell.Index, cell.Aux, cell.Const = int(in.Key), 2, ir.Value{Bits: uint64(b.cur.site.Upvalues)}
+			// One checked by its code (ByCode) reads the cells of the
+			// function the call calls, its frame's register 0, checked
+			// at the call (OpSameCode): Aux 3, of that function's object.
+			cell := b.upvalueCell(blk, gd, int(in.Key))
 			if in.Op == ir.UpvalueRead || in.Check {
 				v := f.newValue(blk, OpLoadCell, Tagged, cell)
 				v.Shadow = cell

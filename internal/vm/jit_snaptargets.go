@@ -327,10 +327,15 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 				continue
 			}
 			for i := range l.nativeCalls {
-				if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.active != nil {
+				if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.active.set() && !x.dead() {
 					argc := int(w.B())
-					p, skip, cl := live.superTarget(x.active, argc)
-					t.supers = append(t.supers, jitTargetSuper{active: x.active, p: p, skip: skip, argc: argc, cl: cl})
+					active := x.activeClass()
+					if active == nil {
+						// Died since: as never learned.
+						continue
+					}
+					p, skip, cl := live.superTarget(active, argc)
+					t.supers = append(t.supers, jitTargetSuper{active: active, p: p, skip: skip, argc: argc, cl: cl})
 					if cl != nil && cl.reg != nil {
 						if reg := t.regOf(s, r, cl); reg.link == nil {
 							reg.link = s.gatherLink(r.jitState().regLinkOf(cl, cl.reg))
@@ -346,7 +351,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 	}
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
-		if x.obj == nil || x.forEach || x.active != nil || int(x.pc) >= len(rc.Code) {
+		if !x.obj.set() && !(x.byCode && x.tmpl != nil) || x.forEach || x.active.set() || int(x.pc) >= len(rc.Code) {
 			continue
 		}
 		w := rc.Code[x.pc]
@@ -357,30 +362,42 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// forwarding call's function, its arguments the frame's.
 			argc = 0
 		}
+		if tm := (*closure)(x.tmpl); tm != nil && x.pool == nil && !x.byCode {
+			// Its template's too, of no object, which the call names once
+			// the asking learns it by its code (jitLearnedByCode) -- the
+			// closure it met alive or not.
+			t.target(s, r, nil, tm, tm.reg, argc)
+		}
+		// Each read once: one that died since it was learned is as never
+		// learned.
+		o, xcl, parent := x.object(), x.closure(), x.parentClass()
+		if o == nil && !x.byCode || xcl == nil && x.cl.set() || parent == nil && x.parent.set() {
+			continue
+		}
 		if x.pool != nil {
 			// A construction's, from its pool: what its site reads
 			// (jitCallCtx's callSite, allocSite), and its pool's root
 			// (jitSnapshot's pools).
 			t.rooms = append(t.rooms, jitTargetRoom{x.pool, x.pool.Room})
 			s.root.pools = append(s.root.pools, x.pool)
-			if x.cl == nil {
+			if xcl == nil {
 				continue
 			}
-			c := r.jitRegConstructOf(x.obj, argc)
-			t.constructs = append(t.constructs, jitTargetConstruct{x.obj, argc, c})
-			reg := t.regOf(s, r, x.cl)
+			c := r.jitRegConstructOf(o, argc)
+			t.constructs = append(t.constructs, jitTargetConstruct{o, argc, c})
+			reg := t.regOf(s, r, xcl)
 			if reg.rc != nil {
-				t.factsOf(r, reg, x.obj, reg.rc)
+				t.factsOf(r, reg, o, reg.rc)
 			}
-			if c.ok && c.cl == x.cl && c.parent == x.parent && reg.rc != nil && reg.link == nil {
-				reg.link = s.gatherLink(r.jitState().regLinkOf(x.cl, reg.rc))
+			if c.ok && c.cl == xcl && c.parent == parent && reg.rc != nil && reg.link == nil {
+				reg.link = s.gatherLink(r.jitState().regLinkOf(xcl, reg.rc))
 			}
 			continue
 		}
-		if x.cl == nil {
+		if xcl == nil {
 			continue
 		}
-		t.target(s, r, x.obj, x.cl, x.cl.reg, argc)
+		t.target(s, r, o, xcl, xcl.reg, argc)
 	}
 	for i := range l.viaLeaves {
 		// A leaf called through call, whose kind the snapshot asks ahead
@@ -402,7 +419,7 @@ const (
 // pc rpc, of a pool where pool says.
 func jitLearnedAt(list []jitInline, rpc int, pool bool) bool {
 	for i := range list {
-		if int(list[i].pc) == rpc && (!pool || list[i].pool != nil) {
+		if int(list[i].pc) == rpc && (!pool || list[i].pool != nil) && list[i].learned() {
 			return true
 		}
 	}
@@ -861,7 +878,7 @@ func jitTargetsDerive(s *jitSnapshot) {
 	for _, list := range [...][]jitInline{t.learned.nativeCalls, t.learned.inlines} {
 		for i := range list {
 			x := &list[i]
-			if x.cl != nil && x.cl.fn == fn {
+			if x.cl.fn == uintptr(unsafe.Pointer(fn)) {
 				put(snapResumed, int64(x.pc)+1)
 			}
 		}

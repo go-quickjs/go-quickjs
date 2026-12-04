@@ -589,7 +589,7 @@ func TestJITEscapeProtoAtMaking(t *testing.T) {
 		run("E.prototype = other")
 		if e := jitEntryNamedForTest(r, "mk"); e != nil {
 			for _, x := range jitTargets(e) {
-				if x.obj == global("E").Object() && x.pool != nil {
+				if x.obj.is(global("E").Object()) && x.pool != nil {
 					x.pool.Count = 0
 					drained++
 				}

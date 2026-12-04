@@ -6786,6 +6786,28 @@ func (c *compiler) objectData(dst, obj, t amd64.Reg, typ uint64, fail guardTo) {
 	c.a.Load(dst, dst, c.enc.ObjectData+8)
 }
 
+// codeIs compares the closure of p, a function object's pointer, with t's
+// function, its template's environment and its realm (ssa.CallSite's
+// ByCode, Env and Realm), as byCode checks a native call's callee: it
+// goes to fail where the object is no function of a closure, or one of
+// them differs, and leaves the last compare's flags, equal where the
+// closure is one of t's. Loads alone; it uses every scratch register.
+func (c *compiler) codeIs(p amd64.Reg, t *ssa.CallSite, fail guardTo) {
+	c.objectData(scratchB, p, scratchA, c.enc.FuncData, fail)
+	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	fail.jump(amd64.CondE)
+	c.a.Load(scratchA, scratchB, c.enc.ClosureFn)
+	c.cmpWord(scratchA, uint64(t.ByCode))
+	fail.jump(amd64.CondNE)
+	c.a.Load(scratchA, scratchB, c.enc.ClosureCode)
+	c.a.Load(scratchA, scratchA, c.enc.CodeEnv)
+	c.cmpWord(scratchA, uint64(t.Env))
+	fail.jump(amd64.CondNE)
+	c.a.Load(scratchA, scratchB, c.enc.ClosureRealm)
+	c.cmpWord(scratchA, uint64(t.Realm))
+}
+
 // callGo is a call of Go, op, its operands in the context's GoArgs: what
 // is live saved, then to callGo (abi.Encoding's CallGo), which comes back
 // here; the frame's registers read again, what was live restored. The
@@ -8645,6 +8667,9 @@ func (c *compiler) test(v *ssa.Value, t target) {
 		c.jumpIf(t, amd64.CondE)
 	case ssa.OpObjectIs:
 		c.cmpWord(c.gpr(arg(0), scratchA), v.Const.Bits)
+		c.jumpIf(t, amd64.CondE)
+	case ssa.OpCodeIs:
+		c.codeIs(c.gpr(arg(0), scratchC), v.Calls()[0], guardLabel(c, t.no))
 		c.jumpIf(t, amd64.CondE)
 	case ssa.OpLooseNullish:
 		c.looseNullish(v, c.guardFor(v), &t)
@@ -12827,15 +12852,21 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// The binding's cell, then where its value is now: a captured
 		// binding's, or, Aux 1, a captured local's of the code's own, or,
 		// Aux 2, a captured binding of the closure whose cells are at
-		// Const.Bits.
+		// Const.Bits, or, Aux 3, of the closure of the function object
+		// its operand is, checked by its code (OpSameCode).
 		d := c.gdst(v)
 		base := abi.OffUpvalues
 		if v.Aux == 1 {
 			base = abi.OffCells
 		}
-		if v.Aux == 2 {
+		switch v.Aux {
+		case 2:
 			c.movImm(d, v.Const.Bits)
-		} else {
+		case 3:
+			c.a.Load(d, c.gpr(arg(0), d), c.enc.ObjectExt+c.enc.ObjectData+8)
+			c.a.Load(d, d, c.enc.FuncClosure)
+			c.a.Load(d, d, c.enc.ClosureUpvalues)
+		default:
 			c.a.Load(d, regCtx, base)
 		}
 		c.a.Load(d, d, int32(v.Index)*8)
@@ -12928,6 +12959,12 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		c.cmpWord(c.gpr(arg(0), scratchA), v.Const.Bits)
+		guard.jump(amd64.CondNE)
+	case ssa.OpSameCode:
+		// A function whose closure runs the site's function in its
+		// template's environment and realm: byCode's check, as a guard.
+		// Loads alone.
+		c.codeIs(c.gpr(arg(0), scratchC), v.Calls()[0], guard)
 		guard.jump(amd64.CondNE)
 	case ssa.OpHolderCell:
 		// A prototype's property, of the receiver the code does not make
@@ -13122,6 +13159,16 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.cmpWord(c.gpr(arg(0), scratchA), v.Const.Bits)
 		c.a.Setcc(amd64.CondE, scratchA)
 		c.a.MovZX8(scratchA, scratchA)
+		c.setG(v, scratchA)
+	case ssa.OpCodeIs:
+		miss, done := c.a.NewLabel(), c.a.NewLabel()
+		c.codeIs(c.gpr(arg(0), scratchC), v.Calls()[0], guardLabel(c, miss))
+		c.a.Setcc(amd64.CondE, scratchA)
+		c.a.MovZX8(scratchA, scratchA)
+		c.a.Jmp(done)
+		c.a.Bind(miss)
+		c.movImm(scratchA, 0)
+		c.a.Bind(done)
 		c.setG(v, scratchA)
 	case ssa.OpGlobalCell, ssa.OpBindingCell:
 		if v.Op == ssa.OpGlobalCell && v.Epoch != 0 {

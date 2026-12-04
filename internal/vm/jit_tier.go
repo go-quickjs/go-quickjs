@@ -569,7 +569,10 @@ func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 		for _, x := range l.nativeCalls {
 			// A built-in's made natively (a push, a charCodeAt), or a
 			// function's.
-			if x.cl == nil || native(x.cl) {
+			if !x.cl.set() {
+				return true
+			}
+			if cl := x.closure(); cl != nil && native(cl) {
 				return true
 			}
 		}

@@ -1,0 +1,270 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"slices"
+	"unsafe"
+	"weak"
+)
+
+// The calls' targets the learning holds weakly (jitInline, jitTarget):
+// past jit_ssa.go's anchor of the layout lock, whose range they had grown
+// past a page.
+
+// jitLearn is the learning of a call at pc of o, cl's function object.
+func jitLearn(pc int32, cl *closure, o *Object) jitInline {
+	return jitInline{pc: pc, cl: jitWeakClosureOf(cl), obj: jitWeakObjOf(o), tmpl: jitTemplateOf(cl)}
+}
+
+// jitTemplateOf is jitTemplateClosure of cl, nil of nil.
+func jitTemplateOf(cl *closure) *jitTemplate {
+	if cl == nil {
+		return nil
+	}
+	return (*jitTemplate)(jitTemplateClosure(cl))
+}
+
+// The learned call's objects, each nil once it has died, or where it was
+// learned without one: its function's closure and object, its loop's
+// callback's closure and object, its typed arrays' prototype, and the
+// classes of a construction with an inherited constructor and of a
+// super().
+// object is x's function object: none of one learned by its code, whose
+// closure is its template's (closure), any closure of it.
+func (x *jitInline) object() *Object {
+	if x.byCode && !x.forEach && x.tmpl != nil {
+		return nil
+	}
+	return x.obj.get()
+}
+
+// callbackObject is a loop's callback's function object, as object is a
+// call's.
+func (x *jitInline) callbackObject() *Object {
+	if x.byCode && x.forEach && x.tmpl != nil {
+		return nil
+	}
+	return x.cbObj.get()
+}
+
+// closure is x's function's closure: of one learned by its code, the
+// closure it met last where that lives, else its template's (tmpl) --
+// which is there whatever the collector has found dead.
+func (x *jitInline) closure() *closure {
+	if c := x.cl.get(); c != nil || !x.byCode || x.forEach || x.tmpl == nil {
+		return c
+	}
+	return (*closure)(x.tmpl)
+}
+
+// callback is a loop's callback's closure, as closure is a call's.
+func (x *jitInline) callback() *closure {
+	if c := x.cb.get(); c != nil || !x.byCode || !x.forEach || x.tmpl == nil {
+		return c
+	}
+	return (*closure)(x.tmpl)
+}
+func (x *jitInline) typedProto() *Object  { return x.proto.get() }
+func (x *jitInline) parentClass() *Object { return x.parent.get() }
+func (x *jitInline) activeClass() *Object { return x.active.get() }
+
+// sameCode reports whether x's function is a closure of cl's code,
+// environment and realm (jitRegSameClosureCode), alive or not.
+func (x *jitInline) sameCode(cl *closure) bool { return x.cl.sameCode(cl) }
+
+// dead reports whether something x was learned with has died -- of one
+// learned by its code, but its function's closure and object, which it
+// keeps by its template (tmpl).
+func (x *jitInline) dead() bool {
+	if !(x.byCode && x.tmpl != nil) && (x.cl.dead() || x.obj.dead() || x.cb.dead() || x.cbObj.dead()) {
+		return true
+	}
+	return x.proto.dead() || x.parent.dead() || x.active.dead()
+}
+
+// retirable reports whether x, once what it was learned with has died, is
+// kept as what the call learned of its function's code (byCode) -- a call
+// of a function, or a loop's of a callback, the program makes anew --
+// rather than let go: let go, the next closure the call met was learned by
+// its object, as the call's first, whenever the collector had found the
+// one before it dead, and never by its code -- a callback made at each
+// call of its maker, which dies at once, had the call learn, and its code
+// compiled again for, each closure the collector outran (AWFY's
+// DeltaBlue's Vector.forEach, twice as slow in the runs where it did). What
+// it keeps is the function's code, environment and realm, by their
+// addresses (jitWeakClosure's): nothing of a closure, nor of what it
+// captured. Not a construction's (pool), a call through
+// Function.prototype.call's (via), nor a super()'s, which their objects
+// name.
+func (x *jitInline) retirable() bool {
+	if x.pool != nil || x.via || x.active.set() || x.parent.set() || x.tmpl == nil {
+		return false
+	}
+	if x.forEach {
+		return x.cb.set() && !x.obj.dead() && !x.proto.dead()
+	}
+	return x.cl.set()
+}
+
+// learned reports whether x is one of its call's learning (jitCountAt): a
+// target alive, or one learned by its code (retirable).
+func (x *jitInline) learned() bool { return !x.dead() || x.retirable() }
+
+// jitWeakObj is an object the JIT's learning holds weakly (jitInline): a
+// weak pointer, and the object's address, which an identity's question
+// (is) compares first, so that a learning not of the object asks nothing
+// of the collector. An address is no reference, and an object is never
+// moved: one at the address that is not the object -- made there after
+// the object died -- fails the weak pointer's check.
+type jitWeakObj struct {
+	p  weak.Pointer[Object]
+	at uintptr
+}
+
+// jitWeakObjOf is o held weakly; nil, none.
+func jitWeakObjOf(o *Object) jitWeakObj {
+	if o == nil {
+		return jitWeakObj{}
+	}
+	return jitWeakObj{p: weak.Make(o), at: uintptr(unsafe.Pointer(o))}
+}
+
+// get is the object, nil if it has died or there is none.
+func (w jitWeakObj) get() *Object { return w.p.Value() }
+
+// is reports whether w is o, alive: none, of nil.
+func (w jitWeakObj) is(o *Object) bool {
+	return w.at == uintptr(unsafe.Pointer(o)) && (o == nil || w.p.Value() == o)
+}
+
+// set reports whether w was made of an object, dead or alive.
+func (w jitWeakObj) set() bool { return w.at != 0 }
+
+// dead reports whether w was made of an object that has died.
+func (w jitWeakObj) dead() bool { return w.at != 0 && w.p.Value() == nil }
+
+// jitWeakClosure is jitWeakObj's of a closure, with what a closure of the
+// same code is known by whether this one lives or not: its function, its
+// template's environment and its realm (jitRegSameClosureCode), by their
+// addresses -- the template's, which outlive its closures; one at an
+// address after they went only has a call learn by its code, which code
+// compiled for it checks against a closure alive.
+type jitWeakClosure struct {
+	p              weak.Pointer[closure]
+	at             uintptr
+	fn, env, realm uintptr
+}
+
+// jitWeakClosureOf is cl held weakly; nil, none.
+func jitWeakClosureOf(cl *closure) jitWeakClosure {
+	if cl == nil {
+		return jitWeakClosure{}
+	}
+	w := jitWeakClosure{p: weak.Make(cl), at: uintptr(unsafe.Pointer(cl)), fn: uintptr(unsafe.Pointer(cl.fn)), realm: uintptr(unsafe.Pointer(cl.realm))}
+	if cl.closureCode != nil {
+		w.env = uintptr(unsafe.Pointer(cl.env))
+	}
+	return w
+}
+
+// sameCode reports whether w was made of a closure of cl's code,
+// environment and realm, alive or not.
+func (w jitWeakClosure) sameCode(cl *closure) bool {
+	return w.at != 0 && cl != nil && cl.closureCode != nil && w.fn == uintptr(unsafe.Pointer(cl.fn)) && w.env == uintptr(unsafe.Pointer(cl.env)) && w.realm == uintptr(unsafe.Pointer(cl.realm))
+}
+
+// get is the closure, nil if it has died or there is none.
+func (w jitWeakClosure) get() *closure { return w.p.Value() }
+
+// is reports whether w is cl, alive: none, of nil.
+func (w jitWeakClosure) is(cl *closure) bool {
+	return w.at == uintptr(unsafe.Pointer(cl)) && (cl == nil || w.p.Value() == cl)
+}
+
+// set reports whether w was made of a closure, dead or alive.
+func (w jitWeakClosure) set() bool { return w.at != 0 }
+
+// dead reports whether w was made of a closure that has died.
+func (w jitWeakClosure) dead() bool { return w.at != 0 && w.p.Value() == nil }
+
+// jitLearnedLive is list without the calls whose targets died
+// (jitInline's dead), but those kept as learned by their code (retirable,
+// byCode): list itself where nothing changes, a list of its own otherwise
+// -- never written in place, since a snapshot may hold it
+// (jitLearnedByCode).
+func jitLearnedLive(list []jitInline) []jitInline {
+	// superseded reports whether list[i] is a call's learning of its
+	// function by its object, or again by its code, where an entry before
+	// it, or one by its code, learned the call by its code: there or not as
+	// the collector had found the closure it named dead or not -- kept, what
+	// the JIT learns had depended on when the collector ran.
+	superseded := func(i int) bool {
+		x := &list[i]
+		if x.forEach || x.pool != nil || x.via || !x.cl.set() {
+			return false
+		}
+		for j := range list {
+			y := &list[j]
+			if j != i && y.pc == x.pc && y.byCode && !y.forEach && y.cl.fn == x.cl.fn && y.cl.env == x.cl.env && y.cl.realm == x.cl.realm && (!x.byCode || j < i) {
+				return true
+			}
+		}
+		return false
+	}
+	changes := func(i int) bool {
+		x := &list[i]
+		return x.dead() && (!x.retirable() || !x.byCode) || superseded(i)
+	}
+	for i := range list {
+		if changes(i) {
+			out := slices.Clone(list[:i])
+			for j := i; j < len(list); j++ {
+				x := list[j]
+				switch {
+				case superseded(j):
+					continue
+				case !x.dead():
+				case x.retirable():
+					x.byCode = true
+				default:
+					continue
+				}
+				out = append(out, x)
+			}
+			return out
+		}
+	}
+	return list
+}
+
+// pruneTargets lets go of the calls l learned whose targets died
+// (jitLearnedLive): its native calls, inlined calls and calls settling.
+// It is asked where the learning is read for a compile and before a
+// call's learning is added to, so that a target the program let go of
+// takes none of a call's jitCallTargets.
+func (l *jitEntry) pruneTargets() {
+	if l == nil || l.jitLearned == nil {
+		return
+	}
+	l.nativeCalls = jitLearnedLive(l.nativeCalls)
+	l.inlines = jitLearnedLive(l.inlines)
+	l.settling = jitLearnedLive(l.settling)
+}
+
+// jitTargetsOf is what e's calls are decided to make, natively or inlined,
+// as a compile from now would be given them (jitEntry's ssaTargets).
+func jitTargetsOf(e *jitEntry) []jitTarget {
+	if e == nil || len(e.nativeCalls)+len(e.inlines) == 0 {
+		return nil
+	}
+	t := make([]jitTarget, 0, len(e.nativeCalls)+len(e.inlines))
+	for _, xs := range [2][]jitInline{e.nativeCalls, e.inlines} {
+		for _, x := range xs {
+			if x.learned() {
+				t = append(t, jitTarget{pc: x.pc, byCode: x.byCode, obj: x.obj, cl: x.cl})
+			}
+		}
+	}
+	return t
+}

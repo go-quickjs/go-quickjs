@@ -110,10 +110,11 @@ func (r *Runtime) jitRegForwardTarget(cl *closure, ctor *Object, rpc, argc int) 
 			if int(x.pc) != rpc {
 				continue
 			}
-			if t != nil || x.byCode || x.cl == nil || x.obj == nil {
+			o := x.object()
+			if t != nil || x.byCode || x.closure() == nil || o == nil {
 				return nil
 			}
-			t = x.obj
+			t = o
 		}
 	}
 	if t == nil && ctor != nil {

@@ -36,7 +36,7 @@ func TestJITLegacyArgumentsParameterState(t *testing.T) {
 				if inline {
 					found := false
 					for _, call := range e.inlines {
-						found = found || call.cl != nil && call.cl.fn.Name == "method"
+						found = found || call.closure() != nil && call.closure().fn.Name == "method"
 					}
 					if !found {
 						t.Fatal("legacy did not inline method")

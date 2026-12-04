@@ -91,7 +91,7 @@ func TestJITKeptProgramCallsByTemplate(t *testing.T) {
 			// hold, as each compile from the site's cache had added before.
 			byCode, byObject := 0, 0
 			for _, x := range e.life.nativeCalls {
-				if x.cl != nil && x.cl.fn.Name == "aa" {
+				if cl := x.closure(); cl != nil && cl.fn.Name == "aa" {
 					if x.byCode {
 						byCode++
 					} else {
@@ -165,7 +165,7 @@ func TestJITByTemplateClosuresDiffer(t *testing.T) {
 				t.Fatalf("%s has no code", name)
 			}
 			for _, x := range e.life.nativeCalls {
-				if !x.byCode || x.cl == nil {
+				if !x.byCode || x.closure() == nil {
 					continue
 				}
 				byCode++
@@ -173,7 +173,7 @@ func TestJITByTemplateClosuresDiffer(t *testing.T) {
 					continue
 				}
 				for _, cl := range e.keep.inlined {
-					if cl.fn == x.cl.fn {
+					if cl.fn == x.closure().fn {
 						t.Errorf("%s inlined %q, which it calls by its code", name, cl.fn.Name)
 					}
 				}

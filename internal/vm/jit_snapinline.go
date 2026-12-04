@@ -258,9 +258,18 @@ func jitInlineTarget(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRe
 	site, o, cl := t.sites[k], t.objs[k], t.cls[k]
 	pc := pre.pc
 	l := q.src.learned()
-	if site.ByCode != 0 || site.ArrowThis || site.Via != 0 || cl == nil {
+	if site.ArrowThis || site.Via != 0 || cl == nil {
 		// One through Function.prototype.call, G.call(x, ...), is called
 		// natively, never inlined.
+		return pre, false
+	}
+	if site.ByCode != 0 && (q.rc.Typed || !jitByCodeInlinable(cl.fn)) {
+		// One learned by its code is inlined behind a check of its code,
+		// its closure the callee's at run time (ssa.InlineSite's ByCode):
+		// its captured bindings read from that closure's cells. Not where
+		// the body reads more of its closure than those -- its home
+		// object, its arguments, closures it makes, a class's private
+		// names -- nor typed code's, whose frames Go makes otherwise.
 		return pre, false
 	}
 	if cl.fn == q.fn || src.noInlined(cl.fn) {
@@ -421,6 +430,20 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl), ReadsArguments: reads, Arguments: forwards,
 		Inlineability: src.inlineability(cl),
 	}
+	var stand *closure
+	if site.ByCode != 0 {
+		// Learned by its code: checked so (ssa.InlineSite's ByCode), the
+		// closure and its captured bindings the callee's at run time. What
+		// the exits name the level by, and Go finds among the code's
+		// inlined closures, is a closure of the template with none of a
+		// closure's own (jitTemplateClosure): kept, the closure the call was
+		// learned from had kept what it captured -- a run's state -- for as
+		// long as the code lived. Go makes the level's frame of the closure
+		// called, its window's register 0 (jitRegInlined).
+		stand = jitTemplateClosure(cl)
+		in.ByCode, in.Env, in.Realm = site.ByCode, site.Env, site.Realm
+		in.Callee, in.Closure, in.Upvalues = 0, uintptr(unsafe.Pointer(stand)), 0
+	}
 	if construct {
 		// A construction's (new_w's) of a base constructor, its receiver
 		// from the pool of the objects its code learned it makes
@@ -439,11 +462,24 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		k.cells = append(k.cells, cell)
 		in.ThisCell = uintptr(unsafe.Pointer(cell))
 	}
+	if stand != nil {
+		k.inlined = append(k.inlined, stand)
+		if l != nil && !slices.ContainsFunc(l.inlines, func(x jitInline) bool { return x.pc == rpc && x.byCode && x.sameCode(cl) }) {
+			// Where its exits are counted (jitInlineLeft); the call's
+			// learning of a closure of it by its object goes at the next
+			// compile's start (jitLearnedLive): a compile's derivations only
+			// append.
+			x := jitLearn(rpc, cl, o)
+			x.byCode = true
+			l.inlines = append(l.inlines, x)
+		}
+		return in, true
+	}
 	k.holders = append(k.holders, o)
 	k.inlined = append(k.inlined, cl)
-	if l != nil && !slices.ContainsFunc(l.inlines, func(x jitInline) bool { return x.pc == rpc && x.obj == o }) {
+	if l != nil && !slices.ContainsFunc(l.inlines, func(x jitInline) bool { return x.pc == rpc && x.obj.is(o) }) {
 		// Where its exits are counted (jitInlineLeft).
-		l.inlines = append(l.inlines, jitInline{pc: rpc, cl: cl, obj: o})
+		l.inlines = append(l.inlines, jitLearn(rpc, cl, o))
 	}
 	return in, true
 }
@@ -476,6 +512,52 @@ func (c *jitLateCallee) Resolve() (ssa.Feedback, bool) {
 	return c.fb, true
 }
 
+// jitByCodeInlinable reports whether fn's body may be inlined at a call
+// that checks its function by its code (ssa.InlineSite's ByCode), its
+// closure the callee's at run time: one whose operations that read its
+// closure natively are its captured bindings' reads and writes, which the
+// inlined code makes in the callee's cells -- what else reads it, a
+// closure it makes, its arguments, leaves native code, Go making the frame
+// of the closure the call called (jitRegInlined) -- not a generator's or
+// an async function's, nor one that evaluates code, reads new.target, or
+// reads or writes through super or a class's private names, or declares
+// what its template's environment binds.
+func jitByCodeInlinable(fn *bytecode.Function) bool {
+	if fn.Async || fn.Generator || fn.HasDirectEval || fn.UsesNewTarget {
+		return false
+	}
+	rc := fn.RegCode()
+	if rc == nil {
+		return false
+	}
+	for _, w := range rc.Code {
+		switch w.Op() {
+		case bytecode.RAddPrivateGetter, bytecode.RAddPrivateMethod, bytecode.RAddPrivateSetter,
+			bytecode.RAwait, bytecode.RCheckGlobalLex, bytecode.RClassGetter, bytecode.RClassGetterIndex, bytecode.RClassIndex,
+			bytecode.RClassSetter, bytecode.RClassSetterIndex, bytecode.RDeclareGlobalLex,
+			bytecode.RDeclareModuleLex, bytecode.RDefineGlobalFunc, bytecode.RDefinePrivate, bytecode.RDefinePrivateGetter,
+			bytecode.RDefinePrivateMethod, bytecode.RDefinePrivateSetter, bytecode.RDeleteSuper, bytecode.RDirectEval,
+			bytecode.RForAwaitOfStart, bytecode.RGenEntry, bytecode.RGetPrivate,
+			bytecode.RInitGlobalLex, bytecode.RInitModuleLex, bytecode.RInstallPrivateMethods, bytecode.RNewClass,
+			bytecode.RNewPrivateMethods, bytecode.RNewTarget, bytecode.RPrivateIn, bytecode.RPrivateName,
+			bytecode.RSetFuncName, bytecode.RSetHomeObject, bytecode.RSetPrivate, bytecode.RSuperBase, bytecode.RSuperCall,
+			bytecode.RSuperForward, bytecode.RSuperGet, bytecode.RSuperGetIndex, bytecode.RSuperSet, bytecode.RSuperSetIndex,
+			bytecode.RSuperSpread, bytecode.RYield, bytecode.RYieldStar:
+			return false
+		}
+	}
+	return true
+}
+
+// jitTemplateClosure is a closure of cl's template -- its function, its
+// prepared state and its realm -- with no captured bindings: what code
+// that inlines a callee learned by its code names the callee's level by
+// (jitInlineSiteOf), whose register code, names and caches are its
+// template's, the bindings the closure called at run time has.
+func jitTemplateClosure(cl *closure) *closure {
+	return &closure{fn: cl.fn, closureCode: cl.closureCode, realm: cl.realm}
+}
+
 // jitRegCallColdOf reports whether the call at the program's instruction pc,
 // register pc rpc, of cl's function, which the interpreter counts every
 // call of, is made too seldom for each invocation of the frame's function
@@ -492,8 +574,12 @@ func jitRegCallColdOf(src jitInlineSrc, l *jitEntry, pc int, rpc int32, cl *clos
 	if l != nil {
 		for _, list := range [...][]jitInline{l.inlines, l.nativeCalls} {
 			for _, x := range list {
-				// Not framed (jitFramed): no counted callee.
-				if x.pc == rpc && (x.cl == nil || !src.counted(x.cl)) {
+				// Not framed (jitFramed): no counted callee. One that died
+				// is as never learned.
+				if x.pc != rpc || x.dead() {
+					continue
+				}
+				if xcl := x.closure(); xcl == nil || !src.counted(xcl) {
 					return false
 				}
 			}
@@ -520,10 +606,16 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 	}
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
-		if x.pc != rpc || !x.forEach || x.cb == nil {
+		if x.pc != rpc || !x.forEach || !x.cb.set() {
 			continue
 		}
-		kind := src.loopKind(x.obj)
+		// Each read once: one that died since it was learned is as never
+		// learned.
+		cb, cbObj, obj, typed := x.callback(), x.callbackObject(), x.object(), x.typedProto()
+		if cb == nil || cbObj == nil && x.cbObj.set() && !x.byCode || obj == nil || typed == nil && x.proto.set() {
+			continue
+		}
+		kind := src.loopKind(obj)
 		if kind == 0 {
 			return ssa.ForEachSite{}, false
 		}
@@ -531,15 +623,15 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 		k := q.src.keep()
 		if kind&abi.LoopTyped != 0 {
 			// A typed array's, of the type its prototype is.
-			t := src.typedProto(x.proto)
-			if x.proto == nil || t < 0 {
+			t := src.typedProto(typed)
+			if typed == nil || t < 0 {
 				return ssa.ForEachSite{}, false
 			}
 			kind |= t << abi.LoopTypedShift
-			proto = uintptr(unsafe.Pointer(x.proto))
-			k.holders = append(k.holders, x.proto)
+			proto = uintptr(unsafe.Pointer(typed))
+			k.holders = append(k.holders, typed)
 		}
-		reg := src.reg(x.cb)
+		reg := src.reg(cb)
 		argc := 3
 		switch kind & abi.LoopKindMask {
 		case abi.LoopReduce:
@@ -548,26 +640,27 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 			// A comparator, called with two elements; native code sorts
 			// only with one it may call again at will.
 			argc = 2
-			if !jitRegSortComparator(x.cb.fn, reg.rc) {
+			if !jitRegSortComparator(cb.fn, reg.rc) {
 				return ssa.ForEachSite{}, false
 			}
 		}
-		site, ok := q.callSite(pc, x.cbObj, x.cb, reg, argc, true, nil, nil, x.byCode, false)
+		site, ok := q.callSite(pc, cbObj, cb, reg, argc, true, nil, nil, x.byCode, false)
 		if !ok {
 			return ssa.ForEachSite{}, false
 		}
-		k.holders = append(k.holders, x.obj)
-		fe := ssa.ForEachSite{Fn: uintptr(unsafe.Pointer(x.obj)), Kind: kind, Proto: proto, Callback: site}
-		if in, ok := q.callbackInline(src, i, x, site, argc); ok {
+		k.holders = append(k.holders, obj)
+		fe := ssa.ForEachSite{Fn: uintptr(unsafe.Pointer(obj)), Kind: kind, Proto: proto, Callback: site}
+		if in, ok := q.callbackInline(src, i, x, cb, cbObj, site, argc); ok {
 			fe.Inline = &in
-			fe.Made = q.madeCallback(pc, x.cb)
+			fe.Made = q.madeCallback(pc, cb)
 		}
 		return fe, true
 	}
 	return ssa.ForEachSite{}, false
 }
 
-// callbackInline is the InlineSite of x's callback, x the i-th of the
+// callbackInline is the InlineSite of x's callback, cl, of function object
+// o, read from x by its caller, x the i-th of the
 // learning's native calls, a loop's (ForEach), of src, for native code to
 // inline in the loop, as V8 inlines a forEach's callback, under the rules
 // a register callee's inlining follows (jitRegFeedback's Inline): the one
@@ -584,8 +677,7 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 // loop's own entry), called natively since: kept among the call's
 // inlines, its leaving had made the loop's call a native call of the
 // callback, and the loop was built no more.
-func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, site ssa.CallSite, argc int) (ssa.InlineSite, bool) {
-	cl, o := x.cb, x.cbObj
+func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, cl *closure, o *Object, site ssa.CallSite, argc int) (ssa.InlineSite, bool) {
 	byCode := x.byCode || site.ByCode != 0
 	if site.ArrowThis || cl.fn == q.fn || src.noInlined(cl.fn) ||
 		cl.fn.CoerceThis && cl.fn.UsesThis && cl.fn.Kind != bytecode.KindArrow || src.cbLeft(i, x) {

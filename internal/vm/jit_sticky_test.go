@@ -97,8 +97,8 @@ func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	e = jitHintForTest(r, cl)
-	if e == nil || !slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool { return x.cl != nil && x.cl.fn.Name == "add" }) &&
-		!slices.ContainsFunc(e.inlines, func(x jitInline) bool { return x.cl != nil && x.cl.fn.Name == "add" }) {
+	if e == nil || !slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool { return x.closure() != nil && x.closure().fn.Name == "add" }) &&
+		!slices.ContainsFunc(e.inlines, func(x jitInline) bool { return x.closure() != nil && x.closure().fn.Name == "add" }) {
 		t.Errorf("h's call, left to Go, not decided again for add: reopts %d callSites %v nativeCalls %d inlines %d failed %v", e.reopts, e.callSites, len(e.nativeCalls), len(e.inlines), e.failed)
 	}
 }
@@ -288,7 +288,7 @@ func TestJITKnownNotNativeCalleeCounted(t *testing.T) {
 	leaf, mid := jitHintForTest(r, fnOf("leaf")), jitHintForTest(r, fnOf("mid"))
 	leafLink, midLink := jitEntryLinkForTest(leaf), jitEntryLinkForTest(mid)
 	if !jitEntryCodeForTest(r, leaf) || leafLink == nil || !jitEntryCodeForTest(r, mid) || midLink == nil || midLink.in == 0 ||
-		!slices.ContainsFunc(mid.nativeCalls, func(x jitInline) bool { return x.cl == fnOf("leaf") }) {
+		!slices.ContainsFunc(mid.nativeCalls, func(x jitInline) bool { return x.cl.is(fnOf("leaf")) }) {
 		t.Skipf("mid not called natively, or not calling leaf so: %+v %+v", mid, leaf)
 	}
 	leaf.notNative, leaf.nativeRetry, leaf.nativeBackoff = true, 0, 2

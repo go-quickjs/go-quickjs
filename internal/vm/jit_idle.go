@@ -328,10 +328,10 @@ const (
 var (
 	jitParkPlansOnce sync.Once
 	// jitParkPlans are the plans of the types an entry's walk begins at:
-	// its keep, its calls' targets, its function's learned state, and a
-	// pool's source.
+	// its keep, its function's learned state, and a pool's source. Its
+	// calls' targets it holds weakly already (jitTarget).
 	jitParkPlans struct {
-		keep, targets, learned, source *jitParkPlan
+		keep, learned, source *jitParkPlan
 	}
 )
 
@@ -340,7 +340,7 @@ var (
 func jitParkPlansMake() {
 	b := jitParkBuild{}
 	p := &jitParkPlans
-	p.keep, p.targets = b.plan(reflect.TypeFor[jitFeedback]()), b.plan(reflect.TypeFor[[]jitTarget]())
+	p.keep = b.plan(reflect.TypeFor[jitFeedback]())
 	p.learned, p.source = b.plan(reflect.TypeFor[jitLearned]()), b.plan(reflect.TypeFor[jitPoolSource]())
 }
 
@@ -830,7 +830,6 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 	if e.keep != nil {
 		p.walk(plans.keep, unsafe.Pointer(e.keep))
 	}
-	p.walk(plans.targets, unsafe.Pointer(&e.targets))
 	p.seen, p.weaks, p.inUse = nil, nil, nil
 	e.parked = p
 	delete(s.regCache, key)

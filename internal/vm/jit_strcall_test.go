@@ -36,7 +36,7 @@ func TestJITSavedStringCallScriptInlining(t *testing.T) {
 				e := jitNativeForTest(t, r, name)
 				inlined := false
 				for _, call := range e.inlines {
-					inlined = inlined || call.cl != nil && call.cl.fn.Name == "replacement"
+					inlined = inlined || call.closure() != nil && call.closure().fn.Name == "replacement"
 				}
 				if !inlined {
 					t.Fatalf("%s did not inline its saved script method: %+v", name, e.inlines)

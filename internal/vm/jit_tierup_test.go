@@ -806,7 +806,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 	gl := jitLinkOfForTest(r, g)
 	in := gl.in
 	run(`h(100,1)`)
-	if he := jitEntryOfForTest(r, h); !slices.ContainsFunc(he.nativeCalls, func(x jitInline) bool { return x.cl == g }) || gl.in-in < 100 {
+	if he := jitEntryOfForTest(r, h); !slices.ContainsFunc(he.nativeCalls, func(x jitInline) bool { return x.cl.is(g) }) || gl.in-in < 100 {
 		t.Fatalf("h's code called g natively %d times of 100", gl.in-in)
 	}
 	rb, runb := v8TierRuntimeForTest(t, `function big(x){`+body(jitLongRepeatsForTest(1350))+`return x}
@@ -877,7 +877,7 @@ func TestJITLongArrowCalleeWarmsUp(t *testing.T) {
 	if e == nil || !jitHasCodeOfForTest(r, f) {
 		t.Fatalf("f not compiled once warm: %+v", e)
 	}
-	if he := jitEntryOfForTest(r, h); !slices.ContainsFunc(he.nativeCalls, func(x jitInline) bool { return x.cl == f }) {
+	if he := jitEntryOfForTest(r, h); !slices.ContainsFunc(he.nativeCalls, func(x jitInline) bool { return x.cl.is(f) }) {
 		t.Fatalf("h does not call f natively: %+v", he.nativeCalls)
 	}
 }

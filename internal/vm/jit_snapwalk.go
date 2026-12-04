@@ -434,15 +434,26 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 	l := fb.fb.e
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
-		if !x.forEach || x.cb == nil {
+		if !x.forEach || !x.cb.set() || x.dead() && !x.retirable() {
 			continue
 		}
-		f := jitLoopFact{i: i, kind: r.jitLoopKind(x.obj), typed: slices.Index(r.typedArrayProtos[:], x.proto), obj: x.obj, proto: x.proto, cbLeft: x.cbLeft}
+		// Each read once, alive: one that dies before the worker reads it
+		// is passed over there (jitForEachOf) -- but for its template
+		// (jitInline's tmpl), the asking's to learn it by its code once its
+		// callback has died (jitLearnedByCode), taken whatever has.
+		cb, cbObj, obj, proto := x.callback(), x.callbackObject(), x.object(), x.typedProto()
+		if cb == nil && !x.byCode && x.tmpl != nil {
+			cb, cbObj = (*closure)(x.tmpl), nil
+		}
+		if cb == nil || obj == nil {
+			continue
+		}
+		f := jitLoopFact{i: i, kind: r.jitLoopKind(obj), typed: slices.Index(r.typedArrayProtos[:], proto), obj: obj, proto: proto, cbLeft: x.cbLeft}
 		d.loops = append(d.loops, f)
 		if jitRegSiteAtTop(l, int(x.pc)) && !slices.Contains(d.atTop, x.pc) {
 			d.atTop = append(d.atTop, x.pc)
 		}
-		if x.cb.reg != nil && f.kind != 0 {
+		if cb.reg != nil && f.kind != 0 {
 			// The callback's facts and link, which its call site reads
 			// (jitCallCtx's callSite), of its argument count.
 			argc := 3
@@ -452,7 +463,12 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 			case abi.LoopSort:
 				argc = 2
 			}
-			t.target(s, r, x.cbObj, x.cb, x.cb.reg, argc)
+			t.target(s, r, cbObj, cb, cb.reg, argc)
+			if tm := (*closure)(x.tmpl); tm != nil && !x.byCode {
+				// Its template's too, which it names once learned by its
+				// code (jitLearnedByCode).
+				t.target(s, r, nil, tm, tm.reg, argc)
+			}
 		}
 	}
 }
@@ -533,8 +549,8 @@ func (s *jitSnapshot) discover(r *Runtime) {
 	for _, f := range s.d.inline.loops {
 		l := s.d.calls.tg.learned
 		if f.i < len(l.nativeCalls) {
-			if x := &l.nativeCalls[f.i]; x.cb != nil && x.cb.reg != nil {
-				s.takeNode(r, x.cb)
+			if cb := l.nativeCalls[f.i].callback(); cb != nil && cb.reg != nil {
+				s.takeNode(r, cb)
 			}
 		}
 	}

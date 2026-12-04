@@ -792,6 +792,15 @@ func (r *Runtime) jitCallRealmNow() jitCallRealm {
 // jitRegFactsOf is o's facts (jitCallFacts), cl's function object, whose
 // register code is rc, as they are now.
 func (r *Runtime) jitRegFactsOf(o *Object, cl *closure, rc *regCode) jitCallFacts {
+	if o == nil {
+		// A function learned by its code, of its template (jitInline's
+		// tmpl): any closure of it, a function of no other state -- an
+		// arrow's this its function object keeps, which the call reads at
+		// run time (mir's arrowThis), going to Go where it shares a
+		// binding not bound yet: taken as one that may share it.
+		arrow := cl.fn.Kind == bytecode.KindArrow
+		return jitCallFacts{ok: r.jitRegTargetFree(&funcData{closure: cl, arrow: arrow}, cl, rc), arrow: arrow, sharesThis: arrow && cl.fn.UsesThis}
+	}
 	fd := o.fn()
 	if fd == nil {
 		return jitCallFacts{}

@@ -293,7 +293,7 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
 	for _, x := range l.nativeCalls {
-		if int(x.pc) == rpc && x.cl == nil && !x.forEach && x.pool != nil {
+		if int(x.pc) == rpc && !x.cl.set() && !x.forEach && x.pool != nil {
 			return false
 		}
 	}
@@ -301,7 +301,7 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 	if argc == 1 {
 		pool = r.jitNewArrayPool(o, room)
 	}
-	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: o, pool: pool})
+	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: jitWeakObjOf(o), pool: pool})
 	r.jitRegReopt(f.cl, e)
 	return true
 }
@@ -325,15 +325,15 @@ func (q *jitCallCtx) allocSite(rpc int, w bytecode.RInstr, argc int) (ssa.CallSi
 	arrayCtor := src.realm().arrayCtor
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
-		if int(x.pc) != rpc || x.cl != nil || x.forEach || x.pool == nil || x.obj != arrayCtor || src.allocHidden(i, x) {
+		if int(x.pc) != rpc || x.cl.set() || x.forEach || x.pool == nil || !x.obj.is(arrayCtor) || src.allocHidden(i, x) {
 			continue
 		}
 		if argc == 1 && src.poolRoom(x.pool) == 0 {
 			return ssa.CallSite{}, false
 		}
 		k := src.keep()
-		k.holders, k.pools = append(k.holders, x.obj), append(k.pools, x.pool)
-		return ssa.CallSite{Callee: uintptr(unsafe.Pointer(x.obj)), ThisSlot: -1,
+		k.holders, k.pools = append(k.holders, arrayCtor), append(k.pools, x.pool)
+		return ssa.CallSite{Callee: uintptr(unsafe.Pointer(arrayCtor)), ThisSlot: -1,
 			Pool: uintptr(unsafe.Pointer(x.pool)), Alloc: true, Argc: argc}, true
 	}
 	return ssa.CallSite{}, false

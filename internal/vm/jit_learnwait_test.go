@@ -93,7 +93,7 @@ func TestJITLearnedCallsGuard(t *testing.T) {
 		life := &jitEntry{jitLearned: &jitLearned{reg: true}}
 		life.reopt = true
 		e := &jitRegEntry{life: life, code: &jit.SSACode{}}
-		life.nativeCalls = append(life.nativeCalls, jitInline{pc: int32(rpc), cl: g, obj: gObj.Object()})
+		life.nativeCalls = append(life.nativeCalls, jitLearn(int32(rpc), g, gObj.Object()))
 		return e
 	}
 	cases := []struct {

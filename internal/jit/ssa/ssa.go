@@ -709,6 +709,17 @@ const (
 	// function table, right after it, whose checks read it. The index is
 	// masked to the table's length. It never exits.
 	OpTableCallee // i32 -> none
+	// OpSameCode guards that a function object's closure runs the
+	// function, in the template's environment and the realm, its site's
+	// (Calls' first: CallSite's ByCode, Env and Realm): an inlined call's
+	// function checked by its code (InlineSite's ByCode), the closure the
+	// callee's at run time, as the native call's check (mir's byCode).
+	OpSameCode // ptr -> none
+	// OpCodeIs is OpObjectIs of a callee checked by its code (InlineSite's
+	// ByCode): whether the object is a function whose closure runs the
+	// function, in the environment and realm, of its site (Calls' first),
+	// as OpSameCode checks it.
+	OpCodeIs // ptr -> bool
 )
 
 // OpTailSelf's Key bits for register code's call (OpTailSelf): its Args
@@ -766,7 +777,7 @@ var opNames = [...]string{
 	OpCursorCell: "cursorcell", OpHeapLoad: "heapload", OpHeapStore: "heapstore",
 	OpDivI32: "divi", OpDivU32: "divu", OpRemI32: "remi", OpRemU32: "remu",
 	OpCellNumLoad: "cellnum", OpCellNumStore: "cellnumstore", OpNumberF64: "numberf", OpForInDone: "forindone",
-	OpKeyIs: "keyis", OpHeapBase: "heapbase", OpHeapLen: "heaplen", OpTableCallee: "tablecallee",
+	OpKeyIs: "keyis", OpHeapBase: "heapbase", OpHeapLen: "heaplen", OpTableCallee: "tablecallee", OpSameCode: "samecode", OpCodeIs: "codeis",
 }
 
 func (o Op) String() string {
@@ -833,7 +844,7 @@ func (o Op) isGuard() bool {
 		OpSameObject, OpSameSymbol, OpIterClosed, OpFrameRoom, OpTailRoom, OpTailSelf, OpPoll, OpAwaitReady, OpCall, OpInstanceOf, OpTypeIs, OpCheckTrue, OpPowF64, OpAccessorIs, OpPrimitive,
 		OpBigUnbox, OpAddI64, OpSubI64, OpMulI64,
 		OpBigUnboxU64, OpBigLow, OpBigSign, OpAddU64, OpSubU64, OpMulU64, OpShlI64, OpShlU64, OpDivI64, OpModI64, OpDivU64, OpModU64, OpBigOfF64, OpPowI64,
-		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32:
+		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode:
 		return true
 	}
 	return false

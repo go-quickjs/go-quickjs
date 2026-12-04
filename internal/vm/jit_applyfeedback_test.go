@@ -74,7 +74,7 @@ func TestJITApplyFeedbackSettlesTheForward(t *testing.T) {
 					t.Fatalf("K compiled after 8 constructions")
 				}
 				l := r.jit.regLearned[r.jitRegKeyOf(k)]
-				fed := l != nil && jitCountAt(l.nativeCalls, rpc) == 1 && l.nativeCalls[0].obj == r.global.getOwn(r.atoms.intern("K")).value().Object().getOwn(r.atoms.intern("init")).value().Object()
+				fed := l != nil && jitCountAt(l.nativeCalls, rpc) == 1 && l.nativeCalls[0].obj.is(r.global.getOwn(r.atoms.intern("K")).value().Object().getOwn(r.atoms.intern("init")).value().Object())
 				if native && !fed {
 					t.Errorf("K's forward not settled on K.init by the interpreter's runs")
 				}

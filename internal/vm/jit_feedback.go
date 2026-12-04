@@ -750,7 +750,9 @@ func (f *jitRegFeedback) callsItself(rpc int) bool {
 		}
 	}
 	for _, x := range jitTargets(fb.e) {
-		if int(x.pc) == rpc && x.cl != nil && x.cl.fn == fb.fn {
+		// Its function's, by the template's address, which the closure
+		// has whether it lives or not (jitWeakClosure).
+		if int(x.pc) == rpc && x.cl.fn == uintptr(unsafe.Pointer(fb.fn)) {
 			return true
 		}
 	}
@@ -784,7 +786,7 @@ func (fb *jitRegFeedback) snapshotStatePCs(s *jitSnapshot) {
 	}
 	for _, x := range jitTargets(e) {
 		// After a call of the function itself (callsItself).
-		if pc := int64(x.pc) + 1; x.cl != nil && x.cl.fn == fb.fb.fn && pc >= 0 && pc < n {
+		if pc := int64(x.pc) + 1; x.cl.fn == uintptr(unsafe.Pointer(fb.fb.fn)) && pc >= 0 && pc < n {
 			jitRegSnapAskResumed(s, fb, int(pc))
 		}
 	}

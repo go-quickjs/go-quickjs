@@ -998,7 +998,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 				if readsCases(v) {
 					k.polyOps = append(k.polyOps, v)
 				}
-			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs, OpSameObject:
+			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs, OpSameObject, OpSameCode:
 				guards++
 			}
 		}

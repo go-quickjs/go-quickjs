@@ -46,7 +46,7 @@ func TestJITPolymorphicCallInlined(t *testing.T) {
 	}
 	targets := 0
 	for _, x := range e.nativeCalls {
-		if x.cl != nil && slices.Contains([]string{"inc", "dbl"}, x.cl.fn.Name) {
+		if cl := x.closure(); cl != nil && slices.Contains([]string{"inc", "dbl"}, cl.fn.Name) {
 			targets++
 		}
 	}

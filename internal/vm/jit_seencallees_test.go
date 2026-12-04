@@ -76,7 +76,7 @@ func TestJITSeenCalleesOfTheirOwnRead(t *testing.T) {
 		t.Fatalf("step has learned nothing")
 	}
 	for _, x := range e.nativeCalls {
-		if int(x.pc) == rpc && x.cl != nil && x.cl.fn == check.fn {
+		if cl := x.closure(); int(x.pc) == rpc && cl != nil && cl.fn == check.fn {
 			t.Errorf("step's code learned check as a target at the table's call")
 		}
 	}

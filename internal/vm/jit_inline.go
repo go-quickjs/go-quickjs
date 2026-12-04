@@ -315,7 +315,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 				// call's count are Go's had left native code at every call.
 				if k := owner.keep; k != nil && !slices.ContainsFunc(l.inlines, func(y jitInline) bool { return int(y.pc) == at }) &&
 					slices.ContainsFunc(k.made, func(t *closure) bool { return t.fn == levels[0].cl.fn }) {
-					l.inlines = append(l.inlines, jitInline{pc: int32(at), cl: levels[0].cl})
+					l.inlines = append(l.inlines, jitInline{pc: int32(at), cl: jitWeakClosureOf(levels[0].cl), tmpl: jitTemplateOf(levels[0].cl)})
 				}
 				r.jitInlineLeft(l, at)
 				if l.inlineReopt {
@@ -498,8 +498,8 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 						continue
 					}
 					miss = true
-					if t.IsObject() && (y.obj == t.Object() || y.byCode && y.cl != nil && t.Object().fn() != nil &&
-						t.Object().fn().closure != nil && t.Object().fn().closure.fn == y.cl.fn) {
+					if t.IsObject() && (y.obj.is(t.Object()) || y.byCode && t.Object().fn() != nil &&
+						t.Object().fn().closure != nil && y.cl.fn == uintptr(unsafe.Pointer(t.Object().fn().closure.fn))) {
 						miss = false
 						break
 					}

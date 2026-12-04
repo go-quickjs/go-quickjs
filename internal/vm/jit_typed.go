@@ -267,7 +267,7 @@ func (f *jitRegFeedback) regTableTargets(t *jitRegTargets, pc int, w bytecode.RI
 			n := t.n
 			f.regAddTarget(t, pc, argc, method, o, cl, crc, nil, nil, false, false)
 			if t.n > n && !jitRegCallKnown(l, rpc, o) {
-				l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, cl: cl, obj: o})
+				l.nativeCalls = append(l.nativeCalls, jitLearn(rpc, cl, o))
 			}
 		}
 		return

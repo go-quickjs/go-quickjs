@@ -110,7 +110,8 @@ func jitCallFrequency(counts []uint64, rc *bytecode.RegCode, rpc int) (float64, 
 // where it can -- not another body the call path may answer without one
 // (bytecode.LeafKind).
 func jitFramed(x jitInline) bool {
-	return x.cl != nil && jitCountedCallee(x.cl)
+	cl := x.closure()
+	return cl != nil && jitCountedCallee(cl)
 }
 
 // jitCountedCallee reports whether the interpreter counts every call of

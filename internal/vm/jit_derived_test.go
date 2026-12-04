@@ -60,7 +60,7 @@ func TestJITDerivedDefaultConstruct(t *testing.T) {
 			}
 			found := false
 			for _, x := range jitTargets(e) {
-				found = found || x.parent != nil
+				found = found || x.parentClass() != nil
 			}
 			if !found {
 				t.Errorf("chain constructs no derived class natively: %+v", jitTargets(e))

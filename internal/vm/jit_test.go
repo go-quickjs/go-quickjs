@@ -4013,7 +4013,7 @@ func TestJITSSAInline(t *testing.T) {
 	if e == nil || len(e.inlines) != 3 || len(inlined) != 3 || !slices.Contains(inlined, plus) ||
 		!slices.Contains(inlined, isHeld) || !slices.Contains(inlined, oldHeld) ||
 		!slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool {
-			return x.pc == e.inlines[0].pc && uintptr(unsafe.Pointer(x.cl)) == isHeld
+			return x.pc == e.inlines[0].pc && uintptr(unsafe.Pointer(x.closure())) == isHeld
 		}) || len(e.failed) != 0 {
 		t.Fatalf("count was not inlined, then compiled again inlining both isHelds: inlines %#x (isHeld %#x, before %#x, plus %#x); %+v", inlined, isHeld, oldHeld, plus, e)
 	}
@@ -4350,7 +4350,7 @@ func TestJITSSANativeArrayConstruct(t *testing.T) {
 		}
 		if i >= 3 && r.jit.reoptimized == reoptimized {
 			e := jitClosureCodeForTest(r, cl)
-			if e == nil || !slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool { return x.pool != nil && x.cl == nil }) {
+			if e == nil || !slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool { return x.pool != nil && !x.cl.set() }) {
 				t.Fatal("arrays does not make its arrays natively")
 			}
 			if e.entrySlow || e.ssaStats.entries == entries || e.ssaStats.hosts-hosts > 400/abi.PoolSize+6 {
@@ -5897,7 +5897,7 @@ func TestJITSSASeedsConstructions(t *testing.T) {
 	if e == nil {
 		t.Fatal("mk2 has no code")
 	}
-	if !slices.ContainsFunc(slices.Concat(e.nativeCalls, e.inlines), func(x jitInline) bool { return x.obj == v && x.pool != nil }) {
+	if !slices.ContainsFunc(slices.Concat(e.nativeCalls, e.inlines), func(x jitInline) bool { return x.obj.is(v) && x.pool != nil }) {
 		t.Fatal("mk2 does not construct V natively")
 	}
 	if n := int(e.reopts) + int(e.upgradeReopts); n != 0 {
@@ -6932,7 +6932,7 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 		// reads of get, which one shape answers natively.
 		calledNatively := func() (n uint64) {
 			for _, x := range entry("poly").nativeCalls {
-				n += jitPortLinkIn(r, x.cl)
+				n += jitPortLinkIn(r, x.closure())
 			}
 			return n
 		}
@@ -7215,12 +7215,13 @@ func TestJITSSAEntersCalleesWithoutCode(t *testing.T) {
 			// again.
 			e.entrySlow, e.ssaStats = false, jitSSAStats{}
 			for _, x := range e.nativeCalls {
-				if x.cl == nil {
+				xcl := x.closure()
+				if xcl == nil {
 					continue
 				}
-				if ce := jitPortLife(r, x.cl); ce != nil {
+				if ce := jitPortLife(r, xcl); ce != nil {
 					ce.notNative, ce.nativeRetry = true, 0
-					if l := jitPortLink(r, x.cl); l != nil {
+					if l := jitPortLink(r, xcl); l != nil {
 						l.entry = 0
 					}
 				}

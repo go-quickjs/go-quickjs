@@ -623,7 +623,6 @@ func jitParkPlanCheck(t *testing.T, su jitParkPlanSuite) {
 		if e.keep != nil {
 			want.walk(reflect.ValueOf(e.keep).Elem())
 		}
-		want.walk(reflect.ValueOf(&e.targets).Elem())
 		s.regParkEntry(key, e, s.flushNow(), weaks, nil)
 		p := e.parked
 		var got []*unsafe.Pointer

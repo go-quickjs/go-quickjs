@@ -100,11 +100,11 @@ func TestJITForwardingConstructors(t *testing.T) {
 	build := jitGlobalClosureForTest(r, "build")
 	rc, done := build.fn.RegCode(), jitInlinedOfForTest(r, build)
 	construction = func(x jitInline) bool {
-		return int(x.pc) < len(rc.Code) && rc.Code[x.pc].Op() == bytecode.RNewW && slices.Contains(done, x.cl)
+		return int(x.pc) < len(rc.Code) && rc.Code[x.pc].Op() == bytecode.RNewW && slices.Contains(done, x.closure())
 	}
 	inlined := 0
 	for _, x := range e.inlines {
-		if x.cl != nil && x.cl.fn.ForwardsArguments && construction(x) {
+		if cl := x.closure(); cl != nil && cl.fn.ForwardsArguments && construction(x) {
 			inlined++
 		}
 	}

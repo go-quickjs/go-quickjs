@@ -349,18 +349,24 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// site meets a second closure of it.
 			byCode := jitRegMadeByIn(q.cl, e.cl, calls)
 			same := -1
-			if !byCode && l != nil {
+			if !byCode && l != nil && !jitRegOwnTemplate(q.cl, e.cl) {
+				// Not one the caller makes itself, whose own run of the
+				// code calls the closure it made, which a check of its
+				// object holds for, inlined where it is made (madeInline).
 				same = jitRegSameTemplate(l.nativeCalls, rpc, e.callee, e.cl)
 				byCode = same >= 0
 			}
 			q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, byCode, false)
 			switch {
-			case same >= 0 && !l.nativeCalls[same].byCode && t.n != 0:
+			case same >= 0 && (!l.nativeCalls[same].byCode || l.nativeCalls[same].closure() == nil) && t.n != 0:
 				// Learned by its object: called by its code from now on,
-				// written anew, never in place (jitLearnedByCode).
-				l.nativeCalls = jitLearnedByCode(l.nativeCalls, same)
-			case same < 0 && t.n != 0 && l != nil && !at.has(func(x *jitInline) bool { return x.obj == e.callee }):
-				l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, cl: e.cl, obj: e.callee, byCode: byCode})
+				// written anew, never in place (jitLearnedByCode); or by
+				// its code, of a closure that died: of this one now.
+				l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, e.cl, e.callee)
+			case same < 0 && t.n != 0 && l != nil && !at.has(func(x *jitInline) bool { return x.obj.is(e.callee) }):
+				x := jitLearn(rpc, e.cl, e.callee)
+				x.byCode = byCode
+				l.nativeCalls = append(l.nativeCalls, x)
 			}
 		} else if e.kind&regCallThrough != 0 && method && argc >= 1 && e.cl != nil && e.rc != nil && l != nil {
 			// G.call(x, ...), which the interpreter makes entering G, its
@@ -370,8 +376,10 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// call's own (callThrough) taught.
 			n := t.n
 			q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, false, true)
-			if t.n > n && !at.has(func(x *jitInline) bool { return x.obj == e.callee && x.via }) {
-				l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, cl: e.cl, obj: e.callee, via: true})
+			if t.n > n && !at.has(func(x *jitInline) bool { return x.via && x.obj.is(e.callee) }) {
+				x := jitLearn(rpc, e.cl, e.callee)
+				x.via = true
+				l.nativeCalls = append(l.nativeCalls, x)
 			}
 		} else {
 			unfilled = e.callee == nil
@@ -389,7 +397,9 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			if n := t.n; rc != nil {
 				q.addTarget(t, pc, argc, method, g, cl, rc, nil, nil, false, true)
 				if t.n > n {
-					l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, cl: cl, obj: g, via: true})
+					x := jitLearn(rpc, cl, g)
+					x.via = true
+					l.nativeCalls = append(l.nativeCalls, x)
 				}
 			}
 		}
@@ -407,7 +417,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			if n := t.n; rc != nil {
 				q.addTarget(t, pc, argc, method, o, cl, rc, nil, nil, false, false)
 				if t.n > n {
-					l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, cl: cl, obj: o})
+					l.nativeCalls = append(l.nativeCalls, jitLearn(rpc, cl, o))
 				}
 			}
 		}
@@ -428,8 +438,8 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			}
 			n := t.n
 			q.addTarget(t, pc, argc, method, c.o, c.cl, rc, nil, nil, false, false)
-			if t.n > n && !at.has(func(x *jitInline) bool { return x.obj == c.o }) {
-				l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, cl: c.cl, obj: c.o})
+			if t.n > n && !at.has(func(x *jitInline) bool { return x.obj.is(c.o) }) {
+				l.nativeCalls = append(l.nativeCalls, jitLearn(rpc, c.cl, c.o))
 			}
 		}
 	}
@@ -452,8 +462,17 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// called from then on, its call's shape no longer given
 			// (CallShape's notInline). Asked for a native call of a nil
 			// object, the compile had panicked.
-			if x := at.entry(k); (x.pool != nil) == newW && !x.forEach && x.cl != nil && x.obj != nil && x.active == nil {
-				q.addTarget(t, pc, argc, method, x.obj, x.cl, src.reg(x.cl), x.pool, x.parent, x.byCode && !x.via, x.via)
+			x := at.entry(k)
+			if (x.pool != nil) != newW || x.forEach || x.active.set() {
+				continue
+			}
+			// Each read once: one that has died since it was learned is
+			// passed over, as one never learned.
+			// One learned by its code is of its template (jitInline's
+			// tmpl), its object any of its closures' or none.
+			cl, o, parent := x.closure(), x.object(), x.parentClass()
+			if cl != nil && (o != nil || x.byCode) && (parent != nil || !x.parent.set()) {
+				q.addTarget(t, pc, argc, method, o, cl, src.reg(cl), x.pool, parent, x.byCode && !x.via, x.via)
 			}
 		}
 	}
@@ -674,17 +693,7 @@ func jitRegMadeBy(caller, cl *closure) bool {
 // jitRegMadeByIn is jitRegMadeBy of calls, caller's call caches as the
 // question finds them: live, or a snapshot's copy.
 func jitRegMadeByIn(caller, cl *closure, calls []regCallCache) bool {
-	if caller == nil || cl == nil || cl.realm != caller.realm || cl.closureCode == nil {
-		return false
-	}
-	made := false
-	for _, k := range caller.consts {
-		if t := k.template(); t != nil && t.closureCode == cl.closureCode {
-			made = true
-			break
-		}
-	}
-	if !made {
+	if !jitRegOwnTemplate(caller, cl) {
 		return false
 	}
 	for i := range calls {
@@ -695,24 +704,45 @@ func jitRegMadeByIn(caller, cl *closure, calls []regCallCache) bool {
 	return false
 }
 
+// jitRegOwnTemplate reports whether cl is a closure of one of caller's own
+// templates, of its realm: one caller's code makes (closure_w).
+func jitRegOwnTemplate(caller, cl *closure) bool {
+	if caller == nil || cl == nil || cl.realm != caller.realm || cl.closureCode == nil {
+		return false
+	}
+	for _, k := range caller.consts {
+		if t := k.template(); t != nil && t.closureCode == cl.closureCode {
+			return true
+		}
+	}
+	return false
+}
+
 // jitRegSameTemplate is the index in list, a function's learned native
-// calls, of a call at register pc rpc of a closure of cl's function, of
-// the same code, environment and realm (jitRegSameClosureCode), made from
-// another template than cl's -- its function made anew, as a kept
-// program's run, or an eval of the same code, makes its functions again --
-// or -1 where it learned none. Closures of one template, a callback its
-// maker makes at each call, keep their learning by their objects, which
-// inlines them behind a check of the object: a forEach's callback, the
-// same closure for each of a call's elements (AWFY's CD). Not a
-// construction's (pool), a call through Function.prototype.call's (via)
-// or a loop's (forEach), whose objects their code reads.
+// calls, of a call at register pc rpc of another closure of cl's
+// function, of the same code, environment and realm
+// (jitRegSameClosureCode), or -1 where it learned none: a function made
+// anew -- a callback its maker makes at each call, a kept program's run,
+// or an eval of the same code, making its functions again -- which the
+// call learns by its code from then on, as V8's call feedback goes from
+// the closure to its feedback cell once a site meets a second closure of
+// it -- or of any closure of it, the one it learned among them, where it
+// learned it by its code. Learned by their objects, each run's closures
+// had been a target more, and the code compiled for them had kept each
+// run's closures, and what they captured, for as long as it lived. Not a
+// construction's
+// (pool), a call through Function.prototype.call's (via) or a loop's
+// (forEach), whose objects their code reads.
 func jitRegSameTemplate(list []jitInline, rpc int32, o *Object, cl *closure) int {
 	if cl == nil {
 		return -1
 	}
 	for i := range list {
 		x := &list[i]
-		if x.pc == rpc && x.obj != o && x.pool == nil && !x.via && !x.forEach && x.cl != nil && x.cl.closureCode != cl.closureCode && jitRegSameClosureCode(x.cl, cl) {
+		if x.pc != rpc || x.pool != nil || x.via || x.forEach {
+			continue
+		}
+		if (x.byCode || !x.obj.is(o)) && x.sameCode(cl) {
 			return i
 		}
 	}
@@ -746,7 +776,7 @@ func jitRegCallKind(e *regCallCache) bool {
 // learned, knows that its call at register pc rpc calls o.
 func jitRegCallKnown(l *jitEntry, rpc int32, o *Object) bool {
 	for _, x := range l.nativeCalls {
-		if x.pc == rpc && x.obj == o {
+		if x.pc == rpc && x.obj.is(o) {
 			return true
 		}
 	}
@@ -819,7 +849,10 @@ func (r *Runtime) jitRegCallKnownTarget(l *jitEntry, caller *closure, rpc int, c
 		if int(x.pc) != rpc || x.pool != nil || x.via {
 			continue
 		}
-		if x.obj == o && x.cl == cl || x.byCode && x.cl != nil && jitRegSameClosureCode(x.cl, cl) {
+		// By its code, or by its object -- whose closure, the object
+		// alive, is alive too: its address alone -- the latter asking the
+		// collector at a call of a function the call learned alone.
+		if x.byCode && x.sameCode(cl) || x.cl.at == uintptr(unsafe.Pointer(cl)) && x.obj.is(o) {
 			r.jitRegKnownCallee(cl, caller, rpc)
 			r.jitState().regLinkIfCached(cl)
 			return true
@@ -907,7 +940,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		// Not a loop's entry (forEach), whose callee is the built-in and
 		// whose closure is its callback's (cb): a call of the loop left to
 		// Go once its callback was not inlined had panicked here.
-		if int(x.pc) == rpc && x.pool == nil && x.cl != nil && x.obj != o && jitRegSameClosureCode(x.cl, cl) {
+		if int(x.pc) == rpc && x.pool == nil && !x.obj.is(o) && x.sameCode(cl) {
 			// Another object of a function the call has called, a closure
 			// its maker makes anew: called by its code from here
 			// (ssa.CallSite's ByCode).
@@ -918,7 +951,11 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				// known by its object (below). Without it, a callback made
 				// anew at each call of its maker, the fifth a call made --
 				// AWFY's Havlak's Vector.forEach's of stepD's arrow -- was
-				// made by Go at every call.
+				// made by Go at every call. Of a closure that died, of this
+				// one from now on, which a compile asks.
+				if x.closure() == nil {
+					l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, o)
+				}
 				r.jitRegKnownCallee(cl, f.cl, rpc)
 				if w.Op() != bytecode.RNewW {
 					r.jitState().regLinkIfCached(cl)
@@ -927,14 +964,14 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			}
 			// Written anew, never in place: a snapshot's copy of the list
 			// is read by a worker (TestJITLearnedListsPersist).
-			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i)
+			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, o)
 			r.jitRegReopt(f.cl, e)
 			return true
 		}
 	}
-	for _, x := range l.nativeCalls {
-		if int(x.pc) == rpc {
-			if x.obj == o {
+	for i := range l.nativeCalls {
+		if x := &l.nativeCalls[i]; int(x.pc) == rpc {
+			if x.obj.is(o) {
 				// Known: a call of it Go made for want of its code, which
 				// native callers call once it has some -- or one known
 				// past the functions the code calls natively, which
@@ -947,7 +984,11 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				}
 				return false
 			}
-			n++
+			if x.learned() {
+				// One that died is none of the call's targets, but one of
+				// its code's (jitInline's retirable).
+				n++
+			}
 		}
 	}
 	if n >= jitCallTargets {
@@ -974,7 +1015,8 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		return false
 	}
 	// One the code makes itself, by its code from the first (jitRegMadeBy).
-	x := jitInline{pc: int32(rpc), cl: cl, obj: o, parent: parent, byCode: w.Op() != bytecode.RNewW && jitRegMadeBy(f.cl, cl)}
+	x := jitLearn(int32(rpc), cl, o)
+	x.parent, x.byCode = jitWeakObjOf(parent), w.Op() != bytecode.RNewW && jitRegMadeBy(f.cl, cl)
 	if n == 0 && w.Op() != bytecode.RNewW {
 		// A call that has learned no function yet: settling, the functions
 		// it meets in its first jitCallsToInline calls of Go are decided
@@ -992,12 +1034,17 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			if jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
 				break
 			}
+			mcl := m.closure()
+			if mcl == nil || m.dead() {
+				// Died while the call settled: as never met.
+				continue
+			}
 			if k := slices.IndexFunc(l.nativeCalls, func(y jitInline) bool {
-				return int(y.pc) == rpc && y.pool == nil && jitRegSameClosureCode(y.cl, m.cl)
+				return int(y.pc) == rpc && y.pool == nil && y.sameCode(mcl)
 			}); k >= 0 {
 				// Another object of a function it met, called by its code
 				// (ssa.CallSite's ByCode), as below.
-				l.nativeCalls = jitLearnedByCode(l.nativeCalls, k)
+				l.nativeCalls = jitLearnedByCode(l.nativeCalls, k, mcl, m.object())
 				continue
 			}
 			learned = r.jitRegCallTarget(l, w, m) || learned
@@ -1015,12 +1062,27 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 }
 
 // jitLearnedByCode is list, a function's learned native calls, with its
-// element i marked called by its code (jitInline's byCode): a list of its
-// own, the one given left as it was, which a snapshot's copy may hold
+// element i marked called by its code (jitInline's byCode), of cl's
+// closure, function object o, the call's latest -- a loop's callback, for
+// a loop's (forEach) -- what a compile asks of its function: a list of
+// its own, the one given left as it was, which a snapshot's copy may hold
 // while a worker reads it (jitSnapshot's derivations).
-func jitLearnedByCode(list []jitInline, i int) []jitInline {
+func jitLearnedByCode(list []jitInline, i int, cl *closure, o *Object) []jitInline {
 	out := slices.Clone(list)
-	out[i].byCode = true
+	x := &out[i]
+	x.byCode = true
+	if cl != nil && o != nil {
+		if x.forEach {
+			x.cb, x.cbObj = jitWeakClosureOf(cl), jitWeakObjOf(o)
+		} else {
+			x.cl, x.obj = jitWeakClosureOf(cl), jitWeakObjOf(o)
+		}
+		if x.tmpl == nil {
+			// Its template once, which every compile asks after: a snapshot
+			// gathered before an ask learned more finds the one it took.
+			x.tmpl = jitTemplateOf(cl)
+		}
+	}
 	return out
 }
 
@@ -1108,14 +1170,18 @@ func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 		cl = fd.closure
 	}
 	met := slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool {
-		return x.pc == at && (x.obj == o || x.byCode && cl != nil && x.cl != nil && jitRegSameClosureCode(x.cl, cl))
+		return x.pc == at && (x.obj.is(o) || x.byCode && x.sameCode(cl))
 	})
-	if same := jitRegSameTemplate(l.nativeCalls, at, o, cl); !met && same >= 0 {
+	same := -1
+	if !jitRegOwnTemplate(f.cl, cl) {
+		same = jitRegSameTemplate(l.nativeCalls, at, o, cl)
+	}
+	if !met && same >= 0 {
 		// Another closure of a function it learned, of its template: called
 		// by its code from now on (jitRegSameTemplate), not a target more.
-		l.nativeCalls = jitLearnedByCode(l.nativeCalls, same)
+		l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, cl, o)
 	} else if !met && cl != nil && cl.reg != nil && jitCountAt(l.nativeCalls, rpc) < jitCallTargets && r.jitRegCallable(o, cl, cl.reg, int(w.X())) {
-		l.nativeCalls = append(l.nativeCalls, jitInline{pc: at, cl: cl, obj: o})
+		l.nativeCalls = append(l.nativeCalls, jitLearn(at, cl, o))
 	} else if !slices.Contains(l.notInline, at) {
 		l.notInline = append(l.notInline, at)
 	}
@@ -1160,8 +1226,14 @@ func (r *Runtime) jitRegCallRepeats(f *frame, c *regCode, e *jitRegEntry, rpc in
 	if o == nil || cl == nil {
 		return false
 	}
-	is := func(p int32, byCode bool, obj *Object, tcl *closure) bool {
-		return int(p) == rpc && (obj == o || byCode && tcl != nil && jitRegSameClosureCode(tcl, cl))
+	is := func(p int32, byCode bool, obj jitWeakObj, tcl jitWeakClosure) bool {
+		if int(p) != rpc {
+			return false
+		}
+		if obj.is(o) {
+			return true
+		}
+		return byCode && tcl.sameCode(cl)
 	}
 	l := r.jitRegLearnedFor(f, e)
 	// Not at a call that has invalidated the code jitSiteDeopts times
@@ -1210,7 +1282,12 @@ func (r *Runtime) jitRegCallSettling(l *jitEntry, c *regCode, rpc int, x jitInli
 // not a construction whose pool is empty.
 func (r *Runtime) jitRegCallTarget(l *jitEntry, w bytecode.RInstr, x jitInline) bool {
 	if w.Op() == bytecode.RNewW {
-		if x.pool = r.jitNewPool(x.obj); x.pool.Count == 0 {
+		o := x.object()
+		if o == nil {
+			// Died while the call settled: as never met.
+			return false
+		}
+		if x.pool = r.jitNewPool(o); x.pool.Count == 0 {
 			return false
 		}
 	}
@@ -1382,7 +1459,7 @@ func (f *jitRegFeedback) regViaAt(q int) (*Object, *closure) {
 func (r *Runtime) jitRegSeedConstruct(l *jitEntry, rpc int32, o *Object, argc int) {
 	if o == r.proto.arrayCtor {
 		if argc == 0 {
-			l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, obj: o, pool: r.jitNewPool(o)})
+			l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, obj: jitWeakObjOf(o), pool: r.jitNewPool(o)})
 		}
 		return
 	}
@@ -1394,7 +1471,9 @@ func (r *Runtime) jitRegSeedConstruct(l *jitEntry, rpc int32, o *Object, argc in
 	if pool.Count == 0 {
 		return
 	}
-	l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, cl: cl, obj: o, parent: parent, pool: pool})
+	x := jitLearn(rpc, cl, o)
+	x.parent, x.pool = jitWeakObjOf(parent), pool
+	l.nativeCalls = append(l.nativeCalls, x)
 }
 
 // jitRegForwardSeen is jitRegCallSeen's for the apply_args at register pc
@@ -1424,8 +1503,8 @@ func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc in
 	}
 	if n := l.callSites[rpc]; n+1 < jitCallsToInline {
 		l.callSites[rpc]++
-		if cl != nil && !slices.ContainsFunc(l.settling, func(x jitInline) bool { return int(x.pc) == rpc && x.obj == o }) {
-			l.settling = append(l.settling, jitInline{pc: int32(rpc), cl: cl, obj: o})
+		if cl != nil && !slices.ContainsFunc(l.settling, func(x jitInline) bool { return int(x.pc) == rpc && x.obj.is(o) }) {
+			l.settling = append(l.settling, jitLearn(int32(rpc), cl, o))
 		}
 		return false, true
 	}
@@ -1433,7 +1512,7 @@ func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc in
 	var met []jitInline
 	for i := 0; i < len(l.settling); i++ {
 		if x := l.settling[i]; int(x.pc) == rpc {
-			if x.obj != o {
+			if !x.obj.is(o) && !x.dead() {
 				met = append(met, x)
 			}
 			l.settling = slices.Delete(l.settling, i, i+1)
@@ -1441,14 +1520,14 @@ func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc in
 		}
 	}
 	if cl != nil {
-		l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: cl, obj: o})
+		l.nativeCalls = append(l.nativeCalls, jitLearn(int32(rpc), cl, o))
 		l.callSites[rpc] = jitCallNative
 	}
 	for _, x := range met {
 		if l.callSites[rpc] != jitCallNative || jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
 			break
 		}
-		l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: x.cl, obj: x.obj})
+		l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: x.cl, obj: x.obj, tmpl: x.tmpl})
 	}
 	if l.callSites[rpc] != jitCallNative {
 		return false, true
@@ -1602,19 +1681,23 @@ func (r *Runtime) jitRegViaSeen(f *frame, e *jitRegEntry, rpc int, callee, recv 
 	}
 	l := r.jitRegLearnedFor(f, e)
 	n := 0
-	for _, x := range l.nativeCalls {
-		if int(x.pc) == rpc {
-			if x.obj == o && x.via {
+	for i := range l.nativeCalls {
+		if x := &l.nativeCalls[i]; int(x.pc) == rpc {
+			if x.via && x.obj.is(o) {
 				r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
 				return false
 			}
-			n++
+			if x.learned() {
+				n++
+			}
 		}
 	}
 	if n >= jitCallTargets {
 		return false
 	}
-	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: cl, obj: o, via: true})
+	x := jitLearn(int32(rpc), cl, o)
+	x.via = true
+	l.nativeCalls = append(l.nativeCalls, x)
 	r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
 	r.jitRegReopt(f.cl, e)
 	return true
@@ -1888,7 +1971,10 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 	l := src.link(cl, rc)
 	k := src.keep()
 	k.links = append(k.links, l)
-	k.holders = append(k.holders, o)
+	checkCode := byCode && pool == nil
+	if !checkCode {
+		k.holders = append(k.holders, o)
+	}
 	site := ssa.CallSite{
 		Callee: uintptr(unsafe.Pointer(o)), Closure: uintptr(unsafe.Pointer(cl)),
 		Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
@@ -1905,10 +1991,17 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		// another's level (jitRegLevelCallee).
 		ReadsFunction: jitFrameCallee(cl.fn),
 	}
-	if byCode && pool == nil {
+	if checkCode {
 		// Checked by its code, its environment and its realm, not its
 		// object: the closure is the callee's at run time (mir's byCode).
+		// Nothing of the closure the call was learned from is the code's:
+		// neither it nor its object is read, and the keep holds neither --
+		// held, a function a run made had kept that run's state, through
+		// what it captured, for as long as the code lived. Its template,
+		// its environment (closureCode's env, the template's) and its
+		// realm the program keeps.
 		site.ByCode, site.Env, site.Realm = uintptr(unsafe.Pointer(cl.fn)), uintptr(unsafe.Pointer(cl.env)), uintptr(unsafe.Pointer(cl.realm))
+		site.Callee, site.Closure = 0, 0
 	}
 	if forward {
 		site.Argc, site.Forward, site.Apply = 2, true, uintptr(unsafe.Pointer(realm.applyFn))
@@ -1994,7 +2087,7 @@ func (q *jitCallCtx) superSites(pc int, w bytecode.RInstr) []ssa.CallSite {
 	if l, rpc := q.src.learned(), int32(q.p.Origin[pc]); l != nil && !jitRegArrowBeforeSuper(q.rc, q.fn) {
 		for i := range l.nativeCalls {
 			x := &l.nativeCalls[i]
-			if x.pc != rpc || x.active == nil {
+			if x.pc != rpc || !x.active.set() || x.dead() {
 				continue
 			}
 			if site, ok := q.superSite(pc, x, argc); ok {
@@ -2018,28 +2111,33 @@ func (q *jitCallCtx) superSites(pc int, w bytecode.RInstr) []ssa.CallSite {
 // one native callers construct with.
 func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bool) {
 	src := q.src
-	p, skip, cl := src.superTarget(x.active, argc)
-	if p != x.obj || skip != x.parent || cl != x.cl || cl == nil {
+	// Each read once: died since it was learned, as never learned.
+	active, obj, parent := x.activeClass(), x.object(), x.parentClass()
+	if active == nil || obj == nil || parent == nil && x.parent.set() {
+		return ssa.CallSite{}, false
+	}
+	p, skip, cl := src.superTarget(active, argc)
+	if p != obj || skip != parent || cl == nil || !x.cl.is(cl) {
 		return ssa.CallSite{}, false
 	}
 	rc := src.reg(cl)
 	l := src.link(cl, rc)
 	k := src.keep()
 	k.links = append(k.links, l)
-	k.holders = append(k.holders, x.obj, x.active)
+	k.holders = append(k.holders, obj, active)
 	site := ssa.CallSite{
-		Callee: uintptr(unsafe.Pointer(x.obj)), Closure: uintptr(unsafe.Pointer(cl)),
+		Callee: uintptr(unsafe.Pointer(obj)), Closure: uintptr(unsafe.Pointer(cl)),
 		Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
 		Argc: argc, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
 		Window: q.p.Code[pc].Left.Slot + 1,
-		Super:  true, Active: uintptr(unsafe.Pointer(x.active)), Derived: cl.fn.Kind == bytecode.KindDerivedConstructor,
+		Super:  true, Active: uintptr(unsafe.Pointer(active)), Derived: cl.fn.Kind == bytecode.KindDerivedConstructor,
 		// A parent that keeps its arguments is given them in its context,
 		// as any native callee (FrameArgs).
 		FrameArgs: rc.args,
 	}
-	if x.parent != nil {
-		site.Parent = uintptr(unsafe.Pointer(x.parent))
-		k.holders = append(k.holders, x.parent)
+	if parent != nil {
+		site.Parent = uintptr(unsafe.Pointer(parent))
+		k.holders = append(k.holders, parent)
 	}
 	return site, true
 }
@@ -2128,11 +2226,13 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 		return
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
-	for _, x := range l.nativeCalls {
-		if int(x.pc) == rpc && x.active != nil {
+	for i := range l.nativeCalls {
+		if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.active.set() && !x.dead() {
 			// Known: a super() Go made for want of the parent's code,
 			// which native callers call once it has some.
-			r.jitRegNativeCallee(x.cl, x.cl.reg, f.cl, -1)
+			if cl := x.closure(); cl != nil {
+				r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
+			}
 			return
 		}
 	}
@@ -2141,7 +2241,9 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 		return
 	}
 	r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
-	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), cl: cl, obj: p, parent: skip, active: f.callee})
+	x := jitLearn(int32(rpc), cl, p)
+	x.parent, x.active = jitWeakObjOf(skip), jitWeakObjOf(f.callee)
+	l.nativeCalls = append(l.nativeCalls, x)
 	r.jitRegReopt(f.cl, e)
 }
 

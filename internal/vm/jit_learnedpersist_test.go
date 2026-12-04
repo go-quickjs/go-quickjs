@@ -64,10 +64,12 @@ func jitLearnedLists(e *jitEntry) map[string]any {
 // jitLearnedCall is a learned call as a list's header holds it, its pool
 // by whether it has one: a pool's objects are the code's to take.
 type jitLearnedCall struct {
-	pc                          int32
-	cl, cb                      *closure
-	obj, cbObj, proto, parent   *Object
-	active                      *Object
+	pc int32
+	// The addresses of what it learned, which a weak pointer is made of
+	// once for each (jitWeakObj): the same while the call holds them.
+	cl, cb                      uintptr
+	obj, cbObj, proto, parent   uintptr
+	active                      uintptr
 	exits                       uint32
 	via, forEach, byCode, isNew bool
 	cbLeft                      bool
@@ -76,7 +78,7 @@ type jitLearnedCall struct {
 func jitLearnedCalls(v []jitInline) []jitLearnedCall {
 	out := make([]jitLearnedCall, len(v))
 	for i, x := range v {
-		out[i] = jitLearnedCall{x.pc, x.cl, x.cb, x.obj, x.cbObj, x.proto, x.parent, x.active, x.exits, x.via, x.forEach, x.byCode, x.pool != nil, x.cbLeft}
+		out[i] = jitLearnedCall{x.pc, x.cl.at, x.cb.at, x.obj.at, x.cbObj.at, x.proto.at, x.parent.at, x.active.at, x.exits, x.via, x.forEach, x.byCode, x.pool != nil, x.cbLeft}
 	}
 	return out
 }

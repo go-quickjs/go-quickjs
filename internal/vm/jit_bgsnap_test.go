@@ -44,9 +44,10 @@ func TestJITBackgroundSnapshotStatePCs(t *testing.T) {
 				generic = []int{0, 4}
 				self := &closure{fn: j.cl.fn}
 				other := &closure{fn: &bytecode.Function{}}
-				e.nativeCalls = []jitInline{{pc: 1, cl: self}, {pc: 3, cl: other}, {pc: 4}, {pc: -1, cl: self}}
-				e.inlines = []jitInline{{pc: 5, cl: self}, {pc: 1, cl: self}, {pc: int32(n - 2), cl: self},
-					{pc: -2, cl: self}, {pc: int32(n - 1), cl: self}, {pc: 1<<31 - 1, cl: self}}
+				ws, wo := jitWeakClosureOf(self), jitWeakClosureOf(other)
+				e.nativeCalls = []jitInline{{pc: 1, cl: ws}, {pc: 3, cl: wo}, {pc: 4}, {pc: -1, cl: ws}}
+				e.inlines = []jitInline{{pc: 5, cl: ws}, {pc: 1, cl: ws}, {pc: int32(n - 2), cl: ws},
+					{pc: -2, cl: ws}, {pc: int32(n - 1), cl: ws}, {pc: 1<<31 - 1, cl: ws}}
 				resumed = []int{0, 2, 4, 6, n - 1}
 			}
 			snap := jitRegSnapshotOf(fb, j.p)

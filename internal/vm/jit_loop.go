@@ -75,22 +75,28 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 		return
 	}
 	l := r.jitRegLearnedFor(f, e)
+	l.pruneTargets()
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
 		if int(x.pc) != rpc || !x.forEach {
 			continue
 		}
-		if x.cb.fn != cl.fn || x.obj != o || x.proto != proto {
+		if !x.cb.sameCode(cl) || !x.obj.is(o) || !x.proto.is(proto) {
 			return
 		}
-		if x.cbObj != cb.Object() && !x.byCode {
-			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i)
-			r.jitRegReopt(f.cl, e)
+		if !x.cbObj.is(cb.Object()) && (!x.byCode || x.callback() == nil) {
+			// Another callback of its code: the loop's, by its code, from
+			// now on -- or, learned so of one that died, of this one.
+			byCode := x.byCode
+			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, cb.Object())
+			if !byCode {
+				r.jitRegReopt(f.cl, e)
+			}
 		}
 		r.jitRegNativeCalleeN(cl, cl.reg, calls, f.cl, -1)
 		return
 	}
-	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: o, forEach: true, cb: cl, cbObj: cb.Object(), proto: proto})
+	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: jitWeakObjOf(o), forEach: true, cb: jitWeakClosureOf(cl), cbObj: jitWeakObjOf(cb.Object()), proto: jitWeakObjOf(proto), tmpl: jitTemplateOf(cl)})
 	// Decided: a loop of its own, marked so in callSites -- left undecided,
 	// its callback's unwinding had the code compiled again (jitRegUnwound)
 	// rather than stop calling it.

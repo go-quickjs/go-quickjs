@@ -3055,13 +3055,41 @@ first compile (`jitRegMadeBy`), as V8's call feedback holds a closure's
 feedback cell and its graph knows a call's target the code made by its
 `SharedFunctionInfo`: checked by its object, it met another at every
 level but the one learned, a recursion leaving native code at every
-level. Outside a recursion an invocation's own run of the code calls the
-closure it made, which a check of its object holds for, and which
-inlining needs. A closure is inlined where its call checks its object, which
-fixes its closure and so the cells of its captured bindings: an inlined
-frame reads and assigns them there (`ssa.InlineSite`'s `Upvalues`), as V8's
+level. Any other call is learned by its function's object until it meets a
+second closure of the function, of the same template's environment and
+realm (`jitRegSameTemplate`): a callback made anew at each call of its maker,
+a kept program's functions made again at each run. From then on it is
+learned and checked by its code, as V8's call feedback goes from the
+closure to its feedback cell. Code checked so keeps nothing of the closure
+it was learned from -- neither the object nor the closure is read, and the
+keep holds neither -- so that code compiled in one run of a kept program
+does not keep that run's state, which its functions' captured bindings
+hold, for as long as the code lives; the learning holds its targets weakly
+(`jitInline`, `jitTarget`), as V8's feedback does, and lets go of one that
+died -- but for what the JIT learns must not depend on when the collector
+runs: a call keeps, for each function it met, a closure of the template
+that captures nothing (`jitInline`'s `tmpl`), which a call learned by its
+code is compiled from whichever closure of it is alive, and a target of a
+call its code can name that died stays learned by its code (`retirable`).
+Let go, the closure a call met next was learned by its object wherever the
+collector had run in between, and AWFY's DeltaBlue ran twice as slow in a
+third of its runs. A closure is inlined where its call checks its object, which fixes
+its closure and so the cells of its captured bindings: an inlined frame
+reads and assigns them there (`ssa.InlineSite`'s `Upvalues`), as V8's
 inlined code reads a context it knows, and an assignment has the caller read
-its own captured bindings again, which may be the same cells.
+its own captured bindings again, which may be the same cells. A callee
+learned by its code is inlined behind a check of its code
+(`ssa.OpSameCode`, `mir`'s `byCode` check as a guard; among a call's several, `ssa.OpCodeIs`),
+where its body reads nothing of its closure but its captured bindings
+(`jitByCodeInlinable`): the inlined frame reads and assigns them in the
+cells of the function the call calls, its frame's register 0, found again
+at each read (`ssa.OpUpvalueCell`'s Aux 3: three loads more than from the
+known cells), as V8's TurboFan inlines a target its feedback cell names,
+taking the context from the call's target. The frame's states hold its
+register 0 whether its code reads it or not, and the exits and the calls
+of Go it makes name the level by a closure of the template that captures
+nothing (`jitTemplateClosure`): Go makes the level's frame of the closure
+in its register 0 (`jitRegInlined`, `jitRegCallFrames`).
 
 ### Control flow
 
@@ -4388,8 +4416,10 @@ it by its hint (`regHint`).
 constructor (`call_w`, `call_method_w`, `new_w`), or a call in tail position
 (`tail_call_w`, `tail_call_method_w`), offered as the ordinary call
 (`jitRegCallOp`), of one function -- the one
-its site's cache holds and its code learned it calls, no other, not checked
-by its code; of several, see below -- that runs register code native callers may call, not the
+its site's cache holds and its code learned it calls, no other, or, checked
+by its code, any closure of one function whose body reads nothing of its
+closure but its captured bindings (see [Closures and cells](#closures-and-cells)); of several, see
+below -- that runs register code native callers may call, not the
 calling frame's own function, nor an arrow, is offered with its register code lowered for
 an inlined frame (`LowerRegInline`, `jitRegFeedback`'s `Inline`,
 `ssa.InlineSite`'s `Window`), asked by its own register feedback, what its
@@ -4420,7 +4450,7 @@ asm.js module, is offered so too, and taken into typed code only (see
 
 **Calls of several functions.** A plain call or a method's whose code
 learned it calls from two to four functions (`jitCallTargets`, V8's
-`kMaxCallPolymorphism`), none checked by its code, is offered each that
+`kMaxCallPolymorphism`), each checked by its object or by its code, is offered each that
 would be offered were it the call's only one, and a site of no program
 for each other (`jitRegFeedback`'s `InlineTargets`,
 `ssa.PolyInlineFeedback`), in the order of the call's targets, each judged
@@ -4430,7 +4460,8 @@ whose callees may be inlined are not, and are called natively as before.
 The builder inlines each it takes behind a check of the call's function
 against it (`inlinePoly`): the function's object is read once
 (`OpObjectOf`), the call's block branches on whether it is the first's
-(`OpObjectIs`) to that callee's frame, else to a block of the caller's at
+(`OpObjectIs`; a closure of its function, `OpCodeIs`, for one checked by
+its code) to that callee's frame, else to a block of the caller's at
 the call's PC that checks the second's, and so on (`planInlined`,
 `fillDispatch`, blocks no loop's back edges reach), and their results meet
 in a phi at the continuation. The call is judged as a whole first

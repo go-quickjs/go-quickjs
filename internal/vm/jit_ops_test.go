@@ -337,7 +337,7 @@ func TestJITRegArrayPooled(t *testing.T) {
 				cl := fn.Object().fn().closure
 				got := 0
 				for _, x := range r.jit.regLearnedOf(r.jitRegKeyOf(cl)).nativeCalls {
-					if x.obj == r.proto.arrayCtor && x.pool != nil {
+					if x.obj.is(r.proto.arrayCtor) && x.pool != nil {
 						got = int(x.pool.Room)
 					}
 				}

@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 	"unsafe"
@@ -81,9 +82,9 @@ func TestJITLearnedCopyCut(t *testing.T) {
 	if cap(c.nativeCalls) != len(c.nativeCalls) || cap(c.inlines) != len(c.inlines) {
 		t.Fatalf("a copy's capacity past its length: nativeCalls %d of %d, inlines %d of %d", len(c.nativeCalls), cap(c.nativeCalls), len(c.inlines), cap(c.inlines))
 	}
-	c.nativeCalls = append(c.nativeCalls, jitInline{pc: 7, obj: o})
+	c.nativeCalls = append(c.nativeCalls, jitInline{pc: 7, obj: jitWeakObjOf(o)})
 	for i, x := range room {
-		if x.pc != int32(100+i) || x.obj != nil {
+		if x.pc != int32(100+i) || x.obj.set() {
 			t.Fatalf("the live list's room written past its length at %d: %+v", 1+i, x)
 		}
 	}
@@ -126,9 +127,9 @@ func TestJITLearnedCopyCut(t *testing.T) {
 		snap.s.derive()
 		for _, x := range rooms {
 			// And an append through the copy, as a derivation's.
-			x.tg.learned.nativeCalls = append(x.tg.learned.nativeCalls, jitInline{pc: 1 << 30, obj: o})
+			x.tg.learned.nativeCalls = append(x.tg.learned.nativeCalls, jitInline{pc: 1 << 30, obj: jitWeakObjOf(o)})
 			l := x.tg.live.nativeCalls
-			if past := l[len(l):cap(l)]; !slices.Equal(past, x.past) {
+			if past := l[len(l):cap(l)]; !slices.Equal(jitLearnedCalls(past), jitLearnedCalls(x.past)) {
 				t.Errorf("%s: a derivation wrote the live list's room past its length", name)
 			}
 			appended += len(x.tg.learned.nativeCalls) - x.tg.nNative
@@ -197,7 +198,8 @@ func TestJITSnapshotFinishWritesTheAsking(t *testing.T) {
 			}
 			// An exit's, meanwhile: of a call the function makes, of an
 			// object no call is known to make.
-			exit := jitInline{pc: 0, obj: &Object{}, cl: cl}
+			met := &Object{}
+			exit := jitInline{pc: 0, obj: jitWeakObjOf(met), cl: jitWeakClosureOf(cl)}
 			e.nativeCalls = append(e.nativeCalls, exit)
 			finishes := r.jitState().goroutineTimes.FinishDerives
 			snap.s.finish()
@@ -208,6 +210,9 @@ func TestJITSnapshotFinishWritesTheAsking(t *testing.T) {
 			if got := jitLearnedCalls(e.nativeCalls); !slices.Equal(jitLearnedByCall(got), jitLearnedByCall(want)) {
 				t.Errorf("%s, derived before %v: finished\n%+v\nasked\n%+v", name, derived, got, want)
 			}
+			// Alive while the learning is asked of it: one that died is as
+			// never learned.
+			runtime.KeepAlive(met)
 			checked++
 		}
 		if checked == 0 {

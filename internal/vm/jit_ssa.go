@@ -1813,11 +1813,28 @@ func (fb *jitFeedback) keep() *jitFeedback {
 // jitInline is a call jitRegCallSeen has seen call a function it may
 // inline: the call's PC, the function, and how often native code has left
 // the inlined callee for Go there.
+//
+// What it names of the program -- the function and its closure, a loop's
+// callback, the classes -- it holds weakly (jitWeakObj, jitWeakClosure), as
+// V8's call feedback holds a call's targets: the learning outlives the
+// program's runs, and a function a run made, learned strongly, kept that
+// run's objects for as long as its template's learning lived, each run's
+// another. Code compiled for a target holds what it reads by address in its
+// keep (jitFeedback's holders, links and pools) while it lives. A target
+// that died is one the call never learned -- the learning lets it go when
+// it is next read or added to (jitEntry's pruneTargets), and a question
+// that meets it before then, finding it nil, passes over it -- but for
+// what the call learned of its function's code, its function made anew
+// (retirable): the call stays learned by its code, of the next closure it
+// meets (jitLearnedByCode). Nothing compares
+// one: it is of no comparable type (its _ field, first, taking no room),
+// which the compiler would make an equality function for.
 type jitInline struct {
+	_     [0]func()
 	pc    int32
-	cl    *closure
-	obj   *Object
 	exits uint32
+	cl    jitWeakClosure
+	obj   jitWeakObj
 	// pool, for a construction made natively, is where its objects come
 	// from (abi.ObjectPool); via marks a call of Function.prototype.call
 	// that calls cl's function (jitRegViaSeen).
@@ -1827,28 +1844,41 @@ type jitInline struct {
 	// jitLoops, on an array (jitRegForEachSeen), cb the closure of the callback
 	// it was given and cbObj its function object.
 	forEach bool
-	cb      *closure
-	cbObj   *Object
 	// cbLeft marks a loop whose callback, inlined in it, left native code
 	// too often (jitInlineLeft): called natively since.
 	cbLeft bool
-	// proto is a typed array's loop's typed arrays' prototype
-	// (jitLoopTyped), nil for an array's.
-	proto *Object
 	// byCode marks a function the call met two objects of, closures its
 	// maker makes anew at each call: called by its code (jitRegSameCode).
 	byCode bool
+	cb     jitWeakClosure
+	cbObj  jitWeakObj
+	// proto is a typed array's loop's typed arrays' prototype
+	// (jitLoopTyped), none for an array's.
+	proto jitWeakObj
 	// parent, for a construction with a class whose constructor is the
 	// one a class without one has (jitRegDerivedBase), is the class it
 	// extends, whose constructor cl is: the call checks obj's prototype is
 	// still it (ssa.CallSite's Parent).
-	parent *Object
+	parent jitWeakObj
 	// active, for a super() native code makes, is the class whose
 	// constructor's super() it is, whose prototype obj is: the parent,
 	// which cl's code -- obj's, or, obj a class with no constructor of its
 	// own, parent's -- constructs with (jitRegSuperTarget).
-	active *Object
+	active jitWeakObj
+	// tmpl is a closure of cl's template -- cb's, a loop's -- that
+	// captures nothing (jitTemplateClosure), held strongly: what a compile
+	// asks of the function a call learned by its code (byCode), whichever
+	// closure of it the call met last is alive, and what the learning keeps
+	// once the one it met has died (retirable). It holds the template's
+	// prepared state, which its closures share, and none of theirs: of a
+	// type of its own (jitTemplate), which parking holds as it is, the
+	// learning's own, not the program's (jitParkWeak).
+	tmpl *jitTemplate
 }
+
+// jitTemplate is a closure of a template that captures nothing, which the
+// learning makes and holds (jitInline's tmpl).
+type jitTemplate closure
 
 // jitCallsToInline is how often a call leaves native code before it is
 // looked at for inlining: a call seldom made is not worth compiling for.
@@ -1885,27 +1915,15 @@ const jitCallTargets = 4
 const jitInlineExits = 16
 
 // jitTarget is a call's target, at pc: the function object, and, for one
-// called by its code (jitInline's byCode), its closure.
+// called by its code (jitInline's byCode), its closure, held weakly as
+// the learning holds them (jitInline): the code's keep holds what the
+// code reads of them. Of no comparable type, as jitInline.
 type jitTarget struct {
+	_      [0]func()
 	pc     int32
 	byCode bool
-	obj    *Object
-	cl     *closure
-}
-
-// jitTargetsOf is what e's calls are decided to make, natively or inlined,
-// as a compile from now would be given them (jitEntry's ssaTargets).
-func jitTargetsOf(e *jitEntry) []jitTarget {
-	if e == nil || len(e.nativeCalls)+len(e.inlines) == 0 {
-		return nil
-	}
-	t := make([]jitTarget, 0, len(e.nativeCalls)+len(e.inlines))
-	for _, xs := range [2][]jitInline{e.nativeCalls, e.inlines} {
-		for _, x := range xs {
-			t = append(t, jitTarget{pc: x.pc, byCode: x.byCode, obj: x.obj, cl: x.cl})
-		}
-	}
-	return t
+	obj    jitWeakObj
+	cl     jitWeakClosure
 }
 
 // jitNativeCallers is how many callers' entries an entry tells when it
@@ -3285,14 +3303,14 @@ func (r *Runtime) jitInlineLeft(e *jitEntry, pc int) {
 				e.notInline = append(e.notInline, x.pc)
 				if e.callSites != nil {
 					e.callSites[pc] = jitCallDone
-					if x.obj != nil && x.cl.reg != nil {
+					if cl := x.closure(); (x.object() != nil || x.byCode) && cl != nil && cl.reg != nil {
 						// A construction's with its pool. A callee inlined
 						// by its closure alone, as register code's inlined
 						// levels are learned, has no object to be called
 						// natively by: its call is the generic one, which
 						// regCallTargets had met as a native call of no
 						// object and crashed on.
-						e.nativeCalls = append(e.nativeCalls, jitInline{pc: x.pc, cl: x.cl, obj: x.obj, pool: x.pool})
+						e.nativeCalls = append(e.nativeCalls, jitInline{pc: x.pc, cl: x.cl, obj: x.obj, pool: x.pool, tmpl: x.tmpl, byCode: x.byCode})
 						e.callSites[pc] = jitCallNative
 					}
 				}
@@ -3312,11 +3330,12 @@ type jitCallee struct {
 	cl *closure
 }
 
-// jitCountAt is how many of calls are at pc.
+// jitCountAt is how many of calls are at pc, their targets alive or
+// learned by their code (jitInline's learned).
 func jitCountAt(calls []jitInline, pc int) int {
 	n := 0
-	for _, x := range calls {
-		if int(x.pc) == pc {
+	for i := range calls {
+		if x := &calls[i]; int(x.pc) == pc && x.learned() {
 			n++
 		}
 	}
@@ -4422,7 +4441,7 @@ func (r *Runtime) jitRefillPoolsOf(e *jitEntry, pc int, o *Object) (refilled boo
 	// Both lists, without making one of them: this runs at every exit at
 	// a construction.
 	for _, x := range jitTargets(e) {
-		if int(x.pc) != pc || x.obj != o || x.pool == nil {
+		if int(x.pc) != pc || x.pool == nil || !x.obj.is(o) {
 			continue
 		}
 		if x.pool.Count == 0 {
@@ -4430,7 +4449,7 @@ func (r *Runtime) jitRefillPoolsOf(e *jitEntry, pc int, o *Object) (refilled boo
 			x.pool.Size = min(2*max(x.pool.Size, abi.PoolSize), abi.PoolCapacity)
 			r.jitFillPool(x.pool, o)
 			refilled = true
-		} else if x.cl == nil {
+		} else if !x.cl.set() {
 			// A built-in's, whose prototype the realm fixed.
 		} else if p := o.getOwnVisible(atomPrototype); !p.ok() || !p.value().IsObject() || unsafe.Pointer(p.value().Object()) != x.pool.Proto {
 			r.jitFillPool(x.pool, o)

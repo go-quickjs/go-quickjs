@@ -905,6 +905,12 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				o.Props[i] = x
 			case OpObjectIs:
 				vals[v.ID] = val{b: heap.Address != nil && heap.Address(a.p) == uintptr(v.Const.Bits)}
+			case OpSameCode:
+				// A function's closure, which the evaluator does not know.
+				return exit(v.State, ir.ExitKind(v.Aux))
+			case OpCodeIs:
+				// Nor here: none is.
+				vals[v.ID] = val{b: false}
 			case OpSameObject:
 				// A typed array's prototype the evaluator does not know.
 				if v.Index != 0 || heap.Address == nil || heap.Address(a.p) != uintptr(v.Const.Bits) {

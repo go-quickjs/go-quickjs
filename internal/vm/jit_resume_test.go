@@ -76,7 +76,7 @@ func TestJITResumeEntriesOnDemand(t *testing.T) {
 	fn := both.jit.global.getOwn(both.jit.atoms.intern("fact")).value().Object().fn().closure.fn
 	self := -1
 	for _, x := range jitTargets(fe) {
-		if x.cl != nil && x.cl.fn == fn {
+		if cl := x.closure(); cl != nil && cl.fn == fn {
 			self = int(x.pc)
 		}
 	}

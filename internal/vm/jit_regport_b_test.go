@@ -160,8 +160,8 @@ func jitPortInlinesNew(r *Runtime, cl *closure, o *Object) bool {
 		return false
 	}
 
-	return slices.ContainsFunc(e.inlines, func(x jitInline) bool { return x.obj == o }) &&
-		slices.ContainsFunc(slices.Concat(e.nativeCalls, e.inlines), func(x jitInline) bool { return x.obj == o && x.pool != nil })
+	return slices.ContainsFunc(e.inlines, func(x jitInline) bool { return x.obj.is(o) }) &&
+		slices.ContainsFunc(slices.Concat(e.nativeCalls, e.inlines), func(x jitInline) bool { return x.obj.is(o) && x.pool != nil })
 }
 
 // jitPortKeeps is how many keep cells cl's code uses: the stack form's

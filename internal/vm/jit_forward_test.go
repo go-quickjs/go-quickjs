@@ -222,7 +222,7 @@ func TestJITForwardingCallsNative(t *testing.T) {
 		names = append(names, "f2")
 	} else {
 		ll := r.jit.regLearned[r.jitRegKeyOf(jitGlobalClosureForTest(r, "loop"))]
-		if ll == nil || !slices.ContainsFunc(ll.inlines, func(x jitInline) bool { return x.cl != nil && x.cl.fn == f2.fn }) {
+		if ll == nil || !slices.ContainsFunc(ll.inlines, func(x jitInline) bool { return x.closure() != nil && x.closure().fn == f2.fn }) {
 			t.Fatalf("f2 has no code, and loop's does not inline it")
 		}
 	}

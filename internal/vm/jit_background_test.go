@@ -465,7 +465,7 @@ func TestJITBackgroundCallWaitsForItsTarget(t *testing.T) {
 	}
 	targets := 0
 	for _, x := range e.nativeCalls {
-		if x.cl != nil {
+		if x.closure() != nil {
 			targets++
 		}
 	}
