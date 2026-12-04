@@ -125,8 +125,23 @@ type jitFields struct {
 	jitLazyTop int
 	// jitBaseline is whether the runtime runs the baseline tier beside the
 	// optimizing one (Config.JITNoBaseline's opposite, with the JIT on):
-	// last, past every field native code reads.
+	// past every field native code reads before it.
 	jitBaseline bool
+	// blDue are the templates whose baseline budget the handlers spent
+	// since Go's last stop (blTick), blDueN how many: Go asks for their
+	// code at its next stop (blDrain) -- a check of the optimizing tier,
+	// an interrupt poll, a return to the host -- as V8's tick enqueues a
+	// function for the batch compiler, Go never entered for it. A full
+	// ring leaves the template to come due again soon.
+	blDue  [blDueRoom]*closureCode
+	blDueN int
+	// blDuePoll is what the interrupt budget is cut to where a template
+	// comes due (blDueAdd, the handlers' routine): 1 with the baseline
+	// tier alone, so that Go's next poll asks for its code, and asks again
+	// while it waits for its batch, as V8's budget interrupt does; with no
+	// end beside the optimizing tier, whose checks ask (jitRegCallTier,
+	// regBackEdgeJIT) and whose code's polls stay as they were.
+	blDuePoll int64
 }
 
 // jitTestConfig is what a test makes a runtime's JIT with, and may change
@@ -833,6 +848,15 @@ type jitCodeFields struct {
 	// the table and at a back edge's spent budget; the function's baseline
 	// code sets its own word (blUse's used).
 	jitBLUsed uint64
+	// blLeft counts the baseline tier's budget of the template's code:
+	// armed at the budget's end less the work (blArm), the feedback
+	// dispatcher's returns add the run's work -- the returning
+	// instruction's position, as V8's Return spends its budget -- and its
+	// back edges their distances, and the add that overflows spends it,
+	// the template then asked for (blDue). 0, which no add brings to an
+	// overflow, where nothing is counted. Last, after every field the
+	// handlers read before it.
+	blLeft int64
 }
 
 // hint is the hint of the code of cl's function, its template's closures'
@@ -1152,19 +1176,6 @@ type jitEntry struct {
 	// (jitRegMarkMoved). After every field the native handlers read
 	// (NativeLayout).
 	tierMarkOf weak.Pointer[closureCode]
-	// blWork is the work a register function's runs and loops have spent
-	// of the baseline tier's budget, where the optimizing tier counts its
-	// own beside it (jitBLSpend). It is last, after every field the native
-	// handlers read (NativeLayout).
-	blWork int64
-	// blCapRuns and blCapEdges are, where the baseline tier's budget left
-	// less than the optimizing tier armed the checks of the function's
-	// calls and of its back edges with (jitBLLeft), what the optimizing
-	// tier had armed them with: a check that comes before is the baseline
-	// tier's alone, which spends its budget and arms the checks with what
-	// the optimizing tier has left (jitBLRearm), as if none had been
-	// made. 0 where the baseline's budget does not bound them.
-	blCapRuns, blCapEdges int64
 }
 
 // jitLink is where native callers call a function's code, as V8's code

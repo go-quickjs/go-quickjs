@@ -1477,6 +1477,11 @@ func (r *Runtime) checkInterruptPoll() error {
 // for no measured gain.
 func (r *Runtime) checkInterruptNow() error {
 	r.interruptCounter = interruptCheckInterval
+	if jitBuilt {
+		// The templates whose baseline budget the handlers spent (blDue),
+		// asked for at this poll, as V8's tick enqueues them.
+		r.jitBLDrainDue()
+	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}

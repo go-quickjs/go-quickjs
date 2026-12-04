@@ -83,8 +83,27 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 		return false
 	}
 	counts, tick, enters := feedbackCounts(), feedbackTick(), feedbackEnters()
+	// The baseline budget's due paths (blTickAMD64), laid out of line once
+	// the part's own path has gone on in plain's handler.
+	var cold []func()
+	plain := h.plain
+	h.plain = func(main bool) {
+		plain(main)
+		if main {
+			for _, f := range cold {
+				h.later(f)
+			}
+			cold = nil
+		}
+	}
+	defer func() {
+		if len(cold) != 0 {
+			panic("nativegen: a baseline due path never laid")
+		}
+	}()
+	keep := func(f func()) { cold = append(cold, f) }
 	if jumps, bc := feedbackJumps(op); jumps {
-		feedbackEdgeAMD64(a, bc, !h.stencil)
+		feedbackEdgeAMD64(a, bc, !h.stencil, keep)
 	}
 	if partner, ok := latticeStepPartner(op); ok {
 		// A step-and-branch: its partner's lattice, which plain's
@@ -146,9 +165,14 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 		a.Jcc(CondG, skip)
 		a.MovImm(R8, 1)
 		a.Store8(R9, enters, R8)
-		// The lattice's last byte: the function has run to a return.
 		a.Bind(skip)
 		skip = a.NewLabel()
+		if !h.stencil {
+			// The baseline tier's budget: the run's work.
+			blRunWorkAMD64(a)
+			blTickAMD64(a, false, keep)
+		}
+		// The lattice's last byte: the function has run to a return.
 		latticeRanAMD64(a, skip)
 		// The caller's tier: the baseline table where its template has
 		// baseline code, for the return's dispatch to go on there.
@@ -211,7 +235,7 @@ func blCalleeAMD64(a *Asm, skip Label) {
 // interrupt budget, R11, so that plain's handler, the jump taken, leaves
 // it to Go's check. It uses RCX, R8 and R9, which plain's handlers set
 // before they read them.
-func feedbackEdgeAMD64(a *Asm, bc, up bool) {
+func feedbackEdgeAMD64(a *Asm, bc, up bool, later func(func())) {
 	fwd, toBL := a.NewLabel(), a.NewLabel()
 	if st := latticeStencil; st != nil {
 		// A stencil's offset, a constant of its instruction.
@@ -237,10 +261,14 @@ func feedbackEdgeAMD64(a *Asm, bc, up bool) {
 	a.Store(R9, feedbackEdges(), R8)
 	a.Jcc(CondG, toBL)
 	a.MovImm(R11, 1)
+	a.Bind(toBL)
+	if up {
+		// The baseline tier's budget: the back edge's distance.
+		blTickAMD64(a, true, later)
+	}
 	// A frame of a template with baseline code goes on in it at its back
 	// edge: the jump's dispatch, through the baseline table, finds the
 	// target's code. Its loop entered so, it is the interpreter's no more.
-	a.Bind(toBL)
 	if up {
 		a.CmpMemImm8(R9, ccRel(off("closureCode.jitBLMap")), 0)
 		a.Jcc(CondE, fwd)

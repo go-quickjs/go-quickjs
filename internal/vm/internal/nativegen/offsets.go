@@ -50,6 +50,8 @@ var (
 	ncCl        int32
 	ncTickAt    int32
 	ncCountsAt  int32
+	ncBLAt      int32
+	ncBLPollAt  int32
 	ncBLRet     int32
 	ncBLNext    int32
 	ncUsed      int32
@@ -337,6 +339,8 @@ func loadOffsets() {
 	ncCl = off("nativeCtx.cl")
 	ncTickAt = off("nativeCtx.tickAt")
 	ncCountsAt = off("nativeCtx.countsAt")
+	ncBLAt = off("nativeCtx.blAt")
+	ncBLPollAt = off("nativeCtx.blPollAt")
 	ncBLRet = off("nativeCtx.blRet")
 	ncBLNext = off("nativeCtx.blNext")
 	ncUsed = off("nativeCtx.used")

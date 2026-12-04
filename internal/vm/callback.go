@@ -207,6 +207,9 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 			// the Go table or the feedback dispatcher runs counts it
 			// (regTickRet): the kept callback's handlers count none.
 			regTickRet(cb.cl.closureCode)
+			if c := cb.cl.reg; c != nil {
+				r.blTick(cb.cl.closureCode, int64(len(c.rc.Code)))
+			}
 		}
 	default:
 		v, err = r.runReg(f, c, 0)

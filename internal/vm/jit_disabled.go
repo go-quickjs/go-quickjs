@@ -143,6 +143,12 @@ func (r *Runtime) frameAt(i int) *frame {
 // regTickRet counts nothing: there is no budget.
 func regTickRet(*closureCode) {}
 
+// blTick counts nothing: there is no baseline tier.
+func (*Runtime) blTick(*closureCode, int64) {}
+
+// jitBLDrainDue asks for nothing: there is no baseline tier.
+func (*Runtime) jitBLDrainDue() {}
+
 // regTickTail counts nothing: there is no budget.
 func (*Runtime) regTickTail(*closureCode) {}
 

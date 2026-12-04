@@ -536,6 +536,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.rcOff = unsafe.Offsetof(closureCode{}.reg) - ccBase
 	if ctx.disp == nativeFeedback && nativeFeedback != nativePlain {
 		ctx.tickAt, ctx.countsAt = nativeTickAt()
+		ctx.blAt, ctx.blPollAt = nativeBLAt()
 	}
 	ctx.states = make([]*regState, 8)
 	st.native = ctx

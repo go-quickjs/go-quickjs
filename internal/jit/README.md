@@ -5778,7 +5778,7 @@ table switches.
 
 **When.** A template is given baseline code when it has spent its
 baseline budget, 8 runs of its length in its runs or its back edges
-(`jitBLRuns`, `jitBLDue`), in batches of about 1,024 instructions placed
+(`jitBLRuns`), in batches of about 1,024 instructions placed
 together (`jitBLEnqueue`, `jitBLCompileBatch`; V8-like: V8 compiles its
 batch at 4 KB of estimated code, 7 bytes a byte of bytecode, about 585
 bytes of it, counting a function again each time it is enqueued as a
@@ -5786,10 +5786,29 @@ template due again is counted here; 1,024 register instructions are some
 145 KB of code), in the background where
 the runtime compiles there (`blJob`), installed at a check
 (`jitBLDrain`). `JITBaselineFirst` compiles at a template's first run.
-With both tiers on, the default (`WithJITBaseline`, `Config.JITNoBaseline`
-false), the two budgets are counted side by side (`jitBLSpend`, `jitBLLeft`): the
-optimizing tier's checks are armed with no more than the baseline's has
-left, and the optimizing tier compiles at its own budget as without.
+The budget is counted in a word of the template's own (`closureCode`'s
+`blLeft`), apart from the optimizing tier's: the feedback dispatcher's
+returns add the run's work -- the returning instruction's position, as
+V8's Return spends a function's budget -- and its back edges their
+distances, and the add that overflows has spent it (`blArm` arms it at
+the budget's end less the work). The handler then notes the template in
+the runtime's ring (`Runtime.blDue`, `blDueAMD64`/`blDueARM64`, through
+the write barrier's routine while the collector marks) and goes on: Go
+is not entered for it. Go reads the ring at its next stop -- a check of
+the optimizing tier's, an interrupt poll, a return to the host
+(`blDrain`, `blDueOf`) -- and asks for the code: the function's where the
+runtime has it, else the template queued for its batch, as V8's tick
+enqueues a function for its batch compiler. With the tier alone the
+interrupt budget is cut at a due (`blDuePoll`), so that the next poll
+asks, and a template waiting for its batch comes due again after as much
+work again, which counts towards the batch once more; beside the
+optimizing tier, whose checks ask again for a template that waits, its
+code's polls stay as they were. A full ring leaves the template to come
+due again after a little more work. The Go table counts the budget at
+returns only (`blTick`): a runtime the Go table runs has no baseline
+code. The optimizing tier's checks are armed as without the baseline
+tier, which with both tiers on, the default (`WithJITBaseline`,
+`Config.JITNoBaseline` false), compiles at its own budget as without.
 
 **One code for every template.** The code is the function's: one for
 its register code in a runtime (`blCodes`, which holds the register code

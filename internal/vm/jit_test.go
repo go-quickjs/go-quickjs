@@ -6299,6 +6299,12 @@ func TestJITSSAProfitReturns(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The optimizing tier alone: the judgment is of that tier's code, and
+	// the test needs drive's code compiled after its last site has run.
+	// With the baseline tier, drive's code for its loop is compiled again
+	// (again+osr) before that site, a method read, has run: the code exits
+	// at it, unfed, and is compiled again, its stretches judged anew.
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	// The collector off after one collection, which the judgments are not
 	// about: stretches its marking ended had not been judged.
 	runtime.GC()

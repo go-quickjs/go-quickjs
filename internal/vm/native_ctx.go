@@ -182,6 +182,13 @@ type nativeCtx struct {
 	// regTickTail counts it.
 	tickAt   uintptr
 	countsAt uintptr
+	// blAt and blPollAt are where, in such a context, a closureCode has,
+	// past ccBase, its baseline budget's count (blLeft), and the Runtime,
+	// past rtBase, the poll a spent budget cuts the interrupt budget to
+	// (blDuePoll); blAt 0 in every other context. The same tail call adds
+	// the run's work to the count, as a return adds it.
+	blAt     uintptr
+	blPollAt uintptr
 
 	// What only Go reads: the frame's state, and the states of the frames
 	// above the base frame, made when an exit leaves one of them to Go

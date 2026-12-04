@@ -2539,11 +2539,23 @@ and 2.
     unset), does that wherever GOMAXPROCS is more than 1; v8bench's
     figures without `-jitbackground` were taken compiling on the spot.
     The budget stays 8 runs of the function's length: at 16, 32 and 64,
-    EvalBundle was up to 25% slower at one thread. A check the
-    baseline's budget arms leaves the optimizing tier's warm-up and
-    budget as they were (`jitBLRearm`): before, such a check had ended
-    the warm-up early, and EvalBundle compiled 4,600 optimizing tier
-    functions with the tier against 4,400 without (4,406 now).
+    EvalBundle was up to 25% slower at one thread. The budget is a
+    word of the template's own (`blLeft`), armed so that the add that
+    spends it overflows: the feedback dispatcher's returns and calls in
+    tail position add the run's work, its back edges their distances,
+    and the Go table's returns and `regTickTail` the same. The add that
+    overflows notes the template in the runtime's ring (`blDue`, 32
+    templates; a template a full ring turns away comes due again a
+    little later), and Go asks for its code at its next stop
+    (`blDrain`): an interrupt poll, a check of the optimizing tier's, a
+    return to the host. With the tier alone the interrupt budget is cut
+    so that the next poll comes at once, and a call in tail position,
+    which has no ring of its own to write, sends the function's next
+    call to Go. So the tier arms no check of the optimizing tier's and
+    sends no call through Go beside it: that tier's warm-up and budget
+    are as without it. A check the baseline's budget had armed in that
+    tier's place had ended its warm-up early, and EvalBundle compiled
+    4,600 optimizing tier functions with the tier against 4,400 without.
     Both tiers against the optimizing tier alone, diagnostic, on an AMD
     Ryzen Threadripper PRO 9985WX:
 

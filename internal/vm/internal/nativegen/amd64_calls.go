@@ -1953,8 +1953,13 @@ func (g *nativeGen) tailTo() {
 	//
 	// The run the frame ends here counted, where the context counts
 	// runs, as regTickTail counts it: its counts' runs, and the budget's,
-	// its next call Go's at none.
-	noTick, noCount := a.NewLabel(), a.NewLabel()
+	// its next call Go's at none; and the baseline budget's (blLeft), the
+	// run's work, the call's position plus one, added as a return adds
+	// it. The add that overflows has spent it: with the baseline tier
+	// alone (blDuePoll 1) the function's next call is Go's, whose check
+	// asks for the template's code (jitRegCallTier, blDueOf); beside the
+	// optimizing tier, the next check of that tier's asks.
+	noTick, noCount, blCount := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(RDX, RDI, ncTickAt)
 	a.Op(Test, RDX, RDX, true)
 	a.Jcc(CondE, noTick)
@@ -1969,7 +1974,23 @@ func (g *nativeGen) tailTo() {
 	a.LoadIdx(RCX, R9, RDX, 1, 0)
 	a.OpImm(Sub, RCX, 1, true)
 	a.StoreIdx(R9, RDX, 1, 0, RCX)
-	a.Jcc(CondG, noTick)
+	a.Jcc(CondG, blCount)
+	a.MovImm(RCX, 1)
+	a.Store8(R9, offCCJITEnters, RCX)
+	a.Bind(blCount)
+	a.Load(RDX, RDI, ncBLAt)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, noTick)
+	blRunWorkAMD64(a)
+	a.LoadIdx(R8, R9, RDX, 1, 0)
+	a.Op(Add, R8, RCX, true)
+	a.StoreIdx(R9, RDX, 1, 0, R8)
+	a.Jcc(CondNO, noTick)
+	a.Load(RDX, RDI, ncBLPollAt)
+	a.Load(R8, RDI, ncRT)
+	a.LoadIdx(RCX, R8, RDX, 1, 0)
+	a.OpImm(Cmp, RCX, 1, true)
+	a.Jcc(CondNE, noTick)
 	a.MovImm(RCX, 1)
 	a.Store8(R9, offCCJITEnters, RCX)
 	a.Bind(noTick)

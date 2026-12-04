@@ -1956,8 +1956,10 @@ func rsJTypeof(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 // the instruction it ended at.
 func rhRet(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if jitBuilt {
-		// A run counted toward its function's budget (regTickRet).
+		// A run counted toward its function's budgets (regTickRet,
+		// blTick).
 		regTickRet(st.cl.closureCode)
+		st.r.blTick(st.cl.closureCode, int64(pc)+1)
 	}
 	return regDone
 }
@@ -1965,6 +1967,7 @@ func rhRet(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 func rhRetUndef(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if jitBuilt {
 		regTickRet(st.cl.closureCode)
+		st.r.blTick(st.cl.closureCode, int64(pc)+1)
 	}
 	return regDone
 }

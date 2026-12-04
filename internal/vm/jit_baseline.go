@@ -111,6 +111,10 @@ func (r *Runtime) SetJITBaselineFirst(on bool) {
 	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !on
 	if s := r.jit; s != nil {
 		s.blFirst, s.blOnly = on || JITBaselineFirst, on || JITBaselineOnly
+		r.blDuePoll = math.MaxInt64
+		if s.blOnly {
+			r.blDuePoll = 1
+		}
 	}
 }
 
@@ -171,6 +175,8 @@ func (r *Runtime) blGive(cc *closureCode, c *regCode, u *blUse) bool {
 	cc.jitBL = b
 	cc.jitBLMap = uintptr(unsafe.Pointer(&b.pcmap[0]))
 	cc.jitBLEntry = uintptr(b.code.Base()) + uintptr(b.pcmap[2])
+	// Its budget counted no more.
+	cc.blLeft = 0
 	if len(u.users) == cap(u.users) {
 		// The templates collected let go of before the slice grows.
 		u.users = slices.DeleteFunc(u.users, func(k weak.Pointer[closureCode]) bool { return k.Value() == nil })
@@ -271,6 +277,10 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 	}
 	s.blOnly = s.blOnly || JITBaselineOnly
 	s.blTier = s.blTier || JITBaselineTier || r.jitBaseline
+	r.blDuePoll = math.MaxInt64
+	if s.blOnly {
+		r.blDuePoll = 1
+	}
 	if s.blOnly {
 		// The optimizing tier compiles nothing: no budget of its counted,
 		// no call of the template sent to Go for one (jitRegCallTier's
@@ -278,23 +288,16 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 		cc.jitRegRefused = true
 		cc.jitRegTick, cc.jitRegTickSet = math.MaxInt64, math.MaxInt64
 		cc.jitRegEdges, cc.jitRegEdgesSet = math.MaxInt64, math.MaxInt64
-		if s.blTier {
-			// The baseline tier's budget: its runs' 8 and its loops' 8
-			// times its length of work (V8-like: V8's invocation count for
-			// feedback allocation, 8, starts Sparkplug's compile). The
-			// check that spends it compiles the template (jitBLDue).
-			n := int64(max(len(c.rc.Code), 1))
-			cc.jitRegTick, cc.jitRegTickSet = jitBLRuns, jitBLRuns
-			cc.jitRegEdges, cc.jitRegEdgesSet = jitBLRuns*n, jitBLRuns*n
-		}
 	}
 	if r.blAdopt(cc, c) {
-		if s.blOnly {
-			// Its budget counted no more, as jitBLDue leaves it.
-			cc.jitRegTick, cc.jitRegTickSet = math.MaxInt64, math.MaxInt64
-			cc.jitRegEdges, cc.jitRegEdgesSet = math.MaxInt64, math.MaxInt64
-		}
 		return
+	}
+	if s.blTier {
+		// The baseline tier's budget: its runs' 8 and its loops' 8 times
+		// its length of work (V8-like: V8's invocation count for feedback
+		// allocation, 8, starts Sparkplug's compile), counted by the
+		// handlers apart from the optimizing tier's (blLeft).
+		blArm(cc, c)
 	}
 	if (s.blFirst || JITBaselineFirst) && cc.jitBL == nil {
 		if cc.jitRegOps == nil {
@@ -308,55 +311,17 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 // V8's invocation_count_for_feedback_allocation, 8, the point at which a
 // function's feedback vector is made and Sparkplug's compile of it asked
 // for. Where the optimizing tier runs too, its budget is counted beside
-// this one, unchanged (jitBLSpend).
+// this one, unchanged: each in a word of its own (blLeft, jitRegTick).
 const jitBLRuns = 8
 
 // jitBLWork is the baseline tier's budget of register code c, in work:
 // jitBLRuns runs of its length.
 func jitBLWork(c *regCode) int64 { return jitBLRuns * int64(max(len(c.rc.Code), 1)) }
 
-// jitBLSpend spends work of the baseline tier's budget of cl's function,
-// its register code c, in a runtime whose optimizing tier runs beside it,
-// at the checks the optimizing tier's budget makes, which are armed with
-// no more than the baseline's has left (jitBLLeft): once its runs and its
-// loops have done jitBLWork, its baseline code is asked for (jitBLDue),
-// and at each check after until it is made, each counting it toward its
-// batch again.
-func (r *Runtime) jitBLSpend(cl *closure, c *regCode, work int64) {
-	cc := cl.closureCode
-	if cc == nil || cc.jitBL != nil || c.typed || cl.reg != c {
-		return
-	}
-	life := r.jitRegLifeOf(cl)
-	if life.blWork += work; life.blWork >= jitBLWork(c) {
-		r.jitBLDue(cl, c)
-	}
-}
-
-// jitBLLeft is the work left of the baseline tier's budget of cl's
-// function, its register code c, where the optimizing tier's is counted
-// beside it, which arms that one with no more (jitRegArm,
-// jitRegArmEdges): math.MaxInt64 where none is left or none is counted --
-// the tier off or alone, its code made, code it is not made for.
-func (r *Runtime) jitBLLeft(cl *closure, c *regCode) int64 {
-	s := r.jit
-	if s == nil || !s.blTier || s.blOnly || !r.runNative || c.typed || cl.reg != c || cl.closureCode.jitBL != nil {
-		return math.MaxInt64
-	}
-	var spent int64
-	if life := r.jitRegLifeIfAny(cl); life != nil {
-		spent = life.blWork
-	}
-	if left := jitBLWork(c) - spent; left > 0 {
-		return left
-	}
-	return math.MaxInt64
-}
-
 // JITBaselineTier compiles each template to baseline code once it has
 // spent jitBLRuns runs of its length, in its runs or its loops: alone in a
 // runtime whose optimizing tier is off (JITBaselineOnly), or beside the
-// optimizing tier, whose budget is counted as without it (jitBLSpend): a
+// optimizing tier, whose budget is counted as without it (blLeft): a
 // tool's switch for every runtime of the process (v8bench's
 // -jitbaselineonly). Each runtime runs the tier by default
 // (Config.JITNoBaseline).
@@ -371,49 +336,102 @@ func (r *Runtime) JITBaselineEnabled() bool { return r.jitBaseline }
 // code at their budget point.
 func (r *Runtime) jitBLTierOn() bool { return r.jit != nil && r.jit.blTier }
 
-// jitBLDue is the baseline tier's check of cl's template, c its register
-// code: at the check its budget's end makes -- the call after its last
-// run that counted it, or its loop's back edge -- its baseline code
-// compiled, and its budget counted no more.
-func (r *Runtime) jitBLDue(cl *closure, c *regCode) {
-	cc := cl.closureCode
+// blDueRoom is how many templates the handlers note as due (blDue)
+// between two of Go's stops; a template past it comes due again after
+// blDueRetry more work.
+const (
+	blDueRoom  = 32
+	blDueRetry = 64
+)
+
+// blArm arms cc's count of the baseline tier's budget of its code c
+// (closureCode's blLeft): the add that spends jitBLWork(c) overflows.
+func blArm(cc *closureCode, c *regCode) {
+	cc.blLeft = math.MaxInt64 - jitBLWork(c) + 1
+}
+
+// blTick counts work of cc's baseline budget in the Go table (and where Go
+// ends a run the handlers do not, regTickTail and the kept callbacks'), as
+// the feedback dispatcher's returns and back edges count it (nativegen's
+// feedback.go): the add that overflows notes the template as due.
+func (r *Runtime) blTick(cc *closureCode, work int64) {
 	if cc == nil {
 		return
 	}
-	s := r.jit
-	if c.typed || !r.jitEnabled || !r.runNative || cl.reg != c {
-		if s != nil && s.blOnly {
-			// No baseline code, and no other tier: its budget counted no
-			// more, its calls the interpreter's, not sent to Go each time.
-			cc.jitRegTick, cc.jitRegTickSet = math.MaxInt64, math.MaxInt64
-			cc.jitRegEdges, cc.jitRegEdgesSet = math.MaxInt64, math.MaxInt64
-			cc.jitEnters = false
+	n := cc.blLeft + work
+	spent := n < cc.blLeft
+	cc.blLeft = n
+	if spent {
+		r.blDueAdd(cc)
+	}
+}
+
+// blDueAdd notes cc as due (blDue), as the handlers' routine does; where
+// the ring is full, its count comes due again after blDueRetry more work.
+// Either way Go's next poll reads the ring.
+func (r *Runtime) blDueAdd(cc *closureCode) {
+	if r.blDueN < len(r.blDue) {
+		r.blDue[r.blDueN] = cc
+		r.blDueN++
+	} else {
+		cc.blLeft = math.MaxInt64 - blDueRetry + 1
+	}
+	if r.blDuePoll == 1 {
+		// The next back edge's check and the next call's poll read the
+		// ring.
+		r.backEdges, r.interruptCounter = 1, 1
+	}
+}
+
+// blDrain asks for the code of every template noted as due (blDue), at a
+// stop of Go's: a check of the optimizing tier's, an interrupt poll, a
+// return to the host.
+func (r *Runtime) blDrain() {
+	n := r.blDueN
+	r.blDueN = 0
+	for i := range n {
+		cc := r.blDue[i]
+		r.blDue[i] = nil
+		if cc != nil {
+			r.blDueOf(cc)
 		}
+	}
+}
+
+// jitBLDrainDue is blDrain where any template is due: the interrupt
+// poll's (checkInterruptNow).
+func (r *Runtime) jitBLDrainDue() {
+	if r.blDueN != 0 {
+		r.blDrain()
+	}
+}
+
+// blDueOf is the baseline tier's ask for cc's code, its budget spent: the
+// function's code where the runtime has it (blAdopt), else the template
+// queued for its batch (jitBLEnqueue). With the tier alone, a template
+// still waiting for its batch comes due again after as much work again,
+// which counts towards the batch once more.
+func (r *Runtime) blDueOf(cc *closureCode) {
+	c := cc.reg
+	if c == nil || c.typed || cc.jitBL != nil || !r.jitEnabled || !r.runNative {
 		return
 	}
+	s := r.jitState()
 	s.blDues++
 	if cc.jitRegOps == nil {
 		// The lattice, where the template's first run made none.
 		cc.jitRegOps = make([]uint8, len(c.rc.Code)+2)
 	}
-	if cc.jitBL == nil && !r.blAdopt(cc, c) {
-		r.jitBLEnqueue(cc, c)
-	}
-	if !s.blOnly {
+	if r.blAdopt(cc, c) {
 		return
 	}
-	if cc.jitBL == nil && (s.blQueued > 0 || s.blPending[c]) {
-		// Waiting for its batch: due again after as much work again,
-		// which counts towards the batch once more.
-		n := int64(max(len(c.rc.Code), 1))
-		cc.jitRegTick, cc.jitRegTickSet = jitBLRuns, jitBLRuns
-		cc.jitRegEdges, cc.jitRegEdgesSet = jitBLRuns*n, jitBLRuns*n
-		cc.jitEnters = false
-		return
+	r.jitBLEnqueue(cc, c)
+	if cc.jitBL == nil && s.blOnly {
+		// With the tier alone, due again after as much work again, which
+		// counts towards the batch once more. Beside the optimizing tier,
+		// counted no more: the batch fills with other templates' asks.
+		blArm(cc, c)
 	}
-	cc.jitRegTick, cc.jitRegTickSet = math.MaxInt64, math.MaxInt64
-	cc.jitRegEdges, cc.jitRegEdgesSet = math.MaxInt64, math.MaxInt64
-	cc.jitEnters = false
 }
 
 // jitBLTable is the table a frame of cc's template dispatches through, in
@@ -745,58 +763,19 @@ func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 }
 
 // blRearm gives c's function, whose baseline code was just let go of
-// (jitBLDrop), its baseline budget again, and has users, the templates
-// that had the code, count it: the tier's check compiles the function
-// again once it is hot again, as V8 begins a function's budget anew once
-// its code is flushed. Its budget left spent, and the templates' counts
-// as they were -- of no end for a function the optimizing tier refused or
-// has code for, beside the tier -- the function stayed on the handlers
-// for good. Beside the optimizing tier, the counts are capped as that
-// tier's arming is (jitRegArm, jitRegArmEdges): what it armed kept
-// (blCapRuns, blCapEdges), what it counted since kept, for the check that
-// comes first to be the baseline's alone.
+// (jitBLDrop), its baseline budget again: users, the templates that had
+// the code, count it from the start (blArm), and the tier's ask compiles
+// it again once it is hot again, as V8 begins a function's budget anew
+// once its code is flushed. Counting nothing more, the function -- one the
+// optimizing tier refused or has code for among them -- had stayed on
+// the handlers for good.
 func (s *jitState) blRearm(c *regCode, users []weak.Pointer[closureCode]) {
 	if c.typed || !s.blTier && !s.blOnly {
 		return
 	}
-	runs, work := int64(jitBLRuns), jitBLWork(c)
-	if s.blOnly {
-		// Armed as the template's first run arms it (jitBLFirstRun).
-		for _, w := range users {
-			if cc := w.Value(); cc != nil && cc.jitBL == nil {
-				cc.jitRegTick, cc.jitRegTickSet = runs, runs
-				cc.jitRegEdges, cc.jitRegEdgesSet = work, work
-			}
-		}
-		return
-	}
-	var life *jitEntry
 	for _, w := range users {
-		if cc := w.Value(); cc != nil && cc.jitRegKey.Pointer != (weak.Pointer[bytecode.Function]{}) {
-			if life = s.regLearned[cc.jitRegKey]; life != nil {
-				break
-			}
-		}
-	}
-	if life == nil {
-		// No budget kept for the function: its next check begins one.
-		return
-	}
-	life.blWork = 0
-	for _, w := range users {
-		cc := w.Value()
-		if cc == nil || cc.jitBL != nil {
-			continue
-		}
-		if cc.jitRegTick > runs {
-			// What was counted since the arming kept: the arming moved
-			// down by what is no longer left of it.
-			life.blCapRuns = max(life.blCapRuns, cc.jitRegTickSet)
-			cc.jitRegTick, cc.jitRegTickSet = runs, cc.jitRegTickSet-(cc.jitRegTick-runs)
-		}
-		if cc.jitRegEdges > work {
-			life.blCapEdges = max(life.blCapEdges, cc.jitRegEdgesSet)
-			cc.jitRegEdges, cc.jitRegEdgesSet = work, cc.jitRegEdgesSet-(cc.jitRegEdges-work)
+		if cc := w.Value(); cc != nil && cc.jitBL == nil {
+			blArm(cc, c)
 		}
 	}
 }
@@ -975,47 +954,4 @@ func (r *Runtime) jitBLStats() (compiles, insns, stencils, bytes int, took time.
 	}
 	s := r.jit
 	return s.blCompiles, s.blInsns, s.blStencilInsns, s.blBytes, s.blTime
-}
-
-// jitBLRearm arms the checks of cl's function, its register code c, after
-// one the baseline tier's budget armed alone (jitEntry's blCapRuns and
-// blCapEdges): its calls' with runs and its back edges' with edges, where
-// not 0, what the optimizing tier has left of its own arming, no more than
-// the baseline's budget has left. The check ends nothing of the
-// optimizing tier's: its feedback's warm-up and its budget are its own
-// arming's, of which its caller has spent the work the check counted, no
-// more. V8-like: V8 counts one interrupt budget, which Sparkplug's and
-// TurboFan's thresholds each read; here each tier arms the one count of
-// checks, and a check the other's arming made spends of its own only
-// what it counted.
-func (r *Runtime) jitBLRearm(cl *closure, c *regCode, life *jitEntry, runs, edges int64) {
-	cc := cl.closureCode
-	b := r.jitBLLeft(cl, c)
-	if runs > 0 {
-		// The runs counted so far kept, as jitRegArm keeps them: the
-		// optimizing tier's ratio of a callee's runs to its native
-		// callers' reads them (jitRegCalledOften).
-		life.invoked = jitRegInvoked(cl, life)
-		left := runs
-		life.blCapRuns = 0
-		if b != math.MaxInt64 {
-			n := int64(max(len(c.rc.Code), 1))
-			if capped := max((b+n-1)/n, 1); capped < left {
-				life.blCapRuns, left = left, capped
-			}
-		}
-		cc.jitRegTick, cc.jitRegTickSet = left, left
-		// Its calls go on in their tiers until the runs are counted, as
-		// jitRegArm has them: the call that ended the budget had sent
-		// every call after it to Go, each a check of one run.
-		cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
-	}
-	if edges > 0 {
-		left := edges
-		life.blCapEdges = 0
-		if b < left {
-			life.blCapEdges, left = left, b
-		}
-		cc.jitRegEdges, cc.jitRegEdgesSet = left, left
-	}
 }

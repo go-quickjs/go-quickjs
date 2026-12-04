@@ -20,6 +20,14 @@ func nativeTickAt() (tick, counts uintptr) {
 	return unsafe.Offsetof(closureCode{}.jitRegTick) - ccBase, unsafe.Offsetof(closureCode{}.jitRegCounts) - ccBase
 }
 
+// nativeBLAt is where a closureCode has, past ccBase, its baseline
+// budget's count, and the Runtime, past rtBase, the poll a spent budget
+// cuts the interrupt budget to, which a feedback context's tail calls
+// count and read (nativeCtx's blAt).
+func nativeBLAt() (left, poll uintptr) {
+	return unsafe.Offsetof(closureCode{}.blLeft) - ccBase, unsafe.Offsetof(Runtime{}.blDuePoll) - rtBase
+}
+
 // nativeFeedbackTableAddr is the feedback dispatcher's table's address.
 func nativeFeedbackTableAddr() uintptr
 

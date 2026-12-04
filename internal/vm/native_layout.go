@@ -28,8 +28,12 @@ import (
 var slotEmptyPos int32 = slotEmpty
 
 // nativeLayoutJIT are the JIT's types the generator reads, in a build with
-// it (native_layout_jit.go): the bridge's (jit_bridge.go).
-var nativeLayoutJIT []reflect.Type
+// it (native_layout_jit.go): the bridge's (jit_bridge.go); and
+// nativeLayoutJITConsts its constants: the baseline tier's ring's.
+var (
+	nativeLayoutJIT       []reflect.Type
+	nativeLayoutJITConsts map[string]uint64
+)
 
 func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64) {
 	offsets, sizes = map[string]uintptr{}, map[string]uintptr{}
@@ -232,6 +236,9 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 	}
 	if jitBuilt {
 		consts["jitBuilt"] = 1
+	}
+	for k, v := range nativeLayoutJITConsts {
+		consts[k] = v
 	}
 	return offsets, sizes, consts
 }

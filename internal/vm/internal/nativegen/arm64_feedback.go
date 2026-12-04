@@ -18,6 +18,10 @@ func feedbackARM64(v *variant) (*block, error) {
 	counts, tick, enters := feedbackCounts(), feedbackTick(), feedbackEnters()
 	at := map[bytecode.ROp]int{}
 	labels := map[bytecode.ROp]Label{}
+	// The baseline budget's due paths (blTickARM64), laid after the
+	// handlers.
+	var cold []func()
+	keep := func(f func()) { cold = append(cold, f) }
 	for _, op := range handlerOps {
 		if !v.has(op) {
 			continue
@@ -31,7 +35,7 @@ func feedbackARM64(v *variant) (*block, error) {
 			continue
 		}
 		if jumps, bc := feedbackJumps(op); jumps {
-			feedbackEdgeARM64(a, bc)
+			feedbackEdgeARM64(a, bc, keep)
 		}
 		if partner, ok := latticeStepPartner(op); ok {
 			// A step-and-branch: its partner's lattice, as amd64's.
@@ -118,6 +122,9 @@ func feedbackARM64(v *variant) (*block, error) {
 			a.MovImm(rD, 1)
 			a.Store8(r9, enters, rD)
 			a.Bind(left)
+			// The baseline tier's budget: the run's work.
+			blRunWorkARM64(a)
+			blTickARM64(a, false, keep)
 			// The lattice's last byte: the function has run to a return.
 			latticeRanARM64(a)
 			// The caller's tier: the baseline table where its template
@@ -128,6 +135,9 @@ func feedbackARM64(v *variant) (*block, error) {
 		}
 		a.Load(rJ, rTab, 8*int32(v.slotPlain(op)))
 		a.Br(rJ)
+	}
+	for _, f := range cold {
+		f()
 	}
 	resume, typedResume := Label(-1), Label(-1)
 	bridgeLate, bridge := bridgeARM64(a, v)
@@ -241,7 +251,7 @@ func blResumeOfARM64(a *Asm, mapField string, interp int) Label {
 // budget has left for back edges, and, where none is left, the interrupt
 // budget, rBud, ended. It uses rC, r8 and r9, which plain's handlers set
 // before they read them.
-func feedbackEdgeARM64(a *Asm, bc bool) {
+func feedbackEdgeARM64(a *Asm, bc bool, later func(func())) {
 	fwd := a.NewLabel()
 	if bc {
 		a.Sbfx(rC, rW, 32, 32)
@@ -258,9 +268,11 @@ func feedbackEdgeARM64(a *Asm, bc bool) {
 	a.CmpImm(r8, 0, true)
 	a.BCond(GT, toBL)
 	a.MovImm(rBud, 1)
+	a.Bind(toBL)
+	// The baseline tier's budget: the back edge's distance.
+	blTickARM64(a, true, later)
 	// A frame of a template with baseline code goes on in it at its back
 	// edge, as amd64's.
-	a.Bind(toBL)
 	a.Load(r8, r9, ccRel(off("closureCode.jitBLMap")))
 	a.Cbz(r8, fwd, true)
 	a.Load(rTab, rTab, 8*int32(blSlotBL()))

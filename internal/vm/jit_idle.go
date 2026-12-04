@@ -27,6 +27,8 @@ import (
 // (jitRegParkSome). The looks are the flush's own and a comparison of
 // times, so most of a host's short calls pay two clocks' reads.
 func jitReturned(r *Runtime) {
+	// The templates whose baseline budget the turn spent (blDue).
+	r.jitBLDrainDue()
 	s := r.jit
 	if s == nil {
 		return
