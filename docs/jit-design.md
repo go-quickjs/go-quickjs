@@ -3072,12 +3072,72 @@ Neither waits for the other.
   are made on the spot: about twice Maglev's a compile. The harnesses
   differ -- Octane's repeats the benchmark, ours times one run's
   compiles -- so the totals compare roughly, the figures a compile more
-  closely. The compiler is to be made much faster, phase by phase, with
-  `-jitcompile` and `TestJITCompileWork` holding each step to its
-  measured work: the SSA's build and optimization, the backend's
-  analyses, the register allocation and the encoding, and the garbage
-  each compile leaves. Every compile the rules add is paid at this
-  price, so the price comes first.
+  closely.
+
+  *Measured.* Profiled with `-jitcompile 30` over Octane's Typescript,
+  Mandreel, zlib, PdfJS and Gameboy, a compile is the build 36%, the
+  optimization 22%, emission 17%, register allocation 16%, encoding 5%,
+  and the workspace's rewind 3%. The profile is flat: no function but
+  the assembler's final pass has more than 3.5% of its own, and 89% of
+  the time is the compiler's own code, not allocation or copying. A
+  Typescript compile builds 460 values and keeps 307, in 68 blocks, with
+  135 frame states, 90 deoptimization exits and 26 KB of code.
+  - The VM's answers to the builder were a tenth of the time and about a
+    third of the garbage. Made without an allocation each (a source
+    passed by its address, inline sites from chunks, a callee's two
+    feedback records in one), Typescript's compiles allocate 248,000
+    objects a run against 436,000, the time level or faster: 536.5 ms
+    against 562.9, its build 7% faster (Ryzen 5 3600, `-jitcompile
+    10`).
+  - Nothing else is worth more than 1% without changing the code. The
+    assembler's final pass is three linear walks of a compile's 1,722
+    jumps and 3.3 rounds over its 510 that may shorten; tightening the
+    rounds saved 3% of it. Elsewhere -- the frame states' walks, the
+    states' build, removeDead's sweeps (2.2 a compile, a fifth removing
+    nothing), the facts' walk, the allocator's liveness -- the time is
+    the work each value asks, not overhead around it.
+  - *Code size.* Deoptimization exits are already V8's form: a guard
+    branches to a stub that names its description and jumps to the
+    code's one exit routine, which saves the registers for Go to write
+    the frame from the description, as `CallForDeoptimization` calls
+    the `DeoptimizationEntry` builtin; the stub is 15 bytes against
+    V8's 4, as native code makes no call. The bytes are in slow paths
+    that run routinely: equality's string comparison and call of Go
+    inline at each site (17% of the bytes, 27% of the jumps), the
+    operands a call of Go writes, two words and 33 bytes each, and the
+    native call's sequence, 339 bytes a site, where V8 calls
+    `StringEqual` and `Call` builtins. Shared routines for them would
+    take about 40% of the bytes, but emission and encoding are a fifth of
+    a compile: 7 to 9% of it, by that measure. Two were built and
+    measured: exits named by an index into a table the code keeps (10
+    bytes a stub, 7 near), and the strings' units compared by one
+    routine a code. Together they cut 2 to 4% of the code's bytes and 3%
+    of its jumps, but compile time stayed level (Typescript 509.2 ms
+    against 509.3, -jitcompile 10 on a Ryzen 5 3600) and run time did not
+    clearly hold, so they were not kept. A call of Go's operands read
+    from a per-site description, and the native call's sequence through
+    a shared routine, repeat what cd8374966 measured and gave up: reading
+    the operands and saving every register cost about 8 ns a call of Go,
+    Octane 7.9% slower.
+  - *Frame states.* Maglev gives every eager deopt its latest
+    checkpointed frame until a side effect or a merge drops it, and the
+    interpreter runs again the bytecodes after it. Counted over the V8
+    suite, Octane, Are We Fast Yet, ssr and the micro-benchmarks, that
+    form would remove 6 to 22% of our states (31% on Octane with every
+    doubtful op taken as pure; 34% of Typescript's), since most serve
+    exits that are not deoptimizations -- calls, inlined callees'
+    guards, which exit to Go, the root's exits to Go, polls, blocks'
+    states -- and a third only where an inlined callee's guard
+    deoptimized as V8's does (37 to 44% on Octane, the V8 suite and Are
+    We Fast Yet; 14 and 20% on ssr and the micro-benchmarks). That is
+    about 3.5% of a Typescript compile, 7.5% at the most.
+
+  So a compile's cost here follows what the tier handles -- the values,
+  the frame states and the exits -- and the compiler spends it with
+  little to spare. Maglev's cost a compile would take a change in what
+  the tier does: fewer routine exits from its code, and guards that
+  deoptimize rather than leave to Go; not a faster compiler of what it
+  does now.
 - *The JIT's fixed cost.* DeltaBlue's first run takes 8.9 ms with every
   compile in the background, against 5.1 ms interpreted, and allocates
   2.2 MB against 0.5 MB (Ryzen 5 3600). What makes up the difference is
