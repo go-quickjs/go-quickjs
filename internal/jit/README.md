@@ -4959,7 +4959,27 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   it: `ReturnTo` is read at every return already, and rewriting it, a code
   address, needs no barrier.
 
-The first is the realm's *no-elements protector* (`elemsWatch`), V8's
+*Stable prototype chains*, as V8's `DependOnStablePrototypeChains`: a
+read's holders, an add's prototypes and the chain of a receiver the code
+does not make were each compared with the layout the code was compiled
+for, prototype by prototype. Where the compile's feedback has the
+validity cell of the chain from its first holder up (`chainCell`, taken
+on the goroutine, or by a snapshot's gather), every holder on it having
+the layout the site is compiled for once it was taken, the first holder
+carries it (`ssa.Holder`'s `Cell`, `jitChainCells`); mir compares none of
+the chain's layouts (`chainDep`) and records the cell (`Code.Cells`), and
+the install lists the code on it, or refuses it where it is invalid. The
+cell is invalidated before any object on its chain changes its layout or
+its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,
+an attribute or an accessor defined, an insertion -- `setProto`,
+polyproto's), which breaks its code (`cellBroken`). The receiver's own
+layout is still compared: it says the first holder. A megamorphic site
+compares its chains still, to search where they changed, and so does a
+chain past what the interpreter's caches hold, which their cells, not
+their holders, answer; a chain whose first holder has no cell (a
+prototype the runtime gives no layout of its own) is compared too.
+
+The second is the realm's *no-elements protector* (`elemsWatch`), V8's
 `NoElementsProtector`: the realm's Array.prototype and Object.prototype
 hold no element, no sparse elements and no index in their tables, and the
 first's prototype is the second, whose is none. Pushes, appends at an

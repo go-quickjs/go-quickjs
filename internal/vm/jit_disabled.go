@@ -35,6 +35,13 @@ func (*Runtime) armElemsWatch() {}
 // elemsBroken is never called without the JIT: nothing is watched.
 func elemsBroken[_ any](*Object) {}
 
+// jitDeps is the code a dependency has, which only the JIT's code is:
+// none without it (protoCell's deps).
+type jitDeps struct{}
+
+// cellBroken is never called without the JIT: no cell has code.
+func cellBroken[_ any](*jitDeps) {}
+
 // The memory meter names these types; builds without the JIT have none.
 type jitState struct{}
 type jitEntry struct{}

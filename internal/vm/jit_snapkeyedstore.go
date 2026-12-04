@@ -113,6 +113,11 @@ func (k jitKeyedSrc) keyName(a Atom) string                                 { re
 func (k jitKeyedSrc) unindexed(next *shape) bool                            { return k.d.unindex[next] }
 func (k jitKeyedSrc) ctx() jitPropCtx                                       { return jitPropCtx{} }
 
+// protoCell and protoNow know no chain: a keyed store's chains are
+// compared (jitChainCells).
+func (k jitKeyedSrc) protoCell(*Object) *protoCell { return nil }
+func (k jitKeyedSrc) protoNow(*Object) *shape      { return nil }
+
 func (k jitKeyedSrc) cellAdd(c *propCache) (jitDeepAdd, bool) {
 	for i := range k.d.cells {
 		if x := &k.d.cells[i]; x.from == c.shape && x.next == c.next && x.p1 == c.p1 {

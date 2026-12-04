@@ -29,7 +29,11 @@ type core struct {
 	// noElements says the code left out a check of the realm's array
 	// prototypes for elements (noElementsDep): Code's NoElements.
 	noElements bool
-	order      []*ssa.Block
+	// cells are the validity cells of the prototype chains the code takes
+	// as compiled without comparing their layouts (chainDep): Code's
+	// Cells.
+	cells []uintptr
+	order []*ssa.Block
 	// lazy values have no location: constants used only by frame states,
 	// and boxes used only by frame states and returns, which are
 	// rematerialized where needed. lazy, locs and hasLoc are by value ID.
@@ -895,6 +899,12 @@ type Code struct {
 	// either is given one, as V8's code depends on its
 	// NoElementsProtector; the install lists the code on it.
 	NoElements bool
+	// Cells are the validity cells of the prototype chains the code takes
+	// as they were compiled, their layouts not compared (ssa.Holder's
+	// Cell): the code depends on each, which the VM invalidates before
+	// any object on its chain changes its layout or its prototype; the
+	// install lists the code on each, or refuses it where one is invalid.
+	Cells []uintptr
 	// TailEntry is the offset of the entry another function's call in
 	// tail position jumps to (ssa.Func's TailEntry), or -1 for none: a
 	// routine that makes what the call entry makes past the frame's window,
@@ -977,6 +987,32 @@ func (c *core) viewExits() func() {
 	was := c.exitView
 	c.exitView = true
 	return func() { c.exitView = was }
+}
+
+// chainDep reports whether the code takes the prototype chain whose first
+// holder is h as compiled, comparing none of its layouts -- h has the
+// chain's validity cell (ssa.Holder's Cell) -- and records the cell the
+// code then depends on (Code's Cells).
+func (c *core) chainDep(h ssa.Holder) bool {
+	if h.Cell == 0 {
+		return false
+	}
+	if !slices.Contains(c.cells, h.Cell) {
+		c.cells = append(c.cells, h.Cell)
+	}
+	return true
+}
+
+// chainLast is the last holder of a chain, its first two holders and the
+// rest past them, or none.
+func chainLast(holders [2]ssa.Holder, more []ssa.Holder) ssa.Holder {
+	if len(more) != 0 {
+		return more[len(more)-1]
+	}
+	if holders[1].Object != 0 {
+		return holders[1]
+	}
+	return holders[0]
 }
 
 // isLazy reports whether v has no location of its own (core.lazy).

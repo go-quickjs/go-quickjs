@@ -512,7 +512,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
@@ -9761,6 +9761,11 @@ func (c *compiler) savingCall(stub bool) {
 // before -- and, if null, the last has none. It leaves the last in
 // scratchA. It uses every scratch register.
 func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
+	if len(chain) != 0 && c.chainDep(chain[0]) {
+		// As compiled, by the chain's validity cell (chainDep).
+		c.movImm(scratchA, uint64(chain[len(chain)-1].Object))
+		return
+	}
 	// Each object's layout, which says its prototype, the next or, for
 	// the last where null is set, none (holder).
 	for _, h := range chain {
@@ -9796,9 +9801,10 @@ func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label
 	// The prototype chain the cache found, as the VM's propCache.adds
 	// checks it: each prototype's layout, which says the next, as From says
 	// the first, and the last's none (holder); none for a literal's field,
-	// which its prototypes do not intercept.
-	if !add.Define {
-		for _, h := range add.Chain() {
+	// which its prototypes do not intercept; none where the code depends
+	// on the chain's validity cell (chainDep).
+	if chain := add.Chain(); !add.Define && (len(chain) == 0 || !c.chainDep(chain[0])) {
+		for _, h := range chain {
 			c.movImm(scratchC, uint64(h.Object))
 			c.a.Load(scratchB, scratchC, c.enc.ObjectShape)
 			c.cmpWord(scratchB, uint64(h.Shape))
@@ -10569,8 +10575,15 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 		// a new prototype (the VM's setProto), so that the receiver's
 		// layout says the first holder, and each holder's the next: only
 		// the holders' layouts are compared, as the VM's propCache.holder
-		// compares them, not each prototype read through its object's.
-		for j := 0; j < len(k.Holders)+len(k.More); j++ {
+		// compares them, not each prototype read through its object's --
+		// and none where the code depends on the chain's validity cell
+		// (chainDep), which the VM invalidates before any of them changes:
+		// the last holder's table is the property's. A megamorphic site
+		// compares them still, to search where they changed.
+		if !wide && c.chainDep(k.Holders[0]) {
+			c.movImm(scratchA, uint64(chainLast(k.Holders, k.More).Object))
+		}
+		for j := 0; j < len(k.Holders)+len(k.More) && (wide || k.Holders[0].Cell == 0); j++ {
 			var h ssa.Holder
 			if j < len(k.Holders) {
 				h = k.Holders[j]

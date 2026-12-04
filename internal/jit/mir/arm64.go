@@ -386,7 +386,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, core: c.core}, nil
 }
 
@@ -3486,9 +3486,10 @@ func (c *a64Compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss arm64.La
 	c.movImm(a64C, uint64(c.enc.FlagExtensible))
 	c.a.Tst(a64B, a64C, false)
 	c.a.BCond(arm64.EQ, miss)
-	// Each prototype's layout, as amd64's addAlong checks them.
-	if !add.Define {
-		for _, h := range add.Chain() {
+	// Each prototype's layout, as amd64's addAlong checks them, or none
+	// where the code depends on the chain's validity cell.
+	if chain := add.Chain(); !add.Define && (len(chain) == 0 || !c.chainDep(chain[0])) {
+		for _, h := range chain {
 			c.movImm(a64C, uint64(h.Object))
 			// Not D, which may be the object's (o).
 			c.a.Load(a64B, a64C, c.enc.ObjectShape)
@@ -9318,8 +9319,12 @@ func (c *a64Compiler) holder(v *ssa.Value, guard a64Guard) {
 			c.a.MovRR(a64A, p)
 		}
 		// Only the holders' layouts, each saying the next's prototype, as
-		// amd64's holder compares them.
-		for j := 0; j < len(k.Holders)+len(k.More); j++ {
+		// amd64's holder compares them; none where the code depends on the
+		// chain's validity cell, as amd64's.
+		if !wide && c.chainDep(k.Holders[0]) {
+			c.movImm(a64A, uint64(chainLast(k.Holders, k.More).Object))
+		}
+		for j := 0; j < len(k.Holders)+len(k.More) && (wide || k.Holders[0].Cell == 0); j++ {
 			var h ssa.Holder
 			if j < len(k.Holders) {
 				h = k.Holders[j]
@@ -9348,6 +9353,11 @@ func (c *a64Compiler) holder(v *ssa.Value, guard a64Guard) {
 // protoChain checks the prototypes chain is, as amd64's does, the last left
 // in A. It uses A, B and C.
 func (c *a64Compiler) protoChain(chain []ssa.Holder, guard a64Guard, null bool) {
+	if len(chain) != 0 && c.chainDep(chain[0]) {
+		// As compiled, by the chain's validity cell, as amd64's.
+		c.movImm(a64A, uint64(chain[len(chain)-1].Object))
+		return
+	}
 	// Each object's layout, which says its prototype, as amd64's.
 	for _, h := range chain {
 		c.movImm(a64A, uint64(h.Object))

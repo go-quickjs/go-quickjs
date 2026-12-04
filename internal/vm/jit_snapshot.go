@@ -78,10 +78,16 @@ type jitSnapshot struct {
 // built on the runtime's goroutine.
 type jitSnapRoot struct {
 	callees map[jitSnapCallee]*jitSnapshot
-	gained  jitSnapLists
-	spans   []jitSnapSpan
-	uses    []jitSnapUse
-	bad     bool
+	// chains and protoNow are the validity cells of the prototype chains
+	// the property data's gathers took, by the prototype each starts from
+	// (nil where none is kept), and the layout each prototype on them had
+	// (jitPropData's gatherChains, jitPropDataSrc).
+	chains   map[*Object]*protoCell
+	protoNow map[*Object]*shape
+	gained   jitSnapLists
+	spans    []jitSnapSpan
+	uses     []jitSnapUse
+	bad      bool
 	// nodes are the snapshots whose gathers ran, the root's first, in the
 	// order they ran: what finish goes through, in an order of the
 	// program's, not a map's.

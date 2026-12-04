@@ -298,6 +298,70 @@ func (f *jitRegFeedback) Property(pc int) (ssa.PropertySite, bool) {
 // the receiver's own table (Scan). The feedback derives it so from the
 // live caches, a snapshot's worker from their copy (jit_snapprop.go).
 func jitPropertyOf(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback) (ssa.PropertySite, bool) {
+	site, ok := jitPropertySite(code, pc, src, fb)
+	if ok && !site.Megamorphic {
+		jitChainCells(&site, src, fb)
+	}
+	return site, ok
+}
+
+// jitChainCells gives each prototype chain of site -- its holders, its
+// cases', its additions' -- the validity cell of the chain from its first
+// holder up (ssa.Holder's Cell), where src has one (chainCell) and every
+// holder on the chain has the layout the site is compiled for once it was
+// taken: the code then takes the chain as it is, comparing none of its
+// layouts, and depends on the cell, which the runtime invalidates before
+// any of them changes, as V8's code depends on stable prototype chains
+// (DependOnStablePrototypeChains). A chain through absentHolder, which is
+// no prototype, has none. fb keeps each cell. A megamorphic site, whose
+// code compares the layouts to search where they changed, takes none.
+func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
+	as := func(x uintptr) *Object { return *(**Object)(unsafe.Pointer(&x)) }
+	chain := func(h *[2]ssa.Holder, more []ssa.Holder) {
+		if h[0].Object == 0 || h[0].Cell != 0 {
+			return
+		}
+		first := as(h[0].Object)
+		if first == absentHolder {
+			return
+		}
+		c := src.protoCell(first)
+		if c == nil {
+			return
+		}
+		same := func(x ssa.Holder) bool {
+			if x.Object == 0 {
+				return true
+			}
+			o := as(x.Object)
+			return o != absentHolder && uintptr(unsafe.Pointer(src.protoNow(o))) == x.Shape
+		}
+		if !same(h[0]) || !same(h[1]) {
+			return
+		}
+		for _, x := range more {
+			if !same(x) {
+				return
+			}
+		}
+		k := fb.keep()
+		k.chainCells = append(k.chainCells, c)
+		h[0].Cell = uintptr(unsafe.Pointer(c))
+	}
+	chain(&site.Holders, site.More)
+	for i := range site.Cases {
+		chain(&site.Cases[i].Holders, site.Cases[i].More)
+	}
+	for _, a := range append([]*ssa.PropertyAdd{site.Add}, site.Adds...) {
+		if a != nil && !a.Define {
+			chain(&a.Protos, a.More)
+		}
+	}
+}
+
+// jitPropertySite is jitPropertyOf's answer before its chains are given
+// their cells.
+func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback) (ssa.PropertySite, bool) {
 	if w, op, ok := code.at(pc); ok && (w.Op() == bytecode.RGetPrivate || w.Op() == bytecode.RSetPrivate) && code.p.Code[pc].Private {
 		return jitPrivatePropertyOf(code, pc, op, src, fb)
 	}

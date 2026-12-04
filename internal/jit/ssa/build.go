@@ -3771,8 +3771,13 @@ func (h *HolderChain) List() []Holder {
 
 // Holder is a prototype a property read was answered by, or passed through,
 // at its address, which the VM keeps alive, with the shape it had: 0 for
-// none.
-type Holder struct{ Object, Shape uintptr }
+// none. Cell, on a chain's first holder, is the validity cell of the
+// prototype chain from it up (the VM's protoCell), which the VM keeps
+// alive and invalidates before any object on the chain changes its layout
+// or its prototype: the code depends on it (mir's Code.Cells) in place of
+// comparing the chain's layouts, as V8's code depends on stable prototype
+// chains. 0 where the code compares them.
+type Holder struct{ Object, Shape, Cell uintptr }
 
 // BuildWith is Build with what the VM knows of the sites.
 func BuildWith(p *ir.Program, fb Feedback) (*Func, error) { return build(nil, p, fb, 0) }

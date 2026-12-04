@@ -46,6 +46,12 @@ type jitPropSrc interface {
 	// where it may not be yet.
 	keep(s *shape) *shape
 	ctx() jitPropCtx
+	// protoCell is the validity cell of the prototype chain from p up
+	// (chainCell), valid, or nil where none is kept; protoNow is p's
+	// layout once it was taken -- the heap's, or what the gather found --
+	// nil for a p the source does not know (jitChainCells).
+	protoCell(p *Object) *protoCell
+	protoNow(p *Object) *shape
 }
 
 // jitPropCtx is what of the asked feedback an answer is derived from: that
@@ -113,6 +119,32 @@ func (l jitPropLive) cellAdd(c *propCache) (jitDeepAdd, bool) {
 }
 
 func (l jitPropLive) keep(s *shape) *shape { return remember(s) }
+
+func (l jitPropLive) protoCell(p *Object) *protoCell { return l.r.jitStableCell(p) }
+
+// jitStableCell is the validity cell of the prototype chain from p up, or
+// nil: only where every object on it has a layout of its own already, not
+// loose, its prototype in its layout, so that taking the cell (chainCell)
+// changes no layout -- it gives each its info, and registers it with the
+// one above it, and nothing more. Taking one had given a prototype of a
+// shared layout one of its own while a compile's feedback was asked, past
+// the layouts its other answers had named: the compile's compares failed
+// at once, and it was compiled again, and the caches that had met the old
+// layout met a new one (TestJITRegPolymorphicCallSeeded,
+// TestJITDeoptsBoundedBySites). A chain of any other is compared.
+func (r *Runtime) jitStableCell(p *Object) *protoCell {
+	for q := p; q != nil; q = q.proto() {
+		if s := q.shape; s == nil || !s.unique || s.loose || q.flags&objPolyProto != 0 {
+			return nil
+		}
+	}
+	if c := r.chainCell(p); c != nil && c.valid {
+		return c
+	}
+	return nil
+}
+
+func (l jitPropLive) protoNow(p *Object) *shape { return p.shape }
 
 func (l jitPropLive) ctx() jitPropCtx {
 	fb := l.f.fb
@@ -220,6 +252,25 @@ func (d *jitPropData) cellAdd(c *propCache) (jitDeepAdd, bool) {
 
 // keep is s: the gather remembered what was not yet.
 func (d *jitPropData) keep(s *shape) *shape { return s }
+
+// protoCell and protoNow know no chain of the data's own: the worker's
+// derive asks them of the snapshot's root (jitPropDataSrc).
+func (d *jitPropData) protoCell(*Object) *protoCell { return nil }
+
+func (d *jitPropData) protoNow(*Object) *shape { return nil }
+
+// jitPropDataSrc is a snapshot's property data as the worker's derive
+// reads it, with the chains' cells and prototypes' layouts its gathers
+// took, which the root holds for every node of the snapshot
+// (jitSnapRoot's chains), so that no node's data grows by them.
+type jitPropDataSrc struct {
+	*jitPropData
+	root *jitSnapRoot
+}
+
+func (d jitPropDataSrc) protoCell(p *Object) *protoCell { return d.root.chains[p] }
+
+func (d jitPropDataSrc) protoNow(p *Object) *shape { return d.root.protoNow[p] }
 
 func (d *jitPropData) ctx() jitPropCtx { return d.x }
 
@@ -361,12 +412,79 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 			d.deep(live, a)
 		}
 	}
+	d.gatherChains(s.root.jitSnapRoot, r)
 	// Accessor and StringProperty where they may answer (askedAt), once
 	// the caches the feedback makes of its own and the additions are
 	// taken, which the answers read of the heap as the asking at the PCs
 	// had found them.
 	for rpc, w := range rc.Code {
 		d.askedAt(s, fb, rpc, w, live, poly)
+	}
+}
+
+// gatherChains takes, for the worker's jitChainCells, the validity cell of
+// the chain from each prototype the copied caches' and the learned sites'
+// chains start from (jitStableCell), and the layout each prototype on them
+// has, as jitPropLive answers them on the goroutine, into root, which
+// holds them for every node of the snapshot. A prototype it does not note
+// has no cell, and its chain's layouts are compared.
+func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
+	var firsts, all []*Object
+	note := func(up ...*Object) {
+		for i, p := range up {
+			if p == nil || p == absentHolder {
+				return
+			}
+			if i == 0 {
+				firsts = append(firsts, p)
+			}
+			all = append(all, p)
+		}
+	}
+	cache := func(c *propCache) {
+		if c != nil && c.shape != noShape {
+			note(c.p1, c.p2)
+		}
+	}
+	for i := range d.ic {
+		cache(&d.ic[i])
+	}
+	for _, c := range d.lit {
+		cache(c.c)
+	}
+	for _, c := range d.known {
+		cache(c.c)
+	}
+	for i := range d.poly {
+		p := &d.poly[i]
+		for j := range p.cases {
+			cache(&p.cases[j])
+		}
+		for j := range p.reads {
+			note(p.reads[j].up...)
+		}
+		for _, a := range p.adds {
+			note(a.up...)
+		}
+	}
+	for _, c := range d.cells {
+		if c.ok {
+			note(c.add.up...)
+		}
+	}
+	if len(all) == 0 {
+		return
+	}
+	if root.chains == nil {
+		root.chains, root.protoNow = map[*Object]*protoCell{}, map[*Object]*shape{}
+	}
+	for _, p := range firsts {
+		if _, ok := root.chains[p]; !ok {
+			root.chains[p] = r.jitStableCell(p)
+		}
+	}
+	for _, p := range all {
+		root.protoNow[p] = p.shape
 	}
 }
 
@@ -406,7 +524,7 @@ func deriveProperty(s *jitSnapshot) {
 			continue
 		}
 		before := s.begin(sink)
-		site, ok := jitPropertyOf(&d.code, pc, d, sink)
+		site, ok := jitPropertyOf(&d.code, pc, jitPropDataSrc{d, s.root.jitSnapRoot}, sink)
 		eff := s.endDerived(sink, before)
 		s.heard(snapProperty, int64(pc), ok, site, ok)
 		if ok || eff != 0 {

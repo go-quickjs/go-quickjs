@@ -43,6 +43,9 @@ type SSACode struct {
 	// cleanup releases the executable memory once the code is unreachable,
 	// for a host that abandons it (releaseAbandoned); Close stops it.
 	cleanup runtime.Cleanup
+	// cells are mir's Code's Cells (Cells): past the fields above, which
+	// it moved none of.
+	cells []uintptr
 }
 
 // placedCode is an SSACode's executable memory and its arena: what its
@@ -102,7 +105,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	for pc, off := range c.Entries {
 		entries[pc] = int32(off)
 	}
-	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
+	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
 		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs}
 	s.footprint = footprint(len(code), cap(entries), c)
 	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
@@ -234,6 +237,15 @@ func (s *SSACode) GoOn(ctx *abi.Context) error {
 // NoElements reports whether s's code depends on its realm's no-elements
 // protector (mir's Code.NoElements): the install lists it on it.
 func (s *SSACode) NoElements() bool { return s != nil && s.noElements }
+
+// Cells are the validity cells of the prototype chains s's code takes as
+// compiled (mir's Code.Cells): the install lists it on each.
+func (s *SSACode) Cells() []uintptr {
+	if s == nil {
+		return nil
+	}
+	return s.cells
+}
 
 // LazyExit is the address of the routine a native call of s's code returns
 // to once the code is invalid (mir's Code.Lazy, abi.ExitLazy): what a

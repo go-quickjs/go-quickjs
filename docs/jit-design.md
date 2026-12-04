@@ -3026,11 +3026,23 @@ Neither waits for the other.
      the lazy invalidation (internal/jit/README.md, "Dependencies"), and
      the first dependency, the realm's no-elements protector, in place of
      the prototype checks of pushes, appends, stores into holes and the
-     in operator. Projected from the bound (every prototype check left
-     out): the push rows 11% to 16% faster, class_new 11%, DeltaBlue 7%,
-     of which the protector is the push rows' part. Measured: with the
-     timing of the change. Next: stable chains (the holder checks), then
-     watched prototype slots (a method's identity).
+     in operator, then stable prototype chains (chain validity cells) in
+     place of the holder compares of reads, adds and unmade receivers'
+     chains of up to two prototypes. Projected from the bound (every
+     prototype check left out): the push rows 11% to 16% faster,
+     class_new 11%, DeltaBlue 7%. Measured: with the timing of the
+     change. Next: watched prototype slots (a method's identity); the
+     chains past two prototypes, which a megamorphic site compares. A
+     compile takes a chain's cell only where every prototype on it has a
+     layout of its own already (taking one changes no layout); the rest
+     keep their compares. Counted over every suite: 34 chains so, all of
+     shared layouts -- Box2D's 6, Are We Fast Yet's List 22, Bounce 2,
+     Sieve 4 -- none of DeltaBlue's (45 taken in the V8 suite, 704 in Are
+     We Fast Yet's), Richards', RayTrace's or the micro-benchmarks'.
+     Giving an object a layout of its own as it becomes a prototype, as
+     V8's JSObject::OptimizeAsPrototype does at SetPrototype and at a
+     constructor's first instantiation, would take those too: a
+     follow-up, which DeltaBlue's gain does not need.
   4. Loop counters as int32. Maglev keeps a loop phi in an int32
      representation where its feedback and range allow.
   5. The cost of a native call and of an inlined `push`. Maglev calls a

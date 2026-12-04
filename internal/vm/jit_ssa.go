@@ -1650,6 +1650,9 @@ type jitFeedback struct {
 	// (ssa.Holder), held by address, which the entry keeps alive.
 	holders []*Object
 	cells   []*Value
+	// chainCells are the validity cells of the prototype chains the code
+	// takes as they were (ssa.Holder's Cell), held by address.
+	chainCells []*protoCell
 	// root is the function's feedback for an inlined callee's, which keeps
 	// what the callee's sites hold for the code; nil for the function's
 	// own. strings marks an inlined callee that calls charCodeAt. links

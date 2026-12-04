@@ -35,6 +35,9 @@ import (
 // and whether it has broken, which it then is for good -- what is depended
 // on next is a new one (a chain's new validity cell, a protector's next).
 type jitDeps struct {
+	// r is the runtime of the code listed, whose JIT invalidates it: a
+	// cell's invalidation (cellBroken) has none of its own at hand.
+	r      *Runtime
 	broken bool
 	code   []jitDepCode
 }
@@ -67,6 +70,19 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 		}
 	}
 	ok := true
+	for _, u := range e.code.Cells() {
+		// A prototype chain's validity cell (jit.SSACode's Cells), which
+		// the compile's feedback took (jitChainCells) and the code keeps.
+		c := *(**protoCell)(unsafe.Pointer(&u))
+		if !c.valid {
+			ok = false
+			continue
+		}
+		if c.deps == nil {
+			c.deps = &jitDeps{r: r}
+		}
+		e.deps = append(e.deps, c.deps)
+	}
 	if e.code.NoElements() {
 		// Its realm's no-elements protector, the realm its key names: the
 		// one whose prototypes it was compiled with, on its Array.prototype's
@@ -141,7 +157,7 @@ func (r *Runtime) armElemsWatch() {
 		(ap.flags|op.flags)&objHasSparseElements != 0 || !ap.noIndexKeys() || !op.noIndexKeys() {
 		return
 	}
-	w := &elemsWatch{r: r, ap: ap, op: op}
+	w := &elemsWatch{r: r, ap: ap, op: op, deps: jitDeps{r: r}}
 	sideOf[struct{}](ap.shape).elems = w
 	sideOf[struct{}](op.shape).elems = w
 	ap.flags |= objElemsWatched
@@ -160,6 +176,15 @@ func elemsBroken[_ any](o *Object) {
 	w.ap.flags &^= objElemsWatched
 	w.op.flags &^= objElemsWatched
 	w.r.jitDepsBreak(&w.deps, "no elements")
+}
+
+// cellBroken breaks d, the code of a prototype chain's validity cell just
+// invalidated (protoInfo's invalidate): the code took the chain as it was,
+// comparing none of its layouts, and one of them changes.
+//
+//go:noinline
+func cellBroken[_ any](d *jitDeps) {
+	d.r.jitDepsBreak(d, "chain")
 }
 
 // jitLazyFrames sends each activation of e's code under way to Go where it

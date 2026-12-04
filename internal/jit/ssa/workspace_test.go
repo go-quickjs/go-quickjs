@@ -18,7 +18,7 @@ func TestWorkspaceMetadata(t *testing.T) {
 		{"holder", func(f *Func) bool {
 			a := f.holderChain(HolderChain{Holders: [2]Holder{{Object: 1, Shape: 2}}})
 			b := f.holderChain(HolderChain{Holders: [2]Holder{{Object: 3, Shape: 4}}})
-			return a != b && a.Holders[0] == (Holder{1, 2}) && b.Holders[0] == (Holder{3, 4})
+			return a != b && a.Holders[0] == (Holder{Object: 1, Shape: 2}) && b.Holders[0] == (Holder{Object: 3, Shape: 4})
 		}},
 		{"inline", func(f *Func) bool {
 			a := f.inlineState(InlineState{Base: 1})

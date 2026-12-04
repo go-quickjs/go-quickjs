@@ -202,7 +202,13 @@ type shapeSide struct {
 // layout or its prototype. A read cache entry for a property found past
 // two prototypes, or found nowhere, checks the receiver's layout, its
 // prototype and the cell, however long the chain (propCache.holder).
-type protoCell struct{ valid bool }
+type protoCell struct {
+	valid bool
+	// deps is the compiled code that takes the chain as it was, its
+	// layouts not compared (jit.SSACode's Cells), which the cell's
+	// invalidation invalidates (cellBroken); nil for none.
+	deps *jitDeps
+}
 
 // protoInfo is what an object used as a prototype by such an entry keeps,
 // on its layout: its chain's cell, and the prototypes whose chains go
@@ -239,6 +245,9 @@ var absentHolder = &Object{
 // checked no longer holds.
 func (info *protoInfo) invalidate() {
 	info.cell.valid = false
+	if d := info.cell.deps; d != nil {
+		cellBroken[struct{}](d)
+	}
 	info.cell = &protoCell{valid: true}
 	users := info.users[:0]
 	for _, w := range info.users {
