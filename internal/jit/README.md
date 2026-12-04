@@ -1971,12 +1971,39 @@ read or write: the access reads it sign-extended, an index where it is not
 negative, and a call of Go its double.
 
 A loop's phi of doubles that only ever merges int32s -- their conversions,
-integer constants of the range, other such phis, and numbers an entry
+integer constants of the range, other such phis, numbers an entry
 unboxed, which a guard there checks are int32s and not -0 (`OpCheckI32`),
-the entry's state speculating nothing there once one fails -- is an int32
-phi where that pays (`intPhis`): an int32's conversion reaches it, its uses
-want an int32 -- a ToInt32, a comparison, an element's key, truncated
-arithmetic -- and none in its loop wants a double (`intPhiUses`), and its
+the entry's state speculating nothing there once one fails, and steps --
+is an int32 phi where that pays (`intPhis`). A step is a loop's counter's:
+the sum or the difference of one of those, or of a number a guard
+unboxed, and an int32 constant, at a site whose operands met int32s alone
+-- its lattice's byte, or, for a step made with the loop's test in one
+register instruction, its partner's -- which the builder marks
+(`specInt32`, no state of its own: one for every such sum had lived
+through every round, a tenth of an optimization's time) and the phi's
+making makes an int32 operation that exits where it overflows
+(`OpAddI32Ov`, `OpSubI32Ov`: `jo` on amd64, `adds` or `subs` and `b.vs`
+on arm64) to its operand's unboxing's state, a guard of the step's own
+instruction (`stepState`), as V8's Maglev makes a site of SignedSmall
+feedback an Int32AddWithOverflow and its phi representation selector
+untags the loop's phi; the overflow fails the site, whose code compiled
+again adds doubles there (`Generic`), and a step nothing took has its mark
+dropped (`dropSpecInt32`). A step's operand that is a box's unbox is the
+box's value (`unboxedBox`): a phi of doubles' step is no int32's. A step
+reads the loop's slot as its box's unbox, which the phi's making checks an
+int32; once simplify folds the unbox to the phi's conversion, the check of
+an int32's conversion is the int32 itself (`simplify`'s `OpCheckI32`), so
+that the loop's chain is the phi and its step alone. A comparison whose
+site met int32s alone (`specInt32Bound`'s mark), of such a phi's
+conversion and a slot's number an entry unboxed -- the loop's bound, a
+parameter n -- compares that number checked an int32 once, right after its
+unboxing (`int32Bounds`), as Maglev untags a Smi bound: truncInts then
+compares two int32s, where the counter had been converted to a double at
+every turn for its test. It is an int32 phi
+where an int32's conversion or a step reaches it, its uses want an int32
+-- a ToInt32, a comparison, an element's key (`intKeyed`'s accesses),
+truncated arithmetic, its own step -- and none in its loop wants a
+double (`intPhiUses`), and its
 loop's budget of five general registers holds it, a phi read after its loop
 counting two, its interval having no holes (`intPhiBudgets`): amd64's code
 has seven general registers for values against thirteen SSE ones. A phi of

@@ -519,6 +519,22 @@ func (d *jitNativeData) operands(pc int) (k ssa.Operands, ok, unknown bool) {
 	if !in {
 		return 0, false, false
 	}
+	if op := d.p.Code[pc].Op; (op == ir.Update || op == ir.Branch) && rpc+1 < len(d.rc.Code) {
+		if partner, step := d.rc.Code[rpc].Op().StepPartner(); step && d.rc.Code[rpc+1].Op() == partner {
+			// A step-and-branch's step (step_jlt and its kin) and its
+			// compare, whose own operands have no byte: its partner's, the
+			// compare-and-branch after it, into which the step's feedback
+			// handler records the counter's kind after the step and the
+			// bound's (nativegen's latticeStepPartner), where that says
+			// int32s alone -- the builder may take the step for an int32's
+			// (specInt32) and its bound (specInt32Bound) -- and nothing
+			// known otherwise, as before.
+			if k, ok, _ := d.operandsAt(rpc + 1); ok && k == abi.OperandInt32 {
+				return k, true, false
+			}
+			return 0, false, false
+		}
+	}
 	return d.operandsAt(rpc)
 }
 

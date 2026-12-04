@@ -697,6 +697,16 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 					return exit(v.State, ir.ExitKind(v.Aux))
 				}
 				vals[v.ID] = val{i: uint32(int32(a.f))}
+			case OpAddI32Ov, OpSubI32Ov:
+				x, y := int64(int32(a.i)), int64(int32(vals[v.Args[1].ID].i))
+				r := x + y
+				if v.Op == OpSubI32Ov {
+					r = x - y
+				}
+				if r != int64(int32(r)) {
+					return exit(v.State, ir.ExitKind(v.Aux))
+				}
+				vals[v.ID] = val{i: uint32(int32(r))}
 			case OpConstSource:
 				vals[v.ID] = val{i: uint32(int32(v.Aux))}
 			case OpPrimitive:

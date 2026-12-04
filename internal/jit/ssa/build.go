@@ -4781,6 +4781,56 @@ func (b *builder) resumed(pc int) bool {
 // generic reports an arithmetic operation or a comparison at pc whose
 // speculation failed (Feedback's Generic): what are not numbers go to Go,
 // which resumes after it, as they do for == and %.
+// specInt32 marks v, the sum or the difference of a number and an int32
+// constant at the root's arithmetic site pc, a step (its Aux GuardExit),
+// where the site's operands met int32s alone (OperandFeedback's
+// OperandInt32) and no guard of it failed: intPhis may then make it an
+// int32 operation that exits where it overflows (OpAddI32Ov), to its
+// operand's unboxing's state, the site's (stepState) -- the step of a
+// loop's counter an int32 phi carries, as V8's Maglev makes a site of
+// SignedSmall feedback an Int32AddWithOverflow (or an increment's) and its
+// phi representation selector untags the loop's phi. Its overflow fails
+// the site, which the code compiled again makes of doubles (Generic). The
+// mark is dropped where nothing took it (dropSpecInt32).
+func (b *builder) specInt32(v *Value, pc int) {
+	if b.cur != b.root || b.p.Kinds != nil || b.generic(pc) {
+		return
+	}
+	if ops, ok := b.operands(pc); !ok || ops != abi.OperandInt32 {
+		return
+	}
+	if !intConstOperand(v.Args[1]) && (v.Op != OpAddF64 || !intConstOperand(v.Args[0])) {
+		return
+	}
+	v.Aux = int(ir.GuardExit)
+}
+
+// specInt32Bound marks comparison c, at a site whose operands met int32s
+// alone, one whose bound may be taken as an int32 (cmpInt32Operands in its
+// Key): int32Bounds checks it an int32 once, where it is unboxed, if the
+// other operand is an int32 phi's conversion.
+func (b *builder) specInt32Bound(c *Value, pc int) {
+	if b.cur != b.root || b.p.Kinds != nil || b.generic(pc) {
+		return
+	}
+	if ops, ok := b.operands(pc); !ok || ops != abi.OperandInt32 {
+		return
+	}
+	c.Key = cmpInt32Operands
+}
+
+// intConstOperand reports an operand that is an int32's constant: a
+// double, or a number's constant unboxed, before simplify makes it one.
+func intConstOperand(v *Value) bool {
+	switch {
+	case v.Op == OpConstF64:
+		return int32Const(math.Float64frombits(v.Const.Bits))
+	case v.Op == OpUnboxF64 && v.Args[0].Op == OpConst && v.Args[0].Const.Kind == ir.Number:
+		return int32Const(math.Float64frombits(v.Args[0].Const.Bits))
+	}
+	return false
+}
+
 func (b *builder) generic(pc int) bool {
 	switch in := b.p.Code[pc]; {
 	case in.Op == ir.Binary, in.Op == ir.Branch && in.Operator != ir.Truth, in.Op == ir.Rethrow, in.Op == ir.ArgumentRead,
@@ -10348,6 +10398,18 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.assign(in.Dest, blk, boxF(gd.guard(OpPowF64, Float64, ir.HostExit, x, y)))
 			break
 		}
+		if in.Operator == ir.Add || in.Operator == ir.Sub {
+			// A sum or a difference, which may be a loop's counter's step
+			// (specInt32).
+			op := OpAddF64
+			if in.Operator == ir.Sub {
+				op = OpSubF64
+			}
+			r := f.newValue(blk, op, Float64, x, y)
+			b.specInt32(r, pc)
+			b.assign(in.Dest, blk, boxF(r))
+			break
+		}
 		b.assign(in.Dest, blk, b.binary(blk, in.Operator, x, y, boxF, boxB))
 	case ir.Unary:
 		if in.Operator == ir.Not {
@@ -10385,7 +10447,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 		if in.Operator == ir.Sub {
 			op = OpSubF64
 		}
-		v := boxF(f.newValue(blk, op, Float64, x, one()))
+		r := f.newValue(blk, op, Float64, x, one())
+		b.specInt32(r, pc)
+		v := boxF(r)
 		b.assign(in.Dest, blk, v)
 		if in.Extra >= 0 {
 			if in.Postfix {
@@ -10423,6 +10487,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 			}
 			c = f.newValue(blk, OpCmpF64, Bool, x, y)
 			c.Aux = int(in.Operator)
+			if relational(in.Operator) {
+				b.specInt32Bound(c, pc)
+			}
 		}
 		blk.Control = c
 		c.Uses++

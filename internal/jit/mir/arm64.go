@@ -11989,6 +11989,26 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		d := c.gdst(v)
 		c.movImm(d, v.Const.Bits)
 		c.setG(v, d)
+	case ssa.OpAddI32Ov, ssa.OpSubI32Ov:
+		// As amd64's: the flags' overflow (V), before the result is
+		// written: ADDS or SUBS, B.VS to the guard.
+		x, k := arg(0), arg(1)
+		if x.Op == ssa.OpConstI32 && k.Op != ssa.OpConstI32 && v.Op == ssa.OpAddI32Ov {
+			x, k = k, x
+		}
+		xr := c.gpr(x, a64A)
+		switch {
+		case k.Op == ssa.OpConstI32 && v.Op == ssa.OpAddI32Ov:
+			c.a.AddsImm(a64A, xr, int64(int32(uint32(k.Const.Bits))), false)
+		case k.Op == ssa.OpConstI32:
+			c.a.SubsImm(a64A, xr, int64(int32(uint32(k.Const.Bits))), false)
+		case v.Op == ssa.OpAddI32Ov:
+			c.a.Op(arm64.Adds, a64A, xr, c.gpr(k, a64B), false)
+		default:
+			c.a.Op(arm64.Subs, a64A, xr, c.gpr(k, a64B), false)
+		}
+		guard.jump(arm64.VS)
+		c.setG(v, a64A)
 	case ssa.OpCheckI32:
 		// As amd64's: converted, its low 32 bits converted back, the same
 		// -- NaN, unordered, is not equal -- and not -0.

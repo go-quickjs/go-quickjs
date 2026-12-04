@@ -13587,6 +13587,26 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		d := c.gdst(v)
 		c.movImm(d, v.Const.Bits)
 		c.setG(v, d)
+	case ssa.OpAddI32Ov, ssa.OpSubI32Ov:
+		// An int32 sum or difference the code takes to stay one (ssa's
+		// intPhis): the guard where the result overflows, before it is
+		// written.
+		op := amd64.Add
+		if v.Op == ssa.OpSubI32Ov {
+			op = amd64.Sub
+		}
+		x, k := arg(0), arg(1)
+		if x.Op == ssa.OpConstI32 && k.Op != ssa.OpConstI32 && v.Op == ssa.OpAddI32Ov {
+			x, k = k, x
+		}
+		c.a.MovRR32(scratchA, c.gpr(x, scratchA))
+		if k.Op == ssa.OpConstI32 {
+			c.a.OpImm(op, scratchA, int32(uint32(k.Const.Bits)), false)
+		} else {
+			c.a.Op(op, scratchA, c.gpr(k, scratchB), false)
+		}
+		guard.jump(amd64.CondO)
+		c.setG(v, scratchA)
 	case ssa.OpCheckI32:
 		// An int32: the double converted, its low 32 bits converted back,
 		// the same -- not NaN, which is unordered -- and not -0.

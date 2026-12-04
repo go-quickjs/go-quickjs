@@ -163,6 +163,7 @@ func joinOrigin(a, b int) int {
 // Optimize has: Build leaves them to Optimize, which would make them again
 // for the phis and stores it keeps.
 func (f *Func) Finish() {
+	dropSpecInt32(f)
 	if !f.shadowed {
 		shadowMerges(f)
 		storeChecks(f)

@@ -3074,7 +3074,17 @@ Neither waits for the other.
      constructor's first instantiation, would take those too: a
      follow-up, which DeltaBlue's gain does not need.
   4. Loop counters as int32. Maglev keeps a loop phi in an int32
-     representation where its feedback and range allow.
+     representation where its feedback and range allow. The int32 phis
+     took none: a counter's phi merges 0 and a double's sum, no int32's
+     conversion among them, and its element keys counted as a double's
+     uses -- every one of DeltaBlue's 57 loop phis of doubles, 3,823 of
+     the micro-benchmarks' 3,958, among them Plan.prototype.execute's,
+     whose loop is 41% of DeltaBlue's native time, a sixth of it the
+     counter's conversion to the elements' key. Built: a step whose
+     site's operands met int32s alone (the lattice, or a step-and-
+     branch's partner's) an int32 add or subtract exiting where it
+     overflows, the element keys int32 uses (internal/jit/README.md,
+     "Integers"); measured with the timing of the change.
   5. The cost of a native call and of an inlined `push`. Maglev calls a
      function of known arity directly and inlines `Array.prototype.push`.
   6. Values stored for exits and loaded again. V8's frame states are

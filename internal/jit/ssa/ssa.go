@@ -309,6 +309,14 @@ const (
 	// number an int32 phi merges (intPhis), which exits to the entry's
 	// state otherwise, as an unboxing does.
 	OpCheckI32 // f64 -> i32
+	// OpAddI32Ov and OpSubI32Ov are an int32 sum and difference the code
+	// takes to stay int32s: a loop's counter, its step an arithmetic
+	// site whose operands met int32s alone (Builder's specInt32, intPhis).
+	// Each exits, to the site's state, where the result overflows, as
+	// V8's Int32AddWithOverflow deoptimizes; the site's failure makes it
+	// generic, and the code compiled again adds doubles there.
+	OpAddI32Ov // i32, i32 -> i32
+	OpSubI32Ov // i32, i32 -> i32
 
 	// OpSameObject guards that an object is the one at Const.Bits, an
 	// address the VM keeps alive: an inlined call's function (inline). With
@@ -760,7 +768,7 @@ var opNames = [...]string{
 	OpAddF64: "addf", OpSubF64: "subf", OpMulF64: "mulf", OpDivF64: "divf", OpModF64: "modf", OpNegF64: "negf", OpCmpF64: "cmpf",
 	OpNot: "not", OpStrictNullish: "strictnullish", OpLooseNullish: "loosenullish", OpEqTagged: "eqtagged", OpToInt32: "toi32", OpAndI32: "and", OpOrI32: "or", OpXorI32: "xor", OpShlI32: "shl",
 	OpSarI32: "sar", OpShrU32: "shr", OpNotI32: "noti", OpMulI32: "muli", OpPrimitive: "primitive", OpClz32: "clz32", OpI32ToF64: "i2f", OpU32ToF64: "u2f",
-	OpBoolToF64: "b2f", OpBoolToI32: "b2i", OpConstI32: "consti", OpAddI32: "addi", OpSubI32: "subi", OpCmpI32: "cmpi", OpCheckI32: "checki",
+	OpBoolToF64: "b2f", OpBoolToI32: "b2i", OpConstI32: "consti", OpAddI32: "addi", OpSubI32: "subi", OpCmpI32: "cmpi", OpCheckI32: "checki", OpAddI32Ov: "addiov", OpSubI32Ov: "subiov",
 	OpSameObject: "sameobject", OpFrameRoom: "frameroom", OpTailRoom: "tailroom", OpTailSelf: "tailself", OpPoll: "poll", OpAwaitReady: "awaitready", OpSameSymbol: "samesymbol", OpIterClosed: "iterclosed", OpKeepRef: "keepref", OpKeep: "keep", OpKept: "kept",
 	OpCall: "call", OpCallCell: "callcell", OpSqrtF64: "sqrtf", OpAbsF64: "absf", OpInstanceOf: "instanceof", OpTypeIs: "typeis",
 	OpCheckTrue: "checktrue", OpConstCell: "constcell", OpUpvalueCell: "upvaluecell", OpUpvalueStale: "upvaluestale", OpLocalCell: "localcell", OpPowF64: "powf",
@@ -844,7 +852,7 @@ func (o Op) isGuard() bool {
 		OpSameObject, OpSameSymbol, OpIterClosed, OpFrameRoom, OpTailRoom, OpTailSelf, OpPoll, OpAwaitReady, OpCall, OpInstanceOf, OpTypeIs, OpCheckTrue, OpPowF64, OpAccessorIs, OpPrimitive,
 		OpBigUnbox, OpAddI64, OpSubI64, OpMulI64,
 		OpBigUnboxU64, OpBigLow, OpBigSign, OpAddU64, OpSubU64, OpMulU64, OpShlI64, OpShlU64, OpDivI64, OpModI64, OpDivU64, OpModU64, OpBigOfF64, OpPowI64,
-		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode:
+		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode, OpAddI32Ov, OpSubI32Ov:
 		return true
 	}
 	return false
@@ -1526,9 +1534,9 @@ type scratch struct {
 	// intOf their aliases: grown as IDs grow, never cleared whole -- each
 	// clears what it set, every round of a function of thousands of values
 	// had made and zeroed tables of them all.
-	intCand, intReason, intTrunc, intWants, intAgainst, intCostly []bool
-	intRoot                                                       []int
-	intOf                                                         []*Value
+	intCand, intReason, intTrunc, intWants, intAgainst, intCostly, intStep []bool
+	intRoot                                                                []int
+	intOf                                                                  []*Value
 	// first and last are, by operand ID, Optimize's guards of it: the
 	// indexes past their first and last in guards, 0 for none.
 	first, last []int32

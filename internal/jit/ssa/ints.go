@@ -242,13 +242,17 @@ func truncInts(f *Func) bool {
 // phi, its old self the new one's conversion, which the uses that take
 // its ToInt32 cancel (simplify) and truncInts reads through. A
 // candidate's arguments are conversions of int32s, integer constants of
-// the range (int32Const), other candidates, or numbers an entry unboxed
+// the range (int32Const), other candidates, numbers an entry unboxed
 // (unboxPhis's), which a guard there speculates are int32s (OpCheckI32),
 // exiting to the entry's state otherwise, which then stops speculating
-// (Block's Generic). A candidate needs a reason: the conversion of an
-// int32 among its arguments, or a candidate's that has one -- a loop
-// variable assigned a bitwise result, not a phi that merges an entry's
-// number with a constant only, which would speculate for nothing.
+// (Block's Generic), or a step: the sum or the difference of one of those
+// and an int32 constant at a site whose operands met int32s alone
+// (specInt32), which becomes an int32 operation exiting where it
+// overflows (OpAddI32Ov) -- a loop's counter, i++ or i += 2. A candidate
+// needs a reason: the conversion of an int32 or a step among its
+// arguments, or a candidate's that has one -- a loop variable assigned a
+// bitwise result or counted, not a phi that merges an entry's number
+// with a constant only, which would speculate for nothing.
 func intPhis(f *Func) bool {
 	n := f.nextID
 	// The phis of doubles, from scratch the Func keeps: none, or none with
@@ -269,7 +273,9 @@ func intPhis(f *Func) bool {
 				phis = append(phis, v)
 				if !any && (v.ID >= len(sc.intNo) || !sc.intNo[v.ID]) {
 					for _, a := range v.Args {
-						any = any || a.Op == OpI32ToF64
+						// A step whose operand simplify has folded has no
+						// state to take (stepState), and no round takes it.
+						any = any || a.Op == OpI32ToF64 || specStep(a) && stepState(a) != nil
 					}
 				}
 			}
@@ -298,9 +304,33 @@ func intPhis(f *Func) bool {
 	entry := func(a *Value) bool {
 		return a.Op == OpUnboxF64 && ir.ExitKind(a.Aux) == ir.GuardExit && a.State != nil && a.Block.PC < 0 && !a.Block.Generic
 	}
-	accepted := func(a *Value) bool {
+	// A number the code unboxed, by a guard that deoptimizes: a step's
+	// operand, which it then checks is an int32 (OpCheckI32), exiting to
+	// the unboxing's state otherwise -- the loop's first turn its peeling
+	// made, a loop's code's entry at its header, a counter started at a
+	// parameter.
+	unboxed := func(a *Value) bool {
+		return a.Op == OpUnboxF64 && ir.ExitKind(a.Aux) == ir.GuardExit && a.State != nil
+	}
+	base := func(a *Value) bool {
 		return a.Op == OpI32ToF64 || a.Op == OpConstF64 && int32Const(math.Float64frombits(a.Const.Bits)) || isCand(a) || entry(a)
 	}
+	// A step whose operand that is not its constant is one of those
+	// (stepOperands), which it takes as an int32 -- the unbox of a box
+	// being that box's value (unboxedBox): a loop's step reads its slot
+	// so until simplify folds it, and a double phi's step is no int32's.
+	step := func(a *Value) bool {
+		if !specStep(a) {
+			return false
+		}
+		x, _ := stepOperands(a)
+		if x == nil || stepState(a) == nil {
+			return false
+		}
+		x = unboxedBox(x)
+		return base(x) || unboxed(x)
+	}
+	accepted := func(a *Value) bool { return base(a) || step(a) }
 	// The candidates' users among the candidates, listed once, as
 	// unboxPhis lists its own (candUsers): removals spread to the phis that
 	// merge the removed, and reasons to the phis that merge one with a
@@ -346,7 +376,7 @@ func intPhis(f *Func) bool {
 					continue
 				}
 				for _, a := range v.Args {
-					if a.Op == OpI32ToF64 {
+					if a.Op == OpI32ToF64 || step(a) {
 						reason[v.ID] = true
 						work = append(work, v)
 						break
@@ -406,6 +436,10 @@ func intPhis(f *Func) bool {
 	// the next: each candidate's int32 phi (ip) and what an argument that
 	// is no conversion is made into (made), by value ID.
 	ip, made := f.refsOf(n), f.refsOf(n)
+	// int32Of is a's int32: a conversion's operand, a candidate's int32
+	// phi, a constant's, a step's int32 operation, or an entry's number
+	// checked an int32 there (OpCheckI32), each made once (made).
+	var int32Of func(a *Value) *Value
 	ordered := sc.ordered[:0]
 	for _, v := range phis {
 		if cand[v.ID] {
@@ -417,35 +451,54 @@ func intPhis(f *Func) bool {
 	if len(ordered) == 0 {
 		return false
 	}
+	int32Of = func(a *Value) *Value {
+		var x *Value
+		switch {
+		case a.Op == OpI32ToF64:
+			return a.Args[0]
+		case isCand(a):
+			return ip[a.ID]
+		case a.ID < n && made[a.ID] != nil:
+			return made[a.ID]
+		case a.Op == OpConstF64:
+			x = f.alloc(Value{Op: OpConstI32, Type: Int32, Block: a.Block,
+				Const: ir.Value{Bits: uint64(uint32(int32(math.Float64frombits(a.Const.Bits))))}})
+			insertAfter(f, a, x)
+		case specStep(a):
+			// A step: the int32 operation, exiting where it overflows, in
+			// its place, and the step its conversion, which its other
+			// uses read.
+			y, k := stepOperands(a)
+			y = unboxedBox(y)
+			op := OpAddI32Ov
+			if a.Op == OpSubF64 {
+				op = OpSubI32Ov
+			}
+			x = f.alloc(Value{Op: op, Type: Int32, Args: f.refsOf(2), Aux: int(ir.GuardExit), State: stepState(a), Block: a.Block})
+			insertBefore(f, a, x)
+			if a.ID < n {
+				made[a.ID] = x
+			}
+			x.Args[0], x.Args[1] = int32Of(y), int32Of(k)
+			*a = Value{ID: a.ID, Op: OpI32ToF64, Type: Float64, Args: a.Args[:1], Block: a.Block, Uses: a.Uses}
+			a.Args[0] = x
+			return x
+		default:
+			// An entry's number, speculated an int32 there.
+			x = f.alloc(Value{Op: OpCheckI32, Type: Int32, Args: f.refsOf(1), Aux: int(ir.GuardExit), State: a.State, Block: a.Block})
+			x.Args[0] = a
+			insertAfter(f, a, x)
+		}
+		if a.ID < n {
+			made[a.ID] = x
+		}
+		return x
+	}
 	for _, v := range ordered {
 		p := ip[v.ID]
 		p.Args = f.refsOf(len(v.Args))[:0]
 		for _, a := range v.Args {
-			var x *Value
-			switch {
-			case a.Op == OpI32ToF64:
-				x = a.Args[0]
-			case isCand(a):
-				x = ip[a.ID]
-			default:
-				if a.ID < n {
-					x = made[a.ID]
-				}
-				if x == nil && a.Op == OpConstF64 {
-					x = f.alloc(Value{Op: OpConstI32, Type: Int32, Block: a.Block,
-						Const: ir.Value{Bits: uint64(uint32(int32(math.Float64frombits(a.Const.Bits))))}})
-					insertAfter(f, a, x)
-				} else if x == nil {
-					// An entry's number, speculated an int32 there.
-					x = f.alloc(Value{Op: OpCheckI32, Type: Int32, Args: f.refsOf(1), Aux: int(ir.GuardExit), State: a.State, Block: a.Block})
-					x.Args[0] = a
-					insertAfter(f, a, x)
-				}
-				if a.ID < n {
-					made[a.ID] = x
-				}
-			}
-			p.Args = append(p.Args, x)
+			p.Args = append(p.Args, int32Of(a))
 		}
 	}
 	// Each block's phis, the new ones in place of those they replace, then
@@ -687,6 +740,9 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 	defer func() {
 		for _, v := range touched {
 			truncated[v.ID], of[v.ID] = false, nil
+			if v.ID < len(sc.intStep) {
+				sc.intStep[v.ID] = false
+			}
 		}
 	}()
 	var mark func(v *Value, depth int)
@@ -736,6 +792,21 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 	// The candidates merged by one another, as a value carried round a
 	// loop through its header's phi and its body's, are one group (root),
 	// which wants an int32, or a double, if any member does.
+	// The steps the candidates merge (specStep), which become int32
+	// operations with them: no double use of their operand.
+	sc.intStep = growFlags(sc.intStep, f.nextID)
+	stepOf := sc.intStep
+	for _, v := range phis {
+		if !cand[v.ID] {
+			continue
+		}
+		for _, a := range v.Args {
+			if specStep(a) {
+				stepOf[a.ID] = true
+				touched = append(touched, a)
+			}
+		}
+	}
 	for len(sc.intRoot) < n {
 		sc.intRoot = append(sc.intRoot, 0)
 	}
@@ -823,8 +894,14 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 					// Its box unboxed: the unboxing's uses are its own.
 				case u.Op == OpToInt32, u.Op == OpCmpF64:
 					wants[g] = true
-				case (u.Op == OpElemRead || u.Op == OpElemWrite) && i == 1:
+				case intKeyed(u.Op) && i == 1:
+					// An element's key, which the access takes as the
+					// int32 (intKeyed): an array's, a typed array's, a
+					// cell's, a store's.
 					wants[g] = true
+				case specStep(u) && stepOf[u.ID]:
+					// The candidates' own step, made an int32 operation
+					// with them.
 				case truncated[u.ID]:
 					wants[g] = true
 				case inLoop(x.Block, b):
@@ -845,6 +922,123 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 		}
 	}
 	return dropped
+}
+
+// cmpInt32Operands, in an OpCmpF64's Key, marks a comparison whose site's
+// operands met int32s alone (the builder's specInt32Bound).
+const cmpInt32Operands = 1
+
+// int32Bounds has each comparison specInt32Bound marked, of an int32's
+// conversion -- an int32 phi's, a loop's counter -- and a number a guard
+// unboxed from a slot an entry loaded -- a parameter n, a local read
+// before the loop -- compare that number checked an int32 right after its
+// unboxing (OpCheckI32, exiting to the unboxing's state), as V8's Maglev
+// untags a Smi bound once, before the loop; truncInts then compares the
+// two int32s. It reports whether it changed any. The counter had been
+// converted back to a double at every turn for the comparison, and
+// upvalue_sum and string_code_point_at had been 4 and 6% slower so on a
+// Ryzen 5 3600.
+func int32Bounds(f *Func) bool {
+	var made [][2]*Value
+	changed := false
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpCmpF64 || v.Key != cmpInt32Operands {
+				continue
+			}
+			for i, a := range v.Args {
+				o := v.Args[1-i]
+				if o.Op != OpI32ToF64 || a.Op != OpUnboxF64 || ir.ExitKind(a.Aux) != ir.GuardExit || a.State == nil || a.Args[0].Op != OpLoadSlot {
+					continue
+				}
+				var conv *Value
+				for _, m := range made {
+					if m[0] == a {
+						conv = m[1]
+					}
+				}
+				if conv == nil {
+					chk := f.alloc(Value{Op: OpCheckI32, Type: Int32, Args: f.refsOf(1), Aux: int(ir.GuardExit), State: a.State, Block: a.Block})
+					chk.Args[0] = a
+					insertAfter(f, a, chk)
+					conv = f.alloc(Value{Op: OpI32ToF64, Type: Float64, Args: f.refsOf(1), Block: a.Block})
+					conv.Args[0] = chk
+					insertAfter(f, chk, conv)
+					made = append(made, [2]*Value{a, conv})
+				}
+				v.Args[i] = conv
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// unboxedBox is a, or the value of the box a unboxes: the number a box of
+// a slot's holds, before simplify folds its unboxing.
+func unboxedBox(a *Value) *Value {
+	if a.Op == OpUnboxF64 && len(a.Args) == 1 && a.Args[0].Op == OpBoxF64 {
+		return a.Args[0].Args[0]
+	}
+	return a
+}
+
+// specStep reports a step specInt32 marked (its Aux GuardExit): a sum or
+// a difference of numbers, one an int32's constant, at a site whose
+// operands met int32s alone, which intPhis may make an int32 operation
+// exiting where it overflows.
+func specStep(a *Value) bool {
+	return (a.Op == OpAddF64 || a.Op == OpSubF64) && ir.ExitKind(a.Aux) == ir.GuardExit && len(a.Args) == 2
+}
+
+// stepState is the state step a's int32 operation exits to where it
+// overflows: its operand's unboxing's, a guard made at the step's own
+// instruction, before it, which is the step's state -- or nil, where the
+// operand is no such unboxing (a constant's, or the unboxing simplify
+// folded), and the step is not taken. A step carries no state of its own:
+// one for every step had lived through every round, its slots walked and
+// rewritten at each, for the few steps intPhis takes.
+func stepState(a *Value) *FrameState {
+	x, _ := stepOperands(a)
+	if x != nil && x.Op == OpUnboxF64 && ir.ExitKind(x.Aux) == ir.GuardExit && x.State != nil {
+		return x.State
+	}
+	return nil
+}
+
+// stepOperands is a step's operand that is not its constant, and its
+// constant, a double (OpConstF64); nil where it has no such constant --
+// a difference's must be its second.
+func stepOperands(a *Value) (x, k *Value) {
+	isK := func(v *Value) bool { return v.Op == OpConstF64 && int32Const(math.Float64frombits(v.Const.Bits)) }
+	switch {
+	case isK(a.Args[1]):
+		return a.Args[0], a.Args[1]
+	case a.Op == OpAddF64 && isK(a.Args[0]):
+		return a.Args[1], a.Args[0]
+	}
+	return nil, nil
+}
+
+// dropSpecInt32 takes the mark from every step intPhis did not make an
+// int32 operation (specInt32), a sum or a difference of doubles again, and
+// from every comparison int32Bounds did not take (specInt32Bound), once no
+// round will: a mark left had kept a step apart from the same sum the
+// code computes elsewhere, which value numbering (knownFacts) finds the
+// same -- a loop's j + 1 and its inlined callee's -- computed twice at
+// every turn (forward_call6 and class_new 11 and 7% slower on a Ryzen 5
+// 3600).
+func dropSpecInt32(f *Func) {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			switch {
+			case specStep(v):
+				v.Aux = 0
+			case v.Op == OpCmpF64 && v.Key == cmpInt32Operands:
+				v.Key = 0
+			}
+		}
+	}
 }
 
 // numConst reports a numeric constant, as a double or, before simplify

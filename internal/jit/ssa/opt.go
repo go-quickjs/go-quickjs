@@ -157,6 +157,10 @@ rounds:
 		// (ints.go), after the walk, which has folded their operands -- a
 		// constant unboxed, a conversion of an int32 phi -- so that they
 		// are this round's, not the next's.
+		// A comparison of an int32 phi's conversion with its bound checked
+		// an int32 (int32Bounds), which truncInts then makes an int32 one,
+		// this round: nothing for another to simplify.
+		int32Bounds(f)
 		if truncInts(f) {
 			changed = true
 		}
@@ -189,6 +193,9 @@ rounds:
 			goto rounds
 		}
 	}
+	// The int32 marks intPhis and int32Bounds did not take, before value
+	// numbering, which marks would keep apart (dropSpecInt32).
+	dropSpecInt32(f)
 	// What the code knows across its blocks, once the rounds and escape
 	// analysis have left the operations as simple as they get, and before
 	// anything keeps a value read from a cell: a value found again is
@@ -425,6 +432,15 @@ func simplify(f *Func, v *Value) *Value {
 		} else if a.Op == OpConstF64 {
 			// A constant's: a shift's count, a mask.
 			v.Op, v.Const, v.Args = OpConstI32, ir.Value{Bits: uint64(ir.ToUint32(math.Float64frombits(a.Const.Bits)))}, nil
+		}
+	case OpCheckI32:
+		// An int32's conversion is an int32, never -0: the check never
+		// fails, and is the int32. A step intPhis made an int32 operation
+		// reads its loop's slot as the box's unbox (int32Of), which
+		// folds to the int32 phi's conversion only here; left, it put
+		// two conversions and a compare on the loop's chain each turn.
+		if a := arg(0); a.Op == OpI32ToF64 {
+			return a.Args[0]
 		}
 	case OpI32ToF64, OpU32ToF64:
 		if a := arg(0); a.Op == OpConstI32 {

@@ -1336,7 +1336,7 @@ func frameKept(op ssa.Op) bool {
 		ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64, ssa.OpCmpF64, ssa.OpNot,
 		ssa.OpToInt32, ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32,
 		ssa.OpNotI32, ssa.OpMulI32, ssa.OpClz32, ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpBoolToF64, ssa.OpBoolToI32,
-		ssa.OpAddI32, ssa.OpSubI32, ssa.OpCmpI32, ssa.OpCheckI32,
+		ssa.OpAddI32, ssa.OpSubI32, ssa.OpCmpI32, ssa.OpCheckI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov,
 		ssa.OpSqrtF64, ssa.OpAbsF64, ssa.OpMaxF64, ssa.OpMinF64, ssa.OpFloorF64, ssa.OpCeilF64, ssa.OpTruncF64,
 		ssa.OpRoundF64, ssa.OpSignF64, ssa.OpFroundF64:
 		return true
