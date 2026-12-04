@@ -207,6 +207,11 @@ func TestJITReportCountsEachBenchmark(t *testing.T) {
 		// finished in it are counted with them.
 		want += fmt.Sprintf(", %d of them in baseline code", own.InBaseline)
 	}
+	if own.WentOn != 0 {
+		// Of them, those that went on natively at their loop's next back
+		// edge.
+		want += fmt.Sprintf(", %d went on natively at their loop", own.WentOn)
+	}
 	want += "\n"
 	if !strings.HasPrefix(third, want) {
 		t.Errorf("the second runtime's benchmark: want its own counts\n%s\ngot\n%s", want, third)

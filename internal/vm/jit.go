@@ -459,7 +459,7 @@ func (r *Runtime) JITStats() JITStats {
 		Held: int64(s.held()), Budget: int64(r.jitBudget()), Evicted: s.evicted, Refused: s.refusedRoom,
 		Reoptimized: s.reoptimized, Inlined: s.inlined, InlinedCode: s.inlinedCode,
 		Pooled: jit.PooledWorkspaceBytes(), Contexts: len(s.ssaCtxs), ContextsMost: s.ctxMost, ContextsShrunk: s.ctxShrunk,
-		Parkings: s.parkings, Parked: s.parkedCount, Unparked: s.unparked, Baseline: uint64(s.blCompiles)}
+		Parkings: s.parkings, Parked: s.parkedCount, Unparked: s.unparked, Baseline: uint64(s.blCompiles), WentOn: s.wentOn}
 }
 
 // The runtime's modes of compiling (jitBackground): on the spot, the

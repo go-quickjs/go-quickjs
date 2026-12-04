@@ -459,6 +459,11 @@ func (r runtimeOf) Report(name string) {
 		// Those whose template had baseline code, which they went on in.
 		fmt.Printf(", %d of them in baseline code", st.InBaseline-was.InBaseline)
 	}
+	if n := st.WentOn - was.WentOn; n != 0 {
+		// Of those left at a loop's turn, the ones that went on natively
+		// at its next back edge.
+		fmt.Printf(", %d went on natively at their loop", n)
+	}
 	fmt.Println()
 	fmt.Printf("  jit: %d callees inlined, %d instructions of them\n", st.Inlined-was.Inlined, st.InlinedCode-was.InlinedCode)
 	flushed := v.JITCacheCounts()

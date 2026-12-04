@@ -2200,10 +2200,29 @@ func (r *Runtime) jitRegRun(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) (
 		// function, "cannot read property of undefined".
 		regCloseUpvalues(f)
 	}
+	r.jitRegDueBack(f)
 	if err != nil {
 		return Undefined, err
 	}
 	return v, nil
+}
+
+// jitRegDueBack is Go's return from frame f, whose run of native code it
+// drove (jitRegRun, nativeJITExit), to the frames below it: where a check
+// is due at once for one of them (jitRegLeaveTo), which its next back edge
+// takes (jitRegLoop), the budget is 1 again. f's code polls took whole
+// budgets, as they take where nothing is due, so that a long loop of f's
+// polls no more often for a frame waiting below it -- a budget of 1 kept
+// through its polls had its 200,000 turns poll at each -- and the check
+// is not spent by f: given back whole there, a frame whose turn called
+// code the bridge entered ran the rest of its loop in the interpreter, of
+// 6,000 frames that left such a loop 247 going on natively. The frames
+// between, the interpreter's, take it at their back edges, as a callee's
+// back edge in the interpreter does (jitRegLoop).
+func (r *Runtime) jitRegDueBack(f *frame) {
+	if s := r.jit; s.regForced && s.regGoOn != nil && s.regGoOn != f && r.frameDepth > s.regGoOnDepth {
+		r.backEdges = 1
+	}
 }
 
 // jitRegGoOn runs f, running c with its window at wb, in e's code from

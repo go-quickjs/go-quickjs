@@ -373,6 +373,148 @@ func TestJITOSRShortLoopsLearn(t *testing.T) {
 	}
 }
 
+// goOnPastSetup's early leaves native code mid-loop at every other call
+// (a primitive's write, which the stress config leaves to Go each time),
+// and the rest of that turn calls work, whose code polls the back-edge
+// budget at its start and at its loop's back edge.
+const goOnPastSetup = `
+	var obj = {a: 1}
+	function work(x) { let t = 0; for (let k = 0; k < 8; k++) t = (t + x * k) | 0; return t }
+	function early(n, k) {
+		let s = 0
+		for (let i = 0; i < n; i++) {
+			const o = i === k ? 1 : obj
+			o.a = 1
+			s = (s + work(i)) | 0
+		}
+		return s
+	}
+	function calls(c) {
+		let t = 0
+		for (let j = 0; j < c; j++) t = (t + early(100, j % 2 === 0 ? 5 : -1)) | 0
+		return t
+	}
+`
+
+// TestJITGoOnPastCalleePoll has early's frames, which left its code
+// mid-loop with the check at their loop's next back edge made due at once
+// (jitRegLeaveTo), call work before that back edge: by the handlers, which
+// the bridge enters work's code from, where calls runs in the interpreter
+// (handlers), and by Go's call from native code where calls runs natively
+// (native). work's code polls the budget, and Go's return from it gives
+// early's frame its check back (jitRegDueBack): the frames go on in
+// early's code at their next back edge. A whole budget given there had all but 247 of 6,000 run
+// the rest of their loop in the interpreter. Every answer the
+// interpreter's.
+func TestJITGoOnPastCalleePoll(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	ref := newTestRuntime(t, Config{})
+	defer ref.Close()
+	if _, err := ref.Run(compileForTest(t, goOnPastSetup)); err != nil {
+		t.Fatal(err)
+	}
+	want, err := ref.Run(compileForTest(t, "'' + calls(4000)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, way := range []string{"handlers", "native"} {
+		t.Run(way, func(t *testing.T) {
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			r.SetJITWarmUp(1, 1)
+			r.jitStress = jitStressConfig{primLeave: true}
+			if _, err := r.Run(compileForTest(t, goOnPastSetup)); err != nil {
+				t.Fatal(err)
+			}
+			if way == "handlers" {
+				jitClosureOfForTest(t, r, "calls").closureCode.jitRegRefused = true
+			}
+			for range 3 {
+				v, err := r.Run(compileForTest(t, "'' + calls(4000)"))
+				if err != nil || v.String().Go() != want.String().Go() {
+					t.Fatalf("calls(4000) = %v, %v; want %v", v, err, want)
+				}
+			}
+			life, _ := jitNamedForTest(r, "early")
+			if life == nil || life.goOns < 5000 {
+				t.Fatalf("early's frames did not leave its code mid-loop: %+v", life)
+			}
+			if r.jit.wentOn < life.goOns*9/10 {
+				t.Errorf("%d of the %d frames that left early's code went on in it at their loop's next back edge", r.jit.wentOn, life.goOns)
+			}
+			if r.jit.regForced {
+				t.Error("a check is left due with no frame to take it")
+			}
+		})
+	}
+}
+
+// TestJITGoOnPastLongCallee has long's code, whose loop runs 200,000
+// turns, called by late's frames in the rest of a turn they left its code
+// in, their loop's check due (jitRegLeaveTo): long's polls take whole
+// budgets, as where no check is due -- a few hundred ended a call, not one
+// a turn -- and Go's return from long gives late's frame the check back
+// (jitRegDueBack), which its next back edge takes; idle and while the
+// collector marks.
+func TestJITGoOnPastLongCallee(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := goOnPastSetup + `
+		function long(n) { let t = 0; for (let k = 0; k < n; k++) t = (t + k) | 0; return t }
+		function late(n, k) {
+			let s = 0
+			for (let i = 0; i < n; i++) {
+				const o = i === k ? 1 : obj
+				o.a = 1
+				s = (s + (i === k ? long(200000) : work(i))) | 0
+			}
+			return s
+		}
+		function lates(c) {
+			let t = 0
+			for (let j = 0; j < c; j++) t = (t + late(100, j % 2 === 0 ? 5 : -1)) | 0
+			return t
+		}
+	`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			r.SetJITWarmUp(1, 1)
+			r.jitStress = jitStressConfig{primLeave: true}
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			jitClosureOfForTest(t, r, "lates").closureCode.jitRegRefused = true
+			// long compiled, and its frames' budget polled, before the
+			// count.
+			if _, err := r.Run(compileForTest(t, "long(200000) + lates(20)")); err != nil {
+				t.Fatal(err)
+			}
+			if life, _ := jitNamedForTest(r, "long"); life == nil {
+				t.Fatal("long has no code")
+			}
+			// Each poll that ends a budget (jitState's budgets): long's,
+			// at most one a budget of back edges, about 4,000 for its 4
+			// million turns, where nothing is due.
+			budgets, left := r.jit.budgets, r.jit.wentOn
+			if _, err := r.Run(compileForTest(t, "lates(40)")); err != nil {
+				t.Fatal(err)
+			}
+			if n := r.jit.budgets - budgets; n > 20000 {
+				t.Errorf("%d budgets ended in 20 calls of long, of 200,000 turns each, want a whole budget's turns each", n)
+			}
+			if r.jit.wentOn-left < 15 {
+				t.Errorf("%d of late's 20 frames that left its code went on in it", r.jit.wentOn-left)
+			}
+		})
+	}
+}
+
 // Where every call leaves a loop, each goes on in the code kept for the
 // loop, entered at its header; the function's code takes no entry there,
 // whatever the calls' turns or loops: a call that leaves again goes on in

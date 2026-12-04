@@ -342,6 +342,7 @@ type fn struct {
 var (
 	reStats   = regexp.MustCompile(`^  jit: (\d+) compiled, (\d+) compiled again, (\d+) entries, (\d+) guard failures, (\d+) exits to Go, (\d+) finished in the interpreter`)
 	reInlined = regexp.MustCompile(`^  jit: (\d+) callees inlined, (\d+) instructions`)
+	reWentOn  = regexp.MustCompile(`, (\d+) went on natively at their loop`)
 	reRoom    = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
 	reNested  = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
 	reBridge  = regexp.MustCompile(`^  jit: (\d+) calls entered code by the bridge, (\d+) left to Go for no context free, (\d+) runs Go did not enter`)
@@ -418,6 +419,9 @@ func parseFile(b bench, path string) *report {
 		case m != nil:
 			for j, k := range []string{"compiled", "compiled again", "entries", "guard failures", "exits to Go", "finished in the interpreter"} {
 				r.counters[k] += num(m[j+1])
+			}
+			if w := reWentOn.FindStringSubmatch(l); w != nil {
+				r.counters["went on natively at their loop"] += num(w[1])
 			}
 			continue
 		}

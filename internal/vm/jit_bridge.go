@@ -190,6 +190,7 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 		v = Undefined
 	}
 	top.err = err
+	r.jitRegDueBack(jst.f)
 	return r.nativeEndFrame(top, n, v)
 }
 
