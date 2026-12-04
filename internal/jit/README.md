@@ -3920,18 +3920,27 @@ and the builder makes its condition a call of Go of the comparison of its
 two operands, as values (`wholeEqual`, `ssa.CallSite`'s `Compare` and
 `Operator`, `abi.GoCallCompare`), which native code makes through the
 comparison's own routine (`abi.GoStubCompare`), and branches on its
-boolean, as V8's code calls its Equal or LessThan builtin. Go compares two
+boolean, as V8's code calls its Equal or LessThan builtin. Where the
+level has a native context (`abi.Context`'s `Region`), the routine sends the
+comparison to the feedback block's builtin (the VM's `jitCompare`,
+docs/calls.md, "The native Call"), which converts an object operand by its
+`valueOf` -- found by the comparison's caches, called by the native Call,
+a frame of the handlers' pushed past the level's -- and compares two
+numbers itself, as V8's `LessThan` builtin's `ToPrimitive` calls `valueOf`
+through its `Call` builtin; what it does not make it leaves to Go with what
+it did, never calling a `valueOf` twice. Go compares two
 primitives without a frame (`jitGoComparePlain`), and anything else with
 the code's frame (`jitRegCompareMade`): the frame's pc at the branch, the
 comparison made as the interpreter's slow function makes it (`regCompare`),
 its registers neither read nor written nor its cells opened, a throw sent to
-the frame's handler as `regCatch` sends it. `jlt_upval`'s bound, which the lowering
-reads from its cell into a scratch slot before the branch, is the call's
+the frame's handler as `regCatch` sends it; there it learns what the
+builtin needs -- the caches, and the level's native context
+(`jitCmpLearn`). `jlt_upval`'s bound, which the lowering reads from its cell into a scratch slot before the branch, is the call's
 right operand. Octane's Box2D's pair search's callback, comparing its
-tree's nodes so, had left native code at each of its runs. What is left of
-such a comparison's cost against V8's -- Go's call path into `valueOf` --
-docs/jit-design.md's stage 6 says. A branch Go makes whole at an exit -- a
-loose equality before it is learned, or a relational one whose operands met
+tree's nodes so, had left native code at each of its runs. What the
+builtin leaves of such a comparison's cost against V8's -- the call, not
+inlined -- docs/jit-design.md's stage 6 says. A branch Go makes whole
+at an exit -- a loose equality before it is learned, or a relational one whose operands met
 nothing when the code was compiled -- goes on at its target or after it,
 where code has an entry only once Go has gone on there (`ssa.Func`'s
 `Unresumed`, which the builder's `goMakes` decides for every branch), as

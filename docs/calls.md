@@ -544,5 +544,24 @@ entry of a function.
 - **Where its frames leave for Go.** Go runs them by `nativeDrive`
   (`jitInRegion`), and, the callee done, goes on with the builtin's work
   from where it stood, which the builtin says in a word of the native
-  context (`jitCallSpec`'s stage). A throw from the callee's frames always
-  ends in Go there, as jitIn's do.
+  context (`jitCallSpec`'s stage): a comparison's, its operand whose
+  `valueOf` was called (`jitInCompared`). A throw from the callee's frames
+  always ends in Go there, as jitIn's do.
+
+**The comparison's builtin.** A branch's comparison that may run script
+(`abi.GoCallCompare`; internal/jit/README.md, "Calls of Go") is
+made by the feedback block's `jitCompare` where the level has a native
+context, as V8's optimized code calls its `LessThan` or `Equal` builtin,
+whose `ToPrimitive` calls `valueOf` through `Call`: an object operand's
+`valueOf` found by the comparison's caches (`jitCmpCache`, kept in its
+description's `LeafForm`: for each operand's position, where an object of
+a shape finds `Symbol.toPrimitive` -- nowhere, a chain's cell -- and where
+it finds `valueOf`, as a site's cache answers a read), called by the
+native Call; a number its answer, the operand's; two numbers compared,
+the boolean to the call's keep cell. What it does not make it leaves to
+Go (`jitCompareRestGo`) with what it did: the operands it made numbers,
+and, past a `valueOf` that answered anything else, that answer, which Go
+goes on from in place of that operand's conversion (`jitCmpApply`) --
+`valueOf` is never called twice. Go fills the caches and gives the level
+its native context at the comparisons it makes (`jitCmpLearn`).
+`JITCompareCounts` counts the comparisons the builtin made and its calls.

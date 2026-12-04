@@ -2740,7 +2740,15 @@ frame record.
 
 #### One loop
 
-The call path's next step, planned. Scope:
+The call path's next step. Its first part has landed: the native Call
+(docs/calls.md, "The native Call"), by which a builtin optimized code runs
+calls script as a frame pushed on the native frame stack, past the
+level's, into whatever code the callee has -- its register code by the
+handlers, its optimized code by the bridge, or in place where Go would
+decline that code -- never through Go's entry of a function; the
+comparison that runs script from optimized code is its first user
+(below). The rest is planned, its own item: what a comparison needed of
+it, it has. Scope:
 
 - `nativeDrive` becomes the only loop. An optimized level is a frame of
   the native frame stack: a state of its own, its context and its
@@ -2903,6 +2911,22 @@ The fix, in order:
 The gate: relational_objects within 3% of the interpreter's time or
 better, so that the JIT no longer loses to our own interpreter on it.
 
+- **Status:** 1 and 2 landed, 1 as one loop's first part, the native
+  Call alone (One loop, above), whose frame push, continuation and
+  callee's tiers a comparison needs; the rest of one loop is not on its
+  path. 2 as the feedback block's comparison builtin (`jitCompare`,
+  docs/calls.md, "The native Call"): an object operand's `valueOf` found
+  by the comparison's caches and called natively, two numbers compared,
+  what it does not make Go's from where it stood. Measured on a Ryzen 5
+  3600 at four placements, against c02a047bf: relational_objects with the
+  JIT 107 ns against 1,435, 8.5 times the interpreter's speed (905 ns)
+  where it had been 1.6 times slower -- the gate met, and 3, `valueOf`
+  specialized and inlined, not needed for it; the JIT's micro-benchmarks
+  none slower at every placement (geomean 0.995), the interpreter's level
+  (1.000); with the JIT, steady [first and steady], the V8 suite +0.1%
+  [+0.4%], Octane +0.6% [+0.5%], Are We Fast Yet -0.1% [-0.3%], ssr +1.3%
+  [+0.1%], fresh -0.4% [-0.6%]; the interpreter's V8 suite +0.0% [+0.4%].
+
 ### Follow-ups after the baseline tier's first landing
 
 What stage 5 and 6's first landing leaves open, each with what it is, the
@@ -2914,12 +2938,13 @@ as they stand.
 
 Neither waits for the other.
 
-- *relational_objects.* A comparison that may run script, made from
-  optimized code, goes through Go's call path, and the JIT is slower on
-  it than our own interpreter. The cost, V8's mechanism (`LessThan` and
-  `ToPrimitive` calling `valueOf` through the `Call` builtin on the same
-  stack), the fix in order and its gate: "A comparison that runs script
-  from optimized code", above.
+- *relational_objects.* Done: a comparison that may run script, made
+  from optimized code, went through Go's call path, and the JIT was
+  slower on it than our own interpreter; it is now made by a builtin that
+  calls `valueOf` natively, as V8's `LessThan` and `ToPrimitive` call it
+  through the `Call` builtin on the same stack, and the JIT is 8.5 times
+  the interpreter's speed there. The fix and its measure: "A comparison
+  that runs script from optimized code", above.
 - *The optimizing tier's code against Maglev's on DeltaBlue.* With Maglev
   alone, Node 26 runs a steady DeltaBlue run in 0.19 ms; the optimizing
   tier, in 0.79 ms (Ryzen 5 3600). On DeltaBlue its compiles cost about

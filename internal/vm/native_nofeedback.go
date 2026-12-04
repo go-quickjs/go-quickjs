@@ -34,3 +34,7 @@ func jitInAddr() uint64 { return 0 }
 func jitInFastAddr() uint64 { return 0 }
 
 var nativeJITOut uintptr
+
+// nativeJITCompare is 0: no native comparison's routine without the
+// feedback dispatcher, whose block holds it.
+var nativeJITCompare uintptr

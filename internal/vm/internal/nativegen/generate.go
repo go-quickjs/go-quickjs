@@ -62,6 +62,10 @@ type block struct {
 	// jitInFast jitIn's entry for a call of Go that goes to GoFast (its
 	// fifth).
 	jitIn, jitOut, jitInFast int
+	// cmp is, in the feedback variant's block, where the native
+	// comparison's routine is (jitCompare), which vm's jitCompareStub
+	// jumps to.
+	cmp int
 	// builtin is, in amd64's plain block, the offset of call_method_w's
 	// way to its built-ins but push (amd64BuiltinAt).
 	builtin int

@@ -51,14 +51,15 @@ func nativeTypedBaselineTableAddr() uintptr
 // dispatcher's.
 func nativeBridgeTableAddr() uintptr
 
-// nativeBridgeCheck and nativeBridgeIn are the bridge's routines, and
+// nativeBridgeCheck and nativeBridgeIn are the bridge's routines,
 // nativeJITIn and nativeJITOut the optimizing tier's entry of the
 // handlers and the continuation Go gives its callee's frame record
-// (jit_native_in.go).
-var nativeBridgeCheck, nativeBridgeIn, nativeJITIn, nativeJITOut, nativeJITInFast = func() (uintptr, uintptr, uintptr, uintptr, uintptr) {
+// (jit_native_in.go), and nativeJITCompare the native comparison's routine
+// (jit_gostub.go's jitCmpCache).
+var nativeBridgeCheck, nativeBridgeIn, nativeJITIn, nativeJITOut, nativeJITInFast, nativeJITCompare = func() (uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) {
 	addr := nativeBridgeTableAddr()
-	t := (*[5]uintptr)(nativePtr(&addr))
-	return t[0], t[1], t[2], t[3], t[4]
+	t := (*[6]uintptr)(nativePtr(&addr))
+	return t[0], t[1], t[2], t[3], t[4], t[5]
 }()
 
 // jitInAddr is abi.Encoding's JITIn: nativeJITIn, the feedback

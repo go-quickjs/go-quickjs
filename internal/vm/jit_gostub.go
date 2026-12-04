@@ -32,6 +32,8 @@ const (
 	appendHook      = unsafe.Offsetof(Runtime{}.jitTest) + unsafe.Offsetof(jitTestConfig{}.goCallWork)
 	appendTag       = tagBase | uint64(KindString)
 	appendCeiling   = maxStringLength - 64 - nativeAppendMax + 1
+	// cmpRegion is where jitCompareStub reads the level's native context.
+	cmpRegion = unsafe.Offsetof(abi.Context{}.Region)
 )
 
 // A call of Go from native code that has a routine of its own
@@ -428,6 +430,236 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
 	return true
 }
 
+// A comparison that may run script (abi.GoCallCompare) is made, where the
+// level has a native context (abi.Context's Region, jitInGive), by the
+// feedback block's routine (nativegen's jitCompare) rather than by Go, as
+// V8's optimized code calls its LessThan or Equal builtin, whose
+// ToPrimitive calls valueOf through the Call builtin on the same stack:
+// two numbers compared natively; an object operand's conversion by its
+// valueOf, read by the comparison's own caches (jitCmpCache) -- no
+// Symbol.toPrimitive on its chain, valueOf a function's -- and called by
+// the routine's native Call, a frame of the handlers' pushed past the
+// level's, as jitIn pushes a call's, returning into the routine; its
+// number result the operand's. What it does not make it leaves to Go here,
+// with what it did: the operands it converted to numbers in GoArgs, and,
+// where an operand's valueOf answered other than a number, that answer in
+// the call's keep cell (nativeCtx's jitCmpStage), which Go goes on from
+// (jitCompareRestGo, jitInRegion), never calling valueOf again.
+
+// jitCmpCache is a comparison's caches (abi.GoCallState's LeafForm, which
+// the VM keeps for a call of Go), of each operand's position: sym, where
+// an object of its shape finds Symbol.toPrimitive -- nowhere, the one
+// entry kept (a chain's cell and absentHolder) -- and val where it finds
+// valueOf, a data property: what the routine checks an object's shape,
+// prototypes and chain against, as a site's cache answers a read
+// (propCache.holder). Go fills them at the comparisons it makes
+// (jitCmpLearn).
+type jitCmpCache struct {
+	sym0, val0, sym1, val1 propCache
+}
+
+// jitCmpResume is a comparison the routine began, which Go goes on with:
+// operand i's valueOf answered v (jitState's cmpResume).
+type jitCmpResume struct {
+	set bool
+	i   int
+	v   Value
+	// Never compared: no equality function made for it (layouteq.txt).
+	_ [0]func()
+}
+
+// jitCompareRestGo is where the routine (jitCompare) leaves a comparison
+// to Go, through jitCompareRestStub: as jitCompareGo, but, where the
+// routine called an operand's valueOf (nativeCtx's jitCmpStage), going on
+// with its answer, in the call's keep cell, in place of that operand's
+// conversion.
+func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
+	r, rare := jitStubCall(ctx, st)
+	if rare {
+		jitStubRare(ctx, st, r)
+	}
+	stage := uintptr(0)
+	if ctx.Region != 0 {
+		nc := (*nativeCtx)(nativePtr(&ctx.Region))
+		stage, nc.jitCmpStage = nc.jitCmpStage, 0
+	}
+	if stage == 0 {
+		return jitStubDone(ctx, st, back, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
+	}
+	v := *(*Value)(unsafe.Pointer(&ctx.Keep[st.Keep]))
+	return jitStubDone(ctx, st, back, r.jitCompareResumed(ctx, int(stage-1), v))
+}
+
+// jitCompareResumed goes on with the comparison ctx's call makes whose
+// operand i's valueOf answered v: on the level's frame, as Go makes any
+// comparison (jitGoCall, jitRegCompareMade), or, where it finds none, on
+// none, a throw finished at the call's exit (regPending): valueOf, called
+// once, is not called again.
+func (r *Runtime) jitCompareResumed(ctx *abi.Context, i int, v Value) bool {
+	s := r.jit
+	s.cmpResume = jitCmpResume{set: true, i: i, v: v}
+	if r.jitGoCall(ctx) {
+		return true
+	}
+	if !s.cmpResume.set {
+		return false
+	}
+	s.cmpResume = jitCmpResume{}
+	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitCmpResume{set: true, i: i, v: v})
+	res, err := r.jitCompareOps(jitCompareOp(ir.Operator(ctx.GoOp>>abi.GoOpIndexShift)), a, b, after)
+	if err != nil {
+		rpc := int(ctx.ExitPC)
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: int(ctx.Level), whole: true, next: rpc + 1, err: err, reg: -1}
+		s.wholeLeft++
+		return false
+	}
+	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(res)
+	return true
+}
+
+// jitCmpApply is a comparison's operands a and b once p, its operand p.i's
+// valueOf's answer, is taken: a primitive in its place, or, an object,
+// the operand left as it is and its conversion's toString still to make
+// (after, -1 for none).
+func jitCmpApply(a, b Value, p jitCmpResume) (Value, Value, int) {
+	if p.v.IsObject() {
+		return a, b, p.i
+	}
+	if p.i == 0 {
+		return p.v, b, -1
+	}
+	return a, p.v, -1
+}
+
+// jitCompareOps compares a and b by op, as regCompare does, but where
+// after is an operand's index, that operand's conversion goes on past its
+// valueOf, which answered an object: its toString, as OrdinaryToPrimitive
+// goes on (jitToPrimitiveAfterValueOf), then the comparison, which
+// converts the other operand where it is an object still.
+func (r *Runtime) jitCompareOps(op bytecode.Op, a, b Value, after int) (bool, error) {
+	if after >= 0 {
+		x := [2]Value{a, b}
+		p, err := r.jitToPrimitiveAfterValueOf(x[after])
+		if err != nil {
+			return false, err
+		}
+		x[after] = p
+		a, b = x[0], x[1]
+	}
+	return r.regCompare(op, a, b)
+}
+
+// jitToPrimitiveAfterValueOf is ordinaryToPrimitive of object v, with no
+// Symbol.toPrimitive (jitCmpCache's sym), past its valueOf, which
+// answered an object: its toString's answer, where that is a primitive.
+func (r *Runtime) jitToPrimitiveAfterValueOf(v Value) (Value, error) {
+	m, err := r.getProp(v.Object(), atomToString, v)
+	if err != nil {
+		return Undefined, err
+	}
+	if isCallable(m) {
+		res, err := r.call(m, v, nil)
+		if err != nil {
+			return Undefined, err
+		}
+		if !res.IsObject() {
+			return res, nil
+		}
+	}
+	return Undefined, r.throwTypeError("cannot convert an object to a primitive value")
+}
+
+// jitCmpLearn is what Go learns at a comparison it makes of a and b, by
+// op, an operand an object, for the routine's comparisons after it (the
+// comparison's description in ctx's GoLast): each object operand's caches
+// (jitCmpFill) -- a loose equality's only of an object it converts, the
+// other neither an object nor null or undefined -- its valueOf's link for
+// the bridge, where its code may be entered so (jitBridgeLink), its typed
+// code linked or tried (regTypedOf), and the level a native context, which
+// the routine runs in (jitInGive).
+func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op bytecode.Op, a, b Value) {
+	st := jitGoCallState(ctx)
+	if st == nil || st.Inline != 0 || !r.jitInOn() {
+		return
+	}
+	c := (*jitCmpCache)(st.LeafForm)
+	if c == nil {
+		c = &jitCmpCache{}
+		st.LeafForm = unsafe.Pointer(c)
+	}
+	sym := r.atoms.internSymbol(r.wellKnown.toPrimitive)
+	ops := [2]Value{a, b}
+	for i, v := range ops {
+		if !v.IsObject() {
+			continue
+		}
+		if w := ops[1-i]; op == bytecode.OpEq && (w.IsObject() || w.IsNullish()) {
+			continue
+		}
+		o := v.Object()
+		cs, cv := &c.sym0, &c.val0
+		if i == 1 {
+			cs, cv = &c.sym1, &c.val1
+		}
+		r.jitCmpFill(cs, o, sym, true)
+		r.jitCmpFill(cv, o, atomValueOf, false)
+		if h := cv.holder(o); h != nil && cv.shape != nil {
+			if m := h.vals()[cv.idx]; m.IsObject() {
+				if fd := m.Object().fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil {
+					// Its typed code linked or tried, as a call handler's
+					// first call of it has it (regCallKind): the native
+					// Call enters a function only once it is.
+					r.regTypedOf(fd.closure)
+					r.jitBridgeLink(fd.closure, fd.closure.reg)
+				}
+			}
+		}
+	}
+	r.jitInGive(ctx, idx, run, false)
+}
+
+// jitCmpFill makes c the entry for key of objects of o's shape, where it
+// is not already: where o's chain has key nowhere, for absent, or has it as
+// a data property, for !absent -- else none, which the routine's check of
+// a shape meets no object with. A site's cache's own fill makes it
+// (fillPropCache), into an entry of no site's that is not empty, so that a
+// chain's entry is made too (fillChainCache); what it notes for the JIT's
+// code of a site it notes of none.
+func (r *Runtime) jitCmpFill(c *propCache, o *Object, key Atom, absent bool) {
+	if c.shape != nil && c.shape == o.shape {
+		return
+	}
+	n := propCache{shape: noShape}
+	r.fillPropCache(&n, o, key, false)
+	n.poly = nil
+	ok := n.shape != nil && n.shape == o.shape && n.shape != noShape && n.shape != dictShape && !n.getter
+	found := n.cell == nil || n.p2 != absentHolder
+	if !ok || absent == found || absent && n.cell == nil {
+		*c = propCache{}
+		return
+	}
+	n.fills = 0
+	*c = n
+}
+
+// JITCompareCounts is how many comparisons the native routine made whole
+// (jitCompare), how many calls of script it made for them, and how many
+// levels Go gave a native context at a comparison (jitInGive).
+func (r *Runtime) JITCompareCounts() (made, calls, given uint64) {
+	s := r.jit
+	if s == nil {
+		return 0, 0, 0
+	}
+	made, calls = s.jitCmps, s.jitCmpCalls
+	for i, st := range s.regIns {
+		if st != nil && i < len(s.ssaCtxs) && s.ssaCtxs[i].Region != 0 {
+			made += st.native.jitCmps
+			calls += st.native.jitCmpCalls
+		}
+	}
+	return made, calls, s.jitCmpGiven
+}
+
 // jitGoIndexOf is a search of a string or an array (ssa.GoIndexOf,
 // jitSearch) of what it searches for, and its position if the call gives
 // one, its result to the call's keep cell; it reports whether it made it.
@@ -547,6 +779,8 @@ func jitRestStub()
 func jitStepStub()
 func jitForInStub()
 func jitCompareStub()
+func jitCompareGoStub()
+func jitCompareRestStub()
 func jitPowStubAddr() uintptr
 func jitModStubAddr() uintptr
 func jitAtan2StubAddr() uintptr
@@ -566,6 +800,7 @@ func jitRestStubAddr() uintptr
 func jitStepStubAddr() uintptr
 func jitForInStubAddr() uintptr
 func jitCompareStubAddr() uintptr
+func jitCompareRestStubAddr() uintptr
 
 // jitGoStubs is abi.Encoding's GoStubs: each routine's address.
 func jitGoStubs() (s [abi.MaxGoStubs]uint64) {

@@ -227,7 +227,19 @@ GO_STUB(·jitForOfStub, ·jitForOfGo)
 GO_STUB(·jitRestStub, ·jitRestGo)
 GO_STUB(·jitStepStub, ·jitStepGo)
 GO_STUB(·jitForInStub, ·jitForInGo)
-GO_STUB(·jitCompareStub, ·jitCompareGo)
+GO_STUB(·jitCompareGoStub, ·jitCompareGo)
+GO_STUB(·jitCompareRestStub, ·jitCompareRestGo)
+
+// jitCompareStub is amd64's: the feedback block's routine where the level
+// has a native context, R30 as native code left it; else Go's.
+TEXT ·jitCompareStub(SB), NOSPLIT|NOFRAME, $0-0
+	MOVD const_cmpRegion(R0), R1
+	CBZ R1, viaGo
+	MOVD nativeCtx_jitCmpAt(R1), R1
+	CBZ R1, viaGo
+	JMP (R1)
+viaGo:
+	JMP ·jitCompareGoStub(SB)
 
 // STUB_ADDR is a routine's address.
 #define STUB_ADDR(name, stub) \
@@ -255,3 +267,4 @@ STUB_ADDR(·jitRestStubAddr, ·jitRestStub)
 STUB_ADDR(·jitStepStubAddr, ·jitStepStub)
 STUB_ADDR(·jitForInStubAddr, ·jitForInStub)
 STUB_ADDR(·jitCompareStubAddr, ·jitCompareStub)
+STUB_ADDR(·jitCompareRestStubAddr, ·jitCompareRestStub)

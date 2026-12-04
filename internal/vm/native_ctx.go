@@ -326,6 +326,20 @@ type nativeCtx struct {
 	// jitInMakeFrames) -- and which jitBack and Go's end of the region put
 	// back.
 	jitLazy0 uintptr
+	// jitCmpAt is the native comparison's routine (nativegen's
+	// jitCompare, in the feedback block), which the comparison's routine
+	// of Go jumps to where the level has this native context
+	// (jit_leaffast_*.s's jitCompareStub), and jitCmpGo the routine of Go
+	// it goes on to for what it does not make itself (jitCompareRestStub).
+	// jitCmpSt is the comparison's description while the routine makes
+	// it; jitCmpStage, nonzero, that it has called the conversion of its
+	// operand jitCmpStage-1 (its valueOf), whose result Go takes where the
+	// call leaves for Go (jitInRegion) or the routine leaves the rest to
+	// Go (jitCompareRestGo).
+	jitCmpAt, jitCmpGo, jitCmpSt, jitCmpStage uintptr
+	// jitCmps counts the comparisons the routine made whole, and
+	// jitCmpCalls the calls of script it made for them (JITCompareCounts).
+	jitCmps, jitCmpCalls uint64
 }
 
 // jitBridgeSample is how many calls of a code in a row the bridge

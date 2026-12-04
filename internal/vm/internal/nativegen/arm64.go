@@ -111,7 +111,9 @@ type armGen struct {
 	// jitInFailL, jitRebindL and jitCheckedL are amd64's.
 	jitInFailL, jitRebindL, jitCheckedL Label
 	jitInlineL, jitInlineBackL          Label
-	// callCount is amd64's: enter emitted as the native Call's copy.
+	// cmpL and callCount are amd64's: the native comparison's routine,
+	// and enter emitted as the native Call's copy.
+	cmpL      Label
 	callCount int32
 	// after is appended after every handler, keeping their layout intact.
 	after []func()

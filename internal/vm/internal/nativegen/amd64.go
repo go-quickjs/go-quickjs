@@ -72,9 +72,11 @@ type nativeGen struct {
 	// a callee the level's code inlined, laid at the block's end
 	// (jitInline), and where it goes on in jitIn.
 	jitInlineL, jitInlineBackL Label
-	// callCount, nonzero, says enter is emitted as the native Call's copy
-	// (jitCall), which counts its calls at that word of the native
-	// context's, apart from jitIn's.
+	// cmpL is the native comparison's routine (jitCompare), laid at the
+	// block's end; callCount, nonzero, says enter is emitted as the native
+	// Call's copy (jitCall), which counts its calls at that word of the
+	// native context's, apart from jitIn's.
+	cmpL      Label
 	callCount int32
 	// argsNear is set while call_method_w's handler is emitted: the entry
 	// of a frame that keeps its arguments out of line (enter's args).

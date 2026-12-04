@@ -1,0 +1,218 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"fmt"
+	"testing"
+)
+
+// compareNativeSetup's comparisons each meet an object whose valueOf
+// converts it: own (rel, the micro-benchmark's relational_objects), on a
+// prototype and counting its calls (proto), one that answers a string and
+// one an object, its toString's then (prims), one that throws, caught in
+// the function and not (throws), one deep in a chain past two prototypes
+// (deep), a loose equality with null and NaN's comparisons (odd), and
+// one whose valueOf calls a built-in, which leaves its frame for Go
+// (exits).
+const compareNativeSetup = `
+var res;
+function rel(n) {
+	var j, s = 0, o = { valueOf: function () { return 3; } }, p = { valueOf: function () { return 5; } };
+	function inner(k) { return k < p ? 1 : 2; }
+	for (j = 0; j < n; j++) {
+		if (o < p) s += 1;
+		if (p >= 4) s += 2;
+		if (o == 3) s += 4;
+		s += inner(j & 7);
+	}
+	return s;
+}
+var calls = 0;
+function V(x) { this.x = x; }
+V.prototype.valueOf = function () { calls++; return this.x * 2; };
+function proto(n) {
+	var a = new V(1), b = new V(2), s = 0;
+	for (var i = 0; i < n; i++) { if (a < b) s++; if (b > 3) s += 2; if (a <= 2) s += 4; if (5 > a) s += 8; }
+	return s + ":" + calls;
+}
+var w = { valueOf: function () { calls++; return "10"; } };
+var z = { valueOf: function () { calls++; return {}; }, toString: function () { calls++; return "7"; } };
+function prims(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) { if (w < 9) s++; if (z < 8) s += 2; if (w == 10) s += 4; if (z == "7") s += 8; if (z < w) s += 16; }
+	return s + ":" + calls;
+}
+var t1 = { valueOf: function () { calls++; return 1; } };
+var t2 = { valueOf: function () { calls++; throw new RangeError("v" + calls); } };
+function throws(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		try { if ((i % 37 == 36 ? t2 : t1) < 5) s++; } catch (e) { s += e instanceof RangeError ? 100 : 1000; }
+	}
+	return s + ":" + calls;
+}
+function throwsOut(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) if ((i == n - 1 ? t2 : t1) < 5) s++;
+	return s;
+}
+function A() {} A.prototype.valueOf = function () { calls++; return 4; };
+function B() {} B.prototype = Object.create(A.prototype);
+function C() {} C.prototype = Object.create(B.prototype);
+function D() {} D.prototype = Object.create(C.prototype);
+function deep(n) {
+	var d = new D(), s = 0;
+	for (var i = 0; i < n; i++) { if (d < 5) s++; if (d >= 4) s += 2; }
+	return s + ":" + calls;
+}
+var nan = { valueOf: function () { calls++; return NaN; } };
+function odd(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		if (nan < 1) s++; if (nan >= 1) s += 2; if (nan == nan) s += 4; if (t1 == null) s += 8; if (t1 == 1) s += 16;
+	}
+	return s + ":" + calls;
+}
+var ex = { valueOf: function () { calls++; return JSON.parse("[" + (calls & 3) + "]")[0]; } };
+function exits(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) { if (ex < 2) s++; if (ex >= 1) s += 2; }
+	return s + ":" + calls;
+}
+`
+
+// A branch's comparison that may run script is made natively where the
+// level has a native context (jitCompare): an object's valueOf, found by
+// the comparison's caches, called by the native Call, a frame the
+// handlers run past the level's; what it answers other than a number, and
+// what throws or leaves for Go, Go goes on with, valueOf called once. The
+// interpreter's answers, each valueOf's calls counted, with the collector
+// idle and marking; and, where the runtime runs the native handlers,
+// comparisons made and calls made natively.
+func TestJITCompareNative(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			var rounds []string
+			for range 12 {
+				rounds = append(rounds, "rel(300)", "proto(300)", "prims(200)", "throws(200)", "deep(200)", "odd(200)", "exits(100)")
+			}
+			rounds = append(rounds, "(function () { try { return throwsOut(200) } catch (e) { return e.message } })()")
+			r := jitAgreesForTest(t, compareNativeSetup, rounds...)
+			made, calls, given := r.JITCompareCounts()
+			t.Logf("comparisons made natively %d, calls %d, native contexts given %d; routines' calls of Go %d", made, calls, given, r.jit.goStub)
+			if r.jitInOn() && (made == 0 || calls == 0) {
+				t.Errorf("comparisons made natively %d, calls %d", made, calls)
+			}
+		})
+	}
+}
+
+// compareChangeSetup's comparisons meet objects whose conversion changes
+// under them: an own valueOf replaced, one added to a prototype that
+// shadows the one past it, a Symbol.toPrimitive given the prototype every
+// object has, and a Date, whose own conversion is its Symbol.toPrimitive.
+const compareChangeSetup = `
+var o = { valueOf: function () { return 3; } };
+function P() {} P.prototype.valueOf = function () { return 1; };
+function Q() {} Q.prototype = Object.create(P.prototype);
+var q = new Q();
+function cmp(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) { if (o < 4) s++; if (q < 2) s += 2; if (o == 3) s += 4; }
+	return s;
+}
+function change(k) {
+	if (k == 1) o.valueOf = function () { return 7; };
+	if (k == 2) Q.prototype.valueOf = function () { return 9; };
+	if (k == 3) Object.prototype[Symbol.toPrimitive] = function (h) { return h == "number" ? 0 : 3; };
+	if (k == 4) delete Object.prototype[Symbol.toPrimitive];
+	return k;
+}
+var d = new Date(5);
+function dates(n) { var s = 0; for (var i = 0; i < n; i++) { if (d < 6) s++; if (d == 5) s += 2; } return s; }
+`
+
+// A comparison's caches follow what they answer by: an own valueOf
+// replaced is read again, a prototype's shadowed one is found by the
+// prototype's shape, a Symbol.toPrimitive given every object's prototype
+// invalidates the chain's cell, and a Date's conversion is Go's. The
+// interpreter's answers, the collector idle and marking.
+func TestJITCompareChanges(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			var rounds []string
+			for k := range 5 {
+				for range 8 {
+					rounds = append(rounds, "cmp(300)", "dates(100)")
+				}
+				rounds = append(rounds, fmt.Sprintf("change(%d)", k+1))
+			}
+			rounds = append(rounds, "cmp(300)")
+			jitAgreesForTest(t, compareChangeSetup, rounds...)
+		})
+	}
+}
+
+// compareBridgeSetup's valueOf does work enough that its optimized code
+// pays at each entry: the native Call enters that code by the bridge, a
+// frame of the handlers' made past the level's and the code entered from
+// it, its return the record's; heavy's is a loop that calls a built-in
+// (Math.max), and throws at its 200th call, which the comparison's frame
+// catches.
+const compareBridgeSetup = `
+var calls = 0;
+function H(x) { this.x = x; }
+H.prototype.valueOf = function () {
+	calls++;
+	var t = 0;
+	for (var k = 0; k < 40; k++) t = Math.max(t, (t + k * this.x) % 97);
+	if (calls % 200 == 0) throw new TypeError("h" + calls);
+	return t;
+};
+function heavy(n) {
+	var a = new H(3), b = new H(5), s = 0;
+	for (var i = 0; i < n; i++) { try { if (a < b) s++; if (b >= 50) s += 2; } catch (e) { s += 1000; } }
+	return s + ":" + calls;
+}
+`
+
+// A comparison's valueOf whose optimized code the bridge may enter is
+// entered so by the native Call: the interpreter's answers, the collector
+// idle and marking, and, where the runtime runs the native handlers,
+// entries by the bridge.
+func TestJITCompareBridge(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			var rounds []string
+			for range 40 {
+				rounds = append(rounds, "heavy(300)")
+			}
+			r := jitAgreesForTest(t, compareBridgeSetup, rounds...)
+			made, calls, _ := r.JITCompareCounts()
+			ins, _, _ := r.JITBridgeCounts()
+			t.Logf("comparisons made natively %d, calls %d, bridge entries %d", made, calls, ins)
+			if r.jitInOn() && (made == 0 || ins == 0) {
+				t.Errorf("comparisons made natively %d, bridge entries %d", made, ins)
+			}
+		})
+	}
+}

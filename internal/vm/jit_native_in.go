@@ -6,8 +6,10 @@ import (
 	"math"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
 // The optimizing tier's calls of callees with no optimized code, by the
@@ -189,7 +191,7 @@ func (s *jitState) jitInLoopBelow(idx int) uintptr {
 // Go of a function, so that a run that never calls one makes no native
 // context. A level it may not give one is counted by why
 // (JITInRefusals).
-func (r *Runtime) jitInAttach(ctx *abi.Context, idx int, run *jitRegRun) {
+func (r *Runtime) jitInAttach(ctx *abi.Context, idx int, run *jitRegRun, count bool) {
 	s := r.jit
 	why := -1
 	switch {
@@ -213,7 +215,9 @@ func (r *Runtime) jitInAttach(ctx *abi.Context, idx int, run *jitRegRun) {
 		why = jitInNotTop
 	}
 	if why >= 0 {
-		s.jitInRefused[why]++
+		if count {
+			s.jitInRefused[why]++
+		}
 		return
 	}
 	st := r.regEnter(run.f, run.c)
@@ -233,6 +237,8 @@ func (r *Runtime) jitInAttach(ctx *abi.Context, idx int, run *jitRegRun) {
 	nc.table = nc.disp.addr
 	nc.top, nc.topOK = st, 1
 	nc.jitFail, nc.jitGoFast = uintptr(jit.CallGo()), jitGoFastAddr()
+	// The native comparison's routine, and its way to Go (jitCompareRestGo).
+	nc.jitCmpAt, nc.jitCmpGo = nativeJITCompare, jitCompareRestStubAddr()
 	// What jitIn checks the level still has, and the depth its callees'
 	// frames are made past: the level's frame's, the runtime's top -- a
 	// native callee's made for the call of Go (jitRegGoCallNested), past
@@ -254,6 +260,10 @@ func (r *Runtime) jitInAttach(ctx *abi.Context, idx int, run *jitRegRun) {
 	}
 	s.regIns[idx] = st
 	ctx.Region = uintptr(unsafe.Pointer(nc))
+	if !count {
+		s.jitCmpGiven++
+		return
+	}
 	s.jitInAttaches++
 	if idx >= len(s.jitInLastCode) {
 		s.jitInLastCode = append(s.jitInLastCode, make([]uintptr, idx+1-len(s.jitInLastCode))...)
@@ -300,21 +310,41 @@ func (r *Runtime) jitInGoCall(ctx *abi.Context, idx int, run *jitRegRun, callee 
 			r.jit.jitInRefused[r.jitInWhyLeft(ctx, nc, callee)]++
 			return
 		}
-		// Another level's, which ran in the context before.
+	}
+	r.jitInGive(ctx, idx, run, true)
+}
+
+// jitInGive gives the level in context ctx, of run idx, a native context
+// for its calls by the handlers: none where it has one for the level
+// already; where its context's is another level's, which ran in the
+// context before, that one taken back first (jitInDetach) and a new one
+// given (jitInAttach). count says the call is a call of a function's
+// (jitInGoCall), whose misses and refusals JITInRefusals counts; a
+// comparison's (jitCmpLearn) counts only the contexts it gives
+// (JITCompareCounts).
+func (r *Runtime) jitInGive(ctx *abi.Context, idx int, run *jitRegRun, count bool) {
+	if ctx.Region != 0 {
 		nc := (*nativeCtx)(nativePtr(&ctx.Region))
-		why := jitInMissedRun
-		switch {
-		case nc.jitCode != uintptr(ctx.Code):
-			why = jitInMissedCode
-		case nc.jitLocals != uintptr(ctx.Locals):
-			why = jitInMissedLocals
-		case nc.jitDepth != uintptr(r.frameDepth):
-			why = jitInMissedDepth
+		if nc.jitCode == uintptr(ctx.Code) && nc.jitLocals == uintptr(ctx.Locals) &&
+			nc.jitRunAt == uintptr(r.jit.regRunAt) && nc.jitDepth == uintptr(r.frameDepth) {
+			return
 		}
-		r.jit.jitInMissed[why]++
+		// Another level's, which ran in the context before.
+		if count {
+			why := jitInMissedRun
+			switch {
+			case nc.jitCode != uintptr(ctx.Code):
+				why = jitInMissedCode
+			case nc.jitLocals != uintptr(ctx.Locals):
+				why = jitInMissedLocals
+			case nc.jitDepth != uintptr(r.frameDepth):
+				why = jitInMissedDepth
+			}
+			r.jit.jitInMissed[why]++
+		}
 		r.jitInDetach(ctx, idx)
 	}
-	r.jitInAttach(ctx, idx, run)
+	r.jitInAttach(ctx, idx, run, count)
 }
 
 // jitInMakeFrames makes, for each level in a region (jitState's jitInL,
@@ -555,7 +585,9 @@ func (r *Runtime) jitInStaleFrom(idx int) {
 			continue
 		}
 		s.jitIns += nc.jitIns
-		nc.jitIns = 0
+		s.jitCmps += nc.jitCmps
+		s.jitCmpCalls += nc.jitCmpCalls
+		nc.jitIns, nc.jitCmps, nc.jitCmpCalls = 0, 0, 0
 		nativeReset(nc)
 		nc.top, nc.topOK = st, 1
 		nc.jitE = regCallCache{}
@@ -573,7 +605,10 @@ func (r *Runtime) jitInDetach(ctx *abi.Context, idx int) {
 	nc := (*nativeCtx)(nativePtr(&ctx.Region))
 	ctx.Region = 0
 	s.jitIns += nc.jitIns
+	s.jitCmps += nc.jitCmps
+	s.jitCmpCalls += nc.jitCmpCalls
 	nc.jitIns, nc.jitL, nc.jitFail = 0, 0, 0
+	nc.jitCmps, nc.jitCmpCalls = 0, 0
 	nc.jitE = regCallCache{}
 	st := s.regIns[idx]
 	s.regIns[idx] = nil
@@ -674,6 +709,21 @@ func (r *Runtime) jitInRegion(ctx *abi.Context) error {
 	v, err := r.nativeDrive(st, nc, true)
 	r.reuseQuiet--
 	st.err = nil
+	// The native comparison's call of an operand's valueOf (jitCompare):
+	// the comparison goes on in Go with its answer, on the level's frame,
+	// which is the top one still.
+	stage := nc.jitCmpStage
+	nc.jitCmpStage = 0
+	var cmp jitInCompare
+	crun := *run
+	if stage != 0 {
+		if idx != root && nest.f == nil {
+			// The level's frame not made (jitRegNestedBegin): the
+			// comparison made on none, of the code its context names.
+			crun = jitRegRun{c: (*closure)(ctx.Closure).reg, e: e}
+		}
+		cmp = r.jitInCompared(ctx, crun, idx, int(stage-1), v, err)
+	}
 	if shown != nil {
 		r.frameDepth = int(nc.jitDepth) + len(shown)
 		r.jitRegPopShown(shown, len(shown))
@@ -700,6 +750,8 @@ func (r *Runtime) jitInRegion(ctx *abi.Context) error {
 	rpc := int(ctx.ExitPC)
 	ok := false
 	switch {
+	case stage != 0:
+		ok = r.jitRegCompareDone(ctx, idx, crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
 	case err != nil && !inline && r.jitRegCaught(ctx, run, idx, rpc, err):
 	case err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx):
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline}
@@ -724,6 +776,53 @@ func (r *Runtime) jitInRegion(ctx *abi.Context) error {
 		ctx.GoResume = ctx.GoSite
 	}
 	return e.code.GoOn(ctx)
+}
+
+// jitInCompare is what jitInCompared made of a comparison: its operands,
+// its register instruction, its answer or what it threw.
+type jitInCompare struct {
+	a, b Value
+	w    bytecode.RInstr
+	res  bool
+	err  error
+}
+
+// jitInCompared goes on with the comparison the native routine made on
+// run's frame (jitCompare), whose call of operand i's valueOf the
+// handlers' frames ran to its end in Go (jitInRegion), with what it
+// answered, v, or threw, err: the rest of the comparison made on the
+// frame, as Go makes one (jitCompareOps), which jitInRegion ends
+// (jitRegCompareDone).
+func (r *Runtime) jitInCompared(ctx *abi.Context, run jitRegRun, idx, i int, v Value, err error) jitInCompare {
+	s := r.jit
+	rpc := int(jitGoCallStateOf(ctx).PC)
+	x := jitInCompare{w: regAt(run.c.code, rpc), err: err}
+	if err != nil {
+		return x
+	}
+	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitCmpResume{set: true, i: i, v: v})
+	s.goCalls++
+	if run.f != nil {
+		run.f.pc = uint32(rpc) + 1
+	}
+	last, shared := s.ssaCtx, s.ssaSharedGen
+	op := jitCompareOp(ir.Operator(jitGoCallStateOf(ctx).Op >> abi.GoOpIndexShift))
+	x.a, x.b = a, b
+	x.res, x.err = r.jitCompareOps(op, a, b, after)
+	s.ssaCtx = last
+	if s.ssaSharedGen != shared && run.f != nil {
+		r.jitShareContexts(idx, run.f)
+	}
+	return x
+}
+
+// jitGoCallStateOf is the description of the call of Go ctx is making
+// (GoState), or, once expanded, made (GoLast).
+func jitGoCallStateOf(ctx *abi.Context) *abi.GoCallState {
+	if ctx.GoState != 0 {
+		return (*abi.GoCallState)(nativePtr(&ctx.GoState))
+	}
+	return jitGoCallState(ctx)
 }
 
 // JITInRefusals is, by reason, how many calls of functions the handlers

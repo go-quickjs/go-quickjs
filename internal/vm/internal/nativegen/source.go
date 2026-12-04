@@ -74,8 +74,8 @@ func (ar *arch) source(v *variant, p, b *block) []byte {
 		writeTable(&s, v, "regNativeBaselineTable", baselineTable(t, resume, interp))
 		s.WriteString("\n// nativeBaselineTableAddr is the baseline table's address.\n")
 		s.WriteString(ar.tableAddr("nativeBaselineTableAddr", "regNativeBaselineTable"))
-		s.WriteString("\n// regNativeBridgeTable is the bridge's routines (vm's jit_bridge.go):\n// its check and its entry of the code, and the optimizing tier's\n// entry of the handlers (jitIn) and the continuation Go gives its\n// callee's frame record (jitOut), and jitIn's entry for a call of Go\n// that goes to GoFast (jitInFast).\n")
-		writeTable(&s, v, "regNativeBridgeTable", []Slot{{Own: true, Off: b.bridgeCheck}, {Own: true, Off: b.bridgeIn}, {Own: true, Off: b.jitIn}, {Own: true, Off: b.jitOut}, {Own: true, Off: b.jitInFast}})
+		s.WriteString("\n// regNativeBridgeTable is the bridge's routines (vm's jit_bridge.go):\n// its check and its entry of the code, and the optimizing tier's\n// entry of the handlers (jitIn) and the continuation Go gives its\n// callee's frame record (jitOut), jitIn's entry for a call of Go\n// that goes to GoFast (jitInFast), and the native comparison\n// (jitCompare).\n")
+		writeTable(&s, v, "regNativeBridgeTable", []Slot{{Own: true, Off: b.bridgeCheck}, {Own: true, Off: b.bridgeIn}, {Own: true, Off: b.jitIn}, {Own: true, Off: b.jitOut}, {Own: true, Off: b.jitInFast}, {Own: true, Off: b.cmp}})
 		s.WriteString("\n// nativeBridgeTableAddr is the bridge's table's address.\n")
 		s.WriteString(ar.tableAddr("nativeBridgeTableAddr", "regNativeBridgeTable"))
 	}

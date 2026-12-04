@@ -926,7 +926,8 @@ type GoCallState struct {
 	// while it runs (ssa.CallSite's Leaf): Go takes the function from
 	// here, and the code passes no operand for it. LeafForm is the VM's
 	// own: what it made of the call at its first, which it keeps here for
-	// the calls after.
+	// the calls after -- a leaf's form, or, for a comparison
+	// (GoCallCompare), its caches, which the VM's native comparison reads.
 	Leaf     uintptr
 	LeafForm unsafe.Pointer
 	// Give, for a leaf's call of a RegExp literal's RegExp that nothing

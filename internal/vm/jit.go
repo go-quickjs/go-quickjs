@@ -1651,6 +1651,15 @@ type jitState struct {
 	// jitInRefused counts, by reason, the calls such a level could not be
 	// given a native context for (JITInRefusals).
 	jitInRefused [jitInReasons]uint64
+	// cmpResume is a comparison the native routine began (jitCompare)
+	// that Go goes on with: the operand whose valueOf it called and what
+	// that answered, which the comparison's call of Go takes in place of
+	// the operand's conversion (jitRegCompareMade). jitCmps and
+	// jitCmpCalls count the comparisons the routine made whole and the
+	// calls of script it made for them, and jitCmpGiven the native contexts
+	// Go gave levels at their comparisons (JITCompareCounts).
+	cmpResume                         jitCmpResume
+	jitCmps, jitCmpCalls, jitCmpGiven uint64
 	// jitInL is the level whose callee jitIn runs by the handlers, an
 	// *abi.Context's address, written natively (jitIn, jitBack): an exit
 	// that finds it set with its mark (abi.ExitNative) is from the

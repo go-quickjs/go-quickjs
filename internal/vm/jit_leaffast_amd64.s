@@ -219,7 +219,23 @@ GO_STUB(·jitForOfStub, ·jitForOfGo)
 GO_STUB(·jitRestStub, ·jitRestGo)
 GO_STUB(·jitStepStub, ·jitStepGo)
 GO_STUB(·jitForInStub, ·jitForInGo)
-GO_STUB(·jitCompareStub, ·jitCompareGo)
+GO_STUB(·jitCompareGoStub, ·jitCompareGo)
+GO_STUB(·jitCompareRestStub, ·jitCompareRestGo)
+
+// jitCompareStub is a branch's comparison Go makes whole (abi.GoStubCompare):
+// where the level has a native context (abi.Context's Region), its
+// comparison is the feedback block's routine's (nativeCtx's jitCmpAt), which
+// calls an operand's valueOf by the handlers; else Go's.
+TEXT ·jitCompareStub(SB), NOSPLIT|NOFRAME, $0-0
+	MOVQ const_cmpRegion(DI), R8
+	TESTQ R8, R8
+	JEQ viaGo
+	MOVQ nativeCtx_jitCmpAt(R8), R8
+	TESTQ R8, R8
+	JEQ viaGo
+	JMP R8
+viaGo:
+	JMP ·jitCompareGoStub(SB)
 
 // STUB_ADDR is a routine's address.
 #define STUB_ADDR(name, stub) \
@@ -247,3 +263,4 @@ STUB_ADDR(·jitRestStubAddr, ·jitRestStub)
 STUB_ADDR(·jitStepStubAddr, ·jitStepStub)
 STUB_ADDR(·jitForInStubAddr, ·jitForInStub)
 STUB_ADDR(·jitCompareStubAddr, ·jitCompareStub)
+STUB_ADDR(·jitCompareRestStubAddr, ·jitCompareRestStub)

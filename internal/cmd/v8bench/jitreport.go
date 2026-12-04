@@ -89,6 +89,9 @@ type jitReportState struct {
 	// in is the runtime's counts of the optimizing tier's calls by the
 	// handlers at the last report (JITInCounts).
 	in [4]uint64
+	// cmp is the runtime's counts of the comparisons made natively at the
+	// last report (JITCompareCounts).
+	cmp [3]uint64
 	// inlineDue is the runtime's JITInlineDueNow at the last report.
 	inlineDue uint64
 	// rebinds is the runtime's JITInRebinds at the last report.
@@ -474,6 +477,11 @@ func (r runtimeOf) Report(name string) {
 	fmt.Printf("  jit: %d calls of code made by the handlers, %d left to Go, %d runs given a native context, %d times Go ran the callees' frames\n",
 		jIns-jitReport.in[0], jFall-jitReport.in[1], jAtt-jitReport.in[2], jReg-jitReport.in[3])
 	jitReport.in = [4]uint64{jIns, jFall, jAtt, jReg}
+	if made, calls, given := v.JITCompareCounts(); made != jitReport.cmp[0] || calls != jitReport.cmp[1] || given != jitReport.cmp[2] {
+		fmt.Printf("  jit: %d comparisons made natively, %d calls of script for them, %d levels given a native context at a comparison\n",
+			made-jitReport.cmp[0], calls-jitReport.cmp[1], given-jitReport.cmp[2])
+		jitReport.cmp = [3]uint64{made, calls, given}
+	}
 	if n := v.JITInlineDueNow(); n != jitReport.inlineDue {
 		fmt.Printf("  jit: %d reopts: inlined callee leaves, due at once\n", n-jitReport.inlineDue)
 		jitReport.inlineDue = n

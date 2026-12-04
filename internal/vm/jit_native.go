@@ -4478,19 +4478,44 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 // takes (regPending, regFinishWhole): the error thrown or the handler's
 // register given it, or the branch's target or the instruction after it,
 // the comparison not made again.
+//
+// Where the native routine began the comparison (jitCompare) and left it to
+// Go after an operand's valueOf (jitState's cmpResume), it goes on with
+// that answer in place of the operand's conversion (jitCmpApply). Else, of
+// an object operand, it learns first what the routine's comparisons after
+// it need (jitCmpLearn).
 func (r *Runtime) jitRegCompareMade(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
 	s := r.jit
-	f, c := run.f, run.c
+	f := run.f
 	a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+	op := jitCompareOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
+	after := -1
+	if p := s.cmpResume; p.set {
+		s.cmpResume = jitCmpResume{}
+		a, b, after = jitCmpApply(a, b, p)
+	} else if a.IsObject() || b.IsObject() {
+		r.jitCmpLearn(ctx, idx, &run, op, a, b)
+	}
 	s.goCalls++
 	r.noteRegGoCall(w, true, Value{})
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
-	res, err := r.regCompare(jitCompareOp(ir.Operator(ctx.GoOp>>abi.GoOpIndexShift)), a, b)
+	res, err := r.jitCompareOps(op, a, b, after)
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, f)
 	}
+	return r.jitRegCompareDone(ctx, idx, run, rpc, w, a, b, res, err)
+}
+
+// jitRegCompareDone is the end of a comparison Go made for native code of
+// a and b, at register pc rpc of run's frame, w, with its answer res or
+// what it threw, err (jitRegCompareMade, jitInCompared): the boolean to
+// the call's keep cell, or a throw to the frame's handler, or what does
+// not go on left to the exit the code then takes.
+func (r *Runtime) jitRegCompareDone(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr, a, b Value, res bool, err error) bool {
+	s := r.jit
+	c := run.c
 	if err == nil && r.jitOn() && b.IsBigInt() {
 		// A comparison's, of the operands, as rsCompare marks it.
 		r.regBigOf(c, rpc, a, b, a)
