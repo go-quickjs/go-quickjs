@@ -24,9 +24,11 @@ import (
 // Hosts, Guards and Ended count its exits: to Go for an operation, at a
 // failed guard, and finished in the interpreter; GoCalls the calls of Go
 // it made; Work the work done natively, in instructions, as the JIT
-// estimates it; and Reopts the times it was compiled again for what it
-// learned. The counts only grow while the JIT keeps what it learned of the
-// function, over its compiles; one whose state it let go of counts afresh.
+// estimates it; Reopts the times it was compiled again for what it
+// learned; Takes the times Go took over a level of its code the handlers'
+// bridge entered; and SlowJudged the times its code was judged slow. The
+// counts only grow while the JIT keeps what it learned of the function,
+// over its compiles; one whose state it let go of counts afresh.
 type JITFunction struct {
 	Name, Script                                          string
 	Line, Column                                          int
@@ -34,6 +36,7 @@ type JITFunction struct {
 	Reason                                                string
 	Native, Declined, Hosts, Guards, Ended, GoCalls, Work uint64
 	Reopts                                                int
+	Takes, SlowJudged                                     uint64
 }
 
 // JITCodeHook, if set, is called with each function's native code as it
@@ -111,6 +114,7 @@ func (r *Runtime) JITReport() []JITFunction {
 			}
 			f.Hosts, f.Guards, f.Ended, f.Declined = st.hosts, st.guards, st.ended, l.slowCalls
 			f.GoCalls, f.Work, f.Reopts = st.goCalls, st.work, int(l.reopts)
+			f.Takes, f.SlowJudged = l.takes, l.slowJudged
 		}
 		out = append(out, f)
 	}

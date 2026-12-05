@@ -17,6 +17,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unsafe"
 	"weak"
@@ -98,6 +99,11 @@ type jitReportState struct {
 	rebinds uint64
 	// inRefused is the runtime's JITInRefusals at the last report.
 	inRefused map[string]uint64
+	// goEntries, takes and judged are the runtime's JITGoEntries,
+	// JITBridgeTakes and JITSlowJudged at the last report.
+	goEntries map[string]uint64
+	takes     [2]uint64
+	judged    [2]uint64
 }
 
 // codeDump is -jitcode's file, open until the process exits.
@@ -509,6 +515,7 @@ func (r runtimeOf) Report(name string) {
 		}
 	}
 	jitReport.inRefused = inRefused
+	reportEntries(v)
 	reportBaseline(v)
 	// Register code's host exits by the register instruction Go ran
 	// whole, the most first.
@@ -597,6 +604,8 @@ func (r runtimeOf) Report(name string) {
 				f.Hosts = countSince(f.Hosts, before.Hosts)
 				f.Guards = countSince(f.Guards, before.Guards)
 				f.Ended = countSince(f.Ended, before.Ended)
+				f.Takes = countSince(f.Takes, before.Takes)
+				f.SlowJudged = countSince(f.SlowJudged, before.SlowJudged)
 				used = append(used, f)
 			}
 		case !seen || before.Status != f.Status:
@@ -615,6 +624,11 @@ func (r runtimeOf) Report(name string) {
 		if reportAll {
 			fmt.Printf("    %-8s %10d native %10d not entered %8d exits %10d go calls  %s:%d %s\n",
 				f.Status, f.Native, f.Declined, f.Hosts+f.Guards+f.Ended, f.GoCalls, f.Script, f.Line, f.Name)
+			if f.Takes+f.SlowJudged != 0 {
+				// Its levels the bridge entered that Go took over, and its
+				// code judged slow (vm.JITFunction).
+				fmt.Printf("      %d taken over by Go, judged slow %d times  %s:%d %s\n", f.Takes, f.SlowJudged, f.Script, f.Line, f.Name)
+			}
 			continue
 		}
 		fmt.Printf("    %-8s %10d native %10d not entered %8d exits  %s:%d %s\n",
@@ -653,6 +667,8 @@ func reportFunctions(fs []vm.JITFunction) (map[string]vm.JITFunction, []string) 
 		g.GoCalls += f.GoCalls
 		g.Work += f.Work
 		g.Reopts += f.Reopts
+		g.Takes += f.Takes
+		g.SlowJudged += f.SlowJudged
 		now[key] = g
 	}
 	return now, keys
@@ -893,4 +909,30 @@ func baselineSwitches() {
 	vm.JITBaselineFirst = *blFlag
 	vm.JITBaselineTier = *blOnlyFlag
 	vm.JITBaselineOnly = *blOnlyFlag || *noOptFlag
+}
+
+// reportEntries prints, since the last report, Go's entries of optimized
+// code by where they came from (JITGoEntries), the levels the handlers'
+// bridge entered that Go took over (JITBridgeTakes), and the code judged
+// slow (JITSlowJudged): the crossings of Go between native frames.
+func reportEntries(v *vm.Runtime) {
+	entries := v.JITGoEntries()
+	var parts []string
+	var total uint64
+	for _, k := range slices.Sorted(maps.Keys(entries)) {
+		if d := entries[k] - jitReport.goEntries[k]; d != 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", k, d))
+			total += d
+		}
+	}
+	jitReport.goEntries = entries
+	fmt.Printf("  jit: %d entries of optimized code by Go: %s\n", total, strings.Join(parts, "; "))
+	atCall, atExit := v.JITBridgeTakes()
+	fmt.Printf("  jit: levels the bridge entered taken over by Go: %d at a call of Go, %d at an exit\n",
+		atCall-jitReport.takes[0], atExit-jitReport.takes[1])
+	jitReport.takes = [2]uint64{atCall, atExit}
+	byStretches, byCallers := v.JITSlowJudged()
+	fmt.Printf("  jit: code judged slow: %d times by its stretches, %d by its native callers' calls of Go\n",
+		byStretches-jitReport.judged[0], byCallers-jitReport.judged[1])
+	jitReport.judged = [2]uint64{byStretches, byCallers}
 }

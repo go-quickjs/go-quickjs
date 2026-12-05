@@ -348,6 +348,9 @@ var (
 	reBridge  = regexp.MustCompile(`^  jit: (\d+) calls entered code by the bridge, (\d+) left to Go for no context free, (\d+) runs Go did not enter`)
 	reIn      = regexp.MustCompile(`^  jit: (\d+) calls of code made by the handlers, (\d+) left to Go, (\d+) runs given a native context, (\d+) times Go ran`)
 	reInWhy   = regexp.MustCompile(`^  jit: (\d+) calls the handlers may make left to Go: (.*)$`)
+	reEntries = regexp.MustCompile(`^  jit: \d+ entries of optimized code by Go: (.*)$`)
+	reTakes   = regexp.MustCompile(`^  jit: levels the bridge entered taken over by Go: (\d+) at a call of Go, (\d+) at an exit`)
+	reJudged  = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
 	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
 	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
 	reMore    = regexp.MustCompile(`^    \.\.\. \d+ more compiled`)
@@ -457,6 +460,25 @@ func parseFile(b bench, path string) *report {
 		}
 		if m := reInWhy.FindStringSubmatch(l); m != nil {
 			r.counters["calls by the handlers refused: "+m[2]] += num(m[1])
+			continue
+		}
+		if m := reEntries.FindStringSubmatch(l); m != nil {
+			// Go's entries of optimized code, by where they came from.
+			entries := map[string]uint64{}
+			semis(m[1], entries)
+			for k, n := range entries {
+				r.counters["Go's entries: "+k] += n
+			}
+			continue
+		}
+		if m := reTakes.FindStringSubmatch(l); m != nil {
+			r.counters["bridged levels taken over at a call of Go"] += num(m[1])
+			r.counters["bridged levels taken over at an exit"] += num(m[2])
+			continue
+		}
+		if m := reJudged.FindStringSubmatch(l); m != nil {
+			r.counters["judged slow by stretches"] += num(m[1])
+			r.counters["judged slow by native callers"] += num(m[2])
 			continue
 		}
 		if s, ok := strings.CutPrefix(l, "  jit: register host exits:"); ok {

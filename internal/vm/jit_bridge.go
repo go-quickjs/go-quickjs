@@ -81,6 +81,7 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 	s := r.jit
 	for i := min(int(ctx.Level), len(s.ssaCtxs)-1); i >= s.regRunAt; i-- {
 		if c := s.ssaCtxs[i]; c.Native != 0 {
+			s.bridgeTakes[0]++
 			r.jitBridgeTake(i, (*nativeCtx)(nativePtr(&c.Native)))
 			return
 		}
@@ -103,6 +104,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	f, rc := top.f, top.c
 	e := f.cl.closureCode.jitReg
 	e.runs++
+	e.life.takes++
 	// From here a stretch of Go's, judged as one Go entered
 	// (jitRegStretchWork): counted as its entry and start are.
 	e.life.starts++
@@ -155,6 +157,7 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 	idx := int(c.Level)
 	n.jitCtx = 0
 	if c.Native != 0 {
+		s.bridgeTakes[1]++
 		r.jitBridgeTake(idx, n)
 	}
 	jst := s.regBridge[idx]

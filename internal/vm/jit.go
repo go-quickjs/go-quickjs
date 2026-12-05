@@ -1206,6 +1206,11 @@ type jitEntry struct {
 	// (jitRegMarkMoved). After every field the native handlers read
 	// (NativeLayout).
 	tierMarkOf weak.Pointer[closureCode]
+	// takes counts the levels of the function's code the handlers' bridge
+	// entered that Go took over (jitBridgeTake), and slowJudged the times
+	// its code was judged slow (entrySlow): for the report (JITFunction's
+	// Takes and SlowJudged).
+	takes, slowJudged uint64
 }
 
 // jitLink is where native callers call a function's code, as V8's code
@@ -1975,6 +1980,25 @@ type jitState struct {
 	// samples, let go of at a turn's end (jitArraySamplesLetGo): past the
 	// fields the handlers read.
 	arraySampled []weak.Pointer[abi.ObjectPool]
+	// goEntries counts Go's entries of optimized code, a call's
+	// (jitRegEnter) or a frame's at a loop's header (jitRegLoop), by where
+	// they came from, jitFrom's kinds (JITGoEntries). entryFrom is the kind
+	// a caller on Go's call path names for its callee entryFromCl before
+	// the path reaches jitRegEnter (jitNoteEntry), which reads and clears
+	// both; the caller clears them as the call returns (jitNoteDone), so that
+	// a name a call Go declined is never left to keep its closure, and its
+	// realm, alive.
+	goEntries   [jitFromKinds]uint64
+	entryFrom   uint8
+	entryFromCl *closure
+	// bridgeTakes counts the levels the handlers' bridge entered that Go
+	// took over (jitBridgeTake): at a call of Go the level made, and at an
+	// exit (JITBridgeTakes).
+	bridgeTakes [2]uint64
+	// slowJudged counts the times code was judged slow: by its stretches'
+	// work (jitRegStretchWork), and by its native callers' calls of Go of
+	// it (JITSlowJudged).
+	slowJudged [2]uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

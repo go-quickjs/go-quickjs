@@ -199,7 +199,9 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 		// its budget and entering its code. Not code judged slow at its
 		// entries, which Go would not enter (jitRegEnter's entrySlow): the
 		// kept callback's handlers run it, as the interpreter would.
+		r.jitNoteCallback(cb.cl)
 		v, err = r.jitRegEnter(f, cb.cl, c, cb.base, 0)
+		r.jitNoteDone()
 	case cb.st != nil:
 		v, err = r.nativeCallbackRun(cb, f, w)
 		if jitBuilt {

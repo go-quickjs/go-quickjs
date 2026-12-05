@@ -638,7 +638,7 @@ eq type:.eq.SSIM32
 eq type:.eq.SSIS
 eq type:.eq.SSM1
 eq type:.eq.SSM16
-eq type:.eq.SSM16SSM64
+eq type:.eq.SSM16SSM80
 eq type:.eq.SSM1K7M16[2M12K4M8I]
 eq type:.eq.SSM1K7M8
 eq type:.eq.SSM2
@@ -1330,7 +1330,7 @@ eq type:.eq.SSIM32
 eq type:.eq.SSIS
 eq type:.eq.SSM1
 eq type:.eq.SSM16
-eq type:.eq.SSM16SSM64
+eq type:.eq.SSM16SSM80
 eq type:.eq.SSM1K7M16[2M12K4M8I]
 eq type:.eq.SSM1K7M8
 eq type:.eq.SSM2
@@ -2132,7 +2132,7 @@ eq type:.eq.SSIM32
 eq type:.eq.SSIS
 eq type:.eq.SSM1
 eq type:.eq.SSM16
-eq type:.eq.SSM16SSM64
+eq type:.eq.SSM16SSM80
 eq type:.eq.SSM1K3M8
 eq type:.eq.SSM1K7M16[2M12K4M8I]
 eq type:.eq.SSM1K7M8
@@ -2929,7 +2929,7 @@ eq type:.eq.SSIM32
 eq type:.eq.SSIS
 eq type:.eq.SSM1
 eq type:.eq.SSM16
-eq type:.eq.SSM16SSM64
+eq type:.eq.SSM16SSM80
 eq type:.eq.SSM1K3M8
 eq type:.eq.SSM1K7M16[2M12K4M8I]
 eq type:.eq.SSM1K7M8

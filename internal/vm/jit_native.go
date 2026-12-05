@@ -3205,6 +3205,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 		st.osrStretches++
 		st.osrWork += work
 		if st.osrStretches%jitSSAProbe == 0 && st.osrWork < st.osrStretches*jitSSAMinWork {
+			r.jit.jitNoteSlow(life, 0)
 			life.entrySlow, life.loopSlow = true, true
 		}
 	}
@@ -3214,6 +3215,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 	}
 	st.judged = stretches
 	if st.work-st.workBase < (stretches-st.stretchBase)*jitSSAMinWork {
+		r.jit.jitNoteSlow(life, 0)
 		life.entrySlow = true
 	}
 }
@@ -3373,6 +3375,7 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 		return
 	}
 	if st.calleeWork < (st.calleeGoCalls-in)*jitSSAMinWork && !e.jitRegCodeCallsNatively() {
+		s.jitNoteSlow(life, 1)
 		life.entrySlow = true
 		life.notNative, life.nativeRetry = true, 0
 		if l != nil {

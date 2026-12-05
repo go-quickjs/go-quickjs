@@ -204,3 +204,22 @@ func (r *Runtime) JITInRefusals() map[string]uint64 { return nil }
 
 // JITBridgeOff is the JIT build's switch, which nothing reads here.
 var JITBridgeOff bool
+
+// jitNoteCall, jitNoteThrough and jitNoteCallback name nothing: no JIT,
+// no census of its entries.
+func (*Runtime) jitNoteCall(*closure) {}
+
+func (*Runtime) jitNoteThrough(*closure) {}
+
+func (*Runtime) jitNoteCallback(*closure) {}
+
+func (*Runtime) jitNoteDone() {}
+
+// JITGoEntries is none: no JIT.
+func (r *Runtime) JITGoEntries() map[string]uint64 { return nil }
+
+// JITBridgeTakes is none: no JIT.
+func (r *Runtime) JITBridgeTakes() (atCall, atExit uint64) { return 0, 0 }
+
+// JITSlowJudged is none: no JIT.
+func (r *Runtime) JITSlowJudged() (byStretches, byCallers uint64) { return 0, 0 }

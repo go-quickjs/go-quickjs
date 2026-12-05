@@ -547,7 +547,13 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 		// overwrite: f.arguments reads them.
 		r.regKeepWindow(nb, int(e.rc.keep), n)
 	}
+	if jitBuilt {
+		r.jitNoteThrough(e.cl)
+	}
 	v, err := r.regEnterW(o, e.cl, e.rc, nb, n, r.stack[nb+2:nb+2+n], Undefined)
+	if jitBuilt {
+		r.jitNoteDone()
+	}
 	return v, err, true
 }
 

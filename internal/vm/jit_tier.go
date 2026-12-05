@@ -2063,9 +2063,13 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 		// for it.
 		return r.runRegFor(f, c, start)
 	}
+	// native says a native caller's call of Go made the call (the census's,
+	// jitEntryFrom).
+	native := false
 	if start == 0 {
 		e.life.starts++
 		if g := r.jit.regGoCallee; g == cl {
+			native = true
 			// A native caller's call of Go, entered: counted here, and
 			// not again at its learning (jitRegKnownCallee).
 			r.jit.regGoCallee, r.jit.regGoEntered = nil, cl
@@ -2093,6 +2097,9 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 	} else if ipc := e.ipc(start); e.code != nil && ipc >= 0 && e.code.HasEntry(ipc) {
 		r.jit.regResumes++
 	}
+	// Where the call came from, counted now Go enters the code: a call Go
+	// declines costs nothing of it.
+	r.jit.goEntries[r.jit.jitEntryFrom(f, cl, c, start, native)]++
 	return r.jitRegRun(f, c, e, f.base-int(c.locals), start)
 }
 
@@ -2302,6 +2309,7 @@ func jitRunSlow(life *jitEntry, osr bool) bool {
 // the loop (osr) or not, and returns the pc the dispatcher goes on at, as
 // jitRegLoop does.
 func (r *Runtime) jitRegLoopGoOn(st *regState, e *jitRegEntry, target int, osr bool) int {
+	r.jit.goEntries[jitFromLoop]++
 	r.jit.regGoOnRun = 1
 	if osr {
 		r.jit.regGoOnRun = 2

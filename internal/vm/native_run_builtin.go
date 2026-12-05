@@ -216,7 +216,13 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 		nf.newTarget = Undefined
 	}
 	nf.regKind = regFrameCall
+	if jitBuilt {
+		r.jitNoteCall(cl)
+	}
 	v, err := r.jitRegEnter(nf, cl, rc, base, 0)
+	if jitBuilt {
+		r.jitNoteDone()
+	}
 	nf.regKind = 0
 	if rc.ncap != 0 && len(nf.openUpvalues) != 0 {
 		regCloseUpvalues(nf)
