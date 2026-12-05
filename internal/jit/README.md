@@ -5955,10 +5955,12 @@ handler's call of a callee whose calls go to the JIT enters its
 optimized code by the code's call entry, with no call of Go, where
 nothing of Go's per-call policy applies (`bridgeCheck`, `bridgeIn`, the
 adapter `bridgeAdapter` in the feedback block; vm's `jit_bridge.go`);
-where the code leaves for Go, Go takes the level over (`jitBridgeTake`)
-and drives it to its end. docs/calls.md, "The bridge" and "Judging code
-the bridge enters", is its design; `JITBridgeCounts` counts its entries
-and the calls it left to Go for want of a context, and `-jitreport`
+where the code leaves for Go, Go takes the level over (`jitBridgeTake`),
+and the native loop drives it to its end, a frame of its own, each
+later stretch entered from the loop (`jitLevelEnter`). docs/calls.md,
+"The bridge" and "Judging code the bridge enters", is its design;
+`JITBridgeCounts` counts its entries and the calls it left to Go for want
+of a context, and `-jitreport`
 prints them.
 
 **Optimized code's calls by the handlers.** The bridge's other way: a

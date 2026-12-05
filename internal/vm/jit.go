@@ -1999,6 +1999,9 @@ type jitState struct {
 	// work (jitRegStretchWork), and by its native callers' calls of Go of
 	// it (JITSlowJudged).
 	slowJudged [2]uint64
+	// drivesFree are the drives the native loop's levels' runs took and gave
+	// back (jitDriveNew, jitDriveFree), cleared.
+	drivesFree []*jitDrive
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

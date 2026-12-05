@@ -2308,7 +2308,22 @@ type jitDrive struct {
 // (jitRegStretch, jitRegLeft). It reports end where the run is over, with
 // what jitRegGoOnAt returns; else d holds where it goes on.
 func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err error, end bool) {
-	ipc := 0
+	ipc, pc, v, done, err, end, enter := r.jitDriveStepBegin(d)
+	if !enter {
+		return pc, v, done, err, end
+	}
+	ctx, ret, ok, nc, ne := r.jitRegStretch(d.f, d.c, d.e, d.wb, ipc, d.at, d.resume, d.loop, d.gives)
+	return r.jitDriveRest(d, ctx, ret, ok, nc, ne)
+}
+
+// jitDriveStepBegin is jitDriveStep before its stretch: the code the frame
+// goes on in chosen -- newer code that replaced d's, code compiled again
+// for what it learned, code for the loop it is in -- and where it cannot go
+// on natively, the run's end, end set with what jitRegGoOnAt returns.
+// enter says the stretch is to be run, from instruction ipc of d's code;
+// neither says d holds where it goes on and the step is to be begun again.
+func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done bool, err error, end, enter bool) {
+	ipc = 0
 	if d.resume == 0 && d.f.cl.reg == d.c {
 		if ne := r.jitRegReplacedBy(d.f, d.c, d.e); ne != nil {
 			// Replaced meanwhile (jitRegReplacedBy): the frame goes on
@@ -2364,7 +2379,7 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 				// back edge.
 				if o := r.jitRegLoopCode(d.f, d.c, fe, d.rpc, fe); o != nil && o != d.e {
 					d.e = o
-					return 0, Undefined, false, nil, false
+					return 0, 0, Undefined, false, nil, false, false
 				}
 			}
 			o, wait := r.jitRegLoopResume(d.f, d.c, d.e, d.wb, d.rpc)
@@ -2372,13 +2387,13 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 				// The code for the loop the frame is in, which has the
 				// entry: gone on in from here.
 				d.e = o
-				return 0, Undefined, false, nil, false
+				return 0, 0, Undefined, false, nil, false, false
 			}
 			if !wait && (r.jitTest.noResumeCompile == nil || !r.jitTest.noResumeCompile()) {
 				if ne := r.jitRegResumeSeen(d.f, d.c, d.e, d.rpc); ne != nil {
 					// Compiled again with the entry, gone on in from here.
 					d.e = ne
-					return 0, Undefined, false, nil, false
+					return 0, 0, Undefined, false, nil, false, false
 				}
 			}
 			if r.jit.reporting {
@@ -2389,7 +2404,7 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 			}
 			pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
 			r.jit.regUnhold(d.held)
-			return pc, Undefined, false, nil, true
+			return 0, pc, Undefined, false, nil, true, false
 		}
 	}
 	if !d.fixed && !d.polled && d.resume == 0 && ipc < len(d.e.p.Origin) && d.e.isLoop(int(d.e.p.Origin[ipc])) {
@@ -2398,8 +2413,7 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 	if d.resume == 0 && ipc != 0 {
 		r.jitRegClearDead(d.c, d.e, d.wb, ipc)
 	}
-	ctx, ret, ok, nc, ne := r.jitRegStretch(d.f, d.c, d.e, d.wb, ipc, d.at, d.resume, d.loop, d.gives)
-	return r.jitDriveRest(d, ctx, ret, ok, nc, ne)
+	return ipc, 0, Undefined, false, nil, false, true
 }
 
 // jitDriveRest is jitDriveStep past its stretch, which left with ctx
@@ -2844,6 +2858,25 @@ func jitRegNoEntryWhy(f *frame, c *regCode, e *jitRegEntry, wb, ipc int) string 
 // the code it runs as the stretch ends: c and e, or the last function's it
 // was given to, which the stretch holds instead.
 func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, at int, resume uintptr, loop, gives bool) (ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) {
+	st, began := r.jitRegStretchBegin(f, c, e, wb, ipc, at, resume, loop, gives)
+	if !began {
+		return nil, Undefined, false, c, e
+	}
+	var err error
+	if resume != 0 {
+		err = e.code.Resume(resume, r.jit.ssaCtxs[r.jit.calleeCtxOf(st.idx)])
+	} else {
+		err = e.code.Run(ipc, st.ctx)
+	}
+	return r.jitRegStretchEnd(&st, err)
+}
+
+// jitRegStretchBegin is jitRegStretch's work before it enters the code:
+// the context the stretch runs in, its run and its hold of e, the stack's
+// top raised past the code's frame, the run calls of Go are of -- what
+// jitRegStretchEnd ends, given the stretch it returns. It reports false,
+// with nothing begun, where there is no context for it.
+func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, ipc, at int, resume uintptr, loop, gives bool) (jitStretch, bool) {
 	s := r.jit
 	idx := s.ctxTop
 	if at >= 0 {
@@ -2852,17 +2885,17 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	if idx >= len(s.ssaCtxs)-1 && !r.jitGrowContexts() {
 		s.regEndWhy = "no context"
 		s.noContext++
-		return nil, Undefined, false, c, e
+		return jitStretch{}, false
 	}
 	if !r.jitRegLevelsFit(idx, e) {
 		s.regEndWhy = "no context"
 		s.noContext++
-		return nil, Undefined, false, c, e
+		return jitStretch{}, false
 	}
 	top := s.ctxTop
 	s.ctxTop = idx + 1
 	e.runs++
-	ctx = s.ssaCtxs[idx]
+	ctx := s.ssaCtxs[idx]
 	s.ssaCtx = ctx
 	ctx.ReturnTo, ctx.Live, ctx.TailReturn = 0, 0, 0
 	r.jitRegContextFor(ctx, idx, f, c, e, wb, resume)
@@ -2902,19 +2935,12 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 		// which the stack's top covers while the code runs.
 		r.stackTop, r.stackHigh, raised = need, max(r.stackHigh, need), need
 	}
-	var err error
 	edges := r.backEdges - s.pollCredit
 	// The run calls of Go from its native callees' code are of
 	// (jitRegRootOf), until it leaves.
 	runAt := s.regRunAt
 	s.regRunAt = idx + 1
-	if resume != 0 {
-		err = e.code.Resume(resume, s.ssaCtxs[s.calleeCtxOf(idx)])
-	} else {
-		err = e.code.Run(ipc, ctx)
-	}
-	st := jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, osr: osr}
-	return r.jitRegStretchEnd(&st, err)
+	return jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, osr: osr}, true
 }
 
 // jitStretch is a stretch of native code a level runs, from its entry to
@@ -2929,7 +2955,11 @@ type jitStretch struct {
 	e                                              *jitRegEntry
 	ctx                                            *abi.Context
 	idx, top, wb, ipc, edges, saved, raised, runAt int
-	osr                                            bool
+	// drive is the run's drive of a level the native loop enters this
+	// stretch of (nativeLevelGoOn), which its exit goes on with
+	// (nativeJITExit): the level's, given back as its run ends.
+	drive *jitDrive
+	osr   bool
 }
 
 // jitRegStretchEnd is jitRegStretch's end, its code having left with err:

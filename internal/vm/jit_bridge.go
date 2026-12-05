@@ -5,6 +5,7 @@ package vm
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -23,9 +24,10 @@ import (
 // adapter the context's ReturnTo names, which pops the frame and goes on
 // at the record's continuation. Where the code leaves for Go -- an exit, a
 // call of Go -- Go takes the level over as a run of its own
-// (jitBridgeTake), at the first of those, and runs it as it runs any
-// (jitRegStretchEnd, the jitDrive loop) to its end, where the frame ends
-// as the handlers' frames end in Go (nativeEndFrame).
+// (jitBridgeTake), at the first of those, and the native loop drives it
+// to its end a stretch at a time (nativeJITExit, nativeLevelGoOn), a frame
+// of the loop's: the handlers' frame in place where its code leaves it for
+// good, ended as the handlers' frames end in Go (nativeEndFrame).
 
 // JITBridgeOff, while set, has no call of the handlers enter optimized
 // code by the bridge, every such call Go's as before it: a tool's switch
@@ -145,12 +147,18 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	c.ReturnTo, c.Live = 0, 0
 }
 
-// nativeJITExit goes on where the code of a level the bridge entered left
-// for Go (retDone 3), in native context n, whose base state is st: the
-// level Go's (jitBridgeTake), its stretch ended and its run driven to its
-// end as jitRegRun drives one, in the interpreter past where the code
-// leaves it for good; then the frame ends as the handlers' frames end in
-// Go (nativeEndFrame). It reports what nativeEnd does.
+// nativeJITExit goes on where the code of a level the native loop runs
+// left for Go (retDone 3), in native context n, whose base state is st: a
+// level the bridge entered, which Go takes over first (jitBridgeTake), or
+// one whose stretch the loop entered (nativeLevelGoOn). Its stretch ended
+// and how it left handled, as jitRegRun's driver handles it (jitDriveRest),
+// the level goes on natively in its next stretch, which the loop enters
+// (nativeLevelGoOn), or in place, its frame the handlers' from the register
+// pc its code left it at, or it ends as the handlers' frames end in Go
+// (nativeEndFrame): a frame of the loop's, the run's state kept from one
+// stretch to the next (the level's stretch's drive), no loop of Go's of its
+// own.
+// It reports what nativeEnd does.
 func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 	s := r.jit
 	c := (*abi.Context)(nativePtr(&n.jitCtx))
@@ -163,39 +171,133 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 	jst := s.regBridge[idx]
 	s.regBridge[idx] = jitStretch{}
 	top := r.nativeTop(st, n)
+	// The run's drive: the one its stretch carries where the loop entered
+	// it (nativeLevelGoOn), else, at the level's first exit, its run begun
+	// here, as the bridge's, in a drive of this exit's own, which a stretch
+	// the loop enters takes into one of the pool's: most levels end at
+	// their first exit, a return or a deoptimization, and keep none.
+	var first jitDrive
+	pooled := jst.drive
+	d := pooled
+	if d == nil {
+		first = jitDrive{f: jst.f, c: jst.c, e: jst.e, wb: jst.wb, at: -1, gives: true}
+		d = &first
+	}
 	ctx, ret, ok, nc, ne := r.jitRegStretchEnd(&jst, nil)
 	if s.inFlight() {
 		// A check, as Go's entry of a call is (jitRegEnter): compiles done
 		// in the background installed now, the level going on in the code
-		// that replaced its own where it may (jitDriveStep).
+		// that replaced its own where it may (jitDriveStepBegin).
 		r.jitDrain()
 	}
-	d := &jitDrive{f: jst.f, c: jst.c, e: jst.e, wb: jst.wb, at: -1, gives: true}
 	pc, v, done, err, end := r.jitDriveRest(d, ctx, ret, ok, nc, ne)
 	for !end {
-		pc, v, done, err, end = r.jitDriveStep(d)
+		ipc, p, w, fin, ferr, stop, enter := r.jitDriveStepBegin(d)
+		if !enter {
+			pc, v, done, err, end = p, w, fin, ferr, stop
+			continue
+		}
+		// The drive a stretch the loop enters carries: the pool's, the
+		// first exit's copied to one (never the first exit's own, which
+		// stays this call's).
+		goOn := pooled
+		if goOn == nil {
+			goOn = s.jitDriveNew()
+			*goOn = first
+		}
+		if r.nativeLevelGoOn(n, goOn, ipc) {
+			return Undefined, false
+		}
+		if pooled == nil {
+			s.jitDriveFree(goOn)
+		}
+		pc, v, done, err, end = r.jitDriveRest(d, nil, Undefined, false, d.c, d.e)
 	}
+	// The run is over: its state let go of, nothing of it kept past it.
+	f, dc := d.f, d.c
+	if pooled != nil {
+		s.jitDriveFree(pooled)
+	}
+	r.jitRegDueBack(f)
 	// The code of the closure the frame was given to, where native code
 	// gave it to another function's (jitRegTailTo), as jitRegRun takes it.
-	code := jst.c
-	given := !code.typed && jst.f.cl.reg != code
-	if given {
-		code = jst.f.cl.reg
+	code := dc
+	if !code.typed && f.cl.reg != code {
+		code = f.cl.reg
 	}
 	if err == nil && !done {
-		v, err = r.runRegFor(jst.f, code, pc)
+		// On in place, the frame the handlers' from register pc pc of its
+		// code -- the given code's where it was given -- as the
+		// interpreter goes on with a frame its code leaves (jitRegRun),
+		// in the template's tier: a frame of the loop's like any other,
+		// whose end its callers meet as the handlers' frames' ends.
+		top.c, top.cl = code, f.cl
+		top.wb = f.base - int(code.locals)
+		top.regs = regWindow(r.stack, top.wb)
+		top.err = nil
+		nativeSetTop(n, uintptr(unsafe.Pointer(top.regs)), f, code)
+		n.ip = uintptr(code.code) + uintptr(pc)*8
+		n.top, n.topOK = top, 1
+		return Undefined, false
 	}
-	if given && len(jst.f.openUpvalues) != 0 {
+	if code != dc && len(f.openUpvalues) != 0 {
 		// Its captures closed as the frame ends, as jitRegRun closes them.
-		regCloseUpvalues(jst.f)
+		regCloseUpvalues(f)
 	}
 	if err != nil {
 		v = Undefined
 	}
 	top.err = err
-	r.jitRegDueBack(jst.f)
 	return r.nativeEndFrame(top, n, v)
 }
+
+// nativeLevelGoOn begins the next stretch of the level whose run the loop
+// drives as d, from instruction ipc of its code or where d resumes, and has
+// the loop enter it: its stretch kept as the bridge's level's is
+// (regBridge), carrying the run's drive, d, one of the pool's (jitDriveNew) -- native context n's
+// next entry its code's (jitLevelEnter, through enterAt) in the context the
+// code is entered with, retDone 3 so that whatever the code leaves for
+// comes back as the level's (nativeJITExit). It reports false where the
+// stretch is not begun: no context, or no entry where the code goes on,
+// the code closed.
+func (r *Runtime) nativeLevelGoOn(n *nativeCtx, d *jitDrive, ipc int) bool {
+	s := r.jit
+	st, ok := r.jitRegStretchBegin(d.f, d.c, d.e, d.wb, ipc, d.at, d.resume, d.loop, d.gives)
+	if !ok {
+		return false
+	}
+	ctx, at := st.ctx, uintptr(0)
+	if d.resume != 0 {
+		ctx = s.ssaCtxs[s.calleeCtxOf(st.idx)]
+		at = d.e.code.ResumeAddress(d.resume, ctx)
+	} else {
+		at = d.e.code.EntryAddress(ipc)
+	}
+	if at == 0 {
+		// The code closed under the frame, which Run and Resume refuse:
+		// the stretch ended with that, as jitRegStretch ends it.
+		r.jitRegStretchEnd(&st, jit.ErrClosed)
+		return false
+	}
+	if st.idx >= len(s.regBridge) {
+		s.regBridge = append(s.regBridge, make([]jitStretch, st.idx+1-len(s.regBridge))...)
+	}
+	st.drive = d
+	s.regBridge[st.idx] = st
+	st.ctx.LevelAt, st.ctx.LevelArg = at, uintptr(unsafe.Pointer(ctx))
+	n.jitCtx = uintptr(unsafe.Pointer(st.ctx))
+	n.enterAt = jitLevelEnterAddr()
+	n.retDone = 3
+	return true
+}
+
+// jitLevelEnter is where the native loop enters a level's code
+// (nativeLevelGoOn): the code at the native context's jitAt, its
+// jitArg in the code's context register. Never called from Go.
+func jitLevelEnter()
+
+// jitLevelEnterAddr is jitLevelEnter's address.
+func jitLevelEnterAddr() uintptr
 
 // jitCtxStub is the first context's Prev (jitGrowContexts): an
 // abi.Context as far as its Next, which is the first context, its frame
@@ -243,3 +345,27 @@ func (s *jitState) jitBridgeClean() {
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
 }
+
+// jitDriveNew is a drive for a level's run the native loop enters a
+// stretch of (nativeLevelGoOn), from the pool where it has one.
+func (s *jitState) jitDriveNew() *jitDrive {
+	if n := len(s.drivesFree); n != 0 {
+		d := s.drivesFree[n-1]
+		s.drivesFree = s.drivesFree[:n-1]
+		return d
+	}
+	return new(jitDrive)
+}
+
+// jitDriveFree gives d, a drive of the pool's (jitDriveNew), back, its
+// run over: cleared, so that it keeps nothing of the run.
+func (s *jitState) jitDriveFree(d *jitDrive) {
+	*d = jitDrive{}
+	s.drivesFree = append(s.drivesFree, d)
+}
+
+// The offsets of a level's context's words jitLevelEnter reads.
+const (
+	jitLevelAtOff  = unsafe.Offsetof(abi.Context{}.LevelAt)
+	jitLevelArgOff = unsafe.Offsetof(abi.Context{}.LevelArg)
+)

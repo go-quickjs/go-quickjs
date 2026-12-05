@@ -810,6 +810,13 @@ type Context struct {
 	// clears when native code returns.
 	RecordRef  [MaxRecords]unsafe.Pointer
 	RecordHigh uint64
+	// LevelAt and LevelArg are where the VM's native loop enters the code
+	// of the level whose context this is, once Go has handled how it left
+	// (the VM's nativeLevelGoOn): an entry, the code's resume routine or
+	// where a call of Go goes on, and the context it enters it with, in the
+	// context register -- this, or a native callee's whose call it goes on
+	// after. Native code never reads them.
+	LevelAt, LevelArg uintptr
 }
 
 // SpillAt is the address of spill slot n: in Spill, or past it in
@@ -1454,6 +1461,8 @@ var (
 	OffGenObject   = int32(unsafe.Offsetof(Context{}.GenObject))
 	OffNative      = int32(unsafe.Offsetof(Context{}.Native))
 	OffRegion      = int32(unsafe.Offsetof(Context{}.Region))
+	OffLevelAt     = int32(unsafe.Offsetof(Context{}.LevelAt))
+	OffLevelArg    = int32(unsafe.Offsetof(Context{}.LevelArg))
 	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
 	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
 	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))

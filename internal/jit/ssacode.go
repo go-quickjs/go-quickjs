@@ -215,6 +215,21 @@ func (s *SSACode) Resume(addr uintptr, ctx *abi.Context) error {
 	return nil
 }
 
+// ResumeAddress is where a caller that jumps to the code itself, ctx in
+// the context register, goes on in it as Resume would: ctx's ReturnTo set
+// to addr, the address of the code's resume routine -- or 0, nothing set,
+// where addr is not in the code or the code has no such routine.
+func (s *SSACode) ResumeAddress(addr uintptr, ctx *abi.Context) uintptr {
+	if s == nil || len(s.code) == 0 || s.resume < 0 {
+		return 0
+	}
+	if base := uintptr(unsafe.Pointer(&s.code[0])); addr < base || addr >= base+uintptr(len(s.code)) {
+		return 0
+	}
+	ctx.ReturnTo = addr
+	return uintptr(unsafe.Pointer(&s.code[s.resume]))
+}
+
 // GoOn goes on in s's code where a call of Go of its level, whose context
 // is ctx, goes on (abi.Context's GoResume: the routine that reads the
 // level's registers again and goes on at GoSite) once Go has made the call

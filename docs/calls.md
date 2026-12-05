@@ -160,7 +160,11 @@ native code and how it left (`jitDriveStep`, over the run's state in a
 stretches are judged, the code held), then the next, until the frame
 ends. A run's state lives in that value, not in a loop's Go locals, so
 that the native loop can drive a level the interpreter's handlers
-entered as Go drives one it entered itself.
+entered as Go drives one it entered itself. Go's own runs drive it in a
+loop of Go's (`jitRegGoOnAt`); the native loop drives a level the bridge
+entered one stretch to each of its turns (below), the stretch split into
+its beginning (`jitRegStretchBegin`, `jitDriveStepBegin`), the code's
+entry, and its end (`jitRegStretchEnd`, `jitDriveRest`).
 
 ## Throws
 
@@ -241,11 +245,22 @@ Where the code leaves for Go -- an exit, which returns to the native
 loop with `retDone` 3, or a call of Go (`jitHostCall`, `jitGoDirect`,
 the stubs) -- Go first takes the level over as a run of its own
 (`jitBridgeTake`: the callee's frame made from its record, the level's
-run and stretch, a call of Go its native callees made still pending)
-and drives it with the optimizing tier's driver to its end; the frame
-then ends as the handlers' frames end in Go, a throw meeting the
-caller's second address. Finished background compiles are installed at
-the budget's checks, not at calls.
+run and stretch, a call of Go its native callees made still pending).
+The native loop then drives the level as a frame of its own, a stretch
+at each of its turns: where the code leaves, the loop ends its stretch
+and handles how it left (`nativeJITExit`), begins the next and enters it
+as it enters the handlers' code, through
+`nativeEnter` and the context's `enterAt`, which `jitLevelEnter` jumps
+from to the code -- its entry, its resume routine where a native callee
+Go finished returns -- with the level's context, so that its next exit
+comes back to the loop as the level's (`retDone` 3, the stretch in
+`regBridge`, carrying the run's state, its drive, which is the level's:
+the exit's own where the level ends at its first exit). Where the
+code leaves the frame for good, the handlers go on with it in place,
+from the register pc it left at; where it ends, it ends as the
+handlers' frames end in Go, a throw meeting the caller's second address.
+No loop of Go's runs the level to its end. Finished background compiles
+are installed at the budget's checks, not at calls.
 
 ## Judging code the bridge enters
 
