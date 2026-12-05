@@ -242,6 +242,7 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).countsAt) != 640 ||
 		unsafe.Offsetof((*nativeCtx)(nil).depth) != 168 ||
 		unsafe.Offsetof((*nativeCtx)(nil).dictShape) != 968 ||
+		unsafe.Offsetof((*nativeCtx)(nil).disp) != 704 ||
 		unsafe.Offsetof((*nativeCtx)(nil).emptyStr) != 328 ||
 		unsafe.Offsetof((*nativeCtx)(nil).ended) != 536 ||
 		unsafe.Offsetof((*nativeCtx)(nil).epoch) != 136 ||
@@ -325,6 +326,7 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).used) != 712 ||
 		unsafe.Offsetof((*nativeCtx)(nil).w) != 16 ||
 		unsafe.Offsetof((*nativeCtx)(nil).wb) != 120 ||
+		unsafe.Offsetof((*nativeTable)(nil).addr) != 0 ||
 		unsafe.Offsetof((*nativeTypedCtx)(nil).heapBase) != 1736 ||
 		unsafe.Offsetof((*nativeTypedCtx)(nil).heapLen) != 1744 ||
 		unsafe.Offsetof((*objectExt)(nil).data) != 24 ||

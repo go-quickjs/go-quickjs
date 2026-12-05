@@ -5963,7 +5963,11 @@ the feedback block's `jitIn` (`abi.Encoding`'s `JITIn` and
 `JITInFast`): one compare of that word at the site or in the routine.
 `jitIn` makes the callee's frame as a call handler makes it, its record
 returning to `jitBack`, marks the level `abi.ExitNative` and runs the
-callee by the handlers; `jitBack` writes the result to the call's keep
+callee in its tier -- its baseline code from its entry word where its
+template has it, with the baseline table the context's, else by the
+feedback dispatcher's handlers (nativegen's `jitEnter`) -- as V8's
+optimized code calls a function's Sparkplug code through its code
+entry; `jitBack` writes the result to the call's keep
 cell and goes on where the call of Go goes on (`GoResume`), so that the
 code after the call is the same either way. What it refuses is the call
 of Go it was. An exit in the callee's frames returns to the run's Go loop,

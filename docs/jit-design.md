@@ -1153,7 +1153,7 @@ What the work found that the architecture above does not yet place.
   while unfed, such a callee's calls cost no call of Go: Gameboy's first
   run in the background, 2.7% longer with each a call of Go, is the
   base's again.
-- **Optimized code's calls of a callee's baseline code.** Open. A call
+- **Optimized code's calls of a callee's baseline code.** Closed. A call
   optimized code makes of a function with no optimized code is jitIn's,
   by the feedback table's handlers, or a call of Go, which enters the
   callee's baseline code at its entry word; never the baseline code
@@ -1168,6 +1168,24 @@ What the work found that the architecture above does not yet place.
   `jitEnters`), on both architectures, and jitIn dispatches to the
   callee's entry word (`jitBLEntry`) where it has one, as the owned
   variant's calls do.
+
+  Closed: baseline code's returns already counted the runs -- they are
+  the feedback dispatcher's handlers (`TestBaselineReturnsCountRuns`)
+  -- and jitIn had run the feedback table because the context's table,
+  as a return's dispatch left it, was the calling level's tier. jitIn
+  now sets the table at each call by the callee's tier and enters its
+  baseline code at its entry word (nativegen's `jitEnter`). It takes
+  the callees it took before, no more: what changes is what runs for
+  them. Projected: 30-50 ns a call of a short body, Gameboy 0.3-0.8%,
+  Typescript 0.15%. Measured on the Ryzen 5 3600 with the queued
+  callees' change beside it (placements, k = 4): the micro-benchmarks'
+  geomean 1.000 with the JIT and without; the V8 suite 75.7 to 75.4 ms
+  steady, Octane's first runs RayTrace -8.1%, PdfJS -3.3%, Box2D -3.1%
+  (with the baseline negation's lattice, which the entry's runs of
+  baseline code exposed), Octane's total steady 1837.5 to 1853.6 ms,
+  Typescript +1.9% (faster at one placement), AWFY and ssr level; the
+  interpreter's hot code the same, the feedback handlers 30 instructions
+  longer.
 - **jitIn for callees whose compile is queued.** Open. A function whose
   compile is under way in the background has `jitEnters` set until its
   code is installed, and jitIn takes no such callee: each of its native

@@ -40,6 +40,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 	for _, t := range append([]reflect.Type{
 		reflect.TypeFor[nativeCtx](),
 		reflect.TypeFor[nativeTypedCtx](),
+		reflect.TypeFor[nativeTable](),
 		reflect.TypeFor[Runtime](),
 		reflect.TypeFor[regState](),
 		reflect.TypeFor[regCode](),

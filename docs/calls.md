@@ -306,7 +306,15 @@ from its base state, writes the callee's window past the stack's top
 from the call's operands (each pointer word through the barrier while
 the collector marks), makes the callee's frame as a call handler's
 `enter` makes it -- its record's continuation `jitBack` -- marks the
-level (`abi.ExitNative`) and runs the callee by the handlers. Anything
+level (`abi.ExitNative`) and runs the callee in its tier: its baseline
+code, entered at its entry word (`closureCode`'s `jitBLEntry`) with the
+baseline table the context's, as the owned variant's calls enter it, or
+the feedback dispatcher's handlers where its template has none
+(nativegen's `jitEnter`). The table is set at each call: left as a
+return's dispatch made it (`blCaller`), it had been the calling level's
+template's tier, whatever the callee's. Baseline code's returns are the
+feedback dispatcher's handlers, and count the callee's runs toward its
+compile alike (`TestBaselineReturnsCountRuns`). Anything
 it refuses goes to Go as the call of Go it was, with nothing written
 that Go reads. `jitBack`, where the callee's return comes, gives the
 level its stack top and the runtime its budget back, writes the

@@ -229,11 +229,13 @@ func (r *Runtime) jitInAttach(ctx *abi.Context, idx int, run *jitRegRun, count b
 	nc.depth, nc.framed = 0, 0
 	nativeSetTop(nc, uintptr(unsafe.Pointer(st.regs)), run.f, run.c)
 	// The feedback dispatcher's table, whose handlers jitIn's copy of
-	// enter is, and whose returns count each callee's runs toward its
-	// compile -- not the level's template's tier's (jitBLTable): a callee
-	// of a level with baseline code had run by the baseline table, its
-	// runs counted nowhere, never compiled (Gameboy's opcodes' functions,
-	// a thousand runs each).
+	// enter is; jitIn sets the context's table at each call by the
+	// callee's tier (nativegen's jitEnter): the baseline table where its
+	// template has baseline code, entered at its entry word, this one
+	// where not. Returns count a callee's runs in either alike
+	// (TestBaselineReturnsCountRuns). Left as a return's dispatch made it
+	// (blCaller), the table had been the calling level's template's tier,
+	// whatever the callee's.
 	nc.table = nc.disp.addr
 	nc.top, nc.topOK = st, 1
 	nc.jitFail, nc.jitGoFast = uintptr(jit.CallGo()), jitGoFastAddr()

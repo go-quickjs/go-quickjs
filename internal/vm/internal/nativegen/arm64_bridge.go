@@ -692,6 +692,19 @@ func (g *armGen) jitCopyAt(src, dst func()) {
 // jitEnter is amd64's.
 func (g *armGen) jitEnter() {
 	g.jitMark()
+	// The callee's tier, as amd64's.
+	a := g.a
+	noCode := a.NewLabel()
+	a.Load(rTab, rCtx, off("nativeCtx.disp"))
+	a.Load(rTab, rTab, off("nativeTable.addr"))
+	a.Load(rJ, rCtx, ncCC)
+	a.Load(rJ, rJ, ccRel(off("closureCode.jitBLEntry")))
+	a.Cbz(rJ, noCode, true)
+	a.Load(rTab, rTab, 8*int32(blSlotBL()))
+	a.Store(rCtx, ncTable, rTab)
+	a.Br(rJ)
+	a.Bind(noCode)
+	a.Store(rCtx, ncTable, rTab)
 	g.dispatch()
 }
 

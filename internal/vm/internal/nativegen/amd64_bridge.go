@@ -855,6 +855,23 @@ func (g *nativeGen) jitCopyAt(src, dst func()) {
 // meets the level's run there, and the callee run by the handlers.
 func (g *nativeGen) jitEnter() {
 	g.jitMark()
+	// The callee's tier: its baseline code, entered at its entry word
+	// (closureCode's jitBLEntry) with the baseline table the context's,
+	// as the owned variant's calls enter it; the feedback dispatcher's
+	// table where it has none (nativeCtx's disp, jitInAttach's).
+	a := g.a
+	noCode := a.NewLabel()
+	a.Load(R13, RDI, off("nativeCtx.disp"))
+	a.Load(R13, R13, off("nativeTable.addr"))
+	a.Load(RCX, RDI, ncCC)
+	a.Load(RCX, RCX, ccRel(off("closureCode.jitBLEntry")))
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, noCode)
+	a.Load(R13, R13, 8*int32(blSlotBL()))
+	a.Store(RDI, ncTable, R13)
+	a.JmpReg(RCX)
+	a.Bind(noCode)
+	a.Store(RDI, ncTable, R13)
 	g.dispatch()
 }
 
