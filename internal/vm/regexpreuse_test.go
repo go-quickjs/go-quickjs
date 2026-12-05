@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -255,7 +256,20 @@ func TestRegExpReuseSites(t *testing.T) {
 	if len(arrays) < 5 {
 		t.Fatalf("%d arrays kept to make again, want 5 or more", len(arrays))
 	}
-	if _, err := r.Run(compileForTest(t, "for (var i = 0; i < 10; i++) Exec(pats[1], subjects[i % 3]) + Exec(pats[3], subjects[2]) + Exec(pats[5], subjects[6])")); err != nil {
+	// Exec's arrays, taken from a run of Exec's calls alone: what all()'s
+	// other sites made after Exec's is not Exec's to keep, the table
+	// holding each site's arrays where its slot puts them (execReuseAt).
+	exec := "for (var i = 0; i < 10; i++) Exec(pats[1], subjects[i % 3]) + Exec(pats[3], subjects[2]) + Exec(pats[5], subjects[6])"
+	if _, err := r.Run(compileForTest(t, exec)); err != nil {
+		t.Fatal(err)
+	}
+	clear(arrays)
+	for _, e := range tb.e {
+		if e.arr != nil {
+			arrays[key{e.site, e.n}] = e.arr
+		}
+	}
+	if _, err := r.Run(compileForTest(t, exec)); err != nil {
 		t.Fatal(err)
 	}
 	same := 0
@@ -269,5 +283,105 @@ func TestRegExpReuseSites(t *testing.T) {
 	}
 	if same < 3 {
 		t.Errorf("%d of Exec's arrays made again, want 3", same)
+	}
+}
+
+// reuseCollideSrc's a and b each call exec where its array may be made
+// again (regexpreuse.go), a's of na elements and b's of nb.
+const reuseCollideSrc = `function a(re, s) { var m = re.exec(s), t = 0; if (m) for (var i = 0; i < m.length; i++) t += m[i].length; return t }
+function b(re, s) { var m = re.exec(s), t = 0; if (m) for (var i = 0; i < m.length; i++) t += m[i].length; return t }
+function pat(n) { return new RegExp("x" + "(x)".repeat(n - 1)) }
+`
+
+// regexpReuseSlotOf is the slot of the reuse site of function name of fn
+// (regReuseSlot).
+func regexpReuseSlotOf(t *testing.T, fn *bytecode.Function, name string) uint8 {
+	t.Helper()
+	for _, c := range fn.Constants {
+		if c.Kind != bytecode.ConstFunction || c.Fn == nil || c.Fn.Name != name {
+			continue
+		}
+		rc := c.Fn.RegCode()
+		for pc, w := range rc.Code {
+			if w.Op().MethodCall() && pc < len(rc.Marks) && rc.Marks[pc]&bytecode.RMarkReuse != 0 {
+				return regReuseSlot(rc, pc)
+			}
+		}
+	}
+	t.Fatalf("no reuse site in %s", name)
+	return 0
+}
+
+// TestRegExpReuseCollide has two sites whose arrays the table keeps in one
+// entry -- a's of na elements and b's of nb, their slots' (execReuseAt) --
+// call exec in turn, twice each: b's array takes the entry, and a's next
+// is made anew;
+// the same in every run, the collector run between the calls or not, the
+// entry given by the program alone. Taken from the sites' addresses, which
+// sites met in an entry had depended on where the allocator put them.
+func TestRegExpReuseCollide(t *testing.T) {
+	t.Parallel()
+	fn := compileForTest(t, reuseCollideSrc)
+	sa, sb := regexpReuseSlotOf(t, fn, "a"), regexpReuseSlotOf(t, fn, "b")
+	na, nb := 0, 0
+	// Arrays of no more elements than are made again (matchBlockMax).
+	for n := 1; n <= matchBlockMax && nb == 0; n++ {
+		if m := int((uint(sa) ^ uint(n) ^ uint(sb)) % 32); m >= 1 && m <= matchBlockMax {
+			na, nb = n, m
+		}
+	}
+	if nb == 0 {
+		t.Fatalf("no sizes put a's and b's arrays in one entry (slots %d, %d)", sa, sb)
+	}
+	call := func(f string, n int) string {
+		return fmt.Sprintf("%s(pat(%d), %q)", f, n, strings.Repeat("x", n))
+	}
+	for run := 0; run < 6; run++ {
+		r := newTestRuntime(t, Config{})
+		if _, err := r.Run(compileForTest(t, reuseCollideSrc)); err != nil {
+			t.Fatal(err)
+		}
+		arrayOf := func(n int, slot uint8) *Object {
+			tb := execReuseLeaf[struct{}](r).reuseTable
+			if tb == nil {
+				return nil
+			}
+			for _, e := range tb.e {
+				if e.site != nil && e.site.slot == slot && e.n == n {
+					return e.arr
+				}
+			}
+			return nil
+		}
+		for _, src := range []string{call("a", na), call("a", na)} {
+			if _, err := r.Run(compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		kept := arrayOf(na, sa)
+		if kept == nil {
+			t.Fatalf("run %d: a's array of %d elements not kept to make again", run, na)
+		}
+		if run%2 == 1 {
+			runtime.GC()
+		}
+		for range 2 {
+			if _, err := r.Run(compileForTest(t, call("b", nb))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if run%2 == 1 {
+			runtime.GC()
+		}
+		if arrayOf(na, sa) != nil || arrayOf(nb, sb) == nil {
+			t.Errorf("run %d: b's array of %d elements did not take a's entry (slots %d, %d)", run, nb, sa, sb)
+		}
+		if _, err := r.Run(compileForTest(t, call("a", na))); err != nil {
+			t.Fatal(err)
+		}
+		if a := arrayOf(na, sa); a == nil || a == kept {
+			t.Errorf("run %d: a's array not made anew after b's took its entry", run)
+		}
+		r.Close()
 	}
 }

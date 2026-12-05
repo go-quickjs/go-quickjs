@@ -266,3 +266,71 @@ func TestJITRegExpReuseFrames(t *testing.T) {
 		}
 	}
 }
+
+// TestJITRegExpReuseCopies runs a sticky RegExp's exec in a loop natively,
+// a call the compiled code holds three copies of -- the inner loop's test
+// before it, its peeled turn and its body -- and counts what a run
+// allocates, the collector idle and while it marks: the match's array
+// made again at every call after the first, by every copy alike, which
+// are told one site (execReuseSite's native). Told a site of its own each,
+// in the one slot of the table, the copies took the entry from each other
+// at each turn of the outer loop, three arrays a turn made new.
+func TestJITRegExpReuseCopies(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		name := "idle"
+		if marking {
+			name = "marking"
+		}
+		t.Run(name, func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			if _, err := r.Run(compileForTest(t, `
+				function sticky(n) {
+					var j, m, c = 0, s = "let x = 10 * (y + 42) - z / 7;";
+					var re = /\s*(?:(\d+)|(\w+)|([^\s\w]))/y;
+					for (j = 0; j < n; j++) {
+						re.lastIndex = 0;
+						while ((m = re.exec(s)) !== null)
+							c += m[0].length;
+					}
+					return c;
+				}
+			`)); err != nil {
+				t.Fatal(err)
+			}
+			fn := r.global.getOwn(r.atoms.intern("sticky")).value()
+			call := func(n int) {
+				t.Helper()
+				v, err := r.Call(fn, Undefined, []Value{Int32(int32(n))})
+				if err != nil || !v.IsNumber() || v.Number() != float64(30*n) {
+					t.Fatalf("sticky(%d) = %v, %v; want %d", n, v, err, 30*n)
+				}
+			}
+			for range 20 {
+				call(200)
+			}
+			jitNativeForTest(t, r, "sticky")
+			// Each call's first match makes its array, of its RegExp,
+			// new; the rest are made again. Counted where the build
+			// allocates as an ordinary one: checkptr=2, CI's native
+			// boundary, moves to the heap every variable whose address
+			// becomes an unsafe.Pointer, 392 allocations a turn here on
+			// either architecture.
+			skipUnlessAllocsOrdinary(t)
+			const n = 2000
+			defer holdCollectorNow(t)()
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			call(n)
+			runtime.ReadMemStats(&after)
+			if made := after.Mallocs - before.Mallocs; made > n/10 {
+				t.Errorf("sticky(%d) allocated %d times, %.2f a turn of its loop", n, made, float64(made)/n)
+			}
+		})
+	}
+}

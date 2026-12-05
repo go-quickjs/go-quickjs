@@ -73,9 +73,19 @@ import (
 // local its result is stored in; strs says its pieces' Strings may be made
 // again too, and s is the one other local they are stored in, or -1. It is
 // the register code's (regReuseSites), and holds nothing of any runtime's.
+// slot is where a runtime's table keeps its arrays (execReuseAt), given
+// by the program alone (regReuseSlot), so that which arrays are made
+// again does not depend on where the allocator put the site. native is
+// the site native code's calls of it are told (jit_regexpreuse.go), the
+// same in each of its function's compiles and each copy of the call in
+// one -- a loop's test before it, its peeled turn and its body: each copy
+// a site of its own, in the one slot, the copies took the entry from each
+// other (regexp_sticky's loop made a fifth of its arrays new).
 type execReuseSite struct {
-	l, s int
-	strs bool
+	l, s   int
+	native *execReuseSite
+	strs   bool
+	slot   uint8
 }
 
 // execReuseCall is what exec's leaf is told of the call about to be made:
@@ -231,7 +241,7 @@ func slotGone[_ any](r *Runtime, p *Value) bool {
 
 // execReuseAt is the table's entry for the site's arrays of n elements.
 func execReuseAt[_ any](tb *execReuseTable, site *execReuseSite, n int) *execReuseEntry {
-	return &tb.e[(uintptr(unsafe.Pointer(site))>>4^uintptr(n))%uintptr(len(tb.e))]
+	return &tb.e[(uintptr(site.slot)^uintptr(n))%uintptr(len(tb.e))]
 }
 
 // matchResultReused is matchResultOf's array of a match of re, for the

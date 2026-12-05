@@ -113,8 +113,9 @@ func jitRegExpResultForm[_ any](r *Runtime, form *jitLeafForm, st *abi.GoCallSta
 // call's first, in the code the frame runs; a call that finds none is
 // made plain from then on, one whose RegExp's array would be new however
 // it is told (jitReuseFits) tells nothing, and one whose site's last
-// array another frame made forgets it first. The leaf is told a site of
-// the form's own, whose arrays it keeps apart from the interpreter's
+// array another frame made forgets it first. The leaf is told the site's
+// native one (execReuseSite's native), the same for every copy of the call
+// in every compile, whose arrays it keeps apart from the interpreter's
 // frames'.
 func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 	if st.Inline != 0 {
@@ -145,8 +146,9 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			}
 			// The site native code's calls are told, of their own: the
 			// arrays native frames made are kept apart from the
-			// interpreter's frames'.
-			site = &execReuseSite{l: c.l, s: c.s, strs: c.strs}
+			// interpreter's frames', and shared by every copy of the
+			// call in every compile.
+			site = c.native
 		}
 		if r.regexpExecDead == nil || !this.IsObject() || r.meter != nil || r.debug != nil || ctx.Locals == nil {
 			return native(r, this, args)
@@ -169,7 +171,7 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			// it called from here would be laid out among the generics
 			// before the RegExp leaf's own, moving them.
 			n := d.re.GroupCount() + 1
-			e := &tb.e[(uintptr(unsafe.Pointer(site))>>4^uintptr(n))%uintptr(len(tb.e))]
+			e := &tb.e[(uintptr(site.slot)^uintptr(n))%uintptr(len(tb.e))]
 			if e.site == site && e.held != (*Value)(unsafe.Add(ctx.Locals, site.l*int(unsafe.Sizeof(Value{})))) {
 				*e = execReuseEntry{}
 			}

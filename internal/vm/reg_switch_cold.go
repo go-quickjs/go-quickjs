@@ -31,6 +31,18 @@ func (r *Runtime) regDeadCall(o *Object, recv Value, args []Value) (Value, error
 	return r.callRest(o, o.fn(), recv, args)
 }
 
+// regReuseSlot is the slot of the reuse site of rc's call at register pc
+// pc (execReuseSite's): from the call's place in the script's text, the
+// same in every run of the program, and another for each call of it.
+// Taken from the site's address, as it was, two sites' arrays met in one
+// entry, the one made later making the other's new, in some runs and not
+// others: TestRegExpReuseSites found 2 of Exec's 3 arrays made again in
+// one run of 20.
+func regReuseSlot(rc *bytecode.RegCode, pc int) uint8 {
+	at, _ := rc.PosAt(pc)
+	return uint8(uint32(at)*0x9e3779b1>>24 ^ uint32(pc))
+}
+
 // regReuseSites is the sites of rc's calls of exec marked RMarkReuse, by
 // call site, whose arrays may be made again (the register compiler's reuseOf): the
 // bindings it names, put in the frame's registers.
@@ -44,10 +56,13 @@ func regReuseSites(rc *bytecode.RegCode) []*execReuseSite {
 		if rc.LocalReg[l] < 0 || s >= 0 && rc.LocalReg[s] < 0 {
 			continue
 		}
-		rs := &execReuseSite{l: int(rc.LocalReg[l]), s: -1, strs: strs}
+		rs := &execReuseSite{l: int(rc.LocalReg[l]), s: -1, strs: strs, slot: regReuseSlot(rc, pc)}
 		if s >= 0 {
 			rs.s = int(rc.LocalReg[s])
 		}
+		// Native code's, its arrays in a slot apart from the
+		// interpreter's frames'.
+		rs.native = &execReuseSite{l: rs.l, s: rs.s, strs: strs, slot: rs.slot ^ 16}
 		if out == nil {
 			out = make([]*execReuseSite, rc.CallSites)
 		}
