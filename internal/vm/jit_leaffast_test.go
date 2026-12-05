@@ -353,8 +353,8 @@ func TestJITGoFast(t *testing.T) {
 // BigInts beside a string's concatenation of numbers, booleans, null and
 // BigInts; withSymbol's + of a symbol throws, which Go refuses.
 const goAddSetup = `
-function prepend(n) { let s = ''; for (let i = 0; i < n; i++) s = (i % 10) + s; return s.length + ':' + s.slice(0, 12) }
-function mixedAdd(xs, n) { let r = '', t = 0n; for (let i = 0; i < n; i++) { const x = xs[i % xs.length]; if (typeof x === 'bigint') t = x + t; else r = x + r.slice(0, 16) } return r + ':' + t }
+function prepend(n) { let s = 'abcdefghijklmnop'; for (let i = 0; i < n; i++) s = (i % 10) + s; return s.length + ':' + s.slice(0, 12) }
+function mixedAdd(xs, n) { let r = 'abcdefghijklmnop', t = 0n; for (let i = 0; i < n; i++) { const x = xs[i % xs.length]; if (typeof x === 'bigint') t = x + t; else r = x + r.slice(0, 16) } return r + ':' + t }
 function plain(n) { return mixedAdd([1.5, 'ab', 7n, true, null, -0, 12345678901234567890n], n) }
 function withSymbol(n) { try { return mixedAdd([1, 'x', Symbol('s')], n) } catch (e) { return e.constructor.name } }
 `
@@ -362,7 +362,8 @@ function withSymbol(n) { try { return mixedAdd([1, 'x', Symbol('s')], n) } catch
 // A + of Go that is no string builder's append goes through its own
 // routine (abi.GoStubAdd, jitAddGo) to jitGoAdd, past jitGoDirect's and
 // jitHostCall's dispatch: each answer is Node's (v26.10.0), and the loops'
-// calls are made so.
+// calls are made so. Their strings begin past a blank string's room, whose
+// sums native code makes itself (mir's stringAddCall).
 func TestJITGoAddDirect(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -375,7 +376,7 @@ func TestJITGoAddDirect(t *testing.T) {
 	r := jitAgreesForTest(t, goAddSetup, rounds...)
 	stubs := r.jit.goStub
 	for _, rd := range [][2]string{
-		{"prepend(40)", "40:987654321098"},
+		{"prepend(40)", "56:987654321098"},
 		{"plain(40)", "nulltrueab1.50nulltr:61728394506172839492"},
 		{"withSymbol(40)", "TypeError"},
 		{"plain(40)", "nulltrueab1.50nulltr:61728394506172839492"},

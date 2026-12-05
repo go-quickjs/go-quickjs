@@ -2379,7 +2379,10 @@ type CallSite struct {
 	// (GoConcat): its string is the call's result, the call Go's where it
 	// is no number or one native code does not convert. Of an append to a
 	// string (GoAppend, a binding's GoAdd): the appended operand's string
-	// takes its place among the operands Go is given.
+	// takes its place among the operands Go is given. Both operands of any
+	// other addition (GoAdd): native code makes their sum where it is a
+	// short string, of two strings or of a string and an int32, as V8's
+	// StringAdd_CheckNone does (mir's stringAddCall).
 	Numbers                  uint16
 	GenericEnv, GenericRealm uintptr
 	// Table, on a Generic call of typed code through a function table, is
@@ -7257,8 +7260,9 @@ func stringConst(v *Value) (string, bool) {
 
 // addNumbers is CallSite's Numbers of a + of args, a call of Go (GoAdd):
 // the operand of a binding's builder's append (owned, not prefix), whose
-// string it appends where it is a number -- no string's constant; the
-// operand added to the empty
+// string it appends where it is a number -- no string's constant; any
+// other sum's both, native code's StringAdd where they are short strings or
+// a string and an int32; the operand added to the empty
 // string's constant, whose string the sum is; none otherwise -- a string
 // and a number's other sums Go makes, writing the digits into the sum.
 func addNumbers(args []*Value, owned, prefix bool) uint16 {
@@ -7272,6 +7276,10 @@ func addNumbers(args []*Value, owned, prefix bool) uint16 {
 		return 1 << 0
 	case emptyStringConst(args[0]):
 		return 1 << 1
+	case !prefix:
+		// Any other sum: a short string native code makes (mir's
+		// stringAddCall), both operands strings or one an int32.
+		return 1<<0 | 1<<1
 	}
 	return 0
 }

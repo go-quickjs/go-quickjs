@@ -794,6 +794,10 @@ type Context struct {
 	// routine goes back to.
 	NumberSlots uint64
 	NumberBack  uintptr
+	// NumberTemps are a short string's sum's counts while its routine
+	// makes it (mir's stringAddRoutine): integers, which nothing else
+	// reads.
+	NumberTemps [4]uint64
 	// Records counts the Record entries an exit filled. Every other slot of
 	// its state is in the frame already. The records are last, past the
 	// words native code reads and writes at every turn -- Spill, Keep,
@@ -1452,6 +1456,7 @@ var (
 	OffRegion      = int32(unsafe.Offsetof(Context{}.Region))
 	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
 	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
+	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))
 	OffGenCursor   = int32(unsafe.Offsetof(Context{}.GenCursor))
 	OffGenEntry    = int32(unsafe.Offsetof(Context{}.GenEntry))
 
@@ -1874,6 +1879,10 @@ type Encoding struct {
 	// ssa.OpFreeze clears.
 	String                                                                       uint64
 	StringData, StringLeft, StringLength, StringASCII, StringU16, StringBuilding int32
+	// StringStartsLow and StringEndsHigh are a string's bytes saying it
+	// starts with a low surrogate and ends with a high one, unpaired, which
+	// a short addition native code makes copies (mir's stringAddRoutine).
+	StringStartsLow, StringEndsHigh int32
 	// Symbol is every symbol's number word, its pointer word the symbol.
 	Symbol uint64
 

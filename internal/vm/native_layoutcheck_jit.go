@@ -203,7 +203,7 @@ func init() {
 		unsafe.Offsetof((*jitState)(nil).bridged) != 7928 ||
 		unsafe.Offsetof((*jitState)(nil).ctxTop) != 7328 ||
 		unsafe.Offsetof((*jitState)(nil).jitInL) != 8240 ||
-		unsafe.Offsetof((*jitState)(nil).jitInRebinds) != 10552 ||
+		unsafe.Offsetof((*jitState)(nil).jitInRebinds) != 10560 ||
 		unsafe.Offsetof((*jitState)(nil).levelBound) != 2448 ||
 		unsafe.Offsetof((*jitState)(nil).regGens) != 8296 ||
 		unsafe.Offsetof((*jitState)(nil).regRunAt) != 7920 ||

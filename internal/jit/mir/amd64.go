@@ -66,6 +66,10 @@ type compiler struct {
 	numberStr, numberInt32 amd64.Label
 	numberUsed             bool
 	numberAt               *ssa.Value
+	// stringAddStr is the routine of short additions' sites
+	// (stringAddRoutine), once stringAddUsed.
+	stringAddStr  amd64.Label
+	stringAddUsed bool
 	// callV is the call being emitted, callTop where it starts: a pool it
 	// takes from that ran out is filled by a call of Go, and the call made
 	// again from there (refillOnEmpty).
@@ -2777,6 +2781,12 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.numberCall(v, site, guard, k, replace)
 		return
 	}
+	if stringAdds(site, len(v.Args), c.enc) && c.numberAt != v {
+		// A short string's sum natively, alike whether the collector marks
+		// or not.
+		c.stringAddCall(v, site, guard)
+		return
+	}
 	if (site.Copies != 0 || site.DefineNext || site.ArrayIter != 0 || site.Append) && len(v.Args) == 2 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 && c.enc.ShapeNext != 0 {
 		// An object spread by the layouts where the VM has made one so
 		// (copyProps), a literal's field along its shape's first
@@ -3285,6 +3295,486 @@ func (c *compiler) numberTo(in, out int32) {
 	c.a.Bind(back)
 }
 
+// blockTake takes the runtime's pool's next blank string (abi.Encoding's
+// HostNumberPool) into xScratch0, its cell cleared, or goes to ret1 where
+// the runtime has no pool and to ret2 where the pool has run out; marking,
+// the string is given first to the value at abi.Context's NumberSlots' high
+// offset and each pointer word stored through storeRef (refStore), which
+// keeps nothing in a register. It uses every scratch register.
+func (c *compiler) blockTake(marking bool, ret1, ret2 amd64.Label) {
+	c.a.Load(scratchC, regCtx, abi.OffHost)
+	c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, ret1)
+	c.a.Load(scratchA, scratchC, abi.OffPoolCount)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, ret2)
+	c.a.OpImm(amd64.Sub, scratchA, 1, true)
+	c.a.Store(scratchC, abi.OffPoolCount, scratchA)
+	c.a.LeaIdx(scratchC, scratchC, scratchA, 8, abi.OffPoolObjects)
+	c.a.Load(scratchA, scratchC, 0)
+	if !marking {
+		c.a.StoreImm(scratchC, 0, 0)
+		c.a.MovQToX(xScratch0, scratchA)
+		return
+	}
+	c.a.MovRR(scratchC, scratchA)
+	c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
+	c.a.Op(amd64.Add, scratchA, regCtx, true)
+	c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
+	c.refStore()
+	c.a.Load(scratchC, regCtx, abi.OffHost)
+	c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
+	c.a.Load(scratchA, scratchC, abi.OffPoolCount)
+	c.a.LeaIdx(scratchA, scratchC, scratchA, 8, abi.OffPoolObjects)
+	c.movImm(scratchC, 0)
+	c.refStore()
+	c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
+	c.a.Op(amd64.Add, scratchA, regCtx, true)
+	c.a.Load(scratchA, scratchA, c.enc.RefOffset)
+	c.a.MovQToX(xScratch0, scratchA)
+}
+
+// stringAddCall makes v, an addition of Go's of two operands that are no
+// empty string's constant (stringAdds), as V8's StringAdd_CheckNone makes
+// a short one: two flat strings, or a string and an int32, whose sum is
+// short enough for a blank string of the runtime's pool, made in one,
+// their bytes copied and the number's digits written, as Go's Concat and
+// concatInt make it. In line, the operands' words are tested -- a string
+// and a string, a string and a number -- and the strings' lengths in code
+// units, the number an int32: anything else is the call as it was, in
+// line. The rest is out of line (stringAddSite), through one routine the
+// code's sites share (stringAddRoutine).
+func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
+	call, done := c.a.NewLabel(), c.a.NewLabel()
+	units := [2]int{-1, -1}
+	for i := range 2 {
+		if s, ok := constString(v.Args[i]); ok && asciiString(s) {
+			units[i] = len(s)
+		}
+	}
+	room := abi.NumberStringRoom
+	if units[0] >= room || units[1] >= room {
+		// A constant too long for the room: the call alone.
+		c.numberAt = v
+		c.goCall(v, site, guard)
+		c.numberAt = nil
+		return
+	}
+	// The operand's word in scratchA.
+	word := func(i int) {
+		x := v.Args[i]
+		if remat(x) {
+			c.materialize(x, scratchA)
+		} else if w := c.gpr(x, scratchA); w != scratchA {
+			c.a.MovRR(scratchA, w)
+		}
+	}
+	// The string operand i's length in code units in scratchA, its word in
+	// scratchA at first; the pointer word read where it came from.
+	length := func(i int) {
+		c.pointerWord(v.Args[i], scratchA)
+		c.a.Load(scratchA, scratchB, c.enc.StringLength)
+	}
+	// Where operand i is a string and the other a number: the number an
+	// int32, the string's length at most room less a digit.
+	strNum := func(s, n int, cold amd64.Label) {
+		if units[s] < 0 {
+			word(s)
+			c.cmpWord(scratchA, c.enc.String)
+			c.a.Jcc(amd64.CondNE, call)
+			length(s)
+			c.a.OpImm(amd64.Cmp, scratchA, int32(room-1), true)
+			c.a.Jcc(amd64.CondA, call)
+		}
+		word(n)
+		c.cmpWord(scratchA, abi.NumberLimit)
+		c.a.Jcc(amd64.CondAE, call)
+		c.numberInt(call)
+		c.a.Jmp(cold)
+	}
+	colds := [3]amd64.Label{c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()}
+	switch {
+	case units[0] >= 0 && units[1] >= 0:
+		// Two constants: Go's, which the compiler seldom leaves.
+		c.a.Jmp(call)
+	case units[0] >= 0:
+		// "k" + x: a string, or a number.
+		str := c.a.NewLabel()
+		word(1)
+		c.cmpWord(scratchA, c.enc.String)
+		c.a.Jcc(amd64.CondE, str)
+		strNum(0, 1, colds[1])
+		c.a.Bind(str)
+		length(1)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(room-units[0]), true)
+		c.a.Jcc(amd64.CondA, call)
+		c.a.Jmp(colds[0])
+	case units[1] >= 0:
+		// x + "k".
+		str := c.a.NewLabel()
+		word(0)
+		c.cmpWord(scratchA, c.enc.String)
+		c.a.Jcc(amd64.CondE, str)
+		strNum(1, 0, colds[2])
+		c.a.Bind(str)
+		length(0)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(room-units[1]), true)
+		c.a.Jcc(amd64.CondA, call)
+		c.a.Jmp(colds[0])
+	default:
+		left, num := c.a.NewLabel(), c.a.NewLabel()
+		word(0)
+		c.cmpWord(scratchA, c.enc.String)
+		c.a.Jcc(amd64.CondNE, left)
+		word(1)
+		c.cmpWord(scratchA, c.enc.String)
+		c.a.Jcc(amd64.CondNE, num)
+		// Two strings: their lengths' sum at most the room.
+		word(0)
+		length(0)
+		c.a.MovQToX(xScratch2, scratchA)
+		word(1)
+		length(1)
+		c.a.MovQFromX(scratchC, xScratch2)
+		c.a.Op(amd64.Add, scratchA, scratchC, true)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(room), true)
+		c.a.Jcc(amd64.CondA, call)
+		c.a.Jmp(colds[0])
+		c.a.Bind(num)
+		strNum(0, 1, colds[1])
+		c.a.Bind(left)
+		strNum(1, 0, colds[2])
+	}
+	for k := range colds {
+		k := k
+		c.cold = append(c.cold, func() {
+			c.a.Bind(colds[k])
+			c.stringAddSite(v, call, done)
+		})
+	}
+	c.a.Bind(call)
+	c.numberAt = v
+	c.goCall(v, site, guard)
+	c.numberAt = nil
+	c.a.Bind(done)
+}
+
+// stringAddSite is stringAddCall's code out of line: the operands to the
+// context's GoArgs, the routine's answer v's result, the pool filled again
+// where it ran out, the call in line otherwise.
+func (c *compiler) stringAddSite(v *ssa.Value, call, done amd64.Label) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	keep := abi.OffKeep + int32(v.Index)*int32(c.enc.ValueSize)
+	if !c.stringAddUsed {
+		c.stringAddStr, c.stringAddUsed = c.a.NewLabel(), true
+		c.cold = append(c.cold, func() {
+			c.a.Bind(c.stringAddStr)
+			c.mark("routine stringAdd")
+			c.stringAddRoutine()
+		})
+	}
+	top, made, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(top)
+	c.goArg(abi.OffGoArgs, v.Args[0])
+	c.goArg(abi.OffGoArgs+size, v.Args[1])
+	c.movImm(scratchB, numberSlots(0, keep))
+	c.a.Store(regCtx, abi.OffNumberSlots, scratchB)
+	c.a.LeaLabel(scratchA, back)
+	c.a.Jmp(c.stringAddStr)
+	c.a.Bind(back)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, made)
+	c.a.OpImm(amd64.Cmp, scratchA, numberRefill, true)
+	c.a.Jcc(amd64.CondNE, call)
+	c.a.Load(scratchA, regCtx, abi.OffHost)
+	c.a.Load(scratchA, scratchA, c.enc.HostNumberPool)
+	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+	c.callGo(v, uint64(ssa.GoRefill), 0)
+	c.a.Load(scratchB, regCtx, abi.OffGoStatus)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNE, call)
+	c.a.Jmp(top)
+	c.a.Bind(made)
+	c.a.Load(scratchA, regCtx, keep+c.enc.NumOffset)
+	c.setG(v, scratchA)
+	c.a.Jmp(done)
+}
+
+// stringAddRoutine is the routine stringAddSite's sites share, entered with
+// where it goes back to in scratchA, the operands in the context's GoArgs 0
+// and 1, a string or an int32 each, the keep cell of the sum in
+// abi.Context's NumberSlots' high half: each operand's bytes -- a flat
+// string's, not one a loop builds, or an int32's digits, counted -- their
+// sum at most a blank string's room, neither empty, no pair of surrogates
+// split across the join, a blank string of the runtime's pool taken
+// (blockTake), the bytes copied and the digits written into it, its
+// lengths and flags written as Go's Concat writes them, and the string
+// given to the keep cell. Its counts are kept in abi.Context's
+// NumberTemps. Every pointer word stored goes through storeRef while the
+// collector marks (ptrStore): the same work otherwise. It answers in
+// scratchA as numberStringCall does and uses every scratch register.
+func (c *compiler) stringAddRoutine() {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	arg := func(i int) int32 { return abi.OffGoArgs + int32(i)*size }
+	tmp := func(i int) int32 { return abi.OffNumberTemps + int32(i)*8 }
+	const tLen0, tLen1, tUnits, tFlags = 0, 1, 2, 3
+	const flagNotASCII, flagStartsLow, flagEndsHigh, flagLeftHigh = 1, 2, 4, 8
+	ret0, ret1, ret2, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	flag := func(bit int32) {
+		c.a.Load(scratchA, regCtx, tmp(tFlags))
+		c.a.OpImm(amd64.Or, scratchA, bit, true)
+		c.a.Store(regCtx, tmp(tFlags), scratchA)
+	}
+	byteSet := func(base amd64.Reg, disp int32, bit int32) {
+		skip := c.a.NewLabel()
+		c.a.LoadU8(scratchB, base, disp)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
+		c.a.Jcc(amd64.CondE, skip)
+		flag(bit)
+		c.a.Bind(skip)
+	}
+	c.a.Store(regCtx, abi.OffNumberBack, scratchA)
+	c.storeImm(regCtx, tmp(tUnits), 0, scratchA)
+	c.storeImm(regCtx, tmp(tFlags), 0, scratchA)
+	for i := range 2 {
+		num, next := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Load(scratchA, regCtx, arg(i)+c.enc.NumOffset)
+		c.cmpWord(scratchA, c.enc.String)
+		c.a.Jcc(amd64.CondNE, num)
+		c.a.Load(scratchC, regCtx, arg(i)+c.enc.RefOffset)
+		c.a.Load(scratchB, scratchC, c.enc.StringLeft)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondNE, ret1)
+		c.a.LoadU8(scratchB, scratchC, c.enc.StringBuilding)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
+		c.a.Jcc(amd64.CondNE, ret1)
+		c.a.Load(scratchB, scratchC, c.enc.StringData+8)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondE, ret1)
+		c.a.Store(regCtx, tmp(i), scratchB)
+		c.a.Load(scratchB, scratchC, c.enc.StringLength)
+		c.a.Load(scratchA, regCtx, tmp(tUnits))
+		c.a.Op(amd64.Add, scratchA, scratchB, true)
+		c.a.Store(regCtx, tmp(tUnits), scratchA)
+		ascii := c.a.NewLabel()
+		c.a.LoadU8(scratchB, scratchC, c.enc.StringASCII)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
+		c.a.Jcc(amd64.CondNE, ascii)
+		flag(flagNotASCII)
+		c.a.Bind(ascii)
+		if i == 0 {
+			byteSet(scratchC, c.enc.StringStartsLow, flagStartsLow)
+			c.a.Load(scratchC, regCtx, arg(0)+c.enc.RefOffset)
+			byteSet(scratchC, c.enc.StringEndsHigh, flagLeftHigh)
+		} else {
+			// A pair joined: Go's (Concat).
+			low := c.a.NewLabel()
+			c.a.LoadU8(scratchB, scratchC, c.enc.StringStartsLow)
+			c.a.Op(amd64.Test, scratchB, scratchB, false)
+			c.a.Jcc(amd64.CondE, low)
+			c.a.Load(scratchA, regCtx, tmp(tFlags))
+			c.a.OpImm(amd64.And, scratchA, flagLeftHigh, true)
+			c.a.Jcc(amd64.CondNE, ret1)
+			c.a.Bind(low)
+			c.a.Load(scratchC, regCtx, arg(1)+c.enc.RefOffset)
+			byteSet(scratchC, c.enc.StringEndsHigh, flagEndsHigh)
+		}
+		c.a.Jmp(next)
+		// An int32's digits and its sign, counted.
+		c.a.Bind(num)
+		c.cmpWord(scratchA, abi.NumberLimit)
+		c.a.Jcc(amd64.CondAE, ret1)
+		c.numberInt(ret1)
+		c.digitCount()
+		c.a.Store(regCtx, tmp(i), scratchC)
+		c.a.Load(scratchA, regCtx, tmp(tUnits))
+		c.a.Op(amd64.Add, scratchA, scratchC, true)
+		c.a.Store(regCtx, tmp(tUnits), scratchA)
+		c.a.Bind(next)
+	}
+	c.a.Load(scratchA, regCtx, tmp(tLen0))
+	c.a.AddMem(scratchA, regCtx, tmp(tLen1))
+	c.a.OpImm(amd64.Cmp, scratchA, abi.NumberStringRoom, true)
+	c.a.Jcc(amd64.CondA, ret1)
+	marked := c.a.NewLabel()
+	c.movImm(scratchC, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchC, 0, 0xFF)
+	c.a.Jcc(amd64.CondNE, marked)
+	for _, marking := range []bool{false, true} {
+		if marking {
+			c.a.Bind(marked)
+		}
+		c.blockTake(marking, ret1, ret2)
+		// The parts, from the room's start: a string's bytes, an int32's
+		// digits, the next part's place in xScratch1.
+		c.a.MovQFromX(scratchC, xScratch0)
+		c.a.Lea(scratchC, scratchC, c.enc.NumberBlockBytes)
+		c.a.MovQToX(xScratch1, scratchC)
+		for i := range 2 {
+			num, next := c.a.NewLabel(), c.a.NewLabel()
+			c.a.Load(scratchA, regCtx, arg(i)+c.enc.NumOffset)
+			c.cmpWord(scratchA, c.enc.String)
+			c.a.Jcc(amd64.CondNE, num)
+			c.a.Load(scratchA, regCtx, arg(i)+c.enc.RefOffset)
+			c.a.Load(scratchA, scratchA, c.enc.StringData)
+			c.a.Load(scratchB, regCtx, tmp(i))
+			c.a.MovQFromX(scratchC, xScratch1)
+			c.bytesCopy()
+			c.a.MovQToX(xScratch1, scratchC)
+			c.a.Jmp(next)
+			c.a.Bind(num)
+			c.numberInt(ret1)
+			c.a.MovQFromX(scratchC, xScratch1)
+			c.a.AddMem(scratchC, regCtx, tmp(i))
+			c.a.MovQToX(xScratch1, scratchC)
+			c.digitWrite(tmp(i))
+			c.a.Bind(next)
+		}
+		// Its lengths and flags.
+		c.a.MovQFromX(scratchC, xScratch0)
+		c.a.Load(scratchA, regCtx, tmp(tLen0))
+		c.a.AddMem(scratchA, regCtx, tmp(tLen1))
+		c.a.Store(scratchC, c.enc.StringData+8, scratchA)
+		c.a.Load(scratchA, regCtx, tmp(tUnits))
+		c.a.Store(scratchC, c.enc.StringLength, scratchA)
+		c.a.Load(scratchA, regCtx, tmp(tFlags))
+		c.a.MovRR(scratchB, scratchA)
+		c.a.OpImm(amd64.And, scratchB, flagNotASCII, true)
+		c.a.OpImm(amd64.Xor, scratchB, 1, true)
+		c.a.Store8(scratchC, c.enc.StringASCII, scratchB)
+		c.a.MovRR(scratchB, scratchA)
+		c.a.ShiftImm(amd64.Shr, scratchB, 1, true)
+		c.a.OpImm(amd64.And, scratchB, 1, true)
+		c.a.Store8(scratchC, c.enc.StringStartsLow, scratchB)
+		c.a.ShiftImm(amd64.Shr, scratchA, 2, true)
+		c.a.OpImm(amd64.And, scratchA, 1, true)
+		c.a.Store8(scratchC, c.enc.StringEndsHigh, scratchA)
+		if !marking {
+			c.numberOut(false)
+		} else {
+			// Its pointer word given already (blockTake).
+			c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
+			c.a.Op(amd64.Add, scratchA, regCtx, true)
+			c.movImm(scratchB, c.enc.String)
+			c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+		}
+		c.a.Jmp(ret0)
+	}
+	c.a.Bind(ret0)
+	c.movImm(scratchA, 0)
+	c.a.Jmp(back)
+	c.a.Bind(ret1)
+	c.movImm(scratchA, numberGo)
+	c.a.Jmp(back)
+	c.a.Bind(ret2)
+	c.movImm(scratchA, numberRefill)
+	c.a.Bind(back)
+	c.a.Load(scratchC, regCtx, abi.OffNumberBack)
+	c.a.JmpReg(scratchC)
+}
+
+// digitCount has in scratchC how many bytes the int32 in scratchB's string
+// has, its sign among them. It uses scratchA and scratchB.
+func (c *compiler) digitCount() {
+	positive, count, counted := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(scratchC, 1)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNS, positive)
+	c.a.ImulImm(scratchB, scratchB, -1, true)
+	c.a.OpImm(amd64.Add, scratchC, 1, true)
+	c.a.Bind(positive)
+	c.movImm(scratchA, 10)
+	c.a.Bind(count)
+	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
+	c.a.Jcc(amd64.CondB, counted)
+	c.a.OpImm(amd64.Add, scratchC, 1, true)
+	c.a.ImulImm(scratchA, scratchA, 10, true)
+	c.a.Jmp(count)
+	c.a.Bind(counted)
+}
+
+// digitWrite writes the int32 in scratchB's string, of the length at the
+// context's count, ending at the address in scratchC: its digits from the
+// last, each the remainder of the quotient by ten made by the reciprocal's
+// multiplication (numberMake's), and its sign before them. It uses every
+// scratch register and xScratch2.
+func (c *compiler) digitWrite(count int32) {
+	positive, digit, unsigned := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNS, positive)
+	c.a.ImulImm(scratchB, scratchB, -1, true)
+	c.a.Bind(positive)
+	c.a.Bind(digit)
+	c.a.ImulImm(scratchA, scratchB, 0x66666667, true)
+	c.a.ShiftImm(amd64.Shr, scratchA, 34, true)
+	c.a.MovQToX(xScratch2, scratchA)
+	c.a.LeaIdx(scratchA, scratchA, scratchA, 4, 0)
+	c.a.Op(amd64.Add, scratchA, scratchA, true)
+	c.a.Op(amd64.Sub, scratchB, scratchA, true)
+	c.a.OpImm(amd64.Add, scratchB, '0', true)
+	c.a.OpImm(amd64.Sub, scratchC, 1, true)
+	c.a.Store8(scratchC, 0, scratchB)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNE, digit)
+	// One place left before the digits: the sign's.
+	c.a.MovQFromX(scratchA, xScratch1)
+	c.a.Load(scratchB, regCtx, count)
+	c.a.Op(amd64.Sub, scratchA, scratchB, true)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+	c.a.Jcc(amd64.CondE, unsigned)
+	c.movImm(scratchB, '-')
+	c.a.Store8(scratchA, 0, scratchB)
+	c.a.Bind(unsigned)
+}
+
+// bytesCopy copies the scratchB bytes, at most 16, at the address in
+// scratchA to the address in scratchC, which it leaves past them, reading
+// none past the last: two moves of 8, of 4 or of 2 that may overlap, or
+// one byte. It uses xScratch2.
+func (c *compiler) bytesCopy() {
+	small, tiny, one, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.OpImm(amd64.Cmp, scratchB, 8, true)
+	c.a.Jcc(amd64.CondB, small)
+	c.a.LoadSD(xScratch2, scratchA, 0)
+	c.a.StoreSD(scratchC, 0, xScratch2)
+	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	c.a.LoadSD(xScratch2, scratchA, -8)
+	c.a.StoreSD(scratchC, -8, xScratch2)
+	c.a.Jmp(done)
+	c.a.Bind(small)
+	c.a.OpImm(amd64.Cmp, scratchB, 4, true)
+	c.a.Jcc(amd64.CondB, tiny)
+	c.a.LoadSS(xScratch2, scratchA, 0)
+	c.a.StoreSS(scratchC, 0, xScratch2)
+	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	c.a.LoadSS(xScratch2, scratchA, -4)
+	c.a.StoreSS(scratchC, -4, xScratch2)
+	c.a.Jmp(done)
+	c.a.Bind(tiny)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, done)
+	c.a.OpImm(amd64.Cmp, scratchB, 2, true)
+	c.a.Jcc(amd64.CondB, one)
+	c.a.MovQToX(xScratch2, scratchB)
+	c.a.LoadU16(scratchB, scratchA, 0)
+	c.a.Store16(scratchC, 0, scratchB)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	c.a.LoadU16(scratchB, scratchA, -2)
+	c.a.Store16(scratchC, -2, scratchB)
+	c.a.Jmp(done)
+	c.a.Bind(one)
+	c.a.LoadU8(scratchB, scratchA, 0)
+	c.a.Store8(scratchC, 0, scratchB)
+	c.a.OpImm(amd64.Add, scratchC, 1, true)
+	c.a.Bind(done)
+}
+
 // numberToInt is numberTo of an int32 numberCall's test found, its bits in
 // scratchA and itself in scratchB: the routine entered past its tests
 // (numberStringCall's numberInt), the bits written to the value at in.
@@ -3450,36 +3940,8 @@ func (c *compiler) numberOut(marking bool) {
 // store through storeRef, which keeps nothing in a register.
 func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
 	hns := c.enc.HostNumberStrings
-	c.a.Load(scratchC, regCtx, abi.OffHost)
-	c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, ret1)
-	c.a.Load(scratchA, scratchC, abi.OffPoolCount)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, ret2)
-	c.a.OpImm(amd64.Sub, scratchA, 1, true)
-	c.a.Store(scratchC, abi.OffPoolCount, scratchA)
-	c.a.LeaIdx(scratchC, scratchC, scratchA, 8, abi.OffPoolObjects)
-	c.a.Load(scratchA, scratchC, 0)
-	if !marking {
-		c.a.StoreImm(scratchC, 0, 0)
-		c.a.MovQToX(xScratch0, scratchA)
-	} else {
-		c.a.MovRR(scratchC, scratchA)
-		c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
-		c.a.Op(amd64.Add, scratchA, regCtx, true)
-		c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
-		c.refStore()
-		c.a.Load(scratchC, regCtx, abi.OffHost)
-		c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
-		c.a.Load(scratchA, scratchC, abi.OffPoolCount)
-		c.a.LeaIdx(scratchA, scratchC, scratchA, 8, abi.OffPoolObjects)
-		c.movImm(scratchC, 0)
-		c.refStore()
-		c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
-		c.a.Op(amd64.Add, scratchA, regCtx, true)
-		c.a.Load(scratchA, scratchA, c.enc.RefOffset)
-		c.a.MovQToX(xScratch0, scratchA)
+	c.blockTake(marking, ret1, ret2)
+	if marking {
 		c.numberBits()
 		c.numberInt(ret1)
 	}

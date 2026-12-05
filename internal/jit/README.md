@@ -693,6 +693,26 @@ join, which writes a number's digits into the join itself: converting its
 parts first costs a call of the routine each, and a string the join
 copies.
 
+Any other addition Go makes, of two operands neither of which is the empty
+string's constant, native code makes where its sum is short, as V8's
+StringAdd_CheckNone copies two short strings into one it allocates: two
+flat strings, or a string and an int32, whose bytes fit a blank string of
+the runtime's pool (`abi.NumberStringRoom`, 16 bytes). In line, only the
+operands' words and the strings' lengths in code units are tested -- a
+string's constant's known at compile time, a rope's always past the room
+-- and anything else is the call of Go as it was, in line, with no jump.
+The sum is made out of line (mir's `stringAddCall`), through one routine
+the code's sites share (`stringAddRoutine`): each string flat and not a
+loop's builder's, the bytes' sum within the room, neither operand empty,
+no surrogate pair split across the join -- which Go's `Concat` joins --
+then a blank string taken from the pool (`blockTake`), the strings' bytes
+copied by moves that never read past a string's end, an int32's digits
+written into it as Go's `concatInt` writes them, without its own string,
+and the lengths and flags written as `Concat` writes them. Its pointer
+words go through `storeRef` while the collector marks, as the
+conversion's do. Anything else -- a longer sum, a rope, a fraction -- is
+the call of Go, which makes a rope or a longer flat string.
+
 A pure body's runs pureCall answers without a frame, numbers alone,
 which the dispatcher never sees: its sites answer numbers besides what
 their bytes hold. The BigInt marks (below) stay beside the lattice: they

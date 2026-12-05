@@ -1113,7 +1113,16 @@ What the work found that the architecture above does not yet place.
   on an `aa` frame, ran out in an interpreted `Za`'s loop, which
   compiled for it: one compile more a render, about 0.7 ms, FirstRender
   +0.9%, steady Render level. A take should not force the check that
-  decides when a loop compiles.
+  decides when a loop compiles. A second instance, with short string
+  sums made natively: Typescript's ForStatement.prototype.emit lost its
+  callee compile, which its caller's megamorphic `ast.emit` had asked
+  for from a level with a native context (`jitRegCalledOften`); with
+  fewer calls of Go taking the bridge's levels, the call reached the
+  code-less callee from a level with none, a call of Go that runs it in
+  the interpreter and asks nothing, and its 234 runs a run stayed under
+  its own first compile's 399. A function's tier-up should count every
+  invocation whatever its caller's level, as V8's interrupt budget on
+  the function's own FeedbackCell does.
 
 ## The stages
 
@@ -3552,8 +3561,15 @@ routines.
   `_uncached` 11.4 to 2.8, `_distinct` 38.7 to 35.5 (8%: the allocation
   moved into the pool's refill, the collector's marking of it stays),
   `template_numbers`, an append's, 25.2 to 16.4, `string_chain` 206 to
-  172. The next step is a short string's addition, V8's StringAdd,
-  natively into the same pool's strings.
+  172. Then a short string's addition, V8's StringAdd: two flat strings,
+  or a string and an int32, whose sum fits the pool's blank string, made
+  natively into one, the int32's digits written without a string of its
+  own; anything else Go's. Projected: `"v" + i` and `int_concat_affix`
+  from 34 to 42 ns to about 20, DeltaBlue 1 to 1.5% at one thread, ssr's
+  sums under 0.5%. Measured, exploratory, on the Threadripper, ns an
+  operation: `int_concat_affix` 40.7 to 35.6 (its numbers past 1023, whose
+  digits are written each time), `stale_site_strings` 36.0 to 26.9,
+  `html_escape_mixed` 132 to 130, the append and prepend rows level.
 
 ### Stage 10: the engine heap, a spike and a decision
 

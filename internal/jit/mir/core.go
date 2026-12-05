@@ -5705,6 +5705,36 @@ func numberParts(site *ssa.CallSite, argc int, enc abi.Encoding) (k int, replace
 	return k, replace, true
 }
 
+// stringAdds reports whether a call of Go, site, of argc operands, is an
+// addition native code makes where its sum is a short string, of two
+// strings or of a string and an int32 (CallSite's Numbers, both operands;
+// stringAddCall): where the encoding says where the runtime keeps its
+// blank strings.
+func stringAdds(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
+	return site.Go == ssa.GoAdd && !site.Owned && !site.Big && argc == 2 && site.Numbers == 3 && enc.ValueSize == 16 &&
+		enc.WriteBarrier != 0 && enc.CallGo != 0 && enc.HostNumberPool != 0 && enc.NumberBlockBytes != 0 && enc.StringEndsHigh != 0
+}
+
+// constString is the string of x where x is a string's constant: a load of
+// its cell (ssa.Value's ConstString).
+func constString(x *ssa.Value) (string, bool) {
+	if x.Op != ssa.OpLoadCell || len(x.Args) != 1 {
+		return "", false
+	}
+	return x.Args[0].ConstString()
+}
+
+// asciiString reports whether every byte of s is below 0x80: a code unit
+// each.
+func asciiString(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // numberTo's answers (numberStringCall): the string made, the value left
 // to Go, the runtime's pool of strings run out.
 const (
