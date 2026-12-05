@@ -567,6 +567,7 @@ func TestBaselineFeedbackSame(t *testing.T) {
 			s += u[(i + 2) & 3] + ts[i & 1][1] + ts[(i >> 2) & 1][i & 1] + ms[i % 3][0];
 			s = (s + d) | 0; d = (d - s) | 0; s = (s + 3) | 0; a[0] = a[1]++; d = a[1]--;
 			d = s % 7; o.x += 2; a[i & 3] += 1; a[2] += d;
+			s = (s + (-i)) | 0; d = -o.x + d; s = (s + ((-s) | 0)) | 0;
 		}
 		return s + d + str.length + Number(b) + a.length + o.x + u[0];
 	}`

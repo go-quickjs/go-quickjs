@@ -653,6 +653,11 @@ func (c *Compiler) negate(pc int, w bytecode.RInstr) bool {
 	c.room(2)
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
+	// Its operand's kind, as the feedback dispatcher records it: compiled
+	// at a first run, a negation had recorded none, and code compiled from
+	// the lattice met no number there -- Box2D's TimeOfImpact, its
+	// callers' calls entering its baseline code, compiled four times more.
+	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
 	a.MovImm(RAX, 1<<63)
 	a.MovQToX(1, RAX)
 	a.SSEOp(MovAPD, 0, xb)

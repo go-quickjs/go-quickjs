@@ -744,6 +744,8 @@ func (c *Compiler) negate(pc int, w bytecode.RInstr) bool {
 	c.room(2)
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
+	// Its operand's kind, as amd64's.
+	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
 	xa := c.defCanon(w.A(), false)
 	c.a.FNeg(xa, xb)
 	c.stats.Owned++
