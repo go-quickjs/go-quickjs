@@ -658,6 +658,41 @@ operand on the other side is already the result. A boxed floating-point
 result goes straight to the conversion call. For an operand of unknown
 type, native code checks the tag before choosing either path.
 
+Native code converts a number to a string itself, as V8's NumberToString
+does, wherever a script converts one: `x + ""` and `"" + x`, `String(x)`,
+`x.toString()`, a template of one part, and a string's append of a number
+(`s += x`, a loop's builder or a binding's). The builder marks the
+operand such a call of Go converts (the call site's `Numbers`). mir tests
+it in line -- no number, and the call is made as before; where its string
+is the call's result, no int32 either, a fraction among them -- and
+converts an int32 out of line, after the code's hot path, through one
+routine the code's sites share (`numberStringCall`, entered and left by a
+jump, its operands' offsets in the context's `NumberSlots`); an append,
+whose operand is seldom a number, tests the rest there. An int32 that is
+not -0 takes its string from the runtime's: of 0 to 1023
+from its table of their strings, of any other from the number string
+cache's entry at its low bits, its key the number's bits, as V8's
+SmiToString takes its preallocated table's and its SmiStringCache's. Where
+the runtime has not made it yet, the routine makes it, as V8's code makes
+a Smi's string on a miss: its digits by the reciprocal of ten into a blank
+string of the runtime's pool (`jitNumbers`, filled by a call of Go when it
+runs out, as an object pool is), its lengths written -- the blank's data
+pointer is at its room already, so that nothing else it writes is a
+pointer -- and keeps it as Go's `numberString` does, in the table, or in
+the cache's entry where the number missed there last too. Every pointer it
+stores -- the pool's cell cleared, the string kept and given -- goes
+through `storeRef` while the collector marks. The tables, the cache and
+the pool are the Runtime's own, reached through the context's `Host`
+(`abi.Encoding`'s `HostIntStrings`, `HostNumberStrings` and
+`HostNumberPool`). The string is the call's result, or, for an append, the
+operand Go appends. Anything else is the call of Go as before: no number,
+-0, NaN, an infinity, a fraction, an integer past int32 -- which V8 sends
+to its double cache and its runtime too -- and a runtime a memory meter
+counts, which has no pool. A template of several parts is left to its
+join, which writes a number's digits into the join itself: converting its
+parts first costs a call of the routine each, and a string the join
+copies.
+
 A pure body's runs pureCall answers without a frame, numbers alone,
 which the dispatcher never sees: its sites answer numbers besides what
 their bytes hold. The BigInt marks (below) stay beside the lattice: they

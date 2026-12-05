@@ -142,6 +142,12 @@ type jitFields struct {
 	// end beside the optimizing tier, whose checks ask (jitRegCallTier,
 	// regBackEdgeJIT) and whose code's polls stay as they were.
 	blDuePoll int64
+	// jitNumbers is the runtime's pool of blank strings native code makes
+	// a number's string in (abi.Encoding's HostNumberPool, mir's
+	// numberStringCall), made with the JIT's state where no meter counts
+	// what the runtime makes, and filled by a call of Go when it runs out
+	// (jitFillNumbers), as an object pool is.
+	jitNumbers *abi.ObjectPool
 }
 
 // jitTestConfig is what a test makes a runtime's JIT with, and may change
@@ -2705,6 +2711,10 @@ func (r *Runtime) jitState() *jitState {
 			blFirst: JITBaselineFirst || r.jitTest.baselineFirst, blOnly: JITBaselineOnly || r.jitTest.baselineOnly,
 			blTier: JITBaselineTier || r.jitTest.baselineTier || r.jitBaseline}
 		r.jit.jitSetEncoding()
+		if r.meter == nil && r.jitNumbers == nil {
+			// Its pool of strings, filled at its first use.
+			r.jitNumbers = &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{numbers: true})}
+		}
 		// The budget the state is held to from its making, as the
 		// optimizing tier's compiles set it: a state the baseline tier
 		// made first, at a template's first run, had none (0) until the

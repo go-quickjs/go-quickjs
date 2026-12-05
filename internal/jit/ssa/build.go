@@ -1068,7 +1068,10 @@ type LeafKindFeedback interface {
 // String.prototype.at (LeafAt), each of one argument, made of a flat
 // string's code units (OpStringCodePointOr, OpStringAtOr); Number.isNaN,
 // isFinite, isInteger and isSafeInteger (LeafNumberIsNaN...), of any value,
-// which convert nothing (OpNumberIs). LeafOther is any other.
+// which convert nothing (OpNumberIs); String of one argument
+// (LeafStringOf) and Number.prototype.toString of none
+// (LeafNumberToString), a number's string (CallSite's Numbers). LeafOther
+// is any other.
 type LeafKind uint8
 
 const (
@@ -1079,11 +1082,19 @@ const (
 	LeafNumberIsFinite
 	LeafNumberIsInteger
 	LeafNumberIsSafeInteger
+	LeafStringOf
+	LeafNumberToString
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
 // it makes only of a method call.
 func (k LeafKind) reads() bool { return k == LeafCodePointAt || k == LeafAt }
+
+// made reports whether native code makes the leaf itself, of one argument
+// (leafNative, OpNumberIs): String and Number.prototype.toString are
+// calls whose operand native code converts where it is a number
+// (CallSite's Numbers).
+func (k LeafKind) made() bool { return k != LeafOther && k < LeafStringOf }
 
 // callSlots are where the operands of a call are, as the form of its code
 // has them: register code's in its window (ir.Instruction's Window), the
@@ -1227,7 +1238,13 @@ func (b *builder) createPool(pc int, fn uintptr, site *CallSite) {
 // otherwise, its result given to put, in the block it is made in.
 func (b *builder) leafMade(blk *Block, pc int, fn uintptr, c *CallSite, args []*Value, site *CallSite, gd *guarder, put func(*Block, *Value)) {
 	f := b.f
-	if kind := b.leafKind(fn); kind != LeafOther && c.Argc == 1 && (c.Method || !kind.reads()) {
+	kind := b.leafKind(fn)
+	if kind == LeafStringOf && c.Argc == 1 && !c.Method || kind == LeafNumberToString && c.Argc == 0 && c.Method {
+		// String(x), x.toString(): x's string natively where it is a
+		// number, the leaf's call otherwise.
+		site.Numbers = 1 << 1
+	}
+	if kind.made() && c.Argc == 1 && (c.Method || !kind.reads()) {
 		if kind >= LeafNumberIsNaN {
 			// Of the one argument alone, whatever it is: no call.
 			is := f.newValue(blk, OpNumberIs, Bool, args[len(args)-1])
@@ -2352,7 +2369,18 @@ type CallSite struct {
 	// realm are GenericEnv and GenericRealm, the caller's -- as V8's code
 	// makes a call its feedback saw too many functions at, through the
 	// code the function object points to.
-	Generic                  bool
+	Generic bool
+	// Numbers marks the operands of a call of Go that native code converts
+	// to strings where they are numbers (bit i the i'th operand's), as V8's
+	// NumberToString converts them, all with the routine the code's sites
+	// share (mir's numberStringCall). The one operand of an addition of
+	// the empty string's constant (GoAdd), of a call of String or of
+	// Number.prototype.toString (GoLeaf), of a template of one part
+	// (GoConcat): its string is the call's result, the call Go's where it
+	// is no number or one native code does not convert. Of an append to a
+	// string (GoAppend, a binding's GoAdd): the appended operand's string
+	// takes its place among the operands Go is given.
+	Numbers                  uint16
 	GenericEnv, GenericRealm uintptr
 	// Table, on a Generic call of typed code through a function table, is
 	// the address of the table's TableLen abi.TableEntry: the function
@@ -7143,14 +7171,17 @@ func (b *builder) goAdd(blk *Block, in ir.Instruction, operand func(ir.Operand) 
 	if old == nil && b.emptyAdd(blk, in, args) {
 		return
 	}
+	var numbers uint16
 	if old != nil {
 		args = append(args, old)
+	} else {
+		numbers = addNumbers(args, in.Owned, in.Prefix)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 	if b.f.Keeps < b.f.keepLimit() {
 		fb := b.bigFeedback()
 		big := fb != nil && b.cur == b.root && fb.BigInt(b.herePC)
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned, Prefix: in.Prefix}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned, Prefix: in.Prefix, Numbers: numbers}}, b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7193,7 +7224,7 @@ func (b *builder) emptyAdd(blk *Block, in ir.Instruction, args []*Value) bool {
 	yes, other, _ := b.split(blk, is, true)
 	b.assign(in.Dest, yes, x)
 	call := f.newValue(other, OpCall, Tagged, args...)
-	f.cache(call).Calls = []*CallSite{{Go: GoAdd, ThisSlot: -1}}
+	f.cache(call).Calls = []*CallSite{{Go: GoAdd, ThisSlot: -1, Numbers: addNumbers(args, false, false)}}
 	call.Aux, call.State, call.Index = int(ir.HostExit), st, f.Keeps
 	f.Keeps++
 	st.addUse()
@@ -7208,11 +7239,38 @@ func (b *builder) emptyAdd(blk *Block, in ir.Instruction, args []*Value) bool {
 // load of a string constant's cell whose string is known to be empty
 // (ConstString).
 func emptyStringConst(v *Value) bool {
-	if v == nil || v.Op != OpLoadCell || len(v.Args) != 1 {
-		return false
-	}
-	s, ok := v.Args[0].ConstString()
+	s, ok := stringConst(v)
 	return ok && s == ""
+}
+
+// stringConst is the string of v where v is a string's constant: a load
+// of a string constant's cell whose string is known (ConstString).
+func stringConst(v *Value) (string, bool) {
+	if v == nil || v.Op != OpLoadCell || len(v.Args) != 1 {
+		return "", false
+	}
+	return v.Args[0].ConstString()
+}
+
+// addNumbers is CallSite's Numbers of a + of args, a call of Go (GoAdd):
+// the operand of a binding's builder's append (owned, not prefix), whose
+// string it appends where it is a number -- no string's constant; the
+// operand added to the empty
+// string's constant, whose string the sum is; none otherwise -- a string
+// and a number's other sums Go makes, writing the digits into the sum.
+func addNumbers(args []*Value, owned, prefix bool) uint16 {
+	switch {
+	case len(args) != 2:
+	case owned:
+		if _, ok := stringConst(args[1]); !prefix && !ok {
+			return 1 << 1
+		}
+	case emptyStringConst(args[1]):
+		return 1 << 0
+	case emptyStringConst(args[0]):
+		return 1 << 1
+	}
+	return 0
 }
 
 // goCompare is in, a relational comparison whose guard has failed, by a
@@ -7638,7 +7696,15 @@ func (b *builder) goConcat(blk *Block, in ir.Instruction, operand func(ir.Operan
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, parts...)
 		if b.f.Keeps < b.f.keepLimit() {
-			b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoConcat, Argc: len(parts), ThisSlot: -1}}, b.f.Keeps
+			// A template's one part, which native code converts where it is
+			// a number (CallSite's Numbers). A join's parts are Go's to
+			// convert: it writes a number's digits into the join, a
+			// string not made yet made of none.
+			var numbers uint16
+			if _, ok := stringConst(parts[0]); len(parts) == 1 && !ok {
+				numbers = 1
+			}
+			b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoConcat, Argc: len(parts), ThisSlot: -1, Numbers: numbers}}, b.f.Keeps
 			b.f.Keeps++
 		}
 		cell := b.f.newValue(blk, OpCallCell, Source, call)

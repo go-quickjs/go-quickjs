@@ -133,6 +133,10 @@ var jitEncoding = abi.Encoding{
 	EnumAtoms:          int32(unsafe.Offsetof(forInKeys{}.atoms)),
 	ForInAtoms:         int32(unsafe.Offsetof(forInState{}.keyAtoms)),
 	HostForInLast:      int32(unsafe.Offsetof(Runtime{}.forInLast)),
+	HostIntStrings:     int32(unsafe.Offsetof(Runtime{}.intStrings)),
+	HostNumberStrings:  int32(unsafe.Offsetof(Runtime{}.numberStrings)),
+	HostNumberPool:     int32(unsafe.Offsetof(Runtime{}.jitNumbers)),
+	NumberBlockBytes:   int32(unsafe.Offsetof(jitNumberBlock{}.b)),
 	HostRealm:          int32(unsafe.Offsetof(Runtime{}.Realm)),
 	ForInChains:        int32(unsafe.Offsetof(Realm{}.forInChains)),
 	ChainSize:          int32(unsafe.Sizeof(forInChain{})),
@@ -3161,6 +3165,22 @@ var _ [0]struct{} = [abi.AtomIndexTag - atomIndexTag]struct{}{}
 var _ [0]struct{} = [len(*Runtime{}.intStrings) - abi.IntStrings]struct{}{}
 var _ [0]struct{} = [abi.IntStrings - len(*Runtime{}.intStrings)]struct{}{}
 
+// The number string cache's layout is what native code reads and writes
+// (abi.NumberStrings), and a blank string's room what it makes a string in
+// (abi.NumberStringRoom).
+var _ [0]struct{} = [numberStringsSize - abi.NumberStrings]struct{}{}
+var _ [0]struct{} = [abi.NumberStrings - numberStringsSize]struct{}{}
+var _ [0]struct{} = [unsafe.Sizeof(numberStringEntry{}) - abi.NumberStringSize]struct{}{}
+var _ [0]struct{} = [abi.NumberStringSize - unsafe.Sizeof(numberStringEntry{})]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(numberStringEntry{}.candidate) - abi.NumberStringCandidate]struct{}{}
+var _ [0]struct{} = [abi.NumberStringCandidate - unsafe.Offsetof(numberStringEntry{}.candidate)]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(numberStringEntry{}.key) - abi.NumberStringKey]struct{}{}
+var _ [0]struct{} = [abi.NumberStringKey - unsafe.Offsetof(numberStringEntry{}.key)]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(numberStringEntry{}.text) - abi.NumberStringText]struct{}{}
+var _ [0]struct{} = [abi.NumberStringText - unsafe.Offsetof(numberStringEntry{}.text)]struct{}{}
+var _ [0]struct{} = [len(jitNumberBlock{}.b) - abi.NumberStringRoom]struct{}{}
+var _ [0]struct{} = [abi.NumberStringRoom - len(jitNumberBlock{}.b)]struct{}{}
+
 // hasCache's layout is what native code reads (abi.HasEntrySize).
 var _ [0]struct{} = [unsafe.Sizeof(hasEntry{}) - abi.HasEntrySize]struct{}{}
 var _ [0]struct{} = [abi.HasEntrySize - unsafe.Sizeof(hasEntry{})]struct{}{}
@@ -4031,7 +4051,7 @@ func (r *Runtime) jitSearchKind(o *Object) int {
 // makes itself where it can the leaf at fn is -- a function Leaf found,
 // which the code checks it calls -- by its frameless application (elemOp):
 // String.prototype's codePointAt and at, Number's isNaN, isFinite,
-// isInteger and isSafeInteger.
+// isInteger and isSafeInteger, String and Number.prototype.toString.
 func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 	fd := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&fn))).fn()
 	if fd == nil {
@@ -4050,6 +4070,10 @@ func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 		return ssa.LeafNumberIsInteger
 	case elemNumIsSafeInteger:
 		return ssa.LeafNumberIsSafeInteger
+	case elemStringOf:
+		return ssa.LeafStringOf
+	case elemNumToString:
+		return ssa.LeafNumberToString
 	}
 	return ssa.LeafOther
 }
@@ -4473,14 +4497,16 @@ type jitPoolSource struct {
 	root *shape
 	n    int
 	// array marks an array literal's pool; results, a call of next's pool
-	// of result objects (jitFillResults); sharedPC, with sharedOf, register
+	// of result objects (jitFillResults); numbers, the runtime's pool of
+	// blank strings (jitFillNumbers); sharedPC, with sharedOf, register
 	// code's new_array_k of constants whose arrays share them, made whole,
 	// sharedPC its site's index in sharedOf's caches (jitRegSharedLiteral);
 	// listed says an array literal's pool is in the JIT's arrayRooms;
 	// made, what a pool of rest parameters' arrays or of arguments objects
-	// holds (jitFillMade), of realm's. The five share a word.
+	// holds (jitFillMade), of realm's. The six share a word.
 	array    bool
 	results  bool
+	numbers  bool
 	listed   bool
 	made     ssa.FrameMade
 	sharedPC int32
@@ -4543,6 +4569,10 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 		return false
 	}
 	src := (*jitPoolSource)(pool.Source)
+	if src != nil && src.numbers {
+		// The runtime's blank strings (jitFillNumbers).
+		return r.jitFillNumbers(pool)
+	}
 	if src != nil && src.made != ssa.MadeNone {
 		// A rest parameter's arrays, or arguments objects (mir's
 		// frameMade), of room for want less one where native code asked.
@@ -4582,6 +4612,37 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 		r.jitFillLiteral(&jitLiteral{root: src.root, pool: pool, n: src.n, array: src.array, lit: src.lit, tmpl: src.tmpl, fn: src.fn, env: src.env})
 	}
 	return pool.Count != 0
+}
+
+// jitNumberBlock is a blank string of the runtime's pool (jitNumbers),
+// in which native code makes a number's string, as formatNumber makes one
+// in newStringBytes's room: its bytes after it, in one allocation of Go's
+// size class of 64 bytes.
+type jitNumberBlock struct {
+	String
+	b [abi.NumberStringRoom]byte
+}
+
+// jitFillNumbers fills the runtime's pool of blank strings (jitNumbers),
+// run out, as an object pool is filled again (jitRefillPool), and reports
+// whether it has one now: none where a meter counts what the runtime
+// makes. Each is made as native code finds it (abi.Encoding's
+// HostNumberPool) -- its data pointer at its room, its length the room's,
+// ASCII -- so that making a string of one writes no pointer: its bytes,
+// and its length in bytes and in code units. Nothing sees one before then.
+func (r *Runtime) jitFillNumbers(pool *abi.ObjectPool) bool {
+	if r.meter != nil || pool.Count != 0 {
+		return pool.Count != 0
+	}
+	pool.Size = min(2*max(pool.Size, abi.PoolSize), abi.PoolCapacity)
+	for i := range int(pool.Size) {
+		x := new(jitNumberBlock)
+		x.s = unsafe.String(&x.b[0], len(x.b))
+		x.length, x.ascii = len(x.b), true
+		pool.Objects[i] = unsafe.Pointer(&x.String)
+	}
+	pool.Count = pool.Size
+	return true
 }
 
 // jitPoolObject is an object for a construction with o, of the layout

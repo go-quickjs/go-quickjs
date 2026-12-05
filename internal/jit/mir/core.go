@@ -5660,6 +5660,65 @@ func closes(site *ssa.CallSite, x int32) bool {
 	return at >= site.Argc && (site.Closes == 0 || at < site.Argc+site.Closes)
 }
 
+// numberParts is which operand, k, of a call of Go, site, of argc
+// operands, native code converts to a string where it is an int32
+// (CallSite's Numbers) with the routine the code's sites share
+// (numberStringCall), and whether its string is the call's result
+// (replace) -- an addition of the empty string, String(x) and
+// x.toString(), a template of one part -- or is given to Go in its place:
+// an append to a string. ok is false for none: a BigInt's site, or an
+// encoding that does not say where the runtime keeps its numbers'
+// strings.
+func numberParts(site *ssa.CallSite, argc int, enc abi.Encoding) (k int, replace, ok bool) {
+	if site.Numbers == 0 || site.Big || argc > abi.MaxGoArgs || enc.ValueSize != 16 || enc.WriteBarrier == 0 || enc.CallGo == 0 ||
+		enc.HostIntStrings == 0 || enc.HostNumberStrings == 0 || enc.HostNumberPool == 0 || enc.NumberBlockBytes == 0 {
+		return 0, false, false
+	}
+	parts := site.Numbers & uint16(1<<argc-1)
+	if bits.OnesCount16(parts) != 1 {
+		return 0, false, false
+	}
+	k = bits.TrailingZeros16(parts)
+	switch site.Go {
+	case ssa.GoLeaf:
+		replace = true
+	case ssa.GoAdd:
+		if argc != 2 || site.Owned && site.Prefix {
+			return 0, false, false
+		}
+		replace = !site.Owned
+	case ssa.GoAppend:
+		if argc != 2 {
+			return 0, false, false
+		}
+	case ssa.GoConcat:
+		if argc != 1 {
+			return 0, false, false
+		}
+		replace = true
+	default:
+		return 0, false, false
+	}
+	if !replace && k != 1 {
+		return 0, false, false
+	}
+	return k, replace, true
+}
+
+// numberTo's answers (numberStringCall): the string made, the value left
+// to Go, the runtime's pool of strings run out.
+const (
+	numberGo     = 1
+	numberRefill = 2
+)
+
+// numberSlots is the word numberTo passes the routine (abi.Context's
+// NumberSlots): the context's offsets of the value converted and of where
+// its string goes.
+func numberSlots(in, out int32) uint64 {
+	return uint64(uint32(in)) | uint64(uint32(out))<<32
+}
+
 // goOpWord is the word a call of Go, site, passes Go (abi.Context's GoOp).
 // forInStarts reports whether a call of Go of argc operands, of site, is a
 // for...in's start native code makes where it can (forInStart): where the

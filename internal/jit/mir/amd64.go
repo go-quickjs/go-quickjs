@@ -59,6 +59,13 @@ type compiler struct {
 	stubFor []stub
 	// cold code, emitted after everything else.
 	cold []func()
+	// numberStr is the routine that converts numbers to strings
+	// (numberStringCall), once numberUsed, numberInt32 its entry past its
+	// tests (numberToInt); numberAt the call whose site it is made for,
+	// made as it would be without it where it is not.
+	numberStr, numberInt32 amd64.Label
+	numberUsed             bool
+	numberAt               *ssa.Value
 	// callV is the call being emitted, callTop where it starts: a pool it
 	// takes from that ran out is filled by a call of Go, and the call made
 	// again from there (refillOnEmpty).
@@ -2764,6 +2771,12 @@ func (c *compiler) restoreSavesOf(v *ssa.Value, refused bool) {
 // collector included: the frame's registers are read again, and every
 // store after it tests the collector's flag, as every store does.
 func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
+	if k, replace, ok := numberParts(site, len(v.Args), c.enc); ok && c.numberAt != v {
+		// An operand's string where it is an int32, natively, alike
+		// whether the collector marks or not.
+		c.numberCall(v, site, guard, k, replace)
+		return
+	}
 	if (site.Copies != 0 || site.DefineNext || site.ArrayIter != 0 || site.Append) && len(v.Args) == 2 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 && c.enc.ShapeNext != 0 {
 		// An object spread by the layouts where the VM has made one so
 		// (copyProps), a literal's field along its shape's first
@@ -3154,6 +3167,400 @@ func (c *compiler) byMarking(join amd64.Label, made func(marking bool)) {
 		made(true)
 		c.a.Jmp(join)
 	})
+}
+
+// numberCall makes v, a call of Go one operand of which, k, native code
+// converts to a string where it is an int32 (numberParts) with the routine
+// the code's sites share (numberStringCall), as V8's code makes
+// NumberToString. In line, the operand is tested -- no number, and the
+// call is made as it was; for the call's result, a number no int32, a
+// fraction among them, and it is the call too; an append's, which is
+// seldom a number, tests the rest out of line -- and the int32 goes out of
+// line, where the routine converts it: where
+// replace, its string is v's result; otherwise it takes the operand's
+// place among those the call is given, a call of its own out of line. The
+// runtime's pool of strings run out, a call of Go fills it again and the
+// conversion is made again, as an object pool's (poolRefill); where the
+// routine leaves it, or Go does not fill the pool, the call in line.
+func (c *compiler) numberCall(v *ssa.Value, site *ssa.CallSite, guard guardTo, k int, replace bool) {
+	cold, call, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	x := v.Args[k]
+	if remat(x) {
+		c.materialize(x, scratchA)
+	} else if w := c.gpr(x, scratchA); w != scratchA {
+		c.a.MovRR(scratchA, w)
+	}
+	c.cmpWord(scratchA, abi.NumberLimit)
+	c.a.Jcc(amd64.CondAE, call)
+	if replace {
+		c.numberInt(call)
+	}
+	c.a.Jmp(cold)
+	c.cold = append(c.cold, func() {
+		c.a.Bind(cold)
+		c.numberSite(v, site, k, replace, call, done)
+	})
+	c.a.Bind(call)
+	c.numberAt = v
+	c.goCall(v, site, guard)
+	c.numberAt = nil
+	c.a.Bind(done)
+}
+
+// numberSite is numberCall's code out of line, which goes on at done, or
+// at call, the call in line.
+func (c *compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace bool, call, done amd64.Label) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	keep := abi.OffKeep + int32(v.Index)*int32(c.enc.ValueSize)
+	at := abi.OffGoArgs + int32(k)*size
+	top, made, refill := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	convert := func() {
+		if replace {
+			c.goArg(at, v.Args[k])
+			c.numberTo(at, keep)
+		} else {
+			for i, x := range v.Args {
+				c.goArg(abi.OffGoArgs+int32(i)*size, x)
+			}
+			c.numberTo(at, at)
+		}
+	}
+	answered := func() {
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondE, made)
+		c.a.OpImm(amd64.Cmp, scratchA, numberRefill, true)
+		c.a.Jcc(amd64.CondNE, call)
+	}
+	if replace {
+		// The int32 the test in line found: the routine past its tests.
+		c.numberToInt(at, keep)
+	} else {
+		// A number appended to a string alone, any other sum Go's, and an
+		// int32 alone, any other number Go's to convert: tested here, out
+		// of line, where an append's operand is seldom a number.
+		w := scratchB
+		if remat(v.Args[0]) {
+			c.materialize(v.Args[0], scratchB)
+		} else {
+			w = c.gpr(v.Args[0], scratchB)
+		}
+		c.cmpWord(w, c.enc.String)
+		c.a.Jcc(amd64.CondNE, call)
+		c.numberInt(call)
+		convert()
+	}
+	answered()
+	c.a.Bind(refill)
+	c.a.Load(scratchA, regCtx, abi.OffHost)
+	c.a.Load(scratchA, scratchA, c.enc.HostNumberPool)
+	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+	c.callGo(v, uint64(ssa.GoRefill), 0)
+	c.a.Load(scratchB, regCtx, abi.OffGoStatus)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNE, call)
+	c.a.Bind(top)
+	convert()
+	answered()
+	c.a.Jmp(refill)
+	c.a.Bind(made)
+	if replace {
+		c.a.Load(scratchA, regCtx, keep+c.enc.NumOffset)
+		c.setG(v, scratchA)
+	} else {
+		c.goCallWritten(v, goOpWord(site), false)
+	}
+	c.a.Jmp(done)
+}
+
+// numberTo converts the value at the context's in to its string, where it
+// is a number, at out, through the routine (numberStringCall): its
+// answer in scratchA, 0 for made, numberGo for left to Go, numberRefill
+// for the pool run out. It uses every scratch register.
+func (c *compiler) numberTo(in, out int32) {
+	c.numberRoutine()
+	back := c.a.NewLabel()
+	c.movImm(scratchB, numberSlots(in, out))
+	c.a.LeaLabel(scratchA, back)
+	c.a.Jmp(c.numberStr)
+	c.a.Bind(back)
+}
+
+// numberToInt is numberTo of an int32 numberCall's test found, its bits in
+// scratchA and itself in scratchB: the routine entered past its tests
+// (numberStringCall's numberInt), the bits written to the value at in.
+func (c *compiler) numberToInt(in, out int32) {
+	c.numberRoutine()
+	back := c.a.NewLabel()
+	c.a.Store(regCtx, in+c.enc.NumOffset, scratchA)
+	c.movImm(scratchC, numberSlots(in, out))
+	c.a.Store(regCtx, abi.OffNumberSlots, scratchC)
+	c.a.LeaLabel(scratchC, back)
+	c.a.Store(regCtx, abi.OffNumberBack, scratchC)
+	c.a.Jmp(c.numberInt32)
+	c.a.Bind(back)
+}
+
+// numberRoutine has the code's routine of numberTo's sites
+// (numberStringCall) emitted, out of line, once.
+func (c *compiler) numberRoutine() {
+	if c.numberUsed {
+		return
+	}
+	c.numberStr, c.numberInt32, c.numberUsed = c.a.NewLabel(), c.a.NewLabel(), true
+	c.cold = append(c.cold, func() {
+		c.a.Bind(c.numberStr)
+		c.mark("routine numberString")
+		c.numberStringCall()
+	})
+}
+
+// numberStringCall is the routine numberTo's sites share, V8-like: of the
+// value at the offset abi.Context's NumberSlots gives -- in scratchB at its
+// entry, where it goes back to in scratchA -- a number that is an int32
+// and not -0 takes its string from the runtime's (abi.Encoding's
+// HostIntStrings, an integer below IntStrings', HostNumberStrings, the
+// number string cache's entry at its low bits holding its bits), as V8's
+// SmiToString takes its preallocated table's and its cache's; where the
+// runtime has not made it yet, it is made, as V8's code makes a Smi's
+// string on a miss (IntToDecimalString): its
+// digits by the reciprocal of ten into a blank string of the runtime's
+// pool (HostNumberPool) and its lengths written, then kept as Go's
+// numberString keeps it -- in the table, or in the entry where it missed
+// there last too (its candidate), the entry made its candidate otherwise.
+// The string goes to the value at the other offset. Each pointer word it
+// stores -- the pool's cell cleared, the string kept, the string given --
+// goes through storeRef while the collector marks (ptrStore), the same
+// work otherwise. Anything else is Go's: no number, -0, NaN, an infinity,
+// a fraction, an integer past int32 -- which V8 sends to its double cache
+// and its runtime too -- and, where the runtime has no pool, a memory
+// meter counting what it makes, a string not made yet. It answers in
+// scratchA (numberTo) and uses every scratch register.
+func (c *compiler) numberStringCall() {
+	ret0, ret1, ret2, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	small, have, miss := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	hns := c.enc.HostNumberStrings
+	c.a.Store(regCtx, abi.OffNumberSlots, scratchB)
+	c.a.Store(regCtx, abi.OffNumberBack, scratchA)
+	c.numberBits()
+	c.cmpWord(scratchA, abi.NumberLimit)
+	c.a.Jcc(amd64.CondAE, ret1)
+	c.numberInt(ret1)
+	c.a.Bind(c.numberInt32)
+	c.a.OpImm(amd64.Cmp, scratchB, abi.IntStrings, true)
+	c.a.Jcc(amd64.CondB, small)
+	c.numberEntry()
+	c.a.CmpMem(scratchA, scratchC, hns+abi.NumberStringKey, true)
+	c.a.Jcc(amd64.CondNE, miss)
+	c.a.Load(scratchC, scratchC, hns+abi.NumberStringText)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondNE, have)
+	c.a.Jmp(miss)
+	c.a.Bind(small)
+	c.a.Load(scratchC, regCtx, abi.OffHost)
+	c.a.Load(scratchC, scratchC, c.enc.HostIntStrings)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, ret1)
+	c.a.LoadIdx(scratchC, scratchC, scratchB, 8, 0)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondNE, have)
+	// Not made yet: made here.
+	c.a.Bind(miss)
+	marked := c.a.NewLabel()
+	c.movImm(scratchC, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchC, 0, 0xFF)
+	c.a.Jcc(amd64.CondNE, marked)
+	c.numberMake(false, ret1, ret2)
+	c.a.Jmp(ret0)
+	c.a.Bind(marked)
+	c.numberMake(true, ret1, ret2)
+	c.a.Jmp(ret0)
+	// Made already, in scratchC.
+	c.a.Bind(have)
+	haveMarked := c.a.NewLabel()
+	c.movImm(scratchA, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchA, 0, 0xFF)
+	c.a.Jcc(amd64.CondNE, haveMarked)
+	c.numberOut(false)
+	c.a.Jmp(ret0)
+	c.a.Bind(haveMarked)
+	c.numberOut(true)
+	c.a.Bind(ret0)
+	c.movImm(scratchA, 0)
+	c.a.Jmp(back)
+	c.a.Bind(ret1)
+	c.movImm(scratchA, numberGo)
+	c.a.Jmp(back)
+	c.a.Bind(ret2)
+	c.movImm(scratchA, numberRefill)
+	c.a.Bind(back)
+	c.a.Load(scratchC, regCtx, abi.OffNumberBack)
+	c.a.JmpReg(scratchC)
+}
+
+// numberBits loads the number word of the value numberStringCall
+// converts into scratchA.
+func (c *compiler) numberBits() {
+	c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots)
+	c.a.Op(amd64.Add, scratchA, regCtx, true)
+	c.a.Load(scratchA, scratchA, c.enc.NumOffset)
+}
+
+// numberInt has in scratchB the integer the number whose bits are in
+// scratchA is, where it is an int32 and not -0, and goes to fail
+// otherwise. It uses scratchC and xScratch2.
+func (c *compiler) numberInt(fail amd64.Label) {
+	c.a.MovQToX(xScratch2, scratchA)
+	c.a.Cvttsd2si(scratchB, xScratch2)
+	c.a.Cvtsi2sd(xScratch2, scratchB, true)
+	c.a.MovQFromX(scratchC, xScratch2)
+	c.a.Op(amd64.Cmp, scratchC, scratchA, true)
+	c.a.Jcc(amd64.CondNE, fail)
+	c.a.Movsxd(scratchC, scratchB)
+	c.a.Op(amd64.Cmp, scratchC, scratchB, true)
+	c.a.Jcc(amd64.CondNE, fail)
+}
+
+// numberEntry has in scratchC the address of the number string cache's
+// entry of the integer in scratchB, less the cache's offset in the
+// runtime (abi.Encoding's HostNumberStrings).
+func (c *compiler) numberEntry() {
+	c.a.MovRR(scratchC, scratchB)
+	c.a.OpImm(amd64.And, scratchC, abi.NumberStrings-1, true)
+	c.a.LeaIdx(scratchC, scratchC, scratchC, 2, 0)
+	c.a.ShiftImm(amd64.Shl, scratchC, 3, true)
+	c.a.AddMem(scratchC, regCtx, abi.OffHost)
+}
+
+// numberOut gives the string in scratchC to the value numberStringCall
+// converts for (ptrStore). It uses every scratch register.
+func (c *compiler) numberOut(marking bool) {
+	c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
+	c.a.Op(amd64.Add, scratchA, regCtx, true)
+	c.movImm(scratchB, c.enc.String)
+	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+	c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
+	c.ptrStore(marking)
+}
+
+// numberMake makes the string of the integer in scratchB, whose bits are
+// in scratchA, numberStringCall's string not made yet, and gives it where
+// it goes: to ret1 where the runtime has no pool, to ret2 where it has run
+// out. The pool's next string is taken, its cell cleared; marking, the
+// string goes where it is given first, read again from there after each
+// store through storeRef, which keeps nothing in a register.
+func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
+	hns := c.enc.HostNumberStrings
+	c.a.Load(scratchC, regCtx, abi.OffHost)
+	c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, ret1)
+	c.a.Load(scratchA, scratchC, abi.OffPoolCount)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, ret2)
+	c.a.OpImm(amd64.Sub, scratchA, 1, true)
+	c.a.Store(scratchC, abi.OffPoolCount, scratchA)
+	c.a.LeaIdx(scratchC, scratchC, scratchA, 8, abi.OffPoolObjects)
+	c.a.Load(scratchA, scratchC, 0)
+	if !marking {
+		c.a.StoreImm(scratchC, 0, 0)
+		c.a.MovQToX(xScratch0, scratchA)
+	} else {
+		c.a.MovRR(scratchC, scratchA)
+		c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
+		c.a.Op(amd64.Add, scratchA, regCtx, true)
+		c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
+		c.refStore()
+		c.a.Load(scratchC, regCtx, abi.OffHost)
+		c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
+		c.a.Load(scratchA, scratchC, abi.OffPoolCount)
+		c.a.LeaIdx(scratchA, scratchC, scratchA, 8, abi.OffPoolObjects)
+		c.movImm(scratchC, 0)
+		c.refStore()
+		c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
+		c.a.Op(amd64.Add, scratchA, regCtx, true)
+		c.a.Load(scratchA, scratchA, c.enc.RefOffset)
+		c.a.MovQToX(xScratch0, scratchA)
+		c.numberBits()
+		c.numberInt(ret1)
+	}
+	// Its sign, then one place past its last digit for each power of ten
+	// it reaches, and its digits from the last, each the remainder of the
+	// quotient by ten made by the reciprocal's multiplication, exact below
+	// 2^34/6.
+	positive, count, counted, digit := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.a.Lea(scratchC, scratchC, c.enc.NumberBlockBytes)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNS, positive)
+	c.movImm(scratchA, '-')
+	c.a.Store8(scratchC, 0, scratchA)
+	c.a.OpImm(amd64.Add, scratchC, 1, true)
+	c.a.ImulImm(scratchB, scratchB, -1, true)
+	c.a.Bind(positive)
+	c.a.OpImm(amd64.Add, scratchC, 1, true)
+	c.movImm(scratchA, 10)
+	c.a.Bind(count)
+	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
+	c.a.Jcc(amd64.CondB, counted)
+	c.a.OpImm(amd64.Add, scratchC, 1, true)
+	c.a.ImulImm(scratchA, scratchA, 10, true)
+	c.a.Jmp(count)
+	c.a.Bind(counted)
+	c.a.MovQToX(xScratch1, scratchC)
+	c.a.Bind(digit)
+	c.a.ImulImm(scratchA, scratchB, 0x66666667, true)
+	c.a.ShiftImm(amd64.Shr, scratchA, 34, true)
+	c.a.MovQToX(xScratch2, scratchA)
+	c.a.LeaIdx(scratchA, scratchA, scratchA, 4, 0)
+	c.a.Op(amd64.Add, scratchA, scratchA, true)
+	c.a.Op(amd64.Sub, scratchB, scratchA, true)
+	c.a.OpImm(amd64.Add, scratchB, '0', true)
+	c.a.OpImm(amd64.Sub, scratchC, 1, true)
+	c.a.Store8(scratchC, 0, scratchB)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNE, digit)
+	// Its length, in bytes and in code units alike.
+	c.a.MovQFromX(scratchA, xScratch1)
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.a.Op(amd64.Sub, scratchA, scratchC, true)
+	c.a.OpImm(amd64.Sub, scratchA, c.enc.NumberBlockBytes, true)
+	c.a.Store(scratchC, c.enc.StringData+8, scratchA)
+	c.a.Store(scratchC, c.enc.StringLength, scratchA)
+	// Kept: in the table, or in the cache's entry.
+	table, candidate, kept := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.numberBits()
+	c.numberInt(ret1)
+	c.a.OpImm(amd64.Cmp, scratchB, abi.IntStrings, true)
+	c.a.Jcc(amd64.CondB, table)
+	c.numberEntry()
+	c.a.CmpMem(scratchA, scratchC, hns+abi.NumberStringCandidate, true)
+	c.a.Jcc(amd64.CondNE, candidate)
+	c.a.Store(scratchC, hns+abi.NumberStringKey, scratchA)
+	c.a.Lea(scratchA, scratchC, hns+abi.NumberStringText)
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.ptrStore(marking)
+	c.a.Jmp(kept)
+	c.a.Bind(candidate)
+	c.a.Store(scratchC, hns+abi.NumberStringCandidate, scratchA)
+	c.a.Jmp(kept)
+	c.a.Bind(table)
+	c.a.Load(scratchC, regCtx, abi.OffHost)
+	c.a.Load(scratchC, scratchC, c.enc.HostIntStrings)
+	c.a.LeaIdx(scratchA, scratchC, scratchB, 8, 0)
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.ptrStore(marking)
+	c.a.Bind(kept)
+	if !marking {
+		c.a.MovQFromX(scratchC, xScratch0)
+		c.numberOut(false)
+		return
+	}
+	// Its pointer word given already.
+	c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+4)
+	c.a.Op(amd64.Add, scratchA, regCtx, true)
+	c.movImm(scratchB, c.enc.String)
+	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
 }
 
 // ptrStore stores the pointer word in scratchC at the address in scratchA:
@@ -5828,10 +6235,16 @@ func (c *compiler) goCallOp(v *ssa.Value, op uint64, guard guardTo, saving bool)
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	// Its operands, which it writes: a description's, which Go would read
 	// at every call (goState), had cost more than the stores they save.
-	st, _ := c.goState(op, v.Index, v, nil)
 	for i, x := range v.Args {
 		c.goArg(abi.OffGoArgs+int32(i)*size, x)
 	}
+	c.goCallWritten(v, op, saving)
+}
+
+// goCallWritten is goCallOp of operands written to the context's GoArgs
+// already.
+func (c *compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
+	st, _ := c.goState(op, v.Index, v, nil)
 	// Refused, it leaves, as its guard does: Go sends it there.
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	c.goCatch = c.catchStub(v)

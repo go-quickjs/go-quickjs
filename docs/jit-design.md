@@ -1103,6 +1103,17 @@ What the work found that the architecture above does not yet place.
   to -13%, which measured level, its loop judged slow for its calls of
   the async callee. Suspensions made by Go at once, and for await's and
   yield*'s steps as calls of Go, measured within 1.3% and were left out.
+- **A loop's compile decided by a bridged level's take.** Open. A call
+  of Go from levels the handlers' bridge entered has Go take those
+  levels (`jitBridgeTakeAll`), and each take forces a back-edge check on
+  the interpreter's frame below; where a loop compiles for its frame is
+  then decided by which calls of Go happened to be made, not by its
+  own work. Native number-to-string conversion took 33 such calls a
+  render out of ssr's renders, and the shared budget, no longer forced
+  on an `aa` frame, ran out in an interpreted `Za`'s loop, which
+  compiled for it: one compile more a render, about 0.7 ms, FirstRender
+  +0.9%, steady Render level. A take should not force the check that
+  decides when a loop compiles.
 
 ## The stages
 
@@ -3529,7 +3540,20 @@ routines.
 - **Compile time:** small; routines in place of inline glue.
 - **Gate:** the regular expression and string micro-benchmarks in both
   tiers; the matcher's step-budget tests.
-- **Status:** not started.
+- **Status:** started with a number's conversion to a string, V8's
+  NumberToString: native code converts an int32 at `x + ""`, `String(x)`,
+  `x.toString()`, a template of one part and an append, taking the
+  runtime's string of it or making it in a blank string of the runtime's
+  pool, a call of Go for anything else (internal/jit/README.md,
+  "Feedback"). Projected: a miss about 8 to 10 ns under the call of Go
+  it had been, `int_to_string_distinct` about 15% faster, a hit a few
+  nanoseconds. Measured, exploratory, on the Threadripper, ns an
+  operation: `int_to_string` 20.3 to 14.7, `_cached` 10.3 to 2.8,
+  `_uncached` 11.4 to 2.8, `_distinct` 38.7 to 35.5 (8%: the allocation
+  moved into the pool's refill, the collector's marking of it stays),
+  `template_numbers`, an append's, 25.2 to 16.4, `string_chain` 206 to
+  172. The next step is a short string's addition, V8's StringAdd,
+  natively into the same pool's strings.
 
 ### Stage 10: the engine heap, a spike and a decision
 

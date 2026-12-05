@@ -55,6 +55,10 @@ type a64Compiler struct {
 	stubAt  []int
 	stubFor []a64Stub
 	cold    []func()
+	// numberStr, numberUsed and numberAt are amd64's.
+	numberStr, numberInt32 arm64.Label
+	numberUsed             bool
+	numberAt               *ssa.Value
 	// callV, callTop and allocDone are amd64's.
 	callV     *ssa.Value
 	callTop   arm64.Label
@@ -5856,6 +5860,11 @@ func (c *a64Compiler) pointerWord(x *ssa.Value, w arm64.Reg) {
 
 // goCall calls Go, as amd64's does.
 func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
+	if k, replace, ok := numberParts(site, len(v.Args), c.enc); ok && c.numberAt != v {
+		// As amd64's: an operand's string where it is an int32.
+		c.numberCall(v, site, guard, k, replace)
+		return
+	}
 	if (site.Copies != 0 || site.DefineNext || site.ArrayIter != 0 || site.Append) && len(v.Args) == 2 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 && c.enc.ShapeNext != 0 {
 		// As amd64's: an object spread by the layouts where the VM has
 		// made one so, a literal's field along its shape's first
@@ -7834,6 +7843,338 @@ func (c *a64Compiler) byMarking(join arm64.Label, made func(marking bool)) {
 	})
 }
 
+// numberCall is amd64's: v's operand k tested in line, an int32 converted
+// to a string out of line.
+func (c *a64Compiler) numberCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard, k int, replace bool) {
+	cold, call, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	x := v.Args[k]
+	if remat(x) {
+		c.materialize(x, a64A)
+	} else if w := c.gpr(x, a64A); w != a64A {
+		c.a.MovRR(a64A, w)
+	}
+	c.movImm(a64B, abi.NumberLimit)
+	c.a.Cmp(a64A, a64B, true)
+	c.a.BCond(arm64.HS, call)
+	if replace {
+		c.numberInt(call)
+	}
+	c.a.B(cold)
+	c.cold = append(c.cold, func() {
+		c.a.Bind(cold)
+		c.numberSite(v, site, k, replace, call, done)
+	})
+	c.a.Bind(call)
+	c.numberAt = v
+	c.goCall(v, site, guard)
+	c.numberAt = nil
+	c.a.Bind(done)
+}
+
+// numberSite is amd64's.
+func (c *a64Compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace bool, call, done arm64.Label) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	keep := abi.OffKeep + int32(v.Index)*int32(c.enc.ValueSize)
+	at := abi.OffGoArgs + int32(k)*size
+	top, made, refill := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	convert := func() {
+		if replace {
+			c.goArg(at, v.Args[k])
+			c.numberTo(at, keep)
+		} else {
+			for i, x := range v.Args {
+				c.goArg(abi.OffGoArgs+int32(i)*size, x)
+			}
+			c.numberTo(at, at)
+		}
+	}
+	answered := func() {
+		c.a.Cbz(a64A, made, true)
+		c.a.CmpImm(a64A, numberRefill, true)
+		c.a.BCond(arm64.NE, call)
+	}
+	if replace {
+		c.numberToInt(at, keep)
+	} else {
+		w := a64B
+		if remat(v.Args[0]) {
+			c.materialize(v.Args[0], a64B)
+		} else {
+			w = c.gpr(v.Args[0], a64B)
+		}
+		c.movImm(a64C, c.enc.String)
+		c.a.Cmp(w, a64C, true)
+		c.a.BCond(arm64.NE, call)
+		c.numberInt(call)
+		convert()
+	}
+	answered()
+	c.a.Bind(refill)
+	c.a.Load(a64A, a64Ctx, abi.OffHost)
+	c.a.Load(a64A, a64A, c.enc.HostNumberPool)
+	c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64A)
+	c.callGo(v, uint64(ssa.GoRefill), 0)
+	c.a.Load(a64B, a64Ctx, abi.OffGoStatus)
+	c.a.Cbnz(a64B, call, true)
+	c.a.Bind(top)
+	convert()
+	answered()
+	c.a.B(refill)
+	c.a.Bind(made)
+	if replace {
+		c.a.Load(a64A, a64Ctx, keep+c.enc.NumOffset)
+		c.setG(v, a64A)
+	} else {
+		c.goCallWritten(v, goOpWord(site), false)
+	}
+	c.a.B(done)
+}
+
+// numberTo is amd64's: its answer in a64A. It uses a64A to a64D and
+// a64F0 to a64F2.
+func (c *a64Compiler) numberTo(in, out int32) {
+	c.numberRoutine()
+	back := c.a.NewLabel()
+	c.movImm(a64B, numberSlots(in, out))
+	c.a.Adr(a64A, back)
+	c.a.B(c.numberStr)
+	c.a.Bind(back)
+}
+
+// numberToInt is amd64's: the bits in a64A, the int32 in a64B.
+func (c *a64Compiler) numberToInt(in, out int32) {
+	c.numberRoutine()
+	back := c.a.NewLabel()
+	c.a.Store(a64Ctx, in+c.enc.NumOffset, a64A)
+	c.movImm(a64C, numberSlots(in, out))
+	c.a.Store(a64Ctx, abi.OffNumberSlots, a64C)
+	c.a.Adr(a64C, back)
+	c.a.Store(a64Ctx, abi.OffNumberBack, a64C)
+	c.a.B(c.numberInt32)
+	c.a.Bind(back)
+}
+
+// numberRoutine is amd64's.
+func (c *a64Compiler) numberRoutine() {
+	if c.numberUsed {
+		return
+	}
+	c.numberStr, c.numberInt32, c.numberUsed = c.a.NewLabel(), c.a.NewLabel(), true
+	c.cold = append(c.cold, func() {
+		c.a.Bind(c.numberStr)
+		c.numberStringCall()
+	})
+}
+
+// numberStringCall is amd64's: the slots in a64B at its entry, where it
+// goes back to in a64A.
+func (c *a64Compiler) numberStringCall() {
+	ret0, ret1, ret2, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	small, have, miss := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.Store(a64Ctx, abi.OffNumberSlots, a64B)
+	c.a.Store(a64Ctx, abi.OffNumberBack, a64A)
+	c.numberBits()
+	c.movImm(a64B, abi.NumberLimit)
+	c.a.Cmp(a64A, a64B, true)
+	c.a.BCond(arm64.HS, ret1)
+	c.numberInt(ret1)
+	c.a.Bind(c.numberInt32)
+	c.a.CmpImm(a64B, abi.IntStrings, true)
+	c.a.BCond(arm64.LO, small)
+	c.numberEntry()
+	c.a.Load(a64D, a64C, abi.NumberStringKey)
+	c.a.Cmp(a64D, a64A, true)
+	c.a.BCond(arm64.NE, miss)
+	c.a.Load(a64C, a64C, abi.NumberStringText)
+	c.a.Cbnz(a64C, have, true)
+	c.a.B(miss)
+	c.a.Bind(small)
+	c.a.Load(a64C, a64Ctx, abi.OffHost)
+	c.a.Load(a64C, a64C, c.enc.HostIntStrings)
+	c.a.Cbz(a64C, ret1, true)
+	c.a.LoadIdx(a64C, a64C, a64B, true)
+	c.a.Cbnz(a64C, have, true)
+	c.a.Bind(miss)
+	marked := c.a.NewLabel()
+	c.movImm(a64D, c.enc.WriteBarrier)
+	c.a.LoadU8(a64D, a64D, 0)
+	c.a.Cbnz(a64D, marked, false)
+	c.numberMake(false, ret1, ret2)
+	c.a.B(ret0)
+	c.a.Bind(marked)
+	c.numberMake(true, ret1, ret2)
+	c.a.B(ret0)
+	c.a.Bind(have)
+	haveMarked := c.a.NewLabel()
+	c.movImm(a64A, c.enc.WriteBarrier)
+	c.a.LoadU8(a64A, a64A, 0)
+	c.a.Cbnz(a64A, haveMarked, false)
+	c.numberOut(false)
+	c.a.B(ret0)
+	c.a.Bind(haveMarked)
+	c.numberOut(true)
+	c.a.Bind(ret0)
+	c.movImm(a64A, 0)
+	c.a.B(back)
+	c.a.Bind(ret1)
+	c.movImm(a64A, numberGo)
+	c.a.B(back)
+	c.a.Bind(ret2)
+	c.movImm(a64A, numberRefill)
+	c.a.Bind(back)
+	c.a.Load(a64C, a64Ctx, abi.OffNumberBack)
+	c.a.Br(a64C)
+}
+
+// numberBits is amd64's: the number word in a64A.
+func (c *a64Compiler) numberBits() {
+	c.a.LoadS32(a64A, a64Ctx, abi.OffNumberSlots)
+	c.a.Op(arm64.Add, a64A, a64A, a64Ctx, true)
+	c.a.Load(a64A, a64A, c.enc.NumOffset)
+}
+
+// numberInt is amd64's: the integer in a64B. It uses a64C and a64F2.
+func (c *a64Compiler) numberInt(fail arm64.Label) {
+	c.a.FMovToF(a64F2, a64A)
+	c.a.Fcvtzs(a64B, a64F2)
+	c.a.Scvtf(a64F2, a64B, true)
+	c.a.FMovFromF(a64C, a64F2)
+	c.a.Cmp(a64C, a64A, true)
+	c.a.BCond(arm64.NE, fail)
+	c.a.Sxtw(a64C, a64B)
+	c.a.Cmp(a64C, a64B, true)
+	c.a.BCond(arm64.NE, fail)
+}
+
+// numberEntry has in a64C the address of the number string cache's entry
+// of the integer in a64B, the cache's offset in the runtime included. It
+// uses a64D.
+func (c *a64Compiler) numberEntry() {
+	c.a.AndImm(a64C, a64B, abi.NumberStrings-1, true)
+	c.movImm(a64D, abi.NumberStringSize)
+	c.a.Mul(a64C, a64C, a64D)
+	c.a.Load(a64D, a64Ctx, abi.OffHost)
+	c.a.Op(arm64.Add, a64C, a64C, a64D, true)
+	c.a.AddImm(a64C, a64C, int64(c.enc.HostNumberStrings), true)
+}
+
+// numberOut is amd64's: the string in a64C given (ptrStore).
+func (c *a64Compiler) numberOut(marking bool) {
+	c.a.LoadS32(a64A, a64Ctx, abi.OffNumberSlots+4)
+	c.a.Op(arm64.Add, a64A, a64A, a64Ctx, true)
+	c.movImm(a64B, c.enc.String)
+	c.a.Store(a64A, c.enc.NumOffset, a64B)
+	c.a.AddImm(a64A, a64A, int64(c.enc.RefOffset), true)
+	c.ptrStore(marking)
+}
+
+// numberMake is amd64's: the block kept in a64F0, its end in a64F1.
+func (c *a64Compiler) numberMake(marking bool, ret1, ret2 arm64.Label) {
+	c.a.Load(a64C, a64Ctx, abi.OffHost)
+	c.a.Load(a64C, a64C, c.enc.HostNumberPool)
+	c.a.Cbz(a64C, ret1, true)
+	c.a.Load(a64A, a64C, abi.OffPoolCount)
+	c.a.Cbz(a64A, ret2, true)
+	c.a.AddImm(a64A, a64A, -1, true)
+	c.a.Store(a64C, abi.OffPoolCount, a64A)
+	c.a.ShiftImm(arm64.Lsl, a64D, a64A, 3, true)
+	c.a.Op(arm64.Add, a64C, a64C, a64D, true)
+	c.a.AddImm(a64C, a64C, int64(abi.OffPoolObjects), true)
+	c.a.Load(a64A, a64C, 0)
+	if !marking {
+		c.a.Store(a64C, 0, arm64.ZR)
+		c.a.FMovToF(a64F0, a64A)
+	} else {
+		c.a.MovRR(a64C, a64A)
+		c.a.LoadS32(a64A, a64Ctx, abi.OffNumberSlots+4)
+		c.a.Op(arm64.Add, a64A, a64A, a64Ctx, true)
+		c.a.AddImm(a64A, a64A, int64(c.enc.RefOffset), true)
+		c.refStore()
+		c.a.Load(a64C, a64Ctx, abi.OffHost)
+		c.a.Load(a64C, a64C, c.enc.HostNumberPool)
+		c.a.Load(a64A, a64C, abi.OffPoolCount)
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 3, true)
+		c.a.Op(arm64.Add, a64A, a64A, a64C, true)
+		c.a.AddImm(a64A, a64A, int64(abi.OffPoolObjects), true)
+		c.movImm(a64C, 0)
+		c.refStore()
+		c.a.LoadS32(a64A, a64Ctx, abi.OffNumberSlots+4)
+		c.a.Op(arm64.Add, a64A, a64A, a64Ctx, true)
+		c.a.Load(a64A, a64A, c.enc.RefOffset)
+		c.a.FMovToF(a64F0, a64A)
+		c.numberBits()
+		c.numberInt(ret1)
+	}
+	positive, count, counted, digit := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.FMovFromF(a64C, a64F0)
+	c.a.AddImm(a64C, a64C, int64(c.enc.NumberBlockBytes), true)
+	c.a.CmpImm(a64B, 0, true)
+	c.a.BCond(arm64.GE, positive)
+	c.movImm(a64A, '-')
+	c.a.Store8(a64C, 0, a64A)
+	c.a.AddImm(a64C, a64C, 1, true)
+	c.a.Neg(a64B, a64B, true)
+	c.a.Bind(positive)
+	c.a.AddImm(a64C, a64C, 1, true)
+	c.movImm(a64A, 10)
+	c.movImm(a64D, 10)
+	c.a.Bind(count)
+	c.a.Cmp(a64B, a64A, true)
+	c.a.BCond(arm64.LO, counted)
+	c.a.AddImm(a64C, a64C, 1, true)
+	c.a.Mul(a64A, a64A, a64D)
+	c.a.B(count)
+	c.a.Bind(counted)
+	c.a.FMovToF(a64F1, a64C)
+	c.a.Bind(digit)
+	c.a.Udiv(a64A, a64B, a64D)
+	c.a.Msub(a64B, a64A, a64D, a64B)
+	c.a.AddImm(a64B, a64B, '0', true)
+	c.a.StorePre(a64C, -1, a64B, 1)
+	c.a.MovRR(a64B, a64A)
+	c.a.Cbnz(a64B, digit, true)
+	c.a.FMovFromF(a64A, a64F1)
+	c.a.FMovFromF(a64C, a64F0)
+	c.a.Op(arm64.Sub, a64A, a64A, a64C, true)
+	c.a.AddImm(a64A, a64A, -int64(c.enc.NumberBlockBytes), true)
+	c.a.Store(a64C, c.enc.StringData+8, a64A)
+	c.a.Store(a64C, c.enc.StringLength, a64A)
+	table, candidate, kept := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.numberBits()
+	c.numberInt(ret1)
+	c.a.CmpImm(a64B, abi.IntStrings, true)
+	c.a.BCond(arm64.LO, table)
+	c.numberEntry()
+	c.a.Load(a64D, a64C, abi.NumberStringCandidate)
+	c.a.Cmp(a64D, a64A, true)
+	c.a.BCond(arm64.NE, candidate)
+	c.a.Store(a64C, abi.NumberStringKey, a64A)
+	c.a.AddImm(a64A, a64C, abi.NumberStringText, true)
+	c.a.FMovFromF(a64C, a64F0)
+	c.ptrStore(marking)
+	c.a.B(kept)
+	c.a.Bind(candidate)
+	c.a.Store(a64C, abi.NumberStringCandidate, a64A)
+	c.a.B(kept)
+	c.a.Bind(table)
+	c.a.Load(a64C, a64Ctx, abi.OffHost)
+	c.a.Load(a64C, a64C, c.enc.HostIntStrings)
+	c.a.ShiftImm(arm64.Lsl, a64A, a64B, 3, true)
+	c.a.Op(arm64.Add, a64A, a64A, a64C, true)
+	c.a.FMovFromF(a64C, a64F0)
+	c.ptrStore(marking)
+	c.a.Bind(kept)
+	if !marking {
+		c.a.FMovFromF(a64C, a64F0)
+		c.numberOut(false)
+		return
+	}
+	c.a.LoadS32(a64A, a64Ctx, abi.OffNumberSlots+4)
+	c.a.Op(arm64.Add, a64A, a64A, a64Ctx, true)
+	c.movImm(a64B, c.enc.String)
+	c.a.Store(a64A, c.enc.NumOffset, a64B)
+}
+
 // ptrStore is amd64's: the pointer word in a64C to the address in a64A,
 // as it is, or, marking, through storeRef (refStore) unless both it and
 // the word it overwrites are nil. Marking, it uses a64A, a64B, a64C and
@@ -9000,10 +9341,15 @@ func (c *a64Compiler) tailJump(t *ssa.CallSite, n int, this bool, guard a64Guard
 func (c *a64Compiler) goCallOp(v *ssa.Value, op uint64, saving bool) {
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	// As amd64's: its operands written, the rest described.
-	st, _ := c.goState(op, v.Index, v, nil)
 	for i, x := range v.Args {
 		c.goArg(abi.OffGoArgs+int32(i)*size, x)
 	}
+	c.goCallWritten(v, op, saving)
+}
+
+// goCallWritten is amd64's.
+func (c *a64Compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
+	st, _ := c.goState(op, v.Index, v, nil)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	c.goCatch = c.catchStub(v)
 	if saving {

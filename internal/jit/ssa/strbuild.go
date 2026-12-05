@@ -220,7 +220,13 @@ func stringBuilders(f *Func) {
 			for _, a := range appends {
 				// The call's cache may be another value's too.
 				site := *a.Calls()[0]
-				site.Go = GoAppend
+				// The appended operand's string where it is a number
+				// (CallSite's Numbers), as Go appends it: none of a
+				// string's constant.
+				site.Go, site.Numbers = GoAppend, 0
+				if _, ok := stringConst(a.Args[1]); len(a.Args) == 2 && !ok {
+					site.Numbers = 1 << 1
+				}
 				ic := *a.IC
 				ic.Calls = []*CallSite{&site}
 				a.IC = &ic

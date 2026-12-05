@@ -787,6 +787,13 @@ type Context struct {
 	// baseline code through it (vm's jitIn) where it is set, and is a call
 	// of Go where it is 0. At the end, as GoLast.
 	Region uintptr
+	// NumberSlots and NumberBack are a number's string's, the routine the
+	// sites of a function's code share (mir's numberStringCall): in the
+	// low 32 bits the context's offset of the value it converts, in the
+	// high 32 the offset of the value its string goes to; and where the
+	// routine goes back to.
+	NumberSlots uint64
+	NumberBack  uintptr
 	// Records counts the Record entries an exit filled. Every other slot of
 	// its state is in the frame already. The records are last, past the
 	// words native code reads and writes at every turn -- Spill, Keep,
@@ -1440,11 +1447,13 @@ var (
 	OffGoState   = int32(unsafe.Offsetof(Context{}.GoState))
 	OffGoLast    = int32(unsafe.Offsetof(Context{}.GoLast))
 
-	OffGenObject = int32(unsafe.Offsetof(Context{}.GenObject))
-	OffNative    = int32(unsafe.Offsetof(Context{}.Native))
-	OffRegion    = int32(unsafe.Offsetof(Context{}.Region))
-	OffGenCursor = int32(unsafe.Offsetof(Context{}.GenCursor))
-	OffGenEntry  = int32(unsafe.Offsetof(Context{}.GenEntry))
+	OffGenObject   = int32(unsafe.Offsetof(Context{}.GenObject))
+	OffNative      = int32(unsafe.Offsetof(Context{}.Native))
+	OffRegion      = int32(unsafe.Offsetof(Context{}.Region))
+	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
+	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
+	OffGenCursor   = int32(unsafe.Offsetof(Context{}.GenCursor))
+	OffGenEntry    = int32(unsafe.Offsetof(Context{}.GenEntry))
 
 	OffArgc = int32(unsafe.Offsetof(Context{}.Argc))
 	OffArgs = int32(unsafe.Offsetof(Context{}.Args))
@@ -1708,6 +1717,21 @@ type Encoding struct {
 	ForInAtoms, HostForInLast, HostRealm                   int32
 	ForInChains, ChainSize, ChainProto, ChainCell          int32
 	CellValid                                              int32
+	// The runtime's strings of numbers (the VM's numberString), which
+	// native code takes a number's from, or makes, as V8's NumberToString
+	// takes its preallocated table's and its SmiStringCache's and makes a
+	// Smi's string on a miss: at HostIntStrings, a pointer to the strings
+	// of the integers below IntStrings, each nil while none has been made;
+	// at HostNumberStrings, the number string cache, NumberStrings entries
+	// of NumberStringSize bytes -- the last number that missed at
+	// NumberStringCandidate, the number's bits at NumberStringKey and its
+	// string at NumberStringText -- an integer's entry at its low bits; at
+	// HostNumberPool, a pointer to the runtime's ObjectPool of blank
+	// strings, each with room for NumberStringRoom bytes from
+	// NumberBlockBytes past it, its data pointer there already and ASCII,
+	// which a string native code makes is taken from. The offsets are from
+	// the context's Host; 0 where native code makes no number's string.
+	HostIntStrings, HostNumberStrings, HostNumberPool, NumberBlockBytes int32
 	// A for...of over a Map's or a Set's iterator has the iterator at
 	// IterIter and its next at IterNext, values both; the iterator's data's
 	// type word is then MapIterData (0 where native code does not step
@@ -2262,6 +2286,18 @@ const (
 	KeyAtomNext       = 13
 	AtomIndexTag      = 0x80000000
 	IntStrings        = 1024
+)
+
+// The number string cache's layout (Encoding's HostNumberStrings), and the
+// room of a blank string of the runtime's pool (HostNumberPool): an
+// int32's sign and ten digits fit.
+const (
+	NumberStrings         = 64
+	NumberStringSize      = 24
+	NumberStringCandidate = 0
+	NumberStringKey       = 8
+	NumberStringText      = 16
+	NumberStringRoom      = 16
 )
 
 // HeapCell is where typed code's native heap accesses find their heap
