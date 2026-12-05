@@ -500,7 +500,7 @@ func (p *jitParked) pool(pool *abi.ObjectPool) {
 	pool.Count, pool.Proto = 0, nil
 	rp := &jitParked{weaks: p.weaks}
 	if src := (*jitPoolSource)(pool.Source); src != nil {
-		src.sample = nil
+		src.sample, src.samples = nil, [jitArraySamples]*Object{}
 		rp.walk(jitParkPlans.source, unsafe.Pointer(src))
 	}
 	rp.weaks = nil

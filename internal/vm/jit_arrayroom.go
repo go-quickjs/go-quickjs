@@ -46,10 +46,35 @@ func jitLiteralArrayRoom[_ any](pool *abi.ObjectPool, n int) int {
 // still owns its empty array and has no result to observe.
 func jitLiteralArraysLetGo[_ any](r *Runtime) {
 	s := r.jit
-	if s == nil || len(s.arrayRooms) == 0 || r.frameDepth != 0 {
+	if s == nil {
 		return
 	}
-	jitLiteralArraySweep[struct{}](s)
+	if len(s.arraySampled) != 0 {
+		jitArraySamplesLetGo[struct{}](s)
+	}
+	if len(s.arrayRooms) != 0 && r.frameDepth == 0 {
+		jitLiteralArraySweep[struct{}](s)
+	}
+}
+
+// jitArraySamplesLetGo is a collection's, and the turn's end's, for
+// `new Array()`'s pools' samples (jitPoolSource's samples): let go of,
+// the room they taught kept, so that what a sampled array holds is kept
+// for them through one collection at most, as an empty literal's sample
+// is (arraySamplesLetGo). Held to the pool's next filling, a program's
+// last filling's samples had each kept a graph TestJITRetention drops,
+// and EarleyBoyer, whose pools fill seldom in a long turn, marked 22%
+// more at one thread.
+func jitArraySamplesLetGo[_ any](s *jitState) {
+	for _, w := range s.arraySampled {
+		if pool := w.Value(); pool != nil {
+			if src := (*jitPoolSource)(pool.Source); src != nil {
+				src.samples, src.sampled = [jitArraySamples]*Object{}, false
+			}
+		}
+	}
+	clear(s.arraySampled)
+	s.arraySampled = s.arraySampled[:0]
 }
 
 // jitLiteralArraySweep drops the pools that are gone or no longer large from

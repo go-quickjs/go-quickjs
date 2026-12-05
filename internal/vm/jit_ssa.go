@@ -4152,6 +4152,12 @@ func (r *Runtime) jitNewArrayPool(o *Object, room int) *abi.ObjectPool {
 // data property holding an object; the pool is left empty otherwise, and
 // native code leaves every construction to Go.
 func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o *Object) {
+	src := (*jitPoolSource)(pool.Source)
+	if o == r.proto.arrayCtor && pool.Room == 0 && src != nil {
+		// `new Array()`'s: the room its arrays are made with learned from
+		// the arrays of its last filling, which the pool still holds.
+		jitLearnArrayRoom(pool, src)
+	}
 	clear(pool.Objects[:])
 	pool.Count, pool.Proto = 0, nil
 	if pool.Size == 0 {
@@ -4176,7 +4182,7 @@ func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o *Object) {
 		for i := range n {
 			var a *Object
 			if room == 0 {
-				a = r.newArrayFrom(nil)
+				a = r.jitNewArray(jitArrayRoomOf(src))
 			} else {
 				a = newArrayObject(r.proto.array, room)
 				e := a.elemsOf()
@@ -4188,12 +4194,157 @@ func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o *Object) {
 			r.ensureShape(a)
 			pool.Objects[i] = unsafe.Pointer(a)
 		}
+		if room == 0 && src != nil {
+			r.jitSampleArrays(pool, src, n)
+		}
 		pool.Count, pool.Proto = uint64(n), unsafe.Pointer(r.proto.array)
 		return
 	}
 	if proto, root, props, ok := r.jitConstructLayout(o); ok {
 		jitFillObjectPool(pool, proto, root, props)
 	}
+}
+
+// jitArrayRooms are the rooms `new Array()`'s arrays are made with, in
+// their own allocation: one of Go's size classes each, 64 bytes for none
+// to 128 for four, then newArrayStorage's.
+var jitArrayRooms = [...]int{0, 1, 2, 4, 6, 8, 10, 12, abi.PoolSmallRoom}
+
+// jitArraySamples is how many of a filling's arrays are sampled, its
+// samples held to the next filling (jitLearnArrayRoom).
+const jitArraySamples = 8
+
+// jitArrayRoomOf is the room src's `new Array()` arrays are made with:
+// the one learned (jitLearnArrayRoom), or four, an array literal's, until
+// one is.
+func jitArrayRoomOf(src *jitPoolSource) int {
+	if src == nil || src.newRoom == 0 {
+		return len(arrayObject{}.inline)
+	}
+	return src.newRoom - 1
+}
+
+// jitSampleArrays samples the n arrays pool was just filled with, for the
+// next filling to learn from (jitLearnArrayRoom): jitArraySamples of them,
+// one in each of as many stretches of the order the pool gives them in,
+// at a place in its stretch that varies from one to the next, so that
+// arrays given in a pattern -- DeltaBlue's collections, one in four of
+// which takes two elements -- are not all sampled where the pattern puts
+// the same kind.
+func (r *Runtime) jitSampleArrays(pool *abi.ObjectPool, src *jitPoolSource, n int) {
+	k := n / jitArraySamples
+	if k == 0 || r.jit == nil {
+		return
+	}
+	for j := range jitArraySamples {
+		src.samples[j] = (*Object)(pool.Objects[n-1-(j*k+(j*11)%k)])
+	}
+	if !src.sampled {
+		src.sampled = true
+		r.jit.arraySampled = append(r.jit.arraySampled, jit.WeakPool(pool))
+	}
+}
+
+// jitLearnArrayRoom learns the room of the arrays the next filling of
+// pool, `new Array()`'s, makes, from the samples of its last (its
+// source's samples), let go of then: the least of jitArrayRooms that
+// holds the largest length any of them came to -- its elements' room
+// where they outgrew the array's own (growElems), else the last of its
+// own room's slots written, the rest left holes (jitNewArray) -- but for
+// those past the largest room, which grow as any array does whatever
+// room it had, and size nothing; as an array literal's pool learns its
+// room from its last filling's arrays (jitFillLiteral). Larger at once,
+// for an array grown is an allocation more and a copy; smaller only where
+// the filling before learned smaller too, the larger of the two, as an
+// array literal's room needs two samples to agree (arrayObserve). So a
+// site whose arrays take a push or two is not made with room for four,
+// and one of arrays of six not grown at the fifth. A filling sampled
+// short -- fewer than jitArraySamples arrays, or its samples let go of at
+// a collection (jitArraySamplesLetGo) -- or most of whose samples grew
+// past the largest room, learns nothing.
+func jitLearnArrayRoom(pool *abi.ObjectPool, src *jitPoolSource) {
+	made, largest := jitArrayRoomOf(src), jitArrayRooms[len(jitArrayRooms)-1]
+	most, n, far := 0, 0, 0
+	for i, a := range src.samples {
+		src.samples[i] = nil
+		if a == nil || a.class != ClassArray || a.flags&objHasExt == 0 {
+			continue
+		}
+		n++
+		e := a.extAt().elems
+		need := cap(e)
+		if need <= made {
+			e = e[:cap(e)]
+			for need > 0 && isHole(e[need-1]) {
+				need--
+			}
+		}
+		if need > largest {
+			far++
+			continue
+		}
+		most = max(most, need)
+	}
+	if n < jitArraySamples || 2*far > n {
+		return
+	}
+	learned := made
+	for _, room := range jitArrayRooms {
+		if most <= room {
+			learned = room
+			break
+		}
+	}
+	room := made
+	switch previous := src.newPrevious - 1; {
+	case learned > made:
+		room = learned
+	case learned < made && previous >= 0 && previous < made:
+		room = max(learned, previous)
+	}
+	src.newRoom, src.newPrevious = room+1, learned+1
+}
+
+// jitNewArray is an array of `new Array()`'s pool, empty, of the realm's
+// prototype, with room for room elements in its own allocation, each a
+// hole, which says to the pool's next filling that it was never written
+// (jitLearnArrayRoom).
+func (r *Runtime) jitNewArray(room int) *Object {
+	var o *Object
+	var e []Value
+	switch room {
+	case 0:
+		x := new(struct {
+			Object
+			side arrayExt
+		})
+		x.embedArrayExt(&x.side)
+		o = &x.Object
+	case 1:
+		x := new(struct {
+			Object
+			side   arrayExt
+			inline [1]Value
+		})
+		x.embedArrayExt(&x.side)
+		o, e = &x.Object, x.inline[:]
+	case 2:
+		x := new(struct {
+			Object
+			side   arrayExt
+			inline [2]Value
+		})
+		x.embedArrayExt(&x.side)
+		o, e = &x.Object, x.inline[:]
+	default:
+		o, e = newArrayStorage(room)
+	}
+	o.shape, o.class, o.flags = rootFor(ClassArray, r.proto.array), ClassArray, objExtensible|objArrayLengthWritable|objHasExt
+	for i := range e {
+		e[i] = elemHole
+	}
+	o.extAt().elems = e[:0]
+	return o
 }
 
 // jitConstructLayout is what an object a construction with o makes starts
@@ -4346,6 +4497,16 @@ type jitPoolSource struct {
 	// as an interpreter's site's two samples do (arrayObserve).
 	room, previous int
 	sample         *Object
+	// newRoom is one more than the room `new Array()`'s arrays are made
+	// with, learned of its last filling (jitLearnArrayRoom), 0 for none
+	// learned yet; samples are arrays of that filling, spread over the
+	// order the pool gives them in, held until the next filling learns
+	// from them, as sample is.
+	newRoom, newPrevious int
+	samples              [jitArraySamples]*Object
+	// sampled says the pool is in the JIT's arraySampled, which lets go of
+	// its samples at the turn's end (jitArraySamplesLetGo).
+	sampled bool
 	// gen is the generator function a call's pool of generators is of
 	// (jitFillGens).
 	gen *Object

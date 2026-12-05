@@ -1937,6 +1937,10 @@ type jitState struct {
 	// depRefused counts the code invalid at its install, a dependency of
 	// which broke while it was compiled (jitDepsCommit).
 	depRefused uint64
+	// arraySampled are the pools of `new Array()` whose sources hold
+	// samples, let go of at a turn's end (jitArraySamplesLetGo): past the
+	// fields the handlers read.
+	arraySampled []weak.Pointer[abi.ObjectPool]
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
