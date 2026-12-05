@@ -3016,10 +3016,13 @@ const (
 const IndexOfFrom = 1
 
 // RefillsPools reports whether a call takes an object from a pool, which
-// a call of Go fills again when it runs out (GoRefill).
+// a call of Go fills again when it runs out (GoRefill), the call made
+// again from its start after it: a construction's or a literal's, or a
+// number's string or a short string's sum native code makes in a blank
+// string of the runtime's pool (CallSite's Numbers).
 func RefillsPools(v *Value) bool {
 	for _, c := range v.Calls() {
-		if c.Pool != 0 {
+		if c.Pool != 0 || c.Numbers != 0 {
 			return true
 		}
 	}
