@@ -1660,6 +1660,45 @@ func (r *Runtime) jitRegKnownCallee(cl, caller *closure, rpc int) {
 	r.jitRegNativeCallee(cl, cl.reg, caller, rpc)
 }
 
+// jitRegCalleeAsk counts the callee of a call of Go native code made at
+// register pc rpc of caller's code toward its compile for its native
+// callers (jitRegKnownCallee) where the call's learning did not count it
+// (jitState's calleeAsked): a function of the script's with no code,
+// whatever the site's cache holds. The learning asks of the function the cache holds,
+// the last the interpreter's run of the site met, which at a megamorphic
+// site is often another; so that whether a callee's calls counted had
+// hung on whether a native context's handlers made them, whose calls ask
+// at every one -- Typescript's ForStatement.prototype.emit, called by the
+// emitter's ast.emit, was compiled for its native callers or never, by
+// which calls of Go its callers' code made elsewhere. V8 counts every
+// invocation of a function toward its tier-up, on its own feedback cell,
+// whoever calls it.
+func (r *Runtime) jitRegCalleeAsk(callee Value, caller *closure, rpc int) {
+	if r.jit == nil || !callee.IsObject() {
+		return
+	}
+	fd := callee.Object().fn()
+	if fd == nil || fd.closure == nil || fd.bound || fd.native != nil || fd.closure.reg == nil ||
+		r.jit.calleeAsked == uintptr(unsafe.Pointer(fd.closure)) {
+		return
+	}
+	if cc := fd.closure.closureCode; cc == nil || cc.jitInKnown && !cc.jitEnters {
+		// Known to its native callers, its runs since counted short of its
+		// budget's end: asked where the handlers' calls would ask, when
+		// they leave a call to Go (jitIn's jitEnters).
+		return
+	}
+	if e := fd.closure.closureCode.jitReg; e != nil && e.code != nil && !e.invalid {
+		// Code it has: the call's learning is what counts its calls --
+		// counted here too, the calls of code native callers no longer
+		// call (notNative) had them compiled again to call it natively,
+		// found it did not pay and back, at every few runs: React's
+		// renderer and the server rendering's data, Render 5.7% slower.
+		return
+	}
+	r.jitRegKnownCallee(fd.closure, caller, rpc)
+}
+
 // jitRegViaSeen learns, after Go made the method call at register pc rpc of
 // f's code -- a call of Go, or one an exit left to it -- of callee on recv
 // with argc arguments, a call through the realm's Function.prototype.call,

@@ -155,6 +155,10 @@ type jitRegEntry struct {
 	unentered  []int
 	osrAt      int
 	osrUrgency uint8
+	// osrRaised is its function's osrWork (jitEntry's) at the urgency's
+	// last raise, which a check of the runtime's interrupt budget raises
+	// again only past a budget more of it (jitRegLoopCode).
+	osrRaised int64
 	// frameOnly marks a function's code built at a loop's header for a
 	// frame waiting there (ssa.Func's FrameAt), its function's code asked
 	// for and not compiled yet (jitEntry's requested): entered at that
@@ -3857,6 +3861,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, f)
 	}
+	s.calleeAsked = 0
 	if err == nil && r.stopped == nil && jitRegCallUnsettled(run.e, rpc, op) {
 		// What the call called, which the code may call natively once
 		// compiled again (jitRegCallSeen), or make a loop of its own
@@ -3893,6 +3898,11 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 			// (jitRegGenCallSeen).
 			r.jitRegGenCallSeen(f, run.e, rpc, this, callee, argc)
 		}
+	}
+	if err == nil && r.stopped == nil && op != bytecode.RNewW {
+		// Its callee counted toward its compile for its native callers,
+		// whatever the site's cache holds (jitRegCalleeAsk).
+		r.jitRegCalleeAsk(callee, f.cl, rpc)
 	}
 	// The outer call's, if this one is made inside its callee.
 	s.regGoCallee, s.regGoEntered = goCallee, goEntered

@@ -1103,7 +1103,7 @@ What the work found that the architecture above does not yet place.
   to -13%, which measured level, its loop judged slow for its calls of
   the async callee. Suspensions made by Go at once, and for await's and
   yield*'s steps as calls of Go, measured within 1.3% and were left out.
-- **A loop's compile decided by a bridged level's take.** Open. A call
+- **A loop's compile decided by a bridged level's take.** Closed. A call
   of Go from levels the handlers' bridge entered has Go take those
   levels (`jitBridgeTakeAll`), and each take forces a back-edge check on
   the interpreter's frame below; where a loop compiles for its frame is
@@ -1123,6 +1123,60 @@ What the work found that the architecture above does not yet place.
   its own first compile's 399. A function's tier-up should count every
   invocation whatever its caller's level, as V8's interrupt budget on
   the function's own FeedbackCell does.
+
+  Closed by three rules (internal/jit/README.md). A call of Go from
+  native code of a callee with no code asks the callee rule as the
+  handlers' calls do (`jitRegCalleeAsk`), whatever the site's cache and
+  the caller's level. A callee is compiled for its native callers only
+  once its own runs, each its length, are past V8's budget for feedback
+  allocation (`jitBudgetForFeedback`, `jitRegFedOwn`), on every route,
+  run by jitIn meanwhile (`jitInKnown`, `jitRegArmFed`). And a
+  function with code raises a loop's urgency where its own frames spent
+  their OSR budget (`jitRegArmEdges`), a check of the runtime's
+  interrupt budget only once that much of its own work is done since
+  the last raise. Projected: the base's callee compiles back,
+  ForStatement.emit's among them, loops compiled by their own work, and
+  a small change in the number of compiles. Measured: ForStatement.emit
+  compiled for its callers at its 12th run, whichever level calls it,
+  where the base compiled it at its third (and its tests: a callee
+  compiled at the same run from a level with a native context and
+  without); Za's loop compiled once in the server rendering, at its
+  own budget, every run. The feedback minimum leaves callees that run
+  fewer times than it uncompiled: 89 compiles fewer over Octane's first
+  runs (1416 to 1327), 2345 over the micro-benchmarks' (12293 to 9948,
+  their file's load in each), most of them functions run under a
+  hundred times -- Gameboy's rarely run opcode handlers, PdfJS's font
+  set-up, the micro-benchmarks' set-up lambdas -- and deoptimizations
+  fall with them, Octane's 337 to 323, the micro-benchmarks' 1506 to
+  1036. The compiles' time, each phase over Typescript, Mandreel, zlib,
+  PdfJS and Gameboy, fell 2.2% in all, Typescript's 2.9%. Run by jitIn
+  while unfed, such a callee's calls cost no call of Go: Gameboy's first
+  run in the background, 2.7% longer with each a call of Go, is the
+  base's again.
+- **Optimized code's calls of a callee's baseline code.** Open. A call
+  optimized code makes of a function with no optimized code is jitIn's,
+  by the feedback table's handlers, or a call of Go, which enters the
+  callee's baseline code at its entry word; never the baseline code
+  from the optimized code, as TurboFan's and Maglev's calls enter
+  Sparkplug's code through the function's code entry. jitIn runs the
+  handlers because baseline code's returns count no runs, so a callee
+  run by it was never compiled (Gameboy's opcodes' functions). In
+  Gameboy's first run in the background, 20,776 calls by jitIn ran
+  their callees by the handlers, and 6,952 calls of Go entered a
+  callee's baseline code. The change: baseline code's returns count the
+  runs as the feedback dispatcher's do (`regTickRet`'s count and
+  `jitEnters`), on both architectures, and jitIn dispatches to the
+  callee's entry word (`jitBLEntry`) where it has one, as the owned
+  variant's calls do.
+- **jitIn for callees whose compile is queued.** Open. A function whose
+  compile is under way in the background has `jitEnters` set until its
+  code is installed, and jitIn takes no such callee: each of its native
+  callers' calls is a call of Go for the whole of the queue's wait,
+  about 250 ns of it a call. Gameboy's first run in the background
+  makes 5,000 to 7,000 such calls, at the base as at the change (5,254
+  and 7,323 in two runs). jitIn could take a callee whose only reason
+  for `jitEnters` is its queued compile, its runs counted as before,
+  and leave its calls to Go again at the install.
 
 ## The stages
 

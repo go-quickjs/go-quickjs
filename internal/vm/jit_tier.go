@@ -5,6 +5,7 @@ package vm
 import (
 	"math"
 	"slices"
+	"unsafe"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -163,18 +164,28 @@ func jitRegEdgeWork(cc *closureCode) int64 {
 // spent what they had counted: what is left of the budget its first
 // compile, or its compile after an invalidation, waits for; or a budget,
 // for a function compiled for host operations alone once a budget more is
-// spent. For code that runs they count with no end (jitRegCounted): what
-// the interpreter did in its loops counts toward its code's work
-// (jitRegSpent's osrWork) at each check the interrupt budget makes, and
-// those checks alone look at the frame -- for its loop's entry, or a
-// retry of a loop judged slow (jitRegRetrySlow) -- as before its compile.
-// A function never compiled counts nothing more.
+// spent. For code that runs they count its OSR budget (jitRegOSRBudget),
+// whose end is a check that raises a loop's urgency (jitRegLoopCode); or,
+// for code whose calls do not pay (entrySlow), which Go leaves to the
+// interpreter, with no end (jitRegCounted). What the interpreter did in
+// its loops counts toward its code's work (jitRegSpent's osrWork) at every
+// check, and the interrupt budget's checks look at the frame too -- for
+// its loop's entry, or a retry of a loop judged slow (jitRegRetrySlow) --
+// raising its urgency only past a budget of that work. A function never
+// compiled counts nothing more.
 func (r *Runtime) jitRegArmEdges(cl *closure, c *regCode) {
 	cc := cl.closureCode
 	left := int64(math.MaxInt64)
 	if r.jitEnabled && !cc.jitRegRefused && jitRegTakes(cl, c) {
 		life := r.jitRegLifeOf(cl)
 		switch {
+		case cc.jitReg != nil && !cc.jitReg.invalid && cc.jitReg.life != nil && !cc.jitReg.life.entrySlow:
+			// Code native callers call: its frames in the interpreter check
+			// at the end of each OSR budget of their own work
+			// (jitRegOSRBudget), which raises a loop's urgency
+			// (jitRegLoopCode), as V8's budget on the function's own
+			// feedback cell does.
+			left = r.jitRegOSRBudget(c)
 		case cc.jitReg != nil && !cc.jitReg.invalid:
 			left = jitRegCounted
 		case life.requested && !life.invalid:
@@ -327,6 +338,9 @@ func (r *Runtime) jitRegNativeCallee(cl *closure, c *regCode, caller *closure, r
 // jitRegNativeCalleeN is jitRegNativeCallee after calls calls of the
 // function Go made for its native callers, caller's among them.
 func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, caller *closure, rpc int) {
+	if r.jit != nil {
+		r.jit.calleeAsked = uintptr(unsafe.Pointer(cl))
+	}
 	cc := cl.closureCode
 	if cc == nil {
 		return
@@ -368,6 +382,26 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 			return
 		}
 	}
+	if !life.invalid && c.leaf == regLeafNone && r.jitRegLongWarming(cl, c, life) && !jitRegFedOwn(cl, c, life) {
+		// Its runs in the interpreter not past the feedback's budget yet
+		// (jitBudgetForFeedback), V8's for a function's feedback vector:
+		// asked again once they are. Compiled for them at the first ask
+		// after its budget began, a callee had next to no feedback of its
+		// own -- Typescript's ForStatement.prototype.emit at its third
+		// run. Known to its native callers meanwhile (jitInKnown), its
+		// calls by them are jitIn's, natively, its returns counting the
+		// runs left of that budget (jitRegArmFed), whose end sends its
+		// next call to Go, which asks again: turned away unknown, each
+		// call of it was a call of Go -- 4,600 of Gameboy's opcodes'
+		// functions' a run, its first run in the background 2.7% longer.
+		// Where the handlers make no such calls (jitInOn), its calls are
+		// Go's, which ask at each.
+		if r.jitInOn() {
+			r.jitRegArmFed(cl, c, life)
+			cc.jitInKnown = true
+		}
+		return
+	}
 	often := true
 	if !life.invalid && c.leaf == regLeafNone && r.jitRegLongWarming(cl, c, life) {
 		var known bool
@@ -406,6 +440,16 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 	default:
 		cc.setJITReg(e)
 	}
+}
+
+// jitRegFedOwn reports whether cl's function, c its register code and life
+// its state, has run in the interpreter past the feedback's budget
+// (jitBudgetForFeedback), each run its length, as V8 allocates a
+// function's feedback vector once its budget for it is spent: before it,
+// a compile for its native callers (jitRegNativeCalleeN) had next to no
+// feedback of its own.
+func jitRegFedOwn(cl *closure, c *regCode, life *jitEntry) bool {
+	return jitRegInvoked(cl, life)*int64(max(len(c.rc.Code), 1)) >= jitBudgetForFeedback
 }
 
 // jitRegInlineSize is the size of c's function in the unit inlining's
@@ -599,6 +643,12 @@ func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 	cc := cl.closureCode
 	runs := max(cc.jitRegTickSet-cc.jitRegTick, 1)
+	if life := r.jitRegLifeIfAny(cl); life != nil && life.fedArmed {
+		// The runs left of the feedback's budget spent (jitRegArmFed):
+		// asked again at this call, unknown to its native callers.
+		life.fedArmed = false
+		cc.jitInKnown = false
+	}
 	if r.blDueN != 0 {
 		// The templates whose baseline budget the handlers spent
 		// (blDue): asked for at this stop of Go's.
@@ -769,6 +819,23 @@ func (r *Runtime) jitRegArm(cl *closure, c *regCode) {
 		n := int64(max(len(c.rc.Code), 1))
 		left = max((life.tierBudget+n-1)/n, 1)
 	}
+	cc.jitRegTick, cc.jitRegTickSet = left, left
+	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
+}
+
+// jitRegArmFed has the feedback dispatcher's returns count the runs of cl's
+// function, its register code c and life its state, left of the
+// feedback's budget (jitBudgetForFeedback, jitRegFedOwn), each its length,
+// as jitRegArm counts those left of its tier's: their end sends its next
+// call to Go, which makes it unknown to its native callers again
+// (jitRegCallTier, life's fedArmed), so that the call's ask
+// (jitRegNativeCalleeN) finds it fed.
+func (r *Runtime) jitRegArmFed(cl *closure, c *regCode, life *jitEntry) {
+	cc := cl.closureCode
+	life.fedArmed = true
+	life.invoked = jitRegInvoked(cl, life)
+	n := int64(max(len(c.rc.Code), 1))
+	left := max((jitBudgetForFeedback-life.invoked*n+n-1)/n, 1)
 	cc.jitRegTick, cc.jitRegTickSet = left, left
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
 }
@@ -2056,8 +2123,8 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 	var e *jitRegEntry
 	// The run the frame goes on in is judged as the run that left it
 	// (regGoOnOSR, jitRegGoOnAt's regGoOnRun); a sample's, as begun at the
-	// loop.
-	osr := true
+	// loop. shared marks the interrupt budget's check (jitLoopShared).
+	osr, shared := true, false
 	if forced {
 		if s.regGoOn == f {
 			e = cl.closureCode.jitReg
@@ -2121,6 +2188,9 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		// frame waits at (jitRegFrameAt).
 		r.jitFrameFn, r.jitFramePC = cl.fn, target
 		before := cc.jitReg
+		// Not the end of the OSR budget of the frames of a function with
+		// code (jitRegArmEdges): the interrupt budget's check.
+		shared = before != nil && !before.invalid && before.code != nil && cc.jitRegEdges > 0
 		e = r.jitRegHot(cl, c, work)
 		r.jitFrameFn = nil
 		compiled := e != nil && e != before && e.code != nil
@@ -2161,7 +2231,10 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) {
 		return target
 	}
-	if e = r.jitRegLoopCode(f, c, e, target, from); e == nil || !r.jitRegContextFree() {
+	r.jitLoopShared = shared
+	e = r.jitRegLoopCode(f, c, e, target, from)
+	r.jitLoopShared = false
+	if e == nil || !r.jitRegContextFree() {
 		// Or as deep in native code as there are contexts
 		// (jitRegContextFree).
 		return target
@@ -2269,6 +2342,22 @@ func (r *Runtime) jitRegLoopCode(f *frame, c *regCode, e *jitRegEntry, target in
 		return nil
 	}
 	if from == nil {
+		// Raised where the function's own frames spent their OSR budget
+		// in the interpreter (jitRegArmEdges): at the check that budget's
+		// end makes, or at a check of the runtime's interrupt budget once
+		// a budget of that work is done since the last raise (jitEntry's
+		// osrWork), as V8 raises a loop's urgency where the budget on the
+		// function's own feedback cell is spent. Raised at every check of
+		// the interrupt budget that found a frame of it in a loop, which
+		// one had hung on where other code's work left that budget's end:
+		// React's Za, in the server rendering, had its loop compiled at
+		// every render or never.
+		if life := e.life; life != nil {
+			if r.jitLoopShared && life.osrWork-e.osrRaised < r.jitRegOSRBudget(c) {
+				return nil
+			}
+			e.osrRaised = life.osrWork
+		}
 		if e.osrUrgency < 0xff {
 			e.osrUrgency++
 		}

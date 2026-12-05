@@ -108,6 +108,10 @@ type jitFields struct {
 	// code asked for and not compiled (jitEntry's requested, jitRegEntry's
 	// frameOnly).
 	jitFrameOnly bool
+	// jitLoopShared says the back edge's check under way is the runtime's
+	// interrupt budget's, wherever its end landed, not the end of the
+	// budget of the frame's function's own back edges (jitRegLoopCode).
+	jitLoopShared bool
 	// jitMemoryLimit is Config's JITMemoryLimit: the JIT's budget, if more
 	// than 0 (jitBudget).
 	jitMemoryLimit int64
@@ -1055,7 +1059,12 @@ type jitEntry struct {
 	// its loop's deoptimizations.
 	requested  bool
 	osrUrgency uint8
-	osrBudget  int64
+	// fedArmed marks a callee its native callers know while its runs are
+	// short of the feedback's budget (jitRegArmFed): the call of Go its
+	// count's end sends makes it unknown again (jitRegCallTier), so that
+	// the call asks whether to compile it for them.
+	fedArmed  bool
+	osrBudget int64
 	// fwdWaited are the callers whose warm-ups a forwarder's budget was
 	// counted again for, while each was live (jitRegForwardWaits).
 	fwdWaited []jitFwdWait
@@ -1304,6 +1313,14 @@ type jitState struct {
 	// call counts once toward its native callers calling it again, at the
 	// entry, not again at its learning (jitRegKnownCallee).
 	regGoCallee, regGoEntered *closure
+	// calleeAsked is the address of the closure a call of Go native code
+	// made last had counted toward its compile for its native callers
+	// since the call returned (jitRegNativeCalleeN): the call's callee,
+	// where the call's learning counted it, which jitRegCalleeAsk then does
+	// not -- or the function the site's cache holds, another. An address,
+	// which keeps nothing alive: the closure of a realm dropped since,
+	// held, had kept the realm.
+	calleeAsked uintptr
 	// tailsGiven counts the frames Go entered code with that native code
 	// gave to another function's code in place (jitRegTailTo).
 	tailsGiven uint64

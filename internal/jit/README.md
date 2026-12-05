@@ -925,12 +925,15 @@ budget is a function's too (`jit_tier.go`):
   (`jitBudgetForFeedback`, 940, or the budget where that is smaller),
   whose end begins the budget, as V8's feedback vector, made then, holds
   it: a function is not compiled after one turn of its loop, on that
-  turn's feedback alone. Code that runs counts with no end
-  (`jitRegCounted`): the interpreter's work in its loops counts toward
-  its code's (`jitRegSpent`'s `osrWork`) at the interrupt budget's
-  checks, which alone look at such a frame, as before its compile. A
-  function never compiled counts nothing more, nor does any in a runtime
-  that runs no JIT (`regEdgesOff`).
+  turn's feedback alone. Code that runs counts its OSR budget
+  (`jitRegOSRBudget`), whose end is a check that may raise a loop's
+  urgency (below), as V8's budget on the function's own feedback cell
+  does once it has code; code whose calls do not pay (`entrySlow`), which
+  Go leaves to the interpreter, counts with no end (`jitRegCounted`).
+  What the interpreter did in its loops counts toward its code's work
+  (`jitRegSpent`'s `osrWork`) at every check. A function never compiled
+  counts nothing more, nor does any in a runtime that runs no JIT
+  (`regEdgesOff`).
 
 Every call the interpreter makes of a function whose `jitEnters` is set
 goes to the JIT: `rhCallW`'s hit and `regEnterW`, `regEnterScoped` (a
@@ -957,8 +960,26 @@ outlives a function's compiles -- what its code learned, its budget, its
 deoptimizations, what its runs did -- is its `regLearned` entry
 (`jitRegEntry`'s `life`); its code is kept on its template's `closureCode`
 (`jitReg`). A callee native callers call that has no code is compiled at
-their first call of it through Go (`jitRegNativeCallee`): they make no
-sample of it. But one too long to inline (`ssa.MaxInline`, against its
+their first call of it through Go (`jitRegNativeCallee`) once its own
+runs in the interpreter, each its length, are past V8's budget for
+feedback allocation (`jitBudgetForFeedback`, 940, `jitRegFedOwn`): before
+it, a callee had next to no feedback of its own, and Typescript's
+`ForStatement.prototype.emit` was compiled at its third run. Until then
+it is known to its native callers (`jitInKnown`): their calls of it are
+jitIn's, natively, its returns counting the runs left of that budget
+(`jitRegArmFed`), whose end sends its next call to Go, which asks again;
+turned away unknown, each call of it had been a call of Go, 4,600 of
+Gameboy's opcodes' functions' a run. A call Go makes for native code of
+a callee with no code asks the same (`jitRegCalleeAsk`, from
+`jitRegGoCallMade`), whether the site's cache holds it or not and
+whatever the caller's level, so that a callee reached through Go from a
+level with no native context counts toward its compile as one the
+handlers call does: its tier-up is decided by its own runs, not by
+which calls of Go happened to be made. One with code is left to the
+call's learning: asked here too, the calls of code native callers no
+longer call (`notNative`) had their callers compiled again to call it,
+found it did not pay, and back, every few renders of the server
+rendering. But one too long to inline (`ssa.MaxInline`, against its
 register code's size, `jitRegInlineSize`, the bytes of V8's bytecode it
 estimates, which the limits count) that
 is warming up, its budget begun and
@@ -1568,8 +1589,15 @@ feedback through the function's state. A frame comes to it
   edge;
 - at a sample, for a frame found at a header with no such code, once the
   function's code's urgency (`osrUrgency`) is past the loop's depth
-  (`regLoopDepth`, the loops it is inside of): one more at each such
-  check, none for code compiled anew. An outermost loop's code is
+  (`regLoopDepth`, the loops it is inside of): one more at each check
+  that ends the OSR budget of the function's own frames
+  (`jitRegArmEdges`), and at a check of the runtime's interrupt budget
+  only once a budget of that work is done since the last raise
+  (`jitRegEntry`'s `osrRaised` against `osrWork`), none for code compiled
+  anew. Raised at every check of the interrupt budget that found a frame
+  in a loop, the urgency had followed where other code's work left that
+  budget's end: React's `Za`, in the server rendering, had its loop
+  compiled at every render or never. An outermost loop's code is
   compiled at the first check; a loop inside another at a later one, and
   a frame that has left the inner loop meanwhile has the outer loop's
   compiled, which runs more of the function natively -- V8's OSR urgency,
