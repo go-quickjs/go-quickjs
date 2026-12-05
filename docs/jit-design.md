@@ -3178,6 +3178,30 @@ Neither waits for the other.
   the tier does: fewer routine exits from its code, and guards that
   deoptimize rather than leave to Go; not a faster compiler of what it
   does now.
+  - *A compile's garbage.* Typescript's compiles leave 51 MB of garbage
+    a run, 251,000 objects: the VM's answers to the builder 19.6 MB, the
+    builder's own 10.8, emission's closures 3.8, what the code keeps
+    14.3, emission's other 2.2 (PdfJS 8.7 MB, Gameboy 12.3, Mandreel 9.9,
+    FirstRender 1.4; a Threadripper PRO 9985WX). At one thread, at about
+    0.7 ms of marking a megabyte a run allocates, the groups cost the
+    collector about 18, 11 and 6 ms a run. Typescript's first run has one
+    cycle more with the tier than without it, which comes from the run's
+    allocation as a whole (102 MB more, 36 of it the compiles' garbage):
+    moving the compiles' garbage into zones freed whole, as V8's
+    compilers allocate, would not remove it, and the largest group's 18
+    ms is the measure's own bar. Not pursued.
+  - *The run state code keeps.* After one run, code that checks a callee
+    it met once by its object keeps that run's state until it is
+    compiled again: about 60 MB of Typescript's, in the live heap until
+    then. V8 holds such objects weakly in optimized code and deoptimizes
+    the code in the collector's atomic pause, before the slot can be
+    reused. Go's collector gives no such pause, and a check against a
+    dead object's address passes for whatever is allocated in its slot
+    next. It would be sound only by comparing with a weak.Pointer's
+    handle word, which the sweep zeroes before the slot is reused -- two
+    private facts of Go's runtime on every check by object, for a cost
+    that shows only in a kept program's next run. A known cost, recorded,
+    not a plan.
 - *The JIT's fixed cost.* DeltaBlue's first run takes 8.9 ms with every
   compile in the background, against 5.1 ms interpreted, and allocates
   2.2 MB against 0.5 MB (Ryzen 5 3600). What makes up the difference is
@@ -3366,6 +3390,34 @@ Neither waits for the other.
   small tuples, `new Array(3)` filled at 0, 1 and 2 -- not a worklist:
   to be counted over the suites before it is built. DeltaBlue's 41% is
   for the pools' refill to make cheaper.
+- *DeltaBlue is slower with cores to spare than at one thread.* 20,000
+  runs with the JIT take 7.72 s at GOMAXPROCS=12 against 7.12 s at 1
+  (Threadripper PRO 9985WX; 3.7 s against 3.2, +15%, for 10,000 runs in
+  an A/B pinned to as many CPUs). At one thread the runtime yields
+  to the collector while it marks (Config.GCYield): the marking runs in
+  what is the script's time, and the script never runs while it marks.
+  With cores to spare the marking runs beside the script, which then
+  runs under the write barrier and allocates black for longer: the
+  marking's CPU is 2.75 s against 1.21, and the pools' refills, the same
+  objects, take 1.29 s of the script's thread against 0.83 s, their
+  mallocgc 0.78 s against 0.64. A finding to study, not a
+  plan: what of the difference is the barrier, what the allocation while
+  marking and what the machine's caches shared with the marking workers.
+- *The pools' refills, measured and parked.* DeltaBlue's refills, a call
+  of Go when a pool runs out, are 11.6% of its run at one thread (0.83 s
+  of 7.12 s) and 1.29 s of the script's thread at 12 (16.7% of the
+  wall): about 18 ns an object, 14 of them mallocgc and 4 the header Go
+  writes (rootFor, setRoom, embedArrayExt, ensureShape). Two levers were
+  measured and parked. Bare blocks, the header written by native code at
+  the take, would save the refill's share that is not mallocgc, 23% of it
+  at one thread and 40% at 12: at most about 2% of DeltaBlue's run at one
+  thread and 6% at 12, the takes' own stores less, against 27 take sites
+  in each emitter. Refilling ahead on a helper goroutine moves a refill's
+  CPU to another core rather than removing it: an embedder running a
+  runtime on each core pays it whole, as it pays a background compile.
+  What removes the cost is an allocation the engine owns, a bump in a
+  heap of its own: stage 10. Slabs carved from one Go allocation, the
+  middle way, failed on retention ("Allocation in the Go heap").
 
 #### Older items
 
