@@ -3310,6 +3310,25 @@ Neither waits for the other.
   and the object's making read the arguments where the caller's call
   window already holds them. To be judged by its own measurement on that
   machine.
+- *The bridged entry's own cost.* A call the interpreter's handlers make
+  of optimized code by the bridge costs about 20 ns more than their call
+  of the same tiny body (34 ns against 14, Threadripper PRO 9985WX): the
+  bridge's check, the frame the handler makes, the entry of the code in
+  a context of its own, and the adapter back -- two calling conventions
+  met at each call. Native code pays for it from about 16 turns of a
+  loop's body on, and the entry judgment's charge (`jitSSAMinWork`)
+  prices it. V8 has no such cost: interpreted, baseline and optimized
+  frames are one layout with one calling convention, and the
+  interpreter's `Call` builtin jumps to optimized code as to any code.
+  Stage 6's one frame and calling convention would remove it, and the
+  judgment's charge for such an entry with it.
+- *The judgment's charge for a round trip through Go.* A stretch is
+  charged `jitSSAMinWork`, 20 instructions' work, for an entry or a call
+  of Go, which prices an entry by the bridge about right but a round trip
+  through Go -- 600 to 900 ns in Typescript's first run, the glue of an
+  entry or of a call of Go and the call -- far under: code whose calls of
+  Go cost more than its work is judged to pay. Charging each crossing by
+  what it costs is a change of its own, to be measured by itself.
 
 #### Allocation
 

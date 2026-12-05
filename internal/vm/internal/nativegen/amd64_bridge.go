@@ -40,12 +40,15 @@ func (g *nativeGen) bridgeCall() {
 // policy applying (vm's jitRegEnter) -- back at R8 with EDX 1, RCX, RSI,
 // R9 and RAX as they came and no arguments kept (sEnt); else EDX 0. It
 // writes nothing but the scratch: sE, sWin and sKind, which enter writes
-// first too, and sTop, where back is kept, which enter writes later.
+// first too, and sTop, where back is kept, which enter writes later; and
+// nativeCtx.inPlace, cleared first, which says a callee runs in place
+// (inPlaceCheck) from the check to the frame's making.
 func (g *nativeGen) bridgeCheck() {
 	a := g.a
 	fail := a.NewLabel()
 	a.Align(16)
 	a.Bind(g.bridgeCheckL)
+	a.StoreImm(RDI, off("nativeCtx.inPlace"), 0)
 	a.Store(RDI, scr(sTop), R8)
 	a.Store(RDI, scr(sE), RCX)
 	a.Store(RDI, scr(sWin), RSI)
@@ -148,8 +151,88 @@ func (g *nativeGen) bridgeCheck() {
 	a.Bind(noCtx)
 	a.IncMem(R9, off("jitState.bridgeNoCtx"))
 	a.Bind(fail)
+	g.inPlaceCheck()
 	a.Op(Xor, RDX, RDX, false)
 	a.JmpMem(RDI, scr(sTop))
+}
+
+// inPlaceCheck is the bridge check's (bridgeCheck) way past a callee
+// whose code it does not enter: where Go would not enter it either --
+// a leaf (regCallLeaf) whose code the cache holds and has not parked,
+// which Go answers without its code, or code judged slow at its entries
+// (entrySlow), not due to be compiled again nor retried -- the callee
+// runs in place, by the handlers: back at the scratch's sTop with EDX 2,
+// RCX, RSI, R9 and RAX as they came, and nativeCtx.inPlace set: to the
+// address of the code's count of the calls Go declines (jitEntry's
+// slowCalls) where the call counts toward the retry, as Go counts it
+// (jitRegRetrySlow), else 1. The count is made once the frame is
+// (bridgeIn, the native Call's jitCall), so that a call its making leaves
+// to Go is counted once, by Go. Else it goes on, to EDX 0. Given a round
+// trip through Go to be declined, each call of such a callee had cost
+// about 875 ns, where the handlers' call costs some 15 and its code
+// entered by the bridge some 35 a tiny body: Typescript's first run made
+// 148,000 calls of leaves and 82,000 of code judged slow so.
+func (g *nativeGen) inPlaceCheck() {
+	a := g.a
+	none, in, one := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Load(RCX, RDI, scr(sE))
+	a.Load(R8, RCX, offECl)
+	a.Load(R8, R8, offClCode)
+	a.Load(RDX, R8, off("closureCode.jitReg"))
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, none)
+	a.CmpMemImm8(RDX, off("jitRegEntry.code"), 0)
+	a.Jcc(CondE, none)
+	for _, f := range []string{"jitRegEntry.invalid", "jitRegEntry.frameOnly"} {
+		a.TestMem8(RDX, off(f), 0xff)
+		a.Jcc(CondNE, none)
+	}
+	leaf := a.NewLabel()
+	a.TestMem8(RCX, offEKind, uint8(regCallLeaf))
+	a.Jcc(CondNE, leaf)
+	a.Load(R8, RDX, off("jitRegEntry.life"))
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, none)
+	a.TestMem8(R8, off("jitEntry.entrySlow"), 0xff)
+	a.Jcc(CondE, none)
+	a.TestMem8(R8, off("jitEntry.reopt"), 0xff)
+	a.Jcc(CondNE, none)
+	// Code for native callers alone (jitRegEntry's callee), which Go
+	// declines uncounted.
+	a.TestMem8(RDX, off("jitRegEntry.callee"), 0xff)
+	a.Jcc(CondNE, one)
+	a.MovRR(RDX, R8)
+	// slowCalls+1-slowSince < jitNativeRetry<<slowBackoff, then counted.
+	a.Load(RAX, RDX, off("jitEntry.slowCalls"))
+	a.Lea(RAX, RAX, 1)
+	a.OpMem(Sub, RAX, RDX, off("jitEntry.slowSince"), true)
+	a.LoadU8(RCX, RDX, off("jitEntry.slowBackoff"))
+	a.MovImm(R8, lay.konst("jitNativeRetry"))
+	a.ShiftCL(Shl, R8, true)
+	a.Op(Cmp, RAX, R8, true)
+	a.Jcc(CondAE, none)
+	// Counted where the frame is made (bridgeIn): the count's address.
+	a.Lea(R8, RDX, off("jitEntry.slowCalls"))
+	a.Jmp(in)
+	// A leaf whose code the cache holds and has not parked, the code
+	// Go's or its native callers' alone (jitRegEntry's callee): one Go
+	// would let go of or put back (jitRegScopedTier) is Go's.
+	a.Bind(leaf)
+	a.TestMem8(RDX, off("jitRegEntry.cached"), 0xff)
+	a.Jcc(CondE, none)
+	a.CmpMemImm8(RDX, off("jitRegEntry.parked"), 0)
+	a.Jcc(CondNE, none)
+	a.Bind(one)
+	a.MovImm(R8, 1)
+	a.Bind(in)
+	a.Store(RDI, off("nativeCtx.inPlace"), R8)
+	a.Load(RCX, RDI, scr(sE))
+	a.Load(RSI, RDI, scr(sWin))
+	a.Load(R9, RDI, scr(sKind))
+	a.Load(RAX, RBX, 0)
+	a.MovImm(RDX, 2)
+	a.JmpMem(RDI, scr(sTop))
+	a.Bind(none)
 }
 
 // bridgeEnter is the end of enter's copy for the bridge (bridgeCall), the
@@ -173,6 +256,22 @@ func (g *nativeGen) bridgeIn() {
 	a := g.a
 	a.Align(16)
 	a.Bind(g.bridgeInL)
+	// A callee the check runs in place (inPlaceCheck): its frame made, the
+	// call counted toward its retry where the check says, and its first
+	// instruction dispatched as a call handler dispatches it.
+	notIn, uncounted := a.NewLabel(), a.NewLabel()
+	a.Load(R8, RDI, off("nativeCtx.inPlace"))
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, notIn)
+	a.StoreImm(RDI, off("nativeCtx.inPlace"), 0)
+	a.OpImm(Cmp, R8, 1, true)
+	a.Jcc(CondE, uncounted)
+	a.IncMem(R8, 0)
+	a.Bind(uncounted)
+	a.Load(RAX, RBX, 0)
+	a.MovZX8(RCX, RAX)
+	a.JmpIdx(R13, RCX, 8, 0)
+	a.Bind(notIn)
 	a.Load(RSI, RDI, ncRT)
 	a.Load(R9, RSI, rtRel(off("Runtime.jit")))
 	a.Load(R8, R9, off("jitState.ctxTop"))

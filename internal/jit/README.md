@@ -1659,6 +1659,20 @@ the instructions of what it inlines there, at every depth (`workAt`,
 `ssa.Func`'s `InlineWork`): the callee's body is work the code does.
 Every `jitSSAProbe` stretches, code whose work does not make up for
 them Go no longer enters (`entrySlow`), native callers calling it still.
+The interpreter's calls of such code run its register code in place,
+from the bridge's check with no call of Go (`inPlaceCheck`; docs/calls.md,
+"The bridge"), counted toward its retry as Go counts the calls it
+declines, as do its calls of a leaf, which Go answers without the leaf's
+code: each had been a round trip through Go to be declined, 230,000 of
+them in Typescript's first run. What a stretch is charged
+(`jitSSAMinWork`, 20 instructions' work) prices a call the bridge enters
+about right. Measured on a Threadripper PRO 9985WX, such a call costs
+about 20 ns more than the handlers' call of the same tiny body (34 ns
+against 14), and native code pays for it from about 16 turns of a loop's
+body on: the entries the bridge makes and those it could make are
+charged what they cost, within the judgment's grain. A round trip
+through Go, 600 to 900 ns, it charges far less than it costs
+(docs/jit-design.md, "The baseline tier and calls").
 The stretches are Go's entries and the calls of Go made in them; a call
 of Go the code makes as a native callee's level (`jitRegRun`'s own -1)
 is counted apart (`nestedGoCalls`, `nestedCaught`), its work being the

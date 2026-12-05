@@ -1,0 +1,115 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"sync/atomic"
+	"testing"
+)
+
+// TestBridgeRunsInPlace has the handlers' calls of a function whose calls
+// go to the JIT, but whose code neither the bridge nor Go enters -- a
+// leaf, which Go answers without its code, and code judged slow at its
+// entries (entrySlow), either compiled for Go or for native callers alone
+// (jitRegEntry's callee) -- run in place by the handlers, with no call of
+// Go (nativeJITCall), on either side of the collector's marking: each had
+// been a call of Go, about 875 ns, to be declined. The calls of code
+// judged slow count toward its retry as Go's declines count
+// (jitRegRetrySlow), and the call that retries it is Go's; code for native
+// callers alone Go declines uncounted, and so do the handlers.
+func TestBridgeRunsInPlace(t *testing.T) {
+	const (
+		leaf   = "function f(a, b) { return a * b + 1 }"
+		loop   = "function f(a, b) { var t = 0; for (var k = 0; k < 3; k++) t += a * b; return t + 1 }"
+		caller = `
+function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
+	)
+	// The calls the handlers made themselves (nativeCounters' calls): a
+	// call of Go, which answers a leaf without a frame and runs code
+	// judged slow in a run of its own, makes none.
+	made := func(t *testing.T) int64 { return atomic.LoadInt64(&nativeCountsOf(t).calls) }
+	for _, c := range []struct {
+		name, f      string
+		slow, callee bool
+		want         func(n int) int
+	}{
+		{"leaf", leaf, false, false, func(n int) int { return n * n }},
+		{"leaf for native callers", leaf, false, true, func(n int) int { return n * n }},
+		{"slow", loop, true, false, func(n int) int { return 3*n*(n-1) + n }},
+		{"slow for native callers", loop, true, true, func(n int) int { return 3*n*(n-1) + n }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			regBothMarkingNative(t, func(t *testing.T) {
+				nativeCounting(t)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				t.Cleanup(r.Close)
+				jitDefaultsForTest(r)
+				r.jitStress.background = false
+				if _, err := r.Run(compileForTest(t, c.f+caller)); err != nil {
+					t.Fatal(err)
+				}
+				fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
+				gv, _ := r.GetProp(Obj(r.Global()), r.Intern("g"))
+				fcl, gcl := fv.Object().fn().closure, gv.Object().fn().closure
+				if fcl.reg == nil {
+					r.regOf(fcl)
+				}
+				if leaf := fcl.reg.leaf != regLeafNone; leaf == c.slow {
+					t.Fatalf("f a leaf %v", leaf)
+				}
+				e := r.jitRegFor(fcl, fcl.reg)
+				if e == nil || e.code == nil || e.life == nil {
+					t.Fatalf("f not compiled: %+v", e)
+				}
+				fcl.closureCode.setJITReg(e)
+				gcl.closureCode.jitRegRefused = true
+				e.callee = c.callee
+				life := e.life
+				if c.slow {
+					life.entrySlow = true
+					life.slowSince, life.slowBackoff = life.slowCalls, 2
+				}
+				run := func(n int) {
+					t.Helper()
+					v, err := r.Call(gv, Undefined, []Value{Float(float64(n))})
+					if got, want := regNativeShow(r, v, err), c.want(n); got != itoaForTest(want) {
+						t.Fatalf("g(%d) = %s, want %d", n, got, want)
+					}
+				}
+				// The site's cache filled by its first call, a miss's, Go's.
+				run(1)
+				const n = 1000
+				x, ins := made(t), r.jit.bridgeIns
+				starts, slow := life.starts, life.slowCalls
+				run(n)
+				if d := made(t) - x; d != n {
+					t.Errorf("%d of %d calls made by the handlers", d, n)
+				}
+				if d := r.jit.bridgeIns - ins; d != 0 {
+					t.Errorf("%d calls entered f's code by the bridge", d)
+				}
+				if d := life.starts - starts; d != 0 {
+					t.Errorf("Go entered f's code %d times", d)
+				}
+				want := uint64(0)
+				if c.slow && !c.callee {
+					want = n
+				}
+				if d := life.slowCalls - slow; d != want {
+					t.Errorf("%d of %d calls counted toward the retry, want %d", d, n, want)
+				}
+				if !c.slow || c.callee {
+					return
+				}
+				// The retry, at its call (jitNativeRetry<<slowBackoff
+				// declines), Go's: two calls in place, the third Go's.
+				at := life.slowSince + jitNativeRetry<<life.slowBackoff
+				life.slowCalls = at - 3
+				run(3)
+				if life.entrySlow || life.slowSince != at || life.slowBackoff != 3 {
+					t.Errorf("not retried at its call: slow %v, since %d, want %d, backoff %d", life.entrySlow, life.slowSince, at, life.slowBackoff)
+				}
+			})
+		})
+	}
+}

@@ -255,6 +255,7 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).hasInst) != 728 ||
 		unsafe.Offsetof((*nativeCtx)(nil).hole) != 88 ||
 		unsafe.Offsetof((*nativeCtx)(nil).ic) != 40 ||
+		unsafe.Offsetof((*nativeCtx)(nil).inPlace) != 1728 ||
 		unsafe.Offsetof((*nativeCtx)(nil).ip) != 0 ||
 		unsafe.Offsetof((*nativeCtx)(nil).iterResFn) != 592 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitCallFn) != 608 ||
@@ -324,8 +325,8 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).used) != 712 ||
 		unsafe.Offsetof((*nativeCtx)(nil).w) != 16 ||
 		unsafe.Offsetof((*nativeCtx)(nil).wb) != 120 ||
-		unsafe.Offsetof((*nativeTypedCtx)(nil).heapBase) != 1728 ||
-		unsafe.Offsetof((*nativeTypedCtx)(nil).heapLen) != 1736 ||
+		unsafe.Offsetof((*nativeTypedCtx)(nil).heapBase) != 1736 ||
+		unsafe.Offsetof((*nativeTypedCtx)(nil).heapLen) != 1744 ||
 		unsafe.Offsetof((*objectExt)(nil).data) != 24 ||
 		unsafe.Offsetof((*primEntry)(nil).idx) != 4 ||
 		unsafe.Offsetof((*primEntry)(nil).key) != 0 ||

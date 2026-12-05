@@ -213,8 +213,29 @@ the callee's frame as for any call, its record returning to the
 caller's continuation, and `bridgeIn` enters the code's call entry
 (`jitRegEntry.inEntry`) in the next context (`ssaCtxs[ctxTop]`), as a
 native caller of the optimizing tier enters it, its return an adapter
-that lets the level go and pops the record as `ret` does. A call the
-check refuses is Go's (`nativeJITCall`), which applies every policy.
+that lets the level go and pops the record as `ret` does.
+
+A call the check refuses runs in place where Go would not enter the
+code either (`inPlaceCheck`): the frame made as for any call, and its
+first instruction dispatched by the caller's table, where the check's
+answer (the context's `inPlace`) has `bridgeIn` dispatch it rather than
+enter the code. So run are
+
+- a leaf whose code the cache holds and has not parked, which Go answers
+  without the code (`rhCallW`), its code Go's or its native callers'
+  alone (`jitRegEntry.callee`);
+- code judged slow at its entries (`entrySlow`), not due to be compiled
+  again, whose retry is not due: the call counted toward the retry as
+  Go counts the calls it declines (`jitRegRetrySlow`'s `slowCalls`),
+  once its frame is made, so that a call the frame's making leaves to Go
+  is counted once, by Go; the retry's call is Go's. Code for native
+  callers alone, which Go declines uncounted, runs uncounted.
+
+The native Call (below) takes the same answer of code judged slow. Any other call the check
+refuses is Go's (`nativeJITCall`), which applies every policy. In
+Typescript's first run the handlers' calls of Go of a callee went from
+248,246 to 10,727: 147,814 calls of leaves and 81,706 of code judged slow
+run in place.
 
 Where the code leaves for Go -- an exit, which returns to the native
 loop with `retDone` 3, or a call of Go (`jitHostCall`, `jitGoDirect`,
@@ -533,7 +554,8 @@ entry of a function.
   Go); else, where Go would decline the code to the interpreter -- judged
   slow, not due to be compiled again, its retry not due -- its register
   code run by the handlers in place, the call counted toward the retry as
-  Go counts the calls it declines (`jitRegRetrySlow`'s `slowCalls`); else
+  Go counts the calls it declines (`jitRegRetrySlow`'s `slowCalls`), code
+  for native callers alone uncounted (the bridge's `inPlaceCheck`); else
   the builtin leaves the call to Go. A leaf whose answer the handlers read
   from its code, a constant, is answered by the builtin with no frame.
   A callee may be a leaf (`regCode`'s `callIn`, jitIn's `jitIn` without

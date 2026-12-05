@@ -340,6 +340,15 @@ type nativeCtx struct {
 	// jitCmps counts the comparisons the routine made whole, and
 	// jitCmpCalls the calls of script it made for them (JITCompareCounts).
 	jitCmps, jitCmpCalls uint64
+	// inPlace says the bridge's check (bridgeCheck) found a callee whose
+	// calls go to the JIT to run in place, by the handlers, rather than
+	// by its code or by Go: a leaf, or code judged slow at its entries.
+	// It is the address of the count the call counts toward the code's
+	// retry in (jitRegRetrySlow's slowCalls), or 1 for none. The bridge's
+	// routine (bridgeIn) counts the call once the frame is made,
+	// dispatches its first instruction and clears it; the check clears
+	// it first.
+	inPlace uint64
 }
 
 // jitBridgeSample is how many calls of a code in a row the bridge

@@ -37,6 +37,7 @@ func (g *armGen) bridgeCheck() {
 	a := g.a
 	fail, fits, scope, noCtx := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Bind(g.bridgeCheckL)
+	a.Store(rCtx, off("nativeCtx.inPlace"), ZR)
 	a.Store(rCtx, scr(sTop), rK)
 	a.Store(rCtx, scr(sE), rC)
 	a.Store(rCtx, scr(sWin), rS)
@@ -128,9 +129,71 @@ func (g *armGen) bridgeCheck() {
 	a.Bind(noCtx)
 	g.incMem(r9, off("jitState.bridgeNoCtx"), 1)
 	a.Bind(fail)
+	g.inPlaceCheck()
 	a.MovImm(rD, 0)
 	a.Load(rJ, rCtx, scr(sTop))
 	a.Br(rJ)
+}
+
+// inPlaceCheck is amd64's (amd64_bridge.go): a leaf or code judged slow
+// at its entries, run in place by the handlers, back at sTop with rD 2,
+// rC, rS, r9 and rW as they came, and nativeCtx.inPlace the count's
+// address or 1.
+func (g *armGen) inPlaceCheck() {
+	a := g.a
+	none, in, one := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Load(rC, rCtx, scr(sE))
+	a.Load(r8, rC, offECl)
+	a.Load(r8, r8, offClCode)
+	a.Load(rD, r8, off("closureCode.jitReg"))
+	a.Cbz(rD, none, true)
+	a.Load(rT, rD, off("jitRegEntry.code"))
+	a.Cbz(rT, none, true)
+	for _, f := range []string{"jitRegEntry.invalid", "jitRegEntry.frameOnly"} {
+		a.LoadU8(rT, rD, off(f))
+		a.Cbnz(rT, none, false)
+	}
+	a.LoadU8(rT, rC, offEKind)
+	leaf := a.NewLabel()
+	a.TstImm(rT, uint64(regCallLeaf), false)
+	a.BCond(NE, leaf)
+	a.Load(r8, rD, off("jitRegEntry.life"))
+	a.Cbz(r8, none, true)
+	a.LoadU8(rT, r8, off("jitEntry.entrySlow"))
+	a.Cbz(rT, none, false)
+	a.LoadU8(rT, r8, off("jitEntry.reopt"))
+	a.Cbnz(rT, none, false)
+	a.LoadU8(rT, rD, off("jitRegEntry.callee"))
+	a.Cbnz(rT, one, false)
+	a.MovRR(rD, r8)
+	a.Load(rC, rD, off("jitEntry.slowCalls"))
+	a.AddImm(rC, rC, 1, true)
+	a.Load(rT, rD, off("jitEntry.slowSince"))
+	a.Op(Sub, rC, rC, rT, true)
+	a.LoadU8(rT, rD, off("jitEntry.slowBackoff"))
+	a.MovImm(rW, lay.konst("jitNativeRetry"))
+	a.ShiftReg(Lsl, rW, rW, rT, true)
+	a.Cmp(rC, rW, true)
+	a.BCond(HS, none)
+	a.AddImm(r8, rD, int64(off("jitEntry.slowCalls")), true)
+	a.B(in)
+	a.Bind(leaf)
+	a.LoadU8(rT, rD, off("jitRegEntry.cached"))
+	a.Cbz(rT, none, false)
+	a.Load(rT, rD, off("jitRegEntry.parked"))
+	a.Cbnz(rT, none, true)
+	a.Bind(one)
+	a.MovImm(r8, 1)
+	a.Bind(in)
+	a.Store(rCtx, off("nativeCtx.inPlace"), r8)
+	a.Load(rC, rCtx, scr(sE))
+	a.Load(rS, rCtx, scr(sWin))
+	a.Load(r9, rCtx, scr(sKind))
+	a.Load(rW, rIP, 0)
+	a.MovImm(rD, 2)
+	a.Load(rJ, rCtx, scr(sTop))
+	a.Br(rJ)
+	a.Bind(none)
 }
 
 // bridgeEnter is amd64's.
@@ -144,6 +207,19 @@ func (g *armGen) bridgeIn() {
 	a := g.a
 	same, changed := a.NewLabel(), a.NewLabel()
 	a.Bind(g.bridgeInL)
+	// A callee the check runs in place (inPlaceCheck): the call counted
+	// where the check says, its first instruction dispatched as a call
+	// handler dispatches it.
+	notIn, uncounted := a.NewLabel(), a.NewLabel()
+	a.Load(r8, rCtx, off("nativeCtx.inPlace"))
+	a.Cbz(r8, notIn, true)
+	a.Store(rCtx, off("nativeCtx.inPlace"), ZR)
+	a.CmpImm(r8, 1, true)
+	a.BCond(EQ, uncounted)
+	g.incMem(r8, 0, 1)
+	a.Bind(uncounted)
+	g.dispatch()
+	a.Bind(notIn)
 	a.Load(rS, rCtx, ncRT)
 	a.Load(r9, rS, rtRel(off("Runtime.jit")))
 	a.Load(r8, r9, off("jitState.ctxTop"))
