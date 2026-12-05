@@ -1210,18 +1210,28 @@ What the work found that the architecture above does not yet place.
   steady run 964.4 to 933.7 (-3.2%), its first 1678.9 to 1652.0 --
   more than projected, the queue's waits longer on six cores than the
   Threadripper's counts were taken on.
-- **A callee invalidated by its inlined copy's deoptimization is not
-  compiled again.** Open. Where a caller's code inlined a callee and the
-  callee's feedback changes, the inlined copy's guard fails and the
-  deoptimization invalidates the callee's own code too; the callee is
-  then not compiled again, whatever it runs. Typescript's AST walker
-  leaves seven of its walk*Children callees invalid at a run's end, four
-  at every base since the tier policy; walkBoundDeclChildren's 11,194
-  calls, native at the base before the negation's lattice, run in the
-  interpreter after it. Where the walker's code was compiled again
-  first, before its copy met the change, the callee kept its code.
-  A callee invalidated so should be compiled again once a fresh budget
-  is spent, as one its own code deoptimized is.
+- **Functions left invalid after a deoptimization at an inlined copy.**
+  Closed, with no change: its premise was wrong. Typescript's
+  walk*Children functions inline the walker's walk, and a guard of that
+  inlined copy failing invalidates their own code, as any of its guards
+  would; they are not compiled again because they are barely called
+  after it -- walkBoundDeclChildren 50 times, walkForStatementChildren
+  8, walkTrinaryExpressionChildren 9 -- their callers' code inlining
+  them, which runs their work natively. Typescript's scanner,
+  Scanner.prototype.innerScan, deoptimizes 14 times, each at a site of
+  its own not fed before (method/unfed, read/unfed) as the scan meets
+  new cases, and is compiled again after each, the last near the run's
+  end. A function invalidated so is compiled again once a fresh budget
+  is spent on every route that calls it: the calls of Go native callers
+  make (jitRegGoCallMade, regEnterW, jitRegEnter, jitRegCallTier)
+  count it. The budget's raises (jitRegWarmUp: 388 in Typescript's
+  run, against 7,785 budgets spent) are each an inline cache's change
+  since the budget began -- a site first filled, a polymorphic one's new
+  shape, one giving up to megamorphic -- as V8's NotifyICChanged raises
+  the budget at each such change; a megamorphic site, once it has given
+  up, moves no mark (jitFeedbackMark). A function whose sites keep
+  changing every few hundred invocations -- a type check's switch
+  meeting new node kinds -- waits for them to settle, as in V8.
 - **jitIn's levels.** Open. jitIn takes a callee only from a level whose
   native context is its own and current (`jitInAttach`, `jitIn`'s
   checks). In Typescript's first run in the background about 54,000
@@ -1232,6 +1242,20 @@ What the work found that the architecture above does not yet place.
   few per cent of the run. Rebinding a stale context natively, as
   `jitRebind` does for a later run of the same code, and calls from
   inlined frames are the two to look at first.
+
+  Measured since, jitRebind's checks replayed in Go at each of the
+  foreground run's misses: of the same code's (stale run and stale
+  locals), 13,300 are not refusals at all -- every check passes; the
+  call reached Go for another reason, its callee not jitIn's yet, and
+  became so at the call's own ask (`jitInGoCall` runs after the call),
+  Go attaching the level then -- and 9,400 are refused because the
+  run's frame is not the runtime's top frame. So rebinding the same code
+  at another window or run, as first projected for about 33,000 calls,
+  has about 9,400 to win. The lever is the top-frame check: 36,400 calls
+  across the kinds, 27,100 of them a level of other code, where Go has
+  made the frames of native callees' levels past the run's
+  (`jitRegNestedBegin`, `jitInMakeFrames`); 11,300 more are a level of
+  other code whose closure's register code is not the state's.
 
 ## The stages
 
