@@ -263,10 +263,10 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 			return total
 		}`
 	// A caller learns forEach's code once it has spent the learning's
-	// budget, at most jitInvocationsForMaglev + jitInvocationsAfterICUpdate
+	// budget, at most jitInvocationsForCompile + jitInvocationsAfterICUpdate
 	// invocations (jitRegLearnedDueWith), a round's turns invoking each
 	// caller once: ten times the rounds that takes.
-	bound := 10 * ((jitInvocationsForMaglev + jitInvocationsAfterICUpdate + turns - 1) / turns)
+	bound := 10 * ((jitInvocationsForCompile + jitInvocationsAfterICUpdate + turns - 1) / turns)
 	for _, background := range []bool{false, true} {
 		t.Run(fmt.Sprintf("background=%v", background), func(t *testing.T) {
 			t.Parallel()

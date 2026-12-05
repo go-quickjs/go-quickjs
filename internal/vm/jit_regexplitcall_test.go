@@ -58,7 +58,7 @@ func TestJITRegExpLiteralCallOfAnother(t *testing.T) {
 		want := newTestRuntime(t, Config{})
 		t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 		r := jitRuntimeForTest(t, Config{JIT: true})
-		r.SetJITWarmUp(jitInvocationsForMaglev, jitInvocationsAfterICUpdate)
+		r.SetJITWarmUp(jitInvocationsForCompile, jitInvocationsAfterICUpdate)
 		run := func(name string, rw, rr *Realm, src string) {
 			t.Helper()
 			wv, err := want.RunIn(rw, compileForTest(t, src))

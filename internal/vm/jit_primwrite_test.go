@@ -44,7 +44,7 @@ func TestJITPrimitiveWritesLearnedByTheInterpreter(t *testing.T) {
 	// The runtime's own budgets and thresholds, QJS_JIT_STRESS's none,
 	// compiled on the spot.
 	r.jitStress = jitStressConfig{}
-	r.SetJITWarmUp(jitInvocationsForMaglev, jitInvocationsAfterICUpdate)
+	r.SetJITWarmUp(jitInvocationsForCompile, jitInvocationsAfterICUpdate)
 	for _, rt := range []*Runtime{want, r} {
 		if _, err := rt.Run(compileForTest(t, b.String())); err != nil {
 			t.Fatal(err)

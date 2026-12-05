@@ -25,7 +25,7 @@ const jitTierSetup = `function A(){} A.prototype.x=1; function B(){this.y=0} B.p
 
 // jitFewCallsForTest has r compile a function after a few calls, the
 // warm-up of tests of what native code does once compiled, rather than
-// V8's budgets (jitInvocationsForMaglev), unless it compiles at once.
+// V8's budgets (jitInvocationsForCompile), unless it compiles at once.
 func jitFewCallsForTest(r *Runtime) {
 	if r.jitCallThreshold > jitInvocationsForFeedback {
 		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
@@ -470,12 +470,12 @@ func TestJITLearnedCodeRunsOn(t *testing.T) {
 	e.nativeCalls = e.nativeCalls[:len(e.nativeCalls)-1]
 }
 
-// v8TierRuntimeForTest is a runtime with V8's budgets (jitInvocationsForMaglev,
+// v8TierRuntimeForTest is a runtime with V8's budgets (jitInvocationsForCompile,
 // jitInvocationsAfterICUpdate), and an interpreter beside it, as
 // jitTierRuntimeForTest's.
 func v8TierRuntimeForTest(t *testing.T, setup string) (*Runtime, func(src string)) {
 	t.Helper()
-	r, run := jitTierRuntimeForTest(t, jitInvocationsForMaglev, setup)
+	r, run := jitTierRuntimeForTest(t, jitInvocationsForCompile, setup)
 	r.jitICThreshold = jitInvocationsAfterICUpdate
 	if r.jitStress.threshold {
 		t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
@@ -485,7 +485,8 @@ func v8TierRuntimeForTest(t *testing.T, setup string) (*Runtime, func(src string
 
 // A function is compiled once the existing tiers have spent
 // invocation_count_for_maglev invocations' worth of its budget, each its
-// bytecode's length, as V8 tiers up to Maglev: k, whose caches meet one
+// bytecode's length, as V8 tiers a function up to its first optimizing
+// tier: k, whose caches meet one
 // shape from its first call on, is compiled at its 400th call, not at its
 // 399th. A change of its caches' feedback raises what is left to
 // minimum_invocations_after_ic_update invocations' worth, as
@@ -505,7 +506,7 @@ func TestJITV8Budgets(t *testing.T) {
 		return jitEntryOfForTest(r, jitGlobalClosure(r, name))
 	}
 	code := func(name string) bool { return jitHasCodeOfForTest(r, jitGlobalClosure(r, name)) }
-	for n := 1; n < jitInvocationsForMaglev; n++ {
+	for n := 1; n < jitInvocationsForCompile; n++ {
 		run(`k(a)`)
 		if code("k") {
 			t.Fatalf("k compiled at call %d", n)
@@ -517,14 +518,14 @@ func TestJITV8Budgets(t *testing.T) {
 	late := 1
 	run(`k(a)`)
 	if code("k") {
-		t.Fatalf("k compiled at call %d", jitInvocationsForMaglev)
+		t.Fatalf("k compiled at call %d", jitInvocationsForCompile)
 	}
 	run(`k(a)`)
 	if e := fe("k"); e == nil || !code("k") || e.ssaStats.entries == 0 {
-		t.Fatalf("k not compiled at call %d", jitInvocationsForMaglev+late)
+		t.Fatalf("k not compiled at call %d", jitInvocationsForCompile+late)
 	}
 
-	want := jitInvocationsForMaglev + jitInvocationsAfterICUpdate + late
+	want := jitInvocationsForCompile + jitInvocationsAfterICUpdate + late
 	for k := 1; k < want; k++ {
 		o := "a"
 		if k >= 100 && k&1 == 0 {
@@ -691,7 +692,7 @@ func TestJITWarmingCalleeCompiledOnDemand(t *testing.T) {
 	if e = jitEntryOfForTest(r, cl); e == nil || jitHasCodeOfForTest(r, cl) || !e.warming || cl.closureCode.jitRegRefused {
 		t.Fatalf("g, which no caller inlines, not warming up after its native caller's call: %+v, refused %v", e, cl.closureCode.jitRegRefused)
 	}
-	for i := 0; i < 4*jitInvocationsForMaglev && !jitHasCodeOfForTest(r, cl); i++ {
+	for i := 0; i < 4*jitInvocationsForCompile && !jitHasCodeOfForTest(r, cl); i++ {
 		run(`g(1)`)
 		r.jitRegNativeCallee(cl, c, nil, -1)
 	}
@@ -726,19 +727,19 @@ func TestJITLongCalleeWarmsUp(t *testing.T) {
 	if n := jitInlineSizeForTest(r, g); n <= ssa.MaxInline {
 		t.Fatalf("g is %d bytes, small enough to inline", n)
 	}
-	for range jitInvocationsForMaglev {
+	for range jitInvocationsForCompile {
 		run(`h(4,0)`)
 	}
 	if !jitHasCodeOfForTest(r, h) {
 		t.Fatal("h has no code")
 	}
-	for i := range 25 * (jitInvocationsForMaglev - 8) {
+	for i := range 25 * (jitInvocationsForCompile - 8) {
 		run(`h(1,1)`)
 		if jitHasCodeOfForTest(r, g) {
 			t.Fatalf("g compiled at its %d. call", (i+1)/25)
 		}
 	}
-	for range 25 * jitInvocationsForMaglev {
+	for range 25 * jitInvocationsForCompile {
 		run(`h(1,1)`)
 	}
 	e := jitEntryOfForTest(r, g)
@@ -782,25 +783,25 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 	if n := jitInlineSizeForTest(r, g); n <= ssa.MaxInline || n > ssa.MaxInlineTotal || jitInlineSizeForTest(r, big) <= ssa.MaxInlineTotal {
 		t.Fatalf("g is %d bytes, big %d", n, jitInlineSizeForTest(r, big))
 	}
-	for range jitInvocationsForMaglev {
+	for range jitInvocationsForCompile {
 		run(`h(4,0)`)
 	}
 	if !jitHasCodeOfForTest(r, h) {
 		t.Fatal("h has no code")
 	}
 	calls := 0
-	for ; calls < jitInvocationsForMaglev/4; calls++ {
+	for ; calls < jitInvocationsForCompile/4; calls++ {
 		if jitHasCodeOfForTest(r, g) {
 			break
 		}
 		run(`h(1,1)`)
 	}
-	if calls < jitInvocationsForFeedback || calls >= jitInvocationsForMaglev/4 {
+	if calls < jitInvocationsForFeedback || calls >= jitInvocationsForCompile/4 {
 		t.Fatalf("g compiled at its %d. call", calls)
 	}
 	// h's code is compiled again for the call once it has spent a budget
 	// (jitRegLearnedDue).
-	for range 2 * jitInvocationsForMaglev {
+	for range 2 * jitInvocationsForCompile {
 		run(`h(1,1)`)
 	}
 	gl := jitLinkOfForTest(r, g)
@@ -812,10 +813,10 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 	rb, runb := v8TierRuntimeForTest(t, `function big(x){`+body(jitLongRepeatsForTest(1350))+`return x}
 		function h(n,k){let t=0;for(let i=0;i<n;i++){t=(t+i)|0;if(k)t=(t+big(i))|0}return t}`)
 	big = rb.global.getOwn(rb.atoms.intern("big")).value().Object().fn().closure
-	for range jitInvocationsForMaglev {
+	for range jitInvocationsForCompile {
 		runb(`h(4,0)`)
 	}
-	for i := range jitInvocationsForMaglev / 2 {
+	for i := range jitInvocationsForCompile / 2 {
 		runb(`h(1,1)`)
 		if jitHasCodeOfForTest(rb, big) {
 			t.Fatalf("big compiled at its %d. call", i+1)
@@ -831,7 +832,7 @@ func TestJITFrequentLongCalleeCompiledForCaller(t *testing.T) {
 		// Register code's runs while it had no code (jitRegInvoked).
 		invoked = jitRegInvoked(g2, e)
 	}
-	if e == nil || !jitHasCodeOfForTest(r2, g2) || invoked >= jitInvocationsForMaglev || jitLinkOfForTest(r2, g2).in == 0 {
+	if e == nil || !jitHasCodeOfForTest(r2, g2) || invoked >= jitInvocationsForCompile || jitLinkOfForTest(r2, g2).in == 0 {
 		t.Fatalf("g, called at every tenth iteration of w's loop, not compiled for w: %+v", e)
 	}
 }
@@ -856,13 +857,13 @@ func TestJITLongArrowCalleeWarmsUp(t *testing.T) {
 	if n := jitInlineSizeForTest(r, f); n <= ssa.MaxInline {
 		t.Fatalf("f is %d bytes, small enough to inline", n)
 	}
-	for range jitInvocationsForMaglev {
+	for range jitInvocationsForCompile {
 		run(`h(4,0)`)
 	}
 	if !jitHasCodeOfForTest(r, h) {
 		t.Fatal("h has no code")
 	}
-	for i := range 25 * (jitInvocationsForMaglev - 8) {
+	for i := range 25 * (jitInvocationsForCompile - 8) {
 		run(`h(1,1)`)
 		if jitHasCodeOfForTest(r, f) {
 			t.Fatalf("f compiled at its %d. call", (i+1)/25)
@@ -870,7 +871,7 @@ func TestJITLongArrowCalleeWarmsUp(t *testing.T) {
 	}
 	// Its caches' feedback changes in its first calls, which raises what
 	// is left of its budget (jitRegWarmUp).
-	for range 50 * jitInvocationsForMaglev {
+	for range 50 * jitInvocationsForCompile {
 		run(`h(1,1)`)
 	}
 	e := jitEntryOfForTest(r, f)

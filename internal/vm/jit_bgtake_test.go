@@ -15,7 +15,7 @@ func jitUnstartedForTest(t *testing.T) *Runtime {
 	r := jitBackgroundRuntime(t)
 	r.jitTest.bgUnstarted = true
 	// A budget a call does a fraction of: asks a few calls apart.
-	r.jitCallThreshold = jitInvocationsForMaglev
+	r.jitCallThreshold = jitInvocationsForCompile
 	if _, err := r.Run(compileForTest(t, `function loop(n){let s=0;for(let i=0;i<n;i++)s=(s+i)|0;return s}`)); err != nil {
 		t.Fatal(err)
 	}

@@ -389,7 +389,7 @@ func jitDifferentialWarm(t *testing.T, src string) JITStats {
 		r := newTestRuntime(t, Config{JIT: jit, MemoryLimit: 16 << 20})
 		defer func() { r.Close(); r.ReleaseClosed() }()
 		r.jitStress = c
-		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 		if warm != 0 {
 			r.SetJITWarmUp(warm, warm)
 		}

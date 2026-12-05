@@ -228,7 +228,7 @@ the evidence.
 |---|---|---|---|
 | interpreter | the native handlers, feedback variant in JIT runtimes | a function's first calls | baseline, at 8 invocations of its length |
 | baseline | per function: the feedback variant's fast paths copied from stencils, operands patched in, dispatch removed; slow paths shared routines and Go, as the handlers' are | 8 x length, V8's point of feedback allocation | optimizing, at 400 x length |
-| optimizing | ssa, mir, speculating | 400 x length (`jitInvocationsForMaglev`, V8's Maglev point) | baseline, at a deopt |
+| optimizing | ssa, mir, speculating | 400 x length (`jitInvocationsForCompile`, V8's Maglev point) | baseline, at a deopt |
 
 - **Counting** stays as it is (internal/jit/README.md, "Tier-up and
   on-stack replacement"): returns spend a function's length, back edges

@@ -568,6 +568,6 @@ func regLearnRun(r *Runtime, k int) string {
 // exits teach it.
 func jitRegLearnPlain(r *Runtime) {
 	r.jitStress = jitStressConfig{}
-	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 	r.interruptCounter = interruptCheckInterval
 }

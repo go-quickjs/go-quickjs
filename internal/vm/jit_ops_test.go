@@ -584,7 +584,7 @@ func TestJITRegArrayAllocComputedLength(t *testing.T) {
 	// 87,370 instructions for its 5,461 constructions, 15 a construction
 	// in whole instructions.
 	// So Go makes at most (400 + 500) x length / 15 of them, 1,440.
-	bound := uint64(jitInvocationsForMaglev+jitInvocationsAfterICUpdate) * uint64(storageTreeLen(t, rts[0])) / (87370 / 5461)
+	bound := uint64(jitInvocationsForCompile+jitInvocationsAfterICUpdate) * uint64(storageTreeLen(t, rts[0])) / (87370 / 5461)
 	if n := rts[0].RegNativeStats().GoCallOps["new_w->Array"]; n > bound || n != first {
 		t.Errorf("%d constructions of Array made by Go, %d in the first two runs, at most %d", n, first, bound)
 	}

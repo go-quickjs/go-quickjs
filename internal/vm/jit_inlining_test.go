@@ -399,7 +399,7 @@ func TestJITClosuresWithKeepsLimited(t *testing.T) {
 		jitTestSwitch(t, func(jc *jitTestConfig) { jc.keepLimit = limit })
 		both := jitBothForTest(t, setup)
 		r := both.jit
-		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 		for range 6 {
 			both.agree(t, `drive(200)`)
 		}
@@ -503,7 +503,7 @@ func TestJITInlinedExitsOnlyWhereCodeRan(t *testing.T) {
 	r := both.jit
 	// The default budgets, which code waits to be compiled again for what
 	// it learned (jitRegLearnedDue).
-	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 	// A runtime running register code makes its JIT's state at its first
 	// use.
 	hosts := uint64(0)

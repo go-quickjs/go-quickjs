@@ -1058,10 +1058,10 @@ func jitRegBudget(calls uint16, c *regCode) int64 {
 
 // jitRegOSRBudget is the work a requested function's frames' back edges do
 // between the checks that raise its OSR urgency (jitEntry's requested):
-// jitInvocationsForMaglevOSR invocations, in the proportion to the
+// jitInvocationsForOSR invocations, in the proportion to the
 // runtime's budget for a compile that V8's are, each its length.
 func (r *Runtime) jitRegOSRBudget(c *regCode) int64 {
-	calls := max(int(r.jitCallThreshold)*jitInvocationsForMaglevOSR/jitInvocationsForMaglev, 1)
+	calls := max(int(r.jitCallThreshold)*jitInvocationsForOSR/jitInvocationsForCompile, 1)
 	return jitRegBudget(uint16(calls), c)
 }
 

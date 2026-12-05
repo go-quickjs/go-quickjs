@@ -43,7 +43,7 @@ func TestJITApplyFeedbackSettlesTheForward(t *testing.T) {
 				want := newTestRuntime(t, Config{}.withNative(native))
 				t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 				r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
-				r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+				r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 				r.SetJITReport(true)
 				for _, rt := range []*Runtime{want, r} {
 					if _, err := rt.Run(compileForTest(t, applyFeedbackSrc)); err != nil {

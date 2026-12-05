@@ -1625,7 +1625,7 @@ start, and the frame goes on in the interpreter -- as V8's tick that
 decides to optimize requests the function's code, which its dispatch entry
 then compiles at the function's next call. While the code is asked for,
 the function's frames' back edges count a budget of
-`jitInvocationsForMaglevOSR` (100) invocations, V8's budget for a function
+`jitInvocationsForOSR` (100) invocations, V8's budget for a function
 with a request for Maglev, and each time they have spent it, a check that
 finds a frame still in a loop raises the function's urgency
 (`jitEntry`'s `osrUrgency`); once that is past the loop's depth, the code

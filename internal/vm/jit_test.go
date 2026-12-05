@@ -1662,7 +1662,7 @@ func jitRuntimeForTest(t *testing.T, cfg Config) *Runtime {
 // whatever QJS_JIT_STRESS says: for a test whose counts of compiles, native
 // calls and exits are those of ordinary use.
 func jitDefaultsForTest(r *Runtime) {
-	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 	r.jitStress = jitStressConfig{}
 	r.interruptCounter = interruptCheckInterval
 }
@@ -2944,7 +2944,7 @@ func TestJITPromotionRetriesMemoryRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < jitInvocationsForMaglev; i++ {
+	for i := 0; i < jitInvocationsForCompile; i++ {
 		if _, err := r.Call(v, Undefined, []Value{Int32(10)}); err != nil {
 			t.Fatal(err)
 		}
@@ -2953,7 +2953,7 @@ func TestJITPromotionRetriesMemoryRefusal(t *testing.T) {
 		t.Fatal("memory refusal was permanent or ran native code")
 	}
 	r.meter.limit = 32 << 20
-	for i := 1; i <= 2*jitInvocationsForMaglev; i++ {
+	for i := 1; i <= 2*jitInvocationsForCompile; i++ {
 		got, err := r.Call(v, Undefined, []Value{Int32(10)})
 		if err != nil || got.Number() != 45 {
 			t.Fatalf("retry %d = %v, %v", i, got, err)
@@ -2973,7 +2973,7 @@ func TestJITPromotionRuntimeIsolation(t *testing.T) {
 	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	p := compileForTest(t, `function sum(n) { var s=0; for(var i=0;i<n;i++) s+=i; return s } sum`)
 	var cold *Runtime
-	for _, calls := range []int{1, jitInvocationsForMaglev} {
+	for _, calls := range []int{1, jitInvocationsForCompile} {
 		r := newTestRuntime(t, Config{JIT: true})
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		v, err := r.Run(p)
@@ -5590,7 +5590,7 @@ func TestJITSSASeedsPolymorphicMethodCalls(t *testing.T) {
 	want := newTestRuntime(t, Config{})
 	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.SetJITWarmUp(jitInvocationsForMaglev, jitInvocationsAfterICUpdate)
+	r.SetJITWarmUp(jitInvocationsForCompile, jitInvocationsAfterICUpdate)
 	for _, src := range []string{setup, `all(1)`, `all(50)`, `all(50)`, `all(50)`} {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {

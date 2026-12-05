@@ -229,7 +229,7 @@ func TestBaselineTierLeavesOptimizingChecks(t *testing.T) {
 		// The tiers' own budgets and warm-up, not QJS_JIT_STRESS's, which
 		// compiles at the first call before any baseline code.
 		r.jitStress = jitStressConfig{}
-		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)
 		}

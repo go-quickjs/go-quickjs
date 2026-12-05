@@ -18,7 +18,7 @@ func jitAnswersForTest(t *testing.T, setup string) (*Runtime, func(src, want str
 // globals first (jitTierRuntimeWithForTest).
 func jitAnswersWithForTest(t *testing.T, setup string, install func(*Runtime)) (*Runtime, func(src, want string)) {
 	t.Helper()
-	r, run := jitTierRuntimeWithForTest(t, jitInvocationsForMaglev, setup, install)
+	r, run := jitTierRuntimeWithForTest(t, jitInvocationsForCompile, setup, install)
 	r.jitState()
 	return r, func(src, want string) {
 		t.Helper()

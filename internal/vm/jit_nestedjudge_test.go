@@ -55,7 +55,7 @@ func TestJITNativeCalleesCallsOfGoNotStretches(t *testing.T) {
 		if cc := fv.Object().fn().closure.closureCode; cc.jitReg != nil && cc.jitReg.code != nil {
 			break
 		}
-		if k == 100*jitInvocationsForMaglev {
+		if k == 100*jitInvocationsForCompile {
 			t.Fatal("fwd not compiled")
 		}
 		call(fv, o)

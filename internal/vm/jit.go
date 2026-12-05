@@ -44,32 +44,34 @@ const (
 // as its TieringManager counts them: invocations of a function, each its
 // bytecode's length, the interpreter's back edges spending it too, each
 // its loop's length (jitRegEdges). Our
-// one optimizing tier is the closest to Maglev, V8's first: TurboFan's
-// invocation_count_for_turbofan (3000) has no counterpart here.
+// one optimizing tier compiles at the budgets of V8's first optimizing
+// tier, Maglev's flags: TurboFan's invocation_count_for_turbofan (3000)
+// has no counterpart here.
 const (
 	// jitInvocationsForFeedback is invocation_count_for_feedback_allocation:
 	// a function is given its entry, which holds its budget and its
 	// caches' mark as V8's feedback vector holds its budget, after so many
 	// invocations; one called fewer times costs no native state.
 	jitInvocationsForFeedback = 8
-	// jitInvocationsForMaglev is invocation_count_for_maglev: a function is
+	// jitInvocationsForCompile is V8's invocation_count_for_maglev, the
+	// budget of its first optimizing tier: a function is
 	// compiled once the interpreter has spent so many invocations' worth
 	// of its budget, and compiled again so after an eager deoptimization
 	// invalidated its code (jitRegInvalidate) or after its code learned at
 	// its exits (jitRegLearnedDue).
-	jitInvocationsForMaglev = 400
+	jitInvocationsForCompile = 400
 	// jitInvocationsAfterICUpdate is minimum_invocations_after_ic_update:
 	// a change of the function's caches' feedback raises what is left of
 	// its budget to so many invocations' worth, never lowering it, as
 	// TieringManager::NotifyICChanged does.
 	jitInvocationsAfterICUpdate = 500
-	// jitInvocationsForMaglevOSR is invocation_count_for_maglev_osr: once
+	// jitInvocationsForOSR is V8's invocation_count_for_maglev_osr: once
 	// a function's code is asked for at a back edge's check (jitEntry's
 	// requested), the work its frames' back edges do before each later
 	// check, which a frame still in its loop raises the function's OSR
 	// urgency at (tiering-manager.cc's InterruptBudgetFor, for a function
-	// with a request for Maglev).
-	jitInvocationsForMaglevOSR = 100
+	// whose optimized code V8 has requested).
+	jitInvocationsForOSR = 100
 )
 
 // jitBuilt guards the JIT's hooks in the interpreter; see jit_disabled.go.
@@ -90,7 +92,7 @@ type jitFields struct {
 	jitBackground uint8
 	// jitCallThreshold is how many invocations' worth of a function's
 	// budget the interpreter spends before it is compiled, or compiled
-	// again (jitInvocationsForMaglev), and jitICThreshold what a change of
+	// again (jitInvocationsForCompile), and jitICThreshold what a change of
 	// its caches' feedback raises the rest to (jitInvocationsAfterICUpdate):
 	// 1 each under QJS_JIT_STRESS's threshold and in the tests that compile
 	// at once.
@@ -1971,7 +1973,7 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
 	// Debugger interrupt callbacks may evaluate code and mutate frames or arrays.
 	// Native budget exits retain borrowed views, so debugger runtimes stay in Go.
 	r.jitEnabled = enabled && r.debug == nil
-	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 	r.jitStress = jitStressDefault
 	if t := r.test; t != nil {
 		r.jitTest = t.jit
@@ -2787,7 +2789,7 @@ func (s *jitState) backEdgeBudget() int {
 // SetJITWarmUp has r compile a function once calls invocations' worth of
 // its budget are spent, and wait afterICUpdate invocations' worth after a
 // change of its caches' feedback, in place of V8's counts
-// (jitInvocationsForMaglev, jitInvocationsAfterICUpdate): for tests of
+// (jitInvocationsForCompile, jitInvocationsAfterICUpdate): for tests of
 // what native code does once compiled, which run a function a few times.
 // QJS_JIT_STRESS's threshold, compiling at once, stays.
 func (r *Runtime) SetJITWarmUp(calls, afterICUpdate int) {

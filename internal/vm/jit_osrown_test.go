@@ -37,7 +37,7 @@ func osrOwnRuntime(t *testing.T, native bool, setup string) (*Runtime, func(src 
 	// The tiers' own budgets, not QJS_JIT_STRESS's, whose thresholds of
 	// one compile the function's code before its loop's.
 	r.jitStress = jitStressConfig{}
-	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForMaglev, jitInvocationsAfterICUpdate
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	for _, rt := range []*Runtime{want, r} {
 		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
