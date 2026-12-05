@@ -183,6 +183,22 @@ func (s *jitState) jitInLoopBelow(idx int) uintptr {
 	return 0
 }
 
+// jitInLevelCheck gives a test's check (jitTestConfig's inLevel) the
+// level in context ctx, of run, where its native context is its own and
+// current. Out of line, so that a call of Go a test does not check costs a
+// load and a branch.
+//
+//go:noinline
+func (r *Runtime) jitInLevelCheck(ctx *abi.Context, run *jitRegRun) {
+	if ctx.Region == 0 {
+		return
+	}
+	if nc := (*nativeCtx)(nativePtr(&ctx.Region)); nc.jitCode == uintptr(ctx.Code) && nc.jitLocals == uintptr(ctx.Locals) &&
+		nc.jitRunAt == uintptr(r.jit.regRunAt) && nc.jitDepth == uintptr(r.frameDepth) {
+		r.jitTest.inLevel(ctx, nc, *run)
+	}
+}
+
 // jitInAttach gives the level in context ctx, of run idx -- a run Go
 // entered, whose frame is its own and the runtime's top -- a native
 // context whose base frame is the run's (abi.Context's Region), at a call
@@ -294,6 +310,9 @@ func (r *Runtime) jitInGoCall(ctx *abi.Context, idx int, run *jitRegRun, callee 
 	r.jit.jitInAsked++
 	if !r.jitInOn() {
 		return
+	}
+	if r.jitTest.inLevel != nil {
+		r.jitInLevelCheck(ctx, run)
 	}
 	if o := callee.Object(); callee.IsObject() && o.fn() != nil && o.fn().closure != nil {
 		if cc := o.fn().closure.closureCode; cc != nil && cc.jitRegRefused {
@@ -672,6 +691,9 @@ func (r *Runtime) jitInRegion(ctx *abi.Context) error {
 		}
 	} else if nc.jitDepth != nc.jitFrom {
 		s.jitInDepthOff++
+	}
+	if r.jitTest.inLevel != nil {
+		r.jitTest.inLevel(ctx, nc, *run)
 	}
 	// A call made from callees the level's code inlined (jitIn's
 	// jitInline): their frames, at the depths jitIn left them past the

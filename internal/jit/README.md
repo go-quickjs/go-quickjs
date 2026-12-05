@@ -5995,11 +5995,13 @@ its run's, which Go has not made, are made where Go reads one (vm's
 `jitInMakeFrames`, below the Runtime's `jitLazyTop`, which `jitIn` raises
 past the level's frame), a call of Go the handlers make of their own -- a
 slow path's, a getter's -- included. A context keeps its native context,
-stale once its stretch ends, for the next level of the same code in it,
-which `jitIn` rebinds it to natively (vm's `jitRebind`): the window, the
-frame depths (vm's `jitInLevelDepth`, a built-in loop's frame below a
-callback's level counted as Go makes it) and the run written anew, where the
-run's frame is the runtime's top frame. A callee's runs count toward its compile as
+stale once its stretch ends, for the next level in it, of its code or
+another's, which `jitIn` rebinds it to natively (vm's `jitRebind`): the
+window, the frame depths (vm's `jitInLevelDepth`, a built-in loop's frame
+below a callback's level counted as Go makes it), the run, and for
+another code's level its register code and the context's Code, written
+anew, where the run's frame is the runtime's top frame -- not typed code
+or a function with calls in tail position, which Go's attach refuses. A callee's runs count toward its compile as
 any call's do (its returns), and leave its next call to Go once its
 budget is spent; whether to compile it for its native callers at once is
 decided as Go learns it, by its caller's site's call frequency (vm's

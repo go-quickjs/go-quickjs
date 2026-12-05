@@ -79,6 +79,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[upvalue](),
 		reflect.TypeFor[regSwitchTable](),
 		reflect.TypeFor[bytecode.SwitchCase](),
+		reflect.TypeFor[bytecode.Function](),
 		reflect.TypeFor[sharedEntry](),
 		reflect.TypeFor[deepAdd](),
 		reflect.TypeFor[slotTable](),

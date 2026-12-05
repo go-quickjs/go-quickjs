@@ -339,8 +339,8 @@ checks the calling level still has: a context names its native context
 past the level's end, for whatever level a later call runs in it, and a
 level that has another goes back to Go, which gives it its own.
 
-A context keeps its native context for the next level of the same code
-in it. As a stretch ends, Go marks the native contexts of its levels
+A context keeps its native context for the next level in it, of any
+code. As a stretch ends, Go marks the native contexts of its levels
 stale (`jitInStaleFrom`: no run's, what they held of the levels done let
 go of). One already stale, bound to no level since an earlier stretch's
 end, is passed over: it holds nothing to let go of, and only Go's attach
@@ -348,13 +348,14 @@ or the native rebind makes it any run's again. Reset at every stretch's
 end with the rest, the kept contexts of earlier, deeper runs cost
 Typescript 8% of its time. Go takes a native context back only where its
 context goes (the contexts
-shrunk), where a level of other code runs in it, or where a call in tail
-position gives the run's frame to another function's code
-(`jitInDetach`). Where `jitIn` finds the level of the code its native
-context was given for at another window, frame depth or run, it rebinds
-the native context natively (`jitRebind`, laid at the feedback block's
-end), as Go's `jitInAttach` would have, and makes the call: so a level's
-first call in each run is no call of Go. The level's frame is at the
+shrunk), where a level it may not rebind runs in it, or where a call in
+tail position gives the run's frame to another function's code
+(`jitInDetach`). Where `jitIn` finds a level of other code than its
+native context was given for, or of that code at another window, frame
+depth or run, it rebinds the native context natively (`jitRebind`, laid
+at the feedback block's end), as Go's `jitInAttach` would have, and makes
+the call: so a level's first call in each run is no call of Go, whatever
+level ran in the context before it. The level's frame is at the
 runtime's frame depth past one for each level from the run's root
 context on, and past one more for a level a built-in's loop calls -- a
 forEach's callback, below which Go puts the built-in's frame
@@ -363,16 +364,23 @@ its `Loop`) -- (`jitInLevelDepth`, the one statement of it, which Go's
 attach and the frames Go makes for the level are checked against; native
 code computes it from the runtime's frame depth, the context's `Level`,
 `regRunAt` and the context below's `Live` and `Loop`), and the
-base state's window, frame slot and closure are written anew, each
-pointer through the barrier. It rebinds only where the run's frame is the
+base state's window, frame slot, closure and register code are written
+anew, each pointer through the barrier, and the context's Code: the
+handlers' state for the callee is made from them at each call
+(`jitSetUp`). It rebinds only where the run's frame is the
 runtime's top frame -- native code runs the run and its native callees'
 levels, no frame of the handlers' past them -- and refuses, the call then
 Go's, where Go's attach would refuse or check what it cannot: a level
 below the run's root; the run's own level where it is a native callee's,
 its frame given away by a call in tail position, or the run not its own;
 a native callee's level where a generator's resumption may be among the
-levels below it; a closure of other code than the state's; a slot past
-the frames' block at hand. Levels the bridge entered from the handlers'
+levels below it, or whose context names no closure; a level of typed
+code, or of a function with calls in tail position, as Go's attach
+refuses them; a slot past the frames' block at hand. Go attached each
+level of other code before: in Typescript's run, 39,161 calls of Go of
+62,523 attaches and misses (`TestJITInRebindsOtherCode` holds the
+native context to what Go's attach writes, at every call of Go from a
+level whose context is current). Levels the bridge entered from the handlers'
 frames, and their native callees, are given native contexts by Go, which
 takes the bridge's level over first (`jitBridgeTake`): the one-loop
 driver (docs/jit-design.md, stage 6's "One loop") removes that.

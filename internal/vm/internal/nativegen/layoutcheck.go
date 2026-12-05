@@ -44,6 +44,7 @@ func (s *readSet) note(name string, v int64, size bool) {
 // by the name the layout gives them, and the package each is in.
 var qualified = map[string][2]string{
 	"SwitchCase": {"bytecode.SwitchCase", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"Function":   {"bytecode.Function", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
 }
 
 // layoutCheck is the Go file, built where build holds, that checks at

@@ -343,14 +343,14 @@ func (g *armGen) jitIn() {
 	a.MovRR(rK, Reg(0))
 	a.Store(rCtx, off("nativeCtx.jitL"), rK)
 	// The level the native context was given for, as amd64's.
+	g.jitInFailL, g.jitRebindL, g.jitCheckedL = fail, a.NewLabel(), a.NewLabel()
 	a.Load(rT, rK, abi.OffNative)
 	a.Cbnz(rT, fail, true)
 	a.Load(r8, rK, abi.OffCode)
 	g.cmpMem(r8, rCtx, off("nativeCtx.jitCode"))
-	a.BCond(NE, fail)
+	a.BCond(NE, g.jitRebindL)
 	// At the window, in the run and at the frame depth it had then, or
 	// rebound to the level (jitRebind), as amd64's.
-	g.jitInFailL, g.jitRebindL, g.jitCheckedL = fail, a.NewLabel(), a.NewLabel()
 	a.Load(r8, rK, abi.OffLocals)
 	g.cmpMem(r8, rCtx, off("nativeCtx.jitLocals"))
 	a.BCond(NE, g.jitRebindL)
@@ -839,13 +839,25 @@ func (g *armGen) jitRebind() {
 	a.Bind(haveCl)
 	a.Cbz(rD, fail, true)
 	a.Store(rCtx, scr(sRC), rD)
+	// The closure's register code: the state's, or of other code none Go's
+	// attach refuses, as amd64's.
+	same := a.NewLabel()
 	a.Load(r8, rD, offClCode)
 	g.addMem(r8, rCtx, ncCCBase)
 	a.Load(r8, r8, offCCReg)
 	a.Load(rJ, rCtx, ncSt)
 	g.cmpMem(r8, rJ, offStC)
-	a.BCond(NE, fail)
+	a.BCond(EQ, same)
+	a.Cbz(r8, fail, true)
+	a.LoadU8(rT, r8, off("regCode.typed"))
+	a.Cbnz(rT, fail, false)
+	a.Load(rT, rD, off("closure.fn"))
+	a.LoadU8(rT, rT, off("Function.HasTailCall"))
+	a.Cbnz(rT, fail, false)
+	a.Bind(same)
 	// What jitIn checks, integers.
+	a.Load(rT, rK, abi.OffCode)
+	a.Store(rCtx, off("nativeCtx.jitCode"), rT)
 	a.Load(rT, rK, abi.OffLocals)
 	a.Store(rCtx, off("nativeCtx.jitLocals"), rT)
 	a.Load(rT, rCtx, scr(sV0))
@@ -874,6 +886,12 @@ func (g *armGen) jitRebind() {
 		}},
 		{offStF, func() { a.Load(rC, rCtx, scr(sWin)) }},
 		{offStCl, func() { a.Load(rC, rCtx, scr(sRC)) }},
+		{offStC, func() {
+			a.Load(rC, rCtx, scr(sRC))
+			a.Load(rC, rC, offClCode)
+			g.addMem(rC, rCtx, ncCCBase)
+			a.Load(rC, rC, offCCReg)
+		}},
 	} {
 		a.Load(rW, rCtx, ncSt)
 		a.AddImm(rW, rW, int64(f.at), true)

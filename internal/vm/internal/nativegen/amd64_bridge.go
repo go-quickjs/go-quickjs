@@ -438,16 +438,14 @@ func (g *nativeGen) jitIn() {
 	// The level the native context was given for (vm's jitInAttach): one
 	// no bridge entered, running the code it ran then at the window it
 	// had then -- a context a later level runs in names its native context
-	// still, which goes back to Go.
+	// still, which it is rebound to (jitRebind): a level of other code, at
+	// another window, frame depth or run.
+	g.jitInFailL, g.jitRebindL, g.jitCheckedL = fail, a.NewLabel(), a.NewLabel()
 	a.CmpMemImm8(RDI, abi.OffNative, 0)
 	a.Jcc(CondNE, fail)
 	a.Load(R8, RDI, abi.OffCode)
 	a.CmpMem(R8, R10, off("nativeCtx.jitCode"), true)
-	a.Jcc(CondNE, fail)
-	// At the window, in the run and at the frame depth it had then; a level
-	// of the same code at another, or in another run, rebinds it
-	// (jitRebind).
-	g.jitInFailL, g.jitRebindL, g.jitCheckedL = fail, a.NewLabel(), a.NewLabel()
+	a.Jcc(CondNE, g.jitRebindL)
 	a.Load(R8, RDI, abi.OffLocals)
 	a.CmpMem(R8, R10, off("nativeCtx.jitLocals"), true)
 	a.Jcc(CondNE, g.jitRebindL)
@@ -944,9 +942,9 @@ func (g *nativeGen) jitOut() {
 }
 
 // jitRebind is where jitIn, the native context RDI's level's, found the
-// level of the code it was given for at another window, frame depth or
-// run: a later run of it in the context (vm's jitInStaleFrom), or another
-// level of it there. It writes the native context anew for the level, as
+// level of other code than it was given for, or of the code it was given
+// for at another window, frame depth or run: a later run of it in the
+// context (vm's jitInStaleFrom), or another level there. It writes the native context anew for the level, as
 // Go's jitInAttach would, and goes on in jitIn's checks' place: the
 // window; the frame depths, the runtime's and the level's frame's
 // (vm's jitInLevelDepth: the runtime's past one for each level from the
@@ -962,9 +960,12 @@ func (g *nativeGen) jitOut() {
 // context, a frame given away by a call in tail position, or a run of a
 // native callee's own levels; a native callee's, but with a generator's
 // resumption possibly among the levels below it, or no closure in its
-// context; a closure of other code than the state's; a slot past the
-// frames' block at hand. Laid after the block's handlers and routines, so
-// that it moves none.
+// context; typed code, or a function with calls in tail position, as
+// Go's attach refuses them; a slot past the frames' block at hand. A
+// level of other code than the state's has the state's register code
+// and the context's Code written too, which the handlers' state is made
+// from at each call (jitSetUp). Laid after the block's handlers and
+// routines, so that it moves none.
 func (g *nativeGen) jitRebind() {
 	a := g.a
 	fail := g.jitInFailL
@@ -1063,14 +1064,29 @@ func (g *nativeGen) jitRebind() {
 	a.Op(Test, RDX, RDX, true)
 	a.Jcc(CondE, fail)
 	a.Store(R10, scr(sRC), RDX)
-	// The closure's register code the state's.
+	// The closure's register code: the state's, or, of other code, none Go's
+	// attach refuses -- typed code, which the typed table runs, or a
+	// function whose calls in tail position may give its frame away.
+	same := a.NewLabel()
 	a.Load(R8, RDX, offClCode)
 	a.AddMem(R8, R10, ncCCBase)
 	a.Load(R8, R8, offCCReg)
 	a.Load(R11, R10, ncSt)
 	a.CmpMem(R8, R11, offStC, true)
+	a.Jcc(CondE, same)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, fail)
+	a.LoadU8(RAX, R8, off("regCode.typed"))
+	a.Op(Test, RAX, RAX, false)
 	a.Jcc(CondNE, fail)
+	a.Load(RAX, RDX, off("closure.fn"))
+	a.LoadU8(RAX, RAX, off("Function.HasTailCall"))
+	a.Op(Test, RAX, RAX, false)
+	a.Jcc(CondNE, fail)
+	a.Bind(same)
 	// What jitIn checks, integers stored as they are.
+	a.Load(RAX, RDI, abi.OffCode)
+	a.Store(R10, off("nativeCtx.jitCode"), RAX)
 	a.Load(RAX, RDI, abi.OffLocals)
 	a.Store(R10, off("nativeCtx.jitLocals"), RAX)
 	a.Load(RAX, R10, scr(sV0))
@@ -1086,8 +1102,9 @@ func (g *nativeGen) jitRebind() {
 	a.ShiftImm(Shr, RAX, 4, true)
 	a.Store(R11, off("regState.wb"), RAX)
 	a.IncMem(R9, off("jitState.jitInRebinds"))
-	// Its registers, frame and closure, through the barrier: RDI the
-	// native context, R10 the flag, as the handlers have them.
+	// Its registers, frame, closure and register code, through the
+	// barrier: RDI the native context, R10 the flag, as the handlers have
+	// them.
 	a.MovRR(RDI, R10)
 	a.Load(R10, RDI, ncWB)
 	a.LoadU8(R10, R10, 0)
@@ -1103,6 +1120,12 @@ func (g *nativeGen) jitRebind() {
 		}},
 		{offStF, func() { a.Load(RCX, RDI, scr(sWin)) }},
 		{offStCl, func() { a.Load(RCX, RDI, scr(sRC)) }},
+		{offStC, func() {
+			a.Load(RCX, RDI, scr(sRC))
+			a.Load(RCX, RCX, offClCode)
+			a.AddMem(RCX, RDI, ncCCBase)
+			a.Load(RCX, RCX, offCCReg)
+		}},
 	} {
 		a.Load(RAX, RDI, ncSt)
 		a.Lea(RAX, RAX, f.at)

@@ -15,7 +15,8 @@ import (
 // checks nothing at its start, and one whose layout changed since panics
 // there, before a handler reads a field where it no longer is.
 func init() {
-	if unsafe.Offsetof((*Object)(nil).class) != 0 ||
+	if unsafe.Offsetof((*bytecode.Function)(nil).HasTailCall) != 205 ||
+		unsafe.Offsetof((*Object)(nil).class) != 0 ||
 		unsafe.Offsetof((*Object)(nil).flags) != 2 ||
 		unsafe.Offsetof((*Object)(nil).shape) != 24 ||
 		unsafe.Offsetof((*Object)(nil).valc) != 20 ||
@@ -32,9 +33,9 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).argStack) != 1240 ||
 		unsafe.Offsetof((*Runtime)(nil).atoms) != 8 ||
 		unsafe.Offsetof((*Runtime)(nil).backEdges) != 1528 ||
-		unsafe.Offsetof((*Runtime)(nil).blDue) != 10488 ||
-		unsafe.Offsetof((*Runtime)(nil).blDueN) != 10744 ||
-		unsafe.Offsetof((*Runtime)(nil).blDuePoll) != 10752 ||
+		unsafe.Offsetof((*Runtime)(nil).blDue) != 10504 ||
+		unsafe.Offsetof((*Runtime)(nil).blDueN) != 10760 ||
+		unsafe.Offsetof((*Runtime)(nil).blDuePoll) != 10768 ||
 		unsafe.Offsetof((*Runtime)(nil).charStrings) != 1640 ||
 		unsafe.Offsetof((*Runtime)(nil).cur) != 128 ||
 		unsafe.Offsetof((*Runtime)(nil).frameBase) != 152 ||
@@ -45,7 +46,7 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).interruptCounter) != 1368 ||
 		unsafe.Offsetof((*Runtime)(nil).jit) != 10096 ||
 		unsafe.Offsetof((*Runtime)(nil).jitEnabled) != 10088 ||
-		unsafe.Offsetof((*Runtime)(nil).jitLazyTop) != 10472 ||
+		unsafe.Offsetof((*Runtime)(nil).jitLazyTop) != 10488 ||
 		unsafe.Offsetof((*Runtime)(nil).keyAtoms) != 3704 ||
 		unsafe.Offsetof((*Runtime)(nil).latin1Strings) != 1648 ||
 		unsafe.Offsetof((*Runtime)(nil).maxFrames) != 160 ||
@@ -390,6 +391,7 @@ func init() {
 		unsafe.Offsetof((*regCode)(nil).siteName) != 8 ||
 		unsafe.Offsetof((*regCode)(nil).switches) != 112 ||
 		unsafe.Offsetof((*regCode)(nil).tailTo) != 61 ||
+		unsafe.Offsetof((*regCode)(nil).typed) != 62 ||
 		unsafe.Offsetof((*regState)(nil).c) != 16 ||
 		unsafe.Offsetof((*regState)(nil).cl) != 24 ||
 		unsafe.Offsetof((*regState)(nil).err) != 72 ||

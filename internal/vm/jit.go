@@ -179,6 +179,15 @@ type jitTestConfig struct {
 	// blCheckStamps has each baseline compile checked against one made
 	// without stamps (baseline.Template's CheckStamps).
 	blCheckStamps bool
+	// inLevel, where set, is given, at each region Go runs the frames of
+	// a callee jitIn made in (jitInRegion), and at each call of Go from a
+	// level whose native context is its own and current (jitInGoCall), the
+	// level's context, its native context and the run Go made of the
+	// level: a test's check that the native context holds what Go's attach
+	// writes for the level (jitInAttach), whether Go attached it or jitIn
+	// rebound it. The run is a copy: given by its address, it had made the
+	// run of every call of Go escape, an allocation each.
+	inLevel func(ctx *abi.Context, nc *nativeCtx, run jitRegRun)
 	// blCount is the runtime's JITBaselineCount.
 	blCount bool
 	// blBatch, where not 0, is the runtime's baseline batch, in

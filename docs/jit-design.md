@@ -1257,6 +1257,31 @@ What the work found that the architecture above does not yet place.
   (`jitRegNestedBegin`, `jitInMakeFrames`); 11,300 more are a level of
   other code whose closure's register code is not the state's.
 
+  Measured again at the frame depth native code runs the level at (the
+  replay above had run inside Go's call, past the frames Go makes for
+  it): no miss fails the top-frame check; 39,161 were levels of other
+  code, which jitIn now rebinds natively (`jitRebind`), and 23,254 the
+  same code's whose checks all pass. With the rebinding, Typescript's
+  misses of other code fall from 39,093 to 21,333 and its attaches from
+  62,523 to 43,140. What is left, counted natively: 24,464 of jitIn's
+  entries are refused at their first check, the level one the bridge
+  entered from the handlers' frames (abi.Context's Native), which Go
+  takes over (`jitBridgeTake`) before it gives it a native context --
+  stage 6's one loop removes that; and about 18,500 misses, of either
+  code, whose calls reached Go without entering jitIn, not classified
+  yet. Calls from inlined frames (16,754) are still Go's.
+
+  The rebinding of other code: projected, about 39,000 calls of Go
+  fewer, Typescript -0.4% to -0.7%. Measured on the Ryzen 5 3600
+  (placements, k = 4), 17,700 of them recovered: Typescript's run 2010.9
+  to 1991.5 ms first and steady (-1.0%, its first run faster at every
+  placement), 1047.2 to 1041.0 steady; with compiles in the background
+  1646.1 to 1629.1 (-1.0%), 975.1 to 962.1 steady (-1.3%); at
+  GOMAXPROCS=1 its steady run -1.5%. The micro-benchmarks' geomean
+  1.000, the V8 suite, Octane's total, Are We Fast Yet and ssr level,
+  the compiles' time 0.9% less. Open still: the bridged levels and the
+  misses that do not enter jitIn, above.
+
 ## The stages
 
 Each stage is a round of its own: one integration, one CI run, its own
