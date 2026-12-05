@@ -1255,7 +1255,14 @@ compile is done (`jitRegForAs`, outside `QJS_JIT_STRESS`'s schedule), or a
 call of Go the function's own code makes with its compile done
 (`jitRegCompileDueNow`, outside that schedule too): a
 compile handed to the workers marks its function's closure (`closureCode`'s
-`jitEnters`) so that its calls go to the JIT, and a call of code compiled again in the background installs the
+`jitEnters`) so that its calls go to the JIT -- but for a function with
+no code its native callers call by jitIn (`jitRegQueuedByJitIn`: a
+callee's compile for them, or one they know), whose calls stay jitIn's
+while it waits, its returns counting `jitQueuedPeriod` runs between
+calls of Go that look at the compile, count the work toward it
+(`jitRegWaited`; `jitRegDropStale` counts a period begun) and install it
+once done (`jitRegArmQueued`): each call of Go had cost about 250 ns,
+24,500 of them in Typescript's first run in the background -- and a call of code compiled again in the background installs the
 replacement as one of its first code does, taking the code its worker
 placed into the cache as the compile on the spot does its own
 (`jitRegPlaceWith`, below). What the questions the build asked appended to

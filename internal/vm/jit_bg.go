@@ -231,7 +231,11 @@ func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 			s.regPendingJobs = map[jitKey]*jitRegJob{}
 		}
 		s.regPendingJobs[j.key] = j
-		if cc := j.cl.closureCode; cc != nil {
+		if r.jitRegQueuedByJitIn(j.cl, j.callee) {
+			// Its native callers' calls jitIn's while it waits, a period
+			// of its runs between looks at the compile.
+			r.jitRegArmQueued(j.cl, r.jitRegLifeOf(j.cl))
+		} else if cc := j.cl.closureCode; cc != nil {
 			// Its calls go to the JIT, which installs it once done
 			// (jitRegEnter).
 			cc.jitEnters = true
@@ -294,6 +298,11 @@ func (r *Runtime) jitRegDropStale() {
 	for i := 0; i < len(s.regJobs); {
 		j := s.regJobs[i]
 		w := j.waited.Load()
+		if cc := j.cl.closureCode; cc != nil && !cc.jitEnters && cc.jitRegTickSet > cc.jitRegTick {
+			// Runs jitIn made of it while it waits (jitRegArmQueued), not
+			// yet a period's: work since the last look all the same.
+			w += cc.jitRegTickSet - cc.jitRegTick
+		}
 		if j.osrAt != 0 || j.seen < 0 || w != j.seen || !j.state.CompareAndSwap(jitJobQueued, jitJobAbandoned) {
 			j.seen = w
 			i++

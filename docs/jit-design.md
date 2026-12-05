@@ -1186,7 +1186,7 @@ What the work found that the architecture above does not yet place.
   Typescript +1.9% (faster at one placement), AWFY and ssr level; the
   interpreter's hot code the same, the feedback handlers 30 instructions
   longer.
-- **jitIn for callees whose compile is queued.** Open. A function whose
+- **jitIn for callees whose compile is queued.** Closed. A function whose
   compile is under way in the background has `jitEnters` set until its
   code is installed, and jitIn takes no such callee: each of its native
   callers' calls is a call of Go for the whole of the queue's wait,
@@ -1195,6 +1195,43 @@ What the work found that the architecture above does not yet place.
   and 7,323 in two runs). jitIn could take a callee whose only reason
   for `jitEnters` is its queued compile, its runs counted as before,
   and leave its calls to Go again at the install.
+
+  Closed: a callee with no code whose compile for its native callers is
+  queued, or one they know, stays jitIn's while it waits
+  (`jitRegQueuedByJitIn`, `jitRegArmQueued`); its returns count
+  `jitQueuedPeriod` (16) runs between the calls of Go that look at the
+  compile, count the period's work toward it, and install it once done.
+  Projected: Typescript's first run in the background about 0.5% less,
+  Gameboy's about 1.3%, Box2D's about 0.4%. Measured on the Ryzen 5 3600
+  with direct entry beside it, Octane's Typescript, PdfJS, Gameboy and
+  Box2D with compiles in the background: 1145.4 to 1116.2 ms steady
+  (-2.6%), 2154.1 to 2118.0 first and steady (-1.7%); Gameboy's first
+  run 183.1 to 173.3 (-5.3%, faster at every placement), Typescript's
+  steady run 964.4 to 933.7 (-3.2%), its first 1678.9 to 1652.0 --
+  more than projected, the queue's waits longer on six cores than the
+  Threadripper's counts were taken on.
+- **A callee invalidated by its inlined copy's deoptimization is not
+  compiled again.** Open. Where a caller's code inlined a callee and the
+  callee's feedback changes, the inlined copy's guard fails and the
+  deoptimization invalidates the callee's own code too; the callee is
+  then not compiled again, whatever it runs. Typescript's AST walker
+  leaves seven of its walk*Children callees invalid at a run's end, four
+  at every base since the tier policy; walkBoundDeclChildren's 11,194
+  calls, native at the base before the negation's lattice, run in the
+  interpreter after it. Where the walker's code was compiled again
+  first, before its copy met the change, the callee kept its code.
+  A callee invalidated so should be compiled again once a fresh budget
+  is spent, as one its own code deoptimized is.
+- **jitIn's levels.** Open. jitIn takes a callee only from a level whose
+  native context is its own and current (`jitInAttach`, `jitIn`'s
+  checks). In Typescript's first run in the background about 54,000
+  calls of Go are of callees jitIn takes, refused at the level: its
+  native context stale (missed: stale code, 38,525 calls in the
+  foreground run's counts), the call made from an inlined frame (13,688),
+  or attached to another code's level (26,460). Each is about 250 ns, a
+  few per cent of the run. Rebinding a stale context natively, as
+  `jitRebind` does for a later run of the same code, and calls from
+  inlined frames are the two to look at first.
 
 ## The stages
 

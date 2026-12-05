@@ -821,6 +821,40 @@ func (r *Runtime) jitRegArm(cl *closure, c *regCode) {
 	}
 	cc.jitRegTick, cc.jitRegTickSet = left, left
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
+	if cc.jitEnters && r.jitRegQueuedByJitIn(cl, false) {
+		r.jitRegArmQueued(cl, life)
+	}
+}
+
+// jitQueuedPeriod is how many runs of a function whose compile is queued in
+// the background, run by jitIn meanwhile (jitRegArmQueued), its returns
+// count between the calls of Go that look at the compile.
+const jitQueuedPeriod = 16
+
+// jitRegQueuedByJitIn reports whether cl's function, whose compile is
+// queued in the background -- for its native callers (callee), or one
+// they know (jitInKnown) -- is run by jitIn while it waits: one with no
+// code, register code jitIn runs, in a runtime whose handlers make such
+// calls (jitInOn).
+func (r *Runtime) jitRegQueuedByJitIn(cl *closure, callee bool) bool {
+	cc := cl.closureCode
+	return cc != nil && cc.jitReg == nil && cc.reg != nil && cc.reg.jitIn && (callee || cc.jitInKnown) &&
+		r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil && r.jitInOn()
+}
+
+// jitRegArmQueued has the native callers of cl's function, life its state,
+// whose compile is queued in the background (jitRegQueuedByJitIn), call it
+// by jitIn while it waits, its returns counting jitQueuedPeriod runs: their
+// end sends one call to Go (jitEnters), which counts their work toward the
+// compile (jitRegWaited), installs it where it is done (jitDrain) and arms
+// the count again where it is not. Its calls had all gone to Go while it
+// was queued, about 250 ns each: 24,500 of Typescript's first run in the
+// background, 6,700 of Gameboy's.
+func (r *Runtime) jitRegArmQueued(cl *closure, life *jitEntry) {
+	cc := cl.closureCode
+	life.invoked = jitRegInvoked(cl, life)
+	cc.jitRegTick, cc.jitRegTickSet = jitQueuedPeriod, jitQueuedPeriod
+	cc.jitInKnown, cc.jitEnters = true, false
 }
 
 // jitRegArmFed has the feedback dispatcher's returns count the runs of cl's
@@ -838,6 +872,9 @@ func (r *Runtime) jitRegArmFed(cl *closure, c *regCode, life *jitEntry) {
 	left := max((jitBudgetForFeedback-life.invoked*n+n-1)/n, 1)
 	cc.jitRegTick, cc.jitRegTickSet = left, left
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
+	if cc.jitEnters && r.jitRegQueuedByJitIn(cl, false) {
+		r.jitRegArmQueued(cl, life)
+	}
 }
 
 // jitRegHot spends work of the budget of cl's function, its register code
