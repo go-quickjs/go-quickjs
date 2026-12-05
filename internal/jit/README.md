@@ -3292,7 +3292,13 @@ spills the interval whose cost in a slot is least for what spilling it frees
 its block -- as LLVM's linear scan weighed intervals by their uses'
 frequency over their length; of those alike, one it splits (below), which
 loads nothing back, and then the one that ends last. A
-budget loop's register goes first, its loop then counting in memory. A phi's
+budget loop's register goes first, its loop then counting in memory -- but
+for a value live across the loop that none of its code reads, its exits'
+states alone, which goes to its slot instead (`idleAcross`, what each loop
+reads found once, `loopReads`): its slot costs the loop's turns nothing,
+where the counter in memory costs each a load and a store. A loop whose
+counter is an int32 had lost the budget's register so, for two values it
+never touched. A phi's
 edge move to a slot its phi or argument already holds, and may share, costs
 nothing, and so is taken off the cost of that value in a slot (`inSlot`):
 spilled together, the two share the slot and the edge moves nothing.

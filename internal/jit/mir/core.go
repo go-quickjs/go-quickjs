@@ -187,6 +187,30 @@ func (c *core) loopBudget(b *ssa.Block) int {
 	return -1
 }
 
+// loopReads is, by value ID for the function's nf values, a mask of the
+// budget loops (of the first 64) whose blocks' operations or controls
+// read the value.
+func (c *core) loopReads(nf int) []uint64 {
+	read := c.words(nf)
+	for _, b := range c.f.Blocks {
+		k := c.loopBudget(b)
+		if k < 0 || k >= 64 {
+			continue
+		}
+		c.steps += len(b.Values)
+		bit := uint64(1) << k
+		for _, v := range b.Values {
+			for _, a := range v.Args {
+				read[a.ID] |= bit
+			}
+		}
+		if b.Control != nil {
+			read[b.Control.ID] |= bit
+		}
+	}
+	return read
+}
+
 // findBudgets finds the loops that count their budget in a register
 // (budget): each loop's body -- the blocks its header reaches that reach
 // one of its back edges without passing it -- that holds no other loop's
@@ -2565,6 +2589,32 @@ func (c *core) allocate() error {
 		ends := c.words(len(cls))[:0]
 		budgets := 0
 		nf := c.f.NumValues()
+		// idleAcross is, for budget interval it, the active interval of
+		// least cost in a slot (aCost) that no value or control of its
+		// loop's blocks reads, or -1: a value the loop carries for its
+		// exits' states, which read its slot as well, and the code after
+		// it. What each loop reads (loopReads) is found once, in one walk,
+		// at the first ask.
+		var readBy []uint64
+		idleAcross := func(it *interval) int {
+			k := it.v.ID - nf
+			if float || k < 0 || k >= len(c.budgets) || k >= 64 || len(active) == 0 {
+				return -1
+			}
+			if readBy == nil {
+				readBy = c.loopReads(nf)
+			}
+			best := -1
+			for i, a := range active {
+				if a.v.ID >= nf || readBy[a.v.ID]&(1<<k) != 0 {
+					continue
+				}
+				if best < 0 || aCost[i] < aCost[best] || aCost[i] == aCost[best] && aEnd[i] > aEnd[best] {
+					best = i
+				}
+			}
+			return best
+		}
 		push := func(k int) {
 			ends = append(ends, uint64(spilled[k].end)<<32|uint64(k))
 			for i := len(ends) - 1; i > 0; {
@@ -2945,6 +2995,21 @@ func (c *core) allocate() error {
 					if a.v.ID >= nf {
 						victim, vi, split = a, i, false
 					}
+				}
+			}
+			if victim.v.ID >= nf {
+				// A budget loop's register to give up -- none free as the
+				// loop begins, or one its body wants: a value live across
+				// the loop that none of its code reads -- read before it
+				// and after, its frame states alone in it -- gives up its
+				// register instead, which costs the loop's turns nothing,
+				// where counting in memory costs each a load and a store
+				// (counterChain). A loop whose counter is an int32 had lost
+				// its budget's register so, the caller's returned value and
+				// a cell's value read before it in two registers the loop
+				// never touched.
+				if i := idleAcross(victim); i >= 0 {
+					victim, vi, split = active[i], i, false
 				}
 			}
 			budget := victim.v.ID >= nf
