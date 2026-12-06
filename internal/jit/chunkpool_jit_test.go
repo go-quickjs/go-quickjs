@@ -26,6 +26,34 @@ func waitChunkFill(t *testing.T) {
 	}
 }
 
+// settleChunks runs the cleanups of the code earlier tests abandoned,
+// which release their chunks whenever a collection finds them, until a
+// collection releases none: a count taken after it moves only with what
+// the caller places and releases. Each round collects and waits for a
+// cleanup registered before the collection to run.
+func settleChunks(t *testing.T) {
+	t.Helper()
+	last := int64(-1)
+	for range 20 {
+		waitChunkFill(t)
+		ran := make(chan struct{})
+		runtime.AddCleanup(new([16]byte), func(ch chan struct{}) { close(ch) }, ran)
+		runtime.GC()
+		select {
+		case <-ran:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a cleanup has not run 10s after a collection")
+		}
+		waitChunkFill(t)
+		now := chunksMapped.Load()
+		if now == last {
+			return
+		}
+		last = now
+	}
+	t.Fatal("the mapped chunks still change after 20 collections")
+}
+
 // The process keeps at most spareChunks spare chunks, spareChunks times
 // chunkBytes bytes, of every chunk its arenas let go of, and maps none it
 // does not keep: placing twice as many chunks' code and releasing it all
@@ -35,7 +63,13 @@ func TestChunkPoolCap(t *testing.T) {
 	if !Supported() {
 		t.Skip("no native code")
 	}
-	waitChunkFill(t)
+	// The count is the process's: an earlier test's abandoned code
+	// released while this one runs moved it under the count taken here.
+	// Code abandoned here stands for theirs.
+	if _, err := PlaceRaw(NewArena(), make([]byte, chunkBytes/2+64)); err != nil {
+		t.Fatal(err)
+	}
+	settleChunks(t)
 	DropIdleSpares()
 	DropIdleSpares()
 	base := chunksMapped.Load()
