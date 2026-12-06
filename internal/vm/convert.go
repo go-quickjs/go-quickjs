@@ -84,7 +84,7 @@ func (r *Runtime) ordinaryToPrimitive(v Value, h hint) (Value, error) {
 		if !isCallable(method) {
 			continue
 		}
-		res, err := r.call(method, v, nil)
+		res, err := callConversion[struct{}](r, method, v)
 		if err != nil {
 			return Undefined, err
 		}
@@ -1022,4 +1022,16 @@ func cmpBigIntFloat(b *BigInt, f float64) cmpResult {
 		return cmpGreater
 	}
 	return cmpEqual
+}
+
+// callConversion uses the direct callback path for script methods.
+// Keep the framed call at the depth limit and when metering.
+// The instantiation keeps the helper outside the hot VM code.
+func callConversion[_ any](r *Runtime, method, receiver Value) (Value, error) {
+	if r.frameDepth < r.maxFrames && r.meter == nil {
+		if fd := method.Object().fn(); fd != nil && fd.closure != nil {
+			return r.callDirect(method, receiver, nil)
+		}
+	}
+	return r.call(method, receiver, nil)
 }
