@@ -429,6 +429,20 @@ function set_from_values(n)
     return n * 256;
 }
 
+/* Multiplication by an odd number permutes the 256 input positions. */
+function set_from_values_permuted(n)
+{
+    var values = [], sum = 0;
+    for (var i = 0; i < 256; i++)
+        values.push(((i * 73) & 255) % 192);
+    for (var j = 0; j < n; j++) {
+        var set = new Set(values);
+        sum += set.size + set.has(j & 255);
+    }
+    global_res = sum;
+    return n * 256;
+}
+
 /* Only four distinct values occur in this 256-element input. */
 function set_from_values_duplicates(n)
 {
@@ -460,6 +474,22 @@ function map_from_entries(n)
     var entries = [], sum = 0;
     for (var i = 0; i < 256; i++)
         entries.push([i, i + 1]);
+    for (var j = 0; j < n; j++) {
+        var m = new Map(entries);
+        sum += m.size + m.get(j & 255);
+    }
+    global_res = sum;
+    return n * 256;
+}
+
+/* Multiplication by an odd number permutes the 256 input positions. */
+function map_from_entries_permuted(n)
+{
+    var entries = [], sum = 0;
+    for (var i = 0; i < 256; i++) {
+        var key = (i * 73) & 255;
+        entries.push([key, key + 1]);
+    }
     for (var j = 0; j < n; j++) {
         var m = new Map(entries);
         sum += m.size + m.get(j & 255);

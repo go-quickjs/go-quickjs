@@ -572,3 +572,16 @@ func TestStaleSiteMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+func TestPermutedCollectionMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + `
+		[set_from_values_permuted(257), global_res,
+		 map_from_entries_permuted(257), global_res].join(":")
+	`)
+	if err != nil || v.String() != "65792:49537:65792:98689" {
+		t.Fatalf("permuted collections: got %v, %v", v, err)
+	}
+}
