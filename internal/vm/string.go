@@ -923,6 +923,8 @@ func (s *String) cut(dst *String, from, to, length int, ascii bool) *String {
 // between the halves of a pair, which WTF-8 spells as one code point, and
 // will not where finding the first byte would read further than encoding the
 // piece would. It is given 0 <= start < end <= s.length, and flattens s.
+// On failure to is zero unless only the end splits a pair, in which
+// case [from, to) includes the whole pair.
 func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) {
 	if start > 4*(end-start)+64 {
 		return 0, 0, false, false
@@ -965,7 +967,7 @@ func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) 
 			ascii = false
 		default:
 			if u+1 == end {
-				return 0, 0, false, false
+				return from, i + 4, false, false
 			}
 			i += 4
 			u++
@@ -1523,4 +1525,38 @@ func bigIntFromFloat(f float64) (*BigInt, bool) {
 	b := newBigWords(len(mag), neg)
 	copy(b.words(), mag)
 	return b, true
+}
+
+// padPrefix writes a short result with a truncated filler. A prefix
+// always has a byte range, possibly including a final half to drop.
+// Neither end of s can form a pair with the filler. Three bytes per
+// unit bound the result, including a high surrogate at the cut.
+func padPrefix(s, pad *String, need int, start bool) *String {
+	_, to, ascii, whole := pad.sharedSubstring(0, need)
+	f := pad.s[:to]
+	g := s.Go()
+	n := len(f) + len(g)
+	if !whole {
+		n--
+	}
+	out, b := newStringBytes(n)
+	at := 0
+	if !start {
+		at = copy(b, g)
+	}
+	if whole {
+		at += copy(b[at:], f)
+	} else {
+		at += copy(b[at:], f[:to-4])
+		c, _ := wtf8.DecodeRune(f[to-4:])
+		hi, _ := utf16.EncodeRune(c)
+		at = len(wtf8.AppendRune(b[:at], hi))
+	}
+	if start {
+		copy(b[at:], g)
+	}
+	out.setBytes(b)
+	out.length, out.ascii = s.length+need, s.ascii && ascii
+	out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+	return out
 }

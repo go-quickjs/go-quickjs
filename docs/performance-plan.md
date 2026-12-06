@@ -245,10 +245,11 @@ the program's own objects, which only allocating less removes.
   - Lending and returning the matcher's state cost 3 to 4% on many short
     ASCII matches (2026-10-21, *unverified*); `wtf8.ToUTF16` and split's
     appends allocate; `lastIndex` could have a layout made in advance.
-- **String's methods.** padStart and padEnd with a filler past ASCII, and a
-  repeat of a string that ends in a high surrogate and begins with a low
-  one, take the old builder; the annex B HTML methods build Go strings and
-  scan them again. Behind QuickJS on the old tiers (`3141a88`):
+- **String's methods.** padStart and padEnd with a filler past ASCII, past
+  a short result (`padPrefix`), and a repeat of a string that ends in a
+  high surrogate and begins with a low one, take the old builder; the
+  annex B HTML methods build Go strings and scan them again. Behind
+  QuickJS on the old tiers (`3141a88`):
   `String.fromCharCode` of two arguments (113 to 119 ns against 83),
   startsWith and endsWith past ASCII (110 to 127 against 79 to 84), substr
   (124 against 105) (*needs timing*).

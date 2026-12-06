@@ -738,3 +738,35 @@ func TestStringSharesItsLastWord(t *testing.T) {
 		t.Error("the flattened string is wrong")
 	}
 }
+
+func TestPadPrefixUnits(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	thisStr := func(_ *Runtime, v Value) (*String, error) { return v.String(), nil }
+	for _, f := range [][]uint16{
+		{'a', 0, 0xe9, 0xffff, 0xd83d, 0xde00, 'z'},
+		{0xdc00, 0xd800, 0xd801, 0xdc01, 'x'},
+		{0xd83d, 0xde00, 0xd83e, 0xde01},
+	} {
+		for _, s := range [][]uint16{nil, {'a'}, {0xdc00, 'x', 0xd800}} {
+			for n := 1; n < len(f); n++ {
+				for _, start := range []bool{false, true} {
+					a, b := s, f[:n]
+					if start {
+						a, b = b, a
+					}
+					want := fromUnits(slices.Concat(a, b))
+					v, err := r.padString(thisStr, Str(fromUnits(s)), []Value{Int(n + len(s)), Str(fromUnits(f))}, start)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := v.String()
+					if got.Go() != want.Go() || got.length != want.length || got.ascii != want.ascii ||
+						got.startsLow != want.startsLow || got.endsHigh != want.endsHigh {
+						t.Fatalf("joining %x and %x: got %+v, want %+v", a, b, got, want)
+					}
+				}
+			}
+		}
+	}
+}

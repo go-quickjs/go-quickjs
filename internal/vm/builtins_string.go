@@ -672,6 +672,9 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 	// the halves of a pair joined where one copy meets the next.
 	var filler *String
 	if need <= pad.Len() {
+		if need < pad.length && target < ropeThreshold/3 && !s.startsLow && !s.endsHigh {
+			return Str(padPrefix(s, pad, need, atStart)), nil
+		}
 		filler = r.kept(pad, pad.Substring(0, need))
 	} else {
 		filler = repeatFlatString(pad, pad.Go(), need/pad.Len())
