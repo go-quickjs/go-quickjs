@@ -3132,10 +3132,19 @@ against its base (steady run, then first run):
   +0.1% on the spot, -0.6% and +0.4% in the background; the V8 suite
   -0.2% and +1.0%, Are We Fast Yet +0.0% and -0.0%, ssr +0.5% and
   -0.9%; the compile gate level.
+- *The bridge's entries are judged by nothing.* They cost no round trip
+  through Go: the bridge enters code at every call its check lets it,
+  from its link on, where it had left Go each window of judgment begun
+  afresh -- a function's first, a compile's, a retry's -- and one call in
+  129 after it, each a Go entry judged as any. What a level the bridge
+  entered makes Go do judges it: the call of Go or the exit Go takes it
+  over at, a stretch, its entry not (`judgedStretches`), and every one
+  after. A forwarder Typescript's levels call (`parseComments`), judged
+  slow by the samples' crossings against its little work, is judged so
+  no more.
 
-Not landed yet: the entry word for optimized code, and the judgment of
-entries the bridge makes; and the levels Go unwinds in a stretch Go's own
-loop runs, still a loop of their own each.
+Not landed yet: the entry word for optimized code; and the levels Go
+unwinds in a stretch Go's own loop runs, still a loop of their own each.
 
 Follow-ups, each separable:
 

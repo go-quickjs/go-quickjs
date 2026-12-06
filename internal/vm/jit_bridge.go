@@ -42,18 +42,14 @@ var JITBridgeOff bool
 // end in Go closes -- and not typed code. Arguments kept the bridge gives
 // the code, as a native call does (bridgeIn), and its return gives back as
 // ret does. Asked at a call Go makes for the handlers (nativeJITCall), once
-// for each code -- once Go has judged the function's code at its entries
-// (jitRegStretchWork, jitSSAProbe of them) since its window of judgment
-// began afresh (jitEntry's bridgeAt): the first window's judgment, a
-// compile's and a retry's Go's, as before the bridge, every later one the
-// bridge's samples' (jitBridgeSample). Judged by the samples alone, from
-// its first calls, a function had to be called 8,256 times to be judged
-// at all, and of Typescript's 88 functions judged slow 28 were not.
+// for each code. The bridge's entries are judged by nothing: they cost no
+// round trip through Go, and what a level they began makes Go do -- a call
+// of Go, an exit -- is a stretch of the code's, judged as any
+// (jitBridgeTake, judgedStretches).
 func (r *Runtime) jitBridgeLink(cl *closure, rc *regCode) {
 	s := r.jit
 	e := cl.closureCode.jitReg
-	if JITBridgeOff || s == nil || e == nil || e.in != nil || e.code == nil || e.invalid || e.p == nil ||
-		e.life == nil || e.life.ssaStats.judged <= e.life.bridgeAt || e.life.ssaStats.judged == 0 {
+	if JITBridgeOff || s == nil || e == nil || e.in != nil || e.code == nil || e.invalid || e.p == nil || e.life == nil {
 		return
 	}
 	if e.osrAt != 0 || e.frameOnly {
@@ -68,7 +64,7 @@ func (r *Runtime) jitBridgeLink(cl *closure, rc *regCode) {
 		return
 	}
 	if l := s.regLinkOf(cl, rc); l.entry != 0 && l.entry == e.code.CallEntry() {
-		e.in, e.inEntry, e.bridgeLeft = l, l.entry, jitBridgeSample
+		e.in, e.inEntry = l, l.entry
 	}
 }
 
@@ -99,8 +95,10 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 // before it enters the code: the callee's frame made (it is n's top), the
 // level's run and its stretch (regRuns, regBridge), the run calls of Go
 // are of, its context a run's that Go entered (no ReturnTo, not a native
-// call's), and the code's hold, which the stretch's end lets go of; its
-// entry counted as Go's.
+// call's), and the code's hold, which the stretch's end lets go of. Its
+// entry is the bridge's, no round trip through Go: a start of the
+// function's, but no stretch its code is judged by (judgedStretches), as
+// the call of Go or the exit it is taken over at is.
 func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	s := r.jit
 	c := s.ssaCtxs[idx]
@@ -119,8 +117,12 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	}
 	e.runs++
 	e.life.takes++
-	// From here a stretch of Go's, judged as one Go entered
-	// (jitRegStretchWork): counted as its entry and start are.
+	// From here a stretch of Go's, counted as its start and entry -- how
+	// often the code ran, which its uses and its compiles again are reckoned
+	// by -- but not judged as an entry (judgedStretches, by takes): the
+	// bridge entered it at no round trip's cost. Judged so, a body of a few
+	// dozen instructions the bridge entered, which made a call of Go at each
+	// call, had been two stretches a call, and judged slow.
 	e.life.starts++
 	e.life.ssaStats.entries++
 	s.entries++
@@ -428,6 +430,24 @@ func (s *jitState) jitBridgeClean() {
 		clear(c.Keep[:s.ssaKeeps])
 		c.Closure, c.Upvalues, c.Cells, c.FrameThis = nil, nil, nil, nil
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
+	}
+}
+
+// jitEntriesClean lets go of, as the runtime's turn ends with no frame
+// running (jitReturned), the cache entry each native context the runtime
+// keeps for its next run made its last callee's frame from (nativeCtx's
+// jitE): the callee's closure and register code, which jitIn and the
+// native Call write there at each call they make and an exit clears
+// (nativeJITExit), but a call that returned natively left. A pooled
+// context had kept a closure of a realm the host dropped, and the realm
+// with it, for as long as no exit came on it.
+func (r *Runtime) jitEntriesClean() {
+	for _, st := range [...]*regState{r.regFree, r.regFreeTyped} {
+		for ; st != nil; st = st.next {
+			if n := st.native; n != nil && n.jitE.cl != nil {
+				n.jitE = regCallCache{}
+			}
+		}
 	}
 }
 

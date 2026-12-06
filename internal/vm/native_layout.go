@@ -192,7 +192,6 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 
 		"frameBlockSize":  frameBlockSize,
 		"tailCallDepth":   uint64(tailCallDepth),
-		"jitBridgeSample": jitBridgeSample,
 		"linearScanLimit": uint64(linearScanLimit),
 		"maxCacheFills":   uint64(maxCacheFills),
 		"fwdApply":        uint64(fwdApply),

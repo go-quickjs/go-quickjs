@@ -138,11 +138,6 @@ func (g *nativeGen) bridgeCheck() {
 	a.Bind(scope)
 	a.OpMem(Cmp, RAX, R9, off("jitState.ssaShared")+off("jitShared.global"), true)
 	a.Jcc(CondNE, fail)
-	// One call past each jitBridgeSample Go's, which judges the code at
-	// its entry (jitRegEntry's bridgeLeft, counted again from here).
-	a.DecMem(RDX, off("jitRegEntry.bridgeLeft"))
-	sampled := a.NewLabel()
-	a.Jcc(CondS, sampled)
 	// On: the registers back, and whether the callee keeps its arguments
 	// (sEnt), its frame then an entered one's, which keeps them, whose
 	// code the bridge gives them (bridgeIn).
@@ -157,9 +152,6 @@ func (g *nativeGen) bridgeCheck() {
 	a.JmpMem(RDI, scr(sTop))
 	// No context free: counted (JITBridgeCounts), the call Go's, which
 	// makes more of them where it may (jitGrowContexts).
-	a.Bind(sampled)
-	a.StoreImm(RDX, off("jitRegEntry.bridgeLeft"), jitBridgeSample)
-	a.Jmp(fail)
 	a.Bind(noCtx)
 	a.IncMem(R9, off("jitState.bridgeNoCtx"))
 	a.Bind(fail)

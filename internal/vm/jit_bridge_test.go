@@ -212,12 +212,12 @@ func TestBridgeFallsBack(t *testing.T) {
 	})
 }
 
-// TestBridgeSamples has the bridge leave one call in jitBridgeSample+1 to
-// Go, which enters the code itself and judges it there, as at any of its
-// entries (jitRegStretchWork): of the handlers' calls of healthy code,
-// the rest are the bridge's, whose back edges count toward the function's
-// next compile.
-func TestBridgeSamples(t *testing.T) {
+// TestBridgeEntersEveryCall has the bridge enter healthy code at every
+// call of the handlers': none left to Go to judge the code at its entry,
+// which costs no round trip, so that Go's starts of the code are only the
+// levels it took over (jitBridgeTake: a stress's poll, say), and the
+// bridge's runs' back edges count toward the function's next compile.
+func TestBridgeEntersEveryCall(t *testing.T) {
 	const setup = `
 	function f(x) { var t = 0; for (var k = 0; k < 20; k++) t += x; return t }
 	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s }`
@@ -235,29 +235,26 @@ func TestBridgeSamples(t *testing.T) {
 	if e == nil || e.in == nil || e.life == nil {
 		t.Fatal("f's code not entered by the bridge to begin with")
 	}
-	// Counted from here, as after a sample.
-	e.bridgeLeft = jitBridgeSample
-	const n = 10 * (jitBridgeSample + 1)
+	const n = 1290
 	ins, _, _ := r.JITBridgeCounts()
 	// The runs' work, the bridge's (bridgeWork) or, where a run polled and
 	// Go took it over (a stress's budget of three back edges), its
 	// stretches' (ssaStats' work).
 	runWork := func() uint64 { return e.life.bridgeWork + e.life.ssaStats.work }
-	starts, work := e.life.starts, runWork()
+	starts, takes, work := e.life.starts, e.life.takes, runWork()
 	fcl := jitClosureOfForTest(t, r, "f")
 	spent := r.jitRegSpent(fcl.reg, e)
 	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(10*n*(n-1)) {
 		t.Fatalf("caller(%d) = %v, %v", n, v, err)
 	}
 	ins2, _, _ := r.JITBridgeCounts()
-	// Go's entries are the samples, and the levels it took over from the
-	// bridge (jitBridgeTake), its stretches too.
-	if bridged, byGo := ins2-ins, e.life.starts-starts; bridged != n-10 || byGo < 10 {
-		t.Errorf("of %d calls, %d entered by the bridge and %d by Go; want %d and at least 10", n, bridged, byGo, n-10)
+	// Every call the bridge's; Go's starts the levels it took over alone.
+	if bridged, byGo, taken := ins2-ins, e.life.starts-starts, e.life.takes-takes; bridged != n || byGo != taken {
+		t.Errorf("of %d calls, %d entered by the bridge; Go started the code %d times, %d of them levels it took over: want %d and none but those", n, bridged, byGo, taken, n)
 	}
 	// The bridge's runs' back edges, 19 a call at the loop's mean length,
 	// counted toward the function's next compile (jitEntry's bridgeWork).
-	if got, want := runWork()-work, uint64(n-10)*19*uint64(e.loopMean); got < want {
+	if got, want := runWork()-work, uint64(n)*19*uint64(e.loopMean); got < want {
 		t.Errorf("the bridge's runs counted %d of work, want at least %d", got, want)
 	}
 	// And spent toward it (jitRegSpent, which a learned or due compile is
@@ -265,16 +262,16 @@ func TestBridgeSamples(t *testing.T) {
 	// by their calls alone, the bridge's runs had a function's code compiled
 	// again later than Go's runs of it, Typescript's walker family's
 	// compiles and inlining moved.
-	if got, want := r.jitRegSpent(fcl.reg, e)-spent, int64(n-10)*int64(len(fcl.reg.rc.Code))+int64(runWork()-work); got < want {
+	if got, want := r.jitRegSpent(fcl.reg, e)-spent, int64(n)*int64(len(fcl.reg.rc.Code))+int64(runWork()-work); got < want {
 		t.Errorf("the function's spent work grew %d over the bridge's runs, want at least %d", got, want)
 	}
 }
 
-// TestBridgeRetryJudgedByGo has code judged slow retried (jitRegRetrySlow)
-// with its link for the bridge let go of: the retry's window of judgment
-// Go's entries judge, as the first window's (jitEntry's bridgeAt), and the
-// bridge enters the code again only once Go has judged it.
-func TestBridgeRetryJudgedByGo(t *testing.T) {
+// TestBridgeRetryEntersAtOnce has code judged slow retried
+// (jitRegRetrySlow): the bridge enters it again from the retry's next call,
+// its link kept, no window of Go's entries judging it first -- its entries
+// cost no round trip, and what it makes Go do judges it.
+func TestBridgeRetryEntersAtOnce(t *testing.T) {
 	const setup = `
 	function f(x) { var t = 0; for (var k = 0; k < 20; k++) t += x; return t }
 	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s }`
@@ -292,30 +289,29 @@ func TestBridgeRetryJudgedByGo(t *testing.T) {
 	if e == nil || e.in == nil || e.life == nil {
 		t.Fatal("f's code not entered by the bridge to begin with")
 	}
-	// Judged slow, its next call Go's retry.
-	life := e.life
-	life.entrySlow = true
-	life.slowCalls = life.slowSince + jitNativeRetry<<life.slowBackoff - 1
-	if _, err := r.Run(compileForTest(t, "caller(1)")); err != nil {
-		t.Fatal(err)
-	}
-	if life.entrySlow || e.in != nil || life.bridgeAt != life.ssaStats.judged {
-		t.Fatalf("retried: slow %v, link %v, bridgeAt %d of judged %d", life.entrySlow, e.in != nil, life.bridgeAt, life.ssaStats.judged)
-	}
 	run := func(n int) uint64 {
 		t.Helper()
 		ins, _, _ := r.JITBridgeCounts()
-		if _, err := r.Run(compileForTest(t, fmt.Sprintf("caller(%d)", n))); err != nil {
-			t.Fatal(err)
+		if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(10*n*(n-1)) {
+			t.Fatalf("caller(%d) = %v, %v", n, v, err)
 		}
 		after, _, _ := r.JITBridgeCounts()
 		return after - ins
 	}
-	if n := run(jitSSAProbe / 2); n != 0 {
-		t.Errorf("%d calls by the bridge before Go judged the retried code", n)
+	// Judged slow: the handlers run it in place, the bridge entering it
+	// not at all, each call counted toward the retry.
+	life := e.life
+	life.entrySlow = true
+	life.slowCalls = life.slowSince
+	if n := run(10); n != 0 {
+		t.Errorf("%d calls by the bridge of code judged slow", n)
 	}
-	run(jitSSAProbe)
-	if n := run(100); n == 0 {
-		t.Error("the bridge did not enter the code again once Go had judged it")
+	if life.slowCalls-life.slowSince != 10 {
+		t.Errorf("%d calls counted toward the retry, want 10", life.slowCalls-life.slowSince)
+	}
+	// Its next call the retry's, the rest the bridge's.
+	life.slowCalls = life.slowSince + jitNativeRetry<<life.slowBackoff - 1
+	if n := run(100); life.entrySlow || e.in == nil || n < 99 {
+		t.Fatalf("retried: slow %v, link %v, %d of 100 calls by the bridge, want 99 at least", life.entrySlow, e.in != nil, n)
 	}
 }

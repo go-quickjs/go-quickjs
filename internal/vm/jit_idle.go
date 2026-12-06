@@ -37,6 +37,7 @@ func jitReturned(r *Runtime) {
 		return
 	}
 	s.jitBridgeClean()
+	r.jitEntriesClean()
 	s.flush()
 	s.regAgeParked(s.flushNow(), r.jitStress.park)
 	if r.jitStress.park {

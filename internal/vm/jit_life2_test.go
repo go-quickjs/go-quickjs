@@ -161,10 +161,9 @@ function g(n) { var o = [1], s = 0; for (var i = 0; i < n; i++) s += f(o, i); re
 		if got := regNativeShow(r, v, err); got != "2001000" {
 			t.Fatalf("g(%d) = %q, want 2001000", n, got)
 		}
-		// But the bridge's samples (jitBridgeSample), each Go's call after
-		// a bridged call's frame popped natively, which leaves the top
-		// frame's state for an exit to make (topOK).
-		if d := atomic.LoadInt64(&nativeCountsOf(t).exits[bytecode.RCallW]) - exits; d > 2+n/(jitBridgeSample+1)+1 {
+		// The bridge enters every call but the first, which gives it its link
+		// (jitBridgeLink), none left to Go to judge the code.
+		if d := atomic.LoadInt64(&nativeCountsOf(t).exits[bytecode.RCallW]) - exits; d > 3 {
 			t.Errorf("%d of %d calls left the native handlers by an exit", d, n)
 		}
 		// Each call goes to the JIT, which enters the code -- by the

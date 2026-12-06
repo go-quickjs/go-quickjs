@@ -997,12 +997,6 @@ type jitEntry struct {
 	// compiled again later (Typescript's walker, 1,254 invocations at the
 	// base and 1,577 with the bridge).
 	bridgeWork uint64
-	// bridgeAt is the judgment (ssaStats' judged) after which the bridge
-	// may enter the function's code (jitBridgeLink): each window of
-	// judgment begun afresh -- the first, a compile's, a retry's of code
-	// judged slow -- Go's entries judge, as before the bridge, and the
-	// bridge's samples only the windows after.
-	bridgeAt uint64
 	// reoptAsks counts the times the code was marked to be compiled again
 	// for what it learned (jitRegReopt): a compile in the background
 	// prepared before the last of them (jitRegJob's asks) was built from
@@ -1198,9 +1192,10 @@ type jitEntry struct {
 	// (NativeLayout).
 	tierMarkOf weak.Pointer[closureCode]
 	// takes counts the levels of the function's code the handlers' bridge
-	// entered that Go took over (jitBridgeTake), and slowJudged the times
-	// its code was judged slow (entrySlow): for the report (JITFunction's
-	// Takes and SlowJudged).
+	// entered that Go took over (jitBridgeTake), whose entries are no
+	// stretches its code is judged by (judgedStretches), and slowJudged the
+	// times its code was judged slow (entrySlow); the report shows both
+	// (JITFunction's Takes and SlowJudged).
 	takes, slowJudged uint64
 }
 

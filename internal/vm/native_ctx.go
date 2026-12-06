@@ -309,17 +309,6 @@ type nativeCtx struct {
 	inPlace uint64
 }
 
-// jitBridgeSample is how many calls of a code in a row the bridge
-// (jit_bridge.go) enters it by before it leaves one to Go (jitRegEntry's
-// bridgeLeft, which the bridge's check counts down and sets again), whose
-// entry is a stretch judged as any (jitRegStretchWork): code that does not
-// pay is judged so by a sample of its calls, wherever they are made, its
-// calls then Go's, which declines it to the interpreter (entrySlow) until
-// it retries it. A sampled call costs a round trip through Go, about
-// 190 ns on a Ryzen 5 3600 (jitSSAMinWork), a 129th of it a call; the code
-// is judged after jitSSAProbe samples, 8,256 calls.
-const jitBridgeSample = 128
-
 // blRoutineSlots is the room the context has for the baseline routines'
 // addresses, at least baseline.NumRoutines (jit_baseline_tc.go checks).
 const blRoutineSlots = 48

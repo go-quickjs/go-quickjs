@@ -347,7 +347,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// makes its functions (jitRegSameTemplate). V8-like: V8's call
 			// feedback goes from the closure to its feedback cell once a
 			// site meets a second closure of it.
-			byCode := jitRegMadeByIn(q.cl, e.cl, calls)
+			byCode := jitRegMadeByIn(q.cl, e.cl, calls) || l != nil && jitLearnedTemplateByCode(l.nativeCalls, e.cl)
 			same := -1
 			if !byCode && l != nil && !jitRegOwnTemplate(q.cl, e.cl) {
 				// Not one the caller makes itself, whose own run of the
@@ -963,8 +963,10 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				return false
 			}
 			// Written anew, never in place: a snapshot's copy of the list
-			// is read by a worker (TestJITLearnedListsPersist).
-			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, o)
+			// is read by a worker (TestJITLearnedListsPersist). Every
+			// other call of the code that learned a closure of the same
+			// code by its object too (jitLearnedByCodeAll).
+			l.nativeCalls = jitLearnedByCodeAll(jitLearnedByCode(l.nativeCalls, i, cl, o), cl, o)
 			r.jitRegReopt(f.cl, e)
 			return true
 		}
@@ -1084,6 +1086,58 @@ func jitLearnedByCode(list []jitInline, i int, cl *closure, o *Object) []jitInli
 		}
 	}
 	return out
+}
+
+// jitLearnedByCodeAll is list with every call of a function at any of its
+// sites that learned a closure of cl's code, environment and realm by its
+// object learned by its code (jitLearnedByCode): closures their maker
+// makes anew, met at one site, are made anew for every site that calls
+// them. V8-like: V8's call feedback goes from the closure to its feedback
+// cell -- one for the site that makes the closures -- at each call site
+// that meets a second closure, a site at a time; ours learns it at every
+// site of the caller at once, so that the caller is compiled again once
+// for all of them rather than once a site. Learned a site at a time,
+// each a call of Go and a compile again, a loop calling the word picker
+// it makes for each record at its sixteen sites had its code compiled
+// again sixteen times, the rest of each invocation run in baseline
+// code. It is list itself where none is learned so.
+func jitLearnedByCodeAll(list []jitInline, cl *closure, o *Object) []jitInline {
+	if cl == nil || o == nil {
+		return list
+	}
+	var out []jitInline
+	for i := range list {
+		x := &list[i]
+		if x.byCode || x.pool != nil || x.via || x.forEach || !x.sameCode(cl) {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(list)
+		}
+		y := &out[i]
+		y.byCode = true
+		y.cl, y.obj = jitWeakClosureOf(cl), jitWeakObjOf(o)
+		if y.tmpl == nil {
+			y.tmpl = jitTemplateOf(cl)
+		}
+	}
+	if out == nil {
+		return list
+	}
+	return out
+}
+
+// jitLearnedTemplateByCode reports whether list, a function's learned
+// native calls, learned a closure of cl's code, environment and realm by
+// its code at any of the function's sites (jitLearnedByCodeAll): a site
+// that meets one of them calls it by its code too.
+func jitLearnedTemplateByCode(list []jitInline, cl *closure) bool {
+	for i := range list {
+		if x := &list[i]; x.byCode && x.pool == nil && !x.via && !x.forEach && x.sameCode(cl) {
+			return true
+		}
+	}
+	return false
 }
 
 // jitRegGenericNew learns in l that the construction at register pc rpc,

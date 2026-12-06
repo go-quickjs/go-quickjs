@@ -326,15 +326,22 @@ Go judges whether a function's native code pays at its entries: each
 stretch -- an entry, a call of Go -- costs about what a round trip
 through Go does, and code whose work does not make up for it is not
 entered again until it is retried (`jitRegStretchWork`, `entrySlow`).
-The bridge's entries cost no round trip, and are judged by a sample:
+The bridge's entries cost no round trip, and are judged by nothing: the
+bridge enters the code at every call its check lets it, from the first
+call after its link is given, none left to Go to judge it at its entry.
+What a level the bridge entered makes Go do is judged as any of the
+code's stretches:
 
-- a window of judgment begun afresh -- the function's first, a
-  compile's, a retry's -- is Go's, so that its judgment is what it was
-  without the bridge (`jitEntry.bridgeAt`: the bridge is given only once
-  Go has judged the window);
-- after it, the check counts the code's `bridgeLeft` down and leaves one
-  call past each `jitBridgeSample` (128) to Go, whose entry Go judges as
-  any of its own; a sample costs a 129th of a round trip a call;
+- a call of Go or an exit, where Go takes the level over
+  (`jitBridgeTake`), is a stretch, and every one after it; the take's
+  entry is counted among the function's entries and starts -- how often
+  its code ran -- but not among the stretches it is judged by
+  (`judgedStretches`: the stretches less `jitEntry.takes`), so that a
+  body the bridge entered that makes a call of Go at each call is one
+  stretch a call, not two;
+- code judged slow so the handlers run in place until its retry, as Go
+  declines it (the check's `inPlaceCheck`); the retry clears the
+  judgment, and the bridge enters the code again from its next call;
 - the work a bridged level did -- its back edges, at its code's loops'
   mean length -- counts toward its function's next compile
   (`jitEntry.bridgeWork`, in `jitRegSpent`), as a stretch's work does,
@@ -619,8 +626,7 @@ entry of a function.
 - **The callee, whatever its code.** Its register code, run by the
   handlers. Where its calls go to the JIT (`jitEnters`): its optimized
   code, entered by the bridge from the frame the Call made where the
-  bridge may (`bridgeCheck`, with its sample of one call in 129 left to
-  Go); else, where Go would decline the code to the interpreter -- judged
+  bridge may (`bridgeCheck`); else, where Go would decline the code to the interpreter -- judged
   slow, not due to be compiled again, its retry not due -- its register
   code run by the handlers in place, the call counted toward the retry as
   Go counts the calls it declines (`jitRegRetrySlow`'s `slowCalls`), code

@@ -110,14 +110,14 @@ func TestJITClosuresShareCode(t *testing.T) {
 // loop: kept out of the invocation the interpreter goes on with, AWFY
 // DeltaBlue's forEach had run the rest of each of
 // its long loops in the interpreter, a million calls of its callbacks a
-// run. Judged so whether the interpreter's handlers call it, which enter
-// the code by the bridge and leave a sample of its calls to Go
-// (jitBridgeSample), or Go does, as Function.prototype.call's call.
+// run. Judged so at Go's entries: a built-in's callbacks, here map's and
+// Array.from's -- the handlers' calls enter the code by the bridge, at no
+// round trip's cost, and judge nothing.
 func TestJITSlowLoopGoesBackNative(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	for _, call := range []string{"each(none, inc)", "each.call(undefined, none, inc)"} {
+	for _, call := range []string{"[none].map(each)[0]", "Array.from([none], each)[0]"} {
 		t.Run(strings.Fields(strings.ReplaceAll(call, "(", " "))[0], func(t *testing.T) {
 			testJITSlowLoopGoesBackNative(t, call)
 		})
@@ -143,10 +143,8 @@ func testJITSlowLoopGoesBackNative(t *testing.T, call string) {
 		function calls(a, fn, n) { let s = 0; for (let j = 0; j < n; j++) s += each(a, fn); return s }
 		function long(fn) { return calls(big, fn, 1) }
 	`, "CALL", call, 1)
-	// The handlers' calls are Go's until its first judgment
-	// (jitBridgeLink), which its first calls, on arrays of one too, pass;
-	// then the bridge's: calls enough for its samples (jitBridgeSample) to
-	// judge it again (jitSSAProbe of them), 8,256 calls a judgment.
+	// Go's entries, jitSSAProbe of them a judgment: each's on an empty
+	// array, its second argument the element's index, return at once.
 	rounds := []string{}
 	for range 6 {
 		rounds = append(rounds, `short(20000)`, `calls(one, inc, 500)`)

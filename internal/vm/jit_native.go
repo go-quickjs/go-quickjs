@@ -39,15 +39,11 @@ type jitRegEntry struct {
 	// function needs Go at its entry; inEntry is the code's own call entry,
 	// which they jump to -- not the link's, which may name another code of
 	// the function's by then. The handlers ask the code's state at each
-	// call besides (jitBridgeTake). bridgeLeft is how many more of its
-	// calls the bridge enters before it leaves one to Go (jitBridgeSample),
-	// which then judges the code at its entry as at any of its own; the
-	// bridge's check counts it down and, at the sample, sets it again.
-	in         *jitLink
-	inEntry    uintptr
-	bridgeLeft int64
-	p          *ir.Program
-	code       *jit.SSACode
+	// call besides (jitBridgeTake).
+	in      *jitLink
+	inEntry uintptr
+	p       *ir.Program
+	code    *jit.SSACode
 	// took is what compiling its code took, on the runtime's goroutine
 	// and a worker's: what letting the code go costs again, which parking
 	// counts as its own where it does (parkCost).
@@ -448,9 +444,8 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		// code compiled without the inlining left no more: microbench's
 		// args_read, 1,048,576 turns at a call, ran 996,348 of them so.
 		st := &life.ssaStats
-		st.judged = st.stretches()
+		st.judged = life.judgedStretches()
 		st.workBase, st.stretchBase = st.work, st.judged
-		life.bridgeAt = st.judged
 		st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
 		life.loopSlow = false
 		// Its calls of Go as a native callee too, against its native
@@ -3276,7 +3271,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 			life.entrySlow, life.loopSlow = true, true
 		}
 	}
-	stretches := st.stretches()
+	stretches := life.judgedStretches()
 	if stretches-st.judged < jitSSAProbe {
 		return
 	}
@@ -3310,6 +3305,17 @@ func (st *jitSSAStats) goCall(own int) {
 // Typescript's IfStatement and VarDecl emit after their second.
 func (st *jitSSAStats) stretches() uint64 {
 	return st.entries - st.resumed + st.goCalls - st.nestedGoCalls - (st.caught - st.nestedCaught)
+}
+
+// judgedStretches are the stretches l's code is judged by
+// (jitRegStretchWork): its stretches but the entries of the levels the
+// handlers' bridge entered that Go took over (jitBridgeTake, takes). The
+// bridge's entry costs no round trip through Go; what such a level makes
+// Go do -- the call of Go or the exit it was taken over at, and every one
+// after -- is a stretch as any is. Counted among its entries still, which
+// say how often the code ran.
+func (l *jitEntry) judgedStretches() uint64 {
+	return l.ssaStats.stretches() - l.takes
 }
 
 // jitRegRunWork is the work run's stretch has done natively so far, as
@@ -3469,14 +3475,9 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	st := &life.ssaStats
 	life.entrySlow, life.loopSlow = false, false
 	life.slowSince, life.slowBackoff = life.slowCalls, min(life.slowBackoff+1, jitNativeBackoffs)
-	st.judged = st.stretches()
+	st.judged = life.judgedStretches()
 	st.workBase, st.stretchBase = st.work, st.judged
 	st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
-	// Judged afresh by Go's entries, not the bridge's samples
-	// (jitBridgeLink): retried by a sample's judgment, a function judged
-	// slow -- ssr's makeData's closure, its calls a few hundred -- ran by
-	// the bridge for good.
-	life.bridgeAt, e.in = st.judged, nil
 }
 
 // jitRegDerivedContext gives ctx, the context native code runs f in, a

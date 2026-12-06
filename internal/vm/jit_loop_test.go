@@ -473,3 +473,127 @@ func TestJITUnwoundLevelsAreLoopFrames(t *testing.T) {
 		}
 	})
 }
+
+// TestJITBridgeTakesJudgedByTheirCallsOfGo has the handlers' bridge enter
+// code that makes a call of Go at every call, which Go takes over at the
+// call (jitBridgeTake): the bridge's entry costs no round trip through Go,
+// and only what the level makes Go do -- the call of Go -- is a stretch the
+// code is judged by (judgedStretches). g's work, a few dozen instructions
+// and a loop of forty turns for its first 300 calls, pays for its call of
+// Go; counted as a Go entry besides, each call had been two stretches, and
+// g judged slow six times over sixty thousand calls, the interpreter
+// running it after each. h, g's body called with no turn of its loop,
+// a few instructions about its call of Go, does not, and is judged slow
+// by its calls of Go alone, no call of it left to Go to judge.
+func TestJITBridgeTakesJudgedByTheirCallsOfGo(t *testing.T) {
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	// Judged as the runtime's budgets have it: no stress, whose budget of
+	// three back edges ends a stretch at every third turn.
+	r.jitStress = jitStressConfig{}
+	r.SetJITWarmUp(1, 1)
+	const setup = `
+	function g(x, m) { var t = 0; for (var k = 0; k < m; k++) t += k; return t + JSON.stringify(x).length }
+	function h(x, m) { var t = 0; for (var k = 0; k < m; k++) t += k; return t + JSON.stringify(x).length }
+	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += g(i, i < 300 ? 40 : 4); return s }
+	function callerH(n) { var s = 0; for (var i = 0; i < n; i++) s += h(i, 0); return s }`
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+	jitClosureOfForTest(t, r, "callerH").closureCode.jitRegRefused = true
+	for _, c := range []struct {
+		call string
+		want float64
+	}{{"caller(60000)", 881090}, {"callerH(60000)", 288890}} {
+		v, err := r.Run(compileForTest(t, c.call))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.IsNumber() || v.num != c.want {
+			t.Fatalf("%s = %v, want %v", c.call, v, c.want)
+		}
+	}
+	g := jitClosureOfForTest(t, r, "g").closureCode.jitReg
+	if g.life.takes == 0 {
+		t.Fatal("no level of g's the bridge entered was taken over at its call of Go")
+	}
+	if g.life.entrySlow || g.life.slowJudged != 0 {
+		t.Errorf("g judged slow %d times (slow now %v), %d takes", g.life.slowJudged, g.life.entrySlow, g.life.takes)
+	}
+	h := jitClosureOfForTest(t, r, "h").closureCode.jitReg
+	if h == nil || h.life == nil || h.life.takes == 0 {
+		t.Fatal("no level of h's the bridge entered was taken over at its call of Go")
+	}
+	if h.life.slowJudged == 0 {
+		t.Errorf("h, a few instructions about its call of Go, never judged slow: %d takes, %+v", h.life.takes, h.life.ssaStats)
+	}
+}
+
+// TestJITLearnedByCodeAtEverySite has a function's calls of closures one
+// maker makes anew learned by their objects at three sites, and one site
+// meet another closure of the same code: every site learns the function
+// by its code at once (jitLearnedByCodeAll), and a site that meets one of
+// its closures later learns it by its code (jitLearnedTemplateByCode). A
+// site at a time, each a call of Go and a compile again of the caller,
+// a loop calling at sixteen sites the word picker it makes for each record
+// had been compiled again sixteen times, the rest of each invocation run
+// in baseline code. What must stay apart does: another function's
+// closures, closures of the same code made in another realm, a
+// construction's and a call through Function.prototype.call's learnings.
+func TestJITLearnedByCodeAtEverySite(t *testing.T) {
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	setup := compileForTest(t, `
+	function mk(i) { return function (k) { return k + i } }
+	function other() { return 1 }
+	var a = mk(1), b = mk(2)`)
+	if _, err := r.Run(setup); err != nil {
+		t.Fatal(err)
+	}
+	// The same program run in another realm: closures of the same code,
+	// of that realm.
+	re := r.NewRealm()
+	if _, err := r.RunIn(re, setup); err != nil {
+		t.Fatal(err)
+	}
+	cv, err := r.RunIn(re, compileForTest(t, "a"))
+	if err != nil || !cv.IsObject() || cv.Object().fn() == nil {
+		t.Fatalf("the other realm's a: %v, %v", cv, err)
+	}
+	co := cv.Object()
+	c := co.fn().closure
+	a, b, o := jitClosureOfForTest(t, r, "a"), jitClosureOfForTest(t, r, "b"), jitClosureOfForTest(t, r, "other")
+	if c.fn != a.fn || c.realm == a.realm {
+		t.Fatal("the other realm's closure is not of a's code in another realm")
+	}
+	obj := func(name string) *Object {
+		v, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+		return v.Object()
+	}
+	ao, bo, oo := obj("a"), obj("b"), obj("other")
+	via := jitLearn(4, a, ao)
+	via.via = true
+	list := []jitInline{jitLearn(1, a, ao), jitLearn(2, a, ao), jitLearn(3, a, ao), jitLearn(5, o, oo), via, jitLearn(6, c, co)}
+	if jitLearnedTemplateByCode(list, b) {
+		t.Fatal("learned by its code before any site met two closures")
+	}
+	// Site 2 meets b, a closure of a's code: learned by its code there,
+	// and at every other site that learned a.
+	got := jitLearnedByCodeAll(jitLearnedByCode(list, 1, b, bo), b, bo)
+	for i, x := range got {
+		want := i < 3
+		if x.byCode != want {
+			t.Errorf("site %d (pc %d) learned by its code %v, want %v", i, x.pc, x.byCode, want)
+		}
+	}
+	if list[0].byCode || list[2].byCode {
+		t.Error("the list was written in place")
+	}
+	if !jitLearnedTemplateByCode(got, a) || !jitLearnedTemplateByCode(got, b) {
+		t.Error("a site meeting a closure of the function's code does not learn it by its code")
+	}
+	if jitLearnedTemplateByCode(got, o) || jitLearnedTemplateByCode(got, c) {
+		t.Error("another function's closures, or the same code's of another realm, learned by a's code")
+	}
+}
