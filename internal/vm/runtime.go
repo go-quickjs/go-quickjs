@@ -1071,24 +1071,36 @@ type Thrown struct {
 	// frames are captured at throw time, because they are gone by the time a
 	// handler runs, and made a trace by Stack.
 	frames []thrownFrame
-	// trace is an error's own stack: the frames it was made in, until its
-	// stack property is first read.
-	trace stackTrace
-	// cause is the Go error an error object was made from, by ThrowError.
-	cause error
+	*errorDetails
 	// debugSeen marks an exception a debugger has been told of, which it is
 	// once however many frames it unwinds.
 	debugSeen bool
 }
 
+// errorDetails lives in the Error object alongside its Thrown. A throw
+// of any other value needs only the frames of the throw itself.
+type errorDetails struct {
+	// trace is an error's own stack: the frames it was made in, until its
+	// stack property is first read.
+	trace stackTrace
+	// cause is the Go error an error object was made from, by ThrowError.
+	cause error
+}
+
 // Cause is the Go error the thrown error object was made from, when a Go
 // function's error was thrown as it; nil for anything else. The object keeps
 // it however often the script catches and rethrows it.
-func (t *Thrown) Cause() error { return t.cause }
+func (t *Thrown) Cause() error {
+	if t.errorDetails == nil {
+		return nil
+	}
+	return t.cause
+}
 
 // thrownFrame is a frame a value was thrown in: its code and the
 // instruction it was at, or the name of a function implemented in Go.
 type thrownFrame struct {
+	_      [0]func()
 	fn     *bytecode.Function
 	native string
 	pc     uint32
@@ -1165,7 +1177,41 @@ func (r *Runtime) throw(v Value) error {
 		}
 		return &Thrown{Value: v}
 	}
-	return &Thrown{Value: v, frames: r.captureFrames()}
+	// Keep a shallow snapshot in the same allocation as the exception.
+	// Both must survive a caller retaining the error across later throws.
+	var t *Thrown
+	var frames []thrownFrame
+	switch r.frameDepth {
+	case 1:
+		x := new(struct {
+			Thrown
+			stack [1]thrownFrame
+		})
+		t, frames = &x.Thrown, x.stack[:0]
+	case 2:
+		x := new(struct {
+			Thrown
+			stack [2]thrownFrame
+		})
+		t, frames = &x.Thrown, x.stack[:0]
+	case 3:
+		x := new(struct {
+			Thrown
+			stack [3]thrownFrame
+		})
+		t, frames = &x.Thrown, x.stack[:0]
+	case 4:
+		x := new(struct {
+			Thrown
+			stack [4]thrownFrame
+		})
+		t, frames = &x.Thrown, x.stack[:0]
+	default:
+		return &Thrown{Value: v, frames: r.captureFrames()}
+	}
+	t.Value = v
+	t.frames = r.appendFrames(frames)
+	return t
 }
 
 // throwError constructs and throws one of the standard error types, its
@@ -1237,7 +1283,12 @@ func (r *Runtime) captureFrames() []thrownFrame {
 	if r.frameDepth == 0 {
 		return nil
 	}
-	out := make([]thrownFrame, 0, r.frameDepth)
+	return r.appendFrames(make([]thrownFrame, 0, r.frameDepth))
+}
+
+// appendFrames appends the frames of the stack, innermost first, to out,
+// as captureFrames takes them, for a throw that has room for them.
+func (r *Runtime) appendFrames(out []thrownFrame) []thrownFrame {
 	for i := r.frameDepth - 1; i >= 0; i-- {
 		f := r.frameAt(i)
 		if f.native != "" {

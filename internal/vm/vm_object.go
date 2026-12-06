@@ -719,9 +719,10 @@ func (p *jsonParser) objectPair(s *shape, mark int) *Object {
 // them together avoids a second allocation each time the Error is thrown.
 type errorObject struct {
 	Object
-	side   objectExt
-	inline [3]Value
-	thrown Thrown
+	side    objectExt
+	inline  [3]Value
+	thrown  Thrown
+	details errorDetails
 }
 
 func newErrorObject(proto *Object) *Object {
@@ -730,6 +731,7 @@ func newErrorObject(proto *Object) *Object {
 	}
 	eo.setRoom(&eo.inline[0], len(eo.inline))
 	eo.embedExt(&eo.side)
+	eo.thrown.errorDetails = &eo.details
 	eo.side.data = &eo.thrown
 	return &eo.Object
 }
