@@ -120,3 +120,23 @@ func TestIndexUnitBytes(t *testing.T) {
 		}
 	}
 }
+
+// Changing the search unit moves its position within a candidate in
+// either direction. The next candidate can still overlap the last.
+func TestIndexUnitsOverlappingCandidates(t *testing.T) {
+	t.Parallel()
+	lit := []uint16{'a', 0xd800, 'a', 0xd800, 'b'}
+	s := []uint16{'a', 0xd800, 'a', 0xd800, 'a', 0xd800, 'a', 0xd800, 'b'}
+	for k := range lit {
+		l := literal{units: lit, rare: k}
+		for from := 0; from <= len(s); from++ {
+			want := 4
+			if from > 4 {
+				want = -1
+			}
+			if got := indexUnits(s, &l, from); got != want || l.rare != k {
+				t.Fatalf("unit %d from %d: position %d, want %d, compiled unit %d", k, from, got, want, l.rare)
+			}
+		}
+	}
+}

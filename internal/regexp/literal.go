@@ -50,7 +50,7 @@ type literal struct {
 	ascii   string
 	isASCII bool
 	// rare is the index of the unit a search over code units looks for
-	// (rareUnit): the literal is tried only where it is.
+	// first (rareUnit).
 	rare int
 }
 
@@ -268,26 +268,31 @@ func hasUnits(s []uint16, l *literal, pos int) bool {
 }
 
 // indexUnits is the first position at or after from where lit occurs in s, or
-// -1. Its rare unit (rareUnit) is looked for, four units at a time, where
-// it would be in an occurrence from each position on, and the literal
-// compared where it is found.
+// -1. Look for the estimated rare unit first. A failed comparison gives
+// another unit worth searching for in this subject.
 func indexUnits(s []uint16, l *literal, from int) int {
 	lit := l.units
 	k, last := l.rare, len(s)-len(lit)
-	u := lit[k]
+search:
 	for i := from; i <= last; {
-		p := indexUnit(s, i+k, u) - k
+		p := indexUnit(s, i+k, lit[k]) - k
 		if p > last {
 			return -1
 		}
-		j := 0
-		for j < len(lit) && s[p+j] == lit[j] {
-			j++
+		for j, u := range lit {
+			if s[p+j] != u {
+				// Try the rejecting unit once. If it too is
+				// common, return to the original filter.
+				if k == l.rare {
+					k = j
+				} else {
+					k = l.rare
+				}
+				i = p + 1
+				continue search
+			}
 		}
-		if j == len(lit) {
-			return p
-		}
-		i = p + 1
+		return p
 	}
 	return -1
 }
