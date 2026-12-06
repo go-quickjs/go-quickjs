@@ -179,9 +179,6 @@ type jitTestConfig struct {
 	// blCheckStamps has each baseline compile checked against one made
 	// without stamps (baseline.Template's CheckStamps).
 	blCheckStamps bool
-	// Words no code reads, where fields were, which keep the fields after them
-	// at the offsets compiled code reads (abi.Encoding's Host offsets).
-	_ uintptr
 	// blCount is the runtime's JITBaselineCount.
 	blCount bool
 	// blBatch, where not 0, is the runtime's baseline batch, in
@@ -1679,17 +1676,11 @@ type jitState struct {
 	// jitIns, jitInFallbacks and jitInEnds count the calls of callees
 	// with no optimized code levels made by the handlers (jitIn, natively),
 	// the ones jitIn left to Go where a level could have made them, and
-	// the callees' frames Go ended (jitInEnd) (JITInCounts). The blank
-	// words here and below no code reads: where fields were, they keep the
-	// fields after them at the offsets compiled code reads (abi.Encoding's
-	// Host offsets), so that a compile makes the same code as before.
-	_                                 [3]uintptr
+	// the callees' frames Go ended (jitInEnd) (JITInCounts).
 	jitIns, jitInFallbacks, jitInEnds uint64
-	_                                 uint64
 	// jitInRefused counts, by reason, the calls jitIn left to Go
-	// (JITInRefusals), the words past its reasons none's.
+	// (JITInRefusals).
 	jitInRefused [jitInReasons]uint64
-	_            [16 - jitInReasons]uint64
 	// cmpResume is a comparison the native routine began (jitCompare)
 	// that Go goes on with: the operand whose valueOf it called and what
 	// that answered, which the comparison's call of Go takes in place of
@@ -1699,7 +1690,6 @@ type jitState struct {
 	// (JITCompareCounts).
 	cmpResume            jitCmpResume
 	jitCmps, jitCmpCalls uint64
-	_                    uint64
 	// jitInL is the level whose callee jitIn runs by the handlers, an
 	// *abi.Context's address, written natively (jitIn, jitBack), the one
 	// before it in its context (abi.Context's InPrevL): the levels whose
@@ -1919,21 +1909,17 @@ type jitState struct {
 	inlineDueNow uint64
 	// jitInMissed counts, by jitInMissedNames' reasons, the calls of Go
 	// of functions the handlers may run (jitInCallee) that jitIn could
-	// not reach: made from an inlined callee's frame (JITInRefusals), the
-	// words past its reasons none's. Last in the state, past every word
-	// native code reads.
+	// not reach: made from an inlined callee's frame (JITInRefusals). Last
+	// in the state, past every word native code reads.
 	jitInMissed [jitInMissedReasons]uint64
-	_           [9 - jitInMissedReasons]uint64
 	// jitInAsks counts the calls of Go of callees jitIn may not call yet,
 	// whose native callers' frequency of calling them is not known yet
 	// (jitRegNativeCalleeN's oftenAsks).
 	jitInAsks uint64
-	_         uint64
 	// jitInAsked counts what Go asked of jitIn at its calls of Go of a
 	// function from native code: the census (jitInGoCall) and the learning
 	// (jitInLearn), none of them a built-in's (jitInClosure).
 	jitInAsked uint64
-	_          [3]uintptr
 	// blRoomLook and blRoomFull are the epoch of blMakeRoom's last look
 	// and whether it found no room then: the room asked for again within
 	// that epoch is not looked for again, nothing there aging meanwhile;
