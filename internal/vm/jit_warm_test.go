@@ -161,6 +161,7 @@ func TestJITRegGenLearnedJudgedAfresh(t *testing.T) {
 	}
 	// Judged slow at its loop, then a generator's step learned.
 	e.life.loopSlow, e.life.entrySlow = true, true
+	r.jitBridgeWordsForTest()
 	r.jitRegGenLearned(cl, e)
 	if !e.life.genLearned || !e.life.reopt {
 		t.Fatal("the step learned asked for no compile again")

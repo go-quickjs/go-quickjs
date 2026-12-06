@@ -44,8 +44,9 @@ func (g *nativeGen) bridgeCallAs(mode int) {
 }
 
 // bridgeCheck is the feedback variant's bridge (bridgeCall): where the
-// callee's code may be entered by the bridge -- nothing of Go's per-call
-// policy applying (vm's jitRegEnter) -- back at R8 with EDX 1, RCX, RSI,
+// callee's code may be entered by the bridge -- its entry word set (vm's
+// jitRegEntry.bridgeWord, which the events of Go's per-call policy set)
+// and the runtime's state letting it -- back at R8 with EDX 1, RCX, RSI,
 // R9 and RAX as they came and no arguments kept (sEnt); else EDX 0. It
 // writes nothing but the scratch: sE, sWin and sKind, which enter writes
 // first too, and sTop, where back is kept, which enter writes later; and
@@ -61,34 +62,17 @@ func (g *nativeGen) bridgeCheck() {
 	a.Store(RDI, scr(sE), RCX)
 	a.Store(RDI, scr(sWin), RSI)
 	a.Store(RDI, scr(sKind), R9)
-	// The code's entry and state: a link, its call entry, code, valid,
-	// cached, not a loop's alone, not parked; its life judged neither slow
-	// nor due to compile again nor called by Go alone.
+	// The code the template names, and its entry word (vm's
+	// jitRegEntry.bridgeWord): not 0 where the code's state lets the bridge
+	// enter it, which the events that change that state set, so that no
+	// call asks the state itself.
 	a.Load(R8, RCX, offECl)
 	a.Load(R8, R8, offClCode)
 	a.Load(RDX, R8, off("closureCode.jitReg"))
 	a.Op(Test, RDX, RDX, true)
 	a.Jcc(CondE, fail)
-	a.Load(RCX, RDX, off("jitRegEntry.in"))
-	a.Op(Test, RCX, RCX, true)
+	a.CmpMemImm8(RDX, off("jitRegEntry.bridgeWord"), 0)
 	a.Jcc(CondE, fail)
-	a.CmpMemImm8(RDX, off("jitRegEntry.code"), 0)
-	a.Jcc(CondE, fail)
-	a.CmpMemImm8(RDX, off("jitRegEntry.parked"), 0)
-	a.Jcc(CondNE, fail)
-	a.TestMem8(RDX, off("jitRegEntry.invalid"), 0xff)
-	a.Jcc(CondNE, fail)
-	a.TestMem8(RDX, off("jitRegEntry.frameOnly"), 0xff)
-	a.Jcc(CondNE, fail)
-	a.TestMem8(RDX, off("jitRegEntry.cached"), 0xff)
-	a.Jcc(CondE, fail)
-	a.Load(R9, RDX, off("jitRegEntry.life"))
-	a.Op(Test, R9, R9, true)
-	a.Jcc(CondE, fail)
-	for _, f := range []string{"jitEntry.entrySlow", "jitEntry.reopt", "jitEntry.notNative"} {
-		a.TestMem8(R9, off(f), 0xff)
-		a.Jcc(CondNE, fail)
-	}
 	// The JIT on, and a context free: the next, and as many past it as
 	// its inlined frames take (jitRegLevelsFit) within the VM's frames'
 	// limit, the callee's frame counted.

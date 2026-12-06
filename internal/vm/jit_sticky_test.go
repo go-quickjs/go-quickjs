@@ -135,6 +135,7 @@ func TestJITCallsOfNotNativeCalleesAreGos(t *testing.T) {
 		t.Skipf("mid not called natively, or leaf without code: %+v %+v", mid, leaf)
 	}
 	leaf.notNative, leafLink.entry, leaf.nativeRetry = true, 0, 0
+	r.jitBridgeWordsForTest()
 	unwound, goCalls := r.jit.unwound, r.jit.goCalls
 	wv, err := want.Run(compileForTest(t, `outer(300)`))
 	if err != nil {
@@ -292,6 +293,7 @@ func TestJITKnownNotNativeCalleeCounted(t *testing.T) {
 		t.Skipf("mid not called natively, or not calling leaf so: %+v %+v", mid, leaf)
 	}
 	leaf.notNative, leaf.nativeRetry, leaf.nativeBackoff = true, 0, 2
+	r.jitBridgeWordsForTest()
 	leafLink.clearCode()
 	code, targets := jitEntryRegCodeForTest(r, mid).code, len(mid.nativeCalls)
 	midCode := func() *jit.SSACode {

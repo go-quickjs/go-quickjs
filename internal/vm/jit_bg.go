@@ -659,6 +659,9 @@ func (s *jitState) jitRegAbandonJobs() {
 // here, from the feedback as it is now. The function's closure takes
 // the code, as jitRegHot gives it, where it has none meanwhile.
 func (r *Runtime) jitRegInstall(j *jitRegJob) {
+	if jitBridgeWordsCheck != nil {
+		defer jitBridgeWordsCheck(r.jit)
+	}
 	s := r.jit
 	// Ended with no more than the budget held, whatever came of it: a look
 	// meanwhile leaves it to the end (keepWithin), where the code placed is
@@ -806,6 +809,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		// A refusal replaces no valid code (jitRegCompileFor), asked
 		// again for nothing it learned before its feedback was asked.
 		old.life.reopt, old.life.learning = learned, false
+		s.jitBridgeWordOf(old.life)
 		return
 	}
 	r.jitRegCached(j.cl, j.key, e)
@@ -818,6 +822,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		// ssr's Render 348,000 times, the rest of each invocation run in
 		// the interpreter -- learning nothing more.
 		e.life.reopt = true
+		e.setBridgeWord()
 	}
 	// No more than the budget held after, as after a compile on the spot
 	// (jitRegCompileFor): what the code describes, and what its callees
@@ -832,6 +837,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 			// The function's code from here, whatever it had: runs of
 			// that go on in this at their next exit (jitRegGoOnAt).
 			cc.setJITReg(e)
+			r.jitBridgeLink(j.cl, j.c)
 		}
 	}
 }

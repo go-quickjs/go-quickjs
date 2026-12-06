@@ -75,6 +75,7 @@ function run(n) { var s = 0; for (var i = 0; i < n; i++) s += v(i); return s }
 		life := ve.life
 		life.notNative, life.nativeRetry, life.nativeBackoff = true, 0, 1
 		life.entrySlow, life.slowSince, life.slowBackoff = true, life.slowCalls, jitNativeBackoffs
+		r.jitBridgeWordsForTest()
 		l.clearCode()
 		l.in = 0
 		regProfitRun(t, rts, "run", 2, "2500", Float(1000))
@@ -121,6 +122,7 @@ function run(n) { var s = 0; for (var i = 0; i < n; i++) s += v(i); return s }
 		}
 		ne.life.ssaStats.calleeGoCalls = 1 << 20
 		ne.life.notNative, ne.life.nativeRetry, ne.life.nativeBackoff = true, 0, 1
+		r.jitBridgeWordsForTest()
 		for range jitNativeRetry {
 			r.jitRegRetryNative(ne)
 		}

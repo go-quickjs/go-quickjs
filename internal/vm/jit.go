@@ -997,6 +997,12 @@ type jitEntry struct {
 	// compiled again later (Typescript's walker, 1,254 invocations at the
 	// base and 1,577 with the bridge).
 	bridgeWork uint64
+	// bridgeKey is the key the function's state is kept under (regLearned),
+	// set as it is adopted: the cache's entry of the key is the one code of
+	// the function whose entry word (jitRegEntry's bridgeWord) the
+	// function's state -- a slow judgment, a compile due again, a callee
+	// left to Go -- is read into (jitBridgeWordOf).
+	bridgeKey jitKey
 	// reoptAsks counts the times the code was marked to be compiled again
 	// for what it learned (jitRegReopt): a compile in the background
 	// prepared before the last of them (jitRegJob's asks) was built from
@@ -2437,6 +2443,9 @@ func (s *jitState) flushNow() uint64 {
 // (backEdgeBudget), before a compile (age) and as the runtime returns to
 // its host (jitReturned).
 func (s *jitState) flush() {
+	if jitBridgeWordsCheck != nil {
+		defer jitBridgeWordsCheck(s)
+	}
 	if g := jitGCEpoch.Load(); g != s.megaGC {
 		// A collection ended since the last look: the megamorphic cache
 		// (abi.MegaCache) is emptied, as V8 clears its stub caches after

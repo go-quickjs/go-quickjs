@@ -351,6 +351,7 @@ func TestJITTailGivesToSlowCode(t *testing.T) {
 			t.Fatal("aTwo not compiled")
 		}
 		e.life.entrySlow = true
+		r.jitBridgeWordsForTest()
 		before := r.RegNativeStats().HostOps
 		_, given := tailGiveRun(t, rts, "both", Str(NewString("deepA")), Float(8))
 		exits := uint64(0)

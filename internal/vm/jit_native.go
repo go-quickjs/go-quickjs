@@ -38,12 +38,16 @@ type jitRegEntry struct {
 	// by, with no call of Go (the bridge, jitBridgeLink), nil where the
 	// function needs Go at its entry; inEntry is the code's own call entry,
 	// which they jump to -- not the link's, which may name another code of
-	// the function's by then. The handlers ask the code's state at each
-	// call besides (jitBridgeTake).
-	in      *jitLink
-	inEntry uintptr
-	p       *ir.Program
-	code    *jit.SSACode
+	// the function's by then. bridgeWord is the code's entry word, which
+	// the handlers' bridge reads at a call in place of the code's state:
+	// inEntry where the bridge may enter the code (jitBridgeEnters), 0
+	// where not, set by each event that changes the state it is made from
+	// (setBridgeWord).
+	in         *jitLink
+	inEntry    uintptr
+	bridgeWord uintptr
+	p          *ir.Program
+	code       *jit.SSACode
 	// took is what compiling its code took, on the runtime's goroutine
 	// and a worker's: what letting the code go costs again, which parking
 	// counts as its own where it does (parkCost).
@@ -513,6 +517,11 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 	}
 	// What the function learned for this compile, counted.
 	s.regAccount(e.life)
+	// Its entry word from its state as cached, and its function's: the
+	// function's state, which a compile for a loop of its begins afresh
+	// too, is the word of the code the cache holds for it.
+	e.setBridgeWord()
+	s.jitBridgeWordOf(e.life)
 }
 
 // jitRegCompile is jitRegFor's compile: LowerReg, the SSA build with
@@ -1126,6 +1135,7 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	s.inlined += uint64(len(f.Inlined))
 	s.inlinedCode += uint64(f.InlinedCode)
 	e.code, e.bytes = code, need
+	e.setBridgeWord()
 	// The pointer words its native calls write to their contexts' records,
 	// which a run's end clears (jitRegStretch): uncounted, a run left them,
 	// and whatever the callees had had in their registers stayed reachable.
@@ -1833,6 +1843,7 @@ func (s *jitState) regLetGo(key jitKey, e *jitRegEntry) {
 	s.dropReg(key, e)
 	if l := e.life; l != nil {
 		l.invalid, l.warming, l.reopt, l.learning, l.requested = false, false, false, false, false
+		s.jitBridgeWordOf(l)
 		regForget(l)
 		l.regFlushed = l.regFlushed || had
 		s.regAccount(l)
@@ -1905,6 +1916,7 @@ func (s *jitState) dropRegFor(key jitKey, e, by *jitRegEntry) {
 		s.floorAt = 0
 	}
 	e.dropped, e.cached = true, false
+	e.setBridgeWord()
 	s.regClose(e)
 }
 
@@ -1932,6 +1944,7 @@ func (s *jitState) regClose(e *jitRegEntry) {
 	// and a function not called again had kept them -- holders, pools,
 	// closures -- for good.
 	e.code, e.keep, e.targets = nil, nil, nil
+	e.setBridgeWord()
 	// No context names it now: none runs the code (regInUse).
 	s.regSelfFree(e)
 	if len(s.regRetired) != 0 {
@@ -3269,6 +3282,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 		if st.osrStretches%jitSSAProbe == 0 && st.osrWork < st.osrStretches*jitSSAMinWork {
 			r.jit.jitNoteSlow(life, 0)
 			life.entrySlow, life.loopSlow = true, true
+			r.jit.jitBridgeWordOf(life)
 		}
 	}
 	stretches := life.judgedStretches()
@@ -3279,6 +3293,7 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 	if st.work-st.workBase < (stretches-st.stretchBase)*jitSSAMinWork {
 		r.jit.jitNoteSlow(life, 0)
 		life.entrySlow = true
+		r.jit.jitBridgeWordOf(life)
 	}
 }
 
@@ -3353,6 +3368,7 @@ func (r *Runtime) jitRegRunGoProfit(e *jitRegEntry, run *jitRegRun, rpc int) boo
 	st.runGoCalls++
 	if st.runGoCalls%jitSSAProbe == 0 && st.runWork < st.runGoCalls*jitSSAMinWork && !e.jitRegLoopCallsNatively(rpc) {
 		life.entrySlow, life.loopSlow = true, true
+		r.jit.jitBridgeWordOf(life)
 	}
 	return life.loopSlow
 }
@@ -3451,6 +3467,7 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 		s.jitNoteSlow(life, 1)
 		life.entrySlow = true
 		life.notNative, life.nativeRetry = true, 0
+		s.jitBridgeWordOf(life)
 		if l != nil {
 			l.clearCode()
 		}
@@ -3474,6 +3491,7 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	}
 	st := &life.ssaStats
 	life.entrySlow, life.loopSlow = false, false
+	r.jit.jitBridgeWordOf(life)
 	life.slowSince, life.slowBackoff = life.slowCalls, min(life.slowBackoff+1, jitNativeBackoffs)
 	st.judged = life.judgedStretches()
 	st.workBase, st.stretchBase = st.work, st.judged

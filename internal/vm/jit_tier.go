@@ -439,6 +439,7 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 		// Invalid at its install (jitDepsCommit).
 	default:
 		cc.setJITReg(e)
+		r.jitBridgeLink(cl, c)
 	}
 }
 
@@ -1071,6 +1072,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		return nil
 	}
 	cc.setJITReg(e)
+	r.jitBridgeLink(cl, c)
 	return e
 }
 
@@ -1180,10 +1182,12 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 	cc := cl.closureCode
 	if !e.invalid {
 		e.invalid = true
+		e.setBridgeWord()
 		fe := e
 		if e.osrAt != 0 {
 			if o := s.regCache[e.key]; o != nil && o != e && !o.invalid && o.code != nil && o.learned <= e.learned {
 				o.invalid = true
+				o.setBridgeWord()
 				fe = o
 			}
 		} else if c := cl.reg; c != nil {
@@ -1202,6 +1206,10 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 		}
 		if c := cl.reg; c != nil {
 			life.invalid, life.warming, life.reopt, life.learning = true, true, false, false
+			// The function's code the cache holds, where the code
+			// invalidated was a loop's whose function code stays valid:
+			// its word from its state now.
+			r.jit.jitBridgeWordOf(life)
 			// A request goes with it, as the deoptimizer resets the
 			// function's tiering requests and its budget.
 			life.requested = false
@@ -1227,6 +1235,7 @@ func (r *Runtime) jitRegReopt(cl *closure, e *jitRegEntry) {
 	}
 	e.life.reopt, e.life.reoptStuck = true, false
 	e.life.reoptAsks++
+	r.jit.jitBridgeWordOf(e.life)
 }
 
 // jitRegLearnedDue reports whether e's code, cl's function's, valid, is due
@@ -1373,6 +1382,7 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 	case ne == nil:
 		life.reopt, life.learning = true, false
 		life.reoptStuck = r.jit.regPendingJobs[e.key] == nil
+		r.jit.jitBridgeWordOf(life)
 		return nil
 	case ne.code == nil && e.inlineDue:
 		// Code that leaves a callee it inlined at every call, due at once
@@ -1389,6 +1399,7 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 	case ne.code == nil:
 		// The code it had stays (jitRegCompileFor).
 		life.reopt, life.learning = false, false
+		r.jit.jitBridgeWordOf(life)
 		return nil
 	case ne.invalid:
 		// Invalid at its install (jitDepsCommit): no template's.
@@ -1396,6 +1407,7 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 	}
 	if cc := cl.closureCode; cc != nil && !cc.jitRegRefused {
 		cc.setJITReg(ne)
+		r.jitBridgeLink(cl, c)
 	}
 	return ne
 }
@@ -1457,6 +1469,7 @@ func (s *jitState) regLearnedAdopt(key jitKey, l *jitEntry) *jitEntry {
 	// first among those of an epoch.
 	s.serial++
 	l.regLink, l.used, l.serial, l.regCounted = s.regLinks[key], s.epoch(), s.serial, room
+	l.bridgeKey = key
 	s.regLearned[key] = l
 	s.regAccount(l)
 	return l

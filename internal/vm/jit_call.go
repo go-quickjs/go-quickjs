@@ -1685,6 +1685,7 @@ func (r *Runtime) jitRegCallersReopt(l *jitEntry, depth int) {
 			ce.life.upgradeReopts++
 			ce.life.reopt = true
 			ce.life.reoptAsks++
+			ce.setBridgeWord()
 		}
 		r.jitRegCallersReopt(ce.life, depth-1)
 	}
@@ -3064,6 +3065,7 @@ func (r *Runtime) jitRegUnwound(e *jitRegEntry) {
 		return
 	}
 	life.notNative, life.nativeRetry = true, 0
+	r.jit.jitBridgeWordOf(life)
 	l.clearCode()
 	life.nativeBackoff = min(life.nativeBackoff+1, jitNativeBackoffs)
 }
@@ -3078,6 +3080,7 @@ func (r *Runtime) jitRegRetryNative(e *jitRegEntry) {
 		return
 	}
 	life.notNative, life.nativeOut = false, 0
+	r.jit.jitBridgeWordOf(life)
 	// The code's age (jitRegAge) kept past the counts begun afresh.
 	e.spentAt -= int64(life.ssaStats.calleeWork)
 	life.ssaStats.calleeGoCalls, life.ssaStats.calleeWork = 0, 0

@@ -87,7 +87,7 @@ var microWork = []struct {
 	{"map_has_int", 1048576}, {"map_has_int_random", 1048576}, {"map_get_int_random", 1048576},
 	{"map_has_mixed_random", 1048576}, {"map_get_mixed_random", 1048576}, {"map_for_of", 32768}, {"object_for_in", 262144}, {"dict_for_in", 131072}, {"using_scope", 8388608}, {"closure_make", 524288}, {"closure_many_locals", 524288}, {"closure_counter", 4194304},
 	{"closure_callback", 262144}, {"tail_self", 4194304}, {"tail_mutual", 4194304},
-	{"closure_leaf_miss", 262144}, {"args_read", 1048576}, {"closure_cells_ten", 2097152},
+	{"closure_leaf_miss", 262144}, {"closure_tiny_call", 1048576}, {"args_read", 1048576}, {"closure_cells_ten", 2097152},
 	{"closure_kept_cells", 524288}, {"rest_param", 2097152}, {"arguments_object", 2097152},
 	{"call_fib", 4194304}, {"call_mutual", 4194304}, {"call_cross", 2097152}, {"crypto_am3", 4194304},
 	{"method_call", 2097152}, {"method_call_leaf", 4194304}, {"loop_sum", 8388608},

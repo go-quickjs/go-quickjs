@@ -6291,3 +6291,21 @@ function relational_objects(n)
     global_res = s;
     return n;
 }
+
+/* a closure of one line made at each turn and called by code the
+   optimizing tier does not run -- a with statement keeps the caller the
+   interpreter's or baseline code's -- as a page's data maker calls the
+   word picker it makes for each record: each call the handlers' entry of
+   the closure's optimized code */
+function closure_tiny_call(n)
+{
+    var words = "alpha bravo charlie delta echo foxtrot".split(" "), s = 0, i;
+    for (i = 0; i < n; i++) {
+        var w = function (k) { return words[(i * 7 + k * 3) % words.length]; };
+        s += w(0).length + w(1).length;
+    }
+    if (n < 0)
+        with ({}) s = 0;
+    global_res = s;
+    return n;
+}

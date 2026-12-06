@@ -7214,6 +7214,7 @@ func TestJITSSAEntersCalleesWithoutCode(t *testing.T) {
 			// have made Go stop entering it (jitRegStretchWork): it does
 			// again.
 			e.entrySlow, e.ssaStats = false, jitSSAStats{}
+			r.jitBridgeWordsForTest()
 			for _, x := range e.nativeCalls {
 				xcl := x.closure()
 				if xcl == nil {
@@ -7221,6 +7222,7 @@ func TestJITSSAEntersCalleesWithoutCode(t *testing.T) {
 				}
 				if ce := jitPortLife(r, xcl); ce != nil {
 					ce.notNative, ce.nativeRetry = true, 0
+					r.jitBridgeWordsForTest()
 					if l := jitPortLink(r, xcl); l != nil {
 						l.entry = 0
 					}
@@ -10592,6 +10594,7 @@ func TestJITSSAUnwoundCompilesAgainFirst(t *testing.T) {
 	e := &jitRegEntry{code: jitPortRegEntry(r, gcl).code, life: life}
 	leave := func() {
 		life.reopt = true
+		r.jitBridgeWordsForTest()
 		for range jitUnwindProbe {
 			life.regLink.in += 2
 			r.jitRegUnwound(e)

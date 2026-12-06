@@ -3142,9 +3142,19 @@ against its base (steady run, then first run):
   after. A forwarder Typescript's levels call (`parseComments`), judged
   slow by the samples' crossings against its little work, is judged so
   no more.
+- *The entry word for optimized code.* The bridge's check reads the
+  code's entry word (`jitRegEntry.bridgeWord`), set by each event that
+  changes whether the bridge may enter the code -- its install and link,
+  given as the code is installed, an invalidation, a park and an unpark,
+  a flush, a slow judgment and its retry, a compile due again, a callee
+  left to Go -- in place of the code's state, asked at every call; the
+  runtime's state, which no event of one code's owns, it asks still.
+  Every kind of call the bridge makes reads it: calls, calls through
+  `Function.prototype.call`, constructions and callees that keep their
+  arguments.
 
-Not landed yet: the entry word for optimized code; and the levels Go
-unwinds in a stretch Go's own loop runs, still a loop of their own each.
+Not landed yet: the levels Go unwinds in a stretch Go's own loop runs,
+still a loop of their own each.
 
 Follow-ups, each separable:
 

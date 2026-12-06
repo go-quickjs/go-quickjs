@@ -6,11 +6,11 @@ import "testing"
 
 // TestJITGoEntriesCensus has the interpreter's handlers construct a
 // compiled function, call one through Function.prototype.call and call one
-// that keeps its arguments, and checks that the census of Go's entries of
-// optimized code (JITGoEntries) names each where it came from, that its
-// kinds sum to what Go entered, and that a level the bridge entered whose
-// call of Go Go took over is counted by the census and by its function
-// (JITBridgeTakes, JITFunction's Takes).
+// that keeps its arguments, and the host call that one, and checks that
+// the census of Go's entries of optimized code (JITGoEntries) names each
+// where it came from, that its kinds sum to what Go entered, and that a
+// level the bridge entered whose call of Go Go took over is counted by
+// the census and by its function (JITBridgeTakes, JITFunction's Takes).
 func TestJITGoEntriesCensus(t *testing.T) {
 	const setup = `
 	function P(x) { var t = 0; for (var k = 0; k < 2; k++) t += x; this.v = t }
@@ -35,6 +35,13 @@ func TestJITGoEntriesCensus(t *testing.T) {
 	}
 	if !v.IsNumber() || v.num != 634690 {
 		t.Fatalf("caller(400) = %v, want 634690", v)
+	}
+	// A host's call of a compiled function, Go's call path's: the
+	// handlers' calls of kept are the bridge's from its first, its link
+	// given with its code.
+	kv, _ := r.GetProp(Obj(r.Global()), r.Intern("kept"))
+	if v, err := r.Call(kv, Undefined, []Value{Float(1), Float(2)}); err != nil || !v.IsNumber() || v.num != 3 {
+		t.Fatalf("kept(1, 2) = %v, %v; want 3", v, err)
 	}
 	m := r.JITGoEntries()
 	for _, k := range []string{"a construction", "a call through call", "Go's call path"} {
@@ -84,6 +91,7 @@ func TestJITCensusOnlyAtEntries(t *testing.T) {
 		t.Skip("slow was not compiled")
 	}
 	e.life.entrySlow, e.life.loopSlow = true, true
+	r.jitBridgeWordsForTest()
 	e.life.slowSince, e.life.slowBackoff = e.life.slowCalls, jitNativeBackoffs
 	before := r.jit.goEntries
 	s := r.jit

@@ -65,6 +65,7 @@ func TestJITInlinedLeavingRefusedInvalidates(t *testing.T) {
 	// refused when compiled again.
 	kl := r.jit.regLearned[r.jitRegKeyOf(jitGlobalClosure(r, "k"))]
 	kl.notNative = true
+	r.jitBridgeWordsForTest()
 	cl := jitGlobalClosure(r, "host")
 	r.jitRegReopt(cl, e)
 	r.jitRegInlineDue(e)
@@ -78,6 +79,7 @@ func TestJITInlinedLeavingRefusedInvalidates(t *testing.T) {
 		t.Fatalf("refused: invalid %v, %d deoptimizations, %d invalidations %q, want true, 1, 1 [inlined-refused]", e.invalid, e.life.deopts, invalidations, why)
 	}
 	kl.notNative = false
+	r.jitBridgeWordsForTest()
 	n := 0
 	for ; n < 100 && compiles == 1; n++ {
 		call("host", 1)

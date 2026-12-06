@@ -256,26 +256,40 @@ handler asks the feedback dispatcher's check (`bridgeCheck`, through
 the context's word `bridge`; a context made with the JIT off has
 `bridgeNo` there, an answer of no):
 
-- the code's link for the bridge set (`jitRegEntry.in`, given by
-  `jitBridgeLink` at a call Go makes, for a function whose code has a
-  call entry and needs nothing of Go at its entry: no call in tail
-  position that gives its frame away, no suspension, no derived
-  constructor's this, no arguments handed on or kept, no captured
-  registers, not typed code);
-- the code valid, cached, not parked, not a loop's alone, not judged
-  slow, not due to be compiled again, not Go's alone; the JIT on;
+- the code's entry word (`jitRegEntry.bridgeWord`): its call entry
+  where its state lets the bridge enter it, 0 where not. The state is
+  the code's link for the bridge (`jitRegEntry.in`, given by
+  `jitBridgeLink` as the code is installed for the template, or at a call
+  Go makes, for a function whose code has a call entry and needs nothing
+  of Go at its entry: no call in tail position that gives its frame away,
+  no suspension, no derived constructor's this, no arguments handed on,
+  no captured registers, not typed code), and the code valid, cached,
+  not parked, not a loop's alone, not judged slow, not due to be compiled
+  again, not left to Go as a native callee (`jitBridgeEnters`);
+- the JIT on;
 - a context free for the level and its inlined frames, within the VM's
   frame limit (counted when not, `JITBridgeCounts`, the call then Go's);
 - the contexts' shared stack and scope the callee's.
 
-Each of those is a flag or a word the event that changes it sets -- an
-install, an invalidation, a flush, a park, a slow judgment and its
-retry -- not a question Go answers at the call. Then the handler makes
-the callee's frame as for any call, its record returning to the
-caller's continuation, and `bridgeIn` enters the code's call entry
-(`jitRegEntry.inEntry`) in the next context (`ssaCtxs[ctxTop]`), as a
-native caller of the optimizing tier enters it, its return an adapter
-that lets the level go and pops the record as `ret` does.
+The word is set by each event that changes the code's state, never
+asked at a call (`setBridgeWord`; for an event of the function's state,
+the word of the code the cache holds for it, `jitBridgeWordOf`): an
+install, the link given, an invalidation, a park and an unpark, a flush
+or a code let go of, a slow judgment and its retry, a compile due again
+and the compile, a callee left to Go and called natively again. V8-like:
+V8's install, deoptimization and flush set the code a function's calls
+jump to; ours is the code's word the template names, and the check
+keeps the runtime's state -- the JIT on, a context, the stack and scope
+-- which no event of one code's owns. The package's tests check every
+code's word against its state at each turn's end, install and look of
+the cache (`jitBridgeWordsCheck`).
+
+Then the handler makes the callee's frame as for any call, its record
+returning to the caller's continuation, and `bridgeIn` enters the code's
+call entry (`jitRegEntry.inEntry`) in the next context
+(`ssaCtxs[ctxTop]`), as a native caller of the optimizing tier enters
+it, its return an adapter that lets the level go and pops the record as
+`ret` does.
 
 A call the check refuses runs in place where Go would not enter the
 code either (`inPlaceCheck`): the frame made as for any call, and its

@@ -12,11 +12,13 @@ import (
 // The bridge: a call the register interpreter's handlers make of a
 // function whose optimized code may be entered from them runs that code
 // with no call of Go (V8-like: V8's interpreter's Call builtin jumps to a
-// function's optimized code, unchecked). The handler checks, natively,
-// that nothing of Go's per-call policy applies (jitRegEnter's: a slow
-// judgment, a compile due again, code parked or let go of, no context
-// free, contexts holding another realm's or stack's addresses) -- any does
-// and the call is Go's, as before (nativeJITCall) -- then makes the
+// function's optimized code, unchecked). The handler reads the code's
+// entry word (jitRegEntry's bridgeWord), which the events of Go's per-call
+// policy set -- a slow judgment, a compile due again, code parked, let go
+// of or invalidated (setBridgeWord) -- and asks the runtime's state -- the
+// JIT on, a context free, contexts holding another realm's or stack's
+// addresses -- natively: where either says no, the call is Go's, as before
+// (nativeJITCall), or the handlers' in place. Then it makes the
 // callee's frame as for any call, its record returning to the caller's
 // continuation, and enters the code by its call entry (the function's
 // link's), in the next free context, as a native caller of the optimizing
@@ -41,8 +43,9 @@ var JITBridgeOff bool
 // and no arguments handed on, no captured registers -- which the frame's
 // end in Go closes -- and not typed code. Arguments kept the bridge gives
 // the code, as a native call does (bridgeIn), and its return gives back as
-// ret does. Asked at a call Go makes for the handlers (nativeJITCall), once
-// for each code. The bridge's entries are judged by nothing: they cost no
+// ret does. Asked as the code is installed for the template, and at a call
+// Go makes for the handlers (nativeJITCall), once for each code: not a
+// leaf, which the handlers answer in place. The bridge's entries are judged by nothing: they cost no
 // round trip through Go, and what a level they began makes Go do -- a call
 // of Go, an exit -- is a stretch of the code's, judged as any
 // (jitBridgeTake, judgedStretches).
@@ -59,14 +62,75 @@ func (r *Runtime) jitBridgeLink(cl *closure, rc *regCode) {
 		return
 	}
 	fn := cl.fn
+	if rc.leaf != regLeafNone {
+		// A leaf, whose calls the handlers answer without its code, in
+		// place (the bridge's inPlaceCheck), cheaper than its code's entry:
+		// given its link as its code is installed, a leaf that appends to
+		// a string it captures had each call entered and taken over at its
+		// call of Go.
+		return
+	}
 	if fn.HasTailCall || fn.Async || fn.Generator || rc.suspends || rc.typed || rc.ncap != 0 || rc.newTarget ||
 		e.p.This || e.p.Forwards || e.code.CallEntry() == 0 || cl.reg != rc {
 		return
 	}
 	if l := s.regLinkOf(cl, rc); l.entry != 0 && l.entry == e.code.CallEntry() {
 		e.in, e.inEntry = l, l.entry
+		e.setBridgeWord()
 	}
 }
+
+// jitBridgeEnters reports whether the handlers' bridge may enter e's code
+// as far as the code's own state says: given its link (jitBridgeLink),
+// with code, in the cache and not parked, valid, not for a frame's loop
+// alone, and its function not judged slow at its entries, not due to be
+// compiled again, nor left to Go as a callee that does not pay. It is the
+// predicate the code's entry word is made by (setBridgeWord) and checked
+// against in tests (jitBridgeWordsCheck); the state of the runtime -- the
+// JIT on, a context free, the frames' limit, the contexts' stack and scope
+// -- the bridge's check asks at each call.
+func jitBridgeEnters(e *jitRegEntry) bool {
+	l := e.life
+	return e.in != nil && e.code != nil && e.parked == nil && !e.invalid && !e.frameOnly && e.cached &&
+		l != nil && !l.entrySlow && !l.reopt && !l.notNative
+}
+
+// setBridgeWord sets e's entry word (jitRegEntry's bridgeWord) from its
+// state (jitBridgeEnters): what each event that changes that state calls
+// once it has, V8-like as V8's install, deoptimization and flush set the
+// code a function's calls jump to, but on the code the template names
+// rather than on the function, and with the runtime's state left to the
+// check.
+func (e *jitRegEntry) setBridgeWord() {
+	if jitBridgeEnters(e) {
+		e.bridgeWord = e.inEntry
+	} else {
+		e.bridgeWord = 0
+	}
+}
+
+// jitBridgeWordOf sets, after an event that changed the function state l
+// -- its slow judgment, a compile due again, a callee left to Go -- the
+// entry word of the code the cache holds for it (setBridgeWord): the one
+// code of the function the bridge may enter, the others out of the cache
+// (jitRegEntry's cached) or with no link.
+func (s *jitState) jitBridgeWordOf(l *jitEntry) {
+	if l == nil || s == nil {
+		return
+	}
+	if e := s.regCache[l.bridgeKey]; e != nil && e.life == l {
+		e.setBridgeWord()
+	}
+}
+
+// jitBridgeWordsCheck, which the package's tests set
+// (jit_bridgeword_check_test.go) and production code leaves nil, checks the
+// entry word of every code the cache holds or has parked against the
+// code's state (jitBridgeEnters), as the runtime's turn ends, a compile
+// in the background is installed and the cache is looked at: an event
+// that changed the state and left the word as it was fails every test
+// that reaches it.
+var jitBridgeWordsCheck func(*jitState)
 
 // jitBridgeTakeAll takes over (jitBridgeTake) the level the bridge
 // entered at or below ctx's, above the innermost run of Go's (regRunAt):

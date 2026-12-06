@@ -210,6 +210,7 @@ func TestJITLoopJudgedAfreshCompiledAgain(t *testing.T) {
 	// Judged slow at its start and at its loop, as its stretches judge
 	// code that does not pay for them (jitRegStretchWork).
 	life.entrySlow, life.loopSlow = true, true
+	r.jitBridgeWordsForTest()
 	entries := life.ssaStats.entries
 	want(`sum(100000, -1)`, "2114948112")
 	if life.ssaStats.entries != entries {
@@ -218,6 +219,7 @@ func TestJITLoopJudgedAfreshCompiledAgain(t *testing.T) {
 	// Compiled again half way through its loop: entered at the loop for
 	// the rest of it, in each of the two calls.
 	life.entrySlow, life.loopSlow = true, true
+	r.jitBridgeWordsForTest()
 	want(`sum(100000, 50000)`, "2114948112")
 	if life.ssaStats.entries == entries {
 		t.Fatal("sum, compiled again, not entered at its loop")

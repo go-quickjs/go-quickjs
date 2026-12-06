@@ -904,6 +904,7 @@ func TestJITSlowCodeEnteredByOSR(t *testing.T) {
 	run(`sum(10)`)
 	e := jitNativeForTest(t, r, "sum")
 	e.entrySlow = true
+	r.jitBridgeWordsForTest()
 	starts, osrs, entries := e.starts, r.jit.osrs, e.ssaStats.entries
 	run(`sum(3)`)
 	if e.starts != starts || r.jit.osrs != osrs {

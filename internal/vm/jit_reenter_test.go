@@ -273,6 +273,7 @@ func TestJITRunOutOfCodeInInterpreter(t *testing.T) {
 	r.global.setOwnRaw(r.atoms.intern("slow"), r.NewFunction("slow", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
 		if e != nil && args[0].Truthy() {
 			e.entrySlow = true
+			r.jitBridgeWordsForTest()
 		}
 		return Undefined, nil
 	}), propDefault)

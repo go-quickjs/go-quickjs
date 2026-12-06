@@ -61,6 +61,7 @@ func TestJITBackgroundWaitingInstallStays(t *testing.T) {
 	run := &jitRegRun{f: &frame{cl: cl}, c: r.regOf(cl), e: e}
 	j.waiting = true
 	e.life.reopt = true
+	r.jitBridgeWordsForTest()
 	if r.jitRegCompileDueNow(run, 0) {
 		t.Fatal("a compile waiting for the run's code is due at its call of Go")
 	}

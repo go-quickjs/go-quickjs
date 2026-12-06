@@ -38,6 +38,9 @@ func jitReturned(r *Runtime) {
 	}
 	s.jitBridgeClean()
 	r.jitEntriesClean()
+	if jitBridgeWordsCheck != nil {
+		jitBridgeWordsCheck(s)
+	}
 	s.flush()
 	s.regAgeParked(s.flushNow(), r.jitStress.park)
 	if r.jitStress.park {
@@ -839,6 +842,7 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 	}
 	s.regParked[key] = e
 	e.cached = false
+	e.setBridgeWord()
 	s.regLinkUpdate(key, nil)
 	s.parkedCount++
 }
@@ -895,6 +899,7 @@ func (s *jitState) regUnpark(e *jitRegEntry) bool {
 	}
 	s.regCache[key] = e
 	e.cached = true
+	e.setBridgeWord()
 	e.used = s.epoch()
 	s.regLinkUpdate(key, e)
 	s.unparked++
@@ -925,6 +930,7 @@ func (s *jitState) regUnparkFailed(key jitKey, e *jitRegEntry) {
 	s.generation++
 	s.floorAt = 0
 	e.dropped, e.cached = true, false
+	e.setBridgeWord()
 	s.regClose(e)
 	if s.regCache[key] == nil {
 		if l := s.regLinks[key]; l != nil {
@@ -933,6 +939,7 @@ func (s *jitState) regUnparkFailed(key jitKey, e *jitRegEntry) {
 	}
 	if l := e.life; l != nil {
 		l.invalid, l.warming, l.reopt, l.learning, l.requested = false, false, false, false, false
+		s.jitBridgeWordOf(l)
 		// The copy its function's state holds is what regForget keeps.
 		l.regFlushed = true
 		s.regAccount(l)

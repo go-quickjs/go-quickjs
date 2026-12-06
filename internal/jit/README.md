@@ -6189,10 +6189,15 @@ The Go table and typed code keep Go's own loop (`jitRegGoOnAt` over
 **The bridge: the interpreter's calls of optimized code.** A call
 handler's call of a callee whose calls go to the JIT enters its
 optimized code by the code's call entry (`jitRegEntry.inEntry`), with no
-call of Go: `bridgeCheck` asks the flags the events that change Go's
-per-call policy set (an install, an invalidation, a flush, a park, a
-slow judgment and its retry), the handler makes the callee's frame as
-for any call, and `bridgeIn` enters the code in the next free context,
+call of Go: `bridgeCheck` reads the code's entry word
+(`jitRegEntry.bridgeWord`), which each event that changes Go's per-call
+policy for the code sets (`setBridgeWord`: an install and its link, an
+invalidation, a park and an unpark, a flush, a slow judgment and its
+retry, a compile due again, a callee left to Go), and asks the runtime's
+state itself (the JIT on, a context free, the contexts' stack and
+scope), V8-like as a function's code field is set by V8's install,
+deoptimization and flush; the handler makes the callee's frame as for
+any call, and `bridgeIn` enters the code in the next free context,
 whose `Native` names the native context the call was made on; a level's
 native return comes to `bridgeAdapter`, which lets the level go and pops
 the record as `ret` does. Calls through `Function.prototype.call`,

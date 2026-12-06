@@ -50,10 +50,12 @@ func TestJITStringGuessFilledLater(t *testing.T) {
 	}
 	// The interpreter reads it, its code not entered.
 	e.entrySlow, e.loopSlow = true, true
+	r.jitBridgeWordsForTest()
 	if _, err := r.Run(compileForTest(t, "f([1, 2], 3)")); err != nil {
 		t.Fatal(err)
 	}
 	e.entrySlow, e.loopSlow = false, false
+	r.jitBridgeWordsForTest()
 	// The register code's method read, get_method's or get_method_w's,
 	// whose cache is its C.
 	site := jitRegMethodSiteForTest(t, cl.fn)

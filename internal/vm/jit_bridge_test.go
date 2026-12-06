@@ -179,6 +179,9 @@ func TestBridgeFallsBack(t *testing.T) {
 				t.Fatal("f's code not entered by the bridge to begin with")
 			}
 			c.set(r, e)
+			// As the event that writes the state sets the code's entry
+			// word (setBridgeWord).
+			r.jitBridgeWordsForTest()
 			ins, noCtx, _ := r.JITBridgeCounts()
 			// One call: the first, which Go's policy answers, may undo the
 			// state (an unparking, a retry, contexts grown, a compile).
@@ -302,6 +305,7 @@ func TestBridgeRetryEntersAtOnce(t *testing.T) {
 	// not at all, each call counted toward the retry.
 	life := e.life
 	life.entrySlow = true
+	r.jitBridgeWordsForTest()
 	life.slowCalls = life.slowSince
 	if n := run(10); n != 0 {
 		t.Errorf("%d calls by the bridge of code judged slow", n)

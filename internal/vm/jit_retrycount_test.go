@@ -40,6 +40,7 @@ func TestJITNotNativeRetryCountsOnce(t *testing.T) {
 			// As jitRegCalleeProfit leaves it: not called natively, its
 			// link cleared, the retry's count begun.
 			e.life.notNative, e.life.nativeRetry, e.life.nativeBackoff = true, 0, 1
+			r.jitBridgeWordsForTest()
 			if l := r.jit.regLinkFor(e); l != nil {
 				l.clearCode()
 			}

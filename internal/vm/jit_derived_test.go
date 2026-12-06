@@ -523,6 +523,7 @@ func TestJITDerivedParentCodeEntered(t *testing.T) {
 			// Mid's code no native caller may call: Go runs it from its
 			// start.
 			mid.notNative, link.entry, link.body, mid.nativeRetry = true, 0, 0, 0
+			r.jitBridgeWordsForTest()
 			// The register form's native callers leave a call of code
 			// they may not call to Go, a call of Go (jitLink's
 			// clearCode) -- here of more operands than the context

@@ -128,7 +128,10 @@ func (r *Runtime) jitRegBigIntSeen(f *frame, e *jitRegEntry, wb, site int) bool 
 	l := r.jitRegLearnedFor(f, e)
 	// What the interpreter marked of it too (regBigSeen).
 	big, wide, _ := regBigSeen(f.cl, e.rc, int(p.Origin[site]))
-	return jitBigIntNote(l, int32(p.Origin[site]), p.Code[site], func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, big, wide)
+	ok := jitBigIntNote(l, int32(p.Origin[site]), p.Code[site], func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, big, wide)
+	// A compile due again (its reopt), the code's entry word with it.
+	r.jit.jitBridgeWordOf(l)
+	return ok
 }
 
 // jitRegBigIntExit learns, of e's code, at a host exit at site, an operator
@@ -160,6 +163,7 @@ func (r *Runtime) jitRegBigIntExit(f *frame, e *jitRegEntry, wb, site int) bool 
 		return false
 	}
 	jitBigIntNote(l, key, in, func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, false, false)
+	r.jit.jitBridgeWordOf(l)
 	return slices.Contains(l.bigints, key)
 }
 

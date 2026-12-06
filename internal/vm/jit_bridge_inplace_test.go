@@ -67,6 +67,7 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				life := e.life
 				if c.slow {
 					life.entrySlow = true
+					r.jitBridgeWordsForTest()
 					life.slowSince, life.slowBackoff = life.slowCalls, 2
 				}
 				run := func(n int) {

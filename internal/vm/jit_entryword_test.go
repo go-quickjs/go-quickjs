@@ -1,0 +1,349 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"fmt"
+	"testing"
+)
+
+// entryWordSetup's callees, each with a loop of its own (no leaf), are
+// called by caller in every way the handlers' bridge enters a code by: a
+// call (f), a call through Function.prototype.call (f.call), a
+// construction (K) and a call of a callee that keeps its arguments (kept).
+// Each turn adds 13*i+1.
+const entryWordSetup = `
+function f(x) { var t = 0; for (var k = 0; k < 4; k++) t += x; return t }
+function K(x) { var t = 0; for (var k = 0; k < 4; k++) t += x; this.v = t }
+function kept(a) { var t = 0; for (var k = 0; k < arguments.length; k++) t += arguments[k]; return t }
+function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i) + f.call(null, i) + new K(i).v + kept(i, 1); return s }`
+
+// entryWordWant is caller(n)'s answer.
+func entryWordWant(n int) string { return fmt.Sprint(13*n*(n-1)/2 + n) }
+
+// entryWordRuntime is a runtime with entryWordSetup run, its callees
+// compiled after a warm-up call and its caller kept from the optimizing
+// tier -- given baseline code at its first run where baseline says, so
+// that its calls are the owned handlers', else the feedback handlers' --
+// and the callees' code entered by the bridge to begin with.
+func entryWordRuntime(t *testing.T, cfg Config, baseline bool) *Runtime {
+	t.Helper()
+	r := newTestRuntime(t, cfg)
+	t.Cleanup(r.Close)
+	r.SetJITWarmUp(1, 1)
+	r.SetJITBackground(false)
+	r.jitState().blFirst = baseline
+	r.jitStress = jitStressConfig{}
+	if _, err := r.Run(compileForTest(t, entryWordSetup)); err != nil {
+		t.Fatal(err)
+	}
+	jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+	entryWordCall(t, r, 50)
+	for _, name := range []string{"f", "K", "kept"} {
+		if e := jitClosureOfForTest(t, r, name).closureCode.jitReg; e == nil || e.code == nil || e.bridgeWord == 0 {
+			t.Fatalf("%s's code not entered by the bridge to begin with: %+v", name, e)
+		}
+	}
+	return r
+}
+
+// entryWordCall runs caller(n) and checks its answer; it reports how many
+// calls the bridge entered code by.
+func entryWordCall(t *testing.T, r *Runtime, n int) uint64 {
+	t.Helper()
+	ins, _, _ := r.JITBridgeCounts()
+	v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n)))
+	if err != nil || v.String().Go() != entryWordWant(n) {
+		t.Fatalf("caller(%d) = %v, %v; want %s", n, v, err, entryWordWant(n))
+	}
+	after, _, _ := r.JITBridgeCounts()
+	return after - ins
+}
+
+// TestJITEntryWordEvents has each event that changes whether the handlers'
+// bridge may enter a code set the code's entry word (jitRegEntry's
+// bridgeWord), which the bridge reads at a call in place of the code's
+// state: invalidated, parked and put back, let go of and compiled again,
+// judged slow and retried, due to be compiled again and compiled, left
+// to Go as a native callee and called natively again. After each, the
+// word is 0 where the state says no -- the bridge entering none of the
+// callees by any kind of call -- and set again where it says yes, the
+// bridge entering them again; every answer caller's, by calls from the
+// interpreter's handlers and from baseline code, and by Go's call of each
+// callee, with the collector idle and marking. And every code's word is
+// checked against its state at each turn's end, install and look of the
+// cache (jitBridgeWordsCheck).
+func TestJITEntryWordEvents(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	type event struct {
+		name string
+		// off makes the bridge decline f's code; on, where not nil, has it
+		// enter it again (else the calls after off do, Go's policy undoing
+		// off on its own).
+		off, on func(t *testing.T, r *Runtime, cl *closure, e *jitRegEntry)
+	}
+	events := []event{
+		{"invalidated", func(_ *testing.T, r *Runtime, cl *closure, e *jitRegEntry) {
+			r.jitRegInvalidate(cl, e, "test", jitTierSite{cl, -1, -1})
+		}, nil},
+		{"parked", func(_ *testing.T, r *Runtime, _ *closure, _ *jitRegEntry) {
+			r.jit.jitRegPark()
+		}, nil},
+		{"let go of", func(_ *testing.T, r *Runtime, cl *closure, e *jitRegEntry) {
+			r.jit.regLetGo(r.jitRegKeyOf(cl), e)
+		}, nil},
+		{"judged slow", func(_ *testing.T, r *Runtime, _ *closure, e *jitRegEntry) {
+			life := e.life
+			life.entrySlow = true
+			life.slowSince = life.slowCalls
+			r.jit.jitBridgeWordOf(life)
+		}, func(_ *testing.T, r *Runtime, _ *closure, e *jitRegEntry) {
+			// Its retry due at the next call, Go's.
+			life := e.life
+			life.slowCalls = life.slowSince + jitNativeRetry<<life.slowBackoff - 1
+		}},
+		{"due again", func(_ *testing.T, r *Runtime, cl *closure, e *jitRegEntry) {
+			r.jitRegReopt(cl, e)
+		}, func(t *testing.T, r *Runtime, cl *closure, e *jitRegEntry) {
+			// Compiled again: the new code's word its own.
+			if e == nil {
+				t.Fatal("f's template names no code")
+			}
+			if ne := r.jitRegReoptimize(cl, cl.reg, e, -1); ne == nil || ne.code == nil {
+				t.Fatalf("not compiled again: %+v", ne)
+			}
+		}},
+		{"left to Go as a callee", func(_ *testing.T, r *Runtime, _ *closure, e *jitRegEntry) {
+			life := e.life
+			life.notNative, life.nativeRetry, life.nativeBackoff = true, 0, 1
+			r.jit.jitBridgeWordOf(life)
+		}, func(_ *testing.T, r *Runtime, _ *closure, e *jitRegEntry) {
+			for e.life.notNative {
+				r.jitRegRetryNative(e)
+			}
+		}},
+	}
+	for _, baseline := range []bool{false, true} {
+		if baseline && !blArch() {
+			continue
+		}
+		for _, ev := range events {
+			for _, marking := range jitMarkingModes() {
+				t.Run(fmt.Sprintf("baseline=%v/%s/marking=%v", baseline, ev.name, marking), func(t *testing.T) {
+					nativeMarking(t, marking)
+					r := entryWordRuntime(t, Config{JIT: true}.withNative(true), baseline)
+					cl := jitClosureOfForTest(t, r, "f")
+					e := cl.closureCode.jitReg
+					ev.off(t, r, cl, e)
+					if e.bridgeWord != 0 {
+						t.Fatalf("f's entry word %#x after the event, want 0", e.bridgeWord)
+					}
+					if cur := cl.closureCode.jitReg; cur != nil && cur != e && cur.bridgeWord != 0 && !jitBridgeEnters(cur) {
+						t.Fatalf("f's template names code whose word %#x its state does not make", cur.bridgeWord)
+					}
+					// One turn: f's calls by the handlers not the bridge's
+					// while its word is 0 (the first, Go's, may undo the
+					// event: an unparking, a compile).
+					entryWordCall(t, r, 1)
+					// Go's call of each callee.
+					for _, c := range []struct{ name, src, want string }{
+						{"f", "f(7)", "28"}, {"K", "new K(7).v", "28"}, {"kept", "kept(7, 1, 2)", "10"},
+					} {
+						if v, err := r.Run(compileForTest(t, "String("+c.src+")")); err != nil || v.String().Go() != c.want {
+							t.Fatalf("%s = %v, %v; want %s", c.src, v, err, c.want)
+						}
+					}
+					if ev.on != nil {
+						ev.on(t, r, cl, cl.closureCode.jitReg)
+					}
+					// Then the bridge's again, once Go's policy lets it.
+					var ins uint64
+					for range 4 {
+						if ins = entryWordCall(t, r, 200); ins != 0 {
+							break
+						}
+					}
+					if ins == 0 {
+						t.Errorf("the bridge entered no callee's code again after %s", ev.name)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestJITEntryWordInFlight has the event come while a call the bridge made
+// runs: a host function the callee calls invalidates the callee's own
+// code, lets go of it, or has it compiled again, the level the bridge
+// entered going on to its end (Go takes it over at the call of Go), its
+// answer the interpreter's, and the next calls not entering the code the
+// event left -- its word 0 from the event on -- but the code the
+// template names, once Go's policy gives it a word.
+func TestJITEntryWordInFlight(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+	var arm = false
+	function g(x) { var t = 0; for (var k = 0; k < 4; k++) t += x; if (arm && x === 7) { arm = false; ev() } return t + 1 }
+	function gcaller(n) { var s = 0; for (var i = 0; i < n; i++) s += g(i); return s }`
+	want := func(n int) string { return fmt.Sprint(4*n*(n-1)/2 + n) }
+	for _, what := range []string{"invalidate", "let go", "compile again"} {
+		for _, marking := range jitMarkingModes() {
+			t.Run(fmt.Sprintf("%s/marking=%v", what, marking), func(t *testing.T) {
+				nativeMarking(t, marking)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				t.Cleanup(r.Close)
+				r.SetJITWarmUp(1, 1)
+				r.SetJITBackground(false)
+				r.jitStress = jitStressConfig{}
+				var gcl *closure
+				var old *jitRegEntry
+				r.global.setOwnRaw(r.atoms.intern("ev"), r.NewFunction("ev", 0, func(_ *Runtime, _ Value, _ []Value) (Value, error) {
+					old = gcl.closureCode.jitReg
+					switch what {
+					case "invalidate":
+						r.jitRegInvalidate(gcl, old, "test", jitTierSite{gcl, -1, -1})
+					case "let go":
+						r.jit.regLetGo(r.jitRegKeyOf(gcl), old)
+					case "compile again":
+						if ne := r.jitRegReoptimize(gcl, gcl.reg, old, -1); ne == nil || ne == old {
+							return Undefined, fmt.Errorf("not compiled again: %+v", ne)
+						}
+					}
+					if old.bridgeWord != 0 {
+						return Undefined, fmt.Errorf("the old code's word %#x in the event's call", old.bridgeWord)
+					}
+					return Undefined, nil
+				}), propDefault)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				jitClosureOfForTest(t, r, "gcaller").closureCode.jitRegRefused = true
+				gcl = jitClosureOfForTest(t, r, "g")
+				run := func(n int) uint64 {
+					t.Helper()
+					ins, _, _ := r.JITBridgeCounts()
+					v, err := r.Run(compileForTest(t, fmt.Sprintf("String(gcaller(%d))", n)))
+					if err != nil || v.String().Go() != want(n) {
+						t.Fatalf("gcaller(%d) = %v, %v; want %s", n, v, err, want(n))
+					}
+					after, _, _ := r.JITBridgeCounts()
+					return after - ins
+				}
+				run(50)
+				if e := gcl.closureCode.jitReg; e == nil || e.bridgeWord == 0 {
+					t.Fatalf("g's code not entered by the bridge to begin with: %+v", e)
+				}
+				if _, err := r.Run(compileForTest(t, "arm = true")); err != nil {
+					t.Fatal(err)
+				}
+				run(20)
+				if old == nil {
+					t.Fatal("the event never ran")
+				}
+				if old.bridgeWord != 0 {
+					t.Errorf("the code the event left has word %#x", old.bridgeWord)
+				}
+				var ins uint64
+				for range 4 {
+					if ins = run(200); ins != 0 {
+						break
+					}
+				}
+				if cur := gcl.closureCode.jitReg; cur == old && ins != 0 {
+					t.Errorf("the bridge entered the code the event left %d times", ins)
+				}
+			})
+		}
+	}
+}
+
+// TestJITEntryWordOneCodeOfALife has a function's state shared by two
+// codes -- its code compiled again while the old one's call runs, the old
+// dropped from the cache but running, and code for a loop of its -- and the
+// function's events reach the word of the one code the cache holds for it
+// (jitBridgeWordOf): judged slow, its cached code's word 0, the old's 0
+// still, and retried, the cached code's set again, the old's never.
+func TestJITEntryWordOneCodeOfALife(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := entryWordRuntime(t, Config{JIT: true}.withNative(true), false)
+	cl := jitClosureOfForTest(t, r, "f")
+	old := cl.closureCode.jitReg
+	ne := r.jitRegReoptimize(cl, cl.reg, old, -1)
+	if ne == nil || ne == old || ne.code == nil || ne.life != old.life {
+		t.Fatalf("f not compiled again with its state: %+v", ne)
+	}
+	if old.bridgeWord != 0 || old.cached {
+		t.Fatalf("the old code, dropped, has word %#x (cached %v)", old.bridgeWord, old.cached)
+	}
+	entryWordCall(t, r, 20)
+	if ne.bridgeWord == 0 {
+		t.Fatal("the new code has no word")
+	}
+	life := ne.life
+	life.entrySlow = true
+	life.slowSince = life.slowCalls
+	r.jit.jitBridgeWordOf(life)
+	if ne.bridgeWord != 0 || old.bridgeWord != 0 {
+		t.Fatalf("judged slow: words %#x (cached) and %#x (old)", ne.bridgeWord, old.bridgeWord)
+	}
+	life.entrySlow = false
+	r.jit.jitBridgeWordOf(life)
+	if ne.bridgeWord == 0 || old.bridgeWord != 0 {
+		t.Fatalf("retried: words %#x (cached) and %#x (old)", ne.bridgeWord, old.bridgeWord)
+	}
+	for _, o := range ne.life.osr {
+		if o.bridgeWord != 0 {
+			t.Errorf("code for a loop of f has word %#x", o.bridgeWord)
+		}
+	}
+	entryWordCall(t, r, 20)
+}
+
+// TestJITEntryWordLeafInPlace has a leaf -- a function the handlers answer
+// in place, here one that appends to a string it captures -- compiled as
+// any is, its code installed for its template: no link given it, so that
+// the handlers' calls of it run in place, as before its code had a word,
+// none entered by the bridge nor taken over at its call of Go.
+func TestJITEntryWordLeafInPlace(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+	var h = (function () { var g = ""; return { push: function (a) { null !== a && (g += a); return !0 }, len: function () { return g.length } } })()
+	function caller(n) { var s = 0; for (var i = 0; i < n; i++) if (h.push(i & 1 ? "x" : null)) s++; return s + ":" + h.len() }`
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	t.Cleanup(r.Close)
+	r.SetJITWarmUp(1, 1)
+	r.SetJITBackground(false)
+	r.jitStress = jitStressConfig{}
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+	push := jitClosureOfForTest(t, r, "h.push")
+	if push.reg == nil {
+		r.regOf(push)
+	}
+	if push.reg.leaf == regLeafNone {
+		t.Skip("h.push is not a leaf")
+	}
+	ins, _, _ := r.JITBridgeCounts()
+	for k := 1; k <= 3; k++ {
+		v, err := r.Run(compileForTest(t, "caller(1000)"))
+		if got, want := regNativeShow(r, v, err), fmt.Sprintf("1000:%d", 500*k); got != want {
+			t.Fatalf("caller(1000) = %s, want %s", got, want)
+		}
+	}
+	if e := push.closureCode.jitReg; e != nil && (e.in != nil || e.bridgeWord != 0) {
+		t.Errorf("the leaf's code was given a link (word %#x)", e.bridgeWord)
+	}
+	if after, _, _ := r.JITBridgeCounts(); after != ins {
+		t.Errorf("%d calls of the leaf entered its code by the bridge", after-ins)
+	}
+}

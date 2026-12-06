@@ -86,6 +86,7 @@ func TestJITCallEntryClearsLocals(t *testing.T) {
 		}
 		if tc.enter {
 			e.notNative, link.entry, link.body, e.nativeRetry = true, 0, 0, 0
+			r.jitBridgeWordsForTest()
 		}
 		entries := func() uint64 { return e.ssaStats.entries }
 		in, entered := link.in, entries()

@@ -144,6 +144,7 @@ func TestJITPrologueEnter(t *testing.T) {
 		t.Fatalf("wide17 was called natively %d times", in)
 	}
 	e.notNative, link.entry, link.body, e.nativeRetry = true, 0, 0, 0
+	r.jitBridgeWordsForTest()
 	// The register form's native callers leave a call of code they may
 	// not call to Go, a call of Go (jitLink's clearCode) -- here of
 	// more operands than abi.MaxGoArgs -- which enters the code at its
