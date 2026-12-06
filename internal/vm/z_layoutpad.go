@@ -624,8 +624,14 @@ func init() {
 		if layoutPadNE >= 0 {
 			layoutPadE()
 		}
+		if layoutPadNME >= 0 {
+			(*Runtime)(nil).layoutPadME()
+		}
 		if layoutPadNT >= 0 {
 			layoutPadT()
+		}
+		if layoutPadNMT >= 0 {
+			(*Runtime)(nil).layoutPadMT()
 		}
 		if layoutPadNJE >= 0 {
 			layoutPadJE()

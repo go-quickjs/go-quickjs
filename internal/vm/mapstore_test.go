@@ -117,3 +117,62 @@ func itoaForTest(i int) string {
 	}
 	return string(b)
 }
+
+func TestSetIteratorChangesDuringAdd(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = [1, 2, 3, 4], it = a.values(), log = [];
+		it.return = function () { log.push('close', this.next().value); return {}; };
+		class S extends Set {
+			add(v) {
+				log.push(v);
+				if (v === 1) {
+					log.push(it.next().value);
+					Object.defineProperty(a, 2, { get() { return 9; } });
+				} else {
+					throw new RangeError();
+				}
+			}
+		}
+		try { new S(it); } catch (e) { log.push(e.name); }
+		log.join(',')
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2,9,close,4,RangeError" {
+		t.Fatalf("iterator trace: %s", got)
+	}
+}
+
+func TestSetIteratorExhaustedDuringAdd(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = [1, 2], it = a.values(), log = [];
+		const next = it.next.bind(it);
+		class S extends Set {
+			add(v) {
+				log.push(v);
+				if (v === 1) {
+					it.next = () => { throw "next read twice"; };
+					a.push(3);
+				} else if (v === 3) {
+					log.push(next().done);
+					a.push(4);
+				}
+			}
+		}
+		new S(it);
+		log.join(',')
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2,3,true" {
+		t.Fatalf("iterator trace: %s", got)
+	}
+}

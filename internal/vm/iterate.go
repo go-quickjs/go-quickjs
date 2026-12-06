@@ -465,9 +465,10 @@ const (
 // it would make: a loop reads only the object's own done and value, which
 // nothing could have changed, so the object is never seen. An array
 // iterator's and a generator's next still have their frames, which a getter
-// it runs, or a stack trace taken in the generator's body, sees. A result a
-// generator hands over from a yield* is the delegate's own object, and is
-// read as any other.
+// it runs, or a stack trace taken in the generator's body, sees -- but for
+// an array iterator's present dense element (canReadDense), whose read runs
+// no getter and so is made without one. A result a generator hands over
+// from a yield* is the delegate's own object, and is read as any other.
 func (r *Runtime) stepIter(iter, next Value) (Value, bool, error) {
 	var res Value
 	have := false
@@ -537,6 +538,12 @@ func (r *Runtime) stepIter(iter, next Value) (Value, bool, error) {
 				// length and the element as next does, which may run a
 				// getter, so next's frame is there for it to see.
 				if d, ok := it.dataOf().(*arrayIterData); ok {
+					if d.canReadDense(r) {
+						if v, ok := d.a.dense(d.i); ok {
+							d.advanceDense(r)
+							return v, true, nil
+						}
+					}
 					if err := r.pushNativeFrame(n, iter, nil, Undefined); err != nil {
 						return Undefined, false, err
 					}
@@ -1584,4 +1591,22 @@ func (r *Runtime) dictCopyable(o *Object) bool {
 		}
 	}
 	return true
+}
+
+// canReadDense reports whether d's next element may be read from the
+// array's dense storage without next's frame: a values iterator not yet
+// done, nothing metering, the frame limit not reached and no interrupt due
+// within the two ticks the step charges (advanceDense) -- the call of next
+// and the indexed read, which a present element answers without a getter.
+// The caller still asks arrayLike.dense, which declines a hole, an index
+// past the storage and anything but an array.
+func (d *arrayIterData) canReadDense(r *Runtime) bool {
+	return d.kind == iterValues && !d.done && r.meter == nil && r.frameDepth < r.maxFrames && r.interruptCounter > 2
+}
+
+// advanceDense is the step past a dense element canReadDense allowed:
+// next's call and the read charged, the position moved on.
+func (d *arrayIterData) advanceDense(r *Runtime) {
+	r.interruptCounter -= 2
+	d.i++
 }

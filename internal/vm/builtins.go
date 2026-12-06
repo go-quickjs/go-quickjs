@@ -2077,7 +2077,7 @@ func (r *Runtime) iterate(v Value, fn func(Value) error) error {
 // read, which a caller that decides by it -- an iterable or an array-like
 // -- reads once.
 func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
-	if n := r.genIterFn; n != nil && method.IsObject() && method.Object() == n && v.IsObject() && v.Object().class == ClassGenerator {
+	if n := r.genIterFn; n != nil && v.IsObject() && method.IsObject() && method.Object() == n && v.Object().class == ClassGenerator {
 		// The intrinsic method, which hands back the generator, on one
 		// whose next is the intrinsic one, which is what is called.
 		if next := r.generatorIteration(v.Object()); next != nil {
@@ -2092,7 +2092,48 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 	if err != nil {
 		return err
 	}
-	return r.iterateSteps(iter, next, fn)
+	return iterateArraySteps[struct{}](r, iter, next, fn)
+}
+
+// iterateArraySteps is iterateSteps, with an array iterator of this
+// realm's walked in place: its cursor resolved once, and each present dense
+// element read where fn is called (canReadDense), the rest stepped by
+// stepIter. The type parameter lays it out with the collection adders,
+// apart from the interpreter's hot code.
+func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error) error {
+	// The iterator record keeps next throughout the walk. Resolve its
+	// array cursor once, but read the position and elements again after
+	// each callback: it may advance the iterator or change the array.
+	var d *arrayIterData
+	if next.IsObject() && next.Object() == r.arrayIterNextFn && iter.IsObject() {
+		d, _ = iter.Object().dataOf().(*arrayIterData)
+	}
+	if d == nil {
+		return r.iterateSteps(iter, next, fn)
+	}
+	for {
+		var val Value
+		var ok bool
+		if d.canReadDense(r) {
+			val, ok = d.a.dense(d.i)
+			if ok {
+				d.advanceDense(r)
+			}
+		}
+		if !ok {
+			var err error
+			val, ok, err = r.stepIter(iter, next)
+			if err != nil || !ok {
+				return err
+			}
+		}
+		if err := fn(val); err != nil {
+			// An error from the body closes the iterator, giving it a chance
+			// to release resources.
+			r.closeIterator(iter)
+			return err
+		}
+	}
 }
 
 // iterateSteps steps iter with next, its next method, to its end, calling
