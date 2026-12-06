@@ -176,3 +176,54 @@ func TestSetIteratorExhaustedDuringAdd(t *testing.T) {
 		t.Fatalf("iterator trace: %s", got)
 	}
 }
+
+// The reservation must never exceed ordinary growth, including for
+// long prefixes with few distinct keys. Insertion order is unchanged.
+func TestSetPrefixGrowth(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{1, 2, 3, 4, 5, 16, 17, 64, 65, 128, 256, 257, 1024} {
+		var ordinary, batch jsMap
+		var input []Value
+		for i := 0; i < 3*n; i++ {
+			v := Int((i * 1031) % n)
+			input = append(input, v)
+			ordinary.addValue(v)
+		}
+		if seedSetPrefix[struct{}](&batch, input) != len(input) || batch.size != ordinary.size ||
+			cap(batch.entries) > cap(ordinary.entries) || len(batch.index) > len(ordinary.index) {
+			t.Fatalf("growth with %d distinct keys", n)
+		}
+		for i, e := range ordinary.entries {
+			if batch.lookup(e.key) != i || batch.entries[i].seq != e.seq {
+				t.Fatalf("entry %d of %d", i, n)
+			}
+		}
+	}
+}
+
+func TestSetPrefixResumesAtHole(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const o = {}, sym = Symbol();
+		const a = [o, sym, NaN, -0, , 0, NaN, o, sym, "s", 3n];
+		const p = Object.getPrototypeOf(a.values()), next = p.next;
+		Object.defineProperty(Array.prototype, 4, {configurable:true, get() {
+			delete Array.prototype[4];
+			p.next = () => { throw "next read twice" };
+			a.push("last");
+			return "s";
+		}});
+		const s = new Set(a);
+		p.next = next;
+		const k = [...s];
+		[k.length, k[0]===o, k[1]===sym, Number.isNaN(k[2]), Object.is(k[3],0), ...k.slice(4)].join('|')
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "7|true|true|true|true|s|3|last" {
+		t.Fatal(got)
+	}
+}

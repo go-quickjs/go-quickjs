@@ -1064,31 +1064,99 @@ func (r *Runtime) seedFromValues(o *Object, src Value, name string) error {
 	if err != nil {
 		return err
 	}
-	return r.iterate(src, setValueAdder[struct{}](r, o, adder))
+	return seedSet[struct{}](r, o, src, adder.Object())
 }
 
-// setValueAdder is mapEntryAdder's for a Set: this realm's intrinsic add
+// seedSet uses this realm's intrinsic add when possible. The adder
 // on a Set adds each value without a frame, as the add would, while no
 // interrupt is due, the frame limit is not reached and nothing meters; any
 // other adder, of a subclass or replaced on the prototype, is called.
-func setValueAdder[_ any](r *Runtime, o *Object, adder Value) func(Value) error {
-	if fd := adder.Object().fn(); o.class == ClassSet && fd != nil && fd.elemOp == elemSetAdd &&
+func seedSet[_ any](r *Runtime, o *Object, src Value, adder *Object) error {
+	if fd := adder.fn(); o.class == ClassSet && fd != nil && fd.elemOp == elemSetAdd &&
 		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
 		m := o.dataOf().(*jsMap)
-		return func(v Value) error {
+		add := func(v Value) error {
 			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 				r.interruptCounter--
 				m.addValue(v)
 				return nil
 			}
-			_, err := r.call1(adder.Object(), Obj(o), v)
+			_, err := r.call1(adder, Obj(o), v)
 			return err
 		}
+		// A present element costs two ticks for next and the read,
+		// one for add. Stop before a hole or interrupt and resume
+		// the same iterator, with next captured before any getter.
+		if a := r.plainArray(src); a != nil && r.debug == nil && r.frameDepth < r.maxFrames &&
+			r.interruptCounter > 4 && r.usesIntrinsicArrayIterator(a) {
+			it, err := r.call(Obj(r.arrayValuesFn), src, nil)
+			if err != nil {
+				return err
+			}
+			d := it.Object().dataOf().(*arrayIterData)
+			elems := a.elemsOf()
+			count := min(len(elems), (r.interruptCounter-1)/3)
+			used := seedSetPrefix[struct{}](m, elems[:count])
+			r.interruptCounter -= 3 * used
+			d.i = int64(used)
+			return iterateArraySteps[struct{}](r, it, Obj(r.arrayIterNextFn), add)
+		}
+		return r.iterate(src, add)
 	}
-	return func(v Value) error {
-		_, err := r.call1(adder.Object(), Obj(o), v)
+	return r.iterate(src, func(v Value) error {
+		_, err := r.call1(adder, Obj(o), v)
 		return err
+	})
+}
+
+// seedSetPrefix adds elems, a dense array's elements, to m, a new Set's
+// storage, up to the first hole, and returns how many it read. The first
+// 128 are hashed first, counting the buckets of 256 their hashes occupy:
+// each occupied bucket is a distinct value, and collisions only lower the
+// count, so the table and the entries are made at once at the tier
+// ordinary growth must reach for them (jsMap's rebuild), never past it.
+func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
+	var hashes [128]uint32
+	var occupied [4]uint64
+	n := min(len(elems), len(hashes))
+	for i, v := range elems[:n] {
+		if isHole(v) {
+			n = i
+			break
+		}
+		h := keyHash(canonicalKey(v))
+		hashes[i] = h
+		occupied[h>>6&3] |= 1 << (h & 63)
 	}
+	if len(m.index) == 0 && n > 0 {
+		distinct := 0
+		for _, w := range occupied {
+			distinct += bits.OnesCount64(w)
+		}
+		// rebuild starts at eight slots, grows small indexes
+		// fourfold and fills at most half the slots. In the
+		// first tier append grows the entries separately.
+		room := 4
+		for room < distinct {
+			room *= 4
+		}
+		m.index = make([]mapSlot, room*2)
+		if room == 4 {
+			room = 1 << bits.Len(uint(distinct-1))
+		}
+		m.entries = make([]mapEntry, 0, room)
+	}
+	for i, v := range elems[:n] {
+		v = canonicalKey(v)
+		if j, slot := m.find(v, hashes[i]); j < 0 {
+			m.add(v, v, hashes[i], slot)
+		}
+	}
+	for n < len(elems) && !isHole(elems[n]) {
+		m.addValue(elems[n])
+		n++
+	}
+	return n
 }
 
 // seedFromEntries fills a map-like collection from an iterable of two-element
