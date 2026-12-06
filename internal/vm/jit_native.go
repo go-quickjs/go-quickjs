@@ -3782,10 +3782,12 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 		// A branch's comparison of its operands (jitCompareGo).
 		return r.jitRegCompareMade(ctx, idx, *run, rpc, w)
 	}
-	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps) {
-		// A class linked to its parent, an object spread that runs a
-		// getter: made on the operands, not run whole.
-		return r.jitRegOpMade(ctx, idx, *run, rpc, w)
+	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps ||
+		op == bytecode.RAdd && w.X() == 0 && !c.typed && ctx.Cells == nil && c.rc.HandlerAt(rpc) == nil &&
+			int(ctx.GoOp>>abi.GoOpArgcShift&0xff) == 2) {
+		// These operations can use the passed operands. Leave
+		// append, BigInt reuse, cells and local catches to regWhole.
+		return r.jitRegOpMade(ctx, idx, run, rpc, w)
 	}
 	if kind == abi.GoCallWhole || kind == abi.GoCallStep && op == bytecode.RIterNext || kind == abi.GoCallForOf && op == bytecode.RForOfStart ||
 		kind == abi.GoCallForIn && op == bytecode.RForInStart {
@@ -4808,13 +4810,14 @@ func (r *Runtime) jitRegCaughtValue(ctx *abi.Context, run *jitRegRun, idx, rpc i
 // (abi.Context's GoArgs), with run's frame: new_class's link of a class to
 // its parent, which throws for one that is not a constructor, and
 // copy_data_props's spread that jitRegFrameless did not make, which may run
-// a getter. Neither writes a register, so nothing in the frame's registers
-// is saved and put back, as jitRegWhole does. What does not go on at the
+// a getter. An unmarked addition takes the same operands and records
+// the same feedback as rsAdd. Its result goes to the keep cell, or to
+// the destination in the pending exit. What does not go on at the
 // next instruction Go finishes at the exit native code then takes
 // (regPending): a throw as a call's is (regFinishCall), to the frame's
 // handler; past the instruction where the runtime stopped or the code was
 // found invalid.
-func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
+func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc int, w bytecode.RInstr) bool {
 	s := r.jit
 	f := run.f
 	if run.e == nil || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 2 {
@@ -4826,7 +4829,12 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run jitRegRun, rpc int
 	r.noteRegGoCall(w, true, Value{})
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	var err error
-	if w.Op() == bytecode.RNewClass {
+	v, dest := Undefined, -1
+	if w.Op() == bytecode.RAdd {
+		st := regState{r: r, c: run.c}
+		v, err = st.addMark(rpc, a, b, true)
+		dest = int(w.A())
+	} else if w.Op() == bytecode.RNewClass {
 		err = r.linkClass(a, b)
 	} else if a.IsObject() && !b.IsNullish() {
 		err = r.copyDataProps(a.Object(), b)
@@ -4842,11 +4850,11 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run jitRegRun, rpc int
 		return false
 	}
 	if r.stopped != nil || run.e.invalid || run.leave {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: rpc + 1, reg: -1}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: rpc + 1, reg: dest, v: v}
 		s.wholeLeft++
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Undefined
+	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
 	return true
 }
 

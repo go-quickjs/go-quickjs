@@ -4028,7 +4028,14 @@ dense storage (`ssa.CallSite`'s `ForIn`, `ForOf`, `Step`, `abi.GoCallRest`:
 `jitRestPlain`); and on the frame otherwise. A class linked to its parent (`new_class`) and an object spread
 that runs a getter Go makes on the operands with the frame (`jitRegOpMade`),
 not run whole: neither writes a register, so nothing is saved and put back;
-a throw goes to the frame's handlers as a call's does (`regFinishCall`).
+a throw goes to the frame's handlers as a call's does (`regFinishCall`). So
+is an addition that is none of the marked kinds -- no append, no BigInt
+reuse -- in code that is not typed, with no cells of its own open and no
+handler at the instruction: Go adds the two operands passed by the
+interpreter's addition with its feedback (`addMark`), a conversion's
+`valueOf` or `toString` running with the frame, and gives the sum to the
+call's keep cell, or, where native code cannot go on, to the
+instruction's register at the exit, the conversion not run again.
 
 For a call with one spread argument, `jitRegSpreadCall` reads the callee,
 receiver and array from the compiled operands when the array has dense
