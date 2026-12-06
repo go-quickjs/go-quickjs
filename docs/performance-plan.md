@@ -258,7 +258,8 @@ the program's own objects, which only allocating less removes.
   keep what the others hold alive; a String's flag for text known to need
   no escape, for which it has no byte free; short strings' values shared by
   their text, as V8 internalizes them, which a document of different ones
-  pays for; 17-digit doubles written, which are strconv's. The encoder's
+  pays for; doubles in exponent form, which are strconv's (those written
+  without one are Schubfach's, `jsnum.fixedDecimal`). The encoder's
   layout is a trade between its rows: `encodeElements`, `writeKeys` and
   `appendJSONString` sit at the same offsets modulo 4 KB at v0.42.0 and at
   `bed71e54`, 96 bytes before `b8c2c45f`'s, and at `976e5cc1`

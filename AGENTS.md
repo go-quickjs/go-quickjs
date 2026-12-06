@@ -360,6 +360,7 @@ Do not manually edit generated files or their binary companions:
   `internal/vm/native_a_layoutpad_*.s`, `internal/vm/native_ta_layoutpad_*.s`,
   `internal/vm/jit_l_layoutpad_*.s`,
   `internal/regexp/aa_layoutpad.go`, `internal/regexp/layoutpad_*.go`,
+  `internal/bignum/aa_layoutpad.go`, `internal/bignum/layoutpad_*.go`,
   `internal/jit/aa_layoutpad.go`, `internal/jit/layoutpad_*.go`,
   `internal/vm/baselineroutines/aa_layoutpad.go` and
   `internal/vm/baselineroutines/layoutpad_*.go`, the layout lock's pads

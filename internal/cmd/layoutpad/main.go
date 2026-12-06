@@ -37,9 +37,10 @@
 //     without pointers (DW, DG), which the linker sorts by size among the
 //     zeroed data before the Go runtime's mheap_, writeBarrier and
 //     gcController, and so moves within their cache lines.
-//   - An outer pad (X, XJ, XB), a function pad in a package linked before
-//     vm, in the file that sorts first there
-//     (internal/regexp/aa_layoutpad.go, internal/jit/aa_layoutpad.go,
+//   - An outer pad (X, XN, XJ, XB), a function pad in a package linked
+//     before vm, in the file that sorts first there
+//     (internal/regexp/aa_layoutpad.go, internal/bignum/aa_layoutpad.go,
+//     internal/jit/aa_layoutpad.go,
 //     internal/vm/baselineroutines/aa_layoutpad.go),
 //     its constant in that package's configuration files: it moves the
 //     whole package, which a change growing the packages linked before it
@@ -231,6 +232,7 @@ type outer struct {
 
 var outers = []outer{
 	{"X", "internal/regexp", "regexp", "before every file of package regexp: the matcher's run and search"},
+	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add"},
 	{"XJ", "internal/jit", "jit", "before every file of package jit: the calls of Go native code makes, ExpandGoCall"},
 	{"XB", "internal/vm/baselineroutines", "baselineroutines", "before every file of package baselineroutines: the baseline tier's routines, code"},
 }

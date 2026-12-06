@@ -11,7 +11,7 @@ const (
 	layoutPadNA   = 508
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
-	layoutPadNI   = 814
+	layoutPadNI   = 229
 	layoutPadNGI  = -1
 	layoutPadNMI  = -1
 	layoutPadNE   = 390

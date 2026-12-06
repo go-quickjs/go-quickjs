@@ -26,7 +26,7 @@ import (
 // The bound is where integers stop being exactly representable. Above it a
 // double stands for a range of integers, and what must be printed is the
 // shortest decimal that reads back as the same double rather than the exact
-// value -- the two differ, so anything that large uses strconv's shortest
+// value -- the two differ, so anything that large uses the shortest
 // representation, with JavaScript's fixed/exponential thresholds.
 func AppendFloat(dst []byte, v float64) []byte {
 	if v == 0 {

@@ -301,3 +301,33 @@ func TestIntDigits(t *testing.T) {
 	check(math.MinInt64)
 	check(math.MaxInt64)
 }
+
+func TestShortestFixed(t *testing.T) {
+	t.Parallel()
+	check := func(f float64) {
+		if a := math.Abs(f); a < 1e-6 || a >= 1e21 {
+			return
+		}
+		got := string(appendFixed([]byte("="), f))
+		if want := "=" + strconv.FormatFloat(f, 'f', -1, 64); got != want {
+			t.Fatalf("%x: %q, want %q", math.Float64bits(f), got, want)
+		}
+	}
+	near := func(f float64) {
+		for i := -8; i <= 8; i++ {
+			x := math.Float64frombits(math.Float64bits(f) + uint64(i))
+			check(x)
+			check(-x)
+		}
+	}
+	r := rand.New(rand.NewPCG(13, 71))
+	for exp := -20; exp <= 69; exp++ {
+		near(math.Ldexp(1, exp))
+		for range 4096 {
+			check(math.Float64frombits(uint64(exp+1023)<<52 | r.Uint64()>>12))
+		}
+	}
+	for exp := -6; exp <= 21; exp++ {
+		near(math.Pow10(exp))
+	}
+}

@@ -39,7 +39,7 @@ func appendDecimal(dst []byte, v, a float64) []byte {
 			return appendPlaces(dst, n/10, uint32(n%10)*100000, v < 0)
 		}
 	}
-	return strconv.AppendFloat(dst, v, 'f', -1, 64)
+	return appendFixed(dst, v)
 }
 
 // digitPairs is 00 to 99.
