@@ -123,6 +123,25 @@ func (s *jitState) jitBridgeWordOf(l *jitEntry) {
 	}
 }
 
+// jitBoundsWritten has the bridge's next entry make the contexts' bounds
+// (jitState's boundsKey), which Go has written.
+func (s *jitState) jitBoundsWritten() { s.boundsKey = [2]int64{-1, -1} }
+
+// jitBoundsFor is the contexts' bounds, and the level bound, an entry
+// at level idx and frame depth depth makes (jitShareContexts, bridgeIn).
+func (r *Runtime) jitBoundsFor(idx, depth int) (abi.Bounds, uint64) {
+	s := r.jit
+	levelBound := uint64(idx + max(0, r.maxFrames-depth))
+	return abi.Bounds{LevelLimit: min(uint64(len(s.ssaCtxs)), levelBound), TailLevel: uint64(idx + max(0, tailCallDepth-depth))}, levelBound
+}
+
+// jitBoundsCheck, which the package's tests set (jit_bridgeword_check_test.go)
+// and production code leaves nil, checks the bounds a bridged level runs
+// with against those its entry's level and frame depth make, where the
+// bridge kept them (jitState's boundsKey): a write of Go's that left the
+// key fails where Go takes the level over.
+var jitBoundsCheck func(*Runtime)
+
 // jitBridgeWordsCheck, which the package's tests set
 // (jit_bridgeword_check_test.go) and production code leaves nil, checks the
 // entry word of every code the cache holds or has parked against the
@@ -164,6 +183,9 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 // function's, but no stretch its code is judged by (judgedStretches), as
 // the call of Go or the exit it is taken over at is.
 func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
+	if jitBoundsCheck != nil {
+		jitBoundsCheck(r)
+	}
 	s := r.jit
 	c := s.ssaCtxs[idx]
 	c.Native = 0

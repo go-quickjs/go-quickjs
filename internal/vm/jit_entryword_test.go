@@ -305,6 +305,73 @@ func TestJITEntryWordOneCodeOfALife(t *testing.T) {
 	entryWordCall(t, r, 20)
 }
 
+// TestJITBridgeBoundsKept has the bridge enter a callee at frame depths and
+// levels that change -- under an interpreted recursion of varying depth,
+// and from a function the handlers run for optimized code (jitIn), a
+// level up -- and between entries at one: the bounds it keeps for a level
+// and a depth (jitState's boundsKey) are made again where either differs,
+// and are what they make where it keeps them (jitBoundsCheck, at each of
+// the callee's calls of Go, where Go takes its level over, and at each
+// turn's end). Each answer the interpreter's, idle and marking.
+func TestJITBridgeBoundsKept(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+	function f(x) { var t = 0; for (var k = 0; k < 4; k++) t += x; return t + probe() }
+	function rec(d, x) { return d > 0 ? rec(d - 1, x) : f(x) }
+	function mid(x) { with ({}) { return f(x) } }
+	function viaIn(n) { var s = 0; for (var i = 0; i < n; i++) s += mid(i) + rec(i % 5, i); return s }
+	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += rec(i % 7, i) + f(i); return s }`
+	// Each f(x) is 4x+1.
+	want := func(n int) string { return fmt.Sprint(2 * (4*n*(n-1)/2 + n)) }
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			t.Cleanup(r.Close)
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitStress = jitStressConfig{}
+			keys := map[[2]int64]bool{}
+			r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 0, func(_ *Runtime, _ Value, _ []Value) (Value, error) {
+				if s := r.jit; s != nil && s.boundsKey[0] >= 0 {
+					keys[s.boundsKey] = true
+				}
+				return Int(1), nil
+			}), propDefault)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+			jitClosureOfForTest(t, r, "rec").closureCode.jitRegRefused = true
+			for _, src := range []struct{ call, want string }{
+				{"caller(200)", want(200)},
+				{"viaIn(200)", want(200)},
+				{"caller(50)", want(50)},
+			} {
+				v, err := r.Run(compileForTest(t, "String("+src.call+")"))
+				if err != nil {
+					t.Fatalf("%s: %v", src.call, err)
+				}
+				if v.String().Go() != src.want {
+					t.Fatalf("%s = %v, want %s", src.call, v, src.want)
+				}
+			}
+			depths, tops := map[int64]bool{}, map[int64]bool{}
+			for k := range keys {
+				tops[k[0]], depths[k[1]] = true, true
+			}
+			if len(depths) < 3 {
+				t.Errorf("the bridge kept bounds at %d frame depths, want several: %v", len(depths), keys)
+			}
+			if len(tops) < 2 {
+				t.Errorf("the bridge kept bounds at %d levels, want two at least: %v", len(tops), keys)
+			}
+		})
+	}
+}
+
 // TestJITEntryWordLeafInPlace has a leaf -- a function the handlers answer
 // in place, here one that appends to a string it captures -- compiled as
 // any is, its code installed for its template: no link given it, so that

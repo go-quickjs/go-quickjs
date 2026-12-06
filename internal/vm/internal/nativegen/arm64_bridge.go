@@ -215,9 +215,21 @@ func (g *armGen) bridgeIn() {
 	a.Store(r9, off("jitState.ctxTop"), rC)
 	a.Load(rC, rCtx, scr(sBase))
 	a.Store(rS, offRtStackTop, rC)
-	// The bounds, as amd64's: rC LevelLimit, rW TailLevel.
-	a.Load(rC, rS, offRtMaxFrames)
+	// The bounds, as amd64's: rC LevelLimit, rW TailLevel, made only where
+	// the level or the frame depth is not the bridge's last (boundsKey).
+	compute := a.NewLabel()
+	key := off("jitState.boundsKey")
 	a.Load(rK, rS, offRtFrameDepth)
+	a.Load(rW, r9, key+8)
+	a.Cmp(rK, rW, true)
+	a.BCond(NE, compute)
+	a.Load(rW, r9, key)
+	a.Cmp(r8, rW, true)
+	a.BCond(EQ, same)
+	a.Bind(compute)
+	a.Store(r9, key, r8)
+	a.Store(r9, key+8, rK)
+	a.Load(rC, rS, offRtMaxFrames)
 	a.Op(Subs, rC, rC, rK, true)
 	a.Csel(rC, rC, ZR, GE, true)
 	a.Op(Add, rC, rC, r8, true)

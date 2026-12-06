@@ -50,3 +50,22 @@ func (r *Runtime) jitBridgeWordsForTest() {
 		}
 	}
 }
+
+// Every test of the package runs with the bridge's kept bounds checked
+// (jitBoundsCheck): where the bridge's entry kept the contexts' bounds for
+// a level and a frame depth (jitState's boundsKey), they are what that
+// level and depth make (jitBoundsFor) -- a write of Go's that left the key
+// panics where it is found.
+func init() {
+	jitBoundsCheck = func(r *Runtime) {
+		s := r.jit
+		if s == nil || s.boundsKey[0] < 0 {
+			return
+		}
+		b, lb := r.jitBoundsFor(int(s.boundsKey[0]), int(s.boundsKey[1]))
+		if b != s.bounds || lb != s.levelBound {
+			panic(fmt.Sprintf("jit: the bridge's bounds %+v (level bound %d) kept for level %d at depth %d, which make %+v (%d)",
+				s.bounds, s.levelBound, s.boundsKey[0], s.boundsKey[1], b, lb))
+		}
+	}
+}

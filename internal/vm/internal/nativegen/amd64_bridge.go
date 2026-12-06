@@ -283,8 +283,20 @@ func (g *nativeGen) bridgeIn() {
 	// The bounds: LevelLimit min(contexts, levelBound), levelBound the
 	// level plus the frames the VM has left, TailLevel the level plus the
 	// frames to tailCallDepth (jitShareContexts); a change of them told
-	// (ssaSharedGen).
-	pos, tailPos, lim, same, changed := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// (ssaSharedGen). Made only where the level or the frame depth is not
+	// the one the bridge last made them for (jitState's boundsKey, which
+	// each of Go's writes of them resets): an entry of a loop's calls of a
+	// callee finds them made.
+	pos, tailPos, lim, same, changed, compute := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	key := off("jitState.boundsKey")
+	a.Load(RCX, RSI, offRtFrameDepth)
+	a.CmpMem(RCX, R9, key+8, true)
+	a.Jcc(CondNE, compute)
+	a.CmpMem(R8, R9, key, true)
+	a.Jcc(CondE, same)
+	a.Bind(compute)
+	a.Store(R9, key, R8)
+	a.Store(R9, key+8, RCX)
 	a.Load(RCX, RSI, offRtMaxFrames)
 	a.OpMem(Sub, RCX, RSI, offRtFrameDepth, true)
 	a.Jcc(CondGE, pos)

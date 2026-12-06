@@ -2035,6 +2035,12 @@ type jitState struct {
 	// native loop, by how they went on: finished from where they left, or
 	// resumed where their native call returns to (JITLoopRunsBy's).
 	unwoundLevels [2]uint64
+	// boundsKey is the level and the frame depth the bridge's entry last
+	// made the contexts' bounds for (bridgeIn: levelBound, bounds), which
+	// an entry at the same two -- a loop's calls of one callee -- finds
+	// made; each of Go's writes of the bounds sets it to none (-1), so
+	// that the next entry makes them again (jitBoundsWritten).
+	boundsKey [2]int64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2802,6 +2808,7 @@ func (r *Runtime) jitState() *jitState {
 			blFirst: JITBaselineFirst || r.jitTest.baselineFirst, blOnly: JITBaselineOnly || r.jitTest.baselineOnly,
 			blTier: JITBaselineTier || r.jitTest.baselineTier || r.jitBaseline}
 		r.jit.jitSetEncoding()
+		r.jit.jitBoundsWritten()
 		if r.meter == nil && r.jitNumbers == nil {
 			// Its pool of strings, filled at its first use.
 			r.jitNumbers = &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{numbers: true})}

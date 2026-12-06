@@ -5670,13 +5670,11 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	s := r.jit
 	// The level past the deepest the VM's frames allow, which the contexts
 	// made so far may limit further: they grow (jitGrowContexts) to it.
-	s.levelBound = uint64(idx + max(0, r.maxFrames-r.frameDepth))
-	bounds := abi.Bounds{
-		LevelLimit: min(uint64(len(s.ssaCtxs)), s.levelBound),
-		// The level whose frame is tailCallDepth deep, the run's frame at
-		// idx.
-		TailLevel: uint64(idx + max(0, tailCallDepth-r.frameDepth)),
-	}
+	// The level whose frame is tailCallDepth deep, the run's frame at
+	// idx, the tail level (jitBoundsFor).
+	bounds, levelBound := r.jitBoundsFor(idx, r.frameDepth)
+	s.levelBound = levelBound
+	s.jitBoundsWritten()
 	if bounds != s.bounds {
 		s.bounds = bounds
 		s.ssaSharedGen++
@@ -5848,6 +5846,7 @@ func (r *Runtime) jitGrowContexts() bool {
 		// to the VM's frames' limit.
 		s.bounds.LevelLimit = min(n, s.levelBound)
 		s.ssaSharedGen++
+		s.jitBoundsWritten()
 	}
 	return true
 }
@@ -5909,6 +5908,7 @@ func (s *jitState) jitShrinkContexts() {
 	if s.bounds.LevelLimit > uint64(end) {
 		s.bounds.LevelLimit = uint64(end)
 		s.ssaSharedGen++
+		s.jitBoundsWritten()
 	}
 	if s.ssaSharedFrom > end {
 		s.ssaSharedFrom = end

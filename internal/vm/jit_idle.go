@@ -41,6 +41,9 @@ func jitReturned(r *Runtime) {
 	if jitBridgeWordsCheck != nil {
 		jitBridgeWordsCheck(s)
 	}
+	if jitBoundsCheck != nil {
+		jitBoundsCheck(r)
+	}
 	s.flush()
 	s.regAgeParked(s.flushNow(), r.jitStress.park)
 	if r.jitStress.park {
