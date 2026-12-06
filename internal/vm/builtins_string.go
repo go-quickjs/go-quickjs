@@ -1213,31 +1213,52 @@ func stringReceiver(rt *Runtime, this Value) (*String, error) {
 // leaf (elemStrRepeat): named, at the end of the file, before the typed
 // arrays' position (TA), so that the lock holds it and it moves nothing.
 func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
-	s, err := stringReceiver(rt, this)
-	if err != nil {
-		return Undefined, err
-	}
-	n, err := rt.toInteger(arg(args, 0))
-	if err != nil {
-		return Undefined, err
+	s := this.String()
+	var n float64
+	v := arg(args, 0)
+	// All non-number tags are NaNs. A numeric NaN also takes
+	// the coercing path, where ToInteger maps it to zero.
+	if s != nil && !math.IsNaN(v.num) {
+		n = math.Trunc(v.num)
+	} else {
+		var err error
+		s, n, err = repeatOperands[struct{}](rt, this, args)
+		if err != nil {
+			return Undefined, err
+		}
 	}
 	if n < 0 || math.IsInf(n, 0) {
 		return Undefined, rt.throwRangeError("invalid repeat count")
 	}
-	if n == 0 || s.Len() == 0 {
+	length := float64(s.Len()) * n
+	if length == 0 {
 		return Str(emptyString), nil
 	}
 	// Guard against a count that would exhaust memory before building it.
-	if float64(s.Len())*n > maxStringLength {
+	if length > maxStringLength {
 		return Undefined, rt.throwStringLength()
 	}
-	if err := rt.reserveMemory(stringBytes(s) * int(n)); err != nil {
-		return Undefined, err
+	count := int(n)
+	if rt.meter != nil {
+		if err := rt.reserveMemory(stringBytes(s) * count); err != nil {
+			return Undefined, err
+		}
 	}
 	if n == 1 {
 		return Str(s), nil
 	}
-	return Str(repeatFlatString(s, s.Go(), int(n))), nil
+	return Str(repeatMemoized[struct{}](rt, s, count)), nil
+}
+
+// repeatOperands is repeat's receiver as a string and its count as an
+// integer, coerced in that order, either of which may run script.
+func repeatOperands[_ any](r *Runtime, this Value, args []Value) (*String, float64, error) {
+	s, err := stringReceiver(r, this)
+	if err != nil {
+		return nil, 0, err
+	}
+	n, err := r.toInteger(arg(args, 0))
+	return s, n, err
 }
 
 // repeatFlatString writes n complete copies of s from its flat text g.

@@ -374,7 +374,7 @@ type Runtime struct {
 	// cbFree is the built-ins' callbacks not in use, a list by their next
 	// (regCallbackOf).
 	cbFree *regCallback
-	// concats is the memo of short concatenations (concatpair.go),
+	// concats remembers short concatenations and repeats (concatpair.go),
 	// made once concatCount of them have been made without it.
 	concats     *pairMemo
 	concatCount uint32

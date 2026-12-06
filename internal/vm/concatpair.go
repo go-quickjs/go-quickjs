@@ -29,8 +29,8 @@ import (
 // The memo holds only results it made, flat strings of their own bytes, at
 // most 112 bytes each, which no append grows in place: strAppend marks only
 // the ropes it makes, never a flat string, and so never one of these. It is
-// the runtime's, made after pairMemoAfter short concatenations, so that a
-// runtime that makes a few pays nothing; a runtime with a memory limit has
+// the runtime's, made after pairMemoAfter short concatenations or repeats. A
+// runtime that makes a few pays nothing. A runtime with a memory limit has
 // none, as each concatenation there is charged its bytes. A runtime whose
 // concatenations seldom repeat skips it (memoGate), and its check of the
 // recent results the same way: a miss costs more than the concatenation it
@@ -44,6 +44,10 @@ type pairMemo struct {
 	recentNext uint32
 	gate       memoGate
 	recentGate memoGate
+
+	repeatGate memoGate
+	repeats    [8]*String
+	periods    [8]uint8
 }
 
 // pairRecent is one of the memo's last two results and its pieces: a and
@@ -222,4 +226,40 @@ func memoHash(s string) uint64 {
 	h ^= h >> 29
 	h *= 0xbf58476d1ce4e5b9
 	return h ^ h>>32
+}
+
+// repeatMemoized shares short flat repetitions. Keep the period and
+// the owned result only: a short source may slice a much larger string.
+// Surrogates joined across a boundary change the period in bytes.
+func repeatMemoized[_ any](r *Runtime, s *String, n int) *String {
+	g := s.s
+	if s.left != nil {
+		g = s.Go()
+	}
+	size := len(g) * n
+	if size >= ropeThreshold || s.endsHigh && s.startsLow || r.meter != nil {
+		return repeatFlatString(s, g, n)
+	}
+	m := r.concats
+	if m == nil {
+		if r.concatCount < pairMemoAfter {
+			r.concatCount++
+			return repeatFlatString(s, g, n)
+		}
+		m = new(pairMemo)
+		r.concats = m
+	}
+	if m.repeatGate.skip > 0 {
+		m.repeatGate.skip--
+		return repeatFlatString(s, g, n)
+	}
+	at := (n + int(memoHash(g))) & (len(m.repeats) - 1)
+	if out := m.repeats[at]; out != nil && len(out.s) == size && int(m.periods[at]) == len(g) && out.s[:len(g)] == g {
+		m.repeatGate.hits++
+		return out
+	}
+	m.repeatGate.miss()
+	out := repeatFlatString(s, g, n)
+	m.repeats[at], m.periods[at] = out, uint8(len(g))
+	return out
 }
