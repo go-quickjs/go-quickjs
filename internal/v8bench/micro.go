@@ -67,7 +67,7 @@ var microWork = []struct {
 	{"float_arith", 8192}, {"map_set_string", 512}, {"map_set_int", 1024},
 	{"set_from_values_permuted", 512}, {"map_from_entries_permuted", 512},
 	{"set_from_values", 512}, {"set_from_values_duplicates", 512}, {"set_add_duplicates", 512}, {"map_from_entries", 512}, {"map_from_entries_duplicates", 512}, {"map_insert_int", 1024}, {"map_has_int_sequential", 1024},
-	{"map_set_bigint", 1024}, {"map_delete", 1024}, {"weak_map_set", 2048},
+	{"map_set_bigint", 1024}, {"map_delete", 1024}, {"map_clear", 1024}, {"weak_map_set", 2048},
 	{"weak_map_delete", 1024}, {"weak_map_delete_live", 1024}, {"array_for", 131072}, {"array_for_in", 32768},
 	{"array_for_of", 32768}, {"math_min", 4096}, {"regexp_ascii", 1024},
 	{"regexp_utf16", 1024}, {"regexp_replace", 256}, {"string_length", 4194304},

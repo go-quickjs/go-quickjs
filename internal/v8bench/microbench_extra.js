@@ -512,6 +512,20 @@ function map_from_entries_duplicates(n)
     return n * 256;
 }
 
+/* Reuse the Map across batches and release the previous entries. */
+function map_clear(n)
+{
+    var m = new Map(), sum = 0;
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < 1000; i++)
+            m.set(i, i);
+        sum += m.size;
+        m.clear();
+    }
+    global_res = sum + m.size;
+    return n * 1000;
+}
+
 /* Measure the two loops in map_set_int independently. */
 function map_insert_int(n)
 {

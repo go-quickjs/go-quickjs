@@ -379,10 +379,10 @@ func (m *jsMap) delete(k Value) bool {
 func (m *jsMap) clear() {
 	// What an iterator in progress sees next is whatever is added from now
 	// on, which the new generation tells it.
-	clear(m.entries)
 	if cap(m.entries) > 64 {
 		m.entries, m.index = nil, nil
 	} else {
+		clear(m.entries)
 		m.entries = m.entries[:0]
 		clear(m.index)
 	}
