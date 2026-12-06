@@ -1232,10 +1232,11 @@ What the work found that the architecture above does not yet place.
   up, moves no mark (jitFeedbackMark). A function whose sites keep
   changing every few hundred invocations -- a type check's switch
   meeting new node kinds -- waits for them to settle, as in V8.
-- **jitIn's levels.** Open. jitIn takes a callee only from a level whose
-  native context is its own and current (`jitInAttach`, `jitIn`'s
-  checks). In Typescript's first run in the background about 54,000
-  calls of Go are of callees jitIn takes, refused at the level: its
+- **jitIn's levels.** Open in part (its last paragraph). jitIn took a
+  callee only from a level whose native context was its own and current
+  (`jitInAttach`, `jitIn`'s checks). In Typescript's first run in the
+  background about 54,000 calls of Go were of callees jitIn takes,
+  refused at the level: its
   native context stale (missed: stale code, 38,525 calls in the
   foreground run's counts), the call made from an inlined frame (13,688),
   or attached to another code's level (26,460). Each is about 250 ns, a
@@ -1281,6 +1282,15 @@ What the work found that the architecture above does not yet place.
   1.000, the V8 suite, Octane's total, Are We Fast Yet and ssr level,
   the compiles' time 0.9% less. Open still: the bridged levels and the
   misses that do not enter jitIn, above.
+
+  Closed in part by stage 6's one loop ("One loop", below): every level's
+  calls by the handlers are made on its loop's native context, so that
+  no level is attached or rebound and none misses a stale context, and a
+  level the bridge entered makes them too. In Typescript's run on the
+  spot, the calls of Go of callees jitIn takes that are left to Go are
+  now those made from an inlined frame (9,026), from a native callee of
+  a level the bridge entered (29,327), and those jitIn finds it may not
+  make there (11,586 "left: other", 739 for want of a frame block).
 
 ## The stages
 
@@ -3059,6 +3069,60 @@ it, it has. Scope:
   from the exit state (`jitRegCallFrames`), a slot reserved for each. A
   walker that read the deoptimization data, as V8's stack walk reads an
   optimized frame's, would need none.
+
+Landed since, in steps, each timed on a Ryzen 5 3600 at four placements
+against its base (steady run, then first run):
+
+- *A level the bridge enters is a frame of the loop.* The native loop
+  drives such a level a stretch at a time (`nativeLevelGoOn`,
+  `nativeJITExit`, its code entered by `jitLevelEnter`): Go's taking it
+  over is no entry of Go's and runs no driver of its own. A census of
+  Go's crossings by origin came with it (`JITGoEntries`,
+  `JITBridgeTakes`, `JITLoopRunsBy`, `-jitreport`). Projected for the
+  take-overs: Typescript's first run -1.5 to -3%. Measured: the
+  micro-benchmarks' geomean 1.000; Octane +0.2% and +0.1% with its
+  compiles on the spot, +1.3% and -0.2% in the background; Typescript's
+  first run's cost of the take-overs gone; the compile gate -2.0%.
+- *Every level's calls by the handlers are made on its loop's native
+  context.* Baseline code's calls through call, its constructions and
+  its calls of callees that keep their arguments enter optimized code by
+  the bridge; a run Go enters whose code makes a call the handlers serve
+  is the base frame of a loop of its own (`jitRegRunLoop`); and `jitIn`
+  pushes its callee on the native context of the loop that runs the
+  level (`jitState`'s `inNC`, which every context names through its
+  `Region`), so that no level is given a native context and none goes
+  stale. The attaches, the native rebinding (`jitRebind`), the stale
+  context's checks and `jitInRegion`'s nested loop went: Typescript's
+  attaches and stale misses, about 43,000 calls of Go a run, are none.
+  Projected for them: Typescript's first run -2 to -5%, the stage's
+  whole -4 to -9%, its steady run about half. Measured: the
+  micro-benchmarks' geomean 1.001, none 3% slower at every placement
+  (relational_objects +4.8% at three of four: the comparison's call
+  state, in the level's `In` words, one dependent load further); Octane
+  -3.0% and -2.9% on the spot (Typescript -5.5% and -6.2%), -2.8% and
+  -2.7% in the background (Typescript -5.0% and -6.0%); the V8 suite
+  +0.0% and +0.9%, Are We Fast Yet +0.3% and -1.2%, ssr +0.7% and +0.4%;
+  the compile gate level, each phase within 3%.
+- *A level the bridge entered calls by the handlers on the loop that
+  entered it*, its Go frame made only where Go reads one. In
+  Typescript's run on the spot the handlers make 85,724 calls for
+  optimized code against 71,823, the levels taken over at a call of Go
+  are 180,539 against 194,813, and the calls left to Go as a bridged
+  level's 29,327 against 42,854: those left are a native callee's of a
+  level the bridge entered. Measured: the micro-benchmarks' geomean
+  1.000, none 3% slower at every placement; Octane -1.3% and -0.1% on
+  the spot (Typescript -3.1% and -0.0%), +0.4% and -0.3% in the
+  background (Typescript -0.0% and -0.4%); the V8 suite +0.2% and
+  +0.3%, Are We Fast Yet -0.2% and -0.3%, ssr +0.2% and -0.2%; the
+  compile gate level. Typescript's first run gains little: a forwarder
+  its levels call (`parseComments`) is now called by the handlers and
+  judged slow at the bridge's entries, which count a crossing against a
+  forwarder's little work, the judgment the entry word changes.
+
+Not landed yet: the levels Go unwinds and then finishes or resumes, each
+a loop of its own still (`jitRegRunLoopAt`; in Typescript about 250 a
+run), as frames of the loop; the entry word for optimized code; and the
+judgment of entries the bridge makes.
 
 Follow-ups, each separable:
 
