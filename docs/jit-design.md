@@ -3171,7 +3171,18 @@ against its base (steady run, then first run):
   runtime's state, which no event of one code's owns, it asks still.
   Every kind of call the bridge makes reads it: calls, calls through
   `Function.prototype.call`, constructions and callees that keep their
-  arguments.
+  arguments. A leaf is given no link, its calls the handlers' in place.
+  With it, the bridge's check asks a script function's scope by its
+  realm, and its entry makes the contexts' bounds only where the level
+  or the frame depth changed. Measured, the three together: the
+  micro-benchmarks' geomean 0.999, none 3% slower at every placement;
+  Octane -0.2% and +0.1% on the spot, -0.2% and -0.4% in the background;
+  the V8 suite -0.1% and +0.4%, Are We Fast Yet +0.8% and -0.4%, ssr
+  +0.0% and -0.5%; the compile gate level. On the micro-benchmark of a
+  one-line closure called from code the optimizing tier does not run
+  (closure_tiny_call), 156 ns a turn to 130 from interpreted code, and
+  150 level from baseline code, on a Threadripper at one placement, a
+  direction only.
 
 Not landed yet: the levels Go unwinds in a stretch Go's own loop runs,
 still a loop of their own each.
