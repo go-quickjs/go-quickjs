@@ -1261,7 +1261,7 @@ What the work found that the architecture above does not yet place.
   Measured again at the frame depth native code runs the level at (the
   replay above had run inside Go's call, past the frames Go makes for
   it): no miss fails the top-frame check; 39,161 were levels of other
-  code, which jitIn now rebinds natively (`jitRebind`), and 23,254 the
+  code, which jitIn then rebound natively (`jitRebind`, gone since), and 23,254 the
   same code's whose checks all pass. With the rebinding, Typescript's
   misses of other code fall from 39,093 to 21,333 and its attaches from
   62,523 to 43,140. What is left, counted natively: 24,464 of jitIn's
@@ -3125,7 +3125,13 @@ against its base (steady run, then first run):
   continuation the `levelBack` routine, finished and resumed as the loop's
   frames end (`jitUnwindBegin`, `jitLevelEnded`), where each had been a
   native loop of its own nested in Go's recursion (`jitRegRunLoopAt`; in
-  Typescript about 250 a run).
+  Typescript about 250 a run). Every suite's finished and resumed levels
+  now run as the loop's frames, none as a loop of its own. Measured, a
+  step for the design's sake rather than for time: the micro-benchmarks'
+  geomean 1.000, none 3% slower at every placement; Octane -0.2% and
+  +0.1% on the spot, -0.6% and +0.4% in the background; the V8 suite
+  -0.2% and +1.0%, Are We Fast Yet +0.0% and -0.0%, ssr +0.5% and
+  -0.9%; the compile gate level.
 
 Not landed yet: the entry word for optimized code, and the judgment of
 entries the bridge makes; and the levels Go unwinds in a stretch Go's own
