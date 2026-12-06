@@ -455,30 +455,36 @@ func (g *nativeGen) bridgeAdapter() {
 // jitLevel is jitIn's, and the native comparison's (jitCompare), check
 // that the level whose context RDI is may call by the handlers, and its
 // taking of the native context it calls on, failEarly where it may not,
-// RDI the level's context, nothing written: a run a native loop runs
-// (jitState's inNC, through the context's Region, the jitState), no level
-// the bridge entered that Go has not taken over, the level the run's own
-// -- the loop's top frame's -- or a native callee's level of it whose
-// context is a native call's, with no generator's resumption
-// among the levels below it, of a closure whose register code is not
-// typed and whose function has no calls in tail position, and the loop's
-// top frame's Go frame made. Its frame's depth (vm's jitInLevelDepth) in
-// the context's InDepth: the runtime's for the run's own level, past one
-// for each level from the root's on for a native callee's, and one more
-// for a built-in loop's frame below it (vm's jitInLoopBelow). Then the
-// native context the call's (InNC), its level this one (its jitL, the one
-// before kept in InPrevNL, which jitUnlevel puts back), the run kept
-// (InRunAt); R10 the native context, R9 the jitState. It uses RAX, RCX,
-// RDX, RSI, R8 and R11.
+// RDI the level's context, nothing written. A level the bridge entered
+// (its Native) calls on the native context that entered it, whose top
+// frame its frame is, its own run's root as far as the call goes: its
+// frame's depth the runtime's, and its Go frame, where Go has not made it
+// -- every frame below it made -- counted made while the call is under way
+// (InFramed), which jitUnlevel, jitBack and Go's end of the call put back.
+// Any other level: a run a native loop runs (jitState's inNC, through the
+// context's Region, the jitState), no level the bridge entered that Go
+// has not taken over below it, the level the run's own -- the loop's top
+// frame's -- or a native callee's level of it whose context is a native
+// call's, with no generator's resumption among the levels below it, of a
+// closure whose register code is not typed and whose function has no
+// calls in tail position, and the loop's top frame's Go frame made. Its
+// frame's depth (vm's jitInLevelDepth) in the context's InDepth: the
+// runtime's for the run's own level, past one for each level from the
+// root's on for a native callee's, and one more for a built-in loop's
+// frame below it (vm's jitInLoopBelow). Then the native context the
+// call's (InNC), its level this one (its jitL, the one before kept in
+// InPrevNL, which jitUnlevel puts back), the run kept (InRunAt); R10 the
+// native context, R9 the jitState. It uses RAX, RCX, RDX, RSI, R8 and R11.
 func (g *nativeGen) jitLevel(failEarly Label) {
 	a := g.a
 	depthDone, depth, loopFrame, root := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(R9, RDI, abi.OffRegion)
+	a.CmpMemImm8(RDI, abi.OffNative, 0)
+	a.Jcc(CondNE, bridged)
 	a.Load(R10, R9, off("jitState.inNC"))
 	a.Op(Test, R10, R10, true)
 	a.Jcc(CondE, failEarly)
-	a.CmpMemImm8(RDI, abi.OffNative, 0)
-	a.Jcc(CondNE, failEarly)
 	a.CmpMemImm8(R9, off("jitState.bridged"), 0)
 	a.Jcc(CondNE, failEarly)
 	// The run's root context, RAX, regRunAt's past one; the level, RCX.
@@ -546,18 +552,49 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	// The level's In words, R11.
 	a.Load(R11, RDI, abi.OffIn)
 	a.Store(R11, abi.OffInDepth, RDX)
+	a.StoreImm(R11, abi.OffInFramed, 0)
+	a.Lea(R8, RAX, 1)
+	a.Store(R11, abi.OffInRunAt, R8)
 	// The loop's top frame's Go frame made: the callee's frame is the
 	// first past what Go has made of it (nativeMake).
 	a.Load(R8, R10, ncDepth)
 	a.CmpMem(R8, R10, ncFramed, true)
 	a.Jcc(CondNE, failEarly)
 	// The native context the call's, its level this.
+	a.Bind(commit)
 	a.Store(R11, abi.OffInNC, R10)
 	a.Load(R8, R10, off("nativeCtx.jitL"))
 	a.Store(R11, abi.OffInPrevNL, R8)
 	a.Store(R10, off("nativeCtx.jitL"), RDI)
-	a.Load(R8, R9, off("jitState.regRunAt"))
+	a.Jmp(done)
+	// A level the bridge entered: its frame the top frame of the native
+	// context that entered it (its Native), at the runtime's frame depth,
+	// its own run's root as far as the call goes (InRunAt). Its frame's
+	// Go frame, where Go has not made it -- a call's, which Go makes from
+	// its record (nativeMake) -- is counted made while the call is under
+	// way (InFramed), so that the frames Go makes from the records past it
+	// are the callee's alone, and is made where Go reads one
+	// (jitInMakeFrames).
+	a.Bind(bridged)
+	a.Load(R11, RDI, abi.OffIn)
+	a.Load(R10, RDI, abi.OffNative)
+	a.Load(R8, R10, ncRT)
+	a.Load(RDX, R8, offRtFrameDepth)
+	a.Store(R11, abi.OffInDepth, RDX)
+	a.Load(RAX, RDI, abi.OffLevel)
+	a.Lea(R8, RAX, 1)
 	a.Store(R11, abi.OffInRunAt, R8)
+	a.StoreImm(R11, abi.OffInFramed, 0)
+	a.Load(R8, R10, ncDepth)
+	a.CmpMem(R8, R10, ncFramed, true)
+	a.Jcc(CondE, commit)
+	a.Lea(RSI, R8, -1)
+	a.CmpMem(RSI, R10, ncFramed, true)
+	a.Jcc(CondNE, failEarly)
+	a.Store(R10, ncFramed, R8)
+	a.StoreImm(R11, abi.OffInFramed, 1)
+	a.Jmp(commit)
+	a.Bind(done)
 }
 
 // jitLevelGens is jitLevel's check that no level from the callee's of the
@@ -600,13 +637,31 @@ func (g *nativeGen) jitLevelGens(failEarly Label) {
 }
 
 // jitUnlevel puts back what jitLevel took, RDI the level's context: its
-// native context's level the one before. It uses R8 and R10.
+// native context's level the one before, and the frames Go has made what
+// they were (InFramed). It uses R8 and R10.
 func (g *nativeGen) jitUnlevel() {
 	a := g.a
 	a.Load(R8, RDI, abi.OffIn)
 	a.Load(R10, R8, abi.OffInNC)
 	a.Load(R8, R8, abi.OffInPrevNL)
 	a.Store(R10, off("nativeCtx.jitL"), R8)
+	g.jitUnframed(RDI)
+}
+
+// jitUnframed puts back the native context R10's count of the frames Go
+// has made where jitLevel counted the level's frame made (its context
+// ctx's In words' InFramed): one fewer than its depth, the level's. It
+// uses R8.
+func (g *nativeGen) jitUnframed(ctx Reg) {
+	a := g.a
+	skip := a.NewLabel()
+	a.Load(R8, ctx, abi.OffIn)
+	a.CmpMemImm8(R8, abi.OffInFramed, 0)
+	a.Jcc(CondE, skip)
+	a.Load(R8, R10, ncDepth)
+	a.Lea(R8, R8, -1)
+	a.Store(R10, ncFramed, R8)
+	a.Bind(skip)
 }
 
 // jitRelevel takes the native context again for the level whose context
@@ -615,11 +670,18 @@ func (g *nativeGen) jitUnlevel() {
 // uses R8 and RCX.
 func (g *nativeGen) jitRelevel() {
 	a := g.a
+	skip := a.NewLabel()
 	a.Load(RCX, RDI, abi.OffIn)
 	a.Load(R10, RCX, abi.OffInNC)
 	a.Load(R8, R10, off("nativeCtx.jitL"))
 	a.Store(RCX, abi.OffInPrevNL, R8)
 	a.Store(R10, off("nativeCtx.jitL"), RDI)
+	// The level's frame counted made again where jitLevel counted it so.
+	a.CmpMemImm8(RCX, abi.OffInFramed, 0)
+	a.Jcc(CondE, skip)
+	a.Load(R8, R10, ncDepth)
+	a.Store(R10, ncFramed, R8)
+	a.Bind(skip)
 }
 
 // jitFail is jitIn's way to the call of Go it does not make, RDI the
@@ -965,11 +1027,16 @@ func (g *nativeGen) jitSetUp() {
 	// made from inlined callees theirs: the depth below which Go makes them
 	// when it reads one (Runtime's jitLazyTop, frameAt) raised past the
 	// callee's frame's, as it was kept.
-	lazyOK := a.NewLabel()
+	// So has a level the bridge entered whose Go frame Go has not made
+	// (InFramed).
+	lazyOK, lazy := a.NewLabel(), a.NewLabel()
 	a.Load(RCX, R9, rtRel(off("Runtime.jitLazyTop")))
 	a.Store(RSI, abi.OffInLazy0, RCX)
 	a.CmpMem(RAX, RSI, abi.OffInDepth0, true)
+	a.Jcc(CondNE, lazy)
+	a.CmpMemImm8(RSI, abi.OffInFramed, 0)
 	a.Jcc(CondE, lazyOK)
+	a.Bind(lazy)
 	a.Op(Cmp, RAX, RCX, true)
 	a.Jcc(CondLE, lazyOK)
 	a.Store(R9, rtRel(off("Runtime.jitLazyTop")), RAX)
@@ -1161,6 +1228,8 @@ func (g *nativeGen) jitBack() {
 	a.Load(RCX, RDX, abi.OffIn)
 	a.Load(RCX, RCX, abi.OffInPrevNL)
 	a.Store(RDI, off("nativeCtx.jitL"), RCX)
+	a.MovRR(R10, RDI)
+	g.jitUnframed(RDX)
 	a.Load(RCX, RDX, abi.OffGoState)
 	a.Store(RDX, abi.OffGoLast, RCX)
 	a.StoreImm(RDX, abi.OffGoState, 0)

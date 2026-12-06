@@ -2960,13 +2960,14 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	edges := r.backEdges - s.pollCredit
 	// The run calls of Go from its native callees' code are of
 	// (jitRegRootOf), until it leaves.
-	runAt, inNC := s.regRunAt, s.inNC
+	runAt, inNC, bridged := s.regRunAt, s.inNC, s.bridged
 	s.regRunAt = idx + 1
 	// No native loop's native context for the level's calls by the
 	// handlers (jitIn) until the loop that enters the stretch names its
-	// own (nativeLevelGoOn): Go's loop runs it else.
-	s.inNC = 0
-	return jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, inNC: inNC, osr: osr}, true
+	// own (nativeLevelGoOn): Go's loop runs it else. No level the bridge
+	// entered above the run's: those below it are the runs' before it.
+	s.inNC, s.bridged = 0, 0
+	return jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, bridged: bridged, inNC: inNC, osr: osr}, true
 }
 
 // jitStretch is a stretch of native code a level runs, from its entry to
@@ -2981,6 +2982,10 @@ type jitStretch struct {
 	e                                              *jitRegEntry
 	ctx                                            *abi.Context
 	idx, top, wb, ipc, edges, saved, raised, runAt int
+	// bridged is the count of the levels the bridge entered that Go has
+	// not taken over (jitState's bridged) before the stretch, which counts
+	// its own from none, and its end puts back.
+	bridged int
 	// inNC is the native context the levels' calls by the handlers were
 	// made on before the stretch (jitState's inNC), which its end puts
 	// back.
@@ -3082,7 +3087,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	}
 	clear(s.regGiveHeld)
 	s.regGiveHeld = s.regGiveHeld[:0]
-	s.regRunAt, s.inNC = runAt, st.inNC
+	s.regRunAt, s.inNC, s.bridged = runAt, st.inNC, st.bridged
 	if r.stackTop == raised {
 		r.stackTop = saved
 	}

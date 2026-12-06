@@ -23,6 +23,7 @@ func (g *armGen) jitTake(failEarly Label) {
 	a.Cbnz(rT, failEarly, true)
 	a.Load(rS, rK, abi.OffIn)
 	a.Store(rS, abi.OffInNC, rCtx)
+	a.Store(rS, abi.OffInFramed, ZR)
 	a.Load(r8, rCtx, off("nativeCtx.jitL"))
 	a.Store(rS, abi.OffInPrevNL, r8)
 	a.Store(rCtx, off("nativeCtx.jitL"), rK)

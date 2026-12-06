@@ -371,12 +371,13 @@ func (g *armGen) bridgeAdapter() {
 func (g *armGen) jitLevel(failEarly Label) {
 	a := g.a
 	depthDone, depth, loopFrame, root := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.MovRR(rK, Reg(0))
 	a.Load(r9, rK, abi.OffRegion)
+	a.Load(rT, rK, abi.OffNative)
+	a.Cbnz(rT, bridged, true)
 	a.Load(rCtx, r9, off("jitState.inNC"))
 	a.Cbz(rCtx, failEarly, true)
-	a.Load(rT, rK, abi.OffNative)
-	a.Cbnz(rT, failEarly, true)
 	a.Load(rT, r9, off("jitState.bridged"))
 	a.Cbnz(rT, failEarly, true)
 	// The run's root context, rJ; the level, rC.
@@ -431,17 +432,42 @@ func (g *armGen) jitLevel(failEarly Label) {
 	// The level's In words, rS.
 	a.Load(rS, rK, abi.OffIn)
 	a.Store(rS, abi.OffInDepth, rD)
+	a.Store(rS, abi.OffInFramed, ZR)
+	a.AddImm(r8, rJ, 1, true)
+	a.Store(rS, abi.OffInRunAt, r8)
 	// The loop's top frame's Go frame made.
 	a.Load(r8, rCtx, ncDepth)
 	g.cmpMem(r8, rCtx, ncFramed)
 	a.BCond(NE, failEarly)
 	// The native context the call's, its level this.
+	a.Bind(commit)
 	a.Store(rS, abi.OffInNC, rCtx)
 	a.Load(r8, rCtx, off("nativeCtx.jitL"))
 	a.Store(rS, abi.OffInPrevNL, r8)
 	a.Store(rCtx, off("nativeCtx.jitL"), rK)
-	a.Load(r8, r9, off("jitState.regRunAt"))
+	a.B(done)
+	// A level the bridge entered, as amd64's.
+	a.Bind(bridged)
+	a.Load(rS, rK, abi.OffIn)
+	a.Load(rCtx, rK, abi.OffNative)
+	a.Load(r8, rCtx, ncRT)
+	a.Load(rD, r8, offRtFrameDepth)
+	a.Store(rS, abi.OffInDepth, rD)
+	a.Load(rC, rK, abi.OffLevel)
+	a.AddImm(r8, rC, 1, true)
 	a.Store(rS, abi.OffInRunAt, r8)
+	a.Store(rS, abi.OffInFramed, ZR)
+	a.Load(r8, rCtx, ncDepth)
+	g.cmpMem(r8, rCtx, ncFramed)
+	a.BCond(EQ, commit)
+	// One past the frames Go has made: cmpMem's temporary is rT.
+	a.SubsImm(rJ, r8, 1, true)
+	g.cmpMem(rJ, rCtx, ncFramed)
+	a.BCond(NE, failEarly)
+	a.Store(rCtx, ncFramed, r8)
+	g.storeImm(rS, abi.OffInFramed, 1)
+	a.B(commit)
+	a.Bind(done)
 }
 
 // jitLevelGens is amd64's: rJ the run's root context, rC the level, r9
@@ -477,24 +503,45 @@ func (g *armGen) jitLevelGens(failEarly Label) {
 	a.Bind(done)
 }
 
-// jitUnlevel is amd64's: x0 the level's context; it uses r8 and rT.
+// jitUnlevel is amd64's: x0 the level's context; it uses r8, rD and rT.
 func (g *armGen) jitUnlevel() {
 	a := g.a
 	a.Load(rT, Reg(0), abi.OffIn)
 	a.Load(r8, rT, abi.OffInPrevNL)
-	a.Load(rT, rT, abi.OffInNC)
-	a.Store(rT, off("nativeCtx.jitL"), r8)
+	a.Load(rD, rT, abi.OffInNC)
+	a.Store(rD, off("nativeCtx.jitL"), r8)
+	g.jitUnframed(Reg(0), rD)
+}
+
+// jitUnframed is amd64's: ctx the level's context, nc its native
+// context; it uses r8 and rT.
+func (g *armGen) jitUnframed(ctx, nc Reg) {
+	a := g.a
+	skip := a.NewLabel()
+	a.Load(rT, ctx, abi.OffIn)
+	a.Load(rT, rT, abi.OffInFramed)
+	a.Cbz(rT, skip, true)
+	a.Load(r8, nc, ncDepth)
+	a.SubsImm(r8, r8, 1, true)
+	a.Store(nc, ncFramed, r8)
+	a.Bind(skip)
 }
 
 // jitRelevel is amd64's: x0 the level's context, rCtx the native context
 // after it; it uses r8 and rT.
 func (g *armGen) jitRelevel() {
 	a := g.a
+	skip := a.NewLabel()
 	a.Load(rT, Reg(0), abi.OffIn)
 	a.Load(rCtx, rT, abi.OffInNC)
 	a.Load(r8, rCtx, off("nativeCtx.jitL"))
 	a.Store(rT, abi.OffInPrevNL, r8)
 	a.Store(rCtx, off("nativeCtx.jitL"), Reg(0))
+	a.Load(rT, rT, abi.OffInFramed)
+	a.Cbz(rT, skip, true)
+	a.Load(r8, rCtx, ncDepth)
+	a.Store(rCtx, ncFramed, r8)
+	a.Bind(skip)
 }
 
 // jitFail is amd64's: x0 the level's context; x17 and x15 the call's
@@ -766,12 +813,15 @@ func (g *armGen) jitSetUp() {
 	a.Load(rC, rCtx, scr(sSaved))
 	a.Op(Add, rT, rT, rC, true)
 	a.Store(r9, offRtFrameDepth, rT)
-	lazyOK := a.NewLabel()
+	lazyOK, lazy := a.NewLabel(), a.NewLabel()
 	a.Load(rC, r9, rtRel(off("Runtime.jitLazyTop")))
 	a.Store(rD, abi.OffInLazy0, rC)
 	a.Load(r8, rD, abi.OffInDepth0)
 	a.Cmp(rT, r8, true)
-	a.BCond(EQ, lazyOK)
+	a.BCond(NE, lazy)
+	a.Load(r8, rD, abi.OffInFramed)
+	a.Cbz(r8, lazyOK, true)
+	a.Bind(lazy)
 	a.Cmp(rT, rC, true)
 	a.BCond(LE, lazyOK)
 	a.Store(r9, rtRel(off("Runtime.jitLazyTop")), rT)
@@ -928,6 +978,7 @@ func (g *armGen) jitBack() {
 	a.Load(rC, rD, abi.OffIn)
 	a.Load(rC, rC, abi.OffInPrevNL)
 	a.Store(rCtx, off("nativeCtx.jitL"), rC)
+	g.jitUnframed(rD, rCtx)
 	a.Load(rC, rD, abi.OffGoState)
 	a.Store(rD, abi.OffGoLast, rC)
 	a.Store(rD, abi.OffGoState, ZR)

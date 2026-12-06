@@ -841,15 +841,18 @@ type Context struct {
 // Go makes frames, the next free context, the stack's top, the native
 // context's level of its loop and the contexts' generation; InDepth, the
 // frame depth of the level's frame; InRunAt, the run's root context past
-// one; InLive, a call that came by JITInFast; and InCmpSt and InCmpStage,
-// a native comparison's description and its stage. Native code reaches
-// them through the context's In.
+// one; InLive, a call that came by JITInFast; InCmpSt and InCmpStage,
+// a native comparison's description and its stage; and InFramed, that the
+// level's frame -- one the bridge entered -- has no Go frame yet, which Go
+// makes where it reads one (the VM's jitInMakeFrames), the native context
+// counting it made while the call is under way. Native code reaches them
+// through the context's In.
 type InWords struct {
 	LevelArg                               uintptr
 	InNC, InPrevNL, InPrevL                uintptr
 	InDepth0, InDepth, InLazy0, InTop0     uintptr
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
-	InLive, InCmpSt, InCmpStage            uintptr
+	InLive, InCmpSt, InCmpStage, InFramed  uintptr
 }
 
 // SpillAt is the address of spill slot n: in Spill, or past it in
@@ -1512,6 +1515,7 @@ var (
 	OffInLive      = int32(unsafe.Offsetof(InWords{}.InLive))
 	OffInCmpSt     = int32(unsafe.Offsetof(InWords{}.InCmpSt))
 	OffInCmpStage  = int32(unsafe.Offsetof(InWords{}.InCmpStage))
+	OffInFramed    = int32(unsafe.Offsetof(InWords{}.InFramed))
 	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
 	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
 	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))

@@ -387,13 +387,24 @@ ends; every context names the runtime's word for it (`abi.Context`'s
 given anything at its first call and nothing goes stale between runs.
 `jitIn` checks, before it takes the native context (`jitLevel`): a run a
 native loop runs; no level the bridge entered that Go has not taken over
-(`jitState`'s `bridged`); the level the run's own -- the loop's top
-frame, its frame's state the native context's -- or a native callee's
-level of it, whose context is a native call's, with no generator's
-resumption among the levels from the run's callee's to it, of a closure whose
-register code is not typed and whose function has no calls in tail
-position; and the loop's top frame's Go frame made (the callee's is
-then the first past what Go has made, `nativeMake`). A run whose frame
+below the level (`jitState`'s `bridged`); the level the run's own -- the
+loop's top frame, its frame's state the native context's -- or a native
+callee's level of it, whose context is a native call's, with no
+generator's resumption among the levels from the run's callee's to it,
+of a closure whose register code is not typed and whose function has no
+calls in tail position; and the loop's top frame's Go frame made (the
+callee's is then the first past what Go has made, `nativeMake`). A level
+the bridge entered calls on the native context of the handlers that
+entered it (its context's `Native`), whose top frame its frame is, as
+its own run's root: its frame's depth the runtime's, and its Go frame,
+which a call's is that Go makes from its record and has not made where
+the bridge entered it, counted made while the call is under way (`In`'s
+`InFramed`), so that the frames Go makes from the records past it are
+the callee's alone, and made where Go reads one (`jitInMakeFrames`): a
+stack trace, `Function.caller`. `jitUnlevel`, `jitBack` and Go's end of
+the call put the count back. Before, each such call of Go took the level
+over (`jitBridgeTake`), a run of Go's from there on; a frame of the
+callee's that Go ends (`jitInEnd`) still does. A run whose frame
 was given to another function's code, or of a function with calls in
 tail position, names no native context (`jitInNCFor`). The level's
 frame's depth is the runtime's frame depth for the run's own level, and
@@ -405,7 +416,8 @@ the context below it its caller's and in such a loop, its `Loop`) --
 for the level are checked against; native code computes it from the
 runtime's frame depth, the context's `Level`, `regRunAt` and the context
 below's `Live` and `Loop`). A call of Go `jitIn` does not make is
-counted by why (`JITInRefusals`, `-jitreport`): `no loop`, `bridged`,
+counted by why (`JITInRefusals`, `-jitreport`): `no loop`, `bridged` (a
+native callee of a level the bridge entered),
 `nested`, `generators`, `typed`, `tail`, `frame not made`, or, where it
 may, what it found (`left: ...`).
 
@@ -423,8 +435,8 @@ depth below which Go makes frames, the next free context, the stack's
 top, the native context's level of its loop and its `retDone` (0 while
 the callee's frames run, so that what leaves for Go from them is the
 handlers' to the loop, 3 again at `jitBack`), the contexts' generation,
-the level's frame depth, the run, and a native comparison's description
-and stage. `jitIn` raises the runtime's frame depth to the level's
+the level's frame depth, the run, a native comparison's description
+and stage, and whether a bridged level's frame was counted made. `jitIn` raises the runtime's frame depth to the level's
 frame's past any inlined frames the call is made from, the next free
 context to the one past the level's, which a bridge in the callee's
 frames takes, records the level as the one whose callee `jitIn` runs

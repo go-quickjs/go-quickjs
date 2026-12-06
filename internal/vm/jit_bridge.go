@@ -108,7 +108,15 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	s.bridged--
 	top := r.nativeTop(n.st, n)
 	f, rc := top.f, top.c
-	e := f.cl.closureCode.jitReg
+	// The code the level runs, which its context names (jitRegCodeNamed),
+	// as a native call's level's is found: its function's may be other
+	// code, or none, where Go invalidated or let go of it while the level
+	// was under way -- a call of Go the handlers made for it (jitIn) runs
+	// any code.
+	e := r.jitRegCodeNamed(c)
+	if e == nil {
+		e = f.cl.closureCode.jitReg
+	}
 	e.runs++
 	e.life.takes++
 	// From here a stretch of Go's, judged as one Go entered
@@ -141,8 +149,8 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	if need := top.wb + e.p.Regs + e.scratch + e.frame; need > saved && need <= len(r.stack) {
 		r.stackTop, r.stackHigh, raised = need, max(r.stackHigh, need), need
 	}
-	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, inNC: s.inNC}
-	s.regRunAt = idx + 1
+	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC}
+	s.regRunAt, s.bridged = idx+1, 0
 	// The level's calls by the handlers made on this loop's native context
 	// (jitIn), its frame the loop's top frame.
 	s.inNC = jitInNCFor(n, f, rc)

@@ -88,9 +88,10 @@ const (
 	// its code is not the frame's own (a frame given away, code with
 	// calls in tail position).
 	jitInNoLoop = iota
-	// jitInBridged: the level is one the bridge entered from the
-	// handlers, or a native callee of one, which Go has not taken over
-	// (jitBridgeTake).
+	// jitInBridged: the level is a native callee of a level the bridge
+	// entered from the handlers which Go has not taken over
+	// (jitBridgeTake); the bridge's level itself calls on the native
+	// context that entered it (jitLevel).
 	jitInBridged
 	// jitInNested: a native callee's level whose context is not a native
 	// call's, or below the run's.
@@ -229,9 +230,15 @@ func (r *Runtime) jitInGoCall(ctx *abi.Context, idx int, run *jitRegRun, callee 
 func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 	s := r.jit
 	switch {
+	case ctx.Native != 0:
+		// A level the bridge entered: its frame its native context's top.
+		if nc := (*nativeCtx)(nativePtr(&ctx.Native)); nc.framed < nc.depth-1 {
+			return jitInFramed
+		}
+		return -1
 	case s.inNC == 0:
 		return jitInNoLoop
-	case ctx.Native != 0 || s.bridged != 0:
+	case s.bridged != 0:
 		return jitInBridged
 	}
 	root := s.regRunAt - 1
@@ -282,6 +289,29 @@ func (r *Runtime) jitInMakeFrames() {
 		ctx := (*abi.Context)(nativePtr(&at))
 		at = ctx.In.InPrevL
 		root, idx := int(ctx.In.InRunAt)-1, int(ctx.Level)
+		if ctx.Native != 0 {
+			// A level the bridge entered, whose frame is its native
+			// context's top frame: its Go frame made where Go has not made
+			// it (jitLevel's InFramed), as Go makes a call's from its
+			// record (nativeMakeCall), at the call jitIn makes, and the
+			// frames of the callees its code inlined that the call is made
+			// from past it.
+			if ctx.GoState == 0 {
+				continue
+			}
+			gs := (*abi.GoCallState)(nativePtr(&ctx.GoState))
+			cl := (*closure)(ctx.Closure)
+			u := uint(ctx.In.InDepth - 1)
+			f := &r.frames[u/frameBlockSize][u%frameBlockSize]
+			if ctx.In.InFramed != 0 {
+				r.nativeMakeCall(f, cl, int((uintptr(ctx.Locals)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})))
+			}
+			f.pc = gs.PC + 1
+			if gs.Inline != 0 {
+				r.jitInInlineFrames(ctx, idx, cl.reg)
+			}
+			continue
+		}
 		if root < 0 || root >= len(s.regRuns) || s.regRuns[root].f == nil || ctx.GoState == 0 {
 			continue
 		}
@@ -516,7 +546,18 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, sav
 	// inlined, is not it.
 	n.nf = uintptr(unsafe.Pointer(r.frameAt(r.frameDepth - 1)))
 	n.topOK = 0
+	if ctx.In.InFramed != 0 {
+		// The level's frame, one the bridge entered, counted made while
+		// the call was under way (jitLevel): made where Go needs it.
+		n.framed = n.depth - 1
+	}
 	root, idx := int(ctx.In.InRunAt)-1, int(ctx.Level)
+	if ctx.Native != 0 {
+		// A level the bridge entered: a run of Go's from here, as at its
+		// first call of Go, which Go goes on with (its run's root).
+		js.bridgeTakes[0]++
+		r.jitBridgeTake(idx, n)
+	}
 	run := &js.regRuns[root]
 	e := run.e
 	var nest jitNestedCall

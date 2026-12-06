@@ -6005,10 +6005,13 @@ levels between it and its run's, which Go has not made, are made where
 Go reads one (vm's `jitInMakeFrames`, below the Runtime's `jitLazyTop`,
 which `jitIn` raises past the level's frame), at the depths `jitIn`
 computes (vm's `jitInLevelDepth`, a built-in loop's frame below a
-callback's level counted as Go makes it) -- not typed code, a function
-with calls in tail position, a level the bridge entered that Go has not
-taken over, or a native callee's with a generator's resumption possibly
-below it. A callee's runs count toward its compile as
+callback's level counted as Go makes it) -- or a level the bridge
+entered, which calls on the native context that entered it, its frame
+that context's top frame, whose Go frame Go makes only where it reads
+one (vm's `jitInMakeFrames`, `In`'s `InFramed`) -- not typed code, a
+function with calls in tail position, a native callee of a level the
+bridge entered that Go has not taken over, or a native callee's with a
+generator's resumption possibly below it. A callee's runs count toward its compile as
 any call's do (its returns), and leave its next call to Go once its
 budget is spent; whether to compile it for its native callers at once is
 decided as Go learns it, by its caller's site's call frequency (vm's

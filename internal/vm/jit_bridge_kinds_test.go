@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -282,4 +283,146 @@ func TestBridgeConstructQueuedMakesOneObject(t *testing.T) {
 			}
 		})
 	}
+}
+
+// bridgedInSetup has baseline code (drive) call lvl, which the optimizing
+// tier compiles, by the bridge; lvl's code calls side, which the JIT does
+// not take (the test refuses it) nor inlines (its run is longer than a
+// function inlines), by the handlers (jitIn) on the native loop of the
+// handlers that entered lvl, whose frame is then the loop's top frame
+// with no Go frame made yet. side throws (mode 1), which lvl catches or
+// throws on to drive; reads a stack trace and lvl.caller (mode 2), for
+// which Go makes lvl's frame; and has Go invalidate lvl's code (mode 3)
+// or let go of it (mode 4) while lvl runs it, suspended in the call
+// (zap), its next call then one of a bound function, Go's, which takes lvl
+// over -- the code lvl runs other than its function's, or none. Its
+// answers are numbers, so that lvl's code makes no call of Go of its own.
+func bridgedInSetup() string {
+	return `
+var mode = 0, traces = [], callee;
+function side(i, k) {
+	var x = i;` + strings.Repeat(`x=(x*3+1)|0;`, jitLongRepeatsForTest(1350)) + `
+	if (mode === 1 && i % 11 === 3) throw new RangeError("s" + i);
+	if (mode === 2 && i % 13 === 5) traces.push(new Error().stack.split(String.fromCharCode(10)).slice(1, 4).map(l => l.trim().split(" ")[1]).join("/") + (lvl.caller === drive ? "+" : "-"));
+	if (mode >= 3 && i === 400 && k === 0) { zap(mode); callee = side.bind(null) }
+	return (i & 3) + (x & 1);
+}
+function lvl(n) {
+	var t = 0;
+	for (var k = 0; k < 3; k++) {
+		try { t += callee(n + k, k) } catch (e) { if (n % 2) throw e; t -= 1 }
+	}
+	return t;
+}
+callee = side;
+function drive(n) { var s = ""; for (var j = 0; j < n; j++) { try { s += lvl(j) + "," } catch (e) { s += e.message + "," } } return s }`
+}
+
+// TestBridgedLevelCallsByTheHandlers has a level the bridge entered call
+// a function the JIT does not take: the handlers make the call on the
+// loop's native context (jitIn), the level's Go frame made only where Go
+// reads one -- a stack trace, lvl.caller -- with no level taken over by Go
+// at a call whose callee's frame the handlers end (JITBridgeTakes) and no
+// call left to Go for being a bridged level's ("bridged"); a throw Go ends
+// takes the level over, Go's run from there, and so does a later call of
+// Go after Go let go of the code the level runs: the take's run is of the
+// code the level's context names (jitBridgeTake), not its function's,
+// which had been none, a nil dereference in Octane's Typescript with its
+// compiles in the background. The answers are the interpreter's and the
+// Go table's, idle and marking. Before, every such call of Go took the
+// level over.
+func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
+	if !jitSSABackend || !blArch() {
+		t.Skip("no SSA backend or no baseline code on this architecture")
+	}
+	// The step whose counts are read, counted, is the last before the
+	// steps that let go of lvl's code.
+	steps := []string{"drive(300)", "drive(300)", "mode = 1; drive(600)", "mode = 2; drive(600) + traces.join()", "mode = 0; drive(600)", "drive(600)",
+		"mode = 3; drive(600)", "mode = 4; callee = side; drive(600)", "mode = 0; callee = side; drive(600)"}
+	const counted = 5
+	type counts struct {
+		atCall, ins, bridged, bridgeIns uint64
+		why                             map[string]uint64
+	}
+	run := func(t *testing.T, cfg Config) ([]string, counts) {
+		r := newTestRuntime(t, cfg)
+		t.Cleanup(r.Close)
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitState().blFirst = true
+			// Its counts are of the bridge's levels' calls, which a
+			// stress's poll or deopt would leave to Go's runs, and which
+			// no poll takes over: a back-edge budget past the test's.
+			r.jitStress = jitStressConfig{}
+			r.jitState().stressBudget = 1 << 30
+			r.backEdges = 1 << 30
+		}
+		r.global.setOwnRaw(r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1,
+			func(r *Runtime, this Value, args []Value) (Value, error) {
+				if r.jit == nil {
+					return Undefined, nil
+				}
+				cl := jitGlobalClosure(r, "lvl")
+				if e := r.jit.regCache[r.jitRegKeyOf(cl)]; e != nil && e.code != nil {
+					if args[0].Number() == 3 {
+						r.jitRegInvalidate(cl, e, "test", jitTierSite{cl: cl})
+					} else {
+						jitPortDrop(r, cl)
+					}
+				}
+				return Undefined, nil
+			})), propDefault)
+		if _, err := r.Run(compileForTest(t, bridgedInSetup())); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.JIT {
+			jitClosureOfForTest(t, r, "drive").closureCode.jitRegRefused = true
+			jitClosureOfForTest(t, r, "side").closureCode.jitRegRefused = true
+		}
+		var out []string
+		var n counts
+		for i, s := range steps {
+			if cfg.JIT && i == counted {
+				// The step's counts alone: no throw for Go to end, and
+				// every target learned at the site.
+				r.jit.bridgeTakes = [2]uint64{}
+				clear(r.jit.jitInRefused[:])
+				r.jit.jitIns = 0
+			}
+			v, err := r.Run(compileForTest(t, s))
+			if err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+			out = append(out, v.String().Go())
+			if cfg.JIT && i == counted && r.jitInOn() {
+				n.atCall, _ = r.JITBridgeTakes()
+				n.ins, _, _, _ = r.JITInCounts()
+				n.why, n.bridgeIns = r.JITInRefusals(), r.jit.bridgeIns
+			}
+		}
+		return out, n
+	}
+	want, _ := run(t, Config{})
+	if got, _ := run(t, Config{JIT: true}.withNative(false)); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("the Go table: %.300v, want %.300v", got, want)
+	}
+	regBothMarking(t, func(t *testing.T) {
+		got, n := run(t, Config{JIT: true}.withNative(true))
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("step %d (%s): %.300s, want %.300s", i, steps[i], got[i], want[i])
+			}
+		}
+		if n.why == nil {
+			t.Skip("no calls by the handlers for native code (jitInOn)")
+		}
+		t.Logf("step %d: bridge's entries %d, levels taken over at a call %d, calls by the handlers %d, refused %v", counted, n.bridgeIns, n.atCall, n.ins, n.why)
+		if n.bridgeIns == 0 {
+			t.Fatal("no level entered by the bridge: the test tests nothing")
+		}
+		if n.atCall != 0 || n.why["bridged"] != 0 || n.ins == 0 {
+			t.Errorf("levels taken over at a call %d, calls refused as a bridged level's %d, calls by the handlers %d: want none, none, some", n.atCall, n.why["bridged"], n.ins)
+		}
+	})
 }

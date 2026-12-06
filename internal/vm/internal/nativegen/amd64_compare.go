@@ -125,6 +125,7 @@ func (g *nativeGen) jitTake(failEarly Label) {
 	a.Jcc(CondNE, failEarly)
 	a.Load(R11, RDI, abi.OffIn)
 	a.Store(R11, abi.OffInNC, R10)
+	a.StoreImm(R11, abi.OffInFramed, 0)
 	a.Load(R8, R10, off("nativeCtx.jitL"))
 	a.Store(R11, abi.OffInPrevNL, R8)
 	a.Store(R10, off("nativeCtx.jitL"), RDI)

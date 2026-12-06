@@ -290,3 +290,82 @@ func TestJITCompareAfterGenerators(t *testing.T) {
 		})
 	}
 }
+
+// compareFramedSetup compares objects whose valueOf has a frame of its own
+// (a loop), which the native comparison calls by the handlers, giving the
+// native context back and taking it again around the call (jitcall's
+// jitUnlevel and jitLevel), from the run's own level and from a native
+// callee's.
+const compareFramedSetup = `
+function rel2(n) {
+	var s = 0, o = { valueOf: function () { var t = 0; for (var k = 0; k < 2; k++) t += 1; return t + 1 } },
+		p = { valueOf: function () { var t = 0; for (var k = 0; k < 3; k++) t += 1; return t + 2 } };
+	function inner(k) { return k < p ? 1 : 2 }
+	for (var j = 0; j < n; j++) {
+		if (o < p) s += 1;
+		if (p >= o) s += 2;
+		s += inner(j & 7);
+	}
+	return s + ":" + arguments.length;
+}`
+
+// The native comparison takes its loop's native context (jitTake) with the
+// call's state whole: In's InFramed, which a call of a level the bridge
+// entered leaves set in its context's words (jitLevel), cleared, so that
+// giving the context back before its call of valueOf (jitUnlevel) puts
+// back no count of frames it did not take. Left set from a bridged level's
+// call in the same context, it had lowered the loop's count of the frames
+// Go has made below the frames it had made, and the call of valueOf was
+// refused for the frame Go had not made. Every context's InFramed is set
+// before each round, as such calls leave it; the answers are the
+// interpreter's, idle and marking, and the calls of valueOf native.
+func TestJITCompareTakesItsStateWhole(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			want := newTestRuntime(t, Config{})
+			t.Cleanup(want.Close)
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			for _, rt := range []*Runtime{want, r} {
+				if _, err := rt.Run(compileForTest(t, compareFramedSetup)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for round := range 40 {
+				if s := r.jit; s != nil {
+					for _, c := range s.ssaCtxs {
+						if c.In != nil {
+							c.In.InFramed = 1
+						}
+					}
+				}
+				src := fmt.Sprintf("rel2(%d, 1)", 200+round)
+				w, err := want.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatalf("round %d: %v", round, err)
+				}
+				if v.String().Go() != w.String().Go() {
+					t.Fatalf("round %d: %s, want %s", round, v.String().Go(), w.String().Go())
+				}
+			}
+			made, calls, _ := r.JITCompareCounts()
+			t.Logf("comparisons made natively %d, their calls %d", made, calls)
+			// About 44,000 calls of valueOf over the rounds, nearly all made
+			// natively once the code is compiled. With InFramed left set, the
+			// count put back made jitLevel refuse the call (the loop's top
+			// frame's Go frame not made): 892 of them.
+			if r.jitInOn() && calls < 35000 {
+				t.Errorf("comparisons' calls of valueOf made natively %d, of about 44,000", calls)
+			}
+		})
+	}
+}
