@@ -275,7 +275,17 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 				calls: func() uint64 { return r.RegNativeStats().GoCallOps["call_method_w->function with code"] }}
 			jitTestSwitch(t, func(c *jitTestConfig) { c.tierHook = w.note })
 			r = newTestRuntime(t, Config{JIT: true})
+			// At the thresholds bound is counted by, whatever the process's
+			// QJS_JIT_STRESS. Under its threshold, which compiles a function
+			// at its first call, forEach's code could leave native code at
+			// its call of the callback at each of its native callers' calls,
+			// until, compiled again three times, it was no longer called
+			// natively (jitRegUnwound) but through Go, 1,024 times and twice
+			// as many each time it was found so again: on a slow runner, in
+			// the rounds measured. That is not the judgment this test is
+			// about.
 			r.jitStress = jitStressConfig{}
+			r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 			r.SetJITBackground(background)
 			r.SetJITReport(true)
 			if _, err := r.Run(compileForTest(t, src)); err != nil {
