@@ -2099,7 +2099,14 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 	}
 	// Where the call came from, counted now Go enters the code: a call Go
 	// declines costs nothing of it.
-	r.jit.goEntries[r.jit.jitEntryFrom(f, cl, c, start, native)]++
+	from := r.jit.jitEntryFrom(f, cl, c, start, native)
+	r.jit.goEntries[from]++
+	if !e.loopCalls {
+		// A run of code that makes no call a native loop serves: entered
+		// with none, its stretches Go's (jitRegRunGo).
+		r.jit.unlooped++
+		return r.jitRegRunGo(f, c, e, f.base-int(c.locals), start)
+	}
 	return r.jitRegRun(f, c, e, f.base-int(c.locals), start)
 }
 

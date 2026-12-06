@@ -224,5 +224,11 @@ func (r *Runtime) JITGoEntries() map[string]uint64 { return nil }
 // JITBridgeTakes is none: no JIT.
 func (r *Runtime) JITBridgeTakes() (atCall, atExit uint64) { return 0, 0 }
 
+// JITLoopUnneeded is none: no JIT.
+func (r *Runtime) JITLoopUnneeded() uint64 { return 0 }
+
+// JITLoopRuns is none: no JIT.
+func (r *Runtime) JITLoopRuns() uint64 { return 0 }
+
 // JITSlowJudged is none: no JIT.
 func (r *Runtime) JITSlowJudged() (byStretches, byCallers uint64) { return 0, 0 }

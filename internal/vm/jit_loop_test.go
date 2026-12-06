@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -219,4 +220,143 @@ func jitDrivesKeptForTest(r *Runtime) int {
 		}
 	}
 	return n
+}
+
+// TestJITGoEnteredRunsAreLoopFrames has Go enter the optimized code of
+// caller itself -- a built-in's callback (map's), a call through
+// Function.prototype.call, a host function's call -- caller's code making
+// native calls and calls of Go a native loop serves, so that each run is
+// the base frame of a native loop of its own (jitRegRunLoop), its
+// stretches entered by the loop and its exits the loop's, and holds what
+// Go's readers of the frames see, its throws and its answers to the
+// interpreter's and the Go table's, idle and while the collector marks,
+// with no drive kept past a run.
+func TestJITGoEnteredRunsAreLoopFrames(t *testing.T) {
+	const src = `[12, 31, 45, 60, 73].map(caller).join("#") + "/" + caller.call(null, 40) + "/" + hostCall(caller, 50)`
+	run := func(cfg Config) (string, uint64) {
+		r := newTestRuntime(t, cfg)
+		defer r.Close()
+		r.global.setOwnRaw(r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+			return r.Call(args[0], Undefined, args[1:])
+		}), propDefault)
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+		}
+		for _, setup := range []string{loopSloppySetup, loopFramesSetup} {
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Compiled before the runs, so that Go's calls enter its code.
+		if _, err := r.Run(compileForTest(t, "caller(30); caller(30)")); err != nil {
+			t.Fatal(err)
+		}
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			return "throws " + err.Error(), 0
+		}
+		if cfg.JIT {
+			if n := jitDrivesKeptForTest(r); n != 0 {
+				t.Errorf("%d levels' drives still held after the run", n)
+			}
+		}
+		return v.String().Go(), r.JITLoopRuns()
+	}
+	want, _ := run(Config{}.withNative(false))
+	if got, loops := run(Config{JIT: true}.withNative(false)); got != want || loops != 0 {
+		t.Fatalf("the Go table with the JIT, %d runs the native loop drove:\n%s\nthe interpreter:\n%s", loops, got, want)
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			got, loops := run(Config{JIT: true}.withNative(true))
+			if got != want {
+				t.Errorf("the native loop:\n%s\nthe interpreter:\n%s", got, want)
+			}
+			if loops == 0 {
+				t.Error("no run Go entered was driven by the native loop")
+			}
+		})
+	}
+}
+
+// loopNeedSetup's plain is a function whose code makes no call of Go, and
+// calling's one whose code calls side, which the JIT does not take, a
+// call the handlers make where a native loop runs the level (jitIn); a
+// host function calls each, by Go's call path.
+const loopNeedSetup = `
+function side(i) { with ({}) {} return i + 1 }
+function plain(x) { return x * 2 + 1 }
+function calling(x) { return side(x) * 2 }
+function maps(n) { var s = 0; for (var i = 0; i < n; i++) s += hostCall(plain, i); return s }
+function calls(n) { var s = 0; for (var i = 0; i < n; i++) s += hostCall(calling, i); return s }`
+
+// A run Go starts from Go -- here a host function's call -- is entered
+// with no native loop of its own where its code makes no call one serves
+// (jitRegEnter, jitRegEntry's loopCalls): plain's runs are all entered so.
+// One whose code makes a call of Go the handlers make on a loop's native
+// context (jitIn) is a loop's base frame from its first run: calling's
+// runs are, and their calls of side are the handlers'. The interpreter's
+// answers, idle and marking.
+func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
+	type phase struct {
+		unlooped, entered, ins uint64
+	}
+	// run runs maps 40 times, then calls 40 times, and returns the
+	// answers and, with the JIT, the census after each phase.
+	run := func(cfg Config) (string, *Runtime, [2]phase) {
+		r := newTestRuntime(t, cfg)
+		t.Cleanup(r.Close)
+		r.global.setOwnRaw(r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+			return r.Call(args[0], Undefined, args[1:])
+		}), propDefault)
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+		}
+		if _, err := r.Run(compileForTest(t, loopNeedSetup)); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		var at [2]phase
+		for k, src := range []string{"''+maps(50)", "''+calls(50)"} {
+			for range 40 {
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, v.String().Go())
+			}
+			if cfg.JIT {
+				p := &at[k]
+				p.unlooped = r.JITLoopUnneeded()
+				p.entered = r.JITLoopRuns()
+				p.ins, _, _, _ = r.JITInCounts()
+			}
+		}
+		return strings.Join(out, ","), r, at
+	}
+	want, _, _ := run(Config{}.withNative(false))
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			got, r, at := run(Config{JIT: true}.withNative(true))
+			if got != want {
+				t.Fatalf("the native loop:\n%s\nthe interpreter:\n%s", got, want)
+			}
+			if !r.jitInOn() {
+				return
+			}
+			t.Logf("after plain's runs %+v, after calling's %+v", at[0], at[1])
+			// plain's runs entered with no loop -- the loops of the first
+			// phase are maps's own, at most one a run -- calling's each in
+			// a loop of its own, their calls of side the handlers'.
+			if at[0].unlooped < 100 || at[0].entered > 40 {
+				t.Errorf("plain's runs: %d with no loop, %d in a loop of their own", at[0].unlooped, at[0].entered)
+			}
+			if at[1].unlooped != at[0].unlooped || at[1].entered-at[0].entered < 100 || at[1].ins-at[0].ins < 100 {
+				t.Errorf("calling's runs: %d with no loop, %d in a loop of their own, %d calls by the handlers",
+					at[1].unlooped-at[0].unlooped, at[1].entered-at[0].entered, at[1].ins-at[0].ins)
+			}
+		})
+	}
 }

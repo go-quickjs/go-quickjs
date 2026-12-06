@@ -106,6 +106,10 @@ type jitReportState struct {
 	goEntries map[string]uint64
 	takes     [2]uint64
 	judged    [2]uint64
+	// loopRuns is the runtime's JITLoopRuns at the last report.
+	loopRuns uint64
+	// unlooped is the runtime's JITLoopUnneeded at the last report.
+	unlooped uint64
 }
 
 // codeDump is -jitcode's file, open until the process exits.
@@ -918,7 +922,9 @@ func baselineSwitches() {
 
 // reportEntries prints, since the last report, Go's entries of optimized
 // code by where they came from (JITGoEntries), the levels the handlers'
-// bridge entered that Go took over (JITBridgeTakes), and the code judged
+// bridge entered that Go took over (JITBridgeTakes), the runs Go entered
+// that the native loop drove (JITLoopRuns), those it entered with no loop
+// (JITLoopUnneeded), and the code judged
 // slow (JITSlowJudged): the crossings of Go between native frames.
 func reportEntries(v *vm.Runtime) {
 	entries := v.JITGoEntries()
@@ -933,9 +939,14 @@ func reportEntries(v *vm.Runtime) {
 	jitReport.goEntries = entries
 	fmt.Printf("  jit: %d entries of optimized code by Go: %s\n", total, strings.Join(parts, "; "))
 	atCall, atExit := v.JITBridgeTakes()
-	fmt.Printf("  jit: levels the bridge entered taken over by Go: %d at a call of Go, %d at an exit\n",
-		atCall-jitReport.takes[0], atExit-jitReport.takes[1])
+	loopRuns := v.JITLoopRuns()
+	fmt.Printf("  jit: levels the bridge entered taken over by Go: %d at a call of Go, %d at an exit; %d runs Go entered driven by the native loop\n",
+		atCall-jitReport.takes[0], atExit-jitReport.takes[1], loopRuns-jitReport.loopRuns)
 	jitReport.takes = [2]uint64{atCall, atExit}
+	jitReport.loopRuns = loopRuns
+	unlooped := v.JITLoopUnneeded()
+	fmt.Printf("  jit: runs Go entered with no loop: %d\n", unlooped-jitReport.unlooped)
+	jitReport.unlooped = unlooped
 	byStretches, byCallers := v.JITSlowJudged()
 	fmt.Printf("  jit: code judged slow: %d times by its stretches, %d by its native callers' calls of Go\n",
 		byStretches-jitReport.judged[0], byCallers-jitReport.judged[1])

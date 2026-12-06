@@ -5957,7 +5957,13 @@ nothing of Go's per-call policy applies (`bridgeCheck`, `bridgeIn`, the
 adapter `bridgeAdapter` in the feedback block; vm's `jit_bridge.go`);
 where the code leaves for Go, Go takes the level over (`jitBridgeTake`),
 and the native loop drives it to its end, a frame of its own, each
-later stretch entered from the loop (`jitLevelEnter`). docs/calls.md,
+later stretch entered from the loop (`jitLevelEnter`). A run Go enters
+itself is driven so too where the handlers run natively with the
+feedback dispatcher, the base frame of a run of the handlers' own
+(`jitRegRunLoop`) where its code makes a native call, a call by the
+handlers or a native comparison (`jitRegEntry`'s `loopCalls`), with no
+loop's setup otherwise; the Go table and typed code keep Go's loop
+(`jitRegGoOnAt`). docs/calls.md,
 "The bridge" and "Judging code the bridge enters", is its design;
 `JITBridgeCounts` counts its entries and the calls it left to Go for want
 of a context, and `-jitreport`

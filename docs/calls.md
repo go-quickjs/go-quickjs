@@ -175,11 +175,26 @@ native code and how it left (`jitDriveStep`, over the run's state in a
 stretches are judged, the code held), then the next, until the frame
 ends. A run's state lives in that value, not in a loop's Go locals, so
 that the native loop can drive a level the interpreter's handlers
-entered as Go drives one it entered itself. Go's own runs drive it in a
-loop of Go's (`jitRegGoOnAt`); the native loop drives a level the bridge
-entered one stretch to each of its turns (below), the stretch split into
-its beginning (`jitRegStretchBegin`, `jitDriveStepBegin`), the code's
-entry, and its end (`jitRegStretchEnd`, `jitDriveRest`).
+entered as Go drives one it entered itself. The native loop drives a
+level the bridge entered one stretch to each of its turns (below), the
+stretch split into its beginning (`jitRegStretchBegin`,
+`jitDriveStepBegin`), the code's entry, and its end (`jitRegStretchEnd`,
+`jitDriveRest`). A run Go enters itself -- a call of Go's, a built-in's
+callback, a call the bridge does not take -- is driven the same way
+where the handlers run natively with the feedback dispatcher
+(`jitRegRunLoop`): the frame is the base frame of a run of the
+handlers' own, its stretches entered by the loop and its exits the
+loop's, and where its code leaves it for good the handlers go on with it
+in place, in the same run. A run Go enters is driven so only where its
+code makes a call a native loop serves: a native call, whose callees'
+calls of Go may be the handlers', a call of a function or a method
+`jitIn` may make, or a comparison the native routine may make
+(`jitRegEntry`'s `loopCalls`, `jitNeedsLoop`, from the code's calls).
+Code that makes none Go enters with no native loop (`jitRegRunGo`),
+whose setup -- the handlers' state, a native context, the loop's entry
+and exit of the level -- it would pay for nothing: a map's callback,
+each call a run in a loop of its own, had run 16% slower. The Go table
+and typed code keep a loop of Go's (`jitRegGoOnAt`).
 
 ## Throws
 

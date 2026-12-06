@@ -2007,6 +2007,13 @@ type jitState struct {
 	// constructor's code, Go making the object again: its census's
 	// (JITBridgeNewToGo).
 	bridgeNewToGo uint64
+	// loopRuns counts the runs Go entered that the native loop drove
+	// (jitRegRunLoop), its census's (JITLoopRuns).
+	loopRuns uint64
+	// unlooped counts the runs Go entered with no native loop, their code
+	// making no call one serves (jitRegEnter): its census's
+	// (JITLoopUnneeded).
+	unlooped uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

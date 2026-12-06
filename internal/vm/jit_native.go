@@ -141,9 +141,14 @@ type jitRegEntry struct {
 	// loopMean is its loops' mean length in the program's instructions,
 	// at least one, which a stretch's back edges are counted by
 	// (jitRegStretchWork, irLoopMean); callsNative says the code makes
-	// native calls (jitRegCodeCallsNatively).
+	// native calls (jitRegCodeCallsNatively); loopCalls that it makes them,
+	// or calls of Go the handlers may make on a native loop's context --
+	// a call of a function (jitIn) or a comparison that may run script
+	// (jitCompare) -- so that a run of it Go enters is the base frame of a
+	// native loop of its own (jitRegEnter, jitNeedsLoop).
 	loopMean    int
 	callsNative bool
+	loopCalls   bool
 	// unentered are the register pcs of the loops' headers the code has
 	// no entry at (ssa.Func's Unentered): every header of a function's
 	// code, every other one of code for on-stack replacement -- top-level
@@ -1023,6 +1028,7 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	}
 	e.loopMean = e.irLoopMean(c)
 	e.callsNative = len(mc.Calls) != 0
+	e.loopCalls = e.callsNative || jitNeedsLoop(mc.GoCalls)
 	// Register pcs both: a header's PC is its register pc (ssa.Header's PC,
 	// which LowerReg's maps give).
 	e.unresumed = slices.Clone(f.Unresumed)
@@ -1054,7 +1060,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
-	e.rc, e.at, e.returns, e.loopMean, e.callsNative = x.rc, x.at, x.returns, x.loopMean, x.callsNative
+	e.rc, e.at, e.returns, e.loopMean, e.callsNative, e.loopCalls = x.rc, x.at, x.returns, x.loopMean, x.callsNative, x.loopCalls
 	e.inlineWork = x.inlineWork
 	e.unresumed, e.unentered, e.kinds = x.unresumed, x.unentered, x.kinds
 	e.unfedGuards = x.unfedGuards
@@ -2168,6 +2174,15 @@ func (r *Runtime) jitRegMadeIn(f *frame, e *jitRegEntry, wb int, spans [][2]int)
 // register pc rpc, an entry's, until it returns, and goes on in the
 // register interpreter where the code leaves for good.
 func (r *Runtime) jitRegRun(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) (Value, error) {
+	if !c.typed && r.jitInOn() {
+		return r.jitRegRunLoop(f, c, e, wb, rpc)
+	}
+	return r.jitRegRunGo(f, c, e, wb, rpc)
+}
+
+// jitRegRunGo is jitRegRun driven by Go's loop (jitRegGoOn): each
+// stretch of the run entered by Go, each exit Go's, with no native loop.
+func (r *Runtime) jitRegRunGo(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) (Value, error) {
 	r.jit.regGives = true
 	cl := f.cl
 	pc, v, done, err := r.jitRegGoOn(f, c, e, wb, rpc)
@@ -2302,6 +2317,10 @@ type jitDrive struct {
 	wb, rpc, at                int
 	resume                     uintptr
 	loop, fixed, polled, gives bool
+	// entered says Go entered the run (jitRegRunLoop): its exits are no
+	// checks of Go's entry of a call, as the bridge's level's are
+	// (nativeJITExit).
+	entered bool
 }
 
 // jitDriveStep runs one stretch of d's frame and handles how it left

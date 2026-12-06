@@ -185,10 +185,11 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 		d = &first
 	}
 	ctx, ret, ok, nc, ne := r.jitRegStretchEnd(&jst, nil)
-	if s.inFlight() {
+	if s.inFlight() && !d.entered {
 		// A check, as Go's entry of a call is (jitRegEnter): compiles done
 		// in the background installed now, the level going on in the code
-		// that replaced its own where it may (jitDriveStepBegin).
+		// that replaced its own where it may (jitDriveStepBegin). A run Go
+		// entered had its check there.
 		r.jitDrain()
 	}
 	pc, v, done, err, end := r.jitDriveRest(d, ctx, ret, ok, nc, ne)
