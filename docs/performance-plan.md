@@ -270,9 +270,12 @@ the program's own objects, which only allocating less removes.
 - **WeakMap.** `weak_map_delete` takes 1.48 times QuickJS's time, 1.77 with
   the JIT, and `weak_map_set` 1.53, at `976e5cc1`: Go's `weak.Make`
   searches a span's list of specials twice for each new key and takes the
-  heap's lock the sweeper takes. A key's weak reference is to a holder,
-  taken from a batch made ahead (`5589f873`, `1274da7d`); a record for each
-  key could go only with ephemerons from Go's collector.
+  heap's lock the sweeper takes. A key's weak reference is to the record
+  of its entries, which only the key reaches, taken from a batch made
+  ahead that ends at a heap page, so that each new reference is put first
+  in its span's list; a map keeps its references in blocks it links
+  without copying. A record for each key could go only with ephemerons
+  from Go's collector.
 - **Typed arrays' `indexOf` and `includes`** poll for no interrupt: their
   loops over the elements call nothing that checks one
   (`builtins_typedarray.go`).

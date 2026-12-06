@@ -104,7 +104,7 @@ func TestWeakMapSpareEntriesTaken(t *testing.T) {
 	}
 	room := cap(more.entries)
 	for _, m := range maps[1:] {
-		m.state.releaseKey(a.object().weakMapRefsOf().key, false, q)
+		m.state.releaseKey(a.object().weakMapRefsOf().key, q)
 	}
 	if refs := a.object().weakMapRefsOf(); refs.more != nil || refs.first.m != maps[0].state {
 		t.Fatalf("released from its other maps, a keeps %v, first %v", refs.more, refs.first.m)
@@ -192,7 +192,7 @@ func TestWeakMapCompactKeepsRoom(t *testing.T) {
 	// All but the last released: the next map's entry compacts them, and
 	// keeps the room.
 	for _, m := range maps[:15] {
-		m.state.releaseKey(refs().key, false, nil)
+		m.state.releaseKey(refs().key, nil)
 	}
 	next := newWeakMap()
 	next.set(r, key, Int(16))
@@ -201,7 +201,7 @@ func TestWeakMapCompactKeepsRoom(t *testing.T) {
 	}
 	// One of the two released: two entries since the compaction, fewer
 	// than a quarter of the room, which goes.
-	maps[15].state.releaseKey(refs().key, false, nil)
+	maps[15].state.releaseKey(refs().key, nil)
 	last := newWeakMap()
 	last.set(r, key, Int(17))
 	if more := refs().more; len(more.entries) != 2 || cap(more.entries) >= room {
@@ -280,8 +280,7 @@ func TestWeakCollectionsAgreeWithNode(t *testing.T) {
 }
 
 // A map that has gone takes its values off its symbol keys that live on as
-// it does off its object keys: the two are listed apart (weakMapState's
-// keys and syms), and each list's keys are found as what they are.
+// it does off its object keys.
 func TestWeakMapReleasesValuesOfSymbolKeys(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	sym, obj := Sym(NewSymbol("k", true)), Obj(newObject(nil, ClassObject))

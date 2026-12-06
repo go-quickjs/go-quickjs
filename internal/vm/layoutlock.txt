@@ -220,7 +220,7 @@ anchor K  0x00000 @0x1403d4000 github.com/go-quickjs/go-quickjs/internal/vm.regC
 anchor O  0x00e20 @0x14042de20 github.com/go-quickjs/go-quickjs/internal/vm.newErrorObject
 anchor R  0x00420 @0x1403ed420 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regExpReplaceIn
 anchor S  0x004e0 @0x1404014e0 github.com/go-quickjs/go-quickjs/internal/vm.(*partsBuilder).WriteString
-anchor Z  0x00ae0 @0x140442ae0 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
+anchor Z  0x00ae0 @0x140443ae0 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
 anchor X  0x00f20 @0x140251f20 github.com/go-quickjs/go-quickjs/internal/regexp.(*matcherASCII).run
 anchor H  0x00a40 @0x1404b7a40 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00c80 @0x1404e2c80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -331,7 +331,7 @@ anchor K  0x00240 @0x7ca240 github.com/go-quickjs/go-quickjs/internal/vm.regCold
 anchor O  0x00060 @0x824060 github.com/go-quickjs/go-quickjs/internal/vm.newErrorObject
 anchor R  0x00660 @0x7e3660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regExpReplaceIn
 anchor S  0x00720 @0x7f7720 github.com/go-quickjs/go-quickjs/internal/vm.(*partsBuilder).WriteString
-anchor Z  0x00d20 @0x838d20 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
+anchor Z  0x00d20 @0x839d20 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
 anchor X  0x009a0 @0x6499a0 github.com/go-quickjs/go-quickjs/internal/regexp.(*matcherASCII).run
 anchor H  0x00c80 @0x8adc80 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00ec0 @0x8d8ec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -442,7 +442,7 @@ anchor K  0x00000 @0x1403d1000 github.com/go-quickjs/go-quickjs/internal/vm.regC
 anchor O  0x00e20 @0x14042ae20 github.com/go-quickjs/go-quickjs/internal/vm.newErrorObject
 anchor R  0x00420 @0x1403ea420 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regExpReplaceIn
 anchor S  0x004e0 @0x1403fe4e0 github.com/go-quickjs/go-quickjs/internal/vm.(*partsBuilder).WriteString
-anchor Z  0x00ae0 @0x14043fae0 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
+anchor Z  0x00ae0 @0x140440ae0 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
 anchor X  0x00f20 @0x140251f20 github.com/go-quickjs/go-quickjs/internal/regexp.(*matcherASCII).run
 anchor H  0x00a40 @0x1404b4a40 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00c80 @0x1404dfc80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -553,7 +553,7 @@ anchor K  0x00240 @0x7c6240 github.com/go-quickjs/go-quickjs/internal/vm.regCold
 anchor O  0x00060 @0x820060 github.com/go-quickjs/go-quickjs/internal/vm.newErrorObject
 anchor R  0x00660 @0x7df660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regExpReplaceIn
 anchor S  0x00720 @0x7f3720 github.com/go-quickjs/go-quickjs/internal/vm.(*partsBuilder).WriteString
-anchor Z  0x00d20 @0x834d20 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
+anchor Z  0x00d20 @0x835d20 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
 anchor X  0x009a0 @0x6499a0 github.com/go-quickjs/go-quickjs/internal/regexp.(*matcherASCII).run
 anchor H  0x00c80 @0x8a9c80 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00ec0 @0x8d4ec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]

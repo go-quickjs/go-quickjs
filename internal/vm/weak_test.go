@@ -28,7 +28,7 @@ func collected[T any](r *Runtime, p weak.Pointer[T]) bool {
 
 // tracked is how many keys a map holds a weak reference to, live or
 // collected.
-func tracked(s *weakMapState) int { return len(s.keys) + len(s.syms) }
+func tracked(s *weakMapState) int { return s.tracked() }
 
 // A key nothing else holds goes, and a key that is held keeps its value.
 func TestWeakMapReleasesCollectedKeys(t *testing.T) {
@@ -515,7 +515,7 @@ func TestWeakMapKeySideFields(t *testing.T) {
 		t.Error("the array's side fields have data")
 	}
 	for name, x := range map[string]*Object{"array": a, "function": f, "object": o, "Date": d} {
-		if p := x.getOwn(atomWeakMapRefs); !p.ok() || p.flags()&propPrivate == 0 || x.weakMapRefsOf() == nil {
+		if p := x.getOwn(atomWeakMapRefs); !p.ok() || p.flags()&propPrivate == 0 || p.value().IsObject() || x.weakMapRefsOf() == nil {
 			t.Errorf("the %s's WeakMaps are not in its private property", name)
 		}
 	}
@@ -524,5 +524,56 @@ func TestWeakMapKeySideFields(t *testing.T) {
 	}
 	if f.fn() == nil {
 		t.Error("the function's data did not move with its side fields")
+	}
+}
+
+func TestWeakMapPruneBlocks(t *testing.T) {
+	t.Parallel()
+	const count = 5*weakKeyBlock + 17
+	s := &weakMapState{pruneAt: count + 1}
+	s.keys = s.first[:0]
+	var live []*weakMapRefs
+	for i := 0; i < count; i++ {
+		// A zero weak pointer reads as a collected record.
+		var k weakKey
+		if i%3 != 0 {
+			refs := &weakMapRefs{}
+			refs.first.m = s
+			live = append(live, refs)
+			k = makeWeakKey(unsafe.Pointer(refs))
+		}
+		s.track(k)
+	}
+	s.prune()
+	if got := s.tracked(); got != len(live) {
+		t.Fatalf("tracked %d keys, want %d", got, len(live))
+	}
+	s.release(nil)
+	for i, refs := range live {
+		if refs.first.m != nil {
+			t.Fatalf("live key %d lost during pruning", i)
+		}
+	}
+}
+
+// A partial refill must neither reuse a live holder nor keep those
+// already given out alive in the unused tail of the batch.
+func TestWeakMapHolderRefills(t *testing.T) {
+	t.Parallel()
+	var q weakMapRegistry
+	seen := make(map[*weakMapRefs]bool)
+	for range 2048 {
+		h := q.takeHolder()
+		if h == nil || seen[h] {
+			t.Fatal("missing or reused holder")
+		}
+		seen[h] = true
+		if len(q.holders) == 0 {
+			for _, spare := range q.holders[:cap(q.holders)] {
+				if spare != nil {
+					t.Fatal("drained batch retains a holder")
+				}
+			}
+		}
 	}
 }
