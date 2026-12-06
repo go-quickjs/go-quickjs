@@ -21,6 +21,8 @@ import (
 // protoValue and ctorRoot, which call it, went over -- and were found only
 // by diffing -gcflags=-m's "can inline" lines between builds.
 var intendedInlining = []string{
+	"asciiHead",
+	"(*strPrefix).putPrefix",
 	// What the register interpreter's handlers, callObject and runFD call
 	// for every property, element and call.
 	"(*Object).vals",

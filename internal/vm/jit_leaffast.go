@@ -183,6 +183,11 @@ func (r *Runtime) jitGoAdd(ctx *abi.Context) bool {
 			if p.length+s.length > maxStringLength {
 				return false
 			}
+			if head := asciiHead(p, s); head != nil {
+				head.putPrefix(p, s)
+				*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = b
+				return true
+			}
 			v, err := r.prependString(p, s)
 			if err != nil {
 				return false

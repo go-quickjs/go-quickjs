@@ -163,15 +163,14 @@ func (r *Runtime) prependString(prefix, s *String) (*String, error) {
 			copy(buf[len(buf)-len(head.s):], head.s)
 			head.buf = buf
 		}
-		start := len(head.buf) - n
-		copy(head.buf[start:], prefix.s)
-		head.s = unsafe.String(&head.buf[start], n)
-		head.length += prefix.length
-		head.ascii = head.ascii && prefix.ascii
-		head.startsLow = prefix.startsLow
-		s.length += prefix.length
-		s.ascii = s.ascii && prefix.ascii
-		s.startsLow = prefix.startsLow
+		head.putPrefix(prefix, s)
+		// An ASCII head already rules out a leading low surrogate,
+		// even when the immutable suffix is not ASCII.
+		if !prefix.ascii || !head.ascii {
+			head.ascii, s.ascii = false, false
+			head.startsLow, s.startsLow = prefix.startsLow, prefix.startsLow
+		}
+
 		return s, nil
 	}
 	if prefix.byteLenShallow()+s.byteLenShallow() < ropeThreshold {
@@ -286,4 +285,33 @@ func strFreeze[_ any](v Value) {
 			s.building = false
 		}
 	}
+}
+
+// asciiHead returns the owned head if p fits and neither its
+// encoding nor its leading surrogate flag needs updating.
+func asciiHead(p, s *String) *strPrefix {
+	if !s.building || s.tailed || !isPrefixRope(s) || !s.left.ascii ||
+		!p.ascii || p.left != nil || uint(len(p.s)-1) >= strTailLongest {
+		return nil
+	}
+	h := (*strPrefix)(unsafe.Pointer(s.left))
+	if len(p.s) > len(h.buf)-len(h.s) {
+		return nil
+	}
+	return h
+}
+
+// putPrefix writes prefix's bytes before the head's in its buffer, which
+// has room for them, and adds its length to the head's and to s's, the rope
+// whose head it is. The flags are the caller's to update.
+func (head *strPrefix) putPrefix(prefix, s *String) {
+	b := head.buf[len(head.buf)-len(head.s)-len(prefix.s):]
+	if len(prefix.s) == 1 {
+		b[0] = prefix.s[0]
+	} else {
+		copy(b, prefix.s)
+	}
+	head.setBytes(b)
+	head.length += prefix.length
+	s.length += prefix.length
 }

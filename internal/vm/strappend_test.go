@@ -1179,3 +1179,47 @@ func TestPrefixRopeAppendsAndCompares(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefixHeadAndSuffixEncoding(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	s := NewString(strings.Repeat("é", 80))
+	for _, prefix := range []string{"a", "bc", "\xed\xb0\x80", "d", "ef"} {
+		p := NewString(prefix)
+		var err error
+		s, err = r.prependString(p, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !isPrefixRope(s) || s.ascii || s.startsLow != p.startsLow || s.left.startsLow != p.startsLow {
+			t.Fatalf("wrong prefix encoding after %q", prefix)
+		}
+	}
+	if got := s.Go(); got != "efd\xed\xb0\x80bca"+strings.Repeat("é", 80) {
+		t.Fatalf("prepended text: %q", got)
+	}
+}
+
+func TestASCIIPrefixRoom(t *testing.T) {
+	t.Parallel()
+	s := newPrefixString(NewString("a"), NewString("😀"), 4)
+	reject := func(p *String) {
+		t.Helper()
+		if asciiHead(p, s) != nil {
+			t.Fatalf("accepted %q", p.Go())
+		}
+	}
+	reject(emptyString)
+	reject(NewString("é"))
+	reject(NewString("abcd"))
+	p := NewString("xyz")
+	h := asciiHead(p, s)
+	if h == nil {
+		t.Fatal("exact fit refused")
+	}
+	h.putPrefix(p, s)
+	if asciiHead(NewString("!"), s) != nil || s.Len() != 6 || s.ascii || !h.ascii || s.Go() != "xyza😀" {
+		t.Fatal("wrong encoding or length at capacity")
+	}
+}

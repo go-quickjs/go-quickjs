@@ -19,7 +19,7 @@ const (
 	layoutPadNME  = 380
 	layoutPadNT   = 509
 	layoutPadNGT  = -1
-	layoutPadNMT  = 471
+	layoutPadNMT  = 357
 	layoutPadNJE  = 590
 	layoutPadNGJE = -1
 	layoutPadNMJE = -1
@@ -110,7 +110,7 @@ const (
 	layoutPadNY   = 518
 	layoutPadNGY  = -1
 	layoutPadNMY  = -1
-	layoutPadNV   = 508
+	layoutPadNV   = 558
 	layoutPadNGV  = -1
 	layoutPadNMV  = -1
 	layoutPadNVT  = 560
@@ -134,7 +134,7 @@ const (
 	layoutPadNR   = 720
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
-	layoutPadNS   = 407
+	layoutPadNS   = 412
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
 	layoutPadNZ   = 61

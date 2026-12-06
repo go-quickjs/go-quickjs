@@ -371,7 +371,7 @@ func (r *Runtime) regAppend(f *frame, c *regCode, k *regKept, regs *[1 << 16]Val
 	w := regAt(c.code, pc)
 	f.pc = uint32(pc) + 1
 	if w.X() == bytecode.RAppendPrefix {
-		return r.regPrepend(w, regs)
+		return regPrepend[struct{}](r, w, regs)
 	}
 	v, err := strAppendOp[struct{}](r, regs[w.A()], regs[w.B()])
 	if err == nil {
@@ -380,18 +380,22 @@ func (r *Runtime) regAppend(f *frame, c *regCode, k *regKept, regs *[1 << 16]Val
 	return err
 }
 
-// regPrepend is regAppend's s = prefix + s, R[A] = R[B] + R[A]: a call of
-// its own, so that an append's path through regAppend is the one it was
-// before prepends, but for the test of the flag.
+// regPrepend computes R[A] = R[B] + R[A]. Its separate instantiation
+// keeps the buffer update out of the ordinary append handler and
+// the hot register interpreter code that follows it.
 //
 //go:noinline
-func (r *Runtime) regPrepend(w bytecode.RInstr, regs *[1 << 16]Value) error {
+func regPrepend[_ any](r *Runtime, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	prefix, suffix := regs[w.B()], regs[w.A()]
 	var v Value
 	var err error
 	if prefix.IsString() && suffix.IsString() {
-		var s *String
-		s, err = r.prependString(prefix.String(), suffix.String())
+		p, s := prefix.String(), suffix.String()
+		if head := asciiHead(p, s); head != nil && r.meter == nil && p.length+s.length <= maxStringLength {
+			head.putPrefix(p, s)
+			return nil
+		}
+		s, err = r.prependString(p, s)
 		v = Str(s)
 	} else {
 		v, err = r.add(prefix, suffix)
