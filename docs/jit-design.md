@@ -2950,10 +2950,22 @@ frame record.
   - *Planned:* the optimizing tier's levels on the value stack beside
     the records, rather than in the array of contexts, which removes the
     context limit and the bridge's fallback for want of a context (4
-    calls over every suite); the bridge's re-judgment counted natively --
-    a stretch's work measured at its return -- rather than by a sample of
-    its calls; baseline code's calls of optimized code by the entry
-    word.
+    calls over every suite). (The bridge's re-judgment and the entry
+    word, planned here too, landed with stage 6: below.) What it would
+    save of a call, measured: the handlers' entry of a one-line callee's
+    optimized code by the bridge costs some 8 ns more than the callee's
+    baseline code entered by its entry word (closure_tiny_call from
+    baseline code, 150 against 134 ns a turn of two calls, on a
+    Threadripper at one placement) -- about 165 instructions on the
+    bridge's path (amd64) that baseline code's entry has none of: the
+    check (some 48, after its entry word), the bridge's entry of the
+    level (some 45: the context taken, the level's state, its bounds),
+    the code's call entry (some 25), which makes again in the context's
+    terms the frame the handlers' call made, and the adapter and the
+    pop (some 45). The check's realm and the bounds kept for a level and
+    a frame depth cut some 20 of them with stage 6; the rest is the
+    context a level is, which a level on the value stack would not
+    need.
   A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;
@@ -3141,7 +3153,15 @@ against its base (steady run, then first run):
   over at, a stretch, its entry not (`judgedStretches`), and every one
   after. A forwarder Typescript's levels call (`parseComments`), judged
   slow by the samples' crossings against its little work, is judged so
-  no more.
+  no more. Its closures a caller makes anew are learned by their code at
+  every site of the caller at once (`jitLearnedByCodeAll`), as a caller
+  entered natively from its first calls had learned them a site at a
+  time, each a compile again. Measured: the micro-benchmarks' geomean
+  0.999, none 3% slower at every placement; Octane -1.3% and -0.5% on
+  the spot (Typescript -2.3% and -1.2%), -1.0% and -0.4% in the
+  background (Typescript -1.7% and -1.3%); the V8 suite -0.1% and -1.5%,
+  Are We Fast Yet -0.4% and -0.2%, ssr -0.5% and -1.0%; the compile gate
+  level but Typescript's compiles, 72 ms to 62.
 - *The entry word for optimized code.* The bridge's check reads the
   code's entry word (`jitRegEntry.bridgeWord`), set by each event that
   changes whether the bridge may enter the code -- its install and link,

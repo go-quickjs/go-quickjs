@@ -414,3 +414,99 @@ func TestJITEntryWordLeafInPlace(t *testing.T) {
 		t.Errorf("%d calls of the leaf entered its code by the bridge", after-ins)
 	}
 }
+
+// TestJITBridgeSharedRealm has the bridge enter closures of one code in
+// two realms, from a caller of the first the optimizing tier is kept from,
+// each reading a global its realm has its own of: a callee's scope is the
+// contexts' only where its realm is the one they share it of (jitShared's
+// realm), so that no entry runs one realm's callee with the other's scope
+// -- the calls of the first's callee the bridge's, then the other's,
+// once Go has shared its scope. Then the first realm is made a context of
+// an object (Contextify), between two of its callee's bridged calls: its
+// scope the object's from then on, which the next call reads a name of.
+// Each answer the interpreter's, idle and marking.
+func TestJITBridgeSharedRealm(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const callee = `
+	var G = 1
+	function f(x) { var t = 0; for (var k = 0; k < 4; k++) t += x; return t + G + (typeof H === "number" ? H : 0) }`
+	const caller = `
+	function caller(n) { var s = 0, i; for (i = 0; i < n; i++) s += f(i); for (i = 0; i < n; i++) s += fb(i); return s }`
+	// setUp runs the steps in r: the callee in both realms, the other's G
+	// 100, its f the first's fb, and the caller; contextify makes the
+	// first realm a context of an object whose H is 1000.
+	setUp := func(r *Runtime) (contextify func()) {
+		fn := compileForTest(t, callee)
+		if _, err := r.Run(fn); err != nil {
+			t.Fatal(err)
+		}
+		other := r.NewRealm()
+		if _, err := r.RunIn(other, fn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.RunIn(other, compileForTest(t, "G = 100")); err != nil {
+			t.Fatal(err)
+		}
+		fb, err := r.RunIn(other, compileForTest(t, "f"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.global.setOwnRaw(r.atoms.intern("fb"), fb, propDefault)
+		if _, err := r.Run(compileForTest(t, caller)); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			sandbox := r.NewObject()
+			sandbox.setOwnRaw(r.atoms.intern("H"), Int(1000), propDefault)
+			r.Contextify(r.Realm, sandbox)
+		}
+	}
+	steps := []int{50, 200, -1, 200, 200}
+	var want []string
+	{
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		contextify := setUp(r)
+		for _, n := range steps {
+			if n < 0 {
+				contextify()
+				continue
+			}
+			v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n)))
+			want = append(want, regNativeShow(r, v, err))
+		}
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			t.Cleanup(r.Close)
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitStress = jitStressConfig{}
+			contextify := setUp(r)
+			jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+			k := 0
+			var bridged uint64
+			for i, n := range steps {
+				if n < 0 {
+					contextify()
+					continue
+				}
+				ins, _, _ := r.JITBridgeCounts()
+				v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n)))
+				if got := regNativeShow(r, v, err); got != want[k] {
+					t.Fatalf("step %d: caller(%d) = %s, want %s", i, n, got, want[k])
+				}
+				k++
+				after, _, _ := r.JITBridgeCounts()
+				bridged += after - ins
+			}
+			if bridged == 0 {
+				t.Error("no call entered a callee's code by the bridge")
+			}
+		})
+	}
+}

@@ -54,3 +54,14 @@ func jitLetRealmsGo[_ any](s *jitState) {
 		c.RecordHigh = 0
 	}
 }
+
+// jitScopeChanged lets go of what the contexts share of realm re's scope,
+// which a host has made a context of another object (Contextify): the
+// bridge's check, which asks a callee's scope by its realm
+// (jitShared's realm), finds it no longer the contexts', and the next
+// entry of Go's shares the new one.
+func (r *Runtime) jitScopeChanged(re *Realm) {
+	if s := r.jit; s != nil && s.ssaShared.realm == unsafe.Pointer(re) {
+		s.ssaShared.realm = nil
+	}
+}

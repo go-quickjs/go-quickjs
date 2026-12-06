@@ -23,6 +23,7 @@ func (r *Runtime) Contextify(re *Realm, sandbox *Object) {
 	scope := newObject(nil, ClassProxy)
 	scope.setData(&proxyData{target: re.global, sandbox: sandbox})
 	re.scope = scope
+	r.jitScopeChanged(re)
 	re.globalThis = Obj(scope)
 	re.global.setOwnRaw(r.atoms.intern("globalThis"), Obj(scope), propWritable|propConfigurable)
 	re.sandbox = sandbox

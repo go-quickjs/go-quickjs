@@ -269,7 +269,10 @@ the context's word `bridge`; a context made with the JIT off has
 - the JIT on;
 - a context free for the level and its inlined frames, within the VM's
   frame limit (counted when not, `JITBridgeCounts`, the call then Go's);
-- the contexts' shared stack and scope the callee's.
+- the contexts' shared stack the VM's, and their shared scope the
+  callee's: asked by the callee's realm where it has no environment of
+  its own (a script's function; `jitShared`'s realm, which a host's
+  Contextify of the realm lets go of), by its environment otherwise.
 
 The word is set by each event that changes the code's state, never
 asked at a call (`setBridgeWord`; for an event of the function's state,
@@ -289,7 +292,11 @@ returning to the caller's continuation, and `bridgeIn` enters the code's
 call entry (`jitRegEntry.inEntry`) in the next context
 (`ssaCtxs[ctxTop]`), as a native caller of the optimizing tier enters
 it, its return an adapter that lets the level go and pops the record as
-`ret` does.
+`ret` does. The level's bounds -- how many levels its inlined frames and
+calls in tail position may take, from the level and the VM's frame
+depth -- `bridgeIn` makes only where the level or the depth differs from
+the last entry's (`jitState`'s `boundsKey`, which each of Go's writes of
+the bounds resets).
 
 A call the check refuses runs in place where Go would not enter the
 code either (`inPlaceCheck`): the frame made as for any call, and its

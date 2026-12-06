@@ -107,21 +107,24 @@ func (g *nativeGen) bridgeCheck() {
 	a.Load(RAX, RSI, offRtStack)
 	a.OpMem(Cmp, RAX, R9, off("jitState.ssaShared")+off("jitShared.stackBase"), true)
 	a.Jcc(CondNE, fail)
-	scope := a.NewLabel()
+	// A callee with no environment of its own has its realm's scope: the
+	// contexts' where the realm is the one they share it of (jitShared's
+	// realm); one with an environment, the environment.
+	scope, shared := a.NewLabel(), a.NewLabel()
 	a.Load(RCX, RDI, scr(sE))
 	a.Load(RCX, RCX, offECl)
 	a.Load(RAX, RCX, offClCode)
 	a.Load(RAX, RAX, off("closureCode.env"))
 	a.Op(Test, RAX, RAX, true)
 	a.Jcc(CondNE, scope)
-	a.Load(RCX, RCX, off("closure.realm"))
-	a.Load(RAX, RCX, off("Realm.scope"))
-	a.Op(Test, RAX, RAX, true)
-	a.Jcc(CondNE, scope)
-	a.Load(RAX, RCX, off("Realm.global"))
+	a.Load(RAX, RCX, off("closure.realm"))
+	a.OpMem(Cmp, RAX, R9, off("jitState.ssaShared")+off("jitShared.realm"), true)
+	a.Jcc(CondNE, fail)
+	a.Jmp(shared)
 	a.Bind(scope)
 	a.OpMem(Cmp, RAX, R9, off("jitState.ssaShared")+off("jitShared.global"), true)
 	a.Jcc(CondNE, fail)
+	a.Bind(shared)
 	// On: the registers back, and whether the callee keeps its arguments
 	// (sEnt), its frame then an entered one's, which keeps them, whose
 	// code the bridge gives them (bridgeIn).

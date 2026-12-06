@@ -5657,6 +5657,13 @@ type jitShared struct {
 	strProto   *Object
 	strShape   *shape
 	ccOffset   uint64
+	// realm is, where global is a realm's scope -- its global object, or
+	// the object a host made it a context of -- and not a module's
+	// environment, that realm: a callee of the realm with no environment
+	// of its own has the contexts' scope, which the bridge's check asks by
+	// the realm (bridgeCheck), and which a host's making the realm a
+	// context of another object lets go of (jitScopeChanged).
+	realm unsafe.Pointer
 }
 
 // jitShareContexts writes what the contexts share into context idx, which
@@ -5686,6 +5693,9 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	sh := jitShared{
 		global: unsafe.Pointer(f.cl.scope()), lexNames: unsafe.Pointer(&r.lexNames),
 		stackBase: unsafe.Pointer(unsafe.SliceData(r.stack)), stackEnd: r.jitStackEnd(),
+	}
+	if f.cl.env == nil {
+		sh.realm = unsafe.Pointer(f.cl.realm)
 	}
 	if r.isGlobalScope(f.cl.scope()) {
 		// The interpreter reads a script's lexical bindings where the

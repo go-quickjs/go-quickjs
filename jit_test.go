@@ -266,6 +266,54 @@ func TestJITImport(t *testing.T) {
 	}
 }
 
+// A module's functions, whose scope is the module's environment and not
+// the realm's, called by the handlers from a script's function the
+// optimizing tier does not run (its with statement): the bridge enters
+// their code where the contexts share that environment, asking the
+// callee's scope by it rather than by the realm (bridgeCheck), and the
+// answers are the interpreter's, a global the module reads among them.
+func TestJITBridgeModuleScope(t *testing.T) {
+	t.Parallel()
+	run := func(opts ...quickjs.Option) (string, uint64) {
+		rt := quickjs.New(opts...)
+		hostaccess.VM(rt).SetJITWarmUp(1, 1)
+		defer rt.Close()
+		if _, err := rt.Eval(`var G = 5;
+			function caller(f, n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); if (n < 0) with ({}) s = 0; return s }`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.EvalModule("/app/m.mjs", `
+			let base = 3;
+			function f(x) { let t = 0; for (let k = 0; k < 4; k++) t += x; return t + base + G }
+			globalThis.f = f;`); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, n := range []int{50, 200, 200} {
+			v, err := rt.Eval(fmt.Sprintf("String(caller(f, %d))", n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, v.String())
+		}
+		ins, _, _ := hostaccess.VM(rt).JITBridgeCounts()
+		if hostaccess.VM(rt).JITStats().Compiled == 0 || os.Getenv("QJS_NONATIVE") != "" {
+			// No JIT built, or no native handlers, whose calls the bridge
+			// makes.
+			ins = 1
+		}
+		return strings.Join(out, " "), ins
+	}
+	want, _ := run()
+	got, ins := run(jitOnTheSpot...)
+	if got != want {
+		t.Errorf("jit: %s\ninterpreter: %s", got, want)
+	}
+	if ins == 0 {
+		t.Error("no call entered the module's function's code by the bridge")
+	}
+}
+
 // ?? and ?. test a value for null and undefined natively, nothing
 // converted -- not 0, "", false or NaN, and no object -- keeping it on
 // either path.
