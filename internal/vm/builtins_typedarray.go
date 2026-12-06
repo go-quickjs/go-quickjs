@@ -1223,8 +1223,8 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 			return Undefined, r.throwTypeError("the source's Symbol.iterator is not a function")
 		}
 		if isCallable(method) {
-			if elems, ok := r.numericTypedSource(kind, first, method); ok {
-				items = typedSource{n: int64(len(elems)), chunks: [][]Value{elems}}
+			if elems, ok := r.denseTypedSource(kind, first, method); ok {
+				items = typedSource{n: int64(len(elems)), current: elems}
 			} else {
 				collected := r.newTypedSource()
 				if err := r.iterateWith(first, method, collected.add); err != nil {
@@ -1277,9 +1277,18 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 	}
 }
 
-// A dense array of numeric primitives is its own snapshot when the built-in
-// iterator and element conversions cannot run script or reach an interrupt.
-func (r *Runtime) numericTypedSource(kind elemType, src, method Value) ([]Value, bool) {
+const typedSnapshot elemType = 255 // from collects before the result kind is known.
+
+// denseTypedSource is src's elements as the list its iteration by method
+// would give, where that can be read in place: src a plain array, method
+// this realm's values with its array iterator's next, no meter, the frame
+// limit not reached and no interrupt due within the iterator's calls and
+// reads, which it charges. For a view of kind, every element must be a
+// Number, or a BigInt for a BigInt view, so that converting it runs no
+// script; for typedSnapshot, every element must be present and the array
+// at most a chunk long, and from copies the list before the constructor or
+// a mapper can change the array (typedFromList).
+func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, bool) {
 	a := r.plainArray(src)
 	if a == nil || method.Object() != r.arrayValuesFn || r.meter != nil || r.frameDepth >= r.maxFrames ||
 		!intrinsicSlot(r.proto.arrayIter, r.arrayNextSlot, atomNext, r.arrayIterNextFn) {
@@ -1291,10 +1300,21 @@ func (r *Runtime) numericTypedSource(kind elemType, src, method Value) ([]Value,
 	if int64(len(elems)) > maxTypedSourceLength || r.interruptCounter <= 2 || len(elems) > (r.interruptCounter-3)/2 {
 		return nil, false
 	}
-	big := kind >= elemBigInt64
-	for _, v := range elems {
-		if big && !v.IsBigInt() || !big && !v.IsNumber() {
+	if kind == typedSnapshot {
+		if len(elems) > typedSourceChunk {
 			return nil, false
+		}
+		for _, v := range elems {
+			if isHole(v) {
+				return nil, false
+			}
+		}
+	} else {
+		big := kind >= elemBigInt64
+		for _, v := range elems {
+			if big && !v.IsBigInt() || !big && !v.IsNumber() {
+				return nil, false
+			}
 		}
 	}
 	r.interruptCounter -= 2*len(elems) + 2
@@ -1318,8 +1338,9 @@ func (r *Runtime) numericTypedSource(kind elemType, src, method Value) ([]Value,
 // where the RangeError was due (TestTypedArrayFromEndlessIterable, in
 // internal/vm's run on Windows/386).
 type typedSource struct {
-	r      *Runtime
-	chunks [][]Value
+	r       *Runtime
+	chunks  [][]Value // completed chunks
+	current []Value
 	// n is how many values the chunks hold, and held the bytes they take.
 	n, held int64
 	// charged is what of held was charged, as of the heap's measurement
@@ -1349,20 +1370,14 @@ func (c *typedSource) add(v Value) error {
 	if c.n >= maxTypedSourceLength {
 		return c.r.throwRangeError("the typed array length is too large")
 	}
-	k := len(c.chunks)
-	if k == 0 || len(c.chunks[k-1]) == typedSourceChunk {
-		var next []Value
-		if k != 0 {
-			next = make([]Value, 0, typedSourceChunk)
-			c.held += typedSourceChunk * valueSize
-		}
-		c.chunks = append(c.chunks, next)
-		k++
+	if len(c.current) == typedSourceChunk {
+		c.chunks = append(c.chunks, c.current)
+		c.current = make([]Value, 0, typedSourceChunk)
+		c.held += typedSourceChunk * valueSize
 	}
-	last := &c.chunks[k-1]
-	had := cap(*last)
-	*last = append(*last, v)
-	c.held += int64(cap(*last)-had) * valueSize
+	had := cap(c.current)
+	c.current = append(c.current, v)
+	c.held += int64(cap(c.current)-had) * valueSize
 	c.n++
 	return c.charge()
 }
@@ -1391,7 +1406,11 @@ func (c *typedSource) charge() error {
 // each calls f with each value the source gave, in order, and its index.
 func (c *typedSource) each(f func(i int, v Value) error) error {
 	i := 0
-	for _, chunk := range c.chunks {
+	for k := 0; k <= len(c.chunks); k++ {
+		chunk := c.current
+		if k < len(c.chunks) {
+			chunk = c.chunks[k]
+		}
 		for _, v := range chunk {
 			if err := f(i, v); err != nil {
 				return err
@@ -2159,7 +2178,8 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 				"%%TypedArray%%.from requires a constructor receiver")
 		}
 		mapFn := arg(args, 1)
-		if !mapFn.IsUndefined() && !isCallable(mapFn) {
+		mapped := !mapFn.IsUndefined()
+		if !isCallable(mapFn) && mapped {
 			return Undefined, rt.throwTypeError("the map function is not callable")
 		}
 		// An iterable source is drained before the view is built, since its
@@ -2171,7 +2191,7 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 		source := arg(args, 0)
 		thisArg := arg(args, 2)
 		put := func(t *typedArrayData, i int64, el Value) error {
-			if !mapFn.IsUndefined() {
+			if mapped {
 				var err error
 				if el, err = rt.callDirect(mapFn, thisArg, []Value{el, Float(float64(i))}); err != nil {
 					return err
@@ -2187,30 +2207,26 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 			if !isCallable(method) {
 				return Undefined, rt.throwTypeError("Symbol.iterator is not a function")
 			}
-			it, err := rt.call(method, source, nil)
-			if err != nil {
-				return Undefined, err
-			}
-			if !it.IsObject() {
-				return Undefined, rt.throwTypeError("Symbol.iterator must return an object")
-			}
-			iter, next, err := rt.getIteratorDirect(it)
-			if err != nil {
-				return Undefined, err
-			}
 			items := rt.newTypedSource()
-			for {
-				v, ok, err := rt.stepIterator(iter, next)
+			if values, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped); ok {
+				if !mapped {
+					return rt.typedArrayFromValues(this, values)
+				}
+				items.current = values
+				items.n = int64(len(values))
+			} else {
+				it, err := rt.call(method, source, nil)
 				if err != nil {
 					return Undefined, err
 				}
-				if !ok {
-					break
+				if !it.IsObject() {
+					return Undefined, rt.throwTypeError("Symbol.iterator must return an object")
 				}
-				if err := items.add(v); err != nil {
-					// The iterator is closed, as an error of the body's
-					// closes it.
-					rt.closeIterator(iter)
+				iter, next, err := rt.getIteratorDirect(it)
+				if err != nil {
+					return Undefined, err
+				}
+				if err := rt.iterateSteps(iter, next, items.add); err != nil {
 					return Undefined, err
 				}
 			}
@@ -2246,6 +2262,41 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 		}
 		return res, nil
 	})
+}
+
+// typedFromList borrows the dense input only when construction and
+// conversion cannot run script. The intrinsic's prototype property
+// is fixed, and denseTypedSource checks every primitive against its
+// element kind. Otherwise capture the list before calling user code.
+func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bool) ([]Value, bool) {
+	if method.Object() != r.arrayValuesFn {
+		return nil, false
+	}
+	var elems []Value
+	var ok bool
+	if !mapped && r.debug == nil {
+		for kind := range r.typedArrayCtors {
+			if r.typedArrayCtors[kind] != ctor {
+				continue
+			}
+			elems, ok = r.denseTypedSource(elemType(kind), src, method)
+			// Leave room for the constructor's call. A due interrupt
+			// must see an already collected list.
+			if ok && r.interruptCounter > 1 {
+				return elems, true
+			}
+			break
+		}
+	}
+	if !ok {
+		elems, ok = r.denseTypedSource(typedSnapshot, src, method)
+	}
+	if !ok {
+		return nil, false
+	}
+	values := make([]Value, len(elems))
+	copy(values, elems)
+	return values, true
 }
 
 // typedArrayFromValues builds a view of the given length with the constructor

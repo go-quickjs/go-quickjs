@@ -128,7 +128,7 @@ var microWork = []struct {
 	{"array_find_upvalue", 32768}, {"array_sort", 4096},
 	{"typed_forEach", 32768}, {"typed_map", 32768}, {"typed_filter", 16384}, {"typed_reduce", 32768},
 	{"typed_some", 32768}, {"typed_every", 32768}, {"typed_find", 32768}, {"typed_findIndex", 32768},
-	{"typed_sort", 4096}, {"typed_from_array", 32768}, {"typed_from_iterable", 4096},
+	{"typed_sort", 4096}, {"typed_from_array", 32768}, {"typed_static_from_array", 32768}, {"typed_from_iterable", 4096},
 	{"typed_i8_forEach", 32768}, {"typed_i8_reduce", 32768},
 	{"typed_i8_read", 2097152}, {"typed_i8_write", 1048576},
 	{"typed_u8_forEach", 32768}, {"typed_u8_reduce", 32768},

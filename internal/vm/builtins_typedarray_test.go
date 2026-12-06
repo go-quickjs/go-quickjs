@@ -47,3 +47,111 @@ func TestTypedArrayNumericSourceSnapshot(t *testing.T) {
 		t.Fatalf("typed array source: %s", got)
 	}
 }
+
+func TestTypedArrayFromSnapshotsBeforeConstruction(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function snapshot(direct) {
+			const item = {n: 3}, source = [1, 2, item];
+			class View extends Uint16Array {
+				constructor(n) {
+					super(n);
+					source[0] = 100;
+				}
+			}
+			const it = source.values();
+			const result = View.from(direct ? source : it, (v, i) => {
+				if (i === 0) {
+					source[1] = 200;
+					source[2] = null;
+					item.n = 4;
+				}
+				return i === 2 ? v.n : v;
+			});
+			source.push(5);
+			return [result instanceof View, result.join(), it.next().done].join("|");
+		}
+		const rest = [6, 7, 8].values();
+		rest.next();
+		[snapshot(true), snapshot(false), Uint8Array.from(rest).join()].join("|")
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "true|1,2,4|false|true|1,2,4|true|7,8" {
+		t.Fatalf("typed array from snapshot: %s", got)
+	}
+}
+
+func TestTypedArrayFromChunkOrder(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function* values() {
+			for (let i = 0; i < 131073; i++) yield i;
+		}
+		const a = Uint32Array.from(values(), (v, i) => v === i ? v + 1 : 0);
+		[a.length, a[0], a[65535], a[65536], a[131071], a[131072]].join()
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "131073,1,65536,65537,131072,131073" {
+		t.Fatalf("typed array chunk order: %s", got)
+	}
+}
+
+func TestTypedArrayFromUnmappedSnapshot(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = [1, 2];
+		class View extends Float64Array {
+			constructor(n) { super(n); a[1] = 20; }
+		}
+		const b = [{valueOf() { b[1] = 40; return 3; }}, 4];
+		const c = [{valueOf() { c[1] = 60n; return 5n; }}, 6n];
+		const d = [7n, 8n];
+		const out = BigUint64Array.from(d);
+		d[1] = 80n;
+		[View.from(a), Uint8Array.from(b), BigInt64Array.from(c), out].join('|')
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2|3,4|5,6|7,8" {
+		t.Fatalf("unmapped typed array snapshots: %s", got)
+	}
+}
+
+// The iterator consumes six ticks for two elements. With one tick
+// left, the constructor can poll the host and needs a private list.
+func TestTypedArrayFromUnmappedInterrupt(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	src, err := r.Run(compileForTest(t, `Int32Array.from([0]); [1, 2]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int{6, 7, 8} {
+		r.interruptCounter = budget
+		list, ok := typedFromList[struct{}](r, src, Obj(r.arrayValuesFn), r.typedArrayCtors[elemInt32], false)
+		if budget == 6 {
+			if ok || r.interruptCounter != budget {
+				t.Fatal("iterator crossed a due interrupt")
+			}
+			continue
+		}
+		if !ok || len(list) != 2 || r.interruptCounter != budget-6 {
+			t.Fatalf("budget %d: wrong list or charge", budget)
+		}
+		if borrowed := &list[0] == &src.Object().elemsOf()[0]; borrowed != (budget == 8) {
+			t.Fatalf("budget %d: borrowed %v", budget, borrowed)
+		}
+	}
+}

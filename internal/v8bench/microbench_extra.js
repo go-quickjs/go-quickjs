@@ -2568,6 +2568,17 @@ function typed_from_array(n)
     return n * 100;
 }
 
+/* The static method collects the same source before calling its receiver. */
+function typed_static_from_array(n)
+{
+    var a = [], j;
+    for (j = 0; j < 100; j++)
+        a.push(j);
+    for (j = 0; j < n; j++)
+        global_res = Int32Array.from(a);
+    return n * 100;
+}
+
 /* Int32Array.from of a generator of a hundred, its values collected before
    the view is made */
 function typed_from_iterable(n)
