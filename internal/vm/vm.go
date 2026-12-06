@@ -1203,25 +1203,24 @@ func (r *Runtime) add(a, b Value) (Value, error) {
 		}
 		return Str(s), nil
 	}
-	if pa.IsBigInt() && pb.IsBigInt() {
-		// What toNumeric would leave as they are.
-		return r.bigOp(bytecode.OpAdd, pa, pb)
+	if !pa.IsNumber() || !pb.IsNumber() {
+		if pa.IsBigInt() && pb.IsBigInt() {
+			// What toNumeric would leave as they are.
+			return r.bigOp(bytecode.OpAdd, pa, pb)
+		}
+		pa, err = r.toNumeric(pa)
+		if err != nil {
+			return Undefined, err
+		}
+		pb, err = r.toNumeric(pb)
+		if err != nil {
+			return Undefined, err
+		}
+		if pa.IsBigInt() || pb.IsBigInt() {
+			return Undefined, r.throwTypeError("cannot mix BigInt and other types")
+		}
 	}
-	na, err := r.toNumeric(pa)
-	if err != nil {
-		return Undefined, err
-	}
-	nb, err := r.toNumeric(pb)
-	if err != nil {
-		return Undefined, err
-	}
-	if na.IsBigInt() != nb.IsBigInt() {
-		return Undefined, r.throwTypeError("cannot mix BigInt and other types")
-	}
-	if na.IsBigInt() {
-		return r.bigOp(bytecode.OpAdd, na, nb)
-	}
-	return Float(na.Number() + nb.Number()), nil
+	return Float(pa.Number() + pb.Number()), nil
 }
 
 // concatInt is s + String(f), or with numFirst String(f) + s, for a safe
