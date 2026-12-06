@@ -938,20 +938,23 @@ func (r *Runtime) trimString(s *String, left, right bool) *String {
 		return s
 	case t == "":
 		return emptyString
+	case len(t) == 1:
+		return r.asciiCharString(t[0])
 	case s.ascii:
-		if len(t) == 1 {
-			// One character: the runtime's string of it, which every
-			// one-character ASCII result shares.
-			return r.asciiCharString(t[0])
-		}
 		return &String{s: t, length: len(t), ascii: true}
 	}
-	// What was taken off is spaces, a code unit each however many bytes it
-	// is, so the length is s's less theirs, counted over the few bytes
-	// they are; and whether what is left is all ASCII is a look at its
-	// bytes rather than NewString's decoding of its characters.
-	out := &String{s: t, ascii: wtf8.IsASCII(t)}
-	out.length = s.length - wtf8.Count(g[:from]) - wtf8.Count(g[from+len(t):])
+	// Every non-ASCII character in WTF-8 takes more bytes than
+	// UTF-16 units. Count only the removed ends, even when the
+	// retained text is long.
+	out := &String{s: t}
+	length := s.length
+	if from != 0 {
+		length -= wtf8.Count(g[:from])
+	}
+	if end := from + len(t); end != len(g) {
+		length -= wtf8.Count(g[end:])
+	}
+	out.length, out.ascii = length, len(t) == length
 	if !out.ascii {
 		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(t)
 	}

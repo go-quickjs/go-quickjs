@@ -770,3 +770,32 @@ func TestPadPrefixUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestTrimStringEncoding(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	const spaces = " \t\n\v\f\r\u00a0\u1680\u2003\u2028\u2029\u202f\u205f\u3000\ufeff "
+	for _, body := range []string{"", "X", "ASCII", "\x00\x1f", "é", "😀", "\u0085\u180e\u200b", "\xed\xb0\x80x\xed\xa0\x80"} {
+		for _, left := range []bool{false, true} {
+			for _, right := range []bool{false, true} {
+				s := NewString(spaces + body + spaces)
+				text := body
+				if !left {
+					text = spaces + text
+				}
+				if !right {
+					text += spaces
+				}
+				if body == "" && (left || right) {
+					text = ""
+				}
+				want := NewString(text)
+				got := r.trimString(s, left, right)
+				if got.Go() != want.Go() || got.length != want.length || got.ascii != want.ascii ||
+					got.startsLow != want.startsLow || got.endsHigh != want.endsHigh {
+					t.Fatalf("trim %q, left=%v right=%v: got %+v, want %+v", body, left, right, got, want)
+				}
+			}
+		}
+	}
+}
