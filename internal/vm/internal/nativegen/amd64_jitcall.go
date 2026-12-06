@@ -18,18 +18,24 @@ import (
 // would decline that code to the interpreter -- judged slow, its retry not
 // due -- its register code run by the handlers in place, the call counted
 // toward the retry as Go counts it (vm's jitRegRetrySlow). Where its
-// frames leave for Go, Go runs them (vm's jitInRegion) and goes on with
-// the builtin's work from where it stood (the builtin's stage).
+// frames leave for Go, the native loop runs them, and where Go ends the
+// callee's frame it goes on with the builtin's work from where it stood
+// (vm's jitInEnd, the builtin's stage).
 
 // jitCallSpec is what a builtin's native Call (jitCall) is given: the
-// native context's word holding the builtin's call's description (an
+// level's In word holding the builtin's call's description (an
 // abi.GoCallState, which jitBack takes as a call of Go's: its keep cell,
 // where the answer goes), the level's context's offset of the receiver's
-// Value, the native context's word that says, while the callee's frames
-// run, what the builtin was doing (stageAs, 0 where the call is refused
-// or done), and its count of the calls it made.
+// Value, the level's In word that says, while the callee's frames run,
+// what the builtin was doing (stageAs, 0 where the call is refused or
+// done), and the jitState's count of the calls it made.
 type jitCallSpec struct {
 	desc, recv, stage, stageAs, count int32
+	// check says the level's native context was only taken (jitTake):
+	// once the callee is found to need a frame (no leaf), the level is
+	// checked as jitIn checks one (jitLevel), taken again with its depth,
+	// failing where it may not call by the handlers.
+	check bool
 }
 
 // jitCall is the native Call of the function whose Value RCX addresses,
@@ -89,10 +95,13 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, fail)
 	a.Store(R10, scr(sRC), R9)
-	// No frame of the handlers' above the level's, room, a frame, no
-	// interrupt due, as jitIn's.
-	a.CmpMemImm8(R10, ncDepth, 0)
-	a.Jcc(CondNE, fail)
+	if s.check {
+		g.jitUnlevel()
+		g.jitLevel(fail)
+		a.Load(RSI, R10, ncRT)
+		a.Load(R9, R10, scr(sRC))
+	}
+	// Room, a frame, no interrupt due, as jitIn's.
 	a.Load(RDX, RSI, offRtStackTop)
 	a.Lea(RDX, RDX, 2)
 	a.Store(R10, scr(sBase), RDX)
@@ -100,7 +109,8 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Op(Add, R8, RDX, true)
 	a.CmpMem(R8, RSI, offRtStack+8, true)
 	a.Jcc(CondA, fail)
-	a.Load(RDX, R10, off("nativeCtx.jitDepth"))
+	a.Load(RDX, RDI, abi.OffIn)
+	a.Load(RDX, RDX, abi.OffInDepth)
 	a.CmpMem(RDX, RSI, offRtMaxFrames, true)
 	a.Jcc(CondGE, fail)
 	a.CmpMemImm8(RSI, offRtInterrupt, 1)
@@ -110,7 +120,8 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Jcc(CondAE, fail)
 	// The call's description, which jitBack takes as a call of Go's, and
 	// where it goes on: cont.
-	a.Load(RCX, R10, s.desc)
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, s.desc)
 	a.Store(RDI, abi.OffGoState, RCX)
 	a.LeaLabel(RAX, cont)
 	a.Store(RDI, abi.OffGoResume, RAX)
@@ -135,7 +146,9 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Lea(RAX, RDI, off("nativeCtx.jitE")+offERC)
 	a.Load(RCX, RDI, scr(sRC))
 	g.ptrTo()
-	a.StoreImm(RDI, s.stage, s.stageAs)
+	a.Load(RAX, RDI, off("nativeCtx.jitL"))
+	a.Load(RAX, RAX, abi.OffIn)
+	a.StoreImm(RAX, s.stage, s.stageAs)
 	inputs := func() {
 		a.Lea(RCX, RDI, off("nativeCtx.jitE"))
 		a.Load(RSI, RDI, scr(sWin))
@@ -197,8 +210,9 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	g.exits = nil
 	a.Bind(failN)
 	g.jitRestore()
-	a.StoreImm(RDI, s.stage, 0)
 	a.Load(RDI, RDI, off("nativeCtx.jitL"))
+	a.Load(RAX, RDI, abi.OffIn)
+	a.StoreImm(RAX, s.stage, 0)
 	a.Load(RAX, RDI, abi.OffGoSite)
 	a.Store(RDI, abi.OffGoResume, RAX)
 	a.StoreImm(RDI, abi.OffGoState, 0)

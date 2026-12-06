@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -357,16 +358,14 @@ func TestJITInNestedReads(t *testing.T) {
 // calls of optimized code through Function.prototype.call, which Go makes
 // -- call functions the handlers run (jitIn), from the run's own level and
 // from a native callee's level below it, a throw and a stack trace among
-// them: each later run of a level's code in its context rebinds the
-// native context it kept (jitInStaleFrom), natively, rather than having Go
-// give it one at its first call. Then the same levels run under the
-// handlers' frames -- the bridge's entries from a driver the handlers run,
-// of the same code in the same contexts, and from a callee the handlers
-// run for an optimized run -- where their native contexts are not rebound
-// natively but given by Go. The frame depths jitIn makes the callees'
-// frames at are the ones Go makes the levels' at (jitInLevelDepth): the
-// interpreter's answers, idle and marking, a native context given in each
-// context about once for the runs Go entered, and no depth off.
+// them: every run's calls are jitIn's from its first, on the native loop
+// that runs it, with no call of Go to give a level a native context. Then
+// the same levels run under the handlers' frames -- the bridge's entries
+// from a driver the handlers run, of the same code in the same contexts,
+// and from a callee the handlers run for an optimized run. The frame
+// depths jitIn makes the callees' frames at are the ones Go makes the
+// levels' at (jitInLevelDepth): the interpreter's answers, idle and
+// marking, and no depth off.
 func TestJITInRebinds(t *testing.T) {
 	// The drivers' calls through call are Go's while the drivers run in the
 	// interpreter; given baseline code -- QJS_JIT_STRESS's threshold gives it
@@ -401,6 +400,11 @@ func TestJITInRebinds(t *testing.T) {
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
 			r.SetJITWarmUp(1, 1)
+			// Its counts are those of runs no stress's poll or deopt
+			// unwinds: a level Go goes on with inside a stretch's end
+			// (jitRegStretchEnd's Resume) runs no native loop, and its
+			// calls are Go's.
+			r.jitStress = jitStressConfig{}
 			if _, err := r.Run(compileForTest(t, setup)); err != nil {
 				t.Fatal(err)
 			}
@@ -411,10 +415,9 @@ func TestJITInRebinds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, att, _ := r.JITInCounts()
-			rebinds, _ := r.JITInRebinds()
-			if (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (att > 10 || rebinds < 250) {
-				t.Errorf("runs Go entered: native contexts given %d, rebound %d: want a few given, the rest rebound; %v", att, rebinds, r.JITInRefusals())
+			ins0, _, att, _ := r.JITInCounts()
+			if (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (att != 0 || ins0 < 1000) {
+				t.Errorf("runs Go entered: native contexts given %d, calls by the handlers %d: want none given, the calls the handlers'; %v", att, ins0, r.JITInRefusals())
 			}
 			v, err = r.Run(compileForTest(t, src))
 			if err != nil {
@@ -423,12 +426,12 @@ func TestJITInRebinds(t *testing.T) {
 			if got := v.String().Go(); got != want {
 				t.Errorf("got %.300s, want %.300s", got, want)
 			}
-			ins, fall, att, reg := r.JITInCounts()
-			rebinds, off := r.JITInRebinds()
+			ins, fall, _, ends := r.JITInCounts()
+			_, off := r.JITInRebinds()
 			if off != 0 {
 				t.Errorf("%d levels' frame depths off Go's", off)
 			}
-			t.Logf("calls %d, left to Go %d, contexts %d, rebound %d, regions %d, refused %v", ins, fall, att, rebinds, reg, r.JITInRefusals())
+			t.Logf("calls %d, left to Go %d, ended by Go %d, refused %v", ins, fall, ends, r.JITInRefusals())
 		})
 	}
 }
@@ -591,5 +594,41 @@ func TestJITInFromInlined(t *testing.T) {
 			}
 			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, refused %v", ins, fall, att, reg, why)
 		})
+	}
+}
+
+// jitContextStride is abi.Context's size, which the contexts native calls
+// run in, one after another in a chunk, are apart: a native recursion reads
+// and writes each level's context at the same offsets, and the stride puts
+// those words on the caches' lines and sets. 112 bytes more, the In words
+// in the context, ran asm_fib's recursion of native calls 5% slower on an
+// AMD Ryzen 9 9950X3D2; a change to it is timed first, and this changed
+// with it.
+const jitContextStride = 20888
+
+// A level's In words are apart from its context (abi.Context's In), so that
+// the contexts keep their stride (jitContextStride), and each context the
+// JIT makes has words of its own, apart from every other's.
+func TestJITContextStride(t *testing.T) {
+	if n := unsafe.Sizeof(abi.Context{}); n != jitContextStride {
+		t.Fatalf("abi.Context is %d bytes, not %d: time native recursion (asm_fib) at both before changing the stride", n, jitContextStride)
+	}
+	var rounds []string
+	for range 10 {
+		rounds = append(rounds, "deep(30)")
+	}
+	r := jitAgreesForTest(t, "function deep(n) { return n == 0 ? 0 : 1 + deep(n - 1) }", rounds...)
+	if r.jit == nil || len(r.jit.ssaCtxs) < 2*jitContexts {
+		t.Fatal("no chunks of contexts made")
+	}
+	seen := map[*abi.InWords]bool{}
+	for i, c := range r.jit.ssaCtxs {
+		if c.In == nil || seen[c.In] {
+			t.Fatalf("context %d: In words %p, nil or another context's", i, c.In)
+		}
+		seen[c.In] = true
+		if at := uintptr(unsafe.Pointer(c.In)); at >= uintptr(unsafe.Pointer(c)) && at < uintptr(unsafe.Pointer(c))+jitContextStride {
+			t.Fatalf("context %d: its In words inside it", i)
+		}
 	}
 }

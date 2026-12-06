@@ -430,8 +430,8 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
 	return true
 }
 
-// A comparison that may run script (abi.GoCallCompare) is made, where the
-// level has a native context (abi.Context's Region, jitInGive), by the
+// A comparison that may run script (abi.GoCallCompare) is made, where a
+// native loop runs the level (abi.Context's Region, jitState's inNC), by the
 // feedback block's routine (nativegen's jitCompare) rather than by Go, as
 // V8's optimized code calls its LessThan or Equal builtin, whose
 // ToPrimitive calls valueOf through the Call builtin on the same stack:
@@ -443,8 +443,8 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
 // number result the operand's. What it does not make it leaves to Go here,
 // with what it did: the operands it converted to numbers in GoArgs, and,
 // where an operand's valueOf answered other than a number, that answer in
-// the call's keep cell (nativeCtx's jitCmpStage), which Go goes on from
-// (jitCompareRestGo, jitInRegion), never calling valueOf again.
+// the call's keep cell (abi.Context's InCmpStage), which Go goes on from
+// (jitCompareRestGo, jitInEnd), never calling valueOf again.
 
 // jitCmpCache is a comparison's caches (abi.GoCallState's LeafForm, which
 // the VM keeps for a call of Go), of each operand's position: sym, where
@@ -478,11 +478,8 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
-	stage := uintptr(0)
-	if ctx.Region != 0 {
-		nc := (*nativeCtx)(nativePtr(&ctx.Region))
-		stage, nc.jitCmpStage = nc.jitCmpStage, 0
-	}
+	stage := ctx.In.InCmpStage
+	ctx.In.InCmpStage = 0
 	if stage == 0 {
 		return jitStubDone(ctx, st, back, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
 	}
@@ -575,8 +572,7 @@ func (r *Runtime) jitToPrimitiveAfterValueOf(v Value) (Value, error) {
 // (jitCmpFill) -- a loose equality's only of an object it converts, the
 // other neither an object nor null or undefined -- its valueOf's link for
 // the bridge, where its code may be entered so (jitBridgeLink), its typed
-// code linked or tried (regTypedOf), and the level a native context, which
-// the routine runs in (jitInGive).
+// code linked or tried (regTypedOf).
 func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op bytecode.Op, a, b Value) {
 	st := jitGoCallState(ctx)
 	if st == nil || st.Inline != 0 || !r.jitInOn() {
@@ -615,7 +611,6 @@ func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op byte
 			}
 		}
 	}
-	r.jitInGive(ctx, idx, run, false)
 }
 
 // jitCmpFill makes c the entry for key of objects of o's shape, where it
@@ -644,20 +639,14 @@ func (r *Runtime) jitCmpFill(c *propCache, o *Object, key Atom, absent bool) {
 
 // JITCompareCounts is how many comparisons the native routine made whole
 // (jitCompare), how many calls of script it made for them, and how many
-// levels Go gave a native context at a comparison (jitInGive).
+// levels Go gave a native context at a comparison: none, every level's
+// comparisons made on its loop's.
 func (r *Runtime) JITCompareCounts() (made, calls, given uint64) {
 	s := r.jit
 	if s == nil {
 		return 0, 0, 0
 	}
-	made, calls = s.jitCmps, s.jitCmpCalls
-	for i, st := range s.regIns {
-		if st != nil && i < len(s.ssaCtxs) && s.ssaCtxs[i].Region != 0 {
-			made += st.native.jitCmps
-			calls += st.native.jitCmpCalls
-		}
-	}
-	return made, calls, s.jitCmpGiven
+	return s.jitCmps, s.jitCmpCalls, 0
 }
 
 // jitGoIndexOf is a search of a string or an array (ssa.GoIndexOf,

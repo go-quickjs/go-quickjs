@@ -5787,6 +5787,8 @@ func (r *Runtime) jitGrowContexts() bool {
 	s.goRuns = jitGrowTo(s.goRuns, old+add)
 	s.calleeOpen = jitGrowTo(s.calleeOpen, old+add)
 	chunk := make([]abi.Context, add)
+	// Each context's In words, apart from the contexts (abi.Context's In).
+	ins := make([]abi.InWords, add)
 	if s.charStrings == nil {
 		s.charStrings = new([256]Value)
 		for b := range s.charStrings {
@@ -5807,6 +5809,11 @@ func (r *Runtime) jitGrowContexts() bool {
 		}
 		chunk[i].Mega = s.mega
 		chunk[i].GrowSpill(s.ssaSpills)
+		// Its calls of Go of callees the handlers may run go to jitIn,
+		// which makes them on the innermost run's loop's native context
+		// where it has one (jitInRegion).
+		chunk[i].Region = r.jitInRegion()
+		chunk[i].In = &ins[i]
 		s.ssaCtxs = append(s.ssaCtxs, &chunk[i])
 	}
 	for i := max(old, 1); i < len(s.ssaCtxs); i++ {
@@ -5892,11 +5899,6 @@ func (s *jitState) jitShrinkContexts() {
 		return
 	}
 	for i := end; i < n; i++ {
-		if s.ssaCtxs[i].Region != 0 && i < len(s.regIns) && s.regIns[i] != nil {
-			// A native context kept for the next level of its code there
-			// (jitInStaleFrom), taken back with the context.
-			s.rt.jitInDetach(s.ssaCtxs[i], i)
-		}
 		s.ssaCtxs[i] = nil
 	}
 	s.ssaCtxs[end-1].Next = nil

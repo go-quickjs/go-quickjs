@@ -27,13 +27,13 @@ func nativeEntryOf(*nativeCtx) uintptr { return nativeBase }
 // nativeBridgeFor is nativeBridgeNo: no bridge without the JIT.
 func nativeBridgeFor(*nativeTable) (uintptr, uintptr) { return nativeBridgeNo, 0 }
 
-// jitInAddr is 0 and nativeJITOut none: no jitIn without the feedback
+// jitInAddr is 0 and nativeJITBack none: no jitIn without the feedback
 // dispatcher, whose block holds it; every call of Go goes to CallGo.
 func jitInAddr() uint64 { return 0 }
 
 func jitInFastAddr() uint64 { return 0 }
 
-var nativeJITOut uintptr
+var nativeJITBack uintptr
 
 // nativeJITCompare is 0: no native comparison's routine without the
 // feedback dispatcher, whose block holds it.

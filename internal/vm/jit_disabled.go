@@ -224,11 +224,20 @@ func (r *Runtime) JITGoEntries() map[string]uint64 { return nil }
 // JITBridgeTakes is none: no JIT.
 func (r *Runtime) JITBridgeTakes() (atCall, atExit uint64) { return 0, 0 }
 
-// JITLoopUnneeded is none: no JIT.
-func (r *Runtime) JITLoopUnneeded() uint64 { return 0 }
+// jitInEnd ends nothing: no level's callee is run by the handlers
+// without the JIT.
+func (r *Runtime) jitInEnd(*regState, *nativeCtx, *frame, uint8, int, Value) (Value, bool) {
+	return Undefined, true
+}
 
 // JITLoopRuns is none: no JIT.
 func (r *Runtime) JITLoopRuns() uint64 { return 0 }
+
+// JITLoopUnneeded is none: no JIT.
+func (r *Runtime) JITLoopUnneeded() uint64 { return 0 }
+
+// JITLoopRunsBy is none: no JIT.
+func (r *Runtime) JITLoopRunsBy() map[string]uint64 { return nil }
 
 // JITSlowJudged is none: no JIT.
 func (r *Runtime) JITSlowJudged() (byStretches, byCallers uint64) { return 0, 0 }

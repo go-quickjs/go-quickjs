@@ -2317,6 +2317,10 @@ func jitRunSlow(life *jitEntry, osr bool) bool {
 // jitRegLoop does.
 func (r *Runtime) jitRegLoopGoOn(st *regState, e *jitRegEntry, target int, osr bool) int {
 	r.jit.goEntries[jitFromLoop]++
+	if !st.c.typed && r.jitInOn() {
+		// The frame a level of a native loop of its own (jitRegLoopNest).
+		return r.jitRegLoopNest(st, e, target, osr)
+	}
 	r.jit.regGoOnRun = 1
 	if osr {
 		r.jit.regGoOnRun = 2

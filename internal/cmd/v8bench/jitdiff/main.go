@@ -349,8 +349,9 @@ var (
 	reIn      = regexp.MustCompile(`^  jit: (\d+) calls of code made by the handlers, (\d+) left to Go, (\d+) runs given a native context, (\d+) times Go ran`)
 	reInWhy   = regexp.MustCompile(`^  jit: (\d+) calls the handlers may make left to Go: (.*)$`)
 	reEntries = regexp.MustCompile(`^  jit: \d+ entries of optimized code by Go: (.*)$`)
-	reUnloop  = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
 	reTakes   = regexp.MustCompile(`^  jit: levels the bridge entered taken over by Go: (\d+) at a call of Go, (\d+) at an exit(?:; (\d+) runs Go entered driven by the native loop)?`)
+	reLoops   = regexp.MustCompile(`^  jit: runs in a native loop of their own, by kind: (.*)$`)
+	reUnloop  = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
 	reJudged  = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
 	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
 	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
@@ -472,15 +473,24 @@ func parseFile(b bench, path string) *report {
 			}
 			continue
 		}
-		if m := reUnloop.FindStringSubmatch(l); m != nil {
-			r.counters["runs Go entered with no loop"] += num(m[1])
-			continue
-		}
 		if m := reTakes.FindStringSubmatch(l); m != nil {
 			r.counters["bridged levels taken over at a call of Go"] += num(m[1])
 			r.counters["bridged levels taken over at an exit"] += num(m[2])
 			if m[3] != "" {
 				r.counters["runs Go entered driven by the native loop"] += num(m[3])
+			}
+			continue
+		}
+		if m := reUnloop.FindStringSubmatch(l); m != nil {
+			r.counters["runs Go entered with no loop"] += num(m[1])
+			continue
+		}
+		if m := reLoops.FindStringSubmatch(l); m != nil {
+			// Runs in a native loop of their own, by kind.
+			kinds := map[string]uint64{}
+			semis(m[1], kinds)
+			for k, n := range kinds {
+				r.counters["native loops of their own: "+k] += n
 			}
 			continue
 		}

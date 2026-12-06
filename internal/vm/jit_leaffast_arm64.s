@@ -230,12 +230,12 @@ GO_STUB(·jitForInStub, ·jitForInGo)
 GO_STUB(·jitCompareGoStub, ·jitCompareGo)
 GO_STUB(·jitCompareRestStub, ·jitCompareRestGo)
 
-// jitCompareStub is amd64's: the feedback block's routine where the level
-// has a native context, R30 as native code left it; else Go's.
+// jitCompareStub is amd64's: the feedback block's routine where the runs
+// may call by the handlers, R30 as native code left it; else Go's.
 TEXT ·jitCompareStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD const_cmpRegion(R0), R1
 	CBZ R1, viaGo
-	MOVD nativeCtx_jitCmpAt(R1), R1
+	MOVD jitState_inCmpAt(R1), R1
 	CBZ R1, viaGo
 	JMP (R1)
 viaGo:

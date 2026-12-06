@@ -55,13 +55,12 @@ type block struct {
 	// bridgeCheck and bridgeIn are, in the feedback variant's block, the
 	// bridge's routines (regNativeBridgeTable), 0 where it has none.
 	bridgeCheck, bridgeIn int
-	// jitIn and jitOut are, in the feedback variant's block, where the
+	// jitIn and jitBack are, in the feedback variant's block, where the
 	// optimizing tier's code calls a callee with no optimized code by the
-	// handlers, and the continuation of such a callee's frame record that
-	// Go gives it (regNativeBridgeTable's third and fourth slots), and
-	// jitInFast jitIn's entry for a call of Go that goes to GoFast (its
-	// fifth).
-	jitIn, jitOut, jitInFast int
+	// handlers, and the continuation of such a callee's frame record
+	// (regNativeBridgeTable's third and fourth slots), and jitInFast
+	// jitIn's entry for a call of Go that goes to GoFast (its fifth).
+	jitIn, jitBack, jitInFast int
 	// cmp is, in the feedback variant's block, where the native
 	// comparison's routine is (jitCompare), which vm's jitCompareStub
 	// jumps to.

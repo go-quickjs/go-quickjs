@@ -12,16 +12,15 @@ import (
 // the function that calls forEach, itself a native callee of a run Go
 // enters again and again -- call functions the handlers run (jitIn), a
 // throw and a stack trace among them. Go puts the built-in's frame below
-// the callback's level (jitRegNestedBegin); jitIn's native rebinding of
-// the level's kept native context in a later run had not counted it, put
-// the level's frame at the built-in's slot, the handlers' callees' frames
-// over the one Go made for the level, and the region's end read a frame
-// no one had made -- Web Tooling's buble with the baseline tier crashed in
-// nativePop. Both count it by the same test (jitInLoopBelow,
-// jitInLevelDepth): the native rebinding takes the level in each later
-// run, the handlers run its calls in regions, and no level's frame depth
-// is off the one Go makes. The interpreter's answers, with the baseline
-// tier and without, idle and marking.
+// the callback's level (jitRegNestedBegin); jitIn's depth of the level's
+// frame had once not counted it, put the level's frame at the built-in's
+// slot, the handlers' callees' frames over the one Go made for the level,
+// and the call's end read a frame no one had made -- Web Tooling's buble
+// with the baseline tier crashed in nativePop. Both count it by the same
+// test (jitInLoopBelow, jitInLevelDepth): the level's calls are jitIn's in
+// every run, the ones whose callee throws ended by Go (jitInEnd), and no
+// level's frame depth is off the one Go makes. The interpreter's answers,
+// with the baseline tier and without, idle and marking.
 func TestJITInRebindUnderLoop(t *testing.T) {
 	const setup = `
 	function c(x) { if (x % 13 === 4) throw new RangeError("c" + x); return x + 1 }
@@ -56,18 +55,17 @@ func TestJITInRebindUnderLoop(t *testing.T) {
 				if got := v.String().Go(); got != want {
 					t.Errorf("got %.300s, want %.300s", got, want)
 				}
-				ins, fall, att, reg := r.JITInCounts()
-				rebinds, off := r.JITInRebinds()
+				ins, fall, att, ends := r.JITInCounts()
+				_, off := r.JITInRebinds()
 				if off != 0 {
 					t.Errorf("%d levels' frame depths off Go's", off)
 				}
-				// drive's 400 runs of a: the level rebound natively in
-				// each after the first few, and its calls run by the
-				// handlers, the regions' ends among them.
-				if rebinds < 300 || reg < 100 || ins < 1000 {
-					t.Errorf("rebound %d, regions %d, calls %d: the level under the loop not taken natively", rebinds, reg, ins)
+				// drive's 400 runs of a: the level's calls run by the
+				// handlers in each, the throwing callees' ends Go's.
+				if ends < 100 || ins < 1000 || att != 0 {
+					t.Errorf("ends %d, calls %d, native contexts given %d: the level under the loop not taken natively", ends, ins, att)
 				}
-				t.Logf("calls %d, left to Go %d, contexts %d, rebound %d, regions %d, refused %v", ins, fall, att, rebinds, reg, r.JITInRefusals())
+				t.Logf("calls %d, left to Go %d, ended by Go %d, refused %v", ins, fall, ends, r.JITInRefusals())
 			})
 		}
 	}

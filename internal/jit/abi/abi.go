@@ -779,13 +779,14 @@ type Context struct {
 	AwaitJob uint64
 	JobHead  *int
 	JobCount *int
-	// Region is, in the context of a level whose Go frame is the top frame
-	// of a native context of the register interpreter's handlers -- a run
-	// Go entered, once Go has given it one, or a level the bridge entered
-	// -- that native context: an address, its owner keeping it alive. A
-	// call of a callee with no optimized code goes to its handlers or its
-	// baseline code through it (vm's jitIn) where it is set, and is a call
-	// of Go where it is 0. At the end, as GoLast.
+	// Region is, where the VM's runs may call a callee with no optimized
+	// code by the register interpreter's handlers, the VM's word for them
+	// (its jitState: an address, its owner keeping it alive), which names
+	// the native context of the native loop that runs the innermost run,
+	// if any: a call of Go of such a callee goes to the VM's jitIn through
+	// it, which runs the callee on that loop's native context, or goes on
+	// to the call of Go where it may not; where it is 0, every call of Go
+	// is one. At the end, as GoLast.
 	Region uintptr
 	// NumberSlots and NumberBack are a number's string's, the routine the
 	// sites of a function's code share (mir's numberStringCall): in the
@@ -810,13 +811,45 @@ type Context struct {
 	// clears when native code returns.
 	RecordRef  [MaxRecords]unsafe.Pointer
 	RecordHigh uint64
-	// LevelAt and LevelArg are where the VM's native loop enters the code
-	// of the level whose context this is, once Go has handled how it left
-	// (the VM's nativeLevelGoOn): an entry, the code's resume routine or
-	// where a call of Go goes on, and the context it enters it with, in the
-	// context register -- this, or a native callee's whose call it goes on
-	// after. Native code never reads them.
-	LevelAt, LevelArg uintptr
+	// LevelAt is where the VM's native loop enters the code of the level
+	// whose context this is, once Go has handled how it left (the VM's
+	// nativeLevelGoOn): an entry, the code's resume routine or where a call
+	// of Go goes on; its In's LevelArg the context it enters it with.
+	// Native code never reads it. In is the level's words besides the
+	// context (InWords), apart from it so that the contexts, which native
+	// calls run in one after another, are as long as they were before the
+	// words: a native recursion reads and writes each level's context at
+	// the same offsets, and contexts 112 bytes longer put the levels'
+	// words on other lines and sets of the caches, and ran a recursion of
+	// native calls 5% slower.
+	LevelAt uintptr
+	In      *InWords
+}
+
+// InWords are a level's words besides its context (Context's In). LevelArg
+// is the context the VM's native loop enters the level's code with
+// (Context's LevelAt), in the context register -- the level's, or a native
+// callee's whose call it goes on after. The In words are, while a callee
+// the VM's handlers run for a call of Go the level's code makes (the VM's
+// jitIn), that call's state, as jitIn found what it raised and changed --
+// integers and addresses the VM's owners keep alive, put back where the
+// callee returns (the VM's jitBack) or Go ends it: InNC, the native
+// context the callee's frame is pushed on, the level's loop's; InPrevNL,
+// the native context's level of the call before; InPrevL, the runtime's
+// level whose callee the handlers ran before; InDepth0, InLazy0, InTop0,
+// InBaseTop, InJitCtx and InShared, the frame depth, the depth below which
+// Go makes frames, the next free context, the stack's top, the native
+// context's level of its loop and the contexts' generation; InDepth, the
+// frame depth of the level's frame; InRunAt, the run's root context past
+// one; InLive, a call that came by JITInFast; and InCmpSt and InCmpStage,
+// a native comparison's description and its stage. Native code reaches
+// them through the context's In.
+type InWords struct {
+	LevelArg                               uintptr
+	InNC, InPrevNL, InPrevL                uintptr
+	InDepth0, InDepth, InLazy0, InTop0     uintptr
+	InBaseTop, InJitCtx, InShared, InRunAt uintptr
+	InLive, InCmpSt, InCmpStage            uintptr
 }
 
 // SpillAt is the address of spill slot n: in Spill, or past it in
@@ -1458,11 +1491,27 @@ var (
 	OffGoState   = int32(unsafe.Offsetof(Context{}.GoState))
 	OffGoLast    = int32(unsafe.Offsetof(Context{}.GoLast))
 
-	OffGenObject   = int32(unsafe.Offsetof(Context{}.GenObject))
-	OffNative      = int32(unsafe.Offsetof(Context{}.Native))
-	OffRegion      = int32(unsafe.Offsetof(Context{}.Region))
-	OffLevelAt     = int32(unsafe.Offsetof(Context{}.LevelAt))
-	OffLevelArg    = int32(unsafe.Offsetof(Context{}.LevelArg))
+	OffGenObject = int32(unsafe.Offsetof(Context{}.GenObject))
+	OffNative    = int32(unsafe.Offsetof(Context{}.Native))
+	OffRegion    = int32(unsafe.Offsetof(Context{}.Region))
+	OffLevelAt   = int32(unsafe.Offsetof(Context{}.LevelAt))
+	OffIn        = int32(unsafe.Offsetof(Context{}.In))
+	// The In words' offsets in InWords.
+	OffLevelArg    = int32(unsafe.Offsetof(InWords{}.LevelArg))
+	OffInNC        = int32(unsafe.Offsetof(InWords{}.InNC))
+	OffInPrevNL    = int32(unsafe.Offsetof(InWords{}.InPrevNL))
+	OffInPrevL     = int32(unsafe.Offsetof(InWords{}.InPrevL))
+	OffInDepth0    = int32(unsafe.Offsetof(InWords{}.InDepth0))
+	OffInDepth     = int32(unsafe.Offsetof(InWords{}.InDepth))
+	OffInLazy0     = int32(unsafe.Offsetof(InWords{}.InLazy0))
+	OffInTop0      = int32(unsafe.Offsetof(InWords{}.InTop0))
+	OffInBaseTop   = int32(unsafe.Offsetof(InWords{}.InBaseTop))
+	OffInJitCtx    = int32(unsafe.Offsetof(InWords{}.InJitCtx))
+	OffInShared    = int32(unsafe.Offsetof(InWords{}.InShared))
+	OffInRunAt     = int32(unsafe.Offsetof(InWords{}.InRunAt))
+	OffInLive      = int32(unsafe.Offsetof(InWords{}.InLive))
+	OffInCmpSt     = int32(unsafe.Offsetof(InWords{}.InCmpSt))
+	OffInCmpStage  = int32(unsafe.Offsetof(InWords{}.InCmpStage))
 	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
 	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
 	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))

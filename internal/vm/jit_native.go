@@ -2317,10 +2317,13 @@ type jitDrive struct {
 	wb, rpc, at                int
 	resume                     uintptr
 	loop, fixed, polled, gives bool
-	// entered says Go entered the run (jitRegRunLoop): its exits are no
-	// checks of Go's entry of a call, as the bridge's level's are
-	// (nativeJITExit).
-	entered bool
+	// entered says Go entered the run (jitRegRunLoop, jitRegLoopNest): its
+	// exits are no checks of Go's entry of a call, as the bridge's level's
+	// are (nativeJITExit). nest says the run is a frame's at a loop's
+	// header in a native loop of its own (jitRegLoopNest), which gives back
+	// the register pc its code leaves the frame at rather than going on
+	// with the frame in place.
+	entered, nest bool
 }
 
 // jitDriveStep runs one stretch of d's frame and handles how it left
@@ -2957,9 +2960,13 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	edges := r.backEdges - s.pollCredit
 	// The run calls of Go from its native callees' code are of
 	// (jitRegRootOf), until it leaves.
-	runAt := s.regRunAt
+	runAt, inNC := s.regRunAt, s.inNC
 	s.regRunAt = idx + 1
-	return jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, osr: osr}, true
+	// No native loop's native context for the level's calls by the
+	// handlers (jitIn) until the loop that enters the stretch names its
+	// own (nativeLevelGoOn): Go's loop runs it else.
+	s.inNC = 0
+	return jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, inNC: inNC, osr: osr}, true
 }
 
 // jitStretch is a stretch of native code a level runs, from its entry to
@@ -2974,11 +2981,18 @@ type jitStretch struct {
 	e                                              *jitRegEntry
 	ctx                                            *abi.Context
 	idx, top, wb, ipc, edges, saved, raised, runAt int
+	// inNC is the native context the levels' calls by the handlers were
+	// made on before the stretch (jitState's inNC), which its end puts
+	// back.
+	inNC uintptr
 	// drive is the run's drive of a level the native loop enters this
 	// stretch of (nativeLevelGoOn), which its exit goes on with
 	// (nativeJITExit): the level's, given back as its run ends.
 	drive *jitDrive
-	osr   bool
+	// osr says the stretch was begun at a loop's header; inLoop that the
+	// native loop runs it (nativeJITExit), which goes on in its code where
+	// Go has finished a native call's callee (jitRegStretchEnd).
+	osr, inLoop bool
 }
 
 // jitRegStretchEnd is jitRegStretch's end, its code having left with err:
@@ -2990,6 +3004,10 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	f, c, e, ctx := st.f, st.c, st.e, st.ctx
 	idx, top, wb, ipc, edges := st.idx, st.top, st.wb, st.ipc, st.edges
 	saved, raised, runAt, osr := st.saved, st.raised, st.runAt, st.osr
+	// No loop's native context for the levels' calls by the handlers while
+	// Go finishes the stretch: the code it goes on in natively here
+	// (Resume) is Go's entry, not the loop's. Put back as it ends.
+	s.inNC = 0
 	p := e.p
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
@@ -3001,17 +3019,6 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
 		}
 		cj := s.calleeCtxOf(idx)
-		if s.jitInL != 0 {
-			// Of this stretch's levels -- the run's, or a native callee's
-			// -- not one below it whose region Go runs this stretch in.
-			if l := (*abi.Context)(nativePtr(&s.jitInL)); int(l.Level) >= idx && l.ExitKind == abi.ExitNative {
-				// The frames the handlers run for a call a level made by
-				// them (jitIn) left native code: Go runs them, and the
-				// level goes on after the call.
-				err = r.jitInRegion(l)
-				continue
-			}
-		}
 		if cj >= len(s.ssaCtxs) || s.ssaCtxs[cj].Live != abi.LiveCall {
 			break
 		}
@@ -3034,6 +3041,15 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 			s.resumed++
 			s.regPending = jitGoPending{}
+			if st.inLoop {
+				if at := e.code.ResumeAddress(back, callee); at != 0 {
+					// A stretch the native loop entered: the loop goes on
+					// in the code where the call returns to, the stretch
+					// the same (nativeJITExit), not Go's entry of it.
+					s.levelBack, s.levelBackCtx = at, cj
+					return ctx, Undefined, true, c, e
+				}
+			}
 			err = e.code.Resume(back, callee)
 			if r.gcYield.on && r.gcMarking() {
 				r.gcYieldNow()
@@ -3056,9 +3072,6 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	if run := &s.regRuns[idx]; run.given {
 		c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
 	}
-	if len(s.regIns) > idx {
-		r.jitInStaleFrom(idx)
-	}
 	keeps := e.keeps
 	for _, g := range s.regGiveHeld {
 		// The code of each function the frame was given away from, which
@@ -3069,7 +3082,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	}
 	clear(s.regGiveHeld)
 	s.regGiveHeld = s.regGiveHeld[:0]
-	s.regRunAt = runAt
+	s.regRunAt, s.inNC = runAt, st.inNC
 	if r.stackTop == raised {
 		r.stackTop = saved
 	}
@@ -5568,10 +5581,9 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	wb := run.wb
 	edges := r.backEdges - s.pollCredit
 	*run = jitRegRun{f: f, c: rc, e: e, wb: wb, edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
-	if ctx.Region != 0 {
-		// Its native context's base state is the code given away from's.
-		r.jitInDetach(ctx, idx)
-	}
+	// The loop's top frame's state is the code given away from's: no
+	// calls by the handlers on it for the rest of the stretch (jitIn).
+	s.inNC = 0
 	s.regPending = jitGoPending{}
 	r.jitRegContextFor(ctx, idx, f, rc, e, wb, 0)
 	s.tailsGiven++

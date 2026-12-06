@@ -104,13 +104,12 @@ type armGen struct {
 	adapter                 Label
 	bridging                bool
 	bridgeCheckL, bridgeInL Label
-	// jitting, jitInL, jitInFastL, jitBackL and jitOutL are amd64's:
-	// jitIn's.
-	jitting                               bool
-	jitInL, jitInFastL, jitBackL, jitOutL Label
-	// jitInFailL, jitRebindL and jitCheckedL are amd64's.
-	jitInFailL, jitRebindL, jitCheckedL Label
-	jitInlineL, jitInlineBackL          Label
+	// jitting, jitInL, jitInFastL and jitBackL are amd64's: jitIn's.
+	jitting                      bool
+	jitInL, jitInFastL, jitBackL Label
+	// jitInFailL is amd64's.
+	jitInFailL                 Label
+	jitInlineL, jitInlineBackL Label
 	// cmpL and callCount are amd64's: the native comparison's routine,
 	// and enter emitted as the native Call's copy.
 	cmpL      Label

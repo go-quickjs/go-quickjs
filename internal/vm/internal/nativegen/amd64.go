@@ -61,13 +61,13 @@ type nativeGen struct {
 	// jitting says enter is emitted as jitIn's copy: the callee entered
 	// from a level of the optimizing tier's code (jitIn), whose frame
 	// record returns to jitBack;
-	// jitInL, jitBackL and jitOutL are jitIn, jitBack and jitOut.
-	jitting                               bool
-	jitInL, jitInFastL, jitBackL, jitOutL Label
-	// jitInFailL, jitRebindL and jitCheckedL are jitIn's call of Go, its
-	// rebinding of a native context, laid at the block's end
-	// (jitRebind), and where the rebinding goes on in it.
-	jitInFailL, jitRebindL, jitCheckedL Label
+	// jitInL, jitInFastL and jitBackL are jitIn, its fast entry and
+	// jitBack.
+	jitting                      bool
+	jitInL, jitInFastL, jitBackL Label
+	// jitInFailL is jitIn's way to the call of Go, once it has taken the
+	// native context (jitLevel), which jitInline goes to.
+	jitInFailL Label
 	// jitInlineL and jitInlineBackL are jitIn's check of a call made from
 	// a callee the level's code inlined, laid at the block's end
 	// (jitInline), and where it goes on in jitIn.

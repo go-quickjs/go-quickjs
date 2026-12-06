@@ -216,3 +216,77 @@ func TestJITCompareBridge(t *testing.T) {
 		})
 	}
 }
+
+// compareAfterGensSetup links a generator's steps to native callers -- a
+// for-of over a generator in a loop its code runs -- and then compares
+// objects in a native callee's level, inner's, whose comparison calls
+// valueOf, and calls a function with no optimized code, side, from
+// another, outer's.
+const compareAfterGensSetup = `
+function* count(n) { for (var i = 0; i < n; i++) yield i; }
+function gens(n) {
+	var s = 0;
+	for (var j = 0; j < n; j++) for (var v of count(100)) s += v;
+	return s;
+}
+function rel(n) {
+	var j, s = 0, o = { valueOf: function () { return 3; } }, p = { valueOf: function () { return 5; } };
+	function inner(k) { return k < p ? 1 : 2; }
+	for (j = 0; j < n; j++) {
+		if (o < p) s += 1;
+		if (p >= 4) s += 2;
+		if (o == 3) s += 4;
+		s += inner(j & 7);
+		s += outer(j);
+	}
+	return s;
+}
+function side(i) { with ({}) {} return i & 1; }
+function outer(i) { return side(i) + 1; }
+`
+
+// A native callee's level is refused the handlers' calls and the native
+// comparison only where a generator's resumption is among the levels
+// below it, not wherever a generator's steps have ever been linked to
+// native callers (jitState's regGens): after a loop over a generator, a
+// native callee's comparison of an object is made natively, and its call
+// of a function with no optimized code by the handlers (jitIn). The
+// interpreter's answers, the collector idle and marking.
+func TestJITCompareAfterGenerators(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			var rounds []string
+			for range 30 {
+				rounds = append(rounds, "gens(20)")
+			}
+			for range 30 {
+				rounds = append(rounds, "rel(2000)")
+			}
+			r := jitAgreesForTest(t, compareAfterGensSetup, rounds...)
+			made, calls, _ := r.JITCompareCounts()
+			ins, fallbacks, _, _ := r.JITInCounts()
+			t.Logf("generators linked %v; comparisons made natively %d, calls %d; calls by the handlers %d, left to Go %d", r.jit.regGens, made, calls, ins, fallbacks)
+			if !r.jitInOn() {
+				return
+			}
+			if !r.jit.regGens {
+				t.Fatal("no generator's steps linked to native callers: the test tests nothing")
+			}
+			// 240,000 comparisons, a quarter of them inner's: a few made by
+			// Go before the code is compiled, none after.
+			if made < 200000 {
+				t.Errorf("comparisons made natively %d, of 240,000", made)
+			}
+			// 60,000 calls of side, from outer's level.
+			if ins < 50000 {
+				t.Errorf("calls made by the handlers %d, of 60,000", ins)
+			}
+		})
+	}
+}

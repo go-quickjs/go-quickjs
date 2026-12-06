@@ -106,8 +106,10 @@ type jitReportState struct {
 	goEntries map[string]uint64
 	takes     [2]uint64
 	judged    [2]uint64
-	// loopRuns is the runtime's JITLoopRuns at the last report.
-	loopRuns uint64
+	// loopRuns and loopRunsBy are the runtime's JITLoopRuns and
+	// JITLoopRunsBy at the last report.
+	loopRuns   uint64
+	loopRunsBy map[string]uint64
 	// unlooped is the runtime's JITLoopUnneeded at the last report.
 	unlooped uint64
 }
@@ -944,6 +946,15 @@ func reportEntries(v *vm.Runtime) {
 		atCall-jitReport.takes[0], atExit-jitReport.takes[1], loopRuns-jitReport.loopRuns)
 	jitReport.takes = [2]uint64{atCall, atExit}
 	jitReport.loopRuns = loopRuns
+	by := v.JITLoopRunsBy()
+	parts = parts[:0]
+	for _, k := range slices.Sorted(maps.Keys(by)) {
+		if d := by[k] - jitReport.loopRunsBy[k]; d != 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", k, d))
+		}
+	}
+	jitReport.loopRunsBy = by
+	fmt.Printf("  jit: runs in a native loop of their own, by kind: %s\n", strings.Join(parts, "; "))
 	unlooped := v.JITLoopUnneeded()
 	fmt.Printf("  jit: runs Go entered with no loop: %d\n", unlooped-jitReport.unlooped)
 	jitReport.unlooped = unlooped

@@ -179,15 +179,9 @@ type jitTestConfig struct {
 	// blCheckStamps has each baseline compile checked against one made
 	// without stamps (baseline.Template's CheckStamps).
 	blCheckStamps bool
-	// inLevel, where set, is given, at each region Go runs the frames of
-	// a callee jitIn made in (jitInRegion), and at each call of Go from a
-	// level whose native context is its own and current (jitInGoCall), the
-	// level's context, its native context and the run Go made of the
-	// level: a test's check that the native context holds what Go's attach
-	// writes for the level (jitInAttach), whether Go attached it or jitIn
-	// rebound it. The run is a copy: given by its address, it had made the
-	// run of every call of Go escape, an allocation each.
-	inLevel func(ctx *abi.Context, nc *nativeCtx, run jitRegRun)
+	// Words no code reads, where fields were, which keep the fields after them
+	// at the offsets compiled code reads (abi.Encoding's Host offsets).
+	_ uintptr
 	// blCount is the runtime's JITBaselineCount.
 	blCount bool
 	// blBatch, where not 0, is the runtime's baseline batch, in
@@ -1682,32 +1676,36 @@ type jitState struct {
 	// bridgeCleaned is bridgeIns when the contexts were last cleaned of
 	// what the bridge's levels left in them (jitBridgeClean).
 	bridgeCleaned uint64
-	// regIns is, by context, the base state of the native context a run's
-	// level calls callees with no optimized code in by the handlers
-	// (jitInAttach), which holds it while the level's context names it
-	// (abi.Context's Region). jitIns, jitInFallbacks, jitInAttaches and
-	// jitInRegions count those calls, the ones such a level left to Go,
-	// the contexts given and the times Go ran the callees' frames
-	// (JITInCounts).
-	regIns                                              []*regState
-	jitIns, jitInFallbacks, jitInAttaches, jitInRegions uint64
-	// jitInRefused counts, by reason, the calls such a level could not be
-	// given a native context for (JITInRefusals).
+	// jitIns, jitInFallbacks and jitInEnds count the calls of callees
+	// with no optimized code levels made by the handlers (jitIn, natively),
+	// the ones jitIn left to Go where a level could have made them, and
+	// the callees' frames Go ended (jitInEnd) (JITInCounts). The blank
+	// words here and below no code reads: where fields were, they keep the
+	// fields after them at the offsets compiled code reads (abi.Encoding's
+	// Host offsets), so that a compile makes the same code as before.
+	_                                 [3]uintptr
+	jitIns, jitInFallbacks, jitInEnds uint64
+	_                                 uint64
+	// jitInRefused counts, by reason, the calls jitIn left to Go
+	// (JITInRefusals), the words past its reasons none's.
 	jitInRefused [jitInReasons]uint64
+	_            [16 - jitInReasons]uint64
 	// cmpResume is a comparison the native routine began (jitCompare)
 	// that Go goes on with: the operand whose valueOf it called and what
 	// that answered, which the comparison's call of Go takes in place of
 	// the operand's conversion (jitRegCompareMade). jitCmps and
 	// jitCmpCalls count the comparisons the routine made whole and the
-	// calls of script it made for them, and jitCmpGiven the native contexts
-	// Go gave levels at their comparisons (JITCompareCounts).
-	cmpResume                         jitCmpResume
-	jitCmps, jitCmpCalls, jitCmpGiven uint64
+	// calls of script it made for them, counted natively
+	// (JITCompareCounts).
+	cmpResume            jitCmpResume
+	jitCmps, jitCmpCalls uint64
+	_                    uint64
 	// jitInL is the level whose callee jitIn runs by the handlers, an
-	// *abi.Context's address, written natively (jitIn, jitBack): an exit
-	// that finds it set with its mark (abi.ExitNative) is from the
-	// callee's frames (jitInRegion). A plain word, never the collector's
-	// to trace: the contexts are the state's (ssaCtxs).
+	// *abi.Context's address, written natively (jitIn, jitBack), the one
+	// before it in its context (abi.Context's InPrevL): the levels whose
+	// frames below their callees' Go makes where it reads one
+	// (jitInMakeFrames). A plain word, never the collector's to trace: the
+	// contexts are the state's (ssaCtxs).
 	jitInL uintptr
 	// regLazyLevels and regLazyFrames hold, as a stack, the levels of
 	// calls of Go from native callees' code that put them off
@@ -1910,10 +1908,10 @@ type jitState struct {
 	// pass ends on the runtime's goroutine, and nothing it hands on points
 	// into it.
 	siteRegs []int32
-	// jitInDepthOff counts the levels whose frame depth jitInLevelDepth
-	// gives otherwise than Go makes it (jitInAttach, jitInRegion,
-	// jitInMakeFrames): none, which the tests check, the formula native
-	// code's rebinding of a native context mirrors.
+	// jitInDepthOff counts the levels whose frame depth jitIn made a
+	// callee's frame past otherwise than Go makes it (jitInEnd,
+	// jitInMakeFrames): none, which the tests check, the formula jitIn's
+	// mirrors (jitInLevelDepth).
 	jitInDepthOff uint64
 	// inlineDueNow counts the compiles again asked for at once for an
 	// inlined callee that left native code past jitInlineExits
@@ -1921,27 +1919,21 @@ type jitState struct {
 	inlineDueNow uint64
 	// jitInMissed counts, by jitInMissedNames' reasons, the calls of Go
 	// of functions the handlers may run (jitInCallee) that jitIn could
-	// not reach: made from an inlined callee's frame, or by a level whose
-	// native context was given for an earlier run of it in its context
-	// (JITInRefusals). Last in the state, past every word native code
-	// reads.
+	// not reach: made from an inlined callee's frame (JITInRefusals), the
+	// words past its reasons none's. Last in the state, past every word
+	// native code reads.
 	jitInMissed [jitInMissedReasons]uint64
+	_           [9 - jitInMissedReasons]uint64
 	// jitInAsks counts the calls of Go of callees jitIn may not call yet,
 	// whose native callers' frequency of calling them is not known yet
 	// (jitRegNativeCalleeN's oftenAsks).
 	jitInAsks uint64
-	// jitInRebinds counts the times jitIn rebound a native context,
-	// natively, to a later run of its level's code in the same context
-	// (Runtime's JITInRebinds), counted by native code: an integer.
-	jitInRebinds uint64
+	_         uint64
 	// jitInAsked counts what Go asked of jitIn at its calls of Go of a
-	// function from native code: the attach (jitInGoCall) and the learning
+	// function from native code: the census (jitInGoCall) and the learning
 	// (jitInLearn), none of them a built-in's (jitInClosure).
 	jitInAsked uint64
-	// jitInLastCode is, by context, the Code of the level last given a
-	// native context there (jitInAttach), which the attaches count
-	// against (jitInMissed's attach reasons).
-	jitInLastCode []uintptr
+	_          [3]uintptr
 	// blRoomLook and blRoomFull are the epoch of blMakeRoom's last look
 	// and whether it found no room then: the room asked for again within
 	// that epoch is not looked for again, nothing there aging meanwhile;
@@ -2007,9 +1999,40 @@ type jitState struct {
 	// constructor's code, Go making the object again: its census's
 	// (JITBridgeNewToGo).
 	bridgeNewToGo uint64
-	// loopRuns counts the runs Go entered that the native loop drove
-	// (jitRegRunLoop), its census's (JITLoopRuns).
-	loopRuns uint64
+	// loopRuns counts the runs Go entered that a native loop drove, a loop
+	// of its own each, by kind (jitLoopRunEntered...): its census's
+	// (JITLoopRuns, JITLoopRunsBy).
+	loopRuns [jitLoopRunKinds]uint64
+	// inNC is the native context of the native loop that runs the
+	// innermost run's stretch (nativeLevelGoOn, jitBridgeTake), 0 where
+	// Go's loop runs it or a level's calls by the handlers may not be made
+	// on it: the native context jitIn pushes a callee's frame on, which
+	// every context names through its Region (the jitState). inFail and
+	// inGoFast are where jitIn goes where it does not make the call -- the
+	// call of Go (jit's CallGo), and GoFast for a call that came by
+	// JITInFast -- and inCmpAt and inCmpGo the native comparison's routine
+	// (jitCompareStub's) and the routine of Go it goes on to for what it
+	// does not make (jitCompareRestStub). Words native code reads.
+	inNC, inFail, inGoFast, inCmpAt, inCmpGo uintptr
+	// levelErr is what a level's stretch ended with where Go could not go
+	// on with it after a callee jitIn ran (jitInEnd: its code closed),
+	// which the loop's exit of the level takes (nativeJITExit).
+	levelErr error
+	// nestLeft and nestPC say a run in a native loop of its own
+	// (jitRegLoopNest) ended where its code left its frame for good, at
+	// register pc nestPC (nativeJITExit).
+	nestLeft bool
+	nestPC   int
+	// takenFor is the context of the level whose call of Go took a level
+	// the bridge entered over (jitBridgeTakeAll), which jitIn could not
+	// make for that (jitInGoCall's census), until the census reads it.
+	takenFor uintptr
+	// levelBack and levelBackCtx are, where Go finished a native call's
+	// callee in a stretch the native loop runs (jitRegStretchEnd), the
+	// address of the code's resume routine and the callee's context,
+	// which the loop enters the code with (nativeJITExit).
+	levelBack    uintptr
+	levelBackCtx int
 	// unlooped counts the runs Go entered with no native loop, their code
 	// making no call one serves (jitRegEnter): its census's
 	// (JITLoopUnneeded).
@@ -2061,7 +2084,7 @@ var (
 	jitLinkFixed     = int(unsafe.Sizeof(jitLink{})) + jitMapSlot
 	jitLoweringFixed = int(unsafe.Sizeof(jitLowering{})) + jitMapSlot
 	jitPoolFixed     = int(unsafe.Sizeof(abi.ObjectPool{})) + int(unsafe.Sizeof(jitPoolSource{}))
-	jitContextBytes  = int(unsafe.Sizeof(abi.Context{}))
+	jitContextBytes  = int(unsafe.Sizeof(abi.Context{})) + int(unsafe.Sizeof(abi.InWords{}))
 	// jitContextShare is what a context holds, with its places in what is
 	// kept by context (sharedBytes).
 	jitContextShare = jitContextBytes + int(unsafe.Sizeof((*abi.Context)(nil))) + int(unsafe.Sizeof(jitGoRun{})) + int(unsafe.Sizeof([]*upvalue(nil)))

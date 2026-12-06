@@ -405,28 +405,10 @@ func (r *Runtime) nativePop(ctx *nativeCtx, wb int) (retPC, saved int) {
 
 // nativeJITInEnd ends, as nativeEndFrame ends a frame, s, the frame nf,
 // of kind kind, that jitIn made for a level of the optimizing tier's code,
-// popped, the stack's top saved: its value v, or its error -- a frame given
-// to a callee in place run again, a call in tail position made, as
-// regMissEnd and regCallWEnd make them -- the base state's, which nativeDrive
-// returns as the base frame's return (jit_native_in.go's jitInRegion).
+// popped, the stack's top saved: its value v, or s's error, the call's,
+// which the level goes on after (jit_native_in.go's jitInEnd).
 func (r *Runtime) nativeJITInEnd(s *regState, ctx *nativeCtx, nf *frame, kind uint8, saved int, v Value) (Value, bool) {
-	err := s.err
-	s.err = nil
-	if err == errRegRestart {
-		if kind == regFrameEnter {
-			u := uint(r.frameDepth)
-			nf, saved = &r.frames[u/frameBlockSize][u%frameBlockSize], r.stackTop
-		}
-		v, err = r.regRerun(nf, kind, saved)
-	}
-	if err == errTailCall {
-		v, err = r.regTailRest()
-	}
-	if err != nil {
-		v = Undefined
-	}
-	ctx.st.err = err
-	return v, true
+	return r.jitInEnd(s, ctx, nf, kind, saved, v)
 }
 
 // nativeMake makes the Go frames of the frames the code entered above

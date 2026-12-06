@@ -30,41 +30,23 @@ import (
 // block's end, after jitIn's own routines, so that it moves nothing.
 func (g *nativeGen) jitCompare() {
 	a := g.a
-	toGo, checked, rebind := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	toGo, toGoEarly := a.NewLabel(), a.NewLabel()
 	a.Align(16)
 	a.Bind(g.cmpL)
-	a.Load(R10, RDI, abi.OffRegion)
-	a.Store(R10, off("nativeCtx.jitCmpSt"), RCX)
+	a.Load(R11, RDI, abi.OffIn)
+	a.Store(R11, abi.OffInCmpSt, RCX)
 	a.Store(RDI, abi.OffGoSite, RAX)
 	a.Store(RDI, abi.OffGoResume, RAX)
-	a.Store(R10, off("nativeCtx.jitL"), RDI)
-	a.StoreImm(R10, off("nativeCtx.jitLive"), 1)
-	a.StoreImm(R10, off("nativeCtx.jitCmpStage"), 0)
-	// The level the native context was given for, at its window, in its
-	// run and at its frame depth, or rebound to it (its own copy of
-	// jitRebind), as jitIn's.
-	a.CmpMemImm8(RDI, abi.OffNative, 0)
-	a.Jcc(CondNE, toGo)
-	a.Load(R8, RDI, abi.OffCode)
-	a.CmpMem(R8, R10, off("nativeCtx.jitCode"), true)
-	a.Jcc(CondNE, toGo)
-	a.Load(R8, RDI, abi.OffLocals)
-	a.CmpMem(R8, R10, off("nativeCtx.jitLocals"), true)
-	a.Jcc(CondNE, rebind)
-	a.Load(R8, R10, ncRT)
-	a.Load(R9, R8, offRtFrameDepth)
-	a.CmpMem(R9, R10, off("nativeCtx.jitFrom"), true)
-	a.Jcc(CondNE, rebind)
-	a.Load(R8, R8, rtRel(off("Runtime.jit")))
-	a.Load(R9, R8, off("jitState.regRunAt"))
-	a.CmpMem(R9, R10, off("nativeCtx.jitRunAt"), true)
-	a.Jcc(CondNE, rebind)
-	a.Bind(checked)
-	// No frame of the handlers' above the level's; a comparison of the
-	// level's own code, with its caches.
-	a.CmpMemImm8(R10, ncDepth, 0)
-	a.Jcc(CondNE, toGo)
-	a.Load(RCX, R10, off("nativeCtx.jitCmpSt"))
+	a.StoreImm(R11, abi.OffInLive, 1)
+	a.StoreImm(R11, abi.OffInCmpStage, 0)
+	// The native context of the loop that runs the level, R10, its level
+	// this (jitTake): what a comparison that calls no valueOf with a frame
+	// needs; one that does checks the level may call by the handlers
+	// (jitLevel) at that call.
+	g.jitTake(toGoEarly)
+	// A comparison of the level's own code, with its caches.
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.CmpMemImm8(RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Inline)), 0)
 	a.Jcc(CondNE, toGo)
 	a.CmpMemImm8(RCX, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)), 0)
@@ -110,15 +92,42 @@ func (g *nativeGen) jitCompare() {
 	// Two numbers: compared, the boolean to the call's keep cell.
 	g.cmpNumbers()
 	// What it does not make, Go's: RDI the level's context, RCX the
-	// description and RAX where the code goes on, as the routine came.
+	// description and RAX where the code goes on, as the routine came, the
+	// native context's level put back where jitLevel took it.
 	a.Bind(toGo)
-	a.Load(R10, RDI, abi.OffRegion)
-	a.Load(RCX, R10, off("nativeCtx.jitCmpSt"))
+	g.jitUnlevel()
+	a.Bind(toGoEarly)
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Load(RAX, RDI, abi.OffGoSite)
-	a.JmpMem(R10, off("nativeCtx.jitCmpGo"))
-	// The native context rebound to the level, as jitIn's, on at checked.
-	g.jitInFailL, g.jitRebindL, g.jitCheckedL = toGo, rebind, checked
-	g.jitRebind()
+	a.Load(R9, RDI, abi.OffRegion)
+	a.JmpMem(R9, off("jitState.inCmpGo"))
+}
+
+// jitTake is the native comparison's taking of the native context of the
+// loop that runs the level whose context RDI is, failEarly where there is
+// none or the level is one the bridge entered (jitLevel's first checks),
+// nothing written: R10 the native context, its level this one, the one
+// before kept in the level's InPrevNL, which jitUnlevel puts back. A
+// comparison whose operands' valueOf are leaves calls nothing with a
+// frame and needs no more of the level; one that calls a valueOf with a
+// frame checks the level as jitIn does (jitLevel) at the call. It uses R8,
+// R9 and R11.
+func (g *nativeGen) jitTake(failEarly Label) {
+	a := g.a
+	a.Load(R9, RDI, abi.OffRegion)
+	a.CmpMemImm8(RDI, abi.OffNative, 0)
+	a.Jcc(CondNE, failEarly)
+	a.Load(R10, R9, off("jitState.inNC"))
+	a.Op(Test, R10, R10, true)
+	a.Jcc(CondE, failEarly)
+	a.CmpMemImm8(R9, off("jitState.bridged"), 0)
+	a.Jcc(CondNE, failEarly)
+	a.Load(R11, RDI, abi.OffIn)
+	a.Store(R11, abi.OffInNC, R10)
+	a.Load(R8, R10, off("nativeCtx.jitL"))
+	a.Store(R11, abi.OffInPrevNL, R8)
+	a.Store(R10, off("nativeCtx.jitL"), RDI)
 }
 
 // cmpNumber goes on past it where x, a Value's number word, is a number's,
@@ -153,7 +162,8 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.Load(R8, RSI, off("Object.shape"))
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondE, fail)
-	a.Load(RCX, R10, off("nativeCtx.jitCmpSt"))
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Load(R11, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
 	// No Symbol.toPrimitive: the chain's cell valid.
 	a.CmpMem(R8, R11, pc(sym, "shape"), true)
@@ -199,10 +209,11 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.Op(Add, RCX, R8, true)
 	cont, gotNum, leaf := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.jitCall(jitCallSpec{
-		desc:  off("nativeCtx.jitCmpSt"),
+		desc:  abi.OffInCmpSt,
 		recv:  abi.OffGoArgs + 16*int32(i),
-		stage: off("nativeCtx.jitCmpStage"), stageAs: int32(i + 1),
-		count: off("nativeCtx.jitCmpCalls"),
+		stage: abi.OffInCmpStage, stageAs: int32(i + 1),
+		count: off("jitState.jitCmpCalls"),
+		check: true,
 	}, cont, leaf, fail)
 	// A leaf (jitCall's leaf, R9 its register code): a constant's value, a
 	// number, the operand's with no frame; a parameter's, undefined, and
@@ -217,14 +228,17 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	// keep cell; a number the operand's, anything else Go's, the answer in
 	// the cell and its operand in the native context's jitCmpStage.
 	a.Bind(cont)
-	a.Load(R10, RDI, abi.OffRegion)
-	a.Load(RCX, R10, off("nativeCtx.jitCmpSt"))
+	// The native context's level this again, which jitBack gave back.
+	g.jitRelevel()
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Load(R8, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
 	a.ShiftImm(Shl, R8, 4, true)
 	a.Op(Add, R8, RDI, true)
 	a.Load(R9, R8, abi.OffKeep)
 	g.cmpNumber(R9, RDX, fail)
-	a.StoreImm(R10, off("nativeCtx.jitCmpStage"), 0)
+	a.Load(R8, RDI, abi.OffIn)
+	a.StoreImm(R8, abi.OffInCmpStage, 0)
 	a.Bind(gotNum)
 	a.Store(RDI, abi.OffGoArgs+16*int32(i), R9)
 	a.StoreImm(RDI, abi.OffGoArgs+16*int32(i)+8, 0)
@@ -242,7 +256,8 @@ func (g *nativeGen) cmpNumbers() {
 	yes, no, store := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadSD(0, RDI, abi.OffGoArgs)
 	a.LoadSD(1, RDI, abi.OffGoArgs+16)
-	a.Load(RCX, R10, off("nativeCtx.jitCmpSt"))
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Load(RDX, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Op)))
 	a.ShiftImm(Shr, RDX, uint8(abi.GoOpIndexShift), true)
 	a.MovZX8(RDX, RDX)
@@ -289,10 +304,14 @@ func (g *nativeGen) cmpNumbers() {
 	a.Load(R11, RDI, ncBudget)
 	a.Op(Xor, RCX, RCX, false)
 	g.ptrTo()
-	a.IncMem(RDI, off("nativeCtx.jitCmps"))
-	a.Load(RCX, RDI, off("nativeCtx.jitCmpSt"))
+	a.Load(RAX, RDI, ncRT)
+	a.Load(RAX, RAX, rtRel(off("Runtime.jit")))
+	a.IncMem(RAX, off("jitState.jitCmps"))
 	a.Load(RDI, RDI, off("nativeCtx.jitL"))
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Store(RDI, abi.OffGoLast, RCX)
 	a.StoreImm(RDI, abi.OffGoStatus, 0)
+	g.jitUnlevel()
 	a.JmpMem(RDI, abi.OffGoSite)
 }

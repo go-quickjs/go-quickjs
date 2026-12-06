@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // jitInOtherSetup has levels of several functions' code call T's run by
@@ -48,15 +46,16 @@ func jitInOtherSetup() string {
 	function all(n) { return [dA(n), dB(n), dC(n), dE(n), dD(n), dF(n), dB(n), dA(n), dE(n), dC(n)].join() }`
 }
 
-// jitIn rebinds a native context to a level of other code natively
-// (nativegen's jitRebind), writing what Go's attach would (jitInAttach):
-// at every region Go runs the callee's frames in after an exit, the
-// native context's state is the level's -- its register code, closure,
-// frame and window, its Code and Locals -- whether Go attached it or jitIn
-// rebound it, and so at each call of Go from a level whose native context
-// is current (side's, which keeps its arguments, jitIn's never), idle and
-// marking; the answers are the interpreter's.
-func TestJITInRebindsOtherCode(t *testing.T) {
+// Levels of several functions' code call T's run by jitIn in turn on their
+// loops' native contexts -- the run's own level of other code, a native
+// callee's of other code, one two levels down, a built-in loop's callback
+// -- its frames leaving for Go (a host call, a throw its caller catches, a
+// stack trace): the answers, stack traces' lengths among them, are the
+// interpreter's and the Go table's, idle and marking; the callees' frames
+// are made past their levels at the depths Go makes the levels' (no depth
+// off); jitIn makes the calls, with no level given a native context of
+// its own.
+func TestJITInLevelsOfOtherCode(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -81,35 +80,12 @@ func TestJITInRebindsOtherCode(t *testing.T) {
 	ri := newTestRuntime(t, Config{})
 	want := answers(ri)
 	ri.Close()
+	rg := newTestRuntime(t, Config{JIT: true}.withNative(false))
+	if got := answers(rg); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("the Go table: %v, want %v", got, want)
+	}
+	rg.Close()
 	regBothMarking(t, func(t *testing.T) {
-		var regions, wrong int
-		var first string
-		jitTestSwitch(t, func(jc *jitTestConfig) {
-			jc.inLevel = func(ctx *abi.Context, nc *nativeCtx, run jitRegRun) {
-				regions++
-				st := nc.st
-				var why string
-				switch {
-				case st.c != run.c:
-					why = "register code"
-				case st.cl != run.f.cl:
-					why = "closure"
-				case st.f != run.f:
-					why = "frame"
-				case st.wb != run.wb:
-					why = "window"
-				case nc.jitCode != uintptr(ctx.Code):
-					why = "Code"
-				case nc.jitLocals != uintptr(ctx.Locals):
-					why = "Locals"
-				}
-				if why != "" {
-					if wrong++; first == "" {
-						first = why
-					}
-				}
-			}
-		})
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 		defer r.Close()
 		r.jitCallThreshold, r.jitICThreshold = 400, 30
@@ -117,35 +93,19 @@ func TestJITInRebindsOtherCode(t *testing.T) {
 		if !r.jitInOn() {
 			t.Skip("no calls by the handlers for native code (jitInOn)")
 		}
-		counts := func() (uint64, uint64) {
-			if r.jit == nil {
-				return 0, 0
-			}
-			return r.jit.jitInRebinds, r.jit.jitInDepthOff
-		}
-		rebinds0, off0 := counts()
 		got := answers(r)
-		rebinds1, off1 := counts()
 		for i := range want {
 			if got[i] != want[i] {
 				t.Errorf("step %d (%s): %s, want %s", i, steps[i], got[i], want[i])
 			}
 		}
-		if wrong != 0 {
-			t.Errorf("%d of %d levels' native contexts not the level's, first: %s", wrong, regions, first)
+		ins, fall, att, ends := r.JITInCounts()
+		if r.jit.jitInDepthOff != 0 {
+			t.Errorf("%d levels' frames at another depth than jitIn made their callees' past", r.jit.jitInDepthOff)
 		}
-		if n := off1 - off0; n != 0 {
-			t.Errorf("%d levels' frames at another depth than jitIn made their callees' past", n)
+		if ins == 0 || att != 0 {
+			t.Errorf("%d calls by the handlers, %d native contexts given: want calls, no context given", ins, att)
 		}
-		rebinds := rebinds1 - rebinds0
-		if rebinds == 0 || regions == 0 {
-			t.Errorf("%d native rebinds, %d regions: the test makes none", rebinds, regions)
-		}
-		refused := r.JITInRefusals()
-		other := refused["attach: other code, run's level"] + refused["attach: other code, native callee's level"] + refused["missed: stale code"]
-		if other > 10 {
-			t.Errorf("%d attaches and misses of a level of other code: jitIn did not rebind them", other)
-		}
-		t.Logf("%d native rebinds, %d levels checked, %d attaches and misses of other code", rebinds, regions, other)
+		t.Logf("%d calls by the handlers, %d left to Go, %d ended by Go, refused %v", ins, fall, ends, r.JITInRefusals())
 	})
 }

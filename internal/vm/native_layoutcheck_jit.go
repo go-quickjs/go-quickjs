@@ -15,7 +15,8 @@ import (
 // checks nothing at its start, and one whose layout changed since panics
 // there, before a handler reads a field where it no longer is.
 func init() {
-	if unsafe.Offsetof((*bytecode.Function)(nil).HasTailCall) != 205 ||
+	if unsafe.Offsetof((*bytecode.Function)(nil).Generator) != 187 ||
+		unsafe.Offsetof((*bytecode.Function)(nil).HasTailCall) != 205 ||
 		unsafe.Offsetof((*Object)(nil).class) != 0 ||
 		unsafe.Offsetof((*Object)(nil).flags) != 2 ||
 		unsafe.Offsetof((*Object)(nil).shape) != 24 ||
@@ -51,6 +52,7 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).latin1Strings) != 1648 ||
 		unsafe.Offsetof((*Runtime)(nil).maxFrames) != 160 ||
 		unsafe.Offsetof((*Runtime)(nil).meter) != 168 ||
+		unsafe.Offsetof((*Runtime)(nil).reuseQuiet) != 8156 ||
 		unsafe.Offsetof((*Runtime)(nil).stack) != 56 ||
 		unsafe.Offsetof((*Runtime)(nil).stackHigh) != 88 ||
 		unsafe.Offsetof((*Runtime)(nil).stackTop) != 80 ||
@@ -193,9 +195,6 @@ func init() {
 		unsafe.Offsetof((*jitRegEntry)(nil).life) != 232 ||
 		unsafe.Offsetof((*jitRegEntry)(nil).loopMean) != 344 ||
 		unsafe.Offsetof((*jitRegEntry)(nil).parked) != 576 ||
-		unsafe.Offsetof((*jitRegRun)(nil).f) != 0 ||
-		unsafe.Offsetof((*jitRegRun)(nil).given) != 66 ||
-		unsafe.Offsetof((*jitRegRun)(nil).own) != 72 ||
 		unsafe.Offsetof((*jitShared)(nil).global) != 0 ||
 		unsafe.Offsetof((*jitShared)(nil).stackBase) != 32 ||
 		unsafe.Offsetof((*jitState)(nil).bounds) != 2440 ||
@@ -204,12 +203,17 @@ func init() {
 		unsafe.Offsetof((*jitState)(nil).bridgeNoCtx) != 7976 ||
 		unsafe.Offsetof((*jitState)(nil).bridged) != 7936 ||
 		unsafe.Offsetof((*jitState)(nil).ctxTop) != 7336 ||
+		unsafe.Offsetof((*jitState)(nil).inCmpGo) != 10984 ||
+		unsafe.Offsetof((*jitState)(nil).inFail) != 10960 ||
+		unsafe.Offsetof((*jitState)(nil).inGoFast) != 10968 ||
+		unsafe.Offsetof((*jitState)(nil).inNC) != 10952 ||
+		unsafe.Offsetof((*jitState)(nil).jitCmpCalls) != 8232 ||
+		unsafe.Offsetof((*jitState)(nil).jitCmps) != 8224 ||
 		unsafe.Offsetof((*jitState)(nil).jitInL) != 8248 ||
-		unsafe.Offsetof((*jitState)(nil).jitInRebinds) != 10568 ||
+		unsafe.Offsetof((*jitState)(nil).jitIns) != 8024 ||
 		unsafe.Offsetof((*jitState)(nil).levelBound) != 2456 ||
 		unsafe.Offsetof((*jitState)(nil).regGens) != 8304 ||
 		unsafe.Offsetof((*jitState)(nil).regRunAt) != 7928 ||
-		unsafe.Offsetof((*jitState)(nil).regRuns) != 7768 ||
 		unsafe.Offsetof((*jitState)(nil).ssaCtxs) != 7312 ||
 		unsafe.Offsetof((*jitState)(nil).ssaShared) != 2336 ||
 		unsafe.Offsetof((*jitState)(nil).ssaSharedFrom) != 2416 ||
@@ -262,28 +266,10 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).ip) != 0 ||
 		unsafe.Offsetof((*nativeCtx)(nil).iterResFn) != 592 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitCallFn) != 608 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitCmpCalls) != 1720 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitCmpGo) != 1688 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitCmpSt) != 1696 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitCmpStage) != 1704 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitCmps) != 1712 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitCode) != 1608 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitCtx) != 1096 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitDepth) != 1624 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitDepth0) != 1648 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitE) != 1536 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitEdges) != 1104 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitFail) != 1528 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitFrom) != 1632 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitGoFast) != 1600 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitIns) != 1584 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitL) != 1520 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitLazy0) != 1672 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitLive) != 1592 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitLocals) != 1616 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitPrevL) != 1664 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitRunAt) != 1640 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitTop0) != 1656 ||
 		unsafe.Offsetof((*nativeCtx)(nil).litFn) != 576 ||
 		unsafe.Offsetof((*nativeCtx)(nil).made) != 200 ||
 		unsafe.Offsetof((*nativeCtx)(nil).miss) != 616 ||
@@ -443,7 +429,6 @@ func init() {
 		unsafe.Sizeof(*(*frame)(nil)) != 232 ||
 		unsafe.Sizeof(*(*fwdArg)(nil)) != 24 ||
 		unsafe.Sizeof(*(*hasEntry)(nil)) != 64 ||
-		unsafe.Sizeof(*(*jitRegRun)(nil)) != 96 ||
 		unsafe.Sizeof(*(*keyAtom)(nil)) != 16 ||
 		unsafe.Sizeof(*(*propCache)(nil)) != 80 ||
 		unsafe.Sizeof(*(*propKey)(nil)) != 8 ||

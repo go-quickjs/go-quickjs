@@ -287,59 +287,17 @@ type nativeCtx struct {
 	// routine by its word here, so that no compile lays a word or a
 	// literal of each routine it goes to.
 	blRoutines [blRoutineSlots]uintptr
-	// jitL and jitFail are, while a level of the optimizing tier's code
-	// whose Go frame is this context's base frame (its Region) calls a
-	// callee by the handlers (jitIn), the level's context (an
-	// *abi.Context) and the call of Go where jitIn does not enter the
-	// callee (jit's callGo). jitE is the cache entry the callee's frame is
-	// made from as a call handler makes one (enter): its closure and
-	// register code.
-	jitL, jitFail uintptr
-	jitE          regCallCache
-	// jitIns counts the callees jitIn entered (Runtime's JITInCounts).
-	// jitLive says the call jitIn is making came by jitInFast, and
-	// jitGoFast is where such a call goes where jitIn does not enter its
-	// callee (the VM's GoFast).
-	jitIns, jitLive uint64
-	jitGoFast       uintptr
-	// jitCode and jitLocals are the level's context's Code and Locals
-	// when it was given this native context (jitInAttach), which jitIn
-	// checks the level calling it still has: a context names its native
-	// context past the level's end, for any level a later call runs in it.
-	// jitDepth is the runtime's frame depth the level's frame is at the
-	// top of, past the native levels' below it whose frames Go keeps the
-	// depths of (jitRegGoCallNested); jitDepth0, jitTop0 and jitPrevL the
-	// frame depth, the next free context (jitState's ctxTop) and the level
-	// in a region (jitState's jitInL) jitIn found, which it raised, and
-	// which jitBack and Go's end of the region put back.
-	// jitFrom and jitRunAt are the runtime's frame depth and the run calls
-	// of Go are of (jitState's regRunAt) while the level ran when it was
-	// given it, which jitIn checks too: the same code at the same window
-	// in a run that began elsewhere has the levels below it at other
-	// depths.
-	jitCode, jitLocals, jitDepth uintptr
-	jitFrom, jitRunAt            uintptr
-	jitDepth0, jitTop0, jitPrevL uintptr
-	// jitLazy0 is the Runtime's jitLazyTop jitIn found, which it raised
-	// past a native callee's level's frame -- the frames below the
-	// callee's, which Go makes when it reads one (frameAt,
-	// jitInMakeFrames) -- and which jitBack and Go's end of the region put
-	// back.
-	jitLazy0 uintptr
-	// jitCmpAt is the native comparison's routine (nativegen's
-	// jitCompare, in the feedback block), which the comparison's routine
-	// of Go jumps to where the level has this native context
-	// (jit_leaffast_*.s's jitCompareStub), and jitCmpGo the routine of Go
-	// it goes on to for what it does not make itself (jitCompareRestStub).
-	// jitCmpSt is the comparison's description while the routine makes
-	// it; jitCmpStage, nonzero, that it has called the conversion of its
-	// operand jitCmpStage-1 (its valueOf), whose result Go takes where the
-	// call leaves for Go (jitInRegion) or the routine leaves the rest to
-	// Go (jitCompareRestGo).
-	jitCmpAt, jitCmpGo, jitCmpSt, jitCmpStage uintptr
-	// jitCmps counts the comparisons the routine made whole, and
-	// jitCmpCalls the calls of script it made for them (JITCompareCounts).
-	jitCmps, jitCmpCalls uint64
+	// jitL is, while a level of the optimizing tier's code calls a callee
+	// by the handlers on this context (jitIn), the level's context (an
+	// *abi.Context), the level of the call before it kept in its InPrevNL.
+	// jitE is the cache entry the callee's frame is made from as a call
+	// handler makes one (enter): its closure and register code.
+	jitL uintptr
+	_    uintptr
+	jitE regCallCache
+	// Words no code reads, which keep the words after them where the
+	// handlers read them.
+	_ [18]uint64
 	// inPlace says the bridge's check (bridgeCheck) found a callee whose
 	// calls go to the JIT to run in place, by the handlers, rather than
 	// by its code or by Go: a leaf, or code judged slow at its entries.

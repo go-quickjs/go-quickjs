@@ -223,14 +223,14 @@ GO_STUB(·jitCompareGoStub, ·jitCompareGo)
 GO_STUB(·jitCompareRestStub, ·jitCompareRestGo)
 
 // jitCompareStub is a branch's comparison Go makes whole (abi.GoStubCompare):
-// where the level has a native context (abi.Context's Region), its
-// comparison is the feedback block's routine's (nativeCtx's jitCmpAt), which
-// calls an operand's valueOf by the handlers; else Go's.
+// where the runs may call by the handlers (abi.Context's Region, the
+// jitState), its comparison is the feedback block's routine's (jitState's
+// inCmpAt), which calls an operand's valueOf by the handlers; else Go's.
 TEXT ·jitCompareStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ const_cmpRegion(DI), R8
 	TESTQ R8, R8
 	JEQ viaGo
-	MOVQ nativeCtx_jitCmpAt(R8), R8
+	MOVQ jitState_inCmpAt(R8), R8
 	TESTQ R8, R8
 	JEQ viaGo
 	JMP R8

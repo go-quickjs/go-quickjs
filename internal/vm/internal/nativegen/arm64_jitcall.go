@@ -52,10 +52,15 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.LoadU8(rD, r8, ccRel(off("closureCode.asmTried")))
 	a.Cbz(rD, fail, false)
 	a.Store(rCtx, scr(sRC), r9)
-	// No frame of the handlers' above the level's, room, a frame, no
-	// interrupt due, as jitIn's; rS the runtime.
-	g.cmpMemImm(rCtx, ncDepth, 0)
-	a.BCond(NE, fail)
+	if s.check {
+		// x0 the level's context again for jitUnlevel and jitLevel.
+		a.MovRR(Reg(0), rK)
+		g.jitUnlevel()
+		g.jitLevel(fail)
+		a.Load(rS, rCtx, ncRT)
+		a.Load(r9, rCtx, scr(sRC))
+	}
+	// Room, a frame, no interrupt due, as jitIn's; rS the runtime.
 	a.Load(rD, rS, offRtStackTop)
 	a.AddImm(rD, rD, 2, true)
 	a.Store(rCtx, scr(sBase), rD)
@@ -63,7 +68,8 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Op(Add, r8, r8, rD, true)
 	g.cmpMem(r8, rS, offRtStack+8)
 	a.BCond(HI, fail)
-	a.Load(rD, rCtx, off("nativeCtx.jitDepth"))
+	a.Load(rD, rK, abi.OffIn)
+	a.Load(rD, rD, abi.OffInDepth)
 	g.cmpMem(rD, rS, offRtMaxFrames)
 	a.BCond(GE, fail)
 	g.cmpMemImm(rS, offRtInterrupt, 1)
@@ -74,7 +80,8 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.BCond(HS, fail)
 	// The call's description, which jitBack takes as a call of Go's, and
 	// where it goes on: cont.
-	a.Load(rC, rCtx, s.desc)
+	a.Load(rC, rK, abi.OffIn)
+	a.Load(rC, rC, s.desc)
 	a.Store(rK, abi.OffGoState, rC)
 	a.Adr(rT, cont)
 	a.Store(rK, abi.OffGoResume, rT)
@@ -96,7 +103,10 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.AddImm(rW, rCtx, int64(off("nativeCtx.jitE")+offERC), true)
 	a.Load(rC, rCtx, scr(sRC))
 	g.ptrTo()
-	g.storeImm(rCtx, s.stage, int64(s.stageAs))
+	// The level's context again: the barrier's slow path (ptrTo) uses rK.
+	a.Load(rD, rCtx, off("nativeCtx.jitL"))
+	a.Load(rD, rD, abi.OffIn)
+	g.storeImm(rD, s.stage, int64(s.stageAs))
 	inputs := func() {
 		a.AddImm(rC, rCtx, int64(off("nativeCtx.jitE")), true)
 		a.Load(rS, rCtx, scr(sWin))
@@ -149,8 +159,9 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	g.exits = nil
 	a.Bind(failN)
 	g.jitRestore()
-	a.Store(rCtx, s.stage, ZR)
 	a.Load(rK, rCtx, off("nativeCtx.jitL"))
+	a.Load(rT, rK, abi.OffIn)
+	a.Store(rT, s.stage, ZR)
 	a.Load(rT, rK, abi.OffGoSite)
 	a.Store(rK, abi.OffGoResume, rT)
 	a.Store(rK, abi.OffGoState, ZR)

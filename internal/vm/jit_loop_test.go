@@ -329,7 +329,7 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 			if cfg.JIT {
 				p := &at[k]
 				p.unlooped = r.JITLoopUnneeded()
-				p.entered = r.JITLoopRuns()
+				p.entered = r.JITLoopRunsBy()[jitLoopRunNames[jitLoopRunEntered]]
 				p.ins, _, _, _ = r.JITInCounts()
 			}
 		}

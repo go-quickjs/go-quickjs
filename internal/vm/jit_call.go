@@ -2633,8 +2633,8 @@ type jitNestedCall struct {
 // its frame made at its own, its code pinned, the next free context past
 // it -- or false, nothing made, where its caller's call or its code is not
 // found. The frames the handlers run for its call by them (jitIn) are
-// made past the same depth, which Go's run of them begins with too
-// (jitInRegion).
+// made past the same depth, which Go's end of such a call makes its frame
+// at too (jitInEnd).
 func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	s := r.jit
 	run := s.regRuns[root]
@@ -3189,6 +3189,12 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 			s.resumed++
 			s.resumedLevels++
+			if !l.c.typed && r.jitInOn() {
+				// Its run a frame of a native loop of its own, as a run Go
+				// enters is (jitRegRunLoop).
+				v, err = r.jitRegRunLoopAt(f, l.c, l.e, l.wb, 0, l.ctx, levels[k+1].back, false, jitLoopRunResumed)
+				break
+			}
 			var pc int
 			var done bool
 			pc, v, done, err = r.jitRegGoOnAt(f, l.c, l.e, l.wb, 0, l.ctx, levels[k+1].back)
@@ -3339,6 +3345,13 @@ func (r *Runtime) jitRegFinishLevel(f *frame, l *jitRegLevel, c *abi.Context) (V
 	if native {
 		if c.ExitKind == abi.ExitPoll {
 			s.regGoOnRun = 1
+		}
+		if !l.c.typed && r.jitInOn() {
+			// Its run a frame of a native loop of its own, as a run Go
+			// enters is (jitRegRunLoop).
+			v, err = r.jitRegRunLoopAt(f, l.c, l.e, l.wb, next, -1, 0, false, jitLoopRunFinished)
+			s.regPaused = paused
+			return v, err
 		}
 		pc, v, done, err = r.jitRegGoOn(f, l.c, l.e, l.wb, next)
 	}
