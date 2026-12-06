@@ -143,12 +143,16 @@ func (g *nativeGen) bridgeCheck() {
 	a.DecMem(RDX, off("jitRegEntry.bridgeLeft"))
 	sampled := a.NewLabel()
 	a.Jcc(CondS, sampled)
-	// On: the registers back, and no arguments kept (sEnt).
+	// On: the registers back, and whether the callee keeps its arguments
+	// (sEnt), its frame then an entered one's, which keeps them, whose
+	// code the bridge gives them (bridgeIn).
 	a.Load(RCX, RDI, scr(sE))
 	a.Load(RSI, RDI, scr(sWin))
 	a.Load(R9, RDI, scr(sKind))
 	a.Load(RAX, RBX, 0)
-	a.StoreImm(RDI, scr(sEnt), 0)
+	a.Load(R8, RCX, offERC)
+	a.LoadU8(R8, R8, offRCArgs)
+	a.Store(RDI, scr(sEnt), R8)
 	a.MovImm(RDX, 1)
 	a.JmpMem(RDI, scr(sTop))
 	// No context free: counted (JITBridgeCounts), the call Go's, which
@@ -333,6 +337,38 @@ func (g *nativeGen) bridgeIn() {
 	a.Store(R9, bounds+abi.OffBoundsTailLevel, R10)
 	a.IncMem(R9, off("jitState.ssaSharedGen"))
 	a.Bind(same)
+	// A callee that keeps its arguments (its frame an entered one, with
+	// them kept, regFrameEnter's args): their count and as many as the
+	// context holds, in its context, as a native call gives them
+	// (abi.Context's Argc, Args), the words as they are: the frame keeps
+	// them alive.
+	noArgs, copyArg, copied, fits := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Load(R8, RDI, ncRC)
+	a.LoadU8(RCX, R8, offRCArgs)
+	a.Op(Test, RCX, RCX, false)
+	a.Jcc(CondE, noArgs)
+	a.Load(R8, RDI, ncNF)
+	a.Load(RCX, R8, offFArgs+8)
+	a.Store(RDX, abi.OffArgc, RCX)
+	a.OpImm(Cmp, RCX, abi.MaxGoArgs, true)
+	a.Jcc(CondBE, fits)
+	a.MovImm(RCX, abi.MaxGoArgs)
+	a.Bind(fits)
+	a.Load(R8, R8, offFArgs)
+	a.Lea(R10, RDX, abi.OffArgs)
+	a.Bind(copyArg)
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, copied)
+	a.Load(RAX, R8, 0)
+	a.Store(R10, 0, RAX)
+	a.Load(RAX, R8, 8)
+	a.Store(R10, 8, RAX)
+	a.Lea(R8, R8, 16)
+	a.Lea(R10, R10, 16)
+	a.OpImm(Sub, RCX, 1, true)
+	a.Jmp(copyArg)
+	a.Bind(copied)
+	a.Bind(noArgs)
 	// The code entered: the context before the level's in the context
 	// register (the level's Prev), where it returns to, its closure and
 	// its link in mir's call registers (callRet RAX, callClosure RCX,

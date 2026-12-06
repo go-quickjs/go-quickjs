@@ -162,6 +162,75 @@ func TestBridgeConstruct(t *testing.T) {
 	}
 }
 
+// bridgeKindsArgs are callees that keep their arguments -- one reading
+// arguments, one with a rest parameter, a sloppy one whose parameter its
+// arguments object aliases -- each with a loop of its own, and argsCaller
+// calls them from code given baseline code with fewer arguments than
+// they name, as many, and more than a native call's context holds.
+const bridgeKindsArgs = `
+function useArgs(a, b) { var t = 0; for (var k = 0; k < arguments.length; k++) t += arguments[k]; for (var j = 0; j < 30; j++) t += j; return t + (b === undefined ? 1000 : 0) }
+function useRest(a, ...r) { var t = a; for (var k = 0; k < r.length; k++) t += r[k]; for (var j = 0; j < 30; j++) t += j; return t + r.length * 7 }
+function alias(a) { arguments[0] = a + 5; var t = 0; for (var j = 0; j < 30; j++) t += j; return a + t }
+function argsCaller(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		s += useArgs(i) + useArgs(i, 1) + useArgs(i, 1, 2, 3) + useRest(i) + useRest(i, 1, 2) + alias(i);
+		if (i % 50 === 3) s += useArgs(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20) + useRest(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+	}
+	return s;
+}`
+
+// TestBridgeKeptArguments has baseline code call compiled functions that
+// keep their arguments -- arguments read, a rest parameter, a sloppy
+// parameter its arguments object aliases, with fewer arguments than
+// parameters, as many and more, past what a native call's context holds
+// -- which the owned and the plain handlers enter by the bridge, their
+// arguments given to the code as a native call gives them: the
+// interpreter's answers, idle and while the collector marks.
+func TestBridgeKeptArguments(t *testing.T) {
+	if !jitSSABackend || !blArch() {
+		t.Skip("no SSA backend or no baseline code on this architecture")
+	}
+	run := func(cfg Config) (string, uint64) {
+		r := newTestRuntime(t, cfg)
+		defer r.Close()
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitState().blFirst = true
+			r.jitStress = jitStressConfig{}
+		}
+		if _, err := r.Run(compileForTest(t, bridgeKindsArgs)); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.JIT {
+			jitClosureOfForTest(t, r, "argsCaller").closureCode.jitRegRefused = true
+		}
+		v, err := r.Run(compileForTest(t, "argsCaller(400)"))
+		var ins uint64
+		if cfg.JIT {
+			ins = r.jit.bridgeIns
+		}
+		if err != nil {
+			return "throws " + err.Error(), ins
+		}
+		return fmt.Sprint(v.Number()), ins
+	}
+	want, _ := run(Config{}.withNative(false))
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			nativeMarking(t, marking)
+			got, ins := run(Config{JIT: true}.withNative(true))
+			if got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+			if ins == 0 {
+				t.Error("no call of a callee that keeps its arguments entered its code by the bridge")
+			}
+		})
+	}
+}
+
 // A construction by baseline code of a constructor whose calls go to the
 // JIT but which has no code to enter yet -- its compile queued in the
 // background -- is Go's before the handlers make its object (new_w's

@@ -154,6 +154,12 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 			// the function's calls here no more.
 			r.jitRegScopedTier(e.cl, e.rc)
 		}
+		if jitBuilt && e.kind&regCallLeaf == 0 {
+			// A callee that keeps its arguments: the link the handlers'
+			// bridge enters its code by from now on, its arguments given
+			// to the code (bridgeIn). Leaves stay Go's.
+			r.jitBridgeLink(e.cl, e.rc)
+		}
 		return rhCallW(regs, w, pc, st)
 	}
 	st.kept.pc = pc + 1

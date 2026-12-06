@@ -38,9 +38,10 @@ var JITBridgeOff bool
 // handlers' bridge enters it by (jitRegEntry's in), where nothing of the
 // function's needs Go at its entry: a call entry, no call in tail position
 // that gives the frame away, no suspension, no derived constructor's this
-// and no arguments handed on, no captured registers and no arguments kept
-// -- those the frame's end in Go closes or gives back -- and not typed
-// code. Asked at a call Go makes for the handlers (nativeJITCall), once
+// and no arguments handed on, no captured registers -- which the frame's
+// end in Go closes -- and not typed code. Arguments kept the bridge gives
+// the code, as a native call does (bridgeIn), and its return gives back as
+// ret does. Asked at a call Go makes for the handlers (nativeJITCall), once
 // for each code -- once Go has judged the function's code at its entries
 // (jitRegStretchWork, jitSSAProbe of them) since its window of judgment
 // began afresh (jitEntry's bridgeAt): the first window's judgment, a
@@ -62,7 +63,7 @@ func (r *Runtime) jitBridgeLink(cl *closure, rc *regCode) {
 		return
 	}
 	fn := cl.fn
-	if fn.HasTailCall || fn.Async || fn.Generator || rc.suspends || rc.typed || rc.ncap != 0 || rc.args || rc.newTarget ||
+	if fn.HasTailCall || fn.Async || fn.Generator || rc.suspends || rc.typed || rc.ncap != 0 || rc.newTarget ||
 		e.p.This || e.p.Forwards || e.code.CallEntry() == 0 || cl.reg != rc {
 		return
 	}
