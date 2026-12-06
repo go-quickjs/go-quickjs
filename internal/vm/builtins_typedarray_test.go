@@ -23,3 +23,27 @@ func TestElemTablesAgree(t *testing.T) {
 		t.Errorf("%d element types, elemShifts has room for %d", len(elemInfos), len(elemShifts))
 	}
 }
+
+func TestTypedArrayNumericSourceSnapshot(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = [{ valueOf() { a[1] = 99; return 1; } }, 2];
+		const log = [new Int16Array(a).join(), new Uint8ClampedArray([2.5, 3.5]).join(),
+			new BigInt64Array([-1n, 2n ** 64n]).join(),
+			Object.is(new Float64Array([-0])[0], -0)];
+		const proto = Object.getPrototypeOf([].values());
+		const next = proto.next;
+		let reads = 0;
+		Object.defineProperty(proto, "next", {get() { reads++; return next; }});
+		log.push(new Float32Array([3, 4]).join(), reads);
+		log.join("|")
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2|2,4|-1,0|true|3,4|1" {
+		t.Fatalf("typed array source: %s", got)
+	}
+}

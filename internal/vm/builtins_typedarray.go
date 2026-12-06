@@ -1211,7 +1211,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 	case first.IsObject():
 		// From an iterable when it has one, and from the array-like protocol
 		// otherwise -- the same order Array.from uses.
-		items := r.newTypedSource()
+		var items typedSource
 		method, err := r.getValueProp(first, r.atoms.internSymbol(r.wellKnown.iterator))
 		if err != nil {
 			return Undefined, err
@@ -1223,8 +1223,14 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 			return Undefined, r.throwTypeError("the source's Symbol.iterator is not a function")
 		}
 		if isCallable(method) {
-			if err := r.iterateWith(first, method, items.add); err != nil {
-				return Undefined, err
+			if elems, ok := r.numericTypedSource(kind, first, method); ok {
+				items = typedSource{n: int64(len(elems)), chunks: [][]Value{elems}}
+			} else {
+				collected := r.newTypedSource()
+				if err := r.iterateWith(first, method, collected.add); err != nil {
+					return Undefined, err
+				}
+				items = *collected
 			}
 		} else {
 			// The array-like path allocates from the reported length before it
@@ -1269,6 +1275,30 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		}
 		return Obj(o), nil
 	}
+}
+
+// A dense array of numeric primitives is its own snapshot when the built-in
+// iterator and element conversions cannot run script or reach an interrupt.
+func (r *Runtime) numericTypedSource(kind elemType, src, method Value) ([]Value, bool) {
+	a := r.plainArray(src)
+	if a == nil || method.Object() != r.arrayValuesFn || r.meter != nil || r.frameDepth >= r.maxFrames ||
+		!intrinsicSlot(r.proto.arrayIter, r.arrayNextSlot, atomNext, r.arrayIterNextFn) {
+		return nil, false
+	}
+	elems := a.elemsOf()
+	// One call to values, next and an indexed read per element, then
+	// the final next. Leave due interrupts to the ordinary iterator.
+	if int64(len(elems)) > maxTypedSourceLength || r.interruptCounter <= 2 || len(elems) > (r.interruptCounter-3)/2 {
+		return nil, false
+	}
+	big := kind >= elemBigInt64
+	for _, v := range elems {
+		if big && !v.IsBigInt() || !big && !v.IsNumber() {
+			return nil, false
+		}
+	}
+	r.interruptCounter -= 2*len(elems) + 2
+	return elems, true
 }
 
 // typedSource collects the values an iterable gives a typed array before
