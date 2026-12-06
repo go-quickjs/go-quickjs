@@ -246,6 +246,20 @@ completion is the other return address. A continuation of another tier
 has its own search at its second address, which Go reaches the same
 way, not knowing the caller's tier.
 
+A throw a handler is certain to take before it reaches Go takes no
+stack snapshot: only an exception that reaches Go, or a debugger, reads
+its frames. Where the value thrown is no Error, no debugger is attached,
+and the throwing frame has a handler at the instruction, or its caller
+has one at the call -- which `directCatch` reads from the frame's record:
+the caller's closure, the call's continuation and the caller's window,
+against the frame below and its handler table -- the throw borrows the
+runtime's empty `Thrown` (`Runtime.caught`, `Thrown.local`), which the
+handler gives back once its value is in the handler's register: the
+interpreter's `regCatch`, or native code's `jitRegCaught` once the
+call's keep cell has it; a throw while it is lent makes its own.
+Anything else captures the frames, so an exception that reaches Go has
+its stack.
+
 ## The bridge
 
 A call the interpreter's handlers make of a function whose calls go to

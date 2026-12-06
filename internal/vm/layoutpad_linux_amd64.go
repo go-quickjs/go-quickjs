@@ -107,13 +107,13 @@ const (
 	layoutPadNU   = 566
 	layoutPadNGU  = -1
 	layoutPadNMU  = -1
-	layoutPadNY   = 520
+	layoutPadNY   = 383
 	layoutPadNGY  = -1
 	layoutPadNMY  = -1
 	layoutPadNV   = 562
 	layoutPadNGV  = -1
 	layoutPadNMV  = -1
-	layoutPadNVT  = 562
+	layoutPadNVT  = 543
 	layoutPadNGVT = -1
 	layoutPadNMVT = 388
 	layoutPadNK   = 107

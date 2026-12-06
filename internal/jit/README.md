@@ -3257,8 +3257,10 @@ records applied natively), gives the handler's register what was thrown,
 its pointer word with Go's write barrier while the collector marks, and
 jumps to the handler's entry, which reads the frame's registers -- on both
 backends, as V8's optimized code goes on at the handler its handler table
-names for a call that throws. Code that leaves an object or a closure
-unmade (escape analysis, `calledClosures`), code whose captured registers
+names for a call that throws. A throw lent the runtime's `Thrown`
+(calls.md, "Throws") is given back there, once the keep cell holds its
+value. Code that leaves an object or a closure unmade (escape analysis,
+`calledClosures`), code whose captured registers
 are in cells of their own (`ir.Program`'s `Cells`), typed code, and a call
 inside an inlined callee have no continuation, and leave at the call as before; so
 does a call Go would otherwise leave at -- the runtime stopped, the code

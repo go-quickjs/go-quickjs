@@ -4765,7 +4765,11 @@ func (r *Runtime) jitRegCompareDone(ctx *abi.Context, idx int, run jitRegRun, rp
 // takes, as regCatch takes it.
 func (r *Runtime) jitRegCaught(ctx *abi.Context, run *jitRegRun, idx, rpc int, err error) bool {
 	th, ok := err.(*Thrown)
-	return ok && rpc < len(run.c.rc.Code) && run.c.rc.HandlerAt(rpc) != nil && r.jitRegCaughtValue(ctx, run, idx, rpc, th.Value)
+	if ok && rpc < len(run.c.rc.Code) && run.c.rc.HandlerAt(rpc) != nil && r.jitRegCaughtValue(ctx, run, idx, rpc, th.Value) {
+		r.releaseCaught(th)
+		return true
+	}
+	return false
 }
 
 // jitRegCaughtValue reports whether native code takes v, what the call of

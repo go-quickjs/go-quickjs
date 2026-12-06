@@ -33,9 +33,9 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).argStack) != 1240 ||
 		unsafe.Offsetof((*Runtime)(nil).atoms) != 8 ||
 		unsafe.Offsetof((*Runtime)(nil).backEdges) != 1528 ||
-		unsafe.Offsetof((*Runtime)(nil).blDue) != 10488 ||
-		unsafe.Offsetof((*Runtime)(nil).blDueN) != 10744 ||
-		unsafe.Offsetof((*Runtime)(nil).blDuePoll) != 10752 ||
+		unsafe.Offsetof((*Runtime)(nil).blDue) != 10496 ||
+		unsafe.Offsetof((*Runtime)(nil).blDueN) != 10752 ||
+		unsafe.Offsetof((*Runtime)(nil).blDuePoll) != 10760 ||
 		unsafe.Offsetof((*Runtime)(nil).charStrings) != 1640 ||
 		unsafe.Offsetof((*Runtime)(nil).cur) != 128 ||
 		unsafe.Offsetof((*Runtime)(nil).frameBase) != 152 ||
@@ -44,9 +44,9 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).frames) != 96 ||
 		unsafe.Offsetof((*Runtime)(nil).intStrings) != 1632 ||
 		unsafe.Offsetof((*Runtime)(nil).interruptCounter) != 1368 ||
-		unsafe.Offsetof((*Runtime)(nil).jit) != 10096 ||
-		unsafe.Offsetof((*Runtime)(nil).jitEnabled) != 10088 ||
-		unsafe.Offsetof((*Runtime)(nil).jitLazyTop) != 10472 ||
+		unsafe.Offsetof((*Runtime)(nil).jit) != 10104 ||
+		unsafe.Offsetof((*Runtime)(nil).jitEnabled) != 10096 ||
+		unsafe.Offsetof((*Runtime)(nil).jitLazyTop) != 10480 ||
 		unsafe.Offsetof((*Runtime)(nil).keyAtoms) != 3704 ||
 		unsafe.Offsetof((*Runtime)(nil).latin1Strings) != 1648 ||
 		unsafe.Offsetof((*Runtime)(nil).maxFrames) != 160 ||

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math"
 	"slices"
 	"sync/atomic"
 	"unsafe"
@@ -1445,7 +1446,18 @@ func (r *Runtime) regAddIndex(f *frame, store uint32, obj, key, b Value, update 
 func (r *Runtime) regThrow(f *frame, c *regCode, next int, regs *[1 << 16]Value) error {
 	pc := next - 1
 	f.pc = uint32(pc) + 1
-	return r.throw(regs[regAt(c.code, pc).A()])
+	v := regs[regAt(c.code, pc).A()]
+	if r.debug == nil && (!v.IsObject() || v.Object().class != ClassError) && (c.rc.HandlerAt(pc) != nil || r.directCatch(f)) {
+		t := r.caught
+		if t == nil {
+			t = &Thrown{local: true}
+		} else {
+			r.caught = nil
+		}
+		t.Value = v
+		return t
+	}
+	return r.throw(v)
 }
 
 // regIn is key in obj.
@@ -1763,4 +1775,31 @@ func (r *Runtime) regFrameThis(f *frame) (this, newTarget Value) {
 		newTarget = f.newTarget
 	}
 	return this, newTarget
+}
+
+// directCatch recognizes a direct window call
+// whose caller has a handler at the recorded instruction.
+func (r *Runtime) directCatch(f *frame) bool {
+	if f.regKind != regFrameCall || r.frameDepth < 2 || f.base < bytecode.RFrameRecRegs {
+		return false
+	}
+	caller := r.frameAt(r.frameDepth - 2)
+	cl := caller.cl
+	if cl == nil || cl.reg == nil || cl.regTyped != nil || len(cl.reg.rc.Handlers) == 0 {
+		return false
+	}
+	pc := int(caller.pc) - 1
+	c := cl.reg
+	if uint(pc) >= uint(len(c.rc.Code)) {
+		return false
+	}
+	switch regAt(c.code, pc).Op() {
+	case bytecode.RCallW, bytecode.RCallMW:
+		rec := regWindow(r.stack, f.base-bytecode.RFrameRecRegs)
+		return rec[0].ref == unsafe.Pointer(cl) &&
+			uintptr(math.Float64bits(rec[1].num)) == uintptr(c.code)+uintptr(pc)*8 &&
+			rec[1].ref == unsafe.Pointer(regWindow(r.stack, caller.base-int(c.locals))) &&
+			c.rc.HandlerAt(pc) != nil
+	}
+	return false
 }

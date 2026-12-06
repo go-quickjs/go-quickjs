@@ -81,3 +81,17 @@ func TestJITThrowsCaughtNatively(t *testing.T) {
 		}
 	}
 }
+
+func TestJITDirectCatchKeepsEscapingThrow(t *testing.T) {
+	// Serial: the write-barrier flag (jitMarkingForTest).
+	for _, marking := range jitMarkingModes() {
+		if marking {
+			jitMarkingForTest(t)
+		}
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		checkDirectCatch(t, r)
+		if r.jit == nil || r.jit.entries == 0 {
+			t.Fatal("no native entries")
+		}
+	}
+}
