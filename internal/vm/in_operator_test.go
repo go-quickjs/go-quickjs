@@ -353,3 +353,22 @@ func TestInOperatorKeysSharingASet(t *testing.T) {
 		}
 	}
 }
+
+// Reflect.has takes the runtime's property walk even where the in
+// operator can answer from a cache. Both must see the same keys and
+// invoke exactly the same traps.
+func TestReflectHasTable(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	setup := strings.Replace(inOperatorSetup, "keys[k] in objects[o]", "Reflect.has(objects[o], keys[k])", 1)
+	if setup == inOperatorSetup {
+		t.Fatal("missing table probe")
+	}
+	v, err := r.Run(compileForTest(t, setup+"\ntable()"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String().Go(), inOperatorCases[0].want; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

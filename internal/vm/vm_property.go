@@ -803,9 +803,6 @@ func (r *Runtime) hasProp(o *Object, key Atom) bool {
 // The `in` operator and Reflect.has both go through it, because a trap that
 // violates an invariant has to be reported rather than turned into a false.
 func (r *Runtime) hasPropErr(o *Object, key Atom) (bool, error) {
-	if p := proxyOf(o); p != nil {
-		return r.proxyHas(p, key)
-	}
 	if o.class == ClassTypedArray {
 		// A numeric key is answered from the buffer and the walk stops there,
 		// so a property of the same name on the prototype is not visible
@@ -815,6 +812,13 @@ func (r *Runtime) hasPropErr(o *Object, key Atom) (bool, error) {
 		}
 	}
 	for ; o != nil; o = o.proto() {
+		if o.class <= ClassArray && !key.IsIndex() {
+			// Named properties are in the shape, apart from array length.
+			if key == atomLength && o.class == ClassArray || o.valn != 0 && o.getOwnVisible(key).ok() {
+				return true, nil
+			}
+			continue
+		}
 		if p := proxyOf(o); p != nil {
 			return r.proxyHas(p, key)
 		}
