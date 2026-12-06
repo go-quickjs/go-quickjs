@@ -578,11 +578,29 @@ func (g *nativeGen) through() {
 	a.LoadU8(RDX, R8, offRCArgs)
 	a.Store(RDI, scr(sEnt), RDX)
 	a.Lea(RSI, RSI, 16)
-	g.enter(enterThrough, g.exit)
+	if !g.throughBridges() {
+		g.enter(enterThrough, g.exit)
+	} else {
+		// A callee whose calls go to the JIT: entered by the bridge, as
+		// call_w's, where its check lets it, else Go's (the exit).
+		jitThrough := a.NewLabel()
+		g.enter(enterThrough, jitThrough)
+		g.outOfLine(func() {
+			a.Bind(jitThrough)
+			g.bridgeCallAs(enterThrough)
+			a.Jmp(g.exit)
+		})
+	}
 	a.Bind(miss)
 	a.StoreImm(RDI, ncMiss, 1)
 	a.Jmp(g.exit)
 }
+
+// throughBridges says through's callee whose calls go to the JIT is
+// entered by the bridge: in the owned variant's handlers, baseline code's
+// calls, not plain's, which the interpreter's calls are made by with the
+// JIT built in or not, its hot set left as it is.
+func (g *nativeGen) throughBridges() bool { return g.s == nil && g.owned }
 
 // enter is the call handler's entry of the callee its site's cache knows,
 // RCX the cache's entry, RSI the window, R9 the kind it is entered as and
@@ -893,7 +911,28 @@ func (g *nativeGen) newW() {
 	a.AddMem(R8, RDI, ncCCBase)
 	a.LoadU8(RDX, R8, offCCJITEnters)
 	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondNE, g.exit)
+	if !g.throughBridges() {
+		// A constructor whose calls go to the JIT: Go's.
+		a.Jcc(CondNE, g.exit)
+	} else {
+		// A constructor whose calls go to the JIT: baseline code's (the
+		// owned variant's) makes its object first and enters its code by
+		// the bridge where its check lets it (below), but one that has no
+		// code to enter -- its compile not done, queued in the background
+		// -- is Go's before its object is made, as the plain variant's:
+		// its object made, the bridge's check would send the construction
+		// to Go, which makes its object again.
+		toJIT := a.NewLabel()
+		a.Jcc(CondE, toJIT)
+		a.Load(RDX, R8, ccRel(off("closureCode.jitReg")))
+		a.Op(Test, RDX, RDX, true)
+		a.Jcc(CondE, g.exit)
+		a.CmpMemImm8(RDX, off("jitRegEntry.in"), 0)
+		a.Jcc(CondE, g.exit)
+		a.CmpMemImm8(RDX, off("jitRegEntry.code"), 0)
+		a.Jcc(CondE, g.exit)
+		a.Bind(toJIT)
+	}
 	// nativeNew(regs, w, pc, ctx): the func value in DX.
 	a.Store(RDI, ncIP, RBX)
 	a.Store(RDI, ncBudget, R11)
@@ -930,7 +969,25 @@ func (g *nativeGen) newW() {
 	a.StoreImm(RDI, scr(sEnt), 1)
 	a.Bind(plain)
 	a.MovImm(R9, uint64(regCallEnter))
-	g.enter(enterNew, g.exit)
+	if !g.throughBridges() {
+		g.enter(enterNew, g.exit)
+	} else {
+		// A base constructor whose calls go to the JIT, its object made:
+		// entered by the bridge, its frame a construction's, whose result
+		// the bridge's return makes (bridgeAdapter); else Go's, by the
+		// exit, as before the object was made.
+		jitNew := a.NewLabel()
+		g.enter(enterNew, jitNew)
+		g.outOfLine(func() {
+			a.Bind(jitNew)
+			g.bridgeCallAs(enterNew)
+			// Refused, its object made: counted (JITBridgeNewToGo).
+			a.Load(R8, RDI, ncRT)
+			a.Load(R8, R8, rtRel(off("Runtime.jit")))
+			a.IncMem(R8, off("jitState.bridgeNewToGo"))
+			a.Jmp(g.exit)
+		})
+	}
 	a.Bind(done)
 	g.next()
 }

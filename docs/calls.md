@@ -130,6 +130,21 @@ the code records feedback it counts the call at its site itself, at an
 address fixed at the compile; the plain handlers are byte for byte what
 they were.
 
+A callee whose calls go to the optimizing tier the owned handlers enter
+by the bridge (below) for every kind of call they make of it: a call, a
+method's, a call through Function.prototype.call -- the callee one
+register on, its this the call's first operand, coerced as the site's
+cache says (`through`) -- and a construction of a base constructor with
+no fields to initialize, its object made first as the interpreter's
+construction makes it (`nativeNew`), the frame a construction's, whose
+result the bridge's return makes: what is not an object returned gives
+the object (`bridgeAdapter`), as V8's `JSConstructStubGeneric` enters
+whatever code a constructor has. A derived class's constructor, or one
+that reads `new.target`, is Go's, as before: the bridge's link is given
+to neither (`jitBridgeLink`), nor to a callee that keeps its arguments.
+The plain handlers, which the interpreter's calls are made by, are as
+they were.
+
 ## The entry word
 
 A template's entry word (`closureCode.jitBLEntry`) is the address its

@@ -548,6 +548,9 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 		r.regKeepWindow(nb, int(e.rc.keep), n)
 	}
 	if jitBuilt {
+		// The link the owned handlers' bridge enters its code by from now
+		// on, as nativeJITCall gives it to a call's callee.
+		r.jitBridgeLink(e.cl, e.rc)
 		r.jitNoteThrough(e.cl)
 	}
 	v, err := r.regEnterW(o, e.cl, e.rc, nb, n, r.stack[nb+2:nb+2+n], Undefined)
@@ -1155,6 +1158,13 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 		return r.construct(callee, args)
 	}
 	cl := fd.closure
+	if jitBuilt && cl.jitEnters && cl.reg != nil && fd.fieldInit() == nil {
+		// The link the owned handlers' bridge enters its code by from now
+		// on, as nativeJITCall gives it to a call's callee: a base
+		// constructor with no fields to initialize, whose frame a
+		// construction's entry makes whole.
+		r.jitBridgeLink(cl, cl.reg)
+	}
 	if jitBuilt && cl.jitEnters && cl.reg != nil && r.jitBLTierOn() {
 		// Its baseline budget spent: the tier's check, which a
 		// construction that makes no frame (leafForward) would not reach;

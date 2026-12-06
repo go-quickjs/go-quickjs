@@ -190,6 +190,9 @@ func (r *Runtime) jitBridgeLink(*closure, *regCode) {}
 // JITBridgeCounts is none: no JIT.
 func (r *Runtime) JITBridgeCounts() (ins, noContext, goNoContext uint64) { return 0, 0, 0 }
 
+// JITBridgeNewToGo is none: no JIT.
+func (r *Runtime) JITBridgeNewToGo() uint64 { return 0 }
+
 // JITInCounts is none: no JIT.
 func (r *Runtime) JITInCounts() (ins, fallbacks, attaches, regions uint64) { return 0, 0, 0, 0 }
 

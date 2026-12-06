@@ -368,6 +368,11 @@ func TestJITInNestedReads(t *testing.T) {
 // interpreter's answers, idle and marking, a native context given in each
 // context about once for the runs Go entered, and no depth off.
 func TestJITInRebinds(t *testing.T) {
+	// The drivers' calls through call are Go's while the drivers run in the
+	// interpreter; given baseline code -- QJS_JIT_STRESS's threshold gives it
+	// at a first call -- their calls are the owned handlers', which enter the
+	// code by the bridge, no run of Go's.
+	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	const setup = `
 	function c(x) { if (x % 13 === 4) throw new RangeError("c" + x); return x + 1 }
 	function stk(x) { try { null.p } catch (e) { return e.stack.split(String.fromCharCode(10)).slice(1, 5).map(l => l.trim().split(" ")[1]).join("/") } }

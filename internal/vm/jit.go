@@ -2002,6 +2002,11 @@ type jitState struct {
 	// drivesFree are the drives the native loop's levels' runs took and gave
 	// back (jitDriveNew, jitDriveFree), cleared.
 	drivesFree []*jitDrive
+	// bridgeNewToGo counts the constructions baseline code's handlers made
+	// the object of and then left to Go, the bridge's check refusing the
+	// constructor's code, Go making the object again: its census's
+	// (JITBridgeNewToGo).
+	bridgeNewToGo uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

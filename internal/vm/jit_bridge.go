@@ -320,6 +320,16 @@ func (r *Runtime) JITBridgeCounts() (ins, noContext, goNoContext uint64) {
 	return 0, 0, 0
 }
 
+// JITBridgeNewToGo is how many constructions baseline code's handlers made
+// the object of and then left to Go, the bridge's check refusing the
+// constructor's code (jitState's bridgeNewToGo).
+func (r *Runtime) JITBridgeNewToGo() uint64 {
+	if s := r.jit; s != nil {
+		return s.bridgeNewToGo
+	}
+	return 0
+}
+
 // jitBridgeClean clears, as the runtime's turn ends with no frame running
 // (jitReturned), what the levels the bridge entered since the last look
 // left in the contexts they ran in -- their closures, captured bindings,

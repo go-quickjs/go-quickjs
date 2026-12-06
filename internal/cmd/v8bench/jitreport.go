@@ -87,6 +87,8 @@ type jitReportState struct {
 	// bridge is the runtime's bridge counts at the last report
 	// (JITBridgeCounts).
 	bridge [3]uint64
+	// newToGo is the runtime's JITBridgeNewToGo at the last report.
+	newToGo uint64
 	// in is the runtime's counts of the optimizing tier's calls by the
 	// handlers at the last report (JITInCounts).
 	in [4]uint64
@@ -487,6 +489,9 @@ func (r runtimeOf) Report(name string) {
 	ins, noCtx, goNoCtx := v.JITBridgeCounts()
 	fmt.Printf("  jit: %d calls entered code by the bridge, %d left to Go for no context free, %d runs Go did not enter for none\n",
 		ins-jitReport.bridge[0], noCtx-jitReport.bridge[1], goNoCtx-jitReport.bridge[2])
+	newToGo := v.JITBridgeNewToGo()
+	fmt.Printf("  jit: %d constructions left to Go by the bridge's check after their object was made\n", newToGo-jitReport.newToGo)
+	jitReport.newToGo = newToGo
 	fmt.Printf("  jit: parked %d times as the runtime returned to its host, %d functions' code, %d put back as it was\n",
 		st.Parkings-was.Parkings, st.Parked-was.Parked, st.Unparked-was.Unparked)
 	jitReport.stats, jitReport.flushed = st, flushed

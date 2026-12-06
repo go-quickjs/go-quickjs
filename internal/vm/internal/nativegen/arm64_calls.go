@@ -671,7 +671,22 @@ func (g *armGen) newW() {
 	a.Load(r8, r8, offClCode)
 	g.addMem(r8, rCtx, ncCCBase)
 	a.LoadU8(rD, r8, offCCJITEnters)
-	a.Cbnz(rD, g.exit, false)
+	if !g.throughBridges() {
+		// A constructor whose calls go to the JIT: Go's.
+		a.Cbnz(rD, g.exit, false)
+	} else {
+		// As amd64's: one with no code to enter Go's before its object
+		// is made.
+		toJIT := a.NewLabel()
+		a.Cbz(rD, toJIT, false)
+		a.Load(rD, r8, ccRel(off("closureCode.jitReg")))
+		a.Cbz(rD, g.exit, true)
+		a.Load(r9, rD, off("jitRegEntry.in"))
+		a.Cbz(r9, g.exit, true)
+		a.Load(r9, rD, off("jitRegEntry.code"))
+		a.Cbz(r9, g.exit, true)
+		a.Bind(toJIT)
+	}
 	// nativeNew(regs, w, pc, ctx), as litCall calls nativeLit.
 	a.Store(rCtx, ncIP, rIP)
 	a.Store(rCtx, ncBudget, rBud)
@@ -706,7 +721,22 @@ func (g *armGen) newW() {
 	g.storeImm(rCtx, scr(sEnt), 1)
 	a.Bind(plain)
 	a.MovImm(r9, uint64(regCallEnter))
-	g.enter(enterNew, g.exit)
+	if !g.throughBridges() {
+		g.enter(enterNew, g.exit)
+	} else {
+		// Entered by the bridge where its check lets it, as amd64's.
+		jitNew := a.NewLabel()
+		g.enter(enterNew, jitNew)
+		g.outOfLine(func() {
+			a.Bind(jitNew)
+			g.bridgeCallAs(enterNew)
+			// Refused, its object made: counted, as amd64's.
+			a.Load(r8, rCtx, ncRT)
+			a.Load(r8, r8, rtRel(off("Runtime.jit")))
+			g.incMem(r8, off("jitState.bridgeNewToGo"), 1)
+			a.B(g.exit)
+		})
+	}
 	a.Bind(done)
 	g.next()
 }
@@ -759,11 +789,26 @@ func (g *armGen) through() {
 	a.LoadU8(rD, r8, offRCArgs)
 	a.Store(rCtx, scr(sEnt), rD)
 	a.AddImm(rS, rS, 16, true)
-	g.enter(enterThrough, g.exit)
+	if !g.throughBridges() {
+		g.enter(enterThrough, g.exit)
+	} else {
+		// A callee whose calls go to the JIT: entered by the bridge, as
+		// amd64's.
+		jitThrough := a.NewLabel()
+		g.enter(enterThrough, jitThrough)
+		g.outOfLine(func() {
+			a.Bind(jitThrough)
+			g.bridgeCallAs(enterThrough)
+			a.B(g.exit)
+		})
+	}
 	a.Bind(miss)
 	g.storeImm(rCtx, ncMiss, 1)
 	a.B(g.exit)
 }
+
+// throughBridges is amd64's.
+func (g *armGen) throughBridges() bool { return g.owned }
 
 // reflect is a call of the realm's Reflect.construct, as amd64's:
 // nativeReflect called through callH with no exit, then the constructor

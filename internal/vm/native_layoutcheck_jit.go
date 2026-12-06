@@ -200,6 +200,7 @@ func init() {
 		unsafe.Offsetof((*jitShared)(nil).stackBase) != 32 ||
 		unsafe.Offsetof((*jitState)(nil).bounds) != 2440 ||
 		unsafe.Offsetof((*jitState)(nil).bridgeIns) != 7968 ||
+		unsafe.Offsetof((*jitState)(nil).bridgeNewToGo) != 10912 ||
 		unsafe.Offsetof((*jitState)(nil).bridgeNoCtx) != 7976 ||
 		unsafe.Offsetof((*jitState)(nil).bridged) != 7936 ||
 		unsafe.Offsetof((*jitState)(nil).ctxTop) != 7336 ||

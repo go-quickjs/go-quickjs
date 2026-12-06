@@ -16,7 +16,15 @@ import (
 // frame's making, enter's copy for the bridge (out of line), which goes
 // on in the bridge's entry of the code (the context's bridgeIn) -- and 0
 // where not, on to Go's call (light), what follows.
-func (g *nativeGen) bridgeCall() {
+func (g *nativeGen) bridgeCall() { g.bridgeCallAs(enterCall) }
+
+// bridgeCallAs is bridgeCall for a callee entered as mode: a call's
+// (enterCall), one through Function.prototype.call (enterThrough), its
+// window one register on and its argument count in the scratch's sArgc,
+// or a construction's (enterNew), its object in its window's register 1,
+// its frame a construction's, whose result the bridge's return makes
+// (bridgeAdapter).
+func (g *nativeGen) bridgeCallAs(mode int) {
 	a := g.a
 	back, copyAt := a.NewLabel(), a.NewLabel()
 	a.LeaLabel(R8, back)
@@ -29,7 +37,7 @@ func (g *nativeGen) bridgeCall() {
 		g.bridging = true
 		saved := g.entFast
 		g.entFast = false
-		g.enter(enterCall, copyAt)
+		g.enter(mode, copyAt)
 		g.entFast = saved
 		g.bridging = false
 	})
@@ -384,6 +392,21 @@ func (g *nativeGen) bridgeAdapter() {
 	a.Store(RCX, off("jitEntry.bridgeWork"), RAX)
 	a.Bind(none)
 	a.Load(R12, RDI, ncRegs)
+	// A construction's frame (enterNew's): what is not an object returned
+	// gives its receiver, register 1, as ret makes a construction's result.
+	notCtor := a.NewLabel()
+	a.Load(RSI, RDI, ncNF)
+	a.LoadU8(RCX, RSI, offFRegKind)
+	a.OpImm(Cmp, RCX, regFrameConstruct, false)
+	a.Jcc(CondNE, notCtor)
+	a.Load(RCX, RDI, scr(sV0))
+	a.CmpMem(RCX, RDI, ncObjBits, true)
+	a.Jcc(CondE, notCtor)
+	a.Load(RCX, R12, 16)
+	a.Store(RDI, scr(sV0), RCX)
+	a.Load(RCX, R12, 24)
+	a.Store(RDI, scr(sV1), RCX)
+	a.Bind(notCtor)
 	a.Load(R13, RDI, ncTable)
 	a.Load(R15, RDI, ncIC)
 	a.Load(R10, RDI, ncWB)

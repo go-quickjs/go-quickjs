@@ -15,7 +15,10 @@ import (
 
 // bridgeCall is amd64's: rC the site's cache entry, rS the window, r9 the
 // kind, rW the instruction; the check's way back in rK, its answer rD.
-func (g *armGen) bridgeCall() {
+func (g *armGen) bridgeCall() { g.bridgeCallAs(enterCall) }
+
+// bridgeCallAs is amd64's: bridgeCall for a callee entered as mode.
+func (g *armGen) bridgeCallAs(mode int) {
 	a := g.a
 	back, copyAt := a.NewLabel(), a.NewLabel()
 	a.Adr(rK, back)
@@ -26,7 +29,7 @@ func (g *armGen) bridgeCall() {
 	g.outOfLine(func() {
 		a.Bind(copyAt)
 		g.bridging = true
-		g.enter(enterCall, copyAt)
+		g.enter(mode, copyAt)
 		g.bridging = false
 	})
 }
@@ -310,6 +313,21 @@ func (g *armGen) bridgeAdapter() {
 	a.Store(rW, off("jitEntry.bridgeWork"), rC)
 	a.Bind(none)
 	a.Load(rRegs, rCtx, ncRegs)
+	// A construction's frame: its result, where not an object, its
+	// receiver, register 1, as amd64's.
+	notCtor := a.NewLabel()
+	a.Load(r8, rCtx, ncNF)
+	a.LoadU8(r9, r8, offFRegKind)
+	a.CmpImm(r9, int64(regFrameConstruct), false)
+	a.BCond(NE, notCtor)
+	a.Load(r9, rCtx, scr(sV0))
+	g.cmpMem(r9, rCtx, ncObjBits)
+	a.BCond(EQ, notCtor)
+	a.Load(r9, rRegs, 16)
+	a.Store(rCtx, scr(sV0), r9)
+	a.Load(r9, rRegs, 24)
+	a.Store(rCtx, scr(sV1), r9)
+	a.Bind(notCtor)
 	a.Load(rTab, rCtx, ncTable)
 	a.Load(rIC, rCtx, ncIC)
 	a.Load(rTag, rCtx, ncTagBase)
