@@ -3632,7 +3632,8 @@ func (r *Runtime) jitRegGoCall(ctx *abi.Context, idx int) bool {
 	rpc := int(ctx.ExitPC)
 	judged := run.osr && run.e != nil && run.e.life != nil && r.jitRegGoSettled(ctx, run.c, rpc) && !r.jitRegGoLearned(run.e, run.c, ctx, rpc)
 	run.leave = judged && r.jitRegRunGoProfit(run.e, run, rpc)
-	ok := r.jitRegGoCallOn(ctx, idx, *run)
+	snapshot := *run
+	ok := r.jitRegGoCallOn(ctx, idx, &snapshot)
 	if judged && !ok && ctx.GoStatus == abi.GoCaught {
 		// What it threw native code takes at the frame's handler
 		// (jitRegCaughtValue): what it cost is the throw's, which the
@@ -3727,7 +3728,7 @@ func jitRegWideCall(w bytecode.RInstr) bool {
 
 // jitRegGoCallOn is jitRegGoCall on run's frame, the run's own or a level's
 // of its native calls (jitRegGoCallNested).
-func (r *Runtime) jitRegGoCallOn(ctx *abi.Context, idx int, run jitRegRun) bool {
+func (r *Runtime) jitRegGoCallOn(ctx *abi.Context, idx int, run *jitRegRun) bool {
 	// Go's call for native code, whose frame holds its locals where its
 	// slots cannot say: exec's leaf is told nothing (reuseCallRest).
 	r.reuseQuiet++
@@ -3737,11 +3738,11 @@ func (r *Runtime) jitRegGoCallOn(ctx *abi.Context, idx int, run jitRegRun) bool 
 }
 
 // jitRegGoCallMade is jitRegGoCallOn's call.
-func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) bool {
+func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bool {
 	s := r.jit
 	if jitGoInline(ctx) {
 		// A call of a function made from an inlined frame (jitGoFrameCall).
-		return r.jitRegGoCallInlined(ctx, idx, run)
+		return r.jitRegGoCallInlined(ctx, idx, *run)
 	}
 	f, c := run.f, run.c
 	rpc := int(ctx.ExitPC)
@@ -3758,7 +3759,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 	if op == bytecode.RIterNext && (kind == abi.GoCallStepResult || kind == abi.GoCallMethod) {
 		// A loop's step that calls its iterator's next natively
 		// (regStepSites): the call of Go of its answer, or of the next.
-		return r.jitRegStepCallMade(ctx, idx, run, rpc, kind)
+		return r.jitRegStepCallMade(ctx, idx, *run, rpc, kind)
 	}
 	if kind == abi.GoCallStep && op == bytecode.RIterNext {
 		// A loop's step over a generator native code may resume once
@@ -3766,25 +3767,25 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		r.jitRegGenStepSeen(f, run.e, rpc, jitGoArg(ctx, 0))
 		if st := cursorOf(jitGoArg(ctx, 0)); st != nil && !st.done && st.arr == nil && !st.forIn &&
 			(r.genNextFn == nil || st.next.ref != unsafe.Pointer(r.genNextFn)) {
-			return r.jitRegStepMade(ctx, idx, run, rpc, st)
+			return r.jitRegStepMade(ctx, idx, *run, rpc, st)
 		}
 	}
 	if op == bytecode.RIterStep && kind == abi.GoCallFill || op == bytecode.RIterRest && kind == abi.GoCallRest {
 		// A destructuring's step that native code had none of its own for,
 		// or its rest element: made here.
-		return r.jitRegIterMade(ctx, idx, run, rpc, w)
+		return r.jitRegIterMade(ctx, idx, *run, rpc, w)
 	}
 	if kind == abi.GoCallWhole && op == bytecode.RCallSpread && w.X() == bytecode.RCallSpreadIterable && w.C() == 0 {
-		return r.jitRegSpreadCall(ctx, idx, run, rpc, w)
+		return r.jitRegSpreadCall(ctx, idx, *run, rpc, w)
 	}
 	if kind == abi.GoCallCompare {
 		// A branch's comparison of its operands (jitCompareGo).
-		return r.jitRegCompareMade(ctx, idx, run, rpc, w)
+		return r.jitRegCompareMade(ctx, idx, *run, rpc, w)
 	}
 	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps) {
 		// A class linked to its parent, an object spread that runs a
 		// getter: made on the operands, not run whole.
-		return r.jitRegOpMade(ctx, idx, run, rpc, w)
+		return r.jitRegOpMade(ctx, idx, *run, rpc, w)
 	}
 	if kind == abi.GoCallWhole || kind == abi.GoCallStep && op == bytecode.RIterNext || kind == abi.GoCallForOf && op == bytecode.RForOfStart ||
 		kind == abi.GoCallForIn && op == bytecode.RForInStart {
@@ -3793,10 +3794,10 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		return r.jitRegWhole(ctx, idx, run, rpc)
 	}
 	if op == bytecode.RSuperCall && kind == abi.GoCallSuper {
-		return r.jitRegSuperMade(ctx, idx, run, rpc, w)
+		return r.jitRegSuperMade(ctx, idx, *run, rpc, w)
 	}
 	if op == bytecode.RApplyArgs && kind == abi.GoCallForward {
-		return r.jitRegForwardMade(ctx, idx, run, rpc)
+		return r.jitRegForwardMade(ctx, idx, *run, rpc)
 	}
 	if op == bytecode.RTypeof && kind == abi.GoCallTypeOf {
 		// typeof's name, as rhTypeof makes it, which runs nothing.
@@ -3834,7 +3835,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		if err == nil && op != bytecode.RSetProp {
 			// A read native code did not find, learned as at an exit
 			// (jitRegReadSeen).
-			r.jitRegReadSeen(f, c, run, rpc, recv)
+			r.jitRegReadSeen(f, c, *run, rpc, recv)
 		}
 		if err == nil && !run.e.invalid && int(w.C()) < len(f.cl.ic) && f.cl.ic[w.C()].getter {
 			// A site whose cache holds an accessor, asked before the call:
@@ -3846,7 +3847,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)
 		}
-		if err != nil && r.jitRegCaught(ctx, &run, idx, rpc, err) {
+		if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
 			return false
 		}
 		if err != nil || r.stopped != nil || run.e.invalid || run.leave {
@@ -3869,7 +3870,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)
 		}
-		if err != nil && r.jitRegCaught(ctx, &run, idx, rpc, err) {
+		if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
 			return false
 		}
 		if err != nil || r.stopped != nil || run.e.invalid || run.leave {
@@ -3894,7 +3895,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 	if (op == bytecode.RCallW || op == bytecode.RCallMW) && !jitRegWideCall(w) && jitInClosure(jitGoArg(ctx, int(kind))) {
 		// The calls of the callee after it the handlers' (jitIn), its
 		// level given a native context for them.
-		r.jitInGoCall(ctx, idx, &run, jitGoArg(ctx, int(kind)))
+		r.jitInGoCall(ctx, idx, run, jitGoArg(ctx, int(kind)))
 	}
 	top := r.stackTop
 	end := top + 2 + argc
@@ -4053,10 +4054,10 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run jitRegRun) boo
 		// same.
 		r.jitRegForEachSeen(f, run.e, rpc, callee, this, first, argc)
 	}
-	if err != nil && r.jitRegCaught(ctx, &run, idx, rpc, err) {
+	if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
 		return false
 	}
-	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
+	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 		return false
 	}
@@ -4479,16 +4480,16 @@ func jitRegCallSettle(e *jitRegEntry, c *regCode, rpc int, callee Value) {
 func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
 	if ctx.Live != 0 || ctx.Cells != nil || r.meter != nil || run.e == nil || run.e.p == nil ||
 		int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 3 {
-		return r.jitRegWhole(ctx, idx, run, rpc)
+		return r.jitRegWhole(ctx, idx, &run, rpc)
 	}
 	p, base := run.e.p, int(w.A())
 	if p.IsCaptured(base) || p.IsCaptured(base+1) || p.IsCaptured(base+2) || p.IsCaptured(int(w.B())) {
-		return r.jitRegWhole(ctx, idx, run, rpc)
+		return r.jitRegWhole(ctx, idx, &run, rpc)
 	}
 	args := jitGoArg(ctx, 2)
 	elems, ok := r.jitDenseElems(args)
 	if !ok {
-		return r.jitRegWhole(ctx, idx, run, rpc)
+		return r.jitRegWhole(ctx, idx, &run, rpc)
 	}
 	target, this := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
 	run.f.pc = uint32(rpc) + 1
@@ -4523,7 +4524,7 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 // instruction wrote, or the handler's, written over the exit's records,
 // the instruction not run again. On a native callee's frame (a level),
 // what reads the frame's this is left to the exit.
-func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int) bool {
+func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int) bool {
 	s := r.jit
 	f, c, e, wb := run.f, run.c, run.e, run.wb
 	if e == nil || e.p == nil {
@@ -4632,7 +4633,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run jitRegRun, rpc int)
 		// not for != and a negated one (the branch's When).
 		v, done = Bool((next == target) == in.When), next == target
 	}
-	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, &run, idx, rpc, r.stack[wb+int(h.Reg)]) {
+	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, run, idx, rpc, r.stack[wb+int(h.Reg)]) {
 		// Caught by the frame's handler, which native code goes on at
 		// (jitRegCaughtValue): the frame's registers as the code found
 		// them, which its continuation writes.

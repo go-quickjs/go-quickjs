@@ -47,7 +47,8 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 		if len(s.regRuns) == 0 || r.jitRegRootOf(idx) < 0 {
 			return jitRegRun{}, false, false
 		}
-		l, found := r.jitRegLevelAt(idx)
+		var l jitRegLevel
+		found := r.jitRegLevelAt(idx, &l)
 		if !found {
 			return jitRegRun{}, false, false
 		}

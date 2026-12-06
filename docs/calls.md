@@ -567,7 +567,12 @@ again by the loop where the call of Go goes on (`jitLevelEnter`, the
 loop's level's context's `LevelAt`). For a native callee's level Go makes
 first what its call of Go made of the levels below it -- their depths,
 the level's frame (`jitRegNestedBegin`, which `jitRegGoCallNested`
-shares) -- and ends them after (`jitRegNestedEnd`). A throw never enters
+shares), the level itself made in the call's record (`jitNestedCall`),
+which the frame's making and its end use -- and ends them after
+(`jitRegNestedEnd`). The call's dispatch (`jitRegGoCallOn`) is given the
+run it is made on by its address: a native callee's, made on Go's stack
+for the call, and the run's own a copy of its entry in `regRuns`, which
+a callback the call runs may grow and move. A throw never enters
 the level at its record's second address: Go meets every throw of the
 frame `jitIn` made.
 

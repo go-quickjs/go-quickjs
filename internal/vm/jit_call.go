@@ -2501,7 +2501,7 @@ func (r *Runtime) jitRegForwardReceiver(cl *closure, wb int, this Value) {
 	r.stack[wb+1] = this
 }
 
-// jitRegLevelAt is the level of the native call running in context i,
+// jitRegLevelAt fills l from the native call running in context i,
 // its code pinned (jitRegEntry's levels), or false where it is none of
 // register code's. Its code is the one its context names (abi.Context's
 // Code, jitRegCodeNamed), which the code's entry stored as the call made
@@ -2512,30 +2512,30 @@ func (r *Runtime) jitRegForwardReceiver(cl *closure, wb int, this Value) {
 // returns. A context names nothing where Go runs the callee
 // (abi.ExitEnter): its level goes on in its function's code now, if any
 // (jitRegCodeNow).
-func (r *Runtime) jitRegLevelAt(i int) (jitRegLevel, bool) {
+func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	s := r.jit
 	c := s.ssaCtxs[i]
 	cl := (*closure)(c.Closure)
 	if cl == nil || cl.reg == nil {
-		return jitRegLevel{}, false
+		return false
 	}
 	e := r.jitRegCodeNamed(c)
 	if e == nil {
 		e = r.jitRegCodeNow(cl)
 	}
 	if e == nil || e.code == nil || e.p == nil {
-		return jitRegLevel{}, false
+		return false
 	}
 	if h := r.jitTest.levelFound; h != nil {
 		h(r, i, e)
 	}
 	e.levels++
 	s.regLevelsFound++
-	l := jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(c.Base), back: c.ReturnTo, base: c.Base}
+	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(c.Base), back: c.ReturnTo, base: c.Base}
 	if cl.fn.Generator {
-		r.jitRegGenLevel(&l, c)
+		r.jitRegGenLevel(l, c)
 	}
-	return l, true
+	return true
 }
 
 // jitRegPushLevel makes the VM's frame of a level, as regEnterW makes a
@@ -2687,7 +2687,7 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	cpc := int(ctx.ExitPC)
 	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
-	ok := r.jitRegGoCallOn(ctx, idx, jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
+	ok := r.jitRegGoCallOn(ctx, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
 	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 	r.jitRegNestedEnd(&n, root)
 	return ok
@@ -2715,7 +2715,7 @@ type jitNestedCall struct {
 // at too (jitInEnd).
 func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	s := r.jit
-	run := s.regRuns[root]
+	run := &s.regRuns[root]
 	rpc, _ := jit.CallPC(s.ssaCtxs[root])
 	// Its caller's call, which says whether it is a construction's: its
 	// code's, or, made from a callee it inlined, the innermost inlined
@@ -2733,12 +2733,11 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	if caller == nil {
 		return false
 	}
-	l, found := r.jitRegLevelAt(idx)
-	if !found {
+	if !r.jitRegLevelAt(idx, &n.l) {
 		return false
 	}
 	run.f.pc = uint32(rpc) + 1
-	r.jitRegConstructs(&l, caller, at)
+	r.jitRegConstructs(&n.l, caller, at)
 	depthBefore := r.frameDepth
 	lazy := idx - root - 1
 	if lazy != 0 {
@@ -2754,14 +2753,15 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	if s.jitInLoopBelow(idx) != 0 {
 		r.jitRegPushLoopFrame(s.ssaCtxs[ci].Loop, Undefined)
 	}
-	f := r.jitRegPushLevel(&l, 0)
+	f := r.jitRegPushLevel(&n.l, 0)
 	if lazy != 0 {
 		s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, realm: r.Realm})
 		r.jitLazyTop = depthBefore + lazy
 		s.lazyCalls++
 		s.regLazyLevelsPut += uint64(lazy)
 	}
-	*n = jitNestedCall{l: l, f: f, root: root, depthBefore: depthBefore, lazy: lazy, ctxTop: s.ctxTop, top: r.stackTop}
+	n.f, n.root, n.depthBefore, n.lazy = f, root, depthBefore, lazy
+	n.ctxTop, n.top = s.ctxTop, r.stackTop
 	s.ctxTop = max(n.ctxTop, idx+1)
 	return true
 }
@@ -2831,7 +2831,8 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 	lbase, fbase := len(s.regNestLevels), len(s.regNestFrames)
 	ok := true
 	for i := s.calleeCtxOf(root); i <= idx; i = s.calleeCtxOf(i) {
-		l, found := r.jitRegLevelAt(i)
+		var l jitRegLevel
+		found := r.jitRegLevelAt(i, &l)
 		if !found {
 			ok = false
 			break
@@ -2885,7 +2886,7 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 		cpc := int(ctx.ExitPC)
 		learned := r.jitRegGoLearned(last.e, last.c, ctx, cpc)
 		r.jitRegCalleeProfitOf(last.e, cpc, learned)
-		ok = r.jitRegGoCallOn(ctx, idx, jitRegRun{f: frames[len(frames)-1], c: last.c, e: last.e, wb: last.wb, own: -1, root: root})
+		ok = r.jitRegGoCallOn(ctx, idx, &jitRegRun{f: frames[len(frames)-1], c: last.c, e: last.e, wb: last.wb, own: -1, root: root})
 		s.regGoMark = jitRegGoMark{e: last.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 		s.ctxTop = ctxTop
 		for k := len(frames) - 1; k >= 0; k-- {
@@ -2946,7 +2947,8 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		if j >= lz.idx {
 			break
 		}
-		l, found := r.jitRegLevelAt(j)
+		var l jitRegLevel
+		found := r.jitRegLevelAt(j, &l)
 		p, _ := jit.CallPC(ctxs[j])
 		if !found {
 			f := r.pushFrame()
@@ -3188,7 +3190,8 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 	s := r.jit
 	var levels []jitRegLevel
 	for i := s.calleeCtxOf(idx); i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall; i = s.calleeCtxOf(i) {
-		l, ok := r.jitRegLevelAt(i)
+		var l jitRegLevel
+		ok := r.jitRegLevelAt(i, &l)
 		if !ok {
 			// Native code calls only register code natively from register
 			// code, and its levels' code stays in the cache while they run.
