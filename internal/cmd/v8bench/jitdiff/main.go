@@ -352,6 +352,7 @@ var (
 	reTakes   = regexp.MustCompile(`^  jit: levels the bridge entered taken over by Go: (\d+) at a call of Go, (\d+) at an exit(?:; (\d+) runs Go entered driven by the native loop)?`)
 	reLoops   = regexp.MustCompile(`^  jit: runs in a native loop of their own, by kind: (.*)$`)
 	reUnloop  = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
+	reUnwound = regexp.MustCompile(`^  jit: levels Go unwound run as frames of the native loop: (\d+) finished, (\d+) resumed`)
 	reJudged  = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
 	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
 	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
@@ -483,6 +484,11 @@ func parseFile(b bench, path string) *report {
 		}
 		if m := reUnloop.FindStringSubmatch(l); m != nil {
 			r.counters["runs Go entered with no loop"] += num(m[1])
+			continue
+		}
+		if m := reUnwound.FindStringSubmatch(l); m != nil {
+			r.counters["unwound levels as the loop's frames: finished"] += num(m[1])
+			r.counters["unwound levels as the loop's frames: resumed"] += num(m[2])
 			continue
 		}
 		if m := reLoops.FindStringSubmatch(l); m != nil {

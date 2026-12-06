@@ -4466,7 +4466,12 @@ code now (`jitRegCodeNow`):
   its code is still valid, or, its call's state written to its window
   (`jit.ExpandCall`), by Go, the answer to the call's register or the
   exception to the level's handlers (`regPending`), on from there; and the
-  run's own code goes on after the call the same way (`jitRegStretch`). A
+  run's own code goes on after the call the same way (`jitRegStretch`).
+  Where a native loop runs the run's stretch, the levels are frames of
+  that loop instead, each with a frame record whose continuation is the
+  feedback block's `levelBack`, finished and resumed by the loop as its
+  frames end (vm's `jitUnwindBegin`, `jitLevelEnded`; docs/calls.md, "The
+  optimizing tier's driver"), none a loop of its own nor a Go recursion. A
   frame given to a callee by a call in tail position (`errRegRestart`,
   `errTailCall`) is finished as `regEnterW` finishes one, in the callee's
   native code where it has some (`regRestartRun`). A derived

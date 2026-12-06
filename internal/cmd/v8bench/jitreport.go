@@ -112,6 +112,8 @@ type jitReportState struct {
 	loopRunsBy map[string]uint64
 	// unlooped is the runtime's JITLoopUnneeded at the last report.
 	unlooped uint64
+	// unwound is the runtime's JITUnwoundLevels at the last report.
+	unwound [2]uint64
 }
 
 // codeDump is -jitcode's file, open until the process exits.
@@ -925,8 +927,9 @@ func baselineSwitches() {
 // reportEntries prints, since the last report, Go's entries of optimized
 // code by where they came from (JITGoEntries), the levels the handlers'
 // bridge entered that Go took over (JITBridgeTakes), the runs Go entered
-// that the native loop drove (JITLoopRuns), those it entered with no loop
-// (JITLoopUnneeded), and the code judged
+// that the native loop drove (JITLoopRuns), the levels Go unwound that ran
+// as frames of the native loop (JITUnwoundLevels), those it entered with
+// no loop (JITLoopUnneeded), and the code judged
 // slow (JITSlowJudged): the crossings of Go between native frames.
 func reportEntries(v *vm.Runtime) {
 	entries := v.JITGoEntries()
@@ -955,6 +958,10 @@ func reportEntries(v *vm.Runtime) {
 	}
 	jitReport.loopRunsBy = by
 	fmt.Printf("  jit: runs in a native loop of their own, by kind: %s\n", strings.Join(parts, "; "))
+	finished, resumed := v.JITUnwoundLevels()
+	fmt.Printf("  jit: levels Go unwound run as frames of the native loop: %d finished, %d resumed\n",
+		finished-jitReport.unwound[0], resumed-jitReport.unwound[1])
+	jitReport.unwound = [2]uint64{finished, resumed}
 	unlooped := v.JITLoopUnneeded()
 	fmt.Printf("  jit: runs Go entered with no loop: %d\n", unlooped-jitReport.unlooped)
 	jitReport.unlooped = unlooped

@@ -2013,16 +2013,27 @@ type jitState struct {
 	// the bridge entered over (jitBridgeTakeAll), which jitIn could not
 	// make for that (jitInGoCall's census), until the census reads it.
 	takenFor uintptr
-	// levelBack and levelBackCtx are, where Go finished a native call's
-	// callee in a stretch the native loop runs (jitRegStretchEnd), the
-	// address of the code's resume routine and the callee's context,
-	// which the loop enters the code with (nativeJITExit).
-	levelBack    uintptr
-	levelBackCtx int
 	// unlooped counts the runs Go entered with no native loop, their code
 	// making no call one serves (jitRegEnter): its census's
 	// (JITLoopUnneeded).
 	unlooped uint64
+	// levelRet says the frame of a level Go unwound as frames of a native
+	// loop returned natively (the levelBack routine, which writes it):
+	// the loop's exit is its (nativeJITExit, jitLevelReturned). A word
+	// native code writes.
+	levelRet uintptr
+	// unwinds are the native calls Go unwound as frames of the native
+	// loop that ran their run (jitUnwindBegin), innermost last, each until
+	// its last level ends; unwindNC is that loop's native context while Go
+	// ends a stretch it runs (nativeJITExitEnd), and unwindBegun says the
+	// stretch's end began an unwinding.
+	unwinds     []*jitUnwind
+	unwindNC    *nativeCtx
+	unwindBegun bool
+	// unwoundLevels counts the levels Go unwound that ran as frames of a
+	// native loop, by how they went on: finished from where they left, or
+	// resumed where their native call returns to (JITLoopRunsBy's).
+	unwoundLevels [2]uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -3039,20 +3039,42 @@ func (r *Runtime) jitRegRetryNative(e *jitRegEntry) {
 	}
 }
 
-// jitRegUnwind finishes the native calls the code running in context idx
-// made, the innermost of which left native code, and returns what the
-// outermost returned or threw: each level is given the VM's frame, as
-// regEnterW would have made it, from the outermost; the innermost is
-// finished from where it left, as the run of a frame's code is
-// (jitRegLeft); then each level from the call it made, with what its callee
-// answered: in its native code, where the call returns to, if its code is
-// still its function's and valid -- its context, spills and keeps as it
-// left them -- or, its call's state written to its window (jit.ExpandCall),
-// by Go, the answer to the call's register or the exception to the level's
-// handlers (regPending), and on from there. Each level's code is pinned
-// until the level is done. gen says the outermost was a generator's
-// resumption, whose answer is its step's (jitRegGenDone).
-func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
+// jitUnwind is the native calls under way past a run's context, idx, Go
+// unwinds when the innermost leaves native code (jitRegUnwindLevels):
+// their levels from the run's callee's out, each given the VM's frame,
+// the frames of the built-ins' loops and the inlined frames their calls
+// are made from below them, and the contexts' top Go raised past the
+// levels', which it puts back as the last ends. Where a native loop runs
+// the run's stretch, its levels are frames of that loop (jitUnwindBegin):
+// n that loop's native context, jst the stretch, which goes on once the
+// outermost has ended, the run's call's callee in context cj, which
+// returns to back in the run's code, rpc, e the code the run runs, and cur
+// the level running now, paused what the poll's pause was before each
+// level finished from where it left (jitUnwindFinish).
+type jitUnwind struct {
+	idx        int
+	levels     []jitRegLevel
+	frames     []*frame
+	loopFrames []bool
+	shown      []*frame
+	shownN     []int
+	ctxTop     int
+
+	n         *nativeCtx
+	jst       jitStretch
+	cj, rpc   int
+	back      uintptr
+	base      uint64
+	e         *jitRegEntry
+	cur       int
+	paused    []*frame
+	pausedSet []bool
+}
+
+// jitRegUnwindLevels is jitRegUnwind's making of the levels of the native
+// calls past context idx and their VM frames, from the outermost, as
+// regEnterW would have made them, each level's code pinned (jitRegLevelAt).
+func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 	s := r.jit
 	var levels []jitRegLevel
 	for i := s.calleeCtxOf(idx); i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall; i = s.calleeCtxOf(i) {
@@ -3164,6 +3186,26 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 		// on its window as the interpreter's are.
 		r.jitRegReopenCells(frames[k], l.e, l.wb, s.ssaCtxs[l.ctx], false)
 	}
+	return &jitUnwind{idx: idx, levels: levels, frames: frames, loopFrames: loopFrames, shown: shown, shownN: shownN, ctxTop: ctxTop}
+}
+
+// jitRegUnwind finishes the native calls the code running in context idx
+// made, the innermost of which left native code, and returns what the
+// outermost returned or threw: each level is given the VM's frame, as
+// regEnterW would have made it, from the outermost; the innermost is
+// finished from where it left, as the run of a frame's code is
+// (jitRegLeft); then each level from the call it made, with what its callee
+// answered: in its native code, where the call returns to, if its code is
+// still its function's and valid -- its context, spills and keeps as it
+// left them -- or, its call's state written to its window (jit.ExpandCall),
+// by Go, the answer to the call's register or the exception to the level's
+// handlers (regPending), and on from there. Each level's code is pinned
+// until the level is done. gen says the outermost was a generator's
+// resumption, whose answer is its step's (jitRegGenDone).
+func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
+	s := r.jit
+	u := r.jitRegUnwindLevels(idx)
+	levels, frames, loopFrames, shown, shownN, n, ctxTop := u.levels, u.frames, u.loopFrames, u.shown, u.shownN, len(u.levels), u.ctxTop
 	var v Value
 	var err error
 	for k := n - 1; k >= 0; k-- {

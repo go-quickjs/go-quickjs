@@ -63,8 +63,9 @@ type block struct {
 	jitIn, jitBack, jitInFast int
 	// cmp is, in the feedback variant's block, where the native
 	// comparison's routine is (jitCompare), which vm's jitCompareStub
-	// jumps to.
-	cmp int
+	// jumps to; levelBack the continuation of the frame record of a level
+	// Go unwound as a frame of the native loop (its seventh slot).
+	cmp, levelBack int
 	// builtin is, in amd64's plain block, the offset of call_method_w's
 	// way to its built-ins but push (amd64BuiltinAt).
 	builtin int

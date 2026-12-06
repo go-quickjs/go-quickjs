@@ -400,11 +400,13 @@ func TestJITInRebinds(t *testing.T) {
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
 			r.SetJITWarmUp(1, 1)
-			// Its counts are those of runs no stress's poll or deopt
-			// unwinds: a level Go goes on with inside a stretch's end
-			// (jitRegStretchEnd's Resume) runs no native loop, and its
-			// calls are Go's.
-			r.jitStress = jitStressConfig{}
+			// Its counts are of optimized code's calls, which a forced
+			// deoptimization (the stress line's deopt) leaves to the
+			// interpreter, its level's frame the handlers', and a compile
+			// queued in the background (its background) leaves there for
+			// its wait: neither. The stress line's polls stay, which unwind
+			// levels the loop goes on with as its frames (jitUnwindBegin).
+			r.jitStress.deopt, r.jitStress.background = 0, false
 			if _, err := r.Run(compileForTest(t, setup)); err != nil {
 				t.Fatal(err)
 			}

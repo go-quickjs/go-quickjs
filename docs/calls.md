@@ -197,6 +197,33 @@ map's callback, each call a run in a loop of its own, had run 16%
 slower. The Go table and typed code keep a loop of Go's
 (`jitRegGoOnAt`).
 
+Where a native callee's level leaves native code in a stretch a native
+loop runs, the native calls between the run's level and it -- each a
+level of a callee's code in a context of its own -- become frames of
+that loop (`jitUnwindBegin`), as V8's deoptimizer rewrites an optimized
+frame's inlined and called frames into frames of the same stack: each
+level is given its VM frame, as `jitRegUnwind` gives it one, and a frame
+record past the one below it, whose continuation is the feedback
+block's `levelBack` routine, the record's caller the level below; the
+loop's top frame is the innermost, which goes on from where it left
+(`jitUnwindFinish`): in its code, a stretch the loop enters, or in
+place, the handlers', or ended. A level's end -- its code's return or
+throw through the loop's exit, or its frame's native return, which
+`retPop` sends to `levelBack` and `levelBack` to Go as a level's exit
+(the jitState's `levelRet`) -- pops its frame (`jitLevelEnd`, from
+`nativeEndFrame`, which knows the frame by its record's continuation,
+and runs what a call in tail position gave it first), and its caller
+goes on (`jitLevelEnded`): the level below, in its code where its call
+returns to where that code is still valid (a stretch the loop enters,
+`jitUnwindCaller`), else from its call by Go, the call's state written
+to its window (`jit.ExpandCall`, `regPending`); the last, the run's own
+stretch, which the loop enters again where the call returns to
+(`jitUnwindRoot`). No level has a loop of its own, and no Go recursion
+runs them, where `jitRegUnwind` ran each in a native loop of its own
+(`jitRegRunLoopAt`), nested in Go's call; a stretch Go's own loop runs
+still unwinds so. `JITUnwoundLevels` counts the levels, `-jitreport`
+prints them.
+
 ## Throws
 
 Every continuation a record names has a second address 16 bytes before

@@ -1282,18 +1282,36 @@ func (g *nativeGen) jitInline() {
 func bridgeAMD64(a *Asm, v *variant) (late func(), set func(b *block)) {
 	g := &nativeGen{a: a, v: v}
 	g.bridgeCheckL, g.bridgeInL, g.adapter = a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.jitInL, g.jitInFastL, g.jitBackL = a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.jitInL, g.jitInFastL, g.jitBackL, g.levelBackL = a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.bridgeCheck()
 	g.bridgeIn()
 	g.bridgeAdapter()
 	g.jitIn()
 	g.jitBack()
 	g.cmpL = a.NewLabel()
-	return func() { g.jitInline(); g.jitCompare() }, func(b *block) {
+	return func() { g.jitInline(); g.jitCompare(); g.levelBack() }, func(b *block) {
 		b.bridgeCheck, b.bridgeIn = a.Offset(g.bridgeCheckL), a.Offset(g.bridgeInL)
 		b.jitIn, b.jitBack, b.jitInFast = a.Offset(g.jitInL), a.Offset(g.jitBackL), a.Offset(g.jitInFastL)
-		b.cmp = a.Offset(g.cmpL)
+		b.cmp, b.levelBack = a.Offset(g.cmpL), a.Offset(g.levelBackL)
 	}
+}
+
+// levelBack is the continuation of the frame record of a level Go unwound
+// as a frame of the native loop (vm's jitUnwindBegin), where the frame's
+// return comes (retPop), its value in the scratch: Go's to go on with
+// (vm's jitLevelReturned), by the loop's exit of a level (retDone 3), the
+// jitState's levelRet saying whose, the budget the context's. It is laid
+// after the block's routines, so that no routine before it moves.
+func (g *nativeGen) levelBack() {
+	a := g.a
+	a.Align(16)
+	a.Bind(g.levelBackL)
+	a.Store(RDI, ncBudget, R11)
+	a.Load(R9, RDI, ncRT)
+	a.Load(R9, R9, rtRel(off("Runtime.jit")))
+	a.StoreImm(R9, off("jitState.levelRet"), 1)
+	a.StoreImm(RDI, ncRetDone, 3)
+	a.Ret()
 }
 
 // jitIn reads the operands of a call of Go as 16-byte words (abi.GoArg)

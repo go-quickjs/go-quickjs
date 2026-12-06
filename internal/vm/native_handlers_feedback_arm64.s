@@ -4,7 +4,7 @@
 
 #include "textflag.h"
 
-// regNativeFeedbackHandlers is the feedback dispatcher's own handlers, 44880 bytes of
+// regNativeFeedbackHandlers is the feedback dispatcher's own handlers, 44912 bytes of
 // position-independent machine code made by armEmit, which reach the
 // handlers' block through the dispatcher's table. Its handlers, in order:
 //
@@ -2897,6 +2897,8 @@ TEXT ·regNativeFeedbackHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	WORD $0xf968c806; WORD $0xf9403cc6; WORD $0xb4000086; WORD $0xf9405444
 	WORD $0xf1000484; WORD $0xf9006c44; WORD $0xf94fa005; WORD $0xf94e340f
 	WORD $0xf968c811; WORD $0xf9403631; WORD $0xf9552cb0; WORD $0xd61f0200
+	WORD $0xf9001b37; WORD $0xf9405f25; WORD $0xf9539ca5; WORD $0xd2800026
+	WORD $0xf91548a6; WORD $0xd2800066; WORD $0xf9007726; WORD $0xd65f03c0
 
 // regNativeFeedbackTable is the feedback dispatcher's table: each operation's
 // handler's address, its own or the handlers' block's, the exit stub's
@@ -3866,15 +3868,17 @@ TEXT ·nativeBaselineTableAddr(SB), NOSPLIT, $0-8
 // its check and its entry of the code, and the optimizing tier's
 // entry of the handlers (jitIn) and its callee's frame record's
 // continuation (jitBack), jitIn's entry for a call of Go
-// that goes to GoFast (jitInFast), and the native comparison
-// (jitCompare).
+// that goes to GoFast (jitInFast), the native comparison
+// (jitCompare), and the continuation of the frame record of a
+// level Go unwound as a frame of the native loop (levelBack).
 DATA ·regNativeBridgeTable+0(SB)/8, $·regNativeFeedbackHandlers+31272(SB)
 DATA ·regNativeBridgeTable+8(SB)/8, $·regNativeFeedbackHandlers+31840(SB)
 DATA ·regNativeBridgeTable+16(SB)/8, $·regNativeFeedbackHandlers+32500(SB)
 DATA ·regNativeBridgeTable+24(SB)/8, $·regNativeFeedbackHandlers+35632(SB)
 DATA ·regNativeBridgeTable+32(SB)/8, $·regNativeFeedbackHandlers+32472(SB)
 DATA ·regNativeBridgeTable+40(SB)/8, $·regNativeFeedbackHandlers+36428(SB)
-GLOBL ·regNativeBridgeTable(SB), RODATA, $48
+DATA ·regNativeBridgeTable+48(SB)/8, $·regNativeFeedbackHandlers+44880(SB)
+GLOBL ·regNativeBridgeTable(SB), RODATA, $56
 
 // nativeBridgeTableAddr is the bridge's table's address.
 TEXT ·nativeBridgeTableAddr(SB), NOSPLIT, $0-8

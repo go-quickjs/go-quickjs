@@ -176,6 +176,12 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 // It reports what nativeEnd does.
 func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 	s := r.jit
+	if s.levelRet != 0 {
+		// The frame of a level Go unwound as a frame of the loop returned
+		// natively, to its record's continuation (levelBack).
+		s.levelRet = 0
+		return r.jitLevelReturned(n)
+	}
 	c := (*abi.Context)(nativePtr(&n.jitCtx))
 	idx := int(c.Level)
 	n.jitCtx = 0
@@ -189,7 +195,21 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 	}
 	jst := s.regBridge[idx]
 	s.regBridge[idx] = jitStretch{}
-	top := r.nativeTop(st, n)
+	// What the stretch ended with where Go could not go on after a callee
+	// jitIn ran (jitInEnd), else nothing: the code left.
+	err := s.levelErr
+	s.levelErr = nil
+	return r.nativeJITExitEnd(n, idx, jst, err)
+}
+
+// nativeJITExitEnd is nativeJITExit's end of the stretch jst of the level
+// in context idx, which its code left with err, in native context n: the
+// stretch's end (jitRegStretchEnd) and the level's run from there -- and
+// the same once the levels Go unwound in the stretch as frames of the loop
+// have ended (jitUnwindRoot).
+func (r *Runtime) nativeJITExitEnd(n *nativeCtx, idx int, jst jitStretch, err error) (Value, bool) {
+	s := r.jit
+	top := r.nativeTop(n.st, n)
 	// The run's drive: the one its stretch carries where the loop entered
 	// it (nativeLevelGoOn), else, at the level's first exit, its run begun
 	// here, as the bridge's, in a drive of this exit's own, which a stretch
@@ -202,23 +222,17 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 		first = jitDrive{f: jst.f, c: jst.c, e: jst.e, wb: jst.wb, at: -1, gives: true}
 		d = &first
 	}
-	// What the stretch ended with where Go could not go on after a callee
-	// jitIn ran (jitInEnd), else nothing: the code left.
-	err := s.levelErr
-	s.levelErr = nil
 	jst.inLoop = true
+	s.unwindNC = n
 	ctx, ret, ok, nc, ne := r.jitRegStretchEnd(&jst, err)
-	if at := s.levelBack; at != 0 {
-		// Go finished a native call's callee: the loop goes on in the
-		// code where the call returns to, in the same stretch.
-		s.levelBack = 0
-		s.regBridge[idx] = jst
-		jst.ctx.LevelAt, jst.ctx.In.LevelArg = at, uintptr(unsafe.Pointer(s.ssaCtxs[s.levelBackCtx]))
-		n.jitCtx = uintptr(unsafe.Pointer(jst.ctx))
-		n.enterAt = jitLevelEnterAddr()
-		n.retDone = 3
-		s.inNC = jitInNCFor(n, jst.f, jst.c)
-		return Undefined, false
+	s.unwindNC = nil
+	if s.unwindBegun {
+		// Go made the native calls' levels past the stretch's frames of
+		// the loop, which goes on with the innermost from where it left;
+		// the stretch goes on once they have ended (jitUnwindRoot).
+		s.unwindBegun = false
+		u := s.unwinds[len(s.unwinds)-1]
+		return r.jitUnwindFinish(u, u.cur, s.ssaCtxs[u.levels[u.cur].ctx])
 	}
 	if s.inFlight() && !d.entered {
 		// A check, as Go's entry of a call is (jitRegEnter): compiles done

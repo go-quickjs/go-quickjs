@@ -62,9 +62,9 @@ type nativeGen struct {
 	// from a level of the optimizing tier's code (jitIn), whose frame
 	// record returns to jitBack;
 	// jitInL, jitInFastL and jitBackL are jitIn, its fast entry and
-	// jitBack.
-	jitting                      bool
-	jitInL, jitInFastL, jitBackL Label
+	// jitBack, levelBackL levelBack.
+	jitting                                  bool
+	jitInL, jitInFastL, jitBackL, levelBackL Label
 	// jitInFailL is jitIn's way to the call of Go, once it has taken the
 	// native context (jitLevel), which jitInline goes to.
 	jitInFailL Label

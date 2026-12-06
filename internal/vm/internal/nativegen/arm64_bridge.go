@@ -1036,16 +1036,28 @@ func (g *armGen) frameSlot(dst, depth Reg, fail Label) {
 func bridgeARM64(a *Asm, v *variant) (late func(), set func(b *block)) {
 	g := &armGen{a: a, v: v}
 	g.bridgeCheckL, g.bridgeInL, g.adapter = a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.jitInL, g.jitInFastL, g.jitBackL = a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.jitInL, g.jitInFastL, g.jitBackL, g.levelBackL = a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.bridgeCheck()
 	g.bridgeIn()
 	g.bridgeAdapter()
 	g.jitIn()
 	g.jitBack()
 	g.cmpL = a.NewLabel()
-	return func() { g.jitInline(); g.jitCompare() }, func(b *block) {
+	return func() { g.jitInline(); g.jitCompare(); g.levelBack() }, func(b *block) {
 		b.bridgeCheck, b.bridgeIn = a.Offset(g.bridgeCheckL), a.Offset(g.bridgeInL)
 		b.jitIn, b.jitBack, b.jitInFast = a.Offset(g.jitInL), a.Offset(g.jitBackL), a.Offset(g.jitInFastL)
-		b.cmp = a.Offset(g.cmpL)
+		b.cmp, b.levelBack = a.Offset(g.cmpL), a.Offset(g.levelBackL)
 	}
+}
+
+// levelBack is amd64's: rCtx the native context, rBud the budget.
+func (g *armGen) levelBack() {
+	a := g.a
+	a.Bind(g.levelBackL)
+	a.Store(rCtx, ncBudget, rBud)
+	a.Load(r9, rCtx, ncRT)
+	a.Load(r9, r9, rtRel(off("Runtime.jit")))
+	g.storeImm(r9, off("jitState.levelRet"), 1)
+	g.storeImm(rCtx, ncRetDone, 3)
+	a.Ret()
 }

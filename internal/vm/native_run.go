@@ -706,6 +706,12 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 			// (regCallWEnd, regRerun, regRestartRun).
 			return Undefined, false
 		}
+		if jitBuilt && math.Float64bits(r.stack[s.wb-bytecode.RFrameRecRegs].num) == uint64(nativeJITLevelBack) {
+			// The frame of a level Go unwound as a frame of the loop, its
+			// record's continuation levelBack: ended, and its caller's
+			// level goes on (jit_loopdrive.go's jitLevelEnd).
+			return r.jitLevelEnd(s, ctx, v)
+		}
 		// Frame d is done: its caller goes on, as rhCallW does after
 		// runReg, or meets the throw.
 		if s.f.regKind == regFrameGenStep {
@@ -765,6 +771,7 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 			// the level's, Go's to go on with.
 			return r.nativeJITInEnd(s, ctx, nf, kind, saved, v)
 		}
+
 		caller := r.nativeTop(ctx.st, ctx)
 		dst := caller.wb + nativeDst(regAt(caller.c.code, retPC))
 		if derivedBad {

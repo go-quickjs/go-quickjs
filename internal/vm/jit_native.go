@@ -2995,8 +2995,8 @@ type jitStretch struct {
 	// (nativeJITExit): the level's, given back as its run ends.
 	drive *jitDrive
 	// osr says the stretch was begun at a loop's header; inLoop that the
-	// native loop runs it (nativeJITExit), which goes on in its code where
-	// Go has finished a native call's callee (jitRegStretchEnd).
+	// native loop runs it (nativeJITExit), whose frames the native calls'
+	// levels Go unwinds at its end are (jitUnwindBegin).
 	osr, inLoop bool
 }
 
@@ -3040,21 +3040,21 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		back, base := callee.ReturnTo, callee.Base
 		rpc, _ := jit.CallPC(ctx)
 		f.pc = uint32(rpc) + 1
+		if st.inLoop {
+			// A stretch a native loop runs: the native calls' levels Go
+			// makes frames of that loop, which goes on with the innermost
+			// (jitUnwindBegin), and the stretch goes on with what the
+			// outermost answers once it ends (jitUnwindRoot).
+			r.jitUnwindBegin(s.unwindNC, st, idx, cj, back, base, int(rpc), c, e)
+			s.unwindBegun = true
+			return ctx, Undefined, true, c, e
+		}
 		v, uerr, gen := r.jitRegUnwind(idx)
 		if uerr == nil && r.stopped == nil && back != 0 && !e.invalid && e.code != nil && e.code.Contains(back) {
 			callee.Base, callee.Live, callee.ReturnTo = base, 0, 0
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 			s.resumed++
 			s.regPending = jitGoPending{}
-			if st.inLoop {
-				if at := e.code.ResumeAddress(back, callee); at != 0 {
-					// A stretch the native loop entered: the loop goes on
-					// in the code where the call returns to, the stretch
-					// the same (nativeJITExit), not Go's entry of it.
-					s.levelBack, s.levelBackCtx = at, cj
-					return ctx, Undefined, true, c, e
-				}
-			}
 			err = e.code.Resume(back, callee)
 			if r.gcYield.on && r.gcMarking() {
 				r.gcYieldNow()

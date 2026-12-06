@@ -4,7 +4,7 @@
 
 #include "textflag.h"
 
-// regNativeFeedbackHandlers is the feedback dispatcher's own handlers, 49739 bytes of
+// regNativeFeedbackHandlers is the feedback dispatcher's own handlers, 49785 bytes of
 // position-independent machine code made by nativeEmit, which reach the
 // handlers' block through the dispatcher's table. Its handlers, in order:
 //
@@ -3199,7 +3199,10 @@ TEXT ·regNativeFeedbackHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	BYTE $0x00; BYTE $0x00; BYTE $0x49; BYTE $0x83; BYTE $0x78; BYTE $0x78; BYTE $0x00; BYTE $0x74; BYTE $0x12; BYTE $0x4d; BYTE $0x8b; BYTE $0x82; BYTE $0xa8; BYTE $0x00; BYTE $0x00; BYTE $0x00
 	BYTE $0x4d; BYTE $0x8d; BYTE $0x40; BYTE $0xff; BYTE $0x4d; BYTE $0x89; BYTE $0x82; BYTE $0xd8; BYTE $0x00; BYTE $0x00; BYTE $0x00; BYTE $0x48; BYTE $0x8b; BYTE $0x8f; BYTE $0x90; BYTE $0x51
 	BYTE $0x00; BYTE $0x00; BYTE $0x48; BYTE $0x8b; BYTE $0x49; BYTE $0x68; BYTE $0x48; BYTE $0x8b; BYTE $0x87; BYTE $0x68; BYTE $0x1c; BYTE $0x00; BYTE $0x00; BYTE $0x4c; BYTE $0x8b; BYTE $0x8f
-	BYTE $0x40; BYTE $0x1f; BYTE $0x00; BYTE $0x00; BYTE $0x41; BYTE $0xff; BYTE $0xa1; BYTE $0x58; BYTE $0x2a; BYTE $0x00; BYTE $0x00
+	BYTE $0x40; BYTE $0x1f; BYTE $0x00; BYTE $0x00; BYTE $0x41; BYTE $0xff; BYTE $0xa1; BYTE $0x58; BYTE $0x2a; BYTE $0x00; BYTE $0x00; BYTE $0x0f; BYTE $0x1f; BYTE $0x44; BYTE $0x00; BYTE $0x00
+	BYTE $0x4c; BYTE $0x89; BYTE $0x5f; BYTE $0x30; BYTE $0x4c; BYTE $0x8b; BYTE $0x8f; BYTE $0xb8; BYTE $0x00; BYTE $0x00; BYTE $0x00; BYTE $0x4d; BYTE $0x8b; BYTE $0x89; BYTE $0x38; BYTE $0x27
+	BYTE $0x00; BYTE $0x00; BYTE $0x49; BYTE $0xc7; BYTE $0x81; BYTE $0x90; BYTE $0x2a; BYTE $0x00; BYTE $0x00; BYTE $0x01; BYTE $0x00; BYTE $0x00; BYTE $0x00; BYTE $0x48; BYTE $0xc7; BYTE $0x87
+	BYTE $0xe8; BYTE $0x00; BYTE $0x00; BYTE $0x00; BYTE $0x03; BYTE $0x00; BYTE $0x00; BYTE $0x00; BYTE $0xc3
 
 // regNativeFeedbackTable is the feedback dispatcher's table: each operation's
 // handler's address, its own or the handlers' block's, the exit stub's
@@ -4169,15 +4172,17 @@ TEXT ·nativeBaselineTableAddr(SB), NOSPLIT, $0-8
 // its check and its entry of the code, and the optimizing tier's
 // entry of the handlers (jitIn) and its callee's frame record's
 // continuation (jitBack), jitIn's entry for a call of Go
-// that goes to GoFast (jitInFast), and the native comparison
-// (jitCompare).
+// that goes to GoFast (jitInFast), the native comparison
+// (jitCompare), and the continuation of the frame record of a
+// level Go unwound as a frame of the native loop (levelBack).
 DATA ·regNativeBridgeTable+0(SB)/8, $·regNativeFeedbackHandlers+33856(SB)
 DATA ·regNativeBridgeTable+8(SB)/8, $·regNativeFeedbackHandlers+34576(SB)
 DATA ·regNativeBridgeTable+16(SB)/8, $·regNativeFeedbackHandlers+35376(SB)
 DATA ·regNativeBridgeTable+24(SB)/8, $·regNativeFeedbackHandlers+38992(SB)
 DATA ·regNativeBridgeTable+32(SB)/8, $·regNativeFeedbackHandlers+35328(SB)
 DATA ·regNativeBridgeTable+40(SB)/8, $·regNativeFeedbackHandlers+39968(SB)
-GLOBL ·regNativeBridgeTable(SB), RODATA, $48
+DATA ·regNativeBridgeTable+48(SB)/8, $·regNativeFeedbackHandlers+49744(SB)
+GLOBL ·regNativeBridgeTable(SB), RODATA, $56
 
 // nativeBridgeTableAddr is the bridge's table's address.
 TEXT ·nativeBridgeTableAddr(SB), NOSPLIT, $0-8

@@ -35,6 +35,10 @@ func jitInFastAddr() uint64 { return 0 }
 
 var nativeJITBack uintptr
 
+// nativeJITLevelBack is 0: no level Go unwinds is a frame of the native
+// loop without the feedback dispatcher, whose block holds levelBack.
+var nativeJITLevelBack uintptr
+
 // nativeJITCompare is 0: no native comparison's routine without the
 // feedback dispatcher, whose block holds it.
 var nativeJITCompare uintptr

@@ -360,3 +360,116 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 		})
 	}
 }
+
+// unwoundSetup has caller, kept from the optimizing tier, call a by the
+// bridge; a's code calls b natively, b's calls c, c's constructs D, each
+// longer than a function inlines. c's code leaves native code, so that Go
+// unwinds the native calls' levels below the level a's stretch runs at
+// (jitUnwindBegin): a guard of its receiver's shape that fails (mode 1),
+// a throw b catches or throws on (mode 2), a stack trace and
+// Function.caller read after its guard failed (mode 3), a construction
+// whose constructor's code leaves (mode 4), its calls made from a
+// built-in's loop, forEach's callback (mode 5), and a generator's
+// resumptions from b's loop over it, whose code leaves at a guard (mode 6).
+func unwoundSetup() string {
+	long := strings.Repeat(`t=(t*3+1)|0;`, jitLongRepeatsForTest(1350))
+	return `
+var mode = 0, notes = [];
+function names(e) {
+	var s = String(e.stack).split(String.fromCharCode(10)), out = [];
+	for (var i = 1; i < s.length && out.length < 5; i++) { var m = /at ([^ (]+)/.exec(s[i]); out.push(m ? m[1] : "?") }
+	return out.join(">");
+}
+function D(x) { var t = x;` + long + ` this.v = t & 7; if (mode === 4 && x % 9 === 2) this.w = { n: notes.length } }
+function c(o, i) {
+	var t = i;` + long + `
+	var r = o.v + (t & 1);
+	if (mode === 2 && i % 13 === 4) throw new RangeError("c" + i);
+	if (mode === 3 && i % 17 === 6) notes.push(names(new Error("x")) + (c.caller === b ? "+" : "-"));
+	if (mode === 4) r += new D(i).v;
+	return r;
+}
+function* g(o, i) { var t = i;` + long + ` yield o.v + (t & 1); yield c(o, i) }
+function b(o, i) {
+	var s = 0, t = i;` + long + `
+	for (var k = 0; k < 2; k++) { try { s += c(o, i + k) } catch (e) { if (i % 2) throw e; s -= 1 } }
+	if (mode === 5) [0, 1].forEach(function (x) { s += c(o, i + x) });
+	if (mode === 6) for (var x of g(o, i)) s += x;
+	return s + (t & 1);
+}
+function a(i) {
+	var o = (mode === 1 || mode === 3 || mode === 6) && i % 5 === 3 ? { w: 1, v: i } : { v: i }, s = 0, t = i;` + long + `
+	for (var k = 0; k < 2; k++) s += b(o, i + k);
+	return s + (t & 1);
+}
+function caller(n) { var s = ""; for (var j = 0; j < n; j++) { try { s += a(j) + "," } catch (e) { s += e.message + "," } } return s }`
+}
+
+// TestJITUnwoundLevelsAreLoopFrames has Go unwind native calls' levels in
+// stretches the native loop runs, each kind of way c's code leaves
+// (unwoundSetup), and holds the answers -- stack traces and
+// Function.caller read in an unwound level among them -- to the
+// interpreter's and the Go table's, idle and marking, metered too: the
+// levels run as frames of the loop (JITUnwoundLevels), finished and
+// resumed, and once each run is over no unwinding and no drive is kept.
+func TestJITUnwoundLevelsAreLoopFrames(t *testing.T) {
+	if !jitSSABackend || !blArch() {
+		t.Skip("no SSA backend or no baseline code on this architecture")
+	}
+	steps := []string{"caller(200)", "caller(200)", "mode = 1; caller(300)", "mode = 2; caller(300)",
+		"mode = 3; caller(300) + notes.join(';')", "mode = 4; caller(300)", "mode = 5; caller(300)", "mode = 6; caller(300)", "mode = 0; caller(300)"}
+	run := func(t *testing.T, cfg Config) ([]string, *Runtime) {
+		r := newTestRuntime(t, cfg)
+		t.Cleanup(r.Close)
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitState().blFirst = true
+		}
+		if _, err := r.Run(compileForTest(t, unwoundSetup())); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.JIT {
+			jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+		}
+		var out []string
+		for _, s := range steps {
+			v, err := r.Run(compileForTest(t, s))
+			if err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+			out = append(out, v.String().Go())
+		}
+		if cfg.JIT {
+			if n := jitDrivesKeptForTest(r); n != 0 {
+				t.Errorf("%d levels' drives still held after the runs", n)
+			}
+			if n := len(r.jit.unwinds); n != 0 {
+				t.Errorf("%d unwindings still held after the runs", n)
+			}
+		}
+		return out, r
+	}
+	want, _ := run(t, Config{})
+	if got, _ := run(t, Config{JIT: true}.withNative(false)); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("the Go table: %.300v, want %.300v", got, want)
+	}
+	regBothMarking(t, func(t *testing.T) {
+		for _, limit := range []int64{0, 1 << 30} {
+			got, r := run(t, Config{JIT: true, MemoryLimit: limit}.withNative(true))
+			for i := range want {
+				if got[i] != want[i] {
+					t.Errorf("limit %d, step %d (%s): %.300s, want %.300s", limit, i, steps[i], got[i], want[i])
+				}
+			}
+			if !r.jitInOn() {
+				continue
+			}
+			finished, resumed := r.JITUnwoundLevels()
+			t.Logf("limit %d: unwound levels as the loop's frames: %d finished, %d resumed; loops of their own %v", limit, finished, resumed, r.JITLoopRunsBy())
+			if finished == 0 || resumed == 0 {
+				t.Errorf("unwound levels as the loop's frames: %d finished, %d resumed: want some of each", finished, resumed)
+			}
+		}
+	})
+}

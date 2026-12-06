@@ -3119,10 +3119,17 @@ against its base (steady run, then first run):
   judged slow at the bridge's entries, which count a crossing against a
   forwarder's little work, the judgment the entry word changes.
 
-Not landed yet: the levels Go unwinds and then finishes or resumes, each
-a loop of its own still (`jitRegRunLoopAt`; in Typescript about 250 a
-run), as frames of the loop; the entry word for optimized code; and the
-judgment of entries the bridge makes.
+- *The levels Go unwinds are frames of the loop.* Where a native
+  callee's level leaves native code in a stretch a native loop runs, each
+  level between the run's and it becomes a frame of that loop, its record's
+  continuation the `levelBack` routine, finished and resumed as the loop's
+  frames end (`jitUnwindBegin`, `jitLevelEnded`), where each had been a
+  native loop of its own nested in Go's recursion (`jitRegRunLoopAt`; in
+  Typescript about 250 a run).
+
+Not landed yet: the entry word for optimized code, and the judgment of
+entries the bridge makes; and the levels Go unwinds in a stretch Go's own
+loop runs, still a loop of their own each.
 
 Follow-ups, each separable:
 

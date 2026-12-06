@@ -230,6 +230,15 @@ func (r *Runtime) jitInEnd(*regState, *nativeCtx, *frame, uint8, int, Value) (Va
 	return Undefined, true
 }
 
+// jitLevelEnd ends nothing: no level Go unwinds is a frame of the native
+// loop without the JIT.
+func (r *Runtime) jitLevelEnd(*regState, *nativeCtx, Value) (Value, bool) {
+	return Undefined, true
+}
+
+// JITUnwoundLevels is none: no JIT.
+func (r *Runtime) JITUnwoundLevels() (finished, resumed uint64) { return 0, 0 }
+
 // JITLoopRuns is none: no JIT.
 func (r *Runtime) JITLoopRuns() uint64 { return 0 }
 

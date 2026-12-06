@@ -104,9 +104,10 @@ type armGen struct {
 	adapter                 Label
 	bridging                bool
 	bridgeCheckL, bridgeInL Label
-	// jitting, jitInL, jitInFastL and jitBackL are amd64's: jitIn's.
-	jitting                      bool
-	jitInL, jitInFastL, jitBackL Label
+	// jitting, jitInL, jitInFastL, jitBackL and levelBackL are amd64's:
+	// jitIn's.
+	jitting                                  bool
+	jitInL, jitInFastL, jitBackL, levelBackL Label
 	// jitInFailL is amd64's.
 	jitInFailL                 Label
 	jitInlineL, jitInlineBackL Label
