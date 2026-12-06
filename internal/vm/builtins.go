@@ -840,15 +840,14 @@ func (r *Runtime) initFunctionBuiltins() {
 	})
 }
 
-// callArgumentList snapshots a short dense array on the argument stack.
+// callArgumentList shares the dense argument snapshot path with spread.
 func (r *Runtime) callArgumentList(target, this, list Value) (Value, error) {
 	if o := r.plainArray(list); o != nil && r.meter == nil {
 		elems := o.elemsOf()
 		n := len(elems)
 		if n <= len(r.stack)-r.stackTop &&
-			n < r.interruptCounter && !slices.ContainsFunc(elems, isHole) {
-			r.interruptCounter -= n
-			return r.callCopiedArgs(target, this, elems)
+			n <= interruptCheckInterval && !slices.ContainsFunc(elems, isHole) {
+			return callDenseArgs[struct{}](r, target, this, o, elems)
 		}
 	}
 	args, err := r.argumentList(list)

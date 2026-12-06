@@ -310,6 +310,34 @@ func (r *Runtime) applyCall(target, this Value, args []Value) (Value, error) {
 	return v, err
 }
 
+// callDenseArgs is apply's call of target with a dense array's elements,
+// at most one interrupt interval of them, as its arguments: each indexed
+// read counted toward the interrupt check together, through the check
+// where it falls due within them -- where no debugger or meter can see the
+// elements change at it; a debugger takes the ordinary argument list --
+// and the call made by callSpreadArgs. Its instantiation, as
+// callSharedArgs', lays it out apart from the hot code.
+func callDenseArgs[_ any](r *Runtime, target, this Value, o *Object, elems []Value) (Value, error) {
+	n := len(elems)
+	// Without a debugger or meter the poll cannot change the
+	// elements. Count the remaining reads after it as tick does.
+	if n > 0 && n >= r.interruptCounter {
+		if r.debug != nil {
+			args, err := r.argumentList(Obj(o))
+			if err != nil {
+				return Undefined, err
+			}
+			return r.call(target, this, args)
+		}
+		n -= max(r.interruptCounter, 1)
+		if err := r.checkInterruptNow(); err != nil {
+			return Undefined, err
+		}
+	}
+	r.interruptCounter -= n
+	return r.callSpreadArgs(target, this, o, elems)
+}
+
 // callSpreadArgs calls with a snapshot of the dense array's elements.
 // Shared literal storage already is a snapshot: writing the array detaches
 // it. A compiled callee binds its arguments into its own frame. A native
@@ -318,7 +346,7 @@ func (r *Runtime) callSpreadArgs(target, this Value, source *Object, elems []Val
 	if source.flags&objSharedElems != 0 && target.IsObject() {
 		o := target.Object()
 		if fd := o.fn(); fd != nil && fd.closure != nil && !fd.bound && fd.native == nil {
-			return r.callObject(o, this, elems, Undefined)
+			return callSharedArgs[struct{}](r, o, this, elems)
 		}
 	}
 	return r.callCopiedArgs(target, this, elems)
@@ -453,4 +481,15 @@ func (r *Runtime) run(cl *closure, this Value, args []Value, newTarget Value, ca
 		}
 	}
 	return r.runFD(cl, this, args, newTarget, callee, fd)
+}
+
+// callSharedArgs calls o, a script function, with a literal's shared
+// elements as its arguments, which binding them copies: through callDirect,
+// which runs a leaf without a frame, below the frame limit and without a
+// meter, and through callObject otherwise.
+func callSharedArgs[_ any](r *Runtime, o *Object, this Value, elems []Value) (Value, error) {
+	if r.frameDepth < r.maxFrames && r.meter == nil {
+		return r.callDirect(Obj(o), this, elems)
+	}
+	return r.callObject(o, this, elems, Undefined)
 }

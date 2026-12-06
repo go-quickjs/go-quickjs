@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"context"
 	"testing"
 )
 
@@ -100,5 +101,90 @@ func TestForwarderMethodsByShape(t *testing.T) {
 			t.Errorf("%s:\n got %s\nwant %s", mode, got, want)
 		}
 		r.Close()
+	}
+}
+
+func TestDenseArgumentListPoll(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	pair, err := r.Run(compileForTest(t, `[(a, b, c) => a + b + c, [2, 3, 4]]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := pair.Object().elemsOf()
+	call := func(counter int) int {
+		r.interruptCounter = counter
+		v, err := r.callArgumentList(args[0], Undefined, args[1])
+		if err != nil || !v.IsNumber() || v.Number() != 9 {
+			t.Fatalf("counter %d: %v, %v", counter, v, err)
+		}
+		return r.interruptCounter
+	}
+	call(interruptCheckInterval)
+	base := call(interruptCheckInterval)
+	for _, n := range []int{0, 1, 2, 3} {
+		if got, want := call(n), base+max(n, 1); got != want {
+			t.Fatalf("counter %d: %d left, want %d", n, got, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.ctx, r.interruptCounter = ctx, 2
+	if _, err := r.callArgumentList(args[0], Undefined, args[1]); err == nil {
+		t.Fatal("missed cancellation within the argument list")
+	}
+}
+
+func TestDenseApplyAndSpreadSnapshot(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function list() { return [1, 2, 3]; }
+		function change(x, y, z) {
+			this[0] = 99;
+			this.length = 1;
+			return [x, y, z, arguments.length, arguments[2]].join();
+		}
+		const a = list(), b = list(), c = list();
+		b.change = change;
+		const f = Reflect.apply(change, a, a);
+		const g = b.change(...b);
+		c[Symbol.iterator] = function* () { yield 8; };
+		function first(x) { return x; }
+		[f, g, first.apply(null,c), first(...c), a[0], b.length].join("|")
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2,3,3,3|1,2,3,3,3|1|8|99|1" {
+		t.Fatalf("argument snapshot: %s", got)
+	}
+}
+
+// A callee given a literal's shared elements as its arguments writes its
+// own copies: its parameters, a mapped arguments object and a rest array
+// leave the literal, and every later call's list, as they were.
+func TestSharedArgumentsStayTheLiteral(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function list() { return [1, 2, 3]; }
+		function mapped(x) { arguments[1] = 7; x = 8; return arguments[0] + arguments[1]; }
+		function rest(...r) { r[0] = 9; return r.length; }
+		const first = (x) => x;
+		const a = list(), seen = [];
+		for (let i = 0; i < 100; i++) {
+			seen.push(mapped.apply(null, a), mapped(...a), rest.apply(null, a), rest(...a), first.apply(null, a));
+		}
+		[a.join(), list().join(), seen.slice(0, 5).join(), new Set(seen).size].join("|")
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2,3|1,2,3|15,15,3,3,1|3" {
+		t.Fatalf("shared arguments: %s", got)
 	}
 }
