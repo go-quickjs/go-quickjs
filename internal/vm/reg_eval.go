@@ -112,7 +112,7 @@ func (r *Runtime) evalLinked(caller *frame, cl *closure) (Value, error) {
 		extra: &funcExtra{
 			lexThis:    caller.this,
 			lexThisRef: caller.thisRef,
-			rare:       scopesOf(caller.withScopes, caller.evalVars),
+			rare:       caller.captureScopes(),
 		},
 	}
 	fd.extra.setNewTarget(caller.newTarget)
@@ -132,17 +132,26 @@ func (r *Runtime) evalLinked(caller *frame, cl *closure) (Value, error) {
 
 // regWithPush is with_push.
 func (r *Runtime) regWithPush(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
+	var o *Object
 	if w.B() == bytecode.WithPushEvalScope {
-		// The body's scope for what a direct eval in it declares, inside
-		// the parameters' (the compiler's bodyEvalScope).
-		o := &Object{class: ClassObject, flags: objExtensible | objEvalVars}
-		f.withScopes = append(f.withScopes[:len(f.withScopes):len(f.withScopes)], o)
+		// The body's eval bindings live inside the parameters' scope.
+		o = &Object{class: ClassObject, flags: objExtensible | objEvalVars}
 		f.evalVars = o
-		return nil
+	} else {
+		v := regs[w.A()]
+		var err error
+		if v.IsNullish() {
+			return r.throwTypeError("cannot use %s as a with scope", v.Kind())
+		}
+		o, err = r.toObject(v)
+		if err != nil {
+			return err
+		}
 	}
-	o, err := r.withObject(regs[w.A()])
-	if err != nil {
-		return err
+	if len(f.withScopes) == 0 && !c.suspends {
+		f.scope[0] = o
+		f.withScopes = f.scope[:]
+		return nil
 	}
 	// Capped, so that the append copies rather than writing into an
 	// array a closure made under an earlier with keeps (with_push).
@@ -153,6 +162,10 @@ func (r *Runtime) regWithPush(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 // regWithPop is with_pop.
 func (r *Runtime) regWithPop(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	f.withScopes = f.withScopes[:len(f.withScopes)-1]
+	if len(f.withScopes) == 0 {
+		f.withScopes = nil
+		f.scope[0] = nil
+	}
 	return nil
 }
 

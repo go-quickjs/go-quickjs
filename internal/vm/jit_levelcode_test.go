@@ -268,6 +268,8 @@ func TestJITStandInFrameClear(t *testing.T) {
 		s.calleeFrame = frame{}
 		fv := reflect.NewAt(sf.Type, unsafe.Add(unsafe.Pointer(&s.calleeFrame), sf.Offset)).Elem()
 		switch sf.Type.Kind() {
+		case reflect.Array:
+			fv.Index(0).Set(reflect.New(sf.Type.Elem().Elem()))
 		case reflect.Slice:
 			fv.Set(reflect.MakeSlice(sf.Type, 0, 1))
 		case reflect.Pointer:

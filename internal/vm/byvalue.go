@@ -142,7 +142,7 @@ func newClosureByValue[_ any](r *Runtime, f *frame, tmpl *closure, caps []uint16
 		if extra == nil {
 			extra = &funcExtra{}
 		}
-		extra.rare = scopesOf(f.withScopes, f.evalVars)
+		extra.rare = f.captureScopes()
 	}
 	fd.extra = extra
 	if arrow {

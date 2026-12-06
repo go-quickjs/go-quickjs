@@ -94,6 +94,7 @@ func (r *Runtime) clearReturnedFrames() {
 		f.this, f.newTarget = Value{}, Value{}
 		f.regKind = 0
 		f.evalVars, f.withScopes = nil, nil
+		f.scope[0] = nil
 		clear(f.openUpvalues[:cap(f.openUpvalues)])
 		f.openUpvalues = f.openUpvalues[:0]
 	}

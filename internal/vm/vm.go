@@ -340,7 +340,7 @@ func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData
 		if extra == nil {
 			extra = &funcExtra{}
 		}
-		extra.rare = scopesOf(f.withScopes, f.evalVars)
+		extra.rare = f.captureScopes()
 	}
 	fd.extra = extra
 	if arrow {

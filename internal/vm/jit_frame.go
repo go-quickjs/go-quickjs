@@ -78,7 +78,7 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 func (s *jitState) standIn() *frame {
 	f := &s.calleeFrame
 	if f.locals != nil || f.pc != 0 || f.regKind != 0 || f.args != nil || f.openUpvalues != nil || f.handlers != nil ||
-		f.thisRef != nil || f.evalVars != nil || f.withScopes != nil || f.native != "" || f.savedSP != 0 || f.paramsOnly {
+		f.thisRef != nil || f.evalVars != nil || f.withScopes != nil || f.native != "" || f.savedSP != 0 || f.paramsOnly || f.scope[0] != nil {
 		*f = frame{}
 	}
 	return f

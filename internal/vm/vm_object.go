@@ -2249,13 +2249,19 @@ func (x *funcExtra) evalVars() *Object {
 	return x.rare.lexEvalVars
 }
 
-// scopesOf is the funcRare of a function made where the with objects and a
-// direct eval's bindings are these, or nil where there are none.
-func scopesOf(with []*Object, evalVars *Object) *funcRare {
-	if with == nil && evalVars == nil {
+// captureScopes detaches the inline scope before a closure or direct
+// eval can keep it past another push or the frame's return.
+//
+//go:noinline
+func (f *frame) captureScopes() *funcRare {
+	if len(f.withScopes) == 0 && f.evalVars == nil {
 		return nil
 	}
-	return &funcRare{lexWith: with, lexEvalVars: evalVars}
+	if len(f.withScopes) == 1 && &f.withScopes[0] == &f.scope[0] {
+		f.withScopes = []*Object{f.scope[0]}
+		f.scope[0] = nil
+	}
+	return &funcRare{lexWith: f.withScopes, lexEvalVars: f.evalVars}
 }
 
 // boundExtra is a bound function's funcExtra and funcRare, made in one

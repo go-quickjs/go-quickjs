@@ -64,7 +64,7 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 		extra: &funcExtra{
 			lexThis:    caller.this,
 			lexThisRef: caller.thisRef,
-			rare:       scopesOf(caller.withScopes, caller.evalVars),
+			rare:       caller.captureScopes(),
 		},
 	}
 	// The evaluated code can read new.target however it is written.

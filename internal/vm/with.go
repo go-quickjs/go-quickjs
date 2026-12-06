@@ -118,11 +118,3 @@ func (r *Runtime) unscopable(o *Object, name Atom) (bool, error) {
 	}
 	return blocked.Truthy(), nil
 }
-
-// withObject coerces the operand of a `with` statement.
-func (r *Runtime) withObject(v Value) (*Object, error) {
-	if v.IsNullish() {
-		return nil, r.throwTypeError("cannot use %s as a with scope", v.Kind())
-	}
-	return r.toObject(v)
-}

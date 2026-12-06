@@ -551,3 +551,37 @@ func TestWithTypeofAsksOnce(t *testing.T) {
 	  function f() { var x = 1; with (p) { return typeof x } }
 	  f() + ":" + log.join()`, "number:x")
 }
+
+func TestWithScopeOutlivesFrame(t *testing.T) {
+	t.Parallel()
+	for name, opts := range map[string][]quickjs.Option{"interpreter": nil, "jit": {quickjs.WithJIT()}} {
+		t.Run(name, func(t *testing.T) {
+			r := quickjs.New(opts...)
+			defer r.Close()
+			got := evalString(t, r, `
+ function make(a, b) {
+   var fs = [];
+   with (a) {
+     fs.push(() => x, eval("() => x"));
+     with (b) fs.push(() => x + y);
+     fs.push(() => x);
+   }
+   with (b) fs.push(eval("() => x"));
+   return fs;
+ }
+ function* delayed(a) {
+   with (a) { yield () => x; return x; }
+ }
+ var a = {x: 1, y: 2}, b = {x: 3};
+ var fs = make(a,b), g = delayed(a);
+ fs.push(g.next().value);
+ for (var i=0; i<100; i++) make({x:i},{x:-i});
+ a.x = 4; b.x = 5;
+ fs.map(f => f()).join() + "," + g.next().value
+ `)
+			if got != "4,4,7,4,5,4,4" {
+				t.Fatalf("captured scopes: %s", got)
+			}
+		})
+	}
+}

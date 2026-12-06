@@ -117,7 +117,7 @@ func init() {
 		unsafe.Offsetof((*frame)(nil).native) != 200 ||
 		unsafe.Offsetof((*frame)(nil).newTarget) != 64 ||
 		unsafe.Offsetof((*frame)(nil).openUpvalues) != 112 ||
-		unsafe.Offsetof((*frame)(nil).paramsOnly) != 224 ||
+		unsafe.Offsetof((*frame)(nil).paramsOnly) != 45 ||
 		unsafe.Offsetof((*frame)(nil).pc) != 40 ||
 		unsafe.Offsetof((*frame)(nil).regKind) != 44 ||
 		unsafe.Offsetof((*frame)(nil).savedSP) != 216 ||
