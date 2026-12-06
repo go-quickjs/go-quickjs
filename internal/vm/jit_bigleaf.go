@@ -237,7 +237,11 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 				length--
 			}
 		default:
-			jitLeafMul(z, x, lx, y, ly)
+			if lx == 2 && ly == 2 {
+				bigMulPair((*[4]uint)(z), (*[2]uint)(x), (*[2]uint)(y))
+			} else {
+				jitLeafMul(z, x, lx, y, ly)
+			}
 			if jitLeafWord(z, n-1) == 0 {
 				length--
 			}

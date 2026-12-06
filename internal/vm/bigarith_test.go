@@ -78,3 +78,33 @@ func heapOf(b *BigInt) Value {
 	}
 	return heapBig(b)
 }
+
+// Cover carries from both cross products and a zero high result word.
+func TestBigMulPair(t *testing.T) {
+	t.Parallel()
+	max := ^uint(0)
+	words := []uint{0, 1, max >> 1, max>>1 + 1, max - 1, max}
+	var pairs [][2]uint
+	for _, low := range words {
+		for _, high := range words {
+			pairs = append(pairs, [2]uint{low, high})
+		}
+	}
+	magnitude := func(words []uint) *big.Int {
+		w := make([]big.Word, len(words))
+		for i, x := range words {
+			w[i] = big.Word(x)
+		}
+		return new(big.Int).SetBits(w)
+	}
+	for _, x := range pairs {
+		for _, y := range pairs {
+			var z [4]uint
+			bigMulPair(&z, &x, &y)
+			want := new(big.Int).Mul(magnitude(x[:]), magnitude(y[:]))
+			if magnitude(z[:]).Cmp(want) != 0 {
+				t.Fatalf("%x * %x = %x, want %x", x, y, z, want)
+			}
+		}
+	}
+}
