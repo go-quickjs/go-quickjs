@@ -800,7 +800,7 @@ func (g *gen) stub(st *stub) {
 		a.Jmp(g.pollExit())
 		a.Bind(st.slow)
 		g.putWhere(v, st.res, st.wh)
-		g.exitCall(v, st.res)
+		g.exitCall(v, st.res, true)
 		a.Jmp(st.after)
 	case stubBarrier:
 		a.Bind(st.l)
@@ -2329,9 +2329,7 @@ func (g *gen) call(v *Value, rest []*Value) {
 	res := results(v, rest)
 	after := a.NewLabel()
 	if m.Functions[idx].Imported {
-		g.stage(v.Args, g.argBase)
-		g.exitCallFn(idx, v.At, false)
-		g.takeResults(res, int32(g.argBase))
+		g.exitCall(v, res, false)
 		g.reload(v)
 		return
 	}
@@ -2497,7 +2495,7 @@ func (g *gen) freeGPR(args []*Value, taken uint64) (amd64.Reg, bool) {
 func (g *gen) callGo(v *Value, rest []*Value) {
 	a := g.a
 	if v.Op == OpCallIndirect || v.Op == OpCallRef {
-		g.exitCall(v, results(v, rest))
+		g.exitCall(v, results(v, rest), false)
 		g.reload(v)
 		return
 	}

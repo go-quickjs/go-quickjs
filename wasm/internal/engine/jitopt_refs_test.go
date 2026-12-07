@@ -222,3 +222,115 @@ func testOptRefs(t *testing.T) {
 		t.Fatalf("%d exits in 300,000 tail calls", n)
 	}
 }
+
+// Direct and tail calls of imported functions whose signatures carry
+// references -- mixed with numbers among parameters and results, and with
+// references live on the stack across a call.
+func TestOptImportRefs(t *testing.T) {
+	for _, mode := range []string{"idle", "marking", "clobbered"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode != "idle" {
+				jitMarkingForTest(t, mode == "clobbered")
+			}
+			testOptImportRefs(t)
+		})
+	}
+}
+
+func testOptImportRefs(t *testing.T) {
+	const src = `(module
+  (import "m" "make" (func $make (param i32) (result externref)))
+  (import "m" "mix" (func $mix (param externref i32 externref) (result externref i32 externref)))
+
+  (func (export "direct") (param $n i32) (result externref i32 externref externref)
+    (local $a externref) (local $b externref)
+    (local $r0 externref) (local $r1 i32) (local $r2 externref)
+    (local.set $a (call $make (i32.const 1)))
+    (local.set $b (call $make (i32.const 2)))
+    (call $mix (local.get $a) (local.get $n) (local.get $b))
+    (local.set $r2)
+    (local.set $r1)
+    (local.set $r0)
+    local.get $r0
+    local.get $r1
+    local.get $r2
+    local.get $n
+    i32.const 10
+    i32.add
+    local.get $a
+    call $mix
+    local.set $r2
+    local.set $r1
+    local.set $r0
+    local.get $r1
+    i32.add
+    local.get $r0
+    local.get $r2)
+
+  (func (export "tail") (param $a externref) (param $n i32) (param $b externref) (result externref i32 externref)
+    (return_call $mix (local.get $a) (local.get $n) (local.get $b))))`
+
+	makeFT := module.CanonicalFunc(&module.FuncType{
+		Params:  []module.ValueType{module.I32},
+		Results: []module.ValueType{module.ExternRef},
+	})
+	mixFT := module.CanonicalFunc(&module.FuncType{
+		Params:  []module.ValueType{module.ExternRef, module.I32, module.ExternRef},
+		Results: []module.ValueType{module.ExternRef, module.I32, module.ExternRef},
+	})
+	makeFn := NewHostFunction(makeFT, "make", func(_ context.Context, _ *Instance, args, res []Val) error {
+		res[0] = Val{R: HostRef(fmt.Sprintf("ref-%d", uint32(args[0].N)))}
+		return nil
+	})
+	mixFn := NewHostFunction(mixFT, "mix", func(_ context.Context, _ *Instance, args, res []Val) error {
+		s0, _ := args[0].R.Host()
+		n := uint32(args[1].N)
+		s2, _ := args[2].R.Host()
+		res[0] = Val{R: HostRef(fmt.Sprintf("L(%v,%d,%v)", s0, n, s2))}
+		res[1] = Val{N: uint64(n*3 + 1)}
+		res[2] = Val{R: HostRef(fmt.Sprintf("R(%v,%d,%v)", s0, n, s2))}
+		return nil
+	})
+	imps := []Extern{
+		{Kind: module.ExternFunc, Func: makeFn},
+		{Kind: module.ExternFunc, Func: mixFn},
+	}
+
+	interp := thresholdInstance(t, src, math.MaxInt32, imps...)
+	inst := thresholdInstance(t, src, 0, imps...)
+	inst.Code.setOSRCalls(0)
+	inst.Code.SetOptThreshold(0)
+	inst.Code.SetOptBackground(false)
+
+	formatVals := func(vs []Val) string {
+		out := make([]string, len(vs))
+		for i, v := range vs {
+			if h, ok := v.R.Host(); ok {
+				out[i] = fmt.Sprintf("host(%v)", h)
+			} else if !v.R.IsNull() {
+				out[i] = fmt.Sprintf("ref(%p)", v.R.Pointer())
+			} else {
+				out[i] = fmt.Sprintf("%d", v.N)
+			}
+		}
+		return fmt.Sprint(out)
+	}
+	same := func(name string, args ...Val) {
+		t.Helper()
+		want, werr := refCall(t, interp, name, args...)
+		got, gerr := refCall(t, inst, name, args...)
+		if fmt.Sprint(werr) != fmt.Sprint(gerr) || formatVals(got) != formatVals(want) {
+			t.Fatalf("%s(%s) = %s, %v; want %s, %v", name, formatVals(args), formatVals(got), gerr, formatVals(want), werr)
+		}
+	}
+
+	for i := range uint64(10) {
+		same("direct", Val{N: i})
+		same("tail", Val{R: refHost1}, Val{N: i}, Val{R: refHost2})
+	}
+	for _, name := range []string{"direct", "tail"} {
+		if !optimized(inst, name) {
+			t.Fatalf("%s not optimized", name)
+		}
+	}
+}

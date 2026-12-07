@@ -305,7 +305,8 @@ func (g *gen) refResults(v *Value, adv int32) {
 // exitCall makes call v through Go: its numeric operands into the call
 // area, each at its place among the signature's parameters, its
 // references where Ctx.RArgs says, and its numeric results read back.
-func (g *gen) exitCall(v *Value, res []*Value) {
+// cold reports whether the site is out of line.
+func (g *gen) exitCall(v *Value, res []*Value, cold bool) {
 	a := g.a
 	g.argSlotsBuf = g.argSlots(v, g.argBase, g.argSlotsBuf)
 	for i, x := range v.Args {
@@ -317,7 +318,7 @@ func (g *gen) exitCall(v *Value, res []*Value) {
 	base, at := uint64(g.argBase), uint64(v.At)
 	switch v.Op {
 	case OpCall:
-		g.exitCallFn(uint32(v.Aux), v.At, true)
+		g.exitCallFn(uint32(v.Aux), v.At, cold)
 	case OpCallIndirect:
 		g.exit(wjit.ExitCallIndirect, a.NewLabel(), v.Aux, v.Aux2, base, at)
 	case OpCallRef:
