@@ -29,6 +29,21 @@ const SpillSlots = 256
 // records (microbench's call_mutual: 60 callees, not 76, 39% slower).
 const MaxRecords = 320
 
+// RecordRoom is how many slots a native level's frame keeps past what its
+// code's values take -- its registers, scratch slots, loops' slots, homes
+// and the inlined frames native calls are made from -- where a native call
+// of its code needs its frame record kept apart (mir's Code.RecordRoom):
+// the record's two slots (the interpreter's RFrameRecRegs: continuation and
+// caller's closure, call and caller's window), its callee's window past
+// them. Every other call writes its record in the frame's last two slots,
+// dead across it, as the interpreter's record lies in its caller's register
+// file below the window.
+const RecordRoom = 2
+
+// NoRecordSlot is CallState's RecordSlot where the code keeps its records
+// apart.
+const NoRecordSlot = 0xffff
+
 // MaxKeeps is how many references a function's code keeps (Context.Keep).
 const MaxKeeps = 256
 
@@ -1101,6 +1116,12 @@ type CallState struct {
 	// to the context's CallTarget; with one function and no other, they
 	// write none, and it is the first.
 	Which bool
+	// RecordSlot is where the call's frame record lies, in slots past the
+	// frame's locals: the frame's last two, which nothing the call's state
+	// reads may be (jit.ExpandCall checks); NoRecordSlot where the code
+	// keeps its records apart, past its frame (RecordRoom). Beside Which,
+	// in the word's padding, so that no offset past it moves.
+	RecordSlot uint16
 	// Frame is the frame's layout and the constant words (ExitFrame),
 	// which the code's exit descriptions share.
 	Frame   *ExitFrame

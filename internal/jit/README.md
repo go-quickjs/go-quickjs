@@ -6009,9 +6009,43 @@ before any safepoint Go could stop the goroutine at.
 **Native calls.** A native call is made natively whether the collector marks
 or not, with no barrier in its setup: what it writes -- the caller's
 records, the callee's context and its frame past the VM's stack's top, the
-callee's locals made undefined -- each outlives none of what it is written
-from (the caller's frame, keeps and records, which last until the call
-returns), and overwrites only what nothing reads again, an earlier call's.
+callee's locals made undefined, the call's frame record below the callee's
+window -- each outlives none of what it is written from (the caller's
+frame, keeps and records, which last until the call returns; the record's
+closure and window, held by the caller's context and the stack), and
+overwrites only what nothing reads again, an earlier call's.
+
+**The frame record.** A native call writes the linkage words of the
+interpreter's frame record (docs/calls.md, "The frame record") below its
+callee's window, as V8's call writes the return address and the caller's
+frame pointer: the continuation (where the call returns to in the
+caller's code) at window - 32 and the caller's window at window - 16,
+each its slot's number word. The handlers' records also hold the
+caller's closure (- 24) and the call's address in its register code
+(- 8 the window, there); an optimized level's closure is its context's
+and its call the state its continuation names, and Go reads those words
+only of the handlers' records (a check in the package's tests,
+nativeRecordCheck). Every slot a native frame writes reads as a valid
+Value to what walks the stack -- the memory meter, the collector's scan,
+stack traces: the two words are number words, whose slots' pointer words
+stay what they were, a valid pointer or nil
+(TestJITRecordSlotsReadAsValues). The record
+lies in the caller's frame's last two slots, dead across the call -- a call
+register code gives a window of its own (ssa.CallSite's Window) has its
+window above every register live across it -- as the interpreter's record
+lies in its caller's register file below the window. A code with a call
+whose slots those are not dead across -- one register code gives no window
+of its own (a property's accessor, an iterator's step), or whose state
+names them, as a slot's value or the slot a value's reference is read from
+(its origin, or a shadow that may be it) -- keeps two slots apart past its
+frame for every call's record (mir's recordRoomOf, Code.RecordRoom), the
+frame two slots longer: decided from the calls' sites and states, and held
+by a check, not an argument -- jit.ExpandCall and CallSlots panic where a
+call's state reads a slot its record lies in (abi.CallState's RecordSlot).
+No frame takes slots for records it does not need: a recursion throws its
+RangeError at the depth and the slot the interpreter's does. The levels Go
+unwinds into the native loop's frames (jitUnwindBegin) write their records
+in the same slots.
 The one store that outlives its source is the result's, into the caller's
 keep cell (and a `super()`'s into its `This`), from the callee's frame,
 which the next call overwrites: while the collector marks, its pointer word

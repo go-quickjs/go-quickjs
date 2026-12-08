@@ -239,7 +239,7 @@ func (l *jitLink) regSet(s *jitState, e *jitRegEntry) {
 		// (mir's windowTailJump, tailEntry).
 		l.body = e.code.TailEntry()
 	}
-	l.frame = max(l.frame, uint64(e.p.Regs+e.scratch+e.frame))
+	l.frame = max(l.frame, uint64(e.p.Regs+e.scratch+e.frameEnd()))
 	s.regLevels = max(s.regLevels, e.inlineLevels)
 	if room := uint64(e.scratch + e.pastWindow()); room > s.regRoom {
 		// Room for its frame past its window below every context's
@@ -3595,7 +3595,7 @@ func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.P
 		return rf, nil, nil, nil, err
 	}
 	f.CheckPasses = r.jitTest.ssaChecked
-	f.Self = r.jit.regSelfTake(e)
+	f.Self, f.RegCode = r.jit.regSelfTake(e), uintptr(c.code)
 	looped := jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)
 	ssa.Optimize(f)

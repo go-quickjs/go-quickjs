@@ -117,6 +117,12 @@ type core struct {
 	// makes them.
 	exitNodes []exitNodeInfo
 	exitKids  []uint32
+	// recordSlots is the slots the frame keeps past its values for its native
+	// calls' frame records (recordRoomOf): 0 or abi.RecordRoom.
+	recordSlots int
+	// recSeen are the shadows stateReads has walked, kept from call to
+	// call of it.
+	recSeen map[*ssa.Value]bool
 	// walk walks the states' slots' nodes (findLazy, allocate): the
 	// workspace's, kept from compile to compile, or the core's own.
 	walk      *ssa.SlotWalk
@@ -839,6 +845,7 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 	if err := c.allocate(); err != nil {
 		return nil, err
 	}
+	c.recordSlots = c.recordRoomOf()
 	c.homeParams()
 	c.lap(PhaseSaves)
 	return c, nil
@@ -971,6 +978,10 @@ type Code struct {
 	// the context it runs in must have the rest in its SpillMore
 	// (abi.Context's GrowSpill) before it runs there.
 	Spills int
+	// RecordRoom is the slots the code's frame keeps past its values for
+	// its native calls' frame records (abi.RecordRoom), or 0 where each
+	// call's record lies in the frame's last two slots (recordRoomOf).
+	RecordRoom int
 	// GoCalls are the descriptions of its calls of Go, which the calls name
 	// by address (abi.Context's GoState).
 	GoCalls []*abi.GoCallState
@@ -3713,7 +3724,145 @@ func (c *core) frameSize() int {
 		// windows are past them (ssa.Func's InlineCallsEnd).
 		n = max(n, at+c.f.InlineCallsEnd-c.f.Locals)
 	}
-	return n
+	// Its native callees' frame records' slots kept apart, where a call
+	// needs them (recordRoomOf).
+	return n + c.recordSlots
+}
+
+// recordAt is where a native call's frame record lies, in slots past the
+// frame's locals (abi.CallState's RecordSlot): the frame's last two, or
+// abi.NoRecordSlot where the code keeps its records apart.
+func (c *core) recordAt() uint16 {
+	if c.recordSlots != 0 || c.frameEnd() < 2 || c.frameEnd()-2 >= abi.NoRecordSlot {
+		return abi.NoRecordSlot
+	}
+	return uint16(c.frameEnd() - 2)
+}
+
+// frameEnd is frameSize less the record room: the frame its values take,
+// whose last two slots a native call's record lies in where it keeps none
+// apart.
+func (c *core) frameEnd() int { return c.frameSize() - c.recordSlots }
+
+// recordRoomOf is the slots the code keeps past its frame for its native
+// calls' frame records (abi.RecordRoom), or 0: a call writes its record in
+// the frame's last two slots, below its callee's window, where they are
+// dead across it -- for a call register code gives a window of its own
+// (ssa.CallSite's Window), at or above the window, which register code
+// puts above every register live across the call. Where a native call is
+// not such a call -- a property's accessor, an iterator's step, any call
+// register code makes no window of (ssa.CallSite's Window 0, Accessor,
+// Gens) -- or its state names either slot, as a slot's value or as the
+// slot a value's reference is read from (its origin, or a shadow that may
+// be the slot), the code keeps two slots apart for every call's record.
+func (c *core) recordRoomOf() int {
+	// The shadows walked hold none of this compile's values past it.
+	defer func() {
+		if c.recSeen != nil {
+			clear(c.recSeen)
+		}
+	}()
+	fe := c.frameSize()
+	rec := [2]int{c.frameSlot(fe - 2), c.frameSlot(fe - 1)}
+	for _, b := range c.f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != ssa.OpCall {
+				continue
+			}
+			sites := v.Calls()
+			if len(sites) == 0 || !nativeCallSite(sites[0]) {
+				continue
+			}
+			site := sites[0]
+			if site.Window == 0 || site.Accessor != ssa.AccessorNone || len(site.Gens) != 0 {
+				return abi.RecordRoom
+			}
+			s := v.State
+			if l := v.LeftOut(); l != nil {
+				s = l
+			}
+			if s != nil && c.stateReads(s, rec) {
+				return abi.RecordRoom
+			}
+		}
+	}
+	return 0
+}
+
+// nativeCallSite reports whether a call of site may be made natively, its
+// callee's window past the frame: not a call of Go nor an operation made
+// in place (call's).
+func nativeCallSite(site *ssa.CallSite) bool {
+	return site.Go == 0 && !site.Literal && !site.Push && !site.Pop && !site.Alloc && !site.Receiver
+}
+
+// frameSlot is the slot, in the build's numbering, of the frame's slot at
+// index j past its locals' first: a register, a scratch slot, or past
+// them an operand's, a loop's, a home's or an inlined frame's.
+func (c *core) frameSlot(j int) int {
+	switch {
+	case j < c.f.FrameLocals:
+		return j
+	case j < c.f.FrameLocals+c.f.Scratch:
+		return c.f.Locals - c.f.Scratch + (j - c.f.FrameLocals)
+	}
+	return c.f.Locals + (j - c.f.FrameLocals - c.f.Scratch)
+}
+
+// stateReads reports whether state s reads either of slots rec: as one of
+// its slots with a value, or as the slot a value's reference is read from
+// -- its origin, or a shadow that may be the slot.
+func (c *core) stateReads(s *ssa.FrameState, rec [2]int) bool {
+	var shadowMay func(x *ssa.Value) bool
+	shadowMay = func(x *ssa.Value) bool {
+		if x == nil {
+			return false
+		}
+		if c.recSeen == nil {
+			if c.ws != nil {
+				// The workspace's, kept from compile to compile.
+				if c.ws.recSeen == nil {
+					c.ws.recSeen = map[*ssa.Value]bool{}
+				}
+				c.recSeen = c.ws.recSeen
+			} else {
+				c.recSeen = map[*ssa.Value]bool{}
+			}
+		}
+		if c.recSeen[x] {
+			return false
+		}
+		c.recSeen[x] = true
+		switch x.Op {
+		case ssa.OpConstSource:
+			return x.Aux == rec[0] || x.Aux == rec[1]
+		case ssa.OpPhi:
+			for _, a := range x.Args {
+				if shadowMay(a) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for i, v := range s.All() {
+		if v == nil {
+			continue
+		}
+		if i == rec[0] || i == rec[1] {
+			return true
+		}
+		if o, ok := c.origin.Of(v); ok && (o == rec[0] || o == rec[1]) {
+			return true
+		}
+		if v.Shadow != nil {
+			clear(c.recSeen)
+			if shadowMay(v.Shadow) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // leftOutSkip is callSkipOf the state a deep call checked by an
@@ -5273,7 +5422,7 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	if len(c.callSlab) == cap(c.callSlab) {
 		c.callSlab = make([]abi.CallState, 0, max(min(2*cap(c.callSlab), 32), 4))
 	}
-	c.callSlab = append(c.callSlab, abi.CallState{PC: uint32(s.PC), Depth: uint32(s.Depth), Site: int32(s.Site), Frame: c.exitLayout()})
+	c.callSlab = append(c.callSlab, abi.CallState{PC: uint32(s.PC), Depth: uint32(s.Depth), Site: int32(s.Site), RecordSlot: c.recordAt(), Frame: c.exitLayout()})
 	st := &c.callSlab[len(c.callSlab)-1]
 	cs := c.cs
 	refs, rest, refRecs, restRecs := cs.refs[:0], cs.rest[:0], cs.refRecs[:0], cs.restRecs[:0]

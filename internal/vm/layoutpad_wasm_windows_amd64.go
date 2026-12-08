@@ -92,7 +92,7 @@ const (
 	layoutPadNCN  = 576
 	layoutPadNGCN = -1
 	layoutPadNMCN = -1
-	layoutPadNP   = 414
+	layoutPadNP   = 387
 	layoutPadNGP  = -1
 	layoutPadNMP  = -1
 	layoutPadNQ   = 19

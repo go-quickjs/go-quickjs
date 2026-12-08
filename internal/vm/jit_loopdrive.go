@@ -313,7 +313,7 @@ func (r *Runtime) jitUnwindBegin(n *nativeCtx, st *jitStretch, idx, cj int, back
 	}
 	u.jst = *st
 	k := len(u.levels)
-	u.paused, u.pausedSet, u.under = make([]*frame, k), make([]bool, k), make([][2]Value, k)
+	u.paused, u.pausedSet = make([]*frame, k), make([]bool, k)
 	// The loop's top frame, the run's, made where Go has not made it: the
 	// levels' frames go past it.
 	if n.framed < n.depth {
@@ -328,26 +328,13 @@ func (r *Runtime) jitUnwindBegin(n *nativeCtx, st *jitStretch, idx, cj int, back
 			x := &u.levels[k-1]
 			ccl, cc, cwb, cpc = x.cl, x.c, x.wb, x.pc
 		}
-		// The two slots below its window are its caller's frame's last --
-		// past the caller's registers, scratch slots, loops' slots and
-		// inlined frames, where a native call puts its callee's window --
-		// which nothing reserves for a record. For a call with a window of
-		// its own (call_w, call_method_w, new_w), register code puts the
-		// window above every register live across the call, so those
-		// slots, at or above it, are dead there. A call with none -- an
-		// iterator's next, a getter or a setter, a coercion's valueOf or
-		// toString -- has no such bound: a register live across it may be
-		// one of them, its value or its reference's origin read again once
-		// the level has ended. So what they held is kept with the level,
-		// where the collector sees it, and put back as it ends. The frame
-		// records native calls will write below their callees' windows,
-		// reserved in the frame, replace this.
-		u.under[k] = [2]Value{r.stack[l.wb-bytecode.RFrameRecRegs], r.stack[l.wb-1]}
+		// The two slots below its window are where its caller's native
+		// call wrote the call's own frame record -- its frame's last two,
+		// dead across the call, or two its code keeps apart (mir's
+		// recordRoomOf) -- which this record, its continuation levelBack,
+		// writes over.
 		r.stack[l.wb-bytecode.RFrameRecRegs] = Value{num: math.Float64frombits(uint64(nativeJITLevelBack)), ref: unsafe.Pointer(ccl)}
 		r.stack[l.wb-1] = Value{num: math.Float64frombits(uint64(uintptr(cc.code) + uintptr(cpc)*8)), ref: unsafe.Pointer(&r.stack[cwb])}
-		if h := r.jit.unwoundRecord; h != nil {
-			h(false, u.under[k], [2]Value{r.stack[l.wb-bytecode.RFrameRecRegs], r.stack[l.wb-1]})
-		}
 		if a := f.args; a != nil {
 			// Its arguments on the argument stack, the last there, as
 			// regEnterW keeps a call's, which its frame's end gives back.
@@ -548,13 +535,6 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 		// Unreachable: a level's frame ends in the loop it is a frame of.
 		panic("vm: an unwound level's frame ended in another native loop")
 	}
-	// Its caller's slots its frame record lay over, put back (jitUnwindBegin).
-	under := &u.under[k]
-	r.stack[l.wb-bytecode.RFrameRecRegs], r.stack[l.wb-1] = under[0], under[1]
-	if h := r.jit.unwoundRecord; h != nil {
-		h(true, *under, [2]Value{r.stack[l.wb-bytecode.RFrameRecRegs], r.stack[l.wb-1]})
-	}
-	*under = [2]Value{}
 	if u.pausedSet[k] {
 		s.regPaused = u.paused[k]
 	}

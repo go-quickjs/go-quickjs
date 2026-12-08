@@ -703,7 +703,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
+		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -3285,6 +3285,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			c.movImm(callClosure, uint64(t.Closure))
 		}
 		c.a.LeaLabel(callRet, cs.back)
+		c.callRecord(cs)
 		return
 	}
 	framed := false
@@ -3435,6 +3436,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		c.movImm(callClosure, uint64(t.Closure))
 	}
 	c.a.LeaLabel(callRet, cs.back)
+	c.callRecord(cs)
 }
 
 // callSetupGen is callSetupSite for a function none of the sites is
@@ -3457,6 +3459,7 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		c.a.Bind(kept)
 		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 		c.a.LeaLabel(callRet, cs.back)
+		c.callRecord(cs)
 		return
 	}
 	if cs.win {
@@ -3474,6 +3477,7 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		}
 		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 		c.a.LeaLabel(callRet, cs.back)
+		c.callRecord(cs)
 		return
 	}
 	c.a.Load(calleeCtx, regCtx, abi.OffNext)
@@ -3544,6 +3548,32 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 	c.a.Bind(thisDone)
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.a.LeaLabel(callRet, cs.back)
+	c.callRecord(cs)
+}
+
+// callRecord writes the frame record of the native call being emitted
+// below its callee's window at the VM's stack's top -- in the frame's last
+// two slots, dead across the call, or two the code keeps apart
+// (recordRoomOf) -- its linkage words, as V8's call writes the return
+// address and the caller's frame pointer: the continuation, where the
+// call returns to (callRet), in the first slot's number word, and the
+// level's window in the second's. The handlers' records hold the
+// caller's closure and call there too; an optimized level's are its
+// context's, and its call the state its continuation names. Every slot a
+// native frame writes reads as a valid Value to what walks the stack --
+// the memory meter, the collector's scan, stack traces: both words are
+// number words, each slot then a number whose pointer word is what it was,
+// a valid pointer or nil; the window, an address in the stack, needs no
+// barrier. The level's context, its level
+// word, is the callee's context's Prev. The callee's window's address is
+// where callFrame finds it, in xScratch2 where the call kept it there.
+// It uses R10.
+func (c *compiler) callRecord(cs *amd64CallSetup) {
+	const w = amd64.R10
+	c.callFrame(w, cs.frameInX)
+	vs := c.enc.ValueSize
+	c.a.Store(w, -2*vs+c.enc.NumOffset, callRet)
+	c.a.Store(w, -vs+c.enc.NumOffset, regLocals)
 }
 
 // nextCtx loads into r the context the callee of the call being emitted

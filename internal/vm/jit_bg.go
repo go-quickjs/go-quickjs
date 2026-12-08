@@ -447,7 +447,7 @@ func (j *jitRegJob) workRecovering() {
 		j.buildErr = err
 		return
 	}
-	f.Self = j.self
+	f.Self, f.RegCode = j.self, uintptr(j.c.code)
 	f.CheckPasses = j.checked
 	j.f = f
 	// What the build's questions appended to the feedback's lists, taken
@@ -776,7 +776,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		if err != nil {
 			e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
 		} else {
-			f.Self = s.regSelfTake(e)
+			f.Self, f.RegCode = s.regSelfTake(e), uintptr(j.c.code)
 			f.CheckPasses = j.checked
 			j.looped = jitRegShape(f, j.p, j.cl, j.c)
 			ssa.Optimize(f)

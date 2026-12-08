@@ -226,6 +226,10 @@ type jitRegEntry struct {
 	// them is not in it (jitRegResumeSeen). Past the fields the handlers
 	// read, which it would move.
 	resumedN uint32
+	// recordRoom is the slots past its frame the code keeps for its native
+	// calls' frame records (mir's Code.RecordRoom). Past the fields the
+	// handlers read, as resumedN is.
+	recordRoom int
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -730,7 +734,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		return e
 	}
 	f.CheckPasses = r.jitTest.ssaChecked
-	f.Self = s.regSelfTake(e)
+	f.Self, f.RegCode = s.regSelfTake(e), uintptr(c.code)
 	looped := jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)
 	ssa.Optimize(f)
@@ -1043,6 +1047,7 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	e.p = p
 	e.scratch = f.Scratch
 	e.keeps = f.Keeps
+	e.recordRoom = mc.RecordRoom
 	e.room, e.inlineLevels = f.FrameRoom, f.FrameLevels
 	e.inlined = f.InlinedSize
 	if f.HomesEnd != 0 {
@@ -1103,13 +1108,18 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 // pastWindow is how many slots past its scratch slots e's code may write
 // in a run: its frame's, and the inlined frames' and loops' its exits
 // write (room).
-func (e *jitRegEntry) pastWindow() int { return max(e.frame, e.room) }
+func (e *jitRegEntry) pastWindow() int { return max(e.frameEnd(), e.room) }
+
+// frameEnd is how many slots past its scratch slots e's frame takes, the
+// slots it keeps apart for its native calls' frame records included
+// (mir's Code.RecordRoom): where a native callee's window starts.
+func (e *jitRegEntry) frameEnd() int { return e.frame + e.recordRoom }
 
 // takeShape gives e what sh's entry holds of its code's shape
 // (jitRegShapeOf).
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
-	e.scratch, e.keeps, e.frame = x.scratch, x.keeps, x.frame
+	e.scratch, e.keeps, e.frame, e.recordRoom = x.scratch, x.keeps, x.frame, x.recordRoom
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
@@ -2583,7 +2593,7 @@ func (r *Runtime) jitRegEntersAt(e *jitRegEntry, wb, rpc int) bool {
 		return false
 	}
 	ipc := e.ipc(rpc)
-	return ipc >= 0 && e.code.HasEntry(ipc) && wb+e.p.Regs+e.scratch+e.frame <= len(r.stack)
+	return ipc >= 0 && e.code.HasEntry(ipc) && wb+e.p.Regs+e.scratch+e.frameEnd() <= len(r.stack)
 }
 
 // jitRegThisBound reports whether native code may run f, its window at wb:
@@ -3013,7 +3023,7 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// (jitRegStretchWork).
 	e.life.ssaStats.entries++
 	saved, raised := r.stackTop, -1
-	if need := wb + p.Regs + e.scratch + e.frame; need > saved && need <= len(r.stack) {
+	if need := wb + p.Regs + e.scratch + e.frameEnd(); need > saved && need <= len(r.stack) {
 		// The scratch slots, homes and loops' slots past the window,
 		// which the stack's top covers while the code runs.
 		r.stackTop, r.stackHigh, raised = need, max(r.stackHigh, need), need

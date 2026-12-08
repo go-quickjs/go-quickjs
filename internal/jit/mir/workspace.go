@@ -19,6 +19,8 @@ import (
 // Bytes hold until the workspace's next compile, and its Locations, for
 // tests, may not be asked for after the Rewind.
 type Workspace struct {
+	// recSeen is core's recSeen (stateReads), kept from compile to compile.
+	recSeen     map[*ssa.Value]bool
 	bools       arena.Arena[bool]
 	bytes       arena.Arena[byte] // findLazy's flags (core's bytes)
 	ints        arena.Arena[int]

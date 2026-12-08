@@ -511,7 +511,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, GoCalls: c.goCalls, core: c.core}, nil
+		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, core: c.core}, nil
 }
 
 // slotAddr is the base register and displacement of a frame slot's word.
@@ -5547,6 +5547,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.movImm(a64CallClosure, uint64(t.Closure))
 		}
 		c.a.Adr(a64CallRet, cs.back)
+		c.callRecord(cs.st)
 		return
 	}
 	framed := false
@@ -5700,6 +5701,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		c.movImm(a64CallClosure, uint64(t.Closure))
 	}
 	c.a.Adr(a64CallRet, cs.back)
+	c.callRecord(cs.st)
 }
 
 // callSetupGen is amd64's callSetupGen: a function none of the sites is,
@@ -5722,6 +5724,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		c.a.Bind(kept)
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
+		c.callRecord(cs.st)
 		return
 	}
 	if cs.win {
@@ -5738,6 +5741,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		}
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
+		c.callRecord(cs.st)
 		return
 	}
 	c.a.Load(calleeCtx, a64Ctx, abi.OffNext)
@@ -5805,6 +5809,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 	c.a.Bind(thisDone)
 	c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 	c.a.Adr(a64CallRet, cs.back)
+	c.callRecord(cs.st)
 }
 
 // skipCtxs is amd64's, with t a scratch register.
@@ -13523,4 +13528,18 @@ func (c *a64Compiler) divide32(v *ssa.Value) {
 		c.a.Bind(done)
 	}
 	c.setG(v, a64A)
+}
+
+// callRecord is amd64's: the native call's frame record's linkage words
+// below its callee's window, its continuation and the level's window,
+// number words both. It uses X5 and X6.
+func (c *a64Compiler) callRecord(st *abi.CallState) {
+	w, t := arm64.Reg(5), arm64.Reg(6)
+	c.a.Load(w, a64Ctx, abi.OffStackTop)
+	c.a.Load(w, w, 0)
+	c.a.Load(t, a64Ctx, abi.OffStackBase)
+	c.a.AddLsl(w, t, w, 4)
+	vs := c.enc.ValueSize
+	c.a.Store(w, -2*vs+c.enc.NumOffset, a64CallRet)
+	c.a.Store(w, -vs+c.enc.NumOffset, a64Locals)
 }

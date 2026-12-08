@@ -356,9 +356,20 @@ var nativeIterResFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx)
 // kept alive elsewhere, which the context holds as addresses.
 func nativePtr(p *uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(p)) }
 
+// nativeRecordCheck, which the package's tests set with the JIT
+// (jit_recordcheck_test.go), checks that a frame record Go reads the
+// caller's closure and call of (nativeRecord, then nativePop's and
+// nativeMake's closure) is one the handlers wrote: an optimized code's
+// call writes its continuation and its caller's window alone (mir's
+// callRecord), its level's closure and call being its context's.
+var nativeRecordCheck func(r *Runtime, wb int)
+
 // nativeRecord is the frame record of the native frame whose window is at
 // wb (recRet): its caller's call instruction's address and window.
 func (r *Runtime) nativeRecord(wb int) (pc uintptr, callerWb int) {
+	if nativeRecordCheck != nil {
+		nativeRecordCheck(r, wb)
+	}
 	rec := &r.stack[wb-1]
 	pc = uintptr(math.Float64bits(rec.num))
 	callerWb = int((uintptr(rec.ref) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))

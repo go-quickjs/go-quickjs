@@ -234,7 +234,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// mir's call entry raised it past the frame alone, and what Go runs
 	// from here makes its frames at the top.
 	saved, raised := r.stackTop, -1
-	if need := top.wb + e.p.Regs + e.scratch + e.frame; need > saved && need <= len(r.stack) {
+	if need := top.wb + e.p.Regs + e.scratch + e.frameEnd(); need > saved && need <= len(r.stack) {
 		r.stackTop, r.stackHigh, raised = need, max(r.stackHigh, need), need
 	}
 	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC}

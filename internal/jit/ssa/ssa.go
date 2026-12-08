@@ -1460,6 +1460,11 @@ type Func struct {
 	// a native call's frame stores: the VM's id of the code, opaque here
 	// but small -- an immediate the store holds -- 0 for none.
 	Self uintptr
+	// RegCode is the address of the register code the function's frames
+	// run, whose instructions' addresses (8 bytes each) a native call's
+	// frame record names as its call (abi.RecordSlots): set where Self is,
+	// 0 for none.
+	RegCode uintptr
 	// Unsafe, where not empty, says why the code may not be compiled: a
 	// BigInt's box a value read from its cell was not kept from, the keep
 	// cells run out (keepAcrossStores).

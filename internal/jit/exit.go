@@ -1,6 +1,7 @@
 package jit
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"unsafe"
@@ -118,20 +119,47 @@ type exitFrame struct {
 	d             *abi.ExitFrame
 	enc           *abi.Encoding
 	locals, stack unsafe.Pointer
+	// record is, for a native call's state, where its frame record lies,
+	// in bytes past the locals (abi.CallState's RecordSlot), which no slot
+	// it reads may be; 0 for none.
+	record int32
+}
+
+// recordAt is where the frame record of the native call st describes lies,
+// in bytes past the frame's locals, or 0 for none.
+func recordAt(st *abi.CallState) int32 {
+	if st.RecordSlot == abi.NoRecordSlot || st.RecordSlot == 0 {
+		return 0
+	}
+	return int32(st.RecordSlot) * st.Frame.Enc.ValueSize
 }
 
 // addr is the address of the slot a says, as mir's slotSource has it.
 func (f *exitFrame) addr(a abi.ExitAddr) unsafe.Pointer {
 	switch a.Base {
 	case abi.ExitInLocals:
-		return unsafe.Add(f.locals, int(a.Off))
+		return f.unrecorded(unsafe.Add(f.locals, int(a.Off)))
 	case abi.ExitInStack:
-		return unsafe.Add(f.stack, int(a.Off))
+		return f.unrecorded(unsafe.Add(f.stack, int(a.Off)))
 	case abi.ExitInThis:
 		return unsafe.Add(unsafe.Pointer(&f.ctx.This), -int(f.enc.NumOffset))
 	}
 	cell := *(*unsafe.Pointer)(unsafe.Add(f.ctx.Upvalues, int(a.Off)*8))
 	return *(*unsafe.Pointer)(unsafe.Add(cell, int(f.enc.UpvalueSlot)))
+}
+
+// unrecorded is p, a slot of the frame a native call's state reads,
+// checked not to be one of the two its frame record lies in: the slots a
+// call writes its record over are dead across it (mir's recordRoomOf), a
+// rule this check holds to what the states read.
+func (f *exitFrame) unrecorded(p unsafe.Pointer) unsafe.Pointer {
+	if f.record > 0 {
+		at := uintptr(p) - uintptr(f.locals)
+		if at >= uintptr(f.record) && at < uintptr(f.record)+2*uintptr(f.enc.ValueSize) {
+			panic(fmt.Sprintf("jit: a native call's state reads the slot %d bytes past its frame's locals, where its frame record lies", at))
+		}
+	}
+	return p
 }
 
 // slot is the address of slot i, for a source that is one's.
@@ -284,7 +312,7 @@ func ExpandCall(ctx *abi.Context) {
 	// address.
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.CallState))))
 	ctx.CallLast, ctx.CallState = ctx.CallState, 0
-	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, record: recordAt(st)}
 	for i := range st.Records {
 		rec := &st.Records[i]
 		n := ctx.Record[i].Word
@@ -364,7 +392,7 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 		return
 	}
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.CallState))))
-	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, record: recordAt(st)}
 	for i := range st.Records {
 		rec := &st.Records[i]
 		if int(rec.Slot) < from {
