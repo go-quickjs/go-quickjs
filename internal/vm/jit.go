@@ -2048,9 +2048,10 @@ type jitState struct {
 	// reads moves.
 	fbScratch *jitCompileScratch
 	// jitInMadeLevels counts the levels jitInMakeFrames made Go's frames
-	// of: a test's, to see that the path it is about ran. Past the fields
-	// native code reads, as fbScratch is.
-	jitInMadeLevels uint64
+	// of, and jitInEndRuns the frames jitInEnd ran again or made a tail
+	// call of (errRegRestart, errTailCall): a test's, to see that the path
+	// it is about ran. Past the fields native code reads, as fbScratch is.
+	jitInMadeLevels, jitInEndRuns uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

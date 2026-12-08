@@ -746,3 +746,103 @@ func TestJITInMakeFramesDoesNotPinOuterRun(t *testing.T) {
 		})
 	}
 }
+
+// TestJITInEndTailCallKeepsCallerWindow has a native callee's level (past
+// tailCallDepth) keep its receiver and locals live across a jitIn call to
+// a strict function that ends in a tail call -- both one that cannot reuse
+// the frame in place (errTailCall -> regTailRest, calling a function that
+// keeps arguments) and one whose tail callee has optimized code
+// (errRegRestart -> regRerun, which in turn ends in errTailCall). Before
+// jitInEnd restored r.stackTop to the calling level's InBaseTop, nativePop
+// left r.stackTop at the loop's base frame's stack top, below the native
+// callee's register window, so the tail callee's frame overwrote the
+// calling level's live receiver and locals (Web Tooling Benchmark's acorn,
+// babel and buble).
+func TestJITInEndTailCallKeepsCallerWindow(t *testing.T) {
+	const setup = `
+	function clobberArgs(a, b, c) {
+		var r0 = { bad: 1 }, r1 = { bad: 2 }, r2 = { bad: 3 }, r3 = { bad: 4 };
+		var r4 = 111, r5 = 222, r6 = 333, r7 = 444;
+		return arguments.length + a + b + c + r0.bad + r1.bad + r2.bad + r3.bad + r4 + r5 + r6 + r7;
+	}
+	function optTail(x) {
+		"use strict";
+		var s = x + 1;
+		for (var i = 0; i < 2; i++) s += i;
+		return clobberArgs(s, x, 3);
+	}
+	function jitInTailArgs(x) {
+		"use strict";
+		return clobberArgs(x, x + 1, x + 2);
+	}
+	function jitInTailOpt(x) {
+		"use strict";
+		return optTail(x);
+	}
+	function Parser(id) {
+		this.id = id;
+		this.tag = "P" + id;
+		this.options = { ecmaVersion: 9 };
+	}
+	Parser.prototype.mid = function(x, d, afterLeft) {
+		var a = x + 10, b = x + 20, c = this.tag, k1 = x + 1, k2 = x + 2, k3 = x + 3, k4 = x + 4;
+		var r1, r2;
+		if (d > 0) {
+			r1 = this.mid(x, d - 1, afterLeft);
+			r2 = "";
+		} else {
+			r1 = jitInTailArgs(x);
+			r2 = jitInTailOpt(x);
+			if (x % 7 === 3) {
+				// Force an exit to the interpreter, which reads this and afterLeft
+				// from mid's register window on r.stack.
+				this["dyn_" + (x % 3)] = x;
+			}
+		}
+		if (afterLeft) return afterLeft.call(this, r1 + r2);
+		return this.tag + ":" + this.options.ecmaVersion + ":" + a + ":" + b + ":" + c + ":" + k1 + ":" + k2 + ":" + k3 + ":" + k4 + ":" + r1 + ":" + r2;
+	};
+	Parser.prototype.root = function(n) {
+		var s = "";
+		for (var i = 0; i < n; i++) s += this.mid(i, 2) + ";";
+		return s;
+	};
+	function deep(d, p, n) {
+		if (d > 0) return deep(d - 1, p, n);
+		return p.root(n);
+	}`
+	const src = "deep(36, new Parser(7), 60)"
+	want := jitInWantForTest(t, setup, src)
+	for _, tier := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("baselineTier=%v/marking=%v", tier, marking), func(t *testing.T) {
+				setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = !tier })
+				nativeMarking(t, marking)
+				if marking {
+					jitMarkingForTest(t)
+				}
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				r.SetJITWarmUp(1, 1)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"jitInTailArgs", "jitInTailOpt", "clobberArgs", "deep"} {
+					jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+				}
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != want {
+					t.Errorf("got %.200s, want %.200s", got, want)
+				}
+				ins, fall, att, ends := r.JITInCounts()
+				if (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (ins == 0 || ends == 0 || r.jit.jitInEndRuns == 0) {
+					t.Errorf("expected jitIn calls and jitInEnd completions, some a tail call or a frame run again: calls %d, left %d, contexts %d, ends %d, run again or tail calls %d", ins, fall, att, ends, r.jit.jitInEndRuns)
+				}
+				t.Logf("calls %d, left to Go %d, contexts %d, ends %d", ins, fall, att, ends)
+			})
+		}
+	}
+}

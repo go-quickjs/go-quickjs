@@ -552,7 +552,12 @@ loop's, as every exit of a frame of the loop is: Go runs the instruction
 or ends the frame (`nativeDrive`, `nativeEnd`), and the loop enters the
 code again where the top frame is. A frame Go ends whose record's
 continuation is `jitBack` (`nativeEndFrame`) ends the call as Go's call
-of the callee ends (`jitInEnd`): what `jitIn` raised put back, the
+of the callee ends (`jitInEnd`): first the stack's top the level's own,
+where `jitIn` made the callee's frame (`InBaseTop`) -- the frame's pop
+gives the loop's, below the level's scratch, homes and its native
+callees' windows -- so that a frame given away in place run again, or
+the call in tail position the callee ended in, is made past the level's
+registers, not over them; then what `jitIn` raised put back, the
 record's caller the top frame again at the frame depth `jitIn` found, and
 the level going on as after Go's call of the callee (jit's `goCall`): its
 result in the call's keep cell, a throw its frame's handler's where the

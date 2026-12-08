@@ -510,16 +510,30 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 // cell, or what it threw the handler's of the level's frame
 // (jitRegCaught), or the call's to finish at the exit its refusal goes to
 // (regPending); and the level's code entered again by the loop where the
-// call of Go goes on (jitLevelEnter). It reports what nativeEnd does.
-func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, saved int, v Value) (Value, bool) {
+// call of Go goes on (jitLevelEnter). It reports what nativeEnd does. The
+// stack's top the frame's pop gives (its fifth argument) is not the one
+// it goes on from: jitInEnd takes the level's (InBaseTop).
+func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ int, v Value) (Value, bool) {
+	ctx := (*abi.Context)(nativePtr(&n.jitL))
+	// The frame's pop gave the stack's top of the frame its record names,
+	// the native loop's, which lies below the calling level's scratch
+	// slots and homes and below its native callees' windows. The level's
+	// own top, where the callee's frame began, is put back first: a frame
+	// run again, or a call in tail position the callee ended in, is made
+	// past it, not over the level's live registers.
+	baseTop := int(ctx.In.InBaseTop)
+	r.stackTop = baseTop
 	err := s.err
 	s.err = nil
+	if err == errRegRestart || err == errTailCall {
+		r.jit.jitInEndRuns++
+	}
 	if err == errRegRestart {
 		if kind == regFrameEnter {
 			u := uint(r.frameDepth)
-			nf, saved = &r.frames[u/frameBlockSize][u%frameBlockSize], r.stackTop
+			nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
 		}
-		v, err = r.regRerun(nf, kind, saved)
+		v, err = r.regRerun(nf, kind, baseTop)
 	}
 	if err == errTailCall {
 		v, err = r.regTailRest()
@@ -529,13 +543,12 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, sav
 	}
 	js := r.jit
 	js.jitInEnds++
-	ctx := (*abi.Context)(nativePtr(&n.jitL))
 	ctx.ExitKind = 0
 	// Put back what jitIn raised, as jitBack puts it back: the stack's top
 	// the level's, the frame depth, the next free context, the depth
 	// below which Go makes frames, the levels whose callees jitIn runs,
 	// the native context's level of its loop and its own of the calls.
-	r.stackTop = int(ctx.In.InBaseTop)
+	r.stackTop = baseTop
 	r.frameDepth = int(ctx.In.InDepth0)
 	js.ctxTop = int(ctx.In.InTop0)
 	r.jitLazyTop = int(ctx.In.InLazy0)
