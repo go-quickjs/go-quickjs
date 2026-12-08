@@ -3490,11 +3490,16 @@ the bridge's own cost, below).
     reuse; an inlined `push`; a prototype given a layout of its own as
     it becomes one (V8's `JSObject::OptimizeAsPrototype`), so that its
     chain takes a validity cell; and arrays as escape analysis's
-    candidates, counted first over every suite and Web Tooling (arrays
-    a function makes of a fixed size and reads at constant indices --
-    pairs, small tuples -- which V8 leaves unmade; a pushed or popped
-    array, as DeltaBlue's `elms`, is made in V8 too), then built if the
-    count says so.
+    candidates, as V8's escape analysis takes them: an array of a size
+    known when compiling (`new Array()`, `new Array(n)` for a constant n
+    up to 16, `new Array(a, b, ...)`, a literal), left unmade while each
+    of its uses is an element's load or store at a constant index, a
+    load of an array of one or two elements at any index, a map's check
+    or a frame state, made at the exits that need it; a pushed or
+    popped array, as DeltaBlue's `elms`, is made, as in V8. Built
+    because general code makes such arrays -- pairs, small tuples,
+    destructured results -- whatever a suite shows; the suites measure
+    its cost, not whether it is built.
 
 Parked, with why:
 
