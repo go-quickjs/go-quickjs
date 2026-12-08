@@ -272,11 +272,11 @@ anchor L  0x00300 @0x1408bf300 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor B  0x00ae0 @0x1408c3ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
 anchor J  0x00480 @0x140763480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00fa0 @0x140764fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
-anchor KO 0x00ac0 @0x14081bac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
-anchor CC 0x00600 @0x14081f600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
-anchor N  0x00ce0 @0x14082bce0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
-anchor BU 0x00400 @0x140830400 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
-anchor CN 0x003e0 @0x1408323e0 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
+anchor KO 0x00ac0 @0x14081cac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
+anchor CC 0x00600 @0x140820600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
+anchor N  0x00ce0 @0x14082cce0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
+anchor BU 0x00400 @0x140831400 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
+anchor CN 0x003e0 @0x1408333e0 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
 anchor Q  0x00d80 @0x140856d80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).runReg
 anchor W  0x00c80 @0x140857c80 github.com/go-quickjs/go-quickjs/internal/vm.rhCallW
 anchor WE 0x00d00 @0x140859d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regEnterW
@@ -310,8 +310,8 @@ anchor ME 0x00700 @0x140a53700 github.com/go-quickjs/go-quickjs/internal/vm.(*da
 anchor JB 0x00560 @0x140720560 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
 anchor JU 0x009a0 @0x1407259a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
 anchor JG 0x009c0 @0x1407559c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
-anchor JN 0x009e0 @0x1407849e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
-anchor JS 0x00500 @0x1407fa500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor JN 0x009e0 @0x1407859e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
+anchor JS 0x00500 @0x1407fb500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
 anchor P  0x00580 @0x14083e580 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00940 @0x1409b6940 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_
@@ -386,11 +386,11 @@ anchor L  0x00540 @0xc89540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor B  0x00d20 @0xc8dd20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
 anchor J  0x00340 @0xb2d340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00e60 @0xb2ee60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
-anchor KO 0x00d00 @0xbe5d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
-anchor CC 0x00840 @0xbe9840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
-anchor N  0x00f20 @0xbf5f20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
-anchor BU 0x00620 @0xbfa620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
-anchor CN 0x00600 @0xbfc600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
+anchor KO 0x00d00 @0xbe6d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
+anchor CC 0x00840 @0xbea840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
+anchor N  0x00f20 @0xbf6f20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
+anchor BU 0x00620 @0xbfb620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
+anchor CN 0x00600 @0xbfd600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
 anchor Q  0x00fc0 @0xc20fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).runReg
 anchor W  0x00ec0 @0xc21ec0 github.com/go-quickjs/go-quickjs/internal/vm.rhCallW
 anchor WE 0x00f40 @0xc23f40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regEnterW
@@ -424,8 +424,8 @@ anchor ME 0x009c0 @0xe189c0 github.com/go-quickjs/go-quickjs/internal/vm.(*dataV
 anchor JB 0x00420 @0xaea420 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
 anchor JU 0x00860 @0xaef860 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
 anchor JG 0x00880 @0xb1f880 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
-anchor JN 0x008a0 @0xb4e8a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
-anchor JS 0x003c0 @0xbc43c0 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor JN 0x008a0 @0xb4f8a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
+anchor JS 0x003c0 @0xbc53c0 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
 anchor P  0x007c0 @0xc087c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00800 @0xd7c800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_
@@ -500,11 +500,11 @@ anchor L  0x00300 @0x1408c5300 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor B  0x00ae0 @0x1408c9ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
 anchor J  0x00480 @0x140769480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00fa0 @0x14076afa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
-anchor KO 0x00ac0 @0x140821ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
-anchor CC 0x00600 @0x140825600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
-anchor N  0x00ce0 @0x140831ce0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
-anchor BU 0x00400 @0x140836400 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
-anchor CN 0x003e0 @0x1408383e0 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
+anchor KO 0x00ac0 @0x140822ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
+anchor CC 0x00600 @0x140826600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
+anchor N  0x00ce0 @0x140832ce0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
+anchor BU 0x00400 @0x140837400 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
+anchor CN 0x003e0 @0x1408393e0 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
 anchor Q  0x00d80 @0x14085cd80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).runReg
 anchor W  0x00c80 @0x14085dc80 github.com/go-quickjs/go-quickjs/internal/vm.rhCallW
 anchor WE 0x00d00 @0x14085fd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regEnterW
@@ -538,8 +538,8 @@ anchor ME 0x00700 @0x140a59700 github.com/go-quickjs/go-quickjs/internal/vm.(*da
 anchor JB 0x00560 @0x140726560 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
 anchor JU 0x009a0 @0x14072b9a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
 anchor JG 0x009c0 @0x14075b9c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
-anchor JN 0x009e0 @0x14078a9e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
-anchor JS 0x00500 @0x140800500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor JN 0x009e0 @0x14078b9e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
+anchor JS 0x00500 @0x140801500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
 anchor P  0x00580 @0x140844580 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00940 @0x1409bc940 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_
@@ -614,11 +614,11 @@ anchor L  0x00540 @0xc90540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor B  0x00d20 @0xc94d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
 anchor J  0x00340 @0xb34340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00e60 @0xb35e60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
-anchor KO 0x00d00 @0xbecd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
-anchor CC 0x00840 @0xbf0840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
-anchor N  0x00f20 @0xbfcf20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
-anchor BU 0x00620 @0xc01620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
-anchor CN 0x00600 @0xc03600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
+anchor KO 0x00d00 @0xbedd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
+anchor CC 0x00840 @0xbf1840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
+anchor N  0x00f20 @0xbfdf20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
+anchor BU 0x00620 @0xc02620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
+anchor CN 0x00600 @0xc04600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
 anchor Q  0x00fc0 @0xc27fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).runReg
 anchor W  0x00ec0 @0xc28ec0 github.com/go-quickjs/go-quickjs/internal/vm.rhCallW
 anchor WE 0x00f40 @0xc2af40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regEnterW
@@ -652,8 +652,8 @@ anchor ME 0x009c0 @0xe1e9c0 github.com/go-quickjs/go-quickjs/internal/vm.(*dataV
 anchor JB 0x00420 @0xaf1420 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
 anchor JU 0x00860 @0xaf6860 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
 anchor JG 0x00880 @0xb26880 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
-anchor JN 0x008a0 @0xb558a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
-anchor JS 0x003c0 @0xbcb3c0 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor JN 0x008a0 @0xb568a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
+anchor JS 0x003c0 @0xbcc3c0 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
 anchor P  0x007c0 @0xc0f7c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00800 @0xd82800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_

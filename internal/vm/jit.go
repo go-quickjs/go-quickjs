@@ -2053,6 +2053,12 @@ type jitState struct {
 	// call of (errRegRestart, errTailCall): a test's, to see that the path
 	// it is about ran. Past the fields native code reads, as fbScratch is.
 	jitInMadeLevels, jitInEndRuns uint64
+	// unwoundRecord, a test's, is called as an unwound level's frame
+	// record is written over its caller's two slots (jitUnwindBegin), end
+	// false, and as the level ends and they are put back (jitLevelEnded),
+	// end true: with what the slots held before the record, and hold now.
+	// Past the fields native code reads, as fbScratch is.
+	unwoundRecord func(end bool, under, now [2]Value)
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

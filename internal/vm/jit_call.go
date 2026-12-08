@@ -3181,6 +3181,10 @@ type jitUnwind struct {
 	cur       int
 	paused    []*frame
 	pausedSet []bool
+	// under is, by level, what its caller's frame held in the two slots
+	// below its window, which its frame record lies over while it is
+	// unwound (jitUnwindBegin), put back as it ends (jitLevelEnded).
+	under [][2]Value
 }
 
 // jitRegUnwindLevels is jitRegUnwind's making of the levels of the native
