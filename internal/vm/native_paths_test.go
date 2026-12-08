@@ -641,6 +641,7 @@ var nativeCallRegs = map[string][5]string{
 // that held pointers -- are the table's, natively, with the collector
 // marking and not.
 func TestRegNativeExitSlow(t *testing.T) {
+	t.Parallel()
 	slow := map[bytecode.ROp]bool{}
 	for _, op := range nativeSlowOnMiss {
 		slow[op] = true
@@ -920,6 +921,8 @@ func TestRegNativePush(t *testing.T) {
 // the property protocol; and that popping numbers, objects and arrays
 // alike takes no exit.
 func TestRegNativePop(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	nativeCheck(t, `
 		function pop(a) { return a.pop() }
 		var out = [], shared = () => [1, 2, 3]
@@ -1607,6 +1610,8 @@ func TestRegCallbackSort(t *testing.T) {
 }
 
 func TestRegNativeAppend(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	const fast = `function build() {
 		var s = "x".repeat(80)
 		for (var i = 0; i < 100; i++) s += i & 1 ? "yz" : "123"

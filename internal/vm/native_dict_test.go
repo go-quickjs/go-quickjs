@@ -51,6 +51,8 @@ function loop(n) {
 // are a runtime's of room's, native and with the Go table, the collector
 // idle and marking.
 func TestNativeDictObjectsPastTheCap(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	if !regNativeBuilt {
 		t.Skip("no native handlers")
 	}
@@ -118,6 +120,8 @@ func TestNativeDictObjectsPastTheCap(t *testing.T) {
 // on reading the objects of its layout natively, and reads the dictionary
 // object right.
 func TestNativeDictObjectOnceStaysNative(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	if !regNativeBuilt {
 		t.Skip("no native handlers")
 	}

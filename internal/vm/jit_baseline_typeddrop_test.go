@@ -34,6 +34,9 @@ function quiet(x) {}
 // code is not let go of with it, and every answer is the module's. Let go
 // of with it, it was closed under frames returning into it.
 func TestBaselineFlushKeepsTypedCode(t *testing.T) {
+	// Serial: forces collections (runtime.GC), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	if !blArch() || nativeBaselineTable == 0 || nativeTypedBaselineTable == 0 {
 		t.Skip("no typed baseline code in this build")
 	}
@@ -44,6 +47,7 @@ func TestBaselineFlushKeepsTypedCode(t *testing.T) {
 	}
 	for _, p := range paths {
 		t.Run(p.name, func(t *testing.T) {
+			t.Parallel()
 			regBothMarking(t, func(t *testing.T) {
 				setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = true; c.jit.blBatch = -1 })
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))

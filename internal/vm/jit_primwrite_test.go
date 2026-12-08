@@ -19,6 +19,7 @@ import (
 // by the time the function's code is compiled, at its runtime's own
 // thresholds, so the code fails none. Each answer is the interpreter's.
 func TestJITPrimitiveWritesLearnedByTheInterpreter(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

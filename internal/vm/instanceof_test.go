@@ -110,6 +110,7 @@ after delete=true
 not callable=TypeError`
 
 func TestInstanceOfKnown(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	// The entries are forgotten at the first sweep after the collector has
 	// run (gcEpoch), which a collection during the run would do before they
 	// are counted. Holding the collector off stops new cycles, but not the
@@ -149,6 +150,7 @@ func TestInstanceOfKnown(t *testing.T) {
 // A remembered constructor is answered from its entry: a test of one that
 // stops being ordinary is not.
 func TestInstanceOfKnownEntry(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if unsafe.Sizeof(uintptr(0)) == 8 && unsafe.Sizeof(propCache{}) != 80 {
 		t.Fatalf("property cache grew to %d bytes", unsafe.Sizeof(propCache{}))
 	}

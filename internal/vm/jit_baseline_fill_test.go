@@ -49,11 +49,13 @@ func blRun(t *testing.T, r *Runtime, src string) string {
 // each other node's, seven times, and three times as many writes were
 // deoptimized as without the tier.
 func TestBaselineSitesFill(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
 	for _, n := range []int{2, 30} {
 		t.Run(fmt.Sprint("shapes=", n), func(t *testing.T) {
+			t.Parallel()
 			src := fmt.Sprintf(`function mk(i) { var o = {}; o["k" + i] = i; o.p = i; o.q = 0; return o }
 			function f(o, v) { var s = o.p; o.q = v; return s + o.q }
 			var objs = []; for (var i = 0; i < 40; i++) objs.push(mk(i));
@@ -117,6 +119,7 @@ func TestBaselineSitesFill(t *testing.T) {
 // budget, gets it at the check after: not at the first call, as when the
 // tier's budget was the optimizing tier's first check.
 func TestBaselineTierBudget(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -160,6 +163,7 @@ func TestBaselineTierBudget(t *testing.T) {
 // function's code kept -- and once the cache's epochs have aged it, new
 // functions' baseline code reclaims the old's, the least recently used.
 func TestBaselineCodeApart(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}

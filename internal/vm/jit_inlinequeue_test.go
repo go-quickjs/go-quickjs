@@ -31,6 +31,7 @@ func jitQueueBodyForTest(x string, k int) string {
 // drive, which the JIT does not compile (with); spend has a loop, so
 // that Go enters its code. Each answer is the interpreter's.
 func TestJITInlinesHotDeepBeforeColdShallow(t *testing.T) {
+	// Serial: holds the collector off (jitFreqBothForTest).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

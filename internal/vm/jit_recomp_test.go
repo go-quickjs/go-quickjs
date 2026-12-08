@@ -21,6 +21,7 @@ import (
 // binding read before the call): one read from a global the first compile
 // calls natively already.
 func TestJITRegReoptimizeResumes(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -110,6 +111,7 @@ function g(c, k, k2) { let t = 0; for (let j = 0; j < c; j++) t = (t + f(100, k,
 // went on at its header, left its function's code at each of 8,319 calls.
 // Every answer the interpreter's.
 func TestJITLearnedResumeCompiled(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

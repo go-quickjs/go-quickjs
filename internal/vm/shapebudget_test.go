@@ -47,6 +47,9 @@ const sweepSlack = 8
 // three shapes an iteration, and once the tree was full every layout after
 // it was of its own.
 func TestShapeBudgetChurn(t *testing.T) {
+	// Serial: forces collections (liveShapes), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	setup := `
 		function F() { this.a = 1; this.b = 2 }
 		function G() {} function H() {}
@@ -92,6 +95,7 @@ func TestShapeBudgetChurn(t *testing.T) {
 	}
 	for _, p := range patterns {
 		t.Run(p.name, func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, Config{})
 			defer r.Close()
 			src := setup + `function loop(n) { for (var i = 0; i < n; i++) { ` + p.body + ` } }`
@@ -114,6 +118,9 @@ func TestShapeBudgetChurn(t *testing.T) {
 // a constructor and an object literal met for the first time still share
 // layouts in the tree, and a read of their objects stays monomorphic.
 func TestShapeBudgetAfterChurn(t *testing.T) {
+	// Serial: forces collections (liveShapes), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	// Three shapes an iteration: more than the tree holds.

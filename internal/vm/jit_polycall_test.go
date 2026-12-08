@@ -23,6 +23,7 @@ const polySetup = `
 // at the first call, as this one does, compiles poly before the call has
 // met dbl, inlining inc alone for that compile, and again once it has.
 func TestJITPolymorphicCallInlined(t *testing.T) {
+	t.Parallel()
 	built := jitBuiltIfRegForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")

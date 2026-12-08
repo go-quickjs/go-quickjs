@@ -128,6 +128,8 @@ var strCutCases = []strCutCase{
 // worth of parents (strCutLimit, strCutTurns): what the test tells apart is
 // a memory that grows with the turns from one that stays flat.
 func TestStringCutsUnderALimit(t *testing.T) {
+	// Serial: reads the process's heap (heapNow) and holds the collector
+	// off.
 	if testing.Short() {
 		t.Skip("makes gigabytes of strings")
 	}

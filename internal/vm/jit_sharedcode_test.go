@@ -114,6 +114,7 @@ func TestJITClosuresShareCode(t *testing.T) {
 // Array.from's -- the handlers' calls enter the code by the bridge, at no
 // round trip's cost, and judge nothing.
 func TestJITSlowLoopGoesBackNative(t *testing.T) {
+	// Serial: holds the collector off (testJITSlowLoopGoesBackNative).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

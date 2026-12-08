@@ -276,6 +276,8 @@ func TestJITRegExpReuseFrames(t *testing.T) {
 // in the one slot of the table, the copies took the entry from each other
 // at each turn of the outer loop, three arrays a turn made new.
 func TestJITRegExpReuseCopies(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow) and counts the
+	// process's allocations.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

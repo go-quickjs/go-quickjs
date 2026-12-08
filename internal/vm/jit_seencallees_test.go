@@ -19,6 +19,7 @@ import (
 // facts (jitCallSiteFacts) answer alike, and the compiled code learns no
 // such target.
 func TestJITSeenCalleesOfTheirOwnRead(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

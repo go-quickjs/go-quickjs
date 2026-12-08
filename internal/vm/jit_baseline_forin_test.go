@@ -14,6 +14,7 @@ import (
 // answer is the interpreter's. Its runtimes run without the stress mode
 // (QJS_BLSTRESS), whose misses into the handlers are counted as any.
 func TestBaselineForInStep(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	setTestSwitch(t, func(c *testConfig) { c.jit.blCount, c.jit.blStress = true, -1 })
 	src := `function f(o) { var s = 0, k; for (k in o) s += o[k] + k.length; return s }

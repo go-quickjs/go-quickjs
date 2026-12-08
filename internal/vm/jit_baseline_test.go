@@ -61,6 +61,7 @@ func baselineRunSrc(t testing.TB, src string) (string, *Runtime) {
 // operations' entries, its address; and the feedback table's last slot
 // the baseline table's address.
 func TestBaselineTables(t *testing.T) {
+	t.Parallel()
 	if nativeBaselineTable == 0 {
 		t.Skip("no baseline table in this build")
 	}
@@ -100,6 +101,7 @@ func TestBaselineTables(t *testing.T) {
 // module's link, idle, marking and with every owned instruction a miss
 // (QJS_BLSTRESS's 1): the typed interpreter's answers.
 func TestBaselineTyped(t *testing.T) {
+	t.Parallel()
 	if nativeTypedBaselineTable == 0 || !blArch() {
 		t.Skip("no typed baseline table in this build")
 	}
@@ -139,6 +141,7 @@ func TestBaselineTyped(t *testing.T) {
 // operation's entry the typed resume stub, the typed table's slots past its
 // operations', its operations' entries, its address.
 func TestBaselineTypedTables(t *testing.T) {
+	t.Parallel()
 	if nativeTypedBaselineTable == 0 || !blArch() {
 		t.Skip("no typed baseline table in this build")
 	}
@@ -172,6 +175,8 @@ func TestBaselineTypedTables(t *testing.T) {
 // template compiled at its first run, with the collector idle and as while
 // it marks: the Go table's answers, and the same exits marking or not.
 func TestBaselineKernels(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -212,24 +217,33 @@ func TestBaselineKernels(t *testing.T) {
 // Math.random's numbers from one seed (microSuiteSeed), the interpreter's
 // and baseline code's alike, so that a test that draws them answers the
 // same in each and is compared.
-func TestBaselineMicroSuite(t *testing.T) { baselineMicroSuite(t) }
+func TestBaselineMicroSuite(t *testing.T) {
+	t.Parallel()
+	baselineMicroSuite(t)
+}
 
 // TestBaselineStress runs the micro suite (TestBaselineMicroSuite) with
 // every owned instruction run by its handler as a miss at every run, at
 // every second and at every seventh (baseline.Template's Stress): every
 // pc's resumption with the registers its block holds, and the paths
-// after them, taken.
+// after them, taken. Its cases run in parallel, beside each other alone,
+// and the count is read once they have ended.
 func TestBaselineStress(t *testing.T) {
+	// Serial: reads a count of the process's (baseline.NearRetries),
+	// which any test's baseline compiles may raise.
+	t.Cleanup(func() {
+		if n := baseline.NearRetries.Load(); n != 0 {
+			// A template's jump made near (jmpNear, jccNear) that was
+			// not: its compile made twice.
+			t.Errorf("%d compiles made again for a near jump past its reach", n)
+		}
+	})
 	for _, n := range []int32{1, 2, 7} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			t.Parallel()
 			setTestSwitch(t, func(c *testConfig) { c.jit.blStress = n })
 			baselineMicroSuite(t)
 		})
-	}
-	if n := baseline.NearRetries.Load(); n != 0 {
-		// A template's jump made near (jmpNear, jccNear) that was not:
-		// its compile made twice.
-		t.Errorf("%d compiles made again for a near jump past its reach", n)
 	}
 }
 
@@ -244,6 +258,7 @@ func baselineMicroSuite(t *testing.T) { baselineMicroSuiteWith(t, nil) }
 // at any pc, and its code calls baseline code and is called by it. The
 // interpreter's answers.
 func TestBaselineTieredStress(t *testing.T) {
+	t.Parallel()
 	setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = true })
 	baselineMicroSuiteWith(t, func(r *Runtime) {
 		regStressForTest(r, jitStressConfig{budget: 3, deopt: 7})
@@ -257,6 +272,7 @@ func TestBaselineTieredStress(t *testing.T) {
 // them, which the code makes itself once their lattice says so. The
 // interpreter's answers.
 func TestBaselineMicroSuiteBudget(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	baselineMicroSuiteWith(t, func(*Runtime) {})
 }
@@ -403,6 +419,7 @@ func microSuiteRun(t testing.TB, src string, cfg Config) (string, *Runtime) {
 // in baseline code made at the budget point, idle and marking: the
 // interpreter's answers.
 func TestBaselineTransitions(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function* gen(n) { var s = 0; for (var i = 0; i < n; i++) { var got = yield i * 2 + s; s += got | 0; if (i == 7) try { yield "t" } finally { s += 100 } } return s }
 	function* outer(n) { var r = yield* gen(n); yield r; return "done" }
@@ -441,6 +458,7 @@ func TestBaselineTransitions(t *testing.T) {
 // an async generator -- in baseline code made at the budget point, idle
 // and marking: the interpreter's answers, read after the jobs ran.
 func TestBaselineAsync(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `async function af(n) { var s = 0; for (var i = 0; i < n; i++) { s += await (i % 3 ? i : Promise.resolve(i * 2)); if (i == 9) try { await Promise.reject(new Error("r")) } catch (e) { s += 7 } } return s }
 	async function* ag(n) { for (var i = 0; i < n; i++) { yield i; await null; yield i * 10 } }
@@ -485,9 +503,17 @@ func TestBaselineAsync(t *testing.T) {
 // TestBaselineFastPaths and TestBaselineCalls run nativeFastSrc and
 // nativeCallsSrc in baseline code: the Go table's answers, with the
 // collector idle and as while it marks.
-func TestBaselineFastPaths(t *testing.T) { baselineSame(t, nativeFastSrc) }
+func TestBaselineFastPaths(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
+	baselineSame(t, nativeFastSrc)
+}
 
-func TestBaselineCalls(t *testing.T) { baselineSame(t, nativeCallsSrc) }
+func TestBaselineCalls(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
+	baselineSame(t, nativeCallsSrc)
+}
 
 func baselineSame(t *testing.T, src string) {
 	if !blArch() {
@@ -510,6 +536,7 @@ func baselineSame(t *testing.T, src string) {
 // TestBaselineCallCases runs each of nativeCallCases in baseline code:
 // rhCallW's answers.
 func TestBaselineCallCases(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -531,6 +558,7 @@ func TestBaselineCallCases(t *testing.T) {
 // feedback-table entry the baseline table's is not. Box2D's load had
 // looped in the resume stub on get_global_instanceof.
 func TestBaselineFused(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -552,6 +580,7 @@ func TestBaselineFused(t *testing.T) {
 // run: the same lattice bytes and the same back edges' and runs' counts,
 // which the optimizing tier reads.
 func TestBaselineFeedbackSame(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -602,6 +631,7 @@ func TestBaselineFeedbackSame(t *testing.T) {
 // TestBaselineEquality runs ==, !=, === and !== of every kind of pair in
 // baseline code: the interpreter's answers.
 func TestBaselineEquality(t *testing.T) {
+	t.Parallel()
 	baselineForTest(t, false)
 	src := `var vals = [0, -0, 1, 1.5, NaN, "1", "a", "a" + "", true, false, null, undefined, {}, [], 1n, 2n ** 70n, Symbol.iterator];
 	vals.push(vals[12]);
@@ -633,6 +663,7 @@ func baselineTierForTest(t testing.TB) {
 // receiver and index in baseline code made at the budget point, after the
 // receivers' first kinds were recorded: the interpreter's answers.
 func TestBaselineElements(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function arr(n) { var a = []; for (var i = 0; i < n; i++) a.push(i * 1.5); return a; }
 	var objs = [arr(5), arr(0), [1, , 3], "hello", "", new Uint8Array(3), {length: 7, 0: "x"}, (function () { return arguments })(4, 5)];
@@ -667,6 +698,7 @@ func baselineSameMarking(t *testing.T, src string) {
 // and through chains that change, in baseline code made at the budget
 // point: the interpreter's answers.
 func TestBaselineProps(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function P(x) { this.x = x } P.prototype.m = function () { return this.x + 1 }; P.prototype.k = 5;
 	function Q(x) { this.x = x; this.y = 2 } Q.prototype = Object.create(P.prototype); Q.prototype.n = function () { return 7 };
@@ -683,6 +715,7 @@ func TestBaselineProps(t *testing.T) {
 // shapes at one site in baseline code made at the budget point: the
 // interpreter's answers.
 func TestBaselinePoly(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var objs = [{x: 1}, {a: 0, x: 2}, {b: 0, c: 0, x: 3}, {x: 4, y: 5}, {d: 1, e: 2, f: 3, x: 6}, Object.create({x: 7})];
 	function f(o, v) { var s = o.x; o.x = v; return s + o.x; }
@@ -697,6 +730,7 @@ func TestBaselinePoly(t *testing.T) {
 // accessors and added later -- with the collector idle and as while it
 // marks: the interpreter's answers.
 func TestBaselineGlobals(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var g1 = 1, g2 = {v: 2}; globalThis.g3 = "s"; globalThis.g6 = 6;
 	function f() { var r = []; try { r.push(g1, g2.v, g3, g6, typeof g4 === "undefined" ? "u" : g4); r.push(g5) } catch (e) { r.push(e.name) } return r.join("/"); }
@@ -720,6 +754,7 @@ func TestBaselineGlobals(t *testing.T) {
 // code -- in baseline code made at the budget point, with the collector
 // idle and as while it marks: the interpreter's answers.
 func TestBaselineGlobalWrites(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var w1 = 0, w2 = null, setterRuns = 0; globalThis.w3 = 1;
 	function f(i) { w1 = i * 1.5; w2 = {i: i}; w3 = "s" + i; w1 = w1 + 1; return w1 + "/" + w2.i + "/" + w3 }
@@ -747,6 +782,7 @@ func TestBaselineGlobalWrites(t *testing.T) {
 // NaN, -0, the infinities, strings, BigInts and objects, in baseline code
 // made at the budget point: the interpreter's answers.
 func TestBaselineUpdates(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var vals = [0, -0, 1.5, -1.5, 2147483647, 2147483648, -2147483649, 4294967296.5, 9.3e18, 1e300, NaN, Infinity, -Infinity, "7", "x", null, undefined, true, {valueOf() { return 3 }}, 5n];
 	function post(v) { var a = [0, 0, 0], x = v, y = v; try { a[x++] = 1; a[y--] = x; a[x--] = y; return [x, y, a[0], a[1], a[2]].map(String).join(" ") } catch (e) { return e.name } }
@@ -772,6 +808,7 @@ func TestBaselineUpdates(t *testing.T) {
 // of every sign, zero, -0, fractions and what is no number, in baseline
 // code made at the budget point: the interpreter's answers.
 func TestBaselineCompoundUpdates(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var vals = [1, -2.5, NaN, 0, -0, 2147483647, "s", null, {valueOf() { return 4 }}, 7n];
 	function lit() { return [1, 2, 3, 4] }
@@ -801,6 +838,7 @@ func TestBaselineCompoundUpdates(t *testing.T) {
 // point, with the collector idle and as while it marks: the
 // interpreter's answers.
 func TestBaselineArrayLengthAndHoles(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function lit() { return [1, 2, 3, 4, 5] }
 	var lens = [3, 5, 0, 7, 2.5, -1, "2", null, 4];
@@ -832,6 +870,7 @@ func TestBaselineArrayLengthAndHoles(t *testing.T) {
 // replaced, a bound one and put back, in baseline code made at the
 // budget point: the interpreter's answers.
 func TestBaselineCharCodeAt(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var orig = String.prototype.charCodeAt;
 	function codes(s, from, n) { var r = []; for (var i = from; i < from + n; i += 0.75) r.push(s.charCodeAt(i)); return r.join(" ") }
@@ -859,6 +898,7 @@ func TestBaselineCharCodeAt(t *testing.T) {
 // Maps and Sets, left by break and by a throw, in baseline code made at
 // the budget point: the interpreter's answers.
 func TestBaselineForOf(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function sum(it, stop) { var s = "", n = 0; try { for (var v of it) { s += "," + String(v); if (++n == stop) break; if (v === "throw") throw new Error("t") } } catch (e) { s += "!" + e.message } return s }
 	function grow(a) { var s = 0; for (var v of a) { s += v; if (a.length < 12) a.push(v + 1) } return s }
@@ -882,6 +922,7 @@ func TestBaselineForOf(t *testing.T) {
 // gains a setter or a read-only property, at polymorphic sites -- with the
 // collector idle and as while it marks: the interpreter's answers.
 func TestBaselineAdditions(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `"use strict";
 	function P(a, b) { this.a = a; this.b = b; this.c = a + b; }
@@ -905,6 +946,7 @@ func TestBaselineAdditions(t *testing.T) {
 // some of which change, in baseline code made at the budget point: the
 // interpreter's answers.
 func TestBaselinePolyProto(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function A() { this.a = 1 } A.prototype.m = function () { return "A" };
 	function B() { this.b = 1; this.c = 2 } B.prototype = Object.create(A.prototype); B.prototype.k = 3;
@@ -927,6 +969,7 @@ func TestBaselinePolyProto(t *testing.T) {
 // the 2^63 ranges, NaN, the infinities, -0 and what is no number, in
 // baseline code made at the budget point: the interpreter's answers.
 func TestBaselineBitwise(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var vals = [0, -0, 1, -1, 1.5, -1.5, 31, 32, 33, -33, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 4294967301, 9007199254740993, 1e20, -1e20, 9.3e18, NaN, Infinity, -Infinity, "7", null, true, 2n];
 	function f(a, b) { try { return [a & b, a | b, a ^ b, a << b, a >> b, a >>> b, a & 0xff, a | 16, a ^ -1, a << 3, a >> 33, a >>> 0, a >>> 31].join(" ") } catch (e) { return e.name } }
@@ -943,6 +986,7 @@ func TestBaselineBitwise(t *testing.T) {
 // every kind of value, and loads constants of every kind, in baseline code
 // made at the budget point: the interpreter's answers.
 func TestBaselineNullConst(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var vals = [0, 1.5, NaN, "", "s", null, undefined, {}, [], true, false, 2n, Symbol.iterator, function () {}];
 	function f(v) { var n = 0; if (v == null) n += 1; if (v != null) n += 2; if (v === null) n += 4; if (v !== null) n += 8;
@@ -959,6 +1003,7 @@ func TestBaselineNullConst(t *testing.T) {
 // sites that met typed arrays before their code was made: the
 // interpreter's answers.
 func TestBaselineTypedReads(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array];
 	var arrs = kinds.map(function (K) { var a = new K(6); for (var i = 0; i < 6; i++) a[i] = K === BigInt64Array ? BigInt(i * 7 - 9) : (i * 77.25 - 150); return a; });
@@ -979,6 +1024,7 @@ func TestBaselineTypedReads(t *testing.T) {
 // elements, mapped arguments -- to typed arrays and to objects, in
 // baseline code made at the budget point: the interpreter's answers.
 func TestBaselineSetIndex(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function lit() { return [1, 2, 3, 4] }
 	function f(o, i, v) { try { o[i] = v; return String(o[i]) + "/" + o.length } catch (e) { return e.name } }
@@ -1002,6 +1048,7 @@ func TestBaselineSetIndex(t *testing.T) {
 // objects and strings, in baseline code made at the budget point: the
 // interpreter's answers.
 func TestBaselineIndexImmediates(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function lit() { return [1, 2, 3, 4] }
 	function args(a, b) { return arguments }
@@ -1024,6 +1071,7 @@ func TestBaselineIndexImmediates(t *testing.T) {
 // body writes before it reads, a site that met no number -- in baseline
 // code made at the budget point: the interpreter's answers.
 func TestBaselineLoopHeads(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function strs(n) { var s = "", t; for (var j = 0; j < n; j++) { s += "x"; t = (j % 10 + 0.1).toFixed(1); s += t } return s.length + t }
 	function bigs(n) { var v = 0n; for (var j = 0; j < n; j++) { v += 3n } return String(v) }
@@ -1040,6 +1088,7 @@ func TestBaselineLoopHeads(t *testing.T) {
 // views detached and shrunk, in baseline code made at the budget point:
 // the interpreter's answers.
 func TestBaselineTypedStores(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array];
 	var vals = [0, -0, 1, -1, 1.5, -1.5, 127.9, 128, 255, 256, -129, 32768, 65536, 2147483648, 4294967297, -4294967297, 1e15, 9.3e18, 1e20, NaN, Infinity, -Infinity, 0.1, 3.4e39, "9", null];
@@ -1063,6 +1112,7 @@ func TestBaselineTypedStores(t *testing.T) {
 // code installed. Each compile is waited for as it is handed over (the
 // test config's bgDone) and, on a second pass, not.
 func TestBaselineBackground(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function P(x) { this.x = x; this.y = x * 2 } P.prototype.m = function () { return this.x + this.y };
 	function Q(x) { this.x = x } Q.prototype = Object.create(P.prototype);
@@ -1103,6 +1153,7 @@ func TestBaselineBackground(t *testing.T) {
 // code, in baseline code made at the budget point, with the collector idle
 // and as while it marks: the interpreter's answers.
 func TestBaselineObjectRegister(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function P(x) { this.x = x; this.y = x + 1 }
 	var g = { get x() { return 7 }, set y(v) { this.z = v }, y: 0 };
@@ -1124,6 +1175,7 @@ func TestBaselineObjectRegister(t *testing.T) {
 // prototypes that change and properties deleted between -- with the
 // collector idle and as while it marks: the interpreter's answers.
 func TestBaselineMegamorphic(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var protos = [{k: 1}, {k: 2, m: function () { return 3 }}];
 	var objs = [];
@@ -1146,6 +1198,7 @@ func TestBaselineMegamorphic(t *testing.T) {
 // in baseline code made at the budget point, with the collector idle and
 // as while it marks: the interpreter's answers.
 func TestBaselineMegamorphicIndexed(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var objs = [];
 	for (var i = 0; i < 30; i++) { var o = {}; for (var j = 0; j < 12 + i % 5; j++) o["f" + ((j * 7 + i) % 17)] = j; o.kind = i; o.pos = i * 3; objs.push(o) }
@@ -1166,6 +1219,7 @@ func TestBaselineMegamorphicIndexed(t *testing.T) {
 // shapes at one site, in baseline code made at the budget point, with the
 // collector idle and as while it marks: the interpreter's answers.
 func TestBaselineMegamorphicWrites(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `"use strict";
 	var objs = [];
@@ -1185,6 +1239,7 @@ func TestBaselineMegamorphicWrites(t *testing.T) {
 // additions, in baseline code made at the budget point, with the
 // collector idle and as while it marks: the interpreter's answers.
 func TestBaselineMegamorphicAdditions(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `"use strict";
 	var protos = [{}, {a: 1}, Object.create({b: 2})];
@@ -1206,6 +1261,7 @@ func TestBaselineMegamorphicAdditions(t *testing.T) {
 // made at the budget point, with the collector idle and as while it
 // marks: the interpreter's answers.
 func TestBaselinePrimitiveMethods(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var vals = ["abc", "", 12.5, -3, {toFixed: function () { return "obj" }, slice: function () { return "o" }}, true];
 	function f(v) { try { return v.toString() + "|" + (typeof v === "number" ? v.toFixed(1) : String(v).slice(1)) } catch (e) { return e.name } }
@@ -1224,6 +1280,7 @@ func TestBaselinePrimitiveMethods(t *testing.T) {
 // past the length the code compares itself, equal and not, == and ===, in
 // baseline code made at the budget point: the interpreter's answers.
 func TestBaselineStringEquality(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var long = "x".repeat(2000);
 	var strs = ["", "a", "ab", "abcdefgh", "abcdefghi", "abcdefgh" + "i", "héllo", "h\u00e9llo", long, long.slice(0, 1999) + "x", "abc".concat("d"), 1, null];
@@ -1238,6 +1295,7 @@ func TestBaselineStringEquality(t *testing.T) {
 // the infinities, fractions -- and what is no number, in baseline code made at
 // the budget point: the interpreter's answers.
 func TestBaselineDivision(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var vals = [0, -0, 1, -1, 3, 0.5, 1e308, NaN, Infinity, -Infinity, "6", null, 2n];
 	function f(a, b) { try { return String(a / b) + "," + String(-a) + "," + String(1 / -a) } catch (e) { return e.name } }
@@ -1253,6 +1311,7 @@ func TestBaselineDivision(t *testing.T) {
 // in its temporal dead zone, in baseline code made at the budget point:
 // the interpreter's answers.
 func TestBaselineTypeof(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var vals = [undefined, null, true, false, 0, 1.5, NaN, "", "s", Symbol("q"), 1n, {}, [], function () {}, class {}, (function () {}).bind(null), new Proxy({}, {}), new Proxy(function () {}, {}), Object.create(null)];
 	function f(v) { var n = 0;
@@ -1272,6 +1331,7 @@ func TestBaselineTypeof(t *testing.T) {
 // or that a loop kept running in without returning; the function let go
 // of is given code again once hot again, its answers the same.
 func TestBaselineFlush(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -1341,6 +1401,7 @@ func TestBaselineFlush(t *testing.T) {
 // half's, the baseline code holds no more than its bound, and every answer
 // is the interpreter's.
 func TestBaselineBudget(t *testing.T) {
+	t.Parallel()
 	baselineBudget(t, false)
 }
 
@@ -1416,6 +1477,7 @@ func baselineBudget(t *testing.T, background bool) {
 // made at the budget point, idle and marking: the interpreter's answers.
 // typeof x === "undefined" had answered false of it.
 func TestBaselineDocumentAll(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -1464,6 +1526,7 @@ func TestBaselineDocumentAll(t *testing.T) {
 // making all it can) and on (the code making only what marks nothing
 // new). The interpreter's answers.
 func TestBaselineBigInts(t *testing.T) {
+	t.Parallel()
 	src := `function ar(a, b) { return [a + b, a - b, a * b, a & b, a | b, a ^ b].join() }
 	function sh(a, n) { return [a << n, a >> n].join() }
 	function dv(a, b) { try { return [a / b, a % b].join() } catch (e) { return e.name } }
@@ -1489,6 +1552,7 @@ func TestBaselineBigInts(t *testing.T) {
 	out.join(",")`
 	for _, optimizing := range []bool{false, true} {
 		t.Run(fmt.Sprint("optimizing=", optimizing), func(t *testing.T) {
+			t.Parallel()
 			setTestSwitch(t, func(c *testConfig) {
 				c.jit.baselineOnly, c.jit.baselineTier = !optimizing, true
 			})
@@ -1501,6 +1565,7 @@ func TestBaselineBigInts(t *testing.T) {
 // an instruction to Go through (blSlotExit): the feedback table's exit
 // stub's, whose slot it shares.
 func TestBaselineExitSlot(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -1517,6 +1582,7 @@ func TestBaselineExitSlot(t *testing.T) {
 // past 2^64, from then on: the stale sites' generic paths, in the code,
 // and their handlers -- each answer the interpreter's, idle and marking.
 func TestBaselineStaleSites(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function f(a, b) { var s = a + b; if (a < b) s = s + a; return s }
 	function g(a, b) { return [a + b, a - b, a * b, a & b, a | b, a ^ b, a << 3n, a >> 3n, a / b, a % b].join() }
@@ -1528,6 +1594,7 @@ func TestBaselineStaleSites(t *testing.T) {
 	out.length + ":" + out.slice(-50).join() + out.slice(2200, 2300).join()`
 	for _, optimizing := range []bool{false, true} {
 		t.Run(fmt.Sprint("optimizing=", optimizing), func(t *testing.T) {
+			t.Parallel()
 			setTestSwitch(t, func(c *testConfig) {
 				c.jit.baselineOnly, c.jit.baselineTier = !optimizing, true
 			})
@@ -1547,6 +1614,7 @@ func TestBaselineStaleSites(t *testing.T) {
 // under the stress of misses: the interpreter's answers, and the entries'
 // failures counted.
 func TestBaselineSitesBeforeTheirLoop(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	body := `var i, s = 0, t = 0, u = 0, v = 0, w;
 		for (i = 0; i < n; i++) s = s + i * 2;
@@ -1569,8 +1637,12 @@ func TestBaselineSitesBeforeTheirLoop(t *testing.T) {
 	out.push(fb(3000, 2n, 3n), fb(10, 5n, 1n), fb(10, 1, 2));
 	out.push(fa(3000, 1, 2), fa(10, "a", "b"), fa(10, obj(2), 9), fa(10, 4n, 6n), fa(10, 1.5, 2));
 	out.push(seen); out.join(",")`
-	t.Run("same", func(t *testing.T) { baselineSameMarking(t, src) })
+	t.Run("same", func(t *testing.T) {
+		t.Parallel()
+		baselineSameMarking(t, src)
+	})
 	t.Run("counted", func(t *testing.T) {
+		t.Parallel()
 		setTestSwitch(t, func(c *testConfig) { c.jit.blCount = true })
 		got, r := baselineRunSrc(t, src)
 		defer r.Close()
@@ -1583,6 +1655,7 @@ func TestBaselineSitesBeforeTheirLoop(t *testing.T) {
 	})
 	for _, n := range []int32{1, 2, 7} {
 		t.Run(fmt.Sprint("stress=", n), func(t *testing.T) {
+			t.Parallel()
 			setTestSwitch(t, func(c *testConfig) { c.jit.blStress = n })
 			baselineSameMarking(t, src)
 		})
@@ -1595,6 +1668,7 @@ func TestBaselineSitesBeforeTheirLoop(t *testing.T) {
 // length, values that are no numbers, and a detached buffer, idle and
 // marking: the interpreter's answers.
 func TestBaselineTypedElements(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	kinds := []string{"Float64Array", "Float32Array", "Int32Array", "Uint32Array", "Int16Array", "Uint16Array", "Int8Array", "Uint8Array", "Uint8ClampedArray"}
 	var src strings.Builder
@@ -1621,6 +1695,7 @@ func TestBaselineTypedElements(t *testing.T) {
 // arithmetic's marks of blocks to give back) had given back its
 // operands' blocks, which the next results were made in.
 func TestBaselineBigIntBlocks(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function f(n) { var m = (1n << 521n) - 1n, b = (m >> 3n) + 5n + BigInt(n), r = 1n, e; for (e = 0xc0ffee1234567891n; e > 0n; e >>= 1n) { if (e & 1n) r = r * b % m; b = b * b % m } return String(r % 1000000007n) }
 	var o = []; for (var i = 0; i < 16; i++) o.push(f(i & 3)); o.join()`
@@ -1633,6 +1708,7 @@ func TestBaselineBigIntBlocks(t *testing.T) {
 // batch is full -- a small program's template, due a few times, not at
 // all.
 func TestBaselineBatch(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}

@@ -14,6 +14,7 @@ import (
 // once done, its code entered from then on. QJS_JIT_STRESS's background
 // schedule holds T's run's compile queued (checks), then lets it go.
 func TestJITQueuedCalleeRunsByJitIn(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

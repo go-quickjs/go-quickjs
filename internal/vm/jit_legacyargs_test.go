@@ -5,6 +5,7 @@ package vm
 import "testing"
 
 func TestJITLegacyArgumentsParameterState(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -12,6 +13,7 @@ func TestJITLegacyArgumentsParameterState(t *testing.T) {
 		for _, inline := range []bool{false, true} {
 			name := map[bool]string{false: "idle", true: "marking"}[marking] + "/" + map[bool]string{false: "native", true: "inline"}[inline]
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				if marking {
 					jitMarkingForTest(t)
 				}

@@ -16,6 +16,8 @@ import (
 // (jitEnters) and every apply_args left the code, forward_call0 1.9 times
 // the interpreter's time.
 func TestBaselineApplyTargetTiers(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	baselineTierForTest(t)
 	src := `function target(a, b) { return this === undefined ? 0 : 1; }
 	function fwd() { return target.apply(this, arguments); }

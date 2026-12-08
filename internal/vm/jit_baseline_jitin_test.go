@@ -44,6 +44,7 @@ func jitInBaselineSetup() string {
 // through a miss, a host call, a throw and a call of its own, with its
 // baseline code and after it is dropped, idle and marking.
 func TestJITInEntersBaselineCode(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}

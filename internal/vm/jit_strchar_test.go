@@ -213,6 +213,7 @@ func TestJITCallsBesideCharCodeAt(t *testing.T) {
 // answer is the interpreter's, under every stress setting, a replaced
 // charCodeAt and receivers that are not strings included.
 func TestJITCharCodeAtByTarget(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -223,6 +224,7 @@ func TestJITCharCodeAtByTarget(t *testing.T) {
 			function sum(s) { let t = 0; for (let i = 0; i < s.length; i++) t += at(s, i); return t }`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			jitDifferential(t, c.setup+`
 				const s = 'abcdefghij'.repeat(30)
 				let r = 0

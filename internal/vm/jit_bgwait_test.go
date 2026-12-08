@@ -53,6 +53,7 @@ func TestJITBackgroundInstallWaitsForNativeCalls(t *testing.T) {
 // a run's own context names no code it would wait for. The run had left
 // for it, its exit installing it (jitRegGoOnAt).
 func TestJITBackgroundWaitingInstallStays(t *testing.T) {
+	t.Parallel()
 	r := jitBackgroundForTest(t, 1)
 	e, j := jitRegPendingRecompileForTest(t, r)
 	cl := jitGlobalClosureForTest(r, "sum")

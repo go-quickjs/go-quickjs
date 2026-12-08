@@ -142,6 +142,7 @@ func TestJITRegSuspendNative(t *testing.T) {
 // a retry a thousand samples later, generator_next's first round twice the
 // stack form's.
 func TestJITRegGenLearnedJudgedAfresh(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -262,6 +263,7 @@ func TestJITRegCallRepeatsInvalidates(t *testing.T) {
 // them all: learned one at a time, each compile again was put off by the
 // next function met.
 func TestJITRegCallSettlesTogether(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

@@ -224,6 +224,7 @@ func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), s
 // It logs the templated operations its compiles made and those they did
 // not.
 func TestBaselineDifferential(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}
@@ -248,6 +249,9 @@ func TestBaselineDifferential(t *testing.T) {
 				}
 				what := fmt.Sprintf("%s/stress=%d/marking=%v", mode, stress, marking)
 				t.Run(what, func(t *testing.T) {
+					// Serial: the cases add to the parent's
+					// seen map, which blDiffCoverage reads
+					// after them.
 					if marking {
 						jitMarkingForTest(t)
 					}
@@ -481,6 +485,7 @@ lines.join('\n')
 // interpreter's exactly. It logs the typed templated operations its
 // compiles made and those they did not.
 func TestBaselineTypedDifferential(t *testing.T) {
+	t.Parallel()
 	if nativeTypedBaselineTable == 0 || !blArch() {
 		t.Skip("no typed baseline table in this build")
 	}
@@ -506,6 +511,8 @@ func TestBaselineTypedDifferential(t *testing.T) {
 			}
 			what := fmt.Sprintf("stress=%d/marking=%v", stress, marking)
 			t.Run(what, func(t *testing.T) {
+				// Serial: the cases add to the parent's seen
+				// map, which blDiffCoverage reads after them.
 				if marking {
 					jitMarkingForTest(t)
 				}

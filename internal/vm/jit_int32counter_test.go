@@ -68,11 +68,13 @@ func int32ListingsForTest(t *testing.T, own ...string) *int32Listings {
 // function compiled again once, with doubles there, and crossing again
 // fails nothing and compiles nothing.
 func TestJITInt32CounterOverflow(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ fn, op, warm, cross string }{
 		{"up", "addiov", "up(5, 40)", "up(2147483630, 40)"},
 		{"down", "subiov", "down(5, 40)", "down(-2147483630, 40)"},
 	} {
 		t.Run(c.fn, func(t *testing.T) {
+			t.Parallel()
 			regBothMarkingNative(t, func(t *testing.T) {
 				ref := newTestRuntime(t, Config{}.withNative(false))
 				defer ref.Close()
@@ -137,6 +139,7 @@ func TestJITInt32CounterOverflow(t *testing.T) {
 // a conversion each way and a compare on the loop's chain every turn,
 // the loop five times as slow as with doubles.
 func TestJITInt32CounterStepReadsPhi(t *testing.T) {
+	t.Parallel()
 	const src = `
 function down(n) { var j; for (j = n; j-- > 0;) {} return n }
 function up(n) { var s = 0; for (var i = 0; i < n; i++) s += i & 3; return s }
@@ -146,6 +149,7 @@ function up(n) { var s = 0; for (var i = 0; i < n; i++) s += i & 3; return s }
 		{"up", "addiov", "up(200)"},
 	} {
 		t.Run(c.fn, func(t *testing.T) {
+			t.Parallel()
 			ref := newTestRuntime(t, Config{}.withNative(false))
 			defer ref.Close()
 			l := int32ListingsForTest(t, c.fn)
@@ -229,6 +233,7 @@ func int32LoopBlock(listing string) []string {
 // taken had been dropped only once the function was finished, the boxes
 // of the slots they named left in its code: closure_many_locals 40 more.
 func TestJITInt32CounterUntakenSteps(t *testing.T) {
+	t.Parallel()
 	const src = `
 function chain(x) {
 	var a1 = x + 1, a2 = a1 + 1, a3 = a2 + 1, a4 = a3 + 1, a5 = a4 + 1, a6 = a5 + 1, a7 = a6 + 1, a8 = a7 + 1;
@@ -267,6 +272,7 @@ function chain(x) {
 // at every turn -- forward_call6 and class_new 11 and 7% slower on a
 // Ryzen 5 3600.
 func TestJITInt32CounterStepNumbered(t *testing.T) {
+	t.Parallel()
 	const src = `
 function inc(x, a, b) { return x + 1 + a + b }
 function fwd(n) { var s = 0; for (var j = 0; j < n; j++) s += inc(j, 2, 3); return s }
@@ -325,6 +331,7 @@ function fwd(n) { var s = 0; for (var j = 0; j < n; j++) s += inc(j, 2, 3); retu
 // double at every turn -- upvalue_sum and string_code_point_at had been 4
 // and 6% slower so, on a Ryzen 5 3600.
 func TestJITInt32CounterBound(t *testing.T) {
+	t.Parallel()
 	const src = `
 function sum(n) { var s = 0; for (var j = 0; j < n; j++) s += j & 7; return s }
 ''`
@@ -385,6 +392,7 @@ function sum(n) { var s = 0; for (var j = 0; j < n; j++) s += j & 7; return s }
 // its double an int32 and converted the sum back at every turn, the
 // chain of conversions TestJITInt32CounterStepReadsPhi keeps out.
 func TestJITInt32CounterDoubleLoopStep(t *testing.T) {
+	t.Parallel()
 	const src = `
 var arr = [];
 for (var k = 0; k < 64; k++) arr.push(k);
@@ -443,6 +451,7 @@ function two(s) {
 // compiled after does not take the step for an int32's -- the answers the
 // interpreter's.
 func TestJITInt32CounterWidened(t *testing.T) {
+	t.Parallel()
 	ref := newTestRuntime(t, Config{}.withNative(false))
 	defer ref.Close()
 	show := func(r *Runtime, code string) string {
@@ -482,6 +491,7 @@ func TestJITInt32CounterWidened(t *testing.T) {
 // loop's code (the step of the entry's unboxed number, addf(unbox,
 // constf)), the interpreter's answer.
 func TestJITInt32CounterOSR(t *testing.T) {
+	t.Parallel()
 	const src = `
 var arr = [];
 for (var k = 0; k < 64; k++) arr.push(k);

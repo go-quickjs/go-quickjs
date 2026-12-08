@@ -18,6 +18,7 @@ import (
 // a sum without its operands kept read back as a number's bits. The calls of Go and the stores through storeRef fill every
 // register native code may keep with junk first.
 func TestJITStringsRefillOperands(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -33,6 +34,7 @@ function cat(o,a,n){for(let i=0;i<n;i++)o.t+=a;return o.t}
 function key(o){return 'k'+o.v}`
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}

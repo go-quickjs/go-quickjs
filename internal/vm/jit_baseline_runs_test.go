@@ -17,6 +17,7 @@ import (
 // context's table had been the calling level's tier (jitInAttach), not
 // for want of this count.
 func TestBaselineReturnsCountRuns(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}

@@ -236,6 +236,7 @@ function throws2(n) {
 // of its runs; and once a code, a second ask of the same code waiting on
 // the budget as any reopt does. Counted (JITInlineDueNow).
 func TestJITInlinedLeavingCalleeCompiledAgainAtOnce(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

@@ -67,6 +67,7 @@ func fieldEqWant() string {
 // word alone must still tell null from undefined where === asks, and equate
 // them where == does.
 func TestFieldNullableEquality(t *testing.T) {
+	t.Parallel()
 	want := fieldEqWant()
 	modes := []struct {
 		name string
@@ -80,6 +81,7 @@ func TestFieldNullableEquality(t *testing.T) {
 	}
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {
+			t.Parallel()
 			if m.cfg != nil {
 				setTestSwitch(t, m.cfg)
 			}

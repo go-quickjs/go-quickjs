@@ -13,6 +13,7 @@ import (
 // leave the code -- its template's reference, and so its pages -- where
 // it is; once the record is gone, the flush drops it.
 func TestBaselineOnStackKept(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function f(x) { var s = 0; for (var i = 0; i < x; i++) s += i; return s }
 	var t = 0; for (var j = 0; j < 200; j++) t += f(50); String(t)`

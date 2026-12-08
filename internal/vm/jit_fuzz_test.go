@@ -537,6 +537,7 @@ func TestJITDifferentialRandom(t *testing.T) {
 // s, and a run a hundred times the interpreter's past the floor is past
 // it.
 func TestJITJITWindow(t *testing.T) {
+	t.Parallel()
 	if jitFuzzing() {
 		t.Skip("in a fuzzer's process the fuzzer's window applies")
 	}

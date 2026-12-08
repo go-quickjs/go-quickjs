@@ -16,6 +16,7 @@ import (
 // array does: each answer is the interpreter's, the collector idle and
 // while it marks.
 func TestJITNewArrayRoomLearned(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

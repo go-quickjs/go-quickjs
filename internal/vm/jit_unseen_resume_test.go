@@ -43,6 +43,7 @@ import (
 // The Go table makes no operand lattice, so none of its sites is unseen;
 // its runs are held to the same counts.
 func TestJITUnseenBranchResumes(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

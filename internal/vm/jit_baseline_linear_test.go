@@ -78,6 +78,7 @@ func blLinearCompile(t *testing.T, src, name string) (blBuilt, int, time.Duratio
 // arm64's second pass then, the larger's code past a branch's reach
 // (TestBaselineCompilePastReach).
 func TestBaselineCompileLinear(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles large functions")
 	}
@@ -85,6 +86,7 @@ func TestBaselineCompileLinear(t *testing.T) {
 	const small, big = 250, 2000
 	for _, sh := range blLinearShapes() {
 		t.Run(sh.name, func(t *testing.T) {
+			t.Parallel()
 			var passes [2]int
 			var bytes [2]float64
 			for k, n := range []int{small, big} {
@@ -110,6 +112,7 @@ func TestBaselineCompileLinear(t *testing.T) {
 // without pools, the larger's code had a branch past the reach on arm64
 // and was compiled again with them, twice the work.
 func TestBaselineCompilePastReach(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles large functions")
 	}

@@ -176,6 +176,7 @@ func TestJITSlowResumptionsLookSeldom(t *testing.T) {
 // Code compiled again only to give up the entries kept for a frame does
 // as it did, and keeps its judgement.
 func TestJITLoopJudgedAfreshCompiledAgain(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

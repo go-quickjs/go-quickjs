@@ -41,20 +41,24 @@ var regexpLitCallRounds = []string{
 // function: native code's call threw a TypeError, "value is not a
 // function", where the interpreter's returned.
 func TestJITRegExpLiteralCallOfAnother(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	patched := `patch(); ` + regexpLitCallSetup + `; patch()`
 	t.Run("first call", func(t *testing.T) {
+		t.Parallel()
 		jitAgreesForTest(t, regexpLitCallSetup, regexpLitCallRounds...)
 		jitAgreesForTest(t, patched, regexpLitCallRounds[2:]...)
 	})
 	t.Run("stress", func(t *testing.T) {
+		t.Parallel()
 		c := jitStressConfig{threshold: true, budget: 3, deopt: 7, background: true, checks: 3}
 		jitAgreesForTestWith(t, c, regexpLitCallSetup, regexpLitCallRounds...)
 		jitAgreesForTestWith(t, c, patched, regexpLitCallRounds[2:]...)
 	})
 	t.Run("thresholds", func(t *testing.T) {
+		t.Parallel()
 		want := newTestRuntime(t, Config{})
 		t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 		r := jitRuntimeForTest(t, Config{JIT: true})

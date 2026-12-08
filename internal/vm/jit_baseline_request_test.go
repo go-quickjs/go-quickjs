@@ -18,6 +18,7 @@ import (
 // two compiles for one (DeltaBlue's Plan.execute, its first run 25%
 // longer).
 func TestBaselineCappedCheckKeepsRequest(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
 		t.Skip("no baseline code in this build")
 	}
@@ -54,8 +55,18 @@ function lp(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + item(i)) | 0; r
 		return s
 	}
 	var alone, both string
-	t.Run("alone", func(t *testing.T) { nativeForTest(t, true); alone = compiles(t, false) })
-	t.Run("both", func(t *testing.T) { nativeForTest(t, true); both = compiles(t, true) })
+	t.Run("alone", func(t *testing.T) {
+		// Serial: the test compares the cases' compiles (alone, both)
+		// after them.
+		nativeForTest(t, true)
+		alone = compiles(t, false)
+	})
+	t.Run("both", func(t *testing.T) {
+		// Serial: the test compares the cases' compiles (alone, both)
+		// after them.
+		nativeForTest(t, true)
+		both = compiles(t, true)
+	})
 	if both != alone {
 		t.Errorf("lp's compiles with both tiers %q, with the optimizing tier alone %q", both, alone)
 	}

@@ -75,6 +75,8 @@ run(400)`
 // and the same exits marking or not (the marking rule:
 // internal/jit/README.md).
 func TestBaselineRoutinesMarking(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -116,6 +118,7 @@ func TestBaselineRoutinesMarking(t *testing.T) {
 // the interpreter's answers. Run with the race detector, it checks the
 // routines' laying against the compiles that read their addresses.
 func TestBaselineRoutinesConcurrent(t *testing.T) {
+	t.Parallel()
 	// Not blArch, which would lay the routines before the runtimes ask.
 	if nativeBaselineTable == 0 {
 		t.Skip("no baseline code on this architecture")
@@ -150,6 +153,7 @@ func TestBaselineRoutinesConcurrent(t *testing.T) {
 // build's layout, byte for byte, and that the layout gives their addresses: the
 // build's own variant of the generated files.
 func TestBaselineRoutinesLinked(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -180,6 +184,7 @@ func TestBaselineRoutinesLinked(t *testing.T) {
 // checks its own architecture's: the routines are the compiler's code,
 // which only a build for the architecture has.
 func TestBaselineRoutinesGenerated(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("builds the package to read its routines")
 	}
@@ -204,6 +209,8 @@ func TestBaselineRoutinesGenerated(t *testing.T) {
 // compiles are done, so that a runtime made and closed for each request
 // is collected while the process keeps its compilers.
 func TestBaselineCompilersHoldNoRuntime(t *testing.T) {
+	// Serial: empties and refills the process's pool of baseline compilers
+	// (blCompilers).
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -249,6 +256,8 @@ func TestBaselineCompilersHoldNoRuntime(t *testing.T) {
 // size (an arena's reservation) that has no room answers ErrNoRoom, the
 // buffer as it was, rather than copying the code elsewhere.
 func TestBaselineCompileOffHeap(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow) and counts the
+	// process's allocations.
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -427,6 +436,7 @@ func compileAllocs() map[string]int64 {
 // compile made again with every stamped sequence emitted itself: the same
 // code, byte for byte.
 func TestBaselineStampsSame(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -447,6 +457,8 @@ func TestBaselineStampsSame(t *testing.T) {
 // chunks it keeps (jit's chunk pool, at most four), and an idle flush
 // gives those back too.
 func TestBaselineAbandonedRuntimesGiveBackCode(t *testing.T) {
+	// Serial: compares the process's mapped code (jit.MappedBytes) before
+	// and after.
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -495,6 +507,8 @@ func TestBaselineAbandonedRuntimesGiveBackCode(t *testing.T) {
 // make their code in the batch's buffer (baseline.Compiler's
 // CompileInto), none copied there.
 func TestBaselineCodeMadeInBatch(t *testing.T) {
+	// Serial: reads a count of the process's (baseline.IntoCopies) that
+	// other tests' compiles raise.
 	if !blArch() || runtime.GOARCH != "amd64" {
 		t.Skip("code made in the batch's buffer on amd64 alone")
 	}
@@ -513,6 +527,8 @@ func TestBaselineCodeMadeInBatch(t *testing.T) {
 // arena's, and placed there with no copy -- but on darwin, where code is
 // written in a thread's window.
 func TestBaselineCodeMadeInPlace(t *testing.T) {
+	// Serial: reads a count of the process's (blSpilled) that other tests'
+	// compiles raise.
 	if !blArch() || runtime.GOOS == "darwin" {
 		t.Skip("no baseline code made in the arena here")
 	}
@@ -533,6 +549,7 @@ func TestBaselineCodeMadeInPlace(t *testing.T) {
 // A batch whose code outgrows its reservation is copied out of it and
 // placed as code made elsewhere is, and runs the same.
 func TestBaselineReservationOutgrown(t *testing.T) {
+	t.Parallel()
 	if !blArch() || runtime.GOOS == "darwin" {
 		t.Skip("no baseline code made in the arena here")
 	}

@@ -42,6 +42,7 @@ func TestTypedArrayFromEndlessIterable(t *testing.T) {
 // typed array, kept in chunks of typedSourceChunk, come out in order and
 // all of them, at the chunks' edges too: the constructor's and from's.
 func TestTypedArraySourceAcrossChunks(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	n := 3*typedSourceChunk + 5

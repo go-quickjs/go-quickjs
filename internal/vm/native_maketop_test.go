@@ -14,6 +14,7 @@ import (
 // past ctx.framed, which such a frame is (checkTailToInvariants has the
 // other two of what makes that safe).
 func TestNativeMakeTopClearsFrame(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	const wb = 8

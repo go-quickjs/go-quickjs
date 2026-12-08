@@ -56,6 +56,7 @@ func jitInOtherSetup() string {
 // off); jitIn makes the calls, with no level given a native context of
 // its own.
 func TestJITInLevelsOfOtherCode(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

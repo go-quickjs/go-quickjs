@@ -22,6 +22,7 @@ import (
 // level's frame depth is off the one Go makes. The interpreter's answers,
 // with the baseline tier and without, idle and marking.
 func TestJITInRebindUnderLoop(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function c(x) { if (x % 13 === 4) throw new RangeError("c" + x); return x + 1 }
 	function stk(x) { try { null.p } catch (e) { return e.stack.split(String.fromCharCode(10)).slice(1, 6).map(l => l.trim().split(" ")[1]).join("/") } }
@@ -37,6 +38,7 @@ func TestJITInRebindUnderLoop(t *testing.T) {
 	for _, tier := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("baselineTier=%v/marking=%v", tier, marking), func(t *testing.T) {
+				t.Parallel()
 				setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = tier })
 				nativeMarking(t, marking)
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))

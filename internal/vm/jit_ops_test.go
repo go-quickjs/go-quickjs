@@ -551,6 +551,7 @@ function main() { return new Storage().benchmark() }
 // TestJITRegArrayAllocComputedLength checks Storage's constructions of
 // Array are made from pools, not by Go at each.
 func TestJITRegArrayAllocComputedLength(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

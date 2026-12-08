@@ -9,6 +9,7 @@ import "testing"
 // without one: none is made for it then. It had read the missing
 // register code's length.
 func TestBaselineConstructUnmade(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}

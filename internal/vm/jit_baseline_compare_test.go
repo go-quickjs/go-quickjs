@@ -19,6 +19,7 @@ import (
 // the stress; loops whose back edge is such a comparison, their budgets
 // spent at it; and no handler run at the relational sites.
 func TestBaselineCompareObjects(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `var calls = 0;
 	function held(n, k) {
@@ -67,8 +68,12 @@ func TestBaselineCompareObjects(t *testing.T) {
 	out.push(calls);
 	out.join(",")`
 	want := nativeRunSrc(t, src, false)
-	t.Run("same", func(t *testing.T) { baselineSameMarking(t, src) })
+	t.Run("same", func(t *testing.T) {
+		t.Parallel()
+		baselineSameMarking(t, src)
+	})
 	t.Run("counted", func(t *testing.T) {
+		t.Parallel()
 		setTestSwitch(t, func(c *testConfig) { c.jit.blCount = true })
 		got, r := baselineRunSrc(t, src)
 		defer r.Close()
@@ -89,6 +94,7 @@ func TestBaselineCompareObjects(t *testing.T) {
 	})
 	for _, n := range []int32{1, 2, 7} {
 		t.Run(fmt.Sprint("stress=", n), func(t *testing.T) {
+			t.Parallel()
 			setTestSwitch(t, func(c *testConfig) { c.jit.blStress = n })
 			baselineSameMarking(t, src)
 		})
@@ -103,6 +109,7 @@ func TestBaselineCompareObjects(t *testing.T) {
 // handler's; and a number with a BigInt. The interpreter's answers, idle
 // and marking.
 func TestBaselineCompareUpvalBigInts(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `
 	var vals = [0n, 1n, -1n, 5n, -5n, 2n ** 40n, -(2n ** 40n), 2n ** 62n, -(2n ** 63n), 2n ** 63n, 2n ** 64n - 1n, -(2n ** 64n) + 1n, 2n ** 70n, -(2n ** 70n), 3, -2.5];

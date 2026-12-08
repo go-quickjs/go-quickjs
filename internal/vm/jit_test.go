@@ -4313,6 +4313,7 @@ func TestJITSSANativeConstruct(t *testing.T) {
 // the pool to be filled again, not to read a method of an array it made,
 // which has the layout property caches compare arrays' with.
 func TestJITSSANativeArrayConstruct(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -5171,6 +5172,7 @@ func TestJITSSAKeepCellsRunOut(t *testing.T) {
 // build's links were cleared, and a callee's link dropped meanwhile left
 // the new code's calls through it to Go.
 func TestJITKeepsBuiltAgainHoldLinks(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -5634,6 +5636,7 @@ func TestJITSSAPolymorphicReadsSettle(t *testing.T) {
 // tests' usual threshold -- has each of visible's caches hold the one
 // class it has met, which no seeding can tell of the other three.
 func TestJITSSASeedsPolymorphicMethodCalls(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -5924,6 +5927,7 @@ func TestJITCallsThroughParentsWithoutCode(t *testing.T) {
 // for native callers; mk2's first code then makes it natively, from a
 // pool, V inlined, without being compiled again for it.
 func TestJITSSASeedsConstructions(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -6360,6 +6364,7 @@ func TestJITSSANestedExits(t *testing.T) {
 // less than jitSSAMinWork, and the interpreter runs it from then on; a
 // loop that does enough work stays native.
 func TestJITSSAProfitReturns(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -6951,6 +6956,7 @@ func TestJITSSANoExitsWhileMarking(t *testing.T) {
 // calls of frames it is finishing, its unwinds nested. Each answer is the
 // interpreter's.
 func TestJITSSANativeCallTargets(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -7226,6 +7232,7 @@ func TestJITSSALooplessCalleeRecompiledAfterEviction(t *testing.T) {
 // that throws, and a call of sixteen arguments, which register code's
 // window hands Go as any other's.
 func TestJITSSAEntersCalleesWithoutCode(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	// Native calls are Go's while the collector marks: it does not, so that
 	// what the test counts is the calls'.
 	defer holdCollectorNow(t)()
@@ -10199,6 +10206,7 @@ func TestJITSSAStringConstants(t *testing.T) {
 // compile shares, which would have the code load the two reads' address
 // once -- the code made otherwise than for cells of its own.
 func TestJITSSAConstantCellsAreTheCodes(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

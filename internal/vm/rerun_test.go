@@ -63,6 +63,9 @@ func liveShapesAfter(t *testing.T, r *Runtime, n int, run func(i int) error) int
 // a shared layout. Whether the host runs it as a Program, whose literals'
 // roots are kept, or otherwise, whose shapes go with each run.
 func TestShapeReruns(t *testing.T) {
+	// Serial: forces collections (liveShapes), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	testShapeReruns(t, sweepSlack, func() *Runtime { return newTestRuntime(t, Config{}) })
 }
 
@@ -111,8 +114,12 @@ var rerunModes = []struct {
 
 // Programs run in turn keep the tree as flat as one does.
 func TestShapeRerunsAlternating(t *testing.T) {
+	// Serial: forces collections (liveShapes), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	for _, mode := range rerunModes {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, Config{})
 			defer r.Close()
 			var fns []*bytecode.Function
@@ -134,6 +141,9 @@ func TestShapeRerunsAlternating(t *testing.T) {
 // or code that evaluates source has no program to run again, and each run a
 // new literal: the tree stays as flat as for a Program.
 func TestShapeFreshCodeRuns(t *testing.T) {
+	// Serial: forces collections (liveShapes), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	run := func(i int) error {
@@ -324,6 +334,8 @@ func TestProgramRerunsRealmsApart(t *testing.T) {
 // Keeping a program's roots keeps neither a realm a host has dropped nor a
 // program it has.
 func TestProgramRerunsLetGo(t *testing.T) {
+	// Serial: waits a bounded time for the collector to free realms
+	// (realmsAlive).
 	t.Run("realms", func(t *testing.T) {
 		r := newTestRuntime(t, Config{})
 		defer r.Close()
@@ -376,6 +388,9 @@ func TestProgramRerunsLetGo(t *testing.T) {
 // its roots hold at each run, which nothing gives back while they are kept:
 // past programShapes they are let go, and go, and the tree has room.
 func TestProgramRerunsMakingUpKeys(t *testing.T) {
+	// Serial: forces collections (liveShapes), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	// Keys from a few, in orders of their own: each level of an object's

@@ -15,6 +15,7 @@ import "testing"
 // -- at a warm-up of 1, two calls -- and is compiled anew, and that code is
 // not invalidated again over 200 calls more.
 func TestJITInlinedLeavingRefusedInvalidates(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

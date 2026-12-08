@@ -34,6 +34,7 @@ const stringAddSetup = `
 // non-ASCII bytes, surrogates paired across the join and not, ropes,
 // int32's bounds and past them, -0, fractions, NaN and the infinities.
 func TestJITStringAdd(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -50,6 +51,7 @@ func TestJITStringAdd(t *testing.T) {
 			name = "marking"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -84,6 +86,7 @@ func TestJITStringAdd(t *testing.T) {
 // sum fits the room, but the pool's filling; Go's, as before, for a sum
 // past the room.
 func TestJITStringAddCalls(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -105,6 +108,7 @@ func TestJITStringAddCalls(t *testing.T) {
 			name = "marking"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -161,6 +165,7 @@ func TestJITStringAddCalls(t *testing.T) {
 // Short sums in eight runtimes at once, each its own pool of strings (run
 // with -race).
 func TestJITStringAddRuntimes(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

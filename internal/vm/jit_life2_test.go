@@ -165,6 +165,8 @@ function g() { return f(o) }
 // call of it made by the generic call path, and the call handler left a
 // callee with code to rhCallW by an exit.
 func TestJITRegInterpretedCallsEnter(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	const src = `
 function f(o, i) { return o[0] + i }
 function g(n) { var o = [1], s = 0; for (var i = 0; i < n; i++) s += f(o, i); return s }

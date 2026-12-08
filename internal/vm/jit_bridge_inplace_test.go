@@ -18,6 +18,8 @@ import (
 // (jitRegRetrySlow), and the call that retries it is Go's; code for native
 // callers alone Go declines uncounted, and so do the handlers.
 func TestBridgeRunsInPlace(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	const (
 		leaf   = "function f(a, b) { return a * b + 1 }"
 		loop   = "function f(a, b) { var t = 0; for (var k = 0; k < 3; k++) t += a * b; return t + 1 }"

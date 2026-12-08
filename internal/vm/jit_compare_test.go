@@ -91,11 +91,13 @@ function exits(n) {
 // idle and marking; and, where the runtime runs the native handlers,
 // comparisons made and calls made natively.
 func TestJITCompareNative(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -145,11 +147,13 @@ function dates(n) { var s = 0; for (var i = 0; i < n; i++) { if (d < 6) s++; if 
 // invalidates the chain's cell, and a Date's conversion is Go's. The
 // interpreter's answers, the collector idle and marking.
 func TestJITCompareChanges(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -194,11 +198,13 @@ function heavy(n) {
 // idle and marking, and, where the runtime runs the native handlers,
 // entries by the bridge.
 func TestJITCompareBridge(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -253,11 +259,13 @@ function outer(i) { return side(i) + 1; }
 // of a function with no optimized code by the handlers (jitIn). The
 // interpreter's answers, the collector idle and marking.
 func TestJITCompareAfterGenerators(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -320,11 +328,13 @@ function rel2(n) {
 // before each round, as such calls leave it; the answers are the
 // interpreter's, idle and marking, and the calls of valueOf native.
 func TestJITCompareTakesItsStateWhole(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}

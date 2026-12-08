@@ -349,6 +349,7 @@ func TestJITDeoptTiersUpByOSR(t *testing.T) {
 // it was never compiled again, each call made by Go -- as AWFY's CD's
 // Vector2D.plus was, invalidated to inline its construction.
 func TestJITFramelessCallsSpendTheBudget(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

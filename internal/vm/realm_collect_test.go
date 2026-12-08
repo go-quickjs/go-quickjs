@@ -431,6 +431,8 @@ func TestFinalizationRegistryKeptByItsRealm(t *testing.T) {
 // counts as it runs, had filled it after some tens of thousands of runs of
 // a program, a realm for each, and every layout after that was of its own.
 func TestShapeBudgetRealms(t *testing.T) {
+	// Serial: waits a bounded time for the collector to free realms
+	// (realmsAlive).
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	fn := compileForTest(t, `

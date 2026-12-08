@@ -34,6 +34,7 @@ const ownBudgetSetup = `
 // Typescript's ForStatement.prototype.emit, of the emitter's megamorphic
 // ast.emit, was compiled or never by which calls of Go met the cache.
 func TestJITCalleeCompiledWhateverTheLevel(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -102,6 +103,7 @@ func TestJITCalleeCompiledWhateverTheLevel(t *testing.T) {
 // its calls had been a call of Go -- 4,600 of Gameboy's opcodes' functions'
 // a run.
 func TestJITUnfedCalleeRunsByJitIn(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

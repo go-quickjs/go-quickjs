@@ -18,6 +18,7 @@ import "testing"
 // hole and indices past them, and twoNames', which asks two names of an
 // object, run natively and call no Go.
 func TestJITInOperator(t *testing.T) {
+	// Serial: holds the collector off (jitCountGoCalls).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

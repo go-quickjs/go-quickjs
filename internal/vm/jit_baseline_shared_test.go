@@ -36,6 +36,7 @@ const baselineSharedSrc = `
 // is its own: the code reads them through the context. A drop of the code
 // takes it from both templates.
 func TestBaselineSharedTemplates(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -152,6 +153,7 @@ const baselineEpochsSrc = `
 // redefinition moves the global epoch, which the block's next read finds
 // again rather than keeping what it found before the call.
 func TestBaselineEpochsAfterCalls(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -214,6 +216,7 @@ func TestBaselineEpochsAfterCalls(t *testing.T) {
 // without it; and, until it spent what it counted of the optimizing
 // tier's budget, had left the budget that much less spent.
 func TestBaselineTierLeavesOptimizingChecks(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -241,8 +244,16 @@ func TestBaselineTierLeavesOptimizingChecks(t *testing.T) {
 	}
 	var alone, both, invAlone, invBoth, n int64
 	var bl bool
-	t.Run("alone", func(t *testing.T) { alone, invAlone, _, _ = budget(t, false) })
-	t.Run("tier", func(t *testing.T) { both, invBoth, n, bl = budget(t, true) })
+	t.Run("alone", func(t *testing.T) {
+		// Serial: the test compares the cases' budgets and runs (alone,
+		// tier) after them.
+		alone, invAlone, _, _ = budget(t, false)
+	})
+	t.Run("tier", func(t *testing.T) {
+		// Serial: the test compares the cases' budgets and runs (alone,
+		// tier) after them.
+		both, invBoth, n, bl = budget(t, true)
+	})
 	if !bl {
 		t.Fatal("f has no baseline code with the tier")
 	}

@@ -10,6 +10,7 @@ import "testing"
 // with nothing to park allocates nothing. It had made its look's maps and
 // lists at every return, about 1% of SmallEval's run.
 func TestJITParkEmptyCacheAllocatesNothing(t *testing.T) {
+	// Serial: counts the process's allocations (testing.AllocsPerRun).
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	s := r.jitState()

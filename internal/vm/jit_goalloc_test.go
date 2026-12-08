@@ -15,6 +15,8 @@ import (
 // escape, an allocation each: the micro-benchmarks' carried_every_2 26%
 // slower.
 func TestJITGoCallAllocatesNothing(t *testing.T) {
+	// Serial: holds the collector off (holdCollector) and counts the
+	// process's allocations.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

@@ -73,6 +73,8 @@ func gcMarkingFor(n int) (marking func() bool, asked *int) {
 // GCYieldOff never waits: the runtime never asks whether the collector
 // marks.
 func TestGCYieldOff(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOff})
 	if r.gcYield.on {
 		t.Fatal("GCYieldOff on")
@@ -154,6 +156,7 @@ func gcYieldWaits(t *testing.T, r *Runtime, reads *int, phases *[]int, phase int
 // The backoff is the process's: a runtime made after one whose waits found
 // the P taken skips the backoff's phases left, rather than trying at once.
 func TestGCYieldAutoBackoffCarries(t *testing.T) {
+	// Serial: sets GOMAXPROCS, which every runtime made reads.
 	_, sleeps, _, _ := gcYieldSeamsForTest(t, 10*time.Millisecond, 10*time.Millisecond, idleNone)
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	first := gcYieldRuntime(t, Config{})
@@ -176,6 +179,7 @@ func TestGCYieldAutoBackoffCarries(t *testing.T) {
 // The process's backoff is read and written by the runtimes of separate
 // goroutines (go test -race).
 func TestGCYieldSharedConcurrent(t *testing.T) {
+	t.Parallel()
 	g := newGCYieldShared(gcYieldVerdict)
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -202,6 +206,8 @@ func TestGCYieldSharedConcurrent(t *testing.T) {
 // GCYieldAuto, the default, waits as GCYieldOn does while the P is free:
 // nothing else wants it.
 func TestGCYieldAutoWaits(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	reads, sleeps, phases, _ := gcYieldSeamsForTest(t, 30*time.Millisecond, 10*time.Millisecond, idleAll)
 	r := gcYieldRuntime(t, Config{})
 	if !r.gcYield.on || !r.gcYieldAuto.on {
@@ -217,6 +223,8 @@ func TestGCYieldAutoWaits(t *testing.T) {
 // poll's sleep returns only when the collector's idle worker stops, which
 // may be at the marking's end.
 func TestGCYieldAutoWaitsThePhaseOut(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	_, sleeps, _, _ := gcYieldSeamsForTest(t, gcYieldVerdict, 30*time.Millisecond, idleNone)
 	r := gcYieldRuntime(t, Config{})
 	marking, _ := gcMarkingFor(200)
@@ -233,6 +241,8 @@ func TestGCYieldAutoWaitsThePhaseOut(t *testing.T) {
 // wait is 20 ms against a window of 32, so two make a verdict, and each
 // takes two readings: its phase's and its end's.
 func TestGCYieldAutoBacksOff(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	reads, sleeps, phases, _ := gcYieldSeamsForTest(t, 32*time.Millisecond, 10*time.Millisecond, idleNone)
 	r := gcYieldRuntime(t, Config{})
 	r.SetGCMarkingForTest(gcMarkingSleeps(sleeps, 2))
@@ -247,6 +257,8 @@ func TestGCYieldAutoBacksOff(t *testing.T) {
 // decides nothing on its own: with the next, which reads one step of a
 // 15.6 ms clock, the waits found the P free, and GCYieldAuto waits on.
 func TestGCYieldAutoCoarseClock(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	step := func(phase int, _ time.Duration) time.Duration {
 		if phase == 1 {
 			return 0
@@ -269,6 +281,8 @@ func TestGCYieldAutoCoarseClock(t *testing.T) {
 // free, then one that found it taken, the phases skipped are 8 again, not
 // 16.
 func TestGCYieldAutoCleanVerdictResets(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	idle := func(phase int, slept time.Duration) time.Duration {
 		if phase == 13 || phase == 15 {
 			return slept
@@ -287,6 +301,8 @@ func TestGCYieldAutoCleanVerdictResets(t *testing.T) {
 // GCYieldOn waits through the whole marking whatever the verdicts, which
 // GCYieldAuto would back off from; GCYieldOff never waits.
 func TestGCYieldExplicitIgnoresBackoff(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	t.Run("on", func(t *testing.T) {
 		reads, sleeps, phases, _ := gcYieldSeamsForTest(t, time.Millisecond, 10*time.Millisecond, idleNone)
 		r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn})
@@ -314,6 +330,7 @@ func TestGCYieldExplicitIgnoresBackoff(t *testing.T) {
 // GODEBUG's gcstoptheworld turns GCYieldAuto off: the world stops for
 // every mark phase already.
 func TestGCStopsTheWorld(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]bool{"": false, "gcstoptheworld=1": true, "x=1,gcstoptheworld=2": true, "gcstoptheworld=0": false, "gctrace=1": false} {
 		if got := gcStopsTheWorld(in); got != want {
 			t.Errorf("gcStopsTheWorld(%q) = %v, want %v", in, got, want)
@@ -327,6 +344,8 @@ func TestGCStopsTheWorld(t *testing.T) {
 // and the wait's first two looks, a sleep after each -- is one wait, at
 // least two sleeps long, and the answer is the same.
 func TestGCYieldWaitsWhileMarking(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn})
 	marking, asked := gcMarkingFor(3)
 	r.SetGCMarkingForTest(marking)
@@ -345,6 +364,8 @@ func TestGCYieldWaitsWhileMarking(t *testing.T) {
 // Config.GCYieldMode waits only while the collector marks: never when it does
 // not, though the checks ask.
 func TestGCYieldOnlyWhileMarking(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn})
 	marking, asked := gcMarkingFor(0)
 	r.SetGCMarkingForTest(marking)
@@ -357,6 +378,8 @@ func TestGCYieldOnlyWhileMarking(t *testing.T) {
 // With more than one P, Config.GCYieldMode does nothing, the collector marking
 // throughout.
 func TestGCYieldNotAtTwoP(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn})
 	marking, asked := gcMarkingFor(1 << 30)
 	r.SetGCMarkingForTest(marking)
@@ -371,6 +394,7 @@ func TestGCYieldNotAtTwoP(t *testing.T) {
 // is seen within gcYieldRecheck checks, and one from it at the next check
 // after a wait.
 func TestGCYieldReadsGOMAXPROCS(t *testing.T) {
+	// Serial: sets GOMAXPROCS and checks what the runtime reads of it.
 	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn})
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
 	marking, _ := gcMarkingFor(0)
@@ -401,6 +425,8 @@ func TestGCYieldReadsGOMAXPROCS(t *testing.T) {
 // marking, so a run waits no more times than cycles end in it, whatever
 // the cycles' timing, and computes the same.
 func TestGCYieldWithTheCollector(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn})
 	got, pauses, cycles := gcYieldRun(t, r, 1)
 	if got != gcYieldWant || pauses > cycles {

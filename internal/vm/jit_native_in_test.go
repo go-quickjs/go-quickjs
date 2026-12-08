@@ -58,6 +58,7 @@ func jitInWantForTest(t *testing.T, setup, src string) string {
 // recurses -- and gets the interpreter's answers, the handlers having run
 // the callees for the code (jitIn), the collector idle and marking.
 func TestJITInCalls(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function add(a, b) { var t = a; for (var k = 0; k < 2; k++) t += b; return t - b }
 	function three(a, b, c) { return (a | 0) + (b | 0) + (c | 0) }
@@ -80,6 +81,7 @@ func TestJITInCalls(t *testing.T) {
 	want := jitInWantForTest(t, setup, "caller(400)")
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			got, n := jitInRunForTest(t, setup, "caller(400)", refused...)
 			if got != want {
@@ -100,6 +102,7 @@ func TestJITInCalls(t *testing.T) {
 // the outermost and at the middle level, through returns the handlers
 // make and frames Go ends: the interpreter's answers, idle and marking.
 func TestJITInChain(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function d(x) { if (x % 13 === 4) throw new RangeError("d" + x); if (x % 17 === 2) return String(x); return x + 1 }
 	function c(x) { var t = 0; for (var k = 0; k < 1; k++) { try { t += d(x) } catch (e) { if (x % 2) throw e; t -= 1 } } return t }
@@ -113,6 +116,7 @@ func TestJITInChain(t *testing.T) {
 	want := jitInWantForTest(t, setup, "a(500)")
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			got, n := jitInRunForTest(t, setup, "a(500)", "b", "d")
 			if got != want {
@@ -133,6 +137,7 @@ func TestJITInChain(t *testing.T) {
 // meets the throw at the frame the handlers run, and the caller's try
 // catches it -- the interpreter's answers, idle and marking.
 func TestJITInThrowThroughBridge(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	class A { constructor(x) { this.x = x } }
 	function callIt(f, n) { let s = 0; for (let i = 0; i < n; i++) s += f(); return s }
@@ -143,6 +148,7 @@ func TestJITInThrowThroughBridge(t *testing.T) {
 	want := jitInWantForTest(t, setup, "early(50) + ':' + early(50)")
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			got, n := jitInRunForTest(t, setup, "early(50) + ':' + early(50)")
 			if got != want {
@@ -161,6 +167,7 @@ func TestJITInThrowThroughBridge(t *testing.T) {
 // RangeError the interpreter's: the interpreter's answers, idle and
 // marking, and no call left to Go for the level's nesting.
 func TestJITInNested(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function c(x) { if (x % 13 === 4) throw new RangeError("c" + x); return x + 1 }
 	function deep(n) { return n === 0 ? 0 : deep(n - 1) + 1 }
@@ -178,6 +185,7 @@ func TestJITInNested(t *testing.T) {
 	want := jitInWantForTest(t, setup, "a(600)")
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
@@ -211,6 +219,7 @@ func TestJITInNested(t *testing.T) {
 // level the bridge entered, through exits, throws and recursion: the
 // interpreter's answers, idle and marking.
 func TestJITInUnderBridge(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function d(x) { if (x % 13 === 4) throw new RangeError("d" + x); var o = {p: x}; o.q = x + 1; return o.q + o.p }
 	function c(x) { var t = 0; for (var k = 0; k < 1; k++) { try { t += d(x) } catch (e) { if (x % 2) throw e; t -= 1 } } return t }
@@ -223,6 +232,7 @@ func TestJITInUnderBridge(t *testing.T) {
 	want := jitInWantForTest(t, setup, "top(800)")
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			got, n := jitInRunForTest(t, setup, "top(800)", "top", "d")
 			if got != want {
@@ -247,6 +257,7 @@ func TestJITInUnderBridge(t *testing.T) {
 // the frames' names among them, idle and marking, the levels' code open
 // while they run, and no frame made at another depth than jitIn's.
 func TestJITInNestedReads(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	var o = { _v: 3, get v() { probe(); if (this._v % 11 === 7) throw new TypeError("v" + this._v); return this._v } }
 	function names() {
@@ -288,6 +299,7 @@ func TestJITInNestedReads(t *testing.T) {
 	}()
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			setEpoch, epoch := jitFlushForTest(t), uint64(1000)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
@@ -367,6 +379,7 @@ func TestJITInNestedReads(t *testing.T) {
 // levels' at (jitInLevelDepth): the interpreter's answers, idle and
 // marking, and no depth off.
 func TestJITInRebinds(t *testing.T) {
+	t.Parallel()
 	// The drivers' calls through call are Go's while the drivers run in the
 	// interpreter; given baseline code -- QJS_JIT_STRESS's threshold gives it
 	// at a first call -- their calls are the owned handlers', which enter the
@@ -396,6 +409,7 @@ func TestJITInRebinds(t *testing.T) {
 	want := jitInWantForTest(t, setup, src)
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
@@ -447,6 +461,7 @@ func TestJITInRebinds(t *testing.T) {
 // calls after are the handlers' (jitIn) -- three calls left to Go for
 // learning, the site's code learning each target, not its first alone.
 func TestJITInLearnsTargets(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function a(x) { with ({}) { return x + 1 } }
 	function b(x) { with ({}) { return x * 2 } }
@@ -458,6 +473,7 @@ func TestJITInLearnsTargets(t *testing.T) {
 	want := jitInWantForTest(t, setup, src)
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			// The site's compiles, its function's code and its codes for
 			// its loop alike, each of whose call states learns anew.
@@ -539,6 +555,7 @@ func TestJITInLearnsTargets(t *testing.T) {
 // the calls made by the handlers, none left to Go for being made from an
 // inlined frame (jitIn's jitInline), and no frame depth off Go's.
 func TestJITInFromInlined(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	var depth = 0
 	function h(x) {
@@ -564,6 +581,7 @@ func TestJITInFromInlined(t *testing.T) {
 	want := jitInWantForTest(t, setup, src)
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
@@ -612,6 +630,7 @@ const jitContextStride = 20888
 // the contexts keep their stride (jitContextStride), and each context the
 // JIT makes has words of its own, apart from every other's.
 func TestJITContextStride(t *testing.T) {
+	t.Parallel()
 	if n := unsafe.Sizeof(abi.Context{}); n != jitContextStride {
 		t.Fatalf("abi.Context is %d bytes, not %d: time native recursion (asm_fib) at both before changing the stride", n, jitContextStride)
 	}
@@ -645,6 +664,7 @@ func TestJITContextStride(t *testing.T) {
 // put its pins above the inner run's and left its pinnedAt past goPinned's
 // end, panicking in jitRegPinLevel and jitGoUnpin.
 func TestJITInMakeFramesDoesNotPinOuterRun(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function trace() {
 		try { null.p } catch (e) {
@@ -727,6 +747,7 @@ func TestJITInMakeFramesDoesNotPinOuterRun(t *testing.T) {
 	wantRT.Close()
 	for _, tc := range []struct{ tier, marking bool }{{true, false}, {true, true}, {false, false}, {false, true}} {
 		t.Run(fmt.Sprintf("baselineTier=%v/marking=%v", tc.tier, tc.marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, tc.marking)
 			if tc.marking {
 				jitMarkingForTest(t)
@@ -759,6 +780,7 @@ func TestJITInMakeFramesDoesNotPinOuterRun(t *testing.T) {
 // calling level's live receiver and locals (Web Tooling Benchmark's acorn,
 // babel and buble).
 func TestJITInEndTailCallKeepsCallerWindow(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function clobberArgs(a, b, c) {
 		var r0 = { bad: 1 }, r1 = { bad: 2 }, r2 = { bad: 3 }, r3 = { bad: 4 };
@@ -816,6 +838,7 @@ func TestJITInEndTailCallKeepsCallerWindow(t *testing.T) {
 	for _, tier := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("baselineTier=%v/marking=%v", tier, marking), func(t *testing.T) {
+				t.Parallel()
 				setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = !tier })
 				nativeMarking(t, marking)
 				if marking {

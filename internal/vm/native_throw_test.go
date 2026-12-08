@@ -69,6 +69,8 @@ out.join(",") + "|" + log.length`
 // it marks: the Go table's answers, each throw having met its caller at
 // the second address of its frame record's continuation (nativeThrow).
 func TestNativeThrowSecondAddress(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	nativeCounting(t)
 	want := nativeRunSrc(t, nativeThrowSrc, false)
 	c := nativeCountsOf(t)
@@ -90,6 +92,8 @@ func TestNativeThrowSecondAddress(t *testing.T) {
 // code is entered at the second address of the frame that catches alone,
 // once a throw -- not once a frame.
 func TestNativeThrowUnwindsOnce(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	nativeCounting(t)
 	const src = `function d(n) { if (n === 0) throw n; return d(n - 1) + 1 }
 	var c = 0;

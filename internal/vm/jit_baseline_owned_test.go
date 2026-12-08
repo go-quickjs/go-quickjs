@@ -17,6 +17,7 @@ import (
 // parameter, deep recursion, tail calls in strict code: the interpreter's
 // answers, with the collector idle and marking.
 func TestBaselineOwnedCalls(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `"use strict";
 	function add(a, b) { return a + b }
@@ -73,10 +74,12 @@ func TestBaselineOwnedCalls(t *testing.T) {
 // top, whose code no record returns into, may go, and goes on in the
 // interpreter.
 func TestBaselineOwnedCallWaits(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	for _, how := range []string{"flush", "victims", "limit"} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/marking=%v", how, marking), func(t *testing.T) {
+				t.Parallel()
 				nativeMarking(t, marking)
 				baselineOwnedWait(t, how)
 			})
@@ -166,6 +169,7 @@ func baselineOwnedWait(t *testing.T, how string) {
 // tier's inlining reads, with the counts made at the compile where the
 // function's first calls have not made them.
 func TestBaselineCallCounts(t *testing.T) {
+	t.Parallel()
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -226,6 +230,7 @@ func TestBaselineCallCounts(t *testing.T) {
 // caller's try, one that calls back into a built-in; the interpreter's
 // answers, idle and marking.
 func TestBaselineCallbackEntry(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `
 	class Tally { constructor() { this.sum = 0; this.items = [1, 2, 3, 4, 5, 6, 7, 8]; }
@@ -249,6 +254,8 @@ func TestBaselineCallbackEntry(t *testing.T) {
 // the owned call's, or a handler's where the interpreter called; the
 // interpreter's answers, idle and marking.
 func TestBaselineOwnedThrows(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	baselineTierForTest(t)
 	nativeCounting(t)
 	baselineSameMarking(t, nativeThrowSrc)

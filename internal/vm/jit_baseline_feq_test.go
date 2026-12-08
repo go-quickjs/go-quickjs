@@ -61,12 +61,14 @@ const feqNaNWant = "166,166,75,56,75,8,75,56," +
 // deoptimizations. Baseline code alone, both tiers under the stress and
 // both tiers plain, idle and marking: the exact answers.
 func TestBaselineTypedFloatEqNaN(t *testing.T) {
+	t.Parallel()
 	if nativeTypedBaselineTable == 0 || !blArch() {
 		t.Skip("no typed baseline table in this build")
 	}
 	for _, mode := range []string{"baseline", "tiers-stress", "tiers"} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/marking=%v", mode, marking), func(t *testing.T) {
+				t.Parallel()
 				setTestSwitch(t, func(c *testConfig) {
 					c.jit.baselineTier, c.jit.baselineOnly, c.jit.baselineFirst = true, mode == "baseline", false
 				})

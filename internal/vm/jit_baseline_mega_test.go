@@ -21,9 +21,11 @@ import (
 // the read; the interpreter's answers, with the collector idle and
 // marking.
 func TestBaselineMegaMiss(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	for _, strict := range []bool{false, true} {
 		t.Run(fmt.Sprint("strict=", strict), func(t *testing.T) {
+			t.Parallel()
 			prefix := ""
 			if strict {
 				prefix = `"use strict";`
@@ -77,6 +79,7 @@ func TestBaselineMegaMiss(t *testing.T) {
 // the site has given up (TestPolyProtoMissesGiveUp), and its misses are Go's
 // called from the code (nativeBLProp), not its handler's and an exit's.
 func TestBaselinePolyProtoMega(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	// Its reads counted as the code makes them: not stressed, whatever
 	// QJS_BLSTRESS says, whose misses are the stress's.
@@ -101,6 +104,7 @@ func TestBaselinePolyProtoMega(t *testing.T) {
 // the layout's fields through a nil shape and faulted. Natively, the
 // collector idle and marking.
 func TestBaselineMegaWriteShapeless(t *testing.T) {
+	t.Parallel()
 	baselineTierForTest(t)
 	src := `function set(o, v) { o.x = v; return o; }
 	var objs = [];
@@ -156,6 +160,8 @@ String(t)`
 // filled, 60 rounds of 96 objects leave native code a few times, with the
 // collector idle and marking.
 func TestBaselineMissEntersMegaStep(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	if blLayout.MegaEntry == [3]uint64{} {
 		t.Skip("no handlers' megamorphic steps in this build")
 	}
@@ -253,6 +259,8 @@ function loop(n) {
 // nothing once their sites are filled, and leave native code never; the
 // interpreter's answers, with the collector idle and marking.
 func TestBaselineDictEntryRead(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	if blLayout.Props.CtxDictShape == 0 {
 		t.Skip("no reads of dictionary objects' entries in this build")
 	}

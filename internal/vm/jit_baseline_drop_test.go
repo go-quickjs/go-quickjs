@@ -25,6 +25,7 @@ func blDropForTest(t *testing.T, r *Runtime, cl *closure) {
 // Its budget left spent and its counts as they were -- of no end for a
 // refused function -- it had stayed on the handlers for good.
 func TestBaselineDroppedComesBack(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}
@@ -33,6 +34,7 @@ func TestBaselineDroppedComesBack(t *testing.T) {
 	var o = {x: 1}; "0"`
 	for _, mode := range []string{"both", "refused", "alone"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			refused := mode == "refused"
 			r := blTierRuntime(t, true)
 			if mode == "alone" {

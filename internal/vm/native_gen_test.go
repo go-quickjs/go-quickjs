@@ -103,6 +103,7 @@ func TestRegNativeGenerated(t *testing.T) {
 // block made under any tag is the one file; the test fails under a tag
 // whose layouts would make it another.
 func TestRegNativeLinked(t *testing.T) {
+	t.Parallel()
 	tags := nativeBuildTags()
 	out := nativeBuild(t, tags...)
 	t.Logf("layout of a build with tags %q", tags)

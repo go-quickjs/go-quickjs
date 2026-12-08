@@ -60,12 +60,14 @@ const jitScriptCallsSetup = `
 // charCodeAt of a rope, whose unit Go reads for native code
 // (ssa.GoCharCode) and which runs no script, reads its units.
 func TestJITCallsOfGoRunScript(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, marking := range []bool{false, true} {
 		for _, fn := range []string{"parse", "parseTyped", "equal", "equalTyped", "joined"} {
 			t.Run(fmt.Sprintf("%s/marking=%v", fn, marking), func(t *testing.T) {
+				t.Parallel()
 				if marking {
 					jitMarkingForTest(t)
 				}

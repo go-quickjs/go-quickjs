@@ -11,6 +11,7 @@ import "testing"
 // arguments between. Every frame is in the stack, in order, natively and
 // by the Go table alike.
 func TestRegNativeLazyFramesBelowConstruction(t *testing.T) {
+	t.Parallel()
 	src := `
 function C(x) { if (x > 2000) throw new Error("e" + x); this.x = x; this.y = [x]; this.z = {a: x}; }
 function f(i) { var o = {k: i}; var a = []; return new C(i); }

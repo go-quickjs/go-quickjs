@@ -15,6 +15,7 @@ import (
 // anything. Its key into the runtime's baseline codes had made one for
 // every function each one-shot script ran (SmallEval's 5,000 a run).
 func TestBaselineAdoptMakesNoHandle(t *testing.T) {
+	// Serial: counts the process's allocations (testing.AllocsPerRun).
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}

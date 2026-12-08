@@ -52,6 +52,7 @@ const loopDepsWarm = "for (var j = 0; j < 300; j++) work(3, -1); ''"
 // function's, valid, after the protector broke. The answers are the Go
 // table's.
 func TestJITLoopCodeDependencies(t *testing.T) {
+	t.Parallel()
 	const n, at = 200000, 150000
 	run := fmt.Sprintf("'' + work(%d, %d) + ',' + calls", n, at)
 	ref := newTestRuntime(t, Config{}.withNative(false))
@@ -66,6 +67,7 @@ func TestJITLoopCodeDependencies(t *testing.T) {
 	want := wv.String().Go()
 	for _, way := range []string{"callee", "inlined"} {
 		t.Run(way, func(t *testing.T) {
+			t.Parallel()
 			regBothMarking(t, func(t *testing.T) {
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.noInline = func(fn *bytecode.Function) bool { return way == "callee" && fn.Name == "brk" }
@@ -118,6 +120,7 @@ func loopDepsRuntime(t *testing.T) (*Runtime, *closure, *jitRegEntry) {
 // function's code's install does, and keeps it so: the frame that asks for
 // it goes on in the interpreter.
 func TestJITLoopCodeRefusedAtInstall(t *testing.T) {
+	t.Parallel()
 	regBothMarking(t, func(t *testing.T) {
 		r, cl, e := loopDepsRuntime(t)
 		o := r.jitRegCompile(cl, cl.reg, e.key, false, e.unentered[0], e)
@@ -157,7 +160,9 @@ func TestJITLoopCodeRefusedAtInstall(t *testing.T) {
 //     condition), and every entry from Go checks the code's validity
 //     (jitRegEntersAt and the calls').
 func TestJITInstallsCommitDependencies(t *testing.T) {
+	t.Parallel()
 	t.Run("background", func(t *testing.T) {
+		t.Parallel()
 		dep := &jitDeps{}
 		jitTestSwitch(t, func(jc *jitTestConfig) {
 			jc.deps = func(cl *closure) *jitDeps {
@@ -186,6 +191,7 @@ func TestJITInstallsCommitDependencies(t *testing.T) {
 		}
 	})
 	t.Run("unpark", func(t *testing.T) {
+		t.Parallel()
 		r, _, e := loopDepsRuntime(t)
 		s := r.jit
 		key := e.key

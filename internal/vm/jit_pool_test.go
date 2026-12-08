@@ -100,6 +100,7 @@ bad + " " + out.join(" ")
 // natively built, under every stress setting, with the collector idle and
 // while it marks.
 func TestJITPoolObjectsTreeFull(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -122,6 +123,7 @@ func TestJITPoolObjectsTreeFull(t *testing.T) {
 	for _, marking := range jitMarkingModes() {
 		for _, c := range stress {
 			t.Run(fmt.Sprintf("marking=%v/%+v", marking, c), func(t *testing.T) {
+				t.Parallel()
 				if marking {
 					jitMarkingForTest(t)
 				}

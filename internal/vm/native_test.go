@@ -444,6 +444,8 @@ func TestRegNativeFastPaths(t *testing.T) {
 // rhCallW takes a path of its own. A condition rhCallW gains, or one the
 // handler checks that rhCallW does not, shows here.
 func TestRegNativeCallExits(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	nativeCounting(t)
 	const n = 64
 	for _, c := range nativeCallCases {

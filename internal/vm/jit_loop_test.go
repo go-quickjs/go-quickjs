@@ -98,6 +98,7 @@ func loopFramesRun(t *testing.T, cfg Config, refuse bool, src string) string {
 // resumptions, calls in tail position, the frame limit's depth; idle and
 // while the collector marks.
 func TestJITNativeLoopFrames(t *testing.T) {
+	t.Parallel()
 	const src = "caller(300)"
 	want := loopFramesRun(t, Config{}.withNative(false), false, src)
 	if got := loopFramesRun(t, Config{JIT: true}.withNative(false), true, src); got != want {
@@ -105,6 +106,7 @@ func TestJITNativeLoopFrames(t *testing.T) {
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			if got := loopFramesRun(t, Config{JIT: true}.withNative(true), true, src); got != want {
 				t.Errorf("the native loop:\n%s\nthe interpreter:\n%s", got, want)
@@ -121,6 +123,7 @@ func TestJITNativeLoopFrames(t *testing.T) {
 // leaves for Go at every call, and checks that once each run is over its
 // drive holds nothing: none kept by frame, every free one cleared.
 func TestJITNativeLoopDrivesLetGo(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
 	r.SetJITWarmUp(1, 1)
@@ -155,6 +158,7 @@ func TestJITNativeLoopDrivesLetGo(t *testing.T) {
 // starts from a drive of its own and leaves none behind it -- between the
 // two none is kept -- and the answers are the interpreter's.
 func TestJITNativeLoopDrivesPerLevel(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function a(x) { var t = 0; for (var k = 0; k < 3; k++) t += x; return t + JSON.stringify(x).length }
 	function b(x) { var t = 1; for (var k = 0; k < 40; k++) t += k; return t * 2 + JSON.stringify([x]).length }
@@ -163,7 +167,7 @@ func TestJITNativeLoopDrivesPerLevel(t *testing.T) {
 		for (var i = 0; i < n; i++) { s += a(i); s += probe(); s += b(i); s += probe(); }
 		return s;
 	}`
-	run := func(cfg Config) (string, int) {
+	run := func(t *testing.T, cfg Config) (string, int) {
 		r := newTestRuntime(t, cfg)
 		defer r.Close()
 		held := 0
@@ -192,11 +196,12 @@ func TestJITNativeLoopDrivesPerLevel(t *testing.T) {
 		}
 		return fmt.Sprint(v.Number()), held
 	}
-	want, _ := run(Config{}.withNative(false))
+	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
-			got, held := run(Config{JIT: true}.withNative(true))
+			got, held := run(t, Config{JIT: true}.withNative(true))
 			if got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
@@ -232,8 +237,9 @@ func jitDrivesKeptForTest(r *Runtime) int {
 // interpreter's and the Go table's, idle and while the collector marks,
 // with no drive kept past a run.
 func TestJITGoEnteredRunsAreLoopFrames(t *testing.T) {
+	t.Parallel()
 	const src = `[12, 31, 45, 60, 73].map(caller).join("#") + "/" + caller.call(null, 40) + "/" + hostCall(caller, 50)`
-	run := func(cfg Config) (string, uint64) {
+	run := func(t *testing.T, cfg Config) (string, uint64) {
 		r := newTestRuntime(t, cfg)
 		defer r.Close()
 		r.global.setOwnRaw(r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
@@ -262,14 +268,15 @@ func TestJITGoEnteredRunsAreLoopFrames(t *testing.T) {
 		}
 		return v.String().Go(), r.JITLoopRuns()
 	}
-	want, _ := run(Config{}.withNative(false))
-	if got, loops := run(Config{JIT: true}.withNative(false)); got != want || loops != 0 {
+	want, _ := run(t, Config{}.withNative(false))
+	if got, loops := run(t, Config{JIT: true}.withNative(false)); got != want || loops != 0 {
 		t.Fatalf("the Go table with the JIT, %d runs the native loop drove:\n%s\nthe interpreter:\n%s", loops, got, want)
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
-			got, loops := run(Config{JIT: true}.withNative(true))
+			got, loops := run(t, Config{JIT: true}.withNative(true))
 			if got != want {
 				t.Errorf("the native loop:\n%s\nthe interpreter:\n%s", got, want)
 			}
@@ -299,12 +306,13 @@ function calls(n) { var s = 0; for (var i = 0; i < n; i++) s += hostCall(calling
 // runs are, and their calls of side are the handlers'. The interpreter's
 // answers, idle and marking.
 func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
+	t.Parallel()
 	type phase struct {
 		unlooped, entered, ins uint64
 	}
 	// run runs maps 40 times, then calls 40 times, and returns the
 	// answers and, with the JIT, the census after each phase.
-	run := func(cfg Config) (string, *Runtime, [2]phase) {
+	run := func(t *testing.T, cfg Config) (string, *Runtime, [2]phase) {
 		r := newTestRuntime(t, cfg)
 		t.Cleanup(r.Close)
 		r.global.setOwnRaw(r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
@@ -335,11 +343,12 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 		}
 		return strings.Join(out, ","), r, at
 	}
-	want, _, _ := run(Config{}.withNative(false))
+	want, _, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
-			got, r, at := run(Config{JIT: true}.withNative(true))
+			got, r, at := run(t, Config{JIT: true}.withNative(true))
 			if got != want {
 				t.Fatalf("the native loop:\n%s\nthe interpreter:\n%s", got, want)
 			}
@@ -413,6 +422,7 @@ function caller(n) { var s = ""; for (var j = 0; j < n; j++) { try { s += a(j) +
 // levels run as frames of the loop (JITUnwoundLevels), finished and
 // resumed, and once each run is over no unwinding and no drive is kept.
 func TestJITUnwoundLevelsAreLoopFrames(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}
@@ -486,6 +496,7 @@ func TestJITUnwoundLevelsAreLoopFrames(t *testing.T) {
 // a few instructions about its call of Go, does not, and is judged slow
 // by its calls of Go alone, no call of it left to Go to judge.
 func TestJITBridgeTakesJudgedByTheirCallsOfGo(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
 	// Judged as the runtime's budgets have it: no stress, whose budget of
@@ -542,6 +553,7 @@ func TestJITBridgeTakesJudgedByTheirCallsOfGo(t *testing.T) {
 // closures, closures of the same code made in another realm, a
 // construction's and a call through Function.prototype.call's learnings.
 func TestJITLearnedByCodeAtEverySite(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
 	defer r.Close()
 	setup := compileForTest(t, `

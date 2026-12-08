@@ -30,12 +30,14 @@ const applyFeedbackSrc = `
 // interpreter's, with the collector idle and marking; the Go table records
 // no lattice and feeds nothing.
 func TestJITApplyFeedbackSettlesTheForward(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, native := range []bool{true, false} {
 		for _, marking := range jitMarkingModes() {
 			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {
+				t.Parallel()
 				if marking {
 					jitMarkingForTest(t)
 				}

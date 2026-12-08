@@ -44,8 +44,10 @@ function work(n, at) {
 // one, native code had gone on in the broken code, the chain's old holder
 // answering: 200 where the Go table answers 250.
 func TestJITPlainWriteBreaksAsker(t *testing.T) {
+	t.Parallel()
 	for _, way := range []string{"inlined", "callee"} {
 		t.Run(way, func(t *testing.T) {
+			t.Parallel()
 			regBothMarkingNative(t, func(t *testing.T) {
 				ref := newTestRuntime(t, Config{}.withNative(false))
 				defer ref.Close()
@@ -122,8 +124,10 @@ function work(n) {
 // reads after a call, which leaves invalid code -- but break the rule all
 // the same.
 func TestJITFramelessRefusals(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"weakmap", "define-index", "store-add", "array-length"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
 			jitDefaultsForTest(r)

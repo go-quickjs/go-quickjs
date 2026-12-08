@@ -9,6 +9,8 @@ import "testing"
 // its interrupt checks -- and the answer is the same: churn compiled, the
 // collector marking for the next three questions is one wait.
 func TestGCYieldWithJIT(t *testing.T) {
+	// Serial: sets GOMAXPROCS and reads the process's memory statistics
+	// (gcYieldRun).
 	r := gcYieldRuntime(t, Config{GCYieldMode: GCYieldOn, JIT: true})
 	jitDefaultsForTest(r)
 	r.jitStress.background = false

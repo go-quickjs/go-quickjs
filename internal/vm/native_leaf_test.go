@@ -69,6 +69,8 @@ func TestRegNativeBinaryLeafFrameless(t *testing.T) {
 }
 
 func TestRegNativeUpvalueStep(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	const mixed = `function make(x) {
 		return [() => x, function() { x++ }, function() { x -= 17 }]
 	}

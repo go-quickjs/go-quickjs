@@ -36,6 +36,7 @@ func bridgeRunForTest(t *testing.T, setup, caller, src string) (string, uint64) 
 // whose code leaves for Go, recursion through the bridge -- and gets the
 // interpreter's answers, the bridge having entered the code.
 func TestBridgeEnters(t *testing.T) {
+	t.Parallel()
 	// Each callee has a loop of its own, which keeps it from being a leaf
 	// the handlers answer without a frame.
 	const setup = `
@@ -71,6 +72,7 @@ func TestBridgeEnters(t *testing.T) {
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			got, ins := bridgeRunForTest(t, setup, "caller", "caller(300)")
 			if got != want {
@@ -89,6 +91,7 @@ func TestBridgeEnters(t *testing.T) {
 // interpreter in turn as deep as the contexts must grow: the
 // interpreter's answers, idle and marking.
 func TestBridgeThrowsAndDepth(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function thrower(x) { var t = x; for (var k = 0; k < 1; k++) { if (x % 50 === 7) throw new Error("t" + x); if (x % 61 === 3) null.p; } return t }
 	function mid(x) { var t = 0; for (var k = 0; k < 1; k++) t += thrower(x); return t }
@@ -114,6 +117,7 @@ func TestBridgeThrowsAndDepth(t *testing.T) {
 	want := v.String().Go()
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
@@ -145,6 +149,7 @@ func TestBridgeThrowsAndDepth(t *testing.T) {
 // context free -- and the healthy code's call the bridge's. Each call
 // gets its answer.
 func TestBridgeFallsBack(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function f(x) { var t = 0; for (var k = 0; k < 20; k++) t += x; return t }
 	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s }`
@@ -164,6 +169,7 @@ func TestBridgeFallsBack(t *testing.T) {
 		{"noContext", func(r *Runtime, _ *jitRegEntry) { r.jit.ctxTop = len(r.jit.ssaCtxs) - 1 }, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			defer r.Close()
 			r.SetJITWarmUp(1, 1)
@@ -202,6 +208,7 @@ func TestBridgeFallsBack(t *testing.T) {
 		})
 	}
 	t.Run("noCode", func(t *testing.T) {
+		t.Parallel()
 		// The function's first calls, its budget being spent, Go's
 		// (jitRegCallTier), never the bridge's.
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
@@ -221,6 +228,7 @@ func TestBridgeFallsBack(t *testing.T) {
 // levels it took over (jitBridgeTake: a stress's poll, say), and the
 // bridge's runs' back edges count toward the function's next compile.
 func TestBridgeEntersEveryCall(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function f(x) { var t = 0; for (var k = 0; k < 20; k++) t += x; return t }
 	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s }`
@@ -275,6 +283,7 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 // its link kept, no window of Go's entries judging it first -- its entries
 // cost no round trip, and what it makes Go do judges it.
 func TestBridgeRetryEntersAtOnce(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function f(x) { var t = 0; for (var k = 0; k < 20; k++) t += x; return t }
 	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s }`

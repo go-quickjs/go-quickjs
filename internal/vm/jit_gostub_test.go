@@ -363,6 +363,9 @@ function thrower(n) {
 // collections at the calls and with the code compiled for a collector
 // that marks.
 func TestJITCompareStubs(t *testing.T) {
+	// Serial: forces collections (runtime.GC at every 83rd call of Go),
+	// each of every running test's heap: beside the parallel tests it
+	// took ten to twenty times as long, and slowed the rest.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

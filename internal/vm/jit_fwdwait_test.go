@@ -70,6 +70,7 @@ func TestJITForwarderWaitsForItsCaller(t *testing.T) {
 // the top one, where the wait had looked one below it, at the caller's
 // caller, and the forwarder was compiled on its own budget.
 func TestBaselineForwarderWaitsForItsCaller(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
 		t.Skip("no baseline code in this build")
 	}

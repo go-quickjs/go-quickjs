@@ -39,6 +39,8 @@ func blCallExits(t *testing.T, both bool, src string) (int64, bool) {
 // (blDrain); the tier had armed the optimizing tier's count with its own
 // budget, and each such check was a call through Go.
 func TestBaselineDueLeavesNoCall(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}
@@ -71,6 +73,7 @@ var s = 0; for (var i = 0; i < 30; i++) s += f(40); s`,
 // Idle and while the collector marks, whose barrier the handlers' notes
 // store through.
 func TestBaselineDueRingFull(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}
@@ -143,11 +146,13 @@ function deep(d, n) { if (d === 0) return run(n); var v = deep(d - 1, n); return
 // the optimizing tier's budget alone: such a function's baseline budget
 // was never spent there, and it never had baseline code.
 func TestBaselineTailEndedRunsSpend(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}
 	for _, native := range []bool{true, false} {
 		t.Run(map[bool]string{true: "native", false: "nonative"}[native], func(t *testing.T) {
+			t.Parallel()
 			setTestSwitch(t, func(c *testConfig) {
 				c.jit.baselineTier, c.jit.baselineOnly, c.jit.blBatch = true, true, -1
 			})

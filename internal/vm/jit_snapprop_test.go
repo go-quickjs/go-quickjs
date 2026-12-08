@@ -66,6 +66,7 @@ func jitPropScribble(r *Runtime, s *jitSnapshot) (restore func()) {
 // prototype's layout changing after it gives the prototype another shape,
 // and the code's check of the one it was compiled for fails.
 func TestJITSnapshotPropertyUniqueShape(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

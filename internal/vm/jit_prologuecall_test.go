@@ -131,6 +131,7 @@ func TestJITPrologueCallees(t *testing.T) {
 // takes (abi.MaxGoArgs), is left to Go, a call of Go that enters the code
 // at its start (jitRegEnter), its frame given the call's arguments.
 func TestJITPrologueEnter(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

@@ -50,10 +50,12 @@ const nativeTailTopSrc = `"use strict";
 // were the applied function and undefined. The plain interpreter's
 // answer, with the native handlers and without, idle and marking.
 func TestNativeTailCallStackTop(t *testing.T) {
+	t.Parallel()
 	want := "1,2,3,4,5,6,7,8,1000;0|50,51,52,53,54,55,56,57,1049;490"
 	for _, native := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {
+				t.Parallel()
 				nativeMarking(t, marking)
 				r := newTestRuntime(t, Config{}.withNative(native))
 				defer r.Close()

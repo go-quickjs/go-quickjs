@@ -68,11 +68,13 @@ const relWholeSetup = `
 // stretches' judgment's (jitRegStretchWork). Each answer, valueOf's calls
 // among it, is the interpreter's.
 func TestJITRelationalComparedWhole(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, native := range []bool{true, false} {
 		t.Run(fmt.Sprint("native=", native), func(t *testing.T) {
+			t.Parallel()
 			nativeForTest(t, native)
 			regBothMarking(t, func(t *testing.T) {
 				both := jitBothForTest(t, relWholeSetup)
@@ -133,6 +135,7 @@ func TestJITRelationalComparedWhole(t *testing.T) {
 // next code on, which leaves at no branch; and one of primitives Go makes
 // from native code. Each answer is the interpreter's.
 func TestJITBranchLeftWholeResumes(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

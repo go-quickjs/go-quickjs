@@ -407,6 +407,7 @@ const goOnPastSetup = `
 // the rest of their loop in the interpreter. Every answer the
 // interpreter's.
 func TestJITGoOnPastCalleePoll(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -421,6 +422,9 @@ func TestJITGoOnPastCalleePoll(t *testing.T) {
 	}
 	for _, way := range []string{"handlers", "native"} {
 		t.Run(way, func(t *testing.T) {
+			// Serial: the cases compare with a value of the test's
+			// runtime, which the test's deferred Close would close
+			// before they ran.
 			r := jitRuntimeForTest(t, Config{JIT: true})
 			r.SetJITWarmUp(1, 1)
 			r.jitStress = jitStressConfig{primLeave: true}
@@ -458,6 +462,7 @@ func TestJITGoOnPastCalleePoll(t *testing.T) {
 // (jitRegDueBack), which its next back edge takes; idle and while the
 // collector marks.
 func TestJITGoOnPastLongCallee(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -480,6 +485,7 @@ func TestJITGoOnPastLongCallee(t *testing.T) {
 	`
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}

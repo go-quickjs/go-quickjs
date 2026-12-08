@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"sync"
 	"testing"
 	"unsafe"
 )
@@ -11,10 +10,13 @@ import (
 // the heap every variable whose address becomes an unsafe.Pointer, so that
 // its checks can find the variable's bounds, and the engine makes such
 // pointers throughout: those tests' counts, there, are the instrumentation's,
-// not the engine's. escapeProbe allocates nothing but there.
-var allocsOrdinary = sync.OnceValue(func() bool {
-	return testing.AllocsPerRun(10, escapeProbe) == 0
-})
+// not the engine's. escapeProbe allocates nothing but there. It is
+// asked once, as the test binary starts: AllocsPerRun panics in a test
+// running in parallel, and the first to ask may be one (jitMarkingModes).
+var allocsOrdinary = func() func() bool {
+	ordinary := testing.AllocsPerRun(10, escapeProbe) == 0
+	return func() bool { return ordinary }
+}()
 
 var escapeProbeSink uint64
 

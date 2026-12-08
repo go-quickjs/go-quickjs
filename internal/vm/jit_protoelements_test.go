@@ -105,11 +105,13 @@ var protoElementsTiers = []string{"interp", "native", "baseline", "optimized"}
 // setter on the chain instead of adding an element. Code that took the
 // prototypes for empty must not run past the turn that filled one.
 func TestJITProtoElementsMidLoop(t *testing.T) {
+	t.Parallel()
 	for _, m := range protoElementsMuts {
 		for _, b := range protoElementsBodies {
 			for _, way := range []string{"own", "callee", "inlined"} {
 				src := protoElementsSrc(m.real, m.mut, m.dummies, b.body, way)
 				t.Run(m.name+"/"+b.name+"/"+way, func(t *testing.T) {
+					t.Parallel()
 					regBothMarkingNative(t, func(t *testing.T) {
 						want, plain := "", ""
 						for _, tier := range protoElementsTiers {
@@ -257,6 +259,7 @@ function work(n) {
 // broken for good, as V8's is. A break in another realm leaves this
 // realm's protector and code alone.
 func TestJITNoElementsBreaks(t *testing.T) {
+	t.Parallel()
 	acc := "{ get: function () { return 'g' }, set: function (v) {}, configurable: true }"
 	cases := []struct {
 		name, change string
@@ -276,6 +279,7 @@ func TestJITNoElementsBreaks(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			regBothMarkingNative(t, func(t *testing.T) {
 				change := func(r *Runtime) {
 					t.Helper()

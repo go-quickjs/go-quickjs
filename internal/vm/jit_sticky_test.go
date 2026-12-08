@@ -110,6 +110,7 @@ func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 // below -- AWFY's Json, its readValue native, at each null, eight levels
 // deep. Each answer is the interpreter's.
 func TestJITCallsOfNotNativeCalleesAreGos(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -264,6 +265,7 @@ func TestJITInlinedConcat(t *testing.T) {
 // (jitRegRetryNative), which it is after jitNativeRetry
 // such calls. Each answer is the interpreter's.
 func TestJITKnownNotNativeCalleeCounted(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

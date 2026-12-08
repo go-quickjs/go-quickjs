@@ -44,6 +44,7 @@ const numberStringEdges = `[-0, 0, NaN, Infinity, -Infinity, 1.5, -1.5, 0.1, 1e-
 // made or taken natively (mir's numberStringCall), and anything else's, Go's
 // -- -0, NaN, the infinities, fractions, integers past int32.
 func TestJITNumberString(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -61,6 +62,7 @@ func TestJITNumberString(t *testing.T) {
 			name = "marking"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -99,6 +101,7 @@ func TestJITNumberString(t *testing.T) {
 // append makes no more calls of Go than its own, given the string, and a
 // template of several parts the one of its join, which converts them.
 func TestJITNumberStringCalls(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -127,6 +130,7 @@ func TestJITNumberStringCalls(t *testing.T) {
 			name = "marking"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -193,6 +197,7 @@ func TestJITNumberStringCalls(t *testing.T) {
 // collector marks too: every string made of it is its number's, whatever
 // collections run between, and the pool grows to its capacity.
 func TestJITNumberStringRefill(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -202,6 +207,7 @@ func TestJITNumberStringRefill(t *testing.T) {
 			name = "marking"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -235,6 +241,7 @@ func TestJITNumberStringRefill(t *testing.T) {
 // runtimes converting numbers at once, each its own, each get their own
 // numbers' strings (run with -race).
 func TestJITNumberStringRuntimes(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

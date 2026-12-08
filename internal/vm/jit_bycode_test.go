@@ -96,11 +96,13 @@ function others(rounds) {
 // and arrows that read their maker's this are called, not inlined, with
 // the same answers.
 func TestJITByCodeInlined(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -137,6 +139,7 @@ func TestJITByCodeInlined(t *testing.T) {
 // same function and environment, whose realm the check finds is not the
 // one the code was compiled for, and calls it as any other function.
 func TestJITByCodeRealm(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -217,6 +220,9 @@ function round(n) {
 // call the same way -- by its code, the closures it met dead or not
 // (jitInline's retirable) -- and answer the same.
 func TestJITLearningIgnoresCollections(t *testing.T) {
+	// Serial: forces collections (runtime.GC), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -307,6 +313,7 @@ function work(n, at) {
 // to Go's call with a frame (jitWriteBreaks), after which the code leaves,
 // and the turns after it call Leaf's m.
 func TestJITByCodeWriteBreaksAsker(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

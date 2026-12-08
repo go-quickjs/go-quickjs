@@ -84,9 +84,11 @@ var chainCellsMuts = []struct{ name, mut string }{
 // changes the layout of a prototype the cell covers, though no answer, as
 // V8's code is invalidated at any change of a stable prototype map.
 func TestJITChainCells(t *testing.T) {
+	t.Parallel()
 	for _, m := range chainCellsMuts {
 		for _, way := range []string{"own", "callee", "inlined", "between"} {
 			t.Run(m.name+"/"+way, func(t *testing.T) {
+				t.Parallel()
 				src := strings.Replace(chainCellsSrc, "MUT", m.mut, 1)
 				switch way {
 				case "own":
@@ -201,6 +203,7 @@ function work(n, at) {
 // after it call the setter, as the Go table's do. Code for a loop had been
 // listed on nothing, and stayed valid.
 func TestJITLoopCodeChainCells(t *testing.T) {
+	t.Parallel()
 	const n, at = 200000, 150000
 	run := fmt.Sprintf("'' + work(%d, %d) + ',' + hits", n, at)
 	warm := osrCellSrc + "for (var j = 0; j < 300; j++) work(3, -1); ''"
@@ -216,6 +219,7 @@ func TestJITLoopCodeChainCells(t *testing.T) {
 	want := wv.String().Go()
 	for _, way := range []string{"callee", "inlined"} {
 		t.Run(way, func(t *testing.T) {
+			t.Parallel()
 			regBothMarking(t, func(t *testing.T) {
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.noInline = func(fn *bytecode.Function) bool { return way == "callee" && fn.Name == "brk" }

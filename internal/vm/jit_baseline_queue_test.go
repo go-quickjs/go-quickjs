@@ -14,6 +14,7 @@ import (
 // queue is a WeakFixedArray). The queue had held them, and with them the
 // program's realm, until a later batch.
 func TestBaselineQueueLetsGo(t *testing.T) {
+	// Serial: holds the collector off (holdCollector).
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}

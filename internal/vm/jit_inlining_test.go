@@ -485,6 +485,7 @@ func TestJITInlinedExitsOnlyWhereSeldom(t *testing.T) {
 // every turn until they were compiled again. Each answer is the
 // interpreter's; in the warm rounds native code leaves at no call.
 func TestJITInlinedExitsOnlyWhereCodeRan(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -811,6 +812,7 @@ func TestJITInlinedMegamorphicWrites(t *testing.T) {
 // registers their call windows take -- each has its frame record's two
 // below it, which at 256 slots had cut the chain to 27 calls.
 func TestJITInlinesSmallRecursionDeep(t *testing.T) {
+	t.Parallel()
 	inlined := jitInlinedForTest(t)
 	const src = `
 	function even(k) { return k === 0 ? 1 : odd(k - 1) + 1; }

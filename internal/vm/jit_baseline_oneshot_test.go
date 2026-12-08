@@ -15,6 +15,7 @@ import (
 // same, and the spend made the function's state: SmallEval's 5,000
 // scripts held 7.7 MiB more a run.
 func TestBaselineOneShotLoopsHoldNothing(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 {
 		t.Skip("no baseline code in this build")
 	}

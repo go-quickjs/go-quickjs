@@ -14,10 +14,12 @@ import (
 // (maxCacheFills) rather than keep its first entry for good -- by the
 // native handlers and by the Go table.
 func TestPolyProtoMissesGiveUp(t *testing.T) {
+	t.Parallel()
 	src := `function f(n) { var j, s = 0, o; for (j = 0; j < n; j++) { o = Object.create({ x: j }); s += o.x; } return s }
 	String(f(100))`
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprint("native=", native), func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, nativeConfig(native))
 			defer r.Close()
 			v, err := r.Run(compileForTest(t, src))

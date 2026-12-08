@@ -70,6 +70,7 @@ func bridgeKindsRun(t *testing.T, cfg Config, src string) (string, uint64) {
 // for undefined and null and a wrapper for a primitive, the strict one's
 // as given, with the collector idle and marking.
 func TestBridgeThroughCall(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}
@@ -77,6 +78,7 @@ func TestBridgeThroughCall(t *testing.T) {
 	want, _ := bridgeKindsRun(t, Config{}.withNative(false), src)
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			got, ins := bridgeKindsRun(t, Config{JIT: true}.withNative(true), src)
 			if got != want {
@@ -120,10 +122,11 @@ function ctorCaller(n) {
 // new.target and a derived class's are Go's as before, and every answer
 // the interpreter's, with the collector idle and marking.
 func TestBridgeConstruct(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}
-	run := func(cfg Config) (string, uint64) {
+	run := func(t *testing.T, cfg Config) (string, uint64) {
 		r := newTestRuntime(t, cfg)
 		defer r.Close()
 		if cfg.JIT {
@@ -148,11 +151,12 @@ func TestBridgeConstruct(t *testing.T) {
 		}
 		return v.String().Go(), ins
 	}
-	want, _ := run(Config{}.withNative(false))
+	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
-			got, ins := run(Config{JIT: true}.withNative(true))
+			got, ins := run(t, Config{JIT: true}.withNative(true))
 			if got != want {
 				t.Fatalf("got %.300s\nwant %.300s", got, want)
 			}
@@ -189,10 +193,11 @@ function argsCaller(n) {
 // arguments given to the code as a native call gives them: the
 // interpreter's answers, idle and while the collector marks.
 func TestBridgeKeptArguments(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}
-	run := func(cfg Config) (string, uint64) {
+	run := func(t *testing.T, cfg Config) (string, uint64) {
 		r := newTestRuntime(t, cfg)
 		defer r.Close()
 		if cfg.JIT {
@@ -217,11 +222,12 @@ func TestBridgeKeptArguments(t *testing.T) {
 		}
 		return fmt.Sprint(v.Number()), ins
 	}
-	want, _ := run(Config{}.withNative(false))
+	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
-			got, ins := run(Config{JIT: true}.withNative(true))
+			got, ins := run(t, Config{JIT: true}.withNative(true))
 			if got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
@@ -239,10 +245,11 @@ func TestBridgeKeptArguments(t *testing.T) {
 // object again. Octane's RayTrace's first run with its compiles in the
 // background made 7,500 constructions so, their objects made twice.
 func TestBridgeConstructQueuedMakesOneObject(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}
-	run := func(cfg Config) (string, *Runtime) {
+	run := func(t *testing.T, cfg Config) (string, *Runtime) {
 		r := newTestRuntime(t, cfg)
 		t.Cleanup(r.Close)
 		if cfg.JIT {
@@ -264,11 +271,12 @@ func TestBridgeConstructQueuedMakesOneObject(t *testing.T) {
 		}
 		return v.String().Go(), r
 	}
-	want, _ := run(Config{}.withNative(false))
+	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
-			got, r := run(Config{JIT: true}.withNative(true))
+			got, r := run(t, Config{JIT: true}.withNative(true))
 			if got != want {
 				t.Fatalf("got %.300s\nwant %.300s", got, want)
 			}
@@ -332,6 +340,7 @@ function drive(n) { var s = ""; for (var j = 0; j < n; j++) { try { s += lvl(j) 
 // Go table's, idle and marking. Before, every such call of Go took the
 // level over.
 func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}

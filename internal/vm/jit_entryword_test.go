@@ -74,6 +74,7 @@ func entryWordCall(t *testing.T, r *Runtime, n int) uint64 {
 // checked against its state at each turn's end, install and look of the
 // cache (jitBridgeWordsCheck).
 func TestJITEntryWordEvents(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -132,6 +133,7 @@ func TestJITEntryWordEvents(t *testing.T) {
 		for _, ev := range events {
 			for _, marking := range jitMarkingModes() {
 				t.Run(fmt.Sprintf("baseline=%v/%s/marking=%v", baseline, ev.name, marking), func(t *testing.T) {
+					t.Parallel()
 					nativeMarking(t, marking)
 					r := entryWordRuntime(t, Config{JIT: true}.withNative(true), baseline)
 					cl := jitClosureOfForTest(t, r, "f")
@@ -182,6 +184,7 @@ func TestJITEntryWordEvents(t *testing.T) {
 // event left -- its word 0 from the event on -- but the code the
 // template names, once Go's policy gives it a word.
 func TestJITEntryWordInFlight(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -193,6 +196,7 @@ func TestJITEntryWordInFlight(t *testing.T) {
 	for _, what := range []string{"invalidate", "let go", "compile again"} {
 		for _, marking := range jitMarkingModes() {
 			t.Run(fmt.Sprintf("%s/marking=%v", what, marking), func(t *testing.T) {
+				t.Parallel()
 				nativeMarking(t, marking)
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 				t.Cleanup(r.Close)
@@ -268,6 +272,7 @@ func TestJITEntryWordInFlight(t *testing.T) {
 // (jitBridgeWordOf): judged slow, its cached code's word 0, the old's 0
 // still, and retried, the cached code's set again, the old's never.
 func TestJITEntryWordOneCodeOfALife(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -314,6 +319,7 @@ func TestJITEntryWordOneCodeOfALife(t *testing.T) {
 // the callee's calls of Go, where Go takes its level over, and at each
 // turn's end). Each answer the interpreter's, idle and marking.
 func TestJITBridgeBoundsKept(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -327,6 +333,7 @@ func TestJITBridgeBoundsKept(t *testing.T) {
 	want := func(n int) string { return fmt.Sprint(2 * (4*n*(n-1)/2 + n)) }
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			t.Cleanup(r.Close)
@@ -378,6 +385,7 @@ func TestJITBridgeBoundsKept(t *testing.T) {
 // the handlers' calls of it run in place, as before its code had a word,
 // none entered by the bridge nor taken over at its call of Go.
 func TestJITEntryWordLeafInPlace(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -426,6 +434,7 @@ func TestJITEntryWordLeafInPlace(t *testing.T) {
 // scope the object's from then on, which the next call reads a name of.
 // Each answer the interpreter's, idle and marking.
 func TestJITBridgeSharedRealm(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -480,6 +489,8 @@ func TestJITBridgeSharedRealm(t *testing.T) {
 	}
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			// Serial: the cases use the test's t (setUp compiles
+			// and fails on it).
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			t.Cleanup(r.Close)

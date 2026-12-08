@@ -221,6 +221,7 @@ func (g *escapeGen) statement() {
 // Go at an exit, every answer the interpreter's. QJS_ESCAPE_PROGRAMS says
 // how many, QJS_ESCAPE_FIRST the first; a failure names its seed.
 func TestJITEscapeRandom(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -249,6 +250,8 @@ func TestJITEscapeRandom(t *testing.T) {
 	// and the second, with it set, every program while it marks.
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			// Serial: the test checks the passes' totals after
+			// them; its seeds run in parallel.
 			if marking {
 				// Native code does the same work while the collector
 				// marks, and compiled in the background.

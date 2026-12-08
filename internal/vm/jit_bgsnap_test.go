@@ -12,6 +12,7 @@ import (
 )
 
 func TestJITBackgroundSnapshotStatePCs(t *testing.T) {
+	t.Parallel()
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	r.SetJITBackground(false)
 	if _, err := r.Run(compileForTest(t, `function work(n) {
@@ -27,6 +28,8 @@ func TestJITBackgroundSnapshotStatePCs(t *testing.T) {
 	}
 	for _, mode := range []string{"no-entry", "empty", "learned", "recursive"} {
 		t.Run(mode, func(t *testing.T) {
+			// Serial: the cases share the test's runtime and its
+			// job.
 			fb := r.jitRegFeedbackFor(j.cl, j.p)
 			e := &jitEntry{jitLearned: &jitLearned{}}
 			fb.fb.e = e

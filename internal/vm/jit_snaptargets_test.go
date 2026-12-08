@@ -67,6 +67,7 @@ func init() {
 // derivations append to their copies (regCallTargets), and one more
 // append through each copy.
 func TestJITLearnedCopyCut(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -151,6 +152,7 @@ func TestJITLearnedCopyCut(t *testing.T) {
 // derived it, or the finish of a compile thrown away before a worker came
 // to it derives it (FinishDerives).
 func TestJITSnapshotFinishWritesTheAsking(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

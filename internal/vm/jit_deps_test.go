@@ -46,6 +46,7 @@ func depsWant(n int) float64 { return float64(n * (n + 1)) }
 // Each run's answer is the interpreter's, the code is invalid after, and
 // the way was taken. Idle and while the collector marks.
 func TestJITDepsBreakLazy(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		entry    string
@@ -65,6 +66,7 @@ func TestJITDepsBreakLazy(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			regBothMarking(t, func(t *testing.T) {
 				dep := &jitDeps{}
 				if tc.early {

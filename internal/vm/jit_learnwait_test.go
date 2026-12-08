@@ -72,6 +72,7 @@ func TestJITLearnedCallsNotJudged(t *testing.T) {
 // knowing (learned before its compile), nor one of a function not
 // learned (the control).
 func TestJITLearnedCallsGuard(t *testing.T) {
+	t.Parallel()
 	rts := regNativeRuntimes(t, learnWaitSrc)
 	r := rts[0]
 	f, g := fwdClosure(r, "f"), fwdClosure(r, "g")

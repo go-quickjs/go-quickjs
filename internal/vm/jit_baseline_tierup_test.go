@@ -18,6 +18,7 @@ import (
 // host operations calling the other: fs, warm's callee 20,000 times, had
 // baseline code and never the optimizing tier's.
 func TestBaselineCalleesCountNative(t *testing.T) {
+	// Serial: holds the collector off (jitFreqBothForTest).
 	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
 		t.Skip("no baseline code in this build")
 	}
@@ -39,6 +40,7 @@ func TestBaselineCalleesCountNative(t *testing.T) {
 // any compile of the optimizing tier's, which had set the budget: until
 // that compile it was 0, every byte the state held past it.
 func TestBaselineStateHasBudget(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
 		t.Skip("no baseline code in this build")
 	}
@@ -64,6 +66,7 @@ func TestBaselineStateHasBudget(t *testing.T) {
 // V8's baseline JumpLoop reads the feedback vector's OSR state at every
 // turn; here the check's arming is that state.
 func TestBaselineCappedLoopCheckReArms(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
 		t.Skip("no baseline code in this build")
 	}
@@ -98,6 +101,7 @@ func TestBaselineCappedLoopCheckReArms(t *testing.T) {
 // began a check of one run: f, its budget 50 runs, was compiled at its
 // 58th call.
 func TestBaselineCappedCallCheckSpends(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
 		t.Skip("no baseline code in this build")
 	}
@@ -136,6 +140,7 @@ var o = [1, 2];
 // tiers as with the optimizing tier alone. Unspent, the work was lost to
 // it, its check as late as the baseline's budget is long.
 func TestBaselineCappedLoopCheckSpends(t *testing.T) {
+	t.Parallel()
 	if !blArch() || nativeBaselineTable == 0 || !jitSSABackend {
 		t.Skip("no baseline code in this build")
 	}
@@ -183,8 +188,15 @@ func TestBaselineCappedLoopCheckSpends(t *testing.T) {
 		return hi
 	}
 	var alone, both int
-	t.Run("alone", func(t *testing.T) { nativeForTest(t, true); alone = turns(t) })
+	t.Run("alone", func(t *testing.T) {
+		// Serial: the test compares the cases' turns (alone, both)
+		// after them.
+		nativeForTest(t, true)
+		alone = turns(t)
+	})
 	t.Run("both", func(t *testing.T) {
+		// Serial: the test compares the cases' turns (alone, both)
+		// after them.
 		nativeForTest(t, true)
 		setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = true })
 		both = turns(t)

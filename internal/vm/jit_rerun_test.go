@@ -70,6 +70,9 @@ func TestJITProgramRerunsKeepLayouts(t *testing.T) {
 // With the JIT the tree is as flat, what native code keeps of a run's literals
 // being no more than the sites it compiled and its pools' objects.
 func TestJITShapeReruns(t *testing.T) {
+	// Serial: forces collections (liveShapes), each of every running
+	// test's heap: beside the parallel tests it took ten to twenty times
+	// as long, and slowed the rest.
 	testShapeReruns(t, 16*sweepSlack, func() *Runtime {
 		r := newTestRuntime(t, Config{JIT: true})
 		r.jitCallThreshold, r.jitICThreshold = 1, 1

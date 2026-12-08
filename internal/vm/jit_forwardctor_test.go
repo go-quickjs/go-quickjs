@@ -62,6 +62,7 @@ const forwardingSetup = `
 // construction, whose test fails; a method replaced; an argument a method
 // converts, which runs script.
 func TestJITForwardingConstructors(t *testing.T) {
+	// Serial: holds the collector off (holdCollectorNow).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

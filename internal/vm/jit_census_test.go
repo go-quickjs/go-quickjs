@@ -12,6 +12,7 @@ import "testing"
 // level the bridge entered whose call of Go Go took over is counted by
 // the census and by its function (JITBridgeTakes, JITFunction's Takes).
 func TestJITGoEntriesCensus(t *testing.T) {
+	t.Parallel()
 	const setup = `
 	function P(x) { var t = 0; for (var k = 0; k < 2; k++) t += x; this.v = t }
 	function add(a, b) { var t = a; for (var k = 0; k < 2; k++) t += b; return t - b }
@@ -74,6 +75,7 @@ func TestJITGoEntriesCensus(t *testing.T) {
 // only where Go enters code: its counts and the origin a caller named are
 // as they were, a declined call paying nothing of the census.
 func TestJITCensusOnlyAtEntries(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
 	r.SetJITWarmUp(1, 1)
