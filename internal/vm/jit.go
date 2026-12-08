@@ -2041,6 +2041,12 @@ type jitState struct {
 	// made; each of Go's writes of the bounds sets it to none (-1), so
 	// that the next entry makes them again (jitBoundsWritten).
 	boundsKey [2]int64
+	// fbScratch is the memory the runtime's synchronous optimizing
+	// compiles' feedback draws from (jitCompileScratch), one compile at a
+	// time (acquireFeedbackScratch), made at the first and kept as long as
+	// the state. Last, so that no offset native code reads of the fields
+	// before it moves.
+	fbScratch *jitCompileScratch
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

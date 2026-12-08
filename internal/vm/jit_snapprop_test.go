@@ -105,7 +105,8 @@ func TestJITSnapshotPropertyUniqueShape(t *testing.T) {
 		}
 	}
 	from := &shape{}
-	fb.fb.e.poly = append(fb.fb.e.poly, jitPolySite{pc: uint32(write), adds: []jitDeepAdd{{from: from, next: from, up: []*Object{proto}, shapes: []*shape{sh}}}})
+	pSite := jitPolySiteAt(fb.fb.e, write)
+	pSite.adds = append(pSite.adds, jitDeepAdd{from: from, next: from, up: [jitAddDepth]*Object{proto}, shapes: [jitAddDepth]*shape{sh}, n: 1})
 	snap := jitRegSnapshotOf(fb, p)
 	if !sh.seen {
 		t.Fatal("the gather left the chain's unique shape unremembered")

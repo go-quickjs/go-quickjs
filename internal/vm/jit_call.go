@@ -599,6 +599,13 @@ func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o *O
 // never passes. A call checks its callee, so one that turns out wrong
 // costs an exit.
 func (r *Runtime) jitRegSeenCallees(cl *closure, rc *bytecode.RegCode, rpc int, w bytecode.RInstr) []jitCallee {
+	return r.jitRegSeenCalleesInto(cl, rc, rpc, w, nil)
+}
+
+// jitRegSeenCalleesInto is jitRegSeenCallees appended to dst, empty, whose
+// array it may reuse, as the compile scratch's (jitCallLive's
+// seenCallees); nil where the call has none.
+func (r *Runtime) jitRegSeenCalleesInto(cl *closure, rc *bytecode.RegCode, rpc int, w bytecode.RInstr, dst []jitCallee) []jitCallee {
 	if w.Op() != bytecode.RCallMW && w.Op() != bytecode.RCallMWT || rpc <= 0 || rpc > len(rc.Code) {
 		return nil
 	}
@@ -615,49 +622,65 @@ func (r *Runtime) jitRegSeenCallees(cl *closure, rc *bytecode.RegCode, rpc int, 
 	if read < 0 {
 		return nil
 	}
-	return r.jitRegSeenCalleesAt(cl, rc, read)
+	return r.jitRegSeenCalleesAtInto(cl, rc, read, dst)
 }
 
 // jitRegSeenCalleesAt is jitRegSeenCallees' of read, the get_method_w
 // that put the call's method in its window.
 func (r *Runtime) jitRegSeenCalleesAt(cl *closure, rc *bytecode.RegCode, read int) []jitCallee {
+	return r.jitRegSeenCalleesAtInto(cl, rc, read, nil)
+}
+
+// jitRegSeenCalleesAtInto is jitRegSeenCalleesAt appended to out
+// (jitRegSeenCalleesInto): of the read's cache, its entry, those it keeps
+// for other shapes and those it had before, each function once.
+func (r *Runtime) jitRegSeenCalleesAtInto(cl *closure, rc *bytecode.RegCode, read int, out []jitCallee) []jitCallee {
 	site := int(rc.Code[read].C())
 	if site >= len(cl.ic) || site >= len(rc.SiteName) || int(rc.SiteName[site]) >= len(cl.names) {
 		return nil
 	}
 	key := cl.names[rc.SiteName[site]]
-	var out []jitCallee
-	take := func(c *propCache) {
-		h := c.p1
-		if c.p2 != nil {
-			h = c.p2
-		}
-		if c.shape == nil || c.shape == noShape || c.shape == dictShape || c.getter || h == nil || c.idx < 0 || int(c.idx) >= int(h.valn) {
-			return
-		}
-		prop := h.propAt(c.idx)
-		if prop.key != key || prop.flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || !prop.value.IsObject() {
-			return
-		}
-		mo, mc := r.jitCallableClosure(cl, prop.value.Object())
-		if mc == nil || slices.ContainsFunc(out, func(x jitCallee) bool { return x.o == mo }) {
-			return
-		}
-		out = append(out, jitCallee{mo, mc})
-	}
 	c := &cl.ic[site]
-	take(c)
+	out = r.jitRegTakeSeenCallee(cl, key, c, out)
 	if p := c.poly; p != nil {
 		for i := range p.entries[:p.n] {
-			take(&p.entries[i])
+			out = r.jitRegTakeSeenCallee(cl, key, &p.entries[i], out)
 		}
 	}
 	if seen := c.seenOf(); seen != nil {
 		for i := range seen.entries[:seen.n] {
-			take(&seen.entries[i])
+			out = r.jitRegTakeSeenCallee(cl, key, &seen.entries[i], out)
 		}
 	}
 	return out
+}
+
+// jitRegTakeSeenCallee is out with the method c, an entry of the cache of
+// cl's read of key, found -- the plain data property a prototype holds
+// now, a function native callers may call (jitCallableClosure) --
+// appended where out has it not; out as it was otherwise.
+func (r *Runtime) jitRegTakeSeenCallee(cl *closure, key Atom, c *propCache, out []jitCallee) []jitCallee {
+	h := c.p1
+	if c.p2 != nil {
+		h = c.p2
+	}
+	if c.shape == nil || c.shape == noShape || c.shape == dictShape || c.getter || h == nil || c.idx < 0 || int(c.idx) >= int(h.valn) {
+		return out
+	}
+	prop := h.propAt(c.idx)
+	if prop.key != key || prop.flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || !prop.value.IsObject() {
+		return out
+	}
+	mo, mc := r.jitCallableClosure(cl, prop.value.Object())
+	if mc == nil {
+		return out
+	}
+	for i := range out {
+		if out[i].o == mo {
+			return out
+		}
+	}
+	return append(out, jitCallee{mo, mc})
 }
 
 // jitRegSeenReach is how far before a method call jitRegSeenCallees looks

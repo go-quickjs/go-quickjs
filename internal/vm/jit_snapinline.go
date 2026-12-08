@@ -135,12 +135,28 @@ func (l jitInlineLive) calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame
 	if fwd == nil {
 		return r.jitRegCalleeOf(k, cl, p)
 	}
-	return &jitRegFeedback{fb: &jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), root: k}, rc: cl.fn.RegCode(), p: p, fwd: fwd}
+	fb := jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), root: k}
+	if sc := k.scratch; sc != nil {
+		pair := sc.newCalleePair()
+		pair.fb = fb
+		pair.f = jitRegFeedback{fb: &pair.fb, rc: cl.fn.RegCode(), p: p, fwd: fwd}
+		return &pair.f
+	}
+	c := jitRegFeedbackWith(fb, cl.fn.RegCode(), p)
+	c.fwd = fwd
+	return c
 }
 
 func (l jitInlineLive) madeOf(cl *closure, rc *bytecode.RegCode, p *ir.Program) ssa.Feedback {
-	r := l.f.fb.r
-	return &jitRegFeedback{fb: &jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), root: l.f.fb.keep()}, rc: rc, p: p}
+	r, k := l.f.fb.r, l.f.fb.keep()
+	fb := jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), root: k}
+	if sc := k.scratch; sc != nil {
+		pair := sc.newCalleePair()
+		pair.fb = fb
+		pair.f = jitRegFeedback{fb: &pair.fb, rc: rc, p: p}
+		return &pair.f
+	}
+	return jitRegFeedbackWith(fb, rc, p)
 }
 
 func (l jitInlineLive) siteAtTop(rpc int) bool { return jitRegSiteAtTop(l.f.fb.e, rpc) }
@@ -417,15 +433,28 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 	// compiles take it (jitRegSeenFeedback).
 	src.seenInlined(cl)
 	k := q.src.keep()
+	sc := k.scratch
 	var fwd *jitForwardFrame
 	if forwards {
-		fwd = &jitForwardFrame{argc: argc}
+		if sc != nil {
+			fwd = sc.newForwardFrame()
+			*fwd = jitForwardFrame{argc: argc}
+		} else {
+			fwd = &jitForwardFrame{argc: argc}
+		}
 		if construct {
 			fwd.ctor = o
 		}
 	}
+	var late *jitLateCallee
+	if sc != nil {
+		late = sc.newLateCallee()
+		*late = jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}
+	} else {
+		late = &jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}
+	}
 	in := ssa.InlineSite{
-		Program: p, Size: p.Size, Inlined: src.inlinedOf(cl), Late: &jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}, Callee: site.Callee, Closure: site.Closure,
+		Program: p, Size: p.Size, Inlined: src.inlinedOf(cl), Late: late, Callee: site.Callee, Closure: site.Closure,
 		Argc: argc, Method: method, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl), ReadsArguments: reads, Arguments: forwards,
 		Inlineability: src.inlineability(cl),
@@ -464,22 +493,41 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 	}
 	if stand != nil {
 		k.inlined = append(k.inlined, stand)
-		if l != nil && !slices.ContainsFunc(l.inlines, func(x jitInline) bool { return x.pc == rpc && x.byCode && x.sameCode(cl) }) {
-			// Where its exits are counted (jitInlineLeft); the call's
-			// learning of a closure of it by its object goes at the next
-			// compile's start (jitLearnedLive): a compile's derivations only
-			// append.
-			x := jitLearn(rpc, cl, o)
-			x.byCode = true
-			l.inlines = append(l.inlines, x)
+		if l != nil {
+			have := false
+			for i := range l.inlines {
+				x := &l.inlines[i]
+				if x.pc == rpc && x.byCode && x.sameCode(cl) {
+					have = true
+					break
+				}
+			}
+			if !have {
+				// Where its exits are counted (jitInlineLeft); the call's
+				// learning of a closure of it by its object goes at the next
+				// compile's start (jitLearnedLive): a compile's derivations only
+				// append.
+				x := jitLearn(rpc, cl, o)
+				x.byCode = true
+				l.inlines = append(l.inlines, x)
+			}
 		}
 		return in, true
 	}
 	k.holders = append(k.holders, o)
 	k.inlined = append(k.inlined, cl)
-	if l != nil && !slices.ContainsFunc(l.inlines, func(x jitInline) bool { return x.pc == rpc && x.obj.is(o) }) {
-		// Where its exits are counted (jitInlineLeft).
-		l.inlines = append(l.inlines, jitLearn(rpc, cl, o))
+	if l != nil {
+		have := false
+		for i := range l.inlines {
+			if x := &l.inlines[i]; x.pc == rpc && x.obj.is(o) {
+				have = true
+				break
+			}
+		}
+		if !have {
+			// Where its exits are counted (jitInlineLeft).
+			l.inlines = append(l.inlines, jitLearn(rpc, cl, o))
+		}
 	}
 	return in, true
 }
@@ -492,7 +540,9 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 // inlines what its budget admits; the feedback of every callee it was
 // offered, made as each was answered, had been most of what its asking
 // did -- and, for a compile in the background, every callee's snapshot
-// derived on the worker, whether the build inlined it or not.
+// derived on the worker, whether the build inlined it or not. One is made
+// in the compile scratch where the compile has one (newLateCallee), and
+// lasts as long as the compile.
 type jitLateCallee struct {
 	// Nothing compares one: no equality function is made for it.
 	_   [0]func()

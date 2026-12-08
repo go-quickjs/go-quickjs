@@ -152,12 +152,33 @@ func (l jitPropLive) ctx() jitPropCtx {
 }
 
 // jitPolyAt is poly's learned site at register pc rpc, nil for none: one
-// at most at a PC (jitPolySiteAt).
+// at most at a PC, kept sorted by pc (jitPolySiteAt), found by a scan of
+// up to 8 sites and a binary search of more.
 func jitPolyAt(poly []jitPolySite, rpc int) *jitPolySite {
-	for i := range poly {
-		if p := &poly[i]; int(p.pc) == rpc {
-			return p
+	n := len(poly)
+	if n == 0 {
+		return nil
+	}
+	target := uint32(rpc)
+	if n <= 8 {
+		for i := range poly {
+			if poly[i].pc == target {
+				return &poly[i]
+			}
 		}
+		return nil
+	}
+	lo, hi := 0, n
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if poly[mid].pc < target {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < n && poly[lo].pc == target {
+		return &poly[lo]
 	}
 	return nil
 }
@@ -463,13 +484,13 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 		for j := range p.reads {
 			note(p.reads[j].up...)
 		}
-		for _, a := range p.adds {
-			note(a.up...)
+		for j := range p.adds {
+			note(p.adds[j].up[:p.adds[j].n]...)
 		}
 	}
-	for _, c := range d.cells {
-		if c.ok {
-			note(c.add.up...)
+	for i := range d.cells {
+		if c := &d.cells[i]; c.ok {
+			note(c.add.up[:c.add.n]...)
 		}
 	}
 	if len(all) == 0 {
@@ -499,8 +520,8 @@ func (d *jitPropData) deep(live jitPropLive, a jitDeepAdd) {
 		d.unindex[a.next] = true
 		return
 	}
-	for _, s := range a.shapes {
-		remember(s)
+	for j := range int(a.n) {
+		remember(a.shapes[j])
 	}
 }
 

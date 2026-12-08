@@ -38,8 +38,10 @@ type jitCallsData struct {
 	// nil in a snapshot's copy, whose calls are copied.
 	r      *Runtime
 	copied []regCallCache
-	// realm is the live feedback's own, or a compile's snapshots' one,
-	// their root's (jitSnapRoot's realmFns): the same for each of them.
+	// realm is the live feedback's own, or, for a compile that has one,
+	// its compile scratch's (jitCompileScratch's realm), or a compile's
+	// snapshots' one, their root's (jitSnapRoot's realmFns): the same for
+	// each of them.
 	realm  *jitRealmCallees
 	random *mathRandom
 	// tg is what NativeCalls' derivation is made of (jit_snaptargets.go).
@@ -82,18 +84,24 @@ func (r *Runtime) realmCallees() jitRealmCallees {
 
 // callsData is f's record of its closure's call caches and the realm's
 // built-ins, the live state's: made at its first question; its caches read
-// live at each (regCallsRestored), its realm's as they were then, which no
-// compile changes.
+// live at each (regCallsRestored), its realm's as they were then -- or, in
+// the compile scratch, at the compile's start -- which no compile changes.
 func (f *jitRegFeedback) callsData() *jitCallsData {
 	if f.calls == nil {
 		r := f.fb.r
-		// With its realm's built-ins, one allocation.
-		x := &struct {
-			d     jitCallsData
-			realm jitRealmCallees
-		}{realm: r.realmCallees()}
-		x.d = jitCallsData{p: f.p, rc: f.rc, gathered: true, cl: f.fb.cl, r: r, realm: &x.realm, random: r.rnd}
-		f.calls = &x.d
+		if sc := f.scratch(); sc != nil {
+			d := sc.newCallsData()
+			*d = jitCallsData{p: f.p, rc: f.rc, gathered: true, cl: f.fb.cl, r: r, realm: &sc.realm, random: r.rnd}
+			f.calls = d
+		} else {
+			// With its realm's built-ins, one allocation.
+			x := &struct {
+				d     jitCallsData
+				realm jitRealmCallees
+			}{realm: r.realmCallees()}
+			x.d = jitCallsData{p: f.p, rc: f.rc, gathered: true, cl: f.fb.cl, r: r, realm: &x.realm, random: r.rnd}
+			f.calls = &x.d
+		}
 	}
 	return f.calls
 }
@@ -668,7 +676,11 @@ func (l jitCallLive) learned() *jitEntry { return l.f.fb.e }
 func (l jitCallLive) foundTargets(rpc int) {
 	fb := l.f.fb
 	if fb.found == nil {
-		fb.found = make([]bool, len(l.f.rc.Code))
+		if sc := l.f.scratch(); sc != nil {
+			fb.found = sc.allocBool(len(l.f.rc.Code))
+		} else {
+			fb.found = make([]bool, len(l.f.rc.Code))
+		}
 	}
 	if rpc >= 0 && rpc < len(fb.found) {
 		fb.found[rpc] = true
@@ -690,6 +702,15 @@ func (l jitCallLive) link(cl *closure, rc *regCode) *jitLink {
 }
 
 func (l jitCallLive) seenCallees(rpc int, w bytecode.RInstr) []jitCallee {
+	if sc := l.f.scratch(); sc != nil {
+		// In the scratch's one array, the larger kept: the answer holds
+		// until the next question.
+		out := l.f.fb.r.jitRegSeenCalleesInto(l.f.fb.cl, l.f.rc, rpc, w, sc.seenCallees[:0])
+		if cap(out) > cap(sc.seenCallees) {
+			sc.seenCallees = out[:0]
+		}
+		return out
+	}
 	return l.f.fb.r.jitRegSeenCallees(l.f.fb.cl, l.f.rc, rpc, w)
 }
 

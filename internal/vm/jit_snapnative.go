@@ -77,10 +77,14 @@ func init() {
 
 // native is f's record of its function's learning and marks, the live
 // state's: made at its first question, as nothing it reads changes while
-// a compile asks.
+// a compile asks, in the compile scratch where f has one.
 func (f *jitRegFeedback) native() *jitNativeData {
 	if f.nat == nil {
-		f.nat = new(jitNativeData)
+		if sc := f.scratch(); sc != nil {
+			f.nat = sc.newNativeData()
+		} else {
+			f.nat = new(jitNativeData)
+		}
 		f.gatherNative(f.nat, false)
 	}
 	return f.nat
@@ -118,7 +122,20 @@ func (f *jitRegFeedback) gatherNative(d *jitNativeData, copies bool) {
 	}
 	if s := cl.reg.bigSeen.Load(); s != nil {
 		d.marked = true
-		d.big, d.wide, d.heap = jitBigMarkWords(s.bigs), jitBigMarkWords(s.wide), jitBigMarkWords(s.heap)
+		// In the compile scratch where the live feedback has one; a
+		// snapshot's copies are a worker's, never the scratch's, which
+		// the runtime's next compile takes.
+		if !copies {
+			if sc := f.scratch(); sc != nil {
+				d.big = jitBigMarkWordsInto(sc.allocUint32(len(s.bigs)), s.bigs)
+				d.wide = jitBigMarkWordsInto(sc.allocUint32(len(s.wide)), s.wide)
+				d.heap = jitBigMarkWordsInto(sc.allocUint32(len(s.heap)), s.heap)
+			} else {
+				d.big, d.wide, d.heap = jitBigMarkWords(s.bigs), jitBigMarkWords(s.wide), jitBigMarkWords(s.heap)
+			}
+		} else {
+			d.big, d.wide, d.heap = jitBigMarkWords(s.bigs), jitBigMarkWords(s.wide), jitBigMarkWords(s.heap)
+		}
 	}
 	if cl.closureCode != nil {
 		d.ops, d.lattice = cl.jitRegOps, true
@@ -130,7 +147,12 @@ func (f *jitRegFeedback) gatherNative(d *jitNativeData, copies bool) {
 
 // jitBigMarkWords is a BigInt mark's words, as they are now.
 func jitBigMarkWords(w []atomic.Uint32) []uint32 {
-	out := make([]uint32, len(w))
+	return jitBigMarkWordsInto(make([]uint32, len(w)), w)
+}
+
+// jitBigMarkWordsInto is jitBigMarkWords written to out, of w's length,
+// whole.
+func jitBigMarkWordsInto(out []uint32, w []atomic.Uint32) []uint32 {
 	for i := range w {
 		out[i] = w[i].Load()
 	}

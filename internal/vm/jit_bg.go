@@ -148,7 +148,8 @@ type jitRegJob struct {
 
 // jitRegShape sets f, register code's function built from p, for its
 // native code -- the register frame, its call entry -- and reports the
-// register pcs of the loops' headers it has entries at.
+// register pcs of the loops' headers it has entries at, a nil map where
+// it enters no loop.
 func jitRegShape(f *ssa.Func, p *ir.Program, cl *closure, c *regCode) map[uint32]bool {
 	// The register frame: its window's registers are its locals, in place
 	// at the context's Locals; its captured bindings past them, in their
@@ -177,11 +178,18 @@ func jitRegShape(f *ssa.Func, p *ir.Program, cl *closure, c *regCode) map[uint32
 	// A generator's code a loop's step may resume natively: its generator
 	// entry (mir's windowGenEntry).
 	jitRegGenShape(f, p, cl, c)
-	looped := map[uint32]bool{}
+	var looped map[uint32]bool
 	var headers []bool
 	for _, en := range f.Entries {
 		if en.OSR {
+			if looped == nil {
+				looped = map[uint32]bool{}
+			}
 			looped[p.Origin[en.PC]] = true
+			continue
+		}
+		if en.PC <= 0 {
+			// At the function's start: no loop's header.
 			continue
 		}
 		// An entry at a loop's header the build did not mark OSR's, which
@@ -197,7 +205,10 @@ func jitRegShape(f *ssa.Func, p *ir.Program, cl *closure, c *regCode) map[uint32
 				}
 			}
 		}
-		if en.PC > 0 && headers[en.PC] {
+		if headers[en.PC] {
+			if looped == nil {
+				looped = map[uint32]bool{}
+			}
 			looped[p.Origin[en.PC]] = true
 		}
 	}
@@ -684,7 +695,10 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		j.letGoApart()
 		// Nor the snapshot, its copies and its answers, done with: a job
 		// a runtime's state keeps past its install keeps no more of it.
-		j.snap = nil
+		// Nor the function and the backend's code, the workspace's (the
+		// function itself is of its arenas, ssa's Workspace): the
+		// workspace's next taker, a worker, rewinds and writes them.
+		j.snap, j.f, j.mc = nil, nil, nil
 		if j.e.code == nil {
 			// No code installed -- thrown away, refused, no room: its id
 			// given back (jitRegSelf).

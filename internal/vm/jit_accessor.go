@@ -165,11 +165,9 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 		}
 	}
 	if fb.e != nil && fb.root == nil {
-		for i := range fb.e.poly {
-			if p := &fb.e.poly[i]; int(p.pc) == pc {
-				for _, a := range p.accessors {
-					add(a)
-				}
+		if p := jitPolyAt(fb.e.poly, pc); p != nil {
+			for _, a := range p.accessors {
+				add(a)
 			}
 		}
 	}
@@ -298,10 +296,8 @@ func (fb *jitFeedback) dataSeen(pc int, c *propCache) bool {
 		return true
 	}
 	if fb.e != nil && fb.root == nil {
-		for i := range fb.e.poly {
-			if p := &fb.e.poly[i]; int(p.pc) == pc && (len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0) {
-				return true
-			}
+		if p := jitPolyAt(fb.e.poly, pc); p != nil && (len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0) {
+			return true
 		}
 	}
 	return false

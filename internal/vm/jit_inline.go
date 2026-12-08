@@ -408,10 +408,8 @@ func (r *Runtime) jitRegShapeMiss(x *jitRegInlineLevel) bool {
 		return false
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(x.cl))
-	for i := range l.poly {
-		if p := &l.poly[i]; int(p.pc) == x.pc && p.mega {
-			return false
-		}
+	if p := jitPolyAt(l.poly, x.pc); p != nil && p.mega {
+		return false
 	}
 	return true
 }

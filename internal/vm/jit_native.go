@@ -699,6 +699,18 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		// from the feedback as it is now, its lists as the asking left
 		// them.
 	}
+	// What its feedback asks made in the runtime's compile scratch, where
+	// no other compile holds it (jitCompileScratch): given back as soon as
+	// the compile is done with it, or by the defer however it ends.
+	sc := s.acquireFeedbackScratch(r)
+	if sc != nil {
+		rf.attachScratch(sc)
+		defer func() {
+			if sc != nil {
+				sc.release()
+			}
+		}()
+	}
 	w := jit.GetWorkspace()
 	defer func() {
 		if w != nil {
@@ -731,9 +743,17 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	if errors.Is(err, mir.ErrKeeps) {
 		// More keep cells live at once than the context has, which the
 		// build could not know: built again with no more than that, the
-		// calls past them left to Go.
+		// calls past them left to Go, from feedback of its own on the
+		// heap. The first build's feedback, and the scratch it drew
+		// from, are let go of only after the second: the first's links
+		// keep the callees the second asks of again from being dropped
+		// meanwhile (regUnlink).
 		keepLimit = abi.MaxKeeps
 		rf, f, looped, mc, err = r.jitRegBuild(w, cl, c, p, e, keepLimit, frameAt)
+		if sc != nil {
+			sc.release()
+			sc = nil
+		}
 	}
 	if err != nil {
 		e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
@@ -741,6 +761,10 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	}
 	if !r.jitRegPlace(e, c, rf, f, mc, looped, s.jitRegReplaced(key, osrAt)) {
 		return nil
+	}
+	if sc != nil {
+		sc.release()
+		sc = nil
 	}
 	if h := r.jitTierHook(); h != nil {
 		r.jitTierPlaced(h, cl, c, e)
@@ -795,33 +819,58 @@ func (r *Runtime) jitRegCompileRepeat(cl *closure, c *regCode, p *ir.Program, ke
 	c0 := jitGCCycles()
 	bytes0, objects0 := jitAllocated()
 	cross := r.jitCrossHook()
+	learned := r.jitState().regLearnedOf(r.jitRegKeyOf(cl))
+	rc := cl.fn.RegCode()
 	for range r.jitCompileRepeat() {
-		w := jit.GetWorkspace()
-		if t := mir.Timing; t != nil {
-			t.Start()
-		}
-		rf := r.jitRegFeedbackFor(cl, p)
-		rf.fb.keepLimit = keepLimit
-		if f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt); err == nil {
-			f.CheckPasses = r.jitTest.ssaChecked
-			jitRegShape(f, p, cl, c)
-			jitRegLap(mir.PhaseBuild)
-			ssa.Optimize(f)
-			jitRegLap(mir.PhaseOptimize)
-			if cross != nil {
-				code, err := mir.CompileARM64(f, r.jit.enc)
-				cross(jitFunctionOf(c.fn), code, err)
-			} else {
-				mir.CompileWith(&w.MIR, f, r.jit.enc, r.jit.opts)
-			}
-		}
-		jit.PutWorkspace(w)
+		r.jitRegCompileOnce(cl, c, p, rc, learned, cross, keepLimit, frameAt)
 	}
 	jitRepeatCycles.Add(jitGCCycles() - c0)
 	if t := mir.Timing; t != nil {
 		bytes1, objects1 := jitAllocated()
 		t.Bytes += int64(bytes1 - bytes0)
 		t.Objects += int64(objects1 - objects0)
+	}
+}
+
+// jitRegCompileOnce is one of jitRegCompileRepeat's compiles, in a
+// workspace of its own and, where no compile holds it, with its root
+// feedback made in the runtime's compile scratch (jitCompileScratch's
+// rootFB and rootRF), as jitRegCompile's feedback draws from it;
+// both given back however the compile ends.
+func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *bytecode.RegCode, learned *jitEntry, cross func(JITFunction, *mir.Code, error), keepLimit, frameAt int) {
+	w := jit.GetWorkspace()
+	defer jit.PutWorkspace(w)
+	sc := r.jit.acquireFeedbackScratch(r)
+	if sc != nil {
+		defer sc.release()
+	}
+	if t := mir.Timing; t != nil {
+		t.Start()
+	}
+	var rf *jitRegFeedback
+	if sc != nil {
+		sc.rootFB = jitFeedback{r: r, fn: cl.fn, cl: cl, e: learned, keepLimit: keepLimit}
+		sc.rootRF = jitRegFeedback{fb: &sc.rootFB, rc: rc, p: p}
+		rf = &sc.rootRF
+		rf.attachScratch(sc)
+	} else {
+		rf = r.jitRegFeedbackFor(cl, p)
+		rf.fb.keepLimit = keepLimit
+	}
+	f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt)
+	if err != nil {
+		return
+	}
+	f.CheckPasses = r.jitTest.ssaChecked
+	jitRegShape(f, p, cl, c)
+	jitRegLap(mir.PhaseBuild)
+	ssa.Optimize(f)
+	jitRegLap(mir.PhaseOptimize)
+	if cross != nil {
+		code, err := mir.CompileARM64(f, r.jit.enc)
+		cross(jitFunctionOf(c.fn), code, err)
+	} else {
+		mir.CompileWith(&w.MIR, f, r.jit.enc, r.jit.opts)
 	}
 }
 
@@ -1170,8 +1219,12 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	// it was asked of: kept, a callee inlined by its code (ssa.InlineSite's
 	// ByCode) had kept the closure it was learned from, and what that
 	// captured, for as long as the code lived.
+	// Its lists drawn from the compile's scratch are copied out first, the
+	// scratch's to the next compile (detachScratch); nor is found kept,
+	// the compile's marks of the calls whose targets it found.
 	e.keep = rf.fb.keep()
-	e.keep.cl, e.keep.fn, e.keep.prog, e.keep.regSeen, e.keep.regCallees = nil, nil, nil, nil, nil
+	e.keep.detachScratch()
+	e.keep.cl, e.keep.fn, e.keep.prog, e.keep.regSeen, e.keep.regCallees, e.keep.found = nil, nil, nil, nil, nil, nil
 	e.keep.plainLinks = jitRegPlainLinks(f, e.keep.links)
 	// Its code calls through its links from now on, until it is closed
 	// (regClose).

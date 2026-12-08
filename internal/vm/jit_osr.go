@@ -60,7 +60,8 @@ type jitLearned struct {
 	madePools []jitMadePool
 	// poly are the property sites' cases and accessors the code met that
 	// their caches cannot hold, and whether each is megamorphic, which it
-	// is compiled again for (jitRegDeoptSeen, jitPolySeenOp).
+	// is compiled again for (jitRegDeoptSeen, jitPolySeenOp): sorted by
+	// pc, one site at a pc (jitPolySiteAt, jitPolyAt).
 	poly []jitPolySite
 	// typedReads are the element reads, by PC, whose result no native
 	// operation takes as a number, whose receivers have been typed arrays

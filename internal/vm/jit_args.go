@@ -201,9 +201,23 @@ func (f *jitRegFeedback) forwardInline(pc int) (ssa.InlineSite, bool) {
 	}
 	r.jitRegSeenInlined(fb.keep(), tc)
 	k := fb.keep()
-	callee := &jitRegFeedback{fb: &jitFeedback{r: r, fn: tc.fn, cl: tc, e: r.jitState().regLearnedOf(r.jitRegKeyOf(tc)), root: k}, rc: tc.fn.RegCode(), p: p}
-	if forwards {
-		callee.fwd = &jitForwardFrame{argc: fwd.argc}
+	sc := k.scratch
+	cfb := jitFeedback{r: r, fn: tc.fn, cl: tc, e: r.jitState().regLearnedOf(r.jitRegKeyOf(tc)), root: k}
+	var callee *jitRegFeedback
+	if sc != nil {
+		pair := sc.newCalleePair()
+		pair.fb = cfb
+		pair.f = jitRegFeedback{fb: &pair.fb, rc: tc.fn.RegCode(), p: p}
+		callee = &pair.f
+		if forwards {
+			callee.fwd = sc.newForwardFrame()
+			*callee.fwd = jitForwardFrame{argc: fwd.argc}
+		}
+	} else {
+		callee = jitRegFeedbackWith(cfb, tc.fn.RegCode(), p)
+		if forwards {
+			callee.fwd = &jitForwardFrame{argc: fwd.argc}
+		}
 	}
 	k.holders = append(k.holders, t, r.applyFn)
 	k.inlined = append(k.inlined, tc)
@@ -259,9 +273,17 @@ func (f *jitRegFeedback) forwardProperty(rpc int, key Atom) (ssa.PropertySite, b
 	if recv == nil {
 		return ssa.PropertySite{}, false
 	}
-	var c propCache
-	r.fillPropCache(&c, recv, key, false)
-	return fb.siteOf(key, false, &c)
+	// The cache is the question's alone, which siteOf reads and does not
+	// keep: the compile scratch's one, emptied, where it has one.
+	var cp *propCache
+	if sc := fb.keep().scratch; sc != nil {
+		sc.fwdCache = propCache{}
+		cp = &sc.fwdCache
+	} else {
+		cp = new(propCache)
+	}
+	r.fillPropCache(cp, recv, key, false)
+	return fb.siteOf(key, false, cp)
 }
 
 // jitRegInlineArgs is the arguments of the frame Go makes of an inlined

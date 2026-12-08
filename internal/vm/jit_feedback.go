@@ -50,14 +50,19 @@ type jitRegFeedback struct {
 	// live is the source its property questions read the live caches
 	// through (propLive).
 	live jitPropLive
-	// sites holds the inline sites Inline found (newSite).
+	// sites holds the inline sites Inline found (newSite) where f has no
+	// compile scratch, whose slab holds them otherwise.
 	sites []ssa.InlineSite
 }
 
-// newSite is room for an inline site Inline found, from f's chunks of
-// them, which grow as they are used: a site a heap object of its own, a
+// newSite is room for an inline site Inline found, from the compile
+// scratch's slab where f has one (newInlineSite), or else from f's chunks
+// of them, which grow as they are used: a site a heap object of its own, a
 // compile's inlined calls had been as many allocations.
 func (f *jitRegFeedback) newSite() *ssa.InlineSite {
+	if sc := f.scratch(); sc != nil {
+		return sc.newInlineSite()
+	}
 	if len(f.sites) == cap(f.sites) {
 		f.sites = make([]ssa.InlineSite, 0, min(max(2*cap(f.sites), 2), 16))
 	}
@@ -291,12 +296,17 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 		return nil, false
 	}
 	o := v.Object()
-	// Filled by the first read, answered by the second.
-	c := new(propCache)
-	fb.r.cachedProp(c, o, key)
-	if _, found := fb.r.cachedProp(c, o, key); !found || c.getter {
+	// Filled by the first read, answered by the second, in a cache on the
+	// stack: one is made only for a read the code is given. Each compile
+	// gets one of its own, filled anew, as the code it is made for reads
+	// what the read finds now.
+	var tmp propCache
+	fb.r.cachedProp(&tmp, o, key)
+	if _, found := fb.r.cachedProp(&tmp, o, key); !found || tmp.getter {
 		return nil, false
 	}
+	c := new(propCache)
+	*c = tmp
 	if fb.e.regLitReads == nil {
 		fb.e.regLitReads = map[int32]*propCache{}
 	}
@@ -394,7 +404,10 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 	for i := range site.Cases {
 		chain(&site.Cases[i].Holders, site.Cases[i].More)
 	}
-	for _, a := range append([]*ssa.PropertyAdd{site.Add}, site.Adds...) {
+	if site.Add != nil && !site.Add.Define {
+		chain(&site.Add.Protos, site.Add.More)
+	}
+	for _, a := range site.Adds {
 		if a != nil && !a.Define {
 			chain(&a.Protos, a.More)
 		}
@@ -949,7 +962,6 @@ func (f *jitRegFeedback) askedOf(pc int) *jitRegAsked {
 		return nil
 	}
 	if f.askedAt == nil {
-		f.askedAt = make([]int32, len(f.p.Code))
 		// Room for an answer at each call, which is what is asked of,
 		// made once rather than grown by doubling.
 		n := 0
@@ -958,7 +970,13 @@ func (f *jitRegFeedback) askedOf(pc int) *jitRegAsked {
 				n++
 			}
 		}
-		f.asked = make([]jitRegAsked, 0, n)
+		if sc := f.scratch(); sc != nil {
+			f.askedAt = sc.allocInt32(len(f.p.Code))
+			f.asked = sc.allocAsked(n)
+		} else {
+			f.askedAt = make([]int32, len(f.p.Code))
+			f.asked = make([]jitRegAsked, 0, n)
+		}
 	}
 	if i := f.askedAt[pc]; i != 0 {
 		return &f.asked[i-1]
@@ -974,7 +992,9 @@ func (f *jitRegFeedback) askedOf(pc int) *jitRegAsked {
 // answers are its code's and its caches', the same at each -- but a
 // forwarding callee's, whose frame is its call's (jitRegFeedback's fwd).
 // Made at each ask, they had been most of what the asks allocated, a
-// large function asking of every call it makes, and inlining a few.
+// large function asking of every call it makes, and inlining a few. Each
+// is made in the compile scratch where k has one (jitCalleePair), the
+// compile's alone.
 func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, p *ir.Program) *jitRegFeedback {
 	for _, c := range k.regCallees {
 		if c.fb.cl == cl && c.p == p {
@@ -988,7 +1008,16 @@ func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, p *ir.Program) *ji
 		// before the caller is compiled from it (jitRegUnpark).
 		s.jitRegUnpark(e)
 	}
-	c := jitRegFeedbackWith(jitFeedback{r: r, fn: cl.fn, cl: cl, e: s.regLearnedOf(key), root: k}, cl.fn.RegCode(), p)
+	fb := jitFeedback{r: r, fn: cl.fn, cl: cl, e: s.regLearnedOf(key), root: k}
+	var c *jitRegFeedback
+	if sc := k.scratch; sc != nil {
+		pair := sc.newCalleePair()
+		pair.fb = fb
+		pair.f = jitRegFeedback{fb: &pair.fb, rc: cl.fn.RegCode(), p: p}
+		c = &pair.f
+	} else {
+		c = jitRegFeedbackWith(fb, cl.fn.RegCode(), p)
+	}
 	k.regCallees = append(k.regCallees, c)
 	return c
 }
@@ -1075,12 +1104,12 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 	switch w.Op() {
 	case bytecode.RTypeof:
 		// Its name, which Go makes from native code.
-		return []ssa.CallSite{{Go: ssa.GoCall, TypeOf: true, ThisSlot: -1}}
+		return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, TypeOf: true, ThisSlot: -1})
 	case bytecode.RInstanceOf, bytecode.RInstanceOfNext:
 		// Go's, from native code, by the site's cache, as the interpreter
 		// makes it: it may run code, a Symbol.hasInstance method or a
 		// proxy's trap.
-		return []ssa.CallSite{{Go: ssa.GoCall, InstanceOf: true, Argc: 1, ThisSlot: -1}}
+		return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, InstanceOf: true, Argc: 1, ThisSlot: -1})
 	}
 	rpc := int(q.p.Origin[pc])
 	if w.Op() == bytecode.RSuperCall {
@@ -1098,7 +1127,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			// Fed no more (regLitFed).
 			return nil
 		}
-		return []ssa.CallSite{{Go: ssa.GoCall, Argc: 1, Method: true, ThisSlot: -1, Give: q.litPool(rpc, w)}}
+		return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, Argc: 1, Method: true, ThisSlot: -1, Give: q.litPool(rpc, w)})
 	}
 	if rpc < len(q.rc.Marks) && q.rc.Marks[rpc]&bytecode.RMarkTail != 0 {
 		return nil
@@ -1128,7 +1157,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		}
 		k := q.src.keep()
 		k.holders = append(k.holders, applyFn)
-		return []ssa.CallSite{{Go: ssa.GoCall, Forward: true, Apply: uintptr(unsafe.Pointer(applyFn)), Argc: 2, ThisSlot: -1}}
+		return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, Forward: true, Apply: uintptr(unsafe.Pointer(applyFn)), Argc: 2, ThisSlot: -1})
 	}
 	n := argc + 1
 	if method {
@@ -1141,7 +1170,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 	wide := n > abi.MaxGoArgs
 	if w.Op() == bytecode.RNewW {
 		if site, ok := q.allocSite(rpc, w, argc); ok && !wide {
-			return []ssa.CallSite{site}
+			return q.singleCallSite(site)
 		}
 		if l := q.src.learned(); !wide && l != nil && slices.Contains(l.genericCalls, int32(rpc)) {
 			// A construction that met more functions than it constructs
@@ -1149,7 +1178,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			// anew, each with a prototype of its own -- is Go's from native
 			// code, whatever it constructs with, as V8's code constructs
 			// through its generic Construct builtin.
-			return []ssa.CallSite{{Go: ssa.GoCall, Argc: argc, New: true, ThisSlot: -1}}
+			return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, Argc: argc, New: true, ThisSlot: -1})
 		}
 	}
 	if sites := q.callSites(pc, w, argc, method); len(sites) != 0 {
@@ -1174,7 +1203,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 	if q.builtinAt(w, method) {
 		if site, ok := q.builtinSite(w, argc, method); ok {
 			// Made natively of its operands, however many (mir's push).
-			return []ssa.CallSite{site}
+			return q.singleCallSite(site)
 		}
 	}
 	if wide {
@@ -1194,15 +1223,34 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			q.genMakeSite(rpc, &site)
 		}
 	}
+	return q.singleCallSite(site)
+}
+
+// singleCallSite is NativeCalls' answer of the one site site: from the
+// compile scratch where q's source has one (allocCallSites), which holds
+// it until the compile ends, on the heap otherwise.
+func (q *jitCallCtx) singleCallSite(site ssa.CallSite) []ssa.CallSite {
+	if k := q.src.keep(); k != nil && k.scratch != nil {
+		out := k.scratch.allocCallSites(1)
+		out[0] = site
+		return out
+	}
 	return []ssa.CallSite{site}
 }
 
-// callSites is regCallSites' answer, of q's source.
+// callSites is regCallSites' answer, of q's source, copied out of the
+// targets' arrays to the compile scratch where the source has one, or to
+// the heap.
 func (q *jitCallCtx) callSites(pc int, w bytecode.RInstr, argc int, method bool) []ssa.CallSite {
 	var t jitRegTargets
 	q.callTargets(&t, pc, w, argc, method)
 	if t.n == 0 {
 		return nil
+	}
+	if k := q.src.keep(); k != nil && k.scratch != nil {
+		out := k.scratch.allocCallSites(t.n)
+		copy(out, t.sites[:t.n])
+		return out
 	}
 	return slices.Clone(t.sites[:t.n])
 }

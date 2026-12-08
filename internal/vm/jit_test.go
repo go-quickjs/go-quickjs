@@ -5162,6 +5162,70 @@ func TestJITSSAKeepCellsRunOut(t *testing.T) {
 	}
 }
 
+// A function whose keep cells live at once are more than the context has
+// (mir.ErrKeeps) is built again within them, and the links its first
+// build asked for -- its native calls' callees' -- are held through the
+// build again, as they are through any build under way (regBuilds,
+// regUnlink): the first build's feedback, and the compile's scratch it
+// was made in, are let go of only after. Let go of before, the first
+// build's links were cleared, and a callee's link dropped meanwhile left
+// the new code's calls through it to Go.
+func TestJITKeepsBuiltAgainHoldLinks(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var b strings.Builder
+	b.WriteString("function g(x){return x+1}\nfunction f(){var c=g(0);\n")
+	for i := range abi.MaxKeeps + 20 {
+		fmt.Fprintf(&b, "let a%d=[%d];\n", i, i)
+	}
+	b.WriteString("c=g(c)")
+	for i := range abi.MaxKeeps + 20 {
+		fmt.Fprintf(&b, "+a%d[0]", i)
+	}
+	b.WriteString(";return c}\nvar t=0;for(var k=0;k<12;k++)t+=f();t")
+	src := b.String()
+	want := newTestRuntime(t, Config{})
+	wv, err := want.Run(compileForTest(t, src))
+	want.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
+	builds := map[*bytecode.Function]int{}
+	again := 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, _ *ssa.Func) {
+			if fn.Name != "f" {
+				return
+			}
+			builds[fn]++
+			for _, rf := range r.jit.regBuilds {
+				if *rf == nil || (*rf).fb.fn != fn {
+					continue
+				}
+				links := (*rf).fb.keep().links
+				if builds[fn] > 1 && len(links) != 0 {
+					again++
+				}
+				for i, l := range links {
+					if l == nil {
+						t.Errorf("build %d of f: link %d of the build under way let go of", builds[fn], i)
+					}
+				}
+			}
+		}
+	})
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil || v.Number() != wv.Number() {
+		t.Fatalf("%v, %v; interpreter %v", v, err, wv)
+	}
+	if again == 0 {
+		t.Fatalf("f was never built again with its first build's links held (builds %v)", builds)
+	}
+}
+
 // A value kept before a store (ssa's keep.go) that goes round a loop is
 // kept again at the store from its own keep cell, whose pointer word is
 // read before the cell is written: here o, the object stored to, once its
@@ -10124,6 +10188,51 @@ func TestJITSSAStringConstants(t *testing.T) {
 			if n := e.ssaStats.hosts - hosts; n > 300/abi.PoolCapacity+4 {
 				t.Fatalf("run left native code %d times", n)
 			}
+		}
+	}
+}
+
+// Each constant a compile's code reads from a cell is read from one made
+// for the read and kept by the code (jitStringCellOf): not the closure's
+// constant itself, which would keep the closure's whole array of
+// constants alive with the code, nor a cell another read or another
+// compile shares, which would have the code load the two reads' address
+// once -- the code made otherwise than for cells of its own.
+func TestJITSSAConstantCellsAreTheCodes(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	setup := `function run(xs,n){let s=0;for(let i=0;i<n;i++){const x=xs[i%xs.length];
+			s=(s+(x==='abc'?1:0)+(x!=='abc'?2:0)+(x===''?4:0)+(x!==''?8:0))|0}return s}
+		var xs=['abc','xyz','']`
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	for range 5 {
+		if _, err := r.Run(compileForTest(t, `run(xs,300)`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := jitPortRegEntry(r, cl)
+	if e == nil || e.code == nil || e.keep == nil || jitPortStringCells(r, cl) < 4 {
+		t.Fatalf("run does not read its string constants natively from cells: %+v", e)
+	}
+	consts := cl.consts
+	lo := uintptr(unsafe.Pointer(unsafe.SliceData(consts)))
+	hi := lo + uintptr(len(consts))*unsafe.Sizeof(Value{})
+	seen := map[*Value]bool{}
+	for _, c := range e.keep.cells {
+		if seen[c] {
+			t.Fatalf("a cell kept twice: %p, %v", c, *c)
+		}
+		seen[c] = true
+		if at := uintptr(unsafe.Pointer(c)); at >= lo && at < hi {
+			t.Fatalf("a cell is the closure's constant: %p, %v", c, *c)
+		}
+		if c == &jitUndefinedCell {
+			t.Fatalf("a cell is the encoding's undefined")
 		}
 	}
 }

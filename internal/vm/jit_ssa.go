@@ -274,13 +274,20 @@ type jitMissed struct {
 const jitMissedShapes = jitPropertyCases + 1
 
 // jitDeepAdd is an addition of a property along a shared transition, from
-// from to next, to an object whose prototype chain is up, each with the
-// shape in shapes, none intercepting it: what fillStoreCache finds, but
-// for a chain of up to jitAddDepth, which a cache, holding two, cannot.
+// from to next, to an object whose prototype chain is up[:n], each with
+// the shape at its index in shapes, none intercepting it: what
+// fillStoreCache finds, but for a chain of up to jitAddDepth, which a
+// cache, holding two, cannot. Arrays, so that an addition is one value
+// with nothing of its own on the heap; of no comparable type (its _
+// field, first, taking no room), which the compiler would make an
+// equality function for.
 type jitDeepAdd struct {
-	from, next *shape
-	up         []*Object
-	shapes     []*shape
+	_      [0]func()
+	from   *shape
+	next   *shape
+	up     [jitAddDepth]*Object
+	shapes [jitAddDepth]*shape
+	n      uint8
 }
 
 // jitAddDepth is how deep a prototype chain an addition is compiled for.
@@ -304,10 +311,11 @@ func (r *Runtime) jitDeepAddFrom(before, next *shape, proto *Object, key Atom) (
 	}
 	a := jitDeepAdd{from: before, next: next}
 	for p := proto; p != nil; p = p.proto() {
-		if len(a.up) == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
+		if int(a.n) == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
 			return jitDeepAdd{}, false
 		}
-		a.up, a.shapes = append(a.up, p), append(a.shapes, p.shape)
+		a.up[a.n], a.shapes[a.n] = p, p.shape
+		a.n++
 	}
 	return a, true
 }
@@ -514,7 +522,7 @@ func (r *Runtime) jitPrimitiveSeen(e *jitEntry, pc int, op *jitPropOp) bool {
 	if slices.Contains(*sites, at) {
 		return false
 	}
-	if _, _, ok := r.jitPrimitiveChain(proto, op.key); !ok {
+	if _, _, _, ok := r.jitPrimitiveChain(proto, op.key); !ok {
 		return false
 	}
 	*sites = append(*sites, at)
@@ -909,17 +917,29 @@ func jitNumberMissed(e *jitEntry, pc int) {
 // write then changes the new list's site, and an append to a site's
 // lists goes past the lengths the snapshot holds, which it never reads.
 // What would change an element of a site's list in place makes the list
-// anew itself (jitAddReadCase).
+// anew itself (jitAddReadCase). The list is sorted by pc, one site at a
+// pc, which jitPolyAt searches: a new site is inserted at its place,
+// shifting those after it, so that a pointer returned before may then
+// point at another pc's site; no caller holds one across another call.
 func jitPolySiteAt(e *jitEntry, pc int) *jitPolySite {
 	if e.polyTaken {
 		e.poly, e.polyTaken = slices.Clone(e.poly), false
 	}
-	i := slices.IndexFunc(e.poly, func(p jitPolySite) bool { return int(p.pc) == pc })
-	if i < 0 {
-		e.poly = append(e.poly, jitPolySite{pc: uint32(pc)})
-		i = len(e.poly) - 1
+	target := uint32(pc)
+	lo, hi := 0, len(e.poly)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if e.poly[mid].pc < target {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
 	}
-	return &e.poly[i]
+	if lo < len(e.poly) && e.poly[lo].pc == target {
+		return &e.poly[lo]
+	}
+	e.poly = slices.Insert(e.poly, lo, jitPolySite{pc: target})
+	return &e.poly[lo]
 }
 
 // jitAddReadCase adds c to a read's cases (jitPolySite), up to
@@ -1647,8 +1667,12 @@ type jitFeedback struct {
 	// this compile has found (jitCallSrc's targetsFound), which appends
 	// what it finds to the learning: Resumed finds a call's before it
 	// answers after it.
-	found  []bool
-	r      *Runtime
+	found []bool
+	r     *Runtime
+	// live is siteOf's source, the heap as it is, of the cache alone (its
+	// f always nil): a field, so that siteFrom is given a pointer to it
+	// and no copy is made on the heap for each question.
+	live   jitPropLive
 	fn     *bytecode.Function
 	cl     *closure
 	shapes []*shape
@@ -1709,6 +1733,11 @@ type jitFeedback struct {
 	// virtualRoots are VirtualRoot's answers, by pool, held until the
 	// compile keeps those escape analysis took (keepVirtuals).
 	virtualRoots map[uintptr]jitVirtualRoot
+	// scratch, the root's, is the compile scratch its compile's feedback
+	// draws from (jitCompileScratch), from attachScratch to detachScratch
+	// or the scratch's release; nil otherwise, and for a callee's, which
+	// reaches it through its root (jitRegFeedback's scratch).
+	scratch *jitCompileScratch
 }
 
 // mathIntrinsic is the intrinsic a call of o, of n arguments, a plain
@@ -5230,10 +5259,11 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 	if proto == nil {
 		return ssa.PropertySite{}, false
 	}
-	chain, i, ok := fb.r.jitPrimitiveChain(proto, key)
+	chainBuf, nchain, i, ok := fb.r.jitPrimitiveChain(proto, key)
 	if !ok {
 		return ssa.PropertySite{}, false
 	}
+	chain := chainBuf[:nchain]
 	sh := chain[len(chain)-1].shape
 	k := fb.keep()
 	site := ssa.PropertySite{Key: uint32(key), Shape: uintptr(unsafe.Pointer(sh)), Index: i, Primitive: kind}
@@ -5262,25 +5292,27 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 // hasOwnProperty, past Number.prototype -- each given a shape a cache may
 // hold (ensureProtoShape), of a class whose table is all there is to it
 // for the key (String.prototype, a String wrapper, answers only
-// indices and length itself), up to jitAddDepth of them; or false.
-func (r *Runtime) jitPrimitiveChain(proto *Object, key Atom) (chain []*Object, idx int32, ok bool) {
+// indices and length itself), up to jitAddDepth of them; or false. The
+// prototypes are chain[:n], in an array that needs no allocation.
+func (r *Runtime) jitPrimitiveChain(proto *Object, key Atom) (chain [jitAddDepth]*Object, n int, idx int32, ok bool) {
 	if key.IsIndex() || key == atomLength {
-		return nil, 0, false
+		return chain, 0, 0, false
 	}
 	for p := proto; p != nil; p = p.proto() {
-		if sh := r.ensureProtoShape(p); len(chain) == jitAddDepth || sh == nil || sh == noShape ||
+		if sh := r.ensureProtoShape(p); n == jitAddDepth || sh == nil || sh == noShape ||
 			!shapeClass(p.class) && p.class != ClassStringWrapper || synthesized(p.class, key) {
-			return nil, 0, false
+			return chain, 0, 0, false
 		}
-		chain = append(chain, p)
+		chain[n] = p
+		n++
 		if i := p.findOwn(key); i >= 0 {
 			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
-				return nil, 0, false
+				return chain, 0, 0, false
 			}
-			return chain, i, true
+			return chain, n, i, true
 		}
 	}
-	return nil, 0, false
+	return chain, 0, 0, false
 }
 
 // jitPrimitiveProto is the prototype the realm fixed for a primitive of
@@ -5302,34 +5334,76 @@ func (r *Runtime) jitPrimitiveProto(kind ssa.Primitive) *Object {
 // property it wrote, or a transition it added the property along (fb.add),
 // which the code tries in turn.
 func (fb *jitFeedback) writeCases(p *jitPolySite, site ssa.PropertySite, src jitPropSrc) ([]ssa.PropertyCase, []*ssa.PropertyAdd) {
+	if p == nil {
+		return nil, nil
+	}
+	// Counted first, so that each list is made once at its size, from
+	// the compile scratch where the keep has one.
+	nCases, nAdds := 0, 0
+	for i := range p.cases {
+		c := &p.cases[i]
+		from := uintptr(unsafe.Pointer(c.shape))
+		if from == site.Shape || site.Add != nil && from == site.Add.From {
+			continue
+		}
+		if c.next != nil {
+			nAdds++
+		} else if c.p1 == nil && c.idx >= 0 && c.idx < c.shape.n {
+			nCases++
+		}
+	}
+	for i := range p.adds {
+		from := uintptr(unsafe.Pointer(p.adds[i].from))
+		if from == site.Shape || site.Add != nil && from == site.Add.From {
+			continue
+		}
+		nAdds++
+	}
+	if nCases == 0 && nAdds == 0 {
+		return nil, nil
+	}
+	k := fb.keep()
 	var cases []ssa.PropertyCase
 	var adds []*ssa.PropertyAdd
-	if p != nil {
-		for i := range p.cases {
-			c := &p.cases[i]
-			from := uintptr(unsafe.Pointer(c.shape))
-			if from == site.Shape || site.Add != nil && from == site.Add.From {
-				continue
-			}
-			if c.next != nil {
-				if a := fb.add(c, src); a != nil {
-					adds = append(adds, a)
-				}
-				continue
-			}
-			if c.p1 == nil && c.idx >= 0 && c.idx < c.shape.n {
-				k := fb.keep()
-				k.shapes = append(k.shapes, src.keep(c.shape))
-				cases = append(cases, ssa.PropertyCase{Shape: from, Index: c.idx})
-			}
+	if sc := k.scratch; sc != nil {
+		if nCases > 0 {
+			cases = sc.allocPropCases(nCases)
 		}
-		for _, d := range p.adds {
-			if from := uintptr(unsafe.Pointer(d.from)); from == site.Shape || site.Add != nil && from == site.Add.From {
-				continue
-			}
-			if a := fb.deepAdd(d, src); a != nil {
+		if nAdds > 0 {
+			adds = sc.allocPropAddPtrs(nAdds)
+		}
+	} else {
+		if nCases > 0 {
+			cases = make([]ssa.PropertyCase, 0, nCases)
+		}
+		if nAdds > 0 {
+			adds = make([]*ssa.PropertyAdd, 0, nAdds)
+		}
+	}
+	for i := range p.cases {
+		c := &p.cases[i]
+		from := uintptr(unsafe.Pointer(c.shape))
+		if from == site.Shape || site.Add != nil && from == site.Add.From {
+			continue
+		}
+		if c.next != nil {
+			if a := fb.add(c, src); a != nil {
 				adds = append(adds, a)
 			}
+			continue
+		}
+		if c.p1 == nil && c.idx >= 0 && c.idx < c.shape.n {
+			k.shapes = append(k.shapes, src.keep(c.shape))
+			cases = append(cases, ssa.PropertyCase{Shape: from, Index: c.idx})
+		}
+	}
+	for i := range p.adds {
+		d := p.adds[i]
+		if from := uintptr(unsafe.Pointer(d.from)); from == site.Shape || site.Add != nil && from == site.Add.From {
+			continue
+		}
+		if a := fb.deepAdd(d, src); a != nil {
+			adds = append(adds, a)
 		}
 	}
 	return cases, adds
@@ -5344,11 +5418,28 @@ func (fb *jitFeedback) deepAdd(d jitDeepAdd, src jitPropSrc) *ssa.PropertyAdd {
 		return nil
 	}
 	k := fb.keep()
+	sc := k.scratch
 	k.shapes = append(k.shapes, src.keep(d.from), src.keep(d.next))
-	a := &ssa.PropertyAdd{From: uintptr(unsafe.Pointer(d.from)), Next: uintptr(unsafe.Pointer(d.next)), Flags: uint8(d.next.flags)}
-	for j, up := range d.up {
-		h := ssa.Holder{Object: uintptr(unsafe.Pointer(up)), Shape: uintptr(unsafe.Pointer(d.shapes[j]))}
-		k.shapes, k.holders = append(k.shapes, src.keep(d.shapes[j])), append(k.holders, up)
+	var a *ssa.PropertyAdd
+	if sc != nil {
+		a = sc.newPropAdd()
+	} else {
+		a = new(ssa.PropertyAdd)
+	}
+	*a = ssa.PropertyAdd{From: uintptr(unsafe.Pointer(d.from)), Next: uintptr(unsafe.Pointer(d.next)), Flags: uint8(d.next.flags)}
+	dn := int(d.n)
+	if dn > len(a.Protos) {
+		if sc != nil {
+			a.More = sc.allocHolders(dn - len(a.Protos))
+		} else {
+			a.More = make([]ssa.Holder, 0, dn-len(a.Protos))
+		}
+	}
+	for j := range dn {
+		up := d.up[j]
+		sh := d.shapes[j]
+		h := ssa.Holder{Object: uintptr(unsafe.Pointer(up)), Shape: uintptr(unsafe.Pointer(sh))}
+		k.shapes, k.holders = append(k.shapes, src.keep(sh)), append(k.holders, up)
 		if j < len(a.Protos) {
 			a.Protos[j] = h
 		} else {
@@ -5362,30 +5453,57 @@ func (fb *jitFeedback) deepAdd(d jitDeepAdd, src jitPropSrc) *ssa.PropertyAdd {
 // (nil for none) met (jitPolySeenOp), as ssa.PropertyCase has them: the
 // code keeps them and their holders.
 func (fb *jitFeedback) cases(p *jitPolySite, first uintptr) []ssa.PropertyCase {
-	var cases []ssa.PropertyCase
-	if p != nil {
-		for _, c := range p.cases {
-			if uintptr(unsafe.Pointer(c.shape)) == first {
-				continue
-			}
-			k := ssa.PropertyCase{Shape: uintptr(unsafe.Pointer(c.shape)), Index: c.idx}
-			fb.shapes = append(fb.shapes, c.shape)
-			for i, h := range [2]struct {
-				p *Object
-				s *shape
-			}{{c.p1, c.s1}, {c.p2, c.s2}} {
-				if h.p == nil {
-					break
-				}
-				k.Holders[i] = ssa.Holder{Object: uintptr(unsafe.Pointer(h.p)), Shape: uintptr(unsafe.Pointer(h.s))}
-				fb.shapes, fb.holders = append(fb.shapes, h.s), append(fb.holders, h.p)
-			}
-			cases = append(cases, k)
+	if p == nil {
+		return nil
+	}
+	// Counted first, so that the list is made once at its size, from the
+	// compile scratch where the keep has one.
+	n := 0
+	for _, c := range p.cases {
+		if uintptr(unsafe.Pointer(c.shape)) != first {
+			n++
 		}
-		for i := range p.reads {
-			if d := &p.reads[i]; uintptr(unsafe.Pointer(d.shape)) != first {
-				cases = append(cases, fb.deepCase(d))
+	}
+	for i := range p.reads {
+		if uintptr(unsafe.Pointer(p.reads[i].shape)) != first {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	// The shapes and the holders go to the root's feedback, as every
+	// site's do: the placed code keeps it (jitRegPlaceWith), and with it
+	// what the code compares with by address, while a callee's feedback,
+	// and its own lists, are the compile's, dropped at the placement.
+	keep := fb.keep()
+	var cases []ssa.PropertyCase
+	if sc := keep.scratch; sc != nil {
+		cases = sc.allocPropCases(n)
+	} else {
+		cases = make([]ssa.PropertyCase, 0, n)
+	}
+	for _, c := range p.cases {
+		if uintptr(unsafe.Pointer(c.shape)) == first {
+			continue
+		}
+		k := ssa.PropertyCase{Shape: uintptr(unsafe.Pointer(c.shape)), Index: c.idx}
+		keep.shapes = append(keep.shapes, c.shape)
+		for i, h := range [2]struct {
+			p *Object
+			s *shape
+		}{{c.p1, c.s1}, {c.p2, c.s2}} {
+			if h.p == nil {
+				break
 			}
+			k.Holders[i] = ssa.Holder{Object: uintptr(unsafe.Pointer(h.p)), Shape: uintptr(unsafe.Pointer(h.s))}
+			keep.shapes, keep.holders = append(keep.shapes, h.s), append(keep.holders, h.p)
+		}
+		cases = append(cases, k)
+	}
+	for i := range p.reads {
+		if d := &p.reads[i]; uintptr(unsafe.Pointer(d.shape)) != first {
+			cases = append(cases, fb.deepCase(d))
 		}
 	}
 	return cases
@@ -5397,6 +5515,13 @@ func (fb *jitFeedback) deepCase(d *jitDeepRead) ssa.PropertyCase {
 	k := ssa.PropertyCase{Shape: uintptr(unsafe.Pointer(d.shape)), Index: d.idx}
 	keep := fb.keep()
 	keep.shapes = append(keep.shapes, d.shape)
+	if len(d.up) > len(k.Holders) {
+		if sc := keep.scratch; sc != nil {
+			k.More = sc.allocHolders(len(d.up) - len(k.Holders))
+		} else {
+			k.More = make([]ssa.Holder, 0, len(d.up)-len(k.Holders))
+		}
+	}
 	for i, up := range d.up {
 		h := ssa.Holder{Object: uintptr(unsafe.Pointer(up)), Shape: uintptr(unsafe.Pointer(d.shapes[i]))}
 		keep.shapes, keep.holders = append(keep.shapes, d.shapes[i]), append(keep.holders, up)
@@ -5433,7 +5558,8 @@ func (fb *jitFeedback) deepCasesOf(x *jitPropCtx, p *jitPolySite, c *propCache) 
 // siteOf is the site of a read of key, or a write, as cache c knows it,
 // the heap as it is.
 func (fb *jitFeedback) siteOf(key Atom, write bool, c *propCache) (ssa.PropertySite, bool) {
-	return fb.siteFrom(key, write, c, jitPropLive{r: fb.r})
+	fb.live.r = fb.r
+	return fb.siteFrom(key, write, c, &fb.live)
 }
 
 // siteFrom is siteOf's, of the heap as src has it (jitPropSrc).
@@ -5498,7 +5624,7 @@ func (fb *jitFeedback) add(c *propCache, src jitPropSrc) *ssa.PropertyAdd {
 		}
 		return nil
 	}
-	add := &ssa.PropertyAdd{From: uintptr(unsafe.Pointer(c.shape)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags)}
+	val := ssa.PropertyAdd{From: uintptr(unsafe.Pointer(c.shape)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags)}
 	for i, h := range [2]struct {
 		p *Object
 		s *shape
@@ -5509,9 +5635,16 @@ func (fb *jitFeedback) add(c *propCache, src jitPropSrc) *ssa.PropertyAdd {
 		if h.s == nil || h.s == noShape {
 			return nil
 		}
-		add.Protos[i] = ssa.Holder{Object: uintptr(unsafe.Pointer(h.p)), Shape: uintptr(unsafe.Pointer(h.s))}
+		val.Protos[i] = ssa.Holder{Object: uintptr(unsafe.Pointer(h.p)), Shape: uintptr(unsafe.Pointer(h.s))}
 	}
 	k := fb.keep()
+	var add *ssa.PropertyAdd
+	if sc := k.scratch; sc != nil {
+		add = sc.newPropAdd()
+	} else {
+		add = new(ssa.PropertyAdd)
+	}
+	*add = val
 	k.shapes = append(k.shapes, src.keep(c.shape), src.keep(next))
 	for i, h := range [2]struct {
 		p *Object
