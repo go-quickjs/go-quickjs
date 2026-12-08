@@ -164,6 +164,12 @@ and arm64 (macOS and Linux), with `-tags quickjs_jit` and
 | [Optimizing](docs/optimizing.md) | what an optimization must show before it lands, and how to tell its cost from where code and data were placed |
 | [jsregexp](jsregexp/README.md) | the engine's regular expressions as a Go package, against Go's `regexp` |
 
+## Contributing
+
+Pull requests are not accepted at present; bug reports are welcome as
+issues. [CONTRIBUTING.md](CONTRIBUTING.md) says what a report should
+include.
+
 ## License
 
 go-quickjs is licensed under the [MIT license](LICENSE).
