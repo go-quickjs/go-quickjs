@@ -1159,10 +1159,6 @@ type ExitDescriptor struct {
 	// The frame's locals are at LocalsReg's address, its operands at
 	// StackReg's (ExitFrame's layout).
 	LocalsReg, StackReg uint8
-	// Direct marks a description whose slots may be written one by one:
-	// none takes a reference from another it writes, by its origin or a
-	// source that may be one's address.
-	Direct bool
 	// InlineN of Frame.Inlines from InlineAt on are the inlined callees'
 	// frames, the outermost first, each in a context of its own past the
 	// code's (Inlines): kept in the frame, which the descriptions share,

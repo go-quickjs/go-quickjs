@@ -9547,15 +9547,13 @@ func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) {
 
 // exitTo writes a frame state into the frame and returns with an exit
 // record. A slot holding what was loaded from it at this entry is left as
-// it is. Every other slot gets its value's word, boxes and constants
-// recomputed from their operands -- unless the value is the reference its
-// origin slot held, which Go copies, or the slot holds a reference, whose
-// pointer word Go clears: those are records (abi.Record). The frame is as
-// it was at entry until here, so the origin slot still holds the
-// reference, and a slot this stub has written held none. So a value whose
-// origin is known only at run time (a shadow) needs no record when it
-// turns out to be a primitive, stored where no reference is, or the
-// reference the slot itself held.
+// it is. Every other slot is a record (abi.Record): its value's word,
+// boxes and constants recomputed from their operands, its pointer word
+// none -- or the reference its origin slot held, which the record copies,
+// or the source's, where that is known only at run time (a shadow). The
+// stub writes no slot itself: the records are applied, by Go or natively,
+// once every value is read, so the frame is as it was at entry while they
+// are read, and the origin slots still hold their references.
 func (c *compiler) exitTo(s *ssa.FrameState, kind uint64) {
 	c.exitThen(s, kind, nil)
 }
@@ -9581,11 +9579,27 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 	c.recorded = false
 	c.movImm(scratchC, 0)
 	c.a.Store(regCtx, abi.OffRecords, scratchC)
+	var deferred []exitSlot
+	var written []bool
+	if then != nil {
+		written = c.exitWrites(s, c.captured)
+	}
 	for i, v := range s.All() {
 		if v.Op == ssa.OpLoadSlot && v.Aux == i || c.captured(i) {
 			// Unchanged: a captured binding's own value (capturedUnchanged);
 			// or between a caller's slots and an inlined callee's.
 			continue
+		}
+		defer_ := then != nil && c.exitDeferred(v, i, written)
+		if defer_ {
+			// A primitive written once the records are applied
+			// (exitScalars); a reference here is a record, as below.
+			deferred = append(deferred, exitSlot{i, v})
+			if v.Shadow == nil {
+				if o, ok := c.origin.Of(v); !ok || o < 0 || o == i {
+					continue
+				}
+			}
 		}
 		if bigKept(v) != nil {
 			// A BigInt's box, made of the BigInt in its cell (bigRebox) --
@@ -9631,15 +9645,15 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 			c.a.Jmp(next)
 			c.a.Bind(scalar)
 		}
-		record := c.a.NewLabel()
-		base, disp := c.slotAddr(i, true, scratchC)
-		c.a.Load(scratchC, base, disp)
-		c.a.Op(amd64.Test, scratchC, scratchC, true)
-		c.a.Jcc(amd64.CondNE, record)
-		base, disp = c.slotAddr(i, false, scratchC)
-		c.a.Store(base, disp, w)
-		c.a.Jmp(next)
-		c.a.Bind(record)
+		if defer_ {
+			c.a.Bind(next)
+			continue
+		}
+		// A record, the number word and no pointer word, as every slot the
+		// exit writes is: the records are applied once all are read
+		// (recordsTail, Go's jitRegApplyRecords), so no slot is read
+		// after one has been written over -- V8's deoptimizer's
+		// translation into output frames before it writes them.
 		c.appendRecord(uint64(i)|abi.RecordScalar, nil, 0, true, &w)
 		c.a.Bind(next)
 	}
@@ -9679,7 +9693,100 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		}
 		kind = abi.ExitHost
 	}
-	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
+	if len(deferred) == 0 {
+		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
+		return
+	}
+	applied := c.a.NewLabel()
+	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
+	c.a.Bind(applied)
+	c.exitScalars(deferred, *then)
+}
+
+// exitScalars writes, for an exit that goes on natively, the slots whose
+// values it found primitives (exitDeferred), once its records are
+// applied: each value said a primitive again, as before the records --
+// what says so reads only the value, its slot and slots the exit leaves
+// as they are -- read where it is and stored, as the interpreter's frame
+// has it. The translation comes first all the same: what the records
+// write was read before any slot was written (recordsTail), and these
+// values are read from registers, spill slots, constants and slots no
+// write of the exit's changes. A slot that held a reference has its
+// pointer word cleared after its number word is stored -- through the
+// write barrier while the collector marks -- so that it reads as the
+// number throughout. A slot so written takes four instructions where its
+// record and the record's two passes took some thirty.
+func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
+	var clears []func()
+	for _, sv := range scalars {
+		i, v := sv.slot, sv.v
+		var w amd64.Reg
+		if remat(v) {
+			c.materialize(v, scratchA)
+			w = scratchA
+		} else {
+			w = c.gpr(v, scratchA)
+		}
+		clear, done, store := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+		if v.Shadow != nil {
+			// A primitive where its source is none; else its slot's own
+			// reference, or a record's.
+			from := c.gpr(v.Shadow, scratchB)
+			c.a.Op(amd64.Test, from, from, true)
+			c.a.Jcc(amd64.CondNE, done)
+		} else if o, ok := c.origin.Of(v); ok && o >= 0 && o != i {
+			// A primitive unless its origin's reference.
+			c.isReference(v, w, o, store)
+			c.a.Jmp(done)
+		}
+		own := false
+		if v.Shadow == nil {
+			o, ok := c.origin.Of(v)
+			own = ok && o == i
+		}
+		c.a.Bind(store)
+		base, disp := c.slotAddr(i, true, scratchC)
+		c.a.Load(scratchC, base, disp)
+		c.a.Op(amd64.Test, scratchC, scratchC, true)
+		c.a.Jcc(amd64.CondNE, clear)
+		base, disp = c.slotAddr(i, false, scratchC)
+		c.a.Store(base, disp, w)
+		c.a.Bind(done)
+		slot, word := i, w
+		clears = append(clears, func() {
+			c.a.Bind(clear)
+			if own {
+				// Its slot's reference, which it is where the number
+				// word is its own too: the slot as it is.
+				base, disp := c.slotAddr(slot, false, scratchC)
+				c.a.Load(scratchC, base, disp)
+				c.a.Op(amd64.Cmp, word, scratchC, true)
+				c.a.Jcc(amd64.CondE, done)
+			}
+			base, disp := c.slotAddr(slot, false, scratchC)
+			c.a.Store(base, disp, word)
+			marked := c.a.NewLabel()
+			c.movImm(scratchB, c.enc.WriteBarrier)
+			c.a.TestMem8(scratchB, 0, 0xFF)
+			c.a.Jcc(amd64.CondNE, marked)
+			base, disp = c.slotAddr(slot, true, scratchC)
+			c.a.StoreImm(base, disp, 0)
+			c.a.Jmp(done)
+			c.a.Bind(marked)
+			base, disp = c.slotAddr(slot, true, scratchA)
+			c.a.Lea(scratchA, base, disp)
+			c.movImm(scratchC, 0)
+			c.refStore()
+			c.a.Jmp(done)
+		})
+	}
+	// On past the exit; then the clearing of pointer words, seldom run,
+	// past that jump: an exit may be emitted among the cold paths, past
+	// which nothing more is emitted.
+	c.a.Jmp(then)
+	for _, f := range clears {
+		f()
+	}
 }
 
 // tableExit is where every exit that leaves its frame to Go goes, its

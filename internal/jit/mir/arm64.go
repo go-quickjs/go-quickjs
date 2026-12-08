@@ -824,9 +824,25 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 	c.recordRoom(s)
 	c.recorded = false
 	c.a.Store(a64Ctx, abi.OffRecords, arm64.ZR)
+	var deferred []exitSlot
+	var written []bool
+	if then != nil {
+		written = c.exitWrites(s, c.captured)
+	}
 	for i, v := range s.All() {
 		if v.Op == ssa.OpLoadSlot && v.Aux == i || c.captured(i) {
 			continue
+		}
+		defer_ := then != nil && c.exitDeferred(v, i, written)
+		if defer_ {
+			// A primitive written once the records are applied, as
+			// amd64's.
+			deferred = append(deferred, exitSlot{i, v})
+			if v.Shadow == nil {
+				if o, ok := c.origin.Of(v); !ok || o < 0 || o == i {
+					continue
+				}
+			}
 		}
 		if bigKept(v) != nil {
 			// A BigInt's box, made of the BigInt in its cell (bigRebox),
@@ -868,14 +884,12 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			c.a.B(next)
 			c.a.Bind(scalar)
 		}
-		record := c.a.NewLabel()
-		base, disp := c.slotAddr(i, true, a64C)
-		c.a.Load(a64C, base, disp)
-		c.a.Cbnz(a64C, record, true)
-		base, disp = c.slotAddr(i, false, a64C)
-		c.a.Store(base, disp, w)
-		c.a.B(next)
-		c.a.Bind(record)
+		if defer_ {
+			c.a.Bind(next)
+			continue
+		}
+		// A record, as amd64's: no slot is written before every value is
+		// read.
 		c.appendRecord(uint64(i)|abi.RecordScalar, nil, 0, true, &w)
 		c.a.Bind(next)
 	}
@@ -907,7 +921,85 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		}
 		kind = abi.ExitHost
 	}
-	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
+	if len(deferred) == 0 {
+		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
+		return
+	}
+	applied := c.a.NewLabel()
+	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
+	c.a.Bind(applied)
+	c.exitScalars(deferred, *then)
+}
+
+// exitScalars is amd64's: the slots whose values the exit found
+// primitives written once the records are applied, each said a primitive
+// again first, a slot that held a reference its pointer word cleared
+// after its number word, through the barrier while the collector marks.
+func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
+	var clears []func()
+	for _, sv := range scalars {
+		i, v := sv.slot, sv.v
+		var w arm64.Reg
+		if remat(v) {
+			c.materialize(v, a64A)
+			w = a64A
+		} else {
+			w = c.gpr(v, a64A)
+		}
+		clear, done, store := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+		if v.Shadow != nil {
+			from := c.gpr(v.Shadow, a64B)
+			c.a.Cbnz(from, done, true)
+		} else if o, ok := c.origin.Of(v); ok && o >= 0 && o != i {
+			c.isReference(v, w, o, store)
+			c.a.B(done)
+		}
+		own := false
+		if v.Shadow == nil {
+			o, ok := c.origin.Of(v)
+			own = ok && o == i
+		}
+		c.a.Bind(store)
+		base, disp := c.slotAddr(i, true, a64C)
+		c.a.Load(a64C, base, disp)
+		c.a.Cbnz(a64C, clear, true)
+		base, disp = c.slotAddr(i, false, a64C)
+		c.a.Store(base, disp, w)
+		c.a.Bind(done)
+		slot, word := i, w
+		clears = append(clears, func() {
+			c.a.Bind(clear)
+			if own {
+				// As amd64's: its slot's own reference, left as it is.
+				base, disp := c.slotAddr(slot, false, a64C)
+				c.a.Load(a64C, base, disp)
+				c.a.Cmp(word, a64C, true)
+				c.a.BCond(arm64.EQ, done)
+			}
+			base, disp := c.slotAddr(slot, false, a64C)
+			c.a.Store(base, disp, word)
+			marked := c.a.NewLabel()
+			c.movImm(a64B, c.enc.WriteBarrier)
+			c.a.LoadU8(a64B, a64B, 0)
+			c.a.Cbnz(a64B, marked, false)
+			base, disp = c.slotAddr(slot, true, a64C)
+			c.a.Store(base, disp, arm64.ZR)
+			c.a.B(done)
+			c.a.Bind(marked)
+			base, disp = c.slotAddr(slot, true, a64A)
+			c.a.AddImm(a64A, base, int64(disp), true)
+			c.a.MovRR(a64C, arm64.ZR)
+			c.refStore()
+			c.a.B(done)
+		})
+	}
+	// On past the exit; then the clearing of pointer words, seldom run,
+	// past that jump: an exit may be emitted among the cold paths, past
+	// which nothing more is emitted.
+	c.a.B(then)
+	for _, f := range clears {
+		f()
+	}
 }
 
 // tableExit is where exits that leave their frames to Go go, as amd64's:

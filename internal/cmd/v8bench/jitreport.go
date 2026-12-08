@@ -249,7 +249,6 @@ type exitView struct {
 	Frame               *exitFrameView
 	Slots               []exitSlotView
 	LocalsReg, StackReg uint8
-	Direct              bool
 	Inline              []abi.ExitInline
 }
 
@@ -274,7 +273,7 @@ func exitViews(exits []*abi.ExitDescriptor) []exitView {
 		}
 		var slots []exitSlotView
 		d.Slots(func(e *abi.ExitSlot) { slots = append(slots, exitSlotOf(f, e)) })
-		views[i] = exitView{d.Kind, d.PC, d.Depth, d.Site, fv, slots, d.LocalsReg, d.StackReg, d.Direct, d.Inlines()}
+		views[i] = exitView{d.Kind, d.PC, d.Depth, d.Site, fv, slots, d.LocalsReg, d.StackReg, d.Inlines()}
 	}
 	return views
 }

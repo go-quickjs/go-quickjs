@@ -80,7 +80,6 @@ type Workspace struct {
 	exitSlotsBuf   []abi.ExitSlot
 	exitTreeBuf    []uint32
 	exitKidsBuf    []uint32
-	exitCrossBuf   []int32
 	exitWordsBuf   []uint64
 	// exitInlinesBuf is the frame's inlined callees' (abi.ExitFrame's
 	// Inlines).
@@ -216,7 +215,7 @@ func (w *Workspace) Bytes() int {
 	// A map's entries, as their keys and values, at least.
 	n += (len(w.amd64.stubs) + len(w.arm64.stubs)) * int(unsafe.Sizeof(stubKey{})+unsafe.Sizeof(amd64.Label(0)))
 	n += len(w.exitWords) * 12
-	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitCrossBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
+	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
 	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots)
 	return n
 }
@@ -290,7 +289,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		w.exitWords = nil
 		w.exitSlotsBuf, w.exitTreeBuf, w.exitWordsBuf, w.exitHeadBuf, w.exitNextBuf = nil, nil, nil, nil, nil
 		w.exitInlHeadBuf, w.exitInlRunsBuf = nil, nil
-		w.exitKidsBuf, w.exitCrossBuf = nil, nil
+		w.exitKidsBuf = nil
 		w.exitInlinesBuf = nil
 		w.goCallsBuf, w.callsBuf, w.cellsBuf = nil, nil, nil
 		w.rehomesBuf, w.rehomeRewire, w.rehomePinned, w.rehomeReached, w.rehomeStack, w.rehomeSlots = nil, nil, nil, nil, nil, nil

@@ -17,7 +17,9 @@ import (
 // applies it to the deepest callee's, where that is the one that left.
 //
 // Every value is read before any slot is written, as Go applies an exit's
-// records: a slot may be another's source. It returns how many of the
+// records and V8's deoptimizer translates a frame into its output frames
+// before it writes them: a slot may be another's source, and the frame
+// the exit writes may lie over what the code kept. It returns how many of the
 // slots it wrote held a reference, before or after: what an exit's code
 // would have left to Go as records.
 func ApplyExit(ctx *abi.Context) (refs int) {
@@ -73,43 +75,24 @@ func (s *ExitScratch) Apply(ctx *abi.Context) (refs int) {
 	d := (*abi.ExitDescriptor)(asPointer((*uint64)(unsafe.Pointer(&ctx.ExitDesc))))
 	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc,
 		locals: asPointer(&ctx.Regs[d.LocalsReg]), stack: asPointer(&ctx.Regs[d.StackReg])}
-	if d.Direct {
-		// No slot's reference comes from another written here.
-		if d.Root != 0 {
-			refs += f.writeNode(d.Root)
-		}
-	} else {
-		writes := s.writes[:0]
-		if d.Root != 0 {
-			writes = f.readNode(d.Root, writes)
-		}
-		for _, x := range writes {
-			refs += f.write(x.at, x.num, x.ref)
-		}
-		// The scratch keeps no pointer past the exit.
-		clear(writes)
-		s.writes = writes[:0]
+	// The frame state translated first, every value read where the code
+	// left it, then written: no slot is read once one has been written,
+	// so the frame the exit writes may lie over what the code kept.
+	writes := s.writes[:0]
+	if d.Root != 0 {
+		writes = f.readNode(d.Root, writes)
 	}
+	for _, x := range writes {
+		refs += f.write(x.at, x.num, x.ref)
+	}
+	// The scratch keeps no pointer past the exit.
+	clear(writes)
+	s.writes = writes[:0]
 	if d.InlineN != 0 {
 		writeInlines(ctx, d.Frame, d.Inlines(), f.stack)
 	}
 	ctx.Records = 0
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = uint64(d.Kind), uint64(d.PC), uint64(d.Depth), uint64(int64(d.Site))
-	return refs
-}
-
-// writeNode writes the slots of node off of the frame's Tree
-// (abi.ExitFrame's), one by one, and returns how many held a reference.
-func (f *exitFrame) writeNode(off uint32) (refs int) {
-	t := f.d.Tree
-	h := t[off]
-	for _, k := range t[off+1 : off+1+h>>1] {
-		if h&1 == 0 {
-			refs += f.writeNode(k)
-		} else if at, n, r, ok := f.value(&f.d.Slots[k]); ok {
-			refs += f.write(at, n, r)
-		}
-	}
 	return refs
 }
 

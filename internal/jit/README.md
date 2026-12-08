@@ -5077,10 +5077,12 @@ described once (mir's `exitNode`) and shared by every description whose
 state has it, as the states share it -- a leaf lists the entries of the
 slots it writes, each entry, a slot and where its words are, kept once for
 the code (`ExitFrame.Slots`), and an inner node its children. `ApplyExit`
-walks the tree. Whether a description may be written slot by slot
-(`Direct`) is found from what its nodes keep: whether a slot under one has
-its reference in a register, and the slots its entries name as their
-references' sources, checked against the state. A list of each
+walks the tree and translates before it writes, as V8's deoptimizer
+translates a frame state into its output frames first: every slot's words
+read into the runtime's buffer (`ExitScratch`), then written, so that no
+value is read from a slot the exit has written already -- one slot may be
+another's reference's source, and the frame written may lie over what the
+code kept. A list of each
 description's every slot would make a function of n values live at once and
 an exit at each of its n instructions take n² entries, and give up a
 description past 65,535 slots for code that writes the frame. A
@@ -5092,7 +5094,17 @@ one state (`exitInlines`).
 
 **Rebuilding the register frame.** An exit's records write the registers
 live at its register pc, in the window, natively as the code leaves (or Go,
-from its description, for an `ExitTable`); then Go makes the objects escape
+from its description, for an `ExitTable`). Every value is read before any
+slot is written, as a description is (`ApplyExit`): every slot the exit
+writes is a record, applied in two passes (`recordsTail`, Go's
+`jitRegApplyRecords`) -- but, in an exit that goes on natively (a yield
+a loop resumes, a catch continuation), a slot whose value is a primitive
+that what says so and what makes its word read no slot the exit writes but
+its own (`mir`'s `exitDeferred`): stored once the records are applied, said
+a primitive again by the same test, its pointer word cleared through the
+barrier while the collector marks where the slot held a reference
+(`exitScalars`). Four instructions a slot, where a record and its passes
+took some thirty: a generator's loop had run 35% slower so. Then Go makes the objects escape
 analysis left unmade into the registers that name them
 (`jitRegMaterialize`) -- at every kind of exit, a loop's poll's included,
 whose loop carrying them has no entry at its header to go on at -- and goes

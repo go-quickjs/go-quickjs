@@ -113,12 +113,10 @@ type core struct {
 	exitHead    []int32
 	exitNext    []int32
 	// exitNodes are what exitNode found of each node of the states'
-	// slots, by its ID; exitKids its list of a node's entries as it makes
-	// them, and exitCross the slots the leaves' entries name as their
-	// references' sources (exitNodeInfo's).
+	// slots, by its ID, and exitKids its list of a node's entries as it
+	// makes them.
 	exitNodes []exitNodeInfo
 	exitKids  []uint32
-	exitCross []int32
 	// walk walks the states' slots' nodes (findLazy, allocate): the
 	// workspace's, kept from compile to compile, or the core's own.
 	walk      *ssa.SlotWalk
@@ -4755,7 +4753,7 @@ func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackRe
 	defer c.viewExits()()
 	f := c.exitLayout()
 	d := abi.ExitDescriptor{Kind: uint32(kind), PC: uint32(s.PC), Depth: uint32(s.Depth), Site: int32(s.Site),
-		Frame: f, LocalsReg: localsReg, StackReg: stackReg, Direct: true}
+		Frame: f, LocalsReg: localsReg, StackReg: stackReg}
 	root, h := s.Tree()
 	if root != nil {
 		if len(c.exitNodes) < c.f.NumSlotNodes() {
@@ -4766,10 +4764,6 @@ func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackRe
 			return nil
 		}
 		d.Root = x.off
-		// Written one by one if no slot's reference may come from another
-		// slot written here: by its origin, or a source that is one's
-		// address -- a slot's, or one known only at run time.
-		d.Direct = !x.indirect && (x.cross == 0 || !c.exitCrossWritten(s, root, h))
 	}
 	if s.Inline != nil {
 		// The callees' frames, appended to the frame's, or the run the
@@ -4924,18 +4918,10 @@ func exitInline(in *ssa.InlineState, kind uint64) abi.ExitInline {
 
 // exitNodeInfo is what exitNode found of a state's slots' node, by its
 // ID: its node in the frame's Tree (off, 0 for none), or that a slot under
-// it is where a description cannot say (fail); whether a slot under it
-// has its reference where a description's slots may change it (indirect),
-// and how many slots under it name another slot as their reference's
-// source (cross), which a description that writes that slot is not
-// written one by one for -- a leaf's own, crossN of the core's exitCross
-// from crossAt.
+// it is where a description cannot say (fail).
 type exitNodeInfo struct {
-	off             uint32
-	done, fail      bool
-	indirect        bool
-	cross           int32
-	crossAt, crossN int32
+	off        uint32
+	done, fail bool
 }
 
 // exitNode describes node nd of states' slots, of height h, whose first
@@ -4951,8 +4937,6 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 	at := len(c.exitKids)
 	if h > 0 {
 		m := nd.Mask()
-		var indirect bool
-		var cross int32
 		for _, kid := range nd.Kids() {
 			k := bits.TrailingZeros64(m)
 			m &= m - 1
@@ -4965,15 +4949,13 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 			if y.off != 0 {
 				c.exitKids = append(c.exitKids, y.off)
 			}
-			indirect, cross = indirect || y.indirect, cross+y.cross
 		}
 		x.off = c.exitTreeNode(c.exitKids[at:], false)
 		c.exitKids = c.exitKids[:at]
-		x.indirect, x.cross = indirect, cross
 		return x
 	}
 	// A leaf: the slots its values are written to, described.
-	slots, words, crossAt := len(f.Slots), len(f.Words), len(c.exitCross)
+	slots, words := len(f.Slots), len(f.Words)
 	undo := func() *exitNodeInfo {
 		// Each entry it added unchained from its slot's chain, wherever
 		// it has come to be in it.
@@ -4989,7 +4971,7 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 			delete(c.exitWords, w)
 		}
 		f.Slots, f.Words = f.Slots[:slots], f.Words[:words]
-		c.exitKids, c.exitCross = c.exitKids[:at], c.exitCross[:crossAt]
+		c.exitKids = c.exitKids[:at]
 		x.fail = true
 		return x
 	}
@@ -5023,15 +5005,6 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 		} else if o, has := c.origin.Of(v); has && o >= 0 {
 			e.Origin, e.Load = int32(o), v.Op == ssa.OpLoadSlot
 		}
-		switch {
-		case e.Shadow.Kind == abi.ExitReg || e.Shadow.Kind == abi.ExitSpill:
-			x.indirect = true
-		case e.Shadow.Kind == abi.ExitSlotAddr && e.Shadow.N != e.Slot:
-			c.exitCross = append(c.exitCross, e.Shadow.N)
-		}
-		if e.Origin >= 0 && e.Origin != e.Slot {
-			c.exitCross = append(c.exitCross, e.Origin)
-		}
 		if len(f.Slots) >= len(c.exitHead) {
 			c.exitRehash(max(64, 2*len(c.exitHead)))
 		}
@@ -5050,8 +5023,6 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 	}
 	x.off = c.exitTreeNode(c.exitKids[at:], true)
 	c.exitKids = c.exitKids[:at]
-	x.crossAt, x.crossN = int32(crossAt), int32(len(c.exitCross)-crossAt)
-	x.cross = x.crossN
 	return x
 }
 
@@ -5076,29 +5047,6 @@ func (c *core) exitTreeNode(entries []uint32, leaf bool) uint32 {
 	f.Tree = append(f.Tree, uint32(len(entries))<<1|uint32(b2u(leaf)))
 	f.Tree = append(f.Tree, entries...)
 	return off
-}
-
-// exitCrossWritten reports whether state s's exit writes a slot that one
-// under its slots' node nd, of height h, names as its reference's source.
-func (c *core) exitCrossWritten(s *ssa.FrameState, nd *ssa.SlotNode, h int) bool {
-	x := &c.exitNodes[nd.ID()]
-	if x.cross == 0 {
-		return false
-	}
-	if h == 0 {
-		for _, o := range c.exitCross[x.crossAt : x.crossAt+x.crossN] {
-			if int(o) < s.Len() && c.exitWritten(int(o), s.Slot(int(o))) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, kid := range nd.Kids() {
-		if c.exitCrossWritten(s, kid, h-1) {
-			return true
-		}
-	}
-	return false
 }
 
 // exitHash is where e's chain is among exitHead's: a hash of all its
@@ -5139,7 +5087,7 @@ func (c *core) exitLayout() *abi.ExitFrame {
 			c.exitHead, c.exitNext = w.exitHeadBuf[:0], w.exitNextBuf[:0]
 			c.exitInlHead, c.exitInlRuns = w.exitInlHeadBuf[:0], w.exitInlRunsBuf[:0]
 			c.exitFrame.Slots, c.exitFrame.Tree, c.exitFrame.Words = w.exitSlotsBuf[:0], w.exitTreeBuf[:0], w.exitWordsBuf[:0]
-			c.exitKids, c.exitCross = w.exitKidsBuf[:0], w.exitCrossBuf[:0]
+			c.exitKids = w.exitKidsBuf[:0]
 			c.exitFrame.Inlines = w.exitInlinesBuf[:0]
 		} else {
 			c.exitWords = map[uint64]int32{}
@@ -5624,7 +5572,7 @@ func (c *core) finishExits() {
 		if w := c.ws; w != nil {
 			// Its buffers, for the next compile.
 			w.exitSlotsBuf, w.exitTreeBuf, w.exitWordsBuf = f.Slots[:0], f.Tree[:0], f.Words[:0]
-			w.exitKidsBuf, w.exitCrossBuf = c.exitKids[:0], c.exitCross[:0]
+			w.exitKidsBuf = c.exitKids[:0]
 			w.exitHeadBuf, w.exitNextBuf = c.exitHead[:0], c.exitNext[:0]
 			w.exitInlHeadBuf, w.exitInlRunsBuf = c.exitInlHead[:0], c.exitInlRuns[:0]
 			w.exitInlinesBuf = f.Inlines[:0]
@@ -5689,6 +5637,73 @@ func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 
 // bigKept is the unboxed BigInt v, a tagged value, is the box of (ssa's
 // OpBigBox, kept in its cell), or nil.
+// exitSlot is a slot an exit writes and its value.
+type exitSlot struct {
+	slot int
+	v    *ssa.Value
+}
+
+// exitWrites marks, by slot, the slots an exit of state s writes: every
+// one but a value's own slot unchanged and a captured binding's.
+func (c *core) exitWrites(s *ssa.FrameState, captured func(int) bool) []bool {
+	n := 0
+	for i := range s.All() {
+		n = max(n, i+1)
+	}
+	w := make([]bool, n)
+	for i, v := range s.All() {
+		w[i] = !(v.Op == ssa.OpLoadSlot && v.Aux == i || captured(i))
+	}
+	return w
+}
+
+// exitDeferred reports whether an exit that goes on natively writes v,
+// the value of slot i, once its records are applied (exitThen's
+// deferred), where it is a primitive: no BigInt's box, and nothing that
+// says which it is, or makes its word, reads a slot the exit writes
+// (written) other than i itself -- its origin is i or a slot the exit
+// leaves as it is, a shadow's source an address, its word in a register,
+// a spill slot, a constant or made of those. What says it is a primitive
+// then says it again after the records, unchanged: so the exit reads
+// every value before it writes any slot a value is read from, as the
+// translation into the records would.
+func (c *core) exitDeferred(v *ssa.Value, i int, written []bool) bool {
+	if bigKept(v) != nil {
+		return false
+	}
+	if v.Shadow == nil {
+		if o, ok := c.origin.Of(v); ok && o >= 0 && o != i && o < len(written) && written[o] {
+			return false
+		}
+	}
+	return c.readsOnly(v, written, 4)
+}
+
+// readsOnly reports whether making v's word reads no slot of the frame
+// that written marks: a slot's load made where it is used (lazy) of a slot
+// the exit leaves as it is, or operands that read none, to depth levels; a
+// value with a location of its own reads that.
+func (c *core) readsOnly(v *ssa.Value, written []bool, depth int) bool {
+	if l, ok := c.loc(v); ok && !c.isLazy(v) && (l.reg >= 0 || l.spill >= 0) {
+		return true
+	}
+	switch v.Op {
+	case ssa.OpConst, ssa.OpConstI32, ssa.OpConstSource:
+		return true
+	case ssa.OpLoadSlot:
+		return v.Aux >= 0 && v.Aux < len(written) && !written[v.Aux]
+	}
+	if depth == 0 {
+		return false
+	}
+	for _, a := range v.Args {
+		if !c.readsOnly(a, written, depth-1) {
+			return false
+		}
+	}
+	return true
+}
+
 func bigKept(v *ssa.Value) *ssa.Value {
 	if v.Op == ssa.OpKept && v.Args[1].Op == ssa.OpBigBox {
 		return v.Args[1].Args[0]
