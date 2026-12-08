@@ -222,3 +222,158 @@ func testOptRefs(t *testing.T) {
 		t.Fatalf("%d exits in 300,000 tail calls", n)
 	}
 }
+
+// optImportRefsWAT calls imports whose signatures mix references and
+// numbers: a number after a reference, a reference result before a number,
+// numbers of every width around a reference, a null reference, references
+// and numbers on the operand stack below the call, a reference carried
+// round a loop, an import called from a small function the tier may
+// inline, and a tail call of one.
+const optImportRefsWAT = `(module
+  (import "m" "mk" (func $mk (param i32) (result externref)))
+  (import "m" "mix" (func $mix (param externref i32 externref) (result externref i32)))
+  (import "m" "nums" (func $nums (param i64 externref f64 externref) (result f64)))
+  (import "m" "tag" (func $tag (param externref) (result i32)))
+
+  (func (export "mixed") (param $x i32) (result i32)
+    (local $a externref) (local $b externref) (local $r externref) (local $n i32)
+    (local.set $a (call $mk (i32.add (local.get $x) (i32.const 1))))
+    (local.set $b (call $mk (i32.add (local.get $x) (i32.const 2))))
+    (call $mix (local.get $a) (local.get $x) (local.get $b))
+    (local.set $n)
+    (local.set $r)
+    (i32.add (i32.mul (local.get $n) (i32.const 3))
+      (i32.add (call $tag (local.get $r))
+        (i32.mul (call $tag (local.get $a)) (i32.const 1000)))))
+
+  ;; $mk's call is made with a reference and a number below it.
+  (func (export "stacked") (param $x i32) (result i32)
+    (local $a externref) (local $n i32)
+    (local.set $a (call $mk (i32.const 7)))
+    (call $mix (local.get $a) (local.get $x) (call $mk (local.get $x)))
+    (local.set $n)
+    (call $tag)
+    (i32.add (local.get $n))
+    (i32.add (call $tag (local.get $a))))
+
+  (func (export "nums") (param $x i64) (param $y f64) (result f64)
+    (f64.add (local.get $y)
+      (call $nums (local.get $x) (call $mk (i32.wrap_i64 (local.get $x)))
+        (local.get $y) (call $mk (i32.const 5)))))
+
+  (func (export "loop") (param $k i32) (result i32)
+    (local $a externref) (local $b externref) (local $i i32) (local $sum i32)
+    (local.set $a (call $mk (i32.const 1)))
+    (local.set $b (call $mk (i32.const 2)))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $i) (local.get $k)))
+        (call $mix (local.get $a) (local.get $i) (local.get $b))
+        (local.set $sum (i32.add (local.get $sum)))
+        (local.set $a)
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $l)))
+    (i32.add (local.get $sum) (call $tag (local.get $a))))
+
+  (func $wrap (param $r externref) (param $k i32) (result i32)
+    (i32.add (local.get $k) (call $tag (local.get $r))))
+  (func (export "wrapped") (param $x i32) (result i32)
+    (i32.mul (local.get $x) (call $wrap (call $mk (local.get $x)) (i32.const 3))))
+
+  (func $tailtag (param externref) (result i32)
+    (return_call $tag (local.get 0)))
+  (func (export "tail") (param $x i32) (result i32)
+    (i32.add (local.get $x) (call $tailtag (call $mk (local.get $x))))))`
+
+// The optimizing tier calls an import whose signature mixes references
+// and numbers through Go with each operand where Go reads it -- a number
+// at its place among the parameters, a reference in its position's
+// reference slot -- and takes the results back from theirs.
+func TestOptImportRefs(t *testing.T) {
+	for _, mode := range []string{"idle", "marking", "clobbered"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode != "idle" {
+				jitMarkingForTest(t, mode == "clobbered")
+			}
+			testOptImportRefs(t)
+		})
+	}
+}
+
+func testOptImportRefs(t *testing.T) {
+	type tagged struct{ n int32 }
+	refOf := func(n int32) Ref {
+		if n == 0 {
+			return Null
+		}
+		return HostRef(&tagged{n})
+	}
+	// tagOf is a reference's number, -1 for null; anything else fails the
+	// test, as a reference read from the wrong slot would.
+	tagOf := func(r Ref) int32 {
+		if r.IsNull() {
+			return -1
+		}
+		v, ok := r.Host()
+		if tg, isTag := v.(*tagged); ok && isTag {
+			return tg.n
+		}
+		t.Errorf("a reference to %T %v, not one the imports made", v, v)
+		return -2
+	}
+	ref, i32, i64, f64 := module.ExternRef, module.I32, module.I64, module.F64
+	sig := func(params, results []module.ValueType) module.CanonicalIndex {
+		return module.CanonicalFunc(&module.FuncType{Params: params, Results: results})
+	}
+	vt := func(ts ...module.ValueType) []module.ValueType { return ts }
+	host := func(name string, s module.CanonicalIndex, fn func(args, res []Val)) Extern {
+		return Extern{Kind: module.ExternFunc, Func: NewHostFunction(s, name, func(_ context.Context, _ *Instance, args, res []Val) error {
+			fn(args, res)
+			return nil
+		})}
+	}
+	imports := []Extern{
+		host("mk", sig(vt(i32), vt(ref)), func(args, res []Val) {
+			res[0] = Val{R: refOf(int32(args[0].N))}
+		}),
+		host("mix", sig(vt(ref, i32, ref), vt(ref, i32)), func(args, res []Val) {
+			a, n, b := tagOf(args[0].R), int32(args[1].N), tagOf(args[2].R)
+			res[0] = Val{R: refOf(a + 2*b + n)}
+			res[1] = Val{N: uint64(uint32(a*100000 + n*100 + b))}
+		}),
+		host("nums", sig(vt(i64, ref, f64, ref), vt(f64)), func(args, res []Val) {
+			v := float64(int64(args[0].N))*3 + math.Float64frombits(args[2].N)*5 +
+				float64(tagOf(args[1].R))*7 + float64(tagOf(args[3].R))*11
+			res[0] = Val{N: math.Float64bits(v)}
+		}),
+		host("tag", sig(vt(ref), vt(i32)), func(args, res []Val) {
+			res[0] = Val{N: uint64(uint32(tagOf(args[0].R)))}
+		}),
+	}
+	interp := thresholdInstance(t, optImportRefsWAT, math.MaxInt32, imports...)
+	inst := thresholdInstance(t, optImportRefsWAT, 0, imports...)
+	inst.Code.setOSRCalls(0)
+	inst.Code.SetOptThreshold(0)
+	inst.Code.SetOptBackground(false)
+	same := func(name string, args ...uint64) {
+		t.Helper()
+		want, werr := call(t, interp, name, args...)
+		got, gerr := call(t, inst, name, args...)
+		if werr != nil || gerr != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("%s%v = %v, %v; want %v, %v", name, args, got, gerr, want, werr)
+		}
+	}
+	for _, x := range []uint64{0, 1, 2, 9, 0xffffffff} {
+		same("mixed", x)
+		same("stacked", x)
+		same("wrapped", x)
+		same("tail", x)
+		same("nums", x, math.Float64bits(1.25))
+		same("loop", x&15)
+	}
+	for _, name := range []string{"mixed", "stacked", "nums", "loop", "wrapped", "tail"} {
+		if !optimized(inst, name) {
+			t.Fatalf("%s not optimized", name)
+		}
+	}
+}

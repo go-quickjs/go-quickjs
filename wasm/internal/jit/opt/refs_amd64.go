@@ -302,11 +302,13 @@ func (g *gen) refResults(v *Value, adv int32) {
 	}
 }
 
-// exitCall makes call v through Go: its numeric operands into the call
-// area, each at its place among the signature's parameters, its
-// references where Ctx.RArgs says, and its numeric results read back.
-func (g *gen) exitCall(v *Value, res []*Value) {
-	a := g.a
+// stageCall puts call or tail call v's operands where Go reads them when
+// it makes the call: its numeric operands into the call area, each at its
+// place among the signature's parameters -- not packed, since a reference
+// parameter keeps its place there too -- and, where it moves a reference,
+// Ctx.RArgs, which says which reference slots hold its references and take
+// its reference results.
+func (g *gen) stageCall(v *Value) {
 	g.argSlotsBuf = g.argSlots(v, g.argBase, g.argSlotsBuf)
 	for i, x := range v.Args {
 		g.move(loc{kind: lSlot, slot: g.argSlotsBuf[i]}, g.locOf(x), x.Type)
@@ -314,6 +316,13 @@ func (g *gen) exitCall(v *Value, res []*Value) {
 	if g.hasRefs(v) {
 		g.storeCtx(offRArgs, g.rargs(v))
 	}
+}
+
+// exitCall makes call v through Go, its operands staged (stageCall), and
+// reads its numeric results back.
+func (g *gen) exitCall(v *Value, res []*Value) {
+	a := g.a
+	g.stageCall(v)
 	base, at := uint64(g.argBase), uint64(v.At)
 	switch v.Op {
 	case OpCall:
@@ -527,13 +536,7 @@ func (g *gen) tail(v *Value) {
 // resumption finds the results in their slots.
 func (g *gen) exitTail(v *Value) {
 	a := g.a
-	g.argSlotsBuf = g.argSlots(v, g.argBase, g.argSlotsBuf)
-	for i, x := range v.Args {
-		g.move(loc{kind: lSlot, slot: g.argSlotsBuf[i]}, g.locOf(x), x.Type)
-	}
-	if g.hasRefs(v) {
-		g.storeCtx(offRArgs, g.rargs(v))
-	}
+	g.stageCall(v)
 	base, at := uint64(g.argBase), uint64(v.At)
 	switch v.Op {
 	case OpTail:

@@ -2329,7 +2329,9 @@ func (g *gen) call(v *Value, rest []*Value) {
 	res := results(v, rest)
 	after := a.NewLabel()
 	if m.Functions[idx].Imported {
-		g.stage(v.Args, g.argBase)
+		// The exit is made here, in line: a jump straight to the
+		// function's exit for calls through Go.
+		g.stageCall(v)
 		g.exitCallFn(idx, v.At, false)
 		g.takeResults(res, int32(g.argBase))
 		g.reload(v)
