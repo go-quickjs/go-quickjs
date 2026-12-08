@@ -3433,14 +3433,42 @@ the bridge's own cost, below).
    Designed first, with the layout, each tier's entry and return,
    deoptimization, exits, frame states, stack walks, the debugger and
    the marking rule on it, and approved before it is built. Approved
-   in these steps, each its own landing: the inlined frame's call in
-   tail position; a profile by mechanism, so that each step's
-   projection is a measured share; the levels' blocks on the value
-   stack, the array of contexts and its limit gone; one return with
-   deoptimization by the continuations a frame returns to, and one
-   entry by the entry word, the bridge gone; the generic call, jitIn
-   gone; a frame's own call in tail position given up natively.
-   Typed code and the Go handler table keep Go's own loop.
+   first: the inlined frame's call in tail position; a profile by
+   mechanism, so that each step's projection is a measured share. The
+   rest was re-split in V8's frame -- the levels' blocks appended to
+   their windows, measured, made a level's frame 37 to 80 slots at the
+   median against the 32 a frame the stack holds at the frame limit --
+   as one design landed in these steps, each its own landing:
+   - exits that translate, then write: every exit, Go's and a native
+     stub's, reads the whole frame state into a buffer of the runtime's
+     before it writes the interpreter's frame and its inlined frames,
+     and a call's entry checks the room for its code's largest
+     expansion; no layout change;
+   - one return and one entry: records for optimized calls, the return
+     through the continuation, lazy deoptimization by rewriting the
+     continuation a frame returns to (the same translation), throws
+     through the continuation's second address, a level expanded only
+     where it is the stack's top, the entry word naming optimized code,
+     the bridge gone;
+   - the optimized frame in V8's shape: the record, the window's
+     parameter part the caller writes, and a region the code sizes -- a
+     header of the level's few words, spill slots, keep cells, loops'
+     slots, the windows of the inlined frames native calls are made
+     from, and the homes of the interpreter's registers the code reads
+     from memory -- the registers past the parameters not reserved where
+     a native call entered; one context for the runtime, the array of
+     contexts, its limit and its 17 KB a level gone;
+   - the generic call, jitIn gone;
+   - a frame's own call in tail position given up natively;
+   - the docs and the census.
+   Measured for the frame before it is built (every code one run of
+   each suite compiles, on a Threadripper PRO 9985WX): without its
+   header it is the interpreter's frame at the median, 3 slots smaller
+   to 7 larger across the V8 suite, Octane's Typescript, Are We Fast
+   Yet, the micro-benchmarks and ssr, since the allocator's spill slots
+   are about as many as a function's registers; the gain is the
+   contexts, not a smaller frame. Typed code and the Go handler table
+   keep Go's own loop.
 2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
    served by the holder and the chain's validity cell; reads on
    strings, numbers and booleans through the megamorphic cache by their
