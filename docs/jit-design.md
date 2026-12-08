@@ -3432,7 +3432,15 @@ the bridge's own cost, below).
      (`carried_exit_loops` +4.6%).
    Designed first, with the layout, each tier's entry and return,
    deoptimization, exits, frame states, stack walks, the debugger and
-   the marking rule on it, and approved before it is built.
+   the marking rule on it, and approved before it is built. Approved
+   in these steps, each its own landing: the inlined frame's call in
+   tail position; a profile by mechanism, so that each step's
+   projection is a measured share; the levels' blocks on the value
+   stack, the array of contexts and its limit gone; one return with
+   deoptimization by the continuations a frame returns to, and one
+   entry by the entry word, the bridge gone; the generic call, jitIn
+   gone; a frame's own call in tail position given up natively.
+   Typed code and the Go handler table keep Go's own loop.
 2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
    served by the holder and the chain's validity cell; reads on
    strings, numbers and booleans through the megamorphic cache by their
