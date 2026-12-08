@@ -13,10 +13,12 @@ import (
 // fakeEnv, set in a process's environment, makes the test binary a fake
 // build of v8bench (fakeV8bench): "new" one with -perrun, "old" one from
 // before it. fakeFirstEnv is how much longer than its others Long's first
-// run is, 300 ms if it is not set.
+// run is, 300 ms if it is not set. fakeNamesEnv, comma-separated, names the
+// benchmarks it prints, Warm and Long if it is not set.
 const (
 	fakeEnv      = "PLACEMENTS_FAKE_V8BENCH"
 	fakeFirstEnv = "PLACEMENTS_FAKE_FIRST"
+	fakeNamesEnv = "PLACEMENTS_FAKE_NAMES"
 )
 
 func TestMain(m *testing.M) {
@@ -77,7 +79,11 @@ func fakeV8bench(kind string, args []string) int {
 	}
 	fmt.Println("go-quickjs, octane, fixed")
 	all := 0.0
-	for _, name := range []string{"Warm", "Long"} {
+	names := []string{"Warm", "Long"}
+	if v := os.Getenv(fakeNamesEnv); v != "" {
+		names = strings.Split(v, ",")
+	}
+	for _, name := range names {
 		if *only != "" && !strings.Contains(","+*only+",", ","+name+",") {
 			continue
 		}

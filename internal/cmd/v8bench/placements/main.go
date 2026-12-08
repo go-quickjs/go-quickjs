@@ -519,7 +519,10 @@ func padFile(p, m, data int) []byte {
 	return []byte(b.String())
 }
 
-var timeLine = regexp.MustCompile(`(?m)^(\w+)\s+([\d.]+) ms`)
+// timeLine is a line of v8bench's fixed mode: a benchmark and its time. A
+// name may have a hyphen, as Web Tooling's babel-minify, source-map and
+// uglify-js do.
+var timeLine = regexp.MustCompile(`(?m)^([\w-]+)\s+([\d.]+) ms`)
 
 // microLine is a line of v8bench's micro mode: a test, its count and the
 // time of one operation, in nanoseconds.
@@ -818,7 +821,7 @@ func steady(ms []float64) (float64, int) {
 }
 
 // runsLine is a line of v8bench -perrun's: a benchmark's runs' times.
-var runsLine = regexp.MustCompile(`(?m)^(\w+) runs ms:((?: [\d.]+)*)\s*$`)
+var runsLine = regexp.MustCompile(`(?m)^([\w-]+) runs ms:((?: [\d.]+)*)\s*$`)
 
 // parseRuns reads v8bench -perrun's runs' times, by benchmark.
 func parseRuns(out string) (map[string][]float64, error) {

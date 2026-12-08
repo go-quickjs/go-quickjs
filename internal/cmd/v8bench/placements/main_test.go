@@ -208,3 +208,25 @@ func TestPadsInOrder(t *testing.T) {
 		}
 	}
 }
+
+// A benchmark whose name has a hyphen -- Web Tooling's babel-minify,
+// source-map and uglify-js -- is compared too: its line of the fixed mode
+// and its runs' times (-perrun) are read, as every other's. Both had been
+// read as \w+ alone, and the three were left out of every comparison.
+func TestHyphenatedNamesCompared(t *testing.T) {
+	// Serial: sets the environment (t.Setenv), which the fake build reads.
+	out := fakeBuild(t, "new")
+	t.Setenv(fakeNamesEnv, "babel-minify,uglify-js,Long")
+	got := figures(t, out, "", runConfig{perRun: true})
+	for _, name := range []string{"babel-minify", "uglify-js"} {
+		if w, ok := got[name]; !ok || w.ms != 20 || w.reps != 10 || w.first != 100 {
+			t.Errorf("%s: %+v (found %v), want a steady 20 ms over 10 runs, its first 100", name, w, ok)
+		}
+	}
+	if l := got["Long"]; l.ms != 1800 {
+		t.Errorf("Long: %v ms, want 1800", l.ms)
+	}
+	if tot := got["TOTAL"]; tot.ms != 1840 {
+		t.Errorf("TOTAL %v, want 1840", tot.ms)
+	}
+}
