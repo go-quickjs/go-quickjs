@@ -3313,8 +3313,8 @@ interpreter's time, the typescript tool the worst (167 ms against
 interpreted, 467 ms with the baseline tier alone and 1,685 ms with both
 tiers (Ryzen 9 9950X3D2), each run 375 to 480 ms against the
 interpreter's 150: it never pays back. It was so before stage 6 too
-(2,481 ms at the stage's start against 2,224 after, on the Threadripper).
-What it loses, by cost:
+(2,481 ms at the stage's start against 2,224 after, on the
+Threadripper). What it loses, by cost:
 
 - **Deep calls in tail position leave native code.** A strict `return
   f(...)` compiles to a call in tail position, which native code gives
@@ -3333,9 +3333,9 @@ What it loses, by cost:
   constant space): ten runs 4,711 to 3,151 ms, the tenth 412 to 220,
   exits 1.30 million to 237,000. Inlined frames alone, which keep
   constant space: three runs 1,732 to 1,510 ms. V8 has no proper tail
-  calls, so its call is an ordinary call. The fix: in an inlined frame, an
-  ordinary native call, the inlined frame left out of the stack as the
-  interpreter leaves its frame; in a function's own frame, the frame
+  calls, so its call is an ordinary call. The fix: in an inlined frame,
+  an ordinary native call, the inlined frame left out of the stack as
+  the interpreter leaves its frame; in a function's own frame, the frame
   given up natively -- a jump through the callee's link where it has
   code, found at the call rather than when compiling, and the frame
   handed to the native loop in place where it has none.
@@ -3350,11 +3350,11 @@ What it loses, by cost:
   161 ms), the interim rule can go, and a first compile can call a
   site's target by its code once the interpreter's call cache has seen
   two closures of one function, as V8's feedback cell does.
-- **The runner's code budget.** The typescript tool holds about 40 MiB of
-  code, past v8bench's 32 MiB (`-jitmem`): 4,100 codes are dropped to
+- **The runner's code budget.** The typescript tool holds about 40 MiB
+  of code, past v8bench's 32 MiB (`-jitmem`): 4,100 codes are dropped to
   make room and each run compiles about 90 functions again. The
-  runtime's default is 64 MiB. Code size after inlining is the cause
-  (a 26-instruction function compiled to 38 KB).
+  runtime's default is 64 MiB. Code size after inlining is the cause (a
+  26-instruction function compiled to 38 KB).
 - **Background compiles' preparation.** Compiling in the background, as
   `qjs --jit` does where GOMAXPROCS is more than 1, the typescript tool
   takes 3.3 to 4.3 s: each compile's preparation on the goroutine takes
@@ -3364,19 +3364,19 @@ What it loses, by cost:
   the heap from the background thread. The walk should be bounded by the
   inliner's own budget in its order, or the worker ask for the callees
   it misses.
-- **Megamorphic method reads far up the prototype chain.** A
-  megamorphic read whose holder is more than `abi.MegaDepth` (6)
-  prototypes up calls Go: babylon makes 3.59 million such calls (7 up),
-  prettier the same reads 9 up. With the depth raised to 12, babylon
-  took 1,383 ms instead of 3,982 (interpreted 905) and prettier 1,572
-  instead of 2,228. V8's megamorphic entries check one validity cell of
-  the prototype chain whatever its depth; ours should keep the holder
-  and the chain's cell (`protoCell`, which the interpreter's caches
-  already use) and drop the limit.
+- **Megamorphic method reads far up the prototype chain.** A megamorphic
+  read whose holder is more than `abi.MegaDepth` (6) prototypes up calls
+  Go: babylon makes 3.59 million such calls (7 up), prettier the same
+  reads 9 up. With the depth raised to 12, babylon took 1,383 ms instead
+  of 3,982 (interpreted 905) and prettier 1,572 instead of 2,228. V8's
+  megamorphic entries check one validity cell of the prototype chain
+  whatever its depth; ours should keep the holder and the chain's cell
+  (`protoCell`, which the interpreter's caches already use) and drop the
+  limit.
 - **Reads on primitives.** prettier reads `.type` on strings 921,000
-  times through Go. A string has a map in V8, which its megamorphic cache
-  serves; ours should probe the cache by the primitive's prototype's
-  shape.
+  times through Go. A string has a map in V8, which its megamorphic
+  cache serves; ours should probe the cache by the primitive's
+  prototype's shape.
 
 `-jitreport`'s counts for a suite's first benchmark include loading the
 suite: the Web Tooling bundle's load is all of the 518,000 method reads
