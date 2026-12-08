@@ -349,14 +349,18 @@ func (r *Runtime) jitInMakeFrames() {
 			s.jitInDepthOff++
 		}
 		// Ended as a call of Go ends them -- the next free context, the
-		// depth, the stack's top and the levels' pins put back -- their
-		// frames left made, register frames still, whose receivers are
-		// their windows' (regFrameThis).
+		// depth and the stack's top put back, their levels' counts
+		// lowered -- without pinning the outer run's levels on goPinned
+		// (an inner run may already have pins past it, which its
+		// unpinning would clear, leaving this run's pinnedAt past
+		// goPinned's end). Their frames are left made, register frames
+		// still, whose receivers are their windows' (regFrameThis).
 		kinds := make([]uint8, len(made))
 		for k, f := range made {
 			kinds[k] = f.regKind
 		}
-		r.jitRegNestedEnd(&n, root)
+		r.jitRegNestedEndPin(&n, root, false)
+		s.jitInMadeLevels++
 		for k, f := range made {
 			f.regKind = kinds[k]
 		}

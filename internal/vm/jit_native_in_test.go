@@ -634,3 +634,115 @@ func TestJITContextStride(t *testing.T) {
 		}
 	}
 }
+
+// TestJITInMakeFramesDoesNotPinOuterRun has an outer run's native callee
+// call a function by the handlers (jitIn), which calls an inner run whose
+// own native callee pins code on goPinned via a call of Go and then reads
+// a TypeError's stack (jitMakeLazyFrames -> jitInMakeFrames) while the
+// inner run is still active; once the inner run leaves and unpins its own
+// slice of goPinned, the outer jitIn callee reads a stack again and leaves
+// through jitInEnd. Pinning the outer run's levels inside jitInMakeFrames
+// put its pins above the inner run's and left its pinnedAt past goPinned's
+// end, panicking in jitRegPinLevel and jitGoUnpin.
+func TestJITInMakeFramesDoesNotPinOuterRun(t *testing.T) {
+	const setup = `
+	function trace() {
+		try { null.p } catch (e) {
+			return e.stack.split(String.fromCharCode(10)).slice(1, 7).map(l => l.trim().split(" ")[1]).join("/")
+		}
+	}
+	function innerCallee(x) {
+		var a = pinHost(x);
+		var b = trace();
+		return a + ":" + b;
+	}
+	function innerRoot(x) {
+		var s = "";
+		for (var i = 0; i < 2; i++) s = innerCallee(x + i);
+		return s;
+	}
+	function bridgeCallee(x) {
+		var a = [x].map(innerRoot)[0];
+		var b = trace();
+		if (x % 3 === 0) throw new RangeError("bc" + x);
+		return a + "|" + b;
+	}
+	function outerMid2(x) {
+		var s = "";
+		for (var i = 0; i < 1; i++) {
+			try { s = bridgeCallee(x) } catch (e) { s = e.message }
+		}
+		return s;
+	}
+	function outerMid1(x) {
+		var s = "";
+		for (var i = 0; i < 1; i++) s = outerMid2(x);
+		return s;
+	}
+	function outerRoot(n) {
+		var out = "";
+		for (var i = 0; i < n; i++) out += outerMid1(i) + ";";
+		return out;
+	}`
+	run := func(t *testing.T, jitOn, tier bool) (string, [4]uint64, *Runtime) {
+		t.Helper()
+		var setEpoch func(uint64)
+		var epoch uint64
+		if jitOn {
+			setEpoch, epoch = jitFlushForTest(t), 1000
+		}
+		if jitOn {
+			setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = !tier })
+		}
+		cfg := Config{JIT: jitOn}.withNative(jitOn)
+		r := newTestRuntime(t, cfg)
+		if jitOn {
+			r.SetJITWarmUp(1, 1)
+		}
+		r.global.setOwnRaw(r.atoms.intern("pinHost"), Obj(r.newNativeFunc("pinHost", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+			if jitOn && len(args) > 0 && args[0].IsNumber() && int(args[0].num)%17 == 5 {
+				epoch += 4 * jitFlushAge
+				setEpoch(epoch)
+				rt.jit.flush()
+			}
+			return args[0], nil
+		})), propDefault)
+		if _, err := r.Run(compileForTest(t, setup)); err != nil {
+			t.Fatal(err)
+		}
+		if jitOn {
+			for _, name := range []string{"bridgeCallee", "trace"} {
+				jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+			}
+		}
+		v, err := r.Run(compileForTest(t, "outerRoot(80)"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n [4]uint64
+		n[0], n[1], n[2], n[3] = r.JITInCounts()
+		return v.String().Go(), n, r
+	}
+	want, _, wantRT := run(t, false, false)
+	wantRT.Close()
+	for _, tc := range []struct{ tier, marking bool }{{true, false}, {true, true}, {false, false}, {false, true}} {
+		t.Run(fmt.Sprintf("baselineTier=%v/marking=%v", tc.tier, tc.marking), func(t *testing.T) {
+			nativeMarking(t, tc.marking)
+			if tc.marking {
+				jitMarkingForTest(t)
+			}
+			got, n, r := run(t, true, tc.tier)
+			defer r.Close()
+			if got != want {
+				t.Errorf("got %.200s, want %.200s", got, want)
+			}
+			if (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (n[0] == 0 || r.jit.jitInMadeLevels == 0) {
+				t.Errorf("no call made by the handlers, or no frames of one made by Go: counts %v, levels made %d", n, r.jit.jitInMadeLevels)
+			}
+			if len(r.jit.goPinned) != 0 || len(r.jit.regRetired) != 0 {
+				t.Errorf("left %d pinned, %d retired", len(r.jit.goPinned), len(r.jit.regRetired))
+			}
+			t.Logf("calls %d, left to Go %d, contexts %d, ends %d", n[0], n[1], n[2], n[3])
+		})
+	}
+}

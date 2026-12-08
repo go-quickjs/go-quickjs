@@ -4459,8 +4459,10 @@ code now (`jitRegCodeNow`):
   of them is read (`jitLazyLevels`) -- a stack trace, a function's caller,
   through `frameAt` -- room left for them below the calling level's frame,
   so that the depth of calls is what it would be, and are then made in the
-  realm the call was made in, as below, and pinned until the call returns
-  (`jitRegMakeLazy`, `jitRegLazyDone`, on the state's `regLazyLevels`).
+  realm the call was made in, as below, and pinned as the call returns
+  (`jitRegMakeLazy`, `jitRegLazyDone`, on the state's `regLazyLevels`) --
+  not where Go makes a `jitIn` call's frames to read them
+  (`jitInMakeFrames`), whose levels its own end pins.
   Levels among which a generator's resumption may be, each with its next's
   frame below its own, are all given frames for the call (`jitRegGensIn`,
   asked only once a link has had a generator entry, `regGens`): the

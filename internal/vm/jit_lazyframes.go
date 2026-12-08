@@ -13,9 +13,10 @@ import ()
 // runs: what it runs natively runs in contexts past idx. made says they
 // have been.
 //
-// The levels' code is pinned by none of it (the calling level's is): while
-// any call has put frames off, no code is closed (closeSSA,
-// jitCloseRetired), so that what the levels return to stays.
+// While the call runs, the levels' code is pinned by none of it (the
+// calling level's is): while any call has put frames off, no code is
+// closed (closeSSA, jitCloseRetired), so that what the levels return to
+// stays. The call's end pins it (jitRegLazyDone).
 type jitLazyLevels struct {
 	root, idx, depth int
 	made             bool

@@ -2772,17 +2772,36 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 // put off with it, its code let go of -- gone on in natively, or unwound
 // by Go at the exit it leaves at.
 func (r *Runtime) jitRegNestedEnd(n *jitNestedCall, root int) {
+	r.jitRegNestedEndPin(n, root, true)
+}
+
+// jitRegNestedEndPin is jitRegNestedEnd, the levels' code pinned to the
+// run in context root and the entries retired meanwhile closed only where
+// pin says the call ends. jitInMakeFrames ends a call it began only to
+// make Go's frames of a jitIn call under way, which may be an outer run's
+// while an inner run has pinned code of its own past it on goPinned:
+// pinned there, the outer run's code would lie past the inner run's, and
+// the inner run's unpinning, which cuts goPinned back to where its own
+// began, would leave the outer run's mark past goPinned's end. Its levels
+// stay in use until the call ends as long as the call is under way
+// (regCalled, closeSSA), and the call's end pins them in the order the
+// runs end (jitRegGoCallNested, jitInEnd).
+func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 	s := r.jit
 	s.ctxTop = n.ctxTop
 	r.jitRegPopLevel(n.f, n.l.wb, false)
 	if n.lazy != 0 {
-		r.jitRegLazyDone()
+		r.jitRegLazyDonePin(pin)
 	}
 	r.frameDepth = n.depthBefore
 	r.stackTop = n.top
-	r.jitRegPinLevel(root, n.l.e)
+	if pin {
+		r.jitRegPinLevel(root, n.l.e)
+	}
 	n.l.e.levels--
-	s.regClose(n.l.e)
+	if pin {
+		s.regClose(n.l.e)
+	}
 }
 
 // jitRegGensIn reports whether a level of the native calls in the contexts
@@ -2950,6 +2969,13 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 // (jitLazyDone), as the call returns: the frames made of them, if any
 // were, ended, and their code let go.
 func (r *Runtime) jitRegLazyDone() {
+	r.jitRegLazyDonePin(true)
+}
+
+// jitRegLazyDonePin is jitRegLazyDone, the levels' code pinned and the
+// entries retired meanwhile closed only where pin says the call ends
+// (jitRegNestedEndPin).
+func (r *Runtime) jitRegLazyDonePin(pin bool) {
 	s := r.jit
 	from := len(s.regLazyLevels)
 	lz := &s.lazy[len(s.lazy)-1]
@@ -2970,14 +2996,18 @@ func (r *Runtime) jitRegLazyDone() {
 			continue
 		}
 		// Gone on in natively once the call is done.
-		r.jitRegPinLevel(root, e)
+		if pin {
+			r.jitRegPinLevel(root, e)
+		}
 		e.levels--
-		s.regClose(e)
+		if pin {
+			s.regClose(e)
+		}
 	}
 	clear(s.regLazyLevels[from:])
 	clear(s.regLazyFrames[from:])
 	s.regLazyLevels, s.regLazyFrames = s.regLazyLevels[:from], s.regLazyFrames[:from]
-	if len(s.regRetired) != 0 {
+	if pin && len(s.regRetired) != 0 {
 		// Code the levels put off ran, let go of meanwhile (regClose).
 		s.jitRegCloseRetired()
 	}

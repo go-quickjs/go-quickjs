@@ -583,7 +583,11 @@ itself pushes the top frame or reads the top frame or the one past it,
 which is never among them. The levels' code stays open meanwhile: their
 contexts name it, which keeps the cache from dropping it (`regInUse`),
 and no code is closed while `jitIn` runs a level's callee (`closeSSA`,
-`jitCloseRetired`).
+`jitCloseRetired`). Making them pins nothing (`jitRegNestedEndPin`):
+`goPinned` is the running run's, cut back to where its pins began as the
+run leaves, and an outer run's pins put past an inner run's would be
+cut with them; the call's own end pins its levels, in the order the runs
+end.
 
 **What a call of Go did besides the call.** Go's call of a function from
 a level (`jitRegGoCallMade`, `jitRegGoCallNested`, `jitRegGoCallInlined`)

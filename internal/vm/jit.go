@@ -2044,9 +2044,13 @@ type jitState struct {
 	// fbScratch is the memory the runtime's synchronous optimizing
 	// compiles' feedback draws from (jitCompileScratch), one compile at a
 	// time (acquireFeedbackScratch), made at the first and kept as long as
-	// the state. Last, so that no offset native code reads of the fields
-	// before it moves.
+	// the state. Past the fields native code reads, so that no offset it
+	// reads moves.
 	fbScratch *jitCompileScratch
+	// jitInMadeLevels counts the levels jitInMakeFrames made Go's frames
+	// of: a test's, to see that the path it is about ran. Past the fields
+	// native code reads, as fbScratch is.
+	jitInMadeLevels uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
