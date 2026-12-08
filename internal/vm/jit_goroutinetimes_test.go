@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,11 +19,12 @@ func TestJITGoroutineTimes(t *testing.T) {
 	prog := compileForTest(t, regBackgroundSrc)
 	for _, background := range []bool{false, true} {
 		t.Run(map[bool]string{false: "spot", true: "background"}[background], func(t *testing.T) {
-			var ticks time.Duration
+			// The clock is read by the background worker as well as the
+			// runtime's goroutine.
+			var ticks atomic.Int64
 			jitTestSwitch(t, func(c *jitTestConfig) {
 				c.compileClock = func() time.Duration {
-					ticks += time.Microsecond
-					return ticks
+					return time.Duration(ticks.Add(int64(time.Microsecond)))
 				}
 			})
 			r := newTestRuntime(t, Config{JIT: true})
@@ -64,20 +66,20 @@ func TestJITGoroutineTimesLeaveOutHooks(t *testing.T) {
 	prog := compileForTest(t, regBackgroundSrc)
 	for _, background := range []bool{false, true} {
 		t.Run(map[bool]string{false: "spot", true: "background"}[background], func(t *testing.T) {
-			var ticks time.Duration
-			tiers, codes := 0, 0
+			// The clock and the hooks are called by the background worker as
+			// well as the runtime's goroutine.
+			var ticks, tiers, codes atomic.Int64
 			jitTestSwitch(t, func(c *jitTestConfig) {
 				c.compileClock = func() time.Duration {
-					ticks += time.Microsecond
-					return ticks
+					return time.Duration(ticks.Add(int64(time.Microsecond)))
 				}
 				c.tierHook = func(JITTierEvent) {
-					tiers++
-					ticks += time.Hour
+					tiers.Add(1)
+					ticks.Add(int64(time.Hour))
 				}
 				c.codeHook = func(JITFunction, []byte, *mir.Code) {
-					codes++
-					ticks += time.Hour
+					codes.Add(1)
+					ticks.Add(int64(time.Hour))
 				}
 			})
 			r := newTestRuntime(t, Config{JIT: true})
@@ -95,8 +97,8 @@ func TestJITGoroutineTimesLeaveOutHooks(t *testing.T) {
 				}
 			}
 			got := r.TakeJITGoroutineTimes()
-			if tiers == 0 || codes == 0 || got.Spots+got.Installs == 0 {
-				t.Fatalf("%d tier events, %d code records, times %+v: want compiles and hooks called", tiers, codes, got)
+			if tiers.Load() == 0 || codes.Load() == 0 || got.Spots+got.Installs == 0 {
+				t.Fatalf("%d tier events, %d code records, times %+v: want compiles and hooks called", tiers.Load(), codes.Load(), got)
 			}
 			if got.Spot >= time.Hour || got.Prepared >= time.Hour || got.Installed >= time.Hour {
 				t.Fatalf("times %+v: want the hooks' hours left out", got)
