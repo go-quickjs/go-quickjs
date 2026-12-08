@@ -2,6 +2,7 @@ package vm
 
 import (
 	"runtime"
+	"runtime/metrics"
 	"testing"
 )
 
@@ -21,7 +22,15 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 		t.Skip("builds a hundred megabytes of values")
 	}
 	live := func() int64 {
-		runtime.GC()
+		// What an earlier test left to cleanups and finalizers is freed
+		// only once they have run, which at one P may be after both
+		// collections: an earlier test's objects then went during a
+		// case, whose heap grew by less than it made (5.35 MB of
+		// objects, counted at 14.67, after TestJITSameWorkWhileMarking).
+		for range 2 {
+			runtime.GC()
+			waitCleanups()
+		}
 		runtime.GC()
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
@@ -97,5 +106,31 @@ function tree(d) {
 	}
 	if r.stackHigh != r.stackTop {
 		t.Errorf("stackHigh %d, top %d after ClearStop", r.stackHigh, r.stackTop)
+	}
+}
+
+// waitCleanups waits until every cleanup and finalizer the collector has
+// queued so far has run: the runtime's counts of those queued and run
+// (runtime/metrics) meet. Neither runs in any order -- cleanups run on
+// several goroutines at once -- so a cleanup of one's own, waited for,
+// would say nothing of the rest. Where Go has no such counts, it waits for
+// nothing.
+func waitCleanups() {
+	s := []metrics.Sample{
+		{Name: "/gc/cleanups/queued:cleanups"}, {Name: "/gc/cleanups/executed:cleanups"},
+		{Name: "/gc/finalizers/queued:finalizers"}, {Name: "/gc/finalizers/executed:finalizers"},
+	}
+	count := func(i int) uint64 {
+		if s[i].Value.Kind() != metrics.KindUint64 {
+			return 0
+		}
+		return s[i].Value.Uint64()
+	}
+	for {
+		metrics.Read(s)
+		if count(1) >= count(0) && count(3) >= count(2) {
+			return
+		}
+		runtime.Gosched()
 	}
 }
