@@ -3383,6 +3383,101 @@ suite: the Web Tooling bundle's load is all of the 518,000 method reads
 through Go and about 570 of the compiles the typescript tool's report
 lists.
 
+#### What is left after the one loop, and in what order
+
+Every item still open in stages 5 and 6 and in the follow-ups after the
+baseline tier's first landing, checked at the one loop's end (the code
+of `657583215`), with where each goes. The structural change comes
+first: the items it reshapes are measured again on the new code before
+any is worked on, since some will have changed or closed.
+
+What the one loop's end measured, on a Ryzen 5 3600 (fixed work, the
+median of three fresh-process runs): the V8 suite 802 ms interpreted,
+527 with the JIT, 493 compiling in the background; Octane 7,056, 4,169
+and 3,596; Are We Fast Yet 16,547, 4,383 and 4,469; ssr's Render 1,107,
+708 and 694. The JIT is slower than the interpreter on short first
+runs: the V8 suite's DeltaBlue 21.8 ms against 12.7 (76.9 against 12.8
+at one thread) and Richards 12.0 against 7.8, Octane's Richards,
+RayTrace, RegExp, PdfJS, CodeLoad and Box2D, ssr's FirstRender 229
+against 153; and on 34 micro-benchmarks by more than 5%
+(`stale_site_objects` 2.25 times, `local_append_read` 1.61,
+`scope_chain` 1.57, `json_stringify_proto_changes` 1.26,
+`object_create_fresh` 1.23, `try_throw_callee` 1.17). Typescript's one
+run with the JIT, 2,059 ms when the stage began, is 1,832 (1,448 in the
+background, against 1,480 interpreted).
+
+Closed by the time of this list: int32 loop counters (`e38ee9f16`), a
+number's string made natively (`ffc6e491f`, `f364d5de8`), and baseline
+code's calls of optimized code, which the bridge, the entry word and
+entries no longer judged now make without Go (what is left of them is
+the bridge's own cost, below).
+
+1. **The structural change: one frame layout and calling convention.**
+   The optimizing tier's levels on the value stack beside the records,
+   as V8's interpreted, baseline and optimized frames share one layout,
+   designed as one change to the call path with:
+   - calls in tail position given up natively, from a function's own
+     frame (a jump through the callee's link where it has code, the
+     frame handed to the native loop where it has none) and from an
+     inlined frame (an ordinary native call);
+   - the generic call through the callee's link for a site that learned
+     no target;
+   - the levels Go unwinds in a stretch Go's own loop runs, if the frame
+     model makes them the loop's frames;
+   - what it closes of stage 5's 1.5x over all register code, the cost
+     of a native call and of the bridge (about 165 instructions, some
+     8 ns a call), the call of a callee that keeps its arguments
+     (`args_read` +7.4% and Are We Fast Yet's Json 3 to 4% in the
+     interpreter) and the frame records' slot bound
+     (`carried_exit_loops` +4.6%).
+   Designed first, with the layout, each tier's entry and return,
+   deoptimization, exits, frame states, stack walks, the debugger and
+   the marking rule on it, and approved before it is built.
+2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
+   served by the holder and the chain's validity cell; reads on
+   strings, numbers and booleans through the megamorphic cache by their
+   prototype (V8-like: the prototype stands in for V8's map). PdfJS's
+   69,000 property reads through Go are almost all `charAt` on strings.
+3. **When to compile.** The interim called-often rule dropped; a first
+   compile calling a site's target by its code once the interpreter's
+   call cache saw two closures of one function; the optimizing tier's
+   budget (400 invocations, against TurboFan's 3,000, measured both ways
+   and decided by the project's owner). With it: whether a function a
+   bundle runs a handful of times earns baseline code, a budget's
+   restart at the caches' change rather than when it is spent, a kept
+   Program's counted runs lost with each template, the JIT's fixed cost
+   on a short first run, and Typescript's 11% more compiles.
+4. **Background compiles' preparation,** bounded by the inliner's own
+   budget in its order.
+5. **Calls native code still leaves to Go:** constructions made by the
+   handlers (which removes why Typescript's `Token` and
+   `ValueLocation` and Havlak's `UnionFindNode` are judged slow), a
+   call from an inlined frame to a known target with no code, jitIn's
+   "left: other" named (React's components in ProgramBundle, about
+   28,000 a run).
+6. **Hygiene:** retired code closed where its last level ends, a
+   test-build check of the pins' order, the background test's count
+   bounded by its compile's arrival, the realm kept per level for one
+   code called from two realms, typed baseline code flushed when
+   unused, a baseline compile's work counted, leaf calls made without
+   a frame counted; and whether background baseline installs should
+   make room through the optimizing tier's routine where on-the-spot
+   batches use the baseline tier's (to be checked, and fixed on its
+   own if wrong).
+7. **Call feedback:** what the handlers learn at a call read by the next
+   compile, as V8's feedback vector; an inlined polymorphic call's miss
+   made as a generic call; learned targets shared across a site's
+   inlined copies.
+8. **The micro-benchmarks the JIT runs slower than the interpreter,**
+   each profiled and grouped by cause.
+9. **The comparison's residue:** `relational_objects` about 5% over
+   the one loop's base, from the `In` words' extra load.
+
+Parked, each with its reason in its own entry above or below: the
+values stored for exits, property reads made again, arrays as escape
+analysis's candidates, DeltaBlue slower with cores to spare, the pools'
+refills; and a fast mode of the optimizing compiler, not pursued.
+
 #### A comparison that runs script from optimized code
 
 What V8 does: TurboFan compiles `<` whose feedback is any as a call of
