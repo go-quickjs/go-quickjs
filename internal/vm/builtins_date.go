@@ -97,19 +97,13 @@ func (r *Runtime) newDateObjectAt(proto *Object, t float64) *Object {
 	return o
 }
 
-// parseDate widens short ASCII input into stack storage for the parser.
-// Other strings supply their UTF-16 code units directly.
+// parseDate is Date.parse of s: an ASCII string read from its bytes
+// (date.Environment's ParseASCII), any other from its UTF-16 code units.
 func (r *Runtime) parseDate(s *String) float64 {
-	var buf [128]uint16
-	if !s.ascii || s.length > len(buf) || s.units16() != nil {
+	if !s.ascii || s.units16() != nil {
 		return r.dateEnv().Parse(s.codeUnits())
 	}
-	text := s.Go()
-	u := buf[:len(text)]
-	for i := range u {
-		u[i] = uint16(text[i])
-	}
-	return r.dateEnv().Parse(u)
+	return r.dateEnv().ParseASCII(s.Go())
 }
 
 // now returns the current time value, from the host's clock if one was
@@ -342,7 +336,13 @@ func (r *Runtime) initDateBuiltins() {
 	format("toString", (*date.Environment).String)
 	format("toDateString", (*date.Environment).DateString)
 	format("toTimeString", (*date.Environment).TimeString)
-	format("toUTCString", func(_ *date.Environment, t float64) string { return date.UTCString(t) })
+	r.defMethod(p, "toUTCString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		t, err := rt.dateValueOf(this, "Date.prototype.toUTCString")
+		if err != nil {
+			return Undefined, err
+		}
+		return Str(utcDateString[struct{}](t)), nil
+	})
 	// The three toLocale methods are Intl.DateTimeFormat with the fields each
 	// of them stands for, which is what ECMA-402 defines them as.
 	locale := func(name string, required, defaults intl.DateTimeComponents) {
@@ -529,4 +529,18 @@ func (r *Runtime) applyDateParts(d *date.Date, t float64, given []float64, start
 		return env.SetTime(d, v)
 	}
 	return env.SetLocalTime(d, v)
+}
+
+// utcDateString is toUTCString's text in one allocation, the String and
+// its bytes together (newStringBytes), which go-intl writes into
+// (date.AppendUTCString). Its instantiation lays it out apart from the
+// interpreter's hot code.
+func utcDateString[_ any](t float64) *String {
+	var buf [32]byte
+	text := date.AppendUTCString(buf[:0], t)
+	out, b := newStringBytes(len(text))
+	copy(b, text)
+	out.setBytes(b)
+	out.length, out.ascii = len(b), true
+	return out
 }

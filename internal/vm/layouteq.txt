@@ -25,7 +25,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17
@@ -344,7 +343,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17
@@ -715,7 +713,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17
@@ -1033,7 +1030,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17
@@ -1403,7 +1399,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17
@@ -1770,7 +1765,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17
@@ -2199,7 +2193,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17
@@ -2564,7 +2557,6 @@ eq type:.eq.GM16
 eq type:.eq.GM24
 eq type:.eq.GM2K6GGG
 eq type:.eq.GM33
-eq type:.eq.GM72
 eq type:.eq.GM8
 eq type:.eq.GM8GM16
 eq type:.eq.GM8GM24GM17

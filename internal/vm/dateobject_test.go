@@ -1,6 +1,12 @@
 package vm
 
-import "testing"
+import (
+	"math"
+	"testing"
+	"unicode/utf16"
+
+	"github.com/go-quickjs/go-intl/date"
+)
 
 // TestDateObjects pins Date objects made with their date in the same
 // allocation: each form of the constructor, a copy that is
@@ -36,4 +42,23 @@ f()`
 		t.Errorf("got %v, %v; want %s", got, err, want)
 	}
 	r.Close()
+}
+
+// toUTCString's text is go-intl's, in a String of its own bytes, and
+// Date.parse reads an ASCII string as it reads the same text in UTF-16.
+func TestDateTextFromBytes(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	for _, ms := range []float64{math.NaN(), -8.64e15, -62167219200001, 0, 1710054000000, 253402300799999, 8.64e15} {
+		s := utcDateString[struct{}](ms)
+		if want := date.UTCString(ms); s.Go() != want || !s.ascii || s.Len() != len(want) {
+			t.Fatalf("toUTCString of %v: %q, want %q", ms, s.Go(), want)
+		}
+		text := date.UTCString(ms)
+		got, want := r.parseDate(NewString(text)), r.dateEnv().Parse(utf16.Encode([]rune(text)))
+		if math.Float64bits(got) != math.Float64bits(want) && !(math.IsNaN(got) && math.IsNaN(want)) {
+			t.Fatalf("Date.parse(%q): %v from bytes, %v from code units", text, got, want)
+		}
+	}
 }
