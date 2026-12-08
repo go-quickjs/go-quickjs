@@ -41,6 +41,8 @@ func mappingAt(t *testing.T, address uint64) string {
 }
 
 func TestLinuxExecutableProtectionAndRelease(t *testing.T) {
+	// Serial: reads whether released code went to the process's pool of
+	// spare chunks.
 	loop, err := NewSSACode(nil, valueCode(t, 42, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +65,8 @@ func TestLinuxExecutableProtectionAndRelease(t *testing.T) {
 // chunk stays mapped while any of it is owned, and is unmapped with the
 // last.
 func TestLinuxArenaProtectionAndRelease(t *testing.T) {
+	// Serial: reads whether released code went to the process's pool of
+	// spare chunks.
 	a := NewArena()
 	var codes []*SSACode
 	for i := 0; i < 3; i++ {

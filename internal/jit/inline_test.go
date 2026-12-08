@@ -37,6 +37,7 @@ var compilerInlining = []struct {
 // does for the interpreter's. Skipped under -short: the builds take some
 // seconds unless the build cache has them.
 func TestCompilerInlining(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("builds the compilers' packages with -gcflags=-m")
 	}
@@ -50,6 +51,7 @@ func TestCompilerInlining(t *testing.T) {
 	const module = "github.com/go-quickjs/go-quickjs/internal/jit/"
 	for _, c := range compilerInlining {
 		t.Run(c.arch+"/"+c.pkg, func(t *testing.T) {
+			t.Parallel()
 			args := []string{"build", "-gcflags=" + module + c.pkg + "=-m", "./" + c.pkg}
 			cmd := exec.Command(gotool, args...)
 			cmd.Env = append(os.Environ(), "GOARCH="+c.arch, "GOOS=linux", "CGO_ENABLED=0")

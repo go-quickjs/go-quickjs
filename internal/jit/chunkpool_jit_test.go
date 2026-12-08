@@ -60,6 +60,8 @@ func settleChunks(t *testing.T) {
 // leaves the process's mappings at the pool's cap; a flush that finds none
 // taken since its last gives them all back.
 func TestChunkPoolCap(t *testing.T) {
+	// Serial: empties and counts the process's pool of spare chunks
+	// (SpareChunks, chunksMapped).
 	if !Supported() {
 		t.Skip("no native code")
 	}
@@ -119,6 +121,8 @@ func TestChunkPoolCap(t *testing.T) {
 // A spare chunk holds no code it held before, nor zero bytes: the code
 // placed in it is followed by traps to the chunk's end.
 func TestChunkPoolTraps(t *testing.T) {
+	// Serial: takes a released chunk back from the process's pool of spare
+	// chunks.
 	if !Supported() || !prefaults {
 		t.Skip("no spare chunks")
 	}

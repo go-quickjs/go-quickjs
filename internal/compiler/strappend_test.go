@@ -72,6 +72,7 @@ func compileStrict(t *testing.T, src string, opts Options) *bytecode.Function {
 // rule is that of strappend.go, and each case is what would be unsound, or
 // costly, were it taken.
 func TestOwnedAppends(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		src             string
 		stores, freezes int

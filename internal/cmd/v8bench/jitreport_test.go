@@ -134,6 +134,8 @@ func TestJITReportKeepsCodeMarks(t *testing.T) {
 // Two benchmarks in one runtime, then one in another, all compiling in
 // the background: every count is its own, none negative.
 func TestJITReportCountsEachBenchmark(t *testing.T) {
+	// Serial: replaces os.Stdout and the report's package state
+	// (jitReport).
 	if !jit.Supported() {
 		t.Skip("no JIT in this build")
 	}

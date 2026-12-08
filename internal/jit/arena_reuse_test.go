@@ -66,6 +66,7 @@ func TestReusingArena(t *testing.T) {
 // space before it is placed in later, and the batch's own once released.
 // Where code is written in a thread's window, it follows the code before.
 func TestReusingArenaApart(t *testing.T) {
+	t.Parallel()
 	a := NewReusingArena()
 	first, err := PlaceRaw(a, make([]byte, 100))
 	if err != nil {

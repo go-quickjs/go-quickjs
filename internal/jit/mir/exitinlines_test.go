@@ -14,6 +14,7 @@ import (
 // one of another kind, and leaves that run as it was; a call's state,
 // which does not share, appends a run of its own.
 func TestExitInlines(t *testing.T) {
+	t.Parallel()
 	for _, depth := range []int{1, 3, 50} {
 		var inner *ssa.InlineState
 		for i := range depth {

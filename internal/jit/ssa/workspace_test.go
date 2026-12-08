@@ -11,6 +11,7 @@ import (
 // Keep two results live to check that each request owns its storage, with
 // and without a workspace, and repeat after rewinding the workspace.
 func TestWorkspaceMetadata(t *testing.T) {
+	// Serial: counts the process's allocations (testing.AllocsPerRun).
 	for _, tc := range []struct {
 		name string
 		make func(*Func) bool

@@ -340,6 +340,7 @@ func TestCharCodeMicrobenchmarks(t *testing.T) {
 
 // The codePointAt, at and charAt rows give Node's answers.
 func TestStringUnitMicrobenchmarks(t *testing.T) {
+	t.Parallel()
 	rt := quickjs.New()
 	defer rt.Close()
 	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
@@ -555,6 +556,7 @@ func TestWeakMapDeleteLiveMicrobenchmark(t *testing.T) {
 // The rows of sites that met numbers or BigInts of the int64 range alone
 // meeting others give Node's answers.
 func TestStaleSiteMicrobenchmarks(t *testing.T) {
+	t.Parallel()
 	rt := quickjs.New()
 	defer rt.Close()
 	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {

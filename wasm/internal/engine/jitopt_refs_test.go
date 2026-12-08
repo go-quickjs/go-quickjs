@@ -290,8 +290,10 @@ const optImportRefsWAT = `(module
 // at its place among the parameters, a reference in its position's
 // reference slot -- and takes the results back from theirs.
 func TestOptImportRefs(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"idle", "marking", "clobbered"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			if mode != "idle" {
 				jitMarkingForTest(t, mode == "clobbered")
 			}

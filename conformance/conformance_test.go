@@ -88,6 +88,8 @@ var unsupportedFeatures = map[string]string{
 var knownDifferences = map[string]string{}
 
 func TestConformance(t *testing.T) {
+	// Serial: runs the suite on every CPU itself and reports the process's
+	// peak memory and collections (memstat).
 	suite, err := conformance.Open("")
 	if err != nil {
 		t.Fatalf("opening the suite: %v", err)

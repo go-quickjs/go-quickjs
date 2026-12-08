@@ -217,6 +217,7 @@ func TestFinishJmpNear(t *testing.T) {
 // bytes, alignments padded at once; Finish moves nothing, patching each
 // displacement to its label, and fails on a near jump past its reach.
 func TestFinishSized(t *testing.T) {
+	t.Parallel()
 	var a Asm
 	a.Sized = true
 	top, far, near, end := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()

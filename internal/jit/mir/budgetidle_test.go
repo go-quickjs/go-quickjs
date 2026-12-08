@@ -20,6 +20,7 @@ import (
 // the budget's register first, the loop had counted in memory, a load and
 // a store on every turn, for values only its exits' states named.
 func TestBudgetKeepsRegisterOverIdleValues(t *testing.T) {
+	t.Parallel()
 	var s strings.Builder
 	s.WriteString("function f(a, n) {")
 	const idle = 7

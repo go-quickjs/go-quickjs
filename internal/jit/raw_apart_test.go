@@ -42,6 +42,7 @@ func storeCode(v uint32, n int) []byte {
 // stopping it: were a page that code is in made writable meanwhile, the
 // goroutines running it would fault.
 func TestPlaceRawApart(t *testing.T) {
+	// Serial: waits for goroutines' runs against a deadline.
 	if !Supported() {
 		t.Skip("no native code")
 	}

@@ -14,6 +14,7 @@ import (
 // of the binary's statics, which linux/amd64 loads from 0x400000, below
 // 1<<32, differ between two builds and are left out; a PC is not.
 func TestCodeStatesLeavesOutStatics(t *testing.T) {
+	t.Parallel()
 	code := func(cell, barrier uint64, pc uint32) *mir.Code {
 		enc := &abi.Encoding{UndefinedCell: cell, WriteBarrier: barrier, Undefined: 0xfff9800000000001}
 		f := &abi.ExitFrame{Locals: 4, Enc: enc}

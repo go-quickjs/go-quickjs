@@ -10,6 +10,7 @@ import (
 // binding. Returning the binding publishes its value even when the
 // instruction immediately before the return wrote it.
 func TestRegSoleLocals(t *testing.T) {
+	t.Parallel()
 	fns := regFunctions(t, `
 		function digits(n) {
 			var k, q, r, t, s = "";

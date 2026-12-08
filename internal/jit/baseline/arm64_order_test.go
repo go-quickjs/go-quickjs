@@ -15,6 +15,7 @@ import (
 // (rused), whether or not the own entry's stamp could serve a site of
 // another kind.
 func TestSetPropDictAsksRoutinesInOrder(t *testing.T) {
+	t.Parallel()
 	l := *stampLayout
 	l.SharedSize = 8
 	l.Props.CtxDictShape = 200

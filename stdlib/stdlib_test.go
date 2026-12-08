@@ -1272,6 +1272,7 @@ func TestCommandsEnvironment(t *testing.T) {
 }
 
 func TestProcessEvents(t *testing.T) {
+	t.Parallel()
 	out, _ := run(t, stdlib.Config{Process: &stdlib.Process{}}, `
 		process.on("custom", (a, b) => console.log("heard", a, b))
 		console.log(process.emit("custom", 1, 2))

@@ -50,6 +50,7 @@ func stampCases(l *Layout) []stampCase {
 // to the code its sequence emits with them: the same words, branches and
 // labels, the code finished with its labels bound after it.
 func TestStampsAsEmitted(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	for _, sc := range stampCases(stampLayout) {
 		emit := func(stamped bool, ops []int64) []byte {

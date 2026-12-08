@@ -12,6 +12,8 @@ import (
 )
 
 func TestWindowsExecutableProtectionAndRelease(t *testing.T) {
+	// Serial: reads whether released code went to the process's pool of
+	// spare chunks.
 	loop, err := NewSSACode(nil, valueCode(t, 42, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +45,8 @@ func TestWindowsExecutableProtectionAndRelease(t *testing.T) {
 // page; the chunk stays committed while any of it is owned, and is freed
 // with the last.
 func TestWindowsArenaProtectionAndRelease(t *testing.T) {
+	// Serial: reads whether released code went to the process's pool of
+	// spare chunks.
 	a := NewArena()
 	var codes []*SSACode
 	for i := 0; i < 3; i++ {

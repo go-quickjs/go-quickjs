@@ -279,6 +279,7 @@ func hostH(fn func(ctx context.Context, k uint64) uint64) Extern {
 // interpreter. The results are the same throughout, and the code never
 // holds more than the budget.
 func TestJITDropsAndRefuses(t *testing.T) {
+	// Serial: counts the process's compiles and refusals (ReadJITStats).
 	const n = 24
 	unit, tables := unitSize(t, n)
 	b := NewJITBudget(limitFor(t, n, tables+4*unit+unit/2, unit))

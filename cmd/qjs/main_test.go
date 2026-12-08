@@ -902,6 +902,7 @@ func TestJITFlag(t *testing.T) {
 // does by default, and --no-baseline turns it off (Node's --no-sparkplug);
 // without --jit it does nothing.
 func TestJITBaselineFlag(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args     []string
 		baseline bool

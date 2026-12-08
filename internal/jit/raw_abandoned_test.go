@@ -15,6 +15,8 @@ import (
 // its cleanup stopped. Placed apart, a batch's codes share a cleanup: an
 // abandoned one goes with the last of them.
 func TestRawCodeAbandonedIsReleased(t *testing.T) {
+	// Serial: waits a bounded time for the collector to release code
+	// (runtime.GC and sleeps).
 	waitMapped := func(a *Arena, want int) int {
 		t.Helper()
 		mapped := -1

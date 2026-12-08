@@ -71,6 +71,8 @@ func (f *fetchCounter) load(ctx context.Context, req quickjs.ModuleRequest, done
 // at a time, and evaluated in the order the graph names them, whatever order
 // they arrive in.
 func TestAsyncModuleLoaderGraph(t *testing.T) {
+	// Serial: orders its module fetches by time (each answered after a
+	// delay).
 	sources := map[string]string{
 		"/a.mjs":  `import "./a1.mjs"; order.push("a");`,
 		"/a1.mjs": `order.push("a1");`,

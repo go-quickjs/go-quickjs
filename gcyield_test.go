@@ -11,6 +11,7 @@ import (
 // and one made with WithGCYield(false) never asks and never waits; both
 // compute the same.
 func TestWithGCYield(t *testing.T) {
+	// Serial: sets GOMAXPROCS.
 	const src = `(() => {
 		let keep = [], sum = 0;
 		for (let i = 0; i < 300000; i++) {

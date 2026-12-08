@@ -9,6 +9,7 @@ import (
 // A zone's slices are each their own memory, of their capacity, kept
 // through collections, and handed out again after Reset.
 func TestZone(t *testing.T) {
+	t.Parallel()
 	var z Zone
 	type rec struct {
 		a, b int32
@@ -67,6 +68,7 @@ func TestZone(t *testing.T) {
 // A type that holds a Go pointer is refused: the collector would not see
 // it in a zone.
 func TestZonePointerFree(t *testing.T) {
+	t.Parallel()
 	var z Zone
 	defer z.Release()
 	type ok struct {
@@ -103,6 +105,8 @@ func TestZonePointerFree(t *testing.T) {
 // go of theirs, and none after a flush that finds none taken since its
 // last.
 func TestZoneSpares(t *testing.T) {
+	// Serial: empties and counts the process's pool of spare zone chunks
+	// (Spares).
 	if !mapped {
 		t.Skip("no mappings")
 	}
@@ -142,6 +146,8 @@ func TestZoneSpares(t *testing.T) {
 // once in a while in CI, where the pool's goroutine filled it while they
 // ran ("2 spares after an idle flush").
 func TestZoneSparesTakenBeforeFlush(t *testing.T) {
+	// Serial: empties and counts the process's pool of spare zone chunks
+	// (Spares).
 	if !mapped {
 		t.Skip("no mappings")
 	}

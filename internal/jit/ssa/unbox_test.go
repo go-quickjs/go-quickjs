@@ -628,6 +628,7 @@ func osrBuilds(t *testing.T, p *ir.Program, fb Feedback) []*Func {
 // any phi merges only the cell's reads: what the rounds before left dead
 // goes in every such function alike, not only where a phi is rewritten.
 func TestRematerializeUpvaluesAsksTheSweep(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		src   string
 		sweep bool

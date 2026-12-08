@@ -41,6 +41,7 @@ func regFunctions(t *testing.T, src string) map[string]*bytecode.Function {
 // is used, a closure's capture of a binding, and a compound assignment
 // into the binding's register.
 func TestRegisterBackendCode(t *testing.T) {
+	t.Parallel()
 	fns := regFunctions(t, `
 		function fib(k) { return k < 2 ? k : fib(k - 1) + fib(k - 2) }
 		function locals(n) { var j, a = 1, b = 2, c = 3, d = 4; for (j = 0; j < n; j++) { a = b; b = c; c = d; d = a } return a }

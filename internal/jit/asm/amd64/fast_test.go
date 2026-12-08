@@ -8,6 +8,7 @@ import (
 // memW writes what mem1 writes of a 64-bit operation with no prefix, for
 // every register, base and displacement's form.
 func TestMemW(t *testing.T) {
+	t.Parallel()
 	for _, op := range []byte{0x8B, 0x8D, 0x63, 0x03, 0x89} {
 		for reg := byte(0); reg < 16; reg++ {
 			for base := Reg(0); base < 16; base++ {
@@ -29,6 +30,7 @@ var testDisps = []int32{0, 1, -1, 127, -128, 128, -129, 0x7FFFFFFF, -0x80000000,
 // idx1 writes what rexX, the opcode and modrmIdx emit, for every register,
 // base, index (RSP is none), scale and displacement's form.
 func TestIdx1(t *testing.T) {
+	t.Parallel()
 	for _, w := range []bool{false, true} {
 		for reg := byte(0); reg < 16; reg++ {
 			for base := Reg(0); base < 16; base++ {
@@ -57,6 +59,7 @@ func TestIdx1(t *testing.T) {
 // memImm8, JmpMem and MovImm's 32-bit form write what the general
 // encoders (rex, emit, modrmMem, imm32) write.
 func TestImmForms(t *testing.T) {
+	t.Parallel()
 	for base := Reg(0); base < 16; base++ {
 		for _, disp := range testDisps {
 			for _, imm := range []byte{0, 1, 0x80, 0xFF} {
@@ -93,6 +96,7 @@ func TestImmForms(t *testing.T) {
 }
 
 func TestFusedStubs(t *testing.T) {
+	t.Parallel()
 	for _, off := range []int32{0, 8, 120, 127, 128, 256, 4096} {
 		for _, imm := range []uint32{0, 1, 0x12345678, 0xFFFFFFFF} {
 			var x, y Asm

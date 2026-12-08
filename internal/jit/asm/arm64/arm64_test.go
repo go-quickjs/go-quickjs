@@ -340,6 +340,7 @@ func TestFieldsAndLoads(t *testing.T) {
 // MovImm of a value under 32 bits: a MOVZ of the low half where it is
 // not 0, a MOVK of the high, the words the general case made.
 func TestMovImm32(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		v    uint64
 		want []uint32

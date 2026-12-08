@@ -224,6 +224,7 @@ func TestAppendFloatWholeNumbers(t *testing.T) {
 // A number of few places is written from its digits: what strconv writes is
 // what a shorter way must come to.
 func TestAppendFloatPlaces(t *testing.T) {
+	t.Parallel()
 	check := func(v float64) {
 		t.Helper()
 		got := string(AppendFloat(nil, v))

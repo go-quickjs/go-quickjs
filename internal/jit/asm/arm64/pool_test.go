@@ -253,6 +253,7 @@ func TestNoPoolInShortCode(t *testing.T) {
 // ErrOutOfRange, and the code is as it is without pools where none is
 // needed.
 func TestUnpooled(t *testing.T) {
+	t.Parallel()
 	for _, past := range []bool{false, true} {
 		a := Asm{Unpooled: true, narrow: 8}
 		end := a.NewLabel()
@@ -356,6 +357,7 @@ func TestLoadQTable(t *testing.T) {
 // LoadTable's loads read their tables' first 8 bytes in code longer than a
 // literal's reach, as LoadQTable's read 16.
 func TestLoadTable(t *testing.T) {
+	t.Parallel()
 	for _, narrow := range []uint{8, 4, 0} {
 		a := Asm{narrow: narrow}
 		const tables = 40

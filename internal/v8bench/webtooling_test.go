@@ -112,6 +112,7 @@ func TestWebtoolingUnpack(t *testing.T) {
 // The suite runs to its end, every benchmark once, without and with the
 // JIT, in a directory internal/cmd/v8bench/webtooling built cli.js into.
 func TestWebtoolingRuns(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("V8BENCH_WEBTOOLING_DIR")
 	if dir == "" {
 		t.Skip("set V8BENCH_WEBTOOLING_DIR to a directory internal/cmd/v8bench/webtooling built cli.js into")

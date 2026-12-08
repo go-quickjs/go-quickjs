@@ -30,6 +30,7 @@ type amd64StampCase struct {
 }
 
 func TestAMD64StampsAsEmitted(t *testing.T) {
+	t.Parallel()
 	l := stampLayoutAMD64
 	cases := []amd64StampCase{
 		{"moveSlot88", (*Compiler).segMoveSlot, []int64{0, 0}, []int64{7, 7}, 2},
@@ -116,6 +117,7 @@ func TestAMD64StampsAsEmitted(t *testing.T) {
 // long one, and where the sequence's own would be short the stamp does
 // not serve.
 func TestAMD64OwnedContNextBehind(t *testing.T) {
+	t.Parallel()
 	l := *stampLayoutAMD64
 	l.OwnedCont, l.BLTable = 0x12340000, 0x56780000
 	for _, B := range []uint16{3, 100} {

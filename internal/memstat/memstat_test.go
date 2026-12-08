@@ -10,6 +10,7 @@ import (
 // CPU and the live heap something, and a peak resident set no less than
 // the heap in use.
 func TestReadGC(t *testing.T) {
+	// Serial: reads the process's collector statistics and peak memory.
 	StartMarked()
 	b := ReadGC()
 	keep := make([][]byte, 0, 64)

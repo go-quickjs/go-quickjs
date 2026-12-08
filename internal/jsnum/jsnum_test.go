@@ -122,6 +122,7 @@ func TestFormatRadix(t *testing.T) {
 }
 
 func TestToNumber(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		in   string
 		want float64

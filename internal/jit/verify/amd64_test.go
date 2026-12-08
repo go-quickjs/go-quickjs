@@ -313,6 +313,7 @@ func TestAMD64Branches(t *testing.T) {
 // JccNear is a conditional jump of a byte's displacement in every
 // condition, and Sized code's conditional jump forward is one of 32 bits.
 func TestAMD64NearBranches(t *testing.T) {
+	t.Parallel()
 	for c := amd64.Cond(0); c < 16; c++ {
 		code := encode(func(a *amd64.Asm) {
 			l := a.NewLabel()
@@ -341,6 +342,7 @@ func TestAMD64NearBranches(t *testing.T) {
 // JmpReg jumps through every register, and LeaLabel takes a label's
 // address, RIP-relative, into every register.
 func TestAMD64IndirectJumps(t *testing.T) {
+	t.Parallel()
 	for _, r := range regs {
 		expect(t, "JmpReg", encode(func(a *amd64.Asm) { a.JmpReg(r) }), x86asm.JMP, r64(r))
 		for _, disp := range []int32{0, 8, -8, 127, 128, -129, 4096} {

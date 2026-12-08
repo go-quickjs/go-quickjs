@@ -84,6 +84,7 @@ func TestNativeRenumber(t *testing.T) {
 // moves on arm64 -- and apart where a constant of that range differs by
 // more than two builds' placements of one static do.
 func TestNativeStatics(t *testing.T) {
+	t.Parallel()
 	// mov r11d, imm32; test byte ptr [r11], 0xff
 	amd64 := func(imm uint32) []byte {
 		b := []byte{0x41, 0xBB, 0, 0, 0, 0, 0x41, 0xF6, 0x03, 0xFF}
