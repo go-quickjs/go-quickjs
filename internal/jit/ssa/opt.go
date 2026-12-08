@@ -1588,7 +1588,7 @@ var keptLive = func() (t [1 << 8]bool) {
 	for o := range t {
 		op := Op(o)
 		t[o] = op.isGuard() || op == OpFreeze || op == OpRandomF64 || op == OpLoopMark || op == OpHeapStore || op == OpTableCallee ||
-			op == OpCellNumStore || op == OpForInDone
+			op == OpCellNumStore || op == OpForInDone || op == OpJoinCheck
 	}
 	return t
 }()

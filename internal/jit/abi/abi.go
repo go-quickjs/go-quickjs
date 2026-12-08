@@ -1666,6 +1666,13 @@ const (
 	// interpreter, as V8 deoptimizes an activation lazily at its call's
 	// return.
 	ExitLazy
+	// ExitJoinLeft: a deep call's path that joins the code where the
+	// stack is shallow found, past the call, a cell the callee wrote that
+	// a value the code holds was read from (ssa's OpJoinCheck), and left
+	// through the routine ExitLazy's leaves by, with the callee's answer in
+	// the callee's context: Go goes on as at ExitLazy, the code still
+	// valid.
+	ExitJoinLeft
 )
 
 // Encoding is how the VM represents a value in memory: a number word (a

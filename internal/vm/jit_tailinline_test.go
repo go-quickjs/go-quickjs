@@ -11,8 +11,10 @@ import (
 // return this.items.hasSome(fn), what a class's strict code compiles a
 // forwarding method to -- and are inlined in their callers with what they
 // call: an inlined frame makes such a call as an ordinary one where the
-// stack is shallow, and leaves for Go where it is deep, Go making the
-// frame and the interpreter giving it up, as its own tail call does. The
+// stack is shallow, and where it is deep leaves for Go -- Go making the
+// frame and the interpreter giving it up, as its own tail call does --
+// unless the callee has code native callers call, which the call calls
+// with the frame left out (TestJITTailCallLeavesInlinedFrameOut). The
 // frames the call is inlined in count toward how deep it is (ssa's
 // OpTailRoom), as the interpreter's frames do: a stack trace taken past
 // them, from a throw inside the inlined frames, shows the frames the

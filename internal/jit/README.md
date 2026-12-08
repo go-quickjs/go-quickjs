@@ -4871,9 +4871,63 @@ rest; its captured bindings read in their cells (`Upvalues`); its result to
 the call's register -- and, where that is a register a closure captures,
 to its cell too, as a call's own result is stored (`storeCapturedAt`). A
 call in tail position is inlined behind its depth check, the root's
-`ssa.OpTailSelf` or `OpTailRoom`: shallow in the stack the callee runs
-inlined; deeper, where the interpreter gives the frame up to the callee,
-native code leaves for it to. An inlined accessor's window is its function, from a
+`ssa.OpTailSelf` or, in an inlined frame, a branch on the same depth
+(`ssa.OpTailShallow`, the frame's `tailDeep`): shallow in the stack the
+callee runs inlined; deeper, where the interpreter gives the frame up to
+the callee, the root's frame jumps to the callee's code where it has
+some (its native call sites, which the call's plan does not take, being
+inlined: `OpTailSelf`'s `Calls`), and an inlined frame of a call's, not
+a construction's, inlined at a call of the same form, a plain call's or a
+method's, makes the call natively with itself left out (`frameCallTail`,
+`InlineCache`'s `CallState`, `Value.LeftOut`): the call is described by
+the state at the frame's own call -- its caller waiting for the frame's
+answer, which is the callee's -- and its callee's level takes the
+context the frame's would have (`mir`'s `callSkip`), so that the frames
+Go makes of it, at an exit, a call of Go or a stack trace, are the
+interpreter's, the given frame not among them. Every way that call is not
+made natively -- a callee without code native callers call, a check that
+fails -- leaves at the frame's own state at the call, where the
+interpreter gives the frame up itself, never through a call of Go, which
+would make the frame. The call made natively goes on at the join with the
+frame's code where the stack is shallow -- unless a value escape analysis
+keeps out of the heap meets it there: escape analysis drops that path as
+it drops an entry's (its `deepJoin`, `syncEntries`), the call returning to
+the code's lazy exit instead (`InlineCache`'s `LazyReturn`, `mir`'s
+`tailReturn`), Go going on in the interpreter at the state it is
+described by with the callee's answer (`abi.ExitLazy`). An object a
+construction makes in the frame had met the call's result at the join's
+phi and been made on every path. An object the frames
+the call leaves in place name is made at the call, on its path alone
+(escape analysis's `leftOutState`), and the path dropped too, for the
+object made there would be made at the join, where the frame's code had
+not made it. A value read from a cell that is live across the call,
+which the call may write, is not kept where it is made for the call, as
+for another store (`ssa`'s keep.go), which would keep it on every path,
+the shallow ones too -- a red-black tree's lookup, its comparison's call
+in tail position inlined, had kept six values each time round its loop:
+the keep analysis copies such values on the call's path alone, into keep
+cells of their own before the call, with Go's write barrier while the
+collector marks as every keep, and checks them past it (`ssa.OpJoinCheck`,
+`mir`'s `joinCheck`): where each value's origin still holds the pointer
+word copied, the path goes on at the join, the values read there as
+anywhere; where the callee wrote one, the path leaves by the lazy exit's
+routine with the callee's answer (`abi.ExitJoinLeft`, docs/calls.md's
+"The lazy exit"). A path whose copies do not fit in the keep cells left
+is cut, as escape analysis cuts one. The call's block is laid out after
+the function's others (`ssa.Block`'s `Deferred`, `mir`'s `emitOrder`), as
+V8 lays out its deferred code. The state it is described by is made of
+its own `State` once the passes are done (`ssa.Func`'s `Finish`,
+`callStates`), the build only marking the call (`InlineCache`'s
+`LeavesFrame`): a state the build made had named values the passes
+removed from the call's `State`, which the verifier now checks. A callee whose body is a call in tail position --
+typescript's `inYieldContext() { return inContext(4096) }` -- is so inlined
+with its call by its callers, and may never be compiled on its own: what
+`jitdiff` reports of it as never compiled is that.
+Deep calls in tail position in inlined frames had
+left native code at every call, their callees then judged to leave too
+often: in three runs of Web Tooling's tools, the exits at calls in tail
+position went from 545,000 to 201,000 in acorn's and from 315,000 to
+212,000 in typescript's. An inlined accessor's window is its function, from a
 cell (`InlineSite`'s `FunctionCell`), the receiver and a setter's value, a
 getter's result the read's register. A construction's receiver is taken from
 the pool of the objects its code learned it makes, kept in a cell, in
@@ -5014,6 +5068,7 @@ register pc.
 | `ExitEnter` | A native call's callee had no code native callers may call. | Its frame is made, its arguments in it, and Go runs it from its start; its caller's code goes on after the call. |
 | `ExitTable` | The exit left its frame to Go to write. | Go writes it from the exit's description (`abi.ExitDescriptor`, `jit.ApplyExit`) and the registers it saved, then reads the exit's own kind. |
 | `ExitLazy` | A native callee returned into code invalidated while the call was under way (a dependency broke), at the code's lazy exit. | Go writes the level's frame from the call's state (`jit.ExpandCall`) and finishes the call in the interpreter with the callee's answer (`jitLazyLeft`). |
+| `ExitJoinLeft` | A deep call's path that joins the code found, past the call, a cell the callee wrote that a value the code holds was read from (`ssa.OpJoinCheck`), and left by the lazy exit's routine. | As at `ExitLazy`; the code stays valid. |
 
 **Descriptions share their states' nodes.** An `ExitTable` exit's
 description (`abi.ExitDescriptor`) is a node of its code's `ExitFrame.Tree`:

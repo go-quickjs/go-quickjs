@@ -1257,6 +1257,7 @@ func (c *core) findLazy() error {
 				uses[v.Shadow.ID]++
 			}
 			ref(v.State)
+			ref(v.LeftOut())
 		}
 		clean[b.ID] = kept
 		if b.Control != nil {
@@ -1392,7 +1393,7 @@ func frameKept(op ssa.Op) bool {
 // changes nothing it reads, its operands kept live to the branch.
 func fusable(op ssa.Op) (ok, pure bool) {
 	switch op {
-	case ssa.OpNot, ssa.OpCmpF64, ssa.OpCmpI64, ssa.OpCmpI32, ssa.OpStrictNullish, ssa.OpCellNone, ssa.OpObjectIs:
+	case ssa.OpNot, ssa.OpCmpF64, ssa.OpCmpI64, ssa.OpCmpI32, ssa.OpStrictNullish, ssa.OpCellNone, ssa.OpObjectIs, ssa.OpTailShallow:
 		return true, true
 	case ssa.OpLooseNullish, ssa.OpEqTagged, ssa.OpTypeIs, ssa.OpInstanceOf, ssa.OpTruth, ssa.OpKeyIs, ssa.OpCodeIs:
 		// They read the objects and strings their operands are, through
@@ -1521,13 +1522,43 @@ var edgeWeights = [4]int{1, 16, 256, 4096}
 // every turn (microbench's array_for and prop_in: 6 and 7% slower than
 // with no padding). Before the loop's first block only the ways into the
 // loop pass the padding.
-func (c *core) startsLoop(i int) bool {
+func (c *core) startsLoop(order []*ssa.Block, i int) bool {
 	m := c.loopMasks()
-	b := c.order[i]
+	b := order[i]
 	if i == 0 {
 		return m[b.ID] != 0
 	}
-	return m[b.ID]&^m[c.order[i-1].ID] != 0
+	return m[b.ID]&^m[order[i-1].ID] != 0
+}
+
+// emitOrder is the order the blocks are laid out in: the allocation's
+// (layout), but the blocks seldom run (ssa.Block's Deferred) after all
+// the others, as V8 lays out its deferred code, so that the code run
+// often is as short as it can be. The allocation's order, which the
+// registers' intervals are numbered by, is not changed: only where each
+// block's code lies.
+func (c *core) emitOrder() []*ssa.Block {
+	n := 0
+	for _, b := range c.order {
+		if b.Deferred {
+			n++
+		}
+	}
+	if n == 0 {
+		return c.order
+	}
+	out := make([]*ssa.Block, 0, len(c.order))
+	for _, b := range c.order {
+		if !b.Deferred {
+			out = append(out, b)
+		}
+	}
+	for _, b := range c.order {
+		if b.Deferred {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // numBlocks bounds f's block IDs.
@@ -1947,7 +1978,7 @@ func (c *core) allocate() error {
 			switch v.Op {
 			case ssa.OpPhi:
 				continue // phi arguments are used at their predecessors' ends
-			case ssa.OpCall, ssa.OpKeep, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell, ssa.OpMathCall:
+			case ssa.OpCall, ssa.OpKeep, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell, ssa.OpMathCall, ssa.OpJoinCheck:
 				kv = append(kv, v)
 				if v.Op == ssa.OpKeep {
 					c.keepRunAt(b, i, v)
@@ -2019,6 +2050,12 @@ func (c *core) allocate() error {
 				// pool Go fills, made again from its start: its operands
 				// are in its state.
 				at++
+			}
+			if lo := v.LeftOut(); lo != nil {
+				// A call made with its inlined frame left out writes the
+				// state it describes itself by (ssa.Value's LeftOut) before
+				// it calls: its values are used there too.
+				laterState(lo, p)
 			}
 			if !fused && i+1 < len(b.Values) && b.Values[i+1].State == v.State {
 				// The guards of one instruction share its state: what it
@@ -3316,6 +3353,12 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 				if w := v.Args[0]; writes(w) {
 					cell[v.ID] = w.Index + 1
 				}
+			case v.Op == ssa.OpJoinCheck:
+				// The call's answer, which a check that fails reads from
+				// its cell (the backends' joinCheck).
+				if w := v.Args[0]; writes(w) {
+					extend(w.Index, pos[w.ID], pos[v.ID])
+				}
 			case v.Op == ssa.OpPhi && v.Type == ssa.Source:
 				phis = c.appendValue(phis, v)
 			}
@@ -3673,6 +3716,17 @@ func (c *core) frameSize() int {
 		n = max(n, at+c.f.InlineCallsEnd-c.f.Locals)
 	}
 	return n
+}
+
+// leftOutSkip is callSkipOf the state a deep call checked by an
+// ssa.OpJoinCheck is described by (Value's LeftOut): how many contexts
+// on its callee runs, and the context before the callee's, which the
+// callee returns to, is from the level's.
+func leftOutSkip(call *ssa.Value) int {
+	if s := call.LeftOut(); s != nil && s.Inline != nil {
+		return callSkipOf(s)
+	}
+	return 0
 }
 
 // callSkipOf is how many inlined frames a native call of a function is

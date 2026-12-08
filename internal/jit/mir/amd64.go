@@ -104,6 +104,14 @@ type compiler struct {
 	// native call it finished (resumeCall), if the code makes any.
 	ret                 amd64.Label
 	retUsed, resumeUsed bool
+	// lazy is the lazy exit routine's label (lazyExit), where a deep
+	// call in tail position made natively returns to (tailReturn).
+	lazy     amd64.Label
+	lazyUsed bool
+	// joinLeft is the routine a deep call's path's check that fails
+	// leaves by (joinCheck), the lazy exit's with abi.ExitJoinLeft.
+	joinLeft     amd64.Label
+	joinLeftUsed bool
 	// retTail is where the code's returns to native callers go on
 	// (returnFast), once the first has made it.
 	retTail     amd64.Label
@@ -433,7 +441,8 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.labels[b.ID] = c.a.NewLabel()
 	}
 	callAt, resumeAt := -1, -1
-	for i, b := range c.order {
+	emit := c.emitOrder()
+	for i, b := range emit {
 		c.entered = nil
 		if f.CallEntry && b == c.entryAt(0) && b.PC < 0 {
 			// Go's entry at the start reads the frame's registers and
@@ -467,7 +476,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 				c.mark("call entry")
 				c.callEntry()
 			}
-			if c.startsLoop(i) {
+			if c.startsLoop(emit, i) {
 				// A loop's code starts a 64-byte line, the op cache's: so
 				// its lines are the same whatever comes before it in the
 				// function, and its hot code is in as few as its length
@@ -490,8 +499,8 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			}
 		}
 		var next *ssa.Block
-		if i+1 < len(c.order) {
-			next = c.order[i+1]
+		if i+1 < len(emit) {
+			next = emit[i+1]
 		}
 		c.block(b, next)
 	}
@@ -559,7 +568,15 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.resumeCall()
 		lazyAt = c.a.Len()
 		c.mark("routine lazy")
-		c.lazyExit()
+		if c.lazyUsed {
+			c.a.Bind(c.lazy)
+		}
+		c.lazyExit(abi.ExitLazy)
+		if c.joinLeftUsed {
+			c.mark("routine joinLeft")
+			c.a.Bind(c.joinLeft)
+			c.lazyExit(abi.ExitJoinLeft)
+		}
 	}
 	tailAt := -1
 	if c.f.TailEntry && c.f.CallEntry && c.entryAt(0) != nil {
@@ -1982,6 +1999,24 @@ func (c *compiler) resumeCall() {
 	c.returnTail()
 }
 
+// tailReturn is where v, a native call, returns to: back, past it, or,
+// for a call in tail position made where the stack is deep with its
+// inlined frame left out (ssa.Value's LeftOut), the code's lazy exit,
+// whose exit Go goes on from in the interpreter at the state the call is
+// described by, the frame's own call's, with the callee's answer
+// (abi.ExitLazy): the code does not go on past such a call, so that the
+// frame's code where the stack is shallow meets nothing of its at a join
+// (ssa's planInlined).
+func (c *compiler) tailReturn(v *ssa.Value, back amd64.Label) amd64.Label {
+	if v.IC == nil || !v.IC.LazyReturn {
+		return back
+	}
+	if !c.lazyUsed {
+		c.lazy, c.lazyUsed = c.a.NewLabel(), true
+	}
+	return c.lazy
+}
+
 // lazyExit is where a native call of the code returns once the code is
 // invalid (jit's SSACode.LazyExit, abi.ExitLazy): a callee's return has
 // left it in the caller's context, the answer in retNum and retRef. The
@@ -1992,8 +2027,10 @@ func (c *compiler) resumeCall() {
 // state, which it wrote before the call, describes the frame still. A call
 // made from an inlined frame returned to the context before its callee's,
 // past the level's (skipCtxs): the exit is the level's, back past the
-// contexts of the frames the call was made from (abi.LiveSkip).
-func (c *compiler) lazyExit() {
+// contexts of the frames the call was made from (abi.LiveSkip). kind is
+// abi.ExitLazy, or abi.ExitJoinLeft for a deep call's path's check that
+// fails (joinCheck), which comes here as such a return would.
+func (c *compiler) lazyExit(kind uint64) {
 	// callLink, the return's own address, is free; retNum and retRef are
 	// scratchA and scratchC.
 	c.a.Load(callLink, regCtx, abi.OffNext)
@@ -2006,8 +2043,42 @@ func (c *compiler) lazyExit() {
 	c.a.Load(regCtx, regCtx, abi.OffPrev)
 	c.a.Jmp(back)
 	c.a.Bind(done)
-	c.storeImm(regCtx, abi.OffExitKind, abi.ExitLazy, callLink)
+	c.storeImm(regCtx, abi.OffExitKind, kind, callLink)
 	c.a.Ret()
+}
+
+// joinCheck is a deep call's path's check past its call (ssa's
+// OpJoinCheck): each copy's pointer word, in its keep cell, against the
+// one its value's origin holds now. All the same, the path goes on. One
+// that differs leaves as the call would have returned to the lazy exit:
+// the answer's words in retNum and retRef, its number word the call's and
+// its pointer word in the call's keep cell, and the context the one before
+// the callee's, which the callee returned to (leftOutSkip) -- then the
+// lazy exit's routine, with abi.ExitJoinLeft (joinLeft). The path is laid
+// out after the function's others (ssa.Block's Deferred): none of it is
+// where the stack is shallow.
+func (c *compiler) joinCheck(v *ssa.Value) {
+	vs := int32(c.enc.ValueSize)
+	left, joined := c.a.NewLabel(), c.a.NewLabel()
+	for i := 1; i+1 < len(v.Args); i += 2 {
+		k, x := v.Args[i], v.Args[i+1]
+		c.pointerWord(x, c.gpr(x, scratchA))
+		c.a.CmpMem(scratchB, regCtx, abi.OffKeep+int32(k.Index)*vs+c.enc.RefOffset, true)
+		c.a.Jcc(amd64.CondNE, left)
+	}
+	c.a.Jmp(joined)
+	c.a.Bind(left)
+	call := v.Args[0]
+	c.gprInto(call, retNum)
+	c.a.Load(retRef, regCtx, abi.OffKeep+int32(call.Index)*vs+c.enc.RefOffset)
+	for range leftOutSkip(call) {
+		c.a.Load(regCtx, regCtx, abi.OffNext)
+	}
+	if !c.joinLeftUsed {
+		c.joinLeft, c.joinLeftUsed = c.a.NewLabel(), true
+	}
+	c.a.Jmp(c.joinLeft)
+	c.a.Bind(joined)
 }
 
 // callEntry is the function's call entry, where its native callers jump
@@ -2413,6 +2484,17 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
 		return
 	}
+	// A call in tail position with its inlined frame left out
+	// (ssa.Value's LeftOut): described by the state at that frame's own
+	// call, its callee in the frame's level, as many contexts on as that
+	// state is inlined deep; every way it is not made natively leaves at
+	// its own state, the frame's, where the interpreter makes it -- no call
+	// of Go, which would make the frame's frames.
+	ds := s
+	leftOut := v.LeftOut()
+	if leftOut != nil {
+		ds = leftOut
+	}
 	c.callV, c.callTop = v, c.a.NewLabel()
 	c.a.Bind(c.callTop)
 	defer func() { c.callV, c.allocDone, c.callSkip = nil, 0, 0 }()
@@ -2421,8 +2503,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// many contexts further on as it is inlined deep (callSkipOf); every
 	// way it does not make it natively leaves the frame, Go making the
 	// frames it is in (ssa.InlineState), as at any of their exits.
-	if s.Inline != nil && site.Go == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Literal {
-		c.callSkip = callSkipOf(s)
+	if ds.Inline != nil && site.Go == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Literal {
+		c.callSkip = callSkipOf(ds)
 	}
 	vs := int32(c.enc.ValueSize)
 	if site.Alloc && site.Argc == 1 && c.enc.CallGo != 0 && len(v.Args) <= abi.MaxGoArgs {
@@ -2491,6 +2573,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if c.enc.CallGo != 0 && (len(v.Args) <= abi.MaxGoArgs || windowGoCall(v, site)) {
 			join, generic = c.a.NewLabel(), true
 		}
+		if leftOut != nil {
+			// Its misses exit (goCall's).
+			goCold, goColdUsed = c.stubLabel(s, exitKind(v.Aux)), true
+		}
 		c.poolShade(sites)
 		if generic {
 			defer c.a.Bind(join)
@@ -2501,7 +2587,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	c.a.OpImm(amd64.Add, scratchB, int32(1+c.callSkip), true)
 	c.a.Load(scratchC, regCtx, abi.OffBounds)
 	c.a.CmpMem(scratchB, scratchC, abi.OffBoundsLevelLimit, true)
-	if generic && c.callSkip == 0 {
+	if generic && c.callSkip == 0 && leftOut == nil {
 		// None past the deepest the runtime has: the call is Go's, from
 		// native code, which runs the callee in the existing tiers, the
 		// code going on after it, as where its callee has no code -- a
@@ -2545,7 +2631,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// (genericCheck), from the root's frame or an inlined one's, its
 	// callee's context past the skips (nextCtx, skipCtxs). A forwarding
 	// call's too, register code's (genWindowForward).
-	gen := generic && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	gen := generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	// A call of one function has its operands -- the function, the
 	// receiver, the arguments -- written straight where the callee has
@@ -2669,7 +2755,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 				recv = v.Args[2]
 			}
 			c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
-			if forwardGo || win && generic && c.callSkip == 0 {
+			if forwardGo || win && generic && c.callSkip == 0 && leftOut == nil {
 				// Go coerces it, making the call from native code: register
 				// code's -- a sloppy G.call(null, ...) -- had left native
 				// code at every call.
@@ -2801,7 +2887,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	if direct {
 		skipLo, skipHi = ops, sp
 	}
-	st, recs := c.callState(v, s, skipLo, skipHi, site.Window, operands)
+	st, recs := c.callState(v, ds, skipLo, skipHi, site.Window, operands)
 	// Register code's call of functions none of which reads its function
 	// object leaves it out of the callee's window, for Go to find where it
 	// makes a frame of the callee's level (windowCallees).
@@ -2956,7 +3042,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	cs := amd64CallSetup{
 		site:       site,
 		st:         st,
-		back:       back,
+		back:       c.tailReturn(v, back),
 		vs:         vs,
 		sp:         sp,
 		calleeSlot: calleeSlot,
@@ -7585,6 +7671,22 @@ func (c *compiler) tailSelf(v *ssa.Value, guard guardTo) {
 	c.a.Bind(shallow)
 }
 
+// tailLevel compares the level a call in tail position is made in, past
+// the frames inlined in it, its call's included (v's Index), with the
+// level whose frame is tailCallDepth deep (abi.Bounds' TailLevel): below
+// it the stack is shallow (OpTailRoom, OpTailShallow). It uses scratchA
+// and scratchB.
+func (c *compiler) tailLevel(v *ssa.Value) {
+	c.a.Load(scratchA, regCtx, abi.OffLevel)
+	if v.Index != 0 {
+		// The frames inlined in the level, its call's included.
+		c.a.OpImm(amd64.Add, scratchA, int32(v.Index), true)
+	}
+	c.a.Load(scratchB, regCtx, abi.OffBounds)
+	c.a.Load(scratchB, scratchB, abi.OffBoundsTailLevel)
+	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+}
+
 // tailDeep is tailSelf's call deep in the stack, out of line: it leaves,
 // jumps or exits, or, where it has nothing to make, falls through to the
 // call made after it.
@@ -10245,6 +10347,9 @@ func (c *compiler) test(v *ssa.Value, t target) {
 	case ssa.OpObjectIs:
 		c.cmpWord(c.gpr(arg(0), scratchA), v.Const.Bits)
 		c.jumpIf(t, amd64.CondE)
+	case ssa.OpTailShallow:
+		c.tailLevel(v)
+		c.jumpIf(t, amd64.CondB)
 	case ssa.OpCodeIs:
 		c.codeIs(c.gpr(arg(0), scratchC), v.Calls()[0], guardLabel(c, t.no))
 		c.jumpIf(t, amd64.CondE)
@@ -14460,6 +14565,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.keep(v)
 	case ssa.OpKept:
 		c.setG(v, c.gpr(arg(1), scratchA))
+	case ssa.OpJoinCheck:
+		c.joinCheck(v)
 	case ssa.OpBigUnbox:
 		c.bigUnbox(v, c.guardFor(v))
 	case ssa.OpBigUnboxU64, ssa.OpBigLow, ssa.OpBigSign, ssa.OpAddW, ssa.OpSubW, ssa.OpMulW, ssa.OpAndW, ssa.OpOrW, ssa.OpXorW,
@@ -14548,14 +14655,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpAwaitReady:
 		c.awaitReady(v, guard)
 	case ssa.OpTailRoom:
-		c.a.Load(scratchA, regCtx, abi.OffLevel)
-		if v.Index != 0 {
-			// The frames inlined in the level, its call's included.
-			c.a.OpImm(amd64.Add, scratchA, int32(v.Index), true)
-		}
-		c.a.Load(scratchB, regCtx, abi.OffBounds)
-		c.a.Load(scratchB, scratchB, abi.OffBoundsTailLevel)
-		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+		c.tailLevel(v)
 		guard.jump(amd64.CondAE)
 	case ssa.OpPropRead:
 		c.property(v, c.guardFor(v))
@@ -14596,6 +14696,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpObjectIs:
 		c.cmpWord(c.gpr(arg(0), scratchA), v.Const.Bits)
 		c.a.Setcc(amd64.CondE, scratchA)
+		c.a.MovZX8(scratchA, scratchA)
+		c.setG(v, scratchA)
+	case ssa.OpTailShallow:
+		c.tailLevel(v)
+		c.a.Setcc(amd64.CondB, scratchA)
 		c.a.MovZX8(scratchA, scratchA)
 		c.setG(v, scratchA)
 	case ssa.OpCodeIs:

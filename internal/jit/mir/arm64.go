@@ -93,6 +93,13 @@ type a64Compiler struct {
 	// ret and resume are amd64's.
 	ret                 arm64.Label
 	retUsed, resumeUsed bool
+	// lazy is the lazy exit routine's label (lazyExit), where a deep
+	// call in tail position made natively returns to (tailReturn).
+	lazy     arm64.Label
+	lazyUsed bool
+	// joinLeft is amd64's (joinCheck).
+	joinLeft     arm64.Label
+	joinLeftUsed bool
 	// retTail is amd64's (returnFast).
 	retTail     arm64.Label
 	retTailUsed bool
@@ -322,7 +329,8 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.labels[b.ID] = c.a.NewLabel()
 	}
 	callAt, resumeAt := -1, -1
-	for i, b := range c.order {
+	emit := c.emitOrder()
+	for i, b := range emit {
 		c.entered = nil
 		if f.CallEntry && b == c.entryAt(0) && b.PC < 0 {
 			// As amd64's: Go's entry reads the frame's registers and jumps
@@ -357,8 +365,8 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			}
 		}
 		var next *ssa.Block
-		if i+1 < len(c.order) {
-			next = c.order[i+1]
+		if i+1 < len(emit) {
+			next = emit[i+1]
 		}
 		c.block(b, next)
 	}
@@ -411,7 +419,14 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		resumeAt = c.a.Len()
 		c.resumeCall()
 		lazyAt = c.a.Len()
-		c.lazyExit()
+		if c.lazyUsed {
+			c.a.Bind(c.lazy)
+		}
+		c.lazyExit(abi.ExitLazy)
+		if c.joinLeftUsed {
+			c.a.Bind(c.joinLeft)
+			c.lazyExit(abi.ExitJoinLeft)
+		}
 	}
 	tailAt := -1
 	if c.f.TailEntry && c.f.CallEntry && c.entryAt(0) != nil {
@@ -1854,9 +1869,21 @@ func (c *a64Compiler) resumeCall() {
 	c.returnTail()
 }
 
+// tailReturn is amd64's: back, or the lazy exit for a deep call in
+// tail position made natively.
+func (c *a64Compiler) tailReturn(v *ssa.Value, back arm64.Label) arm64.Label {
+	if v.IC == nil || !v.IC.LazyReturn {
+		return back
+	}
+	if !c.lazyUsed {
+		c.lazy, c.lazyUsed = c.a.NewLabel(), true
+	}
+	return c.lazy
+}
+
 // lazyExit is where a native call of the code returns once the code is
-// invalid, as amd64's.
-func (c *a64Compiler) lazyExit() {
+// invalid, as amd64's, kind its exit's.
+func (c *a64Compiler) lazyExit(kind uint64) {
 	// a64CallLink, the return's own address, is free; the answer is in
 	// a64RetNum and a64RetRef, a64A and a64C.
 	c.a.Load(a64CallLink, a64Ctx, abi.OffNext)
@@ -1870,9 +1897,35 @@ func (c *a64Compiler) lazyExit() {
 	c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
 	c.a.B(back)
 	c.a.Bind(done)
-	c.movImm(a64CallLink, abi.ExitLazy)
+	c.movImm(a64CallLink, kind)
 	c.a.Store(a64Ctx, abi.OffExitKind, a64CallLink)
 	c.a.Ret()
+}
+
+// joinCheck is amd64's.
+func (c *a64Compiler) joinCheck(v *ssa.Value) {
+	vs := int32(c.enc.ValueSize)
+	left, joined := c.a.NewLabel(), c.a.NewLabel()
+	for i := 1; i+1 < len(v.Args); i += 2 {
+		k, x := v.Args[i], v.Args[i+1]
+		c.pointerWord(x, c.gpr(x, a64A))
+		c.a.Load(a64C, a64Ctx, abi.OffKeep+int32(k.Index)*vs+c.enc.RefOffset)
+		c.a.Cmp(a64B, a64C, true)
+		c.a.BCond(arm64.NE, left)
+	}
+	c.a.B(joined)
+	c.a.Bind(left)
+	call := v.Args[0]
+	c.gprInto(call, a64RetNum)
+	c.a.Load(a64RetRef, a64Ctx, abi.OffKeep+int32(call.Index)*vs+c.enc.RefOffset)
+	for range leftOutSkip(call) {
+		c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
+	}
+	if !c.joinLeftUsed {
+		c.joinLeft, c.joinLeftUsed = c.a.NewLabel(), true
+	}
+	c.a.B(c.joinLeft)
+	c.a.Bind(joined)
 }
 
 // callEntry is the function's call entry, as amd64's. It uses every
@@ -2278,6 +2331,9 @@ func (c *a64Compiler) test(v *ssa.Value, t a64Target) {
 		c.movImm(a64B, v.Const.Bits)
 		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
 		c.jumpIf(t, arm64.EQ)
+	case ssa.OpTailShallow:
+		c.tailLevel(v)
+		c.jumpIf(t, arm64.LO)
 	case ssa.OpCodeIs:
 		c.codeIs(c.gpr(arg(0), a64C), v.Calls()[0], a64GuardLabel(c, t.no))
 		c.jumpIf(t, arm64.EQ)
@@ -4699,6 +4755,20 @@ func (c *a64Compiler) genFinish() {
 	c.returnTail()
 }
 
+// tailLevel is amd64's: the level a call in tail position is made in,
+// past v's Index of frames inlined in it, compared with abi.Bounds'
+// TailLevel. It uses a64A and a64B.
+func (c *a64Compiler) tailLevel(v *ssa.Value) {
+	c.a.Load(a64A, a64Ctx, abi.OffLevel)
+	if v.Index != 0 {
+		// The frames inlined in the level, its call's included.
+		c.a.AddImm(a64A, a64A, int64(v.Index), true)
+	}
+	c.a.Load(a64B, a64Ctx, abi.OffBounds)
+	c.a.Load(a64B, a64B, abi.OffBoundsTailLevel)
+	c.a.Cmp(a64A, a64B, true)
+}
+
 func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	sites, s := v.Calls(), v.State
 	stub := c.stubLabel(s, exitKind(v.Aux))
@@ -4706,14 +4776,22 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.a.B(stub)
 		return
 	}
+	// As amd64's: a call in tail position with its inlined frame left out
+	// (ssa.Value's LeftOut), described by that frame's own call's state,
+	// its misses exits at its own.
+	ds := s
+	leftOut := v.LeftOut()
+	if leftOut != nil {
+		ds = leftOut
+	}
 	c.callV, c.callTop = v, c.a.NewLabel()
 	c.a.Bind(c.callTop)
 	defer func() { c.callV, c.allocDone, c.callSkip = nil, 0, 0 }()
 	site := sites[0]
 	// As amd64's: a call of a function from an inlined frame runs its
 	// callee as many contexts further on as the frame is inlined deep.
-	if s.Inline != nil && site.Go == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Literal {
-		c.callSkip = callSkipOf(s)
+	if ds.Inline != nil && site.Go == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Literal {
+		c.callSkip = callSkipOf(ds)
 	}
 	vs := int32(c.enc.ValueSize)
 	if site.Alloc && site.Argc == 1 && c.enc.CallGo != 0 && len(v.Args) <= abi.MaxGoArgs {
@@ -4771,6 +4849,10 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if c.enc.CallGo != 0 && (len(v.Args) <= abi.MaxGoArgs || windowGoCall(v, site)) {
 			join, generic = c.a.NewLabel(), true
 		}
+		if leftOut != nil {
+			// Its misses exit (goCall's).
+			goCold, goColdUsed = stub, true
+		}
 		c.poolShade(sites)
 		if generic {
 			defer c.a.Bind(join)
@@ -4781,7 +4863,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	c.a.Load(a64C, a64Ctx, abi.OffBounds)
 	c.a.Load(a64C, a64C, abi.OffBoundsLevelLimit)
 	c.a.Cmp(a64B, a64C, true)
-	if generic && c.callSkip == 0 {
+	if generic && c.callSkip == 0 && leftOut == nil {
 		// As amd64's: none past the deepest context, the call Go's; one
 		// made from an inlined frame leaves it.
 		c.a.BCond(arm64.HS, goCall())
@@ -4814,7 +4896,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	checked := c.a.NewLabel()
 	// As amd64's: past its sites, any other function (genericCheck), from
 	// the root's frame or an inlined one's.
-	gen := generic && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	gen := generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	// As amd64's: a call of one function writes its operands where the
 	// callee has them, unrecorded.
@@ -4917,7 +4999,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			}
 			c.movImm(a64B, c.enc.Object)
 			c.a.Cmp(c.gpr(recv, a64A), a64B, true)
-			if forwardGo || win && generic && c.callSkip == 0 {
+			if forwardGo || win && generic && c.callSkip == 0 && leftOut == nil {
 				// As amd64's: Go coerces it.
 				c.a.BCond(arm64.NE, goCall())
 			} else {
@@ -5026,7 +5108,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	if direct {
 		skipLo, skipHi = ops, sp
 	}
-	st, recs := c.callState(v, s, skipLo, skipHi, site.Window, operands)
+	st, recs := c.callState(v, ds, skipLo, skipHi, site.Window, operands)
 	// As amd64's: the function left out of the window where no callee
 	// reads it (windowCallees).
 	callees := windowCallees(site, sites, gen)
@@ -5151,7 +5233,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	cs := a64CallSetup{
 		site:       site,
 		st:         st,
-		back:       back,
+		back:       c.tailReturn(v, back),
 		vs:         vs,
 		sp:         sp,
 		calleeSlot: calleeSlot,
@@ -12501,6 +12583,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.setG(v, a64A)
 	case ssa.OpKept:
 		c.setG(v, c.gpr(arg(1), a64A))
+	case ssa.OpJoinCheck:
+		c.joinCheck(v)
 	case ssa.OpFrameRoom:
 		if v.Key == ssa.FrameRoomLevels {
 			// The contexts alone, as amd64's.
@@ -12544,14 +12628,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpAwaitReady:
 		c.awaitReady(v, guard)
 	case ssa.OpTailRoom:
-		c.a.Load(a64A, a64Ctx, abi.OffLevel)
-		if v.Index != 0 {
-			// The frames inlined in the level, its call's included.
-			c.a.AddImm(a64A, a64A, int64(v.Index), true)
-		}
-		c.a.Load(a64B, a64Ctx, abi.OffBounds)
-		c.a.Load(a64B, a64B, abi.OffBoundsTailLevel)
-		c.a.Cmp(a64A, a64B, true)
+		c.tailLevel(v)
 		guard.jump(arm64.HS)
 	case ssa.OpSameObject:
 		if v.Index == 1 {
@@ -12652,6 +12729,10 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.movImm(a64B, v.Const.Bits)
 		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
 		c.a.Cset(a64A, arm64.EQ)
+		c.setG(v, a64A)
+	case ssa.OpTailShallow:
+		c.tailLevel(v)
+		c.a.Cset(a64A, arm64.LO)
 		c.setG(v, a64A)
 	case ssa.OpCodeIs:
 		miss, done := c.a.NewLabel(), c.a.NewLabel()

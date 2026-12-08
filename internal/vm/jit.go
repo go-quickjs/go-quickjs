@@ -1949,8 +1949,9 @@ type jitState struct {
 	blAt map[uintptr]struct{}
 	// depBreaks counts the code a broken dependency invalidated or found
 	// invalid, lazyPatched the native calls under way it sent to their
-	// code's lazy exit, and lazyExits the levels that left there
-	// (jit_deps.go): past the fields the handlers read.
+	// code's lazy exit, and lazyExits the levels that left there, by
+	// such a return or by a deep call's path's check that failed
+	// (abi.ExitJoinLeft) (jit_deps.go): past the fields the handlers read.
 	depBreaks, lazyPatched, lazyExits uint64
 	// depRefused counts the code invalid at its install, a dependency of
 	// which broke while it was compiled (jitDepsCommit).

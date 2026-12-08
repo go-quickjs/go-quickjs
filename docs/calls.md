@@ -22,6 +22,7 @@ document is the design of the calls they share.
 - [The entry word](#the-entry-word)
 - [Code a record returns into](#code-a-record-returns-into)
 - [The optimizing tier's driver](#the-optimizing-tiers-driver)
+- [The lazy exit](#the-lazy-exit)
 - [Throws](#throws)
 - [The bridge](#the-bridge)
 - [Judging code the bridge enters](#judging-code-the-bridge-enters)
@@ -232,6 +233,50 @@ runs them, where `jitRegUnwind` ran each in a native loop of its own
 (`jitRegRunLoopAt`), nested in Go's call; a stretch Go's own loop runs
 still unwinds so. `JITUnwoundLevels` counts the levels, `-jitreport`
 prints them.
+
+## The lazy exit
+
+Optimized code that makes a native call ends in a routine, the lazy
+exit (`mir`'s `lazyExit`), that a callee's return may go to instead of
+the code past the call: the answer's words in the return registers, the
+context the callee returned to -- the one before the callee's, past the
+contexts of the inlined frames the call was made from (`abi.LiveSkip`) --
+it stores the answer in the callee's context, walks back to the level's
+own and leaves with `abi.ExitLazy`. Go writes the level's frame from the
+state the call wrote before it was made (`jit.ExpandCall`) and finishes
+the call's instruction with the answer in the interpreter
+(`jitLazyLeft`): nothing of the code past the call runs. Three ways come
+there:
+
+- Code invalidated while a call into it is under way (a dependency
+  broke): Go rewrites the call's continuation to the routine
+  (`jitLazyFrames`), as V8 deoptimizes an activation lazily at its
+  call's return.
+- A deep call in tail position whose path the code does not go on past
+  (`InlineCache`'s `LazyReturn`), its continuation the routine from the
+  start (`mir`'s `tailReturn`).
+- A deep call's path that joins the code where the stack is shallow
+  checks, past the call, the values it copied before it -- those read
+  from cells live across the call, which the call may write, which the
+  code would otherwise keep on every path (`ssa`'s `OpJoinCheck`). One
+  whose cell the callee wrote leaves: the check puts the answer in the
+  return registers -- its number word the call's, its pointer word in
+  the call's keep cell -- walks the context forward to the one the
+  callee returned to, and jumps into the routine, which leaves with
+  `abi.ExitJoinLeft`, Go going on as at `ExitLazy`, the code still
+  valid. Nothing between the call's return and the check writes the
+  call's state or the context, so the state Go expands is the call's.
+
+They compose: a checked call under way in code that is invalidated
+meanwhile has its continuation rewritten like any other and returns to
+the routine directly, the check skipped -- past the call nothing of the
+invalid code runs, and Go needs no cell the check would read; a call
+that returns to its path is checked, and leaves, if it does, by the
+routine with the registers and the context a rewritten return would
+have given it. Where the level was unwound meanwhile (above), its caller
+goes on at the call's continuation in its code as before, the check
+included, and Go takes either exit kind from the unwound level as from
+one it entered.
 
 ## Throws
 

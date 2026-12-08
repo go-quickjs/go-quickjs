@@ -503,6 +503,13 @@ const (
 	// the VM keeps alive: which of a polymorphic call's inlined callees the
 	// call calls (inlinePoly), the branch on it to that callee's frame.
 	OpObjectIs // ptr -> bool
+	// OpTailShallow is whether a call in tail position made in an inlined
+	// frame is made where the stack is shallow (abi.Bounds' TailLevel), as
+	// OpTailRoom's Index counts it: the branch to the callee inlined at
+	// the call, where the interpreter makes the call as any call, or,
+	// deeper, to the call made natively with the inlined frame left out,
+	// where the interpreter gives the frame up (InlineCache's CallState).
+	OpTailShallow // -> bool
 
 	// BigInts in the int64 range, as V8's code makes its BigInt64 values:
 	// unboxed, their arithmetic native.
@@ -728,6 +735,19 @@ const (
 	// function, in the environment and realm, of its site (Calls' first),
 	// as OpSameCode checks it.
 	OpCodeIs // ptr -> bool
+	// OpJoinCheck is the check of a deep call's path that joins the
+	// frame's code where the stack is shallow (deepJoin), past the call
+	// (Args[0]): each value read from a cell that is live across the call,
+	// which the call may write (keepAcrossStores), was copied into a keep
+	// cell before the call, on the path alone (Args' keeps, each followed
+	// by its value); the check compares each cell's pointer word with the
+	// one the value's origin holds now. All the same, the origins still
+	// hold the values, and the path goes on at the join, the values read
+	// there as everywhere else, kept nowhere where the stack is shallow.
+	// One that differs leaves the code with the call's answer as the lazy
+	// exit does (abi.ExitJoinLeft): Go goes on in the interpreter at the
+	// state the call is described by. It never exits otherwise.
+	OpJoinCheck // tagged, (source, tagged)... -> none
 )
 
 // OpTailSelf's Key bits for register code's call (OpTailSelf): its Args
@@ -774,7 +794,7 @@ var opNames = [...]string{
 	OpCheckTrue: "checktrue", OpConstCell: "constcell", OpUpvalueCell: "upvaluecell", OpUpvalueStale: "upvaluestale", OpLocalCell: "localcell", OpPowF64: "powf",
 	OpMaxF64: "maxf", OpMinF64: "minf", OpFloorF64: "floorf", OpCeilF64: "ceilf", OpTruncF64: "truncf", OpRoundF64: "roundf",
 	OpSignF64: "signf", OpFroundF64: "froundf", OpMathCall: "mathcall", OpRandomF64: "randomf", OpAccessorIs: "accessoris",
-	OpCellNone: "cellnone", OpObjectIs: "objectis",
+	OpCellNone: "cellnone", OpObjectIs: "objectis", OpTailShallow: "tailshallow", OpJoinCheck: "joincheck",
 	OpBigUnbox: "bigunbox", OpBigBox: "bigbox", OpBigCell: "bigcell", OpAddI64: "addi64", OpSubI64: "subi64", OpMulI64: "muli64", OpCmpI64: "cmpi64", OpConstI64: "consti64",
 	OpBigUnboxU64: "bigunboxu", OpBigLow: "biglow", OpBigSign: "bigsign", OpAddW: "addw", OpSubW: "subw", OpMulW: "mulw",
 	OpAndW: "andw", OpOrW: "orw", OpXorW: "xorw", OpShlW: "shlw", OpShrW: "shrw", OpSarW: "sarw", OpZextW: "zextw", OpSextW: "sextw",
@@ -943,6 +963,24 @@ type InlineCache struct {
 	// consumes, whose words the call's state leaves out (Consumes).
 	Calls    []*CallSite
 	Consumed uint64
+	// CallState, for a call in tail position made natively from an
+	// inlined frame where the stack is deep (OpTailShallow), is the state
+	// at the call that inlined the frame: the frame left out, as the
+	// interpreter gives it up to the callee, the call's own state the
+	// caller's waiting for the frame's answer, which is the callee's. The
+	// call describes itself by it (mir's callState) and runs its callee
+	// where the frame's level would have been; its exits, every way it is
+	// not made natively, are the value's own State's, the frame's at the
+	// call, where the interpreter makes it.
+	CallState *FrameState
+	// LeavesFrame marks such a call from its build on: its CallState is
+	// made of its State once the passes are done (Func's Finish), so that
+	// it names the values the passes left the call's State.
+	LeavesFrame bool
+	// LazyReturn marks such a call whose path escape analysis dropped
+	// (escaper's leaveDeep): it returns to the code's lazy exit, not past
+	// itself.
+	LazyReturn bool
 	// Mega, for a read, is its site's Megamorphic (PropertySite); Scan its
 	// Scan. Try, for a megamorphic read's cell (OpPropCell), makes it none
 	// where it finds no property -- the receiver's own table and the
@@ -970,6 +1008,25 @@ func (v *Value) ConstString() (string, bool) {
 // Tries reports whether v, a property's cell, is none where it finds no
 // property, rather than exiting (InlineCache's Try).
 func (v *Value) Tries() bool { return v.IC != nil && v.IC.Try }
+
+// lazyReturn reports whether v is a call that returns to the code's lazy
+// exit (InlineCache's LazyReturn), its path cut: nothing of the code's is
+// used past it.
+func lazyReturn(v *Value) bool { return v.IC != nil && v.IC.LazyReturn }
+
+// LeavesFrame reports whether v is a call made with its inlined frame
+// left out where the stack is deep (InlineCache's LeavesFrame).
+func (v *Value) LeavesFrame() bool { return v.IC != nil && v.IC.LeavesFrame }
+
+// LeftOut is v's InlineCache's CallState: the state a call made from an
+// inlined frame left out describes itself by, once the function is
+// finished (Func's Finish), or nil.
+func (v *Value) LeftOut() *FrameState {
+	if v.IC == nil {
+		return nil
+	}
+	return v.IC.CallState
+}
 
 // Megamorphic reports whether v, a read, looks in the megamorphic cache
 // for a property a receiver's own table does not have (InlineCache).
@@ -1168,6 +1225,11 @@ type Block struct {
 	Header *FrameState
 	// PC is the bytecode PC the block starts at, or -1 for an entry block.
 	PC int
+	// Deferred marks a block seldom run, which the backends lay out after
+	// the function's other blocks, as V8 lays out its deferred code: a deep
+	// call in tail position made natively from an inlined frame, and where
+	// it goes on (the builder's planInlined).
+	Deferred bool
 	// LoopHeader marks a block a backward branch reaches; Backedge marks the
 	// edges into it from inside the loop (by predecessor index).
 	LoopHeader bool
@@ -1482,6 +1544,9 @@ type Func struct {
 	// shadowed is whether the phis' shadows and the stores' checks are
 	// made (Finish).
 	shadowed bool
+	// leavesFrame is whether a call leaves its inlined frame out
+	// (InlineCache's LeavesFrame), whose state Finish makes (callStates).
+	leavesFrame bool
 	// rounds is how many rounds Optimize took.
 	rounds int
 	// FactCounts is what knownFacts did: the checks and loads it found

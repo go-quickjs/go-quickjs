@@ -195,6 +195,19 @@ func checkDominance(f *Func) error {
 			if err := state(v.State, b, v, "", i); err != nil {
 				return err
 			}
+			if lo := v.LeftOut(); lo != nil {
+				// The state a call made with its inlined frame left out
+				// describes itself by: of the function's values, each
+				// made before the call, as its own State's (callStates).
+				for k, x := range lo.All() {
+					if x != nil && (x.ID >= len(at) || x.Block == nil || at[x.ID] >= len(x.Block.Values) || x.Block.Values[at[x.ID]] != x) {
+						return fmt.Errorf("ssa: %s's call state names %v in slot %d, which is no value of the function's", name(b, v), x, k)
+					}
+				}
+				if err := state(lo, b, v, " call", i); err != nil {
+					return err
+				}
+			}
 		}
 		if x := b.Control; x != nil && !made(x, b, len(b.Values)) {
 			return fmt.Errorf("ssa: %s's control %v of b%d does not dominate it", name(b, nil), x, x.Block.ID)

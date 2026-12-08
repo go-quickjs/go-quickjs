@@ -3339,6 +3339,24 @@ Threadripper). What it loses, by cost:
   given up natively -- a jump through the callee's link where it has
   code, found at the call rather than when compiling, and the frame
   handed to the native loop in place where it has none.
+  *Status:* the inlined frames' part landed first (step 0 of the frame
+  layout's steps): where the stack is deep, a call in tail position in
+  an inlined frame of a call's is made natively with the frame left out,
+  its callee's level where the frame's would have been, and a function's
+  own call in tail position of a callee it inlines jumps to that
+  callee's code (internal/jit/README.md, "The inlined frame"). Counted
+  over three runs of the four tools (a Threadripper PRO 9985WX): the
+  exits at calls in tail position, acorn 546,000 to 201,000, typescript
+  315,000 to 212,000, prettier 207,000 to 196,000, babylon 132,000 to
+  110,000; typescript's calls of Go to functions with code 222,000 to
+  176,000. Projected: the experiment's 1,732 to 1,510 ms over three
+  runs of the typescript tool. Measured (a Ryzen 5 3600, four
+  placements): Web Tooling 2.7% faster in all, typescript 6.7%, acorn
+  17.7%, babel 8.2%; Are We Fast Yet's CD 1.4% slower, its deep calls'
+  paths keeping nothing where the stack is shallow (OpJoinCheck), the
+  other suites level. What is left -- a function's own frame
+  calling a callee without code, or one not known when compiling -- is
+  step 5, on the frames of the value stack.
 - **Compiling on the runtime's goroutine.** 710 ms of the typescript
   tool's 1,756 (three runs), about 450 us a compile, recompiles 55% of
   it: the interim rule that compiles a callee its native callers call

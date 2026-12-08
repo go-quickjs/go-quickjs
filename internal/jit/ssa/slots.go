@@ -355,6 +355,57 @@ func (f *Func) slotKids(n int) []*slotNode {
 	return l
 }
 
+// truncSlots is nd, a node of height h whose first slot is start, with
+// its slots from end on left out: a node wholly below end shared as it
+// is, one across it made anew of what it has below, none for one past it.
+// A state made of another's first slots so shares all but the nodes on
+// the edge (callStates).
+func (f *Func) truncSlots(nd *slotNode, h, start, end int) *slotNode {
+	if nd == nil || start >= end {
+		return nil
+	}
+	if start+1<<(slotShift*(h+1)) <= end {
+		return nd
+	}
+	if h == 0 {
+		var keep uint64
+		n := 0
+		for m := nd.mask; m != 0; m &= m - 1 {
+			if k := bits.TrailingZeros64(m); start+k < end {
+				keep |= 1 << k
+				n++
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		c := f.newSlotNode(0, n)
+		c.mask = keep
+		c.vals = append(c.vals, nd.vals[:n]...)
+		return c
+	}
+	child := 1 << (slotShift * h)
+	var kids [slotFan]*slotNode
+	var keep uint64
+	n, i := 0, 0
+	for m := nd.mask; m != 0; m &= m - 1 {
+		k := bits.TrailingZeros64(m)
+		if t := f.truncSlots(nd.kids[i], h-1, start+k*child, end); t != nil {
+			keep |= 1 << k
+			kids[n] = t
+			n++
+		}
+		i++
+	}
+	if n == 0 {
+		return nil
+	}
+	c := f.newSlotNode(h, n)
+	c.mask = keep
+	c.kids = append(c.kids, kids[:n]...)
+	return c
+}
+
 // NumSlotNodes bounds the states' slot nodes' IDs, for tables by node.
 func (f *Func) NumSlotNodes() int { return int(f.nextNode) }
 

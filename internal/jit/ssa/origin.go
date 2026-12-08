@@ -169,6 +169,40 @@ func (f *Func) Finish() {
 		storeChecks(f)
 		f.shadowed, f.originsKept = true, true
 	}
+	callStates(f)
+}
+
+// callStates makes the state each call made with its inlined frame left
+// out describes itself by (InlineCache's CallState) of the call's own
+// State, once the passes are done: its frames past the innermost, the
+// frame left out -- the caller's waiting at its call of that frame, whose
+// answer is the callee's -- its slots below the frame's base. The build's
+// state at the frame's call was another state, which no pass but the
+// build's knew of: its values the passes had rewritten in the call's
+// State and in no other, or removed, or left as another compile's, where
+// a call's cache outlived the values it named.
+func callStates(f *Func) {
+	if !f.leavesFrame {
+		return
+	}
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if !v.LeavesFrame() {
+				continue
+			}
+			s := v.State
+			if s == nil || s.Inline == nil {
+				panic("ssa: a call made with its inlined frame left out has no inlined frame in its state")
+			}
+			in := s.Inline
+			c := f.newState(FrameState{PC: s.PC, Depth: s.Depth, Site: s.Site, Inline: in.Parent})
+			c.slots, c.height, c.n = f.truncSlots(s.slots, s.height, 0, in.Base), s.height, in.Base
+			v.IC.CallState = c
+		}
+	}
+	if verifyLiveness || f.CheckPasses {
+		f.checkPassNow("callStates")
+	}
 }
 
 // shadowMerges gives every ambiguous phi a shadow, and every phi that

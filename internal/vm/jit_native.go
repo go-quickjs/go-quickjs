@@ -3129,10 +3129,10 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: uerr, step: !gen}
 		break
 	}
-	if err == nil && ctx.ExitKind == abi.ExitLazy {
+	if err == nil && (ctx.ExitKind == abi.ExitLazy || ctx.ExitKind == abi.ExitJoinLeft) {
 		// A native call that returned into the code once a dependency of
-		// its broke (jitLazyFrames): a host exit at the call, which the
-		// callee answered (jitLazyLeft).
+		// its broke (jitLazyFrames), or whose deep path's check failed: a
+		// host exit at the call, which the callee answered (jitLazyLeft).
 		r.jitLazyLeft(idx, ctx, s.ssaCtxs[s.calleeCtxOf(idx)])
 	}
 	if run := &s.regRuns[idx]; run.given {

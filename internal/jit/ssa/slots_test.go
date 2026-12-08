@@ -157,3 +157,50 @@ func TestFrameStateSlotUses(t *testing.T) {
 		checkDense(t, s, dense[k])
 	}
 }
+
+// A state's first slots taken of another's (truncSlots, callStates) are
+// the other's below the end and none past it, past one node's 64 and past
+// 64², and the state they were taken of keeps its own.
+func TestFrameStateTruncSlots(t *testing.T) {
+	t.Parallel()
+	f := &Func{}
+	vals := make([]*Value, 50)
+	for i := range vals {
+		vals[i] = &Value{ID: i}
+	}
+	rng := rand.New(rand.NewSource(2))
+	for k := 0; k < 200; k++ {
+		n := []int{5, 64, 65, 200, 4096, 4097, 9000}[rng.Intn(7)]
+		s := &FrameState{n: n}
+		dense := make([]*Value, n)
+		f.openEdit()
+		for j := 0; j < 1+rng.Intn(60); j++ {
+			i := rng.Intn(n)
+			dense[i] = vals[rng.Intn(len(vals))]
+			f.setSlot(s, i, dense[i])
+		}
+		end := rng.Intn(n + 1)
+		c := &FrameState{n: end, height: s.height}
+		c.slots = f.truncSlots(s.slots, s.height, 0, end)
+		got := make([]*Value, end)
+		for i, v := range c.All() {
+			if i >= end {
+				t.Fatalf("state %d: slot %d past the end %d", k, i, end)
+			}
+			got[i] = v
+		}
+		for i := range end {
+			if got[i] != dense[i] {
+				t.Fatalf("state %d, end %d: slot %d is %v, want %v", k, end, i, got[i], dense[i])
+			}
+		}
+		if !c.checkSlots() {
+			t.Fatalf("state %d: the slots taken are malformed", k)
+		}
+		for i, v := range s.All() {
+			if dense[i] != v {
+				t.Fatalf("state %d: its own slot %d is %v, want %v", k, i, v, dense[i])
+			}
+		}
+	}
+}

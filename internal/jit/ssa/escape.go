@@ -437,6 +437,7 @@ func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
 		break
 	}
 	e.transform()
+	e.leaveDeep()
 	return true, e.dom
 }
 
@@ -581,7 +582,14 @@ func (e *escaper) escape(o *virtual) {
 // entryOf reports whether b is an entry's block escape analysis may drop:
 // one Go goes on at only after an instruction it ran (Entry's Resume), or a
 // loop's header's, where Go has never gone on (Entry's OSR).
+//
+// Or b is a deep call's (deepJoin): its path may be dropped as an entry's
+// is, the call returning to the code's lazy exit, past which Go goes on in
+// the interpreter, rather than to the join.
 func (e *escaper) entryOf(b *Block) bool {
+	if deepJoin(b) {
+		return true
+	}
 	if len(b.Preds) != 0 {
 		return false
 	}
@@ -662,8 +670,15 @@ func (e *escaper) classify() {
 			if v.Op == OpCall && v.State != nil && v.State.Inline != nil && frameCallable(v.Calls()[0]) {
 				// A call of a function from an inlined frame: Go makes the
 				// frames it is in while the callee runs (abi.CallState's
-				// Inlines), an object their slots name made.
-				e.inlineCallState(v.State)
+				// Inlines), an object their slots name made -- but for a
+				// call made with its innermost frame left out (LeftOut),
+				// whose frames are the others: that frame's slots are no
+				// frame's while the callee runs.
+				if v.LeavesFrame() {
+					e.leftOutState(v)
+				} else {
+					e.inlineCallState(v.State)
+				}
 			}
 		}
 		if r, o := e.roleOf(b.Control); r != roleNone {
@@ -957,6 +972,13 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 		if !slices.Contains(e.mats[v], o) {
 			e.mats[v] = append(e.mats[v], o)
 		}
+		if deepJoin(v.Block) && !slices.Contains(o.entries, v.Block) {
+			// Made on a deep call's path, which would have it made at the
+			// join too, where the path meets one it is not made on (merge):
+			// the path dropped instead (syncEntries), as one whose call's
+			// result meets the object there is.
+			o.entries = append(o.entries, v.Block)
+		}
 		return
 	}
 	e.escape(o)
@@ -1012,6 +1034,7 @@ func (e *escaper) scanStateNode(nd *slotNode, h int, bit uint8) {
 // call's from the innermost of them, name escape: Go makes their frames of
 // those slots while the call is under way, for a stack trace and the
 // frames' depth, where it could make no object without making it twice.
+
 func (e *escaper) inlineCallState(s *FrameState) {
 	if e.seenInline == nil {
 		e.seenInline = e.f.bools(e.f.nextState)
@@ -1032,6 +1055,24 @@ func (e *escaper) inlineCallState(s *FrameState) {
 		}
 		if r, o := e.roleOf(v); r != roleNone {
 			e.escape(o)
+		}
+	}
+}
+
+// leftOutState is inlineCallState of v, a call made with its innermost
+// inlined frame left out (Value's LeftOut), which never goes on past the
+// call (the builder's planInlined): the frames Go makes while the callee
+// runs are the others, and an object their slots name is made at the
+// call, on its path alone, as an operand is (use), not everywhere.
+func (e *escaper) leftOutState(v *Value) {
+	s := v.State
+	in := s.Inline
+	for in.Parent != nil {
+		in = in.Parent
+	}
+	for i, x := range s.All() {
+		if i >= in.Base && i < s.Inline.Base && x != nil {
+			e.use(v, -1, x)
 		}
 	}
 }
@@ -1135,6 +1176,17 @@ func (e *escaper) syncEntries() bool {
 			}
 		}
 	}
+	// And the deep calls' paths an object left unmade meets the join of.
+	for _, o := range e.objs {
+		if o.escaped {
+			continue
+		}
+		for _, b := range o.entries {
+			if deepJoin(b) && !slices.Contains(want, b) {
+				want = append(want, b)
+			}
+		}
+	}
 	if slices.Equal(want, e.dropped) {
 		return false
 	}
@@ -1168,11 +1220,83 @@ func (e *escaper) syncEntries() bool {
 			}
 		}
 	}
+	for _, b := range want {
+		if deepJoin(b) {
+			for _, s := range b.Succs {
+				if j := slices.Index(s.Preds, b); j >= 0 {
+					e.cut(s, j)
+				}
+			}
+		}
+	}
 	f.Entries = entries
 	e.dropped = want
 	reorder(f, e.cut)
 	e.dom = nil
 	return true
+}
+
+// deepJoin reports whether b is the block of a call in tail position made
+// natively with its inlined frame left out where the stack is deep, which
+// goes on at the join with the frame's code where the stack is shallow
+// (the builder's planInlined): a path escape analysis may drop, as an
+// entry's, where an object it leaves unmade meets the call's result there.
+func deepJoin(b *Block) bool {
+	if !b.Deferred || b.Kind != BlockPlain || len(b.Succs) != 1 {
+		return false
+	}
+	for i := len(b.Values) - 1; i >= 0; i-- {
+		if v := b.Values[i]; v.Op == OpCall {
+			return v.LeavesFrame()
+		}
+	}
+	return false
+}
+
+// leaveDeep ends each deep call's path dropped (deepJoin, syncEntries):
+// the call returns to the code's lazy exit (InlineCache's LazyReturn), Go
+// going on in the interpreter at the state the call is described by with
+// the callee's answer, and the block ends at an exit nothing reaches,
+// which names no value.
+func (e *escaper) leaveDeep() {
+	for _, b := range e.dropped {
+		if deepJoin(b) {
+			leaveDeepPath(e.f, b)
+		}
+	}
+}
+
+// leaveDeepPath ends deep call's path b, its edge to the join cut: the
+// call returns to the code's lazy exit (InlineCache's LazyReturn), and the
+// block ends at an exit nothing reaches, which names no value.
+func leaveDeepPath(f *Func, b *Block) {
+	for i := len(b.Values) - 1; i >= 0; i-- {
+		if v := b.Values[i]; v.Op == OpCall {
+			v.IC.LazyReturn = true
+			break
+		}
+	}
+	b.Succs = b.Succs[:0]
+	b.Kind, b.State, b.ExitKind = BlockExit, f.newState(FrameState{Site: -1}), ir.HostExit
+}
+
+// dropDeepJoin cuts deep call's path b's edge to its join, and the join's
+// phis' operands from it, for good (leaveDeepPath), as syncEntries cuts
+// one for a while.
+func dropDeepJoin(b *Block) {
+	for _, s := range b.Succs {
+		j := slices.Index(s.Preds, b)
+		if j < 0 {
+			continue
+		}
+		for _, v := range s.Values {
+			if v.Op == OpPhi {
+				v.Args = slices.Delete(slices.Clone(v.Args), j, j+1)
+			}
+		}
+		s.Preds = slices.Delete(slices.Clone(s.Preds), j, j+1)
+		s.Backedge = slices.Delete(slices.Clone(s.Backedge), j, j+1)
+	}
 }
 
 // dominators is the function's dominator tree, which only dropping

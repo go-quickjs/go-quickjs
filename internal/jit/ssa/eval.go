@@ -915,6 +915,11 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				o.Props[i] = x
 			case OpObjectIs:
 				vals[v.ID] = val{b: heap.Address != nil && heap.Address(a.p) == uintptr(v.Const.Bits)}
+			case OpTailShallow:
+				// The evaluator's stack is shallow.
+				vals[v.ID] = val{b: true}
+			case OpJoinCheck:
+				// Past a call, which the evaluator does not make: never met.
 			case OpSameCode:
 				// A function's closure, which the evaluator does not know.
 				return exit(v.State, ir.ExitKind(v.Aux))

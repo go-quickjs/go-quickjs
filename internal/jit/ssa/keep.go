@@ -24,6 +24,15 @@ package ssa
 // tenth of a compile's time. A keep where a value is made runs on paths
 // that reach no store as well, and a value made outside a loop whose
 // stores keep it is kept once, not each time round.
+//
+// But for a deep call's path that joins the frame's code (deepJoin), made
+// only where the stack is deep: a value kept where it is made for it would
+// be kept on every path, where the stack is shallow too -- a red-black
+// tree's lookup, whose comparison's call in tail position is inlined, kept
+// six values each time round its loop for it. What such a call would keep
+// is copied on its path alone, before it, and checked after it
+// (joinChecks, OpJoinCheck): the path goes on at the join where the call
+// wrote none of their cells, and leaves the code where it did.
 
 // keepAcrossStores keeps the values read from cells that are used after a
 // store that may write their cell (liveAcross, aliases), up to the build's
@@ -38,15 +47,18 @@ package ssa
 //
 // A store whose values do not all fit in the cells left is not kept for:
 // a call is then made by Go, a property store checks its cell against
-// theirs (storeChecks), and a BigInt's box makes the function unsafe.
+// theirs (storeChecks), and a BigInt's box makes the function unsafe. A
+// deep call's path whose copies do not fit is cut (joinChecks).
 func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	stores, live := liveAcross(f)
 	a := newAliases(f)
 	// kept marks, by value ID, the values kept, which order lists in the
-	// order they were found.
+	// order they were found; joins, the deep calls checked, with what each
+	// would have kept.
 	var kept []bool
 	var order []*Value
 	var ph keepPhis
+	var joins []joinSaves
 	room := f.keepLimit() - f.Keeps
 	for i, s := range stores {
 		key := anyKey
@@ -54,6 +66,8 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 			key = s.Key
 		}
 		from := len(order)
+		checked := checkedJoin(s)
+		var saves []*Value
 		for _, c := range live[i] {
 			if c.Op == OpKept || kept != nil && kept[c.ID] {
 				continue
@@ -77,11 +91,21 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 			if !may {
 				continue
 			}
+			if checked {
+				saves = append(saves, c)
+				continue
+			}
 			if kept == nil {
 				kept = f.bools(f.nextID)
 			}
 			kept[c.ID] = true
 			order = append(order, c)
+		}
+		if checked {
+			if len(saves) != 0 {
+				joins = append(joins, joinSaves{call: s, saves: saves})
+			}
+			continue
 		}
 		if len(order) == from {
 			continue
@@ -106,7 +130,13 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 		}
 	}
 	if len(order) == 0 {
-		return false, stores, live
+		if len(joins) == 0 {
+			return false, stores, live
+		}
+		if joinChecks(f, kept, joins) {
+			return true, nil, nil
+		}
+		return true, stores, live
 	}
 	// Where every phi kept was a merge of two sources (OriginAmbiguous) --
 	// a loaded value's origin is a cell's, as a copy's is -- no other
@@ -121,6 +151,9 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 		mend = mend && (c.Op != OpPhi || f.origins.At(c) == OriginAmbiguous)
 	}
 	made := keepWhereMade(f, kept, order)
+	if joinChecks(f, kept, joins) {
+		mend = false
+	}
 	if !mend {
 		return true, nil, nil
 	}
@@ -435,4 +468,77 @@ func fuseKeepRefs(f *Func) {
 			b.Values = kept
 		}
 	}
+}
+
+// joinSaves is a deep call whose path joins the frame's code (checkedJoin)
+// and the values it would have kept (keepAcrossStores).
+type joinSaves struct {
+	call  *Value
+	saves []*Value
+}
+
+// checkedJoin reports whether store s is a deep call whose path goes on at
+// a join with the frame's code where the stack is shallow (deepJoin): a
+// call of a function's code, made natively with its inlined frame left out
+// (Value's LeavesFrame), which returns to the path.
+func checkedJoin(s *Value) bool {
+	if s.Op != OpCall || !s.LeavesFrame() || lazyReturn(s) || !deepJoin(s.Block) {
+		return false
+	}
+	for _, t := range s.Calls() {
+		if t.Go != 0 || t.Push || t.Pop || t.Alloc || t.Receiver || t.Literal {
+			return false
+		}
+	}
+	return len(s.Calls()) != 0
+}
+
+// joinChecks copies, before each deep call of joins, the values it would
+// have kept -- but those kept where they are made since, for another
+// store, whose copies' cells no call writes -- each into a keep cell of
+// its own (OpKeep), on the call's path alone, and checks them past the
+// call (OpJoinCheck), at the path's end. A call whose copies do not fit in
+// the cells left has its path cut instead, the call returning to the
+// code's lazy exit (dropDeepJoin, leaveDeepPath). It reports whether it cut
+// any: the joins' phis then merge less, and the phis' shadows are to be
+// made again.
+func joinChecks(f *Func, kept []bool, joins []joinSaves) bool {
+	cut := false
+	for _, j := range joins {
+		saves := j.saves[:0]
+		for _, c := range j.saves {
+			if c.Op != OpKept && (kept == nil || c.ID >= len(kept) || !kept[c.ID]) {
+				saves = append(saves, c)
+			}
+		}
+		if len(saves) == 0 {
+			continue
+		}
+		s, b := j.call, j.call.Block
+		if f.Keeps+len(saves) > f.keepLimit() {
+			dropDeepJoin(b)
+			leaveDeepPath(f, b)
+			cut = true
+			continue
+		}
+		check := f.alloc(Value{Op: OpJoinCheck, Type: None, Args: f.refsOf(1 + 2*len(saves)), Block: b})
+		check.Args[0] = s
+		s.Uses++
+		values := f.refsOf(len(b.Values) + len(saves) + 1)[:0]
+		for _, v := range b.Values {
+			if v == s {
+				for i, c := range saves {
+					k := f.alloc(Value{Op: OpKeep, Type: Source, Args: f.refsOf(1), Block: b, Index: f.Keeps, Uses: 1})
+					f.Keeps++
+					k.Args[0] = c
+					check.Args[1+2*i], check.Args[2+2*i] = k, c
+					c.Uses += 2
+					values = append(values, k)
+				}
+			}
+			values = append(values, v)
+		}
+		b.Values = append(values, check)
+	}
+	return cut
 }

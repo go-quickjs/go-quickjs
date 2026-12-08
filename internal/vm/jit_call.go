@@ -3212,10 +3212,11 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 				// writes them before they are read.
 				s.ssaRecords += uint64(s.exitScratch.Apply(c))
 			}
-			if c.ExitKind == abi.ExitLazy {
+			if c.ExitKind == abi.ExitLazy || c.ExitKind == abi.ExitJoinLeft {
 				// Its native call returned into its code once a dependency
-				// of the code's broke (jitLazyFrames): a host exit at the
-				// call, which the callee answered (jitLazyLeft).
+				// of the code's broke (jitLazyFrames), or its deep call's
+				// path's check failed: a host exit at the call, which the
+				// callee answered (jitLazyLeft).
 				r.jitLazyLeft(l.ctx, c, s.ssaCtxs[s.calleeCtxOf(l.ctx)])
 			}
 			l.pc = int(c.ExitPC)

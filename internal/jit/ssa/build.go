@@ -4273,6 +4273,9 @@ type builder struct {
 	// gives a callee, is planned: no frame inlined there makes a call of
 	// a function natively (frame's noCalls).
 	noFrameCalls bool
+	// tailFrameCall is set while frameCallTail plans a call in tail
+	// position, which frameCall otherwise refuses.
+	tailFrameCall bool
 	// inlineAsked are InlineCalls' answers, each program's once a build
 	// (inlineCallsOf).
 	inlineAsked []inlineAnswer
@@ -5115,6 +5118,11 @@ type frame struct {
 	// the call makes natively past its checks of those inlined
 	// (inlinePoly): the root's call, or the caller's frame's (frameCall).
 	through bool
+	// tailDeep says the call is in tail position in an inlined frame, the
+	// callee inlined where the stack is shallow, and, deeper, the call made
+	// natively from the caller's frame (frameCall) with that frame left
+	// out (planInlined's through, InlineCache's CallState).
+	tailDeep bool
 	// parent is the frame of the call, the function's own or a callee's;
 	// depth how many inlined frames this is inside, itself included; and
 	// inlined the callees inlined in it, by the PC of their call; and
@@ -5601,7 +5609,7 @@ func (fr *frame) frames() []*frame {
 // through), branching to a block of the caller's at the call's PC that
 // makes the call natively, going on to cont.
 func (b *builder) planInlined(fr *frame, cont *Block) {
-	if fr.poly == nil {
+	if fr.poly == nil && !fr.tailDeep {
 		b.planInline(fr, fr.callBlock, cont)
 		return
 	}
@@ -5629,6 +5637,38 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		}
 		return next
 	}
+	through := func(d, to *Block) *Block {
+		// Past the last check, the call made natively, its result the
+		// call's register, as the callees' returns write it, going on at
+		// to, if any.
+		at := b.endOf[call.ID]
+		through := block(at)
+		b.endOf[through.ID] = at
+		if b.through == nil {
+			b.through = map[*Block]bool{}
+		}
+		b.through[through] = true
+		b.edge(d, through)
+		if to != nil {
+			b.edge(through, to)
+		}
+		return through
+	}
+	if fr.poly == nil {
+		// A call in tail position in an inlined frame (frame's
+		// tailDeep): the call's block branches to fr's frame where the
+		// stack is shallow (inlineWindowCall's OpTailShallow), else to the
+		// call made natively, the caller's frame left out.
+		// The call made natively goes on at cont, seldom run and laid out
+		// after the others (Deferred) -- or, where escape analysis keeps
+		// out of the heap an object of the frame's that meets the call's
+		// result at cont, returns to the code's lazy exit instead, the edge
+		// to cont cut (escaper's deepJoin).
+		call.Kind = BlockIf
+		b.planInline(fr, call, cont)
+		through(call, cont).Deferred = true
+		return
+	}
 	for i, x := range fr.poly {
 		x.callBlock, x.dispatch = call, d
 		last := i == len(fr.poly)-1
@@ -5639,18 +5679,7 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		}
 		b.planInline(x, d, cont)
 		if last && fr.through {
-			// Past the last check, the call made natively, its result
-			// the call's register, as the callees' returns write it,
-			// going on at cont with them.
-			at := b.endOf[call.ID]
-			through := block(at)
-			b.endOf[through.ID] = at
-			if b.through == nil {
-				b.through = map[*Block]bool{}
-			}
-			b.through[through] = true
-			b.edge(d, through)
-			b.edge(through, cont)
+			through(d, cont)
 		}
 		if last {
 			break
@@ -6211,6 +6240,16 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				fr.inlined = b.allocFrameMap()
 			}
 			fr.inlined[at] = child
+			if in := &q.Code[at]; in.Tail && in.Window && child.poly == nil && b.leavesOut(fr, in) && !b.inLoop(fr, at) && b.frameCallTail(fr, at) {
+				// A call in tail position: the callee inlined where the
+				// stack is shallow, where the interpreter makes the call as
+				// any call; deeper, where it gives fr up to the callee, the
+				// call made natively with fr left out (tailDeep). It had
+				// left native code there, and the callee's code, judged to
+				// leave too often, lost its link: Web Tooling's typescript
+				// tool left 105,000 times a run so, all strict and deep.
+				child.tailDeep = true
+			}
 		}
 		for _, at := range given {
 			// A call of what it is given: in a first build an exit, whose
@@ -6298,7 +6337,7 @@ func (b *builder) frameCall(fr *frame, pc int) bool {
 			return false
 		}
 	}
-	if fn != 0 && (frameless != 0 || in.Tail || fr.noCalls) {
+	if fn != 0 && (frameless != 0 || in.Tail && !b.tailFrameCall || fr.noCalls) || b.tailFrameCall && fn == 0 {
 		return false
 	}
 	if fr.calls == nil {
@@ -6307,6 +6346,53 @@ func (b *builder) frameCall(fr *frame, pc int) bool {
 	fr.calls[pc] = frameCall{sites: sites, keep: b.f.Keeps}
 	b.f.Keeps++
 	return true
+}
+
+// tailLeftOut reports whether register code's call in tail position at pc,
+// in blk, in an inlined frame, is made where the stack is deep with the
+// frame left out rather than leaving native code there (frame's tailDeep):
+// the call's block, which branches on the depth, or the block of the call
+// made natively past it (planInlined's through).
+func (b *builder) tailLeftOut(blk *Block, pc int) bool {
+	if b.cur == b.root {
+		return false
+	}
+	if b.through[blk] {
+		return true
+	}
+	fr := b.inlinedAt(blk, pc)
+	return fr != nil && fr.tailDeep
+}
+
+// leavesOut reports whether fr, an inlined frame, may be left out of the
+// stack at its call in tail position in, where the stack is deep (frame's
+// tailDeep), as the interpreter gives up a call's frame there (the VM's
+// regTail): fr is a call's frame, not a construction's -- whose frame the
+// interpreter keeps -- inlined at its caller's register call of the same
+// form as in, a plain call's or a method's, so that the frame Go makes of
+// the callee's level, from its caller's instruction, is the call's own.
+func (b *builder) leavesOut(fr *frame, in *ir.Instruction) bool {
+	if fr == b.root || fr.parent == nil || fr.site.Construct || !fr.site.Window || fr.at < 0 || fr.at >= len(fr.parent.p.Code) {
+		return false
+	}
+	if b.provisional || b.given != nil {
+		// A build that inlines a closure the root gives a callee, which it
+		// does not make (calledClosures, unmadeAlone): the call made
+		// natively would take the closure, made.
+		return false
+	}
+	call := &fr.parent.p.Code[fr.at]
+	return call.Window && call.Op == ir.Host && call.When == in.When && !fr.site.Forward
+}
+
+// frameCallTail is frameCall of fr's call in tail position at pc, a call of
+// functions alone, whose callee fr's plan inlines where the stack is
+// shallow: made natively with fr left out deeper (frame's tailDeep).
+func (b *builder) frameCallTail(fr *frame, pc int) bool {
+	b.tailFrameCall = true
+	ok := b.frameCall(fr, pc)
+	b.tailFrameCall = false
+	return ok
 }
 
 // frameCallable reports whether native code makes a call of s's function
@@ -7151,6 +7237,14 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		fr.callee = fn
 	}
 	b.windowCallee(blk, fr, gd, state, a, fn)
+	if fr.tailDeep {
+		// In tail position: the callee's frame where the stack is
+		// shallow, else the call made natively, the caller's frame left
+		// out (planInlined).
+		shallow := b.f.newValue(blk, OpTailShallow, Bool)
+		shallow.Index = b.cur.depth
+		blk.Control = shallow
+	}
 }
 
 // upvalueCell is the cell of the captured binding k of the inlined
@@ -11924,14 +12018,24 @@ func (b *builder) instruction(blk *Block, pc int) {
 					// The start polls (OpPoll), which the jump goes to.
 					v.Key |= TailPolled
 				}
-				if calls := b.callsAt(pc); len(calls) != 0 && calls[0].Go == 0 {
+				calls := b.callsAt(pc)
+				if len(calls) == 0 && b.inlinedAt(blk, pc) != nil && !b.provisional && b.given == nil {
+					// A callee the code inlines, where the stack is
+					// shallow: deeper, its code, which its native callers
+					// call, jumped to all the same -- but in a build that
+					// inlines a closure the root gives, which the jump
+					// would take made (leavesOut). It had left native code
+					// at every such call.
+					calls = b.nativeCalls(pc)
+				}
+				if len(calls) != 0 && calls[0].Go == 0 {
 					// In a native callee's frame, a call of another of
 					// the functions the call has is a jump to its code,
 					// its window in place of this one, as the stack
 					// form's (mir's windowTailJump).
 					b.f.cache(v).Calls = calls
 				}
-			} else {
+			} else if !b.tailLeftOut(blk, pc) {
 				room := gd.guard(OpTailRoom, None, ir.HostExit)
 				room.Index = b.cur.depth
 			}
@@ -12319,6 +12423,13 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 		// frame takes the inlined frames' slots, its callee's window past
 		// them.
 		f.InlineCallsEnd = max(f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
+		if in.Tail && b.through[blk] {
+			// In tail position where the stack is deep (frame's
+			// tailDeep): fr left out, as the interpreter gives it up,
+			// the call described by the state at fr's own call, whose
+			// answer is the callee's.
+			call.IC.LeavesFrame, f.leavesFrame = true, true
+		}
 	}
 	if calls[0].Go == GoCall {
 		// Go makes it, which counts it as an exit's would.

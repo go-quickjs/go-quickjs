@@ -256,7 +256,9 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 // the callee's, a host exit at the call that the callee answered: the
 // level's frame written from the call's state (jit.ExpandCall), and the
 // answer pending for the call (regPending), which Go finishes the call's
-// instruction with. idx is the level's context's index.
+// instruction with. idx is the level's context's index. A deep call's
+// path's check that failed (abi.ExitJoinLeft) leaves there as such a
+// return does.
 func (r *Runtime) jitLazyLeft(idx int, ctx, callee *abi.Context) {
 	s := r.jit
 	v := *(*Value)(unsafe.Pointer(&callee.RetValue))
