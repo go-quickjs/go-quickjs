@@ -1414,6 +1414,7 @@ func TestBaselineBudget(t *testing.T) {
 // grew past its bound, and room was made for it by reclaiming the
 // optimizing tier's code, none of which the install then took.
 func TestBaselineBudgetBackground(t *testing.T) {
+	t.Parallel()
 	baselineBudget(t, true)
 }
 

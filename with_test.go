@@ -556,6 +556,7 @@ func TestWithScopeOutlivesFrame(t *testing.T) {
 	t.Parallel()
 	for name, opts := range map[string][]quickjs.Option{"interpreter": nil, "jit": {quickjs.WithJIT()}} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := quickjs.New(opts...)
 			defer r.Close()
 			got := evalString(t, r, `
