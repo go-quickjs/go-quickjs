@@ -7,12 +7,14 @@
 package mir
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
 	"math/bits"
 	"runtime"
 	"slices"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -97,8 +99,19 @@ type core struct {
 	// exitInlineLast is where the last description's run of the frame's
 	// inlined callees starts (ExitFrame's Inlines), or -1.
 	exitInlineLast int
-	exitHead       []int32
-	exitNext       []int32
+	// exitInlRuns are the runs of the frame's Inlines the exits'
+	// descriptions share, over the whole frame (exitInlines), found again
+	// by exitInlHead: by a hash of a run (exitInlHash), 1 plus the index
+	// in exitInlRuns of the last added of its chain, or 0, the chain
+	// going on through each run's next: a power of two of chains, at
+	// least twice as many as runs, made again twice as many as they fill
+	// (exitInlRehash). A call's state's runs (share false) are not among
+	// them. Both are the workspace's, where there is one, kept from
+	// compile to compile (exitLayout, finishExits).
+	exitInlHead []int32
+	exitInlRuns []exitInlRun
+	exitHead    []int32
+	exitNext    []int32
 	// exitNodes are what exitNode found of each node of the states'
 	// slots, by its ID; exitKids its list of a node's entries as it makes
 	// them, and exitCross the slots the leaves' entries name as their
@@ -120,8 +133,15 @@ type core struct {
 	// exitDescs, and cs what their records are built with.
 	callSlab []abi.CallState
 	goSlab   []abi.GoCallState
-	cs       *callScratch
-	goCalls  []*abi.GoCallState
+	// goWritten is goState's answer of which operands a call writes
+	// itself, reused from call to call: good until the next goState.
+	goWritten []bool
+	cs        *callScratch
+	goCalls   []*abi.GoCallState
+	// sc is the allocation's spill classes (newSpillClasses), made in
+	// place once a compile: at most one is live, which the core's next
+	// compile overwrites.
+	sc spillClasses
 	// keepRuns marks, by value ID, the first (keepFirst) and the last
 	// (keepLast) of each run of keeps (ssa's OpKeep) one after another in
 	// a block: the keeps a store or a call makes (ssa's keepAcrossStores),
@@ -143,8 +163,9 @@ type core struct {
 	// masks are loopMasks's.
 	masks valueSet
 	// rehomes are, by block ID, what a loop header's polls let Go write
-	// into the frame (findRehomes), nil where nothing; rehomeStack is
-	// rehomeFollow's.
+	// into the frame (findRehomes), nil where nothing, in the workspace's
+	// table if there is one (Workspace's rehomesBuf); rehomeStack is
+	// rehomeFollow's where there is no workspace (else the workspace's).
 	rehomes     []*rehomePlan
 	rehomeStack []*ssa.Value
 }
@@ -777,7 +798,10 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 	var c *core
 	if w != nil {
 		c = &w.core
-		*c = core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, ws: w, sched: &w.sched, cs: &w.calls}
+		// The lists of the calls' states and of the cells are built in
+		// the workspace's buffers, which finishExits copies out.
+		*c = core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, ws: w, sched: &w.sched, cs: &w.calls,
+			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
 		c.cs.records = c.cs.records[:0]
 	} else {
 		c = &core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, cs: new(callScratch)}
@@ -1160,15 +1184,19 @@ func (c *core) layout() {
 // It refuses a function whose values merge two slots' references with no
 // shadow to tell which (ssa.Origins), as it meets each.
 func (c *core) findLazy() error {
+	// flags marks each value, by ID, with how it is used. A slot loaded at
+	// an entry and named only by frame states for that same slot needs no
+	// register (lazyElsewhere clear): an exit leaves that slot as it is.
+	const (
+		lazyUsed      byte = 1 << iota // by an argument, a control or a phi
+		lazyByPhi                      // by a phi
+		lazyElsewhere                  // anywhere but its own slot in frame states
+	)
 	f := c.f
 	n := f.NumValues()
-	used := c.bools(n) // by an argument, a control or a phi
+	flags := c.bytes(n)
 	stateOther := c.bools(n)
 	c.stateOther = stateOther
-	byPhi := c.bools(n) // by a phi
-	// A slot loaded at an entry and named only by frame states for that same
-	// slot needs no register: an exit leaves that slot as it is.
-	elsewhere := c.bools(n)
 	// Uses, counted here rather than taken from ssa.Value's Uses: a fused
 	// value has no location, which any other use would need (findFused).
 	uses := c.int32s(n)
@@ -1197,15 +1225,19 @@ func (c *core) findLazy() error {
 		}
 		kept := chain[b.ID] != 0
 		for _, v := range b.Values {
-			if o, ok := c.origin.Of(v); ok && (o == ssa.OriginAmbiguous || o == ssa.OriginHeap) && v.Shadow == nil {
-				return fmt.Errorf("%w: %v merges two slots' values with no shadow", ErrUnsupported, v)
+			if v.Shadow == nil {
+				if o, ok := c.origin.Of(v); ok && (o == ssa.OriginAmbiguous || o == ssa.OriginHeap) {
+					return fmt.Errorf("%w: %v merges two slots' values with no shadow", ErrUnsupported, v)
+				}
+			}
+			fbit := lazyUsed
+			if v.Op == ssa.OpPhi {
+				fbit |= lazyByPhi
 			}
 			for _, a := range v.Args {
-				used[a.ID] = true
-				uses[a.ID]++
-				if v.Op == ssa.OpPhi {
-					byPhi[a.ID] = true
-				}
+				id := a.ID
+				flags[id] |= fbit
+				uses[id]++
 				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
 					// But its unboxing in its entry block, or in the
 					// entry's chain before anything there may write the
@@ -1215,10 +1247,12 @@ func (c *core) findLazy() error {
 					// last guard, as many as it loads, and a function's
 					// start a parameter its loop's test unboxed, first in
 					// the block after the entry's, through the loop.
-					elsewhere[a.ID] = true
+					flags[id] |= lazyElsewhere
 				}
 			}
-			kept = kept && frameKept(v.Op)
+			if kept {
+				kept = frameKept(v.Op)
+			}
 			if v.Shadow != nil {
 				uses[v.Shadow.ID]++
 			}
@@ -1226,12 +1260,13 @@ func (c *core) findLazy() error {
 		}
 		clean[b.ID] = kept
 		if b.Control != nil {
-			uses[b.Control.ID]++
+			cid := b.Control.ID
+			uses[cid]++
 			if b.Kind != ssa.BlockReturn {
-				used[b.Control.ID] = true
+				flags[cid] |= lazyUsed
 			}
 			if b.Control.Op == ssa.OpLoadSlot {
-				elsewhere[b.Control.ID] = true
+				flags[cid] |= lazyElsewhere
 			}
 		}
 		ref(b.State)
@@ -1262,7 +1297,7 @@ func (c *core) findLazy() error {
 			m &= m - 1
 			uses[v.ID] += k
 			if !(v.Op == ssa.OpLoadSlot && v.Aux == i) {
-				elsewhere[v.ID] = true
+				flags[v.ID] |= lazyElsewhere
 				stateOther[v.ID] = true
 			}
 		}
@@ -1270,52 +1305,58 @@ func (c *core) findLazy() error {
 	c.keepStates(states)
 	c.lazy = c.bools(n)
 	// An int32's conversion only lazy boxes use is made by none (i32Boxed):
-	// boxUses counts such uses.
-	boxUses := c.int32s(n)
+	// boxUses counts such uses, allocated only when a lazy BoxF64(I32ToF64)
+	// appears, and boxCands lists the conversions it counts, each once.
+	var boxUses []int32
+	var boxBuf [16]*ssa.Value
+	boxCands := boxBuf[:0]
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			switch v.Op {
 			case ssa.OpConstSource:
 				c.lazy[v.ID] = true
-			case ssa.OpConst, ssa.OpBoxF64, ssa.OpBoxBool:
-				if !used[v.ID] {
+			case ssa.OpConst, ssa.OpBoxBool:
+				if flags[v.ID]&lazyUsed == 0 {
 					c.lazy[v.ID] = true
+				}
+			case ssa.OpBoxF64:
+				if flags[v.ID]&lazyUsed == 0 {
+					c.lazy[v.ID] = true
+					if x := v.Args[0]; x.Op == ssa.OpI32ToF64 {
+						if boxUses == nil {
+							boxUses = c.int32s(n)
+						}
+						if boxUses[x.ID]++; boxUses[x.ID] == 1 {
+							boxCands = append(boxCands, x)
+						}
+					}
 				}
 			case ssa.OpConstI32:
 				// Made where it is used, as an immediate where it can be
 				// (truncInts' constants, shifts' counts); a phi's needs
 				// its location.
-				if !byPhi[v.ID] {
+				if flags[v.ID]&lazyByPhi == 0 {
 					c.lazy[v.ID] = true
 				}
 			case ssa.OpLoadSlot:
 				// A typed code's raw slot's, loaded where it is, never
 				// lazily: materialize makes a word.
-				if !elsewhere[v.ID] && v.Type == ssa.Tagged {
+				if flags[v.ID]&lazyElsewhere == 0 && v.Type == ssa.Tagged {
 					c.lazy[v.ID] = true
 				}
 			case ssa.OpKept:
 				// A BigInt's box only frame states name, which exits make
 				// of the BigInt (exitBig), as V8's deoptimizer
 				// materializes it: neither it nor its cell is made.
-				if box, cell := v.Args[1], v.Args[0]; box.Op == ssa.OpBigBox && !used[v.ID] && box.Uses == 2 && cell.Uses == 1 {
+				if box, cell := v.Args[1], v.Args[0]; box.Op == ssa.OpBigBox && flags[v.ID]&lazyUsed == 0 && box.Uses == 2 && cell.Uses == 1 {
 					c.lazy[v.ID], c.lazy[box.ID], c.lazy[cell.ID] = true, true, true
 				}
 			}
 		}
 	}
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if x := v.Args; v.Op == ssa.OpBoxF64 && c.lazy[v.ID] && x[0].Op == ssa.OpI32ToF64 {
-				boxUses[x[0].ID]++
-			}
-		}
-	}
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if v.Op == ssa.OpI32ToF64 && boxUses[v.ID] != 0 && boxUses[v.ID] == uses[v.ID] {
-				c.lazy[v.ID] = true
-			}
+	for _, x := range boxCands {
+		if boxUses[x.ID] == uses[x.ID] {
+			c.lazy[x.ID] = true
 		}
 	}
 	c.findFused(uses)
@@ -3937,7 +3978,8 @@ type spillClasses struct {
 // mem) by twos, each a phi's and an argument's of one class of register,
 // which root makes as they are asked for.
 func (c *core) newSpillClasses(rec []useRec, iv []interval, pos, start []int, xuses []xuse, liveIn, liveOut []ir.LiveSet, lb *ir.LiveBuilder, mem, pairs []int32) *spillClasses {
-	sc := &spillClasses{c: c, rec: rec, iv: iv, pos: pos, start: start, xuses: xuses, liveIn: liveIn, liveOut: liveOut, lb: lb}
+	sc := &c.sc
+	*sc = spillClasses{c: c, rec: rec, iv: iv, pos: pos, start: start, xuses: xuses, liveIn: liveIn, liveOut: liveOut, lb: lb}
 	if len(pairs) == 0 {
 		return sc
 	}
@@ -4647,7 +4689,7 @@ func (c *core) lap(p Phase) {
 // is a jump. It is a switch for tests to compare the two by.
 var TableExits = true
 
-// / exitDescriptor describes the exit to state s of the given kind, its
+// exitDescriptor describes the exit to state s of the given kind, its
 // frame's locals and operands at the registers localsReg and stackReg, as
 // exitThen's code writes it; or nil where a value is where a description
 // cannot say, and the exit's code writes the frame itself.
@@ -4692,11 +4734,74 @@ func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackRe
 	return &c.exitDescs[len(c.exitDescs)-1]
 }
 
+// reserveExitDescs has exitDescs room for n more descriptions, a block of
+// n carved anew where the block it is in has less: the exits' stubs,
+// emitted together, then take one block as long as they need, rather than
+// blocks each twice the last, whose last is part unused. n is a size
+// hint: a description it counts and that is not made leaves its room
+// unused, and one it does not count gets a block of its own as usual.
+// The blocks before stay, as the code keeps every description.
+func (c *core) reserveExitDescs(n int) {
+	if n > 0 && cap(c.exitDescs)-len(c.exitDescs) < n {
+		c.exitDescs = make([]abi.ExitDescriptor, 0, n)
+	}
+}
+
+// reserveGoSlab is reserveExitDescs for the calls' of Go states (goSlab):
+// n, a size hint, is the cold paths' (countColdGoStates).
+func (c *core) reserveGoSlab(n int) {
+	if n > 0 && cap(c.goSlab)-len(c.goSlab) < n {
+		c.goSlab = make([]abi.GoCallState, 0, n)
+	}
+}
+
+// exitInlRun is a run of the exit frame's Inlines that descriptions share
+// (exitInlines): its hash h (exitInlHash), where it starts, at, and its
+// length n, and next, 1 plus the index in exitInlRuns of the next of its
+// chain, or 0.
+type exitInlRun struct {
+	h     uint64
+	at, n int32
+	next  int32
+}
+
+// exitInlHash is the hash of a run of inlined frames that exitInlines
+// finds an equal run by, with FNV-1a's constants, a word at a time, over
+// some of each frame's fields: runs of one hash are compared whole.
+func exitInlHash(ins []abi.ExitInline) uint64 {
+	var h uint64 = 14695981039346656037
+	for i := range ins {
+		e := &ins[i]
+		h = (h ^ e.Closure ^ e.PC<<32 ^ e.Kind) * 1099511628211
+		h = (h ^ uint64(e.Base) ^ uint64(e.Site)<<32 ^ e.Depth) * 1099511628211
+	}
+	return h
+}
+
+// exitInlRehash makes exitInlHead n chains, n a power of two, and puts
+// every run of exitInlRuns in its chain again.
+func (c *core) exitInlRehash(n int) {
+	if cap(c.exitInlHead) < n {
+		c.exitInlHead = make([]int32, n)
+	}
+	c.exitInlHead = c.exitInlHead[:n]
+	clear(c.exitInlHead)
+	mask := uint64(n - 1)
+	for i := range c.exitInlRuns {
+		b := c.exitInlRuns[i].h & mask
+		c.exitInlRuns[i].next = c.exitInlHead[b]
+		c.exitInlHead[b] = int32(i + 1)
+	}
+}
+
 // exitInlines gives the inlined frames of a state whose innermost is
 // inner their run in the exit frame's Inlines, outermost first, the
 // innermost of kind kind and the others abi.ExitHost: where share, the run
-// the description before wrote (exitInlineLast) if it is the same, else a
-// run appended, filled from its end up inner's parents.
+// the description before wrote (exitInlineLast) if it is the same, else an
+// equal run any description of the frame wrote, found by its hash
+// (exitInlRuns), else a run appended, filled from its end up inner's
+// parents, and, where share, added to the runs found so. A run not shared,
+// a call's state's, is appended and never found.
 func (c *core) exitInlines(inner *ssa.InlineState, kind uint64, share bool) (at, n int) {
 	f := c.exitFrame
 	for in := inner; in != nil; in = in.Parent {
@@ -4730,6 +4835,29 @@ func (c *core) exitInlines(inner *ssa.InlineState, kind uint64, share bool) (at,
 		}
 		f.Inlines[i] = exitInline(in, k)
 	}
+	if !share {
+		return at, n
+	}
+	// An equal run written before, which the one just written gives way
+	// to; else this one, found from here on.
+	ins := f.Inlines[at : at+n]
+	h := exitInlHash(ins)
+	if len(c.exitInlHead) != 0 {
+		b := h & uint64(len(c.exitInlHead)-1)
+		for idx := c.exitInlHead[b]; idx != 0; idx = c.exitInlRuns[idx-1].next {
+			r := &c.exitInlRuns[idx-1]
+			if r.h == h && int(r.n) == n && slices.Equal(f.Inlines[r.at:r.at+r.n], ins) {
+				f.Inlines = f.Inlines[:at]
+				return int(r.at), n
+			}
+		}
+	}
+	if len(c.exitInlRuns)*2 >= len(c.exitInlHead) {
+		c.exitInlRehash(max(2*len(c.exitInlHead), 16))
+	}
+	b := h & uint64(len(c.exitInlHead)-1)
+	c.exitInlRuns = append(c.exitInlRuns, exitInlRun{h: h, at: int32(at), n: int32(n), next: c.exitInlHead[b]})
+	c.exitInlHead[b] = int32(len(c.exitInlRuns))
 	return at, n
 }
 
@@ -4955,6 +5083,7 @@ func (c *core) exitLayout() *abi.ExitFrame {
 			clear(w.exitWords)
 			c.exitWords = w.exitWords
 			c.exitHead, c.exitNext = w.exitHeadBuf[:0], w.exitNextBuf[:0]
+			c.exitInlHead, c.exitInlRuns = w.exitInlHeadBuf[:0], w.exitInlRunsBuf[:0]
 			c.exitFrame.Slots, c.exitFrame.Tree, c.exitFrame.Words = w.exitSlotsBuf[:0], w.exitTreeBuf[:0], w.exitWordsBuf[:0]
 			c.exitKids, c.exitCross = w.exitKidsBuf[:0], w.exitCrossBuf[:0]
 			c.exitFrame.Inlines = w.exitInlinesBuf[:0]
@@ -4965,12 +5094,31 @@ func (c *core) exitLayout() *abi.ExitFrame {
 	return c.exitFrame
 }
 
+// encBytesEqual reports whether encodings a and b are the same, byte for
+// byte: abi.Encoding is not comparable, so that the compiler makes it no
+// equality function. Padding that differs between equal encodings only
+// makes it say no, and the caller copies the encoding anew.
+func encBytesEqual(a, b *abi.Encoding) bool {
+	const sz = unsafe.Sizeof(abi.Encoding{})
+	return bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(a)), sz), unsafe.Slice((*byte)(unsafe.Pointer(b)), sz))
+}
+
 // encoding is the code's encoding, made once for what the code keeps --
-// its exits' frame, its calls of Go -- to share.
+// its exits' frame, its calls of Go -- to share: the workspace's copy
+// (Workspace's encp) where the compile's encoding is the same, which the
+// codes of its compiles share, else a copy of its own, which the
+// workspace keeps for the next. Nothing writes a copy once made.
 func (c *core) encoding() *abi.Encoding {
 	if c.encp == nil {
-		e := c.enc
-		c.encp = &e
+		if c.ws != nil && c.ws.encp != nil && encBytesEqual(&c.enc, c.ws.encp) {
+			c.encp = c.ws.encp
+		} else {
+			e := c.enc
+			c.encp = &e
+			if c.ws != nil {
+				c.ws.encp = c.encp
+			}
+		}
 	}
 	return c.encp
 }
@@ -5094,11 +5242,13 @@ func windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) []uintpt
 	if site.Window == 0 || gen || len(sites) == 0 || site.Via != 0 || site.Super {
 		return nil
 	}
-	out := make([]uintptr, len(sites))
-	for i, t := range sites {
+	for _, t := range sites {
 		if t.ReadsFunction || t.Via != 0 || t.Super {
 			return nil
 		}
+	}
+	out := make([]uintptr, len(sites))
+	for i, t := range sites {
 		if t.ByCode == 0 {
 			out[i] = t.Callee
 		}
@@ -5106,7 +5256,16 @@ func windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) []uintpt
 	return out
 }
 
-func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skip func(int) bool, operands int) (*abi.CallState, []callRecord) {
+// callState describes state s of native call v (abi.CallState): a record
+// of every slot the frame does not hold as it is, but for the slots from
+// skipLo up to skipHi, which the call writes straight where its callee
+// has them, and, where window is not 0 (ssa.CallSite's Window), the
+// window's registers v consumes (ssa.Value's Consumes). The slots from
+// operands to the end of s's own (operands -1 for none), which the call
+// copies to its callee, are recorded whole, both words. It returns the
+// records, references first, in the core's scratch (callScratch's out),
+// which the next callState reuses.
+func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window, operands int) (*abi.CallState, []callRecord) {
 	defer c.viewExits()()
 	saves := c.savesOf(v)
 	if len(c.callSlab) == cap(c.callSlab) {
@@ -5117,7 +5276,8 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skip func(int) bool, o
 	cs := c.cs
 	refs, rest, refRecs, restRecs := cs.refs[:0], cs.rest[:0], cs.refRecs[:0], cs.restRecs[:0]
 	for i, x := range s.All() {
-		if x.Op == ssa.OpLoadSlot && x.Aux == i || c.captured(i) || skip(i) {
+		if x.Op == ssa.OpLoadSlot && x.Aux == i || c.captured(i) ||
+			i >= skipLo && i < skipHi || window != 0 && v.Consumes(i-(window-1)) {
 			continue
 		}
 		rec, r := abi.CallRecord{Slot: int32(i), Origin: -1}, callRecord{slot: i, x: x}
@@ -5189,10 +5349,11 @@ func (c *core) finishCalls() {
 // state -- and its operands args, each where the code keeps it as the call
 // starts, as an exit's description does (exitDescriptor), the registers
 // the call's routine saves (goSaving) among them. It reports which
-// operands the call writes itself: those a description cannot find.
+// operands the call writes itself: those a description cannot find, in
+// a list of the core's (goWritten) that the next goState reuses.
 func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*abi.GoCallState, []bool) {
 	if len(c.goSlab) == cap(c.goSlab) {
-		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 32), 4))
+		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 8), 2))
 	}
 	c.goSlab = append(c.goSlab, abi.GoCallState{Op: op, Keep: uint64(keep), Enc: c.encoding()})
 	st := &c.goSlab[len(c.goSlab)-1]
@@ -5222,7 +5383,13 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 	if len(args) == 0 {
 		return st, nil
 	}
-	written := make([]bool, len(args))
+	if cap(c.goWritten) < len(args) {
+		c.goWritten = make([]bool, len(args))
+	} else {
+		c.goWritten = c.goWritten[:len(args)]
+		clear(c.goWritten)
+	}
+	written := c.goWritten
 	st.Args = make([]abi.GoCallArg, len(args))
 	for i, x := range args {
 		a, ok := c.goArgOf(x)
@@ -5382,17 +5549,34 @@ func (c *core) stableSlot(o int) bool {
 
 // finishExits gives the code's descriptions' frame (abi.ExitFrame) arrays
 // of their own, as long as what they hold: grown by doubling, they could
-// hold twice that, for as long as the code lives.
+// hold twice that, for as long as the code lives. So too the lists of its
+// calls' states and cells, built in the workspace's buffers.
 func (c *core) finishExits() {
 	c.finishCalls()
+	if w := c.ws; w != nil {
+		// The code's own copies, which no buffer of the workspace's
+		// reaches: the buffers go back to it for the next compile,
+		// which writes over them, cleared of the states, which the
+		// code keeps alive and the workspace must not.
+		goCalls, calls, cells := exact(c.goCalls), exact(c.calls), exact(c.cells)
+		clear(c.goCalls)
+		clear(c.calls)
+		w.goCallsBuf = c.goCalls[:0]
+		w.callsBuf = c.calls[:0]
+		w.cellsBuf = c.cells[:0]
+		c.goCalls, c.calls, c.cells = goCalls, calls, cells
+	}
 	if f := c.exitFrame; f != nil {
 		if w := c.ws; w != nil {
 			// Its buffers, for the next compile.
 			w.exitSlotsBuf, w.exitTreeBuf, w.exitWordsBuf = f.Slots[:0], f.Tree[:0], f.Words[:0]
 			w.exitKidsBuf, w.exitCrossBuf = c.exitKids[:0], c.exitCross[:0]
 			w.exitHeadBuf, w.exitNextBuf = c.exitHead[:0], c.exitNext[:0]
+			w.exitInlHeadBuf, w.exitInlRunsBuf = c.exitInlHead[:0], c.exitInlRuns[:0]
 			w.exitInlinesBuf = f.Inlines[:0]
 		}
+		// The code's own copies, which no buffer of the workspace's
+		// reaches.
 		f.Slots, f.Tree, f.Words, f.Inlines = exact(f.Slots), exact(f.Tree), exact(f.Words), exact(f.Inlines)
 	}
 }

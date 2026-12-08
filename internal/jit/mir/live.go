@@ -2,7 +2,6 @@ package mir
 
 import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
-	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // blockLiveness is allocate's block-level liveness: for each value with a
@@ -15,7 +14,10 @@ import (
 // own. A value is live into each block from which a use of it in
 // another block is reached without passing its own block, and out of each
 // predecessor of such a block -- the graph's edges each laid-out block's
-// predecessors that are laid out too (inOrder).
+// successors that are laid out too (inOrder), read from its Succs, which
+// relies on every edge there having its entry in the successor's Preds:
+// a block is looked at again when one of its successors' sets changes,
+// found through that successor's Preds.
 //
 // It is a backward dataflow over the blocks, as the slot liveness is
 // (compile's liveRegs): each block's set at its start found again from
@@ -36,8 +38,9 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 	}
 	// Each block's changes, by block ID (opAt): the values made in it
 	// taken out, those used in it put in, in order of their IDs, which
-	// Apply wants -- the two never of one value, whose uses in its own
-	// block are no xuses.
+	// ApplySorted wants and the loop below gives, filling each block's in
+	// ascending value ID -- the two never of one value, whose uses in its
+	// own block are no xuses.
 	opAt := c.int32s(nb + 1)
 	live := 0
 	for id := range rec {
@@ -74,38 +77,8 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 			fill[b]++
 		}
 	}
-	// The successors, by block ID: the laid-out blocks each laid-out
-	// block is a predecessor of.
-	succAt := c.int32s(nb + 1)
-	for _, b := range c.order {
-		for _, p := range b.Preds {
-			if inOrder[p.ID] {
-				succAt[p.ID+1]++
-			}
-		}
-	}
-	for k := range nb {
-		succAt[k+1] += succAt[k]
-	}
-	succ := c.blockList(int(succAt[nb]))
-	copy(fill, succAt[:nb])
-	for _, b := range c.order {
-		for _, p := range b.Preds {
-			if inOrder[p.ID] {
-				succ[fill[p.ID]] = b
-				fill[p.ID]++
-			}
-		}
-	}
 	lb = c.liveBuilder(nv)
 	in, out = c.liveSets(nb), c.liveSets(nb)
-	outOf := func(b *ssa.Block) ir.LiveSet {
-		s := lb.Empty()
-		for _, t := range succ[succAt[b.ID]:succAt[b.ID+1]] {
-			s = lb.Union(s, in[t.ID])
-		}
-		return s
-	}
 	dirty := c.bools(nb)
 	for _, b := range c.order {
 		dirty[b.ID] = true
@@ -121,11 +94,37 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 				continue
 			}
 			dirty[b.ID] = false
-			c.steps += int(opAt[b.ID+1]-opAt[b.ID]) + int(succAt[b.ID+1]-succAt[b.ID])
-			// The edit's nodes are this set's alone, which its
-			// operations change in place.
-			lb.Edit()
-			s := lb.Apply(outOf(b), ops[opAt[b.ID]:opAt[b.ID+1]])
+			// Its set at its end: its one laid-out successor's set at its
+			// start, shared as it is, or the union of them all, made in an
+			// edit of its own.
+			var o ir.LiveSet
+			nsucc := 0
+			for _, t := range b.Succs {
+				if !inOrder[t.ID] {
+					continue
+				}
+				nsucc++
+				if nsucc == 1 {
+					o = in[t.ID]
+				} else {
+					if nsucc == 2 {
+						lb.Edit()
+					}
+					o = lb.Union(o, in[t.ID])
+				}
+			}
+			out[b.ID] = o
+			op0, op1 := opAt[b.ID], opAt[b.ID+1]
+			c.steps += int(op1-op0) + nsucc
+			// Its set at its start: the one at its end changed by its
+			// operations, or that same set where it has none.
+			s := o
+			if op0 != op1 {
+				// The edit's nodes are this set's alone, leaving out[b.ID]
+				// untouched while ApplySorted changes its own nodes in place.
+				lb.Edit()
+				s = lb.ApplySorted(o, ops[op0:op1])
+			}
 			if lb.Equal(s, in[b.ID]) {
 				continue
 			}
@@ -137,39 +136,46 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 			}
 		}
 	}
-	for _, b := range c.order {
-		lb.Edit()
-		out[b.ID] = outOf(b)
-	}
 	// Back from the layout's end, each block's end and then its start:
-	// a value's last position is the first met where it is live.
+	// a value's last position is the first met where it is live. A set
+	// the same as the one before it adds nothing, and is passed over.
 	prev := lb.Empty()
 	for i := len(c.order) - 1; i >= 0; i-- {
 		b := c.order[i]
-		for _, at := range [2]struct {
-			s ir.LiveSet
-			p int
-		}{{out[b.ID], end[b.ID]}, {in[b.ID], start[b.ID]}} {
-			lb.Added(prev, at.s, func(id int) bool {
+		if s := out[b.ID]; s != prev {
+			p := end[b.ID]
+			lb.Added(prev, s, func(id int) bool {
 				if hi[id] < 0 {
-					hi[id] = at.p
+					hi[id] = p
 				}
 				return true
 			})
-			prev = at.s
+			prev = s
+		}
+		if s := in[b.ID]; s != prev {
+			p := start[b.ID]
+			lb.Added(prev, s, func(id int) bool {
+				if hi[id] < 0 {
+					hi[id] = p
+				}
+				return true
+			})
+			prev = s
 		}
 	}
 	// Forward, each block's start: its first.
 	prev = lb.Empty()
 	for _, b := range c.order {
-		p := start[b.ID]
-		lb.Added(prev, in[b.ID], func(id int) bool {
-			if lo[id] < 0 {
-				lo[id] = p
-			}
-			return true
-		})
-		prev = in[b.ID]
+		if s := in[b.ID]; s != prev {
+			p := start[b.ID]
+			lb.Added(prev, s, func(id int) bool {
+				if lo[id] < 0 {
+					lo[id] = p
+				}
+				return true
+			})
+			prev = s
+		}
 	}
 	return lo, hi, in, out, lb
 }

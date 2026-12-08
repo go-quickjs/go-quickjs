@@ -85,8 +85,13 @@ func (c *core) findRehomes(liveIn []ir.LiveSet, lb *ir.LiveBuilder, iv []interva
 		}
 		gen++
 		// The state's values, and the sources only known at run time that
-		// Go may move (a shadow phi's): those Go checks, at run time.
-		var rewire []int32
+		// Go may move (a shadow phi's): those Go checks, at run time. The
+		// lists are built in the workspace's buffers, if there is one,
+		// which go back to it for the next header; a plan keeps copies.
+		var rewire, pinned, reached []int32
+		if w := c.ws; w != nil {
+			rewire, pinned, reached = w.rehomeRewire[:0], w.rehomePinned[:0], w.rehomeReached[:0]
+		}
 		for i, v := range s.All() {
 			c.steps++
 			if v.Type == ssa.Tagged {
@@ -102,7 +107,6 @@ func (c *core) findRehomes(liveIn []ir.LiveSet, lb *ir.LiveBuilder, iv []interva
 		// Every other value live at the poll: the header's phis, and what
 		// is live into it -- a value made in the loop is live into its
 		// header only as a phi's argument, so these are made before it.
-		var pinned, reached []int32
 		ok := true
 		follow := func(u *ssa.Value) bool {
 			p, ok := c.rehomeFollow(u, stamp, gen, pinned, &reached)
@@ -124,17 +128,51 @@ func (c *core) findRehomes(liveIn []ir.LiveSet, lb *ir.LiveBuilder, iv []interva
 				return ok
 			})
 		}
+		if w := c.ws; w != nil {
+			w.rehomeRewire, w.rehomePinned, w.rehomeReached = rewire[:0], pinned[:0], reached[:0]
+		}
 		if !ok {
 			continue
 		}
 		if c.rehomes == nil {
-			c.rehomes = make([]*rehomePlan, numBlocks(f))
+			// The workspace's table, if there is one, which its Rewind
+			// clears.
+			nb := numBlocks(f)
+			if w := c.ws; w != nil {
+				if cap(w.rehomesBuf) < nb {
+					w.rehomesBuf = make([]*rehomePlan, nb)
+				} else {
+					w.rehomesBuf = w.rehomesBuf[:nb]
+					clear(w.rehomesBuf)
+				}
+				c.rehomes = w.rehomesBuf
+			} else {
+				c.rehomes = make([]*rehomePlan, nb)
+			}
+		}
+		// The plan and its lists, in the workspace's arenas, if there is
+		// one: the compile alone reads them, but for the plan's dead,
+		// which rehomeDeadKeeps allocates and the code keeps.
+		copyInt32s := func(src []int32) []int32 {
+			if len(src) == 0 {
+				return nil
+			}
+			dst := c.int32s(len(src))
+			copy(dst, src)
+			return dst
+		}
+		var plan *rehomePlan
+		if w := c.ws; w != nil {
+			plan = &w.rehomePlans.Make(1)[0]
+		} else {
+			plan = new(rehomePlan)
 		}
 		if keepsOnly {
-			c.rehomes[b.ID] = &rehomePlan{reached: sortedSlots(reached), keepsOnly: true}
-			continue
+			*plan = rehomePlan{reached: copyInt32s(sortedSlots(reached)), keepsOnly: true}
+		} else {
+			*plan = rehomePlan{rewire: copyInt32s(rewire), pinned: copyInt32s(sortedSlots(pinned)), reached: copyInt32s(sortedSlots(reached))}
 		}
-		c.rehomes[b.ID] = &rehomePlan{rewire: rewire, pinned: sortedSlots(pinned), reached: sortedSlots(reached)}
+		c.rehomes[b.ID] = plan
 	}
 }
 
@@ -196,8 +234,24 @@ func hasBackedge(b *ssa.Block) bool {
 // their shadow phis, which need no following, and at 2*gen+1 the values
 // followed.
 func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int32, reached *[]int32) ([]int32, bool) {
-	stack := append(c.rehomeStack[:0], u)
-	defer func() { c.rehomeStack = stack[:0] }()
+	// The search's stack: the workspace's, if there is one, else the
+	// core's, kept for the next search.
+	var stack []*ssa.Value
+	if c.ws != nil {
+		stack = append(c.ws.rehomeStack[:0], u)
+	} else {
+		stack = append(c.rehomeStack[:0], u)
+	}
+	defer func() {
+		// All it held, past its length too: the search pops what it
+		// follows, and the workspace keeps the array.
+		clear(stack[:cap(stack)])
+		if c.ws != nil {
+			c.ws.rehomeStack = stack[:0]
+		} else {
+			c.rehomeStack = stack[:0]
+		}
+	}()
 	for len(stack) > 0 {
 		x := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
@@ -308,26 +362,30 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 	// the frame's registers, which Go writes, those whose values are tagged
 	// words or constants; of the others, which it never writes, those
 	// whose references may be read from a register.
-	var slots []abi.ExitSlot
+	// Listed in the workspace's buffer, if there is one, which goes back
+	// to it; the state, which the code keeps, gets a copy.
+	var buf []abi.ExitSlot
+	if c.ws != nil {
+		buf = c.ws.rehomeSlots[:0]
+	}
 	frame := int32(c.f.FrameLocals)
-	d.Slots(func(e *abi.ExitSlot) {
-		switch {
-		case e.Slot >= frame:
-			if e.Shadow.Kind == abi.ExitNone && e.Origin < 0 {
-				return
-			}
-		case e.Value.Kind != abi.ExitReg && e.Value.Kind != abi.ExitSpill && e.Value.Kind != abi.ExitConst:
-			return
+	if d.Root != 0 {
+		buf = collectRehomeSlots(d.Frame, d.Root, frame, buf)
+	}
+	if len(buf) == 0 {
+		if c.ws != nil {
+			c.ws.rehomeSlots = buf[:0]
 		}
-		slots = append(slots, *e)
-	})
-	if len(slots) == 0 {
 		if len(plan.dead) != 0 {
 			// Keep cells to empty alone, checked against the state's
 			// sources (jit's emptyKeeps).
 			st.Rehome = &abi.Rehome{Desc: d, DeadKeeps: plan.dead}
 		}
 		return st
+	}
+	slots := slices.Clone(buf)
+	if c.ws != nil {
+		c.ws.rehomeSlots = buf[:0]
 	}
 	marks := make([]uint8, len(slots))
 	for i := range slots {
@@ -340,6 +398,36 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 	}
 	st.Rehome = &abi.Rehome{Desc: d, Slots: slots, Marks: marks, DeadKeeps: plan.dead}
 	return st
+}
+
+// collectRehomeSlots appends to out the slots under node off of f's Tree
+// that pollState gives Go's rehome (abi.Rehome's Slots), frame the first
+// slot past the frame's registers: a description's walk of its slots
+// (ExitDescriptor's Slots), written out with no closure to allocate. It
+// visits them in the order abi.ExitFrame's each does, and must stay so:
+// the poll's state lists its slots in a description's order.
+func collectRehomeSlots(f *abi.ExitFrame, off uint32, frame int32, out []abi.ExitSlot) []abi.ExitSlot {
+	h := f.Tree[off]
+	n := h >> 1
+	if h&1 != 0 {
+		for _, k := range f.Tree[off+1 : off+1+n] {
+			e := &f.Slots[k]
+			switch {
+			case e.Slot >= frame:
+				if e.Shadow.Kind == abi.ExitNone && e.Origin < 0 {
+					continue
+				}
+			case e.Value.Kind != abi.ExitReg && e.Value.Kind != abi.ExitSpill && e.Value.Kind != abi.ExitConst:
+				continue
+			}
+			out = append(out, *e)
+		}
+		return out
+	}
+	for _, k := range f.Tree[off+1 : off+1+n] {
+		out = collectRehomeSlots(f, k, frame, out)
+	}
+	return out
 }
 
 // rehomeDeadKeeps finds, for each loop header whose polls have a plan

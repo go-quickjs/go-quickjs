@@ -49,6 +49,14 @@ func TestExitInlines(t *testing.T) {
 		if !slices.Equal(first, c.exitFrame.Inlines[:n]) {
 			t.Fatal("previous exit frames changed")
 		}
+		// Met again after another run: shared all the same, any of the
+		// frame's runs, not only the last one written.
+		if l := len(c.exitFrame.Inlines); l != 2*n {
+			t.Fatalf("depth %d: %d frames, want %d", depth, l, 2*n)
+		}
+		if got, _ := check(abi.ExitCalled, true); got != at || len(c.exitFrame.Inlines) != 2*n {
+			t.Fatal("an equal run before the last not shared")
+		}
 		at, _ = check(abi.ExitCalled, false)
 		c.exitInlineLast = at
 		if got, _ := check(abi.ExitCalled, false); got != at+n {

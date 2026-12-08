@@ -57,7 +57,8 @@ type compiler struct {
 	stubs   map[stubKey]amd64.Label
 	stubAt  []int
 	stubFor []stub
-	// cold code, emitted after everything else.
+	// cold code, emitted after everything else: a closure, or nil for
+	// the next of coldItems (addCold, runCold).
 	cold []func()
 	// numberStr is the routine that converts numbers to strings
 	// (numberStringCall), once numberUsed, numberInt32 its entry past its
@@ -178,9 +179,139 @@ type compiler struct {
 	// ann is what each stretch of the code is for, while Annotate is set.
 	ann *annotation
 	// keepCold is where the run of keeps being emitted goes while the
-	// collector marks (keep), and keeping its keeps so far.
+	// collector marks (keep), and keeping its keeps so far, which the
+	// run's end copies to coldKeeps.
 	keepCold amd64.Label
 	keeping  []*ssa.Value
+	// coldItems are the cold paths made as items rather than closures
+	// (amd64Cold): the k-th nil entry of cold is coldItems[k], emitted in
+	// cold's order among the closures, and coldNext the next of them to
+	// emit (runCold). coldKeeps holds the keeps of the cold paths of
+	// keeps' runs (amd64ColdKeep), each run's a stretch of it. All three
+	// start empty with the compiler; the workspace keeps their arrays,
+	// cleared, for the next compile (compileAMD64).
+	coldItems []amd64Cold
+	coldKeeps []*ssa.Value
+	coldNext  int
+}
+
+// amd64ColdKind is which cold path an amd64Cold is, named for what it
+// emits; runCold has each kind's code.
+type amd64ColdKind uint8
+
+const (
+	amd64ColdBudgetFlush amd64ColdKind = iota
+	amd64ColdBudgetStub
+	amd64ColdKeep
+	amd64ColdValueStore
+	amd64ColdPropMissBool
+	amd64ColdAddAlongMarking
+	amd64ColdTypedStaleArray
+	amd64ColdTypedReadGeneric
+	amd64ColdTypedWriteGeneric
+	amd64ColdElemReadTyped
+	amd64ColdElemReadArray
+	amd64ColdElemCellSlow
+	amd64ColdElemWriteSlow
+	amd64ColdElemWriteArray
+	amd64ColdElemWriteTyped
+	amd64ColdElemStoreTyped
+	amd64ColdElemStoreSlow
+	amd64ColdStoreCellEnd
+	amd64ColdStoreCellHole
+	amd64ColdCallEntryRaise
+	amd64ColdEntryPoll
+	amd64ColdEdgePollBudget
+	amd64ColdEdgePoll
+	amd64ColdLeafFail
+	amd64ColdMarkingTake
+	amd64ColdPoolRefill
+	amd64ColdToInt32
+	amd64ColdCallGo
+	amd64ColdGoRestore
+	amd64ColdHolderMega
+	amd64ColdHolderScan
+	amd64ColdLengthTyped
+	amd64ColdLengthArgs
+	amd64ColdEqGo
+	amd64ColdEqStringUnits
+	amd64ColdEqNotString
+	amd64ColdEqLoose
+	amd64ColdTruthOther
+	amd64ColdPushGrow
+	amd64ColdCallKeepMarked
+	amd64ColdLengthStale
+	amd64ColdStringUnitGo
+	amd64ColdPopMarked
+)
+
+// amd64Cold is a cold path as data, added (addCold) in place of a closure,
+// which with its captures is allocated for each: what the code that adds
+// it knows of it, from which runCold emits it once the function's blocks
+// are laid out. l0 is where every kind starts, bound there; a guard a kind
+// keeps is a label and flags (encodeGuard). The other fields, by kind
+// (amd64Cold... left out):
+//
+//	BudgetFlush        r the loop's register; l1 back
+//	BudgetStub         r; l1 the exit's own stub (budgetReal)
+//	Keep               l1 back; i0, i1 the run's start and length in coldKeeps
+//	ValueStore         l1 back
+//	PropMissBool       v; l1 back
+//	AddAlongMarking    v, add; l1 done
+//	TypedStaleArray    v the array; l1 retry; l2 fail if flags != 0; i0 the budget
+//	TypedReadGeneric   v; l1 done, l2 slow, l3 again, l4 v's exit stub
+//	TypedWriteGeneric  v; l1 done, l2 slow, l3 again; flags != 0, in xScratch2
+//	ElemReadTyped      v; l1 done
+//	ElemReadArray      v; l1 done
+//	ElemCellSlow       v; l1 done, l2 v's exit stub
+//	ElemWriteSlow      v; l1 done, l2 v's exit stub
+//	ElemWriteArray     v; l1 done, l2 slow
+//	ElemWriteTyped     v; l1 done, l2 slow
+//	ElemStoreTyped     v; l1 done, l2 slow
+//	ElemStoreSlow      v; l1 done, l2 v's exit stub
+//	StoreCellEnd       v; l1 found, l2 slow, l3 v's exit stub
+//	StoreCellHole      v; l1 found, l2 slow
+//	CallEntryRaise     l1 back
+//	EntryPoll          v, whose state the poll exits to; l1 back
+//	EdgePollBudget     r, b the edge's block; l1 the turn taken
+//	EdgePoll           b; l1 back
+//	LeafFail           v; l1 v's exit stub
+//	MarkingTake        v, site; l1 back
+//	PoolRefill         v, op the pool; l1 slow (v's exit stub if flags != 0);
+//	                   l2 the retry
+//	ToInt32            v the double; l1 back, its ToInt32 in scratchA
+//	CallGo             v, site, op the call's word; l1 back; guard l2
+//	GoRestore          v; l1 where it goes on; flags&1 direct
+//	HolderMega         v; l1 done; guard l2
+//	HolderScan         v; l1 done, l2 the megamorphic probe; guard l3
+//	LengthTyped        v; l1 have, l2 done; guard l3
+//	LengthArgs         v; l1 done; guard l2
+//	LengthStale        v; l1 retry; guard l2; i0 the budget
+//	EqGo               v; l1 v's exit stub, l2 yes, l3 no
+//	EqStringUnits      l1 exit, l2 yes, l3 no
+//	EqNotString        v; l1 exit, l2 yes
+//	EqLoose            v; l1 exit, l2 yes, l3 no; guard l4
+//	TruthOther         v; l1 yes, l2 no; guard l3
+//	PushGrow           v, site; l1 back
+//	CallKeepMarked     l1 back; i0 the keep cell's offset; flags != 0 a super()'s
+//	StringUnitGo       l1 back; i0 the budget
+//	PopMarked          l1 back; i0 the keep cell's offset
+//
+// "The budget" is the budget loop the path was added in (setBudget),
+// which it runs with. The zero-length func field makes the type not
+// comparable, so that the compiler makes no equality function for it.
+type amd64Cold struct {
+	_                  [0]func()
+	kind               amd64ColdKind
+	r                  amd64.Reg
+	flags              uint8
+	l0, l1, l2, l3, l4 amd64.Label
+	i0, i1             int32
+	op                 uint64
+	v                  *ssa.Value
+	add                *ssa.PropertyAdd
+	b                  *ssa.Block
+	site               *ssa.CallSite
 }
 
 // goFail is a call of Go's description, where it goes on (back), and
@@ -262,12 +393,28 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		}
 		g.a.Reset()
 		clear(g.stubs)
-		c.a, c.stubs, c.stubFor, c.cold, c.pool, c.poolTab = &g.a, g.stubs, g.stubFor[:0], g.cold[:0], g.pool[:0], g.poolTab[:0]
+		clear(g.budgetStubs)
+		clear(g.budgetReal)
+		c.a, c.stubs, c.budgetStubs, c.budgetReal, c.stubFor, c.cold, c.pool, c.poolTab = &g.a, g.stubs, g.budgetStubs, g.budgetReal, g.stubFor[:0], g.cold[:0], g.pool[:0], g.poolTab[:0]
+		c.coldItems, c.coldKeeps, c.keeping = g.coldItems[:0], g.coldKeeps[:0], g.keeping[:0]
 		c.coldBudget = g.coldBudget[:0]
 		c.goFails, c.exits = g.goFails[:0], g.exits[:0]
 		c.labels = slices.Grow(g.labels[:0], numBlocks(f))[:numBlocks(f)]
 		defer func() {
 			g.labels, g.stubFor, g.cold, g.pool, g.poolTab, g.coldBudget = c.labels[:0], c.stubFor[:0], clearFuncs(c.cold), c.pool[:0], c.poolTab[:0], c.coldBudget[:0]
+			// The cold items and keeps, cleared so that the workspace
+			// keeps none of the compile's values alive; the budget
+			// stubs' maps, which stubLabel makes at the first, kept
+			// empty.
+			clear(c.coldItems)
+			clear(c.coldKeeps)
+			clear(c.keeping[:cap(c.keeping)])
+			g.coldItems, g.coldKeeps, g.keeping = c.coldItems[:0], c.coldKeeps[:0], c.keeping[:0]
+			if g.budgetStubs == nil {
+				g.budgetStubs, g.budgetReal = c.budgetStubs, c.budgetReal
+			}
+			clear(g.budgetStubs)
+			clear(g.budgetReal)
 			// The calls' states and the exits' descriptions they point
 			// to, which the code keeps, are not the workspace's to keep
 			// alive; the calls' length is what the workspace counts as
@@ -281,7 +428,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.a, c.stubs = &amd64.Asm{}, map[stubKey]amd64.Label{}
 		c.labels = make([]amd64.Label, numBlocks(f))
 	}
-	entries := map[int]int{}
+	entries := make(map[int]int, len(f.Entries))
 	for _, b := range c.order {
 		c.labels[b.ID] = c.a.NewLabel()
 	}
@@ -348,6 +495,12 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		}
 		c.block(b, next)
 	}
+	// The exits, each a description where they have one (TableExits):
+	// room for one each reserved at once, a size hint, which the
+	// descriptions not made leave unused.
+	if c.opts.TableExits {
+		c.reserveExitDescs(len(c.stubFor))
+	}
 	for i := 0; i < len(c.stubFor); i++ {
 		s := c.stubFor[i]
 		c.a.Bind(s.label)
@@ -355,6 +508,11 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.exitTo(s.key.state, s.key.kind)
 	}
 	stubs := len(c.stubFor)
+	// The cold paths, in the order they were added, with room for their
+	// calls' of Go states reserved (countColdGoStates).
+	if nGo := c.countColdGoStates(); nGo > 0 {
+		c.reserveGoSlab(nGo)
+	}
 	for i := 0; i < len(c.cold); i++ {
 		c.markCold(i)
 		c.coldPath(i)
@@ -367,7 +525,11 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.mark("catch")
 		c.catchTo(k)
 	}
-	// Cold code's guards' exits.
+	// Cold code's guards' exits, their descriptions' room reserved as
+	// the others' was.
+	if c.opts.TableExits {
+		c.reserveExitDescs(len(c.stubFor) - stubs)
+	}
 	for i := stubs; i < len(c.stubFor); i++ {
 		s := c.stubFor[i]
 		c.a.Bind(s.label)
@@ -923,11 +1085,7 @@ func (c *compiler) stubLabel(s *ssa.FrameState, kind uint64) amd64.Label {
 		}
 		c.budgetStubs[k], c.budgetReal[l] = l, real
 		reg := amd64.Reg(c.budgetReg(b))
-		c.cold = append(c.cold, func() {
-			c.a.Bind(l)
-			c.budgetFlush(reg)
-			c.a.Jmp(real)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdBudgetStub, r: reg, l0: l, l1: real})
 		return l
 	}
 	i := -1
@@ -988,11 +1146,7 @@ func (c *compiler) budgetFlush(r amd64.Reg) {
 	c.a.Op(amd64.Test, r, r, true)
 	c.a.Jcc(amd64.CondNE, store)
 	c.a.Bind(back)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(store)
-		c.budgetStore(r)
-		c.a.Jmp(back)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdBudgetFlush, r: r, l0: store, l1: back})
 }
 
 // setBudget has the code emitted from here on be in budget loop b, or in
@@ -1015,16 +1169,624 @@ func (c *compiler) setBudget(b int) {
 	c.budget, c.budgetCold = b, len(c.cold)
 }
 
+// encodeGuard is guard g, kept by a cold item of value v, as a label and
+// flags, which decodeGuard turns back into g: 1 for v's own guard (its
+// exit stub, made as the path runs), 2 and the label for a label's, 0
+// for one that never jumps. Another value's guard is not encoded: it
+// panics.
+func encodeGuard(v *ssa.Value, g guardTo) (amd64.Label, uint8) {
+	switch {
+	case g.v != nil:
+		if g.v != v {
+			panic("mir: guard value mismatch")
+		}
+		return 0, 1
+	case g.c != nil:
+		return g.to, 2
+	}
+	return 0, 0
+}
+
+// decodeGuard is the guard encodeGuard encoded for v as l and the low
+// two bits of flags.
+func (c *compiler) decodeGuard(v *ssa.Value, l amd64.Label, flags uint8) guardTo {
+	switch flags & 3 {
+	case 1:
+		return guardTo{c: c, v: v}
+	case 2:
+		return guardLabel(c, l)
+	}
+	return guardTo{}
+}
+
+// countColdGoStates is how many calls of Go's states (goState) the cold
+// items of the kinds that make one each will make: only the size the
+// cold paths' block of states is reserved at (reserveGoSlab). It may be
+// short -- the closures and other kinds make states too, and the slab
+// grows for them -- or over, where a kind makes none (no CallGo).
+func (c *compiler) countColdGoStates() int {
+	n := 0
+	for i := range c.coldItems {
+		switch c.coldItems[i].kind {
+		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo:
+			n++
+		}
+	}
+	return n
+}
+
+// addCold appends cold path item: a nil entry in cold, which keeps its
+// place among the closures (and its budget, setBudget), and the item in
+// coldItems.
+func (c *compiler) addCold(item amd64Cold) {
+	c.cold = append(c.cold, nil)
+	c.coldItems = append(c.coldItems, item)
+}
+
+// runCold emits the i'th cold path: its closure, or, for a nil entry,
+// the next cold item. Cold paths are emitted in cold's order, so the
+// k-th nil entry is coldItems[k]. The item is copied and coldNext moved
+// past it before it is emitted: a path it adds (addCold) is appended
+// after it, in order, and may grow coldItems under it.
+func (c *compiler) runCold(i int) {
+	if fn := c.cold[i]; fn != nil {
+		fn()
+		return
+	}
+	it := c.coldItems[c.coldNext]
+	c.coldNext++
+	switch it.kind {
+	case amd64ColdBudgetFlush:
+		c.a.Bind(it.l0)
+		c.budgetStore(it.r)
+		c.a.Jmp(it.l1)
+	case amd64ColdBudgetStub:
+		c.a.Bind(it.l0)
+		c.budgetFlush(it.r)
+		c.a.Jmp(it.l1)
+	case amd64ColdKeep:
+		c.a.Bind(it.l0)
+		for _, k := range c.coldKeeps[it.i0 : it.i0+it.i1] {
+			c.keepStore(k, true)
+		}
+		c.a.Jmp(it.l1)
+	case amd64ColdValueStore:
+		c.a.Bind(it.l0)
+		c.valueStore()
+		c.a.Jmp(it.l1)
+	case amd64ColdPropMissBool:
+		c.a.Bind(it.l0)
+		c.movImm(scratchA, 1)
+		c.setG(it.v, scratchA)
+		c.a.Jmp(it.l1)
+	case amd64ColdAddAlongMarking:
+		c.a.Bind(it.l0)
+		c.addAlongMarking(it.v, it.add, it.l1)
+	case amd64ColdTypedStaleArray:
+		saved := c.budget
+		c.budget = int(it.i0)
+		c.a.Bind(it.l0)
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(it.v, scratchC))
+		if it.flags != 0 {
+			to := it.l2
+			c.goSaving(uint64(ssa.GoTypedView), &to)
+		} else {
+			c.goSaving(uint64(ssa.GoTypedView), nil)
+		}
+		c.a.Jmp(it.l1)
+		c.budget = saved
+	case amd64ColdTypedReadGeneric:
+		c.a.Bind(it.l0)
+		c.typedReadGeneric(it.v, it.l1, it.l2, it.l3, it.l4)
+	case amd64ColdTypedWriteGeneric:
+		c.a.Bind(it.l0)
+		c.typedWriteGeneric(it.v, it.l1, it.l2, it.l3, it.flags != 0)
+	case amd64ColdElemReadTyped:
+		c.a.Bind(it.l0)
+		c.typedRead(it.v, it.l1, false)
+	case amd64ColdElemReadArray:
+		guard := c.guardFor(it.v)
+		c.a.Bind(it.l0)
+		c.index(it.v.Args[1], guard)
+		c.element(it.v.Args[0], guard)
+		c.a.MovQToX(xScratch0, scratchB)
+		c.a.Jmp(it.l1)
+	case amd64ColdElemCellSlow:
+		c.a.Bind(it.l0)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(it.v.Args[0], scratchC))
+		c.keyBits(it.v.Args[1])
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		stub := it.l2
+		c.goSaving(uint64(ssa.GoElemCell), &stub)
+		c.movImm(scratchA, c.enc.UndefinedCell)
+		c.a.Jmp(it.l1)
+	case amd64ColdElemWriteSlow:
+		c.a.Bind(it.l0)
+		stub := it.l2
+		c.storageFree(it.v.Args[0], it.v.Args[3:], stub)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(it.v.Args[0], scratchC))
+		c.keyBits(it.v.Args[1])
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.a.MovQFromX(scratchA, c.xmm(it.v.Args[2], xScratch0))
+		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, scratchA)
+		if c.f.ArrayProtos[0].Object != 0 && c.enc.ValueSize == 16 {
+			c.goAppending(&stub)
+		} else {
+			c.goSaving(uint64(ssa.GoElemWrite), &stub)
+		}
+		c.a.Jmp(it.l1)
+	case amd64ColdElemWriteArray:
+		fail := guardLabel(c, it.l2)
+		c.a.Bind(it.l0)
+		c.index(it.v.Args[1], fail)
+		c.a.TestMem8(c.gpr(it.v.Args[0], scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
+		fail.jump(amd64.CondNE)
+		c.element(it.v.Args[0], fail)
+		c.boxF64(c.xmm(it.v.Args[2], xScratch0), scratchB)
+		c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+		c.a.Jmp(it.l1)
+	case amd64ColdElemWriteTyped:
+		c.a.Bind(it.l0)
+		again := c.a.NewLabel()
+		c.a.Bind(again)
+		c.typedWrite(it.v, it.l1, it.l2, again, false, false)
+	case amd64ColdElemStoreTyped:
+		// A typed array's element: a number stored natively, converted
+		// to its type, as OpElemWrite stores one.
+		x := it.v.Args[2]
+		c.a.Bind(it.l0)
+		again := c.a.NewLabel()
+		c.a.Bind(again)
+		var tw amd64.Reg
+		if remat(x) {
+			c.materialize(x, scratchA)
+			tw = scratchA
+		} else {
+			tw = c.gpr(x, scratchA)
+		}
+		c.cmpWord(tw, abi.NumberLimit)
+		c.a.Jcc(amd64.CondAE, it.l2)
+		c.a.MovQToX(xScratch2, tw)
+		c.typedWrite(it.v, it.l1, it.l2, again, true, false)
+	case amd64ColdElemStoreSlow:
+		// Any other store Go makes if it can (ssa.GoElemStore): the array,
+		// the key and the value's words in the context's GoArgs.
+		v := it.v
+		x := v.Args[2]
+		stub := it.l2
+		c.a.Bind(it.l0)
+		c.storageFree(v.Args[0], v.Args[3:], stub)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
+		c.keyBits(v.Args[1])
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		var w amd64.Reg
+		if remat(x) {
+			c.materialize(x, scratchA)
+			w = scratchA
+		} else {
+			w = c.gpr(x, scratchA)
+		}
+		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, w)
+		number, have := c.a.NewLabel(), c.a.NewLabel()
+		if x.Shadow != nil || c.origin.At(x) >= 0 {
+			c.cmpWord(w, abi.NumberLimit)
+			c.a.Jcc(amd64.CondB, number)
+		}
+		c.pointerWord(x, w)
+		c.a.Jmp(have)
+		c.a.Bind(number)
+		c.movImm(scratchB, 0)
+		c.a.Bind(have)
+		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.RefOffset, scratchB)
+		// The site's cell, or 0, which Go sets the bit of a BigInt typed
+		// array's element type in (ssa.GoElemStore).
+		c.movImm(scratchA, uint64(ssa.TypedCellOf(v)))
+		c.a.Store(regCtx, abi.OffGoArgs+3*size+c.enc.RefOffset, scratchA)
+		c.goSaving(uint64(ssa.GoElemStore)|uint64(v.Index&ssa.StoreFresh)<<abi.GoOpIndexShift, &stub)
+		c.a.Jmp(it.l1)
+	case amd64ColdStoreCellEnd:
+		array, checks := it.v.Args[0], it.v.Args[3:]
+		fail := guardLabel(c, it.l2)
+		c.a.Bind(it.l0)
+		fail.jump(amd64.CondNE)
+		c.a.Load(scratchB, c.gpr(array, scratchC), c.enc.ObjectElems+16)
+		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+		fail.jump(amd64.CondAE)
+		c.a.MovQToX(xScratch0, scratchA)
+		c.arrayGuards(c.gpr(array, scratchC), c.f.ArrayProtos, fail)
+		c.a.MovQFromX(scratchA, xScratch0)
+		p := c.gpr(array, scratchC)
+		if len(checks) != 0 {
+			// The cell first, which the checks compare, the index kept in
+			// xScratch0.
+			c.a.Load(scratchB, p, c.enc.ObjectElems)
+			c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+			c.a.Op(amd64.Add, scratchA, scratchB, true)
+			c.cellChecks(checks, it.l3)
+			c.a.MovQFromX(scratchB, xScratch0)
+			c.a.OpImm(amd64.Add, scratchB, 1, true)
+			c.a.Store(c.gpr(array, scratchC), c.enc.ObjectElems+8, scratchB)
+			c.a.Jmp(it.l1)
+			return
+		}
+		c.a.MovRR(scratchB, scratchA)
+		c.a.OpImm(amd64.Add, scratchB, 1, true)
+		c.a.Store(p, c.enc.ObjectElems+8, scratchB)
+		c.a.Load(scratchB, p, c.enc.ObjectElems)
+		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+		c.a.Op(amd64.Add, scratchA, scratchB, true)
+		c.a.Jmp(it.l1)
+	case amd64ColdStoreCellHole:
+		fail := guardLabel(c, it.l2)
+		c.a.Bind(it.l0)
+		c.a.MovQToX(xScratch0, scratchA)
+		c.arrayGuards(c.gpr(it.v.Args[0], scratchC), c.f.ArrayProtos, fail)
+		c.a.MovQFromX(scratchA, xScratch0)
+		c.a.Jmp(it.l1)
+	case amd64ColdCallEntryRaise:
+		const at, top = amd64.R9, amd64.R10
+		c.a.Bind(it.l0)
+		kept := c.a.NewLabel()
+		c.a.Load(at, regCtx, abi.OffStackHigh)
+		c.a.CmpMem(top, at, 0, true)
+		c.a.Jcc(amd64.CondBE, kept)
+		c.a.Store(at, 0, top)
+		c.a.Bind(kept)
+		c.a.Load(scratchA, at, 0)
+		c.a.Store(regCtx, abi.OffHighSeen, scratchA)
+		c.a.Jmp(it.l1)
+	case amd64ColdEntryPoll:
+		state := it.v.State
+		c.a.Bind(it.l0)
+		if c.enc.CallGo != 0 {
+			stub := c.stubLabel(state, abi.ExitPoll)
+			c.goSaving(uint64(ssa.GoPoll), &stub)
+			c.a.Jmp(it.l1)
+			return
+		}
+		c.exitTo(state, abi.ExitPoll)
+	case amd64ColdEdgePollBudget:
+		saved := c.budget
+		c.budget = -1
+		r, to := it.r, it.b
+		header := to.Header
+		c.a.Bind(it.l0)
+		// -1: the register held nothing (budgetStart): the budget
+		// read, this turn taken from it.
+		exhausted := c.a.NewLabel()
+		c.a.OpImm(amd64.Cmp, r, -1, true)
+		c.a.Jcc(amd64.CondNE, exhausted)
+		c.budgetLoad(r)
+		c.a.OpImm(amd64.Sub, r, 1, true)
+		c.a.Jcc(amd64.CondG, it.l1)
+		c.a.Bind(exhausted)
+		c.budgetStore(r)
+		if c.enc.CallGo != 0 {
+			stub := c.stubLabel(header, abi.ExitPoll)
+			c.goCalling(c.pollState(to, uint8(regLocals), uint8(regStack)), &stub)
+			c.budgetLoad(r)
+			c.a.Jmp(c.labels[to.ID])
+			c.budget = saved
+			return
+		}
+		c.exitTo(header, abi.ExitPoll)
+		c.budget = saved
+	case amd64ColdEdgePoll:
+		to := it.b
+		header := to.Header
+		c.a.Bind(it.l0)
+		if c.enc.CallGo != 0 {
+			// Go gives the loop another budget (ssa.GoPoll): a native
+			// callee's poll had left native code, and Go finished every
+			// level of its callers.
+			stub := c.stubLabel(header, abi.ExitPoll)
+			c.goCalling(c.pollState(to, uint8(regLocals), uint8(regStack)), &stub)
+			c.a.Jmp(it.l1)
+			return
+		}
+		// The phis hold the header's values now; the state names them,
+		// or values live across the loop.
+		c.exitTo(header, abi.ExitPoll)
+	case amd64ColdLeafFail:
+		c.a.Bind(it.l0)
+		c.leafRestore(it.v, true)
+		c.a.Jmp(it.l1)
+	case amd64ColdMarkingTake:
+		c.a.Bind(it.l0)
+		if it.site.Literal && it.site.Argc != 0 {
+			c.arrayElements(it.v, it.site, true)
+		}
+		c.poolTakeMarking(it.v, it.site)
+		c.a.Jmp(it.l1)
+	case amd64ColdPoolRefill:
+		c.a.Bind(it.l0)
+		c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, it.op, scratchA)
+		c.callGo(it.v, uint64(ssa.GoRefill), 0)
+		c.a.Load(scratchB, regCtx, abi.OffGoStatus)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		slow := it.l1
+		if it.flags != 0 {
+			slow = c.stubLabel(it.v.State, exitKind(it.v.Aux))
+		}
+		c.a.Jcc(amd64.CondNE, slow)
+		c.a.Jmp(it.l2)
+	case amd64ColdToInt32:
+		zero, positive := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Bind(it.l0)
+		c.a.MovQFromX(scratchA, c.xmm(it.v, xScratch0))
+		// e = exponent; NaN and the infinities give 0.
+		c.a.MovRR(scratchC, scratchA)
+		c.a.ShiftImm(amd64.Shr, scratchC, 52, true)
+		c.a.OpImm(amd64.And, scratchC, 0x7FF, false)
+		c.a.OpImm(amd64.Cmp, scratchC, 0x7FF, false)
+		c.a.Jcc(amd64.CondE, zero)
+		// |x| >= 2^63 here, so e = exponent - 1075 >= 11, and the low 32
+		// bits of the integer are the significand's low bits shifted by e,
+		// zero once e >= 32; the implicit leading bit lands past bit 62.
+		c.a.OpImm(amd64.Sub, scratchC, 1075, false)
+		c.a.OpImm(amd64.Cmp, scratchC, 32, false)
+		c.a.Jcc(amd64.CondAE, zero)
+		c.a.MovRR(scratchB, scratchA) // the sign is bit 63
+		c.a.ShiftImm(amd64.Shl, scratchA, 12, true)
+		c.a.ShiftImm(amd64.Shr, scratchA, 12, true)
+		c.a.ShiftCL(amd64.Shl, scratchA, true)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondNS, positive)
+		c.a.MovRR32(scratchC, scratchA)
+		c.a.Op(amd64.Xor, scratchA, scratchA, false)
+		c.a.Op(amd64.Sub, scratchA, scratchC, false)
+		c.a.Bind(positive)
+		c.a.Jmp(it.l1)
+		c.a.Bind(zero)
+		c.a.Op(amd64.Xor, scratchA, scratchA, false)
+		c.a.Jmp(it.l1)
+	case amd64ColdCallGo:
+		guard := c.decodeGuard(it.v, it.l2, it.flags)
+		c.a.Bind(it.l0)
+		if windowGoCall(it.v, it.site) {
+			c.goCallWindow(it.v, it.op, guard)
+		} else {
+			c.goCallOp(it.v, it.op, guard, true)
+		}
+		c.a.Jmp(it.l1)
+	case amd64ColdGoRestore:
+		c.a.Bind(it.l0)
+		c.goRestoreSaves(it.v, it.flags&1 != 0, true)
+		c.a.Jmp(it.l1)
+	case amd64ColdHolderMega:
+		guard := c.decodeGuard(it.v, it.l2, it.flags)
+		c.a.Bind(it.l0)
+		c.mega(it.v, guard, it.l1)
+	case amd64ColdHolderScan:
+		guard := c.decodeGuard(it.v, it.l3, it.flags)
+		c.a.Bind(it.l0)
+		c.scan(it.v, guard, it.l1, it.l2)
+	case amd64ColdLengthTyped:
+		// A typed array's, its length in elements, where its view is in its
+		// buffer, as an element read finds it (typedElement).
+		v := it.v
+		guard := c.decodeGuard(v, it.l3, it.flags)
+		c.a.Bind(it.l0)
+		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
+		if v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
+			// Or an arguments object's, where the site has met one
+			// (ssa.ArgumentsFeedback): its own data property in the shapes
+			// of its cases, a number.
+			args := c.a.NewLabel()
+			c.a.Jcc(amd64.CondNE, args)
+			c.addCold(amd64Cold{kind: amd64ColdLengthArgs, v: v, l0: args, l1: it.l2, l2: it.l3, flags: it.flags})
+		} else {
+			guard.jump(amd64.CondNE)
+		}
+		if c.enc.TypedEpoch == 0 {
+			guard.jump(amd64.CondE)
+			return
+		}
+		retry, stale := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Bind(retry)
+		c.a.Load(scratchB, scratchC, c.enc.ObjectExt+c.enc.ObjectData+8)
+		c.typedView(scratchB, scratchA, stale, guard)
+		// Where the copy's is no length to give -- a view detached or out
+		// of its buffer, one another agent may grow -- Go's.
+		c.a.TestMem8(scratchB, c.enc.TypedKind+2, 1)
+		guard.jump(amd64.CondNE)
+		c.a.Load(scratchC, scratchB, c.enc.TypedLength)
+		c.a.Jmp(it.l1)
+		if c.enc.CallGo != 0 {
+			// Where the view's copy is stale, Go makes it anew
+			// (ssa.GoTypedView), as for typedElement, and the code reads
+			// it again at retry.
+			c.addCold(amd64Cold{kind: amd64ColdLengthStale, v: v, l0: stale, l1: retry, l2: it.l3, i0: int32(c.budget), flags: it.flags})
+		}
+	case amd64ColdLengthStale:
+		saved := c.budget
+		c.budget = int(it.i0)
+		c.a.Bind(it.l0)
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
+		guard := c.decodeGuard(it.v, it.l2, it.flags)
+		if to, ok := guard.label(); ok {
+			c.goSaving(uint64(ssa.GoTypedView), &to)
+		} else {
+			c.goSaving(uint64(ssa.GoTypedView), nil)
+		}
+		// The typed array again, which Go leaves where it was.
+		c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
+		c.a.Jmp(it.l1)
+		c.budget = saved
+	case amd64ColdStringUnitGo:
+		saved := c.budget
+		c.budget = int(it.i0)
+		c.a.Bind(it.l0)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.goSaving(uint64(ssa.GoCharCode), nil)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+		c.budget = saved
+	case amd64ColdPopMarked:
+		c.a.Bind(it.l0)
+		c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
+		c.movImm(scratchC, 0)
+		c.refStore()
+		c.a.Load(scratchB, regCtx, it.i0+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+	case amd64ColdLengthArgs:
+		guard := c.decodeGuard(it.v, it.l2, it.flags)
+		c.a.Bind(it.l0)
+		c.argumentsLength(it.v, it.l1, guard)
+	case amd64ColdEqGo:
+		v := it.v
+		stub := it.l1
+		c.a.Bind(it.l0)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.goArg(abi.OffGoArgs, v.Args[0])
+		c.goArg(abi.OffGoArgs+size, v.Args[1])
+		c.goSaving(uint64(ssa.GoEqual)|uint64(v.Index&1)<<abi.GoOpIndexShift, &stub)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondNE, it.l2)
+		c.a.Jmp(it.l3)
+	case amd64ColdEqStringUnits:
+		c.a.Bind(it.l0)
+		c.a.Load(scratchA, scratchA, c.enc.StringLength)
+		c.a.Load(scratchB, scratchC, c.enc.StringLength)
+		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+		c.a.Jcc(amd64.CondNE, it.l3)
+		c.stringBytes(it.l1, it.l2, it.l3)
+	case amd64ColdEqNotString:
+		c.a.Bind(it.l0)
+		wx := c.gpr(it.v.Args[0], scratchA)
+		// A loop's step's answer compared with the uninitialized value, a
+		// cursor done (ssa's iterStep), is one word too.
+		for _, w := range [3]uint64{c.enc.True, c.enc.False, c.enc.Uninitialized} {
+			c.cmpWord(wx, w)
+			c.a.Jcc(amd64.CondE, it.l2)
+		}
+		c.a.Jmp(it.l1)
+	case amd64ColdEqLoose:
+		v := it.v
+		x, y := v.Args[0], v.Args[1]
+		exit, yes, no := it.l1, it.l2, it.l3
+		guard := c.decodeGuard(v, it.l4, it.flags)
+		c.a.Bind(it.l0)
+		wx, wy := c.gpr(x, scratchA), c.gpr(y, scratchB)
+		xNullish, yNullish := c.a.NewLabel(), c.a.NewLabel()
+		for _, w := range [2]uint64{c.enc.Null, c.enc.Undefined} {
+			c.movImm(scratchC, w)
+			c.a.Op(amd64.Cmp, wx, scratchC, true)
+			c.a.Jcc(amd64.CondE, xNullish)
+			c.a.Op(amd64.Cmp, wy, scratchC, true)
+			c.a.Jcc(amd64.CondE, yNullish)
+		}
+		xBool := c.a.NewLabel()
+		for _, w := range [2]uint64{c.enc.True, c.enc.False} {
+			c.cmpWord(wx, w)
+			c.a.Jcc(amd64.CondE, xBool)
+		}
+		c.a.Jmp(exit)
+		// x a boolean, and y the other boolean -- the words differ --
+		// or what converts.
+		c.a.Bind(xBool)
+		for _, w := range [2]uint64{c.enc.True, c.enc.False} {
+			c.cmpWord(wy, w)
+			c.a.Jcc(amd64.CondE, no)
+		}
+		c.a.Jmp(exit)
+		// One is null or undefined, the other of another word.
+		for _, k := range [2]struct {
+			at    amd64.Label
+			other *ssa.Value
+			w     amd64.Reg
+		}{{xNullish, y, wy}, {yNullish, x, wx}} {
+			c.a.Bind(k.at)
+			for _, w := range [2]uint64{c.enc.Null, c.enc.Undefined} {
+				c.cmpWord(k.w, w)
+				c.a.Jcc(amd64.CondE, yes)
+			}
+			c.cmpWord(k.w, c.enc.Object)
+			c.a.Jcc(amd64.CondNE, no)
+			if c.knownReference(v, k.other, guard) {
+				c.a.LoadU8(scratchC, scratchC, c.enc.ObjectFlags)
+				c.a.OpImm(amd64.And, scratchC, int32(c.enc.FlagHTMLDDA), false)
+				c.a.Jcc(amd64.CondNE, yes)
+			}
+			c.a.Jmp(no)
+		}
+	case amd64ColdPushGrow:
+		c.a.Bind(it.l0)
+		c.pushGrow(it.v, it.site)
+		c.a.Jmp(it.l1)
+	case amd64ColdCallKeepMarked:
+		// The number word first, read back after: refStore keeps no
+		// scratch register.
+		at := it.i0
+		c.a.Bind(it.l0)
+		c.a.Store(regCtx, at+c.enc.NumOffset, retNum)
+		c.a.Lea(scratchA, regCtx, at+c.enc.RefOffset)
+		c.refStore()
+		if it.flags != 0 {
+			c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
+			c.a.Store(regCtx, abi.OffThis+c.enc.NumOffset, scratchA)
+			c.a.Load(scratchC, regCtx, at+c.enc.RefOffset)
+			c.a.Lea(scratchA, regCtx, abi.OffThis+c.enc.RefOffset)
+			c.refStore()
+		}
+		c.a.Load(retNum, regCtx, at+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+	case amd64ColdTruthOther:
+		// Undefined; a BigInt, true unless it is zero, which is held in its
+		// value, in the int64 range's encoding, its high bits' word
+		// ShortBigHigh, as a loop's bit test, if (e & 1n), meets it; and a
+		// string, true unless it is empty. Anything else -- the uninitialized
+		// marker, a symbol -- is not decided here.
+		v := it.v
+		yes, no := it.l1, it.l2
+		guard := c.decodeGuard(v, it.l3, it.flags)
+		c.a.Bind(it.l0)
+		r := c.gpr(v.Args[0], scratchB)
+		c.cmpWord(r, c.enc.Undefined)
+		c.a.Jcc(amd64.CondE, no)
+		if c.enc.HeapBigTag != 0 {
+			notBig := c.a.NewLabel()
+			c.cmpWord(r, c.enc.HeapBigTag)
+			c.a.Jcc(amd64.CondE, yes)
+			c.movImm(scratchA, c.enc.ShortBigWideTag)
+			c.a.Op(amd64.Cmp, r, scratchA, true)
+			c.a.Jcc(amd64.CondB, notBig)
+			c.cmpWord(r, c.enc.ShortBigTag)
+			c.a.Jcc(amd64.CondNE, yes)
+			if c.knownReference(v, v.Args[0], guard) {
+				c.cmpWord(scratchC, c.enc.ShortBigHigh)
+				c.a.Jcc(amd64.CondE, no)
+				c.a.Jmp(yes)
+			}
+			c.a.Bind(notBig)
+		}
+		c.cmpWord(r, c.enc.String)
+		guard.jump(amd64.CondNE)
+		if c.knownReference(v, v.Args[0], guard) {
+			c.a.Load(scratchA, scratchC, c.enc.StringLength)
+			c.a.Op(amd64.Test, scratchA, scratchA, true)
+			c.a.Jcc(amd64.CondNE, yes)
+			c.a.Jmp(no)
+		}
+	}
+}
+
 // coldPath emits the i'th cold path, with the budget it was appended under
 // (setBudget's coldBudget), the one in force after it.
 func (c *compiler) coldPath(i int) {
 	if i >= len(c.coldBudget) || c.coldBudget[i] == noBudget {
-		c.cold[i]()
+		c.runCold(i)
 		return
 	}
 	saved := c.budget
 	c.budget = c.coldBudget[i]
-	c.cold[i]()
+	c.runCold(i)
 	c.budget = saved
 }
 
@@ -1282,18 +2044,7 @@ func (c *compiler) callEntry() {
 	same, raise := c.a.NewLabel(), c.a.NewLabel()
 	c.a.CmpMem(top, regCtx, abi.OffHighSeen, true)
 	c.a.Jcc(amd64.CondA, raise)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(raise)
-		kept := c.a.NewLabel()
-		c.a.Load(at, regCtx, abi.OffStackHigh)
-		c.a.CmpMem(top, at, 0, true)
-		c.a.Jcc(amd64.CondBE, kept)
-		c.a.Store(at, 0, top)
-		c.a.Bind(kept)
-		c.a.Load(scratchA, at, 0)
-		c.a.Store(regCtx, abi.OffHighSeen, scratchA)
-		c.a.Jmp(same)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdCallEntryRaise, l0: raise, l1: same})
 	c.a.Bind(same)
 	c.a.ShiftImm(amd64.Shl, base, 4, true)
 	c.a.AddMem(base, regCtx, abi.OffStackBase)
@@ -1723,16 +2474,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	goCall := func() amd64.Label {
 		if !goColdUsed {
 			goCold, goColdUsed = c.a.NewLabel(), true
-			op := goCallWord(site)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(goCold)
-				if windowGoCall(v, site) {
-					c.goCallWindow(v, op, guard)
-				} else {
-					c.goCallOp(v, op, guard, true)
-				}
-				c.a.Jmp(join)
-			})
+			gl, gf := encodeGuard(v, guard)
+			c.addCold(amd64Cold{kind: amd64ColdCallGo, v: v, site: site, op: goCallWord(site), l0: goCold, l1: join, l2: gl, flags: gf})
 		}
 		return goCold
 	}
@@ -2013,11 +2756,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if growUsed {
 			pushed := c.a.NewLabel()
 			c.a.Bind(pushed)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(grow)
-				c.pushGrow(v, site)
-				c.a.Jmp(pushed)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdPushGrow, v: v, site: site, l0: grow, l1: pushed})
 		}
 		return
 	}
@@ -2058,9 +2797,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// reads no more, which a callee that leaves is
 	// finished without -- each had been a record's words stored at every
 	// call.
-	st, recs := c.callState(v, s, func(i int) bool {
-		return direct && i >= ops && i < sp || win && v.Consumes(i-(site.Window-1))
-	}, operands)
+	skipLo, skipHi := 0, 0
+	if direct {
+		skipLo, skipHi = ops, sp
+	}
+	st, recs := c.callState(v, s, skipLo, skipHi, site.Window, operands)
 	// Register code's call of functions none of which reads its function
 	// object leaves it out of the callee's window, for Go to find where it
 	// makes a frame of the callee's level (windowCallees).
@@ -2210,227 +2951,20 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// had Go make the frame of every native level below it and finish each,
 	// a call a few levels deep costing what all of them do; otherwise, and
 	// for a generic call's, once its frame is made (enterExit).
-	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
 	back := c.a.NewLabel()
 	c.resumeUsed = true
-	// setup writes what the call of t knows of its callee's frame and
-	// context. It keeps callLink, the callee's link.
-	setup := func(t *ssa.CallSite) {
-		if win {
-			c.callFrame(locals, frameInX)
-			if t.Forward {
-				c.windowForward(t, locals, calleeCtx)
-			} else {
-				c.windowSetup(t, locals, top, high2)
-				if t.FrameArgs {
-					c.windowArgs(t, locals, calleeCtx, top)
-				}
-			}
-			if t.Tail {
-				// Whether its calls in tail position may give its frame up
-				// (abi.Context's TailFrame), as the call site says: set at
-				// every call of such a callee, so that none reads a
-				// flag an earlier frame in the context left -- a
-				// construction's, which no tail call gives up.
-				c.nextCtx(calleeCtx)
-				c.storeImm(calleeCtx, abi.OffTailFrame, b2u(t.TailFrame), top)
-				c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
-			}
-			if t.Pool != 0 {
-				// A construction's receiver, the pool's last object, its cell
-				// cleared, in the window's register 1 and the callee's
-				// context's This, which the result is if not an object, and
-				// its new.target there. A derived
-				// constructor's is its instance (abi.Context's Instance),
-				// its this unbound, the function whose code it is its
-				// Function, which its super() reads; a class's with no
-				// constructor of its own, run with its parent's code
-				// (ssa.CallSite's Parent), has that function in register 0.
-				c.nextCtx(calleeCtx)
-				c.movImm(tmp, uint64(t.Pool))
-				c.a.Load(top, tmp, abi.OffPoolCount)
-				c.a.OpImm(amd64.Sub, top, 1, true)
-				c.a.Store(tmp, abi.OffPoolCount, top)
-				c.a.ShiftImm(amd64.Shl, top, 3, true)
-				c.a.Op(amd64.Add, top, tmp, true)
-				c.a.Load(high2, top, abi.OffPoolObjects)
-				c.storeImm(top, abi.OffPoolObjects, 0, tmp)
-				if t.Derived {
-					c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
-					c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
-					c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
-					c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
-					c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), tmp)
-				} else {
-					c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
-					c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
-				}
-				c.a.Store(locals, vs+c.enc.RefOffset, high2)
-				c.storeImm(locals, vs+c.enc.NumOffset, c.enc.Object, tmp)
-				c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
-				if t.Parent != 0 {
-					c.storeImm(locals, c.enc.RefOffset, uint64(t.Parent), tmp)
-				}
-			}
-			if t.Super {
-				c.windowSuper(t, locals, calleeCtx, top, tmp)
-			}
-			if t.ByCode != 0 {
-				c.a.Load(callClosure, regCtx, abi.OffCallClosure)
-			} else {
-				c.movImm(callClosure, uint64(t.Closure))
-			}
-			c.a.LeaLabel(callRet, back)
-			return
-		}
-		framed := false
-		// The arguments, its parameters', past the receiver of a call
-		// through Function.prototype.call; undefined in the others.
-		argc, first := t.Argc, sp-t.Argc
-		if t.Via != 0 {
-			argc, first = argc-1, first+1
-		}
-		if t.Forward {
-			// The frame's own, as many as its context's Argc says: copied
-			// from its Args (forwardArgs).
-			argc = 0
-			c.callFrame(locals, frameInX)
-			framed = true
-			if t.FrameArgs {
-				c.a.Load(calleeCtx, regCtx, abi.OffNext)
-			}
-			c.forwardArgs(t, locals, calleeCtx)
-		}
-		for i := 0; i < t.Params && i < t.LocalCount && !t.Forward; i++ {
-			at := int32(i) * vs
-			if i < argc && direct {
-				continue
-			}
-			if !framed {
-				c.callFrame(locals, frameInX)
-				framed = true
-			}
-			if i < argc {
-				nb, nd, rb, rd := c.callWords(st, first+i)
-				c.a.Load(top, nb, nd)
-				c.a.Store(locals, at+c.enc.NumOffset, top)
-				c.a.Load(top, rb, rd)
-				c.a.Store(locals, at+c.enc.RefOffset, top)
-				continue
-			}
-			c.storeImm(locals, at+c.enc.NumOffset, c.enc.Undefined, top)
-			c.storeImm(locals, at+c.enc.RefOffset, 0, top)
-		}
-		if t.Tail || t.Pool != 0 || t.Super || t.ArrowThis || t.PlainThis || t.FrameArgs || t.Function || (t.ThisSlot >= 0 || site.Method) && !direct || !receiver {
-			c.nextCtx(calleeCtx)
-		}
-		if t.Function && !t.Derived && !t.Super {
-			// Its function object, which its code reads (abi.Context's
-			// Function): a derived construction's and a super()'s are
-			// written below.
-			if t.ByCode != 0 {
-				c.a.Load(top, regCtx, abi.OffCallCallee)
-			} else {
-				c.movImm(top, uint64(t.Callee))
-			}
-			c.a.Store(calleeCtx, abi.OffFunction, top)
-		}
-		if t.FrameArgs && !t.Forward {
-			// All its arguments and their count, which the frames Go makes
-			// of its level have (abi.Context's Args).
-			c.storeImm(calleeCtx, abi.OffArgc, uint64(argc), top)
-			for i := range argc {
-				at := abi.OffArgs + int32(i)*int32(unsafe.Sizeof(abi.GoArg{}))
-				nb, nd, rb, rd := c.callWords(st, first+i)
-				c.a.Load(top, nb, nd)
-				c.a.Store(calleeCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), top)
-				c.a.Load(top, rb, rd)
-				c.a.Store(calleeCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), top)
-			}
-		}
-		if t.Tail {
-			// Whether its calls in tail position may give its frame up;
-			// its frame Go makes, from its context, if it leaves.
-			c.storeImm(calleeCtx, abi.OffTailFrame, b2u(t.TailFrame), top)
-			c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
-		}
-		if t.Pool != 0 {
-			// The receiver: the pool's last object, its cell cleared.
-			c.movImm(tmp, uint64(t.Pool))
-			c.a.Load(top, tmp, abi.OffPoolCount)
-			c.a.OpImm(amd64.Sub, top, 1, true)
-			c.a.Store(tmp, abi.OffPoolCount, top)
-			c.a.ShiftImm(amd64.Shl, top, 3, true)
-			c.a.Op(amd64.Add, top, tmp, true)
-			c.a.Load(high2, top, abi.OffPoolObjects)
-			c.storeImm(top, abi.OffPoolObjects, 0, tmp)
-			if t.Derived {
-				// A derived constructor's: its instance, its this unbound
-				// until its super() binds it, and the function whose code
-				// it is, whose parent its super() constructs with.
-				c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
-				c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
-				c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), tmp)
-			} else {
-				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
-			}
-			// A construction's new.target, for Go to make its frame with.
-			c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
-		} else if t.Super {
-			// A super()'s: the instance its construction made, the
-			// parent's receiver -- a derived parent's to bind, its this
-			// unbound -- new.target handed on, and the function whose
-			// code runs, the parent or the class it runs the code of.
-			c.a.Load(top, regCtx, abi.OffInstance+c.enc.RefOffset)
-			if t.Derived {
-				c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, top)
-				c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
-			} else {
-				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
-			}
-			c.a.Load(top, regCtx, abi.OffNewTarget)
-			c.a.Store(calleeCtx, abi.OffNewTarget, top)
-			c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), top)
-		} else if t.ArrowThis {
-			// The this it captured (arrowThis).
-			c.a.Load(high2, regCtx, abi.OffCallThis)
-			c.a.Load(top, high2, c.enc.NumOffset)
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-			c.a.Load(top, high2, c.enc.RefOffset)
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
-		} else if t.PlainThis && t.Global != 0 {
-			// A sloppy callee's, called plainly: the global object.
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, top)
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, uint64(t.Global), top)
-		} else if t.PlainThis {
-			// A strict callee's, called plainly: undefined.
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
-		} else if (t.ThisSlot >= 0 || site.Method || t.Forward) && !direct {
-			nb, nd, rb, rd := c.callWords(st, this)
-			c.a.Load(top, nb, nd)
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-			c.a.Load(top, rb, rd)
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
-		} else if !receiver {
-			// A plain call's receiver, undefined, as the interpreter's frame
-			// has it.
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
-		}
-		// The closure the checks found, or t's.
-		if t.ByCode != 0 {
-			c.a.Load(callClosure, regCtx, abi.OffCallClosure)
-		} else {
-			c.movImm(callClosure, uint64(t.Closure))
-		}
-		c.a.LeaLabel(callRet, back)
+	cs := amd64CallSetup{
+		site:       site,
+		st:         st,
+		back:       back,
+		vs:         vs,
+		sp:         sp,
+		calleeSlot: calleeSlot,
+		this:       this,
+		win:        win,
+		direct:     direct,
+		receiver:   receiver,
+		frameInX:   frameInX,
 	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
@@ -2452,7 +2986,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		if generic {
 			c.a.Jcc(amd64.CondE, goCall())
-			setup(t)
+			c.callSetupSite(&cs, t)
 			c.skipCtxs()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 			c.a.Bind(next)
@@ -2460,11 +2994,14 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 		none := c.a.NewLabel()
 		c.a.Jcc(amd64.CondE, none)
-		setup(t)
+		c.callSetupSite(&cs, t)
 		c.a.JmpMem(callLink, c.enc.LinkEntry)
+		// A callee with no call entry: Go enters it (callEnter), its
+		// setup emitted again from the cold path's own copy.
+		csCopy := cs
 		c.cold = append(c.cold, func() {
 			c.a.Bind(none)
-			setup(t)
+			c.callSetupSite(&csCopy, t)
 			if t.ByCode != 0 {
 				c.a.Load(callObject, regCtx, abi.OffCallCallee)
 			} else {
@@ -2477,109 +3014,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	if gen {
 		// A function none of them is (genericCheck): its frame made as its
 		// link says, read from its link at run time.
-		setupGen := func() {
-			c.callFrame(locals, frameInX)
-			if win && site.Forward {
-				// f.apply(x, arguments)'s (genWindowForward); a callee that
-				// keeps its arguments given the frame's, as a call compiled
-				// for it gives them (forwardArgs).
-				c.genWindowForward(locals, calleeCtx, top, tmp)
-				kept := c.a.NewLabel()
-				c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
-				c.a.Jcc(amd64.CondE, kept)
-				c.a.Load(tmp, regCtx, abi.OffArgc)
-				c.frameArgsCopy(calleeCtx, tmp, top, high2)
-				c.a.Bind(kept)
-				c.a.Load(callClosure, regCtx, abi.OffCallClosure)
-				c.a.LeaLabel(callRet, back)
-				return
-			}
-			if win {
-				// Register code's (genWindowSetup); a callee that keeps its
-				// arguments given them from its window, as a call compiled
-				// for it gives them (windowArgs), where genericMask lets
-				// such a callee through.
-				c.genWindowSetup(site, locals, calleeCtx, top, tmp)
-				if genericMask(site)&abi.LinkArgs == 0 {
-					kept := c.a.NewLabel()
-					c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
-					c.a.Jcc(amd64.CondE, kept)
-					c.windowArgsTo(site.Argc, locals, calleeCtx, top)
-					c.a.Bind(kept)
-				}
-				c.a.Load(callClosure, regCtx, abi.OffCallClosure)
-				c.a.LeaLabel(callRet, back)
-				return
-			}
-			c.a.Load(calleeCtx, regCtx, abi.OffNext)
-			notail := c.a.NewLabel()
-			c.a.Load(top, callLink, c.enc.LinkFlags)
-			c.a.OpImm(amd64.And, top, abi.LinkTail, true)
-			c.a.Jcc(amd64.CondE, notail)
-			// No construction's (abi.LinkNotGeneric), nor an arrow's that
-			// shares a derived constructor's this (genericCheck): its frame is
-			// one a call in tail position gives up.
-			c.storeImm(calleeCtx, abi.OffTailFrame, 1, top)
-			c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
-			c.a.Bind(notail)
-			// The arguments, its parameters'.
-			fill := c.a.NewLabel()
-			first := sp - site.Argc
-			for i := 0; i < site.Argc; i++ {
-				c.a.Load(top, callLink, c.enc.LinkParams)
-				c.a.OpImm(amd64.Cmp, top, int32(i), true)
-				c.a.Jcc(amd64.CondBE, fill)
-				nb, nd, rb, rd := c.callWords(st, first+i)
-				c.a.Load(top, nb, nd)
-				c.a.Store(locals, int32(i)*vs+c.enc.NumOffset, top)
-				c.a.Load(top, rb, rd)
-				c.a.Store(locals, int32(i)*vs+c.enc.RefOffset, top)
-			}
-			c.a.Bind(fill)
-			// Undefined in its other parameters, from the arguments on; its
-			// call entry makes its other locals undefined.
-			loop, filled := c.a.NewLabel(), c.a.NewLabel()
-			c.movImm(scratchA, uint64(site.Argc))
-			c.a.Bind(loop)
-			c.a.Load(tmp, callLink, c.enc.LinkParams)
-			c.a.Op(amd64.Cmp, scratchA, tmp, true)
-			c.a.Jcc(amd64.CondAE, filled)
-			c.a.MovRR(top, scratchA)
-			c.a.ShiftImm(amd64.Shl, top, 4, true)
-			c.a.Op(amd64.Add, top, locals, true)
-			c.storeImm(top, c.enc.NumOffset, c.enc.Undefined, high2)
-			c.storeImm(top, c.enc.RefOffset, 0, high2)
-			c.a.OpImm(amd64.Add, scratchA, 1, true)
-			c.a.Jmp(loop)
-			c.a.Bind(filled)
-			// A method call's receiver, which its body may read; undefined for
-			// a plain call's, a function that would coerce it not called so
-			// (genericCheck); an arrow's, the this it captured.
-			arrow, thisDone := c.a.NewLabel(), c.a.NewLabel()
-			c.a.Load(top, callLink, c.enc.LinkFlags)
-			c.a.OpImm(amd64.And, top, abi.LinkArrow, true)
-			c.a.Jcc(amd64.CondNE, arrow)
-			if site.Method {
-				nb, nd, rb, rd := c.callWords(st, calleeSlot-1)
-				c.a.Load(top, nb, nd)
-				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-				c.a.Load(top, rb, rd)
-				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
-			} else {
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
-			}
-			c.a.Jmp(thisDone)
-			c.a.Bind(arrow)
-			c.a.Load(tmp, regCtx, abi.OffCallThis)
-			c.a.Load(top, tmp, c.enc.NumOffset)
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-			c.a.Load(top, tmp, c.enc.RefOffset)
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
-			c.a.Bind(thisDone)
-			c.a.Load(callClosure, regCtx, abi.OffCallClosure)
-			c.a.LeaLabel(callRet, back)
-		}
 		none := c.a.NewLabel()
 		if c.callSkip != 0 {
 			// A function the generic check did not take, from an inlined
@@ -2596,16 +3030,18 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// callee with none is register code's -- no entry from Go of
 			// its own, which nothing would jump to.
 			c.a.Jcc(amd64.CondE, goCall())
-			setupGen()
+			c.callSetupGen(&cs)
 			c.skipCtxs()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 		} else {
 			c.a.Jcc(amd64.CondE, none)
-			setupGen()
+			c.callSetupGen(&cs)
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
+			// No call entry: Go enters it, as a site's (above).
+			csCopy := cs
 			c.cold = append(c.cold, func() {
 				c.a.Bind(none)
-				setupGen()
+				c.callSetupGen(&csCopy)
 				c.a.Load(callObject, regCtx, abi.OffCallCallee)
 				c.callEnter()
 			})
@@ -2661,25 +3097,367 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	c.a.Store(regCtx, at+c.enc.RefOffset, retRef)
 	c.a.Store(regCtx, at+c.enc.NumOffset, retNum)
 	c.a.Bind(stored)
-	c.cold = append(c.cold, func() {
-		// The number word first, read back after: refStore keeps no
-		// scratch register.
-		c.a.Bind(marked)
-		c.a.Store(regCtx, at+c.enc.NumOffset, retNum)
-		c.a.Lea(scratchA, regCtx, at+c.enc.RefOffset)
-		c.refStore()
-		if site.Super {
-			c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
-			c.a.Store(regCtx, abi.OffThis+c.enc.NumOffset, scratchA)
-			c.a.Load(scratchC, regCtx, at+c.enc.RefOffset)
-			c.a.Lea(scratchA, regCtx, abi.OffThis+c.enc.RefOffset)
-			c.refStore()
-		}
-		c.a.Load(retNum, regCtx, at+c.enc.NumOffset)
-		c.a.Jmp(stored)
-	})
+	var superFlag uint8
+	if site.Super {
+		superFlag = 1
+	}
+	c.addCold(amd64Cold{kind: amd64ColdCallKeepMarked, l0: marked, l1: stored, i0: at, flags: superFlag})
 	c.restoreSaves(v)
 	c.setG(v, retNum)
+}
+
+// amd64CallSetup is what callSetupSite and callSetupGen read of the call
+// being emitted (call): its site, its state, where it returns to (back),
+// the value's size, the stack's top, the callee's and the receiver's
+// slots, and how its operands are passed. Every field is set before the
+// first setup is emitted and none changes after, so a copy emits what the
+// call's own does: the cold path of a callee with no call entry (a site's
+// where the call is not generic, the generic call's where it is through
+// no window) keeps a copy of its own, made only there, which its closure
+// captures in place of the call's, which stays on the stack.
+type amd64CallSetup struct {
+	_          [0]func()
+	site       *ssa.CallSite
+	st         *abi.CallState
+	back       amd64.Label
+	vs         int32
+	sp         int
+	calleeSlot int
+	this       int
+	win        bool
+	direct     bool
+	receiver   bool
+	frameInX   bool
+}
+
+// callSetupSite writes what the call of t knows of its callee's frame and
+// context. It keeps callLink, the callee's link.
+func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
+	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
+	if cs.win {
+		c.callFrame(locals, cs.frameInX)
+		if t.Forward {
+			c.windowForward(t, locals, calleeCtx)
+		} else {
+			c.windowSetup(t, locals, top, high2)
+			if t.FrameArgs {
+				c.windowArgs(t, locals, calleeCtx, top)
+			}
+		}
+		if t.Tail {
+			// Whether its calls in tail position may give its frame up
+			// (abi.Context's TailFrame), as the call site says: set at
+			// every call of such a callee, so that none reads a
+			// flag an earlier frame in the context left -- a
+			// construction's, which no tail call gives up.
+			c.nextCtx(calleeCtx)
+			c.storeImm(calleeCtx, abi.OffTailFrame, b2u(t.TailFrame), top)
+			c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
+		}
+		if t.Pool != 0 {
+			// A construction's receiver, the pool's last object, its cell
+			// cleared, in the window's register 1 and the callee's
+			// context's This, which the result is if not an object, and
+			// its new.target there. A derived
+			// constructor's is its instance (abi.Context's Instance),
+			// its this unbound, the function whose code it is its
+			// Function, which its super() reads; a class's with no
+			// constructor of its own, run with its parent's code
+			// (ssa.CallSite's Parent), has that function in register 0.
+			c.nextCtx(calleeCtx)
+			c.movImm(tmp, uint64(t.Pool))
+			c.a.Load(top, tmp, abi.OffPoolCount)
+			c.a.OpImm(amd64.Sub, top, 1, true)
+			c.a.Store(tmp, abi.OffPoolCount, top)
+			c.a.ShiftImm(amd64.Shl, top, 3, true)
+			c.a.Op(amd64.Add, top, tmp, true)
+			c.a.Load(high2, top, abi.OffPoolObjects)
+			c.storeImm(top, abi.OffPoolObjects, 0, tmp)
+			if t.Derived {
+				c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
+				c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
+				c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
+				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
+				c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), tmp)
+			} else {
+				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
+				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
+			}
+			c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
+			c.storeImm(locals, cs.vs+c.enc.NumOffset, c.enc.Object, tmp)
+			c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+			if t.Parent != 0 {
+				c.storeImm(locals, c.enc.RefOffset, uint64(t.Parent), tmp)
+			}
+		}
+		if t.Super {
+			c.windowSuper(t, locals, calleeCtx, top, tmp)
+		}
+		if t.ByCode != 0 {
+			c.a.Load(callClosure, regCtx, abi.OffCallClosure)
+		} else {
+			c.movImm(callClosure, uint64(t.Closure))
+		}
+		c.a.LeaLabel(callRet, cs.back)
+		return
+	}
+	framed := false
+	// The arguments, its parameters', past the receiver of a call
+	// through Function.prototype.call; undefined in the others.
+	argc, first := t.Argc, cs.sp-t.Argc
+	if t.Via != 0 {
+		argc, first = argc-1, first+1
+	}
+	if t.Forward {
+		// The frame's own, as many as its context's Argc says: copied
+		// from its Args (forwardArgs).
+		argc = 0
+		c.callFrame(locals, cs.frameInX)
+		framed = true
+		if t.FrameArgs {
+			c.a.Load(calleeCtx, regCtx, abi.OffNext)
+		}
+		c.forwardArgs(t, locals, calleeCtx)
+	}
+	for i := 0; i < t.Params && i < t.LocalCount && !t.Forward; i++ {
+		at := int32(i) * cs.vs
+		if i < argc && cs.direct {
+			continue
+		}
+		if !framed {
+			c.callFrame(locals, cs.frameInX)
+			framed = true
+		}
+		if i < argc {
+			nb, nd, rb, rd := c.callWords(cs.st, first+i)
+			c.a.Load(top, nb, nd)
+			c.a.Store(locals, at+c.enc.NumOffset, top)
+			c.a.Load(top, rb, rd)
+			c.a.Store(locals, at+c.enc.RefOffset, top)
+			continue
+		}
+		c.storeImm(locals, at+c.enc.NumOffset, c.enc.Undefined, top)
+		c.storeImm(locals, at+c.enc.RefOffset, 0, top)
+	}
+	if t.Tail || t.Pool != 0 || t.Super || t.ArrowThis || t.PlainThis || t.FrameArgs || t.Function || (t.ThisSlot >= 0 || cs.site.Method) && !cs.direct || !cs.receiver {
+		c.nextCtx(calleeCtx)
+	}
+	if t.Function && !t.Derived && !t.Super {
+		// Its function object, which its code reads (abi.Context's
+		// Function): a derived construction's and a super()'s are
+		// written below.
+		if t.ByCode != 0 {
+			c.a.Load(top, regCtx, abi.OffCallCallee)
+		} else {
+			c.movImm(top, uint64(t.Callee))
+		}
+		c.a.Store(calleeCtx, abi.OffFunction, top)
+	}
+	if t.FrameArgs && !t.Forward {
+		// All its arguments and their count, which the frames Go makes
+		// of its level have (abi.Context's Args).
+		c.storeImm(calleeCtx, abi.OffArgc, uint64(argc), top)
+		for i := range argc {
+			at := abi.OffArgs + int32(i)*int32(unsafe.Sizeof(abi.GoArg{}))
+			nb, nd, rb, rd := c.callWords(cs.st, first+i)
+			c.a.Load(top, nb, nd)
+			c.a.Store(calleeCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), top)
+			c.a.Load(top, rb, rd)
+			c.a.Store(calleeCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), top)
+		}
+	}
+	if t.Tail {
+		// Whether its calls in tail position may give its frame up;
+		// its frame Go makes, from its context, if it leaves.
+		c.storeImm(calleeCtx, abi.OffTailFrame, b2u(t.TailFrame), top)
+		c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
+	}
+	if t.Pool != 0 {
+		// The receiver: the pool's last object, its cell cleared.
+		c.movImm(tmp, uint64(t.Pool))
+		c.a.Load(top, tmp, abi.OffPoolCount)
+		c.a.OpImm(amd64.Sub, top, 1, true)
+		c.a.Store(tmp, abi.OffPoolCount, top)
+		c.a.ShiftImm(amd64.Shl, top, 3, true)
+		c.a.Op(amd64.Add, top, tmp, true)
+		c.a.Load(high2, top, abi.OffPoolObjects)
+		c.storeImm(top, abi.OffPoolObjects, 0, tmp)
+		if t.Derived {
+			// A derived constructor's: its instance, its this unbound
+			// until its super() binds it, and the function whose code
+			// it is, whose parent its super() constructs with.
+			c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
+			c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
+			c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
+			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
+			c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), tmp)
+		} else {
+			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
+			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
+		}
+		// A construction's new.target, for Go to make its frame with.
+		c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+	} else if t.Super {
+		// A super()'s: the instance its construction made, the
+		// parent's receiver -- a derived parent's to bind, its this
+		// unbound -- new.target handed on, and the function whose
+		// code runs, the parent or the class it runs the code of.
+		c.a.Load(top, regCtx, abi.OffInstance+c.enc.RefOffset)
+		if t.Derived {
+			c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, top)
+			c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
+			c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
+			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
+		} else {
+			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
+			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
+		}
+		c.a.Load(top, regCtx, abi.OffNewTarget)
+		c.a.Store(calleeCtx, abi.OffNewTarget, top)
+		c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), top)
+	} else if t.ArrowThis {
+		// The this it captured (arrowThis).
+		c.a.Load(high2, regCtx, abi.OffCallThis)
+		c.a.Load(top, high2, c.enc.NumOffset)
+		c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
+		c.a.Load(top, high2, c.enc.RefOffset)
+		c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
+	} else if t.PlainThis && t.Global != 0 {
+		// A sloppy callee's, called plainly: the global object.
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, top)
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, uint64(t.Global), top)
+	} else if t.PlainThis {
+		// A strict callee's, called plainly: undefined.
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
+	} else if (t.ThisSlot >= 0 || cs.site.Method || t.Forward) && !cs.direct {
+		nb, nd, rb, rd := c.callWords(cs.st, cs.this)
+		c.a.Load(top, nb, nd)
+		c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
+		c.a.Load(top, rb, rd)
+		c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
+	} else if !cs.receiver {
+		// A plain call's receiver, undefined, as the interpreter's frame
+		// has it.
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
+	}
+	// The closure the checks found, or t's.
+	if t.ByCode != 0 {
+		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
+	} else {
+		c.movImm(callClosure, uint64(t.Closure))
+	}
+	c.a.LeaLabel(callRet, cs.back)
+}
+
+// callSetupGen is callSetupSite for a function none of the sites is
+// (genericCheck): its frame made as its link says, read from callLink at
+// run time. It keeps callLink.
+func (c *compiler) callSetupGen(cs *amd64CallSetup) {
+	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
+	site := cs.site
+	c.callFrame(locals, cs.frameInX)
+	if cs.win && site.Forward {
+		// f.apply(x, arguments)'s (genWindowForward); a callee that
+		// keeps its arguments given the frame's, as a call compiled
+		// for it gives them (forwardArgs).
+		c.genWindowForward(locals, calleeCtx, top, tmp)
+		kept := c.a.NewLabel()
+		c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
+		c.a.Jcc(amd64.CondE, kept)
+		c.a.Load(tmp, regCtx, abi.OffArgc)
+		c.frameArgsCopy(calleeCtx, tmp, top, high2)
+		c.a.Bind(kept)
+		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
+		c.a.LeaLabel(callRet, cs.back)
+		return
+	}
+	if cs.win {
+		// Register code's (genWindowSetup); a callee that keeps its
+		// arguments given them from its window, as a call compiled
+		// for it gives them (windowArgs), where genericMask lets
+		// such a callee through.
+		c.genWindowSetup(site, locals, calleeCtx, top, tmp)
+		if genericMask(site)&abi.LinkArgs == 0 {
+			kept := c.a.NewLabel()
+			c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
+			c.a.Jcc(amd64.CondE, kept)
+			c.windowArgsTo(site.Argc, locals, calleeCtx, top)
+			c.a.Bind(kept)
+		}
+		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
+		c.a.LeaLabel(callRet, cs.back)
+		return
+	}
+	c.a.Load(calleeCtx, regCtx, abi.OffNext)
+	notail := c.a.NewLabel()
+	c.a.Load(top, callLink, c.enc.LinkFlags)
+	c.a.OpImm(amd64.And, top, abi.LinkTail, true)
+	c.a.Jcc(amd64.CondE, notail)
+	// No construction's (abi.LinkNotGeneric), nor an arrow's that
+	// shares a derived constructor's this (genericCheck): its frame is
+	// one a call in tail position gives up.
+	c.storeImm(calleeCtx, abi.OffTailFrame, 1, top)
+	c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
+	c.a.Bind(notail)
+	// The arguments, its parameters'.
+	fill := c.a.NewLabel()
+	first := cs.sp - site.Argc
+	for i := 0; i < site.Argc; i++ {
+		c.a.Load(top, callLink, c.enc.LinkParams)
+		c.a.OpImm(amd64.Cmp, top, int32(i), true)
+		c.a.Jcc(amd64.CondBE, fill)
+		nb, nd, rb, rd := c.callWords(cs.st, first+i)
+		c.a.Load(top, nb, nd)
+		c.a.Store(locals, int32(i)*cs.vs+c.enc.NumOffset, top)
+		c.a.Load(top, rb, rd)
+		c.a.Store(locals, int32(i)*cs.vs+c.enc.RefOffset, top)
+	}
+	c.a.Bind(fill)
+	// Undefined in its other parameters, from the arguments on; its
+	// call entry makes its other locals undefined.
+	loop, filled := c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(scratchA, uint64(site.Argc))
+	c.a.Bind(loop)
+	c.a.Load(tmp, callLink, c.enc.LinkParams)
+	c.a.Op(amd64.Cmp, scratchA, tmp, true)
+	c.a.Jcc(amd64.CondAE, filled)
+	c.a.MovRR(top, scratchA)
+	c.a.ShiftImm(amd64.Shl, top, 4, true)
+	c.a.Op(amd64.Add, top, locals, true)
+	c.storeImm(top, c.enc.NumOffset, c.enc.Undefined, high2)
+	c.storeImm(top, c.enc.RefOffset, 0, high2)
+	c.a.OpImm(amd64.Add, scratchA, 1, true)
+	c.a.Jmp(loop)
+	c.a.Bind(filled)
+	// A method call's receiver, which its body may read; undefined for
+	// a plain call's, a function that would coerce it not called so
+	// (genericCheck); an arrow's, the this it captured.
+	arrow, thisDone := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(top, callLink, c.enc.LinkFlags)
+	c.a.OpImm(amd64.And, top, abi.LinkArrow, true)
+	c.a.Jcc(amd64.CondNE, arrow)
+	if site.Method {
+		nb, nd, rb, rd := c.callWords(cs.st, cs.calleeSlot-1)
+		c.a.Load(top, nb, nd)
+		c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
+		c.a.Load(top, rb, rd)
+		c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
+	} else {
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
+	}
+	c.a.Jmp(thisDone)
+	c.a.Bind(arrow)
+	c.a.Load(tmp, regCtx, abi.OffCallThis)
+	c.a.Load(top, tmp, c.enc.NumOffset)
+	c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
+	c.a.Load(top, tmp, c.enc.RefOffset)
+	c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
+	c.a.Bind(thisDone)
+	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
+	c.a.LeaLabel(callRet, cs.back)
 }
 
 // nextCtx loads into r the context the callee of the call being emitted
@@ -3140,22 +3918,23 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 	c.movImm(scratchB, c.enc.LeafFast)
 	c.a.JmpReg(scratchB)
 	c.a.Bind(back)
-	restore := func(refused bool) {
-		// The frame's registers first, which the frame's own slots are
-		// read back through; what only the refusal reads only on its way.
-		c.a.Load(regLocals, regCtx, abi.OffLocals)
-		c.a.Load(regStack, regCtx, abi.OffStack)
-		c.restoreSavesOf(v, refused)
-	}
-	restore(false)
+	c.leafRestore(v, false)
 	c.setG(v, scratchB)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	c.goFails = append(c.goFails, goFail{st, back, fail})
-	c.cold = append(c.cold, func() {
-		c.a.Bind(fail)
-		restore(true)
-		c.a.Jmp(stub)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdLeafFail, l0: fail, l1: stub, v: v})
+}
+
+// leafRestore reads back, after leaf call v, what the leaf's routine wrote
+// over: the frame's registers and what v saved (restoreSavesOf), on the
+// way back to the code where refused is false, and on the refusal's way
+// to v's exit (amd64ColdLeafFail) where it is true.
+func (c *compiler) leafRestore(v *ssa.Value, refused bool) {
+	// The frame's registers first, which the frame's own slots are
+	// read back through; what only the refusal reads only on its way.
+	c.a.Load(regLocals, regCtx, abi.OffLocals)
+	c.a.Load(regStack, regCtx, abi.OffStack)
+	c.restoreSavesOf(v, refused)
 }
 
 // byMarking emits made, a path of a call of Go native code makes itself,
@@ -4475,15 +5254,7 @@ func capturesCells(site *ssa.CallSite) bool {
 // scratch register.
 func (c *compiler) poolRefill(v *ssa.Value, pool uintptr, top, slow amd64.Label) amd64.Label {
 	empty := c.a.NewLabel()
-	c.cold = append(c.cold, func() {
-		c.a.Bind(empty)
-		c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, uint64(pool), scratchA)
-		c.callGo(v, uint64(ssa.GoRefill), 0)
-		c.a.Load(scratchB, regCtx, abi.OffGoStatus)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondNE, slow)
-		c.a.Jmp(top)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdPoolRefill, l0: empty, l1: slow, l2: top, op: uint64(pool), v: v})
 	return empty
 }
 
@@ -5661,7 +6432,7 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	// A loop sends undefined.
 	c.storeImm(scratchC, abi.OffGenSent+c.enc.NumOffset, c.enc.Undefined, scratchB)
 	c.a.StoreImm(scratchC, abi.OffGenSent+c.enc.RefOffset, 0)
-	st, recs := c.callState(v, v.State, func(int) bool { return false }, -1)
+	st, recs := c.callState(v, v.State, 0, 0, 0, -1)
 	c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
@@ -6085,7 +6856,7 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 		c.storeImm(scratchC, abi.OffGenSent+c.enc.NumOffset, c.enc.Undefined, scratchB)
 		c.a.StoreImm(scratchC, abi.OffGenSent+c.enc.RefOffset, 0)
 	}
-	st, recs := c.callState(v, v.State, func(int) bool { return false }, -1)
+	st, recs := c.callState(v, v.State, 0, 0, 0, -1)
 	c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
@@ -7228,17 +7999,7 @@ func (c *compiler) entryPoll(v *ssa.Value) {
 	c.a.Load(scratchB, regCtx, abi.OffBackEdges)
 	c.a.DecMem(scratchB, 0)
 	c.a.Jcc(amd64.CondLE, poll)
-	state := v.State
-	c.cold = append(c.cold, func() {
-		c.a.Bind(poll)
-		if c.enc.CallGo != 0 {
-			stub := c.stubLabel(state, abi.ExitPoll)
-			c.goSaving(uint64(ssa.GoPoll), &stub)
-			c.a.Jmp(polled)
-			return
-		}
-		c.exitTo(state, abi.ExitPoll)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdEntryPoll, l0: poll, l1: polled, v: v})
 	c.a.Bind(polled)
 }
 
@@ -7725,14 +8486,7 @@ func (c *compiler) markingTake(v *ssa.Value, site *ssa.CallSite) amd64.Label {
 	c.a.TestMem8(scratchB, 0, 0xFF)
 	marked, join := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Jcc(amd64.CondNE, marked)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		if site.Literal && site.Argc != 0 {
-			c.arrayElements(v, site, true)
-		}
-		c.poolTakeMarking(v, site)
-		c.a.Jmp(join)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdMarkingTake, l0: marked, l1: join, v: v, site: site})
 	return join
 }
 
@@ -7751,15 +8505,7 @@ func (c *compiler) refillOnEmpty(pool uintptr, guard guardTo) {
 	refill := c.a.NewLabel()
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, refill)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(refill)
-		c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, uint64(pool), scratchA)
-		c.callGo(v, uint64(ssa.GoRefill), 0)
-		c.a.Load(scratchB, regCtx, abi.OffGoStatus)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondNE, c.stubLabel(v.State, exitKind(v.Aux)))
-		c.a.Jmp(top)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdPoolRefill, flags: 1, l0: refill, l2: top, op: uint64(pool), v: v})
 }
 
 // pushGuards checks a call of Array.prototype.push may append as its fast
@@ -7880,14 +8626,7 @@ func (c *compiler) pop(v *ssa.Value) {
 	c.a.Jcc(amd64.CondNE, marked)
 	c.storeImm(scratchA, c.enc.RefOffset, 0, scratchC)
 	c.a.Bind(done)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
-		c.movImm(scratchC, 0)
-		c.refStore()
-		c.a.Load(scratchB, regCtx, at+c.enc.NumOffset)
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdPopMarked, l0: marked, l1: done, i0: at})
 	c.setG(v, scratchB)
 }
 
@@ -8847,7 +9586,9 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 // which writes the frame (jit.ApplyExit).
 func (c *compiler) tableExit() {
 	c.a.Store(regCtx, abi.OffExitDesc, scratchA)
-	for _, r := range append([]int{int(regLocals), int(regStack)}, c.usedRegs(c.gprs, false)...) {
+	c.a.Store(regCtx, abi.OffRegs+int32(regLocals)*8, regLocals)
+	c.a.Store(regCtx, abi.OffRegs+int32(regStack)*8, regStack)
+	for _, r := range c.usedRegs(c.gprs, false) {
 		c.a.Store(regCtx, abi.OffRegs+int32(r)*8, amd64.Reg(r))
 	}
 	for _, x := range c.usedRegs(c.fprs, true) {
@@ -9270,56 +10011,17 @@ func (c *compiler) edge(from, to, next *ssa.Block) {
 		c.a.OpImm(amd64.Sub, r, 1, true)
 		c.a.Jcc(amd64.CondLE, poll)
 		c.a.Bind(turned)
-		header := to.Header
-		c.cold = append(c.cold, func() {
-			saved := c.budget
-			c.budget = -1
-			defer func() { c.budget = saved }()
-			c.a.Bind(poll)
-			// -1: the register held nothing (budgetStart): the budget
-			// read, this turn taken from it.
-			exhausted := c.a.NewLabel()
-			c.a.OpImm(amd64.Cmp, r, -1, true)
-			c.a.Jcc(amd64.CondNE, exhausted)
-			c.budgetLoad(r)
-			c.a.OpImm(amd64.Sub, r, 1, true)
-			c.a.Jcc(amd64.CondG, turned)
-			c.a.Bind(exhausted)
-			c.budgetStore(r)
-			if c.enc.CallGo != 0 {
-				stub := c.stubLabel(header, abi.ExitPoll)
-				c.goCalling(c.pollState(to, uint8(regLocals), uint8(regStack)), &stub)
-				c.budgetLoad(r)
-				c.a.Jmp(c.labels[to.ID])
-				return
-			}
-			c.exitTo(header, abi.ExitPoll)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdEdgePollBudget, l0: poll, l1: turned, r: r, b: to})
 	} else if to.LoopHeader && to.Backedge[idx] {
 		poll := c.a.NewLabel()
 		c.a.Load(scratchB, regCtx, abi.OffBackEdges)
 		c.a.DecMem(scratchB, 0)
 		c.a.Jcc(amd64.CondLE, poll)
-		header := to.Header
 		// Back from the poll to what follows it on the edge -- an entry's
 		// load of a loop's budget (below) -- not to the header.
 		polled := c.a.NewLabel()
 		c.a.Bind(polled)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(poll)
-			if c.enc.CallGo != 0 {
-				// Go gives the loop another budget (ssa.GoPoll): a native
-				// callee's poll had left native code, and Go finished every
-				// level of its callers.
-				stub := c.stubLabel(header, abi.ExitPoll)
-				c.goCalling(c.pollState(to, uint8(regLocals), uint8(regStack)), &stub)
-				c.a.Jmp(polled)
-				return
-			}
-			// The phis hold the header's values now; the state names them,
-			// or values live across the loop.
-			c.exitTo(header, abi.ExitPoll)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdEdgePoll, l0: poll, l1: polled, b: to})
 	}
 	if to_ >= 0 && to_ != from_ {
 		// Into a loop that counts its budget in a register, after the
@@ -10073,18 +10775,9 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 		c.movImm(scratchA, 0)
 		c.setG(v, scratchA)
 		c.a.Bind(stored)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(miss)
-			c.movImm(scratchA, 1)
-			c.setG(v, scratchA)
-			c.a.Jmp(stored)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdPropMissBool, l0: miss, l1: stored, v: v})
 	}
-	c.cold = append(c.cold, func() {
-		c.a.Bind(viaGo)
-		c.valueStore()
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done})
 }
 
 // valueStore stores a value into a cell while the collector marks, as
@@ -10414,40 +11107,42 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		c.a.Jmp(*routine)
 	}
 	c.a.Bind(back)
-	restore := func(refused bool) {
-		if direct {
-			// The frame's registers, which the routine does not read again.
-			c.a.Load(regLocals, regCtx, abi.OffLocals)
-			c.a.Load(regStack, regCtx, abi.OffStack)
-		}
-		for _, sv := range saves {
-			switch {
-			case sv.cold && !refused:
-				// Read after the call by its refusal alone.
-			case sv.float:
-				c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
-			default:
-				c.spillLoad(amd64.Reg(sv.reg), sv.slot)
-			}
-		}
+	c.goRestoreSaves(v, direct, false)
+	var df uint8
+	if direct {
+		df = 1
 	}
-	restore(false)
 	c.goFails = append(c.goFails, goFail{st, back, fail})
-	c.cold = append(c.cold, func() {
-		c.a.Bind(fail)
-		restore(true)
-		c.a.Jmp(stub)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdGoRestore, v: v, l0: fail, l1: stub, flags: df})
 	if catch := c.goCatch; catch != 0 {
 		// A throw the frame's handler takes, its registers restored as a
 		// refusal's, to its continuation (catchStub).
 		at := c.a.NewLabel()
 		c.goCatches = append(c.goCatches, goFail{st, back, at})
-		c.cold = append(c.cold, func() {
-			c.a.Bind(at)
-			restore(true)
-			c.a.Jmp(catch)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdGoRestore, v: v, l0: at, l1: catch, flags: df})
+	}
+}
+
+// goRestoreSaves reads back, after goCallingLive's call v, what v saved,
+// and, where the call went straight through Go's routine (direct), the
+// frame's registers too: where the call goes on, refused false, and on
+// the way of its refusal or its catch (amd64ColdGoRestore), refused true,
+// which alone reads back what only the refusal reads (saved's cold).
+func (c *compiler) goRestoreSaves(v *ssa.Value, direct, refused bool) {
+	if direct {
+		// The frame's registers, which the routine does not read again.
+		c.a.Load(regLocals, regCtx, abi.OffLocals)
+		c.a.Load(regStack, regCtx, abi.OffStack)
+	}
+	for _, sv := range c.savesOf(v) {
+		switch {
+		case sv.cold && !refused:
+			// Read after the call by its refusal alone.
+		case sv.float:
+			c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
+		default:
+			c.spillLoad(amd64.Reg(sv.reg), sv.slot)
+		}
 	}
 }
 
@@ -10721,10 +11416,7 @@ func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label
 	c.markingLoaded(scratchC)
 	marked, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Jcc(amd64.CondNE, marked)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.addAlongMarking(v, add, done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdAddAlongMarking, l0: marked, l1: done, v: v, add: add})
 	// The length, then the shape, which has the key, then the value, at
 	// the old length times a value's size, 16.
 	c.a.MovRR(scratchC, scratchB)
@@ -11281,15 +11973,11 @@ func (c *compiler) keep(v *ssa.Value) {
 	c.keeping = append(c.keeping, v)
 	c.keepStore(v, false)
 	if run&keepLast != 0 {
-		cold, done, keeps := c.keepCold, c.a.NewLabel(), slices.Clone(c.keeping)
+		done := c.a.NewLabel()
 		c.a.Bind(done)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(cold)
-			for _, k := range keeps {
-				c.keepStore(k, true)
-			}
-			c.a.Jmp(done)
-		})
+		start := int32(len(c.coldKeeps))
+		c.coldKeeps = append(c.coldKeeps, c.keeping...)
+		c.addCold(amd64Cold{kind: amd64ColdKeep, l0: c.keepCold, l1: done, i0: start, i1: int32(len(c.keeping))})
 	}
 }
 
@@ -11434,16 +12122,12 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 		// the receiver's own table, the case's shape says, has no key.
 		mega = c.a.NewLabel()
 		stale = mega
-		c.cold = append(c.cold, func() {
-			c.a.Bind(mega)
-			c.mega(v, guard, done)
-		})
+		gl, gf := encodeGuard(v, guard)
+		c.addCold(amd64Cold{kind: amd64ColdHolderMega, v: v, l0: mega, l1: done, l2: gl, flags: gf})
 	}
 	if wide {
-		c.cold = append(c.cold, func() {
-			c.a.Bind(scan)
-			c.scan(v, guard, done, mega)
-		})
+		gl, gf := encodeGuard(v, guard)
+		c.addCold(amd64Cold{kind: amd64ColdHolderScan, v: v, l0: scan, l1: done, l2: mega, l3: gl, flags: gf})
 	}
 	miss := func(to amd64.Label) {
 		if wide {
@@ -11964,45 +12648,8 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	typed := c.a.NewLabel()
 	c.a.Jcc(amd64.CondNE, typed)
-	c.cold = append(c.cold, func() {
-		// A typed array's, its length in elements, where its view is in its
-		// buffer, as an element read finds it (typedElement).
-		c.a.Bind(typed)
-		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
-		if v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
-			// Or an arguments object's, where the site has met one
-			// (ssa.ArgumentsFeedback): its own data property in the shapes
-			// of its cases, a number.
-			args := c.a.NewLabel()
-			c.a.Jcc(amd64.CondNE, args)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(args)
-				c.argumentsLength(v, done, guard)
-			})
-		} else {
-			guard.jump(amd64.CondNE)
-		}
-		if c.enc.TypedEpoch == 0 {
-			guard.jump(amd64.CondE)
-			return
-		}
-		retry, stale := c.a.NewLabel(), c.a.NewLabel()
-		c.a.Bind(retry)
-		c.a.Load(scratchB, scratchC, c.enc.ObjectExt+c.enc.ObjectData+8)
-		c.typedView(scratchB, scratchA, stale, guard)
-		// Where the copy's is no length to give -- a view detached or out
-		// of its buffer, one another agent may grow -- Go's.
-		c.a.TestMem8(scratchB, c.enc.TypedKind+2, 1)
-		guard.jump(amd64.CondNE)
-		c.a.Load(scratchC, scratchB, c.enc.TypedLength)
-		c.a.Jmp(have)
-		c.typedStale(stale, retry, guard, func() {
-			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
-		}, func() {
-			// The typed array again, which Go leaves where it was.
-			c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-		})
-	})
+	gl, gf := encodeGuard(v, guard)
+	c.addCold(amd64Cold{kind: amd64ColdLengthTyped, v: v, l0: typed, l1: have, l2: done, l3: gl, flags: gf})
 	p := scratchA
 	c.a.MovRR(p, scratchC)
 	c.a.Load(scratchC, p, c.enc.ObjectElems+8)
@@ -12771,19 +13418,7 @@ func (c *compiler) stringUnitPast(v, str, key *ssa.Value, guard, past guardTo) b
 // learn from.
 func (c *compiler) stringUnitGo(done amd64.Label) guardTo {
 	slow := c.a.NewLabel()
-	budget := c.budget
-	c.cold = append(c.cold, func() {
-		saved := c.budget
-		c.budget = budget
-		c.a.Bind(slow)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-		c.goSaving(uint64(ssa.GoCharCode), nil)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-		c.a.Jmp(done)
-		c.budget = saved
-	})
+	c.addCold(amd64Cold{kind: amd64ColdStringUnitGo, l0: slow, l1: done, i0: int32(c.budget)})
 	return guardLabel(c, slow)
 }
 
@@ -12954,9 +13589,24 @@ func (c *compiler) typedElement(array, key *ssa.Value, store bool, fail guardTo,
 	// The address of the element, which the element type's size scales:
 	// its shift is the type's (elemShift), the shifted index added to the
 	// first element's address, in scratchB, at each type's case.
-	c.typedStale(stale, retry, fail, func() {
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(array, scratchC))
-	}, nil)
+	//
+	// Out of line, stale, where the view's copy is not current: the typed
+	// array stored in the first of the context's GoArgs, Go makes the
+	// copy anew (ssa.GoTypedView), and the code goes back to retry, where
+	// it reads the view again; what Go refuses goes to fail. Without
+	// calls of Go there is no such path (typedView fails instead). fail's
+	// label is taken here, as the item is added, not as it runs: the same
+	// label, since a label's guard is fixed and a value's guard's stub
+	// (stubLabel) was made and kept by the length check's jump above, in
+	// the same budget loop.
+	if c.enc.CallGo != 0 {
+		var failLabel amd64.Label
+		var hasFail uint8
+		if to, ok := fail.label(); ok {
+			failLabel, hasFail = to, 1
+		}
+		c.addCold(amd64Cold{kind: amd64ColdTypedStaleArray, l0: stale, l1: retry, l2: failLabel, flags: hasFail, i0: int32(c.budget), v: array})
+	}
 }
 
 // typedView jumps to stale unless the typed array's view whose pointer is
@@ -12973,35 +13623,6 @@ func (c *compiler) typedView(view, t amd64.Reg, stale amd64.Label, fail guardTo)
 		return
 	}
 	c.a.Jcc(amd64.CondNE, stale)
-}
-
-// typedStale emits, out of line, stale, where a typed array's view's copy
-// is not current (typedView): arg stores the typed array in the first of
-// the context's GoArgs, Go makes the copy anew (ssa.GoTypedView), and the
-// code goes back to retry, where it reads the view again; what Go refuses
-// goes to fail. after, if not nil, emits what retry needs that the call
-// wrote over. Without calls of Go it emits nothing.
-func (c *compiler) typedStale(stale, retry amd64.Label, fail guardTo, arg, after func()) {
-	if c.enc.CallGo == 0 {
-		return
-	}
-	budget := c.budget
-	c.cold = append(c.cold, func() {
-		saved := c.budget
-		c.budget = budget
-		c.a.Bind(stale)
-		arg()
-		if to, ok := fail.label(); ok {
-			c.goSaving(uint64(ssa.GoTypedView), &to)
-		} else {
-			c.goSaving(uint64(ssa.GoTypedView), nil)
-		}
-		if after != nil {
-			after()
-		}
-		c.a.Jmp(retry)
-		c.budget = saved
-	})
 }
 
 // typedKinds are the element types native code reads and writes, the most
@@ -13026,27 +13647,8 @@ func typedShift(kind int32) uint8 {
 	panic(fmt.Sprintf("mir: no element type %d", kind))
 }
 
-// typedCases emits, for each element type native code makes, a case of
-// the type in scratchC: the element's address into scratchA, then each's
-// own code, which ends where it goes on. Another type jumps to other.
-func (c *compiler) typedCases(other amd64.Label, each func(kind int32)) {
-	for _, t := range typedKinds {
-		next := c.a.NewLabel()
-		c.a.OpImm(amd64.Cmp, scratchC, t.kind, false)
-		c.a.Jcc(amd64.CondNE, next)
-		if t.shift != 0 {
-			c.a.ShiftImm(amd64.Shl, scratchA, t.shift, true)
-		}
-		c.a.Op(amd64.Add, scratchA, scratchB, true)
-		each(t.kind)
-		c.a.Bind(next)
-	}
-	c.a.Jmp(other)
-}
-
 // typedAt turns the index in scratchA into the address of the element of
-// type kind whose view's first element is at scratchB, as typedCases does
-// at kind's case.
+// type kind whose view's first element is at scratchB.
 func (c *compiler) typedAt(kind int32) {
 	if shift := typedShift(kind); shift != 0 {
 		c.a.ShiftImm(amd64.Shl, scratchA, shift, true)
@@ -13141,7 +13743,7 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	if fresh {
 		c.freshCell(v.Args[0], fail)
 	} else {
-		c.storeCell(v.Args[0], v.Args[3:], stub, fail, found)
+		c.storeCell(v, stub, slow, found)
 	}
 	c.a.Bind(found)
 	c.cellChecks(v.Args[3:], stub)
@@ -13161,68 +13763,77 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	c.a.Store(scratchA, c.enc.RefOffset, scratchC)
 	c.a.Bind(done)
 	if !untyped {
-		c.cold = append(c.cold, func() {
-			// A typed array's element: a number stored natively, converted
-			// to its type, as OpElemWrite stores one.
-			c.a.Bind(typed)
-			again := c.a.NewLabel()
-			c.a.Bind(again)
-			var tw amd64.Reg
-			if remat(x) {
-				c.materialize(x, scratchA)
-				tw = scratchA
-			} else {
-				tw = c.gpr(x, scratchA)
-			}
-			c.cmpWord(tw, abi.NumberLimit)
-			c.a.Jcc(amd64.CondAE, slow)
-			c.a.MovQToX(xScratch2, tw)
-			c.typedWrite(v, done, slow, again, func() amd64.XReg { return xScratch2 }, false)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdElemStoreTyped, l0: typed, l1: done, l2: slow, v: v})
 	}
-	c.cold = append(c.cold, func() {
-		c.a.Bind(viaGo)
-		c.valueStore()
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done})
 	if slow == stub {
 		return
 	}
-	c.cold = append(c.cold, func() {
-		// Any other store Go makes if it can (ssa.GoElemStore): the array,
-		// the key and the value's words in the context's GoArgs.
-		c.a.Bind(slow)
-		c.storageFree(v.Args[0], v.Args[3:], stub)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
-		c.keyBits(v.Args[1])
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-		var w amd64.Reg
-		if remat(x) {
-			c.materialize(x, scratchA)
-			w = scratchA
-		} else {
-			w = c.gpr(x, scratchA)
+	c.addCold(amd64Cold{kind: amd64ColdElemStoreSlow, l0: slow, l1: done, l2: stub, v: v})
+}
+
+// typedReadElem reads the element of type kind whose address is in
+// scratchA into xScratch0, as a double. It uses scratchA.
+func (c *compiler) typedReadElem(kind int32) {
+	switch kind {
+	case abi.ElemInt8:
+		c.a.LoadS8(scratchA, scratchA, 0)
+	case abi.ElemUint8, abi.ElemUint8Clamped:
+		c.a.LoadU8(scratchA, scratchA, 0)
+	case abi.ElemInt16:
+		c.a.LoadS16(scratchA, scratchA, 0)
+	case abi.ElemUint16:
+		c.a.LoadU16(scratchA, scratchA, 0)
+	case abi.ElemInt32:
+		c.a.LoadS32(scratchA, scratchA, 0)
+	case abi.ElemUint32:
+		c.a.LoadU32(scratchA, scratchA, 0)
+	case abi.ElemFloat32:
+		c.a.LoadU32(scratchA, scratchA, 0)
+		c.a.MovQToX(xScratch0, scratchA)
+		c.a.Cvtss2sd(xScratch0, xScratch0)
+		return
+	case abi.ElemFloat64:
+		c.a.LoadSD(xScratch0, scratchA, 0)
+		return
+	}
+	c.a.Cvtsi2sd(xScratch0, scratchA, true)
+}
+
+// typedReadGeneric is typedRead's read of any element type, after
+// typedElement: the type learned (typedSeen), then, for each element
+// type native code makes, a case of the type in scratchC -- the
+// element's address into scratchA, the index shifted by the type's size
+// and added to the first element's address in scratchB -- that reads it
+// (typedReadElem) and goes on at done; another type goes to slow, where
+// Go reads it (ssa.GoTypedRead), exiting to stub if it refuses. Without
+// calls of Go, slow is the stub and nothing follows the cases.
+func (c *compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub amd64.Label) {
+	c.typedSeen(v, again)
+	for _, t := range typedKinds {
+		next := c.a.NewLabel()
+		c.a.OpImm(amd64.Cmp, scratchC, t.kind, false)
+		c.a.Jcc(amd64.CondNE, next)
+		if t.shift != 0 {
+			c.a.ShiftImm(amd64.Shl, scratchA, t.shift, true)
 		}
-		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, w)
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		if x.Shadow != nil || c.origin.At(x) >= 0 {
-			c.cmpWord(w, abi.NumberLimit)
-			c.a.Jcc(amd64.CondB, number)
-		}
-		c.pointerWord(x, w)
-		c.a.Jmp(have)
-		c.a.Bind(number)
-		c.movImm(scratchB, 0)
-		c.a.Bind(have)
-		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.RefOffset, scratchB)
-		// The site's cell, or 0, which Go sets the bit of a BigInt typed
-		// array's element type in (ssa.GoElemStore).
-		c.movImm(scratchA, uint64(ssa.TypedCellOf(v)))
-		c.a.Store(regCtx, abi.OffGoArgs+3*size+c.enc.RefOffset, scratchA)
-		c.goSaving(uint64(ssa.GoElemStore)|uint64(v.Index&ssa.StoreFresh)<<abi.GoOpIndexShift, &stub)
+		c.a.Op(amd64.Add, scratchA, scratchB, true)
+		c.typedReadElem(t.kind)
 		c.a.Jmp(done)
-	})
+		c.a.Bind(next)
+	}
+	c.a.Jmp(slow)
+	if c.enc.CallGo == 0 {
+		return
+	}
+	c.a.Bind(slow)
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
+	c.keyBits(v.Args[1])
+	c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+	c.goSaving(uint64(ssa.GoTypedRead), &stub)
+	c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+	c.a.Jmp(done)
 }
 
 // typedRead reads a typed array's element (OpElemRead) into xScratch0,
@@ -13241,161 +13852,145 @@ func (c *compiler) typedRead(v *ssa.Value, done amd64.Label, hot bool) {
 	again := c.a.NewLabel()
 	c.a.Bind(again)
 	c.typedElement(v.Args[0], v.Args[1], false, guardLabel(c, slow), &again)
-	read := func(kind int32) {
-		switch kind {
-		case abi.ElemInt8:
-			c.a.LoadS8(scratchA, scratchA, 0)
-		case abi.ElemUint8, abi.ElemUint8Clamped:
-			c.a.LoadU8(scratchA, scratchA, 0)
-		case abi.ElemInt16:
-			c.a.LoadS16(scratchA, scratchA, 0)
-		case abi.ElemUint16:
-			c.a.LoadU16(scratchA, scratchA, 0)
-		case abi.ElemInt32:
-			c.a.LoadS32(scratchA, scratchA, 0)
-		case abi.ElemUint32:
-			c.a.LoadU32(scratchA, scratchA, 0)
-		case abi.ElemFloat32:
-			c.a.LoadU32(scratchA, scratchA, 0)
-			c.a.MovQToX(xScratch0, scratchA)
-			c.a.Cvtss2sd(xScratch0, xScratch0)
-			return
-		case abi.ElemFloat64:
-			c.a.LoadSD(xScratch0, scratchA, 0)
-			return
-		}
-		c.a.Cvtsi2sd(xScratch0, scratchA, true)
-	}
-	generic := func() {
-		c.typedSeen(v, again)
-		c.typedCases(slow, func(kind int32) {
-			read(kind)
-			c.a.Jmp(done)
-		})
-		if c.enc.CallGo == 0 {
-			return
-		}
-		c.a.Bind(slow)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
-		c.keyBits(v.Args[1])
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-		c.goSaving(uint64(ssa.GoTypedRead), &stub)
-		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-		c.a.Jmp(done)
-	}
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
-		generic()
+		c.typedReadGeneric(v, done, slow, again, stub)
 		return
 	}
 	other := c.a.NewLabel()
 	c.a.OpImm(amd64.Cmp, scratchC, kind, false)
 	c.a.Jcc(amd64.CondNE, other)
 	c.typedAt(kind)
-	read(kind)
+	c.typedReadElem(kind)
 	if hot {
-		c.cold = append(c.cold, func() {
-			c.a.Bind(other)
-			generic()
-		})
+		c.addCold(amd64Cold{kind: amd64ColdTypedReadGeneric, l0: other, l1: done, l2: slow, l3: again, l4: stub, v: v})
 		return
 	}
 	c.a.Jmp(done)
 	c.a.Bind(other)
-	generic()
+	c.typedReadGeneric(v, done, slow, again, stub)
+}
+
+// typedWriteElem stores the double of typedWrite's value -- xScratch2 if
+// inX2, else v's value operand -- in the element of type kind whose
+// address is in scratchA, converted to the type. A Uint8Clamped element
+// goes to slow where the encoding cannot round (abi.Encoding's Round);
+// an integer element's conversion CVTTSD2SI cannot make fails. It uses
+// scratchB, scratchC and xScratch1.
+func (c *compiler) typedWriteElem(v *ssa.Value, kind int32, fail guardTo, slow amd64.Label, inX2 bool) {
+	var x amd64.XReg
+	if inX2 {
+		x = xScratch2
+	} else {
+		x = c.xmm(v.Args[2], xScratch0)
+	}
+	switch kind {
+	case abi.ElemFloat64:
+		c.a.StoreSD(scratchA, 0, x)
+	case abi.ElemFloat32:
+		c.a.Cvtsd2ss(xScratch1, x)
+		c.a.MovQFromX(scratchB, xScratch1)
+		c.a.Store32(scratchA, 0, scratchB)
+	case abi.ElemUint8Clamped:
+		if !c.enc.Round {
+			c.a.Jmp(slow)
+			return
+		}
+		// Saturated, and rounded half to even: 0 for NaN and what is
+		// not above 0, 255 for what is not below it.
+		low, high, store := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+		c.a.SSEOp(amd64.XorPD, xScratch1, xScratch1)
+		c.a.SSEOp(amd64.UcomiSD, x, xScratch1)
+		c.a.Jcc(amd64.CondBE, low)
+		c.movImm(scratchB, math.Float64bits(255))
+		c.a.MovQToX(xScratch1, scratchB)
+		c.a.SSEOp(amd64.UcomiSD, x, xScratch1)
+		c.a.Jcc(amd64.CondAE, high)
+		c.a.RoundSD(xScratch1, x, amd64.RoundNearest)
+		c.a.Cvttsd2si(scratchB, xScratch1)
+		c.a.Jmp(store)
+		c.a.Bind(low)
+		c.a.Op(amd64.Xor, scratchB, scratchB, false)
+		c.a.Jmp(store)
+		c.a.Bind(high)
+		c.movImm(scratchB, 255)
+		c.a.Bind(store)
+		c.a.Store8(scratchA, 0, scratchB)
+	default:
+		// ToInt32's bits, whose low ones each integer type keeps:
+		// CVTTSD2SI's where |x| < 2**63, Go's beyond, and for NaN and
+		// the infinities.
+		c.a.Cvttsd2si(scratchB, x)
+		c.movImm(scratchC, 1<<63)
+		c.a.Op(amd64.Cmp, scratchB, scratchC, true)
+		fail.jump(amd64.CondE)
+		switch kind {
+		case abi.ElemInt8, abi.ElemUint8:
+			c.a.Store8(scratchA, 0, scratchB)
+		case abi.ElemInt16, abi.ElemUint16:
+			c.a.Store16(scratchA, 0, scratchB)
+		default:
+			c.a.Store32(scratchA, 0, scratchB)
+		}
+	}
+}
+
+// typedWriteGeneric is typedWrite's store of any element type, after
+// typedElement, as typedReadGeneric reads one: the type learned
+// (typedSeen), then a case of each type native code makes, which stores
+// the value (typedWriteElem) and goes on at done; another type goes to
+// slow.
+func (c *compiler) typedWriteGeneric(v *ssa.Value, done, slow, again amd64.Label, inX2 bool) {
+	fail := guardLabel(c, slow)
+	c.typedSeen(v, again)
+	for _, t := range typedKinds {
+		next := c.a.NewLabel()
+		c.a.OpImm(amd64.Cmp, scratchC, t.kind, false)
+		c.a.Jcc(amd64.CondNE, next)
+		if t.shift != 0 {
+			c.a.ShiftImm(amd64.Shl, scratchA, t.shift, true)
+		}
+		c.a.Op(amd64.Add, scratchA, scratchB, true)
+		c.typedWriteElem(v, t.kind, fail, slow, inX2)
+		c.a.Jmp(done)
+		c.a.Bind(next)
+	}
+	c.a.Jmp(slow)
 }
 
 // typedWrite stores a number in a typed array's element (OpElemWrite),
 // converted to its type, then goes on at done; what it does not store --
 // a conversion it does not make, a view it does not find in its buffer --
-// goes to slow. The value is in the register value gives, a double; again
-// is where the store may start again, which it does once it has learned
-// an element type (typedSeen). A site compiled for one element type
-// stores it as typedRead reads one: inline if hot, falling through to
-// done.
-func (c *compiler) typedWrite(v *ssa.Value, done, slow, again amd64.Label, value func() amd64.XReg, hot bool) {
+// goes to slow. The value, a double, is in xScratch2 if inX2, else where
+// xmm finds v's value operand; again is where the store may start again,
+// which it does once it has learned an element type (typedSeen): where
+// inX2, the caller makes xScratch2 again there. A site compiled for one
+// element type stores it as typedRead reads one: inline if hot, falling
+// through to done.
+func (c *compiler) typedWrite(v *ssa.Value, done, slow, again amd64.Label, inX2, hot bool) {
 	fail := guardLabel(c, slow)
 	c.typedElement(v.Args[0], v.Args[1], true, fail, &again)
-	write := func(kind int32) {
-		x := value()
-		switch kind {
-		case abi.ElemFloat64:
-			c.a.StoreSD(scratchA, 0, x)
-		case abi.ElemFloat32:
-			c.a.Cvtsd2ss(xScratch1, x)
-			c.a.MovQFromX(scratchB, xScratch1)
-			c.a.Store32(scratchA, 0, scratchB)
-		case abi.ElemUint8Clamped:
-			if !c.enc.Round {
-				c.a.Jmp(slow)
-				return
-			}
-			// Saturated, and rounded half to even: 0 for NaN and what is
-			// not above 0, 255 for what is not below it.
-			low, high, store := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-			c.a.SSEOp(amd64.XorPD, xScratch1, xScratch1)
-			c.a.SSEOp(amd64.UcomiSD, x, xScratch1)
-			c.a.Jcc(amd64.CondBE, low)
-			c.movImm(scratchB, math.Float64bits(255))
-			c.a.MovQToX(xScratch1, scratchB)
-			c.a.SSEOp(amd64.UcomiSD, x, xScratch1)
-			c.a.Jcc(amd64.CondAE, high)
-			c.a.RoundSD(xScratch1, x, amd64.RoundNearest)
-			c.a.Cvttsd2si(scratchB, xScratch1)
-			c.a.Jmp(store)
-			c.a.Bind(low)
-			c.a.Op(amd64.Xor, scratchB, scratchB, false)
-			c.a.Jmp(store)
-			c.a.Bind(high)
-			c.movImm(scratchB, 255)
-			c.a.Bind(store)
-			c.a.Store8(scratchA, 0, scratchB)
-		default:
-			// ToInt32's bits, whose low ones each integer type keeps:
-			// CVTTSD2SI's where |x| < 2**63, Go's beyond, and for NaN and
-			// the infinities.
-			c.a.Cvttsd2si(scratchB, x)
-			c.movImm(scratchC, 1<<63)
-			c.a.Op(amd64.Cmp, scratchB, scratchC, true)
-			fail.jump(amd64.CondE)
-			switch kind {
-			case abi.ElemInt8, abi.ElemUint8:
-				c.a.Store8(scratchA, 0, scratchB)
-			case abi.ElemInt16, abi.ElemUint16:
-				c.a.Store16(scratchA, 0, scratchB)
-			default:
-				c.a.Store32(scratchA, 0, scratchB)
-			}
-		}
-	}
-	generic := func() {
-		c.typedSeen(v, again)
-		c.typedCases(slow, func(kind int32) {
-			write(kind)
-			c.a.Jmp(done)
-		})
-	}
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
-		generic()
+		c.typedWriteGeneric(v, done, slow, again, inX2)
 		return
 	}
 	other := c.a.NewLabel()
 	c.a.OpImm(amd64.Cmp, scratchC, kind, false)
 	c.a.Jcc(amd64.CondNE, other)
 	c.typedAt(kind)
-	write(kind)
+	c.typedWriteElem(v, kind, fail, slow, inX2)
 	if hot {
-		c.cold = append(c.cold, func() {
-			c.a.Bind(other)
-			generic()
-		})
+		var flags uint8
+		if inX2 {
+			flags = 1
+		}
+		c.addCold(amd64Cold{kind: amd64ColdTypedWriteGeneric, l0: other, l1: done, l2: slow, l3: again, flags: flags, v: v})
 		return
 	}
 	c.a.Jmp(done)
 	c.a.Bind(other)
-	generic()
+	c.typedWriteGeneric(v, done, slow, again, inX2)
 }
 
 // elementCell turns the index in scratchA into the address of an array's
@@ -13483,8 +14078,12 @@ func (c *compiler) storageFree(array *ssa.Value, checks []*ssa.Value, stub amd64
 // store had not appended, its every append leaving native code --
 // Typescript's getParameterList filling result, [] at first, with
 // result[result.length] = parameterSymbol, a parameter it read from
-// args.members live past the store, at each parameter.
-func (c *compiler) storeCell(array *ssa.Value, checks []*ssa.Value, stub amd64.Label, fail guardTo, found amd64.Label) {
+// args.members live past the store, at each parameter. v is the store,
+// its array v.Args[0] and its checks v.Args[3:]; a cell it does not find
+// goes to slow.
+func (c *compiler) storeCell(v *ssa.Value, stub, slow, found amd64.Label) {
+	array := v.Args[0]
+	fail := guardLabel(c, slow)
 	// Elements an array literal's arrays share (FlagShared) are written
 	// by none of them: Go gives the array a copy of its own first.
 	c.a.TestMem8(c.gpr(array, scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
@@ -13499,37 +14098,7 @@ func (c *compiler) storeCell(array *ssa.Value, checks []*ssa.Value, stub amd64.L
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	end := c.a.NewLabel()
 	c.a.Jcc(amd64.CondAE, end)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(end)
-		fail.jump(amd64.CondNE)
-		c.a.Load(scratchB, c.gpr(array, scratchC), c.enc.ObjectElems+16)
-		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-		fail.jump(amd64.CondAE)
-		c.a.MovQToX(xScratch0, scratchA)
-		c.arrayGuards(c.gpr(array, scratchC), protos, fail)
-		c.a.MovQFromX(scratchA, xScratch0)
-		p := c.gpr(array, scratchC)
-		if len(checks) != 0 {
-			// The cell first, which the checks compare, the index kept in
-			// xScratch0.
-			c.a.Load(scratchB, p, c.enc.ObjectElems)
-			c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-			c.a.Op(amd64.Add, scratchA, scratchB, true)
-			c.cellChecks(checks, stub)
-			c.a.MovQFromX(scratchB, xScratch0)
-			c.a.OpImm(amd64.Add, scratchB, 1, true)
-			c.a.Store(c.gpr(array, scratchC), c.enc.ObjectElems+8, scratchB)
-			c.a.Jmp(found)
-			return
-		}
-		c.a.MovRR(scratchB, scratchA)
-		c.a.OpImm(amd64.Add, scratchB, 1, true)
-		c.a.Store(p, c.enc.ObjectElems+8, scratchB)
-		c.a.Load(scratchB, p, c.enc.ObjectElems)
-		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-		c.a.Op(amd64.Add, scratchA, scratchB, true)
-		c.a.Jmp(found)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdStoreCellEnd, l0: end, l1: found, l2: slow, l3: stub, v: v})
 	c.a.Load(scratchB, p, c.enc.ObjectElems)
 	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
@@ -13537,13 +14106,7 @@ func (c *compiler) storeCell(array *ssa.Value, checks []*ssa.Value, stub amd64.L
 	c.cmpWord(scratchB, c.enc.Uninitialized)
 	hole := c.a.NewLabel()
 	c.a.Jcc(amd64.CondE, hole)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(hole)
-		c.a.MovQToX(xScratch0, scratchA)
-		c.arrayGuards(c.gpr(array, scratchC), protos, fail)
-		c.a.MovQFromX(scratchA, xScratch0)
-		c.a.Jmp(found)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdStoreCellHole, l0: hole, l1: found, l2: slow, v: v})
 }
 
 // freshCell is storeCell for a store into an array a loop made
@@ -14223,17 +14786,10 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		if ssa.TypedKindOf(v) >= 0 {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
-			guard := c.guardFor(v)
 			c.arrayClass(arg(0), typed)
 			c.typedRead(v, done, true)
 			c.a.Bind(done)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(typed)
-				c.index(v.Args[1], guard)
-				c.element(v.Args[0], guard)
-				c.a.MovQToX(xScratch0, scratchB)
-				c.a.Jmp(done)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdElemReadArray, l0: typed, l1: done, v: v})
 			c.setX(v, xScratch0)
 			break
 		}
@@ -14242,10 +14798,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.element(arg(0), c.guardFor(v))
 		c.a.MovQToX(xScratch0, scratchB)
 		c.a.Bind(done)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(typed)
-			c.typedRead(v, done, false)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdElemReadTyped, l0: typed, l1: done, v: v})
 		c.setX(v, xScratch0)
 	case ssa.OpElemCell:
 		fail, done := c.guardFor(v), c.a.NewLabel()
@@ -14255,16 +14808,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// but for a loop's, which a hole leaves (ssa.ElemPresent).
 			slow, stub := c.a.NewLabel(), c.stubLabel(v.State, exitKind(v.Aux))
 			fail = guardLabel(c, slow)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(slow)
-				size := int32(unsafe.Sizeof(abi.GoArg{}))
-				c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
-				c.keyBits(v.Args[1])
-				c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-				c.goSaving(uint64(ssa.GoElemCell), &stub)
-				c.movImm(scratchA, c.enc.UndefinedCell)
-				c.a.Jmp(done)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdElemCellSlow, l0: slow, l1: done, l2: stub, v: v})
 		}
 		c.index(arg(1), fail)
 		c.elementCell(arg(0), fail)
@@ -14285,52 +14829,22 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// elemStore's does.
 			stub := slow
 			slow = c.a.NewLabel()
-			c.cold = append(c.cold, func() {
-				c.a.Bind(slow)
-				c.storageFree(v.Args[0], v.Args[3:], stub)
-				size := int32(unsafe.Sizeof(abi.GoArg{}))
-				c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
-				c.keyBits(v.Args[1])
-				c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-				c.a.MovQFromX(scratchA, c.xmm(v.Args[2], xScratch0))
-				c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, scratchA)
-				if c.f.ArrayProtos[0].Object != 0 && c.enc.ValueSize == 16 {
-					c.goAppending(&stub)
-				} else {
-					c.goSaving(uint64(ssa.GoElemWrite), &stub)
-				}
-				c.a.Jmp(done)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdElemWriteSlow, l0: slow, l1: done, l2: stub, v: v})
 		}
 		fail := guardLabel(c, slow)
-		value := func() amd64.XReg { return c.xmm(v.Args[2], xScratch0) }
 		if ssa.TypedKindOf(v) >= 0 {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
 			again := c.a.NewLabel()
 			c.arrayClass(arg(0), typed)
 			c.a.Bind(again)
-			c.typedWrite(v, done, slow, again, value, true)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(typed)
-				c.index(v.Args[1], fail)
-				c.a.TestMem8(c.gpr(v.Args[0], scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
-				fail.jump(amd64.CondNE)
-				c.element(v.Args[0], fail)
-				c.boxF64(c.xmm(v.Args[2], xScratch0), scratchB)
-				c.a.Store(scratchA, c.enc.NumOffset, scratchB)
-				c.a.Jmp(done)
-			})
+			c.typedWrite(v, done, slow, again, false, true)
+			c.addCold(amd64Cold{kind: amd64ColdElemWriteArray, l0: typed, l1: done, l2: slow, v: v})
 			c.a.Bind(done)
 			break
 		}
 		if !argumentsOf(arg(0)) {
-			c.cold = append(c.cold, func() {
-				c.a.Bind(typed)
-				again := c.a.NewLabel()
-				c.a.Bind(again)
-				c.typedWrite(v, done, slow, again, value, false)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdElemWriteTyped, l0: typed, l1: done, l2: slow, v: v})
 			c.typedArray(arg(0), typed)
 		}
 		c.index(arg(1), fail)
@@ -14736,17 +15250,7 @@ func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 		// of line; what it refuses leaves.
 		stub := exit
 		exit = c.a.NewLabel()
-		c.cold = append(c.cold, func() {
-			c.a.Bind(exit)
-			size := int32(unsafe.Sizeof(abi.GoArg{}))
-			c.goArg(abi.OffGoArgs, x)
-			c.goArg(abi.OffGoArgs+size, y)
-			c.goSaving(uint64(ssa.GoEqual)|uint64(v.Index&1)<<abi.GoOpIndexShift, &stub)
-			c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-			c.a.Op(amd64.Test, scratchA, scratchA, true)
-			c.a.Jcc(amd64.CondNE, yes)
-			c.a.Jmp(no)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdEqGo, v: v, l0: exit, l1: stub, l2: yes, l3: no})
 	}
 	wx, wy := c.gpr(x, scratchA), c.gpr(y, scratchB)
 	c.a.Op(amd64.Cmp, wx, wy, true)
@@ -14772,7 +15276,7 @@ func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 	// property name or literal compared with itself is; their lengths and
 	// units out of line, with every other word's constants.
 	c.a.Bind(notObject)
-	for _, w := range []uint64{c.enc.Null, c.enc.Undefined} {
+	for _, w := range [2]uint64{c.enc.Null, c.enc.Undefined} {
 		// x === undefined, which most tests of a value against one are.
 		c.cmpWord(wx, w)
 		c.a.Jcc(amd64.CondE, yes)
@@ -14787,27 +15291,10 @@ func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 			c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 			c.a.Jcc(amd64.CondE, yes)
 			c.a.Jmp(units)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(units)
-				c.a.Load(scratchA, scratchA, c.enc.StringLength)
-				c.a.Load(scratchB, scratchC, c.enc.StringLength)
-				c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-				c.a.Jcc(amd64.CondNE, no)
-				c.stringBytes(exit, yes, no)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, l0: units, l1: exit, l2: yes, l3: no})
 		}
 	}
-	c.cold = append(c.cold, func() {
-		c.a.Bind(notString)
-		wx := c.gpr(x, scratchA)
-		// A loop's step's answer compared with the uninitialized value, a
-		// cursor done (ssa's iterStep), is one word too.
-		for _, w := range []uint64{c.enc.True, c.enc.False, c.enc.Uninitialized} {
-			c.cmpWord(wx, w)
-			c.a.Jcc(amd64.CondE, yes)
-		}
-		c.a.Jmp(exit)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdEqNotString, v: v, l0: notString, l1: exit, l2: yes})
 	c.a.Bind(number)
 	c.a.MovQToX(xScratch0, wx)
 	c.a.SSEOp(amd64.UcomiSD, xScratch0, xScratch0)
@@ -14823,52 +15310,8 @@ func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 	if v.Index != 1 {
 		loose := c.a.NewLabel()
 		other = loose
-		c.cold = append(c.cold, func() {
-			c.a.Bind(loose)
-			wx, wy := c.gpr(x, scratchA), c.gpr(y, scratchB)
-			xNullish, yNullish := c.a.NewLabel(), c.a.NewLabel()
-			for _, w := range []uint64{c.enc.Null, c.enc.Undefined} {
-				c.movImm(scratchC, w)
-				c.a.Op(amd64.Cmp, wx, scratchC, true)
-				c.a.Jcc(amd64.CondE, xNullish)
-				c.a.Op(amd64.Cmp, wy, scratchC, true)
-				c.a.Jcc(amd64.CondE, yNullish)
-			}
-			xBool := c.a.NewLabel()
-			for _, w := range []uint64{c.enc.True, c.enc.False} {
-				c.cmpWord(wx, w)
-				c.a.Jcc(amd64.CondE, xBool)
-			}
-			c.a.Jmp(exit)
-			// x a boolean, and y the other boolean -- the words differ --
-			// or what converts.
-			c.a.Bind(xBool)
-			for _, w := range []uint64{c.enc.True, c.enc.False} {
-				c.cmpWord(wy, w)
-				c.a.Jcc(amd64.CondE, no)
-			}
-			c.a.Jmp(exit)
-			// One is null or undefined, the other of another word.
-			for _, k := range []struct {
-				at    amd64.Label
-				other *ssa.Value
-				w     amd64.Reg
-			}{{xNullish, y, wy}, {yNullish, x, wx}} {
-				c.a.Bind(k.at)
-				for _, w := range []uint64{c.enc.Null, c.enc.Undefined} {
-					c.cmpWord(k.w, w)
-					c.a.Jcc(amd64.CondE, yes)
-				}
-				c.cmpWord(k.w, c.enc.Object)
-				c.a.Jcc(amd64.CondNE, no)
-				if c.knownReference(v, k.other, guard) {
-					c.a.LoadU8(scratchC, scratchC, c.enc.ObjectFlags)
-					c.a.OpImm(amd64.And, scratchC, int32(c.enc.FlagHTMLDDA), false)
-					c.a.Jcc(amd64.CondNE, yes)
-				}
-				c.a.Jmp(no)
-			}
-		})
+		gl, gf := encodeGuard(v, guard)
+		c.addCold(amd64Cold{kind: amd64ColdEqLoose, v: v, l0: loose, l1: exit, l2: yes, l3: no, l4: gl, flags: gf})
 	}
 	c.cmpWord(wx, abi.NumberLimit)
 	c.a.Jcc(amd64.CondAE, other)
@@ -14895,7 +15338,7 @@ func (c *compiler) truth(v *ssa.Value, guard guardTo, to *target) {
 	// A boolean, which most tests meet that are not of numbers; an object,
 	// true unless it is Annex B's [[IsHTMLDDA]], through its pointer, where
 	// it came from; null.
-	for _, w := range []struct {
+	for _, w := range [2]struct {
 		word uint64
 		to   amd64.Label
 	}{{c.enc.True, yes}, {c.enc.False, no}} {
@@ -14916,41 +15359,8 @@ func (c *compiler) truth(v *ssa.Value, guard guardTo, to *target) {
 	c.cmpWord(r, c.enc.Null)
 	c.a.Jcc(amd64.CondE, no)
 	c.a.Jmp(other)
-	// Undefined; a BigInt, true unless it is zero, which is held in its
-	// value, in the int64 range's encoding, its high bits' word
-	// ShortBigHigh, as a loop's bit test, if (e & 1n), meets it; and a
-	// string, true unless it is empty. Anything else -- the uninitialized
-	// marker, a symbol -- is not decided here.
-	c.cold = append(c.cold, func() {
-		c.a.Bind(other)
-		r := c.gpr(v.Args[0], scratchB)
-		c.cmpWord(r, c.enc.Undefined)
-		c.a.Jcc(amd64.CondE, no)
-		if c.enc.HeapBigTag != 0 {
-			notBig := c.a.NewLabel()
-			c.cmpWord(r, c.enc.HeapBigTag)
-			c.a.Jcc(amd64.CondE, yes)
-			c.movImm(scratchA, c.enc.ShortBigWideTag)
-			c.a.Op(amd64.Cmp, r, scratchA, true)
-			c.a.Jcc(amd64.CondB, notBig)
-			c.cmpWord(r, c.enc.ShortBigTag)
-			c.a.Jcc(amd64.CondNE, yes)
-			if c.knownReference(v, v.Args[0], guard) {
-				c.cmpWord(scratchC, c.enc.ShortBigHigh)
-				c.a.Jcc(amd64.CondE, no)
-				c.a.Jmp(yes)
-			}
-			c.a.Bind(notBig)
-		}
-		c.cmpWord(r, c.enc.String)
-		guard.jump(amd64.CondNE)
-		if c.knownReference(v, v.Args[0], guard) {
-			c.a.Load(scratchA, scratchC, c.enc.StringLength)
-			c.a.Op(amd64.Test, scratchA, scratchA, true)
-			c.a.Jcc(amd64.CondNE, yes)
-			c.a.Jmp(no)
-		}
-	})
+	gl, gf := encodeGuard(v, guard)
+	c.addCold(amd64Cold{kind: amd64ColdTruthOther, v: v, l0: other, l1: yes, l2: no, l3: gl, flags: gf})
 	c.a.Bind(number)
 	// A number is true unless zero or NaN: ucomisd sets ZF for zero and for
 	// NaN, and PF only for NaN.
@@ -14997,37 +15407,7 @@ func (c *compiler) toInt32(v *ssa.Value) {
 	c.a.Bind(back)
 	c.a.MovRR32(scratchA, scratchA)
 	c.setG(v, scratchA)
-	c.cold = append(c.cold, func() {
-		zero, positive := c.a.NewLabel(), c.a.NewLabel()
-		c.a.Bind(slow)
-		c.a.MovQFromX(scratchA, c.xmm(xv, xScratch0))
-		// e = exponent; NaN and the infinities give 0.
-		c.a.MovRR(scratchC, scratchA)
-		c.a.ShiftImm(amd64.Shr, scratchC, 52, true)
-		c.a.OpImm(amd64.And, scratchC, 0x7FF, false)
-		c.a.OpImm(amd64.Cmp, scratchC, 0x7FF, false)
-		c.a.Jcc(amd64.CondE, zero)
-		// |x| >= 2^63 here, so e = exponent - 1075 >= 11, and the low 32
-		// bits of the integer are the significand's low bits shifted by e,
-		// zero once e >= 32; the implicit leading bit lands past bit 62.
-		c.a.OpImm(amd64.Sub, scratchC, 1075, false)
-		c.a.OpImm(amd64.Cmp, scratchC, 32, false)
-		c.a.Jcc(amd64.CondAE, zero)
-		c.a.MovRR(scratchB, scratchA) // the sign is bit 63
-		c.a.ShiftImm(amd64.Shl, scratchA, 12, true)
-		c.a.ShiftImm(amd64.Shr, scratchA, 12, true)
-		c.a.ShiftCL(amd64.Shl, scratchA, true)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondNS, positive)
-		c.a.MovRR32(scratchC, scratchA)
-		c.a.Op(amd64.Xor, scratchA, scratchA, false)
-		c.a.Op(amd64.Sub, scratchA, scratchC, false)
-		c.a.Bind(positive)
-		c.a.Jmp(back)
-		c.a.Bind(zero)
-		c.a.Op(amd64.Xor, scratchA, scratchA, false)
-		c.a.Jmp(back)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdToInt32, l0: slow, l1: back, v: xv})
 }
 
 // sseOp, aluOp and shiftOp are the instructions for SSA's arithmetic,

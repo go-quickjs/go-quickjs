@@ -231,12 +231,20 @@ func (b *LiveBuilder) Added(x, y LiveSet, yield func(int) bool) {
 	liveAdded(b.nodes, b.leaves, b.height, uint64(x), uint64(y), 0, yield)
 }
 
+// liveAdded is Added of a and b, sets of height h whose first slot is
+// base: it yields b's slots a has not, going down only where their trees
+// differ, and reports false once yield does.
 func liveAdded(nodes []uint32, leaves []uint64, h int, a, b uint64, base int, yield func(int) bool) bool {
 	if a == b || b == 0 {
 		return true
 	}
 	if h == 0 {
-		return liveEach(nil, nil, 0, b&^a, base, yield)
+		for w := b &^ a; w != 0; w &= w - 1 {
+			if !yield(base + bits.TrailingZeros64(w)) {
+				return false
+			}
+		}
+		return true
 	}
 	var ma uint32
 	if a != 0 {
@@ -244,25 +252,42 @@ func liveAdded(nodes []uint32, leaves []uint64, h int, a, b uint64, base int, yi
 	}
 	mb := nodes[b]
 	ka, kb := int(a)+1, int(b)+1
+	if h == 1 {
+		for m := ma | mb; m != 0; m &= m - 1 {
+			c := bits.TrailingZeros32(m)
+			bit := uint32(1) << c
+			var x uint64
+			if ma&bit != 0 {
+				x = leaves[nodes[ka]]
+				ka++
+			}
+			if mb&bit == 0 {
+				continue
+			}
+			w := leaves[nodes[kb]] &^ x
+			kb++
+			for w != 0 {
+				if !yield(base + c<<6 + bits.TrailingZeros64(w)) {
+					return false
+				}
+				w &= w - 1
+			}
+		}
+		return true
+	}
 	for m := ma | mb; m != 0; m &= m - 1 {
 		c := bits.TrailingZeros32(m)
 		bit := uint32(1) << c
-		var x, y uint64
+		var x uint64
 		if ma&bit != 0 {
 			x = uint64(nodes[ka])
 			ka++
-			if h == 1 {
-				x = leaves[x]
-			}
 		}
 		if mb&bit == 0 {
 			continue
 		}
-		y = uint64(nodes[kb])
+		y := uint64(nodes[kb])
 		kb++
-		if h == 1 {
-			y = leaves[y]
-		}
 		if !liveAdded(nodes, leaves, h-1, x, y, base+c<<(6+liveFanShift*(h-1)), yield) {
 			return false
 		}
@@ -306,6 +331,35 @@ func (b *LiveBuilder) Apply(s LiveSet, ops []LiveOp) LiveSet {
 	return LiveSet(b.apply(b.height, uint64(s), ops))
 }
 
+// ApplySorted is Apply for ops its caller has made ready: every slot in
+// [0, N), and the ops sorted by slot, those of one slot in the order to
+// be done. It neither checks nor sorts them, and leaves ops as they are.
+// A slot past N makes a wrong set -- at height 0 it changes bit slot&63,
+// another slot's or one past N, and above, the child its bits select --
+// and ops out of order make a malformed tree.
+func (b *LiveBuilder) ApplySorted(s LiveSet, ops []LiveOp) LiveSet {
+	if len(ops) == 0 {
+		return s
+	}
+	if b.height == 0 {
+		w := uint64(s)
+		for _, o := range ops {
+			if bit := uint64(1) << (o.Slot & 63); o.Clear {
+				w &^= bit
+			} else {
+				w |= bit
+			}
+		}
+		return LiveSet(w)
+	}
+	return LiveSet(b.apply(b.height, uint64(s), ops))
+}
+
+// apply is s, a set of height h, with ops done: ops sorted by slot and
+// all within s's span, each child's run of them done by apply on it, a
+// leaf's here. A leaf the current edit made (editLeaf) is changed in
+// place, and a node it made (editNode) where its mask stays; any other is
+// made anew, so that the sets made before the edit keep theirs.
 func (b *LiveBuilder) apply(h int, s uint64, ops []LiveOp) uint64 {
 	if h == 0 {
 		for _, o := range ops {
@@ -325,33 +379,56 @@ func (b *LiveBuilder) apply(h int, s uint64, ops []LiveOp) uint64 {
 	changed := false
 	var nm uint32
 	j, k := 0, off+1
-	for c := 0; c < liveFan && j < len(ops) || m>>c != 0; c++ {
+	rem := m
+	shift := uint(6 + liveFanShift*(h-1))
+	for rem != 0 || j < len(ops) {
+		c := liveFan
+		if rem != 0 {
+			c = bits.TrailingZeros32(rem)
+		}
+		var opC int
+		if j < len(ops) {
+			opC = int(ops[j].Slot) >> shift & (liveFan - 1)
+			if opC < c {
+				c = opC
+			}
+		}
 		bit := uint32(1) << c
 		var kid uint64
-		has := m&bit != 0
+		has := rem&bit != 0
 		if has {
+			rem &^= bit
 			kid = uint64(b.nodes[k])
 			k++
 		}
-		e := j
-		for e < len(ops) && liveChunk(h, int(ops[e].Slot)) == c {
-			e++
-		}
-		if e == j {
-			if has {
-				nm |= bit
-				b.kids = append(b.kids, uint32(kid))
-			}
+		if j >= len(ops) || opC != c {
+			nm |= bit
+			b.kids = append(b.kids, uint32(kid))
 			continue
 		}
-		var x uint64
-		if has {
-			x = kid
-			if h == 1 {
+		e := j + 1
+		for e < len(ops) && int(ops[e].Slot)>>shift&(liveFan-1) == c {
+			e++
+		}
+		var x, y uint64
+		if h == 1 {
+			if has {
 				x = b.leaves[kid]
 			}
+			y = x
+			for _, o := range ops[j:e] {
+				if bit64 := uint64(1) << (o.Slot & 63); o.Clear {
+					y &^= bit64
+				} else {
+					y |= bit64
+				}
+			}
+		} else {
+			if has {
+				x = kid
+			}
+			y = b.apply(h-1, x, ops[j:e])
 		}
-		y := b.apply(h-1, x, ops[j:e])
 		j = e
 		switch {
 		case y == x && !has:
