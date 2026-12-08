@@ -723,6 +723,17 @@ begins while a heavy test runs), the Go handler tables `runReg`'s loop indexes d
 (`regTable`, which the operation-mix tests wrap), the write-barrier flag
 and the CPU's features.
 
+So a new test runs in parallel by default. A test, and each of its
+subtests whose cases are independent, calls `t.Parallel()` first,
+unless it or what it calls touches one of the process's things above, or
+counts something the whole process does (allocations, exits, compiles,
+collections, the memory meter's walks), or reads time against a
+deadline; then a comment on the line before `t.Parallel()` would go --
+`// Serial: ` and which of those it touches -- says why it does not, so
+that the next review need not find out again. A test changed so that it
+no longer touches that thing drops its comment and runs in parallel. A
+change that adds tests is reviewed for this as for any other rule here.
+
 Some tests fail when they share the machine with other test processes, and
 such a failure says nothing about the change. A failure is load if the test
 passes alone at the same commit and at the base, and its message is about
