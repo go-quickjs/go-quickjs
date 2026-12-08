@@ -1379,7 +1379,11 @@ func (r *Runtime) jitBLDrain() {
 		for i := range j.built {
 			size += len(j.built[i].code) + 4*len(j.built[i].pcmap)
 		}
-		if len(j.placed) == 0 || !s.makeRoom(size) {
+		// Room within the tier's own bound, as a batch compiled on the
+		// spot makes it (blMakeRoom): the optimizing tier's (makeRoom)
+		// counts none of this code, and had let it grow past its bound
+		// while reclaiming optimized code for it.
+		if len(j.placed) == 0 || !s.blMakeRoom(size) {
 			j.release()
 			continue
 		}

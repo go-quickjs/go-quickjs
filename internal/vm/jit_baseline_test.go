@@ -1341,6 +1341,22 @@ func TestBaselineFlush(t *testing.T) {
 // half's, the baseline code holds no more than its bound, and every answer
 // is the interpreter's.
 func TestBaselineBudget(t *testing.T) {
+	baselineBudget(t, false)
+}
+
+// TestBaselineBudgetBackground is TestBaselineBudget with the baseline
+// code compiled in the background, each batch waited for as it is handed
+// over (the test config's bgDone), so that every install is the drain's
+// (jitBLDrain): it makes room within the baseline tier's bound as the
+// compiles on the spot do (blMakeRoom). It had asked the optimizing tier's
+// room (makeRoom), which does not count the baseline code: the tier's code
+// grew past its bound, and room was made for it by reclaiming the
+// optimizing tier's code, none of which the install then took.
+func TestBaselineBudgetBackground(t *testing.T) {
+	baselineBudget(t, true)
+}
+
+func baselineBudget(t *testing.T, background bool) {
 	if !blArch() {
 		t.Skip("no baseline code on this architecture")
 	}
@@ -1355,8 +1371,12 @@ func TestBaselineBudget(t *testing.T) {
 		return fmt.Sprintf("var out = []; for (var k = 0; k < 40; k++) for (var j = %d; j < %d; j++) out.push(globalThis['f' + j](20 + k)); out.join()", from, from+150)
 	}
 	want := []string{nativeRunSrc(t, defs.String()+phase(0), true), nativeRunSrc(t, defs.String()+phase(150), true)}
+	if background {
+		setTestSwitch(t, func(c *testConfig) { c.jit.bgDone = true })
+	}
 	r := newTestRuntime(t, Config{JIT: true, JITMemoryLimit: 128 << 10}.withNative(true))
 	defer r.Close()
+	r.SetJITBackground(background)
 	if _, err := r.Run(compileForTest(t, defs.String())); err != nil {
 		t.Fatal(err)
 	}
@@ -1384,6 +1404,9 @@ func TestBaselineBudget(t *testing.T) {
 	}
 	if s.blCompiles <= compiles+len(s.blCodes)/2 {
 		t.Fatalf("%d compiles after %d, %d templates holding code: the first half's not reclaimed", s.blCompiles, compiles, len(s.blCodes))
+	}
+	if background && s.blBgCompiles == 0 {
+		t.Fatal("no baseline code installed from the background")
 	}
 }
 
