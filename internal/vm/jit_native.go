@@ -3108,7 +3108,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// code that is invalid now, or closed: what Go ran may have run
 		// the function again and found its code wanting.
 		callee := s.ssaCtxs[cj]
-		back, base := callee.ReturnTo, callee.Base
+		back, base := *r.jitCallBack(callee), callee.Base
 		rpc, _ := jit.CallPC(ctx)
 		f.pc = uint32(rpc) + 1
 		if st.inLoop {
@@ -5449,6 +5449,27 @@ func (s *jitState) regSelfFree(e *jitRegEntry) {
 		s.regSelfIdle = append(s.regSelfIdle, e.self)
 	}
 	e.self = 0
+}
+
+// jitCallBack is the address of the word that says where the native call
+// whose callee runs in context c returns to: the continuation of its
+// caller's frame record, below the callee's window (mir's callRecord),
+// or, for a generator's code, whose registers are the generator's own
+// values with no record below them, the context's ReturnTo (mir's
+// recordReturns). A call whose callee Go runs (mir's enterExit) writes
+// both.
+func (r *Runtime) jitCallBack(c *abi.Context) *uintptr {
+	if cl := (*closure)(c.Closure); cl != nil && cl.fn.Generator {
+		return &c.ReturnTo
+	}
+	return r.jitRecordBack(c.Base)
+}
+
+// jitRecordBack is the address of the continuation of the frame record
+// below the window at wb in the VM's stack.
+func (r *Runtime) jitRecordBack(wb uint64) *uintptr {
+	vs := uintptr(jitEncoding.ValueSize)
+	return (*uintptr)(unsafe.Add(unsafe.Pointer(&r.stack[0]), uintptr(wb)*vs-2*vs+uintptr(jitEncoding.NumOffset)))
 }
 
 // jitRegCodeNamed is the code the native call in context c runs, as its

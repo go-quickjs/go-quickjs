@@ -333,7 +333,7 @@ past its function and receiver: left to the interpreter, a React render's
 code at its every call, 4,492 times a render. Not a stack code callee that
 keeps its arguments, an arrow reading its this, a sloppy one
 given the global object, a generic call's, nor, in the stack form's code, a
-call in a frame Go entered (`abi.Context`'s `ReturnTo`), which the
+call in a frame Go entered (its context not `LiveCall`), which the
 interpreter gives up. Register code's call in a frame Go entered -- the
 VM's frame, which names its function, receiver and code for Go at every
 call of Go the code makes, at its exits and in a stack trace -- makes one
@@ -3845,8 +3845,7 @@ The contexts are the runtime's, a native call's callee in the next, as V8's
 optimized frames are on the machine stack: 4 at first, and a chunk of as
 many more as there are each time a call finds none past its own, some 17 KB
 a context. A chunk is allocated apart and linked to the last (`Next`,
-`Prev`), and no context ever moves: native code, its callers' `ReturnTo`
-and `Prev`, and the levels Go pins and puts off hold their addresses. They
+`Prev`), and no context ever moves: native code, its callers' `Prev`, and the levels Go pins and puts off hold their addresses. They
 grow as deep as the VM's frames may go (`Config.MaxCallDepth`, the VM's
 `jitContextsMost`), and `Bounds`' `LevelLimit` stops a call at the frames'
 limit as well as at the last context: a call past the last context is a
@@ -4176,8 +4175,8 @@ where the context last found it lower (`abi.Context`'s `HighSeen`, which Go
 zeroes wherever it lowers the high water): a call writes only what it knows
 -- the function, the receiver, the arguments -- and jumps there with where
 it returns to, the callee's closure and its link in registers, and the
-callee's return hands the result back in registers (`abi.Context`'s
-`ReturnTo`). The call's state is a static description (`abi.CallState`),
+callee's return hands the result back in registers, to where the call's
+frame record says ("The frame record"). The call's state is a static description (`abi.CallState`),
 every register the window does not hold as it is, which Go expands only
 where it needs the caller's frame (`jit.ExpandCall`).
 
@@ -5208,8 +5207,10 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
 - *Eagerly*, wherever the code is not running: `jitRegInvalidate`, so that
   its later calls go to the interpreter or to code compiled again.
 - *Lazily*, for its activations under way. Every native level that is
-  waiting for a native callee and whose return goes into the code (its
-  callee context's `ReturnTo`) has that return pointed at the code's lazy
+  waiting for a native callee and whose return goes into the code (the
+  continuation of its callee's frame record, or a generator's callee
+  context's `ReturnTo`: the VM's jitCallBack) has that return pointed at
+  the code's lazy
   exit instead (`jitLazyFrames`; mir's `Code.Lazy`, `SSACode.LazyExit`), as
   V8 replaces a marked activation's return pc with its lazy deoptimization
   exit. The routine, laid after the resume routine on each architecture,
@@ -5241,8 +5242,9 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   that made it go on past the write, the chain's old holder answering
   (`TestJITPlainWriteBreaksAsker`). A level running native code cannot be
   the one that broke it: the break is in Go, under a call. Nothing native
-  tests anything, and no return pays for it: `ReturnTo` is read at every
-  return already, and rewriting it, a code address, needs no barrier.
+  tests anything, and no return pays for it: the continuation is read at
+  every return already, and rewriting it, a code address in a number
+  word, needs no barrier.
 
 *Stable prototype chains*, as V8's `DependOnStablePrototypeChains`: a
 read's holders, an add's prototypes and the chain of a receiver the code
@@ -6029,7 +6031,18 @@ nativeRecordCheck). Every slot a native frame writes reads as a valid
 Value to what walks the stack -- the memory meter, the collector's scan,
 stack traces: the two words are number words, whose slots' pointer words
 stay what they were, a valid pointer or nil
-(TestJITRecordSlotsReadAsValues). The record
+(TestJITRecordSlotsReadAsValues). The callee returns through the record
+(returnTail): the continuation from window - 32, the caller's window
+from window - 16, the caller's context its own's Prev, where the call
+waits for it (its context `LiveCall`; a level Go entered returns to Go).
+A generator's code with a generator entry runs on the generator's own
+values, with no record below them, and returns to its context's
+`ReturnTo` instead (mir's recordReturns); the VM finds a level's
+continuation, to rewrite it or to go on there, by jitCallBack. Until the
+handlers enter optimized code at an entry of its own, the bridge keeps
+the handlers' continuation of the level's record (`InWords`'
+`BridgeBack`) and writes its adapter's there, which the adapter, or Go
+taking the level over, writes back. The record
 lies in the caller's frame's last two slots, dead across the call -- a call
 register code gives a window of its own (ssa.CallSite's Window) has its
 window above every register live across it -- as the interpreter's record

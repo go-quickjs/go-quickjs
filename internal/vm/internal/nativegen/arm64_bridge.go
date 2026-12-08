@@ -209,6 +209,13 @@ func (g *armGen) bridgeIn() {
 	a.Load(r8, r9, off("jitState.ctxTop"))
 	a.Load(rC, r9, off("jitState.ssaCtxs"))
 	a.LoadIdx(rD, rC, r8, true)
+	// The level returns to the adapter, its record's continuation kept,
+	// as amd64's.
+	a.Load(rC, rRegs, -32)
+	a.Load(rW, rD, abi.OffIn)
+	a.Store(rW, abi.OffBridgeBack, rC)
+	a.Adr(rC, g.adapter)
+	a.Store(rRegs, -32, rC)
 	g.incMem(r9, off("jitState.bridged"), 1)
 	g.incMem(r9, off("jitState.bridgeIns"), 1)
 	a.Store(rD, abi.OffNative, rCtx)
@@ -332,6 +339,10 @@ func (g *armGen) bridgeAdapter() {
 	a.Store(rW, off("jitEntry.bridgeWork"), rC)
 	a.Bind(none)
 	a.Load(rRegs, rCtx, ncRegs)
+	// The record's continuation back, as amd64's.
+	a.Load(rW, rD, abi.OffIn)
+	a.Load(rW, rW, abi.OffBridgeBack)
+	a.Store(rRegs, -32, rW)
 	// A construction's frame: its result, where not an object, its
 	// receiver, register 1, as amd64's.
 	notCtor := a.NewLabel()
@@ -381,8 +392,9 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.BCond(EQ, root)
 	a.BCond(LO, failEarly)
 	// A native callee's level, as amd64's.
-	a.Load(rT, rK, abi.OffReturnTo)
-	a.Cbz(rT, failEarly, true)
+	a.Load(rT, rK, abi.OffLive)
+	a.CmpImm(rT, abi.LiveCall, true)
+	a.BCond(NE, failEarly)
 	g.jitLevelGens(failEarly)
 	a.Load(rS, rK, abi.OffClosure)
 	a.Cbz(rS, failEarly, true)

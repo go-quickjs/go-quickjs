@@ -74,7 +74,11 @@ func barrierFlag(in x86asm.Inst) bool {
 // entry are read back from the frame, not saved. The callee's code makes
 // its frame's registers at its call entry, which its start does not read
 // again, and returns to a native caller from where its result is, writing
-// the context's Ret only for Go.
+// the context's Ret only for Go: whether a native caller waits is its
+// context's Live, tested first, and where it returns to its frame
+// record's continuation, read with the caller's window below the
+// callee's window -- no context's ReturnTo, which only a generator's code
+// keeps.
 func TestMirCallsLean(t *testing.T) {
 	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
@@ -106,6 +110,7 @@ func TestMirCallsLean(t *testing.T) {
 				}
 			}
 			name := fmt.Sprintf("%s (%d)", src, i)
+			fnReturns := 0
 			for k, m := range mc.Marks {
 				end := mc.Text
 				if k+1 < len(mc.Marks) {
@@ -123,19 +128,26 @@ func TestMirCallsLean(t *testing.T) {
 					}
 				case len(tag) == 3 && tag[1] == "end" && tag[2] == fmt.Sprint(ssa.BlockReturn):
 					returns++
-					// The return to a native caller first: ReturnTo read
-					// before Ret is written.
-					to, ret := -1, -1
+					fnReturns++
+					// The return to a native caller first: the test of
+					// whether one waits -- the context's Live, a native
+					// call's (abi.LiveCall), the caller's frame record
+					// holding where it returns to -- before Ret, which is
+					// Go's alone, is written.
+					live, ret := -1, -1
 					for j, in := range ins {
-						if to < 0 && in.Op == x86asm.MOV && ctxMem(in, 1, abi.OffReturnTo) {
-							to = j
+						if live < 0 && in.Op == x86asm.CMP && ctxMem(in, 0, abi.OffLive) {
+							live = j
 						}
 						if ret < 0 && in.Op == x86asm.MOV && ctxMem(in, 0, abi.OffRet) {
 							ret = j
 						}
+						if ctxMem(in, 0, abi.OffReturnTo) || ctxMem(in, 1, abi.OffReturnTo) {
+							t.Errorf("%s: %s reads or writes ReturnTo, which only a generator's code keeps: %v", name, m.Tag, ins)
+						}
 					}
-					if to < 0 || ret >= 0 && ret < to {
-						t.Errorf("%s: %s writes Ret (%d) before it reads ReturnTo (%d): %v", name, m.Tag, ret, to, ins)
+					if live < 0 || ret >= 0 && ret < live {
+						t.Errorf("%s: %s writes Ret (%d) before it tests for a native caller (%d): %v", name, m.Tag, ret, live, ins)
 					}
 				case len(tag) == 2 && tag[1] == "call":
 					v := byID[tag[0]]
@@ -210,6 +222,28 @@ func TestMirCallsLean(t *testing.T) {
 							t.Errorf("%s: %s boxes again %d of its operands that are in their places: %v", name, m.Tag, ucomis, ins)
 						}
 					}
+				}
+			}
+			// The return to a native caller goes where the caller's frame
+			// record says, the continuation and the caller's window read
+			// from it (below the window, RSI), and jumps there.
+			if fnReturns > 0 {
+				cont, win, jump := -1, -1, -1
+				for j, in := range insts(mc.Bytes, 0, mc.Text) {
+					m, ok := in.Args[1].(x86asm.Mem)
+					switch {
+					case in.Op == x86asm.MOV && ok && m.Base == x86asm.RSI && m.Disp == -2*int64(enc.ValueSize):
+						cont = j
+					case in.Op == x86asm.MOV && ok && m.Base == x86asm.RSI && m.Disp == -int64(enc.ValueSize) && in.Args[0] == x86asm.RSI:
+						win = j
+					case in.Op == x86asm.JMP && cont >= 0 && win > cont && jump < 0:
+						if _, reg := in.Args[0].(x86asm.Reg); reg {
+							jump = j
+						}
+					}
+				}
+				if cont < 0 || win < cont || jump < win {
+					t.Errorf("%s: no return reads its continuation (%d) and its caller's window (%d) from its frame record and jumps there (%d)", name, cont, win, jump)
 				}
 			}
 		}

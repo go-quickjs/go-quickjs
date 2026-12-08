@@ -1312,8 +1312,7 @@ func (c *a64Compiler) returnNative() {
 	c.ret, c.retUsed = c.a.NewLabel(), true
 	c.a.Bind(c.ret)
 	toGo, word := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
-	c.a.Cbz(a64CallLink, toGo, true)
+	c.nativeCaller(a64CallLink, toGo, false)
 	c.a.Load(a64RetNum, a64Ctx, abi.OffRet)
 	c.a.Load(a64RetRef, a64Ctx, abi.OffRetFrom)
 	c.a.Cbz(a64RetRef, word, true)
@@ -1334,8 +1333,7 @@ func (c *a64Compiler) returnFast(x *ssa.Value) {
 		c.pointerWord(x, a64RetNum)
 		c.a.MovRR(a64RetRef, a64B)
 	}
-	c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
-	c.a.Cbz(a64CallLink, toGo, true)
+	c.nativeCaller(a64CallLink, toGo, false)
 	if !c.retTailUsed {
 		c.retTail, c.retTailUsed = c.a.NewLabel(), true
 		c.a.Bind(c.retTail)
@@ -1939,8 +1937,29 @@ func (c *a64Compiler) coldPath(i int) {
 	c.budget = saved
 }
 
-// returnTail ends a native call, from the callee's context, as amd64's.
+// returnTail ends a native call, from the callee's context, as amd64's:
+// to where the caller's frame record says, or, in a generator's code, to
+// the context's ReturnTo (returnTailTo).
 func (c *a64Compiler) returnTail() {
+	if !c.recordReturns() {
+		c.returnTailTo()
+		return
+	}
+	vs := c.enc.ValueSize
+	c.a.Load(a64Stack, a64Ctx, abi.OffStackTop)
+	c.a.Load(a64CallLink, a64Ctx, abi.OffBase)
+	c.a.Store(a64Stack, 0, a64CallLink)
+	c.a.Store(a64Ctx, abi.OffLive, arm64.ZR)
+	c.a.Load(a64CallLink, a64Locals, -2*vs+c.enc.NumOffset)
+	c.a.Load(a64Locals, a64Locals, -vs+c.enc.NumOffset)
+	c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
+	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
+	c.a.Br(a64CallLink)
+}
+
+// returnTailTo is amd64's: returnTail to a64CallLink, the context's
+// ReturnTo.
+func (c *a64Compiler) returnTailTo() {
 	c.a.Load(a64Stack, a64Ctx, abi.OffStackTop)
 	c.a.Load(a64Locals, a64Ctx, abi.OffBase)
 	c.a.Store(a64Stack, 0, a64Locals)
@@ -1958,7 +1977,35 @@ func (c *a64Compiler) resumeCall() {
 	c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
 	c.a.Load(a64RetNum, a64Ctx, abi.OffRetValue+c.enc.NumOffset)
 	c.a.Load(a64RetRef, a64Ctx, abi.OffRetValue+c.enc.RefOffset)
-	c.returnTail()
+	c.returnTailTo()
+}
+
+// recordReturns is amd64's: the code's native callers' calls return to
+// where their frame records say, unless it is a generator's.
+func (c *a64Compiler) recordReturns() bool { return !c.f.GenEntry }
+
+// nativeCaller jumps to to where a native call's caller waits for the
+// code's level to return, if waits, or where none does, otherwise, as
+// amd64's: its context a native call's (abi.LiveCall), or, where the
+// code's returns go to the context's ReturnTo, that word set, which it
+// leaves in r.
+func (c *a64Compiler) nativeCaller(r arm64.Reg, to arm64.Label, waits bool) {
+	if c.recordReturns() {
+		c.a.Load(r, a64Ctx, abi.OffLive)
+		c.a.CmpImm(r, int64(abi.LiveCall), true)
+		if waits {
+			c.a.BCond(arm64.EQ, to)
+		} else {
+			c.a.BCond(arm64.NE, to)
+		}
+		return
+	}
+	c.a.Load(r, a64Ctx, abi.OffReturnTo)
+	if waits {
+		c.a.Cbnz(r, to, true)
+	} else {
+		c.a.Cbz(r, to, true)
+	}
 }
 
 // tailReturn is amd64's: back, or the lazy exit for a deep call in
@@ -2028,7 +2075,11 @@ func (c *a64Compiler) callEntry() {
 	// base.
 	const base, at, top = a64Locals, arm64.Reg(5), arm64.Reg(6)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
-	c.a.Store(a64Ctx, abi.OffReturnTo, a64CallRet)
+	if !c.recordReturns() {
+		// As amd64's: where the call returns to, in the context for a
+		// generator's code, in the caller's frame record for any other.
+		c.a.Store(a64Ctx, abi.OffReturnTo, a64CallRet)
+	}
 	c.a.Store(a64Ctx, abi.OffClosure, a64CallClosure)
 	c.a.Load(a64CallClosure, a64CallClosure, c.enc.ClosureUpvalues)
 	c.a.Store(a64Ctx, abi.OffUpvalues, a64CallClosure)
@@ -4740,8 +4791,7 @@ func (c *a64Compiler) copyValues(dst arm64.Reg, doff int32, src arm64.Reg, soff 
 func (c *a64Compiler) yieldExit(b *ssa.Block) {
 	s := b.State
 	vs := int32(c.enc.ValueSize)
-	c.a.Load(a64A, a64Ctx, abi.OffReturnTo)
-	c.a.Cbz(a64A, c.stubLabel(s, abi.ExitHost), true)
+	c.nativeCaller(a64A, c.stubLabel(s, abi.ExitHost), false)
 	then := c.a.NewLabel()
 	c.exitThen(s, abi.ExitHost, &then)
 	c.a.Bind(then)
@@ -4765,7 +4815,9 @@ func (c *a64Compiler) yieldExit(b *ssa.Block) {
 	slot := int32(b.YieldSlot)
 	c.a.Load(a64RetNum, a64Locals, slot*vs+c.enc.NumOffset)
 	c.a.Load(a64RetRef, a64Locals, slot*vs+c.enc.RefOffset)
-	c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
+	if !c.recordReturns() {
+		c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
+	}
 	c.returnTail()
 }
 
@@ -10099,8 +10151,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	if !window || c.enc.CallGo == 0 {
 		// As amd64's: a native callee's frame, or register code's in a
 		// frame Go entered too (windowTailJump).
-		c.a.Load(a64A, a64Ctx, abi.OffReturnTo)
-		c.a.Cbz(a64A, stub, true)
+		c.nativeCaller(a64A, stub, false)
 	}
 	for _, t := range sites {
 		next := c.a.NewLabel()
@@ -10192,8 +10243,7 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 		// As amd64's: in a frame Go entered, Go gives it to the callee
 		// first (ssa.GoTailTo), or the call leaves at v's exit.
 		callee := c.a.NewLabel()
-		c.a.Load(a64A, a64Ctx, abi.OffReturnTo)
-		c.a.Cbnz(a64A, callee, true)
+		c.nativeCaller(a64A, callee, true)
 		if fn {
 			// As amd64's: the callee in an operand the collector sees.
 			c.movImm(a64A, c.enc.Object)

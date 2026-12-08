@@ -70,7 +70,7 @@ func levelCodeChecked(t *testing.T) (found, retired *int) {
 				t.Errorf("context %d's level found with no code", i)
 			case e.key.Value() != cl.fn:
 				t.Errorf("context %d's level of %s found running another function's code", i, cl.fn.Name)
-			case i+1 < len(s.ssaCtxs) && s.ssaCtxs[i+1].Live == abi.LiveCall && !e.code.Contains(s.ssaCtxs[i+1].ReturnTo):
+			case i+1 < len(s.ssaCtxs) && s.ssaCtxs[i+1].Live == abi.LiveCall && !e.code.Contains(*r.jitCallBack(s.ssaCtxs[i+1])):
 				t.Errorf("context %d's level of %s found running code its callee does not return into", i, cl.fn.Name)
 			}
 			if e.dropped || e.invalid || !e.cached {

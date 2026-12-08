@@ -248,7 +248,7 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 	if idx != root {
 		cl := (*closure)(ctx.Closure)
 		switch {
-		case idx < root || ctx.ReturnTo == 0:
+		case idx < root || ctx.Live != abi.LiveCall:
 			return jitInNested
 		case s.regGens && r.jitRegGensIn(root, idx):
 			return jitInGens

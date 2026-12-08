@@ -191,6 +191,10 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	c.Native = 0
 	s.bridged--
 	top := r.nativeTop(n.st, n)
+	// The frame's record's continuation the handlers' again, which the
+	// bridge kept (abi.InWords' BridgeBack) where it wrote its adapter's:
+	// the frame ends as the handlers' frames end, not by the adapter.
+	*r.jitRecordBack(uint64(top.wb)) = c.In.BridgeBack
 	f, rc := top.f, top.c
 	// The code the level runs, which its context names (jitRegCodeNamed),
 	// as a native call's level's is found: its function's may be other

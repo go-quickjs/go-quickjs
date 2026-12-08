@@ -268,6 +268,15 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(R8, R9, off("jitState.ctxTop"))
 	a.Load(RCX, R9, off("jitState.ssaCtxs"))
 	a.LoadIdx(RDX, RCX, R8, 8, 0)
+	// The level returns to the adapter: the continuation of its frame's
+	// record, below its window, kept in the level's words (BridgeBack)
+	// and the adapter's address written there, for the code returns to
+	// where the record says (mir's returnTail).
+	a.Load(RCX, R12, -32)
+	a.Load(R10, RDX, abi.OffIn)
+	a.Store(R10, abi.OffBridgeBack, RCX)
+	a.LeaLabel(RCX, g.adapter)
+	a.Store(R12, -32, RCX)
 	// Counted as a native caller's call is, in the link's (LinkIn, at the
 	// call entry): no entry of Go's, whose stretch Go judges
 	// (jitRegStretchWork), until Go takes the level over (jitBridgeTake).
@@ -419,6 +428,10 @@ func (g *nativeGen) bridgeAdapter() {
 	a.Store(RCX, off("jitEntry.bridgeWork"), RAX)
 	a.Bind(none)
 	a.Load(R12, RDI, ncRegs)
+	// The record's continuation back (bridgeIn), which ret's return reads.
+	a.Load(RCX, RDX, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffBridgeBack)
+	a.Store(R12, -32, RCX)
 	// A construction's frame (enterNew's): what is not an object returned
 	// gives its receiver, register 1, as ret makes a construction's result.
 	notCtor := a.NewLabel()
@@ -493,8 +506,8 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	// resumption among the levels from the root's callee's to it, its
 	// closure's register code not typed, its function's calls in tail
 	// position none.
-	a.CmpMemImm8(RDI, abi.OffReturnTo, 0)
-	a.Jcc(CondE, failEarly)
+	a.CmpMemImm8(RDI, abi.OffLive, abi.LiveCall)
+	a.Jcc(CondNE, failEarly)
 	g.jitLevelGens(failEarly)
 	a.Load(R11, RDI, abi.OffClosure)
 	a.Op(Test, R11, R11, true)

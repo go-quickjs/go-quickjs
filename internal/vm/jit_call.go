@@ -2531,7 +2531,7 @@ func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	}
 	e.levels++
 	s.regLevelsFound++
-	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(c.Base), back: c.ReturnTo, base: c.Base}
+	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(c.Base), back: *r.jitCallBack(c), base: c.Base}
 	if cl.fn.Generator {
 		r.jitRegGenLevel(l, c)
 	}

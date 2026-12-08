@@ -1820,9 +1820,7 @@ func (c *compiler) returnNative() {
 	c.ret, c.retUsed = c.a.NewLabel(), true
 	c.a.Bind(c.ret)
 	toGo, word := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(callLink, regCtx, abi.OffReturnTo)
-	c.a.Op(amd64.Test, callLink, callLink, true)
-	c.a.Jcc(amd64.CondE, toGo)
+	c.nativeCaller(toGo)
 	c.a.Load(retNum, regCtx, abi.OffRet)
 	c.a.Load(retRef, regCtx, abi.OffRetFrom)
 	c.a.Op(amd64.Test, retRef, retRef, true)
@@ -1851,9 +1849,7 @@ func (c *compiler) returnFast(x *ssa.Value) {
 		c.pointerWord(x, retNum)
 		c.a.MovRR(retRef, scratchB)
 	}
-	c.a.Load(callLink, regCtx, abi.OffReturnTo)
-	c.a.Op(amd64.Test, callLink, callLink, true)
-	c.a.Jcc(amd64.CondE, toGo)
+	c.nativeCaller(toGo)
 	if !c.retTailUsed {
 		c.retTail, c.retTailUsed = c.a.NewLabel(), true
 		c.a.Bind(c.retTail)
@@ -1977,6 +1973,27 @@ func (c *compiler) cellsBackMarking() {
 // and the cell's old value one nothing native reads again -- a value live
 // across the call is copied out of its cell first (ssa's keep.go).
 func (c *compiler) returnTail() {
+	if !c.recordReturns() {
+		c.returnTailTo()
+		return
+	}
+	vs := c.enc.ValueSize
+	c.a.Load(regStack, regCtx, abi.OffStackTop)
+	c.a.Load(callLink, regCtx, abi.OffBase)
+	c.a.Store(regStack, 0, callLink)
+	c.a.StoreImm(regCtx, abi.OffLive, 0)
+	c.a.Load(callLink, regLocals, -2*vs+c.enc.NumOffset)
+	c.a.Load(regLocals, regLocals, -vs+c.enc.NumOffset)
+	c.a.Load(regCtx, regCtx, abi.OffPrev)
+	c.a.Load(regStack, regCtx, abi.OffStack)
+	c.a.JmpReg(callLink)
+}
+
+// returnTailTo is returnTail where the call returns to callLink, the
+// context's ReturnTo: in a generator's code, whose registers are the
+// generator's own values with no record below them, and where Go goes
+// on after a call whose callee it finished (resumeCall).
+func (c *compiler) returnTailTo() {
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
 	c.a.Load(regLocals, regCtx, abi.OffBase)
 	c.a.Store(regStack, 0, regLocals)
@@ -1988,6 +2005,35 @@ func (c *compiler) returnTail() {
 	c.a.JmpReg(callLink)
 }
 
+// recordReturns says the code's native callers' calls return to where
+// their frame records say (callRecord's continuation), not to the
+// context's ReturnTo: every code's but a generator's (ssa.Func's
+// GenEntry), whose registers, the generator's own values, have no record
+// below them.
+func (c *compiler) recordReturns() bool { return !c.f.GenEntry }
+
+// nativeCaller jumps to toGo unless a native call's caller waits for the
+// code's level to return: its context a native call's (abi.LiveCall),
+// whose caller's frame record holds where it returns to, or, in a code
+// whose returns go to the context's ReturnTo (recordReturns), that word
+// set, which it leaves in callLink.
+func (c *compiler) nativeCaller(toGo amd64.Label) {
+	c.a.Jcc(c.testNativeCaller(callLink), toGo)
+}
+
+// testNativeCaller sets the flags for nativeCaller's test and returns the
+// condition that holds where no native caller waits, loading the
+// context's ReturnTo into r where the code's returns go there.
+func (c *compiler) testNativeCaller(r amd64.Reg) amd64.Cond {
+	if c.recordReturns() {
+		c.a.CmpMemImm8(regCtx, abi.OffLive, int8(abi.LiveCall))
+		return amd64.CondNE
+	}
+	c.a.Load(r, regCtx, abi.OffReturnTo)
+	c.a.Op(amd64.Test, r, r, true)
+	return amd64.CondE
+}
+
 // resumeCall is where Go goes on in the code after a native call whose
 // callee it finished (jit's SSACode.Resume), in the callee's context: the
 // result from its RetValue, and on as a callee's return goes on, to its
@@ -1996,7 +2042,7 @@ func (c *compiler) resumeCall() {
 	c.a.Load(callLink, regCtx, abi.OffReturnTo)
 	c.a.Load(retNum, regCtx, abi.OffRetValue+c.enc.NumOffset)
 	c.a.Load(retRef, regCtx, abi.OffRetValue+c.enc.RefOffset)
-	c.returnTail()
+	c.returnTailTo()
 }
 
 // tailReturn is where v, a native call, returns to: back, past it, or,
@@ -2096,7 +2142,12 @@ func (c *compiler) callEntry() {
 	// The frame's registers are made here: the locals' address in base.
 	const base, at, top = regLocals, amd64.R9, amd64.R10
 	c.a.Load(regCtx, regCtx, abi.OffNext)
-	c.a.Store(regCtx, abi.OffReturnTo, callRet)
+	if !c.recordReturns() {
+		// Where the call returns to, which a generator's code keeps in
+		// the context (recordReturns); any other's is in the caller's
+		// frame record, which the call wrote (callRecord).
+		c.a.Store(regCtx, abi.OffReturnTo, callRet)
+	}
 	c.a.Store(regCtx, abi.OffClosure, callClosure)
 	// The code the call runs, named in its context (abi.Context's Code),
 	// callRet free once stored.
@@ -2359,9 +2410,7 @@ func (c *compiler) copyValues(dst amd64.Reg, doff int32, src amd64.Reg, soff int
 func (c *compiler) yieldExit(b *ssa.Block) {
 	s := b.State
 	vs := int32(c.enc.ValueSize)
-	c.a.Load(scratchA, regCtx, abi.OffReturnTo)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, c.stubLabel(s, abi.ExitHost))
+	c.a.Jcc(c.testNativeCaller(scratchA), c.stubLabel(s, abi.ExitHost))
 	then := c.a.NewLabel()
 	c.exitThen(s, abi.ExitHost, &then)
 	c.a.Bind(then)
@@ -2387,7 +2436,9 @@ func (c *compiler) yieldExit(b *ssa.Block) {
 	slot := int32(b.YieldSlot)
 	c.a.Load(retNum, regLocals, slot*vs+c.enc.NumOffset)
 	c.a.Load(retRef, regLocals, slot*vs+c.enc.RefOffset)
-	c.a.Load(callLink, regCtx, abi.OffReturnTo)
+	if !c.recordReturns() {
+		c.a.Load(callLink, regCtx, abi.OffReturnTo)
+	}
 	c.returnTail()
 }
 
@@ -7884,9 +7935,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		// A native callee's frame, which returns to native code: register
 		// code's in a frame Go entered too, which Go gives to the callee
 		// first (windowTailJump).
-		c.a.Load(scratchA, regCtx, abi.OffReturnTo)
-		c.a.Op(amd64.Test, scratchA, scratchA, true)
-		guard.jump(amd64.CondE)
+		guard.jump(c.testNativeCaller(scratchA))
 	}
 	for _, t := range sites {
 		next := c.a.NewLabel()
@@ -8025,9 +8074,7 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	guard.jump(amd64.CondA)
 	if c.enc.CallGo != 0 {
 		callee := c.a.NewLabel()
-		c.a.Load(scratchA, regCtx, abi.OffReturnTo)
-		c.a.Op(amd64.Test, scratchA, scratchA, true)
-		c.a.Jcc(amd64.CondNE, callee)
+		c.a.Jcc(c.testNativeCaller(scratchA).Invert(), callee)
 		if fn {
 			// The callee for Go, in an operand the collector sees: the
 			// context's CallCallee is a word it does not.

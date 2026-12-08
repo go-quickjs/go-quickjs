@@ -868,6 +868,11 @@ type InWords struct {
 	InDepth0, InDepth, InLazy0, InTop0     uintptr
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
 	InLive, InCmpSt, InCmpStage, InFramed  uintptr
+	// BridgeBack is the continuation of the frame record below the
+	// window of a level the bridge entered (the VM's bridgeIn), whose
+	// return the bridge's adapter takes instead, writing it there again
+	// before the handlers' return reads it.
+	BridgeBack uintptr
 }
 
 // SpillAt is the address of spill slot n: in Spill, or past it in
@@ -1533,6 +1538,7 @@ var (
 	OffInCmpSt     = int32(unsafe.Offsetof(InWords{}.InCmpSt))
 	OffInCmpStage  = int32(unsafe.Offsetof(InWords{}.InCmpStage))
 	OffInFramed    = int32(unsafe.Offsetof(InWords{}.InFramed))
+	OffBridgeBack  = int32(unsafe.Offsetof(InWords{}.BridgeBack))
 	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
 	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
 	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))

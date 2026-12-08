@@ -48,9 +48,13 @@ their frames' last two slots, dead across the call, or two a code keeps
 apart where a call needs it (internal/jit/README.md, "The frame
 record"). An optimized level's closure is its context's and its call the
 state its continuation names; Go reads a record's closure and call
-words only where the handlers wrote it. They still return through their contexts, and no
-record of theirs is in the chain the handlers walk (their depth counts
-none of them) until optimized code returns through its record too:
+words only where the handlers wrote it. Optimized callees of optimized
+code return through the record -- the continuation, the caller's window
+-- not through their contexts (a generator's code, whose registers are
+the generator's own values, through its context's `ReturnTo`); no
+optimized record is yet in the chain the handlers walk (their depth
+counts none of them) until the handlers enter optimized code by an entry
+of its own and its returns reach the handlers' continuations:
 
 - **One chain.** A frame's record lies at its window less 32 bytes, so
   the records are one chain through the value stack down to the base
