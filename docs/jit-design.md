@@ -3481,10 +3481,34 @@ the bridge's own cost, below).
 9. **The comparison's residue:** `relational_objects` about 5% over
    the one loop's base, from the `In` words' extra load.
 
-Parked, each with its reason in its own entry above or below: the
-values stored for exits, property reads made again, arrays as escape
-analysis's candidates, DeltaBlue slower with cores to spare, the pools'
-refills; and a fast mode of the optimizing compiler, not pursued.
+10. **The optimizing tier's code against Maglev's** (DeltaBlue's list,
+    "Follow-ups after the baseline tier's first landing"): values stored
+    for exits and loaded again, where V8's frame states are the
+    deoptimization data's metadata and nothing is stored at an exit;
+    property reads made again though nothing between could change them,
+    which TurboFan's load elimination and Maglev's known node aspects
+    reuse; an inlined `push`; a prototype given a layout of its own as
+    it becomes one (V8's `JSObject::OptimizeAsPrototype`), so that its
+    chain takes a validity cell; and arrays as escape analysis's
+    candidates, counted first over every suite and Web Tooling (arrays
+    a function makes of a fixed size and reads at constant indices --
+    pairs, small tuples -- which V8 leaves unmade; a pushed or popped
+    array, as DeltaBlue's `elms`, is made in V8 too), then built if the
+    count says so.
+
+Parked, with why:
+
+- *DeltaBlue slower with cores to spare than at one thread* (7.72 s at
+  twelve threads against 7.12 at one): a finding to study, not a plan,
+  until what of it is the write barrier, the allocation while marking
+  and the caches shared with the marking workers is measured apart.
+- *The pools' refills:* measured; bare blocks would save at most about
+  2% of DeltaBlue at one thread and 6% at twelve against 27 take sites
+  in each emitter, and refilling on a helper goroutine moves the CPU to
+  another core rather than removing it. What removes it is an
+  allocation the engine owns, stage 10.
+- *A fast mode of the optimizing compiler:* not pursued; making the one
+  compiler faster is the compile-speed work instead.
 
 #### A comparison that runs script from optimized code
 
