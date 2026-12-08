@@ -2021,6 +2021,62 @@ is under [The projection](#the-projection).
   routines). `compilediff native` gives the same code for every compile
   (V8 suite, AWFY; Octane with `-any`, within a base-against-base
   control).
+- **The compile's garbage, a second pass** (after stage 6): landed. What
+  the workspace discipline left -- the feedback's answers, mir's cold code
+  as closures, the builder's and escape analysis's maps and lists, the
+  `Func` itself -- is now kept from one compile to the next: the `Func`
+  and its lists in the SSA workspace's arenas, mir's cold paths as typed
+  items in its workspace, the synchronous compile's feedback in a
+  runtime's scratch, and the baseline tier's longer templates recorded
+  once and stamped (internal/jit/README.md, "What a compile allocates").
+  The code made is the same: `compilediff native` over the micro suite,
+  the V8 suite, AWFY, SSR and Octane's benchmarks one a process (Crypto,
+  which Math.random steers, with it seeded), and the baseline tier's dumps
+  on amd64 and, for the micro and V8 suites, on arm64 under emulation. The
+  code's footprint counts the exact arrays it holds: at v8bench's 32 MiB
+  no compile, refusal or flush differs from the base; at a tight 8 MiB
+  Typescript's compiles are refused for room 1,140 to 9,937 times a run
+  where the base's were 15,352 to 20,728. *Measured*, main against the
+  change, on the Threadripper PRO 9985WX (linux/amd64) and the Apple M5
+  Max (darwin/arm64):
+
+  | | Threadripper | M5 Max |
+  |---|---:|---:|
+  | V8 suite, `-jitcompile 100` (103 compiles a run): compile ms a run | 22.64 -> 19.85 (-12.3%) | 11.59 -> 9.71 (-16.2%) |
+  | heap a run, MB | 4.19 -> 1.34 (-68%) | 4.22 -> 1.34 (-68%) |
+  | objects a run | 24,918 -> 3,858 (-84.5%) | 25,112 -> 3,873 (-84.6%) |
+  | wall / CPU, ms | 2,494 / 3,166 -> 2,222 / 2,566 | 1,309 / 1,538 -> 1,107 / 1,224 |
+  | GC time (cycles) | 961 ms (29) -> 536 (14) | 264 ms (33) -> 148 (16) |
+  | Typescript, `-jitcompile 5` (577 compiles a run): compile ms a run | 362.9 -> 331.6 (-8.6%) | 189.4 -> 170.1 (-10.2%) |
+  | heap a run, MB | 48.7 -> 14.5 (-70%) | 47.8 -> 14.5 (-70%) |
+  | objects a run | 242,968 -> 33,711 (-86%) | 226,357 -> 32,808 (-85.5%) |
+  | wall / CPU, ms | 2,852 / 3,454 -> 2,706 / 3,124 | 1,518 / 1,760 -> 1,423 / 1,618 |
+  | peak RSS, MB | 383 -> 334 | 393 -> 360 |
+  | V8 suite, baseline tier (`QJS_BLREPEAT=500`): wall / CPU, ms | 1,242 / 1,458 -> 944 / 1,122 (-24%) | 844 / 918 -> 625 / 704 (-26%) |
+  | Typescript, baseline tier (`QJS_BLREPEAT=50`): wall / CPU, ms | 1,526 / 1,807 -> 1,383 / 1,674 (-9.3%) | 853 / 983 -> 750 / 802 (-12%) |
+
+  On the Ryzen 5 3600, main against the change, alternated: the compile
+  gate (`-jitcompile 10`, ms a run of all compiles, two runs each)
+  Typescript 62.9 -> 56.3 (-10%), Mandreel 91.3 -> 84.6 (-7%), zlib
+  94.4 -> 86.3 (-9%), PdfJS 72.2 -> 67.9 (-6%), Gameboy 482 -> 432
+  (-10%); their heap a run 78 -> 27 MB (-65%) and
+  objects 404,000 -> 65,000 (-84%). The V8 suite's compiles
+  (`-jitcompile 100`) 7 to 17% shorter by benchmark, their objects a run
+  about 900 -> 100. The baseline tier alone, the V8 suite
+  (`QJS_BLREPEAT=500`) 2,245 -> 1,752 ms (-22%) and Typescript
+  (`QJS_BLREPEAT=50`) 2,434 -> 2,269 ms (-7%). Run time is level (four
+  placements, steady and first run): the micro suite's geometric mean
+  0.999, no test 3% slower at every placement; Octane +0.5% and -2.2%,
+  in the background -1.3% and -0.8%; the V8 suite +0.4% and -1.9%; AWFY
+  +0.2% and -0.3%; ssr -1.3% and -0.6%.
+
+  A runtime's compile scratch keeps what it has made for the runtime's
+  life, every chunk and the largest of each list: 0.12 MB after the micro
+  suite or the fresh suite's small scripts, 0.15 MB after the V8 suite,
+  0.39 MB after zlib and 0.62 MB after Typescript, the most of a whole
+  Octane run (its slices' backing arrays, Threadripper PRO 9985WX). A
+  follow-up: give it back where the JIT lets go of its idle state, as
+  the workspaces are, if a host with many runtimes shows it.
 
 ### Stage 3: closures and cells natively
 

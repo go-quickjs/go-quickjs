@@ -43,6 +43,7 @@ This file states the design and the contracts the code keeps.
 - [Exits and deoptimization](#exits-and-deoptimization)
 - [The execution boundary](#the-execution-boundary)
 - [The code cache, budgets and memory](#the-code-cache-budgets-and-memory)
+- [What a compile allocates](#what-a-compile-allocates)
 - [The write barrier and the marking
   rule](#the-write-barrier-and-the-marking-rule)
 - [Regular expressions](#regular-expressions)
@@ -3662,7 +3663,9 @@ checks that repeated requests allocate no heap objects after warm-up.
 The register feedback's inlining cache likewise allocates an `InlineSite`
 only for a successful answer; a rejected inline keeps just its asked bit.
 `TestJITRejectedInlineAllocations` checks that rejected probes allocate no
-site once the answer table has room.
+site once the answer table has room. What else a compile keeps in its
+workspace, and what it copies out: [What a compile
+allocates](#what-a-compile-allocates).
 
 A workspace keeps what the compiles of the pool's current and last cycle
 needed, as `sync.Pool` keeps what was put in it for a cycle more. The
@@ -5702,6 +5705,163 @@ regular expression's compile, a back edge's flush.
   and a finalizer's object in such a cycle is never collected -- nor
   anything it reaches, so that every such runtime had stayed in memory.
 
+## What a compile allocates
+
+A compile's garbage costs twice: once to make, and again in the
+collector, whose marking a JIT-heavy program then runs under for longer.
+So the compilers keep their working memory from one compile to the next,
+and make on the Go heap only what the code they make keeps. What they
+reuse is reset at a fixed point, and nothing the code keeps points into
+it. None of it changes what a compile makes: the same machine code in
+both tiers, which `compilediff native` (the optimizing tier's code and
+arm64's of the same SSA) and the baseline tier's dumps (`QJS_BLDUMP`)
+compare between two builds.
+
+**The optimizing tier's workspace.** Each compile takes a `jit.Workspace`
+from the pool -- on the spot, or on its worker in the background -- and no
+two compiles share one ([The backend](#the-backend), "Workspaces"). In
+`ssa`'s half:
+
+- The `Func` itself is the workspace's (`Workspace.funcs`), and so are
+  its lists -- `Entries`, `InlineWork`, `Inlined`, `Unresumed`,
+  `Unentered`, its call sites and the values' argument lists (`refsOf`,
+  `siteOf`, `oneSite`). What the VM keeps of a `Func` it copies out before
+  the workspace goes back: the entries' shape (`jitRegShape`) and what
+  placing the code takes. A job in the background lets go of its `Func`
+  and the backend's code as its install ends.
+- The builder is the workspace's one, reset at each build; its
+  transient lists and maps (the frames' inlined and peeled sets, the call
+  maps) are pooled in the scratch and cleared as the build ends
+  (`scratchUsed`). A provisional build that falls back to an earlier
+  `Func` has both in the arenas at once, neither writing the other's.
+- The dominator tree is the workspace's one: `dominators` writes it, and
+  a tree holds until the next call. Nothing changes the blocks after
+  escape analysis, so `Optimize` keeps its tree across scalar
+  replacement's rounds unless the entries change.
+- Escape analysis keeps its virtual objects, their states and its plans
+  in the workspace's slabs and tables by value ID, not maps, and visits a
+  slot node that many frame states share once a classification
+  (`nodeSeen`), rewriting only the slots that hold a virtual object.
+- Passes return at once where they have nothing to do: `Optimize` leaves
+  its substitution table as it is after a round that replaced nothing,
+  `knownFacts` visits again only the blocks with a kill, `unboxPhis`
+  rejects a phi while it collects them, `rematerializeUpvalues` looks at
+  a block's leading phis alone (the sweep after it runs where it ran
+  before: wherever a tagged phi and a captured binding's read are),
+  `liveBits` has a path for one word of slots, a function whose frame
+  states fit one leaf of the slot tree (`maxSlotHeight` 0) takes the
+  leaf's paths, a frame knows which of its pcs a loop holds from one
+  backward pass (`frame.inLoop`), and a site's host is a byte the build
+  reads in line (`builder.host`), asked of the feedback once.
+
+In `mir`'s half:
+
+- The call states' and Go calls' lists, the cells, the rehoming search's
+  buffers, the budget stubs' maps and the cold items are the workspace's
+  buffers. `finishExits` gives the code arrays of their own, as long as
+  what they hold, and the buffers go back cleared; a compile that does
+  not finish leaves them cleared at the next rewind. The code's footprint
+  (`jit.CodeFootprint`) counts what it holds, so exact arrays count less
+  than the doubled ones did.
+- The encoding (`abi.Encoding`), a copy of which the compile reads, is
+  kept from one compile to the next while its bytes are the runtime's.
+- An exit description's inlined frames are a run of the exit frame's
+  `Inlines`; a run equal to one already written for an exit (any of the
+  frame's, by a hash of its frames) is that run, and a call state's runs,
+  which Go writes, are never shared. This changes where a description's
+  frames are, not what they are (`TestExitInlines`).
+- A cold path is a typed item (`amd64Cold`, `a64Cold`), a value in the
+  workspace's buffer with the labels and operands it needs, not a closure:
+  a closure that captures what its code reads escapes to the heap, an
+  object a cold path. The compiler's list of cold paths holds a nil for
+  each item, so that items and the closures the rarer paths still are run
+  in the order they were queued -- the k-th nil the k-th item -- and a
+  cold path queued while one runs comes after them all, as before.
+- `callState` takes the slots to skip as bounds, not a predicate, and a
+  call's setup is a method of a value on the stack (`callSetupSite`,
+  `callSetupGen`), copied only into the rare cold closures that need it.
+- Liveness reads each block's successors as they are, takes a block's
+  operations sorted as they are made (`LiveBuilder.ApplySorted`) and
+  skips the union where a set equals its neighbour's; `findLazy` keeps its
+  flags in one byte arena.
+
+**The feedback's scratch.** A synchronous compile's feedback --
+callees' feedback, inline sites, call sites, property cases and
+additions, the answers' tables, the root feedback's lists -- is drawn from
+the runtime's compile scratch (`internal/vm`'s `jitCompileScratch`), slabs
+of chunks whose pointers stay valid for the compile. Placing the code
+copies out what it keeps of the root's lists (`detachScratch`), and the
+compile's end clears every pointer it left (`release`), so that the
+scratch keeps none of the compile's objects alive; a build again within
+the keep cells (`mir.ErrKeeps`) is made on the heap, the first build's
+feedback held until it is done, its links protected as any build's under
+way. A compile made while the scratch is taken, and a compile in the
+background, use the heap. A deep addition's chains are arrays of
+`jitAddDepth`, a primitive's chain likewise, and a function's polymorphic
+sites are kept sorted by pc and searched in halves (`jitPolyAt`). What
+stays one allocation per question is what the code keeps: a constant's
+cell, made for each read so that the code's references are its own, and a
+known read's cache.
+
+**The assemblers.** `Ensure`'s test is `HasRoom`, which callers make in
+line; growth, out of line, records that the buffer outgrew its room.
+`Bind` and `Offset` are within the inliner's budget. amd64's encoders write
+an instruction's bytes through one bounds check of a fixed window; its
+`Finish` takes a direct pass where no jump was shortened and builds the
+shortening rounds' tables only where a jump is still open after the first.
+arm64's loads and stores of a scaled offset, a 48-bit `MovImm` and a
+branch in code without pools take a direct path, and `FinishInto` copies
+the words at once on a little-endian host; `ReserveInto` makes the code in
+the caller's buffer, as amd64's does. `TestCompilerInlining` holds the
+small functions the compilers call for every instruction within the
+inliner's budget.
+
+**The baseline tier's compile.** Its buffers are a zone's, reserved with
+room for a small function's whole compile, so that the suites' compiles
+grow none (`archReserve`); a cold item and a stub are appended in the
+room reserved (`laterK`, `stub`, their growth out of line), and the zone's
+answer of whether a type holds pointers is a cache of the process's
+(`zone.Alloc`). The caches' kinds and keys are tables the VM fills
+(`Template.ICKinds`, `SiteKeys`), the operations a template owns and the
+jumps' kinds are tables made once, and nothing of a compile is made on the
+Go heap (`TestBaselineCompileOffHeap`).
+
+**Stamps.** The baseline tier's longer templates -- a property read of
+each cache kind, a method read, an own property's write, a slot's move,
+a global's and a captured binding's read, an owned call and its
+continuation, an array's element read, a primitive's method, a receiver's
+store, a megamorphic read, and on arm64 the stubs' links -- are recorded
+once per layout from the compiler's own calls and copied after (`Stamp`,
+in `asm/amd64` and `asm/arm64`): the bytes the calls emit, the operands
+added into the fields they change, the branches to labels outside noted
+as fixups. A stamp is recorded over each operand's range of one
+encoding (`amd64Slot8`, `amd64Slot32`, ...), at the range's ends, one past
+its low end and its middle, and serves only operands in it; one past them
+is emitted by the calls. Where a jump of the stamp's to a label bound
+behind it would be short in the calls' code (`CanStamp`) the stamp does
+not serve, nor in unsized code, a debugging run or with `NoStamps`. The
+stamps are the process's, made under a lock and read with an atomic flag,
+for the one layout a process's compiles use. amd64's shorter sequences --
+a stub's miss, link and immediate, a routine's two jumps, a store of a
+number's two words -- are written by fused encoders (`EmitStubMiss`,
+`EmitStubLink`, `EmitStubImm`, `EmitRoutine2`, `EmitStoreNumPtr`), each the
+bytes of the plain encoders it stands for. `TestStampsAsEmitted` and
+`TestAMD64StampsAsEmitted` compare each stamp with its calls over its
+operands' forms, `TestAMD64OwnedContNextBehind` the continuation's with a
+label behind it at every distance about a short jump's reach,
+`TestFusedStubs` each fused encoder with its sequence, and
+`TestBaselineStampsSame` the micro suite's every compile with one made
+without stamps (`Template.CheckStamps`).
+
+**What holds it.** `TestJITCompileWork` holds the optimizing tier's
+bytes and steps to a record, `TestBaselineCompileOffHeap` the baseline
+tier's heap to none, and `TestWorkspaceMetadata` the workspace's answers'
+heap after warm-up. A cache the compile keeps must be keyed by all its
+answer depends on, and memory reused must not be reachable from what the
+code keeps: a constant cell shared by two reads had the code load one
+address for both, a different constant pool, and kept the closure's
+constants alive with it (`TestJITSSAConstantCellsAreTheCodes`).
+
 ## The write barrier and the marking rule
 
 **The rule: native code does the same work whether the collector marks or
@@ -5939,7 +6099,9 @@ instructions once. For each it emits the template the compiler owns
 instruction's fast path is the handler's fast path for the kinds the
 template's feedback says it meets -- the operand lattice, the element
 lattice, the inline caches' kinds and keys read at the compile
-(`Template.ICKind`, `Template.SiteKey`) -- and anything else is a
+(`Template.ICKinds` and `Template.SiteKeys`, a byte and a word a site,
+which the VM fills as it makes the template; `ICKind` and `SiteKey`, a
+function each, for a caller that gives no tables) -- and anything else is a
 **miss**: the instruction run by its handler. A miss and a handler run
 end where every handler ends, in the table's dispatch of the next
 instruction, whose entry in the **baseline table** is the **resume stub**:
