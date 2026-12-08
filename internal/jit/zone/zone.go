@@ -99,7 +99,8 @@ func Alloc[T any](z *Zone, n int) []T {
 	// found in one load where T was checked before.
 	var e any = (*T)(nil)
 	key := (*[2]*byte)(unsafe.Pointer(&e))[0]
-	if slot := &pointerFree[uintptr(unsafe.Pointer(key))>>5&63]; slot.Load() != key {
+	h := uintptr(unsafe.Pointer(key))
+	if slot := &pointerFree[(h>>5^h>>13)&255]; slot.Load() != key {
 		checkPointerFree(reflect.TypeFor[T]())
 		slot.Store(key)
 	}
@@ -162,7 +163,12 @@ func (z *Zone) Bytes() int { return int(z.total) }
 // pointerFree are the types Alloc found free of pointers, by their
 // pointer type's descriptor (a key of the type's own) and a hash of its
 // address: a compile's dozen Allocs of a few types found in one load each.
-var pointerFree [64]atomic.Pointer[byte]
+// It is the process's, shared by every goroutine's zones, and read and
+// written by atomic loads and stores alone. A slot is given a key only
+// after checkPointerFree has passed its type, so a key found is a checked
+// type's; two types whose keys hash to one slot take it in turn, which
+// costs only a check made again.
+var pointerFree [256]atomic.Pointer[byte]
 
 // checkPointerFree panics where t holds a Go pointer, which the collector
 // would not see in a zone.

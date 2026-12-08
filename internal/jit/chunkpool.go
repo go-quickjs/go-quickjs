@@ -190,15 +190,32 @@ func readySpare(mem []byte) error {
 }
 
 // trapFill fills mem, writable, with the architecture's trap: INT3 on
-// amd64, BRK #0 on arm64.
+// amd64, BRK #0 on arm64, in whole words there (a tail short of one is
+// left as it is). One trap is written, and the first 4 KB, or all of mem
+// where it is shorter, filled by copying what is filled onto what follows
+// it, twice as much each time; the rest is filled by copies of that page,
+// a whole number of traps each, which the copies read from the cache.
 func trapFill(mem []byte) {
+	n := len(mem)
+	var filled int
 	if runtime.GOARCH == "arm64" {
-		for i := 0; i+4 <= len(mem); i += 4 {
-			binary.LittleEndian.PutUint32(mem[i:], 0xD4200000)
+		n &^= 3
+		if n == 0 {
+			return
 		}
-		return
+		binary.LittleEndian.PutUint32(mem[:4], 0xD4200000)
+		filled = 4
+	} else {
+		if n == 0 {
+			return
+		}
+		mem[0] = 0xCC
+		filled = 1
 	}
-	for i := range mem {
-		mem[i] = 0xCC
+	for filled < n && filled < 4096 {
+		filled += copy(mem[filled:n], mem[:filled])
+	}
+	for i := filled; i < n; i += filled {
+		copy(mem[i:n], mem[:filled])
 	}
 }
