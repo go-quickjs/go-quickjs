@@ -100,6 +100,7 @@ reports into an issue or a regression test of the project's own.
   `jit_bi_layoutpad.go` before `jit_bigint.go`,
   `jit_bu_layoutpad.go` before `jit_builder.go`,
   `jit_layoutpad.go` before `jit_leaffast.go`,
+  `jit_leafg_layoutpad.go` before `jit_leafgo.go`,
   `jit_na_layoutpad.go` before `jit_native.go`,
   `jit_ss_layoutpad.go` before `jit_ssa.go`, `keyo_layoutpad.go`
   before `keyorder.go`, the first file after the JIT's,

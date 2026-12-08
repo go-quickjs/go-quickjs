@@ -136,7 +136,8 @@ file-name order, then all its closures (AGENTS.md), so the JIT's files,
 handlers' Go side (`native_*.go`), the register interpreter's
 (`reg_*.go`) and the call path's (`vm_*.go`). The names do not keep that
 code in place; the layout lock does: its pad J sits before
-`jit_leaffast.go` and anchors the JIT's leaf calls (`jitLeafGo`) in the
+`jit_leaffast.go` and anchors the JIT's calls of Go (`jitGoDirect`), and
+JL before `jit_leafgo.go` its leaf calls (`jitLeafGo`), in the
 configurations with the JIT, pads Q and W hold the register
 interpreter's loop (`runReg`) and its calls (`rhCallW`), and B holds
 `callObject` (`layoutlock.txt`). Every function comes before every

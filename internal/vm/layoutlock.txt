@@ -154,8 +154,17 @@
 # with the baseline tier and without, but with the tier a conversion
 # past the memo's 32 bytes (asciiCase) was 3 to 21% and a non-ASCII one
 # (caseConvert) 6 to 12% slower: no one offset of C's range is best for
-# both. XN, a pad at the start of internal/bignum, holds the BigInt
-# arithmetic (Mul, with Norm in it, Add and the word loops) at
+# both. J holds the JIT's calls of Go, jitGoDirect, the first of
+# jit_leaffast.go, and JL, a position before jit_leafgo.go, its leaf
+# calls, jitLeafGo, both at 51ed92ab7's layout with the JIT: jitGoAdd,
+# between them, grew 608 bytes (a prepend's ASCII head extended in
+# place), and with J on jitLeafGo it moved jitGoDirect back as much,
+# onto the op cache's sets of jitGoBig, newBigWords and bignum's basicMul
+# and Add: stale_site_bigints, whose stale site calls Go for its BigInt
+# arithmetic, was 4 to 7% slower with the JIT at every placement on a
+# Ryzen 5 3600, its op cache's share of the dispatched operations 0.73
+# against 0.39 at one. XN, a pad at the start of internal/bignum, holds
+# the BigInt arithmetic (Mul, with Norm in it, Add and the word loops) at
 # 51ed92ab7's layout without the JIT, which every configuration takes:
 # jsnum's shortest decimal, 1,664 bytes, moved the packages after it,
 # and stale_site_bigints, whose stale site leaves its BigInt arithmetic
@@ -261,7 +270,8 @@ anchor F  0x00420 @0x1406e4420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x1406e9ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x1408bb300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x1408bfae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
-anchor J  0x00fa0 @0x140760fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
+anchor J  0x00480 @0x14075f480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
+anchor JL 0x00fa0 @0x140760fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
 anchor KO 0x00ac0 @0x140817ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00600 @0x14081b600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
 anchor N  0x00ce0 @0x140827ce0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
@@ -374,7 +384,8 @@ anchor F  0x00660 @0xaaf660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor IN 0x00d00 @0xab4d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0xc86540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0xc8ad20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
-anchor J  0x00e60 @0xb2be60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
+anchor J  0x00340 @0xb2a340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
+anchor JL 0x00e60 @0xb2be60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
 anchor KO 0x00d00 @0xbe2d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00840 @0xbe6840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
 anchor N  0x00f20 @0xbf2f20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
@@ -487,7 +498,8 @@ anchor F  0x00420 @0x1406eb420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x1406f0ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x1408c2300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x1408c6ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
-anchor J  0x00fa0 @0x140767fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
+anchor J  0x00480 @0x140766480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
+anchor JL 0x00fa0 @0x140767fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
 anchor KO 0x00ac0 @0x14081eac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00600 @0x140822600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
 anchor N  0x00ce0 @0x14082ece0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
@@ -600,7 +612,8 @@ anchor F  0x00660 @0xab6660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor IN 0x00d00 @0xabbd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0xc8d540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0xc91d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
-anchor J  0x00e60 @0xb32e60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
+anchor J  0x00340 @0xb31340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
+anchor JL 0x00e60 @0xb32e60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
 anchor KO 0x00d00 @0xbe9d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00840 @0xbed840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
 anchor N  0x00f20 @0xbf9f20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
