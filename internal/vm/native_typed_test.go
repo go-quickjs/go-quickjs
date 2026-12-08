@@ -175,14 +175,26 @@ function cross_add(a, b) { a = a | 0; b = b | 0; return (a + b) | 0; }
 }
 
 // TestRegTypedProtoInterrupt stops typed code by the runtime's context,
-// by the Go table and natively, and then runs it to its end.
+// by the Go table and natively, and then runs it to its end. The typed
+// function is declared by a script of its own, run with no deadline, so
+// that it exists whenever the stop comes: a deadline counted from before
+// the declaring script's first instruction could fall before its
+// declarations on a slow or loaded machine (qemu), and leave no tfib.
 func TestRegTypedProtoInterrupt(t *testing.T) {
 	t.Parallel()
-	const forever = `function tfib(k) { return k < 2 ? k : tfib(k - 1) + tfib(k - 2); } tfib(60)`
+	const declare = `function tfib(k) { return k < 2 ? k : tfib(k - 1) + tfib(k - 2); }`
+	const forever = `tfib(60)`
 	const finite = `String(tfib(20))`
 	for _, native := range []bool{false, true} {
+		decl := compileTypedForTest(t, declare, []string{"tfib"})
 		fn, fin := compileTypedForTest(t, forever, []string{"tfib"}), compileTypedForTest(t, finite, []string{"tfib"})
 		r := newTestRuntime(t, nativeConfig(native))
+		if _, err := r.Run(decl); err != nil {
+			t.Fatalf("native %v: declaring tfib: %v", native, err)
+		}
+		if g, _ := r.GetProp(Obj(r.Global()), r.Intern("tfib")); !g.IsObject() {
+			t.Fatalf("native %v: tfib not declared", native)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		r.SetContext(ctx)
 		unwatch := watchStopForTest(r, ctx)
@@ -196,8 +208,6 @@ func TestRegTypedProtoInterrupt(t *testing.T) {
 		if v, err := r.Run(fin); err != nil || v.String().Go() != "6765" {
 			t.Errorf("native %v: after the stop: %v, %v", native, v, err)
 		}
-		// A stop before forever's declarations had made tfib, which a
-		// slow machine reaches (qemu), leaves none: the error above.
 		if g, _ := r.GetProp(Obj(r.Global()), r.Intern("tfib")); !g.IsObject() || g.Object().fn().closure.regTyped == nil {
 			t.Errorf("native %v: no typed twin", native)
 		}
