@@ -3487,6 +3487,23 @@ the bridge's own cost, below).
    are about as many as a function's registers; the gain is the
    contexts, not a smaller frame. Typed code and the Go handler table
    keep Go's own loop.
+   The profile by mechanism, taken on the first step's build (an AMD
+   Ryzen 9 9950X3D2, 11 to 35 s of samples a run, flat shares of all the
+   CPU, the collector's workers among it), puts the Go-side work each
+   later step removes at, as an upper bound: the levels' contexts 0.5%
+   at most; one return and one entry -- the takes, the stretches, Go's
+   entries, the unwinding and the levels' frames Go makes for a native
+   callee's call of Go -- about 6 and 7% of Web Tooling's acorn and
+   babylon, 4% of prettier's, 3.7% of typescript's, 4% of ssr's Render,
+   3% of PdfJS, 1 to 1.4% of Octane's Typescript, under 0.5% of Box2D,
+   RayTrace and Are We Fast Yet; the generic call, part of the calls of
+   Go -- 1.6 to 7.9% of the Web Tooling tools in all, 4.9% of Render,
+   5.3% of PdfJS, their callees' work included -- and jitIn's Go side,
+   0.9% at most. What the runs spend most on is elsewhere: the collector
+   and allocation, 14 to 57% (over 44% in RayTrace, DeltaBlue, Havlak
+   and PdfJS); compiles on the runtime's goroutine, 12.5% of the
+   typescript tool and 24% of ssr's FirstRender (items 3 and 4, below);
+   and the interpreter and built-ins, 2 to 19%.
 2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
    served by the holder and the chain's validity cell; reads on
    strings, numbers and booleans through the megamorphic cache by their
