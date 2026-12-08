@@ -6017,12 +6017,20 @@ frame, keeps and records, which last until the call returns; the record's
 closure and window, held by the caller's context and the stack), and
 overwrites only what nothing reads again, an earlier call's.
 
-**The frame record.** A native call writes the linkage words of the
-interpreter's frame record (docs/calls.md, "The frame record") below its
-callee's window, as V8's call writes the return address and the caller's
-frame pointer: the continuation (where the call returns to in the
-caller's code) at window - 32 and the caller's window at window - 16,
-each its slot's number word. The handlers' records also hold the
+**The frame record.** A level's call entry writes the linkage words of
+the interpreter's frame record (docs/calls.md, "The frame record") below
+its window, as V8's prologue writes its frame's linkage: the continuation
+(where the call returns to in the caller's code, in the call entry's
+callRet) at window - 32 and the caller's window (its locals' register at
+the entry) at window - 16, each its slot's number word (mir's
+frameRecord). The call site writes none of it: written by each caller,
+the two stores had been at every call site, the window kept in an SSE
+register for them, and asm_fib's calls 7.5% slower on a Zen 2. Go's call
+of a callee with no call entry writes it where it makes the callee's frame
+(enterExit); the bridge, which enters a level from the handlers with
+their record written, gives the call entry the words that record holds,
+its adapter's continuation and the handlers' own word, which the writes
+leave as they are. The handlers' records also hold the
 caller's closure (- 24) and the call's address in its register code
 (- 8 the window, there); an optimized level's closure is its context's
 and its call the state its continuation names, and Go reads those words

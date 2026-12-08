@@ -3504,6 +3504,30 @@ the bridge's own cost, below).
    and PdfJS); compiles on the runtime's goroutine, 12.5% of the
    typescript tool and 24% of ssr's FirstRender (items 3 and 4, below);
    and the interpreter and built-ins, 2 to 19%.
+   *Status:* exits that translate, then write, landed (`41b668bb6`).
+   Of one return and one entry, the records and the return landed:
+   every optimized level's call entry writes its frame record -- the
+   continuation and the caller's window, number words both -- below its
+   window, as V8's prologue writes its frame's linkage, and optimized
+   callees of optimized code return through it, not through their
+   contexts. Measured against the commit before them (a Ryzen 5 3600,
+   four placements): the micro-benchmarks' geomean 1.000, Are We Fast
+   Yet, the V8 suite, Octane and ssr level, Web Tooling 0.9% faster --
+   of the profile's upper bound for one return and one entry together
+   (6 to 7% of acorn and babylon, 3.7% of typescript, 4% of ssr's
+   Render), what the entry, the lazy rewrite of a continuation, the
+   throws through it and the bridge's going, still to come, take away
+   is most. Known cost, accepted until the optimized frame in V8's shape
+   removes the contexts: fib-shaped recursion on a Zen 2, asm_fib 5.7%
+   and call_fib 4.8% slower -- per call, one store-to-load forward more
+   (the return's read of the caller's window from the record its entry
+   wrote) and the return's other loads, the native-caller test and the
+   record's continuation, about 3.5% at every placement of the value
+   stack (reading the window from the caller's context instead
+   recovered 0.5 to 1.5 points of it); and where the stack's base
+   falls, about 2% more on asm_fib, whose stores to the stack and loads
+   of its contexts' fields share their addresses' low 12 bits at some
+   depths, the contexts' array stepping 0x198 bytes a page a level.
 2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
    served by the holder and the chain's validity cell; reads on
    strings, numbers and booleans through the megamorphic cache by their

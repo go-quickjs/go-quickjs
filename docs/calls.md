@@ -40,13 +40,13 @@ the caller's closure; the second's are the address of the caller's call
 instruction and the caller's window. As V8's frames hold the return
 address and the caller's frame pointer in the machine stack, the record
 is part of the stack the frames are in, not a structure of the
-interpreter's. Optimized code's native calls write the record's linkage
-words below their callees' windows, as V8's call writes the return
-address and the caller's frame pointer: the continuation and the
-caller's window, each its slot's number word (window - 32 and - 16), in
-their frames' last two slots, dead across the call, or two a code keeps
-apart where a call needs it (internal/jit/README.md, "The frame
-record"). An optimized level's closure is its context's and its call the
+interpreter's. An optimized level's record is written by the level's own
+call entry, below its window, as V8's prologue writes its frame's
+linkage: the continuation and the caller's window, each its slot's
+number word (window - 32 and - 16), in its caller's frame's last two
+slots, dead across the call, or two a code keeps apart where a call
+needs it (internal/jit/README.md, "The frame record"); a call whose
+callee Go runs writes it in the routine that makes the callee's frame. An optimized level's closure is its context's and its call the
 state its continuation names; Go reads a record's closure and call
 words only where the handlers wrote it. Optimized callees of optimized
 code return through the record -- the continuation, the caller's window

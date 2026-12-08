@@ -380,6 +380,11 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(RCX, RDI, ncCl)
 	a.Load(RDI, RDX, abi.OffPrev)
 	a.LeaLabel(RAX, g.adapter)
+	// The call entry writes the frame record's continuation and the
+	// caller's window (mir's frameRecord): the adapter's, written above,
+	// and the record's own word, the handlers' call's address, in the
+	// caller's window's register, which it leaves as it is.
+	a.Load(RSI, R12, -16)
 	a.JmpReg(R8)
 }
 

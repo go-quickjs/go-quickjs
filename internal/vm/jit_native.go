@@ -5453,7 +5453,7 @@ func (s *jitState) regSelfFree(e *jitRegEntry) {
 
 // jitCallBack is the address of the word that says where the native call
 // whose callee runs in context c returns to: the continuation of its
-// caller's frame record, below the callee's window (mir's callRecord),
+// caller's frame record, below the callee's window (mir's frameRecord),
 // or, for a generator's code, whose registers are the generator's own
 // values with no record below them, the context's ReturnTo (mir's
 // recordReturns). A call whose callee Go runs (mir's enterExit) writes

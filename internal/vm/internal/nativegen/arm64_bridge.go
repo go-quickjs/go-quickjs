@@ -300,6 +300,9 @@ func (g *armGen) bridgeIn() {
 	a.Load(Reg(17), rCtx, ncCl)
 	a.Load(Reg(0), rD, abi.OffPrev)
 	a.Adr(Reg(15), g.adapter)
+	// The record's own word in the caller's window's register, as
+	// amd64's: the call entry's record writes leave it as it is.
+	a.Load(Reg(1), rRegs, -16)
 	a.Br(rT)
 }
 

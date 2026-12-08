@@ -359,9 +359,9 @@ func nativePtr(p *uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Poi
 // nativeRecordCheck, which the package's tests set with the JIT
 // (jit_recordcheck_test.go), checks that a frame record Go reads the
 // caller's closure and call of (nativeRecord, then nativePop's and
-// nativeMake's closure) is one the handlers wrote: an optimized code's
-// call writes its continuation and its caller's window alone (mir's
-// callRecord), its level's closure and call being its context's.
+// nativeMake's closure) is one the handlers wrote: an optimized level's
+// call entry writes its continuation and its caller's window alone (mir's
+// frameRecord), its level's closure and call being its context's.
 var nativeRecordCheck func(r *Runtime, wb int)
 
 // nativeRecord is the frame record of the native frame whose window is at

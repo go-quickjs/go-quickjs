@@ -1010,8 +1010,12 @@ func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
 // object in a64CallObject.
 func (c *a64Compiler) enterExit() {
 	const base, at, top = arm64.Reg(4), arm64.Reg(5), arm64.Reg(6)
+	// Where the call returns to, for the frame record, past the high
+	// water's test, which uses a64A.
+	const recRet = arm64.Reg(7)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
 	c.a.Store(a64Ctx, abi.OffReturnTo, a64CallRet)
+	c.a.MovRR(recRet, a64CallRet)
 	c.a.Store(a64Ctx, abi.OffClosure, a64CallClosure)
 	c.a.Load(a64CallClosure, a64CallClosure, c.enc.ClosureUpvalues)
 	c.a.Store(a64Ctx, abi.OffUpvalues, a64CallClosure)
@@ -1031,6 +1035,7 @@ func (c *a64Compiler) enterExit() {
 	c.a.Bind(same)
 	c.a.Load(at, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(base, at, base, 4)
+	c.frameRecord(base, recRet, a64Locals)
 	c.a.Store(a64Ctx, abi.OffLocals, base)
 	c.a.Load(at, a64CallLink, c.enc.LinkLocals)
 	c.a.AddLsl(at, base, at, 4)
@@ -2074,12 +2079,16 @@ func (c *a64Compiler) callEntry() {
 	// As amd64's: the frame's registers made here, the locals' address in
 	// base.
 	const base, at, top = a64Locals, arm64.Reg(5), arm64.Reg(6)
+	// As amd64's: the frame record's words kept past the frame's making.
+	const recRet, recWin = arm64.Reg(7), arm64.Reg(8)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
 	if !c.recordReturns() {
-		// As amd64's: where the call returns to, in the context for a
-		// generator's code, in the caller's frame record for any other.
+		// As amd64's: where the call returns to, in the context too for a
+		// generator's code.
 		c.a.Store(a64Ctx, abi.OffReturnTo, a64CallRet)
 	}
+	c.a.MovRR(recRet, a64CallRet)
+	c.a.MovRR(recWin, a64Locals)
 	c.a.Store(a64Ctx, abi.OffClosure, a64CallClosure)
 	c.a.Load(a64CallClosure, a64CallClosure, c.enc.ClosureUpvalues)
 	c.a.Store(a64Ctx, abi.OffUpvalues, a64CallClosure)
@@ -2098,6 +2107,7 @@ func (c *a64Compiler) callEntry() {
 	c.a.Bind(same)
 	c.a.Load(at, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(base, at, base, 4)
+	c.frameRecord(base, recRet, recWin)
 	c.a.Store(a64Ctx, abi.OffLocals, base)
 	c.a.AddImm(a64Stack, base, int64(c.f.FrameLocals+c.f.Scratch)*int64(vs), true)
 	c.a.Store(a64Ctx, abi.OffStack, a64Stack)
@@ -5599,7 +5609,6 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.movImm(a64CallClosure, uint64(t.Closure))
 		}
 		c.a.Adr(a64CallRet, cs.back)
-		c.callRecord(cs.st)
 		return
 	}
 	framed := false
@@ -5753,7 +5762,6 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		c.movImm(a64CallClosure, uint64(t.Closure))
 	}
 	c.a.Adr(a64CallRet, cs.back)
-	c.callRecord(cs.st)
 }
 
 // callSetupGen is amd64's callSetupGen: a function none of the sites is,
@@ -5776,7 +5784,6 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		c.a.Bind(kept)
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
-		c.callRecord(cs.st)
 		return
 	}
 	if cs.win {
@@ -5793,7 +5800,6 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		}
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
-		c.callRecord(cs.st)
 		return
 	}
 	c.a.Load(calleeCtx, a64Ctx, abi.OffNext)
@@ -5861,7 +5867,6 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 	c.a.Bind(thisDone)
 	c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 	c.a.Adr(a64CallRet, cs.back)
-	c.callRecord(cs.st)
 }
 
 // skipCtxs is amd64's, with t a scratch register.
@@ -13580,16 +13585,11 @@ func (c *a64Compiler) divide32(v *ssa.Value) {
 	c.setG(v, a64A)
 }
 
-// callRecord is amd64's: the native call's frame record's linkage words
-// below its callee's window, its continuation and the level's window,
-// number words both. It uses X5 and X6.
-func (c *a64Compiler) callRecord(st *abi.CallState) {
-	w, t := arm64.Reg(5), arm64.Reg(6)
-	c.a.Load(w, a64Ctx, abi.OffStackTop)
-	c.a.Load(w, w, 0)
-	c.a.Load(t, a64Ctx, abi.OffStackBase)
-	c.a.AddLsl(w, t, w, 4)
+// frameRecord is amd64's: the level's frame record's linkage words below
+// its window w, the continuation ret and the caller's window win, number
+// words both.
+func (c *a64Compiler) frameRecord(w, ret, win arm64.Reg) {
 	vs := c.enc.ValueSize
-	c.a.Store(w, -2*vs+c.enc.NumOffset, a64CallRet)
-	c.a.Store(w, -vs+c.enc.NumOffset, a64Locals)
+	c.a.Store(w, -2*vs+c.enc.NumOffset, ret)
+	c.a.Store(w, -vs+c.enc.NumOffset, win)
 }

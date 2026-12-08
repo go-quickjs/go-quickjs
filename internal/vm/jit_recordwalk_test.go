@@ -26,7 +26,7 @@ function run(k) { var s = 0; for (var i = 0; i < k; i++) s += rec(40, obj(0), ob
 // reference that its pointer word is one, not nil nor an address in the
 // stack. Every slot a native frame writes reads as a valid Value; a frame
 // record an optimized call writes puts its words in its slots' number
-// words, which leave their pointer words as they were (mir's callRecord).
+// words, which leave their pointer words as they were (mir's frameRecord).
 // The meter had read a record's window, written in a slot's pointer word
 // beside a stale object tag, as an object.
 func TestJITRecordSlotsReadAsValues(t *testing.T) {
