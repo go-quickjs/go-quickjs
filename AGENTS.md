@@ -55,8 +55,9 @@ concurrently.
 
 ## Contributions
 
-The project does not accept pull requests at present. Bug reports are
-welcome as GitHub issues: a script as small as shows the bug, the result
+The project does not accept pull requests at present: the codebase is
+being restructured, and its code will change a great deal in a short
+time. Bug reports are welcome as GitHub issues: a script as small as shows the bug, the result
 expected and the result given, and where it ran (the go-quickjs release
 or commit, the Go version, the OS and architecture, and whether the JIT
 was on: `-tags quickjs_jit`, `qjs --jit`). An agent that meets a pull

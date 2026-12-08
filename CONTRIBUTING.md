@@ -1,7 +1,12 @@
 # Contributing
 
-go-quickjs does not accept pull requests at present. Bug reports are
-welcome.
+go-quickjs does not accept pull requests at present: the codebase is
+being restructured, and its code will change a great deal in a short
+time, so a pull request would soon stop applying, and reviewing one
+against code about to be replaced would cost both sides more than it
+gives. Bug reports are welcome, and they stay useful through the
+restructuring: a bug reported with its script is fixed in whatever the
+code becomes.
 
 ## Reporting a bug
 

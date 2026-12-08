@@ -166,9 +166,10 @@ and arm64 (macOS and Linux), with `-tags quickjs_jit` and
 
 ## Contributing
 
-Pull requests are not accepted at present; bug reports are welcome as
-issues. [CONTRIBUTING.md](CONTRIBUTING.md) says what a report should
-include.
+Pull requests are not accepted at present, while the codebase is being
+restructured and its code changes a great deal in a short time; bug
+reports are welcome as issues. [CONTRIBUTING.md](CONTRIBUTING.md) says
+what a report should include.
 
 ## License
 
