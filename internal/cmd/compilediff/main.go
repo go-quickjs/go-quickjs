@@ -58,7 +58,8 @@
 // next. native -any compares such runs function by function, in no order.
 // native -renumber names each compile's SSA values by their rank among
 // those its listing names, for a change that numbers the same values
-// otherwise; the two flags go together.
+// otherwise; the two flags go together. native -any lists the first five
+// compiles that differ; -all lists every one, to account for each.
 package main
 
 import (
@@ -98,10 +99,13 @@ func main() {
 	case "native":
 		compare := compareNative
 		var prep func(*nativeRecord)
-		for len(args) > 0 && (args[0] == "-any" || args[0] == "-renumber") {
-			if args[0] == "-any" {
+		for len(args) > 0 && (args[0] == "-any" || args[0] == "-renumber" || args[0] == "-all") {
+			switch args[0] {
+			case "-any":
 				compare = compareNativeAnyOrder
-			} else {
+			case "-all":
+				anyListed = -1
+			default:
 				prep = renumber
 			}
 			args = args[1:]

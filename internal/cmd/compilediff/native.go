@@ -89,6 +89,10 @@ func compareNative(a, b string, w io.Writer, prep func(*nativeRecord)) (same boo
 	return true, nil
 }
 
+// anyListed is how many of the compiles that differ native -any lists,
+// the first so many met, or all of them where it is negative (-all).
+var anyListed = 5
+
 // compareNativeAnyOrder is compareNative for runs that made their compiles
 // in different orders, as a program whose work depends on Math.random
 // does: the nth compile of a function in one run is compared with the
@@ -130,7 +134,7 @@ func compareNativeAnyOrder(a, b string, w io.Writer, prep func(*nativeRecord)) (
 		for i := range min(len(l), len(o)) {
 			if why := differs(&l[i], &o[i]); why != "" {
 				parted++
-				if parted <= 5 {
+				if anyListed < 0 || parted <= anyListed {
 					fmt.Fprintf(w, "compile %d of %s: %s\n", i, k, why)
 				}
 				continue
