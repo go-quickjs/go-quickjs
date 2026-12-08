@@ -72,7 +72,7 @@ type codeTest struct {
 	// jit is the JIT's own (codeJITTest).
 	jit codeJITTest
 	// refuse, if set, has the JIT refuse the functions it reports true of,
-	// as refuseTest, for a test of what a refusal does.
+	// as refuseTest, in both its tiers, for a test of what a refusal does.
 	refuse func(fn uint32) bool
 }
 

@@ -746,6 +746,10 @@ func (cj *codeJIT) compileOpt(c *Code, idx uint32, cd *compiled, prev *nativeFn)
 		countOptRefused(wjit.RefuseFrame)
 		return nil
 	}
+	if t := c.test; t != nil && t.refuse != nil && t.refuse(idx) {
+		countOptRefused(refuseTest)
+		return nil
+	}
 	cj.fns[idx] = cd.fnJIT
 	if !cj.mayFit(c, idx, cd, true) {
 		// Tried again once it has counted as many calls again.

@@ -44,6 +44,13 @@ func budgetCode(t testing.TB, src string, b *JITBudget) *Code {
 		t.Fatal("EnableJIT refused where JITAvailable")
 	}
 	cj := code.jit.Load()
+	// The budgets these tests set are sized for the default tiering's
+	// compiles -- baseline code with its count toward the optimizing tier
+	// (unitSize, limitFor) -- whatever WASM_JIT or WASM_JIT_OPT says; a test
+	// of the optimizing tier's compiles under a budget sets its threshold
+	// itself.
+	cj.optThreshold.Store(DefaultOptThreshold)
+	cj.optBgThreshold.Store(DefaultOptBackgroundThreshold)
 	cj.mu.Lock()
 	cj.joinBudget(b)
 	cj.mu.Unlock()
