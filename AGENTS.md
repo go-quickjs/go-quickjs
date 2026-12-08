@@ -53,6 +53,16 @@ give each goroutine its own runtime. Process-wide immutable data and caches,
 go-intl's included, must still be safe when separate runtimes use them
 concurrently.
 
+## Contributions
+
+The project does not accept pull requests at present. Bug reports are
+welcome as GitHub issues: a script as small as shows the bug, the result
+expected and the result given, and where it ran (the go-quickjs release
+or commit, the Go version, the OS and architecture, and whether the JIT
+was on: `-tags quickjs_jit`, `qjs --jit`). An agent that meets a pull
+request does not merge or rework it; it may turn what the pull request
+reports into an issue or a regression test of the project's own.
+
 ## Working rules
 
 - Preserve existing behavior unless the task explicitly changes it. This is a
