@@ -736,7 +736,7 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 		sc.intOf = append(sc.intOf, nil)
 	}
 	truncated, of := sc.intTrunc, sc.intOf
-	var touched []*Value
+	touched := sc.intTouched[:0]
 	defer func() {
 		for _, v := range touched {
 			truncated[v.ID], of[v.ID] = false, nil
@@ -744,6 +744,8 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 				sc.intStep[v.ID] = false
 			}
 		}
+		clear(touched)
+		sc.intTouched = touched[:0]
 	}()
 	var mark func(v *Value, depth int)
 	mark = func(v *Value, depth int) {

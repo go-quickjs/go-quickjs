@@ -7,13 +7,23 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
-// A Workspace is the memory a runtime's compiles share, as V8 compiles in a
-// zone: a Func built in one (BuildIn) takes its values, their argument
-// lists, its frame states and blocks, and its passes' tables from the
+// A Workspace is the memory a compile builds in: a Func built in one
+// (BuildIn) takes the Func itself, its values, their argument lists, its
+// frame states and blocks, its call sites, its Entries, Inlined,
+// InlineWork, Unresumed and Unentered, and its passes' tables from the
 // workspace's arenas, and Rewind takes them all back at once, keeping the
-// chunks, so that a runtime that compiles often allocates little. Nothing
-// built in a workspace may be used after its Rewind. A Func built without
-// one (BuildWith) allocates its own, and may be kept.
+// chunks, so that a process that compiles often allocates little.
+// Nothing built in a workspace may be used after its Rewind, which the
+// next compile in it comes after: what a caller keeps past the compile it
+// copies out first, as the VM clones InlineWork, Unresumed and
+// Unentered. A Func built without one (BuildWith) allocates its own, and
+// may be kept.
+//
+// A workspace is one compile's at a time, and not safe for concurrent
+// use: each of the JIT's compiles, a background worker's among them,
+// takes one from the process's pool, under its lock (jit.GetWorkspace),
+// and gives it back when its code is placed (jit.PutWorkspace,
+// ReturnWorkspace), so no two compiles share one.
 type Workspace struct {
 	values     arena.Arena[Value]
 	refs       arena.Arena[*Value]
@@ -32,12 +42,34 @@ type Workspace struct {
 	accessors  arena.Arena[AccessorSite]
 	answers    arena.Arena[siteAnswer]
 	callLists  arena.Arena[[]*CallSite]
+	sites      arena.Arena[CallSite]
 	siteRefs   arena.Arena[*CallSite]
+	slotPhis   arena.Arena[slotPhi]
 	holders    arena.Arena[HolderChain]
 	inlines    arena.Arena[InlineState]
 	frames     arena.Arena[frame]
-	scratch    scratch
-	ready      bool
+	// funcs is the Func a build makes (buildCalls), and uintptrs,
+	// entries and inlineWork its Inlined, Entries and InlineWork (Func's
+	// appendUintptr, appendEntry, appendInlineWork).
+	funcs      arena.Arena[Func]
+	uintptrs   arena.Arena[uintptr]
+	entries    arena.Arena[Entry]
+	inlineWork arena.Arena[InlineWork]
+	// escVirtuals, escVstates and escVstatePtrs are escape analysis's
+	// objects not made (newVirtual), their states (newVstate) and each
+	// object's states by block (flow's virtual.out).
+	escVirtuals   arena.Arena[virtual]
+	escVstates    arena.Arena[vstate]
+	escVstatePtrs arena.Arena[*vstate]
+	// dom is the one dominator tree dominators makes, overwritten by its
+	// every call and cleared by RewindAt.
+	dom domTree
+	// builder is the build's builder (buildCalls), reset to its zero
+	// value at the end of each build so that it keeps nothing the build
+	// made alive.
+	builder builder
+	scratch scratch
+	ready   bool
 	// cycle is the cycle the last compile ended in (RewindAt).
 	cycle uint64
 }
@@ -65,10 +97,19 @@ func (w *Workspace) init() {
 	w.accessors.KeepBig()
 	w.answers.KeepBig()
 	w.callLists.KeepBig()
+	w.sites.KeepBig()
 	w.siteRefs.KeepBig()
+	w.slotPhis.KeepBig()
 	w.holders.KeepBig()
 	w.inlines.KeepBig()
 	w.frames.KeepBig()
+	w.funcs.KeepBig()
+	w.uintptrs.KeepBig()
+	w.entries.KeepBig()
+	w.inlineWork.KeepBig()
+	w.escVirtuals.KeepBig()
+	w.escVstates.KeepBig()
+	w.escVstatePtrs.KeepBig()
 }
 
 // Bytes is the memory the workspace keeps between compiles: its arenas'
@@ -79,7 +120,8 @@ func (w *Workspace) Bytes() int { return w.arenaBytes() + w.scratchBytes() }
 func (w *Workspace) arenaBytes() int {
 	return w.values.Bytes() + w.refs.Bytes() + w.states.Bytes() + w.int32s.Bytes() + w.slotNodes.Bytes() + w.slotKids.Bytes() + w.lastStates.Bytes() + w.blocks.Bytes() + w.blockRefs.Bytes() +
 		w.refLists.Bytes() + w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.caches.Bytes() + w.accessors.Bytes() +
-		w.answers.Bytes() + w.callLists.Bytes() + w.siteRefs.Bytes() + w.holders.Bytes() + w.inlines.Bytes() + w.frames.Bytes()
+		w.answers.Bytes() + w.callLists.Bytes() + w.sites.Bytes() + w.siteRefs.Bytes() + w.slotPhis.Bytes() + w.holders.Bytes() + w.inlines.Bytes() + w.frames.Bytes() + w.funcs.Bytes() +
+		w.uintptrs.Bytes() + w.entries.Bytes() + w.inlineWork.Bytes() + w.escVirtuals.Bytes() + w.escVstates.Bytes() + w.escVstatePtrs.Bytes()
 }
 
 // scratchBytes is what the passes' scratch tables keep.
@@ -93,7 +135,9 @@ func (w *Workspace) scratchBytes() int {
 		capBytes(s.liveUses) + capBytes(s.liveNodes) + capBytes(s.liveStack) + capBytes(s.subst) + capBytes(s.originPhis) + capBytes(s.states) + capBytes(s.slotOrder) + capBytes(s.slotWalk) + capBytes(s.nesting) +
 		capBytes(s.phiIdx) + capBytes(s.phiFill) + capBytes(s.phiUsers) +
 		capBytes(s.upvalueCand) + capBytes(s.keepUsers) + capBytes(s.keepNext) +
-		capBytes(s.incomplete) + capBytes(s.frameOf) + capBytes(s.defKeys) + capBytes(s.defVals) + capBytes(s.defSpareKeys) + capBytes(s.defSpareVals) + capBytes(s.marks) + capBytes(s.phiArgs) + capBytes(s.dirtyLists) + capBytes(s.mergeDiff)
+		capBytes(s.incomplete) + capBytes(s.frameOf) + capBytes(s.defKeys) + capBytes(s.defVals) + capBytes(s.defSpareKeys) + capBytes(s.defSpareVals) + capBytes(s.marks) + capBytes(s.phiArgs) + capBytes(s.dirtyLists) + capBytes(s.mergeDiff) + capBytes(s.named) + capBytes(s.intTouched) + capBytes(s.sbUses) +
+		capBytes(s.inlineAsked) + capBytes(s.entryPCs) + capBytes(s.stale) + capBytes(s.heapKills) +
+		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered)
 	for _, l := range s.live {
 		n += capBytes(l)
 	}
@@ -133,10 +177,20 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.accessors.RewindAt(cycle)
 	w.answers.RewindAt(cycle)
 	w.callLists.RewindAt(cycle)
+	w.sites.RewindAt(cycle)
 	w.siteRefs.RewindAt(cycle)
+	w.slotPhis.RewindAt(cycle)
 	w.holders.RewindAt(cycle)
 	w.inlines.RewindAt(cycle)
 	w.frames.RewindAt(cycle)
+	w.funcs.RewindAt(cycle)
+	w.uintptrs.RewindAt(cycle)
+	w.entries.RewindAt(cycle)
+	w.inlineWork.RewindAt(cycle)
+	w.escVirtuals.RewindAt(cycle)
+	w.escVstates.RewindAt(cycle)
+	w.escVstatePtrs.RewindAt(cycle)
+	w.dom = domTree{}
 	// The tables that hold what the compile's frames point to, which the
 	// workspace is not to keep alive, as far as the compiles since the
 	// last rewind wrote them (builder's scratchUsed). Past that each is
@@ -151,6 +205,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	clearTo(s.defVals, s.defUsed)
 	clearTo(s.defSpareVals, s.defUsed)
 	clearTo(s.phiArgs, s.phiArgsUsed)
+	clearTo(s.stale, len(s.stale))
+	s.stale = s.stale[:0]
 	s.frameOfUsed, s.incompleteUsed, s.defUsed, s.phiArgsUsed = 0, 0, 0, 0
 	for _, m := range s.marks {
 		// The builder's block it marks with, which the workspace is not
@@ -228,6 +284,41 @@ func (f *Func) ints(n int) []int {
 	return make([]int, n)
 }
 
+// appendInt is append(s, x), growing s in the workspace if there is one.
+func (f *Func) appendInt(s []int, x int) []int {
+	if f.ws != nil {
+		return f.ws.ints.Append(s, x)
+	}
+	return append(s, x)
+}
+
+// appendUintptr is append(s, x), growing s in the workspace if there is
+// one: the Func's Inlined.
+func (f *Func) appendUintptr(s []uintptr, x uintptr) []uintptr {
+	if f.ws != nil {
+		return f.ws.uintptrs.Append(s, x)
+	}
+	return append(s, x)
+}
+
+// appendEntry is append(s, x), growing s in the workspace if there is
+// one: the Func's Entries.
+func (f *Func) appendEntry(s []Entry, x Entry) []Entry {
+	if f.ws != nil {
+		return f.ws.entries.Append(s, x)
+	}
+	return append(s, x)
+}
+
+// appendInlineWork is append(s, x), growing s in the workspace if there
+// is one: the Func's InlineWork.
+func (f *Func) appendInlineWork(s []InlineWork, x InlineWork) []InlineWork {
+	if f.ws != nil {
+		return f.ws.inlineWork.Append(s, x)
+	}
+	return append(s, x)
+}
+
 // callLists is n nil lists of a call's sites: from the workspace, if the
 // Func has one.
 func (f *Func) callLists(n int) [][]*CallSite {
@@ -244,6 +335,55 @@ func (f *Func) appendSite(s []*CallSite, c *CallSite) []*CallSite {
 		return f.ws.siteRefs.Append(s, c)
 	}
 	return append(s, c)
+}
+
+// callSite is c in the workspace, if the Func has one.
+func (f *Func) callSite(c CallSite) *CallSite {
+	var p *CallSite
+	if f.ws != nil {
+		p = &f.ws.sites.Make(1)[0]
+	} else {
+		p = new(CallSite)
+	}
+	*p = c
+	return p
+}
+
+// oneSite is a one-element list holding c in the workspace, if the Func has one.
+func (f *Func) oneSite(c CallSite) []*CallSite {
+	p := f.callSite(c)
+	if f.ws != nil {
+		s := f.ws.siteRefs.Make(1)
+		s[0] = p
+		return s
+	}
+	return []*CallSite{p}
+}
+
+// siteOf is a one-element list holding p in the workspace, if the Func has one.
+func (f *Func) siteOf(p *CallSite) []*CallSite {
+	if f.ws != nil {
+		s := f.ws.siteRefs.Make(1)
+		s[0] = p
+		return s
+	}
+	return []*CallSite{p}
+}
+
+// appendSlotPhi is append(s, p), growing s in the workspace if there is one.
+func (f *Func) appendSlotPhi(s []slotPhi, p slotPhi) []slotPhi {
+	if f.ws != nil {
+		return f.ws.slotPhis.Append(s, p)
+	}
+	return append(s, p)
+}
+
+// int32List is n zeros: from the workspace, if the Func has one.
+func (f *Func) int32List(n int) []int32 {
+	if f.ws != nil {
+		return f.ws.int32s.Make(n)
+	}
+	return make([]int32, n)
 }
 
 // holderChain is h in the workspace, if the Func has one.

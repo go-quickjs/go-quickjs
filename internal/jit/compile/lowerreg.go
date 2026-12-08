@@ -277,6 +277,7 @@ func (l *regLowering) loopTest(pc int, reach []bool) (t, b int, ok bool) {
 		return 0, 0, false
 	}
 	h := rc.HandlerAt(pc)
+	var sbuf [4]int
 	for k := t; k < len(rc.Code); k++ {
 		x := rc.Code[k]
 		if !reach[k] || rc.HandlerAt(k) != h || regGoBranches(x) {
@@ -286,7 +287,7 @@ func (l *regLowering) loopTest(pc int, reach []bool) (t, b int, ok bool) {
 		case bytecode.RIterNext, bytecode.RAwait, bytecode.RYield, bytecode.RYieldStar, bytecode.REndParams, bytecode.RGenEntry, bytecode.RIterResume:
 			return 0, 0, false
 		}
-		succ := regSuccessors(rc, k, x)
+		succ := regSuccessorsInto(rc, k, x, sbuf[:0])
 		if len(succ) == 2 && succ[0] == k+1 && succ[1] == pc+1 {
 			return t, k, true
 		}
@@ -337,11 +338,12 @@ func (l *regLowering) lowerLoopTest(pc, t, b int) bool {
 // and the handlers that go there.
 func regJumpIns(rc *bytecode.RegCode, reach []bool) []int {
 	ins := make([]int, len(rc.Code)+1)
+	var sbuf [4]int
 	for pc, w := range rc.Code {
 		if !reach[pc] {
 			continue
 		}
-		for _, t := range regSuccessors(rc, pc, w) {
+		for _, t := range regSuccessorsInto(rc, pc, w, sbuf[:0]) {
 			if t != pc+1 && t >= 0 && t < len(ins) {
 				ins[t]++
 			}
@@ -388,7 +390,8 @@ func (l *regLowering) boolBranch(pc int, reach []bool) bool {
 		// branch it goes on from (regHints).
 		return false
 	}
-	succ := regSuccessors(rc, pc, w)
+	var sbuf [4]int
+	succ := regSuccessorsInto(rc, pc, w, sbuf[:0])
 	if len(succ) != 2 || succ[0] != pc+1 || succ[1] != pc+3 {
 		return false
 	}
@@ -1020,13 +1023,14 @@ func regReachable(rc *bytecode.RegCode) ([]bool, error) {
 		}
 		return nil
 	}
+	var sbuf [4]int
 	for changed := true; changed; {
 		changed = false
 		for len(queue) > 0 {
 			pc := queue[len(queue)-1]
 			queue = queue[:len(queue)-1]
 			w := rc.Code[pc]
-			for _, t := range regSuccessors(rc, pc, w) {
+			for _, t := range regSuccessorsInto(rc, pc, w, sbuf[:0]) {
 				if err := add(pc, t); err != nil {
 					return nil, err
 				}
@@ -1063,41 +1067,50 @@ func RegSuccessors(rc *bytecode.RegCode, pc int, w bytecode.RInstr) []int {
 
 // regSuccessors is where the code may go on from w, the instruction at pc.
 func regSuccessors(rc *bytecode.RegCode, pc int, w bytecode.RInstr) []int {
+	return regSuccessorsInto(rc, pc, w, nil)
+}
+
+// regSuccessorsInto is regSuccessors appended to buf, which may be a
+// caller's small array (buf[:0]) for a loop that reads each answer before
+// it asks the next: the answer is buf's, overwritten by the next call
+// given the same buf, and no caller keeps it past that.
+func regSuccessorsInto(rc *bytecode.RegCode, pc int, w bytecode.RInstr, buf []int) []int {
 	switch op := w.Op(); op {
 	case bytecode.RJmp:
-		return []int{regTarget(pc, int32(w.BC()))}
+		return append(buf, regTarget(pc, int32(w.BC())))
 	case bytecode.RRet, bytecode.RRetUndef, bytecode.RThrow:
-		return nil
+		return buf
 	case bytecode.RJmpF, bytecode.RJmpT:
-		return []int{pc + 1, regTarget(pc, int32(w.BC()))}
+		return append(buf, pc+1, regTarget(pc, int32(w.BC())))
 	case bytecode.RSwitch, bytecode.RSwitchTypeof:
-		out := []int{pc + 1}
+		buf = append(buf, pc+1)
 		for _, c := range rc.Switches[w.BC()] {
-			out = append(out, int(c.To))
+			buf = append(buf, int(c.To))
 		}
-		return out
+		return buf
 	case bytecode.RJTypeof, bytecode.RJBool, bytecode.RJNull, bytecode.RJNotNull, bytecode.RIterNext:
-		return []int{pc + 1, regTarget(pc, w.SC())}
+		return append(buf, pc+1, regTarget(pc, w.SC()))
 	default:
 		if _, _, ok := regBranch(op); ok {
-			return []int{pc + 1, regTarget(pc, w.SC())}
+			return append(buf, pc+1, regTarget(pc, w.SC()))
 		}
 		if regGoBranches(w) {
-			return []int{pc + 1, pc + 2}
+			return append(buf, pc+1, pc+2)
 		}
 	}
-	return []int{pc + 1}
+	return append(buf, pc+1)
 }
 
 // regJoins marks the register pcs of rc a jump or a handler reaches: those
 // the instruction before is not the only way to.
 func regJoins(rc *bytecode.RegCode, reach []bool) []bool {
 	joins := make([]bool, len(rc.Code)+1)
+	var sbuf [4]int
 	for pc, w := range rc.Code {
 		if !reach[pc] {
 			continue
 		}
-		for _, t := range regSuccessors(rc, pc, w) {
+		for _, t := range regSuccessorsInto(rc, pc, w, sbuf[:0]) {
 			if t != pc+1 && t >= 0 && t < len(joins) {
 				joins[t] = true
 			}
@@ -2146,7 +2159,8 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 			}
 			kill(a)
 			kill(b)
-			for _, r := range irReads(ins) {
+			var rbuf [8]int
+			for _, r := range irReadsInto(ins, rbuf[:0]) {
 				gen(r)
 			}
 			if ins.Op == ir.ArgumentRead {
@@ -2327,12 +2341,13 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 
 // irReads is the slots in reads.
 func irReads(in *ir.Instruction) []int {
-	var out []int
-	add := func(o ir.Operand) {
-		if o.Slot >= 0 {
-			out = append(out, o.Slot)
-		}
-	}
+	return irReadsInto(in, nil)
+}
+
+// irReadsInto is irReads appended to out, which may be a caller's small
+// array (out[:0]), read before the next call given it and kept by no
+// caller past that.
+func irReadsInto(in *ir.Instruction, out []int) []int {
 	if in.Check {
 		out = append(out, in.CheckSlot)
 	}
@@ -2340,32 +2355,50 @@ func irReads(in *ir.Instruction) []int {
 	case ir.Copy, ir.Unary, ir.Update, ir.ArrayLength, ir.Return, ir.Rethrow, ir.IterStep, ir.IterClose, ir.Coercible,
 		ir.StringFreeze, ir.StringMethod, ir.TypeTest, ir.BindingWrite, ir.StringPart, ir.UpvalueWrite,
 		ir.PropertyRead, ir.ReferenceRead, ir.BindingRead:
-		add(in.Left)
+		if in.Left.Slot >= 0 {
+			out = append(out, in.Left.Slot)
+		}
 	case ir.CopyPair, ir.StoreLoad, ir.Binary, ir.Raw, ir.StringAdd, ir.ArrayRead, ir.ArrayKey, ir.ArrayUpdate, ir.Resolved,
 		ir.HasProperty, ir.DeleteProperty, ir.FieldDefine, ir.PropertyWrite:
-		add(in.Left)
-		add(in.Right)
+		if in.Left.Slot >= 0 {
+			out = append(out, in.Left.Slot)
+		}
+		if in.Right.Slot >= 0 {
+			out = append(out, in.Right.Slot)
+		}
 	case ir.Swap:
 		out = append(out, in.Dest, in.Extra)
 	case ir.ArrayWrite, ir.StringCode:
-		add(in.Left)
-		add(in.Right)
-		add(in.Third)
+		if in.Left.Slot >= 0 {
+			out = append(out, in.Left.Slot)
+		}
+		if in.Right.Slot >= 0 {
+			out = append(out, in.Right.Slot)
+		}
+		if in.Third.Slot >= 0 {
+			out = append(out, in.Third.Slot)
+		}
 	case ir.ArgumentRead:
-		add(in.Left)
-		add(in.Third)
+		if in.Left.Slot >= 0 {
+			out = append(out, in.Left.Slot)
+		}
+		if in.Third.Slot >= 0 {
+			out = append(out, in.Third.Slot)
+		}
 	case ir.Branch:
-		add(in.Left)
-		if in.Operator != ir.Truth && in.Operator != ir.Nullish {
-			add(in.Right)
+		if in.Left.Slot >= 0 {
+			out = append(out, in.Left.Slot)
+		}
+		if in.Operator != ir.Truth && in.Operator != ir.Nullish && in.Right.Slot >= 0 {
+			out = append(out, in.Right.Slot)
 		}
 	case ir.ArrayLiteral, ir.StringConcat:
 		for k := range in.Extra {
 			out = append(out, in.Dest+k)
 		}
 	}
-	if in.Private || in.Op == ir.Raw && in.Raw == ir.RawStore {
-		add(in.Third)
+	if (in.Private || in.Op == ir.Raw && in.Raw == ir.RawStore) && in.Third.Slot >= 0 {
+		out = append(out, in.Third.Slot)
 	}
 	return out
 }

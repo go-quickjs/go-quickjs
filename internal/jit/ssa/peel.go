@@ -219,7 +219,7 @@ func (b *builder) peel(fr *frame, blockAt []*Block, inlined map[int]*frame, h, e
 	in := func(blk *Block) bool {
 		return blk.PC >= h && blk.PC <= e && blockAt[blk.PC] == blk && b.roleOf(blk) == 0
 	}
-	cp := make([]*Block, e-h+1)
+	cp := b.f.blockList(e - h + 1)
 	for pc := h; pc <= e; pc++ {
 		if o := blockAt[pc]; o != nil {
 			c := b.planBlock(pc, b.endOf[o.ID], own, roleCopy)
@@ -254,7 +254,7 @@ func (b *builder) peel(fr *frame, blockAt []*Block, inlined map[int]*frame, h, e
 			cl := b.cloneFrame(inlined[end], fr)
 			cl.callBlock, cl.cont = c, cp[end+1-h]
 			if fr.copyInlined == nil {
-				fr.copyInlined = map[int]*frame{}
+				fr.copyInlined = b.allocFrameMap()
 			}
 			fr.copyInlined[end] = cl
 		}
@@ -283,7 +283,7 @@ func (b *builder) peel(fr *frame, blockAt []*Block, inlined map[int]*frame, h, e
 	}
 	if fr == b.root {
 		if b.peeled == nil {
-			b.peeled = map[int]*Block{}
+			b.peeled = b.allocPeeledMap()
 		}
 		b.peeled[h] = cp[0]
 	}
@@ -331,7 +331,7 @@ func (b *builder) cloneOne(fr, parent *frame) *frame {
 	cl.readCalls = slices.Clone(fr.readCalls)
 	cl.copyInlined = nil
 	if fr.inlined != nil {
-		cl.inlined = make(map[int]*frame, len(fr.inlined))
+		cl.inlined = b.allocFrameMap()
 		for pc, child := range fr.inlined {
 			cl.inlined[pc] = b.cloneFrame(child, cl)
 		}

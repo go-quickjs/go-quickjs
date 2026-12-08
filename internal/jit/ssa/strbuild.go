@@ -25,29 +25,38 @@ package ssa
 // the edge's block or at the start of its own. An addition whose right
 // operand is in the web too, s += s, is no append.
 
+// sbUse is a value's use in stringBuilders: as operand arg of v, or as
+// the control of block where block is set. Their table is the scratch's
+// (scratch's sbUses), cleared at the pass's end.
+type sbUse struct {
+	v     *Value
+	block *Block
+	arg   int
+}
+
 // stringBuilders finds the webs of f's loops' string builders, makes their
 // additions appends, and freezes them where they leave their loop.
 func stringBuilders(f *Func) {
-	// A web's first append is of a phi: the header's, or one merging it.
+	// A web is a loop's, and its first append is of a phi: the header's,
+	// or one merging it.
+	hasLoop := false
 	adds := 0
 	for _, b := range f.Blocks {
+		if b.LoopHeader {
+			hasLoop = true
+		}
 		for _, v := range b.Values {
 			if isGoAdd(v) && v.Args[0].Op == OpPhi {
 				adds++
 			}
 		}
 	}
-	if adds == 0 {
+	if !hasLoop || adds == 0 {
 		return
 	}
 	// Each value's uses, by values, with the operand's index, and by
 	// blocks' controls: uses[first[id]:first[id+1]].
-	type use struct {
-		v     *Value
-		block *Block
-		arg   int
-	}
-	first := make([]int32, f.nextID+1)
+	first := f.int32List(f.nextID + 1)
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			for _, a := range v.Args {
@@ -61,22 +70,31 @@ func stringBuilders(f *Func) {
 	for i := 1; i < len(first); i++ {
 		first[i] += first[i-1]
 	}
-	uses := make([]use, first[f.nextID])
-	next := make([]int32, f.nextID)
+	sc := f.scr()
+	nUses := int(first[f.nextID])
+	if cap(sc.sbUses) < nUses {
+		sc.sbUses = make([]sbUse, nUses)
+	}
+	uses := sc.sbUses[:nUses]
+	defer func() {
+		clear(uses)
+		sc.sbUses = uses[:0]
+	}()
+	next := f.int32List(f.nextID)
 	copy(next, first)
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			for i, a := range v.Args {
-				uses[next[a.ID]] = use{v: v, arg: i}
+				uses[next[a.ID]] = sbUse{v: v, arg: i}
 				next[a.ID]++
 			}
 		}
 		if b.Control != nil {
-			uses[next[b.Control.ID]] = use{block: b}
+			uses[next[b.Control.ID]] = sbUse{block: b}
 			next[b.Control.ID]++
 		}
 	}
-	usesOf := func(v *Value) []use { return uses[first[v.ID]:first[v.ID+1]] }
+	usesOf := func(v *Value) []sbUse { return uses[first[v.ID]:first[v.ID+1]] }
 	// The result of an addition: the kept value of its keep cell.
 	result := func(call *Value) *Value {
 		for _, u := range usesOf(call) {
@@ -90,19 +108,19 @@ func stringBuilders(f *Func) {
 	for _, b := range f.Blocks {
 		maxBlock = max(maxBlock, b.ID)
 	}
-	index := make([]int, maxBlock+1)
+	index := f.ints(maxBlock + 1)
 	for i, b := range f.Blocks {
 		index[b.ID] = i
 	}
 	// covered marks the webs found, which an inner loop's are part of;
 	// inWeb the web being grown, members its values.
-	covered := make([]bool, f.nextID)
-	inWeb := make([]bool, f.nextID)
-	inLoop := make([]bool, len(f.Blocks))
+	covered := f.bools(f.nextID)
+	inWeb := f.bools(f.nextID)
+	inLoop := f.bools(len(f.Blocks))
 	var members, work, appends, starts []*Value
 	type outside struct {
 		v    *Value
-		user use
+		user sbUse
 	}
 	var leaves []outside
 	var ctx builderCheck

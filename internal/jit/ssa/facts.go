@@ -403,9 +403,15 @@ type factScratch struct {
 	start *Block
 	// placeOf is, by the ID of a cell (OpPropCell, OpElemCell), one past
 	// its place; subst, by value ID, the value found again that replaces
-	// it.
-	placeOf []int32
-	subst   []*Value
+	// it. hasSubst says the walk has replaced a value so far: until it
+	// has, nothing can name a replacement, and block and value look for
+	// none. hasKill is, by block ID, whether the block has an operation
+	// that kills what the code knows (killing), whose kills knownFacts
+	// gathers of those blocks alone; set for every block at its start.
+	placeOf  []int32
+	subst    []*Value
+	hasSubst bool
+	hasKill  []bool
 	// polyOps are the reads of several shapes (readsCases), polys their
 	// lists of cases by number, polyKeys the numbers by a hash of the
 	// list; aliasAt is, by class, one past the index of the first of the
@@ -970,8 +976,8 @@ func (k *factScratch) bytes() int {
 	return capBytes(k.versions) + capBytes(k.stamp) + capBytes(k.vals) + capBytes(k.undo) + capBytes(k.cells) + capBytes(k.tagged) +
 		capBytes(k.numbers) + capBytes(k.info) + capBytes(k.own) + capBytes(k.region) + capBytes(k.ownAt) + capBytes(k.regionAt) +
 		capBytes(k.visit) + capBytes(k.meets) + capBytes(k.entered) + capBytes(k.groupHead) + capBytes(k.groups) + capBytes(k.entries) +
-		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + k.loops.bytes() + k.classes.bytes() +
-		k.places.bytes() + capBytes(k.numbered)
+		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + capBytes(k.hasKill) + capBytes(k.polyOps) +
+		k.loops.bytes() + k.classes.bytes() + k.places.bytes() + capBytes(k.numbered)
 }
 
 // knownFacts marks the property operations whose object's shape is known
@@ -985,9 +991,16 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// The tables made at the size the function's operations ask, not grown
 	// to it: its places and classes, of its property and element
 	// operations, and the values it knows of, of those and its guards.
+	k.hasKill = growFlags(k.hasKill, n)
+	k.polyOps = k.polyOps[:0]
 	places, guards, numbers := 0, 0, 0
 	for _, b := range f.Blocks {
+		kills := false
 		for _, v := range b.Values {
+			v.Known = false
+			if killing(v.Op) {
+				kills = true
+			}
 			if numbered(v.Op) {
 				numbers++
 				continue
@@ -1002,6 +1015,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 				guards++
 			}
 		}
+		k.hasKill[b.ID] = kills
 	}
 	k.classes.reset(2 * places)
 	k.places.reset(places)
@@ -1017,13 +1031,13 @@ func knownFacts(f *Func, dom *domTree) bool {
 		}
 	}
 	k.counts = FactCounts{}
-	k.versions = append(slices.Grow(k.versions[:0], firstClass+2*places), make([]int32, firstClass)...)
-	k.stamp = append(slices.Grow(k.stamp[:0], firstClass+2*places), make([]int32, firstClass)...)
+	k.versions = growInt32(slices.Grow(k.versions[:0], firstClass+2*places), firstClass)
+	k.stamp = growInt32(slices.Grow(k.stamp[:0], firstClass+2*places), firstClass)
 	k.next, k.epoch = 0, 0
 	// The reads of several shapes, each list of cases a class of the
 	// objects of one of its shapes, and one of the cells it reads, which
 	// the kills of the classes of its shapes and its cells kill too.
-	k.aliasAt = append(k.aliasAt[:0], make([]int32, firstClass)...)
+	k.aliasAt = growInt32(k.aliasAt, firstClass)
 	k.aliases, k.polys = k.aliases[:0], k.polys[:0]
 	k.polyKeys.reset(len(k.polyOps))
 	for _, v := range k.polyOps {
@@ -1055,12 +1069,13 @@ func knownFacts(f *Func, dom *domTree) bool {
 		}
 	}
 	for _, b := range f.Blocks {
-		k.epoch++
 		k.ownAt[2*b.ID] = int32(len(k.own))
-		for _, v := range b.Values {
-			v.Known = false
-			if killing(v.Op) {
-				k.kills(v, addOwn)
+		if k.hasKill[b.ID] {
+			k.epoch++
+			for _, v := range b.Values {
+				if killing(v.Op) {
+					k.kills(v, addOwn)
+				}
 			}
 		}
 		k.ownAt[2*b.ID+1] = int32(len(k.own))
@@ -1091,6 +1106,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	sc.last = k.placeOf
 	k.subst = idTable(sc.subst, f.nextID)
 	sc.subst = k.subst
+	k.hasSubst = false
 	k.undo, k.groups, k.entries = k.undo[:0], k.groups[:0], k.entries[:0]
 	k.f, k.slotSeen = f, nil
 
@@ -1426,6 +1442,7 @@ func (k *factScratch) block(b *Block, path int32) int32 {
 	for _, v := range b.Values {
 		k.value(v)
 		if k.subst[v.ID] != nil {
+			k.hasSubst = true
 			// A state names tagged values alone (Check): a number, a
 			// pointer or a cell replaced is in none.
 			if v.Type == Tagged {
@@ -1442,13 +1459,15 @@ func (k *factScratch) block(b *Block, path int32) int32 {
 		kept = append(kept, v)
 	}
 	b.Values = kept
-	if b.Control != nil {
-		b.Control = k.find(b.Control)
+	if k.hasSubst {
+		if b.Control != nil {
+			b.Control = k.find(b.Control)
+		}
+		if path > 0 {
+			k.rewriteState(b.State)
+		}
+		k.phisFrom(b)
 	}
-	if path > 0 {
-		k.rewriteState(b.State)
-	}
-	k.phisFrom(b)
 	return path
 }
 
@@ -1503,11 +1522,14 @@ func (k *factScratch) rewriteState(s *FrameState) {
 // value is block's walk of v: its operands replaced by what replaces them,
 // what it finds known, then what it kills and makes known.
 func (k *factScratch) value(v *Value) {
-	for i, a := range v.Args {
-		if a != nil && a.ID < len(k.subst) && k.subst[a.ID] != nil {
-			v.Args[i] = k.find(a)
-			if i == 0 && (v.Op == OpLoadCell || v.Op == OpKept) {
-				v.Shadow = v.Args[0]
+	if k.hasSubst {
+		subst := k.subst
+		for i, a := range v.Args {
+			if a != nil && a.ID < len(subst) && subst[a.ID] != nil {
+				v.Args[i] = k.find(a)
+				if i == 0 && (v.Op == OpLoadCell || v.Op == OpKept) {
+					v.Shadow = v.Args[0]
+				}
 			}
 		}
 	}

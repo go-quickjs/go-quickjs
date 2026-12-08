@@ -30,6 +30,11 @@ func TestWorkspaceMetadata(t *testing.T) {
 			b := f.accessorSite(AccessorSite{Function: 2})
 			return a != b && a.Function == 1 && b.Function == 2
 		}},
+		{"callSite", func(f *Func) bool {
+			a := f.callSite(CallSite{Callee: 1})
+			b := f.callSite(CallSite{Callee: 2})
+			return a != b && a.Callee == 1 && b.Callee == 2
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !tc.make(&Func{}) {

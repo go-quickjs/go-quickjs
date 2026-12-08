@@ -1224,7 +1224,10 @@ type GenResume struct {
 // (roomAtStart).
 const FrameRoomLevels = 2
 
-// Func is a function in SSA form.
+// Func is a function in SSA form. One built in a Workspace (BuildIn) is
+// in the workspace's arenas, and so are its Entries, Inlined, InlineWork,
+// Unresumed and Unentered: none may be used after the workspace's
+// Rewind, and what a caller keeps past the compile it copies out first.
 type Func struct {
 	// Kinds is, for typed code, its slots' kinds (ir.Program's Kinds),
 	// which its exits write raw slots by (abi.ExitFrame's Kinds); nil
@@ -1500,15 +1503,20 @@ type Func struct {
 	refChunk   int
 	// nodeSlab, valSlab and kidSlab are the states' slot nodes and their
 	// entries (slots.go), a chunk at a time as values are; nextNode numbers
-	// the nodes, and slotEdit is the edit open (openEdit).
-	nodeSlab  []slotNode
-	valSlab   []*Value
-	kidSlab   []*slotNode
-	nodeChunk int
-	valChunk  int
-	kidChunk  int
-	nextNode  int32
-	slotEdit  int32
+	// the nodes, and slotEdit is the edit open (openEdit). maxSlotHeight
+	// bounds every state's slot tree's height from above: only setSlot
+	// raises a height, and it raises this with it, a new Func starting at
+	// 0. While it is 0 every root is a leaf, which slotWeights and
+	// SlotWalk's Walk take without walking trees.
+	nodeSlab      []slotNode
+	valSlab       []*Value
+	kidSlab       []*slotNode
+	nodeChunk     int
+	valChunk      int
+	kidChunk      int
+	nextNode      int32
+	maxSlotHeight int32
+	slotEdit      int32
 	// own is the passes' scratch for a Func built without a workspace,
 	// made when first wanted (scr).
 	own *scratch
@@ -1533,10 +1541,13 @@ type scratch struct {
 	// intPhis' and intPhiUses' flags by value ID, intRoot their groups and
 	// intOf their aliases: grown as IDs grow, never cleared whole -- each
 	// clears what it set, every round of a function of thousands of values
-	// had made and zeroed tables of them all.
+	// had made and zeroed tables of them all. intTouched is intPhiUses'
+	// list of the values whose intTrunc, intOf and intStep it set, which
+	// it clears at its end, left empty.
 	intCand, intReason, intTrunc, intWants, intAgainst, intCostly, intStep []bool
 	intRoot                                                                []int
 	intOf                                                                  []*Value
+	intTouched                                                             []*Value
 	// first and last are, by operand ID, Optimize's guards of it: the
 	// indexes past their first and last in guards, 0 for none.
 	first, last []int32
@@ -1594,6 +1605,48 @@ type scratch struct {
 	phiArgs      []*Value
 	dirtyLists   [][]int32
 	mergeDiff    []int32
+	// named is the builder's list of the slots a state names (builder's
+	// named), and sbUses stringBuilders' uses of each value, cleared at
+	// its end.
+	named  []int32
+	sbUses []sbUse
+	// inlineAsked, entryPCs, stale and heapKills are the builder's lists
+	// of those names; inlinedMap and peeledMap its inlined and peeled
+	// (allocInlinedMap, allocPeeledMap); frameMapPool and frameCallPool
+	// the frames' maps (allocFrameMap, allocFrameCallMap), the first
+	// frameMapUsed and frameCallUsed of them taken by the build under
+	// way. A build takes them at its start (buildCalls) and scratchUsed
+	// gives them back at its end, cleared where they hold pointers, so
+	// that nothing of one build outlives it here. The maps never shrink,
+	// and scratchBytes does not count them.
+	inlineAsked   []inlineAnswer
+	entryPCs      []int
+	stale         []*Value
+	heapKills     []*Block
+	inlinedMap    map[int]*frame
+	peeledMap     map[int]*Block
+	frameMapPool  []map[int]*frame
+	frameMapUsed  int
+	frameCallPool []map[int]frameCall
+	frameCallUsed int
+	// escPlans to escUnentered are escape analysis's lists, by the
+	// escaper's fields of their names (planList, uses, nodeObjs,
+	// stateObjBuf, snapBuf, keyBuf, addBuf, cur, work, entries,
+	// unresumed, unentered): scalarReplace takes them at its start and
+	// gives them back at its end, cleared where they hold pointers, so
+	// that nothing of one analysis outlives it here.
+	escPlans     []escPlan
+	escUses      []escState
+	escSnaps     []escSnap
+	escNodeObjs  []nodeObjSpan
+	escStateObjs []*virtual
+	escKeys      []uint32
+	escAdds      []*PropertyAdd
+	escCur       []*vstate
+	escWork      []*Block
+	escEntries   []Entry
+	escUnresumed []int
+	escUnentered []int
 	// frameOfUsed, incompleteUsed, defUsed and phiArgsUsed are how far
 	// the compiles since the workspace's last rewind wrote frameOf,
 	// incomplete, the definitions' two tables (defVals, defSpareVals)
@@ -1603,9 +1656,10 @@ type scratch struct {
 	frameOfUsed, incompleteUsed, defUsed, phiArgsUsed int
 	// originPhis is Origins' list of the phis.
 	originPhis []*Value
-	// states is recount's list of the states it has met; slotOrder and
-	// slotWalk, slotWeights' order of the states' nodes and its walk's
-	// stack.
+	// states is recount's list of the states it has met, and
+	// calledClosures' of the root's states by PC, given back cleared at
+	// its end; slotOrder and slotWalk, slotWeights' order of the states'
+	// nodes and its walk's stack.
 	states    []*FrameState
 	slotOrder []slotAt
 	slotWalk  []slotAt

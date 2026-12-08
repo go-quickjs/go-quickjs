@@ -85,7 +85,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 	// i are all[start[i]:start[i+1]] -- and the values blocks branch on
 	// or return.
 	n := f.nextID
-	start, controls := make([]int32, n+1), make([]bool, n)
+	start, controls := f.int32List(n+1), f.bools(n)
 	for _, blk := range f.Blocks {
 		for _, v := range blk.Values {
 			for _, a := range v.Args {
@@ -99,7 +99,8 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 	for i := range n {
 		start[i+1] += start[i]
 	}
-	all, fill := make([]*Value, start[n]), slices.Clone(start[:n])
+	all, fill := f.refsOf(int(start[n])), f.int32List(n)
+	copy(fill, start[:n])
 	for _, blk := range f.Blocks {
 		for _, v := range blk.Values {
 			for _, a := range v.Args {
@@ -111,25 +112,60 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 	users := func(v *Value) []*Value { return all[start[v.ID]:start[v.ID+1]] }
 	// The root's own frame states, by the PC of their operation, once a
 	// closure's uses ask for them: one of each block that has one, as a
-	// loop's peeled iteration builds its instructions again.
-	var states map[int][]*FrameState
+	// loop's peeled iteration builds its instructions again: those of pc
+	// are stateList[stateAt[pc]:stateAt[pc+1]], stateList the scratch's
+	// states, given back cleared when calledClosures returns.
+	var stateAt []int32
+	var stateList []*FrameState
+	defer func() {
+		if len(stateList) != 0 {
+			clear(stateList)
+			f.scr().states = stateList[:0]
+		}
+	}()
+	ncode := len(p.Code)
 	statesAt := func(pc int) []*FrameState {
-		if states == nil {
-			states = map[int][]*FrameState{}
+		if pc < 0 || pc >= ncode {
+			return nil
+		}
+		if stateAt == nil {
+			stateAt = f.int32List(ncode + 1)
 			for _, blk := range f.Blocks {
 				var last *FrameState
 				for _, v := range blk.Values {
-					if s := v.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 {
-						states[s.Site] = append(states[s.Site], s)
+					if s := v.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 && s.Site < ncode {
+						stateAt[s.Site+1]++
 						last = s
 					}
 				}
-				if s := blk.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 {
-					states[s.Site] = append(states[s.Site], s)
+				if s := blk.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 && s.Site < ncode {
+					stateAt[s.Site+1]++
+				}
+			}
+			for i := range ncode {
+				stateAt[i+1] += stateAt[i]
+			}
+			sc := f.scr()
+			nstates := int(stateAt[ncode])
+			stateList = slices.Grow(sc.states[:0], nstates)[:nstates]
+			sfill := f.int32List(ncode)
+			copy(sfill, stateAt[:ncode])
+			for _, blk := range f.Blocks {
+				var last *FrameState
+				for _, v := range blk.Values {
+					if s := v.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 && s.Site < ncode {
+						stateList[sfill[s.Site]] = s
+						sfill[s.Site]++
+						last = s
+					}
+				}
+				if s := blk.State; s != nil && s != last && s.Inline == nil && s.Site >= 0 && s.Site < ncode {
+					stateList[sfill[s.Site]] = s
+					sfill[s.Site]++
 				}
 			}
 		}
-		return states[pc]
+		return stateList[stateAt[pc]:stateAt[pc+1]]
 	}
 	copies := newResumeCopies(f, p)
 	// callee is the value the call at pc calls in its state st, the slot

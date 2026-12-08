@@ -16,19 +16,47 @@ import "github.com/go-quickjs/go-quickjs/internal/jit/ir"
 // its phis. Each old phi becomes the box of the new one, in a keep cell of
 // its own, which other passes then cancel where they unbox it.
 func unboxBigPhis(f *Func) bool {
+	// A function with no tagged phi but trivial ones has none to unbox,
+	// found without the table below.
+	hasPhi := false
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpPhi {
+				break
+			}
+			if v.Type == Tagged && !trivialPhi(v) {
+				hasPhi = true
+				break
+			}
+		}
+		if hasPhi {
+			break
+		}
+	}
+	if !hasPhi {
+		return false
+	}
 	// What unboxes each value, by value ID: 1 as an Int64, 2 as a Uint64,
 	// 4 its low bits, either.
 	var unboxes map[*Value]uint8
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
+			var bit uint8
 			switch v.Op {
-			case OpBigUnbox, OpBigUnboxU64, OpBigLow:
-				if a := v.Args[0]; a.Op == OpPhi {
-					if unboxes == nil {
-						unboxes = map[*Value]uint8{}
-					}
-					unboxes[a] |= map[Op]uint8{OpBigUnbox: 1, OpBigUnboxU64: 2, OpBigLow: 4}[v.Op]
+			case OpBigUnbox:
+				bit = 1
+			case OpBigUnboxU64:
+				bit = 2
+			case OpBigLow:
+				bit = 4
+			default:
+				continue
+			}
+			if a := v.Args[0]; a.Op == OpPhi {
+				if unboxes == nil {
+					unboxes = map[*Value]uint8{}
 				}
+				unboxes[a] |= bit
 			}
 		}
 	}

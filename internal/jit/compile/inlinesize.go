@@ -57,7 +57,8 @@ func InlineabilityOf(rc *bytecode.RegCode, fn *bytecode.Function, maxSize, maxLo
 // reachable instruction that goes on at or before itself; false where its
 // reach is not known.
 func regLoops(rc *bytecode.RegCode) bool {
-	succ := func(pc int) []int { return regSuccessors(rc, pc, rc.Code[pc]) }
+	var sbuf [4]int
+	succ := func(pc int) []int { return regSuccessorsInto(rc, pc, rc.Code[pc], sbuf[:0]) }
 	reach, err := []bool(nil), error(nil)
 	if rc.Typed {
 		reach, err = typedReach(rc)

@@ -1,6 +1,7 @@
 package ssa
 
 import (
+	"math/bits"
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -267,14 +268,28 @@ type edgeCut struct {
 	args     []*Value
 }
 
+// nodeObjSpan is where the objects not made that a slot node's subtree
+// names are listed (escaper's objsInNode): stateObjBuf[start:end], start
+// below 0 while not yet found this flow round.
+type nodeObjSpan struct {
+	start, end int32 // start < 0: uncomputed
+}
+
 // escaper is escape analysis's work on a function.
 type escaper struct {
-	f     *Func
-	objs  []*virtual
-	role  []uint8
-	of    []int32 // by value ID: the object's index, past one
-	plans map[*Value]escPlan
-	uses  []escState
+	f    *Func
+	objs []*virtual
+	// objSlab is the objects' slab for a Func built without a workspace
+	// (newVirtual).
+	objSlab []virtual
+	role    []uint8
+	of      []int32 // by value ID: the object's index, past one
+	// planIdx and planList are flow's plans for the values it rewrites
+	// (setPlan, getPlan): by value ID, one past the index of its plan in
+	// planList, 0 for none; both emptied at each flow round.
+	planIdx  []int32 // by value ID: 1-based index into planList
+	planList []escPlan
+	uses     []escState
 	// phis are the phis merging an object's properties at a block, by
 	// block, object and property.
 	phis   map[phiKey]*Value
@@ -306,23 +321,90 @@ type escaper struct {
 	makings  int
 	reals    map[*Value][]realArg
 	controls map[*Block]*Value
+	// The rounds' tables, kept from round to round, the lists among them
+	// taken from the scratch and given back by scalarReplace:
+	//   - nodeSeen is, by slot node ID, which kinds of state classify's
+	//     state has scanned the node for (scanStateNode), and seenInline,
+	//     by frame state ID, the call states inlineCallState has done:
+	//     both cleared at each classify.
+	//   - nodeObjs is, by slot node ID, where stateObjBuf lists the
+	//     objects not made its subtree names (objsInNode), and snapBuf
+	//     the objects' states record's uses hold, keyBuf and addBuf the
+	//     keys and additions flow's states hold, cur flow's state of each
+	//     object: all emptied at each flow round, nodeObjs also whenever a
+	//     value's object changes there.
+	//   - vstateSlab is the states' slab for a Func built without a
+	//     workspace (newVstate); used and seen liveAt's marks by block
+	//     ID, and work the stack of its walk and passesUnmade's.
+	nodeSeen    []uint8
+	seenInline  []bool
+	nodeObjs    []nodeObjSpan
+	stateObjBuf []*virtual
+	snapBuf     []escSnap
+	vstateSlab  []vstate
+	keyBuf      []uint32
+	addBuf      []*PropertyAdd
+	cur         []*vstate
+	used, seen  []bool
+	work        []*Block
 }
 
 // scalarReplace is escape analysis (above): it reports whether it left any
-// object unmade.
-func scalarReplace(f *Func) bool {
+// object unmade, and returns the function's dominator tree as its blocks
+// are at the end, or nil where dropping entries changed them after the
+// last tree was made, for the caller to make again.
+// The scratch's lists it uses (escPlans and the rest) are given back at
+// its end, cleared where they hold pointers.
+func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
 	if f.virtual == nil || f.Locals+f.StackSize > abi.MaxRecords {
 		// A function of more slots than an exit's records name has room
 		// for no home past them (homes): every object escapes, which the
 		// rounds below found one object a round, the analysis of a
 		// function of a thousand slots taking seconds.
-		return false
+		return false, dom
 	}
-	e := &escaper{f: f}
+	sc := f.scr()
+	e := &escaper{
+		f:           f,
+		dom:         dom,
+		planList:    sc.escPlans[:0],
+		uses:        sc.escUses[:0],
+		nodeObjs:    sc.escNodeObjs[:0],
+		stateObjBuf: sc.escStateObjs[:0],
+		snapBuf:     sc.escSnaps[:0],
+		keyBuf:      sc.escKeys[:0],
+		addBuf:      sc.escAdds[:0],
+		cur:         sc.escCur[:0],
+		work:        sc.escWork[:0],
+	}
+	defer func() {
+		clear(e.planList)
+		sc.escPlans = e.planList[:0]
+		clear(e.uses)
+		sc.escUses = e.uses[:0]
+		sc.escNodeObjs = e.nodeObjs[:0]
+		clear(e.stateObjBuf)
+		sc.escStateObjs = e.stateObjBuf[:0]
+		clear(e.snapBuf)
+		sc.escSnaps = e.snapBuf[:0]
+		sc.escKeys = e.keyBuf[:0]
+		clear(e.addBuf)
+		sc.escAdds = e.addBuf[:0]
+		clear(e.cur)
+		sc.escCur = e.cur[:0]
+		clear(e.work)
+		sc.escWork = e.work[:0]
+		clear(e.entries)
+		sc.escEntries = e.entries[:0]
+		sc.escUnresumed = e.unresumed[:0]
+		sc.escUnentered = e.unentered[:0]
+	}()
 	if !e.candidates() {
-		return false
+		return false, dom
 	}
-	e.entries, e.unresumed, e.unentered = slices.Clone(f.Entries), slices.Clone(f.Unresumed), slices.Clone(f.Unentered)
+	e.entries = append(sc.escEntries[:0], f.Entries...)
+	e.unresumed = append(sc.escUnresumed[:0], f.Unresumed...)
+	e.unentered = append(sc.escUnentered[:0], f.Unentered...)
 	// Each round knows more of what the objects' code is -- a property's
 	// read that is another object not made, whose uses are that one's --
 	// or that more of them escape, until neither changes.
@@ -333,7 +415,7 @@ func scalarReplace(f *Func) bool {
 			// Nothing to leave unmade: the function as it was.
 			e.syncEntries()
 			e.dropPhis()
-			return false
+			return false, e.dom
 		}
 		if e.again {
 			continue
@@ -355,7 +437,7 @@ func scalarReplace(f *Func) bool {
 		break
 	}
 	e.transform()
-	return true
+	return true, e.dom
 }
 
 // keepFrameEntry has the objects made that would have the entry of the
@@ -385,6 +467,63 @@ func (e *escaper) keepFrameEntry() bool {
 	return kept
 }
 
+// newVirtual is v, an object the code may not make, in the workspace if
+// the Func has one, in the escaper's slab otherwise, not each in an
+// allocation of its own.
+func (e *escaper) newVirtual(v virtual) *virtual {
+	if e.f.ws != nil {
+		o := &e.f.ws.escVirtuals.Make(1)[0]
+		*o = v
+		return o
+	}
+	if len(e.objSlab) == 0 {
+		e.objSlab = make([]virtual, 8)
+	}
+	o := &e.objSlab[0]
+	e.objSlab = e.objSlab[1:]
+	*o = v
+	return o
+}
+
+// newVstate is st, an object's state, in the workspace if the Func has
+// one, in the escaper's slab otherwise.
+func (e *escaper) newVstate(st vstate) *vstate {
+	if e.f.ws != nil {
+		p := &e.f.ws.escVstates.Make(1)[0]
+		*p = st
+		return p
+	}
+	if len(e.vstateSlab) == 0 {
+		e.vstateSlab = make([]vstate, 16)
+	}
+	p := &e.vstateSlab[0]
+	e.vstateSlab = e.vstateSlab[1:]
+	*p = st
+	return p
+}
+
+// setPlan makes p flow's plan for v, replacing any it had this round.
+func (e *escaper) setPlan(v *Value, p escPlan) {
+	if idx := e.planIdx[v.ID]; idx != 0 {
+		e.planList[idx-1] = p
+		return
+	}
+	e.planList = append(e.planList, p)
+	e.planIdx[v.ID] = int32(len(e.planList))
+}
+
+// getPlan is flow's plan for v this round, and whether it has one.
+func (e *escaper) getPlan(v *Value) (escPlan, bool) {
+	if v.ID >= len(e.planIdx) {
+		return escPlan{}, false
+	}
+	idx := e.planIdx[v.ID]
+	if idx == 0 {
+		return escPlan{}, false
+	}
+	return e.planList[idx-1], true
+}
+
 // candidates finds the pools' takes the code may not make.
 func (e *escaper) candidates() bool {
 	f := e.f
@@ -400,10 +539,11 @@ func (e *escaper) candidates() bool {
 				continue
 			}
 			if e.role == nil {
-				e.role = make([]uint8, f.nextID)
-				e.of = make([]int32, f.nextID)
+				e.role = f.bytes(f.nextID)
+				e.of = f.int32List(f.nextID)
+				e.planIdx = f.int32List(f.nextID)
 			}
-			o := &virtual{id: len(e.objs), call: v, site: site}
+			o := e.newVirtual(virtual{id: len(e.objs), call: v, site: site})
 			e.objs = append(e.objs, o)
 			e.set(v, roleCall, o)
 		}
@@ -461,16 +601,24 @@ func (e *escaper) entryOf(b *Block) bool {
 func (e *escaper) classify() {
 	f := e.f
 	e.dominators()
-	e.mats = map[*Value][]*virtual{}
+	clear(e.mats)
+	nn := int(f.nextNode)
+	if len(e.nodeSeen) < nn {
+		e.nodeSeen = f.bytes(nn)
+	} else {
+		clear(e.nodeSeen[:nn])
+	}
+	clear(e.seenInline)
 	for _, o := range e.objs {
 		o.holds, o.held = o.holds[:0], false
 	}
+	nrole := len(e.role)
 	for final := true; final; {
 		for changed := true; changed; {
 			changed = false
 			for _, b := range f.Blocks {
 				for _, v := range b.Values {
-					if r, _ := e.roleOf(v); r != roleNone || e.madeHere(v) {
+					if v.ID >= nrole || e.role[v.ID] != roleNone {
 						continue
 					}
 					if v.Op == OpPhi && e.alias(v, false) || v.Op != OpPhi && e.assign(v) {
@@ -485,13 +633,17 @@ func (e *escaper) classify() {
 		final = false
 		for _, b := range f.Blocks {
 			for _, v := range b.Values {
-				if r, _ := e.roleOf(v); r == roleNone && v.Op == OpPhi && !e.madeHere(v) && e.alias(v, true) {
+				if v.Op != OpPhi {
+					break
+				}
+				if v.ID < nrole && e.role[v.ID] == roleNone && e.alias(v, true) {
 					final = true
 				}
 			}
 		}
 	}
 	for _, b := range f.Blocks {
+		var lastState *FrameState
 		for _, v := range b.Values {
 			for i, a := range v.Args {
 				e.use(v, i, a)
@@ -503,7 +655,10 @@ func (e *escaper) classify() {
 					}
 				}
 			}
-			e.state(v.State, false)
+			if v.State != nil && v.State != lastState {
+				e.state(v.State, false)
+				lastState = v.State
+			}
 			if v.Op == OpCall && v.State != nil && v.State.Inline != nil && frameCallable(v.Calls()[0]) {
 				// A call of a function from an inlined frame: Go makes the
 				// frames it is in while the callee runs (abi.CallState's
@@ -515,6 +670,9 @@ func (e *escaper) classify() {
 			if c := e.returnCheck(b, o); r == roleObj && c != nil {
 				// Returned: made where the return's check is, whose state
 				// is the return's.
+				if e.mats == nil {
+					e.mats = map[*Value][]*virtual{}
+				}
 				e.mats[c] = append(e.mats[c], o)
 			} else {
 				e.escape(o)
@@ -695,7 +853,7 @@ func (e *escaper) mergeAt(v *Value, final bool) bool {
 			return false
 		}
 	}
-	m := &virtual{id: len(e.objs), obj: v, phi: v, site: site, entries: entries}
+	m := e.newVirtual(virtual{id: len(e.objs), obj: v, phi: v, site: site, entries: entries})
 	e.objs = append(e.objs, m)
 	e.set(v, roleObj, m)
 	return true
@@ -754,7 +912,7 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 				return
 			}
 		case v.Op == OpPhi:
-			if vr, vo := e.roleOf(v); vr == roleObj && (vo == o || vo.phi == v && slices.Contains(e.inputsOf(vo), o)) {
+			if vr, vo := e.roleOf(v); vr == roleObj && (vo == o || vo.phi == v) {
 				return
 			}
 		case v.Op == OpPropWrite && i == 1:
@@ -793,6 +951,9 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 	if r == roleObj && v.State != nil && v.Op != OpPhi && v.Shadow == nil {
 		// One that needs it made: made there, unless it is already
 		// (flow).
+		if e.mats == nil {
+			e.mats = map[*Value][]*virtual{}
+		}
 		if !slices.Contains(e.mats[v], o) {
 			e.mats[v] = append(e.mats[v], o)
 		}
@@ -804,15 +965,46 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 // state has every object a frame state names escape where Go could not
 // make it from the state: a loop's header's, a parameter list's prologue's.
 func (e *escaper) state(s *FrameState, header bool) {
-	if s == nil {
+	if s == nil || s.slots == nil {
 		return
 	}
-	for _, v := range s.All() {
-		if r, o := e.roleOf(v); r != roleNone {
-			if r != roleObj || header || s.Args != 0 || s.Virtual != 0 {
-				e.escape(o)
+	bit := uint8(1)
+	if header || s.Args != 0 || s.Virtual != 0 {
+		bit = 2
+	}
+	if e.nodeSeen[s.slots.id]&bit != 0 {
+		return
+	}
+	e.scanStateNode(s.slots, s.height, bit)
+}
+
+// scanStateNode is state's walk of node nd, of height h, and its
+// subtree, which has escape what it names: bit 1 for a state where all
+// but objects (roleObj) do, 2 for one where everything does, which
+// covers 1 too. A node
+// scanned for bit this classify (nodeSeen) is not walked again.
+func (e *escaper) scanStateNode(nd *slotNode, h int, bit uint8) {
+	if e.nodeSeen[nd.id]&bit != 0 {
+		return
+	}
+	if bit == 2 {
+		e.nodeSeen[nd.id] |= 3
+	} else {
+		e.nodeSeen[nd.id] |= 1
+	}
+	if h == 0 {
+		escapeObj := bit == 2
+		for _, v := range nd.vals {
+			if r, o := e.roleOf(v); r != roleNone {
+				if r != roleObj || escapeObj {
+					e.escape(o)
+				}
 			}
 		}
+		return
+	}
+	for _, kid := range nd.kids {
+		e.scanStateNode(kid, h-1, bit)
 	}
 }
 
@@ -821,6 +1013,15 @@ func (e *escaper) state(s *FrameState, header bool) {
 // those slots while the call is under way, for a stack trace and the
 // frames' depth, where it could make no object without making it twice.
 func (e *escaper) inlineCallState(s *FrameState) {
+	if e.seenInline == nil {
+		e.seenInline = e.f.bools(e.f.nextState)
+	}
+	if s.id < len(e.seenInline) {
+		if e.seenInline[s.id] {
+			return
+		}
+		e.seenInline[s.id] = true
+	}
 	in := s.Inline
 	for in.Parent != nil {
 		in = in.Parent
@@ -959,7 +1160,7 @@ func (e *escaper) syncEntries() bool {
 		}
 		if pc := int(en.Block.Header.PC); en.OSR && !slices.Contains(f.Unentered, pc) {
 			// Its loop's header, the interpreter's PC.
-			f.Unentered = append(f.Unentered, pc)
+			f.Unentered = f.appendInt(f.Unentered, pc)
 		}
 		for _, s := range en.Block.Succs {
 			if j := slices.Index(s.Preds, en.Block); j >= 0 {
@@ -1064,20 +1265,51 @@ func reorder(f *Func, cut func(s *Block, j int)) {
 // it cannot know, a shape it cannot follow, has the object escape (again).
 func (e *escaper) flow() {
 	f := e.f
-	e.plans = map[*Value]escPlan{}
+	clear(e.planIdx)
+	e.planList = e.planList[:0]
 	e.uses = e.uses[:0]
 	e.loops = e.loops[:0]
-	e.making, e.reals, e.controls = map[*Value][]*matPoint{}, map[*Value][]realArg{}, map[*Block]*Value{}
+	clear(e.making)
+	clear(e.reals)
+	clear(e.controls)
+	nn := int(f.nextNode)
+	if cap(e.nodeObjs) < nn {
+		e.nodeObjs = make([]nodeObjSpan, nn)
+	} else {
+		e.nodeObjs = e.nodeObjs[:nn]
+	}
+	for i := range e.nodeObjs {
+		e.nodeObjs[i].start = -1
+	}
+	e.stateObjBuf = e.stateObjBuf[:0]
+	e.snapBuf = e.snapBuf[:0]
+	e.keyBuf = e.keyBuf[:0]
+	e.addBuf = e.addBuf[:0]
 	e.makings = 0
 	dom := e.dominators()
 	e.indexUses()
+	nblks := len(f.Blocks)
 	for _, o := range e.objs {
-		o.out, o.fields = nil, 0
+		o.fields = 0
 		if !o.escaped {
-			o.out = make([]*vstate, len(f.Blocks))
+			if cap(o.out) >= nblks {
+				o.out = o.out[:nblks]
+				clear(o.out)
+			} else if f.ws != nil {
+				o.out = f.ws.escVstatePtrs.Make(nblks)
+			} else {
+				o.out = make([]*vstate, nblks)
+			}
+		} else {
+			o.out = nil
 		}
 	}
-	cur := make([]*vstate, len(e.objs))
+	if cap(e.cur) < len(e.objs) {
+		e.cur = make([]*vstate, len(e.objs))
+	} else {
+		e.cur = e.cur[:len(e.objs)]
+	}
+	cur := e.cur
 	for _, b := range f.Blocks {
 		for k, o := range e.objs {
 			cur[k] = nil
@@ -1112,7 +1344,7 @@ func (e *escaper) flow() {
 			}
 			r, o := e.roleOf(v)
 			if r == roleCall && !o.escaped {
-				cur[o.id] = &vstate{shape: o.shape}
+				cur[o.id] = e.newVstate(vstate{shape: o.shape})
 				continue
 			}
 			if (r == roleNone || r == roleCall) && v.Op != OpPhi {
@@ -1126,6 +1358,9 @@ func (e *escaper) flow() {
 						continue
 					}
 					if st := cur[ao.id]; st != nil && st.real != nil {
+						if e.reals == nil {
+							e.reals = map[*Value][]realArg{}
+						}
 						e.reals[v] = append(e.reals[v], realArg{i, st.real})
 					} else if r == roleCall {
 						e.escape(ao)
@@ -1134,14 +1369,17 @@ func (e *escaper) flow() {
 			}
 			if v.Op == OpLoadCell {
 				if r, o := e.roleOf(v.Args[0]); r == rolePropCell && !o.escaped {
-					if p, ok := e.plans[v.Args[0]]; ok && p.kind == escField {
-						e.plans[v] = escPlan{kind: escField, field: p.field}
+					if p, ok := e.getPlan(v.Args[0]); ok && p.kind == escField {
+						e.setPlan(v, escPlan{kind: escField, field: p.field})
 						if fr, w := e.roleOf(p.field); fr == roleObj && !w.escaped {
 							// Another object not made: the read is it, and
 							// its uses are that object's.
 							if lr, lw := e.roleOf(v); lr != roleObj || lw != w {
 								e.set(v, roleObj, w)
 								e.again = true
+								for i := range e.nodeObjs {
+									e.nodeObjs[i].start = -1
+								}
 							}
 						}
 					}
@@ -1163,6 +1401,9 @@ func (e *escaper) flow() {
 			if st.real != nil {
 				// Made: the object's own code, on the object made, what it
 				// stores made too.
+				if e.reals == nil {
+					e.reals = map[*Value][]realArg{}
+				}
 				e.reals[v] = append(e.reals[v], realArg{0, st.ptr})
 				if v.Op == OpPropWrite {
 					if wr, w := e.roleOf(v.Args[1]); wr == roleObj && !w.escaped {
@@ -1180,7 +1421,7 @@ func (e *escaper) flow() {
 						e.escape(w)
 						continue
 					}
-					e.plans[v] = escPlan{kind: escUnbox, field: x}
+					e.setPlan(v, escPlan{kind: escUnbox, field: x})
 					continue
 				}
 				e.escape(o)
@@ -1190,21 +1431,22 @@ func (e *escaper) flow() {
 					continue
 				}
 				if k, ok := ownField(v, st); ok {
-					e.plans[v] = escPlan{kind: escField, field: st.fields[k]}
+					e.setPlan(v, escPlan{kind: escField, field: st.fields[k]})
 					continue
 				}
-				if chain, k, ok := protoIndex(v, st.shape); ok && len(chain.List()) != 0 && chain.List()[0].Object == o.proto {
-					e.plans[v] = escPlan{kind: escHolder, holders: chain, index: k}
+				if chain, k, ok := protoIndex(v, st.shape); ok && chain.Holders[0].Object != 0 && chain.Holders[0].Object == o.proto {
+					e.setPlan(v, escPlan{kind: escHolder, holders: chain, index: k})
 					continue
 				}
 				e.escape(o)
 			case OpPropWrite:
 				x := v.Args[1]
 				if k, ok := ownIndex(v, st.shape); ok && k < len(st.fields) {
-					fields := append([]*Value(nil), st.fields...)
+					fields := f.refsOf(len(st.fields))
+					copy(fields, st.fields)
 					fields[k] = x
-					cur[o.id] = &vstate{shape: st.shape, fields: fields, keys: st.keys, adds: st.adds}
-					e.plans[v] = escPlan{kind: escDrop}
+					cur[o.id] = e.newVstate(vstate{shape: st.shape, fields: fields, keys: st.keys, adds: st.adds})
+					e.setPlan(v, escPlan{kind: escDrop})
 					continue
 				}
 				add := addFrom(v, st.shape)
@@ -1221,12 +1463,20 @@ func (e *escaper) flow() {
 					}
 					p = escPlan{kind: escCheck, add: add}
 				}
-				fields := append(append([]*Value(nil), st.fields...), x)
-				keys := append(append([]uint32(nil), st.keys...), v.Key)
-				adds := append(append([]*PropertyAdd(nil), st.adds...), add)
-				cur[o.id] = &vstate{shape: add.Next, fields: fields, keys: keys, adds: adds}
+				fields := f.refsOf(len(st.fields) + 1)
+				copy(fields, st.fields)
+				fields[len(st.fields)] = x
+				kstart := len(e.keyBuf)
+				e.keyBuf = append(e.keyBuf, st.keys...)
+				e.keyBuf = append(e.keyBuf, v.Key)
+				keys := e.keyBuf[kstart:len(e.keyBuf):len(e.keyBuf)]
+				astart := len(e.addBuf)
+				e.addBuf = append(e.addBuf, st.adds...)
+				e.addBuf = append(e.addBuf, add)
+				adds := e.addBuf[astart:len(e.addBuf):len(e.addBuf)]
+				cur[o.id] = e.newVstate(vstate{shape: add.Next, fields: fields, keys: keys, adds: adds})
 				o.fields = max(o.fields, len(fields))
-				e.plans[v] = p
+				e.setPlan(v, p)
 			}
 		}
 		if b.State != nil {
@@ -1234,6 +1484,9 @@ func (e *escaper) flow() {
 		}
 		if r, o := e.roleOf(b.Control); r == roleObj && !o.escaped {
 			if st := cur[o.id]; st != nil && st.real != nil {
+				if e.controls == nil {
+					e.controls = map[*Block]*Value{}
+				}
 				e.controls[b] = st.real
 			} else {
 				e.escape(o)
@@ -1305,6 +1558,9 @@ func (e *escaper) materialize(v *Value, objs []*virtual, cur []*vstate) {
 			e.record(escState{v: v, s: v.State, mat: true}, cur)
 			recorded = true
 		}
+		if e.making == nil {
+			e.making = map[*Value][]*matPoint{}
+		}
 		e.making[v] = append(e.making[v], mp)
 		cur[o.id] = made(mp.obj, mp.ptr)
 	}
@@ -1368,16 +1624,18 @@ func (e *escaper) passesUnmade(o *virtual, made, seen []bool) bool {
 		return false
 	}
 	clear(seen)
-	work := []*Block{def}
+	work := append(e.work[:0], def)
 	seen[def.ID] = true
 	for len(work) != 0 {
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
 		if b.Kind == BlockReturn {
+			e.work = work
 			return true
 		}
 		for _, s := range b.Succs {
 			if s == def {
+				e.work = work
 				return true
 			}
 			if !seen[s.ID] && !made[s.ID] {
@@ -1386,6 +1644,7 @@ func (e *escaper) passesUnmade(o *virtual, made, seen []bool) bool {
 			}
 		}
 	}
+	e.work = work
 	return false
 }
 
@@ -1457,7 +1716,7 @@ func (e *escaper) merge(o *virtual, b *Block) *vstate {
 	if same || in.real != nil {
 		return in
 	}
-	fields := make([]*Value, len(in.fields))
+	fields := e.f.refsOf(len(in.fields))
 	for k := range fields {
 		x := in.fields[k]
 		for _, p := range b.Preds {
@@ -1471,7 +1730,7 @@ func (e *escaper) merge(o *virtual, b *Block) *vstate {
 		}
 		fields[k] = x
 	}
-	return &vstate{shape: in.shape, fields: fields, keys: in.keys, adds: in.adds}
+	return e.newVstate(vstate{shape: in.shape, fields: fields, keys: in.keys, adds: in.adds})
 }
 
 // mergeInputs is merged object m's state at its phi's block: each edge's
@@ -1489,7 +1748,13 @@ func (e *escaper) mergeInputs(m *virtual, b *Block) *vstate {
 	if b.LoopHeader {
 		return e.header(m, b)
 	}
-	states := make([]*vstate, len(b.Preds))
+	var statesBuf [8]*vstate
+	var states []*vstate
+	if len(b.Preds) <= len(statesBuf) {
+		states = statesBuf[:len(b.Preds)]
+	} else {
+		states = make([]*vstate, len(b.Preds))
+	}
 	for j, p := range b.Preds {
 		_, o := e.roleOf(m.phi.Args[j])
 		var ps *vstate
@@ -1503,7 +1768,7 @@ func (e *escaper) mergeInputs(m *virtual, b *Block) *vstate {
 		states[j] = ps
 	}
 	in := states[0]
-	fields := make([]*Value, len(in.fields))
+	fields := e.f.refsOf(len(in.fields))
 	for k := range fields {
 		x := in.fields[k]
 		for _, st := range states {
@@ -1513,16 +1778,20 @@ func (e *escaper) mergeInputs(m *virtual, b *Block) *vstate {
 			}
 		}
 		if x == nil {
-			args := make([]*Value, len(states))
-			for j, st := range states {
-				args[j] = st.fields[k]
+			if p := e.phis[phiKey{b, m.id, k}]; p != nil {
+				x = p
+			} else {
+				args := e.f.refsOf(len(states))
+				for j, st := range states {
+					args[j] = st.fields[k]
+				}
+				x = e.phiOf(m, b, k, args)
 			}
-			x = e.phiOf(m, b, k, args)
 		}
 		fields[k] = x
 	}
 	m.fields = max(m.fields, len(fields))
-	return &vstate{shape: in.shape, fields: fields, keys: in.keys, adds: in.adds}
+	return e.newVstate(vstate{shape: in.shape, fields: fields, keys: in.keys, adds: in.adds})
 }
 
 // liveAt reports whether object o, merged into m at b, may be used past
@@ -1550,7 +1819,17 @@ func (e *escaper) liveAt(o, m *virtual, b *Block) bool {
 		return false
 	}
 	f := e.f
-	used := make([]bool, len(f.Blocks))
+	nblks := len(f.Blocks)
+	if cap(e.used) < nblks {
+		e.used = make([]bool, nblks)
+		e.seen = make([]bool, nblks)
+	} else {
+		e.used = e.used[:nblks]
+		e.seen = e.seen[:nblks]
+		clear(e.used)
+		clear(e.seen)
+	}
+	used, seen := e.used, e.seen
 	for _, id := range e.useBlocks[o.id] {
 		used[id] = true
 	}
@@ -1569,13 +1848,13 @@ func (e *escaper) liveAt(o, m *virtual, b *Block) bool {
 			}
 		}
 	}
-	seen := make([]bool, len(f.Blocks))
-	work := []*Block{b}
+	work := append(e.work[:0], b)
 	seen[b.ID] = true
 	for len(work) != 0 {
 		blk := work[len(work)-1]
 		work = work[:len(work)-1]
 		if used[blk.ID] {
+			e.work = work
 			return true
 		}
 		for _, s := range blk.Succs {
@@ -1585,6 +1864,7 @@ func (e *escaper) liveAt(o, m *virtual, b *Block) bool {
 			}
 		}
 	}
+	e.work = work
 	return false
 }
 
@@ -1618,21 +1898,8 @@ func (e *escaper) indexUses() {
 	for i := range e.useBlocks {
 		e.useBlocks[i], e.phiUses[i] = e.useBlocks[i][:0], e.phiUses[i][:0]
 	}
-	mark := func(x *Value, b *Block) {
-		if r, o := e.roleOf(x); r != roleNone && !o.escaped {
-			if us := e.useBlocks[o.id]; len(us) == 0 || us[len(us)-1] != int32(b.ID) {
-				e.useBlocks[o.id] = append(us, int32(b.ID))
-			}
-		}
-	}
-	state := func(s *FrameState, b *Block) {
-		if s != nil {
-			for _, v := range s.All() {
-				mark(v, b)
-			}
-		}
-	}
 	for _, b := range f.Blocks {
+		bid := int32(b.ID)
 		var last *FrameState
 		for _, v := range b.Values {
 			if v.Op == OpPhi {
@@ -1644,16 +1911,46 @@ func (e *escaper) indexUses() {
 				continue
 			}
 			for _, a := range v.Args {
-				mark(a, b)
+				if r, o := e.roleOf(a); r != roleNone && !o.escaped {
+					if us := e.useBlocks[o.id]; len(us) == 0 || us[len(us)-1] != bid {
+						e.useBlocks[o.id] = append(us, bid)
+					}
+				}
 			}
-			if v.State != last {
-				state(v.State, b)
+			if v.State != nil && v.State != last {
+				for _, o := range e.objsInState(v.State) {
+					if !o.escaped {
+						if us := e.useBlocks[o.id]; len(us) == 0 || us[len(us)-1] != bid {
+							e.useBlocks[o.id] = append(us, bid)
+						}
+					}
+				}
 				last = v.State
 			}
 		}
-		mark(b.Control, b)
-		state(b.State, b)
-		state(b.Header, b)
+		if r, o := e.roleOf(b.Control); r != roleNone && !o.escaped {
+			if us := e.useBlocks[o.id]; len(us) == 0 || us[len(us)-1] != bid {
+				e.useBlocks[o.id] = append(us, bid)
+			}
+		}
+		if b.State != nil {
+			for _, o := range e.objsInState(b.State) {
+				if !o.escaped {
+					if us := e.useBlocks[o.id]; len(us) == 0 || us[len(us)-1] != bid {
+						e.useBlocks[o.id] = append(us, bid)
+					}
+				}
+			}
+		}
+		if b.Header != nil {
+			for _, o := range e.objsInState(b.Header) {
+				if !o.escaped {
+					if us := e.useBlocks[o.id]; len(us) == 0 || us[len(us)-1] != bid {
+						e.useBlocks[o.id] = append(us, bid)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -1690,7 +1987,13 @@ func (e *escaper) header(o *virtual, b *Block) *vstate {
 	}
 	// Read once: an object held in a property below escapes, which may be
 	// one this merges (x.next = x), whose state is then not known.
-	states := make([]*vstate, len(b.Preds))
+	var statesBuf [8]*vstate
+	var states []*vstate
+	if len(b.Preds) <= len(statesBuf) {
+		states = statesBuf[:len(b.Preds)]
+	} else {
+		states = make([]*vstate, len(b.Preds))
+	}
 	var in *vstate
 	for j := range b.Preds {
 		if b.Backedge[j] {
@@ -1717,10 +2020,13 @@ func (e *escaper) header(o *virtual, b *Block) *vstate {
 		e.loops = append(e.loops, loopState{o, b, in})
 		return in
 	}
-	fields := make([]*Value, len(in.fields))
+	fields := e.f.refsOf(len(in.fields))
 	for k := range fields {
-		args := make([]*Value, len(b.Preds))
 		p := e.phiOf(o, b, k, nil)
+		args := p.Args
+		if len(args) != len(b.Preds) {
+			args = e.f.refsOf(len(b.Preds))
+		}
 		for j := range b.Preds {
 			if b.Backedge[j] {
 				args[j] = p
@@ -1735,7 +2041,7 @@ func (e *escaper) header(o *virtual, b *Block) *vstate {
 		fields[k] = p
 	}
 	o.fields = max(o.fields, len(fields))
-	st := &vstate{shape: in.shape, fields: fields, keys: in.keys, adds: in.adds}
+	st := e.newVstate(vstate{shape: in.shape, fields: fields, keys: in.keys, adds: in.adds})
 	e.loops = append(e.loops, loopState{o, b, st})
 	return st
 }
@@ -1771,7 +2077,10 @@ func (e *escaper) backEdges() {
 // phi is the phi merging o's property k at b, made the first time it is
 // asked for: what o's predecessors' states have there.
 func (e *escaper) phi(o *virtual, b *Block, k int) *Value {
-	args := make([]*Value, len(b.Preds))
+	if p := e.phis[phiKey{b, o.id, k}]; p != nil {
+		return p
+	}
+	args := e.f.refsOf(len(b.Preds))
 	for j, pred := range b.Preds {
 		args[j] = o.out[pred.ID].fields[k]
 	}
@@ -1803,41 +2112,130 @@ func (e *escaper) phiOf(o *virtual, b *Block, k int, args []*Value) *Value {
 	return p
 }
 
+// objsInNode is where stateObjBuf lists the objects not made that node
+// nd, of height h, and its subtree name, each once, in slot order: found
+// the first time a flow round asks (nodeObjs), a node with one kid that
+// names any sharing that kid's list. An object that escapes after its
+// list is made stays in it, which its readers check.
+func (e *escaper) objsInNode(nd *slotNode, h int) nodeObjSpan {
+	sp := e.nodeObjs[nd.id]
+	if sp.start >= 0 {
+		return sp
+	}
+	if h == 0 {
+		start := int32(len(e.stateObjBuf))
+		for _, v := range nd.vals {
+			if r, o := e.roleOf(v); r == roleObj && !o.escaped {
+				dup := false
+				for _, prev := range e.stateObjBuf[start:] {
+					if prev == o {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					e.stateObjBuf = append(e.stateObjBuf, o)
+				}
+			}
+		}
+		sp = nodeObjSpan{start, int32(len(e.stateObjBuf))}
+		e.nodeObjs[nd.id] = sp
+		return sp
+	}
+	var only nodeObjSpan
+	nonEmpty := 0
+	for _, kid := range nd.kids {
+		ksp := e.objsInNode(kid, h-1)
+		if ksp.start != ksp.end {
+			nonEmpty++
+			only = ksp
+		}
+	}
+	if nonEmpty == 0 {
+		sp = nodeObjSpan{0, 0}
+		e.nodeObjs[nd.id] = sp
+		return sp
+	}
+	if nonEmpty == 1 {
+		e.nodeObjs[nd.id] = only
+		return only
+	}
+	start := int32(len(e.stateObjBuf))
+	for _, kid := range nd.kids {
+		ksp := e.nodeObjs[kid.id]
+		for _, o := range e.stateObjBuf[ksp.start:ksp.end] {
+			dup := false
+			for _, prev := range e.stateObjBuf[start:] {
+				if prev == o {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				e.stateObjBuf = append(e.stateObjBuf, o)
+			}
+		}
+	}
+	sp = nodeObjSpan{start, int32(len(e.stateObjBuf))}
+	e.nodeObjs[nd.id] = sp
+	return sp
+}
+
+// objsInState is the objects not made that s names, each once
+// (objsInNode): a list in stateObjBuf, for indexUses and record to read,
+// not write, which lasts until the flow round's end.
+func (e *escaper) objsInState(s *FrameState) []*virtual {
+	if s.slots == nil {
+		return nil
+	}
+	sp := e.objsInNode(s.slots, s.height)
+	if sp.start == sp.end {
+		return nil
+	}
+	return e.stateObjBuf[sp.start:sp.end]
+}
+
+// addSnap appends o's state from cur (and any non-escaped objects its
+// properties hold) to e.snapBuf[start:] if not already recorded there.
+func (e *escaper) addSnap(o *virtual, cur []*vstate, start int) {
+	for _, x := range e.snapBuf[start:] {
+		if x.o == o {
+			return
+		}
+	}
+	st := cur[o.id]
+	if st == nil {
+		e.escape(o)
+		return
+	}
+	e.snapBuf = append(e.snapBuf, escSnap{o, st})
+	if st.real != nil {
+		return
+	}
+	for _, x := range st.fields {
+		if r, w := e.roleOf(x); r == roleObj && !w.escaped {
+			e.addSnap(w, cur, start)
+		}
+	}
+}
+
 // record notes u, a frame state's use at a point, if the state names objects
 // not made there: their states, and those of the objects their properties
 // hold, which Go makes with them. An object whose state is not known there
 // escapes.
 func (e *escaper) record(u escState, cur []*vstate) {
-	var snap []escSnap
-	var add func(o *virtual)
-	add = func(o *virtual) {
-		for _, x := range snap {
-			if x.o == o {
-				return
-			}
-		}
-		st := cur[o.id]
-		if st == nil {
-			e.escape(o)
-			return
-		}
-		snap = append(snap, escSnap{o, st})
-		if st.real != nil {
-			return
-		}
-		for _, x := range st.fields {
-			if r, w := e.roleOf(x); r == roleObj && !w.escaped {
-				add(w)
-			}
+	objs := e.objsInState(u.s)
+	if len(objs) == 0 {
+		return
+	}
+	start := len(e.snapBuf)
+	for _, o := range objs {
+		if !o.escaped {
+			e.addSnap(o, cur, start)
 		}
 	}
-	for _, v := range u.s.All() {
-		if r, o := e.roleOf(v); r == roleObj && !o.escaped {
-			add(o)
-		}
-	}
-	if len(snap) != 0 {
-		u.snap = snap
+	if len(e.snapBuf) != start {
+		u.snap = e.snapBuf[start:len(e.snapBuf):len(e.snapBuf)]
 		e.uses = append(e.uses, u)
 	}
 }
@@ -1911,10 +2309,11 @@ func (e *escaper) homes() bool {
 	f := e.f
 	at := f.slotCount
 	for _, b := range f.Blocks {
-		for _, s := range []*FrameState{b.State, b.Header} {
-			if s != nil {
-				at = max(at, s.Own())
-			}
+		if b.State != nil {
+			at = max(at, b.State.Own())
+		}
+		if b.Header != nil {
+			at = max(at, b.Header.Own())
 		}
 		for _, v := range b.Values {
 			if v.State != nil {
@@ -1963,21 +2362,30 @@ func (e *escaper) word(o *virtual, w uint64) *Value {
 func (e *escaper) transform() {
 	f := e.f
 	// The states, rewritten: one for each set of the objects' states a
-	// state is used at.
+	// state is used at, indexed by FrameState.id with a flat linked slab.
 	type rewritten struct {
 		snap []escSnap
 		s    *FrameState
+		next int32
 	}
-	done := map[*FrameState][]rewritten{}
+	var doneHead []int32
+	var doneList []rewritten
+	if len(e.uses) != 0 {
+		doneHead = f.int32List(f.nextState)
+		doneList = make([]rewritten, 0, min(len(e.uses), f.nextState))
+	}
 	// A making exits to its user's state as it is, unless that names
 	// objects not made, which the uses below rewrite.
-	e.matState = make(map[*Value]*FrameState, len(e.making))
-	for v := range e.making {
-		e.matState[v] = v.State
+	if len(e.making) != 0 {
+		e.matState = make(map[*Value]*FrameState, len(e.making))
+		for v := range e.making {
+			e.matState[v] = v.State
+		}
 	}
 	for _, u := range e.uses {
 		var s *FrameState
-		for _, r := range done[u.s] {
+		for idx := doneHead[u.s.id]; idx != 0; idx = doneList[idx-1].next {
+			r := &doneList[idx-1]
 			if sameSnap(r.snap, u.snap) {
 				s = r.s
 				break
@@ -1985,7 +2393,8 @@ func (e *escaper) transform() {
 		}
 		if s == nil {
 			s = e.rewriteState(u.s, u.snap)
-			done[u.s] = append(done[u.s], rewritten{u.snap, s})
+			doneList = append(doneList, rewritten{snap: u.snap, s: s, next: doneHead[u.s.id]})
+			doneHead[u.s.id] = int32(len(doneList))
 		}
 		switch {
 		case u.mat:
@@ -1998,31 +2407,45 @@ func (e *escaper) transform() {
 			u.b.State = s
 		}
 	}
-	subst := map[*Value]*Value{}
-	drop := map[*Value]bool{}
+	oldNextID := f.nextID
+	subst := f.refsOf(oldNextID)
+	drop := f.bools(oldNextID)
+	var words map[*Block][]*Value
 	for _, o := range e.objs {
 		if !o.escaped {
-			drop[o.cell], drop[o.obj] = true, true
+			if o.cell != nil && o.cell.ID < oldNextID {
+				drop[o.cell.ID] = true
+			}
+			if o.obj != nil && o.obj.ID < oldNextID {
+				drop[o.obj.ID] = true
+			}
+			if o.phi != nil {
+				if ws := sortedWords(o); len(ws) != 0 {
+					if words == nil {
+						words = map[*Block][]*Value{}
+					}
+					words[o.phi.Block] = append(words[o.phi.Block], ws...)
+				}
+			}
 		}
 	}
-	// A merge's object's words are made in its phi's block, after the
-	// phis.
-	words := map[*Block][]*Value{}
-	for _, o := range e.objs {
-		if !o.escaped && o.phi != nil {
-			words[o.phi.Block] = append(words[o.phi.Block], sortedWords(o)...)
-		}
-	}
+	hasChecks := false
 	for _, b := range f.Blocks {
-		values := make([]*Value, 0, len(b.Values)+4)
 		pending := words[b]
-		for _, v := range b.Values {
+		out := 0
+		var grew []*Value
+		for i, v := range b.Values {
 			if pending != nil && v.Op != OpPhi {
-				values, pending = append(values, pending...), nil
+				for _, w := range pending {
+					grew, out = f.escEmit(b, grew, out, i, w)
+				}
+				pending = nil
 			}
 			for _, mp := range e.making[v] {
 				if !mp.o.escaped {
-					values = append(values, e.makeAt(b, v, mp)...)
+					for _, x := range e.makeAt(b, v, mp) {
+						grew, out = f.escEmit(b, grew, out, i, x)
+					}
 				}
 			}
 			for _, ra := range e.reals[v] {
@@ -2033,10 +2456,12 @@ func (e *escaper) transform() {
 				r, o = roleNone, nil
 			}
 			switch {
-			case drop[v]:
+			case v.ID < oldNextID && drop[v.ID]:
 				continue
 			case r == roleCall:
-				values = append(values, e.take(o)...)
+				for _, x := range e.take(o) {
+					grew, out = f.escEmit(b, grew, out, i, x)
+				}
 				continue
 			case r == rolePtr:
 				continue
@@ -2045,7 +2470,7 @@ func (e *escaper) transform() {
 					continue
 				}
 			}
-			p, ok := e.plans[v]
+			p, ok := e.getPlan(v)
 			if !ok {
 				if r == roleObj || r == roleKeep {
 					// Another value of the object -- a phi merging it with
@@ -2053,7 +2478,7 @@ func (e *escaper) transform() {
 					// code's, made into what they are.
 					continue
 				}
-				values = append(values, v)
+				grew, out = f.escEmit(b, grew, out, i, v)
 				continue
 			}
 			switch p.kind {
@@ -2062,38 +2487,47 @@ func (e *escaper) transform() {
 				if v.Op == OpLoadCell {
 					// An own property's cell's read: the value; the cell,
 					// which only such reads use, goes.
-					subst[v] = p.field
+					subst[v.ID] = p.field
 				}
 			case escUnbox:
 				u := e.guard(b, v, OpUnboxF64, Float64, p.field)
-				subst[v] = u
-				values = append(values, u)
+				subst[v.ID] = u
+				grew, out = f.escEmit(b, grew, out, i, u)
 			case escHolder:
 				c := e.guard(b, v, OpHolderCell, Source)
 				c.Key, c.Index = v.Key, p.index
-				chain := p.holders
-				f.cache(c).Holders = &chain
-				subst[v] = c
-				values = append(values, c)
+				f.cache(c).Holders = f.holderChain(p.holders)
+				subst[v.ID] = c
+				grew, out = f.escEmit(b, grew, out, i, c)
 			case escCheck:
 				c := e.guard(b, v, OpChainCheck, None)
 				f.cache(c).Add = p.add
-				values = append(values, c)
+				hasChecks = true
+				grew, out = f.escEmit(b, grew, out, i, c)
 			}
 		}
-		b.Values = append(values, pending...)
+		for _, w := range pending {
+			grew, out = f.escEmit(b, grew, out, len(b.Values)-1, w)
+		}
+		if grew != nil {
+			b.Values = grew
+		} else {
+			clear(b.Values[out:])
+			b.Values = b.Values[:out]
+		}
 		if x := e.controls[b]; x != nil {
 			b.Control = x
 		}
 	}
 	find := func(v *Value) *Value {
-		for {
-			w, ok := subst[v]
-			if !ok {
+		for v.ID < oldNextID {
+			w := subst[v.ID]
+			if w == nil {
 				return v
 			}
 			v = w
 		}
+		return v
 	}
 	// The phis the walks made that merge one value are that value, as the
 	// rounds' simplification makes them (simplify), here so that the pass
@@ -2113,12 +2547,14 @@ func (e *escaper) transform() {
 				v.Args[i] = find(a)
 			}
 			if w := simplify(f, v); w != nil {
-				subst[v] = w
+				subst[v.ID] = w
 			}
 		}
 	}
-	rewrite(f, find)
-	chainChecks(f)
+	rewriteChain(f, subst)
+	if hasChecks {
+		chainChecks(f)
+	}
 	for _, o := range e.objs {
 		if !o.escaped {
 			f.Virtuals++
@@ -2126,6 +2562,21 @@ func (e *escaper) transform() {
 	}
 	f.HomesEnd = max(f.HomesEnd, e.homeAt)
 	recount(f)
+}
+
+// escEmit writes x into b.Values in place at out while out <= i, and
+// switches once to a workspace-backed slice when a block expands.
+func (f *Func) escEmit(b *Block, grew []*Value, out, i int, x *Value) ([]*Value, int) {
+	if grew != nil {
+		return f.appendValue(grew, x), out
+	}
+	if out <= i {
+		b.Values[out] = x
+		return nil, out + 1
+	}
+	grew = f.refsOf(len(b.Values) + 4)[:0]
+	grew = append(grew, b.Values[:out]...)
+	return f.appendValue(grew, x), out
 }
 
 // makeAt is the code that makes mp's object before v: its pool's next
@@ -2143,7 +2594,7 @@ func (e *escaper) makeAt(b *Block, v *Value, mp *matPoint) []*Value {
 	call := f.slot()
 	call.Op, call.Type = OpCall, Tagged
 	at(call)
-	f.cache(call).Calls = []*CallSite{{Pool: mp.pool, Alloc: true, Literal: true, ThisSlot: -1}}
+	f.cache(call).Calls = f.oneSite(CallSite{Pool: mp.pool, Alloc: true, Literal: true, ThisSlot: -1})
 	call.Index = f.Keeps
 	f.Keeps++
 	cell := f.slot()
@@ -2253,6 +2704,63 @@ func sameSnap(a, b []escSnap) bool {
 	return true
 }
 
+// namedVal is what a rewritten state names in place of x: x itself
+// unless it is an object not made, else the object made where snap's
+// state of it has it, or its word (word) naming it by its home and its
+// properties' count. An object not made with no state in snap is a bug.
+func (e *escaper) namedVal(x *Value, snap []escSnap) *Value {
+	r, o := e.roleOf(x)
+	if r != roleObj || o.escaped {
+		return x
+	}
+	for _, y := range snap {
+		if y.o == o {
+			if y.st.real != nil {
+				return y.st.real
+			}
+			return e.word(o, abi.VirtualWord(o.home, len(y.st.fields)))
+		}
+	}
+	panic("ssa: an object not made with no state")
+}
+
+// rewriteSlotNode is rewriteState's rewrite of n's slots below own that
+// node nd, of height h, with first slot base, holds: each value named by
+// namedVal. A subtree the last flow round found names no object not made
+// (nodeObjs) is skipped.
+func (e *escaper) rewriteSlotNode(n *FrameState, nd *slotNode, h, base, own int, snap []escSnap) {
+	if int(nd.id) < len(e.nodeObjs) {
+		if sp := e.nodeObjs[nd.id]; sp.start >= 0 && sp.start == sp.end {
+			return
+		}
+	}
+	f := e.f
+	m := nd.mask
+	if h == 0 {
+		for _, x := range nd.vals {
+			k := bits.TrailingZeros64(m)
+			m &= m - 1
+			slot := base + k
+			if slot >= own {
+				return
+			}
+			if y := e.namedVal(x, snap); y != x {
+				f.setSlot(n, slot, y)
+			}
+		}
+		return
+	}
+	for _, kid := range nd.kids {
+		k := bits.TrailingZeros64(m)
+		m &= m - 1
+		childBase := base + k<<(slotShift*h)
+		if childBase >= own {
+			return
+		}
+		e.rewriteSlotNode(n, kid, h-1, childBase, own, snap)
+	}
+}
+
 // rewriteState is s with the objects snap has the states of named by their
 // words, their homes holding their shapes and their properties, which name
 // the objects not made among them so too.
@@ -2265,28 +2773,12 @@ func (e *escaper) rewriteState(s *FrameState, snap []escSnap) *FrameState {
 		}
 	}
 	n := f.newState(*s)
-	n.slots, n.height, n.n = nil, 0, end
+	n.shareSlots(s)
+	n.n = end
 	n.Virtual = end - s.Own()
 	f.openEdit()
-	named := func(x *Value) *Value {
-		r, o := e.roleOf(x)
-		if r != roleObj || o.escaped {
-			return x
-		}
-		for _, y := range snap {
-			if y.o == o {
-				if y.st.real != nil {
-					return y.st.real
-				}
-				return e.word(o, abi.VirtualWord(o.home, len(y.st.fields)))
-			}
-		}
-		panic("ssa: an object not made with no state")
-	}
-	for i, x := range s.All() {
-		if i < s.Own() {
-			f.setSlot(n, i, named(x))
-		}
+	if s.slots != nil {
+		e.rewriteSlotNode(n, s.slots, s.height, 0, s.Own(), snap)
 	}
 	for _, y := range snap {
 		o := y.o
@@ -2295,7 +2787,7 @@ func (e *escaper) rewriteState(s *FrameState, snap []escSnap) *FrameState {
 		}
 		f.setSlot(n, o.home, e.word(o, uint64(y.st.shape)))
 		for k, x := range y.st.fields {
-			f.setSlot(n, o.home+abi.VirtualFields+k, named(x))
+			f.setSlot(n, o.home+abi.VirtualFields+k, e.namedVal(x, snap))
 		}
 	}
 	return n

@@ -838,9 +838,9 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 	for _, b := range f.Blocks {
 		nb = max(nb, b.ID+1)
 	}
-	cand := f.ints(f.nextID)
+	cand := f.int32List(f.nextID)
 	for k, c := range cands {
-		cand[c.ID] = k + 1
+		cand[c.ID] = int32(k + 1)
 	}
 	w := (len(cands) + 63) / 64
 	// By block ID: what it uses (before defining it, as SSA has it), what
@@ -852,9 +852,11 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 	use, def, phiOut, in, out := sets[:nb*w], sets[nb*w:2*nb*w], sets[2*nb*w:3*nb*w], sets[3*nb*w:4*nb*w], sets[4*nb*w:]
 	row := func(s []uint64, b *Block) []uint64 { return s[b.ID*w : (b.ID+1)*w] }
 	add := func(s []uint64, v *Value) {
-		if v != nil && v.ID < len(cand) && cand[v.ID] != 0 {
-			k := cand[v.ID] - 1
-			s[k/64] |= 1 << (k % 64)
+		if v != nil && v.ID < len(cand) {
+			if k := cand[v.ID]; k != 0 {
+				k--
+				s[k/64] |= 1 << (k % 64)
+			}
 		}
 	}
 	// nodeAt is, by node ID, where a node's bitset is in nodeWords, plus
@@ -867,28 +869,56 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 		sc.liveNodeAt = nodeAt
 	}
 	var nodeBits func(nd *slotNode, h int) int
-	nodeBits = func(nd *slotNode, h int) int {
-		if at := nodeAt[nd.id]; at != 0 {
-			return int(at - 1)
-		}
-		at := len(nodeWords)
-		for range w {
-			nodeWords = append(nodeWords, 0)
-		}
-		if h == 0 {
-			for _, v := range nd.vals {
-				add(nodeWords[at:at+w], v)
+	// Of 64 candidates or fewer (w 1) a set is one word, which the walks
+	// below hold as a value, not a row of a table: the same walks.
+	if w == 1 {
+		nodeBits = func(nd *slotNode, h int) int {
+			if at := nodeAt[nd.id]; at != 0 {
+				return int(at - 1)
 			}
-		} else {
-			for _, kid := range nd.kids {
-				k := nodeBits(kid, h-1)
-				for j := range w {
-					nodeWords[at+j] |= nodeWords[k+j]
+			var mask uint64
+			if h == 0 {
+				for _, v := range nd.vals {
+					if v != nil && v.ID < len(cand) {
+						if k := cand[v.ID]; k != 0 {
+							mask |= 1 << (k - 1)
+						}
+					}
+				}
+			} else {
+				for _, kid := range nd.kids {
+					mask |= nodeWords[nodeBits(kid, h-1)]
 				}
 			}
+			at := len(nodeWords)
+			nodeWords = append(nodeWords, mask)
+			nodeAt[nd.id] = int32(at + 1)
+			return at
 		}
-		nodeAt[nd.id] = int32(at + 1)
-		return at
+	} else {
+		nodeBits = func(nd *slotNode, h int) int {
+			if at := nodeAt[nd.id]; at != 0 {
+				return int(at - 1)
+			}
+			at := len(nodeWords)
+			nodeWords = slices.Grow(nodeWords, w)
+			nodeWords = nodeWords[:at+w]
+			clear(nodeWords[at:])
+			if h == 0 {
+				for _, v := range nd.vals {
+					add(nodeWords[at:at+w], v)
+				}
+			} else {
+				for _, kid := range nd.kids {
+					k := nodeBits(kid, h-1)
+					for j := range w {
+						nodeWords[at+j] |= nodeWords[k+j]
+					}
+				}
+			}
+			nodeAt[nd.id] = int32(at + 1)
+			return at
+		}
 	}
 	states := func(s []uint64, st *FrameState) {
 		switch {
@@ -904,55 +934,142 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 			}
 		}
 	}
-	// uses adds what v uses, a phi's arguments aside.
-	uses := func(s []uint64, v *Value) {
-		for _, a := range v.Args {
-			add(s, a)
-		}
-		states(s, v.State)
-	}
-	for _, b := range f.Blocks {
-		u, d := row(use, b), row(def, b)
-		if b.Header != nil {
-			states(u, b.Header)
-		}
-		var last *FrameState
-		for _, v := range b.Values {
-			add(d, v)
-			if v.Op == OpPhi {
-				// A phi's argument is used at the end of its predecessor.
-				for j, a := range v.Args {
-					add(row(phiOut, b.Preds[j]), a)
+	// Each block's uses, definitions and phis' arguments.
+	if w == 1 {
+		for _, b := range f.Blocks {
+			var u0, d0 uint64
+			if st := b.Header; st != nil && st.slots != nil {
+				if memo {
+					u0 |= nodeWords[nodeBits(st.slots, st.height)]
+				} else {
+					for _, x := range st.All() {
+						if x != nil && x.ID < len(cand) {
+							if k := cand[x.ID]; k != 0 {
+								u0 |= 1 << (k - 1)
+							}
+						}
+					}
 				}
-				continue
 			}
-			for _, a := range v.Args {
-				add(u, a)
+			var last *FrameState
+			for _, v := range b.Values {
+				if k := cand[v.ID]; k != 0 {
+					d0 |= 1 << (k - 1)
+				}
+				if v.Op == OpPhi {
+					// A phi's argument is used at the end of its predecessor.
+					for j, a := range v.Args {
+						if k := cand[a.ID]; k != 0 {
+							phiOut[b.Preds[j].ID] |= 1 << (k - 1)
+						}
+					}
+					continue
+				}
+				for _, a := range v.Args {
+					if k := cand[a.ID]; k != 0 {
+						u0 |= 1 << (k - 1)
+					}
+				}
+				// The guards of an instruction share its state, added once.
+				if v.State != last {
+					last = v.State
+					if last != nil && last.slots != nil {
+						if memo {
+							u0 |= nodeWords[nodeBits(last.slots, last.height)]
+						} else {
+							for _, x := range last.All() {
+								if x != nil && x.ID < len(cand) {
+									if k := cand[x.ID]; k != 0 {
+										u0 |= 1 << (k - 1)
+									}
+								}
+							}
+						}
+					}
+				}
 			}
-			// The guards of an instruction share its state, added once.
-			if v.State != last {
-				states(u, v.State)
-				last = v.State
+			if c := b.Control; c != nil && c.ID < len(cand) {
+				if k := cand[c.ID]; k != 0 {
+					u0 |= 1 << (k - 1)
+				}
 			}
+			if st := b.State; st != nil && st.slots != nil {
+				if memo {
+					u0 |= nodeWords[nodeBits(st.slots, st.height)]
+				} else {
+					for _, x := range st.All() {
+						if x != nil && x.ID < len(cand) {
+							if k := cand[x.ID]; k != 0 {
+								u0 |= 1 << (k - 1)
+							}
+						}
+					}
+				}
+			}
+			use[b.ID], def[b.ID] = u0, d0
 		}
-		add(u, b.Control)
-		states(u, b.State)
+	} else {
+		for _, b := range f.Blocks {
+			u, d := row(use, b), row(def, b)
+			if b.Header != nil {
+				states(u, b.Header)
+			}
+			var last *FrameState
+			for _, v := range b.Values {
+				add(d, v)
+				if v.Op == OpPhi {
+					// A phi's argument is used at the end of its predecessor.
+					for j, a := range v.Args {
+						add(row(phiOut, b.Preds[j]), a)
+					}
+					continue
+				}
+				for _, a := range v.Args {
+					add(u, a)
+				}
+				// The guards of an instruction share its state, added once.
+				if v.State != last {
+					states(u, v.State)
+					last = v.State
+				}
+			}
+			add(u, b.Control)
+			states(u, b.State)
+		}
 	}
 	// The blocks are in reverse post-order: backward, a loop takes a
 	// second round or so.
-	for changed := true; changed; {
-		changed = false
-		for i := len(f.Blocks) - 1; i >= 0; i-- {
-			b := f.Blocks[i]
-			o, n, u, d, p := row(out, b), row(in, b), row(use, b), row(def, b), row(phiOut, b)
-			for j := range o {
-				x := p[j]
+	if w == 1 {
+		for changed := true; changed; {
+			changed = false
+			for i := len(f.Blocks) - 1; i >= 0; i-- {
+				b := f.Blocks[i]
+				id := b.ID
+				x := phiOut[id]
 				for _, s := range b.Succs {
-					x |= in[s.ID*w+j]
+					x |= in[s.ID]
 				}
-				o[j] = x
-				if y := (u[j] | x) &^ d[j]; y != n[j] {
-					n[j], changed = y, true
+				out[id] = x
+				if y := (use[id] | x) &^ def[id]; y != in[id] {
+					in[id], changed = y, true
+				}
+			}
+		}
+	} else {
+		for changed := true; changed; {
+			changed = false
+			for i := len(f.Blocks) - 1; i >= 0; i-- {
+				b := f.Blocks[i]
+				o, n, u, d, p := row(out, b), row(in, b), row(use, b), row(def, b), row(phiOut, b)
+				for j := range o {
+					x := p[j]
+					for _, s := range b.Succs {
+						x |= in[s.ID*w+j]
+					}
+					o[j] = x
+					if y := (u[j] | x) &^ d[j]; y != n[j] {
+						n[j], changed = y, true
+					}
 				}
 			}
 		}
@@ -976,6 +1093,10 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 		add(cur, b.Control)
 		states(cur, b.State)
 		next := k - 1
+		// A state is added once, as the guards of an instruction share
+		// it, until a candidate's definition takes a bit out of cur: added
+		// again before then, it would add nothing.
+		last := b.State
 		for i := len(b.Values) - 1; i >= 0 && next >= first; i-- {
 			v := b.Values[i]
 			if v == stores[next] {
@@ -993,9 +1114,16 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 			if v.ID < len(cand) && cand[v.ID] != 0 {
 				c := cand[v.ID] - 1
 				cur[c/64] &^= 1 << (c % 64)
+				last = nil
 			}
 			if v.Op != OpPhi {
-				uses(cur, v)
+				for _, a := range v.Args {
+					add(cur, a)
+				}
+				if v.State != last {
+					states(cur, v.State)
+					last = v.State
+				}
 			}
 		}
 	}

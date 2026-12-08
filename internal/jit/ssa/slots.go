@@ -135,6 +135,10 @@ func (f *Func) openEdit() { f.slotEdit++ }
 // its path that the edit did not make, as every other state that has
 // them keeps them as they are. Slot i is below s's Len.
 func (f *Func) setSlot(s *FrameState, i int, v *Value) {
+	if s.height == 0 && uint(i) < slotFan {
+		s.slots = f.putSlotLeaf(s.slots, i, v)
+		return
+	}
 	for i>>(slotShift*(s.height+1)) != 0 {
 		if v == nil {
 			return
@@ -145,13 +149,82 @@ func (f *Func) setSlot(s *FrameState, i int, v *Value) {
 			s.slots = r
 		}
 		s.height++
+		if int32(s.height) > f.maxSlotHeight {
+			f.maxSlotHeight = int32(s.height)
+		}
 	}
 	s.slots = f.putSlot(s.slots, s.height, i, v)
+}
+
+// putSlotLeaf is putSlot of a leaf, height 0, i's low bits the entry:
+// nd itself where it was the edit's or where nothing changes, a new node
+// with the change otherwise. setSlot calls it directly for a state whose
+// tree is one leaf and a slot within it.
+func (f *Func) putSlotLeaf(nd *slotNode, i int, v *Value) *slotNode {
+	bit := uint64(1) << (uint(i) & (slotFan - 1))
+	var mask uint64
+	if nd != nil {
+		mask = nd.mask
+	}
+	j := bits.OnesCount64(mask & (bit - 1))
+	has := mask&bit != 0
+	switch {
+	case v == nil && !has:
+		return nd
+	case v == nil && mask == bit:
+		return nil
+	case v == nil:
+		if nd.edit != f.slotEdit {
+			m := f.newSlotNode(0, len(nd.vals)-1)
+			m.mask = mask &^ bit
+			m.vals = append(append(m.vals, nd.vals[:j]...), nd.vals[j+1:]...)
+			return m
+		}
+		l := len(nd.vals)
+		copy(nd.vals[j:], nd.vals[j+1:])
+		nd.vals[l-1] = nil
+		nd.vals, nd.mask = nd.vals[:l-1], mask&^bit
+		return nd
+	case has:
+		if nd.vals[j] == v {
+			return nd
+		}
+		m := f.openSlotNode(nd, 0, 0)
+		m.vals[j] = v
+		return m
+	}
+	if nd == nil {
+		m := f.newSlotNode(0, 4)
+		m.mask = bit
+		m.vals = append(m.vals, v)
+		return m
+	}
+	if nd.edit != f.slotEdit {
+		m := f.newSlotNode(0, growSlots(len(nd.vals)+1))
+		m.mask = mask | bit
+		m.vals = append(m.vals, nd.vals[:j]...)
+		m.vals = append(m.vals, v)
+		m.vals = append(m.vals, nd.vals[j:]...)
+		return m
+	}
+	m := f.openSlotNode(nd, 0, 1)
+	if j == len(m.vals) {
+		m.vals = append(m.vals, v)
+	} else {
+		m.vals = append(m.vals, nil)
+		copy(m.vals[j+1:], m.vals[j:])
+		m.vals[j] = v
+	}
+	m.mask = mask | bit
+	return m
 }
 
 // putSlot is nd, of height h, with slot i holding v, or none for nil:
 // nd itself where it was the edit's, or where nothing changes.
 func (f *Func) putSlot(nd *slotNode, h, i int, v *Value) *slotNode {
+	if h == 0 {
+		return f.putSlotLeaf(nd, i, v)
+	}
 	bit := uint64(1) << (uint(i>>(slotShift*h)) & (slotFan - 1))
 	var mask uint64
 	if nd != nil {
@@ -159,33 +232,6 @@ func (f *Func) putSlot(nd *slotNode, h, i int, v *Value) *slotNode {
 	}
 	j := bits.OnesCount64(mask & (bit - 1))
 	has := mask&bit != 0
-	if h == 0 {
-		switch {
-		case v == nil && !has:
-			return nd
-		case v == nil && mask == bit:
-			return nil
-		case v == nil:
-			m := f.openSlotNode(nd, h, 0)
-			l := len(m.vals)
-			copy(m.vals[j:], m.vals[j+1:])
-			m.vals[l-1] = nil
-			m.vals, m.mask = m.vals[:l-1], m.mask&^bit
-			return m
-		case has:
-			if nd.vals[j] == v {
-				return nd
-			}
-			m := f.openSlotNode(nd, h, 0)
-			m.vals[j] = v
-			return m
-		}
-		m := f.openSlotNode(nd, h, 1)
-		m.vals = append(m.vals, nil)
-		copy(m.vals[j+1:], m.vals[j:])
-		m.vals[j], m.mask = v, m.mask|bit
-		return m
-	}
 	var kid *slotNode
 	if has {
 		kid = nd.kids[j]
@@ -209,9 +255,14 @@ func (f *Func) putSlot(nd *slotNode, h, i int, v *Value) *slotNode {
 		return m
 	}
 	m := f.openSlotNode(nd, h, 1)
-	m.kids = append(m.kids, nil)
-	copy(m.kids[j+1:], m.kids[j:])
-	m.kids[j], m.mask = nk, m.mask|bit
+	if j == len(m.kids) {
+		m.kids = append(m.kids, nk)
+	} else {
+		m.kids = append(m.kids, nil)
+		copy(m.kids[j+1:], m.kids[j:])
+		m.kids[j] = nk
+	}
+	m.mask = m.mask | bit
 	return m
 }
 
@@ -230,9 +281,14 @@ func (f *Func) openSlotNode(nd *slotNode, h, more int) *slotNode {
 	if nd == nil {
 		return f.newSlotNode(h, more)
 	}
-	m := f.newSlotNode(h, len(nd.vals)+len(nd.kids)+more)
+	if h == 0 {
+		m := f.newSlotNode(0, len(nd.vals)+more)
+		m.mask = nd.mask
+		m.vals = append(m.vals, nd.vals...)
+		return m
+	}
+	m := f.newSlotNode(h, len(nd.kids)+more)
 	m.mask = nd.mask
-	m.vals = append(m.vals, nd.vals...)
 	m.kids = append(m.kids, nd.kids...)
 	return m
 }
@@ -351,10 +407,31 @@ func (f *Func) slotWeights(states []*FrameState, weights []int) {
 	n := int(f.nextNode)
 	w := f.ints(n)
 	seen := f.bools(n)
+	if f.maxSlotHeight == 0 {
+		for _, s := range states {
+			if nd := s.slots; nd != nil {
+				w[nd.id] += weights[s.id]
+			}
+		}
+		for _, s := range states {
+			nd := s.slots
+			if nd == nil || seen[nd.id] {
+				continue
+			}
+			seen[nd.id] = true
+			if x := w[nd.id]; x != 0 {
+				for _, v := range nd.vals {
+					v.Uses += x
+				}
+			}
+		}
+		return
+	}
 	sc := f.scr()
 	// The nodes in the order a walk from the roots finished them: each
 	// after every node it has.
 	order, walk := sc.slotOrder[:0], sc.slotWalk[:0]
+	maxWalk := 0
 	for _, s := range states {
 		if s.slots == nil {
 			continue
@@ -365,6 +442,9 @@ func (f *Func) slotWeights(states []*FrameState, weights []int) {
 		}
 		seen[s.slots.id] = true
 		walk = append(walk, slotAt{nd: s.slots, h: int32(s.height)})
+		if len(walk) > maxWalk {
+			maxWalk = len(walk)
+		}
 		for len(walk) > 0 {
 			top := &walk[len(walk)-1]
 			if int(top.next) < len(top.nd.kids) {
@@ -373,6 +453,9 @@ func (f *Func) slotWeights(states []*FrameState, weights []int) {
 				if !seen[kid.id] {
 					seen[kid.id] = true
 					walk = append(walk, slotAt{nd: kid, h: top.h - 1})
+					if len(walk) > maxWalk {
+						maxWalk = len(walk)
+					}
 				}
 				continue
 			}
@@ -397,7 +480,7 @@ func (f *Func) slotWeights(states []*FrameState, weights []int) {
 		}
 	}
 	clear(order)
-	clear(walk[:cap(walk)])
+	clear(walk[:maxWalk])
 	sc.slotOrder, sc.slotWalk = order[:0], walk[:0]
 }
 
@@ -547,13 +630,26 @@ type slotWalkAt struct {
 // its first slot: for a pass that does for each slot of a state what the
 // states asking for its node ask together, as slotWeights sums their
 // weights from the roots down, each node met once however many states
-// share it.
+// share it. The order among nodes neither of which has the other is not
+// to be relied on: where every root is a leaf (Func's maxSlotHeight 0),
+// the roots are visited as the states first name them, and otherwise
+// in a reverse post-order of the walks from them.
 func (w *SlotWalk) Walk(f *Func, states []*FrameState, visit func(nd *SlotNode, h, base int)) {
 	if n := int(f.nextNode); len(w.seen) < n {
 		w.seen = make([]int32, max(n, 2*len(w.seen)))
 		w.mark = 0
 	}
 	w.mark++
+	if f.maxSlotHeight == 0 {
+		seen, mark := w.seen, w.mark
+		for _, s := range states {
+			if nd := s.slots; nd != nil && seen[nd.id] != mark {
+				seen[nd.id] = mark
+				visit(nd, 0, 0)
+			}
+		}
+		return
+	}
 	order, stack := w.order[:0], w.stack[:0]
 	for _, s := range states {
 		if s.slots == nil || w.seen[s.slots.id] == w.mark {

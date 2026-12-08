@@ -79,6 +79,7 @@ func Optimize(f *Func) {
 	// unboxing.
 	f.checkPass("the build")
 	escaped := false
+	substDirty := true
 rounds:
 	for round := 0; round < 32; round++ {
 		// Phis are unboxed first, so that the boxes and unboxings it makes
@@ -95,7 +96,11 @@ rounds:
 		}
 		first, last, guards = idTable(sc.first, f.nextID), idTable(sc.last, f.nextID), guards[:0]
 		sc.first, sc.last = first, last
-		subst = idTable(subst, f.nextID)
+		if substDirty || len(subst) < f.nextID {
+			subst = idTable(subst, f.nextID)
+		} else {
+			subst = subst[:f.nextID]
+		}
 		replaced := false
 		find := func(v *Value) *Value {
 			for v.ID < len(subst) && subst[v.ID] != nil {
@@ -106,11 +111,15 @@ rounds:
 		changed, rewritten := unboxed, false
 		for _, b := range f.Blocks {
 			for _, v := range b.Values {
-				if subst[v.ID] != nil {
-					continue
-				}
-				for i, a := range v.Args {
-					v.Args[i] = find(a)
+				if replaced {
+					if subst[v.ID] != nil {
+						continue
+					}
+					for i, a := range v.Args {
+						if a.ID < len(subst) && subst[a.ID] != nil {
+							v.Args[i] = find(a)
+						}
+					}
 				}
 				op := v.Op
 				if w := simplify(f, v); w != nil {
@@ -136,20 +145,21 @@ rounds:
 						}
 						meet(OpCheckInit, v.Args[0], v)
 					}
-				}
-				// A guard of one operand repeats another of the same op and
-				// operand; one of more operands is never merged, since the
-				// key names only the first.
-				if v.Op.isGuard() && v.Op != OpCheckInit && !v.Op.readsMemory() && len(v.Args) == 1 {
-					if w := repeated(v.Op, v.Args[0], b, v); w != nil {
-						subst[v.ID], replaced = w, true
-						changed = true
-						continue
+					// A guard of one operand repeats another of the same op and
+					// operand; one of more operands is never merged, since the
+					// key names only the first.
+					if v.Op.isGuard() && v.Op != OpCheckInit && !v.Op.readsMemory() {
+						if w := repeated(v.Op, v.Args[0], b, v); w != nil {
+							subst[v.ID], replaced = w, true
+							changed = true
+							continue
+						}
+						meet(v.Op, v.Args[0], v)
 					}
-					meet(v.Op, v.Args[0], v)
 				}
 			}
 		}
+		substDirty = replaced
 		if replaced {
 			rewriteChain(f, subst)
 		}
@@ -187,9 +197,13 @@ rounds:
 	}
 	if !escaped {
 		escaped = true
-		if scalarReplace(f) {
-			f.checkPass("escape analysis")
+		var ok bool
+		ok, dom = scalarReplace(f, dom)
+		if dom == nil {
 			dom = dominators(f)
+		}
+		if ok {
+			f.checkPass("escape analysis")
 			goto rounds
 		}
 	}
@@ -510,67 +524,6 @@ func unboxPhis(f *Func) bool {
 	// By value ID: n bounds the IDs of the values there are now; the values
 	// this pass makes are numbered from n.
 	n := f.nextID
-	// The candidates, in block order, and what guards unbox: evidence is an
-	// unboxing that speculates, as arithmetic makes. One that exits to Go (a
-	// comparison, a property write, a remainder) marks a site that takes any
-	// value, which says nothing of the phi's: counting it had the entry
-	// speculate a receiver written to a property is a number, and fail
-	// every call.
-	phis, guarded, unboxes := f.scr().phis[:0], f.scr().work[:0], f.scr().boxes[:0]
-	// The values and controls that use each box, by ID -- not the frame
-	// states, which make a box at an exit alone (mir's lazy): a phi the
-	// boxes of numbers merge, each used by it alone, is unboxed with no
-	// other evidence (below).
-	boxUses := f.ints(n)
-	for _, b := range f.Blocks {
-		if c := b.Control; c != nil && c.Op == OpBoxF64 {
-			boxUses[c.ID]++
-		}
-		for _, v := range b.Values {
-			for _, a := range v.Args {
-				if a.Op == OpBoxF64 {
-					boxUses[a.ID]++
-				}
-			}
-			switch {
-			case v.Op == OpPhi && v.Type == Tagged && !trivialPhi(v):
-				// A trivial phi is the value it carries, which this round
-				// makes it: unboxed, it would speculate on an entry's slot
-				// where only one path used it as a number.
-				phis = append(phis, v)
-			case v.Op == OpUnboxF64 && ir.ExitKind(v.Aux) == ir.GuardExit:
-				guarded = append(guarded, v.Args[0])
-			case v.Op == OpUnboxF64:
-				unboxes = append(unboxes, v.Args[0])
-			}
-		}
-	}
-	// Kept for the next round.
-	f.scr().phis, f.scr().work, f.scr().boxes = phis[:0], guarded[:0], unboxes[:0]
-	if len(phis) == 0 {
-		return false
-	}
-	// Six tables of flags and two of values, by ID, from scratch the
-	// Func keeps: the candidates, their uses that unbox them speculating
-	// and not, the candidates that speculate (an entry's slot among their
-	// arguments, or a candidate that does), and those with a reason of
-	// either kind.
-	flags := idTable(f.scr().flags, 6*n)
-	f.scr().flags = flags
-	cand, unboxedUse, boxed := flags[:n:n], flags[n:2*n:2*n], flags[2*n:3*n:3*n]
-	anyUse, spec, anyBoxed := flags[3*n:4*n:4*n], flags[4*n:5*n:5*n], flags[5*n:]
-	vals := idTable(f.scr().vals, 2*n)
-	f.scr().vals = vals
-	for _, v := range phis {
-		cand[v.ID] = true
-	}
-	for _, a := range guarded {
-		unboxedUse[a.ID] = true
-	}
-	for _, a := range unboxes {
-		anyUse[a.ID] = true
-	}
-	isCand := func(a *Value) bool { return a.ID < n && cand[a.ID] }
 	numeric := func(a *Value) bool {
 		return a.Op == OpBoxF64 || a.Op == OpConst && a.Const.Kind == ir.Number
 	}
@@ -581,9 +534,127 @@ func unboxPhis(f *Func) bool {
 		upvalue := a.Op == OpLoadCell && (a.Args[0].Op == OpUpvalueCell || a.Args[0].Op == OpLocalCell)
 		return upvalue && a.State != nil || (a.Op == OpLoadSlot || upvalue) && a.Block.PC < 0 && !a.Block.Generic
 	}
+	// The candidates, in block order, and what guards unbox: evidence is an
+	// unboxing that speculates, as arithmetic makes. One that exits to Go (a
+	// comparison, a property write, a remainder) marks a site that takes any
+	// value, which says nothing of the phi's: counting it had the entry
+	// speculate a receiver written to a property is a number, and fail
+	// every call.
+	phis, guarded, unboxes := f.scr().phis[:0], f.scr().work[:0], f.scr().boxes[:0]
+	hasBox := false
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpPhi {
+				break
+			}
+			if v.Type == Tagged && !trivialPhi(v) {
+				// A trivial phi is the value it carries, which this round
+				// makes it: unboxed, it would speculate on an entry's slot
+				// where only one path used it as a number.
+				// One of an operand that cannot be unboxed -- not a box, a
+				// numeric constant, a tagged phi or a slot loaded at an
+				// entry (loaded) -- is no candidate.
+				ok := true
+				phiBox := false
+				for _, a := range v.Args {
+					if a.Op == OpBoxF64 {
+						phiBox = true
+						continue
+					}
+					if a.Op == OpConst && a.Const.Kind == ir.Number || a.Op == OpPhi && a.Type == Tagged || loaded(a) {
+						continue
+					}
+					ok = false
+					break
+				}
+				if ok {
+					phis = append(phis, v)
+					if phiBox {
+						hasBox = true
+					}
+				}
+			}
+		}
+	}
+	if len(phis) == 0 {
+		f.scr().phis = phis[:0]
+		return false
+	}
+	// The values and controls that use each box, by ID -- not the frame
+	// states, which make a box at an exit alone (mir's lazy): a phi the
+	// boxes of numbers merge, each used by it alone, is unboxed with no
+	// other evidence (below).
+	var boxUses []int32
+	if hasBox {
+		boxUses = f.int32List(n)
+		for _, b := range f.Blocks {
+			if c := b.Control; c != nil && c.Op == OpBoxF64 {
+				boxUses[c.ID]++
+			}
+			for _, v := range b.Values {
+				for _, a := range v.Args {
+					if a.Op == OpBoxF64 {
+						boxUses[a.ID]++
+					}
+				}
+				if v.Op == OpUnboxF64 {
+					if ir.ExitKind(v.Aux) == ir.GuardExit {
+						guarded = append(guarded, v.Args[0])
+					} else {
+						unboxes = append(unboxes, v.Args[0])
+					}
+				}
+			}
+		}
+	} else {
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				if v.Op == OpUnboxF64 {
+					if ir.ExitKind(v.Aux) == ir.GuardExit {
+						guarded = append(guarded, v.Args[0])
+					} else {
+						unboxes = append(unboxes, v.Args[0])
+					}
+				}
+			}
+		}
+	}
+	// Kept for the next round.
+	f.scr().phis, f.scr().work, f.scr().boxes = phis[:0], guarded[:0], unboxes[:0]
+	// By ID, from scratch the Func keeps: the candidates (cand, which
+	// candUsers reads); and, a byte each, from the workspace if there is
+	// one, the filter's flags: a use that unboxes the value speculating
+	// (pfUnboxedUse) and one that does not (pfAnyUse), a candidate that
+	// speculates (pfSpec) -- an entry's slot among its arguments, or a
+	// candidate that does -- and those with a reason of either kind
+	// (pfBoxed, pfAnyBoxed). The two tables of values (vals) are taken
+	// below once a candidate is left.
+	const (
+		pfUnboxedUse uint8 = 1 << iota
+		pfBoxed
+		pfAnyUse
+		pfSpec
+		pfAnyBoxed
+	)
+	cand := idTable(f.scr().flags, n)
+	f.scr().flags = cand
+	pf := f.bytes(n)
+	for _, v := range phis {
+		cand[v.ID] = true
+	}
+	for _, a := range guarded {
+		pf[a.ID] |= pfUnboxedUse
+	}
+	for _, a := range unboxes {
+		pf[a.ID] |= pfAnyUse
+	}
+	isCand := func(a *Value) bool { return a.ID < n && cand[a.ID] }
 	// candBoxUses counts, of each box, the uses by the candidates left,
 	// found again at each pass of the filter below.
-	candBoxUses := f.ints(n)
+	var candBoxUses []int32
+	if hasBox {
+		candBoxUses = f.int32List(n)
+	}
 	// merged reports whether v merges numbers alone -- the boxes of
 	// float64s, numeric constants, entry slots a guard unboxes already, at
 	// least one box -- each box used by candidates alone, v among them:
@@ -596,6 +667,9 @@ func unboxPhis(f *Func) bool {
 	// phi; the box is the loop header's phi's too, which unboxed first had
 	// left this one to the next round, a round more for every such loop.
 	merged := func(v *Value) bool {
+		if !hasBox {
+			return false
+		}
 		box := false
 		for _, a := range v.Args {
 			switch {
@@ -605,7 +679,7 @@ func unboxPhis(f *Func) bool {
 				}
 				box = true
 			case a.Op == OpConst && a.Const.Kind == ir.Number:
-			case loaded(a) && unboxedUse[a.ID]:
+			case loaded(a) && pf[a.ID]&pfUnboxedUse != 0:
 				// An entry's slot already unboxed by a guard, which a
 				// loop's number carried past its end from the entry's
 				// way around it -- a parameter the loop reads -- is.
@@ -664,11 +738,16 @@ func unboxPhis(f *Func) bool {
 			}
 		}
 		live = live[:k]
-		clear(candBoxUses)
-		for _, v := range live {
-			for _, a := range v.Args {
-				if a.Op == OpBoxF64 && a.ID < n {
-					candBoxUses[a.ID]++
+		if len(live) == 0 {
+			break
+		}
+		if hasBox {
+			clear(candBoxUses)
+			for _, v := range live {
+				for _, a := range v.Args {
+					if a.Op == OpBoxF64 && a.ID < n {
+						candBoxUses[a.ID]++
+					}
 				}
 			}
 		}
@@ -676,12 +755,12 @@ func unboxPhis(f *Func) bool {
 		// through candidates; spec flows through each candidate's users as
 		// candUsers listed them, of every phi.
 		for _, v := range live {
-			boxed[v.ID] = false
+			pf[v.ID] &^= pfBoxed
 		}
 		stack := guarded[:0]
 		for _, v := range live {
-			if cand[v.ID] && (unboxedUse[v.ID] || merged(v)) {
-				boxed[v.ID] = true
+			if cand[v.ID] && (pf[v.ID]&pfUnboxedUse != 0 || merged(v)) {
+				pf[v.ID] |= pfBoxed
 				stack = append(stack, v)
 			}
 		}
@@ -689,8 +768,8 @@ func unboxPhis(f *Func) bool {
 			v := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			for _, a := range v.Args {
-				if isCand(a) && !boxed[a.ID] {
-					boxed[a.ID] = true
+				if isCand(a) && pf[a.ID]&pfBoxed == 0 {
+					pf[a.ID] |= pfBoxed
 					stack = append(stack, a)
 				}
 			}
@@ -699,14 +778,14 @@ func unboxPhis(f *Func) bool {
 		// asked for only where a candidate without the other has one.
 		weak := false
 		for _, v := range live {
-			weak = weak || cand[v.ID] && !boxed[v.ID] && anyUse[v.ID]
+			weak = weak || cand[v.ID] && pf[v.ID]&pfBoxed == 0 && pf[v.ID]&pfAnyUse != 0
 		}
 		if weak {
 			for _, v := range live {
-				anyBoxed[v.ID] = false
+				pf[v.ID] &^= pfAnyBoxed
 			}
 			for _, v := range phis {
-				spec[v.ID] = false
+				pf[v.ID] &^= pfSpec
 			}
 		}
 		// The candidates that speculate: an entry's slot among their
@@ -722,7 +801,7 @@ func unboxPhis(f *Func) bool {
 			}
 			for _, a := range v.Args {
 				if !numeric(a) && !isCand(a) {
-					spec[v.ID] = true
+					pf[v.ID] |= pfSpec
 					stack = append(stack, v)
 					seeds = true
 					break
@@ -737,8 +816,8 @@ func unboxPhis(f *Func) bool {
 				v := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				for _, u := range list[idx[v.ID]:idx[v.ID+1]] {
-					if !spec[u.ID] {
-						spec[u.ID] = true
+					if pf[u.ID]&pfSpec == 0 {
+						pf[u.ID] |= pfSpec
 						stack = append(stack, u)
 					}
 				}
@@ -749,8 +828,8 @@ func unboxPhis(f *Func) bool {
 			if !weak {
 				break
 			}
-			if cand[v.ID] && !spec[v.ID] && (anyUse[v.ID] || unboxedUse[v.ID]) {
-				anyBoxed[v.ID] = true
+			if cand[v.ID] && pf[v.ID]&pfSpec == 0 && pf[v.ID]&(pfAnyUse|pfUnboxedUse) != 0 {
+				pf[v.ID] |= pfAnyBoxed
 				stack = append(stack, v)
 			}
 		}
@@ -758,8 +837,8 @@ func unboxPhis(f *Func) bool {
 			v := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			for _, a := range v.Args {
-				if isCand(a) && !spec[a.ID] && !anyBoxed[a.ID] {
-					anyBoxed[a.ID] = true
+				if isCand(a) && pf[a.ID]&(pfSpec|pfAnyBoxed) == 0 {
+					pf[a.ID] |= pfAnyBoxed
 					stack = append(stack, a)
 				}
 			}
@@ -767,7 +846,7 @@ func unboxPhis(f *Func) bool {
 		guarded = stack[:0]
 		f.scr().work = guarded
 		for _, v := range live {
-			if cand[v.ID] && !boxed[v.ID] && (!weak || !anyBoxed[v.ID]) {
+			if cand[v.ID] && pf[v.ID]&pfBoxed == 0 && (!weak || pf[v.ID]&pfAnyBoxed == 0) {
 				cand[v.ID] = false
 				changed = true
 			}
@@ -775,18 +854,21 @@ func unboxPhis(f *Func) bool {
 	}
 	// In block order: value numbers, and so register allocation and code,
 	// must not vary from one compilation to the next.
-	fp := vals[:n:n]
 	ordered := f.scr().ordered[:0]
 	for _, v := range live {
 		if cand[v.ID] {
-			p := f.alloc(Value{Op: OpPhi, Type: Float64, Block: v.Block})
-			fp[v.ID] = p
 			ordered = append(ordered, v)
 		}
 	}
 	f.scr().ordered = ordered[:0]
 	if len(ordered) == 0 {
 		return false
+	}
+	vals := idTable(f.scr().vals, 2*n)
+	f.scr().vals = vals
+	fp := vals[:n:n]
+	for _, v := range ordered {
+		fp[v.ID] = f.alloc(Value{Op: OpPhi, Type: Float64, Block: v.Block})
 	}
 	unboxed := vals[n:]
 	for _, v := range ordered {
@@ -1185,40 +1267,76 @@ func candUsers(f *Func, phis []*Value, cand []bool, n int) (idx []int32, list []
 // at every entry stayed live; read again, it holds nothing until used, as
 // a slot loaded at an entry does in mir. What unboxPhis made a number is no
 // longer a tagged phi, and stays as it is.
+//
+// It reports whether the sweep after it (Optimize's removeDead) runs:
+// wherever the function has a tagged phi and reads a captured binding's
+// cell, whether or not a phi was rewritten, so that what the rounds
+// before left dead goes in every such function alike.
 func rematerializeUpvalues(f *Func) bool {
 	// cand, by ID, is a phi's cell -- its captured binding's index plus
 	// one -- or pending, for one whose arguments so far are such phis, or
 	// none or failed.
 	const none, failed, pending = 0, -1, -2
-	var cand []int32
-	phis := f.scr().phis[:0]
-	loads := false
+	sc := f.scr()
+	phis := sc.phis[:0]
+	hasLoad, tagged := false, false
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
-			if v.Op == OpPhi && v.Type == Tagged {
-				phis = append(phis, v)
+			if v.Op != OpPhi {
+				break
 			}
-			loads = loads || v.Op == OpLoadCell && v.Args[0].Op == OpUpvalueCell && v.Args[0].Aux < 2
+			if v.Type != Tagged {
+				continue
+			}
+			tagged = true
+			want := int32(pending)
+			ok := true
+			for _, a := range v.Args {
+				if a.Op == OpLoadCell && a.Args[0].Op == OpUpvalueCell && a.Args[0].Aux < 2 {
+					k := int32(2*a.Args[0].Index+a.Args[0].Aux) + 1
+					if want != pending && want != k {
+						ok = false
+						break
+					}
+					want = k
+				} else if a.Op != OpPhi || a.Type != Tagged {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				phis = append(phis, v)
+				if want != pending {
+					hasLoad = true
+				}
+			}
 		}
 	}
-	f.scr().phis = phis[:0]
-	if !loads || len(phis) == 0 {
-		return false
+	sc.phis = phis[:0]
+	if !hasLoad {
+		// No phi merges a cell's reads: nothing to rewrite. The sweep
+		// after (Optimize) still runs where the function has a tagged
+		// phi and reads a captured binding's cell, as wherever a phi
+		// may be rewritten.
+		return tagged && readsUpvalueCell(f)
 	}
-	sc := f.scr()
-	cand = idTable(sc.upvalueCand, f.nextID)
+	cand := idTable(sc.upvalueCand, f.nextID)
 	sc.upvalueCand = cand
 	for _, v := range phis {
 		cand[v.ID] = pending
 	}
 	// One a loop header's state names, for a local that copied the
 	// binding, is there before the read would be.
-	for _, b := range f.Blocks {
-		if b.Header != nil && b.PC >= 0 {
-			for _, v := range b.Header.All() {
-				if v.Op == OpPhi && v.Block == b {
-					cand[v.ID] = failed
-				}
+	var prevBlk *Block
+	for _, v := range phis {
+		b := v.Block
+		if b == prevBlk || b.Header == nil || b.PC < 0 {
+			continue
+		}
+		prevBlk = b
+		for _, h := range b.Header.All() {
+			if h.Op == OpPhi && h.Block == b && h.ID < len(cand) && cand[h.ID] != none {
+				cand[h.ID] = failed
 			}
 		}
 	}
@@ -1227,6 +1345,7 @@ func rematerializeUpvalues(f *Func) bool {
 	// pending taken for the same cell.
 	for changed := true; changed; {
 		changed = false
+		w := 0
 		for _, v := range phis {
 			if cand[v.ID] == failed {
 				continue
@@ -1257,7 +1376,24 @@ func rematerializeUpvalues(f *Func) bool {
 			if want != cand[v.ID] {
 				cand[v.ID], changed = want, true
 			}
+			if want != failed {
+				phis[w] = v
+				w++
+			}
 		}
+		phis = phis[:w]
+	}
+	any := false
+	for _, v := range phis {
+		if cand[v.ID] > 0 {
+			any = true
+			break
+		}
+	}
+	if !any {
+		// Swept all the same (Optimize): what the rounds left dead goes
+		// wherever a phi may have been rewritten.
+		return true
 	}
 	// Each phi of a cell's loads becomes a load of the cell itself, after
 	// the block's phis, its users its own still: a load made beside it,
@@ -1265,13 +1401,19 @@ func rematerializeUpvalues(f *Func) bool {
 	// function for a few phis. It is numbered, and its uses counted, as
 	// that load was -- after its cell, none until recount -- which the
 	// passes after it read.
-	for _, b := range f.Blocks {
+	prevBlk = nil
+	for _, p := range phis {
+		b := p.Block
+		if b == prevBlk || p.ID >= len(cand) || cand[p.ID] <= 0 {
+			continue
+		}
+		prevBlk = b
 		var reads []*Value
 		at := 0
 		for at < len(b.Values) && b.Values[at].Op == OpPhi {
 			v := b.Values[at]
 			at++
-			if cand[v.ID] <= 0 {
+			if v.ID >= len(cand) || cand[v.ID] <= 0 {
 				continue
 			}
 			k := int(cand[v.ID] - 1)
@@ -1294,9 +1436,21 @@ func rematerializeUpvalues(f *Func) bool {
 		values = append(values, reads...)
 		b.Values = append(values, b.Values[at:]...)
 	}
-	// Swept after (Optimize) whether or not a phi was: what the rounds left
-	// dead goes too, as it went after the rewrite.
 	return true
+}
+
+// readsUpvalueCell reports whether f reads a captured binding's cell or a
+// captured local's of its own (an OpLoadCell of an OpUpvalueCell of Aux
+// 0 or 1).
+func readsUpvalueCell(f *Func) bool {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == OpLoadCell && v.Args[0].Op == OpUpvalueCell && v.Args[0].Aux < 2 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // trivialPhi reports a phi whose arguments are one value, or itself.
@@ -1314,41 +1468,54 @@ func trivialPhi(phi *Value) bool {
 	return true
 }
 
+// rewriteSlotsChain is rewriteChain's rewrite of the slots of node nd's
+// subtree: each value replaced, in place, with the end of its chain in
+// subst. A node seen marks is done already; each is marked as it is
+// done.
+func rewriteSlotsChain(nd *slotNode, seen []bool, subst []*Value) {
+	if seen[nd.id] {
+		return
+	}
+	seen[nd.id] = true
+	n := len(subst)
+	for j, v := range nd.vals {
+		if v.ID < n && subst[v.ID] != nil {
+			for v.ID < n && subst[v.ID] != nil {
+				v = subst[v.ID]
+			}
+			nd.vals[j] = v
+		}
+	}
+	for _, kid := range nd.kids {
+		rewriteSlotsChain(kid, seen, subst)
+	}
+}
+
 // rewriteChain is rewrite of what subst says, by value ID, each value is
 // replaced with, followed to its end: its walk with the look-up in line,
 // at every value, operand and slot, where a call of a function's value,
 // which cannot be, had been a third of the walk's time.
 func rewriteChain(f *Func, subst []*Value) {
+	n := len(subst)
 	find := func(v *Value) *Value {
-		for v.ID < len(subst) && subst[v.ID] != nil {
+		for v.ID < n && subst[v.ID] != nil {
 			v = subst[v.ID]
 		}
 		return v
 	}
 	// A node of states' slots is rewritten once, for every state that has
-	// it (rewriteSlots).
+	// it (rewriteSlotsChain).
 	seen := f.bools(int(f.nextNode))
-	inSlot := func(v *Value) *Value {
-		if v.ID < len(subst) && subst[v.ID] != nil {
-			return find(v)
-		}
-		return v
-	}
-	state := func(s *FrameState) {
-		if s != nil {
-			rewriteSlots(s, seen, inSlot)
-		}
-	}
 	for _, b := range f.Blocks {
 		kept := b.Values[:0]
 		// The guards of an instruction share its state, rewritten once.
 		var last *FrameState
 		for _, v := range b.Values {
-			if v.ID < len(subst) && subst[v.ID] != nil {
+			if v.ID < n && subst[v.ID] != nil {
 				continue
 			}
 			for i, a := range v.Args {
-				if a != nil && a.ID < len(subst) && subst[a.ID] != nil {
+				if a != nil && a.ID < n && subst[a.ID] != nil {
 					v.Args[i] = find(a)
 				}
 			}
@@ -1356,17 +1523,23 @@ func rewriteChain(f *Func, subst []*Value) {
 				v.Shadow = v.Args[0]
 			}
 			if v.State != last {
-				state(v.State)
+				if v.State != nil && v.State.slots != nil {
+					rewriteSlotsChain(v.State.slots, seen, subst)
+				}
 				last = v.State
 			}
 			kept = append(kept, v)
 		}
 		b.Values = kept
-		if b.Control != nil {
+		if b.Control != nil && b.Control.ID < n && subst[b.Control.ID] != nil {
 			b.Control = find(b.Control)
 		}
-		state(b.State)
-		state(b.Header)
+		if b.State != nil && b.State.slots != nil {
+			rewriteSlotsChain(b.State.slots, seen, subst)
+		}
+		if b.Header != nil && b.Header.slots != nil {
+			rewriteSlotsChain(b.Header.slots, seen, subst)
+		}
 	}
 }
 
@@ -1556,9 +1729,19 @@ type domTree struct {
 
 // dominators computes the dominator tree, by Cooper, Harvey and Kennedy's
 // iteration over the blocks in reverse post-order, which their IDs are
-// (Func.Blocks).
+// (Func.Blocks). A Func built in a workspace gets the workspace's one
+// tree (Workspace's dom), which the next call overwrites: a tree is good
+// until then, and every holder of it sees the next one, which is the same
+// tree where the blocks have not changed: once the build is done, only
+// escape analysis's dropping of entries changes them.
 func dominators(f *Func) *domTree {
-	d := new(domTree)
+	var d *domTree
+	if f.ws != nil {
+		d = &f.ws.dom
+		*d = domTree{}
+	} else {
+		d = new(domTree)
+	}
 	d.fill(f)
 	return d
 }

@@ -1184,16 +1184,17 @@ func (b *builder) leafCall(blk *Block, pc int, fn uintptr, gd *guarder) {
 	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, callee)
 	same := gd.guard(OpSameObject, None, ir.HostExit, object)
 	same.Const = ir.Value{Bits: uint64(fn)}
-	args := []*Value{callee}
+	var argsBuf [8]*Value
+	args := append(argsBuf[:0], callee)
 	if c.Method {
 		args = append(args, recv)
 	}
 	for k := range c.Argc {
 		args = append(args, b.read(at+1+k, blk))
 	}
-	site := &CallSite{Go: GoLeaf, Argc: c.Argc, Method: c.Method, ThisSlot: -1, Leaf: fn, Unused: b.resultUnused(pc, base)}
+	site := b.f.callSite(CallSite{Go: GoLeaf, Argc: c.Argc, Method: c.Method, ThisSlot: -1, Leaf: fn, Unused: b.resultUnused(pc, base)})
 	b.createPool(pc, fn, site)
-	b.leafMade(blk, pc, fn, c, args, site, gd, func(blk *Block, v *Value) { b.write(base, blk, v) })
+	b.leafMade(blk, pc, fn, c, args, site, gd, base, false)
 }
 
 // ExecReuseFeedback is Feedback that knows, for register code's call at a
@@ -1235,8 +1236,10 @@ func (b *builder) createPool(pc int, fn uintptr, site *CallSite) {
 // its operands -- the function, the receiver of a method call, the
 // arguments -- the function checked to be the leaf: natively where native
 // code makes the leaf itself (leafKind), a call of Go (GoLeaf, site)
-// otherwise, its result given to put, in the block it is made in.
-func (b *builder) leafMade(blk *Block, pc int, fn uintptr, c *CallSite, args []*Value, site *CallSite, gd *guarder, put func(*Block, *Value)) {
+// otherwise, its result written to slot dest in the block it is made in:
+// as the instruction's write (assign) where assign says, the call's own
+// result slot's (write) otherwise.
+func (b *builder) leafMade(blk *Block, pc int, fn uintptr, c *CallSite, args []*Value, site *CallSite, gd *guarder, dest int, assign bool) {
 	f := b.f
 	kind := b.leafKind(fn)
 	if kind == LeafStringOf && c.Argc == 1 && !c.Method || kind == LeafNumberToString && c.Argc == 0 && c.Method {
@@ -1249,18 +1252,27 @@ func (b *builder) leafMade(blk *Block, pc int, fn uintptr, c *CallSite, args []*
 			// Of the one argument alone, whatever it is: no call.
 			is := f.newValue(blk, OpNumberIs, Bool, args[len(args)-1])
 			is.Aux = int(kind - LeafNumberIsNaN)
-			put(blk, f.newValue(blk, OpBoxBool, Tagged, is))
+			v := f.newValue(blk, OpBoxBool, Tagged, is)
+			if assign {
+				b.assign(dest, blk, v)
+			} else {
+				b.write(dest, blk, v)
+			}
 			return
 		}
-		b.leafNative(blk, pc, kind, args, site, put)
+		b.leafNative(blk, pc, kind, args, site, dest, assign)
 		return
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = []*CallSite{site}, b.callKeepAt(pc)
+	f.cache(call).Calls, call.Index = f.siteOf(site), b.callKeepAt(pc)
 	kept := f.newValue(blk, OpCallCell, Source, call)
 	r := f.newValue(blk, OpKept, Tagged, kept, call)
 	r.Shadow = kept
-	put(blk, r)
+	if assign {
+		b.assign(dest, blk, r)
+	} else {
+		b.write(dest, blk, r)
+	}
 }
 
 // windowLeaf makes register code's call at pc, in, of the leaf at fn, c
@@ -1275,14 +1287,15 @@ func (b *builder) windowLeaf(blk *Block, pc int, in ir.Instruction, c *CallSite,
 	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, callee)
 	same := gd.guard(OpSameObject, None, ir.HostExit, object)
 	same.Const = ir.Value{Bits: uint64(fn)}
-	args := []*Value{callee}
+	var argsBuf [8]*Value
+	args := append(argsBuf[:0], callee)
 	if c.Method {
 		args = append(args, b.read(a+1, blk))
 	}
 	for k := range c.Argc {
 		args = append(args, b.read(a+2+k, blk))
 	}
-	site := &CallSite{Go: GoLeaf, Argc: c.Argc, Method: c.Method, ThisSlot: -1, Leaf: fn}
+	site := b.f.callSite(CallSite{Go: GoLeaf, Argc: c.Argc, Method: c.Method, ThisSlot: -1, Leaf: fn})
 	// Nothing reads the result but its truth: exec makes no array, replace
 	// no string (abi.GoCallState's Unused).
 	site.Unused = b.windowResultUnused(pc)
@@ -1294,7 +1307,7 @@ func (b *builder) windowLeaf(blk *Block, pc int, in ir.Instruction, c *CallSite,
 		site.Give = c.Give
 	}
 	b.createPool(pc, fn, site)
-	b.leafMade(blk, pc, fn, c, args, site, gd, func(blk *Block, v *Value) { b.assign(in.Dest, blk, v) })
+	b.leafMade(blk, pc, fn, c, args, site, gd, in.Dest, true)
 }
 
 // windowViaLeaf makes register code's method call at pc, in, c its call's
@@ -1315,14 +1328,15 @@ func (b *builder) windowViaLeaf(blk *Block, pc int, in ir.Instruction, c *CallSi
 	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, g)
 	same := gd.guard(OpSameObject, None, ir.HostExit, object)
 	same.Const = ir.Value{Bits: uint64(fn)}
-	args := []*Value{g, b.read(a+2, blk)}
+	var argsBuf [8]*Value
+	args := append(argsBuf[:0], g, b.read(a+2, blk))
 	for k := 1; k < c.Argc; k++ {
 		args = append(args, b.read(a+2+k, blk))
 	}
-	leaf := &CallSite{Argc: c.Argc - 1, Method: true}
-	site := &CallSite{Go: GoLeaf, Argc: c.Argc - 1, Method: true, ThisSlot: -1, Leaf: fn}
+	leaf := CallSite{Argc: c.Argc - 1, Method: true}
+	site := b.f.callSite(CallSite{Go: GoLeaf, Argc: c.Argc - 1, Method: true, ThisSlot: -1, Leaf: fn})
 	site.Unused = b.windowResultUnused(pc)
-	b.leafMade(blk, pc, fn, leaf, args, site, gd, func(blk *Block, v *Value) { b.assign(in.Dest, blk, v) })
+	b.leafMade(blk, pc, fn, &leaf, args, site, gd, in.Dest, true)
 }
 
 // windowResultUnused is resultUnused of register code's call at pc, whose
@@ -1397,8 +1411,8 @@ func (b *builder) leafKind(fn uintptr) LeafKind {
 // native code says what it is (OpStringCodePointOr, OpStringAtOr), and
 // the leaf's call of Go (GoLeaf, site) made on a branch of its own where
 // it does not (split), native code going on after either, the result
-// where the call's would be.
-func (b *builder) leafNative(blk *Block, pc int, kind LeafKind, args []*Value, site *CallSite, put func(*Block, *Value)) {
+// where the call's would be: slot dest, written as leafMade writes it.
+func (b *builder) leafNative(blk *Block, pc int, kind LeafKind, args []*Value, site *CallSite, dest int, assign bool) {
 	f := b.f
 	recv, key := args[1], args[2]
 	var made *Value
@@ -1420,15 +1434,23 @@ func (b *builder) leafNative(blk *Block, pc int, kind LeafKind, args []*Value, s
 		made = f.newValue(hit, OpLoadCell, Tagged, cell)
 		made.Shadow = cell
 	}
-	put(hit, made)
+	if assign {
+		b.assign(dest, hit, made)
+	} else {
+		b.write(dest, hit, made)
+	}
 	call := f.newValue(miss, OpCall, Tagged, args...)
-	f.cache(call).Calls = []*CallSite{site}
+	f.cache(call).Calls = f.siteOf(site)
 	call.Aux, call.State, call.Index = int(ir.HostExit), st, b.callKeepAt(pc)
 	st.addUse()
 	kept := f.newValue(miss, OpCallCell, Source, call)
 	r := f.newValue(miss, OpKept, Tagged, kept, call)
 	r.Shadow = kept
-	put(miss, r)
+	if assign {
+		b.assign(dest, miss, r)
+	} else {
+		b.write(dest, miss, r)
+	}
 }
 
 // BigStringFeedback is Feedback that knows a method call at a PC, of no
@@ -3515,15 +3537,32 @@ func looping(p *ir.Program) bool {
 	return false
 }
 
-// loopHolds reports whether one of p's loops holds pc: a backward branch
-// at or after it to a header at or before it.
-func loopHolds(p *ir.Program, pc int) bool {
-	for q, in := range p.Code {
-		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc && pc <= q && reachable(p, q) {
-			return true
+// inLoop reports whether one of fr's loops holds pc: a reachable backward
+// branch at or after it to a header at or before it. The answers, by PC,
+// are made the first time fr is asked, in one backward pass over its code
+// carrying the lowest header of the branches met, and kept in the frame
+// (frame's inLoop).
+func (b *builder) inLoop(fr *frame, pc int) bool {
+	in := fr.inLoop
+	if in == nil {
+		p := fr.p
+		n := len(p.Code)
+		in = b.f.bytes(n)
+		minT := n
+		for q := n - 1; q >= 0; q-- {
+			ins := p.Code[q]
+			if (ins.Op == ir.Jump || ins.Op == ir.Branch) && ins.Target <= q && reachable(p, q) {
+				if ins.Target < minT {
+					minT = ins.Target
+				}
+			}
+			if minT <= q {
+				in[q] = 1
+			}
 		}
+		fr.inLoop = in
 	}
-	return false
+	return uint(pc) < uint(len(in)) && in[pc] != 0
 }
 
 // givenCall reports whether p's call at pc calls one of p's parameters: its
@@ -3772,9 +3811,20 @@ type PropertyAdd struct {
 }
 
 // Chain is the add's prototype chain, object by object, its end after the
-// last: Protos' up to the first of none, then More.
+// last: Protos' up to the first of none, then More. Without More it is a
+// slice of a's own Protos, not a copy: callers read it and never write
+// to its elements.
 func (a *PropertyAdd) Chain() []Holder {
-	var chain []Holder
+	if len(a.More) == 0 {
+		if a.Protos[0].Object == 0 {
+			return nil
+		}
+		if a.Protos[1].Object == 0 {
+			return a.Protos[:1:1]
+		}
+		return a.Protos[:2:2]
+	}
+	chain := make([]Holder, 0, 2+len(a.More))
 	for _, h := range a.Protos {
 		if h.Object == 0 {
 			return chain
@@ -3803,9 +3853,19 @@ type HolderChain struct {
 }
 
 // List is the chain, object by object: Holders' up to the first of none,
-// then More.
+// then More. Without More it is a slice of h's own Holders, not a copy:
+// callers read it and never write to its elements.
 func (h *HolderChain) List() []Holder {
-	var chain []Holder
+	if len(h.More) == 0 {
+		if h.Holders[0].Object == 0 {
+			return nil
+		}
+		if h.Holders[1].Object == 0 {
+			return h.Holders[:1:1]
+		}
+		return h.Holders[:2:2]
+	}
+	chain := make([]Holder, 0, 2+len(h.More))
 	for _, x := range h.Holders {
 		if x.Object == 0 {
 			return chain
@@ -3917,7 +3977,13 @@ type calledPlan struct {
 // code to run. p is checked (ir.Program's Validate) by its caller.
 func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at int) (*Func, calledPlan, bool, error) {
 	p = referenceReads(p, fb)
-	f := &Func{Locals: p.Locals, StackSize: p.StackSize, FrameLocals: p.Locals, ThisSlot: -1, ws: w, Kinds: p.Kinds,
+	var f *Func
+	if w != nil {
+		f = &w.funcs.Make(1)[0]
+	} else {
+		f = new(Func)
+	}
+	*f = Func{Locals: p.Locals, StackSize: p.StackSize, FrameLocals: p.Locals, ThisSlot: -1, ws: w, Kinds: p.Kinds,
 		Handlers: p.Handlers, HandlerAt: p.HandlerAt, FrameAt: at}
 	if kf, ok := fb.(KeepFeedback); ok {
 		f.KeepLimit = kf.KeepLimit()
@@ -3933,10 +3999,23 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	}
 	f.written = f.bools(p.Locals + p.StackSize)
 	f.assigned = p.Assigned
-	b := &builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth()}
-	defer b.scratchUsed()
+	var b *builder
+	if w != nil {
+		b = &w.builder
+	} else {
+		b = new(builder)
+	}
+	sc := f.scr()
+	*b = builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth(),
+		named: sc.named[:0], inlineAsked: sc.inlineAsked[:0], entryPCs: sc.entryPCs[:0], heapKills: sc.heapKills[:0]}
+	defer func() {
+		b.scratchUsed()
+		if w != nil {
+			*b = builder{}
+		}
+	}()
 	b.root = f.newFrame()
-	*b.root = frame{p: p, fb: fb, at: -1, givenPC0: -1}
+	*b.root = frame{p: p, fb: fb, at: -1, givenPC0: -1, hosts: f.bytes(len(p.Code))}
 	b.cur = b.root
 	if plan != nil {
 		b.called, b.given = plan.calls, plan.given
@@ -3955,7 +4034,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	bigLeafSites(f)
 	f.slotCount = b.nslots
 	if len(b.inlined) != 0 {
-		for _, pc := range sortedKeys(b.inlined) {
+		for _, pc := range sortedKeysInto(b.inlined, f.ints(len(b.inlined))[:0]) {
 			if fr := b.inlined[pc]; !fr.given && p.Code[pc].Op == ir.Host {
 				f.InlinedAt = append(f.InlinedAt, pc)
 			}
@@ -4017,18 +4096,26 @@ func (b *builder) roomAtStart() {
 	f := b.f
 	room, levels := 0, 0
 	for _, blk := range f.Blocks {
-		values := blk.Values[:0]
+		w := 0
+		removed := false
 		for _, v := range blk.Values {
 			if v.Op != OpFrameRoom {
-				values = append(values, v)
+				if removed {
+					blk.Values[w] = v
+				}
+				w++
 				continue
 			}
+			removed = true
 			room = max(room, v.Index)
 			if v.Key != 1 {
 				levels = max(levels, int(max(v.Const.Bits, 1)))
 			}
 		}
-		blk.Values = values
+		if removed {
+			clear(blk.Values[w:])
+			blk.Values = blk.Values[:w]
+		}
 	}
 	f.FrameRoom, f.FrameLevels = room, levels
 	if levels == 0 || poll == nil && entry == nil {
@@ -4064,12 +4151,108 @@ func (b *builder) roomAtStart() {
 // tables change places at a growth (defTable's grow), so their one mark
 // is the most of either's length, and a build's last table is its
 // longest.
+//
+// It also gives back to the scratch the lists and maps the build took
+// from it -- named, inlineAsked, entryPCs, stale, heapKills, the inlined
+// and peeled maps and the frames' maps (allocFrameMap,
+// allocFrameCallMap) -- cleared where they hold pointers, so that none
+// keeps what the build made, or the programs it read, alive past it.
 func (b *builder) scratchUsed() {
 	sc := b.f.scr()
+	if cap(b.frameOf) > cap(sc.frameOf) {
+		sc.frameOf = b.frameOf
+	}
+	if cap(b.named) > cap(sc.named) {
+		sc.named = b.named[:0]
+	}
+	clear(b.inlineAsked)
+	sc.inlineAsked = b.inlineAsked[:0]
+	sc.entryPCs = b.entryPCs[:0]
+	if b.stale != nil {
+		clear(b.stale)
+		if cap(b.stale) > cap(sc.stale) {
+			sc.stale = b.stale[:0]
+		}
+	}
+	clear(b.heapKills)
+	sc.heapKills = b.heapKills[:0]
+	if b.inlined != nil {
+		clear(b.inlined)
+		sc.inlinedMap = b.inlined
+	}
+	if b.peeled != nil {
+		clear(b.peeled)
+		sc.peeledMap = b.peeled
+	}
+	for i := range sc.frameMapUsed {
+		clear(sc.frameMapPool[i])
+	}
+	sc.frameMapUsed = 0
+	for i := range sc.frameCallUsed {
+		clear(sc.frameCallPool[i])
+	}
+	sc.frameCallUsed = 0
 	sc.frameOfUsed = max(sc.frameOfUsed, len(b.frameOf))
 	sc.incompleteUsed = max(sc.incompleteUsed, len(b.incomplete))
 	sc.defUsed = max(sc.defUsed, len(b.defs.vals), len(b.defs.spareVals))
 	sc.phiArgsUsed = max(sc.phiArgsUsed, b.phiArgsTop)
+}
+
+// allocFrameMap is an empty map for a frame's inlined callees by PC
+// (frame's inlined, copyInlined): the next of the scratch's pool
+// (frameMapPool) the build has not taken yet, or a new one added to it.
+// scratchUsed clears every one the build took and gives them back for the
+// next build; the pool's maps never shrink, and scratchBytes does not
+// count them.
+func (b *builder) allocFrameMap() map[int]*frame {
+	sc := b.f.scr()
+	if sc.frameMapUsed < len(sc.frameMapPool) {
+		m := sc.frameMapPool[sc.frameMapUsed]
+		sc.frameMapUsed++
+		return m
+	}
+	m := map[int]*frame{}
+	sc.frameMapPool = append(sc.frameMapPool, m)
+	sc.frameMapUsed++
+	return m
+}
+
+// allocFrameCallMap is allocFrameMap for a frame's calls made natively
+// from it (frame's calls), from the scratch's frameCallPool.
+func (b *builder) allocFrameCallMap() map[int]frameCall {
+	sc := b.f.scr()
+	if sc.frameCallUsed < len(sc.frameCallPool) {
+		m := sc.frameCallPool[sc.frameCallUsed]
+		sc.frameCallUsed++
+		return m
+	}
+	m := map[int]frameCall{}
+	sc.frameCallPool = append(sc.frameCallPool, m)
+	sc.frameCallUsed++
+	return m
+}
+
+// allocInlinedMap is the root's map of the callees inlined by PC
+// (builder's inlined): the scratch's one, which scratchUsed clears at the
+// build's end, made the first time a build asks.
+func (b *builder) allocInlinedMap() map[int]*frame {
+	sc := b.f.scr()
+	if sc.inlinedMap != nil {
+		return sc.inlinedMap
+	}
+	sc.inlinedMap = map[int]*frame{}
+	return sc.inlinedMap
+}
+
+// allocPeeledMap is allocInlinedMap for the root's peeled loops' first
+// blocks by header PC (builder's peeled).
+func (b *builder) allocPeeledMap() map[int]*Block {
+	sc := b.f.scr()
+	if sc.peeledMap != nil {
+		return sc.peeledMap
+	}
+	sc.peeledMap = map[int]*Block{}
+	return sc.peeledMap
 }
 
 // makesClosure reports whether p makes a closure (ir.Closure) where it
@@ -4299,19 +4482,22 @@ func (b *builder) propertyAt(pc int) (*PropertySite, bool) {
 // a search of the VM's caches, so the frame keeps its answers (hosts),
 // which nothing the plan does changes.
 func (b *builder) host(pc int) bool {
-	fr := b.cur
-	if fr.hosts == nil {
-		fr.hosts = b.f.bytes(len(b.p.Code))
-	}
-	if k := fr.hosts[pc]; k != 0 {
+	if k := b.cur.hosts[pc]; k != 0 {
 		return k == 2
 	}
+	return b.hostSlow(pc)
+}
+
+// hostSlow is host where the frame has no answer for pc yet: found
+// (hostOf), and kept in the frame's hosts.
+func (b *builder) hostSlow(pc int) bool {
 	h := b.hostOf(pc)
-	fr.hosts[pc] = 1
 	if h {
-		fr.hosts[pc] = 2
+		b.cur.hosts[pc] = 2
+		return true
 	}
-	return h
+	b.cur.hosts[pc] = 1
+	return false
 }
 
 // hostOf is host's answer, found.
@@ -4521,7 +4707,15 @@ func (b *builder) reloadUpvalues(blk *Block) { b.reloadCells(blk, b.root.p.Captu
 func (b *builder) reloadCells(blk *Block, locals []bool) {
 	p := b.root.p
 	if b.stale == nil {
-		b.stale = make([]*Value, p.UpvalueBase+p.Upvalues)
+		n := p.UpvalueBase + p.Upvalues
+		sc := b.f.scr()
+		if cap(sc.stale) >= n {
+			b.stale = sc.stale[:n]
+			clear(b.stale)
+		} else {
+			b.stale = make([]*Value, n)
+			sc.stale = b.stale[:0]
+		}
 	}
 	mark := func(slot int) {
 		if b.stale[slot] == nil {
@@ -4944,6 +5138,10 @@ type frame struct {
 	// for forwarding constructors (InlineSite's Restart).
 	nest int
 	// hosts are host's answers, by PC: 0 for none yet, 1 for no, 2 for yes.
+	// Never nil once the frame is planned, as host reads it unchecked:
+	// buildCalls makes the root's (and plan the root's if it has none),
+	// inlineFrame an inlined callee's, and a copy (cloneOne) shares its
+	// original's, the same code's of the same feedback.
 	hosts []uint8
 	// asked are accessor's answers, by PC: 0 for none yet, 1 for no, 2 for
 	// one of accessors.
@@ -4999,9 +5197,13 @@ type frame struct {
 	// the root, its frequency in its caller times its caller's
 	// (callFrequency), and known whether every count it is made of is
 	// known; loops how many loops hold its call, its callers' counted in.
-	freq  float64
-	known bool
-	loops int32
+	// inLoop is, by PC of the frame's code, 1 where one of its loops
+	// holds the PC (builder's inLoop), nil until first asked; a frame
+	// copied for a peeled turn (cloneOne) shares its original's.
+	freq   float64
+	known  bool
+	loops  int32
+	inLoop []byte
 }
 
 // frameCall is a call an inlined callee makes natively from its frame
@@ -5411,7 +5613,7 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		next.Kind = BlockPlain
 		for len(b.frameOf) <= next.ID {
 			b.frameOf = append(b.frameOf, nil)
-			b.endOf = append(b.endOf, 0)
+			b.endOf = b.f.appendInt(b.endOf, 0)
 		}
 		if caller != b.root {
 			b.frameOf[next.ID] = caller
@@ -5796,7 +5998,7 @@ func (b *builder) closureFrames() []*frame {
 	var out []*frame
 	var walk func(at map[int]*frame)
 	walk = func(at map[int]*frame) {
-		for _, pc := range sortedKeys(at) {
+		for _, pc := range sortedKeysInto(at, b.f.ints(len(at))[:0]) {
 			fr := at[pc]
 			if fr.given {
 				out = append(out, fr)
@@ -5952,9 +6154,10 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	total.charge(site.size(), site.Inlined, numbers)
 	fr := b.f.newFrame()
 	*fr = frame{p: q, fb: site.Feedback, site: site, result: result, base: b.nslots,
-		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1}
+		parent: b.cur, depth: b.cur.depth + 1, nest: b.cur.nest + 1, keep: -1, at: at, givenPC0: -1,
+		hosts: b.f.bytes(len(q.Code))}
 	fr.freq, fr.known = b.callFrequency(at)
-	fr.loops = b.cur.loops + int32(b2i(loopHolds(b.p, at)))
+	fr.loops = b.cur.loops + int32(b2i(b.inLoop(b.cur, at)))
 	fr.noCalls = b.cur.noCalls || b.noFrameCalls || site.FunctionCell != 0 || site.Restart || site.Forward || site.Arguments ||
 		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 && site.ByCode == 0 || b.root.p.Kinds != nil || q.Kinds != nil
 	if b.provisional || b.given != nil {
@@ -6005,7 +6208,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				continue
 			}
 			if fr.inlined == nil {
-				fr.inlined = map[int]*frame{}
+				fr.inlined = b.allocFrameMap()
 			}
 			fr.inlined[at] = child
 		}
@@ -6021,7 +6224,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 			if b.provisional {
 				fr.pending = append(fr.pending, at)
 				b.pendingAny = true
-				fixed = fixed || loopHolds(fr.p, at)
+				fixed = fixed || b.inLoop(fr, at)
 				continue
 			}
 			var child *frame
@@ -6033,7 +6236,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 					b.noFrameCalls = noCalls
 					if ok {
 						child.given, child.givenPC0 = true, pc0
-						fixed = fixed || loopHolds(fr.p, at)
+						fixed = fixed || b.inLoop(fr, at)
 					}
 				}
 			} else if b.nativeHost(at) || b.inlineExit(at) {
@@ -6047,7 +6250,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				return refuse()
 			}
 			if fr.inlined == nil {
-				fr.inlined = map[int]*frame{}
+				fr.inlined = b.allocFrameMap()
 			}
 			fr.inlined[at] = child
 		}
@@ -6058,7 +6261,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		}
 		b.enter(cur)
 	}
-	b.f.Inlined = append(b.f.Inlined, site.Closure)
+	b.f.Inlined = b.f.appendUintptr(b.f.Inlined, site.Closure)
 	b.inlineAccessors(fr, total)
 	return fr, true
 }
@@ -6099,7 +6302,7 @@ func (b *builder) frameCall(fr *frame, pc int) bool {
 		return false
 	}
 	if fr.calls == nil {
-		fr.calls = map[int]frameCall{}
+		fr.calls = b.allocFrameCallMap()
 	}
 	fr.calls[pc] = frameCall{sites: sites, keep: b.f.Keeps}
 	b.f.Keeps++
@@ -6223,7 +6426,7 @@ func (b *builder) callFrequency(pc int) (float64, bool) {
 	}
 	if !counted {
 		local = 1
-		if loopHolds(b.p, pc) {
+		if b.inLoop(b.cur, pc) {
 			local = math.Inf(1)
 		}
 	}
@@ -6281,7 +6484,7 @@ func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool
 		if (cold || !b.smallCandidate(&k, pc, total)) && b.frameCall(fr, pc) {
 			if !cold && (k.ok || len(k.poly) != 0) {
 				b.queue.offer(inlineCandidate{parent: fr, pc: int32(pc), k: k, freq: freq,
-					size: int32(k.totalSize(nil, false)), loops: fr.loops + int32(b2i(loopHolds(b.p, pc))),
+					size: int32(k.totalSize(nil, false)), loops: fr.loops + int32(b2i(b.inLoop(fr, pc))),
 					construct: k.ok && k.site.Construct})
 			}
 			return nil, true
@@ -6466,7 +6669,7 @@ func (b *builder) inlineQueued(total *inlineBudget) {
 		}
 		if ok {
 			if b.inlined == nil {
-				b.inlined = map[int]*frame{}
+				b.inlined = b.allocInlinedMap()
 			}
 			b.inlined[pc] = fr
 		}
@@ -6488,7 +6691,7 @@ func (b *builder) inlineCandidate(at int32, total *inlineBudget) {
 		return
 	}
 	if fr.inlined == nil {
-		fr.inlined = map[int]*frame{}
+		fr.inlined = b.allocFrameMap()
 	}
 	fr.inlined[pc] = child
 	if !child.through {
@@ -6564,15 +6767,15 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 		}
 		for len(b.frameOf) <= blk.ID {
 			b.frameOf = append(b.frameOf, nil)
-			b.endOf = append(b.endOf, 0)
+			b.endOf = b.f.appendInt(b.endOf, 0)
 		}
 		b.frameOf[blk.ID], b.endOf[blk.ID] = fr, end
 		return blk
 	}
 	fr.start = newBlock(0, -1)
 	fr.start.Kind = BlockPlain
-	fr.blockAt = make([]*Block, len(p.Code)+1)
-	var starts []int
+	fr.blockAt = b.f.blockList(len(p.Code) + 1)
+	starts := b.f.ints(len(p.Code))[:0]
 	for pc := range p.Code {
 		if leaders[pc] && reachable(p, pc) {
 			starts = append(starts, pc)
@@ -6634,7 +6837,7 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 		}
 	}
 	b.peelLoops(fr, fr.blockAt, fr.inlined)
-	for _, pc := range sortedKeys(fr.inlined) {
+	for _, pc := range sortedKeysInto(fr.inlined, b.f.ints(len(fr.inlined))[:0]) {
 		if cl := fr.copyInlined[pc]; cl != nil {
 			b.planInlined(cl, cl.cont)
 		}
@@ -6849,13 +7052,13 @@ func (b *builder) inlineCall(blk *Block, pc int, fr *frame, gd *guarder, state f
 	if site.Construct {
 		// The receiver, from the pool, as a construction's, kept in a cell:
 		// the call's operands from the function on, nothing run.
-		args := make([]*Value, site.Argc+1)
+		args := b.f.refsOf(site.Argc + 1)
 		for i := range args {
 			args[i] = b.read(sp-site.Argc-1+i, blk)
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-		b.f.cache(call).Calls = []*CallSite{{Callee: site.Callee, Argc: site.Argc, ThisSlot: -1, Pool: site.Pool,
-			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, Receiver: true}}
+		b.f.cache(call).Calls = b.f.oneSite(CallSite{Callee: site.Callee, Argc: site.Argc, ThisSlot: -1, Pool: site.Pool,
+			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, Receiver: true})
 		call.Index = fr.keep
 		cell := b.f.newValue(blk, OpCallCell, Source, call)
 		fr.receiver = b.f.newValue(blk, OpKept, Tagged, cell, call)
@@ -6867,7 +7070,7 @@ func (b *builder) inlineCall(blk *Block, pc int, fr *frame, gd *guarder, state f
 	for s := range fr.init {
 		fr.init[s] = undefined
 	}
-	fr.args, fr.argSlot = make([]*Value, site.Argc), sp-site.Argc
+	fr.args, fr.argSlot = b.f.refsOf(site.Argc), sp-site.Argc
 	for i := range fr.args {
 		fr.args[i] = b.read(sp-site.Argc+i, blk)
 	}
@@ -6940,7 +7143,7 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		// ByCode): any closure of it, its captured bindings read from it.
 		object := gd.guard(OpObjectOf, Ptr, ir.HostExit, fn)
 		same := gd.guard(OpSameCode, None, ir.HostExit, object)
-		b.f.cache(same).Calls = []*CallSite{site.codeCheck()}
+		b.f.cache(same).Calls = b.f.siteOf(site.codeCheck())
 	} else if fr.given {
 		// What the call calls, which the build checks is the closure it
 		// was found to (unmadeAlone); a closure the root makes and calls
@@ -6991,14 +7194,18 @@ func (b *builder) windowCallee(blk *Block, fr *frame, gd *guarder, state func() 
 	if site.Construct {
 		// The receiver, from the pool, as a construction's, kept in a cell:
 		// the call's function and arguments its operands, nothing run.
-		args := make([]*Value, site.Argc+1)
-		args[0] = fn
+		var argsBuf [8]*Value
+		args := argsBuf[:0]
+		if site.Argc+1 > len(argsBuf) {
+			args = make([]*Value, 0, site.Argc+1)
+		}
+		args = append(args, fn)
 		for i := range site.Argc {
-			args[1+i] = b.read(a+2+i, blk)
+			args = append(args, b.read(a+2+i, blk))
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-		b.f.cache(call).Calls = []*CallSite{{Callee: site.Callee, Argc: site.Argc, ThisSlot: -1, Pool: site.Pool,
-			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, Receiver: true}}
+		b.f.cache(call).Calls = b.f.oneSite(CallSite{Callee: site.Callee, Argc: site.Argc, ThisSlot: -1, Pool: site.Pool,
+			ProtoIndex: site.ProtoIndex, ProtoKey: site.ProtoKey, Receiver: true})
 		call.Index = fr.keep
 		cell := b.f.newValue(blk, OpCallCell, Source, call)
 		fr.receiver = b.f.newValue(blk, OpKept, Tagged, cell, call)
@@ -7026,7 +7233,7 @@ func (b *builder) windowCallee(blk *Block, fr *frame, gd *guarder, state func() 
 		v.Shadow = cell
 		fr.init[1] = v
 	}
-	fr.args, fr.argSlot = make([]*Value, site.Argc), a+2
+	fr.args, fr.argSlot = b.f.refsOf(site.Argc), a+2
 	for i := range fr.args {
 		fr.args[i] = b.read(a+2+i, blk)
 		if 2+i < site.Params && 2+i < len(fr.init) {
@@ -7187,7 +7394,7 @@ func (b *builder) goAdd(blk *Block, in ir.Instruction, operand func(ir.Operand) 
 	if b.f.Keeps < b.f.keepLimit() {
 		fb := b.bigFeedback()
 		big := fb != nil && b.cur == b.root && fb.BigInt(b.herePC)
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned, Prefix: in.Prefix, Numbers: numbers}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned, Prefix: in.Prefix, Numbers: numbers}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7230,7 +7437,7 @@ func (b *builder) emptyAdd(blk *Block, in ir.Instruction, args []*Value) bool {
 	yes, other, _ := b.split(blk, is, true)
 	b.assign(in.Dest, yes, x)
 	call := f.newValue(other, OpCall, Tagged, args...)
-	f.cache(call).Calls = []*CallSite{{Go: GoAdd, ThisSlot: -1, Numbers: addNumbers(args, false, false)}}
+	f.cache(call).Calls = f.oneSite(CallSite{Go: GoAdd, ThisSlot: -1, Numbers: addNumbers(args, false, false)})
 	call.Aux, call.State, call.Index = int(ir.HostExit), st, f.Keeps
 	f.Keeps++
 	st.addUse()
@@ -7289,7 +7496,7 @@ func addNumbers(args []*Value, owned, prefix bool) uint16 {
 func (b *builder) goCompare(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
 	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCompare, Argc: int(in.Operator), ThisSlot: -1}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCompare, Argc: int(in.Operator), ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7340,7 +7547,7 @@ func (b *builder) goArith(blk *Block, in ir.Instruction, operand func(ir.Operand
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 	if b.f.Keeps < b.f.keepLimit() {
 		big := in.Operator == ir.Add || in.Operator == ir.Sub || in.Operator == ir.Mul || in.Operator == ir.Div || in.Operator == ir.Mod
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoArith, Argc: int(in.Operator), ThisSlot: -1, Release: release, Big: big}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoArith, Argc: int(in.Operator), ThisSlot: -1, Release: release, Big: big}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7354,7 +7561,7 @@ func (b *builder) goArith(blk *Block, in ir.Instruction, operand func(ir.Operand
 func (b *builder) goHas(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
 	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoHas, ThisSlot: -1}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoHas, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7384,7 +7591,7 @@ func (b *builder) goDelete(blk *Block, in ir.Instruction, operand func(ir.Operan
 		if in.Strict {
 			op = GoDeleteStrict
 		}
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: op, ThisSlot: -1}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: op, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7403,7 +7610,7 @@ func relational(op ir.Operator) bool {
 func (b *builder) goIndex(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
 	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoIndex, ThisSlot: -1}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoIndex, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7470,7 +7677,7 @@ func (b *builder) mapNexts() [2]uintptr {
 func (b *builder) goKeyedWrite(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right), operand(in.Third))
 	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoKeyedWrite, ThisSlot: -1}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoKeyedWrite, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	}
 }
@@ -7493,12 +7700,12 @@ func (b *builder) iterStep(blk *Block, pc int, in ir.Instruction, operand func(i
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left))
 	if b.f.Keeps < b.f.keepLimit() && in.Rest {
 		// A rest element's: no step natively, which takes one value.
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Rest: true, ThisSlot: -1}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCall, Rest: true, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	} else if b.f.Keeps < b.f.keepLimit() {
 		gens, next := b.genSteps(pc)
-		b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Step: true, Fill: in.When, ThisSlot: -1, MapNexts: b.mapNexts(),
-			Gens: gens, GenNext: next}}, b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCall, Step: true, Fill: in.When, ThisSlot: -1, MapNexts: b.mapNexts(),
+			Gens: gens, GenNext: next}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -7697,8 +7904,9 @@ func (b *builder) goConcat(blk *Block, in ir.Instruction, operand func(ir.Operan
 	// refuses leaves for Go, which joins them all again from the operands,
 	// none of them changed, the parts joined so far having run nothing.
 	var r *Value
+	var partsBuf [abi.MaxGoArgs]*Value
 	for at := 0; at < in.Extra; {
-		var parts []*Value
+		parts := partsBuf[:0]
 		if r != nil {
 			parts = append(parts, r)
 		}
@@ -7715,7 +7923,7 @@ func (b *builder) goConcat(blk *Block, in ir.Instruction, operand func(ir.Operan
 			if _, ok := stringConst(parts[0]); len(parts) == 1 && !ok {
 				numbers = 1
 			}
-			b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoConcat, Argc: len(parts), ThisSlot: -1, Numbers: numbers}}, b.f.Keeps
+			b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoConcat, Argc: len(parts), ThisSlot: -1, Numbers: numbers}), b.f.Keeps
 			b.f.Keeps++
 		}
 		cell := b.f.newValue(blk, OpCallCell, Source, call)
@@ -8366,6 +8574,9 @@ func reachable(p *ir.Program, pc int) bool {
 // plan finds entries and blocks, and checks every operation is translatable.
 func (b *builder) plan() error {
 	p := b.p
+	if b.cur.hosts == nil {
+		b.cur.hosts = b.f.bytes(len(p.Code))
+	}
 	// By PC, one past the end included.
 	entries, leaders := b.f.bools(len(p.Code)+2), b.f.bools(len(p.Code)+2)
 	entries[0], leaders[0] = true, true
@@ -8401,8 +8612,13 @@ func (b *builder) plan() error {
 		if !reachable(p, pc) || b.inlined[pc] != nil {
 			continue
 		}
-		_, isAccessor := b.accessor(pc)
-		if p.Code[pc].Op != ir.Host && !isAccessor {
+		op := p.Code[pc].Op
+		var acc *AccessorSite
+		var isAccessor bool
+		if op == ir.PropertyRead || op == ir.PropertyWrite || op == ir.ReferenceRead {
+			acc, isAccessor = b.accessor(pc)
+		}
+		if op != ir.Host && !isAccessor {
 			continue
 		}
 		k := inlineAsked{loops: nesting[pc].loops}
@@ -8413,7 +8629,7 @@ func (b *builder) plan() error {
 		}
 		if pc0, ok := b.called[pc]; ok {
 			k.site, k.ok = b.calledSite(pc, pc0)
-		} else if b.fb != nil && p.Code[pc].Op == ir.Host && !isAccessor && !b.fb.Generic(pc) {
+		} else if b.fb != nil && op == ir.Host && !isAccessor && !b.fb.Generic(pc) {
 			k.site, k.ok = b.fb.Inline(pc)
 			if !k.ok {
 				k.poly = b.polySites(pc)
@@ -8423,7 +8639,7 @@ func (b *builder) plan() error {
 			// Nothing to inline (inlineSiteAt).
 			continue
 		}
-		k.size = int32(k.totalSize(b.accessor(pc)))
+		k.size = int32(k.totalSize(acc, isAccessor))
 		b.queue.push(inlineCandidate{pc: int32(pc), k: k, loops: k.loops, small: b.smallCandidate(&k, pc, &total),
 			construct: k.ok && k.site.Construct, freq: k.frequency(), size: k.size})
 	}
@@ -8474,12 +8690,12 @@ func (b *builder) plan() error {
 			// is compiled again for what the exit taught, as at any other
 			// place, and never an entry.
 			if !suspends && !b.resumed(pc) {
-				b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc].PC))
+				b.f.Unresumed = b.f.appendInt(b.f.Unresumed, int(p.Maps[pc].PC))
 			}
 		case suspends || b.resumed(pc):
 			entries[pc] = true
 		default:
-			b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc].PC))
+			b.f.Unresumed = b.f.appendInt(b.f.Unresumed, int(p.Maps[pc].PC))
 		}
 	}
 	// Go goes on after what it ran at the register instruction after pc's:
@@ -8518,13 +8734,15 @@ func (b *builder) plan() error {
 		// here, which the entries, the blocks and the translation take, and
 		// the keep cell each one's result is kept in, taken now, as a
 		// literal's is: planning and building must agree.
-		if _, ok := b.fromCharCode(pc); ok && b.cur == b.root && b.inlined[pc] == nil && b.f.Keeps < b.f.keepLimit() && b.goCalls() {
-			// String.fromCharCode's, which native code makes itself but for
-			// a code past Latin-1, a call of Go's (fromCharCodeCall): its
-			// result's keep cell.
-			b.callTables()
-			b.callKeeps[pc] = b.f.Keeps + 1
-			b.f.Keeps++
+		if in.Op == ir.Host {
+			if _, ok := b.fromCharCode(pc); ok && b.cur == b.root && b.inlined[pc] == nil && b.f.Keeps < b.f.keepLimit() && b.goCalls() {
+				// String.fromCharCode's, which native code makes itself but for
+				// a code past Latin-1, a call of Go's (fromCharCodeCall): its
+				// result's keep cell.
+				b.callTables()
+				b.callKeeps[pc] = b.f.Keeps + 1
+				b.f.Keeps++
+			}
 		}
 		if b.host(pc) && b.inlined[pc] == nil && b.f.Keeps < b.f.keepLimit() {
 			if calls := b.nativeCalls(pc); len(calls) != 0 {
@@ -8650,7 +8868,7 @@ func (b *builder) plan() error {
 			if b.resumed(pc + 1) {
 				entries[pc+1] = true
 			} else {
-				b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc+1].PC))
+				b.f.Unresumed = b.f.appendInt(b.f.Unresumed, int(p.Maps[pc+1].PC))
 			}
 		case ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.BindingRead,
 			ir.StringMethod, ir.StringCode, ir.BindingWrite, ir.BindingCheck, ir.Resolved, ir.ObjectLiteral, ir.FieldDefine,
@@ -8718,7 +8936,7 @@ func (b *builder) plan() error {
 				// function's start and at its loops, there is none until Go
 				// has gone on there (ResumeFeedback): the code is compiled
 				// again with the entry then (Func's Unresumed).
-				b.f.Unresumed = append(b.f.Unresumed, int(p.Maps[pc+1].PC))
+				b.f.Unresumed = b.f.appendInt(b.f.Unresumed, int(p.Maps[pc+1].PC))
 			default:
 				resumeAfter(pc)
 			}
@@ -8870,7 +9088,7 @@ func (b *builder) plan() error {
 	frames := b.f.scr()
 	b.frameOf = idTable(frames.frameOf, blockRoom*len(b.f.Blocks))[:len(b.f.Blocks)]
 	frames.frameOf = b.frameOf
-	for _, pc := range sortedKeys(b.inlined) {
+	for _, pc := range sortedKeysInto(b.inlined, b.f.ints(len(b.inlined))[:0]) {
 		if cl := b.root.copyInlined[pc]; cl != nil {
 			b.planInlined(cl, cl.cont)
 		}
@@ -8897,7 +9115,7 @@ func (b *builder) plan() error {
 		b.edge(e, b.peeledAt(pc))
 		resume := pc != 0 && !looped[pc] && !suspends && !slices.Contains(p.Entries, pc)
 		osr := pc != 0 && looped[pc] && !suspends && !slices.Contains(p.Entries, pc) && !b.resumed(pc)
-		b.f.Entries = append(b.f.Entries, Entry{PC: pc, Depth: p.Maps[pc].Depth, Block: e, Resume: resume, OSR: osr})
+		b.f.Entries = b.f.appendEntry(b.f.Entries, Entry{PC: pc, Depth: p.Maps[pc].Depth, Block: e, Resume: resume, OSR: osr})
 	}
 	// A loop header is reached by an edge from a block at or after it, in
 	// one frame: a callee's blocks have their own PCs, and its loops their
@@ -8909,7 +9127,7 @@ func (b *builder) plan() error {
 	b.f.InlinedCode = total.all
 	b.f.InlineWork = b.f.InlineWork[:0]
 	for pc, fr := range b.inlined {
-		b.f.InlineWork = append(b.f.InlineWork, InlineWork{PC: pc, Instrs: siteWork(fr)})
+		b.f.InlineWork = b.f.appendInlineWork(b.f.InlineWork, InlineWork{PC: pc, Instrs: siteWork(fr)})
 	}
 	slices.SortFunc(b.f.InlineWork, func(x, y InlineWork) int { return x.PC - y.PC })
 	return nil
@@ -8985,7 +9203,7 @@ func (b *builder) loopEntries(entries []bool) {
 		}
 		entries[pc] = false
 		if !slices.Contains(b.f.Unentered, rpc) {
-			b.f.Unentered = append(b.f.Unentered, rpc)
+			b.f.Unentered = b.f.appendInt(b.f.Unentered, rpc)
 		}
 	}
 	b.f.Unresumed = slices.DeleteFunc(b.f.Unresumed, func(rpc int) bool { return slices.Contains(b.f.Unentered, rpc) })
@@ -9096,7 +9314,7 @@ func (b *builder) roleOf(blk *Block) uint8 {
 func (b *builder) planBlock(pc, end int, fr *frame, role uint8) *Block {
 	blk := b.f.newBlock(pc)
 	for len(b.endOf) <= blk.ID {
-		b.endOf = append(b.endOf, 0)
+		b.endOf = b.f.appendInt(b.endOf, 0)
 	}
 	b.endOf[blk.ID] = end
 	if b.frameOf != nil || fr != nil {
@@ -9332,7 +9550,7 @@ func (b *builder) readVar(slot int, blk *Block) *Value {
 	switch {
 	case !b.sealed[blk.ID]:
 		v = b.newPhi(blk)
-		b.incomplete[blk.ID] = append(b.incomplete[blk.ID], slotPhi{slot, v})
+		b.incomplete[blk.ID] = b.f.appendSlotPhi(b.incomplete[blk.ID], slotPhi{slot, v})
 	case len(blk.Preds) == 1:
 		v = b.readVar(slot, blk.Preds[0])
 	case len(blk.Preds) == 0 && slot < 0:
@@ -10063,7 +10281,7 @@ func (b *builder) blockAfter(blk *Block) *Block {
 		b.incomplete = append(b.incomplete, nil)
 	}
 	for len(b.endOf) <= nb.ID {
-		b.endOf = append(b.endOf, 0)
+		b.endOf = b.f.appendInt(b.endOf, 0)
 	}
 	for len(b.frameOf) <= nb.ID {
 		b.frameOf = append(b.frameOf, nil)
@@ -10722,7 +10940,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				// the interpreter does: an arguments object's, EarleyBoyer's
 				// sc_list's, had left native code at every call.
 				call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left))
-				b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoHost, Argc: 1, ThisSlot: -1}}, b.f.Keeps
+				b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoHost, Argc: 1, ThisSlot: -1}), b.f.Keeps
 				b.f.Keeps++
 				b.f.HostsLeft = append(b.f.HostsLeft, pc)
 				cell := f.newValue(blk, OpCallCell, Source, call)
@@ -11041,7 +11259,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			call := f.newValue(miss, OpCall, Tagged, recv)
 			call.Aux, call.State = int(ir.HostExit), st
 			st.addUse()
-			f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Accessor: AccessorGet, Key: site.Key, ThisSlot: -1}}, f.Keeps
+			f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Accessor: AccessorGet, Key: site.Key, ThisSlot: -1}), f.Keeps
 			f.Keeps++
 			kept := f.newValue(miss, OpCallCell, Source, call)
 			r := f.newValue(miss, OpKept, Tagged, kept, call)
@@ -11138,7 +11356,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				call := f.newValue(miss, OpCall, Tagged, recv, v.Args[1])
 				call.Aux, call.State = int(ir.HostExit), st
 				st.addUse()
-				f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Accessor: AccessorSet, Key: site.Key, Argc: 1, ThisSlot: -1}}, f.Keeps
+				f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Accessor: AccessorSet, Key: site.Key, Argc: 1, ThisSlot: -1}), f.Keeps
 				f.Keeps++
 				// A setter Go calls may assign a captured binding, as a
 				// callee may (ir.Host's calls).
@@ -11286,7 +11504,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// and the slots in the dead zone.
 		// An inlined callee's are its own slots, past its caller's.
 		fr := b.cur
-		fr.paramArgs = make([]*Value, in.Key)
+		fr.paramArgs = f.refsOf(int(in.Key))
 		for i := range fr.paramArgs {
 			fr.paramArgs[i] = operand(ir.Slot(fr.base + i))
 		}
@@ -11326,14 +11544,14 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		var elems []*Value
 		if in.Op == ir.ArrayLiteral && !site.Shared {
-			elems = make([]*Value, in.Extra)
+			elems = f.refsOf(in.Extra)
 			for i := range elems {
 				elems[i] = operand(ir.Slot(in.Dest + i))
 			}
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, elems...)
-		b.f.cache(call).Calls = []*CallSite{{Pool: site.Pool, Alloc: true, Literal: true, Argc: len(elems), ThisSlot: -1,
-			Shared: in.Op == ir.ArrayLiteral && site.Shared}}
+		b.f.cache(call).Calls = f.oneSite(CallSite{Pool: site.Pool, Alloc: true, Literal: true, Argc: len(elems), ThisSlot: -1,
+			Shared: in.Op == ir.ArrayLiteral && site.Shared})
 		call.Index = keep
 		cell := f.newValue(blk, OpCallCell, Source, call)
 		r := f.newValue(blk, OpKept, Tagged, cell, call)
@@ -11382,7 +11600,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				argc += b.p.ArgumentParams
 			}
 			call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-			b.f.cache(call).Calls, call.Index = []*CallSite{{Go: GoArgument, Argc: argc, ThisSlot: -1, FrameArgs: b.p.FrameArgs}}, b.f.Keeps
+			b.f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoArgument, Argc: argc, ThisSlot: -1, FrameArgs: b.p.FrameArgs}), b.f.Keeps
 			b.f.Keeps++
 			cell := f.newValue(blk, OpCallCell, Source, call)
 			r := f.newValue(blk, OpKept, Tagged, cell, call)
@@ -11616,12 +11834,12 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// Go makes it from native code, on the frame it entered the code
 			// with (GoHost), and native code goes on after it.
 			sp := b.p.Locals + b.p.Maps[pc].Depth
-			args := make([]*Value, in.Extra)
+			args := f.refsOf(in.Extra)
 			for i := range args {
 				args[i] = b.read(sp-in.Extra+i, blk)
 			}
 			call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-			site := &CallSite{Go: GoHost, Argc: in.Extra, ThisSlot: -1}
+			site := f.callSite(CallSite{Go: GoHost, Argc: in.Extra, ThisSlot: -1})
 			if fb, ok := b.fb.(FrameMadeFeedback); ok && b.p.FrameArgs && in.Extra == 0 && in.Dest >= 0 {
 				// A rest parameter's array, an arguments object: natively
 				// where the code runs as a native callee (mir's frameMade).
@@ -11629,7 +11847,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 					site.Pool, site.Made, site.MadeFrom = m.Pool, m.Made, m.From
 				}
 			}
-			b.f.cache(call).Calls, call.Index = []*CallSite{site}, b.f.Keeps
+			b.f.cache(call).Calls, call.Index = f.siteOf(site), b.f.Keeps
 			b.f.Keeps++
 			b.f.HostsLeft = append(b.f.HostsLeft, pc)
 			if in.Dest >= 0 {
@@ -11677,7 +11895,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// arguments it keeps.
 			if p := b.root.p; b.cur == b.root && p.TailOwn && p.Captured == nil && !p.FrameArgs {
 				a := in.Left.Slot
-				args := make([]*Value, 0, in.Extra+3)
+				args := f.refsOf(in.Extra + 3)[:0]
 				fn := b.read(a, blk)
 				args = append(args, fn, fn)
 				switch {
@@ -11726,7 +11944,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// Go makes any other.
 			if p := b.root.p; b.cur == b.root && p.Captured == nil && !p.ArrowThis && !p.ClassConstructor && !p.FrameArgs {
 				sp := p.Locals + p.Maps[pc].Depth
-				args := make([]*Value, in.Extra+1, in.Extra+2)
+				args := f.refsOf(in.Extra + 2)[:in.Extra+1]
 				for i := range args {
 					args[i] = b.read(sp-in.Extra-1+i, blk)
 				}
@@ -11834,7 +12052,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				b.stringSelfCall(blk, pc, calls, sp-1)
 				break
 			}
-			args := make([]*Value, n)
+			args := f.refsOf(n)
 			for i := range args {
 				if i > 0 || !calls[0].Super {
 					args[i] = b.read(sp-n+i, blk)
@@ -11912,11 +12130,13 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 	p := b.p
 	reads, n, dest, _ := in.WholeOperands(p.Regs)
 	f := b.f
-	site := &CallSite{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1}
+	var site *CallSite
 	if sites := b.fb.NativeCalls(pc); len(sites) == 1 && sites[0].Whole && sites[0].Argc == n {
 		// What native code makes of it itself first, as of the stack
 		// form's operation's site (CallSite's ArrayIter, Append, Copies).
 		site = &sites[0]
+	} else {
+		site = f.callSite(CallSite{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1})
 	}
 	if site.StringSelf && n == 1 && dest == reads[0] {
 		// A computed key's conversion of its own register (StringSelf): a
@@ -11924,12 +12144,12 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		b.wholeStringSelf(blk, pc, site, dest)
 		return true
 	}
-	args := make([]*Value, n)
+	args := f.refsOf(n)
 	for i := range args {
 		args[i] = b.read(reads[i], blk)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = []*CallSite{site}, f.Keeps
+	f.cache(call).Calls, call.Index = f.siteOf(site), f.Keeps
 	f.Keeps++
 	f.HostsLeft = append(f.HostsLeft, pc)
 	if dest >= 0 {
@@ -11956,9 +12176,8 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 // boolean, whose truth never leaves.
 func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
 	f := b.f
-	args := []*Value{operand(in.Left), operand(in.Right)}
-	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = []*CallSite{{Go: GoCall, Whole: true, Compare: true, Operator: in.Operator, Argc: 2, ThisSlot: -1}}, f.Keeps
+	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Whole: true, Compare: true, Operator: in.Operator, Argc: 2, ThisSlot: -1}), f.Keeps
 	f.Keeps++
 	f.HostsLeft = append(f.HostsLeft, pc)
 	cell := f.newValue(blk, OpCallCell, Source, call)
@@ -11985,7 +12204,7 @@ func (b *builder) wholeStringSelf(blk *Block, pc int, site *CallSite, reg int) {
 	st.addUse()
 	_, other, _ := b.split(blk, is, true)
 	call := f.newValue(other, OpCall, Tagged, x)
-	f.cache(call).Calls, call.Index = []*CallSite{site}, f.Keeps
+	f.cache(call).Calls, call.Index = f.siteOf(site), f.Keeps
 	f.Keeps++
 	call.Aux, call.State = int(ir.HostExit), st
 	st.addUse()
@@ -12162,7 +12381,7 @@ func (b *builder) windowConsumed(pc int, in ir.Instruction) uint64 {
 func (b *builder) superCall(blk *Block, pc int, in ir.Instruction, calls []*CallSite, gd *guarder) {
 	f, p := b.f, b.p
 	this := p.UpvalueBase + p.Upvalues
-	args := make([]*Value, 0, in.Extra+1)
+	args := f.refsOf(in.Extra + 1)[:0]
 	args = append(args, b.read(this, blk))
 	for i := range in.Extra {
 		args = append(args, b.read(in.Left.Slot+i, blk))
@@ -12338,10 +12557,9 @@ func (b *builder) binary(blk *Block, op ir.Operator, x, y *Value, boxF, boxB fun
 	return boxF(f.newValue(blk, OpI32ToF64, Float64, v))
 }
 
-// sortedKeys is a map's keys in order, so that blocks are made the same
-// every time.
-func sortedKeys(m map[int]*frame) []int {
-	keys := make([]int, 0, len(m))
+// sortedKeysInto appends m's keys into keys in sorted order, so that
+// blocks are made the same every time.
+func sortedKeysInto(m map[int]*frame, keys []int) []int {
 	for k := range m {
 		keys = append(keys, k)
 	}

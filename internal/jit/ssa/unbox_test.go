@@ -622,3 +622,41 @@ func osrBuilds(t *testing.T, p *ir.Program, fb Feedback) []*Func {
 	}
 	return fs
 }
+
+// rematerializeUpvalues asks for the sweep after it wherever the function
+// has a tagged phi and reads a captured binding's cell, whether or not
+// any phi merges only the cell's reads: what the rounds before left dead
+// goes in every such function alike, not only where a phi is rewritten.
+func TestRematerializeUpvaluesAsksTheSweep(t *testing.T) {
+	for _, c := range []struct {
+		src   string
+		sweep bool
+	}{
+		// A tagged phi of the binding u's read and a parameter's, which
+		// is no cell's read.
+		{"function outer(){var u={};return function f(n,o,p){var s=n>0?u:o;return s===p?o:p}}", true},
+		// A tagged phi of two parameters, no captured binding.
+		{"function outer(){return function f(n,o,p){var s=n>0?p:o;return s===p?o:p}}", false},
+		// The read, no tagged phi.
+		{"function outer(){var u={};return function f(o,p){return u===p?o:p}}", false},
+	} {
+		outer := compiledFunctionForTest(t, c.src)
+		var fn *bytecode.Function
+		for _, k := range outer.Constants {
+			if k.Kind == bytecode.ConstFunction {
+				fn = k.Fn
+			}
+		}
+		p, err := jitcompile.LowerRegInline(fn.RegCode(), fn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := BuildWith(p, goCallsFeedback{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rematerializeUpvalues(f); got != c.sweep {
+			t.Errorf("%s: rematerializeUpvalues asks the sweep: %v, want %v", c.src, got, c.sweep)
+		}
+	}
+}

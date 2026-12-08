@@ -78,15 +78,14 @@ func (b *builder) accessorCalls(a *AccessorSite) []*CallSite {
 		kind = AccessorSet
 	}
 	if a.Call != nil {
-		c := new(CallSite)
-		*c = *a.Call
+		c := *a.Call
 		c.Accessor, c.Key, c.Method, c.Argc = kind, a.Property.Key, true, b2i(a.Setter)
-		return []*CallSite{c}
+		return b.f.oneSite(c)
 	}
 	if !b.goCalls() {
 		return nil
 	}
-	return []*CallSite{{Go: GoCall, Accessor: kind, Key: a.Property.Key, Argc: b2i(a.Setter), ThisSlot: -1}}
+	return b.f.oneSite(CallSite{Go: GoCall, Accessor: kind, Key: a.Property.Key, Argc: b2i(a.Setter), ThisSlot: -1})
 }
 
 // accessorOp is a property read or write whose site found an accessor
