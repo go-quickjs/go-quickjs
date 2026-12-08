@@ -314,7 +314,7 @@ func gcStopsTheWorld(godebug string) bool {
 // program runs again. The free time is -1 where Go has no such account.
 func gcReader() func() (uint64, time.Duration) {
 	s := make([]metrics.Sample, 3)
-	s[0].Name = "/gc/cycles/total:gc-cycles"
+	s[0].Name = gcCyclesMetric
 	s[1].Name = "/cpu/classes/gc/mark/idle:cpu-seconds"
 	s[2].Name = "/cpu/classes/idle:cpu-seconds"
 	return func() (uint64, time.Duration) {
@@ -328,6 +328,20 @@ func gcReader() func() (uint64, time.Duration) {
 		}
 		return c, time.Duration((s[1].Value.Float64() + s[2].Value.Float64()) * 1e9)
 	}
+}
+
+// gcCyclesMetric is the collector's cycles completed (runtime/metrics).
+const gcCyclesMetric = "/gc/cycles/total:gc-cycles"
+
+// gcCycles reads the collector's cycles completed into s, a sample of
+// gcCyclesMetric: 0 where Go has no such count, which a wait then never
+// sees move.
+func gcCycles(s []metrics.Sample) uint64 {
+	metrics.Read(s)
+	if s[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return s[0].Value.Uint64()
 }
 
 // gcYieldRecheck is how many checks made while the collector marks a
@@ -374,8 +388,25 @@ func (r *Runtime) gcYieldNow() {
 		return
 	}
 	start := a.now()
-	for r.gcMarking() {
-		a.sleep(gcYieldPoll)
+	if r.gcYield.marking != nil {
+		// A test's answer for the marking has no cycles of the
+		// collector's to end it.
+		for r.gcMarking() {
+			a.sleep(gcYieldPoll)
+		}
+	} else {
+		// The wait lasts the mark phase it began in: the collector's
+		// cycles completed move at that phase's end, when the flag is
+		// cleared -- and stay moved if the next cycle sets it again
+		// before the sleep returns, as collections back to back do
+		// (another goroutine's runtime.GC beside a percent of 1), where
+		// the flag alone was never seen clear and the runtime never ran
+		// again.
+		s := []metrics.Sample{{Name: gcCyclesMetric}}
+		c := gcCycles(s)
+		for r.gcMarking() && gcCycles(s) == c {
+			a.sleep(gcYieldPoll)
+		}
 	}
 	d := a.now() - start
 	if a.on {
