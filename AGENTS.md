@@ -735,6 +735,10 @@ deadline; then a comment on the line before `t.Parallel()` would go --
 that the next review need not find out again. A test changed so that it
 no longer touches that thing drops its comment and runs in parallel. A
 change that adds tests is reviewed for this as for any other rule here.
+`TestTestsRunInParallelOrSaySerial` (the root package) fails for a test,
+or a subtest given in place to `t.Run`, that does neither, but for the
+tests from before the rule in `testdata/serial_unreviewed.txt`, a list
+that only shrinks.
 
 Some tests fail when they share the machine with other test processes, and
 such a failure says nothing about the change. A failure is load if the test

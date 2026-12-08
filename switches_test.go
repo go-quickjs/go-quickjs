@@ -273,3 +273,215 @@ func TestNoTestSetsTheCollectorPercent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// serialUnreviewed is the file of the tests that neither run in parallel
+// nor say why not, each with its subtests, from before the rule that they
+// do (AGENTS.md, "How a test picks a mode"): the module's tests that no
+// review has yet made parallel or given their "// Serial: " comment. It
+// only shrinks: a test made parallel, or given its comment, leaves it.
+const serialUnreviewed = "testdata/serial_unreviewed.txt"
+
+// TestTestsRunInParallelOrSaySerial fails for a test of the module's --
+// a Test function, or a subtest whose function t.Run is given in place --
+// that neither calls t.Parallel, itself or through a helper of its
+// package's tests that does (heavyAlone), nor says why not in a comment
+// beginning "Serial:" in its body: what of the process's it touches, a
+// count of what the whole process does, or a deadline. A subtest of a
+// test that says why it is serial is covered by its test's comment. The
+// tests of serialUnreviewed are left out, and a test listed there that
+// runs in parallel or says why not, or is no more, fails too, so that the
+// list goes as the tests are reviewed.
+func TestTestsRunInParallelOrSaySerial(t *testing.T) {
+	t.Parallel()
+	listed := map[string]bool{} // path and test name, space-separated
+	b, err := os.ReadFile(serialUnreviewed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			listed[line] = true
+		}
+	}
+	type testFile struct {
+		path string
+		fset *token.FileSet
+		f    *ast.File
+	}
+	byDir := map[string][]testFile{}
+	err = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); path != "." && (strings.HasPrefix(name, ".") || name == "testdata" || strings.HasPrefix(name, "zz")) {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); path != "." && err == nil {
+				return filepath.SkipDir // a module of its own
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution|parser.ParseComments)
+		if err != nil {
+			return nil // a newer Go's file; that Go's run checks it
+		}
+		dir := filepath.ToSlash(filepath.Dir(path))
+		byDir[dir] = append(byDir[dir], testFile{filepath.ToSlash(path), fset, f})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, files := range byDir {
+		// The helpers of the directory's tests that call Parallel on the
+		// test they are given (heavyAlone).
+		helpers := map[string]bool{}
+		for _, tf := range files {
+			for _, d := range tf.f.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil && !strings.HasPrefix(fd.Name.Name, "Test") && callsParallel(fd.Body, nil) {
+					helpers[fd.Name.Name] = true
+				}
+			}
+		}
+		for _, tf := range files {
+			for _, d := range tf.f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Recv != nil || !isTestFunc(fd) {
+					continue
+				}
+				key := tf.path + " " + fd.Name.Name
+				serial := saysSerial(tf.f, fd.Body)
+				ok = callsParallel(fd.Body, helpers) || serial
+				var subtests []token.Pos
+				if !serial {
+					// A subtest of a test that says why it is serial is
+					// covered by its test's comment.
+					ast.Inspect(fd.Body, func(n ast.Node) bool {
+						if lit := subtestFunc(n); lit != nil && !callsParallel(lit.Body, helpers) && !saysSerial(tf.f, lit.Body) {
+							subtests = append(subtests, lit.Pos())
+						}
+						return true
+					})
+				}
+				conforms := ok && len(subtests) == 0
+				switch {
+				case listed[key]:
+					seen[key] = true
+					if conforms {
+						t.Errorf("%s: %s runs in parallel or says why not: take it off %s", tf.fset.Position(fd.Pos()), fd.Name.Name, serialUnreviewed)
+					}
+				case !ok:
+					t.Errorf("%s: %s neither calls t.Parallel nor says why not (a \"// Serial: \" comment where t.Parallel would go)", tf.fset.Position(fd.Pos()), fd.Name.Name)
+				default:
+					for _, p := range subtests {
+						t.Errorf("%s: a subtest of %s neither calls t.Parallel nor says why not (a \"// Serial: \" comment where t.Parallel would go)", tf.fset.Position(p), fd.Name.Name)
+					}
+				}
+			}
+		}
+	}
+	var gone []string
+	for key := range listed {
+		if !seen[key] {
+			gone = append(gone, key)
+		}
+	}
+	sort.Strings(gone)
+	for _, key := range gone {
+		t.Errorf("%s lists %s, which is no more: take it off", serialUnreviewed, key)
+	}
+}
+
+// isTestFunc reports whether fd is a test: TestXxx(t *testing.T), not
+// TestMain.
+func isTestFunc(fd *ast.FuncDecl) bool {
+	if !strings.HasPrefix(fd.Name.Name, "Test") || fd.Name.Name == "TestMain" || fd.Body == nil || len(fd.Type.Params.List) != 1 {
+		return false
+	}
+	return isTestingT(fd.Type.Params.List[0].Type)
+}
+
+// isTestingT reports whether e is *testing.T.
+func isTestingT(e ast.Expr) bool {
+	star, ok := e.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "T" && isIdent(sel.X, "testing")
+}
+
+func isIdent(e ast.Expr, name string) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == name
+}
+
+// subtestFunc is the function of a subtest n gives in place -- t.Run(name,
+// func(t *testing.T) {...}) -- or nil.
+func subtestFunc(n ast.Node) *ast.FuncLit {
+	c, ok := n.(*ast.CallExpr)
+	if !ok || len(c.Args) != 2 {
+		return nil
+	}
+	if s, ok := c.Fun.(*ast.SelectorExpr); !ok || s.Sel.Name != "Run" {
+		return nil
+	}
+	lit, ok := c.Args[1].(*ast.FuncLit)
+	if !ok || len(lit.Type.Params.List) != 1 || !isTestingT(lit.Type.Params.List[0].Type) {
+		return nil
+	}
+	return lit
+}
+
+// callsParallel reports whether body calls Parallel, or one of helpers,
+// outside the functions it makes.
+func callsParallel(body *ast.BlockStmt, helpers map[string]bool) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			switch f := n.Fun.(type) {
+			case *ast.SelectorExpr:
+				found = found || f.Sel.Name == "Parallel" && len(n.Args) == 0
+			case *ast.Ident:
+				found = found || helpers[f.Name]
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// saysSerial reports whether body has a comment beginning "Serial:"
+// outside the functions it makes.
+func saysSerial(f *ast.File, body *ast.BlockStmt) bool {
+	var lits []*ast.FuncLit
+	ast.Inspect(body, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.FuncLit); ok {
+			lits = append(lits, lit)
+			return false
+		}
+		return true
+	})
+	for _, g := range f.Comments {
+		if g.Pos() < body.Lbrace || g.End() > body.Rbrace || !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(g.List[0].Text, "//")), "Serial:") {
+			continue
+		}
+		inner := false
+		for _, lit := range lits {
+			inner = inner || g.Pos() >= lit.Pos() && g.End() <= lit.End()
+		}
+		if !inner {
+			return true
+		}
+	}
+	return false
+}
