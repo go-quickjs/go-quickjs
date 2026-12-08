@@ -91,3 +91,53 @@ func TestImmForms(t *testing.T) {
 		}
 	}
 }
+
+func TestFusedStubs(t *testing.T) {
+	for _, off := range []int32{0, 8, 120, 127, 128, 256, 4096} {
+		for _, imm := range []uint32{0, 1, 0x12345678, 0xFFFFFFFF} {
+			var x, y Asm
+			x.Sized, y.Sized = true, true
+			x.MovImm(RCX, uint64(imm))
+			x.JmpMem(RDI, off)
+			y.EmitStubMiss(imm, off)
+			if !bytes.Equal(x.buf, y.buf) {
+				t.Fatalf("EmitStubMiss off=%d imm=%#x: got %x want %x", off, imm, y.buf, x.buf)
+			}
+		}
+		// EmitStubLink, EmitStubImm, EmitRoutine2, EmitStoreNumPtr
+		var x, y Asm
+		x.Sized, y.Sized = true, true
+		xl1, xl2 := x.NewLabel(), x.NewLabel()
+		yl1, yl2 := y.NewLabel(), y.NewLabel()
+		x.LeaLabel(R14, xl1)
+		x.JmpMem(RDI, off)
+		x.MovImm(RAX, 0x1234)
+		x.LeaLabel(R14, xl1)
+		x.JmpMem(RDI, off)
+		x.LeaLabel(R14, xl1)
+		x.LeaLabel(RAX, xl2)
+		x.JmpMem(RDI, off)
+		x.Store(R12, off, R9)
+		x.Op(Test, R10, R10, false)
+		x.Jcc(CondNE, xl1)
+		x.Store(R12, off+8, R8)
+		x.Bind(xl2)
+		x.Bind(xl1)
+		y.EmitStubLink(yl1, off)
+		y.EmitStubImm(0x1234, yl1, off)
+		y.EmitRoutine2(yl1, yl2, off)
+		y.EmitStoreNumPtr(off, yl1, yl2)
+		y.Bind(yl1)
+		xb, err := x.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		yb, err := y.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(xb, yb) {
+			t.Fatalf("fused off=%d:\ngot  %x\nwant %x", off, yb, xb)
+		}
+	}
+}

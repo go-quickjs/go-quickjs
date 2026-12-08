@@ -40,26 +40,31 @@ func rexOf(w bool, reg, base byte, force bool) byte {
 }
 
 // memAt writes ModRM (and SIB) and the displacement of [base + disp] with
-// reg into b at i, and reports where it ends.
+// reg into b at i, and reports where it ends. b has six bytes from i, the
+// most it writes, whatever it writes.
 func memAt(b []byte, i int, reg byte, base Reg, disp int32) int {
+	p := b[i : i+6]
+	m := (reg&7)<<3 | byte(base)&7
 	if disp == int32(int8(disp)) {
-		b[i] = 0x40 | (reg&7)<<3 | byte(base)&7
-		i++
-		if base&7 == 4 {
-			b[i] = 0x24
-			i++
+		if base&7 != 4 {
+			p[0] = 0x40 | m
+			p[1] = byte(disp)
+			return i + 2
 		}
-		b[i] = byte(disp)
-		return i + 1
+		p[0] = 0x40 | m
+		p[1] = 0x24
+		p[2] = byte(disp)
+		return i + 3
 	}
-	b[i] = 0x80 | (reg&7)<<3 | byte(base)&7
-	i++
-	if base&7 == 4 {
-		b[i] = 0x24
-		i++
+	if base&7 != 4 {
+		p[0] = 0x80 | m
+		binary.LittleEndian.PutUint32(p[1:], uint32(disp))
+		return i + 5
 	}
-	binary.LittleEndian.PutUint32(b[i:], uint32(disp))
-	return i + 4
+	p[0] = 0x80 | m
+	p[1] = 0x24
+	binary.LittleEndian.PutUint32(p[2:], uint32(disp))
+	return i + 6
 }
 
 // mem1 is an instruction of one opcode byte on [base + disp] with reg,
@@ -92,26 +97,29 @@ func (a *Asm) memW(op, reg byte, base Reg, disp int32) {
 	b[0] = 0x48 | (reg&8)>>1 | (byte(base)&8)>>3
 	b[1] = op
 	m := (reg&7)<<3 | byte(base)&7
-	i := 2
 	if disp == int32(int8(disp)) {
-		b[i] = 0x40 | m
-		i++
-		if base&7 == 4 {
-			b[i] = 0x24
-			i++
+		if base&7 != 4 {
+			b[2] = 0x40 | m
+			b[3] = byte(disp)
+			a.buf = a.buf[:n+4]
+			return
 		}
-		b[i] = byte(disp)
-		a.buf = a.buf[:n+i+1]
+		b[2] = 0x40 | m
+		b[3] = 0x24
+		b[4] = byte(disp)
+		a.buf = a.buf[:n+5]
 		return
 	}
-	b[i] = 0x80 | m
-	i++
-	if base&7 == 4 {
-		b[i] = 0x24
-		i++
+	if base&7 != 4 {
+		b[2] = 0x80 | m
+		binary.LittleEndian.PutUint32(b[3:], uint32(disp))
+		a.buf = a.buf[:n+7]
+		return
 	}
-	binary.LittleEndian.PutUint32(b[i:], uint32(disp))
-	a.buf = a.buf[:n+i+4]
+	b[2] = 0x80 | m
+	b[3] = 0x24
+	binary.LittleEndian.PutUint32(b[4:], uint32(disp))
+	a.buf = a.buf[:n+8]
 }
 
 // mem2 is mem1 of a two-byte opcode, 0x0F op.
@@ -218,4 +226,134 @@ func (a *Asm) memImm8(op, reg byte, base Reg, disp int32, imm byte) {
 	i := memAt(b, 2, reg, base, disp)
 	b[i] = imm
 	a.grown(i + 1)
+}
+
+// memImm32 is mem1 of a 64-bit operation (REX.W) with a 32-bit immediate
+// after the operand: StoreImm and AddMemImm.
+func (a *Asm) memImm32(op, reg byte, base Reg, disp, imm int32) {
+	b := a.room()
+	b[0] = 0x48 | (reg&8)>>1 | (byte(base)&8)>>3
+	b[1] = op
+	i := memAt(b, 2, reg, base, disp)
+	binary.LittleEndian.PutUint32(b[i:], uint32(imm))
+	a.grown(i + 4)
+}
+
+// ensureBytes is room for need bytes, a fused sequence's longer than
+// room's sixteen: the buffer made again in the Go heap where it has less,
+// as room makes it (OutgrewRoom). It returns the buffer's length, where
+// the caller writes and lengthens it from.
+func (a *Asm) ensureBytes(need int) int {
+	n := len(a.buf)
+	if cap(a.buf)-n < need {
+		b := make([]byte, n, max(2*cap(a.buf)+64, n+need))
+		copy(b, a.buf)
+		a.buf = b
+	}
+	return n
+}
+
+// putJmpMemRDI writes JmpMem(RDI, off)'s bytes into b at i -- FF /4 on
+// [RDI + off], which needs no REX, with a byte's displacement where off
+// fits one -- and reports where they end. b has six bytes from i.
+func putJmpMemRDI(b []byte, i int, off int32) int {
+	if off == int32(int8(off)) {
+		b[i], b[i+1], b[i+2] = 0xFF, 0x67, byte(off)
+		return i + 3
+	}
+	b[i], b[i+1] = 0xFF, 0xA7
+	binary.LittleEndian.PutUint32(b[i+2:], uint32(off))
+	return i + 6
+}
+
+// EmitStubMiss emits what MovImm(RCX, uint64(imm)) and then JmpMem(RDI,
+// ctxOff) do, byte for byte, written at once: a MOV of imm's 32 bits,
+// which zero-extend, and the jump through the word at ctxOff.
+func (a *Asm) EmitStubMiss(imm uint32, ctxOff int32) {
+	n := a.ensureBytes(16)
+	b := a.buf[n : n+16]
+	b[0] = 0xB9
+	binary.LittleEndian.PutUint32(b[1:], imm)
+	a.buf = a.buf[:n+putJmpMemRDI(b, 5, ctxOff)]
+}
+
+// EmitStubLink emits what LeaLabel(R14, back) and then JmpMem(RDI, ctxOff)
+// do, byte for byte and with LeaLabel's fixup, written at once.
+func (a *Asm) EmitStubLink(back Label, ctxOff int32) {
+	n := a.ensureBytes(16)
+	b := a.buf[n : n+16]
+	b[0], b[1], b[2] = 0x4C, 0x8D, 0x35
+	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
+	end := putJmpMemRDI(b, 7, ctxOff)
+	a.buf = a.buf[:n+end]
+	a.fixAt(back, fixLea, 0, n+3)
+}
+
+// EmitStubImm emits what MovImm(RAX, uint64(imm)), LeaLabel(R14, back)
+// and JmpMem(RDI, ctxOff) do, in that order, byte for byte and with
+// LeaLabel's fixup, written at once.
+func (a *Asm) EmitStubImm(imm uint32, back Label, ctxOff int32) {
+	n := a.ensureBytes(24)
+	b := a.buf[n : n+24]
+	b[0] = 0xB8
+	binary.LittleEndian.PutUint32(b[1:], imm)
+	b[5], b[6], b[7] = 0x4C, 0x8D, 0x35
+	b[8], b[9], b[10], b[11] = 0, 0, 0, 0
+	end := putJmpMemRDI(b, 12, ctxOff)
+	a.buf = a.buf[:n+end]
+	a.fixAt(back, fixLea, 0, n+8)
+}
+
+// EmitRoutine2 emits what LeaLabel(R14, l1), LeaLabel(RAX, l2) and
+// JmpMem(RDI, ctxOff) do, in that order, byte for byte and with their
+// fixups, l1's then l2's, written at once.
+func (a *Asm) EmitRoutine2(l1, l2 Label, ctxOff int32) {
+	n := a.ensureBytes(24)
+	b := a.buf[n : n+24]
+	b[0], b[1], b[2] = 0x4C, 0x8D, 0x35
+	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
+	b[7], b[8], b[9] = 0x48, 0x8D, 0x05
+	b[10], b[11], b[12], b[13] = 0, 0, 0, 0
+	end := putJmpMemRDI(b, 14, ctxOff)
+	a.buf = a.buf[:n+end]
+	a.fixAt(l1, fixLea, 0, n+3)
+	a.fixAt(l2, fixLea, 0, n+10)
+}
+
+// EmitStoreNumPtr emits what Store(R12, off, R9), Op(Test, R10, R10,
+// false), Jcc(CondNE, marking), Store(R12, off+8, R8) and Bind(done) do,
+// in that order, byte for byte and with the Jcc's fixup, written at once.
+// It is for Sized code, with marking not yet bound: the Jcc is the 32-bit
+// one Sized code makes to an unbound label (fixJcc32), where a label
+// bound within a byte's reach behind would have made it two bytes, and
+// code not Sized one Finish may shorten.
+func (a *Asm) EmitStoreNumPtr(off int32, marking, done Label) {
+	n := a.ensureBytes(32)
+	b := a.buf[n : n+32]
+	i := 0
+	if off == int32(int8(off)) {
+		b[0], b[1], b[2], b[3], b[4] = 0x4D, 0x89, 0x4C, 0x24, byte(off)
+		i = 5
+	} else {
+		b[0], b[1], b[2], b[3] = 0x4D, 0x89, 0x8C, 0x24
+		binary.LittleEndian.PutUint32(b[4:], uint32(off))
+		i = 8
+	}
+	b[i], b[i+1], b[i+2] = 0x45, 0x85, 0xD2
+	b[i+3], b[i+4] = 0x0F, 0x85
+	b[i+5], b[i+6], b[i+7], b[i+8] = 0, 0, 0, 0
+	jAt := n + i + 5
+	i += 9
+	off8 := off + 8
+	if off8 == int32(int8(off8)) {
+		b[i], b[i+1], b[i+2], b[i+3], b[i+4] = 0x4D, 0x89, 0x44, 0x24, byte(off8)
+		i += 5
+	} else {
+		b[i], b[i+1], b[i+2], b[i+3] = 0x4D, 0x89, 0x84, 0x24
+		binary.LittleEndian.PutUint32(b[i+4:], uint32(off8))
+		i += 8
+	}
+	a.buf = a.buf[:n+i]
+	a.fixAt(marking, fixJcc32, 0, jAt)
+	a.Bind(done)
 }

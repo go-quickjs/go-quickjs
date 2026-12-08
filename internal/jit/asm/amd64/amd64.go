@@ -75,12 +75,17 @@ type Asm struct {
 	labels []label
 	fixups []fixup
 	// short says which fixups' jumps Finish shortened, and removed how many
-	// bytes the fixups before each, and it, removed (Moved).
+	// bytes the fixups before each, and it, removed (Moved): empty where
+	// Finish moved no code.
 	short   []bool
 	removed []int
-	// open are the fixups whose jumps Finish may shorten, in order; openQ
-	// those of them it may yet, by place in open, candPast how many of them
-	// are before each's label, and sums what those before each remove.
+	// open, openQ, candPast and sums are Finish's tables, their memory
+	// kept for the next function's. open is the jumps that do not fit a
+	// byte's displacement as they are but may once others are shortened,
+	// by fixup and then, for its rounds, by place in openQ's list; openQ
+	// that list, the jumps shortened and those open, by fixup, in order;
+	// candPast, by place in the list, how many of it are before each one's
+	// label; and sums, by place, what those before each remove.
 	open, openQ, candPast, sums []int32
 	// aligned says the code has alignments (Align).
 	aligned bool
@@ -103,9 +108,11 @@ type Asm struct {
 	Sized bool
 	// z is the zone ReserveIn or ReserveInto took the buffers from, which
 	// Ensure grows them within, nil where they are the Go heap's; given is
-	// their capacities as last given (OutgrewRoom).
-	z     *zone.Zone
-	given struct{ buf, labels, fixups int }
+	// their capacities as last given, and outgrew latches any growth past
+	// them before Ensure grows a buffer within z (OutgrewRoom).
+	z       *zone.Zone
+	given   struct{ buf, labels, fixups int }
+	outgrew bool
 }
 
 // label is a label's place: its offset, or -1 while unbound, and the
@@ -152,7 +159,11 @@ func (a *Asm) fixAt(l Label, kind, n uint8, at int) {
 // bytes from five and from six -- an alignment's padding, a jump's and a
 // conditional jump's of a byte's displacement from the first (JmpNear,
 // JccNear), and a jump's and a conditional jump's of 32 bits that Finish
-// never shortens (Sized).
+// never shortens (Sized). Their values are relied on: fixJmp and fixJcc
+// are 1 and 2, so that a jump Finish may shorten is one whose kind less
+// fixJmp is at most 1 and loses its kind plus 2 bytes shortened (3 of
+// a jump's five, 4 of a conditional jump's six); fixJmp8 and fixJcc8 are
+// 4 and 5, so that a kind is either where kind&^1 is fixJmp8.
 const (
 	fixLea uint8 = iota
 	fixJmp
@@ -163,17 +174,6 @@ const (
 	fixJmp32
 	fixJcc32
 )
-
-// shortened is how many bytes a fixup of kind k's jump loses shortened.
-func shortened(k uint8) int {
-	switch k {
-	case fixJmp:
-		return 3
-	case fixJcc:
-		return 4
-	}
-	return 0
-}
 
 // opLens is how many bytes precede a fixup's displacement, by its kind, for
 // fix: a table, which costs the inliner less than a switch would, as a
@@ -222,6 +222,7 @@ func (a *Asm) Reserve(n, labels, fixups int) {
 // it again in the Go heap (OutgrewRoom).
 func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
 	a.z = z
+	a.outgrew = false
 	a.buf = zone.Alloc[byte](z, n)
 	a.labels = zone.Alloc[label](z, labels)
 	a.fixups = zone.Alloc[fixup](z, fixups)
@@ -230,12 +231,23 @@ func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
 
 // ReserveInto is ReserveIn with the code made in buf's room, a buffer of
 // the caller's, which must not be written while the assembler holds it.
+// The code stays in buf's memory, and Finish returns it there, unless
+// Ensure grows it, which copies it into z.
 func (a *Asm) ReserveInto(z *zone.Zone, buf []byte, labels, fixups int) {
 	a.z = z
+	a.outgrew = false
 	a.buf = buf[:0]
 	a.labels = zone.Alloc[label](z, labels)
 	a.fixups = zone.Alloc[fixup](z, fixups)
 	a.noteRoom()
+}
+
+// HasRoom reports whether the buffers ReserveIn or ReserveInto gave have
+// room for n more bytes of code, labels more labels and fixups more
+// fixups: Ensure's own test, true where Ensure would grow none. Buffers
+// of the Go heap, which their appends grow, always have.
+func (a *Asm) HasRoom(n, labels, fixups int) bool {
+	return a.z == nil || ((cap(a.buf)-len(a.buf)-n)|(cap(a.labels)-len(a.labels)-labels)|(cap(a.fixups)-len(a.fixups)-fixups)) >= 0
 }
 
 // Ensure has the buffers ReserveIn or ReserveInto gave room for n more
@@ -245,10 +257,24 @@ func (a *Asm) ReserveInto(z *zone.Zone, buf []byte, labels, fixups int) {
 // -- so that no append makes a buffer again in the Go heap. Its buffers are
 // grown in place of a check at every byte, which the encoders' appends,
 // inlined, could not afford. A buffer given by its caller (ReserveInto) is
-// copied into the zone.
+// copied into the zone. It grows where HasRoom reports false, the same
+// test.
 func (a *Asm) Ensure(n, labels, fixups int) {
-	if a.z == nil {
-		return
+	if a.z != nil && ((cap(a.buf)-len(a.buf)-n)|(cap(a.labels)-len(a.labels)-labels)|(cap(a.fixups)-len(a.fixups)-fixups)) < 0 {
+		a.ensureSlow(n, labels, fixups)
+	}
+}
+
+// ensureSlow is Ensure where a buffer has less room than asked, out of
+// line so that Ensure is its test alone. A buffer an append made again in
+// the Go heap since noteRoom no longer has the capacity given: that is
+// latched in outgrew first, since the growth within z and noteRoom after
+// it would hide it from OutgrewRoom.
+//
+//go:noinline
+func (a *Asm) ensureSlow(n, labels, fixups int) {
+	if cap(a.buf) != a.given.buf || cap(a.labels) != a.given.labels || cap(a.fixups) != a.given.fixups {
+		a.outgrew = true
 	}
 	if cap(a.buf)-len(a.buf) < n {
 		a.buf = zone.Grow(a.z, a.buf, n)
@@ -271,11 +297,11 @@ func (a *Asm) noteRoom() {
 // since ReserveIn, ReserveInto or the last Ensure gave it, and was made
 // again in the Go heap: an append past what its caller made room for.
 func (a *Asm) OutgrewRoom() bool {
-	return a.z != nil && (cap(a.buf) != a.given.buf || cap(a.labels) != a.given.labels || cap(a.fixups) != a.given.fixups)
+	return a.z != nil && (a.outgrew || cap(a.buf) != a.given.buf || cap(a.labels) != a.given.labels || cap(a.fixups) != a.given.fixups)
 }
 
 // Drop lets go of the assembler's buffers, a zone's memory given back.
-func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.z = nil, nil, nil, nil }
+func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.z, a.outgrew = nil, nil, nil, nil, false }
 
 // Bytes is the memory the assembler keeps for the next function.
 func (a *Asm) Bytes() int {
@@ -310,7 +336,7 @@ func (a *Asm) NewLabels(n int) Label {
 // Bind places l at the current position.
 func (a *Asm) Bind(l Label) {
 	if a.labels[l].pos >= 0 {
-		panic(fmt.Sprintf("amd64: label %d bound twice", l))
+		panic("amd64: label bound twice")
 	}
 	// The first fixup at or past it is the next one made: fixups are made
 	// in their positions' order, each past the labels bound before it.
@@ -365,10 +391,11 @@ func pad(b []byte) {
 
 // Offset is a bound label's position: after Finish, in the code it made.
 func (a *Asm) Offset(l Label) int {
-	if a.finished {
-		return a.movedLabel(a.labels[l])
+	lb := a.labels[l]
+	if a.finished && len(a.removed) != 0 && lb.first != 0 {
+		return int(lb.pos) - a.removed[lb.first-1]
 	}
-	return int(a.labels[l].pos)
+	return int(lb.pos)
 }
 
 // Finish patches every branch and returns the code. A jump whose label is
@@ -387,106 +414,173 @@ func (a *Asm) Finish() ([]byte, error) {
 	if a.Sized && !a.aligned {
 		return a.finishSized()
 	}
-	n := len(a.fixups)
-	a.short = grow(a.short, n)
-	a.removed = grow(a.removed, n)
+	fixups := a.fixups
+	labels := a.labels
+	n := len(fixups)
+	short := grow(a.short, n)
+	a.short = short
 	// Each label's index of the first fixup at or past it -- what the
 	// jumps before that remove moves it by -- is noted as it is bound
 	// (Bind), where a walk of the labels and the fixups had found it.
-	// Each fixup's label's index of the first fixup at or past it (past,
-	// its label's first, where a table of the fixups' own had been written
-	// for it); whether its jump may be shortened: a jump too
-	// far for a byte's displacement even were every jump between it and
-	// its label shortened never is, and is passed over from the first round
-	// on, as most -- a guard's to its stub, past the function's blocks --
-	// are. The rounds look at the jumps that may be shortened (cand, by
-	// fixup), those still open each until it is shortened. Only they remove
-	// bytes: what is removed before a fixup is what those before it remove,
-	// a sum over them alone (sums, by place in cand, made again each round),
-	// and candPast is, by place in cand, how many of them are before its
-	// label's fixup (past). A round shortens what fits as the round before
-	// left them; the last shortens none.
-	a.candPast = grow(a.candPast, n+1)
-	cand := a.open[:0]
-	for i, f := range a.fixups {
-		at := int(a.labels[f.label].pos)
+	// The first walk shortens each jump that fits a byte's displacement
+	// with no other jump shortened, as most that may be shortened do. Of
+	// the rest it keeps open those that may fit once others are: not a
+	// jump too far for a byte's displacement even were every jump between
+	// it and its label shortened, by four bytes at most each, which never
+	// is, and is passed over from the first round on, as most -- a
+	// guard's to its stub, past the function's blocks -- are. The rounds
+	// after run only where a jump was shortened and another is open. A
+	// jump that may be shortened is a fixJmp or a fixJcc, k-fixJmp at most
+	// 1, and loses k+2 bytes shortened: their values, 1 and 2, give both.
+	open := a.open[:0]
+	long := a.Long
+	anyShort := false
+	for i, f := range fixups {
+		lb := labels[f.label]
+		at := int(lb.pos)
 		if at < 0 {
 			return nil, fmt.Errorf("amd64: label %d never bound", f.label)
 		}
-		past := a.labels[f.label].first
-		a.candPast[i] = int32(len(cand))
-		if k := f.kind(); k != fixJmp && k != fixJcc || a.Long {
+		k := f.kind()
+		if uint(k-fixJmp) > 1 || long {
 			continue
 		}
-		d, between := at-(int(f.start)+2), int(past)-i-1
-		if d < 0 {
-			d, between = -d, i-int(past)
+		start := int(f.start)
+		d := at - (start + 2)
+		sh := int(k) + 2
+		if at > start {
+			d -= sh
 		}
-		if d-4*max(between, 0)-4 <= 127 {
-			cand = append(cand, int32(i))
+		if uint(d+128) <= 255 {
+			short[i] = true
+			anyShort = true
+			continue
+		}
+		past := int(lb.first)
+		dist, between := at-(start+2), past-i-1
+		if dist < 0 {
+			dist, between = -dist, i-past
+		}
+		if dist-4*max(between, 0)-4 <= 127 {
+			open = append(open, int32(i))
 		}
 	}
-	m := len(cand)
-	a.candPast[n] = int32(m)
-	a.sums = grow(a.sums, m+1)
-	for q, j := range cand {
-		// How many are before the fixup's label's: those before the
-		// fixup it is by index, taken before they are overwritten.
-		a.sums[q] = a.candPast[a.labels[a.fixups[j].label].first]
-	}
-	copy(a.candPast, a.sums[:m])
-	a.candPast = a.candPast[:m]
-	open := a.openList(m)
-	for q := range cand {
-		open = append(open, int32(q))
-	}
-	for changed := true; changed; {
-		changed = false
-		sum := int32(0)
+	if anyShort && len(open) > 0 {
+		// The rounds look at the jumps that remove bytes or may (cand, by
+		// fixup, in openQ's memory): those shortened and those open, which
+		// open holds from here by place in cand, each until it is
+		// shortened. Only they remove bytes: what is removed before a
+		// fixup is what those before it remove, a sum over them alone
+		// (sums, by place in cand, made again each round), and candPast
+		// is, by place in cand, how many of them are before its label's
+		// first fixup. A round shortens what fits as the round before
+		// left them; the last shortens none.
+		candPast := growUnclear(a.candPast, n+1)
+		cand := a.openQ[:0]
+		oi := 0
+		for i := range n {
+			candPast[i] = int32(len(cand))
+			if short[i] {
+				cand = append(cand, int32(i))
+			} else if oi < len(open) && int(open[oi]) == i {
+				open[oi] = int32(len(cand))
+				cand = append(cand, int32(i))
+				oi++
+			}
+		}
+		m := len(cand)
+		candPast[n] = int32(m)
+		sums := growUnclear(a.sums, m+1)
+		a.sums = sums
 		for q, j := range cand {
-			a.sums[q] = sum
-			if a.short[j] {
-				sum += int32(shortened(a.fixups[j].kind()))
-			}
+			// How many are before the fixup's label's: those before the
+			// fixup it is by index, taken before they are overwritten.
+			sums[q] = candPast[labels[fixups[j].label].first]
 		}
-		a.sums[m] = sum
-		kept := open[:0]
-		for _, q := range open {
-			i := int(cand[q])
-			f := a.fixups[i]
-			start := int(f.start)
-			from := start + 2 - int(a.sums[q])
-			to := int(a.labels[f.label].pos)
-			d := to - int(a.sums[a.candPast[q]]) - from
-			if to > start {
-				// A label past it comes nearer by what it loses itself.
-				d -= shortened(f.kind())
+		copy(candPast, sums[:m])
+		candPast = candPast[:m]
+		for changed := true; changed && len(open) > 0; {
+			changed = false
+			sum := int32(0)
+			for q, j := range cand {
+				sums[q] = sum
+				if short[j] {
+					sum += int32(fixups[j].kind()) + 2
+				}
 			}
-			if d >= -128 && d <= 127 {
-				a.short[i], changed = true, true
-			} else {
-				kept = append(kept, q)
+			sums[m] = sum
+			kept := open[:0]
+			for _, q := range open {
+				i := int(cand[q])
+				f := fixups[i]
+				start := int(f.start)
+				from := start + 2 - int(sums[q])
+				to := int(labels[f.label].pos)
+				d := to - int(sums[candPast[q]]) - from
+				if to > start {
+					// A label past it comes nearer by what it loses itself.
+					d -= int(f.kind()) + 2
+				}
+				if uint(d+128) <= 255 {
+					short[i], changed = true, true
+				} else {
+					kept = append(kept, q)
+				}
 			}
+			open = kept
 		}
-		open = kept
+		a.candPast = candPast
+		a.openQ = cand[:0]
 	}
-	a.open, a.openQ = cand[:0], open[:0]
+	a.open = open[:0]
+	if !anyShort && !a.aligned {
+		// No jump shortened and no padding: no code moves, removed is
+		// empty (Moved), and each displacement is written where it is.
+		a.removed = a.removed[:0]
+		buf := a.buf
+		for _, f := range fixups {
+			at := int(f.at)
+			to := int(labels[f.label].pos)
+			if f.kind()&^1 == fixJmp8 {
+				d := to - (at + 1)
+				if uint(d+128) > 255 {
+					return nil, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
+				}
+				buf[at] = byte(int8(d))
+				continue
+			}
+			binary.LittleEndian.PutUint32(buf[at:], uint32(int32(to-(at+4))))
+		}
+		a.finished = true
+		return buf, nil
+	}
+	removed := growUnclear(a.removed, n)
+	a.removed = removed
 	if !a.aligned {
-		a.count()
+		// How many bytes the shortened jumps up to each fixup's, it
+		// included, remove.
+		sum := 0
+		for i, f := range fixups {
+			if short[i] {
+				sum += int(f.kind()) + 2
+			}
+			removed[i] = sum
+		}
 	} else {
 		// The jumps shortened with every alignment's padding whole, each
 		// keeps what the code after it, moved, needs: no shortened jump's
-		// displacement grows. This walk is count's, with the paddings.
+		// displacement grows. This walk is the one above, with the
+		// paddings.
 		sum := 0
-		for i, f := range a.fixups {
+		for i, f := range fixups {
 			switch {
 			case f.kind() == fixAlign:
 				n := int(f.align())
 				sum += n - 1 - (n-(int(f.at)-sum)%n)%n
-			case a.short[i]:
-				sum += shortened(f.kind())
+			case short[i]:
+				sum += int(f.kind()) + 2
 			}
-			a.removed[i] = sum
+			removed[i] = sum
 		}
 	}
 	// The code is the buffer, moved down over what the shortened jumps
@@ -500,19 +594,28 @@ func (a *Asm) Finish() ([]byte, error) {
 	// displacement, of 32 bits, is written where it is before its stretch
 	// moves, which takes it along: nothing has been written there yet.
 	buf, w, last := a.buf, 0, 0
-	for i, f := range a.fixups {
-		if f.kind() != fixAlign && !a.short[i] {
+	for i, f := range fixups {
+		k := f.kind()
+		if k != fixAlign && !short[i] {
 			at := int(f.at)
-			to := a.movedLabel(a.labels[f.label])
-			if k := f.kind(); k == fixJmp8 || k == fixJcc8 {
-				d := to - (a.movedPast(at, i) + 1)
-				if d < -128 || d > 127 {
+			lb := labels[f.label]
+			to := int(lb.pos)
+			if lb.first != 0 {
+				to -= removed[lb.first-1]
+			}
+			from := at
+			if i != 0 {
+				from -= removed[i-1]
+			}
+			if k&^1 == fixJmp8 {
+				d := to - (from + 1)
+				if uint(d+128) > 255 {
 					return nil, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
 				}
 				buf[at] = byte(int8(d))
 				continue
 			}
-			binary.LittleEndian.PutUint32(buf[at:], uint32(int32(to-(a.movedPast(at, i)+4))))
+			binary.LittleEndian.PutUint32(buf[at:], uint32(int32(to-(from+4))))
 			continue
 		}
 		start := int(f.start)
@@ -521,15 +624,19 @@ func (a *Asm) Finish() ([]byte, error) {
 		} else {
 			w = start
 		}
-		if f.kind() == fixAlign {
+		if k == fixAlign {
 			n := int(f.align())
 			k := (n - w%n) % n
 			pad(buf[w : w+k])
 			w, last = w+k, int(f.at)+n-1
 			continue
 		}
-		to := a.movedLabel(a.labels[f.label])
-		if f.kind() == fixJmp {
+		lb := labels[f.label]
+		to := int(lb.pos)
+		if lb.first != 0 {
+			to -= removed[lb.first-1]
+		}
+		if k == fixJmp {
 			buf[w], buf[w+1] = 0xEB, byte(int8(to-(w+2)))
 		} else {
 			cc := buf[start+1] & 0x0F
@@ -552,21 +659,22 @@ func (a *Asm) Finish() ([]byte, error) {
 // it is.
 func (a *Asm) finishSized() ([]byte, error) {
 	buf := a.buf
+	labels := a.labels
 	for _, f := range a.fixups {
-		lb := a.labels[f.label]
-		if lb.pos < 0 {
+		pos := labels[f.label].pos
+		if pos < 0 {
 			return nil, fmt.Errorf("amd64: label %d never bound", f.label)
 		}
 		at := int(f.at)
-		if k := f.kind(); k == fixJmp8 || k == fixJcc8 {
-			d := int(lb.pos) - (at + 1)
-			if d < -128 || d > 127 {
+		if uint8(f.kn)&^1 == fixJmp8 {
+			d := int(pos) - (at + 1)
+			if uint(d+128) > 255 {
 				return nil, fmt.Errorf("%w: %d bytes away", ErrNearJump, d)
 			}
 			buf[at] = byte(int8(d))
 			continue
 		}
-		binary.LittleEndian.PutUint32(buf[at:], uint32(int32(int(lb.pos)-(at+4))))
+		binary.LittleEndian.PutUint32(buf[at:], uint32(int32(int(pos)-(at+4))))
 	}
 	a.finished = true
 	return buf, nil
@@ -577,14 +685,6 @@ func (a *Asm) finishSized() ([]byte, error) {
 var ErrNearJump = errors.New("amd64: a near jump's label is too far")
 
 // grow is s with n elements, cleared, from its memory where it has room.
-// openList is an empty list of room n, a's own.
-func (a *Asm) openList(n int) []int32 {
-	if cap(a.openQ) < n {
-		a.openQ = make([]int32, 0, n)
-	}
-	return a.openQ[:0]
-}
-
 func grow[T any](s []T, n int) []T {
 	if cap(s) < n {
 		return make([]T, n, n+n/4)
@@ -594,16 +694,14 @@ func grow[T any](s []T, n int) []T {
 	return s
 }
 
-// count fills removed: how many bytes the shortened jumps up to each
-// fixup's, it included, remove.
-func (a *Asm) count() {
-	sum := 0
-	for i, f := range a.fixups {
-		if a.short[i] {
-			sum += shortened(f.kind())
-		}
-		a.removed[i] = sum
+// growUnclear is grow without the clearing: s with n elements, holding
+// what they held, for a table whose every element Finish writes before
+// it reads it.
+func growUnclear[T any](s []T, n int) []T {
+	if cap(s) < n {
+		return make([]T, n, n+n/4)
 	}
+	return s[:n]
 }
 
 // after is the index of the first fixup whose jump starts at or past at.
@@ -727,20 +825,27 @@ func (a *Asm) Ret() { a.emit(0xC3) }
 
 // Jmp jumps to l.
 func (a *Asm) Jmp(l Label) {
+	n := len(a.buf)
+	if cap(a.buf)-n < 16 {
+		a.room()
+	}
 	if a.Sized {
-		if p := int(a.labels[l].pos); p >= 0 && p-(len(a.buf)+2) >= -128 {
-			a.emit2(0xEB, byte(int8(p-(len(a.buf)+2))))
+		if p := int(a.labels[l].pos); p >= 0 && p-(n+2) >= -128 {
+			b := a.buf[n : n+2]
+			b[0], b[1] = 0xEB, byte(int8(p-(n+2)))
+			a.buf = a.buf[:n+2]
 			return
 		}
-		b := a.room()
+		b := a.buf[n : n+5]
 		b[0], b[1], b[2], b[3], b[4] = 0xE9, 0, 0, 0, 0
-		a.grown(5)
-		a.fixAt(l, fixJmp32, 0, len(a.buf)-4)
+		a.buf = a.buf[:n+5]
+		a.fixAt(l, fixJmp32, 0, n+1)
 		return
 	}
-	a.emit(0xE9)
-	a.fix(l, fixJmp, 0)
-	a.imm32(0)
+	b := a.buf[n : n+5]
+	b[0], b[1], b[2], b[3], b[4] = 0xE9, 0, 0, 0, 0
+	a.buf = a.buf[:n+5]
+	a.fixAt(l, fixJmp, 0, n+1)
 }
 
 // JmpReg jumps to the address in r.
@@ -753,7 +858,18 @@ func (a *Asm) JmpReg(r Reg) {
 
 // JmpMem jumps to the address at [base + disp].
 func (a *Asm) JmpMem(base Reg, disp int32) {
-	a.mem1(0, false, 0xFF, 4, base, disp, false)
+	n := len(a.buf)
+	if cap(a.buf)-n < 16 {
+		a.room()
+	}
+	b := a.buf[n : n+16]
+	i := 0
+	if base >= 8 {
+		b[0] = 0x41
+		i = 1
+	}
+	b[i] = 0xFF
+	a.buf = a.buf[:n+memAt(b, i+1, 4, base, disp)]
 }
 
 // LeaLabel is dst = the address l is bound at, RIP-relative.
@@ -769,13 +885,12 @@ func (a *Asm) LeaLabel(dst Reg, l Label) {
 // a constant of the code's own, seven bytes where a 64-bit immediate takes
 // ten.
 func (a *Asm) LoadLabel(dst Reg, l Label) {
-	rex := byte(0x48)
-	if dst >= 8 {
-		rex |= 0x04
-	}
-	a.emit3(rex, 0x8B, byte(dst&7)<<3|5)
-	a.fix(l, fixLea, 0)
-	a.imm32(0)
+	b := a.room()
+	b[0], b[1], b[2] = 0x48|byte(dst&8)>>1, 0x8B, byte(dst&7)<<3|5
+	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
+	at := len(a.buf) + 3
+	a.grown(7)
+	a.fixAt(l, fixLea, 0, at)
 }
 
 // LoadSDLabel is dst = the double at the address l is bound at,
@@ -795,13 +910,12 @@ func (a *Asm) LoadSDLabel(dst XReg, l Label) {
 // CmpLabel compares r with the word at the address l is bound at,
 // RIP-relative (cmp r, [l]): the flags are r's less the word's.
 func (a *Asm) CmpLabel(r Reg, l Label) {
-	rex := byte(0x48)
-	if r >= 8 {
-		rex |= 0x04
-	}
-	a.emit3(rex, 0x3B, byte(r&7)<<3|5)
-	a.fix(l, fixLea, 0)
-	a.imm32(0)
+	b := a.room()
+	b[0], b[1], b[2] = 0x48|byte(r&8)>>1, 0x3B, byte(r&7)<<3|5
+	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
+	at := len(a.buf) + 3
+	a.grown(7)
+	a.fixAt(l, fixLea, 0, at)
 }
 
 // Quad emits the word v as data.
@@ -809,20 +923,27 @@ func (a *Asm) Quad(v uint64) { a.buf = binary.LittleEndian.AppendUint64(a.buf, v
 
 // Jcc jumps to l if c holds.
 func (a *Asm) Jcc(c Cond, l Label) {
+	n := len(a.buf)
+	if cap(a.buf)-n < 16 {
+		a.room()
+	}
 	if a.Sized {
-		if p := int(a.labels[l].pos); p >= 0 && p-(len(a.buf)+2) >= -128 {
-			a.emit2(0x70|byte(c), byte(int8(p-(len(a.buf)+2))))
+		if p := int(a.labels[l].pos); p >= 0 && p-(n+2) >= -128 {
+			b := a.buf[n : n+2]
+			b[0], b[1] = 0x70|byte(c), byte(int8(p-(n+2)))
+			a.buf = a.buf[:n+2]
 			return
 		}
-		b := a.room()
+		b := a.buf[n : n+6]
 		b[0], b[1], b[2], b[3], b[4], b[5] = 0x0F, 0x80|byte(c), 0, 0, 0, 0
-		a.grown(6)
-		a.fixAt(l, fixJcc32, 0, len(a.buf)-4)
+		a.buf = a.buf[:n+6]
+		a.fixAt(l, fixJcc32, 0, n+2)
 		return
 	}
-	a.emit2(0x0F, 0x80|byte(c))
-	a.fix(l, fixJcc, 0)
-	a.imm32(0)
+	b := a.buf[n : n+6]
+	b[0], b[1], b[2], b[3], b[4], b[5] = 0x0F, 0x80|byte(c), 0, 0, 0, 0
+	a.buf = a.buf[:n+6]
+	a.fixAt(l, fixJcc, 0, n+2)
 }
 
 // MovRR is dst = src, 64 bits.
@@ -838,9 +959,9 @@ func (a *Asm) MovRR32(dst, src Reg) {
 // MovImm sets dst to a 64-bit constant, in the shortest form: a 32-bit move
 // for values that zero-extend, a sign-extended 32-bit move, or movabs.
 func (a *Asm) MovImm(dst Reg, v uint64) {
+	b := a.room()
 	switch {
 	case v>>32 == 0:
-		b := a.room()
 		i := 0
 		if dst >= 8 {
 			b[0] = 0x41
@@ -850,14 +971,13 @@ func (a *Asm) MovImm(dst Reg, v uint64) {
 		binary.LittleEndian.PutUint32(b[i+1:], uint32(v))
 		a.grown(i + 5)
 	case int64(v) == int64(int32(v)):
-		a.rex(true, 0, byte(dst), false)
-		a.emit(0xC7)
-		a.modrmRR(0, byte(dst))
-		a.imm32(int32(v))
+		b[0], b[1], b[2] = 0x48|byte(dst)>>3, 0xC7, 0xC0|byte(dst)&7
+		binary.LittleEndian.PutUint32(b[3:], uint32(v))
+		a.grown(7)
 	default:
-		a.rex(true, 0, byte(dst), false)
-		a.emit(0xB8 + byte(dst)&7)
-		a.buf = binary.LittleEndian.AppendUint64(a.buf, v)
+		b[0], b[1] = 0x48|byte(dst)>>3, 0xB8+byte(dst)&7
+		binary.LittleEndian.PutUint64(b[2:], v)
+		a.grown(10)
 	}
 }
 
@@ -986,24 +1106,28 @@ func (a *Asm) Store(base Reg, disp int32, src Reg) {
 
 // StoreImm stores imm, sign-extended to 64 bits, at [base + disp].
 func (a *Asm) StoreImm(base Reg, disp int32, imm int32) {
-	a.mem1(0, true, 0xC7, 0, base, disp, false)
-	a.imm32(imm)
+	a.memImm32(0xC7, 0, base, disp, imm)
 }
 
 // AddMemImm adds imm to the 64 bits at [base + disp], setting the flags
 // by the sum.
 func (a *Asm) AddMemImm(base Reg, disp int32, imm int32) {
-	a.rex(true, 0, byte(base), false)
-	a.emit(0x81)
-	a.modrmMem(0, base, disp)
-	a.imm32(imm)
+	a.memImm32(0x81, 0, base, disp, imm)
 }
 
 // TestMem8 sets the flags by the byte at [base + disp] and imm, as TEST
 // does: Z where they have no bit in common.
 func (a *Asm) TestMem8(base Reg, disp int32, imm uint8) {
-	a.mem1(0, false, 0xF6, 0, base, disp, false)
-	a.emit(imm)
+	b := a.room()
+	i := 0
+	if base >= 8 {
+		b[0] = 0x41
+		i = 1
+	}
+	b[i] = 0xF6
+	i = memAt(b, i+1, 0, base, disp)
+	b[i] = imm
+	a.grown(i + 1)
 }
 
 // IncMem increments the 64-bit integer at [base + disp].

@@ -109,12 +109,14 @@ type Asm struct {
 	Unpooled bool
 	// z is the zone ReserveIn took the buffers from, which Ensure grows
 	// them within, nil where they are the Go heap's; given is their
-	// capacities as last given (OutgrewRoom).
-	z      *zone.Zone
-	given  [9]int
-	buf    []uint32
-	labels []int32
-	fixups []fixup
+	// capacities as last given, and outgrew latches any growth past them
+	// before Ensure or Table grows a buffer within z (OutgrewRoom).
+	z       *zone.Zone
+	given   [9]int
+	outgrew bool
+	buf     []uint32
+	labels  []int32
+	fixups  []fixup
 	// near and far are the fixups, by their index, of conditional
 	// branches and of Bs to labels unbound when they were made, oldest
 	// first from nearAt and farAt: what a pool may have to take.
@@ -235,29 +237,85 @@ func (a *Asm) Reserve(n, labels, fixups int) {
 // heap (OutgrewRoom).
 func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
 	a.z = z
+	a.outgrew = false
 	a.buf = zone.Alloc[uint32](z, n/4)
 	a.labels = zone.Alloc[int32](z, labels)
 	a.fixups = zone.Alloc[fixup](z, fixups)
 	a.tableOf = zone.Alloc[int32](z, labels)
-	a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+	if a.Unpooled {
+		a.near, a.far = nil, nil
+	} else {
+		a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+	}
 	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, labels), zone.Alloc[Label](z, labels)
 	// Tables of sixty-four labels past the code's quarter: a piece's.
 	a.tableBytes = zone.Alloc[byte](z, n/4+16*64)
 	a.noteRoom()
 }
 
+// ReserveInto is ReserveIn with the code made in buf's room, a buffer of
+// the caller's, which must not be written while the assembler holds it:
+// its words laid in buf's memory where that is 4-byte aligned on a
+// little-endian host, else in z's (ReserveIn of cap(buf) bytes). The code
+// stays in buf's memory until Ensure grows it, which copies it into z;
+// until then FinishView's view is of buf's memory.
+func (a *Asm) ReserveInto(z *zone.Zone, buf []byte, labels, fixups int) {
+	if !littleEndian || cap(buf) < 4 || uintptr(unsafe.Pointer(&buf[:cap(buf)][0]))&3 != 0 {
+		a.ReserveIn(z, cap(buf), labels, fixups)
+		return
+	}
+	a.z = z
+	a.outgrew = false
+	a.buf = unsafe.Slice((*uint32)(unsafe.Pointer(&buf[:cap(buf)][0])), cap(buf)/4)[:0]
+	a.labels = zone.Alloc[int32](z, labels)
+	a.fixups = zone.Alloc[fixup](z, fixups)
+	a.tableOf = zone.Alloc[int32](z, labels)
+	if a.Unpooled {
+		a.near, a.far = nil, nil
+	} else {
+		a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+	}
+	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, labels), zone.Alloc[Label](z, labels)
+	a.tableBytes = zone.Alloc[byte](z, 4*labels+16*64)
+	a.noteRoom()
+}
+
+// HasRoom reports whether the buffers ReserveIn or ReserveInto gave have
+// room for n more bytes of code, labels more labels and fixups more
+// fixups: Ensure's own test, true where Ensure would grow none. Buffers
+// of the Go heap, which their appends grow, always have.
+func (a *Asm) HasRoom(n, labels, fixups int) bool {
+	return a.z == nil || ((cap(a.buf)-len(a.buf)-n>>2)|(cap(a.labels)-len(a.labels)-labels)|(cap(a.fixups)-len(a.fixups)-fixups)) >= 0
+}
+
 // Ensure has the buffers ReserveIn gave room for n more bytes of code,
 // labels more labels and fixups more fixups, and for the branches' queues
-// and the tables' records they may make, each grown within its zone where
-// it has less (zone.Grow): the caller asks for what the code it emits next
-// may need at most -- an instruction's, a piece's -- so that no append
-// makes a buffer again in the Go heap. Its buffers are grown in place of a
-// check at every word, which the encoders' appends, inlined, could not
-// afford.
+// they may make, each grown within its zone where it has less (zone.Grow):
+// the caller asks for what the code it emits next may need at most -- an
+// instruction's, a piece's -- so that no append makes a buffer again in
+// the Go heap. Its buffers are grown in place of a check at every word,
+// which the encoders' appends, inlined, could not afford. It grows where
+// HasRoom reports false, the same test.
 func (a *Asm) Ensure(n, labels, fixups int) {
+	if a.z != nil && ((cap(a.buf)-len(a.buf)-n>>2)|(cap(a.labels)-len(a.labels)-labels)|(cap(a.fixups)-len(a.fixups)-fixups)) < 0 {
+		a.ensureSlow(n, labels, fixups)
+	}
+}
+
+// ensureSlow is Ensure where a buffer has less room than asked, out of
+// line so that Ensure is its test alone. A buffer an append made again in
+// the Go heap since noteRoom no longer has the capacity given: that is
+// latched in outgrew first, since the growth within z and noteRoom after
+// it would hide it from OutgrewRoom. tableOf is kept as long as the
+// labels' room, and the branches' queues, in code with pools, as the
+// fixups': each holds at most one entry for each, so that Ensure need
+// not test them.
+//
+//go:noinline
+func (a *Asm) ensureSlow(n, labels, fixups int) {
 	z := a.z
-	if z == nil {
-		return
+	if a.caps() != a.given {
+		a.outgrew = true
 	}
 	if cap(a.buf)-len(a.buf) < n/4 {
 		a.buf = zone.Grow(z, a.buf, n/4)
@@ -271,21 +329,38 @@ func (a *Asm) Ensure(n, labels, fixups int) {
 	if cap(a.fixups)-len(a.fixups) < fixups {
 		a.fixups = zone.Grow(z, a.fixups, fixups)
 	}
-	if cap(a.near)-len(a.near) < fixups {
-		a.near = zone.Grow(z, a.near, fixups)
+	if !a.Unpooled {
+		if cap(a.near) < cap(a.fixups) {
+			a.near = zone.Grow(z, a.near, cap(a.fixups)-len(a.near))
+		}
+		if cap(a.far) < cap(a.fixups) {
+			a.far = zone.Grow(z, a.far, cap(a.fixups)-len(a.far))
+		}
 	}
-	if cap(a.far)-len(a.far) < fixups {
-		a.far = zone.Grow(z, a.far, fixups)
+	a.noteRoom()
+}
+
+// ensureTable grows the table buffers within the zone when Table needs more
+// room than ReserveIn gave them, latching first, as ensureSlow does, a
+// buffer already made again in the Go heap.
+//
+//go:noinline
+func (a *Asm) ensureTable(n int) {
+	z := a.z
+	if a.caps() != a.given {
+		a.outgrew = true
 	}
-	if cap(a.tableRefs)-len(a.tableRefs) < labels {
-		a.tableRefs = zone.Grow(z, a.tableRefs, labels)
+	if cap(a.tableOf) < len(a.labels) {
+		a.tableOf = zone.Grow(z, a.tableOf, len(a.labels)-len(a.tableOf))
 	}
-	if cap(a.tableOrder)-len(a.tableOrder) < labels {
-		a.tableOrder = zone.Grow(z, a.tableOrder, labels)
+	if cap(a.tableRefs)-len(a.tableRefs) < 1 {
+		a.tableRefs = zone.Grow(z, a.tableRefs, 1)
 	}
-	// Each table is a label's, sixteen bytes at most.
-	if cap(a.tableBytes)-len(a.tableBytes) < 16*labels {
-		a.tableBytes = zone.Grow(z, a.tableBytes, 16*labels)
+	if cap(a.tableOrder)-len(a.tableOrder) < 1 {
+		a.tableOrder = zone.Grow(z, a.tableOrder, 1)
+	}
+	if cap(a.tableBytes)-len(a.tableBytes) < n {
+		a.tableBytes = zone.Grow(z, a.tableBytes, n)
 	}
 	a.noteRoom()
 }
@@ -301,11 +376,11 @@ func (a *Asm) noteRoom() { a.given = a.caps() }
 // OutgrewRoom reports whether a buffer of the zone's outgrew its room
 // since ReserveIn or the last Ensure gave it, and was made again in the Go
 // heap: an append past what its caller made room for.
-func (a *Asm) OutgrewRoom() bool { return a.z != nil && a.caps() != a.given }
+func (a *Asm) OutgrewRoom() bool { return a.z != nil && (a.outgrew || a.caps() != a.given) }
 
 // Drop lets go of the assembler's buffers, a zone's memory given back.
 func (a *Asm) Drop() {
-	a.buf, a.labels, a.fixups, a.tableOf, a.z = nil, nil, nil, nil, nil
+	a.buf, a.labels, a.fixups, a.tableOf, a.z, a.outgrew = nil, nil, nil, nil, nil, false
 	a.near, a.far, a.tableRefs, a.tableBytes, a.tableOrder = nil, nil, nil, nil, nil
 }
 
@@ -353,41 +428,47 @@ func (a *Asm) Finish() ([]byte, error) {
 	return a.FinishInto(nil)
 }
 
-// FinishInto is Finish using dst's backing array when it has room. The
-// returned code belongs to the caller and is overwritten if dst is reused.
-// resolve patches every fixup's displacement into its instruction.
+// resolve patches every fixup's displacement into its instruction, or
+// reports the first fixup whose label is unbound or past its reach
+// (ErrOutOfRange).
 func (a *Asm) resolve() error {
+	buf := a.buf
+	labels := a.labels
+	near, far := a.nearReach(), a.farReach()
+	near2, far2 := uint(2*near), uint(2*far)
 	for _, f := range a.fixups {
-		to := int(a.labels[f.label])
+		to := int(labels[f.label])
 		if to < 0 {
 			return fmt.Errorf("arm64: label %d not bound", f.label)
 		}
 		d := to - int(f.at)
-		switch f.kind {
-		case fixB:
-			if d < -a.farReach() || d >= a.farReach() {
+		if f.kind == fixB {
+			if uint(d+far) >= far2 {
 				return fmt.Errorf("arm64: branch out of range: %w", ErrOutOfRange)
 			}
-			a.buf[f.at] |= uint32(d) & (1<<26 - 1)
-		case fixCond:
-			if d < -a.nearReach() || d >= a.nearReach() {
-				return fmt.Errorf("arm64: conditional branch out of range: %w", ErrOutOfRange)
+			buf[f.at] |= uint32(d) & (1<<26 - 1)
+		} else {
+			if uint(d+near) >= near2 {
+				return a.rangeErr(f.kind)
 			}
-			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
-		case fixAdr, fixAdrJump:
-			// d instructions are 4d bytes: immlo is 0, immhi d.
-			if d < -a.nearReach() || d >= a.nearReach() {
-				return fmt.Errorf("arm64: address out of range: %w", ErrOutOfRange)
-			}
-			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
-		case fixLit:
-			if d < -a.nearReach() || d >= a.nearReach() {
-				return fmt.Errorf("arm64: literal out of range: %w", ErrOutOfRange)
-			}
-			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
+			buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 		}
 	}
 	return nil
+}
+
+// rangeErr is resolve's error for a fixup of kind, other than a B's, past
+// its reach, naming what the instruction is: out of resolve's loop, which
+// tests every kind but a B's by the one reach they share.
+func (a *Asm) rangeErr(kind int32) error {
+	switch kind {
+	case fixCond:
+		return fmt.Errorf("arm64: conditional branch out of range: %w", ErrOutOfRange)
+	case fixAdr, fixAdrJump:
+		return fmt.Errorf("arm64: address out of range: %w", ErrOutOfRange)
+	default:
+		return fmt.Errorf("arm64: literal out of range: %w", ErrOutOfRange)
+	}
 }
 
 // FinishView is Finish, the code a view of the assembler's own buffer,
@@ -411,11 +492,22 @@ func (a *Asm) FinishView() ([]byte, error) {
 // littleEndian says the host lays a word's bytes least significant first.
 var littleEndian = func() bool { w := uint32(1); return *(*byte)(unsafe.Pointer(&w)) == 1 }()
 
+// FinishInto is Finish using dst's backing array when it has room. The
+// returned code belongs to the caller and is overwritten if dst is reused.
+// On a little-endian host the words are copied as they lie, their memory
+// the code's bytes.
 func (a *Asm) FinishInto(dst []byte) ([]byte, error) {
 	if err := a.resolve(); err != nil {
 		return nil, err
 	}
-	out := slices.Grow(dst[:0], 4*len(a.buf))[:4*len(a.buf)]
+	n := 4 * len(a.buf)
+	out := slices.Grow(dst[:0], n)[:n]
+	if littleEndian {
+		if n > 0 {
+			copy(out, unsafe.Slice((*byte)(unsafe.Pointer(&a.buf[0])), n))
+		}
+		return out, nil
+	}
 	for i, w := range a.buf {
 		binary.LittleEndian.PutUint32(out[4*i:], w)
 	}
@@ -504,6 +596,12 @@ func (a *Asm) Table(b []byte) Label {
 		panic("arm64: table not a whole number of words")
 	}
 	l := a.NewLabel()
+	if a.z != nil && (cap(a.tableOf) < len(a.labels) ||
+		cap(a.tableRefs)-len(a.tableRefs) < 1 ||
+		cap(a.tableOrder)-len(a.tableOrder) < 1 ||
+		cap(a.tableBytes)-len(a.tableBytes) < len(b)) {
+		a.ensureTable(len(b))
+	}
 	if n := len(a.labels); len(a.tableOf) < n {
 		// Grown at once, the new part cleared: the labels since the last
 		// table no table's.
@@ -592,29 +690,57 @@ func (a *Asm) alignTable(n int) {
 // bound label past w's reach, made of instructions that reach (farBack,
 // farAdr).
 func (a *Asm) branch(w uint32, l Label, kind int) {
-	if to := int(a.labels[l]); to >= 0 {
-		d := to - len(a.buf)
-		if kind == fixB && d < -a.farReach() || kind == fixCond && d < -a.nearReach() {
-			a.farBack(w, l, kind)
+	if to := int(a.labels[l]); to < 0 {
+		if a.Unpooled {
+			// No queue in code no pool moves: the fixup alone, it and
+			// the word written into their room where both have it. emit's
+			// test of limit is passed over, as no pool is ever due here.
+			fi := len(a.fixups)
+			bi := len(a.buf)
+			if fi < cap(a.fixups) && bi < cap(a.buf) {
+				a.fixups = a.fixups[:fi+1]
+				a.fixups[fi] = fixup{int32(bi), int32(l), int32(kind)}
+				a.buf = a.buf[:bi+1]
+				a.buf[bi] = w
+				return
+			}
+			a.fixups = append(a.fixups, fixup{int32(bi), int32(l), int32(kind)})
+			a.buf = append(a.buf, w)
 			return
 		}
-		if (kind == fixAdr || kind == fixAdrJump) && d < -a.nearReach() {
-			a.block()
-			a.farAdr(Reg(w&31), l)
-			a.unblock()
-			return
-		}
-		if a.Unpooled && d >= -a.nearReach() {
+		a.branchUnboundPooled(w, l, kind)
+		return
+	} else {
+		bi := len(a.buf)
+		d := to - bi
+		if a.Unpooled && d >= -(nearReach>>a.narrow) {
 			// Behind and within every kind's reach, in code no pool moves:
 			// its offset now, no fixup.
 			if kind == fixB {
-				a.emit(w | uint32(d)&(1<<26-1))
+				w |= uint32(d) & (1<<26 - 1)
 			} else {
-				a.emit(w | (uint32(d)&(1<<19-1))<<5)
+				w |= (uint32(d) & (1<<19 - 1)) << 5
 			}
+			if bi < cap(a.buf) {
+				a.buf = a.buf[:bi+1]
+				a.buf[bi] = w
+				return
+			}
+			a.buf = append(a.buf, w)
 			return
 		}
-	} else if !a.Unpooled && (kind != fixAdr && kind != fixLit || a.isTable(l)) {
+		a.branchBoundSlow(w, l, kind, d)
+	}
+}
+
+// branchUnboundPooled is branch to l unbound, in code with pools: the
+// fixup noted, and in its queue -- far for a B, near for the rest --
+// where a pool can keep it in reach, which is every kind's but an Adr's
+// or a literal load's of a label no Table made, whose address no veneer
+// can stand for. The next pool is looked for at its due where that is
+// sooner than the one looked for.
+func (a *Asm) branchUnboundPooled(w uint32, l Label, kind int) {
+	if kind != fixAdr && kind != fixLit || a.isTable(l) {
 		due := len(a.buf) + a.farDue()
 		if kind != fixB {
 			a.near = append(a.near, int32(len(a.fixups)))
@@ -626,6 +752,26 @@ func (a *Asm) branch(w uint32, l Label, kind int) {
 			a.due = due
 			a.relimit()
 		}
+	}
+	a.fixups = append(a.fixups, fix(len(a.buf), l, kind))
+	a.emit(w)
+}
+
+// branchBoundSlow is branch to l bound d instructions behind, in code
+// with pools or past a conditional branch's reach: a B or a conditional
+// branch past its reach made of ones that reach (farBack), an ADR past
+// its own made of an ADR and subtractions (farAdr), and anything else a
+// fixup, its offset written at Finish.
+func (a *Asm) branchBoundSlow(w uint32, l Label, kind, d int) {
+	if kind == fixB && d < -a.farReach() || kind == fixCond && d < -a.nearReach() {
+		a.farBack(w, l, kind)
+		return
+	}
+	if (kind == fixAdr || kind == fixAdrJump) && d < -a.nearReach() {
+		a.block()
+		a.farAdr(Reg(w&31), l)
+		a.unblock()
+		return
 	}
 	a.fixups = append(a.fixups, fix(len(a.buf), l, kind))
 	a.emit(w)
@@ -787,6 +933,36 @@ func (a *Asm) MovImm(dst Reg, v uint64) {
 		a.emit(0xF2800000 | 1<<21 | hi<<5 | uint32(dst))
 		return
 	}
+	if v < 1<<48 {
+		// Three halves (every 48-bit address): where none is 0 or 0xFFFF,
+		// a MOVZ and two MOVKs, the words movImmSlow makes, written at
+		// once where the buffer has room for them and no pool comes due
+		// among them (limit).
+		h0, h1, h2 := uint32(v)&0xFFFF, uint32(v>>16)&0xFFFF, uint32(v>>32)
+		if h0 != 0 && h1 != 0 && h0 != 0xFFFF && h1 != 0xFFFF && h2 != 0xFFFF {
+			w0 := 0xD2800000 | h0<<5 | uint32(dst)
+			w1 := 0xF2800000 | 1<<21 | h1<<5 | uint32(dst)
+			w2 := 0xF2800000 | 2<<21 | h2<<5 | uint32(dst)
+			if n := len(a.buf); cap(a.buf)-n >= 3 && n+3 < a.limit {
+				b := a.buf[:n+3]
+				b[n], b[n+1], b[n+2] = w0, w1, w2
+				a.buf = b
+				return
+			}
+			a.emit(w0)
+			a.emit(w1)
+			a.emit(w2)
+			return
+		}
+	}
+	a.movImmSlow(dst, v)
+}
+
+// movImmSlow is MovImm's general case: MOVZ, or MOVN where more of v's
+// half-words are all ones than are 0, of the first half-word not the
+// fill, then a MOVK of each later one not the fill; a MOVZ or MOVN of 0
+// where every half-word is.
+func (a *Asm) movImmSlow(dst Reg, v uint64) {
 	zeros, ones := 0, 0
 	for i := 0; i < 4; i++ {
 		switch uint16(v >> (16 * i)) {
@@ -850,7 +1026,8 @@ const (
 
 // mem emits a load or store of r at [base + disp]: LDR/STR with a scaled
 // unsigned offset when it fits, LDUR/STUR for a small unscaled one, and
-// otherwise through tmp.
+// otherwise through tmp. Load, Store, LoadU32, LoadS32, Store32, LoadF
+// and StoreF make its first form themselves before calling it.
 func (a *Asm) mem(scaled, unscaled uint32, sz size, r, base Reg, disp int32) {
 	if base == ZR {
 		panic("arm64: SP as a base")
@@ -872,15 +1049,31 @@ func (a *Asm) mem(scaled, unscaled uint32, sz size, r, base Reg, disp int32) {
 }
 
 // Load is dst = [base + disp], 64 bits.
-func (a *Asm) Load(dst, base Reg, disp int32) { a.mem(0xF9400000, 0xF8400000, b64, dst, base, disp) }
+func (a *Asm) Load(dst, base Reg, disp int32) {
+	if base != ZR && uint32(disp)&^uint32(0x7FF8) == 0 {
+		a.emit(0xF9400000 | uint32(disp)<<7 | uint32(base)<<5 | uint32(dst))
+		return
+	}
+	a.mem(0xF9400000, 0xF8400000, b64, dst, base, disp)
+}
 
 // Store is [base + disp] = src, 64 bits.
 func (a *Asm) Store(base Reg, disp int32, src Reg) {
+	if base != ZR && uint32(disp)&^uint32(0x7FF8) == 0 {
+		a.emit(0xF9000000 | uint32(disp)<<7 | uint32(base)<<5 | uint32(src))
+		return
+	}
 	a.mem(0xF9000000, 0xF8000000, b64, src, base, disp)
 }
 
 // LoadU32 is dst = [base + disp], 32 bits, zero-extended.
-func (a *Asm) LoadU32(dst, base Reg, disp int32) { a.mem(0xB9400000, 0xB8400000, b32, dst, base, disp) }
+func (a *Asm) LoadU32(dst, base Reg, disp int32) {
+	if base != ZR && uint32(disp)&^uint32(0x3FFC) == 0 {
+		a.emit(0xB9400000 | uint32(disp)<<8 | uint32(base)<<5 | uint32(dst))
+		return
+	}
+	a.mem(0xB9400000, 0xB8400000, b32, dst, base, disp)
+}
 
 // LoadU16 is dst = [base + disp], 16 bits, zero-extended.
 func (a *Asm) LoadU16(dst, base Reg, disp int32) { a.mem(0x79400000, 0x78400000, b16, dst, base, disp) }
@@ -895,7 +1088,13 @@ func (a *Asm) LoadS8(dst, base Reg, disp int32) { a.mem(0x39800000, 0x38800000, 
 
 func (a *Asm) LoadS16(dst, base Reg, disp int32) { a.mem(0x79800000, 0x78800000, b16, dst, base, disp) }
 
-func (a *Asm) LoadS32(dst, base Reg, disp int32) { a.mem(0xB9800000, 0xB8800000, b32, dst, base, disp) }
+func (a *Asm) LoadS32(dst, base Reg, disp int32) {
+	if base != ZR && uint32(disp)&^uint32(0x3FFC) == 0 {
+		a.emit(0xB9800000 | uint32(disp)<<8 | uint32(base)<<5 | uint32(dst))
+		return
+	}
+	a.mem(0xB9800000, 0xB8800000, b32, dst, base, disp)
+}
 
 // Store8, Store16 and Store32 are [base + disp] = src's low byte, 16 bits
 // or 32 (STRB, STRH, STR of the W view): a typed array's elements.
@@ -908,6 +1107,10 @@ func (a *Asm) Store16(base Reg, disp int32, src Reg) {
 }
 
 func (a *Asm) Store32(base Reg, disp int32, src Reg) {
+	if base != ZR && uint32(disp)&^uint32(0x3FFC) == 0 {
+		a.emit(0xB9000000 | uint32(disp)<<8 | uint32(base)<<5 | uint32(src))
+		return
+	}
 	a.mem(0xB9000000, 0xB8000000, b32, src, base, disp)
 }
 
@@ -943,11 +1146,19 @@ func (a *Asm) StoreS(base Reg, disp int32, src FReg) {
 
 // LoadF is dst = the double at [base + disp].
 func (a *Asm) LoadF(dst FReg, base Reg, disp int32) {
+	if base != ZR && uint32(disp)&^uint32(0x7FF8) == 0 {
+		a.emit(0xFD400000 | uint32(disp)<<7 | uint32(base)<<5 | uint32(dst))
+		return
+	}
 	a.mem(0xFD400000, 0xFC400000, b64, Reg(dst), base, disp)
 }
 
 // StoreF is [base + disp] = src, a double.
 func (a *Asm) StoreF(base Reg, disp int32, src FReg) {
+	if base != ZR && uint32(disp)&^uint32(0x7FF8) == 0 {
+		a.emit(0xFD000000 | uint32(disp)<<7 | uint32(base)<<5 | uint32(src))
+		return
+	}
 	a.mem(0xFD000000, 0xFC000000, b64, Reg(src), base, disp)
 }
 

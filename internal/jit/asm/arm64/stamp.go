@@ -10,6 +10,8 @@ import (
 // added into the fields they change and its branches to its labels
 // noted: for a template a compiler emits thousands of times, the same
 // words its calls would have encoded, without encoding them anew.
+// Nothing changes a Stamp once NewStamp has made it: compiles on any
+// goroutine may stamp one at once.
 type Stamp struct {
 	words []uint32
 	// ops0 are the operands it was recorded with; holes the words an
@@ -110,26 +112,58 @@ func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels [
 }
 
 // Stamp emits s with the operands ops, of ops0's forms, and its labels
-// labels, in code made Unpooled.
+// labels, in code made Unpooled: its words copied into the buffer's room
+// where it has them, appended otherwise (which, in a zone's buffer,
+// OutgrewRoom reports), each hole's word added k for each unit of its
+// operand past ops0's, and its fixups made likewise, moved to where it
+// is. A branch to a label already bound is a fixup here where the call
+// would have written its offset at once: the same word once Finish
+// resolves it, or, past its reach, Finish's ErrOutOfRange, as for a
+// branch forward past its reach in code made Unpooled. A label it binds that is bound already
+// panics, as Bind does.
 func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 	if !a.Unpooled {
 		panic("arm64: a stamp in code with pools")
 	}
 	base := len(a.buf)
-	a.buf = append(a.buf, s.words...)
+	nw := len(s.words)
+	if cap(a.buf)-base >= nw {
+		a.buf = a.buf[:base+nw]
+		copy(a.buf[base:], s.words)
+	} else {
+		a.buf = append(a.buf, s.words...)
+	}
 	w := a.buf[base:]
-	for _, h := range s.holes {
-		w[h.at] += h.k * uint32(ops[h.op]-s.ops0[h.op])
-	}
-	for _, f := range s.fixes {
-		a.fixups = append(a.fixups, fixup{f.at + int32(base), int32(labels[f.label]), f.kind})
-	}
-	for _, b := range s.binds {
-		l := labels[b.label]
-		if a.labels[l] >= 0 {
-			panic("arm64: label bound twice")
+	if len(s.holes) != 0 {
+		ops0 := s.ops0
+		for _, h := range s.holes {
+			w[h.at] += h.k * uint32(ops[h.op]-ops0[h.op])
 		}
-		a.labels[l] = b.at + int32(base)
+	}
+	if nf := len(s.fixes); nf != 0 {
+		fi := len(a.fixups)
+		if cap(a.fixups)-fi >= nf {
+			dst := a.fixups[fi : fi+nf]
+			_ = dst[nf-1]
+			for i, f := range s.fixes {
+				dst[i] = fixup{f.at + int32(base), int32(labels[f.label]), f.kind}
+			}
+			a.fixups = a.fixups[:fi+nf]
+		} else {
+			for _, f := range s.fixes {
+				a.fixups = append(a.fixups, fixup{f.at + int32(base), int32(labels[f.label]), f.kind})
+			}
+		}
+	}
+	if len(s.binds) != 0 {
+		alabs := a.labels
+		for _, b := range s.binds {
+			l := labels[b.label]
+			if alabs[l] >= 0 {
+				panic("arm64: label bound twice")
+			}
+			alabs[l] = b.at + int32(base)
+		}
 	}
 }
 

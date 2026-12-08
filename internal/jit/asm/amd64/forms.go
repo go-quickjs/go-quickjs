@@ -138,17 +138,15 @@ func (a *Asm) JmpLabelMem(l Label) {
 // Finish fails. The jump is no candidate for Finish's rounds, which a jump
 // of 32 bits that would be shortened is.
 func (a *Asm) JmpNear(l Label) {
-	a.emit(0xEB)
-	a.fix(l, fixJmp8, 0)
-	a.emit(0)
+	a.emit2(0xEB, 0)
+	a.fixAt(l, fixJmp8, 0, len(a.buf)-1)
 }
 
 // JccNear jumps to l if c holds, with a byte's displacement, as JmpNear
 // jumps.
 func (a *Asm) JccNear(c Cond, l Label) {
-	a.emit(0x70 | byte(c))
-	a.fix(l, fixJcc8, 0)
-	a.emit(0)
+	a.emit2(0x70|byte(c), 0)
+	a.fixAt(l, fixJcc8, 0, len(a.buf)-1)
 }
 
 // Nop emits one NOP of n bytes, n at most 9: padding that keeps the
