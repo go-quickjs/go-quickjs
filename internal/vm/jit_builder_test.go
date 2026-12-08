@@ -471,7 +471,14 @@ func TestJITAppendStub(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
-			r := newTestRuntime(t, Config{JIT: true})
+			// Without waits while the collector marks (GCYieldOff): where
+			// the process has one P, the append stub calls Go at every
+			// append made while its code's marking word is set, for the
+			// runtime to wait there (jitStubMarking), and jitMarkingForTest
+			// sets that word for the whole test -- 999 calls of Go in 1,000
+			// appends, each finding the collector's own flag clear. What is
+			// counted here is the stub's way without a wait.
+			r := newTestRuntime(t, Config{JIT: true, GCYieldMode: GCYieldOff})
 			defer r.Close()
 			// Whatever QJS_JIT_STRESS says: its deoptimizations and budgets
 			// leave the loop for the interpreter, whose appends these counts
