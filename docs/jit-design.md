@@ -3266,6 +3266,39 @@ Follow-ups, each separable:
   the frames it builds) is compiled only for a target with code, and a
   learned target compiled later is reached through an exit. It would be
   a call of Go from the inlined frame in that case too.
+- **One code called from two realms in turn.** The bridge's check asks a
+  callee's scope by the realm the contexts share; a script whose code is
+  called alternately from two realms finds the other realm's at each
+  call, and Go shares the contexts again each time. Keeping the realm a
+  context was shared for per level, or a context per realm, would let
+  both enter natively.
+- **Functions the bridge's judgment now finds slow.** With the bridge
+  entering code from its link on and a level judged by its own calls of
+  Go and exits, a few functions are judged slow that were not:
+  Typescript's `Token` and `ValueLocation` and Are We Fast Yet Havlak's
+  `UnionFindNode`, each by the calls of Go it makes from its own code
+  (constructions and method calls Go serves). Each such call kind served
+  natively removes the judgment's reason, which is the fix, not the
+  judgment's threshold.
+- **Retired code waits for the pins of every run.** Code a compile set
+  aside while still running (`s.retired`) is closed only where a run
+  gives back its pins (`jitGoUnpin`). Since making a `jitIn` call's
+  frames pins nothing, that is only at a call's own end, so retired code
+  can outlive its last use by as long as an outer run stays in native
+  code. Closing it where its last level ends would bound that.
+- **A check of the pins' order in test builds.** The pins Go holds for
+  runs it entered (`goPinned`) are taken and given back in the order the
+  runs nest; a test-build check at each pin and unpin that a run's mark
+  (`pinnedAt`) lies within the list would have caught a frame-making
+  path that pinned an outer run's levels after an inner run's at once,
+  where Web Tooling's tools met it only as a panic much later.
+- **A background compile's timing in a test under emulation.**
+  `TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo`'s background
+  case counts the calls made through Go before the background compile
+  installs its code (at most a few in 80,000 natively); under qemu's
+  arm64 emulation the compile finishes later, and one full run of the
+  package counted 191. The count should be bounded by the compile's
+  arrival, not by a constant a slow machine can pass.
 
 #### A comparison that runs script from optimized code
 
