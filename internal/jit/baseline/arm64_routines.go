@@ -37,8 +37,11 @@ func (c *Compiler) toExit(pc int, w bytecode.RInstr) {
 	a.Br(x16)
 }
 
-// layStub lays s's code.
-func (c *Compiler) layStub(s stub) {
+// layStub lays s's code, s the compile's own entry of its stubs, read in
+// place: its way to its routine by a stamp where stampOf gives one, and
+// an immediate below 65536 by MovImm's one word (MOVZ), written at once.
+// A miss counts where the template counts misses.
+func (c *Compiler) layStub(s *stub) {
 	a := &c.a
 	a.Bind(s.stubAt())
 	switch s.kind {
@@ -50,26 +53,43 @@ func (c *Compiler) layStub(s stub) {
 		c.link(s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubLink:
-		c.link(s.stubBack())
-		c.jmpTo(s.stubTo())
-	case stubImm:
-		a.MovImm(x0, s.imm)
-		c.link(s.stubBack())
-		c.jmpTo(s.stubTo())
-	case stubStoreAt:
-		a.AddImm(x0, x0, 8, true)
-		a.Load(x6, x0, 0)
-		a.Cmp(x4, x6, true)
-		a.BCond(EQ, s.stubBack())
-		a.MovRR(x1, x4)
-		c.link(s.stubBack())
-		c.jmpTo(s.stubTo())
-	case stubMiss:
-		c.count(c.t.Misses, s.op)
-		if h := int(s.imm & (1<<missHandlerBits - 1)); h >= missMegaSlot {
-			c.count(c.t.MegaMisses, bytecode.ROp(h-missMegaSlot))
+		labels := [2]Label{s.stubBack(), s.stubTo()}
+		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, len(labels)); st != nil {
+			a.Stamp(st, nil, labels[:])
+		} else {
+			c.segStubLink(nil, labels[:])
 		}
-		a.MovImm(x1, s.imm)
+	case stubImm:
+		if s.imm < 65536 {
+			a.Word(0xD2800000 | uint32(s.imm)<<5 | uint32(x0))
+		} else {
+			a.MovImm(x0, s.imm)
+		}
+		labels := [2]Label{s.stubBack(), s.stubTo()}
+		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, len(labels)); st != nil {
+			a.Stamp(st, nil, labels[:])
+		} else {
+			c.segStubLink(nil, labels[:])
+		}
+	case stubStoreAt:
+		labels := [2]Label{s.stubBack(), s.stubTo()}
+		if st := c.stampOf(&stubStoreAtStamp, (*Compiler).segStubStoreAt, 0, len(labels)); st != nil {
+			a.Stamp(st, nil, labels[:])
+		} else {
+			c.segStubStoreAt(nil, labels[:])
+		}
+	case stubMiss:
+		if c.t.Misses != 0 || c.t.MegaMisses != 0 {
+			c.count(c.t.Misses, s.op)
+			if h := int(s.imm & (1<<missHandlerBits - 1)); h >= missMegaSlot {
+				c.count(c.t.MegaMisses, bytecode.ROp(h-missMegaSlot))
+			}
+		}
+		if s.imm < 65536 {
+			a.Word(0xD2800000 | uint32(s.imm)<<5 | uint32(x1))
+		} else {
+			a.MovImm(x1, s.imm)
+		}
 		c.jmpTo(s.stubTo())
 	}
 }

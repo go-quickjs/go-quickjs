@@ -210,18 +210,33 @@ func (c *Compiler) litOff(dst Reg, base, off uint64) {
 }
 
 // archReserve makes the assembler's buffers ready for n instructions'
-// code (reserve): about the most a large function of the suites needs an
-// instruction, 135 bytes, 9 labels and 12 fixups.
+// code (reserve): 160 bytes, 12 labels and 14 fixups an instruction,
+// above the most a large function of the suites needs (135 bytes, 9
+// labels and 12 fixups), and a function's headroom past a piece's --
+// 1,024 bytes, 64 labels and 64 fixups -- for a small one, whose few
+// instructions can need more each than a large function's average:
+// with them, no compile of the V8 suite grows its buffers in the zone.
+// Unpooled is set first, as archReset sets it after, for the reservation
+// to leave out the pools' queues where the code has none.
 func (c *Compiler) archReserve(n int) {
-	c.a.ReserveIn(&c.z, 136*n+pieceBytes, 10*n+pieceLabels, 12*n+pieceFixups)
+	c.a.Unpooled = !c.unsized
+	need := 160*n + pieceBytes + 1024
+	// The code made in the room CompileInto's buffer has, where its end
+	// is at a word's boundary.
+	if d := c.into; d != nil && len(*d)&3 == 0 && cap(*d)-len(*d) >= need {
+		c.a.ReserveInto(&c.z, (*d)[len(*d):len(*d)], 12*n+pieceLabels+64, 14*n+pieceFixups+64)
+		return
+	}
+	c.a.ReserveIn(&c.z, need, 12*n+pieceLabels+64, 14*n+pieceFixups+64)
 }
 
 // condReach is a conditional branch's reach, a megabyte either way, which
 // a branch in code without pools must be within.
 const condReach = 1 << 20
 
-// archPastReach reports whether n instructions' code, at the bytes an
-// instruction the compile reserves (archReserve), is past a conditional
+// archPastReach reports whether n instructions' code, at 136 bytes an
+// instruction, about the most a large function of the suites needs
+// (archReserve reserves more, for headroom), is past a conditional
 // branch's reach: compiled without pools, such a function's code had a
 // branch past it, and was compiled again with them (Compile), twice the
 // compile's work.

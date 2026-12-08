@@ -728,29 +728,30 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 	}
 	t.CheckStamps = r.jitTest.blCheckStamps
 	if len(cc.ic) > 0 {
+		// The sites' entries' kinds and keys, as the template's tables
+		// (baseline.Template's ICKinds and SiteKeys), one of each a site.
 		kinds := make([]uint8, len(cc.ic))
 		for i := range cc.ic {
 			kinds[i] = uint8(blICKind(&cc.ic[i]))
 		}
-		t.ICKind = func(C int) int { return int(kinds[C]) }
-		// The read sites' keys where their entries have been filled
-		// again, as a site's are that meets more shapes than they hold,
-		// and gives them up at its maxCacheFills-th: the realm's shared
+		// Each named site's key, and the megamorphic mark, kinds' 0x80
+		// bit, of the read sites whose entries have been filled again,
+		// as a site's are that meets more shapes than they hold, and
+		// gives them up at its maxCacheFills-th: the realm's shared
 		// cache, read by the key, holds what such sites have found.
 		keys := make([]uint32, len(cc.ic))
 		for C := range cc.ic {
 			if C < len(c.siteName) && int(c.siteName[C]) < len(cc.names) {
-				keys[C] = uint32(cc.names[c.siteName[C]])
-			}
-			if cc.ic[C].fills >= 2 && C < len(c.siteName) && int(c.siteName[C]) < len(cc.names) {
-				if k := uint32(cc.names[c.siteName[C]]); k>>31 == 0 {
+				k := uint32(cc.names[c.siteName[C]])
+				keys[C] = k
+				if cc.ic[C].fills >= 2 && k>>31 == 0 {
 					// Not an index's, which the shared cache holds none of.
 					kinds[C] |= 0x80
 				}
 			}
 		}
-		t.SiteKey = func(C int) (uint32, bool) { return keys[C], kinds[C]&0x80 != 0 }
-		t.ICKind = func(C int) int { return int(kinds[C] &^ 0x80) }
+		t.ICKinds = kinds
+		t.SiteKeys = keys
 	}
 	if len(cc.consts) > 0 {
 		// The constants never change.

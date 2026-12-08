@@ -439,8 +439,8 @@ func (c *Compiler) charCodeAt(pc int, w bytecode.RInstr) bool {
 	C := int(w.C())
 	A, B, X := w.A(), w.B(), uint16(w.X())
 	var key uint32
-	if C < c.t.ICSites && c.t.SiteKey != nil {
-		key, _ = c.t.SiteKey(C)
+	if C < c.t.ICSites {
+		key, _ = c.siteKey(C)
 	}
 	if key == 0 || l.PrimSize == 0 || c.cache.find(B) >= 0 {
 		return false
@@ -1197,8 +1197,10 @@ func (c *Compiler) move(pc int, w bytecode.RInstr) {
 		return
 	}
 	c.cache.drop(A)
-	c.ldSlot(x5, B)
-	c.storeValue(A, slotOff(B)+8, rgs)
+	if !c.moveSlotStamped(A, B) {
+		c.ldSlot(x5, B)
+		c.storeValue(A, slotOff(B)+8, rgs)
+	}
 	_ = pc
 }
 

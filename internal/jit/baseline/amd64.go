@@ -173,11 +173,26 @@ func (c *Compiler) words(l Label, v ...uint64) {
 	}
 }
 
-// archState is nothing on amd64: its templates keep nothing of a compile
-// beyond the shared state.
-type archState struct{}
+// archState is what amd64's templates keep of a compile: st, the stamps
+// of the compile's Layout (amd64Stamps), the process's and shared with
+// every other compile of it, set at each compile (archReset); nil where
+// the compile emits every sequence itself -- unsized, in a debugging run
+// or with NoStamps.
+type archState struct {
+	st *amd64Stamps
+}
 
-func (c *Compiler) archReset() { c.a.Sized = !c.unsized }
+// archReset sets the compile's assembler to size its jumps as it emits
+// them unless the compile is unsized, and takes the Layout's stamps where
+// the compile uses them (archState).
+func (c *Compiler) archReset() {
+	c.a.Sized = !c.unsized
+	if c.a.Sized && DebugX == 0 && !c.noStamps {
+		c.arch.st = getAMD64Stamps(c.l)
+	} else {
+		c.arch.st = nil
+	}
+}
 
 // archPastReach is false: every jump reaches all of a function's code, and
 // a near jump past its byte's reach is the template's to know, not the
@@ -190,15 +205,20 @@ func (c *Compiler) archFinish() {}
 func (c *Compiler) archCode() ([]byte, error) { return c.a.Finish() }
 
 // archReserve makes the assembler's buffers ready for n instructions'
-// code (reserve): about the most a large function of the suites needs an
-// instruction, 171 bytes, 9 labels and 11 fixups.
+// code (reserve): 192 bytes, 12 labels and 14 fixups an instruction,
+// above the most a large function of the suites needs (171 bytes, 9
+// labels and 11 fixups), and a function's headroom past a piece's --
+// 1,024 bytes, 64 labels and 64 fixups -- for a small one, whose few
+// instructions can need more each than a large function's average:
+// with them, no compile of the V8 suite grows its buffers in the zone.
 func (c *Compiler) archReserve(n int) {
-	if d := c.into; d != nil && cap(*d)-len(*d) >= 176*n+pieceBytes {
+	need := 192*n + pieceBytes + 1024
+	if d := c.into; d != nil && cap(*d)-len(*d) >= need {
 		// The code made in the room CompileInto's buffer has.
-		c.a.ReserveInto(&c.z, (*d)[len(*d):len(*d)], 10*n+pieceLabels, 12*n+pieceFixups)
+		c.a.ReserveInto(&c.z, (*d)[len(*d):len(*d)], 12*n+pieceLabels+64, 14*n+pieceFixups+64)
 		return
 	}
-	c.a.ReserveIn(&c.z, 176*n+pieceBytes, 10*n+pieceLabels, 12*n+pieceFixups)
+	c.a.ReserveIn(&c.z, need, 12*n+pieceLabels+64, 14*n+pieceFixups+64)
 }
 
 // nearMissed reports whether err is Finish's of a near jump past its

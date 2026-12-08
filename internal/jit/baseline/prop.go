@@ -21,10 +21,10 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // megaProp reports whether the read or write w at pc, of site C, is a
 // megamorphic site's whose misses are Go's called directly.
 func (c *Compiler) megaProp(pc int, w bytecode.RInstr, C int) bool {
-	if c.l.BLPropFn == 0 || c.l.ExitSlot == 0 || c.t.Typed || c.t.SiteKey == nil || c.l.SharedSize == 0 || pc+1 >= len(c.t.Code) {
+	if c.l.BLPropFn == 0 || c.l.ExitSlot == 0 || c.t.Typed || !c.hasSiteKeys() || c.l.SharedSize == 0 || pc+1 >= len(c.t.Code) {
 		return false
 	}
-	_, mega := c.t.SiteKey(C)
+	_, mega := c.siteKey(C)
 	return mega
 }
 

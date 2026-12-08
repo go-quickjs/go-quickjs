@@ -6,12 +6,17 @@ import (
 	"bytes"
 	"math/rand"
 	"testing"
+
+	a64 "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
 
 // stampLayout is a layout of plausible offsets for the stamps' tests,
 // whose code is compared and never run.
 var stampLayout = &Layout{
-	CacheSize: 48, CacheOwnShape: 8, CacheIdx: 16, ObjValp: 24, ObjShape: 8, CtxObjBits: 40,
+	CacheSize: 48, CacheOwnShape: 8, CacheShape: 0, CacheGetter: 16, CacheCell: 24,
+	CacheP1: 32, CacheP2: 40, CacheS1: 48, CacheIdx: 16, CellValid: 8,
+	ObjValp: 24, ObjShape: 8, CtxObjBits: 40, CtxCC: 48, CCCounts: 16,
+	CtxBLRet: 64, CtxBLNext: 72, CtxV0: 80, CtxV1: 88,
 }
 
 // stampCase is a stamped sequence and its operands' bounds, of its forms.
@@ -19,13 +24,25 @@ type stampCase struct {
 	name  string
 	slot  *stampSlot
 	seg   func(*Compiler, []int64, []Label)
+	ops0  []int64
 	max   []int64
 	nlabs int
 }
 
 func stampCases(l *Layout) []stampCase {
+	maxC := int64(4095 / int(l.CacheSize))
 	return []stampCase{
-		{"getPropOwn", &getPropStamp, (*Compiler).segGetPropOwn, []int64{2046, 2046, int64(4095 / int(l.CacheSize))}, 5},
+		{"getPropOwn", &getPropStamp, (*Compiler).segGetPropOwn, nil, []int64{2046, 2046, maxC}, 5},
+		{"getPropCell", &getPropCellStamp, (*Compiler).segGetPropCell, nil, []int64{2046, 2046, maxC}, 5},
+		{"getPropProto1", &getPropProto1Stamp, (*Compiler).segGetPropProto1, nil, []int64{2046, 2046, maxC}, 5},
+		{"getMethodOwn", &getMethodOwnStamp, (*Compiler).segGetMethodOwn, nil, []int64{2045, 2046, maxC}, 8},
+		{"getMethodCell", &getMethodCellStamp, (*Compiler).segGetMethodCell, nil, []int64{2045, 2046, maxC}, 8},
+		{"getMethodProto1", &getMethodP1Stamp, (*Compiler).segGetMethodProto1, nil, []int64{2045, 2046, maxC}, 8},
+		{"setPropOwn", &setPropOwnStamp, (*Compiler).segSetPropOwn, nil, []int64{2046, 2046, maxC}, 6},
+		{"moveSlot", &moveSlotStamp, (*Compiler).segMoveSlot, nil, []int64{2046, 2046}, 2},
+		{"ownedCallCount", &ownedCallCntStamp, (*Compiler).segOwnedCallCount, []int64{8}, []int64{4088}, 2},
+		{"ownedCallPlain", &ownedCallPlainSt, (*Compiler).segOwnedCallPlain, nil, nil, 2},
+		{"ownedContBody", &ownedContBodyStamp, (*Compiler).segOwnedContBody, nil, []int64{2046}, 3},
 	}
 }
 
@@ -43,12 +60,17 @@ func TestStampsAsEmitted(t *testing.T) {
 				labels[i] = c.a.NewLabel()
 			}
 			// A label bound before the sequence, branched back to.
-			if len(labels) > 0 {
+			if len(labels) > 0 && sc.name != "ownedContBody" {
 				c.a.Bind(labels[0])
 				c.a.Word(0xD503201F)
 			}
 			if stamped {
-				s := c.stampOf(sc.slot, sc.seg, len(ops), len(labels))
+				var s *a64.Stamp
+				if sc.ops0 != nil {
+					s = c.stampOfAt(sc.slot, sc.seg, sc.ops0, len(labels))
+				} else {
+					s = c.stampOf(sc.slot, sc.seg, len(ops), len(labels))
+				}
 				if s == nil {
 					t.Fatalf("%s: no stamp", sc.name)
 				}
@@ -71,12 +93,17 @@ func TestStampsAsEmitted(t *testing.T) {
 		for i := range 2000 {
 			ops := make([]int64, len(sc.max))
 			for j, m := range sc.max {
+				lo := int64(0)
+				if j < len(sc.ops0) {
+					lo = sc.ops0[j]
+				}
 				switch i {
 				case 0:
+					ops[j] = lo
 				case 1:
 					ops[j] = m
 				default:
-					ops[j] = r.Int63n(m + 1)
+					ops[j] = lo + r.Int63n(m-lo+1)
 				}
 			}
 			want, got := emit(false, ops), emit(true, ops)

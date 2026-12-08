@@ -22,10 +22,7 @@ import (
 func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	a := &c.a
 	l := c.l
-	kind := ICOwn
-	if c.t.ICKind != nil {
-		kind = c.t.ICKind(C)
-	}
+	kind := c.icKind(C)
 	if kind == ICDict {
 		if key := c.dictKey(C); key != 0 {
 			// The entry for dictionary objects, as amd64's.
@@ -87,8 +84,8 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	routine := c.protoRoutine()
 	var key uint32
 	mega := false
-	if c.t.SiteKey != nil && l.SharedSize != 0 {
-		key, mega = c.t.SiteKey(C)
+	if l.SharedSize != 0 {
+		key, mega = c.siteKey(C)
 	}
 	if !mega {
 		c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, routine)})
@@ -106,11 +103,12 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 // layRoutine2 is amd64's (amd64_ops.go): k.l[0], the routine k.l[3], on
 // at k.l[1] (lnk) or k.l[2] (x0).
 func (c *Compiler) layRoutine2(k *coldItem) {
-	a := &c.a
-	a.Bind(k.lab(0))
-	c.link(k.lab(1))
-	a.AdrJump(x0, k.lab(2))
-	c.jmpTo(k.lab(3))
+	labels := [4]Label{k.lab(0), k.lab(1), k.lab(2), k.lab(3)}
+	if s := c.stampOf(&routine2Stamp, (*Compiler).segRoutine2, 0, len(labels)); s != nil {
+		c.a.Stamp(s, nil, labels[:])
+		return
+	}
+	c.segRoutine2(nil, labels[:])
 }
 
 // layMegaRead is amd64's (amd64_ops.go).
@@ -593,8 +591,8 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 	C := int(w.C())
 	A, B := w.A(), w.B()
 	var key uint32
-	if C < c.t.ICSites && c.t.SiteKey != nil {
-		key, _ = c.t.SiteKey(C)
+	if C < c.t.ICSites {
+		key, _ = c.siteKey(C)
 	}
 	if C >= c.t.ICSites || c.cache.find(B) >= 0 && (key == 0 || l.PrimSize == 0) {
 		return false
@@ -613,6 +611,10 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 		prim = miss
 	} else {
 		c.primMethod(prim, done, miss, c.goMiss(pc, w, false), A, B, key)
+	}
+	if c.getMethodStamped(A, B, C, prim, done, miss) {
+		c.stats.Owned++
+		return true
 	}
 	c.ldSlot(x5, B)
 	c.isObject(x5, prim)
@@ -651,13 +653,13 @@ func (c *Compiler) primMethod(prim, done, miss, big Label, A, B uint16, key uint
 // B; k.n the key).
 func (c *Compiler) layPrimMethod(k *coldItem) {
 	a := &c.a
-	a.Bind(k.lab(0))
 	// A BigInt's method, which the handler leaves to Go: Go's at once.
-	c.const64(x1, c.l.ShortBigBase-1)
-	a.Cmp(x5, x1, true)
-	a.BCond(HS, k.lab(3))
-	a.AdrJump(x1, k.lab(2))
-	a.Store(ctx, c.l.CtxScratch+96, x1)
+	labels := [3]Label{k.lab(0), k.lab(3), k.lab(2)}
+	if s := c.stampOf(&primMethodPreStamp, (*Compiler).segPrimMethodPre, 0, len(labels)); s != nil {
+		a.Stamp(s, nil, labels[:])
+	} else {
+		c.segPrimMethodPre(nil, labels[:])
+	}
 	a.MovImm(x2, k.n)
 	a.MovImm(x0, uint64(uint32(slotOff(k.r[0])))|uint64(uint32(slotOff(k.r[1])))<<32)
 	c.link(k.lab(1))
@@ -669,6 +671,19 @@ func (c *Compiler) layPrimMethod(k *coldItem) {
 func (c *Compiler) layRecvStore(k *coldItem) {
 	a := &c.a
 	back := a.NewLabel()
+	// segRecvStore's sequence, by its stamp where stampOf gives one,
+	// where A1's pointer word's offset is an AddImm's and B's slot is of
+	// the stamps' forms.
+	if slotOff(k.r[0])+8 < 4096 && slotForm(k.r[1]) {
+		ops := [2]int64{int64(k.r[0]), int64(k.r[1])}
+		labels := [4]Label{k.lab(0), back, k.lab(2), k.lab(1)}
+		if s := c.stampOf(&recvStoreStamp, (*Compiler).segRecvStore, len(ops), len(labels)); s != nil {
+			a.Stamp(s, ops[:], labels[:])
+			return
+		}
+		c.segRecvStore(ops[:], labels[:])
+		return
+	}
 	a.Bind(k.lab(0))
 	a.AddImm(x0, rgs, int64(slotOff(k.r[0])+8), true)
 	a.MovRR(x1, x3)

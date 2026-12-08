@@ -95,7 +95,7 @@ func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
 	// The object check's miss and the entries' alike: the megamorphic
 	// step's way finds which (megaStep).
 	miss := c.megaMiss(pc, w)
-	if c.getPropOwn(A, B, C, miss) {
+	if c.getPropStamped(A, B, C, miss) {
 		c.stats.Owned++
 		return true
 	}
@@ -196,8 +196,8 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	}
 	var key uint32
 	mega := false
-	if c.t.SiteKey != nil && l.SharedSize != 0 {
-		key, mega = c.t.SiteKey(C)
+	if l.SharedSize != 0 {
+		key, mega = c.siteKey(C)
 	}
 	// The object check's miss and the entries' alike go to the handler's
 	// megamorphic step (megaMiss), whose way finds which; an array
@@ -208,11 +208,32 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	} else {
 		miss = c.megaMiss(pc, w)
 	}
-	A := w.A()
+	A, B := w.A(), w.B()
+	store, other, after := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	dict := c.dictKey(C)
+	var hx XReg
+	held := false
+	if i := c.cache.find(B); i >= 0 {
+		hx, held = c.cache.e[i].x, true
+	}
+	if dict == 0 && !held {
+		// The own entry's stamp. setRoutine is asked here only where
+		// the stamp may serve: the direct path below asks a dictionary
+		// site's routine first, and routines are laid in the order
+		// they are first asked for.
+		routine := c.setRoutine()
+		if c.setPropOwnStamped(A, B, C, miss, other, store, after) {
+			if key != l.AtomLength && !mega {
+				c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
+			} else {
+				c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
+			}
+			c.stats.Owned++
+			return true
+		}
+	}
 	c.object(A, miss)
 	c.icEntry(C)
-	store, other := a.NewLabel(), a.NewLabel()
-	dict := c.dictKey(C)
 	if dict != 0 {
 		// The entry for dictionary objects, as amd64's.
 		a.MovImm(x2, uint64(dict))
@@ -227,19 +248,12 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	}
 	a.Bind(store)
 	routine := c.setRoutine()
-	B := w.B()
-	var hx XReg
-	held := false
-	if i := c.cache.find(B); i >= 0 {
-		hx, held = c.cache.e[i].x, true
-	}
-	after := a.NewLabel()
 	if dict != 0 || key != l.AtomLength && !mega {
 		c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
 	} else {
 		c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
 	}
-	c.valueOf(w.B())
+	c.valueOf(B)
 	c.storeAt()
 	a.Bind(after)
 	c.stats.Owned++
@@ -517,9 +531,6 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		c.index(x1, xc, miss)
 	}
 	other, merge := a.NewLabel(), a.NewLabel()
-	a.LoadU8(x2, x3, l.ObjClass)
-	a.CmpImm(x2, int64(l.ClassArray), false)
-	a.BCond(NE, other)
 	// The site's one typed element type, where its lattice records one,
 	// read in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, false)
@@ -533,12 +544,14 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		k.b |= 1
 	}
 	c.laterK(k)
-	c.elemsDense(l.FlagMapped|l.FlagExt, miss)
-	c.elemAt(x1, x1, miss)
-	a.Load(x5, x1, 0)
-	c.const64(x2, l.HoleWord)
-	a.Cmp(x5, x2, true)
-	a.BCond(EQ, miss)
+	// An Array's element, read in line (segGetIndexArr); an object of
+	// another class to other, the typed read above.
+	labels := [2]Label{other, miss}
+	if s := c.stampOf(&getIndexArrStamp, (*Compiler).segGetIndexArr, 0, len(labels)); s != nil {
+		a.Stamp(s, nil, labels[:])
+	} else {
+		c.segGetIndexArr(nil, labels[:])
+	}
 	if c.t.Lattice[pc]&l.ElemArray == 0 {
 		// An Array read, recorded as the feedback dispatcher records it.
 		learn, back := a.NewLabel(), a.NewLabel()

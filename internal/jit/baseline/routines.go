@@ -138,9 +138,9 @@ func buildRoutines(l *Layout, room *Room) (r *Routines, err error) {
 	c.ensure()
 	c.layCold()
 	c.layDescs()
-	for _, s := range c.stubs {
+	for i := range c.stubs {
 		c.ensure()
-		c.layStub(s)
+		c.layStub(&c.stubs[i])
 	}
 	c.ensure()
 	c.layWB()

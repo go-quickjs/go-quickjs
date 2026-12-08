@@ -315,8 +315,8 @@ func (c *Compiler) charCodeAt(pc int, w bytecode.RInstr) bool {
 	C := int(w.C())
 	A, B, X := w.A(), w.B(), uint16(w.X())
 	var key uint32
-	if C < c.t.ICSites && c.t.SiteKey != nil {
-		key, _ = c.t.SiteKey(C)
+	if C < c.t.ICSites {
+		key, _ = c.siteKey(C)
 	}
 	if key == 0 || l.PrimSize == 0 || c.cache.find(B) >= 0 {
 		return false
@@ -1102,6 +1102,9 @@ func (c *Compiler) move(pc int, w bytecode.RInstr) {
 		return
 	}
 	c.cache.drop(A)
+	if c.moveSlotStamped(A, B) {
+		return
+	}
 	a.Load(R9, R12, slotOff(B))
 	c.storeValue(A, slotOff(B)+8, R12)
 	_ = pc
@@ -1121,13 +1124,19 @@ func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
 func (c *Compiler) storeNumPtr(A uint16) {
 	a := &c.a
 	marking, done := a.NewLabel(), a.NewLabel()
-	off := slotOff(A) + 8
-	a.Store(R12, slotOff(A), R9)
-	TestMarking(a)
-	a.Jcc(CondNE, marking)
-	a.Store(R12, off, R8)
-	a.Bind(done)
-	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(off)})
+	baseOff := slotOff(A)
+	if a.Sized {
+		// The same bytes as the calls below, encoded at once
+		// (segStoreNumPtrHot's, which the stamps copy).
+		a.EmitStoreNumPtr(baseOff, marking, done)
+	} else {
+		a.Store(R12, baseOff, R9)
+		TestMarking(a)
+		a.Jcc(CondNE, marking)
+		a.Store(R12, baseOff+8, R8)
+		a.Bind(done)
+	}
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(baseOff + 8)})
 }
 
 // slotStoreRoutine is the compile's store of R8 at [R12+RAX], a frame
@@ -1174,10 +1183,6 @@ func (c *Compiler) icEntry(C int) {
 	a.Lea(RCX, R15, int32(off))
 }
 
-// getGlobal is R[A] = a global's value, by the site's cache entry C
-// while the global epoch is the one the site remembers: the global
-// object's slot the entry names, within its values. Anything else its
-// handler's, which fills the entry.
 // globalSlot puts in RCX the address of the global slot site C remembers
 // while the global epoch is the site's, as get_global's and set_global's
 // handlers find it; anything else goes to miss.
@@ -1225,6 +1230,10 @@ func (c *Compiler) setGlobal(pc int, w bytecode.RInstr) bool {
 	return true
 }
 
+// getGlobal is R[A] = a global's value, by the site's cache entry C
+// while the global epoch is the one the site remembers: the global
+// object's slot the entry names, within its values. Anything else its
+// handler's, which fills the entry.
 func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 	a := &c.a
 	C := int(w.C())
@@ -1233,6 +1242,10 @@ func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 	}
 	A := w.A()
 	miss := c.miss(pc, w)
+	if c.getGlobalStamped(A, C, miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.globalSlot(C, miss)
 	a.Load(R9, RCX, 0)
 	c.cache.drop(A)
@@ -1264,6 +1277,10 @@ func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
 	// The object check's miss and the entries' alike: the megamorphic
 	// step's way finds which (megaStep).
 	miss := c.megaMiss(pc, w)
+	if c.getPropStamped(A, B, C, miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.object(B, miss)
 	c.icEntry(C)
 	c.readSlot(miss, goMiss, C)
@@ -1331,9 +1348,13 @@ func (c *Compiler) upvalAddr(idx uint32, miss Label) {
 func (c *Compiler) getUpval(pc int, w bytecode.RInstr) bool {
 	a := &c.a
 	miss := c.miss(pc, w)
+	A := w.A()
+	if c.getUpvalStamped(A, w.BC(), miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.upvalAddr(w.BC(), miss)
 	a.Load(R9, RSI, 0)
-	A := w.A()
 	c.cache.drop(A)
 	c.storeValue(A, 8, RSI)
 	c.stats.Owned++
@@ -1370,8 +1391,8 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	}
 	var key uint32
 	mega := false
-	if c.t.SiteKey != nil && l.SharedSize != 0 {
-		key, mega = c.t.SiteKey(C)
+	if l.SharedSize != 0 {
+		key, mega = c.siteKey(C)
 	}
 	// The object check's miss and the entries' alike go to the handler's
 	// megamorphic step (megaMiss), whose way finds which; an array
@@ -1383,10 +1404,31 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 		miss = c.megaMiss(pc, w)
 	}
 	A := w.A()
+	B := w.B()
+	dict := c.dictKey(C)
+	var hx XReg
+	held := false
+	if i := c.cache.find(B); i >= 0 {
+		hx, held = c.cache.e[i].x, true
+	}
+	store, other, after := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	if dict == 0 && !held {
+		// The own entry's code by its stamp (segSetPropOwn), with the
+		// cold piece and the stub the path below adds, in its order.
+		if marking, done, ok := c.setPropOwnStamped(A, B, C, miss, other, store, after); ok {
+			routine := c.setRoutine()
+			if key != l.AtomLength && !mega {
+				c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
+			} else {
+				c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
+			}
+			c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
+			c.stats.Owned++
+			return true
+		}
+	}
 	c.object(A, miss)
 	c.icEntry(C)
-	store, other := a.NewLabel(), a.NewLabel()
-	dict := c.dictKey(C)
 	if dict != 0 {
 		// The entry for dictionary objects: the slot found by the
 		// routine as the handlers' write finds it; an object it does not
@@ -1405,19 +1447,12 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	}
 	a.Bind(store)
 	routine := c.setRoutine()
-	B := w.B()
-	var hx XReg
-	held := false
-	if i := c.cache.find(B); i >= 0 {
-		hx, held = c.cache.e[i].x, true
-	}
-	after := a.NewLabel()
 	if dict != 0 || key != l.AtomLength && !mega {
 		c.laterK(coldItem{f: ckRoutine2, l: labs(other, store, miss, routine)})
 	} else {
 		c.setPropOther(other, store, miss, goMiss, after, routine, B, hx, held, key, mega)
 	}
-	c.valueOf(w.B())
+	c.valueOf(B)
 	c.storeAt()
 	a.Bind(after)
 	c.stats.Owned++
@@ -1934,9 +1969,6 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		c.index(RCX, xc, miss)
 	}
 	other, merge := a.NewLabel(), a.NewLabel()
-	a.LoadU8(RDX, RSI, l.ObjClass)
-	a.OpImm(Cmp, RDX, int32(l.ClassArray), false)
-	a.Jcc(CondNE, other)
 	// A typed array's element: the compile's typed read, which records
 	// the typed array in the site's element lattice as the dispatcher
 	// does, on at merge with the element's number in R9 and RCX a zero
@@ -1954,18 +1986,25 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		k.b |= 1
 	}
 	c.laterK(k)
-	a.LoadU16(RDX, RSI, l.ObjFlags)
-	a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagExt), false)
-	a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
-	a.Jcc(CondNE, miss)
-	a.CmpMem(RCX, RSI, l.ObjSize+8, true)
-	a.Jcc(CondAE, miss)
-	a.ShiftImm(Shl, RCX, 4, true)
-	a.AddMem(RCX, RSI, l.ObjSize)
-	a.Load(R9, RCX, 0)
-	a.MovImm(RDX, l.HoleWord)
-	a.Op(Cmp, R9, RDX, true)
-	a.Jcc(CondE, miss)
+	// An Array's element, read in line (segGetIndexArr); an object of
+	// another class to other, the typed read above.
+	if !c.getIndexArrStamped(other, miss) {
+		a.LoadU8(RDX, RSI, l.ObjClass)
+		a.OpImm(Cmp, RDX, int32(l.ClassArray), false)
+		a.Jcc(CondNE, other)
+		a.LoadU16(RDX, RSI, l.ObjFlags)
+		a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagExt), false)
+		a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
+		a.Jcc(CondNE, miss)
+		a.CmpMem(RCX, RSI, l.ObjSize+8, true)
+		a.Jcc(CondAE, miss)
+		a.ShiftImm(Shl, RCX, 4, true)
+		a.AddMem(RCX, RSI, l.ObjSize)
+		a.Load(R9, RCX, 0)
+		a.MovImm(RDX, l.HoleWord)
+		a.Op(Cmp, R9, RDX, true)
+		a.Jcc(CondE, miss)
+	}
 	if c.t.Lattice[pc]&l.ElemArray == 0 {
 		// An Array read, recorded as the feedback dispatcher records it.
 		learn, back := a.NewLabel(), a.NewLabel()
@@ -2276,10 +2315,7 @@ func (c *Compiler) zeroWords() Label {
 func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	a := &c.a
 	l := c.l
-	kind := ICOwn
-	if c.t.ICKind != nil {
-		kind = c.t.ICKind(C)
-	}
+	kind := c.icKind(C)
 	if kind == ICDict {
 		if key := c.dictKey(C); key != 0 {
 			// The entry for dictionary objects: read by the routine,
@@ -2355,8 +2391,8 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 	routine := c.protoRoutine()
 	var key uint32
 	mega := false
-	if c.t.SiteKey != nil && l.SharedSize != 0 {
-		key, mega = c.t.SiteKey(C)
+	if l.SharedSize != 0 {
+		key, mega = c.siteKey(C)
 	}
 	if !mega {
 		c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, routine)})
@@ -2380,13 +2416,21 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 func (c *Compiler) layRoutine2(k *coldItem) {
 	a := &c.a
 	a.Bind(k.lab(0))
+	if id := c.routineOf(k.lab(3)); id >= 0 {
+		if off, ok := c.ctxRoutine(id); ok {
+			// A routine reached through the context's word: the
+			// sequence below, encoded at once.
+			a.EmitRoutine2(k.lab(1), k.lab(2), off)
+			return
+		}
+	}
 	a.LeaLabel(R14, k.lab(1))
 	a.LeaLabel(RAX, k.lab(2))
 	c.jmpTo(k.lab(3))
 }
 
 // layMegaRead is the other case of a site whose entries had been filled
-// again at the compile (SiteKey's mega): the shared lookup, then, once the
+// again at the compile (siteKey's mega): the shared lookup, then, once the
 // site has given them up (MaxFills), the realm's shared cache of the
 // object's shape and the site's key, the low half of k.n, on at the
 // value's address or the miss. A site that has not given them up yet
@@ -2395,6 +2439,9 @@ func (c *Compiler) layRoutine2(k *coldItem) {
 // every shape the site meets, and the site gives up where the
 // interpreter's does.
 func (c *Compiler) layMegaRead(k *coldItem) {
+	if c.layMegaReadStamped(k) {
+		return
+	}
 	a := &c.a
 	l := c.l
 	other, filling := a.NewLabel(), a.NewLabel()
@@ -2560,8 +2607,8 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 	C := int(w.C())
 	A, B := w.A(), w.B()
 	var key uint32
-	if C < c.t.ICSites && c.t.SiteKey != nil {
-		key, _ = c.t.SiteKey(C)
+	if C < c.t.ICSites {
+		key, _ = c.siteKey(C)
 	}
 	if C >= c.t.ICSites || c.cache.find(B) >= 0 && (key == 0 || l.PrimSize == 0) {
 		return false
@@ -2580,6 +2627,10 @@ func (c *Compiler) getMethod(pc int, w bytecode.RInstr) bool {
 		prim = miss
 	} else {
 		c.primMethod(prim, done, miss, c.goMiss(pc, w, false), A, B, key)
+	}
+	if c.getMethodStamped(A, B, C, prim, done, miss) {
+		c.stats.Owned++
+		return true
 	}
 	a.Load(R9, R12, slotOff(B))
 	a.CmpMem(R9, RDI, l.CtxObjBits, true)
@@ -2619,6 +2670,9 @@ func (c *Compiler) primMethod(prim, done, miss, big Label, A, B uint16, key uint
 // layPrimMethod is primMethod's way (k.l: prim, done, miss, big; k.r: A,
 // B; k.n the key).
 func (c *Compiler) layPrimMethod(k *coldItem) {
+	if c.layPrimMethodStamped(k) {
+		return
+	}
 	a := &c.a
 	a.Bind(k.lab(0))
 	// A BigInt's method, which the handler leaves to Go: Go's at once.
@@ -2638,6 +2692,9 @@ func (c *Compiler) layPrimMethod(k *coldItem) {
 // routine k.lab(2), the receiver read again from register k.r[1] after it,
 // on at k.lab(1).
 func (c *Compiler) layRecvStore(k *coldItem) {
+	if c.layRecvStoreStamped(k) {
+		return
+	}
 	a := &c.a
 	back := a.NewLabel()
 	a.Bind(k.lab(0))

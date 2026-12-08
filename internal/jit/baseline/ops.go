@@ -135,12 +135,12 @@ type bitOp struct {
 	isShift, imm, unsigned bool
 }
 
-// templated reports whether op is one op has a template for, which it may
-// own: every other runs by its handler, and ends its block. op's cases
-// and tables, listed here as well, for loops to know before the compile.
-func templated(op bytecode.ROp) bool {
-	switch op {
-	case bytecode.RNop, bytecode.RLoadInt, bytecode.RMove, bytecode.RJmp, bytecode.RJmpT, bytecode.RJmpF,
+// templatedOps is templated's answer by operation, made once: op's own
+// cases and the operation tables' keys, each a check of one load where
+// the loops and the stress mode ask.
+var templatedOps = func() (t [256]bool) {
+	for _, op := range []bytecode.ROp{
+		bytecode.RNop, bytecode.RLoadInt, bytecode.RMove, bytecode.RJmp, bytecode.RJmpT, bytecode.RJmpF,
 		bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RSetProp, bytecode.RGetMethodW, bytecode.RGetLength,
 		bytecode.RGetIndex, bytecode.RGetIndexI, bytecode.RSetIndex, bytecode.RSetIndexI,
 		bytecode.RLoadUndef, bytecode.RLoadNull, bytecode.RLoadTrue, bytecode.RLoadFalse, bytecode.RLoadEmpty,
@@ -148,31 +148,42 @@ func templated(op bytecode.ROp) bool {
 		bytecode.RAddI32, bytecode.RSubI32, bytecode.RAddII32, bytecode.RCharCodeAt, bytecode.RIterNext,
 		bytecode.RAddProp, bytecode.RAddPropI, bytecode.RAddIndex, bytecode.RAddIndexK, bytecode.RAddIndexI,
 		bytecode.RJTypeof, bytecode.RJNull, bytecode.RJNotNull, bytecode.RLoadConst, bytecode.RSetUpval,
-		bytecode.RUnary, bytecode.RBin:
-		return true
+		bytecode.RUnary, bytecode.RBin,
+	} {
+		t[op] = true
 	}
-	if _, ok := stepOps.get(op); ok {
-		return true
+	for op := range 256 {
+		o := bytecode.ROp(op)
+		if _, ok := stepOps.get(o); ok {
+			t[op] = true
+		} else if _, ok := eqOps.get(o); ok {
+			t[op] = true
+		} else if _, ok := arithOps.get(o); ok {
+			t[op] = true
+		} else if _, ok := bitOps.get(o); ok {
+			t[op] = true
+		} else if _, ok := cmpOps.get(o); ok {
+			t[op] = true
+		} else if _, ok := cmpUpvalOps.get(o); ok {
+			t[op] = true
+		}
 	}
-	if _, ok := eqOps.get(op); ok {
-		return true
-	}
-	if _, ok := arithOps.get(op); ok {
-		return true
-	}
-	if _, ok := bitOps.get(op); ok {
-		return true
-	}
-	if _, ok := cmpOps.get(op); ok {
-		return true
-	}
-	_, ok := cmpUpvalOps.get(op)
-	return ok
-}
+	return
+}()
+
+// templated reports whether op is one op has a template for, which it may
+// own: every other runs by its handler, and ends its block. op's cases
+// and tables, listed here as well, for loops to know before the compile.
+func templated(op bytecode.ROp) bool { return templatedOps[op] }
 
 // op compiles the instruction w at pc where the compiler owns it, and
 // reports whether it did; where not, its handler runs it. An operation
-// it may own is templated's.
+// it may own is templated's. Its switch names the tables' operations one
+// by one, each a case that reads its entry by index (the table's k):
+// every key of stepOps, eqOps, arithOps, bitOps, cmpOps and cmpUpvalOps
+// must have a case here, which templated and jumpKinds take for granted,
+// or it runs by its handler. A BigInt's operator (bigSite) is looked for
+// only at the operations whose operands may be BigInts.
 func (c *Compiler) op(pc int, w bytecode.RInstr) bool {
 	switch op := w.Op(); op {
 	case bytecode.RNop:
@@ -272,38 +283,65 @@ func (c *Compiler) op(pc int, w bytecode.RInstr) bool {
 		return c.loadConst(pc, w)
 	case bytecode.RSetUpval:
 		return c.setUpval(pc, w)
-	}
-	if owned, site := c.bigOp(pc, w); site {
-		// An operator whose operands have been BigInts.
-		return owned
-	}
-	if k, ok := stepOps.get(w.Op()); ok {
-		return c.step(pc, w, k.bound, k.swap, k.cond)
-	}
-	if k, ok := eqOps.get(w.Op()); ok {
-		return c.equality(pc, w, k.loose, k.eq, k.imm)
-	}
-	if k, ok := arithOps.get(w.Op()); ok {
+	case bytecode.RAdd, bytecode.RSub, bytecode.RMul:
+		if c.bigSite(pc) {
+			if owned, site := c.bigOp(pc, w); site {
+				return owned
+			}
+		}
+		k := arithOps.k[op]
 		return c.arith(pc, w, k.op, k.operand)
-	}
-	if w.Op() == bytecode.RUnary && bytecode.Op(w.X()) == bytecode.OpNeg {
-		return c.negate(pc, w)
-	}
-	if w.Op() == bytecode.RBin && bytecode.Op(w.X()) == bytecode.OpDiv {
-		// A division, of two registers.
-		return c.arith(pc, w, fDiv, 0)
-	}
-	if w.Op() == bytecode.RBin && bytecode.Op(w.X()) == bytecode.OpMod {
-		return c.mod(pc, w)
-	}
-	if k, ok := bitOps.get(w.Op()); ok {
-		return c.bitwise(pc, w, k)
-	}
-	if k, ok := cmpOps.get(w.Op()); ok {
+	case bytecode.RAddI, bytecode.RSubI, bytecode.RMulI, bytecode.RInc, bytecode.RDec:
+		k := arithOps.k[op]
+		return c.arith(pc, w, k.op, k.operand)
+	case bytecode.RStepJLt, bytecode.RStepJLe, bytecode.RStepJLtI, bytecode.RStepJGtI, bytecode.RStepJGeI:
+		k := stepOps.k[op]
+		return c.step(pc, w, k.bound, k.swap, k.cond)
+	case bytecode.RJEq, bytecode.RJNe, bytecode.RJEqI, bytecode.RJNeI,
+		bytecode.RJSEq, bytecode.RJSNe, bytecode.RJSEqI, bytecode.RJSNeI:
+		k := eqOps.k[op]
+		return c.equality(pc, w, k.loose, k.eq, k.imm)
+	case bytecode.RUnary:
+		if bytecode.Op(w.X()) == bytecode.OpNeg {
+			return c.negate(pc, w)
+		}
+		return false
+	case bytecode.RBin:
+		if c.bigSite(pc) {
+			if owned, site := c.bigOp(pc, w); site {
+				return owned
+			}
+		}
+		switch bytecode.Op(w.X()) {
+		case bytecode.OpDiv:
+			return c.arith(pc, w, fDiv, 0)
+		case bytecode.OpMod:
+			return c.mod(pc, w)
+		}
+		return false
+	case bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr:
+		if c.bigSite(pc) {
+			if owned, site := c.bigOp(pc, w); site {
+				return owned
+			}
+		}
+		return c.bitwise(pc, w, bitOps.k[op])
+	case bytecode.RUShr, bytecode.RAndI, bytecode.ROrI, bytecode.RXorI,
+		bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
+		return c.bitwise(pc, w, bitOps.k[op])
+	case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe,
+		bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe,
+		bytecode.RJLtI, bytecode.RJNLtI, bytecode.RJLeI, bytecode.RJNLeI,
+		bytecode.RJGtI, bytecode.RJNGtI, bytecode.RJGeI, bytecode.RJNGeI:
+		if c.bigSite(pc) {
+			if owned, site := c.bigOp(pc, w); site {
+				return owned
+			}
+		}
+		k := cmpOps.k[op]
 		return c.cmp(pc, w, k.imm, k.swap, k.cond)
-	}
-	if k, ok := cmpUpvalOps.get(w.Op()); ok {
-		return c.cmpUpval(pc, w, k)
+	case bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU:
+		return c.cmpUpval(pc, w, cmpUpvalOps.k[op])
 	}
 	return false
 }

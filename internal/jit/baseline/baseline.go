@@ -387,6 +387,14 @@ type Template struct {
 	// and whether the site's entry has been filled again by the compile
 	// (megamorphic).
 	SiteKey func(C int) (uint32, bool)
+	// ICKinds and SiteKeys are ICKind's and SiteKey's answers as tables,
+	// given together, by site (ICSites of each): ICKinds[C]'s low 7 bits
+	// are site C's kind and its 0x80 bit its megamorphic mark, which only
+	// ICKinds holds; SiteKeys[C] is its key. A site the tables have is
+	// answered from them, not by the functions above, which remain for a
+	// caller that gives no tables.
+	ICKinds  []uint8
+	SiteKeys []uint32
 	// ConstNumber reports constant i's number word, where it is a number
 	// (canonical, a NaN the canonical one).
 	ConstNumber func(i int) (uint64, bool)
@@ -569,6 +577,14 @@ type Compiler struct {
 	// code with pools (arm64): at once for a function past a branch's
 	// reach (archPastReach).
 	unsized bool
+	// coldCap and stubCap are cap(c.cold) and cap(c.stubs) where laterK
+	// and stub may append to them in line, and 0 where every item goes
+	// their slow way (laterKSlow, stubSlow): coldCap where the template
+	// WantAt or under DebugX&4, stubCap under DebugX&4, whose items are
+	// closures (later). Set by reserve, kept by the slow ways and later
+	// as their slices grow, cleared by Release: a check of the length
+	// alone, which keeps laterK and stub small enough to inline.
+	coldCap, stubCap int
 	// into is, during CompileInto, the buffer whose room the code is made
 	// in where it has the room a compile reserves (archReserve).
 	into *[]byte
@@ -743,7 +759,11 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	}
 	for pc := range n {
 		w := t.Code[pc]
-		c.ensure()
+		// ensure where the buffers lack a piece's room, or where a test
+		// measures each piece (Room): the check in line, without a call.
+		if t.Room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
+			c.ensure()
+		}
 		if c.leader[pc] {
 			c.endBlock()
 		}
@@ -793,9 +813,11 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		c.marks = append(c.marks, lb)
 		c.markTags = append(c.markTags, "stubs")
 	}
-	for _, s := range c.stubs {
-		c.ensure()
-		c.layStub(s)
+	for i := range c.stubs {
+		if t.Room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
+			c.ensure()
+		}
+		c.layStub(&c.stubs[i])
 	}
 	c.ensure()
 	if c.wb >= 0 && !c.shared() {
@@ -945,18 +967,25 @@ func (c *Compiler) measure() {
 // most), so that few grow. A buffer that outgrows its room grows within
 // the zone, as V8's ZoneVector does (zone.Grow): its contents copied to a
 // piece twice as large, never to the Go heap. The estimates are the
-// compile's speed alone.
+// compile's speed alone. It sets coldCap and stubCap for the compile.
 func (c *Compiler) reserve(n int) {
 	c.z.Reset()
 	c.archReserve(n)
-	c.cold = zone.Alloc[coldItem](&c.z, 3*n+16)
-	c.stubs = zone.Alloc[stub](&c.z, 2*n+16)
+	c.cold = zone.Alloc[coldItem](&c.z, 3*n+32)
+	c.stubs = zone.Alloc[stub](&c.z, 2*n+32)
+	c.coldCap, c.stubCap = 0, 0
+	if DebugX&4 == 0 {
+		c.stubCap = cap(c.stubs)
+		if c.t == nil || !c.t.WantAt {
+			c.coldCap = cap(c.cold)
+		}
+	}
 	c.labels = zone.Alloc[Label](&c.z, n)[:n]
 	c.entry = zone.Alloc[Label](&c.z, n)[:n]
 	c.leader = zone.Alloc[bool](&c.z, n)[:n]
 	clear(c.leader)
 	// rof by label, about as many as the assembler's (routine).
-	c.rof = zone.Alloc[uint8](&c.z, 10*n+64)
+	c.rof = zone.Alloc[uint8](&c.z, 12*n+pieceLabels+64)
 	c.pool = zone.Alloc[centry](&c.z, n/2+64)
 	c.descList = zone.Alloc[descWords](&c.z, n/8+16)
 	c.rused = zone.Alloc[uint8](&c.z, NumRoutines)
@@ -968,6 +997,7 @@ func (c *Compiler) reserve(n int) {
 func (c *Compiler) Release() {
 	c.a.Drop()
 	c.cold, c.stubs, c.labels, c.entry, c.leader, c.rof, c.pool = nil, nil, nil, nil, nil, nil, nil
+	c.coldCap, c.stubCap = 0, 0
 	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
 	c.loaders, c.descs, c.spills, c.plains, c.words8 = ltab[loadKey]{}, ltab[[len(cacheRegs)]uint16]{}, ltab[Label]{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
 	c.archRelease()
@@ -1011,19 +1041,48 @@ const zoneKept = 8 << 20
 // handler, which may go on anywhere.
 func (c *Compiler) blocks() {
 	code := c.t.Code
-	c.backs = zone.Alloc[int32](&c.z, len(code)/4+16)
+	n := len(code)
+	c.backs = zone.Alloc[int32](&c.z, n/4+16)
+	leader := c.leader
+	if c.t.Typed {
+		// Typed code's jumps, whose operations are the typed ones
+		// (typedTarget); the rest's by one lookup (jumpKinds).
+		for pc, w := range code {
+			if t, ok := typedTarget(pc, w); ok && t >= 0 && t < n {
+				if t <= pc {
+					c.backs = append(zone.Grow(&c.z, c.backs, 2), int32(pc), int32(t))
+				}
+				leader[t] = true
+				if pc+1 < n {
+					leader[pc+1] = true
+				}
+			}
+		}
+		return
+	}
 	for pc, w := range code {
-		if t, ok := c.target(pc, w); ok && t >= 0 && t < len(code) {
+		k := jumpKinds[w.Op()]
+		if k == jumpNone {
+			continue
+		}
+		var t int
+		if k == jumpBC {
+			t = pc + 1 + int(int32(w.BC()))
+		} else {
+			t = pc + 1 + int(w.SC())
+		}
+		if t >= 0 && t < n {
 			if t <= pc {
 				// A branch back, a loop's maybe (loops).
 				c.backs = append(zone.Grow(&c.z, c.backs, 2), int32(pc), int32(t))
 			}
-			c.leader[t] = true
-			if pc+1 < len(code) {
-				c.leader[pc+1] = true
+			leader[t] = true
+			if pc+1 < n {
+				leader[pc+1] = true
 			}
-			if _, step := stepOps.get(w.Op()); step && pc+2 < len(code) {
-				c.leader[pc+2] = true
+			if k == jumpStepSC && pc+2 < n {
+				// Past the step's partner, which its way on skips.
+				leader[pc+2] = true
 			}
 		}
 	}
@@ -1126,22 +1185,25 @@ func target(pc int, w bytecode.RInstr) (int, bool) {
 	switch jumpKinds[w.Op()] {
 	case jumpBC:
 		return pc + 1 + int(int32(w.BC())), true
-	case jumpSC:
+	case jumpSC, jumpStepSC:
 		return pc + 1 + int(w.SC()), true
 	}
 	return 0, false
 }
 
-// The jumps' kinds (jumpKinds): none, one of BC's offset, one of SC's.
+// The jumps' kinds (jumpKinds): none, one of BC's offset, one of SC's, or a
+// step-and-branch of SC's whose fallthrough skips the partner at pc+1.
 const (
 	jumpNone = iota
 	jumpBC
 	jumpSC
+	jumpStepSC
 )
 
 // jumpKinds are, by operation, the kind of jump the compiler owns of it
-// (target): one lookup, where the operation tables had been looked up in
-// turn for every instruction, several times a compile.
+// (target, blocks): one lookup for every instruction, several times a
+// compile, of what the operation tables say. A step-and-branch (stepOps)
+// is jumpStepSC, for which blocks makes pc+2 a block's start too.
 var jumpKinds = func() (k [256]uint8) {
 	for _, op := range []bytecode.ROp{bytecode.RJmp, bytecode.RJmpF, bytecode.RJmpT} {
 		k[op] = jumpBC
@@ -1152,7 +1214,7 @@ var jumpKinds = func() (k [256]uint8) {
 			k[op] = jumpSC
 		}
 		if _, ok := stepOps.get(o); ok {
-			k[op] = jumpSC
+			k[op] = jumpStepSC
 		}
 		if _, ok := eqOps.get(o); ok {
 			k[op] = jumpSC
@@ -1233,6 +1295,9 @@ func (c *Compiler) later(f func()) {
 	}
 	c.closures = append(c.closures, f)
 	c.cold = append(zone.Grow(&c.z, c.cold, 1), coldItem{n: uint64(len(c.closures) - 1)})
+	if DebugX&4 == 0 && (c.t == nil || !c.t.WantAt) {
+		c.coldCap = cap(c.cold)
+	}
 }
 
 // coldItem is a piece of the compile's cold code: a function of the
@@ -1358,14 +1423,31 @@ func (c *Compiler) snapRef() [2]uint32 {
 // snapOf is the snapshot r refers to.
 func (c *Compiler) snapOf(r [2]uint32) []centry { return c.pool[r[0] : r[0]+r[1]] }
 
-// laterK lays k's code after the function's own, as later lays a
-// closure's.
-func (c *Compiler) laterK(k coldItem) {
-	if c.t.WantAt || DebugX&4 != 0 {
+// laterKSlow is laterK's way where the cold list has no room in line
+// (coldCap): as a closure, which later marks, where the template WantAt
+// or under DebugX&4; else the list grown in the zone, coldCap its new
+// capacity. It is not inlined, so that laterK is.
+//
+//go:noinline
+func (c *Compiler) laterKSlow(k coldItem) {
+	if c.t != nil && c.t.WantAt || DebugX&4 != 0 {
 		c.laterTagged(k)
 		return
 	}
-	c.cold = append(zone.Grow(&c.z, c.cold, 1), k)
+	c.cold = zone.Grow(&c.z, c.cold, 1)
+	c.coldCap = cap(c.cold)
+	c.cold = append(c.cold, k)
+}
+
+// laterK lays k's code after the function's own, as later lays a
+// closure's: appended in line while the list has room (coldCap), else by
+// laterKSlow.
+func (c *Compiler) laterK(k coldItem) {
+	if len(c.cold) < c.coldCap {
+		c.cold = append(c.cold, k)
+		return
+	}
+	c.laterKSlow(k)
 }
 
 // laterTagged is laterK as a closure, which later marks with where it
@@ -1375,10 +1457,14 @@ func (c *Compiler) laterTagged(k coldItem) { c.later(func() { coldFns[k.f](c, &k
 // layCold lays the cold code, in the order asked for, a piece's own asks
 // laid after it.
 func (c *Compiler) layCold() {
+	a := &c.a
+	room := c.t.Room
 	for i := 0; i < len(c.cold); i++ {
 		// The item where it is: a piece's own asks may grow the list,
 		// whose earlier array keeps it.
-		c.ensure()
+		if room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
+			c.ensure()
+		}
 		if k := &c.cold[i]; k.f == ckClosure {
 			c.closures[k.n]()
 		} else {
@@ -1478,15 +1564,48 @@ func (c *Compiler) missWord(pc int, w bytecode.RInstr) (uint64, bool) {
 	return uint64(pc)<<missHandlerBits | uint64(h), true
 }
 
+// icKind is the kind of site C's entry at the compile (Template's
+// ICKind): from ICKinds where it has C, the megamorphic bit left out, else
+// ICKind's, else ICOwn.
+func (c *Compiler) icKind(C int) int {
+	if C < len(c.t.ICKinds) {
+		return int(c.t.ICKinds[C] &^ 0x80)
+	}
+	if c.t.ICKind != nil {
+		return c.t.ICKind(C)
+	}
+	return ICOwn
+}
+
+// siteKey is site C's key and whether it is megamorphic (Template's
+// SiteKey): from SiteKeys, the mark from ICKinds, where SiteKeys has C,
+// else SiteKey's, else 0 and false.
+func (c *Compiler) siteKey(C int) (uint32, bool) {
+	if C < len(c.t.SiteKeys) {
+		return c.t.SiteKeys[C], C < len(c.t.ICKinds) && c.t.ICKinds[C]&0x80 != 0
+	}
+	if c.t.SiteKey != nil {
+		return c.t.SiteKey(C)
+	}
+	return 0, false
+}
+
+// hasSiteKeys reports whether the template gives its sites' keys, by
+// table or function, which a megamorphic site's code and a dictionary
+// entry's need.
+func (c *Compiler) hasSiteKeys() bool {
+	return len(c.t.SiteKeys) > 0 || c.t.SiteKey != nil
+}
+
 // dictKey is the key of site C where its entry, at the compile, is the
 // one for dictionary objects (ICDict) and the code reads and writes it
 // itself (dictRoutine, dictWriteRoutine): a name's, not an index's nor
 // length's; 0 where not.
 func (c *Compiler) dictKey(C int) uint32 {
-	if c.t.ICKind == nil || c.t.SiteKey == nil || c.l.Props.CtxDictShape == 0 || c.t.ICKind(C) != ICDict {
+	if (len(c.t.ICKinds) == 0 && c.t.ICKind == nil) || !c.hasSiteKeys() || c.l.Props.CtxDictShape == 0 || c.icKind(C) != ICDict {
 		return 0
 	}
-	if key, _ := c.t.SiteKey(C); key>>31 == 0 && key != c.l.AtomLength {
+	if key, _ := c.siteKey(C); key>>31 == 0 && key != c.l.AtomLength {
 		return key
 	}
 	return 0
@@ -1562,14 +1681,35 @@ const (
 	stubMiss
 )
 
-// stub adds s to the compile's cold code.
-func (c *Compiler) stub(s stub) {
+// stubSlow is stub's way where the stubs have no room in line (stubCap):
+// as a closure under DebugX&4, sized where it is asked for (stubTagged);
+// else the list grown in the zone, stubCap its new capacity. It is not
+// inlined, so that stub is.
+//
+//go:noinline
+func (c *Compiler) stubSlow(s stub) {
 	if DebugX&4 != 0 {
 		// Sized where they are asked for, as later's code is.
-		c.later(func() { c.layStub(s) })
+		c.stubTagged(s)
 		return
 	}
-	c.stubs = append(zone.Grow(&c.z, c.stubs, 1), s)
+	c.stubs = zone.Grow(&c.z, c.stubs, 1)
+	c.stubCap = cap(c.stubs)
+	c.stubs = append(c.stubs, s)
+}
+
+// stubTagged lays s, its own copy, as a closure of later's, whose code a
+// debugging run (DebugX&4) sizes.
+func (c *Compiler) stubTagged(s stub) { c.later(func() { c.layStub(&s) }) }
+
+// stub adds s to the compile's cold code: appended in line while the
+// stubs have room (stubCap), else by stubSlow.
+func (c *Compiler) stub(s stub) {
+	if len(c.stubs) < c.stubCap {
+		c.stubs = append(c.stubs, s)
+		return
+	}
+	c.stubSlow(s)
 }
 
 // missHandlerBits is the bits of a miss's word to its routine

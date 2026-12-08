@@ -44,8 +44,12 @@ func (c *Compiler) toExit(pc int, w bytecode.RInstr) {
 	a.JmpMem(R13, c.l.ExitSlot)
 }
 
-// layStub lays s's code.
-func (c *Compiler) layStub(s stub) {
+// layStub lays s's code, s the compile's own entry of its stubs, read in
+// place. Where a stub's routine is reached through the context's word,
+// the assembler encodes a link's, a 32-bit immediate's and an uncounted
+// miss's sequence at once (EmitStubLink, EmitStubImm, EmitStubMiss): the
+// bytes of the calls that follow each.
+func (c *Compiler) layStub(s *stub) {
 	a := &c.a
 	a.Bind(s.stubAt())
 	switch s.kind {
@@ -57,9 +61,23 @@ func (c *Compiler) layStub(s stub) {
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubLink:
+		if id := c.routineOf(s.stubTo()); id >= 0 {
+			if off, ok := c.ctxRoutine(id); ok {
+				a.EmitStubLink(s.stubBack(), off)
+				return
+			}
+		}
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubImm:
+		if s.imm>>32 == 0 {
+			if id := c.routineOf(s.stubTo()); id >= 0 {
+				if off, ok := c.ctxRoutine(id); ok {
+					a.EmitStubImm(uint32(s.imm), s.stubBack(), off)
+					return
+				}
+			}
+		}
 		a.MovImm(RAX, s.imm)
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
@@ -71,6 +89,14 @@ func (c *Compiler) layStub(s stub) {
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubMiss:
+		if c.t.Misses == 0 && c.t.MegaMisses == 0 && s.imm>>32 == 0 {
+			if id := c.routineOf(s.stubTo()); id >= 0 {
+				if off, ok := c.ctxRoutine(id); ok {
+					a.EmitStubMiss(uint32(s.imm), off)
+					return
+				}
+			}
+		}
 		c.count(c.t.Misses, s.op)
 		if h := int(s.imm & (1<<missHandlerBits - 1)); h >= missMegaSlot {
 			c.count(c.t.MegaMisses, bytecode.ROp(h-missMegaSlot))
