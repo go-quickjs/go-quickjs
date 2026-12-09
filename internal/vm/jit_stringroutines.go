@@ -26,6 +26,7 @@ const (
 	jitStrRefillRope        = 6 // refill ropePool
 	jitStrRefillEnsureMemo  = 7 // allocate r.concatMemo if nil
 	jitStrRefillDisableMemo = 8 // turn off r.concatMemo and clear slots/recent
+	jitStrRefillPairMemo    = 9 // allocate r.concats (*pairMemo) if nil
 )
 
 type jitStr16 struct {
@@ -68,6 +69,7 @@ type jitStringScratch struct {
 
 	// Process-constant addresses populated once at allocation.
 	slowConcat uintptr
+	slowAdd    uintptr
 	refillStub uintptr
 	emptyStr   uintptr
 
@@ -105,6 +107,7 @@ func newJITStringScratch(r *Runtime) *jitStringScratch {
 	return &jitStringScratch{
 		rt:         r,
 		slowConcat: jitConcatStubAddr(),
+		slowAdd:    jitAddStubAddr(),
 		refillStub: jitStrRefillStubAddr(),
 		emptyStr:   uintptr(unsafe.Pointer(emptyString)),
 	}
@@ -175,6 +178,10 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 			clear(m.slots[:])
 			m.recent = joinRecent{}
 			m.seen, m.hits = 0, 0
+		}
+	case jitStrRefillPairMemo:
+		if r.concats == nil {
+			r.concats = new(pairMemo)
 		}
 	}
 }

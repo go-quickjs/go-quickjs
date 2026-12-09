@@ -10,6 +10,8 @@ type emitter struct {
 	// Shared internal subroutines and exit labels.
 	bailConcatEarly label
 	bailConcat      label
+	bailAddEarly    label
+	bailAdd         label
 	storePtrSlow    label
 	copyBytesSub    label
 	eqBytesSub      label
@@ -38,18 +40,21 @@ type emitter struct {
 	offPoolCount   int32
 
 	// Runtime / jitState offsets
-	offRtMeter      int32
-	offRtJIT        int32
-	offRtConcatMemo int32
-	offRtYield      int32
-	offRtHook       int32
-	offJitStr       int32
-	offJitStrNative int32
-	offJitEncStore  int32
+	offRtMeter       int32
+	offRtJIT         int32
+	offRtConcatMemo  int32
+	offRtConcats     int32
+	offRtConcatCount int32
+	offRtYield       int32
+	offRtHook        int32
+	offJitStr        int32
+	offJitStrNative  int32
+	offJitEncStore   int32
 
 	// jitStringScratch offsets
 	offSsRt         int32
 	offSsSlowConcat int32
+	offSsSlowAdd    int32
 	offSsRefillStub int32
 	offSsEmptyStr   int32
 	offSsSaveCtx    int32
@@ -65,15 +70,21 @@ type emitter struct {
 	offSsPartLen    int32
 	offSsNumBuf     int32
 	offSsStrPools   int32
+	offSsRopePool   int32
 
-	// String offsets
+	// String / strTail / strPrefix offsets
 	offStrS         int32
 	offStrLeft      int32
+	offStrAux       int32
 	offStrLength    int32
 	offStrASCII     int32
 	offStrEndsHigh  int32
 	offStrStartsLow int32
 	offStrBuilding  int32
+	offStrTailed    int32
+	offStrRopes     int32
+	offTailBuf      int32
+	offPrefixBuf    int32
 
 	// Value offsets
 	offValNum int32
@@ -94,21 +105,48 @@ type emitter struct {
 	offGateMisses     int32
 	offGateSkip       int32
 
+	// pairMemo / pairRecent offsets
+	offPairTags       int32
+	offPairStrs       int32
+	offPairRecent     int32
+	offPairRecentNext int32
+	offPairGate       int32
+	offPairRecentGate int32
+	offPRecentA       int32
+	offPRecentB       int32
+	offPRecentS       int32
+	offPRecentPA      int32
+	offPRecentPB      int32
+
 	// Constants
 	stringBits        uint64
 	numberLimit       uint64
 	maxGoArgs         uint64
 	goOpArgcShift     uint8
+	goOpOwned         uint64
+	goOpPrefix        uint64
+	maxStringLength   uint64
+	ropeThreshold     uint64
+	strAppendRopes    uint64
+	strTailLongest    uint64
+	strPrefixMark     uint64
 	longJoinPart      uint64
 	concatMemoSlots   uint64
 	concatMemoJudged  uint64
+	pairMemoBits      uint64
+	pairMemoWays      uint64
+	pairMemoAfter     uint64
 	memoWindow        uint64
 	memoSkip          uint64
 	memoSalt          uint64
 	jitStrMaxRoom     uint64
 	jitStrRefill0     uint64
+	jitStrRefillRope  uint64
 	jitStrRefillMemo  uint64
 	jitStrDisableMemo uint64
+	jitStrRefillPair  uint64
+	sizeString        uint64
+	sizePairRecent    uint64
 }
 
 // Bit flags packed into jitStringScratch.saveFlags.
@@ -151,6 +189,8 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRtMeter = r.off("Runtime.meter")
 	e.offRtJIT = r.off("Runtime.jit")
 	e.offRtConcatMemo = r.off("Runtime.concatMemo")
+	e.offRtConcats = r.off("Runtime.concats")
+	e.offRtConcatCount = r.off("Runtime.concatCount")
 	e.offRtYield = int32(r.konst("offRuntimeYield"))
 	e.offRtHook = int32(r.konst("offRuntimeHook"))
 	e.offJitStr = r.off("jitState.str")
@@ -159,6 +199,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.offSsRt = r.off("jitStringScratch.rt")
 	e.offSsSlowConcat = r.off("jitStringScratch.slowConcat")
+	e.offSsSlowAdd = r.off("jitStringScratch.slowAdd")
 	e.offSsRefillStub = r.off("jitStringScratch.refillStub")
 	e.offSsEmptyStr = r.off("jitStringScratch.emptyStr")
 	e.offSsSaveCtx = r.off("jitStringScratch.saveCtx")
@@ -174,14 +215,20 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offSsPartLen = r.off("jitStringScratch.partLen")
 	e.offSsNumBuf = r.off("jitStringScratch.numBuf")
 	e.offSsStrPools = r.off("jitStringScratch.strPools")
+	e.offSsRopePool = r.off("jitStringScratch.ropePool")
 
 	e.offStrS = r.off("String.s")
 	e.offStrLeft = r.off("String.left")
+	e.offStrAux = r.off("String.aux")
 	e.offStrLength = r.off("String.length")
 	e.offStrASCII = r.off("String.ascii")
 	e.offStrEndsHigh = r.off("String.endsHigh")
 	e.offStrStartsLow = r.off("String.startsLow")
 	e.offStrBuilding = r.off("String.building")
+	e.offStrTailed = r.off("String.tailed")
+	e.offStrRopes = r.off("String.ropes")
+	e.offTailBuf = r.off("strTail.buf")
+	e.offPrefixBuf = r.off("strPrefix.buf")
 
 	e.offValNum = r.off("Value.num")
 	e.offValRef = r.off("Value.ref")
@@ -200,20 +247,46 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offGateMisses = r.off("memoGate.misses")
 	e.offGateSkip = r.off("memoGate.skip")
 
+	e.offPairTags = r.off("pairMemo.tags")
+	e.offPairStrs = r.off("pairMemo.strs")
+	e.offPairRecent = r.off("pairMemo.recent")
+	e.offPairRecentNext = r.off("pairMemo.recentNext")
+	e.offPairGate = int32(r.konst("offPairGate"))
+	e.offPairRecentGate = int32(r.konst("offPairRecentGate"))
+	e.offPRecentA = r.off("pairRecent.a")
+	e.offPRecentB = r.off("pairRecent.b")
+	e.offPRecentS = r.off("pairRecent.s")
+	e.offPRecentPA = r.off("pairRecent.pa")
+	e.offPRecentPB = r.off("pairRecent.pb")
+
 	e.stringBits = r.konst("stringBits")
 	e.numberLimit = r.konst("numberLimit")
 	e.maxGoArgs = r.konst("maxGoArgs")
 	e.goOpArgcShift = uint8(r.konst("goOpArgcShift"))
+	e.goOpOwned = r.konst("goOpOwned")
+	e.goOpPrefix = r.konst("goOpPrefix")
+	e.maxStringLength = r.konst("maxStringLength")
+	e.ropeThreshold = r.konst("ropeThreshold")
+	e.strAppendRopes = r.konst("strAppendRopes")
+	e.strTailLongest = r.konst("strTailLongest")
+	e.strPrefixMark = r.konst("strPrefixMark")
 	e.longJoinPart = r.konst("longJoinPart")
 	e.concatMemoSlots = r.konst("concatMemoSlots")
 	e.concatMemoJudged = r.konst("concatMemoJudged")
+	e.pairMemoBits = r.konst("pairMemoBits")
+	e.pairMemoWays = r.konst("pairMemoWays")
+	e.pairMemoAfter = r.konst("pairMemoAfter")
 	e.memoWindow = r.konst("memoWindow")
 	e.memoSkip = r.konst("memoSkip")
 	e.memoSalt = r.konst("memoSalt")
 	e.jitStrMaxRoom = r.konst("jitStrMaxRoom")
 	e.jitStrRefill0 = r.konst("jitStrRefill0")
+	e.jitStrRefillRope = r.konst("jitStrRefillRope")
 	e.jitStrRefillMemo = r.konst("jitStrRefillMemo")
 	e.jitStrDisableMemo = r.konst("jitStrDisableMemo")
+	e.jitStrRefillPair = r.konst("jitStrRefillPair")
+	e.sizeString = r.konst("sizeString")
+	e.sizePairRecent = r.konst("sizePairRecent")
 
 	if err := r.err(); err != nil {
 		return nil, err
@@ -305,6 +378,8 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	m := e.m
 	e.bailConcatEarly = m.NewLabel()
 	e.bailConcat = m.NewLabel()
+	e.bailAddEarly = m.NewLabel()
+	e.bailAdd = m.NewLabel()
 	e.storePtrSlow = m.NewLabel()
 	e.copyBytesSub = m.NewLabel()
 	e.eqBytesSub = m.NewLabel()
@@ -317,6 +392,11 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.emitRoutineConcat()
 
 	m.Align(16)
+	lAdd := m.NewLabel()
+	m.Bind(lAdd)
+	e.emitRoutineAdd()
+
+	m.Align(16)
 	e.emitSharedSubroutines()
 
 	code, err := m.Finish()
@@ -325,6 +405,7 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	}
 	offs := []uint32{
 		uint32(m.Offset(lConcat)),
+		uint32(m.Offset(lAdd)),
 	}
 	return code, offs, nil
 }
@@ -345,6 +426,22 @@ func (e *emitter) emitSharedSubroutines() {
 	m.Load(r0, rS, e.offSsSaveBack)
 	m.Load(r1, rS, e.offSsSaveSt)
 	m.Load(r2, rS, e.offSsSlowConcat)
+	m.Load(rS, rS, e.offSsSaveCtx)
+	m.JmpReg(r2)
+
+	// bailAddEarly: rS=ctx, r0=back, r1=st untouched.
+	m.Bind(e.bailAddEarly)
+	m.Load(r2, rS, e.offCtxHost)
+	m.Load(r2, r2, e.offRtJIT)
+	m.Load(r2, r2, e.offJitStr)
+	m.Load(r2, r2, e.offSsSlowAdd)
+	m.JmpReg(r2)
+
+	// bailAdd: rS=ss -> restore ctx/st/back and jump to slowAdd.
+	m.Bind(e.bailAdd)
+	m.Load(r0, rS, e.offSsSaveBack)
+	m.Load(r1, rS, e.offSsSaveSt)
+	m.Load(r2, rS, e.offSsSlowAdd)
 	m.Load(rS, rS, e.offSsSaveCtx)
 	m.JmpReg(r2)
 

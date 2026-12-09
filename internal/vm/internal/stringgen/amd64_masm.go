@@ -90,6 +90,9 @@ func (m *amd64Masm) Store(base vreg, disp int32, src vreg) {
 func (m *amd64Masm) Store32(base vreg, disp int32, src vreg) {
 	m.a.Store32(amd64Regs[base], disp, amd64Regs[src])
 }
+func (m *amd64Masm) Store16(base vreg, disp int32, src vreg) {
+	m.a.Store16(amd64Regs[base], disp, amd64Regs[src])
+}
 func (m *amd64Masm) Store8(base vreg, disp int32, src vreg) {
 	m.a.Store8(amd64Regs[base], disp, amd64Regs[src])
 }

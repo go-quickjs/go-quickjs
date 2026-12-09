@@ -3992,6 +3992,12 @@ runtime's pools of strings of 16, 32, 48, 64, 80 and 128 bytes of room
 (`jitStringScratch`), which Go refills (`jitStrRefillStub`); a rope, a
 part of `longJoinPart` bytes or more, a number that is no int32, a join
 past 128 bytes and a high surrogate's half meeting a low one's are Go's.
+`RoutineAdd` (`GoStubAdd`) makes a `+` of two: a string its site owns
+grown in place -- a prefix in front of the buffer it grows backwards
+(`GoOpPrefix`), an append at the end of its tail's buffer (`GoOpOwned`,
+`strTail`) -- or a new string of a string and a string or an int32, from
+the memo of pairs (`pairMemo`) or made in the pools: flat where it is
+short, a rope of the two, from a pool of ropes, where it is not.
 
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.

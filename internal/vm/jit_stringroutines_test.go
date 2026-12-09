@@ -255,3 +255,188 @@ f(400);
 		t.Fatal("unexpected prefix")
 	}
 }
+
+const jitAddRoutinesSrc = `
+function ownedTail(n) {
+	var s = '';
+	var lenSum = 0;
+	for (var i = 0; i < n; i++) {
+		s += (i & 1) ? 'xy' : 'a';
+		if ((i & 7) === 0) s += i;
+		lenSum += s.length;
+	}
+	return lenSum + ':' + s.length + ':' + s.slice(0, 12) + ':' + s.slice(-12);
+}
+function ownedTailUTF16(n) {
+	var s = '';
+	for (var i = 0; i < n; i++) {
+		s += (i & 1) ? 'é' : '😀';
+	}
+	return s.length + ':' + s.codePointAt(0).toString(16) + ':' + s.codePointAt(s.length - 1).toString(16);
+}
+function ownedReadFreeze(n) {
+	var s = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+	var keep = [];
+	for (var i = 0; i < n; i++) {
+		s += 'abc' + (i & 3);
+		if ((i & 3) === 2) keep.push(s);
+	}
+	return keep.length + ':' + keep[0].length + ':' + keep[keep.length - 1].length + ':' + s.length;
+}
+function ownedPairStep(a, b, c) {
+	var s = 'row:';
+	s += a;
+	var n = s.length;
+	s += b;
+	return n + s.length + c.length;
+}
+function ownedPairMemo(n) {
+	var keys = ['alpha-prefix-0123-', 'beta-prefix-01234-', 'gamma-prefix-0123-', 'delta-prefix-0123-'];
+	var vals = ['one-suffix', 'two-suffix', 'three-suffix', 'four-suffix'];
+	var sliced = 'PREFIX_alpha-prefix-0123-beta-prefix-01234-gamma-prefix-0123-delta-prefix-0123-_SUFFIX';
+	var parts = [sliced.slice(7, 25), sliced.slice(25, 43), sliced.slice(43, 61), sliced.slice(61, 79)];
+	var sum = 0;
+	for (var i = 0; i < n; i++) {
+		sum += ownedPairStep(keys[i & 3], vals[(i >> 2) & 3], '!');
+		sum += ownedPairStep(parts[i & 3], vals[i & 3], '!');
+	}
+	return sum;
+}
+function ownedEmptyAndSurrogate() {
+	var a = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+	a += 'x';
+	a += 'y';
+	a += 'z';
+	var snap = a;
+	a += '';
+	var hi = '\uD83D';
+	hi += '\uDE00';
+	var z = '';
+	z += 'hello';
+	return snap.length + ':' + a.length + ':' + hi.codePointAt(0).toString(16) + ':' + z;
+}
+function ownedInts(n) {
+	var vals = [0, -0, -1, -2147483648, 2147483647, 1.5, NaN];
+	var s = 'start:';
+	for (var i = 0; i < n; i++) {
+		s += vals[i % vals.length];
+		s += ',';
+	}
+	return s.length + ':' + s.slice(0, 40) + ':' + s.slice(-20);
+}
+function prefixLoop(n) {
+	var s = 'tail';
+	for (var i = 0; i < n; i++) {
+		s = ((i & 1) ? 'p' : 'é') + s;
+	}
+	return s.length + ':' + s.slice(0, 8) + ':' + s.slice(-8);
+}
+function prefixSurrogate() {
+	var s = '\uDC00tail';
+	s = '\uD800' + s;
+	return s.length + ':' + s.codePointAt(0).toString(16);
+}
+function plainPairs(n) {
+	var longA = 'a'.repeat(40);
+	var longB = 'b'.repeat(40);
+	var out = 0;
+	var last = '';
+	for (var i = 0; i < n; i++) {
+		var s1 = 'hello_' + 'world_1234567890'; // >16B, <64B
+		var s2 = longA + longB;               // rope >=64B
+		var s3 = longA + i;                   // string+int32 flat
+		var s4 = i + longA;                   // int32+string flat
+		var s5 = s2 + i;                      // rope+int32
+		var s6 = i + s2;                      // int32+rope
+		var s7 = '' + s1;
+		var s8 = s1 + '';
+		out += s1.length + s2.length + s3.length + s4.length + s5.length + s6.length + s7.length + s8.length;
+		last = s3 + '|' + s4 + '|' + s5.slice(-4) + '|' + s6.slice(0, 4);
+	}
+	return out + ':' + last;
+}
+function plainEdges() {
+	var out = [];
+	var xs = [-0, -2147483648, 2147483647, 1.5, NaN, Infinity, true, null, undefined, 99n];
+	for (var i = 0; i < xs.length; i++) {
+		out.push('L:' + xs[i]);
+		out.push(xs[i] + ':R');
+	}
+	out.push(('\uD83D' + '\uDE00').codePointAt(0).toString(16));
+	try { out.push('x' + Symbol('s')); } catch (e) { out.push(e.constructor.name); }
+	return out.join('|');
+}
+function runAddAll() {
+	return [
+		ownedTail(80),
+		ownedTailUTF16(60),
+		ownedReadFreeze(40),
+		ownedPairMemo(1400),
+		ownedEmptyAndSurrogate(),
+		ownedInts(30),
+		prefixLoop(120),
+		prefixSurrogate(),
+		plainPairs(60),
+		plainEdges(),
+	].join('\n');
+}
+`
+
+// TestJITStringAddRoutines checks RoutineAdd (GoOpPrefix, GoOpOwned strAppend
+// with strTail/pairMemo/ropes, and non-owned StringAdd/int32/ropes) against the
+// plain interpreter with the collector idle and marking + StoreRefClobber.
+func TestJITStringAddRoutines(t *testing.T) {
+	// Serial: holds the collector off (the collector gate), so that no
+	// collection's wait sends a call the test counts to Go.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			runtime.GC()
+			release := holdCollectorNow(t)
+			defer release()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rounds := []string{
+				"runAddAll()", "runAddAll()", "runAddAll()", "runAddAll()", "runAddAll()",
+			}
+			r := jitAgreesForTest(t, jitAddRoutinesSrc, rounds...)
+			if r.jit.strNative == 0 {
+				t.Fatalf("marking=%v: expected native RoutineAdd executions (strNative > 0), got 0", marking)
+			}
+			// Verify hot ownedTail stays predominantly in native RoutineAdd.
+			beforeNat := r.jit.strNative
+			beforeStub := r.jit.goStub
+			if _, err := r.Run(compileForTest(t, "ownedTail(200)")); err != nil {
+				t.Fatal(err)
+			}
+			natDelta := r.jit.strNative - beforeNat
+			stubDelta := r.jit.goStub - beforeStub
+			if natDelta < 180 {
+				t.Fatalf("marking=%v: ownedTail(200) ran only %d native adds (goStub=%d)", marking, natDelta, stubDelta)
+			}
+			// Verify hot plainPairs (non-owned >16B flat + rope + int32) stays native.
+			beforeNat = r.jit.strNative
+			if _, err := r.Run(compileForTest(t, "plainPairs(100)")); err != nil {
+				t.Fatal(err)
+			}
+			if r.jit.strNative-beforeNat < 400 {
+				t.Fatalf("marking=%v: plainPairs(100) ran only %d native adds", marking, r.jit.strNative-beforeNat)
+			}
+			// Verify hot ownedPairMemo uses native RoutineAdd with pairMemo active.
+			if r.concats == nil {
+				t.Fatalf("marking=%v: expected r.concats (pairMemo) to be allocated", marking)
+			}
+			beforeNat = r.jit.strNative
+			if _, err := r.Run(compileForTest(t, "ownedPairMemo(200)")); err != nil {
+				t.Fatal(err)
+			}
+			if r.jit.strNative-beforeNat < 350 {
+				t.Fatalf("marking=%v: ownedPairMemo(200) ran only %d native adds", marking, r.jit.strNative-beforeNat)
+			}
+		})
+	}
+}

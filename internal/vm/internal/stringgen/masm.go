@@ -93,6 +93,7 @@ type masm interface {
 
 	Store(base vreg, disp int32, src vreg)
 	Store32(base vreg, disp int32, src vreg)
+	Store16(base vreg, disp int32, src vreg)
 	Store8(base vreg, disp int32, src vreg)
 	StoreImm(base vreg, disp int32, imm int32)
 

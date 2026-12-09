@@ -82,7 +82,7 @@ func TestJITCallsOfGoRunScript(t *testing.T) {
 					run(arg(false))
 				}
 				st := r.RegNativeStats()
-				entries, stubs := r.JITStats().SSAEntries, r.jit.goStub
+				entries, stubs, strNat := r.JITStats().SSAEntries, r.jit.goStub, r.jit.strNative
 				_, cmpCalls, _ := r.JITCompareCounts()
 				for range 3 {
 					run(arg(true))
@@ -98,8 +98,8 @@ func TestJITCallsOfGoRunScript(t *testing.T) {
 				if a := r.RegNativeStats(); fn != "joined" && a.GoCalls == st.GoCalls && a.Hosts == st.Hosts && cmpCalls2 == cmpCalls {
 					t.Errorf("%s's script ran at no call of Go nor by the native comparison", fn)
 				}
-				if fn == "joined" && r.jit.goStub == stubs {
-					t.Errorf("joined made no call of Go's routines")
+				if fn == "joined" && r.jit.goStub == stubs && r.jit.strNative == strNat {
+					t.Errorf("joined made no call of Go's or native string routines")
 				}
 			})
 		}

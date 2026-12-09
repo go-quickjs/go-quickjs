@@ -374,7 +374,7 @@ func TestJITGoAddDirect(t *testing.T) {
 		rounds = append(rounds, "prepend(40)", "plain(40)")
 	}
 	r := jitAgreesForTest(t, goAddSetup, rounds...)
-	stubs := r.jit.goStub
+	stubs, strNat := r.jit.goStub, r.jit.strNative
 	for _, rd := range [][2]string{
 		{"prepend(40)", "56:987654321098"},
 		{"plain(40)", "nulltrueab1.50nulltr:61728394506172839492"},
@@ -391,8 +391,9 @@ func TestJITGoAddDirect(t *testing.T) {
 	}
 	jitNativeForTest(t, r, "prepend")
 	jitNativeForTest(t, r, "mixedAdd")
-	if r.jit.goStub-stubs < 3*40 {
-		t.Errorf("%d calls of Go through their routines in 160 turns, want at least one a turn", r.jit.goStub-stubs)
+	if (r.jit.goStub-stubs)+(r.jit.strNative-strNat) < 3*40 {
+		t.Errorf("%d routine calls (%d Go, %d native) in 160 turns, want at least one a turn",
+			(r.jit.goStub-stubs)+(r.jit.strNative-strNat), r.jit.goStub-stubs, r.jit.strNative-strNat)
 	}
 }
 

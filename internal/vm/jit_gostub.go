@@ -799,7 +799,7 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubHypot] = uint64(jitHypotStubAddr())
 	s[abi.GoStubMath] = uint64(jitMathStubAddr())
 	s[abi.GoStubAppend] = uint64(jitAppendStubAddr())
-	s[abi.GoStubAdd] = uint64(jitAddStubAddr())
+	s[abi.GoStubAdd] = jitStringStubAddr(1, jitAddStubAddr())
 	s[abi.GoStubConcat] = jitStringStubAddr(0, jitConcatStubAddr())
 	s[abi.GoStubDelete] = uint64(jitDeleteStubAddr())
 	s[abi.GoStubIndexOf] = uint64(jitIndexOfStubAddr())
