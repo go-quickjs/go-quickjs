@@ -440,3 +440,99 @@ func TestJITStringAddRoutines(t *testing.T) {
 		})
 	}
 }
+
+const jitAppendRoutinesSrc = `
+function twoBuilders(n) {
+	var a = '', b = '';
+	for (var i = 0; i < n; i++) {
+		a += (i & 1) ? 'x' : 'yz';
+		b += (i & 1) ? 'é' : '😀';
+	}
+	return a.length + ':' + b.length + ':' + a.slice(-6) + ':' + b.codePointAt(b.length - 1).toString(16);
+}
+function intBuilder(n) {
+	var s = '';
+	for (var i = 0; i < n; i++) {
+		s += i;
+		s += ',';
+	}
+	return s.length + ':' + s.slice(0, 12) + ':' + s.slice(-12);
+}
+function largeChunkBuilder(n) {
+	var chunk = '0123456789abcdef'.repeat(6); // 96 bytes (> old 64B cap)
+	var s = '';
+	for (var i = 0; i < n; i++) {
+		s += chunk;
+	}
+	return s.length + ':' + s.slice(0, 8) + ':' + s.slice(-8);
+}
+function ropeBackedBuilder(n) {
+	var s = 'P'.repeat(80); // >= ropeThreshold so builder is rope-backed
+	for (var i = 0; i < n; i++) {
+		s += (i & 3) === 0 ? i : ((i & 1) ? 'ab' : 'ü');
+	}
+	return s.length + ':' + s.slice(78, 92) + ':' + s.slice(-8);
+}
+function emptyAndSurrogateBuilder(n) {
+	var s = '';
+	for (var i = 0; i < n; i++) {
+		s += '';
+		s += (i & 1) ? '\uDC00' : '\uD800';
+	}
+	return s.length + ':' + s.codePointAt(0).toString(16) + ':' + s.codePointAt(s.length - 1).toString(16);
+}
+function runAppendAll() {
+	return [
+		twoBuilders(80),
+		intBuilder(120),
+		largeChunkBuilder(30),
+		ropeBackedBuilder(80),
+		emptyAndSurrogateBuilder(20),
+	].join('\n');
+}
+`
+
+// TestJITStringAppendRoutines checks RoutineAppend across multiple live
+// builders, UTF-16, int32 operands, >64B chunks, rope-backed builders, and
+// surrogate joins, with the collector idle and marking + StoreRefClobber.
+func TestJITStringAppendRoutines(t *testing.T) {
+	// Serial: holds the collector off (the collector gate), so that no
+	// collection's wait sends a call the test counts to Go.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			runtime.GC()
+			release := holdCollectorNow(t)
+			defer release()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rounds := []string{"runAppendAll()", "runAppendAll()", "runAppendAll()", "runAppendAll()", "runAppendAll()"}
+			r := jitAgreesForTest(t, jitAppendRoutinesSrc, rounds...)
+			// Hot twoBuilders(200) must execute almost entirely in native RoutineAppend
+			// (both builders, ASCII and UTF-16, zero Go fallback except buffer growth).
+			beforeNat := r.jit.strNative
+			beforeStub := r.jit.goStub
+			if _, err := r.Run(compileForTest(t, "twoBuilders(200)")); err != nil {
+				t.Fatal(err)
+			}
+			if nat := r.jit.strNative - beforeNat; nat < 380 {
+				t.Fatalf("marking=%v: twoBuilders(200) ran %d native appends (goStub=%d), want >= 380",
+					marking, nat, r.jit.goStub-beforeStub)
+			}
+			// Hot intBuilder(200) must append int32 directly into strTail.buf natively.
+			beforeNat = r.jit.strNative
+			beforeStub = r.jit.goStub
+			if _, err := r.Run(compileForTest(t, "intBuilder(200)")); err != nil {
+				t.Fatal(err)
+			}
+			if nat := r.jit.strNative - beforeNat; nat < 380 {
+				t.Fatalf("marking=%v: intBuilder(200) ran %d native appends (goStub=%d), want >= 380",
+					marking, nat, r.jit.goStub-beforeStub)
+			}
+		})
+	}
+}

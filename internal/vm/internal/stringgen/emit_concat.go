@@ -12,6 +12,8 @@ type emitter struct {
 	bailConcat      label
 	bailAddEarly    label
 	bailAdd         label
+	bailAppendEarly label
+	bailAppend      label
 	storePtrSlow    label
 	copyBytesSub    label
 	eqBytesSub      label
@@ -49,12 +51,14 @@ type emitter struct {
 	offRtHook        int32
 	offJitStr        int32
 	offJitStrNative  int32
+	offJitAppended   int32
 	offJitEncStore   int32
 
 	// jitStringScratch offsets
 	offSsRt         int32
 	offSsSlowConcat int32
 	offSsSlowAdd    int32
+	offSsSlowAppend int32
 	offSsRefillStub int32
 	offSsEmptyStr   int32
 	offSsSaveCtx    int32
@@ -130,6 +134,7 @@ type emitter struct {
 	strAppendRopes    uint64
 	strTailLongest    uint64
 	strPrefixMark     uint64
+	strJITBuilderMark uint64
 	longJoinPart      uint64
 	concatMemoSlots   uint64
 	concatMemoJudged  uint64
@@ -195,11 +200,13 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRtHook = int32(r.konst("offRuntimeHook"))
 	e.offJitStr = r.off("jitState.str")
 	e.offJitStrNative = r.off("jitState.strNative")
+	e.offJitAppended = r.off("jitState.appended")
 	e.offJitEncStore = r.off("jitState.enc") + r.off("Encoding.StoreRef")
 
 	e.offSsRt = r.off("jitStringScratch.rt")
 	e.offSsSlowConcat = r.off("jitStringScratch.slowConcat")
 	e.offSsSlowAdd = r.off("jitStringScratch.slowAdd")
+	e.offSsSlowAppend = r.off("jitStringScratch.slowAppend")
 	e.offSsRefillStub = r.off("jitStringScratch.refillStub")
 	e.offSsEmptyStr = r.off("jitStringScratch.emptyStr")
 	e.offSsSaveCtx = r.off("jitStringScratch.saveCtx")
@@ -270,6 +277,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.strAppendRopes = r.konst("strAppendRopes")
 	e.strTailLongest = r.konst("strTailLongest")
 	e.strPrefixMark = r.konst("strPrefixMark")
+	e.strJITBuilderMark = r.konst("strJITBuilderMark")
 	e.longJoinPart = r.konst("longJoinPart")
 	e.concatMemoSlots = r.konst("concatMemoSlots")
 	e.concatMemoJudged = r.konst("concatMemoJudged")
@@ -380,6 +388,8 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.bailConcat = m.NewLabel()
 	e.bailAddEarly = m.NewLabel()
 	e.bailAdd = m.NewLabel()
+	e.bailAppendEarly = m.NewLabel()
+	e.bailAppend = m.NewLabel()
 	e.storePtrSlow = m.NewLabel()
 	e.copyBytesSub = m.NewLabel()
 	e.eqBytesSub = m.NewLabel()
@@ -397,6 +407,11 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.emitRoutineAdd()
 
 	m.Align(16)
+	lAppend := m.NewLabel()
+	m.Bind(lAppend)
+	e.emitRoutineAppend()
+
+	m.Align(16)
 	e.emitSharedSubroutines()
 
 	code, err := m.Finish()
@@ -406,6 +421,7 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	offs := []uint32{
 		uint32(m.Offset(lConcat)),
 		uint32(m.Offset(lAdd)),
+		uint32(m.Offset(lAppend)),
 	}
 	return code, offs, nil
 }
@@ -442,6 +458,22 @@ func (e *emitter) emitSharedSubroutines() {
 	m.Load(r0, rS, e.offSsSaveBack)
 	m.Load(r1, rS, e.offSsSaveSt)
 	m.Load(r2, rS, e.offSsSlowAdd)
+	m.Load(rS, rS, e.offSsSaveCtx)
+	m.JmpReg(r2)
+
+	// bailAppendEarly: rS=ctx, r0=back, r1=st untouched.
+	m.Bind(e.bailAppendEarly)
+	m.Load(r2, rS, e.offCtxHost)
+	m.Load(r2, r2, e.offRtJIT)
+	m.Load(r2, r2, e.offJitStr)
+	m.Load(r2, r2, e.offSsSlowAppend)
+	m.JmpReg(r2)
+
+	// bailAppend: rS=ss -> restore ctx/st/back and jump to slowAppend.
+	m.Bind(e.bailAppend)
+	m.Load(r0, rS, e.offSsSaveBack)
+	m.Load(r1, rS, e.offSsSaveSt)
+	m.Load(r2, rS, e.offSsSlowAppend)
 	m.Load(rS, rS, e.offSsSaveCtx)
 	m.JmpReg(r2)
 

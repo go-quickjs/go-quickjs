@@ -114,98 +114,6 @@ TEXT name(SB), NOSPLIT|NOFRAME, $0-0; \
 	ADJSP $-40; \
 	JMP AX
 
-// Extend the most recent ASCII builder when its keep cell already roots it.
-TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
-	MOVQ const_appendHost(DI), SI
-	CMPB const_appendSetsPC(CX), $0
-	JNE slow
-	// A runtime that waits while the collector marks takes Go's way
-	// while it marks (jitStubMarking); the flag is the context's.
-	CMPB const_appendYield(SI), $0
-	JEQ unmarked
-	MOVQ const_appendMarking(DI), R8
-	CMPB (R8), $0
-	JNE slow
-unmarked:
-	CMPQ const_appendHook(SI), $0
-	JNE slow
-	CMPQ Runtime_meter(SI), $0
-	JNE slow
-	// Both operands are strings. The left is an owned ASCII builder,
-	// the right a short flat ASCII string.
-	MOVQ $const_appendTag, R8
-	CMPQ const_appendArgs(DI), R8
-	JNE slow
-	CMPQ const_appendArgs+16(DI), R8
-	JNE slow
-	MOVQ const_appendArgs+8(DI), R9
-	CMPB String_building(R9), $0
-	JE slow
-	CMPB String_ascii(R9), $0
-	JE slow
-	CMPQ String_length(R9), $const_appendCeiling
-	JAE slow
-	MOVQ const_appendArgs+24(DI), R10
-	CMPQ String_left(R10), $0
-	JNE slow
-	CMPB String_ascii(R10), $0
-	JE slow
-	MOVQ String_s+8(R10), R13
-	DECQ R13
-	CMPQ R13, $(const_nativeAppendMax-1)
-	JA slow
-	INCQ R13
-	// The result already roots the left operand. Match it against the
-	// runtime's last builder and its flat tail before touching the buffer.
-	MOVQ const_appendSiteKeep(CX), R11
-	SHLQ $4, R11
-	LEAQ const_appendKeep(DI)(R11*1), R11
-	CMPQ 8(R11), R9
-	JNE slow
-	MOVQ const_appendJIT(SI), SI
-	MOVQ jitState_builders+8(SI), DX
-	TESTQ DX, DX
-	JE slow
-	DECQ DX
-	IMULQ $jitBuilder__size, DX
-	ADDQ jitState_builders(SI), DX
-	CMPQ jitBuilder_s(DX), R9
-	JNE slow
-	MOVQ jitBuilder_buf+8(DX), BX
-	ADDQ BX, R13
-	CMPQ R13, jitBuilder_buf+16(DX)
-	JA slow
-	// All guards passed. Only scalar stores follow.
-	MOVQ String_s(R10), R10
-	MOVQ jitBuilder_buf(DX), R12
-copyByte:
-	MOVBLZX (R10), R8
-	MOVB R8, (R12)(BX*1)
-	INCQ R10
-	INCQ BX
-	CMPQ BX, R13
-	JNE copyByte
-	MOVQ $const_appendTag, R8
-	MOVQ BX, R10
-	SUBQ jitBuilder_buf+8(DX), R10
-	ADDQ R10, String_length(R9)
-	MOVQ BX, jitBuilder_buf+8(DX)
-	MOVQ jitBuilder_tail(DX), R10
-	MOVQ BX, String_s+8(R10)
-	MOVQ BX, String_length(R10)
-	INCQ jitState_appended(SI)
-	MOVQ R8, (R11)
-	MOVQ CX, const_appendLast(DI)
-	MOVQ $0, const_appendState(DI)
-	MOVQ $0, const_appendStatus(DI)
-	MOVQ const_appendSiteOp(CX), DX
-	MOVQ DX, const_appendOp(DI)
-	MOVQ const_appendSiteKeep(CX), DX
-	MOVQ DX, const_appendKeepIndex(DI)
-	JMP AX
-slow:
-	JMP ·jitAppendSlowStub(SB)
-
 GO_STUB(·jitAppendSlowStub, ·jitAppendGo)
 GO_STUB(·jitAddStub, ·jitAddGo)
 GO_STUB(·jitConcatStub, ·jitConcatGo)
@@ -249,7 +157,6 @@ STUB_ADDR(·jitModStubAddr, ·jitModStub)
 STUB_ADDR(·jitAtan2StubAddr, ·jitAtan2Stub)
 STUB_ADDR(·jitHypotStubAddr, ·jitHypotStub)
 STUB_ADDR(·jitMathStubAddr, ·jitMathStub)
-STUB_ADDR(·jitAppendStubAddr, ·jitAppendStub)
 STUB_ADDR(·jitAddStubAddr, ·jitAddStub)
 STUB_ADDR(·jitConcatStubAddr, ·jitConcatStub)
 STUB_ADDR(·jitDeleteStubAddr, ·jitDeleteStub)
@@ -300,3 +207,4 @@ TEXT ·jitStrRefillStub(SB), NOSPLIT|NOFRAME, $0-0
 	JMP AX
 
 STUB_ADDR(·jitStrRefillStubAddr, ·jitStrRefillStub)
+STUB_ADDR(·jitAppendSlowStubAddr, ·jitAppendSlowStub)

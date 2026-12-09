@@ -75,6 +75,7 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"strAppendRopes":    strAppendRopes,
 		"strTailLongest":    strTailLongest,
 		"strPrefixMark":     strPrefixMark,
+		"strJITBuilderMark": strJITBuilderMark,
 		"longJoinPart":      longJoinPart,
 		"concatMemoSlots":   concatMemoSlots,
 		"concatMemoJudged":  concatMemoJudged,

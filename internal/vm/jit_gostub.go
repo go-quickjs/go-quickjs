@@ -12,26 +12,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// The append stub reads the same operands and destination as jitAppendGo.
-// The assembler gets vm's own struct offsets from go_asm.h.
 const (
-	appendArgs      = unsafe.Offsetof(abi.Context{}.GoArgs)
-	appendHost      = unsafe.Offsetof(abi.Context{}.Host)
-	appendKeep      = unsafe.Offsetof(abi.Context{}.Keep)
-	appendLast      = unsafe.Offsetof(abi.Context{}.GoLast)
-	appendStatus    = unsafe.Offsetof(abi.Context{}.GoStatus)
-	appendState     = unsafe.Offsetof(abi.Context{}.GoState)
-	appendOp        = unsafe.Offsetof(abi.Context{}.GoOp)
-	appendKeepIndex = unsafe.Offsetof(abi.Context{}.GoKeep)
-	appendSiteOp    = unsafe.Offsetof(abi.GoCallState{}.Op)
-	appendSiteKeep  = unsafe.Offsetof(abi.GoCallState{}.Keep)
-	appendSetsPC    = unsafe.Offsetof(abi.GoCallState{}.SetsPC)
-	appendJIT       = unsafe.Offsetof(Runtime{}.jit)
-	appendYield     = unsafe.Offsetof(Runtime{}.gcYield) + unsafe.Offsetof(gcYieldState{}.wait)
-	appendMarking   = unsafe.Offsetof(abi.Context{}.Consts) + 7*8
-	appendHook      = unsafe.Offsetof(Runtime{}.jitTest) + unsafe.Offsetof(jitTestConfig{}.goCallWork)
-	appendTag       = tagBase | uint64(KindString)
-	appendCeiling   = maxStringLength - 64 - nativeAppendMax + 1
 	// cmpRegion is where jitCompareStub reads the level's native context.
 	cmpRegion = unsafe.Offsetof(abi.Context{}.Region)
 )
@@ -189,7 +170,7 @@ func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) u
 }
 
 // jitAppendGo is a loop's string builder's s += x for its routine
-// (abi.GoStubAppend, jitAppendStub).
+// (abi.GoStubAppend: RoutineAppend, which calls it where it refuses).
 func jitAppendGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	r, rare := jitStubCall(ctx, st)
 	if rare {
@@ -754,7 +735,6 @@ func jitModStub()
 func jitAtan2Stub()
 func jitHypotStub()
 func jitMathStub()
-func jitAppendStub()
 func jitAddStub()
 func jitConcatStub()
 func jitDeleteStub()
@@ -775,7 +755,7 @@ func jitModStubAddr() uintptr
 func jitAtan2StubAddr() uintptr
 func jitHypotStubAddr() uintptr
 func jitMathStubAddr() uintptr
-func jitAppendStubAddr() uintptr
+func jitAppendSlowStubAddr() uintptr
 func jitAddStubAddr() uintptr
 func jitConcatStubAddr() uintptr
 func jitDeleteStubAddr() uintptr
@@ -798,7 +778,7 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubAtan2] = uint64(jitAtan2StubAddr())
 	s[abi.GoStubHypot] = uint64(jitHypotStubAddr())
 	s[abi.GoStubMath] = uint64(jitMathStubAddr())
-	s[abi.GoStubAppend] = uint64(jitAppendStubAddr())
+	s[abi.GoStubAppend] = jitStringStubAddr(2, jitAppendSlowStubAddr())
 	s[abi.GoStubAdd] = jitStringStubAddr(1, jitAddStubAddr())
 	s[abi.GoStubConcat] = jitStringStubAddr(0, jitConcatStubAddr())
 	s[abi.GoStubDelete] = uint64(jitDeleteStubAddr())

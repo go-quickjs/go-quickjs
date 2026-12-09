@@ -20,11 +20,15 @@ import "unsafe"
 // nowhere, so that a string a loop goes on building at each entry is not
 // copied again at each.
 
-// jitBuilder is a building string, s, and its tail: s itself, or s's right
-// side, the flat string over buf that appends grow.
+// strJITBuilderMark marks String.ropes on a string owned by jitAppend so
+// RoutineAppend and jitAppend recognize a loop builder in O(1) without
+// scanning jitState.builders and never confuse it with strAppend's ropes
+// (0..strAppendRopes-1), strPrefixMark (0x40), or strRooted (0x80).
+const strJITBuilderMark = 0x20
+
+// jitBuilder records a live building string for jitFreezeBuilders.
 type jitBuilder struct {
 	s, tail *String
-	buf     []byte
 }
 
 // jitAppend is ssa.GoAppend's answer for s += x: s grown in place, if it is
@@ -40,43 +44,46 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 	}
 	j := r.jit
 	if s.building {
-		for i := len(j.builders) - 1; i >= 0; i-- {
-			if b := &j.builders[i]; b.s == s {
-				// A flat ASCII builder with spare room keeps its backing address.
-				// Its byte count is also its UTF-16 length.
-				if b.tail == s && s.ascii && x.left == nil && len(x.s) == 1 && len(b.buf) < cap(b.buf) {
-					n := len(b.buf) + 1
-					b.buf = b.buf[:n]
-					b.buf[n-1] = x.s[0]
-					s.s = unsafe.String(unsafe.StringData(s.s), n)
-					s.length = n
-					j.appended++
-					return s, true
-				}
-				if b.tail.endsHigh && x.startsLow {
-					return nil, false
-				}
-				text := x.Go()
-				if len(text) > cap(b.buf)-len(b.buf) {
-					b.buf = growStringBuffer(b.buf, text)
-				} else {
-					b.buf = append(b.buf, text...)
-				}
-				t := b.tail
-				t.s = unsafe.String(unsafe.SliceData(b.buf), len(b.buf))
-				t.length += x.length
-				t.ascii = t.ascii && x.ascii
-				t.endsHigh = x.endsHigh
-				if s != t {
-					s.length += x.length
-					s.ascii = s.ascii && x.ascii
-					s.endsHigh = x.endsHigh
-				}
+		if s.tailed && s.ropes == strJITBuilderMark {
+			var t *strTail
+			if s.left == nil {
+				t = (*strTail)(unsafe.Pointer(s))
+			} else {
+				t = (*strTail)(s.aux)
+			}
+			// A flat ASCII builder with spare room keeps its backing address.
+			// Its byte count is also its UTF-16 length.
+			if &t.String == s && s.ascii && x.left == nil && len(x.s) == 1 && len(t.buf) < cap(t.buf) {
+				n := len(t.buf) + 1
+				t.buf = t.buf[:n]
+				t.buf[n-1] = x.s[0]
+				s.s = unsafe.String(unsafe.StringData(s.s), n)
+				s.length = n
 				j.appended++
 				return s, true
 			}
+			if t.endsHigh && x.startsLow {
+				return nil, false
+			}
+			text := x.Go()
+			if len(text) > cap(t.buf)-len(t.buf) {
+				t.buf = growStringBuffer(t.buf, text)
+			} else {
+				t.buf = append(t.buf, text...)
+			}
+			t.s = unsafe.String(unsafe.SliceData(t.buf), len(t.buf))
+			t.length += x.length
+			t.ascii = t.ascii && x.ascii
+			t.endsHigh = x.endsHigh
+			if s != &t.String {
+				s.length += x.length
+				s.ascii = s.ascii && x.ascii
+				s.endsHigh = x.endsHigh
+			}
+			j.appended++
+			return s, true
 		}
-		// Not one of this runtime's builders: as if frozen.
+		// Not one of this runtime's loop builders (e.g. from strAppend): as if frozen.
 		s.building = false
 	}
 	if s.endsHigh && x.startsLow {
@@ -90,17 +97,26 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 	n := len(head) + len(xs)
 	buf := make([]byte, n, max(32, 2*n))
 	copy(buf[copy(buf, head):], xs)
-	t := &String{s: unsafe.String(unsafe.SliceData(buf), n), length: x.length, ascii: x.ascii, endsHigh: x.endsHigh, startsLow: x.startsLow}
-	b := t
+	t := &strTail{
+		String: String{
+			s:         unsafe.String(unsafe.SliceData(buf), n),
+			length:    x.length,
+			ascii:     x.ascii,
+			endsHigh:  x.endsHigh,
+			startsLow: x.startsLow,
+		},
+		buf: buf,
+	}
+	b := &t.String
 	switch {
 	case head != "":
 		// s begins the buffer: the builder is its tail alone.
 		t.length, t.ascii, t.startsLow = s.length+x.length, s.ascii && x.ascii, s.startsLow
 	case s.length != 0:
-		b = &String{left: s, aux: unsafe.Pointer(t), length: s.length + x.length, ascii: s.ascii && x.ascii,
+		b = &String{left: s, aux: unsafe.Pointer(&t.String), length: s.length + x.length, ascii: s.ascii && x.ascii,
 			endsHigh: x.endsHigh, startsLow: s.startsLow}
 	}
-	b.building = true
+	b.building, b.tailed, b.ropes = true, true, strJITBuilderMark
 	if len(j.builders) >= 64 {
 		// The ones native code has frozen since Go last froze them all.
 		kept := j.builders[:0]
@@ -112,7 +128,7 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 		clear(j.builders[len(kept):])
 		j.builders = kept
 	}
-	j.builders = append(j.builders, jitBuilder{s: b, tail: t, buf: buf})
+	j.builders = append(j.builders, jitBuilder{s: b, tail: &t.String})
 	return b, true
 }
 

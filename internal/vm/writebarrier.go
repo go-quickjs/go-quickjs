@@ -52,7 +52,7 @@ type gcYieldState struct {
 	one bool
 	// wait is on and one: whether the runtime may wait at all, which the
 	// JIT's fast calls of Go read before they ask whether the collector
-	// marks (jitStubMarking, jitAppendStub), so that with the option on by
+	// marks (jitStubMarking, the string routines), so that with the option on by
 	// default they keep their fast way where the process has more than
 	// one P.
 	wait bool

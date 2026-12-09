@@ -70,6 +70,7 @@ type jitStringScratch struct {
 	// Process-constant addresses populated once at allocation.
 	slowConcat uintptr
 	slowAdd    uintptr
+	slowAppend uintptr
 	refillStub uintptr
 	emptyStr   uintptr
 
@@ -108,6 +109,7 @@ func newJITStringScratch(r *Runtime) *jitStringScratch {
 		rt:         r,
 		slowConcat: jitConcatStubAddr(),
 		slowAdd:    jitAddStubAddr(),
+		slowAppend: jitAppendSlowStubAddr(),
 		refillStub: jitStrRefillStubAddr(),
 		emptyStr:   uintptr(unsafe.Pointer(emptyString)),
 	}

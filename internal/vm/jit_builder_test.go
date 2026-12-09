@@ -461,7 +461,8 @@ func TestJITPeeledStringBuilderStart(t *testing.T) {
 	}
 }
 
-// A warmed append site only needs Go to start a builder and grow its buffer.
+// A warmed append site only needs Go to start a builder and grow its buffer:
+// the append routine (RoutineAppend) makes every other append.
 func TestJITAppendStub(t *testing.T) {
 	modes := jitMarkingModes() // before t.Parallel: it may count allocations
 	t.Parallel()
@@ -472,12 +473,12 @@ func TestJITAppendStub(t *testing.T) {
 				jitMarkingForTest(t)
 			}
 			// Without waits while the collector marks (GCYieldOff): where
-			// the process has one P, the append stub calls Go at every
+			// the process has one P, the append routine calls Go at every
 			// append made while its code's marking word is set, for the
 			// runtime to wait there (jitStubMarking), and jitMarkingForTest
 			// sets that word for the whole test -- 999 calls of Go in 1,000
 			// appends, each finding the collector's own flag clear. What is
-			// counted here is the stub's way without a wait.
+			// counted here is the routine's way without a wait.
 			r := newTestRuntime(t, Config{JIT: true, GCYieldMode: GCYieldOff})
 			defer r.Close()
 			// Whatever QJS_JIT_STRESS says: its deoptimizations and budgets

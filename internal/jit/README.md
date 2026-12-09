@@ -3966,14 +3966,6 @@ what it cannot without (`jitGoCall`), as `jitGoDirect` does. Go gives the
 context what `ExpandGoCall` gives it but the operands (`jitStubCall`) and
 makes the operation with the function `jitHostCall`'s case calls; what that
 refuses goes on `Fail` bytes past, to the call's exit, as from `GoFast`.
-The append routine on amd64 and arm64 handles appends of 1 to 64 flat ASCII bytes to the
-most recent ASCII builder while its tail buffer has room. The destination
-keep cell must already hold the builder's pointer. The routine copies the
-bytes, extends the buffer and string lengths, and records a successful
-call in the context. All pointer words keep their values during marking
-as well. Growth, a different destination or builder, a memory meter,
-and calls requiring the Go hooks take the ordinary append routine.
-
 **The string routines.** On amd64 and arm64 the routines of a string's
 `+` are machine code of their own, laid from package vm's layout by
 `internal/vm/internal/stringgen` and linked into the binary
@@ -3998,6 +3990,14 @@ grown in place -- a prefix in front of the buffer it grows backwards
 `strTail`) -- or a new string of a string and a string or an int32, from
 the memo of pairs (`pairMemo`) or made in the pools: flat where it is
 short, a rope of the two, from a pool of ropes, where it is not.
+`RoutineAppend` (`GoStubAppend`) is a loop's builder's `s += x`
+(`GoAppend`): every builder native code's loops make is a string with a
+tail of its own (`strTail`, as `strAppend`'s are), marked so in `ropes`
+(`strJITBuilderMark`) that the routine knows it at once whichever of a
+loop's builders it is, and the routine copies a string's bytes or an
+int32's digits onto the tail's buffer, ASCII or UTF-16, flat or a rope's
+tail, where the buffer has room; Go grows the buffer and starts a
+builder (`jitAppend`).
 
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.
@@ -5989,10 +5989,10 @@ where the process has one P; `writebarrier.go`). Its point is to give the
 collector the P for the marking, so its native code's calls of Go take
 Go's way while the collector marks -- the routines' rare work
 (`jitStubEnter`, `jitStubCall`), `jitGoFast`'s calls and leaves, the
-append routine -- where the runtime waits before it goes on. It is
+string routines -- where the runtime waits before it goes on. It is
 bounded: only where the runtime can wait (one P and the option on,
 `gcYieldState`'s `wait`) and only while the collector marks
-(`jitStubMarking`; the append routine reads the context's write-barrier
+(`jitStubMarking`; the string routines read the context's write-barrier
 flag); elsewhere every such call takes its fast way. The work native code
 does is the same either way; what changes is that the runtime pauses at
 those calls. `TestJITSameWorkWhileMarking` runs its runtimes with waiting
