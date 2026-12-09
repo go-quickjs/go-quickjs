@@ -5,10 +5,10 @@
 package stringroutines
 
 // size is the routines' code length in bytes, off each routine's offset.
-const size = 10600
+const size = 13540
 
 var off = [...]uint32{
-	0, 2428, 8912,
+	0, 2428, 8912, 9924,
 }
 
 // code is the routines' machine code (string_routines_arm64.s), never called directly.

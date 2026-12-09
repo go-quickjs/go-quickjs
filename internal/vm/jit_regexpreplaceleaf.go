@@ -261,6 +261,9 @@ func jitReplaceLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, fi
 	if fd == nil || !method {
 		return nil
 	}
+	if o == r.arrJoinFn {
+		return jitArrayJoinLeafForm[struct{}](r, st, fd, first, argc)
+	}
 	if o != r.strReplaceFn {
 		return jitRegExpStringLeafForm[struct{}](r, st, o, first, argc)
 	}

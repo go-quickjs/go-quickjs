@@ -22,11 +22,15 @@ const (
 	jitStrRoom5   = 128
 
 	// jitStrRefillStub action codes.
-	jitStrRefill0           = 0 // refill strPools[0..5] (0..5)
-	jitStrRefillRope        = 6 // refill ropePool
-	jitStrRefillEnsureMemo  = 7 // allocate r.concatMemo if nil
-	jitStrRefillDisableMemo = 8 // turn off r.concatMemo and clear slots/recent
-	jitStrRefillPairMemo    = 9 // allocate r.concats (*pairMemo) if nil
+	jitStrRefill0           = 0  // refill strPools[0..5] (0..5)
+	jitStrRefillRope        = 6  // refill ropePool
+	jitStrRefillEnsureMemo  = 7  // allocate r.concatMemo if nil
+	jitStrRefillDisableMemo = 8  // turn off r.concatMemo and clear slots/recent
+	jitStrRefillPairMemo    = 9  // allocate r.concats (*pairMemo) if nil
+	jitStrRefillJoinAlloc   = 10 // allocate flat String of ss.saveTotal bytes into ss.joinOut
+
+	jitJoinMaxElems = 4096
+	jitJoinMaxBytes = 16384
 )
 
 type jitStr16 struct {
@@ -71,8 +75,11 @@ type jitStringScratch struct {
 	slowConcat uintptr
 	slowAdd    uintptr
 	slowAppend uintptr
+	slowJoin   uintptr
 	refillStub uintptr
 	emptyStr   uintptr
+	commaStr   *String
+	joinOut    *String
 
 	// Saved caller state and per-call scratch across storeRef / refill calls.
 	saveCtx   uintptr
@@ -110,8 +117,10 @@ func newJITStringScratch(r *Runtime) *jitStringScratch {
 		slowConcat: jitConcatStubAddr(),
 		slowAdd:    jitAddStubAddr(),
 		slowAppend: jitAppendSlowStubAddr(),
+		slowJoin:   jitLeafFastAddr(),
 		refillStub: jitStrRefillStubAddr(),
 		emptyStr:   uintptr(unsafe.Pointer(emptyString)),
+		commaStr:   r.commaString(),
 	}
 }
 
@@ -185,7 +194,57 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 		if r.concats == nil {
 			r.concats = new(pairMemo)
 		}
+	case jitStrRefillJoinAlloc:
+		n := int(ss.saveTotal)
+		if n > 0 && n <= jitJoinMaxBytes {
+			out, room := newFlatBytes(n)
+			out.s = unsafe.String(unsafe.SliceData(room), n)
+			ss.joinOut = out
+		}
 	}
+}
+
+// jitArrayJoinLeafForm returns the jitLeafForm for Array.prototype.join when
+// RoutineArrayJoin falls back to jitLeafFast. Generic, instantiated with struct{} alone, so that it lies after the
+// package's functions and closures and moves none of them (jit_regexpleaf.go).
+func jitArrayJoinLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, first, argc int) *jitLeafForm {
+	form := &jitLeafForm{
+		check:  jitArrayJoinLeafObj.check,
+		native: fd.native,
+		first:  first,
+		argc:   argc,
+		keep:   st.Keep,
+		method: true,
+	}
+	st.LeafForm = unsafe.Pointer(form)
+	return form
+}
+
+type jitArrayJoinLeaf[_ any] struct{}
+
+var jitArrayJoinLeafObj jitArrayJoinLeaf[struct{}]
+
+func (jitArrayJoinLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
+	if !this.IsObject() || len(r.joining) != 0 {
+		return false
+	}
+	o := this.Object()
+	if o.class != ClassArray || o.flags&objHasSparseElements != 0 {
+		return false
+	}
+	if len(args) > 0 {
+		a := args[0]
+		if !a.IsUndefined() && !a.IsString() && !a.IsNumber() && !a.IsBool() && !a.IsNull() && !a.IsBigInt() {
+			return false
+		}
+	}
+	elems := o.elemsOf()
+	for _, v := range elems {
+		if !v.IsString() && !v.IsNumber() && !v.IsBool() && !v.IsNullish() && !v.IsBigInt() {
+			return false
+		}
+	}
+	return true
 }
 
 func jitStrPoolGrow(pool *abi.ObjectPool) int {

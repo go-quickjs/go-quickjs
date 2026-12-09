@@ -6351,13 +6351,15 @@ type stateAsk struct{ mark, end, hot, own int32 }
 // built-in's own (abi.GoStubs) where the encoding has one for the
 // built-in's kind and the call's arguments -- RegExp.prototype's exec and
 // test, String.prototype's match, search, split, replace and replaceAll
-// called with a RegExp -- or the leaves' routine of
+// called with a RegExp, Array.prototype.join -- or the leaves' routine of
 // Go, LeafFast. A built-in's routine goes on to LeafFast itself for a
 // call it does not make.
 func (c *core) leafTarget(site *ssa.CallSite) uint64 {
 	stub := abi.GoStub(-1)
 	switch {
 	case !site.Method:
+	case site.LeafKind == ssa.LeafArrayJoin:
+		stub = abi.GoStubArrayJoin
 	case site.Argc == 1:
 		switch site.LeafKind {
 		case ssa.LeafRegExpExec:

@@ -4096,6 +4096,8 @@ func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 		return ssa.LeafRegExpSplit
 	case fb.r.strSearchFn:
 		return ssa.LeafRegExpSearch
+	case fb.r.arrJoinFn:
+		return ssa.LeafArrayJoin
 	}
 	fd := o.fn()
 	if fd == nil {

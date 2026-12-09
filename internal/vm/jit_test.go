@@ -4474,6 +4474,7 @@ func TestJITSSANativePop(t *testing.T) {
 			t.Fatal(err)
 		}
 		var hosts, entries uint64
+		bridgeIns := r.jitState().bridgeIns
 		if e := jitClosureCodeForTest(r, cl); e != nil {
 			hosts, entries = e.ssaStats.hosts, e.ssaStats.entries
 		}
@@ -4494,8 +4495,8 @@ func TestJITSSANativePop(t *testing.T) {
 			}
 			// It leaves after its loop, for the array and join of its
 			// answer: a few times, not once a pop.
-			if e.entrySlow || e.ssaStats.entries == entries || e.ssaStats.hosts-hosts > 4 {
-				t.Fatalf("round %d: drain entered %d times, left %d for 300 pops", i, e.ssaStats.entries-entries, e.ssaStats.hosts-hosts)
+			if e.entrySlow || (e.ssaStats.entries == entries && r.jit.bridgeIns == bridgeIns) || e.ssaStats.hosts-hosts > 4 {
+				t.Fatalf("round %d: drain entered %d times (bridge %d), left %d for 300 pops", i, e.ssaStats.entries-entries, r.jit.bridgeIns-bridgeIns, e.ssaStats.hosts-hosts)
 			}
 			checked = true
 		}

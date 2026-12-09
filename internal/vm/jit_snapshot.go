@@ -129,6 +129,7 @@ type jitSnapRoot struct {
 	strSplit      *Object
 	strSearch     *Object
 	strReplaceAll *Object
+	arrJoin       *Object
 	// keyNames are the texts of the keys its keyed stores' answers name
 	// (jitKeyedGather's keyName), made at the first: a key's text is its
 	// atom's, which every snapshot of the compile reads alike.

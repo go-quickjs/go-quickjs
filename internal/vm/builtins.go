@@ -1431,7 +1431,7 @@ func (r *Runtime) initArrayBuiltins() {
 		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)
 	}
 
-	r.defMethod(p, "join", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.arrJoinFn = r.defMethod(p, "join", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		a, err := rt.viewArrayLike(this)
 		if err != nil {
 			return Undefined, err

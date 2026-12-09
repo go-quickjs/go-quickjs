@@ -1072,10 +1072,10 @@ type LeafKindFeedback interface {
 // (LeafStringOf) and Number.prototype.toString of none
 // (LeafNumberToString), a number's string (CallSite's Numbers). LeafOther
 // is any other. LeafRegExpExec and LeafRegExpTest are RegExp.prototype's
-// exec and test, and LeafRegExpReplace, LeafRegExpReplaceAll,
-// LeafRegExpMatch, LeafRegExpSplit and LeafRegExpSearch String.prototype's
-// methods of a RegExp: leaves whose calls go to native routines of their
-// own (CallSite's LeafKind).
+// exec and test, LeafRegExpReplace, LeafRegExpReplaceAll, LeafRegExpMatch,
+// LeafRegExpSplit and LeafRegExpSearch String.prototype's methods of a
+// RegExp, and LeafArrayJoin Array.prototype.join: leaves whose calls go to
+// native routines of their own (CallSite's LeafKind).
 type LeafKind uint8
 
 const (
@@ -1095,6 +1095,7 @@ const (
 	LeafRegExpSplit
 	LeafRegExpSearch
 	LeafRegExpReplaceAll
+	LeafArrayJoin
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
@@ -2587,8 +2588,8 @@ type CallSite struct {
 	// (abi.GoCallState's Unused).
 	Unused bool
 	// LeafKind, of a leaf's call (Go GoLeaf), is its built-in's kind
-	// (Feedback's LeafKind): the backend calls a RegExp's built-ins'
-	// native routines of their own (abi.GoStubs) rather than LeafFast.
+	// (Feedback's LeafKind): the backend calls a RegExp's or a join's of
+	// their own native routines (abi.GoStubs) rather than LeafFast.
 	LeafKind LeafKind
 	// Reuse, of a leaf's call of exec, is what ExecReuseFeedback says of
 	// the call (abi.GoCallState's Reuse): its array made again in the

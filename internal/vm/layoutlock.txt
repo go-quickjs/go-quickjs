@@ -257,7 +257,7 @@ anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
 
 config windows/amd64 jit
-anchor A  0x00cc0 @0x140683cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
+anchor A  0x00cc0 @0x140684cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor I  0x004c0 @0x1406884c0 github.com/go-quickjs/go-quickjs/internal/vm.bigParts
 anchor E  0x008c0 @0x1406958c0 github.com/go-quickjs/go-quickjs/internal/vm.firstElem
 anchor T  0x00960 @0x1406b6960 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonEncoder).encode
@@ -386,11 +386,11 @@ anchor L  0x00540 @0xca0540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor B  0x00d20 @0xca4d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
 anchor J  0x00340 @0xb40340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00e60 @0xb41e60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
-anchor KO 0x00d00 @0xbfad00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
-anchor CC 0x00840 @0xbfe840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
-anchor N  0x00f20 @0xc0af20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
-anchor BU 0x00620 @0xc0f620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
-anchor CN 0x00600 @0xc11600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
+anchor KO 0x00d00 @0xbfbd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
+anchor CC 0x00840 @0xbff840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
+anchor N  0x00f20 @0xc0bf20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
+anchor BU 0x00620 @0xc10620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
+anchor CN 0x00600 @0xc12600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
 anchor Q  0x00fc0 @0xc36fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).runReg
 anchor W  0x00ec0 @0xc37ec0 github.com/go-quickjs/go-quickjs/internal/vm.rhCallW
 anchor WE 0x00f40 @0xc39f40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regEnterW
@@ -485,7 +485,7 @@ anchor DW 0x020 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
 
 config windows/amd64 jit+wasm
-anchor A  0x00cc0 @0x140689cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
+anchor A  0x00cc0 @0x14068acc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor I  0x004c0 @0x14068e4c0 github.com/go-quickjs/go-quickjs/internal/vm.bigParts
 anchor E  0x008c0 @0x14069b8c0 github.com/go-quickjs/go-quickjs/internal/vm.firstElem
 anchor T  0x00960 @0x1406bc960 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonEncoder).encode
@@ -614,11 +614,11 @@ anchor L  0x00540 @0xca7540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor B  0x00d20 @0xcabd20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
 anchor J  0x00340 @0xb47340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00e60 @0xb48e60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
-anchor KO 0x00d00 @0xc01d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
-anchor CC 0x00840 @0xc05840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
-anchor N  0x00f20 @0xc11f20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
-anchor BU 0x00620 @0xc16620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
-anchor CN 0x00600 @0xc18600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
+anchor KO 0x00d00 @0xc02d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
+anchor CC 0x00840 @0xc06840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
+anchor N  0x00f20 @0xc12f20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
+anchor BU 0x00620 @0xc17620 github.com/go-quickjs/go-quickjs/internal/vm.nativeBuiltin
+anchor CN 0x00600 @0xc19600 github.com/go-quickjs/go-quickjs/internal/vm.nativeNew
 anchor Q  0x00fc0 @0xc3dfc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).runReg
 anchor W  0x00ec0 @0xc3eec0 github.com/go-quickjs/go-quickjs/internal/vm.rhCallW
 anchor WE 0x00f40 @0xc40f40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regEnterW

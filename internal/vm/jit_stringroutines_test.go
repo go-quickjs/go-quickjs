@@ -536,3 +536,177 @@ func TestJITStringAppendRoutines(t *testing.T) {
 		})
 	}
 }
+
+const jitArrayJoinRoutinesSrc = `
+function joinHotStrings(a, sep) {
+	return a.join(sep);
+}
+function joinHotDefault(a) {
+	return a.join();
+}
+function joinEmptyCases() {
+	var out = [];
+	out.push('e0=' + [].join());
+	out.push('e1=' + [].join(undefined));
+	out.push('e2=' + [].join('---'));
+	out.push('e3=' + [].join(null));
+	var called = 0;
+	out.push('e4=' + [].join({ toString() { called++; return '|'; } }) + ':' + called);
+	try {
+		[].join({ toString() { throw new TypeError('bad-sep'); } });
+		out.push('no-throw');
+	} catch (e) {
+		out.push('threw:' + e.message);
+	}
+	return out.join(';');
+}
+function joinOneCases() {
+	return [
+		['abc'].join(),
+		['abc'].join('|'),
+		['café'].join('-'),
+		[null].join(','),
+		[undefined].join(','),
+		[0].join(','),
+		[-0].join(','),
+		[-2147483648].join(','),
+		[2147483647].join(','),
+		[1.5].join(','),
+		[true].join(','),
+	].join('|');
+}
+function joinMixedCases() {
+	var rope = 'a'.repeat(40) + 'b'.repeat(40);
+	var out = [];
+	out.push(['foo', 'bar', 'baz'].join());
+	out.push(['foo', 'bar', 'baz'].join(''));
+	out.push(['foo', 'bar', 'baz'].join(' - '));
+	out.push(['foo', null, undefined, '', 'bar', 0, -42, 2147483647].join(','));
+	out.push(['café', '😀', 'z'].join('•'));
+	out.push([1, -0, 1.5, NaN, true, false].join(':'));
+	out.push([rope, 'x', rope].join('|').length);
+	// Surrogate boundaries across elements and separator.
+	var s1 = ['\uD800', '\uDC00'].join('');
+	out.push(s1.length + ':' + s1.codePointAt(0).toString(16));
+	var s2 = ['\uD800', null, '\uDC00'].join('');
+	out.push(s2.length + ':' + s2.codePointAt(0).toString(16));
+	var s3 = ['\uD800', null, '\uDC00'].join(',');
+	out.push(s3.length + ':' + s3.charCodeAt(0).toString(16) + ':' + s3.charCodeAt(s3.length - 1).toString(16));
+	var s4 = ['\uD800', 'x'].join('\uDC00');
+	out.push(s4.length + ':' + s4.codePointAt(0).toString(16));
+	return out.join(';');
+}
+function joinSizes() {
+	var out = [];
+	var lens = [16, 32, 48, 64, 80, 128, 129, 512, 4096, 17000];
+	for (var i = 0; i < lens.length; i++) {
+		var n = lens[i];
+		var parts = [];
+		var chunk = 'abcdefgh';
+		var count = (n / 8) | 0;
+		for (var j = 0; j < count; j++) parts.push(chunk);
+		var rem = n - count * 8;
+		if (rem > 0) parts.push('x'.repeat(rem));
+		var s = parts.join('');
+		out.push(s.length + ':' + s.slice(0, 3) + ':' + s.slice(-3));
+	}
+	return out.join('|');
+}
+function joinSpecials() {
+	var out = [];
+	// Sparse hole with prototype property.
+	var sp = ['a', , 'c'];
+	Object.defineProperty(Array.prototype, 1, { value: 'PROTO', configurable: true });
+	try {
+		out.push('sp=' + sp.join('-'));
+	} finally {
+		delete Array.prototype[1];
+	}
+	// Cyclic array and re-entrant join via toString.
+	var cyc = ['x'];
+	cyc.push(cyc);
+	cyc.push('y');
+	out.push('cyc=' + cyc.join(','));
+	var reent = ['p'];
+	reent.push({ toString() { return '[' + reent.join(',') + ']'; } });
+	reent.push('q');
+	out.push('reent=' + reent.join(','));
+	// Array-like non-Array receiver.
+	out.push('like=' + Array.prototype.join.call({ 0: 'u', 1: 'v', length: 2 }, '/'));
+	// Extra arguments beyond separator are ignored without ToString.
+	var bomb = { toString() { throw new Error('extra arg evaluated'); } };
+	out.push('extra=' + ['a', 'b'].join(',', ';', bomb));
+	out.push('extraUndef=' + ['a', 'b'].join(undefined, bomb));
+	return out.join(';');
+}
+function joinHotExtraArgs(arr, sep, extra) {
+	return arr.join(sep, extra);
+}
+function runJoinAll() {
+	var arr = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta'];
+	var hot = '';
+	for (var i = 0; i < 60; i++) {
+		hot = joinHotStrings(arr, ',') + '|' + joinHotDefault(arr) + '|' + joinHotStrings(arr, '') + '|' + joinHotExtraArgs(arr, ':', ';');
+	}
+	return [
+		hot,
+		joinEmptyCases(),
+		joinOneCases(),
+		joinMixedCases(),
+		joinSizes(),
+		joinSpecials(),
+	].join('\n');
+}
+`
+
+// TestJITArrayJoinRoutines checks RoutineArrayJoin and its LeafFast fallback
+// against the plain interpreter across empty/1-elem/packed/UTF-16/int32/
+// surrogate/large/sparse/cyclic/array-like cases with the collector idle and
+// marking + StoreRefClobber.
+func TestJITArrayJoinRoutines(t *testing.T) {
+	// Serial: holds the collector off (the collector gate), so that no
+	// collection's wait sends a call the test counts to Go.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			runtime.GC()
+			release := holdCollectorNow(t)
+			defer release()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rounds := []string{"runJoinAll()", "runJoinAll()", "runJoinAll()", "runJoinAll()", "runJoinAll()"}
+			r := jitAgreesForTest(t, jitArrayJoinRoutinesSrc, rounds...)
+			// Verify hot joinHotStrings + joinHotDefault loop runs natively in RoutineArrayJoin.
+			beforeNat := r.jit.strNative
+			beforeLeaf := r.jit.leafFast
+			v, err := r.Run(compileForTest(t, `(function(){
+				var a = ['one','two','three','four','five'];
+				var b = ['x', 1, 2, null, undefined, 'y'];
+				var s1, s2, s3;
+				for (var i = 0; i < 200; i++) {
+					s1 = joinHotStrings(a, ',');
+					s2 = joinHotDefault(b);
+					s3 = joinHotExtraArgs(a, ':', ';');
+				}
+				return s1 + '|' + s2 + '|' + s3;
+			})()`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != "one,two,three,four,five|x,1,2,,,y|one:two:three:four:five" {
+				t.Fatalf("got %q", got)
+			}
+			// The loop makes no string but the joins', so that the native
+			// routines' runs it counts are the joins': 600, the extra
+			// argument's included.
+			if nat := r.jit.strNative - beforeNat; nat < 600 {
+				t.Fatalf("marking=%v: hot join loop ran %d native joins (leafFast=%d), want >= 600",
+					marking, nat, r.jit.leafFast-beforeLeaf)
+			}
+		})
+	}
+}

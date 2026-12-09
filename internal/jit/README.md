@@ -130,7 +130,7 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `internal/regexp/native_*.go` | Regular expressions' machine code: the generator (`native_gen.go`), its macro assembler for both machines (`native_masm.go`), character sets (`native_sets.go`), what the RegExp routines read of a pattern (`native_fast.go`), and entering and placing it (`native_jit.go`); `native_off.go` without the tag. See [Regular expressions](#regular-expressions). |
 | `internal/vm/jit_regexpnative.go` | The VM's host for pattern code: the arena and the budget. |
 | `internal/vm/jit_regexpglue*.go`, `internal/vm/regexproutines`, `internal/vm/internal/regexpgen` | The routines of RegExp's built-ins -- exec, test, and String.prototype's replace, replaceAll, match, split and search of a RegExp -- laid for amd64 and arm64 by `regexpgen` and linked into the binary, and their state: a runtime's scratch (`jitRegExpScratch`) and a realm's pools of results (`jitRegExpRealm`). See [Regular expressions](#regular-expressions). |
-| `internal/vm/jit_stringroutines*.go`, `internal/vm/stringroutines`, `internal/vm/internal/stringgen` | The routines of a string's `+`, laid for amd64 and arm64 by `stringgen` and linked into the binary, and their state: a runtime's scratch and pools of strings (`jitStringScratch`). See [Calls of Go](#calls-of-go). |
+| `internal/vm/jit_stringroutines*.go`, `internal/vm/stringroutines`, `internal/vm/internal/stringgen` | The routines of a string's `+` and of Array.prototype.join, laid for amd64 and arm64 by `stringgen` and linked into the binary, and their state: a runtime's scratch and pools of strings (`jitStringScratch`). See [Calls of Go](#calls-of-go). |
 
 **Where the VM's files sit.** Package vm's functions are laid out in
 file-name order, then all its closures (AGENTS.md), so the JIT's files,
@@ -2760,24 +2760,25 @@ proxy nor a module namespace (`hasOwnProperty` of a primitive too, but
 undefined or null, which throws), `Object.create` of a prototype alone, an
 array's `push` off its fast path, `RegExp.prototype.exec` and `test`,
 String.prototype's `match`, `split`, `search`, `replace` and `replaceAll` of
-a RegExp -- that a call has been seen to call is a call of Go of its own
-(`ssa.GoLeaf`), checked to call that function, as V8's code calls a fast API
-function: native code jumps to the VM's routine for leaves (`abi.Encoding`'s
-`LeafFast`), the call's description naming the leaf (`abi.GoCallState`'s
-`Leaf`) and the receiver's and the arguments' words written past it, and the
-routine applies the leaf as the form it made of the call at its first says
-(the VM's `jitLeafForm`) -- no expansion of the call, no dispatch of calls
-of Go -- and comes straight back, the result's number word in a register.
-Some leaves native code makes itself, as V8's call reducer reduces the
-builtins it knows (`ssa.LeafKind`): `codePointAt` and `at` of a flat
-string's code units (`ssa.OpStringCodePointOr`, `OpStringAtOr`), the leaf's
-call made on a branch of its own where native code says nothing, and
-Number's `isNaN`, `isFinite`, `isInteger` and `isSafeInteger` with no call
-at all (`OpNumberIs`). RegExp's built-ins' calls jump to routines of their
-own rather than to `LeafFast`, which make them natively ([Regular
-expressions](#regular-expressions)). `Object.create` of one argument native
-code makes of a pool the call's site has (`ssa.CreatePoolFeedback`, mir's
-`createMake`), as V8's code allocates the object
+a RegExp, `Array.prototype.join` -- that a call has been seen to call is a
+call of Go of its own (`ssa.GoLeaf`), checked to call that function, as V8's
+code calls a fast API function: native code jumps to the VM's routine for
+leaves (`abi.Encoding`'s `LeafFast`), the call's description naming the leaf
+(`abi.GoCallState`'s `Leaf`) and the receiver's and the arguments' words
+written past it, and the routine applies the leaf as the form it made of the
+call at its first says (the VM's `jitLeafForm`) -- no expansion of the call,
+no dispatch of calls of Go -- and comes straight back, the result's number
+word in a register. Some leaves native code makes itself, as V8's call
+reducer reduces the builtins it knows (`ssa.LeafKind`): `codePointAt` and
+`at` of a flat string's code units (`ssa.OpStringCodePointOr`,
+`OpStringAtOr`), the leaf's call made on a branch of its own where native
+code says nothing, and Number's `isNaN`, `isFinite`, `isInteger` and
+`isSafeInteger` with no call at all (`OpNumberIs`). RegExp's built-ins'
+calls jump to routines of their own rather than to `LeafFast`, which make
+them natively ([Regular expressions](#regular-expressions)), and join's to
+the string routines' (`RoutineArrayJoin`). `Object.create` of one argument
+native code makes of a pool the call's site has (`ssa.CreatePoolFeedback`,
+mir's `createMake`), as V8's code allocates the object
 `CreateObjectWithoutProperties` would: of an object that is the pool's
 prototype, the pool's next object, taken as a construction's receiver is
 (`poolTake`, with the barrier while the collector marks), the leaf's call
@@ -3967,37 +3968,45 @@ context what `ExpandGoCall` gives it but the operands (`jitStubCall`) and
 makes the operation with the function `jitHostCall`'s case calls; what that
 refuses goes on `Fail` bytes past, to the call's exit, as from `GoFast`.
 **The string routines.** On amd64 and arm64 the routines of a string's
-`+` are machine code of their own, laid from package vm's layout by
-`internal/vm/internal/stringgen` and linked into the binary
-(`internal/vm/stringroutines`), as the RegExp routines are ([Regular
-expressions](#regular-expressions)); each goes on to Go's routine, the
-call as it found it, for what it does not make: for every call where the
-runtime has a memory meter or a test's hooks, and for a runtime that
-waits while the collector marks, while it marks. Every pointer they
-store goes through the barrier's routine while the collector marks
-(`TestJITSameWorkWhileMarking`). `RoutineConcat` (`GoStubConcat`) joins
-2 to 16 parts -- flat strings, ASCII or UTF-16, and int32s, whose digits
-it writes itself -- recording the unpaired surrogate halves at the
-join's ends, answers a join from the runtime's memo of joins as Go does
-(`concatMemo`'s recent join and its slots), and makes the string in the
-runtime's pools of strings of 16, 32, 48, 64, 80 and 128 bytes of room
-(`jitStringScratch`), which Go refills (`jitStrRefillStub`); a rope, a
-part of `longJoinPart` bytes or more, a number that is no int32, a join
-past 128 bytes and a high surrogate's half meeting a low one's are Go's.
-`RoutineAdd` (`GoStubAdd`) makes a `+` of two: a string its site owns
-grown in place -- a prefix in front of the buffer it grows backwards
-(`GoOpPrefix`), an append at the end of its tail's buffer (`GoOpOwned`,
-`strTail`) -- or a new string of a string and a string or an int32, from
-the memo of pairs (`pairMemo`) or made in the pools: flat where it is
-short, a rope of the two, from a pool of ropes, where it is not.
-`RoutineAppend` (`GoStubAppend`) is a loop's builder's `s += x`
-(`GoAppend`): every builder native code's loops make is a string with a
-tail of its own (`strTail`, as `strAppend`'s are), marked so in `ropes`
-(`strJITBuilderMark`) that the routine knows it at once whichever of a
-loop's builders it is, and the routine copies a string's bytes or an
-int32's digits onto the tail's buffer, ASCII or UTF-16, flat or a rope's
-tail, where the buffer has room; Go grows the buffer and starts a
-builder (`jitAppend`).
+`+` and of Array.prototype.join are machine code of their own, laid from
+package vm's layout by `internal/vm/internal/stringgen` and linked into
+the binary (`internal/vm/stringroutines`), as the RegExp routines are
+([Regular expressions](#regular-expressions)); each goes on to Go's
+routine, the call as it found it, for what it does not make: for every
+call where the runtime has a memory meter or a test's hooks, and for a
+runtime that waits while the collector marks, while it marks. Every
+pointer they store goes through the barrier's routine while the
+collector marks (`TestJITSameWorkWhileMarking`). `RoutineConcat`
+(`GoStubConcat`) joins 2 to 16 parts -- flat strings, ASCII or UTF-16,
+and int32s, whose digits it writes itself -- recording the unpaired
+surrogate halves at the join's ends, answers a join from the runtime's
+memo of joins as Go does (`concatMemo`'s recent join and its slots), and
+makes the string in the runtime's pools of strings of 16, 32, 48, 64, 80
+and 128 bytes of room (`jitStringScratch`), which Go refills
+(`jitStrRefillStub`); a rope, a part of `longJoinPart` bytes or more, a
+number that is no int32, a join past 128 bytes and a high surrogate's
+half meeting a low one's are Go's. `RoutineAdd` (`GoStubAdd`) makes a
+`+` of two: a string its site owns grown in place -- a prefix in front
+of the buffer it grows backwards (`GoOpPrefix`), an append at the end of
+its tail's buffer (`GoOpOwned`, `strTail`) -- or a new string of a
+string and a string or an int32, from the memo of pairs (`pairMemo`) or
+made in the pools: flat where it is short, a rope of the two, from a
+pool of ropes, where it is not. `RoutineAppend` (`GoStubAppend`) is a
+loop's builder's `s += x` (`GoAppend`): every builder native code's
+loops make is a string with a tail of its own (`strTail`, as
+`strAppend`'s are), marked so in `ropes` (`strJITBuilderMark`) that the
+routine knows it at once whichever of a loop's builders it is, and the
+routine copies a string's bytes or an int32's digits onto the tail's
+buffer, ASCII or UTF-16, flat or a rope's tail, where the buffer has
+room; Go grows the buffer and starts a builder (`jitAppend`).
+`RoutineArrayJoin` is Array.prototype.join's call, a leaf
+(`ssa.LeafArrayJoin`, `GoStubArrayJoin`), of any arguments, of which it
+reads the first: an Array's dense elements -- flat strings, int32s, null
+and undefined -- joined by "," or a flat string, made in the pools up to
+128 bytes and in one allocation of Go's up to 16,384
+(`jitStrRefillJoinAlloc`); a hole, an object, another number, an array
+being joined (`joining`) and anything longer are the leaf's in Go
+(`jitArrayJoinLeafForm`).
 
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.

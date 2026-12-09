@@ -8,18 +8,21 @@ type emitter struct {
 	r    *reader
 
 	// Shared internal subroutines and exit labels.
-	bailConcatEarly label
-	bailConcat      label
-	bailAddEarly    label
-	bailAdd         label
-	bailAppendEarly label
-	bailAppend      label
-	storePtrSlow    label
-	copyBytesSub    label
-	eqBytesSub      label
-	formatInt32Sub  label
-	memoHashSub     label
-	finishReturn    label
+	bailConcatEarly  label
+	bailConcat       label
+	bailAddEarly     label
+	bailAdd          label
+	bailAppendEarly  label
+	bailAppend       label
+	bailJoinEarly    label
+	bailJoin         label
+	storePtrSlow     label
+	copyBytesSub     label
+	eqBytesSub       label
+	formatInt32Sub   label
+	memoHashSub      label
+	finishReturn     label
+	finishLeafReturn label
 
 	// abi.Context offsets
 	offCtxHost     int32
@@ -47,6 +50,8 @@ type emitter struct {
 	offRtConcatMemo  int32
 	offRtConcats     int32
 	offRtConcatCount int32
+	offRtJoinStack   int32
+	offRtInterrupt   int32
 	offRtYield       int32
 	offRtHook        int32
 	offJitStr        int32
@@ -59,8 +64,11 @@ type emitter struct {
 	offSsSlowConcat int32
 	offSsSlowAdd    int32
 	offSsSlowAppend int32
+	offSsSlowJoin   int32
 	offSsRefillStub int32
 	offSsEmptyStr   int32
+	offSsCommaStr   int32
+	offSsJoinOut    int32
 	offSsSaveCtx    int32
 	offSsSaveSt     int32
 	offSsSaveBack   int32
@@ -89,6 +97,12 @@ type emitter struct {
 	offStrRopes     int32
 	offTailBuf      int32
 	offPrefixBuf    int32
+
+	// Object / arrayExt offsets
+	offObjClass int32
+	offObjFlags int32
+	offObjExt   int32
+	offExtElems int32
 
 	// Value offsets
 	offValNum int32
@@ -124,7 +138,16 @@ type emitter struct {
 
 	// Constants
 	stringBits        uint64
+	objectBits        uint64
+	undefBits         uint64
+	nullBits          uint64
 	numberLimit       uint64
+	classArray        uint64
+	objHasSparse      uint64
+	objHasExt         uint64
+	jitJoinMaxElems   uint64
+	jitJoinMaxBytes   uint64
+	jitStrRefillJoin  uint64
 	maxGoArgs         uint64
 	goOpArgcShift     uint8
 	goOpOwned         uint64
@@ -196,6 +219,8 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRtConcatMemo = r.off("Runtime.concatMemo")
 	e.offRtConcats = r.off("Runtime.concats")
 	e.offRtConcatCount = r.off("Runtime.concatCount")
+	e.offRtJoinStack = r.off("Runtime.joining")
+	e.offRtInterrupt = r.off("Runtime.interruptCounter")
 	e.offRtYield = int32(r.konst("offRuntimeYield"))
 	e.offRtHook = int32(r.konst("offRuntimeHook"))
 	e.offJitStr = r.off("jitState.str")
@@ -207,8 +232,11 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offSsSlowConcat = r.off("jitStringScratch.slowConcat")
 	e.offSsSlowAdd = r.off("jitStringScratch.slowAdd")
 	e.offSsSlowAppend = r.off("jitStringScratch.slowAppend")
+	e.offSsSlowJoin = r.off("jitStringScratch.slowJoin")
 	e.offSsRefillStub = r.off("jitStringScratch.refillStub")
 	e.offSsEmptyStr = r.off("jitStringScratch.emptyStr")
+	e.offSsCommaStr = r.off("jitStringScratch.commaStr")
+	e.offSsJoinOut = r.off("jitStringScratch.joinOut")
 	e.offSsSaveCtx = r.off("jitStringScratch.saveCtx")
 	e.offSsSaveSt = r.off("jitStringScratch.saveSt")
 	e.offSsSaveBack = r.off("jitStringScratch.saveBack")
@@ -236,6 +264,11 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offStrRopes = r.off("String.ropes")
 	e.offTailBuf = r.off("strTail.buf")
 	e.offPrefixBuf = r.off("strPrefix.buf")
+
+	e.offObjClass = r.off("Object.class")
+	e.offObjFlags = r.off("Object.flags")
+	e.offObjExt = int32(r.konst("offObjExt"))
+	e.offExtElems = r.off("arrayExt.elems")
 
 	e.offValNum = r.off("Value.num")
 	e.offValRef = r.off("Value.ref")
@@ -267,7 +300,16 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offPRecentPB = r.off("pairRecent.pb")
 
 	e.stringBits = r.konst("stringBits")
+	e.objectBits = r.konst("objectBits")
+	e.undefBits = r.konst("undefBits")
+	e.nullBits = r.konst("nullBits")
 	e.numberLimit = r.konst("numberLimit")
+	e.classArray = r.konst("classArray")
+	e.objHasSparse = r.konst("objHasSparse")
+	e.objHasExt = r.konst("objHasExt")
+	e.jitJoinMaxElems = r.konst("jitJoinMaxElems")
+	e.jitJoinMaxBytes = r.konst("jitJoinMaxBytes")
+	e.jitStrRefillJoin = r.konst("jitStrRefillJoin")
 	e.maxGoArgs = r.konst("maxGoArgs")
 	e.goOpArgcShift = uint8(r.konst("goOpArgcShift"))
 	e.goOpOwned = r.konst("goOpOwned")
@@ -390,12 +432,15 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.bailAdd = m.NewLabel()
 	e.bailAppendEarly = m.NewLabel()
 	e.bailAppend = m.NewLabel()
+	e.bailJoinEarly = m.NewLabel()
+	e.bailJoin = m.NewLabel()
 	e.storePtrSlow = m.NewLabel()
 	e.copyBytesSub = m.NewLabel()
 	e.eqBytesSub = m.NewLabel()
 	e.formatInt32Sub = m.NewLabel()
 	e.memoHashSub = m.NewLabel()
 	e.finishReturn = m.NewLabel()
+	e.finishLeafReturn = m.NewLabel()
 
 	lConcat := m.NewLabel()
 	m.Bind(lConcat)
@@ -412,6 +457,11 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.emitRoutineAppend()
 
 	m.Align(16)
+	lJoin := m.NewLabel()
+	m.Bind(lJoin)
+	e.emitRoutineArrayJoin()
+
+	m.Align(16)
 	e.emitSharedSubroutines()
 
 	code, err := m.Finish()
@@ -422,6 +472,7 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 		uint32(m.Offset(lConcat)),
 		uint32(m.Offset(lAdd)),
 		uint32(m.Offset(lAppend)),
+		uint32(m.Offset(lJoin)),
 	}
 	return code, offs, nil
 }
@@ -477,6 +528,22 @@ func (e *emitter) emitSharedSubroutines() {
 	m.Load(rS, rS, e.offSsSaveCtx)
 	m.JmpReg(r2)
 
+	// bailJoinEarly: rS=ctx, r0=back, r1=st untouched -> jump to jitLeafFast.
+	m.Bind(e.bailJoinEarly)
+	m.Load(r2, rS, e.offCtxHost)
+	m.Load(r2, r2, e.offRtJIT)
+	m.Load(r2, r2, e.offJitStr)
+	m.Load(r2, r2, e.offSsSlowJoin)
+	m.JmpReg(r2)
+
+	// bailJoin: rS=ss -> restore ctx/st/back and jump to jitLeafFast.
+	m.Bind(e.bailJoin)
+	m.Load(r0, rS, e.offSsSaveBack)
+	m.Load(r1, rS, e.offSsSaveSt)
+	m.Load(r2, rS, e.offSsSlowJoin)
+	m.Load(rS, rS, e.offSsSaveCtx)
+	m.JmpReg(r2)
+
 	// storePtrSlow: r0=slot, r1=val, r8=retAddr, rS=ss -> jump to r.jit.enc.StoreRef.
 	m.Bind(e.storePtrSlow)
 	m.Load(r2, r0, 0)
@@ -511,32 +578,82 @@ func (e *emitter) emitSharedSubroutines() {
 	m.MovRR(rS, r2)
 	m.JmpReg(r0)
 
+	// finishLeafReturn: rS=ss, string result already stored in ctx.Keep[st.Keep].
+	// Returns stringBits in r8 (R11 on amd64, R16 on arm64) per jitLeafFast ABI.
+	m.Bind(e.finishLeafReturn)
+	m.Load(r3, rS, e.offSsRt)
+	m.Load(r3, r3, e.offRtJIT)
+	m.Load(r4, r3, e.offJitStrNative)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Store(r3, e.offJitStrNative, r4)
+	m.Load(r2, rS, e.offSsSaveCtx)
+	m.StoreImm(r2, e.offCtxGoStatus, 0)
+	m.MovImm(r8, e.stringBits)
+	m.Load(r0, rS, e.offSsSaveBack)
+	m.MovRR(rS, r2)
+	m.JmpReg(r0)
+
 	// copyBytesSub: r4=dst, r5=src, r6=len (>= 0), r8=retAddr.
+	// Uses overlapping tail loads/stores to avoid byte-by-byte loops.
 	// Advances r4 by len; clobbers r2, r5, r6.
 	m.Bind(e.copyBytesSub)
 	cpLoop8 := m.NewLabel()
-	cpTail := m.NewLabel()
-	cpLoop1 := m.NewLabel()
+	cpSmall := m.NewLabel()
+	cpLT4 := m.NewLabel()
+	cpLT2 := m.NewLabel()
 	cpDone := m.NewLabel()
+	m.OpImm(aluCmp, r6, 8, true)
+	m.Jcc(condB, cpSmall)
+	// len >= 8: 8-byte loop while len > 8, then one overlapping 8-byte tail copy.
 	m.Bind(cpLoop8)
 	m.OpImm(aluCmp, r6, 8, true)
-	m.Jcc(condB, cpTail)
+	cpTail8 := m.NewLabel()
+	m.Jcc(condBE, cpTail8)
 	m.Load(r2, r5, 0)
 	m.Store(r4, 0, r2)
 	m.OpImm(aluAdd, r4, 8, true)
 	m.OpImm(aluAdd, r5, 8, true)
 	m.OpImm(aluSub, r6, 8, true)
 	m.Jmp(cpLoop8)
-	m.Bind(cpTail)
+	m.Bind(cpTail8)
+	// Final 1..8 bytes: load/store 8 bytes ending at src+len / dst+len.
+	m.Op(aluAdd, r5, r6, true)
+	m.Op(aluAdd, r4, r6, true)
+	m.Load(r2, r5, -8)
+	m.Store(r4, -8, r2)
+	m.JmpReg(r8)
+
+	// len in 0..7.
+	m.Bind(cpSmall)
+	m.OpImm(aluCmp, r6, 4, true)
+	m.Jcc(condB, cpLT4)
+	// len in 4..7: two overlapping 4-byte copies.
+	m.LoadU32(r2, r5, 0)
+	m.Store32(r4, 0, r2)
+	m.Op(aluAdd, r5, r6, true)
+	m.Op(aluAdd, r4, r6, true)
+	m.LoadU32(r2, r5, -4)
+	m.Store32(r4, -4, r2)
+	m.JmpReg(r8)
+
+	m.Bind(cpLT4)
+	m.OpImm(aluCmp, r6, 2, true)
+	m.Jcc(condB, cpLT2)
+	// len in 2..3: two overlapping 2-byte copies.
+	m.LoadU16(r2, r5, 0)
+	m.Store16(r4, 0, r2)
+	m.Op(aluAdd, r5, r6, true)
+	m.Op(aluAdd, r4, r6, true)
+	m.LoadU16(r2, r5, -2)
+	m.Store16(r4, -2, r2)
+	m.JmpReg(r8)
+
+	m.Bind(cpLT2)
 	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condE, cpDone)
-	m.Bind(cpLoop1)
 	m.LoadU8(r2, r5, 0)
 	m.Store8(r4, 0, r2)
 	m.OpImm(aluAdd, r4, 1, true)
-	m.OpImm(aluAdd, r5, 1, true)
-	m.OpImm(aluSub, r6, 1, true)
-	m.Jcc(condNE, cpLoop1)
 	m.Bind(cpDone)
 	m.JmpReg(r8)
 
