@@ -685,7 +685,6 @@ internal/vm/args_collect_test.go TestReturnedArgumentsCollected
 internal/vm/arrayroom_test.go TestArrayLiteralRoomCollected
 internal/vm/bigblock_test.go TestBigIntBlocks
 internal/vm/bigown_test.go TestRegBigIntGivenBack
-internal/vm/cacheways_test.go TestDeepAddsAnyHeap
 internal/vm/cacheways_test.go TestMegaOwnFourWays
 internal/vm/capture_keep_test.go TestCaptureCellsKeepNoFunction
 internal/vm/capture_test.go TestArgumentsRoom

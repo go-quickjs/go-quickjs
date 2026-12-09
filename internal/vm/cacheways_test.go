@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -145,9 +146,14 @@ function batch(picks, n) { var out = []; for (var r = 0; r < n; r++) for (var i 
 // runtimes whose heaps differ by what was allocated before each: 24
 // classes' three additions each, as Class.create's initializers make
 // them, are each found after the first round in every runtime, none made
-// again. Direct-mapped, from 1 in 35 to 3 in 4 of them had been made the
-// long way, by where the layouts were.
+// again -- but where more of them than a set's ways share a set, which
+// the shapes' addresses decide: those, made in turn, displace one another
+// each round, so that each round an object of each of their classes
+// makes one again (deepOverfull): five of the 72 in one set of four make
+// 500 of the 2,400 again. Direct-mapped, from 1 in 35 to 3 in 4 of them
+// had been made the long way, by where the layouts were.
 func TestDeepAddsAnyHeap(t *testing.T) {
+	// Serial: holds the collector off (deepProbe), the process's.
 	fn := compileForTest(t, `
 var Class = { create: function () { return function () { this.initialize.apply(this, arguments) } } };
 var classes = [];
@@ -166,12 +172,14 @@ run(50);`)
 		if _, err := r.Run(fn); err != nil {
 			t.Fatal(err)
 		}
+		over := deepOverfull(t, r)
 		reset()
 		if _, err := r.Run(compileForTest(t, `run(100)`)); err != nil {
 			t.Fatal(err)
 		}
-		if n := changes(); n != 0 {
-			t.Errorf("seed %d: the cache changed after %d of %d objects' additions", seed, n, 24*100)
+		if n, want := changes(), 100*len(over); n != want {
+			t.Errorf("seed %d: the cache changed after %d of %d objects' additions, want %d: classes %v with an addition in a set of more than %d",
+				seed, n, 24*100, want, over, deepWays)
 		}
 		// And it holds the classes' additions: the cache is where they
 		// were found.
@@ -189,6 +197,74 @@ run(50);`)
 		r.Close()
 	}
 	_ = keep
+}
+
+// deepOverfull is the classes of TestDeepAddsAnyHeap's script one of
+// whose three additions is in a set of the realm's cache of additions
+// (deepSetOf) with more than deepWays of those the cache is asked for, by
+// the shapes an object of each class goes through: each round makes
+// theirs again, the others none. The cache is asked only for an addition
+// the store's site does not make itself: a site that has given up still
+// makes those its entry and its poly entries remember (setPropCached),
+// which every closure of initialize's template shares. probe() sees an
+// object's additions at once, so a class counts once however many of its
+// additions are in such sets.
+func deepOverfull(t *testing.T, r *Runtime) []int {
+	t.Helper()
+	fn, err := r.Run(compileForTest(t, "classes[0].prototype.initialize"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ic := fn.Object().fn().closure.closureCode.ic
+	siteMakes := func(before *shape, key Atom) bool {
+		for i := range ic {
+			c := &ic[i]
+			entries := []propCache{*c}
+			if c.poly != nil {
+				entries = append(entries, c.poly.entries[:c.poly.n]...)
+			}
+			for _, e := range entries {
+				if e.shape == before && e.next != nil && e.next != setterNext && e.next.key == key {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	sets := map[uintptr][]int{}
+	for j := range 24 {
+		v, err := r.Run(compileForTest(t, fmt.Sprintf("new classes[%d](0, 1, 2)", j)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Its shape after z, y, x and the one it was made with.
+		s := v.Object().shape
+		for i := 0; i < 3; i++ {
+			if s == nil || s.parent == nil {
+				t.Fatalf("class %d: an object of fewer than three additions", j)
+			}
+			if !siteMakes(s.parent, s.key) {
+				set := deepSetOf(s.parent, s.key)
+				sets[set] = append(sets[set], j)
+			}
+			s = s.parent
+		}
+	}
+	var over []int
+	seen := map[int]bool{}
+	for _, js := range sets {
+		if len(js) <= deepWays {
+			continue
+		}
+		for _, j := range js {
+			if !seen[j] {
+				seen[j] = true
+				over = append(over, j)
+			}
+		}
+	}
+	slices.Sort(over)
+	return over
 }
 
 // A read site that has given up keeps in its own table (megaOwn) where
