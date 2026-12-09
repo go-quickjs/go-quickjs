@@ -24,6 +24,7 @@ type Workspace struct {
 	bools       arena.Arena[bool]
 	bytes       arena.Arena[byte] // findLazy's flags (core's bytes)
 	ints        arena.Arena[int]
+	intSlices   arena.Arena[[]int]
 	int32s      arena.Arena[int32]
 	words       arena.Arena[uint64]
 	sets        arena.Arena[valueSet]
@@ -184,6 +185,7 @@ func (w *Workspace) init() {
 	w.bools.KeepBig()
 	w.bytes.KeepBig()
 	w.ints.KeepBig()
+	w.intSlices.KeepBig()
 	w.int32s.KeepBig()
 	w.words.KeepBig()
 	w.sets.KeepBig()
@@ -206,7 +208,7 @@ func (w *Workspace) init() {
 // chunks, its move schedule's tables and its code generators' assemblers
 // and tables.
 func (w *Workspace) Bytes() int {
-	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
+	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
 		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.live.Bytes()
 	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records)
@@ -240,6 +242,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.bools.RewindAt(cycle)
 	w.bytes.RewindAt(cycle)
 	w.ints.RewindAt(cycle)
+	w.intSlices.RewindAt(cycle)
 	w.int32s.RewindAt(cycle)
 	w.words.RewindAt(cycle)
 	w.sets.RewindAt(cycle)
@@ -318,7 +321,7 @@ func (w *Workspace) scratchUsed() int {
 
 // arenaBytes is what the workspace's arenas keep.
 func (w *Workspace) arenaBytes() int {
-	return w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
+	return w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
 		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes()
 }
@@ -380,6 +383,13 @@ func (c *core) ints(n int) []int {
 		return c.ws.ints.Make(n)
 	}
 	return make([]int, n)
+}
+
+func (c *core) intSlices(n int) [][]int {
+	if c.ws != nil {
+		return c.ws.intSlices.Make(n)
+	}
+	return make([][]int, n)
 }
 
 // liveOps and liveSets are blockLiveness's tables, and liveBuilder its

@@ -1999,7 +1999,7 @@ func (c *core) allocate() error {
 					c.keepRunAt(b, i, v)
 				}
 			case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell:
-				if keepHeld(v) {
+				if c.f.Keeps != 0 && keepHeld(v) {
 					c.heldCells = c.appendValue(c.heldCells, v)
 				}
 				if goesLive(v) {
@@ -3330,8 +3330,18 @@ func (c *core) loopMasks() []uint64 {
 // not: the frame holds it.
 func keepHeld(x *ssa.Value) bool {
 	h := x.Holder()
-	budget := 32
-	return h != nil && keepSource(h.Shadow, &budget)
+	if h == nil || h.Shadow == nil {
+		return false
+	}
+	sh := h.Shadow
+	switch sh.Op {
+	case ssa.OpKeep, ssa.OpCallCell, ssa.OpBigCell:
+		return true
+	case ssa.OpPhi, ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell:
+		budget := 32
+		return keepSource(sh, &budget)
+	}
+	return false
 }
 
 // keepSource reports whether the pointer word at shadow, a source, may be
@@ -3429,144 +3439,296 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 			}
 		}
 	}
-	// The cells each phi of addresses may be the address of: its
-	// arguments', through phis of phis, until none grows. phiAt is, by
-	// value ID, 1 plus a phi's index in phis, or 0; merged, by that index,
-	// its cells.
-	var phiAt []int
-	var merged [][]int
-	if len(phis) != 0 {
-		phiAt, merged = c.ints(f.NumValues()), make([][]int, len(phis))
-		for i, p := range phis {
-			phiAt[p.ID] = i + 1
-		}
-		for grew := true; grew; {
-			grew = false
+	// Fast path when nk <= 64: keep-cell sets fit in a single uint64 bitmask,
+	// avoiding [][]int tables and linear slices.Contains scans.
+	if nk <= 64 {
+		var phiAt []int
+		var mergedBits valueSet
+		if len(phis) != 0 {
+			phiAt, mergedBits = c.ints(f.NumValues()), c.words(len(phis))
 			for i, p := range phis {
-				for _, a := range p.Args {
-					add := func(k int) {
-						if !slices.Contains(merged[i], k) {
-							merged[i] = c.appendInt(merged[i], k)
+				phiAt[p.ID] = i + 1
+			}
+			for grew := true; grew; {
+				grew = false
+				for i, p := range phis {
+					m := mergedBits[i]
+					for _, a := range p.Args {
+						if k := cell[a.ID]; k > 0 {
+							m |= uint64(1) << (k - 1)
+						}
+						if j := phiAt[a.ID]; j != 0 {
+							m |= mergedBits[j-1]
+						}
+					}
+					if m != mergedBits[i] {
+						mergedBits[i] = m
+						grew = true
+					}
+				}
+			}
+		}
+		var setBits valueSet
+		if len(c.heldCells) != 0 {
+			n := 0
+			for _, x := range c.heldCells {
+				n++
+				cell[x.ID] = -n
+			}
+			var held []*ssa.Value
+			if len(phis) != 0 {
+				held = phis[:0:0]
+				for grew := true; grew; {
+					grew = false
+					for _, p := range phis {
+						if cell[p.ID] < 0 {
+							continue
+						}
+						for _, a := range p.Args {
+							c.steps++
+							if a.ID < len(cell) && cell[a.ID] < 0 {
+								n++
+								cell[p.ID] = -n
+								held = c.appendValue(held, p)
+								grew = true
+								break
+							}
+						}
+					}
+				}
+			}
+			setBits = c.words(n)
+			for {
+				grew, later := false, false
+				for _, x := range c.heldCells {
+					c.steps++
+					sh := x.Holder().Shadow
+					cur := -cell[x.ID] - 1
+					m := setBits[cur]
+					if sh != nil && sh.ID < len(cell) {
+						if k := cell[sh.ID]; k > 0 {
+							m |= uint64(1) << (k - 1)
+						} else if k < 0 {
+							m |= setBits[-k-1]
+							later = later || -k-1 >= cur
+						}
+						if phiAt != nil {
+							if j := phiAt[sh.ID]; j != 0 {
+								m |= mergedBits[j-1]
+							}
+						}
+					}
+					if m != setBits[cur] {
+						setBits[cur] = m
+						grew = true
+					}
+				}
+				for _, p := range held {
+					i := -cell[p.ID] - 1
+					m := setBits[i]
+					for _, a := range p.Args {
+						if a.ID < len(cell) && cell[a.ID] < 0 {
+							c.steps++
+							m |= setBits[-cell[a.ID]-1]
+						}
+					}
+					if m != setBits[i] {
+						setBits[i] = m
+						grew = true
+					}
+				}
+				// One pass is the fixpoint where no phi is held and no
+				// cell's holder is a held cell the pass reached after it.
+				if !grew || len(held) == 0 && !later {
+					break
+				}
+			}
+		}
+		for i := range iv {
+			it := &iv[i]
+			if it.v == nil {
+				continue
+			}
+			var m uint64
+			if v := it.v; v.ID < len(cell) {
+				if k := cell[v.ID]; k > 0 {
+					m |= uint64(1) << (k - 1)
+				} else if k < 0 {
+					m |= setBits[-k-1]
+				}
+				if phiAt != nil {
+					if j := phiAt[v.ID]; j != 0 {
+						m |= mergedBits[j-1]
+					}
+				}
+			}
+			if sh := it.v.Shadow; sh != nil && sh.ID < len(cell) {
+				if k := cell[sh.ID]; k > 0 {
+					m |= uint64(1) << (k - 1)
+				} else if k < 0 {
+					m |= setBits[-k-1]
+				}
+				if phiAt != nil {
+					if j := phiAt[sh.ID]; j != 0 {
+						m |= mergedBits[j-1]
+					}
+				}
+			}
+			for m != 0 {
+				k := bits.TrailingZeros64(m)
+				m &= m - 1
+				extend(k, it.start, it.end)
+			}
+		}
+	} else {
+		// The cells each phi of addresses may be the address of: its
+		// arguments', through phis of phis, until none grows. phiAt is, by
+		// value ID, 1 plus a phi's index in phis, or 0; merged, by that index,
+		// its cells.
+		var phiAt []int
+		var merged [][]int
+		if len(phis) != 0 {
+			phiAt, merged = c.ints(f.NumValues()), c.intSlices(len(phis))
+			for i, p := range phis {
+				phiAt[p.ID] = i + 1
+			}
+			for grew := true; grew; {
+				grew = false
+				for i, p := range phis {
+					for _, a := range p.Args {
+						if k := cell[a.ID]; k > 0 {
+							if !slices.Contains(merged[i], k-1) {
+								merged[i] = c.appendInt(merged[i], k-1)
+								grew = true
+							}
+						}
+						if j := phiAt[a.ID]; j != 0 {
+							for _, k := range merged[j-1] {
+								if !slices.Contains(merged[i], k) {
+									merged[i] = c.appendInt(merged[i], k)
+									grew = true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		// sets are the keep cells that hold a held cell's object, or a phi of
+		// such cells' (cell's negative entries).
+		var sets [][]int
+		of := func(x *ssa.Value) []int {
+			if x == nil || x.ID >= len(cell) || cell[x.ID] >= 0 {
+				return nil
+			}
+			return sets[-cell[x.ID]-1]
+		}
+		if len(c.heldCells) != 0 {
+			n := 0
+			for _, x := range c.heldCells {
+				n++
+				cell[x.ID] = -n
+			}
+			var held []*ssa.Value
+			if len(phis) != 0 {
+				held = phis[:0:0]
+				for grew := true; grew; {
+					grew = false
+					for _, p := range phis {
+						if cell[p.ID] < 0 {
+							continue
+						}
+						for _, a := range p.Args {
+							c.steps++
+							if a.ID < len(cell) && cell[a.ID] < 0 {
+								n++
+								cell[p.ID] = -n
+								held = c.appendValue(held, p)
+								grew = true
+								break
+							}
+						}
+					}
+				}
+			}
+			sets = c.intSlices(n)
+			for {
+				grew, later := false, false
+				for _, x := range c.heldCells {
+					c.steps++
+					sh := x.Holder().Shadow
+					cur := -cell[x.ID] - 1
+					if sh != nil && sh.ID < len(cell) {
+						if k := cell[sh.ID]; k < 0 {
+							later = later || -k-1 >= cur
+						} else if k > 0 {
+							if !slices.Contains(sets[cur], k-1) {
+								sets[cur] = c.appendInt(sets[cur], k-1)
+								grew = true
+							}
+						}
+						if phiAt != nil {
+							if j := phiAt[sh.ID]; j != 0 {
+								for _, k := range merged[j-1] {
+									if !slices.Contains(sets[cur], k) {
+										sets[cur] = c.appendInt(sets[cur], k)
+										grew = true
+									}
+								}
+							}
+						}
+					}
+					for _, k := range of(sh) {
+						c.steps++
+						if !slices.Contains(sets[cur], k) {
+							sets[cur] = c.appendInt(sets[cur], k)
 							grew = true
 						}
 					}
-					if k := cell[a.ID]; k > 0 {
-						add(k - 1)
-					}
-					if j := phiAt[a.ID]; j != 0 {
-						for _, k := range merged[j-1] {
-							add(k)
+				}
+				for _, p := range held {
+					i := -cell[p.ID] - 1
+					for _, a := range p.Args {
+						for _, k := range of(a) {
+							c.steps++
+							if !slices.Contains(sets[i], k) {
+								sets[i] = c.appendInt(sets[i], k)
+								grew = true
+							}
 						}
 					}
 				}
-			}
-		}
-	}
-	cellsOf := func(x *ssa.Value, each func(int)) {
-		if x == nil || x.ID >= len(cell) {
-			// None, or a budget loop's register (findBudgets).
-			return
-		}
-		if k := cell[x.ID]; k > 0 {
-			each(k - 1)
-		}
-		if phiAt != nil {
-			if j := phiAt[x.ID]; j != 0 {
-				for _, k := range merged[j-1] {
-					each(k)
+				// One pass is the fixpoint where no phi is held and no
+				// cell's holder is a held cell the pass reached after it.
+				if !grew || len(held) == 0 && !later {
+					break
 				}
 			}
 		}
-	}
-	// sets are the keep cells that hold a held cell's object, or a phi of
-	// such cells' (cell's negative entries).
-	var sets [][]int
-	of := func(x *ssa.Value) []int {
-		if x == nil || x.ID >= len(cell) || cell[x.ID] >= 0 {
-			return nil
-		}
-		return sets[-cell[x.ID]-1]
-	}
-	if len(c.heldCells) != 0 {
-		// A value read from an object's cell, or that cell's address,
-		// needs the object, and so the keep cells that hold it, those
-		// that hold what holds it, and so on (ssa's Holder): found once,
-		// over the cells a keep cell may hold (the uses' heldCells) and
-		// the phis of cells, until none grows.
-		n := 0
-		for _, x := range c.heldCells {
-			n++
-			cell[x.ID] = -n
-		}
-		// The phis that merge such cells, or such phis: found once.
-		held := phis[:0:0]
-		for grew := true; grew; {
-			grew = false
-			for _, p := range phis {
-				if cell[p.ID] < 0 {
+		for i := range iv {
+			it := &iv[i]
+			if it.v == nil {
+				continue
+			}
+			for _, x := range [2]*ssa.Value{it.v, it.v.Shadow} {
+				if x == nil || x.ID >= len(cell) {
 					continue
 				}
-				for _, a := range p.Args {
-					c.steps++
-					if a.ID < len(cell) && cell[a.ID] < 0 {
-						n++
-						cell[p.ID] = -n
-						held = c.appendValue(held, p)
-						grew = true
-						break
-					}
-				}
-			}
-		}
-		sets = make([][]int, n)
-		grew := false
-		add := func(i, k int) {
-			if !slices.Contains(sets[i], k) {
-				sets[i] = c.appendInt(sets[i], k)
-				grew = true
-			}
-		}
-		cur := 0
-		addCur := func(k int) { add(cur, k) }
-		for grew = true; grew; {
-			grew = false
-			for _, x := range c.heldCells {
-				c.steps++
-				sh := x.Holder().Shadow
-				cur = -cell[x.ID] - 1
-				cellsOf(sh, addCur)
-				for _, k := range of(sh) {
-					c.steps++
-					add(cur, k)
-				}
-			}
-			for _, p := range held {
-				i := -cell[p.ID] - 1
-				for _, a := range p.Args {
-					for _, k := range of(a) {
+				if k := cell[x.ID]; k > 0 {
+					extend(k-1, it.start, it.end)
+				} else if k < 0 {
+					for _, kk := range sets[-k-1] {
 						c.steps++
-						add(i, k)
+						extend(kk, it.start, it.end)
 					}
 				}
-			}
-		}
-	}
-	for i := range iv {
-		it := &iv[i]
-		if it.v == nil {
-			continue
-		}
-		span := func(k int) { extend(k, it.start, it.end) }
-		cellsOf(it.v, span)
-		cellsOf(it.v.Shadow, span)
-		if sets != nil {
-			for _, k := range of(it.v) {
-				c.steps++
-				extend(k, it.start, it.end)
-			}
-			for _, k := range of(it.v.Shadow) {
-				c.steps++
-				extend(k, it.start, it.end)
+				if phiAt != nil {
+					if j := phiAt[x.ID]; j != 0 {
+						for _, kk := range merged[j-1] {
+							extend(kk, it.start, it.end)
+						}
+					}
+				}
 			}
 		}
 	}

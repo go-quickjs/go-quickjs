@@ -362,7 +362,7 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			put(it.name, "ssa optimize bytes", a2-a1)
 			put(it.name, "ssa values", int64(f.NumValues()))
 			put(it.name, "ssa blocks", int64(len(f.Blocks)))
-			// The holder sets' dataflow (ssa's NewHolderSets), each
+			// The holder sets' dataflow (ssa's newHolderSets), each
 			// cell and phi of cells a round, which its per-query walk
 			// had been superlinear in: zlib's compiles 50 times as long.
 			put(it.name, "ssa holder steps", int64(f.HolderSteps))

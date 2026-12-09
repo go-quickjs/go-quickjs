@@ -198,3 +198,48 @@ func TestBlockTablesHaveRoom(t *testing.T) {
 		}
 	}
 }
+
+// A rewind clears the holder walks' lists as far as the largest walk since
+// the last one wrote them: a walk of five cells, then one of a single
+// cell, then a rewind leaves none of the five in the workspace, which
+// outlives its compile in the process's pool. Cleared as far as the last
+// walk listed, the first walk's cells -- and through them the compile's
+// values -- had stayed until a walk as large overwrote them.
+func TestRewindClearsHolderWalks(t *testing.T) {
+	t.Parallel()
+	var w Workspace
+	w.init()
+	c := newFactsCase(t, 1)
+	c.f.ws = &w
+	b := c.blocks[0]
+	// cells[i] is a property cell of the object whose pointer word is in
+	// cells[i+1]: each holds the one before.
+	const n = 5
+	cells := make([]*Value, n)
+	for i := n - 1; i >= 0; i-- {
+		h := c.f.newValue(b, OpConst, Tagged)
+		if i+1 < n {
+			h.Shadow = cells[i+1]
+		}
+		cells[i] = c.f.newValue(b, OpPropCell, Source, c.f.newValue(b, OpObjectOf, Ptr, h))
+	}
+	hs := newHolderSets(c.f, cells[:1], false, nil)
+	if got := len(hs.Of(cells[0])); got != n-1 {
+		t.Fatalf("the first cell has %d holders, want %d", got, n-1)
+	}
+	newHolderSets(c.f, cells[n-1:], false, nil)
+	w.Rewind()
+	sc := &w.scratch
+	for i, v := range sc.holderVals[:cap(sc.holderVals)] {
+		if v != nil {
+			t.Errorf("holderVals[%d] is left after the rewind", i)
+		}
+	}
+	for i, l := range sc.holderSets[:cap(sc.holderSets)] {
+		for j, r := range l[:cap(l)] {
+			if r != (HolderRef{}) {
+				t.Errorf("holderSets[%d][%d] is left after the rewind", i, j)
+			}
+		}
+	}
+}

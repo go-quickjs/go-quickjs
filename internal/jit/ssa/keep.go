@@ -60,34 +60,53 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	var ph keepPhis
 	var joins []joinSaves
 	room := f.keepLimit() - f.Keeps
-	// own marks, by value ID, the values a store may write the cell of,
-	// which are kept where they are made: a holder of them is its copy
+	// own marks, by value ID, the holder values a store may write the cell
+	// of, which are kept where they are made: a holder of them is its copy
 	// then, as one kept already is, whose keep cell holds it while what
 	// was read from it is used (mir's colorKeeps) and which no store
-	// writes, and what holds it is no value's holder (NewHolderSets' stop).
-	var own []bool
+	// writes, and what holds it is no value's holder (newHolderSets' stopKept).
 	var roots []*Value
-	for i, s := range stores {
+	for i := range stores {
 		for _, c := range live[i] {
 			if c.Op != OpKept && mayBeHeld(c.Shadow) {
 				roots = f.appendValue(roots, c.Shadow)
 			}
 		}
-		if checkedJoin(s) {
-			continue
-		}
-		for _, c := range live[i] {
-			if c.Op != OpKept && a.storeMay(s, storeKey(s), c.Shadow) {
-				if own == nil {
-					own = f.bools(f.nextID)
+	}
+	var hs HolderSets
+	if len(roots) != 0 {
+		// Walk from roots stopping only at OpKept to find the candidate
+		// holders that newHolderSets can ever ask about, then test storeMay
+		// only for those holders (not every live value at every store).
+		hasBackEdge, wantOwn, wantCount := holderBFS(f, roots, true, nil, true)
+		var own []bool
+		if wantCount > 0 {
+		ownScan:
+			for i, s := range stores {
+				if checkedJoin(s) {
+					continue
 				}
-				own[c.ID] = true
+				key := storeKey(s)
+				for _, c := range live[i] {
+					if c.ID < len(wantOwn) && wantOwn[c.ID] && (own == nil || !own[c.ID]) && a.storeMay(s, key, c.Shadow) {
+						if own == nil {
+							own = f.bools(f.nextID)
+						}
+						own[c.ID] = true
+						wantCount--
+						if wantCount == 0 {
+							break ownScan
+						}
+					}
+				}
 			}
 		}
+		if own == nil {
+			hs = holderPropagate(f, hasBackEdge, true, nil)
+		} else {
+			hs = newHolderSets(f, roots, true, own)
+		}
 	}
-	hs := NewHolderSets(f, roots, func(h *Value) bool {
-		return h.Op == OpKept || own != nil && h.ID < len(own) && own[h.ID]
-	})
 	for i, s := range stores {
 		key := storeKey(s)
 		from := len(order)
@@ -103,7 +122,7 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 			// compares c's own cell alone, so c held is kept on every path.
 			mine := a.storeMay(s, key, c.Shadow)
 			held := false
-			if !mine || checked {
+			if len(hs.at) != 0 && (!mine || checked) {
 				for _, r := range hs.Of(c.Shadow) {
 					if held = a.storeMay(s, key, r.Shadow); held {
 						break

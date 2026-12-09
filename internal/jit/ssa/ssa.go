@@ -1419,7 +1419,7 @@ type Func struct {
 	Hoisted   int
 	LicmSteps int
 	// HolderSteps are the steps of the holder sets' dataflow
-	// (NewHolderSets): each cell or phi of cells looked at, each holder
+	// (newHolderSets): each cell or phi of cells looked at, each holder
 	// added, in each round, for the test that a compile's work is linear.
 	HolderSteps int
 	// HostsLeft are the PCs of the function's own host operations (ir.Host)
@@ -1741,12 +1741,19 @@ type scratch struct {
 	aliases aliases
 	// facts is knownFacts' tables.
 	facts factScratch
-	// holderAt, holderVals and holderSets are NewHolderSets': by value
-	// ID 1 plus a cell's or a phi's index, the cells and phis, and their
-	// sets, which last until it runs again.
+	// holderAt, holderIDs, holderVals and holderSets are newHolderSets':
+	// by value ID 1 plus a cell's or a phi's index, the IDs written in
+	// holderAt, which the next walk clears alone, the cells and phis, and
+	// their sets, which last until it runs again. holderWalk marks a walk
+	// under way, whose holderIDs are not yet all it wrote; holderUsed is
+	// the most cells and phis a walk since the last rewind listed, as far
+	// as the rewind clears holderVals and holderSets.
 	holderAt   []int32
+	holderIDs  []int32
 	holderVals []*Value
 	holderSets [][]HolderRef
+	holderWalk bool
+	holderUsed int
 }
 
 // guardSeen is a guard Optimize has met, keyed by its op, and the index

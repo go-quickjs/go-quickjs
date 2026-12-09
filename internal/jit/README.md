@@ -3924,7 +3924,7 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   mir gathers the cells a keep cell may hold as it finds the uses
   (`heldCells`) and colors from them, and the SSA's passes find the
   holder sets of the values live across stores that may be held
-  (`ssa.NewHolderSets`). A walk for each value at each store had made
+  (ssa's `newHolderSets`). A walk for each value at each store had made
   zlib's compiles half again as long.
 - It keeps no address between entries.
 
