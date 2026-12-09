@@ -515,6 +515,28 @@ func (sc *jitCompileScratch) newInlineSite() *ssa.InlineSite {
 	return p
 }
 
+// newInlineSites is room for n contiguous inline sites (jitInlineTargetsOf),
+// zero, from sc's slab of them.
+func (sc *jitCompileScratch) newInlineSites(n int) []ssa.InlineSite {
+	if len(sc.sites) == 0 {
+		sc.sites = append(sc.sites, make([]ssa.InlineSite, max(16, n)))
+	} else if sc.sitesAt+n > len(sc.sites[sc.sitesCI]) {
+		sc.sitesCI++
+		sc.sitesAt = 0
+		if sc.sitesCI == len(sc.sites) || len(sc.sites[sc.sitesCI]) < n {
+			sz := max(min(len(sc.sites[sc.sitesCI-1])*2, 128), n)
+			if sc.sitesCI == len(sc.sites) {
+				sc.sites = append(sc.sites, make([]ssa.InlineSite, sz))
+			} else {
+				sc.sites[sc.sitesCI] = make([]ssa.InlineSite, sz)
+			}
+		}
+	}
+	s := sc.sites[sc.sitesCI][sc.sitesAt : sc.sitesAt+n : sc.sitesAt+n]
+	sc.sitesAt += n
+	return s
+}
+
 // newLateCallee is room for an inline site's callee whose feedback is
 // made once the build inlines it (ssa.InlineSite's Late), zero, from sc's
 // slab of them.

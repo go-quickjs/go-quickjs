@@ -733,7 +733,7 @@ func deriveInline(s *jitSnapshot) {
 					a.Inline.put(at, eff, r1, jitSnapAnsInline{r0: r0, r1: r1})
 				}
 			case snapInlineTargets:
-				r0 := jitInlineTargetsOf(q, pc, src)
+				r0 := jitInlineTargetsOf(q, pc, src, nil)
 				eff := s.endDerived(sink, before)
 				s.heard(m, at, r0 != nil, r0)
 				if r0 != nil || eff != 0 {

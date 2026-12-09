@@ -296,14 +296,24 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 		return nil, false
 	}
 	o := v.Object()
+	prev := fb.e.regLitReads[int32(rpc)]
+	if prev != nil && prev.ownShape == o.shape && prev.ownShape != noShape {
+		return prev, true
+	}
 	// Filled by the first read, answered by the second, in a cache on the
-	// stack: one is made only for a read the code is given. Each compile
-	// gets one of its own, filled anew, as the code it is made for reads
-	// what the read finds now.
+	// stack: one is made only for a read the code is given, and kept for
+	// the site: a compile again whose probe finds what the kept one holds,
+	// field for field, is given that one, and one that finds anything else
+	// one of its own, filled anew, as the code it is made for reads what
+	// the read finds now. An own property's, its object's shape the one
+	// the kept cache was filled for, is that cache's at once.
 	var tmp propCache
 	fb.r.cachedProp(&tmp, o, key)
 	if _, found := fb.r.cachedProp(&tmp, o, key); !found || tmp.getter {
 		return nil, false
+	}
+	if prev != nil && samePropCache(prev, &tmp) {
+		return prev, true
 	}
 	c := new(propCache)
 	*c = tmp
@@ -312,6 +322,16 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 	}
 	fb.e.regLitReads[int32(rpc)] = c
 	return c, true
+}
+
+// samePropCache reports whether a and b hold the same, every field
+// compared: what the compiler would generate for a == b, which the layout
+// lock lists no equality function of (layouteq.txt).
+func samePropCache(a, b *propCache) bool {
+	return a.shape == b.shape && a.next == b.next && a.p1 == b.p1 && a.p2 == b.p2 &&
+		a.s1 == b.s1 && a.s2 == b.s2 && a.cell == b.cell && a.poly == b.poly &&
+		a.idx == b.idx && a.getter == b.getter && a.fills == b.fills &&
+		a.instanceProto == b.instanceProto && a.ownShape == b.ownShape
 }
 
 // jitKnownReadAt reports whether the read at register pc rpc of rc reads
@@ -950,7 +970,7 @@ func (f *jitRegFeedback) inlineTargets(pc int) []ssa.InlineSite {
 	if f.fb != nil {
 		q = f.callCtx()
 	}
-	return jitInlineTargetsOf(&q, pc, jitInlineLive{f})
+	return jitInlineTargetsOf(&q, pc, jitInlineLive{f}, f.scratch())
 }
 
 // askedOf is the answers f gave for its program's instruction pc, made

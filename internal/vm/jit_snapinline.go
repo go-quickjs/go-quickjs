@@ -366,25 +366,30 @@ func jitInlineOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.InlineSite, bool)
 // only one (jitInlineTarget), and for each other a site of no program,
 // which the call makes as it would; nil where none may be inlined, or it
 // is a construction.
-func jitInlineTargetsOf(q *jitCallCtx, pc int, src jitInlineSrc) []ssa.InlineSite {
+func jitInlineTargetsOf(q *jitCallCtx, pc int, src jitInlineSrc, sc *jitCompileScratch) []ssa.InlineSite {
 	pres, n, ok := jitInlinePolyPrefixes(q, pc, src)
 	if !ok {
 		return nil
 	}
-	sites := make([]ssa.InlineSite, 0, n)
+	var buf [jitCallTargets]ssa.InlineSite
 	any := false
-	for _, pre := range pres[:n] {
-		var in ssa.InlineSite
+	for i, pre := range pres[:n] {
 		if pre.cl != nil {
 			if site, ok := jitInlineSiteOf(q, src, pre); ok {
-				in, any = site, true
+				buf[i], any = site, true
 			}
 		}
-		sites = append(sites, in)
 	}
 	if !any {
 		return nil
 	}
+	var sites []ssa.InlineSite
+	if sc != nil {
+		sites = sc.newInlineSites(n)
+	} else {
+		sites = make([]ssa.InlineSite, n)
+	}
+	copy(sites, buf[:n])
 	return sites
 }
 

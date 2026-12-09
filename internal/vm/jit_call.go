@@ -1659,6 +1659,47 @@ func jitRegPlainLinks(f *ssa.Func, links []*jitLink) []*jitLink {
 	if len(links) == 0 {
 		return nil
 	}
+	if len(links) <= 64 {
+		// Fast path for the common small link list: avoid map allocation.
+		var addrs [64]uintptr
+		n := len(links)
+		for i, l := range links {
+			addrs[i] = uintptr(unsafe.Pointer(&l.entry))
+		}
+		var hit uint64
+		nHit := 0
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				if v.IC == nil {
+					continue
+				}
+				for _, site := range v.IC.Calls {
+					if site.Entry == 0 || site.Go != 0 || site.New || site.Pool != 0 {
+						continue
+					}
+					for i := 0; i < n; i++ {
+						if addrs[i] == site.Entry {
+							if hit&(uint64(1)<<i) == 0 {
+								hit |= uint64(1) << i
+								nHit++
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+		if nHit == 0 {
+			return nil
+		}
+		out := make([]*jitLink, 0, nHit)
+		for i := 0; i < n; i++ {
+			if hit&(uint64(1)<<i) != 0 {
+				out = append(out, links[i])
+			}
+		}
+		return out
+	}
 	var called map[uintptr]bool
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
