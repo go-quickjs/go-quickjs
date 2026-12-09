@@ -51,6 +51,35 @@ func (e *emitter) emitTryInt32(numReg vreg, fail label) {
 	m.Jcc(condNE, fail)
 }
 
+// emitAddOperandOK jumps to fail unless the operand whose number word is
+// at off in the context is a string or an exact int32 (emitTryInt32's):
+// what RoutineAdd's plain path takes. Preserves rS, r0, r1, r2 and r3;
+// writes r8 to r11, f0 and f1.
+func (e *emitter) emitAddOperandOK(off int32, fail label) {
+	m := e.m
+	ok := m.NewLabel()
+	m.Load(r8, rS, off)
+	m.MovImm(r9, e.stringBits)
+	m.Op(aluCmp, r8, r9, true)
+	m.Jcc(condE, ok)
+	m.MovImm(r9, e.numberLimit)
+	m.Op(aluCmp, r8, r9, true)
+	m.Jcc(condAE, fail)
+	m.MovGPRToF(f0, r8)
+	m.CvtFToI64Trunc(r10, f0)
+	m.MovRR(r9, r10)
+	m.MovImm(r11, 0x80000000)
+	m.Op(aluAdd, r9, r11, true)
+	m.MovImm(r11, 0xffffffff)
+	m.Op(aluCmp, r9, r11, true)
+	m.Jcc(condA, fail)
+	m.CvtI64ToF(f1, r10)
+	m.MovFToGPR(r9, f1)
+	m.Op(aluCmp, r8, r9, true)
+	m.Jcc(condNE, fail)
+	m.Bind(ok)
+}
+
 // emitRoutineAdd emits RoutineAdd for abi.GoStubAdd.
 // Handles GoOpPrefix (prependString), GoOpOwned (strAppend: strTail fast append,
 // pairMemo, pooled flat, pooled rope), and non-owned String+String / String+int32 /
@@ -63,6 +92,18 @@ func (e *emitter) emitRoutineAdd() {
 	m.LoadU8(r2, r1, e.offStSetsPC)
 	m.Op(aluTest, r2, r2, false)
 	m.Jcc(condNE, e.bailAddEarly)
+	// A plain + -- of neither a prefix nor an owned builder -- of an
+	// operand that is neither a string nor an int32, a float's, a
+	// boolean's, an object's, is Go's whatever else holds: it is found
+	// first, so that such a call costs little more than Go's routine.
+	plainChecked := m.NewLabel()
+	m.Load(r8, r1, e.offStOp)
+	m.ShiftImm(shiftRight, r8, 32, true)
+	m.OpImm(aluTest, r8, int32((e.goOpPrefix|e.goOpOwned)>>32), false)
+	m.Jcc(condNE, plainChecked)
+	e.emitAddOperandOK(e.offCtxGoArgs+e.offValNum, e.bailAddEarly)
+	e.emitAddOperandOK(e.offCtxGoArgs+16+e.offValNum, e.bailAddEarly)
+	m.Bind(plainChecked)
 
 	m.Load(r2, rS, e.offCtxHost) // r2 = *Runtime
 	unmarked := m.NewLabel()
