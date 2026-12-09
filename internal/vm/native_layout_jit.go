@@ -20,6 +20,9 @@ func init() {
 	nativeLayoutJITConsts = map[string]uint64{
 		"blDueRoom":  blDueRoom,
 		"blDueRetry": blDueRetry,
+		// The typed pc map's word of a template whose typed code's
+		// baseline code was let go of (jit_typed.go).
+		"blTypedDueMap": uint64(blTypedDueMap),
 		// The native Call's count of a slow code's calls toward its
 		// retry (jitRegRetrySlow).
 		"jitNativeRetry": jitNativeRetry,

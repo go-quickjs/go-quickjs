@@ -375,3 +375,253 @@ func jitTypedTwinOf(cl, tw *closure) bool {
 	t := cl.regTyped
 	return t != nil && t.typedExt().twin == tw
 }
+
+// blTypedDueMap is the typed pc map's word (closureCode's jitBLTypedMap)
+// of a template whose typed code's baseline code was let go of while its
+// module lives: no map, and the typed baseline table's resume stub, which
+// reads it at the template's next dispatch through that table, notes the
+// template as due (Runtime's blDue), clears the word and goes on in the
+// typed table; Go's next stop makes the code again (blTypedDueOf).
+const blTypedDueMap uintptr = 1
+
+// blUsed reports whether u's typed baseline code was used since the last
+// look, and clears the word that says so (tw.closureCode.jitBLUsed).
+func (u *blTypedUse) blUsed() bool {
+	if cc := u.users[0].Value(); cc != nil && cc.jitBLUsed != 0 {
+		cc.jitBLUsed = 0
+		return true
+	}
+	return false
+}
+
+// blTypedDead reports whether u's typed register code, or both its
+// templates, or a closure it was made for, have been collected: its module
+// dropped, whose code is given back and not made again.
+func (u *blTypedUse) blTypedDead() bool {
+	return u.rc.Value() == nil || u.users[0].Value() == nil && u.users[1].Value() == nil ||
+		u.cls[0].Value() == nil || u.cls[1].Value() == nil
+}
+
+// blDropTyped lets go of u's typed baseline code: the templates given it
+// go on in the typed table from their frames' next dispatch through the
+// typed baseline table (its resume stub's), its bytes and pages given
+// back. No frame is in the code meanwhile (blOnStack), which holds no
+// native pc across an exit or a call of Go. Where due, the module lives
+// and the templates are marked so (blTypedDueMap), to be given the code
+// again at their next call; otherwise u goes from blTypedCodes.
+func (s *jitState) blDropTyped(u *blTypedUse, due bool) {
+	b := u.b
+	if b == nil {
+		return
+	}
+	m := uintptr(0)
+	if due {
+		m = blTypedDueMap
+	}
+	for _, w := range u.users {
+		if cc := w.Value(); cc != nil && cc.jitBLTyped == b {
+			cc.jitBLTyped, cc.jitBLTypedMap = nil, m
+		}
+	}
+	s.blBytes -= b.bytes + 4*len(b.pcmap)
+	u.b = nil
+	b.code.Close()
+	if due {
+		u.dropped = true
+		s.blTypedDropped++
+	} else {
+		s.blForgetTyped(u)
+	}
+	s.blTypedRequeue()
+}
+
+// blForgetTyped removes u, which holds no code, from blTypedCodes, and
+// clears the mark of its templates still marked due.
+func (s *jitState) blForgetTyped(u *blTypedUse) {
+	for _, w := range u.users {
+		if cc := w.Value(); cc != nil && cc.jitBLTyped == nil && cc.jitBLTypedMap == blTypedDueMap {
+			cc.jitBLTypedMap = 0
+		}
+	}
+	if u.waiting {
+		u.waiting = false
+		s.blTypedWaiting--
+	}
+	if i := u.idx; i >= 0 && i < len(s.blTypedCodes) && s.blTypedCodes[i] == u {
+		if u.dropped {
+			u.dropped = false
+			s.blTypedDropped--
+		}
+		last := len(s.blTypedCodes) - 1
+		if i != last {
+			moved := s.blTypedCodes[last]
+			s.blTypedCodes[i] = moved
+			moved.idx = i
+		}
+		s.blTypedCodes[last] = nil
+		s.blTypedCodes = s.blTypedCodes[:last]
+	}
+	u.idx = -1
+	u.rc = weak.Pointer[regCode]{}
+	u.users = [2]weak.Pointer[closureCode]{}
+	u.cls = [2]weak.Pointer[closure]{}
+}
+
+// blTypedRequeue hands the templates whose code waits for room
+// (blTypedUse's waiting) back to the due ring, now that code was let go
+// of: their compile is asked again at Go's next stop. Where the ring is
+// full, a template is marked due again (blTypedDueMap), and its next call
+// notes it.
+func (s *jitState) blTypedRequeue() {
+	r := s.rt
+	if s.blTypedWaiting == 0 || r == nil {
+		return
+	}
+	for _, u := range s.blTypedCodes {
+		if !u.waiting {
+			continue
+		}
+		u.waiting = false
+		s.blTypedWaiting--
+		if cc := u.users[0].Value(); cc != nil && r.blDueN < len(r.blDue) {
+			r.blDue[r.blDueN] = cc
+			r.blDueN++
+			if r.blDuePoll == 1 {
+				r.backEdges, r.interruptCounter = 1, 1
+			}
+		} else {
+			for _, w := range u.users {
+				if cc := w.Value(); cc != nil && cc.jitBLTyped == nil {
+					cc.jitBLTypedMap = blTypedDueMap
+				}
+			}
+		}
+		if s.blTypedWaiting == 0 {
+			return
+		}
+	}
+}
+
+// blTypedDueOf makes again, at Go's stop that drains the due ring
+// (blDueOf), the typed baseline code of cc's typed code, let go of while
+// its module lives and asked for by its next call (blTypedDueMap): as
+// its first compile made it, within the tier's bound. It reports whether
+// cc is such a template. A compile that finds no room waits for room let
+// go of (blTypedRequeue), its templates on the typed table meanwhile.
+func (r *Runtime) blTypedDueOf(cc *closureCode) bool {
+	s := r.jit
+	if s == nil || s.blTypedDropped == 0 || cc.jitBLTyped != nil {
+		return false
+	}
+	var u *blTypedUse
+	for _, x := range s.blTypedCodes {
+		if x.dropped && (x.users[0].Value() == cc || x.users[1].Value() == cc) {
+			u = x
+			break
+		}
+	}
+	if u == nil {
+		return false
+	}
+	if u.waiting {
+		return true
+	}
+	t, tw, cl := u.rc.Value(), u.cls[0].Value(), u.cls[1].Value()
+	if t == nil || tw == nil || cl == nil || u.blTypedDead() || !r.jitEnabled || !r.runNative {
+		return true
+	}
+	if !r.blTypedCompile(cl, tw, t, u) {
+		for _, w := range u.users {
+			if c := w.Value(); c != nil && c.jitBLTyped == nil {
+				c.jitBLTypedMap = 0
+			}
+		}
+		if u.idx >= 0 && !u.waiting {
+			u.waiting = true
+			s.blTypedWaiting++
+		}
+	}
+	return true
+}
+
+// blReleaseTyped gives back, as the state is released (releaseJIT), the
+// typed codes' baseline code no active frame is running or returns into:
+// the templates given it run their typed code on the typed table again.
+func (s *jitState) blReleaseTyped() {
+	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
+		u := s.blTypedCodes[i]
+		if u.b == nil {
+			s.blForgetTyped(u)
+			continue
+		}
+		if !s.blOnStack(u.b) {
+			s.blDropTyped(u, false)
+		}
+	}
+}
+
+// blFlushTyped drops, at the flush's look (blFlush), typed baseline code
+// whose module was collected, and lets go of typed baseline code that
+// went unused for flushAge ticks and that no frame returns into, its
+// templates given it again at their next call.
+func (s *jitState) blFlushTyped(tick uint64) {
+	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
+		u := s.blTypedCodes[i]
+		if u.blTypedDead() {
+			if u.b != nil {
+				s.blDropTyped(u, false)
+			} else {
+				s.blForgetTyped(u)
+			}
+			continue
+		}
+		if u.b == nil {
+			continue
+		}
+		if u.blUsed() {
+			u.tick, u.epoch = tick, s.epoch()
+			continue
+		}
+		if tick >= u.tick+s.flushAge() && !s.blOnStack(u.b) {
+			s.blDropTyped(u, true)
+		}
+	}
+}
+
+// blTypedVictims drops the typed baseline code of collected modules and
+// adds aged typed baseline code to v for blMakeRoom's reclaiming, the
+// least recently used first (reclaim, blReclaimTyped).
+func (s *jitState) blTypedVictims(v []jitVictim, last, now uint64) []jitVictim {
+	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
+		u := s.blTypedCodes[i]
+		if u.blTypedDead() {
+			if u.b != nil {
+				s.blDropTyped(u, false)
+			} else {
+				s.blForgetTyped(u)
+			}
+			continue
+		}
+		if u.b == nil {
+			continue
+		}
+		if u.blUsed() {
+			u.epoch = max(u.epoch, last)
+		}
+		if u.epoch+jitCodeAge > now && !s.settling {
+			continue
+		}
+		b := u.b
+		v = append(v, jitVictim{tu: u, class: jitVictimBaseline, used: u.epoch, serial: u.serial, bytes: b.bytes + 4*len(b.pcmap)})
+	}
+	return v
+}
+
+// blReclaimTyped lets go of u's typed baseline code, a victim
+// blTypedVictims listed, if it still has it and no frame returns into it
+// (reclaim): its templates are given it again at their next call.
+func (s *jitState) blReclaimTyped(u *blTypedUse) {
+	if u.b != nil && u.idx >= 0 && !s.blOnStack(u.b) {
+		s.blDropTyped(u, true)
+	}
+}

@@ -214,9 +214,52 @@ func blCallerARM64(a *Asm, skip Label) {
 func blResumeARM64(a *Asm) Label { return blResumeOfARM64(a, "closureCode.jitBLMap", blSlotInterp()) }
 
 // blResumeTypedARM64 is blResumeTypedAMD64 on arm64: the typed baseline
-// table's resume stub, by the template's typed pc map.
+// table's resume stub, by the template's typed pc map, a template whose
+// code was let go of while its module lives (blTypedDueMap) noted as due
+// first, out of line (blNoteTypedARM64).
 func blResumeTypedARM64(a *Asm) Label {
-	return blResumeOfARM64(a, "closureCode.jitBLTypedMap", typedBLSlotInterp())
+	resume, down, note, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(resume)
+	a.Load(rD, rCtx, ncCC)
+	a.Load(rD, rD, ccRel(off("closureCode.jitBLTypedMap")))
+	a.CmpImm(rD, int64(lay.konst("blTypedDueMap")), true)
+	a.BCond(LS, down)
+	a.Load(rT, rCtx, ncCodeBase)
+	a.Op(Sub, rC, rIP, rT, true)
+	a.ShiftImm(Lsr, rC, rC, 1, true)
+	a.Op(Add, rC, rC, rD, true)
+	a.LoadU32(rC, rC, 8)
+	a.Load(rT, rD, 0)
+	a.Op(Add, rC, rC, rT, true)
+	a.Store(rCtx, ncTable, rTab)
+	a.Br(rC)
+	a.Bind(down)
+	a.BCond(EQ, note)
+	a.Bind(back)
+	a.Load(rTab, rTab, 8*int32(typedBLSlotInterp()))
+	a.Store(rCtx, ncTable, rTab)
+	a.AndImm(rC, rW, 0xFF, true)
+	a.LoadIdx(rJ, rTab, rC, true)
+	a.Br(rJ)
+	a.Bind(note)
+	blNoteTypedARM64(a, back)
+	return resume
+}
+
+// blNoteTypedARM64 is blNoteTypedAMD64 on arm64: the template noted as due
+// (blDueARM64) and its word cleared, where the ring has room; it goes on
+// at back, rW the instruction.
+func blNoteTypedARM64(a *Asm, back Label) {
+	a.Load(r8, rCtx, ncRT)
+	a.Load(rC, r8, rtRel(off("Runtime.blDueN")))
+	a.CmpImm(rC, int64(lay.konst("blDueRoom")), true)
+	a.BCond(HS, back)
+	a.Load(r9, rCtx, ncCC)
+	a.Store(r9, ccRel(off("closureCode.jitBLTypedMap")), ZR)
+	// The table blDueARM64's way through the barrier's routine reloads.
+	a.Store(rCtx, ncTable, rTab)
+	blDueARM64(a)
+	a.B(back)
 }
 
 // blResumeOfARM64 is a resume stub by the pc map at the cc's field

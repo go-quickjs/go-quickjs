@@ -332,15 +332,17 @@ func blResumeAMD64(a *Asm) (Label, []Label) {
 // operation's entry of it (typedBaselineTable): blResumeAMD64's, by the
 // template's typed pc map (closureCode's jitBLTypedMap) of its typed
 // code; where the template has none, the frame goes on in the typed
-// table, the instruction dispatched again through it.
+// table, the instruction dispatched again through it. A template whose
+// code was let go of while its module lives (the word blTypedDueMap) is
+// noted as due first, out of line (blNoteTypedAMD64).
 func blResumeTypedAMD64(a *Asm) Label {
-	resume, down := a.NewLabel(), a.NewLabel()
+	resume, down, note, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Align(16)
 	a.Bind(resume)
 	a.Load(RDX, RDI, ncCC)
 	a.Load(RDX, RDX, ccRel(off("closureCode.jitBLTypedMap")))
-	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, down)
+	a.OpImm(Cmp, RDX, int32(lay.konst("blTypedDueMap")), true)
+	a.Jcc(CondBE, down)
 	a.MovRR(RCX, RBX)
 	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
 	a.ShiftImm(Shr, RCX, 1, true)
@@ -349,11 +351,35 @@ func blResumeTypedAMD64(a *Asm) Label {
 	a.Store(RDI, ncTable, R13)
 	a.JmpReg(RCX)
 	a.Bind(down)
+	a.Jcc(CondE, note)
+	a.Bind(back)
 	a.Load(R13, R13, 8*int32(typedBLSlotInterp()))
 	a.Store(RDI, ncTable, R13)
 	a.MovZX8(RCX, RAX)
 	a.JmpIdx(R13, RCX, 8, 0)
+	a.Bind(note)
+	blNoteTypedAMD64(a, back)
 	return resume
+}
+
+// blNoteTypedAMD64 notes the template of a frame at a dispatch through the
+// typed baseline table, whose typed code's code was let go of, as due
+// (blDueAMD64), and clears its word, so that its next calls go on in the
+// typed table until Go's next stop gives it the code again (package vm's
+// blTypedDueOf); where the ring is full the word stays, and the next call
+// notes it. It goes on at back, RAX the instruction.
+func blNoteTypedAMD64(a *Asm, back Label) {
+	a.Load(R8, RDI, ncRT)
+	a.Load(RCX, R8, rtRel(off("Runtime.blDueN")))
+	a.OpImm(Cmp, RCX, int32(lay.konst("blDueRoom")), true)
+	a.Jcc(CondAE, back)
+	a.Load(R9, RDI, ncCC)
+	a.MovImm(RCX, 0)
+	a.Store(R9, ccRel(off("closureCode.jitBLTypedMap")), RCX)
+	// The table blDueAMD64's way through the barrier's routine reloads.
+	a.Store(RDI, ncTable, R13)
+	blDueAMD64(a)
+	a.Jmp(back)
 }
 
 // feedbackBigAMD64 is the feedback variant's handler of op, an operator

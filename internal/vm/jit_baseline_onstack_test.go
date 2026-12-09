@@ -59,4 +59,7 @@ func blClearUsed(s *jitState) {
 	for _, u := range s.blCodes {
 		u.used = 0
 	}
+	for _, u := range s.blTypedCodes {
+		u.blUsed()
+	}
 }

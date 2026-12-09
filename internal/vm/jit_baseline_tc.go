@@ -528,12 +528,20 @@ var blTypedEdges int64 = math.MaxInt64 / 2
 // mode), on the spot: cl's template's and tw's typed pc map, which the
 // typed baseline table's resume stub reads. It reports whether it did.
 func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
+	return r.blTypedCompile(cl, tw, t, nil)
+}
+
+// blTypedCompile is jitBLTypedCompile, the code noted in u where it is
+// made again for an entry that holds none (blTypedDueOf), in a new entry
+// where u is nil.
+func (r *Runtime) blTypedCompile(cl, tw *closure, t *regCode, u *blTypedUse) bool {
 	s := r.jit
 	if s == nil || s.unavailable || !blArch() || nativeTypedBaselineTable == 0 || cl.closureCode == nil || tw.closureCode.jitBLTyped != nil {
 		return false
 	}
 	clock := jitBLClock()
 	t0 := clock()
+	tw.closureCode.jitBLUsed = 0
 	tm := baseline.Template{
 		Code:      t.rc.Code,
 		CodeAddr:  uintptr(t.code),
@@ -572,9 +580,19 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 	for _, cc := range []*closureCode{tw.closureCode, cl.closureCode} {
 		cc.jitBLTyped, cc.jitBLTypedMap = bl, m
 	}
-	s.blTypedCodes = append(s.blTypedCodes, blTypedUse{b: bl, users: [2]weak.Pointer[closureCode]{weak.Make(tw.closureCode), weak.Make(cl.closureCode)}})
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++
+	if u == nil {
+		u = &blTypedUse{idx: len(s.blTypedCodes)}
+		s.blTypedCodes = append(s.blTypedCodes, u)
+	} else if u.dropped {
+		u.dropped = false
+		s.blTypedDropped--
+	}
+	u.tick, u.epoch, u.serial = s.flushNow(), s.epoch(), uint64(s.blCompiles)
+	u.rc, u.b = weak.Make(t), bl
+	u.users = [2]weak.Pointer[closureCode]{weak.Make(tw.closureCode), weak.Make(cl.closureCode)}
+	u.cls = [2]weak.Pointer[closure]{weak.Make(tw), weak.Make(cl)}
 	s.blZoneGrows += b.st.ZoneGrows
 	if b.st.Outgrown {
 		s.blOutgrown++

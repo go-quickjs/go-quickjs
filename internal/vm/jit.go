@@ -1942,10 +1942,13 @@ type jitState struct {
 	// handlers read, which it would move.
 	blMegaMisses [3]uint64
 	// blTypedCodes are the typed codes given baseline code at their links
-	// (jitBLTypedCompile), which nothing lets go of before the state is
-	// released (blReleaseTyped): after the fields the handlers read, which
-	// it would move.
-	blTypedCodes []blTypedUse
+	// (jitBLTypedCompile), keyed weakly by their typed register code: a
+	// collected module's code is given back as the tier looks, and idle or
+	// aged code is let go of (blFlush, blMakeRoom) and made again at its
+	// template's next call (blTypedDueMap): its slice header where it was,
+	// among fields the handlers read past it, which a field added here
+	// would move.
+	blTypedCodes []*blTypedUse
 	// blAt holds the address of each register code blCodes has code for
 	// (blUse's at): a template's first run asks it before blCodes
 	// (blAdopt), whose key would make the register code's weak handle --
@@ -2067,6 +2070,11 @@ type jitState struct {
 	rxNative  uint64
 	str       *jitStringScratch
 	strNative uint64
+	// blTypedDropped counts blTypedCodes' entries that hold no code, let
+	// go of while their modules live, and blTypedWaiting those of them
+	// whose compile again waits for room (blTypedRequeue). Past the
+	// fields the handlers read, so no offset moves.
+	blTypedDropped, blTypedWaiting int
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2275,8 +2283,10 @@ func (s *jitState) seesCollections() bool {
 // lowering or an entry, by its class.
 type jitVictim struct {
 	key jitKey
-	// bl is a baseline code victim's register code.
+	// bl is an ordinary baseline code victim's register code, and tu a
+	// typed one's entry (blTypedVictims).
 	bl weak.Pointer[regCode]
+	tu *blTypedUse
 	// e is the register state of a state's victim (regReclaim).
 	e            *jitEntry
 	re           *jitRegEntry
@@ -2416,10 +2426,12 @@ func (s *jitState) reclaim(x *jitVictim, now uint64) {
 			s.dropLowering(x.key.Pointer, x.l)
 		}
 	case jitVictimBaseline:
-		if u := s.blCodes[x.bl]; u != nil && u.b != nil && !s.blOnStack(u.b) {
+		if x.tu != nil {
+			s.blReclaimTyped(x.tu)
+		} else if u := s.blCodes[x.bl]; u != nil && u.b != nil && !s.blOnStack(u.b) {
 			s.jitBLDrop(x.bl, u)
 		}
-		x.bl = weak.Pointer[regCode]{}
+		x.bl, x.tu = weak.Pointer[regCode]{}, nil
 	default:
 		s.regReclaim(x, now)
 	}
