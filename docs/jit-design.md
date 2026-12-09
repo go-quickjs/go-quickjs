@@ -3553,12 +3553,12 @@ the bridge's own cost, below).
 6. **Hygiene:** retired code closed where its last level ends, a
    test-build check of the pins' order, the background test's count
    bounded by its compile's arrival, the realm kept per level for one
-   code called from two realms, typed baseline code flushed when
-   unused, a baseline compile's work counted, leaf calls made without
-   a frame counted; and whether background baseline installs should
-   make room through the optimizing tier's routine where on-the-spot
-   batches use the baseline tier's (to be checked, and fixed on its
-   own if wrong).
+   code called from two realms, a baseline compile's work counted,
+   leaf calls made without a frame counted; and whether background
+   baseline installs should make room through the optimizing tier's
+   routine where on-the-spot batches use the baseline tier's (to be
+   checked, and fixed on its own if wrong). Typed baseline code
+   flushed when unused: closed in 4591ffc63.
 7. **Call feedback:** what the handlers learn at a call read by the next
    compile, as V8's feedback vector; an inlined polymorphic call's miss
    made as a generic call; learned targets shared across a site's
@@ -3928,10 +3928,11 @@ Neither waits for the other.
   the callee's entries counts: Octane's Game Boy's `graphicsJIT`
   (gbemu-part2.js:7298) is judged slow for its baseline callers'
   crossings, not for its own code.
-- *Typed baseline code is never flushed or reclaimed.* The baseline
-  tier's drop leaves typed code alone, so that code a frame still runs
-  is never closed under it. Nothing reclaims it later. V8 flushes the
-  baseline code of functions that have gone unused.
+- *Typed baseline code is never flushed or reclaimed.* Closed in
+  4591ffc63: the tier's looks flush and reclaim typed baseline code as
+  they do ordinary code, keeping what a frame record points into, and
+  code let go of while its module lives is made again at its next
+  call (internal/jit/README.md).
 - *A budget's restart reads the caches' mark when the budget is spent.*
   A change since the budget began restarts it at the check, when the
   budget is spent, not at the change. V8 raises the budget when an IC
