@@ -258,6 +258,16 @@ func strAppendOp[_ any](r *Runtime, a, b Value) (Value, error) {
 	return r.add(a, b)
 }
 
+// strTailBuf is strTailed's tail with its first buffer in it: a right side
+// of 18 bytes or fewer is given room for four times as many in one
+// allocation, of Go's 144-byte size class, rather than its tail's and its
+// buffer's.
+type strTailBuf struct {
+	strTail
+	_ [0]func()
+	b [72]byte
+}
+
 // strTailed gives a, a rope, a right side with room, holding what it had,
 // which is short, as a's count of appends says (strAppend). Whoever else
 // holds what the right side was keeps it: it is copied, not grown.
@@ -266,9 +276,18 @@ func strAppendOp[_ any](r *Runtime, a, b Value) (Value, error) {
 func strTailed(a *String) {
 	right := a.rightSide()
 	s := right.Go()
-	t := &strTail{buf: make([]byte, len(s), max(64, 4*len(s)))}
-	copy(t.buf, s)
-	t.s = unsafe.String(unsafe.SliceData(t.buf), len(t.buf))
+	var t *strTail
+	if 4*len(s) <= len(strTailBuf{}.b) {
+		bt := new(strTailBuf)
+		copy(bt.b[:], s)
+		bt.buf = bt.b[:len(s):len(bt.b)]
+		bt.s = unsafe.String(&bt.b[0], len(s))
+		t = &bt.strTail
+	} else {
+		t = &strTail{buf: make([]byte, len(s), max(64, 4*len(s)))}
+		copy(t.buf, s)
+		t.s = unsafe.String(unsafe.SliceData(t.buf), len(t.buf))
+	}
 	t.length, t.ascii, t.endsHigh, t.startsLow = right.length, right.ascii, right.endsHigh, right.startsLow
 	a.aux, a.tailed = unsafe.Pointer(&t.String), true
 }

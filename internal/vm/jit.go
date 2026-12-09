@@ -1469,7 +1469,7 @@ type jitState struct {
 	// builders are the strings loops' appends build (jitAppend), until
 	// native code leaves for Go (jitFreezeBuilders); appended counts the
 	// appends made in place.
-	builders []jitBuilder
+	builders []*String
 	appended uint64
 	// arena holds the code of every entry: a few mappings, however many
 	// functions the runtime compiles.

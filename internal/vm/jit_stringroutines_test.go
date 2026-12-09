@@ -713,3 +713,62 @@ func TestJITArrayJoinRoutines(t *testing.T) {
 		})
 	}
 }
+
+// A short builder's tail holds its first buffer (jitBuilderTail, and
+// strTailBuf for strTailed), the tail first and the whole a size class of
+// Go's own; the builder grows out of it into a buffer of its own, and a
+// string cut from it before keeps what it was.
+func TestJITBuilderInlineTail(t *testing.T) {
+	t.Parallel()
+	if got := unsafe.Sizeof(jitBuilderTail{}); got != 112 {
+		t.Fatalf("sizeof(jitBuilderTail) = %d, want 112", got)
+	}
+	if got := unsafe.Offsetof(jitBuilderTail{}.strTail); got != 0 {
+		t.Fatalf("offsetof(jitBuilderTail.strTail) = %d, want 0", got)
+	}
+	if got := unsafe.Sizeof(strTailBuf{}); got != 144 {
+		t.Fatalf("sizeof(strTailBuf) = %d, want 144", got)
+	}
+	if got := unsafe.Offsetof(strTailBuf{}.strTail); got != 0 {
+		t.Fatalf("offsetof(strTailBuf.strTail) = %d, want 0", got)
+	}
+
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitState()
+	// Build a 16 x "chunk" (80-byte) string: starts inline in jitBuilderTail
+	// (cap 40) and grows once to cap 80.
+	chunk := NewString("chunk")
+	s := chunk
+	s, ok := r.jitAppend(s, chunk)
+	if !ok || !s.building || !s.tailed || s.left != nil {
+		t.Fatalf("start builder failed: ok=%v building=%v tailed=%v left=%v", ok, s.building, s.tailed, s.left)
+	}
+	cut := *s // a string the builder was, as a frozen copy holds it
+	tail := (*strTail)(unsafe.Pointer(s))
+	wantInline := uintptr(unsafe.Pointer(tail)) + unsafe.Offsetof(jitBuilderTail{}.b)
+	if got := uintptr(unsafe.Pointer(unsafe.SliceData(tail.buf))); got != wantInline {
+		t.Fatalf("initial buf data = %#x, want inline %#x", got, wantInline)
+	}
+	if cap(tail.buf) != len(jitBuilderTail{}.b) {
+		t.Fatalf("initial cap = %d, want %d", cap(tail.buf), len(jitBuilderTail{}.b))
+	}
+	for range 14 {
+		s, ok = r.jitAppend(s, chunk)
+		if !ok {
+			t.Fatal("jitAppend failed")
+		}
+	}
+	if got, want := s.Go(), strings.Repeat("chunk", 16); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := uintptr(unsafe.Pointer(unsafe.SliceData(tail.buf))); got == wantInline {
+		t.Fatalf("expected buf to outgrow inline 40B room at len 80")
+	}
+	if got := cut.Go(); got != "chunkchunk" {
+		t.Fatalf("a string cut before the growth is now %q", got)
+	}
+	r.jitFreezeBuilders()
+	if s.building {
+		t.Fatal("builder still marked building after jitFreezeBuilders")
+	}
+}
