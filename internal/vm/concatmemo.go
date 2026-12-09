@@ -96,6 +96,10 @@ func (r *Runtime) joinMemoized(parts []Value) *String {
 			continue
 		}
 		s := p.String()
+		if s.length == 0 {
+			// Nothing of it keeps the halves of a pair apart.
+			continue
+		}
 		if prevHigh && s.startsLow {
 			return joinValues(parts)
 		}
@@ -174,13 +178,7 @@ func joinMemoShort(parts []Value, m *concatMemo) *String {
 	if units == 0 {
 		return emptyString
 	}
-	startsLow, endsHigh := false, false
-	if first := parts[0]; first.IsString() {
-		startsLow = first.String().startsLow
-	}
-	if last := parts[len(parts)-1]; last.IsString() {
-		endsHigh = last.String().endsHigh
-	}
+	startsLow, endsHigh := joinEndFlags(parts)
 	s, at := m.find(b)
 	if s != nil && s.length == units && s.ascii == ascii && s.startsLow == startsLow && s.endsHigh == endsHigh {
 		return s

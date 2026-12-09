@@ -685,6 +685,10 @@ func joinValues(parts []Value) *String {
 			continue
 		}
 		s := p.String()
+		if s.length == 0 {
+			// Nothing of it keeps the halves of a pair apart.
+			continue
+		}
 		if prevHigh && s.startsLow {
 			return concatPairwise(parts)
 		}
@@ -715,13 +719,34 @@ func joinValues(parts []Value) *String {
 		return emptyString
 	}
 	out := &String{s: sb.String(), length: units, ascii: ascii}
-	if first := parts[0]; first.IsString() {
-		out.startsLow = first.String().startsLow
-	}
-	if last := parts[len(parts)-1]; last.IsString() {
-		out.endsHigh = last.String().endsHigh
-	}
+	out.startsLow, out.endsHigh = joinEndFlags(parts)
 	return out
+}
+
+// joinEndFlags is what a join of parts starts and ends with: the startsLow
+// of its first part with text, and the endsHigh of its last. An empty part
+// has neither, and a number's text, ASCII, neither.
+func joinEndFlags(parts []Value) (startsLow, endsHigh bool) {
+	for _, p := range parts {
+		if !p.IsString() {
+			break
+		}
+		if s := p.String(); s.length != 0 {
+			startsLow = s.startsLow
+			break
+		}
+	}
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := parts[i]
+		if !p.IsString() {
+			break
+		}
+		if s := p.String(); s.length != 0 {
+			endsHigh = s.endsHigh
+			break
+		}
+	}
+	return startsLow, endsHigh
 }
 
 // joinShort is joinValues for a join of at most 72 bytes, as most are: the
@@ -758,12 +783,7 @@ func joinShort(parts []Value) *String {
 		out = &String{s: string(b)}
 	}
 	out.length, out.ascii = units, ascii
-	if first := parts[0]; first.IsString() {
-		out.startsLow = first.String().startsLow
-	}
-	if last := parts[len(parts)-1]; last.IsString() {
-		out.endsHigh = last.String().endsHigh
-	}
+	out.startsLow, out.endsHigh = joinEndFlags(parts)
 	return out
 }
 

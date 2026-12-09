@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -358,4 +359,36 @@ func joinStrings(s []string) string {
 		out += x
 	}
 	return out
+}
+
+// A join's empty part keeps nothing apart: a high surrogate's half before
+// it and a low one's after it make one code point, which a string spelled
+// with the pair equals; and an empty part at either end leaves the next
+// part's unpaired half at the join's end, for the join after it to pair.
+// Short joins (the memo's) and long ones (joinValues's) alike.
+func TestJoinPairsAcrossEmptyParts(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const out = []
+		const hi = 'x\uD83D', lo = '\uDE00y', e = '', long = 'z'.repeat(80)
+		for (let i = 0; i < 3; i++) {
+			out.push(`+"`${hi}${e}${lo}`"+` === 'x\uD83D\uDE00y')
+			out.push(`+"`${hi}${e}${e}${lo}${long}`"+` === 'x\uD83D\uDE00y' + long)
+			out.push(`+"`${long}${hi}${e}${lo}`"+` === long + 'x\uD83D\uDE00y')
+			const head = `+"`${e}${lo}`"+`
+			out.push('\uD800' + head === '\uD800\uDE00y')
+			const tail = `+"`${hi}${e}`"+`
+			out.push(tail + '\uDC00' === 'x\uD83D\uDC00')
+			out.push(`+"`${e}${lo}${long}`"+`.length, `+"`${hi}${e}${lo}`"+`.length)
+		}
+		out.join()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("true,true,true,true,true,82,4,", 3)
+	if got := v.String().Go(); got != want[:len(want)-1] {
+		t.Fatalf("got %q, want %q", got, want[:len(want)-1])
+	}
 }
