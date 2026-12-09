@@ -1743,7 +1743,9 @@ func TestBaselineBatch(t *testing.T) {
 // is given back as the tier next looks (blDropDead), not kept until it
 // ages out.
 func TestBaselineDeadTemplatesCollected(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	baselineForTest(t, false)
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()

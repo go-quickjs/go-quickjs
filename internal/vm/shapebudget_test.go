@@ -95,7 +95,9 @@ func TestShapeBudgetChurn(t *testing.T) {
 	}
 	for _, p := range patterns {
 		t.Run(p.name, func(t *testing.T) {
-			t.Parallel()
+			// Serial: forces collections (runtime.GC), each a cycle over the
+			// whole process's heap, which beside the parallel tests scans
+			// theirs too and stalls them.
 			r := newTestRuntime(t, Config{})
 			defer r.Close()
 			src := setup + `function loop(n) { for (var i = 0; i < n; i++) { ` + p.body + ` } }`
@@ -316,10 +318,14 @@ func shapeProgramsSrc(k int) string {
 // object made after had had a layout of its own, which no cache holds, and
 // a read of two objects built alike was megamorphic.
 func TestShapesReclaimed(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
-			t.Parallel()
+			// Serial: forces collections (runtime.GC), each a cycle over the
+			// whole process's heap, which beside the parallel tests scans
+			// theirs too and stalls them.
 			r := newTestRuntime(t, nativeConfig(native))
 			defer r.Close()
 			if _, err := r.Run(compileForTest(t, `function Node() { this.type = 0 }`)); err != nil {
@@ -356,10 +362,14 @@ func TestShapesReclaimed(t *testing.T) {
 // whose first transition was made weak, its shape alive, extends a copy of
 // its keys for another transition, not the array the live shape reads.
 func TestShapeSweepKeepsIdentity(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
-			t.Parallel()
+			// Serial: forces collections (runtime.GC), each a cycle over the
+			// whole process's heap, which beside the parallel tests scans
+			// theirs too and stalls them.
 			r := newTestRuntime(t, nativeConfig(native))
 			defer r.Close()
 			run := func(src string) string {

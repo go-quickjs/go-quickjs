@@ -86,7 +86,9 @@ func TestJITShapeReruns(t *testing.T) {
 // built after the sweep take the same layouts again (weakChild), so that no
 // guard of the code fails for them and nothing is compiled again.
 func TestJITShapeSweep(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	regBothMarkingParallel(t, func(t *testing.T) {
 		const src = `function make(i) { var o = {}; o.sa = i; o.sb = i + 1; return o }
 			function read(o) { return o.sa + o.sb }

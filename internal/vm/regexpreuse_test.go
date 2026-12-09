@@ -320,7 +320,9 @@ func regexpReuseSlotOf(t *testing.T, fn *bytecode.Function, name string) uint8 {
 // entry given by the program alone. Taken from the sites' addresses, which
 // sites met in an entry had depended on where the allocator put them.
 func TestRegExpReuseCollide(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	fn := compileForTest(t, reuseCollideSrc)
 	sa, sb := regexpReuseSlotOf(t, fn, "a"), regexpReuseSlotOf(t, fn, "b")
 	na, nb := 0, 0

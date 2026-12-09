@@ -26,7 +26,9 @@ import (
 // regular expression's code (jit.RawCode) was released by Close alone, so
 // that once such a runtime was collected its code's pages stayed mapped.
 func TestJITAbandonedRuntimeIsCollected(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

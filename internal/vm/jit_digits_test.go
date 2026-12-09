@@ -26,7 +26,9 @@ function odd(n) { conv = 0; return toInts(['12', { valueOf() { conv++; return 5 
 // Go refuses too, with the collector idle and marking; and a loop over
 // such strings makes no call of Go, where each conversion had been one.
 func TestJITDigitStringsConvertNatively(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

@@ -119,7 +119,9 @@ func TestShapeRerunsAlternating(t *testing.T) {
 	// as long, and slowed the rest.
 	for _, mode := range rerunModes {
 		t.Run(mode.name, func(t *testing.T) {
-			t.Parallel()
+			// Serial: forces collections (runtime.GC), each a cycle over the
+			// whole process's heap, which beside the parallel tests scans
+			// theirs too and stalls them.
 			r := newTestRuntime(t, Config{})
 			defer r.Close()
 			var fns []*bytecode.Function

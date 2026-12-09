@@ -741,7 +741,6 @@ internal/vm/host_hooks_test.go TestHostStackOverflow
 internal/vm/host_hooks_test.go TestHostStringsAndBigInts
 internal/vm/internal/nativegen/variant_test.go TestVariantOverrides
 internal/vm/iterclose_test.go TestIteratorsClosedBeforeFinally
-internal/vm/jit_abandoned_test.go TestJITAbandonedRuntimeIsCollected
 internal/vm/jit_accessorcall_test.go TestJITAccessorCalledNatively
 internal/vm/jit_accessorref_test.go TestJITAccessorReferenceRead
 internal/vm/jit_ageroom_test.go TestJITHeldWithinBudgetAfterALook
@@ -873,7 +872,6 @@ internal/vm/jit_determ_test.go TestJITReturnWorkIsItsSite
 internal/vm/jit_determ_test.go TestJITStringUnitsOutOfLine
 internal/vm/jit_determ_test.go TestJITTwoRuntimesCompileAlike
 internal/vm/jit_determ_test.go TestJITVictimsTieByMade
-internal/vm/jit_digits_test.go TestJITDigitStringsConvertNatively
 internal/vm/jit_dropped_test.go TestJITRegDroppedCodeExits
 internal/vm/jit_elem_test.go TestJITRegElementKinds
 internal/vm/jit_elem_test.go TestJITRegTypedKinds
@@ -942,8 +940,6 @@ internal/vm/jit_generic_test.go TestJITGenericCallsOfArrows
 internal/vm/jit_genmake_test.go TestJITGenMakeCallsNoGo
 internal/vm/jit_gennext_test.go TestJITGenNextCallsNoGo
 internal/vm/jit_gennext_test.go TestJITGenNextCollects
-internal/vm/jit_genstep_test.go TestJITGenDestructureCloses
-internal/vm/jit_genstep_test.go TestJITGenDestructureResumesNatively
 internal/vm/jit_genstep_test.go TestJITGenStepCallsNoGo
 internal/vm/jit_genstep_test.go TestJITGenStepCollects
 internal/vm/jit_genstep_test.go TestJITGenYieldRecordsWhileMarking

@@ -47,7 +47,9 @@ func TestBaselineFlushKeepsTypedCode(t *testing.T) {
 	}
 	for _, p := range paths {
 		t.Run(p.name, func(t *testing.T) {
-			t.Parallel()
+			// Serial: forces collections (runtime.GC), each a cycle over the
+			// whole process's heap, which beside the parallel tests scans
+			// theirs too and stalls them.
 			regBothMarking(t, func(t *testing.T) {
 				setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = true; c.jit.blBatch = -1 })
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))

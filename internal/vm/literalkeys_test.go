@@ -106,7 +106,9 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 // Objects that grow teach the room of the literals of their keys, and of no
 // others, however many they have.
 func TestLiteralKeysRoom(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `

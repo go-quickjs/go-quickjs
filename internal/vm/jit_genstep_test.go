@@ -74,7 +74,9 @@ function mixed(n) { let s = 0; for (let i = 0; i < n; i++) { const [a, b, c, d] 
 // been Go's, the generator's code entered by Go and left at each yield, and
 // the loop and the generator both judged slow.
 func TestJITGenDestructureResumesNatively(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -129,7 +131,9 @@ function closes(n) { let s = 0; for (let i = 0; i < n; i++) { const [a] = guarde
 // leave native code next to never, where each turn's close had been an
 // exit.
 func TestJITGenDestructureCloses(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap, which beside the parallel tests scans
+	// theirs too and stalls them.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
