@@ -1692,3 +1692,25 @@ Paths are relative to this repository; `go-intl:` paths are in
   example in a byte of `Object`'s padding. That touches the object's
   layout, its equality functions, the inliner's costs and the layout lock,
   so it is an item of its own.
+
+### KI-101 A failed write of lastIndex leaves the legacy statics as they were
+- **Where:** `internal/vm/builtins_regexp.go`, `regexpMatch`: exec of a
+  global or sticky RegExp writes `lastIndex` after a match, then records
+  the legacy statics (`takeLegacyMatch`). Where the write throws -- a
+  `lastIndex` made non-writable, a frozen RegExp -- the statics are not
+  recorded.
+- **Effect:** `RegExp.lastMatch`, `RegExp.$1` and the rest keep the match
+  before the call that threw. The legacy RegExp features proposal orders
+  it so: RegExpBuiltinExec updates the statics
+  (UpdateLegacyRegExpStaticProperties) after its step that Sets
+  `lastIndex`, which throws first. V8 records them before the write, and
+  Node 26 shows the failed call's match.
+- **Repro:** `/(x)/.exec("x"); var re = /(b)/g;
+  Object.defineProperty(re, "lastIndex", {writable: false, value: 0});
+  try { re.exec("abc") } catch (e) {} RegExp.lastMatch`
+- **Expected:** `"x"` by the proposal, which we give; `"b"` in Node.
+- **Status:** open, a choice between the proposal and V8 rather than a
+  bug: `TestRegExpStaticsWhenLastIndexThrows` pins the proposal's answer.
+  A change would go to exec's and the leaves' paths in Go; the JIT's
+  native routines leave a RegExp whose `lastIndex` cannot be written to
+  them.
