@@ -1344,8 +1344,10 @@ func armEmitWith(g *armGen) (*block, error) {
 		// value (rV0 and rV1) until contIn keeps it.
 		g.blCont = a.NewLabel()
 		a.Bind(g.blCont)
-		g.contIn()
+		var after Label
+		g.contIn(&after)
 		g.callerState(1)
+		a.Bind(after)
 		a.Br(8)
 		g.afterTail()
 	}

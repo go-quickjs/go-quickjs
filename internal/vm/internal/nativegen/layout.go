@@ -137,6 +137,10 @@ var lay *reader
 // generated from; size is type name's size.
 func off(name string) int32 { return lay.off(name) }
 
+// layJIT reports whether the layout read is a build's with the JIT, which
+// has the JIT's fields.
+func layJIT() bool { return lay.l.JITBuilt }
+
 func size(name string) int32 { return lay.size(name) }
 
 func (r *reader) miss(kind, name string) {

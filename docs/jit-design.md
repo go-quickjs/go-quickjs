@@ -3528,6 +3528,37 @@ the bridge's own cost, below).
    falls, about 2% more on asm_fib, whose stores to the stack and loads
    of its contexts' fields share their addresses' low 12 bits at some
    depths, the contexts' array stepping 0x198 bytes a page a level.
+   Then one return and the entry: every tier's return is one return --
+   the record in the handlers' shape (the continuation, the call, the
+   caller's window as its pointer word), the value in two registers, the
+   continuation reading what it needs of the record -- and the handlers
+   enter optimized code with no frame of their own, as V8's `Call`
+   builtin jumps to optimized code with the frame's linkage alone: the
+   bridge's adapter, its swapped continuation and the half-made frame
+   gone, a continuation's one test of a level ended (R9, the ended
+   level's context) sending it to the level's end, which lets the level
+   go and reloads the registers the handlers keep. A level gets a frame
+   of the handlers' where it calls them (made natively) or Go takes it
+   over (made by Go). Not yet: a level that keeps its arguments or is a
+   construction leaves its calls by the handlers to Go, which takes it
+   over first (a native frame of those kinds needs the barrier's stores
+   where the handlers' barrier routine cannot run); Go's own entries
+   returning through a record (the JSEntry routine) follow. Measured
+   on a Ryzen 5 3600 against the code before (placements, four a side;
+   steady and first+steady): the micro-benchmarks' geomean 1.000 with
+   the JIT and without; the call rows asm_fib -3.6%, closure_tiny_call
+   -3.5%, method_call +1.1%, call_fib +0.9%, call_mutual -0.1%,
+   func_call -0.2%; regexp_test +8.6% at every placement with its loop
+   the same code (placement) and subclass_new2 +4.7%, of which the
+   per-call cost below explains about 1.5%. Are We Fast Yet with the
+   JIT +0.6% / +0.7%, without +0.1% / +0.2%; the V8 suite with the JIT
+   -0.3% / +0.8% (Splay -4.5%), without 0.0% / +0.5%; Octane with the
+   JIT -1.0% / 0.0% (Splay -8.5%, RegExp -4.0%); ssr +0.7% / +0.5%;
+   Web Tooling without the JIT -0.2%, with it level (20 processes a
+   side: prepack +0.8%, lebab +0.2%, babylon +0.2%, uglify-js +0.4%).
+   What an optimized call pays for it, on amd64: an xor of RBX at the
+   site, a compare and a branch at the entry, and two moves at the
+   return.
 2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
    served by the holder and the chain's validity cell; reads on
    strings, numbers and booleans through the megamorphic cache by their

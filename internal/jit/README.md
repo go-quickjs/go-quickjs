@@ -6098,9 +6098,8 @@ site, the window kept in an SSE register for them, and asm_fib's calls
 7.5% slower on a Zen 2. Go's call of a callee with no call entry writes
 it where it makes the callee's frame (enterExit); the bridge, which
 enters a level from the handlers with their record written, gives the
-call entry the words that record holds -- its adapter's continuation,
-the handlers' call and caller's window -- which the writes leave as they
-are. The handlers' records also hold the caller's closure (- 24); an
+call entry the words that record holds -- the handlers' continuation,
+call and caller's window -- which the writes leave as they are. The handlers' records also hold the caller's closure (- 24); an
 optimized level's closure is its context's, and Go reads a record's
 closure and call words only of the handlers' records (a check in the
 package's tests, nativeRecordCheck). Every slot a native frame writes
@@ -6123,12 +6122,11 @@ scratch, takes the window into R12 and reads the record's call into RBX
 A generator's code with a generator entry runs on the generator's own
 values, with no record below them, and returns to its context's
 `ReturnTo` instead (mir's recordReturns); the VM finds a level's
-continuation, to rewrite it or to go on there, by jitCallBack. Until the
-handlers enter optimized code at an entry of its own -- which brings the
-level's depth, counted at the entry, as the handlers count theirs -- the
-bridge keeps the handlers' continuation of the level's record (`InWords`'
-`BridgeBack`) and writes its adapter's there, which the adapter, or Go
-taking the level over, writes back. The record
+continuation, to rewrite it or to go on there, by jitCallBack. A level
+the handlers entered returns to their continuation as any return does,
+R9 (X5) its context, which mir's return leaves there (the handlers'
+return leaves 0): the continuation's one test of it, and the level's end
+(nativegen's levelEnd) where it is set (docs/calls.md). The record
 lies in the caller's frame's last two slots, dead across the call -- a call
 register code gives a window of its own (ssa.CallSite's Window) has its
 window above every register live across it -- as the interpreter's record
@@ -6646,20 +6644,27 @@ invalidation, a park and an unpark, a flush, a slow judgment and its
 retry, a compile due again, a callee left to Go), and asks the runtime's
 state itself (the JIT on, a context free, the contexts' stack and
 scope), V8-like as a function's code field is set by V8's install,
-deoptimization and flush; the handler makes the callee's frame as for
-any call, and `bridgeIn` enters the code in the next free context,
-whose `Native` names the native context the call was made on; a level's
-native return comes to `bridgeAdapter`, which lets the level go and pops
-the record as `ret` does. Calls through `Function.prototype.call`,
-constructions -- the receiver made as Go's construction makes it
-(`regCtorThis`), the result by the construction's rule at the adapter,
+deoptimization and flush; the handler writes the callee's frame record
+as for any call but makes no frame of its own -- V8-like, as V8's `Call`
+builtin jumps to optimized code with the frame's linkage alone -- and
+`bridgeIn` enters the code in the next free context, whose `Native`
+names the native context the call was made on; a level's native return
+comes to the record's continuation, whose test of R9 sends it to
+`levelEnd`, which lets the level go (docs/calls.md). Calls through
+`Function.prototype.call`, constructions -- the receiver made as Go's
+construction makes it (`regCtorThis`), the result by the construction's
+rule at the level's end,
 a constructor whose compile is queued left to Go before its object is
 made -- and callees that keep their arguments (copied into the context's
 `Args`) are entered so too; a call the check refuses runs in place where
 Go would decline the code, or is Go's (`nativeJITCall`). Where a level
 the bridge entered leaves for Go -- an exit, a call of Go its code makes
-itself -- Go takes it over first (vm's `jitBridgeTake`): a run of Go's
-driven by the loop from there, of the code its context names
+itself -- Go takes it over first (vm's `jitBridgeTake`), its frame made
+the handlers' then (`jitBridgeFrame`) where a call of it by the handlers
+has not made it already (nativegen's `levelFrame`, a call's frame made
+natively at its first `jitIn`; a level that keeps its arguments or is a
+construction leaves such a call to Go, which takes it over first): a run of Go's driven by the loop from there, of
+the code its context names
 (`jitRegCodeNamed`), not its function's, which Go may have let go of
 while the level ran. docs/calls.md, "The bridge" and "Judging code the
 bridge enters", is its design.

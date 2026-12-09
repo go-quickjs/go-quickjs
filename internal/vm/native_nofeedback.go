@@ -39,6 +39,10 @@ var nativeJITBack uintptr
 // loop without the feedback dispatcher, whose block holds levelBack.
 var nativeJITLevelBack uintptr
 
+// nativeLevelEnd is 0: no level of optimized code the handlers enter
+// without the feedback dispatcher, whose block holds the routine.
+var nativeLevelEnd uintptr
+
 // nativeJITCompare is 0: no native comparison's routine without the
 // feedback dispatcher, whose block holds it.
 var nativeJITCompare uintptr

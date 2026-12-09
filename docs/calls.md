@@ -176,10 +176,10 @@ method's, a call through Function.prototype.call -- the callee one
 register on, its this the call's first operand, coerced as the site's
 cache says (`through`) -- and a construction of a base constructor with
 no fields to initialize, its object made first as the interpreter's
-construction makes it (`nativeNew`), the frame a construction's, whose
-result the bridge's return makes: what is not an object returned gives
-the object (`bridgeAdapter`), as V8's `JSConstructStubGeneric` enters
-whatever code a constructor has. A derived class's constructor, or one
+construction makes it (`nativeNew`), the level a construction, whose
+result the level's end makes: what is not an object returned gives the
+object (`levelEnd`), as V8's `JSConstructStubGeneric` makes its result
+after whatever code a constructor has returns. A derived class's constructor, or one
 that reads `new.target`, is Go's, as before: the bridge's link is given
 to neither (`jitBridgeLink`), nor to a callee that keeps its arguments.
 The plain handlers, which the interpreter's calls are made by, are as
@@ -385,22 +385,51 @@ keeps the runtime's state -- the JIT on, a context, the stack and scope
 code's word against its state at each turn's end, install and look of
 the cache (`jitBridgeWordsCheck`).
 
-Then the handler makes the callee's frame as for any call, its record
-returning to the caller's continuation, and `bridgeIn` enters the code's
-call entry (`jitRegEntry.inEntry`) in the next context
-(`ssaCtxs[ctxTop]`), as a native caller of the optimizing tier enters
-it, its return an adapter that lets the level go and pops the record as
-`ret` does. The level's bounds -- how many levels its inlined frames and
-calls in tail position may take, from the level and the VM's frame
-depth -- `bridgeIn` makes only where the level or the depth differs from
-the last entry's (`jitState`'s `boundsKey`, which each of Go's writes of
-the bounds resets).
+Then the handler writes the callee's frame record, as for any call, and
+makes no frame of its own: V8-like, as V8's `Call` builtin jumps to a
+function's optimized code with the frame's linkage alone. Its copy of
+the call's entry (`enterLevel`) makes the window -- the this, the
+arguments it keeps on the argument stack, the bindings past them
+undefined, the checks of the stack's room and the frame limit -- but no
+Go frame, raises neither depth, and `bridgeIn` enters the code's call
+entry (`jitRegEntry.inEntry`) in the next context (`ssaCtxs[ctxTop]`),
+as a native caller of the optimizing tier enters it, with what the copy
+said of the level -- the arguments it keeps, whether it is a
+construction -- in the context (`abi.InWords`' `LevelKept`,
+`LevelCtor`). The level's return is every return: to the record's
+continuation, where `contIn` finds a level ended by R9 (X5), its
+context, which mir's return leaves there and the handlers' `retPop`
+leaves 0 -- one test a return, the native context then the level's
+`Native` -- and goes to `levelEnd`, which lets the level go: the
+contexts' top, the bridged count, the arguments kept given back, a
+construction's result made, the stack's top the caller's, and the
+registers the handlers keep that the code does not (the table, the tag
+base and the barrier's flag, the budget), as V8's interpreter reloads its
+registers after a call. The caller's state is the top frame's still, so
+the continuation goes on past its `callerState`. The level counts as one
+frame in its bounds -- how many levels its inlined frames and calls in
+tail position may take, from the level and the VM's frame depth with the
+level's own frame in it -- which `bridgeIn` makes only where the level
+or that depth differs from the last entry's (`jitState`'s `boundsKey`,
+which each of Go's writes of the bounds resets).
+
+Where the level needs a frame of the handlers', it gets one then. A
+call it makes by the handlers (`jitIn`) makes its frame first, on top of
+the caller's, as the call handler makes one (`levelFrame`, the context's
+`LevelFramed`), which its end pops, back at the continuation's
+`callerState`; a level that keeps its arguments or is a construction
+leaves such a call to Go. Go's take-over of the level -- at a call of
+Go, an exit, a throw -- makes it (`jitBridgeFrame`): the Go frame at the
+depth, a call's, a construction's or an entered one's with the
+arguments the argument stack keeps, the depths one more, the native
+context's top frame the level's, which then ends as the handlers' frames
+end.
 
 A call the check refuses runs in place where Go would not enter the
-code either (`inPlaceCheck`): the frame made as for any call, and its
-first instruction dispatched by the caller's table, where the check's
-answer (the context's `inPlace`) has `bridgeIn` dispatch it rather than
-enter the code. So run are
+code either (`inPlaceCheck`): a copy of the call's entry of its own
+makes the frame as for any call and dispatches its first instruction by
+the caller's table (`inPlaceIn`), the call counted as the check's answer
+(the context's `inPlace`) says. So run are
 
 - a leaf whose code the cache holds and has not parked, which Go answers
   without the code (`rhCallW`), its code Go's or its native callers'

@@ -295,9 +295,21 @@ type nativeCtx struct {
 	jitL uintptr
 	_    uintptr
 	jitE regCallCache
+	// levelKept and levelCtor are what enter's copy for a level of
+	// optimized code the handlers enter with no frame of their own
+	// (enterLevel) hands its entry (bridgeIn), which keeps them in the
+	// level's context (abi.InWords' LevelKept, LevelCtor): how many
+	// arguments it keeps on the runtime's argument stack, one more than
+	// their count where it keeps them (0 for none), and whether it is a
+	// construction.
+	levelKept, levelCtor uint64
+	// levelEnd is the routine a continuation of the handlers' goes to
+	// where such a level has ended (nativegen's levelEnd): the feedback
+	// dispatcher's block's, 0 without it.
+	levelEnd uintptr
 	// Words no code reads, which keep the words after them where the
 	// handlers read them.
-	_ [18]uint64
+	_ [15]uint64
 	// inPlace says the bridge's check (bridgeCheck) found a callee whose
 	// calls go to the JIT to run in place, by the handlers, rather than
 	// by its code or by Go: a leaf, or code judged slow at its entries.

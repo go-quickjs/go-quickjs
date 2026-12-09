@@ -173,6 +173,73 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 	}
 }
 
+// jitBridgeFrame makes the frame of the level whose context is c, which
+// the handlers of native context n entered with no frame of their own
+// (enterLevel), theirs, as their call handler makes one (enter): the Go
+// frame at the runtime's depth, one more, its closure, function and
+// window, its kind a call's, a construction's (LevelCtor: its new.target
+// its function) or an entered frame's with the arguments it keeps on the
+// argument stack (its context's LevelKept); the native context's depth one
+// more, its top frame this one (nativeSetState). A level a call of which
+// by the handlers made a frame of theirs already (LevelFramed) has it.
+//
+//go:nocheckptr
+func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context) {
+	in := c.In
+	if in.LevelFramed != 0 {
+		// A call it made by the handlers made it a frame of theirs
+		// (nativegen's levelFrame): the native context's top frame.
+		in.LevelFramed, in.LevelKept, in.LevelCtor = 0, 0, 0
+		return
+	}
+	wb := int(c.Base)
+	cl := (*closure)(c.Closure)
+	rc := cl.reg
+	off := r.frameDepth - r.frameBase
+	if uint(off) >= uint(len(r.cur)) {
+		r.seekFrameBlock()
+		off = r.frameDepth - r.frameBase
+	}
+	r.frameDepth++
+	if r.frameDepth > r.frameHigh {
+		r.frameHigh = r.frameDepth
+	}
+	f := &r.cur[off]
+	f.cl = cl
+	f.callee = (*Object)(r.stack[wb].ref)
+	f.base = wb
+	f.pc = 0
+	if len(f.openUpvalues) != 0 {
+		f.openUpvalues = f.openUpvalues[:0]
+	}
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || f.native != "" || f.args != nil {
+		regClearFrame(f)
+	}
+	f.newTarget = Undefined
+	f.regKind = regFrameCall
+	if in.LevelKept != 0 {
+		// The arguments enter's copy kept on the argument stack (keepArgs),
+		// one fewer than LevelKept.
+		k := int(in.LevelKept) - 1
+		f.regKind = regFrameEnter
+		top := len(r.argStack)
+		f.args = r.argStack[top-k : top : top]
+		p := int(rc.params)
+		f.locals = r.stack[wb+2 : wb+2+p : wb+2+p]
+	}
+	if in.LevelCtor != 0 {
+		f.regKind = regFrameConstruct
+		f.newTarget = Obj(f.callee)
+	}
+	in.LevelKept, in.LevelCtor = 0, 0
+	if n.framed == n.depth {
+		n.framed++
+	}
+	n.depth++
+	n.topOK = 0
+	nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[wb])), f, cl, rc)
+}
+
 // jitBridgeTake makes level idx, the bridge's entry of the code from the
 // handlers of native context n, a run of Go's, as jitRegStretch makes one
 // before it enters the code: the callee's frame made (it is n's top), the
@@ -190,11 +257,13 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	c := s.ssaCtxs[idx]
 	c.Native = 0
 	s.bridged--
+	// The level the handlers entered with no frame of their own (their
+	// call handlers' enterLevel): its frame theirs from here, made as
+	// their call makes one, the native context's top frame, which ends
+	// as their frames end (nativeEndFrame), its record the one the call
+	// wrote.
+	r.jitBridgeFrame(n, c)
 	top := r.nativeTop(n.st, n)
-	// The frame's record's continuation the handlers' again, which the
-	// bridge kept (abi.InWords' BridgeBack) where it wrote its adapter's:
-	// the frame ends as the handlers' frames end, not by the adapter.
-	*r.jitRecordBack(uint64(top.wb)) = c.In.BridgeBack
 	f, rc := top.f, top.c
 	// The code the level runs, which its context names (jitRegCodeNamed),
 	// as a native call's level's is found: its function's may be other

@@ -186,9 +186,13 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).hasInst) != 728 ||
 		unsafe.Offsetof((*nativeCtx)(nil).hole) != 88 ||
 		unsafe.Offsetof((*nativeCtx)(nil).ic) != 40 ||
+		unsafe.Offsetof((*nativeCtx)(nil).inPlace) != 1728 ||
 		unsafe.Offsetof((*nativeCtx)(nil).ip) != 0 ||
 		unsafe.Offsetof((*nativeCtx)(nil).iterResFn) != 592 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitCallFn) != 608 ||
+		unsafe.Offsetof((*nativeCtx)(nil).levelCtor) != 1592 ||
+		unsafe.Offsetof((*nativeCtx)(nil).levelEnd) != 1600 ||
+		unsafe.Offsetof((*nativeCtx)(nil).levelKept) != 1584 ||
 		unsafe.Offsetof((*nativeCtx)(nil).litFn) != 576 ||
 		unsafe.Offsetof((*nativeCtx)(nil).made) != 200 ||
 		unsafe.Offsetof((*nativeCtx)(nil).miss) != 616 ||

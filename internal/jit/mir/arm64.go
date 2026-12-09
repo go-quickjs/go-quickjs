@@ -1994,11 +1994,13 @@ func (c *a64Compiler) returnTail() {
 	c.a.Store(a64Ctx, abi.OffLive, arm64.ZR)
 	// As amd64's: every return's registers -- X4 the window that ended,
 	// the caller's window in a64Locals, the value in a64RetNum and
-	// a64RetRef -- and an optimized caller's context.
-	const ended = arm64.Reg(4)
+	// a64RetRef, X5 the context of the level that ended -- and an
+	// optimized caller's context.
+	const ended, endedCtx = arm64.Reg(4), arm64.Reg(5)
 	c.a.MovRR(ended, a64Locals)
 	c.a.Load(a64CallLink, ended, -2*vs+c.enc.NumOffset)
 	c.a.Load(a64Locals, ended, -vs+c.enc.RefOffset)
+	c.a.MovRR(endedCtx, a64Ctx)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
 	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
 	c.a.Br(a64CallLink)

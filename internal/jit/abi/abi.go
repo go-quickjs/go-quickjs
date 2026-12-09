@@ -868,11 +868,13 @@ type InWords struct {
 	InDepth0, InDepth, InLazy0, InTop0     uintptr
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
 	InLive, InCmpSt, InCmpStage, InFramed  uintptr
-	// BridgeBack is the continuation of the frame record below the
-	// window of a level the bridge entered (the VM's bridgeIn), whose
-	// return the bridge's adapter takes instead, writing it there again
-	// before the handlers' return reads it.
-	BridgeBack uintptr
+	// LevelKept, LevelCtor and LevelFramed describe a level the handlers
+	// entered with no frame of their own (the VM's bridgeIn), for its end
+	// (the handlers' levelEnd) and Go's take-over of it: the arguments it
+	// keeps on the VM's argument stack, one more than their count where it
+	// keeps them; whether it is a construction; and whether a call it made
+	// by the handlers made it a frame of theirs (jitLevel's levelFrame).
+	LevelKept, LevelCtor, LevelFramed uintptr
 }
 
 // SpillAt is the address of spill slot n: in Spill, or past it in
@@ -1538,7 +1540,9 @@ var (
 	OffInCmpSt     = int32(unsafe.Offsetof(InWords{}.InCmpSt))
 	OffInCmpStage  = int32(unsafe.Offsetof(InWords{}.InCmpStage))
 	OffInFramed    = int32(unsafe.Offsetof(InWords{}.InFramed))
-	OffBridgeBack  = int32(unsafe.Offsetof(InWords{}.BridgeBack))
+	OffLevelKept   = int32(unsafe.Offsetof(InWords{}.LevelKept))
+	OffLevelCtor   = int32(unsafe.Offsetof(InWords{}.LevelCtor))
+	OffLevelFramed = int32(unsafe.Offsetof(InWords{}.LevelFramed))
 	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
 	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
 	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))

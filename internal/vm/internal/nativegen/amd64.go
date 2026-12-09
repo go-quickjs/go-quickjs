@@ -49,12 +49,15 @@ type nativeGen struct {
 	// it has none.
 	op        bytecode.ROp
 	megaEntry [3]Label
-	// adapter is, where the variant makes the bridge (bridges), the
-	// routine a level the bridge entered returns to (bridgeAdapter);
 	// bridging says enter is emitted as the bridge's copy (bridgeTry),
-	// which ends in bridgeEnter rather than the callee's dispatch.
-	adapter  Label
-	bridging bool
+	// which makes no frame of the handlers' and ends in bridgeEnter
+	// rather than the callee's dispatch; inPlace, as the copy for a
+	// callee the bridge's check runs in place (inPlaceCheck), which makes
+	// its frame and dispatches its first instruction, the call counted
+	// (inPlaceIn).
+	bridging, inPlace bool
+	// levelEndL is the bridge's block's levelEnd routine's label.
+	levelEndL Label
 	// bridgeCheckL and bridgeInL are the feedback variant's bridge
 	// routines' labels.
 	bridgeCheckL, bridgeInL Label
@@ -179,6 +182,10 @@ func (g *nativeGen) throwPrefix(cont Label) {
 // instruction: the owned variant's at the callee's entry word, its
 // baseline code's start, where it has one, ncCC its closureCode's.
 func (g *nativeGen) enterDispatch() {
+	if g.inPlace {
+		g.inPlaceIn()
+		return
+	}
 	if g.bridging {
 		if g.jitting {
 			// The native Call's of optimized code (jitCall): the level

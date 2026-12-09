@@ -1565,8 +1565,10 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Align(16)
 		g.blCont = a.NewLabel()
 		a.Bind(g.blCont)
-		g.contIn()
+		var after Label
+		g.contIn(&after)
 		g.callerState(1)
+		a.Bind(after)
 		a.JmpReg(R14)
 		g.afterTail()
 	}

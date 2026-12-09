@@ -2019,12 +2019,15 @@ func (c *compiler) returnTail() {
 	c.a.StoreImm(regCtx, abi.OffLive, 0)
 	// Every return's registers, the handlers' retPop's too: R8 the window
 	// that ended, the caller's window in the window's register, the value
-	// in retNum and retRef; and an optimized caller's context, the context
-	// before this one. A continuation that needs the record's call reads it
-	// below R8 itself.
+	// in retNum and retRef, and R9 the context of the level that ended
+	// (the handlers' 0), which a continuation of the handlers' finds the
+	// native context that entered it by (its Native); and an optimized
+	// caller's context, the context before this one. A continuation that
+	// needs the record's call reads it below R8 itself.
 	c.a.MovRR(amd64.R8, regLocals)
 	c.a.Load(callLink, amd64.R8, -2*vs+c.enc.NumOffset)
 	c.a.Load(regLocals, amd64.R8, -vs+c.enc.RefOffset)
+	c.a.MovRR(amd64.R9, regCtx)
 	c.a.Load(regCtx, regCtx, abi.OffPrev)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	c.a.JmpReg(callLink)

@@ -2,6 +2,7 @@ package nativegen
 
 import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
 
@@ -435,7 +436,7 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	noThis, noTop, loop, loopEnd, skip, high := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// A callee whose calls go to the JIT (closureCode's jitEnters), as
 	// amd64's: nativeJITCall's, called with no exit.
-	if !g.bridging && !g.jitting {
+	if !g.bridging && !g.jitting && !g.inPlace {
 		a.Load(r8, rC, offECl)
 		a.Load(r8, r8, offClCode)
 		g.addMem(r8, rCtx, ncCCBase)
@@ -482,22 +483,30 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	a.BCond(GE, g.ex(9))
 	g.cmpMemImm(r9, offRtInterrupt, 1)
 	a.BCond(LE, g.ex(10))
-	// The Go frame at the depth, in the block at hand or a later one, as
+	// The bridge's copy makes no frame of the handlers' (frameless), as
 	// amd64's.
-	other, slot := a.NewLabel(), a.NewLabel()
-	a.Load(r8, r9, offRtFrameBase)
-	a.Op(Sub, rS, rD, r8, true)
-	g.cmpMem(rS, r9, offRtCur+8)
-	a.BCond(HS, other)
-	a.MovImm(r8, uint64(sizeFrame))
-	a.Mul(rS, rS, r8)
-	g.addMem(rS, r9, offRtCur)
-	a.Bind(slot)
-	g.outOfLine(func() { g.otherBlock(other, slot) })
+	frameless := g.bridging
+	if !frameless {
+		// The Go frame at the depth, in the block at hand or a later one,
+		// as amd64's.
+		other, slot := a.NewLabel(), a.NewLabel()
+		a.Load(r8, r9, offRtFrameBase)
+		a.Op(Sub, rS, rD, r8, true)
+		g.cmpMem(rS, r9, offRtCur+8)
+		a.BCond(HS, other)
+		a.MovImm(r8, uint64(sizeFrame))
+		a.Mul(rS, rS, r8)
+		g.addMem(rS, r9, offRtCur)
+		a.Bind(slot)
+		g.outOfLine(func() { g.otherBlock(other, slot) })
+	}
 	// A call's frame that keeps no arguments, whose Go frame Go makes from
 	// its record (nativeMake), as amd64's; what a frame that keeps them
 	// alone needs out of line (args).
 	lazy := mode == enterCall || mode == enterThrough || mode == enterApply
+	if frameless {
+		lazy = false
+	}
 	args := func(at, back Label, f func()) {
 		switch {
 		case !lazy:
@@ -520,17 +529,8 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	if lazy {
 		a.Store(rCtx, scr(sNF), rS)
 	}
-	args(a.NewLabel(), a.NewLabel(), func() {
-		// What a frame's last user left set: one test of the five words or'd.
-		a.Load(r8, rS, offFThisRef)
-		for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
-			a.Load(r9, rS, off)
-			a.Op(Orr, r8, r8, r9, true)
-		}
-		a.Cbnz(r8, g.ex(12), true)
-		a.Store(rCtx, scr(sNF), rS)
-		// The arguments an entered frame keeps go on the runtime's argument
-		// stack, which must have the room: Go grows it.
+	if frameless {
+		// The kept arguments' room on the argument stack, which Go grows.
 		noKeep := a.NewLabel()
 		g.entJump(EQ, noKeep)
 		a.Load(r9, rCtx, ncRT)
@@ -541,7 +541,30 @@ func (g *armGen) enter(mode int, jitCall Label) {
 		g.cmpMem(rC, r9, offRtArgStack+16)
 		a.BCond(HI, g.ex(14))
 		a.Bind(noKeep)
-	})
+	} else {
+		args(a.NewLabel(), a.NewLabel(), func() {
+			// What a frame's last user left set: one test of the five words or'd.
+			a.Load(r8, rS, offFThisRef)
+			for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
+				a.Load(r9, rS, off)
+				a.Op(Orr, r8, r8, r9, true)
+			}
+			a.Cbnz(r8, g.ex(12), true)
+			a.Store(rCtx, scr(sNF), rS)
+			// The arguments an entered frame keeps go on the runtime's argument
+			// stack, which must have the room: Go grows it.
+			noKeep := a.NewLabel()
+			g.entJump(EQ, noKeep)
+			a.Load(r9, rCtx, ncRT)
+			g.cmpMemImm(r9, offRtArgStack, 0)
+			a.BCond(EQ, g.ex(14))
+			a.Load(rC, r9, offRtArgStack+8)
+			g.addMem(rC, rCtx, scr(sArgc))
+			g.cmpMem(rC, r9, offRtArgStack+16)
+			a.BCond(HI, g.ex(14))
+			a.Bind(noKeep)
+		})
+	}
 
 	// Nothing is written before here. The this the cache gives.
 	a.Load(r9, rCtx, scr(sKind))
@@ -608,6 +631,10 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	a.AddImm(rC, rC, 1, true)
 	a.B(loop)
 	a.Bind(loopEnd)
+	if frameless {
+		g.enterLevel(mode)
+		return
+	}
 	// The depth.
 	a.Load(r9, rCtx, ncRT)
 	g.incMem(r9, offRtFrameDepth, 1)
@@ -1223,6 +1250,7 @@ func (g *armGen) retPop() {
 	a.MovRR(r8, rRegs)
 	a.Load(rC, r8, recBase)
 	a.Load(rJ, r8, recRet)
+	a.MovRR(r9, ZR)
 	a.Br(rJ)
 }
 
@@ -1303,16 +1331,45 @@ func (g *armGen) record(mode int, win int32) {
 	a.AddImm(rW, rS, recClos, true)
 	a.Load(rC, rCtx, ncCl)
 	g.ptrTo()
+	if g.bridging {
+		// No frame of the handlers' (enterLevel), as amd64's.
+		return
+	}
 	g.incMem(rCtx, ncDepth, 1)
 	g.storeImm(rCtx, ncTopOK, 0)
+}
+
+// enterLevel is amd64's: enter's end in the bridge's copy, the frame
+// record written, the callee's code entered with it alone, rRegs its
+// window, what the level keeps and whether it is a construction handed to
+// its entry (bridgeIn) in the native context.
+func (g *armGen) enterLevel(mode int) {
+	a := g.a
+	g.record(mode, scr(sWin))
+	kept := a.NewLabel()
+	a.MovImm(rC, 0)
+	g.entJump(EQ, kept)
+	a.Load(rC, rCtx, scr(sArgc))
+	a.AddImm(rC, rC, 1, true)
+	a.Bind(kept)
+	a.Store(rCtx, off("nativeCtx.levelKept"), rC)
+	if mode == enterNew {
+		g.storeImm(rCtx, off("nativeCtx.levelCtor"), 1)
+	} else {
+		g.storeImm(rCtx, off("nativeCtx.levelCtor"), 0)
+	}
+	a.Load(rRegs, rCtx, scr(sWin))
+	g.enterDispatch()
 }
 
 // cont is an interpreted caller's continuation, as amd64's: the value, the
 // caller's window and its call where it reads them (contIn).
 func (g *armGen) cont(dstA bool, post func()) {
 	a := g.a
-	g.contIn()
+	var after Label
+	g.contIn(&after)
 	g.callerState(1)
+	a.Bind(after)
 	a.Load(rW, rIP, 0)
 	if dstA {
 		g.regA(rD)
@@ -1333,12 +1390,41 @@ func (g *armGen) cont(dstA bool, post func()) {
 // contIn is amd64's: the value in rV0 and rV1 kept in the scratch's sV0
 // and sV1, the caller's window, in rC, in rRegs, and the record's call,
 // below r8, in rIP.
-func (g *armGen) contIn() {
+//
+// A level of optimized code the handlers entered with no frame of their
+// own returns here too, as amd64's: r9 its context (mir's returnTail; the
+// handlers' return leaves it 0), the native context its Native, on at the
+// bridge's block's levelEnd routine, back at after past the caller's
+// state, or at the continuation's callerState, the scratch's sI, where
+// the level had a frame of the handlers' (its context's LevelFramed).
+func (g *armGen) contIn(after *Label) {
 	a := g.a
-	a.Store(rCtx, scr(sV0), rV0)
-	a.Store(rCtx, scr(sV1), rV1)
-	a.MovRR(rRegs, rC)
-	a.Load(rIP, r8, recPC)
+	in := func() {
+		a.Store(rCtx, scr(sV0), rV0)
+		a.Store(rCtx, scr(sV1), rV1)
+		a.MovRR(rRegs, rC)
+		a.Load(rIP, r8, recPC)
+	}
+	if after == nil {
+		in()
+		return
+	}
+	*after = a.NewLabel()
+	ended, back, state := a.NewLabel(), *after, a.NewLabel()
+	a.Cbnz(r9, ended, true)
+	in()
+	a.Bind(state)
+	g.outOfLine(func() {
+		a.Bind(ended)
+		a.MovRR(rD, r9)
+		a.Load(rCtx, rD, abi.OffNative)
+		in()
+		a.Adr(rT, state)
+		a.Store(rCtx, scr(sI), rT)
+		a.Adr(r9, back)
+		a.Load(rJ, rCtx, off("nativeCtx.levelEnd"))
+		a.Br(rJ)
+	})
 }
 
 // callerState makes the frame whose window is rRegs the top frame again,

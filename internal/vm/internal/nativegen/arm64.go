@@ -105,11 +105,10 @@ type armGen struct {
 	// link elsewhere, holds the value's first word there.
 	owned  bool
 	blCont Label
-	// adapter, bridging, bridgeCheckL and bridgeInL are amd64's: the
-	// bridge's.
-	adapter                 Label
-	bridging                bool
-	bridgeCheckL, bridgeInL Label
+	// bridging, inPlace, bridgeCheckL, bridgeInL and levelEndL are
+	// amd64's: the bridge's.
+	bridging, inPlace                  bool
+	bridgeCheckL, bridgeInL, levelEndL Label
 	// jitting, jitInL, jitInFastL, jitBackL and levelBackL are amd64's:
 	// jitIn's.
 	jitting                                  bool
@@ -202,6 +201,10 @@ func (g *armGen) throwPrefix(cont Label) {
 // enterDispatch is amd64's: the callee's entry word, where the owned
 // variant enters one that has baseline code.
 func (g *armGen) enterDispatch() {
+	if g.inPlace {
+		g.inPlaceIn()
+		return
+	}
 	if g.bridging {
 		if g.jitting {
 			// The native Call's of optimized code, as amd64's.

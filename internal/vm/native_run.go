@@ -479,6 +479,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.cntExits = uintptr(unsafe.Pointer(r.nativeCounts))
 	ctx.disp = r.nativeDispatch()
 	ctx.bridge, ctx.bridgeIn = nativeBridgeFor(ctx.disp)
+	ctx.levelEnd = nativeLevelEnd
 	ctx.table = ctx.disp.addr
 	ctx.objBits = objectBits
 	ctx.tagBase = tagBase

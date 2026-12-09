@@ -27,10 +27,18 @@ func (g *armGen) bridgeCallAs(mode int) {
 	a.Bind(back)
 	a.Cbnz(rD, copyAt, false)
 	g.outOfLine(func() {
+		inPlaceAt := a.NewLabel()
 		a.Bind(copyAt)
+		a.CmpImm(rD, 2, false)
+		a.BCond(EQ, inPlaceAt)
 		g.bridging = true
 		g.enter(mode, copyAt)
 		g.bridging = false
+		// A callee the check runs in place, as amd64's.
+		a.Bind(inPlaceAt)
+		g.inPlace = true
+		g.enter(mode, inPlaceAt)
+		g.inPlace = false
 	})
 }
 
@@ -186,38 +194,40 @@ func (g *armGen) bridgeEnter() {
 	g.a.Br(rJ)
 }
 
-// bridgeIn is amd64's.
-func (g *armGen) bridgeIn() {
+// inPlaceIn is amd64's: the in-place copy's end, the call counted, the
+// callee's first instruction dispatched.
+func (g *armGen) inPlaceIn() {
 	a := g.a
-	same, changed := a.NewLabel(), a.NewLabel()
-	a.Bind(g.bridgeInL)
-	// A callee the check runs in place (inPlaceCheck): the call counted
-	// where the check says, its first instruction dispatched as a call
-	// handler dispatches it.
-	notIn, uncounted := a.NewLabel(), a.NewLabel()
+	uncounted := a.NewLabel()
 	a.Load(r8, rCtx, off("nativeCtx.inPlace"))
-	a.Cbz(r8, notIn, true)
 	a.Store(rCtx, off("nativeCtx.inPlace"), ZR)
 	a.CmpImm(r8, 1, true)
 	a.BCond(EQ, uncounted)
 	g.incMem(r8, 0, 1)
 	a.Bind(uncounted)
 	g.dispatch()
-	a.Bind(notIn)
+}
+
+// bridgeIn is amd64's: rRegs the callee's window, below which enter's
+// copy wrote the frame record, whose continuation the level returns to.
+func (g *armGen) bridgeIn() {
+	a := g.a
+	same, changed := a.NewLabel(), a.NewLabel()
+	a.Bind(g.bridgeInL)
 	a.Load(rS, rCtx, ncRT)
 	a.Load(r9, rS, rtRel(off("Runtime.jit")))
 	a.Load(r8, r9, off("jitState.ctxTop"))
 	a.Load(rC, r9, off("jitState.ssaCtxs"))
 	a.LoadIdx(rD, rC, r8, true)
-	// The level returns to the adapter, its record's continuation kept,
-	// as amd64's.
-	a.Load(rC, rRegs, -32)
-	a.Load(rW, rD, abi.OffIn)
-	a.Store(rW, abi.OffBridgeBack, rC)
-	a.Adr(rC, g.adapter)
-	a.Store(rRegs, -32, rC)
 	g.incMem(r9, off("jitState.bridged"), 1)
 	g.incMem(r9, off("jitState.bridgeIns"), 1)
+	// What enter's copy said of the level, kept in its context.
+	a.Load(rW, rD, abi.OffIn)
+	a.Load(rC, rCtx, off("nativeCtx.levelKept"))
+	a.Store(rW, abi.OffLevelKept, rC)
+	a.Load(rC, rCtx, off("nativeCtx.levelCtor"))
+	a.Store(rW, abi.OffLevelCtor, rC)
+	a.Store(rW, abi.OffLevelFramed, ZR)
 	a.Store(rD, abi.OffNative, rCtx)
 	a.Store(rCtx, off("nativeCtx.jitCtx"), rD)
 	a.Store(rCtx, off("nativeCtx.jitEdges"), rBud)
@@ -227,11 +237,13 @@ func (g *armGen) bridgeIn() {
 	a.Store(r9, off("jitState.ctxTop"), rC)
 	a.Load(rC, rCtx, scr(sBase))
 	a.Store(rS, offRtStackTop, rC)
-	// The bounds, as amd64's: rC LevelLimit, rW TailLevel, made only where
-	// the level or the frame depth is not the bridge's last (boundsKey).
+	// The bounds, as amd64's, at the depth the level's own frame makes:
+	// rC LevelLimit, rW TailLevel, made only where the level or that depth
+	// is not the bridge's last (boundsKey).
 	compute := a.NewLabel()
 	key := off("jitState.boundsKey")
 	a.Load(rK, rS, offRtFrameDepth)
+	a.AddImm(rK, rK, 1, true)
 	a.Load(rW, r9, key+8)
 	a.Cmp(rK, rW, true)
 	a.BCond(NE, compute)
@@ -266,19 +278,23 @@ func (g *armGen) bridgeIn() {
 	g.incMem(r9, off("jitState.ssaSharedGen"), 1)
 	a.Bind(same)
 	// A callee that keeps its arguments: their count and as many as the
-	// context holds, in its context, as amd64's.
+	// context holds, from the argument stack at the scratch's sKa, as
+	// amd64's.
 	noArgs, copyArg, fits := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Load(r8, rCtx, ncRC)
+	a.Load(r8, rCtx, scr(sRC))
 	a.LoadU8(rT, r8, offRCArgs)
 	a.Cbz(rT, noArgs, false)
-	a.Load(r8, rCtx, ncNF)
-	a.Load(rC, r8, offFArgs+8)
+	a.Load(rC, rCtx, off("nativeCtx.levelKept"))
+	a.AddImm(rC, rC, -1, true)
 	a.Store(rD, abi.OffArgc, rC)
 	a.CmpImm(rC, abi.MaxGoArgs, true)
 	a.BCond(LS, fits)
 	a.MovImm(rC, abi.MaxGoArgs)
 	a.Bind(fits)
-	a.Load(r8, r8, offFArgs)
+	a.Load(r8, rCtx, scr(sKa))
+	a.ShiftImm(Lsl, r8, r8, 4, true)
+	a.Load(rT, rS, offRtArgStack)
+	a.Op(Add, r8, r8, rT, true)
 	a.AddImm(rW, rD, int64(abi.OffArgs), true)
 	a.Bind(copyArg)
 	a.Cbz(rC, noArgs, true)
@@ -291,15 +307,18 @@ func (g *armGen) bridgeIn() {
 	a.AddImm(rC, rC, -1, true)
 	a.B(copyArg)
 	a.Bind(noArgs)
-	// mir's call registers: x0 the level's Prev, x15 the adapter, x17
-	// the closure, x16 the link.
-	a.Load(rT, rCtx, ncCC)
-	a.Load(rT, rT, ccRel(off("closureCode.jitReg")))
-	a.Load(Reg(16), rT, off("jitRegEntry.in"))
-	a.Load(rT, rT, off("jitRegEntry.inEntry"))
-	a.Load(Reg(17), rCtx, ncCl)
+	// mir's call registers: x0 the level's Prev, x15 the record's
+	// continuation, x17 the closure, x16 the link; the callee from the
+	// scratch's cache entry.
+	a.Load(Reg(17), rCtx, scr(sE))
+	a.Load(Reg(17), Reg(17), offECl)
+	a.Load(rW, Reg(17), offClCode)
+	g.addMem(rW, rCtx, ncCCBase)
+	a.Load(rW, rW, ccRel(off("closureCode.jitReg")))
+	a.Load(Reg(16), rW, off("jitRegEntry.in"))
+	a.Load(rT, rW, off("jitRegEntry.inEntry"))
 	a.Load(Reg(0), rD, abi.OffPrev)
-	a.Adr(Reg(15), g.adapter)
+	a.Load(Reg(15), rRegs, recRet)
 	// The record's own words in the registers the call entry writes them
 	// from, as amd64's: x19 the call, x1 the caller's window, which the
 	// entry's record writes leave as they are.
@@ -308,75 +327,113 @@ func (g *armGen) bridgeIn() {
 	a.Br(rT)
 }
 
-// bridgeAdapter is amd64's: x0 the context before the level's, the
-// value's words in x15 and x17 (rV0 and rV1), which retPop is given
-// again.
-func (g *armGen) bridgeAdapter() {
+// levelEnd is amd64's: rD the level's context, rCtx the native context, r9
+// where to go on, rRegs and rIP the caller's window and call, r8 the
+// level's window, the value in the scratch's sV0 and sV1. It keeps rCtx,
+// r8, r9, rRegs, rIP and x8 (blCont's way back).
+func (g *armGen) levelEnd() {
 	a := g.a
-	a.Bind(g.adapter)
-	a.Load(rD, Reg(0), abi.OffNext)
-	a.Load(rCtx, rD, abi.OffNative)
-	a.Store(rD, abi.OffNative, ZR)
-	a.Store(rCtx, scr(sV0), Reg(15))
-	a.Store(rCtx, scr(sV1), Reg(17))
-	a.Store(rCtx, ncRetDone, ZR)
-	a.Store(rCtx, off("nativeCtx.jitCtx"), ZR)
+	a.Bind(g.levelEndL)
 	a.Load(rS, rCtx, ncRT)
-	a.Load(r9, rS, rtRel(off("Runtime.jit")))
-	a.Load(rC, rD, abi.OffLevel)
-	a.Store(r9, off("jitState.ctxTop"), rC)
-	g.incMem(r9, off("jitState.bridged"), -1)
+	a.Load(rC, rS, rtRel(off("Runtime.jit")))
+	a.Load(rW, rD, abi.OffLevel)
+	a.Store(rC, off("jitState.ctxTop"), rW)
+	a.Store(rD, abi.OffNative, ZR)
+	g.incMem(rC, off("jitState.bridged"), -1)
+	a.Store(rCtx, off("nativeCtx.jitCtx"), ZR)
+	g.storeImm(rCtx, ncRetDone, 0)
 	a.Load(rBud, rS, offRtBackEdges)
-	// The back edges the level took, at its loops' mean length, as
-	// amd64's (jitEntry's bridgeWork).
 	none := a.NewLabel()
-	a.Load(rW, rCtx, ncCC)
-	a.Load(rW, rW, ccRel(off("closureCode.jitReg")))
-	a.Cbz(rW, none, true)
-	a.Load(rC, rCtx, off("nativeCtx.jitEdges"))
-	a.Op(Subs, rC, rC, rBud, true)
+	a.Load(rC, rD, abi.OffClosure)
+	a.Load(rC, rC, offClCode)
+	g.addMem(rC, rCtx, ncCCBase)
+	a.Load(rC, rC, ccRel(off("closureCode.jitReg")))
+	a.Cbz(rC, none, true)
+	a.Load(rW, rCtx, off("nativeCtx.jitEdges"))
+	a.Op(Subs, rW, rW, rBud, true)
 	a.BCond(LE, none)
-	a.Load(rK, rW, off("jitRegEntry.loopMean"))
-	a.Mul(rC, rC, rK)
-	a.Load(rW, rW, off("jitRegEntry.life"))
-	a.Cbz(rW, none, true)
-	a.Load(rK, rW, off("jitEntry.bridgeWork"))
-	a.Op(Add, rC, rC, rK, true)
-	a.Store(rW, off("jitEntry.bridgeWork"), rC)
+	a.Load(rT, rC, off("jitRegEntry.loopMean"))
+	a.Mul(rW, rW, rT)
+	a.Load(rC, rC, off("jitRegEntry.life"))
+	a.Cbz(rC, none, true)
+	a.Load(rT, rC, off("jitEntry.bridgeWork"))
+	a.Op(Add, rW, rW, rT, true)
+	a.Store(rC, off("jitEntry.bridgeWork"), rW)
 	a.Bind(none)
-	a.Load(rRegs, rCtx, ncRegs)
-	// The record's continuation back, as amd64's.
+	// A level a call of which by the handlers made a frame of theirs: that
+	// frame popped and on at the continuation's callerState, as amd64's.
+	unframed, low := a.NewLabel(), a.NewLabel()
 	a.Load(rW, rD, abi.OffIn)
-	a.Load(rW, rW, abi.OffBridgeBack)
-	a.Store(rRegs, -32, rW)
-	// A construction's frame: its result, where not an object, its
-	// receiver, register 1, and the frame an entered one, which gives back
-	// the arguments it kept, as amd64's.
-	notCtor, isObj := a.NewLabel(), a.NewLabel()
-	a.Load(r8, rCtx, ncNF)
-	a.LoadU8(r9, r8, offFRegKind)
-	a.CmpImm(r9, int64(regFrameConstruct), false)
-	a.BCond(NE, notCtor)
-	a.Load(r9, rCtx, scr(sV0))
-	g.cmpMem(r9, rCtx, ncObjBits)
+	a.Load(rT, rW, abi.OffLevelFramed)
+	a.Cbz(rT, unframed, true)
+	a.Store(rW, abi.OffLevelFramed, ZR)
+	a.Load(rW, rCtx, ncNF)
+	a.Store8(rW, offFRegKind, ZR)
+	g.incMem(rS, offRtFrameDepth, -1)
+	a.Load(rC, rCtx, ncDepth)
+	a.AddImm(rC, rC, -1, true)
+	a.Store(rCtx, ncDepth, rC)
+	a.Load(rT, rCtx, ncFramed)
+	a.Cmp(rC, rT, true)
+	a.BCond(GE, low)
+	a.Store(rCtx, ncFramed, rC)
+	a.Bind(low)
+	g.storeImm(rCtx, ncTopOK, 0)
+	g.levelRegs()
+	a.Load(rJ, rCtx, scr(sI))
+	a.Br(rJ)
+	a.Bind(unframed)
+	noKept, notCtor, isObj := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Load(rW, rD, abi.OffIn)
+	a.Load(rC, rW, abi.OffLevelKept)
+	a.Cbz(rC, noKept, true)
+	a.Store(rW, abi.OffLevelKept, ZR)
+	a.Load(rT, rS, offRtArgStack+8)
+	a.Op(Sub, rT, rT, rC, true)
+	a.AddImm(rT, rT, 1, true)
+	a.Store(rS, offRtArgStack+8, rT)
+	a.Bind(noKept)
+	a.Load(rT, rW, abi.OffLevelCtor)
+	a.Cbz(rT, notCtor, true)
+	a.Store(rW, abi.OffLevelCtor, ZR)
+	a.Load(rC, rCtx, scr(sV0))
+	g.cmpMem(rC, rCtx, ncObjBits)
 	a.BCond(EQ, isObj)
-	a.Load(r9, rRegs, 16)
-	a.Store(rCtx, scr(sV0), r9)
-	a.Load(r9, rRegs, 24)
-	a.Store(rCtx, scr(sV1), r9)
+	a.Load(rC, r8, 16)
+	a.Store(rCtx, scr(sV0), rC)
+	a.Load(rC, r8, 24)
+	a.Store(rCtx, scr(sV1), rC)
 	a.Bind(isObj)
-	a.MovImm(r9, uint64(regFrameEnter))
-	a.Store8(r8, offFRegKind, r9)
 	a.Bind(notCtor)
-	a.Load(rTab, rCtx, ncTable)
+	// The stack's top the caller's, as amd64's.
+	base, top := a.NewLabel(), a.NewLabel()
+	a.Load(rT, rCtx, ncDepth)
+	a.Cbz(rT, base, true)
+	a.Load(rW, rS, offRtStack)
+	a.Op(Sub, rW, rRegs, rW, true)
+	a.ShiftImm(Lsr, rW, rW, 4, true)
+	a.Load(rC, rCtx, ncRC)
+	a.LoadS32(rT, rC, offRCNumRegs)
+	a.Op(Add, rW, rW, rT, true)
+	a.B(top)
+	a.Bind(base)
+	a.Load(rW, rCtx, ncBaseTop)
+	a.Bind(top)
+	a.Store(rS, offRtStackTop, rW)
 	a.Load(rIC, rCtx, ncIC)
+	g.levelRegs()
+	a.Br(r9)
+}
+
+// levelRegs reloads, after a level of optimized code, the registers the
+// handlers keep that the code does not: the table, the tag base and the
+// barrier's flag, as the bridge's return did (bridgeAdapter).
+func (g *armGen) levelRegs() {
+	a := g.a
+	a.Load(rTab, rCtx, ncTable)
 	a.Load(rTag, rCtx, ncTagBase)
 	a.Load(rWB, rCtx, ncWB)
 	a.LoadU8(rWB, rWB, 0)
-	// The value back in rV0 and rV1, where the return leaves it.
-	a.Load(rV0, rCtx, scr(sV0))
-	a.Load(rV1, rCtx, scr(sV1))
-	g.retPop()
 }
 
 // jitLevel is amd64's: x0 the level's context, which rK holds after it
@@ -461,10 +518,12 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.Store(rS, abi.OffInPrevNL, r8)
 	a.Store(rCtx, off("nativeCtx.jitL"), rK)
 	a.B(done)
-	// A level the bridge entered, as amd64's.
+	// A level the handlers entered with no frame of their own, as
+	// amd64's: its frame made theirs first (levelFrame).
 	a.Bind(bridged)
-	a.Load(rS, rK, abi.OffIn)
 	a.Load(rCtx, rK, abi.OffNative)
+	g.levelFrame(failEarly)
+	a.Load(rS, rK, abi.OffIn)
 	a.Load(r8, rCtx, ncRT)
 	a.Load(rD, r8, offRtFrameDepth)
 	a.Store(rS, abi.OffInDepth, rD)
@@ -483,6 +542,71 @@ func (g *armGen) jitLevel(failEarly Label) {
 	g.storeImm(rS, abi.OffInFramed, 1)
 	a.B(commit)
 	a.Bind(done)
+}
+
+// levelFrame is amd64's: the level whose context is rK, of native context
+// rCtx, a frame of the handlers', failEarly where Go must make it. It uses
+// rW, rC, rD, rS, r8, rT and rJ.
+func (g *armGen) levelFrame(failEarly Label) {
+	a := g.a
+	have, notHigh := a.NewLabel(), a.NewLabel()
+	a.Load(rS, rK, abi.OffIn)
+	a.Load(rT, rS, abi.OffLevelFramed)
+	a.Cbnz(rT, have, true)
+	a.Load(rT, rS, abi.OffLevelKept)
+	a.Cbnz(rT, failEarly, true)
+	a.Load(rT, rS, abi.OffLevelCtor)
+	a.Cbnz(rT, failEarly, true)
+	a.Load(r8, rCtx, ncRT)
+	a.Load(rD, r8, offRtFrameDepth)
+	g.cmpMem(rD, r8, offRtMaxFrames)
+	a.BCond(GE, failEarly)
+	a.Load(rJ, r8, offRtFrameBase)
+	a.Op(Sub, rS, rD, rJ, true)
+	g.cmpMem(rS, r8, offRtCur+8)
+	a.BCond(HS, failEarly)
+	a.MovImm(rJ, uint64(sizeFrame))
+	a.Mul(rS, rS, rJ)
+	g.addMem(rS, r8, offRtCur)
+	// What the frame's last user left set (enter's test).
+	a.Load(rJ, rS, offFThisRef)
+	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
+		a.Load(rC, rS, off)
+		a.Op(Orr, rJ, rJ, rC, true)
+	}
+	a.Cbnz(rJ, failEarly, true)
+	a.Store(rS, offFOpenUp+8, ZR)
+	a.Store(rS, offFArgs+8, ZR)
+	a.MovImm(rC, uint64(regFrameCall))
+	a.Store8(rS, offFRegKind, rC)
+	g.incMem(r8, offRtFrameDepth, 1)
+	a.Load(rC, r8, offRtFrameDepth)
+	g.cmpMem(rC, r8, offRtFrameHigh)
+	a.BCond(LE, notHigh)
+	a.Store(r8, offRtFrameHigh, rC)
+	a.Bind(notHigh)
+	g.incMem(rCtx, ncDepth, 1)
+	g.storeImm(rCtx, ncTopOK, 0)
+	a.Store(rCtx, ncNF, rS)
+	a.Load(rC, rK, abi.OffBase)
+	a.ShiftImm(Lsl, rC, rC, 4, true)
+	g.addMem(rC, r8, offRtStack)
+	a.Store(rCtx, ncRegs, rC)
+	a.Load(rC, rK, abi.OffClosure)
+	a.Store(rCtx, ncCl, rC)
+	a.Load(rC, rC, offClCode)
+	g.addMem(rC, rCtx, ncCCBase)
+	a.Store(rCtx, ncCC, rC)
+	a.Load(rJ, rC, offCCIC)
+	a.Store(rCtx, ncIC, rJ)
+	a.Load(rJ, rC, offCCReg)
+	a.Store(rCtx, ncRC, rJ)
+	a.Load(rJ, rJ, offRCCode)
+	a.Store(rCtx, ncCodeBase, rJ)
+	a.Store(rCtx, ncFV, ZR)
+	a.Load(rS, rK, abi.OffIn)
+	g.storeImm(rS, abi.OffLevelFramed, 1)
+	a.Bind(have)
 }
 
 // jitLevelGens is amd64's: rJ the run's root context, rC the level, r9
@@ -964,8 +1088,10 @@ func (g *armGen) jitBack() {
 	a.Bind(g.jitBackL)
 	// The value kept, and the loop's top frame the record's caller again,
 	// as amd64's.
-	g.contIn()
+	var after Label
+	g.contIn(&after)
 	g.callerState(1)
+	a.Bind(after)
 	a.Load(r9, rCtx, ncRT)
 	a.Store(r9, offRtBackEdges, rBud)
 	a.Store(rCtx, ncBudget, rBud)
@@ -1052,16 +1178,16 @@ func (g *armGen) frameSlot(dst, depth Reg, fail Label) {
 // bridgeARM64 is bridgeAMD64's.
 func bridgeARM64(a *Asm, v *variant) (late func(), set func(b *block)) {
 	g := &armGen{a: a, v: v}
-	g.bridgeCheckL, g.bridgeInL, g.adapter = a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.bridgeCheckL, g.bridgeInL, g.levelEndL = a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.jitInL, g.jitInFastL, g.jitBackL, g.levelBackL = a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.bridgeCheck()
 	g.bridgeIn()
-	g.bridgeAdapter()
+	g.levelEnd()
 	g.jitIn()
 	g.jitBack()
 	g.cmpL = a.NewLabel()
 	return func() { g.jitInline(); g.jitCompare(); g.levelBack() }, func(b *block) {
-		b.bridgeCheck, b.bridgeIn = a.Offset(g.bridgeCheckL), a.Offset(g.bridgeInL)
+		b.bridgeCheck, b.bridgeIn, b.levelEnd = a.Offset(g.bridgeCheckL), a.Offset(g.bridgeInL), a.Offset(g.levelEndL)
 		b.jitIn, b.jitBack, b.jitInFast = a.Offset(g.jitInL), a.Offset(g.jitBackL), a.Offset(g.jitInFastL)
 		b.cmp, b.levelBack = a.Offset(g.cmpL), a.Offset(g.levelBackL)
 	}
@@ -1071,7 +1197,7 @@ func bridgeARM64(a *Asm, v *variant) (late func(), set func(b *block)) {
 func (g *armGen) levelBack() {
 	a := g.a
 	a.Bind(g.levelBackL)
-	g.contIn()
+	g.contIn(nil)
 	a.Store(rCtx, ncBudget, rBud)
 	a.Load(r9, rCtx, ncRT)
 	a.Load(r9, r9, rtRel(off("Runtime.jit")))
