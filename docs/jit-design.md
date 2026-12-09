@@ -4246,6 +4246,51 @@ routines.
   operation: `int_concat_affix` 40.7 to 35.6 (its numbers past 1023, whose
   digits are written each time), `stale_site_strings` 36.0 to 26.9,
   `html_escape_mixed` 132 to 130, the append and prepend rows level.
+  Then the glue around a match, V8's RegExp builtins: RegExp.prototype's
+  exec and test, and String.prototype's replace, replaceAll, match, split
+  and search of a RegExp, made by routines of their own that regexpgen
+  lays from package vm's layout (internal/jit/README.md, "Regular
+  expressions"): lastIndex, the legacy statics, the scans and the
+  pattern's code, the result arrays and strings from the realm's pools, a
+  global call's every match with a poll of Go between them, a template's
+  expansion, ASCII and UTF-16 subjects alike. And the routines of a
+  string's + and of Array.prototype.join, V8's StringAdd and its builders'
+  (README, "The string routines"): a template's and a + chain's
+  concatenation, a + of two, a loop builder's append -- every loop builder
+  a string with a tail of its own -- and join, a leaf. Projected: RegExp
+  1.15 to 1.4x and Splay 1.08 to 1.2x with the JIT (the V8 suite's RegExp
+  133 ms against Node's 62.8, Octane's 125 against 46.1), the `regexp_*`
+  rows about twice as fast, `string_template` and `string_chain` 30 to 45%
+  faster. Measured on a Ryzen 5 3600 (placements -parallel -k 4, steady
+  and first+steady), with the JIT: the V8 suite's TOTAL 14.9% and 7.3%
+  faster, its RegExp 47.6% and 10.0%, Splay 14.7% and 12.9%; Octane's
+  TOTAL 0.4% and 1.3%, its RegExp 42.4% and 17.8%, Splay 15.3% and 14.7%,
+  DeltaBlue 4.5% and PdfJS 3.7% steady; ssr's TOTAL 6.0% and 3.9%, Render
+  7.3% and 4.6%; Web Tooling's TOTAL 0.5%, source-map 24.7%, typescript
+  5.7%, uglify-js 2.2%; Are We Fast Yet level. The micro-benchmarks'
+  geometric mean 0.951: the `regexp_*` rows 30 to 80% faster,
+  `html_escape_*` 17 to 64%, `string_template` 50%, `string_chain` 47%,
+  `local_append_read` 42%, `array_join_strings` 33%, `template_row` 20%.
+  Slower at every placement: `string_build1` 8.1%, `string_build2` 7.9%,
+  `string_build2c` 5.1%, `float_to_string` 6.9%, `template_numbers` 3.8%
+  and `json_stringify_built` 9.5%, the append's and the +'s routines doing
+  more than the stubs before them, which the changes after them address
+  (an ASCII append's short way, a float's + sent to Go first, the routines
+  held by the layout lock); `typed_u8_filter`, `typed_u64_forEach` and
+  `stale_site_bigints`, their code the same, placement. Without the JIT
+  the suites are level and the micro-benchmarks' geometric mean 1.000,
+  `string_template` 8.1% slower, which a change after them addresses (a
+  join's end flags found in the loop that joins it). What is left: the
+  interpreter's side, nativegen handlers for these built-ins, which the
+  routines are not; a global match, replace or split in a runtime that can
+  be interrupted -- an abort channel or a cancellable context, which qjs
+  always has -- is Go's, so that qjs gets the routines for calls of one
+  match only, and making them stop natively for the check is a design of
+  its own; Web Tooling's code compiles otherwise where autoprefixer's
+  calls are native now (a sort's comparator and a callback native, `up`
+  and `checker` judged slow); the builder's tail, one allocation larger,
+  which `json_stringify_built`, a builder a turn, still pays; and whether
+  the stage is done is the owner's call.
 
 ### Stage 10: the engine heap, a spike and a decision
 
