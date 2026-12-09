@@ -600,7 +600,14 @@ type jitRealmFields struct {
 	// %SetIteratorPrototype%.next, whose iterators a for...of's step
 	// native code makes walks itself (ssa.MapStepFeedback).
 	jitMapNexts [2]*Object
+	// rx holds the realm's native RegExp glue state (jit_regexpglue.go),
+	// nil until the first JIT RegExp leaf call in this realm.
+	rx *jitRegExpRealm
+	// strSearchFn is String.prototype.search as the realm made it.
+	strSearchFn *Object
 }
+
+func (r *Runtime) jitRecordStrSearch(o *Object) { r.strSearchFn = o }
 
 // jitPlainSlot is an address's bit in jitPlainSet.
 func jitPlainSlot(p uintptr) uint64 { return (uint64(p) >> 4) * 0x9e3779b97f4a7c15 >> 56 }
@@ -2053,6 +2060,11 @@ type jitState struct {
 	// call of (errRegRestart, errTailCall): a test's, to see that the path
 	// it is about ran. Past the fields native code reads, as fbScratch is.
 	jitInMadeLevels, jitInEndRuns uint64
+	// rx holds the runtime's scratch state for native RegExp glue routines
+	// (jit_regexpglue.go), nil until the first RegExp leaf call. Past the
+	// fields the handlers read, so no offset moves.
+	rx       *jitRegExpScratch
+	rxNative uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -93,7 +93,7 @@ func TestJITRegExpReplaceLeaf(t *testing.T) {
 			if want := map[string]int{"rep": 2, "repDead": 4, "lix": 2, "mixed": 2, "gli": 2}[name]; leaves != want {
 				t.Errorf("marking %v: %s's code has %d leaves' calls of replace, want %d", marking, name, leaves, want)
 			}
-			fast := r.jit.leafFast
+			fast, rx := r.jit.leafFast, r.jit.rxNative
 			v, err := r.Run(compileForTest(t, "''+("+c.call+")"))
 			if err != nil {
 				t.Fatal(err)
@@ -101,7 +101,7 @@ func TestJITRegExpReplaceLeaf(t *testing.T) {
 			if got := v.String().Go(); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.call, got, c.want)
 			}
-			if got := r.jit.leafFast - fast; got < c.leaves {
+			if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < c.leaves {
 				t.Errorf("marking %v: %s made %d leaves' calls through the routine, want at least %d", marking, c.call, got, c.leaves)
 			}
 		}
@@ -119,7 +119,7 @@ func TestJITRegExpReplaceLeafComplexity(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r := jitAgreesForTest(t, regexpReplaceLeafSrc, "cost(50, false)", "cost(50, false)", "cost(50, false)", "cost(50, true)", "cost(50, false)", "cost(50, true)")
-	fast := r.jit.leafFast
+	fast, rx := r.jit.leafFast, r.jit.rxNative
 	v, err := r.Run(compileForTest(t, "''+cost(50, false) + ' ' + cost(50, true)"))
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestJITRegExpReplaceLeafComplexity(t *testing.T) {
 	if got, want := v.String().Go(), "-,- -,SyntaxError:regular expression is too complex:0"; got != want {
 		t.Errorf("= %s, want %s", got, want)
 	}
-	if got := r.jit.leafFast - fast; got < 50 {
+	if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < 50 {
 		t.Errorf("%d leaves' calls through the routine, want at least 50", got)
 	}
 }

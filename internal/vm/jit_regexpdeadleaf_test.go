@@ -94,14 +94,14 @@ func TestJITRegExpDeadExecLeaf(t *testing.T) {
 					t.Errorf("marking %v: %s's code has %d leaves' calls of exec whose result nothing reads, want them %v", marking, c.name, unused, c.dead)
 				}
 				regexpExecLeafForTest(r).dummy = nil
-				entries := r.RegNativeStats().Entries
+				entries, rx := r.RegNativeStats().Entries, r.jit.rxNative
 				if got := run(c.call); got != c.want {
 					t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.call, got, c.want)
 				}
 				if r.RegNativeStats().Entries == entries {
 					t.Errorf("marking %v: %s did not run natively", marking, c.call)
 				}
-				if c.dead && regexpExecLeafForTest(r).dummy == nil {
+				if c.dead && regexpExecLeafForTest(r).dummy == nil && r.jit.rxNative == rx {
 					t.Errorf("marking %v: %s's calls made exec's arrays", marking, c.call)
 				}
 				if regexpExecLeafForTest(r).dead != nil {

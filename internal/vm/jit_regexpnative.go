@@ -41,4 +41,5 @@ func (r *Runtime) jitRegExpNative(re *regexp.Regexp) {
 		s.regexpHost = h
 	}
 	re.UseNative(s.regexpHost)
+	r.jitRegExpEnsure()
 }

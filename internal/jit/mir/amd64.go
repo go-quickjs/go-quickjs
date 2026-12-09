@@ -4041,7 +4041,7 @@ func (c *compiler) createMake(v *ssa.Value, slow, done amd64.Label) {
 // routine of calls of Go nor Go's expansion of the call is on the way.
 func (c *compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 	st, _ := c.goState(goOpWord(site), v.Index, v, nil)
-	c.leafCallOf(v, st, v.Args)
+	c.leafCallOf(v, st, v.Args, c.leafTarget(site))
 }
 
 // pushGrow is the call of a push whose array has no room for its values
@@ -4055,12 +4055,12 @@ func (c *compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 func (c *compiler) pushGrow(v *ssa.Value, site *ssa.CallSite) {
 	st, _ := c.goState(goOpWord(&ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}), v.Index, v, nil)
 	st.Leaf, st.Unused, st.Give = site.Callee, false, 0
-	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...))
+	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...), c.enc.LeafFast)
 }
 
 // leafCallOf is leafCall of the leaf st describes, its operands ops: the
 // function's, which it does not write, the receiver's, the arguments'.
-func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Value) {
+func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Value, target uint64) {
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	for i, x := range ops {
 		if i != 0 {
@@ -4080,7 +4080,7 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 	back, fail := c.a.NewLabel(), c.a.NewLabel()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
-	c.movImm(scratchB, c.enc.LeafFast)
+	c.movImm(scratchB, target)
 	c.a.JmpReg(scratchB)
 	c.a.Bind(back)
 	c.leafRestore(v, false)

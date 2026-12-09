@@ -17,6 +17,7 @@ import (
 //
 //go:generate go run ./internal/nativegen/cmd
 //go:generate go run ./internal/baselinegen/cmd
+//go:generate go run ./internal/regexpgen/cmd
 
 // The register interpreter's native threaded handlers on amd64 and arm64
 // (docs/register-interpreter.md, "Native handlers"): machine code for the

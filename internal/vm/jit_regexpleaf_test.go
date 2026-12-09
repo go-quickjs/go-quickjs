@@ -63,7 +63,7 @@ func TestJITRegExpLeaves(t *testing.T) {
 			src, want string
 			leaves    uint64
 		}{{"loop(200)", "70347", 600}, {"escs(200)", "q&#x27;s11", 150}} {
-			fast := r.jit.leafFast
+			fast, rx := r.jit.leafFast, r.jit.rxNative
 			v, err := r.Run(compileForTest(t, "''+"+c.src))
 			if err != nil {
 				t.Fatal(err)
@@ -71,7 +71,7 @@ func TestJITRegExpLeaves(t *testing.T) {
 			if got := v.String().Go(); got != c.want {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.src, got, c.want)
 			}
-			if got := r.jit.leafFast - fast; got < c.leaves {
+			if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < c.leaves {
 				t.Errorf("marking %v: %s made %d leaves' calls through the routine, want at least %d", marking, c.src, got, c.leaves)
 			}
 		}
@@ -109,7 +109,7 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 	if leaves != 2 {
 		t.Fatalf("find's code has %d leaves' calls of exec, want 2", leaves)
 	}
-	fast := r.jit.leafFast
+	fast, rx := r.jit.leafFast, r.jit.rxNative
 	v, err := r.Run(compileForTest(t, `''+find(200) + ' ' + booms(100)`))
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 	if got, want := v.String().Go(), "2400 aab,aa|SyntaxError: regular expression is too complex|100"; got != want {
 		t.Errorf("= %s, want %s", got, want)
 	}
-	if got := r.jit.leafFast - fast; got < 200 {
+	if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < 200 {
 		t.Errorf("%d leaves' calls through the routine, want at least 200", got)
 	}
 
@@ -169,7 +169,7 @@ function costly() { var g = /(a+)+b/g; try { return Exec(g, 'a'.repeat(30) + 'c'
 		}
 		r := jitAgreesForTest(t, setup, "run(500)", "run(500)", "run(2000)", "frozen()", "frozen()", "run(2000)")
 		before := r.JITStats()
-		fast := r.jit.leafFast
+		fast, rx := r.jit.leafFast, r.jit.rxNative
 		v, err := r.Run(compileForTest(t, "''+run(10000)"))
 		if err != nil {
 			t.Fatal(err)
@@ -181,7 +181,7 @@ function costly() { var g = /(a+)+b/g; try { return Exec(g, 'a'.repeat(30) + 'c'
 		if exits := after.Hosts - before.Hosts; exits != 0 || after.Interpreted != before.Interpreted {
 			t.Errorf("marking %v: %d exits to Go, %d invocations finished in the interpreter; want none", marking, exits, after.Interpreted-before.Interpreted)
 		}
-		if got := r.jit.leafFast - fast; got < 20000 {
+		if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < 20000 {
 			t.Errorf("marking %v: %d leaves' calls through the routine, want 20,000", marking, got)
 		}
 		release()

@@ -72,7 +72,7 @@ func TestJITRegExpDeadExec(t *testing.T) {
 				t.Errorf("marking %v: %s's code has %d leaves' calls of exec whose result nothing reads, want %d", marking, c.name, unused, want)
 			}
 			regexpExecLeafForTest(r).dummy = nil
-			fast, entries := r.jit.leafFast, e.ssaStats.entries
+			fast, rx, entries := r.jit.leafFast, r.jit.rxNative, e.ssaStats.entries
 			v, err := r.Run(compileForTest(t, "''+("+c.call+")"))
 			if err != nil {
 				t.Fatal(err)
@@ -83,10 +83,10 @@ func TestJITRegExpDeadExec(t *testing.T) {
 			if e.ssaStats.entries == entries {
 				t.Errorf("marking %v: %s did not run natively", marking, c.call)
 			}
-			if c.leaf && r.jit.leafFast == fast {
+			if c.leaf && r.jit.leafFast == fast && r.jit.rxNative == rx {
 				t.Errorf("marking %v: %s made no leaf's call through the routine", marking, c.call)
 			}
-			if regexpExecLeafForTest(r).dummy == nil {
+			if regexpExecLeafForTest(r).dummy == nil && r.jit.rxNative == rx {
 				t.Errorf("marking %v: %s's calls made exec's arrays", marking, c.call)
 			}
 			if regexpExecLeafForTest(r).dead != nil {
@@ -103,7 +103,7 @@ func TestJITRegExpDeadExec(t *testing.T) {
 		if got := v.String().Go(); got != regexpDeadTestWant {
 			t.Errorf("marking %v:\ngot  %s\nwant %s", marking, got, regexpDeadTestWant)
 		}
-		if jitNativeForTest(t, r, "blk"); regexpExecLeafForTest(r).dummy == nil {
+		if jitNativeForTest(t, r, "blk"); regexpExecLeafForTest(r).dummy == nil && r.jit.rxNative == 0 {
 			t.Errorf("marking %v: all()'s calls made exec's arrays", marking)
 		}
 		release()

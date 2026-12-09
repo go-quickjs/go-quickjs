@@ -27,7 +27,7 @@ func TestJITRegExpMatchResults(t *testing.T) {
 		}
 		r := jitAgreesForTest(t, setup, "run(1000)", "table()", "run(3000)", "run(3000)", "table()")
 		jitNativeForTest(t, r, "Exec")
-		fast := r.jit.leafFast
+		fast, rx := r.jit.leafFast, r.jit.rxNative
 		for _, c := range []struct{ src, want string }{
 			{"run(1000)", want[2]}, {"run(3000)", want[3]}, {"table()", want[0] + " " + want[1]},
 		} {
@@ -39,7 +39,7 @@ func TestJITRegExpMatchResults(t *testing.T) {
 				t.Errorf("marking %v: %s = %s, want Node's %s", marking, c.src, got, c.want)
 			}
 		}
-		if got := r.jit.leafFast - fast; got < 4000 {
+		if got := (r.jit.leafFast - fast) + (r.jit.rxNative - rx); got < 4000 {
 			t.Errorf("marking %v: %d leaves' calls through the routine, want at least 4,000", marking, got)
 		}
 		release()

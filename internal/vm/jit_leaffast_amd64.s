@@ -264,3 +264,21 @@ STUB_ADDR(·jitStepStubAddr, ·jitStepStub)
 STUB_ADDR(·jitForInStubAddr, ·jitForInStub)
 STUB_ADDR(·jitCompareStubAddr, ·jitCompareStub)
 STUB_ADDR(·jitCompareRestStubAddr, ·jitCompareRestStub)
+
+// jitRegExpRefillStub refills the active realm's matchBlock pool for n
+// captures (1..4) from native RegExp glue code: DI holds *jitRegExpScratch,
+// CX holds n, AX holds the return address. Preserves DI.
+TEXT ·jitRegExpRefillStub(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $40
+	NO_LOCAL_POINTERS
+	MOVQ DI, 24(SP)
+	MOVQ AX, 32(SP)
+	MOVQ DI, 0(SP)
+	MOVQ CX, 8(SP)
+	CALL ·jitRegExpRefillGo(SB)
+	MOVQ 24(SP), DI
+	MOVQ 32(SP), AX
+	ADJSP $-40
+	JMP AX
+
+STUB_ADDR(·jitRegExpRefillStubAddr, ·jitRegExpRefillStub)

@@ -2274,6 +2274,13 @@ const (
 	GoStubStep
 	GoStubForIn
 	GoStubCompare
+	GoStubRegExpExec
+	GoStubRegExpTest
+	GoStubRegExpReplace
+	GoStubRegExpMatch
+	GoStubRegExpSplit
+	GoStubRegExpSearch
+	GoStubRegExpReplaceAll
 	// NumGoStubs is how many there are.
 	NumGoStubs
 )

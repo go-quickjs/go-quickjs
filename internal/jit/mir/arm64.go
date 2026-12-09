@@ -6878,18 +6878,18 @@ func (c *a64Compiler) createMake(v *ssa.Value, slow, done arm64.Label) {
 // in A, the result's number word back in B.
 func (c *a64Compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 	st, _ := c.goState(goOpWord(site), v.Index, v, nil)
-	c.leafCallOf(v, st, v.Args)
+	c.leafCallOf(v, st, v.Args, c.leafTarget(site))
 }
 
 // pushGrow is amd64's: a push with no room for its values, push's leaf.
 func (c *a64Compiler) pushGrow(v *ssa.Value, site *ssa.CallSite) {
 	st, _ := c.goState(goOpWord(&ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}), v.Index, v, nil)
 	st.Leaf, st.Unused, st.Give = site.Callee, false, 0
-	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...))
+	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...), c.enc.LeafFast)
 }
 
 // leafCallOf is amd64's: leafCall of st's leaf, its operands ops.
-func (c *a64Compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Value) {
+func (c *a64Compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Value, target uint64) {
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	for i, x := range ops {
 		if i != 0 {
@@ -6909,7 +6909,7 @@ func (c *a64Compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.V
 	back, fail := c.a.NewLabel(), c.a.NewLabel()
 	c.movImm(a64C, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Adr(a64A, back)
-	c.movImm(a64B, c.enc.LeafFast)
+	c.movImm(a64B, target)
 	c.a.Br(a64B)
 	c.a.Bind(back)
 	c.leafRestore(v, false)

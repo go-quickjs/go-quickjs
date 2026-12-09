@@ -551,7 +551,7 @@ eq type:.eq.M8GM10K6M8
 eq type:.eq.M8GM8
 eq type:.eq.M8GM8GM8
 eq type:.eq.M8GM8GM8GM8
-eq type:.eq.M8GM8GM8GM8GM8GM8GM288
+eq type:.eq.M8GM8GM8GM8GM8GM8GM304
 eq type:.eq.M8GM9
 eq type:.eq.M8I
 eq type:.eq.M8II
@@ -1236,7 +1236,7 @@ eq type:.eq.M8GM10K6M8
 eq type:.eq.M8GM8
 eq type:.eq.M8GM8GM8
 eq type:.eq.M8GM8GM8GM8
-eq type:.eq.M8GM8GM8GM8GM8GM8GM288
+eq type:.eq.M8GM8GM8GM8GM8GM8GM304
 eq type:.eq.M8GM9
 eq type:.eq.M8I
 eq type:.eq.M8II
@@ -2000,7 +2000,7 @@ eq type:.eq.M8GM10K6M8
 eq type:.eq.M8GM8
 eq type:.eq.M8GM8GM8
 eq type:.eq.M8GM8GM8GM8
-eq type:.eq.M8GM8GM8GM8GM8GM8GM288
+eq type:.eq.M8GM8GM8GM8GM8GM8GM304
 eq type:.eq.M8GM9
 eq type:.eq.M8GM9K7M8
 eq type:.eq.M8I
@@ -2790,7 +2790,7 @@ eq type:.eq.M8GM10K6M8
 eq type:.eq.M8GM8
 eq type:.eq.M8GM8GM8
 eq type:.eq.M8GM8GM8GM8
-eq type:.eq.M8GM8GM8GM8GM8GM8GM288
+eq type:.eq.M8GM8GM8GM8GM8GM8GM304
 eq type:.eq.M8GM9
 eq type:.eq.M8GM9K7M8
 eq type:.eq.M8I

@@ -268,3 +268,22 @@ STUB_ADDR(·jitStepStubAddr, ·jitStepStub)
 STUB_ADDR(·jitForInStubAddr, ·jitForInStub)
 STUB_ADDR(·jitCompareStubAddr, ·jitCompareStub)
 STUB_ADDR(·jitCompareRestStubAddr, ·jitCompareRestStub)
+
+// jitRegExpRefillStub is amd64's: R0 holds *jitRegExpScratch, R17 holds n,
+// R15 holds the return address. Preserves R0 and R30.
+TEXT ·jitRegExpRefillStub(SB), NOSPLIT|NOFRAME, $0-0
+	SUB $48, RSP
+	NO_LOCAL_POINTERS
+	MOVD R30, 0(RSP)
+	MOVD R0, 24(RSP)
+	MOVD R15, 32(RSP)
+	MOVD R0, 8(RSP)
+	MOVD R17, 16(RSP)
+	BL ·jitRegExpRefillGo(SB)
+	MOVD 24(RSP), R0
+	MOVD 32(RSP), R15
+	MOVD 0(RSP), R30
+	ADD $48, RSP
+	JMP (R15)
+
+STUB_ADDR(·jitRegExpRefillStubAddr, ·jitRegExpRefillStub)

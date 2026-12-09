@@ -141,6 +141,7 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			if c == nil || c.strs && at&1 == 0 {
 				// None, or one whose pieces' local the code reads past
 				// the call (ExecReuse): plain from now.
+				form.reuseNone = true
 				form.native = native
 				return native(r, this, args)
 			}
@@ -149,6 +150,7 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			// interpreter's frames', and shared by every copy of the
 			// call in every compile.
 			site = c.native
+			form.reuseSite = site
 		}
 		if r.regexpExecDead == nil || !this.IsObject() || r.meter != nil || r.debug != nil || ctx.Locals == nil {
 			return native(r, this, args)

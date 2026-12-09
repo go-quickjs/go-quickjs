@@ -1071,7 +1071,11 @@ type LeafKindFeedback interface {
 // which convert nothing (OpNumberIs); String of one argument
 // (LeafStringOf) and Number.prototype.toString of none
 // (LeafNumberToString), a number's string (CallSite's Numbers). LeafOther
-// is any other.
+// is any other. LeafRegExpExec and LeafRegExpTest are RegExp.prototype's
+// exec and test, and LeafRegExpReplace, LeafRegExpReplaceAll,
+// LeafRegExpMatch, LeafRegExpSplit and LeafRegExpSearch String.prototype's
+// methods of a RegExp: leaves whose calls go to native routines of their
+// own (CallSite's LeafKind).
 type LeafKind uint8
 
 const (
@@ -1084,6 +1088,13 @@ const (
 	LeafNumberIsSafeInteger
 	LeafStringOf
 	LeafNumberToString
+	LeafRegExpExec
+	LeafRegExpTest
+	LeafRegExpReplace
+	LeafRegExpMatch
+	LeafRegExpSplit
+	LeafRegExpSearch
+	LeafRegExpReplaceAll
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
@@ -1242,6 +1253,7 @@ func (b *builder) createPool(pc int, fn uintptr, site *CallSite) {
 func (b *builder) leafMade(blk *Block, pc int, fn uintptr, c *CallSite, args []*Value, site *CallSite, gd *guarder, dest int, assign bool) {
 	f := b.f
 	kind := b.leafKind(fn)
+	site.LeafKind = kind
 	if kind == LeafStringOf && c.Argc == 1 && !c.Method || kind == LeafNumberToString && c.Argc == 0 && c.Method {
 		// String(x), x.toString(): x's string natively where it is a
 		// number, the leaf's call otherwise.
@@ -2574,6 +2586,10 @@ type CallSite struct {
 	// leaf would make, another object that nothing else can reach
 	// (abi.GoCallState's Unused).
 	Unused bool
+	// LeafKind, of a leaf's call (Go GoLeaf), is its built-in's kind
+	// (Feedback's LeafKind): the backend calls a RegExp's built-ins'
+	// native routines of their own (abi.GoStubs) rather than LeafFast.
+	LeafKind LeafKind
 	// Reuse, of a leaf's call of exec, is what ExecReuseFeedback says of
 	// the call (abi.GoCallState's Reuse): its array made again in the
 	// memory of the call's last, by the frame that made the last. It takes

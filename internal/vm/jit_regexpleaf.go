@@ -25,9 +25,30 @@ package vm
 func jitRegExpNativeCheck[_ any](op uint8) func(r *Runtime, this Value, args []Value) bool {
 	switch op {
 	case elemRegExpExec:
-		return regexpNativeChecks[0]
+		return jitRegExpExecCheck[struct{}]
 	case elemRegExpTest:
-		return regexpNativeChecks[1]
+		return jitRegExpTestCheck[struct{}]
 	}
 	return nil
+}
+
+// jitRegExpExecCheck and jitRegExpTestCheck are exec's and test's checks
+// (regexpNativeChecks), which first give the realm of the call the native
+// routines' state where it has none (jitRegExpEnsure): a site's form, made
+// in one realm, is asked in the calls of every realm the code runs in, and
+// a realm without the state sends each call of the routines to Go until it
+// has it.
+func jitRegExpExecCheck[_ any](r *Runtime, this Value, args []Value) bool {
+	if r.Realm.rx == nil {
+		r.jitRegExpEnsure()
+	}
+	return regexpNativeChecks[0](r, this, args)
+}
+
+// jitRegExpTestCheck is test's (jitRegExpExecCheck).
+func jitRegExpTestCheck[_ any](r *Runtime, this Value, args []Value) bool {
+	if r.Realm.rx == nil {
+		r.jitRegExpEnsure()
+	}
+	return regexpNativeChecks[1](r, this, args)
 }

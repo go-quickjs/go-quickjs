@@ -258,9 +258,16 @@ func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv *String, sp
 // leaf.
 func jitReplaceLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, first, argc int, method bool) *jitLeafForm {
 	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf)))
-	if fd == nil || o != r.strReplaceFn || !method || argc < 2 {
+	if fd == nil || !method {
 		return nil
 	}
+	if o != r.strReplaceFn {
+		return jitRegExpStringLeafForm[struct{}](r, st, o, first, argc)
+	}
+	if argc < 2 {
+		return nil
+	}
+	r.jitRegExpEnsure()
 	l := &jitReplaceLeafs[0]
 	if st.Unused {
 		l = &jitReplaceLeafs[1]
@@ -281,6 +288,9 @@ func jitReplaceLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, fi
 // where the RegExp is not global -- and a string whose replacements cannot
 // make a string too long to be one.
 func (l *jitReplaceLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
+	if r.Realm.rx == nil {
+		r.jitRegExpEnsure()
+	}
 	if !this.IsString() || len(args) < 2 || !args[0].IsObject() || !args[1].IsString() {
 		return false
 	}

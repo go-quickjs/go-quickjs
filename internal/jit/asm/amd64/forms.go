@@ -161,6 +161,14 @@ func (a *Asm) StoreImm32(base Reg, disp int32, imm int32) {
 	a.imm32(imm)
 }
 
+// TestImm sets the flags for dst & imm (sign-extended to 64 bits if wide).
+func (a *Asm) TestImm(dst Reg, imm int32, wide bool) {
+	a.rex(wide, 0, byte(dst), false)
+	a.emit(0xF7)
+	a.modrmRR(0, byte(dst))
+	a.imm32(imm)
+}
+
 // LoadIdxScaled is dst = [base + index<<scale + disp], 64 bits: an entry of
 // a table of words.
 func (a *Asm) LoadIdxScaled(dst, base, index Reg, scale uint8, disp int32) {

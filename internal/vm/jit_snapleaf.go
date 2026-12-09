@@ -26,21 +26,27 @@ import (
 // is compared with, regexp_lit's methods as the realm has them
 // (regexpLitMethod), and the sites whose speculation failed (regLitFed).
 type jitLeafSrc struct {
-	p          *ir.Program
-	rc         *bytecode.RegCode
-	fn         *bytecode.Function
-	calls      *jitCallsData
-	realm      *Realm
-	strReplace *Object
-	lit        [2]*Object
-	learned    bool
-	failed     []int32
+	p             *ir.Program
+	rc            *bytecode.RegCode
+	fn            *bytecode.Function
+	calls         *jitCallsData
+	realm         *Realm
+	strReplace    *Object
+	strReplaceAll *Object
+	strMatch      *Object
+	strSplit      *Object
+	strSearch     *Object
+	lit           [2]*Object
+	learned       bool
+	failed        []int32
 }
 
 // leafSrc is f's, live.
 func (f *jitRegFeedback) leafSrc() jitLeafSrc {
 	r := f.fb.r
-	s := jitLeafSrc{p: f.p, rc: f.rc, fn: f.fb.fn, calls: f.callsData(), realm: r.Realm, strReplace: r.strReplaceFn,
+	s := jitLeafSrc{p: f.p, rc: f.rc, fn: f.fb.fn, calls: f.callsData(), realm: r.Realm,
+		strReplace: r.strReplaceFn, strReplaceAll: r.strReplaceAllFn,
+		strMatch: r.strMatchFn, strSplit: r.strSplitFn, strSearch: r.strSearchFn,
 		lit: [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
 	if e := f.fb.e; e != nil {
 		s.learned, s.failed = true, e.failed
@@ -99,43 +105,40 @@ func jitLeafOf(src *jitLeafSrc, pc int, k *jitFeedback) (uintptr, bool) {
 	// new one replaces could reach, the interpreter's next call may make
 	// again, its slots' check finding the local holds it no more.
 	regexp := fd.elemOp == elemRegExpExec || fd.elemOp == elemRegExpTest
-	// String.prototype.replace of two arguments, s.replace(re, ""), whose
-	// leaf checks at each call that they are a RegExp it replaces with
-	// directly and a string (jitReplaceLeaf) -- a literal's too, which the
-	// call makes its first argument (RMarkLitArg), natively from the
-	// literal's pool (lowerreg's literal before the call), the leaf giving
-	// it back (ssa.CallSite's Give, jitLeafForm's giveArg), where its
-	// template is a string constant: a function's, which the leaf's check
-	// refuses, would leave native code at every call the call of Go makes
-	// now.
-	replace := callee == src.strReplace && call == bytecode.RCallMW && w.X() == 2 &&
-		(marks&bytecode.RMarkLitArg == 0 || jitRegStringBefore(src.fn, src.rc, int(src.p.Origin[pc]), int(w.A())+3))
+	// String.prototype.replace / replaceAll of two arguments, whose leaf
+	// checks at each call that they are a RegExp it replaces with directly
+	// and a string (jitReplaceLeaf / RoutineReplace) -- a literal's too,
+	// which the call makes its first argument (RMarkLitArg), natively from
+	// the literal's pool (lowerreg's literal before the call), the leaf
+	// giving it back (ssa.CallSite's Give, jitLeafForm's giveArg), except
+	// where the second argument is an inline closure literal: a function's
+	// replacement, which the leaf's check refuses, stays an ordinary call.
+	replace := (callee == src.strReplace || callee == src.strReplaceAll) && call == bytecode.RCallMW && w.X() == 2 &&
+		(marks&bytecode.RMarkLitArg == 0 || !jitRegClosureBefore(src.rc, int(src.p.Origin[pc]), int(w.A())+3))
+	// String.prototype.match(re), split(sep[, limit]) and search(re) as leaves
+	// dispatched to native RegExp glue routines (or LeafFast fallback).
+	strRx := call == bytecode.RCallMW &&
+		(callee == src.strMatch && w.X() == 1 ||
+			callee == src.strSplit && (w.X() == 1 || w.X() == 2) ||
+			callee == src.strSearch && w.X() == 1)
 	// Array.prototype.push of other than one value: one value's push native
 	// code appends itself.
 	push := fd.elemOp == elemPush && w.X() != 1
-	if !jitLeafOp(fd.elemOp) && !regexp && !replace && !push {
+	if !jitLeafOp(fd.elemOp) && !regexp && !replace && !strRx && !push {
 		return 0, false
 	}
 	k.holders = append(k.holders, callee)
 	return uintptr(unsafe.Pointer(callee)), true
 }
 
-// jitRegStringBefore is regStringBefore's, of fn's register code rc.
-func jitRegStringBefore(fn *bytecode.Function, rc *bytecode.RegCode, rpc, reg int) bool {
+// jitRegClosureBefore reports whether the instruction immediately before
+// register pc rpc in rc constructs a closure directly into reg.
+func jitRegClosureBefore(rc *bytecode.RegCode, rpc, reg int) bool {
 	if rpc < 1 || rpc > len(rc.Code) {
 		return false
 	}
 	w := rc.Code[rpc-1]
-	switch {
-	case int(w.A()) != reg:
-		return false
-	case w.Op() == bytecode.RLoadEmpty:
-		return true
-	case w.Op() == bytecode.RLoadConst:
-		consts := regConsts(fn, rc)
-		return int(w.BC()) < len(consts) && consts[w.BC()].Kind == bytecode.ConstString
-	}
-	return false
+	return w.Op() == bytecode.RClosureW && int(w.A()) == reg
 }
 
 // jitLeafData is a snapshot's copy of what the family's answers are made
@@ -186,8 +189,11 @@ func init() {
 func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 	d := &s.d.leaf
 	r, e := fb.fb.r, fb.fb.e
-	*d = jitLeafData{gathered: true, realm: r.Realm, strReplace: r.strReplaceFn, execFn: r.regexpExecFn,
-		lit: [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
+	*d = jitLeafData{gathered: true, realm: r.Realm,
+		strReplace: r.strReplaceFn,
+		execFn:     r.regexpExecFn,
+		lit:        [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
+	s.root.strMatch, s.root.strSplit, s.root.strSearch, s.root.strReplaceAll = r.strMatchFn, r.strSplitFn, r.strSearchFn, r.strReplaceAllFn
 	if e != nil {
 		d.learned, d.failed = true, slices.Clip(e.failed)
 	}
@@ -255,7 +261,9 @@ func deriveLeaf(s *jitSnapshot) {
 	if !d.gathered {
 		return
 	}
-	src := jitLeafSrc{p: s.p, rc: s.rc, fn: s.fb.fn, calls: &s.d.calls, realm: d.realm, strReplace: d.strReplace,
+	src := jitLeafSrc{p: s.p, rc: s.rc, fn: s.fb.fn, calls: &s.d.calls, realm: d.realm,
+		strReplace: d.strReplace, strReplaceAll: s.root.strReplaceAll,
+		strMatch: s.root.strMatch, strSplit: s.root.strSplit, strSearch: s.root.strSearch,
 		lit: d.lit, learned: d.learned, failed: d.failed}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {

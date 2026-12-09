@@ -6346,3 +6346,43 @@ type laterUse struct {
 // for none), and the first instruction's own (MaxInt32 for none), the
 // block's mark.
 type stateAsk struct{ mark, end, hot, own int32 }
+
+// leafTarget is where a leaf's call, site, jumps: the routine of its
+// built-in's own (abi.GoStubs) where the encoding has one for the
+// built-in's kind and the call's arguments -- RegExp.prototype's exec and
+// test, String.prototype's match, search, split, replace and replaceAll
+// called with a RegExp -- or the leaves' routine of
+// Go, LeafFast. A built-in's routine goes on to LeafFast itself for a
+// call it does not make.
+func (c *core) leafTarget(site *ssa.CallSite) uint64 {
+	stub := abi.GoStub(-1)
+	switch {
+	case !site.Method:
+	case site.Argc == 1:
+		switch site.LeafKind {
+		case ssa.LeafRegExpExec:
+			stub = abi.GoStubRegExpExec
+		case ssa.LeafRegExpTest:
+			stub = abi.GoStubRegExpTest
+		case ssa.LeafRegExpMatch:
+			stub = abi.GoStubRegExpMatch
+		case ssa.LeafRegExpSplit:
+			stub = abi.GoStubRegExpSplit
+		case ssa.LeafRegExpSearch:
+			stub = abi.GoStubRegExpSearch
+		}
+	case site.Argc == 2:
+		switch site.LeafKind {
+		case ssa.LeafRegExpReplace:
+			stub = abi.GoStubRegExpReplace
+		case ssa.LeafRegExpReplaceAll:
+			stub = abi.GoStubRegExpReplaceAll
+		case ssa.LeafRegExpSplit:
+			stub = abi.GoStubRegExpSplit
+		}
+	}
+	if stub >= 0 && c.enc.GoStubs[stub] != 0 {
+		return c.enc.GoStubs[stub]
+	}
+	return c.enc.LeafFast
+}

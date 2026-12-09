@@ -1039,8 +1039,9 @@ func (r *Runtime) annexOf(re *regexp.Regexp) *regexpAnnex {
 // the first one made shows. A name several groups share reads as whichever
 // of them took part.
 type groupsLayout struct {
-	names  []Atom
-	groups [][]int
+	names    []Atom
+	rawNames []string
+	groups   [][]int
 	// shape is the objects' layout, a template each of them shares until it
 	// changes its own, as a match result's (matchLayout) is; nil until the
 	// first is made, and for one whose table has a lookup index of its own.
@@ -1069,7 +1070,7 @@ func (r *Runtime) groupsLayoutOf(re *regexp.Regexp) *groupsLayout {
 	sort.Slice(ordered, func(i, j int) bool {
 		return names[ordered[i]][0] < names[ordered[j]][0]
 	})
-	g := &groupsLayout{names: make([]Atom, len(ordered)), groups: make([][]int, len(ordered))}
+	g := &groupsLayout{names: make([]Atom, len(ordered)), rawNames: ordered, groups: make([][]int, len(ordered))}
 	for i, name := range ordered {
 		g.names[i] = r.atoms.intern(name)
 		g.groups[i] = names[name]

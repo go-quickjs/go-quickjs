@@ -74,6 +74,8 @@ func NativeListing(pattern, flags, arch string, wide bool) ([]byte, int, bool) {
 type NativeCode interface {
 	// Enter runs the code from its start with ctx.
 	Enter(ctx unsafe.Pointer)
+	// Base is the entry address of the placed code.
+	Base() uintptr
 	// Size is the memory it takes.
 	Size() int
 	// Close gives the memory back.
@@ -214,6 +216,7 @@ func (re *Regexp) nativeTick(wide bool) {
 	n.host.placed.Add(int64(raw.Size()))
 	runtime.AddCleanup(re.core, (*nativeCode).release, c)
 	v.code = c
+	re.core.setNativeCode(wide, raw.Base(), int32(c.maxPush))
 }
 
 // attempt is the match of the pattern at pos, by the matcher: a pattern
@@ -450,7 +453,27 @@ type nativeCtx struct {
 	// sticky is not 0 where the search tries its start alone, and litAt is
 	// where the required literal was found last, an offset in bytes.
 	sticky, litAt int64
+	// retAddr is where the code jumps on exit when entered directly from
+	// another native routine, or 0 to return to Go with Ret.
+	retAddr uintptr
 }
+
+// NativeCtx is nativeCtx exposed for external native glue routines that
+// enter compiled pattern code directly.
+type NativeCtx = nativeCtx
+
+// NativePoll is the step slice given to a single native match entry before
+// yielding to Go.
+const NativePoll = nativePoll
+
+// Native status codes returned in NativeCtx.status.
+const (
+	NativeFailed  = nativeFailed
+	NativeMatched = nativeMatched
+	NativeLimit   = nativeLimit
+	NativeGrow    = nativeGrow
+	NativeLit     = nativeLit
+)
 
 // The context's fields' offsets, for the code.
 const (
@@ -468,6 +491,7 @@ const (
 	offStatus     = int32(unsafe.Offsetof(nativeCtx{}.status))
 	offSticky     = int32(unsafe.Offsetof(nativeCtx{}.sticky))
 	offLitAt      = int32(unsafe.Offsetof(nativeCtx{}.litAt))
+	offRetAddr    = int32(unsafe.Offsetof(nativeCtx{}.retAddr))
 )
 
 // Why native code returned.
@@ -524,7 +548,7 @@ func (r *nativeRun) begin(c *nativeCode, subject unsafe.Pointer, n int, caps, co
 	x.counters = uintptr(unsafe.Pointer(unsafe.SliceData(counters)))
 	x.marks = uintptr(unsafe.Pointer(unsafe.SliceData(marks)))
 	x.top, x.cur, x.resume = 0, int64(start)<<c.shift, 0
-	x.sticky, x.litAt = 0, int64(litAt)<<c.shift
+	x.sticky, x.litAt, x.retAddr = 0, int64(litAt)<<c.shift, 0
 	if sticky {
 		x.sticky = 1
 	}

@@ -96,6 +96,11 @@ type jitLeafForm struct {
 	give    *abi.ObjectPool
 	test    bool
 	giveArg bool
+	// reuseSite is the resolved execReuseSite for an RMarkReuse exec call
+	// (jitReuseForm), read by native RegExp glue; reuseNone marks a site
+	// whose result cannot be reused.
+	reuseSite *execReuseSite
+	reuseNone bool
 }
 
 // jitLeafFormOf makes the form of the leaf's call st describes, keeping it
@@ -125,6 +130,7 @@ func (r *Runtime) jitLeafFormOf(st *abi.GoCallState) *jitLeafForm {
 			// A RegExp's exec or test, called once: a global or a sticky
 			// RegExp's call passes too (regexpNativeChecks).
 			form.check = c
+			r.jitRegExpEnsure()
 		}
 		if st.Unused || st.Reuse != 0 {
 			// Nothing reads the result (jit_regexpdead.go), or exec's at a

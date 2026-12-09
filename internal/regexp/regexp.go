@@ -41,6 +41,8 @@ type core struct {
 	// native is the pattern's native code and what decides when it is
 	// made, for a runtime with the JIT (see UseNative); nil for one without.
 	native *nativeSlot
+	// fast is the read-only summary native glue routines read directly.
+	fast NativeFast
 }
 
 // Compile parses and compiles a pattern.
@@ -80,13 +82,15 @@ func compileFlagsWith(source string, f Flags, opts compileOpts) (*Regexp, error)
 	if err != nil {
 		return nil, err
 	}
-	return &Regexp{core: &core{
+	c := &core{
 		source:     source,
 		flags:      f,
 		prog:       compileNodeFor(tree, f, false, opts),
 		groupCount: groups,
 		groupNames: names,
-	}}, nil
+	}
+	c.initNativeFast()
+	return &Regexp{core: c}, nil
 }
 
 // Validate reports whether a pattern and its flags are well formed.

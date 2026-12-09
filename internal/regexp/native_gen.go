@@ -276,6 +276,12 @@ func (g *nativeGen) emit() {
 	a.Load(rA, rCtx, offStackBase)
 	a.Op(aluSub, rTop, rA, true)
 	a.Store(rCtx, offTop, rTop)
+	a.Load(rA, rCtx, offRetAddr)
+	a.Op(aluTest, rA, rA, true)
+	retGo := a.NewLabel()
+	a.Jcc(condE, retGo)
+	a.JmpReg(rA)
+	a.Bind(retGo)
 	a.Ret()
 
 	for i := 0; i < len(g.cold); i++ {

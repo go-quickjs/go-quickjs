@@ -4084,7 +4084,20 @@ func (r *Runtime) jitSearchKind(o *Object) int {
 // String.prototype's codePointAt and at, Number's isNaN, isFinite,
 // isInteger and isSafeInteger, String and Number.prototype.toString.
 func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
-	fd := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&fn))).fn()
+	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&fn)))
+	switch o {
+	case fb.r.strReplaceFn:
+		return ssa.LeafRegExpReplace
+	case fb.r.strReplaceAllFn:
+		return ssa.LeafRegExpReplaceAll
+	case fb.r.strMatchFn:
+		return ssa.LeafRegExpMatch
+	case fb.r.strSplitFn:
+		return ssa.LeafRegExpSplit
+	case fb.r.strSearchFn:
+		return ssa.LeafRegExpSearch
+	}
+	fd := o.fn()
 	if fd == nil {
 		return ssa.LeafOther
 	}
@@ -4105,6 +4118,10 @@ func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 		return ssa.LeafStringOf
 	case elemNumToString:
 		return ssa.LeafNumberToString
+	case elemRegExpExec:
+		return ssa.LeafRegExpExec
+	case elemRegExpTest:
+		return ssa.LeafRegExpTest
 	}
 	return ssa.LeafOther
 }

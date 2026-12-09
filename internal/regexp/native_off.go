@@ -11,6 +11,18 @@ type nativeSlot struct{}
 
 type nativeRun struct{}
 
+// NativeCtx is empty in builds without the JIT.
+type NativeCtx struct{}
+
+const (
+	NativePoll    = 1 << 16
+	NativeFailed  = 0
+	NativeMatched = 1
+	NativeLimit   = 2
+	NativeGrow    = 3
+	NativeLit     = 4
+)
+
 func (r *nativeRun) large() bool { return false }
 
 func (r *nativeRun) footprint() int { return 0 }

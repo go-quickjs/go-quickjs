@@ -122,6 +122,13 @@ type jitSnapRoot struct {
 	realmFns   jitRealmCallees
 	callRealm  jitCallRealm
 	realmsMade bool
+	// strMatch, strSplit, strSearch and strReplaceAll are the realm's
+	// String.prototype RegExp leaf methods, kept once on the compile's root
+	// (gatherLeaf).
+	strMatch      *Object
+	strSplit      *Object
+	strSearch     *Object
+	strReplaceAll *Object
 	// keyNames are the texts of the keys its keyed stores' answers name
 	// (jitKeyedGather's keyName), made at the first: a key's text is its
 	// atom's, which every snapshot of the compile reads alike.
