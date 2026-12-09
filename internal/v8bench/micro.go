@@ -175,6 +175,8 @@ var microWork = []struct {
 	{"regexp_replace_dollar", 131072}, {"regexp_replace_fn", 16384}, {"regexp_split", 32768},
 	{"regexp_match_g", 65536}, {"regexp_named", 262144}, {"regexp_unicode", 262144},
 	{"regexp_fresh", 262144}, {"regexp_property", 131072}, {"regexp_search_i", 8192}, {"regexp_search_utf16", 8192},
+	{"regexp_replace_named", 131072}, {"regexp_replace_all", 131072}, {"regexp_replace_utf16", 65536},
+	{"regexp_split_utf16", 65536}, {"regexp_match_utf16", 65536}, {"regexp_exec_url", 131072}, {"regexp_search", 262144},
 	{"list_walk", 4194304}, {"method_moves", 2097152}, {"method_forEach", 2097152}, {"method_closure", 262144},
 	{"object_create_fresh", 524288}, {"object_create_shared", 1048576}, {"mega_read", 4194304}, {"mega_add", 1048576},
 	{"proto_literal_fresh", 524288},

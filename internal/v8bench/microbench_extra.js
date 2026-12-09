@@ -4123,6 +4123,91 @@ function regexp_fresh(n)
     return n;
 }
 
+/* a global replace by a template with named capture groups */
+function regexp_replace_named(n)
+{
+    var j, r, s = "2024-01-15, 2025-12-31 and 1999-07-04";
+    for (j = 0; j < n; j++)
+        r = s.replace(/(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})/g, "$<d>/$<m>/$<y>");
+    global_res = r;
+    return n;
+}
+
+/* replaceAll with a global pattern and template */
+function regexp_replace_all(n)
+{
+    var j, r, s = "foo=1, bar=2, baz=3, qux=4";
+    for (j = 0; j < n; j++)
+        r = s.replaceAll(/(\w+)=(\d+)/g, "$1:[$2]");
+    global_res = r;
+    return n;
+}
+
+/* a global replace over UTF-16 text with a UTF-16 template */
+function regexp_replace_utf16(n)
+{
+    var j, r, s = "東京=100、大阪=200、京都=300、奈良=400";
+    for (j = 0; j < n; j++)
+        r = s.replace(/([\u4e00-\u9fff]+)=(\d+)/g, "【$1→$2】");
+    global_res = r;
+    return n;
+}
+
+/* splitting UTF-16 text on a non-ASCII delimiter pattern */
+function regexp_split_utf16(n)
+{
+    var j, r, s = "東京、大阪、京都、奈良、富士山、琵琶湖";
+    for (j = 0; j < n; j++)
+        r = s.split(/、/);
+    global_res = r;
+    return n;
+}
+
+/* global match over UTF-16 text */
+function regexp_match_utf16(n)
+{
+    var j, r, s = "東京12 大阪345 京都6 奈良7890 神戸1";
+    for (j = 0; j < n; j++)
+        r = s.match(/[\u4e00-\u9fff]+\d+/g);
+    global_res = r;
+    return n;
+}
+
+/* exec of a URL pattern with six capturing groups */
+function regexp_exec_url(n)
+{
+    var j, m, c = 0;
+    var a = [
+        "https://example.com:8443/api/v1/items?page=2&sort=asc#top",
+        "http://localhost/health",
+        "https://docs.example.org/guide/intro#install",
+        "https://cdn.example.net:443/assets/app.js?v=42"
+    ];
+    var re = /^(https?):\/\/([^/:]+)(?::(\d+))?(\/[^?#]*)?(?:\?([^#]*))?(?:#(.*))?$/;
+    for (j = 0; j < n; j++) {
+        m = re.exec(a[j & 3]);
+        c += m[2].length + (m[4] ? m[4].length : 0);
+    }
+    global_res = c;
+    return n;
+}
+
+/* String.prototype.search over ASCII and UTF-16 strings */
+function regexp_search(n)
+{
+    var j, c = 0;
+    var a = [
+        "The quick brown fox jumps over the lazy dog: target=42",
+        "Die Größe der Straße überrascht: target=99",
+        "東京と大阪、京都と奈良、target=7",
+        "no match in this plain sentence at all"
+    ];
+    for (j = 0; j < n; j++)
+        c += a[j & 3].search(/target=\d+/);
+    global_res = c;
+    return n;
+}
+
 /* objects as Are We Fast Yet's are written: a list of elements of two
    properties, walked by a method while each next is not null */
 class ExtraElement
