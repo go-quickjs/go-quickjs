@@ -1086,27 +1086,28 @@ func (g *armGen) ret(undef bool) {
 	g.closeUps()
 	a.Load(rW, rIP, 0)
 	a.Bind(noCap)
-	// The value.
-	value := func() {
+	// The value: in rV0 and rV1, where every tier's return leaves it; the
+	// base frame's in the scratch, for Go.
+	value := func(v0, v1 Reg) {
 		if undef {
-			a.Load(r8, rCtx, ncUndef)
-			a.MovImm(r9, 0)
+			a.Load(v0, rCtx, ncUndef)
+			a.MovImm(v1, 0)
 		} else {
 			g.regA(rD)
-			a.Load(r8, rD, 0)
-			a.Load(r9, rD, 8)
+			a.Load(v0, rD, 0)
+			a.Load(v1, rD, 8)
 		}
-		a.Store(rCtx, scr(sV0), r8)
-		a.Store(rCtx, scr(sV1), r9)
 	}
-	value()
+	value(rV0, rV1)
 	valued := a.NewLabel()
 	a.Bind(valued)
 	g.retPop()
 	// The base frame's return: its value in the scratch, retDone set, and
 	// nativeRun returns it, as runReg would.
 	a.Bind(base)
-	value()
+	value(r8, r9)
+	a.Store(rCtx, scr(sV0), r8)
+	a.Store(rCtx, scr(sV1), r9)
 	g.storeImm(rCtx, ncRetDone, 1)
 	a.B(g.exitRet)
 	superRet := a.NewLabel()
@@ -1194,10 +1195,10 @@ func (g *armGen) wholeFrame(mode int) {
 	g.framedUp()
 }
 
-// retPop is ret's end of a frame the code entered, its value in the
-// scratch's sV0 and sV1, as amd64's: the frame closed, the depth one
-// less, and on at the continuation its frame record holds, rIP the
-// caller's call and rRegs its window.
+// retPop is ret's end of a frame the code entered, its value in rV0 and
+// rV1, as amd64's: the frame closed, the depth one less, and on at the
+// continuation its frame record holds, r8 the window that ended and rC
+// the caller's window, the value as it was.
 func (g *armGen) retPop() {
 	a := g.a
 	// The frame closed; an entered frame's arguments given back to the
@@ -1216,11 +1217,11 @@ func (g *armGen) retPop() {
 	a.Store8(rS, offFRegKind, ZR)
 	g.incMem(r9, offRtFrameDepth, -1)
 	g.popDepth()
-	// The frame record: the caller's call and window, and its
-	// continuation.
+	// The frame record: the caller's window, in rC (mir's a64Locals), as
+	// every return leaves it, and on at its continuation, which reads the
+	// record's call itself (contIn), as amd64's.
 	a.MovRR(r8, rRegs)
-	a.Load(rIP, r8, recPC)
-	a.Load(rRegs, r8, recBase)
+	a.Load(rC, r8, recBase)
 	a.Load(rJ, r8, recRet)
 	a.Br(rJ)
 }
@@ -1306,10 +1307,11 @@ func (g *armGen) record(mode int, win int32) {
 	g.storeImm(rCtx, ncTopOK, 0)
 }
 
-// cont is an interpreted caller's continuation, as amd64's, rIP the
-// caller's call and rRegs its window.
+// cont is an interpreted caller's continuation, as amd64's: the value, the
+// caller's window and its call where it reads them (contIn).
 func (g *armGen) cont(dstA bool, post func()) {
 	a := g.a
+	g.contIn()
 	g.callerState(1)
 	a.Load(rW, rIP, 0)
 	if dstA {
@@ -1326,6 +1328,17 @@ func (g *armGen) cont(dstA bool, post func()) {
 		post()
 	}
 	g.next()
+}
+
+// contIn is amd64's: the value in rV0 and rV1 kept in the scratch's sV0
+// and sV1, the caller's window, in rC, in rRegs, and the record's call,
+// below r8, in rIP.
+func (g *armGen) contIn() {
+	a := g.a
+	a.Store(rCtx, scr(sV0), rV0)
+	a.Store(rCtx, scr(sV1), rV1)
+	a.MovRR(rRegs, rC)
+	a.Load(rIP, r8, recPC)
 }
 
 // callerState makes the frame whose window is rRegs the top frame again,
@@ -1445,11 +1458,11 @@ func (g *armGen) ctorRet(undef bool, valued, superRet Label) {
 	a.Load(r8, rRegs, 16)
 	a.Load(r9, rRegs, 24)
 	a.Bind(have)
-	a.Store(rCtx, scr(sV0), r8)
-	a.Store(rCtx, scr(sV1), r9)
 	a.Load(rS, rCtx, ncNF)
 	a.MovImm(rC, uint64(regFrameEnter))
 	a.Store8(rS, offFRegKind, rC)
+	a.MovRR(rV0, r8)
+	a.MovRR(rV1, r9)
 	a.B(valued)
 }
 
@@ -1516,11 +1529,11 @@ func (g *armGen) superRet(undef bool) {
 		a.Load(r8, rD, 0)
 		a.Load(r9, rD, 8)
 	}
-	a.Store(rCtx, scr(sV0), r8)
-	a.Store(rCtx, scr(sV1), r9)
 	a.Load(rS, rCtx, ncNF)
 	a.MovImm(rC, uint64(regFrameEnter))
 	a.Store8(rS, offFRegKind, rC)
+	a.MovRR(rV0, r8)
+	a.MovRR(rV1, r9)
 	g.retPop()
 }
 

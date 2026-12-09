@@ -42,19 +42,30 @@ address and the caller's frame pointer in the machine stack, the record
 is part of the stack the frames are in, not a structure of the
 interpreter's. An optimized level's record is written by the level's own
 call entry, below its window, as V8's prologue writes its frame's
-linkage: the continuation and the caller's window, each its slot's
-number word (window - 32 and - 16), in its caller's frame's last two
-slots, dead across the call, or two a code keeps apart where a call
-needs it (internal/jit/README.md, "The frame record"); a call whose
-callee Go runs writes it in the routine that makes the callee's frame. An optimized level's closure is its context's and its call the
-state its continuation names; Go reads a record's closure and call
-words only where the handlers wrote it. Optimized callees of optimized
-code return through the record -- the continuation, the caller's window
--- not through their contexts (a generator's code, whose registers are
-the generator's own values, through its context's `ReturnTo`); no
-optimized record is yet in the chain the handlers walk (their depth
-counts none of them) until the handlers enter optimized code by an entry
-of its own and its returns reach the handlers' continuations:
+linkage, in the handlers' shape: the continuation (window - 32), the
+call (window - 16), 0 for an optimized caller, whose call is the state
+its continuation names, and the caller's window in its pointer word
+(window - 8), written with Go's write barrier while the collector marks
+and not at all where the word is already the window, as a recursion's
+calls from one depth find it. The record lies in its caller's frame's
+last two slots, dead across the call, or two a code keeps apart where a
+call needs it (internal/jit/README.md, "The frame record"); a call whose
+callee Go runs writes it in the routine that makes the callee's frame.
+An optimized level's closure is its context's; Go reads a record's
+closure and call words only where the handlers wrote it. Every return
+is one return, the handlers' and optimized code's alike: the record
+popped -- the continuation and the caller's window read from it, the
+window into optimized code's window register (RSI on amd64, X1 on
+arm64), the window that ended in R8 (X4) -- and the value in two
+registers (RAX and RCX on amd64, X15 and X17 on arm64), on at the
+continuation, whichever tier's it is. A continuation that needs the
+record's call reads it itself, below the window that ended: an optimized
+one needs none of it. A generator's
+code, whose registers are the generator's own values, returns through
+its context's `ReturnTo` instead. No optimized record is yet in the
+chain the handlers walk (their depth counts none of them) until the
+handlers enter optimized code by an entry of its own; a level's depth
+comes with that entry:
 
 - **One chain.** A frame's record lies at its window less 32 bytes, so
   the records are one chain through the value stack down to the base
@@ -64,11 +75,14 @@ of its own and its returns reach the handlers' continuations:
 - **One record for every tier.** The continuation says where the return
   goes: the interpreter's continuation (`contB`, `contA`, `contSuper`)
   for an interpreted caller, the code past the call site for a baseline
-  caller. A return pops the record -- the caller's window and call --
-  and jumps to the continuation, which makes the caller's state again
-  from the closure the record holds (its code by the context's `rcOff`,
-  a typed entry's typed code), stores the value in the call's register
-  and goes on. There is no check of the caller's tier at the return.
+  caller, the code past the call for an optimized caller. A return pops
+  the record -- the caller's window and call -- and jumps to the
+  continuation with the value in its two registers; the handlers'
+  continuations keep it in the scratch, take the caller's window and read
+  the call (`contIn`), make the caller's state again from the closure the record holds (its code by the
+  context's `rcOff`, a typed entry's typed code), store the value in the
+  call's register and go on; optimized code's takes it from the
+  registers. There is no check of the caller's tier at the return.
 - **The stack top given back** is the caller's window past its
   registers, which is at least every live register of a frame below:
   register code takes a call's window above every register live across
@@ -76,7 +90,8 @@ of its own and its returns reach the handlers' continuations:
   the record's two registers.
 - **Addresses in number words.** The continuation and the call's address
   are in number words, which the collector does not read as pointers;
-  the closure and the window are pointer words, stored as any Value is.
+  the closure and the window are pointer words, stored as any Value is,
+  through the barrier while the collector marks, in every tier.
 
 A window Go makes at the stack's top -- `apply`'s, `super()`'s,
 `Reflect.construct`'s, a generator's step -- leaves the record's two
@@ -146,8 +161,9 @@ which the code puts in the context (`nativeCtx.blRet`); the callee is
 entered at its entry word (below); and a call answered with no frame --
 a leaf, a built-in -- goes on at the code past the call (`blNext`). The
 return, `ret`'s handler as every return, jumps to the continuation,
-which makes the caller's state the top frame's again, stores the value
-and takes the baseline table back. A call between two functions with
+which makes the caller's state the top frame's again (the owned
+variant's `blCont`, which keeps the value from its registers first),
+stores the value and takes the baseline table back. A call between two functions with
 baseline code so meets no dispatch table and no pc map either way, as a
 call between two of V8's Sparkplug frames meets no interpreter. Where
 the code records feedback it counts the call at its site itself, at an

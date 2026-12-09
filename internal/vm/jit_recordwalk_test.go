@@ -25,16 +25,21 @@ function run(k) { var s = 0; for (var i = 0; i < k; i++) s += rec(40, obj(0), ob
 // stack's top as a Value, and a check of every slot that says it holds a
 // reference that its pointer word is one, not nil nor an address in the
 // stack. Every slot a native frame writes reads as a valid Value; a frame
-// record an optimized call writes puts its words in its slots' number
-// words, which leave their pointer words as they were (mir's frameRecord).
-// The meter had read a record's window, written in a slot's pointer word
-// beside a stale object tag, as an object.
+// record an optimized call writes puts its continuation in its first
+// slot's number word, which leaves the pointer word as it was, and the
+// call and the caller's window in the second's words, a number with a
+// pointer into the stack, the window stored through the barrier while the
+// collector marks (mir's frameRecord). The meter had read a record's
+// window, written in a slot's pointer word beside a stale object tag, as
+// an object. Idle, marking, and marking with the barrier's routine
+// clobbering what it may: a recursion's calls from one depth find their
+// window in place and store nothing.
 func TestJITRecordSlotsReadAsValues(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	regBothMarking(t, func(t *testing.T) {
+	run := func(t *testing.T) {
 		r := newTestRuntime(t, Config{JIT: true, MemoryLimit: 1 << 30}.withNative(true))
 		t.Cleanup(r.Close)
 		r.SetJITWarmUp(1, 1)
@@ -82,5 +87,14 @@ func TestJITRecordSlotsReadAsValues(t *testing.T) {
 		if st := r.RegNativeStats(); st.Entries == before.Entries {
 			t.Error("no native code ran")
 		}
+	}
+	regBothMarking(t, run)
+	// The window's stores through the barrier's routine, which clobbers
+	// every register it may.
+	t.Run("clobber", func(t *testing.T) {
+		t.Parallel()
+		jitMarkingForTest(t)
+		jitClobberStoresForTest(t)
+		run(t)
 	})
 }

@@ -380,11 +380,13 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(RCX, RDI, ncCl)
 	a.Load(RDI, RDX, abi.OffPrev)
 	a.LeaLabel(RAX, g.adapter)
-	// The call entry writes the frame record's continuation and the
+	// The call entry writes the frame record's continuation, call and
 	// caller's window (mir's frameRecord): the adapter's, written above,
-	// and the record's own word, the handlers' call's address, in the
-	// caller's window's register, which it leaves as it is.
-	a.Load(RSI, R12, -16)
+	// and the record's own words, the handlers' call's address in RBX and
+	// the caller's window in the window's register, which it leaves as
+	// they are.
+	a.Load(RBX, R12, recPC)
+	a.Load(RSI, R12, recBase)
 	a.JmpReg(R8)
 }
 
@@ -463,6 +465,9 @@ func (g *nativeGen) bridgeAdapter() {
 	a.LoadU8(R10, R10, 0)
 	a.Store8(RDI, ncTagBase, R10)
 	a.Load(R10, RDI, ncTagBase)
+	// The value back in RAX and RCX, where the return leaves it.
+	a.Load(RAX, RDI, scr(sV0))
+	a.Load(RCX, RDI, scr(sV1))
 	g.retPop()
 }
 
@@ -1204,9 +1209,11 @@ func (g *nativeGen) jitBack() {
 	a := g.a
 	a.Align(16)
 	a.Bind(g.jitBackL)
-	// The loop's top frame the record's caller again -- the level's, or
-	// its run's -- as a return's continuation makes it (callerState), R8
-	// the window of the frame that ended.
+	// The value, in RAX and RCX, kept in the scratch (contIn); the loop's
+	// top frame the record's caller again -- the level's, or its run's --
+	// as a return's continuation makes it (callerState), R8 the window of
+	// the frame that ended.
+	g.contIn()
 	g.callerState(1)
 	a.Load(R9, RDI, ncRT)
 	a.Store(R9, offRtBackEdges, R11)
@@ -1320,6 +1327,7 @@ func (g *nativeGen) levelBack() {
 	a := g.a
 	a.Align(16)
 	a.Bind(g.levelBackL)
+	g.contIn()
 	a.Store(RDI, ncBudget, R11)
 	a.Load(R9, RDI, ncRT)
 	a.Load(R9, R9, rtRel(off("Runtime.jit")))

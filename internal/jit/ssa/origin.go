@@ -805,8 +805,11 @@ func (a *aliases) mayElemCell(call, s *Value) bool {
 // A value read from a heap cell keeps its pointer word there, so its
 // object must stay reachable while the value is used: the holder is, while
 // its own pointer word stays where the collector sees it -- a frame's slot,
-// which native code does not write; a keep cell, while it is live (mir's
-// colorKeeps); another object's cell, while no store writes it (keep.go).
+// while nothing is written over it: a native call's frame record, whose
+// second word is a pointer word, is kept off a slot a holder of a value
+// live across the call is read from (mir's recordRoomOf); a keep cell,
+// while it is live (mir's colorKeeps); another object's cell, while no
+// store writes it (keep.go).
 // A holder lost, its object is collected and the value's word read from
 // memory the heap has freed: an exec's array read for its [0] while the
 // next call's result took the array's keep cell, an o.p[0] read before

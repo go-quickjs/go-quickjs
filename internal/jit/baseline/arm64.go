@@ -25,7 +25,9 @@ import (
 //	x7       the barrier flag, read again at every return from Go
 //	x8..x14  more of a template's scratch, which the handlers leave alone
 //	         nowhere: kept across nothing
-//	x15      the routines' way back (amd64's R14)
+//	x15      the routines' way back (amd64's R14), but the owned call's
+//	         continuation's, x8: there x15 and x17 hold the value a
+//	         return leaves
 //	x16      a handler's address, which the dispatch leaves it in; the
 //	         barrier's way back
 //	x17      the barrier routine's address

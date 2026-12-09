@@ -1558,12 +1558,14 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	if g.owned {
 		// blCont: a return's continuation in a caller's baseline code
 		// comes here with R14 its way back, R8 the window of the frame
-		// that ended and R12 the caller's, as retPop leaves them: the
-		// caller made the top frame again (callerState), the value still
-		// in the scratch's sV0 and sV1.
+		// that ended and RSI the caller's, as every return leaves them:
+		// the value, in RAX and RCX, kept in the scratch's sV0 and sV1,
+		// where the baseline code reads it (contIn), and the caller made
+		// the top frame again (callerState).
 		a.Align(16)
 		g.blCont = a.NewLabel()
 		a.Bind(g.blCont)
+		g.contIn()
 		g.callerState(1)
 		a.JmpReg(R14)
 		g.afterTail()

@@ -56,17 +56,20 @@ func TestJITReoptWaitsForRoom(t *testing.T) {
 	limit := r.jitMemoryLimit
 	old := r.jit.regReplaced(cv.reg)
 	// The compile short of room lets go of g's program (jitRegPlace),
-	// which takes the cache below the limit again, so that it lets go of
-	// no young code to get there (settle): the program is larger than
-	// g's code.
+	// which must take the cache to the limit again, so that it lets go of
+	// no young code to get there (settle): the limit is what the cache
+	// holds less g's code or its program, the smaller. Where the program
+	// is the smaller -- g's code past it, as each call entry's frame
+	// record and its store while the collector marks made it on amd64 --
+	// the room is the difference, far short of code as long as the old.
 	program := 0
 	if l := r.jit.regLowered[key]; l != nil {
 		program = l.bytes
 	}
-	if program < old {
-		t.Fatalf("g's program %d bytes, its code %d", program, old)
+	if program == 0 {
+		t.Fatal("g has no program")
 	}
-	r.jitMemoryLimit = int64(r.jit.held() - old)
+	r.jitMemoryLimit = int64(r.jit.held() - min(old, program))
 	reopts := r.jit.reoptimized
 	for i := 0; i < 4; i++ {
 		if ne := r.jitRegCompileFor(cl, cl.reg, key, false); ne != nil && ne.code != nil || e.reoptRoom <= 0 || r.jit.reoptimized != reopts || !cv.same(r, cl) {

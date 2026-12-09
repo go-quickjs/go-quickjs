@@ -57,7 +57,9 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 	l := c.l
 	back := a.NewLabel()
 	c.throwPrefix(k.lab(0))
-	c.link(back)
+	// The way back in x8, not lnk: x15 and x17 hold the returned value
+	// until the routine keeps it.
+	a.AdrJump(x8, back)
 	c.lit(x16, l.OwnedCont)
 	a.Br(x16)
 	B := k.w.B()

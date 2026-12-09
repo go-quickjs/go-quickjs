@@ -1340,11 +1340,13 @@ func armEmitWith(g *armGen) (*block, error) {
 		emit()
 	}
 	if g.owned {
-		// blCont, as amd64's, its way back in X15.
+		// blCont, as amd64's, its way back in X8: X15 and X17 hold the
+		// value (rV0 and rV1) until contIn keeps it.
 		g.blCont = a.NewLabel()
 		a.Bind(g.blCont)
+		g.contIn()
 		g.callerState(1)
-		a.Br(15)
+		a.Br(8)
 		g.afterTail()
 	}
 

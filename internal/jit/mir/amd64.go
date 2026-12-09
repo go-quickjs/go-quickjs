@@ -2017,8 +2017,14 @@ func (c *compiler) returnTail() {
 	c.a.Load(callLink, regCtx, abi.OffBase)
 	c.a.Store(regStack, 0, callLink)
 	c.a.StoreImm(regCtx, abi.OffLive, 0)
-	c.a.Load(callLink, regLocals, -2*vs+c.enc.NumOffset)
-	c.a.Load(regLocals, regLocals, -vs+c.enc.NumOffset)
+	// Every return's registers, the handlers' retPop's too: R8 the window
+	// that ended, the caller's window in the window's register, the value
+	// in retNum and retRef; and an optimized caller's context, the context
+	// before this one. A continuation that needs the record's call reads it
+	// below R8 itself.
+	c.a.MovRR(amd64.R8, regLocals)
+	c.a.Load(callLink, amd64.R8, -2*vs+c.enc.NumOffset)
+	c.a.Load(regLocals, amd64.R8, -vs+c.enc.RefOffset)
 	c.a.Load(regCtx, regCtx, abi.OffPrev)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	c.a.JmpReg(callLink)
@@ -2178,7 +2184,7 @@ func (c *compiler) callEntry() {
 	const base, at, top = regLocals, amd64.R9, amd64.R10
 	// Where the call returns to, and the caller's window, for the frame's
 	// record (frameRecord), kept past what the frame's making uses.
-	const recRet, recWin = amd64.R8, amd64.R12
+	const recRet, recWin, recCall = amd64.R8, amd64.R12, amd64.RBX
 	c.a.Load(regCtx, regCtx, abi.OffNext)
 	if !c.recordReturns() {
 		// Where the call returns to, which a generator's code keeps in
@@ -2209,7 +2215,6 @@ func (c *compiler) callEntry() {
 	c.a.Bind(same)
 	c.a.ShiftImm(amd64.Shl, base, 4, true)
 	c.a.AddMem(base, regCtx, abi.OffStackBase)
-	c.frameRecord(base, recRet, recWin)
 	c.a.Store(regCtx, abi.OffLocals, base)
 	// A register program's scratch slots between its window and its
 	// operands (ssa.Func's Scratch).
@@ -2235,29 +2240,60 @@ func (c *compiler) callEntry() {
 			c.a.Store(base, int32(i)*vs+c.enc.RefOffset, scratchB)
 		}
 	}
+	// Last, once the frame's registers are in the context, which the
+	// barrier's routine reads again: its record (frameRecord), the call's
+	// word in recCall, which every caller sets.
+	c.frameRecord(base, recRet, recCall, recWin, false)
 }
 
 // frameRecord writes the frame record of a level the code's call entry
 // (callEntry), or Go's call of a callee with no entry (enterExit), makes
 // below its window, w -- in its caller's frame's last two slots, dead
-// across the call, or two the caller keeps apart (recordRoomOf) -- its
-// linkage words, as V8's prologue writes its frame's linkage: the
-// continuation, where the call returns to (ret), in the first slot's
-// number word, and the caller's window (win) in the second's. The
-// handlers' records hold the caller's closure and call there too; an
-// optimized level's are its context's, and its call the state its
-// continuation names. Every slot a native frame writes reads as a valid
-// Value to what walks the stack -- the memory meter, the collector's scan,
-// stack traces: both words are number words, each slot then a number
-// whose pointer word is what it was, a valid pointer or nil; the window,
-// an address in the stack, needs no barrier. The bridge, which enters a
-// level from the handlers with their record written (the VM's bridgeIn),
-// gives the words their record holds, which the writes leave as they are.
-// The level's context, its level word, is its context's Prev.
-func (c *compiler) frameRecord(w, ret, win amd64.Reg) {
+// across the call, or two the caller keeps apart (recordRoomOf) -- in the
+// shape the handlers' records have, as V8's prologue writes its frame's
+// linkage: the continuation, where the call returns to (ret), in the
+// first slot's number word; the call (call) in the second's, 0 for an
+// optimized caller, whose call is the state its continuation names; and
+// the caller's window (win) in its pointer word. The first slot's pointer
+// word, the handlers' caller's closure, is left as it was: an optimized
+// level's closure is its context's. Every slot a native frame writes reads
+// as a valid Value to what walks the stack -- the memory meter, the
+// collector's scan, stack traces: the second slot is a number with a
+// pointer into the stack. The window is a pointer word the collector
+// reads, written as the marking rule says: not at all where it is the
+// word there already (a recursion's calls from one depth), else with Go's
+// write barrier while the collector marks (refStore), which uses the
+// scratch registers. The bridge, which enters a level from the handlers
+// with their record written, gives the entry the words that record holds
+// (the VM's bridgeIn), which the writes leave as they are. The store while
+// the collector marks is a cold path, or, in a routine laid past the cold
+// paths (enterExit), inline.
+func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool) {
 	vs := c.enc.ValueSize
 	c.a.Store(w, -2*vs+c.enc.NumOffset, ret)
-	c.a.Store(w, -vs+c.enc.NumOffset, win)
+	c.a.Store(w, -vs+c.enc.NumOffset, call)
+	at := -vs + c.enc.RefOffset
+	done, marking := c.a.NewLabel(), c.a.NewLabel()
+	c.a.CmpMem(win, w, at, true)
+	c.a.Jcc(amd64.CondE, done)
+	c.movImm(scratchB, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchB, 0, 0xFF)
+	c.a.Jcc(amd64.CondNE, marking)
+	c.a.Store(w, at, win)
+	slow := func() {
+		c.a.Bind(marking)
+		c.a.Lea(scratchA, w, at)
+		c.a.MovRR(scratchC, win)
+		c.refStore()
+		c.a.Jmp(done)
+	}
+	if inline {
+		c.a.Jmp(done)
+		slow()
+	} else {
+		c.cold = append(c.cold, slow)
+	}
+	c.a.Bind(done)
 }
 
 // genReturn sends a return of a generator a loop's step resumed natively
@@ -3402,6 +3438,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			c.movImm(callClosure, uint64(t.Closure))
 		}
 		c.a.LeaLabel(callRet, cs.back)
+		c.callWord()
 		return
 	}
 	framed := false
@@ -3552,6 +3589,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		c.movImm(callClosure, uint64(t.Closure))
 	}
 	c.a.LeaLabel(callRet, cs.back)
+	c.callWord()
 }
 
 // callSetupGen is callSetupSite for a function none of the sites is
@@ -3574,6 +3612,7 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		c.a.Bind(kept)
 		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 		c.a.LeaLabel(callRet, cs.back)
+		c.callWord()
 		return
 	}
 	if cs.win {
@@ -3591,6 +3630,7 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		}
 		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 		c.a.LeaLabel(callRet, cs.back)
+		c.callWord()
 		return
 	}
 	c.a.Load(calleeCtx, regCtx, abi.OffNext)
@@ -3661,6 +3701,15 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 	c.a.Bind(thisDone)
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.a.LeaLabel(callRet, cs.back)
+	c.callWord()
+}
+
+// callWord sets the word the callee's entry writes as its frame record's
+// call (frameRecord): 0, an optimized caller's, whose call is the state its
+// continuation names, where the handlers' records hold the address of the
+// caller's call in its register code.
+func (c *compiler) callWord() {
+	c.a.Op(amd64.Xor, amd64.RBX, amd64.RBX, false)
 }
 
 // nextCtx loads into r the context the callee of the call being emitted
@@ -9955,7 +10004,6 @@ func (c *compiler) enterExit() {
 	c.a.Bind(same)
 	c.a.ShiftImm(amd64.Shl, base, 4, true)
 	c.a.AddMem(base, regCtx, abi.OffStackBase)
-	c.frameRecord(base, callRet, regLocals)
 	c.a.Store(regCtx, abi.OffLocals, base)
 	c.a.Load(at, callLink, c.enc.LinkLocals)
 	c.a.ShiftImm(amd64.Shl, at, 4, true)
@@ -9967,6 +10015,9 @@ func (c *compiler) enterExit() {
 	c.a.StoreImm(regCtx, abi.OffCode, 0)
 	c.a.StoreImm(regCtx, abi.OffLive, abi.LiveCall)
 	c.a.IncMem(callLink, c.enc.LinkIn)
+	// Its record, as the call entry writes it, the call's word in RBX,
+	// which the call set.
+	c.frameRecord(base, callRet, amd64.RBX, regLocals, true)
 	c.movImm(scratchA, 0)
 	for _, off := range []int32{abi.OffRecords, abi.OffExitPC, abi.OffExitDepth} {
 		c.a.Store(regCtx, off, scratchA)

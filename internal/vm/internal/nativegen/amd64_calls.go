@@ -1415,17 +1415,15 @@ func (g *nativeGen) ret(undef bool) {
 	} else {
 		g.late = append(g.late, closing)
 	}
-	// The value.
+	// The value, in RAX and RCX, where every tier's return leaves it.
 	if undef {
-		a.Load(R8, RDI, ncUndef)
-		a.Op(Xor, R9, R9, false)
+		a.Load(RAX, RDI, ncUndef)
+		a.Op(Xor, RCX, RCX, false)
 	} else {
 		g.decA(RDX)
-		a.LoadIdx(R8, R12, RDX, 1, 0)
-		a.LoadIdx(R9, R12, RDX, 1, 8)
+		a.LoadIdx(RCX, R12, RDX, 1, 8)
+		a.LoadIdx(RAX, R12, RDX, 1, 0)
 	}
-	a.Store(RDI, scr(sV0), R8)
-	a.Store(RDI, scr(sV1), R9)
 	valued := a.NewLabel()
 	a.Bind(valued)
 	g.retPop()
@@ -1469,11 +1467,12 @@ func (g *nativeGen) ret(undef bool) {
 	})
 }
 
-// retPop is ret's end of a frame the code entered, its value in the
-// scratch's sV0 and sV1: the frame closed -- an entered one's arguments
-// given back to the argument stack, as regEnterW gives them -- the depth
-// one less, and on at the continuation its frame record holds, RBX the
-// caller's call and R12 the caller's window (cont).
+// retPop is ret's end of a frame the code entered, its value in RAX and
+// RCX, where every tier's return leaves it (mir's returnTail too): the
+// frame closed -- an entered one's arguments given back to the argument
+// stack, as regEnterW gives them -- the depth one less, and on at the
+// continuation its frame record holds, R8 the window that ended and RSI
+// the caller's window, the value as it was.
 func (g *nativeGen) retPop() {
 	a := g.a
 	// The frame closed; an entered frame's arguments given back to the
@@ -1481,23 +1480,23 @@ func (g *nativeGen) retPop() {
 	a.Load(RSI, RDI, ncNF)
 	a.Load(R9, RDI, ncRT)
 	notEnt := a.NewLabel()
-	a.LoadU8(RCX, RSI, offFRegKind)
-	a.OpImm(Cmp, RCX, regFrameEnter, false)
+	a.LoadU8(R8, RSI, offFRegKind)
+	a.OpImm(Cmp, R8, regFrameEnter, false)
 	a.Jcc(CondNE, notEnt)
-	a.Load(RCX, RSI, offFArgs+8)
+	a.Load(R8, RSI, offFArgs+8)
 	a.Load(RDX, R9, offRtArgStack+8)
-	a.Op(Sub, RDX, RCX, true)
+	a.Op(Sub, RDX, R8, true)
 	a.Store(R9, offRtArgStack+8, RDX)
 	a.Bind(notEnt)
-	a.Op(Xor, RCX, RCX, false)
-	a.Store8(RSI, offFRegKind, RCX)
+	a.Op(Xor, R8, R8, false)
+	a.Store8(RSI, offFRegKind, R8)
 	a.DecMem(R9, offRtFrameDepth)
 	g.popDepth()
-	// The frame record: the caller's call and window, and its
-	// continuation.
+	// The frame record: the caller's window, in RSI, as every return
+	// leaves it (mir's returnTail too), and on at its continuation, which
+	// reads the record's call itself (contIn).
 	a.MovRR(R8, R12)
-	a.Load(RBX, R8, recPC)
-	a.Load(R12, R8, recBase)
+	a.Load(RSI, R8, recBase)
 	a.JmpMem(R8, recRet)
 }
 
@@ -1592,13 +1591,14 @@ func (g *nativeGen) record(mode int, win int32) {
 }
 
 // cont is an interpreted caller's continuation (contB, contA, contSuper),
-// where a return from a frame the code entered goes on, RBX the caller's
-// call, R12 its window and the depth one less: its state made the top
-// frame's again (callerState), the value in the scratch's sV0 and sV1
-// stored in R[A] where dstA says, else in R[B], post's code, if any, and
-// on past the call.
+// where a return from a frame the code entered goes on, the depth one less:
+// the value, the caller's window and its call where it reads them (contIn),
+// its state made the top frame's again (callerState), the value stored in
+// R[A] where dstA says, else in R[B], post's code, if any, and on past the
+// call.
 func (g *nativeGen) cont(dstA bool, post func()) {
 	a := g.a
+	g.contIn()
 	g.callerState(1)
 	a.Load(RAX, RBX, 0)
 	if dstA {
@@ -1616,6 +1616,19 @@ func (g *nativeGen) cont(dstA bool, post func()) {
 		post()
 	}
 	g.next()
+}
+
+// contIn is a continuation's start, from what every return leaves (retPop,
+// mir's returnTail): the value in RAX and RCX kept in the scratch's sV0 and
+// sV1, where the continuation reads it past the state it makes, which uses
+// both; the caller's window, in RSI, in R12; and the record's call, below
+// R8, the window that ended, in RBX.
+func (g *nativeGen) contIn() {
+	a := g.a
+	a.Store(RDI, scr(sV0), RAX)
+	a.Store(RDI, scr(sV1), RCX)
+	a.MovRR(R12, RSI)
+	a.Load(RBX, R8, recPC)
 }
 
 // callerState makes the frame whose window is R12 the top frame again, the
@@ -1748,11 +1761,11 @@ func (g *nativeGen) ctorRet(undef bool, valued, superRet Label) {
 	a.Load(R8, R12, 16)
 	a.Load(R9, R12, 24)
 	a.Bind(have)
-	a.Store(RDI, scr(sV0), R8)
-	a.Store(RDI, scr(sV1), R9)
 	a.Load(RSI, RDI, ncNF)
 	a.MovImm(RCX, uint64(regFrameEnter))
 	a.Store8(RSI, offFRegKind, RCX)
+	a.MovRR(RAX, R8)
+	a.MovRR(RCX, R9)
 	a.Jmp(valued)
 }
 
@@ -1831,11 +1844,11 @@ func (g *nativeGen) superRet(undef bool) {
 		a.LoadIdx(R8, R12, RDX, 1, 0)
 		a.LoadIdx(R9, R12, RDX, 1, 8)
 	}
-	a.Store(RDI, scr(sV0), R8)
-	a.Store(RDI, scr(sV1), R9)
 	a.Load(RSI, RDI, ncNF)
 	a.MovImm(RCX, uint64(regFrameEnter))
 	a.Store8(RSI, offFRegKind, RCX)
+	a.MovRR(RAX, R8)
+	a.MovRR(RCX, R9)
 	g.retPop()
 }
 

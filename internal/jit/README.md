@@ -3912,8 +3912,13 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
 - A reference read from an object's cell keeps its pointer word there, so
   the object must stay reachable while the reference is used: it is the
   cell's holder (`ssa.Value.Holder`), and so on up to a frame's slot,
-  which native code does not write. A keep cell that holds a holder is
-  live while what was read from it is (mir's `colorKeeps`): an exec's
+  while nothing is written over it. A native call's frame record lies in
+  the frame's last two slots, dead across the call, and its second word
+  is a pointer word, the caller's window: the record is kept apart from
+  the frame (`recordRoomOf`) where a holder of a value live across the
+  call is read from either slot, as where the value itself is. A keep
+  cell that holds a holder is live while what was read from it is (mir's
+  `colorKeeps`): an exec's
   array read for its `[0]` keeps its cell past the calls after it, which
   had taken the cell for their results. A store or a call that may write
   a holder's cell keeps the reference, or checks that cell too, as for the
@@ -6072,38 +6077,56 @@ frame, keeps and records, which last until the call returns; the record's
 closure and window, held by the caller's context and the stack), and
 overwrites only what nothing reads again, an earlier call's.
 
-**The frame record.** A level's call entry writes the linkage words of
-the interpreter's frame record (docs/calls.md, "The frame record") below
-its window, as V8's prologue writes its frame's linkage: the continuation
-(where the call returns to in the caller's code, in the call entry's
-callRet) at window - 32 and the caller's window (its locals' register at
-the entry) at window - 16, each its slot's number word (mir's
-frameRecord). The call site writes none of it: written by each caller,
-the two stores had been at every call site, the window kept in an SSE
-register for them, and asm_fib's calls 7.5% slower on a Zen 2. Go's call
-of a callee with no call entry writes it where it makes the callee's frame
-(enterExit); the bridge, which enters a level from the handlers with
-their record written, gives the call entry the words that record holds,
-its adapter's continuation and the handlers' own word, which the writes
-leave as they are. The handlers' records also hold the
-caller's closure (- 24) and the call's address in its register code
-(- 8 the window, there); an optimized level's closure is its context's
-and its call the state its continuation names, and Go reads those words
-only of the handlers' records (a check in the package's tests,
-nativeRecordCheck). Every slot a native frame writes reads as a valid
-Value to what walks the stack -- the memory meter, the collector's scan,
-stack traces: the two words are number words, whose slots' pointer words
-stay what they were, a valid pointer or nil
-(TestJITRecordSlotsReadAsValues). The callee returns through the record
-(returnTail): the continuation from window - 32, the caller's window
-from window - 16, the caller's context its own's Prev, where the call
-waits for it (its context `LiveCall`; a level Go entered returns to Go).
+**The frame record.** A level's call entry writes the interpreter's frame
+record (docs/calls.md, "The frame record") below its window, as V8's
+prologue writes its frame's linkage, in the shape the handlers' records
+have: the continuation (where the call returns to in the caller's code,
+in the call entry's callRet) at window - 32, the call's word at - 16 and
+the caller's window (its locals' register at the entry) at - 8, the
+second slot's pointer word (mir's frameRecord). The call's word is the
+handlers' address of the call in its register code; an optimized caller
+gives 0 (each call site's callWord, RBX on amd64, X19 on arm64), its call
+being the state its continuation names. The window is a pointer word the
+collector reads: stored where the word there differs, with Go's write
+barrier (refStore) while the collector marks, as the handlers' ptrTo
+stores it -- a recursion's calls from one depth find it there and store
+nothing; it points into the VM's stack, which the runtime holds. The
+entry writes the record last, once the frame's registers are in the
+context, which the barrier's routine reads again. The call site writes
+none of it: written by each caller, the stores had been at every call
+site, the window kept in an SSE register for them, and asm_fib's calls
+7.5% slower on a Zen 2. Go's call of a callee with no call entry writes
+it where it makes the callee's frame (enterExit); the bridge, which
+enters a level from the handlers with their record written, gives the
+call entry the words that record holds -- its adapter's continuation,
+the handlers' call and caller's window -- which the writes leave as they
+are. The handlers' records also hold the caller's closure (- 24); an
+optimized level's closure is its context's, and Go reads a record's
+closure and call words only of the handlers' records (a check in the
+package's tests, nativeRecordCheck). Every slot a native frame writes
+reads as a valid Value to what walks the stack -- the memory meter, the
+collector's scan, stack traces: the first slot's words are a number's
+over the pointer word it had, a valid pointer or nil, and the second a
+number with a pointer into the stack (TestJITRecordSlotsReadAsValues).
+The callee returns through the record as every tier returns, the
+handlers' retPop too (returnTail): the window that ended in R8, the
+continuation from it - 32, the caller's window into the code's window
+register, RSI, the value in retNum and retRef (RAX and RCX; on arm64 X4,
+X1, the value in X15 and X17), the caller's context its own's Prev, where
+the call waits for it (its context `LiveCall`; a level Go entered returns
+to Go) -- two loads of the record, as before it had the handlers' shape.
+An optimized continuation takes the value and the window from the
+registers and reads nothing else of the record; a handlers' one, the
+interpreter's, `blCont`, `jitBack`, `levelBack`, keeps the value in the
+scratch, takes the window into R12 and reads the record's call into RBX
+(nativegen's contIn) before it makes the caller's state again.
 A generator's code with a generator entry runs on the generator's own
 values, with no record below them, and returns to its context's
 `ReturnTo` instead (mir's recordReturns); the VM finds a level's
 continuation, to rewrite it or to go on there, by jitCallBack. Until the
-handlers enter optimized code at an entry of its own, the bridge keeps
-the handlers' continuation of the level's record (`InWords`'
+handlers enter optimized code at an entry of its own -- which brings the
+level's depth, counted at the entry, as the handlers count theirs -- the
+bridge keeps the handlers' continuation of the level's record (`InWords`'
 `BridgeBack`) and writes its adapter's there, which the adapter, or Go
 taking the level over, writes back. The record
 lies in the caller's frame's last two slots, dead across the call -- a call

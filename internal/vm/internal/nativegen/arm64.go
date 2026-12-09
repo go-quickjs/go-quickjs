@@ -53,6 +53,11 @@ const (
 	rTag  Reg = 24 // R10
 	rCtx  Reg = 25 // RDI
 	rFn   Reg = 26 // the func value of an exit's call (ABIInternal)
+	// rV0 and rV1 are a return's value's words, where every tier's
+	// return leaves them (retPop, mir's returnTail: its a64RetNum and
+	// a64RetRef), until the continuation keeps them (contIn).
+	rV0 Reg = 15
+	rV1 Reg = 17
 )
 
 // cc is a condition as amd64's handlers name it after a compare: above,
@@ -96,7 +101,8 @@ type armGen struct {
 	// continuations, a frame record's first word.
 	contB, contA, contSuper Label
 	// owned and blCont are amd64's: the owned variant's handlers, and its
-	// blCont routine, whose way back is X15, the baseline code's link.
+	// blCont routine, whose way back is X8: X15, the baseline code's
+	// link elsewhere, holds the value's first word there.
 	owned  bool
 	blCont Label
 	// adapter, bridging, bridgeCheckL and bridgeInL are amd64's: the

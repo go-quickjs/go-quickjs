@@ -3402,7 +3402,8 @@ func (c *core) loopMasks() []uint64 {
 // cell (ssa's Holder): its holder's pointer word is in a keep cell -- a
 // keep's, a call's result's, a BigInt's box's -- or in a cell of an object
 // so held, or in a phi of such. A chain that ends in a frame's slot is
-// not: the frame holds it.
+// not: the frame holds it, a native call's record kept off that slot
+// while the value is live across the call (recordRoomOf).
 func keepHeld(x *ssa.Value) bool {
 	h := x.Holder()
 	if h == nil || h.Shadow == nil {
@@ -4171,46 +4172,21 @@ func (c *core) frameEnd() int { return c.frameSize() - c.recordSlots }
 // puts above every register live across the call. Where a native call is
 // not such a call -- a property's accessor, an iterator's step, any call
 // register code makes no window of (ssa.CallSite's Window 0, Accessor,
-// Gens) -- or its state names either slot, as a slot's value or as the
-// slot a value's reference is read from (its origin, or a shadow that may
-// be the slot), the code keeps two slots apart for every call's record.
+// Gens) -- or its state names either slot, as a slot's value, as the slot
+// a value's reference is read from (its origin, or a shadow that may be
+// the slot), or as the slot the pointer word of an object a value's cell
+// is in is read from (its holder's, and so on up: the record's second word
+// is a pointer word, the caller's window, written over the holder's), the
+// code keeps two slots apart for every call's record.
 func (c *core) recordRoomOf(kv []*ssa.Value) int {
 	fe := c.frameSize()
 	rec := [2]int{c.frameSlot(fe - 2), c.frameSlot(fe - 1)}
-	var seenNodes, phiSeen []bool
+	var seenNodes, walked []bool
 	type nodeAt struct {
 		nd *ssa.SlotNode
 		h  int
 	}
 	var stackBuf [16]nodeAt
-	var shadowPhiMay func(x *ssa.Value) bool
-	shadowPhiMay = func(x *ssa.Value) bool {
-		if phiSeen == nil {
-			phiSeen = c.bools(c.f.NumValues())
-		}
-		if x.ID < len(phiSeen) {
-			if phiSeen[x.ID] {
-				return false
-			}
-			phiSeen[x.ID] = true
-		}
-		for _, a := range x.Args {
-			if a == nil {
-				continue
-			}
-			switch a.Op {
-			case ssa.OpConstSource:
-				if a.Aux == rec[0] || a.Aux == rec[1] {
-					return true
-				}
-			case ssa.OpPhi:
-				if shadowPhiMay(a) {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	checkVals := func(vals []*ssa.Value) bool {
 		for _, v := range vals {
 			if v == nil {
@@ -4220,15 +4196,12 @@ func (c *core) recordRoomOf(kv []*ssa.Value) int {
 				return true
 			}
 			if sh := v.Shadow; sh != nil {
-				switch sh.Op {
-				case ssa.OpConstSource:
+				if sh.Op == ssa.OpConstSource {
 					if sh.Aux == rec[0] || sh.Aux == rec[1] {
 						return true
 					}
-				case ssa.OpPhi:
-					if shadowPhiMay(sh) {
-						return true
-					}
+				} else if c.shadowReads(sh, rec, &walked) {
+					return true
 				}
 			}
 		}
@@ -4293,6 +4266,50 @@ func (c *core) recordRoomOf(kv []*ssa.Value) int {
 		}
 	}
 	return 0
+}
+
+// shadowReads reports whether a value whose shadow is x reads either of
+// slots rec: x may be the slot, through phis, or x is a cell of an object
+// whose pointer word may be in the slot -- the cell's holder (ssa's
+// Holder) read from it, or the holder's own shadow so -- which keeps the
+// object while the value is used. A keep cell or a call's result's ends
+// the walk: it holds the object apart from the frame. Only phis can make
+// the walk come back to where it was: walked marks those walked, made the
+// first time, and rec is the same for every state recordRoomOf asks
+// about, and a walk that finds a slot ends it, so a phi walked once reads
+// neither slot.
+func (c *core) shadowReads(x *ssa.Value, rec [2]int, walked *[]bool) bool {
+	for x != nil {
+		switch x.Op {
+		case ssa.OpConstSource:
+			return x.Aux == rec[0] || x.Aux == rec[1]
+		case ssa.OpPhi:
+			if *walked == nil {
+				*walked = c.bools(c.f.NumValues())
+			}
+			if x.ID < len(*walked) {
+				if (*walked)[x.ID] {
+					return false
+				}
+				(*walked)[x.ID] = true
+			}
+			for _, a := range x.Args {
+				if c.shadowReads(a, rec, walked) {
+					return true
+				}
+			}
+			return false
+		}
+		h := x.Holder()
+		if h == nil {
+			return false
+		}
+		if o, ok := c.origin.Of(h); ok && (o == rec[0] || o == rec[1]) {
+			return true
+		}
+		x = h.Shadow
+	}
+	return false
 }
 
 // nativeCallSite reports whether a call of site may be made natively, its

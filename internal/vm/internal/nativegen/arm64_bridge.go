@@ -300,14 +300,17 @@ func (g *armGen) bridgeIn() {
 	a.Load(Reg(17), rCtx, ncCl)
 	a.Load(Reg(0), rD, abi.OffPrev)
 	a.Adr(Reg(15), g.adapter)
-	// The record's own word in the caller's window's register, as
-	// amd64's: the call entry's record writes leave it as it is.
-	a.Load(Reg(1), rRegs, -16)
+	// The record's own words in the registers the call entry writes them
+	// from, as amd64's: x19 the call, x1 the caller's window, which the
+	// entry's record writes leave as they are.
+	a.Load(Reg(19), rRegs, recPC)
+	a.Load(Reg(1), rRegs, recBase)
 	a.Br(rT)
 }
 
 // bridgeAdapter is amd64's: x0 the context before the level's, the
-// value's words in x15 and x17.
+// value's words in x15 and x17 (rV0 and rV1), which retPop is given
+// again.
 func (g *armGen) bridgeAdapter() {
 	a := g.a
 	a.Bind(g.adapter)
@@ -370,6 +373,9 @@ func (g *armGen) bridgeAdapter() {
 	a.Load(rTag, rCtx, ncTagBase)
 	a.Load(rWB, rCtx, ncWB)
 	a.LoadU8(rWB, rWB, 0)
+	// The value back in rV0 and rV1, where the return leaves it.
+	a.Load(rV0, rCtx, scr(sV0))
+	a.Load(rV1, rCtx, scr(sV1))
 	g.retPop()
 }
 
@@ -956,7 +962,9 @@ func (g *armGen) jitMark() {
 func (g *armGen) jitBack() {
 	a := g.a
 	a.Bind(g.jitBackL)
-	// The loop's top frame the record's caller again, as amd64's.
+	// The value kept, and the loop's top frame the record's caller again,
+	// as amd64's.
+	g.contIn()
 	g.callerState(1)
 	a.Load(r9, rCtx, ncRT)
 	a.Store(r9, offRtBackEdges, rBud)
@@ -1063,6 +1071,7 @@ func bridgeARM64(a *Asm, v *variant) (late func(), set func(b *block)) {
 func (g *armGen) levelBack() {
 	a := g.a
 	a.Bind(g.levelBackL)
+	g.contIn()
 	a.Store(rCtx, ncBudget, rBud)
 	a.Load(r9, rCtx, ncRT)
 	a.Load(r9, r9, rtRel(off("Runtime.jit")))

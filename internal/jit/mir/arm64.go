@@ -1043,7 +1043,6 @@ func (c *a64Compiler) enterExit() {
 	c.a.Bind(same)
 	c.a.Load(at, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(base, at, base, 4)
-	c.frameRecord(base, recRet, a64Locals)
 	c.a.Store(a64Ctx, abi.OffLocals, base)
 	c.a.Load(at, a64CallLink, c.enc.LinkLocals)
 	c.a.AddLsl(at, base, at, 4)
@@ -1057,6 +1056,8 @@ func (c *a64Compiler) enterExit() {
 	c.a.Load(at, a64CallLink, c.enc.LinkIn)
 	c.a.AddImm(at, at, 1, true)
 	c.a.Store(a64CallLink, c.enc.LinkIn, at)
+	// Its record, as amd64's, the call's word in X19, which the call set.
+	c.frameRecord(base, recRet, arm64.Reg(19), a64Locals, true)
 	for _, off := range []int32{abi.OffRecords, abi.OffExitPC, abi.OffExitDepth} {
 		c.a.Store(a64Ctx, off, arm64.ZR)
 	}
@@ -1991,8 +1992,13 @@ func (c *a64Compiler) returnTail() {
 	c.a.Load(a64CallLink, a64Ctx, abi.OffBase)
 	c.a.Store(a64Stack, 0, a64CallLink)
 	c.a.Store(a64Ctx, abi.OffLive, arm64.ZR)
-	c.a.Load(a64CallLink, a64Locals, -2*vs+c.enc.NumOffset)
-	c.a.Load(a64Locals, a64Locals, -vs+c.enc.NumOffset)
+	// As amd64's: every return's registers -- X4 the window that ended,
+	// the caller's window in a64Locals, the value in a64RetNum and
+	// a64RetRef -- and an optimized caller's context.
+	const ended = arm64.Reg(4)
+	c.a.MovRR(ended, a64Locals)
+	c.a.Load(a64CallLink, ended, -2*vs+c.enc.NumOffset)
+	c.a.Load(a64Locals, ended, -vs+c.enc.RefOffset)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
 	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
 	c.a.Br(a64CallLink)
@@ -2116,7 +2122,7 @@ func (c *a64Compiler) callEntry() {
 	// base.
 	const base, at, top = a64Locals, arm64.Reg(5), arm64.Reg(6)
 	// As amd64's: the frame record's words kept past the frame's making.
-	const recRet, recWin = arm64.Reg(7), arm64.Reg(8)
+	const recRet, recWin, recCall = arm64.Reg(7), arm64.Reg(8), arm64.Reg(19)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
 	if !c.recordReturns() {
 		// As amd64's: where the call returns to, in the context too for a
@@ -2143,7 +2149,6 @@ func (c *a64Compiler) callEntry() {
 	c.a.Bind(same)
 	c.a.Load(at, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(base, at, base, 4)
-	c.frameRecord(base, recRet, recWin)
 	c.a.Store(a64Ctx, abi.OffLocals, base)
 	c.a.AddImm(a64Stack, base, int64(c.f.FrameLocals+c.f.Scratch)*int64(vs), true)
 	c.a.Store(a64Ctx, abi.OffStack, a64Stack)
@@ -2165,6 +2170,8 @@ func (c *a64Compiler) callEntry() {
 			c.a.Store(base, int32(i)*vs+c.enc.RefOffset, arm64.ZR)
 		}
 	}
+	// As amd64's: last, its record, the call's word in recCall.
+	c.frameRecord(base, recRet, recCall, recWin, false)
 }
 
 // block emits one block. next is the block laid out after it.
@@ -5651,6 +5658,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.movImm(a64CallClosure, uint64(t.Closure))
 		}
 		c.a.Adr(a64CallRet, cs.back)
+		c.a.MovRR(arm64.Reg(19), arm64.ZR)
 		return
 	}
 	framed := false
@@ -5804,6 +5812,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		c.movImm(a64CallClosure, uint64(t.Closure))
 	}
 	c.a.Adr(a64CallRet, cs.back)
+	c.a.MovRR(arm64.Reg(19), arm64.ZR)
 }
 
 // callSetupGen is amd64's callSetupGen: a function none of the sites is,
@@ -5826,6 +5835,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		c.a.Bind(kept)
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
+		c.a.MovRR(arm64.Reg(19), arm64.ZR)
 		return
 	}
 	if cs.win {
@@ -5842,6 +5852,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		}
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
+		c.a.MovRR(arm64.Reg(19), arm64.ZR)
 		return
 	}
 	c.a.Load(calleeCtx, a64Ctx, abi.OffNext)
@@ -5909,6 +5920,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 	c.a.Bind(thisDone)
 	c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 	c.a.Adr(a64CallRet, cs.back)
+	c.a.MovRR(arm64.Reg(19), arm64.ZR)
 }
 
 // skipCtxs is amd64's, with t a scratch register.
@@ -13620,11 +13632,35 @@ func (c *a64Compiler) divide32(v *ssa.Value) {
 	c.setG(v, a64A)
 }
 
-// frameRecord is amd64's: the level's frame record's linkage words below
-// its window w, the continuation ret and the caller's window win, number
-// words both.
-func (c *a64Compiler) frameRecord(w, ret, win arm64.Reg) {
+// frameRecord is amd64's: the level's frame record below its window w,
+// the continuation ret and the call call in their slots' number words, the
+// caller's window win the second slot's pointer word, written as the
+// marking rule says.
+func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg, inline bool) {
 	vs := c.enc.ValueSize
 	c.a.Store(w, -2*vs+c.enc.NumOffset, ret)
-	c.a.Store(w, -vs+c.enc.NumOffset, win)
+	c.a.Store(w, -vs+c.enc.NumOffset, call)
+	at := -vs + c.enc.RefOffset
+	done, marking := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(a64B, w, at)
+	c.a.Cmp(a64B, win, true)
+	c.a.BCond(arm64.EQ, done)
+	c.movImm(a64B, c.enc.WriteBarrier)
+	c.a.LoadU8(a64B, a64B, 0)
+	c.a.Cbnz(a64B, marking, false)
+	c.a.Store(w, at, win)
+	slow := func() {
+		c.a.Bind(marking)
+		c.a.AddImm(a64A, w, int64(at), true)
+		c.a.MovRR(a64C, win)
+		c.refStore()
+		c.a.B(done)
+	}
+	if inline {
+		c.a.B(done)
+		slow()
+	} else {
+		c.cold = append(c.cold, slow)
+	}
+	c.a.Bind(done)
 }

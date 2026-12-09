@@ -225,25 +225,33 @@ func TestMirCallsLean(t *testing.T) {
 				}
 			}
 			// The return to a native caller goes where the caller's frame
-			// record says, the continuation and the caller's window read
-			// from it (below the window, RSI), and jumps there.
+			// record says, as every tier's return does: the window that
+			// ended (RSI) in R8, the continuation read from below it, and
+			// the caller's window, the record's pointer word, read into the
+			// window's register, RSI -- nothing else of the record, which a
+			// continuation that needs it reads itself -- and a jump there.
 			if fnReturns > 0 {
-				cont, win, jump := -1, -1, -1
+				ended, cont, win, jump, other := -1, -1, -1, -1, 0
 				for j, in := range insts(mc.Bytes, 0, mc.Text) {
 					m, ok := in.Args[1].(x86asm.Mem)
 					switch {
-					case in.Op == x86asm.MOV && ok && m.Base == x86asm.RSI && m.Disp == -2*int64(enc.ValueSize):
+					case in.Op == x86asm.MOV && in.Args[0] == x86asm.R8 && in.Args[1] == x86asm.RSI:
+						ended = j
+					case cont < 0 && ended == j-1 && in.Op == x86asm.MOV && ok && m.Base == x86asm.R8 && m.Disp == -2*int64(enc.ValueSize)+int64(enc.NumOffset):
 						cont = j
-					case in.Op == x86asm.MOV && ok && m.Base == x86asm.RSI && m.Disp == -int64(enc.ValueSize) && in.Args[0] == x86asm.RSI:
+					case cont < 0:
+					case win < 0 && in.Op == x86asm.MOV && ok && m.Base == x86asm.R8 && m.Disp == -int64(enc.ValueSize)+int64(enc.RefOffset) && in.Args[0] == x86asm.RSI:
 						win = j
-					case in.Op == x86asm.JMP && cont >= 0 && win > cont && jump < 0:
+					case win < 0 && ok && m.Base == x86asm.R8:
+						other++
+					case in.Op == x86asm.JMP && win >= 0 && jump < 0:
 						if _, reg := in.Args[0].(x86asm.Reg); reg {
 							jump = j
 						}
 					}
 				}
-				if cont < 0 || win < cont || jump < win {
-					t.Errorf("%s: no return reads its continuation (%d) and its caller's window (%d) from its frame record and jumps there (%d)", name, cont, win, jump)
+				if cont < 0 || win < cont || jump < win || other != 0 {
+					t.Errorf("%s: no return puts the ended window in R8 (%d), reads its continuation (%d) and the caller's window into RSI (%d) from its frame record, %d other words of it, and jumps there (%d)", name, ended, cont, win, other, jump)
 				}
 			}
 		}
