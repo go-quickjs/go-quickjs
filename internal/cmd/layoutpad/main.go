@@ -37,11 +37,13 @@
 //     without pointers (DW, DG), which the linker sorts by size among the
 //     zeroed data before the Go runtime's mheap_, writeBarrier and
 //     gcController, and so moves within their cache lines.
-//   - An outer pad (X, XN, XJ, XB), a function pad in a package linked
-//     before vm, in the file that sorts first there
+//   - An outer pad (X, XN, XJ, XB, XR, XS), a function pad in a package
+//     linked before vm, in the file that sorts first there
 //     (internal/regexp/aa_layoutpad.go, internal/bignum/aa_layoutpad.go,
 //     internal/jit/aa_layoutpad.go,
-//     internal/vm/baselineroutines/aa_layoutpad.go),
+//     internal/vm/baselineroutines/aa_layoutpad.go,
+//     internal/vm/regexproutines/aa_layoutpad.go,
+//     internal/vm/stringroutines/aa_layoutpad.go),
 //     its constant in that package's configuration files: it moves the
 //     whole package, which a change growing the packages linked before it
 //     moves as much as vm, and which vm's pads, after it, cannot reach.
@@ -236,6 +238,8 @@ var outers = []outer{
 	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add"},
 	{"XJ", "internal/jit", "jit", "before every file of package jit: the calls of Go native code makes, ExpandGoCall"},
 	{"XB", "internal/vm/baselineroutines", "baselineroutines", "before every file of package baselineroutines: the baseline tier's routines, code"},
+	{"XR", "internal/vm/regexproutines", "regexproutines", "before every file of package regexproutines: the RegExp built-ins' routines, code"},
+	{"XS", "internal/vm/stringroutines", "stringroutines", "before every file of package stringroutines: the string routines, code"},
 }
 
 // outerOf is the outer pad a lever is, if it is one.

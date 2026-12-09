@@ -174,7 +174,9 @@ reports into an issue or a regression test of the project's own.
   anchors of `internal/vm/layoutlock.txt` -- the built-ins, the call path,
   `runReg` and `rhCallW`, the JIT's leaf calls, the regular expression
   matcher (a pad of its own in internal/regexp), the baseline tier's
-  routines (one in internal/vm/baselineroutines), the register
+  routines (one in internal/vm/baselineroutines), the JIT's routines of
+  RegExp's built-ins and of strings (one in each of
+  internal/vm/regexproutines and internal/vm/stringroutines), the register
   interpreter's native handlers' block (`regNativeHandlers`, by an
   assembly pad sorted before it: package vm's assembly is laid out after
   its closures, so that any closure's growth had moved it), and the Go
@@ -387,8 +389,12 @@ Do not manually edit generated files or their binary companions:
   `internal/regexp/aa_layoutpad.go`, `internal/regexp/layoutpad_*.go`,
   `internal/bignum/aa_layoutpad.go`, `internal/bignum/layoutpad_*.go`,
   `internal/jit/aa_layoutpad.go`, `internal/jit/layoutpad_*.go`,
-  `internal/vm/baselineroutines/aa_layoutpad.go` and
-  `internal/vm/baselineroutines/layoutpad_*.go`, the layout lock's pads
+  `internal/vm/baselineroutines/aa_layoutpad.go`,
+  `internal/vm/baselineroutines/layoutpad_*.go`,
+  `internal/vm/regexproutines/aa_layoutpad.go`,
+  `internal/vm/regexproutines/layoutpad_*.go`,
+  `internal/vm/stringroutines/aa_layoutpad.go` and
+  `internal/vm/stringroutines/layoutpad_*.go`, the layout lock's pads
   and the constants that size them for each configuration -- plain,
   with the JIT, with the WebAssembly engine and with both, on Windows and
   Linux amd64 --
