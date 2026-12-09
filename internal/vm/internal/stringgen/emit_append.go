@@ -84,6 +84,32 @@ func (e *emitter) emitRoutineAppend() {
 	m.Op(aluCmp, r8, r11, true)
 	m.Jcc(condA, e.bailAppendEarly)
 
+	// An ASCII operand onto an ASCII tail meets no surrogate and changes
+	// neither one's flags, nor the builder's: the lengths alone are
+	// written. Most appends are such.
+	appGeneral := m.NewLabel()
+	appCounted := m.NewLabel()
+	m.LoadU8(r8, r7, e.offStrASCII)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, appGeneral)
+	m.LoadU8(r8, r6, e.offStrASCII)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, appGeneral)
+	e.emitAppendCopy()
+	m.Load(r3, r7, e.offStrLength)
+	m.Load(r8, r6, e.offStrLength)
+	m.Op(aluAdd, r8, r3, true)
+	m.Store(r6, e.offStrLength, r8)
+	asciiDone := m.NewLabel()
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, asciiDone)
+	m.Load(r9, r4, e.offStrLength)
+	m.Op(aluAdd, r9, r3, true)
+	m.Store(r4, e.offStrLength, r9)
+	m.Bind(asciiDone)
+	m.Jmp(appCounted)
+
+	m.Bind(appGeneral)
 	// Surrogate join check: !(t.endsHigh && x.startsLow).
 	appNoSurr := m.NewLabel()
 	m.LoadU8(r8, r6, e.offStrEndsHigh)
@@ -93,55 +119,8 @@ func (e *emitter) emitRoutineAppend() {
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condNE, e.bailAppendEarly)
 	m.Bind(appNoSurr)
-
-	// Capacity check: end = len(t.buf) + len(x.s) <= cap(t.buf).
-	m.Load(r10, r6, e.offTailBuf+8) // r10 = start
-	m.MovRR(r11, r10)
-	m.Op(aluAdd, r11, r9, true)     // r11 = end
-	m.Load(r8, r6, e.offTailBuf+16) // cap(t.buf)
-	m.Op(aluCmp, r11, r8, true)
-	m.Jcc(condA, e.bailAppendEarly) // cold growth in Go
-
-	// Copy x.s into t.buf[start:end].
-	m.Load(r8, r6, e.offTailBuf)
-	m.Op(aluAdd, r8, r10, true) // r8 = dst
-	m.Load(r3, r7, e.offStrS)   // r3 = src
-	appMulti := m.NewLabel()
-	appCopied := m.NewLabel()
-	m.OpImm(aluCmp, r9, 1, true)
-	m.Jcc(condNE, appMulti)
-	m.LoadU8(r10, r3, 0)
-	m.Store8(r8, 0, r10)
-	m.Jmp(appCopied)
-
-	m.Bind(appMulti)
-	appLoop8 := m.NewLabel()
-	appTail := m.NewLabel()
-	appLoop1 := m.NewLabel()
-	m.Bind(appLoop8)
-	m.OpImm(aluCmp, r9, 8, true)
-	m.Jcc(condB, appTail)
-	m.Load(r10, r3, 0)
-	m.Store(r8, 0, r10)
-	m.OpImm(aluAdd, r8, 8, true)
-	m.OpImm(aluAdd, r3, 8, true)
-	m.OpImm(aluSub, r9, 8, true)
-	m.Jmp(appLoop8)
-	m.Bind(appTail)
-	m.Op(aluTest, r9, r9, true)
-	m.Jcc(condE, appCopied)
-	m.Bind(appLoop1)
-	m.LoadU8(r10, r3, 0)
-	m.Store8(r8, 0, r10)
-	m.OpImm(aluAdd, r8, 1, true)
-	m.OpImm(aluAdd, r3, 1, true)
-	m.OpImm(aluSub, r9, 1, true)
-	m.Jcc(condNE, appLoop1)
-
-	m.Bind(appCopied)
+	e.emitAppendCopy()
 	// Scalar metadata updates on t (and s if rope builder): zero pointer writes.
-	m.Store(r6, e.offTailBuf+8, r11)
-	m.Store(r6, e.offStrS+8, r11)
 	m.Load(r3, r7, e.offStrLength)
 	m.Load(r8, r6, e.offStrLength)
 	m.Op(aluAdd, r8, r3, true)
@@ -166,6 +145,7 @@ func (e *emitter) emitRoutineAppend() {
 	m.Store8(r4, e.offStrEndsHigh, r10)
 	m.Bind(appMetaDone)
 
+	m.Bind(appCounted)
 	// Increment r.jit.appended (r2 still holds *Runtime).
 	m.Load(r8, r2, e.offRtJIT)
 	m.Load(r9, r8, e.offJitAppended)
@@ -184,11 +164,7 @@ func (e *emitter) emitRoutineAppend() {
 	m.Op(aluCmp, r9, r4, true)
 	m.Jcc(condNE, slowKeep)
 
-	// Zero-barrier fast return!
-	m.Load(r8, r2, e.offRtJIT)
-	m.Load(r9, r8, e.offJitStrNative)
-	m.OpImm(aluAdd, r9, 1, true)
-	m.Store(r8, e.offJitStrNative, r9)
+	// Zero-barrier fast return (counted in appended above).
 	m.Store(rS, e.offCtxGoLast, r1)
 	m.StoreImm(rS, e.offCtxGoState, 0)
 	m.StoreImm(rS, e.offCtxGoStatus, 0)
@@ -288,4 +264,60 @@ func (e *emitter) emitRoutineAppend() {
 
 	e.emitStoreKeepResult(r9)
 	m.Jmp(e.finishReturn)
+}
+
+// emitAppendCopy is RoutineAppend's copy of a flat string operand onto its
+// builder's tail: where len(t.buf) + len(x.s) fits cap(t.buf), x's bytes
+// copied to the end of the buffer and the buffer's and the tail's byte
+// lengths grown; otherwise Go's routine, which grows the buffer. Entry:
+// r6 = t, r7 = x, r9 = len(x.s); it writes r3, r8, r10 and r11.
+func (e *emitter) emitAppendCopy() {
+	m := e.m
+	// Capacity check: end = len(t.buf) + len(x.s) <= cap(t.buf).
+	m.Load(r10, r6, e.offTailBuf+8) // r10 = start
+	m.MovRR(r11, r10)
+	m.Op(aluAdd, r11, r9, true)     // r11 = end
+	m.Load(r8, r6, e.offTailBuf+16) // cap(t.buf)
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condA, e.bailAppendEarly) // cold growth in Go
+
+	// Copy x.s into t.buf[start:end].
+	m.Load(r8, r6, e.offTailBuf)
+	m.Op(aluAdd, r8, r10, true) // r8 = dst
+	m.Load(r3, r7, e.offStrS)   // r3 = src
+	appMulti := m.NewLabel()
+	appCopied := m.NewLabel()
+	m.OpImm(aluCmp, r9, 1, true)
+	m.Jcc(condNE, appMulti)
+	m.LoadU8(r10, r3, 0)
+	m.Store8(r8, 0, r10)
+	m.Jmp(appCopied)
+
+	m.Bind(appMulti)
+	appLoop8 := m.NewLabel()
+	appTail := m.NewLabel()
+	appLoop1 := m.NewLabel()
+	m.Bind(appLoop8)
+	m.OpImm(aluCmp, r9, 8, true)
+	m.Jcc(condB, appTail)
+	m.Load(r10, r3, 0)
+	m.Store(r8, 0, r10)
+	m.OpImm(aluAdd, r8, 8, true)
+	m.OpImm(aluAdd, r3, 8, true)
+	m.OpImm(aluSub, r9, 8, true)
+	m.Jmp(appLoop8)
+	m.Bind(appTail)
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, appCopied)
+	m.Bind(appLoop1)
+	m.LoadU8(r10, r3, 0)
+	m.Store8(r8, 0, r10)
+	m.OpImm(aluAdd, r8, 1, true)
+	m.OpImm(aluAdd, r3, 1, true)
+	m.OpImm(aluSub, r9, 1, true)
+	m.Jcc(condNE, appLoop1)
+
+	m.Bind(appCopied)
+	m.Store(r6, e.offTailBuf+8, r11)
+	m.Store(r6, e.offStrS+8, r11)
 }

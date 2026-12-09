@@ -513,25 +513,28 @@ func TestJITStringAppendRoutines(t *testing.T) {
 			rounds := []string{"runAppendAll()", "runAppendAll()", "runAppendAll()", "runAppendAll()", "runAppendAll()"}
 			r := jitAgreesForTest(t, jitAppendRoutinesSrc, rounds...)
 			// Hot twoBuilders(200) must execute almost entirely in native RoutineAppend
-			// (both builders, ASCII and UTF-16, zero Go fallback except buffer growth).
-			beforeNat := r.jit.strNative
+			// (both builders, ASCII and UTF-16, zero Go fallback except buffer growth):
+			// its appends counted in appended, the calls of Go's routine few. An
+			// ASCII append's short way counts itself in appended alone.
+			beforeApp := r.jit.appended
 			beforeStub := r.jit.goStub
 			if _, err := r.Run(compileForTest(t, "twoBuilders(200)")); err != nil {
 				t.Fatal(err)
 			}
-			if nat := r.jit.strNative - beforeNat; nat < 380 {
-				t.Fatalf("marking=%v: twoBuilders(200) ran %d native appends (goStub=%d), want >= 380",
-					marking, nat, r.jit.goStub-beforeStub)
+			if app, stubs := r.jit.appended-beforeApp, r.jit.goStub-beforeStub; app < 380 || stubs > 40 {
+				t.Fatalf("marking=%v: twoBuilders(200) made %d appends in place, %d calls of Go's routine; want >= 380 and <= 40",
+					marking, app, stubs)
 			}
-			// Hot intBuilder(200) must append int32 directly into strTail.buf natively.
-			beforeNat = r.jit.strNative
+			// Hot intBuilder(200) must append its int32s and commas into
+			// strTail.buf natively, the same way.
+			beforeApp = r.jit.appended
 			beforeStub = r.jit.goStub
 			if _, err := r.Run(compileForTest(t, "intBuilder(200)")); err != nil {
 				t.Fatal(err)
 			}
-			if nat := r.jit.strNative - beforeNat; nat < 380 {
-				t.Fatalf("marking=%v: intBuilder(200) ran %d native appends (goStub=%d), want >= 380",
-					marking, nat, r.jit.goStub-beforeStub)
+			if app, stubs := r.jit.appended-beforeApp, r.jit.goStub-beforeStub; app < 380 || stubs > 40 {
+				t.Fatalf("marking=%v: intBuilder(200) made %d appends in place, %d calls of Go's routine; want >= 380 and <= 40",
+					marking, app, stubs)
 			}
 		})
 	}
