@@ -282,3 +282,21 @@ TEXT ·jitRegExpRefillStub(SB), NOSPLIT|NOFRAME, $0-0
 	JMP AX
 
 STUB_ADDR(·jitRegExpRefillStubAddr, ·jitRegExpRefillStub)
+
+// jitStrRefillStub handles cold pool refills and memo state transitions from
+// native string routines: DI holds *jitStringScratch, CX holds action code,
+// AX holds return address. Preserves DI.
+TEXT ·jitStrRefillStub(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $40
+	NO_LOCAL_POINTERS
+	MOVQ DI, 24(SP)
+	MOVQ AX, 32(SP)
+	MOVQ DI, 0(SP)
+	MOVQ CX, 8(SP)
+	CALL ·jitStrRefillGo(SB)
+	MOVQ 24(SP), DI
+	MOVQ 32(SP), AX
+	ADJSP $-40
+	JMP AX
+
+STUB_ADDR(·jitStrRefillStubAddr, ·jitStrRefillStub)

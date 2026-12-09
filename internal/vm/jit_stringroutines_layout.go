@@ -1,0 +1,91 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"reflect"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
+
+// StringLayout is what internal/vm/internal/stringgen reads of package vm's
+// private layout to emit internal/vm/stringroutines' machine code: its
+// helper's build (quickjs_nativelayout) for the files, and the package's
+// test (TestStringRoutinesLinked) for what a binary's routines must be.
+// Nothing else calls it.
+func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64) {
+	offsets, sizes = map[string]uintptr{}, map[string]uintptr{}
+	types := []reflect.Type{
+		reflect.TypeFor[abi.Context](),
+		reflect.TypeFor[abi.Encoding](),
+		reflect.TypeFor[abi.GoCallState](),
+		reflect.TypeFor[abi.GoArg](),
+		reflect.TypeFor[abi.ObjectPool](),
+		reflect.TypeFor[Runtime](),
+		reflect.TypeFor[jitState](),
+		reflect.TypeFor[jitTestConfig](),
+		reflect.TypeFor[jitStringScratch](),
+		reflect.TypeFor[String](),
+		reflect.TypeFor[Value](),
+		reflect.TypeFor[concatMemo](),
+		reflect.TypeFor[joinRecent](),
+		reflect.TypeFor[memoGate](),
+		reflect.TypeFor[gcYieldState](),
+	}
+	for _, t := range types {
+		name := t.Name()
+		sizes[name] = t.Size()
+		depth := map[string]int{}
+		for _, f := range reflect.VisibleFields(t) {
+			off, in, direct := uintptr(0), t, true
+			for _, i := range f.Index {
+				if in.Kind() != reflect.Struct {
+					direct = false
+					break
+				}
+				off += in.Field(i).Offset
+				in = in.Field(i).Type
+			}
+			key := name + "." + f.Name
+			if !direct || f.Name == "_" {
+				continue
+			}
+			if d, ok := depth[key]; ok && d <= len(f.Index) {
+				continue
+			}
+			depth[key] = len(f.Index)
+			offsets[key] = off
+		}
+	}
+
+	consts = map[string]uint64{
+		"stringBits":        mathFloatBits(mkTag(KindString, 0)),
+		"numberLimit":       abi.NumberLimit,
+		"maxGoArgs":         abi.MaxGoArgs,
+		"goOpArgcShift":     abi.GoOpArgcShift,
+		"longJoinPart":      longJoinPart,
+		"concatMemoSlots":   concatMemoSlots,
+		"concatMemoJudged":  concatMemoJudged,
+		"concatMemoOff":     concatMemoOff,
+		"memoWindow":        memoWindow,
+		"memoRate":          memoRate,
+		"memoSkip":          memoSkip,
+		"memoSalt":          memoSalt,
+		"jitStrMaxRoom":     jitStrRoom5,
+		"jitStrRefill0":     jitStrRefill0,
+		"jitStrRefillRope":  jitStrRefillRope,
+		"jitStrRefillMemo":  jitStrRefillEnsureMemo,
+		"jitStrDisableMemo": jitStrRefillDisableMemo,
+		"offRuntimeYield":   uint64(unsafe.Offsetof(Runtime{}.gcYield) + unsafe.Offsetof(gcYieldState{}.wait)),
+		"offRuntimeHook":    uint64(unsafe.Offsetof(Runtime{}.jitTest) + unsafe.Offsetof(jitTestConfig{}.goCallWork)),
+		"offCtxMarking":     uint64(unsafe.Offsetof(abi.Context{}.Consts) + 7*8),
+		"offMemoRecent":     uint64(unsafe.Offsetof(concatMemo{}.recent)),
+		"offMemoRecentGate": uint64(unsafe.Offsetof(concatMemo{}.recentGate)),
+		"offRecentAddr":     uint64(unsafe.Offsetof(joinRecent{}.addr)),
+		"offRecentLens":     uint64(unsafe.Offsetof(joinRecent{}.lens)),
+		"offRecentN":        uint64(unsafe.Offsetof(joinRecent{}.n)),
+		"offRecentS":        uint64(unsafe.Offsetof(joinRecent{}.s)),
+	}
+	return offsets, sizes, consts
+}

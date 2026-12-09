@@ -2063,8 +2063,10 @@ type jitState struct {
 	// rx holds the runtime's scratch state for native RegExp glue routines
 	// (jit_regexpglue.go), nil until the first RegExp leaf call. Past the
 	// fields the handlers read, so no offset moves.
-	rx       *jitRegExpScratch
-	rxNative uint64
+	rx        *jitRegExpScratch
+	rxNative  uint64
+	str       *jitStringScratch
+	strNative uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2837,6 +2839,7 @@ func (r *Runtime) jitState() *jitState {
 			// Its pool of strings, filled at its first use.
 			r.jitNumbers = &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{numbers: true})}
 		}
+		r.jit.str = newJITStringScratch(r)
 		// The budget the state is held to from its making, as the
 		// optimizing tier's compiles set it: a state the baseline tier
 		// made first, at a template's first run, had none (0) until the

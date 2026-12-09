@@ -130,6 +130,7 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `internal/regexp/native_*.go` | Regular expressions' machine code: the generator (`native_gen.go`), its macro assembler for both machines (`native_masm.go`), character sets (`native_sets.go`), what the RegExp routines read of a pattern (`native_fast.go`), and entering and placing it (`native_jit.go`); `native_off.go` without the tag. See [Regular expressions](#regular-expressions). |
 | `internal/vm/jit_regexpnative.go` | The VM's host for pattern code: the arena and the budget. |
 | `internal/vm/jit_regexpglue*.go`, `internal/vm/regexproutines`, `internal/vm/internal/regexpgen` | The routines of RegExp's built-ins -- exec, test, and String.prototype's replace, replaceAll, match, split and search of a RegExp -- laid for amd64 and arm64 by `regexpgen` and linked into the binary, and their state: a runtime's scratch (`jitRegExpScratch`) and a realm's pools of results (`jitRegExpRealm`). See [Regular expressions](#regular-expressions). |
+| `internal/vm/jit_stringroutines*.go`, `internal/vm/stringroutines`, `internal/vm/internal/stringgen` | The routines of a string's `+`, laid for amd64 and arm64 by `stringgen` and linked into the binary, and their state: a runtime's scratch and pools of strings (`jitStringScratch`). See [Calls of Go](#calls-of-go). |
 
 **Where the VM's files sit.** Package vm's functions are laid out in
 file-name order, then all its closures (AGENTS.md), so the JIT's files,
@@ -3972,6 +3973,25 @@ bytes, extends the buffer and string lengths, and records a successful
 call in the context. All pointer words keep their values during marking
 as well. Growth, a different destination or builder, a memory meter,
 and calls requiring the Go hooks take the ordinary append routine.
+
+**The string routines.** On amd64 and arm64 the routines of a string's
+`+` are machine code of their own, laid from package vm's layout by
+`internal/vm/internal/stringgen` and linked into the binary
+(`internal/vm/stringroutines`), as the RegExp routines are ([Regular
+expressions](#regular-expressions)); each goes on to Go's routine, the
+call as it found it, for what it does not make: for every call where the
+runtime has a memory meter or a test's hooks, and for a runtime that
+waits while the collector marks, while it marks. Every pointer they
+store goes through the barrier's routine while the collector marks
+(`TestJITSameWorkWhileMarking`). `RoutineConcat` (`GoStubConcat`) joins
+2 to 16 parts -- flat strings, ASCII or UTF-16, and int32s, whose digits
+it writes itself -- recording the unpaired surrogate halves at the
+join's ends, answers a join from the runtime's memo of joins as Go does
+(`concatMemo`'s recent join and its slots), and makes the string in the
+runtime's pools of strings of 16, 32, 48, 64, 80 and 128 bytes of room
+(`jitStringScratch`), which Go refills (`jitStrRefillStub`); a rope, a
+part of `longJoinPart` bytes or more, a number that is no int32, a join
+past 128 bytes and a high surrogate's half meeting a low one's are Go's.
 
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.

@@ -287,3 +287,22 @@ TEXT ·jitRegExpRefillStub(SB), NOSPLIT|NOFRAME, $0-0
 	JMP (R15)
 
 STUB_ADDR(·jitRegExpRefillStubAddr, ·jitRegExpRefillStub)
+
+// jitStrRefillStub is amd64's: R0 holds *jitStringScratch, R17 holds action
+// code, R15 holds return address. Preserves R0 and R30.
+TEXT ·jitStrRefillStub(SB), NOSPLIT|NOFRAME, $0-0
+	SUB $48, RSP
+	NO_LOCAL_POINTERS
+	MOVD R30, 0(RSP)
+	MOVD R0, 24(RSP)
+	MOVD R15, 32(RSP)
+	MOVD R0, 8(RSP)
+	MOVD R17, 16(RSP)
+	BL ·jitStrRefillGo(SB)
+	MOVD 24(RSP), R0
+	MOVD 32(RSP), R15
+	MOVD 0(RSP), R30
+	ADD $48, RSP
+	JMP (R15)
+
+STUB_ADDR(·jitStrRefillStubAddr, ·jitStrRefillStub)

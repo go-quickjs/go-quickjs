@@ -41,8 +41,10 @@ The main areas are:
   function's AST to register code over what `internal/compiler`'s walk,
   which emits no code, records of its scopes;
   `internal/vm/internal/nativegen` generates the register interpreter's
-  native handlers, and `internal/vm/internal/regexpgen` the JIT's native
-  routines of RegExp's built-ins (`internal/vm/regexproutines`).
+  native handlers, and `internal/vm/internal/regexpgen` and
+  `internal/vm/internal/stringgen` the JIT's native routines of RegExp's
+  built-ins and of strings (`internal/vm/regexproutines`,
+  `internal/vm/stringroutines`).
 - `stdlib`: opt-in host functionality.
 - `cmd/qjs`: the command-line host.
 - `conformance`: the test262 runner. The test262 checkout is external.
@@ -136,8 +138,8 @@ reports into an issue or a regression test of the project's own.
   `reg_typed.go`'s into the typed tables, an order those names keep
   (`TestHandlerTables` pins every table's entries). And go generate runs
   in file-name order: snapgen (`generate.go`), nativegen
-  (`native_run.go`), baselinegen and regexpgen (`native_run.go`'s next
-  two), then layoutpad (`z_layoutpad.go`).
+  (`native_run.go`), baselinegen, regexpgen and stringgen
+  (`native_run.go`'s next three), then layoutpad (`z_layoutpad.go`).
 - The register interpreter's hot code is its loop, `runReg`, its call path,
   `rhCallW`, `regEnterW`, `regCallSlow` and `regRunFD`, the native
   dispatcher's Go side, `nativeLoop` and its loop `nativeDrive`, and the
@@ -362,19 +364,23 @@ Do not manually edit generated files or their binary companions:
   `regexp_routines_arm64.go` and `.s`, the JIT's routines of RegExp's
   built-ins -- exec and test, and String.prototype's replace, replaceAll,
   match, split and search of a RegExp (internal/jit/README.md, "Regular
-  expressions"): machine code laid from package vm's layout by
-  `internal/vm/internal/regexpgen`, which reads it through its helper
-  (`regexpgen/cmd/layout`, the `quickjs_nativelayout` tag;
-  `RegExpLayout`), a file of each of the JIT's tag sets whose routines
+  expressions") -- and `internal/vm/stringroutines/string_routines_*`,
+  its routines of strings (internal/jit/README.md, "The string
+  routines"): machine code laid from package vm's layout by
+  `internal/vm/internal/regexpgen` and `internal/vm/internal/stringgen`,
+  which read it through their helpers (`regexpgen/cmd/layout`,
+  `stringgen/cmd/layout`, the `quickjs_nativelayout` tag; `RegExpLayout`,
+  `StringLayout`), a file of each of the JIT's tag sets whose routines
   differ, one where they are the same. Any host whose build has the JIT
   writes both architectures' files; one without (darwin amd64, say)
-  cannot build the helper, so `go generate ./internal/vm` stops there, as
-  at baselinegen. After a change to the emitter or to a layout it reads,
+  cannot build the helpers, so `go generate ./internal/vm` stops there, as
+  at baselinegen. After a change to an emitter or to a layout they read,
   run `go generate ./internal/vm` (or `go run ./internal/regexpgen/cmd`
-  in `internal/vm`). `TestRegExpRoutinesLinked` fails where the binary's
-  routines are not what its own layout lays, and
-  `TestRegExpRoutinesGenerated` (skipped under `-short`) while a file is
-  out of date.
+  and `go run ./internal/stringgen/cmd` in `internal/vm`).
+  `TestRegExpRoutinesLinked` and `TestStringRoutinesLinked` fail where
+  the binary's routines are not what its own layout lays, and
+  `TestRegExpRoutinesGenerated` and `TestStringRoutinesGenerated`
+  (skipped under `-short`) while a file is out of date.
 - `internal/vm/*_layoutpad.go`, `internal/vm/layoutpad_*.go`,
   `internal/vm/native_a_layoutpad_*.s`, `internal/vm/native_ta_layoutpad_*.s`,
   `internal/vm/jit_l_layoutpad_*.s`,
