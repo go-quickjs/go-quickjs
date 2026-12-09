@@ -4317,17 +4317,38 @@ routines.
   `stale_site_bigints`, their code the same, placement. Without the JIT
   the suites are level and the micro-benchmarks' geometric mean 1.000,
   `string_template` 8.1% slower, which a change after them addresses (a
-  join's end flags found in the loop that joins it). What is left: the
-  interpreter's side, nativegen handlers for these built-ins, which the
-  routines are not; a global match, replace or split in a runtime that can
-  be interrupted -- an abort channel or a cancellable context, which qjs
-  always has -- is Go's, so that qjs gets the routines for calls of one
-  match only, and making them stop natively for the check is a design of
-  its own; Web Tooling's code compiles otherwise where autoprefixer's
-  calls are native now (a sort's comparator and a callback native, `up`
-  and `checker` judged slow); the builder's tail, one allocation larger,
-  which `json_stringify_built`, a builder a turn, still pays; and whether
-  the stage is done is the owner's call.
+  join's end flags found in the loop that joins it). Three of what was
+  left after them followed. The routines run where the runtime can be
+  interrupted, as qjs's always can: a match past an entry's steps goes to
+  Go, whose matcher asks the check, the global loops tick between their
+  matches, and a stop they find leaves lastIndex and the statics as Go's
+  loops leave them (README, "The routines' poll"); the work of the check
+  is laid out of line, and the routines' hot points are pinned where
+  the base had them modulo 4 KB (optimizing.md, "The layout lock"). A
+  short builder's tail holds its first buffer, one allocation rather than
+  two. And the interpreter's native handlers answer startsWith, endsWith,
+  indexOf, includes, search, test, a literal's test and the join of none
+  or one element themselves (register-interpreter.md). Measured on a
+  Ryzen 5 3600 (placements -parallel -k 4, steady and first+steady):
+  qjs --jit, its context cancellable, warmed with 4,000 calls and 4,000
+  timed, the median of five runs: a global replace 65% faster (78 ms against 224), a split 40%
+  (86 against 143), a global match and a replace with a function level.
+  The micro-benchmarks' geometric mean 0.999 with the JIT and 0.997
+  without, none 3% slower at every placement: `string_indexOf` 40.4% and
+  `regexp_search` 9.7% faster without the JIT, `json_stringify_built`
+  9.0% and `string_build1` 7.3% faster with it (2.4% without). The
+  suites with the JIT: the V8 suite level and 2.0% faster first+steady,
+  Octane 0.2% and 0.4% faster, Are We Fast Yet 0.3% faster and 0.3%
+  slower, ssr level, Web Tooling 0.7% slower, its tools that moved
+  (typescript, prettier, prepack, lebab) each in its slow one of its two
+  modes, as the base is at some placements. Without the JIT: the V8
+  suite and Are We Fast Yet level, Octane 0.4% faster, ssr 2.5% and 1.9%
+  faster, Web Tooling level; babylon sat in its slower mode (about 710
+  ms against 670) at every placement of the change and at one of the
+  base's, a mode to watch. What is left: Web Tooling's code compiles otherwise where
+  autoprefixer's calls are native now (a sort's comparator and a callback
+  native, `up` and `checker` judged slow); and whether the stage is done
+  is the owner's call.
 
 ### Stage 10: the engine heap, a spike and a decision
 

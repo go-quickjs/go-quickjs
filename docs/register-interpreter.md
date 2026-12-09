@@ -818,6 +818,44 @@ code is laid after the call handler's numbered exits (nativegen's
 `end`): push's check of its `elemOp`, which goes there, is the only jump
 of an earlier handler it changed, and that by its displacement.
 
+Past them, out of line too (`moreIntrinsics`, and not in a baseline
+stencil), the call answers more built-ins of one argument. `startsWith`,
+`endsWith`, `indexOf` and `includes` compare a flat ASCII string with a
+flat ASCII needle byte by byte, a subject past 128 bytes left to Go's
+scans. `RegExp.prototype.test` matches a RegExp of the realm's own
+layout (`Realm.regexpInitShape`, the class compared first, for that
+layout is nil until the realm makes a RegExp), RegExp.prototype pristine,
+its lastIndex a number and its pattern not sticky, over a flat ASCII
+subject, as the pattern's summary (`regexp.NativeFast`) allows: a
+literal, a single class, a literal matched without case (to 64
+bytes) are matched; a pattern of code is answered only where it misses,
+its anchored first character or its required literal not there, and left
+to Go where it may match. A match commits the legacy statics, their two
+strings stored through the barrier's routine, and a global pattern's
+lastIndex. `String.prototype.search` matches such a RegExp the same way
+and leaves
+lastIndex as its save and restore do. `Array.prototype.join` answers an
+array of no element or of one -- a string, undefined or null -- with a
+string or undefined separator, where no join is under way (`joining`).
+The literal's operation, `regexp_lit`, has a handler of its own, appended
+to the operations', its body past the last handler: `/re/.test(s)` whose
+call the site would make to the built-in test is matched as test's, from
+the runtime's cache of the literal's pattern, the RegExp the literal
+would make never made. Each answers a call as the call in Go would, its
+work counted too: where Go's call spends ticks of the interrupt counter
+and takes frames -- a search's three calls, a join's call and its read
+of each element, a global RegExp's test -- the handler answers only where
+Go's would have made no check and met no frame limit (`goCallRoom`), and
+spends the ticks, so that an interrupt and the JIT's samples come where
+they would without it. The call tells these built-ins by a byte of their
+function data, `callOp`, set where each is made: the at family's four
+each their own value, in their elemOps' order, the four searches one,
+test, search and join one each. Every other built-in has none, and its
+call reads that byte and goes on, with no branch out of line: comparing
+each callee had cost `Math.clz32`'s and `Map.prototype.has`'s calls 6
+to 11% on a Ryzen 5 3600. A bound function has function data of its own
+and no `callOp`.
+
 **Call sites of several callees.** A call site's cache holds one callee.
 Where `call_w` or `call_method_w` meets another, the handler exits with the
 context's `miss` set and the stub calls `nativeCallMiss`, which makes the

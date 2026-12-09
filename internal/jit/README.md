@@ -4020,7 +4020,11 @@ loops make is a string with a tail of its own (`strTail`, as
 routine knows it at once whichever of a loop's builders it is, and the
 routine copies a string's bytes or an int32's digits onto the tail's
 buffer, ASCII or UTF-16, flat or a rope's tail, where the buffer has
-room; Go grows the buffer and starts a builder (`jitAppend`).
+room; Go grows the buffer and starts a builder (`jitAppend`). A builder
+that starts short has its first buffer in its tail's allocation
+(`jitBuilderTail`, 40 bytes of the 112-byte size class), and leaves it
+for one of its own when it outgrows it; the strings cut from it before
+keep the bytes they were cut from, which no append writes again.
 `RoutineArrayJoin` is Array.prototype.join's call, a leaf
 (`ssa.LeafArrayJoin`, `GoStubArrayJoin`), of any arguments, of which it
 reads the first: an Array's dense elements -- flat strings, int32s, null
@@ -6342,9 +6346,27 @@ step for the entry and the code's own: a global match, replace or split
 runs natively no longer than one match may before native code goes back
 to Go, and past them the routine goes to Go, which makes the whole call
 again with its own poll. Where the runtime can be interrupted -- an abort
-channel, or a context that can be cancelled -- a global call goes to Go,
-which asks the check between its matches, and another only for a pattern
-that asks no check (`NeverFails`), as the leaf in Go makes it.
+channel, or a context that can be cancelled, as qjs's always can -- the
+routines run as well, with the same steps: a match past them goes to
+Go, whose matcher asks the check, and the global loops count the
+interrupt counter down between their matches as Go's ticks do, calling
+Go for the check where it runs out (`jitRxRefillTick`). On the routines'
+paths an entry only finds whether the runtime can be interrupted; the
+rest of the check's work -- a stopped runtime's refusal, the mark that
+has the loops tick, a test's switch -- and each tick past its flag's
+test are laid after every routine (`emitCold`), so that the paths keep
+their code, and the points they run through are pinned at their offsets
+modulo 4 KB (docs/optimizing.md, "The layout lock"). A stop leaves lastIndex and the legacy statics where the
+specification's steps leave them at the point it lands, the same on
+every tier: those of the last match a global loop made, lastIndex past
+it, or, where it made none or the call is of one match, as they were
+(lastIndex 0 where a global match or replace has written it first).
+A routine that finds the stop in its loop goes to Go marked
+(`jitRxFlagStopped`), its matches where Go reads them, and the leaf
+commits what Go's loop would have and returns the stop (`jitRxStopped`);
+the call made again with a frame stops at its first tick. A test's
+switch stops a loop after a given count of matches on every path
+(`testConfig.regexpStop`, `jitTestConfig.rxStop`).
 
 ## The baseline tier
 
