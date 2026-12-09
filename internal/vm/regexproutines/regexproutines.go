@@ -23,5 +23,10 @@ func Code() (addr uintptr, n int, offsets []uint32) {
 	if size == 0 {
 		return 0, 0, nil
 	}
+	// No routine starts past the code's end: the layout lock's pad is
+	// kept in the binary, never called (internal/cmd/layoutpad's keptBy).
+	if o := off[:]; o[len(o)-1] == ^uint32(0) {
+		layoutPadXR()
+	}
 	return codeAddr(), size, off[:]
 }

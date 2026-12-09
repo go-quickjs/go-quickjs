@@ -36,7 +36,11 @@
 //   - Data pads: 8-byte pointer variables (DH) and 8- and 16-byte variables
 //     without pointers (DW, DG), which the linker sorts by size among the
 //     zeroed data before the Go runtime's mheap_, writeBarrier and
-//     gcController, and so moves within their cache lines.
+//     gcController, and so moves within their cache lines; 8- or 16-byte
+//     variables with pointers, initialized (DD), which it sorts before
+//     mallocgc's tables (runtime.mallocScanTable) in the initialized
+//     data; and bytes (DF), which it sorts before the runtime's small
+//     variables (runtime.gcphase, gcBlackenEnabled, gomaxprocs).
 //   - An outer pad (X, XN, XJ, XB, XR, XS), a function pad in a package
 //     linked before vm, in the file that sorts first there
 //     (internal/regexp/aa_layoutpad.go, internal/bignum/aa_layoutpad.go,
@@ -47,6 +51,8 @@
 //     its constant in that package's configuration files: it moves the
 //     whole package, which a change growing the packages linked before it
 //     moves as much as vm, and which vm's pads, after it, cannot reach.
+//     XR and XS are kept by their package's Code rather than an init
+//     (outer's keptBy), so that they bring no data but a page.
 //   - An assembly pad (H), a function of raw bytes in an assembly file
 //     sorted before the native handlers' files
 //     (native_a_layoutpad_*.s), its size a whole number of 32-byte
@@ -160,8 +166,10 @@ const (
 	padBytes    = 2 * (maxStores + 1)
 	// perStore is a store's bytes of code, before a build measures it.
 	perStore = 7
-	// dataVars is how many variables each data lever has.
+	// dataVars is how many variables each data lever has, but DF's
+	// flagVars: a byte each, a step of 4 bytes every four.
 	dataVars = 8
+	flagVars = 64
 )
 
 // A position is where a function pad, its generic pad and its method's go.
@@ -231,15 +239,23 @@ type outer struct {
 	dir  string // the package's directory
 	pkg  string // the package's name
 	doc  string
+	// keptBy, where set, is the function of the package that calls the
+	// pad, behind a test that is never true: the package then has no init
+	// and no variable of the pad's but what its stores go to, so that the
+	// pad brings no data that moves the runtime's. An init's task is 16
+	// bytes of initialized data before the runtime's tables, and a flag a
+	// byte before its small variables: the RegExp and string routines'
+	// pads, with both, had moved mallocgc's tables off their cache lines.
+	keptBy string
 }
 
 var outers = []outer{
-	{"X", "internal/regexp", "regexp", "before every file of package regexp: the matcher's run and search"},
-	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add"},
-	{"XJ", "internal/jit", "jit", "before every file of package jit: the calls of Go native code makes, ExpandGoCall"},
-	{"XB", "internal/vm/baselineroutines", "baselineroutines", "before every file of package baselineroutines: the baseline tier's routines, code"},
-	{"XR", "internal/vm/regexproutines", "regexproutines", "before every file of package regexproutines: the RegExp built-ins' routines, code"},
-	{"XS", "internal/vm/stringroutines", "stringroutines", "before every file of package stringroutines: the string routines, code"},
+	{"X", "internal/regexp", "regexp", "before every file of package regexp: the matcher's run and search", ""},
+	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add", ""},
+	{"XJ", "internal/jit", "jit", "before every file of package jit: the calls of Go native code makes, ExpandGoCall", ""},
+	{"XB", "internal/vm/baselineroutines", "baselineroutines", "before every file of package baselineroutines: the baseline tier's routines, code", ""},
+	{"XR", "internal/vm/regexproutines", "regexproutines", "before every file of package regexproutines: the RegExp built-ins' routines, code", "Code"},
+	{"XS", "internal/vm/stringroutines", "stringroutines", "before every file of package stringroutines: the string routines, code", "Code"},
 }
 
 // outerOf is the outer pad a lever is, if it is one.
@@ -286,7 +302,7 @@ func asmPadOf(name string) (asmPad, bool) {
 
 // A lever is one constant of a configuration's file.
 type lever struct {
-	name string // as in the targets file: A..Z, GA..GZ, MA..MZ, CZ, H, DH, DW, DG
+	name string // as in the targets file: A..Z, GA..GZ, MA..MZ, CZ, H, DH, DW, DG, DD, DF
 	kind byte   // 'f' function pad, 'g' generic pad, 'c' generic closure pad, 'a' assembly pad, 'd' data
 	pad  string // the pad's symbol, for code levers
 	max  int    // the most the constant may be, for data levers
@@ -310,7 +326,9 @@ func levers() []lever {
 	ls = append(ls,
 		lever{name: "DH", kind: 'd', max: dataVars},
 		lever{name: "DW", kind: 'd', max: dataVars},
-		lever{name: "DG", kind: 'd', max: dataVars / 2})
+		lever{name: "DG", kind: 'd', max: dataVars / 2},
+		lever{name: "DD", kind: 'd', max: dataVars},
+		lever{name: "DF", kind: 'd', max: flagVars})
 	return ls
 }
 
@@ -1336,6 +1354,11 @@ func outerFile(o outer) string {
 	fmt.Fprintf(&b, "// layoutPad%s is the layout lock's pad %s, %s.\n// It is never called: see internal/cmd/layoutpad.\n//\n//go:noinline\nfunc layoutPad%s() {\n", o.name, o.name, o.doc, o.name)
 	stores(&b, "\t", "layoutPadN"+o.name)
 	b.WriteString("}\n")
+	if o.keptBy != "" {
+		// A page of zeroed data moves nothing modulo 4 KB.
+		fmt.Fprintf(&b, "\n// layoutPadBytes is what the pad's stores go to, never read. %s keeps\n// the pad in the binary, calling it behind a test that is never true.\nvar layoutPadBytes [%d]byte\n", o.keptBy, padBytes)
+		return b.String()
+	}
 	fmt.Fprintf(&b, "\n// The pad's variables, never read: what its stores go to, the same size\n// whatever the lever is.\nvar (\n\tlayoutPadLive  bool\n\tlayoutPadBytes [%d]byte\n)\n", padBytes)
 	fmt.Fprintf(&b, "\n// init keeps the pad in the binary: layoutPadLive is never true.\nfunc init() {\n\tif layoutPadLive && layoutPadN%s >= 0 {\n\t\tlayoutPad%s()\n\t}\n}\n", o.name, o.name)
 	return b.String()
@@ -1413,14 +1436,14 @@ func layoutPadCZ[_ any]() {
 	}
 	fmt.Fprintf(&b, `
 // The pads' variables, never read: what the pads' stores go to, and the
-// data levers, each variable 0 or its unit in size. They are the same size
-// whatever the levers are but for the data levers' own.
+// data levers, each variable 0 or its unit in size (DD's 8 or 16). They
+// are the same size whatever the levers are but for the data levers' own.
 var (
 	layoutPadLive  bool
 	layoutPadFunc  func()
 	layoutPadBytes [%d]byte
 	layoutPadPtrs  [%d]unsafe.Pointer
-`, padBytes, 3*dataVars)
+`, padBytes, dataPtrs())
 	for _, d := range dataLevers {
 		for i := range d.n {
 			fmt.Fprintf(&b, "\tlayoutPad%s%d "+d.typ+"\n", d.name, i, fmt.Sprintf("min(1, max(0, layoutPadN%s-%d))", d.name, i))
@@ -1462,7 +1485,27 @@ var dataLevers = []struct {
 	name string
 	n    int
 	typ  string
-}{{"DH", dataVars, "[%s]*byte"}, {"DW", dataVars, "[8 * %s]byte"}, {"DG", dataVars / 2, "[16 * %s]byte"}}
+	// step, where not 0, is the bytes each variable moves the lever's
+	// anchor (solveData).
+	step int
+}{{"DH", dataVars, "[%s]*byte", 0}, {"DW", dataVars, "[8 * %s]byte", 0}, {"DG", dataVars / 2, "[16 * %s]byte", 0},
+	// DD's are initialized data with pointers, the runtime's tables'
+	// section, 8 or 16 bytes each, which the linker sorts before the
+	// tables: 8 bytes each at 0, so that the lever moves the tables by 8
+	// bytes a variable. DF's are zeroed bytes, which it sorts before the
+	// runtime's small variables (gcphase, gcBlackenEnabled, gomaxprocs),
+	// 4-byte aligned: they move by 4 bytes every 4.
+	{"DD", dataVars, "= [1 + %s]*byte{&layoutPadBytes[0]}", 8}, {"DF", flagVars, "[%s]byte", 1}}
+
+// dataPtrs is how many variables the data levers have, all of them: the
+// length of the array the init keeps them in.
+func dataPtrs() int {
+	n := 0
+	for _, d := range dataLevers {
+		n += d.n
+	}
+	return n
+}
 
 // solve sets c's levers so that every anchor is at its target.
 func (s *solver) solve() (*symtab, error) {
@@ -1654,7 +1697,8 @@ func roundUp(n, m uint64) uint64 { return (n + m - 1) / m * m }
 // model: the next value is tried, and solve builds again.
 func (s *solver) solveData(syms *symtab, v map[string]int) (bool, error) {
 	c := s.c
-	for _, name := range []string{"DH", "DW", "DG"} {
+	for _, d := range dataLevers {
+		name := d.name
 		var a *anchor
 		for i := range c.anchors {
 			if c.anchors[i].lever == name {
@@ -1672,6 +1716,22 @@ func (s *solver) solveData(syms *symtab, v map[string]int) (bool, error) {
 			continue
 		}
 		l, _ := leverByName(name)
+		if step := d.step; step != 0 {
+			// The lever moves its anchor step bytes a variable, and the
+			// anchor's alignment is a whole number of steps: the value is
+			// found from where the anchor is, not tried.
+			delta := int((a.target + dataMod - at.addr%dataMod) % dataMod)
+			if delta%step != 0 {
+				return false, fmt.Errorf("%s: anchor %s at %#x cannot reach %#x in steps of %d", c, a.symbol, at.addr, a.target, step)
+			}
+			units := dataMod / uint64(step)
+			nv := (uint64(v[name]) + uint64(delta/step)) % units
+			if int(nv) > l.max {
+				return false, fmt.Errorf("%s: %s would be %d, more than its %d variables", c, name, nv, l.max)
+			}
+			v[name] = int(nv)
+			return true, nil
+		}
 		tried := s.dataTried[name]
 		if tried == nil {
 			tried = map[int]bool{}

@@ -6,4 +6,4 @@ package stringroutines
 
 // The layout lock's lever for linux/amd64 jit+wasm (internal/vm/layoutlock.txt): its
 // pad's byte stores, -1 for the pad left out.
-const layoutPadNXS = 575
+const layoutPadNXS = 571

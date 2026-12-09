@@ -180,7 +180,8 @@ reports into an issue or a regression test of the project's own.
   interpreter's native handlers' block (`regNativeHandlers`, by an
   assembly pad sorted before it: package vm's assembly is laid out after
   its closures, so that any closure's growth had moved it), and the Go
-  runtime's `mheap_`, `writeBarrier` and `gcController` -- at fixed offsets modulo
+  runtime's `mheap_`, `writeBarrier`, `gcController`, mallocgc's
+  `mallocScanTable` and the collector's `gcphase` -- at fixed offsets modulo
   4 KB and 64 bytes in a `v8bench` build, plain, with the JIT, with the
   WebAssembly engine (`-tags quickjs_wasm`, which installs the namespace as
   qjs does) and with both. After a change to package

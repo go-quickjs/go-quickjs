@@ -289,16 +289,6 @@ func layoutPadXS() {
 	}
 }
 
-// The pad's variables, never read: what its stores go to, the same size
-// whatever the lever is.
-var (
-	layoutPadLive  bool
-	layoutPadBytes [4096]byte
-)
-
-// init keeps the pad in the binary: layoutPadLive is never true.
-func init() {
-	if layoutPadLive && layoutPadNXS >= 0 {
-		layoutPadXS()
-	}
-}
+// layoutPadBytes is what the pad's stores go to, never read. Code keeps
+// the pad in the binary, calling it behind a test that is never true.
+var layoutPadBytes [4096]byte

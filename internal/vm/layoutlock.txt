@@ -5,8 +5,8 @@
 #
 #   anchor LEVER TARGET [@ADDR] SYMBOL
 #
-# puts SYMBOL at TARGET modulo 4,096 (code) or 64 (data, the levers DH, DW
-# and DG) by the lever's pad. ADDR, a code anchor's, is its address as the
+# puts SYMBOL at TARGET modulo 4,096 (code) or 64 (data, the levers DH, DW,
+# DG, DD and DF) by the lever's pad. ADDR, a code anchor's, is its address as the
 # layout was last recorded, which every build must keep on its page, ADDR
 # over 4,096: a pad that grows past what the code before its anchor shrank
 # moves the anchor and everything after it a page, every offset modulo
@@ -206,11 +206,21 @@ toolchain go1.27.3
 # XR and XS are outer pads at the start of internal/vm/regexproutines and
 # internal/vm/stringroutines, linked before vm, which anchor the JIT's
 # routines of RegExp's built-ins and of strings (each package's code)
-# where 579529682 had them: they took hot calls from the JIT's leaf stubs,
-# which HJ holds. At the offsets the commits before the lock had left them
-# at (0x20 and 0x40 on), html_escape_plain, whose RegExp finds no match
-# and whose + is of two strings, was 6% slower with the JIT at every
-# placement on a Ryzen 5 3600 and on a Ryzen 9 9950X3D2.
+# where 579529682 had them: they took hot calls from the JIT's leaf
+# stubs, which HJ holds. At the offsets the commits before the lock had
+# left them at (0x20 and 0x40 on), html_escape_plain, whose RegExp finds
+# no match and whose + is of two strings, was 6% slower with the JIT at
+# every placement on a Ryzen 5 3600 and on a Ryzen 9 9950X3D2. Their
+# pads are kept by their packages' Code, with no init: an init's task,
+# 16 bytes of initialized data, and the pads' flags, a byte each, had
+# moved mallocgc's tables (runtime.mallocScanTable, in the initialized
+# data) 32 bytes and the runtime's small variables (gcphase,
+# gcBlackenEnabled, gomaxprocs) 4: with the JIT on a Ryzen 5 3600,
+# array_slice_to_object, which allocates 8 KB a turn, ran 11.7% faster
+# with the data put back where it had been, level with the build before
+# the pads. DD and DF hold them: DD at each configuration's tables as
+# 579529682 had them, DF at its gcphase, plain and jit at the jit
+# configuration's offsets, the wasm configurations at their own.
 
 config windows/amd64 plain
 anchor A  0x00cc0 @0x1402eccc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -263,6 +273,8 @@ anchor ME 0x00700 @0x14050a700 github.com/go-quickjs/go-quickjs/internal/vm.(*da
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
+anchor DD 0x020 runtime.mallocScanTable
+anchor DF 0x010 runtime.gcphase
 
 config windows/amd64 jit
 anchor A  0x00cc0 @0x140688cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -327,6 +339,8 @@ anchor HJ 0x00940 @0x1409ce940 github.com/go-quickjs/go-quickjs/internal/vm.jitL
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
+anchor DD 0x020 runtime.mallocScanTable
+anchor DF 0x010 runtime.gcphase
 
 config linux/amd64 plain
 anchor A  0x00f40 @0x6e2f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -379,6 +393,8 @@ anchor ME 0x009c0 @0x9009c0 github.com/go-quickjs/go-quickjs/internal/vm.(*dataV
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x000 runtime.gcController
+anchor DD 0x000 runtime.mallocScanTable
+anchor DF 0x034 runtime.gcphase
 
 config linux/amd64 jit
 anchor A  0x00f40 @0xa54f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -443,6 +459,8 @@ anchor HJ 0x00800 @0xd96800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeaf
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x000 runtime.gcController
+anchor DD 0x000 runtime.mallocScanTable
+anchor DF 0x034 runtime.gcphase
 
 config windows/amd64 wasm
 anchor A  0x00cc0 @0x1402eccc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -495,6 +513,8 @@ anchor ME 0x00700 @0x140507700 github.com/go-quickjs/go-quickjs/internal/vm.(*da
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x020 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
+anchor DD 0x020 runtime.mallocScanTable
+anchor DF 0x014 runtime.gcphase
 
 config windows/amd64 jit+wasm
 anchor A  0x00cc0 @0x14068ecc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -559,6 +579,8 @@ anchor HJ 0x00940 @0x1409d4940 github.com/go-quickjs/go-quickjs/internal/vm.jitL
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
+anchor DD 0x020 runtime.mallocScanTable
+anchor DF 0x01c runtime.gcphase
 
 config linux/amd64 wasm
 anchor A  0x00f40 @0x6e3f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -611,6 +633,8 @@ anchor ME 0x009c0 @0x8ff9c0 github.com/go-quickjs/go-quickjs/internal/vm.(*dataV
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x020 runtime.writeBarrier
 anchor DG 0x000 runtime.gcController
+anchor DD 0x020 runtime.mallocScanTable
+anchor DF 0x038 runtime.gcphase
 
 config linux/amd64 jit+wasm
 anchor A  0x00f40 @0xa5bf40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
@@ -675,3 +699,5 @@ anchor HJ 0x00800 @0xd9c800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeaf
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x030 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
+anchor DD 0x020 runtime.mallocScanTable
+anchor DF 0x000 runtime.gcphase

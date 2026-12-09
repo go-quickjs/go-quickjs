@@ -6,4 +6,4 @@ package regexproutines
 
 // The layout lock's lever for linux/amd64 jit (internal/vm/layoutlock.txt): its
 // pad's byte stores, -1 for the pad left out.
-const layoutPadNXR = 575
+const layoutPadNXR = 571

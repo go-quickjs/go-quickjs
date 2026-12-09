@@ -149,6 +149,8 @@ const (
 	layoutPadNDH  = 0
 	layoutPadNDW  = 0
 	layoutPadNDG  = 0
+	layoutPadNDD  = 0
+	layoutPadNDF  = 0
 )
 
 // layoutPadHJ stands for an assembly pad, which this platform has not.

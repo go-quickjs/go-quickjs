@@ -583,13 +583,13 @@ func layoutPadCZ[_ any]() {
 }
 
 // The pads' variables, never read: what the pads' stores go to, and the
-// data levers, each variable 0 or its unit in size. They are the same size
-// whatever the levers are but for the data levers' own.
+// data levers, each variable 0 or its unit in size (DD's 8 or 16). They
+// are the same size whatever the levers are but for the data levers' own.
 var (
 	layoutPadLive  bool
 	layoutPadFunc  func()
 	layoutPadBytes [4096]byte
-	layoutPadPtrs  [24]unsafe.Pointer
+	layoutPadPtrs  [92]unsafe.Pointer
 	layoutPadDH0   [min(1, max(0, layoutPadNDH-0))]*byte
 	layoutPadDH1   [min(1, max(0, layoutPadNDH-1))]*byte
 	layoutPadDH2   [min(1, max(0, layoutPadNDH-2))]*byte
@@ -610,6 +610,78 @@ var (
 	layoutPadDG1   [16 * min(1, max(0, layoutPadNDG-1))]byte
 	layoutPadDG2   [16 * min(1, max(0, layoutPadNDG-2))]byte
 	layoutPadDG3   [16 * min(1, max(0, layoutPadNDG-3))]byte
+	layoutPadDD0   = [1 + min(1, max(0, layoutPadNDD-0))]*byte{&layoutPadBytes[0]}
+	layoutPadDD1   = [1 + min(1, max(0, layoutPadNDD-1))]*byte{&layoutPadBytes[0]}
+	layoutPadDD2   = [1 + min(1, max(0, layoutPadNDD-2))]*byte{&layoutPadBytes[0]}
+	layoutPadDD3   = [1 + min(1, max(0, layoutPadNDD-3))]*byte{&layoutPadBytes[0]}
+	layoutPadDD4   = [1 + min(1, max(0, layoutPadNDD-4))]*byte{&layoutPadBytes[0]}
+	layoutPadDD5   = [1 + min(1, max(0, layoutPadNDD-5))]*byte{&layoutPadBytes[0]}
+	layoutPadDD6   = [1 + min(1, max(0, layoutPadNDD-6))]*byte{&layoutPadBytes[0]}
+	layoutPadDD7   = [1 + min(1, max(0, layoutPadNDD-7))]*byte{&layoutPadBytes[0]}
+	layoutPadDF0   [min(1, max(0, layoutPadNDF-0))]byte
+	layoutPadDF1   [min(1, max(0, layoutPadNDF-1))]byte
+	layoutPadDF2   [min(1, max(0, layoutPadNDF-2))]byte
+	layoutPadDF3   [min(1, max(0, layoutPadNDF-3))]byte
+	layoutPadDF4   [min(1, max(0, layoutPadNDF-4))]byte
+	layoutPadDF5   [min(1, max(0, layoutPadNDF-5))]byte
+	layoutPadDF6   [min(1, max(0, layoutPadNDF-6))]byte
+	layoutPadDF7   [min(1, max(0, layoutPadNDF-7))]byte
+	layoutPadDF8   [min(1, max(0, layoutPadNDF-8))]byte
+	layoutPadDF9   [min(1, max(0, layoutPadNDF-9))]byte
+	layoutPadDF10  [min(1, max(0, layoutPadNDF-10))]byte
+	layoutPadDF11  [min(1, max(0, layoutPadNDF-11))]byte
+	layoutPadDF12  [min(1, max(0, layoutPadNDF-12))]byte
+	layoutPadDF13  [min(1, max(0, layoutPadNDF-13))]byte
+	layoutPadDF14  [min(1, max(0, layoutPadNDF-14))]byte
+	layoutPadDF15  [min(1, max(0, layoutPadNDF-15))]byte
+	layoutPadDF16  [min(1, max(0, layoutPadNDF-16))]byte
+	layoutPadDF17  [min(1, max(0, layoutPadNDF-17))]byte
+	layoutPadDF18  [min(1, max(0, layoutPadNDF-18))]byte
+	layoutPadDF19  [min(1, max(0, layoutPadNDF-19))]byte
+	layoutPadDF20  [min(1, max(0, layoutPadNDF-20))]byte
+	layoutPadDF21  [min(1, max(0, layoutPadNDF-21))]byte
+	layoutPadDF22  [min(1, max(0, layoutPadNDF-22))]byte
+	layoutPadDF23  [min(1, max(0, layoutPadNDF-23))]byte
+	layoutPadDF24  [min(1, max(0, layoutPadNDF-24))]byte
+	layoutPadDF25  [min(1, max(0, layoutPadNDF-25))]byte
+	layoutPadDF26  [min(1, max(0, layoutPadNDF-26))]byte
+	layoutPadDF27  [min(1, max(0, layoutPadNDF-27))]byte
+	layoutPadDF28  [min(1, max(0, layoutPadNDF-28))]byte
+	layoutPadDF29  [min(1, max(0, layoutPadNDF-29))]byte
+	layoutPadDF30  [min(1, max(0, layoutPadNDF-30))]byte
+	layoutPadDF31  [min(1, max(0, layoutPadNDF-31))]byte
+	layoutPadDF32  [min(1, max(0, layoutPadNDF-32))]byte
+	layoutPadDF33  [min(1, max(0, layoutPadNDF-33))]byte
+	layoutPadDF34  [min(1, max(0, layoutPadNDF-34))]byte
+	layoutPadDF35  [min(1, max(0, layoutPadNDF-35))]byte
+	layoutPadDF36  [min(1, max(0, layoutPadNDF-36))]byte
+	layoutPadDF37  [min(1, max(0, layoutPadNDF-37))]byte
+	layoutPadDF38  [min(1, max(0, layoutPadNDF-38))]byte
+	layoutPadDF39  [min(1, max(0, layoutPadNDF-39))]byte
+	layoutPadDF40  [min(1, max(0, layoutPadNDF-40))]byte
+	layoutPadDF41  [min(1, max(0, layoutPadNDF-41))]byte
+	layoutPadDF42  [min(1, max(0, layoutPadNDF-42))]byte
+	layoutPadDF43  [min(1, max(0, layoutPadNDF-43))]byte
+	layoutPadDF44  [min(1, max(0, layoutPadNDF-44))]byte
+	layoutPadDF45  [min(1, max(0, layoutPadNDF-45))]byte
+	layoutPadDF46  [min(1, max(0, layoutPadNDF-46))]byte
+	layoutPadDF47  [min(1, max(0, layoutPadNDF-47))]byte
+	layoutPadDF48  [min(1, max(0, layoutPadNDF-48))]byte
+	layoutPadDF49  [min(1, max(0, layoutPadNDF-49))]byte
+	layoutPadDF50  [min(1, max(0, layoutPadNDF-50))]byte
+	layoutPadDF51  [min(1, max(0, layoutPadNDF-51))]byte
+	layoutPadDF52  [min(1, max(0, layoutPadNDF-52))]byte
+	layoutPadDF53  [min(1, max(0, layoutPadNDF-53))]byte
+	layoutPadDF54  [min(1, max(0, layoutPadNDF-54))]byte
+	layoutPadDF55  [min(1, max(0, layoutPadNDF-55))]byte
+	layoutPadDF56  [min(1, max(0, layoutPadNDF-56))]byte
+	layoutPadDF57  [min(1, max(0, layoutPadNDF-57))]byte
+	layoutPadDF58  [min(1, max(0, layoutPadNDF-58))]byte
+	layoutPadDF59  [min(1, max(0, layoutPadNDF-59))]byte
+	layoutPadDF60  [min(1, max(0, layoutPadNDF-60))]byte
+	layoutPadDF61  [min(1, max(0, layoutPadNDF-61))]byte
+	layoutPadDF62  [min(1, max(0, layoutPadNDF-62))]byte
+	layoutPadDF63  [min(1, max(0, layoutPadNDF-63))]byte
 )
 
 // init keeps the pads in the binary: layoutPadLive is never true.
@@ -791,5 +863,77 @@ func init() {
 		layoutPadPtrs[17] = unsafe.Pointer(&layoutPadDG1)
 		layoutPadPtrs[18] = unsafe.Pointer(&layoutPadDG2)
 		layoutPadPtrs[19] = unsafe.Pointer(&layoutPadDG3)
+		layoutPadPtrs[20] = unsafe.Pointer(&layoutPadDD0)
+		layoutPadPtrs[21] = unsafe.Pointer(&layoutPadDD1)
+		layoutPadPtrs[22] = unsafe.Pointer(&layoutPadDD2)
+		layoutPadPtrs[23] = unsafe.Pointer(&layoutPadDD3)
+		layoutPadPtrs[24] = unsafe.Pointer(&layoutPadDD4)
+		layoutPadPtrs[25] = unsafe.Pointer(&layoutPadDD5)
+		layoutPadPtrs[26] = unsafe.Pointer(&layoutPadDD6)
+		layoutPadPtrs[27] = unsafe.Pointer(&layoutPadDD7)
+		layoutPadPtrs[28] = unsafe.Pointer(&layoutPadDF0)
+		layoutPadPtrs[29] = unsafe.Pointer(&layoutPadDF1)
+		layoutPadPtrs[30] = unsafe.Pointer(&layoutPadDF2)
+		layoutPadPtrs[31] = unsafe.Pointer(&layoutPadDF3)
+		layoutPadPtrs[32] = unsafe.Pointer(&layoutPadDF4)
+		layoutPadPtrs[33] = unsafe.Pointer(&layoutPadDF5)
+		layoutPadPtrs[34] = unsafe.Pointer(&layoutPadDF6)
+		layoutPadPtrs[35] = unsafe.Pointer(&layoutPadDF7)
+		layoutPadPtrs[36] = unsafe.Pointer(&layoutPadDF8)
+		layoutPadPtrs[37] = unsafe.Pointer(&layoutPadDF9)
+		layoutPadPtrs[38] = unsafe.Pointer(&layoutPadDF10)
+		layoutPadPtrs[39] = unsafe.Pointer(&layoutPadDF11)
+		layoutPadPtrs[40] = unsafe.Pointer(&layoutPadDF12)
+		layoutPadPtrs[41] = unsafe.Pointer(&layoutPadDF13)
+		layoutPadPtrs[42] = unsafe.Pointer(&layoutPadDF14)
+		layoutPadPtrs[43] = unsafe.Pointer(&layoutPadDF15)
+		layoutPadPtrs[44] = unsafe.Pointer(&layoutPadDF16)
+		layoutPadPtrs[45] = unsafe.Pointer(&layoutPadDF17)
+		layoutPadPtrs[46] = unsafe.Pointer(&layoutPadDF18)
+		layoutPadPtrs[47] = unsafe.Pointer(&layoutPadDF19)
+		layoutPadPtrs[48] = unsafe.Pointer(&layoutPadDF20)
+		layoutPadPtrs[49] = unsafe.Pointer(&layoutPadDF21)
+		layoutPadPtrs[50] = unsafe.Pointer(&layoutPadDF22)
+		layoutPadPtrs[51] = unsafe.Pointer(&layoutPadDF23)
+		layoutPadPtrs[52] = unsafe.Pointer(&layoutPadDF24)
+		layoutPadPtrs[53] = unsafe.Pointer(&layoutPadDF25)
+		layoutPadPtrs[54] = unsafe.Pointer(&layoutPadDF26)
+		layoutPadPtrs[55] = unsafe.Pointer(&layoutPadDF27)
+		layoutPadPtrs[56] = unsafe.Pointer(&layoutPadDF28)
+		layoutPadPtrs[57] = unsafe.Pointer(&layoutPadDF29)
+		layoutPadPtrs[58] = unsafe.Pointer(&layoutPadDF30)
+		layoutPadPtrs[59] = unsafe.Pointer(&layoutPadDF31)
+		layoutPadPtrs[60] = unsafe.Pointer(&layoutPadDF32)
+		layoutPadPtrs[61] = unsafe.Pointer(&layoutPadDF33)
+		layoutPadPtrs[62] = unsafe.Pointer(&layoutPadDF34)
+		layoutPadPtrs[63] = unsafe.Pointer(&layoutPadDF35)
+		layoutPadPtrs[64] = unsafe.Pointer(&layoutPadDF36)
+		layoutPadPtrs[65] = unsafe.Pointer(&layoutPadDF37)
+		layoutPadPtrs[66] = unsafe.Pointer(&layoutPadDF38)
+		layoutPadPtrs[67] = unsafe.Pointer(&layoutPadDF39)
+		layoutPadPtrs[68] = unsafe.Pointer(&layoutPadDF40)
+		layoutPadPtrs[69] = unsafe.Pointer(&layoutPadDF41)
+		layoutPadPtrs[70] = unsafe.Pointer(&layoutPadDF42)
+		layoutPadPtrs[71] = unsafe.Pointer(&layoutPadDF43)
+		layoutPadPtrs[72] = unsafe.Pointer(&layoutPadDF44)
+		layoutPadPtrs[73] = unsafe.Pointer(&layoutPadDF45)
+		layoutPadPtrs[74] = unsafe.Pointer(&layoutPadDF46)
+		layoutPadPtrs[75] = unsafe.Pointer(&layoutPadDF47)
+		layoutPadPtrs[76] = unsafe.Pointer(&layoutPadDF48)
+		layoutPadPtrs[77] = unsafe.Pointer(&layoutPadDF49)
+		layoutPadPtrs[78] = unsafe.Pointer(&layoutPadDF50)
+		layoutPadPtrs[79] = unsafe.Pointer(&layoutPadDF51)
+		layoutPadPtrs[80] = unsafe.Pointer(&layoutPadDF52)
+		layoutPadPtrs[81] = unsafe.Pointer(&layoutPadDF53)
+		layoutPadPtrs[82] = unsafe.Pointer(&layoutPadDF54)
+		layoutPadPtrs[83] = unsafe.Pointer(&layoutPadDF55)
+		layoutPadPtrs[84] = unsafe.Pointer(&layoutPadDF56)
+		layoutPadPtrs[85] = unsafe.Pointer(&layoutPadDF57)
+		layoutPadPtrs[86] = unsafe.Pointer(&layoutPadDF58)
+		layoutPadPtrs[87] = unsafe.Pointer(&layoutPadDF59)
+		layoutPadPtrs[88] = unsafe.Pointer(&layoutPadDF60)
+		layoutPadPtrs[89] = unsafe.Pointer(&layoutPadDF61)
+		layoutPadPtrs[90] = unsafe.Pointer(&layoutPadDF62)
+		layoutPadPtrs[91] = unsafe.Pointer(&layoutPadDF63)
 	}
 }
