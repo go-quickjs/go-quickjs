@@ -50,9 +50,10 @@ func defLog2(n int) int {
 
 // at is where key k is, or the empty entry it would be put in.
 func (t *defTable) at(k uint64) int {
-	mask := len(t.keys) - 1
+	keys := t.keys
+	mask := len(keys) - 1
 	i := int((k * 0x9E3779B97F4A7C15) >> t.shift)
-	for t.keys[i] != k && t.keys[i] != 0 {
+	for ek := keys[i]; ek != k && ek != 0; ek = keys[i] {
 		i = (i + 1) & mask
 	}
 	return i

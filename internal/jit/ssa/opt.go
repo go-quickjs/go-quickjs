@@ -1599,62 +1599,112 @@ var keptLive = func() (t [1 << 8]bool) {
 func removeDead(f *Func) bool {
 	live := f.bools(f.nextID)
 	work := f.scr().work[:0]
-	mark := func(v *Value) {
-		if v != nil && !live[v.ID] {
-			live[v.ID] = true
-			work = append(work, v)
-		}
-	}
-	// A state is marked once: the guards of an instruction share theirs;
-	// and a node of states' slots once, for every state that has it.
-	marked := f.bools(f.nextState)
+	// A node of states' slots is marked once for every state that shares it
+	// (seen[nd.id]), which also deduplicates states sharing the same root.
 	seen := f.bools(int(f.nextNode))
-	markNode := func(nd *slotNode, h int) {
-		for _, v := range nd.vals {
-			mark(v)
-		}
-	}
+	var nstackBuf [16]*slotNode
+	nstack := nstackBuf[:0]
 	markState := func(s *FrameState) {
-		if s != nil && (s.id >= len(marked) || !marked[s.id]) {
-			if s.id < len(marked) {
-				marked[s.id] = true
+		if s == nil || s.slots == nil || seen[s.slots.id] {
+			return
+		}
+		nd := s.slots
+		seen[nd.id] = true
+		if s.height == 0 {
+			for _, x := range nd.vals {
+				if x != nil && !live[x.ID] {
+					live[x.ID] = true
+					work = append(work, x)
+				}
 			}
-			eachSlotNode(s, seen, markNode)
+			return
+		}
+		nstack = append(nstack[:0], nd)
+		for len(nstack) > 0 {
+			cur := nstack[len(nstack)-1]
+			nstack = nstack[:len(nstack)-1]
+			if len(cur.kids) == 0 {
+				for _, x := range cur.vals {
+					if x != nil && !live[x.ID] {
+						live[x.ID] = true
+						work = append(work, x)
+					}
+				}
+			} else {
+				for _, kid := range cur.kids {
+					if !seen[kid.id] {
+						seen[kid.id] = true
+						nstack = append(nstack, kid)
+					}
+				}
+			}
 		}
 	}
 	for _, b := range f.Blocks {
-		mark(b.Control)
-		markState(b.State)
-		markState(b.Header)
+		if c := b.Control; c != nil && !live[c.ID] {
+			live[c.ID] = true
+			work = append(work, c)
+		}
+		if b.State != nil {
+			markState(b.State)
+		}
+		if b.Header != nil {
+			markState(b.Header)
+		}
 		for _, v := range b.Values {
 			// A Math.random() takes its number from the cache whether or
 			// not the number is used, as the interpreter's does: both
 			// take from the one cache, in the same order.
-			if keptLive[v.Op] {
-				mark(v)
+			if keptLive[v.Op] && !live[v.ID] {
+				live[v.ID] = true
+				work = append(work, v)
 			}
 		}
 	}
+	leafOnly := f.maxSlotHeight == 0
 	for len(work) > 0 {
 		v := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, a := range v.Args {
-			mark(a)
+			if a != nil && !live[a.ID] {
+				live[a.ID] = true
+				work = append(work, a)
+			}
 		}
-		markState(v.State)
+		if s := v.State; s != nil && s.slots != nil && !seen[s.slots.id] {
+			if leafOnly {
+				nd := s.slots
+				seen[nd.id] = true
+				for _, x := range nd.vals {
+					if x != nil && !live[x.ID] {
+						live[x.ID] = true
+						work = append(work, x)
+					}
+				}
+			} else {
+				markState(s)
+			}
+		}
 	}
 	f.scr().work = work[:0] // kept for the next round
 	removed := false
 	for _, b := range f.Blocks {
-		kept := b.Values[:0]
-		for _, v := range b.Values {
-			if live[v.ID] {
-				kept = append(kept, v)
-			} else {
-				removed = true
+		vals := b.Values
+		i := 0
+		for i < len(vals) && live[vals[i].ID] {
+			i++
+		}
+		if i == len(vals) {
+			continue
+		}
+		removed = true
+		for j := i + 1; j < len(vals); j++ {
+			if v := vals[j]; live[v.ID] {
+				vals[i] = v
+				i++
 			}
 		}
-		b.Values = kept
+		b.Values = vals[:i]
 	}
 	return removed
 }
@@ -1666,11 +1716,6 @@ func recount(f *Func) {
 			v.Uses = 0
 		}
 	}
-	use := func(v *Value) {
-		if v != nil {
-			v.Uses++
-		}
-	}
 	// A state's slots are uses once for each value and block naming it:
 	// its users are counted (refs, by state ID), the states listed the
 	// first time each is met -- the guards of an instruction share its
@@ -1678,24 +1723,32 @@ func recount(f *Func) {
 	// them (slotWeights).
 	refs := f.ints(f.nextState)
 	states := f.scr().states[:0]
-	state := func(s *FrameState) {
-		if s == nil {
-			return
-		}
-		if refs[s.id]++; refs[s.id] == 1 {
-			states = append(states, s)
-		}
-	}
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			for _, a := range v.Args {
-				use(a)
+				if a != nil {
+					a.Uses++
+				}
 			}
-			state(v.State)
+			if s := v.State; s != nil {
+				if refs[s.id]++; refs[s.id] == 1 {
+					states = append(states, s)
+				}
+			}
 		}
-		use(b.Control)
-		state(b.State)
-		state(b.Header)
+		if c := b.Control; c != nil {
+			c.Uses++
+		}
+		if s := b.State; s != nil {
+			if refs[s.id]++; refs[s.id] == 1 {
+				states = append(states, s)
+			}
+		}
+		if s := b.Header; s != nil {
+			if refs[s.id]++; refs[s.id] == 1 {
+				states = append(states, s)
+			}
+		}
 	}
 	f.slotWeights(states, refs)
 	clear(states)

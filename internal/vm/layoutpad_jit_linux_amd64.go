@@ -11,7 +11,7 @@ const (
 	layoutPadNA   = 767
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
-	layoutPadNI   = 205
+	layoutPadNI   = 790
 	layoutPadNGI  = -1
 	layoutPadNMI  = -1
 	layoutPadNE   = 397
@@ -23,7 +23,7 @@ const (
 	layoutPadNJE  = 594
 	layoutPadNGJE = -1
 	layoutPadNMJE = -1
-	layoutPadNJP  = 13
+	layoutPadNJP  = 598
 	layoutPadNGJP = -1
 	layoutPadNMJP = -1
 	layoutPadNJO  = 580
@@ -32,7 +32,7 @@ const (
 	layoutPadNBM  = 584
 	layoutPadNGBM = -1
 	layoutPadNMBM = -1
-	layoutPadNTA  = 690
+	layoutPadNTA  = 104
 	layoutPadNGTA = -1
 	layoutPadNMTA = -1
 	layoutPadNCB  = 699

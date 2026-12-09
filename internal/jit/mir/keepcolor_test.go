@@ -49,7 +49,7 @@ func TestColorKeepsHolderListedLater(t *testing.T) {
 		iv := make([]interval, f.NumValues())
 		iv[v.ID] = interval{v: v, start: 2, end: 20}
 		c.heldCells = []*ssa.Value{x2, x1}
-		if err := c.colorKeeps(iv, pos, []*ssa.Value{a, b}); err != nil {
+		if err := c.colorKeeps(iv, []*interval{&iv[v.ID]}, pos, []*ssa.Value{a, b}); err != nil {
 			t.Fatal(err)
 		}
 		if f.Keeps != 2 || a.Index == b.Index {

@@ -204,7 +204,6 @@ type LiveBuilder struct {
 	// The first node and leaf the edit made.
 	editNode, editLeaf int
 	full               LiveSet
-	kids               []uint32
 }
 
 // NewLiveBuilder is a builder of sets of n slots.
@@ -216,12 +215,83 @@ func NewLiveBuilder(n int) *LiveBuilder {
 // Reset makes b a builder of sets of n slots again, as NewLiveBuilder's,
 // keeping the room it has: every set made before is gone.
 func (b *LiveBuilder) Reset(n int) {
-	*b = LiveBuilder{n: n, height: liveHeight(n), nodes: append(b.nodes[:0], 0), leaves: b.leaves[:0], kids: b.kids[:0], editNode: maxInt, editLeaf: maxInt}
+	*b = LiveBuilder{n: n, height: liveHeight(n), nodes: append(b.nodes[:0], 0), leaves: b.leaves[:0], editNode: maxInt, editLeaf: maxInt}
 }
 
 // Bytes is the memory b holds.
 func (b *LiveBuilder) Bytes() int {
-	return cap(b.nodes)*4 + cap(b.leaves)*8 + cap(b.kids)*4
+	return cap(b.nodes)*4 + cap(b.leaves)*8
+}
+
+// FillAdded sets dst[id] = val wherever dst[id] < 0, for every slot id in y
+// that x does not contain. Avoids per-slot callback overhead in tight loops.
+func (b *LiveBuilder) FillAdded(x, y LiveSet, dst []int, val int) {
+	if x == y || y == 0 {
+		return
+	}
+	if b.height == 0 {
+		for w := uint64(y) &^ uint64(x); w != 0; w &= w - 1 {
+			id := bits.TrailingZeros64(w)
+			if dst[id] < 0 {
+				dst[id] = val
+			}
+		}
+		return
+	}
+	liveFillAdded(b.nodes, b.leaves, b.height, uint64(x), uint64(y), 0, dst, val)
+}
+
+func liveFillAdded(nodes []uint32, leaves []uint64, h int, a, b uint64, base int, dst []int, val int) {
+	if a == b || b == 0 {
+		return
+	}
+	var ma uint32
+	if a != 0 {
+		ma = nodes[a]
+	}
+	mb := nodes[b]
+	ka, kb := int(a)+1, int(b)+1
+	if h == 1 {
+		for m := ma | mb; m != 0; m &= m - 1 {
+			c := bits.TrailingZeros32(m)
+			bit := uint32(1) << c
+			var x uint64
+			if ma&bit != 0 {
+				x = leaves[nodes[ka]]
+				ka++
+			}
+			if mb&bit == 0 {
+				continue
+			}
+			w := leaves[nodes[kb]] &^ x
+			kb++
+			off := base + c<<6
+			for w != 0 {
+				id := off + bits.TrailingZeros64(w)
+				if dst[id] < 0 {
+					dst[id] = val
+				}
+				w &= w - 1
+			}
+		}
+		return
+	}
+	shift := uint(6 + liveFanShift*(h-1))
+	for m := ma | mb; m != 0; m &= m - 1 {
+		c := bits.TrailingZeros32(m)
+		bit := uint32(1) << c
+		var x uint64
+		if ma&bit != 0 {
+			x = uint64(nodes[ka])
+			ka++
+		}
+		if mb&bit == 0 {
+			continue
+		}
+		y := uint64(nodes[kb])
+		kb++
+		liveFillAdded(nodes, leaves, h-1, x, y, base+c<<shift, dst, val)
+	}
 }
 
 // Added calls yield with the slots of y that x has not, in order, until it
@@ -341,7 +411,8 @@ func (b *LiveBuilder) ApplySorted(s LiveSet, ops []LiveOp) LiveSet {
 	if len(ops) == 0 {
 		return s
 	}
-	if b.height == 0 {
+	switch b.height {
+	case 0:
 		w := uint64(s)
 		for _, o := range ops {
 			if bit := uint64(1) << (o.Slot & 63); o.Clear {
@@ -351,8 +422,94 @@ func (b *LiveBuilder) ApplySorted(s LiveSet, ops []LiveOp) LiveSet {
 			}
 		}
 		return LiveSet(w)
+	case 1:
+		return LiveSet(b.apply1(uint64(s), ops))
 	}
 	return LiveSet(b.apply(b.height, uint64(s), ops))
+}
+
+// apply1 is apply specialized for height 1 (leaf children).
+func (b *LiveBuilder) apply1(s uint64, ops []LiveOp) uint64 {
+	off := int(s)
+	m := b.nodes[off]
+	own := off >= b.editNode
+	var kids [liveFan]uint32
+	nkids := 0
+	changed := false
+	var nm uint32
+	j, k := 0, off+1
+	rem := m
+	nops := len(ops)
+	for rem != 0 || j < nops {
+		c := liveFan
+		if rem != 0 {
+			c = bits.TrailingZeros32(rem)
+		}
+		var opC int
+		if j < nops {
+			opC = int(ops[j].Slot) >> 6 & (liveFan - 1)
+			if opC < c {
+				c = opC
+			}
+		}
+		bit := uint32(1) << c
+		var kid uint64
+		has := rem&bit != 0
+		if has {
+			rem &^= bit
+			kid = uint64(b.nodes[k])
+			k++
+		}
+		if j >= nops || opC != c {
+			nm |= bit
+			kids[nkids] = uint32(kid)
+			nkids++
+			continue
+		}
+		var x uint64
+		if has {
+			x = b.leaves[kid]
+		}
+		y := x
+		for {
+			o := ops[j]
+			if bit64 := uint64(1) << (o.Slot & 63); o.Clear {
+				y &^= bit64
+			} else {
+				y |= bit64
+			}
+			j++
+			if j >= nops || int(ops[j].Slot)>>6&(liveFan-1) != c {
+				break
+			}
+		}
+		switch {
+		case y == x && !has:
+			continue
+		case y == x:
+		case y == 0:
+			changed = true
+			continue
+		case has && int(kid) >= b.editLeaf:
+			b.leaves[kid] = y
+		default:
+			b.leaves = append(b.leaves, y)
+			kid = uint64(len(b.leaves) - 1)
+			changed = true
+		}
+		nm |= bit
+		kids[nkids] = uint32(kid)
+		nkids++
+	}
+	switch {
+	case !changed:
+		return s
+	case own && nm == m:
+		copy(b.nodes[off+1:], kids[:nkids])
+		return s
+	default:
+		return b.node(nm, kids[:nkids])
+	}
 }
 
 // apply is s, a set of height h, with ops done: ops sorted by slot and
@@ -371,23 +528,28 @@ func (b *LiveBuilder) apply(h int, s uint64, ops []LiveOp) uint64 {
 		}
 		return s
 	}
+	if h == 1 {
+		return b.apply1(s, ops)
+	}
 	off := int(s)
 	m := b.nodes[off]
 	own := off >= b.editNode
 	// The node's children, changed where ops reach them.
-	start := len(b.kids)
+	var kids [liveFan]uint32
+	nkids := 0
 	changed := false
 	var nm uint32
 	j, k := 0, off+1
 	rem := m
 	shift := uint(6 + liveFanShift*(h-1))
-	for rem != 0 || j < len(ops) {
+	nops := len(ops)
+	for rem != 0 || j < nops {
 		c := liveFan
 		if rem != 0 {
 			c = bits.TrailingZeros32(rem)
 		}
 		var opC int
-		if j < len(ops) {
+		if j < nops {
 			opC = int(ops[j].Slot) >> shift & (liveFan - 1)
 			if opC < c {
 				c = opC
@@ -401,34 +563,21 @@ func (b *LiveBuilder) apply(h int, s uint64, ops []LiveOp) uint64 {
 			kid = uint64(b.nodes[k])
 			k++
 		}
-		if j >= len(ops) || opC != c {
+		if j >= nops || opC != c {
 			nm |= bit
-			b.kids = append(b.kids, uint32(kid))
+			kids[nkids] = uint32(kid)
+			nkids++
 			continue
 		}
 		e := j + 1
-		for e < len(ops) && int(ops[e].Slot)>>shift&(liveFan-1) == c {
+		for e < nops && int(ops[e].Slot)>>shift&(liveFan-1) == c {
 			e++
 		}
-		var x, y uint64
-		if h == 1 {
-			if has {
-				x = b.leaves[kid]
-			}
-			y = x
-			for _, o := range ops[j:e] {
-				if bit64 := uint64(1) << (o.Slot & 63); o.Clear {
-					y &^= bit64
-				} else {
-					y |= bit64
-				}
-			}
-		} else {
-			if has {
-				x = kid
-			}
-			y = b.apply(h-1, x, ops[j:e])
+		var x uint64
+		if has {
+			x = kid
 		}
+		y := b.apply(h-1, x, ops[j:e])
 		j = e
 		switch {
 		case y == x && !has:
@@ -437,29 +586,23 @@ func (b *LiveBuilder) apply(h int, s uint64, ops []LiveOp) uint64 {
 		case y == 0:
 			changed = true
 			continue
-		case h == 1 && has && int(kid) >= b.editLeaf:
-			b.leaves[kid] = y
-		case h == 1:
-			b.leaves = append(b.leaves, y)
-			kid = uint64(len(b.leaves) - 1)
-			changed = true
 		default:
 			kid = y
 			changed = true
 		}
 		nm |= bit
-		b.kids = append(b.kids, uint32(kid))
+		kids[nkids] = uint32(kid)
+		nkids++
 	}
-	r := s
 	switch {
 	case !changed:
+		return s
 	case own && nm == m:
-		copy(b.nodes[off+1:], b.kids[start:])
+		copy(b.nodes[off+1:], kids[:nkids])
+		return s
 	default:
-		r = b.node(nm, b.kids[start:])
+		return b.node(nm, kids[:nkids])
 	}
-	b.kids = b.kids[:start]
-	return r
 }
 
 // node is a new node of mask m and children kids, or the empty node.
@@ -490,23 +633,24 @@ func (b *LiveBuilder) union(h int, x, y uint64) uint64 {
 	}
 	mx, my := b.nodes[x], b.nodes[y]
 	own := int(x) >= b.editNode
-	start := len(b.kids)
+	var kids [liveFan]uint32
+	nkids := 0
 	changed := my&^mx != 0
 	kx, ky := int(x)+1, int(y)+1
-	for m := mx | my; m != 0; m &= m - 1 {
-		bit := uint32(1) << bits.TrailingZeros32(m)
-		switch {
-		case mx&bit == 0:
-			b.kids = append(b.kids, b.nodes[ky])
-			ky++
-		case my&bit == 0:
-			b.kids = append(b.kids, b.nodes[kx])
-			kx++
-		default:
-			a, c := b.nodes[kx], b.nodes[ky]
-			kx++
-			ky++
-			if h == 1 {
+	if h == 1 {
+		for m := mx | my; m != 0; m &= m - 1 {
+			bit := uint32(1) << bits.TrailingZeros32(m)
+			switch {
+			case mx&bit == 0:
+				kids[nkids] = b.nodes[ky]
+				ky++
+			case my&bit == 0:
+				kids[nkids] = b.nodes[kx]
+				kx++
+			default:
+				a, c := b.nodes[kx], b.nodes[ky]
+				kx++
+				ky++
 				wa, wc := b.leaves[a], b.leaves[c]
 				switch {
 				case wa|wc == wa:
@@ -517,23 +661,42 @@ func (b *LiveBuilder) union(h int, x, y uint64) uint64 {
 					a = uint32(len(b.leaves) - 1)
 					changed = true
 				}
-			} else if u := b.union(h-1, uint64(a), uint64(c)); u != uint64(a) {
-				a = uint32(u)
-				changed = true
+				kids[nkids] = a
 			}
-			b.kids = append(b.kids, a)
+			nkids++
+		}
+	} else {
+		for m := mx | my; m != 0; m &= m - 1 {
+			bit := uint32(1) << bits.TrailingZeros32(m)
+			switch {
+			case mx&bit == 0:
+				kids[nkids] = b.nodes[ky]
+				ky++
+			case my&bit == 0:
+				kids[nkids] = b.nodes[kx]
+				kx++
+			default:
+				a, c := b.nodes[kx], b.nodes[ky]
+				kx++
+				ky++
+				if u := b.union(h-1, uint64(a), uint64(c)); u != uint64(a) {
+					a = uint32(u)
+					changed = true
+				}
+				kids[nkids] = a
+			}
+			nkids++
 		}
 	}
-	r := x
 	switch {
 	case !changed:
+		return x
 	case own && mx|my == mx:
-		copy(b.nodes[int(x)+1:], b.kids[start:])
+		copy(b.nodes[int(x)+1:], kids[:nkids])
+		return x
 	default:
-		r = b.node(mx|my, b.kids[start:])
+		return b.node(mx|my, kids[:nkids])
 	}
-	b.kids = b.kids[:start]
-	return r
 }
 
 // Full is the set of every slot.

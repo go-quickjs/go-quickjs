@@ -35,7 +35,7 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 		// Receivers that have been strings, whose method is read where
 		// String.prototype has it: the VM's word, which a string's read
 		// takes before an accessor's.
-	} else if af, ok := b.fb.(AccessorFeedback); ok {
+	} else if af := b.accessorFB(); af != nil {
 		if s, ok := af.Accessor(pc); ok && s.Function != 0 && s.Property.Shape != 0 && s.Property.Holders[0].Object != 0 &&
 			s.Setter == (in.Op == ir.PropertyWrite) && !(!s.Setter && b.megamorphicByGo(pc)) {
 			a = b.f.accessorSite(s)

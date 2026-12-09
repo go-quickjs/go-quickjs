@@ -25,29 +25,31 @@ import (
 // and gives it back when its code is placed (jit.PutWorkspace,
 // ReturnWorkspace), so no two compiles share one.
 type Workspace struct {
-	values     arena.Arena[Value]
-	refs       arena.Arena[*Value]
-	states     arena.Arena[FrameState]
-	int32s     arena.Arena[int32]
-	slotNodes  arena.Arena[slotNode]
-	slotKids   arena.Arena[*slotNode]
-	lastStates arena.Arena[lastState]
-	blocks     arena.Arena[Block]
-	blockRefs  arena.Arena[*Block]
-	refLists   arena.Arena[[]*Value]
-	bools      arena.Arena[bool]
-	bytes      arena.Arena[uint8]
-	ints       arena.Arena[int]
-	caches     arena.Arena[InlineCache]
-	accessors  arena.Arena[AccessorSite]
-	answers    arena.Arena[siteAnswer]
-	callLists  arena.Arena[[]*CallSite]
-	sites      arena.Arena[CallSite]
-	siteRefs   arena.Arena[*CallSite]
-	slotPhis   arena.Arena[slotPhi]
-	holders    arena.Arena[HolderChain]
-	inlines    arena.Arena[InlineState]
-	frames     arena.Arena[frame]
+	values         arena.Arena[Value]
+	refs           arena.Arena[*Value]
+	states         arena.Arena[FrameState]
+	int32s         arena.Arena[int32]
+	slotNodes      arena.Arena[slotNode]
+	slotKids       arena.Arena[*slotNode]
+	lastStates     arena.Arena[lastState]
+	blocks         arena.Arena[Block]
+	blockRefs      arena.Arena[*Block]
+	refLists       arena.Arena[[]*Value]
+	bools          arena.Arena[bool]
+	bytes          arena.Arena[uint8]
+	ints           arena.Arena[int]
+	caches         arena.Arena[InlineCache]
+	accessors      arena.Arena[AccessorSite]
+	answers        arena.Arena[siteAnswer]
+	callLists      arena.Arena[[]*CallSite]
+	sites          arena.Arena[CallSite]
+	siteRefs       arena.Arena[*CallSite]
+	slotPhis       arena.Arena[slotPhi]
+	holders        arena.Arena[HolderChain]
+	inlines        arena.Arena[InlineState]
+	frames         arena.Arena[frame]
+	frameRefs      arena.Arena[*frame]
+	literalEntries arena.Arena[literalEntry]
 	// funcs is the Func a build makes (buildCalls), and uintptrs,
 	// entries and inlineWork its Inlined, Entries and InlineWork (Func's
 	// appendUintptr, appendEntry, appendInlineWork).
@@ -103,6 +105,8 @@ func (w *Workspace) init() {
 	w.holders.KeepBig()
 	w.inlines.KeepBig()
 	w.frames.KeepBig()
+	w.frameRefs.KeepBig()
+	w.literalEntries.KeepBig()
 	w.funcs.KeepBig()
 	w.uintptrs.KeepBig()
 	w.entries.KeepBig()
@@ -120,7 +124,7 @@ func (w *Workspace) Bytes() int { return w.arenaBytes() + w.scratchBytes() }
 func (w *Workspace) arenaBytes() int {
 	return w.values.Bytes() + w.refs.Bytes() + w.states.Bytes() + w.int32s.Bytes() + w.slotNodes.Bytes() + w.slotKids.Bytes() + w.lastStates.Bytes() + w.blocks.Bytes() + w.blockRefs.Bytes() +
 		w.refLists.Bytes() + w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.caches.Bytes() + w.accessors.Bytes() +
-		w.answers.Bytes() + w.callLists.Bytes() + w.sites.Bytes() + w.siteRefs.Bytes() + w.slotPhis.Bytes() + w.holders.Bytes() + w.inlines.Bytes() + w.frames.Bytes() + w.funcs.Bytes() +
+		w.answers.Bytes() + w.callLists.Bytes() + w.sites.Bytes() + w.siteRefs.Bytes() + w.slotPhis.Bytes() + w.holders.Bytes() + w.inlines.Bytes() + w.frames.Bytes() + w.frameRefs.Bytes() + w.literalEntries.Bytes() + w.funcs.Bytes() +
 		w.uintptrs.Bytes() + w.entries.Bytes() + w.inlineWork.Bytes() + w.escVirtuals.Bytes() + w.escVstates.Bytes() + w.escVstatePtrs.Bytes()
 }
 
@@ -187,6 +191,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.holders.RewindAt(cycle)
 	w.inlines.RewindAt(cycle)
 	w.frames.RewindAt(cycle)
+	w.frameRefs.RewindAt(cycle)
+	w.literalEntries.RewindAt(cycle)
 	w.funcs.RewindAt(cycle)
 	w.uintptrs.RewindAt(cycle)
 	w.entries.RewindAt(cycle)
@@ -287,6 +293,30 @@ func (f *Func) bytes(n int) []uint8 {
 		return f.ws.bytes.Make(n)
 	}
 	return make([]uint8, n)
+}
+
+// appendByte is append(s, x), growing s in the workspace if there is one.
+func (f *Func) appendByte(s []uint8, x uint8) []uint8 {
+	if f.ws != nil {
+		return f.ws.bytes.Append(s, x)
+	}
+	return append(s, x)
+}
+
+// appendLiteralEntry is append(s, e), growing s in the workspace if there is one.
+func (f *Func) appendLiteralEntry(s []literalEntry, e literalEntry) []literalEntry {
+	if f.ws != nil {
+		return f.ws.literalEntries.Append(s, e)
+	}
+	return append(s, e)
+}
+
+// makeFrameRefs is a slice of n frame pointers from the workspace, if there is one.
+func (f *Func) makeFrameRefs(n int) []*frame {
+	if f.ws != nil {
+		return f.ws.frameRefs.Make(n)
+	}
+	return make([]*frame, n)
 }
 
 // ints is n zeros: from the workspace, if the Func has one.
@@ -472,6 +502,14 @@ func (f *Func) appendBlock(s []*Block, b *Block) []*Block {
 		return f.ws.blockRefs.Append(s, b)
 	}
 	return append(s, b)
+}
+
+// int32s is n zero int32s: from the workspace, if the Func has one.
+func (f *Func) int32s(n int) []int32 {
+	if f.ws != nil {
+		return f.ws.int32s.Make(n)
+	}
+	return make([]int32, n)
 }
 
 // appendInt32 is append(s, x), growing s in the workspace if there is one.

@@ -489,11 +489,12 @@ func (t *keyTable) reset(n int) {
 func (t *keyTable) find(key [2]uint64) (int, bool) {
 	h := (key[0]*0x9e3779b97f4a7c15 ^ key[1]*0xc2b2ae3d27d4eb4f)
 	h ^= h >> 29
-	for i := h & t.mask; ; i = (i + 1) & t.mask {
-		if !t.used[i] {
+	used, keys, mask := t.used, t.keys, t.mask
+	for i := h & mask; ; i = (i + 1) & mask {
+		if !used[i] {
 			return int(i), false
 		}
-		if t.keys[i] == key {
+		if keys[i] == key {
 			return int(i), true
 		}
 	}
@@ -622,31 +623,31 @@ func (k *factScratch) lengthClass(g uint64) int32 {
 // elements at that index and at any index of the arrays that may be its
 // own, and none at another constant: an Array's elements are its own,
 // where two typed arrays may view one buffer.
-func (k *factScratch) elementKills(g, i uint64, grows bool, kill func(int32)) {
+func (k *factScratch) elementKills(g, i uint64, grows, bump bool) {
 	if g == groupOther {
 		if i == indexAny {
-			kill(elementsClass)
+			k.kill(elementsClass, bump)
 		} else {
-			kill(k.indexClass(i))
-			kill(k.indexClass(indexAny))
+			k.kill(k.indexClass(i), bump)
+			k.kill(k.indexClass(indexAny), bump)
 		}
 		if grows {
-			kill(lengthsClass)
+			k.kill(lengthsClass, bump)
 		}
 		return
 	}
 	if i == indexAny {
-		kill(k.groupClass(g))
-		kill(k.groupClass(groupOther))
+		k.kill(k.groupClass(g), bump)
+		k.kill(k.groupClass(groupOther), bump)
 	} else {
-		kill(k.elementClass(g, i))
-		kill(k.elementClass(g, indexAny))
-		kill(k.elementClass(groupOther, i))
-		kill(k.elementClass(groupOther, indexAny))
+		k.kill(k.elementClass(g, i), bump)
+		k.kill(k.elementClass(g, indexAny), bump)
+		k.kill(k.elementClass(groupOther, i), bump)
+		k.kill(k.elementClass(groupOther, indexAny), bump)
 	}
 	if grows {
-		kill(k.lengthClass(g))
-		kill(k.lengthClass(groupOther))
+		k.kill(k.lengthClass(g), bump)
+		k.kill(k.lengthClass(groupOther), bump)
 	}
 }
 
@@ -871,17 +872,36 @@ func killing(op Op) bool {
 	return false
 }
 
-// kills calls kill with each class v kills (see the file's comment).
-func (k *factScratch) kills(v *Value, kill func(int32)) {
+// kill either bumps class c's version (during the walk, bump=true) or records
+// it and its aliases in k.own (when summarizing each block's own kills).
+func (k *factScratch) kill(c int32, bump bool) {
+	if bump {
+		k.bump(c)
+		return
+	}
+	if k.stamp[c] != k.epoch {
+		k.stamp[c] = k.epoch
+		k.own = append(k.own, c)
+	}
+	for a := k.aliasAt[c]; a != 0; a = k.aliases[a-1].next {
+		if to := k.aliases[a-1].to; k.stamp[to] != k.epoch {
+			k.stamp[to] = k.epoch
+			k.own = append(k.own, to)
+		}
+	}
+}
+
+// kills applies each class v kills (see the file's comment) via k.kill.
+func (k *factScratch) kills(v *Value, bump bool) {
 	switch v.Op {
 	case OpCall:
 		if allocates(v) {
 			return
 		}
 		if changesShapes(v) {
-			kill(memoryClass)
+			k.kill(memoryClass, bump)
 		} else if writesElements(v) {
-			kill(elementsClass)
+			k.kill(elementsClass, bump)
 		}
 	case OpElemWrite, OpElemStore, OpBigElemWrite:
 		// An Array's store at its length grows it; a typed array's grows
@@ -894,48 +914,48 @@ func (k *factScratch) kills(v *Value, kill func(int32)) {
 		if v.Args[0].Op == OpArrayOf || is&^kindArray == 0 {
 			i = elemIndex(v.Args[1])
 		}
-		k.elementKills(k.group(x), i, v.Op != OpBigElemWrite && is&^kindTyped != 0, kill)
+		k.elementKills(k.group(x), i, v.Op != OpBigElemWrite && is&^kindTyped != 0, bump)
 	case OpHeapStore:
 		// A typed code's heap, which typed arrays may view.
-		kill(elementsClass)
+		k.kill(elementsClass, bump)
 	case OpCellNumStore:
 		// A module's binding, in a cell no property's walk tells apart, and
 		// a captured binding, which any other's cell may be.
-		kill(fieldsClass)
-		kill(bindingsClass)
+		k.kill(fieldsClass, bump)
+		k.kill(bindingsClass, bump)
 	case OpPropWrite:
 		if v.Upvalue {
 			// A captured binding's cell, no object's, which any other
 			// captured binding's may be: closures share their cells.
-			kill(bindingsClass)
+			k.kill(bindingsClass, bump)
 			return
 		}
 		if v.Global {
 			// A global binding is a property of the global object's.
-			kill(fieldsClass)
+			k.kill(fieldsClass, bump)
 			return
 		}
 		if v.Const.Bits == 0 && v.Add() == nil && len(v.Cases()) == 0 || v.Megamorphic() || v.Scans() {
 			// By a key, which may be an array's length.
-			kill(lengthsClass)
+			k.kill(lengthsClass, bump)
 		}
 		if v.Megamorphic() || v.Scans() || v.Type == Bool || v.Const.Bits == 0 && v.Add() == nil && len(v.Cases()) == 0 {
 			// By the key, in any object's table or along a cache's entry,
 			// which may add the property.
-			kill(shapesClass)
-			kill(fieldsClass)
+			k.kill(shapesClass, bump)
+			k.kill(fieldsClass, bump)
 		}
 		if v.Const.Bits != 0 {
-			kill(k.cellClass(v.Const.Bits, v.Index))
+			k.kill(k.cellClass(v.Const.Bits, v.Index), bump)
 		}
 		for _, c := range v.Cases() {
-			kill(k.cellClass(uint64(c.Shape), int(c.Index)))
+			k.kill(k.cellClass(uint64(c.Shape), int(c.Index)), bump)
 		}
 		if add := v.Add(); add != nil {
-			kill(k.class(uint64(add.From)))
+			k.kill(k.class(uint64(add.From)), bump)
 		}
 		for _, add := range v.Adds() {
-			kill(k.class(uint64(add.From)))
+			k.kill(k.class(uint64(add.From)), bump)
 		}
 	}
 }
@@ -1039,12 +1059,14 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// the kills of the classes of its shapes and its cells kill too.
 	k.aliasAt = growInt32(k.aliasAt, firstClass)
 	k.aliases, k.polys = k.aliases[:0], k.polys[:0]
-	k.polyKeys.reset(len(k.polyOps))
-	for _, v := range k.polyOps {
-		k.polyOf(v, true)
+	if len(k.polyOps) != 0 {
+		k.polyKeys.reset(len(k.polyOps))
+		for _, v := range k.polyOps {
+			k.polyOf(v, true)
+		}
+		clear(k.polyOps)
+		k.polyOps = k.polyOps[:0]
 	}
-	clear(k.polyOps)
-	k.polyOps = k.polyOps[:0]
 	// What the walk knows of each value's kinds, nothing yet while it
 	// finds the blocks' own kills.
 	sc := f.scr()
@@ -1056,25 +1078,13 @@ func knownFacts(f *Func, dom *domTree) bool {
 	k.ownAt = growInt32(k.ownAt, 2*n)
 	k.regionAt = growInt32(k.regionAt, 2*n)
 	k.own, k.region = k.own[:0], k.region[:0]
-	addOwn := func(c int32) {
-		if k.stamp[c] != k.epoch {
-			k.stamp[c] = k.epoch
-			k.own = append(k.own, c)
-		}
-		for a := k.aliasAt[c]; a != 0; a = k.aliases[a-1].next {
-			if to := k.aliases[a-1].to; k.stamp[to] != k.epoch {
-				k.stamp[to] = k.epoch
-				k.own = append(k.own, to)
-			}
-		}
-	}
 	for _, b := range f.Blocks {
 		k.ownAt[2*b.ID] = int32(len(k.own))
 		if k.hasKill[b.ID] {
 			k.epoch++
 			for _, v := range b.Values {
 				if killing(v.Op) {
-					k.kills(v, addOwn)
+					k.kills(v, false)
 				}
 			}
 		}
@@ -1437,11 +1447,12 @@ func (k *factScratch) block(b *Block, path int32) int32 {
 	if path > 0 {
 		k.rewriteState(b.Header)
 	}
-	kept := b.Values[:0]
+	subst := k.subst
+	kept := 0
 	var last *FrameState
-	for _, v := range b.Values {
+	for i, v := range b.Values {
 		k.value(v)
-		if k.subst[v.ID] != nil {
+		if subst[v.ID] != nil {
 			k.hasSubst = true
 			// A state names tagged values alone (Check): a number, a
 			// pointer or a cell replaced is in none.
@@ -1456,9 +1467,14 @@ func (k *factScratch) block(b *Block, path int32) int32 {
 			}
 			last = v.State
 		}
-		kept = append(kept, v)
+		if kept != i {
+			b.Values[kept] = v
+		}
+		kept++
 	}
-	b.Values = kept
+	if kept != len(b.Values) {
+		b.Values = b.Values[:kept]
+	}
 	if k.hasSubst {
 		if b.Control != nil {
 			b.Control = k.find(b.Control)
@@ -1604,7 +1620,7 @@ func (k *factScratch) value(v *Value) {
 	if !killing(v.Op) {
 		return
 	}
-	k.kills(v, k.bump)
+	k.kills(v, true)
 	switch v.Op {
 	case OpPropWrite:
 		if v.Upvalue {
@@ -1775,6 +1791,9 @@ func sameCase(a, b PropertyCase) bool {
 // classes and their kills if make says so and none is, or -1: two reads
 // whose cases are the same, in the same order, have one.
 func (k *factScratch) polyOf(v *Value, make bool) int {
+	if !make && len(k.polys) == 0 {
+		return -1
+	}
 	n := 1 + len(v.IC.Cases)
 	h := uint64(n)
 	for i := range n {

@@ -65,8 +65,11 @@ func operandSite(in *ir.Instruction) bool {
 // at pc (OperandFeedback), false where it knows nothing or the
 // instruction is none the lattice decides for.
 func (b *builder) operands(pc int) (abi.Operands, bool) {
-	fb, ok := b.fb.(OperandFeedback)
-	if !ok || !operandSite(&b.p.Code[pc]) {
+	if !operandSite(&b.p.Code[pc]) {
+		return 0, false
+	}
+	fb := b.operandFB()
+	if fb == nil {
 		return 0, false
 	}
 	return fb.Operands(pc)

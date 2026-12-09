@@ -42,16 +42,20 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 	// ascending value ID -- the two never of one value, whose uses in its
 	// own block are no xuses.
 	opAt := c.int32s(nb + 1)
-	live := 0
+	live, minID, maxID := 0, nv, -1
 	for id := range rec {
 		r := &rec[id]
 		if r.def <= 0 || r.xhead == 0 {
 			continue
 		}
+		if live == 0 {
+			minID = id
+		}
+		maxID = id
 		live++
 		opAt[r.def]++
 		for u := r.xhead; u != 0; u = xuses[u-1].next {
-			opAt[xuses[u-1].b.ID+1]++
+			opAt[xuses[u-1].bid+1]++
 		}
 	}
 	if live == 0 {
@@ -63,7 +67,7 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 	ops := c.liveOps(int(opAt[nb]))
 	fill := c.int32s(nb)
 	copy(fill, opAt[:nb])
-	for id := range rec {
+	for id := minID; id <= maxID; id++ {
 		r := &rec[id]
 		if r.def <= 0 || r.xhead == 0 {
 			continue
@@ -72,7 +76,7 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 		ops[fill[d]] = ir.LiveOp{Slot: int32(id), Clear: true}
 		fill[d]++
 		for u := r.xhead; u != 0; u = xuses[u-1].next {
-			b := xuses[u-1].b.ID
+			b := xuses[u-1].bid
 			ops[fill[b]] = ir.LiveOp{Slot: int32(id)}
 			fill[b]++
 		}
@@ -143,23 +147,11 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 	for i := len(c.order) - 1; i >= 0; i-- {
 		b := c.order[i]
 		if s := out[b.ID]; s != prev {
-			p := end[b.ID]
-			lb.Added(prev, s, func(id int) bool {
-				if hi[id] < 0 {
-					hi[id] = p
-				}
-				return true
-			})
+			lb.FillAdded(prev, s, hi, end[b.ID])
 			prev = s
 		}
 		if s := in[b.ID]; s != prev {
-			p := start[b.ID]
-			lb.Added(prev, s, func(id int) bool {
-				if hi[id] < 0 {
-					hi[id] = p
-				}
-				return true
-			})
+			lb.FillAdded(prev, s, hi, start[b.ID])
 			prev = s
 		}
 	}
@@ -167,13 +159,7 @@ func (c *core) blockLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 	prev = lb.Empty()
 	for _, b := range c.order {
 		if s := in[b.ID]; s != prev {
-			p := start[b.ID]
-			lb.Added(prev, s, func(id int) bool {
-				if lo[id] < 0 {
-					lo[id] = p
-				}
-				return true
-			})
+			lb.FillAdded(prev, s, lo, start[b.ID])
 			prev = s
 		}
 	}

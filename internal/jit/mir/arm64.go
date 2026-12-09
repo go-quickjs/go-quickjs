@@ -194,6 +194,11 @@ const (
 	a64ColdStringUnitGo
 	a64ColdPopMarked
 	a64ColdPushGrow
+	a64ColdPropNone
+	a64ColdBranchEdge
+	a64ColdMegaProbe
+	a64ColdStoreByFlag
+	a64ColdPoolShade
 )
 
 // a64Cold is amd64's amd64Cold: a kind's fields are those of amd64's of
@@ -809,7 +814,6 @@ func (c *a64Compiler) exitTo(s *ssa.FrameState, kind uint64) {
 // exitThen is exitTo, going on at then, if it is not nil, instead of
 // returning to Go, as amd64's does.
 func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label) {
-	defer c.viewExits()()
 	if then == nil && c.opts.TableExits {
 		if d := c.exitDescriptor(s, kind, uint8(a64Locals), uint8(a64Stack)); d != nil {
 			c.exits = append(c.exits, d)
@@ -821,6 +825,8 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			return
 		}
 	}
+	was := c.exitView
+	c.exitView = true
 	c.recordRoom(s)
 	c.recorded = false
 	c.a.Store(a64Ctx, abi.OffRecords, arm64.ZR)
@@ -923,12 +929,14 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 	}
 	if len(deferred) == 0 {
 		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
+		c.exitView = was
 		return
 	}
 	applied := c.a.NewLabel()
 	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
 	c.a.Bind(applied)
 	c.exitScalars(deferred, *then)
+	c.exitView = was
 }
 
 // exitScalars is amd64's: the slots whose values the exit found
@@ -1926,6 +1934,34 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		c.pushGrow(it.v, it.site)
 		c.a.B(it.l1)
+	case a64ColdPropNone:
+		c.a.Bind(it.l0)
+		c.movImm(a64A, 0)
+		c.a.B(it.l1)
+	case a64ColdBranchEdge:
+		c.a.Bind(it.l0)
+		c.budgetCold = len(c.cold)
+		c.edge(it.b, it.b.Succs[it.i0], nil)
+	case a64ColdMegaProbe:
+		c.a.Bind(c.probe[it.i0])
+		c.megaProbe(it.i0 == 1)
+	case a64ColdStoreByFlag:
+		c.a.Bind(it.l0)
+		c.ptrStore(true)
+		c.a.B(it.l1)
+	case a64ColdPoolShade:
+		c.a.Bind(it.l0)
+		empty := c.a.NewLabel()
+		c.movImm(a64A, it.op)
+		c.a.Load(a64B, a64A, abi.OffPoolCount)
+		c.a.Cbz(a64B, empty, true)
+		c.a.ShiftImm(arm64.Lsl, a64B, a64B, 3, true)
+		c.a.Op(arm64.Add, a64A, a64A, a64B, true)
+		c.a.AddImm(a64A, a64A, int64(abi.OffPoolObjects-8), true)
+		c.a.Load(a64C, a64A, 0)
+		c.refStore()
+		c.a.Bind(empty)
+		c.a.B(it.l1)
 	}
 }
 
@@ -2393,15 +2429,16 @@ func (c *a64Compiler) branch(b *ssa.Block, next *ssa.Block) {
 	type way struct {
 		to     *ssa.Block
 		label  arm64.Label
+		succ   int32
 		direct bool
 	}
-	at := func(to *ssa.Block) way {
+	at := func(to *ssa.Block, succ int32) way {
 		if c.emptyEdge(b, to) {
-			return way{to, c.labels[to.ID], true}
+			return way{to, c.labels[to.ID], succ, true}
 		}
-		return way{to, c.a.NewLabel(), false}
+		return way{to, c.a.NewLabel(), succ, false}
 	}
-	yes, no := at(b.Succs[0]), at(b.Succs[1])
+	yes, no := at(b.Succs[0], 0), at(b.Succs[1], 1)
 	ways := [2]way{no, yes}
 	if no.to == next && yes.to != next {
 		ways[0], ways[1] = yes, no
@@ -2428,11 +2465,7 @@ func (c *a64Compiler) branch(b *ssa.Block, next *ssa.Block) {
 			continue
 		}
 		if out[i] {
-			c.cold = append(c.cold, func() {
-				c.a.Bind(w.label)
-				c.budgetCold = len(c.cold)
-				c.edge(b, w.to, nil)
-			})
+			c.addCold(a64Cold{kind: a64ColdBranchEdge, l0: w.label, b: b, i0: w.succ})
 			continue
 		}
 		c.a.Bind(w.label)
@@ -3740,10 +3773,7 @@ func (c *a64Compiler) mega(v *ssa.Value, guard a64Guard, found arm64.Label) {
 	write := b2i(v.Op == ssa.OpPropWrite)
 	if !c.probeUsed[write] {
 		c.probe[write], c.probeUsed[write] = c.a.NewLabel(), true
-		c.cold = append(c.cold, func() {
-			c.a.Bind(c.probe[write])
-			c.megaProbe(write == 1)
-		})
+		c.addCold(a64Cold{kind: a64ColdMegaProbe, i0: int32(write)})
 	}
 	back := c.a.NewLabel()
 	c.movImm(a64C, uint64(uint32(v.Key)))
@@ -4214,14 +4244,17 @@ func (c *a64Compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss arm64.La
 	c.a.BCond(arm64.EQ, miss)
 	// Each prototype's layout, as amd64's addAlong checks them, or none
 	// where the code depends on the chain's validity cell.
-	if chain := add.Chain(); !add.Define && (len(chain) == 0 || !c.chainDep(chain[0])) {
-		for _, h := range chain {
-			c.movImm(a64C, uint64(h.Object))
-			// Not D, which may be the object's (o).
-			c.a.Load(a64B, a64C, c.enc.ObjectShape)
-			c.movImm(a64A, uint64(h.Shape))
-			c.a.Cmp(a64B, a64A, true)
-			c.a.BCond(arm64.NE, miss)
+	if !add.Define {
+		var chainBuf [8]ssa.Holder
+		if chain := add.ChainInto(chainBuf[:0]); len(chain) == 0 || !c.chainDep(chain[0]) {
+			for _, h := range chain {
+				c.movImm(a64C, uint64(h.Object))
+				// Not D, which may be the object's (o).
+				c.a.Load(a64B, a64C, c.enc.ObjectShape)
+				c.movImm(a64A, uint64(h.Shape))
+				c.a.Cmp(a64B, a64A, true)
+				c.a.BCond(arm64.NE, miss)
+			}
 		}
 	}
 	c.a.LoadU32(a64B, o, c.enc.ObjectPropsLen)
@@ -4592,7 +4625,8 @@ func (c *a64Compiler) poolTakeMarking(v *ssa.Value, site *ssa.CallSite) {
 // pool a call of sites takes its receiver from shaded, stored where it is
 // with Go's write barrier.
 func (c *a64Compiler) poolShade(sites []*ssa.CallSite) {
-	var pools []uintptr
+	var poolsBuf [8]uintptr
+	pools := poolsBuf[:0]
 	for _, t := range sites {
 		if t.Pool != 0 && !slices.Contains(pools, t.Pool) {
 			pools = append(pools, t.Pool)
@@ -4606,9 +4640,14 @@ func (c *a64Compiler) poolShade(sites []*ssa.CallSite) {
 	c.a.LoadU8(a64B, a64B, 0)
 	c.a.Cbnz(a64B, marked, false)
 	c.a.Bind(back)
+	if len(pools) == 1 {
+		c.addCold(a64Cold{kind: a64ColdPoolShade, l0: marked, l1: back, op: uint64(pools[0])})
+		return
+	}
+	poolsCopy := slices.Clone(pools)
 	c.cold = append(c.cold, func() {
 		c.a.Bind(marked)
-		for _, pool := range pools {
+		for _, pool := range poolsCopy {
 			empty := c.a.NewLabel()
 			c.movImm(a64A, uint64(pool))
 			c.a.Load(a64B, a64A, abi.OffPoolCount)
@@ -4626,7 +4665,8 @@ func (c *a64Compiler) poolShade(sites []*ssa.CallSite) {
 
 // callRecords is amd64's: a native call's records written.
 func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
-	defer c.viewExits()()
+	was := c.exitView
+	c.exitView = true
 	for k, r := range recs {
 		at := abi.OffRecord + int32(k)*32
 		if r.big {
@@ -4652,6 +4692,7 @@ func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
 			c.a.Store(a64Ctx, abi.OffRecordRef+int32(k)*8, a64B)
 		}
 	}
+	c.exitView = was
 }
 
 // genEntry is amd64's: the code's generator entry, the step's
@@ -5265,7 +5306,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	st, recs := c.callState(v, ds, skipLo, skipHi, site.Window, operands)
 	// As amd64's: the function left out of the window where no callee
 	// reads it (windowCallees).
-	callees := windowCallees(site, sites, gen)
+	callees := c.windowCallees(site, sites, gen)
 	st.Callees, st.Which = callees, len(sites) > 1 || gen
 	c.callRecords(v, recs)
 	c.movImm(a64A, uint64(uintptr(unsafe.Pointer(st))))
@@ -5356,7 +5397,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.a.Load(a64B, a64Ctx, abi.OffStackBase)
 		c.a.AddLsl(a64D, a64B, a64D, 4)
 		// From the call's state, as its records are (exitView).
-		back := c.viewExits()
+		was := c.exitView
+		c.exitView = true
 		for i := 0; i < site.Params && args+i < sp && i < site.LocalCount; i++ {
 			c.directOperand(v, s.Slot(args+i), a64D, int32(i)*vs)
 		}
@@ -5365,7 +5407,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.Load(a64D, a64Ctx, abi.OffNext)
 			c.directOperand(v, s.Slot(this), a64D, abi.OffThis)
 		}
-		back()
+		c.exitView = was
 	}
 	for _, sv := range c.savesOf(v) {
 		switch {
@@ -9858,11 +9900,7 @@ func (c *a64Compiler) storeByFlag() {
 	c.a.Cbnz(a64B, marked, false)
 	c.ptrStore(false)
 	c.a.Bind(done)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.ptrStore(true)
-		c.a.B(done)
-	})
+	c.addCold(a64Cold{kind: a64ColdStoreByFlag, l0: marked, l1: done})
 }
 
 // mapStep is amd64's: a for...of's step of a Map's or a Set's iterator,
@@ -12810,7 +12848,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
 		c.setG(v, a64A)
 	case ssa.OpChainCheck:
-		c.protoChain(v.Add().Chain(), guard, true)
+		var chainBuf [8]ssa.Holder
+		c.protoChain(v.Add().ChainInto(chainBuf[:0]), guard, true)
 	case ssa.OpProtoIs:
 		// As amd64's, as constructGuards checks the prototype.
 		p := c.gpr(arg(0), a64C)
@@ -12864,11 +12903,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.property(v, a64GuardLabel(c, none))
 			c.a.Bind(found)
 			c.setG(v, a64A)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(none)
-				c.movImm(a64A, 0)
-				c.a.B(found)
-			})
+			c.addCold(a64Cold{kind: a64ColdPropNone, l0: none, l1: found})
 			break
 		}
 		c.property(v, c.guardFor(v))

@@ -443,7 +443,7 @@ func collectRehomeSlots(f *abi.ExitFrame, off uint32, frame int32, out []abi.Exi
 // read Go finds at run time, and a cell one does is not emptied
 // (jit.Rehome). None where the code makes loops of built-ins' calls
 // (ssa.Func's Loops), whose loops keep cells of their own.
-func (c *core) rehomeDeadKeeps(phys []int) {
+func (c *core) rehomeDeadKeeps(phys []int32) {
 	if c.rehomes == nil || c.f.Loops || len(phys) == 0 {
 		return
 	}
@@ -452,6 +452,10 @@ func (c *core) rehomeDeadKeeps(phys []int) {
 		if p < abi.MaxKeeps {
 			given[p/64] |= 1 << (p % 64)
 		}
+	}
+	var buf []uint16
+	if c.ws != nil {
+		buf = c.ws.rehomeDead[:0]
 	}
 	for _, plan := range c.rehomes {
 		if plan == nil {
@@ -471,10 +475,31 @@ func (c *core) rehomeDeadKeeps(phys []int) {
 		if !ok {
 			continue
 		}
+		start := len(buf)
 		for w := range given {
 			for m := given[w] &^ live[w]; m != 0; m &= m - 1 {
-				plan.dead = append(plan.dead, uint16(w*64+bits.TrailingZeros64(m)))
+				buf = append(buf, uint16(w*64+bits.TrailingZeros64(m)))
 			}
 		}
+		if len(buf) > start {
+			plan.dead = buf[start:len(buf)]
+		}
+	}
+	if len(buf) == 0 {
+		return
+	}
+	// Pack all plans' dead keep lists into one compact slice that outlives the compile.
+	all := make([]uint16, len(buf))
+	off := 0
+	for _, plan := range c.rehomes {
+		if plan == nil || len(plan.dead) == 0 {
+			continue
+		}
+		n := copy(all[off:], plan.dead)
+		plan.dead = all[off : off+n : off+n]
+		off += n
+	}
+	if c.ws != nil {
+		c.ws.rehomeDead = buf[:0]
 	}
 }

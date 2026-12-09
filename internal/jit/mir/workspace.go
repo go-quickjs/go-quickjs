@@ -19,8 +19,6 @@ import (
 // Bytes hold until the workspace's next compile, and its Locations, for
 // tests, may not be asked for after the Rewind.
 type Workspace struct {
-	// recSeen is core's recSeen (stateReads), kept from compile to compile.
-	recSeen     map[*ssa.Value]bool
 	bools       arena.Arena[bool]
 	bytes       arena.Arena[byte] // findLazy's flags (core's bytes)
 	ints        arena.Arena[int]
@@ -45,8 +43,10 @@ type Workspace struct {
 	// live is the builder of allocate's block liveness's sets
 	// (blockLiveness).
 	live ir.LiveBuilder
-	// laterUses is allocate's list of the states a block's uses meet.
+	// laterUses is allocate's list of the states a block's uses meet,
+	// and slotNodes its deduplicated leaf nodes for leaf-only blocks.
 	laterUses []laterUse
+	slotNodes []*ssa.SlotNode
 	sched     schedule
 	// core is the compile's analysis, here for the size of it, and calls
 	// the lists its calls' states are built from.
@@ -107,6 +107,7 @@ type Workspace struct {
 	rehomeReached []int32
 	rehomeStack   []*ssa.Value
 	rehomeSlots   []abi.ExitSlot
+	rehomeDead    []uint16
 	// Each code generator's assembler and tables, including arm64's
 	// buffer for encoding its instruction words as little-endian bytes:
 	// its budget stubs' maps (compiler's budgetStubs, budgetReal), made at
@@ -168,6 +169,8 @@ type Workspace struct {
 type callScratch struct {
 	refs, rest, out            []callRecord
 	refRecs, restRecs, records []abi.CallRecord
+	goArgs                     []abi.GoCallArg
+	callees                    []uintptr
 }
 
 // clearFuncs empties fs, dropping the closures it held, for reuse.
@@ -211,7 +214,7 @@ func (w *Workspace) Bytes() int {
 	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
 		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.live.Bytes()
-	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records)
+	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees)
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
 	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.coldKeeps) + capBytes(w.amd64.keeping) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
 	n += w.arm64.a.Bytes() + capBytes(w.arm64.code) + capBytes(w.arm64.labels) + capBytes(w.arm64.stubFor) + capBytes(w.arm64.cold) + capBytes(w.arm64.coldItems) + capBytes(w.arm64.coldKeeps) + capBytes(w.arm64.keeping)
@@ -220,7 +223,7 @@ func (w *Workspace) Bytes() int {
 	n += (len(w.amd64.stubs) + len(w.arm64.stubs)) * int(unsafe.Sizeof(stubKey{})+unsafe.Sizeof(amd64.Label(0)))
 	n += len(w.exitWords) * 12
 	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
-	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots)
+	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.rehomeDead) + capBytes(w.slotNodes)
 	return n
 }
 
@@ -262,6 +265,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	// The last compile's loop headers' plans, which were in the arenas.
 	clear(w.rehomesBuf)
 	w.rehomesBuf = w.rehomesBuf[:0]
+	clear(w.slotNodes[:cap(w.slotNodes)])
+	w.slotNodes = w.slotNodes[:0]
 	// What a compile that did not finish (a refusal, a recovered panic)
 	// left of its calls' states, which finishExits clears for one that
 	// did: let go of, so that the workspace keeps none of its states,
@@ -297,7 +302,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		w.exitKidsBuf = nil
 		w.exitInlinesBuf = nil
 		w.goCallsBuf, w.callsBuf, w.cellsBuf = nil, nil, nil
-		w.rehomesBuf, w.rehomeRewire, w.rehomePinned, w.rehomeReached, w.rehomeStack, w.rehomeSlots = nil, nil, nil, nil, nil, nil
+		w.rehomesBuf, w.rehomeRewire, w.rehomePinned, w.rehomeReached, w.rehomeStack, w.rehomeSlots, w.rehomeDead = nil, nil, nil, nil, nil, nil, nil
+		w.slotNodes = nil
 		w.amd64.a, w.amd64.labels, w.amd64.stubs, w.amd64.budgetStubs, w.amd64.budgetReal, w.amd64.stubFor, w.amd64.cold, w.amd64.coldItems, w.amd64.coldKeeps, w.amd64.keeping, w.amd64.pool, w.amd64.poolTab = amd64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 		w.arm64.a, w.arm64.labels, w.arm64.stubs, w.arm64.budgetStubs, w.arm64.budgetReal, w.arm64.stubFor, w.arm64.cold, w.arm64.coldItems, w.arm64.coldKeeps, w.arm64.keeping = arm64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil
 		w.arm64.code = nil

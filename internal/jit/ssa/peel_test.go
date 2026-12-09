@@ -419,3 +419,62 @@ func TestPeelShape(t *testing.T) {
 		t.Errorf("%d blocks at the header's PC, want 3:\n%s", at[header.PC], f)
 	}
 }
+
+type peelLiteralFeedback struct {
+	knowsNothing
+	asked int
+}
+
+func (f *peelLiteralFeedback) Literal(int) (LiteralSite, bool) {
+	f.asked++
+	return LiteralSite{Pool: 1}, true
+}
+
+func (f *peelLiteralFeedback) Define(int) (*PropertyAdd, bool) { return nil, false }
+
+// A peeled callee's copy and the frame it copies, once that has literals,
+// share them: a literal either asks for after the copy is made is one keep
+// cell in both, whichever asks first and whatever the other asked since.
+// Kept as two lists over one arena's spare room, each frame's next literal
+// had overwritten the other's, which then asked again for a second cell.
+func TestPeelSharesLiterals(t *testing.T) {
+	t.Parallel()
+	for _, arena := range []bool{false, true} {
+		fb := &peelLiteralFeedback{}
+		p := &ir.Program{Code: []ir.Instruction{{Op: ir.Nop}, {Op: ir.Nop}, {Op: ir.Nop}, {Op: ir.Nop}}}
+		f := &Func{}
+		if arena {
+			f.ws = &Workspace{}
+			f.ws.init()
+		}
+		fr := &frame{p: p, fb: fb}
+		b := builder{f: f}
+		ask := func(x *frame, pc int) int {
+			b.enter(x)
+			_, k, ok := b.literal(pc)
+			if !ok {
+				t.Fatalf("arena %v: the literal at %d has no cell", arena, pc)
+			}
+			return k
+		}
+		first := ask(fr, 0)
+		cp := b.cloneOne(fr, nil)
+		cp2 := b.cloneOne(cp, nil)
+		inCopy := ask(cp, 1)
+		inFrame := ask(fr, 2)
+		inCopy2 := ask(cp2, 3)
+		for _, x := range []*frame{fr, cp, cp2} {
+			for pc, want := range []int{first, inCopy, inFrame, inCopy2} {
+				if k := ask(x, pc); k != want {
+					t.Errorf("arena %v: the literal at %d has cell %d, want %d", arena, pc, k, want)
+				}
+			}
+		}
+		if fb.asked != 4 || f.Keeps != 4 {
+			t.Errorf("arena %v: literals asked %d times for %d cells, want 4 and 4", arena, fb.asked, f.Keeps)
+		}
+		if arena {
+			f.ws.Rewind()
+		}
+	}
+}

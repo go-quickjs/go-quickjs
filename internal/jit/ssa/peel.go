@@ -328,6 +328,11 @@ func (b *builder) cloneOne(fr, parent *frame) *frame {
 	if cl.answerOwner == nil {
 		cl.answerOwner = fr
 	}
+	// The literals its code makes: those of the frame it copies, whose
+	// list both share once it has one (literal).
+	if cl.literalOwner == nil && fr.literals != nil {
+		cl.literalOwner, cl.literals = fr, nil
+	}
 	cl.readCalls = slices.Clone(fr.readCalls)
 	cl.copyInlined = nil
 	if fr.inlined != nil {

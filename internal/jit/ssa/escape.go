@@ -1580,7 +1580,8 @@ func (e *escaper) flow() {
 				}
 				p := escPlan{kind: escDrop}
 				if !add.Define {
-					chain := add.Chain()
+					var chainBuf [8]Holder
+					chain := add.ChainInto(chainBuf[:0])
 					if len(chain) == 0 || chain[0].Object != o.proto {
 						e.escape(o)
 						continue

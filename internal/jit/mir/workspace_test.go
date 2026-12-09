@@ -157,3 +157,58 @@ func TestWorkspaceBytesCountsEveryArena(t *testing.T) {
 		t.Fatalf("scratch tables %d bytes with the arenas grown, %d before", now, scratch)
 	}
 }
+
+// The lists of a compile's calls' states are the code's own, an empty one
+// nil: none is a slice of the workspace's buffers, which go back to it for
+// the next compile, so the code keeps none of them alive. A call with no
+// records had kept a slice of length zero at the records buffer's start,
+// and with it the buffer, as long as the code lived.
+func TestFinishCallsOwnArrays(t *testing.T) {
+	t.Parallel()
+	for _, filled := range []bool{false, true} {
+		cs := &callScratch{
+			records: make([]abi.CallRecord, 0, 8),
+			callees: make([]uintptr, 0, 8),
+			goArgs:  make([]abi.GoCallArg, 0, 8),
+		}
+		c := &core{cs: cs}
+		var st [3]abi.CallState
+		var gst [2]abi.GoCallState
+		for i := range st {
+			from := len(cs.records)
+			if filled && i == 1 {
+				cs.records = append(cs.records, abi.CallRecord{}, abi.CallRecord{})
+				cs.callees = append(cs.callees, 1, 2)
+			}
+			st[i].Records = cs.records[from:len(cs.records):len(cs.records)]
+			st[i].Callees = cs.callees[from:len(cs.callees):len(cs.callees)]
+			c.calls = append(c.calls, &st[i])
+		}
+		for i := range gst {
+			from := len(cs.goArgs)
+			if filled && i == 0 {
+				cs.goArgs = append(cs.goArgs, abi.GoCallArg{})
+			}
+			gst[i].Args = cs.goArgs[from:len(cs.goArgs):len(cs.goArgs)]
+			c.goCalls = append(c.goCalls, &gst[i])
+		}
+		c.finishCalls()
+		recs, callees, args := cs.records[:cap(cs.records)], cs.callees[:cap(cs.callees)], cs.goArgs[:cap(cs.goArgs)]
+		for i, s := range st {
+			if len(s.Records) == 0 && s.Records != nil || len(s.Callees) == 0 && s.Callees != nil {
+				t.Errorf("filled %v: call %d keeps an empty list that is not nil", filled, i)
+			}
+			if len(s.Records) != 0 && &s.Records[0] == &recs[0] || len(s.Callees) != 0 && &s.Callees[0] == &callees[0] {
+				t.Errorf("filled %v: call %d keeps a list in the workspace's buffer", filled, i)
+			}
+		}
+		for i, s := range gst {
+			if len(s.Args) == 0 && s.Args != nil || len(s.Args) != 0 && &s.Args[0] == &args[0] {
+				t.Errorf("filled %v: call of Go %d keeps its arguments' list in the workspace", filled, i)
+			}
+		}
+		if filled && (len(st[1].Records) != 2 || len(st[1].Callees) != 2 || st[1].Callees[1] != 2 || len(gst[0].Args) != 1) {
+			t.Errorf("the lists lost what they held: %d records, callees %v, %d arguments", len(st[1].Records), st[1].Callees, len(gst[0].Args))
+		}
+	}
+}

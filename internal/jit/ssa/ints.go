@@ -161,21 +161,28 @@ func truncInts(f *Func) bool {
 	for _, b := range f.Blocks {
 		for i := 0; i < len(b.Values); i++ {
 			v := b.Values[i]
-			if k := v.Args; intKeyed(v.Op) && k[1].Op == OpI32ToF64 {
-				// An element's key that is an int32's conversion: the
-				// int32, an index where it is not negative (mir's index).
-				k[1] = k[1].Args[0]
-				changed = true
+			var unsigned, cmp bool
+			switch v.Op {
+			case OpElemRead, OpElemWrite, OpElemCell, OpElemStore, OpBigElemRead, OpBigElemWrite:
+				if k := v.Args; k[1].Op == OpI32ToF64 {
+					// An element's key that is an int32's conversion: the
+					// int32, an index where it is not negative (mir's index).
+					k[1] = k[1].Args[0]
+					changed = true
+				}
 				continue
-			}
-			unsigned, cmp := false, v.Op == OpCmpF64
-			if cmp {
+			case OpCmpF64:
 				if unsigned, cmp = intCompare(v.Args[0], v.Args[1]); !cmp {
 					continue
 				}
-			} else if v.Op != OpToInt32 || !truncatedArith(v.Args[0].Op) {
-				continue
-			} else if _, ok := exactInt(v.Args[0], 8); !ok {
+			case OpToInt32:
+				if !truncatedArith(v.Args[0].Op) {
+					continue
+				}
+				if _, ok := exactInt(v.Args[0], 8); !ok {
+					continue
+				}
+			default:
 				continue
 			}
 			e := v.Args[0]
@@ -293,8 +300,9 @@ func intPhis(f *Func) bool {
 		}
 	}()
 	no := sc.intNo
-	for len(no) < n {
-		no = append(no, false)
+	if old := len(no); old < n {
+		no = slices.Grow(no, n-old)[:n]
+		clear(no[old:])
 	}
 	sc.intNo = no
 	for _, v := range phis {
@@ -338,7 +346,11 @@ func intPhis(f *Func) bool {
 	// took a pass for each phi of a chain, Mandreel's functions hundreds.
 	idx, list := candUsers(f, phis, cand, n)
 	users := func(v *Value) []*Value { return list[idx[v.ID]:idx[v.ID+1]] }
-	var work []*Value
+	work := sc.work[:0]
+	defer func() {
+		clear(work[:cap(work)])
+		sc.work = work[:0]
+	}()
 	// drop removes the candidates on the worklist, and those that merge
 	// them: a phi of doubles is no argument a candidate accepts.
 	drop := func() {
@@ -597,7 +609,8 @@ func intPhiBudgets(f *Func, phis []*Value, cand []bool) bool {
 	// from head, by value ID, in one walk.
 	alias, head, last := f.refsOf(n), f.ints(n), f.ints(n)
 	type node struct{ block, next int }
-	var nodes []node
+	var nodesBuf [32]node
+	nodes := nodesBuf[:0]
 	of := func(a *Value) *Value {
 		if a.ID < n && alias[a.ID] != nil {
 			return alias[a.ID]
@@ -732,8 +745,9 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 	// constants, nested.
 	sc := f.scr()
 	sc.intTrunc = growFlags(sc.intTrunc, f.nextID)
-	for len(sc.intOf) < f.nextID {
-		sc.intOf = append(sc.intOf, nil)
+	if old := len(sc.intOf); old < f.nextID {
+		sc.intOf = slices.Grow(sc.intOf, f.nextID-old)[:f.nextID]
+		clear(sc.intOf[old:])
 	}
 	truncated, of := sc.intTrunc, sc.intOf
 	touched := sc.intTouched[:0]
@@ -809,8 +823,9 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 			}
 		}
 	}
-	for len(sc.intRoot) < n {
-		sc.intRoot = append(sc.intRoot, 0)
+	if old := len(sc.intRoot); old < n {
+		sc.intRoot = slices.Grow(sc.intRoot, n-old)[:n]
+		clear(sc.intRoot[old:])
 	}
 	root := sc.intRoot
 	for _, v := range phis {
@@ -836,17 +851,21 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 	}
 	// A use as a double counts against a candidate only in its loop, where
 	// it runs at every turn: the blocks of each candidate's header's loop,
-	// found once for each header that has such a use (loopBlocks).
-	ids := 0
-	for _, b := range f.Blocks {
-		ids = max(ids, b.ID+1)
-	}
-	index := f.ints(ids)
-	for i, b := range f.Blocks {
-		index[b.ID] = i
-	}
-	sets := make(map[*Block][]bool)
+	// found lazily once for each header that has such a use (loopBlocks).
+	var index []int
+	var sets map[*Block][]bool
 	inLoop := func(h, b *Block) bool {
+		if index == nil {
+			ids := 0
+			for _, blk := range f.Blocks {
+				ids = max(ids, blk.ID+1)
+			}
+			index = f.ints(ids)
+			for i, blk := range f.Blocks {
+				index[blk.ID] = i
+			}
+			sets = make(map[*Block][]bool)
+		}
 		in := sets[h]
 		if in == nil {
 			in = f.bools(len(f.Blocks))
