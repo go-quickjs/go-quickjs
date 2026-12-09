@@ -122,7 +122,7 @@ const (
 	layoutPadNK   = 107
 	layoutPadNGK  = 658
 	layoutPadNMK  = -1
-	layoutPadNVA  = 109
+	layoutPadNVA  = 146
 	layoutPadNGVA = -1
 	layoutPadNMVA = -1
 	layoutPadNO   = 347

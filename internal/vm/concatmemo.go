@@ -162,15 +162,23 @@ func (c *joinRecent) keep(parts []Value, out *String) {
 func joinMemoShort(parts []Value, m *concatMemo) *String {
 	var buf [72]byte
 	b := buf[:0]
-	units, ascii := 0, true
+	units, ascii, startsLow, endsHigh := 0, true, false, false
 	for _, p := range parts {
 		if !p.IsString() {
 			n := len(b)
 			b = jsnum.AppendFloat(b, p.Number())
 			units += len(b) - n
+			endsHigh = false
 			continue
 		}
 		s := p.String()
+		if len(b) == 0 {
+			// The first part with text starts the join (joinShort).
+			startsLow = s.startsLow
+		}
+		if s.length != 0 {
+			endsHigh = s.endsHigh
+		}
 		b = append(b, s.Go()...)
 		units += s.length
 		ascii = ascii && s.ascii
@@ -178,7 +186,6 @@ func joinMemoShort(parts []Value, m *concatMemo) *String {
 	if units == 0 {
 		return emptyString
 	}
-	startsLow, endsHigh := joinEndFlags(parts)
 	s, at := m.find(b)
 	if s != nil && s.length == units && s.ascii == ascii && s.startsLow == startsLow && s.endsHigh == endsHigh {
 		return s

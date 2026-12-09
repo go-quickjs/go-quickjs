@@ -701,16 +701,24 @@ func joinValues(parts []Value) *String {
 	}
 	var sb strings.Builder
 	sb.Grow(size)
-	units, ascii := 0, true
+	units, ascii, startsLow, endsHigh := 0, true, false, false
 	var tmp [32]byte
 	for _, p := range parts {
 		if !p.IsString() {
 			b := jsnum.AppendFloat(tmp[:0], p.Number())
 			sb.Write(b)
 			units += len(b)
+			endsHigh = false
 			continue
 		}
 		s := p.String()
+		if units == 0 {
+			// The first part with text starts the join (joinShort).
+			startsLow = s.startsLow
+		}
+		if s.length != 0 {
+			endsHigh = s.endsHigh
+		}
 		sb.WriteString(s.Go())
 		units += s.length
 		ascii = ascii && s.ascii
@@ -718,35 +726,7 @@ func joinValues(parts []Value) *String {
 	if units == 0 {
 		return emptyString
 	}
-	out := &String{s: sb.String(), length: units, ascii: ascii}
-	out.startsLow, out.endsHigh = joinEndFlags(parts)
-	return out
-}
-
-// joinEndFlags is what a join of parts starts and ends with: the startsLow
-// of its first part with text, and the endsHigh of its last. An empty part
-// has neither, and a number's text, ASCII, neither.
-func joinEndFlags(parts []Value) (startsLow, endsHigh bool) {
-	for _, p := range parts {
-		if !p.IsString() {
-			break
-		}
-		if s := p.String(); s.length != 0 {
-			startsLow = s.startsLow
-			break
-		}
-	}
-	for i := len(parts) - 1; i >= 0; i-- {
-		p := parts[i]
-		if !p.IsString() {
-			break
-		}
-		if s := p.String(); s.length != 0 {
-			endsHigh = s.endsHigh
-			break
-		}
-	}
-	return startsLow, endsHigh
+	return &String{s: sb.String(), length: units, ascii: ascii, startsLow: startsLow, endsHigh: endsHigh}
 }
 
 // joinShort is joinValues for a join of at most 72 bytes, as most are: the
@@ -755,15 +735,24 @@ func joinEndFlags(parts []Value) (startsLow, endsHigh bool) {
 func joinShort(parts []Value) *String {
 	var buf [72]byte
 	b := buf[:0]
-	units, ascii := 0, true
+	units, ascii, startsLow, endsHigh := 0, true, false, false
 	for _, p := range parts {
 		if !p.IsString() {
 			n := len(b)
 			b = jsnum.AppendFloat(b, p.Number())
 			units += len(b) - n
+			endsHigh = false
 			continue
 		}
 		s := p.String()
+		if len(b) == 0 {
+			// The first part with text starts the join; an empty one
+			// before it has no unpaired half.
+			startsLow = s.startsLow
+		}
+		if s.length != 0 {
+			endsHigh = s.endsHigh
+		}
 		b = append(b, s.Go()...)
 		units += s.length
 		ascii = ascii && s.ascii
@@ -783,7 +772,7 @@ func joinShort(parts []Value) *String {
 		out = &String{s: string(b)}
 	}
 	out.length, out.ascii = units, ascii
-	out.startsLow, out.endsHigh = joinEndFlags(parts)
+	out.startsLow, out.endsHigh = startsLow, endsHigh
 	return out
 }
 
