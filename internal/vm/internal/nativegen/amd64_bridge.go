@@ -438,19 +438,24 @@ func (g *nativeGen) bridgeAdapter() {
 	a.Load(RCX, RCX, abi.OffBridgeBack)
 	a.Store(R12, -32, RCX)
 	// A construction's frame (enterNew's): what is not an object returned
-	// gives its receiver, register 1, as ret makes a construction's result.
-	notCtor := a.NewLabel()
+	// gives its receiver, register 1, and the frame ends as an entered
+	// one, which gives back the arguments it kept (retPop), as ret makes a
+	// construction's result (ctorRet).
+	notCtor, isObj := a.NewLabel(), a.NewLabel()
 	a.Load(RSI, RDI, ncNF)
 	a.LoadU8(RCX, RSI, offFRegKind)
 	a.OpImm(Cmp, RCX, regFrameConstruct, false)
 	a.Jcc(CondNE, notCtor)
 	a.Load(RCX, RDI, scr(sV0))
 	a.CmpMem(RCX, RDI, ncObjBits, true)
-	a.Jcc(CondE, notCtor)
+	a.Jcc(CondE, isObj)
 	a.Load(RCX, R12, 16)
 	a.Store(RDI, scr(sV0), RCX)
 	a.Load(RCX, R12, 24)
 	a.Store(RDI, scr(sV1), RCX)
+	a.Bind(isObj)
+	a.MovImm(RCX, uint64(regFrameEnter))
+	a.Store8(RSI, offFRegKind, RCX)
 	a.Bind(notCtor)
 	a.Load(R13, RDI, ncTable)
 	a.Load(R15, RDI, ncIC)

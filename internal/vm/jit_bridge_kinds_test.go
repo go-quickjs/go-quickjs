@@ -435,3 +435,74 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 		}
 	})
 }
+
+// bridgeKindsCtorArgs are base constructors that keep their arguments --
+// one reading arguments, one with a rest parameter -- each with a loop of
+// its own, returning a primitive, an object and nothing, which
+// ctorArgsCaller constructs from code given baseline code.
+const bridgeKindsCtorArgs = `
+function PA(x) { var t = 0; for (var k = 0; k < 40; k++) t += arguments.length + x; this.v = t; return 7 }
+function OA(x) { var t = 0; for (var k = 0; k < 40; k++) t += arguments.length; this.v = t; return { o: t + x } }
+function RA(x, ...r) { var t = x; for (var k = 0; k < 40; k++) t += r.length; this.v = t }
+function ctorArgsCaller(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		var p = new PA(i, 1), o = new OA(i), q = new RA(i, 1, 2);
+		s += p.v + (p instanceof PA ? 1000 : 0) + o.o + (o instanceof OA ? 1 : 0) + q.v + (q instanceof RA ? 3 : 0);
+	}
+	return s;
+}`
+
+// TestBridgeConstructKeptArguments has baseline code construct compiled
+// base constructors that keep their arguments -- their frames entered
+// ones, which keep them, as well as constructions -- entered by the
+// bridge: a primitive returned gives the receiver, an object returned is
+// the result, and the arguments the frame kept are given back as it ends,
+// as the interpreter's construction makes them, idle and while the
+// collector marks.
+func TestBridgeConstructKeptArguments(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend || !blArch() {
+		t.Skip("no SSA backend or no baseline code on this architecture")
+	}
+	run := func(t *testing.T, cfg Config) (string, uint64) {
+		r := newTestRuntime(t, cfg)
+		defer r.Close()
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitState().blFirst = true
+			r.jitStress = jitStressConfig{}
+		}
+		if _, err := r.Run(compileForTest(t, bridgeKindsCtorArgs)); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.JIT {
+			jitClosureOfForTest(t, r, "ctorArgsCaller").closureCode.jitRegRefused = true
+		}
+		v, err := r.Run(compileForTest(t, "ctorArgsCaller(400)"))
+		var ins uint64
+		if cfg.JIT {
+			ins = r.jit.bridgeIns
+		}
+		if err != nil {
+			return "throws " + err.Error(), ins
+		}
+		// Every frame's kept arguments given back as it ended.
+		return fmt.Sprintf("%v, %d kept arguments left", v.Number(), len(r.argStack)), ins
+	}
+	want, _ := run(t, Config{}.withNative(false))
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			nativeMarking(t, marking)
+			got, ins := run(t, Config{JIT: true}.withNative(true))
+			if got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+			if ins == 0 {
+				t.Error("no construction entered its constructor's code by the bridge")
+			}
+		})
+	}
+}

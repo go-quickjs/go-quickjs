@@ -347,19 +347,23 @@ func (g *armGen) bridgeAdapter() {
 	a.Load(rW, rW, abi.OffBridgeBack)
 	a.Store(rRegs, -32, rW)
 	// A construction's frame: its result, where not an object, its
-	// receiver, register 1, as amd64's.
-	notCtor := a.NewLabel()
+	// receiver, register 1, and the frame an entered one, which gives back
+	// the arguments it kept, as amd64's.
+	notCtor, isObj := a.NewLabel(), a.NewLabel()
 	a.Load(r8, rCtx, ncNF)
 	a.LoadU8(r9, r8, offFRegKind)
 	a.CmpImm(r9, int64(regFrameConstruct), false)
 	a.BCond(NE, notCtor)
 	a.Load(r9, rCtx, scr(sV0))
 	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(EQ, notCtor)
+	a.BCond(EQ, isObj)
 	a.Load(r9, rRegs, 16)
 	a.Store(rCtx, scr(sV0), r9)
 	a.Load(r9, rRegs, 24)
 	a.Store(rCtx, scr(sV1), r9)
+	a.Bind(isObj)
+	a.MovImm(r9, uint64(regFrameEnter))
+	a.Store8(r8, offFRegKind, r9)
 	a.Bind(notCtor)
 	a.Load(rTab, rCtx, ncTable)
 	a.Load(rIC, rCtx, ncIC)
