@@ -33,7 +33,7 @@ func (e *emitter) emitStoreKeepScalarReg(valReg vreg) {
 func (e *emitter) emitFillArrAndReturn() {
 	m := e.m
 	m.Align(16)
-	m.Bind(e.fillArrAndReturn)
+	e.pin("fillArrAndReturn", e.fillArrAndReturn)
 
 	// Load K = rx.saveCnt (1..256).
 	m.Load(r6, rRX, e.offRxSaveCnt)
@@ -722,7 +722,7 @@ func (e *emitter) emitCommitLegacyFromLastCaps() {
 func (e *emitter) emitMatch(lMatch label) {
 	m := e.m
 	m.Align(16)
-	m.Bind(lMatch)
+	e.pin("match", lMatch)
 
 	// Prologue checks.
 	m.Load(r2, rRX, e.offCtxHost)
@@ -863,21 +863,10 @@ func (e *emitter) emitMatch(lMatch label) {
 
 	m.Bind(matchGlobal)
 
-	// Interrupt check: global match ticks between matches, so bail if active.
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bail)
-	noInt := m.NewLabel()
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condNE, e.bail)
-	m.Bind(noInt)
+	// Interrupt check: tick between global matches.
+	e.emitInterruptSetup(false, loopAfterFirst, "")
+	matchStopped := m.NewLabel()
+	e.stopTo = matchStopped
 
 	// Global match loop into rx.curCaps, appending (caps[0], caps[1]) to rx.spans.
 	m.StoreImm(rRX, e.offRxSavePos, 0)
@@ -896,6 +885,7 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.Load(r11, rRX, e.offRxSavePos)
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condA, done)
+	e.emitLoopTick(true, false)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r0, rRX, e.offRxSaveCaps)
 	matchWideStep := m.NewLabel()
@@ -1008,6 +998,12 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.StoreImm(r3, 0, 0)
 	e.emitCommitLegacyFromLastCaps()
 	m.Jmp(e.fillArrAndReturn)
+
+	e.cold = append(e.cold, func() {
+		m.Bind(matchStopped)
+		e.emitStopped(false)
+	})
+	e.stopTo = e.bail
 }
 
 // emitSplit emits RoutineSplit, String.prototype.split(re[, limit]) of an
@@ -1018,7 +1014,7 @@ func (e *emitter) emitMatch(lMatch label) {
 func (e *emitter) emitSplit(lSplit label) {
 	m := e.m
 	m.Align(16)
-	m.Bind(lSplit)
+	e.pin("split", lSplit)
 
 	// Prologue checks.
 	m.Load(r2, rRX, e.offCtxHost)
@@ -1184,21 +1180,10 @@ func (e *emitter) emitSplit(lSplit label) {
 	m.OpImm(aluCmp, r8, 32, false)
 	m.Jcc(condA, e.bail)
 
-	// Interrupt check: split loops and ticks between matches.
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bail)
-	noInt := m.NewLabel()
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condNE, e.bail)
-	m.Bind(noInt)
+	// Interrupt check: tick between split iterations.
+	e.emitInterruptSetup(false, loopTickFirst, "")
+	splitStopped := m.NewLabel()
+	e.stopTo = splitStopped
 
 	// Empty subject special case (limit > 0): single non-sticky match at 0.
 	// Hit -> commit legacyRegExp, return []; miss -> return [""].
@@ -1266,6 +1251,7 @@ func (e *emitter) emitSplit(lSplit label) {
 	m.Load(r11, rRX, e.offRxSavePos) // q
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condAE, loopEnd) // q >= size -> break
+	e.emitLoopTick(false, false)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r0, rRX, e.offRxSaveCaps)
 	splitWideStep := m.NewLabel()
@@ -1487,6 +1473,12 @@ func (e *emitter) emitSplit(lSplit label) {
 	e.emitCommitLegacyFromLastCaps()
 	m.Bind(noLeg)
 	m.Jmp(e.fillArrAndReturn)
+
+	e.cold = append(e.cold, func() {
+		m.Bind(splitStopped)
+		e.emitStopped(false)
+	})
+	e.stopTo = e.bail
 }
 
 // emitSearch emits RoutineSearch, String.prototype.search(re) of an
@@ -1495,7 +1487,7 @@ func (e *emitter) emitSplit(lSplit label) {
 func (e *emitter) emitSearch(lSearch label) {
 	m := e.m
 	m.Align(16)
-	m.Bind(lSearch)
+	e.pin("search", lSearch)
 
 	// Prologue checks.
 	m.Load(r2, rRX, e.offCtxHost)
@@ -1626,35 +1618,8 @@ func (e *emitter) emitSearch(lSearch label) {
 	m.OpImm(aluCmp, r8, 32, false)
 	m.Jcc(condA, e.bail)
 
-	// Interrupt check: single match allows NeverFailsA.
-	noInt := m.NewLabel()
-	hasInt := m.NewLabel()
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, hasInt)
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Bind(hasInt)
-	sChkWideNF := m.NewLabel()
-	m.Load(r7, rRX, e.offRxSaveFlag)
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condNE, sChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFA)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Jmp(noInt)
-	m.Bind(sChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFW)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Bind(noInt)
+	// Interrupt check: go to Go where the runtime is stopped already.
+	e.emitInterruptSetup(false, loopNone, "")
 
 	// Target legacy capture buffer: bufs[which ^ 1].
 	e.emitCheckLegacyCap()

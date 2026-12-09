@@ -28,7 +28,7 @@ type wideMatchCfg struct {
 func (e *emitter) emitScanLitUnits() {
 	m := e.m
 	m.Align(16)
-	m.Bind(e.scanLitUnitsSub)
+	e.pin("scanLitUnitsSub", e.scanLitUnitsSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	// last = u16Len - litLen; if from < 0 || from > last -> miss.
@@ -139,7 +139,7 @@ func (e *emitter) emitScanLitUnits() {
 func (e *emitter) emitScanFoldWide() {
 	m := e.m
 	m.Align(16)
-	m.Bind(e.scanFoldWideSub)
+	e.pin("scanFoldWideSub", e.scanFoldWideSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	m.MovRR(r9, r3)
@@ -271,7 +271,7 @@ func (e *emitter) emitScanFoldWide() {
 func (e *emitter) emitUTF16UnitToByte() {
 	m := e.m
 	m.Align(16)
-	m.Bind(e.utf16UnitToByteSub)
+	e.pin("utf16UnitToByteSub", e.utf16UnitToByteSub)
 	m.Load(r2, rRX, e.offRxCurUnit)
 	m.Load(r3, rRX, e.offRxCurByte)
 	noReset := m.NewLabel()
@@ -344,7 +344,7 @@ func (e *emitter) emitUTF16UnitToByte() {
 func (e *emitter) emitCountUTF16Units() {
 	m := e.m
 	m.Align(16)
-	m.Bind(e.countUTF16UnitsSub)
+	e.pin("countUTF16UnitsSub", e.countUTF16UnitsSub)
 	m.MovImm(r0, 0)
 	loop := m.NewLabel()
 	done := m.NewLabel()
@@ -399,7 +399,7 @@ func (e *emitter) emitCountUTF16Units() {
 func (e *emitter) emitCheckSegUTF16() {
 	m := e.m
 	m.Align(16)
-	m.Bind(e.checkSegUTF16Sub)
+	e.pin("checkSegUTF16Sub", e.checkSegUTF16Sub)
 	done := m.NewLabel()
 	m.Op(aluTest, r1, r1, true)
 	m.Jcc(condE, done)

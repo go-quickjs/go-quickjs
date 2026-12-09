@@ -2,6 +2,8 @@ package vm
 
 import (
 	"context"
+	"errors"
+	"testing"
 	"time"
 )
 
@@ -32,5 +34,29 @@ func watchStopForTest(r *Runtime, ctx context.Context) (unwatch func()) {
 	return func() {
 		close(quit)
 		stop()
+	}
+}
+
+// A stop spends the interrupt counter and keeps it spent while it lasts, so
+// that a tick, which asks only the counter, reports it at once: after a
+// check that found the stop, and after one made while it lasts, which had
+// rearmed the counter.
+func TestStopSpendsTheCounter(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	abort := make(chan struct{})
+	close(abort)
+	r.SetAbort(abort)
+	if err := r.checkInterruptNow(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("check: %v, want context.Canceled", err)
+	}
+	for i := range 2 {
+		if err := r.tick(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("tick %d after the stop: %v, want context.Canceled", i, err)
+		}
+		if err := r.checkInterruptNow(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("check %d after the stop: %v, want context.Canceled", i, err)
+		}
 	}
 }

@@ -66,7 +66,10 @@ const (
 	jitRxRefillPoll         = 39 // nothing: the routine's poll, a call of Go between matches
 	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
 	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
+	jitRxRefillTick         = 48 // interrupt check when r.interruptCounter expires in a global loop
 	jitRxRefillAlloc0       = jitRxStrRoom3 + 1
+	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort != nil or cancellable r.ctx
+	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
 )
 
 // rxStrSlot wraps String with a leading zero-size non-comparable field so
@@ -167,7 +170,7 @@ type jitRegExpScratch struct {
 	saveArr     uintptr
 	saveCaps    uintptr
 	saveN       int64
-	saveFlag    uint64 // bit 0: test, bit 1: unused(dead), bit 2: wide, bit 3: reuse, bit 4: stateful, bit 6: replaceAll
+	saveFlag    uint64 // bit 0: test, bit 1: unused(dead), bit 2: wide, bit 3: reuse, bit 4: stateful, bit 5: hasInt, bit 6: replaceAll, bit 7: stopped
 	saveStart   int64
 	saveIdx     int64
 	saveStrs    uintptr
@@ -216,8 +219,9 @@ type jitRegExpScratch struct {
 	pieces   [jitRxPiecesMax]jitRxPiece
 	strPools [jitRxStrClasses]abi.ObjectPool
 
-	// polls counts the routines' polls (jitRxRefillPoll), for the tests.
-	polls uint64
+	// polls counts the routines' polls (jitRxRefillPoll), and stops the
+	// stops their global loops found (jitRxStopped), for the tests.
+	polls, stops uint64
 
 	_ [0]func()
 }
@@ -406,6 +410,18 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		// where the goroutine may be preempted and the collector stop it,
 		// once a loop's matches have run nativePoll steps of pattern code.
 		rx.polls++
+		return
+	case jitRxRefillTick:
+		// A global loop's tick, its counter run out (regexpgen's
+		// emitLoopTick): the check, whose stop the routine sees as the
+		// poll's. Under a test's switch (jitTestConfig's rxStop) the
+		// counter the routine's entry set ran out after the matches the
+		// switch says, and the runtime stops here.
+		if r.jitTest.rxStop != 0 {
+			_ = r.stop(context.Canceled)
+			return
+		}
+		_ = r.checkInterruptNow()
 		return
 	case jitRxRefillShrinkSpans:
 		rx.spansBuf = nil
@@ -702,6 +718,41 @@ func (jitReplaceAllLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	return ok && fl&regexp.FlagGlobal != 0 && propsIntact(r.proto.regexp, r.regexpSymMatchProps)
 }
 
+// jitRxStopped is a routine's leaf's answer where the runtime is stopped:
+// the stop itself, with what Go's loop would have committed of the
+// matches the routine made before it found the stop in its loop
+// (jitRxFlagStopped, regexpgen's emitStopped) -- lastIndex past the last,
+// where o is the RegExp of a global match or replace, and the legacy
+// statics of the last. A routine that went to Go at its entry, the runtime
+// stopped already, made none. The call made again with a frame then stops
+// at its first tick, before any step.
+func (r *Runtime) jitRxStopped(o *Object, d *regexpData, s *String) error {
+	rx := r.jit.rx
+	if rx == nil || rx.saveFlag&jitRxFlagStopped == 0 {
+		return r.stopped
+	}
+	rx.saveFlag &^= jitRxFlagStopped
+	rx.stops++
+	made := rx.saveCount > 0
+	if o == nil {
+		made = rx.saveHasLast != 0
+	}
+	if !made {
+		return r.stopped
+	}
+	if o != nil {
+		if err := r.setLastIndex(o, Int(int(rx.savePos))); err != nil {
+			return err
+		}
+	}
+	caps := r.legacyRegExp.spare()[:0]
+	for _, c := range rx.lastCaps[:rx.saveWidth] {
+		caps = append(caps, int(c))
+	}
+	r.takeLegacyMatch(d.legacy(), s, caps)
+	return r.stopped
+}
+
 func (jitMatchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	if r.Realm.rx == nil {
 		r.jitRegExpEnsure()
@@ -728,6 +779,9 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	o := rx.Object()
 	d := o.dataOf().(*regexpData)
 	re := d.re
+	if r.stopped != nil {
+		return Undefined, r.jitRxStopped(o, d, s)
+	}
 	var check func() error
 	if (r.abort != nil || r.ctx != nil && r.ctx.Done() != nil) && !re.NeverFails(s.ascii) {
 		check = r.checkInterruptNow
@@ -735,7 +789,7 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	if re.Flags()&regexp.FlagGlobal == 0 {
 		li, err := r.toLength(o.vals()[0])
 		if err != nil {
-			return Undefined, errRegExpLeafAgain
+			return Undefined, r.leafAgain()
 		}
 		sticky := re.Flags()&regexp.FlagSticky != 0
 		start := 0
@@ -749,20 +803,20 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 				start--
 			}
 			if caps, err = j.match(re, r.legacyRegExp.spare(), start, check); err != nil {
-				return Undefined, errRegExpLeafAgain
+				return Undefined, r.leafAgain()
 			}
 		}
 		if caps == nil {
 			if sticky {
 				if err := r.setLastIndex(o, Int(0)); err != nil {
-					return Undefined, errRegExpLeafAgain
+					return Undefined, r.leafAgain()
 				}
 			}
 			return Null, nil
 		}
 		if sticky {
 			if err := r.setLastIndex(o, Int(caps[1])); err != nil {
-				return Undefined, errRegExpLeafAgain
+				return Undefined, r.leafAgain()
 			}
 		}
 		r.takeLegacyMatch(d.legacy(), s, caps)
@@ -771,7 +825,10 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	spans, err := jitReplaceMatches[struct{}](r, o, d, s, r.takeSpans(), check)
 	if err != nil {
 		r.giveSpans(spans)
-		return Undefined, errRegExpLeafAgain
+		if r.stopped != nil {
+			return Undefined, r.stopped
+		}
+		return Undefined, r.leafAgain()
 	}
 	if len(spans) == 0 {
 		r.giveSpans(spans)
@@ -816,15 +873,21 @@ func (jitSplitLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 
 func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
 	if !args[0].IsObject() {
+		if r.stopped != nil {
+			return Undefined, r.stopped
+		}
 		return stringSplit(r, this, args)
 	}
 	s := this.String()
+	re := args[0].Object().dataOf().(*regexpData).re
+	d := regexpData{re: re, realm: r.Realm}
+	if r.stopped != nil {
+		return Undefined, r.jitRxStopped(nil, &d, s)
+	}
 	limit, _ := r.splitLimit(arg(args, 1))
 	if limit == 0 {
 		return Obj(r.newArrayFrom(nil)), nil
 	}
-	re := args[0].Object().dataOf().(*regexpData).re
-	d := regexpData{re: re, realm: r.Realm}
 	j := subjectOf(s)
 	var check func() error
 	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
@@ -834,7 +897,7 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	if size == 0 {
 		caps, err := j.search(re, r.legacyRegExp.spare(), 0, check)
 		if err != nil {
-			return Undefined, errRegExpLeafAgain
+			return Undefined, r.leafAgain()
 		}
 		if caps != nil {
 			r.takeLegacyMatch(d.legacy(), s, caps)
@@ -845,19 +908,26 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	fullUnicode := re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
 	var lastRoom [8]int
 	spans, last := r.takeSpans(), lastRoom[:0]
+	if err := r.regexpLoopStop(true); err != nil {
+		r.giveSpans(spans)
+		return Undefined, err
+	}
 	p, q := 0, 0
 	for q < size {
 		if err := r.tick(); err != nil {
-			r.giveSpans(spans)
-			return Undefined, errRegExpLeafAgain
+			// The stop: the last match's statics, as splitPieces leaves them.
+			return r.splitPieces(&d, s, spans, last, err)
 		}
 		caps, err := j.search(re, r.capsBuf, q, check)
 		if caps != nil {
 			r.capsBuf = caps
 		}
 		if err != nil {
+			if r.stopped != nil {
+				return r.splitPieces(&d, s, spans, last, err)
+			}
 			r.giveSpans(spans)
-			return Undefined, errRegExpLeafAgain
+			return Undefined, r.leafAgain()
 		}
 		if caps == nil || caps[0] >= size {
 			break
@@ -908,6 +978,9 @@ func (jitSearchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 }
 
 func (jitSearchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
+	if r.stopped != nil {
+		return Undefined, r.stopped
+	}
 	s, o := this.String(), args[0].Object()
 	d := o.dataOf().(*regexpData)
 	re := d.re
@@ -918,7 +991,7 @@ func (jitSearchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, err
 	j := subjectOf(s)
 	caps, err := j.match(re, r.legacyRegExp.spare(), 0, check)
 	if err != nil {
-		return Undefined, errRegExpLeafAgain
+		return Undefined, r.leafAgain()
 	}
 	if caps == nil {
 		return Int(-1), nil

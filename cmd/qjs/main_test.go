@@ -305,6 +305,26 @@ func TestTimeoutStops(t *testing.T) {
 	}
 }
 
+// A deadline stops a match that would run for ever -- one, a global
+// replace's and a split's, over an ASCII subject and a UTF-16 one -- where
+// the calls are made by native code too (--jit), whose RegExp routines run
+// in a runtime that can be interrupted, as qjs's always can.
+func TestTimeoutStopsRegExp(t *testing.T) {
+	t.Parallel()
+	for _, call := range []string{`/(a+)+b/.exec(s)`, `s.replace(/(a+)+b/g, "x")`, `s.split(/(a+)+b/)`} {
+		for _, args := range [][]string{nil, {"--jit"}} {
+			script := `function f(s) { return ` + call + `; }
+for (var i = 0; i < 20000; i++) { f("aab"); f("éaab"); }
+f("a".repeat(40) + "c"); f("é" + "a".repeat(40) + "c");`
+			argv := append(append([]string{}, args...), "--timeout", "500ms", "-e", script)
+			code, _, errOut := exec(t, "", argv...)
+			if code != 1 || !strings.Contains(errOut, "deadline") && !strings.Contains(errOut, "interrupted") {
+				t.Errorf("%s %v: code=%d stderr=%q, want the deadline", call, args, code, errOut)
+			}
+		}
+	}
+}
+
 func TestMemoryLimitAndStackSize(t *testing.T) {
 	// The flags are accepted and bound the runtime; what they bound is the
 	// engine's business, which its own tests cover.

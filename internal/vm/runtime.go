@@ -1381,9 +1381,39 @@ func (r *Runtime) checkInterrupt() error {
 // on the way out drops it. So it is remembered, and every check after
 // reports it at once, and the job queue stops at the job that met it: a
 // script cannot catch it and carry on. The host's next call starts afresh.
+// The interrupt counter is spent with it, and stays spent while the stop
+// lasts (checkInterruptNow), so that a tick, which asks only the counter,
+// reports it at its next turn as well: a call made again with a frame after
+// a path without one met the stop and made nothing (errRegExpLeafAgain)
+// stops at its first tick, rather than running on until the counter has
+// run down again.
 func (r *Runtime) stop(err error) error {
-	r.stopped = err
+	r.stopped, r.interruptCounter = err, 0
 	return err
+}
+
+// regexpLoopStop is where a test's switch (testConfig.regexpStop) has a
+// RegExp's global loop of matches, about to begin, find the runtime stopped
+// once k of its matches are made, k the switch less one: the interrupt
+// counter set so that the loop's tick after the k-th match makes the check,
+// which the stop armed here has stop the runtime -- one more where the loop
+// ticks before its first match too (tickFirst) -- or, where k is 0, the
+// runtime stopped now. The RegExp routines read the
+// switch at their entry the same way (regexpgen's emitInterruptSetup).
+// Outside a test it does nothing.
+func (r *Runtime) regexpLoopStop(tickFirst bool) error {
+	if r.test == nil || r.test.regexpStop == 0 {
+		return nil
+	}
+	k := r.test.regexpStop - 1
+	if k == 0 {
+		return r.stop(context.Canceled)
+	}
+	if tickFirst {
+		k++
+	}
+	r.interruptCounter, r.test.regexpArmed = k, true
+	return nil
 }
 
 // EndNestedStop forgets an interrupt that stopped only a nested run -- one
@@ -1487,7 +1517,6 @@ func (r *Runtime) Stop(err error) error { return r.stop(err) }
 // that script, which would otherwise run on -- for ever, if it loops.
 func (r *Runtime) Halt(err error) {
 	r.stop(err)
-	r.interruptCounter = 0
 	r.backEdges = 0
 }
 
@@ -1557,7 +1586,13 @@ func (r *Runtime) checkInterruptNow() error {
 		r.gcYieldNow()
 	}
 	if r.stopped != nil {
+		r.interruptCounter = 0
 		return r.stopped
+	}
+	if t := r.test; t != nil && t.regexpArmed {
+		// A test's stop of a RegExp's loop (regexpLoopStop).
+		t.regexpArmed = false
+		return r.stop(context.Canceled)
 	}
 	if r.abort != nil {
 		select {

@@ -81,6 +81,8 @@ type masm interface {
 	NewLabel() label
 	Bind(l label)
 	Align(n int)
+	// Pad lays n bytes no path runs (pins), where the target lays any.
+	Pad(n int)
 	Offset(l label) int
 	Finish() ([]byte, error)
 

@@ -731,6 +731,9 @@ func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans
 		}
 		return spans, err
 	}
+	if err := r.regexpLoopStop(false); err != nil {
+		return fail(err)
+	}
 	for pos <= j.len() {
 		if len(spans) > first {
 			// Each call after the first is a turn of the caller's loop, which
@@ -810,6 +813,9 @@ func (r *Runtime) splitBuiltinFrom(d *regexpData, j *subject, limit int64, fullU
 	// another (newPieces).
 	var lastRoom [8]int
 	spans, last := r.takeSpans(), lastRoom[:0]
+	if err := r.regexpLoopStop(true); err != nil {
+		return r.splitPieces(d, s, spans, last, err)
+	}
 	p, q := 0, 0
 	for q < size {
 		if err := r.tick(); err != nil {

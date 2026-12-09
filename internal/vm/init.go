@@ -84,6 +84,18 @@ type testConfig struct {
 	exits *[256]regHandler
 	// jit is what the runtime's JIT is made with (jitTestConfig).
 	jit jitTestConfig
+	// regexpStop, where not 0, is one more than the matches after which a
+	// RegExp's global loop -- a global match's, replace's or replaceAll's,
+	// a split's -- is to find the runtime stopped, by Go's loops and the
+	// routines alike (Runtime.regexpLoopStop): at the check the loop's tick
+	// after that many matches makes, or, for none, before the first. The
+	// runtime has an abort channel, open, so that the loops tick. A test
+	// sets it on a runtime it has made, with the JIT's copy (jitTestConfig's
+	// rxStop), once the runtime has run what it is not about. regexpArmed
+	// is the stop Go's loop has set up, which the check makes
+	// (checkInterruptNow).
+	regexpStop  int
+	regexpArmed bool
 	// gcYieldRead, gcYieldSleep and gcYieldClock, if set, are what
 	// Config.GCYieldMode's waits read the collector's cycles and the P's
 	// free time by, sleep by and are measured by, in place of gcReader,

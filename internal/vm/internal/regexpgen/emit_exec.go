@@ -9,7 +9,9 @@ const (
 	flagWide       = 1 << 2 // subject is UTF-16 (subj.ascii == 0)
 	flagReuse      = 1 << 3 // RMarkReuse entry hit
 	flagStateful   = 1 << 4 // global or sticky flag set on pattern
+	flagHasInt     = 1 << 5 // r.abort != nil or cancellable r.ctx
 	flagReplaceAll = 1 << 6 // String.prototype.replaceAll (requires FlagGlobal)
+	flagStopped    = 1 << 7 // a global loop found the runtime stopped (emitStopped)
 )
 
 const (
@@ -25,25 +27,32 @@ type emitter struct {
 	r *reader
 
 	// Shared internal subroutines and exit labels:
-	bailEarly          label // fallback to jitLeafFast before rRX switched
-	bail               label // fallback to jitLeafFast after rRX switched
-	returnMiss         label // write miss result + optional literal pool return + jump back
-	returnHit          label // write hit result (r8 = num, result already in Keep) + Give + jump back
-	giveAndReturn      label // optional literal pool return (st.Give) then jump back (r8 = num)
-	storePtrSlow       label // out-of-line marking barrier for storePtr
-	scanLitSub         label // shared ASCII literal search
-	scanLitWideSub     label // shared UTF-16 ASCII-literal search
-	scanLitUnitsSub    label // shared UTF-16 []uint16 literal search
-	scanFoldSub        label // shared ASCII fold-literal search
-	scanFoldWideSub    label // shared UTF-16 ASCII fold-literal search
-	copyBytesSub       label // shared byte copy (r0=dst, r1=src, r2=n, r8=ret)
-	utf16UnitToByteSub label // shared monotonic UTF-16 unit -> WTF-8 byte converter
-	countUTF16UnitsSub label // shared WTF-8 byte slice -> UTF-16 unit counter
-	checkSegUTF16Sub   label // shared UTF-16 replace segment validator & meta accumulator
-	fillArrAndReturn   label // shared match/split result Array builder from spansPtr[0..2*K)
-	execFromMatch      label // shared non-global match -> exec entry after prologue guards
-	returnEmptyArr     label // shared empty Array return for split limit==0 / empty-string match
-	afterNativeA       label // return point from ASCII pattern native code
+	bailEarly          label            // fallback to jitLeafFast before rRX switched
+	bail               label            // fallback to jitLeafFast after rRX switched
+	stopTo             label            // where a stop a tick finds goes: bail, or a global loop's emitStopped
+	cold               []func()         // code laid after every routine (emitCold), off the paths matches take
+	pinPads            map[string]int   // the padding before each pin, Emit's to find (pin)
+	pinAt              map[string]label // each pin's label, as this emit laid it
+	pinOrder           []string         // the pins in the order laid
+	pinGaps            []pinGap         // where each pin's padding starts (pin)
+	pinLoose           string           // a pin laid before any jump (pin)
+	returnMiss         label            // write miss result + optional literal pool return + jump back
+	returnHit          label            // write hit result (r8 = num, result already in Keep) + Give + jump back
+	giveAndReturn      label            // optional literal pool return (st.Give) then jump back (r8 = num)
+	storePtrSlow       label            // out-of-line marking barrier for storePtr
+	scanLitSub         label            // shared ASCII literal search
+	scanLitWideSub     label            // shared UTF-16 ASCII-literal search
+	scanLitUnitsSub    label            // shared UTF-16 []uint16 literal search
+	scanFoldSub        label            // shared ASCII fold-literal search
+	scanFoldWideSub    label            // shared UTF-16 ASCII fold-literal search
+	copyBytesSub       label            // shared byte copy (r0=dst, r1=src, r2=n, r8=ret)
+	utf16UnitToByteSub label            // shared monotonic UTF-16 unit -> WTF-8 byte converter
+	countUTF16UnitsSub label            // shared WTF-8 byte slice -> UTF-16 unit counter
+	checkSegUTF16Sub   label            // shared UTF-16 replace segment validator & meta accumulator
+	fillArrAndReturn   label            // shared match/split result Array builder from spansPtr[0..2*K)
+	execFromMatch      label            // shared non-global match -> exec entry after prologue guards
+	returnEmptyArr     label            // shared empty Array return for split limit==0 / empty-string match
+	afterNativeA       label            // return point from ASCII pattern native code
 
 	// Cached layout offsets and constants:
 	offCtxGoArgs      int32
@@ -66,8 +75,11 @@ type emitter struct {
 	offRTRealm        int32
 	offRTAbort        int32
 	offRTCtx          int32
+	offRTStopped      int32
+	offRTIntCtr       int32
 	offRTDebug        int32
 	offRTGoWork       int32
+	offRTRxStop       int32
 	offJITRx          int32
 	offJITRxNative    int32
 	offJITEncLeaf     int32
@@ -222,8 +234,6 @@ type emitter struct {
 	offFastHasNamed int32
 	offFastHasReq   int32
 	offFastAnchored int32
-	offFastNFA      int32
-	offFastNFW      int32
 	offFastTrimTail int32
 	offFastTrimMin  int32
 	offFastLitPtr   int32
@@ -293,6 +303,7 @@ type emitter struct {
 	refillGrpAlloc     int32
 	refillUTF16Slice   int32
 	refillPoll         int32
+	refillTick         int32
 	groupsPoolMax      int32
 	refillGrp0         int32
 	goOpArgcShift      int32
@@ -301,7 +312,7 @@ type emitter struct {
 }
 
 func newEmitter(arch string, l *Layout) (*emitter, error) {
-	m := newMasm(arch)
+	m := &pinMasm{masm: newMasm(arch)}
 	r := newReader(l)
 	e := &emitter{m: m, r: r}
 
@@ -327,8 +338,11 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRTRealm = r.off("Runtime.Realm")
 	e.offRTAbort = r.off("Runtime.abort")
 	e.offRTCtx = r.off("Runtime.ctx")
+	e.offRTStopped = r.off("Runtime.stopped")
+	e.offRTIntCtr = r.off("Runtime.interruptCounter")
 	e.offRTDebug = r.off("Runtime.debug")
 	e.offRTGoWork = r.off("Runtime.jitTest") + r.off("jitTestConfig.goCallWork")
+	e.offRTRxStop = r.off("Runtime.jitTest") + r.off("jitTestConfig.rxStop")
 
 	e.offJITRx = r.off("jitState.rx")
 	e.offJITRxNative = r.off("jitState.rxNative")
@@ -489,8 +503,6 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offFastHasNamed = r.off("NativeFast.HasNamed")
 	e.offFastHasReq = r.off("NativeFast.HasReqLit")
 	e.offFastAnchored = r.off("NativeFast.Anchored")
-	e.offFastNFA = r.off("NativeFast.NeverFailsA")
-	e.offFastNFW = r.off("NativeFast.NeverFailsW")
 	e.offFastTrimTail = r.off("NativeFast.TrimTail")
 	e.offFastTrimMin = r.off("NativeFast.TrimMin")
 	e.offFastLitPtr = r.off("NativeFast.LitPtr")
@@ -559,6 +571,10 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillGrpAlloc = int32(r.konst("refillGrpAlloc"))
 	e.refillUTF16Slice = int32(r.konst("refillUTF16Slice"))
 	e.refillPoll = int32(r.konst("refillPoll"))
+	e.refillTick = int32(r.konst("refillTick"))
+	if r.konst("flagHasInt") != flagHasInt || r.konst("flagStopped") != flagStopped {
+		panic("regexpgen: flagHasInt constant mismatch")
+	}
 	e.groupsPoolMax = int32(r.konst("groupsPoolMax"))
 	e.refillGrp0 = int32(r.konst("refillGrp0"))
 	e.goOpArgcShift = int32(r.konst("goOpArgcShift"))
@@ -652,6 +668,310 @@ func (e *emitter) emitPollStep() {
 	m.Store(rRX, e.offNCLeft, r7)
 }
 
+// loopKind is how a routine's loop of matches meets a stop
+// (emitInterruptSetup): which of the matches its ticks come between.
+type loopKind uint8
+
+const (
+	loopNone       loopKind = iota // one match: no loop, no tick
+	loopAfterFirst                 // a global match's or replace's: a tick before each match but the first
+	loopTickFirst                  // a split's: a tick before each search, the first too
+	loopIfGlobal                   // a replace's, r9 its flags: loopAfterFirst where global, else loopNone
+)
+
+// emitInterruptSetup sets a routine up for a runtime that can be
+// interrupted -- an abort channel, or a context that can be cancelled (not
+// nil, Background or TODO). Inline, it only finds whether the runtime can
+// be: what follows, out of line (emitCold), goes to Go at once where the
+// runtime is stopped already, and marks rx.saveFlag (and r7 where
+// flagInR7) with flagHasInt, so that the global loops tick between their
+// matches (emitLoopTick). The matches' steps are nativePoll an entry, as
+// where the runtime cannot be interrupted: a match past them goes to Go,
+// whose matcher asks the check, and a loop's ticks ask it between matches.
+//
+// A loop of matches reads a test's switch there, once (jitTestConfig's
+// rxStop, the count of matches after which the runtime is to find a stop
+// and one, Runtime.regexpLoopStop's in Go): it sets the interrupt counter
+// so that its tick after that many matches makes the check, or, where the
+// count is 0, goes to Go, which stops the loop before its first match. It
+// expects r2 = rt (and r9 the flags for loopIfGlobal), and writes r6 and r8
+// (and r7 where flagInR7).
+func (e *emitter) emitInterruptSetup(flagInR7 bool, loop loopKind, pin string) {
+	m := e.m
+	noInt := m.NewLabel()
+	hasInt := m.NewLabel()
+	m.Load(r8, r2, e.offRTAbort)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, hasInt)
+	m.Load(r6, r2, e.offRTCtx) // interface itab word of r.ctx
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxBgCtx)
+	m.Op(aluCmp, r6, r8, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxTodoCtx)
+	m.Op(aluCmp, r6, r8, true)
+	if pin == "" {
+		m.Jcc(condNE, hasInt)
+		m.Bind(noInt)
+	} else {
+		// A pin's padding is laid after a jump, where no path runs.
+		m.Jcc(condE, noInt)
+		m.Jmp(hasInt)
+		e.pin(pin, noInt)
+	}
+	bail := e.bail
+	e.cold = append(e.cold, func() {
+		m.Bind(hasInt)
+		m.Load(r8, r2, e.offRTStopped)
+		m.Op(aluTest, r8, r8, true)
+		m.Jcc(condNE, bail)
+		if flagInR7 {
+			m.OpImm(aluOr, r7, flagHasInt, false)
+			m.Store(rRX, e.offRxSaveFlag, r7)
+		} else {
+			m.Load(r8, rRX, e.offRxSaveFlag)
+			m.OpImm(aluOr, r8, flagHasInt, false)
+			m.Store(rRX, e.offRxSaveFlag, r8)
+		}
+		if loop != loopNone {
+			if loop == loopIfGlobal {
+				m.OpImm(aluTest, r9, e.flagGlobal, false)
+				m.Jcc(condE, noInt)
+			}
+			m.Load(r8, r2, e.offRTRxStop)
+			m.OpImm(aluCmp, r8, 0, true)
+			m.Jcc(condE, noInt)
+			m.OpImm(aluCmp, r8, 1, true)
+			m.Jcc(condE, bail)
+			if loop != loopTickFirst {
+				m.OpImm(aluSub, r8, 1, true)
+			}
+			m.Store(r2, e.offRTIntCtr, r8)
+		}
+		m.Jmp(noInt)
+	})
+}
+
+// emitStopped is where a global loop's tick or poll that found the
+// runtime stopped goes: the routine goes to Go with flagStopped in
+// rx.saveFlag, its matches so far where Go reads them (rx.saveCount,
+// rx.savePos, rx.lastCaps, rx.saveHasLast), and the leaf commits what Go's
+// loop would have of them -- lastIndex and the legacy statics of the last
+// -- before it returns the stop (jitRxStopped). A replace's matches are in
+// the spans, which going to Go may give back: its last is copied to
+// rx.lastCaps first (fromSpans).
+func (e *emitter) emitStopped(fromSpans bool) {
+	m := e.m
+	if fromSpans {
+		none := m.NewLabel()
+		m.Load(r0, rRX, e.offRxSaveCnt)
+		m.Op(aluTest, r0, r0, true)
+		m.Jcc(condE, none)
+		m.Load(r8, rRX, e.offRxSaveWid)
+		m.Load(r1, rRX, e.offRxSaveIdx)
+		m.Op(aluSub, r1, r8, true)
+		m.ShiftImm(shiftLeft, r1, 3, true)
+		m.Load(r0, rRX, e.offRxSpansPtr)
+		m.Op(aluAdd, r0, r1, true) // the last match's first slot
+		m.Lea(r1, rRX, e.offRxLastCaps)
+		cp := m.NewLabel()
+		m.Bind(cp)
+		m.Load(r2, r0, 0)
+		m.Store(r1, 0, r2)
+		m.OpImm(aluAdd, r0, 8, true)
+		m.OpImm(aluAdd, r1, 8, true)
+		m.OpImm(aluSub, r8, 1, true)
+		m.OpImm(aluCmp, r8, 0, true)
+		m.Jcc(condG, cp)
+		m.Bind(none)
+	}
+	m.Load(r0, rRX, e.offRxSaveFlag)
+	m.OpImm(aluOr, r0, flagStopped, false)
+	m.Store(rRX, e.offRxSaveFlag, r0)
+	m.Jmp(e.bail)
+}
+
+// emitLoopTick is Runtime.tick between the matches of a global replace,
+// a global match and a split, where flagHasInt is set: inline only the
+// flag's test, and out of line (emitCold) the counter decremented and,
+// where it runs out, the check (jitRxRefillTick), after which a runtime
+// stopped has the routine go to Go (e.stopTo). afterFirst skips the tick
+// before the first match, as the replace's loop in Go does
+// (jitReplaceMatches). Where the counter has not run out it writes r6, r7
+// and r8; after the check it loads r4 (the subject), r3 (its length), r11
+// (rx.savePos) and, where reloadSubjPtr, r2 (subj.s) again, the call of Go
+// having kept none of them.
+func (e *emitter) emitLoopTick(afterFirst, reloadSubjPtr bool) {
+	m := e.m
+	tick, tickDone := m.NewLabel(), m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagHasInt, false)
+	m.Jcc(condNE, tick)
+	m.Bind(tickDone)
+	stopTo := e.stopTo
+	e.cold = append(e.cold, func() {
+		m.Bind(tick)
+		if afterFirst {
+			m.Load(r8, rRX, e.offRxSaveCnt)
+			m.Op(aluTest, r8, r8, true)
+			m.Jcc(condE, tickDone)
+		}
+		m.Load(r6, rRX, e.offRxRT)
+		m.Load(r8, r6, e.offRTIntCtr)
+		m.OpImm(aluSub, r8, 1, true)
+		m.Store(r6, e.offRTIntCtr, r8)
+		m.OpImm(aluCmp, r8, 0, true)
+		m.Jcc(condG, tickDone)
+		m.MovImm(r1, uint64(e.refillTick))
+		afterTick := m.NewLabel()
+		m.LeaLabel(r0, afterTick)
+		m.Load(r8, rRX, e.offRxRefill)
+		m.JmpReg(r8)
+		m.Bind(afterTick)
+		m.Load(r6, rRX, e.offRxRT)
+		m.Load(r8, r6, e.offRTStopped)
+		m.Op(aluTest, r8, r8, true)
+		m.Jcc(condNE, stopTo)
+		m.Load(r4, rRX, e.offRxSaveSubj)
+		if reloadSubjPtr {
+			m.Load(r2, r4, e.offStrS)
+		}
+		m.Load(r3, r4, e.offStrLen)
+		m.Load(r11, rRX, e.offRxSavePos)
+		m.Jmp(tickDone)
+	})
+}
+
+// pinTargets are where the routines' code that matches run through is laid
+// in the routines' code (amd64's), modulo 4 KB: where it was at 8a18e84f1,
+// where the timings of the routines were taken, so that code a change adds
+// or takes away elsewhere moves none of it. The routines are laid at one
+// place in the binary (layoutlock.txt's XR), but each of their points
+// moved with everything a change laid before it: the interrupt check's
+// work, laid within exec, had moved every routine and subroutine after
+// it, and a replace of a literal was 9% slower on the Ryzen 5 3600 at
+// every placement for it. Emit pads before each pin, where no path runs,
+// until each is at its target (pin).
+//
+// A pin is a point the matches' paths run through on every call or every
+// match: each routine's entry, the code after an interrupt check that a
+// routine's every call passes, and the subroutines that every match of
+// their kind calls. To pin a new point, call e.pin where it is laid, after
+// an unconditional jump, and give it here the offset the routines had it
+// at in the build the timings are of; to move a pinned point on purpose,
+// change its target here, and time the routines' rows at the new place.
+var pinTargets = map[string]int{
+	// exec's and test's code after the interrupt check, which every call
+	// of RegExp.prototype.exec and test runs to its match.
+	"execSetup": 978,
+	// The literal searches: a pattern that is a literal, or starts with
+	// one, finds its matches with them -- over one-byte strings, over
+	// UTF-16 strings for an ASCII literal and for any, and the same for
+	// a literal that ignores case.
+	"scanLitSub":      8447,
+	"scanLitWideSub":  8751,
+	"scanLitUnitsSub": 9040,
+	"scanFoldSub":     9318,
+	"scanFoldWideSub": 9696,
+	// The copy every replace's result is built with.
+	"copyBytesSub": 10073,
+	// The UTF-16 subject's conversions and checks every match over one
+	// runs: a unit index to its byte, a byte span's units, and a
+	// replace's segments.
+	"utf16UnitToByteSub": 10144,
+	"countUTF16UnitsSub": 10304,
+	"checkSegUTF16Sub":   10400,
+	// replace's and replaceAll's entry, and their code after the
+	// interrupt check, which every call runs to its first match.
+	"replace":      10624,
+	"replaceSetup": 11481,
+	// The array of match's and split's results, which every call builds.
+	"fillArrAndReturn": 20768,
+	// match's, split's and search's entries.
+	"match":  22784,
+	"split":  27104,
+	"search": 32512,
+}
+
+// pin binds l, the point name of pinTargets, after the padding Emit found
+// for it (e.pinPads), and notes where it is (e.pinAt). It is laid after an
+// unconditional jump, so that no path runs the padding: Emit fails where
+// any instruction lies between the last jump and the padding (pinMasm).
+func (e *emitter) pin(name string, l label) {
+	m := e.m
+	pm := m.(*pinMasm)
+	if !pm.jumped && e.pinLoose == "" {
+		e.pinLoose = name
+	}
+	from := m.NewLabel()
+	m.Bind(from)
+	e.pinGaps = append(e.pinGaps, pinGap{name, pm.afterJump, pm.alignFrom, pm.alignTo, from})
+	if p := e.pinPads[name]; p > 0 {
+		m.Pad(p)
+	}
+	m.Bind(l)
+	e.pinAt[name] = l
+	e.pinOrder = append(e.pinOrder, name)
+}
+
+// pinGap is where a pin's padding starts (from), where the last jump
+// before it ended (afterJump) and where the last alignment began and ended:
+// no path can run into the padding where from is afterJump, or where an
+// alignment lies between the two and nothing else.
+type pinGap struct {
+	name               string
+	afterJump          label
+	alignFrom, alignTo label
+	from               label
+}
+
+// loose reports whether an instruction a path runs lies between g's jump
+// and its padding.
+func (g pinGap) loose(m masm) bool {
+	at, from := m.Offset(g.afterJump), m.Offset(g.from)
+	if at == from {
+		return false
+	}
+	return m.Offset(g.alignFrom) != at || m.Offset(g.alignTo) != from
+}
+
+// pinMasm lays the routines, binding a label after each unconditional jump
+// (afterJump) and around each alignment, so that pin can tell that no
+// instruction lies between that jump and its padding.
+type pinMasm struct {
+	masm
+	afterJump          label
+	jumped             bool
+	alignFrom, alignTo label
+}
+
+func (m *pinMasm) Jmp(l label)   { m.masm.Jmp(l); m.mark() }
+func (m *pinMasm) JmpReg(r vreg) { m.masm.JmpReg(r); m.mark() }
+
+func (m *pinMasm) Align(n int) {
+	m.alignFrom = m.masm.NewLabel()
+	m.masm.Bind(m.alignFrom)
+	m.masm.Align(n)
+	m.alignTo = m.masm.NewLabel()
+	m.masm.Bind(m.alignTo)
+}
+
+func (m *pinMasm) mark() {
+	m.afterJump = m.masm.NewLabel()
+	m.masm.Bind(m.afterJump)
+	m.jumped = true
+}
+
+// emitCold lays the code the routines put off their paths (e.cold), after
+// every routine, so that the paths' own code stays where it was.
+func (e *emitter) emitCold() {
+	for _, f := range e.cold {
+		f()
+	}
+	e.cold = nil
+}
+
 // emitLoadGroupsLayout loads *groupsLayout for rx.saveRec's pattern from
 // re.core.annex into rx.saveGL and r0, calling jitRxRefillGroupsLayout if not
 // yet initialized for this runtime, and bailing if missing (or if needShape &&
@@ -712,6 +1032,8 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	common := m.NewLabel()
 	e.bailEarly = m.NewLabel()
 	e.bail = m.NewLabel()
+	e.stopTo = e.bail
+	e.pinAt = map[string]label{}
 	e.returnMiss = m.NewLabel()
 	e.returnHit = m.NewLabel()
 	e.giveAndReturn = m.NewLabel()
@@ -930,34 +1252,8 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Bind(liveShapeOK)
 
 	// Interrupt / deadline check: if r.abort != nil or r.ctx has a
-	// cancellation channel (not nil, Background, or TODO), require NeverFails.
-	noInt := m.NewLabel()
-	hasInt := m.NewLabel()
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, hasInt)
-	m.Load(r11, r2, e.offRTCtx) // interface itab word of r.ctx
-	m.Op(aluTest, r11, r11, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r11, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r11, r8, true)
-	m.Jcc(condE, noInt)
-	m.Bind(hasInt)
-	chkWideNF := m.NewLabel()
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condNE, chkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFA)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Jmp(noInt)
-	m.Bind(chkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFW)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Bind(noInt)
+	// cancellation channel, go to Go where the runtime is stopped already.
+	e.emitInterruptSetup(true, loopNone, "execSetup")
 
 	// Check lastIndex (o.valp[0]) is a number (num < numberLimit).
 	m.Load(r8, r3, e.offObjValp)
@@ -2245,6 +2541,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitMatch(lMatch)
 	e.emitSplit(lSplit)
 	e.emitSearch(lSearch)
+	e.emitCold()
 
 	code, err = m.Finish()
 	if err != nil {
@@ -2302,7 +2599,7 @@ func (e *emitter) emitStoreKeepObj(objReg vreg) {
 
 func (e *emitter) emitScanLitASCII() {
 	m := e.m
-	m.Bind(e.scanLitSub)
+	e.pin("scanLitSub", e.scanLitSub)
 	miss := m.NewLabel()
 	// Save r3 (subjLen) in saveIdx so r3 is free throughout the scan.
 	m.Store(rRX, e.offRxSaveIdx, r3)
@@ -2413,7 +2710,7 @@ func (e *emitter) emitScanLitASCII() {
 
 func (e *emitter) emitScanLitWide() {
 	m := e.m
-	m.Bind(e.scanLitWideSub)
+	e.pin("scanLitWideSub", e.scanLitWideSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	// last = u16Len - litLen; if from < 0 || from > last -> miss.
@@ -2515,7 +2812,7 @@ func (e *emitter) emitScanLitWide() {
 
 func (e *emitter) emitScanFoldASCII() {
 	m := e.m
-	m.Bind(e.scanFoldSub)
+	e.pin("scanFoldSub", e.scanFoldSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	// last = subjLen - litLen; if from < 0 || from > last -> miss.

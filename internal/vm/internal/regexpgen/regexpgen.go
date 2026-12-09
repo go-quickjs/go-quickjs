@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"strings"
@@ -78,15 +79,83 @@ func Generate() ([]File, error) {
 // code and each routine's offset in it, which Generate writes and a
 // binary's test compares with the routines it carries.
 func Emit(arch string, l *Layout) ([]byte, []uint32, error) {
-	e, err := newEmitter(arch, l)
+	r, err := lay(arch, l)
 	if err != nil {
 		return nil, nil, err
 	}
-	code, off, err := e.emitExecTest()
+	return r.code, r.off, nil
+}
+
+// Pins returns where Emit lays each of the points pinTargets pins on arch,
+// as offsets in the routines' code, and their targets, which amd64's
+// pins are at modulo 4 KB.
+func Pins(arch string, l *Layout) (at, target map[string]int, err error) {
+	r, err := lay(arch, l)
 	if err != nil {
-		return nil, nil, fmt.Errorf("regexpgen: emit %s: %w", arch, err)
+		return nil, nil, err
 	}
-	return code, off, nil
+	return r.pins, maps.Clone(pinTargets), nil
+}
+
+type laid struct {
+	code []byte
+	off  []uint32
+	pins map[string]int
+}
+
+// lay lays the routines for arch. On amd64 it lays them again until each
+// of pinTargets' points is at its target modulo 4 KB, each time padding
+// before the first that is not by what it lacks: a pad moves the jumps
+// across it, and the jumps' lengths the points after it. A point laid past
+// its target by less than its padding has the padding cut back; one past
+// it by more is padded round to it, up to 4 KB less a byte, which no path
+// runs.
+func lay(arch string, l *Layout) (*laid, error) {
+	pads := map[string]int{}
+	for range 200 {
+		e, err := newEmitter(arch, l)
+		if err != nil {
+			return nil, err
+		}
+		e.pinPads = pads
+		code, off, err := e.emitExecTest()
+		if err != nil {
+			return nil, fmt.Errorf("regexpgen: emit %s: %w", arch, err)
+		}
+		if e.pinLoose != "" {
+			return nil, fmt.Errorf("regexpgen: %s: pin %s is laid before any jump", arch, e.pinLoose)
+		}
+		for _, g := range e.pinGaps {
+			if g.loose(e.m) {
+				return nil, fmt.Errorf("regexpgen: %s: pin %s's padding follows code a path runs into, not a jump", arch, g.name)
+			}
+		}
+		if len(e.pinOrder) != len(pinTargets) {
+			return nil, fmt.Errorf("regexpgen: %s: %d of %d pins laid", arch, len(e.pinOrder), len(pinTargets))
+		}
+		pins := map[string]int{}
+		for _, name := range e.pinOrder {
+			pins[name] = e.m.Offset(e.pinAt[name])
+		}
+		if arch != "amd64" {
+			return &laid{code, off, pins}, nil
+		}
+		moved := ""
+		for _, name := range e.pinOrder {
+			if d := (pinTargets[name] - pins[name]) & 4095; d != 0 {
+				if d > 2048 && pads[name] >= 4096-d {
+					d -= 4096
+				}
+				pads[name] += d
+				moved = name
+				break
+			}
+		}
+		if moved == "" {
+			return &laid{code, off, pins}, nil
+		}
+	}
+	return nil, fmt.Errorf("regexpgen: %s: the pins found no place", arch)
 }
 
 func files(goarch, suffix, cons string, b *built) []File {

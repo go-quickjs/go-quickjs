@@ -4,12 +4,15 @@ package vm
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -41,6 +44,35 @@ func TestRegExpRoutinesLinked(t *testing.T) {
 	}
 	if fmt.Sprint(off) != fmt.Sprint(want) {
 		t.Fatalf("the routines' offsets are %v, laid at %v: go generate ./internal/vm", off, want)
+	}
+}
+
+// TestRegExpRoutinesPinned fails where a point of amd64's routines that
+// regexpgen pins (its pinTargets) is not laid, or not at its target modulo
+// 4 KB: code a change lays before it would then have moved it, which the
+// layout lock, holding only where the routines start, does not see.
+func TestRegExpRoutinesPinned(t *testing.T) {
+	t.Parallel()
+	offsets, sizes, consts := RegExpLayout()
+	at, target, err := regexpgen.Pins("amd64", &regexpgen.Layout{Offsets: offsets, Sizes: sizes, Consts: consts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(target) == 0 {
+		t.Fatal("regexpgen pins no point")
+	}
+	for name, want := range target {
+		got, ok := at[name]
+		if !ok {
+			t.Errorf("pin %s is not laid", name)
+			continue
+		}
+		if got%4096 != want%4096 {
+			t.Errorf("pin %s is at %#x, %#x modulo 4 KB; its target is %#x", name, got, got%4096, want%4096)
+		}
+	}
+	if len(at) != len(target) {
+		t.Errorf("%d pins laid, %d targets", len(at), len(target))
 	}
 }
 
@@ -1707,6 +1739,295 @@ func TestJITRegExpGlueExact(t *testing.T) {
 				}
 				if mode != "interpreter" && !c.inGo && r.jit.rxNative == 0 {
 					t.Errorf("%s: no call made by a native routine", c.fn)
+				}
+			}
+		})
+	}
+}
+
+// TestJITRegExpGlueCancellation verifies that all RegExp glue routines —
+// including global replace/replaceAll, global match, split, and non-NeverFails
+// single-match patterns — run natively when a runtime carries a cancellable
+// context or an abort channel (as cmd/qjs always does), and still honor
+// cancellation promptly mid-loop or inside a backtracking match.
+func TestJITRegExpGlueCancellation(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+function repLit(s, n)     { var r; for (var i = 0; i < n; i++) r = s.replace(/a/g, "X"); return r; }
+function repCode(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/([a-z]+)=(\d+)/g, "$2:$1"); return r; }
+function repWide(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/\w+/g, "[$&]"); return r; }
+function repAll(s, n)     { var r; for (var i = 0; i < n; i++) r = s.replaceAll(/ab/g, "Z"); return r; }
+function matchGlob(s, n)  { var m; for (var i = 0; i < n; i++) m = s.match(/\w+/g); return m ? m.join(",") : "null"; }
+function matchWide(s, n)  { var m; for (var i = 0; i < n; i++) m = s.match(/é/g); return m ? m.length : 0; }
+function splitCode(s, n)  { var a; for (var i = 0; i < n; i++) a = s.split(/\s+/); return a.join("|"); }
+function splitEmpty(s, n) { var a; for (var i = 0; i < n; i++) a = s.split(/(?:)/); return a.length; }
+function splitWide(s, n)  { var a; for (var i = 0; i < n; i++) a = s.split(/é/); return a.join("|"); }
+function pollRep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/(?:a|ab)+c/g, "X"); return r; }
+function execCode(s, n)   { var m; for (var i = 0; i < n; i++) m = /(\w+)=(\d+)/.exec(s); return m ? m[1] + ":" + m[2] : "null"; }
+function testCode(s, n)   { var b; for (var i = 0; i < n; i++) b = /\w+=\d+/.test(s); return b; }
+function searchCode(s, n) { var k; for (var i = 0; i < n; i++) k = s.search(/\d+/); return k; }
+function repSingle(s, n)  { var r; for (var i = 0; i < n; i++) r = s.replace(/(\w+)=(\d+)/, "$2:$1"); return r; }
+function backtrackExec(s, n)   { var r; for (var i = 0; i < n; i++) r = /(a+)+b/.exec(s); return r; }
+function backtrackTest(s, n)   { var r; for (var i = 0; i < n; i++) r = /(a+)+b/.test(s); return r; }
+function backtrackSearch(s, n) { var r; for (var i = 0; i < n; i++) r = s.search(/(a+)+b/); return r; }
+function backtrackRep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/(a+)+b/, "x"); return r; }
+`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+
+			// 1. Live cancellable context & open abort channel: every routine must
+			// take the native path (rxNative > 0) and return exact results.
+			for _, kind := range []string{"ctx", "abort"} {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				abort := make(chan struct{})
+				r := jitRuntimeForTest(t, Config{JIT: true})
+				r.SetJITWarmUp(1, 1)
+				if kind == "abort" {
+					r.SetAbort(abort)
+				} else {
+					r.SetContext(ctx)
+				}
+				if _, err := r.Run(compileForTest(t, src)); err != nil {
+					t.Fatal(err)
+				}
+				checks := []struct {
+					warm string
+					call string
+					want string
+				}{
+					{`repLit("abaca", 4)`, `repLit("abaca", 1)`, `XbXcX`},
+					{`repCode("a=1 b=22", 4)`, `repCode("a=1 b=22", 1)`, `1:a 22:b`},
+					{`repWide("café foo 42", 4)`, `repWide("café foo 42", 1)`, `[caf]é [foo] [42]`},
+					{`repAll("xabxabx", 4)`, `repAll("xabxabx", 1)`, `xZxZx`},
+					{`matchGlob("one two 3", 4)`, `matchGlob("one two 3", 1)`, `one,two,3`},
+					{`String(matchWide("café résumé", 4))`, `String(matchWide("café résumé", 1))`, `3`},
+					{`splitCode("a  b\tc", 4)`, `splitCode("a  b\tc", 1)`, `a|b|c`},
+					{`String(splitEmpty("baaa", 4))`, `String(splitEmpty("baaa", 1))`, `4`},
+					{`splitWide("aébéc", 4)`, `splitWide("aébéc", 1)`, `a|b|c`},
+					{`execCode("k=99", 4)`, `execCode("k=99", 1)`, `k:99`},
+					{`String(testCode("k=99", 4))`, `String(testCode("k=99", 1))`, `true`},
+					{`String(searchCode("abc42def", 4))`, `String(searchCode("abc42def", 1))`, `3`},
+					{`repSingle("a=1 b=2", 4)`, `repSingle("a=1 b=2", 1)`, `1:a b=2`},
+				}
+				for _, c := range checks {
+					warmFn := compileForTest(t, c.warm)
+					for range 4 {
+						v, err := r.Run(warmFn)
+						if err != nil {
+							t.Fatalf("%s/%s warmup: %v", kind, c.warm, err)
+						}
+						if got := v.String().Go(); got != c.want {
+							t.Fatalf("%s/%s: got %q, want %q", kind, c.warm, got, c.want)
+						}
+					}
+					callFn := compileForTest(t, c.call)
+					before := r.jit.rxNative
+					v, err := r.Run(callFn)
+					if err != nil {
+						t.Fatalf("%s/%s: %v", kind, c.call, err)
+					}
+					if got := v.String().Go(); got != c.want {
+						t.Fatalf("%s/%s: got %q, want %q", kind, c.call, got, c.want)
+					}
+					if r.jit.rxNative <= before {
+						t.Errorf("%s/%s: expected native routine hit (rxNative stayed %d, compiled=%d entries=%d leafFast=%d leafRefused=%d)", kind, c.call, before, r.jit.compiled, r.jit.entries, r.jit.leafFast, r.jit.leafRefused)
+					}
+				}
+			}
+
+			// 2. Mid-loop and backtracking cancellation: compile the wrappers first
+			// while uncancelled, then cancel ctx or close abort and run a call that
+			// exceeds interruptCounter (or checkInterval steps) inside the native
+			// routine and verify it stops with context.Canceled.
+			cancelCases := []struct {
+				name string
+				warm string
+				run  string
+			}{
+				{"repLit", `repLit("aaa", 4)`, `repLit("a".repeat(20000), 1)`},
+				{"repCode", `repCode("a=1 b=2", 4)`, `repCode("a=1 ".repeat(10000), 1)`},
+				{"repAll", `repAll("abab", 4)`, `repAll("ab".repeat(10000), 1)`},
+				{"matchGlob", `matchGlob("a b", 4)`, `matchGlob("a ".repeat(10000), 1)`},
+				{"splitCode", `splitCode("a b", 4)`, `splitCode("a ".repeat(10000), 1)`},
+				{"splitEmpty", `splitEmpty("aaa", 4)`, `splitEmpty("a".repeat(10000), 1)`},
+				{"pollRep", `pollRep("aaaaac", 4)`, `pollRep("aaaaaaaaac ".repeat(1000), 1)`},
+				{"backtrackExec", `backtrackExec("aaab", 4)`, `backtrackExec("a".repeat(28) + "c", 1)`},
+				{"backtrackTest", `backtrackTest("aaab", 4)`, `backtrackTest("a".repeat(28) + "c", 1)`},
+				{"backtrackSearch", `backtrackSearch("aaab", 4)`, `backtrackSearch("a".repeat(28) + "c", 1)`},
+				{"backtrackRep", `backtrackRep("aaab", 4)`, `backtrackRep("a".repeat(28) + "c", 1)`},
+			}
+			for _, kind := range []string{"ctx", "abort"} {
+				for _, tc := range cancelCases {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					abort := make(chan struct{})
+					r := jitRuntimeForTest(t, Config{JIT: true})
+					r.SetJITWarmUp(1, 1)
+					if kind == "abort" {
+						r.SetAbort(abort)
+					} else {
+						r.SetContext(ctx)
+					}
+					if _, err := r.Run(compileForTest(t, src)); err != nil {
+						t.Fatal(err)
+					}
+					warmFn := compileForTest(t, tc.warm)
+					for range 4 {
+						if _, err := r.Run(warmFn); err != nil {
+							t.Fatalf("%s/%s warm: %v", kind, tc.name, err)
+						}
+					}
+					if r.jit.rxNative == 0 {
+						t.Fatalf("%s/%s: warmup did not reach native routine", kind, tc.name)
+					}
+					runFn := compileForTest(t, tc.run)
+					// Arm cancellation before invoking the compiled routine; the
+					// outer wrapper executes < 10 instructions (far below
+					// interruptCheckInterval=4096) so entry reaches the native
+					// routine with r.stopped == nil and cancellation is caught
+					// natively by emitLoopTick or nativeLimit.
+					r.interruptCounter = 64
+					if kind == "ctx" {
+						cancel()
+					} else {
+						close(abort)
+					}
+					_, err := r.Run(runFn)
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("%s/%s: got err=%v, want context.Canceled", kind, tc.name, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A deadline stops a routine's match that would run for ever -- one entry
+// of its pattern's code, or a global loop -- over an ASCII subject and a
+// UTF-16 one, whether the routine meets it, its poll or Go, which makes the
+// call again.
+func TestJITRegExpGlueDeadline(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+function cexec(s, n)   { var r; for (var i = 0; i < n; i++) r = /(a+)+b/.exec(s); return r; }
+function ctest(s, n)   { var r; for (var i = 0; i < n; i++) r = /(a+)+b/.test(s); return r; }
+function csearch(s, n) { var r; for (var i = 0; i < n; i++) r = s.search(/(a+)+b/); return r; }
+function crep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/(a+)+b/, "x"); return r; }
+function crepg(s, n)   { var r; for (var i = 0; i < n; i++) r = s.replace(/(a+)+b/g, "x"); return r; }
+function cmatchg(s, n) { var r; for (var i = 0; i < n; i++) r = s.match(/(a+)+b/g); return r; }
+function csplit(s, n)  { var r; for (var i = 0; i < n; i++) r = s.split(/(a+)+b/); return r; }
+function preq(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/(\w)\d(?=x)/g, "y"); return r; }
+`
+	for _, name := range []string{"cexec", "ctest", "csearch", "crep", "crepg", "cmatchg", "csplit", "preq"} {
+		for _, wide := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/wide=%v", name, wide), func(t *testing.T) {
+				t.Parallel()
+				r := jitRuntimeForTest(t, Config{JIT: true})
+				r.SetJITWarmUp(1, 1)
+				if _, err := r.Run(compileForTest(t, src)); err != nil {
+					t.Fatal(err)
+				}
+				head := `""`
+				if wide {
+					head = `"é"`
+				}
+				subject := head + ` + "a".repeat(40) + "c"`
+				if name == "preq" {
+					// Matches of a few steps each, a required literal
+					// between them: the stop is found at the routine's
+					// poll or a tick, between matches.
+					subject = head + ` + "a1".repeat(200000)`
+				}
+				if _, err := r.Run(compileForTest(t, name+`(`+head+` + "aab", 4)`)); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+				defer cancel()
+				r.SetContext(ctx)
+				unwatch := watchStopForTest(r, ctx)
+				defer unwatch()
+				for range 1000 {
+					_, err := r.Run(compileForTest(t, name+`(`+subject+`, 1)`))
+					if errors.Is(err, context.DeadlineExceeded) {
+						return
+					}
+					if err != nil {
+						t.Fatalf("got %v, want context.DeadlineExceeded", err)
+					}
+					if name != "preq" {
+						t.Fatal("the match finished")
+					}
+				}
+				t.Fatal("never stopped")
+			})
+		}
+	}
+}
+
+// A stop leaves lastIndex and the legacy statics with the JIT as the
+// interpreter does (TestRegExpStopState): the routines that find it in a
+// global loop leave the last match's, as Go's loops do, after k matches by
+// the switch (jitTestConfig's rxStop beside testConfig's regexpStop), and
+// a match that backtracks for ever goes to Go, whose check finds it, with
+// nothing made. Each is compared with the Go table's, and the routines are
+// seen to have run.
+func TestJITRegExpStopState(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setJIT := func(r *Runtime, n int) { r.jitTest.rxStop = int64(n) }
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			setTestSwitch(t, func(s *testConfig) { s.regexpStop = 0 })
+			for _, c := range regexpStopCases {
+				for si, subject := range regexpStopSubjects {
+					pattern := `/([a-z])(\d)/g`
+					ks := []int{0, 1, 37}
+					if !c.global {
+						pattern, subject, ks = `/(a+)+b/`, `"a".repeat(40) + "c"`, []int{-1}
+						if si > 0 {
+							subject = `"é" + "a".repeat(40) + "c"`
+						}
+					}
+					src := regexpStopSrc(pattern, subject, c.call, c.global, c.split)
+					for _, k := range ks {
+						want := regexpStopWant(t, src, max(k, 0))
+						// The routines, and the Go leaves where the routines
+						// go to Go at once (goCallWork).
+						for _, leaves := range []bool{false, true} {
+							r := jitRuntimeForTest(t, Config{JIT: true})
+							r.SetJITWarmUp(1, 1)
+							if leaves {
+								r.jitTest.goCallWork = func() {}
+							}
+							err, got := regexpStopRun(t, r, src, `run("a1b2c3", 4); run("é1b2", 4)`, `run(s, 1)`, k, setJIT)
+							if err != context.Canceled.Error() || got != want {
+								t.Errorf("%s/%d/k=%d/leaves=%v: %s, %s; want context canceled, %s", c.name, si, k, leaves, err, got, want)
+							}
+							stops := r.jit.rx != nil && r.jit.rx.stops != 0
+							if !leaves && c.global && c.name != "replaceFn" && k > 0 && !stops {
+								t.Errorf("%s/%d/k=%d: no routine found the stop", c.name, si, k)
+							}
+						}
+					}
 				}
 			}
 		})

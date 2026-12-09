@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // replaceFlatTestSrc replaces with patterns global and not, sticky, folded,
@@ -187,6 +188,212 @@ func TestRegExpMatchAllASCII(t *testing.T) {
 			if got[0] != got[1] {
 				t.Errorf("%s at %d ticks: %s, execMatchAll's %s", c.re, ticks, got[0], got[1])
 			}
+		}
+	}
+}
+
+// regexpStopCases are the calls a stop test stops: each case's call, of
+// re over x, made by run, a loop that makes it n times, and by once, which
+// makes it; global says it is a loop of matches, which the switch stops
+// (testConfig.regexpStop), and split that re's lastIndex is not its to
+// write.
+var regexpStopCases = []struct {
+	name, call    string
+	global, split bool
+}{
+	{"match", `x.match(re)`, true, false},
+	{"replace", `x.replace(re, "$2$1")`, true, false},
+	{"replaceFn", `x.replace(re, function (m, a, b) { return b + a; })`, true, false},
+	{"replaceAll", `x.replaceAll(re, "$2$1")`, true, false},
+	{"split", `x.split(re)`, true, true},
+	{"exec", `re.exec(x)`, false, false},
+	{"test", `re.test(x)`, false, false},
+}
+
+// regexpStopSrc is a stop test's script for a case: re and the subject s,
+// run and once, the state a stop is judged by (state: lastIndex and every
+// legacy static) and what it is to be after k matches (want, from k matches
+// made one by one by exec, of a RegExp of re's own, where the call is a
+// loop's: lastIndex past the k-th match, or 0 where none was made, and the
+// statics the k-th's; where k is 0, or the call one match, the state before
+// the call).
+func regexpStopSrc(pattern, subject, call string, global, split bool) string {
+	return fmt.Sprintf(`
+var re = %s, s = %s, global = %v, split = %v;
+function run(x, n) { var r; for (var i = 0; i < n; i++) r = %s; return r; }
+function once(x) { return %s; }
+function state() {
+	var st = [re.lastIndex, RegExp.input === s ? "s" : RegExp.input, RegExp.lastMatch, RegExp.lastParen,
+		RegExp.leftContext.length, RegExp.rightContext.length];
+	for (var i = 1; i <= 9; i++) st.push(RegExp["$" + i]);
+	return st.join("|");
+}
+function prep() { re.lastIndex = 3; /(z)z/.exec("xzzx"); }
+function want(k) {
+	prep();
+	if (!global || k === 0) {
+		if (global && !split) re.lastIndex = 0;
+		return state();
+	}
+	var copy = new RegExp(re.source, re.flags.replace("g", "") + "g"), m;
+	for (var i = 0; i < k; i++) m = copy.exec(s);
+	if (!split) re.lastIndex = copy.lastIndex;
+	return state();
+}
+`, pattern, subject, global, split, call, call)
+}
+
+// regexpStopRun stops a call of a fresh runtime r, its script src run and
+// warmed up by warm: where k is not below 0, after k matches by the switch
+// (testConfig.regexpStop, and the JIT's copy by setJIT), its abort channel
+// open, and otherwise by a closed one, where the matcher's check first
+// finds it. It gives back the
+// call's error and the state after it.
+func regexpStopRun(t *testing.T, r *Runtime, src, warm, call string, k int, setJIT func(*Runtime, int)) (string, string) {
+	t.Helper()
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	if warm != "" {
+		for range 4 {
+			if _, err := r.Run(compileForTest(t, warm)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := r.Run(compileForTest(t, `prep()`)); err != nil {
+		t.Fatal(err)
+	}
+	fn := compileForTest(t, call)
+	abort := make(chan struct{})
+	if k < 0 {
+		close(abort)
+	}
+	r.SetAbort(abort)
+	if k >= 0 {
+		r.test.regexpStop = k + 1
+		if setJIT != nil {
+			setJIT(r, k+1)
+		}
+	}
+	r.interruptCounter, r.backEdges = 1<<30, 1<<30
+	_, err := r.Run(fn)
+	r.test.regexpStop = 0
+	if setJIT != nil {
+		setJIT(r, 0)
+	}
+	r.SetAbort(nil)
+	r.ClearStop()
+	v, serr := r.Run(compileForTest(t, `state()`))
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	return fmt.Sprint(err), v.String().Go()
+}
+
+// regexpStopWant is the state a stop after k matches is to leave (want).
+func regexpStopWant(t *testing.T, src string, k int) string {
+	t.Helper()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.Run(compileForTest(t, fmt.Sprintf(`want(%d)`, k)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.String().Go()
+}
+
+// regexpStopSubjects are the subjects of the stop tests: ASCII, and UTF-16.
+var regexpStopSubjects = []string{`"a1b2c3d4e5f6g7h8i9j0".repeat(50)`, `"é" + "a1b2c3d4e5f6g7h8i9j0".repeat(50)`}
+
+// A stop leaves lastIndex and the legacy statics as the specification's
+// steps leave them where the stop lands, the same on every path a call
+// takes -- the built-in's loop with a frame (once), a leaf without one, a
+// pure body's (run), the native handlers' and the Go table's -- and so on
+// every tier (TestJITRegExpStopState): those of the last match a global
+// loop made, and lastIndex past it, or, where it made none or the call is
+// of one match, as they were before the call (with lastIndex 0, which a
+// global match and replace write first). The switch stops a global loop
+// after k matches; one match is stopped by its check, in a match that
+// backtracks for ever.
+func TestRegExpStopState(t *testing.T) {
+	t.Parallel()
+	setTestSwitch(t, func(s *testConfig) { s.regexpStop = 0 })
+	for _, c := range regexpStopCases {
+		for si, subject := range regexpStopSubjects {
+			pattern := `/([a-z])(\d)/g`
+			ks := []int{0, 1, 37}
+			if !c.global {
+				pattern, subject, ks = `/(a+)+b/`, `"a".repeat(40) + "c"`, []int{-1}
+				if si > 0 {
+					subject = `"é" + "a".repeat(40) + "c"`
+				}
+			}
+			src := regexpStopSrc(pattern, subject, c.call, c.global, c.split)
+			for _, k := range ks {
+				want := regexpStopWant(t, src, max(k, 0))
+				for _, native := range []bool{false, true} {
+					for _, call := range []string{"once(s)", "run(s, 1)"} {
+						r := newTestRuntime(t, nativeConfig(native))
+						err, got := regexpStopRun(t, r, src, "", call, k, nil)
+						r.Close()
+						if err != context.Canceled.Error() || got != want {
+							t.Errorf("%s/%d/k=%d/native=%v/%s: %s, %s; want context canceled, %s", c.name, si, k, native, call, err, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// A deadline leaves lastIndex and the statics at one of the states the
+// specification's steps reach: as they were before the call, or those of
+// the j-th match of a global loop for some j (regexpStopSrc's want) -- here
+// at most the hundredth, past which the loop meets a match that would
+// backtrack for ever, where a deadline lands at the latest. Where it lands
+// before is the machine's: a test under load or an emulator may see it
+// before the call's first step.
+func TestRegExpDeadlineState(t *testing.T) {
+	t.Parallel()
+	for _, c := range regexpStopCases[:5] {
+		src := regexpStopSrc(`/(c)|(a+)+b/g`, `"c".repeat(100) + "a".repeat(40) + "d"`, c.call, true, c.split)
+		ok := map[string]bool{}
+		{
+			r := newTestRuntime(t, Config{})
+			v, err := r.Run(compileForTest(t, src+`var out = []; for (var j = 0; j <= 100; j++) out.push(want(j)); prep(); out.push(state()); out.join("\n")`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, st := range strings.Split(v.String().Go(), "\n") {
+				ok[st] = true
+			}
+			r.Close()
+		}
+		for _, native := range []bool{false, true} {
+			r := newTestRuntime(t, nativeConfig(native))
+			if _, err := r.Run(compileForTest(t, src+`prep();`)); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			r.SetContext(ctx)
+			unwatch := watchStopForTest(r, ctx)
+			_, err := r.Run(compileForTest(t, `once(s)`))
+			unwatch()
+			cancel()
+			r.SetContext(nil)
+			r.ClearStop()
+			v, serr := r.Run(compileForTest(t, `state()`))
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || !ok[v.String().Go()] {
+				t.Errorf("%s/native=%v: %v, %s; want the deadline and a state of the steps'", c.name, native, err, v.String().Go())
+			}
+			r.Close()
 		}
 	}
 }

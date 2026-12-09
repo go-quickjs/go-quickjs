@@ -54,9 +54,18 @@ type amd64Masm struct {
 
 func newAMD64Masm() *amd64Masm { return &amd64Masm{} }
 
-func (m *amd64Masm) NewLabel() label         { return label(m.a.NewLabel()) }
-func (m *amd64Masm) Bind(l label)            { m.a.Bind(amd64.Label(l)) }
-func (m *amd64Masm) Align(n int)             { m.a.Align(n) }
+func (m *amd64Masm) NewLabel() label { return label(m.a.NewLabel()) }
+func (m *amd64Masm) Bind(l label)    { m.a.Bind(amd64.Label(l)) }
+func (m *amd64Masm) Align(n int)     { m.a.Align(n) }
+
+// Pad lays n bytes of NOPs.
+func (m *amd64Masm) Pad(n int) {
+	for n > 0 {
+		k := min(n, 9)
+		m.a.Nop(k)
+		n -= k
+	}
+}
 func (m *amd64Masm) Offset(l label) int      { return m.a.Offset(amd64.Label(l)) }
 func (m *amd64Masm) Finish() ([]byte, error) { return m.a.Finish() }
 

@@ -128,7 +128,9 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int) ([]i
 		}
 		first := len(spans)
 		var next int
-		spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
+		if err = r.regexpLoopStop(false); err == nil {
+			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
+		}
 		if errors.Is(err, regexp.ErrComplexity) {
 			err = r.throwError(errSyntax, "%s", err.Error())
 		}

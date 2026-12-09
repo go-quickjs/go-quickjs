@@ -32,7 +32,9 @@ import (
 // made (errRegExpLeafAgain), which the interpreter and native code take for
 // a leaf's call refused and make again with a frame, which throws -- the
 // budget's failure remembered (regexpLeaf's spent), so that the match is not
-// made twice. Any other primitive's match is the built-in's own, which
+// made twice. A match that meets a stop errs with the stop (leafAgain),
+// nothing made, as the built-in's would leave it; the call made again with
+// a frame stops at its first tick. Any other primitive's match is the built-in's own, which
 // throws where it fails, and so a leaf's only where its pattern's match is a
 // search that never fails (regexp's NeverFails). test calls the RegExp's
 // exec, which must be the built-in, read as execIsBuiltin reads it. What the
@@ -162,6 +164,18 @@ func (l *regexpLeaf[_]) spend(re *regexp.Regexp, s *String, start int) {
 // which throws.
 var errRegExpLeafAgain = errors.New("regexp: a leaf's match made again with a frame")
 
+// leafAgain is a RegExp leaf's error where its call is to be made again
+// with a frame (errRegExpLeafAgain) -- or, where the runtime is stopped,
+// the stop itself: what the leaf made before it met the stop it leaves as
+// the built-in's own loop leaves it, and the call made again with a frame
+// stops at its first tick.
+func (r *Runtime) leafAgain() error {
+	if r.stopped != nil {
+		return r.stopped
+	}
+	return errRegExpLeafAgain
+}
+
 // match is exec's or test's function (funcData.native): the built-in's
 // own, slow, for anything but a string matched by a RegExp whose lastIndex
 // is a number -- and, for test, whose exec is the built-in -- which it
@@ -196,9 +210,12 @@ func (l *regexpLeaf[_]) match(r *Runtime, this Value, args []Value) (Value, erro
 // would match, errs with nothing made (errRegExpLeafAgain), to be made as
 // any other call is.
 func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Object, reuse execReuseCall, once bool) (Value, error) {
+	if once && r.stopped != nil {
+		return Undefined, r.stopped
+	}
 	if len(args) == 0 || !args[0].IsString() || !this.IsObject() {
 		if once {
-			return Undefined, errRegExpLeafAgain
+			return Undefined, r.leafAgain()
 		}
 		return l.slow(r, this, args)
 	}
@@ -208,7 +225,7 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 		once && (o.shape == nil || len(o.shape.keys) == 0 || o.shape.keys[0].key != atomLastIndex ||
 			d.re.Flags()&(regexp.FlagGlobal|regexp.FlagSticky) != 0 && o.shape.keys[0].flags&propWritable == 0) {
 		if once {
-			return Undefined, errRegExpLeafAgain
+			return Undefined, r.leafAgain()
 		}
 		return l.slow(r, this, args)
 	}
@@ -226,7 +243,7 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 		// evaluated again, a leaf's call in it made anew, as often as pure
 		// calls nest it -- it errs again, without matching again.
 		if !l.framed(r) {
-			return Undefined, errRegExpLeafAgain
+			return Undefined, r.leafAgain()
 		}
 		l.spent.source, l.spent.s = "", nil
 		return l.failed(r, regexp.ErrComplexity)
@@ -246,7 +263,7 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 			if check == nil && errors.Is(err, regexp.ErrComplexity) {
 				l.spend(re, s, 0)
 			}
-			return Undefined, errRegExpLeafAgain
+			return Undefined, r.leafAgain()
 		}
 		return l.failed(r, err)
 	}
@@ -302,7 +319,7 @@ func (l *regexpLeaf[_]) stateful(r *Runtime, o *Object, d *regexpData, s *String
 		if check == nil && l.spent.s != nil && l.spends(re, s, start) {
 			// As match's: a call without a frame found it past the budget.
 			if !l.framed(r) {
-				return Undefined, errRegExpLeafAgain
+				return Undefined, r.leafAgain()
 			}
 			l.spent.source, l.spent.s = "", nil
 			return l.failed(r, regexp.ErrComplexity)
@@ -315,7 +332,7 @@ func (l *regexpLeaf[_]) stateful(r *Runtime, o *Object, d *regexpData, s *String
 				if check == nil && errors.Is(err, regexp.ErrComplexity) {
 					l.spend(re, s, start)
 				}
-				return Undefined, errRegExpLeafAgain
+				return Undefined, r.leafAgain()
 			}
 			return l.failed(r, err)
 		}

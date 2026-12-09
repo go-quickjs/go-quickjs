@@ -203,6 +203,12 @@ type jitTestConfig struct {
 	// goCallWork, if set, is called at each of native code's calls of Go
 	// but a leaf's, which it sends through jitHostCall's dispatch.
 	goCallWork func()
+	// rxStop is testConfig's regexpStop for the RegExp routines, which
+	// read it at the entry of a global loop where the runtime can be
+	// interrupted (regexpgen's emitInterruptSetup) and set the interrupt
+	// counter by it, whose run out the routine's tick stops the runtime at
+	// (jitRegExpRefill's jitRxRefillTick).
+	rxStop int64
 	// callUnlearned, if set, is asked at each host exit (jitRegLeft),
 	// before Go runs its instruction: true has Go run it learning nothing
 	// of a call there -- not its function, not that it left again -- for

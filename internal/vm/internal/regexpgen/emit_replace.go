@@ -6,7 +6,7 @@ import "math"
 // returning r0 = dst + len. Clobbers r1, r2, r3; preserves rRX and r4..r11.
 func (e *emitter) emitCopyBytes() {
 	m := e.m
-	m.Bind(e.copyBytesSub)
+	e.pin("copyBytesSub", e.copyBytesSub)
 	copy8 := m.NewLabel()
 	copy1 := m.NewLabel()
 	done := m.NewLabel()
@@ -60,7 +60,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	replaceCommon := m.NewLabel()
 
 	m.Align(16)
-	m.Bind(lReplace)
+	e.pin("replace", lReplace)
 	m.MovImm(r7, 0)
 	m.Jmp(replaceCommon)
 
@@ -252,38 +252,11 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jcc(condE, e.bail)
 	m.Bind(repAllOK)
 
-	// Interrupt / deadline check:
-	// If r.abort != nil or r.ctx has a cancellation channel, bail on global
-	// (tick checks between matches) or non-NeverFailsA.
-	noInt := m.NewLabel()
-	hasInt := m.NewLabel()
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, hasInt)
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Bind(hasInt)
-	m.OpImm(aluTest, r9, e.flagGlobal, false)
-	m.Jcc(condNE, e.bail)
-	repChkWideNF := m.NewLabel()
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condNE, repChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFA)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Jmp(noInt)
-	m.Bind(repChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFW)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Bind(noInt)
+	// Interrupt / deadline check: when r.abort != nil or r.ctx is cancellable,
+	// tick between global matches.
+	e.emitInterruptSetup(true, loopIfGlobal, "replaceSetup")
+	replaceStopped := m.NewLabel()
+	e.stopTo = replaceStopped
 
 	// Initial start position:
 	// Global -> 0. Non-global sticky -> ToLength(lastIndex). Non-global non-sticky -> 0.
@@ -718,6 +691,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r11, rRX, e.offRxSavePos)
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condA, matchEnd) // pos > subjLen -> done
+	e.emitLoopTick(true, true)
 
 	// Check spans room: spansUsed + width <= spansCap; grow dynamically if needed.
 	m.Load(r0, rRX, e.offRxSaveIdx) // r0 = spansUsed
@@ -2081,4 +2055,10 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 	m.MovImm(r8, e.stringBits)
 	m.Jmp(e.giveAndReturn)
+
+	e.cold = append(e.cold, func() {
+		m.Bind(replaceStopped)
+		e.emitStopped(true)
+	})
+	e.stopTo = e.bail
 }

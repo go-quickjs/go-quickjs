@@ -53,6 +53,7 @@ func newARM64Masm() *arm64Masm { return &arm64Masm{} }
 func (m *arm64Masm) NewLabel() label         { return label(m.a.NewLabel()) }
 func (m *arm64Masm) Bind(l label)            { m.a.Bind(arm64.Label(l)) }
 func (m *arm64Masm) Align(n int)             {}
+func (m *arm64Masm) Pad(n int)               {}
 func (m *arm64Masm) Offset(l label) int      { return m.a.Offset(arm64.Label(l)) }
 func (m *arm64Masm) Finish() ([]byte, error) { return m.a.Finish() }
 

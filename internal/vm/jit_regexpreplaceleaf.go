@@ -34,12 +34,15 @@ import (
 // which a match that is not global reads, is a number, which ToLength
 // converts calling nothing. It makes the matches, lastIndex and the legacy
 // statics as the replace does, its matches collected without exec's frame
-// and without making an error: where a match fails -- runs out of its
-// step budget, or meets the check's interrupt -- or a tick between matches
-// finds the runtime stopped, the leaf errs with nothing made
-// (errRegExpLeafAgain), having written at most lastIndex 0, which a global
-// replace writes first, and the call is made again with a frame, which
-// throws. A match past the step budget is then made twice, once each way.
+// and without making an error: where a match runs out of its step budget,
+// the leaf errs with nothing made (errRegExpLeafAgain), having written at
+// most lastIndex 0, which a global replace writes first, and the call is
+// made again with a frame, which throws; a match past the step budget is
+// then made twice, once each way. Where a tick between matches or a
+// match's check finds the runtime stopped, the leaf leaves lastIndex and
+// the statics as the replace's own loop does, those of the last match it
+// made, and errs with the stop; the call made again with a frame stops at
+// its first tick, before any step.
 // Where nothing reads the result but, at most, whether it is truthy
 // (abi.GoCallState's Unused), the leaf makes no string: one as truthy as
 // it would have been stands for it (deadReplaced).
@@ -63,12 +66,16 @@ var jitReplaceLeafs = [2]jitReplaceLeaf[struct{}]{{}, {dead: true}}
 
 // native is the leaf's function, its check passed: the replace of this by
 // args[0] with the template args[1], as regExpReplace makes it, without a
-// frame, erring with nothing made where a match fails (errRegExpLeafAgain).
+// frame, erring with nothing made where a match fails (errRegExpLeafAgain)
+// and with the stop where the runtime is stopped.
 func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
 	s, rx, tv := this.String(), args[0], args[1].String()
 	o := rx.Object()
 	d := o.dataOf().(*regexpData)
 	re := d.re
+	if r.stopped != nil {
+		return Undefined, r.jitRxStopped(o, d, s)
+	}
 	var check func() error
 	if (r.abort != nil || r.ctx != nil && r.ctx.Done() != nil) && !re.NeverFails(s.ascii) {
 		check = r.checkInterruptNow
@@ -82,7 +89,10 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 	}
 	if err != nil {
 		r.giveSpans(spans)
-		return Undefined, errRegExpLeafAgain
+		if r.stopped != nil {
+			return Undefined, r.stopped
+		}
+		return Undefined, r.leafAgain()
 	}
 	width := 2 * (re.GroupCount() + 1)
 	var v Value
@@ -104,50 +114,60 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 // code point under u or v, a tick before each after the first -- but
 // without exec's frame and without making an error: a match's or a tick's
 // is given back as it is. lastIndex stays 0, where execMatchAll leaves it,
-// and the legacy statics are the last match's.
+// and the legacy statics are the last match's. Where the runtime is found
+// stopped -- by a tick, or by a match's check -- lastIndex and the statics
+// are left as execMatchAll leaves them, those of the last match made, and
+// the stop given back.
 func jitReplaceMatches[_ any](r *Runtime, o *Object, d *regexpData, s *String, spans []int, check func() error) ([]int, error) {
 	re := d.re
 	if err := r.setLastIndex(o, Int(0)); err != nil {
 		return spans, err
 	}
-	first := len(spans)
-	if s.ascii {
-		var err error
-		if spans, _, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick); err != nil {
-			return spans, err
-		}
-	} else {
+	first, next := len(spans), 0
+	err := r.regexpLoopStop(false)
+	if err == nil && s.ascii {
+		spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
+	} else if err == nil {
 		j := subjectOf(s)
 		unicode := re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
-		for pos := 0; pos <= j.len(); {
+		for next <= j.len() {
 			if len(spans) > first {
-				if err := r.tick(); err != nil {
-					return spans, err
+				if err = r.tick(); err != nil {
+					break
 				}
 			}
-			start := pos
+			start := next
 			if unicode && j.inPair(start) {
 				start--
 			}
-			caps, err := j.match(re, r.capsBuf, start, check)
+			var caps []int
+			caps, err = j.match(re, r.capsBuf, start, check)
 			if caps != nil {
 				r.capsBuf = caps
 			}
-			if err != nil {
-				return spans, err
-			}
-			if caps == nil {
+			if err != nil || caps == nil {
 				break
 			}
 			spans = append(spans, caps...)
-			pos = caps[1]
+			next = caps[1]
 			if caps[0] == caps[1] {
-				pos = j.advance(pos, unicode)
+				next = j.advance(next, unicode)
 			}
 		}
 	}
+	width := 2 * (re.GroupCount() + 1)
+	if err != nil {
+		if r.stopped != nil {
+			if serr := r.setLastIndex(o, Int(next)); serr != nil {
+				return spans, serr
+			}
+			if len(spans) > first {
+				r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
+			}
+		}
+		return spans, err
+	}
 	if len(spans) > first {
-		width := 2 * (re.GroupCount() + 1)
 		r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
 	}
 	return spans, nil
