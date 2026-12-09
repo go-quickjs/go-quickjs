@@ -1598,7 +1598,6 @@ internal/vm/realm_collect_test.go TestRealmKeptByAnotherRealm
 internal/vm/realm_collect_test.go TestRealmKeptByWhatItMade
 internal/vm/reg_apply_test.go TestRegApplyArgs
 internal/vm/reg_bitwise_test.go TestRegBitwiseToInt32
-internal/vm/reg_caches_test.go TestRegNativeCaches
 internal/vm/reg_callrelease_test.go TestRegCallCachesReleasedAtTurnEnd
 internal/vm/reg_callrelease_test.go TestRegCallFeedbackOutlivesTurn
 internal/vm/reg_farjump_test.go TestAsmFarBranches

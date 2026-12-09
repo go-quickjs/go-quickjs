@@ -15,10 +15,21 @@ import (
 // end up the same (RegCacheDigest): the native fast paths and the Go
 // handlers they leave to fill them alike. Where the build has no native
 // handlers both runs are the Go table's.
+//
+// The collector is held off for both runs: the layout tree's sweeps
+// (sweepShapes) count the layouts whose weak transitions a collection has
+// not cleared, and sweep again only once one has run, so where collections
+// land decides whether dict_past_cap_inline's objects, made once the tree
+// is full, find room in it -- shared layouts, a site of one entry -- or are
+// given layouts of their own. A run beside other test processes, as CI's
+// native boundary runs it under checkptr, had one run's collections land
+// before that test and the other's not.
 func TestRegNativeCaches(t *testing.T) {
+	// Serial: holds the collector (holdCollector).
 	if testing.Short() {
 		t.Skip("runs the micro-benchmarks twice")
 	}
+	holdCollector(t)
 	tests, work, err := v8bench.Corpus("micro", "")
 	if err != nil {
 		t.Fatal(err)
