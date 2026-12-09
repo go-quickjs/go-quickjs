@@ -122,13 +122,18 @@ func TestJITUnwoundLevelRecordKeepsCallersFrame(t *testing.T) {
 	}
 }
 
-// TestJITUnwoundLevelRecordCollected collects at every record an
+// TestJITUnwoundLevelRecordCollected collects at every sixteenth record an
 // unwinding writes, while the level runs and its caller's slots are kept
 // only with the unwinding (jitUnwind's under): what they held, references
 // among them, is there to put back, and the answers are the
 // interpreter's.
 func TestJITUnwoundLevelRecordCollected(t *testing.T) {
-	t.Parallel()
+	// Serial: it collects (runtime.GC) 216 times, each a cycle over the
+	// whole process's heap. Beside the parallel tests -- 3 to 4 GB of heap
+	// on an Apple M5 Max, the native and checkptr legs at once -- the
+	// collections were all but 0.04 s of its 47.7 s, and on a CI runner
+	// they ran past the package's 40-minute timeout; alone, all 216 take
+	// a third of a second.
 	if !jitSSABackend || !blArch() {
 		t.Skip("no SSA backend or no baseline code on this architecture")
 	}
