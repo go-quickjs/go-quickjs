@@ -34,8 +34,9 @@ const jitWorkUpdate = "QUICKJS_JIT_WORK"
 // asm.js suites, which only a run of -jitcompile showed.
 //
 // The measures are work, not time, the same on every machine: of the SSA,
-// the bytes its build and Optimize allocate and how many values and blocks
-// Optimize leaves; of the backend, for amd64 and for arm64 both, each
+// the bytes its build and Optimize allocate, how many values and blocks
+// Optimize leaves and the holder sets' steps (ssa.Func's HolderSteps); of
+// the backend, for amd64 and for arm64 both, each
 // compiled on any host from the same SSA, each phase's steps in the loops
 // whose length is not the item's own (mir.Times' Steps) and the bytes it
 // allocates; and the bytes each phase allocates in workspaces the same
@@ -200,6 +201,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"loops", linearLoopsSource, plain},
 		{"groups", linearGroupsSource, plain},
 		{"peel", jitWorkPeelSource, plain},
+		{"holders", jitWorkHoldersSource, jitWorkHoldersArgs},
 	}
 	var items []jitWorkItem
 	for _, sh := range shapes {
@@ -281,6 +283,44 @@ func jitWorkBuild(t *testing.T, r *Runtime, p *ir.Program, cl *closure, c *regCo
 // each reading three properties of its argument, two shapes of which it
 // has met: each callee is inlined, and its frame copied for the loop's
 // peeled turn (peel.go's cloneOne), whose build asks of the same
+// jitWorkHoldersSource is n values read from cells whose objects only
+// cells hold (ssa's Holder): a property of a property, its holder's cell
+// then stored over, and an element of a split's array, a call's result,
+// across the next split -- the holder sets' work, which a walk for each
+// value at each store had made superlinear.
+func jitWorkHoldersSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s(o, p, t, rounds) {\nvar s = 0;\nfor (var r = 0; r < rounds; r++) {\n", name)
+	for i := range n / 12 {
+		fmt.Fprintf(&b, "var a%d = o.p.q;\no.p = p;\nvar b%d = t.split(',')[0];\nvar c%d = t.split(',')[1];\n", i, i, i)
+		fmt.Fprintf(&b, "s = s + a%d.length + b%d.length + c%d.length;\no.p = o.r;\n", i, i, i)
+	}
+	b.WriteString("}\nreturn s;\n}\n")
+	return b.String()
+}
+
+// jitWorkHoldersArgs are jitWorkHoldersSource's arguments: {p: {q}, r:
+// {q}}, {q} and a string to split.
+func jitWorkHoldersArgs(r *Runtime) []Value {
+	inner := func(q string) Value {
+		o := Obj(r.NewObject())
+		if err := r.SetProp(o, r.Intern("q"), Str(NewString(q))); err != nil {
+			panic(err)
+		}
+		return o
+	}
+	o := Obj(r.NewObject())
+	for _, kv := range []struct {
+		k string
+		v Value
+	}{{"p", inner("ab")}, {"r", inner("cd")}} {
+		if err := r.SetProp(o, r.Intern(kv.k), kv.v); err != nil {
+			panic(err)
+		}
+	}
+	return []Value{o, inner("ef"), Str(NewString("gh,ij")), Float(2)}
+}
+
 // property sites what the callee's asks.
 func jitWorkPeelSource(name string, n int) string {
 	var b strings.Builder
@@ -322,6 +362,10 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			put(it.name, "ssa optimize bytes", a2-a1)
 			put(it.name, "ssa values", int64(f.NumValues()))
 			put(it.name, "ssa blocks", int64(len(f.Blocks)))
+			// The holder sets' dataflow (ssa's NewHolderSets), each
+			// cell and phi of cells a round, which its per-query walk
+			// had been superlinear in: zlib's compiles 50 times as long.
+			put(it.name, "ssa holder steps", int64(f.HolderSteps))
 		}
 		tm := &mir.Times{Clock: alloc}
 		o := opts

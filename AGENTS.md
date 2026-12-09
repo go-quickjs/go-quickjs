@@ -960,7 +960,8 @@ fails in CI without anyone timing it. Its corpus is a function of each of
 `TestJITCompileLinear`'s shapes at 400 values and the micro-benchmarks'
 asm.js kernels, each compiled for amd64 and arm64 on any host from the
 same SSA. Its measures are work, not time: the bytes the SSA's build and
-Optimize allocate and the values and blocks Optimize leaves, and each
+Optimize allocate, the values and blocks Optimize leaves and the steps
+of its holder sets (`ssa.Func`'s `HolderSteps`), and each
 backend phase's steps (`mir.Times`' Steps, the loops whose length is not
 the item's own) and bytes, with the collector off. A count of steps,
 values or blocks must be within 10% of the record either way, and one of

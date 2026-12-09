@@ -60,11 +60,36 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	var ph keepPhis
 	var joins []joinSaves
 	room := f.keepLimit() - f.Keeps
+	// own marks, by value ID, the values a store may write the cell of,
+	// which are kept where they are made: a holder of them is its copy
+	// then, as one kept already is, whose keep cell holds it while what
+	// was read from it is used (mir's colorKeeps) and which no store
+	// writes, and what holds it is no value's holder (NewHolderSets' stop).
+	var own []bool
+	var roots []*Value
 	for i, s := range stores {
-		key := anyKey
-		if s.Op == OpPropWrite {
-			key = s.Key
+		for _, c := range live[i] {
+			if c.Op != OpKept && mayBeHeld(c.Shadow) {
+				roots = f.appendValue(roots, c.Shadow)
+			}
 		}
+		if checkedJoin(s) {
+			continue
+		}
+		for _, c := range live[i] {
+			if c.Op != OpKept && a.storeMay(s, storeKey(s), c.Shadow) {
+				if own == nil {
+					own = f.bools(f.nextID)
+				}
+				own[c.ID] = true
+			}
+		}
+	}
+	hs := NewHolderSets(f, roots, func(h *Value) bool {
+		return h.Op == OpKept || own != nil && h.ID < len(own) && own[h.ID]
+	})
+	for i, s := range stores {
+		key := storeKey(s)
 		from := len(order)
 		checked := checkedJoin(s)
 		var saves []*Value
@@ -72,26 +97,23 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 			if c.Op == OpKept || kept != nil && kept[c.ID] {
 				continue
 			}
-			var may bool
-			switch {
-			case s.Op == OpBigBox || allocOnly(s):
-				// A pool's object made, a BigInt boxed: it writes its
-				// result's cell alone.
-				may = a.mayOwnCell(s, c.Shadow)
-			case popsElement(s):
-				// An element popped: its cell, and the result's.
-				may = a.mayElemCell(s, c.Shadow)
-			case s.Op == OpCall:
-				may = a.mayCall(s, c.Shadow)
-			case s.Op == OpElemStore || s.Op == OpElemWrite:
-				may = a.mayElem(c.Shadow)
-			default:
-				may = a.may(key, c.Shadow)
+			// The store may write c's cell, or the cell of an object
+			// that holds it (Holder): c's object, no longer reachable,
+			// could be collected while c is used. A deep call's check
+			// compares c's own cell alone, so c held is kept on every path.
+			mine := a.storeMay(s, key, c.Shadow)
+			held := false
+			if !mine || checked {
+				for _, r := range hs.Of(c.Shadow) {
+					if held = a.storeMay(s, key, r.Shadow); held {
+						break
+					}
+				}
 			}
-			if !may {
+			if !mine && !held {
 				continue
 			}
-			if checked {
+			if checked && !held {
 				saves = append(saves, c)
 				continue
 			}
@@ -101,11 +123,9 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 			kept[c.ID] = true
 			order = append(order, c)
 		}
-		if checked {
-			if len(saves) != 0 {
-				joins = append(joins, joinSaves{call: s, saves: saves})
-			}
-			continue
+		joined := checked && len(saves) != 0
+		if joined {
+			joins = append(joins, joinSaves{call: s, saves: saves})
 		}
 		if len(order) == from {
 			continue
@@ -125,8 +145,12 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 			f.Unsafe = "keep cells run out at a BigInt's box"
 		}
 		if s.Op == OpCall && s.IC != nil {
-			// Not kept, the references could be lost: Go makes the call.
+			// Not kept, the references could be lost: Go makes the call,
+			// and no deep call's path is checked.
 			s.IC.Calls = nil
+			if joined {
+				joins = joins[:len(joins)-1]
+			}
 		}
 	}
 	if len(order) == 0 {
@@ -159,6 +183,32 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	}
 	mendShadows(f, kept, order, made)
 	return true, stores, live
+}
+
+// storeKey is the key of what store s writes: a property's, or any.
+func storeKey(s *Value) uint32 {
+	if s.Op == OpPropWrite {
+		return s.Key
+	}
+	return anyKey
+}
+
+// storeMay reports whether store s, of key, may write the cell at sh.
+func (a *aliases) storeMay(s *Value, key uint32, sh *Value) bool {
+	switch {
+	case s.Op == OpBigBox || allocOnly(s):
+		// A pool's object made, a BigInt boxed: it writes its result's
+		// cell alone.
+		return a.mayOwnCell(s, sh)
+	case popsElement(s):
+		// An element popped: its cell, and the result's.
+		return a.mayElemCell(s, sh)
+	case s.Op == OpCall:
+		return a.mayCall(s, sh)
+	case s.Op == OpElemStore || s.Op == OpElemWrite:
+		return a.mayElem(sh)
+	}
+	return a.may(key, sh)
 }
 
 // mendShadows gives the phis whose operands keepWhereMade kept their

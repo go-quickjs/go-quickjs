@@ -1418,6 +1418,10 @@ type Func struct {
 	Peel      PeelCounts
 	Hoisted   int
 	LicmSteps int
+	// HolderSteps are the steps of the holder sets' dataflow
+	// (NewHolderSets): each cell or phi of cells looked at, each holder
+	// added, in each round, for the test that a compile's work is linear.
+	HolderSteps int
 	// HostsLeft are the PCs of the function's own host operations (ir.Host)
 	// the code leaves to Go -- at an exit, or a call Go makes from native
 	// code (GoCall) -- none it makes natively, nor a call it makes or
@@ -1737,6 +1741,12 @@ type scratch struct {
 	aliases aliases
 	// facts is knownFacts' tables.
 	facts factScratch
+	// holderAt, holderVals and holderSets are NewHolderSets': by value
+	// ID 1 plus a cell's or a phi's index, the cells and phis, and their
+	// sets, which last until it runs again.
+	holderAt   []int32
+	holderVals []*Value
+	holderSets [][]HolderRef
 }
 
 // guardSeen is a guard Optimize has met, keyed by its op, and the index

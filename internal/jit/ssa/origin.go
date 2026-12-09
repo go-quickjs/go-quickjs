@@ -322,6 +322,9 @@ func storeChecks(f *Func) {
 // is a check's later than the phi was. The code compiled after it has
 // Optimize's checks, as an ordinary build's does.
 func checkStoreChecks(f *Func, anyOrder bool) {
+	// The checks made afresh are the verifier's: their holder sets' steps
+	// are not the compile's (TestJITCompileWork holds them in any build).
+	defer func(steps int) { f.HolderSteps = steps }(f.HolderSteps)
 	var made [][]*Value
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
@@ -375,8 +378,18 @@ func storeChecked(v *Value) int {
 func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 	a := newAliases(f)
 	// added marks, by value ID, the checks the store being made has, as 1
-	// plus its index: each is made once.
+	// plus its index: each is made once. hs are the holders, a kept one
+	// -- its keep cell holds it, which no store writes -- ending a walk.
 	var added []int
+	var roots []*Value
+	for i := range stores {
+		for _, c := range live[i] {
+			if mayBeHeld(c.Shadow) {
+				roots = f.appendValue(roots, c.Shadow)
+			}
+		}
+	}
+	hs := NewHolderSets(f, roots, func(h *Value) bool { return h.Op == OpKept })
 	for i, s := range stores {
 		n := storeChecked(s)
 		if n == 0 || len(live[i]) == 0 {
@@ -390,16 +403,34 @@ func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 				added[c.ID] = i + 1
 			}
 		}
-		for _, c := range live[i] {
-			sh := c.Shadow
+		// check has the store check the cell at sh, where it may write it.
+		check := func(sh *Value) bool {
 			may := (s.Op == OpElemStore || s.Op == OpElemWrite) && a.mayElem(sh) || s.Op == OpPropWrite && a.may(s.Key, sh)
 			if !may || sh.ID < len(added) && added[sh.ID] == i+1 || sh.ID >= len(added) && slices.Contains(s.Args[n:], sh) {
-				continue
+				return false
 			}
 			s.Args = f.appendValue(s.Args, sh)
 			sh.Uses++
 			if sh.ID < len(added) {
 				added[sh.ID] = i + 1
+			}
+			return false
+		}
+		for _, c := range live[i] {
+			check(c.Shadow)
+			// And the cells of the objects that hold it (Holder), which
+			// the store checks where they are its operands' to check: one
+			// found through a phi of cells, which no check can name past
+			// the phi, makes the code unsafe -- keepAcrossStores keeps such
+			// a value, but for where the keep cells ran out.
+			for _, r := range hs.Of(c.Shadow) {
+				if !r.ViaPhi {
+					check(r.Shadow)
+					continue
+				}
+				if (s.Op == OpElemStore || s.Op == OpElemWrite) && a.mayElem(r.Shadow) || s.Op == OpPropWrite && a.may(s.Key, r.Shadow) {
+					f.Unsafe = "a store may write the cell of the object a value was read from, through a phi, with no keep cell left"
+				}
 			}
 		}
 	}
@@ -749,6 +780,198 @@ func (a *aliases) mayElemCell(call, s *Value) bool {
 		return sum.elem || sum.hasCall(call)
 	}
 	return false
+}
+
+// Holder is the value whose object the cell at cell is in -- an element's
+// cell, a property's, a cursor's -- or nil where no value of the function
+// holds it: a frame's slot, the context's cells, a binding's, a constant.
+//
+// A value read from a heap cell keeps its pointer word there, so its
+// object must stay reachable while the value is used: the holder is, while
+// its own pointer word stays where the collector sees it -- a frame's slot,
+// which native code does not write; a keep cell, while it is live (mir's
+// colorKeeps); another object's cell, while no store writes it (keep.go).
+// A holder lost, its object is collected and the value's word read from
+// memory the heap has freed: an exec's array read for its [0] while the
+// next call's result took the array's keep cell, an o.p[0] read before
+// o.p was written.
+func (cell *Value) Holder() *Value {
+	switch cell.Op {
+	case OpElemCell, OpPropCell:
+		if len(cell.Args) == 0 {
+			// A property of a binding's or a global's object, which the
+			// VM keeps.
+			return nil
+		}
+		switch p := cell.Args[0]; p.Op {
+		case OpObjectOf, OpArrayOf, OpIndexedOf:
+			return p.Args[0]
+		}
+	case OpCursorCell:
+		return cell.Args[0]
+	}
+	return nil
+}
+
+// A HolderRef is a holder's shadow (Holder): the cell its pointer word
+// is in, found through a phi of cells if ViaPhi, a value of a block
+// before the phi's, which need not dominate a use past it.
+type HolderRef struct {
+	Shadow *Value
+	ViaPhi bool
+}
+
+// HolderSets are, by value ID, the shadows of the objects that hold the
+// cell a value is -- its Holder's, and each that holds that one, and so
+// on, as far as their pointer words are in cells; a phi of cells', its
+// arguments' -- found once for the cells a pass asks about and what they
+// reach, as a dataflow until none grows. A holder that stop says ends the
+// walk is not looked past: one kept, whose keep cell holds it. Walked for
+// each value live across each store or call, through every phi of cells
+// each time, the holders had been most of a compile of zlib's (Octane)
+// functions, whose phis of cells are many. Their tables are the
+// function's scratch: a set lasts until the next is made.
+type HolderSets struct {
+	at   []int32
+	sets [][]HolderRef
+}
+
+// NewHolderSets finds the holder sets of the cells at roots, and of
+// what they reach: a cell's holder's shadow, a phi of cells' arguments.
+// stop, if not nil, says which holders end a walk.
+func NewHolderSets(f *Func, roots []*Value, stop func(h *Value) bool) HolderSets {
+	if len(roots) == 0 {
+		return HolderSets{}
+	}
+	sc := f.scr()
+	if cap(sc.holderAt) < f.nextID {
+		sc.holderAt = make([]int32, f.nextID, f.nextID+f.nextID/2)
+	} else {
+		sc.holderAt = sc.holderAt[:f.nextID]
+		clear(sc.holderAt)
+	}
+	at := sc.holderAt
+	// vals are the cells and phis of cells the roots reach, found by a
+	// walk that marks each once; vals[from:] the walk's stack.
+	vals := sc.holderVals[:0]
+	reach := func(v *Value) {
+		if v == nil || v.ID >= len(at) || at[v.ID] != 0 || !(v.Op == OpPhi && v.Type == Source || v.Holder() != nil) {
+			return
+		}
+		vals = append(vals, v)
+		at[v.ID] = int32(len(vals))
+	}
+	for _, r := range roots {
+		reach(r)
+	}
+	for i := 0; i < len(vals); i++ {
+		f.HolderSteps++
+		v := vals[i]
+		if v.Op == OpPhi {
+			for _, x := range v.Args {
+				reach(x)
+			}
+			continue
+		}
+		if h := v.Holder(); h.Shadow != nil && (stop == nil || !stop(h)) {
+			reach(h.Shadow)
+		}
+	}
+	sc.holderVals = vals
+	sets := sc.holderSets[:0]
+	for range vals {
+		if len(sets) < cap(sets) {
+			sets = sets[:len(sets)+1]
+			sets[len(sets)-1] = sets[len(sets)-1][:0]
+		} else {
+			sets = append(sets, nil)
+		}
+	}
+	sc.holderSets = sets
+	hs := HolderSets{at, sets}
+	// add puts r in v's set, a direct way taking the place of one
+	// through a phi, and says whether the set grew.
+	add := func(k int, r HolderRef) bool {
+		for i, x := range sets[k] {
+			if x.Shadow == r.Shadow {
+				if x.ViaPhi && !r.ViaPhi {
+					sets[k][i].ViaPhi = false
+					return true
+				}
+				return false
+			}
+		}
+		sets[k] = append(sets[k], r)
+		return true
+	}
+	// Each value's set is its holder's and what that reaches, or its
+	// arguments': in the walk's order, what a value reaches comes after
+	// it, so that the rounds go from the last back, and a round more
+	// finds nothing new but where phis close a loop.
+	for grew := true; grew; {
+		grew = false
+		for k := len(vals) - 1; k >= 0; k-- {
+			f.HolderSteps++
+			v := vals[k]
+			if v.Op == OpPhi {
+				for _, x := range v.Args {
+					for _, r := range hs.Of(x) {
+						f.HolderSteps++
+						grew = add(k, HolderRef{r.Shadow, true}) || grew
+					}
+				}
+				continue
+			}
+			h := v.Holder()
+			if h.Shadow == nil || stop != nil && stop(h) {
+				continue
+			}
+			grew = add(k, HolderRef{h.Shadow, false}) || grew
+			for _, r := range hs.Of(h.Shadow) {
+				f.HolderSteps++
+				grew = add(k, r) || grew
+			}
+		}
+	}
+	return hs
+}
+
+// mayBeHeld reports whether the cell at shadow is in an object whose
+// pointer word is in a cell (Holder), or may be, a phi of cells: whether
+// its holder sets may have something.
+func mayBeHeld(shadow *Value) bool {
+	if shadow == nil {
+		return false
+	}
+	if shadow.Op == OpPhi {
+		if shadow.Type != Source {
+			return false
+		}
+		// One of its cells held, or a phi of phis, which may be.
+		for _, a := range shadow.Args {
+			if a.Op == OpPhi || heldCell(a) {
+				return true
+			}
+		}
+		return false
+	}
+	return heldCell(shadow)
+}
+
+// heldCell reports whether x is a cell whose holder's pointer word is in
+// a cell.
+func heldCell(x *Value) bool {
+	h := x.Holder()
+	return h != nil && h.Shadow != nil
+}
+
+// Of is the holders' shadows of the cell at shadow, a value's shadow or a
+// cell's address.
+func (s HolderSets) Of(shadow *Value) []HolderRef {
+	if shadow == nil || shadow.ID >= len(s.at) || s.at[shadow.ID] == 0 {
+		return nil
+	}
+	return s.sets[s.at[shadow.ID]-1]
 }
 
 // liveAcross is every property store, and for each the values with a

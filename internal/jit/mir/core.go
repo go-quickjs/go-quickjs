@@ -160,6 +160,11 @@ type core struct {
 	// index of the one a block is in, or 0.
 	budgets  []budget
 	budgetOf []int
+	// heldCells are the cells, an element's, a property's, a cursor's,
+	// whose holder a keep cell may hold (keepHeld), in order, met with
+	// the uses: colorKeeps keeps those keep cells while what was read
+	// from the cells is live.
+	heldCells []*ssa.Value
 	// steps counts the compile's steps in the loops whose length is not
 	// the item's own -- a block's predecessors, a loop's blocks -- for the
 	// test that the compile's work is linear (Times' Steps).
@@ -1913,6 +1918,7 @@ func (c *core) allocate() error {
 	// look at -- the calls, the keeps, the BigInts' boxes, the cells'
 	// addresses, the phis of sources -- in order, met with the uses.
 	kv := c.keepList()
+	c.heldCells = c.heldCells[:0]
 	for _, b := range c.order {
 		cur = b
 		if masks == nil {
@@ -1991,6 +1997,13 @@ func (c *core) allocate() error {
 				kv = append(kv, v)
 				if v.Op == ssa.OpKeep {
 					c.keepRunAt(b, i, v)
+				}
+			case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell:
+				if keepHeld(v) {
+					c.heldCells = c.appendValue(c.heldCells, v)
+				}
+				if goesLive(v) {
+					kv = append(kv, v)
 				}
 			default:
 				if goesLive(v) {
@@ -3310,6 +3323,45 @@ func (c *core) loopMasks() []uint64 {
 	return masks
 }
 
+// keepHeld reports whether the object cell x is in may be held by a keep
+// cell (ssa's Holder): its holder's pointer word is in a keep cell -- a
+// keep's, a call's result's, a BigInt's box's -- or in a cell of an object
+// so held, or in a phi of such. A chain that ends in a frame's slot is
+// not: the frame holds it.
+func keepHeld(x *ssa.Value) bool {
+	h := x.Holder()
+	budget := 32
+	return h != nil && keepSource(h.Shadow, &budget)
+}
+
+// keepSource reports whether the pointer word at shadow, a source, may be
+// in a keep cell, or in an object one holds; past budget's sources looked
+// at, through phis and cells, whether it may be at all.
+func keepSource(shadow *ssa.Value, budget *int) bool {
+	for shadow != nil {
+		if *budget--; *budget < 0 {
+			return true
+		}
+		switch shadow.Op {
+		case ssa.OpKeep, ssa.OpCallCell, ssa.OpBigCell:
+			return true
+		case ssa.OpPhi:
+			for _, a := range shadow.Args {
+				if keepSource(a, budget) {
+					return true
+				}
+			}
+			return false
+		}
+		h := shadow.Holder()
+		if h == nil {
+			return false
+		}
+		shadow = h.Shadow
+	}
+	return false
+}
+
 // ErrKeeps reports a function whose keep cells, given back once dead, are
 // still more than the context has (abi.MaxKeeps) at once: the VM builds it
 // again with no more than that (ssa.KeepFeedback).
@@ -3321,7 +3373,9 @@ var ErrKeeps = errors.New("mir: more keep cells live at once than the context ha
 // call or keep is, and read wherever a value whose pointer word is there
 // -- the cell's address (OpCallCell, OpKeep), a value it is the shadow of,
 // a phi of such addresses, or a value whose shadow that phi is -- is live,
-// in a register, a slot or a frame state an exit reads. A cell no value
+// in a register, a slot or a frame state an exit reads; and wherever a
+// value read from a cell of the object it holds is (ssa's Holder), which
+// the object's collection would free under it. A cell no value
 // reads after its write, a call's result no one uses, is live at the write
 // alone, and calls one after another share one. Cells whose intervals do
 // not meet share a cell, the first free, in the order they begin.
@@ -3344,7 +3398,9 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 		}
 	}
 	writes := (*ssa.Value).WritesKeepCell
-	// cell is, by value ID, 1 plus the cell an address is of.
+	// cell is, by value ID, 1 plus the cell an address is of; for a cell
+	// a keep cell may hold, or a phi of such, minus 1 minus its index in
+	// sets, below.
 	cell := c.ints(f.NumValues())
 	var phis []*ssa.Value
 	{
@@ -3394,7 +3450,7 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 							grew = true
 						}
 					}
-					if k := cell[a.ID]; k != 0 {
+					if k := cell[a.ID]; k > 0 {
 						add(k - 1)
 					}
 					if j := phiAt[a.ID]; j != 0 {
@@ -3411,13 +3467,86 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 			// None, or a budget loop's register (findBudgets).
 			return
 		}
-		if k := cell[x.ID]; k != 0 {
+		if k := cell[x.ID]; k > 0 {
 			each(k - 1)
 		}
 		if phiAt != nil {
 			if j := phiAt[x.ID]; j != 0 {
 				for _, k := range merged[j-1] {
 					each(k)
+				}
+			}
+		}
+	}
+	// sets are the keep cells that hold a held cell's object, or a phi of
+	// such cells' (cell's negative entries).
+	var sets [][]int
+	of := func(x *ssa.Value) []int {
+		if x == nil || x.ID >= len(cell) || cell[x.ID] >= 0 {
+			return nil
+		}
+		return sets[-cell[x.ID]-1]
+	}
+	if len(c.heldCells) != 0 {
+		// A value read from an object's cell, or that cell's address,
+		// needs the object, and so the keep cells that hold it, those
+		// that hold what holds it, and so on (ssa's Holder): found once,
+		// over the cells a keep cell may hold (the uses' heldCells) and
+		// the phis of cells, until none grows.
+		n := 0
+		for _, x := range c.heldCells {
+			n++
+			cell[x.ID] = -n
+		}
+		// The phis that merge such cells, or such phis: found once.
+		held := phis[:0:0]
+		for grew := true; grew; {
+			grew = false
+			for _, p := range phis {
+				if cell[p.ID] < 0 {
+					continue
+				}
+				for _, a := range p.Args {
+					c.steps++
+					if a.ID < len(cell) && cell[a.ID] < 0 {
+						n++
+						cell[p.ID] = -n
+						held = c.appendValue(held, p)
+						grew = true
+						break
+					}
+				}
+			}
+		}
+		sets = make([][]int, n)
+		grew := false
+		add := func(i, k int) {
+			if !slices.Contains(sets[i], k) {
+				sets[i] = c.appendInt(sets[i], k)
+				grew = true
+			}
+		}
+		cur := 0
+		addCur := func(k int) { add(cur, k) }
+		for grew = true; grew; {
+			grew = false
+			for _, x := range c.heldCells {
+				c.steps++
+				sh := x.Holder().Shadow
+				cur = -cell[x.ID] - 1
+				cellsOf(sh, addCur)
+				for _, k := range of(sh) {
+					c.steps++
+					add(cur, k)
+				}
+			}
+			for _, p := range held {
+				i := -cell[p.ID] - 1
+				for _, a := range p.Args {
+					for _, k := range of(a) {
+						c.steps++
+						add(i, k)
+					}
 				}
 			}
 		}
@@ -3430,6 +3559,16 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 		span := func(k int) { extend(k, it.start, it.end) }
 		cellsOf(it.v, span)
 		cellsOf(it.v.Shadow, span)
+		if sets != nil {
+			for _, k := range of(it.v) {
+				c.steps++
+				extend(k, it.start, it.end)
+			}
+			for _, k := range of(it.v.Shadow) {
+				c.steps++
+				extend(k, it.start, it.end)
+			}
+		}
 	}
 	// A BigInt's box made only at its exits (findLazy) is written to its
 	// cell there, by an exit's code (bigRebox), wherever a state names its

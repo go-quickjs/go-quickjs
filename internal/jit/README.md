@@ -3909,6 +3909,23 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   rule](#the-write-barrier-and-the-marking-rule)).
 - References it must keep across calls of Go are kept in the context
   (`Context.Keep`), where the collector sees them.
+- A reference read from an object's cell keeps its pointer word there, so
+  the object must stay reachable while the reference is used: it is the
+  cell's holder (`ssa.Value.Holder`), and so on up to a frame's slot,
+  which native code does not write. A keep cell that holds a holder is
+  live while what was read from it is (mir's `colorKeeps`): an exec's
+  array read for its `[0]` keeps its cell past the calls after it, which
+  had taken the cell for their results. A store or a call that may write
+  a holder's cell keeps the reference, or checks that cell too, as for the
+  reference's own (`keepAcrossStores`, `storeChecks`): `x = o.p[0]; o.p =
+  null` keeps `x`. Without that, a collection freed the object and the
+  code read the reference's words from freed memory. The holders are
+  found once for a compile's pass, not for each value at each store:
+  mir gathers the cells a keep cell may hold as it finds the uses
+  (`heldCells`) and colors from them, and the SSA's passes find the
+  holder sets of the values live across stores that may be held
+  (`ssa.NewHolderSets`). A walk for each value at each store had made
+  zlib's compiles half again as long.
 - It keeps no address between entries.
 
 ## Calls of Go
