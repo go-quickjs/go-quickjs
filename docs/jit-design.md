@@ -3572,7 +3572,8 @@ the bridge's own cost, below).
    strings. Counted with `-jitreport` on an AMD Ryzen Threadripper PRO
    9985WX: PdfJS's calls of Go at `get_prop` from 21,832 to 0, ssr
    `Render`'s from 46,479 to 11,985; PdfJS 8.5% faster there (42.0 to
-   38.4 ms, four placements).
+   38.4 ms, four placements). Timed as it landed, with items 5 and 10,
+   on the project's Ryzen 5 3600: item 10's *Done*.
 3. **When to compile.** The interim called-often rule dropped; a first
    compile calling a site's target by its code once the interpreter's
    call cache saw two closures of one function; the optimizing tier's
@@ -3615,6 +3616,8 @@ the bridge's own cost, below).
    compiled them as callees, so that they are refused as host-only, to be
    reached through jitIn natively rather than refused (counted with
    `-jitreport -jitheld` on an AMD Ryzen Threadripper PRO 9985WX).
+   Timed as it landed, with items 2 and 10, on the project's Ryzen 5
+   3600: item 10's *Done*.
 6. **Hygiene:** retired code closed where its last level ends, a
    test-build check of the pins' order, the background test's count
    bounded by its compile's arrival, the realm kept per level for one
@@ -3710,8 +3713,14 @@ the bridge's own cost, below).
     to 1.7 ns, `array_fresh_param` 38.8 to 0.9 ns; the arrays' own
     `escape_array_*` rows 1.0 to 1.6 ns with the JIT, 62 to 266 ns
     without); compiles (`-jitcompile 30`) PdfJS 0.4% and Mandreel 1.3%
-    and Gameboy 1.1% longer, zlib 5.8% shorter. To be timed again on
-    the project's Ryzen 5 3600 as it lands.
+    and Gameboy 1.1% longer, zlib 5.8% shorter. Timed as it landed,
+    with items 2 and 5, on the project's Ryzen 5 3600 (placements,
+    against 8a5d6708d): with the JIT, Web Tooling 3.9% faster (babylon
+    about 51% in the first slot), ssr 13.5%, the V8 suite 1.3%, Are We
+    Fast Yet 0.7%, Octane 0.6%; without it, the suites level; the
+    micro-benchmarks' geomean 0.974 with the JIT and 0.998 without,
+    none 3% slower at every placement but `int_to_string_uncached`
+    with the JIT, about 3% (item 11), a listed cost of the landing.
 
 11. **A register held across a loop's calls for a value the loop
     never reads:** the scan gives a free register to such a value,
