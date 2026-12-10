@@ -3500,7 +3500,21 @@ spills the interval whose cost in a slot is least for what spilling it frees
 -- the rest of it, from the new interval's start, each position weighed as
 its block -- as LLVM's linear scan weighed intervals by their uses'
 frequency over their length; of those alike, one it splits (below), which
-loads nothing back, and then the one that ends last. A
+loads nothing back, and then the one that ends last. Where one is free,
+an interval still goes to its slot whole if the calls it lives across
+would save and restore the register more often than its uses and its
+definition read and write the slot: each such call a store and a load,
+weighed as the call's block, or a load alone where a native call reads
+back what the frame holds (`callSaves`, `frameSaves`) -- a call only where
+its block runs on every turn of the innermost loop holding it, dominating
+that loop's back edges (`everyTurn`): one some turns make and others not,
+a cache's miss that Go reads on a branch of its own, runs how often is
+not known, and counted at the loop's weight four of them had sent
+`mega_late`'s values, read every turn, to their slots. A value read
+before a loop and after it, held in a free register through the loop's
+calls, had been stored and loaded back at each turn's call, as
+`int_to_string_uncached`'s parameter, which in its slot is read from the
+parameter's own (below). A
 budget loop's register goes first, its loop then counting in memory -- but
 for a value live across the loop that none of its code reads, its exits'
 states alone, which goes to its slot instead (`idleAcross`, what each loop

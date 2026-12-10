@@ -776,6 +776,160 @@ func (c *core) frameResidentSlot(x *ssa.Value) int32 {
 	return -1
 }
 
+// frameSaves reports whether v, a call that saves the registers live
+// across it, leaves in a register what the frame holds throughout
+// (frameResidentSlot), to be read back from the frame's slot after it
+// rather than saved: a native call of a function with no generator's
+// frame and no super's, whose state the frame is.
+func frameSaves(v *ssa.Value) bool {
+	sites := v.Calls()
+	if v.Op != ssa.OpCall || len(sites) == 0 || sites[0].Go != 0 || len(sites[0].Gens) != 0 || v.State == nil {
+		return false
+	}
+	for _, t := range sites {
+		if t.Super {
+			return false
+		}
+	}
+	return true
+}
+
+// callSaves are the calls that save the registers live across them
+// (savesOf), what they cost an interval in a register (across).
+type callSaves struct {
+	// pos are the calls' positions, in order, and run, by each, how
+	// often those up to it run, summed (as allocate's run); frame is run
+	// of the calls alone that read back what the frame holds rather than
+	// save it (frameSaves).
+	pos        []int32
+	run, frame []uint64
+	// next is across's first call past the last interval's start.
+	next int
+	c    *core
+}
+
+// callSavesOf finds the calls of kv, the values the saves look at, at
+// their positions (pos), each weighed as its block (run).
+func (c *core) callSavesOf(kv []*ssa.Value, pos []int, run []uint64) callSaves {
+	s := callSaves{c: c}
+	n := 0
+	for _, v := range kv {
+		if savingCall(v) || goesLive(v) {
+			n++
+		}
+	}
+	if n == 0 {
+		return s
+	}
+	s.pos, s.run, s.frame = c.int32s(n)[:0], c.words(n)[:0], c.words(n)[:0]
+	var sum, fsum uint64
+	var turns everyTurn
+	for _, v := range kv {
+		if savingCall(v) || goesLive(v) {
+			p := pos[v.ID]
+			w := run[p+1] - run[p]
+			if w > 1 && !turns.runs(c, v.Block) {
+				// A call some turns of its loop make and others not -- a
+				// cache's miss, Go's read of what the megamorphic cache did
+				// not have -- is not counted: how often it runs is not
+				// known, and counted at its loops' weight it had outweighed
+				// the values every turn reads, which went to their slots
+				// and were loaded at each use (mega_late).
+				w = 0
+			}
+			sum += w
+			if frameSaves(v) {
+				fsum += w
+			}
+			s.pos, s.run, s.frame = append(s.pos, int32(p)), append(s.run, sum), append(s.frame, fsum)
+		}
+	}
+	return s
+}
+
+// everyTurn tells the blocks that run on every turn of the innermost loop
+// holding them: each dominates every back edge's source of that loop, so
+// that no turn goes round without passing it. A loop inside another is
+// weighed as running on each of the outer's turns, as the allocation
+// weighs every block it holds (run); whether it runs at all on one is
+// that weighing's, not the call's. Found where callSavesOf first asks, of
+// the function's dominator tree (ssa.Func's DomOrder) and its loops
+// (loopMasks).
+type everyTurn struct {
+	pre, post []int
+	// headers are the loops' headers, by their bits in loopMasks.
+	headers []*ssa.Block
+	made    bool
+}
+
+// runs reports whether b runs on every turn of the innermost loop holding
+// it, the one whose header the most loops hold.
+func (t *everyTurn) runs(c *core, b *ssa.Block) bool {
+	masks := c.loopMasks()
+	if !t.made {
+		t.made = true
+		t.pre, t.post = c.f.DomOrder()
+		for _, h := range c.f.Blocks {
+			if h.LoopHeader && len(t.headers) < 64 {
+				t.headers = append(t.headers, h)
+			}
+		}
+	}
+	var inner *ssa.Block
+	for m := masks[b.ID]; m != 0; m &= m - 1 {
+		if h := t.headers[bits.TrailingZeros64(m)]; inner == nil || bits.OnesCount64(masks[h.ID]) > bits.OnesCount64(masks[inner.ID]) {
+			inner = h
+		}
+	}
+	if inner == nil {
+		return true
+	}
+	for i, p := range inner.Preds {
+		if inner.Backedge[i] && !(t.pre[b.ID] <= t.pre[p.ID] && t.post[p.ID] <= t.post[b.ID]) {
+			return false
+		}
+	}
+	return true
+}
+
+// across is what it costs in a register at the calls it lives across,
+// each saving it before and restoring it after (savesOf): a store and a
+// load, weighed as the call's block -- a load alone where the call reads
+// it back from the frame, which holds it (frameResidentSlot). The scan
+// meets the intervals by their starts, so next, the first call past the
+// last one's start, only moves on (the scan sets it to 0 for each
+// class); an interval with no call inside it, most of them, costs a
+// comparison, inlined where the scan asks.
+func (s *callSaves) across(it *interval) int64 {
+	if s.next < len(s.pos) && int(s.pos[s.next]) < it.end {
+		return s.weigh(it)
+	}
+	return 0
+}
+
+// weigh is across's cost of it, where a call from next on is before its
+// end: next moves past the calls at or before its start first.
+func (s *callSaves) weigh(it *interval) int64 {
+	i := s.next
+	for i < len(s.pos) && int(s.pos[i]) <= it.start {
+		i++
+	}
+	s.next = i
+	if i == len(s.pos) || int(s.pos[i]) >= it.end {
+		return 0
+	}
+	j, _ := slices.BinarySearch(s.pos[i+1:], int32(it.end))
+	j += i + 1
+	w, f := s.run[j-1], s.frame[j-1]
+	if i > 0 {
+		w, f = w-s.run[i-1], f-s.frame[i-1]
+	}
+	if s.c.frameResidentSlot(it.v) < 0 {
+		f = 0
+	}
+	return 2*int64(min(w, math.MaxInt32)) - int64(min(f, math.MaxInt32))
+}
+
 // schedule is phiSchedule's lists.
 type schedule struct {
 	moves []phiMove
@@ -2544,6 +2698,10 @@ func (c *core) allocate() error {
 	for i := range cslot {
 		cslot[i] = -1
 	}
+	// What the calls cost an interval in a register (callSaves), kept
+	// out of this function's body: a body past the compiler's size for
+	// a large function has no call of more than a few nodes inlined.
+	saves := c.callSavesOf(kv, pos, run)
 	for k, float := range [2]bool{false, true} {
 		regs := c.gprs
 		if float {
@@ -2957,6 +3115,7 @@ func (c *core) allocate() error {
 		// ends before an interval that starts no later, and the active
 		// are looked at only once one may.
 		minEnd := math.MaxInt
+		saves.next = 0
 		for j, it := range cls {
 			if minEnd < it.start {
 				kept := 0
@@ -3052,6 +3211,36 @@ func (c *core) allocate() error {
 				}
 				active, aEnd, aReg, aCost = active[:kept], aEnd[:kept], aReg[:kept], aCost[:kept]
 			}
+			// itSlot is inSlot(it.v) once found, -1 before.
+			itSlot, spill := -1, false
+			if len(free) > 0 && it.v.ID < nf {
+				if w := saves.across(it); w != 0 {
+					itSlot = inSlot(it.v)
+					spill = int64(itSlot) < w
+				}
+			}
+			if spill {
+				// A free register costs more than a slot where the calls
+				// the interval lives across save and restore it, each
+				// turn of their loop, more often than its uses and its
+				// definition would read and write the slot: a value read
+				// before a loop and after it, held through the loop's
+				// calls, had been stored and loaded back at each, as a
+				// parameter's load in int_to_string_uncached, which
+				// spilled whole costs nothing in its own slot
+				// (homeParams). Spilled whole, as an interval live across
+				// a call is spilled there where every register is the
+				// call's, and reloaded where it is next read.
+				s, err := slot(it.start, it.v)
+				if err != nil {
+					return err
+				}
+				c.setLoc(it.v, loc{reg: -1, spill: s})
+				placed(k, -1, r)
+				spilled = append(spilled, it)
+				push(len(spilled) - 1)
+				continue
+			}
 			if len(free) > 0 {
 				i := hinted(it, k, r, free)
 				if i < 0 {
@@ -3076,7 +3265,10 @@ func (c *core) allocate() error {
 				c.used[k] |= 1 << reg
 				placed(k, reg, r)
 				active, aEnd, aReg = append(active, it), append(aEnd, it.end), append(aReg, reg)
-				aCost = append(aCost, inSlot(it.v))
+				if itSlot < 0 {
+					itSlot = inSlot(it.v)
+				}
+				aCost = append(aCost, itSlot)
 				if it.v.ID >= nf {
 					budgets++
 				}
@@ -3300,15 +3492,7 @@ func (c *core) allocate() error {
 			c.steps += len(open)
 			sites := v.Calls()
 			isGoCall := len(sites) != 0 && sites[0].Go != 0
-			canFrameRes := v.Op == ssa.OpCall && len(sites) != 0 && !isGoCall && len(sites[0].Gens) == 0 && v.State != nil
-			if canFrameRes {
-				for _, t := range sites {
-					if t.Super {
-						canFrameRes = false
-						break
-					}
-				}
-			}
+			canFrameRes := frameSaves(v)
 			vBlockID := int32(v.Block.ID) + 1
 			for i := range open {
 				oi := open[i]

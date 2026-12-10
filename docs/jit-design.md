@@ -3723,14 +3723,62 @@ the bridge's own cost, below).
     with the JIT, about 3% (item 11), a listed cost of the landing.
 
 11. **A register held across a loop's calls for a value the loop
-    never reads:** the scan gives a free register to such a value,
-    and the loop's calls of Go save and restore it at every turn,
-    where a value spilled whole, a parameter at its own slot, costs
-    nothing there: `int_to_string_uncached` is about 3% slower with
-    the JIT since a call's keep cell took no register (a call's state
-    as metadata, item 10), freeing the one its parameter's load now
-    holds through the loop. To weigh, as the scan places an interval,
-    the saves at the calls it crosses against its cost in a slot.
+    never reads:** *Done.* The scan gave a free register to such a
+    value, and the loop's calls of Go saved and restored it at every
+    turn, where a value spilled whole, a parameter at its own slot,
+    costs nothing there: `int_to_string_uncached` was about 3% slower
+    with the JIT once a call's keep cell took no register (a call's
+    state as metadata, item 10), freeing the one its parameter's load
+    then held through the loop. The scan now weighs, as it places an
+    interval in a free register, the saves at the calls it lives
+    across -- a store and a load at each, weighed as the call's block,
+    a load alone where a native call reads back what the frame holds,
+    and only of calls that run on every turn of their innermost loop
+    (`everyTurn`) -- against its cost in a slot, and spills it whole
+    where the saves cost more (`callSaves`). A call on a branch some
+    turns take -- a megamorphic cache's miss, Go's read on a branch of
+    its own -- is not counted, its frequency not known: counted at its
+    loop's weight, `mega_late`'s four such calls had sent the values
+    every turn reads to their slots (its loop's spill-slot loads 58 to
+    78, 5.4% slower with the JIT on a Ryzen 5 3600). Weighing such
+    calls by a frequency -- a cache's miss marked seldom run
+    (`ssa.Block`'s `Deferred`), or a call's counted frequency -- is
+    open. V8-like: V8's allocator splits a live
+    range at each call, where every register is the call's, and
+    spills it there, a parameter to its incoming stack slot; here the
+    calls save the registers live across them, and an interval whose
+    saves cost more than its slot is spilled whole. Counted over the
+    suites' compiles (amd64, the stretches but cold paths and exits):
+    the spill slots' stores in the code fewer in every suite (Octane
+    58,056 to 53,860, Web Tooling 153,589 to 131,661, the
+    micro-benchmarks 14,362 to 10,344, ssr 2,278 to 1,983, Are We Fast
+    Yet 5,052 to 4,671, the V8 suite 2,407 to 2,397), their loads 0.5%
+    fewer in Octane and 8.5% in the micro-benchmarks, 1 to 3.4% more in
+    Web Tooling, Are We Fast Yet, the V8 suite and ssr. Its compile
+    cost, accepted with the compiles' totals level, is item 12.
+12. **The allocator's scan after item 11:** a listed cost. On the
+    project's Ryzen 5 3600 (`-jitcompile 10`, Octane's Typescript,
+    Mandreel, zlib, PdfJS and Gameboy, against the code before item
+    11, before calls were judged by their loops' turns) the scan takes
+    1.4 to 17.4% longer (PdfJS 11.7%, Gameboy 17.4%), the saves 2.9
+    to 8.9% shorter, the uses phase level (-0.9 to +2.5%), the
+    compiles' totals -0.3% to +2.6%; accepted by the project's owner
+    with the totals level. The scan's steps are fewer
+    (`mir.Times`' Steps); its added time is the intervals the rule
+    spills taking the slot path (315 a run of Gameboy's compiles,
+    1,742 of PdfJS's) and the saves' test of each interval placed in a
+    free register, inlined (`callSaves`' `across`). Before that test
+    was inlined, and while the weighing sat in `allocate`'s body, the
+    scan took up to 37% longer and the uses phase up to 12%, its steps
+    the same: `allocate`, some 1,800 lines, sits near the compiler's
+    size for a large function, past which none of its calls of more
+    than a few nodes is inlined (`TestAllocateInlinesItsCalls` now
+    holds them inlined), and the compiler's code for it moves with any
+    statement added to it -- an unused call before the scan alone
+    changes the uses loop's code in 51 of its 241 lines. If its phases
+    are to be kept apart from each other's changes, the root fix is the
+    uses walk split out of `allocate`, its closures (`use`, `spend`,
+    `laterState`, `member`, `useState`) made a state's methods.
 
 Parked, with why:
 

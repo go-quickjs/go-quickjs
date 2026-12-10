@@ -4,6 +4,7 @@ package verify
 
 import (
 	"fmt"
+	"math/bits"
 	"strconv"
 	"strings"
 	"testing"
@@ -74,8 +75,10 @@ func edgeMoves(f *ssa.Func, mc *mir.Code) (all, loops int) {
 // (mir's allocate: group), so that a value carried round a loop through two
 // phis -- try_catch's sum, through the update's block and the header --
 // keeps one register through them: the edges' moves drop, with no more
-// spills than the allocator made without the groups (it spills by how many
-// registers are free, never by which).
+// spills than the allocator made without the groups (the groups take no
+// register an interval would have had), and what the loops run of moves,
+// spill slots' reads and writes and frame slots' reads, weighed by their
+// depth (loopTraffic), stays within its record.
 func TestMirPhisCoalesced(t *testing.T) {
 	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
@@ -88,6 +91,7 @@ func TestMirPhisCoalesced(t *testing.T) {
 	// held per edge.
 	total, loops, spills := 0, 0, 0
 	inLoop, inLoopEdges := 0, 0
+	traffic := 0
 	for _, src := range append(append(moveCorpus, jsCorpus...), keepCorpus...) {
 		for i, p := range lowered(t, src) {
 			unpeeled := *p
@@ -134,6 +138,7 @@ func TestMirPhisCoalesced(t *testing.T) {
 				}
 				if !peeled {
 					spills += strings.Count(mc.Locations(), "spill")
+					traffic += loopTraffic(f, mc)
 				}
 				if testing.Verbose() {
 					t.Logf("%3d edge moves, %3d into headers, %2d spilled, peeled %v: %s (%d)", a, l, strings.Count(mc.Locations(), "spill"), peeled, src, i)
@@ -141,7 +146,7 @@ func TestMirPhisCoalesced(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d edge moves, %d into loop headers, %d values spilled", total, loops, spills)
+	t.Logf("%d edge moves, %d into loop headers, %d values spilled, loop traffic %d", total, loops, spills, traffic)
 	// Without the groups, at 77173866: 507 edge moves, 283 into headers,
 	// 37 values spilled; with them, 150, 123, 37. With the lowering for
 	// native callers taking try statements and cursors (8a5c0ab..6a76211),
@@ -177,9 +182,19 @@ func TestMirPhisCoalesced(t *testing.T) {
 	// check that tab is an array where it made ten; the other 248 where
 	// it ran 270 -- and have no entries' blocks: 106, 76, 12. With a
 	// function's code entered at its start alone, its loops' headers no
-	// entries, unpeeled: 102, 68, 12.
-	if total > 108 || loops > 76 || spills > 12 {
-		t.Errorf("%d edge moves, %d into loop headers, %d values spilled: want at most 108, 76, 12", total, loops, spills)
+	// entries, unpeeled: 102, 68, 12. With the scan weighing what a
+	// free register costs at the calls an interval lives across against
+	// its slot (mir's callSaves), the two for...of loops' outer values --
+	// the array, the bound, the counter, the outer phi -- and the
+	// iterator its call reads each turn go to their slots, where the
+	// inner loop's call of Go had saved and restored them at every turn:
+	// 104, 66, 28 -- more values spilled with no fewer registers free, as
+	// the allocator now spills by which as well as by how many -- and the
+	// loops' traffic (loopTraffic) 8,199 where it was 18,843, the inner
+	// loops' turns 9 instructions and 9 memory operands fewer in
+	// f(a,n)'s. The traffic is what the bound holds.
+	if total > 108 || loops > 76 || spills > 30 || traffic > 8400 {
+		t.Errorf("%d edge moves, %d into loop headers, %d values spilled, loop traffic %d: want at most 108, 76, 30, 8400", total, loops, spills, traffic)
 	}
 	// Peeled, a loop's first turn is a copy of its body before it, whose
 	// values meet the loop's at the header and at the exits: the moves on
@@ -191,11 +206,66 @@ func TestMirPhisCoalesced(t *testing.T) {
 	// values, live through the loop, took the register of a header phi's
 	// group under the pressure (two moves a turn more, two checks a turn
 	// fewer), which is the allocator's to give to the group and split or
-	// spill the invariant around the loop instead.
+	// spill the invariant around the loop instead. With the outer values
+	// of the for...of loops in their slots (above), 98 on 102: the edges
+	// leaving each inner loop for the outer loop's header, taken once an
+	// outer turn, load two of them back through a register, three moves
+	// on f(a,n)'s; the inner loops' edges move what they moved.
 	t.Logf("peeled: %d moves on %d edges inside loops", inLoop, inLoopEdges)
-	if inLoopEdges == 0 || inLoop*98 > 92*inLoopEdges {
-		t.Errorf("peeled: %d moves on %d edges inside loops: want at most 92 on 98", inLoop, inLoopEdges)
+	if inLoopEdges == 0 || inLoop*102 > 98*inLoopEdges {
+		t.Errorf("peeled: %d moves on %d edges inside loops: want at most 98 on 102", inLoop, inLoopEdges)
 	}
+}
+
+// loopTraffic is what the code's loops run of the allocation's own
+// traffic: the register-to-register moves on its edges (mir's phiMoves),
+// and its reads and writes of the spill slots, the calls' saves among
+// them, and of the frame's slots (a parameter read where it is used),
+// each weighed as the block or edge it is in runs -- 16 for each loop
+// holding it, at most three, as the allocator weighs them -- and none in
+// cold paths and exits, which a turn does not run.
+func loopTraffic(f *ssa.Func, mc *mir.Code) int {
+	in := loopMasks(f)
+	id := func(s string) int { n, _ := strconv.Atoi(strings.TrimPrefix(s, "b")); return n }
+	weight := func(m uint64) int { return [4]int{1, 16, 256, 4096}[min(bits.OnesCount64(m), 3)] }
+	lo, hi := int64(abi.OffSpill), int64(abi.OffSpill)+int64(abi.SpillSlots)*8
+	total, w, edge := 0, 1, false
+	for k, m := range mc.Marks {
+		tag := strings.Fields(m.Tag)
+		switch {
+		case tag[0] == "edge":
+			ends := strings.Split(tag[1], "->")
+			w, edge = weight(in[id(ends[0])]&in[id(ends[1])]), true
+		case tag[0] == "cold" || tag[0] == "exit" || tag[0] == "routine":
+			w, edge = 0, false
+		case strings.HasPrefix(tag[0], "b"):
+			w, edge = weight(in[id(tag[0])]), false
+		}
+		if w == 0 {
+			continue
+		}
+		end := mc.Text
+		if k+1 < len(mc.Marks) {
+			end = min(end, mc.Marks[k+1].Off)
+		}
+		for _, in := range insts(mc.Bytes, m.Off, end) {
+			_, r0 := in.Args[0].(x86asm.Reg)
+			_, r1 := in.Args[1].(x86asm.Reg)
+			if edge && (in.Op == x86asm.MOV || in.Op == x86asm.MOVAPD) && r0 && r1 {
+				total += w
+				continue
+			}
+			if in.Op == x86asm.LEA {
+				continue
+			}
+			for _, a := range in.Args {
+				if mem, ok := a.(x86asm.Mem); ok && mem.Index == 0 && (mem.Base == x86asm.RDI && mem.Disp >= lo && mem.Disp < hi || mem.Base == x86asm.RSI) {
+					total += w
+				}
+			}
+		}
+	}
+	return total
 }
 
 // loopEdgeMoves counts the register-to-register moves on the edges of mc
