@@ -39,7 +39,10 @@ type rehomePlan struct {
 // which Go checks against one another at run time (jit.Rehome); a value
 // live there that the state does not name -- one GVN or LICM moved out of
 // the loop -- is followed back to what holds its object, and a register
-// it is read from is pinned, never written. One that cannot be followed
+// it is read from is pinned, never written; so is a register whose value
+// from entry the state names in another register, number or reference,
+// since a state that names it in its own register again takes the slot
+// as unchanged. One that cannot be followed
 // -- a phi the state does not name, whose value at run time may be any
 // turn's -- leaves the header with no plan. Typed code's raw slots, an
 // inlined callee's frame and a generator's are left to the exits.
@@ -102,6 +105,14 @@ func (c *core) findRehomes(liveIn []ir.LiveSet, lb *ir.LiveBuilder, iv []interva
 				if i < f.FrameLocals && c.exitWritten(i, v) {
 					rewire = append(rewire, int32(i))
 				}
+			}
+			if v.Op == ssa.OpLoadSlot && v.Aux != i && v.Aux >= 0 && v.Aux < f.FrameLocals {
+				// Another register's value from entry, a copy of it: its
+				// slot keeps it, a number as well as a reference, which a
+				// later state that names the value there takes for the
+				// slot's own, unchanged (exitWritten) -- so pinned, as a
+				// value live at the poll the state does not name is.
+				pinned = append(pinned, int32(v.Aux))
 			}
 		}
 		// Every other value live at the poll: the header's phis, and what

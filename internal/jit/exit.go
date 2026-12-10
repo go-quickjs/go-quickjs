@@ -472,8 +472,8 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 // nothing of what it overwrites: it writes a frame register the header's
 // value of, unless that is the slot's own -- unchanged since the code was
 // entered -- or another of the state's values reads its reference from
-// the slot, or the slot is pinned (h's Marks), which a value live there
-// reads through. For a register marked to be rewired, whose value's
+// the slot, or the slot is pinned (h's Marks): a value live there reads
+// through it, or another register holds its value from entry. For a register marked to be rewired, whose value's
 // source is known only at run time, the code's word for the source -- in
 // a register its call saved, or a spill slot -- is made the register's
 // own address once the register is written, so that the cell it came from,

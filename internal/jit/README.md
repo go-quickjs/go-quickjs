@@ -3804,7 +3804,12 @@ follows back to what holds its objects: a frame register it reads
 through is pinned, never written; a value of the state, a keep cell, a
 global's, a closure's or the runtime's cell ends the way; and a phi the
 state does not name, any turn's value at run time, leaves the header's
-polls with nothing to write. The same polls empty the keep cells no value
+polls with nothing to write. A register whose value from entry the
+state names in another register -- `const a = p` before a loop that
+reassigns `p` -- is pinned too, a number as well as a reference: a later
+state that names that value in its own register again (`p = a`) takes
+the slot for unchanged and writes nothing there, as an exit does for a
+slot's own value. The same polls empty the keep cells no value
 live there reads (`abi.Rehome`'s `DeadKeeps`, mir's `rehomeDeadKeeps`):
 of the cells the allocation gave (`colorKeeps`), those that no value the
 state does not name is followed back to -- the follow above, which

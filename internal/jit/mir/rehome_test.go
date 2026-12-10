@@ -118,3 +118,62 @@ func TestRehomeDescribed(t *testing.T) {
 		}
 	}
 }
+
+// A register whose value from entry the header's state names in another
+// register -- a, a copy of the parameter p, which the loop reassigns -- is
+// pinned at the poll: a state after the loop that names that value in p's
+// register again (p = a) takes p's slot as unchanged, and writes nothing
+// there.
+func TestRehomePinsEntryCopies(t *testing.T) {
+	t.Parallel()
+	a, err := parser.Parse(`function f(p, n, o) { const a = p; let s = 0; for (let i = 0; i < n; i++) { s += p === o ? 1 : 0; p = o } p = a; return p + s }`, parser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, err := jscompile.Compile(a, jscompile.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn = fn.Constants[0].Fn
+	p, err := jitcompile.LowerReg(fn.RegCode(), fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ssa.Build(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssa.Optimize(f)
+	// p is the first parameter: register 2, past the function and its this.
+	const pSlot = 2
+	for _, arch := range []string{"amd64", "arm64"} {
+		var w Workspace
+		w.init()
+		enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+		var code *Code
+		if arch == "amd64" {
+			code, err = compileAMD64(&w, f, enc, Settings())
+		} else {
+			code, err = compileARM64(&w, f, enc, Settings())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		polls := 0
+		for _, st := range code.GoCalls {
+			h := st.Rehome
+			if ssa.GoOp(st.Op&0xff) != ssa.GoPoll || h == nil {
+				continue
+			}
+			polls++
+			for i, s := range h.Slots {
+				if s.Slot == pSlot && h.Marks[i]&abi.RehomePinned == 0 {
+					t.Errorf("%s: p's register at a poll, marks %#x: not pinned", arch, h.Marks[i])
+				}
+			}
+		}
+		if polls == 0 {
+			t.Errorf("%s: no poll with what Go may write", arch)
+		}
+	}
+}
