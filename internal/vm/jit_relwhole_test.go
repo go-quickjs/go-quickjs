@@ -193,7 +193,7 @@ func TestJITBranchLeftWholeResumes(t *testing.T) {
 // check runs on a native level's frame; the sweeps made while native code
 // runs are those of the interpreted frames it calls. f's loop compares
 // objects at its bottom, its comparisons hinted whole from its first
-// compile (jitState's testWholeBranches), valueOf cueing a sweep at
+// compile (jitTestConfig's wholeBranches), valueOf cueing a sweep at
 // times as a collection would, without one (sweepCue); thirty doubles,
 // an object and an array live across the loop and
 // read after it. Every sweep made while a level runs natively clears none
@@ -243,12 +243,14 @@ function f(n, x) {
 				}
 			}
 		}
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.wholeBranches = func(fn *bytecode.Function) bool { return fn.Name == "f" }
+			jc.sweepNote = note
+		})
 		rts := regNativeRuntimes(t, src)
 		for _, r := range rts {
 			sweepCue(r)
 		}
-		rts[0].jitState().testWholeBranches = func(fn *bytecode.Function) bool { return fn.Name == "f" }
-		rts[0].jitState().testSweepNote = note
 		rts[0].SetJITWarmUp(1, 1)
 		rts[0].SetJITReport(true)
 		var got [2]string

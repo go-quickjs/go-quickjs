@@ -2745,7 +2745,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 		// The frame as the interpreter may read it from here, its state
 		// written (jitRegOwnedDead).
 		r.jitRegOwnedDead(e, wb, exitPC)
-		if n := s.testLeftNote; n != nil {
+		if n := r.jitTest.leftNote; n != nil {
 			n(r, e, wb, exitPC)
 		}
 	}
@@ -4752,11 +4752,11 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 	return true
 }
 
-// jitSweepNote tells a test that asked (jitState's testSweepNote) where a
+// jitSweepNote tells a test that asked (jitTestConfig's sweepNote) where a
 // sweep of the stack's stale slots begins to clear (sweepStaleSlots).
 func (r *Runtime) jitSweepNote(sp int) {
-	if s := r.jit; s != nil && s.testSweepNote != nil {
-		s.testSweepNote(r, sp)
+	if n := r.jitTest.sweepNote; n != nil {
+		n(r, sp)
 	}
 }
 

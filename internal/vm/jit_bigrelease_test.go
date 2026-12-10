@@ -302,6 +302,7 @@ r.join(',')`, ""})
 			}
 		}
 	}
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.leftNote = note })
 	for i, p := range programs {
 		if p.want == "" {
 			// The interpreter's answer.
@@ -315,7 +316,6 @@ r.join(',')`, ""})
 		}
 		r := regBigRuntime(t)
 		regStressForTest(r, regStressConfigs[0])
-		r.jitState().testLeftNote = note
 		prog := regBigCompile(t, p.src)
 		for round := range 3 {
 			got, err := r.Run(prog)

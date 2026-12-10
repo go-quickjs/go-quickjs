@@ -120,10 +120,6 @@ type jitFields struct {
 	// jitStress is QJS_JIT_STRESS's budget and deoptimization period, or
 	// zero; see jitStressConfig.
 	jitStress jitStressConfig
-	// jitTest is what a test made the runtime's JIT with (testConfig's
-	// jit), which the test may change while the runtime lives: zero but in
-	// a test's runtime.
-	jitTest jitTestConfig
 	// jitLazyTop is the depth below which the native levels whose frames
 	// calls of Go put off are (jitState's lazy), 0 for none: the
 	// Runtime's, not the JIT state's, so that frameAt's test of it is one
@@ -154,6 +150,11 @@ type jitFields struct {
 	// what the runtime makes, and filled by a call of Go when it runs out
 	// (jitFillNumbers), as an object pool is.
 	jitNumbers *abi.ObjectPool
+	// jitTest is what a test made the runtime's JIT with (testConfig's
+	// jit), which the test may change while the runtime lives: zero but in
+	// a test's runtime. Last, past every field native code reads, so that
+	// a switch added to it moves none of their offsets.
+	jitTest jitTestConfig
 }
 
 // jitTestConfig is what a test makes a runtime's JIT with, and may change
@@ -248,6 +249,18 @@ type jitTestConfig struct {
 	ssaOptimized func(fn *bytecode.Function, f *ssa.Func)
 	// noInline, if set, says which functions the compiles inline nowhere.
 	noInline func(fn *bytecode.Function) bool
+	// wholeBranches, if set, says of which functions every relational
+	// comparison's branch is hinted as one that met an object (Hints'
+	// WholeOps), which the lowering has Go compare whole on the frame --
+	// what jitRegCompareSeen learns at an exit -- from the first compile on.
+	wholeBranches func(fn *bytecode.Function) bool
+	// sweepNote, if set, is told where each sweep of the stack's stale
+	// slots begins to clear (sweepStaleSlots, jitSweepNote).
+	sweepNote func(r *Runtime, sp int)
+	// leftNote, if set, is told of each frame native code left that Go
+	// goes on with (jitRegLeft), once its state is written: e's code, its
+	// window at wb, register pc pc where it goes on.
+	leftNote func(r *Runtime, e *jitRegEntry, wb, pc int)
 	// keepLimit, if more than 0, is how many keep cells a compile's calls
 	// may hold (jitFeedback's keepLimit).
 	keepLimit int
@@ -2081,20 +2094,6 @@ type jitState struct {
 	// whose compile again waits for room (blTypedRequeue). Past the
 	// fields the handlers read, so no offset moves.
 	blTypedDropped, blTypedWaiting int
-	// testWholeBranches and testSweepNote are a test's, which it sets on
-	// the runtime it made: past every field native code reads, so that
-	// none moves. testWholeBranches, if set, says of which functions every
-	// relational comparison's branch is hinted as one that met an object
-	// (Hints' WholeOps), which the lowering has Go compare whole on the
-	// frame -- what jitRegCompareSeen learns at an exit -- from the first
-	// compile on; testSweepNote, if set, is told where each sweep of the
-	// stack's stale slots begins to clear (sweepStaleSlots, jitSweepNote).
-	testWholeBranches func(fn *bytecode.Function) bool
-	testSweepNote     func(r *Runtime, sp int)
-	// testLeftNote, a test's too, if set, is told of each frame native
-	// code left that Go goes on with (jitRegLeft), once its state is
-	// written: e's code, its window at wb, register pc pc where it goes on.
-	testLeftNote func(r *Runtime, e *jitRegEntry, wb, pc int)
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
