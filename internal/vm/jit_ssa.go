@@ -456,9 +456,9 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 			return
 		}
 	}
-	if op.plain() {
-		// A getter on the receiver's prototypes, which the code calls once
-		// compiled again for the receiver's shape too (jitFeedback's
+	if op.plain() || op.method {
+		// A getter on the receiver or its prototypes, which the code calls
+		// once compiled again for the receiver's shape too (jitFeedback's
 		// Accessor).
 		if a, ok := r.jitAccessorCaseOf(recv.Object(), recv.Object().shape, op.key, false); ok {
 			if jitAddAccessorCase(jitPolySiteAt(e, pc), a) {
@@ -584,6 +584,19 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		return
 	}
 	o := recv.Object()
+	dataSeen := op.c != nil && op.c.shape != nil && op.c.shape != noShape && !op.c.getter && op.c.idx >= 0 ||
+		len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0
+	if !dataSeen && !p.mega && (op.plain() || op.method || write) {
+		if a, ok := r.jitAccessorCaseOf(o, o.shape, key, write); ok {
+			// A getter or setter on the receiver or its prototypes: learn it
+			// (or mark mega if a second distinct function or >jitPropertyCases
+			// shapes appear). Handled before p.missed so an ExitHost from an
+			// inlined callee whose caller could not inline the getter does not
+			// poison p.mega for the callee itself.
+			jitAddAccessorCase(p, a)
+			return
+		}
+	}
 	i := slices.IndexFunc(p.missed, func(m jitMissed) bool { return m.shape == o.shape })
 	if o.shape == nil || i >= 0 && p.missed[i].serial < serial || i < 0 && len(p.missed) >= jitMissedShapes {
 		// An object with no shape, which the VM gives one only once a

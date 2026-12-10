@@ -604,8 +604,8 @@ func (d *jitPropData) askedAt(s *jitSnapshot, fb *jitRegFeedback, rpc int, w byt
 	}
 	p := jitPolyAt(poly, rpc)
 	lc := live.cache(int(w.C()))
-	if (plain || write) && jitAccessorMaybe(&d.x, c, p) {
-		if read && plain {
+	if (plain || method || write) && jitAccessorMaybe(&d.x, c, p) {
+		if read && (plain || method) {
 			d.askAccessor(s, fb, rpc, key, lc, false)
 		}
 		if write {
@@ -706,6 +706,9 @@ func bindPropertyAsked(s *jitSnapshot) {
 // feedback as x has it: its cache's entry or one of its earlier ones is an
 // accessor's, of either a read or a write, or the code met one there.
 func jitAccessorMaybe(x *jitPropCtx, c *propCache, p *jitPolySite) bool {
+	if x.learned && (!x.callee || x.reg) && p != nil && p.mega {
+		return false
+	}
 	maybe := func(c *propCache) bool {
 		return c.getter && c.shape != nil && c.shape != noShape && c.idx >= 0 && c.p1 != nil && (c.next == nil || c.next == setterNext)
 	}
@@ -719,7 +722,7 @@ func jitAccessorMaybe(x *jitPropCtx, c *propCache, p *jitPolySite) bool {
 			}
 		}
 	}
-	return x.learned && !x.callee && p != nil && len(p.accessors) != 0
+	return x.learned && (!x.callee || x.reg) && p != nil && len(p.accessors) != 0
 }
 
 // jitStringPropertyMaybe reports whether stringPropertyOf may answer for

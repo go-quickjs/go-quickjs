@@ -3920,12 +3920,26 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 		s.goCalls++
 		r.noteRegGoCall(w, false, Value{})
 		recv := jitGoArg(ctx, 0)
-		v, err := r.jitRegPropertyMade(f, w, Atom(ctx.GoOp>>abi.GoOpIndexShift), recv, jitGoArg(ctx, 1))
+		var before *shape
+		if op == bytecode.RSetProp && recv.IsObject() {
+			before = recv.Object().shape
+		}
+		key := Atom(ctx.GoOp >> abi.GoOpIndexShift)
+		v, err := r.jitRegPropertyMade(f, w, key, recv, jitGoArg(ctx, 1))
 		s.ssaCtx = last
 		if err == nil && op != bytecode.RSetProp {
 			// A read native code did not find, learned as at an exit
 			// (jitRegReadSeen).
 			r.jitRegReadSeen(f, c, *run, rpc, recv)
+		} else if err == nil && op == bytecode.RSetProp && before != nil && !run.e.invalid && int(w.C()) < len(f.cl.ic) && f.cl.ic[w.C()].getter && f.cl.ic[w.C()].p1 == nil {
+			l := r.jitRegLearnedFor(f, run.e)
+			if !r.jitRegSiteMegamorphic(f.cl, c, l, rpc) {
+				if a, ok := r.jitAccessorCaseOf(recv.Object(), before, key, true); ok && len(a.up) == 0 {
+					if jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
+						r.jitRegReopt(f.cl, run.e)
+					}
+				}
+			}
 		}
 		if err == nil && !run.e.invalid && int(w.C()) < len(f.cl.ic) && f.cl.ic[w.C()].getter {
 			// A site whose cache holds an accessor, asked before the call:

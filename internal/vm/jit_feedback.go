@@ -590,14 +590,14 @@ func (f *jitRegFeedback) stringPropertyAt(rpc int, key Atom, cache *propCache) (
 	return f.fb.stringPropertyOf(rpc, cache, key, false)
 }
 
-// Accessor is ssa.AccessorFeedback's: the getter a plain read found on its
-// receivers' prototypes, or the setter a write found (jitFeedback's
-// accessorOf): from its cache, the entries it held before, and what the
-// code met at its exits. Go calls it from native code, or the code inlines
-// it (accessorInline).
+// Accessor is ssa.AccessorFeedback's: the getter a plain or method read
+// found on its receivers or their prototypes, or the setter a write found
+// (jitFeedback's accessorOf): from its cache, the entries it held before,
+// and what the code met at its exits. Go calls it from native code, or
+// the code inlines it (accessorInline).
 func (f *jitRegFeedback) Accessor(pc int) (ssa.AccessorSite, bool) {
-	rpc, key, cache, write, _, plain, ok := f.propertyAt(pc)
-	if !ok || cache == nil || !write && !plain {
+	rpc, key, cache, write, method, plain, ok := f.propertyAt(pc)
+	if !ok || cache == nil || !write && !plain && !method {
 		return ssa.AccessorSite{}, false
 	}
 	return f.accessorAt(rpc, key, cache, write)

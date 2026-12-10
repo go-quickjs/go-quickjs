@@ -2604,16 +2604,28 @@ again for it (the VM's `jitPolySite`'s prim): before, each such write left
 native code with no entry after it, and the interpreter ran the rest of the
 invocation.
 
-**Accessors.** A read whose site found a getter on its receivers'
-prototypes, or a write a setter -- a class's accessor, or one
-`Object.defineProperty` put on a prototype -- is a call of it, as V8's code
-calls an accessor its feedback knows (`ssa.AccessorSite`): the receiver is
-checked as a read found on a prototype is, the accessor in the holder's cell
-checked to be the function compiled for (`ssa.OpAccessorIs`, since a
-redefinition changes the pair in place), and the accessor inlined (see
-[Inlining](#inlining)), or, where it is not, Go makes the read or the write
-from native code (`abi.GoCallGet`, `GoCallSet`), through the site's cache as
-the interpreter does, native code going on after it. The receiver is the
+**Accessors.** A plain or a method read whose site found a getter on the
+receiver itself or on its receivers' prototypes, or a write a setter -- a
+class's accessor, one `Object.defineProperty` put on a prototype, or one it
+put on the object itself, as a CommonJS module's exports or an ES module's
+namespace object has -- is a call of it, as V8's code calls an accessor its
+feedback knows (`ssa.AccessorSite`): the receiver is checked as a read found
+on a prototype is, or by its shape alone for its own accessor, the accessor
+in the holder's cell, or the receiver's own, checked to be the function
+compiled for (`ssa.OpAccessorIs`, since a redefinition changes the pair in
+place, and two objects of one shape may hold two pairs of their own), and
+the accessor inlined (see [Inlining](#inlining)), or, where it is not, Go
+makes the read or the write from native code (`abi.GoCallGet`,
+`GoCallSet`), through the site's cache as the interpreter does, native code
+going on after it. A site learns a receiver's own accessor where Go first
+reads or writes it from native code, or the code leaves there
+(`jitRegReadSeen`, `jitRegGoCallMade`, `jitPolySeenOp`,
+`jitDeoptSeenOp`); one that meets a second function -- an object literal's getters, one pair to each object --
+or more shapes than its cases hold is megamorphic (`jitAddAccessorCase`),
+read and written by Go from native code from then on rather than compiled
+again for each. An inlined callee's read whose getter its caller could not
+inline leaves native code there by design, and does not count as a shape
+the callee's site missed (`jitRegShapeMiss`). The receiver is the
 getter's this; a setter's result is dropped. Frames Go makes for such a call
 show the accessor as the interpreter's do. A register read or write calls
 an accessor it does not inline -- one past inlining's bounds, a getter's

@@ -408,8 +408,22 @@ func (r *Runtime) jitRegShapeMiss(x *jitRegInlineLevel) bool {
 		return false
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(x.cl))
-	if p := jitPolyAt(l.poly, x.pc); p != nil && p.mega {
-		return false
+	if p := jitPolyAt(l.poly, x.pc); p != nil {
+		if p.mega {
+			return false
+		}
+		if len(p.accessors) != 0 {
+			// An inlined caller that could not inline the getter emits an
+			// intentional ExitHost here even when the receiver already matches
+			// p.accessors: do not treat that as a shape miss or poison p.mega.
+			if op, ok := r.jitRegPropOp(&frame{cl: x.cl}, x.cl.reg, x.wb, x.pc); ok && op.recv.IsObject() {
+				o := op.recv.Object()
+				if a, ok := r.jitAccessorCaseOf(o, o.shape, op.key, op.write); ok &&
+					slices.ContainsFunc(p.accessors, func(k jitAccessorCase) bool { return k.set == a.set && k.fn == a.fn && k.shape == a.shape }) {
+					return false
+				}
+			}
+		}
 	}
 	return true
 }

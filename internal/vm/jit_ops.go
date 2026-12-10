@@ -669,6 +669,15 @@ func (r *Runtime) jitRegReadSeen(f *frame, c *regCode, run jitRegRun, rpc int, r
 	op.recv = recv
 	l := r.jitRegLearnedFor(f, run.e)
 	if !r.jitRegSiteMegamorphic(f.cl, c, l, rpc) {
+		if (op.plain() || op.method) && recv.IsObject() {
+			o := recv.Object()
+			if a, ok := r.jitAccessorCaseOf(o, o.shape, op.key, false); ok && len(a.up) == 0 {
+				if jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
+					r.jitRegReopt(f.cl, run.e)
+				}
+				return
+			}
+		}
 		if op.plain() && recv.IsObject() {
 			// Its prototype's too, for a key the receiver lacks: register
 			// code's pattern reads are plain reads, each absent key -- an
