@@ -1202,23 +1202,35 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		}
 	}
 	if sites := q.callSites(pc, w, argc, method); len(sites) != 0 {
-		if l := q.src.learned(); w.Op() != bytecode.RNewW && l != nil && (jitCountAt(l.nativeCalls, rpc) >= jitCallTargets || slices.Contains(l.genericCalls, int32(rpc))) {
-			// As many as it calls natively: any other function it calls
-			// through its link (ssa.CallSite's Generic) -- where Go had
-			// made every call past them, AWFY's Richards' tasks' functions,
-			// which each run makes anew. So too a call that met a function
-			// native callers never call (jitRegGenericSeen), which Go calls
-			// from native code: x.toString() of objects and numbers, where
-			// each number's call had left native code.
-			sites[0].Generic = true
-			sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
-			if q.rc.Typed {
-				// Typed code's call through a function table: any of its
-				// functions by the call's index (regTableEntries).
-				sites[0].Table, sites[0].TableLen = q.mustLive().regTableEntries(pc, w, argc)
-			}
+		l := q.src.learned()
+		if sites[0].Via != 0 && !wide && (len(sites) > 1 || l != nil && slices.Contains(l.genericCalls, int32(rpc))) {
+			// A call through Function.prototype.call (ssa.CallSite's Via)
+			// that has met more than one function, or a function native
+			// callers never call: native code calls such a site of its one
+			// function alone, and left native code at every call of any
+			// other (mir's call). Go makes it from native code instead (the
+			// call of Go below), the run going on natively after it.
+			sites = nil
 		}
-		return sites
+		if len(sites) != 0 {
+			if w.Op() != bytecode.RNewW && l != nil && (jitCountAt(l.nativeCalls, rpc) >= jitCallTargets || slices.Contains(l.genericCalls, int32(rpc))) {
+				// As many as it calls natively: any other function it calls
+				// through its link (ssa.CallSite's Generic) -- where Go had
+				// made every call past them, AWFY's Richards' tasks' functions,
+				// which each run makes anew. So too a call that met a function
+				// native callers never call (jitRegGenericSeen), which Go calls
+				// from native code: x.toString() of objects and numbers, where
+				// each number's call had left native code.
+				sites[0].Generic = true
+				sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+				if q.rc.Typed {
+					// Typed code's call through a function table: any of its
+					// functions by the call's index (regTableEntries).
+					sites[0].Table, sites[0].TableLen = q.mustLive().regTableEntries(pc, w, argc)
+				}
+			}
+			return sites
+		}
 	}
 	if q.builtinAt(w, method) {
 		if site, ok := q.builtinSite(w, argc, method); ok {

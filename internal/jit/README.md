@@ -4511,7 +4511,11 @@ TypeScript's `_super.call(this, ...)` -- calls G natively: learned at its
 calls of Go (`jitRegViaSeen`), the call checks the method is `call` and its
 receiver G (`ssa.CallSite`'s `Via`) and writes G's window from G, x and the
 rest, a G that keeps its arguments given them past x in its context
-(`FrameArgs`, `windowArgs`); never inlined. A receiver to coerce at a
+(`FrameArgs`, `windowArgs`); never inlined. Such a site that has met more
+than one function, or one native callers never call, is made by Go from
+native code (the VM's `nativeCalls`), as a call it learned nothing of is:
+native code calls it of its one function alone, and had left native code
+at every call of another. A receiver to coerce at a
 register call -- a sloppy G given null -- has Go make the call from native
 code rather than leave. A call that meets any other function leaves native
 code for Go, which learns there what to call next -- a call in tail position
