@@ -50,6 +50,18 @@ type Arena struct {
 	// made, which a test sets on its own arena.
 	seed uint64
 	line int
+	// spares is the pool of spare chunks the arena takes from and gives
+	// back to: the process's (chunkPool) where nil, a pool of its own
+	// where a test gives it one (chunkSpares).
+	spares *chunkSpares
+}
+
+// pool is the pool of spare chunks a takes from and gives back to.
+func (a *Arena) pool() *chunkSpares {
+	if a.spares != nil {
+		return a.spares
+	}
+	return &chunkPool
 }
 
 type chunk struct {
@@ -230,7 +242,7 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	if o := a.open; o != nil && o.used+gap+n <= len(o.mem) {
 		c = o
 	} else {
-		mem, err := mapChunk(alignUp(n, chunkBytes))
+		mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
 		if err != nil {
 			return nil, fmt.Errorf("allocate code: %w", err)
 		}
@@ -351,7 +363,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			}
 			segs = append(segs, segment{c: c, from: start, first: i})
 		} else {
-			mem, err := mapChunk(alignUp(n, chunkBytes))
+			mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, errors.Join(fmt.Errorf("allocate code: %w", err), undo())
 			}
@@ -466,7 +478,7 @@ func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 			}
 		}
 		if c == nil {
-			mem, err := mapChunk(alignUp(n, chunkBytes))
+			mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, fmt.Errorf("allocate code: %w", err)
 			}
@@ -533,7 +545,7 @@ func (a *Arena) write(c *chunk, pages, code, instructions []byte) error {
 
 // unmap gives c back to the OS and drops it.
 func (a *Arena) unmap(c *chunk) error {
-	if err := unmapChunk(c.mem); err != nil {
+	if err := unmapChunk(a.pool(), c.mem); err != nil {
 		return err
 	}
 	for i := range a.chunks {

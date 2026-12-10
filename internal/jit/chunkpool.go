@@ -18,7 +18,14 @@ import (
 // chunkBytes bytes; a chunk let go of past that, or a function's own, is
 // unmapped. A flush of the JIT's that finds none taken since its last
 // unmaps them all (DropIdleSpares).
-var chunkPool struct {
+var chunkPool chunkSpares
+
+// chunkSpares is a pool of spare chunks: the process's (chunkPool), or
+// an arena's own, which a test gives the arena it looks at (Arena's
+// spares), so that no other code takes a chunk the arena let go of
+// while the test looks at where it went. Only the process's pool is
+// filled ahead (fillChunks).
+type chunkSpares struct {
 	mu      sync.Mutex
 	free    [][]byte
 	filling bool
@@ -31,12 +38,11 @@ var chunkPool struct {
 const spareChunks = 2
 
 // mapChunk is a mapping of size bytes for an arena, readable and writable
-// (protectCode's sealed pages made so by placing): a spare chunk where
-// size is a chunk's and the pool has one, else a new mapping. It asks the
-// pool to be filled again.
-func mapChunk(size int) ([]byte, error) {
+// (protectCode's sealed pages made so by placing): a spare chunk of p's
+// where size is a chunk's and p has one, else a new mapping. It asks p to
+// be filled again.
+func mapChunk(p *chunkSpares, size int) ([]byte, error) {
 	if size == chunkBytes {
-		p := &chunkPool
 		p.mu.Lock()
 		if k := len(p.free); k > 0 {
 			mem := p.free[k-1]
@@ -44,13 +50,22 @@ func mapChunk(size int) ([]byte, error) {
 			p.free = p.free[:k-1]
 			p.taken++
 			p.mu.Unlock()
-			fillChunks()
+			p.refill()
 			return mem, nil
 		}
 		p.mu.Unlock()
-		defer fillChunks()
+		defer p.refill()
 	}
 	return mapCounted(size)
+}
+
+// refill has the pool's goroutine fill p where p is the process's pool
+// (fillChunks); an arena's own is filled only by what the arena gives
+// back.
+func (p *chunkSpares) refill() {
+	if p == &chunkPool {
+		fillChunks()
+	}
 }
 
 // chunksMapped is the bytes of the arenas' mappings and the spares,
@@ -74,12 +89,10 @@ func unmapCounted(mem []byte) error {
 	return err
 }
 
-// unmapChunk gives mem back: to the pool where it is a chunk's and the
-// pool has room, writable again and filled with traps, else to the
-// system.
-func unmapChunk(mem []byte) error {
+// unmapChunk gives mem back: to p where it is a chunk's and p has room,
+// writable again and filled with traps, else to the system.
+func unmapChunk(p *chunkSpares, mem []byte) error {
 	if len(mem) == chunkBytes && prefaults {
-		p := &chunkPool
 		p.mu.Lock()
 		if len(p.free) < spareChunks {
 			if err := readySpare(mem); err == nil {

@@ -67,7 +67,7 @@ func (a *Arena) ReserveApart(n int) (*Reservation, error) {
 		start = alignUp(c.used, page)
 		start += a.apartPad(n, len(c.mem)-start)
 	} else {
-		mem, err := mapChunk(alignUp(n, chunkBytes))
+		mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
 		if err != nil {
 			return nil, fmt.Errorf("allocate code: %w", err)
 		}
