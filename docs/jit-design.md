@@ -2939,7 +2939,15 @@ and 2.
     with both tiers, 8.5 to 9.3 with the optimizing tier alone, 4.5
     to 4.6 interpreted -- the baseline tier about 12% over the
     optimizing tier alone, and the JIT about twice the interpreter on
-    this first run.
+    this first run. Measured the same way along the tier's history:
+    0.55 to 0.57 us an instruction at `93d6cd6d2` (the tier's compile),
+    0.60 to 0.61 at `d957d1dcc`, then 1.05 to 1.09 at `de4b2d8e7`
+    (baseline code its function's, shared by templates: the compile step
+    0.58 to 1.02 us an instruction while the code fell from 173 to 131
+    bytes an instruction), 1.02 at `3ac94be03`, and 0.94 to 1.00 after
+    the stamped templates of `bb89ae72a`, whose 24 to 26% was measured
+    on compiles repeated warm (`QJS_BLREPEAT`). The compile step's
+    doubling at `de4b2d8e7` is the cost to profile and remove.
 
 ### Stage 6: the call path
 
