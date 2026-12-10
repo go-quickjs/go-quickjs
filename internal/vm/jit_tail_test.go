@@ -379,7 +379,8 @@ func TestJITRegForwardingConstructors(t *testing.T) {
 // runtime with no JIT and compares them: a recursion through calls of the
 // function itself in tail position runs as a loop in its frame, which
 // leaves native code at none of them, and a million calls deep uses the
-// stack no deeper than a thousand did.
+// stack no deeper than a thousand did. Its compiles are made on the spot,
+// so that what runs natively is the same however loaded the machine is.
 func TestJITRegTailSelf(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -404,6 +405,12 @@ func TestJITRegTailSelf(t *testing.T) {
 			rts := regNativeRuntimes(t, regTailSelfSrc)
 			r := rts[0]
 			r.SetJITWarmUp(1, 1)
+			// Each compile made on the spot, where it is asked: made in the
+			// background, its code came in later or sooner as the machine
+			// was loaded, and the frames Go made of the levels that ran in
+			// the interpreter meanwhile moved the stack's high water past
+			// the bound below.
+			r.SetJITBackground(false)
 			run := func(name string, n, k float64) string {
 				t.Helper()
 				var got [2]string
