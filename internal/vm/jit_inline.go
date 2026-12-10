@@ -806,11 +806,6 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 		this, at = jitGoArg(ctx, 0), 1
 	}
 	callee := jitGoArg(ctx, at)
-	if (op == bytecode.RCallW || op == bytecode.RCallMW) && r.jitInOn() && r.jitInCallee(callee) {
-		// One jitIn may run by the handlers, left to Go (jitIn's
-		// jitInline).
-		s.jitInMissed[jitInMissedInlined]++
-	}
 	r.stack[top] = callee
 	r.stack[top+1] = this
 	for i := range argc {

@@ -506,3 +506,263 @@ func TestBridgeConstructKeptArguments(t *testing.T) {
 		})
 	}
 }
+
+// TestBridgeConstructPlainHandlers verifies that the plain/feedback new_w
+// handler bridges into optimized base constructors without baseline code
+// (idle and marking), while leaving derived/new.target constructors to Go.
+func TestBridgeConstructPlainHandlers(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	run := func(t *testing.T, cfg Config) (string, uint64) {
+		r := newTestRuntime(t, cfg)
+		defer r.Close()
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitState().blFirst = false
+			r.jitStress = jitStressConfig{}
+		}
+		if _, err := r.Run(compileForTest(t, bridgeKindsCtors)); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.JIT {
+			jitClosureOfForTest(t, r, "ctorCaller").closureCode.jitRegRefused = true
+		}
+		v, err := r.Run(compileForTest(t, "ctorCaller(400)"))
+		var ins uint64
+		if cfg.JIT {
+			ins = r.jit.bridgeIns
+		}
+		if err != nil {
+			return "throws " + err.Error(), ins
+		}
+		return v.String().Go(), ins
+	}
+	want, _ := run(t, Config{}.withNative(false))
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			nativeMarking(t, marking)
+			got, ins := run(t, Config{JIT: true}.withNative(true))
+			if got != want {
+				t.Fatalf("got %.300s\nwant %.300s", got, want)
+			}
+			if ins == 0 {
+				t.Error("no plain-handler construction entered its constructor by the bridge")
+			}
+		})
+	}
+}
+
+// TestBridgeCtorAndKeptArgsJITIn verifies that bridged construction levels
+// (LevelCtor) and bridged kept-argument levels (LevelKept) make jitIn calls
+// natively via levelFrame without Go taking over the level, applying
+// constructor return rules and releasing argStack in levelEnd (idle and
+// marking).
+func TestBridgeCtorAndKeptArgsJITIn(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src := `
+function slowHelper(x) {
+	var env = { k: 3 };
+	with (env) {
+		if (x === -1) throw new RangeError("boom");
+		return x + k;
+	}
+}
+function CtorPrim(x) {
+	var t = 0;
+	for (var k = 0; k < 20; k++) t += x;
+	this.v = slowHelper(t);
+	return 42;
+}
+var sharedObj = { v: 0 };
+function CtorObj(x) {
+	var t = 0;
+	for (var k = 0; k < 20; k++) t += x;
+	sharedObj.v = slowHelper(t);
+	return sharedObj;
+}
+function CtorArgs(x) {
+	var t = 0;
+	for (var k = 0; k < 20; k++) t += x;
+	this.v = slowHelper(t) + arguments.length;
+}
+function KeptCall(x) {
+	var t = 0;
+	for (var k = 0; k < 20; k++) t += x;
+	return slowHelper(t) + arguments.length;
+}
+function drive(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		var a = new CtorPrim(i);
+		var b = new CtorObj(i);
+		var c = new CtorArgs(i, 1, 2);
+		var d = KeptCall(i, 1, 2, 3);
+		s += a.v + (a instanceof CtorPrim ? 1 : 0) + b.v + (b instanceof CtorObj ? 10 : 0) + c.v + (c instanceof CtorArgs ? 2 : 0) + d;
+	}
+	var caught = "";
+	try { new CtorArgs(-1, 1); } catch (e) { caught = e.name + ":" + e.message; }
+	return s + "|" + caught;
+}`
+	run := func(t *testing.T, cfg Config) (string, uint64, uint64, int) {
+		r := newTestRuntime(t, cfg)
+		defer r.Close()
+		if cfg.JIT {
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitStress = jitStressConfig{}
+			r.jitState().stressBudget = 1 << 30
+			r.backEdges = 1 << 30
+		}
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.JIT {
+			jitClosureOfForTest(t, r, "drive").closureCode.jitRegRefused = true
+		}
+		if _, err := r.Run(compileForTest(t, "drive(60)")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Run(compileForTest(t, "drive(60)")); err != nil {
+			t.Fatal(err)
+		}
+		var in0, takes0 uint64
+		if cfg.JIT {
+			in0 = r.jit.jitIns
+			takes0 = r.jit.bridgeTakes[0] + r.jit.bridgeTakes[1]
+		}
+		v, err := r.Run(compileForTest(t, "drive(200)"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ins, takes uint64
+		if cfg.JIT {
+			ins = r.jit.jitIns - in0
+			takes = (r.jit.bridgeTakes[0] + r.jit.bridgeTakes[1]) - takes0
+		}
+		return v.String().Go(), ins, takes, len(r.argStack)
+	}
+	want, _, _, _ := run(t, Config{}.withNative(false))
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			nativeMarking(t, marking)
+			got, ins, takes, left := run(t, Config{JIT: true}.withNative(true))
+			if got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+			if left != 0 {
+				t.Errorf("%d kept arguments left on argStack", left)
+			}
+			if ins < 790 {
+				t.Errorf("jitIn calls = %d, want >= 790", ins)
+			}
+			// Only the intentional throw case (1 call) should trigger take-over.
+			if takes > 2 {
+				t.Errorf("bridge takes = %d, want <= 2 (only the throw)", takes)
+			}
+		})
+	}
+}
+
+// TestJITInExtraArgsAndNodeQuirks verifies that jitIn keeps extra-argument
+// calls (argc > rc.keep) native in standard JS without exiting as "left: other",
+// while NodeQuirks refuses them with the named "left: kept arguments" reason
+// so Function.prototype.arguments observes all passed arguments.
+func TestJITInExtraArgsAndNodeQuirks(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src := `
+function extraCallee(x) {
+	var env = { k: 1 };
+	with (env) { return x + k; }
+}
+function extraCaller(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) s += extraCallee(i, i + 1, i + 2);
+	return s;
+}`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("standard/marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			r.jitStress = jitStressConfig{}
+			if _, err := r.Run(compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Run(compileForTest(t, "extraCaller(60)")); err != nil {
+				t.Fatal(err)
+			}
+			in0 := r.jit.jitIns
+			other0 := r.jit.jitInRefused[jitInOther]
+			kept0 := r.jit.jitInRefused[jitInKeptArgs]
+			v, err := r.Run(compileForTest(t, "extraCaller(200)"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.Number(); got != 20100 {
+				t.Fatalf("got %v, want 20100", got)
+			}
+			if ins := r.jit.jitIns - in0; ins < 190 {
+				t.Errorf("jitIn calls = %d, want >= 190", ins)
+			}
+			if other := r.jit.jitInRefused[jitInOther] - other0; other != 0 {
+				t.Errorf("jitIn left: other = %d, want 0", other)
+			}
+			if kept := r.jit.jitInRefused[jitInKeptArgs] - kept0; kept != 0 {
+				t.Errorf("jitIn left: kept arguments = %d, want 0", kept)
+			}
+		})
+	}
+	t.Run("nodeQuirks", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{JIT: true, NodeQuirks: true}.withNative(true))
+		defer r.Close()
+		r.SetJITWarmUp(1, 1)
+		r.SetJITBackground(false)
+		r.jitStress = jitStressConfig{}
+		qsrc := `
+function qCallee(x) {
+	var env = { k: 1 };
+	with (env) { return x + k + qCallee.arguments.length; }
+}
+function qCaller(n) {
+	var s = 0;
+	for (var i = 0; i < n; i++) s += qCallee(i, i + 1, i + 2);
+	return s;
+}`
+		if _, err := r.Run(compileForTest(t, qsrc)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Run(compileForTest(t, "qCaller(60)")); err != nil {
+			t.Fatal(err)
+		}
+		other0 := r.jit.jitInRefused[jitInOther]
+		kept0 := r.jit.jitInRefused[jitInKeptArgs]
+		v, err := r.Run(compileForTest(t, "qCaller(200)"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.Number(); got != 20700 {
+			t.Fatalf("got %v, want 20700", got)
+		}
+		if other := r.jit.jitInRefused[jitInOther] - other0; other != 0 {
+			t.Errorf("jitIn left: other = %d, want 0", other)
+		}
+		if kept := r.jit.jitInRefused[jitInKeptArgs] - kept0; kept < 190 {
+			t.Errorf("jitIn left: kept arguments = %d, want >= 190", kept)
+		}
+	})
+}

@@ -651,7 +651,24 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	g.entJump(CondNE, kept)
 	a.LoadU16(R9, R8, offRCKeep)
 	a.Op(Cmp, RDX, R9, true)
-	a.Jcc(CondA, g.ex(6))
+	if g.s == nil {
+		// More arguments than the callee keeps: Go's only under
+		// WithNodeQuirks, where f.arguments reads those past the
+		// parameters (regKeepWindow); nothing else does. Out of line, so
+		// that no handler's path moves.
+		checkQuirks := a.NewLabel()
+		a.Jcc(CondA, checkQuirks)
+		g.outOfLine(func() {
+			a.Bind(checkQuirks)
+			a.Load(R9, RDI, ncRT)
+			a.LoadU8(R9, R9, rtRel(off("Runtime.nodeQuirks")))
+			a.Op(Test, R9, R9, false)
+			a.Jcc(CondNE, g.ex(6))
+			a.Jmp(kept)
+		})
+	} else {
+		a.Jcc(CondA, g.ex(6))
+	}
 	a.Bind(kept)
 	if mode == enterCall || mode == enterThrough || mode == enterApply {
 		a.LoadU8(R9, R8, offRCNewTarget)
@@ -942,8 +959,28 @@ func (g *nativeGen) newW() {
 	a.LoadU8(RDX, R8, offCCJITEnters)
 	a.Op(Test, RDX, RDX, false)
 	if !g.throughBridges() {
-		// A constructor whose calls go to the JIT: Go's.
-		a.Jcc(CondNE, g.exit)
+		if g.s == nil {
+			// A constructor whose calls go to the JIT (set only in a build
+			// with it): the bridge asked before the object is made, a
+			// refusal Go's with nothing made, out of line, so that no
+			// handler's path moves; entered by the bridge below.
+			checkBridge, toJIT := a.NewLabel(), a.NewLabel()
+			a.Jcc(CondNE, checkBridge)
+			a.Bind(toJIT)
+			g.outOfLine(func() {
+				a.Bind(checkBridge)
+				back := a.NewLabel()
+				a.LeaLabel(R8, back)
+				a.JmpMem(RDI, off("nativeCtx.bridge"))
+				a.Bind(back)
+				a.Op(Test, RDX, RDX, false)
+				a.Jcc(CondE, g.exit)
+				a.Jmp(toJIT)
+			})
+		} else {
+			// A constructor whose calls go to the JIT: Go's.
+			a.Jcc(CondNE, g.exit)
+		}
 	} else {
 		// A constructor whose calls go to the JIT: baseline code's (the
 		// owned variant's) makes its object first and enters its code by
@@ -999,7 +1036,7 @@ func (g *nativeGen) newW() {
 	a.StoreImm(RDI, scr(sEnt), 1)
 	a.Bind(plain)
 	a.MovImm(R9, uint64(regCallEnter))
-	if !g.throughBridges() {
+	if !g.throughBridges() && g.s != nil {
 		g.enter(enterNew, g.exit)
 	} else {
 		// A base constructor whose calls go to the JIT, its object made:
@@ -1011,10 +1048,12 @@ func (g *nativeGen) newW() {
 		g.outOfLine(func() {
 			a.Bind(jitNew)
 			g.bridgeCallAs(enterNew)
-			// Refused, its object made: counted (JITBridgeNewToGo).
-			a.Load(R8, RDI, ncRT)
-			a.Load(R8, R8, rtRel(off("Runtime.jit")))
-			a.IncMem(R8, off("jitState.bridgeNewToGo"))
+			if g.throughBridges() {
+				// Refused, its object made: counted (JITBridgeNewToGo).
+				a.Load(R8, RDI, ncRT)
+				a.Load(R8, R8, rtRel(off("Runtime.jit")))
+				a.IncMem(R8, off("jitState.bridgeNewToGo"))
+			}
 			a.Jmp(g.exit)
 		})
 	}

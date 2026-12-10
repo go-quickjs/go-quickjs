@@ -182,8 +182,12 @@ object (`levelEnd`), as V8's `JSConstructStubGeneric` makes its result
 after whatever code a constructor has returns. A derived class's constructor, or one
 that reads `new.target`, is Go's, as before: the bridge's link is given
 to neither (`jitBridgeLink`), nor to a callee that keeps its arguments.
-The plain handlers, which the interpreter's calls are made by, are as
-they were.
+The plain handlers' `new_w` enters such a constructor by the bridge too:
+where the callee's calls go to the JIT (`closureCode.jitEnters`), a check
+out of line asks the bridge (`bridgeCheck`) before the object is made, so
+that a construction it refuses leaves for Go with nothing made, and the
+call's `enter` hands one it takes to the bridge (`bridgeCallAs`), out of
+line too; what the plain handlers run otherwise is as it was.
 
 ## The entry word
 
@@ -414,14 +418,24 @@ or that depth differs from the last entry's (`jitState`'s `boundsKey`,
 which each of Go's writes of the bounds resets).
 
 Where the level needs a frame of the handlers', it gets one then. A
-call it makes by the handlers (`jitIn`) makes its frame first, on top of
-the caller's, as the call handler makes one (`levelFrame`, the context's
-`LevelFramed`), which its end pops, back at the continuation's
-`callerState`; a level that keeps its arguments or is a construction
-leaves such a call to Go. Go's take-over of the level -- at a call of
-Go, an exit, a throw -- makes it (`jitBridgeFrame`): the Go frame at the
-depth, a call's, a construction's or an entered one's with the
-arguments the argument stack keeps, the depths one more, the native
+call it makes by the handlers (`jitIn` or `jitCompare`) makes its frame
+first, on top of the caller's, as the call handler makes one
+(`levelFrame`, the context's `LevelFramed`), which its end pops, back at
+the continuation's `callerState` (`levelEnd`, which gives back the
+arguments a level kept and makes a construction's result first, framed
+or not). A call's level marks its frame a call's, which Go makes whole
+from the record where it reads it (`regFrameCall`). A construction's
+(`LevelCtor`) and one that keeps its arguments (`LevelKept`) have more
+than a record holds -- the construction's new.target, the kept arguments
+on the argument stack and the parameters' window -- so `levelFrame`
+writes the frame whole (`regFrameConstruct`, `regFrameEnter`), each
+pointer word through the barrier's routine while the collector marks,
+where every frame below it is made already (the native context's
+`framed` at its depth), and counts it made; where one is not, the call
+is Go's. Go's take-over of the level -- at a call of Go, an exit, a
+throw -- makes the frame where no call made it (`jitBridgeFrame`): the Go
+frame at the depth, a call's, a construction's or an entered one's with
+the arguments the argument stack keeps, the depths one more, the native
 context's top frame the level's, which then ends as the handlers' frames
 end.
 
@@ -513,7 +527,8 @@ native handlers -- it goes to Go as before.
 `jitIn` takes the call where a call handler would make it the same way:
 
 - a call of a function, plain or a method's, of the level's own code
-  (not one it inlined), whose operands the context holds;
+  or of a callee it inlined (`jitInline`), whose operands the context
+  holds;
 - a closure's function, not bound and with nothing of what only some
   functions have, of this realm, which the JIT does not take
   (`jitEnters`), with no typed code;
@@ -522,13 +537,16 @@ native handlers -- it goes to Go as before.
   suspension, no direct eval, not a leaf (a body a call may answer
   without a frame, whose runs count nothing toward its compile: a native
   caller's call of Go compiles it at once, and calls it natively from
-  then on). A plain call of a function that coerces
-  its `this` gives it the global object, and a method's call of one
-  must have an object receiver, as the call handlers' caches give them
-  (`regCallThis`, `regCallObjThis`);
-- room for the callee's
-  registers, a Go frame within the limit and its block, no interrupt
-  due.
+  then on). A call with more arguments than the parameters its callee
+  keeps (`regCode`'s `keep`) is taken, as the call handlers' `enter`
+  takes it, the arguments past them read by nothing but `f.arguments`;
+  under `WithNodeQuirks`, where `f.arguments` reads them as passed
+  (`regKeepWindow`), Go makes it ("left: kept arguments"). A plain call
+  of a function that coerces its `this` gives it the global object, and
+  a method's call of one must have an object receiver, as the call
+  handlers' caches give them (`regCallThis`, `regCallObjThis`);
+- room for the callee's registers, a Go frame within the limit in a
+  block Go has made, no interrupt due.
 
 It then writes the callee's window past the stack's top from the call's
 operands (each pointer word through the barrier while the collector

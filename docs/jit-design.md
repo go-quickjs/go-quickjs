@@ -3539,11 +3539,11 @@ the bridge's own cost, below).
    level's context) sending it to the level's end, which lets the level
    go and reloads the registers the handlers keep. A level gets a frame
    of the handlers' where it calls them (made natively) or Go takes it
-   over (made by Go). Not yet: a level that keeps its arguments or is a
-   construction leaves its calls by the handlers to Go, which takes it
-   over first (a native frame of those kinds needs the barrier's stores
-   where the handlers' barrier routine cannot run); Go's own entries
-   returning through a record (the JSEntry routine) follow. Measured
+   over (made by Go). A level that keeps its arguments or is a
+   construction makes its frame whole, its pointers stored through the
+   barrier's routine, where every frame below it is made (item 5); Go's
+   own entries returning through a record (the JSEntry routine) follow.
+   Measured
    on a Ryzen 5 3600 against the code before (placements, four a side;
    steady and first+steady): the micro-benchmarks' geomean 1.000 with
    the JIT and without; the call rows asm_fib -3.6%, closure_tiny_call
@@ -3584,17 +3584,37 @@ the bridge's own cost, below).
    on a short first run, and Typescript's 11% more compiles.
 4. **Background compiles' preparation,** bounded by the inliner's own
    budget in its order.
-5. **Calls native code still leaves to Go:** constructions made by the
-   handlers (a construction's level leaves its calls by the handlers to
-   Go, which takes it over first: of Go's entries of optimized code,
-   3,910 of Havlak's 4,897 and 2,366 of Typescript's 9,414 are
-   constructions; Typescript's `ValueLocation` is still judged slow,
-   where `Token` and Havlak's `UnionFindNode` no longer are); a call
-   from an inlined callee's frame, which jitIn leaves to Go ("missed:
-   inlined frame": 9,011 in a run of Typescript, 107 of Havlak);
-   jitIn's "left: other" named (10,851 in a run of Typescript;
-   React's components in ProgramBundle, about 890 a run, from about
-   28,000). Counted at 821b5e111 with `-jitreport`.
+5. **Calls native code still leaves to Go:** *Done.* The plain
+   handlers' `new_w` enters an optimized base constructor by the bridge,
+   its object made first, as the owned handlers' does; a construction's
+   level, and one that keeps its arguments, makes its frame of the
+   handlers' whole where it calls them (`levelFrame`); a call with more
+   arguments than its callee keeps stays native but under
+   `WithNodeQuirks`, where `f.arguments` reads them ("left: kept
+   arguments"); jitIn's frame may be in any block Go has made; and a
+   call from an inlined callee's frame, which jitIn makes, is no longer
+   counted as missed. Projected, counted at 821b5e111 with `-jitreport`:
+   of Go's entries of optimized code, 3,910 of Havlak's 4,897 and 2,366
+   of Typescript's 9,414 constructions; "missed: inlined frame" 9,011 in
+   a run of Typescript, 107 of Havlak; jitIn's "left: other" 10,851 in a
+   run of Typescript. Counted after it, on an AMD Ryzen Threadripper PRO
+   9985WX: Havlak's Go entries of optimized code 4,897 to 1,268
+   (constructions 3,910 to 207), "missed: inlined frame" 107 to 0,
+   "left: other" 1 to 0; Typescript's Go entries 9,375 to 6,973
+   (constructions 2,443 to 294), "missed: inlined frame" 9,017 to 0,
+   "left: frame block" 712 to 0, "left: other" 11,019 to 0,
+   `call_method_w->function` calls of Go 46,290 to 33,132, code judged
+   slow 15 to 12; ssr `Render`'s "left: other" 37 to 0 and "left: frame
+   block" 20 to 0. Left, as follow-ups: an object literal made natively
+   inside a construction the code now runs natively, which leaves for Go
+   at its `new_object_lit` (Web Tooling's babylon, 14,611 such exits a run
+   to 29,214); and host-only callees -- lodash's createCtor and
+   createHybrid (`Vr`, `Jr`, 190 and 126 entries a run), Babel's
+   `reference`, lebab's `leave`, terser's `push_uniq` -- which native
+   callers now reach through jitIn rather than by a call of Go that
+   compiled them as callees, so that they are refused as host-only, to be
+   reached through jitIn natively rather than refused (counted with
+   `-jitreport -jitheld` on an AMD Ryzen Threadripper PRO 9985WX).
 6. **Hygiene:** retired code closed where its last level ends, a
    test-build check of the pins' order, the background test's count
    bounded by its compile's arrival, the realm kept per level for one

@@ -460,7 +460,17 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	g.entJump(NE, kept)
 	a.LoadU16(r9, r8, offRCKeep)
 	a.Cmp(rD, r9, true)
-	a.BCond(HI, g.ex(6))
+	// As amd64's: more arguments than the callee keeps Go's only under
+	// WithNodeQuirks, out of line.
+	checkQuirks := a.NewLabel()
+	a.BCond(HI, checkQuirks)
+	g.outOfLine(func() {
+		a.Bind(checkQuirks)
+		a.Load(r9, rCtx, ncRT)
+		a.LoadU8(r9, r9, rtRel(off("Runtime.nodeQuirks")))
+		a.Cbnz(r9, g.ex(6), false)
+		a.B(kept)
+	})
 	a.Bind(kept)
 	if mode == enterCall || mode == enterThrough || mode == enterApply {
 		a.LoadU8(r9, r8, offRCNewTarget)
@@ -699,8 +709,21 @@ func (g *armGen) newW() {
 	g.addMem(r8, rCtx, ncCCBase)
 	a.LoadU8(rD, r8, offCCJITEnters)
 	if !g.throughBridges() {
-		// A constructor whose calls go to the JIT: Go's.
-		a.Cbnz(rD, g.exit, false)
+		// As amd64's: the bridge asked before the object is made, out of
+		// line.
+		checkBridge, toJIT := a.NewLabel(), a.NewLabel()
+		a.Cbnz(rD, checkBridge, false)
+		a.Bind(toJIT)
+		g.outOfLine(func() {
+			a.Bind(checkBridge)
+			back := a.NewLabel()
+			a.Adr(rK, back)
+			a.Load(rJ, rCtx, off("nativeCtx.bridge"))
+			a.Br(rJ)
+			a.Bind(back)
+			a.Cbz(rD, g.exit, false)
+			a.B(toJIT)
+		})
 	} else {
 		// As amd64's: one with no code to enter Go's before its object
 		// is made.
@@ -748,22 +771,20 @@ func (g *armGen) newW() {
 	g.storeImm(rCtx, scr(sEnt), 1)
 	a.Bind(plain)
 	a.MovImm(r9, uint64(regCallEnter))
-	if !g.throughBridges() {
-		g.enter(enterNew, g.exit)
-	} else {
-		// Entered by the bridge where its check lets it, as amd64's.
-		jitNew := a.NewLabel()
-		g.enter(enterNew, jitNew)
-		g.outOfLine(func() {
-			a.Bind(jitNew)
-			g.bridgeCallAs(enterNew)
+	// Entered by the bridge where its check lets it, as amd64's.
+	jitNew := a.NewLabel()
+	g.enter(enterNew, jitNew)
+	g.outOfLine(func() {
+		a.Bind(jitNew)
+		g.bridgeCallAs(enterNew)
+		if g.throughBridges() {
 			// Refused, its object made: counted, as amd64's.
 			a.Load(r8, rCtx, ncRT)
 			a.Load(r8, r8, rtRel(off("Runtime.jit")))
 			g.incMem(r8, off("jitState.bridgeNewToGo"), 1)
-			a.B(g.exit)
-		})
-	}
+		}
+		a.B(g.exit)
+	})
 	a.Bind(done)
 	g.next()
 }

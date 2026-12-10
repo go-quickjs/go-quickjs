@@ -59,6 +59,7 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).latin1Strings) != 1648 ||
 		unsafe.Offsetof((*Runtime)(nil).maxFrames) != 160 ||
 		unsafe.Offsetof((*Runtime)(nil).meter) != 168 ||
+		unsafe.Offsetof((*Runtime)(nil).nodeQuirks) != 200 ||
 		unsafe.Offsetof((*Runtime)(nil).regexpLits) != 208 ||
 		unsafe.Offsetof((*Runtime)(nil).stack) != 56 ||
 		unsafe.Offsetof((*Runtime)(nil).stackHigh) != 88 ||

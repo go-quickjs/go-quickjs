@@ -122,6 +122,7 @@ const (
 	jitInBlock
 	jitInRoom
 	jitInLearning
+	jitInKeptArgs
 	jitInOther
 	jitInReasons
 )
@@ -139,7 +140,7 @@ var jitInMissedNames = [jitInMissedReasons]string{"missed: inlined frame"}
 
 // jitInReasonNames are JITInRefusals' names of the reasons.
 var jitInReasonNames = [jitInReasons]string{"no loop", "bridged", "nested", "typed", "tail", "frame not made", "generators",
-	"left: operands", "left: receiver", "left: frames", "left: interrupt", "left: frame block", "left: room", "left: learning", "left: other"}
+	"left: operands", "left: receiver", "left: frames", "left: interrupt", "left: frame block", "left: room", "left: learning", "left: kept arguments", "left: other"}
 
 // jitInLevelDepth is the runtime's frame depth the frame of the level in
 // context level is at, for Go's calls from it, where from is the frame
@@ -197,6 +198,7 @@ func (r *Runtime) jitInGoCall(ctx *abi.Context, idx int, run *jitRegRun, callee 
 	if !r.jitInOn() {
 		return
 	}
+	known := r.jitInCallee(callee)
 	if o := callee.Object(); callee.IsObject() && o.fn() != nil && o.fn().closure != nil {
 		if cc := o.fn().closure.closureCode; cc != nil && cc.jitRegRefused {
 			// One the JIT never compiles, which Go never learns as its
@@ -204,7 +206,7 @@ func (r *Runtime) jitInGoCall(ctx *abi.Context, idx int, run *jitRegRun, callee 
 			cc.jitInKnown = true
 		}
 	}
-	if !r.jitInCallee(callee) {
+	if !known {
 		return
 	}
 	s := r.jit
@@ -477,8 +479,14 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 	s := r.jit
 	root := s.regRunAt - 1
 	depth := r.frameDepth
-	if idx > root && root >= 0 {
-		depth = int(jitInLevelDepth(uintptr(r.frameDepth), uintptr(idx), uintptr(s.regRunAt), s.jitInLoopBelow(idx)))
+	if ctx.Native == 0 && idx > root && root >= 0 {
+		// jitRegNestedBegin has already raised r.frameDepth to this level's
+		// depth (rootDepth + idx - root + loop).
+		depth = r.frameDepth
+	}
+	if st := jitGoCallStateOf(ctx); st != nil && st.Inline != 0 {
+		ins, _ := jit.CallInlines(ctx)
+		depth += len(ins)
 	}
 	switch {
 	case argc+2 > abi.MaxGoArgs:
@@ -489,12 +497,14 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 		return jitInFrames
 	case r.interruptCounter <= 1:
 		return jitInInterrupt
-	case depth-r.frameBase >= len(r.cur):
+	case depth/frameBlockSize >= len(r.frames):
 		return jitInBlock
 	case r.stackTop+2+int(c.numRegs) > len(r.stack):
 		return jitInRoom
 	case !jitInSeen(ctx, callee):
 		return jitInLearning
+	case r.nodeQuirks && argc > int(c.keep):
+		return jitInKeptArgs
 	}
 	return jitInOther
 }

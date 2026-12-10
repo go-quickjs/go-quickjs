@@ -457,34 +457,9 @@ func (g *nativeGen) levelEnd() {
 	a.OpMem(Add, RAX, RCX, off("jitEntry.bridgeWork"), true)
 	a.Store(RCX, off("jitEntry.bridgeWork"), RAX)
 	a.Bind(none)
-	// A level whose call by the handlers made it a frame of theirs
-	// (levelFramed): that frame popped, as a return pops one (retPop), and
-	// on at the continuation's callerState, the scratch's sI, which makes
-	// the caller's state the top frame's again.
-	unframed, low := a.NewLabel(), a.NewLabel()
-	a.Load(RAX, RDX, abi.OffIn)
-	a.CmpMemImm8(RAX, abi.OffLevelFramed, 0)
-	a.Jcc(CondE, unframed)
-	a.StoreImm(RAX, abi.OffLevelFramed, 0)
-	a.Load(RAX, RDI, ncNF)
-	a.Op(Xor, RCX, RCX, false)
-	a.Store8(RAX, offFRegKind, RCX)
-	a.DecMem(RSI, offRtFrameDepth)
-	a.Load(RCX, RDI, ncDepth)
-	a.OpImm(Sub, RCX, 1, true)
-	a.Store(RDI, ncDepth, RCX)
-	a.CmpMem(RCX, RDI, ncFramed, true)
-	a.Jcc(CondGE, low)
-	a.Store(RDI, ncFramed, RCX)
-	a.Bind(low)
-	a.StoreImm(RDI, ncTopOK, 0)
-	a.Load(R13, RDI, ncTable)
-	a.Load(R10, RDI, ncWB)
-	a.LoadU8(R10, R10, 0)
-	a.Store8(RDI, ncTagBase, R10)
-	a.Load(R10, RDI, ncTagBase)
-	a.JmpMem(RDI, scr(sI))
-	a.Bind(unframed)
+	// The arguments the level kept given back, and a construction's result
+	// made -- what is not an object gives the receiver, the level's
+	// register 1 (R8+16) -- whether a call made its frame or not.
 	noKept, notCtor, isObj := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(RAX, RDX, abi.OffIn)
 	a.Load(RCX, RAX, abi.OffLevelKept)
@@ -509,6 +484,35 @@ func (g *nativeGen) levelEnd() {
 	a.Store(RDI, scr(sV1), RCX)
 	a.Bind(isObj)
 	a.Bind(notCtor)
+	// A level whose call by the handlers made it a frame of theirs
+	// (levelFramed): that frame popped, as a return pops one (retPop), and
+	// on at the continuation's callerState, the scratch's sI, which makes
+	// the caller's state the top frame's again.
+	unframed, low := a.NewLabel(), a.NewLabel()
+	a.Load(RAX, RDX, abi.OffIn)
+	a.CmpMemImm8(RAX, abi.OffLevelFramed, 0)
+	a.Jcc(CondE, unframed)
+	a.StoreImm(RAX, abi.OffLevelFramed, 0)
+	a.Load(RAX, RDI, ncNF)
+	a.Op(Xor, RCX, RCX, false)
+	a.Store8(RAX, offFRegKind, RCX)
+	a.Store(RAX, offFArgs+8, RCX)
+	a.DecMem(RSI, offRtFrameDepth)
+	a.Load(RCX, RDI, ncDepth)
+	a.OpImm(Sub, RCX, 1, true)
+	a.Store(RDI, ncDepth, RCX)
+	a.CmpMem(RCX, RDI, ncFramed, true)
+	a.Jcc(CondGE, low)
+	a.Store(RDI, ncFramed, RCX)
+	a.Bind(low)
+	a.StoreImm(RDI, ncTopOK, 0)
+	a.Load(R13, RDI, ncTable)
+	a.Load(R10, RDI, ncWB)
+	a.LoadU8(R10, R10, 0)
+	a.Store8(RDI, ncTagBase, R10)
+	a.Load(R10, RDI, ncTagBase)
+	a.JmpMem(RDI, scr(sI))
+	a.Bind(unframed)
 	// The stack's top the caller's: past its registers, or the base
 	// frame's as its run was entered.
 	base, top := a.NewLabel(), a.NewLabel()
@@ -680,23 +684,22 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 // levelFrame makes the frame of the level whose context is RDI, which the
 // handlers of native context R10 entered with no frame of their own, a
 // frame of theirs, as their call handler makes a call's (enter): its Go
-// frame at the runtime's depth -- a call's, which Go makes from its
-// record where it reads one (nativeMake), in the block at hand -- the
+// frame at the runtime's depth, in the block at hand -- a call's, which Go
+// makes from its record where it reads one (nativeMake); a construction's
+// (LevelCtor) or one that keeps its arguments (LevelKept) written whole,
+// each pointer word through the barrier's routine, where every frame below
+// it is made (the context's framed at its depth), and counted made -- the
 // depths one more, the native context's top frame this one; where a call
-// of it made it already (its context's LevelFramed), nothing. A level that keeps its
-// arguments, or a construction's, or a frame past the block at hand or
+// of it made it already (its context's LevelFramed), nothing. A whole
+// frame with one below it not made, or a frame past the block at hand or
 // the frames' limit: failEarly, Go's call, which makes it (vm's
 // jitBridgeTake). It uses RAX, RCX, RDX, RSI and R8.
 func (g *nativeGen) levelFrame(failEarly Label) {
 	a := g.a
-	have := a.NewLabel()
+	have, full, afterKind := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(RCX, RDI, abi.OffIn)
 	a.CmpMemImm8(RCX, abi.OffLevelFramed, 0)
 	a.Jcc(CondNE, have)
-	a.CmpMemImm8(RCX, abi.OffLevelKept, 0)
-	a.Jcc(CondNE, failEarly)
-	a.CmpMemImm8(RCX, abi.OffLevelCtor, 0)
-	a.Jcc(CondNE, failEarly)
 	a.Load(R8, R10, ncRT)
 	a.Load(RDX, R8, offRtFrameDepth)
 	a.CmpMem(RDX, R8, offRtMaxFrames, true)
@@ -716,11 +719,127 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	}
 	a.Op(Test, RAX, RAX, true)
 	a.Jcc(CondNE, failEarly)
+	a.Load(RCX, RDI, abi.OffIn)
+	a.CmpMemImm8(RCX, abi.OffLevelKept, 0)
+	a.Jcc(CondNE, full)
+	a.CmpMemImm8(RCX, abi.OffLevelCtor, 0)
+	a.Jcc(CondNE, full)
 	a.Op(Xor, RCX, RCX, false)
 	a.Store(RSI, offFOpenUp+8, RCX)
 	a.Store(RSI, offFArgs+8, RCX)
 	a.MovImm(RCX, uint64(regFrameCall))
 	a.Store8(RSI, offFRegKind, RCX)
+	a.Jmp(afterKind)
+
+	// A construction's level (LevelCtor) or one that keeps its arguments
+	// (LevelKept): its Go frame written whole, an entered one's or a
+	// construction's, where every frame below it is made, and counted made,
+	// so that Go makes none of it from a record (nativeMake).
+	a.Bind(full)
+	a.Load(RAX, R10, ncDepth)
+	a.CmpMem(RAX, R10, ncFramed, true)
+	a.Jcc(CondNE, failEarly)
+	a.Store(R10, scr(sI), RDI)
+	a.Store(R10, scr(sNF), RSI)
+	a.Load(RAX, RDI, abi.OffBase)
+	a.Store(RSI, offFBase, RAX)
+	a.ShiftImm(Shl, RAX, 4, true)
+	a.AddMem(RAX, R8, offRtStack)
+	a.Store(R10, scr(sWin), RAX)
+	a.Op(Xor, RCX, RCX, false)
+	a.Store32(RSI, offFPC, RCX)
+	a.Store(RSI, offFOpenUp+8, RCX)
+	a.Store(RSI, offFArgs+8, RCX)
+	a.MovImm(RCX, uint64(regFrameEnter))
+	a.Store8(RSI, offFRegKind, RCX)
+	// RDI the native context, R10 the barrier's flag, as ptrTo takes them.
+	a.MovRR(RDI, R10)
+	a.Load(R10, RDI, ncWB)
+	a.LoadU8(R10, R10, 0)
+	a.Store8(RDI, ncTagBase, R10)
+	a.Load(R10, RDI, ncTagBase)
+	g.farBarrier = true
+	// The frame's closure, the level's.
+	a.Load(RDX, RDI, scr(sI))
+	a.Load(RCX, RDX, abi.OffClosure)
+	a.Load(RSI, RDI, scr(sNF))
+	a.Lea(RAX, RSI, offFCl)
+	g.ptrTo()
+	// Its callee, the window's register 0.
+	a.Load(RDX, RDI, scr(sWin))
+	a.Load(RCX, RDX, 8)
+	a.Load(RSI, RDI, scr(sNF))
+	a.Lea(RAX, RSI, offFCallee)
+	g.ptrTo()
+	// A level that keeps its arguments: the frame's args, the argc-1 on the
+	// argument stack's top (LevelKept is argc+1), and its locals, the
+	// parameters' registers of the window.
+	noKeptF := a.NewLabel()
+	a.Load(RDX, RDI, scr(sI))
+	a.Load(RDX, RDX, abi.OffIn)
+	a.Load(RDX, RDX, abi.OffLevelKept)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, noKeptF)
+	a.OpImm(Sub, RDX, 1, true)
+	a.Load(RSI, RDI, scr(sNF))
+	a.Store(RSI, offFArgs+8, RDX)
+	a.Store(RSI, offFArgs+16, RDX)
+	a.Load(R8, RDI, ncRT)
+	a.Load(RCX, R8, offRtArgStack+8)
+	a.Op(Sub, RCX, RDX, true)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, R8, offRtArgStack)
+	a.Lea(RAX, RSI, offFArgs)
+	g.ptrTo()
+	a.Load(RDX, RDI, scr(sI))
+	a.Load(RDX, RDX, abi.OffClosure)
+	a.Load(RDX, RDX, offClCode)
+	a.AddMem(RDX, RDI, ncCCBase)
+	a.Load(RDX, RDX, offCCReg)
+	a.LoadS32(RDX, RDX, offRCParams)
+	a.Load(RSI, RDI, scr(sNF))
+	a.Store(RSI, offFLocals+8, RDX)
+	a.Store(RSI, offFLocals+16, RDX)
+	a.Load(RCX, RDI, scr(sWin))
+	a.Lea(RCX, RCX, 32)
+	a.Lea(RAX, RSI, offFLocals)
+	g.ptrTo()
+	a.Bind(noKeptF)
+	// A construction's: its kind, and its new.target the callee; any other
+	// frame's new.target undefined.
+	notCtorF, ctorDoneF := a.NewLabel(), a.NewLabel()
+	a.Load(RDX, RDI, scr(sI))
+	a.Load(RDX, RDX, abi.OffIn)
+	a.CmpMemImm8(RDX, abi.OffLevelCtor, 0)
+	a.Jcc(CondE, notCtorF)
+	a.Load(RSI, RDI, scr(sNF))
+	a.MovImm(RCX, uint64(regFrameConstruct))
+	a.Store8(RSI, offFRegKind, RCX)
+	a.Load(R8, RDI, ncObjBits)
+	a.Store(RSI, offFNewTgt, R8)
+	a.Load(RDX, RDI, scr(sWin))
+	a.Load(RCX, RDX, 8)
+	a.Lea(RAX, RSI, offFNewTgt+8)
+	g.ptrTo()
+	a.Jmp(ctorDoneF)
+	a.Bind(notCtorF)
+	a.Load(RSI, RDI, scr(sNF))
+	a.Load(R8, RDI, ncUndef)
+	a.Store(RSI, offFNewTgt, R8)
+	a.Op(Xor, RCX, RCX, true)
+	a.Lea(RAX, RSI, offFNewTgt+8)
+	g.ptrTo()
+	a.Bind(ctorDoneF)
+	g.farBarrier = false
+	// R10 the native context again, RDI the level's context, RSI the frame,
+	// R8 the runtime; the frame counted made.
+	a.MovRR(R10, RDI)
+	a.Load(RDI, R10, scr(sI))
+	a.Load(RSI, R10, scr(sNF))
+	a.Load(R8, R10, ncRT)
+	a.IncMem(R10, ncFramed)
+
+	a.Bind(afterKind)
 	// The depths.
 	notHigh := a.NewLabel()
 	a.IncMem(R8, offRtFrameDepth)
@@ -1036,8 +1155,8 @@ func (g *nativeGen) jitIn() {
 	a.Jcc(CondGE, fail)
 	a.CmpMemImm8(RSI, offRtInterrupt, 1)
 	a.Jcc(CondLE, fail)
-	a.OpMem(Sub, RDX, RSI, offRtFrameBase, true)
-	a.CmpMem(RDX, RSI, offRtCur+8, true)
+	a.ShiftImm(Shr, RDX, uint8(frameBlockShift), true)
+	a.CmpMem(RDX, RSI, offRtFrames+8, true)
 	a.Jcc(CondAE, fail)
 	g.jitSetUp()
 	// The callee's window at the base: its function, its this -- the
