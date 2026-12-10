@@ -47,7 +47,9 @@ func TestJITRetention(t *testing.T) {
 	if testing.Short() {
 		t.Skip("allocates some hundreds of megabytes")
 	}
-	heavyAlone(t)
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap; beside no other test, as a heavy one
+	// (heavyAlone) would be beside no other heavy test.
 	memstat.StartMarked()
 	cases := []struct {
 		name             string
@@ -155,7 +157,9 @@ func TestJITRetentionRemade(t *testing.T) {
 	if testing.Short() {
 		t.Skip("allocates some hundreds of megabytes")
 	}
-	heavyAlone(t)
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap; beside no other test, as a heavy one
+	// (heavyAlone) would be beside no other heavy test.
 	memstat.StartMarked()
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()

@@ -255,3 +255,6 @@ func (r *Runtime) JITSlowJudged() (byStretches, byCallers uint64) { return 0, 0 
 // jitScopeChanged changes nothing: no contexts share a scope without the
 // JIT.
 func (r *Runtime) jitScopeChanged(*Realm) {}
+
+// jitSweepNote tells no test anything: no JIT.
+func (r *Runtime) jitSweepNote(int) {}

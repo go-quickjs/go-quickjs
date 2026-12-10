@@ -290,7 +290,14 @@ const serialUnreviewed = "testdata/serial_unreviewed.txt"
 // test that says why it is serial is covered by its test's comment. The
 // tests of serialUnreviewed are left out, and a test listed there that
 // runs in parallel or says why not, or is no more, fails too, so that the
-// list goes as the tests are reviewed.
+// list goes as the tests are reviewed. A test that calls t.Parallel and
+// forces collections fails, listed or not: runtime.GC or
+// debug.FreeOSMemory called in it, or in a helper of its package's tests
+// it calls -- a function the helper makes included, such as a host
+// function its script calls as collect() or gc() (collectionForcers).
+// Each such collection is a cycle over the whole process's heap, which
+// beside the parallel tests holds them all up: hundreds a run, from a
+// script, had a test of package vm run past macOS CI's step.
 func TestTestsRunInParallelOrSaySerial(t *testing.T) {
 	t.Parallel()
 	listed := map[string]bool{} // path and test name, space-separated
@@ -303,12 +310,7 @@ func TestTestsRunInParallelOrSaySerial(t *testing.T) {
 			listed[line] = true
 		}
 	}
-	type testFile struct {
-		path string
-		fset *token.FileSet
-		f    *ast.File
-	}
-	byDir := map[string][]testFile{}
+	byDir := map[string][]guardFile{}
 	err = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -331,7 +333,7 @@ func TestTestsRunInParallelOrSaySerial(t *testing.T) {
 			return nil // a newer Go's file; that Go's run checks it
 		}
 		dir := filepath.ToSlash(filepath.Dir(path))
-		byDir[dir] = append(byDir[dir], testFile{filepath.ToSlash(path), fset, f})
+		byDir[dir] = append(byDir[dir], guardFile{filepath.ToSlash(path), fset, f})
 		return nil
 	})
 	if err != nil {
@@ -349,6 +351,7 @@ func TestTestsRunInParallelOrSaySerial(t *testing.T) {
 				}
 			}
 		}
+		forcers := collectionForcers(files)
 		for _, tf := range files {
 			for _, d := range tf.f.Decls {
 				fd, ok := d.(*ast.FuncDecl)
@@ -370,6 +373,11 @@ func TestTestsRunInParallelOrSaySerial(t *testing.T) {
 					})
 				}
 				conforms := ok && len(subtests) == 0
+				if !serial && callsParallel(fd.Body, helpers) {
+					if how := forcesCollections(fd.Body, forcers); how != "" {
+						t.Errorf("%s: %s calls t.Parallel and forces collections (%s), each a cycle over the whole process's heap: run it serially, saying so (\"// Serial: forces collections ...\")", tf.fset.Position(fd.Pos()), fd.Name.Name, how)
+					}
+				}
 				switch {
 				case listed[key]:
 					seen[key] = true
@@ -396,6 +404,68 @@ func TestTestsRunInParallelOrSaySerial(t *testing.T) {
 	for _, key := range gone {
 		t.Errorf("%s lists %s, which is no more: take it off", serialUnreviewed, key)
 	}
+}
+
+// collectionForcers are the functions of a directory's test files, its
+// tests' helpers, that force a collection when called or that make a
+// function that does -- a host function a test's script calls, as
+// collect() or gc() -- by the name each calls runtime.GC or
+// debug.FreeOSMemory through, directly or through another of them.
+func collectionForcers(files []guardFile) map[string]string {
+	bodies := map[string]*ast.BlockStmt{}
+	for _, tf := range files {
+		for _, d := range tf.f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil && !strings.HasPrefix(fd.Name.Name, "Test") {
+				bodies[fd.Name.Name] = fd.Body
+			}
+		}
+	}
+	forcers := map[string]string{}
+	for changed := true; changed; {
+		changed = false
+		for name, body := range bodies {
+			if _, ok := forcers[name]; ok {
+				continue
+			}
+			if how := forcesCollections(body, forcers); how != "" {
+				forcers[name] = how
+				changed = true
+			}
+		}
+	}
+	return forcers
+}
+
+// forcesCollections says how body forces collections -- runtime.GC or
+// debug.FreeOSMemory called anywhere in it, the functions it makes
+// included, or one of forcers called -- or "" where it does not.
+func forcesCollections(body *ast.BlockStmt, forcers map[string]string) string {
+	how := ""
+	ast.Inspect(body, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok || how != "" {
+			return how == ""
+		}
+		switch f := c.Fun.(type) {
+		case *ast.SelectorExpr:
+			if isIdent(f.X, "runtime") && f.Sel.Name == "GC" || isIdent(f.X, "debug") && f.Sel.Name == "FreeOSMemory" {
+				how = f.X.(*ast.Ident).Name + "." + f.Sel.Name
+			}
+		case *ast.Ident:
+			if via, ok := forcers[f.Name]; ok {
+				how = via + " through " + f.Name
+			}
+		}
+		return how == ""
+	})
+	return how
+}
+
+// guardFile is a test file TestTestsRunInParallelOrSaySerial reads.
+type guardFile struct {
+	path string
+	fset *token.FileSet
+	f    *ast.File
 }
 
 // isTestFunc reports whether fd is a test: TestXxx(t *testing.T), not

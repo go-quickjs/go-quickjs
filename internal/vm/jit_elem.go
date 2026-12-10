@@ -197,6 +197,17 @@ func (r *Runtime) jitRegLowering(cl *closure, rc *bytecode.RegCode) (jitKey, *ji
 		// new hints invalidate it, including an inlined callee's.
 		jitHintsTake(&s.regLearnedOf(key).regHints, cl, rc)
 	}
+	if w := s.testWholeBranches; w != nil && w(cl.fn) {
+		h := &s.regLearnedOf(key).regHints
+		for rpc, in := range rc.Code {
+			switch in.Op() {
+			case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe:
+				if !slices.Contains(h.WholeOps, int32(rpc)) {
+					h.WholeOps = append(h.WholeOps, int32(rpc))
+				}
+			}
+		}
+	}
 	return r.jitRegLowered(key, cl)
 }
 

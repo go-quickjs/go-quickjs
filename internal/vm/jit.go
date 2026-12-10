@@ -2081,6 +2081,16 @@ type jitState struct {
 	// whose compile again waits for room (blTypedRequeue). Past the
 	// fields the handlers read, so no offset moves.
 	blTypedDropped, blTypedWaiting int
+	// testWholeBranches and testSweepNote are a test's, which it sets on
+	// the runtime it made: past every field native code reads, so that
+	// none moves. testWholeBranches, if set, says of which functions every
+	// relational comparison's branch is hinted as one that met an object
+	// (Hints' WholeOps), which the lowering has Go compare whole on the
+	// frame -- what jitRegCompareSeen learns at an exit -- from the first
+	// compile on; testSweepNote, if set, is told where each sweep of the
+	// stack's stale slots begins to clear (sweepStaleSlots, jitSweepNote).
+	testWholeBranches func(fn *bytecode.Function) bool
+	testSweepNote     func(r *Runtime, sp int)
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

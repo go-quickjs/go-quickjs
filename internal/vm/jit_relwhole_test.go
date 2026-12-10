@@ -5,7 +5,9 @@ package vm
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -178,4 +180,118 @@ func TestJITBranchLeftWholeResumes(t *testing.T) {
 	if whole != 1 {
 		t.Errorf("eqm's code compares %d branches whole, want 1", whole)
 	}
+}
+
+// A sweep of the stack's stale slots (sweepStaleSlots), which a back
+// edge's check makes once the collector has run, clears the slots past the
+// registers the loop's head has live: on a frame native code runs, they are
+// its level's own -- scratch slots, values, what its code keeps in its
+// frame -- and no sweep may clear them while the level runs. None does,
+// because Go runs no jump for native code: a branch whose comparison Go
+// makes whole is compared by Go (jitRegCompareMade, abi.GoCallCompare) and
+// taken by native code on the boolean Go gives back, so no back edge's
+// check runs on a native level's frame; the sweeps made while native code
+// runs are those of the interpreted frames it calls. f's loop compares
+// objects at its bottom, its comparisons hinted whole from its first
+// compile (jitState's testWholeBranches), valueOf cueing a sweep at
+// times as a collection would, without one (sweepCue); thirty doubles,
+// an object and an array live across the loop and
+// read after it. Every sweep made while a level runs natively clears none
+// of its operands, and the answers are the interpreter's, idle and while
+// the collector marks.
+func TestJITWholeBranchSweepsNoFrame(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var b strings.Builder
+	b.WriteString(`var tick = 0
+function f(n, x) {
+	var a = { v: 0, valueOf() { if (++tick % 400 == 0) cue(); return this.v } }
+	var lim = { valueOf() { return n } }
+	var p = { q: x, r: x + 1 }, arr = [x, x * 2, x * 3]
+`)
+	for i := range 30 {
+		fmt.Fprintf(&b, "\tvar d%d = x * %d + 0.5\n", i, i+1)
+	}
+	b.WriteString("\tvar s = 0\n\tdo { a.v++; s += a.v & 3 } while (a < lim)\n\tvar t = 0\n")
+	for i := range 30 {
+		fmt.Fprintf(&b, "\tt = t * 0.5 + d%d\n", i)
+	}
+	b.WriteString("\treturn s + ':' + p.q + ':' + p.r + ':' + arr.join('-') + ':' + t\n}\n")
+	b.WriteString("function main() { var out = []; for (var i = 0; i < 30; i++) out.push(f(2500, i)); return out.join(',') }\n")
+	src := b.String()
+	regBothMarking(t, func(t *testing.T) {
+		var swept, below int
+		var bad string
+		note := func(r *Runtime, sp int) {
+			s := r.jit
+			if s == nil || s.ctxTop == 0 || sp >= r.stackTop {
+				return
+			}
+			swept++
+			// The levels running natively: none's operands, from its
+			// context's Stack on, among the slots the sweep clears.
+			lo := uintptr(unsafe.Pointer(&r.stack[sp]))
+			hi := uintptr(unsafe.Pointer(&r.stack[0])) + uintptr(r.stackTop)*unsafe.Sizeof(Value{})
+			for i := range s.ctxTop {
+				if c := s.ssaCtxs[i]; c.Live != 0 && c.Stack != nil && uintptr(c.Stack) >= lo && uintptr(c.Stack) < hi {
+					below++
+					if bad == "" {
+						bad = fmt.Sprintf("a sweep from slot %d to %d, over level %d's operands at slot %d", sp, r.stackTop, i, (uintptr(c.Stack)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{}))
+					}
+				}
+			}
+		}
+		rts := regNativeRuntimes(t, src)
+		for _, r := range rts {
+			sweepCue(r)
+		}
+		rts[0].jitState().testWholeBranches = func(fn *bytecode.Function) bool { return fn.Name == "f" }
+		rts[0].jitState().testSweepNote = note
+		rts[0].SetJITWarmUp(1, 1)
+		rts[0].SetJITReport(true)
+		var got [2]string
+		for i, r := range rts {
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("main"))
+			v, err := r.Call(fn, Undefined, nil)
+			got[i] = regNativeShow(r, v, err)
+		}
+		if got[0] != got[1] {
+			t.Errorf("with the JIT %.200q, without %.200q", got[0], got[1])
+		}
+		if swept == 0 {
+			t.Fatal("no sweep while native code ran: the branch was not made whole")
+		}
+		t.Logf("%d sweeps while native code ran", swept)
+		if below != 0 {
+			t.Errorf("%d of %d sweeps while native code ran cleared its frame: %s", below, swept, bad)
+		}
+		if rts[0].RegNativeStats().Entries == 0 {
+			t.Fatal("no native code entered")
+		}
+		compared := false
+		for _, fn := range rts[0].JITReport() {
+			if strings.HasPrefix(fn.Name, "f ") && fn.Native != 0 && fn.GoCalls != 0 {
+				compared = true
+			}
+		}
+		if !compared {
+			t.Fatalf("f made no call of Go natively: %+v", rts[0].JITReport())
+		}
+	})
+}
+
+// sweepCue gives r's scripts cue(), which has r's next back edge's check
+// sweep the stack's stale slots (sweepStaleSlots) as a collection would
+// have it do, with no collection: r alone is told that the collector has
+// run since it last swept. A collection the script forced was a cycle over
+// the whole process's heap, which beside the package's parallel tests had
+// held them all up for each of hundreds.
+func sweepCue(r *Runtime) {
+	r.global.setOwnRaw(r.atoms.intern("cue"), Obj(r.newNativeFunc("cue", 0,
+		func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			r.sweptEpoch = gcEpoch.Load() - 1
+			return Undefined, nil
+		})), propDefault)
 }

@@ -9,7 +9,8 @@ import (
 // A zone's slices are each their own memory, of their capacity, kept
 // through collections, and handed out again after Reset.
 func TestZone(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// whole process's heap.
 	var z Zone
 	type rec struct {
 		a, b int32

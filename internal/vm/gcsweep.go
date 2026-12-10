@@ -57,6 +57,9 @@ func (r *Runtime) sweepStaleSlots(sp int) {
 	// The constructors instanceof remembers keep their realms; they are
 	// remembered again when next met.
 	clear(r.ctorsKnown[:])
+	if jitBuilt {
+		r.jitSweepNote(sp)
+	}
 	if sp < r.stackTop {
 		clear(r.stack[sp:r.stackTop])
 	}

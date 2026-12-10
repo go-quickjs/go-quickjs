@@ -4680,6 +4680,14 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 	return true
 }
 
+// jitSweepNote tells a test that asked (jitState's testSweepNote) where a
+// sweep of the stack's stale slots begins to clear (sweepStaleSlots).
+func (r *Runtime) jitSweepNote(sp int) {
+	if s := r.jit; s != nil && s.testSweepNote != nil {
+		s.testSweepNote(r, sp)
+	}
+}
+
 // jitRegCompareMade makes, for native code, the comparison of a branch Go
 // compares whole (abi.GoCallCompare, jitCompareGo) at register pc rpc of
 // run's frame, w, of its two operands in ctx's GoArgs, by its operator

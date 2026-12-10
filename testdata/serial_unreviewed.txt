@@ -1212,7 +1212,6 @@ internal/vm/jit_reoptroom_test.go TestJITReoptWaitsForRoom
 internal/vm/jit_resume_test.go TestJITEntriesAfterInlinedCalls
 internal/vm/jit_retained_test.go TestJITMeterCountsNativeValues
 internal/vm/jit_retained_test.go TestJITMeterLimitAtPoll
-internal/vm/jit_retention_test.go TestJITRetention
 internal/vm/jit_retrycount_test.go TestJITNotNativeRetryCountsOnce
 internal/vm/jit_room_test.go TestJITRegCallRoom
 internal/vm/jit_round_test.go TestJITRoundings

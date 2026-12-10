@@ -18,7 +18,10 @@ func TestBigIntStringLimit(t *testing.T) {
 	// the last base's garbage had 1.5 GB in use, and a windows/386
 	// process, whose 2 GB of address space hold the program and its DLLs
 	// too, found no room for the next 352 MB block.
-	heavyAlone(t)
+
+	// Serial: forces collections (runtime.GC, through withDigits), each a
+	// cycle over the whole process's heap; beside no other test, as a heavy
+	// one (heavyAlone) would be beside no other heavy test.
 	for _, c := range []struct {
 		prefix string
 		digit  string

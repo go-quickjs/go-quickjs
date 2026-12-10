@@ -769,7 +769,12 @@ change that adds tests is reviewed for this as for any other rule here.
 `TestTestsRunInParallelOrSaySerial` (the root package) fails for a test,
 or a subtest given in place to `t.Run`, that does neither, but for the
 tests from before the rule in `testdata/serial_unreviewed.txt`, a list
-that only shrinks.
+that only shrinks; and for a test that calls t.Parallel and forces
+collections -- `runtime.GC` or `debug.FreeOSMemory`, in it or in a helper
+of its package's tests, a host function its script calls as `collect()`
+included -- since each is a cycle over the whole process's heap. A test
+that needs a sweep's cue rather than a collection gives its runtime one
+(`sweepCue`).
 
 Some tests fail when they share the machine with other test processes, and
 such a failure says nothing about the change. A failure is load if the test
