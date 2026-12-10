@@ -3576,11 +3576,16 @@ the bridge's own cost, below).
 4. **Background compiles' preparation,** bounded by the inliner's own
    budget in its order.
 5. **Calls native code still leaves to Go:** constructions made by the
-   handlers (which removes why Typescript's `Token` and
-   `ValueLocation` and Havlak's `UnionFindNode` are judged slow), a
-   call from an inlined frame to a known target with no code, jitIn's
-   "left: other" named (React's components in ProgramBundle, about
-   28,000 a run).
+   handlers (a construction's level leaves its calls by the handlers to
+   Go, which takes it over first: of Go's entries of optimized code,
+   3,910 of Havlak's 4,897 and 2,366 of Typescript's 9,414 are
+   constructions; Typescript's `ValueLocation` is still judged slow,
+   where `Token` and Havlak's `UnionFindNode` no longer are); a call
+   from an inlined callee's frame, which jitIn leaves to Go ("missed:
+   inlined frame": 9,011 in a run of Typescript, 107 of Havlak);
+   jitIn's "left: other" named (10,851 in a run of Typescript;
+   React's components in ProgramBundle, about 890 a run, from about
+   28,000). Counted at 821b5e111 with `-jitreport`.
 6. **Hygiene:** retired code closed where its last level ends, a
    test-build check of the pins' order, the background test's count
    bounded by its compile's arrival, the realm kept per level for one
