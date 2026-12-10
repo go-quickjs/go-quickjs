@@ -97,3 +97,62 @@ func TestJITRegPushLeaf(t *testing.T) {
 		})
 	}
 }
+
+// TestJITPushLeanAndLoadElim runs inlined pushes -- of no value, of
+// numbers and of objects, onto an array known to be one, their results
+// used and dropped -- between reads of a property the pushes leave known,
+// natively, the interpreter's answers and pinned, idle and while the
+// collector marks.
+func TestJITPushLeanAndLoadElim(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src := `
+		function Box(x) { this.x = x; this.elms = []; }
+		function pushNums(b, n) {
+			let s = 0;
+			for (let i = 0; i < n; i++) {
+				b.elms.push(i);
+				s += b.x + b.elms.push();
+			}
+			return s + b.elms.length;
+		}
+		function pushObjs(b, n) {
+			let lastLen = 0;
+			for (let i = 0; i < n; i++) {
+				const o = { v: i + b.x };
+				b.elms.push(o);
+				lastLen = b.elms.push(o, i);
+			}
+			let s = 0;
+			for (let i = 0; i < b.elms.length; i += 3) s += b.elms[i].v + b.elms[i + 2];
+			return lastLen + ':' + s;
+		}
+		function runAll() {
+			const b1 = new Box(3);
+			const b2 = new Box(5);
+			return pushNums(b1, 40) + '|' + pushObjs(b2, 30);
+		}
+	`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			nativeMarking(t, marking)
+			var rounds []string
+			for range 6 {
+				rounds = append(rounds, `runAll()`)
+			}
+			r := jitAgreesForTest(t, src, rounds...)
+			if v, ok := jitViewForTest(r, jitGlobalClosure(r, "pushNums")); !ok || v.e.ssaStats.entries == 0 {
+				t.Fatalf("pushNums did not run natively")
+			}
+			if v, ok := jitViewForTest(r, jitGlobalClosure(r, "pushObjs")); !ok || v.e.ssaStats.entries == 0 {
+				t.Fatalf("pushObjs did not run natively")
+			}
+			if v, err := r.Run(compileForTest(t, `runAll()`)); err != nil || v.String().Go() != "980|90:1020" {
+				t.Fatalf("runAll() = %v, %v; want 980|90:1020", v, err)
+			}
+		})
+	}
+}

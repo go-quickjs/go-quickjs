@@ -117,13 +117,14 @@ import (
 // value; the shapes', the cells' and the elements' classes follow,
 // interned.
 const (
-	memoryClass   = 0
-	shapesClass   = 1
-	fieldsClass   = 2
-	elementsClass = 3
-	lengthsClass  = 4
-	bindingsClass = 5
-	firstClass    = 6
+	memoryClass       = 0
+	shapesClass       = 1
+	fieldsClass       = 2
+	elementsClass     = 3
+	lengthsClass      = 4
+	bindingsClass     = 5
+	anyPropWriteClass = 6
+	firstClass        = 7
 )
 
 // The groups of arrays an element store tells apart (elementClasses):
@@ -402,13 +403,16 @@ type factScratch struct {
 	// loaded slots are the values it was entered with, or nil.
 	start *Block
 	// placeOf is, by the ID of a cell (OpPropCell, OpElemCell), one past
-	// its place; subst, by value ID, the value found again that replaces
+	// its place; numLoads records the sparse OpLoadCell values whose place
+	// held a known Float64 at the load (for OpUnboxF64/OpNumberF64);
+	// subst, by value ID, the value found again that replaces
 	// it. hasSubst says the walk has replaced a value so far: until it
 	// has, nothing can name a replacement, and block and value look for
 	// none. hasKill is, by block ID, whether the block has an operation
 	// that kills what the code knows (killing), whose kills knownFacts
 	// gathers of those blocks alone; set for every block at its start.
 	placeOf  []int32
+	numLoads []numLoad
 	subst    []*Value
 	hasSubst bool
 	hasKill  []bool
@@ -898,6 +902,15 @@ func (k *factScratch) kills(v *Value, bump bool) {
 		if allocates(v) {
 			return
 		}
+		if pushOrPop(v) {
+			if len(v.Args) > 0 {
+				k.elementKills(k.group(root(v.Args[0])), indexAny, true, bump)
+			} else {
+				k.kill(elementsClass, bump)
+				k.kill(lengthsClass, bump)
+			}
+			return
+		}
 		if changesShapes(v) {
 			k.kill(memoryClass, bump)
 		} else if writesElements(v) {
@@ -930,6 +943,7 @@ func (k *factScratch) kills(v *Value, bump bool) {
 			k.kill(bindingsClass, bump)
 			return
 		}
+		k.kill(anyPropWriteClass, bump)
 		if v.Global {
 			// A global binding is a property of the global object's.
 			k.kill(fieldsClass, bump)
@@ -974,17 +988,123 @@ func writesElements(v *Value) bool {
 	return false
 }
 
+// numLoad pairs an OpLoadCell value ID with the Float64 known at its place.
+type numLoad struct {
+	id int
+	v  *Value
+}
+
+func (k *factScratch) findNumLoad(id int) *Value {
+	for i := len(k.numLoads) - 1; i >= 0; i-- {
+		if k.numLoads[i].id == id {
+			return k.numLoads[i].v
+		}
+	}
+	return nil
+}
+
+// addedPrefix is a slot's known values captured before a single-transition
+// property-adding write (From -> Next) so they can be forwarded to Next.
+type addedPrefix struct {
+	idx    int
+	tagged *Value
+	number *Value
+}
+
+// propWriteAdded runs kills and added for a single-transition property-adding
+// write while preserving known values of prefix slots from add.From on add.Next.
+func (k *factScratch) propWriteAdded(v *Value) {
+	var prefixBuf [8]addedPrefix
+	prefixN := k.snapshotPrefix(v, &prefixBuf)
+	k.kills(v, true)
+	k.added(v, prefixBuf[:prefixN])
+}
+
+// snapshotPrefix captures any known values at indices < add.Index on obj when
+// obj is currently known to have shape add.From, before kills() bumps add.From.
+func (k *factScratch) snapshotPrefix(v *Value, buf *[8]addedPrefix) int {
+	add := v.Add()
+	if add == nil || len(v.Adds()) != 0 || v.Upvalue || v.Global || len(v.Args) < 2 ||
+		v.Const.Bits != 0 || len(v.Cases()) != 0 || v.Megamorphic() || v.Type == Bool || add.From == 0 || add.Next == 0 {
+		return 0
+	}
+	obj := root(v.Args[0]).ID
+	if k.shapeOf(obj) != uint64(add.From) {
+		return 0
+	}
+	limit := min(int(add.Slot-1), len(buf))
+	if limit <= 0 {
+		return 0
+	}
+	n := 0
+	for i := range limit {
+		at, ok := k.classes.find([2]uint64{uint64(add.From), uint64(i) + 1})
+		if !ok {
+			continue
+		}
+		ccls := k.classes.vals[at]
+		pat, ok := k.places.find([2]uint64{uint64(obj)<<32 | uint64(uint32(ccls)), 0})
+		if !ok {
+			continue
+		}
+		p := k.places.vals[pat]
+		var tv, nv *Value
+		if x := k.tagged[p]; k.holds(p, x) {
+			tv = x.v
+		}
+		if x := k.numbers[p]; k.holds(p, x) {
+			nv = x.v
+		}
+		if tv != nil || nv != nil {
+			buf[n] = addedPrefix{idx: i, tagged: tv, number: nv}
+			n++
+		}
+	}
+	return n
+}
+
 // added is what a write that adds a property knows after it, its kills
 // made: its object is of the shape it adds to, where it adds along one
-// transition and stores to no property it has; otherwise of none known.
-func (k *factScratch) added(v *Value) {
+// transition and stores to no property it has, with the stored value and
+// any preserved prefix slots recorded on the new shape; otherwise of none known.
+func (k *factScratch) added(v *Value, prefix []addedPrefix) {
 	add := v.Add()
 	if add == nil && len(v.Adds()) == 0 || v.Upvalue || v.Global || len(v.Args) == 0 {
 		return
 	}
 	obj := root(v.Args[0]).ID
 	if add != nil && len(v.Adds()) == 0 && v.Const.Bits == 0 && len(v.Cases()) == 0 && !v.Megamorphic() && v.Type != Bool && add.Next != 0 {
-		k.set(obj, k.found(uint64(add.Next)))
+		next := uint64(add.Next)
+		k.set(obj, k.found(next))
+		for _, pf := range prefix {
+			ccls := k.cellClass(next, pf.idx)
+			p := k.place(obj, 0, placeInfo{cls: ccls, wide: fieldsClass, index: memoryClass, all: memoryClass})
+			k.setCell(p, fact{})
+			if pf.tagged != nil {
+				k.setIn(factTagged, p, k.at(pf.tagged))
+			} else {
+				k.setIn(factTagged, p, placeFact{})
+			}
+			if pf.number != nil {
+				k.setIn(factNumbers, p, k.at(pf.number))
+			} else {
+				k.setIn(factNumbers, p, placeFact{})
+			}
+		}
+		if len(v.Args) >= 2 && add.Slot > 0 {
+			ccls := k.cellClass(next, int(add.Slot-1))
+			k.bump(ccls)
+			p := k.place(obj, 0, placeInfo{cls: ccls, wide: fieldsClass, index: memoryClass, all: memoryClass})
+			k.setCell(p, fact{})
+			x := v.Args[1]
+			k.setIn(factTagged, p, k.at(x))
+			if x.Op == OpBoxF64 {
+				k.setIn(factNumbers, p, k.at(x.Args[0]))
+			} else {
+				k.setIn(factNumbers, p, placeFact{})
+			}
+			k.counts.Stores++
+		}
 		return
 	}
 	k.set(obj, objFact{})
@@ -997,7 +1117,7 @@ func (k *factScratch) bytes() int {
 		capBytes(k.numbers) + capBytes(k.info) + capBytes(k.own) + capBytes(k.region) + capBytes(k.ownAt) + capBytes(k.regionAt) +
 		capBytes(k.visit) + capBytes(k.meets) + capBytes(k.entered) + capBytes(k.groupHead) + capBytes(k.groups) + capBytes(k.entries) +
 		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + capBytes(k.hasKill) + capBytes(k.polyOps) +
-		k.loops.bytes() + k.classes.bytes() + k.places.bytes() + capBytes(k.numbered)
+		capBytes(k.numLoads) + k.loops.bytes() + k.classes.bytes() + k.places.bytes() + capBytes(k.numbered)
 }
 
 // knownFacts marks the property operations whose object's shape is known
@@ -1114,6 +1234,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// its rounds are done with.
 	k.placeOf = idTable(sc.last, f.nextID)
 	sc.last = k.placeOf
+	k.numLoads = k.numLoads[:0]
 	k.subst = idTable(sc.subst, f.nextID)
 	sc.subst = k.subst
 	k.hasSubst = false
@@ -1176,6 +1297,8 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// What points into the compile goes, as the workspace outlives it.
 	k.slotSeen, k.f = nil, nil
 	clear(k.subst)
+	clear(k.numLoads)
+	k.numLoads = k.numLoads[:0]
 	clear(k.vals)
 	clear(k.cells)
 	clear(k.tagged)
@@ -1549,11 +1672,20 @@ func (k *factScratch) value(v *Value) {
 			}
 		}
 	}
-	if (v.Op == OpUnboxF64 || v.Op == OpNumberF64) && v.Args[0].Op == OpBoxF64 {
-		// A number a load found where a store boxed it (OpLoadCell's).
-		k.subst[v.ID] = v.Args[0].Args[0]
-		k.counts.Kinds++
-		return
+	if v.Op == OpUnboxF64 || v.Op == OpNumberF64 {
+		if v.Args[0].Op == OpBoxF64 {
+			// A number a load found where a store boxed it (OpLoadCell's).
+			k.subst[v.ID] = v.Args[0].Args[0]
+			k.counts.Kinds++
+			return
+		}
+		if len(k.numLoads) != 0 {
+			if num := k.findNumLoad(v.Args[0].ID); num != nil {
+				k.subst[v.ID] = k.find(num)
+				k.counts.Loads++
+				return
+			}
+		}
 	}
 	if numbered(v.Op) {
 		k.number(v)
@@ -1571,6 +1703,9 @@ func (k *factScratch) value(v *Value) {
 				k.subst[v.ID] = x.v
 				k.counts.Loads++
 				return
+			}
+			if x := k.numbers[p]; k.holds(p, x) {
+				k.numLoads = append(k.numLoads, numLoad{id: v.ID, v: x.v})
 			}
 			k.setIn(factTagged, p, k.at(v))
 		}
@@ -1616,18 +1751,37 @@ func (k *factScratch) value(v *Value) {
 			k.casesRead(v)
 			return
 		}
+		if readsMega(v) {
+			k.megaRead(v)
+			return
+		}
 	}
 	if !killing(v.Op) {
 		return
 	}
+	if v.Op == OpPropWrite && !v.Upvalue && !v.Global && v.Add() != nil && len(v.Adds()) == 0 {
+		k.propWriteAdded(v)
+		return
+	}
+	if v.Op == OpCall && pushOrPop(v) && len(v.Args) > 0 {
+		id := root(v.Args[0]).ID
+		if (kindAll&^k.notOf(id))&^kindArray == 0 {
+			v.Known = true
+			k.counts.Kinds++
+		}
+	}
 	k.kills(v, true)
 	switch v.Op {
+	case OpCall:
+		if pushOrPop(v) && len(v.Args) > 0 {
+			k.setKinds(root(v.Args[0]).ID, kindAll&^kindArray)
+		}
 	case OpPropWrite:
 		if v.Upvalue {
 			k.bindingStored(v)
 			break
 		}
-		k.added(v)
+		k.added(v, nil)
 	case OpCellNumStore:
 		k.bindingStored(v)
 	case OpElemWrite, OpElemStore:
@@ -1710,6 +1864,7 @@ func (k *factScratch) property(v *Value) {
 		k.setIn(factNumbers, p, k.at(v))
 	case OpPropWrite:
 		k.bump(ccls)
+		k.bump(anyPropWriteClass)
 		x := v.Args[1]
 		k.setIn(factTagged, p, k.at(x))
 		if x.Op == OpBoxF64 {
@@ -1736,7 +1891,8 @@ const polyTag uint64 = 1 << 63
 // cases they are: its class, of the objects of one of its shapes, and its
 // cells', of the cells it reads.
 type polyInfo struct {
-	rep       *Value
+	first     PropertyCase
+	rest      []PropertyCase
 	cls, cell int32
 }
 
@@ -1804,12 +1960,15 @@ func (k *factScratch) polyOf(v *Value, make bool) int {
 	at, ok := k.polyKeys.find(key)
 	if ok {
 		id := int(k.polyKeys.vals[at])
-		r := k.polys[id].rep
-		if 1+len(r.IC.Cases) != n {
+		pi := &k.polys[id]
+		if 1+len(pi.rest) != n {
 			return -1
 		}
-		for i := range n {
-			if !sameCase(caseOf(r, i), caseOf(v, i)) {
+		if !sameCase(pi.first, caseOf(v, 0)) {
+			return -1
+		}
+		for i := 1; i < n; i++ {
+			if !sameCase(pi.rest[i-1], caseOf(v, i)) {
 				return -1
 			}
 		}
@@ -1821,7 +1980,7 @@ func (k *factScratch) polyOf(v *Value, make bool) int {
 	id := len(k.polys)
 	k.polyKeys.put(at, key, int32(id))
 	cls, cell := k.intern([2]uint64{tagPolys, uint64(id) << 1}), k.intern([2]uint64{tagPolys, uint64(id)<<1 | 1})
-	k.polys = append(k.polys, polyInfo{rep: v, cls: cls, cell: cell})
+	k.polys = append(k.polys, polyInfo{first: caseOf(v, 0), rest: v.IC.Cases, cls: cls, cell: cell})
 	for i := range n {
 		c := caseOf(v, i)
 		k.alias(k.class(uint64(c.Shape)), cls)
@@ -1848,17 +2007,95 @@ func (k *factScratch) polyOf(v *Value, make bool) int {
 // before, each shape's case naming one; and its load the value read
 // there before, nothing since writing a cell of one of the cases', of any
 // object of its shape, or by a key, or calling.
+// megaTag marks a megamorphic or scanning property read place's key.
+const megaTag uint64 = 1 << 62
+
+// readsMega reports whether v is a megamorphic or scanning property read
+// without Try that can reuse a dominating read of the same (object, key)
+// when no property write or shape change occurred between them.
+func readsMega(v *Value) bool {
+	if v.Op != OpPropRead && v.Op != OpPropCell || v.Upvalue || v.Global || len(v.Args) == 0 || v.Key == 0 {
+		return false
+	}
+	ic := v.IC
+	return ic != nil && (ic.Mega || ic.Scan) && !ic.Try && len(v.Args) == 1
+}
+
+// megaRead reuses a dominating megamorphic/scan read of the same (object, key)
+// when no property write, global binding store, shape change, or JS call has
+// intervened.
+func (k *factScratch) megaRead(v *Value) {
+	obj := root(v.Args[0]).ID
+	key := megaTag | uint64(uint32(v.Key))
+	p := k.place(obj, key, placeInfo{cls: anyPropWriteClass, wide: fieldsClass, index: shapesClass, all: memoryClass})
+	switch v.Op {
+	case OpPropCell:
+		if x := k.cells[p]; x.v != nil &&
+			x.ver == k.versions[anyPropWriteClass] &&
+			x.wide == k.versions[shapesClass] &&
+			x.mem == k.versions[memoryClass] {
+			k.subst[v.ID] = x.v
+			k.counts.Cells++
+			return
+		}
+		k.setCell(p, fact{
+			v:    v,
+			cls:  anyPropWriteClass,
+			ver:  k.versions[anyPropWriteClass],
+			mem:  k.versions[memoryClass],
+			wide: k.versions[shapesClass],
+		})
+		k.placeOf[v.ID] = p + 1
+	case OpPropRead:
+		if x := k.numbers[p]; k.holds(p, x) {
+			k.subst[v.ID] = x.v
+			k.counts.Loads++
+			return
+		}
+		if x := k.tagged[p]; k.holds(p, x) && x.v.Op == OpBoxF64 {
+			k.subst[v.ID] = x.v.Args[0]
+			k.counts.Loads++
+			return
+		}
+		k.setIn(factNumbers, p, k.at(v))
+	}
+}
+
 func (k *factScratch) casesRead(v *Value) {
+	obj := root(v.Args[0]).ID
+	if s := k.shapeOf(obj); s != 0 && s&polyTag == 0 {
+		// The object's concrete shape is already known: narrow this
+		// polymorphic read to the matching case so it checks no shape
+		// and participates in monomorphic load/store forwarding.
+		for i := range 1 + len(v.IC.Cases) {
+			c := caseOf(v, i)
+			if uint64(c.Shape) != s {
+				continue
+			}
+			v.Const.Bits = s
+			v.Index = int(c.Index)
+			if c.Holders[0].Object == 0 {
+				v.IC = nil
+				k.property(v)
+			} else {
+				v.IC.Cases = nil
+				if i != 0 {
+					v.IC.Holders = k.f.holderChain(HolderChain{Holders: c.Holders, More: c.More})
+				}
+				k.holderRead(v)
+			}
+			return
+		}
+		return
+	}
 	id := k.polyOf(v, false)
 	if id < 0 {
 		return
 	}
-	obj, tag := root(v.Args[0]).ID, polyTag|uint64(id)
+	tag := polyTag | uint64(id)
 	known := k.shapeOf(obj) == tag
 	p := k.place(obj, tag, placeInfo{cls: k.polys[id].cell, wide: fieldsClass, index: memoryClass, all: memoryClass})
 	if !known {
-		// Checked here: the object is of one of the shapes, unless it is
-		// known to be of one alone, which the walk keeps.
 		if k.shapeOf(obj) != 0 {
 			return
 		}

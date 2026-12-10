@@ -62,12 +62,34 @@ func (h *HolderChain) At(i int) (Holder, bool) {
 	return Holder{}, false
 }
 
+// pushOrPop reports whether v is an inlined Array.prototype.push or pop call
+// (not generic, no Go op): it mutates only dense array elements and length,
+// never any object's shape or named properties.
+func pushOrPop(v *Value) bool {
+	if v.Op != OpCall {
+		return false
+	}
+	sites := v.Calls()
+	if len(sites) == 0 {
+		return false
+	}
+	for _, s := range sites {
+		if s.Go != 0 || !(s.Push || s.Pop) || s.Generic {
+			return false
+		}
+	}
+	return true
+}
+
 // changesShapes reports whether v may change any object's shape.
 func changesShapes(v *Value) bool {
 	switch v.Op {
 	case OpPropWrite:
 		return v.IC != nil && (v.IC.Add != nil || len(v.IC.Adds) != 0)
 	case OpCall:
+		if pushOrPop(v) {
+			return false
+		}
 		sites := v.Calls()
 		if len(sites) == 0 {
 			return true

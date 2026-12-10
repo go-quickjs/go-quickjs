@@ -5238,18 +5238,18 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.superGuards(t, v.Args[0], guard)
 		}
 		if t.Pop {
-			c.popGuards(t, v.Args[0], guard)
+			c.popGuards(t, v.Args[0], v.Known, guard)
 			done()
 			continue
 		}
 		if t.Push {
 			// As amd64's: no room for its values, push's leaf.
 			room := guard
-			if pushGrows(t, c.enc) {
+			if t.Argc > 0 && pushGrows(t, c.enc) {
 				grow, growUsed = c.a.NewLabel(), true
 				room = a64GuardLabel(c, grow)
 			}
-			c.pushGuards(t, v.Args[0], guard, room)
+			c.pushGuards(t, v.Args[0], v.Known, guard, room)
 			done()
 			continue
 		}
@@ -6069,19 +6069,23 @@ func (c *a64Compiler) restoreSavesOf(v *ssa.Value, refused bool) {
 
 // pushGuards checks a call of Array.prototype.push may append, as amd64's
 // does. It uses A, B and C.
-func (c *a64Compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, guard, room a64Guard) {
+func (c *a64Compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard, room a64Guard) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		c.a.CmpImm(a64C, 0, true)
 		guard.jump(arm64.NE)
 		return
 	}
-	c.movImm(a64B, c.enc.Object)
-	c.a.Cmp(c.gpr(recv, a64A), a64B, true)
-	guard.jump(arm64.NE)
+	if !known {
+		c.movImm(a64B, c.enc.Object)
+		c.a.Cmp(c.gpr(recv, a64A), a64B, true)
+		guard.jump(arm64.NE)
+	}
 	c.sourceRef(recv, guard)
-	c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
-	c.a.CmpImm(a64B, int64(c.enc.ClassArray), false)
-	guard.jump(arm64.NE)
+	if !known {
+		c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
+		c.a.CmpImm(a64B, int64(c.enc.ClassArray), false)
+		guard.jump(arm64.NE)
+	}
 	c.a.LoadU8(a64B, a64C, c.enc.ObjectFlags)
 	want := c.enc.FlagExtensible | c.enc.FlagLengthWritable
 	c.movImm(a64A, uint64(want|c.enc.FlagSparse|c.enc.FlagShared))
@@ -6089,13 +6093,15 @@ func (c *a64Compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, guard, room a
 	c.a.CmpImm(a64B, int64(want), false)
 	guard.jump(arm64.NE)
 	// Room for every argument, as amd64's.
-	c.a.Load(a64B, a64C, c.enc.ObjectElems+8)
-	if t.Argc > 1 {
-		c.a.AddImm(a64B, a64B, int64(t.Argc-1), true)
+	if t.Argc > 0 {
+		c.a.Load(a64B, a64C, c.enc.ObjectElems+8)
+		if t.Argc > 1 {
+			c.a.AddImm(a64B, a64B, int64(t.Argc-1), true)
+		}
+		c.a.Load(a64A, a64C, c.enc.ObjectElems+16)
+		c.a.Cmp(a64B, a64A, true)
+		room.jump(arm64.HS)
 	}
-	c.a.Load(a64A, a64C, c.enc.ObjectElems+16)
-	c.a.Cmp(a64B, a64A, true)
-	room.jump(arm64.HS)
 	c.loadProtoPlain(a64B, a64C)
 	c.movImm(a64A, uint64(t.Protos[0].Object))
 	c.a.Cmp(a64B, a64A, true)
@@ -6109,19 +6115,23 @@ func (c *a64Compiler) noElementsDep() { c.noElements = true }
 
 // popGuards checks a call of Array.prototype.pop may pop, as amd64's
 // does. It uses A, B and C.
-func (c *a64Compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, guard a64Guard) {
+func (c *a64Compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard a64Guard) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		c.a.CmpImm(a64C, 0, true)
 		guard.jump(arm64.NE)
 		return
 	}
-	c.movImm(a64B, c.enc.Object)
-	c.a.Cmp(c.gpr(recv, a64A), a64B, true)
-	guard.jump(arm64.NE)
+	if !known {
+		c.movImm(a64B, c.enc.Object)
+		c.a.Cmp(c.gpr(recv, a64A), a64B, true)
+		guard.jump(arm64.NE)
+	}
 	c.sourceRef(recv, guard)
-	c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
-	c.a.CmpImm(a64B, int64(c.enc.ClassArray), false)
-	guard.jump(arm64.NE)
+	if !known {
+		c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
+		c.a.CmpImm(a64B, int64(c.enc.ClassArray), false)
+		guard.jump(arm64.NE)
+	}
 	c.a.LoadU8(a64B, a64C, c.enc.ObjectFlags)
 	c.movImm(a64A, uint64(c.enc.FlagLengthWritable|c.enc.FlagSparse|c.enc.FlagShared))
 	c.a.Op(arm64.And, a64B, a64B, a64A, false)
@@ -6185,7 +6195,27 @@ func (c *a64Compiler) push(v *ssa.Value) {
 		panic("mir: a value that is not 16 bytes")
 	}
 	at := abi.OffKeep + int32(v.Index)*vs
+	dropped := c.resultDropped(v)
+	haveRecv := len(v.Calls()) == 1
+	if len(xs) == 0 {
+		if !dropped {
+			if !haveRecv {
+				c.sourceRef(recv, a64Guard{})
+			}
+			c.a.Load(a64B, a64C, c.enc.ObjectElems+8)
+			c.a.Scvtf(a64F0, a64B, true)
+			c.a.FMovFromF(a64A, a64F0)
+			c.a.Store(a64Ctx, at+c.enc.NumOffset, a64A)
+			c.a.Store(a64Ctx, at+c.enc.RefOffset, arm64.ZR)
+			c.setG(v, a64A)
+		}
+		return
+	}
 	for k, x := range xs {
+		if k == 0 && haveRecv {
+			// pushGuards left the receiver's *Object in a64C.
+			c.a.FMovToF(a64F2, a64C)
+		}
 		var w arm64.Reg
 		if remat(x) {
 			c.materialize(x, a64A)
@@ -6194,33 +6224,46 @@ func (c *a64Compiler) push(v *ssa.Value) {
 			w = c.gpr(x, a64A)
 		}
 		c.a.MovRR(a64D, w)
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		if x.Shadow != nil || c.origin.At(x) >= 0 {
+		noPtr := x.Shadow == nil && c.origin.At(x) < 0
+		if !noPtr {
+			number, have := c.a.NewLabel(), c.a.NewLabel()
 			c.movImm(a64B, abi.NumberLimit)
 			c.a.Cmp(w, a64B, true)
 			c.a.BCond(arm64.LO, number)
+			c.pointerWord(x, w)
+			c.a.B(have)
+			c.a.Bind(number)
+			c.movImm(a64B, 0)
+			c.a.Bind(have)
+			c.a.FMovToF(a64F1, a64B)
 		}
-		c.pointerWord(x, w)
-		c.a.B(have)
-		c.a.Bind(number)
-		c.movImm(a64B, 0)
-		c.a.Bind(have)
-		c.a.FMovToF(a64F1, a64B)
-		c.sourceRef(recv, a64Guard{})
+		if k == 0 && haveRecv {
+			c.a.FMovFromF(a64C, a64F2)
+		} else {
+			c.sourceRef(recv, a64Guard{})
+		}
 		c.a.Load(a64B, a64C, c.enc.ObjectElems+8)
-		c.a.AddImm(a64B, a64B, 1, true)
-		c.a.Store(a64C, c.enc.ObjectElems+8, a64B)
-		c.a.Load(a64A, a64C, c.enc.ObjectElems)
-		c.a.AddImm(a64C, a64B, -1, true)
-		c.a.ShiftImm(arm64.Lsl, a64C, a64C, 4, true)
-		c.a.Op(arm64.Add, a64A, a64A, a64C, true)
-		c.a.Store(a64A, c.enc.NumOffset, a64D)
-		c.a.FMovFromF(a64C, a64F1)
-		c.a.Store(a64A, c.enc.RefOffset, a64C)
-		c.a.FMovToF(a64F2, a64A)
+		c.a.AddImm(a64A, a64B, 1, true)
+		c.a.Store(a64C, c.enc.ObjectElems+8, a64A)
+		c.a.Load(a64C, a64C, c.enc.ObjectElems)
+		c.a.AddLsl(a64C, a64C, a64B, 4)
+		c.a.Store(a64C, c.enc.NumOffset, a64D)
 		last := k == len(xs)-1
-		if last {
-			c.a.Scvtf(a64F0, a64B, true)
+		if noPtr {
+			c.a.Store(a64C, c.enc.RefOffset, arm64.ZR)
+			if last && !dropped {
+				c.a.Scvtf(a64F0, a64A, true)
+				c.a.FMovFromF(a64A, a64F0)
+				c.a.Store(a64Ctx, at+c.enc.NumOffset, a64A)
+				c.a.Store(a64Ctx, at+c.enc.RefOffset, arm64.ZR)
+			}
+			continue
+		}
+		c.a.FMovFromF(a64B, a64F1)
+		c.a.Store(a64C, c.enc.RefOffset, a64B)
+		c.a.FMovToF(a64F2, a64C)
+		if last && !dropped {
+			c.a.Scvtf(a64F0, a64A, true)
 			c.a.FMovFromF(a64A, a64F0)
 			c.a.Store(a64Ctx, at+c.enc.NumOffset, a64A)
 			c.a.Store(a64Ctx, at+c.enc.RefOffset, arm64.ZR)
@@ -6238,13 +6281,15 @@ func (c *a64Compiler) push(v *ssa.Value) {
 			c.a.AddImm(a64A, a64A, int64(c.enc.RefOffset), true)
 			c.a.FMovFromF(a64C, a64F1)
 			c.refStore()
-			if last {
+			if last && !dropped {
 				c.a.Load(a64A, a64Ctx, at+c.enc.NumOffset)
 			}
 			c.a.B(done)
 		})
 	}
-	c.setG(v, a64A)
+	if !dropped {
+		c.setG(v, a64A)
+	}
 }
 
 // viaGuards checks a call through Function.prototype.call calls its
@@ -7007,7 +7052,7 @@ func (c *a64Compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 // pushGrow is amd64's: a push with no room for its values, push's leaf.
 func (c *a64Compiler) pushGrow(v *ssa.Value, site *ssa.CallSite) {
 	st, _ := c.goState(goOpWord(&ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}), v.Index, v, nil)
-	st.Leaf, st.Unused, st.Give = site.Callee, false, 0
+	st.Leaf, st.Unused, st.Give = site.Callee, c.resultDropped(v), 0
 	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...), c.enc.LeafFast)
 }
 

@@ -690,3 +690,81 @@ func TestFactsElementLoads(t *testing.T) {
 		c.run(map[*Value]*Value{u: v})
 	})
 }
+
+func TestKnownFactsLoadElimination(t *testing.T) {
+	t.Parallel()
+	const shape1, shape2, shape3 = 0x1000, 0x2000, 0x3000
+
+	t.Run("push preserves property facts", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		arr := c.f.newValue(c.blocks[0], OpLoadSlot, Tagged)
+		arrPtr := c.f.newValue(c.blocks[0], OpArrayOf, Ptr, arr)
+		push := c.f.newValue(c.blocks[0], OpCall, Tagged, arr, c.f.newValue(c.blocks[0], OpConst, Tagged), c.f.newValue(c.blocks[0], OpBoxF64, Tagged, r1))
+		push.IC = &InlineCache{Calls: []*CallSite{{Argc: 1, Method: true, Push: true}}}
+		r2 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		_ = arrPtr
+		c.run(map[*Value]*Value{c.use(0, r2): r1})
+		if !push.Known {
+			t.Errorf("push on known Array was not marked Known")
+		}
+	})
+
+	t.Run("polymorphic read narrowed when concrete shape known", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape2, 1)
+		poly := c.f.newValue(c.blocks[0], OpPropRead, Float64, o)
+		poly.Const.Bits, poly.Index = shape1, 0
+		poly.IC = &InlineCache{Cases: []PropertyCase{{Shape: shape2, Index: 1}}}
+		c.run(map[*Value]*Value{c.use(0, poly): r1})
+	})
+
+	t.Run("property-adding write forwards stored value and preserves prefix slots", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		x := c.num(0)
+		y := c.num(0)
+		bx := c.box(0, x)
+		by := c.box(0, y)
+		w1 := c.f.newValue(c.blocks[0], OpPropWrite, None, o, bx)
+		w1.IC = &InlineCache{Add: &PropertyAdd{From: shape1, Next: shape2, Slot: 1}}
+		w2 := c.f.newValue(c.blocks[0], OpPropWrite, None, o, by)
+		w2.IC = &InlineCache{Add: &PropertyAdd{From: shape2, Next: shape3, Slot: 2}}
+		rx := c.prop(0, OpPropRead, Float64, o, shape3, 0)
+		ry := c.prop(0, OpPropRead, Float64, o, shape3, 1)
+		c.run(map[*Value]*Value{c.use(0, rx): x, c.use(0, ry): y})
+	})
+
+	t.Run("cross-rep OpPropRead forwards to OpUnboxF64 of OpLoadCell", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		cell := c.prop(0, OpPropCell, Source, o, shape1, 0)
+		load := c.f.newValue(c.blocks[0], OpLoadCell, Tagged, cell)
+		unbox := c.f.newValue(c.blocks[0], OpUnboxF64, Float64, load)
+		c.run(map[*Value]*Value{c.use(0, unbox): r1})
+	})
+
+	t.Run("megamorphic read reused until property write", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		m1 := c.f.newValue(c.blocks[0], OpPropRead, Float64, o)
+		m1.Key = 77
+		m1.IC = &InlineCache{Mega: true}
+		m2 := c.f.newValue(c.blocks[0], OpPropRead, Float64, o)
+		m2.Key = 77
+		m2.IC = &InlineCache{Mega: true}
+		c.prop(0, OpPropWrite, None, c.obj(0), shape1, 0, c.f.newValue(c.blocks[0], OpConst, Tagged))
+		m3 := c.f.newValue(c.blocks[0], OpPropRead, Float64, o)
+		m3.Key = 77
+		m3.IC = &InlineCache{Mega: true}
+		c.run(map[*Value]*Value{c.use(0, m2): m1, c.use(0, m3): m3})
+	})
+}

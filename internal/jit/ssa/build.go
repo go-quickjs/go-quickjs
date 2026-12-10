@@ -3819,6 +3819,7 @@ type PropertyAdd struct {
 	From   uintptr
 	Next   uintptr
 	Flags  uint8
+	Slot   int32 // 1-based slot index of the added property in Next (next.n), 0 if unknown
 	Protos [2]Holder
 	// Define marks a literal's field (ir.FieldDefine), which its
 	// prototypes do not intercept: none is looked at, and an object it is

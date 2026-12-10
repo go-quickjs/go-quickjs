@@ -2349,9 +2349,26 @@ kill every length; a string's length nothing kills. The classes are
 interned, an element's by its group and index, and each fact holds while
 no class of its place has a version later than the one it was found at,
 a store bumping at most four. Calls kill everything, as for shapes, but
-an allocation, which kills nothing, and a sort's call of Go that writes
+an allocation, which kills nothing; a sort's call of Go that writes
 its sorted copy back to the array, which changes no shape, every
-element. An
+element; and an inlined `push` or `pop` (`pushOrPop`), which writes its
+receiver's elements and length alone: the elements and lengths of the
+arrays that may be its receiver, no shape and no property. Its receiver
+is an Array after it, as the guards of its fast path checked, so a later
+one's guards check neither its object nor its class (`Known`). A write
+that adds a property along one transition (`PropertyAdd`, its `Slot`
+the property's place in the shape it adds to) knows its object of that
+shape after it, as before, and the values of its other properties it
+knew of the shape it adds from, which the addition leaves where they
+were, and the value it stored at the new place (`propWriteAdded`): a
+constructor's `this.a = a; this.b = this.a + 1` reads nothing back. A
+load of a place whose number the walk knows records it (`numLoads`), so
+that the value's unboxing (`OpUnboxF64`, `OpNumberF64`) is that number.
+A megamorphic or scanning read with no branch for Go (`readsMega`, not
+`Try`) is, where one of the same object and key dominates it and no write
+of a property, no change of a shape and no call is between, the value
+read before (`anyPropWriteClass`, which every property's write kills):
+it exits where the cache has no entry, so neither runs a getter. An
 Array's element store is forwarded as stored, a typed array's not, which
 converts it. The walk runs once the rounds and escape analysis are done
 and before the keeps: a value found again is used further on, and kept
@@ -2396,10 +2413,13 @@ table moves only in Go -- and its load the value read there before.
 **Reads of several shapes.** A read that met objects of several shapes
 (its `Cases`, up to four, each with its index and holders) leaves its
 object known to be of one of them: a fact of the list of cases, as V8's
-load elimination keeps a set of maps for an object. A read of the same
-cases, in the same order, of an object so known finds the cell found
-before, since each shape's case names one, and its load the value read
-there. Each list of cases has two classes of its own -- its objects', its
+load elimination keeps a set of maps for an object. A read of several
+cases whose object's one shape the walk knows is the read of that case
+alone (`casesRead`): an own read or a holders' read, which checks no
+shape and finds its place as any read of one shape does. A read of the
+same cases, in the same order, of an object known to be of one of them
+finds the cell found before, since each shape's case names one, and its
+load the value read there. Each list of cases has two classes of its own -- its objects', its
 cells' -- which the kills of its shapes' and its holders' classes kill,
 and of its cells' classes (`cellClass` of each case's last holder's
 shape, or its own, at its index), interned before the walk with the
@@ -2723,9 +2743,13 @@ functions of numbers and `Math.random` (`ssa.Intrinsic`), called as methods
 or kept in a global's or a closure's binding and called plainly (`P =
 Math.clz32; P(x)`), a string's `charCodeAt`, `String.fromCharCode`, a
 one-character `substring`, `slice`, `substr` or `charAt`, `parseInt` of a
-number, an array's `push` of any number of values and its `pop` on their
-fast paths -- an array with no room for the values, one or several, grown
-by `push`'s leaf (below), native code going on after it --
+number, an array's `push` of any number of values, none included, and its
+`pop` on their fast paths -- an array with no room for the values, one or
+several, grown by `push`'s leaf (below), native code going on after it;
+a receiver known to be an Array (`Known`) not checked again, a value known
+to be no reference stored with no pointer word nor barrier, the capacity
+past an array's length holding none, and a result nothing reads not
+made --
 and `new Array()` or `new Array(n)` from a pool. Strings' and arrays' `indexOf`, `lastIndexOf`
 and `includes` are a call of Go of their own (`ssa.GoIndexOf`), which
 answers where the built-in runs nothing. Anything else such a call meets is

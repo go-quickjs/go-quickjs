@@ -1352,7 +1352,7 @@ func (q *jitCallCtx) builtinSite(w bytecode.RInstr, argc int, method bool) (ssa.
 		k.holders = append(k.holders, o)
 		return ssa.CallSite{Callee: uintptr(unsafe.Pointer(o)), ThisSlot: -1, Method: true, Pop: true,
 			Protos: [2]ssa.Holder{{Object: uintptr(unsafe.Pointer(realm.array))}}}, true
-	case argc >= 1 && fd.elemOp == elemPush:
+	case argc >= 0 && fd.elemOp == elemPush:
 		p := src.arrayProtos()
 		if !p.ok {
 			return ssa.CallSite{}, false
@@ -1862,7 +1862,7 @@ func (f *jitRegFeedback) defineAt(rpc int, w bytecode.RInstr, i int) (*ssa.Prope
 	next := s.next
 	k := f.fb.keep()
 	k.shapes = append(k.shapes, remember(s), remember(next))
-	return &ssa.PropertyAdd{From: uintptr(unsafe.Pointer(s)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Define: true, Key: uint32(key)}, true
+	return &ssa.PropertyAdd{From: uintptr(unsafe.Pointer(s)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Slot: next.n, Define: true, Key: uint32(key)}, true
 }
 
 // regLiteralField is the shape from which field i of an object literal of

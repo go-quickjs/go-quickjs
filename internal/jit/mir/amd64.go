@@ -2913,7 +2913,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 		if t.Pop {
 			// Array.prototype.pop, its fast path's.
-			c.popGuards(t, v.Args[0], guard)
+			c.popGuards(t, v.Args[0], v.Known, guard)
 			done()
 			continue
 		}
@@ -2921,11 +2921,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// Array.prototype.push, its fast path's; an array with no room
 			// for its values grown by push's leaf (pushGrow).
 			room := guard
-			if pushGrows(t, c.enc) {
+			if t.Argc > 0 && pushGrows(t, c.enc) {
 				grow, growUsed = c.a.NewLabel(), true
 				room = guardLabel(c, grow)
 			}
-			c.pushGuards(t, v.Args[0], guard, room)
+			c.pushGuards(t, v.Args[0], v.Known, guard, room)
 			done()
 			continue
 		}
@@ -4185,7 +4185,7 @@ func (c *compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 // itself (the VM's jitFillLiteral).
 func (c *compiler) pushGrow(v *ssa.Value, site *ssa.CallSite) {
 	st, _ := c.goState(goOpWord(&ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}), v.Index, v, nil)
-	st.Leaf, st.Unused, st.Give = site.Callee, false, 0
+	st.Leaf, st.Unused, st.Give = site.Callee, c.resultDropped(v), 0
 	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...), c.enc.LeafFast)
 }
 
@@ -8817,32 +8817,38 @@ func (c *compiler) refillOnEmpty(pool uintptr, guard guardTo) {
 // extensible, its length writable, with room, of the first of the
 // prototypes, which are as they were, with no elements. It uses every
 // scratch register.
-func (c *compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, guard, room guardTo) {
+func (c *compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard, room guardTo) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		// A primitive, never an array: scratchC, the callee, is not 0.
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		guard.jump(amd64.CondNE)
 		return
 	}
-	c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
-	guard.jump(amd64.CondNE)
+	if !known {
+		c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+		guard.jump(amd64.CondNE)
+	}
 	c.sourceRef(recv, guard)
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
-	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
-	guard.jump(amd64.CondNE)
+	if !known {
+		c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
+		guard.jump(amd64.CondNE)
+	}
 	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectFlags)
 	want := c.enc.FlagExtensible | c.enc.FlagLengthWritable
 	c.a.OpImm(amd64.And, scratchB, int32(want|c.enc.FlagSparse|c.enc.FlagShared), false)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(want), false)
 	guard.jump(amd64.CondNE)
 	// Room for every argument: past the length, below the capacity.
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
-	if t.Argc > 1 {
-		c.a.OpImm(amd64.Add, scratchB, int32(t.Argc-1), true)
+	if t.Argc > 0 {
+		c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
+		if t.Argc > 1 {
+			c.a.OpImm(amd64.Add, scratchB, int32(t.Argc-1), true)
+		}
+		c.a.Load(scratchA, scratchC, c.enc.ObjectElems+16)
+		c.a.Op(amd64.Cmp, scratchB, scratchA, true)
+		room.jump(amd64.CondAE)
 	}
-	c.a.Load(scratchA, scratchC, c.enc.ObjectElems+16)
-	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
-	room.jump(amd64.CondAE)
 	c.loadProtoPlain(scratchB, scratchC)
 	c.cmpWord(scratchB, uint64(t.Protos[0].Object))
 	guard.jump(amd64.CondNE)
@@ -8866,19 +8872,23 @@ func (c *compiler) noElementsDep() { c.noElements = true }
 // does (ssa.CallSite's Pop): the receiver, recv, a dense array of the
 // realm's prototype, its length writable, whose last element is not a
 // hole. It uses every scratch register.
-func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, guard guardTo) {
+func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard guardTo) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		// A primitive, never an array: scratchC, the callee, is not 0.
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		guard.jump(amd64.CondNE)
 		return
 	}
-	c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
-	guard.jump(amd64.CondNE)
+	if !known {
+		c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+		guard.jump(amd64.CondNE)
+	}
 	c.sourceRef(recv, guard)
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
-	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
-	guard.jump(amd64.CondNE)
+	if !known {
+		c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
+		guard.jump(amd64.CondNE)
+	}
 	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectFlags)
 	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagLengthWritable|c.enc.FlagSparse|c.enc.FlagShared), false)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.FlagLengthWritable), false)
@@ -8946,9 +8956,29 @@ func (c *compiler) push(v *ssa.Value) {
 		panic("mir: a value that is not 16 bytes")
 	}
 	at := abi.OffKeep + int32(v.Index)*vs
+	dropped := c.resultDropped(v)
+	haveRecv := len(v.Calls()) == 1
+	if len(xs) == 0 {
+		if !dropped {
+			if !haveRecv {
+				c.sourceRef(recv, guardTo{})
+			}
+			c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
+			c.a.Cvtsi2sd(xScratch0, scratchB, true)
+			c.a.MovQFromX(scratchA, xScratch0)
+			c.a.Store(regCtx, at+c.enc.NumOffset, scratchA)
+			c.storeImm(regCtx, at+c.enc.RefOffset, 0, scratchB)
+			c.setG(v, scratchA)
+		}
+		return
+	}
 	for k, x := range xs {
-		// The value's words: its pointer word in xScratch1, its number
-		// word in xScratch0.
+		if k == 0 && haveRecv {
+			// pushGuards left the receiver's *Object in scratchC.
+			c.a.MovQToX(xScratch2, scratchC)
+		}
+		// The value's words: its number word in xScratch0, and (only when
+		// it may hold a pointer) its pointer word in xScratch1.
 		var w amd64.Reg
 		if remat(x) {
 			c.materialize(x, scratchA)
@@ -8957,36 +8987,49 @@ func (c *compiler) push(v *ssa.Value) {
 			w = c.gpr(x, scratchA)
 		}
 		c.a.MovQToX(xScratch0, w)
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		if x.Shadow != nil || c.origin.At(x) >= 0 {
+		noPtr := x.Shadow == nil && c.origin.At(x) < 0
+		if !noPtr {
+			number, have := c.a.NewLabel(), c.a.NewLabel()
 			c.cmpWord(w, abi.NumberLimit)
 			c.a.Jcc(amd64.CondB, number)
+			c.pointerWord(x, w)
+			c.a.Jmp(have)
+			c.a.Bind(number)
+			c.movImm(scratchB, 0)
+			c.a.Bind(have)
+			c.a.MovQToX(xScratch1, scratchB)
 		}
-		c.pointerWord(x, w)
-		c.a.Jmp(have)
-		c.a.Bind(number)
-		c.movImm(scratchB, 0)
-		c.a.Bind(have)
-		c.a.MovQToX(xScratch1, scratchB)
 		// The array, checked: its length grown, then the element's address.
-		c.sourceRef(recv, guardTo{})
+		if k == 0 && haveRecv {
+			c.a.MovQFromX(scratchC, xScratch2)
+		} else {
+			c.sourceRef(recv, guardTo{})
+		}
 		c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
-		c.a.OpImm(amd64.Add, scratchB, 1, true)
-		c.a.Store(scratchC, c.enc.ObjectElems+8, scratchB)
-		c.a.Load(scratchA, scratchC, c.enc.ObjectElems)
-		c.a.MovRR(scratchC, scratchB)
-		c.a.OpImm(amd64.Sub, scratchC, 1, true)
-		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-		c.a.Op(amd64.Add, scratchA, scratchC, true)
-		c.a.MovQFromX(scratchC, xScratch0)
-		c.a.Store(scratchA, c.enc.NumOffset, scratchC)
-		c.a.MovQFromX(scratchC, xScratch1)
-		c.a.Store(scratchA, c.enc.RefOffset, scratchC)
-		c.a.MovQToX(xScratch2, scratchA)
+		c.a.Lea(scratchA, scratchB, 1)
+		c.a.Store(scratchC, c.enc.ObjectElems+8, scratchA)
+		c.a.Load(scratchC, scratchC, c.enc.ObjectElems)
+		c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
+		c.a.Op(amd64.Add, scratchC, scratchB, true)
+		c.a.MovQFromX(scratchB, xScratch0)
+		c.a.Store(scratchC, c.enc.NumOffset, scratchB)
 		last := k == len(xs)-1
-		if last {
+		if noPtr {
+			c.storeImm(scratchC, c.enc.RefOffset, 0, scratchB)
+			if last && !dropped {
+				c.a.Cvtsi2sd(xScratch0, scratchA, true)
+				c.a.MovQFromX(scratchA, xScratch0)
+				c.a.Store(regCtx, at+c.enc.NumOffset, scratchA)
+				c.storeImm(regCtx, at+c.enc.RefOffset, 0, scratchB)
+			}
+			continue
+		}
+		c.a.MovQFromX(scratchB, xScratch1)
+		c.a.Store(scratchC, c.enc.RefOffset, scratchB)
+		c.a.MovQToX(xScratch2, scratchC)
+		if last && !dropped {
 			// The result: the last length, a number.
-			c.a.Cvtsi2sd(xScratch0, scratchB, true)
+			c.a.Cvtsi2sd(xScratch0, scratchA, true)
 			c.a.MovQFromX(scratchA, xScratch0)
 			c.a.Store(regCtx, at+c.enc.NumOffset, scratchA)
 			c.storeImm(regCtx, at+c.enc.RefOffset, 0, scratchB)
@@ -9005,13 +9048,15 @@ func (c *compiler) push(v *ssa.Value) {
 			c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
 			c.a.MovQFromX(scratchC, xScratch1)
 			c.refStore()
-			if last {
+			if last && !dropped {
 				c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
 			}
 			c.a.Jmp(done)
 		})
 	}
-	c.setG(v, scratchA)
+	if !dropped {
+		c.setG(v, scratchA)
+	}
 }
 
 // forwardArgs writes a forwarding call's arguments (ssa.CallSite's

@@ -3667,6 +3667,16 @@ the bridge's own cost, below).
       keeping it in its table: V8 copies the map of a fresh literal
       `Object.create` is given at every turn, which here had made
       `scope_chain` 14% slower.
+    - *Loads found again, and an inlined `push`:* a read of several
+      shapes whose object's shape is known is that shape's read; a
+      property addition along one transition keeps what was known of the
+      other properties and knows the value it stored; a number a load
+      finds is its unboxing; a megamorphic read is the one before where
+      no write or call is between, as TurboFan's load elimination keeps
+      what Maglev's known node aspects keep; an inlined `push` or `pop`
+      kills its receiver's elements and length alone, and a later one
+      checks no receiver known to be an Array, stores a number with no
+      pointer word, and makes no result nothing reads.
 
 Parked, with why:
 

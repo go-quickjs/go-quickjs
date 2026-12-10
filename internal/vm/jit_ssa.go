@@ -5590,7 +5590,7 @@ func (fb *jitFeedback) deepAdd(d jitDeepAdd, src jitPropSrc) *ssa.PropertyAdd {
 	} else {
 		a = new(ssa.PropertyAdd)
 	}
-	*a = ssa.PropertyAdd{From: uintptr(unsafe.Pointer(d.from)), Next: uintptr(unsafe.Pointer(d.next)), Flags: uint8(d.next.flags)}
+	*a = ssa.PropertyAdd{From: uintptr(unsafe.Pointer(d.from)), Next: uintptr(unsafe.Pointer(d.next)), Flags: uint8(d.next.flags), Slot: d.next.n}
 	dn := int(d.n)
 	if dn > len(a.Protos) {
 		if sc != nil {
@@ -5788,7 +5788,7 @@ func (fb *jitFeedback) add(c *propCache, src jitPropSrc) *ssa.PropertyAdd {
 		}
 		return nil
 	}
-	val := ssa.PropertyAdd{From: uintptr(unsafe.Pointer(c.shape)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags)}
+	val := ssa.PropertyAdd{From: uintptr(unsafe.Pointer(c.shape)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Slot: next.n}
 	for i, h := range [2]struct {
 		p *Object
 		s *shape
