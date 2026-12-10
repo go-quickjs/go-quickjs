@@ -2091,6 +2091,10 @@ type jitState struct {
 	// stack's stale slots begins to clear (sweepStaleSlots, jitSweepNote).
 	testWholeBranches func(fn *bytecode.Function) bool
 	testSweepNote     func(r *Runtime, sp int)
+	// testLeftNote, a test's too, if set, is told of each frame native
+	// code left that Go goes on with (jitRegLeft), once its state is
+	// written: e's code, its window at wb, register pc pc where it goes on.
+	testLeftNote func(r *Runtime, e *jitRegEntry, wb, pc int)
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

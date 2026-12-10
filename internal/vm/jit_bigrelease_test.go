@@ -3,7 +3,13 @@
 package vm
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -247,5 +253,251 @@ func TestJITBigIntGivenBackAllocs(t *testing.T) {
 		if n := after.Mallocs - before.Mallocs; n > 200 {
 			t.Fatalf("arith(1000) allocated %d times", n)
 		}
+	}
+}
+
+// A frame native code left that Go goes on with in the interpreter
+// (jitRegLeft) has each register an operator gives back the BigInt of
+// (regOwnedDest) that is dead there undefined (jitRegOwnedDead): the
+// interpreter reads that register's old value at the operator, to give
+// its BigInt back, and no state names a dead register, so its slot held
+// the value the interpreter last wrote, which native code may have
+// replaced since, or, in a frame a native call enters with its parameters
+// alone, what the stack held. The release programs and a loop whose owned
+// local is dead between its last read and the operator, at which a guard
+// fails, under the stress's deoptimizations: every frame Go goes on with
+// has its dead owned registers undefined, and the answers are Node's.
+func TestJITOwnedRegistersDeadUndefined(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	programs := append(bigReleasePrograms[:len(bigReleasePrograms):len(bigReleasePrograms)], struct{ src, want string }{`
+var big = (1n << 200n) + 12345n;
+function f(n, at) {
+  var t = big * 3n, s = 0, out = [];
+  for (var i = 0; i < n; i++) {
+    var u = t + 1n;
+    s += (i === at ? 'x' : 1);
+    t = big * BigInt(i + 7);
+    out.push(u % 1000n);
+  }
+  return out.length + ':' + out[n - 1] + ':' + s;
+}
+var r = [];
+for (var j = 0; j < 4; j++) r.push(f(300, j * 70 + 10));
+r.join(',')`, ""})
+	checked, owned := 0, 0
+	bad := ""
+	note := func(r *Runtime, e *jitRegEntry, wb, pc int) {
+		checked++
+		ipc := e.ipc(pc)
+		for _, reg := range e.owned {
+			if ipc < 0 || e.p.LiveAt(ipc, int(reg)) {
+				continue
+			}
+			owned++
+			if v := r.stack[wb+int(reg)]; !v.IsUndefined() && bad == "" {
+				bad = fmt.Sprintf("register %d dead at register pc %d holds %s", reg, pc, regNativeShow(r, v, nil))
+			}
+		}
+	}
+	for i, p := range programs {
+		if p.want == "" {
+			// The interpreter's answer.
+			want := newTestRuntime(t, Config{})
+			t.Cleanup(want.Close)
+			v, err := want.Run(regBigCompile(t, p.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.want = v.String().Go()
+		}
+		r := regBigRuntime(t)
+		regStressForTest(r, regStressConfigs[0])
+		r.jitState().testLeftNote = note
+		prog := regBigCompile(t, p.src)
+		for round := range 3 {
+			got, err := r.Run(prog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g := got.String().Go(); g != p.want {
+				t.Fatalf("program %d, round %d: %s, want %s", i, round, g, p.want)
+			}
+		}
+	}
+	if bad != "" {
+		t.Error(bad)
+	}
+	if owned == 0 {
+		t.Fatalf("no frame Go went on with had an owned register dead (%d frames): the test no longer reaches it", checked)
+	}
+}
+
+// The functions that write a native level's state into its frame for Go
+// -- an exit's description applied (exitScratch.Apply), a call's state
+// expanded (jit.ExpandCall), records written (jitRegApplyRecords) -- are
+// these, each going on with the frame through jitRegLeft, directly or by
+// the function named, which makes the frame whole for the interpreter
+// (jitRegOwnedDead). A new one fails here until it is listed with the way
+// it goes on, so that no frame native code left reaches the interpreter
+// without it.
+func TestJITFramesGoOnThroughLeft(t *testing.T) {
+	t.Parallel()
+	known := map[string]string{
+		"jitRegStretchEnd":   "the stretch's end, its rest (jitDriveRest)",
+		"jitRegFinishLevel":  "jitRegLeft",
+		"jitRegUnwind":       "jitRegFinishLevel",
+		"jitRegUnwindLevels": "jitRegUnwind's levels, finished by jitRegFinishLevel or jitUnwindFinish",
+		"jitUnwindBegin":     "the stretch's end, then jitUnwindFinish",
+		"jitUnwindCaller":    "jitUnwindFinish, or native code where it goes on",
+		"jitUnwindFinish":    "jitRegLeft",
+		"jitUnwindRoot":      "the stretch's end (nativeJITExitEnd), its rest (jitDriveRest)",
+		"jitLazyLeft":        "the exit's level, finished by jitRegFinishLevel or the stretch's end",
+	}
+	writes := func(call *ast.CallExpr) bool {
+		switch fn := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			switch fn.Sel.Name {
+			case "jitRegApplyRecords", "ExpandCall", "ApplyExit":
+				return true
+			case "Apply":
+				if x, ok := fn.X.(*ast.SelectorExpr); ok && x.Sel.Name == "exitScratch" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	fset := token.NewFileSet()
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	leftWrites := false
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if writes(call) {
+						found[fd.Name.Name] = true
+					}
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && fd.Name.Name == "jitRegLeft" && sel.Sel.Name == "jitRegOwnedDead" {
+						leftWrites = true
+					}
+				}
+				return true
+			})
+		}
+	}
+	for fn := range found {
+		if _, ok := known[fn]; !ok {
+			t.Errorf("%s writes a native level's state for Go: list it with the way it goes on through jitRegLeft", fn)
+		}
+	}
+	for fn := range known {
+		if !found[fn] {
+			t.Errorf("%s no longer writes a native level's state: take it off the list", fn)
+		}
+	}
+	if !leftWrites {
+		t.Error("jitRegLeft no longer makes the frame whole for the interpreter (jitRegOwnedDead)")
+	}
+}
+
+// Go's whole run of such an operator for native code (jitRegWhole), on the
+// frame of the native code, gives its destination undefined where it is
+// no operand: the slot holds what the interpreter last wrote there, which
+// native code has replaced since. t = o * 3n, o's valueOf a call of Go:
+// run whole once the operator met an object, the destination, read
+// there, is undefined at every whole run, and the answers are the
+// interpreter's.
+func TestJITWholeRunOwnedDestination(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+var big = (1n << 200n) + 12345n;
+var o = { valueOf: function () { return peek() } };
+function h(n) {
+  var t = big * 2n, s = 0n;
+  for (var i = 0; i < n; i++) {
+    s = s + t % 7n;
+    t = o * 3n;
+  }
+  return s;
+}`
+	var answers [2]string
+	whole, stale := 0, 0
+	for k, jit := range []bool{false, true} {
+		r := newTestRuntime(t, Config{JIT: jit})
+		t.Cleanup(r.Close)
+		if jit {
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+		}
+		var five Value
+		peek := r.NewFunction("peek", 0, func(r *Runtime, this Value, args []Value) (Value, error) {
+			if r.reuseQuiet == 0 {
+				// Not a run for native code.
+				return five, nil
+			}
+			for d := range r.frameDepth {
+				f := &r.frames[d/frameBlockSize][d%frameBlockSize]
+				if f.cl == nil || f.cl.reg == nil || f.cl.fn.Name != "h" {
+					continue
+				}
+				c := f.cl.reg
+				wb := f.base - int(c.locals)
+				for _, w := range c.rc.Code {
+					if reg, ok := regOwnedDest(w); ok {
+						whole++
+						if !r.stack[wb+reg].IsUndefined() {
+							stale++
+						}
+					}
+				}
+			}
+			return five, nil
+		})
+		if err := r.SetProp(Obj(r.Global()), r.Intern("peek"), peek); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if five, err = r.Run(compileForTest(t, "5n")); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for range 4 {
+			v, err := r.Run(compileForTest(t, "h(200)"))
+			out = append(out, regNativeShow(r, v, err))
+		}
+		answers[k] = strings.Join(out, ",")
+	}
+	if answers[0] != answers[1] {
+		t.Errorf("with the JIT %q, without %q", answers[1], answers[0])
+	}
+	if whole == 0 {
+		t.Fatal("no owned operator was run whole: the test no longer reaches jitRegWhole")
+	}
+	if stale != 0 {
+		t.Errorf("%d of %d whole runs read a destination native code had replaced", stale, whole)
 	}
 }

@@ -230,6 +230,11 @@ type jitRegEntry struct {
 	// calls' frame records (mir's Code.RecordRoom). Past the fields the
 	// handlers read, as resumedN is.
 	recordRoom int
+	// owned are the registers an operator gives back the BigInt of
+	// (regOwnedDest): what the interpreter reads of a frame Go makes of
+	// the code that no state may name (jitRegOwnedDead). Past the fields
+	// the handlers read, as resumedN is.
+	owned []uint16
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -1101,6 +1106,11 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 		}
 	}
 	e.unentered = slices.Clone(f.Unentered)
+	for _, w := range c.rc.Code {
+		if reg, ok := regOwnedDest(w); ok && !slices.Contains(e.owned, uint16(reg)) {
+			e.owned = append(e.owned, uint16(reg))
+		}
+	}
 	e.kinds = f.Kinds
 	return sh
 }
@@ -1126,7 +1136,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.rc, e.at, e.returns, e.loopMean, e.callsNative, e.loopCalls = x.rc, x.at, x.returns, x.loopMean, x.callsNative, x.loopCalls
 	e.inlineWork = x.inlineWork
 	e.unresumed, e.unentered, e.kinds = x.unresumed, x.unentered, x.kinds
-	e.unfedGuards = x.unfedGuards
+	e.unfedGuards, e.owned = x.unfedGuards, x.owned
 }
 
 // jitRegPlaceWith is jitRegPlace of code a compile in the background
@@ -2123,6 +2133,49 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 	ctx.Records = 0
 }
 
+// jitRegOwnedDead writes undefined to each register of the frame at wb, of
+// e's code, that an operator gives back the BigInt of (e's owned) and that
+// is dead where the interpreter goes on, register pc rpc: the interpreter
+// reads the register's old value there all the same, to give its BigInt
+// back (regBigRelease), and no state names a dead register, so the slot
+// holds what it held -- the value the interpreter last wrote, which native
+// code may have replaced since, or, in a frame a native call entered with
+// its parameters alone, whatever the stack held. Undefined gives nothing
+// back, as V8's deoptimizer writes every register of the frame it makes,
+// the dead ones as optimized out. A few registers, found at install.
+func (r *Runtime) jitRegOwnedDead(e *jitRegEntry, wb, rpc int) {
+	if len(e.owned) == 0 || e.p == nil {
+		return
+	}
+	ipc := e.ipc(rpc)
+	if ipc < 0 {
+		return
+	}
+	for _, reg := range e.owned {
+		if i := wb + int(reg); i < len(r.stack) && !e.p.LiveAt(ipc, int(reg)) {
+			r.stack[i] = Undefined
+		}
+	}
+}
+
+// regOwnedDest is the register an operator w gives back the old BigInt of
+// once it has made its result, its destination where marked
+// bytecode.RArithOwnA (regBigRelease), and whether it has one.
+func regOwnedDest(w bytecode.RInstr) (int, bool) {
+	if w.X()&bytecode.RArithOwnA == 0 {
+		return 0, false
+	}
+	switch w.Op() {
+	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAddI, bytecode.RSubI,
+		bytecode.RMulI, bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr,
+		bytecode.RUShr, bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI,
+		bytecode.RUShrI, bytecode.RInc, bytecode.RDec, bytecode.RUnary, bytecode.RAddI32,
+		bytecode.RSubI32, bytecode.RAddII32:
+		return int(w.A()), true
+	}
+	return 0, false
+}
+
 // jitRegMaterialize makes, in f's register frame, the objects e's code did
 // not make (ssa's escape.go): a register that holds the word of one gets
 // the object, made of its home past the window, one for each home, the
@@ -2680,10 +2733,22 @@ func regEndsFrame(c *regCode, rpc int) bool {
 // left in ctx, ret what a return returned: native code goes on at register
 // pc next, native; or the frame is done, with v; or it threw err, which no
 // handler of the frame's takes; or the interpreter goes on with it at
-// register pc pc.
+// register pc pc. Every way Go goes on with a frame native code left --
+// a stretch's end, a level finished (jitRegFinishLevel) after an unwind,
+// a lazy exit, a failed join or a call Go finished, a poll's unwound level
+// (jitUnwindFinish) -- comes here once the state is written, which makes
+// the frame whole for the interpreter (jitRegOwnedDead).
 func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *abi.Context, ret Value) (next, pc int, v Value, done bool, err error, native bool) {
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
+	if ctx.ExitKind != abi.ExitReturn {
+		// The frame as the interpreter may read it from here, its state
+		// written (jitRegOwnedDead).
+		r.jitRegOwnedDead(e, wb, exitPC)
+		if n := s.testLeftNote; n != nil {
+			n(r, e, wb, exitPC)
+		}
+	}
 	if ctx.Loop != 0 && ctx.ExitKind != abi.ExitReturn && exitPC < len(c.rc.Code) && regAt(c.code, exitPC).Op() == bytecode.RCallMW {
 		// Inside a loop of a built-in's call: Go goes on with it.
 		s.regEndWhy = "built-in's loop left"
@@ -4622,6 +4687,13 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		if reg := ops[i]; !own || !e.p.IsCaptured(reg) {
 			r.stack[wb+reg] = jitGoArg(ctx, i)
 		}
+	}
+	if reg, ok := regOwnedDest(regAt(c.code, rpc)); ok && reg == dest && !slices.Contains(ops[:argc], reg) {
+		// An operator that gives back the BigInt its destination held
+		// (regOwnedDest), which native code keeps where the frame does
+		// not show it: given nothing, as a frame Go makes at an exit
+		// (jitRegOwnedDead).
+		r.stack[wb+reg] = Undefined
 	}
 	s.goCalls++
 	r.noteRegGoCall(regAt(c.code, rpc), true, Value{})
