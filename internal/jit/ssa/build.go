@@ -11652,14 +11652,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 				object.Index = ObjectOfTry
 			}
 			b.readCalled(pc)
-			cell := gd.guard(OpPropCell, Source, kind, object)
+			recv := operand(in.Left)
+			var cell *Value
+			if site.Primitives {
+				cell = gd.guard(OpPropCell, Source, kind, object, recv)
+			} else {
+				cell = gd.guard(OpPropCell, Source, kind, object)
+			}
 			cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 			f.setProperty(cell, holders, cases, nil, nil)
 			f.cache(cell).Mega, f.cache(cell).Try = true, true
 			if site.Scan && site.Shape == 0 && cases == nil && holders == nil {
 				f.cache(cell).Scan = true
 			}
-			st, recv := cell.State, operand(in.Left)
+			st := cell.State
 			none := f.newValue(blk, OpCellNone, Bool, cell)
 			miss, hit, _ := b.split(blk, none, true)
 			v := f.newValue(hit, OpLoadCell, Tagged, cell)

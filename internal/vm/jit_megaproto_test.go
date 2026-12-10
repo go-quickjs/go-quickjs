@@ -208,18 +208,18 @@ func TestJITMegaFillAllocatesNothing(t *testing.T) {
 	for base := 0; base < abi.MegaEntries; base += abi.MegaWays {
 		set := r.jit.mega[base:][:abi.MegaWays]
 		for w, e := range set {
-			if e.Chain == nil {
+			if e.Chain == nil || e.Index&abi.MegaCell != 0 {
 				continue
 			}
 			chained++
 			if e.Next != nil {
 				adds++
 			}
-			if !slices.Contains(chainAddrs(r.jit.megaChains[base:][:abi.MegaWays]), e.Chain) {
+			if !slices.Contains(chainAddrs(r.jit.megaChains[base:][:abi.MegaWays]), (*abi.MegaChain)(e.Chain)) {
 				t.Fatalf("entry %d of set %d: a chain not of its set's own", w, base)
 			}
 			for _, o := range set[w+1:] {
-				if o.Chain == e.Chain {
+				if o.Index&abi.MegaCell == 0 && o.Chain == e.Chain {
 					t.Fatalf("set %d: two entries share a chain", base)
 				}
 			}

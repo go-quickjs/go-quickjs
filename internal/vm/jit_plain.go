@@ -474,10 +474,22 @@ func (r *Runtime) jitLeafSeen(ctx *abi.Context) {
 // a getter, whose call needs the callee's frame, a receiver that is no
 // object -- which leaves native code, Go making it there.
 func (r *Runtime) jitPlainRead(cl *closure, in jitInstr, obj Value) (Value, bool) {
-	if !obj.IsObject() || int(in.A) >= len(cl.names) {
+	if int(in.A) >= len(cl.names) {
 		return Undefined, false
 	}
-	o, key := obj.Object(), cl.names[in.A]
+	key := cl.names[in.A]
+	if !obj.IsObject() {
+		if proto := r.jitPrimProto(obj, key); proto != nil {
+			if r.jitMegaFillPrim(obj, key) && r.jit.megaAnswers(proto, key) {
+				v, err := r.getValueProp(obj, key)
+				if err == nil {
+					return v, true
+				}
+			}
+		}
+		return Undefined, false
+	}
+	o := obj.Object()
 	v := Undefined
 	for p := o; p != nil; p = p.proto() {
 		if p.class != ClassObject {

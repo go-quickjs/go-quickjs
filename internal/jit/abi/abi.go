@@ -291,20 +291,24 @@ type HintTable struct {
 type MegaCache [MegaEntries]MegaEntry
 
 // MegaEntry is an entry of a MegaCache. Chain, for a property a prototype
-// has, is the prototypes from the receiver's on to the one that has it,
-// each with the shape it must have; nil for the receiver's own. An Index
-// with MegaAbsent set names a property none of them has, the chain all
-// of the receiver's prototypes, the last's prototype none: a read finds
-// undefined (Encoding's UndefinedCell), as V8's loads of a nonexistent
-// property do. Such an entry with MegaWritable set too names an addition:
-// a write adds the property, a plain data property, at the end of the
-// table of an extensible receiver with room for it, which takes the shape
-// Next, the transition the receiver's shape has by the key -- as the VM's
-// appendTransition adds it, and as V8's megamorphic stores take a map's
-// transition. Next is nil on any other entry.
+// has, is either *MegaChain (the prototypes from the receiver's on to the
+// one that has it, each with the shape it must have) or, with MegaCell set
+// in Index, *protoCell (the validity cell of the receiver's prototype
+// chain, valid while its byte at Encoding.CellValid is non-zero, with Next
+// holding the holder *Object or nil when MegaAbsent is set); nil for the
+// receiver's own. An Index with MegaAbsent set names a property none of
+// them has, the chain all of the receiver's prototypes, the last's
+// prototype none: a read finds undefined (Encoding's UndefinedCell), as
+// V8's loads of a nonexistent property do. Such an entry with MegaWritable
+// set too names an addition: a write adds the property, a plain data
+// property, at the end of the table of an extensible receiver with room
+// for it, which takes the shape Next, the transition the receiver's shape
+// has by the key -- as the VM's appendTransition adds it, and as V8's
+// megamorphic stores take a map's transition. Next is nil on any other
+// entry.
 type MegaEntry struct {
 	Shape      unsafe.Pointer
-	Chain      *MegaChain
+	Chain      unsafe.Pointer
 	Key, Index uint32
 	// The room to 32 bytes, before Next: a last field of none would have
 	// been given room past it.
@@ -335,6 +339,7 @@ const (
 	MegaSetShift = 7
 	MegaWritable = 1 << 31
 	MegaAbsent   = 1 << 30
+	MegaCell     = 1 << 29
 	MegaDepth    = 6
 )
 
@@ -1818,6 +1823,10 @@ type Encoding struct {
 	ForInAtoms, HostForInLast, HostRealm                   int32
 	ForInChains, ChainSize, ChainProto, ChainCell          int32
 	CellValid                                              int32
+	// Primitive prototypes on Realm (from HostRealm), for megamorphic reads
+	// on string, number, and boolean receivers (0 where native code does
+	// not probe the megamorphic cache for primitives).
+	RealmProtoStr, RealmProtoNum, RealmProtoBool int32
 	// The runtime's strings of numbers (the VM's numberString), which
 	// native code takes a number's from, or makes, as V8's NumberToString
 	// takes its preallocated table's and its SmiStringCache's and makes a

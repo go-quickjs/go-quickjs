@@ -195,6 +195,7 @@ const (
 	a64ColdPopMarked
 	a64ColdPushGrow
 	a64ColdPropNone
+	a64ColdPropPrim
 	a64ColdBranchEdge
 	a64ColdMegaProbe
 	a64ColdStoreByFlag
@@ -1938,6 +1939,51 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdPropNone:
 		c.a.Bind(it.l0)
 		c.movImm(a64A, 0)
+		c.a.B(it.l1)
+	case a64ColdPropPrim:
+		c.a.Bind(it.l0)
+		v := it.v
+		w := c.gpr(v.Args[1], a64B)
+		got, notStr, notNum, isBool := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+		if v.Key != c.enc.LengthKey {
+			c.movImm(a64A, c.enc.String)
+			c.a.Cmp(w, a64A, true)
+			c.a.BCond(arm64.NE, notStr)
+			c.a.Load(a64A, a64Ctx, abi.OffHost)
+			c.a.Load(a64A, a64A, c.enc.HostRealm)
+			c.a.Load(a64A, a64A, c.enc.RealmProtoStr)
+			c.a.B(got)
+			c.a.Bind(notStr)
+		}
+		c.movImm(a64A, abi.NumberLimit)
+		c.a.Cmp(w, a64A, true)
+		c.a.BCond(arm64.HS, notNum)
+		c.a.Load(a64A, a64Ctx, abi.OffHost)
+		c.a.Load(a64A, a64A, c.enc.HostRealm)
+		c.a.Load(a64A, a64A, c.enc.RealmProtoNum)
+		c.a.B(got)
+		c.a.Bind(notNum)
+		c.movImm(a64A, c.enc.True)
+		c.a.Cmp(w, a64A, true)
+		c.a.BCond(arm64.EQ, isBool)
+		c.movImm(a64A, c.enc.False)
+		c.a.Cmp(w, a64A, true)
+		c.a.BCond(arm64.NE, it.l2)
+		c.a.Bind(isBool)
+		c.a.Load(a64A, a64Ctx, abi.OffHost)
+		c.a.Load(a64A, a64A, c.enc.HostRealm)
+		c.a.Load(a64A, a64A, c.enc.RealmProtoBool)
+		c.a.Bind(got)
+		back := c.a.NewLabel()
+		c.movImm(a64C, uint64(uint32(v.Key)))
+		c.a.Store(a64Ctx, abi.OffProbeKey, a64C)
+		c.movImm(a64C, uint64(abi.MegaKeyHash(uint32(v.Key))))
+		c.a.Store(a64Ctx, abi.OffProbeHash, a64C)
+		c.a.Adr(a64C, back)
+		c.a.Store(a64Ctx, abi.OffProbeBack, a64C)
+		c.a.B(c.probe[0])
+		c.a.Bind(back)
+		c.a.Cbz(a64A, it.l2, true)
 		c.a.B(it.l1)
 	case a64ColdBranchEdge:
 		c.a.Bind(it.l0)
@@ -3857,12 +3903,17 @@ func (c *a64Compiler) megaProbe(write bool) {
 		}
 	} else {
 		// As amd64's: a prototype's, along the chain, the last the holder;
-		// or, absent, all of them, the last's prototype none. D holds the
+		// or, absent, all of them, the last's prototype none; or, with
+		// abi.MegaCell set, the chain's validity cell and holder. D holds the
 		// object, B the link's word to compare.
-		own, loop, holder, absent, end := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+		own, cell, cellAbsent, loop, holder, absent, end := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 		c.a.FMovToF(a64F1, a64C)
-		c.a.Load(a64A, a64A, abi.OffMegaChain)
-		c.a.Cbz(a64A, own, true)
+		c.a.Load(a64D, a64A, abi.OffMegaChain)
+		c.a.Cbz(a64D, own, true)
+		c.movImm(a64B, abi.MegaCell)
+		c.a.Tst(a64C, a64B, false)
+		c.a.BCond(arm64.NE, cell)
+		c.a.MovRR(a64A, a64D)
 		c.a.FMovFromF(a64D, a64F2)
 		c.loadProto(a64D, a64D)
 		c.movImm(a64B, abi.MegaAbsent)
@@ -3901,6 +3952,22 @@ func (c *a64Compiler) megaProbe(write bool) {
 		c.a.B(absent)
 		c.a.Bind(end)
 		c.a.Cbnz(a64D, fail, true)
+		c.movImm(a64A, c.enc.UndefinedCell)
+		back()
+		c.a.Bind(cell)
+		c.a.LoadU8(a64D, a64D, c.enc.CellValid)
+		c.a.Cbz(a64D, fail, false)
+		c.movImm(a64B, abi.MegaAbsent)
+		c.a.Tst(a64C, a64B, false)
+		c.a.BCond(arm64.NE, cellAbsent)
+		c.movImm(a64B, abi.MegaCell-1)
+		c.a.Op(arm64.And, a64C, a64C, a64B, false)
+		c.a.ShiftImm(arm64.Lsl, a64C, a64C, 4, true)
+		c.a.Load(a64A, a64A, abi.OffMegaNext)
+		c.a.Load(a64A, a64A, c.enc.ObjectProps)
+		c.a.Op(arm64.Add, a64A, a64A, a64C, true)
+		back()
+		c.a.Bind(cellAbsent)
 		c.movImm(a64A, c.enc.UndefinedCell)
 		back()
 		c.a.Bind(own)
@@ -12911,8 +12978,18 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			// As amd64's: none where it finds no property.
 			none, found := c.a.NewLabel(), c.a.NewLabel()
 			if v.Args[0].Op == ssa.OpObjectOf && v.Args[0].Index == ssa.ObjectOfTry {
-				// No object: none.
-				c.a.Cbz(c.gpr(v.Args[0], a64A), none, true)
+				// No object: probe primitive prototype in megamorphic cache, or none.
+				if len(v.Args) == 2 && c.enc.RealmProtoStr != 0 && v.Key&(1<<31) == 0 {
+					if !c.probeUsed[0] {
+						c.probe[0], c.probeUsed[0] = c.a.NewLabel(), true
+						c.addCold(a64Cold{kind: a64ColdMegaProbe, i0: 0})
+					}
+					prim := c.a.NewLabel()
+					c.a.Cbz(c.gpr(v.Args[0], a64A), prim, true)
+					c.addCold(a64Cold{kind: a64ColdPropPrim, l0: prim, l1: found, l2: none, v: v})
+				} else {
+					c.a.Cbz(c.gpr(v.Args[0], a64A), none, true)
+				}
 			}
 			c.property(v, a64GuardLabel(c, none))
 			c.a.Bind(found)

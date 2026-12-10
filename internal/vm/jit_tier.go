@@ -1929,7 +1929,7 @@ func (r *Runtime) jitRegHostSeen(f *frame, c *regCode, wb, rpc int) jitRegWrite 
 		return x
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
-	if r.jitRegSiteMegamorphic(f.cl, c, l, rpc) && r.jitMegaFilled(op.recv, op.key) {
+	if r.jitRegSiteMegamorphic(f.cl, c, l, rpc) && (op.recv.IsObject() || r.jitRegSitePrimitives(l, rpc)) && r.jitMegaFilled(op.recv, op.key) {
 		// The megamorphic cache's miss, filled, which teaches nothing
 		// (jitRegMegaMiss).
 		return jitRegWrite{}

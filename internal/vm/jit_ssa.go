@@ -145,6 +145,9 @@ var jitEncoding = abi.Encoding{
 	ChainProto:         int32(unsafe.Offsetof(forInChain{}.proto)),
 	ChainCell:          int32(unsafe.Offsetof(forInChain{}.cell)),
 	CellValid:          int32(unsafe.Offsetof(protoCell{}.valid)),
+	RealmProtoStr:      int32(unsafe.Offsetof(Realm{}.proto) + unsafe.Offsetof(intrinsics{}.str)),
+	RealmProtoNum:      int32(unsafe.Offsetof(Realm{}.proto) + unsafe.Offsetof(intrinsics{}.number)),
+	RealmProtoBool:     int32(unsafe.Offsetof(Realm{}.proto) + unsafe.Offsetof(intrinsics{}.boolean)),
 	IterIter:           int32(unsafe.Offsetof(iterState{}.iter)),
 	IterNext:           int32(unsafe.Offsetof(iterState{}.next)),
 	MapIterData:        jitTypeWord((*mapIterData)(nil)),
@@ -411,17 +414,19 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 		return
 	}
 	if !recv.IsObject() {
-		if !recv.IsObject() && (!recv.IsNullish() || op.caught) && op.plain() {
-			// A string's, a number's, a boolean's: Go reads it from
-			// native code once the code is compiled again (prim) -- an
-			// element type, React's createElement's a.defaultProps of
-			// "div" -- where it had left native code at each. Of
-			// undefined or null where a handler takes the TypeError it
+		if (!recv.IsNullish() || op.caught) && (op.plain() || op.method) {
+			// A string's, a number's, a boolean's: native code probes
+			// abi.MegaCache by its prototype (falling back to Go on a miss)
+			// once the code is compiled again (prim) -- an element type,
+			// React's createElement's a.defaultProps of "div", or PdfJS's
+			// charAt on strings -- where it had left native code at each.
+			// Of undefined or null where a handler takes the TypeError it
 			// throws, which native code then goes on at (catchStub).
 			if p := jitPolySiteAt(e, pc); !p.prim {
 				p.prim = true
 				e.polyReopt = true
 			}
+			r.jitMegaFillPrim(recv, op.key)
 		}
 		return
 	}
@@ -566,11 +571,15 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	}
 	if !recv.IsObject() || op.c == nil {
 		p.mega = true
-		if !recv.IsObject() && (!recv.IsNullish() || op.caught) && (op.plain() || write && !r.jitStress.primLeave) {
-			// A primitive's read or write, Go's from native code in the
-			// code compiled again (jitPolySite's prim): one compile, not
-			// one to be megamorphic and another for the primitive.
+		if !recv.IsObject() && (!recv.IsNullish() || op.caught) && (op.plain() || op.method || write && !r.jitStress.primLeave) {
+			// A primitive's read or write, handled natively through
+			// abi.MegaCache (or Go on a miss) in the code compiled again
+			// (jitPolySite's prim): one compile, not one to be megamorphic
+			// and another for the primitive.
 			p.prim = true
+			if !write {
+				r.jitMegaFillPrim(recv, key)
+			}
 		}
 		return
 	}
@@ -718,7 +727,10 @@ func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
 			break
 		}
 	}
-	gone := set[at].Chain
+	var gone *abi.MegaChain
+	if set[at].Index&abi.MegaCell == 0 {
+		gone = (*abi.MegaChain)(set[at].Chain)
+	}
 	copy(set[1:at+1], set[:at])
 	if chain != nil {
 		if s.megaChains == nil {
@@ -729,15 +741,15 @@ func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
 		for w := range chains {
 			c := &chains[w]
 			for _, e := range set[1:] {
-				if e.Chain == c {
+				if e.Index&abi.MegaCell == 0 && e.Chain == unsafe.Pointer(c) {
 					continue slots
 				}
 			}
-			*c, n.Chain = *chain, c
+			*c, n.Chain = *chain, unsafe.Pointer(c)
 			break
 		}
 	}
-	if gone != nil && gone != n.Chain {
+	if gone != nil && unsafe.Pointer(gone) != n.Chain {
 		// The chain of the entry let go keeps nothing alive.
 		*gone = abi.MegaChain{}
 	}
@@ -771,8 +783,11 @@ func (s *jitState) megaAnswers(o *Object, key Atom) bool {
 		if e.Chain == nil {
 			return true
 		}
+		if e.Index&abi.MegaCell != 0 {
+			return (*protoCell)(e.Chain).valid
+		}
 		p := o
-		for _, l := range e.Chain {
+		for _, l := range (*abi.MegaChain)(e.Chain) {
 			if l.Object == nil {
 				break
 			}
@@ -821,11 +836,15 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 	}
 	var chain abi.MegaChain
 	n := 0
+	var holder *Object
+	foundIdx := int32(-1)
 	for p := o.proto(); p != nil; p = p.proto() {
-		if n == abi.MegaDepth || r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+		if r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
 			return false
 		}
-		chain[n] = abi.MegaLink{Object: unsafe.Pointer(p), Shape: unsafe.Pointer(p.shape)}
+		if n < abi.MegaDepth {
+			chain[n] = abi.MegaLink{Object: unsafe.Pointer(p), Shape: unsafe.Pointer(p.shape)}
+		}
 		n++
 		i := p.findOwn(key)
 		if i < 0 {
@@ -834,22 +853,145 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 		if i >= p.shape.n || int(i) >= int(p.valn) || p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 			return false
 		}
-		remember(sh)
-		for _, l := range chain[:n] {
-			remember((*shape)(l.Shape))
+		holder, foundIdx = p, i
+		break
+	}
+	if n > abi.MegaDepth {
+		// Past abi.MegaDepth: serve by the holder and the chain's validity cell
+		// (abi.MegaCell). Only sound when o is not objPolyProto (so o.shape
+		// fixes o.proto()); depoly o once if it still holds its prototype in
+		// its table.
+		if o.flags&objPolyProto != 0 {
+			depoly[struct{}](o)
+			sh = o.shape
+			if sh == nil || sh.loose || o.flags&objPolyProto != 0 {
+				return false
+			}
 		}
-		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(i)}, &chain)
+		cell := r.chainCell(o.proto())
+		if cell == nil {
+			return false
+		}
+		remember(sh)
+		if holder != nil {
+			s.megaPut(abi.MegaEntry{
+				Shape: unsafe.Pointer(sh),
+				Chain: unsafe.Pointer(cell),
+				Key:   uint32(key),
+				Index: uint32(foundIdx) | abi.MegaCell,
+				Next:  unsafe.Pointer(holder),
+			}, nil)
+			return false
+		}
+		s.megaPut(abi.MegaEntry{
+			Shape: unsafe.Pointer(sh),
+			Chain: unsafe.Pointer(cell),
+			Key:   uint32(key),
+			Index: abi.MegaAbsent | abi.MegaCell,
+		}, nil)
+		return true
+	}
+	remember(sh)
+	for _, l := range chain[:n] {
+		remember((*shape)(l.Shape))
+	}
+	if holder != nil {
+		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(foundIdx)}, &chain)
 		return false
 	}
 	// On none of them: the read's value is undefined, the chain all of
 	// them (abi.MegaAbsent), as V8's loads of a nonexistent property find
 	// it. Box2D's tree nodes, given a child only once they have one, read
 	// a leaf's child1 so at every IsLeaf, which had left native code.
-	remember(sh)
-	for _, l := range chain[:n] {
-		remember((*shape)(l.Shape))
-	}
 	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: abi.MegaAbsent}, &chain)
+	return true
+}
+
+// jitPrimProto is the realm's prototype a read of key on recv, a string, a
+// number or a boolean, finds key on or past, which the megamorphic cache is
+// probed by in its place; nil where the primitive answers itself (a
+// string's length, an index) or is of another type (null, undefined, a
+// symbol, a BigInt).
+func (r *Runtime) jitPrimProto(recv Value, key Atom) *Object {
+	if key.IsIndex() {
+		return nil
+	}
+	switch {
+	case recv.IsString():
+		if key == atomLength {
+			return nil
+		}
+		return r.proto.str
+	case recv.IsNumber():
+		return r.proto.number
+	case recv.IsBool():
+		return r.proto.boolean
+	}
+	return nil
+}
+
+// jitMegaFillPrim fills abi.MegaCache for a read of key on a string, a
+// number or a boolean, by its realm's prototype for it, which native code
+// probes the cache with in the primitive's place (mir's PropPrim cold
+// path): an entry of the prototype's own data property by its shape, read
+// from the prototype; or, past it, one by the validity cell of the
+// prototype's chain (abi.MegaCell), its holder's or absent. It reports
+// whether it filled one.
+func (r *Runtime) jitMegaFillPrim(recv Value, key Atom) bool {
+	s := r.jit
+	if s == nil || s.mega == nil {
+		return false
+	}
+	proto := r.jitPrimProto(recv, key)
+	if proto == nil || r.ensureProtoShape(proto) == nil || proto.cacheShape() == nil || proto.flags&objPolyProto != 0 || synthesized(proto.class, key) {
+		return false
+	}
+	sh := proto.shape
+	if i := proto.findOwn(key); i >= 0 {
+		if i >= sh.n || int(i) >= int(proto.valn) || sh.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+			return false
+		}
+		remember(sh)
+		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(i)}, nil)
+		return true
+	}
+	var holder *Object
+	foundIdx := int32(-1)
+	for p := proto.proto(); p != nil; p = p.proto() {
+		if r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+			return false
+		}
+		i := p.findOwn(key)
+		if i < 0 {
+			continue
+		}
+		if i >= p.shape.n || int(i) >= int(p.valn) || p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+			return false
+		}
+		holder, foundIdx = p, i
+		break
+	}
+	cell := r.chainCell(proto.proto())
+	if cell == nil {
+		return false
+	}
+	remember(sh)
+	if holder != nil {
+		s.megaPut(abi.MegaEntry{
+			Shape: unsafe.Pointer(sh),
+			Chain: unsafe.Pointer(cell),
+			Key:   uint32(key),
+			Index: uint32(foundIdx) | abi.MegaCell,
+			Next:  unsafe.Pointer(holder),
+		}, nil)
+		return true
+	}
+	s.megaPut(abi.MegaEntry{
+		Shape: unsafe.Pointer(sh),
+		Chain: unsafe.Pointer(cell),
+		Key:   uint32(key),
+		Index: abi.MegaAbsent | abi.MegaCell,
+	}, nil)
 	return true
 }
 

@@ -2521,8 +2521,21 @@ runtime's megamorphic cache (`abi.MegaCache`) before it leaves for Go, as
 V8's megamorphic loads probe its stub cache: an entry, by the receiver's
 shape and the key, names the receiver's own data property, or a prototype's
 along a chain the code checks object by object and shape by shape
-(`abi.MegaChain`), or that none of the prototypes has it, the read's value
-undefined (`abi.MegaAbsent`). Go fills an entry at a read's exit, and
+(`abi.MegaChain`, up to `abi.MegaDepth` of them), or that none of the
+prototypes has it, the read's value undefined (`abi.MegaAbsent`). Past
+`abi.MegaDepth` prototypes, an entry (`abi.MegaCell` in its `Index`) names
+the validity cell of the receiver's chain (`protoCell`) in its `Chain` and
+the holder in its `Next`, nil where none has the property: one load of
+the cell's byte checks every prototype, as a prototype's change of layout
+or of prototype invalidates it, and the value is read from the holder's
+table. A string, a number or a boolean at a site that met one
+(`ssa.PropertySite`'s `Primitives`) is probed for by the realm's prototype
+for it (`abi.Encoding`'s `RealmProtoStr`, `RealmProtoNum`,
+`RealmProtoBool`), out of line where its object is none (`OpObjectOf`'s
+`ObjectOfTry`): an entry by the prototype's layout names the prototype's
+own data property, or, past it, its holder by its chain's cell (the VM's
+`jitMegaFillPrim`). A string's length and its indexes are its own, and
+are not probed for. Go fills an entry at a read's exit, and
 empties the cache once a collection has ended (`flush`, at the next
 back-edge check), as V8 clears its stub caches after every full
 collection: an entry holds its shape, and the shape its prototype, whose
@@ -2551,9 +2564,10 @@ value loaded from the cell on one branch and Go's on the other, which a phi
 takes, the call filling the megamorphic cache as an exit would. A receiver
 that is no object -- a string, a number, a boolean, a BigInt, which the site
 met (`ssa.PropertySite`'s `Primitives`) -- is read so too, not left for: its
-object is none (`OpObjectOf`'s `ObjectOfTry`), and Go reads the property of
-the primitive on the call's branch, a getter called with it as this; a read
-of undefined or null, which throws, still leaves. In an inlined callee,
+object is none (`OpObjectOf`'s `ObjectOfTry`), and, where the cache has no
+entry for its prototype (above), Go reads the property of the primitive on
+the call's branch, a getter called with it as this; a read of undefined or
+null, which throws, still leaves. In an inlined callee,
 whose frame Go cannot make, Go reads a miss only where that needs no frame
 (`abi.GoCallState`'s `Inline`, the VM's `jitPlainRead`): a data property
 an ordinary object or its prototypes have, or none; a getter, and a

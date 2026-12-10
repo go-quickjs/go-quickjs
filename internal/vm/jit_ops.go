@@ -670,6 +670,8 @@ func (r *Runtime) jitRegReadSeen(f *frame, c *regCode, run jitRegRun, rpc int, r
 			// option's default -- a call of Go at every read.
 			r.jit.megaFill(recv.Object(), op.key)
 			r.jitMegaFillProto(recv.Object(), op.key)
+		} else if op.plain() || op.method {
+			r.jitMegaFillPrim(recv, op.key)
 		}
 		return
 	}
@@ -713,8 +715,16 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 // for. An entry along a chain whose prototype has since changed -- an
 // accessor defined on it -- answers nothing.
 func (r *Runtime) jitMegaFilled(recv Value, key Atom) bool {
-	if !recv.IsObject() || r.jit.mega == nil {
+	if r.jit.mega == nil {
 		return false
+	}
+	if !recv.IsObject() {
+		proto := r.jitPrimProto(recv, key)
+		if proto == nil {
+			return false
+		}
+		r.jitMegaFillPrim(recv, key)
+		return r.jit.megaAnswers(proto, key)
 	}
 	o := recv.Object()
 	if o.class != ClassObject && o.class != ClassFunction {
@@ -723,6 +733,17 @@ func (r *Runtime) jitMegaFilled(recv Value, key Atom) bool {
 	r.jit.megaFill(o, key)
 	r.jitMegaFillProto(o, key)
 	return r.jit.megaAnswers(o, key)
+}
+
+// jitRegSitePrimitives reports whether the property site at rpc has already
+// learned primitive receivers (p.prim).
+func (r *Runtime) jitRegSitePrimitives(l *jitEntry, rpc int) bool {
+	for i := range l.poly {
+		if p := &l.poly[i]; int(p.pc) == rpc && p.prim {
+			return true
+		}
+	}
+	return false
 }
 
 // jitRegSiteMegamorphic reports whether the property site of the register

@@ -252,6 +252,7 @@ const (
 	amd64ColdStringUnitGo
 	amd64ColdPopMarked
 	amd64ColdPropNone
+	amd64ColdPropPrim
 	amd64ColdBranchEdge
 	amd64ColdMegaProbe
 	amd64ColdStoreByFlag
@@ -1799,6 +1800,46 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdPropNone:
 		c.a.Bind(it.l0)
 		c.movImm(scratchA, 0)
+		c.a.Jmp(it.l1)
+	case amd64ColdPropPrim:
+		c.a.Bind(it.l0)
+		v := it.v
+		w := c.gpr(v.Args[1], scratchB)
+		got, notStr, notNum, isBool := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+		if v.Key != c.enc.LengthKey {
+			c.cmpWord(w, c.enc.String)
+			c.a.Jcc(amd64.CondNE, notStr)
+			c.a.Load(scratchA, regCtx, abi.OffHost)
+			c.a.Load(scratchA, scratchA, c.enc.HostRealm)
+			c.a.Load(scratchA, scratchA, c.enc.RealmProtoStr)
+			c.a.Jmp(got)
+			c.a.Bind(notStr)
+		}
+		c.cmpWord(w, abi.NumberLimit)
+		c.a.Jcc(amd64.CondAE, notNum)
+		c.a.Load(scratchA, regCtx, abi.OffHost)
+		c.a.Load(scratchA, scratchA, c.enc.HostRealm)
+		c.a.Load(scratchA, scratchA, c.enc.RealmProtoNum)
+		c.a.Jmp(got)
+		c.a.Bind(notNum)
+		c.cmpWord(w, c.enc.True)
+		c.a.Jcc(amd64.CondE, isBool)
+		c.cmpWord(w, c.enc.False)
+		c.a.Jcc(amd64.CondNE, it.l2)
+		c.a.Bind(isBool)
+		c.a.Load(scratchA, regCtx, abi.OffHost)
+		c.a.Load(scratchA, scratchA, c.enc.HostRealm)
+		c.a.Load(scratchA, scratchA, c.enc.RealmProtoBool)
+		c.a.Bind(got)
+		back := c.a.NewLabel()
+		c.a.StoreImm(regCtx, abi.OffProbeKey, int32(v.Key))
+		c.a.StoreImm(regCtx, abi.OffProbeHash, int32(abi.MegaKeyHash(uint32(v.Key))))
+		c.a.LeaLabel(scratchC, back)
+		c.a.Store(regCtx, abi.OffProbeBack, scratchC)
+		c.a.Jmp(c.probe[0])
+		c.a.Bind(back)
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondE, it.l2)
 		c.a.Jmp(it.l1)
 	case amd64ColdBranchEdge:
 		c.a.Bind(it.l0)
@@ -12093,12 +12134,16 @@ func (c *compiler) megaProbe(write bool) {
 	} else {
 		// A prototype's: the chain's objects, each of its shape, from the
 		// receiver's prototype on, the last the holder; or, absent, all of
-		// them, the last's prototype none.
-		own, loop, holder, absent, end := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+		// them, the last's prototype none; or, with abi.MegaCell set, the
+		// chain's validity cell (OffMegaChain) and the holder (OffMegaNext).
+		own, cell, cellAbsent, loop, holder, absent, end := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 		c.a.MovQToX(xScratch1, scratchC)
-		c.a.Load(scratchA, scratchA, abi.OffMegaChain)
-		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Load(scratchB, scratchA, abi.OffMegaChain)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
 		c.a.Jcc(amd64.CondE, own)
+		c.a.TestImm(scratchC, abi.MegaCell, false)
+		c.a.Jcc(amd64.CondNE, cell)
+		c.a.MovRR(scratchA, scratchB)
 		c.a.MovQFromX(scratchB, xScratch2)
 		c.loadProto(scratchB, scratchB)
 		c.a.OpImm(amd64.Cmp, scratchC, abi.MegaAbsent, false)
@@ -12136,6 +12181,21 @@ func (c *compiler) megaProbe(write bool) {
 		c.a.Bind(end)
 		c.a.Op(amd64.Test, scratchB, scratchB, true)
 		c.a.Jcc(amd64.CondNE, fail)
+		c.movImm(scratchA, c.enc.UndefinedCell)
+		c.a.JmpMem(regCtx, abi.OffProbeBack)
+		c.a.Bind(cell)
+		c.a.LoadU8(scratchB, scratchB, c.enc.CellValid)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
+		c.a.Jcc(amd64.CondE, fail)
+		c.a.TestImm(scratchC, abi.MegaAbsent, false)
+		c.a.Jcc(amd64.CondNE, cellAbsent)
+		c.a.OpImm(amd64.And, scratchC, abi.MegaCell-1, false)
+		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+		c.a.Load(scratchA, scratchA, abi.OffMegaNext)
+		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+		c.a.Op(amd64.Add, scratchA, scratchC, true)
+		c.a.JmpMem(regCtx, abi.OffProbeBack)
+		c.a.Bind(cellAbsent)
 		c.movImm(scratchA, c.enc.UndefinedCell)
 		c.a.JmpMem(regCtx, abi.OffProbeBack)
 		c.a.Bind(own)
@@ -14948,10 +15008,20 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// property, for Go to read on a branch of its own.
 			none, found := c.a.NewLabel(), c.a.NewLabel()
 			if v.Args[0].Op == ssa.OpObjectOf && v.Args[0].Index == ssa.ObjectOfTry {
-				// No object: none.
+				// No object: probe primitive prototype in megamorphic cache, or none.
 				r := c.gpr(v.Args[0], scratchA)
 				c.a.Op(amd64.Test, r, r, true)
-				c.a.Jcc(amd64.CondE, none)
+				if len(v.Args) == 2 && c.enc.RealmProtoStr != 0 && v.Key&(1<<31) == 0 {
+					if !c.probeUsed[0] {
+						c.probe[0], c.probeUsed[0] = c.a.NewLabel(), true
+						c.addCold(amd64Cold{kind: amd64ColdMegaProbe, i0: 0})
+					}
+					prim := c.a.NewLabel()
+					c.a.Jcc(amd64.CondE, prim)
+					c.addCold(amd64Cold{kind: amd64ColdPropPrim, l0: prim, l1: found, l2: none, v: v})
+				} else {
+					c.a.Jcc(amd64.CondE, none)
+				}
 			}
 			c.property(v, guardLabel(c, none))
 			c.a.Bind(found)

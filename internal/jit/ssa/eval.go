@@ -554,8 +554,21 @@ func (h *Heap) mega(o *Object, v *Value) (*Object, int) {
 		if e.Chain == nil {
 			return o, i
 		}
+		if e.Index&abi.MegaCell != 0 {
+			if !*(*bool)(e.Chain) {
+				return nil, -1
+			}
+			if e.Index&abi.MegaAbsent != 0 {
+				return nil, absent
+			}
+			holder := h.Holders[uintptr(e.Next)]
+			if holder == nil {
+				return nil, -1
+			}
+			return holder, int(e.Index & (abi.MegaCell - 1))
+		}
 		p := o
-		for _, l := range e.Chain {
+		for _, l := range (*abi.MegaChain)(e.Chain) {
 			if l.Object == nil {
 				break
 			}

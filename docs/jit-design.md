@@ -3559,11 +3559,20 @@ the bridge's own cost, below).
    What an optimized call pays for it, on amd64: an xor of RBX at the
    site, a compare and a branch at the entry, and two moves at the
    return.
-2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
-   served by the holder and the chain's validity cell; reads on
-   strings, numbers and booleans through the megamorphic cache by their
-   prototype (V8-like: the prototype stands in for V8's map). PdfJS's
-   69,000 property reads through Go are almost all `charAt` on strings.
+2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
+   prototypes up is served by its holder and the validity cell of the
+   receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers
+   past a map's own properties check the chain's cell; a read on a
+   string, a number or a boolean probes the megamorphic cache by the
+   realm's prototype for it, its own data property or one past it by
+   the chain's cell (V8-like: V8's stub cache is probed by the
+   primitive's map, which no object has here; the prototype's layout
+   stands in for it, a string's length and indexes its own). Projected:
+   PdfJS's 69,000 property reads through Go, almost all `charAt` on
+   strings. Counted with `-jitreport` on an AMD Ryzen Threadripper PRO
+   9985WX: PdfJS's calls of Go at `get_prop` from 21,832 to 0, ssr
+   `Render`'s from 46,479 to 11,985; PdfJS 8.5% faster there (42.0 to
+   38.4 ms, four placements).
 3. **When to compile.** The interim called-often rule dropped; a first
    compile calling a site's target by its code once the interpreter's
    call cache saw two closures of one function; the optimizing tier's

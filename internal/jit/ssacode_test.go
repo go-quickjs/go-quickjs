@@ -472,23 +472,23 @@ var testMegas = func() [3]*abi.MegaCache {
 			for j, k := range testHolders[0].shape.keys {
 				if g.IntN(2) == 0 {
 					put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: k.key, Index: uint32(j),
-						Chain: &abi.MegaChain{link(0, g.IntN(4) == 0)}})
+						Chain: unsafe.Pointer(&abi.MegaChain{link(0, g.IntN(4) == 0)})})
 				}
 			}
 			if g.IntN(2) == 0 {
 				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: testHolders[1].shape.keys[0].key, Index: 0,
-					Chain: &abi.MegaChain{link(0, false), link(1, g.IntN(4) == 0)}})
+					Chain: unsafe.Pointer(&abi.MegaChain{link(0, false), link(1, g.IntN(4) == 0)})})
 			}
 			// Key 14, which nothing has: absent along no prototype, along
 			// the second holder, or along both.
 			switch g.IntN(4) {
 			case 0:
-				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent, Chain: &abi.MegaChain{}})
+				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent, Chain: unsafe.Pointer(&abi.MegaChain{})})
 			case 1:
-				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent, Chain: &abi.MegaChain{link(1, g.IntN(4) == 0)}})
+				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent, Chain: unsafe.Pointer(&abi.MegaChain{link(1, g.IntN(4) == 0)})})
 			case 2:
 				put(m, abi.MegaEntry{Shape: unsafe.Pointer(spec.s), Key: 14, Index: abi.MegaAbsent,
-					Chain: &abi.MegaChain{link(0, g.IntN(4) == 0), link(1, false)}})
+					Chain: unsafe.Pointer(&abi.MegaChain{link(0, g.IntN(4) == 0), link(1, false)})})
 			}
 		}
 	}
@@ -2371,9 +2371,9 @@ func TestSSANativeMegamorphic(t *testing.T) {
 	}
 	m := new(abi.MegaCache)
 	for _, e := range []abi.MegaEntry{
-		{Shape: unsafe.Pointer(s1.s), Key: 12, Index: 0, Chain: &abi.MegaChain{link(0, nil)}},
-		{Shape: unsafe.Pointer(s1.s), Key: 13, Index: 1, Chain: &abi.MegaChain{link(0, unsafe.Pointer(&testStaleShape))}},
-		{Shape: unsafe.Pointer(s1.s), Key: 14, Index: abi.MegaAbsent, Chain: &abi.MegaChain{link(0, nil), link(1, nil)}},
+		{Shape: unsafe.Pointer(s1.s), Key: 12, Index: 0, Chain: unsafe.Pointer(&abi.MegaChain{link(0, nil)})},
+		{Shape: unsafe.Pointer(s1.s), Key: 13, Index: 1, Chain: unsafe.Pointer(&abi.MegaChain{link(0, unsafe.Pointer(&testStaleShape))})},
+		{Shape: unsafe.Pointer(s1.s), Key: 14, Index: abi.MegaAbsent, Chain: unsafe.Pointer(&abi.MegaChain{link(0, nil), link(1, nil)})},
 	} {
 		set := m[abi.MegaSet(uintptr(e.Shape), e.Key):][:abi.MegaWays]
 		copy(set[1:], set)
