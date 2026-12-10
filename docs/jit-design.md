@@ -1294,6 +1294,21 @@ What the work found that the architecture above does not yet place.
   now those made from an inlined frame (9,026), from a native callee of
   a level the bridge entered (29,327), and those jitIn finds it may not
   make there (11,586 "left: other", 739 for want of a frame block).
+- **Unmade objects at exits that write the frame themselves.** Open.
+  Go makes the objects escape analysis left unmade of the slots the
+  exits' descriptions and the call states' records name so
+  (`jitRegMaterialize`, `abi.RecordVirtual`), no longer of every slot
+  whose bits look like such an object's word: a double read from a
+  Float64Array, which typed code keeps raw, left where a frame's homes
+  lay, had been made an object of garbage. An exit that writes the frame
+  itself -- where a description cannot say where a value is, or that
+  goes on natively, a yield's or a catch's -- names its objects to no
+  one, so the compile of one to a state that names an unmade object is
+  refused (mir's `noUnmadeAt`, `-jitreport`'s "unmade object at a native
+  exit"), not marked. None did in the VM's tests or in any suite. The
+  marking, should a program reach one: its records' flag
+  (`abi.RecordVirtual` in the immediate the exit's code stores) and
+  `exitDeferred` refusing a VirtualWord constant, so that it is a record.
 
 ## The stages
 

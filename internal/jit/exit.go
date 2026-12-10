@@ -25,7 +25,7 @@ import (
 // would have left to Go as records.
 func ApplyExit(ctx *abi.Context) (refs int) {
 	var s ExitScratch
-	return s.Apply(ctx)
+	return s.Apply(ctx, nil)
 }
 
 // RebaseExitLocals has an exit that left its frame to Go (abi.ExitTable),
@@ -59,15 +59,32 @@ type ExitScratch struct {
 	keys    []uint64
 }
 
-// exitWrite is a slot an exit writes, and the words it writes.
+// exitWrite is a slot an exit writes, and the words it writes; virtual
+// says num is an unmade object's word its description gives
+// (describedVirtual), value that the slot is one of values, not a typed
+// slot's raw word.
 type exitWrite struct {
-	at  unsafe.Pointer
-	num uint64
-	ref unsafe.Pointer
+	at             unsafe.Pointer
+	num            uint64
+	ref            unsafe.Pointer
+	virtual, value bool
 }
 
-// Apply is ApplyExit, with s's memory.
-func (s *ExitScratch) Apply(ctx *abi.Context) (refs int) {
+// ExitNotes is what applying exits and call states tells Go of the
+// slots it wrote: Virtual, those written with an object escape analysis
+// left unmade, as their descriptions name one (describedVirtual), the
+// slots Go makes those objects of (the VM's jitRegMaterialize); and
+// Unnamed, how many slots of values were written with a word that looks
+// like such an object's but that no description named so -- a way of
+// writing one Go is not told of, which the VM's tests hold to none.
+type ExitNotes struct {
+	Virtual []unsafe.Pointer
+	Unnamed int
+}
+
+// Apply is ApplyExit, with s's memory, noting in notes, if not nil, the
+// slots it wrote with an unmade object's word (ExitNotes).
+func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	if ctx.ExitKind != abi.ExitTable {
 		return 0
 	}
@@ -85,6 +102,13 @@ func (s *ExitScratch) Apply(ctx *abi.Context) (refs int) {
 	}
 	for _, x := range writes {
 		refs += f.write(x.at, x.num, x.ref)
+		switch {
+		case notes == nil:
+		case x.virtual:
+			notes.Virtual = append(notes.Virtual, x.at)
+		case x.ref == nil && x.value && isVirtualBits(x.num):
+			notes.Unnamed++
+		}
 	}
 	// The scratch keeps no pointer past the exit.
 	clear(writes)
@@ -106,10 +130,35 @@ func (f *exitFrame) readNode(off uint32, writes []exitWrite) []exitWrite {
 		if h&1 == 0 {
 			writes = f.readNode(k, writes)
 		} else if at, n, r, ok := f.value(&f.d.Slots[k]); ok {
-			writes = append(writes, exitWrite{at, n, r})
+			sl := &f.d.Slots[k]
+			writes = append(writes, exitWrite{at, n, r, describedVirtual(f.d, sl, n), valueSlot(f.d, sl.Slot)})
 		}
 	}
 	return writes
+}
+
+// describedVirtual reports whether word n, slot s's value in the frame d
+// describes, is a VirtualWord its description gives: a constant, as escape
+// analysis names an object it left unmade (ssa's escape.go), in a slot of
+// values rather than a typed slot's raw word. Those are the slots Go makes
+// the objects of, never a slot whose bits merely look like such a word's,
+// as a raw double read from a Float64Array and left where a frame's homes
+// lie may.
+func describedVirtual(d *abi.ExitFrame, s *abi.ExitSlot, n uint64) bool {
+	return s.Value.Kind == abi.ExitConst && valueSlot(d, s.Slot) && isVirtualBits(n)
+}
+
+// valueSlot reports whether slot i of the frame d describes holds values,
+// as every slot does but a typed code's raw ones (abi.ExitFrame's Kinds).
+func valueSlot(d *abi.ExitFrame, i int32) bool {
+	k := d.Kinds
+	return i < 0 || int(i) >= len(k) || k[i] == abi.SlotValue
+}
+
+// isVirtualBits reports whether n has the bits of an unmade object's word.
+func isVirtualBits(n uint64) bool {
+	_, _, ok := abi.IsVirtualWord(n)
+	return ok
 }
 
 // exitFrame is the frame an exit leaves, as its description and the
@@ -340,7 +389,13 @@ func ExpandCall(ctx *abi.Context) {
 				r = p
 			}
 		}
-		ctx.Record[i] = abi.Record{Slot: uint64(rec.Slot) | abi.RecordDirect, Word: n}
+		slot := uint64(rec.Slot) | abi.RecordDirect
+		if _, _, ok := abi.IsVirtualWord(n); ok && rec.Num.Kind == abi.ExitConst {
+			// An object escape analysis left unmade, as the description
+			// names it (describedVirtual).
+			slot |= abi.RecordVirtual
+		}
+		ctx.Record[i] = abi.Record{Slot: slot, Word: n}
 		ctx.RecordRef[i] = r
 	}
 	n := uint64(len(st.Records))

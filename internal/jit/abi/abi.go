@@ -116,6 +116,11 @@ func IsVirtualArray(w uint64) bool {
 //     word is the context's RecordRef at the record's index, as a native
 //     call read them before the callee ran (ssa's OpCall).
 //
+// RecordVirtual, with RecordDirect, says Word is a VirtualWord the call's
+// description gives: an object escape analysis left unmade, which Go makes
+// (the VM's jitRegMaterialize) of the slots so marked alone, never of a
+// slot whose bits merely look like one's.
+//
 // Every slot a record reads holds its value from entry still, so Go reads
 // them all before it writes any.
 type Record struct {
@@ -127,6 +132,8 @@ const (
 	RecordScalar = 1 << 63
 	RecordMaybe  = 1 << 62
 	RecordDirect = 1 << 61
+	// RecordVirtual marks a direct record whose Word is a VirtualWord.
+	RecordVirtual = 1 << 60
 )
 
 // Operands is what an arithmetic, comparison or bitwise site of register

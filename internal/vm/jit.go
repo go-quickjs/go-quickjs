@@ -226,6 +226,13 @@ type jitTestConfig struct {
 	// finds (jitRegLevelAt), with its context's index and the code it
 	// found the level running.
 	levelFound func(r *Runtime, i int, e *jitRegEntry)
+	// unmadeCheck, if set, is called as Go makes the objects the exits and
+	// call states it applied named (jitRegMaterialize), with what it was
+	// told of the slots they wrote (jit.ExitNotes): to check that no slot of
+	// values was written with an unmade object's word no description named
+	// so, a way of writing one Go is not told of: the package's tests'
+	// runtimes'.
+	unmadeCheck func(r *Runtime, e *jitRegEntry, notes *jit.ExitNotes)
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps
@@ -2098,6 +2105,14 @@ type jitState struct {
 	// have inlined that their walks did not gather (TakeJITNotGathered);
 	// past the fields the handlers read too.
 	notGathered int
+	// exitNotes are the slots the exits and call states Go applied since
+	// it last made the objects they named wrote with an object escape
+	// analysis left unmade, as their descriptions name one, and how many
+	// words looked like one's that none named (jit.ExitNotes, Apply,
+	// abi.RecordVirtual): those Go makes the objects of
+	// (jitRegMaterialize), which empties them. Past the fields the
+	// handlers read, so that no offset moves.
+	exitNotes jit.ExitNotes
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

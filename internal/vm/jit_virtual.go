@@ -101,12 +101,15 @@ func isVirtualWord(v *Value) bool {
 	return v.ref == nil && math.Float64bits(v.num)&^(1<<(2*abi.VirtualHomeShift)-1) == abi.VirtualBase
 }
 
-// namesVirtual reports whether a slot of vs is such a word.
-func namesVirtual(vs []Value) bool {
-	for i := range vs {
-		if isVirtualWord(&vs[i]) {
-			return true
-		}
+// jitStackSlot is the index in the VM's stack of the slot at, and whether
+// at is one of its slots.
+func (r *Runtime) jitStackSlot(at unsafe.Pointer) (int, bool) {
+	if len(r.stack) == 0 {
+		return 0, false
 	}
-	return false
+	base, vs := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))), unsafe.Sizeof(Value{})
+	if p := uintptr(at); p >= base && p < base+uintptr(len(r.stack))*vs && (p-base)%vs == 0 {
+		return int((p - base) / vs), true
+	}
+	return 0, false
 }

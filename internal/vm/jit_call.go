@@ -3257,7 +3257,7 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 			if c.ExitKind == abi.ExitTable {
 				// An exit that left its frame and its fields to Go, which
 				// writes them before they are read.
-				s.ssaRecords += uint64(s.exitScratch.Apply(c))
+				s.ssaRecords += uint64(s.exitScratch.Apply(c, &s.exitNotes))
 			}
 			if c.ExitKind == abi.ExitLazy || c.ExitKind == abi.ExitJoinLeft {
 				// Its native call returned into its code once a dependency
@@ -3529,7 +3529,7 @@ func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int, p *ir.Program,
 func (r *Runtime) jitRegFinishLevel(f *frame, l *jitRegLevel, c *abi.Context) (Value, error) {
 	s := r.jit
 	if c.ExitKind == abi.ExitTable {
-		s.ssaRecords += uint64(s.exitScratch.Apply(c))
+		s.ssaRecords += uint64(s.exitScratch.Apply(c, &s.exitNotes))
 	}
 	r.jitRegApplyRecords(f, l.e.p, l.e.kinds, l.wb, c)
 	paused := s.regPaused

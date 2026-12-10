@@ -5598,6 +5598,33 @@ func (c *core) lap(p Phase) {
 	c.steps = 0
 }
 
+// UnmadeAtNativeExit is why a compile is refused (ErrUnsupported) whose
+// exit writes the frame itself -- where a description cannot say where a
+// value is, or the exit goes on natively -- to a state that names an
+// object escape analysis left unmade (noUnmadeAt).
+const UnmadeAtNativeExit = "unmade object at a native exit"
+
+// noUnmadeAt refuses the compile of an exit to state s that writes the
+// frame itself, rather than leave it to Go from a description, where s
+// names an object escape analysis left unmade: Go makes such objects of
+// the slots the exits' descriptions and the call states' records name so
+// (the VM's jitRegMaterialize, abi.RecordVirtual), never of a slot whose
+// bits merely look like one's, and an exit that writes the frame itself
+// names none, so that its object would be left unmade. No program the
+// VM's tests and benchmarks run has met one: the marking such an exit
+// would need -- its records' flag (abi.RecordVirtual) and its deferred
+// slots' (exitDeferred) -- is left for one that does.
+func (c *core) noUnmadeAt(s *ssa.FrameState) {
+	for i, v := range s.All() {
+		if v.Op == ssa.OpLoadSlot && v.Aux == i || c.captured(i) || v.Op != ssa.OpConst {
+			continue
+		}
+		if _, _, ok := abi.IsVirtualWord(c.constWord(v.Const)); ok {
+			panic(UnmadeAtNativeExit)
+		}
+	}
+}
+
 // TableExits has an exit that returns to Go leave its frame to Go to write
 // from a description (abi.ExitDescriptor), as V8's deoptimizer reads a
 // frame state's translation, rather than write it itself: the exit's code

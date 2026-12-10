@@ -836,6 +836,7 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			return
 		}
 	}
+	c.noUnmadeAt(s)
 	was := c.exitView
 	c.exitView = true
 	c.recordRoom(s)

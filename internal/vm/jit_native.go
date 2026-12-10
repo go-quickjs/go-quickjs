@@ -2095,7 +2095,7 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 		return
 	}
 	r.jit.ssaRecords += uint64(n)
-	const flags = abi.RecordScalar | abi.RecordMaybe | abi.RecordDirect
+	const flags = abi.RecordScalar | abi.RecordMaybe | abi.RecordDirect | abi.RecordVirtual
 	var buf [8]Value
 	src := buf[:0]
 	if n > len(buf) {
@@ -2127,6 +2127,13 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 		if slot < len(kinds) && kinds[slot] != abi.SlotValue {
 			// Typed code's raw slot, written raw (abi.RawWord).
 			src[i] = Value{num: math.Float64frombits(abi.RawWord(kinds[slot], math.Float64bits(src[i].num)))}
+		} else if rec.Slot&abi.RecordVirtual != 0 {
+			// An object its description names unmade: one Go makes
+			// (jitRegMaterialize).
+			n := &r.jit.exitNotes
+			n.Virtual = append(n.Virtual, unsafe.Pointer(r.jitRegSlot(f, p, wb, slot)))
+		} else if src[i].ref == nil && isVirtualWord(&src[i]) {
+			r.jit.exitNotes.Unnamed++
 		}
 		*r.jitRegSlot(f, p, wb, slot) = src[i]
 	}
@@ -2179,7 +2186,12 @@ func regOwnedDest(w bytecode.RInstr) (int, bool) {
 // jitRegMaterialize makes, in f's register frame, the objects e's code did
 // not make (ssa's escape.go): a register that holds the word of one gets
 // the object, made of its home past the window, one for each home, the
-// homes cleared after.
+// homes cleared after. The slots it makes objects for are those the exit
+// or the call state Go applied wrote with such a word as its description
+// names it (jitState's virtual), never a slot whose bits merely look like
+// one's: a raw double -- a Float64Array's element, which typed code keeps
+// raw in its slots -- left where the frame's homes lie had been made an
+// object of garbage.
 func (r *Runtime) jitRegMaterialize(f *frame, e *jitRegEntry, wb int) {
 	r.jitRegMaterializeSpans(f, e, wb, nil)
 }
@@ -2193,17 +2205,36 @@ func (r *Runtime) jitRegMaterializeSpans(f *frame, e *jitRegEntry, wb int, spans
 	if k := e.keep; k != nil && len(k.made) != 0 && f != nil {
 		r.jitRegMadeIn(f, e, wb, spans)
 	}
-	if e.frame == 0 {
+	notes := &r.jit.exitNotes
+	named := notes.Virtual
+	if h := r.jitTest.unmadeCheck; h != nil {
+		h(r, e, notes)
+	}
+	defer func() {
+		clear(notes.Virtual)
+		notes.Virtual, notes.Unnamed = notes.Virtual[:0], 0
+	}()
+	if e.frame == 0 || len(named) == 0 {
 		return
 	}
 	p := e.p
 	end := min(len(r.stack), wb+p.Regs+e.scratch+e.frame)
-	named := namesVirtual(r.stack[wb:end])
-	for _, sp := range spans {
-		named = named || sp[0] < sp[1] && sp[1] <= len(r.stack) && namesVirtual(r.stack[sp[0]:sp[1]])
-	}
-	if !named {
-		return
+	// in reports whether a slot is in the frame or a span: what the exit
+	// wrote.
+	in := func(at unsafe.Pointer) bool {
+		i, ok := r.jitStackSlot(at)
+		if !ok {
+			return false
+		}
+		if i >= wb && i < end {
+			return true
+		}
+		for _, sp := range spans {
+			if i >= sp[0] && i < sp[1] {
+				return true
+			}
+		}
+		return false
 	}
 	type made struct {
 		home, fields int
@@ -2212,8 +2243,10 @@ func (r *Runtime) jitRegMaterializeSpans(f *frame, e *jitRegEntry, wb int, spans
 	var objs []made
 	at := func(slot int) *Value { return r.jitRegSlot(f, p, wb, slot) }
 	var get func(w uint64) *Object
-	fix := func(v *Value) {
-		if isVirtualWord(v) {
+	// fix makes the object v names, if from, the slot v was read from, is
+	// one the exit named.
+	fix := func(v *Value, from *Value) {
+		if isVirtualWord(v) && slices.Contains(named, unsafe.Pointer(from)) {
 			*v = Obj(get(math.Float64bits(v.num)))
 		}
 	}
@@ -2232,8 +2265,9 @@ func (r *Runtime) jitRegMaterializeSpans(f *frame, e *jitRegEntry, wb int, spans
 			objs = append(objs, made{home, fields, o})
 			elems := o.elemsOf()
 			for k := range fields {
-				v := *at(home + abi.VirtualFields + k)
-				fix(&v)
+				from := at(home + abi.VirtualFields + k)
+				v := *from
+				fix(&v, from)
 				elems[k] = v
 			}
 			return o
@@ -2241,18 +2275,17 @@ func (r *Runtime) jitRegMaterializeSpans(f *frame, e *jitRegEntry, wb int, spans
 		o := newShapedLiteral(sh, ClassObject, fields)
 		objs = append(objs, made{home, fields, o})
 		for k := range fields {
-			v := *at(home + abi.VirtualFields + k)
-			fix(&v)
+			from := at(home + abi.VirtualFields + k)
+			v := *from
+			fix(&v, from)
 			o.appendVal(v)
 		}
 		return o
 	}
-	for i := wb; i < end; i++ {
-		fix(&r.stack[i])
-	}
-	for _, sp := range spans {
-		for i := sp[0]; i < min(sp[1], len(r.stack)); i++ {
-			fix(&r.stack[i])
+	for _, at := range named {
+		if in(at) {
+			v := (*Value)(at)
+			fix(v, v)
 		}
 	}
 	for _, m := range objs {
@@ -3259,7 +3292,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		}
 	}
 	if err == nil && ctx.ExitKind == abi.ExitTable {
-		s.ssaRecords += uint64(s.exitScratch.Apply(ctx))
+		s.ssaRecords += uint64(s.exitScratch.Apply(ctx, &s.exitNotes))
 	}
 	if err == nil {
 		r.jitRegStretchWork(e, ctx, ipc, edges, osr)

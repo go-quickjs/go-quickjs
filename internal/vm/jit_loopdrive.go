@@ -371,7 +371,7 @@ func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value,
 	s := r.jit
 	f, l := u.frames[k], &u.levels[k]
 	if ctx.ExitKind == abi.ExitTable {
-		s.ssaRecords += uint64(s.exitScratch.Apply(ctx))
+		s.ssaRecords += uint64(s.exitScratch.Apply(ctx, &s.exitNotes))
 	}
 	r.jitRegApplyRecords(f, l.e.p, l.e.kinds, l.wb, ctx)
 	u.paused[k], u.pausedSet[k] = s.regPaused, true
