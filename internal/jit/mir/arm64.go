@@ -556,6 +556,10 @@ func (c *a64Compiler) gpr(v *ssa.Value, scratch arm64.Reg) arm64.Reg {
 		c.materialize(v, scratch)
 		return scratch
 	}
+	if k, ok := keepCellIndex(v); ok && !c.hasLoc[v.ID] {
+		c.a.AddImm(scratch, a64Ctx, int64(abi.OffKeep+int32(k)*int32(c.enc.ValueSize)), true)
+		return scratch
+	}
 	l, ok := c.loc(v)
 	if !ok {
 		panic(fmt.Sprintf("no location for %v (%v)", v, v.Op))
@@ -595,6 +599,10 @@ func (c *a64Compiler) gdst(v *ssa.Value) arm64.Reg {
 func (c *a64Compiler) gprInto(v *ssa.Value, dst arm64.Reg) {
 	if c.isLazy(v) {
 		c.materialize(v, dst)
+		return
+	}
+	if k, ok := keepCellIndex(v); ok && !c.hasLoc[v.ID] {
+		c.a.AddImm(dst, a64Ctx, int64(abi.OffKeep+int32(k)*int32(c.enc.ValueSize)), true)
 		return
 	}
 	if l := c.locAt(v); l.reg >= 0 {
@@ -712,6 +720,8 @@ func (c *a64Compiler) materialize(v *ssa.Value, dst arm64.Reg) {
 		} else {
 			c.slotSource(v.Aux, dst)
 		}
+	case ssa.OpCallCell:
+		c.a.AddImm(dst, a64Ctx, int64(abi.OffKeep+int32(v.Args[0].Index)*int32(c.enc.ValueSize)), true)
 	case ssa.OpBoxF64:
 		if x := i32Boxed(v); x != nil {
 			// As amd64's: an int32's number, made of the int32.
@@ -870,7 +880,14 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			w = c.gpr(v, a64A)
 		}
 		next := c.a.NewLabel()
-		if v.Shadow != nil {
+		if k, ok := keepCellIndex(v.Shadow); ok {
+			at := abi.OffKeep + int32(k)*int32(c.enc.ValueSize)
+			c.appendRecord(uint64(i)|abi.RecordMaybe, func() arm64.Reg {
+				c.a.AddImm(a64B, a64Ctx, int64(at), true)
+				return a64B
+			}, 0, false, &w)
+			c.a.B(next)
+		} else if v.Shadow != nil {
 			// As amd64's: a record unless the value is a primitive or this
 			// slot's reference.
 			scalar := c.a.NewLabel()
@@ -948,6 +965,11 @@ func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
 	var clears []func()
 	for _, sv := range scalars {
 		i, v := sv.slot, sv.v
+		if isKeepCell(v.Shadow) {
+			// Read from a keep cell, which is never nil: exitThen made its
+			// record (abi.RecordMaybe).
+			continue
+		}
 		var w arm64.Reg
 		if remat(v) {
 			c.materialize(v, a64A)
@@ -2271,7 +2293,10 @@ func (c *a64Compiler) block(b *ssa.Block, next *ssa.Block) {
 		r := c.gpr(b.Control, a64A)
 		c.a.Store(a64Ctx, abi.OffRet, r)
 		c.a.Store(a64Ctx, abi.OffRetFrom, arm64.ZR)
-		if s := b.Control.Shadow; s != nil {
+		if k, ok := keepCellIndex(b.Control.Shadow); ok {
+			c.a.AddImm(a64C, a64Ctx, int64(abi.OffKeep+int32(k)*int32(c.enc.ValueSize)), true)
+			c.a.Store(a64Ctx, abi.OffRetFrom, a64C)
+		} else if s := b.Control.Shadow; s != nil {
 			// RetFrom is the source, 0 for a primitive's.
 			c.a.Store(a64Ctx, abi.OffRetFrom, c.gpr(s, a64C))
 		} else if o, ok := c.origin.Of(b.Control); ok && o >= 0 {
@@ -3088,6 +3113,10 @@ func (c *a64Compiler) referenceTo(v, a *ssa.Value, word uint64, guard a64Guard, 
 // sourceRef loads the pointer word of a, a value with a source, into C, as
 // amd64's does. It uses A and B.
 func (c *a64Compiler) sourceRef(a *ssa.Value, guard a64Guard) {
+	if k, ok := keepCellIndex(a.Shadow); ok {
+		c.a.Load(a64C, a64Ctx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize)+c.enc.RefOffset)
+		return
+	}
 	o := c.origin.At(a)
 	if s := a.Shadow; s != nil && cellSource(s) {
 		c.a.Load(a64C, c.gpr(s, a64C), c.enc.RefOffset)
@@ -6737,6 +6766,10 @@ func (c *a64Compiler) windowSetup(t *ssa.CallSite, locals, a, b arm64.Reg) {
 // pointerWord leaves in B the pointer word of a value whose number word is
 // in w, as amd64's does. It uses C.
 func (c *a64Compiler) pointerWord(x *ssa.Value, w arm64.Reg) {
+	if k, ok := keepCellIndex(x.Shadow); ok {
+		c.a.Load(a64B, a64Ctx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize)+c.enc.RefOffset)
+		return
+	}
 	switch o, static := c.origin.Of(x); {
 	case x.Shadow != nil && cellSource(x.Shadow):
 		c.a.Load(a64B, c.gpr(x.Shadow, a64C), c.enc.RefOffset)
@@ -10743,6 +10776,9 @@ func (c *a64Compiler) poolRefill(v *ssa.Value, pool uintptr, top, slow arm64.Lab
 // It uses A.
 func (c *a64Compiler) keepSource(x *ssa.Value) {
 	switch o, static := c.origin.Of(x); {
+	case isKeepCell(x.Shadow):
+		k, _ := keepCellIndex(x.Shadow)
+		c.a.AddImm(a64C, a64Ctx, int64(abi.OffKeep+int32(k)*int32(c.enc.ValueSize)), true)
 	case x.Shadow != nil:
 		if r := c.gpr(x.Shadow, a64C); r != a64C {
 			c.a.MovRR(a64C, r)

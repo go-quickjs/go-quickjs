@@ -4285,7 +4285,24 @@ it returns to, the callee's closure and its link in registers, and the
 callee's return hands the result back in registers, to where the call's
 frame record says ("The frame record"). The call's state is a static description (`abi.CallState`),
 every register the window does not hold as it is, which Go expands only
-where it needs the caller's frame (`jit.ExpandCall`).
+where it needs the caller's frame (`jit.ExpandCall`). Its
+description names where each value's words are after the call, as V8's
+deoptimization data names a frame's slots by where the code keeps them: a
+spill slot or a save, a constant, the slot of the frame a value was
+loaded from at entry where no instruction writes it (`ExitSlotWord`), and
+a keep cell of the context other than the call's own (`ExitKeepWord` for
+its number word, `ExitKeepAddr` as its pointer word's source, and for a
+call of Go `GoRefKeep`); a shadow, the source of a value's pointer word,
+is named so too where it is such a place or a phi of such places
+(`CallRecord`'s `Shadow`). The call stores a record of its own
+(`Context.Record`, `RecordRef`) only of what is nowhere else. A keep
+cell's address is no value of a register where no phi merges it: code
+reads the cell at its offset from the context (mir's `keepCellIndex`, a
+call's cell made lazy), and the allocation gives it no register. A
+description that names a cell keeps it from another use while Go may read
+it: the value it holds is live at the call, and past a call a join check
+follows, to the check, where the check's exit expands the call's state
+(`abi.ExitJoinLeft`; `colorKeeps`).
 
 **Register functions' calls** (`jit_call.go`). A register function's
 link (the runtime's `regLinks`) holds its code's call entry while it has

@@ -1086,7 +1086,8 @@ const (
 // bytes into the Context holds, if that is not 0; GoRefSlotSource, the one
 // in the frame's slot Base and From say; GoRefOrigin, that slot's if it
 // holds a reference and the value is its load (Load) or has its number
-// word; GoRefNone, none. A slot is From bytes past the frame's locals or
+// word; GoRefKeep, the one in the context's keep cell From; GoRefNone,
+// none. A slot is From bytes past the frame's locals or
 // its operands (ExitInLocals, ExitInStack), the receiver (ExitInThis), or
 // the cell of captured binding From (ExitInCell).
 type GoCallArg struct {
@@ -1111,6 +1112,7 @@ const (
 	GoRefSource
 	GoRefSlotSource
 	GoRefOrigin
+	GoRefKeep
 )
 
 // CallState is a native call's state as data, as V8's deoptimization data
@@ -1118,7 +1120,8 @@ const (
 // state's PC, depth and site, and the records Go writes the frame with if
 // the callee leaves native code (Context.CallState), each found where the
 // caller's code keeps it still -- a spill slot, a constant of Frame's, a
-// slot of the frame -- or where the call wrote it. The call writes only
+// slot of the frame, a keep cell of the context -- or where the call wrote
+// it. The call writes only
 // what is nowhere else; Go expands the rest (ExpandCall) into the
 // abi.RecordDirect records and the exit's fields the call had written.
 type CallState struct {
@@ -1168,12 +1171,13 @@ func (st *CallState) Inlines() []ExitInline {
 // CallRecord is a CallState's record of one slot, its i'th: its value's
 // number word where Num says -- or, for ExitNone, the Word of the
 // context's Record[i], which the call wrote -- and its pointer word the
-// context's RecordRef[i], which the call wrote, if Ref; else that of slot
+// context's RecordRef[i], which the call wrote, if Ref; else from the
+// source Shadow names (if Shadow is not ExitNone); else that of slot
 // Origin, if Origin is not -1 and that slot holds a reference, and the
 // value is that slot's load (Load) or has its number word; else none.
 type CallRecord struct {
 	Slot, Origin int32
-	Num          ExitLoc
+	Num, Shadow  ExitLoc
 	Load, Ref    bool
 }
 
@@ -1387,6 +1391,17 @@ const (
 	// its conversion is made, or where it is not made at all.
 	ExitI32Reg
 	ExitI32Spill
+	// ExitSlotWord is the number word frame slot N holds: the value the
+	// frame was entered with, in a slot no instruction writes, or what a
+	// call's save wrote there. A call's description names it where the
+	// value is there already, and the call stores no record of it.
+	ExitSlotWord
+	// ExitKeepAddr and ExitKeepWord are the address and the number word of
+	// the context's keep cell N (Context.Keep[N]): a value's source, or its
+	// number word, where a keep or a call other than the one described
+	// wrote it there.
+	ExitKeepAddr
+	ExitKeepWord
 )
 
 // ExitInline is an inlined callee's frame an exit describes in a context

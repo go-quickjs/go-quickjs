@@ -68,6 +68,41 @@ func TestRehomeFollow(t *testing.T) {
 	}
 }
 
+// TestRehomeFollowLazyCallCell checks that rehomeFollow records the keep cell
+// of a lazy OpCallCell so loop-poll dead-keep zeroing (emptyKeeps) never
+// clears a keep cell still referenced by a live value's shadow.
+func TestRehomeFollowLazyCallCell(t *testing.T) {
+	t.Parallel()
+	var all []*ssa.Value
+	val := func(op ssa.Op, typ ssa.Type, aux int, args ...*ssa.Value) *ssa.Value {
+		v := &ssa.Value{ID: len(all), Op: op, Type: typ, Aux: aux, Args: args}
+		all = append(all, v)
+		return v
+	}
+	call := val(ssa.OpCall, ssa.Tagged, 0)
+	call.Index = 2
+	call.IC = &ssa.InlineCache{Calls: []*ssa.CallSite{{}}}
+	cc := val(ssa.OpCallCell, ssa.Source, 0, call)
+	kept := val(ssa.OpKept, ssa.Tagged, 0, cc, call)
+	kept.Shadow = cc
+
+	c := &core{
+		f:    &ssa.Func{FrameLocals: 4, Keeps: 3},
+		lazy: make([]bool, len(all)),
+	}
+	c.lazy[cc.ID] = true
+
+	stamp := make([]int32, len(all))
+	var reached []int32
+	_, ok := c.rehomeFollow(kept, stamp, 1, nil, &reached)
+	if !ok {
+		t.Fatalf("rehomeFollow returned !ok for kept lazy OpCallCell")
+	}
+	if !slices.Equal(reached, []int32{2}) {
+		t.Fatalf("reached keep cells = %v, want [2]", reached)
+	}
+}
+
 // A loop's back edge whose header's state has a register the loop
 // reassigns polls with what Go may write there (abi.GoCallState's Rehome):
 // the header's exit description, and the register, whose value's source

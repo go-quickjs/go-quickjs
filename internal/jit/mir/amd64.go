@@ -890,6 +890,10 @@ func (c *compiler) gpr(v *ssa.Value, scratch amd64.Reg) amd64.Reg {
 		c.materialize(v, scratch)
 		return scratch
 	}
+	if k, ok := keepCellIndex(v); ok && !c.hasLoc[v.ID] {
+		c.a.Lea(scratch, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize))
+		return scratch
+	}
 	l, ok := c.loc(v)
 	if !ok {
 		panic(fmt.Sprintf("no location for %v (%v)", v, v.Op))
@@ -928,6 +932,10 @@ func (c *compiler) gdst(v *ssa.Value) amd64.Reg {
 func (c *compiler) gprInto(v *ssa.Value, dst amd64.Reg) {
 	if c.isLazy(v) {
 		c.materialize(v, dst)
+		return
+	}
+	if k, ok := keepCellIndex(v); ok && !c.hasLoc[v.ID] {
+		c.a.Lea(dst, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize))
 		return
 	}
 	if l := c.locAt(v); l.reg >= 0 {
@@ -1043,6 +1051,8 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 		} else {
 			c.slotSource(v.Aux, dst)
 		}
+	case ssa.OpCallCell:
+		c.a.Lea(dst, regCtx, abi.OffKeep+int32(v.Args[0].Index)*int32(c.enc.ValueSize))
 	case ssa.OpBoxF64:
 		if x := i32Boxed(v); x != nil {
 			// An int32's number, made of the int32 (core's i32Boxed).
@@ -2667,11 +2677,13 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) {
 // stack and its context is the next one; it returns here (returnNative).
 // Nothing is written to this frame: what is used after the call is in
 // memory, spilled (allocate), and kept, if read from a cell (ssa's
-// keep.go). The call's state is recorded instead, each slot that is not
-// the frame's as it is -- its number word, and its pointer word read where
-// it came from (abi.RecordDirect) -- for Go to make the frame from if the
-// callee leaves native code (abi.Context.Live); the callee's arguments are
-// copied from there. Which function it calls is looked for twice: before,
+// keep.go). The call's state is described instead (abi.CallState): each
+// slot that is not the frame's as it is, by where its words are after the
+// call -- a spill or save slot, a constant, a slot holding its value from
+// entry, a keep cell -- or, where they are nowhere else, recorded at the
+// call (abi.RecordDirect), for Go to make the frame from if the callee
+// leaves native code (abi.Context.Live); the callee's arguments are copied
+// from there. Which function it calls is looked for twice: before,
 // among what each needs, and after, from the callee's record. Anything
 // that does not allow the call fails the guard: Go makes it.
 func (c *compiler) call(v *ssa.Value, guard guardTo) {
@@ -9769,6 +9781,10 @@ func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 // word is in w, read where it came from -- its shadow, or the slot its
 // origin is -- or 0 for a primitive's. It uses scratchC.
 func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) {
+	if k, ok := keepCellIndex(x.Shadow); ok {
+		c.a.Load(scratchB, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize)+c.enc.RefOffset)
+		return
+	}
 	switch o, static := c.origin.Of(x); {
 	case x.Shadow != nil && cellSource(x.Shadow):
 		c.a.Load(scratchB, c.gpr(x.Shadow, scratchC), c.enc.RefOffset)
@@ -9877,7 +9893,15 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 			w = c.gpr(v, scratchA)
 		}
 		next := c.a.NewLabel()
-		if v.Shadow != nil {
+		if k, ok := keepCellIndex(v.Shadow); ok {
+			at := abi.OffKeep + int32(k)*int32(c.enc.ValueSize)
+			c.appendRecord(uint64(i)|abi.RecordMaybe, func() amd64.Reg {
+				c.a.MovRR(scratchB, regCtx)
+				c.a.OpImm(amd64.Add, scratchB, at, true)
+				return scratchB
+			}, 0, false, &w)
+			c.a.Jmp(next)
+		} else if v.Shadow != nil {
 			// Where it came from is known only at run time: Go looks,
 			// unless it is nowhere or this slot.
 			scalar := c.a.NewLabel()
@@ -9976,6 +10000,11 @@ func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
 	var clears []func()
 	for _, sv := range scalars {
 		i, v := sv.slot, sv.v
+		if isKeepCell(v.Shadow) {
+			// Read from a keep cell, which is never nil: exitThen made its
+			// record (abi.RecordMaybe).
+			continue
+		}
 		var w amd64.Reg
 		if remat(v) {
 			c.materialize(v, scratchA)
@@ -10409,7 +10438,11 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 		c.a.Store(regCtx, abi.OffRet, r)
 		c.movImm(scratchC, 0)
 		c.a.Store(regCtx, abi.OffRetFrom, scratchC)
-		if s := b.Control.Shadow; s != nil {
+		if k, ok := keepCellIndex(b.Control.Shadow); ok {
+			c.a.MovRR(scratchC, regCtx)
+			c.a.OpImm(amd64.Add, scratchC, abi.OffKeep+int32(k)*int32(c.enc.ValueSize), true)
+			c.a.Store(regCtx, abi.OffRetFrom, scratchC)
+		} else if s := b.Control.Shadow; s != nil {
 			// RetFrom is the source, 0 for a primitive's; Go checks that
 			// the slot or cell holds a reference.
 			c.a.Store(regCtx, abi.OffRetFrom, c.gpr(s, scratchC))
@@ -11056,6 +11089,10 @@ func (c *compiler) knownReference(v, a *ssa.Value, guard guardTo) bool {
 // that is a slot, or a shadow -- from there into scratchC. A shadow of 0,
 // a primitive's, exits. It uses scratchA and scratchB.
 func (c *compiler) sourceRef(a *ssa.Value, guard guardTo) {
+	if k, ok := keepCellIndex(a.Shadow); ok {
+		c.a.Load(scratchC, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize)+c.enc.RefOffset)
+		return
+	}
 	o := c.origin.At(a)
 	if s := a.Shadow; s != nil && cellSource(s) {
 		c.a.Load(scratchC, c.gpr(s, scratchC), c.enc.RefOffset)
@@ -12413,6 +12450,10 @@ func (c *compiler) stringBytes(exit, yes, no amd64.Label) {
 // uses scratchA.
 func (c *compiler) keepSource(x *ssa.Value) {
 	switch o, static := c.origin.Of(x); {
+	case isKeepCell(x.Shadow):
+		k, _ := keepCellIndex(x.Shadow)
+		c.a.MovRR(scratchC, regCtx)
+		c.a.OpImm(amd64.Add, scratchC, abi.OffKeep+int32(k)*int32(c.enc.ValueSize), true)
 	case x.Shadow != nil:
 		if r := c.gpr(x.Shadow, scratchC); r != scratchC {
 			c.a.MovRR(scratchC, r)

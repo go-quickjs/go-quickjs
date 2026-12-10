@@ -174,6 +174,8 @@ type core struct {
 	// rehomeFollow's where there is no workspace (else the workspace's).
 	rehomes     []*rehomePlan
 	rehomeStack []*ssa.Value
+	// shadowSeen is stableShadow's list of the phis its walk has met.
+	shadowSeen []int
 }
 
 // budget is an innermost loop that calls nothing (findBudgets): its back
@@ -1290,6 +1292,12 @@ func (c *core) findLazy() error {
 			switch v.Op {
 			case ssa.OpConstSource:
 				c.lazy[v.ID] = true
+			case ssa.OpCallCell:
+				// A call's keep cell's address no phi merges: made where it
+				// is read, from the context (keepCellIndex), in no register.
+				if _, ok := keepCellIndex(v); ok && flags[v.ID]&lazyByPhi == 0 {
+					c.lazy[v.ID] = true
+				}
 			case ssa.OpConst, ssa.OpBoxBool:
 				if flags[v.ID]&lazyUsed == 0 {
 					c.lazy[v.ID] = true
@@ -1616,7 +1624,7 @@ func (c *core) allocate() error {
 			if bigKept(v) != nil || c.isLazy(v) || remat(v) {
 				r.slot = slotMade
 			}
-			if v.Shadow != nil {
+			if v.Shadow != nil && !isKeepCell(v.Shadow) {
 				r.slot |= slotShadow
 			}
 			if isFloat(v) {
@@ -1733,7 +1741,7 @@ func (c *core) allocate() error {
 				continue
 			}
 			add(v)
-			if v.Shadow != nil {
+			if v.Shadow != nil && !isKeepCell(v.Shadow) {
 				add(v.Shadow)
 			}
 		}
@@ -1831,7 +1839,7 @@ func (c *core) allocate() error {
 				continue
 			}
 			useAsk(v, a)
-			if v.Shadow != nil {
+			if v.Shadow != nil && !isKeepCell(v.Shadow) {
 				useAsk(v.Shadow, a)
 			}
 		}
@@ -1931,6 +1939,7 @@ func (c *core) allocate() error {
 	// kv are the values the calls' saves and the keep cells' coloring
 	// look at -- the calls, the keeps, the BigInts' boxes, the cells'
 	// addresses, the phis of sources -- in order, met with the uses.
+	var callCellLive []bool
 	kv := c.keepList()
 	c.heldCells = c.heldCells[:0]
 	for _, b := range c.order {
@@ -2015,6 +2024,13 @@ func (c *core) allocate() error {
 				kv = append(kv, v)
 				if v.Op == ssa.OpKeep {
 					c.keepRunAt(b, i, v)
+				} else if v.Op == ssa.OpCallCell && c.isLazy(v) {
+					if w := v.Args[0]; w.ID < nv {
+						if callCellLive == nil {
+							callCellLive = c.bools(nv)
+						}
+						callCellLive[w.ID] = true
+					}
 				}
 			case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell:
 				if c.f.Keeps != 0 && keepHeld(v) {
@@ -2049,7 +2065,15 @@ func (c *core) allocate() error {
 			if !fused && ssa.RefillsPools(v) {
 				pa = p + 1
 			}
-			for _, a := range v.Args {
+			args := v.Args
+			if v.Op == ssa.OpKept && len(args) > 0 && isKeepCell(args[0]) {
+				args = args[1:]
+			}
+			isJoinCheck := v.Op == ssa.OpJoinCheck
+			for ai, a := range args {
+				if isJoinCheck && ai&1 == 1 && isKeepCell(a) {
+					continue
+				}
 				use(a, pa)
 				spend(a, bw)
 				if a.Op == ssa.OpBoxF64 || a.Op == ssa.OpBoxBool {
@@ -2067,7 +2091,7 @@ func (c *core) allocate() error {
 						spend(x, bw)
 					}
 				}
-				if r := &rec[a.ID]; r.slot&slotShadow != 0 || r.def == 0 && a.Shadow != nil {
+				if r := &rec[a.ID]; r.slot&slotShadow != 0 || r.def == 0 && a.Shadow != nil && !isKeepCell(a.Shadow) {
 					// It may read where its operand came from: a keep
 					// (mir's keep), or an operation that finds an object's
 					// pointer word there (sourceRef). A value the frame
@@ -2121,7 +2145,7 @@ func (c *core) allocate() error {
 			} else {
 				use(b.Control, end[b.ID])
 				spend(b.Control, bw)
-				if b.Control.Shadow != nil {
+				if b.Control.Shadow != nil && !isKeepCell(b.Control.Shadow) {
 					use(b.Control.Shadow, end[b.ID])
 				}
 			}
@@ -2177,6 +2201,14 @@ func (c *core) allocate() error {
 		it.end = int(r.end)
 		if lo[id] >= 0 {
 			it.start, it.end = min(it.start, lo[id]), max(it.end, hi[id])
+		}
+		if it.v.Op == ssa.OpKeep && it.end == it.start && r.xhead == 0 {
+			// Nothing reads the keep cell's address from a register:
+			// keepStore writes ctx.Keep[k] and skips cellAddr, and every
+			// consumer reads ctx.Keep[k] directly or through ExitKeepAddr.
+			it.v = nil
+			r.def = -1
+			continue
 		}
 		first[it.start+1]++
 		n++
@@ -3198,7 +3230,7 @@ func (c *core) allocate() error {
 				// line (goesLive).
 				continue
 			}
-			if v.Op == ssa.OpCall && iv[v.ID].v != nil && iv[v.ID].end == pos[v.ID] {
+			if v.Op == ssa.OpCall && iv[v.ID].v != nil && iv[v.ID].end == pos[v.ID] && (callCellLive == nil || !callCellLive[v.ID]) {
 				// A native call's result nothing uses -- no value, state or
 				// control, nor its keep cell's address (OpCallCell) -- is
 				// stored nowhere (dropped).
@@ -3459,9 +3491,10 @@ var ErrKeeps = errors.New("mir: more keep cells live at once than the context ha
 // call or keep is, and read wherever a value whose pointer word is there
 // -- the cell's address (OpCallCell, OpKeep), a value it is the shadow of,
 // a phi of such addresses, or a value whose shadow that phi is -- is live,
-// in a register, a slot or a frame state an exit reads; and wherever a
-// value read from a cell of the object it holds is (ssa's Holder), which
-// the object's collection would free under it. A cell no value
+// in a register, a slot or a frame state an exit reads; to the join check
+// past a call, for the values of the call's state (abi.ExitJoinLeft); and
+// wherever a value read from a cell of the object it holds is (ssa's
+// Holder), which the object's collection would free under it. A cell no value
 // reads after its write, a call's result no one uses, is live at the write
 // alone, and calls one after another share one. Cells whose intervals do
 // not meet share a cell, the first free, in the order they begin.
@@ -3489,7 +3522,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	// sets, below.
 	cell := c.int32s(nf)
 	var phis []*ssa.Value
-	var writers []*ssa.Value
+	var writers, joins []*ssa.Value
 	hasLazyBigBox := false
 	for _, v := range kv {
 		switch {
@@ -3510,13 +3543,43 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 				cell[v.ID] = int32(w.Index) + 1
 			}
 		case v.Op == ssa.OpJoinCheck:
-			// The call's answer, which a check that fails reads from
-			// its cell (the backends' joinCheck).
+			// The call's answer and the keeps it checks, which a check
+			// reads from their cells (the backends' joinCheck).
 			if w := v.Args[0]; w.WritesKeepCell() {
 				extend(w.Index, int32(pos[w.ID]), int32(pos[v.ID]))
 			}
+			for i := 1; i+1 < len(v.Args); i += 2 {
+				if k := v.Args[i]; k.WritesKeepCell() {
+					extend(k.Index, int32(pos[k.ID]), int32(pos[v.ID]))
+				}
+			}
+			joins = c.appendValue(joins, v)
 		case v.Op == ssa.OpPhi && v.Type == ssa.Source:
 			phis = c.appendValue(phis, v)
+		}
+	}
+	// A check that fails leaves at the call's state (abi.ExitJoinLeft), which
+	// Go expands there (jit.ExpandCall): the call's description may read a
+	// value's words from a keep cell (callWord's and callShadow's), so each
+	// value of the state is live to the check for the cells it reads, as a
+	// value live there is, though the code reads it no more after the call.
+	if len(joins) != 0 {
+		all = all[:len(all):len(all)]
+		for _, j := range joins {
+			w := j.Args[0]
+			ds := w.State
+			if lo := w.LeftOut(); lo != nil {
+				ds = lo
+			}
+			if ds == nil {
+				continue
+			}
+			for _, x := range ds.All() {
+				c.steps++
+				if x != nil && x.ID < nf {
+					all = append(all, &interval{v: x, start: pos[w.ID], end: pos[j.ID]})
+				}
+			}
 		}
 	}
 	// Fast path when nk <= 64: keep-cell sets fit in a single uint64 bitmask,
@@ -5917,6 +5980,10 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	st := &c.callSlab[len(c.callSlab)-1]
 	cs := c.cs
 	refs, rest, refRecs, restRecs := cs.refs[:0], cs.rest[:0], cs.refRecs[:0], cs.restRecs[:0]
+	callKeep := -1
+	if v.WritesKeepCell() {
+		callKeep = v.Index
+	}
 	for i, x := range s.All() {
 		if x.Op == ssa.OpLoadSlot && x.Aux == i || c.captured(i) ||
 			i >= skipLo && i < skipHi || window != 0 && v.Consumes(i-(window-1)) {
@@ -5929,15 +5996,21 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 			refs, refRecs = append(refs, r), append(refRecs, rec)
 			continue
 		}
-		if l, ok := c.callWord(x, saves); ok && !full {
+		if l, ok := c.callWord(x, saves, callKeep); ok && !full {
 			rec.Num = l
 		} else {
 			r.num = true
 		}
 		o, static := c.origin.Of(x)
 		switch {
-		case full || x.Shadow != nil:
+		case full:
 			r.ref = true
+		case x.Shadow != nil:
+			if sh, ok := c.callShadow(x.Shadow, callKeep, saves); ok {
+				rec.Shadow = sh
+			} else {
+				r.ref = true
+			}
 		case static && o >= 0 && c.stableSlot(o):
 			rec.Origin, rec.Load = int32(o), x.Op == ssa.OpLoadSlot
 		case static && o >= 0:
@@ -6121,6 +6194,8 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 		case src.Kind == abi.ExitSlotAddr:
 			a.Ref = abi.GoRefSlotSource
 			a.Base, a.From = c.slotPlace(int(src.N))
+		case src.Kind == abi.ExitKeepAddr:
+			a.Ref, a.From = abi.GoRefKeep, src.N
 		case src.Kind == abi.ExitConst:
 			// No source: no pointer word.
 		default:
@@ -6161,10 +6236,78 @@ func (c *core) callRefs() int {
 	return n
 }
 
+// keepCellIndex is the index of the context's keep cell s is the address
+// of -- a keep's (OpKeep), or a call's result's (OpCallCell) -- or false:
+// code reads such a cell at its offset from the context, with no register
+// holding its address.
+func keepCellIndex(s *ssa.Value) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	if s.Op == ssa.OpKeep {
+		return s.Index, s.Index >= 0
+	}
+	if s.Op == ssa.OpCallCell {
+		w := s.Args[0]
+		if w.Op == ssa.OpCall && w.Index >= 0 && w.IC != nil && len(w.IC.Calls) != 0 {
+			return w.Index, true
+		}
+	}
+	return 0, false
+}
+
+// isKeepCell reports whether s is the address of a context keep cell.
+func isKeepCell(s *ssa.Value) bool {
+	_, ok := keepCellIndex(s)
+	return ok
+}
+
+// slotIsValue reports whether frame slot o holds a tagged VM value (not a
+// typed-code raw int32 or float64 slot).
+func (c *core) slotIsValue(o int) bool {
+	return c.f.Kinds == nil || o < 0 || o >= len(c.f.Kinds) || c.f.Kinds[o] == abi.SlotValue
+}
+
+// entrySlot reports whether frame slot o, which a value of a call's state
+// was loaded from at entry, holds that value when the call's description
+// reads it, the call made or Go expanding its state while the callee
+// runs: nothing writes it while a call runs (stableSlot), and no
+// instruction of the code writes it (ssa.Func's HoldsEntry), so that no
+// poll's rehome (jit.Rehome), which writes the registers a loop
+// reassigns, gives it another value -- a number copied before the loop,
+// or boxed from it (const a = +p), pins no slot.
+func (c *core) entrySlot(o int) bool {
+	return c.f.HoldsEntry(o) && c.stableSlot(o) && c.slotIsValue(o)
+}
+
 // callWord is where a call's description finds the number word of x, a
-// value of its state, after the call (callState): a constant, or a spill
-// slot, if it is in one.
-func (c *core) callWord(x *ssa.Value, saves []saved) (abi.ExitLoc, bool) {
+// value of its state, after the call (callState): a constant, the slot
+// of the frame x was loaded from at entry where it holds it still
+// (entrySlot), a keep cell other than callKeep -- which the call does
+// not write -- or a spill or save slot.
+func (c *core) callWord(x *ssa.Value, saves []saved, callKeep int) (abi.ExitLoc, bool) {
+	if x.Op == ssa.OpLoadSlot && x.Type == ssa.Tagged && c.entrySlot(x.Aux) {
+		return abi.ExitLoc{Kind: abi.ExitSlotWord, N: int32(x.Aux)}, true
+	}
+	if x.Op == ssa.OpBoxF64 && x.Args[0].Op == ssa.OpUnboxF64 && x.Args[0].Args[0].Op == ssa.OpLoadSlot {
+		if ld := x.Args[0].Args[0]; ld.Type == ssa.Tagged && c.entrySlot(ld.Aux) {
+			return abi.ExitLoc{Kind: abi.ExitSlotWord, N: int32(ld.Aux)}, true
+		}
+	}
+	if x.Shadow != nil {
+		if k, ok := keepCellIndex(x.Shadow); ok && k != callKeep {
+			switch x.Op {
+			case ssa.OpKept:
+				if w := x.Args[1]; !(w.Op == ssa.OpCall && (c.resultDropped(w) || len(w.Calls()) == 1 && w.Calls()[0].Unused)) {
+					return abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(k)}, true
+				}
+			case ssa.OpCall:
+				if !c.resultDropped(x) && !(len(x.Calls()) == 1 && x.Calls()[0].Unused) {
+					return abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(k)}, true
+				}
+			}
+		}
+	}
 	if x.Op == ssa.OpBoxF64 || x.Op == ssa.OpBoxBool {
 		// A box live past the call, which the call saves: its word is in
 		// its save slot, which the call need not write as a record. The
@@ -6211,11 +6354,78 @@ func (c *core) callWord(x *ssa.Value, saves []saved) (abi.ExitLoc, bool) {
 		}
 	}
 	for _, sv := range saves {
-		if sv.id == in.ID && sv.reg == int(l.N) && sv.float == float && sv.frame == 0 {
-			return abi.ExitLoc{Kind: kind, N: int32(sv.slot)}, true
+		if sv.id == in.ID && sv.reg == int(l.N) && sv.float == float {
+			if sv.frame == 0 {
+				return abi.ExitLoc{Kind: kind, N: int32(sv.slot)}, true
+			}
+			if o := sv.frame - 1; (l.Kind == abi.ExitReg || l.Kind == abi.ExitF64Reg) && c.stableSlot(o) && c.slotIsValue(o) {
+				return abi.ExitLoc{Kind: abi.ExitSlotWord, N: int32(o)}, true
+			}
 		}
 	}
 	return l, false
+}
+
+// stableShadow reports whether s, a shadow source, can only point to cells
+// that a native call cannot overwrite: no source, a stable frame slot, a
+// keep cell other than callKeep, a constant cell, or a phi thereof. The
+// core's shadowSeen holds the phis the walk has met, each followed once:
+// a phi met again is one whose arguments are being followed, or were and
+// found stable, since the walk ends at the first that is not. It is the
+// core's, emptied at each walk (callShadow), so that a walk allocates
+// nothing once it has grown.
+func (c *core) stableShadow(s *ssa.Value, callKeep int) bool {
+	if s == nil {
+		return false
+	}
+	switch s.Op {
+	case ssa.OpConstSource:
+		return s.Aux < 0 || c.stableSlot(s.Aux) && c.slotIsValue(s.Aux)
+	case ssa.OpKeep, ssa.OpCallCell:
+		k, ok := keepCellIndex(s)
+		return ok && k != callKeep
+	case ssa.OpConstCell:
+		return true
+	case ssa.OpPhi:
+		if slices.Contains(c.shadowSeen, s.ID) {
+			return true
+		}
+		c.shadowSeen = append(c.shadowSeen, s.ID)
+		for _, a := range s.Args {
+			if !c.stableShadow(a, callKeep) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// callShadow is where a call's description finds the pointer-word source
+// for a value's shadow s without storing to Context.RecordRef at the call.
+func (c *core) callShadow(s *ssa.Value, callKeep int, saves []saved) (abi.ExitLoc, bool) {
+	if s.Op == ssa.OpConstSource {
+		if s.Aux < 0 {
+			return abi.ExitLoc{Kind: abi.ExitConst, N: -1}, true
+		}
+		if c.stableSlot(s.Aux) && c.slotIsValue(s.Aux) {
+			return abi.ExitLoc{Kind: abi.ExitSlotAddr, N: int32(s.Aux)}, true
+		}
+		return abi.ExitLoc{}, false
+	}
+	if k, ok := keepCellIndex(s); ok && k != callKeep {
+		return abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(k)}, true
+	}
+	if s.Op == ssa.OpConstCell {
+		return abi.ExitLoc{Kind: abi.ExitConst, N: c.exitWord(s.Const.Bits)}, true
+	}
+	if s.Op == ssa.OpPhi {
+		c.shadowSeen = c.shadowSeen[:0]
+		if c.stableShadow(s, callKeep) {
+			return c.callWord(s, saves, callKeep)
+		}
+	}
+	return abi.ExitLoc{}, false
 }
 
 // stableSlot reports whether nothing writes slot o while a native call
@@ -6413,6 +6623,9 @@ func (c *core) exitSource(s *ssa.Value) (abi.ExitLoc, bool) {
 			return abi.ExitLoc{Kind: abi.ExitConst, N: -1}, true
 		}
 		return abi.ExitLoc{Kind: abi.ExitSlotAddr, N: int32(s.Aux)}, true
+	}
+	if k, ok := keepCellIndex(s); ok {
+		return abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(k)}, true
 	}
 	l, ok := c.loc(s)
 	switch {

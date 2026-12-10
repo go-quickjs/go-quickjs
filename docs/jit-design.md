@@ -3677,6 +3677,27 @@ the bridge's own cost, below).
       kills its receiver's elements and length alone, and a later one
       checks no receiver known to be an Array, stores a number with no
       pointer word, and makes no result nothing reads.
+    - *A call's state as metadata:* a native call's description names
+      where each value of its state is after the call -- a spill or
+      save, a constant, the slot an unwritten value was loaded from, a
+      keep cell of the context -- and the call stores a record only of
+      what is nowhere else, as V8's frame states are deoptimization
+      data and nothing is stored for them; a keep cell's address is
+      read from the context, in no register. V8-like: V8's safepoint
+      tables and deoptimization data describe registers and stack
+      slots of one frame; here the frame's values are in the VM's
+      stack, the context's spills and its keep cells, which the
+      description names instead.
+
+11. **A register held across a loop's calls for a value the loop
+    never reads:** the scan gives a free register to such a value,
+    and the loop's calls of Go save and restore it at every turn,
+    where a value spilled whole, a parameter at its own slot, costs
+    nothing there: `int_to_string_uncached` is about 3% slower with
+    the JIT since a call's keep cell took no register (a call's state
+    as metadata, item 10), freeing the one its parameter's load now
+    holds through the loop. To weigh, as the scan places an interval,
+    the saves at the calls it crosses against its cost in a slot.
 
 Parked, with why:
 

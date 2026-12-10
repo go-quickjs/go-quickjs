@@ -223,6 +223,12 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 		return enc.False
 	case abi.ExitSlotAddr:
 		return uint64(uintptr(f.slot(l.N)))
+	case abi.ExitSlotWord:
+		return f.num(f.slot(l.N))
+	case abi.ExitKeepAddr:
+		return uint64(uintptr(unsafe.Pointer(&ctx.Keep[l.N])))
+	case abi.ExitKeepWord:
+		return ctx.Keep[l.N].Num
 	}
 	return 0
 }
@@ -323,6 +329,11 @@ func ExpandCall(ctx *abi.Context) {
 		switch {
 		case rec.Ref:
 			r = ctx.RecordRef[i]
+		case rec.Shadow.Kind != abi.ExitNone:
+			fw := f.word(rec.Shadow)
+			if from := asPointer(&fw); from != nil {
+				r = f.ref(from)
+			}
 		case rec.Origin >= 0:
 			o := f.slot(rec.Origin)
 			if p := f.ref(o); p != nil && (rec.Load || n == f.num(o)) {
@@ -406,6 +417,11 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 		switch {
 		case rec.Ref:
 			r = ctx.RecordRef[i]
+		case rec.Shadow.Kind != abi.ExitNone:
+			fw := f.word(rec.Shadow)
+			if from := asPointer(&fw); from != nil {
+				r = f.ref(from)
+			}
 		case rec.Origin >= 0:
 			o := f.slot(rec.Origin)
 			if p := f.ref(o); p != nil && (rec.Load || n == f.num(o)) {
@@ -764,6 +780,8 @@ func ExpandGoCall(ctx *abi.Context) int32 {
 				}
 			case abi.GoRefSlotSource:
 				r = *(*unsafe.Pointer)(unsafe.Add(goSlot(ctx, enc, a), enc.RefOffset))
+			case abi.GoRefKeep:
+				r = ctx.Keep[a.From].Ref
 			case abi.GoRefOrigin:
 				o := goSlot(ctx, enc, a)
 				if p := *(*unsafe.Pointer)(unsafe.Add(o, enc.RefOffset)); p != nil && (a.Load || n == *(*uint64)(unsafe.Add(o, enc.NumOffset))) {

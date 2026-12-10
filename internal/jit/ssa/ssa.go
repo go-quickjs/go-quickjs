@@ -1875,6 +1875,13 @@ func (s *FrameState) ID() int { return s.id }
 // instruction writes holds its value from entry in every frame state.
 func (f *Func) Written(slot int) bool { return f.written[slot] }
 
+// HoldsEntry reports whether slot, a slot of the frame, holds its value
+// from entry wherever the code runs: no instruction writes it (Written).
+// A slot out of the frame's range is not known to.
+func (f *Func) HoldsEntry(slot int) bool {
+	return slot >= 0 && slot < len(f.written) && !f.written[slot]
+}
+
 // Assigned reports whether local i is one a closure assigns (ir.Program's
 // Assigned): a call may change it.
 func (f *Func) Assigned(i int) bool { return i >= 0 && i < len(f.assigned) && f.assigned[i] }

@@ -277,7 +277,7 @@ func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int
 			// No address.
 			continue
 		}
-		if c.isLazy(x) && x.Op != ssa.OpConstSource {
+		if c.isLazy(x) && x.Op != ssa.OpConstSource && x.Op != ssa.OpCallCell {
 			// A constant or a box, made where it is needed.
 			continue
 		}

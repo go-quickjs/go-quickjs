@@ -200,7 +200,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool
 				continue
 			}
 			add(v)
-			if v.Shadow != nil {
+			if v.Shadow != nil && !isKeepCell(v.Shadow) {
 				add(v.Shadow)
 			}
 		}
@@ -225,7 +225,13 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool
 			if !fused && ssa.RefillsPools(v) {
 				pa = p + 1
 			}
-			for _, a := range v.Args {
+			for ai, a := range v.Args {
+				if v.Op == ssa.OpKept && ai == 0 && isKeepCell(a) {
+					continue
+				}
+				if v.Op == ssa.OpJoinCheck && ai >= 1 && ai%2 == 1 && isKeepCell(a) {
+					continue
+				}
 				uses = append(uses, use{v: a, pos: pa, again: again})
 				if a.Op == ssa.OpBoxF64 || a.Op == ssa.OpBoxBool {
 					uses = append(uses, use{v: a.Args[0], pos: pa, again: again})
@@ -233,7 +239,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool
 						uses = append(uses, use{v: x, pos: pa, again: again})
 					}
 				}
-				if a.Shadow != nil {
+				if a.Shadow != nil && !isKeepCell(a.Shadow) {
 					uses = append(uses, use{v: a.Shadow, pos: pa, again: again})
 				}
 			}
@@ -258,7 +264,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool
 				}
 			} else {
 				uses = append(uses, use{v: b.Control, pos: end[b.ID]})
-				if b.Control.Shadow != nil {
+				if b.Control.Shadow != nil && !isKeepCell(b.Control.Shadow) {
 					uses = append(uses, use{v: b.Control.Shadow, pos: end[b.ID]})
 				}
 			}
@@ -380,6 +386,11 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool
 					it.start = bs
 				}
 			})
+		}
+	}
+	for i := range iv {
+		if it := &iv[i]; it.v != nil && it.v.Op == ssa.OpKeep && it.end == it.start && gid[i] == 0 {
+			it.v = nil
 		}
 	}
 	// The calls that save the registers, by position: at[p] is their

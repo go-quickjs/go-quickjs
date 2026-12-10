@@ -58,6 +58,71 @@ func TestColorKeepsHolderListedLater(t *testing.T) {
 	}
 }
 
+// TestColorKeepsJoinCheckReadsState colors keep cells past a call that a
+// join check follows: x, a value of the call's state whose pointer word is
+// in keep cell a, is read by the code no more after the call, but a check
+// that fails leaves at the call's state (abi.ExitJoinLeft), whose
+// description Go expands at the check and reads x's words from a's cell
+// (callWord's ExitKeepWord, callShadow's ExitKeepAddr). So b, a keep
+// written between the call and the check, is given a cell of its own; in
+// one, it had overwritten x's words before the check read them.
+func TestColorKeepsJoinCheckReadsState(t *testing.T) {
+	t.Parallel()
+	for _, nk := range []int{2, 64, 65} {
+		c := keepColorCore(t)
+		f := c.f
+		f.Keeps = nk
+		var st *ssa.FrameState
+		var x *ssa.Value
+		for _, blk := range f.Blocks {
+			for _, v := range blk.Values {
+				if v.State == nil || st != nil {
+					continue
+				}
+				for _, s := range v.State.All() {
+					if s != nil {
+						st, x = v.State, s
+						break
+					}
+				}
+			}
+		}
+		if st == nil {
+			t.Fatal("no state names a value")
+		}
+		ids := f.NumValues() - 1
+		next := func() int { ids--; return ids }
+		val := func(op ssa.Op, args ...*ssa.Value) *ssa.Value {
+			return &ssa.Value{ID: next(), Op: op, Args: args}
+		}
+		a := val(ssa.OpKeep)
+		a.Index = 0
+		b := val(ssa.OpKeep)
+		b.Index = 1
+		call := val(ssa.OpCall)
+		call.Index, call.State = -1, st
+		check := val(ssa.OpJoinCheck, call)
+		if ids < 0 || x.ID >= ids {
+			t.Fatalf("the function has %d values, too few", f.NumValues())
+		}
+		shadow := x.Shadow
+		x.Shadow = a
+		pos := make([]int, f.NumValues())
+		pos[a.ID], pos[call.ID], pos[b.ID], pos[check.ID] = 0, 10, 12, 14
+		iv := make([]interval, f.NumValues())
+		// x's interval ends at the call, the last of the code's uses.
+		iv[x.ID] = interval{v: x, start: 2, end: 10}
+		err := c.colorKeeps(iv, []*interval{&iv[x.ID]}, pos, []*ssa.Value{a, call, b, check})
+		x.Shadow = shadow
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Keeps != 2 || a.Index == b.Index {
+			t.Errorf("keeps %d: %d cells, a in %d and b in %d; want 2 cells, a's and b's apart", nk, f.Keeps, a.Index, b.Index)
+		}
+	}
+}
+
 // keepColorCore is a core prepared for a small function, whose values
 // number past what TestColorKeepsHolderListedLater's hand-made values need.
 func keepColorCore(t *testing.T) *core {
