@@ -68,7 +68,14 @@ var setElemOp func(r *Runtime, o *Object, op uint8)
 
 func init() {
 	setElemOp = func(r *Runtime, o *Object, op uint8) {
-		o.fn().elemOp = op
+		fd := o.fn()
+		fd.elemOp = op
+		switch op {
+		case elemStrAt, elemStrCharAt, elemStrCharCodeAt, elemStrCodePointAt:
+			fd.callOp = callOpStrUnit + op - elemStrAt
+		case elemStrIndexOf, elemStrIncludes, elemStrStartsWith, elemStrEndsWith:
+			fd.callOp = callOpStrSearch
+		}
 		r.leafFns = append(r.leafFns, o)
 	}
 	initStringLeafChecks = func() {

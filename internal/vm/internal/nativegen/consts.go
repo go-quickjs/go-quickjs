@@ -24,7 +24,7 @@ var (
 
 // Objects' classes and flags, and typed arrays' element types.
 var (
-	ClassObject, ClassArray, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy Class
+	ClassObject, ClassArray, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy, ClassRegExp Class
 
 	objExtensible, objHasExt, objHasData, objHasSparseElements, objSharedElems,
 	objPolyProto, objMappedArguments, objArrayLengthWritable, objHTMLDDA objFlags
@@ -41,6 +41,17 @@ var (
 	// String.prototype's at, charAt and codePointAt, which with
 	// charCodeAt's are four in a row (strIntrinsic).
 	elemStrAt, elemStrCharAt, elemStrCodePointAt int32
+	elemStrIndexOf, elemStrLastIndexOf           int32
+	elemStrIncludes, elemStrStartsWith           int32
+	elemStrEndsWith, elemRegExpTest              int32
+
+	nativeFastOffset, rxFlagGlobal, rxFlagSticky int32
+	rxKindCode, rxKindLitASCII, rxKindClassASCII int32
+	rxKindFoldASCII, rxKindLitNonASCII           int32
+	rLitTest, rLitCall, regexpLitCount           int32
+	callOpStrUnit, callOpStrSearch               int32
+	callOpRegExpTest, callOpStrSearchRe          int32
+	callOpArrJoin                                int32
 
 	regCallEnter, regCallThis, regCallObjThis, regCallOut, regCallLeaf, regLeafArg int32
 	regCallNative, regCallConstruct, regCallThrough                                int32
@@ -115,7 +126,7 @@ func loadConsts() {
 		p    *Class
 		name string
 	}{{&ClassObject, "ClassObject"}, {&ClassArray, "ClassArray"}, {&ClassTypedArray, "ClassTypedArray"}, {&ClassCursor, "ClassCursor"},
-		{&ClassGenerator, "ClassGenerator"}, {&ClassProxy, "ClassProxy"}} {
+		{&ClassGenerator, "ClassGenerator"}, {&ClassProxy, "ClassProxy"}, {&ClassRegExp, "ClassRegExp"}} {
 		*c.p = Class(k(c.name))
 	}
 	for _, c := range []struct {
@@ -140,7 +151,17 @@ func loadConsts() {
 		p    *int32
 		name string
 	}{{&elemStrCharCodeAt, "elemStrCharCodeAt"}, {&elemPush, "elemPush"}, {&elemPop, "elemPop"},
-		{&elemStrAt, "elemStrAt"}, {&elemStrCharAt, "elemStrCharAt"}, {&elemStrCodePointAt, "elemStrCodePointAt"}, {&regCallNative, "regCallNative"},
+		{&elemStrAt, "elemStrAt"}, {&elemStrCharAt, "elemStrCharAt"}, {&elemStrCodePointAt, "elemStrCodePointAt"},
+		{&elemStrIndexOf, "elemStrIndexOf"}, {&elemStrLastIndexOf, "elemStrLastIndexOf"},
+		{&elemStrIncludes, "elemStrIncludes"}, {&elemStrStartsWith, "elemStrStartsWith"},
+		{&elemStrEndsWith, "elemStrEndsWith"}, {&elemRegExpTest, "elemRegExpTest"},
+		{&nativeFastOffset, "nativeFastOffset"}, {&rxFlagGlobal, "flagGlobal"}, {&rxFlagSticky, "flagSticky"},
+		{&rxKindCode, "kindCode"}, {&rxKindLitASCII, "kindLitASCII"}, {&rxKindClassASCII, "kindClassASCII"},
+		{&rxKindFoldASCII, "kindFoldASCII"}, {&rxKindLitNonASCII, "kindLitNonASCII"},
+		{&rLitTest, "rLitTest"}, {&rLitCall, "rLitCall"}, {&regexpLitCount, "regexpLitCount"},
+		{&callOpStrUnit, "callOpStrUnit"}, {&callOpStrSearch, "callOpStrSearch"}, {&callOpRegExpTest, "callOpRegExpTest"},
+		{&callOpStrSearchRe, "callOpStrSearchRe"}, {&callOpArrJoin, "callOpArrJoin"},
+		{&regCallNative, "regCallNative"},
 		{&regCallEnter, "regCallEnter"}, {&regCallThis, "regCallThis"}, {&regCallObjThis, "regCallObjThis"},
 		{&regCallOut, "regCallOut"}, {&regCallLeaf, "regCallLeaf"}, {&regLeafArg, "regLeafArg"}, {&regLeafCode, "regLeafCode"},
 		{&regFrameCall, "regFrameCall"}, {&regFrameEnter, "regFrameEnter"}, {&regFrameGenStep, "regFrameGenStep"}, {&regFrameConstruct, "regFrameConstruct"}, {&regFrameSuper, "regFrameSuper"}, {&regCallConstruct, "regCallConstruct"}, {&regCallThrough, "regCallThrough"},

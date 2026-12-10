@@ -748,6 +748,12 @@ type Realm struct {
 	strReplaceAllFn *Object
 	// arrJoinFn is Array.prototype.join as the realm made it.
 	arrJoinFn *Object
+	// regexpInitShape is the layout of a RegExp the realm makes -- lastIndex
+	// its one property, writable, the realm's RegExp.prototype its
+	// prototype -- which native code takes a RegExp's layout for (the
+	// interpreter's intrinsics, the JIT's routines): nil until the realm
+	// makes its first RegExp (newRegExpObject, jitRegExpEnsure).
+	regexpInitShape *shape
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the

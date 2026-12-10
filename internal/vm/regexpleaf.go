@@ -71,7 +71,9 @@ var regexpLeafOnce sync.Once
 // their leaves' ops, and Object.prototype's hasOwnProperty its own
 // (objectLeaves).
 func regexpLeaves[_ any](r *Runtime, p *Object, search NativeFunc) {
-	r.jitRecordStrSearch(r.defMethod(p, "search", 1, search))
+	o := r.defMethod(p, "search", 1, search)
+	o.fn().callOp = callOpStrSearchRegExp
+	r.jitRecordStrSearch(o)
 	if v := p.getOwn(r.atoms.intern("replaceAll")).value(); v.IsObject() {
 		r.strReplaceAllFn = v.Object()
 	}
@@ -83,7 +85,7 @@ func regexpLeaves[_ any](r *Runtime, p *Object, search NativeFunc) {
 	}
 	if fd := r.regexpTestFn.fn(); fd != nil && fd.native != nil {
 		l := &regexpLeaf[struct{}]{test: true, slow: fd.native}
-		fd.native, fd.elemOp = l.match, elemRegExpTest
+		fd.native, fd.elemOp, fd.callOp = l.match, elemRegExpTest, callOpRegExpTest
 	}
 	replaceDeadOf[struct{}](r)
 	objectLeaves[struct{}](r)

@@ -1494,6 +1494,7 @@ func (r *Runtime) initArrayBuiltins() {
 		}
 		return rt.builtString(sb.String())
 	})
+	r.arrJoinFn.fn().callOp = callOpArrJoin
 
 	r.defMethod(p, "toString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		o, err := rt.toObject(this)

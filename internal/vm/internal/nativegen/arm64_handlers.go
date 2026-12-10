@@ -1336,6 +1336,16 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.BCond(NE, copyByte)
 		g.next()
 	})
+	h(bytecode.RLit, func() {
+		body := a.NewLabel()
+		a.B(body)
+		g.calls = append(g.calls, func() {
+			g.end = append(g.end, func() {
+				a.Bind(body)
+				g.regexpLitTest()
+			})
+		})
+	})
 	for _, emit := range g.final {
 		emit()
 	}

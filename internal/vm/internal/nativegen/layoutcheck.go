@@ -45,6 +45,9 @@ func (s *readSet) note(name string, v int64, size bool) {
 var qualified = map[string][2]string{
 	"SwitchCase": {"bytecode.SwitchCase", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
 	"Function":   {"bytecode.Function", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"RegCode":    {"bytecode.RegCode", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"Constant":   {"bytecode.Constant", "github.com/go-quickjs/go-quickjs/internal/bytecode"},
+	"NativeFast": {"regexp.NativeFast", "github.com/go-quickjs/go-quickjs/internal/regexp"},
 }
 
 // layoutCheck is the Go file, built where build holds, that checks at

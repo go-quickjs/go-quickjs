@@ -581,6 +581,21 @@ const elemNewFirst = elemArrayNew
 // leaf itself (leafChecks), never by pureElemOp.
 const elemNativeFirst = elemStrAt
 
+// The kinds of built-in whose call of one argument the native handlers
+// answer themselves (funcData's callOp): String.prototype's at, charAt,
+// charCodeAt and codePointAt, each its own, in their elemOps' order, so
+// that the handlers tell them apart as they told their elemOps (the
+// first, callOpStrUnit, and the three after it); its indexOf, includes,
+// startsWith and endsWith; RegExp.prototype.test; String.prototype.search;
+// and Array.prototype.join.
+const (
+	callOpStrUnit   = 1
+	callOpStrSearch = callOpStrUnit + 3 + iota
+	callOpRegExpTest
+	callOpStrSearchRegExp
+	callOpArrJoin
+)
+
 // pureElemOp is the built-in push or pop called from a pure body, where it
 // may store and the array is one the built-in's own fast path takes: a dense
 // array of its own, whose push adds elements at the end and whose pop takes

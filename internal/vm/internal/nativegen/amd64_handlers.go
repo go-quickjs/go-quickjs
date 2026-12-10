@@ -1552,6 +1552,20 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Jcc(CondNE, copyByte)
 		g.next()
 	})
+	h(bytecode.RLit, func() {
+		if g.s != nil {
+			a.Jmp(g.exit)
+			return
+		}
+		body := a.NewLabel()
+		a.Jmp(body)
+		g.calls = append(g.calls, func() {
+			g.end = append(g.end, func() {
+				a.Bind(body)
+				g.regexpLitTest()
+			})
+		})
+	})
 	for _, emit := range g.final {
 		emit()
 	}

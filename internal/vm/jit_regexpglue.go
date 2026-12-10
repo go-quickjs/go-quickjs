@@ -280,16 +280,15 @@ func (r *Runtime) jitRegExpEnsure() {
 		s.rx = rx
 	}
 	if r.Realm.rx == nil {
-		rx := &jitRegExpRealm{}
-		// Capture the canonical initial shape of an intrinsic RegExp object
-		// ({lastIndex: writable}, proto == r.proto.regexp, class == ClassRegExp).
-		root := rootFor(ClassRegExp, r.proto.regexp)
-		var tmp Object
-		tmp.shape, tmp.class, tmp.flags = root, ClassRegExp, objExtensible|objInlineProps
-		var slot [1]Value
-		tmp.setRoom(&slot[0], 1)
-		tmp.setOwnRaw(atomLastIndex, Int(0), propWritable)
-		rx.initShape = tmp.shape
+		if r.regexpInitShape == nil {
+			var tmp Object
+			tmp.shape, tmp.class, tmp.flags = rootFor(ClassRegExp, r.proto.regexp), ClassRegExp, objExtensible|objInlineProps
+			var slot [1]Value
+			tmp.setRoom(&slot[0], 1)
+			tmp.setOwnRaw(atomLastIndex, Int(0), propWritable)
+			r.regexpInitShape = tmp.shape
+		}
+		rx := &jitRegExpRealm{initShape: r.regexpInitShape}
 
 		if r.regexpExecDead != nil {
 			l := execReuseLeaf[struct{}](r)

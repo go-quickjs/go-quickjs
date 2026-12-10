@@ -292,6 +292,42 @@ var (
 	offSwFew      int32
 	offSwNums     int32
 	offSwOther    int32
+
+	// RegExp & String intrinsics (strIntrinsic, RLit).
+	offObjValp      int32
+	offFDCallOp     int32
+	offShapePrist   int32
+	offRtJoining    int32
+	offRtRegExpLits int32
+	offRealmProtoR  int32
+	offRealmProtoS  int32
+	offRealmInitS   int32
+	offRealmLegInv  int32
+	offRealmLegIn   int32
+	offRealmLegSub  int32
+	offRealmLegBuf  int32
+	offRealmLegWh   int32
+	offRealmLegN    int32
+	offRORdRe       int32
+	offRORdRealm    int32
+	offFastFlags    int32
+	offFastKind     int32
+	offFastHasReq   int32
+	offFastAnchored int32
+	offFastLitPtr   int32
+	offFastLitLen   int32
+	offFastReqPtr   int32
+	offFastReqLen   int32
+	offFastReqMin   int32
+	offFastClsBits  int32
+	offRegLitC      int32
+	offRegLitRe     int32
+	sizeRegLit      int32
+	offRCRC         int32
+	offBCRCConsts   int32
+	offClFn         int32
+	offFnConsts     int32
+	sizeConst       int32
 )
 
 // loadOffsets sets the offsets from the layout being generated from.
@@ -560,6 +596,41 @@ func loadOffsets() {
 	offSwNums = off("regSwitchTable.nums")
 	offSwOther = off("regSwitchTable.other")
 
+	offObjValp = off("Object.valp")
+	offFDCallOp = off("funcData.callOp")
+	offShapePrist = off("shape.pristine")
+	offRtJoining = rtRel(off("Runtime.joining"))
+	offRtRegExpLits = rtRel(off("Runtime.regexpLits"))
+	offRealmProtoR = off("Realm.proto") + off("intrinsics.regexp")
+	offRealmProtoS = off("Realm.regexpProtoShape")
+	offRealmInitS = off("Realm.regexpInitShape")
+	leg := off("Realm.legacyRegExp")
+	offRealmLegInv = leg + off("legacyRegExpStatics.invalid")
+	offRealmLegIn = leg + off("legacyRegExpStatics.input")
+	offRealmLegSub = leg + off("legacyRegExpStatics.subject")
+	offRealmLegBuf = leg + off("legacyRegExpStatics.bufs")
+	offRealmLegWh = leg + off("legacyRegExpStatics.which")
+	offRealmLegN = leg + off("legacyRegExpStatics.n")
+	offRORdRe = off("regexpObject.rd") + off("regexpData.re")
+	offRORdRealm = off("regexpObject.rd") + off("regexpData.realm")
+	offFastFlags = off("NativeFast.Flags")
+	offFastKind = off("NativeFast.Kind")
+	offFastHasReq = off("NativeFast.HasReqLit")
+	offFastAnchored = off("NativeFast.Anchored")
+	offFastLitPtr = off("NativeFast.LitPtr")
+	offFastLitLen = off("NativeFast.LitLen")
+	offFastReqPtr = off("NativeFast.ReqLitPtr")
+	offFastReqLen = off("NativeFast.ReqLitLen")
+	offFastReqMin = off("NativeFast.ReqLitMinOff")
+	offFastClsBits = off("NativeFast.ClassBits")
+	offRegLitC = off("regexpLiteral.c")
+	offRegLitRe = off("regexpLiteral.re")
+	sizeRegLit = size("regexpLiteral")
+	offRCRC = off("regCode.rc")
+	offBCRCConsts = off("RegCode.Constants")
+	offClFn = off("closure.fn")
+	offFnConsts = off("Function.Constants")
+	sizeConst = size("Constant")
 }
 
 // scr is scratch word i.

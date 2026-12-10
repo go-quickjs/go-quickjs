@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
 // NativeLayout is what the native handlers' generator
@@ -85,6 +86,14 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[slotTable](),
 		reflect.TypeFor[slotEntry](),
 		reflect.TypeFor[recentKey](),
+		reflect.TypeFor[regexpObject](),
+		reflect.TypeFor[regexpData](),
+		reflect.TypeFor[regexp.NativeFast](),
+		reflect.TypeFor[legacyRegExpStatics](),
+		reflect.TypeFor[intrinsics](),
+		reflect.TypeFor[regexpLiteral](),
+		reflect.TypeFor[bytecode.RegCode](),
+		reflect.TypeFor[bytecode.Constant](),
 	}, nativeLayoutJIT...) {
 		sizes[t.Name()] = t.Size()
 		depth := map[string]int{}
@@ -174,8 +183,31 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"elemStrAt":          uint64(elemStrAt),
 		"elemStrCharAt":      uint64(elemStrCharAt),
 		"elemStrCodePointAt": uint64(elemStrCodePointAt),
+		"elemStrIndexOf":     uint64(elemStrIndexOf),
+		"elemStrLastIndexOf": uint64(elemStrLastIndexOf),
+		"elemStrIncludes":    uint64(elemStrIncludes),
+		"elemStrStartsWith":  uint64(elemStrStartsWith),
+		"elemStrEndsWith":    uint64(elemStrEndsWith),
+		"elemRegExpTest":     uint64(elemRegExpTest),
+		"callOpStrUnit":      callOpStrUnit,
+		"callOpStrSearch":    callOpStrSearch,
+		"callOpRegExpTest":   callOpRegExpTest,
+		"callOpStrSearchRe":  callOpStrSearchRegExp,
+		"callOpArrJoin":      callOpArrJoin,
 		"elemPop":            uint64(elemPop),
 		"elemPush":           uint64(elemPush),
+
+		"nativeFastOffset": uint64(regexp.NativeFastOffset),
+		"flagGlobal":       uint64(regexp.FlagGlobal),
+		"flagSticky":       uint64(regexp.FlagSticky),
+		"kindCode":         uint64(regexp.NativeKindCode),
+		"kindLitASCII":     uint64(regexp.NativeKindLitASCII),
+		"kindClassASCII":   uint64(regexp.NativeKindClassASCII),
+		"kindFoldASCII":    uint64(regexp.NativeKindFoldASCII),
+		"kindLitNonASCII":  uint64(regexp.NativeKindLitNonASCII),
+		"rLitTest":         uint64(bytecode.RLitTest),
+		"rLitCall":         uint64(bytecode.RLitCall),
+		"regexpLitCount":   uint64(regexpLitCount),
 
 		"regCallEnter":     uint64(regCallEnter),
 		"regCallThis":      uint64(regCallThis),
@@ -210,6 +242,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"sharedCacheBits": uint64(sharedCacheBits),
 		"deepWaysLog":     uint64(deepWaysLog),
 		"ClassProxy":      uint64(ClassProxy),
+		"ClassRegExp":     uint64(ClassRegExp),
 		"hasCacheBits":    uint64(hasCacheBits),
 		"hasCacheMul":     uint64(hasCacheMul),
 		"hasCacheWaysLog": uint64(hasCacheWaysLog),

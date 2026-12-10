@@ -2079,6 +2079,12 @@ type funcData struct {
 	// mode, has been put in its table; see materializeCaller. It is in the
 	// flags' padding.
 	callerMade bool
+	// callOp marks a built-in whose call of one argument the native
+	// handlers answer themselves (nativegen's strIntrinsic), by kind
+	// (callOpStrUnit, ...): one byte for every other built-in's call to
+	// find it is not one, as the at family's elemOps had been. In the
+	// flags' padding.
+	callOp uint8
 
 	// extra is what only some functions have -- an arrow's surroundings, a
 	// bound function's target, the scopes of one made inside a `with` body

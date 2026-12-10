@@ -2033,3 +2033,31 @@ func TestJITRegExpStopState(t *testing.T) {
 		})
 	}
 }
+
+// A runtime stopped while native code runs a loop whose body is a call the
+// interpreter's handlers answer -- a for loop, a while loop, a recursion, a
+// forEach's callback, each compiled first -- stops within as many turns as
+// the same loop calling a built-in that runs in Go
+// (TestRegNativeIntrinsicLoopsStop for the interpreter).
+func TestJITIntrinsicLoopsStop(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	mk := func() *Runtime {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.SetJITWarmUp(1, 1)
+		return r
+	}
+	for _, loop := range regNativeIntrinsicLoops {
+		bound := regNativeLoopTurns(t, mk(), loop.src, regNativeGoCall, 2000)
+		for _, call := range regNativeIntrinsicCalls {
+			r := mk()
+			n := regNativeLoopTurns(t, r, loop.src, call, 2000)
+			t.Logf("%s/%s: %d turns after the stop, %d calling Go, %d compiled", loop.name, call, n, bound, r.jit.compiled)
+			if n > bound {
+				t.Errorf("%s/%s: %d turns after the stop, %d calling Go", loop.name, call, n, bound)
+			}
+		}
+	}
+}

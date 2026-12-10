@@ -466,6 +466,17 @@ type NativeCtx = nativeCtx
 // yielding to Go.
 const NativePoll = nativePoll
 
+// setNativeCode publishes a placed pattern native code entry point on c.fast.
+func (c *core) setNativeCode(wide bool, base uintptr, maxPush int32) {
+	if wide {
+		c.fast.WideCode = base
+		c.fast.WideMaxPush = maxPush
+	} else {
+		c.fast.ASCIICode = base
+		c.fast.ASCIIMaxPush = maxPush
+	}
+}
+
 // Native status codes returned in NativeCtx.status.
 const (
 	NativeFailed  = nativeFailed

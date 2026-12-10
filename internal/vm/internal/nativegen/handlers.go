@@ -77,6 +77,7 @@ var handlerOps = []bytecode.ROp{
 	bytecode.RDefineIndex,
 	bytecode.RGetGlobalInstanceOf,
 	bytecode.RArgsLen, bytecode.RAppend,
+	bytecode.RLit,
 }
 
 // handlerOrder checks that order, the operations an emitter laid out

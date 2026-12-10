@@ -208,6 +208,9 @@ func (r *Runtime) newRegExpObject(re *regexp.Regexp) Value {
 	ro.side.data = &ro.rd
 	// lastIndex is writable but neither enumerable nor configurable.
 	ro.setOwnRaw(atomLastIndex, Int(0), propWritable)
+	if r.regexpInitShape == nil {
+		r.regexpInitShape = ro.shape
+	}
 	return Obj(&ro.Object)
 }
 
