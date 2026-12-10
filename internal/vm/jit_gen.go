@@ -327,8 +327,9 @@ func (r *Runtime) jitRegSuspend(f *frame, c *regCode, wb, rpc int) *suspendSigna
 // base, the level's, which Go reads and writes as any level's: copied
 // there the first time Go finds the level, its context's Locals the
 // window's from then on -- where native code going on reads them, and
-// from which a yield writes them back (mir's windowYieldExit) -- and an
-// exit's description written there (jit.RebaseExitLocals).
+// from which a yield writes them back (mir's windowYieldExit) -- every
+// word that names the window native code goes on in moved with it
+// (jitRegGenMove).
 func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 	g := jitGenLevel(c, l.cl, abi.ExitHost)
 	if g == nil || !g.reg {
@@ -345,8 +346,36 @@ func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 	}
 	w := r.stack[l.wb : l.wb+n : l.wb+n]
 	copy(w, g.vals[:n])
-	c.Locals = unsafe.Pointer(&w[0])
-	jit.RebaseExitLocals(c, vals, c.Locals)
+	r.jitRegGenMove(l, c, vals, unsafe.Pointer(&w[0]))
+}
+
+// jitRegGenMove moves the window native code runs l, a generator's level
+// in context c, on from the generator's values, from, to the window Go
+// copied them to, to: each word that names the window where native code
+// goes on in the level, which are three. Its context's Locals, where a
+// resumption by Go and a generator callee's return (mir's returnTailTo)
+// take it from. An exit's registers, where the exit's description says
+// the window is (jit.RebaseExitLocals). And the frame record of the
+// level's suspended native callee (mir's frameRecord), whose return takes
+// its caller's window from the record's pointer word: left naming the
+// generator's values, the code went on over them after the return while Go
+// read the window, and what either wrote the other did not see. No other
+// word names it: a callee's window, operands and records further up are
+// in the VM's stack, past the level's; the level's own operands and base
+// are there too; keep cells and records hold values, not addresses. A
+// source native code keeps in a spill slot (ssa's shadow phis) may hold
+// the address of one of the generator's values, read only for the
+// reference that value came with, which nothing writes there until a
+// yield writes the window back, when the level leaves native code.
+func (r *Runtime) jitRegGenMove(l *jitRegLevel, c *abi.Context, from, to unsafe.Pointer) {
+	c.Locals = to
+	jit.RebaseExitLocals(c, from, to)
+	s := r.jit
+	if k := s.calleeCtxOf(l.ctx); k < len(s.ssaCtxs) && s.ssaCtxs[k].Live == abi.LiveCall {
+		if wb := int(s.ssaCtxs[k].Base); wb >= 2 && wb <= len(r.stack) && r.stack[wb-1].ref == from {
+			r.stack[wb-1].ref = to
+		}
+	}
 }
 
 // jitRegGenFill fills f, the frame of l, a generator's level, as regGenRun

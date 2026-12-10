@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -424,5 +425,46 @@ func TestJITRegGenStepsCompileForARM64(t *testing.T) {
 	}
 	if gens < 3 || steps < 3 || cursors < 2 {
 		t.Errorf("%d generator entries, %d native steps, %d native cursors compiled for arm64", gens, steps, cursors)
+	}
+}
+
+// TestJITGenCalleeReturnsToRoom runs a generator's native callee whose
+// call of Go gives the generator's level its window (jitRegGenLevel),
+// after which the callee returns to the generator's code, which goes on,
+// changes its locals and leaves native code: the callee's frame record
+// names the window the level was given, as its context does
+// (jitRegGenMove), so that the code goes on there and Go reads what it
+// wrote. Before, the record named the generator's values still, the code
+// went on over them while Go read the window, and the last round threw a
+// TypeError. The call of Go is the callee's own (direct), or its native
+// callee's (nested), whose record names the callee's window, not the
+// generator's. The answers are the interpreter's, idle and while the
+// collector marks.
+func TestJITGenCalleeReturnsToRoom(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, tc := range []struct{ name, h string }{
+		{"direct", "function h(i) { return JSON.stringify([i]).length }"},
+		{"nested", "function h2(i) { return JSON.stringify([i]).length }; function h(i) { return h2(i) + 1 }"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			regBothMarking(t, func(t *testing.T) {
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "h" || fn.Name == "h2" }
+				})
+				jitAgreesForTest(t, `
+var o = {v: 1};
+`+tc.h+`
+function* g(n) {
+  var acc = 0;
+  for (var i = 0; i < n; i++) { var x = h(i); acc += x * 3 + i; if (i === 5) acc += o.v; yield acc }
+}
+function run() { var s = 0; for (var k = 0; k < 200; k++) for (var v of g(10)) s += v; return s }`,
+					"run()", "run()", "(o = {w: 2, v: 7}, run())", "(o = {u: 1, w: 2, v: 'x'}, run())")
+			})
+		})
 	}
 }
