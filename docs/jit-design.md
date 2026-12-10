@@ -47,7 +47,10 @@ budget, and its compiles are `-jitreport`'s and Node's own traces.
    It is an optimizing-tier goal: V8's own baseline, Sparkplug, measures
    1.38x Ignition on this suite, less than the JIT already has, and Maglev
    10.2x. In V8's terms 15,800 is about 5.2x Ignition, half of what
-   Maglev alone gives.
+   Maglev alone gives. At `8c1b756bc` (2026-12-10, `-mode score -n 3`,
+   three processes each on the Ryzen): 11,690 to 11,737 with the JIT,
+   11,554 to 11,617 compiling in the background, 3,217 to 3,232
+   interpreted -- 74% of the way to the goal.
 2. **Typescript faster with the JIT than without** (1,968 ms and 1,713
    against 1,565). It is a tiering and latency goal: background compiles,
    a runtime goroutine that waits for almost nothing, deopts that land in
@@ -2922,6 +2925,21 @@ and 2.
     (Octane) slower than before this landing, 25 to 27% at one thread;
     and 2.4 to 9.4% slower, across runs, where they go to the background.
     Follow-ups of the tier.
+
+    *Measured again* at `8c1b756bc` (2026-12-10, a Ryzen 5 3600,
+    `-jit -jitbaselineonly -jitreport`, Mandreel's first run, four
+    padded placements pinned to one core): 131 templates of 37,352
+    instructions in 36 to 39 ms on the runtime's goroutine, 0.97 to
+    1.03 us an instruction (the compile 0.91 to 0.95 of it), 215 bytes
+    of code an instruction -- the cost is still open, and the
+    optimizing tier's compile-time work since (its saves, scratch and
+    known reads, the allocator's) has not reached it; `1818aa37a` and
+    `e8995b576` measure the same. The V8 suite's DeltaBlue first run,
+    on the spot (`-mode fixed -n 1`, three runs each): 9.7 to 10.2 ms
+    with both tiers, 8.5 to 9.3 with the optimizing tier alone, 4.5
+    to 4.6 interpreted -- the baseline tier about 12% over the
+    optimizing tier alone, and the JIT about twice the interpreter on
+    this first run.
 
 ### Stage 6: the call path
 
