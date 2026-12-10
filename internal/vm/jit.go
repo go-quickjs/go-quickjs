@@ -2094,6 +2094,10 @@ type jitState struct {
 	// whose compile again waits for room (blTypedRequeue). Past the
 	// fields the handlers read, so no offset moves.
 	blTypedDropped, blTypedWaiting int
+	// notGathered counts the callees background compiles' builds would
+	// have inlined that their walks did not gather (TakeJITNotGathered);
+	// past the fields the handlers read too.
+	notGathered int
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

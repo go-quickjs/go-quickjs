@@ -564,7 +564,9 @@ func (c *jitLateCallee) Resolve() (ssa.Feedback, bool) {
 	if c.fb == nil {
 		c.fb = c.src.calleeOf(c.cl, c.p, c.fwd)
 	}
-	return c.fb, true
+	// None where a snapshot's walk did not gather the callee: not inlined
+	// (jitInlineSnap's take).
+	return c.fb, c.fb != nil
 }
 
 // jitByCodeInlinable reports whether fn's body may be inlined at a call
@@ -641,7 +643,7 @@ func jitRegCallColdOf(src jitInlineSrc, l *jitEntry, pc int, rpc int32, cl *clos
 		}
 	}
 	fr, ok := src.frequency(pc)
-	return ok && fr < ssa.MinInliningFrequency
+	return ssa.TooSeldom(fr, ok)
 }
 
 // jitForEachOf is ForEach's answer at the program's instruction pc of q's

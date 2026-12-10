@@ -790,6 +790,7 @@ func startTierTrace(path string) {
 // callees.
 func reportGoroutineTimes(r runtimeOf) {
 	gt := hostaccess.VM(r.rt).TakeJITGoroutineTimes()
+	notGathered := hostaccess.VM(r.rt).TakeJITNotGathered()
 	ms := func(t time.Duration) float64 { return float64(t.Microseconds()) / 1e3 }
 	each := func(t time.Duration, n int) float64 {
 		if n == 0 {
@@ -805,6 +806,7 @@ func reportGoroutineTimes(r runtimeOf) {
 		gt.TakeBacks, ms(gt.QueuedTakenBack), each(gt.QueuedTakenBack, gt.TakeBacks))
 	fmt.Printf("  jit tier: the background's callees: %d gathered, %d taken, %d untaken whose learning the gather changed, %d asked anew on the goroutine; %d compiles missed one; inline sites asked on the goroutine: %d forwarder, %d parked, %d typed, %d sites, %d callees late\n",
 		gt.GatheredCallees, gt.TakenCallees, gt.UntakenLearned, gt.NodesAskedAnew, gt.CalleeMisses, gt.EagerForwarders, gt.EagerParked, gt.EagerTyped, gt.EagerSites, gt.EagerLate)
+	fmt.Printf("  jit tier: %d callees not inlined: not gathered\n", notGathered)
 }
 
 // reportTier prints, for -jittier, the compiles and deoptimizations since

@@ -296,7 +296,7 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 	if fp.site.Inline == nil || fp.site.Inline.Program == nil || b.cur.nest >= b.depth {
 		return false
 	}
-	if f, ok := b.siteFrequency(pc); ok && f < minInliningFrequency {
+	if f, ok := b.siteFrequency(pc); TooSeldom(f, ok) {
 		// Its call made too seldom, as V8's call reducer gives the
 		// callback's call the frequency of the call of the built-in,
 		// whatever the callback's size.
@@ -3408,6 +3408,15 @@ const (
 	// may be where its own calls decide it (InlineCalls), which the VM
 	// decides of its register code (InlineSite's Inlineability).
 	MaxInlineLoop = maxInlineLoop
+	// MaxInlineSmall, MaxInlineSmallNumbers, MaxInlineSmallTotal,
+	// MaxInlineAbsolute and InlineReserve are the inliner's remaining
+	// budget bounds, exported so background snapshot preparation bounds
+	// its callee walk by the inliner's own budget.
+	MaxInlineSmall        = maxInlineSmall
+	MaxInlineSmallNumbers = maxInlineSmallNumbers
+	MaxInlineSmallTotal   = maxInlineSmallTotal
+	MaxInlineAbsolute     = maxInlineAbsolute
+	InlineReserve         = inlineReserve
 )
 
 // maxInlineLoop is the largest size (inlineSize) a callee with a loop may
@@ -4988,6 +4997,12 @@ type FrequencyFeedback interface {
 // recurse's runs.
 const minInliningFrequency = 0.05
 
+// TooSeldom reports whether a call made freq times for each invocation of
+// the compile's function, where that is known, is made too seldom to
+// inline (minInliningFrequency): the inliner offers no such call, and the
+// VM's walk that gathers a background compile's callees gathers none.
+func TooSeldom(freq float64, known bool) bool { return known && freq < minInliningFrequency }
+
 // MinInliningFrequency is minInliningFrequency, for the VM, which decides
 // a call made less often a native call, not one to inline (its
 // regCallCold).
@@ -5618,7 +5633,7 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 	}
 	// Made too seldom to pay for its code, as V8's heuristic finds a call
 	// below min_inlining_frequency, whatever the callee's size.
-	if freq, counted := b.siteFrequency(pc); counted && freq < minInliningFrequency {
+	if freq, counted := b.siteFrequency(pc); TooSeldom(freq, counted) {
 		return nil, false
 	}
 	var site InlineSite
@@ -6870,7 +6885,7 @@ func (b *builder) askCall(pc int) (inlineAsked, bool) {
 // -- is inlined now, or fr is refused.
 func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool) {
 	freq, known := b.callFrequency(pc)
-	cold := known && freq < minInliningFrequency
+	cold := TooSeldom(freq, known)
 	if cold && b.frameCall(fr, pc) {
 		// Made natively whatever the feedback would inline: not asked.
 		return nil, true
@@ -6879,9 +6894,9 @@ func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool
 	if asked {
 		if (cold || !b.smallCandidate(&k, pc, total)) && b.frameCall(fr, pc) {
 			if !cold && (k.ok || len(k.poly) != 0) {
-				b.queue.offer(inlineCandidate{parent: fr, pc: int32(pc), k: k, freq: freq,
-					size: int32(k.totalSize(nil, false)), loops: fr.loops + int32(b2i(b.inLoop(fr, pc))),
-					construct: k.ok && k.site.Construct})
+				b.queue.offer(inlineCandidate{parent: fr, pc: int32(pc), k: k, InlineRank: InlineRank{Freq: freq,
+					Size: int32(k.totalSize(nil, false)), Loops: fr.loops + int32(b2i(b.inLoop(fr, pc))),
+					Construct: k.ok && k.site.Construct}})
 			}
 			return nil, true
 		}
@@ -6907,13 +6922,24 @@ func (b *builder) planCall(fr *frame, pc int, total *inlineBudget) (*frame, bool
 // callers' counted, construct whether it is a construction, and seq the
 // order it was offered in.
 type inlineCandidate struct {
-	parent          *frame
-	k               inlineAsked
-	freq            float64
-	pc, size, loops int32
-	seq             int32
-	small           bool
-	construct       bool
+	parent *frame
+	k      inlineAsked
+	pc     int32
+	InlineRank
+}
+
+// InlineRank is what orders the inliner's candidates (inlineCandidate's
+// before): whether the callee is small, the call's frequency, the size
+// it costs, the loops holding the call, whether it constructs, and the
+// order it was offered in. The VM's walk that gathers a background
+// compile's callees (jit_snapwalk.go) orders them by it too, so that it
+// gathers what the inliner will ask for first.
+type InlineRank struct {
+	// Nothing compares one: no equality function is made for it.
+	_                [0]func()
+	Freq             float64
+	Size, Loops, Seq int32
+	Small, Construct bool
 }
 
 // before reports whether x is taken before y: a small callee first, as V8
@@ -6925,20 +6951,23 @@ type inlineCandidate struct {
 // code native callers may call, as RayTrace's colors and intersections
 // had been; then the one offered first, the root's in the order of their
 // PCs.
-func (x *inlineCandidate) before(y *inlineCandidate) bool {
-	if x.small != y.small {
-		return x.small
+func (x *inlineCandidate) before(y *inlineCandidate) bool { return x.InlineRank.Before(&y.InlineRank) }
+
+// Before is inlineCandidate's before of two ranks.
+func (x *InlineRank) Before(y *InlineRank) bool {
+	if x.Small != y.Small {
+		return x.Small
 	}
-	if sx, sy := x.freq/float64(max(x.size, 1)), y.freq/float64(max(y.size, 1)); sx != sy {
+	if sx, sy := x.Freq/float64(max(x.Size, 1)), y.Freq/float64(max(y.Size, 1)); sx != sy {
 		return sx > sy
 	}
-	if x.loops != y.loops {
-		return x.loops > y.loops
+	if x.Loops != y.Loops {
+		return x.Loops > y.Loops
 	}
-	if x.construct != y.construct {
-		return x.construct
+	if x.Construct != y.Construct {
+		return x.Construct
 	}
-	return x.seq < y.seq
+	return x.Seq < y.Seq
 }
 
 // inlineQueue is the plan's inlining candidates, one set for the root's
@@ -6975,7 +7004,7 @@ func (q *inlineQueue) done(sc *scratch) {
 
 // push adds c to the queue.
 func (q *inlineQueue) push(c inlineCandidate) {
-	c.seq = q.seq
+	c.Seq = q.seq
 	q.seq++
 	q.cands = append(q.cands, c)
 	q.heap = append(q.heap, int32(len(q.cands)-1))
@@ -9034,7 +9063,7 @@ func (b *builder) plan() error {
 			continue
 		}
 		k := inlineAsked{loops: nesting[pc].loops}
-		if k.freq, k.known = b.siteFrequency(pc); k.known && k.freq < minInliningFrequency {
+		if k.freq, k.known = b.siteFrequency(pc); TooSeldom(k.freq, k.known) {
 			// Made too seldom to inline whatever the feedback would
 			// inline (inlineSiteAt): not asked.
 			continue
@@ -9052,8 +9081,8 @@ func (b *builder) plan() error {
 			continue
 		}
 		k.size = int32(k.totalSize(acc, isAccessor))
-		b.queue.push(inlineCandidate{pc: int32(pc), k: k, loops: k.loops, small: b.smallCandidate(&k, pc, &total),
-			construct: k.ok && k.site.Construct, freq: k.frequency(), size: k.size})
+		b.queue.push(inlineCandidate{pc: int32(pc), k: k, InlineRank: InlineRank{Loops: k.loops, Small: b.smallCandidate(&k, pc, &total),
+			Construct: k.ok && k.site.Construct, Freq: k.frequency(), Size: k.size}})
 	}
 	b.inlineQueued(&total)
 	b.unmakeCalled()

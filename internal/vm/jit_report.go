@@ -239,10 +239,11 @@ type JITGoroutineTimes struct {
 	// lowered and asked there. CalleeMisses counts the compiles whose
 	// worker took a callee to inline that the gathers had not, built on the
 	// runtime's goroutine at their install. GatheredCallees and
-	// TakenCallees count the callees the compiles' gathers took and those
-	// their workers took to inline; UntakenLearned, the callees gathered and
-	// not taken whose learning their seen feedback, taken at the gather,
-	// changed; NodesAskedAnew, the callees gathered that the asking on the
+	// TakenCallees count the callees whose snapshots the compiles' gathers
+	// made -- those the inliner's budget admits in its order, not every
+	// callee the walk met -- and those their workers took to inline;
+	// UntakenLearned, the callees gathered and not taken whose learning
+	// their seen feedback, taken at the gather, changed; NodesAskedAnew, the callees gathered that the asking on the
 	// runtime's goroutine asked anew where a site it asked there inlines
 	// them (an accessor's), their gathers thrown away.
 	EagerForwarders, EagerParked, EagerTyped, EagerSites, EagerLate int
@@ -280,6 +281,19 @@ func (r *Runtime) TakeJITGoroutineTimes() JITGoroutineTimes {
 	t := s.goroutineTimes
 	s.goroutineTimes = JITGoroutineTimes{}
 	return t
+}
+
+// TakeJITNotGathered is how many callees the background compiles' builds
+// would have inlined that their walks prepared and did not gather, their
+// budgets run out -- not inlined -- since the last call.
+func (r *Runtime) TakeJITNotGathered() int {
+	s := r.jit
+	if s == nil {
+		return 0
+	}
+	n := s.notGathered
+	s.notGathered = 0
+	return n
 }
 
 // jitTierHook is the runtime's JITTierHook: the host's, or what a test

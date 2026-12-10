@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"math/bits"
 	"slices"
 
@@ -193,6 +194,10 @@ type jitWalkData struct {
 	// missed marks a compile whose derivation took a callee its gathers
 	// did not (calleeOf).
 	missed bool
+	// notGathered counts the callees the build would have inlined that the
+	// walk prepared and did not gather, its budget run out before them
+	// (take): not inlined.
+	notGathered int
 	// found are the targets a snapshot's discover has found so far, which
 	// it keeps at their count when it is done (keptTargets), in the
 	// runtime's room (keptFound): grown a target at a time, each
@@ -207,7 +212,10 @@ type jitWalkData struct {
 // (taken), its snapshot (s).
 type jitWalkNode struct {
 	cl *closure
-	// inlined is how many bytes its code inlined (jitRegInlinedOf).
+	// own is its register code's estimated V8 bytecode size
+	// (jitcompile.InlineSize), inlined how many bytes its code inlined
+	// (jitRegInlinedOf).
+	own     int
 	inlined int
 	key     jitKey
 	reg     *regCode
@@ -248,6 +256,37 @@ type jitWalkNode struct {
 	// unasked, as nestReg decides it; touched one a derivation read
 	// anything of, whose entry the finish makes.
 	taken, decided, touched bool
+	// refused is whether the build refuses it for its program, where the
+	// walk has the program (refusedByProgram): 0 not yet asked, 1 not, 2
+	// refused.
+	refused int8
+}
+
+// inlineProgram is the program n's callee is inlined as, where the walk
+// has it -- the one the asking on the runtime's goroutine lowered it to
+// (prog) -- or nil; and whether lowering it failed.
+func (n *jitWalkNode) inlineProgram() (*ir.Program, bool) {
+	return n.prog, false
+}
+
+// refusedByProgram reports whether the build refuses n's callee for its
+// program, where the walk has it (inlineProgram): its lowering failed,
+// or the build's own tests of a program refuse it -- ssa.NeverInlined,
+// and, but where the compile's function makes closures, whose build may
+// inline what its callees are given (ssa.InlineCallsGiven), ssa.InlineCalls
+// -- so that the walk spends none of its budget on it.
+func (n *jitWalkNode) refusedByProgram(closures bool) bool {
+	if n.refused == 0 {
+		n.refused = 1
+		if p, failed := n.inlineProgram(); failed || p != nil && ssa.NeverInlined(p) {
+			n.refused = 2
+		} else if p != nil && !closures {
+			if _, ok := ssa.InlineCalls(p); !ok {
+				n.refused = 2
+			}
+		}
+	}
+	return n.refused == 2
 }
 
 // jitWalkFew is how many nodes a compile's are found among by a search,
@@ -473,26 +512,196 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 	}
 }
 
+// jitWalkCandidate is a call site in a gathered snapshot whose inlineable
+// callee(s) may be gathered, ordered by the inliner's own rank
+// (ssa.InlineRank, which orders ssa's candidates) and admitted against the
+// inliner's own budget (jitWalkBudget).
+type jitWalkCandidate struct {
+	ssa.InlineRank
+	parent        *jitSnapshot
+	targets       [jitCallTargets]*jitWalkNode
+	ntargets      int8
+	known         bool
+	own           int32
+	depth         int32
+	allSmallOrNum bool
+}
+
+// before reports whether x is taken before y, as the inliner takes its
+// candidates.
+func (x *jitWalkCandidate) before(y *jitWalkCandidate) bool {
+	return x.InlineRank.Before(&y.InlineRank)
+}
+
+// jitWalkQueue is a min-heap of jitWalkCandidate ordered by before.
+type jitWalkQueue struct {
+	cands []jitWalkCandidate
+	heap  []int32
+	seq   int32
+}
+
+// push adds c to the queue, numbered in the order offered.
+func (q *jitWalkQueue) push(c jitWalkCandidate) {
+	c.Seq = q.seq
+	q.seq++
+	q.cands = append(q.cands, c)
+	q.heap = append(q.heap, int32(len(q.cands)-1))
+	for i := len(q.heap) - 1; i > 0; {
+		up := (i - 1) / 2
+		if !q.cands[q.heap[i]].before(&q.cands[q.heap[up]]) {
+			break
+		}
+		q.heap[i], q.heap[up] = q.heap[up], q.heap[i]
+		i = up
+	}
+}
+
+// pop takes the candidate taken first, by its index in cands.
+func (q *jitWalkQueue) pop() int32 {
+	top := q.heap[0]
+	n := len(q.heap) - 1
+	q.heap[0] = q.heap[n]
+	q.heap = q.heap[:n]
+	for i := 0; ; {
+		l, best := 2*i+1, i
+		if l < n && q.cands[q.heap[l]].before(&q.cands[q.heap[best]]) {
+			best = l
+		}
+		if r := l + 1; r < n && q.cands[q.heap[r]].before(&q.cands[q.heap[best]]) {
+			best = r
+		}
+		if best == i {
+			break
+		}
+		q.heap[i], q.heap[best] = q.heap[best], q.heap[i]
+		i = best
+	}
+	return top
+}
+
+// jitWalkBudget is the inliner's budget (ssa's inlineBudget), by its
+// bounds: what the walk has gathered, counted as the inliner counts what
+// it inlines -- a small callee's size apart, up to MaxInlineSmallTotal,
+// any other's against MaxInlineTotal with InlineReserve to spare, while
+// less than MaxInlineAbsolute is inlined. A callee the walk gathers that
+// the build turns away spends it all the same, so that the walk may run
+// out before a callee the build would inline: one it prepared and did
+// not gather, which the build then does not inline (jitInlineSnap's
+// take).
+type jitWalkBudget struct {
+	inlined, smalls int
+}
+
+// fits reports whether the budget admits c, as the inliner's fits does.
+func (b *jitWalkBudget) fits(c *jitWalkCandidate) bool {
+	if c.allSmallOrNum && b.smalls < ssa.MaxInlineSmallTotal {
+		return true
+	}
+	return b.inlined < ssa.MaxInlineAbsolute && b.inlined+int(c.Size)*ssa.InlineReserve/10 <= ssa.MaxInlineTotal
+}
+
+// charge counts c gathered, as the inliner's charge counts a callee
+// inlined: its own size, apart where it is small.
+func (b *jitWalkBudget) charge(c *jitWalkCandidate) {
+	if c.Small && b.smalls < ssa.MaxInlineSmallTotal {
+		b.smalls += int(c.own)
+		return
+	}
+	if c.allSmallOrNum && b.smalls < ssa.MaxInlineSmallTotal && b.inlined+int(c.Size)*ssa.InlineReserve/10 > ssa.MaxInlineTotal {
+		b.smalls += int(c.own)
+		return
+	}
+	b.inlined += int(c.own)
+}
+
+// exhausted reports whether the budget admits nothing more.
+func (b *jitWalkBudget) exhausted() bool {
+	return b.smalls >= ssa.MaxInlineSmallTotal && b.inlined >= ssa.MaxInlineTotal
+}
+
 // gatherNodes takes, for s, the root of fb's compile, once its asking is
-// done (jitRegSnapshotOf), the callees its snapshots' inline sites may take
-// (discover): each snapshot taken, its gathers run, asked so in turn.
+// done (jitRegSnapshotOf), the callees its snapshots' inline sites may
+// inline (discover), bounded by the inliner's own budget in its priority
+// order: direct callees of each gathered snapshot are prepared so
+// deriveInline can offer them, while only callees admitted by the inliner's
+// budget have their own snapshots gathered and discovered.
 func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 	w := s.walk
 	if w == nil || w.eager != jitWalkDerived {
 		return
 	}
-	js := fb.fb.r.jitState()
+	r := fb.fb.r
+	js := r.jitState()
 	w.found = js.keptFound[:0]
-	for i := 0; i < len(s.nodes) && w.eager == jitWalkDerived; i++ {
-		c := s.nodes[i]
-		if d := &c.d.inline; d.derives && !d.discovered && !c.d.dropped {
-			d.discovered = true
-			c.discover(fb.fb.r)
-			if d.derives {
-				d.keptTargets = slices.Clone(w.found)
+	var q jitWalkQueue
+	var budget jitWalkBudget
+	var nestBuf []int32
+	var direct []*jitSnapshot
+	discoverSnap := func(c *jitSnapshot, freq float64, known bool, loops int32) {
+		d := &c.d.inline
+		if !d.derives || d.discovered || c.d.dropped {
+			return
+		}
+		d.discovered = true
+		nestBuf, direct = c.discover(r, &q, freq, known, loops, nestBuf, direct)
+		if d.derives {
+			d.keptTargets = slices.Clone(w.found)
+		}
+		clear(w.found)
+		w.found = w.found[:0]
+	}
+	// Discover the root and any snapshots already made during askReg (such
+	// as accessors via nestReg), plus any snapshots added by nestReg or
+	// direct gathers (ForEach callbacks, made closure templates) below.
+	nodeIdx := 0
+	drainNodes := func() {
+		for w.eager == jitWalkDerived {
+			if nodeIdx < len(s.nodes) {
+				c := s.nodes[nodeIdx]
+				nodeIdx++
+				if !c.d.inline.discovered {
+					discoverSnap(c, 1, true, 0)
+				}
+				continue
 			}
-			clear(w.found)
-			w.found = w.found[:0]
+			if len(direct) != 0 {
+				c := direct[0]
+				direct = direct[1:]
+				if !c.d.inline.discovered {
+					discoverSnap(c, 1, true, 0)
+				}
+				continue
+			}
+			break
+		}
+	}
+	drainNodes()
+	for len(q.heap) > 0 && w.eager == jitWalkDerived {
+		if budget.exhausted() {
+			break
+		}
+		cand := q.cands[q.pop()]
+		if !budget.fits(&cand) {
+			continue
+		}
+		gathered := false
+		for k := range int(cand.ntargets) {
+			n := cand.targets[k]
+			wasNil := n.s == nil
+			cs := cand.parent.gatherNode(r, n, int(cand.depth))
+			if w.eager != jitWalkDerived {
+				break
+			}
+			if wasNil && n.s != nil {
+				gathered = true
+			}
+			if cs != nil {
+				discoverSnap(cs, cand.Freq, cand.known, cand.Loops)
+			}
+			drainNodes()
+		}
+		if gathered {
+			budget.charge(&cand)
 		}
 	}
 	js.keptFound, w.found = w.found, nil
@@ -500,14 +709,13 @@ func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 
 // discover asks s's inline sites, by register pc, as far as Inline decides
 // before it lowers (jitInlinePrefix), of the gathers' copies, on the
-// runtime's goroutine, and takes each callee an answer may inline
-// (takeNode): Inline's at each call, its targets kept for the derivation
-// (jitKeptTargets); each loop's callback (ForEach); and, of the compile's
-// own function, each template of a closure it makes (CalledClosure), its
-// register code made as that question makes it.
-func (s *jitSnapshot) discover(r *Runtime) {
-	q := *s.callCtx()
-	q.p = nil
+// runtime's goroutine, preparing each direct callee so deriveInline can
+// offer it (prepareNode) and enqueuing inlineable candidates on q in the
+// inliner's order; loops' callbacks and templates of closures made by the
+// root are gathered directly.
+func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, parentKnown bool, parentLoops int32, nestBuf []int32, direct []*jitSnapshot) ([]int32, []*jitSnapshot) {
+	ctx := *s.callCtx()
+	ctx.p = nil
 	src := jitInlineSnap{s: s, gather: true}
 	w := s.root.walk
 	rc := s.rc
@@ -519,38 +727,126 @@ func (s *jitSnapshot) discover(r *Runtime) {
 		}
 	}
 	s.d.inline.kept = make([]jitKeptTargets, 0, calls)
+	if calls != 0 {
+		nestBuf = jitcompile.LoopNesting(rc, nestBuf)
+	}
+	canRecurse := s.depth < jitSnapInlineDepth()
+	enqueue := func(rpc int, construct bool, nodes []*jitWalkNode) {
+		if !canRecurse || len(nodes) == 0 {
+			return
+		}
+		var cand jitWalkCandidate
+		cand.parent = s
+		cand.depth = int32(s.depth + 1)
+		cand.Construct = construct
+		cand.Small = true
+		cand.allSmallOrNum = true
+		for _, n := range nodes {
+			if n == nil || n.rc == nil || !(n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures) || n.refusedByProgram(w.closures) {
+				continue
+			}
+			cand.targets[cand.ntargets] = n
+			cand.ntargets++
+			cand.own += int32(n.own)
+			tot := n.own + n.inlined
+			cand.Size += int32(tot)
+			if tot > ssa.MaxInlineSmall {
+				cand.Small = false
+			}
+			if n.own > ssa.MaxInlineSmallNumbers {
+				cand.allSmallOrNum = false
+			}
+		}
+		if cand.ntargets == 0 {
+			return
+		}
+		localLoops := int32(0)
+		if rpc < len(nestBuf) {
+			localLoops = nestBuf[rpc]
+		}
+		cand.Loops = parentLoops + localLoops
+		local, counted := s.d.native.frequencyAt(rpc)
+		if !counted {
+			local = 1
+			if localLoops > 0 {
+				local = math.Inf(1)
+			}
+		}
+		switch {
+		case s == s.root:
+			cand.Freq, cand.known = local, counted
+		case counted && local == 0:
+			cand.Freq, cand.known = 0, parentKnown
+		case parentFreq == 0:
+			cand.Freq, cand.known = 0, parentKnown
+		default:
+			cand.Freq, cand.known = parentFreq*local, parentKnown && counted
+		}
+		if ssa.TooSeldom(cand.Freq, cand.known) {
+			// Made too seldom for the inliner to offer it.
+			return
+		}
+		q.push(cand)
+	}
+	var polyBuf [jitCallTargets]*jitWalkNode
 	for rpc, wi := range rc.Code {
 		switch wi.Op() {
 		case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW, bytecode.RCallWT, bytecode.RCallMWT:
 		default:
 			continue
 		}
-		pre, t, ok := jitInlineCall(&q, rpc, src)
+		pre, t, ok := jitInlineCall(&ctx, rpc, src)
 		if w.eager != jitWalkDerived {
-			return
+			return nestBuf, direct
 		}
 		if ok && t.n == 1 {
-			if pre, ok := jitInlineTarget(&q, src, pre, &t, 0); ok {
-				s.takeNode(r, pre.cl)
+			if pre, ok := jitInlineTarget(&ctx, src, pre, &t, 0); ok {
+				n := s.prepareNode(r, pre.cl)
+				if w.eager != jitWalkDerived {
+					return nestBuf, direct
+				}
+				if n != nil {
+					polyBuf[0] = n
+					enqueue(rpc, pre.construct, polyBuf[:1])
+				}
 			}
-		} else if pres, n, ok := jitInlinePolyOf(&q, src, pre, &t, ok); ok {
+		} else if pres, n, ok := jitInlinePolyOf(&ctx, src, pre, &t, ok); ok {
 			// A call of several, each that may be inlined (InlineTargets).
+			m := 0
 			for _, pre := range pres[:n] {
 				if pre.cl == nil {
 					continue
 				}
-				s.takeNode(r, pre.cl)
+				nd := s.prepareNode(r, pre.cl)
 				if w.eager != jitWalkDerived {
-					return
+					return nestBuf, direct
+				}
+				if nd != nil {
+					polyBuf[m] = nd
+					m++
 				}
 			}
+			enqueue(rpc, pre.construct, polyBuf[:m])
 		}
 	}
 	for _, f := range s.d.inline.loops {
 		l := s.d.calls.tg.learned
 		if f.i < len(l.nativeCalls) {
 			if cb := l.nativeCalls[f.i].callback(); cb != nil && cb.reg != nil {
-				s.takeNode(r, cb)
+				n := s.prepareNode(r, cb)
+				if w.eager != jitWalkDerived {
+					return nestBuf, direct
+				}
+				if n != nil && canRecurse {
+					if n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures {
+						if cs := s.gatherNode(r, n, s.depth+1); cs != nil {
+							direct = append(direct, cs)
+						}
+						if w.eager != jitWalkDerived {
+							return nestBuf, direct
+						}
+					}
+				}
 			}
 		}
 	}
@@ -558,42 +854,47 @@ func (s *jitSnapshot) discover(r *Runtime) {
 		for _, wi := range rc.Code {
 			if t, _ := jitCalledTemplate(rc, s.d.calls.cl, wi); t != nil {
 				t.fn.RegCode()
-				s.takeNode(r, t)
+				n := s.prepareNode(r, t)
+				if w.eager != jitWalkDerived {
+					return nestBuf, direct
+				}
+				if n != nil && canRecurse && (n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures) {
+					if cs := s.gatherNode(r, n, s.depth+1); cs != nil {
+						direct = append(direct, cs)
+					}
+					if w.eager != jitWalkDerived {
+						return nestBuf, direct
+					}
+				}
 			}
 		}
 	}
+	return nestBuf, direct
 }
 
-// takeNode makes cl a node of s's compile, a callee of s's an answer may
-// inline: its seen feedback taken (megaOf), the hints its program is
-// lowered of copied; and, where it may be asked -- not too long to inline
-// -- its snapshot gathered, of its register code alone. A callee
-// forwarding its arguments or parked has the compile's inline sites asked
-// on the runtime's goroutine (walkEager).
-func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
+// prepareNode prepares cl's lightweight walk node for deriveInline: its
+// seen feedback taken (megaOf), its arguments facts (argsOf), and the
+// hints its program is lowered of copied, without allocating or gathering
+// its snapshot until the inliner's budget admits it (gatherNode). A parked
+// callee has the compile's inline sites asked on the runtime's goroutine.
+func (s *jitSnapshot) prepareNode(r *Runtime, cl *closure) *jitWalkNode {
 	root := s.root
 	w := root.walk
 	n := w.fact(r, root, cl)
 	if n.taken || n.rc == nil {
-		return
+		return n
 	}
 	k := root.fb.keep()
 	if r.jitState().regParked[n.key] != nil {
 		root.walkEager(jitWalkParked)
-		return
+		return nil
 	}
 	n.taken = true
+	n.own = jitcompile.InlineSize(n.rc)
 	w.order = append(w.order, n)
 	n.megaOf(r, k)
 	n.argsOf()
 	_, n.h, n.cached = r.jitRegHintsCopy(cl, n.rc)
-	if n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures {
-		// Not refused by its register code wherever it is called
-		// (ssa.InlineSite's Inlineability), which the build checks before
-		// it makes the callee's feedback: one refused is not asked, nor
-		// are its calls discovered.
-		n.level = s.depth + 1
-	}
 	key := jitSnapCallee{cl: cl, fn: cl.fn, root: k}
 	if old := root.callees[key]; old != nil {
 		// Asked already, of a site the asking asked on the runtime's
@@ -602,8 +903,40 @@ func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
 		if old.p != nil {
 			n.prog = old.p
 		}
-		return
 	}
+	return n
+}
+
+// gatherNode allocates and gathers n's snapshot at depth, if not yet
+// gathered, returning it for discovery (or nil if already gathered or
+// refused by its register code).
+func (s *jitSnapshot) gatherNode(r *Runtime, n *jitWalkNode, depth int) *jitSnapshot {
+	if n == nil || n.rc == nil {
+		return nil
+	}
+	root := s.root
+	w := root.walk
+	if !(n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures) {
+		return nil
+	}
+	if n.s != nil {
+		// Already gathered: if it was gathered at max depth (deep) and is
+		// now reached shallower, allow discovery now.
+		if depth < n.s.depth {
+			n.s.depth = depth
+			n.level = depth
+			if n.s.d.inline.deep && depth < jitSnapInlineDepth() {
+				n.s.d.inline.deep = false
+				n.s.d.inline.derives = n.s.d.calls.tg.gathered
+				return n.s
+			}
+		}
+		return nil
+	}
+	cl := n.cl
+	k := root.fb.keep()
+	n.level = depth
+	key := jitSnapCallee{cl: cl, fn: cl.fn, root: k}
 	// Its snapshot and its feedback, one allocation.
 	x := &struct {
 		s  jitSnapshot
@@ -620,23 +953,20 @@ func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
 	cs.reg = &x.rs
 	n.s = cs
 	root.callees[key] = cs
-	if n.level == 0 {
-		return
-	}
 	cs.rf, cs.rc = f, n.rc
 	cs.askOnceReg(f)
 	cs.gather(f)
 	tg := &cs.d.calls.tg
 	if tg.gathered {
 		tg.late(f)
-		return
+		return cs
 	}
 	// Its calls' targets asked at its PCs (jitTargetsData's eager): lowered
 	// here, and asked at them what the worker does not derive.
 	r.jit.goroutineTimes.EagerLate++
 	p, err := r.jitRegLower(cl, n.rc, jitLowerInline)
 	if err != nil || ssa.NeverInlined(p) {
-		return
+		return nil
 	}
 	n.prog = p
 	f.p = p
@@ -644,6 +974,7 @@ func (s *jitSnapshot) takeNode(r *Runtime, cl *closure) {
 	cs.bind()
 	cs.askPCs(f, 0)
 	f.snapshotStatePCs(cs)
+	return nil
 }
 
 // walkEager marks s's compile's inline sites asked on the runtime's
@@ -773,8 +1104,11 @@ func finishInline(s *jitSnapshot) {
 	if w.missed {
 		t.CalleeMisses++
 	}
+	js.notGathered += w.notGathered
 	for _, n := range w.order {
-		t.GatheredCallees++
+		if n.s != nil {
+			t.GatheredCallees++
+		}
 		switch {
 		case n.decided:
 			t.TakenCallees++
@@ -989,22 +1323,41 @@ func (q jitInlineSnap) calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame
 	if fwd != nil {
 		panic(jitSnapMiss{snapInline, 0, q.s.depth})
 	}
-	return q.take(cl, p)
+	return q.take(cl, p, true)
 }
 
 func (q jitInlineSnap) madeOf(cl *closure, rc *bytecode.RegCode, p *ir.Program) ssa.Feedback {
-	return q.take(cl, p)
+	return q.take(cl, p, false)
 }
 
 // take is the feedback of cl's node, its snapshot, taken to inline as p:
 // at its first take, its program bound and its answers derived, where a
 // callee's are asked (nestReg) -- not for a program no site inlines
 // (ssa.NeverInlined) -- and no more after. Its depth is its gather's, no
-// more than any depth it is taken at.
-func (q jitInlineSnap) take(cl *closure, p *ir.Program) ssa.Feedback {
+// more than any depth it is taken at. A callee the walk prepared and did
+// not gather is none, not inlined, for a site whose callee the build
+// admits by its budget (late, an inline site's ssa.LateSite); any other
+// site's is a miss.
+func (q jitInlineSnap) take(cl *closure, p *ir.Program, late bool) ssa.Feedback {
 	n := q.w().node(cl, q.s.depth)
 	c := n.s
 	if c == nil {
+		if n.taken && !(n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && q.w().closures) {
+			// Refused by its register code (e.g. TooLarge): the build checks
+			// Inlineability before asking its feedback, as takeNode's level-0
+			// shell snapshot did without gathering.
+			return &jitRegSnapshot{s: &jitSnapshot{root: q.s.root, fb: &jitFeedback{fn: cl.fn, cl: cl}}}
+		}
+		if n.taken && late {
+			// Prepared, its snapshot never gathered: the walk's budget ran
+			// out before it (gatherNodes). The build does not inline it --
+			// what the walk gathered is what a background compile has to
+			// inline, and a compile on the spot asks the live state, which
+			// it may inline -- rather than building the whole compile again
+			// on the runtime's goroutine.
+			q.w().notGathered++
+			return nil
+		}
 		// Looked at, not taken: the gather's decision was otherwise.
 		q.w().missed = true
 		panic(jitSnapMiss{snapInline, 0, q.s.depth})

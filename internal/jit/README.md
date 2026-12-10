@@ -1197,7 +1197,31 @@ caches have seen taken into its learning, as an answer inlining it takes it
 inline, a snapshot of its own, gathered of its register code alone, nothing
 of it lowered, its calls asked so in turn as deep as the builder inlines
 (`ssa.InlineDepth`; a snapshot that deep is asked no inline site's
-question). What a function's register code alone decides of its inlining
+question) -- where the inliner's budget would take it. The calls of each
+snapshot gathered are candidates (`jitWalkCandidate`), taken in the
+inliner's own order (`ssa.InlineRank`: a small callee first, then the
+call's frequency over the callee's size, the loops holding it, a
+construction, the order offered), a call's frequency its count times its
+caller's (`compile.LoopNesting` where it has none counted), one made too
+seldom to inline offered not at all (`ssa.TooSeldom`, the inliner's own
+test), nor a callee the build refuses for its program where the walk has
+the program the asking lowered (`refusedByProgram`: `ssa.NeverInlined`,
+`ssa.InlineCalls`), and admitted by the inliner's own bounds (`jitWalkBudget`:
+`ssa.MaxInlineSmallTotal`, `MaxInlineTotal`, `MaxInlineAbsolute`,
+`InlineReserve`). A callee past the budget is a node, its facts taken for
+the derivation to offer it (`prepareNode`), but no snapshot of its own
+gathered (`gatherNode`); a loop's callback and a template of a closure the
+function makes are gathered as they are met. The walk does not see the
+callees the build turns away -- one whose program it refuses, a callee
+whose feedback does not hold -- which spend its budget all the same, so
+that it may run out before a callee the build would inline: the build
+does not inline that one, what a background compile has to inline being
+what its walk gathered (`jitInlineSnap`'s `take`, counted as "not
+inlined: not gathered" by `-jitreport`), where a compile on the spot,
+asking the live state, may. The walk had gathered every callee its calls
+reached, to the builder's depth: Web Tooling's typescript some 126,000 to
+158,000 callees' snapshots in a run, of which its builds took some 6,500
+to 7,800. What a function's register code alone decides of its inlining
 (`ir.Inlineability`, `compile.InlineabilityOf`) is one predicate the walk
 and the build both apply, as V8 decides a candidate's inlineability of its
 bytecode when it collects a call's candidates (js-inlining-heuristic.cc

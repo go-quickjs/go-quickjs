@@ -3610,7 +3610,29 @@ the bridge's own cost, below).
    Program's counted runs lost with each template, the JIT's fixed cost
    on a short first run, and Typescript's 11% more compiles.
 4. **Background compiles' preparation,** bounded by the inliner's own
-   budget in its order.
+   budget in its order. *Done.* The walk that gathers a background
+   compile's callees takes them in the inliner's order (`ssa.InlineRank`)
+   while the inliner's bounds admit them (`jitWalkBudget`), offering no
+   call the inliner finds too seldom (`ssa.TooSeldom`) nor a callee the
+   build refuses for a program the walk has (`refusedByProgram`); a
+   callee past the budget is prepared, not gathered, and the build does
+   not inline it ("not inlined: not gathered"). Counted with `-jitreport -jitbackground`
+   (three runs of Web Tooling's typescript): callees gathered 126,115 to
+   158,259 before, 10,263 to 10,814 after; taken 6,477 to 7,837 before,
+   5,828 to 6,068 after; 409 to 510 not inlined for want of a gather, no
+   compile missing a callee; Octane's suite 91 not inlined. V8-like:
+   TurboFan's serializer for concurrent compiles gathered what its
+   inlining would need and the inliner inlined nothing it lacked; here
+   the walk gathers by the inliner's own order and bounds, which the
+   callees the build turns away for their programs spend too, so that it
+   may stop short of one the build would inline. The goroutine's time
+   preparing and the compiles' cost are to be measured as it lands.
+   Open: some 8% of typescript's background inlines not made for want
+   of a gather (409 to 510 of some 6,000), which the walk could reach
+   only by deciding as the build does, of the build's own program of
+   each callee and the site's resolved answer -- the runtime's programs
+   lowered for inlining are not the build's, and judged by them the walk
+   refused 343 callees the builds took. Left: item 13.
 5. **Calls native code still leaves to Go:** *Done.* The plain
    handlers' `new_w` enters an optimized base constructor by the bridge,
    its object made first, as the owned handlers' does; a construction's
@@ -3805,6 +3827,13 @@ the bridge's own cost, below).
     are to be kept apart from each other's changes, the root fix is the
     uses walk split out of `allocate`, its closures (`use`, `spend`,
     `laterState`, `member`, `useState`) made a state's methods.
+13. **A snapshot's questions six callees deep:** a background compile's
+    snapshot misses a question its build asks of a callee six callees
+    deep -- Intrinsic(4) in MakeNewWorld, Intrinsic(15) in renderScene,
+    of Octane's 738 functions (`TestJITSnapshotOfNoProgram` with
+    `QUICKJS_JIT_CORPUS`) -- and the compile is built on the runtime's
+    goroutine, as it had been before item 4's walk was bounded; why the
+    gather leaves that question unasked is to be found.
 
 Parked, with why:
 

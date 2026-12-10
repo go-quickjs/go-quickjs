@@ -354,6 +354,7 @@ var (
 	reUnloop  = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
 	reUnwound = regexp.MustCompile(`^  jit: levels Go unwound run as frames of the native loop: (\d+) finished, (\d+) resumed`)
 	reJudged  = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
+	reGather  = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
 	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
 	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
 	reMore    = regexp.MustCompile(`^    \.\.\. \d+ more compiled`)
@@ -429,6 +430,10 @@ func parseFile(b bench, path string) *report {
 			if w := reWentOn.FindStringSubmatch(l); w != nil {
 				r.counters["went on natively at their loop"] += num(w[1])
 			}
+			continue
+		}
+		if m := reGather.FindStringSubmatch(l); m != nil {
+			r.counters["not inlined: not gathered"] += num(m[1])
 			continue
 		}
 		if m := reInlined.FindStringSubmatch(l); m != nil {

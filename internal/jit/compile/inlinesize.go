@@ -82,6 +82,62 @@ func regLoops(rc *bytecode.RegCode) bool {
 	return false
 }
 
+// LoopNesting fills out (grown or reused to len(rc.Code)) with the number of
+// loops holding each register pc in rc: a loop is a header targeted by a
+// backward edge and the code from it to the furthest such edge, matching
+// ssa's loopNesting.
+func LoopNesting(rc *bytecode.RegCode, out []int32) []int32 {
+	n := len(rc.Code)
+	if cap(out) < n {
+		out = make([]int32, n)
+	} else {
+		out = out[:n]
+		clear(out)
+	}
+	if n == 0 {
+		return out
+	}
+	// First pass: find the furthest back-edge end for each header.
+	var sbuf [4]int
+	anyBack := false
+	for pc := range rc.Code {
+		var succs []int
+		if rc.Typed {
+			succs = typedSuccessors(rc, pc)
+		} else {
+			succs = regSuccessorsInto(rc, pc, rc.Code[pc], sbuf[:0])
+		}
+		for _, t := range succs {
+			if t >= 0 && t <= pc {
+				if int32(pc+1) > out[t] {
+					out[t] = int32(pc + 1)
+				}
+				anyBack = true
+			}
+		}
+	}
+	if !anyBack {
+		return out
+	}
+	// Second pass: convert header end-marks into loop nesting depths.
+	ends := make([]int32, n)
+	for pc, end := range out {
+		if end != 0 {
+			ends[end-1]++
+		}
+		out[pc] = end
+	}
+	open := int32(0)
+	for pc := range out {
+		if out[pc] != 0 {
+			open++
+		}
+		out[pc] = open
+		open -= ends[pc]
+	}
+	return out
+}
+
 // InlineSize is the size of register code rc in the unit inlining's
 // bounds count (ssa's maxInline): the bytes of V8's bytecode for the same
 // function, which V8's inlining bounds count, estimated operation by
