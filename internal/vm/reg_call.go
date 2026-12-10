@@ -524,14 +524,18 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 		}
 	}
 	if e.kind == regCallNative|regCallThrough {
-		// The built-in's call of the instruction one register on, the
-		// arguments one fewer (regNative), its value R[B].
-		wb := base - int(w.A())
-		ws := bytecode.MakeR(w.Op(), w.X()-1, w.A()+1, w.B(), w.C())
-		if err := r.regNative(o, ws, wb); err != nil {
+		// The built-in's call of the window one register on, the
+		// arguments one fewer (regNative), its value left in the window's
+		// first register, which the call's caller writes to R[B]: the
+		// window need not be the frame's register A -- a call Go makes for
+		// native code puts it past the stack's top (jitRegGoCallMade),
+		// where base less A plus B had named another of the frame's
+		// registers, which native code reads again from its slot.
+		ws := bytecode.MakeR(w.Op(), w.X()-1, 1, 0, w.C())
+		if err := r.regNative(o, ws, base); err != nil {
 			return Undefined, err, true
 		}
-		return r.stack[wb+int(w.B())], nil, true
+		return r.stack[base], nil, true
 	}
 	nb := base + 1
 	switch e.kind &^ regCallThrough {

@@ -352,3 +352,43 @@ func regCompileARM64(t *testing.T, r *Runtime) (fns, windows, inlined int) {
 	}
 	return fns, windows, inlined
 }
+
+// A call of a built-in through Function.prototype.call that Go makes for
+// native code (jitRegGoCallMade) has its window past the stack's top, not
+// at the calling frame's register A. The call through took the frame's
+// window to be its window less A and wrote the built-in's value to the
+// frame's register B from there (regCallThrough): here into k's register,
+// which the loop, entered at its header, reads from its slot at every
+// turn -- acc and k came out of the third run as 0 and toString's
+// "[object Array]".
+func TestJITGoCallThroughWritesNoRegister(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	rts := regNativeRuntimes(t, `var arr = [1, 2, 3];
+		function run(n) {
+			var s = "";
+			var d0 = 0, d1 = 1, d2 = 2, d3 = 3;
+			var k = n & 7, acc = 0;
+			for (var i = 0; i < n; i++) {
+				s = Object.prototype.toString.call(arr);
+				acc = (acc + k + String(s).length) | 0;
+			}
+			return acc + ":" + k;
+		}`)
+	for round := range 3 {
+		var got [2]string
+		for i, r := range rts {
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("run"))
+			v, err := r.Call(fn, Undefined, []Value{Float(float64(5000 + round))})
+			got[i] = regNativeShow(r, v, err)
+		}
+		if got[0] != got[1] {
+			t.Fatalf("round %d: with the JIT %q, without %q", round, got[0], got[1])
+		}
+	}
+	if rts[0].RegNativeStats().Entries == 0 {
+		t.Fatal("no native code entered")
+	}
+}
