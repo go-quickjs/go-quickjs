@@ -672,7 +672,7 @@ func (f *jitRegFeedback) accessorInline(callee *Object, cl *closure, write bool)
 	r := f.fb.r
 	argc := jitB2i(write)
 	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || callee.fn().arrow || cl.fn == f.fb.fn || cl.fn == f.fb.keep().fn ||
-		r.jitNoInlined(cl.fn) || cl.reg.args {
+		r.jitNoInlined(cl.fn) || cl.reg.args || r.jitMegaGetter(cl) {
 		return ssa.InlineSite{}, false
 	}
 	p, err := f.fb.r.jitRegLower(cl, cl.reg.rc, jitLowerInline)
@@ -2081,6 +2081,11 @@ func (r *Runtime) jitMegaGetter(cl *closure) bool {
 // c, with l what its code learned: the runtime's, or a snapshot's entry
 // made for a callee that has none (jit_snapwalk.go).
 func (r *Runtime) jitMegaGetterIn(cl *closure, c *regCode, l *jitEntry) bool {
+	if l != nil && len(l.keyedGetters) != 0 {
+		// An element read that met a getter by its name, which Go calls:
+		// inlined, it left native code at each call (keyedGetters).
+		return true
+	}
 	for rpc, w := range c.rc.Code {
 		if op := w.Op(); op != bytecode.RGetProp {
 			continue

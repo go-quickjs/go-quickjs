@@ -525,6 +525,12 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		l.typedReads = append(l.typedReads, pc)
 	case o.IsObject() && (k.IsString() || k.IsNumber() && jitKeyedClass(o.Object())):
 		if _, ok := r.jitKeyedRead(o, k); !ok {
+			if !slices.Contains(l.keyedGetters, pc) && r.jitKeyedGetter(o.Object(), k) {
+				// A getter's: the function is inlined no more where it is
+				// (jitMegaGetter).
+				l.keyedGetters = append(l.keyedGetters, pc)
+				return true
+			}
 			return false
 		}
 		l.keyedReads = append(l.keyedReads, pc)
@@ -532,6 +538,35 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		return false
 	}
 	return true
+}
+
+// jitKeyedGetter reports whether o's property named by k, a string, is a
+// getter's, on o or up its chain: the first object that has the name
+// has it as an accessor.
+func (r *Runtime) jitKeyedGetter(o *Object, k Value) bool {
+	if !k.IsString() {
+		return false
+	}
+	n, err := r.toPropertyName(k)
+	if err != nil {
+		return false
+	}
+	a, ok := n.atom, n.hasAtom
+	if !ok {
+		a, ok = r.atoms.lookup(n.name)
+	}
+	if !ok || a.IsIndex() {
+		return false
+	}
+	for h, depth := o, 0; h != nil && depth <= maxChainDepth; h, depth = h.proto(), depth+1 {
+		if !shapeClass(h.class) || r.ensureShape(h) == nil {
+			return false
+		}
+		if j := h.findOwn(a); j >= 0 {
+			return h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) == propAccessor
+		}
+	}
+	return false
 }
 
 // jitRegStringAddSeen learns, at a deoptimization of register code at

@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -289,5 +290,74 @@ func TestJITAddAccessorCase(t *testing.T) {
 	jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[0], fn: get})
 	if !jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[1], fn: other}) || !q.mega {
 		t.Fatalf("a second getter: not megamorphic")
+	}
+}
+
+// TestJITReexportedGetterNotInlinedWhereItLeaves runs a module's re-export of
+// a re-export -- each name a getter of the outer exports reading the inner
+// exports by its name, whose property is a getter too, as a CommonJS
+// bundle's re-exports are -- read as a method at two sites in a loop,
+// against the interpreter. The outer getter, inlined, met the inner getter
+// at its element read, which Go calls, and left native code there at each
+// call until its sites settled; once that read has met a getter
+// (keyedGetters) the getter is called, not inlined, Go calling the inner
+// getter from it, and the warm loop leaves native code nowhere.
+func TestJITReexportedGetterNotInlinedWhereItLeaves(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+		var gen = {}
+		for (let i = 0; i < 200; i++) gen["k" + i] = function (x) { return x + i }
+		var inner = {}
+		Object.keys(gen).forEach(function (key) {
+			Object.defineProperty(inner, key, { enumerable: true, get: function () { return gen[key] } })
+		})
+		var outer = {}
+		Object.keys(inner).forEach(function (key) {
+			Object.defineProperty(outer, key, { enumerable: true, get: function () { return inner[key] } })
+		})
+		function use(n) { let s = 0; for (let i = 0; i < n; i++) { s += outer.k5(i); s += outer.k7(i) } return s }`
+	ref := newTestRuntime(t, Config{})
+	defer ref.Close()
+	if _, err := ref.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	want, err := ref.Run(compileForTest(t, `use(2000)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	r.SetJITWarmUp(1, 1)
+	r.SetJITReport(true)
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	for range 40 {
+		if _, err := r.Run(compileForTest(t, `use(500)`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st0 := r.RegNativeStats()
+	got, err := r.Run(compileForTest(t, `use(2000)`))
+	if err != nil || got.Number() != want.Number() {
+		t.Fatalf("use(2000) = %v, %v; want %v", got, err, want)
+	}
+	st1 := r.RegNativeStats()
+	left := uint64(0)
+	for why, n := range st1.Ended {
+		if strings.HasPrefix(why, "inlined callee left") {
+			left += n
+		}
+	}
+	// Its leavings, over every run: at most while the read learns. They
+	// had been 62.
+	if left > jitInlineExits {
+		t.Errorf("the inlined getter left native code %d times, want at most %d", left, jitInlineExits)
+	}
+	if n := st1.HostOps["get_method_w"] - st0.HostOps["get_method_w"] + st1.HostOps["get_index"] - st0.HostOps["get_index"]; n != 0 {
+		t.Errorf("the warm loop left native code %d times, want 0", n)
 	}
 }

@@ -74,6 +74,11 @@ type jitLearned struct {
 	stringReads []int32
 	keyedReads  []int32
 	keyedWrites []int32
+	// keyedGetters are the element reads, by PC, that met an object's
+	// property by its name that is a getter's, which Go calls: a callee
+	// with one is not inlined (jitMegaGetter), its read leaving native
+	// code in the inlined frame at each call.
+	keyedGetters []int32
 	// regHints are, for register code, the hints its lowerings are made
 	// with, by register pc (jitRegLower): the additions that met strings,
 	// and the element reads made as numbers that met what is none
