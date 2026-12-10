@@ -73,6 +73,9 @@ const (
 	VirtualBase      = 0xFFF9000000000000
 	VirtualHomeShift = 16
 	VirtualFields    = 1
+	// VirtualArray marks a VirtualWord whose unmade object is a dense Array
+	// (ClassArray) of length w&(VirtualArray-1) rather than a plain Object.
+	VirtualArray = 1 << 15
 )
 
 // VirtualWord is the word naming the object at home with fields
@@ -81,13 +84,24 @@ func VirtualWord(home, fields int) uint64 {
 	return VirtualBase | uint64(home)<<VirtualHomeShift | uint64(fields)
 }
 
+// VirtualArrayWord is the word naming the dense array at home with length
+// elements.
+func VirtualArrayWord(home, length int) uint64 {
+	return VirtualBase | uint64(home)<<VirtualHomeShift | VirtualArray | uint64(length)
+}
+
 // IsVirtualWord reports whether w is a VirtualWord, and which: its home
-// and how many properties it has.
+// and how many properties (or elements, for a virtual array) it has.
 func IsVirtualWord(w uint64) (home, fields int, ok bool) {
 	if w&^(1<<(2*VirtualHomeShift)-1) != VirtualBase {
 		return 0, 0, false
 	}
-	return int(w >> VirtualHomeShift & (1<<VirtualHomeShift - 1)), int(w & (1<<VirtualHomeShift - 1)), true
+	return int(w >> VirtualHomeShift & (1<<VirtualHomeShift - 1)), int(w & (VirtualArray - 1)), true
+}
+
+// IsVirtualArray reports whether virtual word w names a dense array.
+func IsVirtualArray(w uint64) bool {
+	return w&VirtualArray != 0
 }
 
 // Record is an exit's instruction to Go for one slot, which native code

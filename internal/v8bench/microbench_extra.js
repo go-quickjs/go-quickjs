@@ -6449,3 +6449,65 @@ function closure_tiny_call(n)
     global_res = s;
     return n;
 }
+
+/* small fixed-size arrays that do not escape: a tuple returned from an
+   inlined helper, dynamic-index selection on a pair, new Array(n) / new
+   Array(a, b) filled and read at constant indices, and partial escape on
+   a rare branch */
+function extra_array_pair(a, b)
+{
+    return [a + b, a - b];
+}
+
+function escape_array_pair(n)
+{
+    var j, p, s = 0;
+    for (j = 0; j < n; j++) {
+        p = extra_array_pair(j, 3);
+        s += p[0] + p[1];
+    }
+    global_res = s;
+    return n;
+}
+
+function escape_array_select(n)
+{
+    var j, p, s = 0;
+    for (j = 0; j < n; j++) {
+        p = [j, j ^ 7];
+        s += p[j & 1];
+    }
+    global_res = s;
+    return n;
+}
+
+function escape_array_new(n)
+{
+    var j, a, b, s = 0;
+    for (j = 0; j < n; j++) {
+        a = new Array(4);
+        a[0] = j;
+        a[1] = j + 1;
+        a[2] = j + 2;
+        a[3] = j + 3;
+        b = new Array(a[0], a[3]);
+        s += b[0] + b[1] + a[1] + a[2];
+    }
+    global_res = s;
+    return n;
+}
+
+var extra_escape_box = { kept: null };
+
+function escape_array_rare(n)
+{
+    var j, a, s = 0, box = extra_escape_box;
+    for (j = 0; j < n; j++) {
+        a = [j, j & 7];
+        s += a[0] + a[1];
+        if ((j & 1023) == 0)
+            box.kept = a;
+    }
+    global_res = s + box.kept[0];
+    return n;
+}

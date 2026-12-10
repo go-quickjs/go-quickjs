@@ -115,7 +115,7 @@ func TestJITProtoElementsMidLoop(t *testing.T) {
 					regBothMarkingNative(t, func(t *testing.T) {
 						want, plain := "", ""
 						for _, tier := range protoElementsTiers {
-							got, noBreak := protoElementsRun(t, src, tier, way, b.name, !strings.Contains(m.name, "store") && m.name != "arraysite", m.name == "arraysite")
+							got, noBreak := protoElementsRun(t, src, tier, way, !strings.Contains(m.name, "store") && m.name != "arraysite")
 							if tier == "interp" {
 								want, plain = got, noBreak
 								// The element is seen: a read reads it, a push
@@ -143,12 +143,11 @@ func TestJITProtoElementsMidLoop(t *testing.T) {
 // runs over the dummies, then run once with the prototype at turn 150 --
 // and returns that run's answer, with its calls of the accessors, and
 // that of a run over the dummies alone in the same tier before. In the
-// optimizing tier, work's code depends on the no-elements protector where
-// its body, body, pushes or stores, and the break invalidates it; builtin
-// says the mutation is a built-in's (defineProperty, setPrototypeOf), from
-// whose call a native callee returns to the code's lazy exit; arrays says
-// the dummies the mutation stores into are arrays.
-func protoElementsRun(t *testing.T, src, tier, way, body string, builtin, arrays bool) (got, noBreak string) {
+// optimizing tier, work's code depends on the no-elements protector and
+// the break invalidates it; builtin says the mutation is a built-in's
+// (defineProperty, setPrototypeOf), from whose call a native callee
+// returns to the code's lazy exit.
+func protoElementsRun(t *testing.T, src, tier, way string, builtin bool) (got, noBreak string) {
 	t.Helper()
 	cfg := Config{}
 	switch tier {
@@ -201,12 +200,13 @@ func protoElementsRun(t *testing.T, src, tier, way, body string, builtin, arrays
 		if way == "inlined" && !slices.Contains(inl, "brk") {
 			t.Fatalf("optimized: work's code inlined %v, not brk", inl)
 		}
-		// A push or a store past the end leaves the prototypes unchecked:
-		// the code depends on the protector -- so does a store into the
-		// dummies, arrays, where work's code makes it, its own or inlined.
-		dep := body != "read" || arrays && way != "callee"
-		if e.code.NoElements() != dep {
-			t.Fatalf("optimized: work's code depends on the no-elements protector: %v, want %v", e.code.NoElements(), dep)
+		// Every body's code leaves the prototypes unchecked for what it
+		// does to an array -- a push, a store past the end, a has-check, or
+		// a read of a hole of an array escape analysis leaves unmade (read's
+		// a[3] and c[0], undefined) -- so work's code depends on the
+		// no-elements protector for every body.
+		if !e.code.NoElements() {
+			t.Fatalf("optimized: work's code depends on the no-elements protector: false, want true")
 		}
 		if way == "callee" && slices.Contains(inl, "brk") {
 			t.Fatalf("optimized: work's code inlined brk")
@@ -217,7 +217,7 @@ func protoElementsRun(t *testing.T, src, tier, way, body string, builtin, arrays
 		breaks, lazy = r.jit.depBreaks, r.jit.lazyExits
 	}
 	got = run("work(200, at150) + ',' + calls")
-	if tier == "optimized" && (body != "read" || arrays && way != "callee") {
+	if tier == "optimized" {
 		// The break invalidated work's code; where a callee the code called
 		// natively broke it in a built-in it called natively, the callee
 		// returned to the code's lazy exit. A store the callee makes

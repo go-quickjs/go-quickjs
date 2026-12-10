@@ -516,7 +516,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, core: c.core}, nil
 }
 
@@ -1825,7 +1825,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.B(it.l1)
 	case a64ColdMarkingTake:
 		c.a.Bind(it.l0)
-		if it.site.Literal && it.site.Argc != 0 {
+		if it.site.Literal && it.site.Argc != 0 || it.site.Alloc && it.site.Argc >= 2 {
 			c.arrayElements(it.v, it.site, true)
 		}
 		c.poolTakeMarking(it.v, it.site)
@@ -4632,7 +4632,11 @@ func (c *a64Compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite) {
 // again from the pool at each, and the length set.
 func (c *a64Compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
 	vs := int32(c.enc.ValueSize)
-	for i, x := range v.Args {
+	args := v.Args
+	if !site.Literal {
+		args = v.Args[len(v.Args)-site.Argc:]
+	}
+	for i, x := range args {
 		var w arm64.Reg
 		if remat(x) {
 			c.materialize(x, a64A)
@@ -4673,7 +4677,7 @@ func (c *a64Compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool
 	} else {
 		c.a.FMovFromF(a64C, a64F2)
 	}
-	c.movImm(a64B, uint64(len(v.Args)))
+	c.movImm(a64B, uint64(len(args)))
 	c.a.Store(a64C, c.enc.ObjectElems+8, a64B)
 }
 
@@ -5382,7 +5386,11 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	if site.Alloc || site.Receiver {
 		join := c.markingTake(v, site)
-		c.poolTake(v, site)
+		if site.Alloc && site.Argc >= 2 {
+			c.arrayLiteral(v, site)
+		} else {
+			c.poolTake(v, site)
+		}
 		c.a.Bind(join)
 		if site.Alloc && site.Argc == 1 {
 			c.allocLength(v, v.Args[len(v.Args)-1])

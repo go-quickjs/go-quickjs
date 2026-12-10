@@ -183,6 +183,7 @@ var microWork = []struct {
 	{"set_proto_fresh", 524288}, {"class_factory", 131072}, {"subclass_fresh", 131072},
 	{"scope_chain", 524288}, {"construct_new_target", 524288},
 	{"escape_accumulate", 16384}, {"escape_accumulate_long", 16384}, {"escape_join", 2097152}, {"escape_rare", 2097152},
+	{"escape_array_pair", 2097152}, {"escape_array_select", 2097152}, {"escape_array_new", 1048576}, {"escape_array_rare", 2097152},
 	{"literal_sites_read", 2097152}, {"literal_sites_branch", 2097152}, {"literal_sites_spill", 1048576},
 	{"carried_short", 8192}, {"carried_long", 32}, {"carried_fresh", 64}, {"carried_fresh_long", 1},
 	{"carried_exit_3000", 256}, {"carried_exit_500", 2048}, {"carried_exit_100", 8192}, {"carried_exit_20", 32768},

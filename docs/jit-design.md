@@ -3688,6 +3688,30 @@ the bridge's own cost, below).
       slots of one frame; here the frame's values are in the VM's
       stack, the context's spills and its keep cells, which the
       description names instead.
+    - *Arrays in escape analysis:* an array of a length known when
+      compiling, as above, left unmade while its uses are reads and
+      stores at constant indexes within its length, its length, reads
+      of an array of one or two elements at any index, and frame states;
+      a hole read as undefined under the no-elements protector; made at
+      the exits that need it, holes included, and where it escapes,
+      partly where it escapes on a path alone.
+
+    *Done.* Measured with items 2 and 5, on an AMD Ryzen Threadripper
+    PRO 9985WX (placements, `-k 4 -parallel`, against 94d399805): the
+    V8 suite with the JIT 3.2% faster (DeltaBlue 8.7%, EarleyBoyer
+    7.1%, Splay 4.1%, Richards 3.2%), without it 0.6%; Octane with the
+    JIT 1.2% (DeltaBlue 8.8%, PdfJS 8.5%, Richards 5.9%, EarleyBoyer
+    5.7%, Gameboy 3.5%, Box2D 2.7%, Typescript 2.0%); Are We Fast Yet
+    with the JIT 1.7% (Json 5.2%, Bounce 4.8%, Towers 3.3%, CD 2.5%,
+    Havlak 2.4%, List 2.3%); ssr with the JIT 14.6% (`Render` 19.2%,
+    `FirstRender` 2.6%); Web Tooling with the JIT 8.5% (babylon 62.3%,
+    prettier 22.8%, source-map 12.5%, uglify-js 10.1%), without it
+    1.1%; the micro-benchmarks' geomean 0.971 (`array_fresh_pair` 77.4
+    to 1.7 ns, `array_fresh_param` 38.8 to 0.9 ns; the arrays' own
+    `escape_array_*` rows 1.0 to 1.6 ns with the JIT, 62 to 266 ns
+    without); compiles (`-jitcompile 30`) PdfJS 0.4% and Mandreel 1.3%
+    and Gameboy 1.1% longer, zlib 5.8% shorter. To be timed again on
+    the project's Ryzen 5 3600 as it lands.
 
 11. **A register held across a loop's calls for a value the loop
     never reads:** the scan gives a free register to such a value,

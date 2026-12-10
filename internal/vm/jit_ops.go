@@ -279,7 +279,7 @@ func (r *Runtime) jitRegAllocSeen(f *frame, c *regCode, e *jitRegEntry, rpc int,
 // registers as it found them.
 func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecode.RInstr, o *Object, n Value) bool {
 	argc := int(w.X())
-	if argc > 1 {
+	if argc > 16 {
 		return false
 	}
 	room := 0
@@ -290,6 +290,8 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 		if room = jitArrayRoom(n.num); room == 0 {
 			return false
 		}
+	} else if argc >= 2 {
+		room = jitArrayRoom(float64(argc))
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
 	for _, x := range l.nativeCalls {
@@ -298,7 +300,7 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 		}
 	}
 	pool := r.jitNewPool(o)
-	if argc == 1 {
+	if argc >= 1 {
 		pool = r.jitNewArrayPool(o, room)
 	}
 	l.nativeCalls = append(l.nativeCalls, jitInline{pc: int32(rpc), obj: jitWeakObjOf(o), pool: pool})
@@ -308,8 +310,10 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 
 // regAllocSite is the construction new_w w makes with the realm's Array
 // natively from a pool (jitRegAllocSeen, ssa.CallSite's Alloc): new
-// Array(), or new Array(n) of a length its pool's arrays have room for; any
-// other, and any other function, Go's after an exit.
+// Array(), new Array(n) of a length its pool's arrays have room for, or
+// new Array(a, b, ...) of up to 16 elements, its arguments, where they
+// have room for them; any other, and any other function, Go's after an
+// exit.
 func (f *jitRegFeedback) regAllocSite(rpc int, w bytecode.RInstr, argc int) (ssa.CallSite, bool) {
 	q := f.callCtx()
 	return q.allocSite(rpc, w, argc)
@@ -319,7 +323,7 @@ func (f *jitRegFeedback) regAllocSite(rpc int, w bytecode.RInstr, argc int) (ssa
 func (q *jitCallCtx) allocSite(rpc int, w bytecode.RInstr, argc int) (ssa.CallSite, bool) {
 	src := q.src
 	l := src.learned()
-	if w.Op() != bytecode.RNewW || argc > 1 || l == nil {
+	if w.Op() != bytecode.RNewW || argc > 16 || l == nil {
 		return ssa.CallSite{}, false
 	}
 	arrayCtor := src.realm().arrayCtor
@@ -328,13 +332,14 @@ func (q *jitCallCtx) allocSite(rpc int, w bytecode.RInstr, argc int) (ssa.CallSi
 		if int(x.pc) != rpc || x.cl.set() || x.forEach || x.pool == nil || !x.obj.is(arrayCtor) || src.allocHidden(i, x) {
 			continue
 		}
-		if argc == 1 && src.poolRoom(x.pool) == 0 {
+		if argc == 1 && src.poolRoom(x.pool) == 0 || argc >= 2 && src.poolRoom(x.pool) < uint64(argc) {
 			return ssa.CallSite{}, false
 		}
 		k := src.keep()
 		k.holders, k.pools = append(k.holders, arrayCtor), append(k.pools, x.pool)
 		return ssa.CallSite{Callee: uintptr(unsafe.Pointer(arrayCtor)), ThisSlot: -1,
-			Pool: uintptr(unsafe.Pointer(x.pool)), Alloc: true, Argc: argc}, true
+			Pool: uintptr(unsafe.Pointer(x.pool)), Alloc: true, Array: true,
+			PoolRoom: uint8(min(src.poolRoom(x.pool), 255)), Argc: argc}, true
 	}
 	return ssa.CallSite{}, false
 }

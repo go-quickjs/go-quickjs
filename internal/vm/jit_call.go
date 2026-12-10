@@ -1537,6 +1537,8 @@ func (r *Runtime) jitRegSeedConstruct(l *jitEntry, rpc int32, o *Object, argc in
 	if o == r.proto.arrayCtor {
 		if argc == 0 {
 			l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, obj: jitWeakObjOf(o), pool: r.jitNewPool(o)})
+		} else if argc >= 2 && argc <= 16 {
+			l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, obj: jitWeakObjOf(o), pool: r.jitNewArrayPool(o, jitArrayRoom(float64(argc)))})
 		}
 		return
 	}

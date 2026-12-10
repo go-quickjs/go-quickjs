@@ -996,6 +996,41 @@ type InlineCache struct {
 	Str *string
 }
 
+// SharedElem is one constant element of a shared array literal (RNewArrayK):
+// either an immediate value Val or a constant cell address Cell (for strings
+// and BigInts).
+type SharedElem struct {
+	Val  ir.Value
+	Cell uint64
+}
+
+type sharedElemEntry struct {
+	v     *Value
+	elems []SharedElem
+}
+
+// SetSharedElems records the constant elements of a shared array literal v
+// on f (kept off InlineCache so ordinary ICs stay small).
+func (f *Func) SetSharedElems(v *Value, elems []SharedElem) {
+	for i := range f.sharedElems {
+		if f.sharedElems[i].v == v {
+			f.sharedElems[i].elems = elems
+			return
+		}
+	}
+	f.sharedElems = append(f.sharedElems, sharedElemEntry{v: v, elems: elems})
+}
+
+// SharedElems returns the constant elements of a shared array literal v, if any.
+func (f *Func) SharedElems(v *Value) []SharedElem {
+	for i := range f.sharedElems {
+		if f.sharedElems[i].v == v {
+			return f.sharedElems[i].elems
+		}
+	}
+	return nil
+}
+
 // ConstString is the string v, a string constant's cell (OpConstCell), holds
 // (InlineCache's Str), if it is known.
 func (v *Value) ConstString() (string, bool) {
@@ -1480,6 +1515,11 @@ type Func struct {
 	// writable, with room, the prototypes with those shapes and no
 	// elements. Zero where Go appends (AppendFeedback).
 	ArrayProtos [2]Holder
+	// NoElements records that an optimization (such as array escape
+	// analysis reading or writing a hole) depends on the realm's
+	// no-elements protector.
+	NoElements  bool
+	sharedElems []sharedElemEntry
 	// CellsBack says the cells of the code's captured locals, which a
 	// native call's frame takes from CellsPool at its entries (GoCells),
 	// CellsCount of them, go back to the pool once it returns natively:

@@ -39,10 +39,18 @@ func (fb *jitFeedback) VirtualRoot(pool uintptr) (uintptr, uintptr, bool) {
 	var proto *Object
 	switch {
 	case src.ctor != nil:
+		if src.ctor == fb.r.proto.arrayCtor {
+			proto = fb.r.proto.array
+			root = rootIn(fb.r.shapes, ClassArray, proto)
+			break
+		}
 		var ok bool
 		if proto, root, _, ok = fb.r.jitConstructLayout(src.ctor); !ok {
 			return 0, 0, false
 		}
+	case src.array && src.lit == nil && src.tmpl.template() == nil:
+		proto = fb.r.proto.array
+		root = rootIn(fb.r.shapes, ClassArray, proto)
 	case src.root != nil && !src.array && src.lit == nil && src.tmpl.template() == nil:
 		root, proto = src.root, (*Object)(p.Proto)
 	}

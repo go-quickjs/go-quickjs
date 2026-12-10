@@ -1,6 +1,7 @@
 package ssa
 
 import (
+	"math"
 	"math/bits"
 	"slices"
 
@@ -104,11 +105,17 @@ func askVirtualRoots(f *Func, fb Feedback) {
 	}
 }
 
-// poolTake is v's call, if v takes an object from a pool that escape
-// analysis may leave unmade: an object literal's, or a construction's
-// receiver whose constructor the code inlines. Its operands are not looked
-// at, which candidates' tests add, so that what the build asks of covers
-// every take the optimization finds.
+// maxVirtualArrayLen is the longest fixed-size array escape analysis
+// takes for a candidate: each element is a value the code holds, in a
+// register or a spill slot, and each exit's state names them all.
+const maxVirtualArrayLen = 16
+
+// poolTake is v's call, if v takes an object or array from a pool that
+// escape analysis may leave unmade: an object literal's, a construction's
+// receiver whose constructor the code inlines, or a fixed-size array
+// literal or new Array(...) take. Its operands are not looked at, which
+// candidates' tests add, so that what the build asks of covers every take
+// the optimization finds.
 func poolTake(v *Value) *CallSite {
 	if v.Op != OpCall || len(v.Calls()) != 1 {
 		return nil
@@ -117,10 +124,118 @@ func poolTake(v *Value) *CallSite {
 	if site.Pool == 0 {
 		return nil
 	}
-	if site.Literal && site.Alloc && site.Argc == 0 && !site.Shared || site.Receiver && !site.Derived && site.Parent == 0 && site.Via == 0 {
+	if site.Literal && site.Alloc && !site.Array && site.Argc == 0 && !site.Shared ||
+		site.Receiver && !site.Derived && site.Parent == 0 && site.Via == 0 ||
+		site.Array && site.Alloc && site.Argc <= maxVirtualArrayLen {
 		return site
 	}
 	return nil
+}
+
+// constArrayLen returns the compile-time constant length of new Array(n) if
+// v is an integer constant in [0, maxVirtualArrayLen].
+func constArrayLen(v *Value) (int, bool) {
+	var bits uint64
+	switch v.Op {
+	case OpConst:
+		if v.Const.Kind != ir.Number {
+			return 0, false
+		}
+		bits = v.Const.Bits
+	case OpBoxF64:
+		a := v.Args[0]
+		switch a.Op {
+		case OpConstF64:
+			bits = a.Const.Bits
+		case OpConstI32:
+			n := int(int32(uint32(a.Const.Bits)))
+			return n, n >= 0 && n <= maxVirtualArrayLen
+		case OpI32ToF64:
+			if a.Args[0].Op == OpConstI32 {
+				n := int(int32(uint32(a.Args[0].Const.Bits)))
+				return n, n >= 0 && n <= maxVirtualArrayLen
+			}
+			return 0, false
+		case OpU32ToF64:
+			if a.Args[0].Op == OpConstI32 {
+				n := uint32(a.Args[0].Const.Bits)
+				return int(n), n <= maxVirtualArrayLen
+			}
+			return 0, false
+		default:
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	f := math.Float64frombits(bits)
+	if f != math.Trunc(f) || !(f >= 0 && f <= maxVirtualArrayLen) {
+		return 0, false
+	}
+	return int(f), true
+}
+
+// constElemIndex returns the compile-time constant non-negative integer
+// array element index for key, if known.
+func constElemIndex(v *Value) (int, bool) {
+	switch v.Op {
+	case OpConstF64:
+		f := math.Float64frombits(v.Const.Bits)
+		if f != math.Trunc(f) || !(f >= 0 && f < 1<<32) {
+			return 0, false
+		}
+		return int(uint32(f)), true
+	case OpConstI32:
+		n := int(int32(uint32(v.Const.Bits)))
+		return n, n >= 0
+	case OpI32ToF64:
+		if v.Args[0].Op == OpConstI32 {
+			n := int(int32(uint32(v.Args[0].Const.Bits)))
+			return n, n >= 0
+		}
+	case OpU32ToF64:
+		if v.Args[0].Op == OpConstI32 {
+			return int(uint32(v.Args[0].Const.Bits)), true
+		}
+	}
+	return 0, false
+}
+
+// arrayCandidateLen returns the compile-time fixed length of an array pool
+// take v, or false if its size is not a compile-time constant up to
+// maxVirtualArrayLen.
+func arrayCandidateLen(f *Func, v *Value, site *CallSite) (int, bool) {
+	if !site.Array || !site.Alloc {
+		return 0, false
+	}
+	if site.Literal {
+		if site.Shared {
+			sh := f.SharedElems(v)
+			if len(v.Args) == 0 && sh != nil && len(sh) <= maxVirtualArrayLen {
+				return len(sh), true
+			}
+			return 0, false
+		}
+		if site.Argc >= 0 && site.Argc <= maxVirtualArrayLen && len(v.Args) == site.Argc {
+			return site.Argc, true
+		}
+		return 0, false
+	}
+	switch {
+	case site.Argc == 0 && len(v.Args) == 1:
+		return 0, true
+	case site.Argc == 1 && len(v.Args) == 2:
+		return constArrayLen(v.Args[1])
+	case site.Argc >= 2 && site.Argc <= maxVirtualArrayLen && len(v.Args) == 1+site.Argc:
+		return site.Argc, true
+	}
+	return 0, false
+}
+
+// isHoleVal reports whether v is the hole sentinel (OpConst ir.Uninitialized)
+// stored in a virtual array's fields slice for an uninitialized element.
+func isHoleVal(v *Value) bool {
+	return v != nil && v.Op == OpConst && v.Const.Kind == ir.Uninitialized
 }
 
 // virtual is an object the code may not make: the pool's take (OpCall), its
@@ -131,6 +246,13 @@ type virtual struct {
 	site            *CallSite
 	shape, proto    uintptr
 	escaped         bool
+	isArray         bool
+	arrayLen        int
+	needsNoElems    bool
+	initVals        []*Value
+	sharedVals      []*Value
+	holeVal         *Value
+	undefVal        *Value
 	// phi, for an object a phi merges of others not made (mergeAt), is
 	// that phi, which is the object (obj); the others are its inputs
 	// (inputsOf): each is made if it is, and it if any of them is.
@@ -206,6 +328,7 @@ const (
 	roleObj
 	rolePtr
 	rolePropCell
+	roleElemCell
 	// roleKeep is a keep of an object (OpKeep), whose copy (OpKept) is
 	// the object: what keepAcrossStores made of a phi that merges it.
 	roleKeep
@@ -214,9 +337,14 @@ const (
 // escPlan is what a value of an object's code becomes.
 type escPlan struct {
 	kind escKind
-	// field is a read's value (escUnbox, escField); holders and index a
-	// prototype's property's (escHolder); add an addition's (escCheck).
+	// field is a read's value (escUnbox, escField, escBox, escDynElem,
+	// escDynLoad); field2 and key are the second element and index for a
+	// dynamic load of a 1- or 2-element virtual array (escDynElem);
+	// holders and index a prototype's property's (escHolder) or array
+	// length (escLength); add an addition's (escCheck).
 	field   *Value
+	field2  *Value
+	key     *Value
 	holders HolderChain
 	index   int
 	add     *PropertyAdd
@@ -225,11 +353,15 @@ type escPlan struct {
 type escKind uint8
 
 const (
-	escDrop   escKind = iota + 1 // nothing
-	escUnbox                     // the read's value, unboxed
-	escField                     // the value
-	escHolder                    // a prototype's cell (OpHolderCell)
-	escCheck                     // its prototypes checked (OpChainCheck)
+	escDrop    escKind = iota + 1 // nothing
+	escUnbox                      // the read's value, unboxed
+	escField                      // the value
+	escHolder                     // a prototype's cell (OpHolderCell)
+	escCheck                      // its prototypes checked (OpChainCheck)
+	escLength                     // constant array length (OpConstF64)
+	escBox                        // OpElemWrite replaced by OpBoxF64
+	escDynElem                    // 1- or 2-element dynamic-index load
+	escDynLoad                    // OpLoadCell of an escDynElem OpElemCell
 )
 
 // escState is a frame state's use, by a value or a block's exit, at a point
@@ -321,6 +453,7 @@ type escaper struct {
 	makings  int
 	reals    map[*Value][]realArg
 	controls map[*Block]*Value
+	boxes    map[int]*Value
 	// The rounds' tables, kept from round to round, the lists among them
 	// taken from the scratch and given back by scalarReplace:
 	//   - nodeSeen is, by slot node ID, which kinds of state classify's
@@ -534,9 +667,10 @@ func (e *escaper) candidates() bool {
 			if site == nil {
 				continue
 			}
-			literal := site.Literal && site.Alloc && site.Argc == 0 && !site.Shared && len(v.Args) == 0
+			literal := site.Literal && site.Alloc && !site.Array && site.Argc == 0 && !site.Shared && len(v.Args) == 0
 			receiver := site.Receiver && !site.Derived && site.Parent == 0 && site.Via == 0 && len(v.Args) >= 1
-			if !literal && !receiver {
+			arrLen, isArray := arrayCandidateLen(f, v, site)
+			if !literal && !receiver && !isArray {
 				continue
 			}
 			if e.role == nil {
@@ -544,7 +678,7 @@ func (e *escaper) candidates() bool {
 				e.of = f.int32List(f.nextID)
 				e.planIdx = f.int32List(f.nextID)
 			}
-			o := e.newVirtual(virtual{id: len(e.objs), call: v, site: site})
+			o := e.newVirtual(virtual{id: len(e.objs), call: v, site: site, isArray: isArray, arrayLen: arrLen})
 			e.objs = append(e.objs, o)
 			e.set(v, roleCall, o)
 		}
@@ -658,7 +792,7 @@ func (e *escaper) classify() {
 			}
 			if v.Shadow != nil {
 				if r, o := e.roleOf(v.Shadow); r != roleNone {
-					if !(v.Op == OpLoadCell && r == rolePropCell || v.Op == OpKept && r == roleCell) {
+					if !(v.Op == OpLoadCell && (r == rolePropCell || r == roleElemCell) || v.Op == OpKept && r == roleCell) {
 						e.escape(o)
 					}
 				}
@@ -764,6 +898,11 @@ func (e *escaper) assign(v *Value) bool {
 			e.set(v, rolePtr, o)
 			return true
 		}
+	case OpArrayOf, OpIndexedOf:
+		if r, o := e.roleOf(v.Args[0]); r == roleObj && o.isArray {
+			e.set(v, rolePtr, o)
+			return true
+		}
 	case OpKeep:
 		if r, o := e.roleOf(v.Args[0]); r == roleObj {
 			e.set(v, roleKeep, o)
@@ -772,6 +911,11 @@ func (e *escaper) assign(v *Value) bool {
 	case OpPropCell:
 		if r, o := e.roleOf(v.Args[0]); r == rolePtr {
 			e.set(v, rolePropCell, o)
+			return true
+		}
+	case OpElemCell:
+		if r, o := e.roleOf(v.Args[0]); r == rolePtr && o.isArray {
+			e.set(v, roleElemCell, o)
 			return true
 		}
 	}
@@ -848,11 +992,22 @@ func (e *escaper) backedge(b *Block, j int) bool {
 func (e *escaper) mergeAt(v *Value, final bool) bool {
 	var site *CallSite
 	var entries []*Block
+	haveKind, isArray := false, false
 	for j, a := range v.Args {
 		r, o := e.roleOf(a)
 		switch {
 		case a == v:
 		case r == roleObj && !o.escaped:
+			if !haveKind {
+				haveKind, isArray = true, o.isArray
+			} else if isArray != o.isArray {
+				for _, a := range v.Args {
+					if r, o := e.roleOf(a); r == roleObj {
+						e.escape(o)
+					}
+				}
+				return false
+			}
 			if site == nil {
 				site = o.site
 			}
@@ -868,7 +1023,7 @@ func (e *escaper) mergeAt(v *Value, final bool) bool {
 			return false
 		}
 	}
-	m := e.newVirtual(virtual{id: len(e.objs), obj: v, phi: v, site: site, entries: entries})
+	m := e.newVirtual(virtual{id: len(e.objs), obj: v, phi: v, site: site, entries: entries, isArray: isArray})
 	e.objs = append(e.objs, m)
 	e.set(v, roleObj, m)
 	return true
@@ -922,6 +1077,8 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 		switch {
 		case v.Op == OpObjectOf, v.Op == OpCheckInit, v.Op == OpKeep && i == 0:
 			return
+		case o.isArray && (v.Op == OpArrayOf || v.Op == OpIndexedOf || v.Op == OpLength && i == 0):
+			return
 		case v.Op == OpKept && i == 1:
 			if kr, ko := e.roleOf(v.Args[0]); kr == roleKeep && ko == o {
 				return
@@ -932,7 +1089,13 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 			}
 		case v.Op == OpPropWrite && i == 1:
 			// Stored into an object not made: one of its properties.
-			if wr, w := e.roleOf(v.Args[0]); wr == rolePtr {
+			if wr, w := e.roleOf(v.Args[0]); wr == rolePtr && !w.isArray {
+				w.holds = append(w.holds, o)
+				return
+			}
+		case v.Op == OpElemStore && i == 2:
+			// Stored into an array not made: one of its elements.
+			if wr, w := e.roleOf(v.Args[0]); wr == rolePtr && w.isArray {
 				w.holds = append(w.holds, o)
 				return
 			}
@@ -944,11 +1107,15 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 				return
 			}
 		case OpPropWrite:
-			if i == 0 && v.Type == None && !v.Upvalue && !v.Global {
+			if !o.isArray && i == 0 && v.Type == None && !v.Upvalue && !v.Global {
+				return
+			}
+		case OpElemRead, OpElemCell, OpElemWrite, OpElemStore:
+			if o.isArray && i == 0 {
 				return
 			}
 		}
-	case rolePropCell:
+	case rolePropCell, roleElemCell:
 		if v.Op == OpLoadCell && i == 0 {
 			return
 		}
@@ -957,11 +1124,19 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 			return
 		}
 	}
-	if vr, vo := e.roleOf(v); r == roleObj && vr == roleCall && i != 0 && !vo.escaped {
-		// What the constructor of a take not made is given: the take goes,
-		// and what its code does with it is its own use. A take found made
-		// has it made in turn (flow).
-		return
+	if vr, vo := e.roleOf(v); r == roleObj && vr == roleCall && !vo.escaped {
+		if vo.isArray {
+			if vo.site.Literal || vo.site.Argc >= 2 && i >= 1 {
+				// Element of an array not made: held by it.
+				vo.holds = append(vo.holds, o)
+				return
+			}
+		} else if i != 0 {
+			// What the constructor of a take not made is given: the take goes,
+			// and what its code does with it is its own use. A take found made
+			// has it made in turn (flow).
+			return
+		}
 	}
 	if r == roleObj && v.State != nil && v.Op != OpPhi && v.Shadow == nil {
 		// One that needs it made: made there, unless it is already
@@ -1104,11 +1279,11 @@ func (e *escaper) propagate() {
 					// merged in a cycle is known once one of the cycle is.
 					for _, in := range inputs {
 						if o.shape == 0 && in.shape != 0 {
-							o.shape, o.proto, o.site, changed = in.shape, in.proto, in.site, true
+							o.shape, o.proto, o.site, o.isArray, changed = in.shape, in.proto, in.site, in.isArray, true
 						}
 					}
 					for _, in := range inputs {
-						if in.shape != 0 && in.proto != o.proto {
+						if in.shape != 0 && (in.proto != o.proto || in.isArray != o.isArray) {
 							o.escaped, changed = true, true
 						}
 					}
@@ -1468,7 +1643,13 @@ func (e *escaper) flow() {
 			}
 			r, o := e.roleOf(v)
 			if r == roleCall && !o.escaped {
-				cur[o.id] = e.newVstate(vstate{shape: o.shape})
+				if o.isArray {
+					fields := e.initialArrayFields(o)
+					cur[o.id] = e.newVstate(vstate{shape: o.shape, fields: fields})
+					o.fields = max(o.fields, len(fields))
+				} else {
+					cur[o.id] = e.newVstate(vstate{shape: o.shape})
+				}
 				continue
 			}
 			if (r == roleNone || r == roleCall) && v.Op != OpPhi {
@@ -1491,22 +1672,193 @@ func (e *escaper) flow() {
 					}
 				}
 			}
+			if v.Op == OpLength && len(v.Args) == 1 {
+				if ar, ao := e.roleOf(v.Args[0]); ar == roleObj && !ao.escaped && ao.isArray {
+					st := cur[ao.id]
+					if st == nil {
+						e.escape(ao)
+					} else if st.real != nil {
+						if e.reals == nil {
+							e.reals = map[*Value][]realArg{}
+						}
+						e.reals[v] = append(e.reals[v], realArg{0, st.real})
+					} else {
+						e.setPlan(v, escPlan{kind: escLength, index: len(st.fields)})
+					}
+				}
+				continue
+			}
 			if v.Op == OpLoadCell {
-				if r, o := e.roleOf(v.Args[0]); r == rolePropCell && !o.escaped {
-					if p, ok := e.getPlan(v.Args[0]); ok && p.kind == escField {
-						e.setPlan(v, escPlan{kind: escField, field: p.field})
-						if fr, w := e.roleOf(p.field); fr == roleObj && !w.escaped {
-							// Another object not made: the read is it, and
-							// its uses are that object's.
-							if lr, lw := e.roleOf(v); lr != roleObj || lw != w {
-								e.set(v, roleObj, w)
-								e.again = true
-								for i := range e.nodeObjs {
-									e.nodeObjs[i].start = -1
+				if r, o := e.roleOf(v.Args[0]); (r == rolePropCell || r == roleElemCell) && !o.escaped {
+					if p, ok := e.getPlan(v.Args[0]); ok {
+						switch p.kind {
+						case escField:
+							e.setPlan(v, escPlan{kind: escField, field: p.field})
+							if fr, w := e.roleOf(p.field); fr == roleObj && !w.escaped {
+								// Another object not made: the read is it, and
+								// its uses are that object's.
+								if lr, lw := e.roleOf(v); lr != roleObj || lw != w {
+									e.set(v, roleObj, w)
+									e.again = true
+									for i := range e.nodeObjs {
+										e.nodeObjs[i].start = -1
+									}
 								}
 							}
+						case escDynElem:
+							e.setPlan(v, escPlan{kind: escDynLoad, field: v.Args[0]})
 						}
 					}
+				}
+				continue
+			}
+			if v.Op == OpElemRead || v.Op == OpElemCell || v.Op == OpElemWrite || v.Op == OpElemStore {
+				if len(v.Args) < 2 {
+					continue
+				}
+				pr, o := e.roleOf(v.Args[0])
+				if pr != rolePtr || o.escaped || !o.isArray {
+					continue
+				}
+				st := cur[o.id]
+				if st == nil {
+					e.escape(o)
+					continue
+				}
+				if st.real != nil {
+					if e.reals == nil {
+						e.reals = map[*Value][]realArg{}
+					}
+					e.reals[v] = append(e.reals[v], realArg{0, st.ptr})
+					if v.Op == OpElemStore {
+						if wr, w := e.roleOf(v.Args[2]); wr == roleObj && !w.escaped {
+							e.escape(w)
+						}
+					}
+					continue
+				}
+				idx, isConst := constElemIndex(v.Args[1])
+				switch v.Op {
+				case OpElemWrite, OpElemStore:
+					if !isConst || idx < 0 || idx >= len(st.fields) {
+						e.escape(o)
+						continue
+					}
+					if isHoleVal(st.fields[idx]) {
+						if f.ArrayProtos[0].Object == 0 {
+							e.escape(o)
+							continue
+						}
+						o.needsNoElems = true
+					}
+					var x *Value
+					if v.Op == OpElemWrite {
+						x = e.boxFor(v)
+						e.setPlan(v, escPlan{kind: escBox, field: x})
+					} else {
+						x = v.Args[2]
+						e.setPlan(v, escPlan{kind: escDrop})
+					}
+					fields := f.refsOf(len(st.fields))
+					copy(fields, st.fields)
+					fields[idx] = x
+					cur[o.id] = e.newVstate(vstate{shape: st.shape, fields: fields})
+				case OpElemRead:
+					if isConst {
+						if idx < 0 || idx >= len(st.fields) {
+							e.escape(o)
+							continue
+						}
+						x := st.fields[idx]
+						if isHoleVal(x) {
+							e.escape(o)
+							continue
+						}
+						if r, w := e.roleOf(x); r == roleObj && !w.escaped {
+							e.escape(w)
+							continue
+						}
+						e.setPlan(v, escPlan{kind: escUnbox, field: x})
+						continue
+					}
+					if (len(st.fields) == 1 || len(st.fields) == 2) && (v.Args[1].Type == Float64 || v.Args[1].Type == Int32) {
+						e0 := st.fields[0]
+						var e1 *Value
+						if len(st.fields) == 2 {
+							e1 = st.fields[1]
+						}
+						if isHoleVal(e0) || e1 != nil && isHoleVal(e1) {
+							e.escape(o)
+							continue
+						}
+						if r, w := e.roleOf(e0); r == roleObj && !w.escaped {
+							e.escape(w)
+							continue
+						}
+						if e1 != nil {
+							if r, w := e.roleOf(e1); r == roleObj && !w.escaped {
+								e.escape(w)
+								continue
+							}
+						}
+						e.setPlan(v, escPlan{kind: escDynElem, field: e0, field2: e1, key: v.Args[1]})
+						continue
+					}
+					e.escape(o)
+				case OpElemCell:
+					if isConst {
+						if idx < 0 || idx >= len(st.fields) {
+							e.escape(o)
+							continue
+						}
+						x := st.fields[idx]
+						if isHoleVal(x) {
+							if f.ArrayProtos[0].Object == 0 {
+								e.escape(o)
+								continue
+							}
+							o.needsNoElems = true
+							x = e.undefConst(o)
+						}
+						e.setPlan(v, escPlan{kind: escField, field: x})
+						continue
+					}
+					if (len(st.fields) == 1 || len(st.fields) == 2) && (v.Args[1].Type == Float64 || v.Args[1].Type == Int32) {
+						e0 := st.fields[0]
+						var e1 *Value
+						if len(st.fields) == 2 {
+							e1 = st.fields[1]
+						}
+						if isHoleVal(e0) {
+							if f.ArrayProtos[0].Object == 0 {
+								e.escape(o)
+								continue
+							}
+							o.needsNoElems = true
+							e0 = e.undefConst(o)
+						}
+						if e1 != nil && isHoleVal(e1) {
+							if f.ArrayProtos[0].Object == 0 {
+								e.escape(o)
+								continue
+							}
+							o.needsNoElems = true
+							e1 = e.undefConst(o)
+						}
+						if r, w := e.roleOf(e0); r == roleObj && !w.escaped {
+							e.escape(w)
+							continue
+						}
+						if e1 != nil {
+							if r, w := e.roleOf(e1); r == roleObj && !w.escaped {
+								e.escape(w)
+								continue
+							}
+						}
+						e.setPlan(v, escPlan{kind: escDynElem, field: e0, field2: e1, key: v.Args[1]})
+						continue
+					}
+					e.escape(o)
 				}
 				continue
 			}
@@ -1538,15 +1890,17 @@ func (e *escaper) flow() {
 			}
 			switch v.Op {
 			case OpPropRead:
-				if k, ok := ownField(v, st); ok {
-					x := st.fields[k]
-					if r, w := e.roleOf(x); r == roleObj && !w.escaped {
-						// An object read as a number, which exits: made.
-						e.escape(w)
+				if !o.isArray {
+					if k, ok := ownField(v, st); ok {
+						x := st.fields[k]
+						if r, w := e.roleOf(x); r == roleObj && !w.escaped {
+							// An object read as a number, which exits: made.
+							e.escape(w)
+							continue
+						}
+						e.setPlan(v, escPlan{kind: escUnbox, field: x})
 						continue
 					}
-					e.setPlan(v, escPlan{kind: escUnbox, field: x})
-					continue
 				}
 				e.escape(o)
 			case OpPropCell:
@@ -1554,9 +1908,11 @@ func (e *escaper) flow() {
 					e.escape(o)
 					continue
 				}
-				if k, ok := ownField(v, st); ok {
-					e.setPlan(v, escPlan{kind: escField, field: st.fields[k]})
-					continue
+				if !o.isArray {
+					if k, ok := ownField(v, st); ok {
+						e.setPlan(v, escPlan{kind: escField, field: st.fields[k]})
+						continue
+					}
 				}
 				if chain, k, ok := protoIndex(v, st.shape); ok && chain.Holders[0].Object != 0 && chain.Holders[0].Object == o.proto {
 					e.setPlan(v, escPlan{kind: escHolder, holders: chain, index: k})
@@ -1651,8 +2007,11 @@ func (e *escaper) materialize(v *Value, objs []*virtual, cur []*vstate) {
 			continue
 		}
 		pool := e.poolOf(o, st)
-		ok := pool != 0 && len(st.adds) == len(st.fields)
+		ok := pool != 0 && (o.isArray || len(st.adds) == len(st.fields))
 		for _, x := range st.fields {
+			if o.isArray && isHoleVal(x) {
+				ok = false
+			}
 			if r, w := e.roleOf(x); r == roleObj && !w.escaped {
 				ok = false
 			}
@@ -1792,6 +2151,13 @@ func (e *escaper) poolOf(o *virtual, st *vstate) uintptr {
 		}
 		seen[o] = true
 		if o.phi == nil {
+			if o.isArray {
+				if o.shape == root && !o.site.Shared && (len(st.fields) == 0 ||
+					len(st.fields) == o.arrayLen && (o.site.Literal || o.site.Argc >= 2 || len(st.fields) <= int(o.site.PoolRoom))) {
+					return o.site.Pool
+				}
+				return 0
+			}
 			if o.shape == root && (len(st.adds) != 0 || !o.site.Receiver) {
 				return o.site.Pool
 			}
@@ -1829,8 +2195,12 @@ func (e *escaper) merge(o *virtual, b *Block) *vstate {
 			in = ps
 		case ps == in:
 		case !sameMade(ps, in) || ps.shape != in.shape || len(ps.fields) != len(in.fields):
-			// Made on one path and not on another, or two made: made
-			// where it is taken, as before.
+			// Made on one path and not on another, or two made: if o is
+			// dead at and past b, no merged state is needed; otherwise
+			// make it where it is taken.
+			if !e.liveAt(o, nil, b) {
+				return nil
+			}
 			e.escape(o)
 			return nil
 		case in.real != nil:
@@ -1844,8 +2214,28 @@ func (e *escaper) merge(o *virtual, b *Block) *vstate {
 	fields := e.f.refsOf(len(in.fields))
 	for k := range fields {
 		x := in.fields[k]
+		if o.isArray && isHoleVal(x) {
+			allHole := true
+			for _, p := range b.Preds {
+				if !isHoleVal(o.out[p.ID].fields[k]) {
+					allHole = false
+					break
+				}
+			}
+			if !allHole {
+				e.escape(o)
+				return nil
+			}
+			fields[k] = x
+			continue
+		}
 		for _, p := range b.Preds {
-			if o.out[p.ID].fields[k] != x {
+			y := o.out[p.ID].fields[k]
+			if o.isArray && isHoleVal(y) {
+				e.escape(o)
+				return nil
+			}
+			if y != x {
 				x = nil
 				break
 			}
@@ -1896,8 +2286,28 @@ func (e *escaper) mergeInputs(m *virtual, b *Block) *vstate {
 	fields := e.f.refsOf(len(in.fields))
 	for k := range fields {
 		x := in.fields[k]
+		if m.isArray && isHoleVal(x) {
+			allHole := true
+			for _, st := range states {
+				if !isHoleVal(st.fields[k]) {
+					allHole = false
+					break
+				}
+			}
+			if !allHole {
+				e.escape(m)
+				return nil
+			}
+			fields[k] = e.holeConst(m)
+			continue
+		}
 		for _, st := range states {
-			if st.fields[k] != x {
+			y := st.fields[k]
+			if m.isArray && isHoleVal(y) {
+				e.escape(m)
+				return nil
+			}
+			if y != x {
 				x = nil
 				break
 			}
@@ -1937,7 +2347,7 @@ func (e *escaper) liveAt(o, m *virtual, b *Block) bool {
 		// loop's header is its body's first block (the compile package's
 		// loopTest), where the turn's object is taken anew.
 		for _, u := range e.phiUses[o.id] {
-			if u != m.phi && u.Block == b {
+			if (m == nil || u != m.phi) && u.Block == b {
 				return true
 			}
 		}
@@ -1959,7 +2369,7 @@ func (e *escaper) liveAt(o, m *virtual, b *Block) bool {
 		used[id] = true
 	}
 	for _, u := range e.phiUses[o.id] {
-		if u == m.phi {
+		if m != nil && u == m.phi {
 			continue
 		}
 		// A phi uses o at the end of each predecessor o comes in from,
@@ -2147,6 +2557,27 @@ func (e *escaper) header(o *virtual, b *Block) *vstate {
 	}
 	fields := e.f.refsOf(len(in.fields))
 	for k := range fields {
+		if o.isArray {
+			anyHole, allHole := false, true
+			for j := range b.Preds {
+				if b.Backedge[j] {
+					continue
+				}
+				if isHoleVal(states[j].fields[k]) {
+					anyHole = true
+				} else {
+					allHole = false
+				}
+			}
+			if anyHole {
+				if !allHole {
+					e.escape(o)
+					return nil
+				}
+				fields[k] = e.holeConst(o)
+				continue
+			}
+		}
 		p := e.phiOf(o, b, k, nil)
 		args := p.Args
 		if len(args) != len(b.Preds) {
@@ -2190,6 +2621,19 @@ func (e *escaper) backEdges() {
 			}
 			for k, p := range l.st.fields {
 				x := ps.fields[k]
+				if l.o.isArray {
+					if isHoleVal(p) {
+						if !isHoleVal(x) {
+							e.escape(l.o)
+							break
+						}
+						continue
+					}
+					if isHoleVal(x) {
+						e.escape(l.o)
+						break
+					}
+				}
 				if r, w := e.roleOf(x); r == roleObj && !w.escaped {
 					e.escape(w)
 				}
@@ -2224,6 +2668,9 @@ func (e *escaper) phiOf(o *virtual, b *Block, k int, args []*Value) *Value {
 	}
 	f := e.f
 	for j := range args {
+		if isHoleVal(args[j]) {
+			e.escape(o)
+		}
 		if r, w := e.roleOf(args[j]); r == roleObj && !w.escaped {
 			// An object not made, merged with another value: made.
 			e.escape(w)
@@ -2538,6 +2985,9 @@ func (e *escaper) transform() {
 	var words map[*Block][]*Value
 	for _, o := range e.objs {
 		if !o.escaped {
+			if o.needsNoElems {
+				f.NoElements = true
+			}
 			if o.cell != nil && o.cell.ID < oldNextID {
 				drop[o.cell.ID] = true
 			}
@@ -2545,31 +2995,39 @@ func (e *escaper) transform() {
 				drop[o.obj.ID] = true
 			}
 			if o.phi != nil {
-				if ws := sortedWords(o); len(ws) != 0 {
+				ws := sortedWords(o)
+				if len(o.initVals) != 0 || len(ws) != 0 {
 					if words == nil {
 						words = map[*Block][]*Value{}
 					}
+					words[o.phi.Block] = append(words[o.phi.Block], o.initVals...)
 					words[o.phi.Block] = append(words[o.phi.Block], ws...)
 				}
 			}
 		}
 	}
 	hasChecks := false
-	for _, b := range f.Blocks {
+	splitAny := false
+	var dynResult map[int]*Value
+	origBlocks := slices.Clone(f.Blocks)
+	for _, b := range origBlocks {
+		curBlk := b
 		pending := words[b]
 		out := 0
 		var grew []*Value
-		for i, v := range b.Values {
+		origVals := b.Values
+		for i, v := range origVals {
 			if pending != nil && v.Op != OpPhi {
 				for _, w := range pending {
-					grew, out = f.escEmit(b, grew, out, i, w)
+					w.Block = curBlk
+					grew, out = f.escEmit(curBlk, grew, out, i, w)
 				}
 				pending = nil
 			}
 			for _, mp := range e.making[v] {
 				if !mp.o.escaped {
-					for _, x := range e.makeAt(b, v, mp) {
-						grew, out = f.escEmit(b, grew, out, i, x)
+					for _, x := range e.makeAt(curBlk, v, mp) {
+						grew, out = f.escEmit(curBlk, grew, out, i, x)
 					}
 				}
 			}
@@ -2584,8 +3042,8 @@ func (e *escaper) transform() {
 			case v.ID < oldNextID && drop[v.ID]:
 				continue
 			case r == roleCall:
-				for _, x := range e.take(o) {
-					grew, out = f.escEmit(b, grew, out, i, x)
+				for _, x := range e.take(o, curBlk) {
+					grew, out = f.escEmit(curBlk, grew, out, i, x)
 				}
 				continue
 			case r == rolePtr:
@@ -2603,49 +3061,88 @@ func (e *escaper) transform() {
 					// code's, made into what they are.
 					continue
 				}
-				grew, out = f.escEmit(b, grew, out, i, v)
+				v.Block = curBlk
+				grew, out = f.escEmit(curBlk, grew, out, i, v)
 				continue
 			}
 			switch p.kind {
 			case escDrop:
 			case escField:
 				if v.Op == OpLoadCell {
-					// An own property's cell's read: the value; the cell,
-					// which only such reads use, goes.
+					// An own property's or element's cell's read: the value;
+					// the cell, which only such reads use, goes.
 					subst[v.ID] = p.field
 				}
 			case escUnbox:
-				u := e.guard(b, v, OpUnboxF64, Float64, p.field)
+				u := e.guard(curBlk, v, OpUnboxF64, Float64, p.field)
 				subst[v.ID] = u
-				grew, out = f.escEmit(b, grew, out, i, u)
+				grew, out = f.escEmit(curBlk, grew, out, i, u)
 			case escHolder:
-				c := e.guard(b, v, OpHolderCell, Source)
+				c := e.guard(curBlk, v, OpHolderCell, Source)
 				c.Key, c.Index = v.Key, p.index
 				f.cache(c).Holders = f.holderChain(p.holders)
 				subst[v.ID] = c
-				grew, out = f.escEmit(b, grew, out, i, c)
+				grew, out = f.escEmit(curBlk, grew, out, i, c)
 			case escCheck:
-				c := e.guard(b, v, OpChainCheck, None)
+				c := e.guard(curBlk, v, OpChainCheck, None)
 				f.cache(c).Add = p.add
 				hasChecks = true
-				grew, out = f.escEmit(b, grew, out, i, c)
+				grew, out = f.escEmit(curBlk, grew, out, i, c)
+			case escLength:
+				c := f.slot()
+				c.Op, c.Type, c.Block, c.Const = OpConstF64, Float64, curBlk, ir.Float(float64(p.index))
+				subst[v.ID] = c
+				grew, out = f.escEmit(curBlk, grew, out, i, c)
+			case escBox:
+				p.field.Block = curBlk
+				grew, out = f.escEmit(curBlk, grew, out, i, p.field)
+			case escDynElem:
+				if grew != nil {
+					curBlk.Values = grew
+				} else {
+					curBlk.Values = slices.Clone(curBlk.Values[:out])
+				}
+				cont, res := e.splitDynElem(curBlk, v, p)
+				if v.Op == OpElemRead {
+					subst[v.ID] = res
+				} else {
+					if dynResult == nil {
+						dynResult = map[int]*Value{}
+					}
+					dynResult[v.ID] = res
+				}
+				curBlk = cont
+				grew = cont.Values
+				if grew == nil {
+					grew = f.refsOf(4)[:0]
+				}
+				out = len(grew)
+				splitAny = true
+			case escDynLoad:
+				subst[v.ID] = dynResult[p.field.ID]
 			}
 		}
 		for _, w := range pending {
-			grew, out = f.escEmit(b, grew, out, len(b.Values)-1, w)
+			w.Block = curBlk
+			grew, out = f.escEmit(curBlk, grew, out, len(origVals)-1, w)
 		}
 		if grew != nil {
-			b.Values = grew
+			curBlk.Values = grew
 		} else {
-			clear(b.Values[out:])
-			b.Values = b.Values[:out]
+			clear(curBlk.Values[out:])
+			curBlk.Values = curBlk.Values[:out]
 		}
 		if x := e.controls[b]; x != nil {
-			b.Control = x
+			curBlk.Control = x
 		}
 	}
+	if len(subst) < f.nextID {
+		s2 := f.refsOf(f.nextID)
+		copy(s2, subst)
+		subst = s2
+	}
 	find := func(v *Value) *Value {
-		for v.ID < oldNextID {
+		for v.ID < len(subst) {
 			w := subst[v.ID]
 			if w == nil {
 				return v
@@ -2680,6 +3177,10 @@ func (e *escaper) transform() {
 	if hasChecks {
 		chainChecks(f)
 	}
+	if splitAny {
+		reorder(f, func(s *Block, j int) {})
+		e.dom = nil
+	}
 	for _, o := range e.objs {
 		if !o.escaped {
 			f.Virtuals++
@@ -2687,6 +3188,185 @@ func (e *escaper) transform() {
 	}
 	f.HomesEnd = max(f.HomesEnd, e.homeAt)
 	recount(f)
+}
+
+// holeConst returns a cached OpConst(ir.Uninitialized) sentinel for o.
+func (e *escaper) holeConst(o *virtual) *Value {
+	if o.holeVal != nil {
+		return o.holeVal
+	}
+	c := e.f.slot()
+	c.Op, c.Type, c.Block = OpConst, Tagged, o.defBlock()
+	c.Const = ir.Value{Kind: ir.Uninitialized}
+	o.holeVal = c
+	o.initVals = append(o.initVals, c)
+	return c
+}
+
+// undefConst returns a cached OpConst(ir.Undefined) for o.
+func (e *escaper) undefConst(o *virtual) *Value {
+	if o.undefVal != nil {
+		return o.undefVal
+	}
+	c := e.f.slot()
+	c.Op, c.Type, c.Block = OpConst, Tagged, o.defBlock()
+	c.Const = ir.Value{Kind: ir.Undefined}
+	o.undefVal = c
+	o.initVals = append(o.initVals, c)
+	return c
+}
+
+// boxFor returns a cached OpBoxF64 wrapping v.Args[2] for OpElemWrite v.
+func (e *escaper) boxFor(v *Value) *Value {
+	if e.boxes == nil {
+		e.boxes = map[int]*Value{}
+	}
+	if b := e.boxes[v.ID]; b != nil {
+		return b
+	}
+	b := e.f.slot()
+	b.Op, b.Type, b.Block, b.Args = OpBoxF64, Tagged, v.Block, e.f.refsOf(1)
+	b.Args[0] = v.Args[2]
+	e.boxes[v.ID] = b
+	return b
+}
+
+// initialArrayFields returns the initial element values of virtual array o.
+func (e *escaper) initialArrayFields(o *virtual) []*Value {
+	f := e.f
+	site := o.site
+	if site.Literal {
+		if site.Shared {
+			if o.sharedVals == nil {
+				sh := f.SharedElems(o.call)
+				vals := f.refsOf(len(sh))
+				def := o.defBlock()
+				for i, el := range sh {
+					if el.Cell != 0 {
+						cell := f.slot()
+						cell.Op, cell.Type, cell.Block, cell.Const = OpConstCell, Source, def, ir.Value{Bits: el.Cell}
+						ld := f.slot()
+						ld.Op, ld.Type, ld.Block, ld.Args, ld.Shadow = OpLoadCell, Tagged, def, f.refsOf(1), cell
+						ld.Args[0] = cell
+						o.initVals = append(o.initVals, cell, ld)
+						vals[i] = ld
+					} else {
+						c := f.slot()
+						c.Op, c.Type, c.Block, c.Const = OpConst, Tagged, def, el.Val
+						o.initVals = append(o.initVals, c)
+						vals[i] = c
+					}
+				}
+				o.sharedVals = vals
+			}
+			fields := f.refsOf(len(o.sharedVals))
+			copy(fields, o.sharedVals)
+			return fields
+		}
+		fields := f.refsOf(len(o.call.Args))
+		copy(fields, o.call.Args)
+		return fields
+	}
+	switch {
+	case site.Argc == 0:
+		return nil
+	case site.Argc == 1:
+		fields := f.refsOf(o.arrayLen)
+		h := e.holeConst(o)
+		for i := range fields {
+			fields[i] = h
+		}
+		return fields
+	default:
+		fields := f.refsOf(site.Argc)
+		copy(fields, o.call.Args[1:])
+		return fields
+	}
+}
+
+// splitDynElem splits curBlk at v to implement a dynamic-index load on a 1-
+// or 2-element virtual array, returning the continuation block and result.
+func (e *escaper) splitDynElem(curBlk *Block, v *Value, p escPlan) (*Block, *Value) {
+	f := e.f
+	oldKind, oldCtrl, oldSuccs := curBlk.Kind, curBlk.Control, curBlk.Succs
+	oldState, oldExitKind, oldDeferred := curBlk.State, curBlk.ExitKind, curBlk.Deferred
+	cont := f.newBlock(curBlk.PC)
+	cont.Kind, cont.Control, cont.Succs = oldKind, oldCtrl, oldSuccs
+	cont.State, cont.ExitKind, cont.Deferred = oldState, oldExitKind, oldDeferred
+	// A generator's yield ends the block (Yield), its value in register
+	// YieldSlot: both go with the block's end.
+	cont.Yield, cont.YieldSlot = curBlk.Yield, curBlk.YieldSlot
+	for _, s := range oldSuccs {
+		for j, pred := range s.Preds {
+			if pred == curBlk {
+				s.Preds[j] = cont
+			}
+		}
+	}
+	curBlk.State, curBlk.Yield = nil, false
+
+	cmpIndex := func(b *Block, idx int) *Value {
+		if p.key.Type == Int32 {
+			k := f.newValue(b, OpConstI32, Int32)
+			k.Const = ir.Value{Bits: uint64(uint32(idx))}
+			c := f.newValue(b, OpCmpI32, Bool, p.key, k)
+			c.Aux = int(ir.Eq)
+			return c
+		}
+		k := f.newValue(b, OpConstF64, Float64)
+		k.Const = ir.Float(float64(idx))
+		c := f.newValue(b, OpCmpF64, Bool, p.key, k)
+		c.Aux = int(ir.Eq)
+		return c
+	}
+	c0 := cmpIndex(curBlk, 0)
+
+	if p.field2 == nil {
+		exitBlk := f.newBlock(curBlk.PC)
+		exitBlk.Kind, exitBlk.State, exitBlk.ExitKind = BlockExit, v.State, ir.ExitKind(v.Aux)
+		exitBlk.Preds, exitBlk.Backedge = []*Block{curBlk}, []bool{false}
+		if v.State != nil {
+			v.State.addUse()
+		}
+		curBlk.Kind, curBlk.Control, curBlk.Succs = BlockIf, c0, []*Block{cont, exitBlk}
+		cont.Preds, cont.Backedge = []*Block{curBlk}, []bool{false}
+		if v.Op == OpElemRead {
+			u := e.guard(cont, v, OpUnboxF64, Float64, p.field)
+			cont.Values = append(cont.Values, u)
+			return cont, u
+		}
+		return cont, p.field
+	}
+
+	b0 := f.newBlock(curBlk.PC)
+	b0.Kind, b0.Preds, b0.Backedge, b0.Succs = BlockPlain, []*Block{curBlk}, []bool{false}, []*Block{cont}
+	b1 := f.newBlock(curBlk.PC)
+	b1.Kind, b1.Preds, b1.Backedge = BlockIf, []*Block{curBlk}, []bool{false}
+	b1ok := f.newBlock(curBlk.PC)
+	b1ok.Kind, b1ok.Preds, b1ok.Backedge, b1ok.Succs = BlockPlain, []*Block{b1}, []bool{false}, []*Block{cont}
+	b1exit := f.newBlock(curBlk.PC)
+	b1exit.Kind, b1exit.State, b1exit.ExitKind = BlockExit, v.State, ir.ExitKind(v.Aux)
+	b1exit.Preds, b1exit.Backedge = []*Block{b1}, []bool{false}
+	if v.State != nil {
+		v.State.addUse()
+	}
+
+	curBlk.Kind, curBlk.Control, curBlk.Succs = BlockIf, c0, []*Block{b0, b1}
+	c1 := cmpIndex(b1, 1)
+	b1.Control, b1.Succs = c1, []*Block{b1ok, b1exit}
+
+	r0, r1 := p.field, p.field2
+	typ := Tagged
+	if v.Op == OpElemRead {
+		typ = Float64
+		r0 = e.guard(b0, v, OpUnboxF64, Float64, p.field)
+		b0.Values = append(b0.Values, r0)
+		r1 = e.guard(b1ok, v, OpUnboxF64, Float64, p.field2)
+		b1ok.Values = append(b1ok.Values, r1)
+	}
+	cont.Preds, cont.Backedge = []*Block{b0, b1ok}, []bool{false, false}
+	res := f.newValue(cont, OpPhi, typ, r0, r1)
+	return cont, res
 }
 
 // escEmit writes x into b.Values in place at out while out <= i, and
@@ -2719,7 +3399,13 @@ func (e *escaper) makeAt(b *Block, v *Value, mp *matPoint) []*Value {
 	call := f.slot()
 	call.Op, call.Type = OpCall, Tagged
 	at(call)
-	f.cache(call).Calls = f.oneSite(CallSite{Pool: mp.pool, Alloc: true, Literal: true, ThisSlot: -1})
+	if mp.o.isArray {
+		call.Args = f.refsOf(len(mp.st.fields))
+		copy(call.Args, mp.st.fields)
+		f.cache(call).Calls = f.oneSite(CallSite{Pool: mp.pool, Alloc: true, Literal: true, Array: true, Argc: len(mp.st.fields), ThisSlot: -1})
+	} else {
+		f.cache(call).Calls = f.oneSite(CallSite{Pool: mp.pool, Alloc: true, Literal: true, ThisSlot: -1})
+	}
 	call.Index = f.Keeps
 	f.Keeps++
 	cell := f.slot()
@@ -2729,10 +3415,17 @@ func (e *escaper) makeAt(b *Block, v *Value, mp *matPoint) []*Value {
 	obj.Op, obj.Type, obj.Block, obj.Args, obj.Shadow = OpKept, Tagged, b, f.refsOf(2), cell
 	obj.Args[0], obj.Args[1] = cell, call
 	ptr := mp.ptr
-	ptr.Op, ptr.Type, ptr.Args = OpObjectOf, Ptr, f.refsOf(1)
+	ptrOp := OpObjectOf
+	if mp.o.isArray {
+		ptrOp = OpArrayOf
+	}
+	ptr.Op, ptr.Type, ptr.Args = ptrOp, Ptr, f.refsOf(1)
 	ptr.Args[0] = obj
 	at(ptr)
 	vs := []*Value{call, cell, obj, ptr}
+	if mp.o.isArray {
+		return vs
+	}
 	for k, x := range mp.st.fields {
 		add := *mp.st.adds[k]
 		add.Define, add.Key = true, mp.st.keys[k]
@@ -2776,20 +3469,34 @@ func chainChecks(f *Func) {
 // its states name. Its home's room in the VM's stack is the frame's, past
 // its homes' end (Func's HomesEnd), which the VM keeps room for wherever
 // the code is entered.
-func (e *escaper) take(o *virtual) []*Value {
+func (e *escaper) take(o *virtual, b *Block) []*Value {
 	call := o.call
 	var vs []*Value
 	if o.site.Receiver {
-		ptr := e.guard(call.Block, call, OpObjectOf, Ptr, call.Args[0])
+		ptr := e.guard(b, call, OpObjectOf, Ptr, call.Args[0])
 		// A prototype replaced since deoptimizes, as V8's code does where a
 		// map it depends on changes: compiled again, the code checks the
 		// new one.
-		is := e.guard(call.Block, call, OpProtoIs, None, ptr)
+		is := e.guard(b, call, OpProtoIs, None, ptr)
 		is.Index, is.Key, is.Const = o.site.ProtoIndex, o.site.ProtoKey, ir.Value{Bits: uint64(o.proto)}
 		is.Aux = int(ir.GuardExit)
 		vs = append(vs, ptr, is)
+	} else if o.isArray && !o.site.Literal && o.site.Alloc {
+		// new Array(...): preserve the constructor identity check.
+		ptr := e.guard(b, call, OpObjectOf, Ptr, call.Args[0])
+		same := e.guard(b, call, OpSameObject, None, ptr)
+		same.Const = ir.Value{Bits: uint64(o.site.Callee)}
+		vs = append(vs, ptr, same)
 	}
-	return append(vs, sortedWords(o)...)
+	for _, x := range o.initVals {
+		x.Block = b
+		vs = append(vs, x)
+	}
+	for _, x := range sortedWords(o) {
+		x.Block = b
+		vs = append(vs, x)
+	}
+	return vs
 }
 
 // sortedWords is o's words in the order they were made: values, and so
@@ -2842,6 +3549,9 @@ func (e *escaper) namedVal(x *Value, snap []escSnap) *Value {
 		if y.o == o {
 			if y.st.real != nil {
 				return y.st.real
+			}
+			if o.isArray {
+				return e.word(o, abi.VirtualArrayWord(o.home, len(y.st.fields)))
 			}
 			return e.word(o, abi.VirtualWord(o.home, len(y.st.fields)))
 		}

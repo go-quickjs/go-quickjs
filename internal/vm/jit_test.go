@@ -1069,6 +1069,7 @@ func jitSSACellsUnderGC(t *testing.T, table bool) {
 		let ok=true;
 		for(let round=0;round<300;round++){
 			const h=list(50);
+			if(round===150)ok=ok&&walk({v:0,next:h,extra:1})===1225;
 			ok=ok&&walk(h)===1225&&last(h).v===0&&walk(list(3))===3;
 		}
 		ok`
@@ -7864,7 +7865,7 @@ func TestJITSSAPoolsRefilledByGo(t *testing.T) {
 	setup := `function P(x){this.x=x;this.y=x*2} P.prototype.z=1;
 		function Q(x){for(let k=0;k<1;k++)this.v=x+k}
 		var last;
-		function mk(n){let s=0;for(let i=0;i<n;i++){const p=new P(i),q=new Q(i);const o={a:i,b:p};last=o;const a=[i,i+1,q];s=(s+o.b.y+a[1]+a[2].v+(p.z|0))|0}return s}`
+		function mk(n){let s=0;for(let i=0;i<n;i++){const p=new P(i),q=new Q(i);const a=[i,i+1,q];const o={a:i,b:p,c:a};last=o;s=(s+o.b.y+a[1]+a[2].v+(p.z|0))|0}return s}`
 	want := newTestRuntime(t, Config{})
 	defer func() { want.Close(); want.ReleaseClosed() }()
 	r := jitRuntimeForTest(t, Config{JIT: true})

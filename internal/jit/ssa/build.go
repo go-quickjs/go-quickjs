@@ -2240,6 +2240,8 @@ type CallSite struct {
 	ProtoIndex                   int
 	ProtoKey                     uint32
 	Alloc                        bool
+	Array                        bool
+	PoolRoom                     uint8
 	Receiver                     bool
 	Via                          uintptr
 	Push                         bool
@@ -11959,15 +11961,42 @@ func (b *builder) instruction(blk *Block, pc int) {
 			break
 		}
 		var elems []*Value
+		var shared []SharedElem
 		if in.Op == ir.ArrayLiteral && !site.Shared {
 			elems = f.refsOf(in.Extra)
 			for i := range elems {
 				elems[i] = operand(ir.Slot(in.Dest + i))
 			}
+		} else if in.Op == ir.ArrayLiteral && site.Shared && in.Extra <= maxVirtualArrayLen {
+			okShared := true
+			sh := make([]SharedElem, in.Extra)
+			for i := range sh {
+				x := operand(ir.Slot(in.Dest + i))
+				switch {
+				case x.Op == OpConst:
+					sh[i] = SharedElem{Val: x.Const}
+				case x.Op == OpBoxF64 && x.Args[0].Op == OpConstF64:
+					sh[i] = SharedElem{Val: x.Args[0].Const}
+				case x.Op == OpLoadCell && x.Args[0].Op == OpConstCell:
+					sh[i] = SharedElem{Cell: x.Args[0].Const.Bits}
+				default:
+					okShared = false
+				}
+				if !okShared {
+					break
+				}
+			}
+			if okShared {
+				shared = sh
+			}
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, elems...)
-		b.f.cache(call).Calls = f.oneSite(CallSite{Pool: site.Pool, Alloc: true, Literal: true, Argc: len(elems), ThisSlot: -1,
+		ic := b.f.cache(call)
+		ic.Calls = f.oneSite(CallSite{Pool: site.Pool, Alloc: true, Literal: true, Array: in.Op == ir.ArrayLiteral, Argc: len(elems), ThisSlot: -1,
 			Shared: in.Op == ir.ArrayLiteral && site.Shared})
+		if shared != nil {
+			f.SetSharedElems(call, shared)
+		}
 		call.Index = keep
 		cell := f.newValue(blk, OpCallCell, Source, call)
 		r := f.newValue(blk, OpKept, Tagged, cell, call)

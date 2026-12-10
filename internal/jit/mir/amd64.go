@@ -708,7 +708,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
@@ -1529,7 +1529,7 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(it.l1)
 	case amd64ColdMarkingTake:
 		c.a.Bind(it.l0)
-		if it.site.Literal && it.site.Argc != 0 {
+		if it.site.Literal && it.site.Argc != 0 || it.site.Alloc && it.site.Argc >= 2 {
 			c.arrayElements(it.v, it.site, true)
 		}
 		c.poolTakeMarking(it.v, it.site)
@@ -3062,7 +3062,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// Its checks made, nothing written: while the collector marks, its
 		// pool's cell cleared with Go's write barrier.
 		join := c.markingTake(v, site)
-		c.poolTake(v, site)
+		if site.Alloc && site.Argc >= 2 {
+			c.arrayLiteral(v, site)
+		} else {
+			c.poolTake(v, site)
+		}
 		c.a.Bind(join)
 		if site.Alloc && site.Argc == 1 {
 			c.allocLength(v, v.Args[len(v.Args)-1])
@@ -9194,7 +9198,11 @@ func (c *compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite) {
 // register may be an operand's.
 func (c *compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
 	vs := int32(c.enc.ValueSize)
-	for i, x := range v.Args {
+	args := v.Args
+	if !site.Literal {
+		args = v.Args[len(v.Args)-site.Argc:]
+	}
+	for i, x := range args {
 		// The element's words: its number word in w, its pointer word in
 		// scratchB.
 		var w amd64.Reg
@@ -9236,7 +9244,7 @@ func (c *compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
 	} else {
 		c.a.MovQFromX(scratchC, xScratch0)
 	}
-	c.storeImm(scratchC, c.enc.ObjectElems+8, uint64(len(v.Args)), scratchB)
+	c.storeImm(scratchC, c.enc.ObjectElems+8, uint64(len(args)), scratchB)
 }
 
 // poolNext loads into scratchC the next object of the pool at pool, which

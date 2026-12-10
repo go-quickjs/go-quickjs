@@ -2225,7 +2225,20 @@ func (r *Runtime) jitRegMaterializeSpans(f *frame, e *jitRegEntry, wb int, spans
 			}
 		}
 		sw := math.Float64bits(at(home).num)
-		o := newShapedLiteral(*(**shape)(unsafe.Pointer(&sw)), ClassObject, fields)
+		sh := *(**shape)(unsafe.Pointer(&sw))
+		if abi.IsVirtualArray(w) {
+			o := newArrayObject(sh.proto, fields)
+			o.shape = sh
+			objs = append(objs, made{home, fields, o})
+			elems := o.elemsOf()
+			for k := range fields {
+				v := *at(home + abi.VirtualFields + k)
+				fix(&v)
+				elems[k] = v
+			}
+			return o
+		}
+		o := newShapedLiteral(sh, ClassObject, fields)
 		objs = append(objs, made{home, fields, o})
 		for k := range fields {
 			v := *at(home + abi.VirtualFields + k)

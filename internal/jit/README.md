@@ -3083,6 +3083,26 @@ follow -- its stores change its shape along the transitions its sites'
 caches know, the same on every path to a merge, where phis merge its
 properties.
 
+An array of a length the compile knows is a candidate too, as TurboFan's
+escape analysis takes one: a literal (`[]`, `[a, b]`, a shared constant
+one, `RNewArrayK`, whose elements the build records on the function,
+`SharedElems`), `new Array()`, `new Array(n)` for a constant n up to
+`maxVirtualArrayLen` (16) -- an integer from 0, its elements holes --
+and `new Array(a, b, ...)` of up to 16 elements. Its elements are values
+the code holds, as an object's properties are: a read or a store at a
+constant index within its length is that value, its length a constant;
+a read at any index of an array of one or two elements compares the
+index with each (`splitDynElem`), and exits where it is neither. A
+hole read is undefined, and a store over a hole is a store, only where
+the realm's no-elements protector holds when compiling, which the code
+then depends on (`Func.NoElements`): no prototype of the array has an
+element to find in its place. Anything else escapes the array: a read
+past its length or at an index not known, a store past its length, its
+length written, a property added, a call it is passed to, a `push` or a
+`pop` (as DeltaBlue's `elms`, made, as in V8). At an exit, Go makes it
+an Array of the realm's prototype with its elements, holes and the
+objects not made among them included (`abi.VirtualArrayWord`).
+
 Beyond TurboFan's, as Graal's partial escape analysis has it, a phi merging
 objects not made of one shape at the merge, none of them used past it, is an
 object not made of its own, at a loop's header too, its properties phis: an
