@@ -3651,7 +3651,22 @@ the bridge's own cost, below).
     popped array, as DeltaBlue's `elms`, is made, as in V8. Built
     because general code makes such arrays -- pairs, small tuples,
     destructured results -- whatever a suite shows; the suites measure
-    its cost, not whether it is built.
+    its cost, not whether it is built. Landed, part by part:
+    - *A prototype's layout of its own:* an object becoming a prototype
+      of a second object, and each object on its chain, takes a layout of
+      its own (`optimizeAsPrototype`), so that a compile takes the chain's
+      cell with no layout changed (`jitStableCell`); one used once takes
+      none. V8-like: V8's
+      `JSObject::OptimizeAsPrototype` gives the object a prototype map of
+      its own, and also normalizes one it expects methods added to into
+      dictionary mode, which `MakePrototypesFast` undoes at an inline
+      cache's first use of the chain; here a loose layout stays loose
+      until a cell is first taken for its chain (`chainCell`), which makes
+      it fast then, an object with no layout is given one then, and a
+      prototype used once is left as it is, the first object made on it
+      keeping it in its table: V8 copies the map of a fresh literal
+      `Object.create` is given at every turn, which here had made
+      `scope_chain` 14% slower.
 
 Parked, with why:
 

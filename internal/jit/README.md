@@ -5347,7 +5347,18 @@ layout is still compared: it says the first holder. A megamorphic site
 compares its chains still, to search where they changed, and so does a
 chain past what the interpreter's caches hold, which their cells, not
 their holders, answer; a chain whose first holder has no cell (a
-prototype the runtime gives no layout of its own) is compared too.
+prototype the runtime gives no layout of its own) is compared too. An
+object is given a layout of its own as it becomes a prototype of a second
+object, and so is each object on its chain (the VM's
+`optimizeAsPrototype`): a shared layout copied, a prototype its table
+kept (`objPolyProto`) moved into its layout. A prototype used once -- a
+scope made on a fresh parent at each turn -- is given none, as the first
+object made on a prototype keeps it in its table. So a compile that asks for a chain's cell finds every layout on it
+of its own already and changes none (`jitStableCell`), where taking the
+cell had given a prototype of a shared layout one of its own while the
+compile's feedback was asked, past the layouts its other answers named. A
+loose layout stays loose, and an object with no layout has none, until a
+cell is first taken for its chain (`chainCell`).
 
 The second is the realm's *no-elements protector* (`elemsWatch`), V8's
 `NoElementsProtector`: the realm's Array.prototype and Object.prototype

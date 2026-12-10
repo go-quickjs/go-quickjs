@@ -4581,6 +4581,9 @@ func (r *Runtime) jitConstructLayout(o *Object) (proto *Object, root *shape, pro
 		// no pool's is.
 		return nil, nil, 0, false
 	}
+	if proto != nil && (proto.flags&objPolyProto != 0 || proto.shape != nil && !proto.shape.unique) {
+		optimizeAsPrototype(proto)
+	}
 	props = root.roomFor(int(fd.closure.fn.ThisProps))
 	return proto, root, props, true
 }

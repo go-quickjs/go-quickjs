@@ -444,3 +444,81 @@ func TestShapeSiteRootAfterFull(t *testing.T) {
 			a, b, a.unique, a.root().generic)
 	}
 }
+
+// TestOptimizeAsPrototype verifies that an object and its entire prototype
+// chain receive unique non-loose layouts as it becomes a prototype (through
+// new, Object.create, Object.setPrototypeOf, and depoly), allowing the chain
+// to take a validity cell without changing layouts later.
+func TestOptimizeAsPrototype(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	src := `
+		function Empty() {}
+		Empty.prototype.tag = 1;
+		var e1 = new Empty();
+
+		var base = { b: 10 };
+		var mid = Object.create(base);
+		var l1 = Object.create(mid), l2 = Object.create(mid);
+
+		var spBase = { sb: 1 }, spMid = { sm: 2 };
+		Object.setPrototypeOf(spMid, spBase);
+		var spLeaf = { sl: 3 };
+		Object.setPrototypeOf(spLeaf, spMid);
+
+		var polyBase = { pb: 7 };
+		var polyLeaf = Object.create(polyBase), polyLeaf2 = Object.create(polyBase);
+		function readPB(o) { return o.pb; }
+		readPB(polyLeaf);
+		readPB(polyLeaf);
+		readPB(polyLeaf);
+
+		var nul = Object.create(null);
+		var onNul = Object.create(nul);
+		var nulBefore = onNul.k;
+		nul.k = 5;
+		var px = new Proxy({}, { get: function (t, k) { return k === "pv" ? 42 : undefined; } });
+		var viaPx = Object.create(px);
+		var answers = [nulBefore, onNul.k, viaPx.pv, viaPx.other].join(",");
+	`
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	checkChain := func(name string, p *Object) {
+		t.Helper()
+		for q := p; q != nil; q = q.proto() {
+			s := q.shape
+			if s == nil || !s.unique || s.loose || q.flags&objPolyProto != 0 {
+				t.Errorf("%s: ancestor %p not optimized as prototype (shape=%p unique=%v loose=%v poly=%v)",
+					name, q, s, s != nil && s.unique, s != nil && s.loose, q.flags&objPolyProto != 0)
+			}
+		}
+		if c := r.chainCell(p); c == nil || !c.valid {
+			t.Errorf("%s: chainCell = %v, want valid cell", name, c)
+		}
+	}
+	checkChain("Empty.prototype", globalObject(r, "e1").proto())
+	checkChain("mid->base", globalObject(r, "mid"))
+	checkChain("spMid->spBase", globalObject(r, "spMid"))
+	checkChain("polyBase", globalObject(r, "polyBase"))
+	// A prototype of a loose layout stays loose until a cell is taken for
+	// its chain, which makes it of a layout of its own; a proxy's is left
+	// as it is. Reads through either answer as before.
+	nul := globalObject(r, "nul")
+	if c := r.chainCell(nul); c == nil || !c.valid || nul.shape == nil || nul.shape.loose || !nul.shape.unique {
+		t.Errorf("nul's chain: cell %v, layout %+v; want a valid cell, a unique layout not loose", c, nul.shape)
+	}
+	if v, err := r.Run(compileForTest(t, "answers")); err != nil || v.String().Go() != ",5,42," {
+		t.Errorf("reads through the prototypes: %q, %v; want %q", v.String().Go(), err, ",5,42,")
+	}
+
+	// Mutating an ancestor invalidates the chain cell.
+	cell := r.chainCell(globalObject(r, "mid"))
+	if _, err := r.Run(compileForTest(t, `base.extra = 99`)); err != nil {
+		t.Fatal(err)
+	}
+	if cell.valid {
+		t.Error("mutating base did not invalidate mid's validity cell")
+	}
+}

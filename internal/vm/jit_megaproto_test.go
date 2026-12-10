@@ -238,3 +238,48 @@ func chainAddrs(chains []abi.MegaChain) []*abi.MegaChain {
 	}
 	return out
 }
+
+// Scopes made as objects, each on a fresh parent, as an interpreter
+// written in JavaScript makes them: a prototype used once is given no
+// layout of its own, under the JIT as without it. A megamorphic write that
+// adds a property fills the cache's entry by the receiver's prototypes'
+// layouts (jitMegaFillAdd), which gives the first object made on a
+// prototype, keeping it in its table, a layout (depoly); that had given
+// its prototype, used once, a layout of its own too (optimizeAsPrototype)
+// at every turn, two allocations a turn more in the micro-benchmark
+// scope_chain, 14% slower. A prototype used a second time is given one
+// (newCreated). Each answer the interpreter's.
+func TestJITPrototypesUsedOnceKeepTheirLayout(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		var last;
+		function scopes(n) {
+			var j, s = 0, a, b;
+			for (j = 0; j < n; j++) {
+				a = Object.create({ base: j });
+				a.i = j;
+				b = Object.create(a);
+				b.v = 1;
+				s += b.base + b.i + b.v;
+			}
+			last = a;
+			return s;
+		}`
+	r, run := jitTierRuntimeForTest(t, 1, setup)
+	for range 5 {
+		run(`scopes(500)`)
+	}
+	if st := r.JITStats(); st.SSAEntries == 0 {
+		t.Fatalf("scopes never ran natively: %+v", st)
+	}
+	if v, err := r.Run(compileForTest(t, `''+scopes(500)`)); err != nil || v.String().Go() != "250000" {
+		t.Fatalf("scopes(500) = %v, %v; want 250000", v, err)
+	}
+	p := globalObject(r, "last").proto()
+	if p == nil || p.shape == nil || p.shape.unique {
+		t.Fatalf("the last turn's parent, used once as a prototype, has a layout of its own: %+v", p)
+	}
+}

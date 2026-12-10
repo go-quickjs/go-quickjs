@@ -530,9 +530,17 @@ func newObject(proto *Object, class Class) *Object {
 // it before came to have (outgrowProps), up to maxSlack: an object made
 // on a shared prototype and then given its properties one by one had
 // grown its table at each of them, as V8 sizes them by the map's slack
-// while Object.create carries no count of its own.
+// while Object.create carries no count of its own. A prototype an object
+// was made on before is given a layout of its own, and so is its chain
+// (optimizeAsPrototype), as newOrdinary's second object on a prototype
+// gives one: the first object made on a prototype keeps it in its table
+// (newPolyObject), and a prototype used once -- a scope made on a fresh
+// parent at each turn of a loop -- is given none.
 func newCreated(proto *Object) *Object {
 	if proto != nil && !polyable[struct{}](proto) {
+		if proto.flags&objPolyProto != 0 || proto.shape != nil && !proto.shape.unique {
+			optimizeAsPrototype(proto)
+		}
 		if root := rootFor(ClassObject, proto); root != nil && root.slack != 0 {
 			return newShapedLiteral(root, ClassObject, min(int(root.slack), maxSlack))
 		}

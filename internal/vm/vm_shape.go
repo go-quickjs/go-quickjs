@@ -696,7 +696,32 @@ func (o *Object) ownLayout() *shape {
 		o.layoutChanged()
 		s = o.shape
 	}
+	if p := s.proto; p != nil && (p.flags&objPolyProto != 0 || p.shape != nil && !p.shape.unique) {
+		optimizeAsPrototype(p)
+	}
 	return s
+}
+
+// optimizeAsPrototype gives o, as it becomes a prototype, and each object
+// on its prototype chain a layout of its own: one that keeps its prototype
+// in its table (objPolyProto) its prototype in its layout again (depoly),
+// one of a shared layout a copy (layoutChanged). A chain through o then
+// takes its validity cell (chainCell) with no layout changed, as a compile
+// asks for it (jitStableCell). A loose layout stays loose until a cell is
+// taken for its chain (chainCell's ensureProtoShape); an object with no
+// layout, no properties and no prototype, is given one then too.
+//
+//go:noinline
+func optimizeAsPrototype(o *Object) {
+	for q := o; q != nil; q = q.proto() {
+		if q.flags&objPolyProto != 0 {
+			depoly[struct{}](q)
+			continue
+		}
+		if s := q.shape; s != nil && !s.unique {
+			q.layoutChanged()
+		}
+	}
 }
 
 // setProto makes p o's prototype, which is its layout's: an object with no
@@ -720,6 +745,9 @@ func (o *Object) setProto(p *Object) {
 		pristine := s.pristine
 		o.layoutChanged()
 		o.shape.proto, o.shape.pristine = p, pristine
+		if p != nil && (p.flags&objPolyProto != 0 || p.shape != nil && !p.shape.unique) {
+			optimizeAsPrototype(p)
+		}
 	}
 }
 

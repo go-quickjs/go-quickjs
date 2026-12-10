@@ -103,23 +103,28 @@ func newOrdinary[_ any](fd *funcData, root *shape, proto *Object, n int) *Object
 		if polyable[struct{}](proto) {
 			return newPolyObject[struct{}](proto, n)
 		}
-	} else if c := fd.closure; c != nil && !c.sharedProtos {
-		if proto.flags&objProtoMet == 0 {
-			// The first object made on proto: it has been met.
-			c.freshProtos = true
-			proto.flags |= objProtoMet
-		} else if c.freshProtos {
-			// A second on a prototype a closure of the code met: the code's
-			// classes are kept and used, as Prototype.js's Class.create
-			// makes each of RayTrace's, not made for each call, and its
-			// objects are made of roots of their own from then on. With
-			// the first object of each class but the first keeping its
-			// prototype in its table, each class's objects had had a
-			// layout more, which the caches of the functions reading them
-			// learned late: RayTrace with the JIT compiled 12 functions in
-			// its first run where main compiled 20, and took 1.2 times as
-			// long in three.
-			c.freshProtos, c.sharedProtos = false, true
+	} else {
+		if proto != nil && (proto.flags&objPolyProto != 0 || proto.shape != nil && !proto.shape.unique) {
+			optimizeAsPrototype(proto)
+		}
+		if c := fd.closure; c != nil && !c.sharedProtos {
+			if proto.flags&objProtoMet == 0 {
+				// The first object made on proto: it has been met.
+				c.freshProtos = true
+				proto.flags |= objProtoMet
+			} else if c.freshProtos {
+				// A second on a prototype a closure of the code met: the code's
+				// classes are kept and used, as Prototype.js's Class.create
+				// makes each of RayTrace's, not made for each call, and its
+				// objects are made of roots of their own from then on. With
+				// the first object of each class but the first keeping its
+				// prototype in its table, each class's objects had had a
+				// layout more, which the caches of the functions reading them
+				// learned late: RayTrace with the JIT compiled 12 functions in
+				// its first run where main compiled 20, and took 1.2 times as
+				// long in three.
+				c.freshProtos, c.sharedProtos = false, true
+			}
 		}
 	}
 	return newShapedLiteral(root.orRoot(ClassObject, proto), ClassObject, n)
