@@ -415,7 +415,7 @@ type Object struct {
 // site without them, or, at a megamorphic site, a shape none of its cases
 // has; at any other site such a shape fails, as mir's map checks do.
 func (h *Heap) holder(o *Object, v *Value) (*Object, int) {
-	if v.Holders() == nil && v.Cases() == nil {
+	if v.Holders() == nil && len(v.Cases()) == 0 {
 		return h.property(o, v)
 	}
 	wide := v.Megamorphic()

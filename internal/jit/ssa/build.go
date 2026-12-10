@@ -11617,6 +11617,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// 8 -- the FormatJS Intl polyfill's top level, every time.
 			site.Shape, site.Index = cases[0].Shape, cases[0].Index
 			cases = cases[1:]
+			if len(cases) == 0 {
+				cases = nil
+			}
 		}
 		if in.Private && in.When {
 			// #x in o: true where the read finds the member -- an object of

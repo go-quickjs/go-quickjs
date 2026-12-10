@@ -4417,7 +4417,7 @@ func (c *a64Compiler) addAlongMarking(v *ssa.Value, add *ssa.PropertyAdd, done a
 // address of its value in A, as amd64's does: any other shape searched at
 // a megamorphic site, failing at any other. It uses B, C and D.
 func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) {
-	if v.Holders() != nil || v.Cases() != nil {
+	if v.Holders() != nil || len(v.Cases()) != 0 {
 		c.holder(v, guard)
 		return
 	}

@@ -1135,6 +1135,12 @@ func (v *Value) Consumes(k int) bool {
 // cache only if any of it is there: a nil slice stays nil, an empty one
 // empty.
 func (f *Func) setProperty(v *Value, holders *HolderChain, cases []PropertyCase, add *PropertyAdd, adds []*PropertyAdd) {
+	if len(cases) == 0 {
+		cases = nil
+	}
+	if len(adds) == 0 {
+		adds = nil
+	}
 	if holders == nil && cases == nil && add == nil && adds == nil && v.IC == nil {
 		return
 	}

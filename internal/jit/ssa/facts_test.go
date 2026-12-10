@@ -767,4 +767,26 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 		m3.IC = &InlineCache{Mega: true}
 		c.run(map[*Value]*Value{c.use(0, m2): m1, c.use(0, m3): m3})
 	})
+
+	t.Run("setProperty normalizes empty cases slice to nil", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		x := c.num(0)
+		r := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		w := c.f.newValue(c.blocks[0], OpPropWrite, None, o, c.box(0, x))
+		w.Const.Bits, w.Index = uint64(shape1), 0
+		cases := []PropertyCase{{Shape: shape1, Index: 0}}
+		c.f.setProperty(w, nil, cases[1:], nil, nil)
+		if w.Cases() != nil {
+			t.Fatalf("empty cases slice was not normalized to nil: %#v", w.Cases())
+		}
+		if w.IC != nil {
+			t.Fatalf("empty setProperty allocated IC: %#v", w.IC)
+		}
+		c.run(map[*Value]*Value{c.use(0, r): r})
+		if !w.Known {
+			t.Fatalf("expected monomorphic write after matching read to be Known")
+		}
+	})
 }

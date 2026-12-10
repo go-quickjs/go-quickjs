@@ -11994,7 +11994,7 @@ func (c *compiler) addAlongMarking(v *ssa.Value, add *ssa.PropertyAdd, done amd6
 // operation and its cache learning the shape. It uses scratchB and
 // scratchC.
 func (c *compiler) property(v *ssa.Value, guard guardTo) {
-	if v.Holders() != nil || v.Cases() != nil {
+	if v.Holders() != nil || len(v.Cases()) != 0 {
 		c.holder(v, guard)
 		return
 	}

@@ -136,6 +136,16 @@ func TestJITOwnAccessors(t *testing.T) {
 		function caught(f) {
 			try { return f() } catch (e) { return e.constructor.name + ": " + e.message }
 		}
+		function rwMixed(o, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) {
+				o.x = o.x + 1
+				s += o.x
+			}
+			return s
+		}
+		const mixedData = { x: 7 }
+		const mixedAcc = { _x: 3, get x() { return this._x }, set x(v) { this._x = v } }
 	`
 	for _, marking := range []bool{false, true} {
 		for _, bg := range []bool{false, true} {
@@ -234,6 +244,13 @@ func TestJITOwnAccessors(t *testing.T) {
 					check(`readOwnProp(reenter, 200)`)
 					check(`(turns.n = 0, readOwnProp(turns, 400))`)
 					check(`caught(() => (setThrows._v = 0, writeOwnSetter(setThrows, 200)))`)
+				}
+				// Read+write loop alternating between a plain data property and an own
+				// accessor: the write promotes its single PropertyCase with empty rest,
+				// which must stay monomorphic (not dispatched to holder with Known).
+				for range 6 {
+					check(`(mixedData.x = 7, rwMixed(mixedData, 40))`)
+					check(`(mixedAcc._x = 3, rwMixed(mixedAcc, 40))`)
 				}
 			})
 		}
