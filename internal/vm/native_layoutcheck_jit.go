@@ -98,7 +98,7 @@ func init() {
 		unsafe.Offsetof((*closureCode)(nil).blLeft) != 368 ||
 		unsafe.Offsetof((*closureCode)(nil).consts) != 24 ||
 		unsafe.Offsetof((*closureCode)(nil).ctorInit) != 192 ||
-		unsafe.Offsetof((*closureCode)(nil).env) != 376 ||
+		unsafe.Offsetof((*closureCode)(nil).env) != 400 ||
 		unsafe.Offsetof((*closureCode)(nil).fwd) != 160 ||
 		unsafe.Offsetof((*closureCode)(nil).ic) != 48 ||
 		unsafe.Offsetof((*closureCode)(nil).jitBLEntry) != 336 ||

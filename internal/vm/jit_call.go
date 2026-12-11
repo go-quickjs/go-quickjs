@@ -301,18 +301,22 @@ func (s *jitState) regLinkUpdate(key jitKey, e *jitRegEntry) {
 // compiled yet, is not taken for news.
 func (f *jitRegFeedback) regCallSites(pc int, w bytecode.RInstr, argc int, method bool) []ssa.CallSite {
 	q := f.callCtx()
-	return q.callSites(pc, w, argc, method)
+	sites, _ := q.callSites(pc, w, argc, method)
+	return sites
 }
 
 // jitRegTargets is regCallTargets' answer: up to jitCallTargets native
 // calls, each with its function object and closure, by index, where the
-// asker keeps it. Three lists grown a call at a time, and the closure that
-// grew them, had been a fifth of what a register build allocated.
+// asker keeps it, plus generic when observed call feedback included a
+// callee native callers cannot specialize (refused, non-callable, or past
+// jitCallTargets). Three lists grown a call at a time, and the closure
+// that grew them, had been a fifth of what a register build allocated.
 type jitRegTargets struct {
-	n     int
-	sites [jitCallTargets]ssa.CallSite
-	objs  [jitCallTargets]*Object
-	cls   [jitCallTargets]*closure
+	n       int
+	generic bool
+	sites   [jitCallTargets]ssa.CallSite
+	objs    [jitCallTargets]*Object
+	cls     [jitCallTargets]*closure
 }
 
 // regCallTargets is regCallSites with each site's function object and
@@ -356,7 +360,9 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				same = jitRegSameTemplate(l.nativeCalls, rpc, e.callee, e.cl)
 				byCode = same >= 0
 			}
-			q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, byCode, false)
+			if !q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, byCode, false) {
+				t.generic = true
+			}
 			switch {
 			case same >= 0 && (!l.nativeCalls[same].byCode || l.nativeCalls[same].closure() == nil) && t.n != 0:
 				// Learned by its object: called by its code from now on,
@@ -375,7 +381,9 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// (jitRegViaSeen) -- what a site the interpreter had made the
 			// call's own (callThrough) taught.
 			n := t.n
-			q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, false, true)
+			if !q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, false, true) {
+				t.generic = true
+			}
 			if t.n > n && !at.has(func(x *jitInline) bool { return x.via && x.obj.is(e.callee) }) {
 				x := jitLearn(rpc, e.cl, e.callee)
 				x.via = true
@@ -383,6 +391,68 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			}
 		} else {
 			unfilled = e.callee == nil
+		}
+	}
+	if !newW && w.Op() != bytecode.RApplyArgs {
+		// Targets observed by the handlers (interpreter misses and jitIn's
+		// Go fallbacks) in the template's shared call feedback vector:
+		// read so the next compile knows every target the handlers saw, not
+		// only the last one left in the monomorphic regCalls cache.
+		if fb := src.callFeed(int(w.C())); fb.n != 0 {
+			for k := range int(fb.n) {
+				fe := &fb.entries[k]
+				rc := src.reg(fe.cl)
+				if rc == nil {
+					t.generic = true
+					continue
+				}
+				if fe.via {
+					if method && argc >= 1 && l != nil {
+						n := t.n
+						if !q.addTarget(t, pc, argc, method, fe.o, fe.cl, rc, nil, nil, false, true) {
+							t.generic = true
+						}
+						if t.n > n && !at.has(func(x *jitInline) bool { return x.via && x.obj.is(fe.o) }) {
+							x := jitLearn(rpc, fe.cl, fe.o)
+							x.via = true
+							l.nativeCalls = append(l.nativeCalls, x)
+						}
+					} else {
+						t.generic = true
+					}
+					continue
+				}
+				same := -1
+				if l != nil && !jitRegOwnTemplate(q.cl, fe.cl) {
+					same = jitRegSameTemplate(l.nativeCalls, rpc, fe.o, fe.cl)
+					if same < 0 && fe.byCode {
+						for i := range l.nativeCalls {
+							if x := &l.nativeCalls[i]; x.pc == rpc && x.pool == nil && !x.via && !x.forEach && x.sameCode(fe.cl) {
+								same = i
+								break
+							}
+						}
+					}
+				}
+				byCode := fe.byCode || same >= 0 || jitRegMadeByIn(q.cl, fe.cl, calls) || l != nil && jitLearnedTemplateByCode(l.nativeCalls, fe.cl)
+				n := t.n
+				if !q.addTarget(t, pc, argc, method, fe.o, fe.cl, rc, nil, nil, byCode, false) {
+					t.generic = true
+				}
+				switch {
+				case same >= 0 && (!l.nativeCalls[same].byCode || l.nativeCalls[same].closure() == nil) && t.n != 0:
+					l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, fe.cl, fe.o)
+				case same < 0 && t.n > n && l != nil && !at.has(func(x *jitInline) bool {
+					return x.byCode && x.sameCode(fe.cl) || fe.o != nil && x.obj.is(fe.o)
+				}):
+					x := jitLearn(rpc, fe.cl, fe.o)
+					x.byCode = byCode
+					l.nativeCalls = append(l.nativeCalls, x)
+				}
+			}
+			if t.n != 0 {
+				unfilled = false
+			}
 		}
 	}
 	if q.rc != nil && q.rc.Typed {
@@ -557,12 +627,15 @@ func (f *jitRegFeedback) regAddTarget(t *jitRegTargets, pc, argc int, method boo
 // object called by its object, or the same function's code called by its
 // code, or one called through Function.prototype.call where the other is
 // not (via). A call by code takes the place of one of an object of the
-// same function.
-func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o *Object, cl *closure, rc *regCode, pool *abi.ObjectPool, parent *Object, byCode, via bool) {
+// same function. It reports whether the target is represented in t.
+func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o *Object, cl *closure, rc *regCode, pool *abi.ObjectPool, parent *Object, byCode, via bool) bool {
 	for i := 0; i < t.n; i++ {
 		s := &t.sites[i]
-		if s.ByCode != 0 && jitRegSameCode(*s, cl) || s.Callee == uintptr(unsafe.Pointer(o)) && !byCode || (s.Via != 0) != via {
-			return
+		if (s.Via != 0) != via {
+			return false
+		}
+		if s.ByCode != 0 && jitRegSameCode(*s, cl) || s.Callee == uintptr(unsafe.Pointer(o)) && !byCode {
+			return true
 		}
 		if byCode && jitRegSameClosureCode(t.cls[i], cl) {
 			// The same function's -- the same object, which the site's
@@ -579,8 +652,10 @@ func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o *O
 		if site, ok := q.callSite(pc, o, cl, rc, argc, method, pool, parent, byCode, via); ok {
 			t.sites[t.n], t.objs[t.n], t.cls[t.n] = site, o, cl
 			t.n++
+			return true
 		}
 	}
+	return false
 }
 
 // jitRegSeenCallees are the functions the method call w at register pc rpc
@@ -1253,14 +1328,94 @@ func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	if !jitRegOwnTemplate(f.cl, cl) {
 		same = jitRegSameTemplate(l.nativeCalls, at, o, cl)
 	}
-	if !met && same >= 0 {
+	switch {
+	case met:
+		// A function it learned that the code still did not inline: the
+		// call made natively from now on.
+		if !slices.Contains(l.notInline, at) {
+			l.notInline = append(l.notInline, at)
+		}
+	case same >= 0:
 		// Another closure of a function it learned, of its template: called
 		// by its code from now on (jitRegSameTemplate), not a target more.
 		l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, cl, o)
-	} else if !met && cl != nil && cl.reg != nil && jitCountAt(l.nativeCalls, rpc) < jitCallTargets && r.jitRegCallable(o, cl, cl.reg, int(w.X())) {
-		l.nativeCalls = append(l.nativeCalls, jitLearn(at, cl, o))
-	} else if !slices.Contains(l.notInline, at) {
+	case cl != nil && cl.reg != nil && r.jitRegCallable(o, cl, cl.reg, int(w.X())):
+		if jitCountAt(l.nativeCalls, rpc) < jitCallTargets {
+			l.nativeCalls = append(l.nativeCalls, jitLearn(at, cl, o))
+		} else if !slices.Contains(l.notInline, at) {
+			// Past jitCallTargets script targets: megamorphic, made natively
+			// from now on (with Generic: true), not inlined.
+			l.notInline = append(l.notInline, at)
+		}
+	case !slices.Contains(l.genericCalls, at):
+		// A function native callers never call -- a built-in, one refused
+		// -- at a call of several: its functions inlined still, the miss
+		// made a call through the link (polyThrough's generic call).
+		l.genericCalls = append(l.genericCalls, at)
+	case !slices.Contains(l.notInline, at):
 		l.notInline = append(l.notInline, at)
+	}
+	return true
+}
+
+// jitRegInlinePolyMissed is jitRegPolyMissed for a guard deoptimization at a
+// polymorphic call inside an inlined callee frame f (jitRegInlineLeft): learns
+// a new target into the callee's nativeCalls while it knows fewer than
+// jitCallTargets, or another closure of a function it learned as learned
+// by its code. It reports whether it learned so; not where the callee is
+// one the call's checks take -- another guard there failed -- nor past
+// jitCallTargets or at a function native callers never call, which the
+// caller leaves to jitRegDeoptSeen, as the copy's guard's failure: marked
+// notInline or generic, the callee's own call would be so in every caller
+// that inlines it, in those where it meets one function too.
+func (r *Runtime) jitRegInlinePolyMissed(f *frame, c *regCode, wb, rpc int) bool {
+	if f == nil || f.cl == nil || c == nil || rpc < 0 || rpc >= len(c.rc.Code) {
+		return false
+	}
+	w := regAt(c.code, rpc)
+	if op := jitRegCallOp(w.Op()); op != bytecode.RCallW && op != bytecode.RCallMW || wb+int(w.A()) >= len(r.stack) {
+		return false
+	}
+	callee := r.stack[wb+int(w.A())]
+	if !callee.IsObject() {
+		return false
+	}
+	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
+	if l == nil {
+		return false
+	}
+	at := int32(rpc)
+	if jitCountAt(l.nativeCalls, rpc) < 2 && jitCallFeedOf(f.cl, int(w.C())).n < 2 {
+		return false
+	}
+	o := callee.Object()
+	var cl *closure
+	if fd := o.fn(); fd != nil {
+		cl = fd.closure
+	}
+	if slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool {
+		return x.pc == at && (x.obj.is(o) || x.byCode && x.sameCode(cl))
+	}) {
+		// A function the call's checks take: another of the site's
+		// guards failed, which jitRegDeoptSeen learns.
+		return false
+	}
+	same := -1
+	if !jitRegOwnTemplate(f.cl, cl) {
+		same = jitRegSameTemplate(l.nativeCalls, at, o, cl)
+	}
+	switch {
+	case same >= 0:
+		l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, cl, o)
+	case cl != nil && cl.reg != nil && jitCountAt(l.nativeCalls, rpc) < jitCallTargets && r.jitRegCallable(o, cl, cl.reg, int(w.X())):
+		l.nativeCalls = append(l.nativeCalls, jitLearn(at, cl, o))
+	default:
+		// Past as many as the call holds, or a function native callers
+		// never call: not the callee's own call's to settle for every
+		// caller that inlines it -- a notInline or generic mark there is
+		// the callee's code's, in callers where the call meets one
+		// function too -- but its copy's guard's failure (jitRegDeoptSeen).
+		return false
 	}
 	return true
 }

@@ -102,9 +102,10 @@ type jitSnapData struct {
 // snapshot asks it first, and read by every snapshot of the compile that
 // names the closure.
 type jitClosureCopy struct {
-	ic    []propCache
-	polys []jitCopiedPoly
-	calls []regCallCache
+	ic     []propCache
+	polys  []jitCopiedPoly
+	calls  []regCallCache
+	callFB []jitCallFeedView
 	// sites are its call sites' facts, by site (jitCallSiteFacts): what
 	// of the heap a call's native targets read.
 	sites []jitCallSiteFact
@@ -143,6 +144,7 @@ func (d *jitSnapshot) closureCopy(cl *closure) *jitClosureCopy {
 	c := &jitClosureCopy{}
 	c.ic, c.polys = jitCopyCaches(cl.ic)
 	c.calls = jitCallsCopy(d.d.rt, cl)
+	c.callFB = jitCallFBCopy(cl)
 	c.sites, c.rpcs = jitCallSiteFacts(d.d.rt, cl, c.calls)
 	switch {
 	case d.copies != nil:

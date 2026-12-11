@@ -1,0 +1,370 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+)
+
+// Call feedback per call site on its template (closureCode's jitCallFB),
+// shared by every copy of the site -- the interpreter's, jitIn's calls,
+// a loop's peeled copy, a callee's inlined in any caller, an on-stack
+// replacement's, the compiles after -- V8-like: V8's feedback vector keeps
+// a call site's slot across compiles and inlined copies, but holds one
+// function or one feedback cell where a slot here holds four.
+//
+// Each slot holds:
+//   - seen: the bytecode.Function addresses Go has made the site's calls
+//     of for jitIn (abi.GoCallState's JITInSeen points to &slot.seen), up
+//     to jitCallTargets (4), the last word abi.JITInAny once more have
+//     been met.
+//   - targets: up to jitCallTargets script functions the site's call
+//     misses met -- the native call handlers' (nativeCallMiss, which notes
+//     what Go's call path then makes, so that regCallSlow and
+//     regCallThrough carry no note), a call through
+//     Function.prototype.call's among them (jitNoteCallThrough) --
+//     held weakly (jitWeakObj, jitWeakClosure) so that closures of
+//     finished runs are not kept, a second closure of one function's code
+//     turning its target into one by its code (byCode, with its template).
+//     Go's calls from native code learn theirs as before (jitRegCallSeen),
+//     not here; the Go table's misses note none.
+//   - flags: whether the site met a function native callers never call
+//     (jitFeedGeneric) or more than jitCallTargets script functions
+//     (jitFeedMega), neither taken back.
+//
+// A site that never leaves the interpreter's one-entry cache allocates
+// nothing: jitCallFB is made only when a site meets a second function, a
+// generic one where the cache held another, or a compile's call state is
+// wired to it.
+
+const (
+	jitFeedGeneric uint8 = 1 << iota
+	jitFeedMega
+)
+
+// jitCallTarget is a script function a call site's handlers met, held
+// weakly so closures from finished runs are not retained.
+type jitCallTarget struct {
+	_      [0]func()
+	obj    jitWeakObj
+	cl     jitWeakClosure
+	tmpl   *jitTemplate
+	byCode bool
+	via    bool
+}
+
+// jitCallFeed is a call site's shared feedback slot on its template
+// (closureCode.jitCallFB).
+type jitCallFeed struct {
+	_       [0]func()
+	seen    abi.JITInSeen
+	targets []jitCallTarget
+	flags   uint8
+}
+
+// jitFeedEntry is a resolved target from a jitCallFeed, used by callTargets
+// for both live feedback and background snapshots.
+type jitFeedEntry struct {
+	_      [0]func()
+	o      *Object
+	cl     *closure
+	byCode bool
+	via    bool
+}
+
+// jitCallFeedView is the resolved view of one call site's jitCallFeed,
+// passed by value with no allocation.
+type jitCallFeedView struct {
+	_       [0]func()
+	entries [jitCallTargets]jitFeedEntry
+	n       uint8
+	flags   uint8
+}
+
+// view resolves s's live targets into a value view.
+func (s *jitCallFeed) view() jitCallFeedView {
+	var v jitCallFeedView
+	v.flags = s.flags
+	for i := range s.targets {
+		if int(v.n) >= len(v.entries) {
+			break
+		}
+		t := &s.targets[i]
+		cl := t.cl.get()
+		if cl == nil && t.byCode && t.tmpl != nil {
+			cl = (*closure)(t.tmpl)
+		}
+		if cl == nil {
+			continue
+		}
+		o := t.obj.get()
+		if o == nil && !t.byCode {
+			continue
+		}
+		v.entries[v.n] = jitFeedEntry{o: o, cl: cl, byCode: t.byCode, via: t.via}
+		v.n++
+	}
+	return v
+}
+
+// addTarget records (o, cl) in s's targets, promoting a second closure of
+// the same template to byCode and marking jitFeedMega past jitCallTargets.
+func (s *jitCallFeed) addTarget(caller *closure, o *Object, cl *closure, via bool) {
+	if s.flags&jitFeedMega != 0 || o == nil || cl == nil {
+		return
+	}
+	at := uintptr(unsafe.Pointer(o))
+	for i := range s.targets {
+		t := &s.targets[i]
+		if t.via != via {
+			continue
+		}
+		if t.byCode && t.cl.sameCode(cl) {
+			if t.cl.dead() {
+				t.cl = jitWeakClosureOf(cl)
+			}
+			return
+		}
+		if t.obj.at == at && t.obj.is(o) {
+			return
+		}
+		if !via && t.cl.sameCode(cl) && jitRegOwnTemplate(caller, cl) {
+			// A closure the caller makes itself, anew at each of its
+			// runs: the one it made last, in place of the one before.
+			// A compile learns such a call by its code (jitRegMadeByIn);
+			// a target for each closure had made the site megamorphic
+			// at its fifth run, before the collector found the first
+			// four dead, and never inlined.
+			t.cl, t.obj = jitWeakClosureOf(cl), jitWeakObjOf(o)
+			return
+		}
+		if !via && t.cl.sameCode(cl) {
+			t.byCode = true
+			t.cl = jitWeakClosureOf(cl)
+			t.obj = jitWeakObjOf(o)
+			if t.tmpl == nil {
+				t.tmpl = jitTemplateOf(cl)
+			}
+			return
+		}
+	}
+	if len(s.targets) >= jitCallTargets {
+		n := 0
+		for i := range s.targets {
+			t := &s.targets[i]
+			if t.byCode && t.tmpl != nil || !t.obj.dead() && !t.cl.dead() {
+				s.targets[n] = *t
+				n++
+			}
+		}
+		clear(s.targets[n:])
+		s.targets = s.targets[:n]
+		if len(s.targets) >= jitCallTargets {
+			s.flags |= jitFeedMega
+			return
+		}
+	}
+	s.targets = append(s.targets, jitCallTarget{obj: jitWeakObjOf(o), cl: jitWeakClosureOf(cl), via: via})
+}
+
+// jitCallSeenSlot returns the stable address of site's shared JITInSeen
+// array on cc, of register code of sites call sites, allocating
+// cc.jitCallFB lazily if needed; nil where cc's vector was made for
+// another count, which a slot of it is never replaced for: code wired
+// before points into it.
+func (cc *closureCode) jitCallSeenSlot(sites, site int) *abi.JITInSeen {
+	if cc.jitCallFB == nil {
+		cc.jitCallFB = make([]jitCallFeed, sites)
+	}
+	if len(cc.jitCallFB) != sites {
+		return nil
+	}
+	return &cc.jitCallFB[site].seen
+}
+
+// jitNoteCallFeed records a callee met by a call's miss (jitNoteCallMet,
+// jitNoteCallKind, jitNoteCallThrough) at call site site of caller's register
+// code c, before prev (if non-nil), the site's cache, is overwritten.
+func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *regCallCache, o *Object, cl *closure, via, generic bool) {
+	if !r.jitEnabled || caller == nil || c == nil || c.typed || site < 0 || site >= c.rc.CallSites {
+		return
+	}
+	cc := caller.closureCode
+	// Fast path: monomorphic first fill with nothing in jitCallFB.
+	prevObj := (*Object)(nil)
+	if prev != nil {
+		prevObj = prev.callee
+	}
+	if cc.jitCallFB == nil {
+		if prevObj == nil || prevObj == o {
+			if !generic || prev != nil {
+				return
+			}
+		}
+		cc.jitCallFB = make([]jitCallFeed, c.rc.CallSites)
+	}
+	if site >= len(cc.jitCallFB) {
+		return
+	}
+	slot := &cc.jitCallFB[site]
+	// Seed from the cache entry about to be overwritten when the slot has
+	// recorded nothing yet.
+	if len(slot.targets) == 0 && slot.flags == 0 && prev != nil && prev.callee != nil && prev.callee != o {
+		switch {
+		case jitRegCallKind(prev):
+			slot.addTarget(caller, prev.callee, prev.cl, false)
+		case prev.kind&regCallThrough != 0 && prev.cl != nil:
+			slot.addTarget(caller, prev.callee, prev.cl, true)
+		default:
+			slot.flags |= jitFeedGeneric
+		}
+	}
+	if generic {
+		slot.flags |= jitFeedGeneric
+		return
+	}
+	slot.addTarget(caller, o, cl, via)
+}
+
+// jitNoteCallMet notes, at the call w's site, a callee o the native call
+// handler's cache e did not hold, as the call's miss meets it
+// (nativeCallMiss), where Go's call (regCallSlow), which the miss may go
+// on to, makes it without the site's cache taking it as a target: a call
+// its marks make (regMarkedCall), a built-in, a bound function, a function
+// of no closure -- generic (jitFeedGeneric). Noted here, before the call,
+// so that the interpreter's call path, which the JIT built in must leave
+// as it is without it, carries none of the JIT's notes. A call through
+// Function.prototype.call is jitNoteCallThrough's to note.
+func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int, e *regCallCache, o *Object) {
+	if o == r.callFn || c.typed {
+		return
+	}
+	if w.Op().MethodCall() && pc < len(c.rc.Marks) {
+		if m := c.rc.Marks[pc]; m != 0 && r.regMarked(c, o, pc, m) {
+			r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, nil, false, true)
+			return
+		}
+	}
+	if fd := o.fn(); fd != nil && (fd.native != nil || fd.bound || fd.closure == nil) {
+		r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, nil, false, true)
+	}
+}
+
+// jitNoteCallThrough makes the call w at pc of Function.prototype.call, which
+// the native call handler's cache e did not hold, by the Go handler, as the
+// miss would, and notes at its site what the call through it met where its
+// cache took that (regCallThrough): the function called, with the call's
+// via mark -- a script function's closure a target, a built-in generic.
+// Noted from what the cache holds after, so that regCallThrough carries
+// no note of the JIT's.
+func (r *Runtime) jitNoteCallThrough(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState, e *regCallCache) int {
+	f, c, prev := st.f, st.c, *e
+	next := regTable[w.Op()](regs, w, pc, st)
+	if e.callee != nil && e.callee != prev.callee && e.kind&regCallThrough != 0 {
+		if e.kind&regCallNative != 0 {
+			r.jitNoteCallFeed(f.cl, c, int(w.C()), &prev, e.callee, nil, true, true)
+		} else if e.cl != nil {
+			r.jitNoteCallFeed(f.cl, c, int(w.C()), &prev, e.callee, e.cl, true, false)
+		}
+	}
+	return next
+}
+
+// jitNoteCallKind notes, at site of caller's register code c, the closure
+// cl of o, which the native call handler's miss found the call's kind of
+// (regCallKind): a target where the call enters it (kind), as the cache
+// takes it, there or in Go's call; generic for a generator or an async
+// function of this realm, whose object the call makes (regCallGen).
+func (r *Runtime) jitNoteCallKind(caller *closure, c *regCode, site int, e *regCallCache, o *Object, cl *closure, kind uint8, enter bool) {
+	switch {
+	case kind != 0:
+		r.jitNoteCallFeed(caller, c, site, e, o, cl, false, false)
+	case !enter && cl.fn.Generator != cl.fn.Async && o.fn().extra == nil && cl.realm == r.Realm:
+		r.jitNoteCallFeed(caller, c, site, e, o, nil, false, true)
+	}
+}
+
+// jitCallFBCopy resolves cl's call feedback slots on the runtime's
+// goroutine for a background compile's closure copy (jitClosureCopy).
+func jitCallFBCopy(cl *closure) []jitCallFeedView {
+	if cl == nil || len(cl.jitCallFB) == 0 {
+		return nil
+	}
+	out := make([]jitCallFeedView, len(cl.jitCallFB))
+	for i := range cl.jitCallFB {
+		out[i] = cl.jitCallFB[i].view()
+	}
+	return out
+}
+
+// jitCallFeedOf returns site's resolved call feedback view on cl, or zero
+// if none was recorded.
+func jitCallFeedOf(cl *closure, site int) jitCallFeedView {
+	if cl == nil || site < 0 || site >= len(cl.jitCallFB) {
+		return jitCallFeedView{}
+	}
+	return cl.jitCallFB[site].view()
+}
+
+// jitWireInSeen wires each function-call GoCallState in code to its call
+// site's shared JITInSeen slot on the owning function template (the root's
+// for a call of the code's own, or the innermost inlined callee's for a
+// call inside an inlined frame), so that targets learned by jitIn are
+// shared across peeled copies, inlined copies, OSR, and recompiles. A
+// state no template's site is found for gets a table of its own, which
+// its code's calls alone learn in, so that jitIn makes its calls once
+// Go has learned their targets there.
+func (r *Runtime) jitWireInSeen(cl *closure, c *regCode, code *jit.SSACode) {
+	if code == nil {
+		return
+	}
+	for _, st := range code.GoCallStates() {
+		if ssa.GoOp(st.Op&0xff) != ssa.GoCall {
+			continue
+		}
+		kind := st.Op >> abi.GoOpKindShift & 0xff
+		if kind != 0 && kind != abi.GoCallMethod {
+			continue
+		}
+		st.JITInSeen = jitInSeenSlot(cl, c, st)
+		if st.JITInSeen == nil {
+			st.JITInSeen = new(abi.JITInSeen)
+		}
+	}
+}
+
+// jitInSeenSlot is the shared JITInSeen slot of st's call site
+// (jitWireInSeen), nil where it has none.
+func jitInSeenSlot(cl *closure, c *regCode, st *abi.GoCallState) *abi.JITInSeen {
+	var cc *closureCode
+	var rc *bytecode.RegCode
+	var rpc int
+	if st.Inline != 0 {
+		in := (*closure)(nativePtr(&st.Inline))
+		if in == nil || in.closureCode == nil || in.reg == nil {
+			return nil
+		}
+		cc, rc, rpc = in.closureCode, in.reg.rc, int(st.InlinePC)
+	} else {
+		if cl == nil || cl.closureCode == nil || c == nil {
+			return nil
+		}
+		cc, rc, rpc = cl.closureCode, c.rc, int(st.PC)
+	}
+	if rpc < 0 || rpc >= len(rc.Code) {
+		return nil
+	}
+	w := rc.Code[rpc]
+	switch w.Op() {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
+		if site := int(w.C()); site < rc.CallSites {
+			return cc.jitCallSeenSlot(rc.CallSites, site)
+		}
+	}
+	return nil
+}

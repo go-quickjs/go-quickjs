@@ -1165,8 +1165,8 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		if !q.p.Forwards || applyFn == nil {
 			return nil
 		}
-		if sites := q.callSites(pc, w, 2, false); len(sites) != 0 {
-			if l := q.src.learned(); l != nil && jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
+		if sites, generic := q.callSites(pc, w, 2, false); len(sites) != 0 {
+			if l := q.src.learned(); generic || l != nil && jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
 				// As many as it calls natively: any other through its link
 				// (ssa.CallSite's Generic), as a call's, register code's
 				// (mir's genWindowForward), or Go's.
@@ -1201,9 +1201,10 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			return q.singleCallSite(ssa.CallSite{Go: ssa.GoCall, Argc: argc, New: true, ThisSlot: -1})
 		}
 	}
-	if sites := q.callSites(pc, w, argc, method); len(sites) != 0 {
+	if sites, generic := q.callSites(pc, w, argc, method); len(sites) != 0 {
 		l := q.src.learned()
-		if sites[0].Via != 0 && !wide && (len(sites) > 1 || l != nil && slices.Contains(l.genericCalls, int32(rpc))) {
+		fb := q.src.callFeed(int(w.C()))
+		if sites[0].Via != 0 && !wide && (len(sites) > 1 || generic || l != nil && slices.Contains(l.genericCalls, int32(rpc)) || fb.flags&(jitFeedGeneric|jitFeedMega) != 0) {
 			// A call through Function.prototype.call (ssa.CallSite's Via)
 			// that has met more than one function, or a function native
 			// callers never call: native code calls such a site of its one
@@ -1213,20 +1214,28 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			sites = nil
 		}
 		if len(sites) != 0 {
-			if w.Op() != bytecode.RNewW && l != nil && (jitCountAt(l.nativeCalls, rpc) >= jitCallTargets || slices.Contains(l.genericCalls, int32(rpc))) {
-				// As many as it calls natively: any other function it calls
-				// through its link (ssa.CallSite's Generic) -- where Go had
-				// made every call past them, AWFY's Richards' tasks' functions,
-				// which each run makes anew. So too a call that met a function
-				// native callers never call (jitRegGenericSeen), which Go calls
-				// from native code: x.toString() of objects and numbers, where
-				// each number's call had left native code.
-				sites[0].Generic = true
-				sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
-				if q.rc.Typed {
-					// Typed code's call through a function table: any of its
-					// functions by the call's index (regTableEntries).
-					sites[0].Table, sites[0].TableLen = q.mustLive().regTableEntries(pc, w, argc)
+			if w.Op() != bytecode.RNewW {
+				if q.cl != nil && !q.rc.Typed {
+					sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+				}
+				met := generic || l != nil && slices.Contains(l.genericCalls, int32(rpc)) || fb.flags&(jitFeedGeneric|jitFeedMega) != 0
+				if met || l != nil && jitCountAt(l.nativeCalls, rpc) >= jitCallTargets {
+					// As many as it calls natively: any other function it calls
+					// through its link (ssa.CallSite's Generic) -- where Go had
+					// made every call past them, AWFY's Richards' tasks' functions,
+					// which each run makes anew. So too a call that met a function
+					// native callers never call (jitRegGenericSeen, jitFeedGeneric),
+					// which Go calls from native code: x.toString() of objects and
+					// numbers, where each number's call had left native code.
+					sites[0].Generic, sites[0].GenericMet = true, met
+					if q.cl != nil && q.rc.Typed {
+						sites[0].GenericEnv, sites[0].GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+					}
+					if q.rc.Typed {
+						// Typed code's call through a function table: any of its
+						// functions by the call's index (regTableEntries).
+						sites[0].Table, sites[0].TableLen = q.mustLive().regTableEntries(pc, w, argc)
+					}
 				}
 			}
 			return sites
@@ -1273,18 +1282,18 @@ func (q *jitCallCtx) singleCallSite(site ssa.CallSite) []ssa.CallSite {
 // callSites is regCallSites' answer, of q's source, copied out of the
 // targets' arrays to the compile scratch where the source has one, or to
 // the heap.
-func (q *jitCallCtx) callSites(pc int, w bytecode.RInstr, argc int, method bool) []ssa.CallSite {
+func (q *jitCallCtx) callSites(pc int, w bytecode.RInstr, argc int, method bool) ([]ssa.CallSite, bool) {
 	var t jitRegTargets
 	q.callTargets(&t, pc, w, argc, method)
 	if t.n == 0 {
-		return nil
+		return nil, false
 	}
 	if k := q.src.keep(); k != nil && k.scratch != nil {
 		out := k.scratch.allocCallSites(t.n)
 		copy(out, t.sites[:t.n])
-		return out
+		return out, t.generic
 	}
-	return slices.Clone(t.sites[:t.n])
+	return slices.Clone(t.sites[:t.n]), t.generic
 }
 
 // builtinAt reports whether the call w's site's cache holds a built-in the

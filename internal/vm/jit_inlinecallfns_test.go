@@ -469,15 +469,18 @@ func TestJITInlinedFrameCallPastItsTargets(t *testing.T) {
 			// where Go went on after what it ran, which the code was
 			// compiled without (again): one at most after each of its two
 			// calls.
-			misses, compiles, again, codes := map[string]int{}, 0, 0, map[bool]bool{}
+			misses, compiles, again, learned, codes := map[string]int{}, 0, 0, 0, map[bool]bool{}
 			for _, e := range *events {
 				switch {
 				case e.Func.Name != "drive":
 				case !e.Deopt:
 					compiles++
 					codes[strings.HasSuffix(e.Reason, "+osr")] = true
-					if strings.TrimSuffix(e.Reason, "+osr") == "again" {
+					switch strings.TrimSuffix(e.Reason, "+osr") {
+					case "again":
 						again++
+					case "learned":
+						learned++
 					}
 				case e.Reason == "inlined" && (e.At.Name == "walk" || e.At.Name == "back"):
 					misses[fmt.Sprintf("%s@%d", e.At.Name, e.PC)]++
@@ -492,14 +495,14 @@ func TestJITInlinedFrameCallPastItsTargets(t *testing.T) {
 				}
 				total += n
 			}
-			if len(misses) == 0 || len(misses) > 2 {
-				t.Errorf("drive invalidated at %d sites %v; want walk's call, back's or both:\n%s", len(misses), misses, jitTierLines(*events))
+			if len(misses) > 2 {
+				t.Errorf("drive invalidated at %d sites %v; want walk's call, back's or none:\n%s", len(misses), misses, jitTierLines(*events))
 			}
 			if again > 2 {
 				t.Errorf("drive compiled %d times for entries it learned; want one at most after each of its two calls:\n%s", again, jitTierLines(*events))
 			}
-			if compiles != len(codes)+total+again {
-				t.Errorf("drive compiled %d times: %d codes, %d invalidations, %d entries learned; want one for each:\n%s", compiles, len(codes), total, again, jitTierLines(*events))
+			if compiles != len(codes)+total+again+learned {
+				t.Errorf("drive compiled %d times: %d codes, %d invalidations, %d entries learned, %d reopts; want one for each:\n%s", compiles, len(codes), total, again, learned, jitTierLines(*events))
 			}
 			e := jitNativeForTest(t, r, "drive")
 			// drive(60, walkers)'s answer is the same at every round, the

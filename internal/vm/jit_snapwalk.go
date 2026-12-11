@@ -139,7 +139,8 @@ type jitInlineData struct {
 type jitKeptTargets struct {
 	rpc, window int32
 	first, runs int32
-	n           int32
+	n           int16
+	generic     bool
 }
 
 // jitKeptTarget is a target a gather found of a call (jitRegTargets' k-th
@@ -799,7 +800,7 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 		if w.eager != jitWalkDerived {
 			return nestBuf, direct
 		}
-		if ok && t.n == 1 {
+		if ok && t.n == 1 && !t.generic {
 			if pre, ok := jitInlineTarget(&ctx, src, pre, &t, 0); ok {
 				n := s.prepareNode(r, pre.cl)
 				if w.eager != jitWalkDerived {
@@ -1426,8 +1427,8 @@ func (q jitInlineSnap) kept(c jitCallCtx, pc int) (jitRegTargets, bool) {
 	}
 	x := &d.kept[i]
 	var t jitRegTargets
-	t.n = int(x.n)
-	for k, y := range d.keptTargets[x.first : x.first+x.n] {
+	t.n, t.generic = int(x.n), x.generic
+	for k, y := range d.keptTargets[x.first : x.first+int32(x.n)] {
 		t.sites[k], t.objs[k], t.cls[k] = y.site, y.obj, y.cl
 	}
 	if x.runs != 0 {
@@ -1448,7 +1449,7 @@ func (q jitInlineSnap) found(c jitCallCtx, pc int, before jitSnapLens, t jitRegT
 	// The targets a call of one may inline, or of several each
 	// (jitInlinePolyOf).
 	w := q.w()
-	x := jitKeptTargets{rpc: int32(pc), window: int32(c.window(pc)), first: int32(len(w.found)), n: int32(t.n)}
+	x := jitKeptTargets{rpc: int32(pc), window: int32(c.window(pc)), first: int32(len(w.found)), n: int16(t.n), generic: t.generic}
 	for k := range t.n {
 		w.found = append(w.found, jitKeptTarget{t.sites[k], t.objs[k], t.cls[k]})
 	}

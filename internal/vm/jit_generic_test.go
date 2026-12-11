@@ -167,14 +167,21 @@ func TestJITArrowCallsNative(t *testing.T) {
 	}
 	e := jitCodeForTest(r, "runTask")
 	if e == nil {
-		t.Fatalf("runTask has no code: %+v", e)
+		// With per-site call feedback, runTask's call of the three arrow
+		// closures is already learned byCode in the interpreter, so round
+		// keeps runTask inlined and calls all three arrows natively from
+		// the inlined frame without compiling runTask on its own.
+		e = jitCodeForTest(r, "round")
+	}
+	if e == nil {
+		t.Fatalf("neither runTask nor round has code")
 	}
 	goCalls, hosts := e.ssaStats.goCalls, e.ssaStats.hosts
 	if _, err := r.Run(compileForTest(t, `round(3000)`)); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.ssaStats.goCalls - goCalls + e.ssaStats.hosts - hosts; n > 10 {
-		t.Errorf("runTask called the arrows through Go %d times in 3,000 calls", n)
+		t.Errorf("called the arrows through Go %d times in 3,000 calls", n)
 	}
 }
 

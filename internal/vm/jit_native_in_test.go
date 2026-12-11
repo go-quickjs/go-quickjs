@@ -504,43 +504,45 @@ func TestJITInLearnsTargets(t *testing.T) {
 			ins, fall, att, reg := r.JITInCounts()
 			why := r.JITInRefusals()
 			if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
-				// Each target's first call at each place the site's code makes
-				// it, two (a loop's copies), past the run's first. Under
-				// QJS_JIT_STRESS, whose deoptimizations and on-stack
-				// replacements compile the site's code again and again, each
-				// code's call states learn anew: as many per compile, its
-				// function's code's and its loop's codes' alike. Counted by
-				// the function's code's compiles alone, a run whose loop's
-				// code was compiled twice beside one function code (the
-				// background's, budget=3) learned 16 against a bound of 13.
-				most := 9
-				if r.jitStress != (jitStressConfig{}) {
-					most = 3*2*max(compiles, 1) + 1
-				}
-				if n := why["left: learning"]; n < 1 || n > uint64(most) {
-					t.Errorf("calls left to Go for learning %d, want each target's first, at most %d; %v", n, most, why)
+				// Each target's first call at the call site, shared across
+				// peeled loop copies, inlined copies, OSR, and recompiles
+				// (closureCode.jitCallFB): at most 3 total even under
+				// QJS_JIT_STRESS (0 when the initial jitInKnown calls
+				// already filled the shared slot).
+				const most = 3
+				if n := why["left: learning"]; n > most {
+					t.Errorf("calls left to Go for learning %d, want at most %d; %v", n, most, why)
 				}
 				if ins < 2000 {
 					t.Errorf("calls made by the handlers %d, want the site's calls after its targets' first", ins)
 				}
 			}
-			// Each place the site's code makes the call (a loop's copies of it
-			// among them) learns its targets on its own.
+			// All copies of the site share one JITInSeen slot on the template.
 			sites, learned := 0, 0
 			if e := jitRegEntryNamedForTest(r, "site"); e != nil && e.code != nil {
+				var shared *abi.JITInSeen
 				for _, st := range e.code.GoCallStates() {
-					if st.JITInSeen[0] != 0 {
-						sites++
+					if st.JITInSeen == nil || st.JITInSeen[0] == 0 {
+						continue
 					}
-					for _, x := range st.JITInSeen {
-						if x != 0 {
-							learned++
+					if shared == nil {
+						shared = st.JITInSeen
+						for _, x := range shared {
+							if x != 0 {
+								learned++
+							}
 						}
+					} else if st.JITInSeen != shared {
+						t.Errorf("call states at the same site do not share JITInSeen: %p != %p", st.JITInSeen, shared)
 					}
+					sites++
+				}
+				if learned != 3 {
+					t.Errorf("shared JITInSeen learned %d functions, want 3", learned)
 				}
 			}
-			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, refused %v, site's compiles %d, call states learning %d, functions learned %d",
-				ins, fall, att, reg, why, jitEntryOfForTest(r, jitClosureOfForTest(t, r, "site")).ssaSerial, sites, learned)
+			t.Logf("calls %d, left to Go %d, contexts %d, regions %d, refused %v, site's compiles %d (%d events), call states sharing %d, functions learned %d",
+				ins, fall, att, reg, why, jitEntryOfForTest(r, jitClosureOfForTest(t, r, "site")).ssaSerial, compiles, sites, learned)
 		})
 	}
 }

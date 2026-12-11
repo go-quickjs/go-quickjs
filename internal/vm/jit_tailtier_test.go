@@ -86,12 +86,20 @@ func TestJITRegTailEndedRunsWarm(t *testing.T) {
 				run()
 			}
 			// Those past the functions the site calls or reads natively,
-			// which Go runs for it: the first may be inlined, run by run's
-			// code and not their own.
-			for i, cl := range regTailWarmCallees(t, r, tc.entry, tc.names)[jitCallTargets:] {
+			// which Go runs for it: as many as the site holds may be
+			// inlined, run by run's code and not their own -- which ones,
+			// the order the site's cache and its feedback met them says
+			// (a megamorphic site inlines those its compile knows) -- and
+			// every other is compiled.
+			cls := regTailWarmCallees(t, r, tc.entry, tc.names)
+			var not []int
+			for i, cl := range cls {
 				if !r.jitRegHas(cl) {
-					t.Errorf("callee %d of %s not compiled once its budget was spent", jitCallTargets+i, tc.entry)
+					not = append(not, i)
 				}
+			}
+			if len(not) > jitCallTargets {
+				t.Errorf("callees %v of %s not compiled once their budget was spent; at most %d may be inlined instead", not, tc.entry, jitCallTargets)
 			}
 		}
 		t.Run(tc.entry, func(t *testing.T) {

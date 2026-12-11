@@ -2841,6 +2841,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// call's too, register code's (genWindowForward).
 	gen := generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
+	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
+	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
+		c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
+		return
+	}
 	// A call of one function has its operands -- the function, the
 	// receiver, the arguments -- written straight where the callee has
 	// them (directOperand), not recorded: Go never reads them, as a callee
@@ -2886,6 +2891,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		miss = goCall()
 	}
 	for k, t := range sites {
+		if genOnly {
+			break
+		}
 		// The last function's checks fail straight to the stub, which a
 		// jump past a jump had reached; it goes on to the call.
 		last := k == len(sites)-1 && !gen
@@ -3015,6 +3023,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 		done()
 	}
+	genTargets := len(sites)
+	if genOnly {
+		genTargets = 0
+	}
 	if gen {
 		// A function none of them is, at a call that has met as many as it
 		// calls natively: called natively all the same, through its link
@@ -3028,9 +3040,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// place had AWFY's List run a tenth slower.
 		miss := c.a.NewLabel()
 		if site.Table != 0 {
-			c.tableCheck(v, site, len(sites), checked, miss)
+			c.tableCheck(v, site, genTargets, checked, miss)
 		} else {
-			c.genericCheck(v, site, len(sites), checked, miss)
+			c.genericCheck(v, site, genTargets, checked, miss)
 		}
 		c.a.Bind(miss)
 		if c.callSkip != 0 {
@@ -3038,7 +3050,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// the call's state (the VM's jitGoFrameCall), which the call
 			// writes past its checks: on there, marked Go's, where the
 			// generic case's dispatch sends it to Go's call.
-			c.a.StoreImm(regCtx, abi.OffCallTarget, int32(len(sites)+1))
+			c.a.StoreImm(regCtx, abi.OffCallTarget, int32(genTargets+1))
 			c.a.Jmp(checked)
 		} else {
 			c.a.Jmp(goCall())
@@ -3267,6 +3279,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
+		if genOnly {
+			break
+		}
 		next := c.a.NewLabel()
 		if i < len(sites)-1 || gen {
 			c.a.Load(scratchA, regCtx, abi.OffCallTarget)
@@ -3318,7 +3333,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// A function the generic check did not take, from an inlined
 			// frame: Go's call, its state written (above).
 			c.a.Load(scratchA, regCtx, abi.OffCallTarget)
-			c.a.OpImm(amd64.Cmp, scratchA, int32(len(sites)+1), true)
+			c.a.OpImm(amd64.Cmp, scratchA, int32(genTargets+1), true)
 			c.a.Jcc(amd64.CondE, goCall())
 		}
 		c.a.Load(callLink, regCtx, abi.OffCallLink)

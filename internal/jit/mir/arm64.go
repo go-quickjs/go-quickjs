@@ -5203,6 +5203,11 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// the root's frame or an inlined one's.
 	gen := generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
+	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
+	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
+		c.a.B(stub)
+		return
+	}
 	// As amd64's: a call of one function writes its operands where the
 	// callee has them, unrecorded.
 	direct, ops := len(sites) == 1 && !gen && !site.ArrowThis && !site.FrameArgs && !site.Forward && (site.ThisSlot < 0 || site.Method || site.Pool != 0 || site.Super || site.PlainThis), calleeSlot
@@ -5234,6 +5239,9 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	var grow arm64.Label
 	growUsed := false
 	for k, t := range sites {
+		if genOnly {
+			break
+		}
 		// As amd64's: the last function's checks fail straight to the stub.
 		last := k == len(sites)-1 && !gen
 		next := miss
@@ -5351,20 +5359,24 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		done()
 	}
+	genTargets := len(sites)
+	if genOnly {
+		genTargets = 0
+	}
 	if gen {
 		// As amd64's: a function none of them is, called through its link,
 		// or by Go from native code.
 		miss := c.a.NewLabel()
 		if site.Table != 0 {
-			c.tableCheck(v, site, len(sites), checked, miss)
+			c.tableCheck(v, site, genTargets, checked, miss)
 		} else {
-			c.genericCheck(v, site, len(sites), checked, miss)
+			c.genericCheck(v, site, genTargets, checked, miss)
 		}
 		c.a.Bind(miss)
 		if c.callSkip != 0 {
 			// As amd64's: from an inlined frame, on past the checks,
 			// marked Go's, for the call's state.
-			c.movImm(a64B, uint64(len(sites)+1))
+			c.movImm(a64B, uint64(genTargets+1))
 			c.a.Store(a64Ctx, abi.OffCallTarget, a64B)
 			c.a.B(checked)
 		} else {
@@ -5553,6 +5565,9 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		receiver:   receiver,
 	}
 	for i, t := range sites {
+		if genOnly {
+			break
+		}
 		next := c.a.NewLabel()
 		if i < len(sites)-1 || gen {
 			c.a.Load(a64A, a64Ctx, abi.OffCallTarget)
@@ -5601,7 +5616,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if c.callSkip != 0 {
 			// As amd64's: one the generic check did not take, Go's.
 			c.a.Load(a64A, a64Ctx, abi.OffCallTarget)
-			c.a.CmpImm(a64A, int64(len(sites)+1), true)
+			c.a.CmpImm(a64A, int64(genTargets+1), true)
 			c.a.BCond(arm64.EQ, goCall())
 		}
 		c.a.Load(a64CallLink, a64Ctx, abi.OffCallLink)

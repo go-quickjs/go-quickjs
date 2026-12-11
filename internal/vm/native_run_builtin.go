@@ -97,6 +97,12 @@ func nativeCallMiss(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regStat
 	}
 	e, o := &calls[w.C()], (*Object)(win[0].ref)
 	method := w.Op().MethodCall()
+	if jitBuilt && e.callee != o && r.jitOn() {
+		if o == r.callFn {
+			return r.jitNoteCallThrough(regs, w, pc, st, e)
+		}
+		r.jitNoteCallMet(f, c, w, pc, e, o)
+	}
 	if e.callee == o || e.kind == regCallGen || e.kind == regCallMarked || method && pc < len(c.rc.Marks) && c.rc.Marks[pc] != 0 {
 		return regTable[w.Op()](regs, w, pc, st)
 	}
@@ -115,7 +121,11 @@ func nativeCallMiss(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regStat
 		// the call made again as it dispatches it again: the first count
 		// is taken back (jitRegUncount), so that the site's frequency, which
 		// the JIT inlines by, counts the call once.
-		if cl, rc, kind, this, enter := r.regCallKind(fd, method, c); enter && kind != 0 && (rc.leaf == regLeafNone || rc.leaf >= regLeafArg || rc.leafUp != 0) && !rc.args && !regTypedCross(rc, c) && (kind != regCallObjThis || win[1].IsObject()) {
+		cl, rc, kind, this, enter := r.regCallKind(fd, method, c)
+		if jitBuilt && r.jitOn() {
+			r.jitNoteCallKind(f.cl, c, int(w.C()), e, o, cl, kind, enter)
+		}
+		if enter && kind != 0 && (rc.leaf == regLeafNone || rc.leaf >= regLeafArg || rc.leafUp != 0) && !rc.args && !regTypedCross(rc, c) && (kind != regCallObjThis || win[1].IsObject()) {
 			if !f.cl.regCallsHeld {
 				r.regCallsHold(f.cl.closureCode)
 			}

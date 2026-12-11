@@ -208,7 +208,7 @@ func TestJITSnapshotAnswersAsAsked(t *testing.T) {
 					}
 					w := d.rc.Code[x.rpc]
 					for _, c := range r.jitRegSeenCallees(d.cl, d.rc, int(x.rpc), w) {
-						if c.o != d.copied[w.C()].callee {
+						if c.o != d.cc.calls[w.C()].callee {
 							seenOther++
 						}
 					}

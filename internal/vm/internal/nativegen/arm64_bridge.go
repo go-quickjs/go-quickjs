@@ -891,14 +891,15 @@ func (g *armGen) jitIn() {
 	seen := a.NewLabel()
 	a.Load(rD, rC, off("closure.fn"))
 	a.Load(rJ, rK, abi.OffGoState)
-	at := int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen))
-	n := int32(len(abi.GoCallState{}.JITInSeen))
+	a.Load(rJ, rJ, int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen)))
+	a.Cbz(rJ, fail, true)
+	n := int32(len(abi.JITInSeen{}))
 	for k := range n {
-		g.cmpMem(rD, rJ, at+8*k)
+		g.cmpMem(rD, rJ, 8*k)
 		a.BCond(EQ, seen)
 	}
 	// abi.JITInAny, all ones.
-	a.Load(rT, rJ, at+8*(n-1))
+	a.Load(rT, rJ, 8*(n-1))
 	a.CmpImm(rT, -1, true)
 	a.BCond(NE, fail)
 	a.Bind(seen)

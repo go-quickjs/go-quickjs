@@ -4842,29 +4842,114 @@ One not taken -- too large for what is left, of no program, refused for a
 call it cannot make -- the call makes natively past the checks of those
 taken, as V8 leaves it a call in its branch: a block of the caller's at
 the call's PC past the last check (`frame`'s `through`, the builder's
-`through` blocks), which makes the call as it is made where nothing is
-inlined -- the root's native call with all its targets and the generic
-case through the link (`polyThrough`, its keep cell taken as the inlining
-is decided), an inlined callee's call from its frame -- and goes on to the
-continuation. Where that call cannot be made natively -- a loop's
-callback's frame, a frame that makes no calls -- all are taken or none
-is. Where every one is taken, the last is checked as a single callee's is
-(`OpSameObject`). A function none of them is
-deoptimizes the code at the root (a guard's exit), and Go learns it as
-the call's target where the call knows fewer than four, the code
-compiled again inlining it with the others; past four, or at a function
-it learned that the code still did not inline, the call is made natively
-from then on (`notInline`), its targets checked and any other called
-through its link, as a call whose feedback met too many functions is
-(`jitRegPolyMissed`). Learned as any other guard's failure, the call had
-been built generic, Go making it at every turn. In an inlined callee,
-whose guards Go finishes the frames of, the last check is a host exit at
-the call, Go making it; one that met a function none of those the callee's
-code learned for the call is (`jitRegInlineLeft`'s `callMiss`) is a check's
-failure, the owner's code invalid as at a guard of its own, the callee's own
-code learning the function where it meets it. Counted against inlining
-the callee instead, a recursion's levels whose code inlined it had left at
-each call of it until the last returned.
+`through` blocks), which makes the call -- the root's native call, an
+inlined callee's call from its frame -- of the functions not taken, any
+other through the link (`Generic`) where the call can make it so
+(`polyThrough`, its keep cell taken as the inlining is decided), and goes
+on to the continuation. Those taken are not among its functions, the
+checks before having sent each to its frame; what the call's first
+function carried of the generic case -- `Generic`, its environment and
+realm, typed code's function table -- stays with the first not taken.
+Where that call cannot be made natively -- a loop's callback's frame, a
+frame that makes no calls -- all are taken or none is. Where every one is
+taken, the last is checked as a single callee's is (`OpSameObject`), and
+a function none of them is deoptimizes the code at the root (a guard's
+exit), no call in the loop it is in; but where the call's feedback has
+met a function native callers never call, or more than the call holds
+(its first site's `GenericMet`), the miss is a call made natively of any
+function through its link (`polyThrough`'s generic call alone, its block
+`Deferred`), V8-like: TurboFan's polymorphic inlining leaves the
+functions it did not inline to a call with no known target in its last
+branch. Where that call cannot be planned, the guard's exit stays. At the
+guard's exit Go learns the function as the call's target where the call
+knows fewer than four, the code compiled again inlining it with the
+others; past four, or at a function it learned that the code still did
+not inline, the call is made natively from then on (`notInline`), its
+targets checked and any other called through its link, as a call whose
+feedback met too many functions is; a function native callers never call
+marks the call generic (`genericCalls`), the next compile inlining its
+functions with the generic miss, and the call is `notInline` at such a
+miss after (`jitRegPolyMissed`). Learned as any other guard's failure,
+the call had been built generic, Go making it at every turn. In an
+inlined callee, whose guards Go finishes the frames of, a call whose
+functions are all taken and whose miss is no call has its last check a
+host exit at the call, Go making it; one that met a function none of
+those the callee's code learned for the call is (`jitRegInlineLeft`'s
+`callMiss`) is a check's failure, the owner's code invalid as at a guard
+of its own, the callee's own code learning the function as a target
+while it knows fewer than four (`jitRegInlinePolyMissed`) -- but one of
+the functions the checks take is another guard's failure there, and one
+past four or one native callers never call the copy's own, learned as
+such (`jitRegDeoptSeen`): marked on the callee's own call, `notInline`
+or generic would be so in every caller that inlines it, those where it
+meets one function too. Counted against inlining the
+callee instead, a recursion's levels whose code inlined it had left at
+each call of it until the last returned. A call in tail position deep in
+the stack jumps to any of the call's functions' code
+(`OpTailSelf`), those inlined above it too: its functions are the call's
+(`nativeCalls`), not those of the call past the checks.
+
+**Call feedback.** What a call site's handlers meet is kept for the
+compiles on the site's template (`closureCode`'s `jitCallFB`,
+`jit_callfeed.go`), V8-like: V8's feedback vector keeps a call's slot
+through every compile and every inlined copy of its function. The
+template's slots, one for each of its register code's call sites, are
+made the first time one of the sites meets a second function, or a
+built-in or other function native callers never call where the site's
+cache held another, or a compile's call state is wired to one (below):
+a site that only ever calls one function, which its cache (`regCalls`)
+holds, makes none. A slot's targets are the script functions the
+native call handlers' misses met there (`nativeCallMiss`'s
+`jitNoteCallKind`), the cache's function before the miss among them
+(`jitNoteCallFeed`) -- noted as the miss meets them, what Go's call path
+then makes too (`jitNoteCallMet`), and a call through
+`Function.prototype.call` from what its cache took (`jitNoteCallThrough`),
+so that `regCallSlow` and `regCallThrough`, which the JIT built in
+leaves as they are without it, carry no note; the Go table's misses
+note none, and Go's calls from native code learn their targets as
+before (`jitRegCallSeen`): up to four
+(`jitCallTargets`), each held weakly, by its object and its closure; a
+second closure of one function's code turns the first's target into the
+function's by its code (`byCode`, with its template), as V8's slot goes
+from the closure to its feedback cell -- but a closure the caller makes
+itself, which a compile learns by its code where it is made
+(`jitRegMadeByIn`), takes the place of the one it made before; and a
+call through `Function.prototype.call` keeps its functions apart (`via`).
+A fifth function, the dead ones dropped first, marks the site
+megamorphic (`jitFeedMega`); a built-in, a bound function or another
+native callers never call marks it generic (`jitFeedGeneric`). Neither
+mark is taken back, as V8's megamorphic state is not. Where V8's call
+feedback holds one function or one feedback cell, and is megamorphic at
+the next, a slot holds four, which a call's checks and its inlining use
+as they use what Go learned. A compile reads a slot beside the site's
+cache and what Go learned of the call (`callTargets`): each target is
+one the call may check, call natively and inline; a megamorphic site's
+call is made natively of any other function through its link
+(`Generic`), and where the functions the compile knows of it are
+inlined, its miss is that call (above) -- still inlined, since the
+template's site is every closure's and every inlined copy's, each of
+which may call one function of its own (a method that each closure made
+in a loop calls on what it captured, which Babel's path checks are), as
+TurboFan inlines a call whose target it knows whatever the site's
+feedback says; a generic site's call of several is inlined with its
+generic miss, its call of one is not inlined; and a built-in in the
+site's cache is not the call's one callee (`methodCall`) where the slot
+has met a script function there. A compile in the background reads the
+slots as the runtime's goroutine resolved them when its snapshot was made
+(`jitClosureCopy`'s `callFB`, values), never the table the runtime goes
+on writing.
+
+A slot also holds the functions Go has made the site's calls of for
+`jitIn` (`seen`, `abi.JITInSeen`): the call state of each copy of the
+site that a compile makes -- the root's, a loop's peeled copy, a callee's
+inlined in any caller, an on-stack replacement's, the compiles after --
+points to it (`abi.GoCallState`'s `JITInSeen`, set as the code is placed,
+`jitWireInSeen`), so that Go learns a site's function once, not once for
+each copy and each compile. A call state no site is found for gets a
+table of its own. The table is Go's memory, which the call states that
+point to it keep -- mir's call states are a Go slice their code holds,
+which the collector scans -- and a template's slots are never replaced
+while code points into them; native code reads it and never writes it.
 
 **Calls from inlined frames.** A callee's every call is inlined in it,
 made natively by an instruction of its own, or left to an exit seldom

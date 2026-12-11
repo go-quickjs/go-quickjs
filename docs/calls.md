@@ -750,13 +750,26 @@ did bookkeeping beside it, which a call `jitIn` makes does not:
 
 - Learning the site's target (`jitRegCallSeen`, the site's "made" mark,
   a generic site's link): kept by leaving to Go the first call of each
-  function at each place the code makes the call (`abi.GoCallState`'s
-  `JITInSeen`, `jitInLearn`; "left: learning"), as many as a site learns
-  targets, then any. A call of Go of a function whose code native callers
-  no longer call, or of one with no code yet, still learns at each call,
-  since a site of a script function never settles; a target it has
-  learned is answered without the site's cache or the callable checks
-  (`jitRegCallKnownTarget`): only its known callee's answer and its link.
+  function at the call site (`jitInLearn`; "left: learning"), as many as
+  a site learns targets, then any. The functions Go has made a site's
+  calls of are the site's, kept on its template (`closureCode`'s
+  `jitCallFB`, its slot's `seen`, an `abi.JITInSeen`), which the call
+  state of every copy of the site points to (`abi.GoCallState`'s
+  `JITInSeen`, set as the code is placed, `jitWireInSeen`) -- a loop's
+  peeled copy, a callee's inlined in any caller, an on-stack
+  replacement's, the compiles after -- so that each function is learned
+  once at a site, not once for each copy and each compile; a call state
+  no site is found for has a table of its own. `jitIn` loads the pointer
+  from the call's state and compares the callee's function with the
+  table's four words, a nil pointer an answer of no. Both are Go's
+  memory: the table is kept by the call states that point to it, which
+  their code keeps, and native code only reads them, whether the
+  collector marks or not. A call of Go of a
+  function whose code native callers no longer call, or of one with no
+  code yet, still learns at each call, since a site of a script function
+  never settles; a target it has learned is answered without the site's
+  cache or the callable checks (`jitRegCallKnownTarget`): only its known
+  callee's answer and its link.
 - Deciding whether to compile the callee for its native callers
   (`jitRegNativeCalleeN`): asked again while the caller's frequency is not
   known (above).

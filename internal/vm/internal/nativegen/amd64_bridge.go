@@ -1110,14 +1110,16 @@ func (g *nativeGen) jitIn() {
 	seen := a.NewLabel()
 	a.Load(RDX, RCX, off("closure.fn"))
 	a.Load(R11, RDI, abi.OffGoState)
-	at := int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen))
-	n := int32(len(abi.GoCallState{}.JITInSeen))
+	a.Load(R11, R11, int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen)))
+	a.Op(Test, R11, R11, true)
+	a.Jcc(CondE, fail)
+	n := int32(len(abi.JITInSeen{}))
 	for k := range n {
-		a.CmpMem(RDX, R11, at+8*k, true)
+		a.CmpMem(RDX, R11, 8*k, true)
 		a.Jcc(CondE, seen)
 	}
 	// abi.JITInAny, all ones.
-	a.CmpMemImm8(R11, at+8*(n-1), -1)
+	a.CmpMemImm8(R11, 8*(n-1), -1)
 	a.Jcc(CondNE, fail)
 	a.Bind(seen)
 	a.Store(R10, scr(sRC), R9)

@@ -427,7 +427,7 @@ func (r *Runtime) jitInLazyTop() int {
 func (r *Runtime) jitInLearn(ctx *abi.Context, callee Value) {
 	r.jit.jitInAsked++
 	st := jitGoCallState(ctx)
-	if st == nil || !callee.IsObject() {
+	if st == nil || st.JITInSeen == nil || !callee.IsObject() {
 		return
 	}
 	fd := callee.Object().fn()
@@ -435,7 +435,7 @@ func (r *Runtime) jitInLearn(ctx *abi.Context, callee Value) {
 		return
 	}
 	at := uintptr(unsafe.Pointer(fd.closure.fn))
-	seen := &st.JITInSeen
+	seen := st.JITInSeen
 	for i, x := range seen {
 		switch x {
 		case at, abi.JITInAny:
@@ -450,14 +450,14 @@ func (r *Runtime) jitInLearn(ctx *abi.Context, callee Value) {
 	seen[len(seen)-1] = abi.JITInAny
 }
 
-var _ [len(abi.GoCallState{}.JITInSeen) - jitCallTargets]struct{}
-var _ [jitCallTargets - len(abi.GoCallState{}.JITInSeen)]struct{}
+var _ [len(abi.JITInSeen{}) - jitCallTargets]struct{}
+var _ [jitCallTargets - len(abi.JITInSeen{})]struct{}
 
 // jitInSeen reports whether Go has made the call of callee's function at
 // the call of Go ctx's code makes (jitInLearn).
 func jitInSeen(ctx *abi.Context, callee Value) bool {
 	st := jitGoCallState(ctx)
-	if st == nil {
+	if st == nil || st.JITInSeen == nil {
 		return false
 	}
 	at := uintptr(unsafe.Pointer(callee.Object().fn().closure.fn))

@@ -112,8 +112,15 @@ func TestJITPolyMissLearnsTarget(t *testing.T) {
 		both.agree(t, `grow(five, 500)`)
 	}
 	e = jitCodeForTest(r, "grow")
-	if e == nil || slices.Contains(e.failed, call) || !slices.Equal(e.notInline, []int32{call}) {
+	if e == nil || slices.Contains(e.failed, call) {
 		t.Fatalf("grow, of five: failed %v, not inlined %v, %d targets", e.failed, e.notInline, len(e.nativeCalls))
+	}
+	if !slices.Equal(e.notInline, []int32{call}) && !jitCallFeedMegaForTest(jitGlobalClosureForTest(r, "grow"), call) {
+		// Past four functions the call is learned so: by its code's miss,
+		// not inlined from then on (notInline), or by the handlers'
+		// feedback, megamorphic (jitFeedMega), its four inlined with the
+		// call through the link as their miss.
+		t.Errorf("grow, of five: not inlined %v, feedback not megamorphic", e.notInline)
 	}
 	hosts := e.ssaStats.hosts
 	both.agree(t, `grow(five, 500)`)

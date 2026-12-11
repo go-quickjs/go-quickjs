@@ -1208,6 +1208,7 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	s.inlined += uint64(len(f.Inlined))
 	s.inlinedCode += uint64(f.InlinedCode)
 	e.code, e.bytes = code, need
+	r.jitWireInSeen(rf.fb.cl, c, code)
 	e.setBridgeWord()
 	// The pointer words its native calls write to their contexts' records,
 	// which a run's end clears (jitRegStretch): uncounted, a run left them,

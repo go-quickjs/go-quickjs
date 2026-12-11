@@ -35,9 +35,9 @@ type jitCallsData struct {
 	gathered bool
 	cl       *closure
 	// r is the runtime whose live caches the feedback's own record reads,
-	// nil in a snapshot's copy, whose calls are copied.
-	r      *Runtime
-	copied []regCallCache
+	// nil in a snapshot's copy, whose calls are in cc (jitClosureCopy).
+	r  *Runtime
+	cc *jitClosureCopy
 	// realm is the live feedback's own, or, for a compile that has one,
 	// its compile scratch's (jitCompileScratch's realm), or a compile's
 	// snapshots' one, their root's (jitSnapRoot's realmFns): the same for
@@ -117,9 +117,9 @@ func jitCallsGather(s *jitSnapshot, fb *jitRegFeedback) {
 	if d.cl == nil {
 		return
 	}
-	d.copied = s.root.closureCopy(d.cl).calls
+	d.cc = s.root.closureCopy(d.cl)
 	if d.random == nil && d.realm.randomFn != nil &&
-		slices.ContainsFunc(d.copied, func(c regCallCache) bool { return c.callee == d.realm.randomFn }) {
+		slices.ContainsFunc(d.cc.calls, func(c regCallCache) bool { return c.callee == d.realm.randomFn }) {
 		d.random = r.mathRandom()
 	}
 }
@@ -151,7 +151,20 @@ func (d *jitCallsData) calls(site int) []regCallCache {
 	if d.r != nil {
 		return d.r.regCallsRestored(d.cl, site)
 	}
-	return d.copied
+	if d.cc == nil {
+		return nil
+	}
+	return d.cc.calls
+}
+
+func (d *jitCallsData) callFeed(site int) jitCallFeedView {
+	if d.r != nil {
+		return jitCallFeedOf(d.cl, site)
+	}
+	if d.cc == nil || site < 0 || site >= len(d.cc.callFB) {
+		return jitCallFeedView{}
+	}
+	return d.cc.callFB[site]
 }
 
 // jitCallsDerive puts s's answers of the calls' methods, at every PC whose
@@ -282,6 +295,10 @@ func (d *jitCallsData) methodCall(pc int, method bool) (*Object, int, bool) {
 		return nil, 0, false
 	}
 	if rpc := int(d.p.Origin[pc]); rpc < len(d.rc.Marks) && d.rc.Marks[rpc]&bytecode.RMarkTail != 0 {
+		return nil, 0, false
+	}
+	if d.callFeed(int(w.C())).n != 0 {
+		// Site also called script functions: not a monomorphic built-in.
 		return nil, 0, false
 	}
 	callee, cl, ok := d.callTarget(pc)
@@ -489,6 +506,8 @@ type jitCallSrc interface {
 	// calls is the closure's call caches, as an ask of site finds them
 	// (regCallsRestored).
 	calls(site int) []regCallCache
+	// callFeed is site's shared call feedback from the handlers (jitCallFB).
+	callFeed(site int) jitCallFeedView
 	// target is what of o, cl's function object, whose register code is
 	// rc, native callers' calls of it depend on that the heap holds
 	// (jitCallFacts).
@@ -689,6 +708,10 @@ func (l jitCallLive) foundTargets(rpc int) {
 
 func (l jitCallLive) calls(site int) []regCallCache {
 	return l.f.fb.r.regCallsRestored(l.f.fb.cl, site)
+}
+
+func (l jitCallLive) callFeed(site int) jitCallFeedView {
+	return jitCallFeedOf(l.f.fb.cl, site)
 }
 
 func (l jitCallLive) target(o *Object, cl *closure, rc *regCode) jitCallFacts {

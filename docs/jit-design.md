@@ -3286,20 +3286,20 @@ still a loop of their own each.
 
 Follow-ups, each separable:
 
-- **Call feedback from the callee's interpreter caches.** As in V8, a
-  call site's feedback slot would be filled by the handlers' calls, those
-  `jitIn` makes among them. Today a call that `jitIn` makes learns its
-  target in the call state's four words (`abi.GoCallState`'s
-  `JITInSeen`), a miss being Go's call, which the next compile does not
-  read.
-- **An inlined polymorphic call's miss as a generic call.** Today it
-  leaves native code at its exit. V8's code makes a generic call there
-  (`Call` with no target).
-- **Learned targets shared across a call site's copies.** Each inlined
-  copy of a call site learns its targets in a call state of its own, so
-  that a polymorphic callee inlined in several places learns each target
-  once per copy (`TestJITInLearnsTargets`, whose count under
-  `QJS_JIT_STRESS` scales with the compiles).
+- **Call feedback from the callee's interpreter caches**, **an inlined
+  polymorphic call's miss as a generic call** and **learned targets
+  shared across a call site's copies**: landed together, as the open
+  items' item 7 (below). A call site's handlers -- the interpreter's call
+  misses and `jitIn`'s calls of Go -- keep what they meet in a slot of
+  the site's template that every compile reads (`closureCode`'s
+  `jitCallFB`), up to four functions, generic and megamorphic marks; a
+  call of several whose functions are all inlined makes its miss a call
+  with no known target once its feedback is generic, and a call of
+  several of which some are inlined calls only the others past the
+  checks; and each copy of a site points to the site's one table of what
+  Go has learned for `jitIn` (`abi.GoCallState`'s `JITInSeen`), where it
+  had four words of its own. internal/jit/README.md ("Calls of several
+  functions", "Call feedback") is the design.
 - **A call from an inlined frame to a known target with no code.**
   Typescript's AstWalker's `walk`, inlined in `walkListChildren`, calls
   its `this.pre` callback through a call that is not a frame call: the
@@ -3690,10 +3690,14 @@ the bridge's own cost, below).
    routine where on-the-spot batches use the baseline tier's (to be
    checked, and fixed on its own if wrong). Typed baseline code
    flushed when unused: closed in 4591ffc63.
-7. **Call feedback:** what the handlers learn at a call read by the next
-   compile, as V8's feedback vector; an inlined polymorphic call's miss
-   made as a generic call; learned targets shared across a site's
-   inlined copies.
+7. **Call feedback** (*closed*): what the handlers meet at a call read
+   by the next compile (`closureCode`'s `jitCallFB`), V8-like but four
+   functions a site where V8's call feedback holds one; an inlined
+   polymorphic call's miss made as a generic call where its feedback is
+   generic (`polyThrough`); learned targets shared across a site's copies
+   (`abi.GoCallState`'s `JITInSeen`, a pointer into the site's slot).
+   Timed on the project's Ryzen 5 3600: *[figures to come from main's
+   timing slot]*.
 8. **The micro-benchmarks the JIT runs slower than the interpreter,**
    each profiled and grouped by cause.
 9. **The comparison's residue:** `relational_objects` about 5% over
@@ -4380,12 +4384,6 @@ Neither waits for the other.
 
 #### Older items
 
-- Call feedback from the interpreter's caches, and an inlined polymorphic
-  call's miss made as a call rather than an exit. V8 reads call targets
-  from the feedback vector, and an inlined polymorphic call falls back
-  to a generic call.
-- Learned targets shared across the copies of a site that inlining
-  makes.
 - An inlined walker's call of `this.pre` that cannot be made as a frame
   call (Typescript's `walkListChildren`, `AstWalker`'s walk inlined in
   it).

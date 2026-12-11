@@ -201,7 +201,7 @@ type jitInlinePre struct {
 // program's instruction a call's own.
 func jitInlinePrefix(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre, ok bool) {
 	pre, t, ok := jitInlineCall(q, pc, src)
-	if !ok || t.n != 1 {
+	if !ok || t.n != 1 || t.generic {
 		return pre, false
 	}
 	return jitInlineTarget(q, src, pre, &t, 0)
@@ -249,11 +249,24 @@ func jitInlineCall(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre, t
 		return pre, t, false
 	}
 	l := q.src.learned()
-	if l != nil && (slices.Contains(l.notInline, rpc) || slices.Contains(l.genericCalls, rpc)) {
-		// Nor one that met a function native callers never call
-		// (jitRegGenericSeen), which an inlined call leaves native code
-		// for: called natively, Go calling that one from native code
-		// (ssa.CallSite's Generic).
+	flags := uint8(0)
+	if !construct {
+		flags = q.src.callFeed(int(w.C())).flags
+	}
+	if l != nil && slices.Contains(l.notInline, rpc) {
+		// Do not inline a call that left inlining too often (notInline):
+		// compiled as a native call with Generic: true. A call whose
+		// feedback is megamorphic (jitFeedMega) is inlined still, of the
+		// functions its compile knows: the template's site is every
+		// closure's and every inlined copy's, of which each may call one
+		// function of its own -- a method each closure made in a loop
+		// calls on what it captured -- and a call of several inlined makes
+		// its miss the generic call (polyThrough, GenericMet).
+		return pre, t, false
+	}
+	gen := l != nil && slices.Contains(l.genericCalls, rpc) || flags&jitFeedGeneric != 0
+	if construct && gen {
+		// A construction that met a generic target is never inlined.
 		return pre, t, false
 	}
 	argc := int(w.X())
@@ -262,6 +275,13 @@ func jitInlineCall(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre, t
 		before := jitSnapLensOf(q.src.keep())
 		q.callTargets(&t, pc, w, argc, method)
 		src.found(*q, pc, before, t)
+	}
+	if gen {
+		// A monomorphic call that met a generic/megamorphic target is not
+		// inlined (jitInlinePrefix checks t.generic); a polymorphic call
+		// still inlines its hot targets and handles misses via polyThrough's
+		// generic Call.
+		t.generic = true
 	}
 	pre.pc, pre.rpc, pre.argc, pre.method, pre.construct = pc, rpc, argc, method, construct
 	return pre, t, true

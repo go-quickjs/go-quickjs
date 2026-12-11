@@ -213,7 +213,7 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 			s.root.leaves = append(s.root.leaves, uintptr(unsafe.Pointer(m)))
 		}
 	}
-	calls := s.d.calls.copied
+	calls := s.d.calls.calls(-1)
 	for rpc, w := range fb.rc.Code {
 		switch jitRegCallOp(w.Op()) {
 		case bytecode.RCallW, bytecode.RCallMW:

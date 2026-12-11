@@ -266,7 +266,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 				// call's target (nativeCalls).
 				continue
 			}
-			if !t.siteKnownAt(rpc, w, d.copied, l) {
+			if !t.siteKnownAt(rpc, w, cc.calls, l) {
 				// A site of two calls, which the facts do not hold: asked
 				// at every PC (jitTargetsAskedAt), as the asking asks it,
 				// what this gather made found made.
@@ -274,14 +274,23 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 				return
 			}
 			method := op.MethodCall()
-			if site := int(w.C()); site < len(d.copied) {
-				if e := &d.copied[site]; jitRegCallKind(e) || e.kind&regCallThrough != 0 && method && argc >= 1 && e.cl != nil && e.rc != nil {
+			if site := int(w.C()); site < len(cc.calls) {
+				if e := &cc.calls[site]; jitRegCallKind(e) || e.kind&regCallThrough != 0 && method && argc >= 1 && e.cl != nil && e.rc != nil {
 					// Only what callTargets takes of the cache: a callee
 					// the call enters, or G of G.call(...).
 					t.target(s, r, e.callee, e.cl, e.rc, argc)
 				} else if method && argc >= 1 && e.callee != nil && e.kind&^regCallMarks == regCallNative {
 					if fd := e.callee.fn(); fd != nil && fd.elemOp == elemPush {
 						pushes = true
+					}
+				}
+			}
+			if site := int(w.C()); site < len(cc.callFB) {
+				fb := &cc.callFB[site]
+				for k := range int(fb.n) {
+					fe := &fb.entries[k]
+					if fe.cl != nil && (!fe.via || method && argc >= 1) {
+						t.target(s, r, fe.o, fe.cl, fe.cl.reg, argc)
 					}
 				}
 			}
@@ -599,7 +608,19 @@ func (c jitCallCopy) learned() *jitEntry { return c.data().learned }
 
 func (c jitCallCopy) foundTargets(int) {}
 
-func (c jitCallCopy) calls(site int) []regCallCache { return c.s.d.calls.copied }
+func (c jitCallCopy) calls(site int) []regCallCache {
+	if cc := c.s.d.calls.cc; cc != nil {
+		return cc.calls
+	}
+	return nil
+}
+
+func (c jitCallCopy) callFeed(site int) jitCallFeedView {
+	if cc := c.s.d.calls.cc; cc != nil && site >= 0 && site < len(cc.callFB) {
+		return cc.callFB[site]
+	}
+	return jitCallFeedView{}
+}
 
 func (c jitCallCopy) target(o *Object, cl *closure, rc *regCode) jitCallFacts {
 	if rc == nil {

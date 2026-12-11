@@ -447,7 +447,9 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 			r.jitRegEntrySeen(f, pc)
 		} else {
 			r.jitRegSiteDeopted(f, c, owner, x.wb, pc, jitSiteGuard)
-			r.jitRegDeoptSeen(f, c, owner, x.wb, pc)
+			if !r.jitRegInlinePolyMissed(f, c, x.wb, pc) {
+				r.jitRegDeoptSeen(f, c, owner, x.wb, pc)
+			}
 		}
 		learned = true
 	case abi.ExitHost:

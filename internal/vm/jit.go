@@ -912,9 +912,14 @@ type jitCodeFields struct {
 	// instruction's position, as V8's Return spends its budget -- and its
 	// back edges their distances, and the add that overflows spends it,
 	// the template then asked for (blDue). 0, which no add brings to an
-	// overflow, where nothing is counted. Last, after every field the
-	// handlers read before it.
+	// overflow, where nothing is counted.
 	blLeft int64
+	// jitCallFB is the template's per-call-site feedback vector
+	// (jit_callfeed.go): shared jitIn seen targets and the targets met by
+	// the handlers at each call site, nil until a site becomes polymorphic
+	// or is wired to a GoCallState. Last, after every field the handlers
+	// read before it.
+	jitCallFB []jitCallFeed
 }
 
 // hint is the hint of the code of cl's function, its template's closures'
