@@ -365,7 +365,9 @@ func intPhis(f *Func) bool {
 			}
 		}
 	}
-	filter := func() {
+	// accept drops the candidates an argument of which is no longer
+	// accepted, and reports whether it dropped any.
+	accept := func() bool {
 		for _, v := range phis {
 			if !cand[v.ID] {
 				continue
@@ -378,7 +380,24 @@ func intPhis(f *Func) bool {
 				}
 			}
 		}
+		dropped := len(work) != 0
 		drop()
+		return dropped
+	}
+	// filter drops the candidates with an argument not accepted, and those
+	// with no reason, until none is dropped: a candidate dropped for want
+	// of a reason may be what a step another accepted takes as its
+	// operand (step's base), which is then no longer accepted -- kept, the
+	// step's int32 operation took the dropped phi as an entry's number,
+	// checked with no state to exit to (int32Of), and the backend
+	// dereferenced it.
+	var reasons func() bool
+	filter := func() {
+		for accept() || reasons() {
+		}
+	}
+	reasons = func() bool {
+		dropped := false
 		for {
 			for _, v := range phis {
 				reason[v.ID] = false
@@ -412,8 +431,9 @@ func intPhis(f *Func) bool {
 				}
 			}
 			if len(work) == 0 {
-				return
+				return dropped
 			}
+			dropped = true
 			drop()
 		}
 	}
