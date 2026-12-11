@@ -752,8 +752,11 @@ func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 	if c := k.Value(); c != nil {
 		s.blRearm(c, u.users)
 	}
-	u.b, u.users = nil, nil
+	// Closed before u is cleared: b is u's own jitBaseline where the
+	// tier installed it (jitBLInstall), which the clearing zeroes.
 	b.code.Close()
+	u.b, u.bl, u.users = nil, jitBaseline{}, nil
+	u.usersBuf[0] = weak.Pointer[closureCode]{}
 }
 
 // blRearm gives c's function, whose baseline code was just let go of
@@ -783,14 +786,17 @@ func (s *jitState) blDropDead(k weak.Pointer[regCode], u *blUse) {
 		s.blBytes -= b.bytes + 4*len(b.pcmap)
 		b.code.Close()
 	}
-	u.b, u.users = nil, nil
+	u.b, u.bl, u.users = nil, jitBaseline{}, nil
+	u.usersBuf[0] = weak.Pointer[closureCode]{}
 }
 
 // blUse is a function's baseline code in a runtime (blCodes): when it was
 // last seen used -- the flush's tick and the cache's epoch -- the order it
 // was made in, the code, given back if its register code is collected
-// (blDropDead), and the templates given it.
+// (blDropDead), and the templates given it. bl and usersBuf are embedded
+// inline so a compiled function's install avoids two heap allocations.
 type blUse struct {
+	_                   [0]func()
 	tick, epoch, serial uint64
 	b                   *jitBaseline
 	// used is set by the code at its function's entry from the table and
@@ -800,16 +806,18 @@ type blUse struct {
 	used uint64
 	// users are the templates given the code (blGive), whose words of it
 	// a drop clears.
-	users []weak.Pointer[closureCode]
+	users    []weak.Pointer[closureCode]
+	usersBuf [1]weak.Pointer[closureCode]
 	// at is the register code's address, blAt's key.
 	at uintptr
+	bl jitBaseline
 }
 
 // blInstalled notes u, the baseline code of c just made, used now, and
 // gives it to cc, the template it was made for.
 func (s *jitState) blInstalled(cc *closureCode, c *regCode, u *blUse) {
 	if s.blCodes == nil {
-		s.blCodes, s.blAt = map[weak.Pointer[regCode]]*blUse{}, map[uintptr]struct{}{}
+		s.blCodes, s.blAt = make(map[weak.Pointer[regCode]]*blUse, 64), make(map[uintptr]struct{}, 64)
 	}
 	u.tick, u.epoch, u.serial = s.flushNow(), s.epoch(), uint64(s.blCompiles)
 	s.blCodes[weak.Make(c)] = u

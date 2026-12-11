@@ -6192,39 +6192,73 @@ small functions the compilers call for every instruction within the
 inliner's budget.
 
 **The baseline tier's compile.** Its buffers are a zone's, reserved with
-room for a small function's whole compile, so that the suites' compiles
-grow none (`archReserve`); a cold item and a stub are appended in the
-room reserved (`laterK`, `stub`, their growth out of line), and the zone's
-answer of whether a type holds pointers is a cache of the process's
-(`zone.Alloc`). The caches' kinds and keys are tables the VM fills
-(`Template.ICKinds`, `SiteKeys`), the operations a template owns and the
-jumps' kinds are tables made once, and nothing of a compile is made on the
-Go heap (`TestBaselineCompileOffHeap`).
+room for a dense function's whole compile -- 256 bytes an instruction on
+amd64 and 208 on arm64, about Mandreel's densest -- so that the suites'
+compiles grow none (`archReserve`, `ReserveBytes`); a cold item (48
+bytes, one dispatched by a switch for the common kinds) and a stub (24)
+are appended in the room reserved (`laterK`, `stub`, their growth out of
+line), and the zone's answer of whether a type holds pointers is a cache
+of the process's (`zone.Alloc`). The caches' kinds and keys are tables the
+VM fills (`Template.ICKinds`, `SiteKeys`), the operations a template owns
+and the jumps' kinds are tables made once, and nothing of a compile is
+made on the Go heap (`TestBaselineCompileOffHeap`). An instruction's
+labels are numbered from its pc (`pcLabel`, `pcEntry`), after the shared
+routines' in shared code, with no table of them. The register cache keeps
+masks of the registers it holds and of the dirty ones, and the dirty
+slots' write-back descriptor as three words it updates at each change
+(`cache.go`; `TestCacheMasks`), so that a miss's descriptor is a lookup
+by those words (`descTab`) and a block with nothing dirty writes nothing
+back; an entry's loader is a chain of one load a step, each step found by
+its next step's label, its register and its slot in one word
+(`loaderStep`). A batch is compiled on one compiler, the process's
+(`blCompilerGet`), which keeps its zones from one compile to the next and
+gives back what a large function grew past its keep when the batch ends
+(`Trim`, `zone.Trim`); a compile on it makes the code a new compiler
+makes (`TestBaselineReusedCompilerSameCode`). A compile past the batch's
+reservation (`ErrNoRoom`) keeps its code: the batch is copied out of the
+reservation and the code after it, not compiled again.
 
 **Stamps.** The baseline tier's longer templates -- a property read of
 each cache kind, a method read, an own property's write, a slot's move,
-a global's and a captured binding's read, an owned call and its
-continuation, an array's element read, a primitive's method, a receiver's
-store, a megamorphic read, and on arm64 the stubs' links -- are recorded
-once per layout from the compiler's own calls and copied after (`Stamp`,
-in `asm/amd64` and `asm/arm64`): the bytes the calls emit, the operands
+a global's read and write (in shared code in each of the three ways a
+site checks its epoch: held, holding for the block's later sites, alone),
+a captured binding's read, a constant's load, a value's truth at a
+conditional jump, an equality of two registers the cache does not hold,
+an owned call and its continuation, an array's element read and write, a
+typed array's element read and write of each element type, a primitive's
+method, a receiver's store, a megamorphic read -- are recorded once per
+layout from the compiler's own calls and copied after (`Stamp`, in
+`asm/amd64` and `asm/arm64`): the bytes the calls emit, the operands
 added into the fields they change, the branches to labels outside noted
-as fixups. A stamp is recorded over each operand's range of one
+as fixups. A stamp is recorded on a compiler of a pool's (a `sync.Pool`,
+so that compiles in the background record apart), made a new compiler's
+state but for its buffers before each recording (`recorder`). A stamp is recorded over each operand's range of one
 encoding (`amd64Slot8`, `amd64Slot32`, ...), at the range's ends, one past
 its low end and its middle, and serves only operands in it; one past them
 is emitted by the calls. Where a jump of the stamp's to a label bound
 behind it would be short in the calls' code (`CanStamp`) the stamp does
-not serve, nor in unsized code, a debugging run or with `NoStamps`. The
+not serve, nor in unsized code, a debugging run or with `NoStamps`; on
+arm64 a stamp serves code with pools too where no pool falls due within
+it and none of its branches is to a label past its reach (the pools after
+it may then fall elsewhere than the calls' would, the stamp's own
+branches queued for none, which moves no branch out of reach). The
 stamps are the process's, made under a lock and read with an atomic flag,
-for the one layout a process's compiles use. amd64's shorter sequences --
-a stub's miss, link and immediate, a routine's two jumps, a store of a
-number's two words -- are written by fused encoders (`EmitStubMiss`,
-`EmitStubLink`, `EmitStubImm`, `EmitRoutine2`, `EmitStoreNumPtr`), each the
-bytes of the plain encoders it stands for. `TestStampsAsEmitted` and
+for the one layout a process's compiles use. The shorter sequences -- a
+stub's miss, link and immediate, a routine's two jumps, a store of a
+number's two words, an entry's word, address and jump, a loader's step,
+on amd64 a number's arithmetic and on arm64 a closure code's element's
+address -- are written by fused encoders (`EmitStubMiss`, `EmitStubLink`,
+`EmitStubImm`, `EmitStubStoreAt`, `EmitRoutine2`, `EmitStoreNumPtr`,
+`EmitEntry`, `EmitLoader`, `EmitArith`, `EmitCCElem`), each the bytes of
+the plain encoders it stands for with one check of the buffer's room. A
+jump to a label bound behind it is written at once, in amd64's sized
+code and in arm64's within its reach, with no fixup, since no code
+emitted before it moves. `TestStampsAsEmitted` and
 `TestAMD64StampsAsEmitted` compare each stamp with its calls over its
 operands' forms, `TestAMD64OwnedContNextBehind` the continuation's with a
 label behind it at every distance about a short jump's reach,
-`TestFusedStubs` each fused encoder with its sequence, and
+`TestFusedStubs`, `TestFusedStubsBound` and `TestFastStubs` each fused
+encoder with its sequence, and
 `TestBaselineStampsSame` the micro suite's every compile with one made
 without stamps (`Template.CheckStamps`).
 
@@ -6756,13 +6790,18 @@ closure code, then the slice's data) where the code had an address, at a
 constant that is no number and a lattice guard, and one at a back edge
 and a call's count. A block's global sites find their template's epochs'
 base and the global epoch once and keep them in the context (its fv word
-and a scratch word, `epochsAt`) -- as Sparkplug reaches its feedback
+and a scratch word, `epochsHold`) -- as Sparkplug reaches its feedback
 through the frame once, not through the closure at each site -- so that
 a site loads both from the context and compares: the register cache's
 state, cleared wherever the cache resets (every call out of the block,
-after which another frame may have set the words) and found again at
-every entry into a pc where it is held, and in a loop of one block found
-by the prologue. What the compile makes of
+after which another frame may have set the words) and past the block's
+last global site (`lastGlobalInBlock`, one scan answering every site of
+the stretch), found again at every entry into a pc where it is held, by
+one routine of the compile's (`epochsRoutine`), and in a loop of one
+block found by the prologue and held to the back edge. A block's only
+global site finds the two for its own compare and keeps neither, so that
+the instructions after it need no entry that finds them. What the
+compile makes of
 feedback is the compiling template's,
 and every fast path it chooses is guarded, so that another template's
 feedback only misses. A template is given the code at its first run

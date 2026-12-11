@@ -290,8 +290,8 @@ anchor F  0x00420 @0x140724420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x140729ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x14090e300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x140912ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
-anchor J  0x00480 @0x1407a5480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
-anchor JL 0x00fa0 @0x1407a6fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
+anchor J  0x00480 @0x1407a6480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
+anchor JL 0x00fa0 @0x1407a7fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
 anchor KO 0x00ac0 @0x140867ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00600 @0x14086b600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
 anchor N  0x00ce0 @0x140877ce0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
@@ -329,9 +329,9 @@ anchor GK 0x004c0 @0x140a764c0 github.com/go-quickjs/go-quickjs/internal/vm.strA
 anchor MVT 0x008e0 @0x140a8f8e0 github.com/go-quickjs/go-quickjs/internal/vm.(*regexpLeaf[go.shape.struct {}]).match
 anchor MT 0x00f20 @0x140a9df20 github.com/go-quickjs/go-quickjs/internal/vm.dataViewLeaves[go.shape.struct {}]
 anchor ME 0x00700 @0x140aab700 github.com/go-quickjs/go-quickjs/internal/vm.(*dataViewLeaf[struct {}]).get-fm
-anchor JB 0x00560 @0x14075c560 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
-anchor JU 0x009a0 @0x1407619a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
-anchor JG 0x009c0 @0x1407969c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
+anchor JB 0x00560 @0x14075d560 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
+anchor JU 0x009a0 @0x1407629a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
+anchor JG 0x009c0 @0x1407979c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
 anchor JN 0x009e0 @0x1407c89e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
 anchor JS 0x00500 @0x140844500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
 anchor P  0x00580 @0x14088a580 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
@@ -530,8 +530,8 @@ anchor F  0x00420 @0x14072a420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x14072fac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x140914300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x140918ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
-anchor J  0x00480 @0x1407ab480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
-anchor JL 0x00fa0 @0x1407acfa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
+anchor J  0x00480 @0x1407ac480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
+anchor JL 0x00fa0 @0x1407adfa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
 anchor KO 0x00ac0 @0x14086dac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00600 @0x140871600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
 anchor N  0x00ce0 @0x14087dce0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).nativeRun
@@ -569,9 +569,9 @@ anchor GK 0x004c0 @0x140a7c4c0 github.com/go-quickjs/go-quickjs/internal/vm.strA
 anchor MVT 0x008e0 @0x140a968e0 github.com/go-quickjs/go-quickjs/internal/vm.(*regexpLeaf[go.shape.struct {}]).match
 anchor MT 0x00f20 @0x140aa4f20 github.com/go-quickjs/go-quickjs/internal/vm.dataViewLeaves[go.shape.struct {}]
 anchor ME 0x00700 @0x140ab2700 github.com/go-quickjs/go-quickjs/internal/vm.(*dataViewLeaf[struct {}]).get-fm
-anchor JB 0x00560 @0x140762560 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
-anchor JU 0x009a0 @0x1407679a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
-anchor JG 0x009c0 @0x14079c9c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
+anchor JB 0x00560 @0x140763560 github.com/go-quickjs/go-quickjs/internal/vm.jitBigLeafMake
+anchor JU 0x009a0 @0x1407689a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitAppend
+anchor JG 0x009c0 @0x14079d9c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
 anchor JN 0x009e0 @0x1407ce9e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
 anchor JS 0x00500 @0x14084a500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
 anchor P  0x00580 @0x140890580 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall

@@ -19,9 +19,10 @@ func blDropForTest(t *testing.T, r *Runtime, cl *closure) {
 
 // TestBaselineDroppedComesBack lets go of a function's baseline code, as
 // the flush does code unused for a while, and runs the function again
-// past the baseline tier's budget: its baseline code is made again, for a
-// function the optimizing tier refused too, and with the baseline tier
-// alone, by its calls and by its loop.
+// past the baseline tier's budget: the dropped code is given back to its
+// arena, and its baseline code is made again, for a function the
+// optimizing tier refused too, and with the baseline tier alone, by its
+// calls and by its loop.
 // Its budget left spent and its counts as they were -- of no end for a
 // refused function -- it had stayed on the handlers for good.
 func TestBaselineDroppedComesBack(t *testing.T) {
@@ -64,10 +65,17 @@ func TestBaselineDroppedComesBack(t *testing.T) {
 					cc.jitRegEdges, cc.jitRegEdgesSet = 1<<63-1, 1<<63-1
 				}
 			}
+			fcode, gcode := f.closureCode.jitBL.code, g.closureCode.jitBL.code
 			blDropForTest(t, r, f)
 			blDropForTest(t, r, g)
 			if f.closureCode.jitBL != nil || g.closureCode.jitBL != nil {
 				t.Fatal("baseline code kept after the drop")
+			}
+			// The code given back to the arena, not only forgotten: a
+			// drop that cleared the use before closing its code had left
+			// the code mapped while the tier counted it freed.
+			if fcode.Size() != 0 || gcode.Size() != 0 {
+				t.Fatalf("dropped code still held: f %d bytes, g %d", fcode.Size(), gcode.Size())
 			}
 			for i := 0; i <= 2*jitBLRuns; i++ {
 				if got := blRun(t, r, "String(f(o))"); got != "3" {

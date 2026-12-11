@@ -2964,6 +2964,31 @@ and 2.
     on compiles repeated warm (`QJS_BLREPEAT`). The compile step's
     doubling at `de4b2d8e7` is the cost to profile and remove.
 
+    *The compile's own work cut* (internal/jit/README.md, "The baseline
+    tier's compile" and "Stamps"): stamps for the templates that were
+    still emitted call by call -- shared code's global reads and writes,
+    owned calls, a value's truth, a constant's load, an element's write,
+    a typed array's element, an equality of two registers -- fused
+    encoders for the short sequences, a jump to a label behind written at
+    once, the cache's masks and its write-back descriptor kept as it
+    changes, an entry's loader a chain of one load a step, labels
+    numbered from the pc, smaller cold items and stubs, a block's epochs
+    let go of past its last global site, and a batch compiled on one
+    compiler with a compile past its reservation kept rather than made
+    again. Mandreel's first run, `-jit -jitbaselineonly`, on a Ryzen 5
+    3600: Mandreel 0.976 to 0.414 us an instruction (215.3 to 188.3
+    bytes an instruction), Typescript 0.412 to 0.356, PdfJS 0.590 to
+    0.497, one core, five runs, medians: under the kill gate of 0.5,
+    above the goal of 0.25.
+    Diagnostic, on an AMD Ryzen 9 9950X3D2 at one core: Mandreel 0.482
+    to 0.205 us an instruction (215.8 to 188.8 bytes), Typescript 0.204
+    to 0.179, PdfJS 0.321 to 0.267; the optimizing tier's compile level.
+    What is left of a warm compile of Mandreel's (`QJS_BLREPEAT`, amd64):
+    the instructions' templates half of it (element writes 11%, element
+    reads 9%, global reads 9%, arithmetic 7%), the cold code 22%, the
+    entries 9%, the stubs 8%, the cold items' appends 7%, labels bound
+    5%, the assembler's finish 5% and the entries' loaders 5%.
+
 ### Stage 6: the call path
 
 6 to 8 weeks, 6,000 to 8,000 lines, medium risk. Depends on stage 5's
@@ -4176,7 +4201,10 @@ Neither waits for the other.
 - *The baseline tier's compile speed.* 0.6 to 0.7 us an instruction, 90%
   of it in the stencils, and the background batches. This closes the two
   listed costs in stage 5's status: Mandreel's and DeltaBlue's first
-  runs. V8 compiles Sparkplug code in batches.
+  runs. V8 compiles Sparkplug code in batches. The compile's own work is
+  cut since (stage 5's status, "The compile's own work cut"): Mandreel
+  0.976 to 0.414 us an instruction on a Ryzen 5 3600, against the goal
+  of 0.25.
 - *A baseline compile's work, counted.* The baseline compiler counts its
   passes over a function (`Stats.Passes`) and the bytes it emits, which
   `TestBaselineCompileLinear` judges its growth with a function's size
