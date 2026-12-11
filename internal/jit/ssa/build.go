@@ -4059,7 +4059,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	}
 	sc := f.scr()
 	*b = builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth(),
-		named: sc.named[:0], inlineAsked: sc.inlineAsked[:0], entryPCs: sc.entryPCs[:0], heapKills: sc.heapKills[:0]}
+		named: sc.named[:0], inlineAsked: sc.inlineAsked[:0], inlineFailed: sc.inlineFailed[:0], entryPCs: sc.entryPCs[:0], heapKills: sc.heapKills[:0]}
 	defer func() {
 		b.scratchUsed()
 		if w != nil {
@@ -4219,6 +4219,8 @@ func (b *builder) scratchUsed() {
 	}
 	clear(b.inlineAsked)
 	sc.inlineAsked = b.inlineAsked[:0]
+	clear(b.inlineFailed)
+	sc.inlineFailed = b.inlineFailed[:0]
 	sc.entryPCs = b.entryPCs[:0]
 	if b.stale != nil {
 		clear(b.stale)
@@ -4331,6 +4333,11 @@ type builder struct {
 	// inlineAsked are InlineCalls' answers, each program's once a build
 	// (inlineCallsOf).
 	inlineAsked []inlineAnswer
+	// inlineFailed are the callees whose inlining in a frame was refused,
+	// with what the build had then spent (inlineFailure): one asked again
+	// with as many slots, as deep and as much of the budget spent is
+	// refused at once (inlineRefused).
+	inlineFailed []inlineFailure
 	// queue is the plan's calls that may be inlined, the root's and its
 	// inlined callees', taken best first (inlineQueue).
 	queue inlineQueue
@@ -6631,6 +6638,23 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	if b.nslots+q.Locals+q.StackSize > abi.MaxRecords {
 		return nil, false
 	}
+	noCalls := b.cur.noCalls || b.noFrameCalls || site.FunctionCell != 0 || site.Restart || site.Forward || site.Arguments ||
+		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 && site.ByCode == 0 || b.root.p.Kinds != nil || q.Kinds != nil
+	// Not where the build plans the closures the root gives its callees
+	// (provisional, given), whose plans each depend on the frame's path,
+	// nor for a frame given closures of its own.
+	recall := !b.provisional && b.given == nil && len(given) == 0
+	at0 := inlineFailure{p: site.Program, slots: b.nslots, depth: b.cur.depth, spent: total.inlined + total.smalls, noCalls: noCalls}
+	if recall && b.inlineRefused(at0) {
+		// Refused before with no more slots, no deeper and with no more of
+		// the budget spent: planned again, it is refused again, after its
+		// callees' plans are each refused again in turn -- a recursion
+		// through calls of several functions in tail position, whose
+		// frames cannot make their calls natively, had planned them over
+		// and over, every frame kept, gigabytes in a second.
+		return nil, false
+	}
+	b.f.InlinePlans++
 	nslots, before, keeps := b.nslots, *total, b.f.Keeps
 	// Counted by its own size now, the callees inlined in it after it,
 	// each against what the budget has left, as V8 counts a candidate
@@ -6642,8 +6666,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		hosts: b.f.bytes(len(q.Code))}
 	fr.freq, fr.known = b.callFrequency(at)
 	fr.loops = b.cur.loops + int32(b2i(b.inLoop(b.cur, at)))
-	fr.noCalls = b.cur.noCalls || b.noFrameCalls || site.FunctionCell != 0 || site.Restart || site.Forward || site.Arguments ||
-		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 && site.ByCode == 0 || b.root.p.Kinds != nil || q.Kinds != nil
+	fr.noCalls = noCalls
 	if b.provisional || b.given != nil {
 		// Its path, which only a build inlining calls of what callees are
 		// given asks for.
@@ -6666,6 +6689,9 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	refuse := func() (*frame, bool) {
 		b.enter(cur)
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
+		if recall {
+			b.inlineFailed = append(b.inlineFailed, at0)
+		}
 		b.f.Inlined = b.f.Inlined[:inlined]
 		b.queue.drop(pend)
 		return nil, false
@@ -13250,4 +13276,28 @@ func goMakes(b *builder, pc int, in ir.Instruction) bool {
 		return !in.Strict
 	}
 	return relational(in.Operator) && (b.unseen(pc) || b.generic(pc))
+}
+
+// inlineFailure is a callee's inlining in a frame refused (inlineFrame's
+// refuse): its program, and the slots, the depth and the budget the build
+// had spent where it was asked, and whether its frame might make no call
+// natively (frame's noCalls).
+type inlineFailure struct {
+	p                   *ir.Program
+	slots, depth, spent int
+	noCalls             bool
+}
+
+// inlineRefused reports whether at, an inlining about to be planned, is
+// one refused before (inlineFailed) at no more slots, no deeper and with
+// no more of the budget spent: what refuses a plan -- a callee of its
+// calls whose slots pass the records' bound, a depth past the build's, a
+// budget spent -- refuses it again with as many or more.
+func (b *builder) inlineRefused(at inlineFailure) bool {
+	for i := range b.inlineFailed {
+		if f := &b.inlineFailed[i]; f.p == at.p && f.slots <= at.slots && f.depth <= at.depth && f.spent <= at.spent && (!f.noCalls || at.noCalls) {
+			return true
+		}
+	}
+	return false
 }

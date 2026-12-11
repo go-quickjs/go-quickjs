@@ -1463,6 +1463,11 @@ type Func struct {
 	// (newHolderSets): each cell or phi of cells looked at, each holder
 	// added, in each round, for the test that a compile's work is linear.
 	HolderSteps int
+	// InlinePlans are the frames the build planned to inline (inlineFrame),
+	// taken or refused, for the test that what a build plans is bounded
+	// by what it may inline: a refused one asked again at no fewer slots,
+	// no shallower and with no less spent is not planned (inlineRefused).
+	InlinePlans int
 	// HostsLeft are the PCs of the function's own host operations (ir.Host)
 	// the code leaves to Go -- at an exit, or a call Go makes from native
 	// code (GoCall) -- none it makes natively, nor a call it makes or
@@ -1740,6 +1745,7 @@ type scratch struct {
 	// that nothing of one build outlives it here. The maps never shrink,
 	// and scratchBytes does not count them.
 	inlineAsked   []inlineAnswer
+	inlineFailed  []inlineFailure
 	entryPCs      []int
 	stale         []*Value
 	heapKills     []*Block

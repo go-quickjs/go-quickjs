@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -826,5 +827,61 @@ func TestJITInlinesSmallRecursionDeep(t *testing.T) {
 	}
 	if n := len(inlined["even"]); n < 32 {
 		t.Errorf("even's code inlined %d calls of the chain, want 32 or more", n)
+	}
+}
+
+// TestJITInlineRecursionPlansBounded: a strict recursion through a call
+// of several functions in tail position -- six classes' find, each but
+// the root's this.parent.find(k), chains of 24 -- plans few frames: a
+// callee in an inlined frame whose call in tail position can be neither
+// inlined (past the records' slots) nor made natively refuses its frame,
+// and an inlining refused is not planned again where it would be refused
+// again (ssa's inlineRefused). Each refusal had given its budget back,
+// and every combination of the call's functions was planned again, deeper
+// and deeper: 2,000,000 frames planned, nearly all refused, 9 GB in a
+// second. Bounded by the frames planned (ssa.Func's InlinePlans), not by
+// time.
+func TestJITInlineRecursionPlansBounded(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var most atomic.Int64
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			for n := int64(f.InlinePlans); ; {
+				m := most.Load()
+				if n <= m || most.CompareAndSwap(m, n) {
+					break
+				}
+			}
+		}
+	})
+	both := jitBothForTest(t, `
+		"use strict"
+		function N(p) { this.parent = p }
+		N.prototype.find = function findN(k) { return this.parent.find(k) }
+		function sub(f) { var C = function (p) { N.call(this, p) }; C.prototype = Object.create(N.prototype); C.prototype.find = f; return C }
+		var R = sub(function findR(k) { return k + 1 })
+		var B = sub(function findB(k) { return this.parent.find(k + 2) })
+		var C = sub(function findC(k) { return this.parent.find(k * 2) })
+		var D = sub(function findD(k) { return this.parent.find(k - 1) })
+		var E = sub(function findE(k) { return this.parent.find(k ^ 3) })
+		var I = sub(function findI(k) { return this.parent.find(k | 4) })
+		var kinds = [N, N, N, B, N, N, C, N, D, N, N, E]
+		var leaves = []
+		for (var s = 0; s < 32; s++) {
+			var p = new R(null)
+			for (var d = 0; d < 24; d++) p = new (kinds[(s * 5 + d) % kinds.length])(p)
+			leaves.push(new I(p))
+		}
+		function run(n) { var t = 0; for (var i = 0; i < n; i++) t = (t + leaves[i & 31].find(i & 7)) | 0; return t }
+		function deep(d, n) { if (d === 0) return run(n); var v = deep(d - 1, n); return v }
+	`)
+	for range 12 {
+		both.agree(t, `deep(60, 400)`)
+	}
+	if n := most.Load(); n > 1000 {
+		t.Errorf("a compile planned %d frames; want few, a refused inlining not planned again", n)
 	}
 }
