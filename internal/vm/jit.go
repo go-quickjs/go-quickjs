@@ -2132,6 +2132,12 @@ type jitState struct {
 	// Past the fields the handlers read.
 	crashes   int
 	crashList []JITCrash
+	// blStressCount is the count of the baseline stress mode
+	// (baseline.Template's StressAddr) of the runtime's code: its own, so
+	// that which instruction the stress picks follows the runtime's runs
+	// alone, not those of the process's other runtimes, a test's beside
+	// it among them. Past the fields the handlers read.
+	blStressCount int64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

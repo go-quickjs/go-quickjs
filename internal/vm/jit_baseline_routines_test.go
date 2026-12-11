@@ -241,6 +241,10 @@ func TestBaselineCompilersHoldNoRuntime(t *testing.T) {
 	}
 }
 
+// blStressCountForTest is the stress mode's count TestBaselineCompileOffHeap's
+// compiles name, whose code never runs.
+var blStressCountForTest int64
+
 // TestBaselineCompileOffHeap compiles the baseline code of every template
 // the micro suite has compiled -- at each template's first run, at its
 // budget, in the background's batches, typed code's -- in each of the
@@ -343,7 +347,7 @@ func TestBaselineCompileOffHeap(t *testing.T) {
 			in := g.in
 			in.t.Stress, in.t.StressAddr = stress, 0
 			if stress > 0 {
-				in.t.StressAddr = uintptr(unsafe.Pointer(&blStressCount))
+				in.t.StressAddr = uintptr(unsafe.Pointer(&blStressCountForTest))
 			}
 			out.b = out.b[:0]
 			runtime.ReadMemStats(&ms)

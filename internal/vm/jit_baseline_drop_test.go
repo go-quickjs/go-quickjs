@@ -94,3 +94,52 @@ func TestBaselineDroppedComesBack(t *testing.T) {
 		})
 	}
 }
+
+// TestBaselineStressCountedPerRuntime runs baseline code under the stress
+// mode in one runtime beside another: each counts its own code's owned
+// instructions (jitState's blStressCount), so that which instruction the
+// stress makes a miss follows a runtime's own runs. Counted once for the
+// process, a test's turns had moved with the runs of the tests beside it
+// (TestBaselineCappedLoopCheckSpends, 9 turns past its 8 under qemu).
+func TestBaselineStressCountedPerRuntime(t *testing.T) {
+	t.Parallel()
+	if !blArch() || nativeBaselineTable == 0 {
+		t.Skip("no baseline code in this build")
+	}
+	setTestSwitch(t, func(c *testConfig) { c.jit.baselineOnly, c.jit.blStress = true, 3 })
+	const src = `function g(n) { var s = 0; for (var i = 0; i < n; i++) s = s + i; return s }; "0"`
+	run := func(r *Runtime) {
+		r.jitStress = jitStressConfig{}
+		blRun(t, r, src)
+		for i := 0; i <= jitBLRuns; i++ {
+			if got := blRun(t, r, "String(g(500))"); got != "124750" {
+				t.Fatalf("g(500) = %s", got)
+			}
+		}
+		if jitGlobalClosure(r, "g").closureCode.jitBL == nil {
+			t.Fatal("g was not given baseline code")
+		}
+	}
+	// count is r's count, which its code takes down from the stress's 3
+	// and sets again at each miss: never 0 once code has run under it.
+	count := func(r *Runtime) int64 {
+		if r.jit == nil {
+			return 0
+		}
+		return r.jit.blStressCount
+	}
+	a := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	b := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	run(a)
+	if count(a) == 0 {
+		t.Fatal("the stress mode counted nothing of the runtime's code")
+	}
+	if count(b) != 0 {
+		t.Fatalf("a runtime that ran no baseline code counted %d", count(b))
+	}
+	before := count(a)
+	run(b)
+	if count(a) != before || count(b) == 0 {
+		t.Fatalf("counts after the second runtime's runs: the first's %d (was %d), the second's %d", count(a), before, count(b))
+	}
+}

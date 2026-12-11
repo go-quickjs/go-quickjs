@@ -557,7 +557,7 @@ func (r *Runtime) blTypedCompile(cl, tw *closure, t *regCode, u *blTypedUse) boo
 		if n == 0 {
 			n = blStressDefault
 		}
-		tm.Stress, tm.StressAddr = n, uintptr(unsafe.Pointer(&blStressCount))
+		tm.Stress, tm.StressAddr = n, uintptr(unsafe.Pointer(&s.blStressCount))
 	}
 	tm.CheckStamps = r.jitTest.blCheckStamps
 	out := blOutGet(len(t.rc.Code))
@@ -747,7 +747,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		if n == 0 {
 			n = blStressDefault
 		}
-		t.Stress, t.StressAddr = n, uintptr(unsafe.Pointer(&blStressCount))
+		t.Stress, t.StressAddr = n, uintptr(unsafe.Pointer(&s.blStressCount))
 	}
 	t.CheckStamps = r.jitTest.blCheckStamps
 	if len(cc.ic) > 0 {
@@ -1035,17 +1035,13 @@ func blDropIdle() {
 // blStressDefault is QJS_BLSTRESS, the process's default of the stress
 // mode (baseline.Template's Stress): every Nth instruction the baseline
 // code owns that runs is run by its handler, as a miss, so that every
-// pc's resumption is taken. A test sets its runtimes' (jitTestConfig's
+// pc's resumption is taken, counted by each runtime for its own code
+// (jitState's blStressCount). A test sets its runtimes' (jitTestConfig's
 // blStress).
 var blStressDefault = func() int32 {
 	n, _ := strconv.Atoi(os.Getenv("QJS_BLSTRESS"))
 	return int32(n)
 }()
-
-// blStressCount is the stress mode's count, shared by every runtime's
-// code: which instruction a run's stress picks may differ from run to
-// run, never what it does.
-var blStressCount int64
 
 // blDebugDump is QJS_BLDUMP: a directory a debugging run dumps each
 // compile's code and map into.
