@@ -575,3 +575,40 @@ func TestJITCallFeedbackThrough(t *testing.T) {
 		t.Errorf("run's call: flags %#x, %d targets %+v; want generic, f1 and f2 through call", fb.flags, fb.n, fb.entries[:fb.n])
 	}
 }
+
+// TestJITTailCallGenericFirstJumps: a call in tail position deep in the
+// stack whose functions the compile knew from the site's feedback, more
+// than it holds -- megamorphic, its first site Generic, that first the
+// function the site met first and calls most -- jumps to that function's
+// code as to the others' (mir's tail jump, windowTailJump): left out,
+// every such call of it left native code to Go, never learned, as buble's
+// findScope's did. Each answer is the interpreter's.
+func TestJITTailCallGenericFirstJumps(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	both := jitBothForTest(t, `
+		"use strict"
+		function mk(f) { var C = function (k) { this.k = k }; C.prototype.step = f; return C }
+		var A = mk(function stepA(x, d) { return walk(x + this.k, d) })
+		var B = mk(function stepB(x, d) { return walk(x * this.k, d) })
+		var C = mk(function stepC(x, d) { return walk(x - this.k, d) })
+		var D = mk(function stepD(x, d) { return walk(x ^ this.k, d) })
+		var E = mk(function stepE(x, d) { return walk((x | this.k) + 1, d) })
+		var F = mk(function stepF(x, d) { return walk((x & this.k) + 2, d) })
+		var kinds = [A, A, A, B, A, A, C, A, D, A, E, A, A, F, A, A]
+		var objs = []
+		for (var s = 0; s < 64; s++) objs.push(new (kinds[s & 15])(s & 7))
+		function walk(x, d) { if (d === 0) return x | 0; return objs[(x + d) & 63].step(x & 1023, d - 1) }
+		function run(n) { var t = 0; for (var i = 0; i < n; i++) t = (t + walk(i, 48)) | 0; return t }
+	`)
+	for range 12 {
+		both.agree(t, `run(64)`)
+	}
+	hosts := both.jit.RegNativeStats().HostOps["tail_call_method_w"]
+	both.agree(t, `run(64)`)
+	if n := both.jit.RegNativeStats().HostOps["tail_call_method_w"] - hosts; n > 8 {
+		t.Errorf("%d exits at the call in tail position in a run of 64 walks of 48 calls; want its functions' calls made natively, the first's (stepA's) too", n)
+	}
+}

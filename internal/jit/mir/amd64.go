@@ -8077,9 +8077,16 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	c.a.Bind(other)
 	window := v.Key&ssa.TailWindow != 0
 	var sites []*ssa.CallSite
+	// The call's first function is jumped to too where the call is
+	// generic (its Generic, the case of any other function, which is the
+	// call's and not the function's): left out, a call whose functions
+	// a compile knew from its site's feedback before any exit taught them
+	// -- the first the one it calls most -- had every such call of it
+	// deep in the stack leave native code, never learned, two thousand
+	// times a run of buble's findScope.
 	for _, t := range v.Calls() {
 		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && t.Via == 0 && t.Pool == 0 && !t.Coerce && t.Entry != 0 && (!t.FrameArgs || window) && !t.Function &&
-			(t.Window != 0) == window && (!window || !t.ArrowThis && t.Global == 0 && !t.Generic && !t.Forward && !t.Super) {
+			(t.Window != 0) == window && (!window || !t.ArrowThis && t.Global == 0 && t.Table == 0 && !t.Forward && !t.Super) {
 			sites = append(sites, t)
 		}
 	}
