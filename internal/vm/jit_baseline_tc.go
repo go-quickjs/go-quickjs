@@ -4,6 +4,7 @@ package vm
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
@@ -566,6 +568,7 @@ func (r *Runtime) blTypedCompile(cl, tw *closure, t *regCode, u *blTypedUse) boo
 	b, err := blCompile(&in, &out.b, &out.z)
 	defer func() { blOutPut(out) }()
 	s.blSerial++
+	r.jitNoteCrash("baseline", nil, err)
 	if err != nil || !s.blMakeRoom(len(b.code)+4*len(b.pcmap)) {
 		return false
 	}
@@ -629,6 +632,7 @@ func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
 	b, err := blCompile(&in, &out.b, &out.z)
 	defer func() { blOutPut(out) }()
 	if err != nil {
+		r.jitNoteCrash("baseline", nil, err)
 		return false
 	}
 	if !s.blMakeRoom(len(b.code) + 4*len(b.pcmap)) {
@@ -1164,6 +1168,9 @@ func (r *Runtime) jitBLCompileBatch() {
 	}
 	bt := blBatchCompile(ins, s.arena, r.jitTest.blRoom, nil)
 	defer bt.done()
+	for _, err := range bt.crashed {
+		r.jitNoteCrash("baseline", nil, err)
+	}
 	if len(bt.built) == 0 || !s.blMakeRoom(bt.size) {
 		return
 	}
@@ -1194,6 +1201,9 @@ type blBatch struct {
 	size int
 	rsv  *jit.Reservation
 	out  *blOut
+	// crashed are the batch's compiles that crashed (crash.Error), which
+	// the runtime notes (jitNoteCrash).
+	crashed []error
 }
 
 // blBatchCompile compiles ins's baseline code: made where it will run, in
@@ -1238,6 +1248,9 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 			b, err = blCompile(&ins[i], buf, bz)
 		}
 		if err != nil {
+			if errors.Is(err, crash.ErrCompilerCrash) {
+				bt.crashed = append(bt.crashed, err)
+			}
 			continue
 		}
 		bt.built = append(bt.built, b)
@@ -1327,6 +1340,8 @@ type blJob struct {
 	built  []blBuilt
 	placed []*jit.RawCode
 	took   time.Duration
+	// crashed is the batch's compiles that crashed (blBatch's).
+	crashed []error
 	// state is blJobRunning, then blJobDone (the worker's) or
 	// blJobAbandoned (the runtime's, letting the job go): whichever comes
 	// second gives the placed code back.
@@ -1349,6 +1364,7 @@ func (j *blJob) run() {
 	if j.state.Load() == blJobAbandoned {
 		return
 	}
+	j.crashed = bt.crashed
 	if len(bt.built) != 0 {
 		placed, err := bt.place(j.arena)
 		if err == nil {
@@ -1392,6 +1408,9 @@ func (r *Runtime) jitBLDrain() {
 		}
 		for _, in := range j.ins {
 			delete(s.blPending, in.c)
+		}
+		for _, err := range j.crashed {
+			r.jitNoteCrash("baseline", nil, err)
 		}
 		size := 0
 		for i := range j.built {

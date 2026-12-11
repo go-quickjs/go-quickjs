@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
@@ -3954,7 +3955,10 @@ func build(w *Workspace, p *ir.Program, fb Feedback, at int) (f *Func, err error
 			if v := recover(); v != nil {
 				e, ok := v.(rawRefusal)
 				if !ok {
-					panic(v)
+					// A crash (jit/crash), its stack taken here, where the
+					// frames it was raised on are still the goroutine's,
+					// for the recovery further out to report.
+					panic(crash.Of(v))
 				}
 				f, err = nil, e
 			}

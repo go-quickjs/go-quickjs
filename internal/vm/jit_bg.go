@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -418,8 +419,14 @@ func (j *jitRegJob) workRecovering() {
 				j.missed, j.f = true, nil
 				return
 			}
-			j.mc, j.err, j.panicked = nil, fmt.Errorf("jit: the compiler panicked: %v", v), true
-			j.allocErr, _ = v.(*mir.AllocationError)
+			j.mc, j.panicked = nil, true
+			if ae, ok := v.(*mir.AllocationError); ok {
+				// A failed check of the allocation's, which the run's
+				// goroutine panics with again (jitRegInstall).
+				j.err, j.allocErr = fmt.Errorf("jit: the compiler panicked: %v", v), ae
+			} else {
+				j.err = crash.Of(v)
+			}
 			jitWorkerPanics.Add(1)
 		}
 	}()
@@ -715,6 +722,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		r.regKeepLoweredAt(j.cl, rt.rc, &rt.h, &rt.got)
 		e.p, e.callee, e.hostOnly = j.p, rt.asCallee, rt.asHostOnly
 		if rt.err != nil {
+			r.jitNoteCrash("optimizing", j.cl.fn, rt.err)
 			e.refusal = rt.err.Error()
 		}
 	}
@@ -757,7 +765,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 	switch {
 	case j.panicked:
 		s.backendPanics++
-		e.refusal = fmt.Sprintf("%v: %v", jitRefused, j.err)
+		e.refusal = r.jitRefusalOf(j.cl.fn, j.err)
 	case j.missed:
 		// Built here, as on the spot, from feedback asked anew: the job's
 		// was the snapshot's, whose questions' effects -- the closures the
@@ -774,7 +782,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		j.rf.fb.keepLimit = limit
 		f, err := ssa.BuildInAt(&j.w.SSA, j.p, j.rf, j.frameAt)
 		if err != nil {
-			e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
+			e.refusal = r.jitRefusalOf(j.cl.fn, err)
 		} else {
 			f.Self, f.RegCode = s.regSelfTake(e), uintptr(j.c.code)
 			f.CheckPasses = j.checked
@@ -785,7 +793,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		}
 		s.compileEnd()
 	case j.buildErr != nil:
-		e.refusal = fmt.Sprintf("%v: %v", jitRefused, j.buildErr)
+		e.refusal = r.jitRefusalOf(j.cl.fn, j.buildErr)
 	}
 	if e.refusal == "" && errors.Is(j.err, mir.ErrKeeps) {
 		// As on the spot (jitRegCompile): built again here, its keep cells
@@ -801,7 +809,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 	learned := e.life.reoptAsks != j.asks
 	if e.refusal == "" {
 		if j.err != nil {
-			e.refusal = fmt.Sprintf("%v: %v", jitRefused, j.err)
+			e.refusal = r.jitRefusalOf(j.cl.fn, j.err)
 		} else if !r.jitRegPlaceWith(e, j.c, j.rf, j.f, j.mc, j.looped, s.jitRegReplaced(j.key, j.osrAt), j.takePlaced(), j.shaped) {
 			// No room: asked again at a later sample.
 			s.bgDiscarded++

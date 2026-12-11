@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
@@ -160,7 +161,7 @@ func lowerRegRecovered(rc *bytecode.RegCode, fn *bytecode.Function, m lowering) 
 func lowerRegKindsRecovered(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, errs []error) (p *ir.Program) {
 	defer func() {
 		if v := recover(); v != nil {
-			p = regRefused(errs, refuse(-1, fmt.Sprintf("internal error: %v", v)))
+			p = regRefused(errs, crash.Of(v))
 		}
 	}()
 	return lowerRegLits(rc, regView(rc, fn), ms, nil, errs)

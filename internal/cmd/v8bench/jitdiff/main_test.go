@@ -125,3 +125,18 @@ func TestMicroAbsent(t *testing.T) {
 		t.Errorf("missing %v, problems %q", r.missing, r.problems)
 	}
 }
+
+// Compiles that crashed (-jitreport's CRASHED) are counted, each a
+// problem, which the run fails on whatever the base did.
+func TestCrashes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run")
+	write(t, path, "go-quickjs, awfy, fixed\nJson              312.2 ms     312.4 cpu       65.4 MB      768180 allocs\n  CRASHED: 2 compiles\n"+
+		"    crashed  optimizing awfy.js:83 Vector [reg]: runtime error: invalid memory address or nil pointer dereference\n"+
+		"    crashed  baseline (no function): index out of range\nTOTAL  1.0 ms  1.0 cpu  0.1 MB  10 allocs\n", "")
+	r := parseFile(bench{"awfy", "Json"}, path)
+	if r.crashes != 2 || len(r.problems) != 2 || !strings.HasPrefix(r.problems[0], "crashed: optimizing awfy.js:83") {
+		t.Errorf("crashes %d, problems %q", r.crashes, r.problems)
+	}
+}

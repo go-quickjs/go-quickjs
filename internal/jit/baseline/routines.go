@@ -4,6 +4,7 @@ package baseline
 
 import (
 	"fmt"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
 
@@ -85,7 +86,7 @@ func RoutinesRoom(l *Layout) (Room, error) {
 func buildRoutines(l *Layout, room *Room) (r *Routines, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			r, err = nil, errorf("routines: %v", p)
+			r, err = nil, crash.Of(p)
 		}
 	}()
 	c := new(Compiler)

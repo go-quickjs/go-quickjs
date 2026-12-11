@@ -169,6 +169,9 @@ func TestJITBackgroundClose(t *testing.T) {
 // backend's, not the end of the process; the code it would have replaced
 // runs on.
 func TestJITBackgroundWorkerPanic(t *testing.T) {
+	// A crash on purpose, ended in a refusal as outside a test, not
+	// panicked with (jitTestConfig's crashPanics).
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.crashPanics = false })
 	r := jitBackgroundForTest(t, 0)
 	cl := jitGlobalClosureForTest(r, "sum")
 	for range 2 {
@@ -185,6 +188,11 @@ func TestJITBackgroundWorkerPanic(t *testing.T) {
 	r.jitRegSubmit(j)
 	if !j.panicked || r.jit.backendPanics != 1 || r.jit.regPendingJobs[j.key] != nil || jitRegOfForTest(r, cl) != old || old.code != code {
 		t.Fatalf("panicked %v, backend panics %d, pending %v, same code %v", j.panicked, r.jit.backendPanics, r.jit.regPendingJobs[j.key] != nil, jitRegOfForTest(r, cl) == old && old.code == code)
+	}
+	// A crash, not a refusal of the compiler's own (jit/crash), counted
+	// and described for -jitreport.
+	if n, list := r.JITCrashes(); n != 1 || len(list) != 1 || list[0].Tier != "optimizing" || list[0].Name != "sum" || list[0].Message == "" || list[0].Stack == "" {
+		t.Errorf("crashes %d, %+v; want one, sum's, with its message and stack", n, list)
 	}
 	r.jit.backendPanics = 0
 	jitWorkerPanics.Add(-1)

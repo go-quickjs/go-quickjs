@@ -677,6 +677,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		}
 	}
 	if err != nil {
+		r.jitNoteCrash("optimizing", cl.fn, err)
 		e.refusal = err.Error()
 		return e
 	}
@@ -735,7 +736,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	}
 	f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt)
 	if err != nil {
-		e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
+		e.refusal = r.jitRefusalOf(cl.fn, err)
 		return e
 	}
 	f.CheckPasses = r.jitTest.ssaChecked
@@ -765,7 +766,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		}
 	}
 	if err != nil {
-		e.refusal = fmt.Sprintf("%v: %v", jitRefused, err)
+		e.refusal = r.jitRefusalOf(cl.fn, err)
 		return e
 	}
 	if !r.jitRegPlace(e, c, rf, f, mc, looped, s.jitRegReplaced(key, osrAt)) {

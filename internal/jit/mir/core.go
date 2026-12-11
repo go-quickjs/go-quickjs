@@ -17,6 +17,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -5596,6 +5597,16 @@ func (c *core) lap(p Phase) {
 		t.Steps[p] += int64(c.steps)
 	}
 	c.steps = 0
+}
+
+// recovered is a compile's panic, whose value is v, as the compile's
+// error: the refusal it raised on purpose (UnmadeAtNativeExit), or else a
+// crash (crash.Of), a bug.
+func recovered(v any) error {
+	if s, ok := v.(string); ok && s == UnmadeAtNativeExit {
+		return fmt.Errorf("%w: %v", ErrUnsupported, v)
+	}
+	return crash.Of(v)
 }
 
 // UnmadeAtNativeExit is why a compile is refused (ErrUnsupported) whose

@@ -233,6 +233,10 @@ type jitTestConfig struct {
 	// so, a way of writing one Go is not told of: the package's tests'
 	// runtimes'.
 	unmadeCheck func(r *Runtime, e *jitRegEntry, notes *jit.ExitNotes)
+	// crashPanics has a compile that crashed (crash.Error) panic, as it is
+	// noted (jitNoteCrash), rather than end in a refusal: the package's
+	// tests' runtimes', so that a test fails on it.
+	crashPanics bool
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps
@@ -2113,6 +2117,11 @@ type jitState struct {
 	// (jitRegMaterialize), which empties them. Past the fields the
 	// handlers read, so that no offset moves.
 	exitNotes jit.ExitNotes
+	// crashes counts the compiles that crashed (jitNoteCrash), and
+	// crashList describes the first jitCrashKept of them (JITCrashes).
+	// Past the fields the handlers read.
+	crashes   int
+	crashList []JITCrash
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

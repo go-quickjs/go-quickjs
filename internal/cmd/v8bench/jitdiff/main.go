@@ -116,11 +116,17 @@ func main() {
 		}
 	}
 	var buf strings.Builder
-	table(&buf)
+	crashed := table(&buf)
 	if err := os.WriteFile(filepath.Join(*outFlag, "flags.md"), []byte(buf.String()), 0o644); err != nil {
 		fatal(err)
 	}
 	fmt.Print(buf.String())
+	if crashed > 0 {
+		// A compile that crashed is a bug whatever the base did, with no
+		// noise allowed: the run fails.
+		fmt.Fprintf(os.Stderr, "jitdiff: %d compiles crashed\n", crashed)
+		os.Exit(1)
+	}
 }
 
 func fatal(err error) {
@@ -319,6 +325,7 @@ func microRan(o []byte) bool {
 type report struct {
 	missing   bool     // no run was made
 	problems  []string // errors, wrong answers, the benchmark not run
+	crashes   uint64   // compiles that crashed (CRASHED)
 	truncated bool     // the binary listed the busiest functions and kinds alone
 	grouped   bool     // a micro-benchmark run with those its name begins
 	counters  map[string]uint64
@@ -356,6 +363,8 @@ var (
 	reJudged  = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
 	reGather  = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
 	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
+	reCrashed = regexp.MustCompile(`^  CRASHED: (\d+) compiles`)
+	reCrash   = regexp.MustCompile(`^    crashed  (.*)$`)
 	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
 	reMore    = regexp.MustCompile(`^    \.\.\. \d+ more compiled`)
 	reTierC   = regexp.MustCompile(`^  jit tier: (\d+) compiles:(.*)$`)
@@ -546,6 +555,14 @@ func parseFile(b bench, path string) *report {
 				f.goCalls += num(m[5])
 				f.hasGoCalls = true
 			}
+			continue
+		}
+		if m := reCrashed.FindStringSubmatch(l); m != nil {
+			r.crashes += num(m[1])
+			continue
+		}
+		if m := reCrash.FindStringSubmatch(l); m != nil {
+			r.problems = append(r.problems, "crashed: "+m[1])
 			continue
 		}
 		if m := reOther.FindStringSubmatch(l); m != nil {
@@ -958,7 +975,9 @@ func intMap(m map[string]int) map[string]uint64 {
 	return o
 }
 
-func table(w io.Writer) {
+// table writes the report of every benchmark's runs to w, and returns how
+// many compiles crashed in them, at the base and at the tip.
+func table(w io.Writer) (crashed uint64) {
 	benches := listedBenchmarks()
 	fmt.Fprintf(w, "# jitdiff: base %s, tip %s\n\n", sideName("base"), sideName("tip"))
 	fmt.Fprintf(w, "A count is flagged where it grew more than twofold and by %d or more. Noise: the two runs of one build differ there too.\n", *minFlag)
@@ -975,6 +994,7 @@ func table(w io.Writer) {
 			for _, p := range side.r.problems {
 				problems = append(problems, fmt.Sprintf("%s/%s %s: %s", b.suite, b.name, side.l, p))
 			}
+			crashed += side.r.crashes
 		}
 		if base.missing || tip.missing {
 			if base.missing != tip.missing {
@@ -1046,6 +1066,7 @@ func table(w io.Writer) {
 			fmt.Fprintln(w, l)
 		}
 	}
+	return crashed
 }
 
 func esc(s string) string { return strings.ReplaceAll(s, "|", "\\|") }

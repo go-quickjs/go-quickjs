@@ -47,6 +47,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
@@ -735,7 +736,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 			if PanicOnRefusal {
 				panic(r)
 			}
-			code, offs, st, err = nil, nil, Stats{}, errorf("%v", r)
+			code, offs, st, err = nil, nil, Stats{}, crash.Of(r)
 		}
 	}()
 	c.l, c.t = l, t

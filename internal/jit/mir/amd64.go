@@ -382,7 +382,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			if e, ok := v.(*AllocationError); ok {
 				panic(e)
 			}
-			code, err = nil, fmt.Errorf("%w: %v", ErrUnsupported, v)
+			code, err = nil, recovered(v)
 		}
 	}()
 	k, err := prepare(w, f, enc, opts, amd64GPRs, amd64XMMs)

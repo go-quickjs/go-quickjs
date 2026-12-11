@@ -72,6 +72,11 @@ const jitHeldLimit = 3 << 30
 var jitReport jitReportState
 
 type jitReportState struct {
+	// crashes is how many of the runtime's compiles had crashed at the
+	// last report (vm.Runtime's JITCrashes), and crashCounts each crash's
+	// count then.
+	crashes     int
+	crashCounts map[string]int
 	// baseline is the baseline tier's at the last report.
 	baseline           vm.JITBaselineStats
 	exits              map[string]int64
@@ -474,6 +479,7 @@ func (r runtimeOf) Report(name string) {
 		// again: counted from nothing.
 		jitReport = jitReportState{rt: weak.Make(v)}
 	}
+	reportCrashes(v)
 	was := jitReport.stats
 	fmt.Printf("  jit: %d compiled, %d compiled again, %d entries, %d guard failures, %d exits to Go, %d finished in the interpreter",
 		st.Compiled-was.Compiled, st.Reoptimized-was.Reoptimized, st.Entries-was.Entries, st.Guards-was.Guards, st.Hosts-was.Hosts, st.Interpreted-was.Interpreted)
@@ -649,6 +655,34 @@ func (r runtimeOf) Report(name string) {
 	for _, f := range other {
 		fmt.Printf("    %-8s %s:%d %s: %s\n", f.Status, f.Script, f.Line, f.Name, f.Reason)
 	}
+}
+
+// reportCrashes prints the compiles that crashed since the last report
+// (vm.Runtime's JITCrashes), apart from the refusals: a line of their
+// count, "CRASHED", which jitdiff fails on, and a line for each function,
+// tier and panic's message, with how many of its compiles crashed so
+// since.
+func reportCrashes(v *vm.Runtime) {
+	n, list := v.JITCrashes()
+	if n <= jitReport.crashes {
+		return
+	}
+	fmt.Printf("  CRASHED: %d compiles\n", n-jitReport.crashes)
+	if jitReport.crashCounts == nil {
+		jitReport.crashCounts = map[string]int{}
+	}
+	for _, c := range list {
+		at := "(no function)"
+		if c.Name != "" {
+			at = fmt.Sprintf("%s:%d %s", c.Script, c.Line, c.Name)
+		}
+		line := fmt.Sprintf("%s %s: %s", c.Tier, at, c.Message)
+		if k := c.Count - jitReport.crashCounts[line]; k > 0 {
+			fmt.Printf("    crashed  %s (%d)\n", line, k)
+		}
+		jitReport.crashCounts[line] = c.Count
+	}
+	jitReport.crashes = n
 }
 
 // reportFunctions are the functions of a JITReport by where they start

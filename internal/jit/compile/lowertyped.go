@@ -1,11 +1,11 @@
 package compile
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
 
@@ -28,7 +28,7 @@ import (
 func LowerTyped(rc *bytecode.RegCode, fn *bytecode.Function) (p *ir.Program, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			p, err = nil, refuse(-1, fmt.Sprintf("internal error: %v", v))
+			p, err = nil, crash.Of(v)
 		}
 	}()
 	return lowerTyped(rc, regView(rc, fn))
