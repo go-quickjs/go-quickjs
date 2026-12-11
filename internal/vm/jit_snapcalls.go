@@ -297,12 +297,16 @@ func (d *jitCallsData) methodCall(pc int, method bool) (*Object, int, bool) {
 	if rpc := int(d.p.Origin[pc]); rpc < len(d.rc.Marks) && d.rc.Marks[rpc]&bytecode.RMarkTail != 0 {
 		return nil, 0, false
 	}
-	if d.callFeed(int(w.C())).n != 0 {
-		// Site also called script functions: not a monomorphic built-in.
-		return nil, 0, false
-	}
 	callee, cl, ok := d.callTarget(pc)
 	if !ok || cl != nil {
+		return nil, 0, false
+	}
+	if d.callFeed(int(w.C())).n != 0 {
+		// The site also called script functions: not a built-in's
+		// alone. Asked last, of a site whose cache holds a built-in:
+		// asked first, of every call the methods ask of, it resolved
+		// the site's targets, held weakly, at each ask -- 2% of what
+		// Web Tooling's buble ran, all of it in compiles.
 		return nil, 0, false
 	}
 	return callee, int(w.X()), true

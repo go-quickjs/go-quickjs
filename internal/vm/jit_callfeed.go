@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"slices"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -293,6 +294,11 @@ func (r *Runtime) jitNoteCallKind(caller *closure, c *regCode, site int, e *regC
 // goroutine for a background compile's closure copy (jitClosureCopy).
 func jitCallFBCopy(cl *closure) []jitCallFeedView {
 	if cl == nil || len(cl.jitCallFB) == 0 {
+		return nil
+	}
+	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return len(s.targets) != 0 || s.flags != 0 }) {
+		// Slots made for jitIn's learned functions alone (seen), which no
+		// compile reads: nothing to copy.
 		return nil
 	}
 	out := make([]jitCallFeedView, len(cl.jitCallFB))
