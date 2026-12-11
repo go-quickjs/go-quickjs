@@ -126,11 +126,25 @@ func TestFusedStubs(t *testing.T) {
 		x.Jcc(CondNE, xl1)
 		x.Store(R12, off+8, R8)
 		x.Bind(xl2)
+		x.Lea(RAX, RAX, 8)
+		x.CmpMem(R8, RAX, 0, true)
+		x.Jcc(CondE, xl2)
+		x.MovRR(RCX, R8)
+		x.LeaLabel(R14, xl2)
+		x.JmpMem(RDI, off)
+		x.Lea(RAX, RAX, 8)
+		x.CmpMem(R8, RAX, 0, true)
+		x.Jcc(CondE, xl1)
+		x.MovRR(RCX, R8)
+		x.LeaLabel(R14, xl1)
+		x.JmpMem(RDI, off)
 		x.Bind(xl1)
 		y.EmitStubLink(yl1, off)
 		y.EmitStubImm(0x1234, yl1, off)
 		y.EmitRoutine2(yl1, yl2, off)
 		y.EmitStoreNumPtr(off, yl1, yl2)
+		y.EmitStubStoreAt(yl2, off)
+		y.EmitStubStoreAt(yl1, off)
 		y.Bind(yl1)
 		xb, err := x.Finish()
 		if err != nil {
@@ -142,6 +156,180 @@ func TestFusedStubs(t *testing.T) {
 		}
 		if !bytes.Equal(xb, yb) {
 			t.Fatalf("fused off=%d:\ngot  %x\nwant %x", off, yb, xb)
+		}
+	}
+	// Test EmitEntry across Sized/unsized, imm=0/nonzero, bound/unbound, short/near.
+	for _, sized := range []bool{false, true} {
+		for _, imm := range []uint32{0, 1, 0x12345678, 0xFFFFFFFF} {
+			var x, y Asm
+			x.Sized, y.Sized = sized, sized
+			xpc, xnear, xfar, xunb := x.NewLabel(), x.NewLabel(), x.NewLabel(), x.NewLabel()
+			ypc, ynear, yfar, yunb := y.NewLabel(), y.NewLabel(), y.NewLabel(), y.NewLabel()
+			x.Bind(xfar)
+			y.Bind(yfar)
+			for range 160 {
+				x.Ret()
+				y.Ret()
+			}
+			x.Bind(xpc)
+			x.Bind(xnear)
+			y.Bind(ypc)
+			y.Bind(ynear)
+			for _, pair := range [][2]Label{{xpc, xnear}, {xpc, xfar}, {xpc, xunb}, {xunb, xunb}} {
+				x.MovImm(RBX, uint64(imm))
+				x.LeaLabel(RCX, pair[0])
+				x.Jmp(pair[1])
+			}
+			for _, pair := range [][2]Label{{ypc, ynear}, {ypc, yfar}, {ypc, yunb}, {yunb, yunb}} {
+				y.EmitEntry(imm, pair[0], pair[1])
+			}
+			x.Bind(xunb)
+			y.Bind(yunb)
+			xbBytes, err := x.Finish()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ybBytes, err := y.Finish()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(xbBytes, ybBytes) {
+				t.Fatalf("EmitEntry sized=%v imm=%#x:\ngot  %x\nwant %x", sized, imm, ybBytes, xbBytes)
+			}
+		}
+	}
+	// Test EmitLoader across Sized/unsized, low/high XMM, disp8/disp32, bound/unbound, ctxOff.
+	for _, sized := range []bool{false, true} {
+		for _, xr := range []XReg{4, 12} {
+			for _, off := range []int32{0, 112, 128, 1024} {
+				for _, ctxOff := range []int32{-1, 8, 256} {
+					var x, y Asm
+					x.Sized, y.Sized = sized, sized
+					xfar, xnear, xunb := x.NewLabel(), x.NewLabel(), x.NewLabel()
+					yfar, ynear, yunb := y.NewLabel(), y.NewLabel(), y.NewLabel()
+					x.Bind(xfar)
+					y.Bind(yfar)
+					for range 160 {
+						x.Ret()
+						y.Ret()
+					}
+					x.Bind(xnear)
+					y.Bind(ynear)
+					for _, pair := range [][2]Label{{xnear, xnear}, {xfar, xfar}, {xunb, xunb}, {xnear, xunb}} {
+						x.CmpMem(R10, R12, off, true)
+						x.Jcc(CondBE, pair[0])
+						x.LoadSD(xr, R12, off)
+						if ctxOff >= 0 {
+							x.JmpMem(RDI, ctxOff)
+						} else {
+							x.Jmp(pair[1])
+						}
+					}
+					for _, pair := range [][2]Label{{ynear, ynear}, {yfar, yfar}, {yunb, yunb}, {ynear, yunb}} {
+						y.EmitLoader(xr, off, pair[0], pair[1], ctxOff)
+					}
+					x.Bind(xunb)
+					y.Bind(yunb)
+					xbBytes, err := x.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					ybBytes, err := y.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(xbBytes, ybBytes) {
+						t.Fatalf("EmitLoader sized=%v x=%d off=%d ctxOff=%d:\ngot  %x\nwant %x", sized, xr, off, ctxOff, ybBytes, xbBytes)
+					}
+				}
+			}
+		}
+	}
+	// Test EmitArith across low/high XMM registers and all 4 scalar ops.
+	for _, op := range []SSE{AddSD, SubSD, MulSD, DivSD} {
+		for _, xa := range []XReg{4, 12} {
+			for _, xb := range []XReg{5, 13} {
+				for _, xc := range []XReg{1, 6, 14} {
+					var x, y Asm
+					x.SSEOp(MovAPD, 0, xb)
+					x.SSEOp(op, 0, xc)
+					x.SSEOp(MovAPD, xa, 0)
+					y.EmitArith(op, xa, xb, xc)
+					xbBytes, err := x.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					ybBytes, err := y.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(xbBytes, ybBytes) {
+						t.Fatalf("EmitArith(%v,%d,%d,%d):\ngot  %x\nwant %x", op, xa, xb, xc, ybBytes, xbBytes)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestFusedStubsBound is TestFusedStubs' sequences to labels bound
+// before them, near (a jcc's rel8) and past a rel8's reach, in Sized code,
+// whose fused emitters write such a label's displacement at once, and in
+// code whose jumps Finish sizes: the bytes of the calls they fuse.
+func TestFusedStubsBound(t *testing.T) {
+	t.Parallel()
+	for _, sized := range []bool{false, true} {
+		for _, pad := range []int{0, 100, 200} {
+			for _, off := range []int32{8, 128} {
+				var x, y Asm
+				x.Sized, y.Sized = sized, sized
+				xl1, xl2 := x.NewLabel(), x.NewLabel()
+				yl1, yl2 := y.NewLabel(), y.NewLabel()
+				x.Bind(xl1)
+				y.Bind(yl1)
+				for range pad {
+					x.Ret()
+					y.Ret()
+				}
+				x.Bind(xl2)
+				y.Bind(yl2)
+				for range pad {
+					x.Ret()
+					y.Ret()
+				}
+				x.LeaLabel(R14, xl1)
+				x.JmpMem(RDI, off)
+				x.MovImm(RAX, 0x1234)
+				x.LeaLabel(R14, xl2)
+				x.JmpMem(RDI, off)
+				x.LeaLabel(R14, xl1)
+				x.LeaLabel(RAX, xl2)
+				x.JmpMem(RDI, off)
+				for _, l := range []Label{xl2, xl1} {
+					x.Lea(RAX, RAX, 8)
+					x.CmpMem(R8, RAX, 0, true)
+					x.Jcc(CondE, l)
+					x.MovRR(RCX, R8)
+					x.LeaLabel(R14, l)
+					x.JmpMem(RDI, off)
+				}
+				y.EmitStubLink(yl1, off)
+				y.EmitStubImm(0x1234, yl2, off)
+				y.EmitRoutine2(yl1, yl2, off)
+				y.EmitStubStoreAt(yl2, off)
+				y.EmitStubStoreAt(yl1, off)
+				xb, err := x.Finish()
+				if err != nil {
+					t.Fatal(err)
+				}
+				yb, err := y.Finish()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(xb, yb) {
+					t.Fatalf("sized=%v pad=%d off=%d:\ngot  %x\nwant %x", sized, pad, off, yb, xb)
+				}
+			}
 		}
 	}
 }

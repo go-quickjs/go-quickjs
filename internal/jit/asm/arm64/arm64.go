@@ -129,8 +129,12 @@ type Asm struct {
 	// blocks pools, past any length otherwise (relimit), so that emit
 	// tests one length.
 	limit int
-	// veneers is a pool's veneer of each label it took a branch to.
-	veneers map[Label]Label
+	// veneerGen and veneerLab record a pool's veneer for each label it took
+	// a branch to, indexed by Label and stamped with veneerEpoch so each
+	// pool clears in O(1) without hashing or Go heap map allocations.
+	veneerGen   []uint32
+	veneerLab   []int32
+	veneerEpoch uint32
 	// tableOf is, by label, its Table's place in tableRefs plus one, or
 	// 0 for a label no Table made, and tableRefs each table's data in
 	// tableBytes, which a pool or Tables places; tableOrder is their labels
@@ -206,6 +210,7 @@ func (a *Asm) Reset() {
 	a.relimit()
 	a.tableOf, a.tableRefs, a.tableBytes = a.tableOf[:0], a.tableRefs[:0], a.tableBytes[:0]
 	a.tableOrder = a.tableOrder[:0]
+	a.veneerGen, a.veneerLab, a.veneerEpoch = a.veneerGen[:0], a.veneerLab[:0], 0
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -244,12 +249,14 @@ func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
 	a.tableOf = zone.Alloc[int32](z, labels)
 	if a.Unpooled {
 		a.near, a.far = nil, nil
+		a.veneerGen, a.veneerLab, a.veneerEpoch = nil, nil, 0
 	} else {
 		a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+		a.veneerGen, a.veneerLab, a.veneerEpoch = zone.Alloc[uint32](z, labels), zone.Alloc[int32](z, labels), 0
 	}
-	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, labels), zone.Alloc[Label](z, labels)
-	// Tables of sixty-four labels past the code's quarter: a piece's.
-	a.tableBytes = zone.Alloc[byte](z, n/4+16*64)
+	tcap := max(labels/16, 64)
+	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, tcap), zone.Alloc[Label](z, tcap)
+	a.tableBytes = zone.Alloc[byte](z, max(labels/2, 1024))
 	a.noteRoom()
 }
 
@@ -272,11 +279,14 @@ func (a *Asm) ReserveInto(z *zone.Zone, buf []byte, labels, fixups int) {
 	a.tableOf = zone.Alloc[int32](z, labels)
 	if a.Unpooled {
 		a.near, a.far = nil, nil
+		a.veneerGen, a.veneerLab, a.veneerEpoch = nil, nil, 0
 	} else {
 		a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+		a.veneerGen, a.veneerLab, a.veneerEpoch = zone.Alloc[uint32](z, labels), zone.Alloc[int32](z, labels), 0
 	}
-	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, labels), zone.Alloc[Label](z, labels)
-	a.tableBytes = zone.Alloc[byte](z, 4*labels+16*64)
+	tcap := max(labels/16, 64)
+	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, tcap), zone.Alloc[Label](z, tcap)
+	a.tableBytes = zone.Alloc[byte](z, max(labels/2, 1024))
 	a.noteRoom()
 }
 
@@ -382,6 +392,7 @@ func (a *Asm) OutgrewRoom() bool { return a.z != nil && (a.outgrew || a.caps() !
 func (a *Asm) Drop() {
 	a.buf, a.labels, a.fixups, a.tableOf, a.z, a.outgrew = nil, nil, nil, nil, nil, false
 	a.near, a.far, a.tableRefs, a.tableBytes, a.tableOrder = nil, nil, nil, nil, nil
+	a.veneerGen, a.veneerLab, a.veneerEpoch = nil, nil, 0
 }
 
 // Bytes is the memory the assembler keeps for the next function.
@@ -414,10 +425,11 @@ func (a *Asm) NewLabels(n int) Label {
 
 // Bind places a label at the next instruction.
 func (a *Asm) Bind(l Label) {
-	if a.labels[l] >= 0 {
+	p := &a.labels[l]
+	if *p >= 0 {
 		panic("arm64: label bound twice")
 	}
-	a.labels[l] = int32(len(a.buf))
+	*p = int32(len(a.buf))
 }
 
 // Offset is where label l is bound, in bytes from the start.
@@ -435,8 +447,26 @@ func (a *Asm) resolve() error {
 	buf := a.buf
 	labels := a.labels
 	near, far := a.nearReach(), a.farReach()
+	fixups := a.fixups
+	if len(buf) < near {
+		for i := range fixups {
+			f := &fixups[i]
+			to := int(labels[f.label])
+			if to < 0 {
+				return fmt.Errorf("arm64: label %d not bound", f.label)
+			}
+			d := uint32(to - int(f.at))
+			v := (d & (1<<19 - 1)) << 5
+			if f.kind == fixB {
+				v = d & (1<<26 - 1)
+			}
+			buf[f.at] |= v
+		}
+		return nil
+	}
 	near2, far2 := uint(2*near), uint(2*far)
-	for _, f := range a.fixups {
+	for i := range fixups {
+		f := &fixups[i]
 		to := int(labels[f.label])
 		if to < 0 {
 			return fmt.Errorf("arm64: label %d not bound", f.label)
@@ -685,10 +715,11 @@ func (a *Asm) alignTable(n int) {
 	}
 }
 
-// branch emits w, a branch of kind to l: noted for Finish, and in its
-// queue while l is unbound and a pool can keep it in reach; back to a
-// bound label past w's reach, made of instructions that reach (farBack,
-// farAdr).
+// branch emits w, a branch of kind to l: to l unbound, noted for Finish,
+// and in its queue where a pool can keep it in reach; to l bound behind
+// within every kind's reach, with no pool due on this word, its offset
+// written now, no fixup, since no pool moves code already emitted; else
+// as branchBoundSlow says.
 func (a *Asm) branch(w uint32, l Label, kind int) {
 	if to := int(a.labels[l]); to < 0 {
 		if a.Unpooled {
@@ -713,14 +744,14 @@ func (a *Asm) branch(w uint32, l Label, kind int) {
 	} else {
 		bi := len(a.buf)
 		d := to - bi
-		if a.Unpooled && d >= -(nearReach>>a.narrow) {
-			// Behind and within every kind's reach, in code no pool moves:
-			// its offset now, no fixup.
+		if bi+1 < a.limit && ((a.narrow == 0 && d >= -nearReach) || d >= -(nearReach>>a.narrow)) {
+			// Behind and within every kind's reach, with no pool due on this
+			// word: its offset is final now, no fixup.
+			v := (uint32(d) & (1<<19 - 1)) << 5
 			if kind == fixB {
-				w |= uint32(d) & (1<<26 - 1)
-			} else {
-				w |= (uint32(d) & (1<<19 - 1)) << 5
+				v = uint32(d) & (1<<26 - 1)
 			}
+			w |= v
 			if bi < cap(a.buf) {
 				a.buf = a.buf[:bi+1]
 				a.buf[bi] = w
@@ -757,11 +788,12 @@ func (a *Asm) branchUnboundPooled(w uint32, l Label, kind int) {
 	a.emit(w)
 }
 
-// branchBoundSlow is branch to l bound d instructions behind, in code
-// with pools or past a conditional branch's reach: a B or a conditional
-// branch past its reach made of ones that reach (farBack), an ADR past
-// its own made of an ADR and subtractions (farAdr), and anything else a
-// fixup, its offset written at Finish.
+// branchBoundSlow is branch to l bound d instructions behind, where a
+// pool may fall due on its word or l is past a conditional branch's
+// reach: a B or a conditional branch past its reach made of ones that
+// reach (farBack), an ADR past its own made of an ADR and subtractions
+// (farAdr), a literal load past its reach a fixup, which Finish reports
+// out of range, and anything else its offset written now.
 func (a *Asm) branchBoundSlow(w uint32, l Label, kind, d int) {
 	if kind == fixB && d < -a.farReach() || kind == fixCond && d < -a.nearReach() {
 		a.farBack(w, l, kind)
@@ -771,6 +803,14 @@ func (a *Asm) branchBoundSlow(w uint32, l Label, kind, d int) {
 		a.block()
 		a.farAdr(Reg(w&31), l)
 		a.unblock()
+		return
+	}
+	if kind == fixB {
+		a.emit(w | uint32(d)&(1<<26-1))
+		return
+	}
+	if kind != fixLit || d >= -a.nearReach() {
+		a.emit(w | (uint32(d)&(1<<19-1))<<5)
 		return
 	}
 	a.fixups = append(a.fixups, fix(len(a.buf), l, kind))
@@ -828,52 +868,56 @@ func (a *Asm) farAdr(dst Reg, l Label) {
 // has come far enough to need one, and drops from them the branches whose
 // labels are bound. A table an Adr of the pool's takes is placed in it.
 func (a *Asm) pool() {
-	// Room for what the pool may take: a branch over it, a veneer of each
-	// branch queued, and the tables they reach, each padded.
-	q := len(a.near) + len(a.far) - a.nearAt - a.farAt
-	a.Ensure(4*q+len(a.tableBytes)+16*len(a.tableOrder)+16, q+1, q+1)
+	// Room for what this pool can actually emit: a branch over it, one veneer
+	// per unbound queued branch due for this pool, and any tables they reach.
+	pos := len(a.buf)
+	take := 0
+	for i := a.nearAt; i < len(a.near); i++ {
+		f := a.fixups[a.near[i]]
+		if pos-int(f.at) < a.nearVeneer() {
+			break
+		}
+		if a.labels[f.label] < 0 {
+			take++
+		}
+	}
+	for i := a.farAt; i < len(a.far); i++ {
+		f := a.fixups[a.far[i]]
+		if pos-int(f.at) < a.farVeneer() {
+			break
+		}
+		if a.labels[f.label] < 0 {
+			take++
+		}
+	}
+	if take > 0 {
+		a.Ensure(4*take+len(a.tableBytes)+16*len(a.tableOrder)+16, take+1, take+1)
+	}
 	a.blocked++
 	a.limit = math.MaxInt
-	pos, over := len(a.buf), Label(-1)
-	if a.veneers == nil {
-		a.veneers = map[Label]Label{}
+	over := Label(-1)
+	a.veneerEpoch++
+	if a.veneerEpoch == 0 {
+		clear(a.veneerGen)
+		a.veneerEpoch = 1
 	}
-	clear(a.veneers)
-	take := func(i int) {
-		l := Label(a.fixups[i].label)
-		if a.labels[l] >= 0 {
-			return
+	if n := len(a.labels); n > len(a.veneerGen) {
+		old := len(a.veneerGen)
+		if n > cap(a.veneerGen) || n > cap(a.veneerLab) {
+			want := max(n, cap(a.labels))
+			a.veneerGen = zone.Grow(a.z, a.veneerGen, want-old)
+			a.veneerLab = zone.Grow(a.z, a.veneerLab, want-len(a.veneerLab))
 		}
-		if over < 0 {
-			over = a.NewLabel()
-			a.fixups = append(a.fixups, fix(len(a.buf), over, fixB))
-			a.buf = append(a.buf, 0x14000000)
-		}
-		if b, ok := a.table(l); ok {
-			a.alignTable(len(b))
-			a.labels[l] = int32(len(a.buf))
-			for j := 0; j < len(b); j += 4 {
-				a.buf = append(a.buf, binary.LittleEndian.Uint32(b[j:]))
-			}
-			return
-		}
-		v, ok := a.veneers[l]
-		if !ok {
-			v = a.NewLabel()
-			a.labels[v] = int32(len(a.buf))
-			a.far = append(a.far, int32(len(a.fixups)))
-			a.fixups = append(a.fixups, fix(len(a.buf), l, fixB))
-			a.buf = append(a.buf, 0x14000000)
-			a.veneers[l] = v
-		}
-		a.fixups[i].label = int32(v)
+		a.veneerGen = a.veneerGen[:n]
+		clear(a.veneerGen[old:])
+		a.veneerLab = a.veneerLab[:n]
 	}
 	for a.nearAt < len(a.near) && pos-int(a.fixups[a.near[a.nearAt]].at) >= a.nearVeneer() {
-		take(int(a.near[a.nearAt]))
+		a.poolTake(int(a.near[a.nearAt]), &over)
 		a.nearAt++
 	}
 	for a.farAt < len(a.far) && pos-int(a.fixups[a.far[a.farAt]].at) >= a.farVeneer() {
-		take(int(a.far[a.farAt]))
+		a.poolTake(int(a.far[a.farAt]), &over)
 		a.farAt++
 	}
 	if over >= 0 {
@@ -896,6 +940,44 @@ func (a *Asm) pool() {
 	}
 	a.blocked--
 	a.relimit()
+}
+
+// poolTake handles one queued branch fixup i during pool().
+func (a *Asm) poolTake(i int, over *Label) {
+	l := Label(a.fixups[i].label)
+	if a.labels[l] >= 0 {
+		return
+	}
+	if *over < 0 {
+		*over = a.NewLabel()
+		a.fixups = append(a.fixups, fix(len(a.buf), *over, fixB))
+		a.buf = append(a.buf, 0x14000000)
+	}
+	if b, ok := a.table(l); ok {
+		a.alignTable(len(b))
+		a.labels[l] = int32(len(a.buf))
+		for j := 0; j < len(b); j += 4 {
+			a.buf = append(a.buf, binary.LittleEndian.Uint32(b[j:]))
+		}
+		return
+	}
+	// The veneers' tables cover every label made before the pool
+	// (pool), which every branch it takes is to.
+	li := int(l)
+	var v int32
+	if a.veneerGen[li] == a.veneerEpoch {
+		v = a.veneerLab[li]
+	} else {
+		lv := a.NewLabel()
+		a.labels[lv] = int32(len(a.buf))
+		a.far = append(a.far, int32(len(a.fixups)))
+		a.fixups = append(a.fixups, fix(len(a.buf), l, fixB))
+		a.buf = append(a.buf, 0x14000000)
+		v = int32(lv)
+		a.veneerGen[li] = a.veneerEpoch
+		a.veneerLab[li] = v
+	}
+	a.fixups[i].label = v
 }
 
 func sf(wide bool) uint32 {
@@ -1318,44 +1400,65 @@ func (a *Asm) bfx(op uint32, dst, n Reg, lsb, width uint8) {
 // none.
 func LogicalImm(v uint64, wide bool) (uint32, bool) {
 	if !wide {
-		v = uint64(uint32(v)) | v<<32
-	}
-	if v == 0 || v == ^uint64(0) {
-		return 0, false
+		v32 := uint32(v)
+		if v32 == 0 || v32 == ^uint32(0) {
+			return 0, false
+		}
+		if v32&(v32+1) == 0 {
+			return uint32(bits.TrailingZeros32(^v32) - 1), true
+		}
+		v = uint64(v32) | uint64(v32)<<32
+	} else {
+		if v == 0 || v == ^uint64(0) {
+			return 0, false
+		}
+		if v&(v+1) == 0 {
+			return 1<<12 | uint32(bits.TrailingZeros64(^v)-1), true
+		}
 	}
 	size := uint(64)
-	for size > 2 {
-		half := size / 2
-		mask := uint64(1)<<half - 1
-		if v&mask != v>>half&mask {
-			break
+	if uint32(v) == uint32(v>>32) {
+		size = 32
+		if uint16(v) == uint16(v>>16) {
+			size = 16
+			if uint8(v) == uint8(v>>8) {
+				size = 8
+				if v&0xF == (v>>4)&0xF {
+					size = 4
+					if v&3 == (v>>2)&3 {
+						size = 2
+					}
+				}
+			}
 		}
-		size = half
 	}
-	mask := ^uint64(0)
-	if size < 64 {
-		mask = uint64(1)<<size - 1
-	}
+	mask := ^uint64(0) >> (64 - size)
 	e := v & mask
 	ones := uint(bits.OnesCount64(e))
-	run := uint64(1)<<ones - 1
-	for r := uint(0); r < size; r++ {
-		rot := e
-		if r > 0 {
-			rot = (e>>r | e<<(size-r)) & mask
+	var r uint
+	if e&(e+1) == 0 {
+		r = 0
+	} else if e&1 == 0 {
+		r = uint(bits.TrailingZeros64(e))
+		if e>>r != uint64(1)<<ones-1 {
+			return 0, false
 		}
-		if rot != run {
-			continue
+	} else {
+		inv := ^e & mask
+		z0 := uint(bits.TrailingZeros64(inv))
+		zeros := size - ones
+		if inv>>z0 != uint64(1)<<zeros-1 {
+			return 0, false
 		}
-		n := uint32(0)
-		if size == 64 {
-			n = 1
-		}
-		immr := uint32((size - r) % size)
-		imms := uint32((^(size-1)<<1 | (ones - 1)) & 0x3F)
-		return n<<12 | immr<<6 | imms, true
+		r = z0 + zeros
 	}
-	return 0, false
+	n := uint32(0)
+	if size == 64 {
+		n = 1
+	}
+	immr := uint32((size - r) & (size - 1))
+	imms := uint32((^(size-1)<<1 | (ones - 1)) & 0x3F)
+	return n<<12 | immr<<6 | imms, true
 }
 
 // AndImm is dst = n & imm, and TstImm sets the flags for n & imm (ANDS),

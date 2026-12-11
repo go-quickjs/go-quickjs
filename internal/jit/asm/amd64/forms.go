@@ -128,6 +128,12 @@ func (a *Asm) JmpLong(l Label) {
 // is. Its displacement, a lea's, stays 32 bits.
 func (a *Asm) JmpLabelMem(l Label) {
 	a.emit2(0xFF, 0x25)
+	if a.Sized {
+		if p := int(a.labels[l].pos); p >= 0 {
+			a.imm32(int32(p - (len(a.buf) + 4)))
+			return
+		}
+	}
 	a.fix(l, fixLea, 0)
 	a.imm32(0)
 }

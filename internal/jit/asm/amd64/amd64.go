@@ -151,7 +151,13 @@ func (a *Asm) fix(l Label, kind, n uint8) { a.fixAt(l, kind, n, len(a.buf)) }
 
 // fixAt is fix of a displacement or padding at at.
 func (a *Asm) fixAt(l Label, kind, n uint8, at int) {
-	a.fixups = append(a.fixups, fixup{start: int32(at - int(opLens[kind&7])), at: int32(at), label: int32(l), kn: uint16(kind) | uint16(n)<<8})
+	f := fixup{start: int32(at - int(opLens[kind&7])), at: int32(at), label: int32(l), kn: uint16(kind) | uint16(n)<<8}
+	if fi := len(a.fixups); fi < cap(a.fixups) {
+		a.fixups = a.fixups[:fi+1]
+		a.fixups[fi] = f
+		return
+	}
+	a.fixups = append(a.fixups, f)
 }
 
 // The fixups' kinds: a lea's displacement, which stays 32 bits, a jump's
@@ -335,12 +341,13 @@ func (a *Asm) NewLabels(n int) Label {
 
 // Bind places l at the current position.
 func (a *Asm) Bind(l Label) {
-	if a.labels[l].pos >= 0 {
+	p := &a.labels[l]
+	if p.pos >= 0 {
 		panic("amd64: label bound twice")
 	}
 	// The first fixup at or past it is the next one made: fixups are made
 	// in their positions' order, each past the labels bound before it.
-	a.labels[l] = label{pos: int32(len(a.buf)), first: int32(len(a.fixups))}
+	p.pos, p.first = int32(len(a.buf)), int32(len(a.fixups))
 }
 
 // Align pads the code to the next multiple of n bytes, n a power of two
@@ -660,21 +667,23 @@ func (a *Asm) Finish() ([]byte, error) {
 func (a *Asm) finishSized() ([]byte, error) {
 	buf := a.buf
 	labels := a.labels
-	for _, f := range a.fixups {
+	fixups := a.fixups
+	for i := range fixups {
+		f := &fixups[i]
 		pos := labels[f.label].pos
 		if pos < 0 {
 			return nil, fmt.Errorf("amd64: label %d never bound", f.label)
 		}
 		at := int(f.at)
-		if uint8(f.kn)&^1 == fixJmp8 {
-			d := int(pos) - (at + 1)
-			if uint(d+128) > 255 {
-				return nil, fmt.Errorf("%w: %d bytes away", ErrNearJump, d)
-			}
-			buf[at] = byte(int8(d))
+		if uint8(f.kn)&^1 != fixJmp8 {
+			binary.LittleEndian.PutUint32(buf[at:at+4], uint32(int32(int(pos)-(at+4))))
 			continue
 		}
-		binary.LittleEndian.PutUint32(buf[at:], uint32(int32(int(pos)-(at+4))))
+		d := int(pos) - (at + 1)
+		if uint(d+128) > 255 {
+			return nil, fmt.Errorf("%w: %d bytes away", ErrNearJump, d)
+		}
+		buf[at] = byte(int8(d))
 	}
 	a.finished = true
 	return buf, nil
@@ -830,10 +839,17 @@ func (a *Asm) Jmp(l Label) {
 		a.room()
 	}
 	if a.Sized {
-		if p := int(a.labels[l].pos); p >= 0 && p-(n+2) >= -128 {
-			b := a.buf[n : n+2]
-			b[0], b[1] = 0xEB, byte(int8(p-(n+2)))
-			a.buf = a.buf[:n+2]
+		if p := int(a.labels[l].pos); p >= 0 {
+			if p-(n+2) >= -128 {
+				b := a.buf[n : n+2]
+				b[0], b[1] = 0xEB, byte(int8(p-(n+2)))
+				a.buf = a.buf[:n+2]
+				return
+			}
+			b := a.buf[n : n+5]
+			b[0] = 0xE9
+			binary.LittleEndian.PutUint32(b[1:], uint32(int32(p-(n+5))))
+			a.buf = a.buf[:n+5]
 			return
 		}
 		b := a.buf[n : n+5]
@@ -876,9 +892,17 @@ func (a *Asm) JmpMem(base Reg, disp int32) {
 func (a *Asm) LeaLabel(dst Reg, l Label) {
 	b := a.room()
 	b[0], b[1], b[2] = 0x48|byte(dst&8)>>1, 0x8D, byte(dst&7)<<3|5
+	n := len(a.buf)
+	if a.Sized {
+		if p := int(a.labels[l].pos); p >= 0 {
+			binary.LittleEndian.PutUint32(b[3:], uint32(int32(p-(n+7))))
+			a.buf = a.buf[:n+7]
+			return
+		}
+	}
 	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
-	a.grown(7)
-	a.fixAt(l, fixLea, 0, len(a.buf)-4)
+	a.buf = a.buf[:n+7]
+	a.fixAt(l, fixLea, 0, n+3)
 }
 
 // LoadLabel is dst = the word at the address l is bound at, RIP-relative:
@@ -887,10 +911,17 @@ func (a *Asm) LeaLabel(dst Reg, l Label) {
 func (a *Asm) LoadLabel(dst Reg, l Label) {
 	b := a.room()
 	b[0], b[1], b[2] = 0x48|byte(dst&8)>>1, 0x8B, byte(dst&7)<<3|5
+	n := len(a.buf)
+	if a.Sized {
+		if p := int(a.labels[l].pos); p >= 0 {
+			binary.LittleEndian.PutUint32(b[3:], uint32(int32(p-(n+7))))
+			a.buf = a.buf[:n+7]
+			return
+		}
+	}
 	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
-	at := len(a.buf) + 3
-	a.grown(7)
-	a.fixAt(l, fixLea, 0, at)
+	a.buf = a.buf[:n+7]
+	a.fixAt(l, fixLea, 0, n+3)
 }
 
 // LoadSDLabel is dst = the double at the address l is bound at,
@@ -912,10 +943,17 @@ func (a *Asm) LoadSDLabel(dst XReg, l Label) {
 func (a *Asm) CmpLabel(r Reg, l Label) {
 	b := a.room()
 	b[0], b[1], b[2] = 0x48|byte(r&8)>>1, 0x3B, byte(r&7)<<3|5
+	n := len(a.buf)
+	if a.Sized {
+		if p := int(a.labels[l].pos); p >= 0 {
+			binary.LittleEndian.PutUint32(b[3:], uint32(int32(p-(n+7))))
+			a.buf = a.buf[:n+7]
+			return
+		}
+	}
 	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
-	at := len(a.buf) + 3
-	a.grown(7)
-	a.fixAt(l, fixLea, 0, at)
+	a.buf = a.buf[:n+7]
+	a.fixAt(l, fixLea, 0, n+3)
 }
 
 // Quad emits the word v as data.
@@ -928,10 +966,17 @@ func (a *Asm) Jcc(c Cond, l Label) {
 		a.room()
 	}
 	if a.Sized {
-		if p := int(a.labels[l].pos); p >= 0 && p-(n+2) >= -128 {
-			b := a.buf[n : n+2]
-			b[0], b[1] = 0x70|byte(c), byte(int8(p-(n+2)))
-			a.buf = a.buf[:n+2]
+		if p := int(a.labels[l].pos); p >= 0 {
+			if p-(n+2) >= -128 {
+				b := a.buf[n : n+2]
+				b[0], b[1] = 0x70|byte(c), byte(int8(p-(n+2)))
+				a.buf = a.buf[:n+2]
+				return
+			}
+			b := a.buf[n : n+6]
+			b[0], b[1] = 0x0F, 0x80|byte(c)
+			binary.LittleEndian.PutUint32(b[2:], uint32(int32(p-(n+6))))
+			a.buf = a.buf[:n+6]
 			return
 		}
 		b := a.buf[n : n+6]

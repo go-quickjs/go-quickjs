@@ -77,7 +77,7 @@ type stampBind struct {
 
 // NewStamp records emit's Sized instructions as a Stamp. emit emits them on
 // a, an assembler of the caller's that NewStamp resets, Sized, before each
-// call and leaves empty, with operands in [opsLo[i], opsHi[i]] and nlabels
+// call, its buffers reused, and leaves reset and Sized, with operands in [opsLo[i], opsHi[i]] and nlabels
 // external labels, which it may branch to, take RIP-relative addresses of,
 // or bind; any label it makes itself it binds. It must not call Align:
 // Sized code pads an alignment as it is emitted, by the position it is
@@ -101,9 +101,32 @@ func NewStamp(a *Asm, opsLo, opsHi []int64, nlabels int, emit func(ops []int64, 
 	if len(opsLo) > 255 {
 		return nil, fmt.Errorf("amd64: too many stamp operands (%d)", len(opsLo))
 	}
-	record := func(ops []int64) (buf []byte, fixes []fixup, binds []stampBind, err error) {
-		*a = Asm{Sized: true}
-		labels := make([]Label, nlabels)
+	var (
+		labBuf  [16]Label
+		extBuf  [64]int32
+		fixBuf  [32]fixup
+		bindBuf [8]stampBind
+		opsBuf  [8]int64
+		p1Buf   [256]byte
+		pMidBuf [256]byte
+		pHiBuf  [256]byte
+	)
+	labels := labBuf[:0]
+	if nlabels <= len(labBuf) {
+		labels = labBuf[:nlabels]
+	} else {
+		labels = make([]Label, nlabels)
+	}
+	extBefore := extBuf[:0]
+	probeFixes := fixBuf[:0]
+	probeBinds := bindBuf[:0]
+	p1 := p1Buf[:0]
+	pMid := pMidBuf[:0]
+	pHi := pHiBuf[:0]
+
+	recordInto := func(ops []int64, dst []byte, fixes []fixup, binds []stampBind) ([]byte, []fixup, []stampBind, error) {
+		a.Sized = true
+		a.Reset()
 		for i := range labels {
 			labels[i] = a.NewLabel()
 		}
@@ -111,17 +134,22 @@ func NewStamp(a *Asm, opsLo, opsHi []int64, nlabels int, emit func(ops []int64, 
 		if a.aligned {
 			return nil, nil, nil, fmt.Errorf("amd64: a stamp with an alignment")
 		}
-		buf = slices.Clone(a.buf)
-		// Map original fixup index -> number of external fixups before it, so
-		// bound external labels record the exact external fixup index.
-		extBefore := make([]int32, len(a.fixups)+1)
+		dst = append(dst[:0], a.buf...)
+		fixes = fixes[:0]
+		binds = binds[:0]
+		needExt := len(a.fixups) + 1
+		if cap(extBefore) < needExt {
+			extBefore = make([]int32, needExt)
+		} else {
+			extBefore = extBefore[:needExt]
+		}
 		for i, f := range a.fixups {
 			extBefore[i] = int32(len(fixes))
 			if int(f.label) < nlabels {
 				fixes = append(fixes, f)
 				continue
 			}
-			// Internal label, bound inside emit: patch directly into buf.
+			// Internal label, bound inside emit: patch directly into dst.
 			to := int(a.labels[f.label].pos)
 			if to < 0 {
 				return nil, nil, nil, fmt.Errorf("amd64: a stamp's own label not bound")
@@ -132,9 +160,9 @@ func NewStamp(a *Asm, opsLo, opsHi []int64, nlabels int, emit func(ops []int64, 
 				if uint(d+128) > 255 {
 					return nil, nil, nil, fmt.Errorf("amd64: a stamp's near jump %d bytes away", d)
 				}
-				buf[at] = byte(int8(d))
+				dst[at] = byte(int8(d))
 			} else {
-				binary.LittleEndian.PutUint32(buf[at:], uint32(int32(to-(at+4))))
+				binary.LittleEndian.PutUint32(dst[at:], uint32(int32(to-(at+4))))
 			}
 		}
 		extBefore[len(a.fixups)] = int32(len(fixes))
@@ -143,15 +171,25 @@ func NewStamp(a *Asm, opsLo, opsHi []int64, nlabels int, emit func(ops []int64, 
 				binds = append(binds, stampBind{label: int32(i), at: lb.pos, first: extBefore[lb.first]})
 			}
 		}
-		return buf, fixes, binds, nil
+		return dst, fixes, binds, nil
 	}
 
 	s := &Stamp{ops0: slices.Clone(opsLo)}
 	var err error
-	if s.bytes, s.fixes, s.binds, err = record(opsLo); err != nil {
+	var b0 []byte
+	if b0, probeFixes, probeBinds, err = recordInto(opsLo, nil, probeFixes, probeBinds); err != nil {
+		a.Reset()
 		return nil, err
 	}
+	s.bytes = b0
+	if len(probeFixes) > 0 {
+		s.fixes = slices.Clone(probeFixes)
+	}
+	if len(probeBinds) > 0 {
+		s.binds = slices.Clone(probeBinds)
+	}
 	if len(s.bytes) > 0xffff {
+		a.Reset()
 		return nil, fmt.Errorf("amd64: stamp too large (%d bytes)", len(s.bytes))
 	}
 	for _, f := range s.fixes {
@@ -161,52 +199,62 @@ func NewStamp(a *Asm, opsLo, opsHi []int64, nlabels int, emit func(ops []int64, 
 		}
 	}
 
-	ops := slices.Clone(opsLo)
+	var ops []int64
+	if len(opsLo) <= len(opsBuf) {
+		ops = opsBuf[:len(opsLo)]
+	} else {
+		ops = make([]int64, len(opsLo))
+	}
+	probe := func(op int, v int64, dst []byte) ([]byte, error) {
+		copy(ops, opsLo)
+		ops[op] = v
+		var b []byte
+		b, probeFixes, probeBinds, err = recordInto(ops, dst, probeFixes, probeBinds)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) != len(s.bytes) || !slices.Equal(probeFixes, s.fixes) || !slices.Equal(probeBinds, s.binds) {
+			return nil, fmt.Errorf("amd64: operand %d changes the stamp's form at %d", op, v)
+		}
+		return b, nil
+	}
 	for op := range opsLo {
 		lo, hi := opsLo[op], opsHi[op]
 		if hi < lo {
+			a.Reset()
 			return nil, fmt.Errorf("amd64: stamp operand %d has hi < lo", op)
 		}
 		if hi == lo {
 			continue
 		}
-		probe := func(v int64) ([]byte, error) {
-			copy(ops, opsLo)
-			ops[op] = v
-			b, fixes, binds, err := record(ops)
-			if err != nil {
-				return nil, err
-			}
-			if len(b) != len(s.bytes) || !slices.Equal(fixes, s.fixes) || !slices.Equal(binds, s.binds) {
-				return nil, fmt.Errorf("amd64: operand %d changes the stamp's form at %d", op, v)
-			}
-			return b, nil
-		}
 		b0 := s.bytes
-		b1, err := probe(lo + 1)
-		if err != nil {
+		var b1 []byte
+		if b1, err = probe(op, lo+1, p1); err != nil {
+			a.Reset()
 			return nil, err
 		}
+		p1 = b1
 		mid := lo + (hi-lo)/2
 		bMid := b1
 		if mid != lo+1 {
-			if bMid, err = probe(mid); err != nil {
+			if bMid, err = probe(op, mid, pMid); err != nil {
+				a.Reset()
 				return nil, err
 			}
+			pMid = bMid
 		}
 		bHi := b1
 		if hi != lo+1 {
-			if bHi, err = probe(hi); err != nil {
+			if bHi, err = probe(op, hi, pHi); err != nil {
+				a.Reset()
 				return nil, err
 			}
+			pHi = bHi
 		}
 		dMid := uint64(mid - lo)
 		dHi := uint64(hi - lo)
-		byteDiff := func(idx int) bool {
-			return b0[idx] != b1[idx] || b0[idx] != bMid[idx] || b0[idx] != bHi[idx]
-		}
 		for i := 0; i < len(b0); {
-			if !byteDiff(i) {
+			if b0[i] == b1[i] && b0[i] == bMid[i] && b0[i] == bHi[i] {
 				i++
 				continue
 			}
@@ -239,10 +287,11 @@ func NewStamp(a *Asm, opsLo, opsHi []int64, nlabels int, emit func(ops []int64, 
 					continue
 				}
 			}
+			a.Reset()
 			return nil, fmt.Errorf("amd64: operand %d changes byte %d unevenly", op, i)
 		}
 	}
-	*a = Asm{}
+	a.Reset()
 	return s, nil
 }
 
@@ -289,26 +338,28 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 	}
 	if len(s.holes1)|len(s.holes4)|len(s.holes8) != 0 {
 		b := a.buf[base : base+nb]
-		var dbuf [8]uint64
-		var d []uint64
-		if len(s.ops0) <= len(dbuf) {
-			d = dbuf[:len(s.ops0)]
-		} else {
-			d = make([]uint64, len(s.ops0))
+		ops0 := s.ops0
+		if len(ops0) > 0 {
+			_ = ops[len(ops0)-1]
 		}
-		for i, o0 := range s.ops0 {
-			d[i] = uint64(ops[i] - o0)
+		if len(s.holes1) != 0 {
+			for _, h := range s.holes1 {
+				b[h.at] += h.k * byte(ops[h.op]-ops0[h.op])
+			}
 		}
-		for _, h := range s.holes1 {
-			b[h.at] += h.k * byte(d[h.op])
+		if len(s.holes4) != 0 {
+			for _, h := range s.holes4 {
+				at := int(h.at)
+				s4 := b[at : at+4]
+				binary.LittleEndian.PutUint32(s4, binary.LittleEndian.Uint32(s4)+h.k*uint32(ops[h.op]-ops0[h.op]))
+			}
 		}
-		for _, h := range s.holes4 {
-			at := int(h.at)
-			binary.LittleEndian.PutUint32(b[at:], binary.LittleEndian.Uint32(b[at:])+h.k*uint32(d[h.op]))
-		}
-		for _, h := range s.holes8 {
-			at := int(h.at)
-			binary.LittleEndian.PutUint64(b[at:], binary.LittleEndian.Uint64(b[at:])+h.k*d[h.op])
+		if len(s.holes8) != 0 {
+			for _, h := range s.holes8 {
+				at := int(h.at)
+				s8 := b[at : at+8]
+				binary.LittleEndian.PutUint64(s8, binary.LittleEndian.Uint64(s8)+h.k*uint64(ops[h.op]-ops0[h.op]))
+			}
 		}
 	}
 	fi := len(a.fixups)
