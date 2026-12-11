@@ -11,7 +11,7 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	c.endBlock()
 	c.leader[pc+1] = true
 	cont := a.NewLabel()
-	next := c.labels[pc+1]
+	next := c.pcLabel(pc + 1)
 	off := c.countOff(w)
 	// The call's count taken up and the continuation's and next's
 	// addresses in the context: by a stamp without a count, or with one
@@ -21,14 +21,14 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	if off != 0 && c.t.Shared && off < 4096 {
 		ops := [1]int64{int64(off)}
 		labels := [2]Label{cont, next}
-		if s := c.stampOfAt(&ownedCallCntStamp, (*Compiler).segOwnedCallCount, ownedCallCntOps0[:], len(labels)); s != nil {
+		if s := c.stampOfAt(&ownedCallCntStamp, (*Compiler).segOwnedCallCount, ownedCallCntOps0[:], labels[:]); s != nil {
 			a.Stamp(s, ops[:], labels[:])
 		} else {
 			c.segOwnedCallCount(ops[:], labels[:])
 		}
 	} else if off == 0 {
 		labels := [2]Label{cont, next}
-		if s := c.stampOf(&ownedCallPlainSt, (*Compiler).segOwnedCallPlain, 0, len(labels)); s != nil {
+		if s := c.stampOf(&ownedCallPlainSt, (*Compiler).segOwnedCallPlain, 0, labels[:]); s != nil {
 			a.Stamp(s, nil, labels[:])
 		} else {
 			c.segOwnedCallPlain(nil, labels[:])
@@ -67,7 +67,7 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 		marking, done := a.NewLabel(), a.NewLabel()
 		ops := [1]int64{int64(B)}
 		labels := [3]Label{back, marking, done}
-		if s := c.stampOf(&ownedContBodyStamp, (*Compiler).segOwnedContBody, len(ops), len(labels)); s != nil {
+		if s := c.stampOf(&ownedContBodyStamp, (*Compiler).segOwnedContBody, len(ops), labels[:]); s != nil {
 			a.Stamp(s, ops[:], labels[:])
 		} else {
 			c.segOwnedContBody(ops[:], labels[:])
@@ -80,7 +80,7 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 	}
 	c.lit(tab, l.BLTable)
 	a.Store(ctx, l.CtxTable, tab)
-	a.B(c.labels[k.pc+1])
+	a.B(c.pcLabel(int(k.pc) + 1))
 }
 
 // throwPrefix is amd64's: the second address of the continuation cont,

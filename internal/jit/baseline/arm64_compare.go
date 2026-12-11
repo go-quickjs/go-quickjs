@@ -34,7 +34,7 @@ func (c *Compiler) bigToHandler(pc int, w bytecode.RInstr) {
 		a.Cmp(x1, x5, true)
 		a.Bind(done)
 		c.jump(pc, w, pc+1+int(w.SC()), cond.i())
-		a.B(c.labels[pc+1])
+		a.B(c.pcLabel(pc + 1))
 		a.Bind(handler)
 	}
 	c.toHandler(pc, w)
@@ -73,9 +73,9 @@ func (c *Compiler) goCompare(pc int, w bytecode.RInstr, cold bool) {
 		return
 	}
 	a.CmpImm(x0, 1, true)
-	a.BCond(EQ, c.labels[target])
+	a.BCond(EQ, c.pcLabel(target))
 	if cold {
-		a.B(c.labels[pc+1])
+		a.B(c.pcLabel(pc + 1))
 	}
 }
 
@@ -104,7 +104,7 @@ func (c *Compiler) goProp(pc int, w bytecode.RInstr) {
 	a.Load(tag, ctx, l.CtxTagBase)
 	a.CmpImm(x0, 1, true)
 	a.BCond(NE, exit)
-	a.B(c.entry[pc+1])
+	a.B(c.pcEntry(pc + 1))
 	a.Bind(exit)
 	c.toExit(pc, w)
 }

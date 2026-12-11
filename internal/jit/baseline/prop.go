@@ -35,7 +35,7 @@ func (c *Compiler) megaProp(pc int, w bytecode.RInstr, C int) bool {
 // ran may have written there through a binding it captured.
 func (c *Compiler) goPropMiss(pc int, w bytecode.RInstr) Label {
 	l := c.a.NewLabel()
-	c.laterK(coldItem{f: ckGoPropMiss, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()})
+	c.laterK(coldItem{f: ckGoPropMiss, l: [5]int32{int32(l)}, pc: int32(pc), w: w, n: c.snapRef()})
 	return l
 }
 
@@ -44,6 +44,6 @@ func (c *Compiler) goPropMiss(pc int, w bytecode.RInstr) Label {
 func (c *Compiler) layGoPropMiss(k *coldItem) {
 	c.a.Bind(k.lab(0))
 	c.count(c.t.Misses, k.w.Op())
-	c.writeBack(c.snapOf(k.s))
+	c.writeBack(c.snapOf(k.n))
 	c.goProp(int(k.pc), k.w)
 }

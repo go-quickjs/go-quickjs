@@ -14,11 +14,13 @@ var stampLayoutAMD64 = &Layout{
 	CacheSize: 56, CacheOwnShape: 8, CacheShape: 0, CacheGetter: 16, CacheCell: 24,
 	CacheP1: 32, CacheP2: 40, CacheS1: 48, CacheS2: 52, CacheIdx: 16, CellValid: 8,
 	ObjValp: 24, ObjShape: 8, ObjValn: 32, ObjClass: 4, ObjFlags: 6, ObjSize: 40,
-	ClassArray: 1, FlagMapped: 2, FlagExt: 4, HoleWord: 0xfff8000000000001,
-	CtxObjBits: 40, CtxCC: 48, CCCounts: 16,
+	ClassArray: 1, FlagMapped: 2, FlagShared: 8, FlagExt: 4, HoleWord: 0xfff8000000000001,
+	CtxObjBits: 40, CtxCC: 48, CCCounts: 16, CCEpochs: 24, CCConsts: 32,
 	CtxBLRet: 64, CtxBLNext: 72, CtxV0: 80, CtxV1: 88, CtxTable: 96,
-	CtxEpoch: 104, CtxScratch: 128, ClUpvals: 16, CtxCl: 112, ExitSlot: 256,
-	ShortBigBase: 0xfff9000000000000,
+	CtxEpoch: 104, CtxFV: 120, CtxEpochNext: 136, CtxScratch: 128, ClUpvals: 16, CtxCl: 112, ExitSlot: 256,
+	TrueWord: 0xfff8000000000003, FalseWord: 0xfff8000000000002,
+	UndefWord: 0xfff8000000000000, NullWord: 0xfff8000000000004,
+	ShortBigBase: 0xfff9000000000000, StrS: 8, KindString: 2,
 }
 
 type amd64StampCase struct {
@@ -48,9 +50,26 @@ func TestAMD64StampsAsEmitted(t *testing.T) {
 		{"getUpval32", (*Compiler).segGetUpval, []int64{8, 16}, []int64{2046, 127}, 3},
 		{"getGlobal8", (*Compiler).segGetGlobal, []int64{0, 0, 0}, []int64{7, 0x7fffffffffff, 127}, 3},
 		{"getGlobal32", (*Compiler).segGetGlobal, []int64{8, 0, 128}, []int64{2046, 0x7fffffffffff, 1 << 20}, 3},
+		{"getGlobalSharedHeld8", (*Compiler).segGetGlobalSharedHeld, []int64{0, 0, 0}, []int64{7, 127, 127}, 3},
+		{"getGlobalSharedHold32", (*Compiler).segGetGlobalSharedHold, []int64{8, 128, 128}, []int64{2046, 1 << 20, 1 << 20}, 3},
+		{"getGlobalSharedDirect8", (*Compiler).segGetGlobalSharedDirect, []int64{0, 0, 128}, []int64{7, 127, 1 << 20}, 3},
+		{"setGlobalSharedHeld8", (*Compiler).segSetGlobalSharedHeld, []int64{0, 0, 0}, []int64{7, 127, 127}, 3},
+		{"setGlobalSharedHold32", (*Compiler).segSetGlobalSharedHold, []int64{8, 128, 128}, []int64{2046, 1 << 20, 1 << 20}, 3},
+		{"setGlobalSharedDirect8", (*Compiler).segSetGlobalSharedDirect, []int64{0, 0, 128}, []int64{7, 127, 1 << 20}, 3},
+		{"equalityStrict88Ctx8", func(c *Compiler, o []int64, lb []Label) { c.segEquality(false, 2, o, lb) }, []int64{0, 0, 0}, []int64{7, 7, 127}, 4},
+		{"equalityLoose3232Ctx32", func(c *Compiler, o []int64, lb []Label) { c.segEquality(true, 3, o, lb) }, []int64{8, 8, 128}, []int64{2046, 2046, 1 << 20}, 4},
 		{"getIndexArr", (*Compiler).segGetIndexArr, nil, nil, 2},
+		{"setIndexArr", (*Compiler).segSetIndexArr, nil, nil, 3},
+		{"truth8", (*Compiler).segTruth, []int64{0}, []int64{7}, 2},
+		{"truth32", (*Compiler).segTruth, []int64{8}, []int64{2046}, 2},
+		{"loadConstShared0_8", (*Compiler).segLoadConstShared0, []int64{0}, []int64{7}, 2},
+		{"loadConstShared0_32", (*Compiler).segLoadConstShared0, []int64{8}, []int64{2046}, 2},
+		{"loadConstSharedOff8", (*Compiler).segLoadConstSharedOff, []int64{0, 0}, []int64{7, 127}, 2},
+		{"loadConstSharedOff32", (*Compiler).segLoadConstSharedOff, []int64{8, 128}, []int64{2046, 1 << 20}, 2},
 		{"ownedCallPlain", (*Compiler).segOwnedCallPlain, []int64{0, 0, 0}, []int64{0x7fffffffffff, 0x7fffffffffff, 0x7fffffffffff}, 2},
 		{"ownedCallCount", (*Compiler).segOwnedCallCount, []int64{0, 0, 0, 0}, []int64{0x7fffffffffff, 0x7fffffffffff, 0x7fffffffffff, 0x7fffffffffff}, 2},
+		{"ownedCallCountShared8", (*Compiler).segOwnedCallCountShared, []int64{0, 0, 0, 0}, []int64{0x7fffffffffff, 0x7fffffffffff, 0x7fffffffffff, 127}, 2},
+		{"ownedCallCountShared32", (*Compiler).segOwnedCallCountShared, []int64{0, 0, 0, 128}, []int64{0x7fffffffffff, 0x7fffffffffff, 0x7fffffffffff, 1 << 20}, 2},
 		{"ownedCont8", (*Compiler).segOwnedCont, []int64{0}, []int64{7}, 6},
 		{"ownedCont32", (*Compiler).segOwnedCont, []int64{8}, []int64{2046}, 6},
 		{"recvStore88Ctx8", func(c *Compiler, o []int64, lb []Label) { c.segRecvStore(2, o, lb) }, []int64{0, 0, 0}, []int64{7, 7, 127}, 3},
@@ -128,7 +147,7 @@ func TestAMD64OwnedContNextBehind(t *testing.T) {
 				c.reset(2)
 				a := &c.a
 				// pc 1's code, d bytes before the continuation.
-				a.Bind(c.labels[1])
+				a.Bind(c.pcLabel(1))
 				for range d {
 					a.Nop(1)
 				}

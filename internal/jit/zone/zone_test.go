@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // A zone's slices are each their own memory, of their capacity, kept
@@ -196,4 +197,86 @@ func waitSpareFill(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// TestZoneTrim checks Trim at its bounds: the front chunks within keep
+// kept and the rest given back, keep 0 giving back every chunk, keep past
+// what the zone holds keeping all, and a single chunk larger than keep
+// given back; after each, the zone hands out its memory from the start
+// again and grows past what it kept as it did.
+func TestZoneTrim(t *testing.T) {
+	t.Parallel()
+	fill := func(z *Zone) {
+		_ = Alloc[byte](z, minChunk/2)
+		_ = Alloc[byte](z, minChunk)
+		_ = Alloc[byte](z, 2*minChunk)
+	}
+	t.Run("front", func(t *testing.T) {
+		t.Parallel()
+		var z Zone
+		defer z.Release()
+		fill(&z)
+		if before := z.Bytes(); before <= 2*minChunk {
+			t.Fatalf("expected total > 2*minChunk, got %d", before)
+		}
+		z.Trim(minChunk)
+		if got := z.Bytes(); got != minChunk {
+			t.Fatalf("after Trim(minChunk), Bytes() = %d, want %d", got, minChunk)
+		}
+		// The front chunk handed out again from its start.
+		s := Alloc[uint64](&z, 64)[:64]
+		for i := range s {
+			s[i] = uint64(i + 1)
+		}
+		if z.Bytes() != minChunk {
+			t.Fatalf("small alloc after Trim grew zone to %d, want %d", z.Bytes(), minChunk)
+		}
+		// Past it, a chunk mapped anew.
+		_ = Alloc[byte](&z, minChunk)
+		if z.Bytes() <= minChunk {
+			t.Fatalf("an allocation past the kept chunk left the zone at %d", z.Bytes())
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		t.Parallel()
+		var z Zone
+		defer z.Release()
+		fill(&z)
+		z.Trim(0)
+		if got := z.Bytes(); got != 0 {
+			t.Fatalf("after Trim(0), Bytes() = %d, want 0", got)
+		}
+		_ = Alloc[byte](&z, 16)
+		if z.Bytes() == 0 {
+			t.Fatal("no memory after an allocation past Trim(0)")
+		}
+	})
+	t.Run("all", func(t *testing.T) {
+		t.Parallel()
+		var z Zone
+		defer z.Release()
+		first := unsafe.SliceData(Alloc[byte](&z, 1))
+		fill(&z)
+		before := z.Bytes()
+		z.Trim(uintptr(before))
+		if got := z.Bytes(); got != before {
+			t.Fatalf("after Trim(%d), Bytes() = %d, want all kept", before, got)
+		}
+		if again := unsafe.SliceData(Alloc[byte](&z, 1)); again != first {
+			t.Fatal("Trim keeping every chunk did not hand the memory out from the start again")
+		}
+	})
+	t.Run("one", func(t *testing.T) {
+		t.Parallel()
+		var z Zone
+		defer z.Release()
+		_ = Alloc[byte](&z, 4*minChunk)
+		if z.Bytes() <= minChunk {
+			t.Fatalf("a large allocation left the zone at %d", z.Bytes())
+		}
+		z.Trim(minChunk)
+		if got := z.Bytes(); got != 0 {
+			t.Fatalf("a single chunk past keep kept: Bytes() = %d", got)
+		}
+	})
 }

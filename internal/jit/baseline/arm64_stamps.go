@@ -15,7 +15,8 @@ import (
 // (asm/arm64's Stamp): the same words the calls emit, which
 // TestStampsAsEmitted holds them to, without encoding them anew. A compile
 // emits the sequence itself where its operands are past the stamp's forms,
-// where its code has pools (Unpooled), and in a debugging run.
+// in code with pools where a pool would fall due within it or a branch of
+// it is to a label past its reach (CanStamp), and in a debugging run.
 
 // stampSlot is a sequence's stamp, recorded at its first use, for the
 // layout it was recorded with.
@@ -34,21 +35,26 @@ type stampRec struct {
 
 // stampOf is slot's stamp of seg, recorded with nops zero operands and n
 // labels at its first use, or nil where none is to be used: in code with
-// pools, in a debugging run, with NoStamps, where NewStamp refused the
+// pools where CanStamp says no, in a debugging run, with NoStamps, where NewStamp refused the
 // sequence, and for a compile of another Layout than the one recorded.
 // The slots are the process's, shared by every compile: recorded once,
 // under the slot's lock, for the Layout of the first compile that asks,
 // and read by an atomic load; a compile of another Layout gets no stamp
 // (r.l != c.l) and emits the sequence itself.
-func (c *Compiler) stampOf(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops, n int) *a64.Stamp {
-	if !c.a.Unpooled || DebugX != 0 || c.noStamps {
+func (c *Compiler) stampOf(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, labels []Label) *a64.Stamp {
+	if DebugX != 0 || c.noStamps {
 		return nil
 	}
 	r := slot.rec.Load()
 	if r == nil {
-		r = c.recordStamp(slot, seg, make([]int64, nops), n)
+		var ops0Buf [8]int64
+		ops0 := ops0Buf[:nops]
+		r = c.recordStamp(slot, seg, ops0, len(labels))
 	}
-	if r.l != c.l {
+	if r.l != c.l || r.s == nil {
+		return nil
+	}
+	if !c.a.Unpooled && !c.a.CanStamp(r.s, labels) {
 		return nil
 	}
 	return r.s
@@ -58,29 +64,98 @@ func (c *Compiler) stampOf(slot *stampSlot, seg func(*Compiler, []int64, []Label
 // operands at zero are of another form than its uses' (ownedCallCntOps0).
 // The slot is recorded with the ops0 of its first use, which every use of
 // it must give.
-func (c *Compiler) stampOfAt(slot *stampSlot, seg func(*Compiler, []int64, []Label), ops0 []int64, n int) *a64.Stamp {
-	if !c.a.Unpooled || DebugX != 0 || c.noStamps {
+func (c *Compiler) stampOfAt(slot *stampSlot, seg func(*Compiler, []int64, []Label), ops0 []int64, labels []Label) *a64.Stamp {
+	if DebugX != 0 || c.noStamps {
 		return nil
 	}
 	r := slot.rec.Load()
 	if r == nil {
-		r = c.recordStamp(slot, seg, ops0, n)
+		r = c.recordStamp(slot, seg, ops0, len(labels))
 	}
-	if r.l != c.l {
+	if r.l != c.l || r.s == nil {
+		return nil
+	}
+	if !c.a.Unpooled && !c.a.CanStamp(r.s, labels) {
 		return nil
 	}
 	return r.s
 }
 
+// stampOfIC1 is stampOfAt for IC form 1 (4096 <= C*CacheSize < 65536,
+// off&0xfff != 0): the base index c0 and ops0 are computed only on the cold
+// recording path so the hot path performs no division and allocates nothing.
+func (c *Compiler) stampOfIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, labels []Label) *a64.Stamp {
+	if DebugX != 0 || c.noStamps {
+		return nil
+	}
+	r := slot.rec.Load()
+	if r == nil {
+		r = c.recordStampIC1(slot, seg, nops, len(labels))
+	}
+	if r.l != c.l || r.s == nil {
+		return nil
+	}
+	if !c.a.Unpooled && !c.a.CanStamp(r.s, labels) {
+		return nil
+	}
+	return r.s
+}
+
+// arm64IC1Base returns the base site index c0 for recording IC form 1
+// (4096 <= C*CacheSize < 65536, off&0xfff != 0), or false if none fits.
+func arm64IC1Base(l *Layout) (int64, bool) {
+	cs := int64(l.CacheSize)
+	c0 := 4096/cs + 1
+	for (c0*cs)&0xfff == 0 || ((c0+1)*cs)&0xfff == 0 || ((c0+2)*cs)&0xfff == 0 {
+		c0++
+	}
+	return c0, (c0+2)*cs < 65536
+}
+
+//go:noinline
+func (c *Compiler) recordStampIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, nlabs int) *stampRec {
+	c0, ok := arm64IC1Base(c.l)
+	if !ok {
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		if cur := slot.rec.Load(); cur != nil {
+			return cur
+		}
+		r := &stampRec{l: c.l}
+		slot.rec.Store(r)
+		return r
+	}
+	var ops0Buf [4]int64
+	ops0 := ops0Buf[:nops]
+	ops0[nops-1] = c0
+	return c.recordStamp(slot, seg, ops0, nlabs)
+}
+
+// arm64StampRecPool pools reusable compilers for first-time stamp recording so
+// sequential recordings reuse one Compiler without heap-allocating per slot
+// and concurrent cold starts record different slots without a global mutex.
+var arm64StampRecPool = sync.Pool{
+	New: func() any {
+		sc := new(Compiler)
+		sc.a.Reserve(256, 32, 32)
+		return sc
+	},
+}
+
 // recordStamp records slot's stamp (stampOf).
+//
+//go:noinline
 func (c *Compiler) recordStamp(slot *stampSlot, seg func(*Compiler, []int64, []Label), ops0 []int64, n int) *stampRec {
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	if r := slot.rec.Load(); r != nil {
 		return r
 	}
-	sc := &Compiler{l: c.l}
+	sc := arm64StampRecPool.Get().(*Compiler)
+	sc.recorder(c.l)
 	s, err := a64.NewStamp(&sc.a, ops0, n, func(ops []int64, labels []Label) { seg(sc, ops, labels) })
+	sc.l = nil
+	arm64StampRecPool.Put(sc)
 	r := &stampRec{l: c.l}
 	if err == nil {
 		r.s = s
@@ -93,32 +168,50 @@ func (c *Compiler) recordStamp(slot *stampSlot, seg func(*Compiler, []int64, []L
 // stamps' forms: its two words' within a scaled 12-bit offset.
 func slotForm(r uint16) bool { return slotOff(r)+8 < 8*4096 }
 
+// arm64ICForm returns the stamp form (0 for off < 4096, 1 for 4096 <= off <
+// 65536 with off&0xfff != 0), or -1 if site C is outside the stampable forms.
+func arm64ICForm(l *Layout, C int) int {
+	if C < 0 {
+		return -1
+	}
+	off := int64(C) * int64(l.CacheSize)
+	if off < 4096 {
+		return 0
+	}
+	if off < 65536 && off&0xfff != 0 {
+		return 1
+	}
+	return -1
+}
+
 // The stamps' slots, one for each stamped sequence (seg...): getProp's and
 // getMethod's for an entry of each kind (own, cell-validated, one and two
-// prototypes up), setProp's own entry's, move's, ownedCall's with and
-// without a count, layOwnedCont's body, layRoutine2's, layPrimMethod's
-// start, layRecvStore's, getIndex's Array read, and the link's and the
-// storeAt's stubs (stubImm's link shares stubLinkStamp).
+// prototypes up) and IC offset form (0: <4096, 1: 4096..65535), setProp's own
+// entry's, move's, ownedCall's with and without a count, layOwnedCont's body,
+// layPrimMethod's start, layRecvStore's, getIndex's and setIndex's Array
+// paths, typed array inline read/write paths, upval, getGlobal, truth, and
+// loadConst.
 var (
-	getPropStamp       stampSlot
-	getPropCellStamp   stampSlot
-	getPropProto1Stamp stampSlot
-	getPropProto2Stamp stampSlot
-	getMethodOwnStamp  stampSlot
-	getMethodCellStamp stampSlot
-	getMethodP1Stamp   stampSlot
-	getMethodP2Stamp   stampSlot
-	setPropOwnStamp    stampSlot
+	getPropStamps      [4][2]stampSlot // [kindIdx][icForm]
+	getMethodStamps    [4][2]stampSlot // [kindIdx][icForm]
+	setPropOwnStamps   [2]stampSlot    // [icForm]
 	moveSlotStamp      stampSlot
 	ownedCallCntStamp  stampSlot
 	ownedCallPlainSt   stampSlot
 	ownedContBodyStamp stampSlot
-	routine2Stamp      stampSlot
 	primMethodPreStamp stampSlot
 	recvStoreStamp     stampSlot
 	getIndexArrStamp   stampSlot
-	stubLinkStamp      stampSlot
-	stubStoreAtStamp   stampSlot
+	setIndexArrStamp   stampSlot
+	getUpvalStamp      stampSlot
+	getGlobalStamps    [3][2]stampSlot // [mode][icForm]
+	setGlobalStamps    [3][2]stampSlot // [mode][icForm]
+	equalityStamps     [2]stampSlot    // [loose]
+	truthStamp         stampSlot
+	loadConst0Stamp    stampSlot
+	loadConstOffStamp  stampSlot
+	typedReadStamps    [16]stampSlot // [elemKind]
+	typedWriteStamps   [16]stampSlot // [elemKind]
 )
 
 // segReadSlotKind is readSlot's code for an entry of kind ICOwn, ICCell,
@@ -213,40 +306,49 @@ func (c *Compiler) segGetPropKind(kind int, ops []int64, labels []Label) {
 // and storeNumPtr's stub. It reports whether it took the site.
 func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	l := c.l
-	if !slotForm(A) || !slotForm(B) || int64(C)*int64(l.CacheSize) >= 4096 {
+	if !slotForm(A) || !slotForm(B) {
 		return false
 	}
-	kind := c.icKind(C)
-	var slot *stampSlot
+	cf := arm64ICForm(l, C)
+	if cf < 0 {
+		return false
+	}
+	kind, mega := c.icInfo(C)
+	var ki int
 	var seg func(*Compiler, []int64, []Label)
 	switch kind {
 	case ICOwn:
-		slot, seg = &getPropStamp, (*Compiler).segGetPropOwn
+		ki, seg = 0, (*Compiler).segGetPropOwn
 	case ICCell:
-		slot, seg = &getPropCellStamp, (*Compiler).segGetPropCell
+		ki, seg = 1, (*Compiler).segGetPropCell
 	case ICProto1:
-		slot, seg = &getPropProto1Stamp, (*Compiler).segGetPropProto1
+		ki, seg = 2, (*Compiler).segGetPropProto1
 	case ICProto2:
-		slot, seg = &getPropProto2Stamp, (*Compiler).segGetPropProto2
+		ki, seg = 3, (*Compiler).segGetPropProto2
 	default:
 		return false
 	}
-	if l.SharedSize != 0 {
-		if _, mega := c.siteKey(C); mega {
-			return false
-		}
+	if l.SharedSize != 0 && mega {
+		return false
 	}
 	a := &c.a
-	proto, holder, marking, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(4)
+	proto, holder, marking, done := l0, l0+1, l0+2, l0+3
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [5]Label{miss, proto, holder, marking, done}
-	if s := c.stampOf(slot, seg, len(ops), len(labels)); s != nil {
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&getPropStamps[ki][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&getPropStamps[ki][1], seg, len(ops), labels[:])
+	}
+	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetPropKind(kind, ops[:], labels[:])
 	}
 	// readSlot's cold piece and storeNumPtr's stub, in their order.
-	c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, c.protoRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
@@ -307,41 +409,50 @@ func (c *Compiler) segGetMethodKind(kind int, ops []int64, labels []Label) {
 // stub in getMethod's order. It reports whether it took the site.
 func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) bool {
 	l := c.l
-	if !slotForm(A) || !slotForm(A+1) || !slotForm(B) || int64(C)*int64(l.CacheSize) >= 4096 {
+	if !slotForm(A) || !slotForm(A+1) || !slotForm(B) {
 		return false
 	}
-	kind := c.icKind(C)
-	var slot *stampSlot
+	cf := arm64ICForm(l, C)
+	if cf < 0 {
+		return false
+	}
+	kind, mega := c.icInfo(C)
+	var ki int
 	var seg func(*Compiler, []int64, []Label)
 	switch kind {
 	case ICOwn:
-		slot, seg = &getMethodOwnStamp, (*Compiler).segGetMethodOwn
+		ki, seg = 0, (*Compiler).segGetMethodOwn
 	case ICCell:
-		slot, seg = &getMethodCellStamp, (*Compiler).segGetMethodCell
+		ki, seg = 1, (*Compiler).segGetMethodCell
 	case ICProto1:
-		slot, seg = &getMethodP1Stamp, (*Compiler).segGetMethodProto1
+		ki, seg = 2, (*Compiler).segGetMethodProto1
 	case ICProto2:
-		slot, seg = &getMethodP2Stamp, (*Compiler).segGetMethodProto2
+		ki, seg = 3, (*Compiler).segGetMethodProto2
 	default:
 		return false
 	}
-	if l.SharedSize != 0 {
-		if _, mega := c.siteKey(C); mega {
-			return false
-		}
+	if l.SharedSize != 0 && mega {
+		return false
 	}
 	a := &c.a
-	recvMark, recv, proto, holder, marking, storeDone := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(6)
+	recvMark, recv, proto, holder, marking, storeDone := l0, l0+1, l0+2, l0+3, l0+4, l0+5
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [8]Label{prim, recvMark, recv, proto, holder, marking, storeDone, done}
-	if s := c.stampOf(slot, seg, len(ops), len(labels)); s != nil {
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&getMethodStamps[ki][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&getMethodStamps[ki][1], seg, len(ops), labels[:])
+	}
+	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetMethodKind(kind, ops[:], labels[:])
 	}
 	// Preserve exact cold/stub order as getMethod's unstamped path.
-	c.laterK(coldItem{f: ckRecvStore, l: labs(recvMark, recv, c.barrierRoutine()), r: [2]uint16{A + 1, B}})
-	c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, c.protoRoutine())})
+	c.laterK(coldItem{f: ckRecvStore, l: [5]int32{int32(recvMark), int32(recv), int32(c.barrierRoutine())}, r: [2]uint16{A + 1, B}})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.cache.drop(A + 1)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(storeDone), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
@@ -381,14 +492,25 @@ func (c *Compiler) segSetPropOwn(ops []int64, labels []Label) {
 // the caller lays other's cold piece.
 func (c *Compiler) setPropOwnStamped(A, B uint16, C int, miss, other, store, after Label) bool {
 	l := c.l
-	if !slotForm(A) || !slotForm(B) || int64(C)*int64(l.CacheSize) >= 4096 {
+	if !slotForm(A) || !slotForm(B) {
+		return false
+	}
+	cf := arm64ICForm(l, C)
+	if cf < 0 {
 		return false
 	}
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [6]Label{miss, other, store, marking, done, after}
-	if s := c.stampOf(&setPropOwnStamp, (*Compiler).segSetPropOwn, len(ops), len(labels)); s != nil {
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&setPropOwnStamps[0], (*Compiler).segSetPropOwn, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&setPropOwnStamps[1], (*Compiler).segSetPropOwn, len(ops), labels[:])
+	}
+	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segSetPropOwn(ops[:], labels[:])
@@ -416,10 +538,11 @@ func (c *Compiler) moveSlotStamped(A, B uint16) bool {
 		return false
 	}
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	ops := [2]int64{int64(A), int64(B)}
 	labels := [2]Label{marking, done}
-	if s := c.stampOf(&moveSlotStamp, (*Compiler).segMoveSlot, len(ops), len(labels)); s != nil {
+	if s := c.stampOf(&moveSlotStamp, (*Compiler).segMoveSlot, len(ops), labels[:]); s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segMoveSlot(ops[:], labels[:])
@@ -478,17 +601,6 @@ func (c *Compiler) segOwnedContBody(ops []int64, labels []Label) {
 	c.storeNumPtrHot(B, marking, done)
 }
 
-// segRoutine2 is layRoutine2's code: labels[0] bound, the routine
-// labels[3] gone to, on at labels[1] (lnk) or labels[2] (x0). No
-// operands.
-func (c *Compiler) segRoutine2(ops []int64, labels []Label) {
-	a := &c.a
-	a.Bind(labels[0])
-	c.link(labels[1])
-	a.AdrJump(x0, labels[2])
-	c.jmpTo(labels[3])
-}
-
 // segPrimMethodPre is layPrimMethod's start: labels[0] (prim) bound, a
 // BigInt's receiver to labels[1] (big), and the address of labels[2]
 // (miss) in the context's scratch word. No operands; the key and the
@@ -541,24 +653,465 @@ func (c *Compiler) segGetIndexArr(ops []int64, labels []Label) {
 	a.BCond(a64.EQ, miss)
 }
 
-// segStubLink is a stub's way to its routine: lnk set to labels[0] (back)
-// and the jump to labels[1] (to). No operands.
-func (c *Compiler) segStubLink(ops []int64, labels []Label) {
-	c.link(labels[0])
-	c.jmpTo(labels[1])
+// segSetIndexArr is setIndex's check and address calculation for an Array's
+// dense element: flags check to other, bounds check to past, slot address in
+// x1, hole check to hole. No operands; labels other, past and hole.
+func (c *Compiler) segSetIndexArr(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	other, past, hole := labels[0], labels[1], labels[2]
+	c.elemsDense(l.FlagMapped|l.FlagShared|l.FlagExt, other)
+	c.elemAt(x1, x1, past)
+	c.const64(x2, l.HoleWord)
+	c.cmpMem(x2, x1, 0)
+	a.BCond(a64.EQ, hole)
 }
 
-// segStubStoreAt is a stubStoreAt stub's code: the pointer word x4 at
-// x0+8 left where the slot already holds it, on at back, else stored by
-// the barrier's routine to. No operands; labels back and to.
-func (c *Compiler) segStubStoreAt(ops []int64, labels []Label) {
+// segGetUpval is getUpval's code for an upvalue index below 4096 and register
+// A within slotForm: upvalAddr, the Value's words and their store to R[A].
+// Operands A and idx; labels miss, marking and done.
+func (c *Compiler) segGetUpval(ops []int64, labels []Label) {
 	a := &c.a
-	back, to := labels[0], labels[1]
-	a.AddImm(x0, x0, 8, true)
-	a.Load(x6, x0, 0)
-	a.Cmp(x4, x6, true)
-	a.BCond(a64.EQ, back)
-	a.MovRR(x1, x4)
-	c.link(back)
-	c.jmpTo(to)
+	A, idx := uint16(ops[0]), uint32(ops[1])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	c.upvalAddr(idx, miss)
+	a.Load(x5, x3, 0)
+	a.Load(x4, x3, 8)
+	c.storeNumPtrHot(A, marking, done)
+}
+
+// getUpvalStamped emits getUpval's code by its stamp, with storeNumPtr's stub.
+func (c *Compiler) getUpvalStamped(A uint16, idx uint32, miss Label) bool {
+	if !slotForm(A) || idx >= 4096 {
+		return false
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [2]int64{int64(A), int64(idx)}
+	labels := [3]Label{miss, marking, done}
+	if s := c.stampOf(&getUpvalStamp, (*Compiler).segGetUpval, len(ops), labels[:]); s != nil {
+		a.Stamp(s, ops[:], labels[:])
+	} else {
+		c.segGetUpval(ops[:], labels[:])
+	}
+	c.cache.drop(A)
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
+}
+
+// segGetGlobalSharedMode is getGlobal's code in Shared mode for one of the
+// three epoch-check modes: 0 (held), 1 (hold via epochsFind), 2 (direct).
+// Operands A and C; labels miss, marking and done.
+func (c *Compiler) segGetGlobalSharedMode(mode int, ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, C := uint16(ops[0]), int(ops[1])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	switch mode {
+	case 0:
+		a.Load(x1, ctx, l.CtxFV)
+		a.Load(x3, ctx, l.CtxEpochNext)
+	case 1:
+		c.epochsFind()
+	default:
+		a.Load(x3, ctx, l.CtxEpoch)
+		a.Load(x3, x3, 0)
+		a.AddImm(x3, x3, 1, true)
+		a.Load(x1, ctx, l.CtxCC)
+		a.Load(x1, x1, l.CCEpochs)
+	}
+	c.cmpMem(x3, x1, int32(8*C))
+	a.BCond(a64.NE, miss)
+	c.icEntry(C)
+	a.Load(x3, x1, l.CacheP1)
+	a.LoadS32(x1, x1, l.CacheIdx)
+	a.LoadU32(x4, x3, l.ObjValn)
+	a.Cmp(x1, x4, true)
+	a.BCond(a64.HS, miss)
+	c.valp(x1, x3, x1)
+	a.Load(x5, x1, 0)
+	a.Load(x4, x1, 8)
+	c.storeNumPtrHot(A, marking, done)
+}
+
+func (c *Compiler) segGetGlobalSharedHeld(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(0, ops, labels)
+}
+
+func (c *Compiler) segGetGlobalSharedHold(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(1, ops, labels)
+}
+
+func (c *Compiler) segGetGlobalSharedDirect(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(2, ops, labels)
+}
+
+// getGlobalSharedStamped emits getGlobal's code in Shared mode by its stamp,
+// with storeNumPtr's stub and the same epoch-hold cache update as globalSlot.
+func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
+	l := c.l
+	if !slotForm(A) || C >= 4096 {
+		return false
+	}
+	cf := arm64ICForm(l, C)
+	if cf < 0 {
+		return false
+	}
+	mode := 2
+	last := pc
+	seg := (*Compiler).segGetGlobalSharedDirect
+	if c.cache.ep {
+		mode = 0
+		seg = (*Compiler).segGetGlobalSharedHeld
+	} else if last = c.lastGlobalInBlock(pc); last > pc {
+		mode = 1
+		seg = (*Compiler).segGetGlobalSharedHold
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [2]int64{int64(A), int64(C)}
+	labels := [3]Label{miss, marking, done}
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&getGlobalStamps[mode][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&getGlobalStamps[mode][1], seg, len(ops), labels[:])
+	}
+	if s != nil {
+		a.Stamp(s, ops[:], labels[:])
+	} else {
+		c.segGetGlobalSharedMode(mode, ops[:], labels[:])
+	}
+	if mode == 0 {
+		if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+			c.cache.ep = false
+		}
+	} else if mode == 1 {
+		c.cache.ep = true
+		c.cache.epLast = int32(last)
+	}
+	c.cache.drop(A)
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
+}
+
+// segSetGlobalSharedMode is setGlobal's code in Shared mode for an uncached
+// register A and one of the three epoch-check modes: 0 (held), 1 (hold via
+// epochsFind), 2 (direct). Operands A and C; labels miss, marking and done.
+func (c *Compiler) segSetGlobalSharedMode(mode int, ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, C := uint16(ops[0]), int(ops[1])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	switch mode {
+	case 0:
+		a.Load(x1, ctx, l.CtxFV)
+		a.Load(x3, ctx, l.CtxEpochNext)
+	case 1:
+		c.epochsFind()
+	default:
+		a.Load(x3, ctx, l.CtxEpoch)
+		a.Load(x3, x3, 0)
+		a.AddImm(x3, x3, 1, true)
+		a.Load(x1, ctx, l.CtxCC)
+		a.Load(x1, x1, l.CCEpochs)
+	}
+	c.cmpMem(x3, x1, int32(8*C))
+	a.BCond(a64.NE, miss)
+	c.icEntry(C)
+	a.Load(x3, x1, l.CacheP1)
+	a.LoadS32(x1, x1, l.CacheIdx)
+	a.LoadU32(x4, x3, l.ObjValn)
+	a.Cmp(x1, x4, true)
+	a.BCond(a64.HS, miss)
+	c.valp(x1, x3, x1)
+	c.ldSlot(x5, A)
+	c.ldPtr(x4, A)
+	a.MovRR(x0, x1)
+	a.Store(x0, 0, x5)
+	c.testMarking(marking)
+	a.Store(x0, 8, x4)
+	a.Bind(done)
+}
+
+func (c *Compiler) segSetGlobalSharedHeld(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(0, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedHold(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(1, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedDirect(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(2, ops, labels)
+}
+
+// setGlobalSharedStamped emits setGlobal's code in Shared mode by its stamp
+// when A is not held in the register cache and fits slotForm.
+func (c *Compiler) setGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
+	l := c.l
+	if !slotForm(A) || C >= 4096 || c.cache.find(A) >= 0 {
+		return false
+	}
+	cf := arm64ICForm(l, C)
+	if cf < 0 {
+		return false
+	}
+	mode := 2
+	last := pc
+	seg := (*Compiler).segSetGlobalSharedDirect
+	if c.cache.ep {
+		mode = 0
+		seg = (*Compiler).segSetGlobalSharedHeld
+	} else if last = c.lastGlobalInBlock(pc); last > pc {
+		mode = 1
+		seg = (*Compiler).segSetGlobalSharedHold
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [2]int64{int64(A), int64(C)}
+	labels := [3]Label{miss, marking, done}
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&setGlobalStamps[mode][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&setGlobalStamps[mode][1], seg, len(ops), labels[:])
+	}
+	if s != nil {
+		a.Stamp(s, ops[:], labels[:])
+	} else {
+		c.segSetGlobalSharedMode(mode, ops[:], labels[:])
+	}
+	if mode == 0 {
+		if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+			c.cache.ep = false
+		}
+	} else if mode == 1 {
+		c.cache.ep = true
+		c.cache.epLast = int32(last)
+	}
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
+	return true
+}
+
+// segEqualityMode is equality's two-register uncached body with string compare.
+// Operands A and B; labels yes, no, miss, and strEq.
+func (c *Compiler) segEqualityMode(loose bool, ops []int64, labels []Label) {
+	a := &c.a
+	A, B := uint16(ops[0]), uint16(ops[1])
+	yes, no, miss, strEq := labels[0], labels[1], labels[2], labels[3]
+	l0 := a.NewLabels(2)
+	words, objs := l0, l0+1
+	c.ldSlot(x5, A)
+	c.ldPtr(x4, A)
+	a.MovRR(x2, x5)
+	a.MovRR(x3, x4)
+	c.ldSlot(x5, B)
+	c.ldPtr(x4, B)
+	a.Cmp(x2, tag, true)
+	a.BCond(a64.HS, words)
+	a.Cmp(x5, tag, true)
+	a.BCond(a64.HS, miss)
+	a.FMovToF(0, x2)
+	a.FMovToF(1, x5)
+	a.FCmp(0, 1)
+	a.BCond(a64.NE, no)
+	a.B(yes)
+	a.Bind(words)
+	a.Cmp(x2, x5, true)
+	if loose {
+		a.BCond(a64.NE, miss)
+	} else {
+		a.BCond(a64.NE, no)
+	}
+	a.Cmp(x3, x4, true)
+	a.BCond(a64.EQ, yes)
+	c.cmpMem(x2, ctx, c.l.CtxObjBits)
+	a.BCond(a64.EQ, objs)
+	c.isString(x2, miss)
+	c.link(yes)
+	a.AdrJump(x0, no)
+	a.AdrJump(x1, miss)
+	a.B(strEq)
+	a.Bind(objs)
+	a.B(no)
+}
+
+func (c *Compiler) segEqualityStrict(ops []int64, labels []Label) {
+	c.segEqualityMode(false, ops, labels)
+}
+
+func (c *Compiler) segEqualityLoose(ops []int64, labels []Label) {
+	c.segEqualityMode(true, ops, labels)
+}
+
+// equalityStamped emits equality's two-register uncached body by its stamp.
+func (c *Compiler) equalityStamped(loose bool, A, B uint16, yes, no, miss Label) bool {
+	if !slotForm(A) || !slotForm(B) || (c.l.StrS == 0 && c.l.StrLeft == 0) {
+		return false
+	}
+	li := 0
+	seg := (*Compiler).segEqualityStrict
+	if loose {
+		li = 1
+		seg = (*Compiler).segEqualityLoose
+	}
+	strEq := c.strEqRoutine()
+	ops := [2]int64{int64(A), int64(B)}
+	labels := [4]Label{yes, no, miss, strEq}
+	if s := c.stampOf(&equalityStamps[li], seg, len(ops), labels[:]); s != nil {
+		c.a.Stamp(s, ops[:], labels[:])
+		return true
+	}
+	return false
+}
+
+// segTruth is truth's test of R[A] (number, true, false, undefined, null),
+// falling through past yes for truthy values, branching to no for falsy, and
+// branching to slow for anything else. Operand A; labels slow and no.
+func (c *Compiler) segTruth(ops []int64, labels []Label) {
+	a := &c.a
+	A := uint16(ops[0])
+	slow, no := labels[0], labels[1]
+	l0 := a.NewLabels(2)
+	isNum, yes := l0, l0+1
+	c.ldSlot(x5, A)
+	a.Cmp(x5, tag, true)
+	a.BCond(a64.LO, isNum)
+	c.const64(x4, c.l.TrueWord)
+	a.Cmp(x5, x4, true)
+	a.BCond(a64.EQ, yes)
+	c.const64(x4, c.l.FalseWord)
+	a.Cmp(x5, x4, true)
+	a.BCond(a64.EQ, no)
+	c.const64(x4, c.l.UndefWord)
+	a.Cmp(x5, x4, true)
+	a.BCond(a64.EQ, no)
+	c.const64(x4, c.l.NullWord)
+	a.Cmp(x5, x4, true)
+	a.BCond(a64.EQ, no)
+	a.B(slow)
+	a.Bind(isNum)
+	a.FMovToF(0, x5)
+	c.raw(0x1E602008) // FCMP D0, #0.0
+	a.BCond(a64.EQ, no)
+	a.BCond(a64.VS, no)
+	a.Bind(yes)
+}
+
+// truthStamped emits segTruth by its stamp when A fits slotForm.
+func (c *Compiler) truthStamped(A uint16, slow, no Label) bool {
+	if !slotForm(A) {
+		return false
+	}
+	ops := [1]int64{int64(A)}
+	labels := [2]Label{slow, no}
+	if s := c.stampOf(&truthStamp, (*Compiler).segTruth, len(ops), labels[:]); s != nil {
+		c.a.Stamp(s, ops[:], labels[:])
+		return true
+	}
+	return false
+}
+
+// loadConstOffOps0 is segLoadConstSharedOff's base operands: A=0, i=1 (i=0
+// omits AddImm in ccElem and uses loadConst0Stamp).
+var loadConstOffOps0 = [2]int64{0, 1}
+
+// segLoadConstShared0 is loadConst's non-number Shared load for constant 0.
+// Operand A; labels marking and done.
+func (c *Compiler) segLoadConstShared0(ops []int64, labels []Label) {
+	a := &c.a
+	A := uint16(ops[0])
+	c.ccElem(x1, c.l.CCConsts, 0)
+	a.Load(x5, x1, 0)
+	a.Load(x4, x1, 8)
+	c.storeNumPtrHot(A, labels[0], labels[1])
+}
+
+// segLoadConstSharedOff is loadConst's non-number Shared load for constant i
+// with 1 <= i < 256 (16*i < 4096). Operands A and i; labels marking and done.
+func (c *Compiler) segLoadConstSharedOff(ops []int64, labels []Label) {
+	a := &c.a
+	A, i := uint16(ops[0]), uint64(ops[1])
+	c.ccElem(x1, c.l.CCConsts, 16*i)
+	a.Load(x5, x1, 0)
+	a.Load(x4, x1, 8)
+	c.storeNumPtrHot(A, labels[0], labels[1])
+}
+
+// loadConstSharedStamped emits Shared loadConst's non-number path by its stamp.
+func (c *Compiler) loadConstSharedStamped(A uint16, i int) bool {
+	if !slotForm(A) || i < 0 || 16*i >= 4096 {
+		return false
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	labels := [2]Label{marking, done}
+	if i == 0 {
+		ops := [1]int64{int64(A)}
+		if s := c.stampOf(&loadConst0Stamp, (*Compiler).segLoadConstShared0, len(ops), labels[:]); s != nil {
+			a.Stamp(s, ops[:], labels[:])
+		} else {
+			c.segLoadConstShared0(ops[:], labels[:])
+		}
+	} else {
+		ops := [2]int64{int64(A), int64(i)}
+		if s := c.stampOfAt(&loadConstOffStamp, (*Compiler).segLoadConstSharedOff, loadConstOffOps0[:], labels[:]); s != nil {
+			a.Stamp(s, ops[:], labels[:])
+		} else {
+			c.segLoadConstSharedOff(ops[:], labels[:])
+		}
+	}
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
+}
+
+// typedReadInlineStamped emits typedReadInline(kind, miss) by its zero-operand
+// stamp for element type kind, falling back to direct emission if unavailable.
+func (c *Compiler) typedReadInlineStamped(kind uint8, miss Label) {
+	if DebugX == 0 && !c.noStamps && int(kind) < len(typedReadStamps) {
+		slot := &typedReadStamps[kind]
+		r := slot.rec.Load()
+		if r == nil {
+			k := kind
+			r = c.recordStamp(slot, func(sc *Compiler, _ []int64, lbs []Label) {
+				sc.typedReadInline(k, lbs[0])
+			}, nil, 1)
+		}
+		if r.l == c.l && r.s != nil {
+			labels := [1]Label{miss}
+			if c.a.Unpooled || c.a.CanStamp(r.s, labels[:]) {
+				c.a.Stamp(r.s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedReadInline(kind, miss)
+}
+
+// typedWriteInlineStamped emits typedWriteInline(kind, miss) by its
+// zero-operand stamp for element type kind, falling back to direct emission.
+func (c *Compiler) typedWriteInlineStamped(kind uint8, miss Label) {
+	if DebugX == 0 && !c.noStamps && int(kind) < len(typedWriteStamps) {
+		slot := &typedWriteStamps[kind]
+		r := slot.rec.Load()
+		if r == nil {
+			k := kind
+			r = c.recordStamp(slot, func(sc *Compiler, _ []int64, lbs []Label) {
+				sc.typedWriteInline(k, lbs[0])
+			}, nil, 1)
+		}
+		if r.l == c.l && r.s != nil {
+			labels := [1]Label{miss}
+			if c.a.Unpooled || c.a.CanStamp(r.s, labels[:]) {
+				c.a.Stamp(r.s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedWriteInline(kind, miss)
 }

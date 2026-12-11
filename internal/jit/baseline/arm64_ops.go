@@ -62,12 +62,7 @@ func (c *Compiler) markUsed() {
 // slice whose data's word is at off past the context's closure code
 // (Layout's CC offsets): shared code's.
 func (c *Compiler) ccElem(r Reg, off int32, at uint64) {
-	a := &c.a
-	a.Load(r, ctx, c.l.CtxCC)
-	a.Load(r, r, off)
-	if at != 0 {
-		a.AddImm(r, r, int64(at), true)
-	}
+	c.a.EmitCCElem(r, ctx, c.l.CtxCC, off, at)
 }
 
 // latticeAt puts in r the address of the lattice byte of the instruction
@@ -100,20 +95,6 @@ func (c *Compiler) epochsFind() {
 	a.Load(x1, ctx, l.CtxCC)
 	a.Load(x1, x1, l.CCEpochs)
 	a.Store(ctx, l.CtxFV, x1)
-}
-
-// epochsAt puts in r the running template's global sites' epochs' base:
-// the context's word where the block has found it, else found and kept
-// there.
-func (c *Compiler) epochsAt(r Reg) {
-	if c.cache.ep {
-		c.a.Load(r, ctx, c.l.CtxFV)
-		return
-	}
-	c.epochsHold()
-	if r != x1 {
-		c.a.MovRR(r, x1)
-	}
 }
 
 // countAt puts in r the address of the count at byte off of the template's
@@ -168,7 +149,7 @@ func (c *Compiler) mod(pc int, w bytecode.RInstr) bool {
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
 	xc := c.num(w.C(), miss)
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb, xc}, false)
+	c.latticeGuard2(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, xc)
 	// The dividend: an int32, its sign bit clear (no -0).
 	a.FMovFromF(x5, xb)
 	a.CmpImm(x5, 0, true)
@@ -591,7 +572,7 @@ func (c *Compiler) postStep(pc int, w bytecode.RInstr, inc bool) bool {
 	c.room(3)
 	miss := c.miss(pc, w)
 	xb := c.num(B, miss)
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
+	c.latticeGuard1(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, false)
 	canon := c.canon(B)
 	c.fconst(1, 1)
 	op := a64.FAdd
@@ -622,11 +603,11 @@ func (c *Compiler) arithInt32(pc int, w bytecode.RInstr, op fop, imm bool) bool 
 	xb := c.num(w.B(), miss)
 	var xc XReg = 1
 	if imm {
-		c.latticeGuard(pc, c.l.LatticeInt32, []XReg{xb}, true)
+		c.latticeGuard1(pc, c.l.LatticeInt32, xb, true)
 		c.fconst(1, int64(w.SC()))
 	} else {
 		xc = c.num(w.C(), miss)
-		c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, xc)
 	}
 	a.FArith(op.farith(), 0, xb, xc)
 	c.toInt32(x0, 0)
@@ -636,25 +617,44 @@ func (c *Compiler) arithInt32(pc int, w bytecode.RInstr, op fop, imm bool) bool 
 	return true
 }
 
-// latticeGuard records, where the instruction at pc's lattice byte had
-// none of bits when compiled, the kinds of the numbers xs (and of an
-// int32 immediate where imm) as the feedback dispatcher records them: a
-// test of the byte, which once set stays so, and the learning out of
-// line. Where the byte had some, nothing.
-func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
+// latticeGuard1 records x0's kind (and an int32 immediate where imm) when
+// pc's lattice byte has none of bits yet; the common already-recorded check
+// stays inline without constructing a slice.
+func (c *Compiler) latticeGuard1(pc int, bits uint8, rx0 XReg, imm bool) {
 	if c.latticeSet(pc, bits) {
 		return
 	}
+	c.emitLatticeGuard(pc, bits, rx0, 0, 1, imm)
+}
+
+// latticeGuard2 records rx0 and rx1's kinds when pc's lattice byte has none of
+// bits yet.
+func (c *Compiler) latticeGuard2(pc int, bits uint8, rx0, rx1 XReg) {
+	if c.latticeSet(pc, bits) {
+		return
+	}
+	c.emitLatticeGuard(pc, bits, rx0, rx1, 2, false)
+}
+
+// emitLatticeGuard emits the lattice test and queues ckLearn out of line.
+//
+//go:noinline
+func (c *Compiler) emitLatticeGuard(pc int, bits uint8, rx0, rx1 XReg, n uint64, imm bool) {
 	a := &c.a
-	learn, back := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	learn, back := l0, l0+1
 	c.latticeAt(x1, pc)
 	a.LoadU8(x6, x1, 0)
 	a.TstImm(x6, uint64(bits), false)
 	a.BCond(EQ, learn)
 	a.Bind(back)
-	k := coldItem{f: ckLearn, l: labs(learn, back, -1, -1), n: uint64(len(xs))}
-	for i, x := range xs {
-		k.l[2+i] = int32(c.learnRoutine(x))
+	k := coldItem{
+		f: ckLearn,
+		l: [5]int32{int32(learn), int32(back), int32(c.learnRoutine(rx0)), -1},
+		n: n,
+	}
+	if n == 2 {
+		k.l[3] = int32(c.learnRoutine(rx1))
 	}
 	if imm {
 		k.r[0] = 1
@@ -666,10 +666,19 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 func (c *Compiler) layLearn(k *coldItem) {
 	a := &c.a
 	a.Bind(k.lab(0))
-	for i := range int(k.n) {
+	n := int(k.n)
+	if k.r[0] == 0 && n > 0 {
+		for i := range n - 1 {
+			next := a.NewLabel()
+			a.EmitStubLink(lnk, next, k.lab(2+i))
+			a.Bind(next)
+		}
+		a.EmitStubLink(lnk, k.lab(1), k.lab(2+n-1))
+		return
+	}
+	for i := range n {
 		next := a.NewLabel()
-		c.link(next)
-		c.jmpTo(k.lab(2 + i))
+		a.EmitStubLink(lnk, next, k.lab(2+i))
 		a.Bind(next)
 	}
 	if k.r[0] != 0 {
@@ -717,9 +726,9 @@ func (c *Compiler) arith(pc int, w bytecode.RInstr, op fop, operand int) bool {
 	var xc XReg = 1
 	if operand == 0 {
 		xc = c.num(w.C(), miss)
-		c.latticeGuard(pc, bits, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, bits, xb, xc)
 	} else {
-		c.latticeGuard(pc, bits, []XReg{xb}, operand == 1)
+		c.latticeGuard1(pc, bits, xb, operand == 1)
 	}
 	switch operand {
 	case 1:
@@ -745,7 +754,7 @@ func (c *Compiler) negate(pc int, w bytecode.RInstr) bool {
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
 	// Its operand's kind, as amd64's.
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
+	c.latticeGuard1(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, false)
 	xa := c.defCanon(w.A(), false)
 	c.a.FNeg(xa, xb)
 	c.stats.Owned++
@@ -765,10 +774,10 @@ func (c *Compiler) bitwise(pc int, w bytecode.RInstr, k bitOp) bool {
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
 	if k.imm {
-		c.latticeGuard(pc, bits, []XReg{xb}, true)
+		c.latticeGuard1(pc, bits, xb, true)
 	} else {
 		xc := c.num(w.C(), miss)
-		c.latticeGuard(pc, bits, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, bits, xb, xc)
 		c.toInt32(x1, xc)
 	}
 	c.toInt32(x0, xb)
@@ -996,6 +1005,10 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 	}
 	c.cache.drop(A)
 	if c.t.Shared {
+		if c.loadConstSharedStamped(A, i) {
+			c.stats.Owned++
+			return true
+		}
 		c.ccElem(x1, c.l.CCConsts, 16*uint64(i))
 	} else {
 		c.lit(x1, uint64(c.t.ConstsAddr)+16*uint64(i))
@@ -1031,9 +1044,9 @@ func (c *Compiler) cmp(pc int, w bytecode.RInstr, imm, swap bool, cond bcond) bo
 	var xb XReg = 1
 	if !imm {
 		xb = c.num(w.B(), miss)
-		c.latticeGuard(pc, bits, []XReg{xa, xb}, false)
+		c.latticeGuard2(pc, bits, xa, xb)
 	} else {
-		c.latticeGuard(pc, bits, []XReg{xa}, true)
+		c.latticeGuard1(pc, bits, xa, true)
 	}
 	// The block ends at the branch: its slots written back, which the
 	// compare's flags must follow, the registers kept for a loop's back
@@ -1080,9 +1093,9 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond Cond, s
 	}
 	if target > pc {
 		if cond == always {
-			a.B(c.labels[target])
+			a.B(c.pcLabel(target))
 		} else {
-			a.BCond(cond, c.labels[target])
+			a.BCond(cond, c.pcLabel(target))
 		}
 		return
 	}
@@ -1142,27 +1155,31 @@ func (c *Compiler) layToHandler(k *coldItem) {
 func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 	a := &c.a
 	c.endBlock()
-	isNum, yes, no := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	slow := a.NewLabel()
-	c.ldSlot(x5, w.A())
-	a.Cmp(x5, tag, true)
-	a.BCond(LO, isNum)
-	c.const64(x4, c.l.TrueWord)
-	a.Cmp(x5, x4, true)
-	a.BCond(EQ, yes)
-	for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
-		c.const64(x4, falsy)
+	l0 := a.NewLabels(2)
+	slow, no := l0, l0+1
+	if !c.truthStamped(w.A(), slow, no) {
+		l1 := a.NewLabels(2)
+		isNum, yes := l1, l1+1
+		c.ldSlot(x5, w.A())
+		a.Cmp(x5, tag, true)
+		a.BCond(LO, isNum)
+		c.const64(x4, c.l.TrueWord)
 		a.Cmp(x5, x4, true)
+		a.BCond(EQ, yes)
+		for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
+			c.const64(x4, falsy)
+			a.Cmp(x5, x4, true)
+			a.BCond(EQ, no)
+		}
+		a.B(slow)
+		a.Bind(isNum)
+		// A number: truthy where neither zero nor NaN.
+		a.FMovToF(0, x5)
+		c.raw(0x1E602008) // FCMP D0, #0.0
 		a.BCond(EQ, no)
+		a.BCond(VS, no)
+		a.Bind(yes)
 	}
-	a.B(slow)
-	a.Bind(isNum)
-	// A number: truthy where neither zero nor NaN.
-	a.FMovToF(0, x5)
-	c.raw(0x1E602008) // FCMP D0, #0.0
-	a.BCond(EQ, no)
-	a.BCond(VS, no)
-	a.Bind(yes)
 	target := pc + 1 + int(int32(w.BC()))
 	next := a.NewLabel()
 	if when {
@@ -1174,7 +1191,7 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 		c.jump(pc, w, target, always)
 	}
 	a.Bind(next)
-	c.laterK(coldItem{f: ckToHandler, l: labs(slow), pc: int32(pc), w: w})
+	c.laterK(coldItem{f: ckToHandler, l: [5]int32{int32(slow)}, pc: int32(pc), w: w})
 	c.stats.Owned++
 	return true
 }
@@ -1216,8 +1233,9 @@ func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
 // storeNumPtr stores a Value to register A in the frame, its number word
 // in x5 and its pointer word in x4, as storeValue stores one.
 func (c *Compiler) storeNumPtr(A uint16) {
-	marking, done := c.a.NewLabel(), c.a.NewLabel()
-	c.storeNumPtrHot(A, marking, done)
+	l0 := c.a.NewLabels(2)
+	marking, done := l0, l0+1
+	c.a.EmitStoreNumPtr(rgs, x5, x4, wbf, slotOff(A), marking, done)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 }
 
@@ -1260,7 +1278,7 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	c.ldPtr(x6, A)
 	a.Cbnz(x6, clr, true)
 	a.Bind(back)
-	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
+	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), imm: uint64(uint32(slotOff(A) + 8))})
 }
 
 // layWide32Routine lays wide32Routine's routine at k's label 0.
@@ -1358,7 +1376,7 @@ func (c *Compiler) layStepEnd(k *coldItem) {
 	a.Bind(end)
 	a.MovImm(x1, 1)
 	a.Store8(x3, l.ItDone, x1)
-	a.B(c.labels[t])
+	a.B(c.pcLabel(t))
 }
 
 // layTypeofOdd is jumpTypeof's value of no type typeof names, at k's label 0: an

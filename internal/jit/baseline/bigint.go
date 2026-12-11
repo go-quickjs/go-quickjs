@@ -71,20 +71,20 @@ func (c *Compiler) bigHeap(pc int) bool {
 func (c *Compiler) goMiss(pc int, w bytecode.RInstr, jump bool) Label {
 	a := &c.a
 	l := a.NewLabel()
-	k := coldItem{f: ckGoMiss, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()}
+	k := coldItem{f: ckGoMiss, l: [5]int32{int32(l)}, pc: int32(pc), w: w, n: c.snapRef()}
 	if jump {
-		k.n = 1
+		k.b = 1
 	}
 	c.laterK(k)
 	return l
 }
 
-// layGoMiss is goMiss's way: k.s's slots written back, the instruction
-// k.w at k.pc Go's at once, or its handler's (k.n 1, a jump).
+// layGoMiss is goMiss's way: k.n's snapshot slots written back, the instruction
+// k.w at k.pc Go's at once, or its handler's (k.b 1, a jump).
 func (c *Compiler) layGoMiss(k *coldItem) {
 	c.a.Bind(k.lab(0))
-	c.writeBack(c.snapOf(k.s))
-	if k.n != 0 || c.l.ExitSlot == 0 {
+	c.writeBack(c.snapOf(k.n))
+	if k.b != 0 || c.l.ExitSlot == 0 {
 		c.toHandler(int(k.pc), k.w)
 	} else {
 		c.toExit(int(k.pc), k.w)

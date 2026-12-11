@@ -132,7 +132,7 @@ func buildRoutines(l *Layout, room *Room) (r *Routines, err error) {
 	labels[rSpill] = c.spillRoutine(false)
 	labels[rSpillWB] = c.spillRoutine(true)
 	labels[rLoadFail] = c.loadFailRoutine()
-	labels[rLoadDone] = c.loaderOf(nil)
+	labels[rLoadDone] = c.loadDoneRoutine()
 	for i, x := range cacheRegs {
 		labels[rLearn+i] = c.learnRoutine(x)
 	}
@@ -168,7 +168,8 @@ func (c *Compiler) shared() bool { return !c.blob && c.l.Routines[0] != 0 }
 
 // routine is the label a compile's code jumps to for routine id: a jump
 // to the routine's address, laid with the compile's cold code once it is
-// asked for (layRoutineJumps).
+// asked for (layRoutineJumps). Shared compiles reserve labels 0..NumRoutines-1
+// for routine jumps so routineOf is an O(1) range check with no table.
 func (c *Compiler) routine(id int) Label {
 	if l := c.rlab[id]; l >= 0 {
 		return l
@@ -176,16 +177,12 @@ func (c *Compiler) routine(id int) Label {
 	if c.l.Routines[id] == 0 {
 		panic(fmt.Sprintf("baseline: routine %d not laid", id))
 	}
-	l := c.a.NewLabel()
-	c.rlab[id], c.rword[id] = l, c.a.NewLabel()
-	c.rused = append(zone.Grow(&c.z, c.rused, 1), uint8(id))
-	if n := int(l) + 1; len(c.rof) < n {
-		// Grown at once, the labels since the last routine's none's.
-		m := len(c.rof)
-		c.rof = zone.Grow(&c.z, c.rof, n-m)[:n]
-		clear(c.rof[m:])
+	l := Label(id)
+	c.rlab[id] = l
+	if _, ok := c.ctxRoutine(id); !ok {
+		c.rword[id] = c.a.NewLabel()
 	}
-	c.rof[l] = uint8(id) + 1
+	c.rused = append(zone.Grow(&c.z, c.rused, 1), uint8(id))
 	return l
 }
 
@@ -201,8 +198,8 @@ func (c *Compiler) ctxRoutine(id int) (int32, bool) {
 
 // routineOf is the routine whose jump l is, or -1.
 func (c *Compiler) routineOf(l Label) int {
-	if int(l) < len(c.rof) {
-		return int(c.rof[l]) - 1
+	if uint(l) < uint(c.pcBase) && c.rlab[l] >= 0 {
+		return int(l)
 	}
 	return -1
 }

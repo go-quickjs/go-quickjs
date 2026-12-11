@@ -97,9 +97,20 @@ func (sl *amd64StampSlot) get(l *Layout, opsLo, opsHi []int64, nlabs int, seg fu
 	return sl.record(l, opsLo, opsHi, nlabs, seg)
 }
 
+// amd64StampRecPool pools reusable compilers for first-time stamp recording so
+// sequential recordings reuse one Compiler without heap-allocating per slot
+// and concurrent cold starts record different slots without a global mutex.
+var amd64StampRecPool = sync.Pool{
+	New: func() any {
+		sc := new(Compiler)
+		sc.a.Reserve(256, 32, 32)
+		return sc
+	},
+}
+
 // record records sl's stamp (get) under its lock, once however many
-// compiles ask at a time: the first records, on a compiler of its own
-// that has only the Layout l, which is all a sequence reads of one; the
+// compiles ask at a time: the first records on a pooled recording
+// compiler with Layout l, which is all a sequence reads of one; the
 // others wait for it and take its stamp. It is not inlined, so that
 // get's check of done is.
 //
@@ -110,8 +121,11 @@ func (sl *amd64StampSlot) record(l *Layout, opsLo, opsHi []int64, nlabs int, seg
 	if sl.done.Load() {
 		return sl.s
 	}
-	sc := &Compiler{l: l}
+	sc := amd64StampRecPool.Get().(*Compiler)
+	sc.recorder(l)
 	s, err := amd64.NewStamp(&sc.a, opsLo, opsHi, nlabs, func(ops []int64, labels []Label) { seg(sc, ops, labels) })
+	sc.l = nil
+	amd64StampRecPool.Put(sc)
 	if err == nil {
 		sl.s = s
 	}
@@ -133,14 +147,25 @@ type amd64Stamps struct {
 	getUpval    [2][2]amd64StampSlot       // [aForm][uvForm]
 	getGlobal   [2][2]amd64StampSlot       // [aForm][cForm] (non-shared)
 	getIndexArr amd64StampSlot
+	setIndexArr amd64StampSlot
 
-	ownedCallPlain amd64StampSlot
-	ownedCallCount amd64StampSlot
-	ownedCont      [2]amd64StampSlot // [bForm]
+	ownedCallPlain       amd64StampSlot
+	ownedCallCount       amd64StampSlot
+	ownedCallCountShared [2]amd64StampSlot // [offForm]
+	ownedCont            [2]amd64StampSlot // [bForm]
 
 	recvStore  [2][2][4]amd64StampSlot // [a1Form][bForm][jmpMode]
 	primMethod [2][4]amd64StampSlot    // [bNonZero][jmpMode]
 	megaRead   [4][4]amd64StampSlot    // [protoMode][megaMode]
+
+	getGlobalShared    [3][2][3]amd64StampSlot    // [mode][aForm][ecForm] (shared)
+	setGlobalShared    [3][2][3]amd64StampSlot    // [mode][aForm][ecForm] (shared)
+	equality           [2][2][2][4]amd64StampSlot // [loose][aForm][bForm][jmpMode]
+	truth              [2]amd64StampSlot          // [aForm]
+	loadConstShared0   [2]amd64StampSlot          // [aForm] (const 0)
+	loadConstSharedOff [2][2]amd64StampSlot       // [aForm][offForm] (const > 0)
+	typedRead          [16]amd64StampSlot         // [elemKind]
+	typedWrite         [16]amd64StampSlot         // [elemKind]
 }
 
 // amd64StampsCache holds, for the process, each Layout's stamps, made at
@@ -439,16 +464,14 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	if st == nil {
 		return false
 	}
-	kind := c.icKind(C)
+	kind, mega := c.icInfo(C)
 	ki := icKindIdx(kind)
 	if ki < 0 {
 		return false
 	}
 	l := c.l
-	if l.SharedSize != 0 {
-		if _, mega := c.siteKey(C); mega {
-			return false
-		}
+	if l.SharedSize != 0 && mega {
+		return false
 	}
 	off := int64(C) * int64(l.CacheSize)
 	af, bf, cf := slotForm(A), slotForm(B), icForm(off)
@@ -475,7 +498,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	ops := [3]int64{int64(A), int64(B), off}
 	labels := [5]Label{miss, proto, holder, marking, done}
 	a.Stamp(s, ops[:], labels[:])
-	c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, c.protoRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
@@ -519,16 +542,14 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	if st == nil {
 		return false
 	}
-	kind := c.icKind(C)
+	kind, mega := c.icInfo(C)
 	ki := icKindIdx(kind)
 	if ki < 0 {
 		return false
 	}
 	l := c.l
-	if l.SharedSize != 0 {
-		if _, mega := c.siteKey(C); mega {
-			return false
-		}
+	if l.SharedSize != 0 && mega {
+		return false
 	}
 	off := int64(C) * int64(l.CacheSize)
 	af, bf, cf := mslotForm(A), slotForm(B), icForm(off)
@@ -555,8 +576,8 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	ops := [3]int64{int64(A), int64(B), off}
 	labels := [8]Label{prim, recvMark, recv, proto, holder, marking, storeDone, done}
 	a.Stamp(s, ops[:], labels[:])
-	c.laterK(coldItem{f: ckRecvStore, l: labs(recvMark, recv, c.barrierRoutine()), r: [2]uint16{A + 1, B}})
-	c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, c.protoRoutine())})
+	c.laterK(coldItem{f: ckRecvStore, l: [5]int32{int32(recvMark), int32(recv), int32(c.barrierRoutine())}, r: [2]uint16{A + 1, B}})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.cache.drop(A + 1)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(storeDone), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
@@ -749,6 +770,338 @@ func (c *Compiler) getGlobalStamped(A uint16, C int, miss Label) bool {
 	return true
 }
 
+// segGetGlobalSharedMode is getGlobal's code in Shared code for one of the
+// three epoch-check modes: 0 (held in CtxFV/CtxEpochNext), 1 (hold via
+// epochsFind), or 2 (direct check without holding). Operands A, 8*C and
+// C*CacheSize; labels miss, marking and done.
+func (c *Compiler) segGetGlobalSharedMode(mode int, ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, eOff, cOff := uint16(ops[0]), int32(ops[1]), int32(ops[2])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	switch mode {
+	case 0:
+		a.Load(RCX, RDI, l.CtxFV)
+		a.Load(RSI, RDI, l.CtxEpochNext)
+	case 1:
+		c.epochsFind()
+	default:
+		a.Load(RSI, RDI, l.CtxEpoch)
+		a.Load(RSI, RSI, 0)
+		a.OpImm(Add, RSI, 1, true)
+		a.Load(RCX, RDI, l.CtxCC)
+		a.Load(RCX, RCX, l.CCEpochs)
+	}
+	a.CmpMem(RSI, RCX, eOff, true)
+	a.Jcc(CondNE, miss)
+	a.Lea(RCX, R15, cOff)
+	a.Load(RSI, RCX, l.CacheP1)
+	a.LoadS32(RCX, RCX, l.CacheIdx)
+	a.LoadU32(R8, RSI, l.ObjValn)
+	a.Op(Cmp, RCX, R8, true)
+	a.Jcc(CondAE, miss)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, RSI, l.ObjValp)
+	a.Load(R9, RCX, 0)
+	a.Load(R8, RCX, 8)
+	c.segStoreNumPtrHot(A, marking, done)
+}
+
+func (c *Compiler) segGetGlobalSharedHeld(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(0, ops, labels)
+}
+
+func (c *Compiler) segGetGlobalSharedHold(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(1, ops, labels)
+}
+
+func (c *Compiler) segGetGlobalSharedDirect(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(2, ops, labels)
+}
+
+// getGlobalSharedStamped emits getGlobal's code in Shared mode by its stamp,
+// with storeNumPtr's stub and the same epoch-hold cache update as globalSlot.
+func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
+	st := c.arch.st
+	if st == nil {
+		return false
+	}
+	eOff := int64(8 * C)
+	cOff := int64(C) * int64(c.l.CacheSize)
+	af, ef, cf := slotForm(A), icForm(eOff), icForm(cOff)
+	if af < 0 || ef < 0 || cf < 0 {
+		return false
+	}
+	ecf := ef + cf // 0: both disp8, 1: eOff disp8 & cOff disp32, 2: both disp32
+	if ef == 1 && cf == 0 {
+		return false
+	}
+	mode := 2
+	last := pc
+	if c.cache.ep {
+		mode = 0
+	} else if last = c.lastGlobalInBlock(pc); last > pc {
+		mode = 1
+	}
+	sl := &st.getGlobalShared[mode][af][ecf]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		elo, ehi := icBounds(ef)
+		clo, chi := icBounds(cf)
+		seg := (*Compiler).segGetGlobalSharedDirect
+		if mode == 0 {
+			seg = (*Compiler).segGetGlobalSharedHeld
+		} else if mode == 1 {
+			seg = (*Compiler).segGetGlobalSharedHold
+		}
+		s = sl.record(c.l, []int64{alo, elo, clo}, []int64{ahi, ehi, chi}, 3, seg)
+	}
+	if s == nil {
+		return false
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [3]int64{int64(A), eOff, cOff}
+	labels := [3]Label{miss, marking, done}
+	a.Stamp(s, ops[:], labels[:])
+	if mode == 0 {
+		if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+			c.cache.ep = false
+		}
+	} else if mode == 1 {
+		c.cache.ep = true
+		c.cache.epLast = int32(last)
+	}
+	c.cache.drop(A)
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
+}
+
+// segSetGlobalSharedMode is setGlobal's code in Shared mode for an uncached
+// register A and one of the three epoch-check modes. Operands A, eOff (8*C),
+// cOff (C*CacheSize); labels miss, marking and done.
+func (c *Compiler) segSetGlobalSharedMode(mode int, ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, eOff, cOff := uint16(ops[0]), int32(ops[1]), int32(ops[2])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	switch mode {
+	case 0:
+		a.Load(RCX, RDI, l.CtxFV)
+		a.Load(RSI, RDI, l.CtxEpochNext)
+	case 1:
+		c.epochsFind()
+	default:
+		a.Load(RSI, RDI, l.CtxEpoch)
+		a.Load(RSI, RSI, 0)
+		a.OpImm(Add, RSI, 1, true)
+		a.Load(RCX, RDI, l.CtxCC)
+		a.Load(RCX, RCX, l.CCEpochs)
+	}
+	a.CmpMem(RSI, RCX, eOff, true)
+	a.Jcc(CondNE, miss)
+	a.Lea(RCX, R15, cOff)
+	a.Load(RSI, RCX, l.CacheP1)
+	a.LoadS32(RCX, RCX, l.CacheIdx)
+	a.LoadU32(R8, RSI, l.ObjValn)
+	a.Op(Cmp, RCX, R8, true)
+	a.Jcc(CondAE, miss)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, RSI, l.ObjValp)
+	a.Load(R9, R12, slotOff(A))
+	a.Load(R8, R12, slotOff(A)+8)
+	a.MovRR(RAX, RCX)
+	a.Store(RAX, 0, R9)
+	TestMarking(a)
+	a.Jcc(CondNE, marking)
+	a.Store(RAX, 8, R8)
+	a.Bind(done)
+}
+
+func (c *Compiler) segSetGlobalSharedHeld(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(0, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedHold(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(1, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedDirect(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(2, ops, labels)
+}
+
+// setGlobalSharedStamped emits setGlobal's code in Shared mode by its stamp
+// when A is not held in the register cache.
+func (c *Compiler) setGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
+	st := c.arch.st
+	if st == nil || c.cache.find(A) >= 0 {
+		return false
+	}
+	eOff := int64(8 * C)
+	cOff := int64(C) * int64(c.l.CacheSize)
+	af, ef, cf := slotForm(A), icForm(eOff), icForm(cOff)
+	if af < 0 || ef < 0 || cf < 0 {
+		return false
+	}
+	ecf := ef + cf
+	if ef == 1 && cf == 0 {
+		return false
+	}
+	mode := 2
+	last := pc
+	if c.cache.ep {
+		mode = 0
+	} else if last = c.lastGlobalInBlock(pc); last > pc {
+		mode = 1
+	}
+	sl := &st.setGlobalShared[mode][af][ecf]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		elo, ehi := icBounds(ef)
+		clo, chi := icBounds(cf)
+		seg := (*Compiler).segSetGlobalSharedDirect
+		if mode == 0 {
+			seg = (*Compiler).segSetGlobalSharedHeld
+		} else if mode == 1 {
+			seg = (*Compiler).segSetGlobalSharedHold
+		}
+		s = sl.record(c.l, []int64{alo, elo, clo}, []int64{ahi, ehi, chi}, 3, seg)
+	}
+	if s == nil {
+		return false
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [3]int64{int64(A), eOff, cOff}
+	labels := [3]Label{miss, marking, done}
+	a.Stamp(s, ops[:], labels[:])
+	if mode == 0 {
+		if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+			c.cache.ep = false
+		}
+	} else if mode == 1 {
+		c.cache.ep = true
+		c.cache.epLast = int32(last)
+	}
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
+	return true
+}
+
+// segEquality is equality's two-register uncached body with string compare,
+// its jump to strEqRoutine of jmpForm's mode. Operands A, B and (in modes
+// 2 and 3) the context word's offset; labels yes, no, miss, and strEq's
+// jmpForm label.
+func (c *Compiler) segEquality(loose bool, mode int, ops []int64, labels []Label) {
+	a := &c.a
+	A, B := uint16(ops[0]), uint16(ops[1])
+	yes, no, miss, strLab := labels[0], labels[1], labels[2], labels[3]
+	l0 := a.NewLabels(2)
+	words, objs := l0, l0+1
+	a.Load(R9, R12, slotOff(A))
+	a.Load(R8, R12, slotOff(A)+8)
+	a.MovRR(RDX, R9)
+	a.MovRR(RSI, R8)
+	a.Load(R9, R12, slotOff(B))
+	a.Load(R8, R12, slotOff(B)+8)
+	a.Op(Cmp, RDX, R10, true)
+	c.jccNear(CondAE, words)
+	a.Op(Cmp, R9, R10, true)
+	a.Jcc(CondAE, miss)
+	a.MovQToX(0, RDX)
+	a.MovQToX(1, R9)
+	a.SSEOp(UcomiSD, 0, 1)
+	c.jccNear(CondP, no)
+	c.jccNear(CondNE, no)
+	c.jmpNear(yes)
+	a.Bind(words)
+	a.Op(Cmp, RDX, R9, true)
+	if loose {
+		a.Jcc(CondNE, miss)
+	} else {
+		c.jccNear(CondNE, no)
+	}
+	a.Op(Cmp, RSI, R8, true)
+	c.jccNear(CondE, yes)
+	a.CmpMem(RDX, RDI, c.l.CtxObjBits, true)
+	c.jccNear(CondE, objs)
+	a.MovRR(RCX, RDX)
+	a.Op(Xor, RCX, R10, true)
+	a.ShiftImm(Shr, RCX, 16, true)
+	a.Jcc(CondNE, miss)
+	a.MovZX8(RCX, RDX)
+	a.OpImm(Cmp, RCX, int32(c.l.KindString), false)
+	a.Jcc(CondNE, miss)
+	a.LeaLabel(R14, yes)
+	a.LeaLabel(RAX, no)
+	a.LeaLabel(RCX, miss)
+	var off int32
+	if mode >= 2 {
+		off = int32(ops[2])
+	}
+	c.segJmpForm(mode, strLab, off)
+	a.Bind(objs)
+	c.jmpNear(no)
+}
+
+// equalityStamped emits equality's two-register uncached body by its stamp.
+func (c *Compiler) equalityStamped(loose bool, A, B uint16, yes, no, miss Label) bool {
+	st := c.arch.st
+	if st == nil || (c.l.StrS == 0 && c.l.StrLeft == 0) {
+		return false
+	}
+	af, bf := slotForm(A), slotForm(B)
+	if af < 0 || bf < 0 {
+		return false
+	}
+	mode, jlab, joff := c.jmpForm(c.strEqRoutine())
+	if mode < 0 {
+		return false
+	}
+	li := 0
+	if loose {
+		li = 1
+	}
+	sl := &st.equality[li][af][bf][mode]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		blo, bhi := slotBounds(bf)
+		rLo, rHi := []int64{alo, blo}, []int64{ahi, bhi}
+		if mode >= 2 {
+			jlo, jhi := jmpCtxBounds(mode)
+			rLo, rHi = append(rLo, jlo), append(rHi, jhi)
+		}
+		lo, m := loose, mode
+		s = sl.record(c.l, rLo, rHi, 4,
+			func(c *Compiler, ops []int64, labels []Label) { c.segEquality(lo, m, ops, labels) })
+	}
+	if s == nil {
+		return false
+	}
+	labels := [4]Label{yes, no, miss, jlab}
+	if !c.a.CanStamp(s, labels[:]) {
+		return false
+	}
+	if mode >= 2 {
+		ops := [3]int64{int64(A), int64(B), joff}
+		c.a.Stamp(s, ops[:], labels[:])
+	} else {
+		ops := [2]int64{int64(A), int64(B)}
+		c.a.Stamp(s, ops[:], labels[:])
+	}
+	return true
+}
+
 // segGetIndexArr is getIndex's read of an Array's element, as getIndex
 // emits it: the object at RSI not an Array to other; one whose flags are
 // not FlagExt without FlagMapped, an index in RCX past the extension's
@@ -792,6 +1145,186 @@ func (c *Compiler) getIndexArrStamped(other, miss Label) bool {
 	return true
 }
 
+// segSetIndexArr is setIndex's check and address calculation for an Array's
+// dense element: flags check to other, bounds check to past, slot address in
+// RCX, hole check to hole. No operands; labels other, past and hole.
+func (c *Compiler) segSetIndexArr(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	other, past, hole := labels[0], labels[1], labels[2]
+	a.LoadU16(RDX, RSI, l.ObjFlags)
+	a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagShared|l.FlagExt), false)
+	a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
+	a.Jcc(CondNE, other)
+	a.CmpMem(RCX, RSI, l.ObjSize+8, true)
+	a.Jcc(CondAE, past)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, RSI, l.ObjSize)
+	a.MovImm(RDX, l.HoleWord)
+	a.CmpMem(RDX, RCX, 0, true)
+	a.Jcc(CondE, hole)
+}
+
+// setIndexArrStamped emits segSetIndexArr by its stamp.
+func (c *Compiler) setIndexArrStamped(other, past, hole Label) bool {
+	st := c.arch.st
+	if st == nil {
+		return false
+	}
+	s := st.setIndexArr.get(c.l, nil, nil, 3, (*Compiler).segSetIndexArr)
+	if s == nil {
+		return false
+	}
+	labels := [3]Label{other, past, hole}
+	c.a.Stamp(s, nil, labels[:])
+	return true
+}
+
+// segTruth is truth's test of R[A] (number, true, false, undefined, null)
+// leaving truthy values falling through past yes, falsy values jumping to
+// no, and any other value jumping to slow. Operand A; labels slow and no.
+func (c *Compiler) segTruth(ops []int64, labels []Label) {
+	a := &c.a
+	A := uint16(ops[0])
+	slow, no := labels[0], labels[1]
+	l0 := a.NewLabels(2)
+	isNum, yes := l0, l0+1
+	a.Load(R9, R12, slotOff(A))
+	a.Op(Cmp, R9, R10, true)
+	c.jccNear(CondB, isNum)
+	a.MovImm(R8, c.l.TrueWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, yes)
+	a.MovImm(R8, c.l.FalseWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, no)
+	a.MovImm(R8, c.l.UndefWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, no)
+	a.MovImm(R8, c.l.NullWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, no)
+	a.Jmp(slow)
+	a.Bind(isNum)
+	a.MovQToX(0, R9)
+	a.SSEOp(XorPD, 1, 1)
+	a.SSEOp(UcomiSD, 0, 1)
+	c.jccNear(CondP, no)
+	c.jccNear(CondE, no)
+	a.Bind(yes)
+}
+
+// truthStamped emits segTruth by its stamp.
+func (c *Compiler) truthStamped(A uint16, slow, no Label) bool {
+	st := c.arch.st
+	if st == nil {
+		return false
+	}
+	af := slotForm(A)
+	if af < 0 {
+		return false
+	}
+	sl := &st.truth[af]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		s = sl.record(c.l, []int64{alo}, []int64{ahi}, 2, (*Compiler).segTruth)
+	}
+	if s == nil {
+		return false
+	}
+	ops := [1]int64{int64(A)}
+	labels := [2]Label{slow, no}
+	c.a.Stamp(s, ops[:], labels[:])
+	return true
+}
+
+// segLoadConstShared0 is loadConst's non-number Shared load for constant 0.
+// Operand A; labels marking and done.
+func (c *Compiler) segLoadConstShared0(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A := uint16(ops[0])
+	a.Load(RCX, RDI, l.CtxCC)
+	a.Load(RCX, RCX, l.CCConsts)
+	a.Load(R9, RCX, 0)
+	a.Load(R8, RCX, 8)
+	c.segStoreNumPtrHot(A, labels[0], labels[1])
+}
+
+// segLoadConstSharedOff is loadConst's non-number Shared load for constant i > 0
+// at byte offset 16*i (operand 1). Operands A and 16*i; labels marking and done.
+func (c *Compiler) segLoadConstSharedOff(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, off := uint16(ops[0]), int32(ops[1])
+	a.Load(RCX, RDI, l.CtxCC)
+	a.Load(RCX, RCX, l.CCConsts)
+	a.Lea(RCX, RCX, off)
+	a.Load(R9, RCX, 0)
+	a.Load(R8, RCX, 8)
+	c.segStoreNumPtrHot(A, labels[0], labels[1])
+}
+
+// loadConstSharedStamped emits Shared loadConst's non-number path by its stamp.
+func (c *Compiler) loadConstSharedStamped(A uint16, i int) bool {
+	st := c.arch.st
+	if st == nil {
+		return false
+	}
+	af := slotForm(A)
+	if af < 0 {
+		return false
+	}
+	a := &c.a
+	if i == 0 {
+		sl := &st.loadConstShared0[af]
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			alo, ahi := slotBounds(af)
+			s = sl.record(c.l, []int64{alo}, []int64{ahi}, 2, (*Compiler).segLoadConstShared0)
+		}
+		if s == nil {
+			return false
+		}
+		l0 := a.NewLabels(2)
+		marking, done := l0, l0+1
+		ops := [1]int64{int64(A)}
+		labels := [2]Label{marking, done}
+		a.Stamp(s, ops[:], labels[:])
+		c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+		return true
+	}
+	off := int64(16 * i)
+	of := icForm(off)
+	if of < 0 {
+		return false
+	}
+	sl := &st.loadConstSharedOff[af][of]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		olo, ohi := icBounds(of)
+		s = sl.record(c.l, []int64{alo, olo}, []int64{ahi, ohi}, 2, (*Compiler).segLoadConstSharedOff)
+	}
+	if s == nil {
+		return false
+	}
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [2]int64{int64(A), off}
+	labels := [2]Label{marking, done}
+	a.Stamp(s, ops[:], labels[:])
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
+}
+
 // segOwnedCallPlain is ownedCall's code past the block's write-back, in a
 // template's own code, as ownedCall emits it: the continuation's and the
 // next instruction's addresses in the context, RBX the instruction's
@@ -820,22 +1353,37 @@ func (c *Compiler) segOwnedCallCount(ops []int64, labels []Label) {
 	c.segOwnedCallPlain(ops[:3], labels)
 }
 
-// ownedCallStamped emits ownedCall's call by its stamp, the counting one
-// where countAddr, the call's count's address, is not 0, and reports
-// whether it did: not where the compile has no stamps or NewStamp refused
-// the sequence. The caller asks only in a template's own code, not
-// Shared, whose counts are the running template's (countAt).
-func (c *Compiler) ownedCallStamped(codeAddr, w, ownedAddr, countAddr uint64, cont, next Label) bool {
+// segOwnedCallCountShared is segOwnedCallPlain after the Shared call's count
+// is incremented at [CtxCC.CCCounts + off] (operand 3, non-zero).
+func (c *Compiler) segOwnedCallCountShared(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	a.Load(RCX, RDI, l.CtxCC)
+	a.Load(RCX, RCX, l.CCCounts)
+	a.Lea(RCX, RCX, int32(ops[3]))
+	a.IncMem(RCX, 0)
+	c.segOwnedCallPlain(ops[:3], labels)
+}
+
+// ownedCallStamped emits ownedCall's call by its stamp, for both Shared and
+// per-template code, with or without a call count.
+func (c *Compiler) ownedCallStamped(codeAddr, w, ownedAddr, countOff uint64, cont, next Label) bool {
 	st := c.arch.st
 	if st == nil {
 		return false
 	}
 	labels := [2]Label{cont, next}
-	if countAddr == 0 {
-		s := st.ownedCallPlain.get(c.l,
-			[]int64{amd64AddrLo, amd64AddrLo, amd64AddrLo},
-			[]int64{amd64AddrHi, amd64AddrHi, amd64AddrHi},
-			2, (*Compiler).segOwnedCallPlain)
+	if countOff == 0 {
+		sl := &st.ownedCallPlain
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			s = sl.record(c.l,
+				[]int64{amd64AddrLo, amd64AddrLo, amd64AddrLo},
+				[]int64{amd64AddrHi, amd64AddrHi, amd64AddrHi},
+				2, (*Compiler).segOwnedCallPlain)
+		}
 		if s == nil {
 			return false
 		}
@@ -843,14 +1391,43 @@ func (c *Compiler) ownedCallStamped(codeAddr, w, ownedAddr, countAddr uint64, co
 		c.a.Stamp(s, ops[:], labels[:])
 		return true
 	}
-	s := st.ownedCallCount.get(c.l,
-		[]int64{amd64AddrLo, amd64AddrLo, amd64AddrLo, amd64AddrLo},
-		[]int64{amd64AddrHi, amd64AddrHi, amd64AddrHi, amd64AddrHi},
-		2, (*Compiler).segOwnedCallCount)
+	if c.t.Shared {
+		of := icForm(int64(countOff))
+		if of < 0 {
+			return false
+		}
+		sl := &st.ownedCallCountShared[of]
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			olo, ohi := icBounds(of)
+			s = sl.record(c.l,
+				[]int64{amd64AddrLo, amd64AddrLo, amd64AddrLo, olo},
+				[]int64{amd64AddrHi, amd64AddrHi, amd64AddrHi, ohi},
+				2, (*Compiler).segOwnedCallCountShared)
+		}
+		if s == nil {
+			return false
+		}
+		ops := [4]int64{int64(codeAddr), int64(w), int64(ownedAddr), int64(countOff)}
+		c.a.Stamp(s, ops[:], labels[:])
+		return true
+	}
+	sl := &st.ownedCallCount
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		s = sl.record(c.l,
+			[]int64{amd64AddrLo, amd64AddrLo, amd64AddrLo, amd64AddrLo},
+			[]int64{amd64AddrHi, amd64AddrHi, amd64AddrHi, amd64AddrHi},
+			2, (*Compiler).segOwnedCallCount)
+	}
 	if s == nil {
 		return false
 	}
-	ops := [4]int64{int64(codeAddr), int64(w), int64(ownedAddr), int64(countAddr)}
+	ops := [4]int64{int64(codeAddr), int64(w), int64(ownedAddr), int64(uint64(c.t.CountsAddr) + countOff)}
 	c.a.Stamp(s, ops[:], labels[:])
 	return true
 }
@@ -909,7 +1486,7 @@ func (c *Compiler) layOwnedContStamped(k *coldItem) bool {
 		return false
 	}
 	a := &c.a
-	next, cont := c.labels[k.pc+1], k.lab(0)
+	next, cont := c.pcLabel(int(k.pc)+1), k.lab(0)
 	// The sequence's last jump, to next, is a long one in the stamp:
 	// where next is bound within a short jump's reach behind it, the
 	// sequence emitted itself makes it short, and the stamp does not
@@ -924,7 +1501,8 @@ func (c *Compiler) layOwnedContStamped(k *coldItem) bool {
 	wOwned := c.word(c.l.OwnedCont)
 	slotStore := c.slotStoreRoutine()
 	wTable := c.word(c.l.BLTable)
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	ops := [1]int64{int64(B)}
 	labels = [6]Label{cont, wOwned, wTable, marking, done, next}
 	a.Stamp(s, ops[:], labels[:])
@@ -1190,4 +1768,56 @@ func (c *Compiler) layMegaReadStamped(k *coldItem) bool {
 	}
 	c.a.Stamp(s, ops, labels[:])
 	return true
+}
+
+// typedReadInlineStamped emits typedReadInline(kind, miss) by its zero-operand
+// stamp for element type kind, falling back to direct emission if unavailable.
+func (c *Compiler) typedReadInlineStamped(kind uint8, miss Label) {
+	st := c.arch.st
+	if st != nil && int(kind) < len(st.typedRead) {
+		sl := &st.typedRead[kind]
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			k := kind
+			s = sl.record(c.l, nil, nil, 1, func(c *Compiler, _ []int64, labels []Label) {
+				c.typedReadInline(k, labels[0])
+			})
+		}
+		if s != nil {
+			labels := [1]Label{miss}
+			if c.a.CanStamp(s, labels[:]) {
+				c.a.Stamp(s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedReadInline(kind, miss)
+}
+
+// typedWriteInlineStamped emits typedWriteInline(kind, miss) by its
+// zero-operand stamp for element type kind, falling back to direct emission.
+func (c *Compiler) typedWriteInlineStamped(kind uint8, miss Label) {
+	st := c.arch.st
+	if st != nil && int(kind) < len(st.typedWrite) {
+		sl := &st.typedWrite[kind]
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			k := kind
+			s = sl.record(c.l, nil, nil, 1, func(c *Compiler, _ []int64, labels []Label) {
+				c.typedWriteInline(k, labels[0])
+			})
+		}
+		if s != nil {
+			labels := [1]Label{miss}
+			if c.a.CanStamp(s, labels[:]) {
+				c.a.Stamp(s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedWriteInline(kind, miss)
 }

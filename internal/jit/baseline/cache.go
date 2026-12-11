@@ -3,6 +3,8 @@
 package baseline
 
 import (
+	"math/bits"
+
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
@@ -30,23 +32,89 @@ type centry struct {
 }
 
 type cache struct {
+	_ [0]func()
 	e [len(cacheRegs)]centry
 	n int
+	// used has bit (x - cacheRegs[0]) set for each register currently held
+	// in e[:n], so free() finds the lowest unused cache register in O(1).
+	// dirty has the same bit set for each dirty entry in e[:n].
+	used  uint16
+	dirty uint16
+	// loadN is how many prefix entries in e[:n] have their loader label
+	// cached in Compiler.loadPrefix.
+	loadN uint8
 	// ver counts the changes of which slots the registers hold, and dver
-	// those of their dirty and canonical marks too: an entry's loader
-	// (cacheLoader) and a miss's descriptor (cacheDesc) are the last
-	// asked for while they are unchanged.
+	// those of which slots are dirty: an entry's loader (cacheLoader) and
+	// a miss's descriptor (cacheSpill) are the last asked for while they
+	// are unchanged.
 	ver, dver uint32
 	// ep says the context's CtxFV word holds the running template's
-	// global sites' epochs' base (epochsAt): set where the block found it,
-	// cleared with the entries, at every point past which the code may
-	// have called out -- a handler, a call, Go -- and so another frame
-	// may have set the word. An entry into a pc where it is held finds it
-	// again (layEntry).
-	ep bool
+	// global sites' epochs' base (epochsHold): set where a block's global
+	// site has another after it in the block, cleared with the entries,
+	// at every point past which the code may have called out -- a
+	// handler, a call, Go -- and so another frame may have set the word,
+	// and past the block's last global site (epLast), whose instructions
+	// after it then need no entry that finds the base again. An entry
+	// into a pc where it is held finds it again (layEntry, by the
+	// compile's epochsRoutine). epLoop says a loop of one block's
+	// prologue found it, which its back edge keeps: held to the block's
+	// end.
+	ep     bool
+	epLoop bool
+	epLast int32
+	// dw holds the packed 3-word write-back descriptor (slot+1 in each 16-bit
+	// lane) incrementally while dirty != 0 so spillForDirty needs no loop.
+	dw [3]uint64
 }
 
-func (k *cache) reset() { k.n = 0; k.ver++; k.dver++; k.ep = false }
+func (k *cache) reset() {
+	if k.dirty != 0 {
+		k.dirty = 0
+		k.dw = [3]uint64{}
+	}
+	k.n = 0
+	k.used = 0
+	k.loadN = 0
+	k.ver++
+	k.dver++
+	k.ep = false
+	k.epLoop = false
+	k.epLast = -1
+}
+
+// lastGlobalInBlock is the pc of the last global site with an epoch and
+// an entry (globalSlot's) in pc's block from pc on, up to the block's next
+// leader or call, return or throw; pc itself where there is none past it.
+// A scan answers the global sites after pc in the stretch it covered as
+// well (Compiler's globals), so that a block of many global sites, each
+// past a handler's instruction that let go of the epochs, is scanned
+// once, not once from each.
+func (c *Compiler) lastGlobalInBlock(pc int) int {
+	if g := &c.globals; int32(pc) >= g.from && int32(pc) < g.end {
+		return max(int(g.last), pc)
+	}
+	last := pc
+	code := c.t.Code
+	i := pc + 1
+scan:
+	for ; i < len(code); i++ {
+		if c.leader[i] {
+			break
+		}
+		w := code[i]
+		switch w.Op() {
+		case bytecode.RGetGlobal, bytecode.RSetGlobal:
+			if C := int(w.C()); C < c.t.ICSites && C < c.t.Epochs {
+				last = i
+			}
+		case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW,
+			bytecode.RRet, bytecode.RRetUndef, bytecode.RThrow:
+			break scan
+		}
+	}
+	c.globals.from, c.globals.end, c.globals.last = int32(pc), int32(i), int32(last)
+	return last
+}
 
 // blockEpochs reports whether the block at pc, shared code's, has a
 // global site whose epoch its code checks (globalSlot): a loop of one
@@ -81,28 +149,33 @@ func (k *cache) find(slot uint16) int {
 
 // free is an XMM register no entry holds, or false where all are held.
 func (k *cache) free() (XReg, bool) {
-	for _, x := range cacheRegs {
-		used := false
-		for i := range k.n {
-			if k.e[i].x == x {
-				used = true
-				break
-			}
-		}
-		if !used {
-			return x, true
-		}
+	m := ^k.used & ((1 << len(cacheRegs)) - 1)
+	if m == 0 {
+		return 0, false
 	}
-	return 0, false
+	return cacheRegs[bits.TrailingZeros16(m)], true
 }
 
 // drop forgets slot's entry, whose value the frame is given otherwise.
 func (k *cache) drop(slot uint16) {
 	if i := k.find(slot); i >= 0 {
+		bit := uint16(1) << (k.e[i].x - cacheRegs[0])
+		k.used &^= bit
+		if k.e[i].dirty {
+			idx := uint(k.e[i].x - cacheRegs[0])
+			k.dirty &^= bit
+			k.dw[idx>>2] &^= uint64(0xFFFF) << ((idx & 3) * 16)
+			k.dver++
+		}
 		k.e[i] = k.e[k.n-1]
 		k.n--
+		if uint8(i) < k.loadN {
+			k.loadN = uint8(i)
+		}
+		if int(k.loadN) > k.n {
+			k.loadN = uint8(k.n)
+		}
 		k.ver++
-		k.dver++
 	}
 }
 
@@ -120,7 +193,9 @@ func (c *Compiler) keep(s []centry) []centry {
 // endBlock writes the dirty slots back and forgets every entry: at a
 // block's end, before a handler or a call of Go.
 func (c *Compiler) endBlock() {
-	c.writeBack(c.cache.e[:c.cache.n])
+	if c.cache.dirty != 0 {
+		c.writeBack(c.cache.e[:c.cache.n])
+	}
 	c.cache.reset()
 }
 
@@ -128,11 +203,15 @@ func (c *Compiler) endBlock() {
 // registers still holding them: before a branch whose taken path keeps
 // them (a loop's back edge).
 func (c *Compiler) flush() {
-	c.writeBack(c.cache.e[:c.cache.n])
-	for i := range c.cache.n {
-		c.cache.e[i].dirty = false
+	if c.cache.dirty != 0 {
+		c.writeBack(c.cache.e[:c.cache.n])
+		for i := range c.cache.n {
+			c.cache.e[i].dirty = false
+		}
+		c.cache.dirty = 0
+		c.cache.dw = [3]uint64{}
+		c.cache.dver++
 	}
-	c.cache.dver++
 }
 
 // num is the register holding register r's number: held, or loaded and
@@ -148,9 +227,9 @@ func (c *Compiler) num(r uint16, miss Label) XReg {
 	c.loadNum(x, r, miss)
 	c.maxX = max(c.maxX, x)
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, refZero: true, canon: true}
+	c.cache.used |= 1 << (x - cacheRegs[0])
 	c.cache.n++
 	c.cache.ver++
-	c.cache.dver++
 	return x
 }
 
@@ -161,8 +240,14 @@ func (c *Compiler) def(r uint16) XReg { return c.defCanon(r, false) }
 // defCanon is def, its value's NaN, if any, the canonical one where canon.
 func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 	if i := c.cache.find(r); i >= 0 {
-		c.cache.e[i].dirty, c.cache.e[i].canon = true, canon
-		c.cache.dver++
+		if !c.cache.e[i].dirty {
+			idx := uint(c.cache.e[i].x - cacheRegs[0])
+			c.cache.e[i].dirty = true
+			c.cache.dirty |= 1 << idx
+			c.cache.dw[idx>>2] |= uint64(r+1) << ((idx & 3) * 16)
+			c.cache.dver++
+		}
+		c.cache.e[i].canon = canon
 		return c.cache.e[i].x
 	}
 	x, ok := c.cache.free()
@@ -170,7 +255,12 @@ func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 		panic("baseline: no register free (room)")
 	}
 	c.maxX = max(c.maxX, x)
+	idx := uint(x - cacheRegs[0])
+	bit := uint16(1) << idx
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, dirty: true, canon: canon}
+	c.cache.used |= bit
+	c.cache.dirty |= bit
+	c.cache.dw[idx>>2] |= uint64(r+1) << ((idx & 3) * 16)
 	c.cache.n++
 	c.cache.ver++
 	c.cache.dver++
@@ -205,26 +295,50 @@ func (c *Compiler) barrierRoutine() Label {
 	return c.barrier
 }
 
-// cacheLoader is the loader of the cache's entries (loaderOf): the last
+// cacheLoader is the loader of the cache's entries (loaderStep's): the last
 // found while the cache holds the same slots, as at a block's entries one
 // after another.
 func (c *Compiler) cacheLoader() Label {
 	if m := &c.memoLoad; m.ok && m.ver == c.cache.ver {
 		return m.l
 	}
-	l := c.loaderOf(c.cache.e[:c.cache.n])
-	c.memoLoad.ver, c.memoLoad.l, c.memoLoad.ok = c.cache.ver, l, true
-	return l
+	k := &c.cache
+	n := k.n
+	if n == 0 {
+		l := c.loadDoneRoutine()
+		c.memoLoad.ver, c.memoLoad.l, c.memoLoad.ok = k.ver, l, true
+		return l
+	}
+	var parent Label
+	if k.loadN == 0 {
+		parent = c.loadDoneRoutine()
+	} else {
+		parent = c.loadPrefix[k.loadN-1]
+	}
+	for i := int(k.loadN); i < n; i++ {
+		e := k.e[i]
+		parent = c.loaderStep(parent, e.x, e.slot)
+		c.loadPrefix[i] = parent
+	}
+	k.loadN = uint8(n)
+	c.memoLoad.ver, c.memoLoad.l, c.memoLoad.ok = k.ver, parent, true
+	return parent
 }
 
-// cacheDesc is the write-back descriptor of the cache's entries (descOf):
-// the last found while the cache and its marks are the same, as at the
-// misses of a block's instructions one after another.
-func (c *Compiler) cacheDesc() Label {
+// cacheSpill is the misses' way into their handlers for the cache's dirty
+// entries (spillForDirty): the clean spill routine when no entry is dirty,
+// else memoized while the dirty entries are unchanged.
+func (c *Compiler) cacheSpill() Label {
+	if c.cache.dirty == 0 {
+		if l := c.spill[0]; l >= 0 {
+			return l
+		}
+		return c.spillRoutine(false)
+	}
 	if m := &c.memoDesc; m.ok && m.ver == c.cache.dver {
 		return m.l
 	}
-	l := c.descOf(c.cache.e[:c.cache.n])
+	l := c.spillForDirty()
 	c.memoDesc.ver, c.memoDesc.l, c.memoDesc.ok = c.cache.dver, l, true
 	return l
 }

@@ -13,15 +13,33 @@ import (
 // globalSlot puts in x1 the address of the global slot site C remembers
 // while the global epoch is the site's, as get_global's and set_global's
 // handlers find it; anything else goes to miss. It uses x3, x4 and x6.
-func (c *Compiler) globalSlot(C int, miss Label) {
+func (c *Compiler) globalSlot(pc, C int, miss Label) {
 	a := &c.a
 	l := c.l
 	if c.t.Shared {
-		// The running template's epochs, and the global epoch past one,
-		// as the block found them.
-		c.epochsAt(x1)
-		a.Load(x3, ctx, l.CtxEpochNext)
-		c.cmpMem(x3, x1, int32(8*C))
+		if c.cache.ep {
+			a.Load(x1, ctx, l.CtxFV)
+			a.Load(x3, ctx, l.CtxEpochNext)
+			c.cmpMem(x3, x1, int32(8*C))
+			if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+				c.cache.ep = false
+			}
+		} else if last := c.lastGlobalInBlock(pc); last > pc {
+			// Hold epochs across the remaining global ops in this block;
+			// epochsHold leaves x3 = globalEpoch+1 and x1 = CCEpochs.
+			c.epochsHold()
+			c.cache.epLast = int32(last)
+			c.cmpMem(x3, x1, int32(8*C))
+		} else {
+			// Last (or only) global op in this block: check directly without
+			// setting cache.ep so subsequent instructions need no entry stubs.
+			a.Load(x3, ctx, l.CtxEpoch)
+			a.Load(x3, x3, 0)
+			a.AddImm(x3, x3, 1, true)
+			a.Load(x1, ctx, l.CtxCC)
+			a.Load(x1, x1, l.CCEpochs)
+			c.cmpMem(x3, x1, int32(8*C))
+		}
 	} else {
 		a.Load(x3, ctx, l.CtxEpoch)
 		a.Load(x3, x3, 0)
@@ -48,7 +66,11 @@ func (c *Compiler) setGlobal(pc int, w bytecode.RInstr) bool {
 		return false
 	}
 	miss := c.miss(pc, w)
-	c.globalSlot(C, miss)
+	if c.t.Shared && c.setGlobalSharedStamped(pc, w.A(), C, miss) {
+		c.stats.Owned++
+		return true
+	}
+	c.globalSlot(pc, C, miss)
 	c.valueOf(w.A())
 	c.a.MovRR(x0, x1)
 	c.storeAt()
@@ -66,7 +88,11 @@ func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 	}
 	A := w.A()
 	miss := c.miss(pc, w)
-	c.globalSlot(C, miss)
+	if c.t.Shared && c.getGlobalSharedStamped(pc, A, C, miss) {
+		c.stats.Owned++
+		return true
+	}
+	c.globalSlot(pc, C, miss)
 	c.a.Load(x5, x1, 0)
 	c.cache.drop(A)
 	c.storeValue(A, 8, x1)
@@ -133,7 +159,8 @@ func (c *Compiler) valueOf(r uint16) {
 // handlers store one.
 func (c *Compiler) storeAt() {
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	a.Store(x0, 0, x5)
 	c.testMarking(marking)
 	a.Store(x0, 8, x4)
@@ -158,9 +185,13 @@ func (c *Compiler) upvalAddr(idx uint32, miss Label) {
 // getUpval is R[A] = upvalue BC, copied to the frame.
 func (c *Compiler) getUpval(pc int, w bytecode.RInstr) bool {
 	miss := c.miss(pc, w)
+	A := w.A()
+	if c.getUpvalStamped(A, w.BC(), miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.upvalAddr(w.BC(), miss)
 	c.a.Load(x5, x3, 0)
-	A := w.A()
 	c.cache.drop(A)
 	c.storeValue(A, 8, x3)
 	c.stats.Owned++
@@ -262,8 +293,8 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 
 // setPropOther is a write's other case where the site writes an array's
 // length or has met many shapes (setProp).
-func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
-	k := coldItem{f: ckSetPropOther, l: labs(other, store, miss, goMiss, after, routine), r: [2]uint16{B}, x: hx, n: uint64(key)}
+func (c *Compiler) setPropOther(other, store, miss, goMiss, after, _ Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
+	k := coldItem{f: ckSetPropOther, l: [5]int32{int32(other), int32(store), int32(miss), int32(goMiss), int32(after)}, r: [2]uint16{B}, x: hx, n: uint64(key)}
 	if held {
 		k.b |= 1
 	}
@@ -318,14 +349,14 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	if bound != 1 {
 		// A bound that is no number: on at the partner, the step made.
 		cont := a.NewLabel()
-		c.laterK(coldItem{f: ckStepBound, l: labs(cont), pc: int32(pc), s: c.snapRef()})
+		c.laterK(coldItem{f: ckStepBound, l: [5]int32{int32(cont)}, pc: int32(pc), n: c.snapRef()})
 		xb = c.num(w.B(), cont)
 	}
 	// The partner's byte, of the counter stepped and the bound.
 	if bound == 1 {
-		c.latticeGuard(pc+1, bits, []XReg{xd}, true)
+		c.latticeGuard1(pc+1, bits, xd, true)
 	} else {
-		c.latticeGuard(pc+1, bits, []XReg{xd, xb}, false)
+		c.latticeGuard2(pc+1, bits, xd, xb)
 	}
 	c.flush()
 	if bound == 1 {
@@ -340,7 +371,7 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	// own handler compare and leave the check to Go, the step made.
 	c.jumpSpent(pc, w, pc+1+int(w.SC()), cond.f(), pc+1)
 	c.cache.reset()
-	a.B(c.labels[pc+2])
+	a.B(c.pcLabel(pc + 2))
 	c.stats.Owned++
 	return true
 }
@@ -361,7 +392,8 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		miss = c.goCompareMiss(pc, w)
 	}
 	A, B := w.A(), w.B()
-	yes, no := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(3)
+	yes, no, next := l0, l0+1, l0+2
 	ia, ib := c.cache.find(A), -1
 	if !imm {
 		ib = c.cache.find(B)
@@ -391,8 +423,11 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		a.FCmp(xa, xb)
 		a.BCond(NE, no)
 		a.B(yes)
+	} else if ia < 0 && ib < 0 && c.equalityStamped(loose, A, B, yes, no, miss) {
+		// Stamped uncached equality path.
 	} else {
-		words, objs := a.NewLabel(), a.NewLabel()
+		l1 := a.NewLabels(2)
+		words, objs := l1, l1+1
 		c.valueOf(A)
 		a.MovRR(x2, x5)
 		a.MovRR(x3, x4)
@@ -434,7 +469,6 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		a.B(no)
 	}
 	target := pc + 1 + int(w.SC())
-	next := a.NewLabel()
 	if eq {
 		a.Bind(yes)
 		c.jump(pc, w, target, always)
@@ -530,7 +564,8 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	} else {
 		c.index(x1, xc, miss)
 	}
-	other, merge := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	other, merge := l0, l0+1
 	// The site's one typed element type, where its lattice records one,
 	// read in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, false)
@@ -539,7 +574,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		zero = c.zeroWords()
 	}
 	routine := c.typedRoutine()
-	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, pc: int32(pc)}
+	k := coldItem{f: ckIndexTyped, l: [5]int32{int32(other), int32(merge), int32(miss), int32(zero), int32(routine)}, b: kind << 1, pc: int32(pc)}
 	if inline {
 		k.b |= 1
 	}
@@ -547,20 +582,21 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// An Array's element, read in line (segGetIndexArr); an object of
 	// another class to other, the typed read above.
 	labels := [2]Label{other, miss}
-	if s := c.stampOf(&getIndexArrStamp, (*Compiler).segGetIndexArr, 0, len(labels)); s != nil {
+	if s := c.stampOf(&getIndexArrStamp, (*Compiler).segGetIndexArr, 0, labels[:]); s != nil {
 		a.Stamp(s, nil, labels[:])
 	} else {
 		c.segGetIndexArr(nil, labels[:])
 	}
 	if c.t.Lattice[pc]&l.ElemArray == 0 {
 		// An Array read, recorded as the feedback dispatcher records it.
-		learn, back := a.NewLabel(), a.NewLabel()
+		ll := a.NewLabels(2)
+		learn, back := ll, ll+1
 		c.latticeAt(x2, pc)
 		a.LoadU8(x6, x2, 0)
 		a.TstImm(x6, uint64(l.ElemArray), false)
 		a.BCond(EQ, learn)
 		a.Bind(back)
-		c.laterK(coldItem{f: ckIndexLearn, l: labs(learn, back)})
+		c.laterK(coldItem{f: ckIndexLearn, l: [5]int32{int32(learn), int32(back)}})
 	}
 	c.cache.drop(A)
 	a.Bind(merge)
@@ -600,22 +636,23 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	} else {
 		c.index(x1, xb, miss)
 	}
-	other, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(5)
+	other, done, past, store, hole := l0, l0+1, l0+2, l0+3, l0+4
 	if pc < len(c.t.Lattice) && c.t.Lattice[pc]&l.ElemWroteTyped != 0 {
 		// A site that has stored to typed arrays: theirs first.
 		a.LoadU8(x2, x3, l.ObjClass)
 		a.CmpImm(x2, int64(l.ClassTyped), false)
 		a.BCond(EQ, other)
 	}
-	c.elemsDense(l.FlagMapped|l.FlagShared|l.FlagExt, other)
-	past, store, hole := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	c.elemAt(x1, x1, past)
-	c.const64(x2, l.HoleWord)
-	c.cmpMem(x2, x1, 0)
-	a.BCond(EQ, hole)
+	labels := [3]Label{other, past, hole}
+	if s := c.stampOf(&setIndexArrStamp, (*Compiler).segSetIndexArr, 0, labels[:]); s != nil {
+		a.Stamp(s, nil, labels[:])
+	} else {
+		c.segSetIndexArr(nil, labels[:])
+	}
 	// A hole: filled where nothing on the array or its chain can see the
 	// store, the compile's.
-	c.laterK(coldItem{f: ckRoutine2, l: labs(hole, store, miss, c.fillRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(hole), int32(store), int32(miss), int32(c.fillRoutine())}})
 	a.Bind(store)
 	c.valueOf(w.C())
 	a.MovRR(x0, x1)
@@ -623,9 +660,9 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	a.Bind(done)
 	// Past the elements: an append at the length, the compile's; else,
 	// as the handlers go on, a typed array's store.
-	c.laterK(coldItem{f: ckRoutine2, l: labs(past, store, other, c.appendRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(past), int32(store), int32(other), int32(c.appendRoutine())}})
 	if pc >= len(c.t.Lattice) {
-		c.laterK(coldItem{f: ckJmpTo, l: labs(other, miss)})
+		c.laterK(coldItem{f: ckJmpTo, l: [5]int32{int32(other), int32(miss)}})
 		c.stats.Owned++
 		return true
 	}
@@ -639,7 +676,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// written in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, true)
 	routine := c.typedStoreRoutine()
-	k := coldItem{f: ckIndexTypedStore, l: labs(other, miss, done, routine), b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
+	k := coldItem{f: ckIndexTypedStore, l: [5]int32{int32(other), int32(miss), int32(done), int32(routine)}, b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
 	if held {
 		k.b |= 1
 	}
@@ -1221,7 +1258,8 @@ func (c *Compiler) layZeroWords(k *coldItem) { c.words(k.lab(0), 0, 0) }
 func (c *Compiler) laySetPropOther(k *coldItem) {
 	a := &c.a
 	l := c.l
-	other, store, miss, goMiss, after, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4), k.lab(5)
+	other, store, miss, goMiss, after := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	routine := c.setRoutine()
 	B, hx, held, key, mega := k.r[0], k.x, k.b&1 != 0, uint32(k.n), k.b&2 != 0
 	a.Bind(other)
 	if key == l.AtomLength {
@@ -1265,10 +1303,10 @@ func (c *Compiler) laySetPropOther(k *coldItem) {
 // back, on at the partner's, k.pc+1.
 func (c *Compiler) layStepBound(k *coldItem) {
 	a := &c.a
-	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
+	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.n)
 	a.Bind(cont)
 	c.writeBack(snap)
-	a.B(c.labels[pc+1])
+	a.B(c.pcLabel(pc + 1))
 }
 
 // layLengthStr is getLength's string at k's label 0: its length, on at its label 2,
@@ -1295,15 +1333,13 @@ func (c *Compiler) layIndexTyped(k *coldItem) {
 	a.Bind(other)
 	if inline {
 		generic := a.NewLabel()
-		c.typedReadInline(kind, generic)
+		c.typedReadInlineStamped(kind, generic)
 		a.Adr(x1, zero)
 		a.B(merge)
 		a.Bind(generic)
 	}
 	c.latticeAt(x5, pc)
-	c.link(merge)
-	a.AdrJump(x0, miss)
-	c.jmpTo(routine)
+	a.EmitRoutine2(lnk, x0, merge, miss, routine)
 }
 
 // layIndexLearn is getIndex's record of an Array read at k's label 0, the lattice's
@@ -1346,12 +1382,10 @@ func (c *Compiler) layIndexTypedStore(k *coldItem) {
 	}
 	if inline {
 		generic := a.NewLabel()
-		c.typedWriteInline(kind, generic)
+		c.typedWriteInlineStamped(kind, generic)
 		a.B(done)
 		a.Bind(generic)
 	}
 	c.latticeAt(x5, pc)
-	c.link(done)
-	a.AdrJump(x0, miss)
-	c.jmpTo(routine)
+	a.EmitRoutine2(lnk, x0, done, miss, routine)
 }

@@ -157,6 +157,33 @@ func (z *Zone) Release() {
 	z.chunks, z.cur, z.used, z.total = z.chunks[:0], 0, 0, 0
 }
 
+// Trim is Reset, z's memory handed out again from its start, with the
+// chunks past the first keep bytes of them given back (Release's): the
+// front chunks kept mapped, so that the next compiles of the sizes they
+// hold map nothing anew, and a large compile's chunks past them let go
+// of. keep 0 gives back every chunk. Every slice handed out before Trim
+// is invalid after it, in a kept chunk as in one given back.
+func (z *Zone) Trim(keep uintptr) {
+	if z.total <= keep {
+		z.Reset()
+		return
+	}
+	var kept uintptr
+	n := 0
+	for n < len(z.chunks) && kept+uintptr(len(z.chunks[n].mem)) <= keep {
+		kept += uintptr(len(z.chunks[n].mem))
+		n++
+	}
+	for i := n; i < len(z.chunks); i++ {
+		if !giveSpare(z.chunks[i].mem) {
+			unmapMem(z.chunks[i].mem)
+		}
+		z.chunks[i] = chunk{}
+	}
+	z.chunks = z.chunks[:n]
+	z.cur, z.used, z.total = 0, 0, kept
+}
+
 // Bytes is the memory z keeps mapped.
 func (z *Zone) Bytes() int { return int(z.total) }
 

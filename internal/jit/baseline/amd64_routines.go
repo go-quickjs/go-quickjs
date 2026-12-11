@@ -57,7 +57,7 @@ func (c *Compiler) layStub(s *stub) {
 		a.LoadSD(s.x, RDI, c.l.CtxNaN)
 		a.Jmp(s.stubBack())
 	case stubLea:
-		a.Lea(RAX, R12, s.off)
+		a.Lea(RAX, R12, s.stubOff())
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubLink:
@@ -82,6 +82,12 @@ func (c *Compiler) layStub(s *stub) {
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubStoreAt:
+		if id := c.routineOf(s.stubTo()); id >= 0 {
+			if off, ok := c.ctxRoutine(id); ok {
+				a.EmitStubStoreAt(s.stubBack(), off)
+				return
+			}
+		}
 		a.Lea(RAX, RAX, 8)
 		a.CmpMem(R8, RAX, 0, true)
 		a.Jcc(CondE, s.stubBack())
@@ -106,31 +112,7 @@ func (c *Compiler) layStub(s *stub) {
 	}
 }
 
-// spillOf is the misses' way into their handlers that writes the
-// descriptor desc's slots first (spillRoutine), shared by every miss
-// whose block has the same, or the way of no write-back where desc is -1.
-func (c *Compiler) spillOf(desc Label) Label {
-	if desc < 0 {
-		return c.spillRoutine(false)
-	}
-	if desc == c.lastSpill.desc {
-		return c.lastSpill.l
-	}
-	hs := hash64(uint64(desc))
-	if l, ok := c.spills.get(desc, hs); ok {
-		c.lastSpill.desc, c.lastSpill.l = desc, l
-		return l
-	}
-	a := &c.a
-	l := a.NewLabel()
-	c.spills.put(desc, hs, l)
-	c.lastSpill.desc, c.lastSpill.l = desc, l
-	spill := c.spillRoutine(true)
-	c.laterK(coldItem{f: ckSpillOf, l: labs(l, desc, spill)})
-	return l
-}
-
-// laySpillOf is spillOf's way at k's label 0: the descriptor at its label
+// laySpillOf is spillForDirty's way at k's label 0: the descriptor at its label
 // 1, and the spill routine at its label 2.
 func (c *Compiler) laySpillOf(k *coldItem) {
 	c.a.Bind(k.lab(0))
@@ -153,7 +135,13 @@ func (c *Compiler) spillRoutine(wb bool) Label {
 		if wb {
 			id++
 		}
-		return c.routine(id)
+		l := c.routine(id)
+		if !wb {
+			c.spill[0] = l
+		} else {
+			c.spill[1] = l
+		}
+		return l
 	}
 	if c.spill[0] < 0 {
 		c.spill[0], c.spill[1] = a.NewLabel(), a.NewLabel()
@@ -338,42 +326,6 @@ func (c *Compiler) layWB() {
 	a.Jmp(next)
 }
 
-// loaderOf is the routine that loads snap's slots, each loaded and
-// checked to be a number, then on at RCX; where one is not, the
-// instruction RBX's miss word names (missWord) is run by its handler
-// (loadFailRoutine). A block's entries hold its slots in the order it
-// loaded them, so that the routine is its last slot's load and a jump to
-// the routine of the slots before it, which the entries before share.
-func (c *Compiler) loaderOf(snap []centry) Label {
-	if len(snap) == 0 {
-		if c.loadDone < 0 && !c.sharedRoutine(&c.loadDone, rLoadDone) {
-			a := &c.a
-			c.loadDone = a.NewLabel()
-			c.laterK(coldItem{f: ckLoadDone, l: labs(c.loadDone)})
-		}
-		return c.loadDone
-	}
-	key := loadKeyOf(snap)
-	if c.lastLoad.l >= 0 && key == c.lastLoad.key {
-		// A block's entries one after another, holding the same.
-		return c.lastLoad.l
-	}
-	hk := key.hash()
-	if l, ok := c.loaders.get(key, hk); ok {
-		c.lastLoad.key, c.lastLoad.l = key, l
-		return l
-	}
-	a := &c.a
-	l := a.NewLabel()
-	c.loaders.put(key, hk, l)
-	c.lastLoad.key, c.lastLoad.l = key, l
-	e := snap[len(snap)-1]
-	next := c.loaderOf(snap[:len(snap)-1])
-	fail := c.loadFailRoutine()
-	c.laterK(coldItem{f: ckLoader, l: labs(l, fail, next), r: [2]uint16{e.slot}, x: e.x})
-	return l
-}
-
 // loadFailRoutine is the loaders' shared way out where a slot is not a
 // number: the instruction RBX's miss word names run by its handler, as a
 // miss with nothing to write back, the frame staying in the baseline
@@ -425,53 +377,95 @@ func (c *Compiler) layLoadDone(k *coldItem) {
 // are held: those slots loaded from the frame and checked to be numbers,
 // and where one is not, the instruction run by its handler. The fall
 // through from the instruction before goes on past it.
-func (c *Compiler) entryStub(pc int) {
+func (c *Compiler) entryStub(pc int, w bytecode.RInstr) {
 	var ep uint16
 	if c.cache.ep {
 		ep = 1
 	}
 	if c.cache.n == 0 {
 		// The epochs' base alone held.
-		c.laterK(coldItem{f: ckEntry, l: labs(-1), pc: int32(pc), r: [2]uint16{ep}})
+		c.laterK(coldItem{f: ckEntry, l: [5]int32{-1}, pc: int32(pc), r: [2]uint16{ep}})
 		return
 	}
 	load := c.cacheLoader()
-	word, ok := c.missWord(pc, c.t.Code[pc])
+	word, ok := c.missWord(pc, w)
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
 	}
-	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word, r: [2]uint16{ep}})
+	c.laterK(coldItem{f: ckEntry, l: [5]int32{int32(load)}, pc: int32(pc), n: word, r: [2]uint16{ep}})
+}
+
+// epochsRoutine is the compile's shared helper that reloads the running
+// template's epochs base into CtxFV and globalEpoch+1 into CtxEpochNext,
+// returning via R14 without clobbering RBX or RCX.
+func (c *Compiler) epochsRoutine() Label {
+	if c.epochs < 0 {
+		c.epochs = c.a.NewLabel()
+		c.laterK(coldItem{f: ckEpochs, l: labs(c.epochs)})
+	}
+	return c.epochs
+}
+
+// layEpochs lays epochsRoutine at k's label 0.
+func (c *Compiler) layEpochs(k *coldItem) {
+	a := &c.a
+	l := c.l
+	a.Bind(k.lab(0))
+	a.Load(RSI, RDI, l.CtxEpoch)
+	a.Load(RSI, RSI, 0)
+	a.OpImm(Add, RSI, 1, true)
+	a.Store(RDI, l.CtxEpochNext, RSI)
+	a.Load(RAX, RDI, l.CtxCC)
+	a.Load(RAX, RAX, l.CCEpochs)
+	a.Store(RDI, l.CtxFV, RAX)
+	a.JmpReg(R14)
 }
 
 // layEntry is the entry of the instruction at k.pc in a block whose slots
 // are held: RBX its miss word k.n, RCX its code, and the loads k.lab(0).
-// Where the block holds the epochs' base (k.r[0]), the entry finds it
-// again first: another frame may have set the word since; where it holds
-// no slot, the entry goes on at the code.
+// Where the block holds the epochs' base (k.r[0]), the entry jumps through
+// the shared epochsRoutine first; where it holds no slot, it returns
+// straight to the instruction's code.
 func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
-	a.Bind(c.entry[k.pc])
-	if k.r[0] != 0 {
-		c.epochsFind()
-	}
+	a.Bind(c.pcEntry(int(k.pc)))
 	if k.l[0] < 0 {
-		a.Jmp(c.labels[k.pc])
+		a.LeaLabel(R14, c.pcLabel(int(k.pc)))
+		a.Jmp(c.epochsRoutine())
+		return
+	}
+	if k.r[0] == 0 && k.n>>32 == 0 {
+		a.EmitEntry(uint32(k.n), c.pcLabel(int(k.pc)), k.lab(0))
 		return
 	}
 	a.MovImm(RBX, k.n)
-	a.LeaLabel(RCX, c.labels[k.pc])
+	a.LeaLabel(RCX, c.pcLabel(int(k.pc)))
+	if k.r[0] != 0 {
+		a.LeaLabel(R14, k.lab(0))
+		a.Jmp(c.epochsRoutine())
+		return
+	}
 	a.Jmp(k.lab(0))
 }
 
-// layLoader is a loader's last load (loaderOf): register k.r[0]'s number
+// layLoader is a loader's last load (loaderStep): register k.r[0]'s number
 // into k.x, checked, on at k.lab(2); one that is no number to k.lab(1).
 func (c *Compiler) layLoader(k *coldItem) {
 	a := &c.a
 	a.Bind(k.lab(0))
-	a.CmpMem(R10, R12, slotOff(k.r[0]), true)
-	a.Jcc(CondBE, k.lab(1))
-	a.LoadSD(k.x, R12, slotOff(k.r[0]))
-	c.jmpTo(k.lab(2))
+	next := k.lab(2)
+	if id := c.routineOf(next); id >= 0 {
+		if off, ok := c.ctxRoutine(id); ok {
+			a.EmitLoader(k.x, slotOff(k.r[0]), k.lab(1), -1, off)
+			return
+		}
+		a.CmpMem(R10, R12, slotOff(k.r[0]), true)
+		a.Jcc(CondBE, k.lab(1))
+		a.LoadSD(k.x, R12, slotOff(k.r[0]))
+		a.JmpLabelMem(c.rword[id])
+		return
+	}
+	a.EmitLoader(k.x, slotOff(k.r[0]), k.lab(1), next, -1)
 }
 
 // layWord is k.lab(0): the word k.n, data the code reads.

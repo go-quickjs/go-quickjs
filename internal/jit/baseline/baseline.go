@@ -41,6 +41,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math/bits"
 	"os"
 	"runtime"
 	"strings"
@@ -239,7 +240,7 @@ type Layout struct {
 	CCOps, CCCounts, CCConsts, CCEpochs, CCEdges int32
 	// CtxFV is the context's word of the top frame's feedback, which
 	// shared code keeps its template's global sites' epochs' base in once
-	// a block has found it (epochsAt), as Sparkplug reaches its feedback
+	// a block has found it (epochsHold), as Sparkplug reaches its feedback
 	// through the frame once rather than through the closure at each
 	// site.
 	CtxFV int32
@@ -417,7 +418,7 @@ type Template struct {
 	MegaMisses uintptr
 	// EntryFails, where not 0, is the address of a tool's count of the
 	// entries whose loads found a slot their block holds no number, the
-	// instruction run by its handler (loaderOf).
+	// instruction run by its handler (cacheLoader).
 	EntryFails uintptr
 }
 
@@ -464,31 +465,34 @@ type Stats struct {
 // Compiler compiles templates, reusing its memory from one to the next.
 // It is not safe for concurrent use.
 type Compiler struct {
-	a Asm
-	// arch is what the architecture's templates keep of a compile.
-	arch   archState
-	l      *Layout
-	t      *Template
-	labels []Label
-	entry  []Label
-	leader []bool
-	cold   []coldItem
+	a       Asm
+	l       *Layout
+	t       *Template
+	pcBase  Label
+	nCode   int
+	leader  []bool
+	cold    []coldItem
+	coldCap int
+	stubs   []stub
+	stubCap int
+	cache   cache
+	// memoLoad and memoDesc are the cache's last loader and descriptor
+	// (cacheLoader, cacheSpill).
+	memoLoad, memoDesc cacheMemo
+	stats              Stats
 	// closures are the cold code's closures (later), by their items.
 	closures []func()
-	stubs    []stub
 	// marks and markTags are a tool's marks of the cold pieces (WantAt).
 	marks    []Label
 	markTags []string
-	cache    cache
-	stats    Stats
-	// loaders are the shared loads of entries, by the slots they load.
-	loaders ltab[loadKey]
+	// loaders are the shared loads of entries, keyed by (next<<24 | x<<16 | slot).
+	loaders ltab[uint64]
 	// pool holds the compile's snapshots of the cache's entries.
 	pool []centry
 	// loadDone is the loaders' last jump, loadFail their way into the
 	// handler, and clear the clearing of a pointer word, -1 until asked
 	// for.
-	loadDone, loadFail, clear, slotStore, set, typed, zero16, typedStore, appendR, fillR, wide32, mega, megaW, setAdd, prim, strEq Label
+	loadDone, loadFail, clear, slotStore, set, typed, zero16, typedStore, appendR, fillR, wide32, mega, megaW, setAdd, prim, strEq, epochs Label
 	// dict and dictW are the read and the write of a site's entry for
 	// dictionary objects (dictRoutine, dictWriteRoutine), -1 until asked
 	// for.
@@ -504,9 +508,7 @@ type Compiler struct {
 	// asked for; descs are the descriptors, by their words.
 	wb    Label
 	spill [2]Label
-	descs ltab[[len(cacheRegs)]uint16]
-	// spills are the misses' ways into their handlers, by descriptor.
-	spills ltab[Label]
+	descs descTab
 	// plains are the words of the plain handlers' addresses, by operation.
 	plains ltab[bytecode.ROp]
 	// wbRegs is how many of the cache's registers the descriptors name,
@@ -527,9 +529,17 @@ type Compiler struct {
 	loopHeads []loopHead
 	// backs are the branches back, each its pc and its target (blocks).
 	backs []int32
-	// memoLoad and memoDesc are the cache's last loader and descriptor
-	// (cacheLoader, cacheDesc).
-	memoLoad, memoDesc cacheMemo
+	// loadPrefix caches the active loader prefix labels for cache.e[:cache.loadN].
+	loadPrefix [len(cacheRegs)]Label
+	lastLoad   struct {
+		key uint64
+		l   Label
+	}
+	// globals is the last scan of a block for its last global site
+	// (lastGlobalInBlock): the pcs from..end-1 it covers and the last
+	// global site among them, which answers every later global site of
+	// the same stretch without a scan of its own.
+	globals struct{ from, end, last int32 }
 	// blob says the compile lays the process's routines (BuildRoutines);
 	// rlab are a compile's jumps to them, by routine, -1 until asked for,
 	// and rused the routines it asked for, in order.
@@ -537,22 +547,14 @@ type Compiler struct {
 	rlab  [NumRoutines]Label
 	rword [NumRoutines]Label
 	rused []uint8
-	// rof is, by label, the routine whose jump it is, plus one, or 0.
-	rof []uint8
-	// lastLoad and lastDesc are the last loader and write-back
-	// descriptor asked for (loaderOf, descOf), which the next ask most
-	// often is; descList the descriptors, laid with the data.
-	lastLoad struct {
-		key loadKey
-		l   Label
-	}
+	// lastDesc is the last write-back descriptor asked for (spillForDirty), which
+	// the next ask most often is; descList the descriptors, laid with the data.
 	lastDesc struct {
-		d [len(cacheRegs)]uint16
-		l Label
+		_          [0]func()
+		w0, w1, w2 uint64
+		l          Label
 	}
 	descList []descWords
-	// lastSpill is the last miss's way asked for (spillOf).
-	lastSpill struct{ desc, l Label }
 	// words8 are the compile's words of addresses its code reads (word),
 	// by value.
 	words8 ltab[uint64]
@@ -578,17 +580,13 @@ type Compiler struct {
 	// code with pools (arm64): at once for a function past a branch's
 	// reach (archPastReach).
 	unsized bool
-	// coldCap and stubCap are cap(c.cold) and cap(c.stubs) where laterK
-	// and stub may append to them in line, and 0 where every item goes
-	// their slow way (laterKSlow, stubSlow): coldCap where the template
-	// WantAt or under DebugX&4, stubCap under DebugX&4, whose items are
-	// closures (later). Set by reserve, kept by the slow ways and later
-	// as their slices grow, cleared by Release: a check of the length
-	// alone, which keeps laterK and stub small enough to inline.
-	coldCap, stubCap int
 	// into is, during CompileInto, the buffer whose room the code is made
 	// in where it has the room a compile reserves (archReserve).
 	into *[]byte
+	// arch is what the architecture's templates keep of a compile (kept at
+	// the end so large per-arch caches like arm64's literal table do not
+	// push hot Compiler fields onto high offsets).
+	arch archState
 }
 
 // loopHead is a loop of one block's head: the registers its prologue
@@ -596,7 +594,7 @@ type Compiler struct {
 type loopHead struct {
 	// regs are the registers the head's prologue leaves holding slots, a
 	// snapshot of the pool's (snapRef).
-	regs  [2]uint32
+	regs  uint64
 	body  Label
 	bound bool
 	// ep says the prologue left the epochs' base found (cache's ep),
@@ -604,10 +602,42 @@ type loopHead struct {
 	ep bool
 }
 
+// recorder readies sc, a stamp's recording compiler its pool gave back,
+// for a recording with Layout l: a new compiler's state but for the
+// assembler's buffers, which the recording reuses, so that nothing an
+// earlier recording left -- the cache, the literals and their table, a
+// routine's label -- reaches the next, which records what a new compiler
+// would.
+func (sc *Compiler) recorder(l *Layout) {
+	a := sc.a
+	*sc = Compiler{}
+	sc.a, sc.l = a, l
+}
+
+// pcLabel is the label of instruction pc's own code. A pc past the code
+// is the compiler's error, which refuses the function (compile's
+// recover), rather than a label of another instruction's.
+func (c *Compiler) pcLabel(pc int) Label {
+	if uint(pc) >= uint(c.nCode) {
+		panic("baseline: a label past the code")
+	}
+	return c.pcBase + Label(pc)
+}
+
+// pcEntry is the label of instruction pc's entry from a handler or Go.
+func (c *Compiler) pcEntry(pc int) Label {
+	if uint(pc) >= uint(c.nCode) {
+		panic("baseline: an entry past the code")
+	}
+	return c.pcBase + Label(c.nCode+pc)
+}
+
 // headOf is the head of the loop of one block that pc heads, or nil.
 func (c *Compiler) headOf(pc int) *loopHead {
-	if i := c.heads[pc]; i > 0 {
-		return &c.loopHeads[i-1]
+	if len(c.heads) != 0 {
+		if i := c.heads[pc]; i > 0 {
+			return &c.loopHeads[i-1]
+		}
 	}
 	return nil
 }
@@ -657,14 +687,20 @@ func (c *Compiler) Compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	return code, offs, st, err
 }
 
+// ReserveBytes is the code buffer room to reserve for a batch of n
+// instructions so compiles make their code in place without spilling or
+// growing the batch buffer.
+func ReserveBytes(n int) int { return archBytesPerInsn*n + 4096 }
+
 // CompileInto is Compile with the code made in the room past dst's
 // length and dst lengthened by it: a batch's code made where the batch
 // gathers it, not copied there after. Where dst has less room than the
 // compile reserves, or the assembler makes its code elsewhere (arm64),
 // the code is copied to dst, grown within dz where it has too little room
 // (zone.Grow) -- dst a slice of dz's -- or, where dz is nil, a buffer of a
-// fixed size, not at all: the compile then answers ErrNoRoom, dst as it
-// was. The code returned is dst's.
+// fixed size, not at all: the compile then answers ErrNoRoom with dst as
+// it was, returning the already-compiled code and offs in the compiler's
+// zone so the caller can spill and copy them without compiling again.
 func (c *Compiler) CompileInto(l *Layout, t *Template, dst *[]byte, dz *zone.Zone) (code []byte, offs []uint32, st Stats, err error) {
 	c.into = dst
 	grows := dz.Grows()
@@ -678,7 +714,7 @@ func (c *Compiler) CompileInto(l *Layout, t *Template, dst *[]byte, dz *zone.Zon
 		*dst = (*dst)[:n+len(code)]
 	} else {
 		if dz == nil && cap(*dst)-n < len(code) {
-			return nil, nil, st, ErrNoRoom
+			return code, offs, st, ErrNoRoom
 		}
 		*dst = append(zone.Grow(dz, *dst, len(code)), code...)
 		IntoCopies.Add(1)
@@ -768,16 +804,16 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		if c.leader[pc] {
 			c.endBlock()
 		}
-		a.Bind(c.labels[pc])
+		a.Bind(c.pcLabel(pc))
 		if c.cache.n == 0 && !c.cache.ep {
-			a.Bind(c.entry[pc])
+			a.Bind(c.pcEntry(pc))
 			if h := c.headOf(pc); h != nil && !t.Typed {
 				c.prologue(pc, h)
 			}
 		} else {
 			// Entered from a miss or an exit, with the slots the block
 			// holds in the frame alone.
-			c.entryStub(pc)
+			c.entryStub(pc, w)
 		}
 		if t.Stress > 0 && c.templated(w.Op()) {
 			c.stress(pc, w)
@@ -814,11 +850,18 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		c.marks = append(c.marks, lb)
 		c.markTags = append(c.markTags, "stubs")
 	}
-	for i := range c.stubs {
-		if t.Room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
+	if t.Room != nil {
+		for i := range c.stubs {
 			c.ensure()
+			c.layStub(&c.stubs[i])
 		}
-		c.layStub(&c.stubs[i])
+	} else {
+		for i := range c.stubs {
+			if i&31 == 0 {
+				a.Ensure(32*64, 0, 32*4)
+			}
+			c.layStub(&c.stubs[i])
+		}
 	}
 	c.ensure()
 	if c.wb >= 0 && !c.shared() {
@@ -859,7 +902,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	}
 	offs = zone.Alloc[uint32](&c.z, n)[:n]
 	for pc := range n {
-		offs[pc] = uint32(a.Offset(c.entry[pc]))
+		offs[pc] = uint32(a.Offset(c.pcEntry(pc)))
 	}
 	if n > 0 {
 		// The function's entry from the table, through its mark of use.
@@ -868,7 +911,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	if t.WantAt {
 		c.stats.At = make([]uint32, n)
 		for pc := range n {
-			c.stats.At[pc] = uint32(a.Offset(c.labels[pc]))
+			c.stats.At[pc] = uint32(a.Offset(c.pcLabel(pc)))
 		}
 		for i, lb := range c.marks {
 			c.stats.ColdAt = append(c.stats.ColdAt, uint32(a.Offset(lb)))
@@ -888,16 +931,21 @@ func (c *Compiler) reset(n int) {
 	c.closures = c.closures[:0]
 	c.marks, c.markTags = c.marks[:0], c.markTags[:0]
 	a := &c.a
-	// The instructions' labels and their entries', made at once: labels
-	// 0 to n-1 and n to 2n-1 of the compile's.
-	first := a.NewLabels(2 * n)
-	for pc := range n {
-		c.labels[pc], c.entry[pc] = first+Label(pc), first+Label(n+pc)
+	// Shared compiles reserve labels 0..NumRoutines-1 for routine jumps so
+	// routineOf needs no lookup table; the instructions' labels and entries
+	// follow contiguously at pcBase..pcBase+2n-1.
+	if c.shared() {
+		a.NewLabels(NumRoutines)
+		c.pcBase = Label(NumRoutines)
+	} else {
+		c.pcBase = 0
 	}
+	a.NewLabels(2 * n)
+	c.nCode = n
 	c.loaders.reset(&c.tz)
 	c.barrier, c.proto, c.clear, c.loadDone, c.loadFail, c.slotStore, c.set = -1, -1, -1, -1, -1, -1, -1
 	c.dict, c.dictW, c.dictMiss, c.dictWMiss = -1, -1, -1, -1
-	c.typed, c.zero16, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+	c.typed, c.zero16, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq, c.epochs = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 	c.maxX = cacheRegs[0]
 	c.wb, c.spill, c.wbRegs, c.wbLaid = -1, [2]Label{-1, -1}, 0, false
 	for i := range c.learns {
@@ -907,11 +955,10 @@ func (c *Compiler) reset(n int) {
 		c.rlab[i] = -1
 	}
 	c.lastLoad.l, c.lastDesc.l = -1, -1
-	c.lastSpill.desc = -2
+	c.globals.from, c.globals.end = 0, 0
 	c.memoLoad.ok, c.memoDesc.ok = false, false
 	c.words8.reset(&c.tz)
 	c.descs.reset(&c.tz)
-	c.spills.reset(&c.tz)
 	c.plains.reset(&c.tz)
 	c.archReset()
 }
@@ -981,14 +1028,10 @@ func (c *Compiler) reserve(n int) {
 			c.coldCap = cap(c.cold)
 		}
 	}
-	c.labels = zone.Alloc[Label](&c.z, n)[:n]
-	c.entry = zone.Alloc[Label](&c.z, n)[:n]
 	c.leader = zone.Alloc[bool](&c.z, n)[:n]
 	clear(c.leader)
-	// rof by label, about as many as the assembler's (routine).
-	c.rof = zone.Alloc[uint8](&c.z, 12*n+pieceLabels+64)
-	c.pool = zone.Alloc[centry](&c.z, n/2+64)
-	c.descList = zone.Alloc[descWords](&c.z, n/8+16)
+	c.pool = zone.Alloc[centry](&c.z, n+64)
+	c.descList = zone.Alloc[descWords](&c.z, n/4+32)
 	c.rused = zone.Alloc[uint8](&c.z, NumRoutines)
 }
 
@@ -997,10 +1040,10 @@ func (c *Compiler) reserve(n int) {
 // compile, holds none.
 func (c *Compiler) Release() {
 	c.a.Drop()
-	c.cold, c.stubs, c.labels, c.entry, c.leader, c.rof, c.pool = nil, nil, nil, nil, nil, nil, nil
+	c.cold, c.stubs, c.leader, c.pool = nil, nil, nil, nil
 	c.coldCap, c.stubCap = 0, 0
 	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
-	c.loaders, c.descs, c.spills, c.plains, c.words8 = ltab[loadKey]{}, ltab[[len(cacheRegs)]uint16]{}, ltab[Label]{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
+	c.loaders, c.descs, c.plains, c.words8 = ltab[uint64]{}, descTab{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
 	c.archRelease()
 	c.tz.Release()
 	c.z.Release()
@@ -1022,14 +1065,25 @@ func (c *Compiler) NoStamps() { c.noStamps = true }
 // ZoneBytes is the memory the compiler's buffers keep (Release).
 func (c *Compiler) ZoneBytes() int { return c.z.Bytes() }
 
-// Trim gives back the memory of the compiler's buffers where it is past
-// what a compiler keeps (zoneKept), a large function's: called once the
-// caller is done with the last compile's code and pc map, which are the
-// zone's.
+// Trim gives back the oversized tail memory of the compiler's buffers
+// where it is past what a compiler keeps (zoneKept), a large function's:
+// called once the caller is done with the last compile's code and pc map,
+// which are the zone's. The front warm chunks and table zone are kept
+// unless the table zone itself outgrew half the bound, avoiding re-mapping
+// and page-faulting fresh pages on the next compile.
 func (c *Compiler) Trim() {
-	if c.z.Bytes()+c.tz.Bytes() > zoneKept {
-		c.Release()
+	if c.z.Bytes()+c.tz.Bytes() <= zoneKept {
+		return
 	}
+	if c.tz.Bytes() > zoneKept/2 {
+		c.Release()
+		return
+	}
+	c.a.Drop()
+	c.cold, c.stubs, c.leader, c.pool = nil, nil, nil, nil
+	c.coldCap, c.stubCap = 0, 0
+	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
+	c.z.Trim(zoneKept / 2)
 }
 
 // zoneKept is the most memory a compiler keeps for its buffers past a
@@ -1092,25 +1146,34 @@ func (c *Compiler) blocks() {
 // loops finds the loops of one block: a backward branch to the start of
 // its own block, with no other block's start between.
 func (c *Compiler) loops() {
+	c.heads = nil
+	c.loopHeads = nil
+	if len(c.backs) == 0 {
+		return
+	}
 	code := c.t.Code
-	c.heads = zone.Alloc[int32](&c.z, len(code))[:len(code)]
-	clear(c.heads)
-	c.loopHeads = zone.Alloc[loopHead](&c.z, len(code)/8+4)
 	// The branches back blocks found, each with its target.
 	for i := 0; i < len(c.backs); i += 2 {
 		pc, t := int(c.backs[i]), int(c.backs[i+1])
 		// One block: no leader past its start, and no instruction in it
 		// its handler runs, which ends a block wherever it is.
 		one := true
-		for i := t + 1; i <= pc; i++ {
-			if c.leader[i] || !c.templated(code[i-1].Op()) {
+		for j := t + 1; j <= pc; j++ {
+			if c.leader[j] || !c.templated(code[j-1].Op()) {
 				one = false
 				break
 			}
 		}
-		if one && c.heads[t] == 0 {
-			c.loopHeads = append(zone.Grow(&c.z, c.loopHeads, 1), loopHead{body: c.a.NewLabel()})
-			c.heads[t] = int32(len(c.loopHeads))
+		if one {
+			if c.heads == nil {
+				c.heads = zone.Alloc[int32](&c.z, len(code))[:len(code)]
+				clear(c.heads)
+				c.loopHeads = zone.Alloc[loopHead](&c.z, len(code)/8+4)
+			}
+			if c.heads[t] == 0 {
+				c.loopHeads = append(zone.Grow(&c.z, c.loopHeads, 1), loopHead{body: c.a.NewLabel()})
+				c.heads[t] = int32(len(c.loopHeads))
+			}
 		}
 	}
 }
@@ -1169,6 +1232,7 @@ func (c *Compiler) prologue(pc int, h *loopHead) {
 	if c.blockEpochs(pc) {
 		// The epochs' base found once, before the loop's turns.
 		c.epochsHold()
+		c.cache.epLoop = true
 	}
 	c.a.Bind(h.body)
 	h.regs, h.bound, h.ep = c.snapRef(), true, c.cache.ep
@@ -1304,16 +1368,12 @@ func (c *Compiler) later(f func()) {
 // coldItem is a piece of the compile's cold code: a function of the
 // compiler and of the item's operands, f -- a function, not a closure,
 // which the compile would allocate for every site -- or a closure g
-// (later).
+// (later). Snapshots (snapRef) are packed into n when used, keeping
+// coldItem to 48 bytes.
 type coldItem struct {
-	w bytecode.RInstr
-	n uint64
-	// m is a second word, and b a few flags, of the kinds that keep them.
-	m uint64
-	l [6]int32
-	// s is a snapshot of the cache's entries (snapRef): where in the
-	// compile's pool, and how many.
-	s  [2]uint32
+	w  bytecode.RInstr
+	n  uint64
+	l  [5]int32
 	pc int32
 	r  [2]uint16
 	f  coldKind
@@ -1386,6 +1446,7 @@ const (
 	ckDictMissRoutine
 	ckDictWriteMissRoutine
 	ckDictHolder
+	ckEpochs
 	numColdKinds
 )
 
@@ -1402,8 +1463,8 @@ func init() {
 	coldFns[ckToExit] = (*Compiler).layToExit
 }
 
-// labs is up to six labels, as a coldItem keeps them.
-func labs(l ...Label) (v [6]int32) {
+// labs is up to five labels, as a coldItem keeps them.
+func labs(l ...Label) (v [5]int32) {
 	for i, x := range l {
 		v[i] = int32(x)
 	}
@@ -1413,16 +1474,19 @@ func labs(l ...Label) (v [6]int32) {
 // lab is k's label i.
 func (k *coldItem) lab(i int) Label { return Label(k.l[i]) }
 
-// snapRef is a snapshot of the cache's entries (snapshot) as a coldItem
-// keeps it: its place in the compile's pool and its length.
-func (c *Compiler) snapRef() [2]uint32 {
+// snapRef is a snapshot of the cache's entries (snapshot) packed as a uint64:
+// its place in the compile's pool in the low 32 bits and its length in the high 32.
+func (c *Compiler) snapRef() uint64 {
 	i := len(c.pool)
 	c.pool = append(zone.Grow(&c.z, c.pool, c.cache.n), c.cache.e[:c.cache.n]...)
-	return [2]uint32{uint32(i), uint32(c.cache.n)}
+	return uint64(uint32(i)) | uint64(uint32(c.cache.n))<<32
 }
 
 // snapOf is the snapshot r refers to.
-func (c *Compiler) snapOf(r [2]uint32) []centry { return c.pool[r[0] : r[0]+r[1]] }
+func (c *Compiler) snapOf(r uint64) []centry {
+	i, n := uint32(r), uint32(r>>32)
+	return c.pool[i : i+n]
+}
 
 // laterKSlow is laterK's way where the cold list has no room in line
 // (coldCap): as a closure, which later marks, where the template WantAt
@@ -1466,9 +1530,45 @@ func (c *Compiler) layCold() {
 		if room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
 			c.ensure()
 		}
-		if k := &c.cold[i]; k.f == ckClosure {
+		k := &c.cold[i]
+		switch k.f {
+		case ckEntry:
+			c.layEntry(k)
+		case ckRoutine2:
+			c.layRoutine2(k)
+		case ckOwnedCont:
+			c.layOwnedCont(k)
+		case ckRecvStore:
+			c.layRecvStore(k)
+		case ckPrimMethod:
+			c.layPrimMethod(k)
+		case ckSetPropOther:
+			c.laySetPropOther(k)
+		case ckIndexTyped:
+			c.layIndexTyped(k)
+		case ckIndexTypedStore:
+			c.layIndexTypedStore(k)
+		case ckLoader:
+			c.layLoader(k)
+		case ckWide32:
+			c.layWide32(k)
+		case ckNaNWord:
+			c.layNaNWord(k)
+		case ckToHandler:
+			c.layToHandler(k)
+		case ckSpent:
+			c.laySpent(k)
+		case ckLearn:
+			c.layLearn(k)
+		case ckSpillOf:
+			c.laySpillOf(k)
+		case ckJmpTo:
+			c.layJmpTo(k)
+		case ckIndexLearn:
+			c.layIndexLearn(k)
+		case ckClosure:
 			c.closures[k.n]()
-		} else {
+		default:
 			coldFns[k.f](c, k)
 		}
 	}
@@ -1501,10 +1601,10 @@ func (c *Compiler) miss(pc int, w bytecode.RInstr) Label {
 	l := a.NewLabel()
 	word, ok := c.missWord(pc, w)
 	if !ok {
-		c.laterK(coldItem{f: ckMissLate, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()})
+		c.laterK(coldItem{f: ckMissLate, l: [5]int32{int32(l)}, pc: int32(pc), w: w, n: c.snapRef()})
 		return l
 	}
-	spill := c.spillOf(c.cacheDesc())
+	spill := c.cacheSpill()
 	c.stub(stub{kind: stubMiss, at: int32(l), to: int32(spill), imm: word, op: w.Op()})
 	return l
 }
@@ -1516,11 +1616,11 @@ func (c *Compiler) layToExit(k *coldItem) {
 }
 
 // layMissLate is miss's way where its word cannot say the instruction
-// (missWord): k.s's slots written back, and k.w at k.pc its handler's.
+// (missWord): k.n's snapshot slots written back, and k.w at k.pc its handler's.
 func (c *Compiler) layMissLate(k *coldItem) {
 	c.a.Bind(k.lab(0))
 	c.count(c.t.Misses, k.w.Op())
-	c.writeBack(c.snapOf(k.s))
+	c.writeBack(c.snapOf(k.n))
 	c.toHandler(int(k.pc), k.w)
 }
 
@@ -1535,17 +1635,17 @@ func (c *Compiler) layMissLate(k *coldItem) {
 // such step, for typed code, and where the word cannot say the pc, the
 // handler's miss (miss).
 func (c *Compiler) megaMiss(pc int, w bytecode.RInstr) Label {
-	i := megaIndex(w.Op())
+	op := w.Op()
+	i := megaIndex(op)
 	if i < 0 || c.l.MegaEntry[i] == 0 || c.t.Typed {
 		return c.miss(pc, w)
 	}
-	word, ok := c.missWord(pc, w)
-	if !ok {
+	if c.handlerOff(op)/8 >= int32(missMegaSlot) || pc >= 1<<(32-missHandlerBits) {
 		return c.miss(pc, w)
 	}
-	word += uint64(missMegaSlot + i - int(c.handlerOff(w.Op())/8))
+	word := uint64(pc)<<missHandlerBits | uint64(missMegaSlot+i)
 	l := c.a.NewLabel()
-	c.stub(stub{kind: stubMiss, at: int32(l), to: int32(c.spillOf(c.cacheDesc())), imm: word, op: w.Op()})
+	c.stub(stub{kind: stubMiss, at: int32(l), to: int32(c.cacheSpill()), imm: word, op: op})
 	return l
 }
 
@@ -1589,6 +1689,18 @@ func (c *Compiler) siteKey(C int) (uint32, bool) {
 		return c.t.SiteKey(C)
 	}
 	return 0, false
+}
+
+// icInfo is icKind's and siteKey's answers but the key: site C's kind and
+// whether it is megamorphic, both from ICKinds' one byte where the tables
+// have C, as a stamped read asks.
+func (c *Compiler) icInfo(C int) (kind int, mega bool) {
+	if C < len(c.t.ICKinds) && C < len(c.t.SiteKeys) {
+		b := c.t.ICKinds[C]
+		return int(b &^ 0x80), b&0x80 != 0
+	}
+	_, mega = c.siteKey(C)
+	return c.icKind(C), mega
 }
 
 // hasSiteKeys reports whether the template gives its sites' keys, by
@@ -1646,22 +1758,21 @@ func megaIndex(op bytecode.ROp) int {
 
 // A stub is a piece of cold code of one site that a compile makes many
 // of, kept as data rather than as a closure, which the compile would
-// allocate for each (later).
+// allocate for each (later). Packed into 24 bytes: stubLea stores its
+// signed offset in imm.
 type stub struct {
-	kind uint8
-	x    XReg
-	op   bytecode.ROp
-	// at, back and to are labels, 32 bits each (Label's at, back and to):
-	// a stub 32 bytes.
-	at, back, to int32
-	off          int32
 	imm          uint64
+	at, back, to int32
+	kind         uint8
+	x            XReg
+	op           bytecode.ROp
 }
 
-// stubAt, stubBack and stubTo are a stub's labels.
+// stubAt, stubBack, stubTo and stubOff are a stub's labels and offset.
 func (s *stub) stubAt() Label   { return Label(s.at) }
 func (s *stub) stubBack() Label { return Label(s.back) }
 func (s *stub) stubTo() Label   { return Label(s.to) }
+func (s *stub) stubOff() int32  { return int32(s.imm) }
 
 // The stubs' kinds.
 const (
@@ -1723,53 +1834,48 @@ const missHandlerBits = 10
 // the top of what the word holds.
 const missMegaSlot = 1<<missHandlerBits - len(MegaOps)
 
-// descOf is the label of the write-back descriptor of snap's dirty slots,
-// or -1 where none is: for each cache register, the slot it holds dirty
-// plus one, or 0, a 16-bit word. Descriptors are shared by every block
-// that has the same.
-func (c *Compiler) descOf(snap []centry) Label {
-	var d [len(cacheRegs)]uint16
-	any := false
-	for _, e := range snap {
-		if e.dirty {
-			d[e.x-cacheRegs[0]] = e.slot + 1
-			c.wbRegs = max(c.wbRegs, int(e.x-cacheRegs[0])+1)
-			any = true
-		}
+// spillForDirty is the misses' way into their handlers that writes the
+// cache's dirty slots first (spillRoutine), deduplicated directly by the
+// incrementally maintained 3-word write-back descriptor (c.cache.dw), or
+// the clean spillRoutine where no slot is dirty.
+func (c *Compiler) spillForDirty() Label {
+	dirty := c.cache.dirty
+	if dirty == 0 {
+		return c.spillRoutine(false)
 	}
-	if !any {
-		return -1
+	n := 16 - bits.LeadingZeros16(dirty)
+	if n > c.wbRegs {
+		c.wbRegs = n
 	}
 	if c.wbLaid && !c.blob {
 		panic("baseline: a write-back descriptor asked for after the routine was laid")
 	}
-	if c.lastDesc.l >= 0 && d == c.lastDesc.d {
+	w0, w1, w2 := c.cache.dw[0], c.cache.dw[1], c.cache.dw[2]
+	if c.lastDesc.l >= 0 && w0 == c.lastDesc.w0 && w1 == c.lastDesc.w1 && w2 == c.lastDesc.w2 {
 		return c.lastDesc.l
 	}
-	hd := descHash(&d)
-	if l, ok := c.descs.get(d, hd); ok {
-		c.lastDesc.d, c.lastDesc.l = d, l
+	hd := descHash(w0, w1, w2)
+	if l, ok := c.descs.get(w0, w1, w2, hd); ok {
+		c.lastDesc.w0, c.lastDesc.w1, c.lastDesc.w2, c.lastDesc.l = w0, w1, w2, l
 		return l
 	}
-	l := c.a.NewLabel()
-	c.descs.put(d, hd, l)
-	c.lastDesc.d, c.lastDesc.l = d, l
-	n := 0
-	for i, s := range d {
-		if s != 0 {
-			n = i + 1
-		}
-	}
-	c.descList = append(zone.Grow(&c.z, c.descList, 1), descWords{l: l, d: d, n: uint16(n)})
+	l0 := c.a.NewLabels(2)
+	desc, l := l0, l0+1
+	c.descs.put(w0, w1, w2, hd, l)
+	c.lastDesc.w0, c.lastDesc.w1, c.lastDesc.w2, c.lastDesc.l = w0, w1, w2, l
+	c.descList = append(zone.Grow(&c.z, c.descList, 1), descWords{l: desc, w0: w0, w1: w1, w2: w2, n: uint16(n)})
+	spill := c.spillRoutine(true)
+	c.laterK(coldItem{f: ckSpillOf, l: [5]int32{int32(l), int32(desc), int32(spill)}})
 	return l
 }
 
-// descWords is a write-back descriptor (descOf) and its label, laid with
+// descWords is a write-back descriptor (spillForDirty) and its label, laid with
 // the compile's data (layDescs).
 type descWords struct {
-	l Label
-	d [len(cacheRegs)]uint16
-	n uint16
+	_          [0]func()
+	l          Label
+	w0, w1, w2 uint64
+	n          uint16
 }
 
 // layDescs lays the compile's write-back descriptors.
@@ -1779,14 +1885,18 @@ type descWords struct {
 // last named, the write-back routine's bound: the registers past it are
 // not looked at.
 func (c *Compiler) layDescs() {
+	if c.t.Room == nil {
+		if n := len(c.descList); n != 0 {
+			c.a.Ensure(n*32, 0, 0)
+		}
+		for _, e := range c.descList {
+			c.words(e.l, e.w0, e.w1, e.w2, 2*uint64(e.n))
+		}
+		return
+	}
 	for _, e := range c.descList {
 		c.ensure()
-		var q [len(e.d)/4 + 1]uint64
-		for i := range len(e.d) / 4 {
-			q[i] = uint64(e.d[4*i]) | uint64(e.d[4*i+1])<<16 | uint64(e.d[4*i+2])<<32 | uint64(e.d[4*i+3])<<48
-		}
-		q[len(q)-1] = 2 * uint64(e.n)
-		c.words(e.l, q[:]...)
+		c.words(e.l, e.w0, e.w1, e.w2, 2*uint64(e.n))
 	}
 }
 
@@ -1794,7 +1904,7 @@ func (c *Compiler) layDescs() {
 const descCount = int32(2 * len(cacheRegs))
 
 // wbRoutine is the compile's shared write-back of the slots the
-// descriptor at RDX names (descOf), on at R14 after it: each register's
+// descriptor at RDX names (spillForDirty), on at R14 after it: each register's
 // number to its slot, a NaN made the canonical one, then each slot's
 // pointer word cleared, by the barrier's routine while the collector
 // marks (layWB).
@@ -1806,38 +1916,40 @@ func (c *Compiler) wbRoutine() Label {
 	return c.wb
 }
 
-// loadKey is a key of the slots a snapshot's entries load and their
-// registers, in order.
-type loadKey struct {
-	n    uint8
-	x    [len(cacheRegs)]uint8
-	slot [len(cacheRegs)]uint16
+// loadDoneRoutine returns the loaders' terminal jump routine.
+func (c *Compiler) loadDoneRoutine() Label {
+	if c.loadDone < 0 && !c.sharedRoutine(&c.loadDone, rLoadDone) {
+		c.loadDone = c.a.NewLabel()
+		c.laterK(coldItem{f: ckLoadDone, l: [5]int32{int32(c.loadDone)}})
+	}
+	return c.loadDone
 }
 
-// hash is a hash of k, for the loaders' table.
-func (k *loadKey) hash() uint32 {
-	h := uint64(k.n)
-	for i := range k.n {
-		h = h*0x100000001B3 ^ uint64(k.x[i])<<16 ^ uint64(k.slot[i])
+// loaderStep returns the shared loader routine that loads slot into register x
+// and jumps to next (the routine for the prefix before it). Each step is keyed
+// by (next<<24 | x<<16 | slot) in the uint64 trie table c.loaders.
+func (c *Compiler) loaderStep(next Label, x XReg, slot uint16) Label {
+	key := uint64(uint32(next))<<24 | uint64(x)<<16 | uint64(slot)
+	if c.lastLoad.l >= 0 && key == c.lastLoad.key {
+		return c.lastLoad.l
 	}
+	hk := hash64(key)
+	if l, ok := c.loaders.get(key, hk); ok {
+		c.lastLoad.key, c.lastLoad.l = key, l
+		return l
+	}
+	l := c.a.NewLabel()
+	c.loaders.put(key, hk, l)
+	c.lastLoad.key, c.lastLoad.l = key, l
+	fail := c.loadFailRoutine()
+	c.laterK(coldItem{f: ckLoader, l: [5]int32{int32(l), int32(fail), int32(next)}, r: [2]uint16{slot}, x: x})
+	return l
+}
+
+// descHash is a hash of a descriptor's three packed words, for descTab.
+func descHash(w0, w1, w2 uint64) uint32 {
+	h := w0 ^ (w1 * 0x9E3779B97F4A7C15) ^ (w2 * 0xBF58476D1CE4E5B9)
 	return hash64(h)
-}
-
-// descHash is a hash of a descriptor's words, for the descriptors' table.
-func descHash(d *[len(cacheRegs)]uint16) uint32 {
-	h := uint64(0)
-	for _, w := range d {
-		h = h*0x100000001B3 ^ uint64(w)
-	}
-	return hash64(h)
-}
-
-func loadKeyOf(snap []centry) loadKey {
-	k := loadKey{n: uint8(len(snap))}
-	for i, e := range snap {
-		k.x[i], k.slot[i] = uint8(e.x), e.slot
-	}
-	return k
 }
 
 // slotOff is the window's offset of register r's number word.

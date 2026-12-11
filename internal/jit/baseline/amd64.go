@@ -204,15 +204,19 @@ func (c *Compiler) archFinish() {}
 // archCode is the assembler's code, Finish's (the assembler's own).
 func (c *Compiler) archCode() ([]byte, error) { return c.a.Finish() }
 
+// archBytesPerInsn is the code bytes reserved per instruction on amd64:
+// enough for dense global/index functions (Mandreel averages ~215 B/i,
+// peaking near 255 B/i) so batch reservations and assembler buffers do
+// not spill or zone-grow on first runs.
+const archBytesPerInsn = 256
+
 // archReserve makes the assembler's buffers ready for n instructions'
-// code (reserve): 192 bytes, 12 labels and 14 fixups an instruction,
-// above the most a large function of the suites needs (171 bytes, 9
-// labels and 11 fixups), and a function's headroom past a piece's --
-// 1,024 bytes, 64 labels and 64 fixups -- for a small one, whose few
-// instructions can need more each than a large function's average:
-// with them, no compile of the V8 suite grows its buffers in the zone.
+// code (reserve): archBytesPerInsn bytes, 12 labels and 14 fixups an
+// instruction, and a function's headroom past a piece's -- 1,024 bytes,
+// 64 labels and 64 fixups -- for a small one, whose few instructions can
+// need more each than a large function's average.
 func (c *Compiler) archReserve(n int) {
-	need := 192*n + pieceBytes + 1024
+	need := archBytesPerInsn*n + pieceBytes + 1024
 	if d := c.into; d != nil && cap(*d)-len(*d) >= need {
 		// The code made in the room CompileInto's buffer has.
 		c.a.ReserveInto(&c.z, (*d)[len(*d):len(*d)], 12*n+pieceLabels+64, 14*n+pieceFixups+64)
@@ -297,6 +301,7 @@ func init() {
 	coldFns[ckDictMissRoutine] = (*Compiler).layDictMissRoutine
 	coldFns[ckDictWriteMissRoutine] = (*Compiler).layDictWriteMissRoutine
 	coldFns[ckDictHolder] = (*Compiler).layDictHolder
+	coldFns[ckEpochs] = (*Compiler).layEpochs
 }
 
 // archRelease lets go of what the architecture's state holds of the zone.

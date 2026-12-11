@@ -52,7 +52,7 @@ func (c *Compiler) writeBack(snap []centry) {
 		a.Load(x6, rgs, off)
 		a.Cbnz(x6, clr, true)
 		a.Bind(back)
-		c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(clear), off: off})
+		c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(clear), imm: uint64(uint32(off))})
 	}
 }
 

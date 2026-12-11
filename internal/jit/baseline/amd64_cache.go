@@ -41,7 +41,7 @@ func (c *Compiler) writeBack(snap []centry) {
 		a.CmpMemImm8(R12, off, 0)
 		a.Jcc(CondNE, clr)
 		a.Bind(back)
-		c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(clear), off: off})
+		c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(clear), imm: uint64(uint32(off))})
 	}
 }
 

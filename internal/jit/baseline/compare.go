@@ -30,7 +30,7 @@ func (c *Compiler) goCompareOK(w bytecode.RInstr) bool {
 func (c *Compiler) goCompareMiss(pc int, w bytecode.RInstr) Label {
 	a := &c.a
 	l := a.NewLabel()
-	c.laterK(coldItem{f: ckGoCompareMiss, l: labs(l), pc: int32(pc), w: w, s: c.snapRef()})
+	c.laterK(coldItem{f: ckGoCompareMiss, l: [5]int32{int32(l)}, pc: int32(pc), w: w, n: c.snapRef()})
 	return l
 }
 
@@ -52,7 +52,7 @@ func (c *Compiler) bigUpvalOK(pc int, w bytecode.RInstr) (bcond, bool) {
 func (c *Compiler) layGoCompareMiss(k *coldItem) {
 	c.a.Bind(k.lab(0))
 	c.count(c.t.Misses, k.w.Op())
-	c.writeBack(c.snapOf(k.s))
+	c.writeBack(c.snapOf(k.n))
 	c.bigToHandler(int(k.pc), k.w)
 	c.goCompare(int(k.pc), k.w, true)
 }

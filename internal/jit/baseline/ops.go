@@ -376,12 +376,12 @@ func (c *Compiler) latticeSet(pc int, bits uint8) bool {
 func (c *Compiler) backTo(target int) Label {
 	h := c.headOf(target)
 	if h == nil || !h.bound || h.ep && !c.cache.ep {
-		return c.labels[target]
+		return c.pcLabel(target)
 	}
 	for _, e := range c.snapOf(h.regs) {
 		i := c.cache.find(e.slot)
 		if i < 0 || c.cache.e[i].x != e.x {
-			return c.labels[target]
+			return c.pcLabel(target)
 		}
 	}
 	return h.body

@@ -95,3 +95,80 @@ func hash64(v uint64) uint32 {
 	v *= 0x9E3779B97F4A7C15
 	return uint32(v >> 32)
 }
+
+// descTab is an ltab keyed by three uint64 words (a packed write-back
+// descriptor): comparing the three words directly avoids memeqbody and a
+// generated array equality function.
+type descTab struct {
+	_     [0]func()
+	slots []descSlot
+	gen   uint32
+	n     int
+	z     *zone.Zone
+}
+
+type descSlot struct {
+	_          [0]func()
+	w0, w1, w2 uint64
+	h          uint32
+	gen        uint32
+	l          Label
+}
+
+func (t *descTab) reset(z *zone.Zone) {
+	t.z = z
+	t.gen++
+	t.n = 0
+	if t.gen == 0 {
+		clear(t.slots)
+		t.gen = 1
+	}
+}
+
+func (t *descTab) get(w0, w1, w2 uint64, h uint32) (Label, bool) {
+	if len(t.slots) == 0 {
+		return -1, false
+	}
+	mask := uint32(len(t.slots) - 1)
+	for i := h & mask; ; i = (i + 1) & mask {
+		s := &t.slots[i]
+		if s.gen != t.gen {
+			return -1, false
+		}
+		if s.h == h && s.w0 == w0 && s.w1 == w1 && s.w2 == w2 {
+			return s.l, true
+		}
+	}
+}
+
+func (t *descTab) put(w0, w1, w2 uint64, h uint32, l Label) {
+	if 2*(t.n+1) > len(t.slots) {
+		t.grow()
+	}
+	t.place(descSlot{w0: w0, w1: w1, w2: w2, h: h, gen: t.gen, l: l})
+	t.n++
+}
+
+func (t *descTab) place(s descSlot) {
+	mask := uint32(len(t.slots) - 1)
+	i := s.h & mask
+	for t.slots[i].gen == t.gen {
+		i = (i + 1) & mask
+	}
+	t.slots[i] = s
+}
+
+func (t *descTab) grow() {
+	old := t.slots
+	n := max(64, 2*len(old))
+	t.slots = zone.Alloc[descSlot](t.z, n)[:n]
+	clear(t.slots)
+	if t.gen == 0 {
+		t.gen = 1
+	}
+	for _, s := range old {
+		if s.gen == t.gen {
+			t.place(s)
+		}
+	}
+}

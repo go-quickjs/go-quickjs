@@ -66,20 +66,6 @@ func (c *Compiler) epochsFind() {
 	a.Store(RDI, l.CtxFV, RCX)
 }
 
-// epochsAt puts in r the running template's global sites' epochs' base:
-// the context's word where the block has found it, else found and kept
-// there.
-func (c *Compiler) epochsAt(r Reg) {
-	if c.cache.ep {
-		c.a.Load(r, RDI, c.l.CtxFV)
-		return
-	}
-	c.epochsHold()
-	if r != RCX {
-		c.a.MovRR(r, RCX)
-	}
-}
-
 // countAt puts in r the address of the count at byte off of the template's
 // counts (countOff): the running template's, in shared code.
 func (c *Compiler) countAt(r Reg, off uint64) {
@@ -118,7 +104,7 @@ func (c *Compiler) mod(pc int, w bytecode.RInstr) bool {
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
 	xc := c.num(w.C(), miss)
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb, xc}, false)
+	c.latticeGuard2(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, xc)
 	// The dividend: an int32, its sign bit clear (no -0).
 	a.MovQFromX(R9, xb)
 	a.Op(Test, R9, R9, true)
@@ -483,7 +469,7 @@ func (c *Compiler) postStep(pc int, w bytecode.RInstr, inc bool) bool {
 	c.room(3)
 	miss := c.miss(pc, w)
 	xb := c.num(B, miss)
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
+	c.latticeGuard1(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, false)
 	canon := c.canon(B)
 	a.MovImm(RAX, 1)
 	a.Cvtsi2sd(1, RAX, true)
@@ -516,12 +502,12 @@ func (c *Compiler) arithInt32(pc int, w bytecode.RInstr, op fop, imm bool) bool 
 	xb := c.num(w.B(), miss)
 	var xc XReg = 1
 	if imm {
-		c.latticeGuard(pc, c.l.LatticeInt32, []XReg{xb}, true)
+		c.latticeGuard1(pc, c.l.LatticeInt32, xb, true)
 		a.MovImm(RAX, uint64(int64(w.SC())))
 		a.Cvtsi2sd(1, RAX, true)
 	} else {
 		xc = c.num(w.C(), miss)
-		c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, xc)
 	}
 	a.SSEOp(MovAPD, 0, xb)
 	a.SSEOp(op.sse(), 0, xc)
@@ -532,25 +518,43 @@ func (c *Compiler) arithInt32(pc int, w bytecode.RInstr, op fop, imm bool) bool 
 	return true
 }
 
-// latticeGuard records, where the instruction at pc's lattice byte had
-// none of bits when compiled, the kinds of the numbers xs (and of an
-// int32 immediate where imm) as the feedback dispatcher records them:
-// a test of the byte, which once set stays so, and the learning out of
-// line. Where the byte had some, nothing: the dispatcher would record
-// nothing more for numbers either.
-func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
+// latticeGuard1 records x0's kind (and an int32 immediate where imm) when
+// pc's lattice byte has none of bits yet; the common already-recorded check
+// stays inline without constructing a slice.
+func (c *Compiler) latticeGuard1(pc int, bits uint8, x0 XReg, imm bool) {
 	if c.latticeSet(pc, bits) {
 		return
 	}
+	c.emitLatticeGuard(pc, bits, x0, 0, 1, imm)
+}
+
+// latticeGuard2 records x0 and x1's kinds when pc's lattice byte has none of
+// bits yet.
+func (c *Compiler) latticeGuard2(pc int, bits uint8, x0, x1 XReg) {
+	if c.latticeSet(pc, bits) {
+		return
+	}
+	c.emitLatticeGuard(pc, bits, x0, x1, 2, false)
+}
+
+// emitLatticeGuard emits the lattice test and queues ckLearn out of line.
+//
+//go:noinline
+func (c *Compiler) emitLatticeGuard(pc int, bits uint8, x0, x1 XReg, n uint64, imm bool) {
 	a := &c.a
-	learn, back := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	learn, back := l0, l0+1
 	c.latticeAt(RCX, pc)
 	a.TestMem8(RCX, 0, bits)
 	a.Jcc(CondE, learn)
 	a.Bind(back)
-	k := coldItem{f: ckLearn, l: labs(learn, back, -1, -1), n: uint64(len(xs))}
-	for i, x := range xs {
-		k.l[2+i] = int32(c.learnRoutine(x))
+	k := coldItem{
+		f: ckLearn,
+		l: [5]int32{int32(learn), int32(back), int32(c.learnRoutine(x0)), -1},
+		n: n,
+	}
+	if n == 2 {
+		k.l[3] = int32(c.learnRoutine(x1))
 	}
 	if imm {
 		k.r[0] = 1
@@ -564,10 +568,45 @@ func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
 func (c *Compiler) layLearn(k *coldItem) {
 	a := &c.a
 	a.Bind(k.lab(0))
-	for i := range int(k.n) {
+	n := int(k.n)
+	if k.r[0] == 0 && n > 0 {
+		for i := range n - 1 {
+			next := a.NewLabel()
+			to := k.lab(2 + i)
+			if id := c.routineOf(to); id >= 0 {
+				if off, ok := c.ctxRoutine(id); ok {
+					a.EmitStubLink(next, off)
+					a.Bind(next)
+					continue
+				}
+			}
+			a.LeaLabel(R14, next)
+			c.jmpTo(to)
+			a.Bind(next)
+		}
+		to := k.lab(2 + n - 1)
+		if id := c.routineOf(to); id >= 0 {
+			if off, ok := c.ctxRoutine(id); ok {
+				a.EmitStubLink(k.lab(1), off)
+				return
+			}
+		}
+		a.LeaLabel(R14, k.lab(1))
+		c.jmpTo(to)
+		return
+	}
+	for i := range n {
 		next := a.NewLabel()
+		to := k.lab(2 + i)
+		if id := c.routineOf(to); id >= 0 {
+			if off, ok := c.ctxRoutine(id); ok {
+				a.EmitStubLink(next, off)
+				a.Bind(next)
+				continue
+			}
+		}
 		a.LeaLabel(R14, next)
-		c.jmpTo(k.lab(2 + i))
+		c.jmpTo(to)
 		a.Bind(next)
 	}
 	if k.r[0] != 0 {
@@ -615,9 +654,9 @@ func (c *Compiler) arith(pc int, w bytecode.RInstr, op fop, operand int) bool {
 	var xc XReg = 1
 	if operand == 0 {
 		xc = c.num(w.C(), miss)
-		c.latticeGuard(pc, bits, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, bits, xb, xc)
 	} else {
-		c.latticeGuard(pc, bits, []XReg{xb}, operand == 1)
+		c.latticeGuard1(pc, bits, xb, operand == 1)
 	}
 	switch operand {
 	case 0:
@@ -636,9 +675,7 @@ func (c *Compiler) arith(pc int, w bytecode.RInstr, op fop, operand int) bool {
 	// depends on rather than on X0's value from the loop's turn before:
 	// a sum written straight to its register made loop_sum's chain of
 	// dependences a turn long, a third slower.
-	a.SSEOp(MovAPD, 0, xb)
-	a.SSEOp(op.sse(), 0, xc)
-	a.SSEOp(MovAPD, xa, 0)
+	a.EmitArith(op.sse(), xa, xb, xc)
 	c.stats.Owned++
 	return true
 }
@@ -657,7 +694,7 @@ func (c *Compiler) negate(pc int, w bytecode.RInstr) bool {
 	// at a first run, a negation had recorded none, and code compiled from
 	// the lattice met no number there -- Box2D's TimeOfImpact, its
 	// callers' calls entering its baseline code, compiled four times more.
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
+	c.latticeGuard1(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, false)
 	a.MovImm(RAX, 1<<63)
 	a.MovQToX(1, RAX)
 	a.SSEOp(MovAPD, 0, xb)
@@ -681,10 +718,10 @@ func (c *Compiler) bitwise(pc int, w bytecode.RInstr, k bitOp) bool {
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
 	if k.imm {
-		c.latticeGuard(pc, bits, []XReg{xb}, true)
+		c.latticeGuard1(pc, bits, xb, true)
 	} else {
 		xc := c.num(w.C(), miss)
-		c.latticeGuard(pc, bits, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, bits, xb, xc)
 		c.toInt32(RCX, xc)
 	}
 	c.toInt32(RAX, xb)
@@ -898,6 +935,10 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 	}
 	c.cache.drop(A)
 	if c.t.Shared {
+		if c.loadConstSharedStamped(A, i) {
+			c.stats.Owned++
+			return true
+		}
 		c.ccElem(RCX, c.l.CCConsts, 16*uint64(i))
 	} else {
 		a.MovAddr(RCX, uint64(c.t.ConstsAddr)+16*uint64(i))
@@ -933,9 +974,9 @@ func (c *Compiler) cmp(pc int, w bytecode.RInstr, imm, swap bool, cond bcond) bo
 	var xb XReg = 1
 	if !imm {
 		xb = c.num(w.B(), miss)
-		c.latticeGuard(pc, bits, []XReg{xa, xb}, false)
+		c.latticeGuard2(pc, bits, xa, xb)
 	} else {
-		c.latticeGuard(pc, bits, []XReg{xa}, true)
+		c.latticeGuard1(pc, bits, xa, true)
 	}
 	// The block ends at the branch: its slots written back, which the
 	// compare's flags must follow, the registers kept for a loop's back
@@ -983,9 +1024,9 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond bcond, 
 	}
 	if target > pc {
 		if cond == bcAlways {
-			a.Jmp(c.labels[target])
+			a.Jmp(c.pcLabel(target))
 		} else {
-			a.Jcc(cond.cc(), c.labels[target])
+			a.Jcc(cond.cc(), c.pcLabel(target))
 		}
 		return
 	}
@@ -1040,28 +1081,32 @@ func (c *Compiler) laySpent(k *coldItem) {
 func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 	a := &c.a
 	c.endBlock()
-	isNum, yes, no := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	slow := a.NewLabel()
-	a.Load(R9, R12, slotOff(w.A()))
-	a.Op(Cmp, R9, R10, true)
-	c.jccNear(CondB, isNum)
-	a.MovImm(R8, c.l.TrueWord)
-	a.Op(Cmp, R9, R8, true)
-	c.jccNear(CondE, yes)
-	for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
-		a.MovImm(R8, falsy)
+	l0 := a.NewLabels(2)
+	slow, no := l0, l0+1
+	if !c.truthStamped(w.A(), slow, no) {
+		l1 := a.NewLabels(2)
+		isNum, yes := l1, l1+1
+		a.Load(R9, R12, slotOff(w.A()))
+		a.Op(Cmp, R9, R10, true)
+		c.jccNear(CondB, isNum)
+		a.MovImm(R8, c.l.TrueWord)
 		a.Op(Cmp, R9, R8, true)
+		c.jccNear(CondE, yes)
+		for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
+			a.MovImm(R8, falsy)
+			a.Op(Cmp, R9, R8, true)
+			c.jccNear(CondE, no)
+		}
+		a.Jmp(slow)
+		a.Bind(isNum)
+		// A number: truthy where neither zero nor NaN.
+		a.MovQToX(0, R9)
+		a.SSEOp(XorPD, 1, 1)
+		a.SSEOp(UcomiSD, 0, 1)
+		c.jccNear(CondP, no)
 		c.jccNear(CondE, no)
+		a.Bind(yes)
 	}
-	a.Jmp(slow)
-	a.Bind(isNum)
-	// A number: truthy where neither zero nor NaN.
-	a.MovQToX(0, R9)
-	a.SSEOp(XorPD, 1, 1)
-	a.SSEOp(UcomiSD, 0, 1)
-	c.jccNear(CondP, no)
-	c.jccNear(CondE, no)
-	a.Bind(yes)
 	target := pc + 1 + int(int32(w.BC()))
 	next := a.NewLabel()
 	if when {
@@ -1073,7 +1118,7 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 		c.jump(pc, w, target, bcAlways)
 	}
 	a.Bind(next)
-	c.laterK(coldItem{f: ckToHandler, l: labs(slow), pc: int32(pc), w: w})
+	c.laterK(coldItem{f: ckToHandler, l: [5]int32{int32(slow)}, pc: int32(pc), w: w})
 	c.stats.Owned++
 	return true
 }
@@ -1123,7 +1168,8 @@ func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
 // in R9 and its pointer word in R8, as storeValue stores one.
 func (c *Compiler) storeNumPtr(A uint16) {
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	baseOff := slotOff(A)
 	if a.Sized {
 		// The same bytes as the calls below, encoded at once
@@ -1186,15 +1232,33 @@ func (c *Compiler) icEntry(C int) {
 // globalSlot puts in RCX the address of the global slot site C remembers
 // while the global epoch is the site's, as get_global's and set_global's
 // handlers find it; anything else goes to miss.
-func (c *Compiler) globalSlot(C int, miss Label) {
+func (c *Compiler) globalSlot(pc, C int, miss Label) {
 	a := &c.a
 	l := c.l
 	if c.t.Shared {
-		// The running template's epochs, and the global epoch past one,
-		// as the block found them.
-		c.epochsAt(RCX)
-		a.Load(RSI, RDI, l.CtxEpochNext)
-		a.CmpMem(RSI, RCX, int32(8*C), true)
+		if c.cache.ep {
+			a.Load(RCX, RDI, l.CtxFV)
+			a.Load(RSI, RDI, l.CtxEpochNext)
+			a.CmpMem(RSI, RCX, int32(8*C), true)
+			if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+				c.cache.ep = false
+			}
+		} else if last := c.lastGlobalInBlock(pc); last > pc {
+			// Hold epochs across the remaining global ops in this block;
+			// epochsHold leaves RSI = globalEpoch+1 and RCX = CCEpochs.
+			c.epochsHold()
+			c.cache.epLast = int32(last)
+			a.CmpMem(RSI, RCX, int32(8*C), true)
+		} else {
+			// Last (or only) global op in this block: check directly without
+			// setting cache.ep so subsequent instructions need no entry stubs.
+			a.Load(RSI, RDI, l.CtxEpoch)
+			a.Load(RSI, RSI, 0)
+			a.OpImm(Add, RSI, 1, true)
+			a.Load(RCX, RDI, l.CtxCC)
+			a.Load(RCX, RCX, l.CCEpochs)
+			a.CmpMem(RSI, RCX, int32(8*C), true)
+		}
 	} else {
 		a.Load(RSI, RDI, l.CtxEpoch)
 		a.Load(RSI, RSI, 0)
@@ -1222,7 +1286,11 @@ func (c *Compiler) setGlobal(pc int, w bytecode.RInstr) bool {
 		return false
 	}
 	miss := c.miss(pc, w)
-	c.globalSlot(C, miss)
+	if c.t.Shared && c.setGlobalSharedStamped(pc, w.A(), C, miss) {
+		c.stats.Owned++
+		return true
+	}
+	c.globalSlot(pc, C, miss)
 	c.valueOf(w.A())
 	c.a.MovRR(RAX, RCX)
 	c.storeAt()
@@ -1242,11 +1310,16 @@ func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 	}
 	A := w.A()
 	miss := c.miss(pc, w)
-	if c.getGlobalStamped(A, C, miss) {
+	if c.t.Shared {
+		if c.getGlobalSharedStamped(pc, A, C, miss) {
+			c.stats.Owned++
+			return true
+		}
+	} else if c.getGlobalStamped(A, C, miss) {
 		c.stats.Owned++
 		return true
 	}
-	c.globalSlot(C, miss)
+	c.globalSlot(pc, C, miss)
 	a.Load(R9, RCX, 0)
 	c.cache.drop(A)
 	c.storeValue(A, 8, RCX)
@@ -1315,7 +1388,8 @@ func (c *Compiler) valueOf(r uint16) {
 // handlers store one.
 func (c *Compiler) storeAt() {
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	a.Store(RAX, 0, R9)
 	TestMarking(a)
 	a.Jcc(CondNE, marking)
@@ -1653,8 +1727,8 @@ func (c *Compiler) layDictHolder(k *coldItem) {
 // setPropOther is a write's other case where the site writes an array's
 // length or has met many shapes (setProp); the shared cache's miss is
 // goMiss where it is not -1 (prop.go).
-func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
-	k := coldItem{f: ckSetPropOther, l: labs(other, store, miss, goMiss, after, routine), r: [2]uint16{B}, x: hx, n: uint64(key)}
+func (c *Compiler) setPropOther(other, store, miss, goMiss, after, _ Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
+	k := coldItem{f: ckSetPropOther, l: [5]int32{int32(other), int32(store), int32(miss), int32(goMiss), int32(after)}, r: [2]uint16{B}, x: hx, n: uint64(key)}
 	if held {
 		k.b |= 1
 	}
@@ -1710,14 +1784,14 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	if bound != 1 {
 		// A bound that is no number: on at the partner, the step made.
 		cont := a.NewLabel()
-		c.laterK(coldItem{f: ckStepBound, l: labs(cont), pc: int32(pc), s: c.snapRef()})
+		c.laterK(coldItem{f: ckStepBound, l: [5]int32{int32(cont)}, pc: int32(pc), n: c.snapRef()})
 		xb = c.num(w.B(), cont)
 	}
 	// The partner's byte, of the counter stepped and the bound.
 	if bound == 1 {
-		c.latticeGuard(pc+1, bits, []XReg{xd}, true)
+		c.latticeGuard1(pc+1, bits, xd, true)
 	} else {
-		c.latticeGuard(pc+1, bits, []XReg{xd, xb}, false)
+		c.latticeGuard2(pc+1, bits, xd, xb)
 	}
 	c.flush()
 	if bound == 1 {
@@ -1733,7 +1807,7 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	// own handler compare and leave the check to Go, the step made.
 	c.jumpSpent(pc, w, pc+1+int(w.SC()), cond, pc+1)
 	c.cache.reset()
-	a.Jmp(c.labels[pc+2])
+	a.Jmp(c.pcLabel(pc + 2))
 	c.stats.Owned++
 	return true
 }
@@ -1763,7 +1837,7 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	a.CmpMemImm8(R12, slotOff(A)+8, 0)
 	a.Jcc(CondNE, clr)
 	a.Bind(back)
-	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
+	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), imm: uint64(uint32(slotOff(A) + 8))})
 }
 
 // equality is ==, !=, === or !== that branches, of two numbers -- equal
@@ -1781,7 +1855,8 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		miss = c.goCompareMiss(pc, w)
 	}
 	A, B := w.A(), w.B()
-	yes, no := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(3)
+	yes, no, next := l0, l0+1, l0+2
 	ia, ib := c.cache.find(A), -1
 	if !imm {
 		ib = c.cache.find(B)
@@ -1813,8 +1888,11 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		c.jccNear(CondP, no)
 		c.jccNear(CondNE, no)
 		c.jmpNear(yes)
+	} else if ia < 0 && ib < 0 && c.equalityStamped(loose, A, B, yes, no, miss) {
+		// Stamped uncached equality path.
 	} else {
-		words, objs := a.NewLabel(), a.NewLabel()
+		l1 := a.NewLabels(2)
+		words, objs := l1, l1+1
 		c.valueOf(A)
 		a.MovRR(RDX, R9)
 		a.MovRR(RSI, R8)
@@ -1863,7 +1941,6 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		c.jmpNear(no)
 	}
 	target := pc + 1 + int(w.SC())
-	next := a.NewLabel()
 	if eq {
 		a.Bind(yes)
 		c.jump(pc, w, target, bcAlways)
@@ -1968,7 +2045,8 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	} else {
 		c.index(RCX, xc, miss)
 	}
-	other, merge := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	other, merge := l0, l0+1
 	// A typed array's element: the compile's typed read, which records
 	// the typed array in the site's element lattice as the dispatcher
 	// does, on at merge with the element's number in R9 and RCX a zero
@@ -1981,7 +2059,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		zero = c.zeroWords()
 	}
 	routine := c.typedRoutine()
-	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, pc: int32(pc)}
+	k := coldItem{f: ckIndexTyped, l: [5]int32{int32(other), int32(merge), int32(miss), int32(zero), int32(routine)}, b: kind << 1, pc: int32(pc)}
 	if inline {
 		k.b |= 1
 	}
@@ -2007,12 +2085,13 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	}
 	if c.t.Lattice[pc]&l.ElemArray == 0 {
 		// An Array read, recorded as the feedback dispatcher records it.
-		learn, back := a.NewLabel(), a.NewLabel()
+		ll := a.NewLabels(2)
+		learn, back := ll, ll+1
 		c.latticeAt(RDX, pc)
 		a.TestMem8(RDX, 0, l.ElemArray)
 		a.Jcc(CondE, learn)
 		a.Bind(back)
-		c.laterK(coldItem{f: ckIndexLearn, l: labs(learn, back)})
+		c.laterK(coldItem{f: ckIndexLearn, l: [5]int32{int32(learn), int32(back)}})
 	}
 	c.cache.drop(A)
 	a.Bind(merge)
@@ -2070,7 +2149,8 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	} else {
 		c.index(RCX, xb, miss)
 	}
-	other, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(5)
+	other, done, past, store, hole := l0, l0+1, l0+2, l0+3, l0+4
 	if pc < len(c.t.Lattice) && c.t.Lattice[pc]&l.ElemWroteTyped != 0 {
 		// A site that has stored to typed arrays: theirs first, which
 		// the elements' checks and the append's would only send on.
@@ -2078,22 +2158,22 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
 		a.Jcc(CondE, other)
 	}
-	a.LoadU16(RDX, RSI, l.ObjFlags)
-	a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagShared|l.FlagExt), false)
-	a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
-	a.Jcc(CondNE, other)
-	past, store := a.NewLabel(), a.NewLabel()
-	a.CmpMem(RCX, RSI, l.ObjSize+8, true)
-	a.Jcc(CondAE, past)
-	a.ShiftImm(Shl, RCX, 4, true)
-	a.AddMem(RCX, RSI, l.ObjSize)
-	a.MovImm(RDX, l.HoleWord)
-	a.CmpMem(RDX, RCX, 0, true)
-	hole := a.NewLabel()
-	a.Jcc(CondE, hole)
+	if !c.setIndexArrStamped(other, past, hole) {
+		a.LoadU16(RDX, RSI, l.ObjFlags)
+		a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagShared|l.FlagExt), false)
+		a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
+		a.Jcc(CondNE, other)
+		a.CmpMem(RCX, RSI, l.ObjSize+8, true)
+		a.Jcc(CondAE, past)
+		a.ShiftImm(Shl, RCX, 4, true)
+		a.AddMem(RCX, RSI, l.ObjSize)
+		a.MovImm(RDX, l.HoleWord)
+		a.CmpMem(RDX, RCX, 0, true)
+		a.Jcc(CondE, hole)
+	}
 	// A hole: filled where nothing on the array or its chain can see the
 	// store, the compile's.
-	c.laterK(coldItem{f: ckRoutine2, l: labs(hole, store, miss, c.fillRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(hole), int32(store), int32(miss), int32(c.fillRoutine())}})
 	a.Bind(store)
 	c.valueOf(w.C())
 	a.MovRR(RAX, RCX)
@@ -2101,12 +2181,12 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	a.Bind(done)
 	// Past the elements: an append at the length, the compile's; else,
 	// as the handlers go on, a typed array's store.
-	c.laterK(coldItem{f: ckRoutine2, l: labs(past, store, other, c.appendRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(past), int32(store), int32(other), int32(c.appendRoutine())}})
 	// A typed array's element: the compile's typed store of a number,
 	// which records the kind in the site's write lattice as the feedback
 	// dispatcher records it.
 	if pc >= len(c.t.Lattice) {
-		c.laterK(coldItem{f: ckJmpTo, l: labs(other, miss)})
+		c.laterK(coldItem{f: ckJmpTo, l: [5]int32{int32(other), int32(miss)}})
 		c.stats.Owned++
 		return true
 	}
@@ -2120,7 +2200,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// written in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, true)
 	routine := c.typedStoreRoutine()
-	k := coldItem{f: ckIndexTypedStore, l: labs(other, miss, done, routine), b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
+	k := coldItem{f: ckIndexTypedStore, l: [5]int32{int32(other), int32(miss), int32(done), int32(routine)}, b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
 	if held {
 		k.b |= 1
 	}
@@ -2802,7 +2882,7 @@ func (c *Compiler) layStepEnd(k *coldItem) {
 	a.Bind(end)
 	a.MovImm(RCX, 1)
 	a.Store8(RSI, l.ItDone, RCX)
-	a.Jmp(c.labels[t])
+	a.Jmp(c.pcLabel(t))
 }
 
 // layLearnRoutine lays learnRoutine's routine of register k.x at k's label 0.
@@ -3900,10 +3980,10 @@ func (c *Compiler) layTypeofOdd(k *coldItem) {
 // back, on at the partner's, k.pc+1.
 func (c *Compiler) layStepBound(k *coldItem) {
 	a := &c.a
-	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
+	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.n)
 	a.Bind(cont)
 	c.writeBack(snap)
-	a.Jmp(c.labels[pc+1])
+	a.Jmp(c.pcLabel(pc + 1))
 }
 
 // laySetPropOther is setPropOther's case, its arguments k's labels 0 to 5, k.r[0], k.x,
@@ -3911,7 +3991,8 @@ func (c *Compiler) layStepBound(k *coldItem) {
 func (c *Compiler) laySetPropOther(k *coldItem) {
 	a := &c.a
 	l := c.l
-	other, store, miss, goMiss, after, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4), k.lab(5)
+	other, store, miss, goMiss, after := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	routine := c.setRoutine()
 	B, hx, held, key, mega := k.r[0], k.x, k.b&1 != 0, uint32(k.n), k.b&2 != 0
 	a.Bind(other)
 	if key == l.AtomLength {
@@ -3976,12 +4057,18 @@ func (c *Compiler) layIndexTyped(k *coldItem) {
 	a.Bind(other)
 	if inline {
 		generic := a.NewLabel()
-		c.typedReadInline(kind, generic)
+		c.typedReadInlineStamped(kind, generic)
 		LeaData(a, RCX, zero)
 		a.Jmp(merge)
 		a.Bind(generic)
 	}
 	c.latticeAt(R9, pc)
+	if id := c.routineOf(routine); id >= 0 {
+		if off, ok := c.ctxRoutine(id); ok {
+			a.EmitRoutine2(merge, miss, off)
+			return
+		}
+	}
 	a.LeaLabel(R14, merge)
 	a.LeaLabel(RAX, miss)
 	c.jmpTo(routine)
@@ -4026,11 +4113,17 @@ func (c *Compiler) layIndexTypedStore(k *coldItem) {
 	}
 	if inline {
 		generic := a.NewLabel()
-		c.typedWriteInline(kind, generic)
+		c.typedWriteInlineStamped(kind, generic)
 		a.Jmp(done)
 		a.Bind(generic)
 	}
 	c.latticeAt(R9, pc)
+	if id := c.routineOf(routine); id >= 0 {
+		if off, ok := c.ctxRoutine(id); ok {
+			a.EmitRoutine2(done, miss, off)
+			return
+		}
+	}
 	a.LeaLabel(R14, done)
 	a.LeaLabel(RAX, miss)
 	c.jmpTo(routine)
