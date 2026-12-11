@@ -8,6 +8,8 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // jitCrashKept is how many of a runtime's compile crashes it keeps
@@ -40,6 +42,57 @@ func (r *Runtime) JITCrashes() (int, []JITCrash) {
 		return 0, nil
 	}
 	return s.crashes, s.crashList
+}
+
+// jitSSABuild is ssa.BuildInAt on the runtime's goroutine -- a compile on
+// the spot, a build again with fewer keep cells (jitRegBuild), a
+// snapshot's miss built anew -- a panic of the build's a crash
+// (crash.Of) as its error, which the compile's refusal notes
+// (jitRefusalOf): counted, a refusal outside a test, panicked with in a
+// test's runtime. A worker's compile recovers its own
+// (workRecovering); unrecovered here, a bug of the SSA's had ended the
+// host's call.
+//
+// site names which of those it is, for the package's tests'
+// jitTestConfig's ssaCrash: jitSiteSpot, jitSiteKeeps, jitSiteMiss.
+func (r *Runtime) jitSSABuild(site int, w *ssa.Workspace, p *ir.Program, fb ssa.Feedback, at int) (f *ssa.Func, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			if _, ok := v.(jitSnapMiss); ok {
+				panic(v)
+			}
+			f, err = nil, crash.Of(v)
+		}
+	}()
+	if h := r.jitTest.ssaCrash; h != nil && h(site, false) {
+		panic("a crash of the SSA's build, a test's")
+	}
+	return ssa.BuildInAt(w, p, fb, at)
+}
+
+// The places on the runtime's goroutine that build and optimize the SSA
+// (jitSSABuild): a compile on the spot (jitRegCompile), a build again
+// with fewer keep cells (jitRegBuild), a snapshot's miss built anew
+// (jitRegInstall's).
+const (
+	jitSiteSpot = iota
+	jitSiteKeeps
+	jitSiteMiss
+)
+
+// jitSSAOptimize is ssa.Optimize of f on the runtime's goroutine, a panic
+// of its passes a crash (crash.Of) as its error, as jitSSABuild's.
+func (r *Runtime) jitSSAOptimize(site int, f *ssa.Func) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = crash.Of(v)
+		}
+	}()
+	if h := r.jitTest.ssaCrash; h != nil && h(site, true) {
+		panic("a crash of the SSA's optimization, a test's")
+	}
+	ssa.Optimize(f)
+	return nil
 }
 
 // jitRefusalOf is the refusal a compile of fn's ended in, err (jitRefused's

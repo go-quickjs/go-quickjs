@@ -3633,7 +3633,7 @@ func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.P
 	if t := mir.Timing; t != nil {
 		t.Start()
 	}
-	f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt)
+	f, err := r.jitSSABuild(jitSiteKeeps, &w.SSA, p, rf, frameAt)
 	if err != nil {
 		return rf, nil, nil, nil, err
 	}
@@ -3641,7 +3641,9 @@ func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.P
 	f.Self, f.RegCode = r.jit.regSelfTake(e), uintptr(c.code)
 	looped := jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)
-	ssa.Optimize(f)
+	if err := r.jitSSAOptimize(jitSiteKeeps, f); err != nil {
+		return rf, nil, nil, nil, err
+	}
 	jitRegLap(mir.PhaseOptimize)
 	if o := r.jitTest.ssaOptimized; o != nil {
 		o(cl.fn, f)

@@ -4,9 +4,11 @@ package vm
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 )
 
@@ -62,4 +64,147 @@ func TestJITNoteCrash(t *testing.T) {
 	}()
 	r.jitNoteCrash("optimizing", fn, crashed)
 	t.Error("a crash did not panic")
+}
+
+// jitSiteCrashForTest runs run in a runtime made by mk with the SSA's
+// build or optimization crashing at site (jitTestConfig's ssaCrash), once
+// as outside a test and once as in one: outside, the crash counted, of
+// fn's compile, its message the crash's, and the run's answer the
+// interpreter's, the function refused; in a test's runtime
+// (crashPanics), the run panicking with it.
+func jitSiteCrashForTest(t *testing.T, site int, optimize bool, fn string, mk func(t *testing.T) *Runtime, run func(t *testing.T, r *Runtime)) {
+	t.Helper()
+	for _, panics := range []bool{false, true} {
+		t.Run(map[bool]string{false: "refused", true: "panicked"}[panics], func(t *testing.T) {
+			crashed := 0
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.crashPanics = panics
+				jc.ssaCrash = func(s int, opt bool) bool {
+					if s == site && opt == optimize {
+						crashed++
+						return true
+					}
+					return false
+				}
+			})
+			r := mk(t)
+			if panics {
+				defer func() {
+					v := recover()
+					if s, ok := v.(string); !ok || !strings.Contains(s, "crashed compiling "+fn) || !strings.Contains(s, "a test's") {
+						t.Errorf("panicked with %v, want the crash of %s's compile", v, fn)
+					}
+				}()
+				run(t, r)
+				t.Fatalf("no panic: %d crashes at the site", crashed)
+			}
+			run(t, r)
+			n, list := r.JITCrashes()
+			if crashed == 0 || n != crashed || len(list) == 0 || list[0].Name != fn || !strings.Contains(list[0].Message, "a test's") {
+				t.Fatalf("%d crashes at the site, %d counted, %+v", crashed, n, list)
+			}
+		})
+	}
+}
+
+// A compile on the spot whose SSA's build or optimization crashes is a
+// crash (jitSSABuild, jitSSAOptimize): counted and the function refused,
+// or panicked with in a test's runtime -- not the end of the host's call
+// it had been.
+func TestJITCrashOnTheSpot(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, optimize := range []bool{false, true} {
+		t.Run(map[bool]string{false: "build", true: "optimize"}[optimize], func(t *testing.T) {
+			t.Parallel()
+			jitSiteCrashForTest(t, jitSiteSpot, optimize, "sum", func(t *testing.T) *Runtime {
+				r := jitRuntimeForTest(t, Config{JIT: true})
+				if _, err := r.Run(compileForTest(t, `function sum(n){let s=0;for(let i=0;i<n;i++)s+=i;return s}`)); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}, func(t *testing.T, r *Runtime) {
+				jitCallForTest(t, r, `var t = 0; for (var k = 0; k < 400; k++) t += sum(10); t`, 400*45)
+			})
+		})
+	}
+}
+
+// A function built again with no more keep cells than the context has
+// (mir.ErrKeeps, jitRegBuild) whose build again crashes is a crash: its
+// first build's refusal past the context's cells, its second's crash.
+func TestJITCrashBuildingAgain(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var b strings.Builder
+	b.WriteString("function g(x){return x+1}\nfunction f(){var c=g(0);\n")
+	for i := range abi.MaxKeeps + 20 {
+		fmt.Fprintf(&b, "let a%d=[%d];\n", i, i)
+	}
+	b.WriteString("c=g(c)")
+	for i := range abi.MaxKeeps + 20 {
+		fmt.Fprintf(&b, "+a%d[0]", i)
+	}
+	b.WriteString(";return c}\n")
+	src := b.String()
+	want := newTestRuntime(t, Config{})
+	wv, err := want.Run(compileForTest(t, src+"var t=0;for(var k=0;k<12;k++)t+=f();t"))
+	want.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, optimize := range []bool{false, true} {
+		t.Run(map[bool]string{false: "build", true: "optimize"}[optimize], func(t *testing.T) {
+			t.Parallel()
+			jitSiteCrashForTest(t, jitSiteKeeps, optimize, "f", func(t *testing.T) *Runtime {
+				r := jitRuntimeForTest(t, Config{JIT: true})
+				r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
+				if _, err := r.Run(compileForTest(t, src)); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}, func(t *testing.T, r *Runtime) {
+				jitCallForTest(t, r, "var t=0;for(var k=0;k<12;k++)t+=f();t", wv.Number())
+			})
+		})
+	}
+}
+
+// A compile in the background that missed its snapshot, built anew on the
+// runtime's goroutine at its install, whose build or optimization there
+// crashes is a crash.
+func TestJITCrashSnapshotMissBuilt(t *testing.T) {
+	// Serial: the process's compile workers, which the job is handed to,
+	// as TestJITBackgroundSnapshotMiss's.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, optimize := range []bool{false, true} {
+		t.Run(map[bool]string{false: "build", true: "optimize"}[optimize], func(t *testing.T) {
+			jitSiteCrashForTest(t, jitSiteMiss, optimize, "sum", func(t *testing.T) *Runtime {
+				return jitBackgroundForTest(t, 0)
+			}, func(t *testing.T, r *Runtime) {
+				cl := jitGlobalClosureForTest(r, "sum")
+				stress := r.jitStress
+				r.jitBackground, r.jitStress = jitOnSpot, jitStressConfig{}
+				// Compiled on the spot first, its site not crashing.
+				site := r.jitTest.ssaCrash
+				r.jitTest.ssaCrash = nil
+				for range 2 {
+					jitCallForTest(t, r, `sum(10)`, 45)
+				}
+				r.jitTest.ssaCrash = site
+				r.jitBackground, r.jitStress = jitInWorkers, stress
+				j := jitRegJobForTest(t, r, cl)
+				// Every build asks it: missed, built on the runtime's goroutine.
+				j.snap.s.a.KeepLimit = jitSnapTable[jitSnapAnsKeepLimit]{}
+				r.jitRegSubmit(j)
+				jitCallForTest(t, r, `sum(100)`, 4950)
+			})
+		})
+	}
 }

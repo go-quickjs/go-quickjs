@@ -780,16 +780,19 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		limit := j.rf.fb.keepLimit
 		j.rf, j.asks = r.jitRegFeedbackFor(j.cl, j.p), e.life.reoptAsks
 		j.rf.fb.keepLimit = limit
-		f, err := ssa.BuildInAt(&j.w.SSA, j.p, j.rf, j.frameAt)
+		f, err := r.jitSSABuild(jitSiteMiss, &j.w.SSA, j.p, j.rf, j.frameAt)
 		if err != nil {
 			e.refusal = r.jitRefusalOf(j.cl.fn, err)
 		} else {
 			f.Self, f.RegCode = s.regSelfTake(e), uintptr(j.c.code)
 			f.CheckPasses = j.checked
 			j.looped = jitRegShape(f, j.p, j.cl, j.c)
-			ssa.Optimize(f)
-			j.f = f
-			j.mc, j.err = mir.CompileWith(&j.w.MIR, f, j.enc, j.opts)
+			if err := r.jitSSAOptimize(jitSiteMiss, f); err != nil {
+				e.refusal = r.jitRefusalOf(j.cl.fn, err)
+			} else {
+				j.f = f
+				j.mc, j.err = mir.CompileWith(&j.w.MIR, f, j.enc, j.opts)
+			}
 		}
 		s.compileEnd()
 	case j.buildErr != nil:

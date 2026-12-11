@@ -734,7 +734,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	if t := mir.Timing; t != nil {
 		t.Start()
 	}
-	f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt)
+	f, err := r.jitSSABuild(jitSiteSpot, &w.SSA, p, rf, frameAt)
 	if err != nil {
 		e.refusal = r.jitRefusalOf(cl.fn, err)
 		return e
@@ -743,7 +743,10 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	f.Self, f.RegCode = s.regSelfTake(e), uintptr(c.code)
 	looped := jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)
-	ssa.Optimize(f)
+	if err := r.jitSSAOptimize(jitSiteSpot, f); err != nil {
+		e.refusal = r.jitRefusalOf(cl.fn, err)
+		return e
+	}
 	jitRegLap(mir.PhaseOptimize)
 	if o := r.jitTest.ssaOptimized; o != nil {
 		o(cl.fn, f)

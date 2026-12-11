@@ -237,6 +237,11 @@ type jitTestConfig struct {
 	// noted (jitNoteCrash), rather than end in a refusal: the package's
 	// tests' runtimes', so that a test fails on it.
 	crashPanics bool
+	// ssaCrash, if set, is asked at each build (optimize false) and
+	// optimization of the SSA on the runtime's goroutine, at site
+	// (jitSiteSpot, ...), and has it panic where it answers true: for the
+	// tests of a crash there (jitSSABuild).
+	ssaCrash func(site int, optimize bool) bool
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps
