@@ -273,6 +273,9 @@ type jitTestConfig struct {
 	// with the call of Go that holds it -- a jitNestedCall on the heap at
 	// every call of Go from a native callee.
 	levelReadCheck func(r *Runtime, l jitRegLevel)
+	// viewTopSet, if set, is told each setting of a run's views' range
+	// (setViewTop): where, the run's index and the range's top.
+	viewTopSet func(site jitViewSite, idx, top int)
 	// lazyLevelCheck, if set, is given each level of a call of Go whose
 	// frames were put off as Go makes them from the frame records
 	// (jitRegMakeLazy): its context index, the level, whether its code
@@ -2259,6 +2262,11 @@ type jitState struct {
 	// native callee's frame with no view of its level, which Go read from
 	// its window, its header and its frame record (jitRegFrameCallee).
 	recordFrameOps uint64
+	// viewRunsUp counts the runs whose views reach past their own context
+	// (viewRuns' top past the run's index, setViewTop): with none, no
+	// call of Go has a view to write back (jitViewBackRun), a word's test
+	// at each call.
+	viewRunsUp int
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

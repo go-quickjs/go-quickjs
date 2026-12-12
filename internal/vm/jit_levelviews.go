@@ -135,6 +135,33 @@ type jitViewRun struct {
 	back          uintptr
 }
 
+// jitViewSite is where a run's views' range is set (setViewTop), which
+// the tests' viewTopSet is told.
+type jitViewSite uint8
+
+const (
+	jitViewSiteTop  jitViewSite = iota // jitTopViews: the top's and its caller's
+	jitViewSiteWalk                    // jitLevelViews: every level's, by the walk
+	jitViewSiteGone                    // jitViewsGone
+)
+
+// setViewTop sets run idx's views' range vr (viewRuns' from and top),
+// counting the runs whose views reach past their context (viewRunsUp).
+func (s *jitState) setViewTop(vr *jitViewRun, idx, from, top int, site jitViewSite) {
+	if h := s.rt.jitTest.viewTopSet; h != nil {
+		h(site, idx, top)
+	}
+	was := vr.top > idx
+	vr.from, vr.top = from, top
+	if now := top > idx; now != was {
+		if now {
+			s.viewRunsUp++
+		} else {
+			s.viewRunsUp--
+		}
+	}
+}
+
 // jitViewRunOf is run idx's jitViewRun, made where there is none.
 func (s *jitState) jitViewRunOf(idx int) *jitViewRun {
 	if idx >= len(s.viewRuns) {
@@ -301,7 +328,8 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 		jitSetView(s.ssaCtxs[k-1], run, caller, uintptr(unsafe.Pointer(tw.st)))
 		vr.from = k - 1
 	}
-	vr.top, vr.callee, vr.back = k, cb, uintptr(math.Float64bits(r.stack[cb-2].num))
+	s.setViewTop(vr, idx, vr.from, k, jitViewSiteTop)
+	vr.callee, vr.back = cb, uintptr(math.Float64bits(r.stack[cb-2].num))
 	r.jitViewIn(s.ssaCtxs[k], run)
 	for i := vr.from; i <= k; i++ {
 		r.jitViewArgs(s.ssaCtxs[i])
@@ -394,7 +422,7 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 		jitLevelOf(run).SetCode(uint64(rootCode.self))
 	}
 	vr := s.jitViewRunOf(idx)
-	vr.from, vr.top = idx+1, idx+n
+	s.setViewTop(vr, idx, idx+1, idx+n, jitViewSiteWalk)
 	vr.callee, vr.back = chain[n-1].base, uintptr(math.Float64bits(r.stack[chain[n-1].base-2].num))
 	s.viewTop = max(s.viewTop, idx+1+n)
 	s.viewsMade += uint64(n)
@@ -505,7 +533,7 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 			clear(v.GoArgs[:])
 		}
 	}
-	vr.from, vr.top = 0, 0
+	s.setViewTop(vr, idx, 0, 0, jitViewSiteGone)
 }
 
 // jitViewIn copies into the top level's view v the transit words native
@@ -674,6 +702,10 @@ func jitViewBack(v *abi.Context) {
 // (jitViewIn), and the second read the level's depth from its frame,
 // where the kept header was not.
 func (r *Runtime) jitViewBackRun(run *abi.Context) {
+	if r.jit.viewRunsUp == 0 {
+		// No run's views reach past its context (setViewTop).
+		return
+	}
 	idx := int(jitLevelOf(run).Index())
 	if s := r.jit; idx >= len(s.viewRuns) || s.viewRuns[idx].top <= idx {
 		// No view past the run's (jitViewsTop's answer, asked at every

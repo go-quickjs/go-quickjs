@@ -2168,9 +2168,9 @@ func jitHostCall(ctx *abi.Context) bool {
 	if ok {
 		r.stackTop = top
 	}
-	if v == ctx {
+	if v == ctx && r.jit.viewRunsUp != 0 {
 		// A view what the call read made (jitGoCall), back in the run's
-		// context (jitViewBackRun).
+		// context (jitViewBackRun): none where no run's views stand.
 		r.jitViewBackRun(ctx)
 	}
 	jitViewBack(v)
