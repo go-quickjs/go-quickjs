@@ -208,6 +208,29 @@ type exitFrame struct {
 	// RecordSlot), which no slot it reads may be.
 	record   int32
 	recorded bool
+	// snap is set for a frame suspended in a call of Go that saved its
+	// registers past the frame's end (a poll's: mir's savingCall): its
+	// registers' words are there (abi.SnapshotWord), not in the context's
+	// exit record.
+	snap bool
+}
+
+// reg is the word of general register n as the frame's code left it: in the
+// snapshot past the frame's end for a frame in a call of Go (snap), else in
+// the context's exit record.
+func (f *exitFrame) reg(n int32) *uint64 {
+	if f.snap {
+		return abi.SnapshotWord(f.stack, f.d, int(n), false)
+	}
+	return &f.ctx.Regs[n]
+}
+
+// xreg is reg's for float register n.
+func (f *exitFrame) xreg(n int32) *uint64 {
+	if f.snap {
+		return abi.SnapshotWord(f.stack, f.d, int(n), true)
+	}
+	return &f.ctx.XRegs[n]
 }
 
 // recordAt is where the frame record of the native call st describes lies,
@@ -315,10 +338,10 @@ func (f *exitFrame) spill(n int32) *uint64 {
 
 // word is the word l says where to find.
 func (f *exitFrame) word(l abi.ExitLoc) uint64 {
-	ctx, enc := f.ctx, f.enc
+	enc := f.enc
 	switch l.Kind {
 	case abi.ExitReg:
-		return ctx.Regs[l.N]
+		return *f.reg(l.N)
 	case abi.ExitSpill:
 		return *f.spill(l.N)
 	case abi.ExitConst:
@@ -327,7 +350,10 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 		}
 		return f.d.Words[l.N]
 	case abi.ExitF64Reg, abi.ExitF64Spill:
-		bits := ctx.XRegs[l.N&31]
+		bits := uint64(0)
+		if l.Kind == abi.ExitF64Reg {
+			bits = *f.xreg(l.N & 31)
+		}
 		if l.Kind == abi.ExitF64Spill {
 			bits = *f.spill(l.N)
 		}
@@ -336,13 +362,19 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 		}
 		return bits
 	case abi.ExitI32Reg, abi.ExitI32Spill:
-		w := ctx.Regs[l.N&31]
+		w := uint64(0)
+		if l.Kind == abi.ExitI32Reg {
+			w = *f.reg(l.N & 31)
+		}
 		if l.Kind == abi.ExitI32Spill {
 			w = *f.spill(l.N)
 		}
 		return math.Float64bits(float64(int32(uint32(w))))
 	case abi.ExitBoolReg, abi.ExitBoolSpill:
-		b := ctx.Regs[l.N&31]
+		b := uint64(0)
+		if l.Kind == abi.ExitBoolReg {
+			b = *f.reg(l.N & 31)
+		}
 		if l.Kind == abi.ExitBoolSpill {
 			b = *f.spill(l.N)
 		}
@@ -366,7 +398,10 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 // big is the words of the unboxed BigInt l says where to find (ExitLoc's
 // IsBig).
 func (f *exitFrame) big(l abi.ExitLoc) (uint64, uint64) {
-	bits := f.ctx.Regs[l.N&31]
+	bits := uint64(0)
+	if l.Kind != abi.ExitI64Spill && l.Kind != abi.ExitU64Spill {
+		bits = *f.reg(l.N & 31)
+	}
 	if l.Kind == abi.ExitI64Spill || l.Kind == abi.ExitU64Spill {
 		bits = *f.spill(l.N)
 	}
@@ -598,7 +633,7 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 	if len(h.DeadKeeps) == 0 || d == nil || d.InlineN != 0 {
 		return 0
 	}
-	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, snap: true}
 	srcs := s.keepSources[:0]
 	d.Slots(func(e *abi.ExitSlot) {
 		if e.Shadow.Kind != abi.ExitNone {
@@ -647,7 +682,7 @@ func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
 	if d == nil || d.InlineN != 0 || d.Frame.Kinds != nil || len(h.Marks) != len(h.Slots) {
 		return 0
 	}
-	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, snap: true}
 	// Every slot's source found before any slot is written: a slot may be
 	// another's source.
 	es, srcs := s.rehomes[:0], s.sources[:0]
@@ -686,7 +721,7 @@ func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
 				if x.shadow.Kind != abi.ExitNone {
 					w := uint64(uintptr(x.at))
 					if x.shadow.Kind == abi.ExitReg {
-						ctx.Regs[x.shadow.N] = w
+						*f.reg(x.shadow.N) = w
 					} else {
 						*f.spill(x.shadow.N) = w
 					}

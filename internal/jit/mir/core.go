@@ -1150,6 +1150,11 @@ type Code struct {
 	// its native calls' frame records (abi.RecordRoom), or 0 where each
 	// call's record lies in the frame's last two slots (recordRoomOf).
 	RecordRoom int
+	// Snapshot is how many slots past the frame's end its calls of Go
+	// that save every register take while Go runs (savingCall's snapshot
+	// and its link), 0 for code that makes none: room the VM keeps below
+	// every context's StackEnd, as for the frame.
+	Snapshot int
 	// FramePast is how many slots the code's frame takes past its operands'
 	// first (the context's Stack), less RecordRoom: its operands, loops'
 	// slots, homes and inlined frames, and for a code that makes native
@@ -4597,6 +4602,54 @@ func (c *core) headerRefless() []int32 {
 	return out
 }
 
+// snapshotDisp is the displacement, from the operands' register (kvr), of
+// the register snapshot the code's calls of Go push past the frame's end
+// (the backends' savingCall): where a native callee's window would start.
+func (c *core) snapshotDisp() int32 { return int32(c.pastStack()) * c.enc.ValueSize }
+
+// snapshotRegs is the registers the snapshot holds in order (abi.ExitFrame's
+// Snapshot): the code's allocatable general registers, then its float ones.
+func (c *core) snapshotRegs() []uint8 {
+	g, f := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
+	if len(g)+len(f) == 0 {
+		return nil
+	}
+	out := make([]uint8, 0, len(g)+len(f))
+	for _, r := range g {
+		out = append(out, uint8(r))
+	}
+	for _, r := range f {
+		out = append(out, uint8(r)|abi.SnapFloat)
+	}
+	return out
+}
+
+// snapshotWordDisp is the displacement, from the operands' register, of
+// register r's word in the snapshot (abi.SnapshotWord).
+func (c *core) snapshotWordDisp(r int, float bool) int32 {
+	want := uint8(r)
+	if float {
+		want |= abi.SnapFloat
+	}
+	for i, x := range c.snapshotRegs() {
+		if x == want {
+			return c.snapshotDisp() + int32(i)*c.enc.ValueSize + c.enc.NumOffset
+		}
+	}
+	panic(fmt.Errorf("%w: a register the snapshot does not hold", ErrLayout))
+}
+
+// snapshotSlots is how many slots past the frame's end the code's calls of
+// Go that save every register take while Go runs (savingCall): a slot of
+// each allocatable register the code uses and the link word; 0 for code
+// that makes no such call.
+func (c *core) snapshotSlots(used bool) int {
+	if !used {
+		return 0
+	}
+	return len(c.usedRegs(c.gprs, false)) + len(c.usedRegs(c.fprs, true)) + 1
+}
+
 // keepBase is where the frame's keep cells begin, in slots past its
 // operands' first: past its spill slots.
 func (c *core) keepBase() int { return c.spillBase() + c.spills }
@@ -6359,7 +6412,8 @@ func (c *core) exitRehash(n int) {
 func (c *core) exitLayout() *abi.ExitFrame {
 	if c.exitFrame == nil {
 		c.exitFrame = &abi.ExitFrame{FrameLocals: int32(c.f.FrameLocals), ThisSlot: int32(c.f.ThisSlot), Locals: int32(c.f.Locals),
-			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), KeepBase: int32(c.keepBase()), RegHomes: c.regHomes, Header: c.header, Enc: c.encoding(), Kinds: c.f.Kinds}
+			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), KeepBase: int32(c.keepBase()), RegHomes: c.regHomes, Header: c.header, Enc: c.encoding(), Kinds: c.f.Kinds,
+			SnapAt: int32(c.pastStack()), Snapshot: c.snapshotRegs()}
 		c.exitInlineLast = -1
 		if w := c.ws; w != nil {
 			// The workspace's, kept from compile to compile.
@@ -6992,15 +7046,17 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 	case abi.ExitConst:
 		a.Kind, a.Word = abi.GoArgConst, c.constWord(x.Const)
 	case abi.ExitReg:
-		a.Kind, a.At = abi.GoArgWord, c.lvo(abi.OffRegs+l.N*8)
+		// In a register, which the call's routine saved past the frame's
+		// end (savingCall).
+		a.Kind, a.At = abi.GoArgWord, abi.FrameOffset(c.snapshotWordDisp(int(l.N), false))
 	case abi.ExitSpill:
 		a.Kind, a.At = abi.GoArgWord, abi.FrameOffset(c.spillDisp(int(l.N)))
 	case abi.ExitF64Reg:
-		a.Kind, a.At = abi.GoArgF64, c.lvo(abi.OffXRegs+(l.N&31)*8)
+		a.Kind, a.At = abi.GoArgF64, abi.FrameOffset(c.snapshotWordDisp(int(l.N&31), true))
 	case abi.ExitF64Spill:
 		a.Kind, a.At = abi.GoArgF64, abi.FrameOffset(c.spillDisp(int(l.N)))
 	case abi.ExitBoolReg:
-		a.Kind, a.At = abi.GoArgBool, c.lvo(abi.OffRegs+(l.N&31)*8)
+		a.Kind, a.At = abi.GoArgBool, abi.FrameOffset(c.snapshotWordDisp(int(l.N&31), false))
 	case abi.ExitBoolSpill:
 		a.Kind, a.At = abi.GoArgBool, abi.FrameOffset(c.spillDisp(int(l.N)))
 	default:
@@ -7015,7 +7071,7 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 		case !ok:
 			return a, false
 		case src.Kind == abi.ExitReg:
-			a.Ref, a.From = abi.GoRefSource, c.lvo(abi.OffRegs+src.N*8)
+			a.Ref, a.From = abi.GoRefSource, abi.FrameOffset(c.snapshotWordDisp(int(src.N), false))
 		case src.Kind == abi.ExitSpill:
 			a.Ref, a.From = abi.GoRefSource, abi.FrameOffset(c.spillDisp(int(src.N)))
 		case src.Kind == abi.ExitSlotAddr:

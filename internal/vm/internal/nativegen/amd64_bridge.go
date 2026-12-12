@@ -595,7 +595,8 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	// Its closure, its frame's core's (abi.CoreAt): the level runs on top,
 	// its frame ending at the stack's top. R8 the runtime again.
 	a.Load(R8, R10, ncRT)
-	g.topCoreAt(R11, R8, coreRef)
+	g.levelEndAt(R11, RSI, R8)
+	a.Load(R11, R11, coreRef)
 	a.Op(Test, R11, R11, true)
 	a.Jcc(CondE, failEarly)
 	a.Load(RSI, R11, off("closure.fn"))
@@ -908,9 +909,7 @@ func (g *nativeGen) jitLevelGens(failEarly Label) {
 	a.Jcc(CondE, done)
 	// RSI the frame's end of the level of context R8, from RCX's down.
 	a.Load(R11, R10, ncRT)
-	a.Load(RSI, R11, offRtStackTop)
-	a.ShiftImm(Shl, RSI, 4, true)
-	a.AddMem(RSI, R11, offRtStack)
+	g.levelEndAt(RSI, R8, R11)
 	a.MovRR(R8, RCX)
 	a.Bind(next)
 	a.Op(Cmp, R8, RAX, true)
@@ -964,14 +963,26 @@ const (
 	coreRef = -3*16 + 8
 )
 
-// topCoreAt loads into r the core word at disp of the level that runs on
-// top, its frame ending at the stack's top, rt the runtime.
-func (g *nativeGen) topCoreAt(r, rt Reg, disp int32) {
+// levelEndAt leaves in r the address of the frame's end of the level of
+// context RDI, which runs on top, of runtime rt: the stack's top, or, where
+// the level's call came by JITIn from the routine that saved its registers
+// past its frame's end (its In's InSnap; mir's savingCall), the end the
+// snapshot's link word names, the slot below the top -- the one reader that
+// may meet a snapshot under a window, as V8's frames chain by their saved
+// frame pointers. It uses t.
+func (g *nativeGen) levelEndAt(r, t, rt Reg) {
 	a := g.a
+	have := a.NewLabel()
 	a.Load(r, rt, offRtStackTop)
+	a.Load(t, RDI, abi.OffIn)
+	a.CmpMemImm8(t, abi.OffInSnap, 0)
+	a.Jcc(CondE, have)
 	a.ShiftImm(Shl, r, 4, true)
 	a.AddMem(r, rt, offRtStack)
-	a.Load(r, r, disp)
+	a.Load(r, r, -16)
+	a.Bind(have)
+	a.ShiftImm(Shl, r, 4, true)
+	a.AddMem(r, rt, offRtStack)
 }
 
 // jitUnlevel puts back what jitLevel took, RDI the level's context: its
@@ -1074,11 +1085,15 @@ func (g *nativeGen) jitIn() {
 	a.Store(RDI, abi.OffGoSite, RAX)
 	a.Load(R11, RDI, abi.OffIn)
 	a.StoreImm(R11, abi.OffInLive, 1)
+	a.StoreImm(R11, abi.OffInSnap, 0)
 	a.Jmp(body)
 	a.Align(16)
 	a.Bind(g.jitInL)
 	a.Load(R11, RDI, abi.OffIn)
 	a.StoreImm(R11, abi.OffInLive, 0)
+	// From savingCall, which saved the level's registers past its frame's
+	// end, its link word under the top (levelEndAt).
+	a.StoreImm(R11, abi.OffInSnap, 1)
 	a.Bind(body)
 	g.jitInFailL = fail
 	g.jitLevel(failEarly)

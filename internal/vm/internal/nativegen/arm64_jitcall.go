@@ -56,6 +56,8 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 		// x0 the level's context again for jitUnlevel and jitLevel.
 		a.MovRR(Reg(0), rK)
 		g.jitUnlevel()
+		a.Load(rT, Reg(0), abi.OffIn)
+		a.Store(rT, abi.OffInSnap, ZR)
 		g.jitLevel(fail)
 		a.Load(rS, rCtx, ncRT)
 		a.Load(r9, rCtx, scr(sRC))

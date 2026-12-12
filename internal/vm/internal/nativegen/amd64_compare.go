@@ -38,6 +38,7 @@ func (g *nativeGen) jitCompare() {
 	a.Store(RDI, abi.OffGoSite, RAX)
 	a.Store(RDI, abi.OffGoResume, RAX)
 	a.StoreImm(R11, abi.OffInLive, 1)
+	a.StoreImm(R11, abi.OffInSnap, 0)
 	a.StoreImm(R11, abi.OffInCmpStage, 0)
 	// The native context of the loop that runs the level, R10, its level
 	// this (jitTake): what a comparison that calls no valueOf with a frame

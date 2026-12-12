@@ -547,7 +547,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
 }
 
 // lvr is amd64's: the base register of the level's own words (core's lvo),
@@ -3786,6 +3786,7 @@ func (c *a64Compiler) liveCall(target uint64) {
 // goCalling is amd64's: the description's address in C, where the call
 // comes back in A, through the routine the calls of Go share.
 func (c *a64Compiler) goCalling(st *abi.GoCallState, stub *arm64.Label) {
+	st.Saved = true
 	if !c.callingUsed {
 		c.calling, c.callingUsed = c.a.NewLabel(), true
 	}
@@ -4454,16 +4455,52 @@ func (c *a64Compiler) objectData(dst, obj, t arm64.Reg, typ uint64, fail a64Guar
 	c.a.Load(dst, dst, c.enc.ObjectData+8)
 }
 
-// savingCall is the routine the code's calls of Go that save every register
-// share, as amd64's; with stub, stubSaving, the routine's address in B,
-// its return in A.
+// savingCall is amd64's: the code's allocatable registers saved past the
+// frame's end on the VM's stack, the link word past them, the top raised
+// past it for the call of Go, and all of it undone after.
 func (c *a64Compiler) savingCall(stub bool) {
-	for _, r := range c.usedRegs(c.gprs, false) {
-		c.a.Store(c.lvr(), c.lvo(abi.OffRegs+int32(r)*8), arm64.Reg(r))
+	vs := c.enc.ValueSize
+	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
+	at := c.snapshotDisp()
+	n := int32(len(gprs) + len(fprs))
+	// A register's slot in one store, the word and a zero (STP X, XZR),
+	// from the snapshot's address in a64Locals, which the code reloads
+	// after, where its displacement is past the pair's 7 bits.
+	pair := c.enc.NumOffset == 0 && c.enc.RefOffset == 8
+	base, off := c.kvr(), at
+	if pair && len(gprs) > 0 && (at < -512 || at+int32(len(gprs)-1)*vs > 504) {
+		c.a.AddImm(a64Locals, c.kvr(), int64(at), true)
+		base, off = a64Locals, 0
 	}
-	for _, r := range c.usedRegs(c.fprs, true) {
-		c.a.StoreF(c.lvr(), c.lvo(abi.OffXRegs+int32(r)*8), arm64.FReg(r))
+	for i, r := range gprs {
+		if d := off + int32(i)*vs; pair && d >= -512 && d <= 504 {
+			c.a.StorePair(base, d, arm64.Reg(r), arm64.ZR)
+			continue
+		}
+		c.a.Store(c.kvr(), at+int32(i)*vs+c.enc.NumOffset, arm64.Reg(r))
+		c.a.Store(c.kvr(), at+int32(i)*vs+c.enc.RefOffset, arm64.ZR)
 	}
+	for i, r := range fprs {
+		k := int32(len(gprs) + i)
+		c.a.StoreF(c.kvr(), at+k*vs+c.enc.NumOffset, arm64.FReg(r))
+		c.a.Store(c.kvr(), at+k*vs+c.enc.RefOffset, arm64.ZR)
+	}
+	// The link and the top past it: the registers saved, any allocatable
+	// one is free.
+	t, u := arm64.Reg(c.gprs[0]), arm64.Reg(c.gprs[1])
+	c.a.Load(a64Locals, a64Ctx, abi.OffStackTop)
+	c.a.Load(t, a64Locals, 0)
+	c.a.Store(c.kvr(), at+n*vs+c.enc.NumOffset, t)
+	c.a.Store(c.kvr(), at+n*vs+c.enc.RefOffset, arm64.ZR)
+	c.a.AddImm(t, t, int64(n+1), true)
+	c.a.Store(a64Locals, 0, t)
+	high := c.a.NewLabel()
+	c.a.Load(a64Locals, a64Ctx, abi.OffStackHigh)
+	c.a.Load(u, a64Locals, 0)
+	c.a.Cmp(t, u, true)
+	c.a.BCond(arm64.LS, high)
+	c.a.Store(a64Locals, 0, t)
+	c.a.Bind(high)
 	back := c.a.NewLabel()
 	c.a.Adr(a64A, back)
 	if stub {
@@ -4484,11 +4521,14 @@ func (c *a64Compiler) savingCall(stub bool) {
 	c.a.Bind(back)
 	c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
 	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
-	for _, r := range c.usedRegs(c.gprs, false) {
-		c.a.Load(arm64.Reg(r), c.lvr(), c.lvo(abi.OffRegs+int32(r)*8))
+	c.a.Load(t, c.kvr(), at+n*vs+c.enc.NumOffset)
+	c.a.Load(u, a64Ctx, abi.OffStackTop)
+	c.a.Store(u, 0, t)
+	for i, r := range gprs {
+		c.a.Load(arm64.Reg(r), c.kvr(), at+int32(i)*vs+c.enc.NumOffset)
 	}
-	for _, r := range c.usedRegs(c.fprs, true) {
-		c.a.LoadF(arm64.FReg(r), c.lvr(), c.lvo(abi.OffXRegs+int32(r)*8))
+	for i, r := range fprs {
+		c.a.LoadF(arm64.FReg(r), c.kvr(), at+int32(len(gprs)+i)*vs+c.enc.NumOffset)
 	}
 	c.a.Load(a64A, a64Ctx, abi.OffGoSite)
 	c.a.Br(a64A)
@@ -10888,6 +10928,8 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64) {
 	}
 	c.a.Load(a64D, a64Ctx, abi.OffStackTop)
 	c.a.Load(a64D, a64D, 0)
+	// Past the register snapshot, as amd64's.
+	c.a.AddImm(a64D, a64D, int64(c.snapshotSlots(true)), true)
 	c.a.AddImm(a64B, a64D, room, true)
 	c.a.Load(a64A, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64B, a64A, true)

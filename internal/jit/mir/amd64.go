@@ -743,7 +743,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -7901,6 +7901,10 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo) {
 	}
 	c.a.Load(scratchC, regCtx, abi.OffStackTop)
 	c.a.Load(scratchC, scratchC, 0)
+	// Past the register snapshot the call's routine pushes at the frame's
+	// end (savingCall), where the top is while Go runs: Go reads the
+	// window there.
+	c.a.Lea(scratchC, scratchC, int32(c.snapshotSlots(true)))
 	c.a.Lea(scratchB, scratchC, room)
 	c.a.CmpMem(scratchB, regCtx, abi.OffStackEnd, true)
 	c.a.Jcc(amd64.CondA, stub)
@@ -11752,6 +11756,7 @@ func (c *compiler) goSavingKeep(op uint64, keep int, stub *amd64.Label) {
 // Go does nothing, it goes on at stub instead, if not nil, which Go sends
 // it to (Fail): no site tests GoStatus.
 func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
+	st.Saved = true
 	if !c.callingUsed {
 		c.calling, c.callingUsed = c.a.NewLabel(), true
 	}
@@ -12050,21 +12055,62 @@ func (c *compiler) liveCall(target uint64) {
 }
 
 // savingCall is the routine the code's calls of Go that save every register
-// share (goSaving): every allocatable register saved in the context's
-// register area, which only an exit uses; Go called (callGo), which comes
-// back to it; the frame's registers read again, and every allocatable one
-// restored; then back to the call, at GoSite. With stub, it is stubSaving,
-// which calls Go through the routine whose address is in scratchB, its
-// return in scratchA (abi.Encoding's GoStubs), the scratch registers its
-// operands and result are in left as they are: no allocatable register is
-// one.
+// share (goSaving), and with stub stubSaving, which calls Go through the
+// routine whose address is in scratchB, its return in scratchA (abi.Encoding's
+// GoStubs), the scratch registers its operands and result are in left as they
+// are. It saves the code's allocatable registers past the frame's end, where
+// a native callee's window would start, on the VM's stack (snapshotSlots):
+// each a slot, its number word the register's word, its pointer word nil --
+// no reference is ever only in a register across a call of Go, so the
+// collector need see none -- and past them a link word, the frame's end as a
+// slot of the stack, the stack's top raised past it for the call, as
+// Maglev's code pushes a register snapshot around a runtime call from
+// deferred code: nothing kept for it in the context, nothing in the frame.
+// Go called (callGo), back here, the frame's registers read again, the top
+// lowered to the link's, every register restored; then on to GoSite. Go
+// and a call the handlers make from it place what they run above the top,
+// and Go finds the registers through the frame's end (abi.SnapshotWord).
 func (c *compiler) savingCall(stub bool) {
-	for _, r := range c.usedRegs(c.gprs, false) {
-		c.a.Store(c.lvr(), c.lvo(abi.OffRegs+int32(r)*8), amd64.Reg(r))
+	vs := c.enc.ValueSize
+	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
+	at := c.snapshotDisp()
+	n := int32(len(gprs) + len(fprs))
+	// A float register's slot in one 16-byte store, its high half zeroed
+	// first; a general one's pointer word from a register zeroed once the
+	// words are stored, a 7-byte store where a zero immediate's is 11.
+	pair := c.enc.NumOffset == 0 && c.enc.RefOffset == 8
+	for i, r := range gprs {
+		c.a.Store(c.kvr(), at+int32(i)*vs+c.enc.NumOffset, amd64.Reg(r))
 	}
-	for _, r := range c.usedRegs(c.fprs, true) {
-		c.a.StoreSD(c.lvr(), c.lvo(abi.OffXRegs+int32(r)*8), amd64.XReg(r))
+	for i, r := range fprs {
+		k := int32(len(gprs) + i)
+		if pair {
+			c.a.MovQX(amd64.XReg(r), amd64.XReg(r))
+			c.a.StoreVec(c.kvr(), at+k*vs, amd64.XReg(r))
+			continue
+		}
+		c.a.StoreSD(c.kvr(), at+k*vs+c.enc.NumOffset, amd64.XReg(r))
+		c.a.StoreImm(c.kvr(), at+k*vs+c.enc.RefOffset, 0)
 	}
+	// The registers saved, any allocatable one is free: t the zero, then
+	// the link, the frame's end, and the top past it.
+	t := amd64.Reg(c.gprs[0])
+	c.a.Op(amd64.Xor, t, t, false)
+	for i := range gprs {
+		c.a.Store(c.kvr(), at+int32(i)*vs+c.enc.RefOffset, t)
+	}
+	c.a.Store(c.kvr(), at+n*vs+c.enc.RefOffset, t)
+	c.a.Load(regLocals, regCtx, abi.OffStackTop)
+	c.a.Load(t, regLocals, 0)
+	c.a.Store(c.kvr(), at+n*vs+c.enc.NumOffset, t)
+	c.a.Lea(t, t, n+1)
+	c.a.Store(regLocals, 0, t)
+	high := c.a.NewLabel()
+	c.a.Load(regLocals, regCtx, abi.OffStackHigh)
+	c.a.CmpMem(t, regLocals, 0, true)
+	c.a.Jcc(amd64.CondBE, high)
+	c.a.Store(regLocals, 0, t)
+	c.a.Bind(high)
 	back := c.a.NewLabel()
 	c.a.LeaLabel(scratchA, back)
 	if stub {
@@ -12075,7 +12121,9 @@ func (c *compiler) savingCall(stub bool) {
 		if c.enc.JITIn != 0 {
 			// A level whose callees with no optimized code the handlers
 			// may run (abi.Context's Region): to the VM's routine that
-			// calls them so, which goes on to CallGo where it may not.
+			// calls them so, past the snapshot, which finds the level's
+			// frame's end by the link word (its jitIn's InSnap), and goes
+			// on to CallGo where it may not.
 			goOn := c.a.NewLabel()
 			c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
 			c.a.Jcc(amd64.CondE, goOn)
@@ -12087,11 +12135,14 @@ func (c *compiler) savingCall(stub bool) {
 	c.a.Bind(back)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
-	for _, r := range c.usedRegs(c.gprs, false) {
-		c.a.Load(amd64.Reg(r), c.lvr(), c.lvo(abi.OffRegs+int32(r)*8))
+	c.a.Load(scratchC, c.kvr(), at+n*vs+c.enc.NumOffset)
+	c.a.Load(scratchB, regCtx, abi.OffStackTop)
+	c.a.Store(scratchB, 0, scratchC)
+	for i, r := range gprs {
+		c.a.Load(amd64.Reg(r), c.kvr(), at+int32(i)*vs+c.enc.NumOffset)
 	}
-	for _, r := range c.usedRegs(c.fprs, true) {
-		c.a.LoadSD(amd64.XReg(r), c.lvr(), c.lvo(abi.OffXRegs+int32(r)*8))
+	for i, r := range fprs {
+		c.a.LoadSD(amd64.XReg(r), c.kvr(), at+int32(len(gprs)+i)*vs+c.enc.NumOffset)
 	}
 	c.a.Load(scratchA, regCtx, abi.OffGoSite)
 	c.a.JmpReg(scratchA)

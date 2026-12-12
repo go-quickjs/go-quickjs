@@ -44,6 +44,7 @@ func (g *armGen) jitCompare() {
 	a.Store(Reg(0), abi.OffGoSite, Reg(15))
 	a.Store(Reg(0), abi.OffGoResume, Reg(15))
 	g.storeImm(r8, abi.OffInLive, 1)
+	a.Store(r8, abi.OffInSnap, ZR)
 	a.Store(r8, abi.OffInCmpStage, ZR)
 	// The loop's native context taken, as amd64's (jitTake).
 	g.jitTake(toGoEarly)

@@ -250,6 +250,11 @@ func TestAMD64SSE(t *testing.T) {
 			expect(t, "Cvtss2sd", encode(func(a *amd64.Asm) { a.Cvtss2sd(d, s) }), x86asm.CVTSS2SD, xr(d), xr(s))
 		}
 	}
+	for _, d := range xregs {
+		for _, x := range xregs {
+			expect(t, "MovQX", encode(func(a *amd64.Asm) { a.MovQX(d, x) }), x86asm.MOVQ, xr(d), xr(x))
+		}
+	}
 	for _, x := range xregs {
 		for _, r := range regs {
 			expect(t, "MovQToX", encode(func(a *amd64.Asm) { a.MovQToX(x, r) }), x86asm.MOVQ, xr(x), r64(r))

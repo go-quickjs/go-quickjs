@@ -36,6 +36,17 @@ func TestARM64WasmOptAdvance(t *testing.T) {
 			expectA64(t, fmt.Sprintf("stp q%d, q%d, [x%d,#%d]!", q, q2, base, imm), func(a *arm64.Asm) { a.StorePairQPre(base, imm, q, q2) })
 		}
 	}
+	for r := arm64.Reg(0); r < 31; r++ {
+		base := (r + 3) % 31
+		for _, imm := range []int32{0, 8, 16, 504, -8, -512} {
+			at := fmt.Sprintf("[x%d,#%d]", base, imm)
+			if imm == 0 {
+				at = fmt.Sprintf("[x%d]", base)
+			}
+			expectA64(t, fmt.Sprintf("stp x%d, xzr, %s", r, at), func(a *arm64.Asm) { a.StorePair(base, imm, r, arm64.ZR) })
+			expectA64(t, fmt.Sprintf("stp x%d, x%d, %s", r, (r+1)%31, at), func(a *arm64.Asm) { a.StorePair(base, imm, r, (r+1)%31) })
+		}
+	}
 	// Offsets the forms cannot hold, and SP as a base, panic.
 	for _, f := range []func(a *arm64.Asm){
 		func(a *arm64.Asm) { a.LoadPost(1, 2, 256, 1) },
@@ -44,6 +55,8 @@ func TestARM64WasmOptAdvance(t *testing.T) {
 		func(a *arm64.Asm) { a.LoadPairQPost(1, 2, 3, 24) },
 		func(a *arm64.Asm) { a.StorePairQPre(3, -1040, 1, 2) },
 		func(a *arm64.Asm) { a.StorePairQPost(3, 1024, 1, 2) },
+		func(a *arm64.Asm) { a.StorePair(3, 512, 1, 2) },
+		func(a *arm64.Asm) { a.StorePair(3, 12, 1, 2) },
 		func(a *arm64.Asm) { a.LoadPre(1, arm64.ZR, 8, 8) },
 	} {
 		func() {

@@ -121,6 +121,8 @@ func TestCallStateMetadata(t *testing.T) {
 	// goArgOf maps ExitKeepAddr to GoRefKeep.
 	c.hasLoc[k2.ID] = true
 	c.locs[k2.ID] = loc{reg: 3, spill: -1}
+	// Its number word in register 3, which a call of Go's snapshot holds.
+	c.gprs, c.used[0] = []int{3}, 1<<3
 	arg, ok := c.goArgOf(k2)
 	if !ok || arg.Ref != abi.GoRefKeep || arg.From != int32(c.keepSlot(1)) {
 		t.Fatalf("goArgOf(OpKept/OpKeep) = %+v, %v; want GoRefKeep(1)", arg, ok)

@@ -3730,7 +3730,34 @@ window -> registers | scratch | operands, loops' slots, homes, inlined frames (v
        -> header: [Open|Upvalues] [CellsKept|Cells] [CallTarget] [CallCallee] [AwaitJob]  (as the code uses them)
        -> core [Loop|Closure] | frame record [continuation] [call|caller's window]
        -> end: the stack's top, or the native callee's window
+          (during a call of Go through savingCall:)
+       -> snapshot: the code's used registers, a slot each | link [the frame's end]
+       -> the stack's top: where Go, and a callee JITIn runs, place what they run
 ```
+
+**The register snapshot.** A call of Go from inside an operation's code --
+a slow path's, a poll's, a native call's way to Go -- goes through the
+code's shared routine (mir's `savingCall`), which saves the code's
+allocatable registers on the VM's stack past the frame's end, a slot each,
+its number word the register's word and its pointer word nil: no reference
+lives only in a register across a call of Go, so the collector need see
+none. Past them a link word names the frame's end, and the stack's top is
+raised past it while Go runs, as Maglev's code pushes a register snapshot
+around a runtime call from deferred code; the routine lowers the top to the
+link and restores the registers after. Nothing is kept for it in the
+context or in the frame: its room (`Code.Snapshot`) is kept below every
+context's `StackEnd`, as a frame's is. Go reads and writes the saved
+registers through one accessor from the frame's end (`abi.SnapshotWord`,
+the exit frame's `SnapAt` and `Snapshot`): a poll's `Rehome`, a call's
+operands (`goArgOf`'s register kinds). A window Go reads at the top -- a
+call's operands for Go (`goCallWindow`) -- is written past the snapshot,
+where the top is while Go runs. The handlers' `jitIn`, the one reader that
+can meet a snapshot under a callee's window, is told of it by its entry
+(the level's `InSnap`) and finds the level's frame end, its core and record
+below it, by the link word, as V8's frames chain by their saved frame
+pointers. Where per-site liveness of these calls ever matters, the root
+form is V8's: slow paths as deferred blocks in the IR the allocator sees,
+their calls of Go ordinary call sites.
 
 Each entry writes the core's two words and `Upvalues` and `Open`, and
 `Cells` where the code has cells: the core's number word whatever the code
@@ -4083,7 +4110,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `Locals`, `Stack`, `Upvalues`, `This`, `Consts` | The frame: its first slot, its first operand past the window, its captured bindings' cells, its receiver, and constants native code compares and loads. |
 | `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetFrom`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
 | `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, room for `abi.MaxRecords` (256). |
-| `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers a shared routine saves. Spill slots and keep cells are the frame's (see Spill slots). |
+| `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
 | `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee or describes an inlined frame (`LiveCall`, `LiveInline`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |

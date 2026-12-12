@@ -476,7 +476,8 @@ func (g *armGen) jitLevel(failEarly Label) {
 	g.jitLevelGens(failEarly)
 	// Its closure, its frame's core's, as amd64's: r8 the runtime again.
 	a.Load(r8, rCtx, ncRT)
-	g.topCoreAt(rS, r8, coreRef)
+	g.levelEndAt(rS, rT, r8)
+	a.Load(rS, rS, coreRef)
 	a.Cbz(rS, failEarly, true)
 	a.Load(rT, rS, off("closure.fn"))
 	a.LoadU8(rT, rT, off("Function.HasTailCall"))
@@ -732,10 +733,9 @@ func (g *armGen) jitLevelGens(failEarly Label) {
 	next, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadU8(rT, r9, off("jitState.regGens"))
 	a.Cbz(rT, done, false)
-	a.Load(rT, rCtx, ncRT)
-	a.Load(rS, rT, offRtStackTop)
-	a.ShiftImm(Lsl, rS, rS, 4, true)
-	g.addMem(rS, rT, offRtStack)
+	// The runtime in r8, as levelEndAt's addMem uses rT.
+	a.Load(r8, rCtx, ncRT)
+	g.levelEndAt(rS, rT, r8)
 	a.MovRR(r8, rC)
 	a.Bind(next)
 	a.Cmp(r8, rJ, true)
@@ -777,14 +777,22 @@ func (g *armGen) jitLevelGens(failEarly Label) {
 	a.Bind(done)
 }
 
-// topCoreAt is amd64's: the core word at disp of the level that runs on
-// top, into r, rt the runtime.
-func (g *armGen) topCoreAt(r, rt Reg, disp int32) {
+// levelEndAt is amd64's: r the address of the frame's end of the level of
+// context rK, the link word's where its In's InSnap says, of runtime rt,
+// which may not be rT (addMem's); it uses t and rT.
+func (g *armGen) levelEndAt(r, t, rt Reg) {
 	a := g.a
+	have := a.NewLabel()
 	a.Load(r, rt, offRtStackTop)
+	a.Load(t, rK, abi.OffIn)
+	a.Load(t, t, abi.OffInSnap)
+	a.Cbz(t, have, true)
 	a.ShiftImm(Lsl, r, r, 4, true)
 	g.addMem(r, rt, offRtStack)
-	a.Load(r, r, disp)
+	a.Load(r, r, -16)
+	a.Bind(have)
+	a.ShiftImm(Lsl, r, r, 4, true)
+	g.addMem(r, rt, offRtStack)
 }
 
 // jitUnlevel is amd64's: x0 the level's context; it uses r8, rD and rT.
@@ -863,10 +871,13 @@ func (g *armGen) jitIn() {
 	a.Store(Reg(0), abi.OffGoSite, Reg(15))
 	a.Load(r8, Reg(0), abi.OffIn)
 	g.storeImm(r8, abi.OffInLive, 1)
+	a.Store(r8, abi.OffInSnap, ZR)
 	a.B(body)
 	a.Bind(g.jitInL)
 	a.Load(r8, Reg(0), abi.OffIn)
 	a.Store(r8, abi.OffInLive, ZR)
+	// From savingCall, as amd64's (levelEndAt).
+	g.storeImm(r8, abi.OffInSnap, 1)
 	a.Bind(body)
 	g.jitInFailL = fail
 	g.jitLevel(failEarly)

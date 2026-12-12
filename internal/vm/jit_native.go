@@ -68,6 +68,9 @@ type jitRegEntry struct {
 	// keepBase is where its keep cells begin past its operands' first
 	// (mir's Code.KeepBase).
 	keepBase int
+	// snapshot is the slots its calls of Go that save every register take
+	// past its frame's end while Go runs (mir's Code.Snapshot).
+	snapshot int
 	// room is how many slots past the scratch slots its exits write its
 	// inlined frames and loops' slots to, and levels how many contexts past
 	// its own they make them in (ssa.Func's FrameRoom, FrameLevels): its
@@ -1069,6 +1072,10 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	// inlined frames native calls are made from, and its native calls'
 	// records' two slots, as the code lays them (mir's Code.FramePast).
 	e.frame = mc.FramePast
+	// The register snapshot its calls of Go push past its frame's end
+	// (mir's Code.Snapshot), room as its frame is.
+	e.room = max(e.room, e.frameEnd()+mc.Snapshot)
+	e.snapshot = mc.Snapshot
 	for rpc := range looped {
 		if code.HasEntry(p.At(rpc)) {
 			e.loops = append(e.loops, rpc)
@@ -1133,7 +1140,7 @@ func (e *jitRegEntry) frameEnd() int { return e.frame + e.recordRoom }
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
 	e.scratch, e.keeps, e.frame, e.recordRoom = x.scratch, x.keeps, x.frame, x.recordRoom
-	e.keepBase = x.keepBase
+	e.keepBase, e.snapshot = x.keepBase, x.snapshot
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn

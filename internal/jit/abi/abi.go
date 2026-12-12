@@ -880,7 +880,10 @@ type Context struct {
 // a native comparison's description and its stage; and InFramed, that the
 // level's frame -- one the bridge entered -- has no Go frame yet, which Go
 // makes where it reads one (the VM's jitInMakeFrames), the native context
-// counting it made while the call is under way. Native code reaches them
+// counting it made while the call is under way; and InSnap, that the call
+// came by JITIn, from the routine that saved the level's registers past its
+// frame's end (mir's savingCall), so that the level's frame ends at the
+// snapshot's link word, below the stack's top. Native code reaches them
 // through the context's In.
 type InWords struct {
 	LevelArg                               uintptr
@@ -888,6 +891,7 @@ type InWords struct {
 	InDepth0, InDepth, InLazy0, InTop0     uintptr
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
 	InLive, InCmpSt, InCmpStage, InFramed  uintptr
+	InSnap                                 uintptr
 	// LevelKept, LevelCtor and LevelFramed describe a level the handlers
 	// entered with no frame of their own (the VM's bridgeIn), for its end
 	// (the handlers' levelEnd) and Go's take-over of it: the arguments it
@@ -1107,6 +1111,10 @@ type GoCallState struct {
 	// descriptions share: where a captured binding's cells are (its
 	// header's Upvalues). Last, so that no offset native code reads moves.
 	Frame *ExitFrame
+	// Saved is set for a call through the routine that saves every register
+	// past the frame's end (mir's savingCall): the stack's top is past the
+	// snapshot while Go runs (ExitFrame's Snapshot), its link word below it.
+	Saved bool
 }
 
 // JITInSeen is a call site's functions Go has made its calls of, for the
@@ -1282,6 +1290,27 @@ type CallRecord struct {
 	At           int32
 }
 
+// SnapFloat marks a float register among ExitFrame's Snapshot.
+const SnapFloat = 0x80
+
+// SnapshotWord is the word of register r -- a float register's where
+// float -- that a call of Go of the code saved past the frame's end of the
+// level whose operands' first is stack (ExitFrame's Snapshot), as Go reads
+// and writes it while the call runs (a poll's Rehome, a call's operands):
+// nil where the code saves no such register.
+func SnapshotWord(stack unsafe.Pointer, f *ExitFrame, r int, float bool) *uint64 {
+	want := uint8(r)
+	if float {
+		want |= SnapFloat
+	}
+	for i, x := range f.Snapshot {
+		if x == want {
+			return (*uint64)(unsafe.Add(stack, (int(f.SnapAt)+i)*int(f.Enc.ValueSize)+int(f.Enc.NumOffset)))
+		}
+	}
+	return nil
+}
+
 // CallRecordAt is the frame's slot a native call wrote record rec's words
 // to (CallRecord's At), for the level whose operands' first is stack.
 func CallRecordAt(stack unsafe.Pointer, rec *CallRecord) *Slot {
@@ -1379,6 +1408,14 @@ type ExitFrame struct {
 	// operands' first, past its spill slots (mir's keepDisp): keep cell k
 	// is KeepAt(KeepBase+k).
 	KeepBase int32
+	// SnapAt and Snapshot are the register snapshot the code's calls of Go
+	// that save every register push past the frame's end while Go runs
+	// (mir's savingCall): its first slot, past the operands' first, and the
+	// registers it holds in order, a general register by its number, a
+	// float register by its number with SnapFloat set; the link word, the
+	// frame's end, past them (SnapshotWord).
+	SnapAt   int32
+	Snapshot []uint8
 	// RegHomes is, by register, where the code keeps a register past
 	// CallRegs that it reads or writes in memory -- its index past the
 	// operands' first -- or -1, nil where none is kept so (mir's
@@ -1796,6 +1833,7 @@ var (
 	OffInCmpSt      = int32(unsafe.Offsetof(InWords{}.InCmpSt))
 	OffInCmpStage   = int32(unsafe.Offsetof(InWords{}.InCmpStage))
 	OffInFramed     = int32(unsafe.Offsetof(InWords{}.InFramed))
+	OffInSnap       = int32(unsafe.Offsetof(InWords{}.InSnap))
 	OffLevelKept    = int32(unsafe.Offsetof(InWords{}.LevelKept))
 	OffLevelCtor    = int32(unsafe.Offsetof(InWords{}.LevelCtor))
 	OffLevelClosure = int32(unsafe.Offsetof(InWords{}.LevelClosure))

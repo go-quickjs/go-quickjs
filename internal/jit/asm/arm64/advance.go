@@ -86,6 +86,17 @@ func (a *Asm) StorePairQPost(base Reg, imm int32, t1, t2 FReg) {
 	a.emit(0xAC800000 | imm7q(imm) | uint32(t2)<<10 | uint32(base)<<5 | uint32(t1))
 }
 
+// StorePair is [base+imm] = Xt1 and [base+imm+8] = Xt2, imm a multiple
+// of 8 in [-512, 504] (STP X, signed offset); t2 may be ZR, a pair of a
+// word and a zero.
+func (a *Asm) StorePair(base Reg, imm int32, t1, t2 Reg) {
+	checkBase(base)
+	if imm%8 != 0 || imm < -512 || imm > 504 {
+		panic("arm64: a pair's offset not a multiple of 8 in 7 bits")
+	}
+	a.emit(0xA9000000 | (uint32(imm/8)&0x7F)<<15 | uint32(t2)<<10 | uint32(base)<<5 | uint32(t1))
+}
+
 // LoadPairQPre is base += imm, a multiple of 16, then Vt1 = the 16 bytes
 // at [base] and Vt2 the 16 after them (LDP Q pre-index). t1 and t2 differ.
 func (a *Asm) LoadPairQPre(t1, t2 FReg, base Reg, imm int32) {

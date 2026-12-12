@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -140,7 +141,17 @@ func jitTopEndCheck(r *Runtime, c *abi.Context) error {
 	if e == nil || e.code == nil || jitGoInline(c) {
 		return nil
 	}
-	if end := jitFrameEndForTest(r, c, e); r.stackTop != end {
+	end := jitFrameEndForTest(r, c, e)
+	if n := e.snapshot; n != 0 && end >= 0 && r.stackTop == end+n && end+n <= len(r.stack) {
+		// A call through the routine that saves every register past the
+		// frame's end (mir's savingCall): its snapshot there, its link
+		// word, the frame's end, last, the top past it.
+		if link := math.Float64bits(r.stack[end+n-1].num); link != uint64(end) {
+			return fmt.Errorf("context %d: the snapshot's link names %d, its frame's end is %d", c.Level, link, end)
+		}
+		end += n
+	}
+	if r.stackTop != end {
 		return fmt.Errorf("context %d: the stack's top at %d, its frame's end at %d", c.Level, r.stackTop, end)
 	}
 	return nil

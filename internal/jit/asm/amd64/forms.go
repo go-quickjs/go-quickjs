@@ -308,6 +308,15 @@ func (a *Asm) MovDToX(dst XReg, src Reg) {
 	a.modrmRR(byte(dst), byte(src))
 }
 
+// MovQX is dst = src's low 64 bits, dst's high 64 bits zeroed (MOVQ
+// xmm, xmm).
+func (a *Asm) MovQX(dst, src XReg) {
+	a.emit(0xF3)
+	a.rex(false, byte(dst), byte(src), false)
+	a.emit2(0x0F, 0x7E)
+	a.modrmRR(byte(dst), byte(src))
+}
+
 // MovDFromX moves an SSE register's low 32 bits to a general register,
 // zero-extended.
 func (a *Asm) MovDFromX(dst Reg, src XReg) {

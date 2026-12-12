@@ -97,6 +97,8 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Store(R10, scr(sRC), R9)
 	if s.check {
 		g.jitUnlevel()
+		a.Load(R11, RDI, abi.OffIn)
+		a.StoreImm(R11, abi.OffInSnap, 0)
 		g.jitLevel(fail)
 		a.Load(RSI, R10, ncRT)
 		a.Load(R9, R10, scr(sRC))

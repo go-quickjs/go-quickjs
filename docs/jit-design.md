@@ -3541,7 +3541,14 @@ the bridge's own cost, below).
      from, and the homes of the interpreter's registers the code reads
      from memory -- the registers past the parameters not reserved where
      a native call entered; one context for the runtime, the array of
-     contexts, its limit and its 17 KB a level gone;
+     contexts, its limit and its 17 KB a level gone; a call of Go from
+     an operation's slow path saving the code's registers on the stack
+     past the frame's end, with a link word to it (Maglev's register
+     snapshot around a runtime call from deferred code), where the
+     context had held them -- the root form, should per-site liveness
+     of these calls ever matter, being V8's: slow paths as deferred
+     blocks in the IR the allocator sees, their calls of Go ordinary
+     call sites;
    - the generic call, jitIn gone;
    - a frame's own call in tail position given up natively;
    - the docs and the census.
