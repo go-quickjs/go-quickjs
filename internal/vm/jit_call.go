@@ -4422,12 +4422,8 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
 		return false, false
 	}
-	wb := s.regRuns[root].wb
-	if uint(wb) >= uint(len(r.stack)) {
-		return false, false
-	}
-	rootWin := uintptr(unsafe.Pointer(&r.stack[wb]))
-	if uintptr(jitLevelOf(run).Locals()) == rootWin {
+	rootWin := s.regRuns[root].win
+	if rootWin == 0 || uintptr(jitLevelOf(run).Locals()) == rootWin {
 		// The run's own level's call: its own way, its frame Go's.
 		return false, false
 	}

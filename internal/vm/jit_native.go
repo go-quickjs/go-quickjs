@@ -3197,7 +3197,7 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// what tells a run at idx from none (f).
 	run, at := &s.regRuns[idx], r.backEdges-s.pollCredit
 	run.f, run.c, run.e = f, c, e
-	run.wb, run.osr, run.edges, run.rpc, run.stretch = wb, osr, at, -1, at
+	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch = wb, uintptr(unsafe.Pointer(&r.stack[wb])), osr, at, -1, at
 	run.leave, run.gives, run.given = false, gives && resume == 0, false
 	run.own, run.root, run.ipc = 0, 0, ipc
 	s.regPending = jitGoPending{}
@@ -3468,7 +3468,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	s.goRuns[idx] = jitGoRun{}
 	// Indexed again: a run past it may have grown the slice.
 	ended := &s.regRuns[idx]
-	ended.f, ended.c, ended.e = nil, nil, nil
+	ended.f, ended.c, ended.e, ended.win = nil, nil, nil, 0
 	s.ctxTop = top
 	if top == 0 && s.calleeFrame.cl != nil {
 		// No native code runs now, nor a call of Go it made: the stand-in
@@ -3837,10 +3837,11 @@ func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 // jitRegRun is a register frame native code runs on, in a context
 // (jitState's regRuns): f, running c, its window at wb, in e's code.
 type jitRegRun struct {
-	f  *frame
-	c  *regCode
-	e  *jitRegEntry
-	wb int
+	f   *frame
+	c   *regCode
+	e   *jitRegEntry
+	wb  int
+	win uintptr
 	// osr marks a run begun at a loop's header; edges is the back-edge
 	// counter, less the polls' credit, when it began or last called Go,
 	// and rpc the register pc of that call, -1 for none
@@ -6116,7 +6117,7 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	e.runs++
 	wb := run.wb
 	edges := r.backEdges - s.pollCredit
-	*run = jitRegRun{f: f, c: rc, e: e, wb: wb, edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
+	*run = jitRegRun{f: f, c: rc, e: e, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
 	// The loop's top frame's state is the code given away from's: no
 	// calls by the handlers on it for the rest of the stretch (jitIn).
 	s.inNC = 0

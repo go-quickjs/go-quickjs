@@ -2311,14 +2311,11 @@ func (c *a64Compiler) argsEntry(base, p, q arm64.Reg) {
 		panic(fmt.Errorf("%w: an argument area of %d-byte values", ErrLayout, vs))
 	}
 	n := a64A
-	c.a.Load(n, a64Ctx, abi.OffArgc)
-	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), n)
+	// q arrives holding the clamped count from areaArgc (callEntry, tailEntry).
+	c.a.Load(a64D, a64Ctx, abi.OffArgc)
+	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), a64D)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelArgcRef), arm64.ZR)
-	fits := c.a.NewLabel()
-	c.a.CmpImm(n, abi.MaxGoArgs, true)
-	c.a.BCond(arm64.LS, fits)
-	c.movImm(n, abi.MaxGoArgs)
-	c.a.Bind(fits)
+	c.a.MovRR(n, q)
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Cbz(n, done, true)
 	c.a.AddImm(p, a64Ctx, int64(abi.OffArgs), true)
@@ -2556,8 +2553,9 @@ func (c *a64Compiler) callEntry() {
 	c.a.AddLsl(base, at, base, 4)
 	c.a.AddImm(a64Stack, base, int64(c.callRegs()+c.f.Scratch)*int64(vs), true)
 	if c.f.FrameArgs {
-		c.areaArgc(a64A)
-		c.a.AddLsl(a64Stack, a64Stack, a64A, 4)
+		// Clamped argument count in top, reused by argsEntry.
+		c.areaArgc(top)
+		c.a.AddLsl(a64Stack, a64Stack, top, 4)
 	}
 	c.headerAt(a64Stack, a64CallClosure, a64CallClosure)
 	c.derivedEntry(at)
@@ -3821,7 +3819,6 @@ func (c *a64Compiler) goSavingKeep(op uint64, keep int, stub *arm64.Label) {
 
 // goCallingLive is amd64's.
 func (c *a64Compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub arm64.Label) {
-	c.frameOut()
 	saves := c.savesOf(v)
 	for _, sv := range saves {
 		if sv.float {
@@ -3836,6 +3833,9 @@ func (c *a64Compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub arm6
 		target = s
 	}
 	direct := target != 0 && !c.goCallBig
+	if direct {
+		c.frameOut()
+	}
 	c.movImm(a64C, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Adr(a64A, back)
 	if direct {
@@ -10895,9 +10895,10 @@ func (c *a64Compiler) tailEntry() {
 	vs := int32(c.enc.ValueSize)
 	c.a.AddImm(a64Stack, a64Locals, int64(c.callRegs()+c.f.Scratch)*int64(vs), true)
 	if c.f.FrameArgs {
-		// As amd64's: past its argument area.
-		c.areaArgc(a64A)
-		c.a.AddLsl(a64Stack, a64Stack, a64A, 4)
+		// As amd64's: past its argument area, clamped count kept in R6 for
+		// StackTop and argsEntry.
+		c.areaArgc(arm64.Reg(6))
+		c.a.AddLsl(a64Stack, a64Stack, arm64.Reg(6), 4)
 	}
 	// As amd64's: its header, of the closure its caller's call found.
 	c.a.Load(a64B, a64Ctx, abi.OffCallClosure)
@@ -10906,8 +10907,7 @@ func (c *a64Compiler) tailEntry() {
 	c.baseIndex(a64B)
 	c.a.AddImm(a64B, a64B, int64(c.callFrameSize()), true)
 	if c.f.FrameArgs {
-		c.areaArgc(a64C)
-		c.a.AddLsl(a64B, a64B, a64C, 0)
+		c.a.AddLsl(a64B, a64B, arm64.Reg(6), 0)
 	}
 	c.a.Load(a64C, a64Ctx, abi.OffStackTop)
 	c.a.Store(a64C, 0, a64B)

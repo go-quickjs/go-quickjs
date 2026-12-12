@@ -232,9 +232,8 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 	var c *regCode
 	var owner *jitRegEntry
 	s := r.jit
-	if jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil &&
-		uint(s.regRuns[idx].wb) < uint(len(r.stack)) &&
-		uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[s.regRuns[idx].wb])) {
+	if jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && idx < len(s.regRuns) &&
+		s.regRuns[idx].win != 0 && uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win {
 		run := &s.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else if jitLevelOf(ctx).Live() == 0 && r.jitRunOwnTop(ctx, idx) {

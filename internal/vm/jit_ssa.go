@@ -2136,14 +2136,22 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
-	if op := ssa.GoOp(ctx.GoOp & 0xff); (op == ssa.GoCall || op == ssa.GoArgument) && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
+	if op := ssa.GoOp(ctx.GoOp & 0xff); (op == ssa.GoCall || op == ssa.GoArgument || op == ssa.GoAdd) && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
 		(r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
-		if op == ssa.GoCall {
+		switch op {
+		case ssa.GoCall:
 			// A call of a function, a method, a property's read or write --
 			// the most frequent -- with no level the bridge entered and no
 			// view to make for it (jitHostNeedsView makes none for a call):
 			// made at once, as jitGoDirect makes its own.
 			return r.jitHostCallDirect(ctx)
+		case ssa.GoAdd:
+			// String concatenation or BigInt addition: reads operands alone,
+			// makes no frames or views.
+			if r.gcYield.on && r.gcMarking() {
+				r.gcYieldNow()
+			}
+			return r.jitGoAdd(ctx)
 		}
 		if ok, handled := r.jitHostArgDirect(ctx); handled {
 			return ok
@@ -2225,7 +2233,7 @@ func (r *Runtime) jitHostArgDirect(ctx *abi.Context) (ok, handled bool) {
 		return false, false
 	}
 	rr := &s.regRuns[idx]
-	if uint(rr.wb) >= uint(len(r.stack)) || uintptr(jitLevelOf(ctx).Locals()) != uintptr(unsafe.Pointer(&r.stack[rr.wb])) {
+	if rr.win == 0 || uintptr(jitLevelOf(ctx).Locals()) != rr.win {
 		return false, false
 	}
 	if h := r.jitTest.walkCheck; h != nil {
@@ -2268,9 +2276,8 @@ func (r *Runtime) jitHostNeedsView(ctx *abi.Context) bool {
 	if op := ssa.GoOp(ctx.GoOp & 0xff); op == ssa.GoPoll || op == ssa.GoTailTo {
 		return false
 	}
-	if idx < len(s.regRuns) && s.regRuns[idx].f != nil &&
-		uint(s.regRuns[idx].wb) < uint(len(r.stack)) &&
-		uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[s.regRuns[idx].wb])) {
+	if idx < len(s.regRuns) && s.regRuns[idx].win != 0 &&
+		uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win {
 		return false
 	}
 	if !r.jitRegRunCallee(ctx) {
@@ -2723,9 +2730,8 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
 	if ctx.ViewOf == nil && jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && s.viewRunsUp == 0 &&
-		idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx &&
-		uint(s.regRuns[idx].wb) < uint(len(r.stack)) &&
-		uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[s.regRuns[idx].wb])) {
+		idx < len(s.regRuns) && s.regRuns[idx].win != 0 && s.ssaCtxs[idx] == ctx &&
+		uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win {
 		// The run's own level, with no view standing: go straight to its
 		// register call without asking jitRegGoCallFromRun or jitTopView.
 		if jitGoInline(ctx) && !jitGoFrameCall(ctx) {
@@ -2734,7 +2740,12 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 			}
 			return false
 		}
-		if r.jitMegaMissMade(ctx) {
+		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallWhole {
+			run := &s.regRuns[idx]
+			if r.jitRegPlainWhole(ctx, run.f.cl, run.c) {
+				return true
+			}
+		} else if r.jitMegaMissMade(ctx) {
 			return true
 		}
 		return r.jitRegGoCall(ctx, idx)
@@ -6561,6 +6572,10 @@ func (r *Runtime) jitBindThis(f *frame, ctx *abi.Context) {
 	if f.thisRef == nil || f.thisRef.init || f.cl.fn.Kind != bytecode.KindDerivedConstructor {
 		return
 	}
+	r.jitBindThisSlow(f, ctx)
+}
+
+func (r *Runtime) jitBindThisSlow(f *frame, ctx *abi.Context) {
 	if this, ok := r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis); ok && !this.IsUninitialized() {
 		f.this, f.thisRef.value, f.thisRef.init = this, this, true
 	}

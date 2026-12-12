@@ -1106,26 +1106,42 @@ func (c *compiler) clearSpillRefs(fromCtx bool) {
 	if n == 0 && len(refless) == 0 {
 		return
 	}
+	base := regStack
 	if fromCtx {
 		c.a.Load(scratchA, regCtx, abi.OffStack)
-	} else {
+		base = scratchA
+	} else if n > spillRefRun {
 		c.a.MovRR(scratchA, regStack)
+		base = scratchA
+	}
+	zeroReg := len(refless)+n >= 2 && (n <= spillRefRun || len(refless) >= 2)
+	if zeroReg {
+		c.a.Op(amd64.Xor, scratchB, scratchB, false)
 	}
 	for _, slot := range refless {
-		c.a.StoreImm(scratchA, slot*c.enc.ValueSize+c.enc.RefOffset, 0)
+		disp := slot*c.enc.ValueSize + c.enc.RefOffset
+		if zeroReg {
+			c.a.Store(base, disp, scratchB)
+		} else {
+			c.a.StoreImm(base, disp, 0)
+		}
 	}
 	if n == 0 {
 		return
 	}
 	if n <= spillRefRun {
 		for i := range n {
-			c.a.StoreImm(scratchA, c.spillRefDisp(i), 0)
+			if zeroReg {
+				c.a.Store(base, c.spillRefDisp(i), scratchB)
+			} else {
+				c.a.StoreImm(base, c.spillRefDisp(i), 0)
+			}
 		}
 		return
 	}
 	loop := c.a.NewLabel()
-	c.a.Lea(scratchB, scratchA, c.spillRefDisp(n))
-	c.a.Lea(scratchA, scratchA, c.spillRefDisp(0))
+	c.a.Lea(scratchB, base, c.spillRefDisp(n))
+	c.a.Lea(scratchA, base, c.spillRefDisp(0))
 	c.a.Bind(loop)
 	c.a.StoreImm(scratchA, 0, 0)
 	c.a.OpImm(amd64.Add, scratchA, c.enc.ValueSize, true)
@@ -2416,7 +2432,9 @@ func (c *compiler) callEntry() {
 	// Scratch).
 	c.a.Lea(regStack, base, int32(c.callRegs()+c.f.Scratch)*vs)
 	if c.f.FrameArgs {
-		c.areaArgc(scratchA)
+		// Clamped argument count in top, reused by argsEntry.
+		c.areaArgc(top)
+		c.a.MovRR(scratchA, top)
 		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
@@ -4027,14 +4045,11 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg) {
 		panic(fmt.Errorf("%w: an argument area of %d-byte values", ErrLayout, vs))
 	}
 	n := scratchA
-	c.a.Load(n, regCtx, abi.OffArgc)
-	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), n)
+	// q arrives holding the clamped count from areaArgc (callEntry, tailEntry).
+	c.a.Load(scratchB, regCtx, abi.OffArgc)
+	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), scratchB)
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelArgcRef), 0)
-	fits := c.a.NewLabel()
-	c.a.OpImm(amd64.Cmp, n, abi.MaxGoArgs, true)
-	c.a.Jcc(amd64.CondBE, fits)
-	c.movImm(n, abi.MaxGoArgs)
-	c.a.Bind(fits)
+	c.a.MovRR(n, q)
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Op(amd64.Test, n, n, true)
 	c.a.Jcc(amd64.CondE, done)
@@ -8563,8 +8578,10 @@ func (c *compiler) tailEntry() {
 	vs := int32(c.enc.ValueSize)
 	c.a.Lea(regStack, regLocals, int32(c.callRegs()+c.f.Scratch)*vs)
 	if c.f.FrameArgs {
-		// Past its argument area, as its call entry lays it.
-		c.areaArgc(scratchA)
+		// Past its argument area, as its call entry lays it; clamped count
+		// kept in R10 for StackTop and argsEntry.
+		c.areaArgc(amd64.R10)
+		c.a.MovRR(scratchA, amd64.R10)
 		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
@@ -8575,8 +8592,7 @@ func (c *compiler) tailEntry() {
 	c.baseIndex(scratchB)
 	c.a.OpImm(amd64.Add, scratchB, int32(c.callFrameSize()), true)
 	if c.f.FrameArgs {
-		c.areaArgc(scratchC)
-		c.a.Op(amd64.Add, scratchB, scratchC, true)
+		c.a.Op(amd64.Add, scratchB, amd64.R10, true)
 	}
 	c.a.Load(scratchC, regCtx, abi.OffStackTop)
 	c.a.Store(scratchC, 0, scratchB)
@@ -12169,10 +12185,10 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		target = s
 	}
 	direct := target != 0 && !c.goCallBig
-	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
 	if direct {
+		c.frameOut()
 		// Through the VM's routine for calls of Go (abi.Encoding's
 		// GoFast, or the operation's own), which comes straight back, as a
 		// leaf's does.

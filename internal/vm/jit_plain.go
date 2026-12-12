@@ -39,11 +39,10 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	switch ctx.GoOp >> abi.GoOpKindShift & 0xff {
 	case abi.GoCallSet:
 	case abi.GoCallGet:
-		// A megamorphic read's miss inside an inlined callee
-		// (jitPlainRead); the run's own and a native callee's are
-		// jitGoCall's, which learns from them.
+		// A non-inlined megamorphic read's miss (jitMegaMissMade) reads its
+		// operands alone; an inlined callee's read uses jitPlainRead below.
 		if !jitGoInline(ctx) {
-			return false
+			return r.jitMegaMissMade(ctx)
 		}
 	case abi.GoCallOp:
 		// An operation Go makes (jitOpPlain).
@@ -342,10 +341,8 @@ func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 // then refuses.
 func (r *Runtime) jitMaybePlain(ctx *abi.Context) bool {
 	switch kind := ctx.GoOp >> abi.GoOpKindShift & 0xff; kind {
-	case abi.GoCallSet, abi.GoCallOp, abi.GoCallForIn, abi.GoCallForOf, abi.GoCallStep, abi.GoCallRest:
+	case abi.GoCallSet, abi.GoCallGet, abi.GoCallOp, abi.GoCallForIn, abi.GoCallForOf, abi.GoCallStep, abi.GoCallRest:
 		return true
-	case abi.GoCallGet:
-		return jitGoInline(ctx)
 	case abi.GoCallForward:
 		// Array.apply(null, arguments), Array the call's first operand.
 		return ctx.GoArgs[0].Ref == uintptr(unsafe.Pointer(r.proto.arrayCtor))

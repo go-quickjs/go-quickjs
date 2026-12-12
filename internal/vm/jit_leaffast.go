@@ -110,6 +110,10 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	default:
 		ok, host = jitHostCall(ctx), true
 	}
+	if ok && view == nil && (host || r == nil || r.jit == nil || r.jit.viewRunsUp == 0 || ctx.ViewOf != nil) {
+		ctx.GoStatus = 0
+		return back
+	}
 	if !host && r != nil && r.jit != nil && r.jit.viewRunsUp != 0 && ctx.ViewOf == nil {
 		// A view what the call read made (jitGoCall), back in the run's
 		// context before the status is (jitViewBackRun).
