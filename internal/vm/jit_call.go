@@ -4491,8 +4491,12 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 	if !ok || w.e == nil || w.e.code == nil {
 		return false
 	}
-	// The run's own call, from its callee's record past its frame.
-	cw, ok := r.jitRegWalk(vr.stack + rr.e.frameEnd())
+	// The run's own call, from its callee's record past its frame: the
+	// same record as the level's where the level is the run's callee.
+	cw := w
+	if cb := vr.stack + rr.e.frameEnd(); cb != wb {
+		cw, ok = r.jitRegWalk(cb)
+	}
 	if !ok || cw.window != rootWin {
 		return false
 	}
@@ -4505,7 +4509,7 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 	if w.window == rootWin {
 		caller = rr.c
 	} else {
-		cp := jitStackHeader(r, cstack, w.e.code.Frame(), abi.LevelClosure)
+		cp := jitStackHeaderAt(r, wi, w.e.code.Frame(), abi.LevelClosure)
 		if cp == nil {
 			return false
 		}
@@ -4534,14 +4538,14 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 	loop := uint64(0)
 	callerAt := 0
 	if w.window != rootWin {
-		if lp := jitStackHeader(r, cstack, w.e.code.Frame(), abi.LevelDepth); lp != nil && *lp&1 == 0 {
+		if lp := jitStackHeaderAt(r, wi, w.e.code.Frame(), abi.LevelDepth); lp != nil && *lp&1 == 0 {
 			callerAt = int(abi.LevelIndexOf(*lp))
 		} else {
 			callerAt = -1
 		}
 	}
 	if callerAt == k-1 {
-		if lp := jitStackHeader(r, cstack, w.e.code.Frame(), abi.LevelLoop); lp != nil {
+		if lp := jitStackHeaderAt(r, wi, w.e.code.Frame(), abi.LevelLoop); lp != nil {
 			loop = *lp
 		}
 	}
@@ -4578,10 +4582,15 @@ func (r *Runtime) jitRegRunTop(run *abi.Context, root int, l *jitRegLevel) (uint
 		return 0, 0, false
 	}
 	// No context yet: its header read in its frame, not in a context's
-	// copy (jitLevelHeader).
+	// copy (jitLevelHeader), from its operands' first found once.
+	f := e.code.Frame()
+	si, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Stack()))
+	if f == nil || !ok {
+		return 0, 0, false
+	}
 	*l = jitRegLevel{ctx: len(s.ssaCtxs), e: e, wb: wb, back: uintptr(jitSlotWord(&r.stack[wb-2])), base: uint64(wb),
 		window: uintptr(jitLevelOf(run).Locals()), stack: uintptr(jitLevelOf(run).Stack()), records: true}
-	p := r.jitLevelHeader(l, abi.LevelClosure)
+	p := jitStackHeaderAt(r, si, f, abi.LevelClosure)
 	if p == nil {
 		return 0, 0, false
 	}
@@ -4589,7 +4598,7 @@ func (r *Runtime) jitRegRunTop(run *abi.Context, root int, l *jitRegLevel) (uint
 	if cl == nil || cl.reg == nil || cl.fn.Generator || e.key.Value() != cl.fn {
 		return 0, 0, false
 	}
-	dp := r.jitLevelHeader(l, abi.LevelDepth)
+	dp := jitStackHeaderAt(r, si, f, abi.LevelDepth)
 	if dp == nil {
 		return 0, 0, false
 	}

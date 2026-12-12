@@ -165,12 +165,14 @@ func (r *Runtime) jitStackWord(i int, off uintptr) *uint64 {
 // place): nil where the code keeps no such word or it lies outside r's VM
 // stack (jitStackWord).
 func jitStackHeader(r *Runtime, stack unsafe.Pointer, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
+	return jitStackHeaderAt(r, r.jitStackAt(stack), f, w)
+}
+
+// jitStackHeaderAt is jitStackHeader of the frame whose operands' first is
+// slot i of r's VM stack, nil for i < 0.
+func jitStackHeaderAt(r *Runtime, i int, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 	slot := f.Header[w]
-	if slot < 0 {
-		return nil
-	}
-	i := r.jitStackAt(stack)
-	if i < 0 {
+	if slot < 0 || i < 0 {
 		return nil
 	}
 	off := uintptr(f.Enc.NumOffset)
