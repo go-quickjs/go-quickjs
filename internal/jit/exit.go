@@ -453,25 +453,7 @@ func ExpandCall(ctx *abi.Context) {
 	f.record, f.recorded = recordAt(st)
 	for i := range st.Records {
 		rec := &st.Records[i]
-		n := *ctx.CallRecordWord(i)
-		if rec.Num.Kind != abi.ExitNone {
-			n = f.word(rec.Num)
-		}
-		var r unsafe.Pointer
-		switch {
-		case rec.Ref:
-			r = *ctx.CallRecordRef(i)
-		case rec.Shadow.Kind != abi.ExitNone:
-			fw := f.word(rec.Shadow)
-			if from := asPointer(&fw); from != nil {
-				r = f.ref(from)
-			}
-		case rec.Origin >= 0:
-			o := f.slot(rec.Origin)
-			if p := f.ref(o); p != nil && (rec.Load || n == f.num(o)) {
-				r = p
-			}
-		}
+		n, r := f.callRecord(rec)
 		slot := uint64(rec.Slot) | abi.RecordDirect
 		if _, _, ok := abi.IsVirtualWord(n); ok && rec.Num.Kind == abi.ExitConst {
 			// An object escape analysis left unmade, as the description
@@ -548,27 +530,36 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 		if int(rec.Slot) < from {
 			continue
 		}
-		n := *ctx.CallRecordWord(i)
-		if rec.Num.Kind != abi.ExitNone {
-			n = f.word(rec.Num)
-		}
-		var r unsafe.Pointer
-		switch {
-		case rec.Ref:
-			r = *ctx.CallRecordRef(i)
-		case rec.Shadow.Kind != abi.ExitNone:
-			fw := f.word(rec.Shadow)
-			if from := asPointer(&fw); from != nil {
-				r = f.ref(from)
-			}
-		case rec.Origin >= 0:
-			o := f.slot(rec.Origin)
-			if p := f.ref(o); p != nil && (rec.Load || n == f.num(o)) {
-				r = p
-			}
-		}
+		n, r := f.callRecord(rec)
 		fn(int(rec.Slot), n, r)
 	}
+}
+
+// callRecord is the words of native call record rec (abi.CallRecord):
+// its number word where Num says, or of the frame's slot the call wrote
+// it to (At); its pointer word of that slot if Ref, else from its
+// shadow's source, else its origin's.
+func (f *exitFrame) callRecord(rec *abi.CallRecord) (n uint64, r unsafe.Pointer) {
+	if rec.Num.Kind != abi.ExitNone {
+		n = f.word(rec.Num)
+	} else {
+		n = f.num(unsafe.Pointer(abi.CallRecordAt(f.stack, rec)))
+	}
+	switch {
+	case rec.Ref:
+		r = f.ref(unsafe.Pointer(abi.CallRecordAt(f.stack, rec)))
+	case rec.Shadow.Kind != abi.ExitNone:
+		fw := f.word(rec.Shadow)
+		if from := asPointer(&fw); from != nil {
+			r = f.ref(from)
+		}
+	case rec.Origin >= 0:
+		o := f.slot(rec.Origin)
+		if p := f.ref(o); p != nil && (rec.Load || n == f.num(o)) {
+			r = p
+		}
+	}
+	return n, r
 }
 
 // rehomeEntry is a slot of a poll's state (Rehome): where it is (at),

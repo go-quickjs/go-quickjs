@@ -118,6 +118,59 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 			}
 		}
 	}
+	c.checkRecordSlots(spillCount)
+}
+
+// checkRecordSlots checks the slots of the native calls' records
+// (callRecordsOf): each past the spill slots; none a save of the call's;
+// a ref record's slot taken by no save and no number-only record of any
+// call, so that no slot a spill writes the number word of holds a
+// pointer word a record left; and the records each in a slot of their
+// own.
+func (c *core) checkRecordSlots(spillCount int) {
+	fail := func(format string, args ...any) {
+		panic(&AllocationError{fmt.Sprintf(format, args...)})
+	}
+	refSlot, numSlot := map[int]bool{}, map[int]bool{}
+	for _, b := range c.order {
+		for _, v := range b.Values {
+			for _, s := range c.savesOf(v) {
+				if s.frame == 0 {
+					numSlot[s.slot] = true
+				}
+			}
+			slots := c.recordSlotsOf(v)
+			for i, s := range slots {
+				at, ref := int(s), s < 0
+				if ref {
+					at = int(^s)
+				}
+				if at < spillCount {
+					fail("%v records in spill slot %d", v, at)
+				}
+				for _, sv := range c.savesOf(v) {
+					if sv.frame == 0 && sv.slot == at {
+						fail("%v records in its save's slot %d", v, at)
+					}
+				}
+				for _, t := range slots[:i] {
+					if t == s {
+						fail("%v records twice in slot %d", v, at)
+					}
+				}
+				if ref {
+					refSlot[at] = true
+				} else {
+					numSlot[at] = true
+				}
+			}
+		}
+	}
+	for at := range refSlot {
+		if numSlot[at] {
+			fail("slot %d holds a ref record and a save or a number-only record", at)
+		}
+	}
 }
 
 // valueOf names value id for a failed check.

@@ -1461,10 +1461,6 @@ type jitState struct {
 	// what they made (noteRegGoCall), while the JIT reports
 	// (RegNativeStats' GoCallOps).
 	regGoOps map[jitRegGoKey]uint64
-	// callRefs bounds the pointer words any code's native calls write
-	// themselves to their contexts' RecordRef (jit.SSACode's CallRefs),
-	// which a run's end clears (jitRegStretch).
-	callRefs uint64
 	// megaGC is the collector's cycle (jitGCEpoch) the megamorphic cache
 	// was last emptied at (flush).
 	megaGC uint64

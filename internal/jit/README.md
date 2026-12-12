@@ -4495,12 +4495,26 @@ description names where each value's words are after the call, as V8's
 deoptimization data names a frame's slots by where the code keeps them: a
 spill slot or a save, a constant, the slot of the frame a value was
 loaded from at entry where no instruction writes it (`ExitSlotWord`), and
-a keep cell of the context other than the call's own (`ExitKeepWord` for
+a keep cell of the frame other than the call's own (`ExitKeepWord` for
 its number word, `ExitKeepAddr` as its pointer word's source, and for a
 call of Go `GoRefKeep`); a shadow, the source of a value's pointer word,
 is named so too where it is such a place or a phi of such places
-(`CallRecord`'s `Shadow`). The call stores a record of its own
-(`Context.Record`, `RecordRef`) only of what is nowhere else. A keep
+(`CallRecord`'s `Shadow`). The call stores a record of its own only of
+what is nowhere else, in a slot of its frame (`CallRecord`'s `At`,
+`abi.CallRecordAt`): the coloring of the saves (mir's `callRecordsOf`,
+the one function the code's description and the coloring both decide the
+records by, the emission checking that they agree) gives each call's
+records slots past the spill slots for the call alone, dead past it. A
+record of a number word alone takes a save slot no save holds across
+the call; a record of a pointer word one of the ref records' own, which
+no spill, save or number-only record ever takes, so that no slot a spill
+writes the number word of holds a pointer word a record left (the
+allocation's check, `checkRecordSlots`). A ref record's slot keeps its
+object until a later call's record or the frame's end replaces it, as
+the context's `RecordRef` words had until the run's end. Records are
+rare: a value a call's state needs is live across it, so saved, or found
+where the code keeps it; a call writes one where the state needs a word
+no register keeps past it, as a super() call's. A keep
 cell's address is no value of a register where no phi merges it: code
 reads the cell at its offset from the context (mir's `keepCellIndex`, a
 call's cell made lazy), and the allocation gives it no register. A

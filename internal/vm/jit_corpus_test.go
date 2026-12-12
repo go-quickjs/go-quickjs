@@ -299,7 +299,7 @@ func jitCodeHash(mc *mir.Code) string {
 	for _, pc := range entries {
 		fmt.Fprintf(h, "e%d:%d,", pc, mc.Entries[pc])
 	}
-	fmt.Fprintf(h, "c%d r%d t%d refs%d;", mc.CallEntry, mc.Resume, mc.Text, mc.CallRefs)
+	fmt.Fprintf(h, "c%d r%d t%d;", mc.CallEntry, mc.Resume, mc.Text)
 	seen := map[uintptr]bool{}
 	jitHashValue(h, reflect.ValueOf(mc.Calls), id, seen)
 	jitHashValue(h, reflect.ValueOf(mc.GoCalls), id, seen)

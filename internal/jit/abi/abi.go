@@ -969,18 +969,9 @@ func (c *Context) KeepAt(slot int) *Slot {
 	return (*Slot)(unsafe.Add(c.Stack, slot*int(unsafe.Sizeof(Slot{}))))
 }
 
-// CallRecordWord and CallRecordRef are the number and pointer words of
-// record i of the native call the level is making, as the call's code
-// writes them (mir's callRecords; CallState's Records), which Go makes the
-// level's records of as it expands the call (ExpandCall).
-func (c *Context) CallRecordWord(i int) *uint64 { return &c.Record[i].Word }
-
-// CallRecordRef: see CallRecordWord.
-func (c *Context) CallRecordRef(i int) *unsafe.Pointer { return &c.RecordRef[i] }
-
-// ClearCallRecords empties the pointer words of the level's native calls'
-// first n records (CallRecordRef), which keep what they held alive until
-// then.
+// ClearCallRecords empties the pointer words of the level's first n
+// records Go made (RecordRef: a native call's expanded, an exit's), which
+// keep what they held alive until then.
 func (c *Context) ClearCallRecords(n int) { clear(c.RecordRef[:min(n, len(c.RecordRef))]) }
 
 // FrameOffset is where a word of the level's frame off bytes past its
@@ -1272,16 +1263,29 @@ func (st *CallState) Inlines() []ExitInline {
 }
 
 // CallRecord is a CallState's record of one slot, its i'th: its value's
-// number word where Num says -- or, for ExitNone, the Word of the
-// context's Record[i], which the call wrote -- and its pointer word the
-// context's RecordRef[i], which the call wrote, if Ref; else from the
-// source Shadow names (if Shadow is not ExitNone); else that of slot
-// Origin, if Origin is not -1 and that slot holds a reference, and the
-// value is that slot's load (Load) or has its number word; else none.
+// number word where Num says -- or, for ExitNone, the number word of the
+// frame's slot At, which the call wrote -- and its pointer word that of
+// slot At, which the call wrote, if Ref; else from the source Shadow
+// names (if Shadow is not ExitNone); else that of slot Origin, if Origin
+// is not -1 and that slot holds a reference, and the value is that slot's
+// load (Load) or has its number word; else none. At is a slot past the
+// frame's operands' first (CallRecordAt), -1 where the call writes
+// neither word: one of the call's alone, which only records of a pointer
+// word take where Ref, so that no spill slot holds a record's pointer.
 type CallRecord struct {
+	// Not comparable: nothing compares records, and an equality function
+	// made for it would move the code after it (the VM's layout lock).
+	_            [0]func()
 	Slot, Origin int32
 	Num, Shadow  ExitLoc
 	Load, Ref    bool
+	At           int32
+}
+
+// CallRecordAt is the frame's slot a native call wrote record rec's words
+// to (CallRecord's At), for the level whose operands' first is stack.
+func CallRecordAt(stack unsafe.Pointer, rec *CallRecord) *Slot {
+	return (*Slot)(unsafe.Add(stack, int(rec.At)*int(unsafe.Sizeof(Slot{}))))
 }
 
 // ExitDescriptor is an exit's frame state as data (an ExitTable exit): the

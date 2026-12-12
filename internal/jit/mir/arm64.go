@@ -547,7 +547,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, CallRefs: c.callRefs(), Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
 }
 
 // lvr is amd64's: the base register of the level's own words (core's lvo),
@@ -4939,13 +4939,12 @@ func (c *a64Compiler) poolShade(sites []*ssa.CallSite) {
 func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
 	was := c.exitView
 	c.exitView = true
-	for k, r := range recs {
-		at := abi.OffRecord + int32(k)*32
+	for _, r := range recs {
 		if r.big {
 			// A BigInt's box's words, made of the BigInt.
 			c.bigBoxWords(r.x.Args[1])
-			c.a.Store(a64Ctx, at+16, a64A)
-			c.a.Store(c.lvr(), c.lvo(abi.OffRecordRef+int32(k)*8), a64C)
+			c.a.Store(c.kvr(), c.spillDisp(r.at), a64A)
+			c.a.Store(c.kvr(), c.spillRefDisp(r.at), a64C)
 			continue
 		}
 		w := a64A
@@ -4957,11 +4956,11 @@ func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
 			w = c.gpr(r.x, a64A)
 		}
 		if r.num {
-			c.a.Store(a64Ctx, at+16, w)
+			c.a.Store(c.kvr(), c.spillDisp(r.at), w)
 		}
 		if r.ref {
 			c.pointerWord(r.x, w)
-			c.a.Store(c.lvr(), c.lvo(abi.OffRecordRef+int32(k)*8), a64B)
+			c.a.Store(c.kvr(), c.spillRefDisp(r.at), a64B)
 		}
 	}
 	c.exitView = was
@@ -6225,9 +6224,9 @@ func (c *a64Compiler) nextCtx(r arm64.Reg) {
 // callWords locates a slot's words in the call's records or the frame.
 func (c *a64Compiler) callWords(st *abi.CallState, slot int) (nb arm64.Reg, nd int32, rb arm64.Reg, rd int32) {
 	for i := range st.Records {
-		if int(st.Records[i].Slot) == slot {
-			k := int32(i)
-			return c.lvr(), c.lvo(abi.OffRecord + k*32 + 16), c.lvr(), c.lvo(abi.OffRecordRef + k*8)
+		if rec := &st.Records[i]; int(rec.Slot) == slot {
+			at := c.recordSpill(rec)
+			return c.kvr(), c.spillDisp(at), c.kvr(), c.spillRefDisp(at)
 		}
 	}
 	nb, nd = c.slotAddr(slot, false, a64C)

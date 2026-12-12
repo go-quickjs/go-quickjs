@@ -743,7 +743,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, CallRefs: c.callRefs(), Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -2676,13 +2676,12 @@ func (c *compiler) windowWriteBack(from, n int32) {
 func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) {
 	was := c.exitView
 	c.exitView = true
-	for k, r := range recs {
-		at := abi.OffRecord + int32(k)*32
+	for _, r := range recs {
 		if r.big {
 			// A BigInt's box's words, made of the BigInt.
 			c.bigBoxWords(r.x.Args[1])
-			c.a.Store(regCtx, at+16, scratchA)
-			c.a.Store(c.lvr(), c.lvo(abi.OffRecordRef+int32(k)*8), scratchC)
+			c.a.Store(c.kvr(), c.spillDisp(r.at), scratchA)
+			c.a.Store(c.kvr(), c.spillRefDisp(r.at), scratchC)
 			continue
 		}
 		w := scratchA
@@ -2694,12 +2693,16 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) {
 		default:
 			w = c.gpr(r.x, scratchA)
 		}
+		// The record's slot of the frame (abi.CallRecord's At), the
+		// call's alone: a ref record's one no spill takes, its pointer
+		// word stored with no barrier, as the call's operands are, its
+		// source lasting the call (README, "Native calls").
 		if r.num {
-			c.a.Store(regCtx, at+16, w)
+			c.a.Store(c.kvr(), c.spillDisp(r.at), w)
 		}
 		if r.ref {
 			c.pointerWord(r.x, w)
-			c.a.Store(c.lvr(), c.lvo(abi.OffRecordRef+int32(k)*8), scratchB)
+			c.a.Store(c.kvr(), c.spillRefDisp(r.at), scratchB)
 		}
 	}
 	c.exitView = was
@@ -3872,9 +3875,9 @@ func (c *compiler) skipCtxs() {
 // callWords locates a slot's words in the call's records or the frame.
 func (c *compiler) callWords(st *abi.CallState, slot int) (nb amd64.Reg, nd int32, rb amd64.Reg, rd int32) {
 	for i := range st.Records {
-		if int(st.Records[i].Slot) == slot {
-			k := int32(i)
-			return c.lvr(), c.lvo(abi.OffRecord + k*32 + 16), c.lvr(), c.lvo(abi.OffRecordRef + k*8)
+		if rec := &st.Records[i]; int(rec.Slot) == slot {
+			at := c.recordSpill(rec)
+			return c.kvr(), c.spillDisp(at), c.kvr(), c.spillRefDisp(at)
 		}
 	}
 	nb, nd = c.slotAddr(slot, false, scratchC)

@@ -90,7 +90,8 @@ func frameBaseFindings(fset *token.FileSet, files []*ast.File, rule frameRule) [
 	}
 	tainted := map[string]map[int]bool{}
 	// pairs are the methods that return a base and a displacement from
-	// it, as each backend's spill accessor does.
+	// it, or several such pairs, as each backend's spill accessor and
+	// callWords do.
 	pairs := map[string]bool{}
 	var findings []string
 	seen := map[string]bool{}
@@ -127,10 +128,10 @@ func frameBaseFindings(fset *token.FileSet, files []*ast.File, rule frameRule) [
 				ast.Inspect(fd.Body, func(n ast.Node) bool {
 					switch n := n.(type) {
 					case *ast.AssignStmt:
-						if call, ok := n.Rhs[0].(*ast.CallExpr); ok && len(n.Rhs) == 1 && len(n.Lhs) == 2 && isSourceCall(call, pairs) {
+						if call, ok := n.Rhs[0].(*ast.CallExpr); ok && len(n.Rhs) == 1 && len(n.Lhs) >= 2 && len(n.Lhs)%2 == 0 && isSourceCall(call, pairs) {
 							for i, l := range n.Lhs {
 								if id, ok := l.(*ast.Ident); ok && id.Obj != nil {
-									if i == 0 {
+									if i%2 == 0 {
 										bases[id.Obj] = true
 									} else {
 										vars[id.Obj] = true
@@ -164,7 +165,7 @@ func frameBaseFindings(fset *token.FileSet, files []*ast.File, rule frameRule) [
 							}
 						}
 					case *ast.ReturnStmt:
-						if len(n.Results) == 2 && isBase(n.Results[0]) && keepTainted(n.Results[1], vars, sources) {
+						if pairsOf(n.Results, isBase, func(e ast.Expr) bool { return keepTainted(e, vars, sources) }) {
 							if !pairs[fd.Name.Name] {
 								pairs[fd.Name.Name] = true
 								changed = true
@@ -265,6 +266,21 @@ func keepTainted(e ast.Expr, vars map[*ast.Object]bool, sources map[string]bool)
 		return true
 	})
 	return found
+}
+
+// pairsOf reports whether results are bases and displacements from them,
+// in pairs, each displacement one the rule holds (tainted): what a method
+// that gives a base and a displacement together returns.
+func pairsOf(results []ast.Expr, isBase, tainted func(ast.Expr) bool) bool {
+	if len(results) < 2 || len(results)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(results); i += 2 {
+		if !isBase(results[i]) || !tainted(results[i+1]) {
+			return false
+		}
+	}
+	return true
 }
 
 func containsString(list []string, s string) bool {

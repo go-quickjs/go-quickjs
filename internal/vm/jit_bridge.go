@@ -591,7 +591,7 @@ func (s *jitState) jitBridgeClean() {
 			// frame's slots are.
 			continue
 		}
-		if n := max(c.RecordHigh, s.callRefs); n != 0 {
+		if n := c.RecordHigh; n != 0 {
 			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}

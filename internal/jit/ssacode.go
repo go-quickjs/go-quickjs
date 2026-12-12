@@ -32,8 +32,7 @@ type SSACode struct {
 	// offsets leave before the next word.
 	noElements bool
 	// exits are the descriptions the code's exits name by address, calls
-	// those its native calls do (abi.Context's CallState); callRefs bounds
-	// the pointer words its calls write themselves (mir's Code).
+	// those its native calls do (abi.Context's CallState).
 	exits   []*abi.ExitDescriptor
 	calls   []*abi.CallState
 	goCalls []*abi.GoCallState
@@ -42,7 +41,6 @@ type SSACode struct {
 	// its encoding's, for them.
 	homes                           []abi.EntryHome
 	valueSize, numOffset, refOffset int32
-	callRefs                        int
 	// footprint is what the code holds (Footprint), which never changes
 	// while it is open.
 	footprint int
@@ -123,7 +121,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 		entries[pc] = int32(off)
 	}
 	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
-		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs, homes: c.EntryHomes, frame: c.Frame}
+		calls: c.Calls, goCalls: c.GoCalls, homes: c.EntryHomes, frame: c.Frame}
 	if len(c.EntryHomes) != 0 {
 		enc := c.Encoding()
 		s.valueSize, s.numOffset, s.refOffset = enc.ValueSize, enc.NumOffset, enc.RefOffset
@@ -156,16 +154,6 @@ func (s *SSACode) EntryAddress(pc int) uintptr {
 		return 0
 	}
 	return uintptr(unsafe.Pointer(&s.code[s.entries[pc]]))
-}
-
-// CallRefs bounds the pointer words the code's native calls write
-// themselves to their context's RecordRef (abi.CallRecord's Ref), which Go
-// clears as it ends a run.
-func (s *SSACode) CallRefs() int {
-	if s == nil {
-		return 0
-	}
-	return s.callRefs
 }
 
 // CallEntry is the address of the code's call entry, where its native

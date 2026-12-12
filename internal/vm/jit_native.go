@@ -1208,10 +1208,6 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	r.jitWireInSeen(rf.fb.cl, c, code)
 	e.setBridgeWord()
 	s.regCodeAdd(e)
-	// The pointer words its native calls write to their contexts' records,
-	// which a run's end clears (jitRegStretch): uncounted, a run left them,
-	// and whatever the callees had had in their registers stayed reachable.
-	s.callRefs = max(s.callRefs, uint64(code.CallRefs()))
 	// What the entry and its program hold, by the function's instructions:
 	// the room the next compile asks for first.
 	s.learn(len(c.rc.Code), need+p.Footprint())
@@ -3374,7 +3370,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	// are the frames' slots, stale past the stack's top as any frame's are.
 	ctx.This, ctx.Instance = abi.Slot{}, abi.Slot{}
 	ctx.FrameThis = nil
-	if n := max(ctx.RecordHigh, s.callRefs); n != 0 {
+	if n := ctx.RecordHigh; n != 0 {
 		ctx.ClearCallRecords(int(n))
 		ctx.RecordHigh = 0
 	}
@@ -3392,7 +3388,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			// top as any frame's slots are.
 			break
 		}
-		if n := max(c.RecordHigh, s.callRefs); n != 0 {
+		if n := c.RecordHigh; n != 0 {
 			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}

@@ -381,11 +381,10 @@ func codeStates(c *mir.Code) string {
 	b, err := json.Marshal(struct {
 		Entries                     map[int]int
 		CallEntry, Resume, GenEntry int
-		CallRefs                    int
 		Calls                       []callView
 		GoCalls                     []goCallView
 		Exits                       []exitView
-	}{c.Entries, c.CallEntry, c.Resume, c.GenEntry, c.CallRefs, callViews(c.Calls), goCallViews(c.GoCalls), exitViews(c.Exits)})
+	}{c.Entries, c.CallEntry, c.Resume, c.GenEntry, callViews(c.Calls), goCallViews(c.GoCalls), exitViews(c.Exits)})
 	if err != nil {
 		return err.Error()
 	}
