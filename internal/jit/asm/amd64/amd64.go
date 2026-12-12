@@ -74,19 +74,28 @@ type Asm struct {
 	buf    []byte
 	labels []label
 	fixups []fixup
-	// short says which fixups' jumps Finish shortened, and removed how many
-	// bytes the fixups before each, and it, removed (Moved): empty where
-	// Finish moved no code.
-	short   []bool
-	removed []int
-	// open, openQ, candPast and sums are Finish's tables, their memory
-	// kept for the next function's. open is the jumps that do not fit a
-	// byte's displacement as they are but may once others are shortened,
-	// by fixup and then, for its rounds, by place in openQ's list; openQ
-	// that list, the jumps shortened and those open, by fixup, in order;
-	// candPast, by place in the list, how many of it are before each one's
-	// label; and sums, by place, what those before each remove.
-	open, openQ, candPast, sums []int32
+	// short says which fixups' jumps Finish shortened. before is, for
+	// each fixup and one past the last, how many bytes the fixups before
+	// it remove -- a jump shortened, an alignment's padding cut -- where a
+	// label whose first fixup it is, and any position up to its jump,
+	// moves back by (removedThrough, Moved): read once for each fixup and
+	// each label, a search of the removers had been a third of a compile's
+	// encoding. Made only where Finish moves code, empty where it moves
+	// none; its rounds count in it first (Finish).
+	short  []bool
+	before []int32
+	// open, openQ and sums are Finish's tables, their memory kept for the
+	// next function's. open is the jumps that do not fit a byte's
+	// displacement as they are but may once others are shortened, by
+	// fixup and then, for its rounds, by place in openQ's list; openQ that
+	// list, the jumps shortened and those open, by fixup, in order; and
+	// sums, by place, what those before each remove.
+	open, openQ, sums []int32
+	// Steps counts Finish's steps in the loops whose length is not the
+	// fixups': its rounds' walks of the jumps shortened and open, each
+	// round's as long as the list. A caller that times its compiles adds
+	// them to the encoding's (mir's Times).
+	Steps int
 	// aligned says the code has alignments (Align).
 	aligned bool
 	// finished says Finish has made the code: a label's place is then
@@ -195,8 +204,9 @@ func (a *Asm) Counts() (labels, fixups int) { return len(a.labels), len(a.fixups
 // Reset empties the assembler for the next function, keeping its memory.
 func (a *Asm) Reset() {
 	a.buf, a.labels, a.fixups = a.buf[:0], a.labels[:0], a.fixups[:0]
-	a.short, a.removed = a.short[:0], a.removed[:0]
-	a.open, a.openQ, a.candPast, a.sums = a.open[:0], a.openQ[:0], a.candPast[:0], a.sums[:0]
+	a.short, a.before = a.short[:0], a.before[:0]
+	a.open, a.openQ, a.sums = a.open[:0], a.openQ[:0], a.sums[:0]
+	a.Steps = 0
 	a.aligned, a.finished = false, false
 }
 
@@ -312,15 +322,15 @@ func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.z, a.outgrew = nil, nil, nil
 // Bytes is the memory the assembler keeps for the next function.
 func (a *Asm) Bytes() int {
 	return cap(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + cap(a.labels)*int(unsafe.Sizeof(label{})) + cap(a.fixups)*int(unsafe.Sizeof(fixup{})) +
-		cap(a.short) + cap(a.removed)*int(unsafe.Sizeof(0)) +
-		(cap(a.open)+cap(a.openQ)+cap(a.candPast)+cap(a.sums))*4
+		cap(a.short) + cap(a.before)*4 +
+		(cap(a.open)+cap(a.openQ)+cap(a.sums))*4
 }
 
 // Used is what of Bytes the last function used: its tables' lengths.
 func (a *Asm) Used() int {
 	return len(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + len(a.labels)*int(unsafe.Sizeof(label{})) + len(a.fixups)*int(unsafe.Sizeof(fixup{})) +
-		len(a.short) + len(a.removed)*int(unsafe.Sizeof(0)) +
-		(len(a.open)+len(a.openQ)+len(a.candPast)+len(a.sums))*4
+		len(a.short) + len(a.before)*4 +
+		(len(a.open)+len(a.openQ)+len(a.sums))*4
 }
 
 // NewLabel makes an unbound label.
@@ -399,8 +409,8 @@ func pad(b []byte) {
 // Offset is a bound label's position: after Finish, in the code it made.
 func (a *Asm) Offset(l Label) int {
 	lb := a.labels[l]
-	if a.finished && len(a.removed) != 0 && lb.first != 0 {
-		return int(lb.pos) - a.removed[lb.first-1]
+	if a.finished && len(a.before) != 0 {
+		return int(lb.pos) - int(a.before[lb.first])
 	}
 	return int(lb.pos)
 }
@@ -478,15 +488,16 @@ func (a *Asm) Finish() ([]byte, error) {
 		// open holds from here by place in cand, each until it is
 		// shortened. Only they remove bytes: what is removed before a
 		// fixup is what those before it remove, a sum over them alone
-		// (sums, by place in cand, made again each round), and candPast
-		// is, by place in cand, how many of them are before its label's
-		// first fixup. A round shortens what fits as the round before
-		// left them; the last shortens none.
-		candPast := growUnclear(a.candPast, n+1)
+		// (sums, by place in cand, made again each round), and before is,
+		// for each fixup, how many of them are before it, a label's by its
+		// first fixup. A round shortens what fits as the round before left
+		// them; the last shortens none.
 		cand := a.openQ[:0]
+		before := growUnclear(a.before, n+1)
+		a.before = before
 		oi := 0
 		for i := range n {
-			candPast[i] = int32(len(cand))
+			before[i] = int32(len(cand))
 			if short[i] {
 				cand = append(cand, int32(i))
 			} else if oi < len(open) && int(open[oi]) == i {
@@ -496,18 +507,12 @@ func (a *Asm) Finish() ([]byte, error) {
 			}
 		}
 		m := len(cand)
-		candPast[n] = int32(m)
+		before[n] = int32(m)
 		sums := growUnclear(a.sums, m+1)
 		a.sums = sums
-		for q, j := range cand {
-			// How many are before the fixup's label's: those before the
-			// fixup it is by index, taken before they are overwritten.
-			sums[q] = candPast[labels[fixups[j].label].first]
-		}
-		copy(candPast, sums[:m])
-		candPast = candPast[:m]
 		for changed := true; changed && len(open) > 0; {
 			changed = false
+			a.Steps += m + len(open)
 			sum := int32(0)
 			for q, j := range cand {
 				sums[q] = sum
@@ -523,7 +528,7 @@ func (a *Asm) Finish() ([]byte, error) {
 				start := int(f.start)
 				from := start + 2 - int(sums[q])
 				to := int(labels[f.label].pos)
-				d := to - int(sums[candPast[q]]) - from
+				d := to - int(sums[before[labels[f.label].first]]) - from
 				if to > start {
 					// A label past it comes nearer by what it loses itself.
 					d -= int(f.kind()) + 2
@@ -536,14 +541,13 @@ func (a *Asm) Finish() ([]byte, error) {
 			}
 			open = kept
 		}
-		a.candPast = candPast
 		a.openQ = cand[:0]
 	}
 	a.open = open[:0]
 	if !anyShort && !a.aligned {
-		// No jump shortened and no padding: no code moves, removed is
-		// empty (Moved), and each displacement is written where it is.
-		a.removed = a.removed[:0]
+		// No jump shortened and no padding: no code moves, nothing is
+		// removed (Moved), and each displacement is written where it is.
+		a.before = a.before[:0]
 		buf := a.buf
 		for _, f := range fixups {
 			at := int(f.at)
@@ -561,25 +565,25 @@ func (a *Asm) Finish() ([]byte, error) {
 		a.finished = true
 		return buf, nil
 	}
-	removed := growUnclear(a.removed, n)
-	a.removed = removed
+	// How many bytes the fixups before each remove (before).
+	before := growUnclear(a.before, n+1)
+	a.before = before
+	sum := 0
 	if !a.aligned {
-		// How many bytes the shortened jumps up to each fixup's, it
-		// included, remove.
-		sum := 0
+		// The shortened jumps.
 		for i, f := range fixups {
+			before[i] = int32(sum)
 			if short[i] {
 				sum += int(f.kind()) + 2
 			}
-			removed[i] = sum
 		}
 	} else {
 		// The jumps shortened with every alignment's padding whole, each
 		// keeps what the code after it, moved, needs: no shortened jump's
 		// displacement grows. This walk is the one above, with the
 		// paddings.
-		sum := 0
 		for i, f := range fixups {
+			before[i] = int32(sum)
 			switch {
 			case f.kind() == fixAlign:
 				n := int(f.align())
@@ -587,9 +591,9 @@ func (a *Asm) Finish() ([]byte, error) {
 			case short[i]:
 				sum += int(f.kind()) + 2
 			}
-			removed[i] = sum
 		}
 	}
+	before[n] = int32(sum)
 	// The code is the buffer, moved down over what the shortened jumps
 	// remove: what is written never passes what is still to be read, and
 	// a jump's own bytes are read before they are written over.
@@ -600,20 +604,15 @@ func (a *Asm) Finish() ([]byte, error) {
 	// copy's call had moved some seventeen bytes each. Every other fixup's
 	// displacement, of 32 bits, is written where it is before its stretch
 	// moves, which takes it along: nothing has been written there yet.
+	// A label moves back by what the fixups before its first remove.
 	buf, w, last := a.buf, 0, 0
 	for i, f := range fixups {
 		k := f.kind()
 		if k != fixAlign && !short[i] {
 			at := int(f.at)
 			lb := labels[f.label]
-			to := int(lb.pos)
-			if lb.first != 0 {
-				to -= removed[lb.first-1]
-			}
-			from := at
-			if i != 0 {
-				from -= removed[i-1]
-			}
+			to := int(lb.pos) - int(before[lb.first])
+			from := at - int(before[i])
 			if k&^1 == fixJmp8 {
 				d := to - (from + 1)
 				if uint(d+128) > 255 {
@@ -639,10 +638,7 @@ func (a *Asm) Finish() ([]byte, error) {
 			continue
 		}
 		lb := labels[f.label]
-		to := int(lb.pos)
-		if lb.first != 0 {
-			to -= removed[lb.first-1]
-		}
+		to := int(lb.pos) - int(before[lb.first])
 		if k == fixJmp {
 			buf[w], buf[w+1] = 0xEB, byte(int8(to-(w+2)))
 		} else {
@@ -731,12 +727,21 @@ func (a *Asm) after(at int) int {
 // i the index of the first fixup at or past it: a position is never inside
 // a jump, so it moves back by what the jumps before it remove.
 func (a *Asm) movedPast(at, i int) int {
-	if i == 0 || len(a.removed) == 0 {
-		// Before the first jump, or in Sized code, whose jumps Finish
-		// never shortens: where it was.
+	if i == 0 {
+		// Before the first jump: where it was.
 		return at
 	}
-	return at - a.removed[i-1]
+	return at - a.removedThrough(i-1)
+}
+
+// removedThrough is how many bytes the fixups up to i, it included, remove
+// (before): 0 in Sized code, whose jumps Finish never shortens, or where
+// nothing is removed.
+func (a *Asm) removedThrough(i int) int {
+	if len(a.before) == 0 {
+		return 0
+	}
+	return int(a.before[i+1])
 }
 
 // movedLabel is where a bound label is in the code Finish returns.

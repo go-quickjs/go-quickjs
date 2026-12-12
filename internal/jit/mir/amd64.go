@@ -752,6 +752,8 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	}
 	c.finishExits()
 	marks, listing := c.finishMarks()
+	// Finish's rounds, which may grow faster than the jumps.
+	c.steps += c.a.Steps
 	c.lap(PhaseEncode)
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++

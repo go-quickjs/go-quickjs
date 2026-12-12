@@ -202,6 +202,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"groups", linearGroupsSource, plain},
 		{"peel", jitWorkPeelSource, plain},
 		{"holders", jitWorkHoldersSource, jitWorkHoldersArgs},
+		{"branches", jitWorkBranchesSource, plain},
 	}
 	var items []jitWorkItem
 	for _, sh := range shapes {
@@ -283,6 +284,23 @@ func jitWorkBuild(t *testing.T, r *Runtime, p *ir.Program, cl *closure, c *regCo
 // each reading three properties of its argument, two shapes of which it
 // has met: each callee is inlined, and its frame copied for the loop's
 // peeled turn (peel.go's cloneOne), whose build asks of the same
+// jitWorkBranchesSource is n small branches in a loop, each a compare
+// and a jump over a block of a few instructions, and an else's jump past
+// it, with the loop's guards' jumps to their stubs past them all: most of
+// the jumps shortened, and the encoding's every label moved back by what
+// those before it remove, which a search of the jumps shortened, made for
+// each jump and each label, had made 3.4 times the encoding's work on
+// Octane's Mandreel and Typescript.
+func jitWorkBranchesSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s(a, rounds) {\nvar t = 0;\nfor (var r = 0; r < rounds; r++) {\n", name)
+	for i := range n / 4 {
+		fmt.Fprintf(&b, "if (a + r > %d) t = t + %d; else t = t - r;\n", i%7, i)
+	}
+	b.WriteString("}\nreturn t;\n}\n")
+	return b.String()
+}
+
 // jitWorkHoldersSource is n values read from cells whose objects only
 // cells hold (ssa's Holder): a property of a property, its holder's cell
 // then stored over, and an element of a split's array, a call's result,
