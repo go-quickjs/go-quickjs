@@ -59,7 +59,7 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 					r.jitRegExpLeafGive(form.give, form.test, this, args)
 				}
 			}
-			*(*Value)(unsafe.Pointer(&ctx.Keep[form.keep])) = v
+			*(*Value)(unsafe.Pointer(ctx.KeepAt(int(form.keep)))) = v
 			ctx.GoStatus = 0
 			r.jit.leafFast++
 			return back, math.Float64bits(v.num)
@@ -200,6 +200,6 @@ func jitStrAppend[_ any](r *Runtime, ctx *abi.Context, a, b Value) bool {
 	if err != nil {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Str(v)
+	*jitGoKept(ctx) = Str(v)
 	return true
 }

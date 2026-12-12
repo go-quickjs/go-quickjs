@@ -2197,7 +2197,7 @@ func jitHostCall(ctx *abi.Context) bool {
 		case ir.Gt:
 			op = bytecode.OpGt
 		}
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(relationalResult(op, c))
+		*jitGoKept(ctx) = Bool(relationalResult(op, c))
 		return true
 	case ssa.GoAppend:
 		return r.jitGoAppend(ctx)
@@ -2214,7 +2214,7 @@ func jitHostCall(ctx *abi.Context) bool {
 		}
 		// A boolean's word, which a NaN's comparison would not tell.
 		done := ctx.GoArgs[1].Num == math.Float64bits(True.num)
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Obj(r.iterResult(jitGoArg(ctx, 0), done))
+		*jitGoKept(ctx) = Obj(r.iterResult(jitGoArg(ctx, 0), done))
 		return true
 	case ssa.GoCall:
 		return r.jitMaybePlain(ctx) && r.jitGoCallPlain(ctx) || r.jitGoCall(ctx)
@@ -2262,7 +2262,7 @@ func jitHostCall(ctx *abi.Context) bool {
 		if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClosure {
 			// A close's writes none, so that one made with every cell
 			// taken (ssa's goFrame) shares one.
-			*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+			*jitGoKept(ctx) = v
 		}
 		return true
 	case ssa.GoNewArray:
@@ -2270,14 +2270,14 @@ func jitHostCall(ctx *abi.Context) bool {
 		if form&ssa.NewArraySort != 0 {
 			v, ok := r.jitSortCopy(form, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 			if ok {
-				*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+				*jitGoKept(ctx) = v
 			}
 			return ok
 		}
 		if form&ssa.NewArrayTyped != 0 {
 			v, ok := r.jitNewTypedResult(form, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 			if ok {
-				*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+				*jitGoKept(ctx) = v
 			}
 			return ok
 		}
@@ -2293,7 +2293,7 @@ func jitHostCall(ctx *abi.Context) bool {
 		if form&ssa.NewArrayRoom != 0 {
 			room = int64(n.Number())
 		}
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Obj(r.newArrayOfLength(room))
+		*jitGoKept(ctx) = Obj(r.newArrayOfLength(room))
 		return true
 	case ssa.GoElemCell:
 		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
@@ -2314,7 +2314,7 @@ func jitHostCall(ctx *abi.Context) bool {
 		}
 		v, ok := jitBigString(jitGoArg(ctx, 0), args)
 		if ok {
-			*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+			*jitGoKept(ctx) = v
 		}
 		return ok
 	case ssa.GoIndex:
@@ -2324,7 +2324,7 @@ func jitHostCall(ctx *abi.Context) bool {
 	case ssa.GoArgument:
 		v, ok := r.jitArgument(ctx)
 		if ok {
-			*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+			*jitGoKept(ctx) = v
 		}
 		return ok
 	case ssa.GoHas:
@@ -2883,7 +2883,7 @@ func (r *Runtime) jitCellsClosure(ctx *abi.Context, f *frame, i int) bool {
 		}
 	}
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClosure {
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+		*jitGoKept(ctx) = v
 	}
 	return true
 }
@@ -3154,7 +3154,7 @@ func (r *Runtime) jitGoBig(ctx *abi.Context, op bytecode.Op, a, b Value) bool {
 	if rel := uint8(ctx.GoOp >> abi.GoOpKindShift); rel != 0 {
 		r.jitBigRelease(ctx, v, a, b)
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 

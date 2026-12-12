@@ -543,7 +543,7 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 				a.Object().setOwnRaw(key, b, propWritable|propConfigurable)
 			}
 		}
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Undefined
+		*jitGoKept(ctx) = Undefined
 		return true
 	case bytecode.RCopyDataProps:
 		in.Op = bytecode.OpCopyDataProps
@@ -580,7 +580,7 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 	if !ok {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -719,7 +719,7 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 	if err != nil {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 

@@ -243,14 +243,14 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 		if p.IsNumber() {
 			p = Str(r.numberString(p.num))
 		}
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = p
+		*jitGoKept(ctx) = p
 		return true
 	}
 	s, err := r.joinParts(parts[:n])
 	if err != nil || s.length > maxStringLength-64 {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Str(s)
+	*jitGoKept(ctx) = Str(s)
 	return true
 }
 
@@ -407,7 +407,7 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
 	if err != nil {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(res)
+	*jitGoKept(ctx) = Bool(res)
 	return true
 }
 
@@ -464,7 +464,7 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	if stage == 0 {
 		return jitStubDone(ctx, st, back, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
 	}
-	v := *(*Value)(unsafe.Pointer(&ctx.Keep[st.Keep]))
+	v := *(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep))))
 	return jitStubDone(ctx, st, back, r.jitCompareResumed(ctx, int(stage-1), v))
 }
 
@@ -491,7 +491,7 @@ func (r *Runtime) jitCompareResumed(ctx *abi.Context, i int, v Value) bool {
 		s.wholeLeft++
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(res)
+	*jitGoKept(ctx) = Bool(res)
 	return true
 }
 
@@ -645,7 +645,7 @@ func (r *Runtime) jitGoIndexOf(ctx *abi.Context) bool {
 	v, ok := r.jitSearch(form>>1, jitGoArg(ctx, 0), args)
 	*argv = [2]Value{}
 	if ok {
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+		*jitGoKept(ctx) = v
 	}
 	return ok
 }
@@ -657,7 +657,7 @@ func (r *Runtime) jitGoKeyedWrite(ctx *abi.Context) bool {
 	if !r.jitKeyedWrite(jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitGoArg(ctx, 2), true) {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Undefined
+	*jitGoKept(ctx) = Undefined
 	return true
 }
 
@@ -665,7 +665,7 @@ func (r *Runtime) jitGoKeyedWrite(ctx *abi.Context) bool {
 func (r *Runtime) jitGoIndex(ctx *abi.Context) bool {
 	v, ok := r.jitKeyedRead(jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 	if ok {
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+		*jitGoKept(ctx) = v
 	}
 	return ok
 }
@@ -674,7 +674,7 @@ func (r *Runtime) jitGoIndex(ctx *abi.Context) bool {
 func (r *Runtime) jitGoHas(ctx *abi.Context) bool {
 	has, ok := r.jitHas(jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 	if ok {
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(has)
+		*jitGoKept(ctx) = Bool(has)
 	}
 	return ok
 }
@@ -684,7 +684,7 @@ func (r *Runtime) jitGoHas(ctx *abi.Context) bool {
 func (r *Runtime) jitGoDelete(ctx *abi.Context) bool {
 	gone, ok := r.jitDelete(jitGoArg(ctx, 0), jitGoArg(ctx, 1), ssa.GoOp(ctx.GoOp&0xff) == ssa.GoDeleteStrict)
 	if ok {
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(gone)
+		*jitGoKept(ctx) = Bool(gone)
 	}
 	return ok
 }

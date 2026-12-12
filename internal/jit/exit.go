@@ -311,9 +311,9 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	case abi.ExitSlotWord:
 		return f.num(f.slot(l.N))
 	case abi.ExitKeepAddr:
-		return uint64(uintptr(unsafe.Pointer(&ctx.Keep[l.N])))
+		return uint64(uintptr(unsafe.Pointer(ctx.KeepAt(int(l.N)))))
 	case abi.ExitKeepWord:
-		return ctx.Keep[l.N].Num
+		return ctx.KeepAt(int(l.N)).Num
 	}
 	return 0
 }
@@ -407,14 +407,14 @@ func ExpandCall(ctx *abi.Context) {
 	f.record, f.recorded = recordAt(st)
 	for i := range st.Records {
 		rec := &st.Records[i]
-		n := ctx.Record[i].Word
+		n := *ctx.CallRecordWord(i)
 		if rec.Num.Kind != abi.ExitNone {
 			n = f.word(rec.Num)
 		}
 		var r unsafe.Pointer
 		switch {
 		case rec.Ref:
-			r = ctx.RecordRef[i]
+			r = *ctx.CallRecordRef(i)
 		case rec.Shadow.Kind != abi.ExitNone:
 			fw := f.word(rec.Shadow)
 			if from := asPointer(&fw); from != nil {
@@ -502,14 +502,14 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 		if int(rec.Slot) < from {
 			continue
 		}
-		n := ctx.Record[i].Word
+		n := *ctx.CallRecordWord(i)
 		if rec.Num.Kind != abi.ExitNone {
 			n = f.word(rec.Num)
 		}
 		var r unsafe.Pointer
 		switch {
 		case rec.Ref:
-			r = ctx.RecordRef[i]
+			r = *ctx.CallRecordRef(i)
 		case rec.Shadow.Kind != abi.ExitNone:
 			fw := f.word(rec.Shadow)
 			if from := asPointer(&fw); from != nil {
@@ -570,10 +570,10 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 	})
 	s.keepSources = srcs
 	for _, k := range h.DeadKeeps {
-		if int(k) >= len(ctx.Keep) || ctx.Keep[k].Ref == nil || slices.Contains(srcs, uintptr(unsafe.Pointer(&ctx.Keep[k]))) {
+		if int(k) >= abi.MaxKeeps || ctx.KeepAt(int(k)).Ref == nil || slices.Contains(srcs, uintptr(unsafe.Pointer(ctx.KeepAt(int(k))))) {
 			continue
 		}
-		ctx.Keep[k] = abi.Slot{}
+		*ctx.KeepAt(int(k)) = abi.Slot{}
 		emptied++
 	}
 	return emptied
@@ -888,7 +888,7 @@ func ExpandGoCall(ctx *abi.Context) int32 {
 			case abi.GoRefSlotSource:
 				r = *(*unsafe.Pointer)(unsafe.Add(goSlot(ctx, enc, a), enc.RefOffset))
 			case abi.GoRefKeep:
-				r = ctx.Keep[a.From].Ref
+				r = ctx.KeepAt(int(a.From)).Ref
 			case abi.GoRefOrigin:
 				o := goSlot(ctx, enc, a)
 				if p := *(*unsafe.Pointer)(unsafe.Add(o, enc.RefOffset)); p != nil && (a.Load || n == *(*uint64)(unsafe.Add(o, enc.NumOffset))) {

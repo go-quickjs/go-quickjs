@@ -649,7 +649,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	case err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx):
 		js.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline}
 	default:
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+		*jitGoKept(ctx) = v
 		ok = true
 	}
 	switch {

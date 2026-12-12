@@ -912,6 +912,28 @@ func (c *Context) SpillAt(n int32) *uint64 {
 	return &c.SpillMore[n-SpillSlots]
 }
 
+// KeepAt is the level's keep cell i (Keep): where the code keeps a value
+// past its call of Go, and Go writes the call's result (GoKeep).
+func (c *Context) KeepAt(i int) *Slot { return &c.Keep[i] }
+
+// ClearKeeps empties the level's first n keep cells (KeepAt), which keep
+// what they held alive until then.
+func (c *Context) ClearKeeps(n int) { clear(c.Keep[:min(n, MaxKeeps)]) }
+
+// CallRecordWord and CallRecordRef are the number and pointer words of
+// record i of the native call the level is making, as the call's code
+// writes them (mir's callRecords; CallState's Records), which Go makes the
+// level's records of as it expands the call (ExpandCall).
+func (c *Context) CallRecordWord(i int) *uint64 { return &c.Record[i].Word }
+
+// CallRecordRef: see CallRecordWord.
+func (c *Context) CallRecordRef(i int) *unsafe.Pointer { return &c.RecordRef[i] }
+
+// ClearCallRecords empties the pointer words of the level's native calls'
+// first n records (CallRecordRef), which keep what they held alive until
+// then.
+func (c *Context) ClearCallRecords(n int) { clear(c.RecordRef[:min(n, len(c.RecordRef))]) }
+
 // GrowSpill gives c room for n spill slots, keeping the words its slots
 // hold: native code suspended in a call of Go may have spilled to them.
 func (c *Context) GrowSpill(n int) {

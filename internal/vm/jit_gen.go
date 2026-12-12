@@ -535,7 +535,7 @@ func jitJobCount(r *Runtime) *int {
 func (r *Runtime) jitAwaitSettled(ctx *abi.Context) bool {
 	v, ok := r.regSettled(jitGoArg(ctx, 0))
 	if ok {
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+		*jitGoKept(ctx) = v
 	}
 	return ok
 }

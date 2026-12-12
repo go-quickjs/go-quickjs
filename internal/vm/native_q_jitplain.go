@@ -4,7 +4,6 @@ package vm
 
 import (
 	"slices"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -32,7 +31,7 @@ func (r *Runtime) jitRestPlain(ctx *abi.Context) bool {
 	}
 	v, ok := r.iterRestDense(st)
 	if ok {
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+		*jitGoKept(ctx) = v
 	}
 	return ok
 }

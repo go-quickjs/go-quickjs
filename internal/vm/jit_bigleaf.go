@@ -326,7 +326,7 @@ made:
 			}
 		}
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[st.Keep])) = v
+	*(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep)))) = v
 	ctx.GoOp, ctx.GoKeep, ctx.GoState, ctx.GoStatus = op, st.Keep, 0, 0
 	r.jit.bigLeafs++
 	return ctx.GoResume

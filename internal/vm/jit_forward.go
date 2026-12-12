@@ -53,6 +53,6 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 	if len(args) == 1 && args[0].IsNumber() {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Obj(r.newArrayFrom(args))
+	*jitGoKept(ctx) = Obj(r.newArrayFrom(args))
 	return true
 }

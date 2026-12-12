@@ -3343,11 +3343,11 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	// What the run kept, and what its native calls' callees ran with in the
 	// contexts past it -- closure, keeps, records, result -- each a frame
 	// gone once it returned, up to the first context no call ran in.
-	clear(ctx.Keep[:keeps])
+	ctx.ClearKeeps(keeps)
 	ctx.This, ctx.Upvalues, ctx.Instance = abi.Slot{}, nil, abi.Slot{}
 	ctx.Closure, ctx.FrameThis = nil, nil
 	if n := max(ctx.RecordHigh, s.callRefs); n != 0 {
-		clear(ctx.RecordRef[:n])
+		ctx.ClearCallRecords(int(n))
 		ctx.RecordHigh = 0
 	}
 	for i := idx + 1; i < len(s.ssaCtxs); i++ {
@@ -3362,10 +3362,10 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			break
 		}
 		if n := max(c.RecordHigh, s.callRefs); n != 0 {
-			clear(c.RecordRef[:n])
+			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}
-		clear(c.Keep[:s.ssaKeeps])
+		c.ClearKeeps(s.ssaKeeps)
 		c.Closure, c.Upvalues, c.Cells = nil, nil, nil
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
@@ -3950,7 +3950,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 	}
 	if op == bytecode.RTypeof && kind == abi.GoCallTypeOf {
 		// typeof's name, as rhTypeof makes it, which runs nothing.
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Str(r.typeofString(jitGoArg(ctx, 0)))
+		*jitGoKept(ctx) = Str(r.typeofString(jitGoArg(ctx, 0)))
 		return true
 	}
 	switch {
@@ -4017,7 +4017,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 			return false
 		}
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+		*jitGoKept(ctx) = v
 		return true
 	case (op == bytecode.RInstanceOf || op == bytecode.RInstanceOfNext) && kind == abi.GoCallInstanceOf:
 		// As rsInstanceOf makes it, by the site's cache: it may run code.
@@ -4040,7 +4040,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: Bool(yes), err: err}
 			return false
 		}
-		*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(yes)
+		*jitGoKept(ctx) = Bool(yes)
 		return true
 	default:
 		return false
@@ -4224,7 +4224,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -4366,7 +4366,7 @@ func (r *Runtime) jitRegStepMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -4532,7 +4532,7 @@ func (r *Runtime) jitRegStepCallMade(ctx *abi.Context, idx int, run jitRegRun, r
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, step: st == nil}
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -4669,7 +4669,7 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -4868,7 +4868,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 	for i := range n {
 		r.stack[wb+regs[i]] = saved[i]
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -4965,7 +4965,7 @@ func (r *Runtime) jitRegCompareDone(ctx *abi.Context, idx int, run jitRegRun, rp
 		s.wholeLeft++
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Bool(res)
+	*jitGoKept(ctx) = Bool(res)
 	return true
 }
 
@@ -5008,7 +5008,7 @@ func (r *Runtime) jitRegCaughtValue(ctx *abi.Context, run *jitRegRun, idx, rpc i
 	if st.Catch == 0 || st.Inline != 0 || r.jitRegCompileDueNow(run, idx) {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	ctx.GoStatus = abi.GoCaught
 	if life := run.e.life; life != nil {
 		life.ssaStats.caught++
@@ -5068,7 +5068,7 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc in
 		s.wholeLeft++
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -5113,7 +5113,7 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 		return false
 	}
 	*(*Value)(unsafe.Pointer(&ctx.This)) = v
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -5225,7 +5225,7 @@ func (r *Runtime) jitRegIterMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 

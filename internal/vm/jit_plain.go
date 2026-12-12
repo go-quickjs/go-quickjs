@@ -120,8 +120,14 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	default:
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
+}
+
+// jitGoKept is the keep cell a call of Go ctx makes writes its result to
+// (abi.Context's GoKeep, KeepAt).
+func jitGoKept(ctx *abi.Context) *Value {
+	return (*Value)(unsafe.Pointer(ctx.KeepAt(int(ctx.GoKeep))))
 }
 
 // jitGoCallState is the description of the call of Go ctx makes
@@ -259,7 +265,7 @@ func (r *Runtime) jitForInPlain(ctx *abi.Context) bool {
 	if err != nil {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = c
+	*jitGoKept(ctx) = c
 	return true
 }
 
@@ -291,7 +297,7 @@ func (r *Runtime) jitForOfPlain(ctx *abi.Context) bool {
 	if err != nil {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = c
+	*jitGoKept(ctx) = c
 	return true
 }
 
@@ -320,7 +326,7 @@ func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 	default:
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -448,7 +454,7 @@ func (r *Runtime) jitLeafCall(ctx *abi.Context) bool {
 				jitGoArg(ctx, 1), unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[2])), min(argc, abi.MaxGoArgs-2)))
 		}
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 

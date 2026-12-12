@@ -122,7 +122,7 @@ func (r *Runtime) jitGoAppend(ctx *abi.Context) bool {
 		// operands' checks below had each asked first.
 		s, ok := r.jitAppend(a.String(), b.String())
 		if ok {
-			*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Str(s)
+			*jitGoKept(ctx) = Str(s)
 		}
 		return ok
 	}
@@ -161,7 +161,7 @@ func (r *Runtime) jitGoAppend(ctx *abi.Context) bool {
 			return false
 		}
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 
@@ -184,14 +184,14 @@ func (r *Runtime) jitGoAdd(ctx *abi.Context) bool {
 			}
 			if head := asciiHead(p, s); head != nil {
 				head.putPrefix(p, s)
-				*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = b
+				*jitGoKept(ctx) = b
 				return true
 			}
 			v, err := r.prependString(p, s)
 			if err != nil {
 				return false
 			}
-			*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = Str(v)
+			*jitGoKept(ctx) = Str(v)
 			return true
 		}
 	} else if ctx.GoOp&abi.GoOpOwned != 0 && a.IsString() && (b.IsString() || b.IsNumber()) {
@@ -199,7 +199,7 @@ func (r *Runtime) jitGoAdd(ctx *abi.Context) bool {
 	}
 	if r.meter == nil {
 		if v, ok := r.jitConcatAdd(a, b); ok {
-			*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+			*jitGoKept(ctx) = v
 			return true
 		}
 	}
@@ -225,6 +225,6 @@ func (r *Runtime) jitGoAdd(ctx *abi.Context) bool {
 	if err != nil {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }

@@ -34,7 +34,7 @@ func (r *Runtime) jitOpPlain(ctx *abi.Context) bool {
 	if !ok {
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
 

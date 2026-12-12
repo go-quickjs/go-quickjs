@@ -34,7 +34,7 @@ func (r *Runtime) jitMeterValues(visit func(Value)) {
 		// Go clears what a run's contexts hold as the run ends
 		// (jitRegStretch): one no run uses holds nothing.
 		for k := range keeps {
-			visit(*(*Value)(unsafe.Pointer(&c.Keep[k])))
+			visit(*(*Value)(unsafe.Pointer(c.KeepAt(k))))
 		}
 		visit(*(*Value)(unsafe.Pointer(&c.This)))
 		visit(*(*Value)(unsafe.Pointer(&c.Instance)))

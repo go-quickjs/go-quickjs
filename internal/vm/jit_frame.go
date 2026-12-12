@@ -114,7 +114,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 		return false
 	}
 	f, c, wb := run.f, run.c, run.wb
-	keep := func(v Value) { *(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v }
+	keep := func(v Value) { *jitGoKept(ctx) = v }
 	switch ssa.GoOp(ctx.GoOp & 0xff) {
 	case ssa.GoHost:
 		rpc := int(ctx.ExitPC)
@@ -504,7 +504,7 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 // keepClosure writes v, a closure made for native code, to the call's keep
 // cell.
 func keepClosure(ctx *abi.Context, v Value) {
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 }
 
 // jitRegReopenCells gives f, the frame of a register function whose

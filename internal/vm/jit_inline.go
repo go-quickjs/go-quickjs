@@ -867,6 +867,6 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 		s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: err, inline: true}
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.Keep[ctx.GoKeep])) = v
+	*jitGoKept(ctx) = v
 	return true
 }
