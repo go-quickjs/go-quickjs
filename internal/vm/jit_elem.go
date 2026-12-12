@@ -813,15 +813,19 @@ func (r *Runtime) jitRegCtxEntry(ctx *abi.Context) *jitRegEntry {
 		// A run's context, which, at a call of Go a native callee made with
 		// no view of its level (jitStubCall, jitHostNeedsView), names the
 		// top level's code by its id, as it names the run's own.
+		var e *jitRegEntry
 		if id := ctx.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
-			if e := s.regSelves[id]; e != nil && e.code != nil {
-				return e
+			if x := s.regSelves[id]; x != nil && x.code != nil {
+				e = x
 			}
 		}
-		if idx < len(s.regRuns) && s.regRuns[idx].f != nil {
-			return s.regRuns[idx].e
+		if e == nil && idx < len(s.regRuns) && s.regRuns[idx].f != nil {
+			e = s.regRuns[idx].e
 		}
-		return nil
+		if h := r.jitTest.noViewRead; h != nil {
+			h(r, ctx, e)
+		}
+		return e
 	}
 	cl := r.jitCtxClosure(ctx)
 	if cl == nil || cl.reg == nil {

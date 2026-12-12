@@ -260,6 +260,11 @@ type jitTestConfig struct {
 	// native call (jitRegPushLevel), with whether the level is a
 	// construction's: the tests read its new.target.
 	levelFrame func(f *frame, construct bool)
+	// noViewRead, if set, is given each read of the top level's code from
+	// a run's context (jitRegCtxEntry), which a call of Go native code
+	// makes with no view of the level that made it (jitStubCall,
+	// jitHostNeedsView), and the entry it read.
+	noViewRead func(r *Runtime, ctx *abi.Context, e *jitRegEntry)
 	// markerCheck, if set, is given each frame record's continuation the
 	// walk read the call marker of (jitRegWalk), with the entry and call
 	// it found, nil where it refused: the package's tests check them

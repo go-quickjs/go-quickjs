@@ -229,6 +229,9 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 				owner = cc.jitReg
 			}
 		}
+		if h := r.jitTest.noViewRead; h != nil && jitLevelOf(ctx).Live() == 0 {
+			h(r, ctx, owner)
+		}
 	}
 	rpc := int(ctx.ExitPC)
 	if st := jitGoCallState(ctx); st != nil && st.Inline != 0 {

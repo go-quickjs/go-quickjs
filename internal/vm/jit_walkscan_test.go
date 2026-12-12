@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -400,71 +401,165 @@ func TestJITScanLevelsRecordsInStack(t *testing.T) {
 }
 
 // TestJITRunContextNamesTheTop holds what a call of Go native code makes
-// with no view of the level that called (jitStubCall, jitHostNeedsView)
-// reads of the run's context: the top level's code (jitRegCtxEntry), its
-// closure (jitCtxClosure) and that it is not the run's own (jitRunOwnTop),
-// each as the top's view names it. Read as the run's own level's, a
-// native callee's call had its feedback learned into its caller's code,
-// which was compiled again without end, and its property sites read in
-// its caller's closure.
+// with no view of the level that made it (jitStubCall, jitHostNeedsView)
+// reads of the run's context, which names the top level: its code
+// (jitRegCtxEntry, and the plain property path's owner, jitRegPlainSet),
+// the code whose description of the call it is (a routine's GoLast, Go's
+// GoState); its closure (jitCtxClosure), one of that code's function; and
+// that it is the run's own level only where its window is the run's
+// (jitRunOwnTop). Read as the run's own level's, a native callee's call
+// had its feedback learned into its caller's code, which was compiled
+// again without end, and its property sites read in its caller's closure.
+// The callee, never inlined, writes properties, elements of typed arrays
+// and asks hasOwnProperty, called plainly, through a super() and from a
+// loop, and meets new element types and dictionary objects only once it
+// runs natively under its caller's code, with the walk's and the top's
+// checks off, which make a view at every call of Go. At least one such
+// read must be a native callee's: the test had seen none for a while, its
+// probe at the compiles, which only calls that make views reach. Idle and
+// while the collector marks, native handlers on and off; the answers the
+// interpreter's.
 func TestJITRunContextNamesTheTop(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	const src = `
-		function plain(a, b) { return a * 3 + b }
-		function loop(n, late) {
+		const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+		function mk(i) { const o = {}; o[keys[i % 8]] = i; o['x' + (i % 5)] = 1; return o }
+		const objs = []
+		for (let i = 0; i < 64; i++) objs.push(mk(i))
+		const arrays = [new Int8Array(4), new Float64Array(4), new Uint16Array(4), new Int32Array(4), new Float32Array(4), new Uint8ClampedArray(4)]
+		const has = Object.prototype.hasOwnProperty
+		function leafy(o, k, s, i) {
+			o.w = i
+			o[k] = (o[k] | 0) + 1
+			arrays[i % arrays.length][i % 4] = i
+			return s + ':' + has.call(o, k) + (s < 'm' ? 'L' : 'G')
+		}
+		class P { constructor(k) { this.p = leafy(objs[k % 64], keys[k % 8], 'p' + k, k) } }
+		class Q extends P { constructor(k) { super(k); this.q = leafy(objs[(k + 3) % 64], keys[(k + 1) % 8], 'q' + k, k + 1) } }
+		function drive(n) {
 			let s = 0
 			for (let i = 0; i < n; i++) {
-				s = (s + plain(i, 1)) | 0
-				if (i >= late) s = (s + plain(i, 2)) | 0
+				s += leafy(objs[i % 64], keys[i % 8], 's' + i, i).length
+				s += new Q(i).q.length
 			}
-			return s
-		}
-		const log = []
-		for (let r = 0; r < 12; r++) log.push(loop(400, r < 6 ? 1000 : 200))
-		log.length + '|' + log.join()`
-	var checked int
-	var bad []string
-	jitTestSwitch(t, func(jc *jitTestConfig) {
-		jc.compileNote = func(r *Runtime, _ *closure, _ int) {
-			s := r.jit
-			for idx, run := range s.ssaCtxs {
-				if idx >= len(s.regRuns) || s.regRuns[idx].f == nil || run.ViewOf != nil || r.jitViewsTop(idx) > idx {
-					continue
+			return s + arrays.map(a => a.join()).join('|').length
+		}`
+	// And the answers with the code compiled in the background and
+	// installed at each check of a run in turn, its native callee's calls
+	// of Go reading the run's context whatever was installed under them.
+	t.Run("installs", func(t *testing.T) {
+		t.Parallel()
+		const src = `
+			function plain(a, b) { return a * 3 + b }
+			function loop(n, late) {
+				let s = 0
+				for (let i = 0; i < n; i++) {
+					s = (s + plain(i, 1)) | 0
+					if (i >= late) s = (s + plain(i, 2)) | 0
 				}
-				if root, ok := r.jitRunWindow(idx); !ok || uintptr(jitLevelOf(run).Locals()) == root || jitLevelOf(run).Locals() == nil {
-					continue
-				}
-				entry, cl, own := r.jitRegCtxEntry(run), r.jitCtxClosure(run), r.jitRunOwnTop(run, idx)
-				v := r.jitTopView(run)
-				if v == run {
-					continue
-				}
-				want, wantCl := r.jitRegCtxEntry(v), r.jitCtxClosure(v)
-				r.jitViewBackRun(run)
-				checked++
-				if entry != want || cl != wantCl || own {
-					bad = append(bad, fmt.Sprintf("run %d: entry %p want %p, closure %p want %p, own %v", idx, entry, want, cl, wantCl, own))
-				}
+				return s
+			}
+			const log = []
+			for (let r = 0; r < 12; r++) log.push(loop(400, r < 6 ? 1000 : 200))
+			log.length + '|' + log.join()`
+		want := newTestRuntime(t, Config{})
+		defer func() { want.Close(); want.ReleaseClosed() }()
+		expect, _ := jitRunWithin(t, want, src, 10*time.Second)
+		for k := uint16(0); k <= 12; k++ {
+			r := jitBackgroundRuntime(t)
+			r.jitStress = jitStressConfig{threshold: true, background: true, checks: k}
+			if got, _ := jitRunWithin(t, r, src, 10*time.Second); got != expect {
+				t.Errorf("installed at check %d: %q, want %q", k, got, expect)
 			}
 		}
 	})
-	want := newTestRuntime(t, Config{})
-	defer func() { want.Close(); want.ReleaseClosed() }()
-	expect, _ := jitRunWithin(t, want, src, 10*time.Second)
-	for k := uint16(0); k <= 12; k++ {
-		r := jitBackgroundRuntime(t)
-		r.jitStress = jitStressConfig{threshold: true, background: true, checks: k}
-		if got, _ := jitRunWithin(t, r, src, 10*time.Second); got != expect {
-			t.Errorf("installed at check %d: %q, want %q", k, got, expect)
-		}
-	}
-	if checked == 0 {
-		t.Fatal("no call of Go from a native callee made with no view")
-	}
-	if len(bad) != 0 {
-		t.Fatalf("%d of %d: %v", len(bad), checked, bad[:min(len(bad), 5)])
+	for _, native := range []bool{true, false} {
+		t.Run(map[bool]string{true: "native", false: "nonative"}[native], func(t *testing.T) {
+			t.Parallel()
+			regBothMarkingParallel(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var checked, callee int
+				var bad []string
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.walkCheck, jc.topCheck = nil, nil
+					jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "leafy" }
+					jc.noViewRead = func(r *Runtime, ctx *abi.Context, entry *jitRegEntry) {
+						s := r.jit
+						// The description of the call being made: a routine's
+						// (jitStubCall's GoLast) or Go's own (GoState).
+						at := ctx.GoState
+						if at == 0 {
+							at = ctx.GoLast
+						}
+						if at == 0 {
+							return
+						}
+						st := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&at)))
+						var want *jitRegEntry
+						for _, e := range s.regCodes {
+							if slices.Contains(e.code.GoCallStates(), st) {
+								want = e
+								break
+							}
+						}
+						if want == nil {
+							return
+						}
+						idx := int(jitLevelOf(ctx).Index())
+						root, ok := r.jitRunWindow(idx)
+						onTop := ok && uintptr(jitLevelOf(ctx).Locals()) != root
+						cl, own := r.jitCtxClosure(ctx), r.jitRunOwnTop(ctx, idx)
+						mu.Lock()
+						defer mu.Unlock()
+						checked++
+						if onTop {
+							callee++
+						}
+						if entry != want || cl == nil || cl.fn != want.key.Value() || own == onTop {
+							if len(bad) < 5 {
+								bad = append(bad, fmt.Sprintf("context %d: entry %p want %p, closure %v, own %v with a callee on top %v", idx, entry, want, cl != nil, own, onTop))
+							}
+						}
+					}
+				})
+				want := newTestRuntime(t, Config{})
+				defer func() { want.Close(); want.ReleaseClosed() }()
+				r := newTestRuntime(t, Config{JIT: true}.withNative(native))
+				r.jitCallThreshold, r.jitICThreshold = 30, 30
+				for _, rt := range []*Runtime{want, r} {
+					if _, err := rt.Run(compileForTest(t, src)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Element types and shapes the callee meets only once it
+				// runs natively, under drive's code: each learnt by a
+				// call of Go with no view of the callee's level.
+				for _, round := range []string{`drive(100)`, `drive(500)`, `drive(2000)`,
+					`arrays.push(new Int16Array(4), new Uint32Array(4)); drive(500)`,
+					`for (let i = 0; i < 64; i++) objs.push({ ['y' + i]: i }); arrays.push(new Uint8Array(4)); drive(2000)`,
+					`for (const o of objs) { o.t = 1; delete o.t; for (let j = 0; j < 40; j++) o['z' + j] = j }; drive(2000)`} {
+					w, err := want.Run(compileForTest(t, round))
+					if err != nil {
+						t.Fatal(err)
+					}
+					g, err := r.Run(compileForTest(t, round))
+					if err != nil || g.Number() != w.Number() {
+						t.Fatalf("%s = %v, %v; the interpreter's %v", round, g, err, w)
+					}
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if checked == 0 || callee == 0 {
+					t.Fatalf("%d calls of Go made with no view, %d of them a native callee's: want some of each", checked, callee)
+				}
+				if len(bad) != 0 {
+					t.Fatalf("%d calls checked: %v", checked, bad)
+				}
+				t.Logf("%d calls of Go with no view checked, %d a native callee's", checked, callee)
+			})
+		})
 	}
 }
