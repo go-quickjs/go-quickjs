@@ -2320,17 +2320,13 @@ func (c *a64Compiler) argsEntry(base, p, q arm64.Reg) {
 	c.a.Cbz(n, done, true)
 	c.a.AddImm(p, a64Ctx, int64(abi.OffArgs), true)
 	c.a.AddImm(q, base, int64(c.callRegs())*int64(vs), true)
-	vec := num == 0 && ref == 8 && c.enc.NumOffset == 0 && c.enc.RefOffset == 8
+	// Two 8-byte scalar loads/stores match the caller's 8-byte stores to
+	// ctx.Args, avoiding store-to-load forwarding stalls from 16-byte loads.
 	c.a.Bind(loop)
-	if vec {
-		c.a.LoadQ(a64F0, p, 0)
-		c.a.StoreQ(q, 0, a64F0)
-	} else {
-		c.a.Load(a64D, p, num)
-		c.a.Store(q, c.enc.NumOffset, a64D)
-		c.a.Load(a64D, p, ref)
-		c.a.Store(q, c.enc.RefOffset, a64D)
-	}
+	c.a.Load(a64B, p, num)
+	c.a.Load(a64D, p, ref)
+	c.a.Store(q, c.enc.NumOffset, a64B)
+	c.a.Store(q, c.enc.RefOffset, a64D)
 	c.a.AddImm(p, p, int64(vs), true)
 	c.a.AddImm(q, q, int64(vs), true)
 	c.a.AddImm(n, n, -1, true)
@@ -2536,9 +2532,10 @@ func (c *a64Compiler) callEntry() {
 	c.a.Load(base, at, 0)
 	c.a.AddImm(top, base, int64(c.callFrameSize()), true)
 	if c.f.FrameArgs {
-		// As amd64's: the argument area's slots.
-		c.areaArgc(a64A)
-		c.a.AddLsl(top, top, a64A, 0)
+		// As amd64's: the argument area's slots; clamped count kept in a64D
+		// past HighSeen's check.
+		c.areaArgc(a64D)
+		c.a.AddLsl(top, top, a64D, 0)
 	}
 	c.a.Store(at, 0, top)
 	// The high water as amd64's: raised past the frame only where the
@@ -2553,8 +2550,8 @@ func (c *a64Compiler) callEntry() {
 	c.a.AddLsl(base, at, base, 4)
 	c.a.AddImm(a64Stack, base, int64(c.callRegs()+c.f.Scratch)*int64(vs), true)
 	if c.f.FrameArgs {
-		// Clamped argument count in top, reused by argsEntry.
-		c.areaArgc(top)
+		// Clamped argument count from a64D -> top, reused by argsEntry.
+		c.a.MovRR(top, a64D)
 		c.a.AddLsl(a64Stack, a64Stack, top, 4)
 	}
 	c.headerAt(a64Stack, a64CallClosure, a64CallClosure)

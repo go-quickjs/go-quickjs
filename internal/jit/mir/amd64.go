@@ -1577,8 +1577,8 @@ func (c *compiler) runCold(i int) {
 		c.a.Jcc(amd64.CondBE, kept)
 		c.a.Store(at, 0, top)
 		c.a.Bind(kept)
-		c.a.Load(scratchA, at, 0)
-		c.a.Store(regCtx, abi.OffHighSeen, scratchA)
+		c.a.Load(at, at, 0)
+		c.a.Store(regCtx, abi.OffHighSeen, at)
 		c.a.Jmp(it.l1)
 	case amd64ColdEntryPoll:
 		state := it.v.State
@@ -2411,7 +2411,8 @@ func (c *compiler) callEntry() {
 	c.a.Lea(top, base, int32(c.callFrameSize()))
 	if c.f.FrameArgs {
 		// The argument area past the registers (argsEntry): as many
-		// slots as the call has arguments.
+		// slots as the call has arguments; clamped count kept in scratchA
+		// past HighSeen's check.
 		c.areaArgc(scratchA)
 		c.a.Op(amd64.Add, top, scratchA, true)
 	}
@@ -2432,9 +2433,8 @@ func (c *compiler) callEntry() {
 	// Scratch).
 	c.a.Lea(regStack, base, int32(c.callRegs()+c.f.Scratch)*vs)
 	if c.f.FrameArgs {
-		// Clamped argument count in top, reused by argsEntry.
-		c.areaArgc(top)
-		c.a.MovRR(scratchA, top)
+		// Clamped argument count from scratchA -> top, reused by argsEntry.
+		c.a.MovRR(top, scratchA)
 		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
@@ -4055,17 +4055,15 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg) {
 	c.a.Jcc(amd64.CondE, done)
 	c.a.Lea(p, regCtx, abi.OffArgs)
 	c.a.Lea(q, base, int32(c.callRegs())*vs)
-	vec := num == 0 && ref == 8 && c.enc.NumOffset == 0 && c.enc.RefOffset == 8
+	// Copy each argument as two 8-byte scalar loads/stores rather than a
+	// 16-byte vector load: callers populate ctx.Args with 8-byte stores,
+	// so a 16-byte movdqu load immediately following them triggers a
+	// store-to-load forwarding stall on x86-64.
 	c.a.Bind(loop)
-	if vec {
-		c.a.LoadVec(xScratch0, p, 0)
-		c.a.StoreVec(q, 0, xScratch0)
-	} else {
-		c.a.Load(scratchB, p, num)
-		c.a.Store(q, c.enc.NumOffset, scratchB)
-		c.a.Load(scratchB, p, ref)
-		c.a.Store(q, c.enc.RefOffset, scratchB)
-	}
+	c.a.Load(scratchB, p, num)
+	c.a.Load(scratchC, p, ref)
+	c.a.Store(q, c.enc.NumOffset, scratchB)
+	c.a.Store(q, c.enc.RefOffset, scratchC)
 	c.a.Lea(p, p, vs)
 	c.a.Lea(q, q, vs)
 	c.a.OpImm(amd64.Sub, n, 1, true)

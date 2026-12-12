@@ -764,6 +764,20 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 	}
 	recv, key := jitGoArg(ctx, 0), Atom(ctx.GoOp>>abi.GoOpIndexShift)
 	if !r.jitMegaFilled(recv, key) {
+		// A non-index, non-length property absent on a ClassArray and its
+		// prototype chain runs no script and teaches jitRegReadSeen /
+		// jitPolySeenOp nothing; return undefined without building a frame.
+		if recv.IsObject() {
+			if o := recv.Object(); o.class == ClassArray && !key.IsIndex() && key != atomLength {
+				for p := o; p != nil; p = p.proto() {
+					if !shapeClass(p.class) || synthesized(p.class, key) || p.findOwn(key) >= 0 {
+						return false
+					}
+				}
+				*jitGoKept(ctx) = Undefined
+				return true
+			}
+		}
 		return false
 	}
 	v, err := r.getValueProp(recv, key)
