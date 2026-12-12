@@ -7,6 +7,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"unsafe"
 )
 
 // Register code's loops of built-ins' calls (README "Array loops"): a call
@@ -286,6 +287,19 @@ func (r *Runtime) jitRegLoopFinish(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	p := e.p
 	at := jitRegSlotIndex(p, wb, p.Locals+int(loop&0xffffffff)-1)
 	return r.jitLoopFinishAt(f, at, uint32(rpc)+1, loop, after, v, err)
+}
+
+// jitRegLiveSlotIndex is where in the VM's stack slot i of p, past its
+// Locals, is in the frame of a level whose code runs still on ctx, its
+// window at wb: where the code keeps it, past its operands' first
+// (abi.Context's Stack), which a frame a native call entered with its
+// parameters alone has past them (jitLevelCompact); jitRegSlotIndex's,
+// where it has every register.
+func jitRegLiveSlotIndex(r *Runtime, ctx *abi.Context, p *ir.Program, wb, i int) int {
+	if ctx == nil || ctx.Stack == nil || len(r.stack) == 0 {
+		return jitRegSlotIndex(p, wb, i)
+	}
+	return int((uintptr(ctx.Stack)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})) + i - p.Locals
 }
 
 // jitRegSlotIndex is where in the VM's stack slot i of p, past its Locals,

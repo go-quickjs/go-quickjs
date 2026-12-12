@@ -12,10 +12,12 @@ import (
 
 // regTrySrc's loops run a try statement at every turn: one that never
 // throws, one that throws and catches at every turn, a finally clause,
-// and a catch some turns reach, each carrying an int32 sum.
+// and a catch some turns reach, each carrying an int32 sum -- caught's a
+// double of it too, which converts it at every turn whatever its exits
+// leave lazy.
 const regTrySrc = `
-var res
-function caught(n) { var i, s = 0; for (i = 0; i < n; i++) { try { s = (s + i) | 0 } catch (e) { s = 0 } } res = s; return n }
+var res, half
+function caught(n) { var i, s = 0, h = 0; for (i = 0; i < n; i++) { try { s = (s + i) | 0; h = s / 2 } catch (e) { s = 0 } } res = s; half = h; return n }
 function thrown(n) { var i, s = 0; for (i = 0; i < n; i++) { try { throw i } catch (e) { s = (s + e) | 0 } } res = s; return n }
 function finals(n) { var i, s = 0; for (i = 0; i < n; i++) { try { s = (s + i) | 0 } finally { s ^= 1 } } res = s; return n }
 function some(n) {

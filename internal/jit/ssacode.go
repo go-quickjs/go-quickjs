@@ -5,6 +5,7 @@ package jit
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"unsafe"
 	"weak"
 
@@ -33,10 +34,15 @@ type SSACode struct {
 	// exits are the descriptions the code's exits name by address, calls
 	// those its native calls do (abi.Context's CallState); callRefs bounds
 	// the pointer words its calls write themselves (mir's Code).
-	exits    []*abi.ExitDescriptor
-	calls    []*abi.CallState
-	goCalls  []*abi.GoCallState
-	callRefs int
+	exits   []*abi.ExitDescriptor
+	calls   []*abi.CallState
+	goCalls []*abi.GoCallState
+	// homes are the homes its entries read, by PC (mir's Code.EntryHomes),
+	// which Run and CopyHomes fill; valueSize, numOffset and refOffset are
+	// its encoding's, for them.
+	homes                           []abi.EntryHome
+	valueSize, numOffset, refOffset int32
+	callRefs                        int
 	// footprint is what the code holds (Footprint), which never changes
 	// while it is open.
 	footprint int
@@ -106,7 +112,11 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 		entries[pc] = int32(off)
 	}
 	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
-		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs}
+		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs, homes: c.EntryHomes}
+	if len(c.EntryHomes) != 0 {
+		enc := c.Encoding()
+		s.valueSize, s.numOffset, s.refOffset = enc.ValueSize, enc.NumOffset, enc.RefOffset
+	}
 	s.footprint = footprint(len(code), cap(entries), c)
 	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
 	return s
@@ -187,10 +197,32 @@ func (s *SSACode) Run(pc int, ctx *abi.Context) error {
 	if !s.HasEntry(pc) {
 		return fmt.Errorf("jit: no entry at pc %d", pc)
 	}
+	s.CopyHomes(pc, ctx)
 	enterSSA(&s.code[s.entries[pc]], ctx)
 	runtime.KeepAlive(s)
 	runtime.KeepAlive(ctx)
 	return nil
+}
+
+// CopyHomes copies, for an entry at slot IR PC pc into ctx's frame, which
+// has every register in its window, each register the entry reads from its
+// home (mir's layRegHomes) there: its pointer word with Go's write barrier.
+// Run makes it; a caller that jumps to the entry's address (EntryAddress)
+// makes it first. A frame a native call entered with its parameters alone
+// has no window to copy from, and is never entered there by Go: it goes
+// on where it left, its homes as it left them.
+func (s *SSACode) CopyHomes(pc int, ctx *abi.Context) {
+	if len(s.homes) == 0 {
+		return
+	}
+	k, _ := slices.BinarySearchFunc(s.homes, int32(pc), func(h abi.EntryHome, pc int32) int { return int(h.PC - pc) })
+	for ; k < len(s.homes) && s.homes[k].PC == int32(pc); k++ {
+		h := s.homes[k]
+		from := unsafe.Add(ctx.Locals, int(h.Reg*s.valueSize))
+		to := unsafe.Add(ctx.Stack, int(h.Home*s.valueSize))
+		*(*uint64)(unsafe.Add(to, int(s.numOffset))) = *(*uint64)(unsafe.Add(from, int(s.numOffset)))
+		*(*unsafe.Pointer)(unsafe.Add(to, int(s.refOffset))) = *(*unsafe.Pointer)(unsafe.Add(from, int(s.refOffset)))
+	}
 }
 
 // Resume goes on in s's code at addr, where a native call returns to after
@@ -308,7 +340,7 @@ func CodeFootprint(c *mir.Code) int {
 
 func footprint(code, entries int, c *mir.Code) int {
 	exits, calls := c.Exits, c.Calls
-	n := code + int(unsafe.Sizeof(SSACode{})) + entries*4 + cap(exits)*8 + cap(calls)*8 + cap(c.GoCalls)*8
+	n := code + int(unsafe.Sizeof(SSACode{})) + entries*4 + cap(exits)*8 + cap(calls)*8 + cap(c.GoCalls)*8 + cap(c.EntryHomes)*int(unsafe.Sizeof(abi.EntryHome{}))
 	var frame *abi.ExitFrame
 	frameOf := func(f *abi.ExitFrame) {
 		if f != frame {

@@ -64,3 +64,96 @@ func TestJITRangeErrorAtInterpretersDepth(t *testing.T) {
 		})
 	}
 }
+
+// slotDepthSetup recurses until the stack's slots run out, long before the
+// frame limit: deep's interpreter frame has many registers, of which its
+// recursive call reads two. Its shallow calls first, which return, have it
+// compiled.
+const slotDepthSetup = `
+var max = 0;
+function deep(n, a, lim) {
+	if (n > max) max = n;
+	if (n >= lim) return 0;
+	var b = a + 1, c = b * 2, d = c - a, e = d + b, f = e * c, g = f - d, h = g + e, i = h * 2, j = i - g, k = j + h;
+	var l = k + 1, m = l * 2, o = m - k, p = o + l, q = p * m, r = q - o, s = r + p, t = s * 2, u = t - r, v = u + s;
+	return deep(n + 1, (v & 7) + (k & 3), lim) + 1;
+}
+for (var w = 0; w < 50; w++) deep(0, 1, 20);
+function run() { max = 0; try { deep(0, 1, Infinity) } catch (e) { return e.name + " " + max } return "none" }`
+
+// TestJITSlotBoundRecursionDepth: where a recursion is bound by the
+// stack's slots rather than the frame limit, the depth its RangeError
+// comes at is what its frames' sizes give, each tier's frames their own:
+// with the JIT, native code's, a frame a native call enters taking its
+// parameters, its scratch slots and what its code keeps past them
+// (mir's callFrameSize), not the interpreter's registers. The error is a
+// RangeError, caught, and the program goes on: run again, it comes at the
+// same depth. A stack longer by m native frames' slots goes m levels
+// deeper.
+func TestJITSlotBoundRecursionDepth(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const base, m = 20000, 100
+	depth := func(t *testing.T, cfg Config, size int, stride *int) (int, string) {
+		cfg.StackSize = size
+		r := newTestRuntime(t, cfg)
+		t.Cleanup(r.Close)
+		if cfg.JIT {
+			// The JIT's own thresholds, without QJS_JIT_STRESS's budgets
+			// and deoptimizations, which leave native code where the
+			// depth is counted (regNativeRuntimes).
+			jitDefaultsForTest(r)
+			r.jitStress.background = false
+			r.SetJITWarmUp(1, 1)
+		}
+		if _, err := r.Run(compileForTest(t, slotDepthSetup)); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for range 4 {
+			v, err := r.Run(compileForTest(t, "run()"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, v.String().Go())
+		}
+		last := got[len(got)-1]
+		if got[len(got)-2] != last {
+			t.Fatalf("stack of %d slots: the depth moved between runs: %q", size, got)
+		}
+		var n int
+		if _, err := fmt.Sscanf(last, "RangeError %d", &n); err != nil {
+			t.Fatalf("stack of %d slots: %q", size, last)
+		}
+		if stride != nil {
+			e := jitRegEntryForTest(r, "deep")
+			if e == nil || e.life == nil || e.life.ssaStats.entries == 0 {
+				t.Fatalf("deep ran no native code: %+v", r.JITStats())
+			}
+			*stride = e.p.ParamBase + e.p.Params + e.scratch + e.frame + e.recordRoom
+			if *stride >= e.p.Regs {
+				t.Fatalf("deep's native frame, %d slots, is no smaller than its %d registers", *stride, e.p.Regs)
+			}
+		}
+		return n, last
+	}
+	interp, _ := depth(t, Config{}, base, nil)
+	if interp >= defaultCallDepthLimit/2 {
+		t.Fatalf("the interpreter reached %d: not bound by slots", interp)
+	}
+	regBothMarking(t, func(t *testing.T) {
+		var stride int
+		cfg := Config{JIT: true}.withNative(true)
+		jitDepth, _ := depth(t, cfg, base, &stride)
+		if jitDepth <= interp {
+			t.Errorf("native frames of %d slots reached %d, the interpreter's %d", stride, jitDepth, interp)
+		}
+		longer, _ := depth(t, cfg, base+m*stride, nil)
+		t.Logf("depth: interpreter %d, native frames of %d slots %d, %d slots more %d", interp, stride, jitDepth, m*stride, longer)
+		if longer-jitDepth != m {
+			t.Errorf("a stack %d native frames of %d slots longer went %d levels deeper (%d to %d)", m, stride, longer-jitDepth, jitDepth, longer)
+		}
+	})
+}

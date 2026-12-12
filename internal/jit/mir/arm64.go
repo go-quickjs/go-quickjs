@@ -517,7 +517,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, core: c.core}, nil
+		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
 }
 
 // lvr is amd64's: the base register of the level's own words (core's lvo),
@@ -529,6 +529,10 @@ func (c *a64Compiler) slotAddr(slot int, ref bool, scratch arm64.Reg) (arm64.Reg
 	off := c.enc.NumOffset
 	if ref {
 		off = c.enc.RefOffset
+	}
+	if h, ok := c.regHome(slot); ok {
+		// A register's home, past the frame's values (layRegHomes).
+		return a64Stack, int32(h)*c.enc.ValueSize + off
 	}
 	switch {
 	case slot < c.f.FrameLocals:
@@ -852,7 +856,7 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		written = c.exitWrites(s, c.captured)
 	}
 	for i, v := range s.All() {
-		if v.Op == ssa.OpLoadSlot && v.Aux == i || c.captured(i) {
+		if (v.Op == ssa.OpLoadSlot && v.Aux == i && then != nil || c.ownSlot(v, i)) || c.captured(i) || then != nil && c.noSlot(i) {
 			continue
 		}
 		defer_ := then != nil && c.exitDeferred(v, i, written)
@@ -871,7 +875,7 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			// which the record copies, as amd64's.
 			w := c.bigRebox(v)
 			at := abi.OffKeep + int32(v.Args[1].Index)*int32(c.enc.ValueSize)
-			c.appendRecord(uint64(i)|abi.RecordMaybe, func() arm64.Reg {
+			c.appendRecord(c.recSlot(i, then != nil)|abi.RecordMaybe, func() arm64.Reg {
 				c.a.AddImm(a64B, a64Ctx, int64(at), true)
 				return a64B
 			}, 0, false, &w)
@@ -887,7 +891,7 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		next := c.a.NewLabel()
 		if k, ok := keepCellIndex(v.Shadow); ok {
 			at := abi.OffKeep + int32(k)*int32(c.enc.ValueSize)
-			c.appendRecord(uint64(i)|abi.RecordMaybe, func() arm64.Reg {
+			c.appendRecord(c.recSlot(i, then != nil)|abi.RecordMaybe, func() arm64.Reg {
 				c.a.AddImm(a64B, a64Ctx, int64(at), true)
 				return a64B
 			}, 0, false, &w)
@@ -901,14 +905,17 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			c.slotSource(i, a64C)
 			c.a.Cmp(from, a64C, true)
 			c.a.BCond(arm64.EQ, next)
-			c.appendRecord(uint64(i)|abi.RecordMaybe, c.gprAfter(v.Shadow), 0, false, &w)
+			c.appendRecord(c.recSlot(i, then != nil)|abi.RecordMaybe, c.gprAfter(v.Shadow), 0, false, &w)
 			c.a.B(next)
 			c.a.Bind(scalar)
 		} else if o, ok := c.origin.Of(v); ok && o >= 0 {
 			scalar := c.a.NewLabel()
 			c.isReference(v, w, o, scalar)
-			if o != i {
-				c.appendRecord(uint64(i), nil, uint64(o), true, nil)
+			if _, homed := c.regHome(i); o != i || homed && then == nil {
+				// Copied from where the code keeps it: another slot's, or,
+				// for an exit to Go, the register's own home, which the
+				// window does not hold.
+				c.appendRecord(c.recSlot(i, then != nil), nil, uint64(c.liveSlot(o)), true, nil)
 			}
 			c.a.B(next)
 			c.a.Bind(scalar)
@@ -919,15 +926,24 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		}
 		// A record, as amd64's: no slot is written before every value is
 		// read.
-		c.appendRecord(uint64(i)|abi.RecordScalar, nil, 0, true, &w)
+		c.appendRecord(c.recSlot(i, then != nil)|abi.RecordScalar, nil, 0, true, &w)
 		c.a.Bind(next)
 	}
 	if s.Inline != nil {
 		// As amd64's: each inlined frame is said in a context of its own,
 		// the outermost's the next.
+		// The operands' first: where the interpreter's frame has them for
+		// an exit to Go (recordsToGo).
+		base, past := a64Stack, int64(0)
+		if then == nil && c.f.ParamsOnly && !c.f.GenEntry {
+			base, past = a64Locals, int64(c.f.FrameLocals+c.f.Scratch)
+		}
 		c.a.Load(a64C, a64Ctx, abi.OffStackBase)
-		c.a.Op(arm64.Sub, a64C, a64Stack, a64C, true)
+		c.a.Op(arm64.Sub, a64C, base, a64C, true)
 		c.a.ShiftImm(arm64.Lsr, a64C, a64C, 4, true)
+		if past != 0 {
+			c.a.AddImm(a64C, a64C, past, true)
+		}
 		c.a.MovRR(a64B, a64Ctx)
 		for _, in := range inlineLevels(s) {
 			c.a.Load(a64B, a64B, abi.OffNext)
@@ -1222,6 +1238,18 @@ func (c *a64Compiler) record(kind, pc, depth, site uint64, then *arm64.Label) {
 // marks or not, as amd64's does. D counts the records; F1 keeps how many.
 // While the collector marks, the record its passes are at is kept in the
 // context (abi.Context's RecordAt), since storeRef keeps neither.
+// recordsToGo is amd64's.
+func (c *a64Compiler) recordsToGo() {
+	if !c.f.ParamsOnly || c.f.GenEntry || c.f.Params >= c.f.FrameLocals {
+		return
+	}
+	skip := c.a.NewLabel()
+	c.a.Load(a64B, a64Ctx, abi.OffTailReturn)
+	c.a.Cbnz(a64B, skip, true)
+	c.a.AddImm(a64Stack, a64Locals, int64(c.f.FrameLocals+c.f.Scratch)*int64(c.enc.ValueSize), true)
+	c.a.Bind(skip)
+}
+
 func (c *a64Compiler) recordsTail() {
 	ret, write := c.a.NewLabel(), c.a.NewLabel()
 	c.tailMarked, c.tailRet = c.a.NewLabel(), ret
@@ -1231,6 +1259,7 @@ func (c *a64Compiler) recordsTail() {
 	c.a.Load(a64D, a64Ctx, abi.OffRecords)
 	c.a.Cbz(a64D, ret, true)
 	c.recordsRead()
+	c.recordsToGo()
 	c.a.FMovFromF(a64D, a64F1)
 	c.a.Bind(write)
 	c.a.AddImm(a64D, a64D, -1, true)
@@ -1295,6 +1324,7 @@ func (c *a64Compiler) recordsTailMarked() {
 	c.a.Load(a64C, a64A, abi.OffRecord)
 	c.movImm(a64B, ^uint64(abi.RecordScalar|abi.RecordMaybe))
 	c.a.Op(arm64.And, a64C, a64C, a64B, true)
+	c.recordsToGo()
 	c.sourceAddr()
 	c.a.Load(a64B, a64A, abi.OffRecord+16)
 	c.a.Store(a64C, c.enc.NumOffset, a64B)
@@ -2212,7 +2242,7 @@ func (c *a64Compiler) callEntry() {
 	c.a.Load(at, a64Ctx, abi.OffStackTop)
 	c.a.Load(base, at, 0)
 	c.a.Store(a64Ctx, abi.OffBase, base)
-	c.a.AddImm(top, base, int64(c.frameSize()), true)
+	c.a.AddImm(top, base, int64(c.callFrameSize()), true)
 	c.a.Store(at, 0, top)
 	// The high water as amd64's: raised past the frame only where the
 	// context found it lower (abi.Context's HighSeen).
@@ -2225,7 +2255,7 @@ func (c *a64Compiler) callEntry() {
 	c.a.Load(at, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(base, at, base, 4)
 	c.a.Store(a64Ctx, abi.OffLocals, base)
-	c.a.AddImm(a64Stack, base, int64(c.f.FrameLocals+c.f.Scratch)*int64(vs), true)
+	c.a.AddImm(a64Stack, base, int64(c.callRegs()+c.f.Scratch)*int64(vs), true)
 	c.a.Store(a64Ctx, abi.OffStack, a64Stack)
 	c.a.Store(c.lvr(), c.lvo(abi.OffOpen), arm64.ZR)
 	c.a.Store(c.lvr(), c.lvo(abi.OffCells), arm64.ZR)
@@ -2238,7 +2268,7 @@ func (c *a64Compiler) callEntry() {
 	c.a.Load(at, a64CallLink, c.enc.LinkIn)
 	c.a.AddImm(at, at, 1, true)
 	c.a.Store(a64CallLink, c.enc.LinkIn, at)
-	if !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
+	if !c.f.ParamsOnly && !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
 		c.movImm(a64A, c.enc.Undefined)
 		for i := c.f.Params; i < c.f.InitLocals(); i++ {
 			c.a.Store(base, int32(i)*vs+c.enc.NumOffset, a64A)
@@ -3710,6 +3740,11 @@ func (c *a64Compiler) catchTo(k a64CatchStub) {
 	then := c.a.NewLabel()
 	c.exitThen(k.state, abi.ExitHost, &then)
 	c.a.Bind(then)
+	if c.noSlot(k.reg) {
+		// As amd64's: what was thrown is read nowhere.
+		c.catchJump(k)
+		return
+	}
 	keep := abi.OffKeep + int32(k.keep)*int32(c.enc.ValueSize)
 	c.a.Load(a64B, a64Ctx, keep+c.enc.NumOffset)
 	base, disp := c.slotAddr(k.reg, false, a64A)
@@ -3729,6 +3764,11 @@ func (c *a64Compiler) catchTo(k a64CatchStub) {
 		c.a.B(done)
 	}
 	c.a.Bind(done)
+	c.catchJump(k)
+}
+
+// catchJump is amd64's.
+func (c *a64Compiler) catchJump(k a64CatchStub) {
 	c.a.B(c.labels[k.to.ID])
 }
 
@@ -7193,7 +7233,7 @@ func (c *a64Compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	vs, n := c.enc.ValueSize, int32(len(site.Captures))
 	for k, x := range site.Captures {
 		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
-		if x&1 == 0 {
+		if x&1 == 0 || c.capturedPastParams(x>>1) {
 			c.movImm(a64A, c.enc.Undefined)
 			c.a.Store(a64C, at+c.enc.NumOffset, a64A)
 			c.a.Store(a64C, at+c.enc.RefOffset, arm64.ZR)
@@ -7332,7 +7372,7 @@ func (c *a64Compiler) cellsTakeMarking(site *ssa.CallSite, slow, empty arm64.Lab
 	for k, x := range site.Captures {
 		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
 		c.a.Load(a64B, c.lvr(), c.lvo(abi.OffCells))
-		if x&1 == 0 {
+		if x&1 == 0 || c.capturedPastParams(x>>1) {
 			c.movImm(a64A, c.enc.Undefined)
 			c.a.Store(a64B, at+c.enc.NumOffset, a64A)
 			c.a.Store(a64B, at+c.enc.RefOffset, arm64.ZR)
@@ -10295,7 +10335,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		// bindings, which the interpreter's call makes and its code's
 		// start reads -- not its temporaries, which the code writes before
 		// it reads them, as a native call leaves them (windowSetup).
-		slots = min(slots, c.f.InitLocals())
+		slots = min(slots, c.tailRegs())
 	}
 	for i := range slots {
 		nb, nd := c.slotAddr(i, false, a64C)
@@ -10438,10 +10478,10 @@ func (c *a64Compiler) tailShade(staged int, fnDirect bool, unstaged func(int) bo
 func (c *a64Compiler) tailEntry() {
 	vs := int32(c.enc.ValueSize)
 	c.storeCode(a64Ctx, a64B)
-	c.a.AddImm(a64Stack, a64Locals, int64(c.f.FrameLocals+c.f.Scratch)*int64(vs), true)
+	c.a.AddImm(a64Stack, a64Locals, int64(c.callRegs()+c.f.Scratch)*int64(vs), true)
 	c.a.Store(a64Ctx, abi.OffStack, a64Stack)
 	c.a.Load(a64B, a64Ctx, abi.OffBase)
-	c.a.AddImm(a64B, a64B, int64(c.frameSize()), true)
+	c.a.AddImm(a64B, a64B, int64(c.callFrameSize()), true)
 	c.a.Load(a64C, a64Ctx, abi.OffStackTop)
 	c.a.Store(a64C, 0, a64B)
 	same := c.a.NewLabel()

@@ -1163,8 +1163,11 @@ type CallState struct {
 	// write none, and it is the first.
 	Which bool
 	// RecordSlot is where the call's frame record lies, in slots past the
-	// frame's locals: the frame's last two, which nothing the call's state
-	// reads may be (jit.ExpandCall checks); NoRecordSlot where the code
+	// frame's operands' first (Context's Stack): the frame's last two, which
+	// nothing the call's state reads may be (jit.ExpandCall checks); which
+	// lie at the same place in a frame a native call entered and one Go
+	// did, whose registers past the parameters only the latter has
+	// (ExitFrame's CallRegs); NoRecordSlot where the code
 	// keeps its records apart, past its frame (RecordRoom). Beside Which,
 	// in the word's padding, so that no offset past it moves.
 	RecordSlot uint16
@@ -1287,7 +1290,21 @@ func (f *ExitFrame) each(off uint32, fn func(*ExitSlot)) {
 // the empty node.
 type ExitFrame struct {
 	FrameLocals, ThisSlot, Locals int32
-	Enc                           *Encoding
+	// CallRegs and Scratch are how many of the window's registers a frame
+	// a native call entered has -- its parameters alone, where its code's
+	// start reads no other (ssa.Func's ParamsOnly), else FrameLocals -- and
+	// how many scratch slots are past them, below the operands: an exit
+	// reads such a frame's operands where its code keeps them, past its
+	// parameters, and writes them where the interpreter's frame has them,
+	// past every register (ExitFrame's layout, the VM's jit.ApplyExit).
+	CallRegs, Scratch int32
+	// RegHomes is, by register, where the code keeps a register past
+	// CallRegs that it reads or writes in memory -- its index past the
+	// operands' first -- or -1, nil where none is kept so (mir's
+	// layRegHomes): an exit reads such a register there, and writes it
+	// to the window, where the interpreter's frame has it.
+	RegHomes []int32
+	Enc      *Encoding
 	// Kinds is, for typed code, its slots' kinds (ir's SlotValue,
 	// SlotI32, SlotF64): a raw slot is written raw -- an int32's bits in
 	// its number word's low half, a float64's bits -- its pointer word
@@ -1424,7 +1441,11 @@ const (
 	ExitI32Spill
 	// ExitSlotWord is the number word frame slot N holds: the value the
 	// frame was entered with, in a slot no instruction writes, or what a
-	// call's save wrote there. A call's description names it where the
+	// call's save wrote there; or, where the code keeps the slot (a
+	// register's home, ExitFrame's RegHomes), a register's own load the
+	// code leaves in its home, needing no location (mir's findLazy), which
+	// an exit writes to the window, its pointer word copied from the same
+	// slot (ExitSlot's Origin). A call's description names it where the
 	// value is there already, and the call stores no record of it.
 	ExitSlotWord
 	// ExitKeepAddr and ExitKeepWord are the address and the number word of
@@ -1434,6 +1455,14 @@ const (
 	ExitKeepAddr
 	ExitKeepWord
 )
+
+// EntryHome is a register an entry Go makes at slot IR PC PC reads from
+// its home (mir's layRegHomes), which Go copies there from the window
+// before it enters (jit's SSACode.CopyHomes): register Reg, its home Home
+// slots past the frame's operands' first (Context's Stack).
+type EntryHome struct {
+	PC, Reg, Home int32
+}
 
 // ExitInline is an inlined callee's frame an exit describes in a context
 // (LiveInline): what an exit's code writes there.

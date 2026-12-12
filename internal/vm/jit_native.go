@@ -1059,17 +1059,10 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	e.recordRoom = mc.RecordRoom
 	e.room, e.inlineLevels = f.FrameRoom, f.FrameLevels
 	e.inlined = f.InlinedSize
-	if f.HomesEnd != 0 {
-		e.frame = f.HomesEnd - p.Locals
-	}
-	if f.Loops {
-		e.frame = max(e.frame, f.LoopsEnd-p.Locals)
-	}
-	if f.InlineCallsEnd != 0 {
-		// The inlined frames native calls are made from, the callees'
-		// windows past them (ssa.Func's InlineCallsEnd).
-		e.frame = max(e.frame, f.InlineCallsEnd-p.Locals)
-	}
+	// Past its operands' first: its operands, loops' slots, homes, the
+	// inlined frames native calls are made from, and its native calls'
+	// records' two slots, as the code lays them (mir's Code.FramePast).
+	e.frame = mc.FramePast
 	for rpc := range looped {
 		if code.HasEntry(p.At(rpc)) {
 			e.loops = append(e.loops, rpc)
@@ -2088,6 +2081,22 @@ func (r *Runtime) jitRegSlot(f *frame, p *ir.Program, wb, i int) *Value {
 	return &r.stack[wb+p.Regs+i-(p.Locals-scratch)]
 }
 
+// jitRegSrcSlot is the slot i of f's register frame, at wb, whose level
+// runs on ctx, where its native code keeps it: an operand or a scratch
+// slot past the operands' first the code has (abi.Context's Stack), which
+// a frame a native call entered with its parameters alone has past them
+// (jitLevelCompact); any other where jitRegSlot has it.
+func (r *Runtime) jitRegSrcSlot(f *frame, p *ir.Program, wb int, ctx *abi.Context, i int) *Value {
+	if i < p.Regs || i >= p.UpvalueBase && i < p.UpvalueBase+p.Upvalues || ctx.Stack == nil || len(r.stack) == 0 {
+		return r.jitRegSlot(f, p, wb, i)
+	}
+	at := int((uintptr(ctx.Stack) - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+	if i >= p.Locals {
+		return &r.stack[at+i-p.Locals]
+	}
+	return &r.stack[at-(p.Locals-i)]
+}
+
 // jitRegApplyRecords writes the slots ctx's records name into f's register
 // frame, every value read before any is written: an exit's own records
 // native code applies itself as it leaves, so these are a native call's
@@ -2124,7 +2133,7 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 			// which a record reads only.
 			src[i] = *(*Value)(unsafe.Pointer(&ctx.This))
 		default:
-			src[i] = *r.jitRegSlot(f, p, wb, int(rec.Arg))
+			src[i] = *r.jitRegSrcSlot(f, p, wb, ctx, int(rec.Arg))
 		}
 	}
 	for i, rec := range ctx.Record[:n] {
@@ -3138,7 +3147,12 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// Each stretch, an entry or one after an exit or a poll
 	// (jitRegStretchWork).
 	e.life.ssaStats.entries++
-	saved, raised := r.stackTop, -1
+	// What the stretch's end puts back covers the frame's registers: Go
+	// runs the frame from there. Where a native callee's frame ended
+	// (jitLevelEnded) the top is the callee's window, which a frame a
+	// native call entered with its parameters alone (jitLevelCompact) had
+	// put past them, inside the registers the frame has now.
+	saved, raised := max(r.stackTop, min(wb+p.Regs, len(r.stack))), -1
 	if need := wb + p.Regs + e.scratch + e.frameEnd(); need > saved && need <= len(r.stack) {
 		// The scratch slots, homes and loops' slots past the window,
 		// which the stack's top covers while the code runs.
@@ -3283,10 +3297,6 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// exit writes: the frame's binding is it.
 		jitBindThis(f, ctx)
 	}
-	if err == nil && ctx.Cells != nil {
-		// Its cells, as the frame has them, for whatever runs it now.
-		r.jitRegReopenCells(f, e, wb, ctx, true)
-	}
 	if len(s.builders) != 0 {
 		r.jitFreezeBuilders()
 	}
@@ -3308,6 +3318,17 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 				ret = *src
 			}
 		}
+	}
+	if err == nil {
+		// Written whole, for Go to run.
+		r.jitRegExpanded(ctx, e, wb)
+	}
+	if err == nil && ctx.Cells != nil {
+		// Its cells, as the frame has them, for whatever runs it now: once
+		// the exit has written the frame, whose operands a frame a native
+		// call entered keeps where the window's registers past its
+		// parameters are (jitLevelCompact).
+		r.jitRegReopenCells(f, e, wb, ctx, true)
 	}
 	if err == nil && ctx.ExitKind == abi.ExitHost {
 		// An exit inside a callee the code inlined at the call it left at:
@@ -4721,7 +4742,31 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// where what threw and what did not would go on alike.
 		return false
 	}
-	if own && ctx.Cells != nil {
+	// A frame a native call entered with its parameters alone
+	// (jitLevelCompact) has no registers past them: the instruction runs on
+	// a scratch window past the VM's stack's top -- its parameters copied,
+	// the registers it reads given the values the code passed, its result
+	// read from the one it writes -- as a call of the runtime takes its
+	// operands, not a frame; a callee it calls is made past it.
+	compact := jitLevelCompact(ctx, e)
+	win, top := wb, r.stackTop
+	if compact {
+		win = top
+		if win+e.p.Regs+bytecode.RFrameRecRegs > len(r.stack) {
+			return false
+		}
+		params := e.p.ParamBase + e.p.Params
+		copy(r.stack[win:win+params], r.stack[wb:wb+params])
+		for k := win + params; k < win+e.p.Regs; k++ {
+			r.stack[k] = Undefined
+		}
+		// Past the high water too, where every slot is clear until a
+		// frame raises it (Runtime's stackHigh): the turn's end clears
+		// below it, and what the window held is let go of then.
+		r.stackTop = win + e.p.Regs
+		r.stackHigh = max(r.stackHigh, r.stackTop)
+	}
+	if own && !compact && ctx.Cells != nil {
 		// Code whose captured registers are in cells of their own: a cell
 		// native code gave a register at a scope's end (mir's cellsClose)
 		// is open on no register, which holds what the register held at
@@ -4742,15 +4787,15 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		if i < argc {
 			reg = ops[i]
 		}
-		if reg < 0 || own && e.p.IsCaptured(reg) || slices.Contains(regs[:n], reg) {
+		if reg < 0 || compact || own && e.p.IsCaptured(reg) || slices.Contains(regs[:n], reg) {
 			continue
 		}
 		regs[n], saved[n] = reg, r.stack[wb+reg]
 		n++
 	}
 	for i := range argc {
-		if reg := ops[i]; !own || !e.p.IsCaptured(reg) {
-			r.stack[wb+reg] = jitGoArg(ctx, i)
+		if reg := ops[i]; compact || !own || !e.p.IsCaptured(reg) {
+			r.stack[win+reg] = jitGoArg(ctx, i)
 		}
 	}
 	if reg, ok := regOwnedDest(regAt(c.code, rpc)); ok && reg == dest && !slices.Contains(ops[:argc], reg) {
@@ -4763,14 +4808,24 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 	s.goCalls++
 	r.noteRegGoCall(regAt(c.code, rpc), true, Value{})
 	last, shared := s.ssaCtx, s.ssaSharedGen
-	next, _, err := r.regWhole(f, c, wb, rpc)
+	if compact {
+		// The frame's window the scratch window while the instruction
+		// runs (regWhole runs it on the frame's).
+		base := f.base
+		f.base = win + int(c.locals)
+		defer func() { f.base = base }()
+	}
+	next, _, err := r.regWhole(f, c, win, rpc)
+	if compact {
+		r.stackTop = top
+	}
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, f)
 	}
 	var v Value
 	if dest >= 0 {
-		v = r.stack[wb+dest]
+		v = r.stack[win+dest]
 	}
 	done := false
 	if w := regAt(c.code, rpc); step && err == nil && next != after && next == rpc+1+int(w.SC()) {
@@ -4782,7 +4837,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// not for != and a negated one (the branch's When).
 		v, done = Bool((next == target) == in.When), next == target
 	}
-	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, run, idx, rpc, r.stack[wb+int(h.Reg)]) {
+	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, run, idx, rpc, r.stack[win+int(h.Reg)]) {
 		// Caught by the frame's handler, which native code goes on at
 		// (jitRegCaughtValue): the frame's registers as the code found
 		// them, which its continuation writes.
@@ -4799,7 +4854,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		switch {
 		case err != nil:
 		case h != nil && next == int(h.To):
-			p.reg, p.v = int(h.Reg), r.stack[wb+int(h.Reg)]
+			p.reg, p.v = int(h.Reg), r.stack[win+int(h.Reg)]
 		case done, branch:
 			// The loop's end, or a branch's target or the instruction
 			// after it, nothing written.
@@ -5698,9 +5753,15 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 	// The window's base, which a call in tail position checks the room
 	// past for its callee's window (mir's windowTailJump), as a native
 	// callee's context has it.
+	// A frame a native call entered with its parameters alone
+	// (jitLevelCompact) keeps its operands where its code has them when the
+	// code goes on in it (resume): only an entry lays the frame anew.
+	compact := resume != 0 && ctx.Locals == unsafe.Pointer(&r.stack[wb]) && jitLevelCompact(ctx, e)
 	ctx.Base = uint64(wb)
 	ctx.Locals = unsafe.Pointer(&r.stack[wb])
-	ctx.Stack = unsafe.Add(ctx.Locals, (p.Regs+e.scratch)*int(jitEncoding.ValueSize))
+	if !compact {
+		ctx.Stack = unsafe.Add(ctx.Locals, (p.Regs+e.scratch)*int(jitEncoding.ValueSize))
+	}
 	ctx.Upvalues = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
 	if resume == 0 {
 		ctx.Cells, ctx.Loop = nil, 0

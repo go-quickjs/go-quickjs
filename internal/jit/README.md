@@ -3854,6 +3854,53 @@ what escape analysis leaves unmade has its homes past them, then its loops'
 slots (`HomesEnd`, `LoopsEnd`). The VM's stack's top covers them while the
 code runs.
 
+**A frame a native call enters.** Register code's frame differs by who
+enters it. Go's entry -- a host's call, on-stack replacement, a resumption
+-- finds the interpreter's frame whole and lays the operands past every
+register and the scratch slots, as above. A native call's (`callEntry`,
+`tailEntry`) reserves the window's parameters alone (`ssa.Func`'s
+`ParamsOnly`): the operands start past the parameters and the scratch
+slots, and the registers past the parameters have no slot. The same code
+runs on both: the start reads a register past the parameters as the
+constant undefined, which every call makes it (ssa's `entryLoad`), not
+from the frame, so that only an entry at another place -- Go's alone --
+loads one. A register the code still reads or writes in memory -- loaded at
+such an entry, a loop's header Go enters or a handler's a call of Go's throw
+goes on at natively (`catchStub`), or a slot's address taken as a value's
+source -- has a home of its own past the frame's values (`layRegHomes`); one
+none of those reads has no slot at all, and a continuation that goes on
+natively writes it nowhere (`noSlot`). Every access of a home's register
+is its home's (`slotAddr`, `slotPlace`); Go, before it enters at a pc
+other than the start, copies from the window the homes that entry's
+loads read and those any place may (`mir.Code`'s `EntryHomes`, jit's
+`CopyHomes`), so that the code holds no copy of its own; a native catch's
+continuation writes those its handler's entry reads; and an exit
+reads it there and writes it to the window (`abi.ExitFrame`'s `RegHomes`),
+a home's own load always written (`ownSlot`), from the home, where it is
+left lazy as a slot's own load is (an exit's `ExitSlotWord`, or a record of
+the exit's code that copies the home's reference). An exit
+writes the operands where the interpreter's frame has them, past every
+register (`jit.ApplyExit`'s `dstStack`), as does an exit whose code writes
+the frame itself, with no description for Go, its operands and its inlined
+calls' frames (`recordsToGo`), and Go then makes the frame one with every
+register (the VM's `jitRegExpanded`), the stack's top past them all; Go's
+resumption of such a
+level mid-call keeps its layout (`jitRegContextFor`). A call of Go that
+runs a register instruction whole on the frame runs it on a scratch window
+past the stack's top (`jitRegWhole`). The native call's frame record lies
+past the frame's values and its homes (`recordBase`), as does a frame's
+whose code makes no native call: the stack's top is the frame's end, and a
+call Go makes from it writes its callee's record in the two slots below
+the top, which would otherwise be two of its own, live. A native callee's
+window starts past the record. Where a recursion is bound by the stack's
+slots rather than the frame count, the depth its RangeError comes at is
+what the native frames' own size gives (`TestJITSlotBoundRecursionDepth`):
+each tier's frames are their own size, the interpreter's every register,
+optimized code's what it keeps. V8-like: V8's
+optimized frame keeps what its code reads of a value in spill slots of its
+own, not in the interpreter's registers; ours keeps a home at the
+register's place in the frame state, so that one code serves both entries.
+
 **Dead registers.** Native code loads the registers live at its entry and
 writes the frame again only at its exits, whose records write the
 registers live there; the collector scans the VM's stack whole, so what

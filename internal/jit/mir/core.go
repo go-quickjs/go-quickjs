@@ -121,6 +121,23 @@ type core struct {
 	// recordSlots is the slots the frame keeps past its values for its native
 	// calls' frame records (recordRoomOf): 0 or abi.RecordRoom.
 	recordSlots int
+	// regHomes is, by register, the home a register past the parameters of
+	// a frame a native call enters with them alone has (layRegHomes), its
+	// index past the frame's values (valuesEnd), or -1: nil where none has
+	// one. nRegHomes counts them.
+	regHomes  []int32
+	nRegHomes int
+	// homeEvery marks, by register, a home every entry Go makes copies
+	// (homesIn): one a slot's address or a load past the entries reads.
+	// homeMark is homesIn's answer, made anew for each entry.
+	homeEvery, homeMark []bool
+	// homesKept and entryHomesKept are keptHomes', made once.
+	homesKept      []int32
+	entryHomesKept []abi.EntryHome
+	// nativeCalls says the code makes native calls, each with its frame
+	// record in the frame's last two slots or the two kept apart
+	// (recordRoomOf).
+	nativeCalls bool
 	// walk walks the states' slots' nodes (findLazy, allocate): the
 	// workspace's, kept from compile to compile, or the core's own.
 	walk      *ssa.SlotWalk
@@ -1112,6 +1129,17 @@ type Code struct {
 	// its native calls' frame records (abi.RecordRoom), or 0 where each
 	// call's record lies in the frame's last two slots (recordRoomOf).
 	RecordRoom int
+	// FramePast is how many slots the code's frame takes past its operands'
+	// first (the context's Stack), less RecordRoom: its operands, loops'
+	// slots, homes and inlined frames, and for a code that makes native
+	// calls at least the two their records lie in (pastStack). A native
+	// callee's window starts past them, and RecordRoom's: where Go puts the
+	// VM's stack's top as it enters the code.
+	FramePast int
+	// EntryHomes are the homes the entries Go makes read, by PC (abi's
+	// EntryHome), which Go copies from the window before it enters there
+	// (entryHomes): nil where the code keeps no register in a home.
+	EntryHomes []abi.EntryHome
 	// GoCalls are the descriptions of its calls of Go, which the calls name
 	// by address (abi.Context's GoState).
 	GoCalls []*abi.GoCallState
@@ -1126,6 +1154,9 @@ type Code struct {
 	// core is the compiler's state, for Locations.
 	core *core
 }
+
+// Encoding is the value encoding the code was compiled for.
+func (c *Code) Encoding() *abi.Encoding { return &c.core.enc }
 
 // Locations lists where each value lives, for tests and debugging: made on
 // demand, since compiling at run time never asks.
@@ -1428,7 +1459,11 @@ func (c *core) findLazy() error {
 			i := base + bits.TrailingZeros64(m)
 			m &= m - 1
 			uses[v.ID] += k
-			if !(v.Op == ssa.OpLoadSlot && v.Aux == i) {
+			if v.Op != ssa.OpLoadSlot || v.Aux != i {
+				// A state's value of another slot: made, not left lazy. A
+				// slot's own load is left where the code keeps the slot --
+				// a register's home, if it has one (layRegHomes), which an
+				// exit copies to the window (exitValue's ExitSlotWord).
 				flags[v.ID] |= lazyElsewhere
 				stateOther[v.ID] = true
 			}
@@ -1436,6 +1471,9 @@ func (c *core) findLazy() error {
 	})
 	c.keepStates(states)
 	c.lazy = c.bools(n)
+	// The registers past the parameters the code reads in memory, found in
+	// the same walk (layRegHomes).
+	homes := c.homesBegin()
 	// An int32's conversion only lazy boxes use is made by none (i32Boxed):
 	// boxUses counts such uses, allocated only when a lazy BoxF64(I32ToF64)
 	// appears, and boxCands lists the conversions it counts, each once.
@@ -1447,6 +1485,7 @@ func (c *core) findLazy() error {
 			switch v.Op {
 			case ssa.OpConstSource:
 				c.lazy[v.ID] = true
+				homes.mark(c, b, v)
 			case ssa.OpCallCell:
 				// A call's keep cell's address no phi merges: made where it
 				// is read, from the context (keepCellIndex), in no register.
@@ -1482,6 +1521,7 @@ func (c *core) findLazy() error {
 				if flags[v.ID]&lazyElsewhere == 0 && v.Type == ssa.Tagged {
 					c.lazy[v.ID] = true
 				}
+				homes.mark(c, b, v)
 			case ssa.OpKept:
 				// A BigInt's box only frame states name, which exits make
 				// of the BigInt (exitBig), as V8's deoptimizer
@@ -1497,6 +1537,7 @@ func (c *core) findLazy() error {
 			c.lazy[x.ID] = true
 		}
 	}
+	c.layRegHomes(homes)
 	c.findFused(uses)
 	return nil
 }
@@ -4370,47 +4411,328 @@ func exitKind(aux int) uint64 {
 	return abi.ExitDeopt
 }
 
-// frameSize is how many slots the code's frame takes in the VM's stack, the
-// call entry's: its locals and operands, or more, to the end of its loops'
-// slots (ssa.Func's LoopsEnd), past which the frames of the callees its
-// loops call start.
-func (c *core) frameSize() int {
-	// Past the locals, a register program's scratch slots (ssa.Func's
-	// Scratch), where the operands, the loops' slots and the homes start.
-	at := c.f.FrameLocals + c.f.Scratch
-	n := at + c.f.StackSize
+// The frame. Its window's registers, from the window register: all of
+// them in a frame Go entered (a host's call, on-stack replacement, a
+// resumption), which the code reads in place; the parameters alone
+// (ssa.Func's Params: the function, the receiver and the arguments) in a
+// frame a native call entered (callEntry, tailEntry), whose registers past
+// them are undefined at its start -- constants, not loads (ssa's
+// entryLoad) -- and have no slot. Past those, from the operands' register:
+// a register program's scratch slots (ssa.Func's Scratch) below it, then
+// the operands, the loops' slots, the homes and the inlined frames native
+// calls are made from (pastStack), whose last two slots a native call's
+// frame record lies in. The same code runs on either: what it reads in
+// memory is a parameter, through the window register, or a slot past the
+// registers, through the operands' register (slotAddr), and a register past
+// the parameters only where a frame Go entered is, at an entry of its other
+// than the start's.
+
+// pastStack is how many slots the frame takes from its operands' first --
+// the operands' register, regStack -- on: its operands, or more, to the
+// end of its loops' slots (ssa.Func's LoopsEnd), its homes and its inlined
+// frames native calls are made from, and, for a code that makes native
+// calls, at least two, their frame records' (recordAt), or past them the
+// two kept apart (recordRoomOf). The frames of its native callees start
+// there.
+func (c *core) pastStack() int {
+	if (c.nativeCalls || c.f.ParamsOnly) && c.recordSlots == 0 {
+		return c.recordBase() + 2
+	}
+	return c.pastValues() + c.recordSlots
+}
+
+// recordBase is where a native call's frame record lies, in slots past the
+// frame's operands' first, where the code keeps none apart (recordRoomOf):
+// over the last two of its values' slots, dead across the call, or the two
+// past its registers' homes (layRegHomes), which live across every call.
+func (c *core) recordBase() int {
+	if c.nRegHomes != 0 || c.f.ParamsOnly {
+		// Past the values: a frame a native call entered with its
+		// parameters alone (ssa.Func's ParamsOnly) may have nothing dead
+		// at its end -- its parameters, a value's slot -- where a call Go
+		// makes from it writes its callee's record, at the stack's top
+		// (the VM's jitRegGoCallMade).
+		return c.pastValues()
+	}
+	return max(c.valuesEnd(), 2) - 2
+}
+
+// pastValues is pastStack's slots for the code's values alone: its
+// operands, loops' slots, homes and inlined frames (valuesEnd), and its
+// registers' homes past them (layRegHomes).
+func (c *core) pastValues() int { return c.valuesEnd() + c.nRegHomes }
+
+// layRegHomes gives a home past the frame's values (valuesEnd) to each
+// register past the parameters that the code reads or writes in memory, for
+// code whose frame a native call enters with its parameters alone
+// (ssa.Func's ParamsOnly), which has no slot for one: a register an entry
+// other than the start loads (OpLoadSlot) -- a loop's header Go enters, a
+// handler's entry a call of Go's throw goes on at natively (catchStub) --
+// and its slot's address as a value's source (OpConstSource). A register
+// none of those reads has no slot in such a frame: a continuation that
+// goes on natively writes it nowhere (noSlot), the code reading it from
+// memory nowhere after. Every access of the register's slot is its home's (slotAddr, slotPlace): an
+// entry Go makes, whose frame has the register, copies it there first
+// (block), and an exit reads it there and writes it to the register
+// (abi.ExitFrame's RegHomes). V8-like: V8's optimized frame keeps what its
+// code reads of a value in a spill slot of its own, not in the interpreter's
+// register; ours keeps it at the slot's place in the frame state, so that a
+// frame Go entered and one a call entered share the code. A generator's code,
+// whose frame is its values, whole, has none.
+func (c *core) layRegHomes(h regHomesFound) {
+	f := c.f
+	c.regHomes, c.nRegHomes, c.homeEvery, c.homeMark = nil, 0, nil, nil
+	c.homesKept, c.entryHomesKept = nil, nil
+	homes := h.homes
+	if homes == nil {
+		return
+	}
+	for i := f.Params; i < f.FrameLocals; i++ {
+		if homes[i] == 0 {
+			homes[i] = int32(c.valuesEnd() + c.nRegHomes)
+			c.nRegHomes++
+		} else {
+			homes[i] = -1
+		}
+	}
+	if c.nRegHomes != 0 {
+		c.regHomes = homes
+		c.homeEvery, c.homeMark = h.every, c.bools(f.FrameLocals)
+	}
+}
+
+// regHomesFound is what findLazy's walk over the values finds for
+// layRegHomes: by register, 0 for one that needs a home, -1 for one that
+// does not (homes); and those every entry Go makes copies (every).
+type regHomesFound struct {
+	homes []int32
+	every []bool
+}
+
+// homesBegin is the start of findLazy's search for the registers that
+// need homes (layRegHomes): none where the code has none to give.
+func (c *core) homesBegin() regHomesFound {
+	f := c.f
+	if !f.ParamsOnly || f.GenEntry || f.Params >= f.FrameLocals {
+		return regHomesFound{}
+	}
+	homes := c.int32s(f.FrameLocals)
+	for i := range homes {
+		homes[i] = -1
+	}
+	return regHomesFound{homes: homes}
+}
+
+// mark notes v, a load or a slot's address of block b, for layRegHomes.
+func (h *regHomesFound) mark(c *core, b *ssa.Block, v *ssa.Value) {
+	f := c.f
+	if h.homes == nil || v.Aux < f.Params || v.Aux >= f.FrameLocals {
+		return
+	}
+	h.homes[v.Aux] = 0
+	if v.Op == ssa.OpConstSource || b.PC >= 0 {
+		if h.every == nil {
+			h.every = c.bools(f.FrameLocals)
+		}
+		h.every[v.Aux] = true
+	}
+}
+
+// entryHomes is the code's Code.EntryHomes: for each entry Go makes but
+// the start, the homes it reads (homesIn).
+func (c *core) entryHomes() []abi.EntryHome {
+	_, entries := c.keptHomes()
+	return entries
+}
+
+// keptHomes is the code's own copy of its homes (regHomes, abi.ExitFrame's
+// RegHomes) and its entries' (entryHomes), in one array made once: the
+// entries' records are three int32s each, past the homes.
+func (c *core) keptHomes() ([]int32, []abi.EntryHome) {
+	if c.nRegHomes == 0 {
+		return nil, nil
+	}
+	if c.homesKept != nil {
+		return c.homesKept, c.entryHomesKept
+	}
+	k := 0
+	for _, e := range c.f.Entries {
+		if e.PC == 0 {
+			continue
+		}
+		need := c.homesIn(e.Block)
+		for i, h := range c.regHomes {
+			if h >= 0 && need != nil && need[i] {
+				k++
+			}
+		}
+	}
+	n := len(c.regHomes)
+	const words = int(unsafe.Sizeof(abi.EntryHome{}) / 4)
+	buf := make([]int32, n+words*k)
+	copy(buf, c.regHomes)
+	var entries []abi.EntryHome
+	if k != 0 {
+		entries = unsafe.Slice((*abi.EntryHome)(unsafe.Pointer(&buf[n])), k)[:0]
+		for _, e := range c.f.Entries {
+			if e.PC == 0 {
+				continue
+			}
+			need := c.homesIn(e.Block)
+			for i, h := range c.regHomes {
+				if h >= 0 && need != nil && need[i] {
+					entries = append(entries, abi.EntryHome{PC: int32(e.PC), Reg: int32(i), Home: h})
+				}
+			}
+		}
+		slices.SortFunc(entries, func(a, b abi.EntryHome) int { return int(a.PC) - int(b.PC) })
+	}
+	c.homesKept, c.entryHomesKept = buf[:n:n], entries
+	return c.homesKept, c.entryHomesKept
+}
+
+// homesIn is, by register, the homes an entry Go makes at entry block b
+// copies from the window (entryHomes): those of the registers b loads, and
+// those any place may read (homeEvery) -- a slot's address taken as a
+// source, a load past the entries. A home only another entry's loads read
+// is that entry's to fill, and a native catch's continuation writes those
+// its handler's entry reads. nil for none.
+func (c *core) homesIn(b *ssa.Block) []bool {
+	if c.nRegHomes == 0 {
+		return nil
+	}
+	m, some := c.homeMark, false
+	if c.homeEvery != nil {
+		copy(m, c.homeEvery)
+		some = slices.Contains(m, true)
+	} else {
+		clear(m)
+	}
+	for _, v := range b.Values {
+		if v.Op == ssa.OpLoadSlot {
+			if _, ok := c.regHome(v.Aux); ok {
+				m[v.Aux], some = true, true
+			}
+		}
+	}
+	if !some {
+		return nil
+	}
+	return m
+}
+
+// noSlot reports whether register i has no slot where the code keeps it,
+// in a frame a native call enters with its parameters alone: past them,
+// with no home (layRegHomes), as no code past an entry reads it from
+// memory. An exit that goes on natively (exitThen's then) writes it
+// nowhere; one to Go writes the interpreter's frame, which has it.
+func (c *core) noSlot(i int) bool {
+	if !c.f.ParamsOnly || c.f.GenEntry || i < c.f.Params || i >= c.f.FrameLocals {
+		return false
+	}
+	_, homed := c.regHome(i)
+	return !homed
+}
+
+// recSlot is the slot an exit's record writes for slot i: where the code
+// keeps it (liveSlot) for an exit that goes on natively (live), which reads
+// it there again; slot i, where the interpreter's frame has it, for one to
+// Go.
+func (c *core) recSlot(i int, live bool) uint64 {
+	if live {
+		return uint64(c.liveSlot(i))
+	}
+	return uint64(i)
+}
+
+// liveSlot is the slot number the code keeps slot i at: a register's home
+// past the frame's values (layRegHomes), as an operand's slot is numbered,
+// or i itself.
+func (c *core) liveSlot(i int) int {
+	if h, ok := c.regHome(i); ok {
+		return c.f.Locals + h
+	}
+	return i
+}
+
+// ownSlot reports whether v, a state's value of slot i, is the slot's own
+// where Go writes the frame from the state (an exit to Go, a native call's
+// state Go expands): its load, unchanged -- but not that of a register the
+// code keeps in a home (layRegHomes), which the frame Go writes, the
+// interpreter's, has in its window, where the code does not keep it.
+func (c *core) ownSlot(v *ssa.Value, i int) bool {
+	if v.Op != ssa.OpLoadSlot || v.Aux != i {
+		return false
+	}
+	_, homed := c.regHome(i)
+	return !homed
+}
+
+// regHome is where register slot's home is, in slots past the frame's
+// operands' first (layRegHomes), if it has one.
+func (c *core) regHome(slot int) (int, bool) {
+	if slot < len(c.regHomes) && slot >= 0 && c.regHomes[slot] >= 0 {
+		return int(c.regHomes[slot]), true
+	}
+	return 0, false
+}
+
+// valuesEnd is how many slots the code's values take past the frame's
+// operands' first: its operands, loops' slots, homes and inlined frames.
+func (c *core) valuesEnd() int {
+	n := c.f.StackSize
 	if c.f.Loops {
-		n = max(n, at+c.f.LoopsEnd-c.f.Locals)
+		n = max(n, c.f.LoopsEnd-c.f.Locals)
 	}
 	if c.f.HomesEnd != 0 {
 		// The homes of the objects it does not make, which its exits write
 		// there (ssa's escape.go).
-		n = max(n, at+c.f.HomesEnd-c.f.Locals)
+		n = max(n, c.f.HomesEnd-c.f.Locals)
 	}
 	if c.f.InlineCallsEnd != 0 {
 		// The inlined frames native calls are made from, whose callees'
 		// windows are past them (ssa.Func's InlineCallsEnd).
-		n = max(n, at+c.f.InlineCallsEnd-c.f.Locals)
+		n = max(n, c.f.InlineCallsEnd-c.f.Locals)
 	}
-	// Its native callees' frame records' slots kept apart, where a call
-	// needs them (recordRoomOf).
-	return n + c.recordSlots
+	return n
+}
+
+// frameSize is how many slots the frame Go enters takes in the VM's stack,
+// from its window: all its registers, its scratch slots, and pastStack.
+func (c *core) frameSize() int { return c.f.FrameLocals + c.f.Scratch + c.pastStack() }
+
+// callFrameSize is how many slots the frame a native call enters takes,
+// from its window: its parameters (callRegs), its scratch slots, and
+// pastStack.
+func (c *core) callFrameSize() int { return c.callRegs() + c.f.Scratch + c.pastStack() }
+
+// capturedPastParams reports whether a register a call entry's cells take
+// (cellsTake) is past the parameters of a frame a native call entered
+// with them alone (ssa.Func's ParamsOnly): undefined at the start, which a
+// cell made there holds, read from no slot.
+func (c *core) capturedPastParams(reg int32) bool {
+	return c.f.ParamsOnly && int(reg) >= c.f.Params
+}
+
+// callRegs is how many of its window's registers a frame a native call
+// enters has: the parameters (ssa.Func's ParamsOnly), or, for code whose
+// start reads them from the frame, all of them.
+func (c *core) callRegs() int {
+	if c.f.ParamsOnly {
+		return c.f.Params
+	}
+	return c.f.FrameLocals
 }
 
 // recordAt is where a native call's frame record lies, in slots past the
-// frame's locals (abi.CallState's RecordSlot): the frame's last two, or
-// abi.NoRecordSlot where the code keeps its records apart.
+// frame's operands' first (abi.CallState's RecordSlot): the last two of
+// pastStack, or abi.NoRecordSlot where the code keeps its records apart.
 func (c *core) recordAt() uint16 {
-	if c.recordSlots != 0 || c.frameEnd() < 2 || c.frameEnd()-2 >= abi.NoRecordSlot {
+	if c.recordSlots != 0 || c.recordBase() >= abi.NoRecordSlot {
 		return abi.NoRecordSlot
 	}
-	return uint16(c.frameEnd() - 2)
+	return uint16(c.recordBase())
 }
-
-// frameEnd is frameSize less the record room: the frame its values take,
-// whose last two slots a native call's record lies in where it keeps none
-// apart.
-func (c *core) frameEnd() int { return c.frameSize() - c.recordSlots }
 
 // recordRoomOf is the slots the code keeps past its frame for its native
 // calls' frame records (abi.RecordRoom), or 0: a call writes its record in
@@ -4427,8 +4749,9 @@ func (c *core) frameEnd() int { return c.frameSize() - c.recordSlots }
 // is a pointer word, the caller's window, written over the holder's), the
 // code keeps two slots apart for every call's record.
 func (c *core) recordRoomOf(kv []*ssa.Value) int {
-	fe := c.frameSize()
-	rec := [2]int{c.frameSlot(fe - 2), c.frameSlot(fe - 1)}
+	// The record's two slots (recordBase): operands' slots.
+	rb := c.recordBase()
+	rec := [2]int{c.f.Locals + rb, c.f.Locals + rb + 1}
 	var seenNodes, walked []bool
 	type nodeAt struct {
 		nd *ssa.SlotNode
@@ -4464,6 +4787,7 @@ func (c *core) recordRoomOf(kv []*ssa.Value) int {
 			continue
 		}
 		site := sites[0]
+		c.nativeCalls = true
 		if site.Window == 0 || site.Accessor != ssa.AccessorNone || len(site.Gens) != 0 {
 			return abi.RecordRoom
 		}
@@ -4565,19 +4889,6 @@ func (c *core) shadowReads(x *ssa.Value, rec [2]int, walked *[]bool) bool {
 // in place (call's).
 func nativeCallSite(site *ssa.CallSite) bool {
 	return site.Go == 0 && !site.Literal && !site.Push && !site.Pop && !site.Alloc && !site.Receiver
-}
-
-// frameSlot is the slot, in the build's numbering, of the frame's slot at
-// index j past its locals' first: a register, a scratch slot, or past
-// them an operand's, a loop's, a home's or an inlined frame's.
-func (c *core) frameSlot(j int) int {
-	switch {
-	case j < c.f.FrameLocals:
-		return j
-	case j < c.f.FrameLocals+c.f.Scratch:
-		return c.f.Locals - c.f.Scratch + (j - c.f.FrameLocals)
-	}
-	return c.f.Locals + (j - c.f.FrameLocals - c.f.Scratch)
 }
 
 // leftOutSkip is callSkipOf the state a deep call checked by an
@@ -5956,9 +6267,10 @@ func (c *core) exitNodeUndo(x *exitNodeInfo, slots, words, at int) *exitNodeInfo
 
 // exitWritten reports whether an exit writes slot i, whose value in its
 // state is v: not a captured binding's, in its cell, nor a slot's own load,
-// which the frame has as it is.
+// which the frame has as it is (ownSlot) -- but a register the code keeps
+// in a home, whose load the frame Go writes does not have in its window.
 func (c *core) exitWritten(i int, v *ssa.Value) bool {
-	return v != nil && (v.Op != ssa.OpLoadSlot || v.Aux != i) && !c.captured(i)
+	return v != nil && !c.ownSlot(v, i) && !c.captured(i)
 }
 
 // exitTreeNode adds a node of entries to the frame's Tree, a leaf's or an
@@ -6003,7 +6315,8 @@ func (c *core) exitRehash(n int) {
 // at the first.
 func (c *core) exitLayout() *abi.ExitFrame {
 	if c.exitFrame == nil {
-		c.exitFrame = &abi.ExitFrame{FrameLocals: int32(c.f.FrameLocals), ThisSlot: int32(c.f.ThisSlot), Locals: int32(c.f.Locals), Enc: c.encoding(), Kinds: c.f.Kinds}
+		c.exitFrame = &abi.ExitFrame{FrameLocals: int32(c.f.FrameLocals), ThisSlot: int32(c.f.ThisSlot), Locals: int32(c.f.Locals),
+			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), RegHomes: c.regHomes, Enc: c.encoding(), Kinds: c.f.Kinds}
 		c.exitInlineLast = -1
 		if w := c.ws; w != nil {
 			// The workspace's, kept from compile to compile.
@@ -6073,7 +6386,7 @@ func (c *core) exitWord(w uint64) int32 {
 // native loops' slots fit in; for one of more, which takes none of them,
 // its own slots.
 func (c *core) slotsEnd() int32 {
-	return int32(max(abi.MaxRecords, c.f.Locals+c.f.StackSize))
+	return int32(max(abi.MaxRecords, c.f.Locals+max(c.f.StackSize, c.pastValues())))
 }
 
 // recordRoom panics, refusing the code, if an exit to state s may write
@@ -6087,7 +6400,7 @@ func (c *core) recordRoom(s *ssa.FrameState) {
 	}
 	n := 0
 	for i, v := range s.All() {
-		if !(v.Op == ssa.OpLoadSlot && v.Aux == i || c.captured(i)) {
+		if !(c.ownSlot(v, i) || c.captured(i)) {
 			n++
 		}
 	}
@@ -6215,7 +6528,7 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 		callKeep = v.Index
 	}
 	for i, x := range s.All() {
-		if x.Op == ssa.OpLoadSlot && x.Aux == i || c.captured(i) ||
+		if c.ownSlot(x, i) || c.captured(i) ||
 			i >= skipLo && i < skipHi || window != 0 && v.Consumes(i-(window-1)) {
 			continue
 		}
@@ -6441,6 +6754,10 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 // slotPlace is where slot i is, as abi.GoCallArg's Base and From say it.
 func (c *core) slotPlace(i int) (uint8, int32) {
 	vs := c.enc.ValueSize
+	if h, ok := c.regHome(i); ok {
+		// A register's home (layRegHomes).
+		return abi.ExitInStack, int32(h) * vs
+	}
 	switch {
 	case i < c.f.FrameLocals:
 		return abi.ExitInLocals, int32(i) * vs
@@ -6563,6 +6880,9 @@ func (c *core) callWord(x *ssa.Value, saves []saved, callKeep int) (abi.ExitLoc,
 		l.N = c.exitWord(c.constWord(x.Const))
 		return l, true
 	case abi.ExitSpill, abi.ExitF64Spill, abi.ExitBoolSpill, abi.ExitI32Spill:
+		return l, true
+	case abi.ExitSlotWord:
+		// A home, which nothing writes while the call runs.
 		return l, true
 	}
 	float, kind := l.Kind == abi.ExitF64Reg, abi.ExitSpill
@@ -6696,6 +7016,7 @@ func (c *core) finishExits() {
 		// The code's own copies, which no buffer of the workspace's
 		// reaches.
 		f.Slots, f.Tree, f.Words, f.Inlines = exact(f.Slots), exact(f.Tree), exact(f.Words), exact(f.Inlines)
+		f.RegHomes, _ = c.keptHomes()
 	}
 }
 
@@ -6749,6 +7070,13 @@ func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 	if isFloat(v) {
 		return abi.ExitLoc{}, false
 	}
+	if v.Op == ssa.OpLoadSlot && c.isLazy(v) {
+		if _, homed := c.regHome(v.Aux); homed {
+			// A register's own load the code leaves in its home
+			// (findLazy), which the window Go writes does not hold.
+			return abi.ExitLoc{Kind: abi.ExitSlotWord, N: int32(v.Aux)}, true
+		}
+	}
 	return c.exitValAt(v, abi.ExitReg, abi.ExitSpill)
 }
 
@@ -6769,7 +7097,7 @@ func (c *core) exitWrites(s *ssa.FrameState, captured func(int) bool) []bool {
 	}
 	w := make([]bool, n)
 	for i, v := range s.All() {
-		w[i] = !(v.Op == ssa.OpLoadSlot && v.Aux == i || captured(i))
+		w[i] = !(v.Op == ssa.OpLoadSlot && v.Aux == i || captured(i) || c.noSlot(i))
 	}
 	return w
 }

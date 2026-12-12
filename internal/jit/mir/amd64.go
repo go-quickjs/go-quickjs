@@ -709,7 +709,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
+		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -861,6 +861,10 @@ func (c *compiler) slotAddr(slot int, ref bool, scratch amd64.Reg) (amd64.Reg, i
 	off := c.enc.NumOffset
 	if ref {
 		off = c.enc.RefOffset
+	}
+	if h, ok := c.regHome(slot); ok {
+		// A register's home, past the frame's values (layRegHomes).
+		return regStack, int32(h)*c.enc.ValueSize + off
 	}
 	switch {
 	case slot < c.f.FrameLocals:
@@ -2233,9 +2237,11 @@ func (c *compiler) joinCheck(v *ssa.Value) {
 // arguments to, the stack's top and high water past it; where the call
 // returns to and the callee's closure, in callRet and callClosure, and the
 // closure's captured bindings; the call counted in the function's link,
-// in callLink; and the locals past the parameters undefined, unless the
-// start does it (ssa.Func's StartOnly). It goes on at the start, laid out
-// next. It uses every register.
+// in callLink; and, for code whose start reads its locals past its
+// parameters from the frame, those undefined, unless the start does it
+// (ssa.Func's StartOnly) -- register code's are constants there, with no
+// slot (ssa.Func's ParamsOnly). It goes on at the start, laid out next. It
+// uses every register.
 func (c *compiler) callEntry() {
 	vs := int32(c.enc.ValueSize)
 	// The frame's registers are made here: the locals' address in base.
@@ -2260,7 +2266,7 @@ func (c *compiler) callEntry() {
 	c.a.Load(at, regCtx, abi.OffStackTop)
 	c.a.Load(base, at, 0)
 	c.a.Store(regCtx, abi.OffBase, base)
-	c.a.Lea(top, base, int32(c.frameSize()))
+	c.a.Lea(top, base, int32(c.callFrameSize()))
 	c.a.Store(at, 0, top)
 	// The high water, raised past the frame where it was lower, as the
 	// context last found it (abi.Context's HighSeen): a frame no higher
@@ -2274,9 +2280,10 @@ func (c *compiler) callEntry() {
 	c.a.ShiftImm(amd64.Shl, base, 4, true)
 	c.a.AddMem(base, regCtx, abi.OffStackBase)
 	c.a.Store(regCtx, abi.OffLocals, base)
-	// A register program's scratch slots between its window and its
-	// operands (ssa.Func's Scratch).
-	c.a.Lea(regStack, base, int32(c.f.FrameLocals+c.f.Scratch)*vs)
+	// A register program's scratch slots between its window's registers
+	// -- its parameters alone (callRegs) -- and its operands (ssa.Func's
+	// Scratch).
+	c.a.Lea(regStack, base, int32(c.callRegs()+c.f.Scratch)*vs)
 	c.a.Store(regCtx, abi.OffStack, regStack)
 	c.a.StoreImm(c.lvr(), c.lvo(abi.OffOpen), 0)
 	// No cells of its captured locals until its start makes them
@@ -2290,7 +2297,7 @@ func (c *compiler) callEntry() {
 	}
 	c.a.StoreImm(regCtx, abi.OffLive, abi.LiveCall)
 	c.a.IncMem(callLink, c.enc.LinkIn)
-	if !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
+	if !c.f.ParamsOnly && !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
 		c.movImm(scratchA, c.enc.Undefined)
 		c.movImm(scratchB, 0)
 		for i := c.f.Params; i < c.f.InitLocals(); i++ {
@@ -5634,7 +5641,7 @@ func (c *compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 	vs, n := c.enc.ValueSize, int32(len(site.Captures))
 	for k, x := range site.Captures {
 		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
-		if x&1 == 0 {
+		if x&1 == 0 || c.capturedPastParams(x>>1) {
 			c.storeImm(scratchC, at+c.enc.NumOffset, c.enc.Undefined, scratchA)
 			c.storeImm(scratchC, at+c.enc.RefOffset, 0, scratchA)
 			continue
@@ -5801,7 +5808,7 @@ func (c *compiler) cellsTakeMarking(site *ssa.CallSite, slow, empty amd64.Label)
 	for k, x := range site.Captures {
 		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
 		c.a.Load(scratchB, c.lvr(), c.lvo(abi.OffCells))
-		if x&1 == 0 {
+		if x&1 == 0 || c.capturedPastParams(x>>1) {
 			c.storeImm(scratchB, at+c.enc.NumOffset, c.enc.Undefined, scratchA)
 			c.storeImm(scratchB, at+c.enc.RefOffset, 0, scratchA)
 			continue
@@ -8005,7 +8012,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		// bindings, which the interpreter's call makes and its code's
 		// start reads -- not its temporaries, which the code writes before
 		// it reads them, as a native call leaves them (windowSetup).
-		slots = min(slots, c.f.InitLocals())
+		slots = min(slots, c.tailRegs())
 	}
 	for i := range slots {
 		nb, nd := c.slotAddr(i, false, scratchC)
@@ -8148,8 +8155,22 @@ func (c *compiler) tailShade(staged int, fnDirect bool, unstaged func(int) bool)
 }
 
 // tailInits reports whether register code's tail entry (tailEntry) has
-// bindings to make: its call entry makes those past its parameters.
-func (c *core) tailInits() bool { return !c.f.StartOnly && c.f.Params < c.f.InitLocals() }
+// bindings to make: its call entry makes those past its parameters, but
+// for code whose frame a call enters has none (ssa.Func's ParamsOnly).
+func (c *core) tailInits() bool {
+	return !c.f.ParamsOnly && !c.f.StartOnly && c.f.Params < c.f.InitLocals()
+}
+
+// tailRegs is how many of its window's registers a call of the code's own
+// function in tail position in place (tailDeep) writes: those its start
+// reads from the frame -- the parameters, and the bindings past them where
+// the start reads those too (ssa.Func's ParamsOnly).
+func (c *core) tailRegs() int {
+	if c.f.ParamsOnly {
+		return c.f.Params
+	}
+	return c.f.InitLocals()
+}
 
 // tailUnstaged reports which of register code's window's operands of v, a
 // call in tail position (ssa.OpTailSelf, TailWindow), args, tailDeep
@@ -8183,10 +8204,10 @@ func (c *compiler) tailEntry() {
 	// The code the frame runs now, named in its context (abi.Context's
 	// Code), the caller's no more.
 	c.storeImm(regCtx, abi.OffCode, uint64(c.f.Self), scratchA)
-	c.a.Lea(regStack, regLocals, int32(c.f.FrameLocals+c.f.Scratch)*vs)
+	c.a.Lea(regStack, regLocals, int32(c.callRegs()+c.f.Scratch)*vs)
 	c.a.Store(regCtx, abi.OffStack, regStack)
 	c.a.Load(scratchB, regCtx, abi.OffBase)
-	c.a.OpImm(amd64.Add, scratchB, int32(c.frameSize()), true)
+	c.a.OpImm(amd64.Add, scratchB, int32(c.callFrameSize()), true)
 	c.a.Load(scratchC, regCtx, abi.OffStackTop)
 	c.a.Store(scratchC, 0, scratchB)
 	same := c.a.NewLabel()
@@ -9890,7 +9911,7 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		written = c.exitWrites(s, c.captured)
 	}
 	for i, v := range s.All() {
-		if v.Op == ssa.OpLoadSlot && v.Aux == i || c.captured(i) {
+		if (v.Op == ssa.OpLoadSlot && v.Aux == i && then != nil || c.ownSlot(v, i)) || c.captured(i) || then != nil && c.noSlot(i) {
 			// Unchanged: a captured binding's own value (capturedUnchanged);
 			// or between a caller's slots and an inlined callee's.
 			continue
@@ -9913,7 +9934,7 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 			// record copies.
 			w := c.bigRebox(v)
 			at := abi.OffKeep + int32(v.Args[1].Index)*int32(c.enc.ValueSize)
-			c.appendRecord(uint64(i)|abi.RecordMaybe, func() amd64.Reg {
+			c.appendRecord(c.recSlot(i, then != nil)|abi.RecordMaybe, func() amd64.Reg {
 				c.a.MovRR(scratchB, regCtx)
 				c.a.OpImm(amd64.Add, scratchB, at, true)
 				return scratchB
@@ -9930,7 +9951,7 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		next := c.a.NewLabel()
 		if k, ok := keepCellIndex(v.Shadow); ok {
 			at := abi.OffKeep + int32(k)*int32(c.enc.ValueSize)
-			c.appendRecord(uint64(i)|abi.RecordMaybe, func() amd64.Reg {
+			c.appendRecord(c.recSlot(i, then != nil)|abi.RecordMaybe, func() amd64.Reg {
 				c.a.MovRR(scratchB, regCtx)
 				c.a.OpImm(amd64.Add, scratchB, at, true)
 				return scratchB
@@ -9946,14 +9967,17 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 			c.slotSource(i, scratchC)
 			c.a.Op(amd64.Cmp, from, scratchC, true)
 			c.a.Jcc(amd64.CondE, next)
-			c.appendRecord(uint64(i)|abi.RecordMaybe, c.gprAfter(v.Shadow), 0, false, &w)
+			c.appendRecord(c.recSlot(i, then != nil)|abi.RecordMaybe, c.gprAfter(v.Shadow), 0, false, &w)
 			c.a.Jmp(next)
 			c.a.Bind(scalar)
 		} else if o, ok := c.origin.Of(v); ok && o >= 0 {
 			scalar := c.a.NewLabel()
 			c.isReference(v, w, o, scalar)
-			if o != i {
-				c.appendRecord(uint64(i), nil, uint64(o), true, nil)
+			if _, homed := c.regHome(i); o != i || homed && then == nil {
+				// Copied from where the code keeps it: another slot's, or,
+				// for an exit to Go, the register's own home, which the
+				// window does not hold.
+				c.appendRecord(c.recSlot(i, then != nil), nil, uint64(c.liveSlot(o)), true, nil)
 			}
 			c.a.Jmp(next)
 			c.a.Bind(scalar)
@@ -9967,7 +9991,7 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		// (recordsTail, Go's jitRegApplyRecords), so no slot is read
 		// after one has been written over -- V8's deoptimizer's
 		// translation into output frames before it writes them.
-		c.appendRecord(uint64(i)|abi.RecordScalar, nil, 0, true, &w)
+		c.appendRecord(c.recSlot(i, then != nil)|abi.RecordScalar, nil, 0, true, &w)
 		c.a.Bind(next)
 	}
 	if s.Inline != nil {
@@ -9993,12 +10017,18 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 				c.storeImm(next, f.off, f.v, scratchA)
 			}
 			if i == 0 {
-				// The callers' frames' first slot, in the VM's stack.
-				c.a.MovRR(scratchC, regStack)
+				// The callers' frames' first slot, in the VM's stack: where
+				// the interpreter's frame has its operands, past every
+				// register (recordsToGo), for an exit to Go.
+				base, past := regStack, int32(0)
+				if then == nil && c.f.ParamsOnly && !c.f.GenEntry {
+					base, past = regLocals, int32(c.f.FrameLocals+c.f.Scratch)
+				}
+				c.a.MovRR(scratchC, base)
 				c.a.Load(scratchA, regCtx, abi.OffStackBase)
 				c.a.Op(amd64.Sub, scratchC, scratchA, true)
 				c.a.ShiftImm(amd64.Shr, scratchC, 4, true)
-				c.a.OpImm(amd64.Sub, scratchC, int32(c.f.Locals), true)
+				c.a.OpImm(amd64.Sub, scratchC, int32(c.f.Locals)-past, true)
 			}
 			c.a.MovRR(scratchA, scratchC)
 			c.a.OpImm(amd64.Add, scratchA, int32(in.Base), true)
@@ -10269,6 +10299,29 @@ func (c *compiler) record(kind, pc, depth, site uint64, then *amd64.Label) {
 // overwrites. Those stores keep no scratch register, so the record the
 // passes are at is kept in the context (abi.Context's RecordAt). The flag
 // cannot change meanwhile: Go sets it only with the world stopped.
+// recordsToGo, between an exit's records' reads and their writes, has an
+// exit to Go (no TailReturn) write the operands where the interpreter's
+// frame has them, past every register and the scratch slots: in a frame a
+// native call entered with its parameters alone (ssa.Func's ParamsOnly)
+// the code keeps them past those, and its records' reads are done. It
+// moves the operands' register alone, not the context's Stack, which
+// tells Go the frame's layout as it is (the VM's jitLevelCompact), as
+// after an exit Go writes from its description: so the marked pass, whose
+// barrier routine reads the register again from the context (refStore),
+// moves it again before each write. A generator's code, whose registers
+// are its values, keeps its own.
+func (c *compiler) recordsToGo() {
+	if !c.f.ParamsOnly || c.f.GenEntry || c.f.Params >= c.f.FrameLocals {
+		return
+	}
+	skip := c.a.NewLabel()
+	c.a.Load(scratchB, regCtx, abi.OffTailReturn)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNE, skip)
+	c.a.Lea(regStack, regLocals, int32(c.f.FrameLocals+c.f.Scratch)*c.enc.ValueSize)
+	c.a.Bind(skip)
+}
+
 func (c *compiler) recordsTail() {
 	ret, write := c.a.NewLabel(), c.a.NewLabel()
 	c.tailMarked, c.tailRet = c.a.NewLabel(), ret
@@ -10279,6 +10332,7 @@ func (c *compiler) recordsTail() {
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondE, ret)
 	c.recordsRead()
+	c.recordsToGo()
 	c.a.MovQFromX(scratchA, xScratch2)
 	c.a.Bind(write)
 	c.a.OpImm(amd64.Sub, scratchA, 1, true)
@@ -10353,6 +10407,7 @@ func (c *compiler) recordsTailMarked() {
 	c.a.Load(scratchC, scratchA, abi.OffRecord)
 	c.movImm(scratchB, ^uint64(abi.RecordScalar|abi.RecordMaybe))
 	c.a.Op(amd64.And, scratchC, scratchB, true)
+	c.recordsToGo()
 	c.sourceAddr()
 	c.a.Load(scratchB, scratchA, abi.OffRecord+16)
 	c.a.Store(scratchC, c.enc.NumOffset, scratchB)
@@ -11739,6 +11794,12 @@ func (c *compiler) catchTo(k catchStub) {
 	then := c.a.NewLabel()
 	c.exitThen(k.state, abi.ExitHost, &then)
 	c.a.Bind(then)
+	if c.noSlot(k.reg) {
+		// A register nothing reads from memory past the handler's entry,
+		// which has no slot (noSlot): what was thrown is read nowhere.
+		c.catchJump(k)
+		return
+	}
 	keep := abi.OffKeep + int32(k.keep)*int32(c.enc.ValueSize)
 	c.a.Load(scratchB, regCtx, keep+c.enc.NumOffset)
 	base, disp := c.slotAddr(k.reg, false, scratchA)
@@ -11758,6 +11819,12 @@ func (c *compiler) catchTo(k catchStub) {
 		c.a.Jmp(done)
 	}
 	c.a.Bind(done)
+	c.catchJump(k)
+}
+
+// catchJump goes on at k's handler's entry, the homes its loads read
+// written by the frame state catchTo wrote (layRegHomes).
+func (c *compiler) catchJump(k catchStub) {
 	c.a.Jmp(c.labels[k.to.ID])
 }
 

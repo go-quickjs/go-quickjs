@@ -4068,6 +4068,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	}()
 	b.root = f.newFrame()
 	*b.root = frame{p: p, fb: fb, at: -1, givenPC0: -1, hosts: f.bytes(len(p.Code))}
+	f.ParamsOnly = p.Regs > 0
 	b.cur = b.root
 	if plan != nil {
 		b.called, b.given = plan.calls, plan.given

@@ -51,6 +51,16 @@ calls from one depth find it. The record lies in its caller's frame's
 last two slots, dead across the call, or two a code keeps apart where a
 call needs it (internal/jit/README.md, "The frame record"); a call whose
 callee Go runs writes it in the routine that makes the callee's frame.
+An optimized frame a native call entered has its window's parameters
+alone, its operands, its registers' homes and its record past them
+(internal/jit/README.md, "A frame a native call enters"), its native
+callee's window past the record: the stack's top while it runs is that
+frame's end, where a window Go makes for a call from it starts, the
+callee's record in the frame's last two slots, which are its record's
+and hold nothing live of its own. Where a recursion is bound by the
+stack's slots rather than the frame count, its depth is what each tier's
+frames' sizes give, an optimized frame's its own
+(`TestJITSlotBoundRecursionDepth`).
 An optimized level's closure is its context's; Go reads a record's
 closure and call words only where the handlers wrote it. Every return
 is one return, the handlers' and optimized code's alike: the record

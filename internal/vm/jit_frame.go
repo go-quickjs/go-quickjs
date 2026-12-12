@@ -171,7 +171,10 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoClosurePool {
 			jitRefillCells(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
 		}
-		return r.jitRegMakeCells(ctx, f, run.e, wb, level)
+		// A frame a native call entered with its parameters alone
+		// (jitLevelCompact) as a native callee's: its cells closed, no
+		// upvalue opened on a register it has no slot for.
+		return r.jitRegMakeCells(ctx, f, run.e, wb, level || jitLevelCompact(ctx, run.e))
 	case ssa.GoClosure, ssa.GoClose:
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoClosurePool {
 			if pool := *(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)); pool.Cells != 0 {
@@ -186,7 +189,10 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 			// closure_w or close_regs, as the interpreter makes it there;
 			// on a native callee's level, a closure that captures none of
 			// them.
-			if level {
+			// So too on a frame a native call entered with its parameters
+			// alone (jitLevelCompact), which has no register past them for
+			// the interpreter's handler to run on.
+			if level || jitLevelCompact(ctx, run.e) {
 				return r.jitRegLevelClosure(ctx, f, c, wb)
 			}
 			return r.jitRegFrameWhole(ctx, f, c, wb)
@@ -299,6 +305,40 @@ func jitRegCapturedRegs(p []bool) []int {
 	return regs
 }
 
+// jitLevelCompact reports whether the frame of the level ctx runs, of e's
+// code, is one a native call entered with its window's parameters alone
+// (mir's callEntry, ssa.Func's ParamsOnly): its registers past them have
+// no slot, its operands past the parameters and the scratch slots
+// (abi.Context's Stack) rather than past every register. A frame Go
+// entered has every register; so has a generator's, its own values.
+func jitLevelCompact(ctx *abi.Context, e *jitRegEntry) bool {
+	if e == nil || e.p == nil {
+		return false
+	}
+	params := e.p.ParamBase + e.p.Params
+	return params < e.p.Regs && uintptr(ctx.Stack) == uintptr(ctx.Locals)+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
+}
+
+// jitRegExpanded readies the frame of the level ctx runs, of e's code, its
+// window at wb, for Go to run once Go has written it (jit.ApplyExit,
+// jit.ExpandCall): a frame a native call entered with its parameters alone
+// (jitLevelCompact) made a frame with every register -- its operands' first
+// where a frame Go enters has them (abi.Context's Stack) -- and the VM's
+// stack's top past its registers, scratch slots and the rest, as Go's entry
+// puts it.
+func (r *Runtime) jitRegExpanded(ctx *abi.Context, e *jitRegEntry, wb int) {
+	p := e.p
+	if !jitLevelCompact(ctx, e) {
+		return
+	}
+	if at := wb + p.Regs + e.scratch; at < len(r.stack) {
+		ctx.Stack = unsafe.Pointer(&r.stack[at])
+	}
+	if need := wb + p.Regs + e.scratch + e.frameEnd(); need > r.stackTop && need <= len(r.stack) {
+		r.stackTop, r.stackHigh = need, max(r.stackHigh, need)
+	}
+}
+
 // jitRegMakeCells makes, at an entry of e's code, whose captured registers
 // are in cells of their own, those cells (abi.Context's Cells): on the
 // run's own frame f, open on the window's registers at wb, those its
@@ -310,11 +350,18 @@ func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb
 		return false
 	}
 	cells, room := jitNewCells(len(regs))
+	params := e.p.ParamBase + e.p.Params
 	for k, reg := range regs {
 		slot := &r.stack[wb+reg]
 		if level {
+			// At the level's start: a register past its parameters is
+			// undefined, which the frame a native call entered has no slot
+			// for (jitLevelCompact).
 			u := &room[k]
-			u.closed = *slot
+			u.closed = Undefined
+			if reg < params || !jitLevelCompact(ctx, e) {
+				u.closed = *slot
+			}
 			u.slot = &u.closed
 			cells[k] = u
 			continue
@@ -645,7 +692,10 @@ func (r *Runtime) jitRegRehome(ctx *abi.Context) {
 		if r.jitTest.rehomeEvery != 0 {
 			s.rehomeDue = r.jitTest.rehomeEvery - 1
 		}
-		if idx := int(ctx.Level); idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && s.regRuns[idx].c != nil && !s.regRuns[idx].c.suspends {
+		if idx := int(ctx.Level); idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && s.regRuns[idx].c != nil && !s.regRuns[idx].c.suspends &&
+			!jitLevelCompact(ctx, s.regRuns[idx].e) {
+			// Not a frame a native call entered, which, as a native
+			// callee's, is brought up to date by no poll.
 			s.rehomed += uint64(s.exitScratch.Rehome(ctx, h))
 		}
 	}

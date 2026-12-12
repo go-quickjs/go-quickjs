@@ -355,6 +355,7 @@ func TestJITFramesGoOnThroughLeft(t *testing.T) {
 		"jitUnwindFinish":    "jitRegLeft",
 		"jitUnwindRoot":      "the stretch's end (nativeJITExitEnd), its rest (jitDriveRest)",
 		"jitLazyLeft":        "the exit's level, finished by jitRegFinishLevel or the stretch's end",
+		"jitRegExpandLevel":  "its callers' levels, jitRegUnwind's and jitUnwindCaller's, finished by jitRegFinishLevel or jitUnwindFinish",
 	}
 	writes := func(call *ast.CallExpr) bool {
 		switch fn := call.Fun.(type) {

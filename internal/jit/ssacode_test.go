@@ -1205,6 +1205,10 @@ func compileNativeAt(p *ir.Program, l layout, opts mir.Options, at int) (*compil
 			base++
 		}
 		f.Scratch = p.Locals - base
+		// Its parameters, the window's registers a native call writes,
+		// past which its registers are undefined at its start, as the
+		// build read them (ssa.Func's ParamsOnly).
+		f.Params = p.ParamBase + p.Params
 	}
 	ssa.Optimize(f)
 	mc, err := compileAlone(f, opts)

@@ -584,6 +584,15 @@ func (b *builder) frameKinds(fr *frame) {
 // one is read (readVar).
 func (b *builder) entryLoad(blk *Block, slot int) *Value {
 	f := b.f
+	if p := b.root.p; slot >= p.ParamBase+p.Params && slot < p.Regs {
+		if e, ok := f.entryForBlock(blk); ok && e.PC == 0 {
+			// A register past the parameters at the start: undefined, as
+			// every call makes it, and so a constant, not a load -- a frame
+			// a native call entered has no slot for it (mir's callEntry
+			// reserves the window's parameters alone).
+			return b.constIn(blk, ir.Value{Kind: ir.Undefined})
+		}
+	}
 	kind := ir.SlotValue
 	if k := b.root.p.Kinds; slot < len(k) {
 		kind = k[slot]

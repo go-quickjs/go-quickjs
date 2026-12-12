@@ -3414,6 +3414,9 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 				// writes them before they are read.
 				s.ssaRecords += uint64(s.exitScratch.Apply(c, &s.exitNotes))
 			}
+			// Written whole, by Go or by the exit's code (mir's
+			// recordsToGo), for Go to run.
+			r.jitRegExpanded(c, l.e, l.wb)
 			if c.ExitKind == abi.ExitLazy || c.ExitKind == abi.ExitJoinLeft {
 				// Its native call returned into its code once a dependency
 				// of the code's broke (jitLazyFrames), or its deep call's
@@ -3499,10 +3502,31 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 		}
 		frames[k] = r.jitRegPushLevel(l, pc)
 		// Its captured registers' cells, closed while it ran natively, open
-		// on its window as the interpreter's are.
-		r.jitRegReopenCells(frames[k], l.e, l.wb, s.ssaCtxs[l.ctx], false)
+		// on its window as the interpreter's are -- but a frame a native
+		// call entered with its parameters alone, whose registers past
+		// them its callee's frame lies over, keeps them closed until its
+		// call's state is written to its window (jitRegExpandLevel).
+		if c := s.ssaCtxs[l.ctx]; !jitLevelCompact(c, l.e) {
+			r.jitRegReopenCells(frames[k], l.e, l.wb, c, false)
+		}
 	}
 	return &jitUnwind{idx: idx, levels: levels, frames: frames, loopFrames: loopFrames, shown: shown, shownN: shownN, ctxTop: ctxTop}
+}
+
+// jitRegExpandLevel writes the state of the native call level l's code
+// made, whose callee has ended, to l's window, frame f (jit.ExpandCall):
+// for Go to finish the call. A frame a native call entered with its
+// parameters alone (jitLevelCompact) gets the cells of its captured
+// registers open on its window now, as jitRegUnwindLevels gives every other
+// level's as it makes its frame: the state's values are read into its
+// records first.
+func (r *Runtime) jitRegExpandLevel(f *frame, l *jitRegLevel, c *abi.Context) {
+	compact := jitLevelCompact(c, l.e)
+	jit.ExpandCall(c)
+	r.jitRegExpanded(c, l.e, l.wb)
+	if compact && c.Cells != nil {
+		r.jitRegReopenCells(f, l.e, l.wb, c, false)
+	}
 }
 
 // jitRegUnwind finishes the native calls the code running in context idx
@@ -3560,7 +3584,7 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 				v, err = r.runRegFor(f, l.c, pc)
 			}
 		default:
-			jit.ExpandCall(c)
+			r.jitRegExpandLevel(f, l, c)
 			// The callee's answer, its step's where a loop's step called
 			// its iterator's next (jitRegStepCalled), not a generator's,
 			// whose answer is its step's already.
@@ -3671,7 +3695,8 @@ func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int, p *ir.Program,
 	}
 	arr := Undefined
 	if p != nil {
-		arr = r.stack[jitRegSlotIndex(p, wb, p.Locals+int(loop&0xffffffff)-1)]
+		// Where the level's code keeps it: the level runs still.
+		arr = r.stack[jitRegLiveSlotIndex(r, r.jit.ssaCtxs[ctx], p, wb, p.Locals+int(loop&0xffffffff)-1)]
 	}
 	r.jitRegPushLoopFrame(loop, arr)
 	return true
@@ -3687,6 +3712,7 @@ func (r *Runtime) jitRegFinishLevel(f *frame, l *jitRegLevel, c *abi.Context) (V
 		s.ssaRecords += uint64(s.exitScratch.Apply(c, &s.exitNotes))
 	}
 	r.jitRegApplyRecords(f, l.e.p, l.e.kinds, l.wb, c)
+	r.jitRegExpanded(c, l.e, l.wb)
 	paused := s.regPaused
 	if c.ExitKind == abi.ExitPoll {
 		// A native call a poll unwound: paused, not left. Go goes on with it

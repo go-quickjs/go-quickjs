@@ -93,6 +93,7 @@ func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	d := (*abi.ExitDescriptor)(asPointer((*uint64)(unsafe.Pointer(&ctx.ExitDesc))))
 	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc,
 		locals: asPointer(&ctx.Regs[d.LocalsReg]), stack: asPointer(&ctx.Regs[d.StackReg])}
+	f.dst = dstStack(d.Frame, f.locals, f.stack)
 	// The frame state translated first, every value read where the code
 	// left it, then written: no slot is read once one has been written,
 	// so the frame the exit writes may lie over what the code kept.
@@ -114,7 +115,7 @@ func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	clear(writes)
 	s.writes = writes[:0]
 	if d.InlineN != 0 {
-		writeInlines(ctx, d.Frame, d.Inlines(), f.stack)
+		writeInlines(ctx, d.Frame, d.Inlines(), f.dst)
 	}
 	ctx.Records = 0
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = uint64(d.Kind), uint64(d.PC), uint64(d.Depth), uint64(int64(d.Site))
@@ -162,25 +163,43 @@ func isVirtualBits(n uint64) bool {
 }
 
 // exitFrame is the frame an exit leaves, as its description and the
-// registers it saved find it.
+// registers it saved find it: its window at locals, its operands at stack,
+// where the code keeps them, and dst, where the interpreter's frame has
+// them, which an exit writes them to (dstStack).
 type exitFrame struct {
-	ctx           *abi.Context
-	d             *abi.ExitFrame
-	enc           *abi.Encoding
-	locals, stack unsafe.Pointer
-	// record is, for a native call's state, where its frame record lies,
-	// in bytes past the locals (abi.CallState's RecordSlot), which no slot
-	// it reads may be; 0 for none.
-	record int32
+	ctx                *abi.Context
+	d                  *abi.ExitFrame
+	enc                *abi.Encoding
+	locals, stack, dst unsafe.Pointer
+	// record is, for a native call's state that has one (recorded), where
+	// its frame record lies, in bytes past the operands' first (abi.CallState's
+	// RecordSlot), which no slot it reads may be.
+	record   int32
+	recorded bool
 }
 
 // recordAt is where the frame record of the native call st describes lies,
-// in bytes past the frame's locals, or 0 for none.
-func recordAt(st *abi.CallState) int32 {
-	if st.RecordSlot == abi.NoRecordSlot || st.RecordSlot == 0 {
-		return 0
+// in bytes past the frame's operands' first, and whether it has one there.
+func recordAt(st *abi.CallState) (int32, bool) {
+	if st.RecordSlot == abi.NoRecordSlot {
+		return 0, false
 	}
-	return int32(st.RecordSlot) * st.Frame.Enc.ValueSize
+	return int32(st.RecordSlot) * st.Frame.Enc.ValueSize, true
+}
+
+// dstStack is where an exit writes the operands of the frame d lays out,
+// whose window is at locals and whose code keeps its operands at stack:
+// past every register and the scratch slots, where the interpreter's frame
+// has them. A frame a native call entered with its parameters alone
+// (ExitFrame's CallRegs) keeps them past those, the rest of its window
+// none of its; a frame Go entered has every register, its operands where
+// the interpreter's are already.
+func dstStack(d *abi.ExitFrame, locals, stack unsafe.Pointer) unsafe.Pointer {
+	size := uintptr(d.Enc.ValueSize)
+	if d.CallRegs < d.FrameLocals && uintptr(stack) == uintptr(locals)+uintptr(d.CallRegs+d.Scratch)*size {
+		return unsafe.Add(locals, int(uintptr(d.FrameLocals+d.Scratch)*size))
+	}
+	return stack
 }
 
 // addr is the address of the slot a says, as mir's slotSource has it.
@@ -202,10 +221,10 @@ func (f *exitFrame) addr(a abi.ExitAddr) unsafe.Pointer {
 // call writes its record over are dead across it (mir's recordRoomOf), a
 // rule this check holds to what the states read.
 func (f *exitFrame) unrecorded(p unsafe.Pointer) unsafe.Pointer {
-	if f.record > 0 {
-		at := uintptr(p) - uintptr(f.locals)
-		if at >= uintptr(f.record) && at < uintptr(f.record)+2*uintptr(f.enc.ValueSize) {
-			panic(fmt.Sprintf("jit: a native call's state reads the slot %d bytes past its frame's locals, where its frame record lies", at))
+	if f.recorded {
+		at := int64(uintptr(p)) - int64(uintptr(f.stack))
+		if at >= int64(f.record) && at < int64(f.record)+2*int64(f.enc.ValueSize) {
+			panic(fmt.Sprintf("jit: a native call's state reads the slot %d bytes past its frame's operands' first, where its frame record lies", at))
 		}
 	}
 	return p
@@ -215,6 +234,10 @@ func (f *exitFrame) unrecorded(p unsafe.Pointer) unsafe.Pointer {
 func (f *exitFrame) slot(i int32) unsafe.Pointer {
 	d, size := f.d, f.enc.ValueSize
 	switch {
+	case i < d.FrameLocals && i >= 0 && int(i) < len(d.RegHomes) && d.RegHomes[i] >= 0:
+		// A register the code keeps in a home of its own (ExitFrame's
+		// RegHomes).
+		return f.addr(abi.ExitAddr{Base: abi.ExitInStack, Off: d.RegHomes[i] * size})
 	case i < d.FrameLocals:
 		return f.addr(abi.ExitAddr{Base: abi.ExitInLocals, Off: i * size})
 	case i == d.ThisSlot:
@@ -223,6 +246,19 @@ func (f *exitFrame) slot(i int32) unsafe.Pointer {
 		return f.addr(abi.ExitAddr{Base: abi.ExitInCell, Off: i - d.FrameLocals})
 	}
 	return f.addr(abi.ExitAddr{Base: abi.ExitInStack, Off: (i - d.Locals) * size})
+}
+
+// dstSlot is where an exit writes slot i: a register's in the window, an
+// operand's where the interpreter's frame has it (dstStack), any other
+// where slot has it.
+func (f *exitFrame) dstSlot(i int32) unsafe.Pointer {
+	switch {
+	case i >= 0 && i < f.d.FrameLocals:
+		return f.unrecorded(unsafe.Add(f.locals, int(i*f.enc.ValueSize)))
+	case i >= f.d.Locals && f.dst != nil:
+		return unsafe.Add(f.dst, int((i-f.d.Locals)*f.enc.ValueSize))
+	}
+	return f.slot(i)
 }
 
 func (f *exitFrame) num(p unsafe.Pointer) uint64 {
@@ -296,7 +332,7 @@ func (f *exitFrame) big(l abi.ExitLoc) (uint64, uint64) {
 // value is where slot s is and what is written there -- its number and
 // pointer words -- or false where nothing is: it holds its value already.
 func (f *exitFrame) value(s *abi.ExitSlot) (at unsafe.Pointer, n uint64, r unsafe.Pointer, ok bool) {
-	at = f.slot(s.Slot)
+	at = f.dstSlot(s.Slot)
 	if big, _ := s.Value.IsBig(); big {
 		// Both its words, made of the unboxed BigInt: its pointer word an
 		// address outside Go's heap (abi.Encoding's ShortBigHigh).
@@ -327,7 +363,7 @@ func (f *exitFrame) value(s *abi.ExitSlot) (at unsafe.Pointer, n uint64, r unsaf
 		// The reference a slot held on entry, if it holds it still.
 		o := f.slot(s.Origin)
 		if p := f.ref(o); p != nil && (s.Load || w == f.num(o)) {
-			if s.Origin == s.Slot {
+			if o == at {
 				return nil, 0, nil, false
 			}
 			n, r = f.num(o), p
@@ -367,7 +403,8 @@ func ExpandCall(ctx *abi.Context) {
 	// address.
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.CallState))))
 	ctx.CallLast, ctx.CallState = ctx.CallState, 0
-	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, record: recordAt(st)}
+	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	f.record, f.recorded = recordAt(st)
 	for i := range st.Records {
 		rec := &st.Records[i]
 		n := ctx.Record[i].Word
@@ -407,7 +444,7 @@ func ExpandCall(ctx *abi.Context) {
 		// (abi.LiveSkip), as an exit inside them has them described
 		// (abi.LiveInline), the innermost left at the call
 		// (abi.ExitCalled).
-		writeInlines(ctx, st.Frame, st.Inlines(), ctx.Stack)
+		writeInlines(ctx, st.Frame, st.Inlines(), dstStack(st.Frame, ctx.Locals, ctx.Stack))
 	}
 }
 
@@ -458,7 +495,8 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 		return
 	}
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.CallState))))
-	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, record: recordAt(st)}
+	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	f.record, f.recorded = recordAt(st)
 	for i := range st.Records {
 		rec := &st.Records[i]
 		if int(rec.Slot) < from {
@@ -495,8 +533,12 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 // (loaded): a source is a cell anywhere in the heap, and reading each
 // state value's at every poll had cost more than the rest.
 type rehomeEntry struct {
-	slot         int32
-	at, src      unsafe.Pointer
+	slot int32
+	// at is where the code keeps the slot: a register's home where it
+	// has one (abi.ExitFrame's RegHomes), which is what the code reads
+	// and what a value's source names; win, for such a register, its
+	// place in the window too, which Go reads the frame at.
+	at, win, src unsafe.Pointer
 	num          uint64
 	ref          unsafe.Pointer
 	shadow       abi.ExitLoc
@@ -600,6 +642,9 @@ func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
 					f.write(x.at, x.num, x.ref)
 					written++
 				}
+				if x.win != nil && (f.num(x.win) != x.num || f.ref(x.win) != x.ref) {
+					f.write(x.win, x.num, x.ref)
+				}
 				if x.shadow.Kind != abi.ExitNone {
 					w := uint64(uintptr(x.at))
 					if x.shadow.Kind == abi.ExitReg {
@@ -684,9 +729,16 @@ func (s *ExitScratch) rehomeChecked(f *exitFrame) bool {
 }
 
 // rehomeOf is what Rehome finds of state slot e, as value finds it but
-// for the words at its source (rehomeLoad).
+// for the words at its source (rehomeLoad). A register is written where
+// the code keeps it, its home if it has one (abi.ExitFrame's RegHomes),
+// which holds the reference the entry copied from the window, and then in
+// the window too, which Go reads the frame at: the frame is one Go
+// entered, with every register (the VM's jitRegRehome).
 func (f *exitFrame) rehomeOf(e *abi.ExitSlot, mark uint8) rehomeEntry {
 	x := rehomeEntry{slot: e.Slot, at: f.slot(e.Slot), mark: mark, loaded: true}
+	if i := e.Slot; i >= 0 && i < f.d.FrameLocals && int(i) < len(f.d.RegHomes) && f.d.RegHomes[i] >= 0 {
+		x.win = f.dstSlot(i)
+	}
 	if big, _ := e.Value.IsBig(); big {
 		num, ref := f.big(e.Value)
 		x.num, x.ref = num, *(*unsafe.Pointer)(unsafe.Pointer(&ref))
@@ -705,7 +757,7 @@ func (f *exitFrame) rehomeOf(e *abi.ExitSlot, mark uint8) rehomeEntry {
 		o := f.slot(e.Origin)
 		if p := f.ref(o); p != nil && (e.Load || w == f.num(o)) {
 			x.src, x.num, x.ref = o, f.num(o), p
-			x.same = e.Origin == e.Slot
+			x.same = o == x.at
 		}
 	}
 	return x

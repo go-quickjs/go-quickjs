@@ -374,6 +374,7 @@ func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value,
 		s.ssaRecords += uint64(s.exitScratch.Apply(ctx, &s.exitNotes))
 	}
 	r.jitRegApplyRecords(f, l.e.p, l.e.kinds, l.wb, ctx)
+	r.jitRegExpanded(ctx, l.e, l.wb)
 	u.paused[k], u.pausedSet[k] = s.regPaused, true
 	if ctx.ExitKind == abi.ExitPoll {
 		// A native call a poll unwound: paused, not left (jitRegFinishLevel).
@@ -603,7 +604,7 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 		}
 		return r.jitUnwindEnd(n, v, err)
 	}
-	jit.ExpandCall(ctx)
+	r.jitRegExpandLevel(f, l, ctx)
 	// The callee's answer, its step's where a loop's step called its
 	// iterator's next (jitRegStepCalled), not a generator's.
 	s.regPending = jitGoPending{set: true, pc: l.pc, ctx: l.ctx, v: v, err: err, step: callee.gen == nil}

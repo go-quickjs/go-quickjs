@@ -490,6 +490,9 @@ func (r *Runtime) nativeLevelGoOn(n *nativeCtx, d *jitDrive, ipc int) bool {
 		at = d.e.code.ResumeAddress(d.resume, ctx)
 	} else {
 		at = d.e.code.EntryAddress(ipc)
+		// The homes the entry reads, which its code does not copy
+		// (jit's CopyHomes).
+		d.e.code.CopyHomes(ipc, ctx)
 	}
 	if at == 0 {
 		// The code closed under the frame, which Run and Resume refuse:

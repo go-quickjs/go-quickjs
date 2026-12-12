@@ -1356,6 +1356,12 @@ type Func struct {
 	// to it.
 	Params    int
 	StartOnly bool
+	// ParamsOnly says a frame a native call enters reserves the window's
+	// parameters alone (mir's callEntry): register code, whose registers
+	// past them are undefined at its start and are constants there, not
+	// loads (entryLoad), so that only an entry at another place -- Go's,
+	// whose frame has every register -- reads one from the frame.
+	ParamsOnly bool
 	// ParamsHome says the parameters' slots, from 2 to Params, hold their
 	// values throughout (ir.Program's ParamsHome): a spilled load of one
 	// at an entry is read from its slot again where it is used, stored
