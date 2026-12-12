@@ -3719,8 +3719,13 @@ the words only code that knows its level reads, each where the code uses
 it, at the code's constants (`abi.ExitFrame`'s `Header`, through which Go
 reads and writes them: `Context.HeaderAt`) -- `Open` and `Upvalues`;
 `CellsKept` and `Cells`, for code whose captured locals are in cells;
-`CallTarget` and `CallCallee`, each a slot, for code that calls a function
-of script; `AwaitJob`, for an async function's code -- and last its core,
+`CallTarget`, for code whose call of a function of script may have one of
+several callees -- a site of more than one, a generic call's, a table's --
+which Go reads to tell which (`jit.CalledFunctionOf`'s `Which`), and
+`CallCallee`, for such code and for code whose call checks or takes its
+callee itself -- by its code, an arrow's this, a forwarding call, a call
+through `Function.prototype.call`, a call of itself in tail position --
+each a slot (`noteHeaderOp`); `AwaitJob`, for an async function's code -- and last its core,
 `Loop` and `Closure`, the slot below the frame's last two, which its
 native calls' frame records take: three slots below the frame's end in
 every code (`abi.CoreDisp`), where the handlers find them without the

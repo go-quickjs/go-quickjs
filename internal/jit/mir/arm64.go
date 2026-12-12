@@ -5715,7 +5715,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		if t.ByCode != 0 {
 			c.byCode(t, next)
-		} else {
+		} else if !(t.Super && len(sites) == 1) {
 			c.movImm(a64B, uint64(want))
 			c.a.Cmp(a64C, a64B, true)
 			c.a.BCond(arm64.NE, next)
@@ -6205,30 +6205,37 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.a.Op(arm64.Add, top, top, tmp, true)
 			c.a.Load(high2, top, abi.OffPoolObjects)
 			c.a.Store(top, abi.OffPoolObjects, arm64.ZR)
+			c.movImm(tmp, c.enc.Object)
 			if t.Derived {
 				// As amd64's: a derived constructor's instance, its
 				// this unbound, the function whose code it is.
 				c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
-				c.movImm(tmp, c.enc.Object)
 				c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, tmp)
+				c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
+				c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
 				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, arm64.ZR)
 				c.movImm(tmp, c.enc.Uninitialized)
 				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, tmp)
-				c.movImm(tmp, uint64(derivedFunction(t)))
-				c.a.Store(calleeCtx, abi.OffFunction, tmp)
+				c.movImm(top, uint64(t.Callee))
+				c.a.Store(calleeCtx, abi.OffNewTarget, top)
+				if t.Parent != 0 {
+					c.movImm(tmp, uint64(t.Parent))
+					c.a.Store(calleeCtx, abi.OffFunction, tmp)
+					c.a.Store(locals, c.enc.RefOffset, tmp)
+				} else {
+					c.a.Store(calleeCtx, abi.OffFunction, top)
+				}
 			} else {
 				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
-				c.movImm(tmp, c.enc.Object)
 				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, tmp)
-			}
-			c.movImm(tmp, c.enc.Object)
-			c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
-			c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
-			c.movImm(top, uint64(t.Callee))
-			c.a.Store(calleeCtx, abi.OffNewTarget, top)
-			if t.Parent != 0 {
-				c.movImm(tmp, uint64(t.Parent))
-				c.a.Store(locals, c.enc.RefOffset, tmp)
+				c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
+				c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
+				c.movImm(top, uint64(t.Callee))
+				c.a.Store(calleeCtx, abi.OffNewTarget, top)
+				if t.Parent != 0 {
+					c.movImm(tmp, uint64(t.Parent))
+					c.a.Store(locals, c.enc.RefOffset, tmp)
+				}
 			}
 		}
 		if t.Super {
@@ -7023,26 +7030,23 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 	c.movImm(b, c.enc.Object)
 	c.a.Store(locals, c.enc.NumOffset, b)
 	c.a.Store(locals, vs+c.enc.NumOffset, b)
-	c.movImm(b, uint64(fn))
-	c.a.Store(locals, c.enc.RefOffset, b)
 	c.a.Load(a, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
 	c.a.Store(locals, vs+c.enc.RefOffset, a)
 	if t.Derived {
 		c.a.Store(ctx, abi.OffInstance+c.enc.RefOffset, a)
-		c.movImm(b, c.enc.Object)
 		c.a.Store(ctx, abi.OffInstance+c.enc.NumOffset, b)
 		c.a.Store(ctx, abi.OffThis+c.enc.RefOffset, arm64.ZR)
 		c.movImm(b, c.enc.Uninitialized)
 		c.a.Store(ctx, abi.OffThis+c.enc.NumOffset, b)
 	} else {
 		c.a.Store(ctx, abi.OffThis+c.enc.RefOffset, a)
-		c.movImm(b, c.enc.Object)
 		c.a.Store(ctx, abi.OffThis+c.enc.NumOffset, b)
 	}
+	c.movImm(b, uint64(fn))
+	c.a.Store(locals, c.enc.RefOffset, b)
+	c.a.Store(ctx, abi.OffFunction, b)
 	c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 	c.a.Store(ctx, abi.OffNewTarget, a)
-	c.movImm(a, uint64(fn))
-	c.a.Store(ctx, abi.OffFunction, a)
 }
 
 // loadOwnArgc is amd64's: the current level's argument count into dst.
@@ -7262,8 +7266,8 @@ func (c *a64Compiler) windowSetup(t *ssa.CallSite, locals, a, b arm64.Reg) {
 		c.a.Store(locals, int32(i)*vs+c.enc.RefOffset, arm64.ZR)
 	}
 	switch {
-	case t.Pool != 0:
-		// A construction's, from its pool (call's setup).
+	case t.Pool != 0 || t.Super:
+		// As amd64's: a construction's or super()'s receiver is written by callSetupSite / windowSuper.
 	case t.ArrowThis:
 		c.a.Load(b, a64Ctx, abi.OffCallThis)
 		c.a.Load(a, b, c.enc.NumOffset)
@@ -9333,7 +9337,7 @@ func (c *a64Compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replac
 	convert := func() {
 		if replace {
 			c.goArg(at, v.Args[k])
-			c.numberTo(at, frameSlot(keep))
+			c.numberTo(at, frameSlot(keep, c.hdrNumberOutCtx))
 		} else {
 			for i, x := range v.Args {
 				c.goArg(abi.OffGoArgs+int32(i)*size, x)
@@ -9347,7 +9351,7 @@ func (c *a64Compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replac
 		c.a.BCond(arm64.NE, call)
 	}
 	if replace {
-		c.numberToInt(at, frameSlot(keep))
+		c.numberToInt(at, frameSlot(keep, c.hdrNumberOutCtx))
 	} else {
 		w := a64B
 		if remat(v.Args[0]) {
@@ -9550,7 +9554,7 @@ func (c *a64Compiler) stringAddSite(v *ssa.Value, call, done arm64.Label) {
 	c.a.Bind(top)
 	c.goArg(abi.OffGoArgs, v.Args[0])
 	c.goArg(abi.OffGoArgs+size, v.Args[1])
-	c.movImm(a64B, numberSlots(0, frameSlot(keep)))
+	c.movImm(a64B, numberSlots(0, frameSlot(keep, c.hdrNumberOutCtx)))
 	c.a.Store(a64Ctx, abi.OffNumberSlots, a64B)
 	c.a.Adr(a64A, back)
 	c.a.B(c.stringAddStr)
@@ -9899,8 +9903,18 @@ func (c *a64Compiler) numberStringCall() {
 // numberSlotAddr is amd64's: in A, the address of the slot NumberSlots
 // names at half, the context's or, its top bit set, the frame's.
 func (c *a64Compiler) numberSlotAddr(half int32) {
-	frame, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.LoadS32(a64A, a64Ctx, abi.OffNumberSlots+half)
+	if half == 0 {
+		// Input slot is always a context GoArgs offset.
+		c.a.Op(arm64.Add, a64A, a64A, a64Ctx, true)
+		return
+	}
+	if !c.hdrNumberOutCtx {
+		// Output slot is always a keep cell in the frame (a64Stack).
+		c.a.Op(arm64.Add, a64A, a64A, a64Stack, true)
+		return
+	}
+	frame, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.CmpImm(a64A, 0, true)
 	c.a.BCond(arm64.LT, frame)
 	c.a.Op(arm64.Add, a64A, a64A, a64Ctx, true)

@@ -2445,9 +2445,9 @@ func (c *compiler) callEntry() {
 	// Scratch).
 	c.a.Lea(regStack, base, int32(c.callRegs()+c.f.Scratch)*vs)
 	if c.f.FrameArgs {
-		// Clamped argument count from scratchA -> top, reused by argsEntry.
-		c.a.MovRR(top, scratchA)
+		// Clamped argument count from scratchA -> top (as byte offset, reused by argsEntry).
 		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+		c.a.MovRR(top, scratchA)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
 	c.headerEntry(callClosure)
@@ -3106,7 +3106,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 		if t.ByCode != 0 {
 			c.byCode(t, next)
-		} else {
+		} else if !(t.Super && len(sites) == 1) {
 			c.cmpWord(scratchC, uint64(want))
 			c.a.Jcc(amd64.CondNE, next)
 		}
@@ -3687,21 +3687,32 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			c.a.Op(amd64.Add, top, tmp, true)
 			c.a.Load(high2, top, abi.OffPoolObjects)
 			c.storeImm(top, abi.OffPoolObjects, 0, tmp)
+			c.movImm(tmp, c.enc.Object)
 			if t.Derived {
 				c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
-				c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
+				c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, tmp)
+				c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
+				c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
 				c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
 				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
-				c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), tmp)
+				c.movImm(top, uint64(t.Callee))
+				c.a.Store(calleeCtx, abi.OffNewTarget, top)
+				if t.Parent != 0 {
+					c.movImm(tmp, uint64(t.Parent))
+					c.a.Store(calleeCtx, abi.OffFunction, tmp)
+					c.a.Store(locals, c.enc.RefOffset, tmp)
+				} else {
+					c.a.Store(calleeCtx, abi.OffFunction, top)
+				}
 			} else {
 				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
-			}
-			c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
-			c.storeImm(locals, cs.vs+c.enc.NumOffset, c.enc.Object, tmp)
-			c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
-			if t.Parent != 0 {
-				c.storeImm(locals, c.enc.RefOffset, uint64(t.Parent), tmp)
+				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, tmp)
+				c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
+				c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
+				c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+				if t.Parent != 0 {
+					c.storeImm(locals, c.enc.RefOffset, uint64(t.Parent), tmp)
+				}
 			}
 		}
 		if t.Super {
@@ -4072,30 +4083,24 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg) {
 	if unsafe.Sizeof(abi.GoArg{}) != 16 || vs != 16 {
 		panic(fmt.Errorf("%w: an argument area of %d-byte values", ErrLayout, vs))
 	}
-	n := scratchA
-	// q arrives holding the clamped count from areaArgc (callEntry, tailEntry).
+	// q arrives holding the clamped byte count (areaArgc << 4) from callEntry / tailEntry.
 	c.a.Load(scratchB, regCtx, abi.OffArgc)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), scratchB)
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelArgcRef), 0)
-	c.a.MovRR(n, q)
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Op(amd64.Test, n, n, true)
-	c.a.Jcc(amd64.CondE, done)
-	c.a.Lea(p, regCtx, abi.OffArgs)
-	c.a.Lea(q, base, int32(c.callRegs())*vs)
-	// Copy each argument as two 8-byte scalar loads/stores rather than a
-	// 16-byte vector load: callers populate ctx.Args with 8-byte stores,
-	// so a 16-byte movdqu load immediately following them triggers a
-	// store-to-load forwarding stall on x86-64.
+	c.a.OpImm(amd64.Sub, q, vs, true)
+	c.a.Jcc(amd64.CondB, done)
+	areaDisp := int32(c.callRegs()) * vs
+	// Copy each argument highest-first as two 8-byte scalar loads/stores using
+	// indexed addressing rather than pointer bumps or 16-byte vector loads
+	// (avoiding x86-64 store-to-load forwarding stalls after 8-byte caller stores).
 	c.a.Bind(loop)
-	c.a.Load(scratchB, p, num)
-	c.a.Load(scratchC, p, ref)
-	c.a.Store(q, c.enc.NumOffset, scratchB)
-	c.a.Store(q, c.enc.RefOffset, scratchC)
-	c.a.Lea(p, p, vs)
-	c.a.Lea(q, q, vs)
-	c.a.OpImm(amd64.Sub, n, 1, true)
-	c.a.Jcc(amd64.CondNE, loop)
+	c.a.LoadIdx(scratchB, regCtx, q, 1, abi.OffArgs+num)
+	c.a.LoadIdx(scratchC, regCtx, q, 1, abi.OffArgs+ref)
+	c.a.StoreIdx(base, q, 1, areaDisp+c.enc.NumOffset, scratchB)
+	c.a.StoreIdx(base, q, 1, areaDisp+c.enc.RefOffset, scratchC)
+	c.a.OpImm(amd64.Sub, q, vs, true)
+	c.a.Jcc(amd64.CondAE, loop)
 	c.a.Bind(done)
 }
 
@@ -4728,7 +4733,7 @@ func (c *compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace b
 	convert := func() {
 		if replace {
 			c.goArg(at, v.Args[k])
-			c.numberTo(at, frameSlot(keep))
+			c.numberTo(at, frameSlot(keep, c.hdrNumberOutCtx))
 		} else {
 			for i, x := range v.Args {
 				c.goArg(abi.OffGoArgs+int32(i)*size, x)
@@ -4744,7 +4749,7 @@ func (c *compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace b
 	}
 	if replace {
 		// The int32 the test in line found: the routine past its tests.
-		c.numberToInt(at, frameSlot(keep))
+		c.numberToInt(at, frameSlot(keep, c.hdrNumberOutCtx))
 	} else {
 		// A number appended to a string alone, any other sum Go's, and an
 		// int32 alone, any other number Go's to convert: tested here, out
@@ -4792,8 +4797,18 @@ func (c *compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace b
 // its top bit set, one from the operands' register, a keep cell's
 // (frameSlot).
 func (c *compiler) numberSlotAddr(half int32) {
-	frame, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.LoadS32(scratchA, regCtx, abi.OffNumberSlots+half)
+	if half == 0 {
+		// Input slot is always a context GoArgs offset.
+		c.a.Op(amd64.Add, scratchA, regCtx, true)
+		return
+	}
+	if !c.hdrNumberOutCtx {
+		// Output slot is always a keep cell in the frame (regStack).
+		c.a.Op(amd64.Add, scratchA, regStack, true)
+		return
+	}
+	frame, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondS, frame)
 	c.a.Op(amd64.Add, scratchA, regCtx, true)
@@ -4994,7 +5009,7 @@ func (c *compiler) stringAddSite(v *ssa.Value, call, done amd64.Label) {
 	c.a.Bind(top)
 	c.goArg(abi.OffGoArgs, v.Args[0])
 	c.goArg(abi.OffGoArgs+size, v.Args[1])
-	c.movImm(scratchB, numberSlots(0, frameSlot(keep)))
+	c.movImm(scratchB, numberSlots(0, frameSlot(keep, c.hdrNumberOutCtx)))
 	c.a.Store(regCtx, abi.OffNumberSlots, scratchB)
 	c.a.LeaLabel(scratchA, back)
 	c.a.Jmp(c.stringAddStr)
@@ -8668,7 +8683,9 @@ func (c *compiler) tailEntry() {
 	c.a.Bind(same)
 	if c.f.FrameArgs {
 		// Its arguments, which the call in tail position wrote in the
-		// context (windowTailJump), in its argument area.
+		// context (windowTailJump), in its argument area; shift clamped count
+		// to byte offset for argsEntry.
+		c.a.ShiftImm(amd64.Shl, amd64.R10, 4, true)
 		c.argsEntry(regLocals, amd64.R9, amd64.R10)
 	}
 	if c.tailInits() {
@@ -10276,8 +10293,8 @@ func (c *compiler) windowSetup(t *ssa.CallSite, locals, a, b amd64.Reg) {
 		c.storeImm(locals, int32(i)*vs+c.enc.RefOffset, 0, a)
 	}
 	switch {
-	case t.Pool != 0:
-		// A construction's, from its pool (call's setup).
+	case t.Pool != 0 || t.Super:
+		// A construction's or super()'s receiver is written by callSetupSite / windowSuper.
 	case t.ArrowThis:
 		c.a.Load(b, regCtx, abi.OffCallThis)
 		c.a.Load(a, b, c.enc.NumOffset)
@@ -10339,23 +10356,25 @@ func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	fn := derivedFunction(t)
 	c.a.MovRR(ctx, regCtx)
-	c.storeImm(locals, c.enc.NumOffset, c.enc.Object, b)
-	c.storeImm(locals, c.enc.RefOffset, uint64(fn), b)
+	c.movImm(b, c.enc.Object)
+	c.a.Store(locals, c.enc.NumOffset, b)
+	c.a.Store(locals, vs+c.enc.NumOffset, b)
 	c.a.Load(a, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
 	c.a.Store(locals, vs+c.enc.RefOffset, a)
-	c.storeImm(locals, vs+c.enc.NumOffset, c.enc.Object, b)
 	if t.Derived {
 		c.a.Store(ctx, abi.OffInstance+c.enc.RefOffset, a)
-		c.storeImm(ctx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, b)
+		c.a.Store(ctx, abi.OffInstance+c.enc.NumOffset, b)
 		c.storeImm(ctx, abi.OffThis+c.enc.RefOffset, 0, b)
 		c.storeImm(ctx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, b)
 	} else {
 		c.a.Store(ctx, abi.OffThis+c.enc.RefOffset, a)
-		c.storeImm(ctx, abi.OffThis+c.enc.NumOffset, c.enc.Object, b)
+		c.a.Store(ctx, abi.OffThis+c.enc.NumOffset, b)
 	}
+	c.movImm(b, uint64(fn))
+	c.a.Store(locals, c.enc.RefOffset, b)
+	c.a.Store(ctx, abi.OffFunction, b)
 	c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 	c.a.Store(ctx, abi.OffNewTarget, a)
-	c.storeImm(ctx, abi.OffFunction, uint64(fn), a)
 }
 
 // windowForward is windowSetup for register code's f.apply(x, arguments)

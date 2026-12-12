@@ -28,7 +28,7 @@ func TestHeaderReflessSlots(t *testing.T) {
 		f := tc.f
 		for _, hdr := range []struct{ calls, tails, awaits bool }{{}, {true, true, true}} {
 			c := &core{f: &f}
-			c.hdrCallsScript, c.hdrTailsSelf, c.hdrAwaits = hdr.calls, hdr.tails, hdr.awaits
+			c.hdrCallTarget, c.hdrCallCallee, c.hdrTailsSelf, c.hdrAwaits = hdr.calls, hdr.calls, hdr.tails, hdr.awaits
 			c.layHeader()
 			var want []int32
 			for s := range c.headerSlots {

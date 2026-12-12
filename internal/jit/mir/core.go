@@ -166,9 +166,11 @@ type core struct {
 	goWritten []bool
 	cs        *callScratch
 	goCalls   []*abi.GoCallState
-	// hdrCallsScript, hdrTailsSelf and hdrAwaits are what the code does
-	// that the level's header lays words for (noteHeaderOp, layHeader).
-	hdrCallsScript, hdrTailsSelf, hdrAwaits bool
+	// hdrCallTarget, hdrCallCallee, hdrTailsSelf, hdrAwaits and hdrNumberOutCtx
+	// are what the code does that the level's header lays words for
+	// (noteHeaderOp, layHeader) and whether numberSlotAddr needs a runtime
+	// context-vs-frame base check.
+	hdrCallTarget, hdrCallCallee, hdrTailsSelf, hdrAwaits, hdrNumberOutCtx bool
 	// recSlots are the frame's slots of the native calls' records the
 	// calls write themselves (callRecordsOf), laid by the coloring of the
 	// saves; recAt, by value ID, the start and end of a call's in it.
@@ -4548,8 +4550,10 @@ func (c *core) layHeader() {
 	if c.f.Cells {
 		lay(abi.LevelCellsKept, abi.LevelCells)
 	}
-	if c.hdrCallsScript {
+	if c.hdrCallTarget {
 		lay(abi.LevelCallTarget)
+	}
+	if c.hdrCallCallee {
 		lay(abi.LevelCallCallee)
 	}
 	if c.hdrAwaits {
@@ -4614,10 +4618,19 @@ func (c *core) derivedWords() [8]derivedWord {
 func (c *core) noteHeaderOp(v *ssa.Value) {
 	switch v.Op {
 	case ssa.OpTailSelf:
-		c.hdrCallsScript, c.hdrTailsSelf = true, true
+		c.hdrCallCallee, c.hdrTailsSelf = true, true
 	case ssa.OpCall:
-		if sites := v.Calls(); len(sites) != 0 && sites[0].Go == 0 {
-			c.hdrCallsScript = true
+		if sites := v.Calls(); len(sites) != 0 {
+			s0 := sites[0]
+			if s0.Go == 0 {
+				if len(sites) > 1 || s0.Generic || s0.Table != 0 {
+					c.hdrCallTarget, c.hdrCallCallee = true, true
+				} else if s0.ByCode != 0 || s0.ArrowThis || s0.Forward || s0.Via != 0 {
+					c.hdrCallCallee = true
+				}
+			} else if _, replace, ok := numberParts(s0, len(v.Args), c.enc); ok && !replace {
+				c.hdrNumberOutCtx = true
+			}
 		}
 	case ssa.OpAwaitReady:
 		c.hdrAwaits = true
@@ -7873,9 +7886,15 @@ const (
 )
 
 // frameSlot is a NumberSlots half (numberSlots) naming the frame's slot at
-// disp from the operands' register, a keep cell's (keepDisp), rather than
-// a word of the context: its top bit set.
-func frameSlot(disp int32) int32 { return int32(uint32(disp) | 1<<31) }
+// disp from the operands' register, a keep cell's (keepDisp). When tagged is
+// true (the function also has a context-output number conversion), its top bit
+// distinguishes it from a word of the context.
+func frameSlot(disp int32, tagged bool) int32 {
+	if tagged {
+		return int32(uint32(disp) | 1<<31)
+	}
+	return disp
+}
 
 // numberSlots is the word numberTo passes the routine (abi.Context's
 // NumberSlots): the offsets of the value converted and of where its string
