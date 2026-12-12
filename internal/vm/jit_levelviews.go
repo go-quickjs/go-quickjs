@@ -675,6 +675,11 @@ func jitViewBack(v *abi.Context) {
 // where the kept header was not.
 func (r *Runtime) jitViewBackRun(run *abi.Context) {
 	idx := int(jitLevelOf(run).Index())
+	if s := r.jit; idx >= len(s.viewRuns) || s.viewRuns[idx].top <= idx {
+		// No view past the run's (jitViewsTop's answer, asked at every
+		// call of Go, nearly every one making none).
+		return
+	}
 	if idx < len(r.jit.ssaCtxs) && r.jit.ssaCtxs[idx] == run {
 		if k := r.jitViewsTop(idx); k > idx {
 			jitViewBack(r.jit.ssaCtxs[k])
