@@ -61,10 +61,14 @@ type jitRegEntry struct {
 	keep *jitFeedback
 	// keeps is how many keep cells the code uses; scratch how many scratch
 	// slots its program has (ssa.Func's Scratch), past the window in
-	// memory; and frame how many slots past those its runs take: the homes
-	// of the objects it does not make and its loops' slots (ssa.Func's
-	// HomesEnd, LoopsEnd).
-	keeps, scratch, frame int
+	// memory; frame how many slots past those its runs take (mir's
+	// Code.FramePast); and values how many of them hold VM values, which
+	// Go reads and writes as the code's -- the homes of the objects it
+	// does not make, its loops' slots and the inlined frames its native
+	// calls are made from (ssa.Func's HomesEnd, LoopsEnd, InlineCallsEnd)
+	// -- the rest raw words of the code's own: its keep cells, spill slots
+	// and calls' records.
+	keeps, scratch, frame, values int
 	// keepBase is where its keep cells begin past its operands' first
 	// (mir's Code.KeepBase).
 	keepBase int
@@ -1072,6 +1076,16 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	// inlined frames native calls are made from, and its native calls'
 	// records' two slots, as the code lays them (mir's Code.FramePast).
 	e.frame = mc.FramePast
+	// Of those, the slots that hold values (jitRegMadeIn).
+	if f.HomesEnd != 0 {
+		e.values = f.HomesEnd - p.Locals
+	}
+	if f.Loops {
+		e.values = max(e.values, f.LoopsEnd-p.Locals)
+	}
+	if f.InlineCallsEnd != 0 {
+		e.values = max(e.values, f.InlineCallsEnd-p.Locals)
+	}
 	// The register snapshot its calls of Go push past its frame's end
 	// (mir's Code.Snapshot), room as its frame is.
 	e.room = max(e.room, e.frameEnd()+mc.Snapshot)
@@ -1139,7 +1153,7 @@ func (e *jitRegEntry) frameEnd() int { return e.frame + e.recordRoom }
 // (jitRegShapeOf).
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
-	e.scratch, e.keeps, e.frame, e.recordRoom = x.scratch, x.keeps, x.frame, x.recordRoom
+	e.scratch, e.keeps, e.frame, e.values, e.recordRoom = x.scratch, x.keeps, x.frame, x.values, x.recordRoom
 	e.keepBase, e.snapshot = x.keepBase, x.snapshot
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops
@@ -2232,11 +2246,11 @@ func (r *Runtime) jitRegMaterializeSpans(f *frame, e *jitRegEntry, wb int, spans
 		clear(notes.Virtual)
 		notes.Virtual, notes.Unnamed = notes.Virtual[:0], 0
 	}()
-	if e.frame == 0 || len(named) == 0 {
+	if e.values == 0 || len(named) == 0 {
 		return
 	}
 	p := e.p
-	end := min(len(r.stack), wb+p.Regs+e.scratch+e.frame)
+	end := min(len(r.stack), wb+p.Regs+e.scratch+e.values)
 	// in reports whether a slot is in the frame or a span: what the exit
 	// wrote.
 	in := func(at unsafe.Pointer) bool {
@@ -2347,7 +2361,11 @@ func (r *Runtime) jitRegMadeIn(f *frame, e *jitRegEntry, wb int, spans [][2]int)
 		}
 		*v = Obj(objs[i])
 	}
-	end := min(len(r.stack), wb+e.p.Regs+e.scratch+e.frame)
+	// The slots that hold values alone (values): past them, the code's
+	// keep cells, spill slots and records are raw words, read as values
+	// once a word matched a template's tag and its other a pointer to no
+	// closure.
+	end := min(len(r.stack), wb+e.p.Regs+e.scratch+e.values)
 	for i := wb; i < end; i++ {
 		fix(&r.stack[i])
 	}

@@ -134,3 +134,45 @@ func TestJITCalledClosuresAllocate(t *testing.T) {
 		t.Error("no call of Go")
 	}
 }
+
+// TestJITMadeInLeavesRawSlots holds the closures Go makes for the code's
+// unmade ones (jitRegMadeIn) to the frame's slots that hold values: a
+// slot past them, a keep cell, spill slot or call's record of the code's
+// own, is a raw word, which the scan had read to the frame's end -- one
+// whose words named an unmade closure's template it gave the closure in
+// place of the code's data, and one whose number word alone matched a
+// template's tag had its other word converted to a closure, which
+// checkptr rejected.
+func TestJITMadeInLeavesRawSlots(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitAgreesForTestWith(t, jitStressConfig{}, calledSetup, calledRounds()[:5*6]...)
+	for _, name := range calledUnmade {
+		e := jitRegEntryNamedForTest(r, name)
+		if e == nil || e.keep == nil || len(e.keep.made) == 0 || e.frame <= e.values {
+			continue
+		}
+		cl := jitGlobalClosure(r, name)
+		if cl == nil || cl.reg == nil {
+			continue
+		}
+		wb := r.stackTop + 8
+		end := wb + e.p.Regs + e.scratch + e.frame
+		if end > len(r.stack) {
+			t.Fatalf("%s: no room for its frame", name)
+		}
+		for i := wb; i < end; i++ {
+			r.stack[i] = Undefined
+		}
+		raw := wb + e.p.Regs + e.scratch + e.values
+		r.stack[raw] = templateValue(e.keep.made[0])
+		r.jitRegMadeIn(&frame{cl: cl}, e, wb, nil)
+		if got := r.stack[raw]; got.template() != e.keep.made[0] {
+			t.Errorf("%s: the raw slot past its values, %d past the window, made %v", name, raw-wb, got)
+		}
+		return
+	}
+	t.Fatal("no code with an unmade closure and raw slots past its values")
+}
