@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -332,4 +333,68 @@ function run() { var s = 0; for (var j = 0; j < 300; j++) for (var v of g(10)) s
 		}
 		t.Logf("walks through a generator's record: %d", through)
 	})
+}
+
+// TestJITScanLevelsRecordsInStack holds the scan's frame record addresses
+// (jitScanLevel's back) to the VM's stack, at every compile asked for while
+// native code runs: a native call's level's two values below its window,
+// and none for a run's own -- one at the stack's first value, the script
+// run natively from its loop's check, had its address made below the
+// stack's array, outside it, which checkptr rejected.
+func TestJITScanLevelsRecordsInStack(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+		function plain(a, b) { return a * 3 + b }
+		function loop(n, late) {
+			let s = 0
+			for (let i = 0; i < n; i++) {
+				s = (s + plain(i, 1)) | 0
+				if (i >= late) s = (s + plain(i, 2)) | 0
+			}
+			return s
+		}
+		const log = []
+		for (let r = 0; r < 12; r++) log.push(loop(400, r < 6 ? 1000 : 200))
+		log.length + '|' + log.join()`
+	var scans, bottom int
+	var bad []string
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.compileNote = func(r *Runtime, _ *closure, _ int) {
+			base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
+			end := base + uintptr(len(r.stack))*uintptr(jitEncoding.ValueSize)
+			scans++
+			r.jitScanLevels(func(l jitScanLevel) bool {
+				at, in := r.jitStackIndex(l.window)
+				if l.root && in && at == 0 {
+					bottom++
+				}
+				switch a := uintptr(unsafe.Pointer(l.back)); {
+				case l.root && l.back != nil:
+					bad = append(bad, fmt.Sprintf("run's own level at %d: a record address", at))
+				case l.back != nil && (a < base || a >= end):
+					bad = append(bad, fmt.Sprintf("level at %d: record address %#x outside the stack", at, a))
+				}
+				return true
+			})
+		}
+	})
+	want := newTestRuntime(t, Config{})
+	defer func() { want.Close(); want.ReleaseClosed() }()
+	expect, _ := jitRunWithin(t, want, src, 10*time.Second)
+	for k := uint16(0); k <= 12; k++ {
+		r := jitBackgroundRuntime(t)
+		r.jitStress = jitStressConfig{threshold: true, background: true, checks: k}
+		if got, _ := jitRunWithin(t, r, src, 10*time.Second); got != expect {
+			t.Errorf("installed at check %d: %q, want %q", k, got, expect)
+		}
+	}
+	if bottom == 0 {
+		t.Fatalf("no run's own level at the stack's first value in %d scans", scans)
+	}
+	if len(bad) != 0 {
+		t.Fatalf("%d of the scans' levels: %v", len(bad), bad[:min(len(bad), 5)])
+	}
 }

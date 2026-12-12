@@ -82,7 +82,8 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 // jitScanLevel is a level of a native call, or a run's own (root), as the
 // walk finds it: its operands' first and its window, as its top or its
 // callee's record names them, the code it runs, and where its return goes
-// (back): its frame record's continuation.
+// (back): its frame record's continuation, nil for a run's own, whose
+// return goes to Go.
 type jitScanLevel struct {
 	region, window uintptr
 	e              *jitRegEntry
@@ -100,8 +101,15 @@ func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
 		for {
 			wb, in := r.jitScanRecordAt(l)
 			if in {
-				l.back = r.jitRecordBack(uint64(wb))
 				l.root = slices.Contains(roots, wb)
+				if !l.root && wb >= 2 {
+					// A native call's level, its record the two values
+					// below its window. A run's own has none there: one
+					// at the stack's first value, an address made below
+					// it, outside the stack, is one checkptr rejects and
+					// the collector may meet in the visit's argument.
+					l.back = r.jitRecordBack(uint64(wb))
+				}
 			}
 			if !visit(l) {
 				return false
