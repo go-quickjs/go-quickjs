@@ -2240,8 +2240,10 @@ type jitState struct {
 	// (jitRegWalk).
 	regCodes []*jitRegEntry
 	// chainScratch is the levels a count of them between a run's and a
-	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
-	// the fields the handlers read.
+	// level's walks (jitRegGensIn, regLevelsIn), and the lazy frames' and
+	// an unwinding's chain (jitRegMakeLazy, jitRegUnwindLevelsTo), which
+	// take it while they read their chain, kept for the next. Past the
+	// fields the handlers read.
 	chainScratch []jitChainLevel
 	// viewlessCalls counts the calls of Go native callees made that Go made
 	// from the run's context, with no view (jitRegGoCallFromRun).

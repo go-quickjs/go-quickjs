@@ -3269,8 +3269,11 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	// read from the records -- its code, window and operands' first, and
 	// the state its callee's record names (callerSt) -- with no context of
 	// its own.
-	s.chainScratch = r.jitRegChain(lz.root, s.chainScratch[:0])
-	chain := s.chainScratch
+	chain := r.jitRegChain(lz.root, s.chainScratch[:0])
+	// The scratch is this chain's while its levels are made: a count of
+	// levels they make meanwhile (jitRegGensIn, regLevelsIn) takes one of
+	// its own rather than writing over the chain read here.
+	s.chainScratch = nil
 	// The call level i makes: the state its callee's record names, made
 	// at i's window and operands' first.
 	var st *abi.CallState
@@ -3353,6 +3356,9 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		st, win, stk = next, x.window, x.stack
 	}
 	r.Realm = realm
+	// Back to the scratch, holding no level's entry or state.
+	clear(chain)
+	s.chainScratch = chain[:0]
 }
 
 // jitRegLazyDone ends the innermost call of Go's put-off levels
@@ -3636,8 +3642,11 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		// The whole walk, once: each level's own below (walkLevel).
 		h(r, jitWalkLevel)
 	}
-	s.chainScratch = r.jitRegChain(idx, s.chainScratch[:0])
-	for _, x := range s.chainScratch {
+	chain := r.jitRegChain(idx, s.chainScratch[:0])
+	// The scratch is this chain's while its levels are read (as
+	// jitRegMakeLazy's), and back to it after, holding nothing.
+	s.chainScratch = nil
+	for _, x := range chain {
 		if top != nil && x.ctx >= top.l.ctx {
 			break
 		}
@@ -3653,6 +3662,8 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		}
 		levels = append(levels, l)
 	}
+	clear(chain)
+	s.chainScratch = chain[:0]
 	n := len(levels)
 	for k := range levels {
 		l := &levels[k]
