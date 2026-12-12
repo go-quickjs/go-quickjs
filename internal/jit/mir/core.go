@@ -63,6 +63,9 @@ type core struct {
 	gprs, fprs []int
 	// spills counts the spill slots the allocation took (Code's Spills).
 	spills int
+	// keeps counts the keep cells the code uses (colorKeeps), the frame's
+	// from keepBase on.
+	keeps int
 	// used are the registers the allocation gave a value, by number: the
 	// general ones, then the floating-point ones. Only these hold values an
 	// exit or a call of Go must keep (usedRegs).
@@ -1158,6 +1161,10 @@ type Code struct {
 // frame's operands' first (spillDisp).
 func (c *Code) SpillBase() int { return c.core.spillBase() }
 
+// KeepBase is where the code's keep cells begin, in slots past its
+// frame's operands' first (keepDisp).
+func (c *Code) KeepBase() int { return c.core.keepBase() }
+
 // Encoding is the value encoding the code was compiled for.
 func (c *Code) Encoding() *abi.Encoding { return &c.core.enc }
 
@@ -1491,7 +1498,8 @@ func (c *core) findLazy() error {
 				homes.mark(c, b, v)
 			case ssa.OpCallCell:
 				// A call's keep cell's address no phi merges: made where it
-				// is read, from the context (keepCellIndex), in no register.
+				// is read, from the operands' register (keepCellIndex), in
+				// no register of its own.
 				if _, ok := keepCellIndex(v); ok && flags[v.ID]&lazyByPhi == 0 {
 					c.lazy[v.ID] = true
 				}
@@ -2403,8 +2411,8 @@ func (c *core) allocate() error {
 		}
 		if it.v.Op == ssa.OpKeep && it.end == it.start && r.xhead == 0 {
 			// Nothing reads the keep cell's address from a register:
-			// keepStore writes ctx.Keep[k] and skips cellAddr, and every
-			// consumer reads ctx.Keep[k] directly or through ExitKeepAddr.
+			// keepStore writes keep cell k and skips cellAddr, and every
+			// consumer reads the cell directly or through ExitKeepAddr.
 			it.v = nil
 			r.def = -1
 			continue
@@ -3730,6 +3738,7 @@ var ErrKeeps = errors.New("mir: more keep cells live at once than the context ha
 func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.Value) error {
 	f := c.f
 	nk := f.Keeps
+	c.keeps = 0
 	if nk == 0 {
 		return nil
 	}
@@ -4227,7 +4236,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	for _, v := range writers {
 		v.Index = int(phys[v.Index])
 	}
-	f.Keeps = n
+	f.Keeps, c.keeps = n, n
 	return nil
 }
 
@@ -4449,9 +4458,9 @@ func (c *core) pastStack() int {
 // over the last two of its values' slots, dead across the call, or the two
 // past its registers' homes (layRegHomes), which live across every call.
 func (c *core) recordBase() int {
-	if c.nRegHomes != 0 || c.f.ParamsOnly || c.spills != 0 {
-		// Past the values and the spill slots, which live across every
-		// call: a frame a native call entered with its
+	if c.nRegHomes != 0 || c.f.ParamsOnly || c.spills != 0 || c.keeps != 0 {
+		// Past the values, the spill slots and the keep cells, which live
+		// across every call: a frame a native call entered with its
 		// parameters alone (ssa.Func's ParamsOnly) may have nothing dead
 		// at its end -- its parameters, a value's slot -- where a call Go
 		// makes from it writes its callee's record, at the stack's top
@@ -4463,9 +4472,29 @@ func (c *core) recordBase() int {
 
 // pastValues is pastStack's slots for the code's values alone: its
 // operands, loops' slots, homes and inlined frames (valuesEnd), its
-// registers' homes past them (layRegHomes), and its spill slots past those
-// (spillDisp).
-func (c *core) pastValues() int { return c.spillBase() + c.spills }
+// registers' homes past them (layRegHomes), its spill slots past those
+// (spillDisp) and its keep cells past them (keepDisp).
+func (c *core) pastValues() int { return c.keepBase() + c.keeps }
+
+// keepBase is where the frame's keep cells begin, in slots past its
+// operands' first: past its spill slots.
+func (c *core) keepBase() int { return c.spillBase() + c.spills }
+
+// keepDisp is the displacement of keep cell k, from the operands'
+// register (each backend's kvr): a slot of the frame, a value whose words
+// the collector and Go read where the code keeps them, as V8's frame keeps
+// its tagged slots.
+func (c *core) keepDisp(k int) int32 { return int32(c.keepBase()+k) * c.enc.ValueSize }
+
+// keepSlot is the slot of keep cell k past the frame's operands' first, as
+// a call of Go names it (abi.GoCallState's Keep, abi.Context's GoKeep,
+// abi.Context.KeepAt), or abi.NoKeep for k below 0, none.
+func (c *core) keepSlot(k int) uint64 {
+	if k < 0 {
+		return abi.NoKeep
+	}
+	return uint64(c.keepBase() + k)
+}
 
 // layRegHomes gives a home past the frame's values (valuesEnd) to each
 // register past the parameters that the code reads or writes in memory, for
@@ -6344,7 +6373,7 @@ func (c *core) exitRehash(n int) {
 func (c *core) exitLayout() *abi.ExitFrame {
 	if c.exitFrame == nil {
 		c.exitFrame = &abi.ExitFrame{FrameLocals: int32(c.f.FrameLocals), ThisSlot: int32(c.f.ThisSlot), Locals: int32(c.f.Locals),
-			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), RegHomes: c.regHomes, Enc: c.encoding(), Kinds: c.f.Kinds}
+			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), KeepBase: int32(c.keepBase()), RegHomes: c.regHomes, Enc: c.encoding(), Kinds: c.f.Kinds}
 		c.exitInlineLast = -1
 		if w := c.ws; w != nil {
 			// The workspace's, kept from compile to compile.
@@ -6676,7 +6705,7 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 	}
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]
-	*st = abi.GoCallState{Op: op, Keep: uint64(keep), Enc: c.encoding()}
+	*st = abi.GoCallState{Op: op, Keep: c.keepSlot(keep), Enc: c.encoding()}
 	if v != nil && (ssa.GoOp(op&0xff) == ssa.GoCall || ssa.GoOp(op&0xff) == ssa.GoHost) {
 		// A call's, or an instruction's Go makes on the frame (GoHost):
 		// the instruction Go finds at the PC.
@@ -6811,10 +6840,10 @@ func (c *core) callRefs() int {
 	return n
 }
 
-// keepCellIndex is the index of the context's keep cell s is the address
-// of -- a keep's (OpKeep), or a call's result's (OpCallCell) -- or false:
-// code reads such a cell at its offset from the context, with no register
-// holding its address.
+// keepCellIndex is the index of the keep cell s is the address of -- a
+// keep's (OpKeep), or a call's result's (OpCallCell) -- or false: code
+// reads such a cell at its offset from the frame's operands' register
+// (keepDisp), with no register holding its address.
 func keepCellIndex(s *ssa.Value) (int, bool) {
 	if s == nil {
 		return 0, false
@@ -6874,11 +6903,11 @@ func (c *core) callWord(x *ssa.Value, saves []saved, callKeep int) (abi.ExitLoc,
 			switch x.Op {
 			case ssa.OpKept:
 				if w := x.Args[1]; !(w.Op == ssa.OpCall && (c.resultDropped(w) || len(w.Calls()) == 1 && w.Calls()[0].Unused)) {
-					return abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(k)}, true
+					return abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(c.keepSlot(k))}, true
 				}
 			case ssa.OpCall:
 				if !c.resultDropped(x) && !(len(x.Calls()) == 1 && x.Calls()[0].Unused) {
-					return abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(k)}, true
+					return abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(c.keepSlot(k))}, true
 				}
 			}
 		}
@@ -6992,7 +7021,7 @@ func (c *core) callShadow(s *ssa.Value, callKeep int, saves []saved) (abi.ExitLo
 		return abi.ExitLoc{}, false
 	}
 	if k, ok := keepCellIndex(s); ok && k != callKeep {
-		return abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(k)}, true
+		return abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(c.keepSlot(k))}, true
 	}
 	if s.Op == ssa.OpConstCell {
 		return abi.ExitLoc{Kind: abi.ExitConst, N: c.exitWord(s.Const.Bits)}, true
@@ -7211,7 +7240,7 @@ func (c *core) exitSource(s *ssa.Value) (abi.ExitLoc, bool) {
 		return abi.ExitLoc{Kind: abi.ExitSlotAddr, N: int32(s.Aux)}, true
 	}
 	if k, ok := keepCellIndex(s); ok {
-		return abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(k)}, true
+		return abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(c.keepSlot(k))}, true
 	}
 	l, ok := c.loc(s)
 	switch {
@@ -7330,7 +7359,7 @@ func (c *core) mathStub(op ssa.GoOp) uint64 {
 // encoding without it, code that calls no Go, a description of operands
 // (the routine reads none), a keep cell past the context's.
 func (c *core) goStub(st *abi.GoCallState) uint64 {
-	if c.enc.CallGo == 0 || len(st.Args) != 0 || st.Keep >= abi.MaxKeeps {
+	if c.enc.CallGo == 0 || len(st.Args) != 0 || st.Keep == abi.NoKeep {
 		return 0
 	}
 	switch ssa.GoOp(st.Op & 0xff) {
@@ -7471,9 +7500,14 @@ const (
 	numberRefill = 2
 )
 
+// frameSlot is a NumberSlots half (numberSlots) naming the frame's slot at
+// disp from the operands' register, a keep cell's (keepDisp), rather than
+// a word of the context: its top bit set.
+func frameSlot(disp int32) int32 { return int32(uint32(disp) | 1<<31) }
+
 // numberSlots is the word numberTo passes the routine (abi.Context's
-// NumberSlots): the context's offsets of the value converted and of where
-// its string goes.
+// NumberSlots): the offsets of the value converted and of where its string
+// goes, each the context's or the frame's (frameSlot).
 func numberSlots(in, out int32) uint64 {
 	return uint64(uint32(in)) | uint64(uint32(out))<<32
 }

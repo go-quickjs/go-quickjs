@@ -152,14 +152,16 @@ func (e *emitter) emitRoutineAppend() {
 	m.OpImm(aluAdd, r9, 1, true)
 	m.Store(r8, e.offJitAppended, r9)
 
-	// Fast Keep write: if ctx.Keep[st.Keep].Ref == s already, skip storeRef and return directly!
+	// Fast keep write: if the call's keep cell (the frame's slot st.Keep
+	// past ctx.Stack) holds s already, skip storeRef and return directly!
 	m.Bind(returnKeep)
 	m.Load(r3, r1, e.offStKeep)
 	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Op(aluAdd, r3, rS, true)
+	m.Load(r8, rS, e.offCtxStack)
+	m.Op(aluAdd, r3, r8, true)
 	m.MovImm(r8, e.stringBits)
-	m.Store(r3, e.offCtxKeep+e.offValNum, r8)
-	m.Load(r9, r3, e.offCtxKeep+e.offValRef)
+	m.Store(r3, e.offValNum, r8)
+	m.Load(r9, r3, e.offValRef)
 	slowKeep := m.NewLabel()
 	m.Op(aluCmp, r9, r4, true)
 	m.Jcc(condNE, slowKeep)

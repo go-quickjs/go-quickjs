@@ -56,7 +56,7 @@ type emitter struct {
 
 	// Cached layout offsets and constants:
 	offCtxGoArgs      int32
-	offCtxKeep        int32
+	offCtxStack       int32
 	offCtxHost        int32
 	offCtxLocals      int32
 	offCtxStatus      int32
@@ -317,7 +317,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e := &emitter{m: m, r: r}
 
 	e.offCtxGoArgs = int32(r.konst("offContextGoArgs"))
-	e.offCtxKeep = int32(r.konst("offContextKeep"))
+	e.offCtxStack = int32(r.konst("offContextStack"))
 	e.offCtxHost = int32(r.konst("offContextHost"))
 	e.offCtxLocals = int32(r.konst("offContextLocals"))
 	e.offCtxStatus = int32(r.konst("offContextStatus"))
@@ -1946,7 +1946,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Bind(skipLegSub)
 
 	// ------------------------------------------------------------------
-	// Build & store result into ctx.Keep[st.Keep]
+	// Build & store result into the call's keep cell
 	// ------------------------------------------------------------------
 	m.Load(r7, rRX, e.offRxSaveFlag)
 
@@ -2008,7 +2008,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Lea(r8, r3, e.offMatchInline)
 	m.Op(aluAdd, r8, r7, true)
 	m.Store(rRX, e.offRxSaveStrs, r8)
-	// FIRST root arr in ctx.Keep[st.Keep] before clearing the pool slot.
+	// FIRST root arr in the call's keep cell before clearing the pool slot.
 	e.emitStoreKeepObj(r3)
 	// SECOND decrement pool.Count and clear pool.Objects[cnt] = nil.
 	m.Load(r6, rRX, e.offRxSaveN)
@@ -2560,15 +2560,15 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 }
 
 // emitStoreKeepScalar stores a non-pointer Value (numBits, ref=nil) into
-// ctx.Keep[st.Keep], clearing any previous non-nil ref through storePtr.
+// the call's keep cell, clearing any previous non-nil ref through storePtr.
 func (e *emitter) emitStoreKeepScalar(numBits uint64) {
 	m := e.m
 	m.Load(r2, rRX, e.offRxSaveCtx)
 	m.Load(r3, rRX, e.offRxSaveSt)
 	m.Load(r3, r3, e.offStKeep)
 	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Lea(r0, r2, e.offCtxKeep)
-	m.Op(aluAdd, r0, r3, true) // r0 = &ctx.Keep[keep]
+	m.Load(r0, r2, e.offCtxStack)
+	m.Op(aluAdd, r0, r3, true) // r0 = the keep cell, the frame slot st.Keep past ctx.Stack
 	m.MovImm(r1, numBits)
 	m.Store(r0, 0, r1)
 	done := m.NewLabel()
@@ -2581,7 +2581,7 @@ func (e *emitter) emitStoreKeepScalar(numBits uint64) {
 	m.Bind(done)
 }
 
-// emitStoreKeepObj stores Obj(objReg) into ctx.Keep[st.Keep] via storePtr.
+// emitStoreKeepObj stores Obj(objReg) into the call's keep cell via storePtr.
 func (e *emitter) emitStoreKeepObj(objReg vreg) {
 	m := e.m
 	m.MovRR(r1, objReg)
@@ -2589,7 +2589,7 @@ func (e *emitter) emitStoreKeepObj(objReg vreg) {
 	m.Load(r3, rRX, e.offRxSaveSt)
 	m.Load(r3, r3, e.offStKeep)
 	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Lea(r0, r2, e.offCtxKeep)
+	m.Load(r0, r2, e.offCtxStack)
 	m.Op(aluAdd, r0, r3, true)
 	m.MovImm(r4, e.objectBits)
 	m.Store(r0, 0, r4)

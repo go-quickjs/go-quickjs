@@ -114,7 +114,7 @@ func (r *Runtime) jitLeafFormOf(st *abi.GoCallState) *jitLeafForm {
 	if method {
 		first = 2
 	}
-	if st.Leaf == 0 || st.Keep >= abi.MaxKeeps || first+argc > abi.MaxGoArgs {
+	if st.Leaf == 0 || st.Keep == abi.NoKeep || first+argc > abi.MaxGoArgs {
 		return nil
 	}
 	fd := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf))).fn()

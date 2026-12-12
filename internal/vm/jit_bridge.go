@@ -589,7 +589,6 @@ func (s *jitState) jitBridgeClean() {
 			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}
-		c.ClearKeeps(s.ssaKeeps)
 		c.Closure, c.Upvalues, c.Cells, c.FrameThis = nil, nil, nil, nil
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}

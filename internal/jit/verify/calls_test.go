@@ -165,7 +165,10 @@ func TestMirCallsLean(t *testing.T) {
 							rooms++
 						}
 						for _, a := range in.Args[:1] {
-							if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDI && m.Disp >= int64(abi.OffKeep) && m.Disp < int64(abi.OffKeep)+16*abi.MaxKeeps {
+							// A keep cell: the frame's slot past its spill
+							// slots, from the operands' register (mir's
+							// keepDisp).
+							if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDX && m.Disp >= int64(mc.KeepBase())*16 && m.Disp < int64(mc.KeepBase()+abi.MaxKeeps)*16 {
 								keeps++
 							}
 						}
@@ -312,7 +315,9 @@ func TestMirCallsOneGoFallback(t *testing.T) {
 				// at most one for each call there.
 				per := map[uint32]int{}
 				for _, st := range mc.GoCalls {
-					if ssa.GoOp(st.Op&0xff) == ssa.GoCall && keeps[int(st.Keep)] {
+					// The call's keep cell by its slot in the frame
+					// (abi.GoCallState's Keep, mir's keepSlot).
+					if ssa.GoOp(st.Op&0xff) == ssa.GoCall && st.Keep != abi.NoKeep && keeps[int(st.Keep)-mc.KeepBase()] {
 						per[st.PC]++
 						fallbacks++
 					}

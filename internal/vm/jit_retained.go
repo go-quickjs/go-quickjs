@@ -4,8 +4,6 @@ package vm
 
 import (
 	"unsafe"
-
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // jitMeterValues calls visit with each value native code holds outside the
@@ -29,13 +27,11 @@ func (r *Runtime) jitMeterValues(visit func(Value)) {
 	if s == nil {
 		return
 	}
-	keeps := min(s.ssaKeeps, abi.MaxKeeps)
 	for _, c := range s.ssaCtxs {
 		// Go clears what a run's contexts hold as the run ends
-		// (jitRegStretch): one no run uses holds nothing.
-		for k := range keeps {
-			visit(*(*Value)(unsafe.Pointer(c.KeepAt(k))))
-		}
+		// (jitRegStretch): one no run uses holds nothing. The keep cells
+		// are the frames' slots, below the stack's top while their levels
+		// run, which the meter walks as the stack.
 		visit(*(*Value)(unsafe.Pointer(&c.This)))
 		visit(*(*Value)(unsafe.Pointer(&c.Instance)))
 		visit(*(*Value)(unsafe.Pointer(&c.RetValue)))

@@ -3,7 +3,7 @@ package regexpgen
 import "math"
 
 // emitStoreKeepScalarReg stores the non-pointer Value (num = valReg, ref = nil)
-// into ctx.Keep[st.Keep], clearing any previous non-nil ref through storePtr,
+// into the call's keep cell, clearing any previous non-nil ref through storePtr,
 // and leaves valReg in r8.
 func (e *emitter) emitStoreKeepScalarReg(valReg vreg) {
 	m := e.m
@@ -12,7 +12,7 @@ func (e *emitter) emitStoreKeepScalarReg(valReg vreg) {
 	m.Load(r3, rRX, e.offRxSaveSt)
 	m.Load(r3, r3, e.offStKeep)
 	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Lea(r0, r2, e.offCtxKeep)
+	m.Load(r0, r2, e.offCtxStack)
 	m.Op(aluAdd, r0, r3, true)
 	m.Store(r0, 0, valReg)
 	done := m.NewLabel()
@@ -28,7 +28,7 @@ func (e *emitter) emitStoreKeepScalarReg(valReg vreg) {
 
 // emitFillArrAndReturn builds a K-element plain Array (K = rx.saveCnt,
 // 1 <= K <= spansMax/2) from (lo, hi) pairs in rx.spans[0..2*K) over the flat
-// ASCII subject rx.saveSubj, roots it in ctx.Keep[st.Keep], and returns via
+// ASCII subject rx.saveSubj, roots it in the call's keep cell, and returns via
 // giveAndReturn.
 func (e *emitter) emitFillArrAndReturn() {
 	m := e.m
@@ -86,7 +86,7 @@ func (e *emitter) emitFillArrAndReturn() {
 	m.Lea(r8, r3, e.offArrInline)
 	m.Op(aluAdd, r8, r7, true)
 	m.Store(rRX, e.offRxSaveStrs, r8)
-	// FIRST root arr in ctx.Keep[st.Keep] before clearing pool.Objects[cnt].
+	// FIRST root arr in the call's keep cell before clearing pool.Objects[cnt].
 	e.emitStoreKeepObj(r3)
 	// SECOND decrement pool.Count and clear pool.Objects[cnt] = nil.
 	m.Load(r6, rRX, e.offRxSaveCnt)
@@ -123,7 +123,7 @@ func (e *emitter) emitFillArrAndReturn() {
 	m.Store(rRX, e.offRxSaveArr, r3)
 	m.Load(r8, rRX, e.offRxSaveStrsObj)
 	m.Store(rRX, e.offRxSaveStrs, r8)
-	// FIRST root arr in ctx.Keep[st.Keep] before clearing rx.saveArrObj.
+	// FIRST root arr in the call's keep cell before clearing rx.saveArrObj.
 	// Keep rx.saveStrsObj rooted until fill loop completes.
 	e.emitStoreKeepObj(r3)
 	m.Lea(r0, rRX, e.offRxSaveArrObj)

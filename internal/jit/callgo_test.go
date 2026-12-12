@@ -82,12 +82,15 @@ func TestNativeCallsGo(t *testing.T) {
 		if !found {
 			t.Errorf("call %d: the traceback does not reach the code's Go caller", calls)
 		}
-		ctx.Keep[ctx.GoKeep] = abi.Slot{Num: uint64(calls), Ref: unsafe.Pointer(keep)}
+		*ctx.KeepAt(int(ctx.GoKeep)) = abi.Slot{Num: uint64(calls), Ref: unsafe.Pointer(keep)}
 		return calls != 2
 	}
 	ctx := new(abi.Context)
 	ctx.SetConsts(&testEncoding)
 	ctx.Host = unsafe.Pointer(&host)
+	// The keep cell, a slot of the level's frame (abi.Context.KeepAt).
+	frame := make([]abi.Slot, 4)
+	ctx.Stack = unsafe.Pointer(&frame[0])
 	ctx.GoKeep = 3
 	done := make(chan struct{})
 	go func() {
@@ -103,7 +106,8 @@ func TestNativeCallsGo(t *testing.T) {
 	if ctx.Ret != 1 {
 		t.Fatalf("statuses added up to %d", ctx.Ret)
 	}
-	if k := ctx.Keep[3]; k.Num != 3 || k.Ref != unsafe.Pointer(keep) {
+	runtime.KeepAlive(frame)
+	if k := frame[3]; k.Num != 3 || k.Ref != unsafe.Pointer(keep) {
 		t.Fatalf("keep cell %+v", k)
 	}
 	if frames < 3 {

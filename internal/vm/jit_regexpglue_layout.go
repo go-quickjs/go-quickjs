@@ -176,7 +176,7 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"offArrInline":       uint64(arrInlineOff),
 		"goOpArgcShift":      uint64(abi.GoOpArgcShift),
 		"offContextGoArgs":   uint64(abi.OffGoArgs),
-		"offContextKeep":     uint64(abi.OffKeep),
+		"offContextStack":    uint64(abi.OffStack),
 		"offContextHost":     uint64(abi.OffHost),
 		"offContextLocals":   uint64(abi.OffLocals),
 		"offContextStatus":   uint64(abi.OffGoStatus),

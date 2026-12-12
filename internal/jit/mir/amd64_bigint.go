@@ -361,7 +361,7 @@ func bigCmpCond(op ir.Operator, unsigned bool) amd64.Cond {
 // cold code: an exit's is laid out after the cold code.
 func (c *compiler) bigRebox(v *ssa.Value) amd64.Reg {
 	box := v.Args[1]
-	at := abi.OffKeep + int32(box.Index)*int32(c.enc.ValueSize)
+	at := c.keepDisp(box.Index)
 	slow, done := c.a.NewLabel(), c.a.NewLabel()
 	c.bigBoxWords(box)
 	c.a.MovQToX(xScratch0, scratchA)
@@ -369,14 +369,13 @@ func (c *compiler) bigRebox(v *ssa.Value) amd64.Reg {
 	c.a.LoadU8(scratchB, scratchB, 0)
 	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Store(regCtx, at+c.enc.RefOffset, scratchC)
-	c.a.Store(regCtx, at+c.enc.NumOffset, scratchA)
+	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
+	c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
 	c.a.Jmp(done)
 	c.a.Bind(slow)
-	c.a.MovRR(scratchA, regCtx)
-	c.a.OpImm(amd64.Add, scratchA, at, true)
+	c.a.Lea(scratchA, c.kvr(), at)
 	c.valueStore()
-	c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
+	c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
 	c.a.Bind(done)
 	return scratchA
 }

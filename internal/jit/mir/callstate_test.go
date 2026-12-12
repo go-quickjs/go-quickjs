@@ -55,11 +55,12 @@ func TestCallStateMetadata(t *testing.T) {
 		lazy:   make([]bool, len(all)),
 	}
 
-	// exitSource describes both OpKeep and OpCallCell via ExitKeepAddr.
-	if loc, ok := c.exitSource(kp); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: 1}) {
+	// exitSource describes both OpKeep and OpCallCell via ExitKeepAddr, a
+	// keep cell by its slot in the frame (keepSlot).
+	if loc, ok := c.exitSource(kp); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(c.keepSlot(1))}) {
 		t.Fatalf("exitSource(OpKeep) = %+v, %v; want ExitKeepAddr(1)", loc, ok)
 	}
-	if loc, ok := c.exitSource(cc1); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: 0}) {
+	if loc, ok := c.exitSource(cc1); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(c.keepSlot(0))}) {
 		t.Fatalf("exitSource(OpCallCell) = %+v, %v; want ExitKeepAddr(0)", loc, ok)
 	}
 
@@ -68,10 +69,10 @@ func TestCallStateMetadata(t *testing.T) {
 	if loc, ok := c.callWord(ld, nil, c2.Index); !ok || loc != (abi.ExitLoc{Kind: abi.ExitSlotWord, N: 1}) {
 		t.Fatalf("callWord(OpLoadSlot) = %+v, %v; want ExitSlotWord(1)", loc, ok)
 	}
-	if loc, ok := c.callWord(k1, nil, c2.Index); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepWord, N: 0}) {
+	if loc, ok := c.callWord(k1, nil, c2.Index); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(c.keepSlot(0))}) {
 		t.Fatalf("callWord(OpKept/OpCallCell) = %+v, %v; want ExitKeepWord(0)", loc, ok)
 	}
-	if loc, ok := c.callWord(k2, nil, c2.Index); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepWord, N: 1}) {
+	if loc, ok := c.callWord(k2, nil, c2.Index); !ok || loc != (abi.ExitLoc{Kind: abi.ExitKeepWord, N: int32(c.keepSlot(1))}) {
 		t.Fatalf("callWord(OpKept/OpKeep) = %+v, %v; want ExitKeepWord(1)", loc, ok)
 	}
 	if loc, ok := c.callWord(written, nil, c2.Index); ok && loc.Kind == abi.ExitSlotWord {
@@ -83,10 +84,10 @@ func TestCallStateMetadata(t *testing.T) {
 
 	// callShadow describes OpCallCell, OpKeep, OpConstSource, and OpPhi of
 	// stable shadows without forcing Context.RecordRef writes.
-	if sh, ok := c.callShadow(cc1, c2.Index, nil); !ok || sh != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: 0}) {
+	if sh, ok := c.callShadow(cc1, c2.Index, nil); !ok || sh != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(c.keepSlot(0))}) {
 		t.Fatalf("callShadow(OpCallCell) = %+v, %v; want ExitKeepAddr(0)", sh, ok)
 	}
-	if sh, ok := c.callShadow(kp, c2.Index, nil); !ok || sh != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: 1}) {
+	if sh, ok := c.callShadow(kp, c2.Index, nil); !ok || sh != (abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(c.keepSlot(1))}) {
 		t.Fatalf("callShadow(OpKeep) = %+v, %v; want ExitKeepAddr(1)", sh, ok)
 	}
 	if sh, ok := c.callShadow(kp, 1, nil); ok {
@@ -121,7 +122,7 @@ func TestCallStateMetadata(t *testing.T) {
 	c.hasLoc[k2.ID] = true
 	c.locs[k2.ID] = loc{reg: 3, spill: -1}
 	arg, ok := c.goArgOf(k2)
-	if !ok || arg.Ref != abi.GoRefKeep || arg.From != 1 {
+	if !ok || arg.Ref != abi.GoRefKeep || arg.From != int32(c.keepSlot(1)) {
 		t.Fatalf("goArgOf(OpKept/OpKeep) = %+v, %v; want GoRefKeep(1)", arg, ok)
 	}
 }

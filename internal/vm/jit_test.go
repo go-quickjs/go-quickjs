@@ -7493,11 +7493,6 @@ func jitCalleeContextsKeepNothing(t *testing.T) {
 		if c := r.jit.ssaCtxs[i]; c.Closure != nil || c.Upvalues != nil || c.This.Ref != nil || c.RetValue.Ref != nil || c.Shade != nil {
 			t.Fatalf("context %d keeps what code ran with: %+v %+v %v %v %v", i, c.This, c.RetValue, c.Closure, c.Upvalues, c.Shade)
 		}
-		for k, x := range r.jit.ssaCtxs[i].Keep {
-			if x.Ref != nil {
-				t.Fatalf("context %d keeps a value in keep cell %d", i, k)
-			}
-		}
 	}
 	runtime.GC()
 	runtime.GC()

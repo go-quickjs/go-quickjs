@@ -464,7 +464,7 @@ func storeRefGo(slot *unsafe.Pointer, p unsafe.Pointer) { *slot = p }
 
 // HostCall is Go's side of a call from native code (abi.Context's GoOp):
 // it does what ctx.GoOp says with ctx.GoArgs, its result to
-// ctx.Keep[ctx.GoKeep], and reports whether it did. It is set once, by the
+// ctx.KeepAt(ctx.GoKeep), and reports whether it did. It is set once, by the
 // VM, before any code runs.
 var HostCall func(ctx *abi.Context) bool
 

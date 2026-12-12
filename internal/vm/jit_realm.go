@@ -49,7 +49,6 @@ func jitLetRealmsGo[_ any](s *jitState) {
 		c.RetValue, c.This, c.Instance, c.CharCodeAt = abi.Slot{}, abi.Slot{}, abi.Slot{}, abi.Slot{}
 		c.Global, c.GlobalLex, c.LexNames, c.StringMethods = nil, nil, nil, nil
 		c.StringProto, c.StringShape, c.CharCodeAtOffset = nil, 0, 0
-		c.ClearKeeps(abi.MaxKeeps)
 		c.ClearCallRecords(len(c.RecordRef))
 		c.RecordHigh = 0
 	}

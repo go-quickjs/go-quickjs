@@ -27,7 +27,7 @@ type emitter struct {
 	// abi.Context offsets
 	offCtxHost     int32
 	offCtxGoArgs   int32
-	offCtxKeep     int32
+	offCtxStack    int32
 	offCtxGoLast   int32
 	offCtxGoState  int32
 	offCtxGoStatus int32
@@ -199,7 +199,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.offCtxHost = r.off("Context.Host")
 	e.offCtxGoArgs = r.off("Context.GoArgs")
-	e.offCtxKeep = r.off("Context.Keep")
+	e.offCtxStack = r.off("Context.Stack")
 	e.offCtxGoLast = r.off("Context.GoLast")
 	e.offCtxGoState = r.off("Context.GoState")
 	e.offCtxGoStatus = r.off("Context.GoStatus")
@@ -394,7 +394,8 @@ func (e *emitter) emitCallRefillImm(code uint64) {
 	e.emitCallRefill(r1)
 }
 
-// emitStoreKeepResult writes Value{stringBits, strReg} into ctx.Keep[st.Keep].
+// emitStoreKeepResult writes Value{stringBits, strReg} into the call's keep
+// cell, the frame's slot st.Keep past ctx.Stack (abi.Context.KeepAt).
 // Preserves rS; clobbers r0..r11.
 func (e *emitter) emitStoreKeepResult(strReg vreg) {
 	m := e.m
@@ -403,24 +404,25 @@ func (e *emitter) emitStoreKeepResult(strReg vreg) {
 	m.Load(r0, r0, e.offStKeep)
 	m.ShiftImm(shiftLeft, r0, 4, true)
 	m.Load(r2, rS, e.offSsSaveCtx)
+	m.Load(r2, r2, e.offCtxStack)
 	m.Op(aluAdd, r0, r2, true)
-	m.Lea(r0, r0, e.offCtxKeep)
 	m.MovImm(r3, e.stringBits)
 	m.Store(r0, e.offValNum, r3)
 	m.Lea(r0, r0, e.offValRef)
 	e.emitStorePtr(r0, r1)
 }
 
-// emitLoadKeepResult reloads *String from ctx.Keep[st.Keep].Ref into dst.
-// Clobbers r2.
+// emitLoadKeepResult reloads *String from the call's keep cell's pointer
+// word (emitStoreKeepResult) into dst. Clobbers r2.
 func (e *emitter) emitLoadKeepResult(dst vreg) {
 	m := e.m
 	m.Load(dst, rS, e.offSsSaveSt)
 	m.Load(dst, dst, e.offStKeep)
 	m.ShiftImm(shiftLeft, dst, 4, true)
 	m.Load(r2, rS, e.offSsSaveCtx)
+	m.Load(r2, r2, e.offCtxStack)
 	m.Op(aluAdd, dst, r2, true)
-	m.Load(dst, dst, e.offCtxKeep+e.offValRef)
+	m.Load(dst, dst, e.offValRef)
 }
 
 // emitAll emits every native string routine and shared subroutines.
@@ -557,7 +559,7 @@ func (e *emitter) emitSharedSubroutines() {
 	m.Bind(skipWB)
 	m.JmpReg(r8)
 
-	// finishReturn: rS=ss, result already stored in ctx.Keep[st.Keep].
+	// finishReturn: rS=ss, result already stored in ctx.KeepAt(st.Keep).
 	m.Bind(e.finishReturn)
 	m.Load(r2, rS, e.offSsSaveCtx)
 	m.Load(r1, rS, e.offSsSaveSt)
@@ -578,7 +580,7 @@ func (e *emitter) emitSharedSubroutines() {
 	m.MovRR(rS, r2)
 	m.JmpReg(r0)
 
-	// finishLeafReturn: rS=ss, string result already stored in ctx.Keep[st.Keep].
+	// finishLeafReturn: rS=ss, string result already stored in ctx.KeepAt(st.Keep).
 	// Returns stringBits in r8 (R11 on amd64, R16 on arm64) per jitLeafFast ABI.
 	m.Bind(e.finishLeafReturn)
 	m.Load(r3, rS, e.offSsRt)
@@ -1388,7 +1390,7 @@ func (e *emitter) emitRoutineConcat() {
 	m.OpImm(aluAnd, r2, 1, false)
 	m.Store8(r10, e.offStrEndsHigh, r2)
 
-	// Root out in ctx.Keep[st.Keep] first, then decrement pool.Count and clear
+	// Root out in ctx.KeepAt(st.Keep) first, then decrement pool.Count and clear
 	// pool.Objects[idx] = nil via storeRef.
 	e.emitStoreKeepResult(r10)
 

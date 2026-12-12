@@ -65,6 +65,9 @@ type jitRegEntry struct {
 	// of the objects it does not make and its loops' slots (ssa.Func's
 	// HomesEnd, LoopsEnd).
 	keeps, scratch, frame int
+	// keepBase is where its keep cells begin past its operands' first
+	// (mir's Code.KeepBase).
+	keepBase int
 	// room is how many slots past the scratch slots its exits write its
 	// inlined frames and loops' slots to, and levels how many contexts past
 	// its own they make them in (ssa.Func's FrameRoom, FrameLevels): its
@@ -1055,7 +1058,7 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	e := &sh.e
 	e.p = p
 	e.scratch = f.Scratch
-	e.keeps = f.Keeps
+	e.keeps, e.keepBase = f.Keeps, mc.KeepBase()
 	e.recordRoom = mc.RecordRoom
 	e.room, e.inlineLevels = f.FrameRoom, f.FrameLevels
 	e.inlined = f.InlinedSize
@@ -1127,6 +1130,7 @@ func (e *jitRegEntry) frameEnd() int { return e.frame + e.recordRoom }
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
 	e.scratch, e.keeps, e.frame, e.recordRoom = x.scratch, x.keeps, x.frame, x.recordRoom
+	e.keepBase = x.keepBase
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
@@ -2802,6 +2806,9 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 		// The frame as the interpreter may read it from here, its state
 		// written (jitRegOwnedDead).
 		r.jitRegOwnedDead(e, wb, exitPC)
+		if r.jitTest.poisonKeeps {
+			r.jitPoisonKeeps(ctx, e, wb)
+		}
 		if n := r.jitTest.leftNote; n != nil {
 			n(r, e, wb, exitPC)
 		}
@@ -3275,11 +3282,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	if run := &s.regRuns[idx]; run.given {
 		c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
 	}
-	keeps := e.keeps
 	for _, g := range s.regGiveHeld {
 		// The code of each function the frame was given away from, which
 		// the stretch held until it ended (jitRegTailTo).
-		keeps = max(keeps, g.keeps)
 		g.runs--
 		s.regClose(g)
 	}
@@ -3338,9 +3343,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		}
 	}
 	// What the run kept, and what its native calls' callees ran with in the
-	// contexts past it -- closure, keeps, records, result -- each a frame
-	// gone once it returned, up to the first context no call ran in.
-	ctx.ClearKeeps(keeps)
+	// contexts past it -- closure, records, result -- each a frame gone once
+	// it returned, up to the first context no call ran in. The keep cells
+	// are the frames' slots, stale past the stack's top as any frame's are.
 	ctx.This, ctx.Upvalues, ctx.Instance = abi.Slot{}, nil, abi.Slot{}
 	ctx.Closure, ctx.FrameThis = nil, nil
 	if n := max(ctx.RecordHigh, s.callRefs); n != 0 {
@@ -3362,7 +3367,6 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}
-		c.ClearKeeps(s.ssaKeeps)
 		c.Closure, c.Upvalues, c.Cells = nil, nil, nil
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
@@ -6035,4 +6039,25 @@ func jitGenStepsCount(steps []jitGenStep) int {
 // speculation.
 func jitRegFed(life *jitEntry) uint64 {
 	return uint64(jitLearnedCount(life)) + uint64(life.deopts)<<32
+}
+
+// jitPoisonKeeps writes, for the package's tests (jitTestConfig's
+// poisonKeeps), the keep cells of e's code in the frame ctx's level left,
+// its window at wb, that lie past the interpreter's registers: an
+// object's number word and no pointer, which a read of one as a value
+// or a source fails on.
+func (r *Runtime) jitPoisonKeeps(ctx *abi.Context, e *jitRegEntry, wb int) {
+	if e == nil || e.code == nil || ctx.Stack == nil {
+		return
+	}
+	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
+	live := wb + int(e.p.Regs)
+	for k := 0; k < e.keeps; k++ {
+		at := unsafe.Add(ctx.Stack, (e.keepBase+k)*int(jitEncoding.ValueSize))
+		i := int((uintptr(at) - base) / uintptr(jitEncoding.ValueSize))
+		if i < live || i >= len(r.stack) {
+			continue
+		}
+		r.stack[i] = Value{num: math.Float64frombits(objectBits)}
+	}
 }

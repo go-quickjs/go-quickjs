@@ -235,8 +235,10 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Load(R8, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
 	a.ShiftImm(Shl, R8, 4, true)
-	a.Op(Add, R8, RDI, true)
-	a.Load(R9, R8, abi.OffKeep)
+	// The call's keep cell: the frame's slot Keep past the operands' first
+	// (abi.Context.KeepAt).
+	a.AddMem(R8, RDI, abi.OffStack)
+	a.Load(R9, R8, 0)
 	g.cmpNumber(R9, RDX, fail)
 	a.Load(R8, RDI, abi.OffIn)
 	a.StoreImm(R8, abi.OffInCmpStage, 0)
@@ -291,9 +293,9 @@ func (g *nativeGen) cmpNumbers() {
 	a.Bind(store)
 	a.Load(R8, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
 	a.ShiftImm(Shl, R8, 4, true)
-	a.Op(Add, R8, RDI, true)
-	a.Store(R8, abi.OffKeep, R9)
-	a.Lea(RAX, R8, abi.OffKeep+8)
+	a.AddMem(R8, RDI, abi.OffStack)
+	a.Store(R8, 0, R9)
+	a.Lea(RAX, R8, 8)
 	// The pointer word: the handlers' state for the barrier, RDI the
 	// native context, R10 the flag, RBX and R11 as it has them.
 	a.MovRR(RDI, R10)

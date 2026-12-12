@@ -164,6 +164,13 @@ type jitFields struct {
 // options' are read when the runtime's JIT state is made, and changed on
 // it after by jitSetEncoding; the rest where they are used.
 type jitTestConfig struct {
+	// poisonKeeps has Go, where it makes a frame native code left whole
+	// for the interpreter (jitRegLeft), write every keep cell of the
+	// code's past the interpreter's registers with an object's number
+	// word and no pointer: a word an exit's description named by a keep
+	// cell's address (abi.ExitKeepAddr) and read after that point fails
+	// as a nil object -- the package's tests' runtimes'.
+	poisonKeeps bool
 	// baselineFirst and baselineOnly are the runtime's JITBaselineFirst
 	// and JITBaselineOnly.
 	baselineFirst, baselineOnly, baselineTier bool

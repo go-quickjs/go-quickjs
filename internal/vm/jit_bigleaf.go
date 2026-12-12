@@ -118,7 +118,7 @@ func jitLeafOwnRoom(own *BigInt, n uintptr) *BigInt {
 // jitBigLeafMake is jitBigLeaf's operator, of the call st describes.
 func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 	r := (*Runtime)(ctx.Host)
-	if r == nil || r.meter != nil || r.jit == nil || st.Keep >= abi.MaxKeeps || len(st.Args) != 0 {
+	if r == nil || r.meter != nil || r.jit == nil || st.Keep == abi.NoKeep || len(st.Args) != 0 {
 		return 0
 	}
 	op := st.Op

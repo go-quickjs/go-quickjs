@@ -37,8 +37,13 @@ const RecordRoom = 2
 // apart.
 const NoRecordSlot = 0xffff
 
-// MaxKeeps is how many references a function's code keeps (Context.Keep).
+// MaxKeeps is how many keep cells a function's code uses at most, slots
+// of its frame past its spill slots (mir's keepDisp).
 const MaxKeeps = 256
+
+// NoKeep is GoCallState's Keep, and Context's GoKeep, where the call has
+// no keep cell.
+const NoKeep = ^uint64(0)
 
 // MaxSlot bounds the slots native code names, by number: a function's, an
 // inlined callee's, and the homes of the objects escape analysis leaves
@@ -660,12 +665,10 @@ type Context struct {
 	// native recursion's levels are apart by (the VM's jitContextStride),
 	// until the contexts go.
 	_ [2048]byte
-	// Keep holds references copied out of cells a store then overwrites
-	// while slots still hold them (ssa's OpKeep), read from here since: the
-	// collector sees them, as it does the frame's; native code writes them,
-	// with Go's write barrier while it marks (Encoding's StoreRef). Go
-	// clears them when the code returns.
-	Keep [MaxKeeps]Slot
+	// The room the level's keep cells had, which are its frame's now
+	// (KeepAt, mir's keepDisp): kept, as the spill slots' is, until the
+	// contexts go.
+	_ [MaxKeeps * 16]byte
 	// ExitDesc is an ExitTable exit's description, an *ExitDescriptor,
 	// which the code holds; Regs and XRegs are the registers the exit
 	// saved, by number, whose words the description says where to find:
@@ -896,13 +899,18 @@ type InWords struct {
 	LevelKept, LevelCtor, LevelFramed uintptr
 }
 
-// KeepAt is the level's keep cell i (Keep): where the code keeps a value
-// past its call of Go, and Go writes the call's result (GoKeep).
-func (c *Context) KeepAt(i int) *Slot { return &c.Keep[i] }
-
-// ClearKeeps empties the level's first n keep cells (KeepAt), which keep
-// what they held alive until then.
-func (c *Context) ClearKeeps(n int) { clear(c.Keep[:min(n, MaxKeeps)]) }
+// KeepAt is the keep cell of the level's frame at slot past its operands'
+// first (GoCallState's Keep, Context's GoKeep, ExitFrame's KeepBase): where
+// the code keeps a value past its call of Go, and Go writes the call's
+// result. A slot of the frame in the VM's stack, which the collector sees
+// as it sees the frame's other slots; native code writes it with Go's write
+// barrier while the collector marks (Encoding's StoreRef). The frame's
+// operands' first is the context's Stack while the code runs; Go reads a
+// cell before it readies a frame a native call entered with its parameters
+// alone for the interpreter (the VM's jitRegExpanded).
+func (c *Context) KeepAt(slot int) *Slot {
+	return (*Slot)(unsafe.Add(c.Stack, slot*int(unsafe.Sizeof(Slot{}))))
+}
 
 // CallRecordWord and CallRecordRef are the number and pointer words of
 // record i of the native call the level is making, as the call's code
@@ -1295,6 +1303,10 @@ type ExitFrame struct {
 	// operands' first: slot n's word is the number word of the slot
 	// SpillBase+n past it (mir's spillDisp; ExitLoc's ExitSpill kinds).
 	SpillBase int32
+	// KeepBase is where the frame's keep cells begin, in slots past its
+	// operands' first, past its spill slots (mir's keepDisp): keep cell k
+	// is KeepAt(KeepBase+k).
+	KeepBase int32
 	// RegHomes is, by register, where the code keeps a register past
 	// CallRegs that it reads or writes in memory -- its index past the
 	// operands' first -- or -1, nil where none is kept so (mir's
@@ -1446,9 +1458,9 @@ const (
 	// value is there already, and the call stores no record of it.
 	ExitSlotWord
 	// ExitKeepAddr and ExitKeepWord are the address and the number word of
-	// the context's keep cell N (Context.Keep[N]): a value's source, or its
-	// number word, where a keep or a call other than the one described
-	// wrote it there.
+	// the keep cell at slot N past the frame's operands' first
+	// (Context.KeepAt): a value's source, or its number word, where a keep
+	// or a call other than the one described wrote it there.
 	ExitKeepAddr
 	ExitKeepWord
 )
@@ -1524,7 +1536,6 @@ var (
 	OffRecordRef        = int32(unsafe.Offsetof(Context{}.RecordRef))
 	OffRecordHi         = int32(unsafe.Offsetof(Context{}.RecordHigh))
 	OffSpillTemp        = int32(unsafe.Offsetof(Context{}.SpillTemp))
-	OffKeep             = int32(unsafe.Offsetof(Context{}.Keep))
 
 	OffReturnTo    = int32(unsafe.Offsetof(Context{}.ReturnTo))
 	OffRetValue    = int32(unsafe.Offsetof(Context{}.RetValue))

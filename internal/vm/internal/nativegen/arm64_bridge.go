@@ -1208,8 +1208,9 @@ func (g *armGen) jitBack() {
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(r8, rD, abi.OffGoState)
 	a.Load(r8, r8, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
-	a.AddLsl(rW, rD, r8, 4)
-	a.AddImm(rW, rW, int64(abi.OffKeep), true)
+	// As amd64's: the frame's slot Keep past the operands' first.
+	a.Load(rW, rD, abi.OffStack)
+	a.AddLsl(rW, rW, r8, 4)
 	a.Load(rC, rCtx, scr(sV0))
 	a.Store(rW, 0, rC)
 	a.AddImm(rW, rW, 8, true)

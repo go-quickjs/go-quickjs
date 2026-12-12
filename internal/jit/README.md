@@ -3678,6 +3678,24 @@ its operands' first past every register for the interpreter
 (`jitRegExpanded`; `TestJITFrameSpillsReadByGo`,
 `TestJITLazyExitReadsTheCallsSpills`).
 
+**Keep cells.** A value a call of Go answers, a reference the code keeps
+past a call, an object a loop's step or a pool gives -- what the
+collector must see while native code holds it in no slot of the state --
+is in a keep cell (`colorKeeps`, at most `abi.MaxKeeps` at once): the
+frame's slots past its spill slots, `keepBase()+k` past the operands'
+first (`keepDisp`, `Code.KeepBase`, `abi.ExitFrame`'s `KeepBase`), each a
+whole value the code writes both words of, its pointer word with Go's
+write barrier while the collector marks. A call of Go names its cell by
+that slot (`abi.GoCallState`'s `Keep`, the context's `GoKeep`, `abi.NoKeep`
+for none), and Go, the native handlers' bridge and comparison and the
+string and RegExp routines write the answer there, from the context's
+`Stack` (`Context.KeepAt`), before Go readies a frame a native call
+entered with its parameters alone for the interpreter. A level's cells
+are slots of its frame below the stack's top while it runs, which the
+memory meter walks with the stack; once it returns they are stale slots
+past the top, which the stack's sweeps clear as any frame's are, rather
+than words of a context Go cleared at each run's end.
+
 An interval whose uses but frame states' are all behind the new interval's
 start, each in its own block, none past a call that saves the registers nor
 by a call that reads its operands again after Go had the registers
@@ -4018,7 +4036,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `Locals`, `Stack`, `Upvalues`, `This`, `Consts` | The frame: its first slot, its first operand past the window, its captured bindings' cells, its receiver, and constants native code compares and loads. |
 | `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetFrom`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
 | `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, room for `abi.MaxRecords` (256). |
-| `SpillTemp`, `Keep`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, the references the code keeps where the collector sees them (`abi.MaxKeeps`, 256), and the registers a shared routine saves. Spill slots are the frame's (see Spill slots). |
+| `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers a shared routine saves. Spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
 | `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee or describes an inlined frame (`LiveCall`, `LiveInline`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |
@@ -4088,8 +4106,10 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   compiled Go does, and while the collector marks is made with Go's barrier
   (see [The write barrier and the marking
   rule](#the-write-barrier-and-the-marking-rule)).
-- References it must keep across calls of Go are kept in the context
-  (`Context.Keep`), where the collector sees them.
+- References it must keep across calls of Go are kept in its keep cells,
+  slots of its frame past its spill slots (mir's `keepDisp`,
+  `Context.KeepAt`), where the collector sees them as it sees the frame's
+  other slots.
 - A reference read from an object's cell keeps its pointer word there, so
   the object must stay reachable while the reference is used: it is the
   cell's holder (`ssa.Value.Holder`), and so on up to a frame's slot,

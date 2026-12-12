@@ -261,6 +261,12 @@ func (f *exitFrame) dstSlot(i int32) unsafe.Pointer {
 	return f.slot(i)
 }
 
+// keep is the address of the keep cell at slot n past the frame's
+// operands' first (mir's keepSlot), where the exit left them.
+func (f *exitFrame) keep(n int32) unsafe.Pointer {
+	return f.addr(abi.ExitAddr{Base: abi.ExitInStack, Off: n * f.enc.ValueSize})
+}
+
 func (f *exitFrame) num(p unsafe.Pointer) uint64 {
 	return *(*uint64)(unsafe.Add(p, int(f.enc.NumOffset)))
 }
@@ -317,9 +323,10 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	case abi.ExitSlotWord:
 		return f.num(f.slot(l.N))
 	case abi.ExitKeepAddr:
-		return uint64(uintptr(unsafe.Pointer(ctx.KeepAt(int(l.N)))))
+		// The keep cell, a slot of the frame past its operands' first.
+		return uint64(uintptr(f.keep(l.N)))
 	case abi.ExitKeepWord:
-		return ctx.KeepAt(int(l.N)).Num
+		return f.num(f.keep(l.N))
 	}
 	return 0
 }
@@ -576,10 +583,11 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 	})
 	s.keepSources = srcs
 	for _, k := range h.DeadKeeps {
-		if int(k) >= abi.MaxKeeps || ctx.KeepAt(int(k)).Ref == nil || slices.Contains(srcs, uintptr(unsafe.Pointer(ctx.KeepAt(int(k))))) {
+		cell := ctx.KeepAt(int(d.Frame.KeepBase) + int(k))
+		if int(k) >= abi.MaxKeeps || cell.Ref == nil || slices.Contains(srcs, uintptr(unsafe.Pointer(cell))) {
 			continue
 		}
-		*ctx.KeepAt(int(k)) = abi.Slot{}
+		*cell = abi.Slot{}
 		emptied++
 	}
 	return emptied

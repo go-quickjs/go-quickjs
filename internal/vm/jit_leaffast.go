@@ -68,7 +68,7 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	}
 	ok := false
 	switch op := ssa.GoOp(ctx.GoOp & 0xff); {
-	case r == nil || ctx.GoKeep >= abi.MaxKeeps || r.jitTest.goCallWork != nil:
+	case r == nil || ctx.GoKeep == abi.NoKeep || r.jitTest.goCallWork != nil:
 		ok = jitHostCall(ctx)
 	case op == ssa.GoAppend:
 		// A loop's string builder's s += x, the most frequent of them in

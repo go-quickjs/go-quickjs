@@ -32,7 +32,7 @@ func (e *emitter) emitCopyBytes() {
 	m.JmpReg(r8)
 }
 
-// emitStoreKeepStr stores Str(strReg) into ctx.Keep[st.Keep] via storePtr.
+// emitStoreKeepStr stores Str(strReg) into the call's keep cell via storePtr.
 // Preserves rRX; clobbers all other vregs.
 func (e *emitter) emitStoreKeepStr(strReg vreg) {
 	m := e.m
@@ -41,7 +41,7 @@ func (e *emitter) emitStoreKeepStr(strReg vreg) {
 	m.Load(r3, rRX, e.offRxSaveSt)
 	m.Load(r3, r3, e.offStKeep)
 	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Lea(r0, r2, e.offCtxKeep)
+	m.Load(r0, r2, e.offCtxStack)
 	m.Op(aluAdd, r0, r3, true)
 	m.MovImm(r4, e.stringBits)
 	m.Store(r0, 0, r4)
@@ -1767,7 +1767,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Lea(r7, r5, e.offPoolObjects)
 	m.LoadIdx64(r9, r7, r6) // r9 = out (*String)
 	m.Store(rRX, e.offRxSaveArr, r9)
-	// Root out in ctx.Keep[st.Keep] BEFORE clearing pool.Objects[cnt].
+	// Root out in the call's keep cell BEFORE clearing pool.Objects[cnt].
 	e.emitStoreKeepStr(r9)
 	m.Load(r3, rRX, e.offRxSaveStt)
 	m.ImulImm(r4, r3, e.sizePool)
@@ -1794,7 +1794,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluTest, r9, r9, true)
 	m.Jcc(condE, e.bail)
 	m.Store(rRX, e.offRxSaveArr, r9)
-	// Root out in ctx.Keep[st.Keep] BEFORE clearing rx.saveOut.
+	// Root out in the call's keep cell BEFORE clearing rx.saveOut.
 	e.emitStoreKeepStr(r9)
 	m.Lea(r0, rRX, e.offRxSaveOut)
 	m.MovImm(r1, 0)

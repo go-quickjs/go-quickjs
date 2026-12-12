@@ -1499,8 +1499,10 @@ func (g *nativeGen) jitBack() {
 	a.Load(R8, RDX, abi.OffGoState)
 	a.Load(R8, R8, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
 	a.ShiftImm(Shl, R8, 4, true)
-	a.Lea(RAX, R8, abi.OffKeep)
-	a.Op(Add, RAX, RDX, true)
+	// The call's keep cell: the frame's slot Keep past the operands' first
+	// (abi.Context.KeepAt).
+	a.MovRR(RAX, R8)
+	a.AddMem(RAX, RDX, abi.OffStack)
 	a.Load(RCX, RDI, scr(sV0))
 	a.Store(RAX, 0, RCX)
 	a.Lea(RAX, RAX, 8)

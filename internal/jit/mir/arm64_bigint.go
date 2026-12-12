@@ -325,20 +325,20 @@ func a64CmpCond(op ir.Operator, unsigned bool) arm64.Cond {
 // bigRebox is amd64's: its number word in A, which it returns.
 func (c *a64Compiler) bigRebox(v *ssa.Value) arm64.Reg {
 	box := v.Args[1]
-	at := abi.OffKeep + int32(box.Index)*int32(c.enc.ValueSize)
+	at := c.keepDisp(box.Index)
 	slow, done := c.a.NewLabel(), c.a.NewLabel()
 	c.bigBoxWords(box)
 	c.a.FMovToF(a64F0, a64A)
 	c.movImm(a64B, c.enc.WriteBarrier)
 	c.a.LoadU8(a64B, a64B, 0)
 	c.a.Cbnz(a64B, slow, false)
-	c.a.Store(a64Ctx, at+c.enc.RefOffset, a64C)
-	c.a.Store(a64Ctx, at+c.enc.NumOffset, a64A)
+	c.a.Store(c.kvr(), at+c.enc.RefOffset, a64C)
+	c.a.Store(c.kvr(), at+c.enc.NumOffset, a64A)
 	c.a.B(done)
 	c.a.Bind(slow)
-	c.a.AddImm(a64A, a64Ctx, int64(at), true)
+	c.a.AddImm(a64A, c.kvr(), int64(at), true)
 	c.valueStore()
-	c.a.Load(a64A, a64Ctx, at+c.enc.NumOffset)
+	c.a.Load(a64A, c.kvr(), at+c.enc.NumOffset)
 	c.a.Bind(done)
 	return a64A
 }

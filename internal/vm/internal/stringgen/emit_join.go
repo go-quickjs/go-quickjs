@@ -720,7 +720,7 @@ func (e *emitter) emitRoutineArrayJoin() {
 	m.OpImm(aluAnd, r2, 1, false)
 	m.Store8(r10, e.offStrEndsHigh, r2)
 
-	// Root out in ctx.Keep[st.Keep] first!
+	// Root out in ctx.KeepAt(st.Keep) first!
 	e.emitStoreKeepResult(r10)
 
 	// Pop strPools[cls] or clear ss.joinOut via storeRef.

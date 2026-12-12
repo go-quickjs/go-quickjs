@@ -2133,7 +2133,7 @@ func init() {
 // the script's code, which is the interpreter's then.
 func jitHostCall(ctx *abi.Context) bool {
 	r := (*Runtime)(ctx.Host)
-	if r == nil || ctx.GoKeep >= abi.MaxKeeps {
+	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
 	if r.jit.bridged != 0 {
