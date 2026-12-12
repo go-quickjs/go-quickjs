@@ -146,7 +146,8 @@ func TestMirForwardingCalls(t *testing.T) {
 	}
 }
 
-// readsArgc reports whether code loads the context's Argc.
+// readsArgc reports whether code loads the level's root argument count
+// (InWords.RootArgc) or context Argc.
 func readsArgc(arch string, code []byte) bool {
 	switch arch {
 	case "amd64":
@@ -155,8 +156,13 @@ func readsArgc(arch string, code []byte) bool {
 			if err != nil {
 				return false
 			}
-			if in.Op == x86asm.MOV && ctxMem(in, 1, abi.OffArgc) {
-				return true
+			if in.Op == x86asm.MOV {
+				if ctxMem(in, 1, abi.OffArgc) {
+					return true
+				}
+				if m, ok := in.Args[1].(x86asm.Mem); ok && m.Disp == int64(abi.OffInRootArgc) {
+					return true
+				}
 			}
 			pc += in.Len
 		}
@@ -166,8 +172,11 @@ func readsArgc(arch string, code []byte) bool {
 			if err != nil {
 				return false
 			}
-			if in.Op == arm64asm.LDR && strings.HasSuffix(in.String(), fmt.Sprintf("[X0,#%d]", abi.OffArgc)) {
-				return true
+			if in.Op == arm64asm.LDR {
+				s := in.String()
+				if strings.HasSuffix(s, fmt.Sprintf("[X0,#%d]", abi.OffArgc)) || strings.HasSuffix(s, fmt.Sprintf(",#%d]", abi.OffInRootArgc)) {
+					return true
+				}
 			}
 		}
 	}

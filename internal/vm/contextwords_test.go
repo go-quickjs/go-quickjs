@@ -13,11 +13,11 @@ import (
 // contextWordFields are abi.Context's arrays of words the collector does
 // not scan (abi.GoArg's Ref is a uintptr, the registers raw words), which
 // may name objects freed since they were written.
-var contextWordFields = []string{".GoArgs", ".Args", ".Regs", ".XRegs", ".Record"}
+var contextWordFields = []string{".GoArgs", ".Args", ".RootArgs", ".Regs", ".XRegs", ".Record"}
 
 // contextWordViews are the functions that may view those words as values,
-// to be read only (jitGoArgsView, jitArgsView).
-var contextWordViews = map[string]bool{"jitGoArgsView": true, "jitArgsView": true}
+// to be read only (jitGoArgsView, jitArgsView, jitRootArgsView).
+var contextWordViews = map[string]bool{"jitGoArgsView": true, "jitArgsView": true, "jitRootArgsView": true}
 
 // contextWordStores lists, in the Go source src, each conversion of
 // abi.Context's unscanned words (contextWordFields) to a type that holds

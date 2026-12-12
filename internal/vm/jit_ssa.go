@@ -3735,6 +3735,12 @@ func jitArgsView(ctx *abi.Context, n int) []Value {
 	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.Args[0])), n)
 }
 
+// jitRootArgsView is the first n of ctx.In's RootArgs, the run's Go-entered
+// root level's arguments, as values in place, to be read and never written.
+func jitRootArgsView(ctx *abi.Context, n int) []Value {
+	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.In.RootArgs[0])), n)
+}
+
 // jitInlineLeft counts an exit from the callee inlined at pc, or from its
 // call's checks: after jitInlineExits the call is not inlined but made
 // natively, if the callee's code allows it, and the code is compiled
@@ -6747,6 +6753,9 @@ func jitFrameCallee(fn *bytecode.Function) bool { return fn.FrameCallee }
 func (r *Runtime) jitContextArgs(c *abi.Context) []Value {
 	if args, ok := r.jitArgArea(c); ok {
 		return args
+	}
+	if jitLevelOf(c).Live() == 0 && c.ViewOf == nil && c.In != nil {
+		return jitRootArgsView(c, min(int(c.In.RootArgc), len(c.In.RootArgs)))
 	}
 	return jitArgsView(c, min(int(c.Argc), len(c.Args)))
 }

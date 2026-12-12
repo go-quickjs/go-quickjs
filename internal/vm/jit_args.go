@@ -374,13 +374,28 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 	s := r.jit
 	f, c := run.f, run.c
 	var args []Value
-	switch {
-	case ctx.Argc <= uint64(len(ctx.Args)):
-		args = r.jitContextArgs(ctx)
-	case f.args != nil && len(f.args) == int(ctx.Argc):
-		args = f.args
-	default:
-		return false
+	if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == nil {
+		if in := ctx.In; in != nil {
+			switch {
+			case in.RootArgc <= uint64(len(in.RootArgs)):
+				args = jitRootArgsView(ctx, int(in.RootArgc))
+			case f.args != nil && len(f.args) == int(in.RootArgc):
+				args = f.args
+			default:
+				return false
+			}
+		} else {
+			return false
+		}
+	} else {
+		switch {
+		case ctx.Argc <= uint64(len(ctx.Args)):
+			args = r.jitContextArgs(ctx)
+		case f.args != nil && len(f.args) == int(ctx.Argc):
+			args = f.args
+		default:
+			return false
+		}
 	}
 	target, this := jitGoArg(ctx, 0), jitGoArg(ctx, 2)
 	if run.e != nil && run.e.life != nil {

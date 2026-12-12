@@ -3003,7 +3003,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// The frame's arguments, which its context holds but where Go
 		// entered the code with more than it has room for
 		// (abi.MaxGoArgs): Go makes that call, from the frame's.
-		c.a.Load(scratchB, c.ownBase(abi.LevelArgc), c.ownDisp(abi.LevelArgc, abi.OffArgc))
+		c.loadOwnArgc(scratchB)
 		c.a.OpImm(amd64.Cmp, scratchB, abi.MaxGoArgs, true)
 		if generic {
 			c.a.Jcc(amd64.CondA, goCall())
@@ -9627,15 +9627,29 @@ func (c *compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx amd64.Reg) {
 	}
 }
 
+// loadOwnArgc loads the current level's argument count into dst: from its
+// frame header when laid there (LevelArgc), or from the run's InWords
+// (RootArgc) for a Go-entered root level without LevelArgc.
+func (c *compiler) loadOwnArgc(dst amd64.Reg) {
+	if c.header[abi.LevelArgc] >= 0 {
+		c.a.Load(dst, c.kvr(), c.hvo(abi.LevelArgc))
+		return
+	}
+	c.a.Load(dst, regCtx, abi.OffIn)
+	c.a.Load(dst, dst, abi.OffInRootArgc)
+}
+
 // ownArgs loads into n how many arguments the level's call gave it, and
 // into scratchA where the first of them is, the rest 16 bytes apart, each
 // a value's words: a native call's level's, in its frame's argument area
 // past its registers (argsEntry), its count in its header; a level Go
-// entered, in its context's Args (the VM's jitForwardEntry).
+// entered, in its InWords' RootArgs (the VM's jitForwardEntry), separate
+// from Context.Args which native calls in the run share as a transit buffer.
 func (c *compiler) ownArgs(n amd64.Reg) {
 	if c.header[abi.LevelArgc] < 0 {
-		c.a.Load(n, regCtx, abi.OffArgc)
-		c.a.Lea(scratchA, regCtx, abi.OffArgs)
+		c.a.Load(scratchA, regCtx, abi.OffIn)
+		c.a.Load(n, scratchA, abi.OffInRootArgc)
+		c.a.Lea(scratchA, scratchA, abi.OffInRootArgs)
 		return
 	}
 	entered, have := c.a.NewLabel(), c.a.NewLabel()
@@ -9645,8 +9659,9 @@ func (c *compiler) ownArgs(n amd64.Reg) {
 	c.a.Lea(scratchA, regLocals, int32(c.callRegs())*c.enc.ValueSize)
 	c.a.Jmp(have)
 	c.a.Bind(entered)
-	c.a.Load(n, regCtx, abi.OffArgc)
-	c.a.Lea(scratchA, regCtx, abi.OffArgs)
+	c.a.Load(scratchA, regCtx, abi.OffIn)
+	c.a.Load(n, scratchA, abi.OffInRootArgc)
+	c.a.Lea(scratchA, scratchA, abi.OffInRootArgs)
 	c.a.Bind(have)
 }
 

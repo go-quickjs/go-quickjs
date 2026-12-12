@@ -6790,7 +6790,7 @@ context's otherwise; amd64.go, arm64 alike):
 | instance | callSetupSite, windowSuper (LevelInstance) | header: super() only, a derived constructor's |
 | function | superGuards (LevelFunction) | header: a derived constructor's |
 | tail frame, frame's this | tailDeep (LevelTailFrame, LevelFrameThis) | header, under hdrTailsSelf |
-| argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry; a level Go entered reads the Args Go's entry wrote (ownArgs) |
+| argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry; a level Go entered reads `InWords.RootArgc`/`RootArgs` written by `jitForwardEntry` (ownArgs, loadOwnArgc), separate from `Context.Argc`/`Args` which native calls share as a transit buffer |
 | upvalues, cells, closure, loop, depth | everywhere | header words only |
 | a generator's sent value, entry | genFrame, genCall | the context, at the step's entry, before any call |
 | a callee's this (CallThis) | windowSetup, windowForward, callSetupGen | written by the caller just before the call, read at entry |

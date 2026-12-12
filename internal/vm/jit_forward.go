@@ -25,12 +25,13 @@ import (
 // calls made by Go, from the frame's; and their words, as the context
 // holds them. The frame keeps them alive while the code runs.
 func jitForwardEntry(ctx *abi.Context, args []Value) {
-	ctx.Argc = uint64(len(args))
-	if len(args) > len(ctx.Args) {
+	in := ctx.In
+	in.RootArgc = uint64(len(args))
+	if len(args) > len(in.RootArgs) {
 		return
 	}
 	for i := range args {
-		ctx.Args[i] = *(*abi.GoArg)(unsafe.Pointer(&args[i]))
+		in.RootArgs[i] = *(*abi.GoArg)(unsafe.Pointer(&args[i]))
 	}
 }
 
@@ -86,10 +87,11 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 							*jitGoKept(ctx) = Obj(r.newArrayFrom(args))
 							return true
 						} else if slot.ref == unsafe.Pointer(&jitNoArgArea) {
-							if ctx.Argc > uint64(len(ctx.Args)) {
+							in := ctx.In
+							if in == nil || in.RootArgc > uint64(len(in.RootArgs)) {
 								return false
 							}
-							args = jitArgsView(ctx, int(ctx.Argc))
+							args = jitRootArgsView(ctx, int(in.RootArgc))
 							if len(args) == 1 && args[0].IsNumber() {
 								return false
 							}
@@ -117,6 +119,12 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 		}
 		at := i + int(f.CallRegs)
 		args = r.stack[at : at+n : at+n]
+	} else if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == nil {
+		in := ctx.In
+		if in == nil || in.RootArgc > uint64(len(in.RootArgs)) {
+			return false
+		}
+		args = jitRootArgsView(ctx, int(in.RootArgc))
 	} else {
 		if ctx.Argc > uint64(len(ctx.Args)) {
 			return false

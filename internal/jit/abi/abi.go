@@ -986,6 +986,12 @@ type InWords struct {
 	// before it laid the interpreter's frame over them (KeptDisp, Go's
 	// jit.KeepHeader).
 	Kept HeaderKept
+	// RootArgc and RootArgs hold the arguments of the run's own root level
+	// entered by Go (the VM's jitForwardEntry), separate from Context.Argc
+	// and Context.Args which native calls in the run share as a transit
+	// buffer to each callee's callEntry/tailEntry.
+	RootArgc uint64
+	RootArgs [MaxGoArgs]GoArg
 }
 
 // HeaderKept is a level's header words kept apart from its frame (InWords'
@@ -1989,8 +1995,10 @@ var (
 	OffGenCursor    = int32(unsafe.Offsetof(Context{}.GenCursor))
 	OffGenEntry     = int32(unsafe.Offsetof(Context{}.GenEntry))
 
-	OffArgc = int32(unsafe.Offsetof(Context{}.Argc))
-	OffArgs = int32(unsafe.Offsetof(Context{}.Args))
+	OffArgc       = int32(unsafe.Offsetof(Context{}.Argc))
+	OffArgs       = int32(unsafe.Offsetof(Context{}.Args))
+	OffInRootArgc = int32(unsafe.Offsetof(InWords{}.RootArgc))
+	OffInRootArgs = int32(unsafe.Offsetof(InWords{}.RootArgs))
 
 	OffGenSent  = int32(unsafe.Offsetof(Context{}.GenSent))
 	OffRecordAt = int32(unsafe.Offsetof(Context{}.RecordAt))

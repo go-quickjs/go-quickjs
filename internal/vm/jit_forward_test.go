@@ -394,3 +394,73 @@ func TestJITForwardersInlined(t *testing.T) {
 		}
 	}
 }
+
+// Regression test: a root-level forwarder entered by Go must not lose its own
+// arguments when it makes a native call to a FrameArgs callee (which shares
+// Context.Args/Context.Argc as a transit buffer to the callee's callEntry).
+// Exercises both fn.apply(this, arguments) (mir's ownArgs) and
+// Array.apply(null, arguments) (jitForwardPlain), idle and while marking.
+func TestJITForwardRootSurvivesFrameArgsCallee(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	function flag(o, k, v) {
+		if (arguments.length >= 3) {
+			o[k] = v;
+			return o;
+		}
+		return o[k];
+	}
+	function target(prop, val) {
+		return this.tag + ":" + prop + ":" + val;
+	}
+	function methodWrapper() {
+		flag(this, "ssfi", methodWrapper);
+		return target.apply(this, arguments);
+	}
+	function arrayWrapper() {
+		flag(this, "ssfi", arrayWrapper);
+		var a = Array.apply(null, arguments);
+		return this.tag + ":" + a.join(",");
+	}
+	function hostWrapper() {
+		flag(this, "ssfi", hostWrapper);
+		return String.fromCharCode.apply(null, arguments);
+	}
+	var holder = { tag: "ok", ssfi: null };
+	function warm() {
+		var s = 0;
+		for (var i = 0; i < 600; i++) {
+			flag(holder, "k", i);
+			target.call(holder, "a", i);
+			if (methodWrapper.call(holder, "len", i) !== "ok:len:" + i) throw new Error("bad methodWrapper " + i);
+			if (arrayWrapper.call(holder, "x", i) !== "ok:x," + i) throw new Error("bad arrayWrapper " + i);
+			if (hostWrapper.call(holder, 65, 66) !== "AB") throw new Error("bad hostWrapper " + i);
+			s += i;
+		}
+		return s;
+	}
+	`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, src)
+			// Warm flag, target, methodWrapper, arrayWrapper, and hostWrapper to
+			// optimized code, then invoke each directly as a Go-entered root.
+			both.agree(t, "warm()")
+			for i := 0; i < 600; i++ {
+				both.agree(t, fmt.Sprintf(`methodWrapper.call(holder, "prop", %d)`, i))
+				both.agree(t, fmt.Sprintf(`arrayWrapper.call(holder, "p", %d, "q")`, i))
+				both.agree(t, `hostWrapper.call(holder, 65, 66, 67)`)
+			}
+			// Also test > MaxGoArgs (18 args) on a Go-entered root after flag().
+			both.agree(t, `arrayWrapper.call(holder, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18)`)
+			both.agree(t, `hostWrapper.call(holder, 65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82)`)
+		})
+	}
+}

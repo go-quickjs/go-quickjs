@@ -5633,7 +5633,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	if site.Forward {
 		// As amd64's: the frame's arguments, past the context's room for
 		// them, Go's.
-		c.a.Load(a64B, c.ownBase(abi.LevelArgc), c.ownDisp(abi.LevelArgc, abi.OffArgc))
+		c.loadOwnArgc(a64B)
 		c.a.CmpImm(a64B, abi.MaxGoArgs, true)
 		if generic {
 			c.a.BCond(arm64.HI, goCall())
@@ -7045,11 +7045,22 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 	c.a.Store(ctx, abi.OffFunction, a)
 }
 
+// loadOwnArgc is amd64's: the current level's argument count into dst.
+func (c *a64Compiler) loadOwnArgc(dst arm64.Reg) {
+	if c.header[abi.LevelArgc] >= 0 {
+		c.a.Load(dst, c.kvr(), c.hvo(abi.LevelArgc))
+		return
+	}
+	c.a.Load(dst, a64Ctx, abi.OffIn)
+	c.a.Load(dst, dst, abi.OffInRootArgc)
+}
+
 // ownArgs is amd64's: the count in n, where the arguments start in A.
 func (c *a64Compiler) ownArgs(n arm64.Reg) {
 	if c.header[abi.LevelArgc] < 0 {
-		c.a.Load(n, a64Ctx, abi.OffArgc)
-		c.a.AddImm(a64A, a64Ctx, int64(abi.OffArgs), true)
+		c.a.Load(a64A, a64Ctx, abi.OffIn)
+		c.a.Load(n, a64A, abi.OffInRootArgc)
+		c.a.AddImm(a64A, a64A, int64(abi.OffInRootArgs), true)
 		return
 	}
 	entered, have := c.a.NewLabel(), c.a.NewLabel()
@@ -7059,8 +7070,9 @@ func (c *a64Compiler) ownArgs(n arm64.Reg) {
 	c.a.AddImm(a64A, a64Locals, int64(c.callRegs())*int64(c.enc.ValueSize), true)
 	c.a.B(have)
 	c.a.Bind(entered)
-	c.a.Load(n, a64Ctx, abi.OffArgc)
-	c.a.AddImm(a64A, a64Ctx, int64(abi.OffArgs), true)
+	c.a.Load(a64A, a64Ctx, abi.OffIn)
+	c.a.Load(n, a64A, abi.OffInRootArgc)
+	c.a.AddImm(a64A, a64A, int64(abi.OffInRootArgs), true)
 	c.a.Bind(have)
 }
 
