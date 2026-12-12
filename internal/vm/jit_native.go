@@ -1326,17 +1326,9 @@ func (s *jitState) regCalledFns() map[*bytecode.Function]bool {
 	if s.ctxTop == 0 {
 		return nil
 	}
-	var fns map[*bytecode.Function]bool
-	for _, c := range s.ssaCtxs {
-		if jitLevelOf(c).Live() != abi.LiveCall {
-			continue
-		}
-		if cl := s.rt.jitCtxClosure(c); cl != nil {
-			if fns == nil {
-				fns = map[*bytecode.Function]bool{}
-			}
-			fns[cl.fn] = true
-		}
+	fns := s.regCalledFnsWalk()
+	if h := s.rt.jitTest.scanCheck; h != nil {
+		h(s.rt, jitScan{kind: jitScanCalledFns, fns: fns})
 	}
 	return fns
 }

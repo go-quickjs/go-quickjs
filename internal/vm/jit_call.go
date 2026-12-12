@@ -3274,13 +3274,11 @@ func (s *jitState) regCalledBelow(e *jitRegEntry, limit int) bool {
 		return false
 	}
 	limit = min(limit, len(s.ssaCtxs))
-	for i := 0; i < limit; i++ {
-		c := s.ssaCtxs[i]
-		if cl := s.rt.jitCtxClosure(c); jitLevelOf(c).Live() == abi.LiveCall && cl != nil && cl.fn == fn {
-			return true
-		}
+	called := s.regCalledBelowWalk(fn, limit)
+	if h := s.rt.jitTest.scanCheck; h != nil {
+		h(s.rt, jitScan{kind: jitScanCalledBelow, e: e, limit: limit, called: called})
 	}
-	return false
+	return called
 }
 
 // regLevelsIn counts the levels of the native calls in the contexts from

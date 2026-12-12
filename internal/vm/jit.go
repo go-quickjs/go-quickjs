@@ -261,6 +261,11 @@ type jitTestConfig struct {
 	// the stack's top, where the handlers find its core: the package's
 	// tests' runtimes'.
 	topCheck func(r *Runtime, ctx *abi.Context)
+	// scanCheck, if set, is given each answer of the scans of the levels
+	// of native calls the walk makes (regCalledBelow, regCalledFns,
+	// jitLazyFrames: jit_walkscan.go), before it is acted on, to check it
+	// against the levels' contexts: the package's tests' runtimes'.
+	scanCheck func(r *Runtime, scan jitScan)
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps

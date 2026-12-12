@@ -245,25 +245,15 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 	if lazy == 0 {
 		return
 	}
-	for _, c := range s.ssaCtxs {
-		if jitLevelOf(c).Live() != abi.LiveCall {
-			continue
-		}
-		back := r.jitCallBack(c)
-		if *back == 0 || !e.code.Contains(*back) {
-			continue
-		}
-		if st := e.code.CallAt(*back); st != nil {
-			// The call's own lazy prefix, by which its record still names
-			// its state (jit's SSACode.CallAt).
-			if at := e.code.Start() + uintptr(st.Lazy); *back != at {
-				*back = at
-				s.lazyPatched++
-			}
-		} else if *back != lazy {
-			*back = lazy
-			s.lazyPatched++
-		}
+	// Each to its call's own lazy prefix, by which its record still names
+	// its state (jit's SSACode.CallAt).
+	ps := r.jitLazyPatches(e, lazy)
+	if h := r.jitTest.scanCheck; h != nil {
+		h(r, jitScan{kind: jitScanLazyFrames, e: e, patches: ps})
+	}
+	for _, p := range ps {
+		*p.at = p.to
+		s.lazyPatched++
 	}
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkPatch)

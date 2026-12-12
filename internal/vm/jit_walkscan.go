@@ -1,0 +1,255 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"math"
+	"slices"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
+
+// The scans of every level of the native calls under way -- which
+// functions they run (regCalledFns, regCalledBelow), which of them return
+// into code made invalid (jitLazyFrames) -- walk the levels by their frame
+// records (jitRegWalk) down from the top of each stretch of them
+// (jitRegLevelTops), as a debugger walks a machine's stack by its return
+// addresses and frame pointers: what each level runs is the code its
+// callee's record returns into, and the top's, what Go knows of it.
+
+// jitRegTop is the top level of a stretch of levels of native calls: the
+// level no callee's record names, from which the walk goes down to the
+// stretch's root. region is its operands' first, window its locals' (its
+// window in the VM's stack), e the code it runs. gen, for a generator's
+// level, is where its return goes: its registers are the generator's own
+// values, with no record below them, so that the walk stops there and the
+// level below it is a top of its own.
+type jitRegTop struct {
+	region, window uintptr
+	e              *jitRegEntry
+	gen            *uintptr
+}
+
+// jitRegLevelTops gives visit the top of each stretch of levels of native
+// calls, from the levels' contexts: a level -- a native call's, or a run's
+// own -- whose next context is no native call's that its record names (a
+// generator's, which has none), and each generator's level.
+func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
+	s := r.jit
+	for i, c := range s.ssaCtxs {
+		lv := jitLevelOf(c)
+		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals())}
+		switch lv.Live() {
+		case abi.LiveCall:
+			cl := r.jitCtxClosure(c)
+			if cl == nil {
+				continue
+			}
+			if t.e = r.jitRegCodeNamed(c); t.e == nil {
+				// Go runs the callee (abi.ExitEnter): the cache's code.
+				t.e = r.jitRegCodeNow(cl)
+			}
+			if cl.fn.Generator {
+				t.gen = &c.ReturnTo
+			}
+		case 0:
+			if i >= len(s.regRuns) || s.regRuns[i].f == nil {
+				continue
+			}
+			t.e = s.regRuns[i].e
+		default:
+			continue
+		}
+		if t.gen == nil {
+			if k := s.calleeCtxOf(i); k < len(s.ssaCtxs) {
+				callee := s.ssaCtxs[k]
+				if cl := r.jitCtxClosure(callee); jitLevelOf(callee).Live() == abi.LiveCall && cl != nil && !cl.fn.Generator {
+					// The callee's record names it.
+					continue
+				}
+			}
+		}
+		if !visit(t) {
+			return
+		}
+	}
+}
+
+// jitScanLevel is a level of a native call, or a run's own (root), as the
+// walk finds it: its operands' first and its window, as its top or its
+// callee's record names them, the code it runs, and where its return goes
+// (back): its frame record's continuation, or a generator's.
+type jitScanLevel struct {
+	region, window uintptr
+	e              *jitRegEntry
+	back           *uintptr
+	root           bool
+}
+
+// jitScanLevels gives visit every level of the native calls under way and
+// of the runs they are made from, each stretch's from its top down, until
+// visit returns false.
+func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
+	roots := r.jit.regRunWindows()
+	r.jitRegLevelTops(func(t jitRegTop) bool {
+		l := jitScanLevel{region: t.region, window: t.window, e: t.e, back: t.gen}
+		for {
+			wb, in := r.jitStackIndex(l.window)
+			if in && l.back == nil {
+				l.back = r.jitRecordBack(uint64(wb))
+				l.root = slices.Contains(roots, wb)
+			}
+			if !visit(l) {
+				return false
+			}
+			if !in || l.root || t.gen != nil {
+				return true
+			}
+			w, ok := r.jitRegWalk(wb)
+			if !ok {
+				return true
+			}
+			if fn := w.e.key.Value(); fn != nil && fn.Generator {
+				// A generator's level, a top of its own.
+				return true
+			}
+			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
+		}
+	})
+}
+
+// jitStackIndex is the index in the VM's stack of the value at addr, and
+// whether addr is one of the stack's values.
+func (r *Runtime) jitStackIndex(addr uintptr) (int, bool) {
+	if len(r.stack) == 0 {
+		return 0, false
+	}
+	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
+	vs := uintptr(jitEncoding.ValueSize)
+	if addr < base || addr >= base+uintptr(len(r.stack))*vs || (addr-base)%vs != 0 {
+		return 0, false
+	}
+	return int((addr - base) / vs), true
+}
+
+// regRunWindows is where the runs under way have their own levels'
+// windows in the VM's stack: few, a run's and those of the runs Go began
+// below it.
+func (s *jitState) regRunWindows() []int {
+	var wbs []int
+	for i := range s.regRuns {
+		if run := &s.regRuns[i]; run.f != nil {
+			wbs = append(wbs, run.wb)
+		}
+	}
+	return wbs
+}
+
+// jitScanLevelAt is where in the VM's stack the level l is, for an order
+// by depth: its window's index, or its operands' first's where its window
+// is a generator's own values.
+func (r *Runtime) jitScanLevelAt(l jitScanLevel) int {
+	if wb, ok := r.jitStackIndex(l.window); ok {
+		return wb
+	}
+	if at, ok := r.jitStackIndex(l.region); ok {
+		return at
+	}
+	return math.MaxInt
+}
+
+// The scans the package's tests check against the contexts
+// (jitTestConfig's scanCheck).
+const (
+	jitScanCalledBelow = iota
+	jitScanCalledFns
+	jitScanLazyFrames
+)
+
+// jitScan is a scan's answer, for the package's tests' check
+// (jitTestConfig's scanCheck): which (jitScanCalledBelow, ...), what it
+// was asked -- e, limit -- and what it found.
+type jitScan struct {
+	kind    int
+	e       *jitRegEntry
+	limit   int
+	called  bool
+	fns     map[*bytecode.Function]bool
+	patches []jitLazyPatch
+}
+
+// jitLazyPatch is a return jitLazyFrames sends to a lazy prefix: the word
+// that says where it goes, and where it goes now.
+type jitLazyPatch struct {
+	at *uintptr
+	to uintptr
+}
+
+// regCalledBelowWalk is regCalledBelow by the walk: a level of a native
+// call, not a run's own, running e's function below the level in context
+// limit (len(ssaCtxs) for every level).
+func (s *jitState) regCalledBelowWalk(fn *bytecode.Function, limit int) bool {
+	r := s.rt
+	bound := math.MaxInt
+	if limit < len(s.ssaCtxs) {
+		if at, ok := r.jitStackIndex(uintptr(jitLevelOf(s.ssaCtxs[limit]).Locals())); ok {
+			bound = at
+		} else {
+			bound = r.jitScanLevelAt(jitScanLevel{region: uintptr(jitLevelOf(s.ssaCtxs[limit]).Stack())})
+		}
+	}
+	found := false
+	r.jitScanLevels(func(l jitScanLevel) bool {
+		if !l.root && l.e != nil && l.e.key.Value() == fn && r.jitScanLevelAt(l) < bound {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// regCalledFnsWalk is regCalledFns by the walk.
+func (s *jitState) regCalledFnsWalk() map[*bytecode.Function]bool {
+	var fns map[*bytecode.Function]bool
+	s.rt.jitScanLevels(func(l jitScanLevel) bool {
+		if l.root || l.e == nil {
+			return true
+		}
+		if fn := l.e.key.Value(); fn != nil {
+			if fns == nil {
+				fns = map[*bytecode.Function]bool{}
+			}
+			fns[fn] = true
+		}
+		return true
+	})
+	return fns
+}
+
+// jitLazyPatches is what jitLazyFrames sends to e's code's lazy prefixes,
+// lazy its lazy exit, by the walk: each level of a native call whose
+// return goes into e's code, to its call's prefix, or to the lazy exit
+// where its return names no call.
+func (r *Runtime) jitLazyPatches(e *jitRegEntry, lazy uintptr) []jitLazyPatch {
+	var ps []jitLazyPatch
+	r.jitScanLevels(func(l jitScanLevel) bool {
+		if l.root || l.back == nil {
+			return true
+		}
+		back := *l.back
+		if back == 0 || !e.code.Contains(back) {
+			return true
+		}
+		to := lazy
+		if st := e.code.CallAt(back); st != nil {
+			to = e.code.Start() + uintptr(st.Lazy)
+		}
+		if back != to {
+			ps = append(ps, jitLazyPatch{l.back, to})
+		}
+		return true
+	})
+	return ps
+}
