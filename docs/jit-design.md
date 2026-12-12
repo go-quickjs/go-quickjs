@@ -3130,17 +3130,42 @@ frame record.
     of Go answered on the React render) and moved neither the render's
     time nor its retired instructions beyond noise -- the walk was a
     small part of the call path.
+  - *Tuned with it:* the landing's later commits take back what the
+    model had cost and more. A call of Go from a native callee reads
+    its level in place, from its records, with no view and no
+    allocation, and finds its description in the context; a callee of
+    no parameters is given its arguments in place; a spill slot's
+    pointer word is cleared where it is stored rather than at each
+    entry; calls in tail position deep in the stack of leaves,
+    Function.prototype.call and generic targets are made natively; a
+    callee learned that way is asked for its compile only while it has
+    no code. Measured against the base on Zen 2 (a Ryzen 5 3600, every
+    placement), with the JIT: the V8 suite 2.2%, Octane 3.7%, Are We
+    Fast Yet 1.7%, the server-side render 6.2% and Web Tooling 9.1%
+    faster (3.0% with its compiles in the background); without it,
+    level; the micro-benchmarks' geometric mean 0.994, then 0.985 with
+    the last two commits' stores, int32 operations, typed loops and
+    pool takes.
   - *Follow-ups:* a frame of a native level kept standing across its
     consecutive calls of Go, which needs a test of when native code has
     left the level; the argument area copied only past the parameter
-    registers where the code does not write them; a native level's calls
-    in tail position deep in the stack made in place rather than left to
-    Go (the tail_call_w exits); the learning order that leaves a few of
-    Web Tooling's functions judged slow once more than the base
+    registers where the code does not write them; the deep tail calls
+    Go still makes (65.5k in a run of Web Tooling's typescript, where
+    the base made 112.6k) made natively, which asking each callee's
+    compile only once does not do: a callee compiled too early is then
+    never compiled again; the learning order that leaves a
+    few of Web Tooling's functions judged slow once more than the base
     (Babel's reassign, TypeScript's isExpressionKind) and calls of Go in
-    Babel's scope crawl; the register allocator's saves phase sizing a
-    call's records twice; a record of inline refusals; esprima's
-    slow-judged state.
+    Babel's scope crawl; records with save slots of their own, so that
+    the register allocator's saves phase no longer sizes a call's
+    records in its loop, where the emitter decides them again (the
+    phase 22% to 125% longer than the base's in Octane's compiles, a
+    compile 0% to 3%; it changes the code made); the register
+    allocator's allocate kept to a frame under 4 KB, or its scan loop
+    in a function of its own: three of its stack slots 4,096 bytes
+    apart alias on Zen 5, which made the scan phase 21% to 55% longer
+    in one build and nothing in the next, with no change to the scan;
+    a record of inline refusals; esprima's slow-judged state.
   A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;
