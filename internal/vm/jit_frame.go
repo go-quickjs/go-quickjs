@@ -165,7 +165,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 			if !c.args {
 				return false
 			}
-			args = unsafe.Slice((*Value)(unsafe.Pointer(&ctx.Args[0])), min(int(ctx.Argc), len(ctx.Args)))
+			args = jitArgsView(ctx, min(int(ctx.Argc), len(ctx.Args)))
 		}
 		v, ok := r.jitArgumentOf(ctx, args, f.cl.fn)
 		if ok {

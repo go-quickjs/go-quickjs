@@ -36,7 +36,7 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 		if form.method {
 			this = jitGoArg(ctx, 1)
 		}
-		args := unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[form.first])), form.argc)
+		args := jitGoArgsView(ctx, form.first, form.argc)
 		var v Value
 		ok := false
 		if form.check != nil {
@@ -174,7 +174,7 @@ func (r *Runtime) jitLeafOf(ctx *abi.Context, op uint64, fn *Object) (Value, boo
 	if first+argc > abi.MaxGoArgs || fd == nil || fd.elemOp == 0 || fd.elemOp >= elemNativeFirst && r.meter != nil {
 		return Undefined, false
 	}
-	return r.jitLeafApply(fd, this, unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[first])), argc))
+	return r.jitLeafApply(fd, this, jitGoArgsView(ctx, first, argc))
 }
 
 // jitStrAppend is an addition the compiler marked, of a string and a string

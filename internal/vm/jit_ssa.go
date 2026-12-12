@@ -3546,6 +3546,25 @@ func jitGoArg(ctx *abi.Context, i int) Value {
 	return *(*Value)(unsafe.Pointer(&ctx.GoArgs[i]))
 }
 
+// jitGoArgsView is n of the operands of the call of Go ctx describes, from
+// the i-th on, as values in place, to be read and never written. A
+// context's GoArgs and Args are words the collector does not scan (GoArg's
+// Ref is a uintptr), which may name objects freed since they were written;
+// a store through a []Value over them runs the write barrier over the old
+// words as pointers, and shading a freed object's corrupts the heap. They
+// are written only as GoArgs (jitForwardEntry, jitViewArgs), and read as
+// values only through this and jitArgsView
+// (TestNoValueStoresIntoContextWords).
+func jitGoArgsView(ctx *abi.Context, i, n int) []Value {
+	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[i])), n)
+}
+
+// jitArgsView is the first n of ctx's Args, a native call's arguments, as
+// values in place, to be read and never written (jitGoArgsView).
+func jitArgsView(ctx *abi.Context, n int) []Value {
+	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.Args[0])), n)
+}
+
 // jitInlineLeft counts an exit from the callee inlined at pc, or from its
 // call's checks: after jitInlineExits the call is not inlined but made
 // natively, if the callee's code allows it, and the code is compiled
@@ -6555,8 +6574,7 @@ func (r *Runtime) jitContextArgs(c *abi.Context) []Value {
 	if args, ok := r.jitArgArea(c); ok {
 		return args
 	}
-	n := min(int(c.Argc), len(c.Args))
-	return unsafe.Slice((*Value)(unsafe.Pointer(&c.Args[0])), n)
+	return jitArgsView(c, min(int(c.Argc), len(c.Args)))
 }
 
 // jitArgArea is the arguments of the level in context c that its code's

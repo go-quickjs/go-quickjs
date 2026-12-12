@@ -183,7 +183,7 @@ func jitSetView(v, run *abi.Context, lv jitViewLevel, st uintptr) {
 func (r *Runtime) jitViewArgs(v *abi.Context) {
 	if args, ok := r.jitArgArea(v); ok {
 		v.Argc = uint64(len(args))
-		copy(unsafe.Slice((*Value)(unsafe.Pointer(&v.Args[0])), len(v.Args)), args)
+		copy(v.Args[:], unsafe.Slice((*abi.GoArg)(unsafe.Pointer(unsafe.SliceData(args))), len(args)))
 	}
 }
 
@@ -484,7 +484,7 @@ func (r *Runtime) jitViewsTop(idx int) int {
 
 // jitViewsGone drops the views of the levels past run's context, which
 // are the levels' no more: each made no level again, for no scan of the
-// contexts to find it.
+// contexts to find it, its arguments' words cleared.
 func (r *Runtime) jitViewsGone(run *abi.Context) {
 	s := r.jit
 	idx := int(jitLevelOf(run).Index())
@@ -496,6 +496,13 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 		if v := s.ssaCtxs[i]; i > idx && v.ViewOf == unsafe.Pointer(run) {
 			jitLevelOf(v).SetLive(0)
 			v.ViewOf = nil
+			// Its arguments and its call's operands, copies of the level's
+			// words the collector does not scan (abi.GoArg's Ref): cleared,
+			// so that no word left in a context names what the collector
+			// frees later (jitGoArgsView).
+			clear(v.Args[:])
+			v.Argc = 0
+			clear(v.GoArgs[:])
 		}
 	}
 	vr.from, vr.top = 0, 0

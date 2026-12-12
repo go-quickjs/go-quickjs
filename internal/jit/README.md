@@ -6613,6 +6613,22 @@ on every holder of each argument keeping it until the mark ends, which no
 reading of all of mir could show (TestJITArgumentAreaShades counts the
 stores).
 
+**Context words.** A context's words the collector does not scan -- Args
+and GoArgs, whose `abi.GoArg` holds its pointer as a `uintptr`, the saved
+registers (Regs, XRegs), the records' words -- are written from Go only
+through pointer-free types (`abi.GoArg`, `uint64`), never through `Value`.
+A store of a `Value` there runs the write barrier over the old words as
+pointers, and those words may be an earlier call's, naming objects the
+collector freed since: a view's arguments copied into its context's Args
+as values shaded freed objects, which the sweep reported as pointers to
+free objects within seconds of a collection-heavy run of a recursion
+through a rest parameter (TestJITViewArgumentsUnderCollection). Go reads
+those words as values only through `jitGoArgsView` and `jitArgsView`, and
+no callee given such a view writes through it;
+TestNoValueStoresIntoContextWords fails on any other conversion of them
+to `Value` in the package, and a view's words are cleared when the view
+goes (`jitViewsGone`).
+
 **The frame record.** A level's call entry writes the interpreter's frame
 record (docs/calls.md, "The frame record") below its window, as V8's
 prologue writes its frame's linkage, in the shape the handlers' records

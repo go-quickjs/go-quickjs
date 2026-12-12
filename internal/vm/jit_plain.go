@@ -202,7 +202,7 @@ func (r *Runtime) jitPlainCall(ctx *abi.Context, in jitInstr, n int) (Value, boo
 	// function's value (leafOps) -- which made Date.now's calls 2.5 times
 	// slower; into the runtime's, a Map's calls paid the collector's write
 	// barrier to clear them.
-	args := unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[first])), argc)
+	args := jitGoArgsView(ctx, first, argc)
 	// Straight to what applies it, past pureElemOp's and collectionOp's
 	// questions, which ask what this has asked (jitLeafOp).
 	switch op := fd.elemOp; {
@@ -455,7 +455,7 @@ func (r *Runtime) jitLeafCall(ctx *abi.Context) bool {
 			// jitLeafGo gives it back.
 			argc := int(st.Op>>abi.GoOpArgcShift) & 0xff
 			r.jitRegExpLeafGive((*abi.ObjectPool)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Give))), fn.Object() == r.regexpTestFn,
-				jitGoArg(ctx, 1), unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[2])), min(argc, abi.MaxGoArgs-2)))
+				jitGoArg(ctx, 1), jitGoArgsView(ctx, 2, min(argc, abi.MaxGoArgs-2)))
 		}
 	}
 	*jitGoKept(ctx) = v

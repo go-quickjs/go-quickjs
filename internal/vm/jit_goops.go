@@ -29,7 +29,7 @@ func (r *Runtime) jitOpPlain(ctx *abi.Context) bool {
 		// does not name.
 		return false
 	}
-	args := unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[0])), n)
+	args := jitGoArgsView(ctx, 0, n)
 	v, ok := r.jitOpFrameless(nil, in, args)
 	if !ok {
 		return false

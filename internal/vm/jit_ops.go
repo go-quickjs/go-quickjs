@@ -590,7 +590,7 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 	if n < 1 || n != jitcompile.GoOperands(in.Op, in.A) {
 		return false
 	}
-	args := unsafe.Slice((*Value)(unsafe.Pointer(&ctx.GoArgs[0])), n)
+	args := jitGoArgsView(ctx, 0, n)
 	v, ok := r.jitOpFrameless(nil, in, args)
 	if !ok {
 		return false
