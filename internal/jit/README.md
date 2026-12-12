@@ -4881,12 +4881,28 @@ code now (`jitRegCodeNow`):
   written to its window (`jit.ExpandCall`), by Go, the answer to the call's
   register or the exception to the level's handlers (`regPending`), on from
   there; and the run's own code goes on after the call the same way
-  (`jitRegStretch`). Go's views of the levels at an exit, and at a call of
-  Go, are the top's and its caller's alone, found by the top's index in
-  its run, which its depth word holds (`abi.LevelDepth`; docs/calls.md,
-  "An optimized level's frame"), the levels below viewed only where Go
-  reads them (`jitLevelViewsWhole`); a view Go cannot make is a panic in
-  the package's tests and counted in production (`jitViewsFailed`).
+  (`jitRegStretch`). Go's views of the levels at an exit are the top's
+  and its caller's alone, found by the top's index in its run, which its
+  depth word holds (`abi.LevelDepth`; docs/calls.md, "An optimized level's
+  frame"), the levels below viewed only where Go reads them
+  (`jitLevelViewsWhole`); a view Go cannot make is a panic in the
+  package's tests and counted in production (`jitViewsFailed`). At a call
+  of Go the run's context holds the words of the level that made it, and
+  Go reads that level from its window, its header and its frame record,
+  with no view: a call of a function or a method, a property's read or
+  write through its site's cache or an instanceof made on the level (vm's
+  `jitRegGoCallFromRun`), an operation on its frame (`jitRegFrameCallee`,
+  its arguments from its frame's argument area, not the context's `Args`,
+  which hold those of whatever call wrote them last), a take of the levels
+  the bridge entered (`jitBridgeOwn`) -- where the call makes no view of
+  them: one that does, or a call of a function, while such levels are
+  under way has its views made before the take, which then reads its
+  level from them, as before; a poll or a call in tail position
+  asks only whether it is the run's own (`jitRegRunCallee`), and every
+  other operation reads its operands alone. Views are made where the
+  records do not reach the level -- a generator's resumption, whose record
+  lies elsewhere, a call made from an inlined frame -- and by the other
+  kinds of call of a function, where Go makes their frames (`jitGoCall`).
   `TestJITExitWorkConstantInDepth` holds an exit to one frame made, and
   four views at most, whatever the depth.
   Where a native loop runs the run's stretch, the levels are frames of
@@ -6771,7 +6787,8 @@ context's otherwise; amd64.go, arm64 alike):
 
 Go reads a level's words for the frames it makes of it the same way:
 new.target from the header (jitLevelNewTarget, for jitRegPushLevel and
-the stand-in jitRegFrameRun makes), a construction's receiver from the
+the stand-in jitRegFrameRun makes, from the level's records where no view
+of it was made, jitRegFrameCallee), a construction's receiver from the
 window's register 1, where every construction's call setup writes it
 (jitRegConstructs), and a callee frame's this from register 1
 (jitCalleeFrame). Read from the run's context, a class's constructor that

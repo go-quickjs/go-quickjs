@@ -49,6 +49,8 @@ func TestJITEntryChecksInlinedRoom(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The contexts past the run's, the views'.
+	regViewsForTest(t)
 	const depth, frames = 10000, 12000
 	rooms := map[string][]string{}
 	jitTestSwitch(t, func(jc *jitTestConfig) {

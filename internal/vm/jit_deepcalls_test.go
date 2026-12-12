@@ -20,6 +20,8 @@ func TestJITCallsPastDeepestContext(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The contexts past the run's, the views'.
+	regViewsForTest(t)
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	setup := `function depth(n, o) { if (n === 0) return o.v; return (depth(n - 1, o) + n * o.v) | 0 }

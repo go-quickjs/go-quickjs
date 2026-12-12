@@ -28,6 +28,17 @@ function half(n, k) { if (n == k) { try { return thrower(k) } catch (e) { return
 function stackAt(n) { return n == 0 ? new Error("deep").stack : stackAt(n - 1) }
 `
 
+// regViewsForTest has the runtimes t makes from now on, and those it and
+// its parents made, make a view of the calling level at every call of Go,
+// as the view checks' lane does (jitViewChecksLane): the contexts past a
+// run's then grow with its levels' depth, chunk after chunk, which the
+// tests of the contexts' growth and shrinking look at. Without it a run's
+// levels are read from their frame records and take no context each.
+func regViewsForTest(t *testing.T) {
+	t.Helper()
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.noForcedViews = false })
+}
+
 // regDeepRuntimes is regNativeRuntimes for regDeepSrc, both runtimes
 // allowing frames deeper than the default limit, as Config.MaxCallDepth
 // does.
@@ -102,6 +113,8 @@ func TestJITRegDeepRecursion(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The contexts past the run's, the views'.
+	regViewsForTest(t)
 	const depth, frames = 10000, 12000
 	regDeepMarking(t, func(t *testing.T) {
 		rts := regDeepRuntimes(t, frames)
@@ -196,6 +209,44 @@ func TestJITRegDeepRecursion(t *testing.T) {
 	})
 }
 
+// TestJITRecursionTakesNoContexts runs regDeepSrc's sum 10,000 deep with
+// no view made but where a call of Go reads its level: its levels are
+// read from their frame records, and the recursion runs natively at every
+// level in the contexts a runtime makes at first, where each level had
+// taken a context of its own, 12,002 of them to the frames' limit, for
+// the views the calls of Go made of it. The collector idle and marking.
+func TestJITRecursionTakesNoContexts(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// Serial: its marking half runs collections without end, the
+	// process's (regDeepMarking).
+	// Calls of Go as production makes them, in the view checks' lane too.
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.noForcedViews, jc.topCheck = true, nil })
+	const depth, frames = 10000, 12000
+	regDeepMarking(t, func(t *testing.T) {
+		rts := regDeepRuntimes(t, frames)
+		r := rts[0]
+		regDeepCall(t, rts, "sum", Float(depth))
+		before := r.RegNativeStats()
+		for range 3 {
+			if got := regDeepCall(t, rts, "sum", Float(depth)); got != "50005000" {
+				t.Fatalf("sum(%d) = %s, want 50005000", depth, got)
+			}
+		}
+		after := r.RegNativeStats()
+		if n := after.Entries - before.Entries; n != 3 {
+			t.Errorf("%d entries into native code for 3 sums, want 3", n)
+		}
+		if n := after.Unwound - before.Unwound; n != 0 {
+			t.Errorf("Go finished %d levels of sum", n)
+		}
+		if n := len(r.jit.ssaCtxs); n > jitContexts {
+			t.Errorf("%d contexts for a recursion %d deep, want the first %d", n, depth, jitContexts)
+		}
+	})
+}
+
 // TestJITRegShrinkKeepsRunning gives back contexts while native code runs
 // below Go: a recursion of native calls calls Go at its bottom, from where
 // script looks at the contexts (jitShrinkContexts); those its levels run
@@ -206,6 +257,8 @@ func TestJITRegShrinkKeepsRunning(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The contexts past the run's, the views'.
+	regViewsForTest(t)
 	const src = `
 function down(n) { return n == 0 ? look() : down(n - 1) + 1 }
 function deep(n) { return n == 0 ? 0 : deep(n - 1) + 1 }

@@ -5968,7 +5968,10 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
-	if jitLevelOf(ctx).Live() != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || s.inFlight() || r.interruptCounter <= 1 {
+	if jitLevelOf(ctx).Live() != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || s.inFlight() || r.interruptCounter <= 1 ||
+		r.jitRegRunCallee(ctx) {
+		// The run's own frame alone: not a native callee's, whose words
+		// the run's context holds at a call of Go (jitRegRunCallee).
 		return false
 	}
 	run := &s.regRuns[idx]

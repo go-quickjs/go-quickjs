@@ -6481,6 +6481,8 @@ func TestJITSSAContextsGrow(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// The contexts past the run's, the views'.
+	regViewsForTest(t)
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	setup := `function depth(n){if(n===0)return 0;return (depth(n-1)+n)|0}

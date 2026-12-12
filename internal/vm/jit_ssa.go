@@ -2142,16 +2142,28 @@ func jitHostCall(ctx *abi.Context) bool {
 	// native callee's window starts there, its caller's core below that.
 	// What Go ran for the call may have moved it: a poll's work, the
 	// levels the bridge entered taken over (jitBridgeTake).
-	// The level that called: a native callee's view where it is one
-	// (jitLevelViews), whose call's words Go reads there and writes back.
+	top := r.stackTop
+	// Levels the handlers' bridge entered, Go's first (jitBridgeTake): from
+	// the frame records, writing no context, the run they make the one the
+	// call is of. Where the records did not reach them, the take made the
+	// levels' views, and the top's words are its view's.
 	v := ctx
-	if r.jit.bridged != 0 || !r.jitTest.noForcedViews && (r.jitTest.topCheck != nil || r.jitTest.walkCheck != nil) || jitHostNeedsView(ctx) {
+	if r.jit.bridged != 0 {
+		r.jitBridgeTakeAll(ctx)
+		if r.jitRunViewsStand(ctx) {
+			v = r.jitTopView(ctx)
+		}
+	}
+	// The level that called, whose words the run's context holds: no view
+	// of any level is made, but where the call reads the level and the
+	// records do not reach it (jitHostNeedsView), or where the view checks
+	// of the package's tests read the views (QJS_TEST_VIEWCHECKS).
+	if v == ctx && (!r.jitTest.noForcedViews && (r.jitTest.topCheck != nil || r.jitTest.walkCheck != nil) || r.jitHostNeedsView(ctx)) {
 		v = r.jitTopView(ctx)
 	}
 	if h := r.jitTest.topCheck; h != nil {
 		h(r, v)
 	}
-	top := r.stackTop
 	ok := r.jitHostCallOf(v)
 	if ok {
 		r.stackTop = top
@@ -2165,29 +2177,49 @@ func jitHostCall(ctx *abi.Context) bool {
 	return ok
 }
 
-// jitHostNeedsView reports whether the call of Go ctx describes reads the
-// level that made it -- its index, its frame, its arguments, its call's
-// state, its code's learning -- which Go then reads in the level's view
-// (jitTopView): every operation but those of operands alone, whose answer
-// is written to the call's keep cell or operands. A call of a function
-// makes the view itself where it makes frames (jitGoCall, jitGoCallPlain).
-func jitHostNeedsView(ctx *abi.Context) bool {
+// jitHostNeedsView reports whether the call of Go ctx describes is made in
+// the view of the level that made it (jitTopView), where the run's
+// context ctx holds the level's words. The operations on the level's frame
+// (GoHost, GoArgument, GoCells, GoClosure, GoClose) read it: a native
+// callee's from its window, its header and its frame record
+// (jitRegFrameCallee), but a generator's, whose record lies elsewhere, in
+// its view. A poll and a call in tail position ask only whether the level
+// is the run's own (jitRegRunCallee). Every other operation reads its
+// operands alone, writing its answer to the call's keep cell or operands
+// -- or, learning, into the code that made it, which the context names by
+// its id (jitRegCtxEntry) -- or makes what views it needs itself (jitGoCall,
+// jitGoCallPlain). A context that is not its run's own, resumed natively
+// in place (jitResumeIn), has its view made, as before.
+func (r *Runtime) jitHostNeedsView(ctx *abi.Context) bool {
 	switch ssa.GoOp(ctx.GoOp & 0xff) {
-	case ssa.GoCall, ssa.GoLeaf, ssa.GoAdd, ssa.GoArith, ssa.GoCompare, ssa.GoAppend, ssa.GoConcat, ssa.GoRefill,
-		ssa.GoIterResult, ssa.GoNewArray, ssa.GoElemCell, ssa.GoStringAbsent, ssa.GoIndexOf,
-		ssa.GoKeyedWrite, ssa.GoBigString, ssa.GoIndex, ssa.GoHas, ssa.GoDelete, ssa.GoDeleteStrict,
-		ssa.GoElemWrite, ssa.GoEqual, ssa.GoNumber, ssa.GoCharCode, ssa.GoTypedRead:
+	case ssa.GoHost, ssa.GoArgument, ssa.GoCells, ssa.GoClosure, ssa.GoClose, ssa.GoPoll, ssa.GoTailTo:
+	default:
 		return false
 	}
-	return true
+	s := r.jit
+	idx := int(jitLevelOf(ctx).Index())
+	if jitLevelOf(ctx).Live() != 0 || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+		return true
+	}
+	if op := ssa.GoOp(ctx.GoOp & 0xff); op == ssa.GoPoll || op == ssa.GoTailTo || !r.jitRegRunCallee(ctx) {
+		return false
+	}
+	var l jitRegLevel
+	_, _, ok := r.jitRegRunTop(ctx, idx, &l)
+	return !ok
+}
+
+// jitRunViewsStand reports whether views of the levels of the run whose
+// context is ctx stand: made by a take of a level the handlers' bridge
+// entered that its frame records did not reach (jitBridgeTake), the run's
+// context its own level's words again, the top's in its view.
+func (r *Runtime) jitRunViewsStand(ctx *abi.Context) bool {
+	idx := int(jitLevelOf(ctx).Index())
+	return idx < len(r.jit.ssaCtxs) && r.jit.ssaCtxs[idx] == ctx && r.jitViewsTop(idx) > idx
 }
 
 // jitHostCallOf is jitHostCall's work, for runtime r.
 func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
-	if r.jit.bridged != 0 {
-		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
-		r.jitBridgeTakeAll(ctx)
-	}
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkGoCall)
 	}
@@ -2212,7 +2244,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			// Register code's, whose frame is its window, not the stack
 			// form's frame these read (jit_frame.go).
 			r.jit.frameOps++
-			if jitLevelOf(ctx).Live() == abi.LiveCall {
+			if jitLevelOf(ctx).Live() == abi.LiveCall || r.jitRegRunCallee(ctx) {
 				r.jit.calleeFrameOps++
 			}
 			return r.jitRegFrameOp(ctx)
@@ -2466,7 +2498,9 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if r.debug != nil || r.jitStress.budget != 0 {
 			return false
 		}
-		if idx := int(jitLevelOf(ctx).Index()); jitLevelOf(ctx).Live() == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx {
+		if idx := int(jitLevelOf(ctx).Index()); jitLevelOf(ctx).Live() == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && !r.jitRegRunCallee(ctx) {
+			// The run's own level's poll, not a native callee's whose
+			// words its context holds (jitRegRunCallee).
 			run := &s.regRuns[idx]
 			if ne := r.jitRegReplacedBy(run.f, run.c, run.e); ne != nil {
 				// The run's code replaced meanwhile: the loop leaves at its
@@ -6582,9 +6616,11 @@ func (r *Runtime) jitContextArgs(c *abi.Context) []Value {
 // registers (mir's argsEntry; abi.ExitFrame's CallRegs), as many as the
 // area holds of the count in its header (abi.LevelArgc), and whether there
 // is such an area: a native call's level of code that keeps its arguments,
-// whose frame Go has not expanded over it.
+// whose frame Go has not expanded over it -- in its view, or in its run's
+// context, which holds its words at a call of Go made with no view of it
+// (jitRegRunCallee).
 func (r *Runtime) jitArgArea(c *abi.Context) ([]Value, bool) {
-	if jitLevelOf(c).Live() != abi.LiveCall || jitLevelOf(c).Locals() == nil {
+	if jitLevelOf(c).Locals() == nil || jitLevelOf(c).Live() != abi.LiveCall && !r.jitRegRunCallee(c) {
 		return nil, false
 	}
 	f := r.jitFrameOf(c)

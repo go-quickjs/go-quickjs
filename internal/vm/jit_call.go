@@ -4469,42 +4469,13 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 	if rr.e == nil || rr.e.code == nil || rr.c == nil {
 		return false
 	}
-	rootWin, ok := r.jitRunWindow(root)
-	if !ok || uintptr(jitLevelOf(run).Locals()) == rootWin || jitLevelOf(run).Locals() == nil {
+	var l jitRegLevel
+	depth, rootWin, ok := r.jitRegRunTop(run, root, &l)
+	if !ok {
 		return false
 	}
-	id := run.CodeID()
-	if id == 0 || id >= uint64(len(s.regSelves)) {
-		return false
-	}
-	e := s.regSelves[id]
-	if e == nil || e.code == nil || e.p == nil {
-		return false
-	}
-	wb, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Locals()))
-	if !ok || wb < 2 {
-		return false
-	}
-	l := jitRegLevel{e: e, wb: wb, back: uintptr(jitSlotWord(&r.stack[wb-2])), base: uint64(wb),
-		window: uintptr(jitLevelOf(run).Locals()), stack: uintptr(jitLevelOf(run).Stack()), records: true}
-	p := r.jitLevelHeader(&l, abi.LevelClosure)
-	if p == nil {
-		return false
-	}
-	cl := *(**closure)(unsafe.Pointer(p))
-	if cl == nil || cl.reg == nil || cl.fn.Generator || e.key.Value() != cl.fn {
-		return false
-	}
-	dp := r.jitLevelHeader(&l, abi.LevelDepth)
-	if dp == nil {
-		return false
-	}
-	depth := *dp
-	k := int(abi.LevelIndexOf(depth))
-	if depth&1 != 0 || k < 1 {
-		return false
-	}
-	idx := root + k
+	e, wb, cl, idx := l.e, l.wb, l.cl, l.ctx
+	k := idx - root
 	for len(s.ssaCtxs) <= idx {
 		if !r.jitGrowContexts() {
 			return false
@@ -4553,13 +4524,7 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 	}
 	e.levels++
 	s.regLevelsFound++
-	l.ctx, l.cl, l.c = idx, cl, cl.reg
-	// The function its caller's call found it to be (jit.CalledFunctionOf).
-	if fp := jit.CalledFunctionOf(w.st, cstack); fp != nil {
-		if o := (*Object)(fp); o.fn() != nil && o.fn().closure == cl {
-			l.called = o
-		}
-	}
+	l.called = jitRegCalledBy(w.st, cstack, cl)
 	n.l = l
 	rr.f.pc = uint32(cw.st.PC) + 1
 	r.jitRegConstructs(&n.l, caller, at)
@@ -4582,6 +4547,71 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 	}
 	r.jitRegNestedEnter(idx, root, n, depth, loop)
 	return true
+}
+
+// jitRegRunTop fills l with the native callee whose words the run's
+// context run, of the run in context root, holds at a call of Go made
+// with no view of any level (jitRegRunCallee): its code by its id, its
+// window and operands' first, its frame record's continuation, its closure
+// from its header (jitLevelHeader), and its context the one its view would
+// take, past the run's by the place its depth word names (abi.LevelDepth).
+// It returns that word and the run's own window. Nothing is written, and
+// l's code is not counted as a level's (jitRegEntry's levels). False where
+// run holds the run's own level's words, the level is a generator's, or
+// its words name no code Go runs a frame of.
+func (r *Runtime) jitRegRunTop(run *abi.Context, root int, l *jitRegLevel) (uint64, uintptr, bool) {
+	s := r.jit
+	rootWin, ok := r.jitRunWindow(root)
+	if !ok || uintptr(jitLevelOf(run).Locals()) == rootWin || jitLevelOf(run).Locals() == nil {
+		return 0, 0, false
+	}
+	id := run.CodeID()
+	if id == 0 || id >= uint64(len(s.regSelves)) {
+		return 0, 0, false
+	}
+	e := s.regSelves[id]
+	if e == nil || e.code == nil || e.p == nil {
+		return 0, 0, false
+	}
+	wb, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Locals()))
+	if !ok || wb < 2 {
+		return 0, 0, false
+	}
+	// No context yet: its header read in its frame, not in a context's
+	// copy (jitLevelHeader).
+	*l = jitRegLevel{ctx: len(s.ssaCtxs), e: e, wb: wb, back: uintptr(jitSlotWord(&r.stack[wb-2])), base: uint64(wb),
+		window: uintptr(jitLevelOf(run).Locals()), stack: uintptr(jitLevelOf(run).Stack()), records: true}
+	p := r.jitLevelHeader(l, abi.LevelClosure)
+	if p == nil {
+		return 0, 0, false
+	}
+	cl := *(**closure)(unsafe.Pointer(p))
+	if cl == nil || cl.reg == nil || cl.fn.Generator || e.key.Value() != cl.fn {
+		return 0, 0, false
+	}
+	dp := r.jitLevelHeader(l, abi.LevelDepth)
+	if dp == nil {
+		return 0, 0, false
+	}
+	depth := *dp
+	k := int(abi.LevelIndexOf(depth))
+	if depth&1 != 0 || k < 1 {
+		return 0, 0, false
+	}
+	l.ctx, l.cl, l.c = root+k, cl, cl.reg
+	return depth, rootWin, true
+}
+
+// jitRegCalledBy is the function the call whose state is st, made by the
+// level whose operands' first is stack, found its callee to be
+// (jit.CalledFunctionOf), where that callee runs closure cl, or nil.
+func jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *closure) *Object {
+	if fp := jit.CalledFunctionOf(st, stack); fp != nil {
+		if o := (*Object)(fp); o.fn() != nil && o.fn().closure == cl {
+			return o
+		}
+	}
+	return nil
 }
 
 // jitRegNoGensBelow reports whether the k levels from the one whose window

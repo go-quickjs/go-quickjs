@@ -668,7 +668,7 @@ func jitViewBack(v *abi.Context) {
 
 // jitViewBackRun is jitViewBack of the views Go made of run's levels
 // during a call of Go native code made with none (jitStubCall,
-// jitHostNeedsView): made where what the call does read the level, they
+// jitHostCall): made where what the call does read the level, they
 // stand until the call ends, so that what reads it again reads the same
 // view -- made anew, the run's kept header had gone to the first
 // (jitViewIn), and the second read the level's depth from its frame,

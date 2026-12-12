@@ -195,10 +195,26 @@ func (r *Runtime) jitRegCodeIn(ctx *abi.Context, idx int) bool {
 // jitRunOwnTop reports whether ctx, run idx's context, holds the run's
 // own level's words: no native callee of it on top, whose words the run's
 // context holds at a call of Go made with no view of the level
-// (jitStubCall, jitHostNeedsView).
+// (jitStubCall, jitHostCall).
 func (r *Runtime) jitRunOwnTop(ctx *abi.Context, idx int) bool {
 	root, ok := r.jitRunWindow(idx)
 	return ok && uintptr(jitLevelOf(ctx).Locals()) == root
+}
+
+// jitRegRunCallee reports whether ctx is the context of the run in its
+// own place among the levels, holding, at a call of Go, a native callee's
+// words rather than the run's own level's: the level that made the call,
+// its window not the run's (jitRunWindow), of which no view was made. Go
+// reads that level from its window, its header and its frame record
+// (jitRegRunTop), never as the run's own.
+func (r *Runtime) jitRegRunCallee(ctx *abi.Context) bool {
+	s := r.jit
+	idx := int(jitLevelOf(ctx).Index())
+	if jitLevelOf(ctx).Live() != 0 || ctx.ViewOf != nil || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || jitLevelOf(ctx).Locals() == nil {
+		return false
+	}
+	root, ok := r.jitRunWindow(idx)
+	return ok && uintptr(jitLevelOf(ctx).Locals()) != root
 }
 
 // jitRegPlainSet is, for a call of Go register code makes in ctx, in

@@ -811,7 +811,7 @@ func (r *Runtime) jitRegCtxEntry(ctx *abi.Context) *jitRegEntry {
 	}
 	if jitLevelOf(ctx).Live() == 0 {
 		// A run's context, which, at a call of Go a native callee made with
-		// no view of its level (jitStubCall, jitHostNeedsView), names the
+		// no view of its level (jitStubCall, jitHostCall), names the
 		// top level's code by its id, as it names the run's own.
 		var e *jitRegEntry
 		if id := ctx.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {

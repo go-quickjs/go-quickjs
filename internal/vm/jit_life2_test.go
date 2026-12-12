@@ -63,6 +63,8 @@ func regFourParallel(t *testing.T, f func(t *testing.T)) {
 // finished 2.7 million runs so, each judged against its code.
 func TestJITRegNoContextDeclines(t *testing.T) {
 	t.Parallel()
+	// The contexts past the run's, the views'.
+	regViewsForTest(t)
 	const src = `
 function leaf(o) { return o.v + 1 }
 function rec(d, o) { if (d == 0) return 0; var s = leaf(o); return s + rec(d - 1, o) }

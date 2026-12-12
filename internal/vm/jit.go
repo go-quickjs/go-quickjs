@@ -279,7 +279,7 @@ type jitTestConfig struct {
 	// noViewRead, if set, is given each read of the top level's code from
 	// a run's context (jitRegCtxEntry), which a call of Go native code
 	// makes with no view of the level that made it (jitStubCall,
-	// jitHostNeedsView), and the entry it read.
+	// jitHostCall), and the entry it read.
 	noViewRead func(r *Runtime, ctx *abi.Context, e *jitRegEntry)
 	// markerCheck, if set, is given each frame record's continuation the
 	// walk read the call marker of (jitRegWalk), with the entry and call
@@ -2251,6 +2251,10 @@ type jitState struct {
 	// Go did not make, for want of the state of the frames they are made
 	// from (jitGoFrameCall): each left the inlined frame to an exit.
 	inlineGoLeft uint64
+	// recordFrameOps counts the calls of Go that make an operation on a
+	// native callee's frame with no view of its level, which Go read from
+	// its window, its header and its frame record (jitRegFrameCallee).
+	recordFrameOps uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

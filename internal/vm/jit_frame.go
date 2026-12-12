@@ -37,6 +37,12 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 	switch jitLevelOf(ctx).Live() {
 	case 0:
 		if idx < len(s.regRuns) && s.regRuns[idx].f != nil {
+			if r.jitRegRunCallee(ctx) {
+				// A native callee's words, which the run's context holds
+				// at a call of Go made with no view of its level: the
+				// level from its window, its header and its frame record.
+				return r.jitRegFrameCallee(ctx, idx)
+			}
 			// A derived constructor's frame's binding, which a super()
 			// native code made bound in the context alone, as a closure
 			// made on it shares it (jitBindThis).
@@ -53,24 +59,50 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 			return jitRegRun{}, false, false
 		}
 		l.e.levels--
-		// A stand-in for the callee's frame, which has none of the VM's:
-		// its closure, function object and receiver, its window.
-		f := s.standIn()
-		f.cl, f.base, f.this, f.newTarget = l.cl, l.wb+int(l.c.locals), r.stack[l.wb+1], Undefined
-		f.callee = r.jitRegLevelCallee(&l)
-		if isClassConstructorKind(l.cl.fn.Kind) {
-			// A class's constructor's, only ever constructed: its
-			// new.target, which its construction or super() gave its
-			// entry, in its header, read by the level itself
-			// (jitLevelHeader): the run's context, every level's, holds
-			// the last construction's, a nested one's.
-			if p := r.jitLevelHeader(&l, abi.LevelNewTarget); p != nil && *p != 0 {
-				f.newTarget = Obj(*(**Object)(unsafe.Pointer(p)))
-			}
-		}
-		return jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb}, true, true
+		return r.jitRegStandInRun(&l), true, true
 	}
 	return jitRegRun{}, false, false
+}
+
+// jitRegFrameCallee is jitRegFrameRun for the native callee whose words
+// the run's context ctx, of the run in context root, holds at a call of Go
+// made with no view of its level (jitRegRunCallee): the level its window,
+// header and frame record name (jitRegRunTop), and the function its
+// caller's call found it to be, by the caller's frame record (jitRegWalk).
+// Not where the level is a generator's, whose view jitHostCall makes.
+func (r *Runtime) jitRegFrameCallee(ctx *abi.Context, root int) (run jitRegRun, level bool, ok bool) {
+	var l jitRegLevel
+	if _, _, ok := r.jitRegRunTop(ctx, root, &l); !ok {
+		return jitRegRun{}, false, false
+	}
+	if w, ok := r.jitRegWalk(l.wb); ok {
+		if wi, ok := r.jitStackIndex(w.stack); ok {
+			l.called = jitRegCalledBy(w.st, unsafe.Pointer(&r.stack[wi]), l.cl)
+		}
+	}
+	r.jit.recordFrameOps++
+	return r.jitRegStandInRun(&l), true, true
+}
+
+// jitRegStandInRun is the register frame a call of Go on native callee
+// level l is made on: a stand-in for its frame, which has none of the
+// VM's (standIn) -- its closure, function object and receiver, its window
+// -- its code and its window.
+func (r *Runtime) jitRegStandInRun(l *jitRegLevel) jitRegRun {
+	f := r.jit.standIn()
+	f.cl, f.base, f.this, f.newTarget = l.cl, l.wb+int(l.c.locals), r.stack[l.wb+1], Undefined
+	f.callee = r.jitRegLevelCallee(l)
+	if isClassConstructorKind(l.cl.fn.Kind) {
+		// A class's constructor's, only ever constructed: its new.target,
+		// which its construction or super() gave its entry, in its
+		// header, read by the level itself (jitLevelHeader): the run's
+		// context, every level's, holds the last construction's, a nested
+		// one's.
+		if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
+			f.newTarget = Obj(*(**Object)(unsafe.Pointer(p)))
+		}
+	}
+	return jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb}
 }
 
 // standIn is the frame a native callee's context stands for while Go
@@ -158,14 +190,11 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 		}
 		return true
 	case ssa.GoArgument:
-		args := f.args
-		if level {
-			// A native callee's, which its call gave its context
-			// (ssa.CallSite's FrameArgs).
-			if !c.args {
-				return false
-			}
-			args = jitArgsView(ctx, min(int(ctx.Argc), len(ctx.Args)))
+		// A native callee's, which its call gave it (ssa.CallSite's
+		// FrameArgs).
+		args, ok := r.jitRegFrameArgs(ctx, f, c, level)
+		if !ok {
+			return false
 		}
 		v, ok := r.jitArgumentOf(ctx, args, f.cl.fn)
 		if ok {
@@ -215,7 +244,17 @@ func (r *Runtime) jitRegFrameArgs(ctx *abi.Context, f *frame, c *regCode, level 
 	if !level {
 		return f.args, true
 	}
-	if !c.args || ctx.Argc > uint64(len(ctx.Args)) {
+	if !c.args {
+		return nil, false
+	}
+	if jitLevelOf(ctx).Live() == 0 {
+		// The run's context, holding the callee's words with no view of
+		// its level (jitRegRunCallee): its frame's argument area alone
+		// (jitArgArea). The context's Args are those of whatever call
+		// wrote them last, any level's.
+		return r.jitArgArea(ctx)
+	}
+	if ctx.Argc > uint64(len(ctx.Args)) {
 		return nil, false
 	}
 	return r.jitContextArgs(ctx), true
@@ -755,9 +794,11 @@ func (r *Runtime) jitRegRehome(ctx *abi.Context) {
 			s.rehomeDue = r.jitTest.rehomeEvery - 1
 		}
 		if idx := int(jitLevelOf(ctx).Index()); idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && s.regRuns[idx].c != nil && !s.regRuns[idx].c.suspends &&
-			!jitLevelCompact(ctx, s.regRuns[idx].e) {
-			// Not a frame a native call entered, which, as a native
-			// callee's, is brought up to date by no poll.
+			!r.jitRegRunCallee(ctx) && !jitLevelCompact(ctx, s.regRuns[idx].e) {
+			// The run's own level, not a native callee whose words its
+			// context holds (jitRegRunCallee); not a frame a native call
+			// entered, which, as a native callee's, is brought up to date
+			// by no poll.
 			s.rehomed += uint64(s.exitScratch.Rehome(ctx, h))
 		}
 	}
