@@ -2921,6 +2921,9 @@ func (r *Runtime) jitState() *jitState {
 			blTier: JITBaselineTier || r.jitTest.baselineTier || r.jitBaseline}
 		r.jit.jitSetEncoding()
 		r.jit.jitBoundsWritten()
+		// The frame depths every run's calls are held to (abi.Bounds'
+		// DepthLimit and DepthTail), which no entry changes.
+		r.jit.bounds.DepthLimit, r.jit.bounds.DepthTail = 2*uint64(max(0, r.maxFrames)), 2*tailCallDepth
 		if r.meter == nil && r.jitNumbers == nil {
 			// Its pool of strings, filled at its first use.
 			r.jitNumbers = &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{numbers: true})}

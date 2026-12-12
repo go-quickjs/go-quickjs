@@ -5368,14 +5368,20 @@ func (c *a64Compiler) genFinish() {
 // past v's Index of frames inlined in it, compared with abi.Bounds'
 // TailLevel. It uses a64A and a64B.
 func (c *a64Compiler) tailLevel(v *ssa.Value) {
-	c.a.Load(a64A, a64Ctx, abi.OffLevel)
-	if v.Index != 0 {
-		// The frames inlined in the level, its call's included.
-		c.a.AddImm(a64A, a64A, int64(v.Index), true)
+	c.depthPast(int64(v.Index), abi.OffBoundsDepthTail, a64A, a64B)
+}
+
+// depthPast is amd64's: the flags for whether the frame n past the
+// level's own is at or past the depth abi.Bounds says at off, which HS
+// then says. It uses a and b.
+func (c *a64Compiler) depthPast(n int64, off int32, a, b arm64.Reg) {
+	c.a.Load(a, c.kvr(), c.hvo(abi.LevelDepth))
+	if n != 0 {
+		c.a.AddImm(a, a, 2*n, true)
 	}
-	c.a.Load(a64B, a64Ctx, abi.OffBounds)
-	c.a.Load(a64B, a64B, abi.OffBoundsTailLevel)
-	c.a.Cmp(a64A, a64B, true)
+	c.a.Load(b, a64Ctx, abi.OffBounds)
+	c.a.Load(b, b, off)
+	c.a.Cmp(a, b, true)
 }
 
 func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
@@ -5476,7 +5482,11 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		// As amd64's: none past the deepest context, the call Go's; one
 		// made from an inlined frame leaves it.
 		c.a.BCond(arm64.HS, goCall())
+		c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64B, a64C)
+		c.a.BCond(arm64.HS, goCall())
 	} else {
+		guard.jump(arm64.HS)
+		c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64B, a64C)
 		guard.jump(arm64.HS)
 	}
 	if site.Forward {
@@ -7795,6 +7805,8 @@ func (c *a64Compiler) genStep(v *ssa.Value, notGen, slow, done arm64.Label) {
 	c.a.Load(a64A, a64A, abi.OffBoundsLevelLimit)
 	c.a.Cmp(a64C, a64A, true)
 	fail.jump(arm64.HS)
+	c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64C, a64A)
+	fail.jump(arm64.HS)
 	// The generator and the cursor, where the generator's code reads them
 	// (genEntry): the next context's, which no call runs in yet. There is
 	// one only below the level limit, so they are stored after its check,
@@ -8162,6 +8174,8 @@ func (c *a64Compiler) genNext(v *ssa.Value, slow, done arm64.Label) {
 	c.a.Load(a64A, a64Ctx, abi.OffBounds)
 	c.a.Load(a64A, a64A, abi.OffBoundsLevelLimit)
 	c.a.Cmp(a64C, a64A, true)
+	fail.jump(arm64.HS)
+	c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64C, a64A)
 	fail.jump(arm64.HS)
 	// The generator, no cursor and the value sent in, where the
 	// generator's code reads them (genEntry): the next context's, there
@@ -10536,10 +10550,7 @@ func (c *a64Compiler) goArg(at int32, x *ssa.Value) {
 // as amd64's.
 func (c *a64Compiler) tailSelf(v *ssa.Value, guard a64Guard) {
 	shallow, deep := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(a64A, a64Ctx, abi.OffLevel)
-	c.a.Load(a64B, a64Ctx, abi.OffBounds)
-	c.a.Load(a64B, a64B, abi.OffBoundsTailLevel)
-	c.a.Cmp(a64A, a64B, true)
+	c.depthPast(0, abi.OffBoundsDepthTail, a64A, a64B)
 	c.a.BCond(arm64.HS, deep)
 	c.cold = append(c.cold, func() {
 		c.a.Bind(deep)
@@ -13338,6 +13349,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Load(a64B, a64B, abi.OffBoundsLevelLimit)
 			c.a.Cmp(a64A, a64B, true)
 			guard.jump(arm64.HS)
+			c.depthPast(int64(v.Const.Bits), abi.OffBoundsDepthLimit, a64A, a64B)
+			guard.jump(arm64.HS)
 			break
 		}
 		c.a.Load(a64B, a64Ctx, abi.OffStackBase)
@@ -13356,6 +13369,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Load(a64B, a64Ctx, abi.OffBounds)
 		c.a.Load(a64B, a64B, abi.OffBoundsLevelLimit)
 		c.a.Cmp(a64A, a64B, true)
+		guard.jump(arm64.HS)
+		c.depthPast(int64(max(v.Const.Bits, 1)), abi.OffBoundsDepthLimit, a64A, a64B)
 		guard.jump(arm64.HS)
 	case ssa.OpTailSelf:
 		c.tailSelf(v, guard)

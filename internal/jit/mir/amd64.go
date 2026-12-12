@@ -2890,7 +2890,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// deepest call, Go finishing the level in the interpreter. One
 		// made from an inlined frame leaves it, its state not yet written.
 		c.a.Jcc(amd64.CondAE, goCall())
+		c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
+		c.a.Jcc(amd64.CondAE, goCall())
 	} else {
+		guard.jump(amd64.CondAE)
+		c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
 		guard.jump(amd64.CondAE)
 	}
 	if site.Forward {
@@ -6938,11 +6942,13 @@ func (c *compiler) genStep(v *ssa.Value, notGen, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.GenRare)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondNE)
-	// A context for the generator's frame.
+	// A context for the generator's frame, and its depth below the limit.
 	c.a.Load(scratchC, regCtx, abi.OffLevel)
 	c.a.OpImm(amd64.Add, scratchC, 1, true)
 	c.a.Load(scratchA, regCtx, abi.OffBounds)
 	c.a.CmpMem(scratchC, scratchA, abi.OffBoundsLevelLimit, true)
+	fail.jump(amd64.CondAE)
+	c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
 	fail.jump(amd64.CondAE)
 	c.a.Load(scratchA, scratchB, c.enc.GenClosure)
 	for _, t := range site.Gens {
@@ -7354,11 +7360,13 @@ func (c *compiler) genNext(v *ssa.Value, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.GenRare)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondNE)
-	// A context for the generator's frame.
+	// A context for the generator's frame, and its depth below the limit.
 	c.a.Load(scratchC, regCtx, abi.OffLevel)
 	c.a.OpImm(amd64.Add, scratchC, 1, true)
 	c.a.Load(scratchA, regCtx, abi.OffBounds)
 	c.a.CmpMem(scratchC, scratchA, abi.OffBoundsLevelLimit, true)
+	fail.jump(amd64.CondAE)
+	c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
 	fail.jump(amd64.CondAE)
 	c.a.Load(scratchA, scratchB, c.enc.GenClosure)
 	for _, t := range site.Gens {
@@ -8138,10 +8146,7 @@ func (c *compiler) goArg(at int32, x *ssa.Value) {
 // window written register by register, among them -- that it jumped over.
 func (c *compiler) tailSelf(v *ssa.Value, guard guardTo) {
 	shallow, deep := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchA, regCtx, abi.OffLevel)
-	c.a.Load(scratchB, regCtx, abi.OffBounds)
-	c.a.Load(scratchB, scratchB, abi.OffBoundsTailLevel)
-	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	c.depthPast(0, abi.OffBoundsDepthTail, scratchA, scratchB)
 	c.a.Jcc(amd64.CondAE, deep)
 	c.cold = append(c.cold, func() {
 		c.a.Bind(deep)
@@ -8157,14 +8162,22 @@ func (c *compiler) tailSelf(v *ssa.Value, guard guardTo) {
 // it the stack is shallow (OpTailRoom, OpTailShallow). It uses scratchA
 // and scratchB.
 func (c *compiler) tailLevel(v *ssa.Value) {
-	c.a.Load(scratchA, regCtx, abi.OffLevel)
-	if v.Index != 0 {
-		// The frames inlined in the level, its call's included.
-		c.a.OpImm(amd64.Add, scratchA, int32(v.Index), true)
+	// The level's depth past the frames inlined in it, its call's
+	// included.
+	c.depthPast(int32(v.Index), abi.OffBoundsDepthTail, scratchA, scratchB)
+}
+
+// depthPast sets the flags for whether the frame n frames past the
+// level's own -- its depth word (abi.LevelDepth, twice the depth) and n
+// more -- is at or past the depth abi.Bounds says at off (DepthLimit,
+// DepthTail), which CondAE then says. It uses a and b.
+func (c *compiler) depthPast(n, off int32, a, b amd64.Reg) {
+	c.a.Load(a, c.kvr(), c.hvo(abi.LevelDepth))
+	if n != 0 {
+		c.a.OpImm(amd64.Add, a, 2*n, true)
 	}
-	c.a.Load(scratchB, regCtx, abi.OffBounds)
-	c.a.Load(scratchB, scratchB, abi.OffBoundsTailLevel)
-	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	c.a.Load(b, regCtx, abi.OffBounds)
+	c.a.CmpMem(a, b, off, true)
 }
 
 // tailDeep is tailSelf's call deep in the stack, out of line: it leaves,
@@ -15543,6 +15556,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Load(scratchB, scratchB, abi.OffBoundsLevelLimit)
 			c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 			guard.jump(amd64.CondAE)
+			c.depthPast(int32(v.Const.Bits), abi.OffBoundsDepthLimit, scratchA, scratchB)
+			guard.jump(amd64.CondAE)
 			break
 		}
 		c.a.MovRR(scratchA, regStack)
@@ -15562,6 +15577,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Load(scratchB, regCtx, abi.OffBounds)
 		c.a.Load(scratchB, scratchB, abi.OffBoundsLevelLimit)
 		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+		guard.jump(amd64.CondAE)
+		c.depthPast(int32(max(v.Const.Bits, 1)), abi.OffBoundsDepthLimit, scratchA, scratchB)
 		guard.jump(amd64.CondAE)
 	case ssa.OpTailSelf:
 		c.tailSelf(v, guard)

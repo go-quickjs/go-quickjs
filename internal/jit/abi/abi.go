@@ -278,9 +278,15 @@ func (k Operands) Generic() bool {
 // level whose code's calls in tail position give up its frame, as the
 // interpreter's do from tailCallDepth frames deep: native code makes them
 // as calls below it, and leaves for Go to make them at it and past
-// (ssa.OpTailRoom).
+// (ssa.OpTailRoom). DepthLimit and DepthTail are the frame depths they
+// stand for, as a level's depth word holds them (LevelDepth: twice the
+// depth): a native call's callee may run below DepthLimit, a call in tail
+// position gives its frame up from DepthTail -- the same for every run,
+// which code compares a level's depth with where the contexts no longer
+// count the frames (a call made from inlined frames).
 type Bounds struct {
 	LevelLimit, TailLevel uint64
+	DepthLimit, DepthTail uint64
 }
 
 // HintTable is where the VM's hint table's slots are, and how many: a
@@ -424,6 +430,8 @@ const (
 const (
 	OffBoundsLevelLimit = int32(unsafe.Offsetof(Bounds{}.LevelLimit))
 	OffBoundsTailLevel  = int32(unsafe.Offsetof(Bounds{}.TailLevel))
+	OffBoundsDepthLimit = int32(unsafe.Offsetof(Bounds{}.DepthLimit))
+	OffBoundsDepthTail  = int32(unsafe.Offsetof(Bounds{}.DepthTail))
 )
 
 // Context is the block native code reaches through its context register.
