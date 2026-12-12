@@ -2584,6 +2584,10 @@ type jitRegLevel struct {
 	pc   int
 	back uintptr
 	base uint64
+	// window and stack are its window's first slot and its operands'
+	// first, as its callee's frame record names them (jitRegChain): with
+	// e, its code, the level apart from its context.
+	window, stack uintptr
 	// construct marks a construction's callee (its caller's new_w, or a
 	// super()'s parent, super_call's), this its receiver, which the
 	// construction's result is if not an object -- a derived
@@ -2740,7 +2744,8 @@ func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	}
 	e.levels++
 	s.regLevelsFound++
-	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(jitLevelOf(c).Base()), back: *r.jitCallBack(c), base: jitLevelOf(c).Base()}
+	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(jitLevelOf(c).Base()), back: *r.jitCallBack(c), base: jitLevelOf(c).Base(),
+		window: uintptr(jitLevelOf(c).Locals()), stack: uintptr(jitLevelOf(c).Stack())}
 	if cl.fn.Generator {
 		r.jitRegGenLevel(l, c)
 	}
@@ -3131,6 +3136,9 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	r.Realm = lz.realm
 	run := s.regRuns[lz.root]
 	i, c := lz.root, run.c
+	// The levels by their frame records (jitRegChain), each one's context
+	// its caller's next but for the inlined frames' between.
+	chain := r.jitRegChain(lz.root, nil)
 	for {
 		// The inlined frames i's call is made from (jitRegCallFrames),
 		// one in each context between it and its callee's: frames of no
@@ -3142,7 +3150,13 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		if c != nil {
 			caller, at = r.jitRegCallSite(i, c)
 		}
-		j := s.calleeCtxOf(i)
+		j := lz.idx
+		if len(chain) != 0 {
+			j, chain = chain[0].ctx, chain[1:]
+		}
+		if r.jitTest.chainCheck != nil && min(s.calleeCtxOf(i), lz.idx) != min(j, lz.idx) {
+			panic("vm: a put-off level's frames: the records and the contexts name another callee")
+		}
 		for len(s.regLazyFrames)-n < min(j, lz.idx)-i-1 {
 			f := r.pushFrame()
 			*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
@@ -3398,9 +3412,9 @@ type jitUnwind struct {
 func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 	s := r.jit
 	var levels []jitRegLevel
-	for i := s.calleeCtxOf(idx); i < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[i]).Live() == abi.LiveCall; i = s.calleeCtxOf(i) {
+	for _, x := range r.jitRegChain(idx, nil) {
 		var l jitRegLevel
-		ok := r.jitRegLevelAt(i, &l)
+		ok := r.jitRegLevelAt(x.ctx, &l)
 		if !ok {
 			// Native code calls only register code natively from register
 			// code, and its levels' code stays in the cache while they run.

@@ -266,6 +266,11 @@ type jitTestConfig struct {
 	// jitLazyFrames: jit_walkscan.go), before it is acted on, to check it
 	// against the levels' contexts: the package's tests' runtimes'.
 	scanCheck func(r *Runtime, scan jitScan)
+	// chainCheck, if set, is given the levels of the native calls past the
+	// run in context root its frame records name (jitRegChain), which an
+	// unwinding and a call of Go's put-off frames make frames of, to check
+	// them against the contexts': the package's tests' runtimes'.
+	chainCheck func(r *Runtime, root int, chain []jitChainLevel)
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps
