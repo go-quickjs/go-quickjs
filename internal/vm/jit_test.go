@@ -2492,14 +2492,46 @@ func TestJITCacheKeepsHotCode(t *testing.T) {
 	defer holdCollectorNow(t)()
 	epoch := uint64(0)
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.epochNow = func() uint64 { return epoch } })
-	const chains = 30
+	const chains, colds, window = 30, 400, 20
 	jitNoInlineForTest(t, "")
-	// A budget of 1 MB, which the cold functions fill.
-	r := jitRuntimeForTest(t, Config{JIT: true, MemoryLimit: 8 << 20})
-	if _, err := r.Run(compileForTest(t, jitChurnSource(chains, 400))); err != nil {
+	src := compileForTest(t, jitChurnSource(chains, colds))
+	// The budget is what the program compiles: the hot core -- the chains
+	// and the driver, compiled by rounds that call no cold function, at a
+	// budget nothing fills -- and room for one round's cold functions, the
+	// size the first round's take, so that the hot core is compiled in the
+	// first round whatever the cold functions it meets there, and each
+	// round after brings cold functions of its own, which must make room
+	// for themselves: those of the round before are young (jitCodeAge),
+	// and go at the round after. A round number had held the hot core
+	// with a margin of a kilobyte: a driver a few percent larger left a
+	// chain's compile waiting for room behind the first round's cold
+	// functions until they aged, two rounds on.
+	hot, cold := func() (int, int) {
+		m := jitRuntimeForTest(t, Config{JIT: true})
+		m.jitMemoryLimit = 64 << 20
+		if _, err := m.Run(src); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if _, err := m.Run(compileForTest(t, `round(10,0)`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hot := m.jit.held()
+		if _, err := m.Run(compileForTest(t, fmt.Sprintf(`round(10,%d)`, window))); err != nil {
+			t.Fatal(err)
+		}
+		return hot, m.jit.held() - hot
+	}()
+	if cold <= 0 {
+		t.Fatalf("the first round's cold functions took %d bytes", cold)
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitMemoryLimit = int64(hot + cold)
+	if _, err := r.Run(src); err != nil {
 		t.Fatal(err)
 	}
-	call := compileForTest(t, `round(10,20)`)
+	call := compileForTest(t, fmt.Sprintf(`round(10,%d)`, window))
 	closure := func(name string) *closure {
 		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
 	}
@@ -2558,6 +2590,7 @@ func TestJITCacheKeepsHotCode(t *testing.T) {
 	if r.jit.evicted == 0 && r.jit.refusedRoom == 0 {
 		t.Fatal("the cold functions never filled the cache")
 	}
+	t.Logf("budget %d: the hot core %d, a round's cold functions %d", hot+cold, hot, cold)
 }
 
 // BenchmarkJITCacheChurn runs a hot core of native call chains among a
