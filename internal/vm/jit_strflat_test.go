@@ -43,3 +43,36 @@ function run(n) { var t = 0; for (var r = 0; r < n; r++) { t = (t + codes(rope(2
 		}
 	})
 }
+
+// TestJITCharCodeStub checks that GoStubCharCode (ssa.GoCharCode) returns the
+// exact UTF-16 code units for non-ASCII strings with surrogate pairs and ropes
+// without falling back to host exits, both while idle and while marking.
+func TestJITCharCodeStub(t *testing.T) {
+	t.Parallel()
+	const src = `
+function run(n) {
+	var fill = "é😀".repeat(64), sum = 0;
+	for (var j = 0; j < n; j++) {
+		var s = "x".padStart(3 + (j & 1), fill);
+		sum += s.charCodeAt(s.length - 2) + s.charCodeAt(0);
+	}
+	return sum;
+}
+`
+	regBothMarking(t, func(t *testing.T) {
+		rts := regNativeRuntimes(t, src)
+		r := rts[0]
+		r.jitStress = jitStressConfig{}
+		r.SetJITReport(true)
+		f, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern("run"))
+		v, err := rts[1].Call(f, Undefined, []Value{Float(200)})
+		regProfitRun(t, rts, "run", 6, regNativeShow(rts[1], v, err), Float(200))
+		if r.jit.goStub == 0 {
+			t.Fatalf("expected GoStubCharCode calls, got goStub=%d", r.jit.goStub)
+		}
+		st := r.RegNativeStats()
+		if n := st.HostOps["char_code_at"]; n != 0 {
+			t.Errorf("%d exits at char_code_at: %v", n, st.HostOps)
+		}
+	})
+}

@@ -2144,6 +2144,12 @@ func jitHostCall(ctx *abi.Context) bool {
 			return true
 		case ssa.GoPow, ssa.GoMath, ssa.GoAtan2, ssa.GoHypot, ssa.GoMod:
 			return jitGoMathOp(ctx, op)
+		case ssa.GoCharCode:
+			if r.gcYield.on && r.gcMarking() {
+				r.gcYieldNow()
+			}
+			jitCharCode(ctx)
+			return true
 		}
 		if ctx.ViewOf == nil && r.jit.bridged == 0 {
 			switch op {

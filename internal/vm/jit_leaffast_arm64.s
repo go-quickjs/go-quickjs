@@ -207,3 +207,20 @@ TEXT ·jitStrRefillStub(SB), NOSPLIT|NOFRAME, $0-0
 
 STUB_ADDR(·jitStrRefillStubAddr, ·jitStrRefillStub)
 STUB_ADDR(·jitAppendSlowStubAddr, ·jitAppendSlowStub)
+
+// jitCharCodeStub is amd64's: the context in R0, where the call goes on in R15.
+TEXT ·jitCharCodeStub(SB), NOSPLIT|NOFRAME, $0-0
+	SUB $32, RSP
+	NO_LOCAL_POINTERS
+	MOVD R30, 0(RSP)
+	MOVD R0, 24(RSP)
+	MOVD R15, 16(RSP)
+	MOVD R0, 8(RSP)
+	BL ·jitCharCodeGo(SB)
+	MOVD 16(RSP), R15
+	MOVD 24(RSP), R0
+	MOVD 0(RSP), R30
+	ADD $32, RSP
+	JMP (R15)
+
+STUB_ADDR(·jitCharCodeStubAddr, ·jitCharCodeStub)

@@ -208,3 +208,20 @@ TEXT ·jitStrRefillStub(SB), NOSPLIT|NOFRAME, $0-0
 
 STUB_ADDR(·jitStrRefillStubAddr, ·jitStrRefillStub)
 STUB_ADDR(·jitAppendSlowStubAddr, ·jitAppendSlowStub)
+
+// jitCharCodeStub is the routine of ssa.GoCharCode (abi.GoStubCharCode):
+// the string and index in GoArgs[MaxGoArgs-1], where the call goes on in AX,
+// the context in DI. Calls jitCharCodeGo and returns to AX with DI intact.
+TEXT ·jitCharCodeStub(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $32
+	NO_LOCAL_POINTERS
+	MOVQ DI, 24(SP)
+	MOVQ AX, 16(SP)
+	MOVQ DI, 0(SP)
+	CALL ·jitCharCodeGo(SB)
+	MOVQ 16(SP), AX
+	MOVQ 24(SP), DI
+	ADJSP $-32
+	JMP AX
+
+STUB_ADDR(·jitCharCodeStubAddr, ·jitCharCodeStub)

@@ -560,16 +560,10 @@ func (e *emitter) emitSharedSubroutines() {
 	m.JmpReg(r8)
 
 	// finishReturn: rS=ss, result already stored in ctx.KeepAt(st.Keep).
+	// Nothing reads GoLast/GoOp/GoKeep/GoState of a succeeded routine call.
 	m.Bind(e.finishReturn)
 	m.Load(r2, rS, e.offSsSaveCtx)
-	m.Load(r1, rS, e.offSsSaveSt)
-	m.Store(r2, e.offCtxGoLast, r1)
-	m.StoreImm(r2, e.offCtxGoState, 0)
 	m.StoreImm(r2, e.offCtxGoStatus, 0)
-	m.Load(r3, r1, e.offStOp)
-	m.Store(r2, e.offCtxGoOp, r3)
-	m.Load(r3, r1, e.offStKeep)
-	m.Store(r2, e.offCtxGoKeep, r3)
 	// Increment r.jit.strNative.
 	m.Load(r3, rS, e.offSsRt)
 	m.Load(r3, r3, e.offRtJIT)

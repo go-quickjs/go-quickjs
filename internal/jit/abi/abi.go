@@ -2733,6 +2733,11 @@ const (
 	GoStubRegExpSearch
 	GoStubRegExpReplaceAll
 	GoStubArrayJoin
+	// GoStubCharCode is ssa.GoCharCode: the string in GoArgs[MaxGoArgs-1].Ref
+	// and its UTF-16 index in GoArgs[MaxGoArgs-1].Num, where to go on in RAX
+	// or R15, the context in its register; the code unit comes back in
+	// GoArgs[MaxGoArgs-1].Num.
+	GoStubCharCode
 	// NumGoStubs is how many there are.
 	NumGoStubs
 )

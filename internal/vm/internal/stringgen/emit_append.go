@@ -96,13 +96,12 @@ func (e *emitter) emitRoutineAppend() {
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, appGeneral)
 	e.emitAppendCopy()
-	m.Load(r3, r7, e.offStrLength)
-	m.Load(r8, r6, e.offStrLength)
-	m.Op(aluAdd, r8, r3, true)
-	m.Store(r6, e.offStrLength, r8)
+	// Both tail and operand are ASCII, so t.length equals len(t.buf) = r11.
+	m.Store(r6, e.offStrLength, r11)
 	asciiDone := m.NewLabel()
 	m.Op(aluTest, r5, r5, true)
 	m.Jcc(condE, asciiDone)
+	m.Load(r3, r7, e.offStrLength)
 	m.Load(r9, r4, e.offStrLength)
 	m.Op(aluAdd, r9, r3, true)
 	m.Store(r4, e.offStrLength, r9)
@@ -167,13 +166,8 @@ func (e *emitter) emitRoutineAppend() {
 	m.Jcc(condNE, slowKeep)
 
 	// Zero-barrier fast return (counted in appended above).
-	m.Store(rS, e.offCtxGoLast, r1)
-	m.StoreImm(rS, e.offCtxGoState, 0)
+	// Nothing reads GoLast/GoOp/GoKeep/GoState of a succeeded routine call.
 	m.StoreImm(rS, e.offCtxGoStatus, 0)
-	m.Load(r8, r1, e.offStOp)
-	m.Store(rS, e.offCtxGoOp, r8)
-	m.Load(r8, r1, e.offStKeep)
-	m.Store(rS, e.offCtxGoKeep, r8)
 	m.JmpReg(r0)
 
 	// Keep cell changed: switch rS to *jitStringScratch, store s via storeRef, finishReturn.

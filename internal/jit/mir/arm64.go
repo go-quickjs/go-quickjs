@@ -557,7 +557,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*abi.MaxGoArgs
+	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
 }
@@ -2066,10 +2066,18 @@ func (c *a64Compiler) runCold(i int) {
 		c.budget = int(it.i0)
 		c.a.Bind(it.l0)
 		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64C)
-		c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
-		c.goSaving(uint64(ssa.GoCharCode), nil)
-		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
+		if stub := c.enc.GoStubs[abi.GoStubCharCode]; stub != 0 && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) <= 2*(abi.MaxGoArgs-1) {
+			slot := abi.OffGoArgs + int32(abi.MaxGoArgs-1)*size
+			c.a.Store(a64Ctx, slot+c.enc.RefOffset, a64C)
+			c.a.Store(a64Ctx, slot+c.enc.NumOffset, a64A)
+			c.mathStubSaving(stub)
+			c.a.Load(a64A, a64Ctx, slot+c.enc.NumOffset)
+		} else {
+			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64C)
+			c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
+			c.goSaving(uint64(ssa.GoCharCode), nil)
+			c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
+		}
 		c.a.B(it.l1)
 		c.budget = saved
 	case a64ColdPopMarked:
@@ -4707,9 +4715,9 @@ func (c *a64Compiler) savingCall(stub bool) {
 	c.frameOut()
 	vs := c.enc.ValueSize
 	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
-	if stub && len(gprs)+len(fprs) <= 2*abi.MaxGoArgs {
-		// As amd64's: math routines save registers in ctx.GoArgs with no
-		// stack snapshot or stackTop update.
+	if stub && len(gprs)+len(fprs) <= 2*(abi.MaxGoArgs-1) {
+		// As amd64's: non-reentering routines save registers in
+		// ctx.GoArgs[0..MaxGoArgs-2] with no stack snapshot or stackTop update.
 		for i, r := range gprs {
 			c.a.Store(a64Ctx, abi.OffGoArgs+int32(i)*8, arm64.Reg(r))
 		}

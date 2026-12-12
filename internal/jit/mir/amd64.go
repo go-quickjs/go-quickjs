@@ -765,7 +765,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*abi.MaxGoArgs
+	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
@@ -1773,10 +1773,18 @@ func (c *compiler) runCold(i int) {
 		c.budget = int(it.i0)
 		c.a.Bind(it.l0)
 		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-		c.goSaving(uint64(ssa.GoCharCode), nil)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		if stub := c.enc.GoStubs[abi.GoStubCharCode]; stub != 0 && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) <= 2*(abi.MaxGoArgs-1) {
+			slot := abi.OffGoArgs + int32(abi.MaxGoArgs-1)*size
+			c.a.Store(regCtx, slot+c.enc.RefOffset, scratchC)
+			c.a.Store(regCtx, slot+c.enc.NumOffset, scratchA)
+			c.mathStubSaving(stub)
+			c.a.Load(scratchA, regCtx, slot+c.enc.NumOffset)
+		} else {
+			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
+			c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+			c.goSaving(uint64(ssa.GoCharCode), nil)
+			c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		}
 		c.a.Jmp(it.l1)
 		c.budget = saved
 	case amd64ColdPopMarked:
@@ -12767,11 +12775,11 @@ func (c *compiler) savingCall(stub bool) {
 	vs := c.enc.ValueSize
 	c.frameOut()
 	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
-	if stub && len(gprs)+len(fprs) <= 2*abi.MaxGoArgs {
-		// Math routines (GoStubPow, GoStubMod) neither call JavaScript,
-		// refuse, nor touch ctx.GoArgs, so their saved registers fit in
-		// the context's GoArgs words with no stack snapshot or stackTop
-		// update.
+	if stub && len(gprs)+len(fprs) <= 2*(abi.MaxGoArgs-1) {
+		// Non-reentering routines (GoStubPow, GoStubMod, GoStubCharCode)
+		// neither call JavaScript, refuse, nor touch ctx.GoArgs[0..MaxGoArgs-2],
+		// so their saved registers fit there with no stack snapshot or
+		// stackTop update (GoArgs[MaxGoArgs-1] holds GoStubCharCode's args).
 		for i, r := range gprs {
 			c.a.Store(regCtx, abi.OffGoArgs+int32(i)*8, amd64.Reg(r))
 		}

@@ -3776,7 +3776,9 @@ below it, by the link word, as V8's frames chain by their saved frame
 pointers. A power's and a remainder's call of Go (`GoPow`, `GoMod`,
 below), whose routine reads its operands in registers, neither calls
 script nor refuses, and touches neither the VM's stack nor the context's
-`GoArgs`, saves the registers in `GoArgs` instead, through a routine of its
+`GoArgs`, and a `charCodeAt`'s that flattens a rope (`GoStubCharCode`),
+whose string and index are in the last word of `GoArgs`, save the
+registers in the rest of `GoArgs` instead, through a routine of their
 own (`stubSaving`), where they fit, with no room kept for a snapshot
 (`Code.Snapshot`) and the stack's top left as it is; past them it takes
 the snapshot. Where per-site liveness of these calls ever matters, the

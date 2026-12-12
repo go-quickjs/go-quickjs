@@ -97,6 +97,18 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context
 	return ctx
 }
 
+// jitCharCodeGo is jitCharCodeStub's Go (abi.GoStubCharCode, ssa.GoCharCode):
+// flattens or builds the UTF-16 code units of the string in GoArgs[MaxGoArgs-1]
+// and writes the unit at its index back there.
+func jitCharCodeGo(ctx *abi.Context) {
+	if r, rare := jitStubEnter(ctx); rare {
+		jitStubRare(ctx, nil, r)
+	}
+	arg := &ctx.GoArgs[abi.MaxGoArgs-1]
+	s := *(**String)(unsafe.Pointer(&arg.Ref))
+	arg.Num = uint64(s.CharCodeAt(int(arg.Num)))
+}
+
 // jitPowGo is Math.pow(x, y) for its routine (abi.GoStubPow, jitPowStub).
 func jitPowGo(ctx *abi.Context, x, y float64) float64 {
 	if r, rare := jitStubEnter(ctx); rare {
@@ -867,6 +879,7 @@ func jitStepStubAddr() uintptr
 func jitForInStubAddr() uintptr
 func jitCompareStubAddr() uintptr
 func jitCompareRestStubAddr() uintptr
+func jitCharCodeStubAddr() uintptr
 
 // jitGoStubs is abi.Encoding's GoStubs: each routine's address.
 func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
@@ -897,5 +910,6 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubRegExpSearch] = jitRegExpStubAddr(5)
 	s[abi.GoStubRegExpReplaceAll] = jitRegExpStubAddr(6)
 	s[abi.GoStubArrayJoin] = jitStringStubAddr(3, jitLeafFastAddr())
+	s[abi.GoStubCharCode] = uint64(jitCharCodeStubAddr())
 	return s
 }
