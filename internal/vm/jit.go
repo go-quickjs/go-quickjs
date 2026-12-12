@@ -2208,6 +2208,10 @@ type jitState struct {
 	// levels Go has (jitViewRun).
 	viewsMade, viewsFailed uint64
 	viewRuns               []jitViewRun
+	// inlineGoLeft counts the calls of Go from frames the code inlined that
+	// Go did not make, for want of the state of the frames they are made
+	// from (jitGoFrameCall): each left the inlined frame to an exit.
+	inlineGoLeft uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

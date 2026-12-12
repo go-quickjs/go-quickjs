@@ -87,6 +87,12 @@ type compiler struct {
 	// callSkip is, for a call of a function made from an inlined frame,
 	// how deep the frame is inlined (callSkipOf), and 0 otherwise.
 	callSkip int
+	// frameCalls are the states of the calls made from inlined frames
+	// whose call of Go (amd64ColdCallGo) writes them, and their records,
+	// in frameRecs, before it calls Go: Go makes the call's frames of them
+	// (the VM's jitGoFrameCall).
+	frameCalls []frameCall
+	frameRecs  []callRecord
 	// allocDone, where not 0, is where `new Array(n)`'s construction goes
 	// on once Go has made its array, a length past what a pool's arrays
 	// have room for (lengthGuards).
@@ -1664,6 +1670,7 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdCallGo:
 		guard := c.decodeGuard(it.v, it.l2, it.flags)
 		c.a.Bind(it.l0)
+		c.frameCallOut(it.v)
 		if windowGoCall(it.v, it.site) {
 			c.goCallWindow(it.v, it.op, guard)
 		} else {
@@ -3238,6 +3245,12 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
+	if goColdUsed && c.callSkip != 0 {
+		// Its call of Go writes the state too (frameCallOut).
+		at := len(c.frameRecs)
+		c.frameRecs = append(c.frameRecs, recs...)
+		c.frameCalls = append(c.frameCalls, frameCall{v: v, st: st, lo: at, hi: len(c.frameRecs)})
+	}
 	args, this := sp-site.Argc, calleeSlot-1
 	if site.Via != 0 {
 		// Through Function.prototype.call: the first argument is the
@@ -16753,4 +16766,30 @@ func (c *compiler) roundSD(x amd64.XReg, mode uint8) {
 		}
 	}
 	c.a.Bind(done)
+}
+
+// frameCall is a call made from inlined frames whose call of Go writes its
+// state (frameCallOut): the state, and its records, frameRecs[lo:hi].
+type frameCall struct {
+	v      *ssa.Value
+	st     *abi.CallState
+	lo, hi int
+}
+
+// frameCallOut writes, where v is a call made from inlined frames whose
+// native path describes its state (frameCalls), that state's records and
+// its address in the context (abi.Context's CallState), as the native path
+// writes them, for the call of Go to find the frames the call is made from
+// by (the VM's jitGoFrameCall). Without it, Go had read the word as the
+// last call the run's levels made left it: every level runs in the run's
+// context, and a callee's call had written it over.
+func (c *compiler) frameCallOut(v *ssa.Value) {
+	for _, fc := range c.frameCalls {
+		if fc.v == v {
+			c.callRecords(v, c.frameRecs[fc.lo:fc.hi])
+			c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(fc.st))))
+			c.a.Store(regCtx, abi.OffCallState, scratchA)
+			return
+		}
+	}
 }

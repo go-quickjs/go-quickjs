@@ -2593,6 +2593,9 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 		// frame, and the interpreter the call. But a call of a function
 		// made from the frame (ssa's frameCall), whose state describes the
 		// frames it is in: Go makes them for it (jitRegGoCallInlined).
+		if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoCall {
+			s.inlineGoLeft++
+		}
 		return false
 	}
 	if r.jitMegaMissMade(ctx) {

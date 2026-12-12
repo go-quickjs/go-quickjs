@@ -187,18 +187,28 @@ func (r *Runtime) jitViewArgs(v *abi.Context) {
 }
 
 // jitTopCall is the state of the call the top level, running e's code,
-// makes, where it left at one -- a return into its code made invalid
-// (abi.ExitLazy), a deep call's path's check that failed
-// (abi.ExitJoinLeft) -- for the top's view, not the run context's
-// CallState, which the call's callees wrote over: found by the address
-// the call's return went to, or by its continuation (mir's lazyExit,
-// joinCheck), in ExitSite. 0 elsewhere.
+// makes, for the top's view. Where it left at one -- a return into its
+// code made invalid (abi.ExitLazy), a deep call's path's check that
+// failed (abi.ExitJoinLeft) -- not the run context's CallState, which the
+// call's callees wrote over: found by the address the call's return went
+// to, or by its continuation (mir's lazyExit, joinCheck), in ExitSite.
+// Elsewhere the run context's, where it is a state of e's code: a call of
+// Go from the frames its code inlined writes it there as it leaves (mir's
+// frameCallOut), which Go makes the frames of (jitGoFrameCall). Given 0,
+// every such call was refused, and the code left the inlined frame. 0 for
+// another code's state.
 func jitTopCall(run *abi.Context, e *jitRegEntry) uintptr {
-	if run.ExitKind != abi.ExitLazy && run.ExitKind != abi.ExitJoinLeft || e == nil || e.code == nil {
+	if e == nil || e.code == nil {
 		return 0
 	}
-	if st := e.code.CallAt(uintptr(run.ExitSite)); st != nil {
-		return uintptr(unsafe.Pointer(st))
+	if run.ExitKind == abi.ExitLazy || run.ExitKind == abi.ExitJoinLeft {
+		if st := e.code.CallAt(uintptr(run.ExitSite)); st != nil {
+			return uintptr(unsafe.Pointer(st))
+		}
+		return 0
+	}
+	if run.CallState != 0 && (*abi.CallState)(nativePtr(&run.CallState)).Frame == e.code.Frame() {
+		return run.CallState
 	}
 	return 0
 }
@@ -281,8 +291,10 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 		}
 		caller.base = cat
 	}
+	// The top's call's state, read before the run's own is put back.
+	topCall := jitTopCall(run, e)
 	run.CallState = uintptr(unsafe.Pointer(cw.st))
-	jitSetView(s.ssaCtxs[k], run, top, jitTopCall(run, e))
+	jitSetView(s.ssaCtxs[k], run, top, topCall)
 	vr.from = k
 	if n > 1 {
 		jitSetView(s.ssaCtxs[k-1], run, caller, uintptr(unsafe.Pointer(tw.st)))

@@ -930,3 +930,72 @@ func TestJITInEndTailCallKeepsCallerWindow(t *testing.T) {
 		}
 	}
 }
+
+// A level whose callee jitIn runs, its call made from frames its code
+// inlined, that is a native callee's -- Go reads it through its view --
+// has the inlined frames made, where Go reads the frames below (a stack
+// trace in the callee), from the depth jitIn made the callee's frame at:
+// the run's context's In words (jitInInlineFrames). The view's In words
+// are its own context's, left by whatever jitIn last ran there: laid at
+// that depth, the frames went over the live frames of the calls above,
+// and the handlers returned into another's (Web Tooling's acorn faulted
+// in the baseline tier's dispatch; here, the stack's top was left below
+// a frame's registers). B.prototype.m, which the code never compiles, is
+// jitIn's callee, called from f2 inlined in g, a native callee of
+// drive's run. Every answer is the interpreter's, the stack traces'
+// among them, with the native handlers and the Go table, under the
+// baseline tier's stress, marking or not.
+func TestJITInFromInlinedOfNativeCallee(t *testing.T) {
+	t.Parallel()
+	const setup = `
+	class A { m(x) { return x + String(x).length } }
+	class B { m(x) { return new Error("t").stack.split(String.fromCharCode(10)).slice(1, 6).map(l => l.trim().split(" ")[1]).join("/") } }
+	var a = new A(), b = new B(), bm = B.prototype.m
+	function f2(o, x) { return o.m(x) }
+	function g(i) { var s = ""; for (var k = 0; k < 2; k++) s += f2((i + k) % 7 === 3 ? b : a, i + k) + ","; return s }
+	function drive(n) { var s = ""; for (var i = 0; i < n; i++) s += g(i) + ";"; return s }
+	function outer(n) { var s = ""; for (var i = 0; i < n; i++) s += "x".replace(/x/, () => Reflect.apply(drive, null, [4])); return s }
+	function nest(k, n) { return k === 0 ? Reflect.apply(drive, null, [n]) : "<" + nest(k - 1, n) }`
+	// outer's loop runs drive from a call of Go, a run in the context past
+	// outer's, its jitIn's words that context's, shallow; nest later runs
+	// drive deep in the stack, g its native callee, whose view is in that
+	// same context.
+	const src = "outer(20) + '|' + nest(30, 60) + '|' + nest(50, 40)"
+	want := jitInWantForTest(t, setup, src)
+	for _, c := range []struct {
+		native, marking bool
+		blStress        int32
+	}{{true, false, 0}, {true, true, 0}, {false, false, 0}, {true, false, 3}} {
+		t.Run(fmt.Sprintf("native=%v,marking=%v,blstress=%d", c.native, c.marking, c.blStress), func(t *testing.T) {
+			t.Parallel()
+			nativeMarking(t, c.marking)
+			if c.marking {
+				jitMarkingForTest(t)
+			}
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "g" }
+				if c.blStress != 0 {
+					jc.blStress = c.blStress
+				}
+			})
+			r := newTestRuntime(t, Config{JIT: true}.withNative(c.native))
+			defer r.Close()
+			r.SetJITWarmUp(1, 1)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			jitClosureOfForTest(t, r, "bm").closureCode.jitRegRefused = true
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				i := 0
+				for i < len(got) && i < len(want) && got[i] == want[i] {
+					i++
+				}
+				t.Errorf("differs at %d: got %.200s, want %.200s", i, got[max(i-60, 0):], want[max(i-60, 0):])
+			}
+		})
+	}
+}

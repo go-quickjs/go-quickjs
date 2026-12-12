@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // frameCallSetup has mid, a callee its callers inline, call big, which
@@ -555,5 +557,65 @@ func TestJITInlinedFrameCallPastItsTargets(t *testing.T) {
 				t.Errorf("drive at the functions no call had met: %+v, before %+v; want no exit", st, warmStats)
 			}
 		})
+	}
+}
+
+// viewCallSetup has owner, a native callee of root's loop, kept from
+// being inlined there, inline mid, whose call of one of two functions,
+// once bound() has made one of them a bound function, misses the call's
+// sites, and is made by Go from the inlined frame (jitRegGoCallInlined).
+// Each of the two calls g natively, a call whose state (abi.Context's
+// CallState) it writes in the run's context, which every level runs in.
+const viewCallSetup = `
+	function g(o) { let s = 0; for (let i = 0; i < 2; i++) s = s + o.v; return s }
+	const ks = [function (o) { return g(o) }, function (o) { return g(o) + 1 }]
+	function bound() { ks[1] = function (o) { return g(o) + this.j }.bind({ j: 1 }) }
+	function mid(o, i) { return ks[i & 1](o) + 1 }
+	function owner(o) { let t = 0; for (let i = 0; i < 8; i++) t = t + mid(o, i); return t }
+	function root(n) { let s = 0; for (let i = 0; i < n; i++) s = s + owner({ v: i }); return s }
+`
+
+// A call of Go made from a frame a native callee's code inlined, whose
+// call missed its sites, is made by Go on the frames the call's state
+// describes: the call of Go writes the state (mir's frameCallOut), and
+// Go's view of the level takes it from the run's context (jitTopCall).
+// Without them the view's state was 0, or another level's call's, Go
+// made no such call (jitGoFrameCall, inlineGoLeft), and the code left the
+// inlined frame at each: 800 times a run of Octane's Typescript, whose
+// walkers were compiled again with their visitors not inlined.
+func TestJITInlinedFrameCallFromNativeCallee(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "owner" || fn.Name == "g" }
+	})
+	var warm []string
+	for range 30 {
+		warm = append(warm, `root(20)`)
+	}
+	r := jitAgreesForTest(t, viewCallSetup, warm...)
+	s := r.jit
+	// The bound function met once, the call's miss learned.
+	if _, err := r.Run(compileForTest(t, `bound(), root(2)`)); err != nil {
+		t.Fatal(err)
+	}
+	hosts, interpreted, left, calls := s.hosts, s.interpreted, s.inlineGoLeft, s.goCalls
+	v, err := r.Run(compileForTest(t, `root(50)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The sum of 16i + 12 for i below 50.
+	if v.Number() != 20200 {
+		t.Fatalf("root(50) = %v, want 20200", v.Number())
+	}
+	// Each of root's 50 calls of owner calls the bound function 4 times.
+	if s.inlineGoLeft != left || s.hosts != hosts || s.interpreted != interpreted || s.goCalls-calls != 200 {
+		t.Errorf("root(50): %d calls of Go from inlined frames left, %d host exits, %d runs finished in the interpreter, %d calls of Go; want none, none, none and 200",
+			s.inlineGoLeft-left, s.hosts-hosts, s.interpreted-interpreted, s.goCalls-calls)
+	}
+	if left != 0 {
+		t.Errorf("before root(50): %d calls of Go from inlined frames left; want none", left)
 	}
 }

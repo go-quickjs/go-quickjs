@@ -296,7 +296,7 @@ func (r *Runtime) jitInMakeFrames() {
 			}
 			f.pc = gs.PC + 1
 			if gs.Inline != 0 {
-				r.jitInInlineFrames(ctx, idx, cl.reg)
+				r.jitInInlineFrames(ctx, int(ctx.In.InDepth), idx, cl.reg)
 			}
 			continue
 		}
@@ -309,7 +309,7 @@ func (r *Runtime) jitInMakeFrames() {
 				// The run's own level, a call from callees its code inlined:
 				// their frames past its own (jitIn's jitInline).
 				s.regRuns[root].f.pc = gs.PC + 1
-				r.jitInInlineFrames(ctx, idx, s.regRuns[root].c)
+				r.jitInInlineFrames(ctx, int(ctx.In.InDepth), idx, s.regRuns[root].c)
 			}
 			continue
 		}
@@ -364,7 +364,7 @@ func (r *Runtime) jitInMakeFrames() {
 			f.regKind = kinds[k]
 		}
 		if gs.Inline != 0 {
-			r.jitInInlineFrames(lv, idx, c)
+			r.jitInInlineFrames(lv, int(ctx.In.InDepth), idx, c)
 		}
 		r.jitViewsGone(ctx)
 		*ctx = runSaved
@@ -391,12 +391,16 @@ func (r *Runtime) jitInCalleeLevel(ctx *abi.Context, root int) bool {
 // jitInInlineFrames makes, past the frame of the level in context ctx, of
 // context idx, running c, the frames of the callees
 // its code inlined that the call jitIn makes is made from (jitIn's
-// jitInline), at the depths jitIn left them, left made: the frames
-// jitRegCallFrames shows a call of Go from them with.
-func (r *Runtime) jitInInlineFrames(ctx *abi.Context, idx int, c *regCode) {
-	r.frameDepth = int(ctx.In.InDepth)
+// jitInline), from depth on, the depth jitIn made its callee's frame at
+// (the run context's InDepth, its In words jitIn's transit words), left
+// made: the frames jitRegCallFrames shows a call of Go from them with.
+// ctx may be Go's view of a native callee's level, whose In words are its
+// own context's, left by whatever jitIn last ran there: the frames laid
+// at that depth went over the live frames of the calls above.
+func (r *Runtime) jitInInlineFrames(ctx *abi.Context, depth, idx int, c *regCode) {
+	r.frameDepth = depth
 	r.jitRegCallFrames(idx, c, nil)
-	if r.frameDepth != int(ctx.In.InDepth)+jitInInlineN(ctx) {
+	if r.frameDepth != depth+jitInInlineN(ctx) {
 		r.jit.jitInDepthOff++
 	}
 }
