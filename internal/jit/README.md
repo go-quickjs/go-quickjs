@@ -5236,8 +5236,9 @@ window is past the inlined frames' slots, which the frame takes for them
 depth (`abi.LevelDepth`) as many frames past the next as the frame it is
 made from is inlined deep (`mir`'s `callSkip`), as the interpreter's callee
 would run that many frames deeper, so that the frame limit, which the
-call checks against the depth (`abi.Bounds`' `DepthLimit`), is met at the
-interpreter's depth. Its state describes the inlined frames it
+call checks against the depth (`abi.Bounds`' `DepthLimit`) -- or the
+code's start for it, "The frame's room" -- is met at the interpreter's
+depth. Its state describes the inlined frames it
 is made from (`abi.CallState`'s `Inlines`, the innermost's kind
 `abi.ExitCalled`), and an object their slots name is made (escape.go's
 `inlineCallState`): Go makes their frames of it while the callee is under
@@ -5521,7 +5522,14 @@ check -- Octane's Richards' schedule, entered with four contexts, at its
 fourth level -- and the function, called once, was compiled again for the
 entry after the call it left at. Code that suspends, whose resumptions
 native code enters past its start, checks them at each inlined call as
-before.
+before. The start's check takes in, too, the contexts a native call
+made in a loop takes, its inlined frames' among them (`roomAtStart`, the
+loops' blocks found from their back edges): such a call, and any whose
+depth past the level's is within `FrameLevels`, checks no depth of its
+own (mir's `call`), the level's depth word fixed while its code runs; a
+loop's calls had each checked it at every turn. Where the start finds
+the contexts past the VM's frames, the interpreter runs the whole call,
+not only the deep call Go had made before.
 
 A callee that keeps its arguments is inlined too (`forwardInline`). One
 that reads them by index

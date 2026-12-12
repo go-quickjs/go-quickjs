@@ -2830,15 +2830,17 @@ func (c *compiler) windowWriteBack(from, n int32) {
 // callRecords writes a native call's records, recs, as callState
 // described them: the words of each slot's value the code keeps nowhere
 // else.
-func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) {
+func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 	was := c.exitView
 	c.exitView = true
+	wroteC := false
 	for _, r := range recs {
 		if r.big {
 			// A BigInt's box's words, made of the BigInt.
 			c.bigBoxWords(r.x.Args[1])
 			c.a.Store(c.kvr(), c.spillDisp(r.at), scratchA)
 			c.a.Store(c.kvr(), c.spillRefDisp(r.at), scratchC)
+			wroteC = true
 			continue
 		}
 		w := scratchA
@@ -2858,11 +2860,14 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) {
 			c.a.Store(c.kvr(), c.spillDisp(r.at), w)
 		}
 		if r.ref {
-			c.pointerWord(r.x, w)
+			if c.pointerWord(r.x, w) {
+				wroteC = true
+			}
 			c.a.Store(c.kvr(), c.spillRefDisp(r.at), scratchB)
 		}
 	}
 	c.exitView = was
+	return wroteC
 }
 
 // call calls natively the function a call calls, if it is one of those it
@@ -2985,19 +2990,22 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			defer c.a.Bind(join)
 		}
 	}
-	// A context.
-	if generic && c.callSkip == 0 && leftOut == nil {
-		// None past the deepest the runtime has: the call is Go's, from
-		// native code, which runs the callee in the existing tiers, the
-		// code going on after it, as where its callee has no code -- a
-		// recursion deeper than the contexts had left native code at its
-		// deepest call, Go finishing the level in the interpreter. One
-		// made from an inlined frame leaves it, its state not yet written.
-		c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
-		c.a.Jcc(amd64.CondAE, goCall())
-	} else {
-		c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
-		guard.jump(amd64.CondAE)
+	// A context, unless entry's OpFrameRoom (FrameLevels) already proved room
+	// for this call's depth.
+	if c.f.GenEntry || c.f.FrameLevels < 1+c.callSkip {
+		if generic && c.callSkip == 0 && leftOut == nil {
+			// None past the deepest the runtime has: the call is Go's, from
+			// native code, which runs the callee in the existing tiers, the
+			// code going on after it, as where its callee has no code -- a
+			// recursion deeper than the contexts had left native code at its
+			// deepest call, Go finishing the level in the interpreter. One
+			// made from an inlined frame leaves it, its state not yet written.
+			c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
+			c.a.Jcc(amd64.CondAE, goCall())
+		} else {
+			c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
+			guard.jump(amd64.CondAE)
+		}
 	}
 	if site.Forward {
 		// The frame's arguments, which its context holds but where Go
@@ -3316,7 +3324,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// makes a frame of the callee's level (windowCallees).
 	callees := c.windowCallees(site, sites, gen)
 	st.Callees, st.Which = callees, len(sites) > 1 || gen
-	c.callRecords(v, recs)
+	recClobberedC := c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
 	if goColdUsed && c.callSkip != 0 {
@@ -3351,7 +3359,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// setup, what each callee's own window needs besides. The stack's
 		// top the room check left, if no record was written since
 		// (callRecords uses scratchC).
-		if !keepTop || len(recs) != 0 {
+		if !keepTop || recClobberedC {
 			c.a.Load(scratchC, regCtx, abi.OffStackTop)
 			c.a.Load(scratchC, scratchC, 0)
 		}
@@ -3421,7 +3429,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 		// The stack's top the room check left, if no record was written
 		// since (callRecords uses scratchC).
-		if !keepTop || len(recs) != 0 {
+		if !keepTop || recClobberedC {
 			c.a.Load(scratchC, regCtx, abi.OffStackTop)
 			c.a.Load(scratchC, scratchC, 0)
 		}
@@ -10313,9 +10321,10 @@ func (c *compiler) directOperand(v, x *ssa.Value, local bool, disp int32, inC *b
 		c.a.StoreImm(base, disp+c.enc.RefOffset, 0)
 		return
 	}
-	// The pointer word first, which uses scratchC: the address once.
-	*inC = false
-	c.pointerWord(x, w)
+	// The pointer word first; only clear *inC when pointerWord wrote scratchC.
+	if c.pointerWord(x, w) {
+		*inC = false
+	}
 	at()
 	c.a.Store(base, disp+c.enc.NumOffset, w)
 	c.a.Store(base, disp+c.enc.RefOffset, scratchB)
@@ -10590,14 +10599,18 @@ func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 // pointerWord leaves in scratchB the pointer word of a value whose number
 // word is in w, read where it came from -- its shadow, or the slot its
 // origin is -- or 0 for a primitive's. It uses scratchC.
-func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) {
+// pointerWord loads x's pointer word into scratchB and reports whether it
+// wrote scratchC.
+func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) bool {
 	if k, ok := keepCellIndex(x.Shadow); ok {
 		c.a.Load(scratchB, c.kvr(), c.keepDisp(k)+c.enc.RefOffset)
-		return
+		return false
 	}
 	switch o, static := c.origin.Of(x); {
 	case x.Shadow != nil && cellSource(x.Shadow):
-		c.a.Load(scratchB, c.gpr(x.Shadow, scratchC), c.enc.RefOffset)
+		r := c.gpr(x.Shadow, scratchC)
+		c.a.Load(scratchB, r, c.enc.RefOffset)
+		return r == scratchC
 	case x.Shadow != nil:
 		done := c.a.NewLabel()
 		c.movImm(scratchB, 0)
@@ -10606,12 +10619,14 @@ func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) {
 		c.a.Jcc(amd64.CondE, done)
 		c.a.Load(scratchB, r, c.enc.RefOffset)
 		c.a.Bind(done)
+		return r == scratchC
 	case static && o >= 0 && x.Op == ssa.OpLoadSlot:
 		// What the slot held at entry, which it holds still: its pointer
 		// word is the value's, 0 for a primitive's -- where its test
 		// (isReference) had read it twice.
 		base, disp := c.slotAddr(o, true, scratchC)
 		c.a.Load(scratchB, base, disp)
+		return base == scratchC
 	case static && o >= 0:
 		done := c.a.NewLabel()
 		c.movImm(scratchB, 0)
@@ -10619,8 +10634,10 @@ func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) {
 		base, disp := c.slotAddr(o, true, scratchC)
 		c.a.Load(scratchB, base, disp)
 		c.a.Bind(done)
+		return true
 	default:
 		c.movImm(scratchB, 0)
+		return false
 	}
 }
 

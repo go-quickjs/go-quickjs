@@ -97,7 +97,16 @@ position keeps the frame's word. The bounds a call checks the depth
 against are depths of words of no level (`abi.Bounds`' `DepthLimit`,
 `DepthTail`), the level's bits below them never reaching the next frame:
 a run's levels are fewer than the frames the VM allows (its
-`maxGoRecursion`, 50,000, under 65,536). Go finds the level that left
+`maxGoRecursion`, 50,000, under 65,536). A call checks none where its
+code's start has checked it already: the start checks the contexts its
+inlined frames and every native call made in a loop take (`ssa`'s
+`roomAtStart`, `ssa.Func`'s `FrameLevels`, `OpFrameRoom`), against the
+same limit, and the level's word does not change while its code runs,
+so a call whose depth past it is within them makes no check of its own
+-- a loop's calls had each made one at every turn. Code that suspends,
+whose resumptions enter it past its start, checks at each call. A call
+whose start finds the levels past the VM's runs in the interpreter with
+its whole function, where before only the call had been Go's. Go finds the level that left
 native code among its run's by its index: its view, and its caller's
 from its frame record, in the contexts past the run's that its index
 says (`jitTopViews`), whatever the depth; the views of the levels below,

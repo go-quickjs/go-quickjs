@@ -4150,11 +4150,20 @@ func (b *builder) roomAtStart() {
 	}
 	f := b.f
 	room, levels := 0, 0
+	var hasLoop, hasCall bool
 	for _, blk := range f.Blocks {
+		if blk.LoopHeader {
+			hasLoop = true
+		}
 		w := 0
 		removed := false
 		for _, v := range blk.Values {
 			if v.Op != OpFrameRoom {
+				if v.Op == OpCall {
+					if sites := v.Calls(); len(sites) > 0 && sites[0].Go == 0 {
+						hasCall = true
+					}
+				}
 				if removed {
 					blk.Values[w] = v
 				}
@@ -4170,6 +4179,56 @@ func (b *builder) roomAtStart() {
 		if removed {
 			clear(blk.Values[w:])
 			blk.Values = blk.Values[:w]
+		}
+	}
+	if hasLoop && hasCall && (levels == 0 || len(f.Inlined) != 0) {
+		// Hoist frame-depth checks for native OpCalls inside loops to entry
+		// so the call sites skip repeating depthPast on every iteration.
+		// From the workspace, as the build's other tables: a warm compile
+		// allocates none of it.
+		inLoop := f.bools(len(f.Blocks))
+		work := f.blockList(0)
+		for _, h := range f.Blocks {
+			if !h.LoopHeader {
+				continue
+			}
+			inLoop[h.ID] = true
+			for i, p := range h.Preds {
+				if i < len(h.Backedge) && h.Backedge[i] && !inLoop[p.ID] {
+					inLoop[p.ID] = true
+					work = f.appendBlock(work, p)
+				}
+			}
+			for len(work) > 0 {
+				cur := work[len(work)-1]
+				work = work[:len(work)-1]
+				for _, p := range cur.Preds {
+					if !inLoop[p.ID] {
+						inLoop[p.ID] = true
+						work = f.appendBlock(work, p)
+					}
+				}
+			}
+		}
+		for _, blk := range f.Blocks {
+			if !inLoop[blk.ID] {
+				continue
+			}
+			for _, v := range blk.Values {
+				if v.Op != OpCall {
+					continue
+				}
+				if sites := v.Calls(); len(sites) == 0 || sites[0].Go != 0 {
+					continue
+				}
+				d := 1
+				if v.State != nil {
+					for in := v.State.Inline; in != nil; in = in.Parent {
+						d++
+					}
+				}
+				levels = max(levels, d)
+			}
 		}
 	}
 	f.FrameRoom, f.FrameLevels = room, levels

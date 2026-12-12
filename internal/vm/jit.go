@@ -796,6 +796,13 @@ func (r *Runtime) recordJITSubstrings() {
 		s := jitPlainSlot(uintptr(unsafe.Pointer(r.callFn)))
 		r.jitPlainSet[s>>6] |= 1 << (s & 63)
 	}
+	for _, ctor := range r.typedArrayCtors {
+		if ctor != nil {
+			// new TypedArray(length) (jitNewPlain).
+			s := jitPlainSlot(uintptr(unsafe.Pointer(ctor)))
+			r.jitPlainSet[s>>6] |= 1 << (s & 63)
+		}
+	}
 	for k, p := range [2]*Object{r.proto.mapIter, r.proto.setIter} {
 		r.jitMapNexts[k] = nil
 		if p == nil {

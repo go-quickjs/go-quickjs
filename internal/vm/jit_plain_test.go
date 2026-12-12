@@ -203,3 +203,79 @@ func TestJITPlainSetHoldsEveryLeaf(t *testing.T) {
 		t.Fatalf("%d leaves, want more than a table of 32 took", n)
 	}
 }
+
+// TestJITNewTypedArrayPlain verifies direct TypedArray length construction
+// through jitNewPlain from both root functions and native callees, including
+// edge-case arguments (0, undefined, NaN, fractions, negative/Infinity RangeError,
+// ArrayBuffer/array sources, and calling without new), idle and while marking.
+func TestJITNewTypedArrayPlain(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	function makeU8(n) { return new Uint8Array(n); }
+	function makeI32(n) { return new Int32Array(n); }
+	function makeF64(n) { return new Float64Array(n); }
+	function makeEmpty() { return new Uint8Array(); }
+	function makeCallee(n) {
+		const a = makeU8(n);
+		const b = makeI32(n);
+		return a.length + b.length + a.byteLength + b.byteLength + (a instanceof Uint8Array ? 1 : 0);
+	}
+	function runBatch(n) {
+		let s = 0;
+		for (let i = 0; i < 60; i++) {
+			s += makeCallee(n);
+			const f = makeF64(n);
+			s += f.byteLength;
+		}
+		return s;
+	}
+	function checkEdge(x) {
+		try {
+			const a = makeU8(x);
+			return a.length + ":" + a.byteLength + ":" + (a.length > 0 ? a[0] : -1);
+		} catch (e) {
+			return e.name;
+		}
+	}
+	function callNoNew(n) {
+		try {
+			return Uint8Array(n);
+		} catch (e) {
+			return e.name;
+		}
+	}
+	`
+	rounds := []string{
+		`runBatch(8)`,
+		`runBatch(16)`,
+		`runBatch(0)`,
+		`makeEmpty().length`,
+		`checkEdge(undefined)`,
+		`checkEdge(NaN)`,
+		`checkEdge(-0)`,
+		`checkEdge(0.5)`,
+		`checkEdge(-0.5)`,
+		`checkEdge(3.9)`,
+		`checkEdge(-1)`,
+		`checkEdge(Infinity)`,
+		`checkEdge([7, 8, 9])`,
+		`checkEdge(new ArrayBuffer(5))`,
+		`callNoNew(4)`,
+	}
+	for _, marking := range jitMarkingModes() {
+		name := "idle"
+		if marking {
+			name = "marking"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			jitAgreesForTest(t, src, rounds...)
+		})
+	}
+}

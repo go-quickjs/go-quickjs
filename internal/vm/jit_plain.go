@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -84,6 +85,9 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 		// Array.apply(null, arguments) (jitForwardPlain), reading a native
 		// callee's arguments from its frame's argument area with no view.
 		return r.jitForwardPlain(ctx)
+	case abi.GoCallNew:
+		// new TypedArray(length) (jitNewPlain), made without a frame.
+		return r.jitNewPlain(ctx)
 	case 0, abi.GoCallMethod:
 		at := 0
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
@@ -337,6 +341,57 @@ func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 	return true
 }
 
+// jitNewPlain makes a direct TypedArray length construction (new Uint8Array(n),
+// etc.) without a JS frame when the constructor is one of this realm's built-in
+// TypedArray constructors (whose prototype property is non-writable and
+// non-configurable), the argument is omitted, undefined, or a non-negative
+// in-range number, and no memory meter is active. Anything else returns false
+// and is left to jitGoCall.
+func (r *Runtime) jitNewPlain(ctx *abi.Context) bool {
+	if r.meter != nil || ctx.GoArgs[0].Num != objectBits || ctx.GoArgs[0].Ref == 0 {
+		return false
+	}
+	ref := ctx.GoArgs[0].Ref
+	kind, found := elemUint8, ref == uintptr(unsafe.Pointer(r.typedArrayCtors[elemUint8]))
+	if !found {
+		for k := elemInt8; int(k) < len(r.typedArrayCtors); k++ {
+			if ref == uintptr(unsafe.Pointer(r.typedArrayCtors[k])) {
+				kind, found = k, true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	argc := (ctx.GoOp >> abi.GoOpArgcShift) & 0xff
+	if argc > 1 {
+		return false
+	}
+	length := int64(0)
+	if argc == 1 {
+		v := jitGoArg(ctx, 1)
+		if v.IsUndefined() {
+			length = 0
+		} else if v.IsNumber() {
+			f := v.num
+			if math.IsNaN(f) || f == 0 {
+				length = 0
+			} else if f > 0 && f <= float64(maxBufferLength/int64(elemInfos[kind].size)) {
+				length = int64(f)
+			} else {
+				return false
+			}
+		} else {
+			return false
+		}
+	}
+	o := newObject(r.typedArrayProtos[kind], ClassTypedArray)
+	r.allocTypedArray(o, kind, int(length))
+	*jitGoKept(ctx) = Obj(o)
+	return true
+}
+
 // jitMaybePlain reports, of a call of Go native code makes (ssa.GoCall),
 // in a few instructions, which inline where jitHostCall asks it, whether
 // jitGoCallPlain might make it: a for...in's cursor; a property's write;
@@ -350,6 +405,9 @@ func (r *Runtime) jitMaybePlain(ctx *abi.Context) bool {
 	case abi.GoCallForward:
 		// Array.apply(null, arguments), Array the call's first operand.
 		return ctx.GoArgs[0].Ref == uintptr(unsafe.Pointer(r.proto.arrayCtor))
+	case abi.GoCallNew:
+		// new TypedArray(length), the constructor the call's first operand.
+		return r.jitPlainFn(ctx.GoArgs[0].Ref)
 	case 0, abi.GoCallMethod:
 		// The function, the call's first operand, or a method call's
 		// second, past its receiver.

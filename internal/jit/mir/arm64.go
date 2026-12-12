@@ -5249,15 +5249,17 @@ func (c *a64Compiler) poolShade(sites []*ssa.CallSite) {
 }
 
 // callRecords is amd64's: a native call's records written.
-func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
+func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 	was := c.exitView
 	c.exitView = true
+	wroteD := false
 	for _, r := range recs {
 		if r.big {
 			// A BigInt's box's words, made of the BigInt.
 			c.bigBoxWords(r.x.Args[1])
 			c.a.Store(c.kvr(), c.spillDisp(r.at), a64A)
 			c.a.Store(c.kvr(), c.spillRefDisp(r.at), a64C)
+			wroteD = true
 			continue
 		}
 		w := a64A
@@ -5277,6 +5279,7 @@ func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
 		}
 	}
 	c.exitView = was
+	return wroteD
 }
 
 // genEntry is amd64's: the code's generator entry, the step's
@@ -5643,14 +5646,16 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			defer c.a.Bind(join)
 		}
 	}
-	if generic && c.callSkip == 0 && leftOut == nil {
-		// As amd64's: none past the deepest context, the call Go's; one
-		// made from an inlined frame leaves it.
-		c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64B, a64C)
-		c.a.BCond(arm64.HS, goCall())
-	} else {
-		c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64B, a64C)
-		guard.jump(arm64.HS)
+	if c.f.GenEntry || c.f.FrameLevels < 1+c.callSkip {
+		if generic && c.callSkip == 0 && leftOut == nil {
+			// As amd64's: none past the deepest context, the call Go's; one
+			// made from an inlined frame leaves it.
+			c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64B, a64C)
+			c.a.BCond(arm64.HS, goCall())
+		} else {
+			c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64B, a64C)
+			guard.jump(arm64.HS)
+		}
 	}
 	if site.Forward {
 		// As amd64's: the frame's arguments, past the context's room for
@@ -5915,7 +5920,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// reads it (windowCallees).
 	callees := c.windowCallees(site, sites, gen)
 	st.Callees, st.Which = callees, len(sites) > 1 || gen
-	c.callRecords(v, recs)
+	recClobberedD := c.callRecords(v, recs)
 	c.movImm(a64A, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(a64Ctx, abi.OffCallState, a64A)
 	if goColdUsed && c.callSkip != 0 {
@@ -5944,7 +5949,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		// -- and, in setup, what each callee's own window needs besides:
 		// made of the stack's top the room check left in D, if no record
 		// was written since (callRecords).
-		if !keepTop || len(recs) != 0 {
+		if !keepTop || recClobberedD {
 			c.a.Load(a64D, a64Ctx, abi.OffStackTop)
 			c.a.Load(a64D, a64D, 0)
 		}
@@ -6003,7 +6008,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		// The callee's frame's address, in D, which pointerWord does not
 		// use: made of the stack's top the room check left there, if no
 		// record was written since (callRecords).
-		if !keepTop || len(recs) != 0 {
+		if !keepTop || recClobberedD {
 			c.a.Load(a64D, a64Ctx, abi.OffStackTop)
 			c.a.Load(a64D, a64D, 0)
 		}
