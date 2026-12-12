@@ -4996,23 +4996,22 @@ func (c *a64Compiler) scan(v *ssa.Value, guard a64Guard, found, mega arm64.Label
 		mask, want = int64(c.enc.PropNotWritable), int64(c.enc.PropWritable)
 	}
 	c.movImm(a64D, uint64(mask))
-	// A loop over the keys, as amd64's.
+	// A loop over the keys, those left in a64B (> 0), as amd64's.
 	loop, hit := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(loop)
-	c.a.CmpImm(a64B, 0, true)
-	if mega != 0 && v.Megamorphic() {
-		// As amd64's: not its own, a prototype's, which the megamorphic
-		// cache may have, or a write's addition.
-		c.a.BCond(arm64.EQ, mega)
-	} else {
-		guard.jump(arm64.EQ)
-	}
 	c.a.LoadU32(a64C, a64A, c.enc.PropertyKey)
 	c.a.CmpImm(a64C, int64(v.Key), false)
 	c.a.BCond(arm64.EQ, hit)
 	c.a.AddImm(a64A, a64A, int64(c.enc.KeySize), true)
-	c.a.AddImm(a64B, a64B, -1, true)
-	c.a.B(loop)
+	c.a.SubsImm(a64B, a64B, 1, true)
+	c.a.BCond(arm64.NE, loop)
+	if mega != 0 && v.Megamorphic() {
+		// As amd64's: not its own, a prototype's, which the megamorphic
+		// cache may have, or a write's addition.
+		c.a.B(mega)
+	} else {
+		guard.jump(arm64.EQ)
+	}
 	c.a.Bind(hit)
 	c.a.LoadU8(a64C, a64A, c.enc.PropertyFlags)
 	c.a.Op(arm64.And, a64C, a64C, a64D, false)

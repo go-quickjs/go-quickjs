@@ -8165,16 +8165,3 @@ func u32DivMagic(d uint32) (m uint64, sh uint8, ok bool) {
 	}
 	return 0, 0, false
 }
-
-// hasTailSelf reports whether f contains a self-tail-call instruction
-// (ssa.OpTailSelf), whose jump back to the function's body forms a loop.
-func hasTailSelf(f *ssa.Func) bool {
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if v.Op == ssa.OpTailSelf {
-				return true
-			}
-		}
-	}
-	return false
-}

@@ -515,7 +515,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.callEntry()
 			c.a.Bind(start)
 			c.clearSpillRefs(false)
-			if hasTailSelf(f) {
+			if c.hdrTailsSelf {
 				// As startsLoop does for block loops: align the self-tail-call
 				// target to a 64-byte op-cache line.
 				c.a.Align(64)
@@ -1999,6 +1999,7 @@ func (c *compiler) runCold(i int) {
 		c.budgetCold = len(c.cold)
 		c.edge(it.b, it.b.Succs[it.i0], nil)
 	case amd64ColdMegaProbe:
+		c.a.Align(64)
 		c.a.Bind(c.probe[it.i0])
 		c.megaProbe(it.i0 == 1)
 	case amd64ColdStoreByFlag:
@@ -13152,12 +13153,17 @@ func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 	if v.Op == ssa.OpPropWrite {
 		mask, want = int32(c.enc.PropNotWritable), int32(c.enc.PropWritable)
 	}
-	// A loop over the keys, those left in scratchB: the slow path's few
+	// A loop over the keys, those left in scratchB (> 0): the slow path's few
 	// dozen bytes, where it had been unrolled into hundreds, at every site
 	// -- a third of all the code made.
 	loop, hit := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(loop)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.LoadU32(scratchC, scratchA, c.enc.PropertyKey)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(v.Key), false)
+	c.a.Jcc(amd64.CondE, hit)
+	c.a.OpImm(amd64.Add, scratchA, c.enc.KeySize, true)
+	c.a.OpImm(amd64.Sub, scratchB, 1, true)
+	c.a.Jcc(amd64.CondNE, loop)
 	if mega != 0 && v.Megamorphic() {
 		// Not its own: a prototype's, which the megamorphic cache may
 		// have, as V8's megamorphic loads look further rather than
@@ -13166,16 +13172,10 @@ func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 		// native code for the shapes past its cases. Or a write's
 		// addition, which the cache may name too, as V8's megamorphic
 		// stores take a transition the stub cache holds.
-		c.a.Jcc(amd64.CondE, mega)
+		c.a.Jmp(mega)
 	} else {
 		guard.jump(amd64.CondE)
 	}
-	c.a.LoadU32(scratchC, scratchA, c.enc.PropertyKey)
-	c.a.OpImm(amd64.Cmp, scratchC, int32(v.Key), false)
-	c.a.Jcc(amd64.CondE, hit)
-	c.a.OpImm(amd64.Add, scratchA, c.enc.KeySize, true)
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Jmp(loop)
 	c.a.Bind(hit)
 	c.a.LoadU8(scratchC, scratchA, c.enc.PropertyFlags)
 	c.a.OpImm(amd64.And, scratchC, mask, false)
@@ -16567,18 +16567,39 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.toInt32(v)
 	case ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpAddI32, ssa.OpSubI32:
 		// A constant operand is the instruction's immediate: the first,
-		// of an operation but a difference, swapped to the second.
+		// of an operation but a difference, swapped to the second. Operate
+		// directly in v's destination register when it does not alias the
+		// second operand.
 		op := aluOp(v.Op)
 		x, k := arg(0), arg(1)
 		if x.Op == ssa.OpConstI32 && k.Op != ssa.OpConstI32 && v.Op != ssa.OpSubI32 {
 			x, k = k, x
 		}
-		c.a.MovRR32(scratchA, c.gpr(x, scratchA))
+		d := c.gdst(v)
 		if k.Op == ssa.OpConstI32 {
-			c.a.OpImm(op, scratchA, int32(uint32(k.Const.Bits)), false)
-		} else {
-			c.a.Op(op, scratchA, c.gpr(k, scratchB), false)
+			xr := c.gpr(x, d)
+			if xr != d {
+				c.a.MovRR32(d, xr)
+			}
+			c.a.OpImm(op, d, int32(uint32(k.Const.Bits)), false)
+			c.setG(v, d)
+			break
 		}
+		xr := c.gpr(x, scratchA)
+		kr := c.gpr(k, scratchB)
+		if d != scratchA && d == kr && v.Op != ssa.OpSubI32 {
+			xr, kr = kr, xr
+		}
+		if d != scratchA && d != kr {
+			if xr != d {
+				c.a.MovRR32(d, xr)
+			}
+			c.a.Op(op, d, kr, false)
+			c.setG(v, d)
+			break
+		}
+		c.a.MovRR32(scratchA, xr)
+		c.a.Op(op, scratchA, kr, false)
 		c.setG(v, scratchA)
 	case ssa.OpConstI32:
 		d := c.gdst(v)
