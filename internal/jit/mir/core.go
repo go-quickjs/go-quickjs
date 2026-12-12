@@ -5315,7 +5315,15 @@ type interval struct {
 	start, end int
 }
 
-func (c *core) spillDisp(slot int) int32 { return abi.OffSpill + int32(slot)*8 }
+func (c *core) spillDisp(slot int) int32 { return c.lvo(abi.OffSpill + int32(slot)*8) }
+
+// lvo is the displacement, from the level's base register (each backend's
+// lvr), of a word of the level's own at off, as abi.Context lays it out --
+// the words of its frame's header, its spill slots, the registers a call of
+// Go saves, its keep cells and a native call's records -- as apart from
+// the runtime's, which every level shares. One context per level holds
+// both today, the level's base its context register.
+func (c *core) lvo(off int32) int32 { return off }
 
 // spillMore reports whether slot is past the context's own (abi.Context's
 // SpillMore), and if so its offset into SpillMore.
@@ -6387,15 +6395,15 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 	case abi.ExitConst:
 		a.Kind, a.Word = abi.GoArgConst, c.constWord(x.Const)
 	case abi.ExitReg:
-		a.Kind, a.At = abi.GoArgWord, abi.OffRegs+l.N*8
+		a.Kind, a.At = abi.GoArgWord, c.lvo(abi.OffRegs+l.N*8)
 	case abi.ExitSpill:
 		a.Kind, a.At = abi.GoArgWord, abi.SpillOffset(l.N)
 	case abi.ExitF64Reg:
-		a.Kind, a.At = abi.GoArgF64, abi.OffXRegs+(l.N&31)*8
+		a.Kind, a.At = abi.GoArgF64, c.lvo(abi.OffXRegs+(l.N&31)*8)
 	case abi.ExitF64Spill:
 		a.Kind, a.At = abi.GoArgF64, abi.SpillOffset(l.N)
 	case abi.ExitBoolReg:
-		a.Kind, a.At = abi.GoArgBool, abi.OffRegs+(l.N&31)*8
+		a.Kind, a.At = abi.GoArgBool, c.lvo(abi.OffRegs+(l.N&31)*8)
 	case abi.ExitBoolSpill:
 		a.Kind, a.At = abi.GoArgBool, abi.SpillOffset(l.N)
 	default:
@@ -6410,7 +6418,7 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 		case !ok:
 			return a, false
 		case src.Kind == abi.ExitReg:
-			a.Ref, a.From = abi.GoRefSource, abi.OffRegs+src.N*8
+			a.Ref, a.From = abi.GoRefSource, c.lvo(abi.OffRegs+src.N*8)
 		case src.Kind == abi.ExitSpill:
 			a.Ref, a.From = abi.GoRefSource, abi.SpillOffset(src.N)
 		case src.Kind == abi.ExitSlotAddr:
