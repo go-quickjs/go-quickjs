@@ -202,3 +202,45 @@ for (let k = 0; k < 60; k++) f(10)`
 		}
 	}
 }
+
+// The package's tests' runtimes check, at each frame Go makes of a level,
+// that what it reads by the level itself -- its header's words by its
+// code's frame layout at its operands' first (jitLevelHeader), its
+// arguments by its window (jitLevelArgs) -- is what its context names
+// (jitHeader, jitContextArgs): the reads the frames take from the levels'
+// records once no context holds them.
+func init() {
+	testDefaults = append(testDefaults, func(c *testConfig) {
+		c.jit.levelReadCheck = func(r *Runtime, l *jitRegLevel) {
+			if err := jitLevelReadCheck(r, l); err != nil {
+				panic("vm: a level read by itself and by its context differ: " + err.Error())
+			}
+		}
+	})
+}
+
+// jitLevelReadCheck is levelReadCheck's check.
+func jitLevelReadCheck(r *Runtime, l *jitRegLevel) error {
+	if l.ctx >= len(r.jit.ssaCtxs) {
+		return nil
+	}
+	c := r.jit.ssaCtxs[l.ctx]
+	if jitLevelOf(c).Live() != abi.LiveCall || r.jitRegCodeNamed(c) != l.e {
+		// Not a view of the level's code: Go runs its callee
+		// (abi.ExitEnter), its code the cache's now.
+		return nil
+	}
+	for _, w := range []abi.LevelWord{abi.LevelNewTarget, abi.LevelFunction, abi.LevelThis, abi.LevelThisNum,
+		abi.LevelInstance, abi.LevelInstanceNum, abi.LevelArgc, abi.LevelArgcRef, abi.LevelClosure, abi.LevelDepth} {
+		if got, want := r.jitLevelHeader(l, w), r.jitHeader(c, w); got != want {
+			return fmt.Errorf("context %d (%s): header word %d at %p by the level, %p by its context", l.ctx, l.cl.fn.Name, w, got, want)
+		}
+	}
+	if args, ok := r.jitLevelArgs(l); ok {
+		want, ok2 := r.jitArgArea(c)
+		if !ok2 || len(args) != len(want) || len(args) > 0 && &args[0] != &want[0] {
+			return fmt.Errorf("context %d (%s): %d arguments by the level, %d (%v) by its context", l.ctx, l.cl.fn.Name, len(args), len(want), ok2)
+		}
+	}
+	return nil
+}

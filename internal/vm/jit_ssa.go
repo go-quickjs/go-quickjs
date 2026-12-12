@@ -6354,22 +6354,31 @@ func (r *Runtime) jitDerivedResult(v Value, err error) (Value, error) {
 }
 
 // jitDerivedFrame gives f, a frame Go makes for a derived constructor's
-// level in context c, which a native construction called (ssa.CallSite's
-// Derived), what runFD gives a derived construction's frame, from its
-// header: its function (abi.LevelFunction), new.target, instance, and a
-// binding of its this, bound if its super() bound it (LevelThis).
-func (r *Runtime) jitDerivedFrame(f *frame, c *abi.Context) {
-	fn, nt := r.jitHeaderRef(c, abi.LevelFunction), r.jitHeaderWord(c, abi.LevelNewTarget)
-	if fn == nil || nt == 0 {
+// level l, which a native construction called (ssa.CallSite's Derived),
+// what runFD gives a derived construction's frame, from its header, read
+// by the level itself (jitLevelHeader): its function (abi.LevelFunction),
+// new.target, instance, and a binding of its this, bound if its super()
+// bound it (LevelThis).
+func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel) {
+	pfn, pnt := r.jitLevelHeader(l, abi.LevelFunction), r.jitLevelHeader(l, abi.LevelNewTarget)
+	if pfn == nil || pnt == nil || *(*unsafe.Pointer)(unsafe.Pointer(pfn)) == nil || *pnt == 0 {
 		return
 	}
-	f.callee = (*Object)(fn)
-	f.newTarget = Obj(*(**Object)(unsafe.Pointer(&nt)))
-	if this, _ := r.jitHeaderValue(c, abi.LevelThisNum, abi.LevelThis); !this.IsUninitialized() {
+	value := func(num, ref abi.LevelWord) Value {
+		n, p := r.jitLevelHeader(l, num), r.jitLevelHeader(l, ref)
+		if n == nil || p == nil {
+			return Undefined
+		}
+		s := abi.Slot{Num: *n, Ref: *(*unsafe.Pointer)(unsafe.Pointer(p))}
+		return *(*Value)(unsafe.Pointer(&s))
+	}
+	f.callee = *(**Object)(unsafe.Pointer(pfn))
+	f.newTarget = Obj(*(**Object)(unsafe.Pointer(pnt)))
+	if this := value(abi.LevelThisNum, abi.LevelThis); !this.IsUninitialized() {
 		f.this, f.thisRef = this, &thisBinding{value: this, init: true}
 		return
 	}
-	f.this, _ = r.jitHeaderValue(c, abi.LevelInstanceNum, abi.LevelInstance)
+	f.this = value(abi.LevelInstanceNum, abi.LevelInstance)
 	f.thisRef = &thisBinding{value: f.this}
 }
 

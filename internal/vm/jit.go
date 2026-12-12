@@ -260,6 +260,11 @@ type jitTestConfig struct {
 	// native call (jitRegPushLevel), with whether the level is a
 	// construction's: the tests read its new.target.
 	levelFrame func(f *frame, construct bool)
+	// levelReadCheck, if set, is given each level Go makes a frame of
+	// (jitRegPushLevel): the package's tests check that what Go reads of
+	// it by the level itself (jitLevelHeader, jitLevelArgs) is what its
+	// context names (jitHeader, jitContextArgs).
+	levelReadCheck func(r *Runtime, l *jitRegLevel)
 	// noViewRead, if set, is given each read of the top level's code from
 	// a run's context (jitRegCtxEntry), which a call of Go native code
 	// makes with no view of the level that made it (jitStubCall,

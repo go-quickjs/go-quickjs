@@ -2804,14 +2804,15 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 				f.newTarget = Obj(f.callee)
 			}
 		} else {
-			c := r.jit.ssaCtxs[l.ctx]
-			if nt := r.jitLevelNewTarget(c); nt != nil {
-				f.newTarget = Obj(nt)
+			// Read by the level itself (jitLevelHeader): its code's
+			// frame layout at its operands' first.
+			if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
+				f.newTarget = Obj(*(**Object)(unsafe.Pointer(p)))
 			} else if f.callee != nil {
 				f.newTarget = Obj(f.callee)
 			}
 			if l.cl.fn.Kind == bytecode.KindDerivedConstructor {
-				r.jitDerivedFrame(f, c)
+				r.jitDerivedFrame(f, l)
 			}
 		}
 	}
@@ -2820,6 +2821,9 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		// FrameArgs), as regEnterW keeps a call's.
 		if l.inline {
 			f.args = l.args
+		} else if args, ok := r.jitLevelArgs(l); ok {
+			// Its frame's argument area, found by the level itself.
+			f.args = append([]Value(nil), args...)
 		} else {
 			f.args = r.jitCtxArgs(r.jit.ssaCtxs[l.ctx])
 		}
@@ -2835,23 +2839,10 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 	if h := r.jitTest.levelFrame; h != nil {
 		h(f, l.construct)
 	}
-	return f
-}
-
-// jitLevelNewTarget is the new.target the construction of the level in
-// context c gave it, or nil: its header's (abi.LevelNewTarget), which its
-// entry took from the context and Go's frame writes, where its code keeps
-// one -- a derived constructor's, and any code's that reads new.target --
-// else the context's. The context is the run's, every level's, which a
-// construction the level made natively since writes over: the header's is
-// the level's own, and code that never reads new.target, nor makes a
-// super(), keeps none, which no read of its frame's asks for.
-func (r *Runtime) jitLevelNewTarget(c *abi.Context) *Object {
-	p := &c.NewTarget
-	if h := r.jitHeader(c, abi.LevelNewTarget); h != nil {
-		p = h
+	if h := r.jitTest.levelReadCheck; h != nil && !l.inline {
+		h(r, l)
 	}
-	return *(**Object)(unsafe.Pointer(p))
+	return f
 }
 
 // jitCtxArgs is a copy of the arguments of the level in context c, which

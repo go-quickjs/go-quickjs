@@ -61,9 +61,11 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 		if isClassConstructorKind(l.cl.fn.Kind) {
 			// A class's constructor's, only ever constructed: its
 			// new.target, which its construction or super() gave its
-			// entry, in its header (jitLevelNewTarget).
-			if nt := r.jitLevelNewTarget(ctx); nt != nil {
-				f.newTarget = Obj(nt)
+			// entry, in its header, read by the level itself
+			// (jitLevelHeader): the run's context, every level's, holds
+			// the last construction's, a nested one's.
+			if p := r.jitLevelHeader(&l, abi.LevelNewTarget); p != nil && *p != 0 {
+				f.newTarget = Obj(*(**Object)(unsafe.Pointer(p)))
 			}
 		}
 		return jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb}, true, true

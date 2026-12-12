@@ -62,6 +62,53 @@ func (r *Runtime) jitHeader(c *abi.Context, w abi.LevelWord) *uint64 {
 	return nil
 }
 
+// jitLevelHeader is the address of the header word w of level l, found by
+// the level itself -- its code's frame layout (l.e) and its operands'
+// first (l.stack), as its callee's frame record names them -- not by a
+// context: nil where its code keeps no such word, or the level is an
+// inlined callee's. Where an exit expanded the level's frame, the copy
+// it kept (jitHeaderIn).
+func (r *Runtime) jitLevelHeader(l *jitRegLevel, w abi.LevelWord) *uint64 {
+	if l == nil || l.inline || l.e == nil || l.e.code == nil {
+		return nil
+	}
+	f := l.e.code.Frame()
+	if f == nil || f.Header[w] < 0 {
+		return nil
+	}
+	if l.ctx < len(r.jit.ssaCtxs) {
+		if c := r.jit.ssaCtxs[l.ctx]; jitExpanded(c, f) {
+			return jitHeaderIn(c, f, w)
+		}
+	}
+	si, ok := r.jitStackIndex(l.stack)
+	if !ok {
+		return nil
+	}
+	return jitStackHeader(r, unsafe.Pointer(&r.stack[si]), f, w)
+}
+
+// jitLevelArgs is the arguments level l's native call gave it, in its
+// frame's argument area past its window's registers (mir's argsEntry), by
+// its header's count (abi.LevelArgc), as jitArgArea finds them by its
+// context: false where its code keeps none there.
+func (r *Runtime) jitLevelArgs(l *jitRegLevel) ([]Value, bool) {
+	argc, mark := r.jitLevelHeader(l, abi.LevelArgc), r.jitLevelHeader(l, abi.LevelArgcRef)
+	if argc == nil || mark == nil || *(*unsafe.Pointer)(unsafe.Pointer(mark)) == unsafe.Pointer(&jitNoArgArea) {
+		return nil, false
+	}
+	if c := r.jit.ssaCtxs[l.ctx]; jitExpanded(c, l.e.code.Frame()) {
+		return nil, false
+	}
+	n := min(int(*argc), abi.MaxGoArgs)
+	i, ok := r.jitStackIndex(l.window)
+	at := i + int(l.e.code.Frame().CallRegs)
+	if !ok || at+n > len(r.stack) {
+		return nil, false
+	}
+	return r.stack[at : at+n : at+n], true
+}
+
 // jitHeaderIn is the address of the header word w of the level in context
 // c, whose code's frame layout is f: in its frame, or, where its frame was
 // expanded -- a frame a native call entered with its parameters alone,
