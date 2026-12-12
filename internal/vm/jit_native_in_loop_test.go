@@ -16,10 +16,10 @@ import (
 // frame had once not counted it, put the level's frame at the built-in's
 // slot, the handlers' callees' frames over the one Go made for the level,
 // and the call's end read a frame no one had made -- Web Tooling's buble
-// with the baseline tier crashed in nativePop. Both count it by the same
-// test (jitInLoopBelow, jitInLevelDepth): the level's calls are jitIn's in
-// every run, the ones whose callee throws ended by Go (jitInEnd), and no
-// level's frame depth is off the one Go makes. The interpreter's answers,
+// with the baseline tier crashed in nativePop. Both count it, Go by
+// jitInLoopBelow and jitIn by the level's depth word: the level's calls
+// are jitIn's in every run, the ones whose callee throws ended by Go
+// (jitInEnd), and no level's frame depth is off the one Go makes. The interpreter's answers,
 // with the baseline tier and without, idle and marking.
 func TestJITInRebindUnderLoop(t *testing.T) {
 	t.Parallel()

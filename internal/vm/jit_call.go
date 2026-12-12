@@ -2968,7 +2968,7 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	// as at an exit (jitRegLoopCallee) -- a stack trace a callback called
 	// natively took had left "at Array.forEach" out. It goes with the
 	// depth below, which jitIn's native rebinding counts it in by the same
-	// test (jitInLoopBelow, jitInLevelDepth).
+	// test (jitInLoopBelow), which the level's depth word counts too.
 	if s.jitInLoopBelow(idx) != 0 {
 		r.jitRegPushLoopFrame(r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop), Undefined)
 	}

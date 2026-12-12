@@ -210,7 +210,7 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 	// Its depth (abi.LevelDepth), as its caller passed it: the
 	// caller's, one past each context between them -- the calls'
 	// inlined frames -- and a built-in loop's frame below it, as the
-	// interpreter counts them (jitInLevelDepth's).
+	// interpreter counts them.
 	if p, q := r.jitHeader(c, abi.LevelDepth), r.jitHeader(caller, abi.LevelDepth); p != nil && q != nil {
 		n.depths++
 		if got, want := *p>>1, *q>>1+uint64(past)+uint64(s.jitInLoopBelow(i)); got != want {

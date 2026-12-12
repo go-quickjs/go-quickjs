@@ -590,36 +590,32 @@ func (g *nativeGen) levelEnd() {
 // jitLevel is jitIn's, and the native comparison's (jitCompare), check
 // that the level whose context RDI is may call by the handlers, and its
 // taking of the native context it calls on, failEarly where it may not,
-// RDI the level's context, nothing written. A level the handlers entered
+// RDI the level's context -- the context of its run, which every level
+// of the run runs in -- nothing written. A level the handlers entered
 // with no frame of their own (its Native) may not: Go takes it over, its
-// frame made, and calls (vm's jitBridgeTakeAll). Any other level: a run a native loop runs (jitState's inNC, through the
-// context's Region, the jitState), no level the bridge entered that Go
-// has not taken over below it, the level the run's own -- the loop's top
-// frame's -- or a native callee's level of it whose context is a native
-// call's, with no generator's resumption among the levels below it, of a
-// closure whose register code is not typed and whose function has no
-// calls in tail position, and the loop's top frame's Go frame made. Its
-// frame's depth (vm's jitInLevelDepth) in the context's InDepth: the
-// runtime's for the run's own level, past one for each level from the
-// root's on for a native callee's, and one more for a built-in loop's
-// frame below it (vm's jitInLoopBelow). Then the native context the
-// call's (InNC), its level this one (its jitL, the one before kept in
-// InPrevNL, which jitUnlevel puts back), the run kept (InRunAt); R10 the
-// native context, R9 the jitState. It uses RAX, RCX, RDX, RSI, R8 and R11.
+// frame made, and calls (vm's jitBridgeTakeAll); nor a native callee's
+// level of such a run, whose call Go makes. Any other level: a run a
+// native loop runs (jitState's inNC, through the context's Region, the
+// jitState), the run calls of Go are of (regRunAt), no level the bridge
+// entered that Go has not taken over below it, the level the run's own --
+// the loop's top frame's, its window the context's Base's -- or a native
+// callee's level of it, on top, its window the one the call of Go's
+// routine wrote (the context's Locals), with no generator function's
+// level from it down to the run's (jitLevelGens), of a closure whose
+// register code is not typed and whose function has no calls in tail
+// position, and the
+// loop's top frame's Go frame made. Its frame's depth in the context's
+// InDepth: the runtime's for the run's own level, and for a native
+// callee's its depth word's (abi.LevelDepth), past the run's frame, the
+// frames of the calls inlined below it and a built-in loop's frame. Then
+// the native context the call's (InNC), its level's context this one (its
+// jitL, the one before kept in InPrevNL, which jitUnlevel puts back), the
+// run kept (InRunAt); R10 the native context, R9 the jitState. It uses
+// RAX, RCX, RDX, RSI, R8 and R11.
 func (g *nativeGen) jitLevel(failEarly Label) {
 	a := g.a
 	depthDone, depth, root := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	// The calling level the context's own -- its window (the Locals its
-	// call of Go's routine wrote) the context's Base's -- or Go's: every
-	// level of a stretch runs in the context the stretch was entered
-	// with, and a native callee's calls by the handlers Go makes, where
-	// it has its views of the levels (vm's jitLevelViews).
-	a.Load(RAX, RDI, abi.OffBase)
-	a.ShiftImm(Shl, RAX, 4, true)
-	a.AddMem(RAX, RDI, abi.OffStackBase)
-	a.CmpMem(RAX, RDI, abi.OffLocals, true)
-	a.Jcc(CondNE, failEarly)
 	a.Load(R9, RDI, abi.OffRegion)
 	a.CmpMemImm8(RDI, abi.OffNative, 0)
 	a.Jcc(CondNE, bridged)
@@ -637,14 +633,14 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.Load(R8, R10, ncRT)
 	a.Load(RDX, R8, offRtFrameDepth)
 	a.Op(Cmp, RCX, RAX, true)
-	a.Jcc(CondE, root)
-	a.Jcc(CondL, failEarly)
-	// A native callee's level: a native call's context, no generator's
-	// resumption among the levels from the root's callee's to it, its
-	// closure's register code not typed, its function's calls in tail
-	// position none.
-	a.CmpMemImm8(RDI, abi.OffLive, abi.LiveCall)
 	a.Jcc(CondNE, failEarly)
+	// The run's own level: its window the context's Base's.
+	g.ownWindow(RSI)
+	a.Jcc(CondE, root)
+	// A native callee's level on top: no generator's resumption among the
+	// levels from it down to the run's (jitLevelGens), its closure's
+	// register code not typed, its function's calls in tail position
+	// none.
 	g.jitLevelGens(failEarly)
 	// Its closure, its frame's core's (abi.CoreAt): the level runs on top,
 	// its frame ending at the stack's top. R8 the runtime again.
@@ -709,6 +705,8 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	// (InFramed), so that the frames Go makes from the records past it are
 	// the callee's alone, and is made where Go reads one (jitInMakeFrames).
 	a.Bind(bridged)
+	g.ownWindow(RSI)
+	a.Jcc(CondNE, failEarly)
 	a.Load(R10, RDI, abi.OffNative)
 	g.levelFrame(failEarly)
 	a.Load(R11, RDI, abi.OffIn)
@@ -729,6 +727,18 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.StoreImm(R11, abi.OffInFramed, 1)
 	a.Jmp(commit)
 	a.Bind(done)
+}
+
+// ownWindow sets the flags for whether the level on top of the run whose
+// context is RDI is the run's own, which CondE then says: the window its
+// call of Go's routine wrote (the context's Locals) the context's Base's.
+// It uses r.
+func (g *nativeGen) ownWindow(r Reg) {
+	a := g.a
+	a.Load(r, RDI, abi.OffBase)
+	a.ShiftImm(Shl, r, 4, true)
+	a.AddMem(r, RDI, abi.OffStackBase)
+	a.CmpMem(r, RDI, abi.OffLocals, true)
 }
 
 // levelFrame makes the frame of the level whose context is RDI, which the
@@ -928,65 +938,47 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Bind(have)
 }
 
-// jitLevelGens is jitLevel's check that no level from the callee's of the
-// run's root context RAX to the level of context RCX is a generator's
-// resumption (vm's jitRegGensIn), failEarly where one is: where a link has
-// had a generator entry (jitState's regGens), each such level's context is
-// read, from RCX down -- a native call's whose closure, its frame's core's
-// (abi.CoreAt), is a generator function's, its generator (GenObject) one
-// whose closure that is (vm's jitGenLevel). The levels' frames end where
-// the stack's top is, for RCX's, which runs on top, and at each level's
-// window for the one below it. It uses R8, R11 and RSI.
+// jitLevelGens is jitLevel's check that no level of the run whose context
+// is RDI, from the native callee's level on top down to the run's own,
+// may be a generator's resumption (vm's jitRegGensIn), failEarly where one
+// may: where a link has had a generator entry (jitState's regGens, R9 the
+// jitState), each level's closure, its frame's core's (abi.CoreAt), a
+// generator function's. The levels are found by their frame records: the
+// top's frame ends at the stack's top (levelEndAt) and its window is the
+// context's Locals; each level's caller's frame ends at the level's
+// window, below which its record names the caller's window -- down to the
+// run's own, the context's Base's. A window below it is a breach of the
+// records: failEarly, Go's call. It uses RCX, RSI, R8 and R11, R10 the
+// native context.
 func (g *nativeGen) jitLevelGens(failEarly Label) {
 	a := g.a
-	next, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	walk, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadU8(R11, R9, off("jitState.regGens"))
 	a.Op(Test, R11, R11, false)
 	a.Jcc(CondE, done)
-	// RSI the frame's end of the level of context R8, from RCX's down.
-	a.Load(R11, R10, ncRT)
-	g.levelEndAt(RSI, R8, R11)
-	a.MovRR(R8, RCX)
-	a.Bind(next)
-	a.Op(Cmp, R8, RAX, true)
-	a.Jcc(CondLE, done)
-	a.Load(R11, R9, off("jitState.ssaCtxs"))
-	a.LoadIdx(R11, R11, R8, 8, 0)
-	a.CmpMemImm8(R11, abi.OffLive, abi.LiveCall)
-	a.Jcc(CondNE, skip)
-	// A generator function's level first, from its closure, before its
-	// context's GenObject is read as a generator: the word a resumption
-	// wrote, which a level of another function's finds as an earlier
-	// level of the context left it, a generator the collector may have
-	// freed (vm's jitGenLevel, in the same order).
+	a.Load(R8, R10, ncRT)
+	g.levelEndAt(RSI, R11, R8)
+	a.Load(RCX, RDI, abi.OffLocals)
+	a.Load(R8, RDI, abi.OffBase)
+	a.ShiftImm(Shl, R8, 4, true)
+	a.AddMem(R8, RDI, abi.OffStackBase)
+	a.Bind(walk)
+	a.Op(Cmp, RCX, R8, true)
+	a.Jcc(CondE, done)
+	a.Jcc(CondB, failEarly)
 	a.Load(R11, RSI, coreRef)
 	a.Op(Test, R11, R11, true)
 	a.Jcc(CondE, skip)
 	a.Load(R11, R11, off("closure.fn"))
 	a.LoadU8(R11, R11, off("Function.Generator"))
 	a.Op(Test, R11, R11, false)
-	a.Jcc(CondE, skip)
-	a.Load(R11, R9, off("jitState.ssaCtxs"))
-	a.LoadIdx(R11, R11, R8, 8, 0)
-	a.CmpMemImm8(R11, abi.OffGenObject, 1)
-	a.Jcc(CondBE, skip)
-	a.Load(R11, R11, abi.OffGenObject)
-	a.Load(R11, R11, off("generator.cl"))
-	a.CmpMem(R11, RSI, coreRef, true)
-	a.Jcc(CondE, failEarly)
+	a.Jcc(CondNE, failEarly)
 	a.Bind(skip)
-	// The level below's frame ends at this one's window, where this one
-	// is a native call's.
-	a.Load(R11, R9, off("jitState.ssaCtxs"))
-	a.LoadIdx(R11, R11, R8, 8, 0)
-	a.Lea(R8, R8, -1)
-	a.CmpMemImm8(R11, abi.OffLive, abi.LiveCall)
-	a.Jcc(CondNE, next)
-	a.Load(RSI, R11, abi.OffBase)
-	a.ShiftImm(Shl, RSI, 4, true)
-	a.Load(R11, R10, ncRT)
-	a.AddMem(RSI, R11, offRtStack)
-	a.Jmp(next)
+	// The caller's: its frame's end this level's window, its window the
+	// record's (the second slot's pointer word).
+	a.MovRR(RSI, RCX)
+	a.Load(RCX, RCX, -8)
+	a.Jmp(walk)
 	a.Bind(done)
 }
 
@@ -1439,8 +1431,15 @@ func (g *nativeGen) jitSetUp() {
 	a.Load(R8, R9, rtRel(off("Runtime.jit")))
 	a.Load(RAX, R8, off("jitState.ctxTop"))
 	a.Store(RSI, abi.OffInTop0, RAX)
+	// The next free context past the run's, and past the views Go may
+	// make of a native callee's level's run's levels while the call is
+	// under way (vm's jitLevelViews, from jitInMakeFrames): no more of
+	// them than frames from the run's to the level's (InDepth past
+	// InDepth0).
 	a.Load(RAX, RDX, abi.OffLevel)
 	a.Lea(RAX, RAX, 1)
+	a.AddMem(RAX, RSI, abi.OffInDepth)
+	a.OpMem(Sub, RAX, RSI, abi.OffInDepth0, true)
 	a.Store(R8, off("jitState.ctxTop"), RAX)
 	a.Load(RAX, R8, off("jitState.jitInL"))
 	a.Store(RSI, abi.OffInPrevL, RAX)

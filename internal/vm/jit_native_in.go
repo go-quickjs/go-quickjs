@@ -142,20 +142,6 @@ var jitInMissedNames = [jitInMissedReasons]string{"missed: inlined frame"}
 var jitInReasonNames = [jitInReasons]string{"no loop", "bridged", "nested", "typed", "tail", "frame not made", "generators",
 	"left: operands", "left: receiver", "left: frames", "left: interrupt", "left: frame block", "left: room", "left: learning", "left: kept arguments", "left: other"}
 
-// jitInLevelDepth is the runtime's frame depth the frame of the level in
-// context level is at, for Go's calls from it, where from is the frame
-// depth native code runs the run at and runAt the run calls of Go are of
-// (jitState's regRunAt, its root context's index past one): the run's own
-// frame's for the run's level, and for a native callee's level past one
-// frame for each level from the root's on, and the built-in's frame below
-// its own where loop says a built-in's loop calls it (jitInLoopBelow) --
-// jitRegNestedBegin's. jitIn computes it alike, natively, from the
-// runtime's frame depth, the context's Level, regRunAt and the context
-// below's Live and Loop.
-func jitInLevelDepth(from, level, runAt, loop uintptr) uintptr {
-	return from + level - (runAt - 1) + loop
-}
-
 // jitInLoopBelow is 1 where the native callee's level in context idx is
 // called by a built-in's loop, whose frame Go puts below the level's
 // (jitRegNestedBegin): the context below it its caller's, and in such a
@@ -318,7 +304,7 @@ func (r *Runtime) jitInMakeFrames() {
 			continue
 		}
 		gs := (*abi.GoCallState)(nativePtr(&ctx.GoState))
-		if idx == root {
+		if !r.jitInCalleeLevel(ctx, root) {
 			if gs.Inline != 0 {
 				// The run's own level, a call from callees its code inlined:
 				// their frames past its own (jitIn's jitInline).
@@ -327,9 +313,20 @@ func (r *Runtime) jitInMakeFrames() {
 			}
 			continue
 		}
+		// A native callee's level of the run, on top while its call is
+		// under way: Go's view of it (jitLevelViews), the run's context as
+		// native code left it put back once its frames are made -- the
+		// level goes on from the call natively, which reads its words
+		// there.
+		runSaved, keptSaved := *ctx, ctx.In.Kept
+		lv := s.ssaCtxs[r.jitLevelViews(root)]
+		idx = int(jitLevelOf(lv).Index())
 		r.frameDepth = int(ctx.In.InDepth0)
 		var n jitNestedCall
-		if !r.jitRegNestedBegin(idx, root, &n) {
+		if idx == root || !r.jitRegNestedBegin(idx, root, &n) {
+			r.jitViewsGone(ctx)
+			*ctx = runSaved
+			ctx.In.Kept = keptSaved
 			continue
 		}
 		// The level's frame at the call jitIn makes, as a call of Go
@@ -367,12 +364,28 @@ func (r *Runtime) jitInMakeFrames() {
 			f.regKind = kinds[k]
 		}
 		if gs.Inline != 0 {
-			r.jitInInlineFrames(ctx, idx, c)
+			r.jitInInlineFrames(lv, idx, c)
 		}
+		r.jitViewsGone(ctx)
+		*ctx = runSaved
+		ctx.In.Kept = keptSaved
 	}
 	r.frameDepth, r.stackTop, s.ctxTop = saved, top, ctxTop
 	// Made, all of them: none past them to make at a read.
 	r.jitLazyTop = 0
+}
+
+// jitInCalleeLevel reports whether the level jitIn made a call for in
+// the context ctx of run root, a run of Go's (not the bridge's), is a
+// native callee's level of the run, on top while the call is under way,
+// rather than the run's own: its window, which its call of Go's routine
+// wrote (mir's frameOut), not the run's.
+func (r *Runtime) jitInCalleeLevel(ctx *abi.Context, root int) bool {
+	if ctx.Native != 0 {
+		return false
+	}
+	w, ok := r.jitRunWindow(root)
+	return ok && uintptr(jitLevelOf(ctx).Locals()) != w
 }
 
 // jitInInlineFrames makes, past the frame of the level in context ctx, of
@@ -585,6 +598,15 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		js.bridgeTakes[0]++
 		r.jitBridgeTake(idx, n)
 	}
+	// The context Go reads the call from, lc: the run's, where the level
+	// is the run's own; a native callee's level's view (jitLevelViews),
+	// whose words go back into the run's context before the level goes on
+	// (jitViewBack), the context its code runs in.
+	lv := ctx
+	if r.jitInCalleeLevel(ctx, root) {
+		lv = js.ssaCtxs[r.jitLevelViews(root)]
+		idx = int(jitLevelOf(lv).Index())
+	}
 	run := &js.regRuns[root]
 	e := run.e
 	var nest jitNestedCall
@@ -596,13 +618,14 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		if !r.jitRegNestedBegin(idx, root, &nest) {
 			// Its caller's call or its code not found: the level goes on in
 			// the code its context names.
-			if e = r.jitRegCodeNamed(ctx); e == nil {
+			if e = r.jitRegCodeNamed(lv); e == nil {
+				jitViewBack(lv)
 				return r.jitInEndClosed(n)
 			}
 		} else {
 			if r.frameDepth != int(ctx.In.InDepth) {
 				// The level's frame made at another depth than jitIn made
-				// its callee's frame past (jitInLevelDepth).
+				// its callee's frame past (its depth word's).
 				js.jitInDepthOff++
 			}
 			run = &jitRegRun{f: nest.f, c: nest.l.c, e: nest.l.e, wb: nest.l.wb, own: -1, root: root}
@@ -615,7 +638,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	// jitInline): a throw the callee's frames do not catch is the inlined
 	// frames' to catch, at the exit the call's refusal goes to, which makes
 	// them (regPending's inline).
-	inline := ctx.GoState != 0 && (*abi.GoCallState)(nativePtr(&ctx.GoState)).Inline != 0
+	inline := lv.GoState != 0 && (*abi.GoCallState)(nativePtr(&lv.GoState)).Inline != 0
 	// The native comparison's call of an operand's valueOf (jitCompare):
 	// the comparison goes on in Go with its answer, on the level's frame.
 	stage := ctx.In.InCmpStage
@@ -626,57 +649,63 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		if idx != root && nest.f == nil {
 			// The level's frame not made (jitRegNestedBegin): the
 			// comparison made on none, of the code its context names.
-			crun = jitRegRun{c: r.jitCtxClosure(ctx).reg, e: e}
+			crun = jitRegRun{c: r.jitCtxClosure(lv).reg, e: e}
 		}
-		cmp = r.jitInCompared(ctx, crun, idx, int(stage-1), v, err)
+		cmp = r.jitInCompared(lv, crun, idx, int(stage-1), v, err)
 	}
 	if nest.f != nil {
 		r.jitRegNestedEnd(&nest, nest.root)
 	}
 	r.frameDepth = int(ctx.In.InDepth0)
 	if uint64(ctx.In.InShared) != js.ssaSharedGen {
-		r.jitShareContexts(idx, run.f)
+		r.jitShareContexts(root, run.f)
 	}
 	live := ctx.In.InLive != 0
-	fail := jit.ExpandGoCall(ctx)
-	ctx.GoStatus = 1
-	rpc := int(ctx.ExitPC)
+	lv.ExitKind = 0
+	fail := jit.ExpandGoCall(lv)
+	lv.GoStatus = 1
+	rpc := int(lv.ExitPC)
 	ok := false
 	switch {
 	case stage != 0:
-		ok = r.jitRegCompareDone(ctx, idx, crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
-	case err != nil && !inline && r.jitRegCaught(ctx, run, idx, rpc, err):
+		ok = r.jitRegCompareDone(lv, idx, crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
+	case err != nil && !inline && r.jitRegCaught(lv, run, idx, rpc, err):
 	case err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx):
 		js.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline}
 	default:
-		*jitGoKept(ctx) = v
+		*jitGoKept(lv) = v
 		ok = true
 	}
 	switch {
 	case ok:
-		ctx.GoStatus = 0
-	case ctx.GoStatus == abi.GoCaught && ctx.GoLast != 0:
+		lv.GoStatus = 0
+	case lv.GoStatus == abi.GoCaught && lv.GoLast != 0:
 		// The frame's handler's: on at the call's continuation there.
-		gs := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&ctx.GoLast)))
-		ctx.GoSite += uintptr(int64(gs.Catch))
-		ctx.GoStatus = 0
+		gs := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&lv.GoLast)))
+		lv.GoSite += uintptr(int64(gs.Catch))
+		lv.GoStatus = 0
 	case fail != 0:
-		ctx.GoSite += uintptr(int64(fail))
+		lv.GoSite += uintptr(int64(fail))
 	}
 	if live {
 		// A call that came by jitInFast goes on at GoSite itself, as
 		// GoFast's goes on where jitGoDirect says.
-		ctx.GoResume = ctx.GoSite
+		lv.GoResume = lv.GoSite
 	}
-	if e.code == nil || !e.code.Contains(ctx.GoResume) {
+	if e.code == nil || !e.code.Contains(lv.GoResume) {
+		jitViewBack(lv)
 		return r.jitInEndClosed(n)
 	}
 	// The level's code entered again by the loop where the call goes on,
-	// its context in the code's context register: the loop's level's
-	// context (jitCtx), the run's or the bridge's, holds where.
+	// its context in the code's context register -- the run's, where a
+	// native callee's level's words go back from its view (jitViewBack):
+	// the loop's level's context (jitCtx), the run's or the bridge's,
+	// holds where.
 	lc := (*abi.Context)(nativePtr(&n.jitCtx))
-	jitHeaderBack(ctx, e.code.Frame())
-	lc.LevelAt, lc.In.LevelArg = ctx.GoResume, uintptr(unsafe.Pointer(ctx))
+	jitHeaderBack(lv, e.code.Frame())
+	resume := lv.GoResume
+	jitViewBack(lv)
+	lc.LevelAt, lc.In.LevelArg = resume, uintptr(unsafe.Pointer(ctx))
 	n.enterAt = jitLevelEnterAddr()
 	return Undefined, false
 }

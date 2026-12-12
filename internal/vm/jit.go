@@ -1993,8 +1993,8 @@ type jitState struct {
 	siteRegs []int32
 	// jitInDepthOff counts the levels whose frame depth jitIn made a
 	// callee's frame past otherwise than Go makes it (jitInEnd,
-	// jitInMakeFrames): none, which the tests check, the formula jitIn's
-	// mirrors (jitInLevelDepth).
+	// jitInMakeFrames): none, which the tests check, the depth jitIn takes
+	// the level's depth word's (abi.LevelDepth).
 	jitInDepthOff uint64
 	// inlineDueNow counts the compiles again asked for at once for an
 	// inlined callee that left native code past jitInlineExits

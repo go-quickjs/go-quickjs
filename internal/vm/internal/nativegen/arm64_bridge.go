@@ -489,13 +489,6 @@ func (g *armGen) jitLevel(failEarly Label) {
 	depthDone, depth, root := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.MovRR(rK, Reg(0))
-	// As amd64's: the calling level the context's own, else Go's.
-	a.Load(rT, rK, abi.OffBase)
-	a.Load(r9, rK, abi.OffStackBase)
-	a.AddLsl(rT, r9, rT, 4)
-	a.Load(r9, rK, abi.OffLocals)
-	a.Cmp(rT, r9, true)
-	a.BCond(NE, failEarly)
 	a.Load(r9, rK, abi.OffRegion)
 	a.Load(rT, rK, abi.OffNative)
 	a.Cbnz(rT, bridged, true)
@@ -511,12 +504,11 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.Load(r8, rCtx, ncRT)
 	a.Load(rD, r8, offRtFrameDepth)
 	a.Cmp(rC, rJ, true)
-	a.BCond(EQ, root)
-	a.BCond(LO, failEarly)
-	// A native callee's level, as amd64's.
-	a.Load(rT, rK, abi.OffLive)
-	a.CmpImm(rT, abi.LiveCall, true)
 	a.BCond(NE, failEarly)
+	// The run's own level, as amd64's: its window the context's Base's.
+	g.ownWindow(rS, rT)
+	a.BCond(EQ, root)
+	// A native callee's level on top, as amd64's.
 	g.jitLevelGens(failEarly)
 	// Its closure, its frame's core's, as amd64's: r8 the runtime again.
 	a.Load(r8, rCtx, ncRT)
@@ -564,6 +556,8 @@ func (g *armGen) jitLevel(failEarly Label) {
 	// A level the handlers entered with no frame of their own, as
 	// amd64's: its frame made theirs first (levelFrame).
 	a.Bind(bridged)
+	g.ownWindow(rS, rT)
+	a.BCond(NE, failEarly)
 	a.Load(rCtx, rK, abi.OffNative)
 	g.levelFrame(failEarly)
 	a.Load(rS, rK, abi.OffIn)
@@ -585,6 +579,18 @@ func (g *armGen) jitLevel(failEarly Label) {
 	g.storeImm(rS, abi.OffInFramed, 1)
 	a.B(commit)
 	a.Bind(done)
+}
+
+// ownWindow is amd64's: the flags for whether the level on top of the run
+// whose context is rK is the run's own, which EQ then says. It uses r and
+// t.
+func (g *armGen) ownWindow(r, t Reg) {
+	a := g.a
+	a.Load(r, rK, abi.OffBase)
+	a.Load(t, rK, abi.OffStackBase)
+	a.AddLsl(r, t, r, 4)
+	a.Load(t, rK, abi.OffLocals)
+	a.Cmp(r, t, true)
 }
 
 // levelFrame is amd64's: the level whose context is rK, of native context
@@ -752,55 +758,32 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Bind(have)
 }
 
-// jitLevelGens is amd64's: rJ the run's root context, rC the level, r9
-// the jitState, rCtx the native context; it uses r8, rT and rS, rS the
-// frame's end of the level of context r8, from rC's down.
+// jitLevelGens is amd64's: rK the run's context, r9 the jitState, rCtx
+// the native context; it uses rC, rS, r8 and rT.
 func (g *armGen) jitLevelGens(failEarly Label) {
 	a := g.a
-	next, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	walk, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadU8(rT, r9, off("jitState.regGens"))
 	a.Cbz(rT, done, false)
-	// The runtime in r8, as levelEndAt's addMem uses rT.
 	a.Load(r8, rCtx, ncRT)
 	g.levelEndAt(rS, rT, r8)
-	a.MovRR(r8, rC)
-	a.Bind(next)
-	a.Cmp(r8, rJ, true)
-	a.BCond(LE, done)
-	a.Load(rT, r9, off("jitState.ssaCtxs"))
-	a.LoadIdx(rT, rT, r8, true)
-	a.Load(rT, rT, abi.OffLive)
-	a.CmpImm(rT, abi.LiveCall, true)
-	a.BCond(NE, skip)
-	// A generator function's level first, as amd64's.
+	a.Load(rC, rK, abi.OffLocals)
+	a.Load(r8, rK, abi.OffBase)
+	a.Load(rT, rK, abi.OffStackBase)
+	a.AddLsl(r8, rT, r8, 4)
+	a.Bind(walk)
+	a.Cmp(rC, r8, true)
+	a.BCond(EQ, done)
+	a.BCond(LO, failEarly)
 	a.Load(rT, rS, coreRef)
 	a.Cbz(rT, skip, true)
 	a.Load(rT, rT, off("closure.fn"))
 	a.LoadU8(rT, rT, off("Function.Generator"))
-	a.Cbz(rT, skip, false)
-	a.Load(rT, r9, off("jitState.ssaCtxs"))
-	a.LoadIdx(rT, rT, r8, true)
-	a.Load(rT, rT, abi.OffGenObject)
-	a.CmpImm(rT, 1, true)
-	a.BCond(LS, skip)
-	a.Load(rT, rT, off("generator.cl"))
-	a.Load(Reg(16), rS, coreRef)
-	a.Cmp(rT, Reg(16), true)
-	a.BCond(EQ, failEarly)
+	a.Cbnz(rT, failEarly, false)
 	a.Bind(skip)
-	// The level below's frame ends at this one's window, where this one
-	// is a native call's.
-	a.Load(rT, r9, off("jitState.ssaCtxs"))
-	a.LoadIdx(rT, rT, r8, true)
-	a.SubsImm(r8, r8, 1, true)
-	a.Load(Reg(16), rT, abi.OffLive)
-	a.CmpImm(Reg(16), abi.LiveCall, true)
-	a.BCond(NE, next)
-	a.Load(rS, rT, abi.OffBase)
-	a.ShiftImm(Lsl, rS, rS, 4, true)
-	a.Load(rT, rCtx, ncRT)
-	g.addMem(rS, rT, offRtStack)
-	a.B(next)
+	a.MovRR(rS, rC)
+	a.Load(rC, rC, -8)
+	a.B(walk)
 	a.Bind(done)
 }
 
@@ -1154,8 +1137,13 @@ func (g *armGen) jitSetUp() {
 	a.Load(r8, r9, rtRel(off("Runtime.jit")))
 	a.Load(rT, r8, off("jitState.ctxTop"))
 	a.Store(rD, abi.OffInTop0, rT)
+	// The next free context past the views, as amd64's.
 	a.Load(rT, rK, abi.OffLevel)
 	a.AddImm(rT, rT, 1, true)
+	a.Load(rC, rD, abi.OffInDepth)
+	a.Op(Add, rT, rT, rC, true)
+	a.Load(rC, rD, abi.OffInDepth0)
+	a.Op(Sub, rT, rT, rC, true)
 	a.Store(r8, off("jitState.ctxTop"), rT)
 	a.Load(rT, r8, off("jitState.jitInL"))
 	a.Store(rD, abi.OffInPrevL, rT)

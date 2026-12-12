@@ -376,7 +376,7 @@ func TestJITInNestedReads(t *testing.T) {
 // from a driver the handlers run, of the same code in the same contexts,
 // and from a callee the handlers run for an optimized run. The frame
 // depths jitIn makes the callees' frames at are the ones Go makes the
-// levels' at (jitInLevelDepth): the interpreter's answers, idle and
+// levels' at (their depth words'): the interpreter's answers, idle and
 // marking, and no depth off.
 func TestJITInRebinds(t *testing.T) {
 	t.Parallel()

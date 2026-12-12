@@ -7259,19 +7259,26 @@ stage, and whether a bridged level's frame was counted made. `jitIn`
 raises the frame depth past the level's, the next free context past it,
 and records the level whose callee it runs (`jitInL`), each put back by
 `jitBack`, a refusal and Go's end of the call. The level (`jitLevel`'s
-check) is the run's own -- the loop's top frame -- or a native callee's
-level of it, whose frame and those of the levels between, which Go has
-not made, are made where Go reads one (vm's `jitInMakeFrames`, below the
-Runtime's `jitLazyTop`, which `jitIn` raises past the level's frame), at
-the depths `jitIn` computes (vm's `jitInLevelDepth`, a built-in loop's
-frame below a callback's level counted as Go makes it); or a level the
+check) -- whose context is its run's, which every level of the run runs
+in, and whose In words are the run's while it calls -- is the run's own,
+the loop's top frame, its window the context's `Base`'s; or a native
+callee's level of it on top, its window the one its call of Go's routine
+wrote (the context's `Locals`), whose frame and those of the levels
+between, which Go has not made, are made where Go reads one (vm's
+`jitInMakeFrames`, below the Runtime's `jitLazyTop`, which `jitIn` raises
+past the level's frame), from Go's views of the levels (`jitLevelViews`,
+the run's context put back after), at the level's depth word's depth
+(`abi.LevelDepth`, past the run's frame, the inlined frames below it and a
+built-in loop's frame); `jitIn` raises the next free context past the
+views Go may make, by the frames from the run's to the level's; or a level the
 bridge entered, which calls on the native context that entered it, its
 frame that context's top frame, whose Go frame is counted made while the
 call is under way and made only where Go reads one (`In`'s
 `InFramed`). It is not typed code, a function with calls in tail
 position, a native callee of a level the bridge entered that Go has not
-taken over, or a native callee's with a generator's resumption possibly
-below it. A callee's runs count toward its compile as any call's do
+taken over, or a native callee's with a generator function's level from
+it down to the run's, found by the levels' frame records where a link has
+had a generator entry (`jitLevelGens`). A callee's runs count toward its compile as any call's do
 (its returns), and leave its next call to Go once its budget is spent;
 whether to compile it for its native callers at once is decided as Go
 learns it, by its caller's site's call frequency (vm's
