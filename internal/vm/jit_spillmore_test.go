@@ -6,16 +6,16 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // spillMoreSource is a function of a loop whose n values are all live at
-// once, past every register, so that its code spills most of them, past
-// the context's own slots (abi.Context's SpillMore): int32s, which the
+// once, past every register, so that its code spills most of them, into
+// slots of its frame (mir's spillDisp): int32s, which the
 // general registers' pass spills first, then references and doubles, whose
 // slots are past them. The int32s and most doubles are read first; the
 // references and the last keep doubles live on across a collection, whose
@@ -78,8 +78,8 @@ func spillMoreCollect(r *Runtime) {
 }
 
 // Functions whose values need about 1,400 and 6,700 spill slots compile
-// and run natively from their register code, their slots past the
-// context's 256 in its SpillMore, with the collector idle and marking:
+// and run natively from their register code, their slots in the frame past
+// its values (mir's spillDisp), with the collector idle and marking:
 // references live in those slots across a collection, and a
 // deoptimization with values live in them, the exit reading them. Each
 // answer is an ordinary call's.
@@ -99,6 +99,14 @@ func TestJITSpillMore(t *testing.T) {
 				if marking {
 					jitMarkingForTest(t)
 				}
+				spills := 0
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.codeHook = func(f JITFunction, _ []byte, c *mir.Code) {
+						if f.Name == name {
+							spills = max(spills, c.Spills)
+						}
+					}
+				})
 				rts := regNativeRuntimes(t, src)
 				for _, r := range rts {
 					spillMoreCollect(r)
@@ -124,15 +132,10 @@ func TestJITSpillMore(t *testing.T) {
 						t.Fatalf("%s(%d): natively %q, called %q", name, i, got, want)
 					}
 				}
-				if s := rts[0].jit.ssaSpills; s < n/2 {
-					t.Errorf("%s: %d spill slots, want at least %d", name, s, n/2)
+				if spills < n/2 {
+					t.Errorf("%s: %d spill slots, want at least %d", name, spills, n/2)
 				} else {
-					t.Logf("%s: %d spill slots", name, s)
-				}
-				for _, c := range rts[0].jit.ssaCtxs {
-					if len(c.SpillMore) < rts[0].jit.ssaSpills-abi.SpillSlots {
-						t.Errorf("a context has room for %d slots past its own, want %d", len(c.SpillMore), rts[0].jit.ssaSpills-abi.SpillSlots)
-					}
+					t.Logf("%s: %d spill slots", name, spills)
 				}
 			})
 		}
@@ -227,5 +230,169 @@ func TestJITSpillStatesLinear(t *testing.T) {
 	t.Logf("500 values: %.1f MB, 4,000: %.1f MB", float64(small)/(1<<20), float64(big)/(1<<20))
 	if big > 12*small {
 		t.Errorf("eight times the values took %.1f times the memory", float64(big)/float64(small))
+	}
+}
+
+// frameSpillsSource is functions whose values outnumber the registers,
+// so that their code keeps some in spill slots of its frame (mir's
+// spillDisp), and that Go reads or writes there: at an exit (exitsAt's
+// deoptimization, a string past numbers), from a loop entered at its
+// header (osr), at a throw a call of Go makes that the function's handler
+// takes (caught), across a generator's yields as a loop's step resumes it
+// (gen), and as a call of Go's operand (gocall, Math.pow of a spilled
+// value). vals is the values each keeps live.
+func frameSpillsSource(vals int) string {
+	var b strings.Builder
+	decl := func(p string) {
+		for i := range vals {
+			fmt.Fprintf(&b, "var %s%d = a * %d + %d;\n", p, i, i+1, i)
+		}
+	}
+	sum := func(p string) {
+		for i := range vals {
+			fmt.Fprintf(&b, "s = s * 0.5 + %s%d;\n", p, i)
+		}
+	}
+	b.WriteString("function exitsAt(a, x) {\nvar s = 0;\n")
+	decl("e")
+	b.WriteString("s += x * 2;\n")
+	sum("e")
+	b.WriteString("return s;\n}\n")
+	b.WriteString("function osr(a, n) {\nvar s = 0;\n")
+	decl("o")
+	b.WriteString("for (var i = 0; i < n; i++) { s = (s + i * a) % 1000003; }\n")
+	sum("o")
+	b.WriteString("return s;\n}\n")
+	b.WriteString("function caught(a, o) {\nvar s = 0;\n")
+	decl("c")
+	b.WriteString("try { s += o.p.q; } catch (e) { s += 1; }\n")
+	sum("c")
+	b.WriteString("return s;\n}\n")
+	b.WriteString("function* gen(a) {\nvar s = 0;\n")
+	decl("g")
+	b.WriteString("for (var k = 0; k < 3; k++) { yield s + k; }\n")
+	sum("g")
+	b.WriteString("yield s;\n}\n")
+	b.WriteString("function genSum(a) { var t = 0; for (var v of gen(a)) t += v; return t; }\n")
+	b.WriteString("function gocall(a) {\nvar s = 0;\n")
+	decl("p")
+	b.WriteString("s += Math.pow(p0, 2) + Math.atan2(p1, p2);\n")
+	sum("p")
+	b.WriteString("return s;\n}\n")
+	b.WriteString(`function main(r) {
+	var out = [];
+	for (var i = 0; i < 12; i++) {
+		out.push(exitsAt(1.5 + i, r > 2 && i == 11 ? "s" : i));
+		out.push(caught(0.25 * i, i % 3 ? {p: {q: i}} : {}));
+		out.push(genSum(i + 0.5));
+		out.push(gocall(i + 0.75));
+	}
+	out.push(osr(1.25 + r, 3000));
+	return out.join(",");
+}
+`)
+	return b.String()
+}
+
+// Go reads and writes the spill slots a frame keeps past its values where
+// native code keeps them (abi.ExitFrame's SpillBase, GoCallArg's frame
+// offsets): at an exit, from a loop entered at its header, at a throw
+// caught natively, across a generator's yields and as a call of Go's
+// operand (frameSpillsSource), with the collector idle and marking. Each
+// answer is the interpreter's, and each function's code spills.
+func TestJITFrameSpillsReadByGo(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			spills := map[string]int{}
+			var mu sync.Mutex
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.codeHook = func(f JITFunction, _ []byte, c *mir.Code) {
+					mu.Lock()
+					spills[f.Name] = max(spills[f.Name], c.Spills)
+					mu.Unlock()
+				}
+			})
+			rts := regNativeRuntimes(t, frameSpillsSource(40))
+			rts[0].SetJITWarmUp(1, 1)
+			for round := range 5 {
+				var got [2]string
+				for i, r := range rts {
+					fn, _ := r.GetProp(Obj(r.Global()), r.Intern("main"))
+					v, err := r.Call(fn, Undefined, []Value{Float(float64(round))})
+					got[i] = regNativeShow(r, v, err)
+				}
+				if got[0] != got[1] {
+					t.Fatalf("round %d: with the JIT %.300q, without %.300q", round, got[0], got[1])
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, name := range []string{"exitsAt", "osr", "caught", "gen", "gocall"} {
+				if spills[name] == 0 {
+					t.Errorf("%s's code spills nothing: %v", name, spills)
+				}
+			}
+		})
+	}
+}
+
+// A native call's callee that breaks a dependency of its caller's code --
+// an accessor defined and deleted on the prototype the caller's inlined
+// construction adds its properties on -- returns into the caller's lazy
+// exit, which Go makes the caller's frame of from the call's state
+// (jitLazyLeft): the call's operands, spill slots among them, where the
+// code kept them as it called. f, called natively by run with its
+// parameters alone, keeps x1 in a spill slot across hook's call; read once
+// Go had readied f's frame for the interpreter, which moves its operands'
+// first past every register (jitRegExpanded), x1 was the slot of another
+// value there, and sink was given a number.
+func TestJITLazyExitReadsTheCallsSpills(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+function P(a, b) { this.a = a; this.b = b }
+var log = ''
+function hook(i, at) {
+	if (i === at + 1) {
+		Object.defineProperty(P.prototype, 'd', { get() { return 5 }, configurable: true })
+		delete P.prototype.d
+	}
+}
+function sink(o) { log += typeof o === 'object' ? 'o' : typeof o + o }
+function f(i, at, c) {
+	let x0 = new P(i, 1), x1 = { a: 1, b: 2 }, x2 = new P(0, i), n0 = 0, n1 = 1, n2 = 2
+	if (i === at) return 0
+	for (let j2 = 0; j2 < 4; j2++) {
+		hook(i, at)
+		if (i & 1) {
+			sink(x1)
+			for (let j3 = 0; j3 < 3; j3++) {
+			}
+		}
+	}
+}
+function run(n, at, c) {
+	log = ''
+	for (let i = 0; i < n; i++) f(i, at, c)
+	return log
+}`
+	var rounds []string
+	for range 10 {
+		rounds = append(rounds, "run(30, -5, 0)", "run(30, -5, 1)")
+	}
+	rounds = append(rounds, "run(30, 14, 0)", "run(30, 16, 0)", "run(30, 18, 0)")
+	r := jitAgreesForTestWith(t, jitStressConfig{}, src, rounds...)
+	if r.RegNativeStats().Entries == 0 {
+		t.Fatal("no native code entered")
 	}
 }

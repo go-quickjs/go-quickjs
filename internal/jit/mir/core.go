@@ -1121,9 +1121,8 @@ type Code struct {
 	// the context's RecordRef[:CallRefs].
 	Calls    []*abi.CallState
 	CallRefs int
-	// Spills counts the spill slots the code uses: past abi.SpillSlots,
-	// the context it runs in must have the rest in its SpillMore
-	// (abi.Context's GrowSpill) before it runs there.
+	// Spills counts the spill slots the code uses, the frame's from
+	// SpillBase on (spillDisp).
 	Spills int
 	// RecordRoom is the slots the code's frame keeps past its values for
 	// its native calls' frame records (abi.RecordRoom), or 0 where each
@@ -1154,6 +1153,10 @@ type Code struct {
 	// core is the compiler's state, for Locations.
 	core *core
 }
+
+// SpillBase is where the code's spill slots begin, in slots past its
+// frame's operands' first (spillDisp).
+func (c *Code) SpillBase() int { return c.core.spillBase() }
 
 // Encoding is the value encoding the code was compiled for.
 func (c *Code) Encoding() *abi.Encoding { return &c.core.enc }
@@ -2760,8 +2763,8 @@ func (c *core) allocate() error {
 		// interval ends, taken to be used again. They have room for the
 		// context's own slots at first, or the slots the first class
 		// took, and grow, doubling, as the slots taken pass it: nothing
-		// bounds a function's slots (abi.Context's SpillMore).
-		room := abi.SpillSlots
+		// bounds a function's slots, which its frame holds (spillDisp).
+		room := spillRoom
 		for room <= spills {
 			room *= 2
 		}
@@ -4446,8 +4449,9 @@ func (c *core) pastStack() int {
 // over the last two of its values' slots, dead across the call, or the two
 // past its registers' homes (layRegHomes), which live across every call.
 func (c *core) recordBase() int {
-	if c.nRegHomes != 0 || c.f.ParamsOnly {
-		// Past the values: a frame a native call entered with its
+	if c.nRegHomes != 0 || c.f.ParamsOnly || c.spills != 0 {
+		// Past the values and the spill slots, which live across every
+		// call: a frame a native call entered with its
 		// parameters alone (ssa.Func's ParamsOnly) may have nothing dead
 		// at its end -- its parameters, a value's slot -- where a call Go
 		// makes from it writes its callee's record, at the stack's top
@@ -4458,9 +4462,10 @@ func (c *core) recordBase() int {
 }
 
 // pastValues is pastStack's slots for the code's values alone: its
-// operands, loops' slots, homes and inlined frames (valuesEnd), and its
-// registers' homes past them (layRegHomes).
-func (c *core) pastValues() int { return c.valuesEnd() + c.nRegHomes }
+// operands, loops' slots, homes and inlined frames (valuesEnd), its
+// registers' homes past them (layRegHomes), and its spill slots past those
+// (spillDisp).
+func (c *core) pastValues() int { return c.spillBase() + c.spills }
 
 // layRegHomes gives a home past the frame's values (valuesEnd) to each
 // register past the parameters that the code reads or writes in memory, for
@@ -5626,7 +5631,39 @@ type interval struct {
 	start, end int
 }
 
-func (c *core) spillDisp(slot int) int32 { return c.lvo(abi.OffSpill + int32(slot)*8) }
+// spillDisp is the displacement of spill slot's word from the operands'
+// register (the context's Stack): the frame keeps its spill slots past its
+// values and its registers' homes (spillBase), each a slot of the VM's
+// stack whose number word holds the raw word and whose pointer word native
+// code never writes, as V8's frame keeps its spill slots, untagged by the
+// safepoint table, in the frame itself.
+func (c *core) spillDisp(slot int) int32 {
+	return int32(c.spillBase()+slot)*c.enc.ValueSize + c.enc.NumOffset
+}
+
+// spillRoom is the spill slots the allocator's tables have room for at
+// first, grown as a function takes more.
+const spillRoom = 256
+
+// spillRefRun is how many spill slots' pointer words an entry clears one
+// store each (clearSpillRefs); past it, a loop does, its code the same
+// size whatever the count.
+const spillRefRun = 8
+
+// spillRefDisp is spillDisp's slot's pointer word, which the code clears
+// at each of its entries (clearSpillRefs) and nothing writes after: the
+// slot is the VM stack's, which a frame before may have left a reference
+// in, and Go reads a slot of the stack as a value (the VM's memory meter)
+// whose pointer word must be the number word's -- none, a spill slot
+// holding a word alone. A store of the slot writes its number word only,
+// one store, not two, at each spill.
+func (c *core) spillRefDisp(slot int) int32 {
+	return int32(c.spillBase()+slot)*c.enc.ValueSize + c.enc.RefOffset
+}
+
+// spillBase is where the frame's spill slots begin, in slots past its
+// operands' first: past its values and its registers' homes.
+func (c *core) spillBase() int { return c.valuesEnd() + c.nRegHomes }
 
 // lvo is the displacement, from the level's base register (each backend's
 // lvr), of a word of the level's own at off, as abi.Context lays it out --
@@ -5635,15 +5672,6 @@ func (c *core) spillDisp(slot int) int32 { return c.lvo(abi.OffSpill + int32(slo
 // the runtime's, which every level shares. One context per level holds
 // both today, the level's base its context register.
 func (c *core) lvo(off int32) int32 { return off }
-
-// spillMore reports whether slot is past the context's own (abi.Context's
-// SpillMore), and if so its offset into SpillMore.
-func spillMore(slot int) (int32, bool) {
-	if slot < abi.SpillSlots {
-		return 0, false
-	}
-	return int32(slot-abi.SpillSlots) * 8, true
-}
 
 // captured reports whether a slot is past the frame's locals: a captured
 // binding, or the receiver.
@@ -5766,7 +5794,7 @@ func (c *core) phiSchedule(to *ssa.Block, idx int) []phiStep {
 	// that write it and of those that read it, plus 1, the rest linked
 	// through the moves (wnext, rnext), the readers in the moves' order.
 	// Locations of different classes never coincide: R10 is not X10.
-	if n := 2 * (64 + max(abi.SpillSlots, c.spills)); len(sc.readers) < n {
+	if n := 2 * (64 + max(spillRoom, c.spills)); len(sc.readers) < n {
 		sc.readers, sc.writers, sc.reading = make([]int32, n), make([]int32, n), make([]int32, n)
 	}
 	readers, writers, reading := sc.readers, sc.writers, sc.reading
@@ -6316,7 +6344,7 @@ func (c *core) exitRehash(n int) {
 func (c *core) exitLayout() *abi.ExitFrame {
 	if c.exitFrame == nil {
 		c.exitFrame = &abi.ExitFrame{FrameLocals: int32(c.f.FrameLocals), ThisSlot: int32(c.f.ThisSlot), Locals: int32(c.f.Locals),
-			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), RegHomes: c.regHomes, Enc: c.encoding(), Kinds: c.f.Kinds}
+			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), RegHomes: c.regHomes, Enc: c.encoding(), Kinds: c.f.Kinds}
 		c.exitInlineLast = -1
 		if w := c.ws; w != nil {
 			// The workspace's, kept from compile to compile.
@@ -6710,15 +6738,15 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 	case abi.ExitReg:
 		a.Kind, a.At = abi.GoArgWord, c.lvo(abi.OffRegs+l.N*8)
 	case abi.ExitSpill:
-		a.Kind, a.At = abi.GoArgWord, abi.SpillOffset(l.N)
+		a.Kind, a.At = abi.GoArgWord, abi.FrameOffset(c.spillDisp(int(l.N)))
 	case abi.ExitF64Reg:
 		a.Kind, a.At = abi.GoArgF64, c.lvo(abi.OffXRegs+(l.N&31)*8)
 	case abi.ExitF64Spill:
-		a.Kind, a.At = abi.GoArgF64, abi.SpillOffset(l.N)
+		a.Kind, a.At = abi.GoArgF64, abi.FrameOffset(c.spillDisp(int(l.N)))
 	case abi.ExitBoolReg:
 		a.Kind, a.At = abi.GoArgBool, c.lvo(abi.OffRegs+(l.N&31)*8)
 	case abi.ExitBoolSpill:
-		a.Kind, a.At = abi.GoArgBool, abi.SpillOffset(l.N)
+		a.Kind, a.At = abi.GoArgBool, abi.FrameOffset(c.spillDisp(int(l.N)))
 	default:
 		return a, false
 	}
@@ -6733,7 +6761,7 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 		case src.Kind == abi.ExitReg:
 			a.Ref, a.From = abi.GoRefSource, c.lvo(abi.OffRegs+src.N*8)
 		case src.Kind == abi.ExitSpill:
-			a.Ref, a.From = abi.GoRefSource, abi.SpillOffset(src.N)
+			a.Ref, a.From = abi.GoRefSource, abi.FrameOffset(c.spillDisp(int(src.N)))
 		case src.Kind == abi.ExitSlotAddr:
 			a.Ref = abi.GoRefSlotSource
 			a.Base, a.From = c.slotPlace(int(src.N))

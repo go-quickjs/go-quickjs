@@ -354,12 +354,16 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			callAt = c.a.Len()
 			c.callEntry()
 			c.a.Bind(start)
+			c.clearSpillRefs()
 			c.entered = b
 		} else {
 			if f.CallEntry && b == c.entryAt(0) {
 				// As amd64's: native callers' entry.
 				callAt = c.a.Len()
 				c.callEntry()
+				if b.PC >= 0 {
+					c.clearSpillRefs()
+				}
 			}
 			c.a.Bind(c.labels[b.ID])
 			if b.PC < 0 {
@@ -368,6 +372,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 						entries[e.PC] = c.a.Len()
 					}
 				}
+				c.clearSpillRefs()
 			}
 		}
 		var next *ssa.Block
@@ -668,29 +673,11 @@ func (c *a64Compiler) setF(v *ssa.Value, src arm64.FReg) {
 	c.spillStoreF(l.spill, src)
 }
 
-// A spill slot is the context's (abi.Context's Spill), at a displacement
-// from the context register, or past them in its SpillMore, reached
-// through the slice's address, loaded at each access into the encoder's
-// temporary, X27, which holds nothing across instructions where code reads
-// or writes a slot. Code of no more than the context's slots has none of
-// this.
-
-// spillAddr is the base register and displacement of spill slot.
+// spillAddr is the base register and displacement of spill slot: in the
+// frame, past its values and homes (spillDisp), from the operands'
+// register.
 func (c *a64Compiler) spillAddr(slot int) (arm64.Reg, int32) {
-	off, more := spillMore(slot)
-	if !more {
-		return c.lvr(), c.spillDisp(slot)
-	}
-	c.a.Load(arm64.X27, a64Ctx, abi.OffSpillMore)
-	// Past a scaled load's reach, the rest added to X27 in steps an
-	// immediate holds: a sum through the temporary would overwrite it.
-	rest := int64(off)
-	for rest >= 1<<15 {
-		step := min(rest&^0xFFF, 0xFFF000)
-		c.a.AddImm(arm64.X27, arm64.X27, step, true)
-		rest -= step
-	}
-	return arm64.X27, int32(rest)
+	return a64Stack, c.spillDisp(slot)
 }
 
 // spillLoad loads spill slot's word into dst.
@@ -699,7 +686,8 @@ func (c *a64Compiler) spillLoad(dst arm64.Reg, slot int) {
 	c.a.Load(dst, base, d)
 }
 
-// spillStore stores src to spill slot.
+// spillStore stores src to spill slot, its number word: its pointer
+// word is nil from the code's entry on (clearSpillRefs).
 func (c *a64Compiler) spillStore(slot int, src arm64.Reg) {
 	base, d := c.spillAddr(slot)
 	c.a.Store(base, d, src)
@@ -711,10 +699,34 @@ func (c *a64Compiler) spillLoadF(dst arm64.FReg, slot int) {
 	c.a.LoadF(dst, base, d)
 }
 
-// spillStoreF stores src's double to spill slot.
+// spillStoreF stores src's double to spill slot, its number word.
 func (c *a64Compiler) spillStoreF(slot int, src arm64.FReg) {
 	base, d := c.spillAddr(slot)
 	c.a.StoreF(base, d, src)
+}
+
+// clearSpillRefs is amd64's: the spill slots' pointer words cleared at
+// an entry, a run of them by a loop.
+func (c *a64Compiler) clearSpillRefs() {
+	n := c.spills
+	if n == 0 {
+		return
+	}
+	c.a.Load(a64A, a64Ctx, abi.OffStack)
+	if n <= spillRefRun {
+		for i := range n {
+			c.a.Store(a64A, c.spillRefDisp(i), arm64.ZR)
+		}
+		return
+	}
+	loop := c.a.NewLabel()
+	c.a.AddImm(a64B, a64A, int64(c.spillRefDisp(n)), true)
+	c.a.AddImm(a64A, a64A, int64(c.spillRefDisp(0)), true)
+	c.a.Bind(loop)
+	c.a.Store(a64A, 0, arm64.ZR)
+	c.a.AddImm(a64A, a64A, int64(c.enc.ValueSize), true)
+	c.a.Cmp(a64A, a64B, true)
+	c.a.BCond(arm64.LO, loop)
 }
 
 // materialize computes a lazy value's word into dst.
@@ -10497,6 +10509,10 @@ func (c *a64Compiler) tailEntry() {
 			c.a.Store(a64Locals, int32(i)*vs+c.enc.NumOffset, a64A)
 			c.a.Store(a64Locals, int32(i)*vs+c.enc.RefOffset, arm64.ZR)
 		}
+	}
+	if c.entryAt(0).PC >= 0 {
+		// As amd64's: a start with no entry of its own.
+		c.clearSpillRefs()
 	}
 	c.a.B(c.labels[c.entryAt(0).ID])
 }

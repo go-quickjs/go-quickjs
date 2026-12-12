@@ -3582,9 +3582,8 @@ where the free list had none, the groups lost their slots where most
 values were spilled, and zlib's edges moved nearly as much as without the
 sharing. A function takes more slots so where many values are live at
 once and few slots are free between a group's members -- 199 to 269 in
-one of `TestSSANativeHighPressure`'s random programs -- and those past
-the context's own are in its `SpillMore` (below), which those tests give
-their contexts as the vm does. Spilled, an interval is in its slot whole:
+one of `TestSSANativeHighPressure`'s random programs -- each a slot of
+the frame (below). Spilled, an interval is in its slot whole:
 stored where it is made, loaded at each use. But for an entry's load of a
 parameter, in code whose parameters' slots hold their values for its
 whole run -- none assigned, no sloppy arguments object aliasing them, no
@@ -3642,30 +3641,42 @@ code, which runs in 38% less time with them.
 
 **Spill slots.** Nothing bounds how many a function takes: the free slots'
 lists grow, doubling, as the slots taken pass them, and the code says how
-many it uses (`Code`'s `Spills`). The context holds the first
-`abi.SpillSlots` (256) itself (`Spill`), each at a displacement from the
-context register; the rest are in its `SpillMore`, a `[]uint64`, slot n at
-`SpillMore[n-256]`, which the code reaches through the slice's address,
-loaded at each access (`spillLoad`, `spillStore`). arm64 loads it into the
-encoder's temporary, X27, and reads or writes the slot through it, adding
-the offset in steps first where it is past a scaled load's reach. amd64
-has no register to spare: a word loaded into a general register is loaded
-through that register; a store, or a double's load or store, goes through a
-scratch register other than what it stores, kept meanwhile in the
-context's `SpillTemp`, since any register may be live where code reads or
-writes a slot. Code of no more than 256 slots has none of this, its code as
-it was. Go gives every context room for the most slots any code it placed
-uses before that code can run (the VM's `spillsFor`), and a context made
-later the same (`jitGrowContexts`), keeping the words a context's slots
-hold, which native code suspended in a call of Go may have spilled: no
-entry, call or callee checks the room, and native code may call the code at
-any level. The room of the first chunk's contexts counts against the JIT's
-budget, which nothing takes back while the runtime lives. An exit's description, a call's state and a
-call of Go's operands name a slot by its number as before (`ExitSpill`,
-`abi.SpillOffset`), and Go reads it where it is (`Context.SpillAt`,
-`Context.Word`). Its words are raw, as `Spill`'s are: a reference spilled
-is kept where the collector sees it too (see [Calls of Go](#calls-of-go)).
-The VM places such code from register programs.
+many it uses (`Code`'s `Spills`). They are the frame's: slot n is the
+number word of the VM stack's slot `spillBase()+n` past the frame's
+operands' first, past its values and its registers' homes (`spillDisp`,
+`Code.SpillBase`), a displacement from the operands' register, as V8's
+frame keeps its spill slots in the frame itself. They lie past the values
+and the homes, not among them, because what Go makes of the frame ends
+there: an exit and a call's state write the values and the homes, and Go
+makes the interpreter's frame of the registers, scratch slots and values
+alone, so the slots of the values keep the indexes the register code and
+the exits' descriptions give them, whatever a compile spills, and a spill
+slot is never a slot Go writes a value to while the code runs. The frame's
+room grows with them (`pastValues`, `Code.FramePast`), a native callee's
+window past them, so a level takes the slots its code needs and no more,
+and the depth a recursion reaches where slots bind is its frames' sizes,
+spill slots included (`TestJITSlotBoundRecursionDepth`).
+
+A spill slot holds a word only, never a reference's pointer word: a
+reference spilled is kept where the collector sees it too (see [Calls of
+Go](#calls-of-go)). The slot is still the VM stack's, which Go reads as a
+value -- the memory meter every slot below the stack's top, the collector
+every pointer word -- and which a frame before may have left a reference
+in, so the code clears the slots' pointer words at each of its entries --
+its native callers', Go's, a tail call's -- one store each, or a loop
+over a long run of them (`clearSpillRefs`), and a store of a slot writes
+its number word alone: nothing else writes a spill slot's pointer word
+while the code runs. A spill slot reads as a raw word of any tag beside
+a nil pointer word, which every reader of a slot takes as no reference
+(`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). Go reads and writes the slots where an
+exit, a call's state or a poll's rehome names one (`abi.ExitFrame`'s
+`SpillBase`, jit's `exitFrame.spill`), and a call of Go's operand in one
+by its offset past the operands' first (`abi.FrameOffset`,
+`Context.Word`), from the operands' first the code ran with: a frame a
+native call entered with its parameters alone is read so before Go moves
+its operands' first past every register for the interpreter
+(`jitRegExpanded`; `TestJITFrameSpillsReadByGo`,
+`TestJITLazyExitReadsTheCallsSpills`).
 
 An interval whose uses but frame states' are all behind the new interval's
 start, each in its own block, none past a call that saves the registers nor
@@ -3901,6 +3912,16 @@ optimized frame keeps what its code reads of a value in spill slots of its
 own, not in the interpreter's registers; ours keeps a home at the
 register's place in the frame state, so that one code serves both entries.
 
+**What the frame holds of the level.** The level's words move from its
+context into its frame as the contexts go: its spill slots are the
+frame's already (see Spill slots), each level's what its code takes. The
+words a caller writes into its callee's context before the call (`This`,
+`Instance`, `Function`, `NewTarget`, `TailFrame`, `FrameThis`, `Argc` and
+`Args`, `GenObject` and `GenCursor`), an exit's own records and the
+registers an exit leaves stay context words until the contexts go: a
+caller does not know its callee's frame, whose code may change under the
+call.
+
 **Dead registers.** Native code loads the registers live at its entry and
 writes the frame again only at its exits, whose records write the
 registers live there; the collector scans the VM's stack whole, so what
@@ -3997,7 +4018,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `Locals`, `Stack`, `Upvalues`, `This`, `Consts` | The frame: its first slot, its first operand past the window, its captured bindings' cells, its receiver, and constants native code compares and loads. |
 | `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetFrom`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
 | `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, room for `abi.MaxRecords` (256). |
-| `Spill`, `SpillMore`, `SpillTemp`, `Keep`, `Regs`, `XRegs` | Spill slots (`abi.SpillSlots`, 256, and those past them, see Spill slots), the references the code keeps where the collector sees them (`abi.MaxKeeps`, 256), and the registers a shared routine saves. |
+| `SpillTemp`, `Keep`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, the references the code keeps where the collector sees them (`abi.MaxKeeps`, 256), and the registers a shared routine saves. Spill slots are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
 | `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee or describes an inlined frame (`LiveCall`, `LiveInline`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |

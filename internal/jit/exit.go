@@ -269,6 +269,12 @@ func (f *exitFrame) ref(p unsafe.Pointer) unsafe.Pointer {
 	return *(*unsafe.Pointer)(unsafe.Add(p, int(f.enc.RefOffset)))
 }
 
+// spill is the address of spill slot n's word: in the frame, past its
+// values (ExitFrame's SpillBase), from its operands' first.
+func (f *exitFrame) spill(n int32) *uint64 {
+	return (*uint64)(unsafe.Add(f.stack, int((f.d.SpillBase+n)*f.enc.ValueSize+f.enc.NumOffset)))
+}
+
 // word is the word l says where to find.
 func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	ctx, enc := f.ctx, f.enc
@@ -276,7 +282,7 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	case abi.ExitReg:
 		return ctx.Regs[l.N]
 	case abi.ExitSpill:
-		return *ctx.SpillAt(l.N)
+		return *f.spill(l.N)
 	case abi.ExitConst:
 		if l.N < 0 {
 			return 0
@@ -285,7 +291,7 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	case abi.ExitF64Reg, abi.ExitF64Spill:
 		bits := ctx.XRegs[l.N&31]
 		if l.Kind == abi.ExitF64Spill {
-			bits = *ctx.SpillAt(l.N)
+			bits = *f.spill(l.N)
 		}
 		if f := math.Float64frombits(bits); f != f {
 			return enc.CanonicalNaN
@@ -294,13 +300,13 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	case abi.ExitI32Reg, abi.ExitI32Spill:
 		w := ctx.Regs[l.N&31]
 		if l.Kind == abi.ExitI32Spill {
-			w = *ctx.SpillAt(l.N)
+			w = *f.spill(l.N)
 		}
 		return math.Float64bits(float64(int32(uint32(w))))
 	case abi.ExitBoolReg, abi.ExitBoolSpill:
 		b := ctx.Regs[l.N&31]
 		if l.Kind == abi.ExitBoolSpill {
-			b = *ctx.SpillAt(l.N)
+			b = *f.spill(l.N)
 		}
 		if uint32(b) != 0 {
 			return enc.True
@@ -323,7 +329,7 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 func (f *exitFrame) big(l abi.ExitLoc) (uint64, uint64) {
 	bits := f.ctx.Regs[l.N&31]
 	if l.Kind == abi.ExitI64Spill || l.Kind == abi.ExitU64Spill {
-		bits = *f.ctx.SpillAt(l.N)
+		bits = *f.spill(l.N)
 	}
 	_, unsigned := l.IsBig()
 	return f.enc.BigWords(bits, unsigned)
@@ -650,7 +656,7 @@ func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
 					if x.shadow.Kind == abi.ExitReg {
 						ctx.Regs[x.shadow.N] = w
 					} else {
-						*ctx.SpillAt(x.shadow.N) = w
+						*f.spill(x.shadow.N) = w
 					}
 				}
 			}

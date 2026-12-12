@@ -1147,14 +1147,12 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 		// Its shape made of the code placed here.
 		sh = nil
 	}
-	// The contexts' room for its spill slots, which they keep (spillsFor).
 	need := 0
 	if sh != nil {
 		need = sh.need
 	} else {
 		need = jit.CodeFootprint(mc)
 	}
-	spill := s.spillRoom(mc)
 	// And what the compile had its function's state hold besides -- the
 	// pools of the literals, closures and constructions it makes, filled
 	// as it was built -- which regAccount counts once it is placed. Asked
@@ -1167,14 +1165,14 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 		grown = max(jitEntryFixed+l.learnedBytes()-l.bytes, 0)
 	}
 	s.budget = r.jitBudget()
-	if !s.regRoomFor(old, need+spill+grown) {
+	if !s.regRoomFor(old, need+grown) {
 		// No room, all the cache holds young or in use: not compiled again
 		// for want of it until the cache has let some code go (generation);
 		// and, the function's code compiled again, not until there is the
 		// room it was short of (reoptRoom).
 		e.life.deferred, e.life.generation = true, s.generation
 		if old != nil {
-			e.life.reoptRoom = max(need+spill+grown-s.regReplaced(old), 1)
+			e.life.reoptRoom = max(need+grown-s.regReplaced(old), 1)
 		}
 		// Nor its programs, which the compile asks for again: they would
 		// take the room it is remembered in.
@@ -1197,7 +1195,6 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 		s.unavailable = true
 		return false
 	}
-	s.spillsFor(mc)
 	s.inlined += uint64(len(f.Inlined))
 	s.inlinedCode += uint64(f.InlinedCode)
 	e.code, e.bytes = code, need

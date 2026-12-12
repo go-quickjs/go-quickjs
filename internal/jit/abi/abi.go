@@ -10,13 +10,6 @@ import (
 	"unsafe"
 )
 
-// SpillSlots is how many spill slots a context holds in itself
-// (Context.Spill): values the register allocator cannot keep in registers
-// live there, 8 bytes each. A function's slots past them are in the
-// context's SpillMore, which Go grows to what the code it places needs
-// (Context.GrowSpill): nothing bounds how many a function has.
-const SpillSlots = 256
-
 // MaxRecords bounds an exit's records, one per slot at most: the room the
 // context has for them. A function of more slots is compiled where each
 // of its states needs no more (mir's recordRoom, callState); inlining,
@@ -435,6 +428,9 @@ const (
 // return's and a native call's, and the constants -- come first, within a
 // byte's displacement of the start.
 type Context struct {
+	// Not comparable: nothing compares contexts, and an equality function
+	// made for it would move the code after it (the VM's layout lock).
+	_ [0]func()
 	// Locals and Stack are the frame's first local and first operand: each
 	// slot is an Encoding.ValueSize-byte VM value.
 	Locals unsafe.Pointer
@@ -659,9 +655,11 @@ type Context struct {
 	// operation on the frame, the frame made of them. Native code clears it
 	// where it takes the cells from their pool.
 	CellsKept uint64
-	// Spill holds what the allocator could not keep in registers: its
-	// first SpillSlots slots, the rest in SpillMore.
-	Spill [SpillSlots]uint64
+	// The room the level's spill slots had, which are its frame's now
+	// (mir's spillDisp): kept so that the contexts keep the stride a
+	// native recursion's levels are apart by (the VM's jitContextStride),
+	// until the contexts go.
+	_ [2048]byte
 	// Keep holds references copied out of cells a store then overwrites
 	// while slots still hold them (ssa's OpKeep), read from here since: the
 	// collector sees them, as it does the frame's; native code writes them,
@@ -792,15 +790,10 @@ type Context struct {
 	// TypedElems and TypedLength) holds while its epoch is this. At the
 	// end, as GoLast.
 	TypedEpoch *uint64
-	// SpillMore holds the spill slots past Spill's, slot n at
-	// SpillMore[n-SpillSlots], for code whose allocation took more
-	// (mir's Code.Spills): native code reads the slice's address at each
-	// access of one, and Go grows it before any code that needs it can run
-	// in the context (GrowSpill), its words kept. As Spill's, its words are
-	// raw: a reference spilled is kept where the collector sees it too.
-	SpillMore []uint64
-	// SpillTemp is where amd64's code keeps the scratch register it
-	// reaches SpillMore through while it does (mir's spillMore).
+	// The room of the spill slots' slice before, kept as the room above.
+	_ [24]byte
+	// SpillTemp is a word amd64's code keeps a scratch register in where
+	// it needs one more (mir's digits).
 	SpillTemp uint64
 	// CallLast is the CallState Go expanded last (ExpandCall), which the
 	// native call under way in the context wrote while CallState is 0:
@@ -903,15 +896,6 @@ type InWords struct {
 	LevelKept, LevelCtor, LevelFramed uintptr
 }
 
-// SpillAt is the address of spill slot n: in Spill, or past it in
-// SpillMore.
-func (c *Context) SpillAt(n int32) *uint64 {
-	if n < SpillSlots {
-		return &c.Spill[n]
-	}
-	return &c.SpillMore[n-SpillSlots]
-}
-
 // KeepAt is the level's keep cell i (Keep): where the code keeps a value
 // past its call of Go, and Go writes the call's result (GoKeep).
 func (c *Context) KeepAt(i int) *Slot { return &c.Keep[i] }
@@ -934,33 +918,20 @@ func (c *Context) CallRecordRef(i int) *unsafe.Pointer { return &c.RecordRef[i] 
 // then.
 func (c *Context) ClearCallRecords(n int) { clear(c.RecordRef[:min(n, len(c.RecordRef))]) }
 
-// GrowSpill gives c room for n spill slots, keeping the words its slots
-// hold: native code suspended in a call of Go may have spilled to them.
-func (c *Context) GrowSpill(n int) {
-	if more := n - SpillSlots; more > len(c.SpillMore) {
-		s := make([]uint64, more)
-		copy(s, c.SpillMore)
-		c.SpillMore = s
-	}
-}
-
-// SpillOffset is where spill slot n is as GoCallArg's At and From say: a
-// slot of Spill as its offset into the Context, one of SpillMore as the
-// complement of its offset into SpillMore (Context.Word).
-func SpillOffset(n int32) int32 {
-	if n < SpillSlots {
-		return OffSpill + n*8
-	}
-	return ^((n - SpillSlots) * 8)
-}
+// FrameOffset is where a word of the level's frame off bytes past its
+// operands' first (Context's Stack) is as GoCallArg's At and From say: the
+// complement of off, negative, apart from the offsets into the context
+// (Context.Word). A spill slot is one (mir's spillDisp).
+func FrameOffset(off int32) int32 { return ^off }
 
 // Word is the address of the word at GoCallArg's At or From: off bytes
-// into c, or, for a negative off, ^off bytes into SpillMore (SpillOffset).
+// into c, or, for a negative off, ^off bytes past the frame's operands'
+// first (FrameOffset).
 func (c *Context) Word(off int32) unsafe.Pointer {
 	if off >= 0 {
 		return unsafe.Add(unsafe.Pointer(c), off)
 	}
-	return unsafe.Pointer(&c.SpillMore[(^off)/8])
+	return unsafe.Add(c.Stack, ^off)
 }
 
 // GoArg is an operand of a call of Go: a slot's two words, its pointer word
@@ -1320,6 +1291,10 @@ type ExitFrame struct {
 	// parameters, and writes them where the interpreter's frame has them,
 	// past every register (ExitFrame's layout, the VM's jit.ApplyExit).
 	CallRegs, Scratch int32
+	// SpillBase is where the frame's spill slots begin, in slots past its
+	// operands' first: slot n's word is the number word of the slot
+	// SpillBase+n past it (mir's spillDisp; ExitLoc's ExitSpill kinds).
+	SpillBase int32
 	// RegHomes is, by register, where the code keeps a register past
 	// CallRegs that it reads or writes in memory -- its index past the
 	// operands' first -- or -1, nil where none is kept so (mir's
@@ -1548,8 +1523,6 @@ var (
 	OffRecord           = int32(unsafe.Offsetof(Context{}.Record))
 	OffRecordRef        = int32(unsafe.Offsetof(Context{}.RecordRef))
 	OffRecordHi         = int32(unsafe.Offsetof(Context{}.RecordHigh))
-	OffSpill            = int32(unsafe.Offsetof(Context{}.Spill))
-	OffSpillMore        = int32(unsafe.Offsetof(Context{}.SpillMore))
 	OffSpillTemp        = int32(unsafe.Offsetof(Context{}.SpillTemp))
 	OffKeep             = int32(unsafe.Offsetof(Context{}.Keep))
 

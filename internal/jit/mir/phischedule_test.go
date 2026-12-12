@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -37,7 +36,7 @@ func passSchedule(c *core, to *ssa.Block, idx int) []phiStep {
 	var steps []phiStep
 	var parked []*ssa.Value
 	isParked := func(v *ssa.Value) bool { return slices.Contains(parked, v) }
-	readers := make([]int32, 2*(64+max(abi.SpillSlots, c.spills)))
+	readers := make([]int32, 2*(64+max(spillRoom, c.spills)))
 	for _, m := range moves {
 		if k := c.locKey(m.src); k >= 0 {
 			readers[k]++

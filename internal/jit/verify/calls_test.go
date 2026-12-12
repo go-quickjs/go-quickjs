@@ -190,7 +190,7 @@ func TestMirCallsLean(t *testing.T) {
 						}
 						frames += len(reread)
 						for _, in := range ins[:jump] {
-							if a, ok := in.Args[0].(x86asm.Mem); ok && a.Base == x86asm.RDI && a.Disp >= int64(abi.OffSpill) && a.Disp < int64(abi.OffSpill)+8*abi.SpillSlots {
+							if a, ok := in.Args[0].(x86asm.Mem); ok && a.Base == x86asm.RDX && a.Disp >= int64(mc.SpillBase())*16 {
 								if r, ok := in.Args[1].(x86asm.Reg); ok && reread[r] {
 									t.Errorf("%s: %s saves %v, which it reads back from the frame: %v", name, m.Tag, r, ins)
 								}

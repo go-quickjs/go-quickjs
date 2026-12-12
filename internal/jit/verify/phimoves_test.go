@@ -228,7 +228,6 @@ func loopTraffic(f *ssa.Func, mc *mir.Code) int {
 	in := loopMasks(f)
 	id := func(s string) int { n, _ := strconv.Atoi(strings.TrimPrefix(s, "b")); return n }
 	weight := func(m uint64) int { return [4]int{1, 16, 256, 4096}[min(bits.OnesCount64(m), 3)] }
-	lo, hi := int64(abi.OffSpill), int64(abi.OffSpill)+int64(abi.SpillSlots)*8
 	total, w, edge := 0, 1, false
 	for k, m := range mc.Marks {
 		tag := strings.Fields(m.Tag)
@@ -259,7 +258,9 @@ func loopTraffic(f *ssa.Func, mc *mir.Code) int {
 				continue
 			}
 			for _, a := range in.Args {
-				if mem, ok := a.(x86asm.Mem); ok && mem.Index == 0 && (mem.Base == x86asm.RDI && mem.Disp >= lo && mem.Disp < hi || mem.Base == x86asm.RSI) {
+				// The spill slots and the saves are the frame's, as its other
+				// slots, from the operands' register.
+				if mem, ok := a.(x86asm.Mem); ok && mem.Index == 0 && mem.Base == x86asm.RSI {
 					total += w
 				}
 			}

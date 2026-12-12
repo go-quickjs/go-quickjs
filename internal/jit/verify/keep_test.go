@@ -60,13 +60,16 @@ func stretch(mc *mir.Code, i int) []x86asm.Inst {
 	return out
 }
 
-// spillAccess reports an instruction that reads or writes a spill slot.
-func spillAccess(in x86asm.Inst) bool {
+// spillAccess reports an instruction that reads or writes a spill slot of
+// mc's frame (mir.Code's SpillBase): its number word, which holds the
+// slot's word; the store that clears its pointer word with each store of
+// it (mir's spillRefDisp) is that store's.
+func spillAccess(mc *mir.Code, in x86asm.Inst) bool {
 	if in.Op != x86asm.MOV {
 		return false
 	}
 	for _, a := range in.Args[:2] {
-		if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDI && m.Disp >= int64(abi.OffSpill) && m.Disp < int64(abi.OffSpill)+8*abi.SpillSlots {
+		if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDX && m.Disp >= int64(mc.SpillBase())*16 && m.Disp < int64(mc.SpillBase()+mc.Spills)*16 && m.Disp%16 == 0 {
 			return true
 		}
 	}
@@ -123,7 +126,7 @@ func TestMirKeepsCheap(t *testing.T) {
 							// The barrier flag's byte.
 							flags++
 						}
-						if !spillAccess(in) {
+						if !spillAccess(mc, in) {
 							n++
 						}
 					}
@@ -156,7 +159,7 @@ func TestMirKeepsCheap(t *testing.T) {
 					refs++
 					n := 0
 					for _, in := range ins {
-						if !spillAccess(in) {
+						if !spillAccess(mc, in) {
 							n++
 						}
 					}

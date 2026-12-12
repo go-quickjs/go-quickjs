@@ -473,6 +473,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.mark("call entry")
 			c.callEntry()
 			c.a.Bind(start)
+			c.clearSpillRefs()
 			c.entered = b
 		} else {
 			if f.CallEntry && b == c.entryAt(0) {
@@ -481,6 +482,9 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 				callAt = c.a.Len()
 				c.mark("call entry")
 				c.callEntry()
+				if b.PC >= 0 {
+					c.clearSpillRefs()
+				}
 			}
 			if c.startsLoop(emit, i) {
 				// A loop's code starts a 64-byte line, the op cache's: so
@@ -502,6 +506,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 						entries[e.PC] = c.a.Len()
 					}
 				}
+				c.clearSpillRefs()
 			}
 		}
 		var next *ssa.Block
@@ -979,73 +984,57 @@ func (c *compiler) setX(v *ssa.Value, src amd64.XReg) {
 	c.spillStoreSD(l.spill, src)
 }
 
-// A spill slot is the context's (abi.Context's Spill), at a displacement
-// from the context register, or past them in its SpillMore, reached
-// through the slice's address, loaded at each access: a word loaded into
-// a general register is loaded through that register; a store, or a
-// double's load, through a scratch register other than what it stores,
-// kept in the context's SpillTemp meanwhile, since any register may be
-// live where code reads or writes a slot. Code of no more than the
-// context's slots has none of this.
+// A spill slot is the number word of a slot of the frame, past its values
+// and its registers' homes, at a displacement from the operands' register
+// (spillDisp).
 
 // spillLoad loads spill slot's word into dst.
 func (c *compiler) spillLoad(dst amd64.Reg, slot int) {
-	off, more := spillMore(slot)
-	if !more {
-		c.a.Load(dst, c.lvr(), c.spillDisp(slot))
-		return
-	}
-	c.a.Load(dst, regCtx, abi.OffSpillMore)
-	c.a.Load(dst, dst, off)
+	c.a.Load(dst, regStack, c.spillDisp(slot))
 }
 
-// spillStore stores src to spill slot.
+// spillStore stores src to spill slot, its number word: its pointer
+// word is nil from the code's entry on (clearSpillRefs).
 func (c *compiler) spillStore(slot int, src amd64.Reg) {
-	off, more := spillMore(slot)
-	if !more {
-		c.a.Store(c.lvr(), c.spillDisp(slot), src)
-		return
-	}
-	t := c.spillBase(src)
-	c.a.Store(t, off, src)
-	c.a.Load(t, regCtx, abi.OffSpillTemp)
+	c.a.Store(regStack, c.spillDisp(slot), src)
 }
 
 // spillLoadSD loads spill slot's double into dst.
 func (c *compiler) spillLoadSD(dst amd64.XReg, slot int) {
-	off, more := spillMore(slot)
-	if !more {
-		c.a.LoadSD(dst, c.lvr(), c.spillDisp(slot))
-		return
-	}
-	t := c.spillBase(regCtx)
-	c.a.LoadSD(dst, t, off)
-	c.a.Load(t, regCtx, abi.OffSpillTemp)
+	c.a.LoadSD(dst, regStack, c.spillDisp(slot))
 }
 
-// spillStoreSD stores src's double to spill slot.
+// spillStoreSD stores src's double to spill slot, its number word.
 func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
-	off, more := spillMore(slot)
-	if !more {
-		c.a.StoreSD(c.lvr(), c.spillDisp(slot), src)
-		return
-	}
-	t := c.spillBase(regCtx)
-	c.a.StoreSD(t, off, src)
-	c.a.Load(t, regCtx, abi.OffSpillTemp)
+	c.a.StoreSD(regStack, c.spillDisp(slot), src)
 }
 
-// spillBase saves a scratch register other than avoid in SpillTemp and
-// loads SpillMore's address into it, which the caller restores from
-// SpillTemp once it has read or written the slot.
-func (c *compiler) spillBase(avoid amd64.Reg) amd64.Reg {
-	t := scratchA
-	if avoid == t {
-		t = scratchC
+// clearSpillRefs clears, at an entry of the code -- its native callers',
+// Go's, a tail call's -- the pointer words of the frame's spill slots,
+// which no store of a slot writes (spillStore): from the operands' first
+// the context names (abi.Context's Stack), which an entry's block loads
+// into the operands' register after; a run of them by a loop
+// (spillRefRun).
+func (c *compiler) clearSpillRefs() {
+	n := c.spills
+	if n == 0 {
+		return
 	}
-	c.a.Store(regCtx, abi.OffSpillTemp, t)
-	c.a.Load(t, regCtx, abi.OffSpillMore)
-	return t
+	c.a.Load(scratchA, regCtx, abi.OffStack)
+	if n <= spillRefRun {
+		for i := range n {
+			c.a.StoreImm(scratchA, c.spillRefDisp(i), 0)
+		}
+		return
+	}
+	loop := c.a.NewLabel()
+	c.a.Lea(scratchB, scratchA, c.spillRefDisp(n))
+	c.a.Lea(scratchA, scratchA, c.spillRefDisp(0))
+	c.a.Bind(loop)
+	c.a.StoreImm(scratchA, 0, 0)
+	c.a.OpImm(amd64.Add, scratchA, c.enc.ValueSize, true)
+	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	c.a.Jcc(amd64.CondB, loop)
 }
 
 // materialize computes a lazy value's word into dst.
@@ -8223,6 +8212,11 @@ func (c *compiler) tailEntry() {
 			c.a.Store(regLocals, int32(i)*vs+c.enc.NumOffset, scratchA)
 			c.a.Store(regLocals, int32(i)*vs+c.enc.RefOffset, scratchB)
 		}
+	}
+	if c.entryAt(0).PC >= 0 {
+		// A start Go enters at no entry of its own, whose label clears
+		// nothing (clearSpillRefs).
+		c.clearSpillRefs()
 	}
 	c.a.Jmp(c.labels[c.entryAt(0).ID])
 }
@@ -16123,15 +16117,15 @@ func shiftOp(op ssa.Op) amd64.Shift {
 	return amd64.Shr
 }
 
-// spillOperand is the displacement from the context of x's spill slot,
-// where x is in one the context holds itself (abi.SpillSlots) and in no
-// register: what an instruction may read as a memory operand.
+// spillOperand is the displacement from the operands' register of x's
+// spill slot (spillDisp), where x is in one and in no register: what an
+// instruction may read as a memory operand.
 func (c *compiler) spillOperand(x *ssa.Value) (int32, bool) {
 	if c.isLazy(x) {
 		return 0, false
 	}
 	l, ok := c.loc(x)
-	if !ok || l.reg >= 0 || l.spill < 0 || l.spill >= abi.SpillSlots {
+	if !ok || l.reg >= 0 || l.spill < 0 {
 		return 0, false
 	}
 	return c.spillDisp(l.spill), true
@@ -16158,13 +16152,13 @@ func (c *compiler) heapAccess(v *ssa.Value) {
 	// (core's memOperand).
 	n := len(v.Args)
 	if off, ok := c.spillOperand(v.Args[n-1]); ok {
-		c.a.CmpMem(scratchA, c.lvr(), off, true)
+		c.a.CmpMem(scratchA, regStack, off, true)
 	} else {
 		c.a.Op(amd64.Cmp, scratchA, c.gpr(v.Args[n-1], scratchB), true)
 	}
 	c.a.Jcc(amd64.CondAE, out)
 	if off, ok := c.spillOperand(v.Args[n-2]); ok {
-		c.a.AddMem(scratchA, c.lvr(), off)
+		c.a.AddMem(scratchA, regStack, off)
 	} else {
 		c.a.Op(amd64.Add, scratchA, c.gpr(v.Args[n-2], scratchB), true)
 	}

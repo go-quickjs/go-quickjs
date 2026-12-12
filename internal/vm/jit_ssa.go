@@ -6094,7 +6094,7 @@ func (r *Runtime) jitGrowContexts() bool {
 	}
 	if old < jitContexts {
 		s.budget = r.jitBudget()
-		if !s.makeRoom(add * (jitContextShare + s.spillShare())) {
+		if !s.makeRoom(add * jitContextShare) {
 			return false
 		}
 	}
@@ -6126,7 +6126,6 @@ func (r *Runtime) jitGrowContexts() bool {
 			s.mega = new(abi.MegaCache)
 		}
 		chunk[i].Mega = s.mega
-		chunk[i].GrowSpill(s.ssaSpills)
 		// Its calls of Go of callees the handlers may run go to jitIn,
 		// which makes them on the innermost run's loop's native context
 		// where it has one (jitInRegion).

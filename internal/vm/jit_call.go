@@ -3414,16 +3414,20 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 				// writes them before they are read.
 				s.ssaRecords += uint64(s.exitScratch.Apply(c, &s.exitNotes))
 			}
-			// Written whole, by Go or by the exit's code (mir's
-			// recordsToGo), for Go to run.
-			r.jitRegExpanded(c, l.e, l.wb)
 			if c.ExitKind == abi.ExitLazy || c.ExitKind == abi.ExitJoinLeft {
 				// Its native call returned into its code once a dependency
 				// of the code's broke (jitLazyFrames), or its deep call's
 				// path's check failed: a host exit at the call, which the
-				// callee answered (jitLazyLeft).
+				// callee answered (jitLazyLeft). The call's state is read
+				// where the code keeps it, from the operands' first it ran
+				// with -- a frame a native call entered with its parameters
+				// alone has it inside the registers Go's frame has
+				// (jitLevelCompact) -- before the frame is readied for Go.
 				r.jitLazyLeft(l.ctx, c, s.ssaCtxs[s.calleeCtxOf(l.ctx)])
 			}
+			// Written whole, by Go or by the exit's code (mir's
+			// recordsToGo), for Go to run.
+			r.jitRegExpanded(c, l.e, l.wb)
 			l.pc = int(c.ExitPC)
 		}
 		c.Live, c.ReturnTo = 0, 0

@@ -4,6 +4,8 @@ package vm
 
 import (
 	"fmt"
+	"math"
+	"runtime"
 	"testing"
 	"unsafe"
 )
@@ -23,8 +25,11 @@ function run(k) { var s = 0; for (var i = 0; i < k; i++) s += rec(40, obj(0), ob
 // TestJITRecordSlotsReadAsValues walks the VM's stack while native calls
 // are under way: the memory meter's walk, which reads every slot below the
 // stack's top as a Value, and a check of every slot that says it holds a
-// reference that its pointer word is one, not nil nor an address in the
-// stack. Every slot a native frame writes reads as a valid Value; a frame
+// reference that its pointer word is one or nil, not an address in the
+// stack. Every slot a native frame writes reads as a valid Value -- a spill
+// slot as its raw word, which may have any tag, beside a nil pointer word
+// (mir's spillRefDisp), which the meter, the one reader of every slot, reads
+// as no reference; a frame
 // record an optimized call writes puts its continuation in its first
 // slot's number word, which leaves the pointer word as it was, and the
 // call and the caller's window in the second's words, a number with a
@@ -51,7 +56,7 @@ func TestJITRecordSlotsReadAsValues(t *testing.T) {
 			walks++
 			for i, v := range r.stack[:r.stackTop] {
 				if v.IsObject() || v.IsString() || v.IsSymbol() || v.IsBigInt() {
-					if p := uintptr(v.ref); (p == 0 || p >= lo && p < hi) && bad == "" {
+					if p := uintptr(v.ref); p >= lo && p < hi && bad == "" {
 						bad = fmt.Sprintf("slot %d: a reference's tag beside pointer word %#x", i, p)
 					}
 				}
@@ -97,4 +102,130 @@ func TestJITRecordSlotsReadAsValues(t *testing.T) {
 		jitClobberStoresForTest(t)
 		run(t)
 	})
+}
+
+// rawWordsSrc keeps values live across calls in frames of many registers,
+// whose code spills them, and calls Go (walk) from a callee its caller's
+// code inlined, from a generator and across a throw's stack trace and an
+// exit inside an inlined callee: each a reader of the slots past a frame's
+// registers, which Go makes frames of or reads as values.
+const rawWordsSrc = `
+function obj(n) { return { n: n } }
+function peek(o, k) { if (k % 5 == 0) walk(); return o.n }
+function trace(k) { return k % 40 == 0 ? new Error('t').stack.length : 0 }
+function cell(o, k) { var x = peek(o, k) + trace(k); if (k == 333) o = 'x'; return x + (o.n | 0) }
+function* gen(n) { for (let i = 0; i < n; i++) { walk(); yield cell(obj(i), i) } }
+function big(n, k) {
+	var a = n * 3, b = n + 7, c = n ^ 5, d = n - 2, e = n * n, f = n % 11, g = n >> 1, h = n | 9, i = n & 6
+	var s = cell(obj(n), k)
+	return s + a + b + c + d + e + f + g + h + i
+}
+function run(k) {
+	var s = 0
+	for (var i = 0; i < k; i++) s += big(i, i)
+	var g = 0
+	for (var v of gen(20)) g += v
+	return s + ':' + g
+}`
+
+// TestJITRawWordsReadAsValues fills the VM's stack past its top, at every
+// call of walk, slot by slot with a raw word whose tag is an object's
+// beside a nil pointer word -- what a spill slot of a frame before leaves
+// there (mir's spillRefDisp) -- and with a string, a reference a frame
+// before left, so that every slot a later frame does not write holds one,
+// and runs code that has Go read the slots past a frame's registers: the
+// memory meter's walk and the collector, a stack trace, a call of Go made
+// from an inlined callee's frame, an exit inside one, a generator's
+// yields. Each reads the raw word as no reference, and a spill slot, whose
+// word may be an object's tag, never pairs it with the string a frame
+// before left (mir's clearSpillRefs): the run's answer is the
+// interpreter's, no slot holds another reference's tag beside the string,
+// which the meter would read as that reference, and none a reference's
+// tag beside an address in the stack. Idle and while the collector marks.
+func TestJITRawWordsReadAsValues(t *testing.T) {
+	// Serial: forces collections (runtime.GC, at every 64th walk), each a
+	// cycle over the whole process's heap.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	want := newTestRuntime(t, Config{})
+	t.Cleanup(want.Close)
+	nop := want.NewFunction("walk", 0, func(r *Runtime, this Value, args []Value) (Value, error) { return Int(1), nil })
+	if err := want.SetProp(Obj(want.Global()), want.Intern("walk"), nop); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := want.Run(compileForTest(t, rawWordsSrc)); err != nil {
+		t.Fatal(err)
+	}
+	wv, err := want.Run(compileForTest(t, "run(600)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(t *testing.T) {
+		r := newTestRuntime(t, Config{JIT: true, MemoryLimit: 1 << 30}.withNative(true))
+		t.Cleanup(r.Close)
+		r.SetJITWarmUp(1, 1)
+		r.SetJITBackground(false)
+		raw := Obj(r.Global())
+		raw.ref = nil
+		stale, err := r.Run(compileForTest(t, "'stale ' + 'string'"))
+		if err != nil || !stale.IsString() {
+			t.Fatalf("a string: %v %v", stale, err)
+		}
+		walks, bad := 0, ""
+		lo := uintptr(unsafe.Pointer(&r.stack[0]))
+		hi := lo + uintptr(len(r.stack))*unsafe.Sizeof(Value{})
+		walk := r.NewFunction("walk", 0, func(r *Runtime, this Value, args []Value) (Value, error) {
+			walks++
+			for i, v := range r.stack[:r.stackTop] {
+				if v.IsObject() || v.IsString() || v.IsSymbol() || v.IsBigInt() {
+					if p := uintptr(v.ref); p >= lo && p < hi && bad == "" {
+						bad = fmt.Sprintf("slot %d: a reference's tag beside pointer word %#x", i, p)
+					}
+				}
+				if (v.IsObject() || v.IsSymbol() || v.IsBigInt()) && v.ref == stale.ref && bad == "" {
+					bad = fmt.Sprintf("slot %d: word %#x, another reference's tag, beside a string a frame before left", i, math.Float64bits(v.num))
+				}
+			}
+			if bad != "" {
+				// The meter would read the string as what the word's tag says.
+				return Int(1), nil
+			}
+			if err := r.measureMemory(0); err != nil {
+				return Undefined, err
+			}
+			if walks%64 == 0 {
+				runtime.GC()
+			}
+			for i := r.stackTop; i < min(len(r.stack), r.stackTop+1<<12); i++ {
+				r.stack[i] = raw
+				if i&1 != 0 {
+					r.stack[i] = stale
+				}
+			}
+			r.stackHigh = max(r.stackHigh, min(len(r.stack), r.stackTop+1<<12))
+			return Int(1), nil
+		})
+		if err := r.SetProp(Obj(r.Global()), r.Intern("walk"), walk); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Run(compileForTest(t, rawWordsSrc)); err != nil {
+			t.Fatal(err)
+		}
+		before := r.RegNativeStats()
+		v, err := r.Run(compileForTest(t, "run(600)"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bad != "" {
+			t.Error(bad)
+		}
+		if got, want := v.String().Go(), wv.String().Go(); got != want {
+			t.Errorf("run(600) = %s, the interpreter's %s", got, want)
+		}
+		if st := r.RegNativeStats(); st.Entries == before.Entries {
+			t.Error("no native code ran")
+		}
+	}
+	regBothMarking(t, run)
 }

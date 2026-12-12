@@ -1834,11 +1834,6 @@ type jitState struct {
 	// ssaKeeps is the most keep cells (abi.Context.Keep) any code compiled
 	// uses: what Go clears in a native callee's context.
 	ssaKeeps int
-	// ssaSpills is the most spill slots any code placed uses (mir's
-	// Code.Spills): every context has room for them (abi.Context's
-	// SpillMore), so that the code may run at any level, entered by Go or
-	// by a native caller (spillsFor).
-	ssaSpills int
 	// exitScratch is what exits that leave their frames to Go are read
 	// into (jit.ExitScratch).
 	exitScratch jit.ExitScratch
@@ -2259,36 +2254,11 @@ func (s *jitState) held() int {
 	return s.lowerBytes + s.sharedBytes() + s.regHeld
 }
 
-// spillShare is what each context holds of spill slots past its own
-// (abi.Context's SpillMore).
-func (s *jitState) spillShare() int { return 8 * max(s.ssaSpills-abi.SpillSlots, 0) }
-
-// spillRoom is what giving every context room for the spill slots of mc
-// adds to what the JIT holds: nothing for code of no more than the most
-// placed so far.
-func (s *jitState) spillRoom(mc *mir.Code) int {
-	return s.ctxCounted() * 8 * max(mc.Spills-max(s.ssaSpills, abi.SpillSlots), 0)
-}
-
 // ctxCounted is how many of the contexts the budget counts: the first
 // chunk, which a runtime running native code holds whatever its depth --
 // the rest are the native levels' stack, bounded by the VM's depth limit
 // and given back once unused (jitContexts, jitShrinkContexts).
 func (s *jitState) ctxCounted() int { return min(len(s.ssaCtxs), jitContexts) }
-
-// spillsFor gives every context room for the spill slots of mc, placed:
-// a level reached later is given it as it is made (jitGrowContexts). No
-// code's entry or call checks the room, which nothing takes back while
-// the runtime lives.
-func (s *jitState) spillsFor(mc *mir.Code) {
-	if mc.Spills <= s.ssaSpills {
-		return
-	}
-	s.ssaSpills = mc.Spills
-	for _, c := range s.ssaCtxs {
-		c.GrowSpill(mc.Spills)
-	}
-}
 
 // sharedBytes is what the JIT holds for the runtime apart from its entries
 // and lowerings: its state; the first chunk of the contexts native code
@@ -2306,7 +2276,7 @@ func (s *jitState) spillsFor(mc *mir.Code) {
 // megabyte and its biggest forty, allocated twice as much as with them
 // kept, Box2D three times, and dropped dozens of functions' code.
 func (s *jitState) sharedBytes() int {
-	n := int(unsafe.Sizeof(*s)) + s.ctxCounted()*(jitContextShare+s.spillShare()) + jitCapBytes(s.hints) +
+	n := int(unsafe.Sizeof(*s)) + s.ctxCounted()*jitContextShare + jitCapBytes(s.hints) +
 		jitCapBytes(s.hintFree) + jitCapBytes(s.victims) +
 		jitCapBytes(s.goPinned) + jitCapBytes(s.retired) + jitCapBytes(s.arrayRooms)
 	for _, x := range s.retired {

@@ -50,12 +50,12 @@ func loopBlocks(f *ssa.Func) map[*ssa.Block]bool {
 
 // floatSlotAccess reports an instruction that reads or writes a spill slot
 // from or to a floating-point register (spillAccess's general ones).
-func floatSlotAccess(in x86asm.Inst) bool {
+func floatSlotAccess(mc *mir.Code, in x86asm.Inst) bool {
 	if in.Op != x86asm.MOVSD_XMM {
 		return false
 	}
 	for _, a := range in.Args[:2] {
-		if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDI && m.Disp >= int64(abi.OffSpill) && m.Disp < int64(abi.OffSpill)+8*abi.SpillSlots {
+		if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDX && m.Disp >= int64(mc.SpillBase())*16 && m.Disp < int64(mc.SpillBase()+mc.Spills)*16 && m.Disp%16 == 0 {
 			return true
 		}
 	}
@@ -169,7 +169,7 @@ func TestMirSpillsWhatTheLoopDoesNotRead(t *testing.T) {
 					continue
 				}
 				for _, ins := range stretch(mc, k) {
-					if spillAccess(ins) || floatSlotAccess(ins) {
+					if spillAccess(mc, ins) || floatSlotAccess(mc, ins) {
 						t.Errorf("%s (%d): %s reads or writes a spill slot: %v", src, i, m.Tag, ins)
 					}
 				}
@@ -286,7 +286,7 @@ func slotTraffic(f *ssa.Func, mc *mir.Code) (all, edges int) {
 			w = weight(in[id(fs[0])])
 		}
 		for _, in := range stretch(mc, k) {
-			if spillAccess(in) || floatSlotAccess(in) {
+			if spillAccess(mc, in) || floatSlotAccess(mc, in) {
 				all += w
 				if edge {
 					edges += w
@@ -439,7 +439,7 @@ func reloads(f *ssa.Func, mc *mir.Code, blocks map[*ssa.Block]bool) []string {
 			clear(stored)
 		}
 		for _, in := range stretch(mc, k) {
-			if !spillAccess(in) && !floatSlotAccess(in) {
+			if !spillAccess(mc, in) && !floatSlotAccess(mc, in) {
 				continue
 			}
 			if mem, ok := in.Args[0].(x86asm.Mem); ok {
