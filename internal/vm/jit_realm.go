@@ -45,7 +45,11 @@ func jitLetRealmsGo[_ any](s *jitState) {
 	s.ssaShared, s.ssaSharedFrom = jitShared{}, 0
 	s.ssaSharedGen++
 	for _, c := range s.ssaCtxs {
-		c.Locals, c.Stack, c.Upvalues, c.Closure, c.Cells, c.FrameThis = nil, nil, nil, nil, nil, nil
+		c.Locals, c.Stack, c.FrameThis = nil, nil, nil
+		c.Code, c.EnterCallee = 0, 0
+		if c.In != nil {
+			c.In.Kept = abi.HeaderKept{}
+		}
 		c.RetValue, c.This, c.Instance, c.CharCodeAt = abi.Slot{}, abi.Slot{}, abi.Slot{}, abi.Slot{}
 		c.Global, c.GlobalLex, c.LexNames, c.StringMethods = nil, nil, nil, nil
 		c.StringProto, c.StringShape, c.CharCodeAtOffset = nil, 0, 0

@@ -2713,7 +2713,7 @@ func (r *Runtime) jitRegForwardReceiver(cl *closure, wb int, this Value) {
 func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	s := r.jit
 	c := s.ssaCtxs[i]
-	cl := (*closure)(c.Closure)
+	cl := r.jitCtxClosure(c)
 	if cl == nil || cl.reg == nil {
 		return false
 	}
@@ -2925,7 +2925,7 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	caller, at := r.jitRegCallSite(root, run.c)
 	if ci > root {
 		cc := s.ssaCtxs[ci]
-		cl := (*closure)(cc.Closure)
+		cl := r.jitCtxClosure(cc)
 		if cl == nil || cl.reg == nil {
 			return false
 		}
@@ -2952,7 +2952,7 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	// depth below, which jitIn's native rebinding counts it in by the same
 	// test (jitInLoopBelow, jitInLevelDepth).
 	if s.jitInLoopBelow(idx) != 0 {
-		r.jitRegPushLoopFrame(s.ssaCtxs[ci].Loop, Undefined)
+		r.jitRegPushLoopFrame(r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop), Undefined)
 	}
 	f := r.jitRegPushLevel(&n.l, 0)
 	if lazy != 0 {
@@ -3012,7 +3012,7 @@ func (r *Runtime) jitRegGensIn(root, idx int) bool {
 	s := r.jit
 	for i := root + 1; i <= idx; i++ {
 		c := s.ssaCtxs[i]
-		if g := jitGenLevel(c, (*closure)(c.Closure), abi.ExitHost); g != nil && g.reg {
+		if g := jitGenLevel(c, r.jitCtxClosure(c), abi.ExitHost); g != nil && g.reg {
 			return true
 		}
 	}
@@ -3273,7 +3273,7 @@ func (s *jitState) regCalledBelow(e *jitRegEntry, limit int) bool {
 	limit = min(limit, len(s.ssaCtxs))
 	for i := 0; i < limit; i++ {
 		c := s.ssaCtxs[i]
-		if c.Live == abi.LiveCall && c.Closure != nil && (*closure)(c.Closure).fn == fn {
+		if cl := s.rt.jitCtxClosure(c); c.Live == abi.LiveCall && cl != nil && cl.fn == fn {
 			return true
 		}
 	}
@@ -3286,7 +3286,7 @@ func (s *jitState) regCalledBelow(e *jitRegEntry, limit int) bool {
 func (s *jitState) regLevelsIn(e *jitRegEntry, root, idx int) int {
 	n := 0
 	for i := root + 1; i < idx; i++ {
-		if c := s.ssaCtxs[i]; c.Live == abi.LiveCall && e.self != 0 && c.Code == uint64(e.self) {
+		if c := s.ssaCtxs[i]; c.Live == abi.LiveCall && e.self != 0 && c.CodeID() == uint64(e.self) {
 			n++
 		}
 	}
@@ -3534,7 +3534,7 @@ func (r *Runtime) jitRegExpandLevel(f *frame, l *jitRegLevel, c *abi.Context) {
 	compact := jitLevelCompact(c, l.e)
 	jit.ExpandCall(c)
 	r.jitRegExpanded(c, l.e, l.wb)
-	if compact && c.Cells != nil {
+	if compact && r.jitHeaderRef(c, abi.LevelCells) != nil {
 		r.jitRegReopenCells(f, l.e, l.wb, c, false)
 	}
 }
@@ -3621,6 +3621,8 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 			v, err = r.jitRegGenDone(f, l, v, err)
 		}
 		r.jitRegPopLevel(f, l.wb, l.gen != nil)
+		// Ended: its kept header with it.
+		jitHeaderGone(s.ssaCtxs[l.ctx])
 		if loopFrames[k] {
 			// Its callee finished: the built-in's frame goes.
 			r.frameDepth--
@@ -3699,7 +3701,7 @@ func (r *Runtime) jitRegLoopCallee(idx int, levels []jitRegLevel, k int) bool {
 // nil), and else the prototype of the loop's kind, which a stack trace
 // names the frame by all the same. It reports whether it pushed one.
 func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int, p *ir.Program, wb int) bool {
-	loop := r.jit.ssaCtxs[ctx].Loop
+	loop := r.jitHeaderWord(r.jit.ssaCtxs[ctx], abi.LevelLoop)
 	if loop == 0 || c == nil || at >= len(c.rc.Code) || regAt(c.code, at).Op() != bytecode.RCallMW {
 		return false
 	}
@@ -3718,6 +3720,9 @@ func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int, p *ir.Program,
 // next entry, or in the interpreter -- to its end.
 func (r *Runtime) jitRegFinishLevel(f *frame, l *jitRegLevel, c *abi.Context) (Value, error) {
 	s := r.jit
+	// Its kept header, read up to its finishing (jitExpanded), gone with
+	// it.
+	defer jitHeaderGone(c)
 	if c.ExitKind == abi.ExitTable {
 		s.ssaRecords += uint64(s.exitScratch.Apply(c, &s.exitNotes))
 	}

@@ -772,6 +772,9 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		}
 	}
 	if err != nil {
+		if errors.Is(err, mir.ErrLayout) && r.jitTest.layoutStrict {
+			panic(fmt.Sprintf("vm: %v", err))
+		}
 		e.refusal = r.jitRefusalOf(cl.fn, err)
 		return e
 	}
@@ -1322,11 +1325,14 @@ func (s *jitState) regCalledFns() map[*bytecode.Function]bool {
 	}
 	var fns map[*bytecode.Function]bool
 	for _, c := range s.ssaCtxs {
-		if c.Live == abi.LiveCall && c.Closure != nil {
+		if c.Live != abi.LiveCall {
+			continue
+		}
+		if cl := s.rt.jitCtxClosure(c); cl != nil {
 			if fns == nil {
 				fns = map[*bytecode.Function]bool{}
 			}
-			fns[(*closure)(c.Closure).fn] = true
+			fns[cl.fn] = true
 		}
 	}
 	return fns
@@ -2800,11 +2806,16 @@ func regEndsFrame(c *regCode, rpc int) bool {
 // a stretch's end, a level finished (jitRegFinishLevel) after an unwind,
 // a lazy exit, a failed join or a call Go finished, a poll's unwound level
 // (jitUnwindFinish) -- comes here once the state is written, which makes
-// the frame whole for the interpreter (jitRegOwnedDead).
+// the frame whole for the interpreter (jitRegOwnedDead), and the copy of
+// the level's header its exit kept goes (jitHeaderGone).
 func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *abi.Context, ret Value) (next, pc int, v Value, done bool, err error, native bool) {
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkExit)
 	}
+	// The header its exit kept, read here up to the frame's being whole
+	// for the interpreter, gone with the stretch: Go's next entry of the
+	// code makes the header anew.
+	defer jitHeaderGone(ctx)
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
 	if ctx.ExitKind != abi.ExitReturn {
@@ -2818,7 +2829,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			n(r, e, wb, exitPC)
 		}
 	}
-	if ctx.Loop != 0 && ctx.ExitKind != abi.ExitReturn && exitPC < len(c.rc.Code) && regAt(c.code, exitPC).Op() == bytecode.RCallMW {
+	if r.jitHeaderWord(ctx, abi.LevelLoop) != 0 && ctx.ExitKind != abi.ExitReturn && exitPC < len(c.rc.Code) && regAt(c.code, exitPC).Op() == bytecode.RCallMW {
 		// Inside a loop of a built-in's call: Go goes on with it.
 		s.regEndWhy = "built-in's loop left"
 		return r.jitRegLoopLeft(f, c, e, wb, ctx)
@@ -3165,10 +3176,14 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// native call entered with its parameters alone (jitLevelCompact) had
 	// put past them, inside the registers the frame has now.
 	saved, raised := max(r.stackTop, min(wb+p.Regs, len(r.stack))), -1
-	if need := wb + p.Regs + e.scratch + e.frameEnd(); need > saved && need <= len(r.stack) {
-		// The scratch slots, homes and loops' slots past the window,
-		// which the stack's top covers while the code runs.
-		r.stackTop, r.stackHigh, raised = need, max(r.stackHigh, need), need
+	if end := r.jitLevelTop(ctx, e); end != r.stackTop && end <= len(r.stack) {
+		// While the code runs the stack's top is its frame's end -- past
+		// its scratch slots, homes and loops' slots, its header and its
+		// native calls' records -- as a native call's entry leaves it
+		// (jitLevelTop): not past it, where a frame a native call entered
+		// with its parameters alone, resumed here, has the registers of
+		// its frame of Go's.
+		r.stackTop, r.stackHigh, raised = end, max(r.stackHigh, end), end
 	}
 	edges := r.backEdges - s.pollCredit
 	// The run calls of Go from its native callees' code are of
@@ -3268,6 +3283,8 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 			s.resumed++
 			s.regPending = jitGoPending{}
+			jitHeaderBack(ctx, e.code.Frame())
+			r.stackTop = r.jitLevelTop(ctx, e)
 			err = e.code.Resume(back, callee)
 			if r.gcYield.on && r.gcMarking() {
 				r.gcYieldNow()
@@ -3333,11 +3350,12 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// Written whole, for Go to run.
 		r.jitRegExpanded(ctx, e, wb)
 	}
-	if err == nil && ctx.Cells != nil {
+	if err == nil && ctx.ExitKind != abi.ExitReturn && r.jitHeaderRef(ctx, abi.LevelCells) != nil {
 		// Its cells, as the frame has them, for whatever runs it now: once
 		// the exit has written the frame, whose operands a frame a native
 		// call entered keeps where the window's registers past its
-		// parameters are (jitLevelCompact).
+		// parameters are (jitLevelCompact). A frame that returned is run
+		// no more, its header past the stack's top.
 		r.jitRegReopenCells(f, e, wb, ctx, true)
 	}
 	if err == nil && ctx.ExitKind == abi.ExitHost {
@@ -3354,8 +3372,8 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	// contexts past it -- closure, records, result -- each a frame gone once
 	// it returned, up to the first context no call ran in. The keep cells
 	// are the frames' slots, stale past the stack's top as any frame's are.
-	ctx.This, ctx.Upvalues, ctx.Instance = abi.Slot{}, nil, abi.Slot{}
-	ctx.Closure, ctx.FrameThis = nil, nil
+	ctx.This, ctx.Instance = abi.Slot{}, abi.Slot{}
+	ctx.FrameThis = nil
 	if n := max(ctx.RecordHigh, s.callRefs); n != 0 {
 		ctx.ClearCallRecords(int(n))
 		ctx.RecordHigh = 0
@@ -3368,14 +3386,17 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c.Live = 0
 			continue
 		}
-		if c.Closure == nil {
+		if c.Code == 0 && c.EnterCallee == 0 {
+			// No call ran in it since the last clearing: the header
+			// words a level keeps are its frame's, stale past the stack's
+			// top as any frame's slots are.
 			break
 		}
 		if n := max(c.RecordHigh, s.callRefs); n != 0 {
 			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}
-		c.Closure, c.Upvalues, c.Cells = nil, nil, nil
+		c.Code, c.EnterCallee = 0, 0
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
 	s.goRuns[idx] = jitGoRun{}
@@ -3939,7 +3960,7 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 		return r.jitRegCompareMade(ctx, idx, *run, rpc, w)
 	}
 	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps ||
-		op == bytecode.RAdd && w.X() == 0 && !c.typed && ctx.Cells == nil && c.rc.HandlerAt(rpc) == nil &&
+		op == bytecode.RAdd && w.X() == 0 && !c.typed && r.jitHeaderRef(ctx, abi.LevelCells) == nil && c.rc.HandlerAt(rpc) == nil &&
 			int(ctx.GoOp>>abi.GoOpArgcShift&0xff) == 2) {
 		// These operations can use the passed operands. Leave
 		// append, BigInt reuse, cells and local catches to regWhole.
@@ -4650,7 +4671,7 @@ func jitRegCallSettle(e *jitRegEntry, c *regCode, rpc int, callee Value) {
 // synchronization. A callee that throws or invalidates the caller has
 // already run when regFinishCall delivers its result at the exit.
 func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
-	if ctx.Live != 0 || ctx.Cells != nil || r.meter != nil || run.e == nil || run.e.p == nil ||
+	if ctx.Live != 0 || r.jitHeaderRef(ctx, abi.LevelCells) != nil || r.meter != nil || run.e == nil || run.e.p == nil ||
 		int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 3 {
 		return r.jitRegWhole(ctx, idx, &run, rpc)
 	}
@@ -4775,7 +4796,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		r.stackTop = win + e.p.Regs
 		r.stackHigh = max(r.stackHigh, r.stackTop)
 	}
-	if own && !compact && ctx.Cells != nil {
+	if own && !compact && r.jitHeaderRef(ctx, abi.LevelCells) != nil {
 		// Code whose captured registers are in cells of their own: a cell
 		// native code gave a register at a scope's end (mir's cellsClose)
 		// is open on no register, which holds what the register held at
@@ -5671,7 +5692,7 @@ func (s *jitState) regSelfFree(e *jitRegEntry) {
 // recordReturns). A call whose callee Go runs (mir's enterExit) writes
 // both.
 func (r *Runtime) jitCallBack(c *abi.Context) *uintptr {
-	if cl := (*closure)(c.Closure); cl != nil && cl.fn.Generator {
+	if cl := r.jitCtxClosure(c); cl != nil && cl.fn.Generator {
 		return &c.ReturnTo
 	}
 	return r.jitRecordBack(c.Base)
@@ -5692,18 +5713,25 @@ func (r *Runtime) jitRecordBack(wb uint64) *uintptr {
 // (jitTestConfig's selfStrict); the level is then found by its function's
 // code now (jitRegCodeNow).
 func (r *Runtime) jitRegCodeNamed(c *abi.Context) *jitRegEntry {
-	if c.Live != abi.LiveCall || c.Code == 0 {
+	id := c.CodeID()
+	if c.Live != abi.LiveCall || id == 0 {
 		return nil
 	}
 	s := r.jit
-	if c.Code < uint64(len(s.regSelves)) {
-		if e := s.regSelves[c.Code]; e != nil && e.key.Value() == (*closure)(c.Closure).fn {
-			return e
+	if id < uint64(len(s.regSelves)) {
+		// The entry, if the closure its code keeps in the level's header is
+		// its function's.
+		if e := s.regSelves[id]; e != nil && e.code != nil {
+			if p := jitHeaderIn(c, e.code.Frame(), abi.LevelClosure); p != nil {
+				if cl := *(**closure)(unsafe.Pointer(p)); cl != nil && e.key.Value() == cl.fn {
+					return e
+				}
+			}
 		}
 	}
 	s.regSelfStale++
 	if r.jitTest.selfStrict {
-		panic(fmt.Sprintf("vm: a native call's context names code %d, which is no entry of its function's", c.Code))
+		panic(fmt.Sprintf("vm: a native call's context names code %d, which is no entry of its function's", id))
 	}
 	return nil
 }
@@ -5774,15 +5802,34 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 	if !compact {
 		ctx.Stack = unsafe.Add(ctx.Locals, (p.Regs+e.scratch)*int(jitEncoding.ValueSize))
 	}
-	ctx.Upvalues = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
+	// The level's header (abi.LevelWord), in its frame, where its code
+	// lays it: its closure, its captured bindings, no cells and no
+	// built-in's loop where it starts, what closures captured of its
+	// locals.
+	fr := e.code.Frame()
+	hdr := func(w abi.LevelWord) *uint64 { return abi.HeaderWord(ctx.Stack, fr, w) }
+	// The code the level runs, which Go reads its header through
+	// (jitCodeOf), as a call in tail position names the code it gives
+	// the frame to (mir's tailEntry).
+	// Its header in its frame again, if the copy is this code's, the
+	// words the entry makes written over it below.
+	ctx.Code = uint64(e.self) | ctx.Code&abi.CodeKept
+	jitHeaderBack(ctx, fr)
+	*(*unsafe.Pointer)(unsafe.Pointer(hdr(abi.LevelClosure))) = unsafe.Pointer(f.cl)
+	*(*unsafe.Pointer)(unsafe.Pointer(hdr(abi.LevelUpvalues))) = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
 	if resume == 0 {
-		ctx.Cells, ctx.Loop = nil, 0
+		if p := hdr(abi.LevelCells); p != nil {
+			*(*unsafe.Pointer)(unsafe.Pointer(p)) = nil
+		}
+		*hdr(abi.LevelLoop) = 0
 	}
-	ctx.Open = uint64(len(f.openUpvalues))
+	*hdr(abi.LevelOpen) = uint64(len(f.openUpvalues))
 	if fn := f.cl.fn; fn.Async && !fn.Generator {
 		// An async function's awaits go on in place natively where its
 		// await's job resumed the frame (ssa.OpAwaitReady, jitAwaitJob).
-		ctx.AwaitJob = jitAwaitJob(f)
+		if p := hdr(abi.LevelAwaitJob); p != nil {
+			*p = jitAwaitJob(f)
+		}
 	}
 	if f.cl.fn.HasTailCall {
 		// Its calls of itself in tail position, deep in the stack, give
@@ -5791,7 +5838,7 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 		// would -- a call's frame, or regEnterW's of no construction, that
 		// shares no derived constructor's this and keeps no arguments --
 		// and its receiver's home, which a call with another rewrites.
-		ctx.Closure, ctx.TailFrame, ctx.FrameThis = unsafe.Pointer(f.cl), 0, unsafe.Pointer(&f.this)
+		ctx.TailFrame, ctx.FrameThis = 0, unsafe.Pointer(&f.this)
 		if (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) && f.thisRef == nil &&
 			f.args == nil && f.withScopes == nil && f.evalVars == nil && !c.suspends {
 			ctx.TailFrame = 1

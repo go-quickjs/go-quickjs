@@ -349,7 +349,11 @@ alone), the context the callee's code's (`jitRegContextFor`, which the
 run's entry writes too, the window's base among it), the frame's
 function's run counted as ended at the call (`regTickTail`) and the work
 to the call its code's -- no stretch of its own, as no exit and no entry
-ends or begins one; then the jump is made as in a native callee's frame,
+ends or begins one; then the jump is made as in a native callee's frame
+-- but for the window's function, which it takes from the operand it
+staged for Go, not from its own header's `CallCallee`: Go has laid the
+callee's frame there, its operands' first the callee's, and the caller's
+header words are no longer where its code would read them --
 the operands it stores shaded again where the collector began to mark
 meanwhile. As V8's callee pushes its function into its frame as the jump
 enters it, the record is rewritten at the jump, not found later from the
@@ -3696,6 +3700,49 @@ memory meter walks with the stack; once it returns they are stale slots
 past the top, which the stack's sweeps clear as any frame's are, rather
 than words of a context Go cleared at each run's end.
 
+**The level's header and the frame's layout.** A level's header words
+(`abi.LevelWord`) are its frame's too, past the keep cells (`layHeader`):
+the words only code that knows its level reads, each where the code uses
+it, at the code's constants (`abi.ExitFrame`'s `Header`, through which Go
+reads and writes them: `Context.HeaderAt`) -- `Open` and `Upvalues`;
+`CellsKept` and `Cells`, for code whose captured locals are in cells;
+`CallTarget` and `CallCallee`, each a slot, for code that calls a function
+of script; `AwaitJob`, for an async function's code -- and last its core,
+`Loop` and `Closure`, the slot below the frame's last two, which its
+native calls' frame records take: three slots below the frame's end in
+every code (`abi.CoreDisp`), where the handlers find them without the
+level's code (`abi.CoreAt`). The frame's end is the stack's top while the
+level runs on top, its native callee's window while one runs: a call
+entry, a tail entry and a generator's resumption put the stack's top
+there, a return puts it back at the callee's window, and Go, wherever it
+has the code go on -- its entry, a resumption after a callee Go finished,
+the return of a call of Go -- puts it at the frame's end
+(`jitLevelTop`: the operands' first, the context's `Stack`, and the
+code's `FramePast` and `RecordRoom`), whatever its own work moved it to:
+a frame Go enters lays its operands past every register, one a native
+call entered past its parameters alone, so the end is the code's frame's,
+not the registers' of Go's frame of it. From the operands' register, in
+slots:
+
+```
+window -> registers | scratch | operands, loops' slots, homes, inlined frames (valuesEnd)
+       -> registers' homes | spill slots (spillBase) | keep cells (keepBase)
+       -> header: [Open|Upvalues] [CellsKept|Cells] [CallTarget] [CallCallee] [AwaitJob]  (as the code uses them)
+       -> core [Loop|Closure] | frame record [continuation] [call|caller's window]
+       -> end: the stack's top, or the native callee's window
+```
+
+Each entry writes the core's two words and `Upvalues` and `Open`, and
+`Cells` where the code has cells: the core's number word whatever the code
+(`headerAt`), the slot holding the closure's pointer, so that it reads as a
+valid value to the memory meter and the stack's walks. The pointer words
+of the header's slots that hold none are cleared with the spill slots'
+(`clearSpillRefs`). A call in tail position leaves the closure in the
+context's `CallClosure` and its callee's tail entry makes its own header;
+a call whose callee Go runs (`enterExit`) makes none, Go finding the
+callee's closure through `EnterCallee`. The record never lies over the
+frame's values: every frame keeps its two slots.
+
 An interval whose uses but frame states' are all behind the new interval's
 start, each in its own block, none past a call that saves the registers nor
 by a call that reads its operands again after Go had the registers
@@ -5426,6 +5473,31 @@ whose code is the typed code, and Go goes on with it by the typed table
 pc. An exit names one, and its
 records say what is written into the frame: the registers live at its
 register pc.
+
+**The level's header first.** Every exit to Go, and every expansion of a
+level's frame by Go, reads the frame's header words before it writes the
+interpreter's frame -- past every register where a native call entered
+the frame with its parameters alone, and the inlined frames' windows past
+its operands -- over the region past the values, as a deoptimizer reads
+its input frame whole before it writes its output frames: an exit's code
+goes through the code's one routine that keeps them (mir's `keepHeader`,
+`keepRoutine`: back through the context's `ExitBack`), `jit.ApplyExit` and
+`jit.ExpandCall` through Go's one copier (`jit.KeepHeader`), both at the
+one layout `abi.KeptDisp` gives in the level's `InWords`
+(`abi.HeaderKept`), pointer words with Go's write barrier while the
+collector marks. The copy names its level by its window and its code,
+the code's id marked as kept (`abi.CodeKept`) in the copy and in the
+context's `Code`, and Go reads the level's header there while the two
+match (the VM's `jitExpanded`). Go has the level's code go on -- an entry,
+where a native call returns to after Go finished its callee, where a
+call of Go goes on -- with the copy written back into the frame and gone
+(`jitHeaderBack`); or it ends the level -- finished, unwound and run to
+its end, or its exit handled and the frame whole for the interpreter
+(`jitRegLeft`) -- and the copy goes with it (`jitHeaderGone`). The mark
+is the second line: the next native entry in the context stores its
+code's id unmarked, so that a copy that outlived its level would answer
+for no level, not even for the next call made at the same window to code
+of the same id.
 
 **Exits** (`abi`'s exit kinds, in `Context.ExitKind`):
 

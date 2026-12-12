@@ -61,7 +61,7 @@ func levelCodeChecked(t *testing.T) (found, retired *int) {
 		jc.levelFound = func(r *Runtime, i int, e *jitRegEntry) {
 			s := r.jit
 			c := s.ssaCtxs[i]
-			cl := (*closure)(c.Closure)
+			cl := r.jitCtxClosure(c)
 			*found++
 			switch {
 			case c.Live != abi.LiveCall:

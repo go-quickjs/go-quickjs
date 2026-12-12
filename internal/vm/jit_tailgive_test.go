@@ -3,8 +3,11 @@
 package vm
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // tailGiveSrc has two strict functions call each other in tail position
@@ -540,4 +543,79 @@ func TestJITTailGivenCapturesClosed(t *testing.T) {
 		}
 	}
 	regFourParallel(t, test)
+}
+
+// TestJITTailGiveKeepsCallee gives frames Go entered to other functions'
+// code at calls in tail position past tailCallDepth (jitRegTailTo). Go
+// lays the callee's frame there, its operands' first (the context's
+// Stack) the callee's, before the caller's native code writes the
+// callee's window and jumps to it; that code had read the callee it
+// writes to the window's register 0 from the caller's header (CallCallee)
+// at the callee's operands -- a keep cell of an earlier call of the
+// callee, whose object's tag word Web Tooling's Babel then took for the
+// function's pointer and faulted on. The callees keep objects across
+// calls of Go, in keep cells where such a read finds them, and make an
+// arrow that reads their function object; the package's walk check
+// finds a given frame's register 0 other than its function
+// (jitWalkCheck).
+func TestJITTailGiveKeepsCallee(t *testing.T) {
+	t.Parallel()
+	var src strings.Builder
+	src.WriteString("function deep(d, f, n) { with ({}) { if (d === 0) return f(n) } var v = deep(d - 1, f, n); return v }\n")
+	var calls []string
+	// The callers keep values across calls of Go too.
+	var kept strings.Builder
+	for i := range 8 {
+		fmt.Fprintf(&kept, "var o%d = {a: n + %d}; probe(o%d); ", i, i, i)
+	}
+	sum := "o0.a + o1.a + o2.a + o3.a + o4.a + o5.a + o6.a + o7.a"
+	for k := range 12 {
+		// Each callee keeps objects across its own calls of Go, in keep
+		// cells past its operands, where a read of the caller's header
+		// word at the callee's operands' first would find them.
+		var locals strings.Builder
+		for i := range k + 40 {
+			fmt.Fprintf(&locals, "var q%d = {a: x + %d}; probe(q%d); ", i, i, i)
+		}
+		fmt.Fprintf(&locals, "x = 0; ")
+		for i := range k + 40 {
+			fmt.Fprintf(&locals, "x = (x + q%d.a) | 0; ", i)
+		}
+		fmt.Fprintf(&src, "function leaf%d(x) { \"use strict\"; %svar g = () => new.target; return g() === undefined ? x : -1 }\n", k, locals.String())
+		fmt.Fprintf(&src, "function via%d(n) { \"use strict\"; %sreturn leaf%d(%s) }\n", k, kept.String(), k, sum)
+		calls = append(calls, fmt.Sprintf("deep(j & 2 ? 40 : 0, via%d, j)", k))
+	}
+	fmt.Fprintf(&src, "function run(m) { var s = 0; for (var j = 0; j < m; j++) { s = (s + %s) | 0 } return s }\n", strings.Join(calls, " + "))
+	test := func(t *testing.T) {
+		// The callees called, not inlined: their own code, whose frame
+		// Go lays as it gives the frame.
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.noInline = func(fn *bytecode.Function) bool { return strings.HasPrefix(fn.Name, "leaf") }
+		})
+		rts := regNativeRuntimes(t, src.String())
+		for _, rt := range rts {
+			probe := rt.NewFunction("probe", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) { return args[0], nil })
+			if err := rt.SetProp(Obj(rt.Global()), rt.Intern("probe"), probe); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for round := range 30 {
+			var got [2]string
+			for i, rt := range rts {
+				fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("run"))
+				v, err := rt.Call(fn, Undefined, []Value{Int(40)})
+				got[i] = regNativeShow(rt, v, err)
+			}
+			if got[0] != got[1] {
+				t.Fatalf("round %d: run(40) gave %s with the JIT, %s without", round, got[0], got[1])
+			}
+		}
+		if rts[0].jit.tailsGiven == 0 {
+			t.Fatal("no frame given to the callee's code: the test makes no call it is about")
+		}
+	}
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		regBothMarkingParallel(t, test)
+	})
 }

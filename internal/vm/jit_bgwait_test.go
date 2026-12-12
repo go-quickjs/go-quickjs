@@ -29,15 +29,16 @@ func TestJITBackgroundInstallWaitsForNativeCalls(t *testing.T) {
 		s.ssaCtxs = append(s.ssaCtxs, new(abi.Context))
 	}
 	ctx := s.ssaCtxs[0]
-	top, live, called := s.ctxTop, ctx.Live, ctx.Closure
-	s.ctxTop, ctx.Live, ctx.Closure = 1, abi.LiveCall, unsafe.Pointer(cl)
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("sum"))
+	top, live, called, code := s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code
+	s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code = 1, abi.LiveCall, uintptr(unsafe.Pointer(fn.Object())), 0
 	reoptimized := s.reoptimized
 	r.jitDrain()
 	if !j.waiting || len(s.regJobs) != 1 || s.regPendingJobs[e.key] != j || s.jobsFull() || s.bgDiscarded != 0 || jitRegOfForTest(r, cl) != e {
 		t.Errorf("under way: waiting %v, jobs %d, pending %v, full %v, discarded %d, replaced %v: want the compile kept, waiting, its room given back",
 			j.waiting, len(s.regJobs), s.regPendingJobs[e.key] == j, s.jobsFull(), s.bgDiscarded, jitRegOfForTest(r, cl) != e)
 	}
-	s.ctxTop, ctx.Live, ctx.Closure = top, live, called
+	s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code = top, live, called, code
 	jitCallForTest(t, r, `sum(10)`, 45)
 	if len(s.regJobs) != 0 || s.regPendingJobs[e.key] != nil || s.bgDiscarded != 0 || s.reoptimized != reoptimized+1 || jitRegOfForTest(r, cl) == e {
 		t.Errorf("done: jobs %d, pending %v, discarded %d, reoptimized %d, replaced %v: want the compile installed at the next check",
@@ -93,8 +94,12 @@ func TestJITBackgroundInstallNotHeldByNamedCalls(t *testing.T) {
 		s.ssaCtxs = append(s.ssaCtxs, new(abi.Context))
 	}
 	ctx := s.ssaCtxs[0]
-	top, live, called, code := s.ctxTop, ctx.Live, ctx.Closure, ctx.Code
-	s.ctxTop, ctx.Live, ctx.Closure, ctx.Code = 1, abi.LiveCall, unsafe.Pointer(cl), uint64(e.self)
+	top, live, stack, code := s.ctxTop, ctx.Live, ctx.Stack, ctx.Code
+	s.ctxTop, ctx.Live, ctx.Code = 1, abi.LiveCall, uint64(e.self)
+	// Its frame, whose header holds the closure where the code lays it.
+	frame := make([]Value, 64+e.code.Frame().Header[abi.LevelClosure])
+	ctx.Stack = unsafe.Pointer(&frame[0])
+	*(*unsafe.Pointer)(unsafe.Pointer(ctx.HeaderAt(e.code.Frame(), abi.LevelClosure))) = unsafe.Pointer(cl)
 	reoptimized := s.reoptimized
 	r.jitDrain()
 	ne := jitRegOfForTest(r, cl)
@@ -106,7 +111,7 @@ func TestJITBackgroundInstallNotHeldByNamedCalls(t *testing.T) {
 		t.Errorf("the replaced code: dropped %v, open %v, in use %v, named %v: want it kept for the call",
 			e.dropped, e.code != nil, s.regInUse(e), r.jitRegCodeNamed(ctx) == e)
 	}
-	s.ctxTop, ctx.Live, ctx.Closure, ctx.Code = top, live, called, code
+	s.ctxTop, ctx.Live, ctx.Stack, ctx.Code = top, live, stack, code
 	jitCallForTest(t, r, `sum(10)`, 45)
 	s.jitRegCloseRetired()
 	if e.code != nil {

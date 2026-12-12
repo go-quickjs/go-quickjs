@@ -2136,6 +2136,25 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
+	// The stack's top as the code had it, its level's frame's end, which
+	// the code goes on with where Go did what the call names: the
+	// handlers find the level's core below it (abi.CoreAt), and its next
+	// native callee's window starts there, its caller's core below that.
+	// What Go ran for the call may have moved it: a poll's work, the
+	// levels the bridge entered taken over (jitBridgeTake).
+	if h := r.jitTest.topCheck; h != nil {
+		h(r, ctx)
+	}
+	top := r.stackTop
+	ok := r.jitHostCallOf(ctx)
+	if ok {
+		r.stackTop = top
+	}
+	return ok
+}
+
+// jitHostCallOf is jitHostCall's work, for runtime r.
+func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	if r.jit.bridged != 0 {
 		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
 		r.jitBridgeTakeAll(ctx)
@@ -2247,7 +2266,7 @@ func jitHostCall(ctx *abi.Context) bool {
 				r.jitRefillPool(pool)
 			}
 		}
-		if ctx.Cells != nil {
+		if r.jitHeaderRef(ctx, abi.LevelCells) != nil {
 			// Code whose captured locals are in cells of their own.
 			return r.jitCellsClosure(ctx, f, i)
 		}
@@ -2261,7 +2280,7 @@ func jitHostCall(ctx *abi.Context) bool {
 			r.closeUpvaluesFrom(f, i)
 		}
 		r.jit.calleeOpen[ctx.Level] = f.openUpvalues
-		ctx.Open = uint64(len(f.openUpvalues))
+		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 		if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClosure {
 			// A close's writes none, so that one made with every cell
 			// taken (ssa's goFrame) shares one.
@@ -2581,7 +2600,7 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 				// A native callee's of register code (jit_call.go):
 				// an operation that runs nothing made without the levels'
 				// frames (jitRegPlainWhole).
-				if cl := (*closure)(ctx.Closure); cl != nil && r.jitRegPlainWhole(ctx, cl, cl.reg) {
+				if cl := r.jitCtxClosure(ctx); cl != nil && r.jitRegPlainWhole(ctx, cl, cl.reg) {
 					return true
 				}
 				return r.jitRegGoCallNested(ctx, idx, root)
@@ -2606,7 +2625,7 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 // the callee if it finishes it (jitRegUnwind). Or nil.
 func (r *Runtime) jitCalleeFrame(ctx *abi.Context) *frame {
 	s := r.jit
-	cl := (*closure)(ctx.Closure)
+	cl := r.jitCtxClosure(ctx)
 	if ctx.Live != abi.LiveCall || cl == nil || ctx.Locals == nil {
 		return nil
 	}
@@ -2614,7 +2633,7 @@ func (r *Runtime) jitCalleeFrame(ctx *abi.Context) *frame {
 	if len(s.calleeOpen) < len(s.ssaCtxs) {
 		s.calleeOpen = append(s.calleeOpen, make([][]*upvalue, len(s.ssaCtxs)-len(s.calleeOpen))...)
 	}
-	if ctx.Open == 0 {
+	if r.jitHeaderWord(ctx, abi.LevelOpen) == 0 {
 		clear(s.calleeOpen[idx])
 		s.calleeOpen[idx] = s.calleeOpen[idx][:0]
 	}
@@ -2643,7 +2662,7 @@ func jitCaptured(fn *bytecode.Function) int {
 // which Go then holds (jitCellsHeld).
 func jitCellsOf(ctx *abi.Context, fn *bytecode.Function) []*upvalue {
 	jitCellsHeld(ctx)
-	return unsafe.Slice((**upvalue)(ctx.Cells), jitCaptured(fn))
+	return unsafe.Slice((**upvalue)((*Runtime)(ctx.Host).jitHeaderRef(ctx, abi.LevelCells)), jitCaptured(fn))
 }
 
 // jitCellsHeld marks ctx's cells (abi.Context's Cells) as held past the
@@ -2658,7 +2677,7 @@ func jitCellsOf(ctx *abi.Context, fn *bytecode.Function) []*upvalue {
 // them (mir's closureTake), and clears it where it takes them from the
 // pool (mir's cellsTake).
 func jitCellsHeld(ctx *abi.Context) {
-	ctx.CellsKept = 1
+	(*Runtime)(ctx.Host).jitSetHeader(ctx, abi.LevelCellsKept, 1)
 }
 
 // jitMakeCells makes, at an entry of code whose captured locals are in
@@ -2670,7 +2689,7 @@ func jitCellsHeld(ctx *abi.Context) {
 // assigns, from then on, and what Go puts in the frame it makes if the
 // callee leaves native code (jitRegReopenCells).
 func (r *Runtime) jitMakeCells(ctx *abi.Context) bool {
-	cl := (*closure)(ctx.Closure)
+	cl := r.jitCtxClosure(ctx)
 	if ctx.Live != abi.LiveCall || cl == nil || ctx.Locals == nil {
 		return false
 	}
@@ -2695,7 +2714,7 @@ func (r *Runtime) jitMakeCells(ctx *abi.Context) bool {
 		cells[k] = u
 		k++
 	}
-	ctx.Cells = unsafe.Pointer(unsafe.SliceData(cells))
+	r.jitSetHeaderRef(ctx, abi.LevelCells, unsafe.Pointer(unsafe.SliceData(cells)))
 	jitCellsHeld(ctx)
 	return true
 }
@@ -6402,7 +6421,7 @@ const (
 func (r *Runtime) jitArgument(ctx *abi.Context) (Value, bool) {
 	// A native callee's, whose call wrote them to its context
 	// (jitFrameArgs).
-	cl := (*closure)(ctx.Closure)
+	cl := r.jitCtxClosure(ctx)
 	if ctx.Live != abi.LiveCall || cl == nil || !jitFrameArgs(cl.fn) {
 		return Undefined, false
 	}

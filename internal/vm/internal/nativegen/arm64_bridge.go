@@ -228,6 +228,10 @@ func (g *armGen) bridgeIn() {
 	a.Load(rC, rCtx, off("nativeCtx.levelCtor"))
 	a.Store(rW, abi.OffLevelCtor, rC)
 	a.Store(rW, abi.OffLevelFramed, ZR)
+	// Its closure, the cache entry's, for its end (levelEnd), as amd64's.
+	a.Load(rC, rCtx, scr(sE))
+	a.Load(rC, rC, offECl)
+	a.Store(rW, abi.OffLevelClosure, rC)
 	a.Store(rD, abi.OffNative, rCtx)
 	a.Store(rCtx, off("nativeCtx.jitCtx"), rD)
 	a.Store(rCtx, off("nativeCtx.jitEdges"), rBud)
@@ -344,7 +348,8 @@ func (g *armGen) levelEnd() {
 	g.storeImm(rCtx, ncRetDone, 0)
 	a.Load(rBud, rS, offRtBackEdges)
 	none := a.NewLabel()
-	a.Load(rC, rD, abi.OffClosure)
+	a.Load(rC, rD, abi.OffIn)
+	a.Load(rC, rC, abi.OffLevelClosure)
 	a.Load(rC, rC, offClCode)
 	g.addMem(rC, rCtx, ncCCBase)
 	a.Load(rC, rC, ccRel(off("closureCode.jitReg")))
@@ -469,7 +474,9 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.CmpImm(rT, abi.LiveCall, true)
 	a.BCond(NE, failEarly)
 	g.jitLevelGens(failEarly)
-	a.Load(rS, rK, abi.OffClosure)
+	// Its closure, its frame's core's, as amd64's: r8 the runtime again.
+	a.Load(r8, rCtx, ncRT)
+	g.topCoreAt(rS, r8, coreRef)
 	a.Cbz(rS, failEarly, true)
 	a.Load(rT, rS, off("closure.fn"))
 	a.LoadU8(rT, rT, off("Function.HasTailCall"))
@@ -483,11 +490,16 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.Op(Add, rD, rD, rC, true)
 	a.Op(Sub, rD, rD, rJ, true)
 	// A built-in loop's frame below it, as amd64's.
+	// Its caller's Loop, its caller's frame's core's, as amd64's: the
+	// caller's frame ending at the level's window.
+	a.Load(rS, rK, abi.OffBase)
+	a.ShiftImm(Lsl, rS, rS, 4, true)
+	g.addMem(rS, r8, offRtStack)
+	a.Load(rS, rS, coreNum)
+	a.Cbz(rS, depth, true)
 	a.Load(rT, r9, off("jitState.ssaCtxs"))
 	a.SubsImm(rS, rC, 1, true)
 	a.LoadIdx(rT, rT, rS, true)
-	a.Load(rS, rT, abi.OffLoop)
-	a.Cbz(rS, depth, true)
 	a.Load(rS, rT, abi.OffLive)
 	a.CmpImm(rS, abi.LiveSkip, true)
 	a.BCond(NE, loopFrame)
@@ -604,8 +616,10 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.MovImm(rC, uint64(regFrameEnter))
 	a.Store8(rS, offFRegKind, rC)
 	a.Load(rWB, rCtx, ncWB)
-	// The frame's closure, the level's.
-	a.Load(rC, rK, abi.OffClosure)
+	// The frame's closure, the level's, which its entry by the bridge
+	// kept (abi's InWords).
+	a.Load(rC, rK, abi.OffIn)
+	a.Load(rC, rC, abi.OffLevelClosure)
 	a.AddImm(rW, rS, int64(offFCl), true)
 	g.ptrTo()
 	// Its callee, the window's register 0.
@@ -633,7 +647,8 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.AddImm(rW, rS, int64(offFArgs), true)
 	g.ptrTo()
 	a.Load(rK, rCtx, scr(sI))
-	a.Load(rD, rK, abi.OffClosure)
+	a.Load(rD, rK, abi.OffIn)
+	a.Load(rD, rD, abi.OffLevelClosure)
 	a.Load(rD, rD, offClCode)
 	g.addMem(rD, rCtx, ncCCBase)
 	a.Load(rD, rD, offCCReg)
@@ -690,7 +705,9 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.ShiftImm(Lsl, rC, rC, 4, true)
 	g.addMem(rC, r8, offRtStack)
 	a.Store(rCtx, ncRegs, rC)
-	a.Load(rC, rK, abi.OffClosure)
+	// Its closure, which its entry by the bridge kept, as amd64's.
+	a.Load(rC, rK, abi.OffIn)
+	a.Load(rC, rC, abi.OffLevelClosure)
 	a.Store(rCtx, ncCl, rC)
 	a.Load(rC, rC, offClCode)
 	g.addMem(rC, rCtx, ncCCBase)
@@ -708,36 +725,66 @@ func (g *armGen) levelFrame(failEarly Label) {
 }
 
 // jitLevelGens is amd64's: rJ the run's root context, rC the level, r9
-// the jitState; it uses r8, rT and rS.
+// the jitState, rCtx the native context; it uses r8, rT and rS, rS the
+// frame's end of the level of context r8, from rC's down.
 func (g *armGen) jitLevelGens(failEarly Label) {
 	a := g.a
-	next, done := a.NewLabel(), a.NewLabel()
+	next, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadU8(rT, r9, off("jitState.regGens"))
 	a.Cbz(rT, done, false)
-	a.AddImm(r8, rJ, 1, true)
+	a.Load(rT, rCtx, ncRT)
+	a.Load(rS, rT, offRtStackTop)
+	a.ShiftImm(Lsl, rS, rS, 4, true)
+	g.addMem(rS, rT, offRtStack)
+	a.MovRR(r8, rC)
 	a.Bind(next)
-	a.Cmp(r8, rC, true)
-	a.BCond(GT, done)
+	a.Cmp(r8, rJ, true)
+	a.BCond(LE, done)
 	a.Load(rT, r9, off("jitState.ssaCtxs"))
 	a.LoadIdx(rT, rT, r8, true)
-	a.AddImm(r8, r8, 1, true)
-	a.Load(rS, rT, abi.OffLive)
-	a.CmpImm(rS, abi.LiveCall, true)
-	a.BCond(NE, next)
-	a.Load(rS, rT, abi.OffClosure)
-	a.Cbz(rS, next, true)
-	a.Load(rS, rS, off("closure.fn"))
-	a.LoadU8(rS, rS, off("Function.Generator"))
-	a.Cbz(rS, next, false)
-	a.Load(rS, rT, abi.OffGenObject)
-	a.CmpImm(rS, 1, true)
-	a.BCond(LS, next)
-	a.Load(rS, rS, off("generator.cl"))
-	a.Load(rT, rT, abi.OffClosure)
-	a.Cmp(rS, rT, true)
+	a.Load(rT, rT, abi.OffLive)
+	a.CmpImm(rT, abi.LiveCall, true)
+	a.BCond(NE, skip)
+	// A generator function's level first, as amd64's.
+	a.Load(rT, rS, coreRef)
+	a.Cbz(rT, skip, true)
+	a.Load(rT, rT, off("closure.fn"))
+	a.LoadU8(rT, rT, off("Function.Generator"))
+	a.Cbz(rT, skip, false)
+	a.Load(rT, r9, off("jitState.ssaCtxs"))
+	a.LoadIdx(rT, rT, r8, true)
+	a.Load(rT, rT, abi.OffGenObject)
+	a.CmpImm(rT, 1, true)
+	a.BCond(LS, skip)
+	a.Load(rT, rT, off("generator.cl"))
+	a.Load(Reg(16), rS, coreRef)
+	a.Cmp(rT, Reg(16), true)
 	a.BCond(EQ, failEarly)
+	a.Bind(skip)
+	// The level below's frame ends at this one's window, where this one
+	// is a native call's.
+	a.Load(rT, r9, off("jitState.ssaCtxs"))
+	a.LoadIdx(rT, rT, r8, true)
+	a.SubsImm(r8, r8, 1, true)
+	a.Load(Reg(16), rT, abi.OffLive)
+	a.CmpImm(Reg(16), abi.LiveCall, true)
+	a.BCond(NE, next)
+	a.Load(rS, rT, abi.OffBase)
+	a.ShiftImm(Lsl, rS, rS, 4, true)
+	a.Load(rT, rCtx, ncRT)
+	g.addMem(rS, rT, offRtStack)
 	a.B(next)
 	a.Bind(done)
+}
+
+// topCoreAt is amd64's: the core word at disp of the level that runs on
+// top, into r, rt the runtime.
+func (g *armGen) topCoreAt(r, rt Reg, disp int32) {
+	a := g.a
+	a.Load(r, rt, offRtStackTop)
+	a.ShiftImm(Lsl, r, r, 4, true)
+	g.addMem(r, rt, offRtStack)
+	a.Load(r, r, disp)
 }
 
 // jitUnlevel is amd64's: x0 the level's context; it uses r8, rD and rT.

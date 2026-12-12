@@ -54,6 +54,14 @@ var spillRule = frameRule{what: "a spill slot's displacement", sources: []string
 	},
 	exempt: map[string]bool{"clearSpillRefs": true}}
 
+// headerRule is the level's header words': slots of the frame past its
+// keep cells (layHeader), from the operands' register; in headerAt, from
+// the operands' first its base holds.
+var headerRule = frameRule{what: "a header word's displacement", sources: []string{"hvo"}, base: isKvr,
+	// headerAt lays a frame's header from the operands' first a register
+	// holds before the operands' register is the frame's.
+	exempt: map[string]bool{"headerAt": true}}
+
 // frameBaseFindings is keepBaseFindings for rule's slots.
 func frameBaseFindings(fset *token.FileSet, files []*ast.File, rule frameRule) []string {
 	funcs := map[string]*ast.FuncDecl{}
@@ -375,6 +383,16 @@ func TestSpillSlotsFromOperands(t *testing.T) {
 	t.Parallel()
 	fset, files := mirSources(t)
 	for _, f := range frameBaseFindings(fset, files, spillRule) {
+		t.Error(f)
+	}
+}
+
+// TestHeaderWordsFromOperands holds the header words to their base
+// (headerRule) as TestKeepCellsFromOperands holds the keep cells.
+func TestHeaderWordsFromOperands(t *testing.T) {
+	t.Parallel()
+	fset, files := mirSources(t)
+	for _, f := range frameBaseFindings(fset, files, headerRule) {
 		t.Error(f)
 	}
 }

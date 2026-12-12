@@ -183,7 +183,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 				r.jitRefillPool(pool)
 			}
 		}
-		if ctx.Cells == nil {
+		if r.jitHeaderRef(ctx, abi.LevelCells) == nil {
 			// Code whose captured registers are the frame's own slots,
 			// which closures' upvalues are open on: the run's own frame's
 			// closure_w or close_regs, as the interpreter makes it there;
@@ -239,13 +239,13 @@ func (r *Runtime) jitRegFrameWhole(ctx *abi.Context, f *frame, c *regCode, wb in
 		}
 		keepClosure(ctx, r.stack[a])
 		r.stack[a] = saved
-		ctx.Open = uint64(len(f.openUpvalues))
+		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 		return true
 	case bytecode.RCloseRegs:
 		if _, _, err := r.regWhole(f, c, wb, rpc); err != nil {
 			return false
 		}
-		ctx.Open = uint64(len(f.openUpvalues))
+		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 		return true
 	}
 	return false
@@ -331,6 +331,9 @@ func (r *Runtime) jitRegExpanded(ctx *abi.Context, e *jitRegEntry, wb int) {
 	if !jitLevelCompact(ctx, e) {
 		return
 	}
+	if jitExpandHook != nil {
+		jitExpandHook(ctx)
+	}
 	if at := wb + p.Regs + e.scratch; at < len(r.stack) {
 		ctx.Stack = unsafe.Pointer(&r.stack[at])
 	}
@@ -338,6 +341,11 @@ func (r *Runtime) jitRegExpanded(ctx *abi.Context, e *jitRegEntry, wb int) {
 		r.stackTop, r.stackHigh = need, max(r.stackHigh, need)
 	}
 }
+
+// jitExpandHook, which the package's tests set, is told of each frame
+// jitRegExpanded moves the operands of: its header must have been kept
+// (abi.HeaderKept) before the interpreter's frame was laid over it.
+var jitExpandHook func(ctx *abi.Context)
 
 // jitRegMakeCells makes, at an entry of e's code, whose captured registers
 // are in cells of their own, those cells (abi.Context's Cells): on the
@@ -380,10 +388,10 @@ func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb
 		}
 		cells[k] = u
 	}
-	ctx.Cells = unsafe.Pointer(unsafe.SliceData(cells))
+	r.jitSetHeaderRef(ctx, abi.LevelCells, unsafe.Pointer(unsafe.SliceData(cells)))
 	jitCellsHeld(ctx)
 	if !level {
-		ctx.Open = uint64(len(f.openUpvalues))
+		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 	}
 	return true
 }
@@ -398,7 +406,7 @@ func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb
 func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *jitRegEntry, wb int, level bool, i int) bool {
 	jitCellsHeld(ctx)
 	regs := jitRegCapturedRegs(e.p.Captured)
-	cells := unsafe.Slice((**upvalue)(ctx.Cells), len(regs))
+	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClose {
 		// Its registers, close_regs's: no other is closed.
 		rpc := int(ctx.ExitPC)
@@ -430,7 +438,7 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 			cells[k] = u
 		}
 		if !level {
-			ctx.Open = uint64(len(f.openUpvalues))
+			r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 		}
 		return true
 	}
@@ -496,7 +504,7 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 	}
 	keepClosure(ctx, Obj(regMadeClosure(r.newClosureIn(f, tmpl, byLocal))))
 	if !level {
-		ctx.Open = uint64(len(f.openUpvalues))
+		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 	}
 	return true
 }
@@ -516,7 +524,7 @@ func keepClosure(ctx *abi.Context, v Value) {
 // more.
 func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.Context, run bool) {
 	jitCellsHeld(ctx)
-	if ctx.Cells == nil || e == nil || e.p == nil || wb+e.p.Regs > len(r.stack) {
+	if r.jitHeaderRef(ctx, abi.LevelCells) == nil || e == nil || e.p == nil || wb+e.p.Regs > len(r.stack) {
 		return
 	}
 	lo, hi := uintptr(unsafe.Pointer(&r.stack[wb])), uintptr(unsafe.Pointer(&r.stack[wb+e.p.Regs-1]))
@@ -539,7 +547,7 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 			n++
 		}
 	}
-	cells := unsafe.Slice((**upvalue)(ctx.Cells), n)
+	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), n)
 	k := 0
 	for reg, captured := range e.p.Captured {
 		if !captured {
@@ -553,7 +561,7 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 		}
 		k++
 	}
-	ctx.Open = uint64(len(f.openUpvalues))
+	r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 }
 
 // jitArgumentOf is GoArgument's answer of args, the arguments of a frame

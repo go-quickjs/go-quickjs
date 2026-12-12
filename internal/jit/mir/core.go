@@ -124,6 +124,12 @@ type core struct {
 	// recordSlots is the slots the frame keeps past its values for its native
 	// calls' frame records (recordRoomOf): 0 or abi.RecordRoom.
 	recordSlots int
+	// header is, by abi.LevelWord, the slot past the operands' first that
+	// holds the level's header word, or -1 where the code keeps none, and
+	// headerSlots how many slots the header takes past the keep cells, its
+	// core the last (layHeader).
+	header      [abi.NumLevelWords]int32
+	headerSlots int
 	// regHomes is, by register, the home a register past the parameters of
 	// a frame a native call enters with them alone has (layRegHomes), its
 	// index past the frame's values (valuesEnd), or -1: nil where none has
@@ -981,6 +987,10 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 		c = &core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, cs: new(callScratch)}
 		c.sched = &c.own
 	}
+	for i := range c.header {
+		// Laid once the keep cells are (layHeader).
+		c.header[i] = -1
+	}
 	if enc.ValueSize != 16 {
 		// Slots and elements are found by shifting an index by four.
 		return nil, fmt.Errorf("%w: %d-byte values", ErrUnsupported, enc.ValueSize)
@@ -1122,7 +1132,11 @@ type Code struct {
 	// calls name by address (abi.Context's CallState), as Exits; CallRefs
 	// bounds the pointer words a call writes itself (abi.CallRecord's Ref),
 	// the context's RecordRef[:CallRefs].
-	Calls    []*abi.CallState
+	Calls []*abi.CallState
+	// Frame is the frame's layout (abi.ExitFrame), which the code's calls'
+	// and exits' descriptions share: where Go finds the level's header
+	// words (abi.Context's HeaderAt).
+	Frame    *abi.ExitFrame
 	CallRefs int
 	// Spills counts the spill slots the code uses, the frame's from
 	// SpillBase on (spillDisp).
@@ -3596,7 +3610,8 @@ func (c *core) allocate() error {
 	}
 	err := c.colorKeeps(iv, all, pos, kv)
 	if err == nil {
-		c.recordSlots = c.recordRoomOf(kv)
+		c.nativeCalls = c.makesNativeCalls(kv)
+		c.layHeader()
 		if len(paramLoads) != 0 {
 			c.homeParams(paramLoads)
 		}
@@ -4446,35 +4461,129 @@ func exitKind(aux int) uint64 {
 // calls, at least two, their frame records' (recordAt), or past them the
 // two kept apart (recordRoomOf). The frames of its native callees start
 // there.
-func (c *core) pastStack() int {
-	if (c.nativeCalls || c.f.ParamsOnly) && c.recordSlots == 0 {
-		return c.recordBase() + 2
-	}
-	return c.pastValues() + c.recordSlots
-}
+func (c *core) pastStack() int { return c.recordBase() + 2 }
 
 // recordBase is where a native call's frame record lies, in slots past the
-// frame's operands' first, where the code keeps none apart (recordRoomOf):
-// over the last two of its values' slots, dead across the call, or the two
-// past its registers' homes (layRegHomes), which live across every call.
-func (c *core) recordBase() int {
-	if c.nRegHomes != 0 || c.f.ParamsOnly || c.spills != 0 || c.keeps != 0 {
-		// Past the values, the spill slots and the keep cells, which live
-		// across every call: a frame a native call entered with its
-		// parameters alone (ssa.Func's ParamsOnly) may have nothing dead
-		// at its end -- its parameters, a value's slot -- where a call Go
-		// makes from it writes its callee's record, at the stack's top
-		// (the VM's jitRegGoCallMade).
-		return c.pastValues()
-	}
-	return max(c.valuesEnd(), 2) - 2
-}
+// frame's operands' first: the frame's last two, past the header, whose
+// core is the slot below them, three slots below the frame's end in every
+// code (abi.CoreDisp) -- the stack's top while the level runs on top, its
+// native callee's window while one runs -- where the handlers and Go find
+// it without the level's code. Every code keeps the two, a native call's
+// record where it makes one, and where a frame a native call entered with
+// its parameters alone (ssa.Func's ParamsOnly) has a call Go makes from it
+// write its callee's record, at the stack's top (the VM's
+// jitRegGoCallMade).
+func (c *core) recordBase() int { return c.pastValues() }
 
 // pastValues is pastStack's slots for the code's values alone: its
 // operands, loops' slots, homes and inlined frames (valuesEnd), its
 // registers' homes past them (layRegHomes), its spill slots past those
-// (spillDisp) and its keep cells past them (keepDisp).
-func (c *core) pastValues() int { return c.keepBase() + c.keeps }
+// (spillDisp), its keep cells past them (keepDisp) and its header past
+// those (layHeader).
+func (c *core) pastValues() int { return c.keepBase() + c.keeps + c.headerSlots }
+
+// layHeader lays the level's header past the keep cells, in slots of a
+// number word and a pointer word each, only those the code uses: Open and
+// Upvalues; CellsKept and Cells, for code whose captured locals are in
+// cells; CallTarget and CallCallee, each a slot, for code that calls a
+// function of script (callsScript); AwaitJob, for an async function's code; and last, its
+// core, Loop and Closure, the slot every window above the level finds at
+// the same place below it (abi.CoreDisp). The pointer words of the slots
+// that hold none are cleared at each entry (clearSpillRefs).
+func (c *core) layHeader() {
+	for i := range c.header {
+		c.header[i] = -1
+	}
+	base := c.keepBase() + c.keeps
+	slot := base
+	lay := func(ws ...abi.LevelWord) {
+		for _, w := range ws {
+			c.header[w] = int32(slot)
+		}
+		slot++
+	}
+	lay(abi.LevelOpen, abi.LevelUpvalues)
+	if c.f.Cells {
+		lay(abi.LevelCellsKept, abi.LevelCells)
+	}
+	if callsScript(c.f) {
+		lay(abi.LevelCallTarget)
+		lay(abi.LevelCallCallee)
+	}
+	if c.awaits() {
+		lay(abi.LevelAwaitJob)
+	}
+	lay(abi.LevelLoop, abi.LevelClosure)
+	c.headerSlots = slot - base
+}
+
+// callsScript reports whether any of f's calls calls a function of
+// script, not Go, natively or in tail position (ssa.OpTailSelf): their
+// checks keep what they found in the level's CallTarget and CallCallee.
+func callsScript(f *ssa.Func) bool {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ssa.OpTailSelf {
+				// A call in tail position, whose checks keep what they
+				// found as a call's do.
+				return true
+			}
+			if v.Op != ssa.OpCall {
+				continue
+			}
+			if sites := v.Calls(); len(sites) != 0 && sites[0].Go == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// awaits reports whether the code has an async function's await
+// (ssa.OpAwaitReady), which reads the level's AwaitJob.
+func (c *core) awaits() bool {
+	for _, b := range c.f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ssa.OpAwaitReady {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ErrLayout is a compile's refusal for a word of the frame its emitter
+// reads or writes and its layout did not lay (hvo): a bug of the
+// emitter's, not of the function's, which the VM's tests fail on.
+var ErrLayout = errors.New("mir: a word the frame's layout did not lay")
+
+// hvo is the displacement of the level's header word w from the
+// operands' register (each backend's kvr): its slot's number word, or its
+// pointer word (abi.LevelWord's Ref). A word the code keeps none of
+// (layHeader) is a bug of its emitter.
+func (c *core) hvo(w abi.LevelWord) int32 {
+	slot := c.header[w]
+	if slot < 0 {
+		panic(fmt.Errorf("%w: the level's header word %d", ErrLayout, w))
+	}
+	off := c.enc.NumOffset
+	if w.Ref() {
+		off = c.enc.RefOffset
+	}
+	return slot*c.enc.ValueSize + off
+}
+
+// headerRefless is the header's slots whose pointer words hold nothing,
+// which the entries clear (clearSpillRefs).
+func (c *core) headerRefless() []int32 {
+	var out []int32
+	for _, w := range []abi.LevelWord{abi.LevelCallTarget, abi.LevelCallCallee, abi.LevelAwaitJob} {
+		if s := c.header[w]; s >= 0 {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 // keepBase is where the frame's keep cells begin, in slots past its
 // operands' first: past its spill slots.
@@ -4768,152 +4877,17 @@ func (c *core) recordAt() uint16 {
 	return uint16(c.recordBase())
 }
 
-// recordRoomOf is the slots the code keeps past its frame for its native
-// calls' frame records (abi.RecordRoom), or 0: a call writes its record in
-// the frame's last two slots, below its callee's window, where they are
-// dead across it -- for a call register code gives a window of its own
-// (ssa.CallSite's Window), at or above the window, which register code
-// puts above every register live across the call. Where a native call is
-// not such a call -- a property's accessor, an iterator's step, any call
-// register code makes no window of (ssa.CallSite's Window 0, Accessor,
-// Gens) -- or its state names either slot, as a slot's value, as the slot
-// a value's reference is read from (its origin, or a shadow that may be
-// the slot), or as the slot the pointer word of an object a value's cell
-// is in is read from (its holder's, and so on up: the record's second word
-// is a pointer word, the caller's window, written over the holder's), the
-// code keeps two slots apart for every call's record.
-func (c *core) recordRoomOf(kv []*ssa.Value) int {
-	// The record's two slots (recordBase): operands' slots.
-	rb := c.recordBase()
-	rec := [2]int{c.f.Locals + rb, c.f.Locals + rb + 1}
-	var seenNodes, walked []bool
-	type nodeAt struct {
-		nd *ssa.SlotNode
-		h  int
-	}
-	var stackBuf [16]nodeAt
-	checkVals := func(vals []*ssa.Value) bool {
-		for _, v := range vals {
-			if v == nil {
-				continue
-			}
-			if o, ok := c.origin.Of(v); ok && (o == rec[0] || o == rec[1]) {
-				return true
-			}
-			if sh := v.Shadow; sh != nil {
-				if sh.Op == ssa.OpConstSource {
-					if sh.Aux == rec[0] || sh.Aux == rec[1] {
-						return true
-					}
-				} else if c.shadowReads(sh, rec, &walked) {
-					return true
-				}
-			}
-		}
-		return false
-	}
+// makesNativeCalls reports whether any of the calls kv lists may be made
+// natively, its callee's window past the frame (nativeCallSite): their
+// frame records lie in the two slots past the header (recordBase).
+func (c *core) makesNativeCalls(kv []*ssa.Value) bool {
 	for _, v := range kv {
 		if v.Op != ssa.OpCall {
 			continue
 		}
-		sites := v.Calls()
-		if len(sites) == 0 || !nativeCallSite(sites[0]) {
-			continue
-		}
-		site := sites[0]
-		c.nativeCalls = true
-		if site.Window == 0 || site.Accessor != ssa.AccessorNone || len(site.Gens) != 0 {
-			return abi.RecordRoom
-		}
-		s := v.State
-		if l := v.LeftOut(); l != nil {
-			s = l
-		}
-		if s == nil {
-			continue
-		}
-		if s.Slot(rec[0]) != nil || s.Slot(rec[1]) != nil {
-			return abi.RecordRoom
-		}
-		nd, h := s.Tree()
-		if nd == nil {
-			continue
-		}
-		if seenNodes == nil {
-			seenNodes = c.bools(c.f.NumSlotNodes())
-		}
-		if seenNodes[nd.ID()] {
-			continue
-		}
-		seenNodes[nd.ID()] = true
-		if h == 0 {
-			if checkVals(nd.Vals()) {
-				return abi.RecordRoom
-			}
-			continue
-		}
-		stack := append(stackBuf[:0], nodeAt{nd, h})
-		for len(stack) > 0 {
-			top := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			for _, kid := range top.nd.Kids() {
-				if seenNodes[kid.ID()] {
-					continue
-				}
-				seenNodes[kid.ID()] = true
-				if top.h == 1 {
-					if checkVals(kid.Vals()) {
-						return abi.RecordRoom
-					}
-				} else {
-					stack = append(stack, nodeAt{kid, top.h - 1})
-				}
-			}
-		}
-	}
-	return 0
-}
-
-// shadowReads reports whether a value whose shadow is x reads either of
-// slots rec: x may be the slot, through phis, or x is a cell of an object
-// whose pointer word may be in the slot -- the cell's holder (ssa's
-// Holder) read from it, or the holder's own shadow so -- which keeps the
-// object while the value is used. A keep cell or a call's result's ends
-// the walk: it holds the object apart from the frame. Only phis can make
-// the walk come back to where it was: walked marks those walked, made the
-// first time, and rec is the same for every state recordRoomOf asks
-// about, and a walk that finds a slot ends it, so a phi walked once reads
-// neither slot.
-func (c *core) shadowReads(x *ssa.Value, rec [2]int, walked *[]bool) bool {
-	for x != nil {
-		switch x.Op {
-		case ssa.OpConstSource:
-			return x.Aux == rec[0] || x.Aux == rec[1]
-		case ssa.OpPhi:
-			if *walked == nil {
-				*walked = c.bools(c.f.NumValues())
-			}
-			if x.ID < len(*walked) {
-				if (*walked)[x.ID] {
-					return false
-				}
-				(*walked)[x.ID] = true
-			}
-			for _, a := range x.Args {
-				if c.shadowReads(a, rec, walked) {
-					return true
-				}
-			}
-			return false
-		}
-		h := x.Holder()
-		if h == nil {
-			return false
-		}
-		if o, ok := c.origin.Of(h); ok && (o == rec[0] || o == rec[1]) {
+		if sites := v.Calls(); len(sites) != 0 && nativeCallSite(sites[0]) {
 			return true
 		}
-		x = h.Shadow
 	}
 	return false
 }
@@ -6373,7 +6347,7 @@ func (c *core) exitRehash(n int) {
 func (c *core) exitLayout() *abi.ExitFrame {
 	if c.exitFrame == nil {
 		c.exitFrame = &abi.ExitFrame{FrameLocals: int32(c.f.FrameLocals), ThisSlot: int32(c.f.ThisSlot), Locals: int32(c.f.Locals),
-			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), KeepBase: int32(c.keepBase()), RegHomes: c.regHomes, Enc: c.encoding(), Kinds: c.f.Kinds}
+			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), KeepBase: int32(c.keepBase()), RegHomes: c.regHomes, Header: c.header, Enc: c.encoding(), Kinds: c.f.Kinds}
 		c.exitInlineLast = -1
 		if w := c.ws; w != nil {
 			// The workspace's, kept from compile to compile.
@@ -6705,7 +6679,7 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 	}
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]
-	*st = abi.GoCallState{Op: op, Keep: c.keepSlot(keep), Enc: c.encoding()}
+	*st = abi.GoCallState{Op: op, Keep: c.keepSlot(keep), Enc: c.encoding(), Frame: c.exitLayout()}
 	if v != nil && (ssa.GoOp(op&0xff) == ssa.GoCall || ssa.GoOp(op&0xff) == ssa.GoHost) {
 		// A call's, or an instruction's Go makes on the frame (GoHost):
 		// the instruction Go finds at the PC.

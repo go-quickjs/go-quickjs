@@ -162,7 +162,7 @@ func jitInLevelDepth(from, level, runAt, loop uintptr) uintptr {
 // callee's (abi.LiveSkip), save the root's -- and in such a loop (its
 // Loop, which native code sets only at such a loop's call); else 0.
 func (s *jitState) jitInLoopBelow(idx int) uintptr {
-	if ci := s.callerCtxOf(idx); ci == idx-1 && s.ssaCtxs[ci].Loop != 0 {
+	if ci := s.callerCtxOf(idx); ci == idx-1 && s.rt.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop) != 0 {
 		return 1
 	}
 	return 0
@@ -248,7 +248,7 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 		return jitInTail
 	}
 	if idx != root {
-		cl := (*closure)(ctx.Closure)
+		cl := r.jitCtxClosure(ctx)
 		switch {
 		case idx < root || ctx.Live != abi.LiveCall:
 			return jitInNested
@@ -302,7 +302,7 @@ func (r *Runtime) jitInMakeFrames() {
 				continue
 			}
 			gs := (*abi.GoCallState)(nativePtr(&ctx.GoState))
-			cl := (*closure)(ctx.Closure)
+			cl := r.jitCtxClosure(ctx)
 			u := uint(ctx.In.InDepth - 1)
 			f := &r.frames[u/frameBlockSize][u%frameBlockSize]
 			if ctx.In.InFramed != 0 {
@@ -626,7 +626,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		if idx != root && nest.f == nil {
 			// The level's frame not made (jitRegNestedBegin): the
 			// comparison made on none, of the code its context names.
-			crun = jitRegRun{c: (*closure)(ctx.Closure).reg, e: e}
+			crun = jitRegRun{c: r.jitCtxClosure(ctx).reg, e: e}
 		}
 		cmp = r.jitInCompared(ctx, crun, idx, int(stage-1), v, err)
 	}
@@ -675,6 +675,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	// its context in the code's context register: the loop's level's
 	// context (jitCtx), the run's or the bridge's, holds where.
 	lc := (*abi.Context)(nativePtr(&n.jitCtx))
+	jitHeaderBack(ctx, e.code.Frame())
 	lc.LevelAt, lc.In.LevelArg = ctx.GoResume, uintptr(unsafe.Pointer(ctx))
 	n.enterAt = jitLevelEnterAddr()
 	return Undefined, false

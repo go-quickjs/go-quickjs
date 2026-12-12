@@ -634,7 +634,10 @@ func (s *jitState) regCalledUnnamed(e *jitRegEntry) bool {
 		return false
 	}
 	for _, c := range s.ssaCtxs {
-		if c.Live == abi.LiveCall && c.Code == 0 && c.Closure != nil && (*closure)(c.Closure).fn == fn {
+		if c.Live == abi.LiveCall && c.Code == 0 {
+			if cl := s.rt.jitCtxClosure(c); cl == nil || cl.fn != fn {
+				continue
+			}
 			return true
 		}
 	}
@@ -763,7 +766,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		panic(j.allocErr)
 	}
 	switch {
-	case j.panicked:
+	case j.panicked || errors.Is(j.err, mir.ErrLayout):
 		s.backendPanics++
 		e.refusal = r.jitRefusalOf(j.cl.fn, j.err)
 	case j.missed:

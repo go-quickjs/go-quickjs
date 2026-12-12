@@ -193,7 +193,7 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context) {
 		return
 	}
 	wb := int(c.Base)
-	cl := (*closure)(c.Closure)
+	cl := r.jitCtxClosure(c)
 	rc := cl.reg
 	off := r.frameDepth - r.frameBase
 	if uint(off) >= uint(len(r.cur)) {
@@ -302,13 +302,16 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	if idx >= len(s.regBridge) {
 		s.regBridge = append(s.regBridge, make([]jitStretch, idx+1-len(s.regBridge))...)
 	}
-	// The stack's top past the code's scratch slots, homes and loops'
-	// slots past the window, as a run Go enters raises it (jitRegStretch):
-	// mir's call entry raised it past the frame alone, and what Go runs
-	// from here makes its frames at the top.
+	// The stack's top where the call entry left it, the frame's end
+	// (jitLevelTop), or past it at its native callees' frames: the frame
+	// the entry made with the level's parameters alone is the code's
+	// still, and the handlers find the level's core below its end, its
+	// native callee's window there. Raised past the registers of its
+	// frame of Go's, the top had put the next native callee's window past
+	// the frame's end.
 	saved, raised := r.stackTop, -1
-	if need := top.wb + e.p.Regs + e.scratch + e.frameEnd(); need > saved && need <= len(r.stack) {
-		r.stackTop, r.stackHigh, raised = need, max(r.stackHigh, need), need
+	if end := r.jitLevelTop(c, e); end > saved && end <= len(r.stack) {
+		r.stackTop, r.stackHigh, raised = end, max(r.stackHigh, end), end
 	}
 	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC}
 	s.regRunAt, s.bridged = idx+1, 0
@@ -582,14 +585,21 @@ func (s *jitState) jitBridgeClean() {
 	}
 	s.bridgeCleaned = s.bridgeIns
 	for _, c := range s.ssaCtxs {
-		if c.Closure == nil && c.Upvalues == nil && c.Cells == nil {
+		if c.Code == 0 && c.EnterCallee == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == nil || c.In.Kept.Valid == 0) {
+			// Nothing ran in it since the last clearing: a level's header
+			// words are its frame's, stale past the stack's top as any
+			// frame's slots are.
 			continue
 		}
 		if n := max(c.RecordHigh, s.callRefs); n != 0 {
 			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}
-		c.Closure, c.Upvalues, c.Cells, c.FrameThis = nil, nil, nil, nil
+		c.Code, c.EnterCallee, c.FrameThis = 0, 0, nil
+		if c.In != nil {
+			// A header an expansion kept, read no more: nothing runs.
+			c.In.Kept = abi.HeaderKept{}
+		}
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
 }

@@ -1,0 +1,220 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
+
+// A level's header words -- its closure, its captured bindings' cells,
+// what closures captured of it, its cells, its loop of a built-in's call,
+// its calls' checks' finds, an async function's resumed job -- are its
+// frame's, laid by its code past the keep cells (mir's layHeader), the
+// closure and the loop in its core, the slot below its frame record (abi's
+// LevelWord). Go reads and writes them through the code's frame layout
+// (abi.ExitFrame's Header), which the context names while contexts last:
+// its Code, or its run's entry.
+
+// jitFrameOf is the frame layout of the code whose level runs in context
+// c, nil where none does: a native call whose callee Go runs
+// (abi.ExitEnter), an inlined callee's frame's description, a context no
+// level runs in.
+func (r *Runtime) jitFrameOf(c *abi.Context) *abi.ExitFrame {
+	if e := r.jitCodeOf(c); e != nil {
+		return e.code.Frame()
+	}
+	return nil
+}
+
+// jitCodeOf is the entry whose code the level in context c runs: the code
+// its entry named (abi.Context's Code) -- Go's entry of a run's own level
+// names it too (jitRegContextFor), and a call in tail position names the
+// code it gives the frame to -- or, where none is named, the run's; nil
+// where none runs.
+func (r *Runtime) jitCodeOf(c *abi.Context) *jitRegEntry {
+	s := r.jit
+	switch c.Live {
+	case abi.LiveCall:
+		return r.jitRegCodeNamed(c)
+	case 0:
+		if id := c.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
+			if e := s.regSelves[id]; e != nil && e.code != nil {
+				return e
+			}
+		}
+		if i := int(c.Level); i < len(s.regRuns) {
+			if e := s.regRuns[i].e; e != nil && e.code != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+// jitHeader is the address of the header word w of the level in context
+// c, nil where its code keeps none or no code runs there (jitFrameOf).
+func (r *Runtime) jitHeader(c *abi.Context, w abi.LevelWord) *uint64 {
+	if f := r.jitFrameOf(c); f != nil {
+		return jitHeaderIn(c, f, w)
+	}
+	return nil
+}
+
+// jitHeaderIn is the address of the header word w of the level in context
+// c, whose code's frame layout is f: in its frame, or, where its frame was
+// expanded -- a frame a native call entered with its parameters alone,
+// made a frame with every register (jitRegExpanded) -- the copy whatever
+// expanded it kept before laying the interpreter's frame over the header
+// (abi.HeaderKept: an exit of the code, jit.ApplyExit, jit.ExpandCall).
+func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
+	if f.Header[w] < 0 {
+		return nil
+	}
+	if jitExpanded(c, f) {
+		k := &c.In.Kept
+		if jitHeaderReadHook != nil {
+			jitHeaderReadHook(c, f, w, true)
+		}
+		if w.Ref() {
+			return (*uint64)(unsafe.Pointer(&k.Refs[w]))
+		}
+		return &k.Nums[w]
+	}
+	if jitHeaderReadHook != nil {
+		jitHeaderReadHook(c, f, w, false)
+	}
+	return c.HeaderAt(f, w)
+}
+
+// jitExpanded reports whether the level in context c reads its header
+// from the copy its expansion kept (abi.HeaderKept): the level whose window
+// and code the copy names, from the expansion -- an exit of its code,
+// jit.ApplyExit, jit.ExpandCall, each before it lays the interpreter's
+// frame, and each marking the context's Code (abi.CodeKept) -- until Go
+// has its code go on (jitHeaderBack) or finishes it (jitRegFinishLevel).
+// A native call that runs in the context next has stored its code's id
+// unmarked, whatever its window and code: a level Go finished or unwound
+// otherwise leaves no copy that answers for it.
+func jitExpanded(c *abi.Context, f *abi.ExitFrame) bool {
+	if c.In == nil {
+		return false
+	}
+	k := &c.In.Kept
+	return k.Valid != 0 && k.Code&abi.CodeKept != 0 && k.Code == c.Code && k.Locals == uintptr(c.Locals)
+}
+
+// jitHeaderBack puts the header of the level in context c, whose code's
+// frame layout is f, back in its frame as Go has the code go on in it --
+// an entry (jitRegContextFor), where a native call returns to after Go
+// finished its callee, where a call of Go goes on: from the copy its
+// expansion kept, if it was expanded (jitExpanded) and the copy is of
+// the code c names, which goes, and the mark with it (abi.CodeKept). From
+// then on the frame holds the level's header: native code reads and
+// writes it there, and a copy kept on would answer for the frame's.
+func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
+	marked := c.Code&abi.CodeKept != 0
+	c.Code &^= abi.CodeKept
+	if c.In == nil || c.In.Kept.Valid == 0 {
+		// None kept, which a call of Go, its way back to native code
+		// among these, mostly finds: no copy to clear, its pointers with
+		// the barrier.
+		return
+	}
+	if k := &c.In.Kept; marked && k.Code == c.Code|abi.CodeKept && k.Locals == uintptr(c.Locals) {
+		for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
+			switch p := abi.HeaderWord(c.Stack, f, w); {
+			case p == nil:
+			case w.Ref():
+				*(*unsafe.Pointer)(unsafe.Pointer(p)) = k.Refs[w]
+			default:
+				*p = k.Nums[w]
+			}
+		}
+	}
+	c.In.Kept = abi.HeaderKept{}
+}
+
+// jitHeaderGone drops the copy of the header of the level that ran in
+// context c (abi.HeaderKept), which Go has ended -- finished, or unwound
+// and run to its end -- and the mark of it in c's Code (abi.CodeKept): no
+// copy outlives its level to answer for the context until native code
+// enters it again.
+func jitHeaderGone(c *abi.Context) {
+	c.Code &^= abi.CodeKept
+	if c.In != nil && c.In.Kept.Valid != 0 {
+		c.In.Kept = abi.HeaderKept{}
+	}
+}
+
+// jitLevelTop is where the VM's stack's top is while the level in context
+// c, which runs e's code, runs on top: its frame's end, past its operands'
+// first (the context's Stack) by what its code lays there (jitRegEntry's
+// frameEnd) -- where a native call's entry leaves it, its next native
+// callee's window starts, and the handlers find its core below it
+// (abi.CoreAt), its caller's below its window. Go puts it there wherever
+// it has the code go on.
+func (r *Runtime) jitLevelTop(c *abi.Context, e *jitRegEntry) int {
+	at := (uintptr(c.Stack) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / uintptr(jitEncoding.ValueSize)
+	return int(at) + e.frameEnd()
+}
+
+// jitHeaderReadHook, which the package's tests set, is told of each read of
+// a level's header word through jitHeaderIn, its code's frame layout f,
+// and whether it read the kept copy.
+var jitHeaderReadHook func(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord, kept bool)
+
+// jitHeaderWord is the header word w of the level in context c, 0 where
+// there is none (jitHeader).
+func (r *Runtime) jitHeaderWord(c *abi.Context, w abi.LevelWord) uint64 {
+	if p := r.jitHeader(c, w); p != nil {
+		return *p
+	}
+	return 0
+}
+
+// jitSetHeader writes the number word w of the level in context c's
+// header, where its code keeps one.
+func (r *Runtime) jitSetHeader(c *abi.Context, w abi.LevelWord, v uint64) {
+	if p := r.jitHeader(c, w); p != nil {
+		*p = v
+	}
+}
+
+// jitSetHeaderRef writes the pointer word w of the level in context c's
+// header, where its code keeps one, as a pointer: with the write barrier,
+// the frame being the VM's stack, which the collector scans.
+func (r *Runtime) jitSetHeaderRef(c *abi.Context, w abi.LevelWord, v unsafe.Pointer) {
+	if p := r.jitHeader(c, w); p != nil {
+		*(*unsafe.Pointer)(unsafe.Pointer(p)) = v
+	}
+}
+
+// jitHeaderRef is the pointer word w of the level in context c's header,
+// nil where there is none.
+func (r *Runtime) jitHeaderRef(c *abi.Context, w abi.LevelWord) unsafe.Pointer {
+	if p := r.jitHeader(c, w); p != nil {
+		return *(*unsafe.Pointer)(unsafe.Pointer(p))
+	}
+	return nil
+}
+
+// jitCtxClosure is the closure of the level in context c: its header's,
+// or, for a native call whose callee Go runs (abi.ExitEnter), the
+// callee's; nil where none.
+func (r *Runtime) jitCtxClosure(c *abi.Context) *closure {
+	if p := r.jitHeaderRef(c, abi.LevelClosure); p != nil {
+		return (*closure)(p)
+	}
+	if c.Live == abi.LiveCall && c.Code == 0 && c.EnterCallee != 0 {
+		// The word read as the pointer it is: the caller's code keeps the
+		// object alive.
+		if o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&c.EnterCallee))); o != nil {
+			if fd := o.fn(); fd != nil {
+				return fd.closure
+			}
+		}
+	}
+	return nil
+}

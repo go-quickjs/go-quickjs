@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -205,9 +206,20 @@ func TestJITCellsHeldByGo(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	r := newTestRuntime(t, Config{JIT: true})
+	r := jitRuntimeForTest(t, Config{JIT: true})
 	t.Cleanup(r.Close)
-	r.jitState()
+	if _, err := r.Run(compileForTest(t, cellsKeptSrc)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(compileForTest(t, "for (var i = 0; i < 200; i++) maybe(i, false)")); err != nil {
+		t.Fatal(err)
+	}
+	e := jitRegOfForTest(r, jitGlobalClosureForTest(r, "maybe"))
+	if e == nil || e.code == nil || e.code.Frame().Header[abi.LevelCellsKept] < 0 {
+		t.Fatal("maybe has no code that keeps its locals in cells")
+	}
+	fr := e.code.Frame()
+	s := r.jit
 	for _, path := range []struct {
 		name string
 		run  func(ctx *abi.Context)
@@ -216,10 +228,16 @@ func TestJITCellsHeldByGo(t *testing.T) {
 		{"jitRegReopenCells", func(ctx *abi.Context) { r.jitRegReopenCells(nil, nil, 0, ctx, false) }},
 		{"jitCellsOf", func(ctx *abi.Context) { jitCellsOf(ctx, &bytecode.Function{}) }},
 	} {
-		ctx := &abi.Context{Level: 1 << 20}
+		// A level of maybe's code, a run's own, its frame's header where
+		// the code lays it.
+		frame := make([]Value, 64+fr.Header[abi.LevelCellsKept])
+		idx := len(s.regRuns)
+		s.regRuns = append(s.regRuns, jitRegRun{e: e})
+		ctx := &abi.Context{Level: uint64(idx), Host: unsafe.Pointer(r), Stack: unsafe.Pointer(&frame[0])}
 		path.run(ctx)
-		if ctx.CellsKept == 0 {
+		if *ctx.HeaderAt(fr, abi.LevelCellsKept) == 0 {
 			t.Errorf("%s: the cells not held", path.name)
 		}
+		s.regRuns = s.regRuns[:idx]
 	}
 }

@@ -52,6 +52,9 @@ type SSACode struct {
 	// cells are mir's Code's Cells (Cells): past the fields above, which
 	// it moved none of.
 	cells []uintptr
+	// frame is mir's Code's Frame: the frame's layout, its header words'
+	// slots among it (Frame).
+	frame *abi.ExitFrame
 	// conts are the offsets of its native calls' continuations and lazy
 	// prefixes, ascending, each with its call's index in calls: made at
 	// the first CallAt.
@@ -120,7 +123,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 		entries[pc] = int32(off)
 	}
 	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
-		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs, homes: c.EntryHomes}
+		calls: c.Calls, goCalls: c.GoCalls, callRefs: c.CallRefs, homes: c.EntryHomes, frame: c.Frame}
 	if len(c.EntryHomes) != 0 {
 		enc := c.Encoding()
 		s.valueSize, s.numOffset, s.refOffset = enc.ValueSize, enc.NumOffset, enc.RefOffset
@@ -323,6 +326,15 @@ func (s *SSACode) Contains(addr uintptr) bool {
 	}
 	base := uintptr(unsafe.Pointer(&s.code[0]))
 	return addr >= base && addr < base+uintptr(len(s.code))
+}
+
+// Frame is the frame's layout of s's levels (abi.ExitFrame), where Go
+// finds a level's header words (abi.Context's HeaderAt).
+func (s *SSACode) Frame() *abi.ExitFrame {
+	if s == nil {
+		return nil
+	}
+	return s.frame
 }
 
 // Start is the address of s's first instruction, 0 for no code.

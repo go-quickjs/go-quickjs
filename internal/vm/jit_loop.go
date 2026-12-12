@@ -224,8 +224,8 @@ func jitRegSortComparator(fn *bytecode.Function, rc *bytecode.RegCode) bool {
 func (r *Runtime) jitRegLoopLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *abi.Context) (next, pc int, v Value, done bool, err error, native bool) {
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
-	loop := ctx.Loop
-	ctx.Loop = 0
+	loop := r.jitHeaderWord(ctx, abi.LevelLoop)
+	r.jitSetHeader(ctx, abi.LevelLoop, 0)
 	r.jitRegMaterialize(f, e, wb)
 	after, res := false, Undefined
 	var lerr error

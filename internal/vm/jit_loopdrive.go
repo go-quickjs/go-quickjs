@@ -547,6 +547,8 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 	}
 	f.regKind = 0
 	r.stackTop = l.wb
+	// Ended: its kept header with it.
+	jitHeaderGone(s.ssaCtxs[l.ctx])
 	if u.loopFrames[k] {
 		// Its callee finished: the built-in's frame goes.
 		r.frameDepth--
@@ -649,6 +651,8 @@ func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) 
 		*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 		s.resumed++
 		s.regPending = jitGoPending{}
+		jitHeaderBack(ctx, e.code.Frame())
+		r.stackTop = r.jitLevelTop(ctx, e)
 		if at := e.code.ResumeAddress(u.back, callee); at != 0 {
 			// The loop goes on in the code where the call returns to,
 			// the stretch the same, not Go's entry of it.

@@ -296,6 +296,10 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(RCX, RDI, off("nativeCtx.levelCtor"))
 	a.Store(R10, abi.OffLevelCtor, RCX)
 	a.StoreImm(R10, abi.OffLevelFramed, 0)
+	// Its closure, the cache entry's, for its end (levelEnd).
+	a.Load(RCX, RDI, scr(sE))
+	a.Load(RCX, RCX, offECl)
+	a.Store(R10, abi.OffLevelClosure, RCX)
 	a.Store(RDX, abi.OffNative, RDI)
 	a.Store(RDI, off("nativeCtx.jitCtx"), RDX)
 	a.Store(RDI, off("nativeCtx.jitEdges"), R11)
@@ -441,7 +445,8 @@ func (g *nativeGen) levelEnd() {
 	a.StoreImm(RDI, ncRetDone, 0)
 	a.Load(R11, RSI, offRtBackEdges)
 	none := a.NewLabel()
-	a.Load(RCX, RDX, abi.OffClosure)
+	a.Load(RCX, RDX, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffLevelClosure)
 	a.Load(RCX, RCX, offClCode)
 	a.AddMem(RCX, RDI, ncCCBase)
 	a.Load(RCX, RCX, ccRel(off("closureCode.jitReg")))
@@ -587,7 +592,10 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.CmpMemImm8(RDI, abi.OffLive, abi.LiveCall)
 	a.Jcc(CondNE, failEarly)
 	g.jitLevelGens(failEarly)
-	a.Load(R11, RDI, abi.OffClosure)
+	// Its closure, its frame's core's (abi.CoreAt): the level runs on top,
+	// its frame ending at the stack's top. R8 the runtime again.
+	a.Load(R8, R10, ncRT)
+	g.topCoreAt(R11, R8, coreRef)
 	a.Op(Test, R11, R11, true)
 	a.Jcc(CondE, failEarly)
 	a.Load(RSI, R11, off("closure.fn"))
@@ -609,10 +617,15 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	// below it its caller's, not an inlined callee's (LiveSkip) past the
 	// run's, and in a loop (its Loop) -- has the built-in's frame below
 	// its own (vm's jitInLoopBelow): one more.
+	// Its caller's Loop: the caller's frame's core, its frame ending at
+	// the level's window.
+	a.Load(RSI, RDI, abi.OffBase)
+	a.ShiftImm(Shl, RSI, 4, true)
+	a.AddMem(RSI, R8, offRtStack)
+	a.CmpMemImm8(RSI, coreNum, 0)
+	a.Jcc(CondE, depth)
 	a.Load(RSI, R9, off("jitState.ssaCtxs"))
 	a.LoadIdx(RSI, RSI, RCX, 8, -8)
-	a.CmpMemImm8(RSI, abi.OffLoop, 0)
-	a.Jcc(CondE, depth)
 	a.CmpMemImm8(RSI, abi.OffLive, abi.LiveSkip)
 	a.Jcc(CondNE, loopFrame)
 	a.Lea(RSI, RCX, -1)
@@ -759,9 +772,11 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Store8(RDI, ncTagBase, R10)
 	a.Load(R10, RDI, ncTagBase)
 	g.farBarrier = true
-	// The frame's closure, the level's.
+	// The frame's closure, the level's, which its entry by the bridge
+	// kept (abi's InWords).
 	a.Load(RDX, RDI, scr(sI))
-	a.Load(RCX, RDX, abi.OffClosure)
+	a.Load(RCX, RDX, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffLevelClosure)
 	a.Load(RSI, RDI, scr(sNF))
 	a.Lea(RAX, RSI, offFCl)
 	g.ptrTo()
@@ -792,7 +807,8 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Lea(RAX, RSI, offFArgs)
 	g.ptrTo()
 	a.Load(RDX, RDI, scr(sI))
-	a.Load(RDX, RDX, abi.OffClosure)
+	a.Load(RDX, RDX, abi.OffIn)
+	a.Load(RDX, RDX, abi.OffLevelClosure)
 	a.Load(RDX, RDX, offClCode)
 	a.AddMem(RDX, RDI, ncCCBase)
 	a.Load(RDX, RDX, offCCReg)
@@ -856,7 +872,9 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.ShiftImm(Shl, RCX, 4, true)
 	a.AddMem(RCX, R8, offRtStack)
 	a.Store(R10, ncRegs, RCX)
-	a.Load(RCX, RDI, abi.OffClosure)
+	// Its closure, which its entry by the bridge kept (abi's InWords).
+	a.Load(RCX, RDI, abi.OffIn)
+	a.Load(RCX, RCX, abi.OffLevelClosure)
 	a.Store(R10, ncCl, RCX)
 	a.Load(RCX, RCX, offClCode)
 	a.AddMem(RCX, R10, ncCCBase)
@@ -876,40 +894,84 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 // jitLevelGens is jitLevel's check that no level from the callee's of the
 // run's root context RAX to the level of context RCX is a generator's
 // resumption (vm's jitRegGensIn), failEarly where one is: where a link has
-// had a generator entry (jitState's regGens), each such level's context
-// is read -- a native call's whose closure is a generator function's, its
-// generator (GenObject) one whose closure that is (vm's jitGenLevel).
-// It uses R8, R11 and RSI.
+// had a generator entry (jitState's regGens), each such level's context is
+// read, from RCX down -- a native call's whose closure, its frame's core's
+// (abi.CoreAt), is a generator function's, its generator (GenObject) one
+// whose closure that is (vm's jitGenLevel). The levels' frames end where
+// the stack's top is, for RCX's, which runs on top, and at each level's
+// window for the one below it. It uses R8, R11 and RSI.
 func (g *nativeGen) jitLevelGens(failEarly Label) {
 	a := g.a
-	next, done := a.NewLabel(), a.NewLabel()
+	next, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadU8(R11, R9, off("jitState.regGens"))
 	a.Op(Test, R11, R11, false)
 	a.Jcc(CondE, done)
-	a.Lea(R8, RAX, 1)
+	// RSI the frame's end of the level of context R8, from RCX's down.
+	a.Load(R11, R10, ncRT)
+	a.Load(RSI, R11, offRtStackTop)
+	a.ShiftImm(Shl, RSI, 4, true)
+	a.AddMem(RSI, R11, offRtStack)
+	a.MovRR(R8, RCX)
 	a.Bind(next)
-	a.Op(Cmp, R8, RCX, true)
-	a.Jcc(CondG, done)
+	a.Op(Cmp, R8, RAX, true)
+	a.Jcc(CondLE, done)
 	a.Load(R11, R9, off("jitState.ssaCtxs"))
 	a.LoadIdx(R11, R11, R8, 8, 0)
-	a.Lea(R8, R8, 1)
+	a.CmpMemImm8(R11, abi.OffLive, abi.LiveCall)
+	a.Jcc(CondNE, skip)
+	// A generator function's level first, from its closure, before its
+	// context's GenObject is read as a generator: the word a resumption
+	// wrote, which a level of another function's finds as an earlier
+	// level of the context left it, a generator the collector may have
+	// freed (vm's jitGenLevel, in the same order).
+	a.Load(R11, RSI, coreRef)
+	a.Op(Test, R11, R11, true)
+	a.Jcc(CondE, skip)
+	a.Load(R11, R11, off("closure.fn"))
+	a.LoadU8(R11, R11, off("Function.Generator"))
+	a.Op(Test, R11, R11, false)
+	a.Jcc(CondE, skip)
+	a.Load(R11, R9, off("jitState.ssaCtxs"))
+	a.LoadIdx(R11, R11, R8, 8, 0)
+	a.CmpMemImm8(R11, abi.OffGenObject, 1)
+	a.Jcc(CondBE, skip)
+	a.Load(R11, R11, abi.OffGenObject)
+	a.Load(R11, R11, off("generator.cl"))
+	a.CmpMem(R11, RSI, coreRef, true)
+	a.Jcc(CondE, failEarly)
+	a.Bind(skip)
+	// The level below's frame ends at this one's window, where this one
+	// is a native call's; an inlined callee's context (abi.LiveSkip)
+	// moves nothing.
+	a.Load(R11, R9, off("jitState.ssaCtxs"))
+	a.LoadIdx(R11, R11, R8, 8, 0)
+	a.Lea(R8, R8, -1)
 	a.CmpMemImm8(R11, abi.OffLive, abi.LiveCall)
 	a.Jcc(CondNE, next)
-	a.Load(RSI, R11, abi.OffClosure)
-	a.Op(Test, RSI, RSI, true)
-	a.Jcc(CondE, next)
-	a.Load(RSI, RSI, off("closure.fn"))
-	a.LoadU8(RSI, RSI, off("Function.Generator"))
-	a.Op(Test, RSI, RSI, false)
-	a.Jcc(CondE, next)
-	a.CmpMemImm8(R11, abi.OffGenObject, 1)
-	a.Jcc(CondBE, next)
-	a.Load(RSI, R11, abi.OffGenObject)
-	a.Load(RSI, RSI, off("generator.cl"))
-	a.CmpMem(RSI, R11, abi.OffClosure, true)
-	a.Jcc(CondE, failEarly)
+	a.Load(RSI, R11, abi.OffBase)
+	a.ShiftImm(Shl, RSI, 4, true)
+	a.Load(R11, R10, ncRT)
+	a.AddMem(RSI, R11, offRtStack)
 	a.Jmp(next)
 	a.Bind(done)
+}
+
+// coreNum and coreRef are the displacements of a level's core's words --
+// its Loop and its closure (abi.LevelLoop, LevelClosure) -- from its
+// frame's end: the slot below its frame records' two (abi.CoreDisp).
+const (
+	coreNum = -3 * 16
+	coreRef = -3*16 + 8
+)
+
+// topCoreAt loads into r the core word at disp of the level that runs on
+// top, its frame ending at the stack's top, rt the runtime.
+func (g *nativeGen) topCoreAt(r, rt Reg, disp int32) {
+	a := g.a
+	a.Load(r, rt, offRtStackTop)
+	a.ShiftImm(Shl, r, 4, true)
+	a.AddMem(r, rt, offRtStack)
+	a.Load(r, r, disp)
 }
 
 // jitUnlevel puts back what jitLevel took, RDI the level's context: its

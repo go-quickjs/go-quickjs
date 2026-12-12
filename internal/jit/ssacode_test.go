@@ -1242,7 +1242,10 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	frame := make([]testValue, len(slots), max(len(slots), f.Locals+c.mc.FramePast+c.mc.RecordRoom)+1)
 	// Captured bindings live in cells, and the receiver in the context;
 	// their numbers' entries in the frame are poison.
-	ctx := &abi.Context{}
+	// The level's words besides the context, which every exit to Go
+	// writes the header's copy in (abi.HeaderKept), as the VM gives each
+	// context.
+	ctx := &abi.Context{In: new(abi.InWords)}
 	ctx.SetConsts(&testEncoding)
 	this := (*testValue)(unsafe.Pointer(&ctx.This))
 	// A register program's scratch slots, the last Scratch of its Locals,
@@ -1297,7 +1300,11 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	ctx.Stack = unsafe.Add(unsafe.Pointer(unsafe.SliceData(frame)), f.Locals*16)
 	ctx.StackBase, ctx.StackEnd, ctx.Bounds = unsafe.Pointer(unsafe.SliceData(frame)), uint64(len(frame)+1024), &abi.Bounds{LevelLimit: 64}
 	if len(cells) > 0 {
-		ctx.Upvalues = unsafe.Pointer(&cells[0])
+		// The captured bindings' cells, in the frame's header, where the
+		// code lays it (abi.LevelUpvalues).
+		if p := abi.HeaderWord(ctx.Stack, c.mc.Frame, abi.LevelUpvalues); p != nil {
+			*(*unsafe.Pointer)(unsafe.Pointer(p)) = unsafe.Pointer(&cells[0])
+		}
 	}
 	if len(nh.objects) > 4 {
 		ctx.Global, ctx.LexNames = unsafe.Pointer(&nh.objects[4]), unsafe.Pointer(&nh.lexNames)
@@ -2111,9 +2118,11 @@ func BenchmarkSSARoundTrip(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer c.code.Close()
-			frame := make([]testValue, locals)
+			// The frame past its locals: its header, which the exit
+			// keeps, and its record (mir's Code.FramePast, RecordRoom).
+			frame := make([]testValue, locals+c.mc.FramePast+c.mc.RecordRoom)
 			counter := 1 << 62
-			ctx := &abi.Context{Locals: unsafe.Pointer(&frame[0]), BackEdges: &counter}
+			ctx := &abi.Context{Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[locals]), BackEdges: &counter, In: new(abi.InWords)}
 			ctx.SetConsts(&testEncoding)
 			b.ReportAllocs()
 			b.ResetTimer()

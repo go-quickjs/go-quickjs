@@ -66,7 +66,20 @@ Go finds an optimized caller's level from its callee's record: the
 code the continuation lies in, the call's state by the continuation's
 offset there, and the caller's window and operands from the record's
 words (internal/jit/README.md, "The frame record").
-An optimized level's closure is its context's; Go reads a record's
+An optimized level's frame, from its window:
+
+```
+registers | scratch | operands ... | homes | spill slots | keep cells | header | core [Loop|Closure] | record (2) | callee's window
+```
+
+The core, three slots below the frame's end, is where the handlers read a
+level's closure and loop without its code (internal/jit/README.md, "The
+level's header and the frame's layout"). The frame's end is the stack's
+top while the level runs on top -- its entries put it there, and Go puts
+it back there wherever it has the code go on, a call of Go's return
+among them (`jitLevelTop`) -- and its native callee's window while one
+runs.
+An optimized level's closure is its frame's header's; Go reads a record's
 closure and call words only where the handlers wrote it. Every return
 is one return, the handlers' and optimized code's alike: the record
 popped -- the continuation and the caller's window read from it, the

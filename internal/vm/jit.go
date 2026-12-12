@@ -256,6 +256,11 @@ type jitTestConfig struct {
 	// name each level as the contexts do (jitRegWalk): the package's
 	// tests' runtimes'. at says where (jitWalkGoCall, ...).
 	walkCheck func(r *Runtime, at int)
+	// topCheck, if set, is called as native code calls Go (jitHostCall),
+	// with the calling level's context: to check that its frame ends at
+	// the stack's top, where the handlers find its core: the package's
+	// tests' runtimes'.
+	topCheck func(r *Runtime, ctx *abi.Context)
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps
@@ -266,6 +271,9 @@ type jitTestConfig struct {
 	// loop is compiled at a later check that finds it still there
 	// (jitRegLoop).
 	osrAtCompile bool
+	// layoutStrict has a compile refused for a word its frame's layout did
+	// not lay (mir.ErrLayout) panic: the package's tests' runtimes'.
+	layoutStrict bool
 	// selfStrict has a context's Code that names no entry of its
 	// function's panic (jitRegCodeNamed): the package's tests' runtimes'.
 	selfStrict bool

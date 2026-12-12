@@ -146,7 +146,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			// (ssa.InlineSite's Forward).
 			called = r.stack[cwb+int(w.B())]
 		}
-		if loop := s.ssaCtxs[idx].Loop; k == 0 && loop != 0 {
+		if loop := r.jitHeaderWord(s.ssaCtxs[idx], abi.LevelLoop); k == 0 && loop != 0 {
 			// A loop's callback inlined in it: the loop's callback slot
 			// (jitRegLoopFinish's), which Go goes on calling.
 			called = r.stack[jitRegSlotIndex(owner.p, wb, owner.p.Locals+int(loop&0xffffffff)-1)+1]
@@ -178,7 +178,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	// A loop's callback inlined in it (abi.Context's Loop): the loop's
 	// slots, its array, callback and thisArg (jitRegLoopFinish's), and
 	// whether the built-in's frame was made below the callback's.
-	loop, loopSlots, loopFrame := s.ssaCtxs[idx].Loop, 0, false
+	loop, loopSlots, loopFrame := r.jitHeaderWord(s.ssaCtxs[idx], abi.LevelLoop), 0, false
 	if loop != 0 {
 		loopSlots = jitRegSlotIndex(owner.p, wb, owner.p.Locals+int(loop&0xffffffff)-1)
 	}

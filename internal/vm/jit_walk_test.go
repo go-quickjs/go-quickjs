@@ -42,12 +42,26 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 	if s == nil {
 		return n, nil
 	}
+	// A frame given to another function's code by a call in tail position
+	// has that function in its window's register 0, which the call's
+	// native code writes there (jitRegTailTo, mir's windowTailJump).
+	for i := range s.regRuns {
+		run := &s.regRuns[i]
+		if f := run.f; f != nil && f.callee != nil && run.given && run.wb < len(r.stack) {
+			if v := r.stack[run.wb]; !v.IsObject() || v.Object() != f.callee {
+				return n, fmt.Errorf("run %d (%s, given): register 0 of its window is not its frame's function", i, f.cl.fn.Name)
+			}
+		}
+	}
 	for i, c := range s.ssaCtxs {
-		if c.Live != abi.LiveCall || c.Closure == nil {
+		if c.Live != abi.LiveCall {
+			continue
+		}
+		cl := r.jitCtxClosure(c)
+		if cl == nil {
 			continue
 		}
 		n.levels++
-		cl := (*closure)(c.Closure)
 		j := s.callerCtxOf(i)
 		if cl.fn.Generator {
 			// No record below a generator's registers, its own values:
@@ -97,17 +111,63 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		if want != w.e {
 			return n, fmt.Errorf("context %d (%s): record's continuation in code of entry %p; caller context %d runs %p", i, cl.fn.Name, w.e, j, want)
 		}
+		// Its window at its caller's frame's end, where the handlers find
+		// the caller's core (abi.CoreAt).
+		if end := jitFrameEndForTest(r, caller, want); int(c.Base) != end {
+			return n, fmt.Errorf("context %d (%s): window at %d; caller context %d's frame ends at %d", i, cl.fn.Name, c.Base, j, end)
+		}
 	}
 	return n, nil
 }
 
+// jitTopEndCheck checks, as native code calls Go, that the level that
+// calls, in context c, has its frame end at the stack's top, where the
+// handlers find its core (abi.CoreAt) and its next native callee's window
+// starts: a native call's level, or a run's own.
+func jitTopEndCheck(r *Runtime, c *abi.Context) error {
+	s := r.jit
+	var e *jitRegEntry
+	switch idx := int(c.Level); {
+	case c.Live == abi.LiveCall:
+		if cl := r.jitCtxClosure(c); cl == nil || cl.fn.Generator {
+			// A generator's registers are its own values.
+			return nil
+		}
+		e = r.jitRegCodeNamed(c)
+	case c.Live == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == c:
+		e = s.regRuns[idx].e
+	}
+	if e == nil || e.code == nil || jitGoInline(c) {
+		return nil
+	}
+	if end := jitFrameEndForTest(r, c, e); r.stackTop != end {
+		return fmt.Errorf("context %d: the stack's top at %d, its frame's end at %d", c.Level, r.stackTop, end)
+	}
+	return nil
+}
+
+// jitFrameEndForTest is jitLevelTop where c names its operands' first,
+// -1 where it names none.
+func jitFrameEndForTest(r *Runtime, c *abi.Context, e *jitRegEntry) int {
+	if e == nil || c.Stack == nil {
+		return -1
+	}
+	return r.jitLevelTop(c, e)
+}
+
 // The package's tests' runtimes check the walk wherever Go reads the
-// levels of native calls (jitTestConfig's walkCheck).
+// levels of native calls (jitTestConfig's walkCheck), and the calling
+// level's frame's end at each call of Go (topCheck).
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) {
 		c.jit.walkCheck = func(r *Runtime, _ int) {
 			if _, err := jitWalkCheck(r); err != nil {
 				panic("vm: the frame records and the contexts differ: " + err.Error())
+			}
+		}
+		c.jit.topCheck = func(r *Runtime, ctx *abi.Context) {
+			if err := jitTopEndCheck(r, ctx); err != nil {
+				panic("vm: a level calls Go off the stack's top: " + err.Error())
 			}
 		}
 	})

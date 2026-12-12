@@ -815,7 +815,7 @@ func (r *Runtime) jitRegCtxEntry(ctx *abi.Context) *jitRegEntry {
 		}
 		return nil
 	}
-	cl := (*closure)(ctx.Closure)
+	cl := r.jitCtxClosure(ctx)
 	if cl == nil || cl.reg == nil {
 		return nil
 	}

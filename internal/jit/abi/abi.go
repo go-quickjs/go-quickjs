@@ -440,10 +440,10 @@ type Context struct {
 	// slot is an Encoding.ValueSize-byte VM value.
 	Locals unsafe.Pointer
 	Stack  unsafe.Pointer
-	// Upvalues is the function's first captured binding's cell: an array of
-	// pointers to cells, each holding at Encoding.UpvalueSlot a pointer to
-	// the binding's value. Native code only reads them.
-	Upvalues unsafe.Pointer
+	// The room Upvalues had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go.
+	_ uint64
 	// ExitKind is the exit record's kind, which every exit writes; the rest
 	// of the record is past the constants.
 	ExitKind uint64
@@ -518,9 +518,12 @@ type Context struct {
 	// back-edge decrements; at zero or below native code polls.
 	BackEdges *int
 	Live      uint64
-	Closure   unsafe.Pointer
-	Base      uint64
-	Level     uint64
+	// The room Closure had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go.
+	_     uint64
+	Base  uint64
+	Level uint64
 	// Code names the code a native call runs in the context, while Live
 	// is LiveCall: the word the compile was given for it (ssa.Func's
 	// Self), which the code's every entry that makes a native call's
@@ -529,7 +532,8 @@ type Context struct {
 	// a level's code here rather than asking its function for its code
 	// now. The VM's id of the code, a small number stored as an
 	// immediate; 0 where Go is to run the callee (ExitEnter). Read only
-	// while Live is LiveCall.
+	// while Live is LiveCall. CodeKept marks it while the level's header
+	// is kept apart from its frame (HeaderKept): CodeID is the id alone.
 	Code       uint64
 	Bounds     *Bounds
 	StackBase  unsafe.Pointer
@@ -604,17 +608,21 @@ type Context struct {
 	// native code for native callers to call (ExitEnter), which its
 	// caller's code keeps alive.
 	EnterCallee uintptr
-	// CallCallee, CallClosure and CallUpvalues are the function object a
-	// native call that checks its function (ssa.CallSite's ByCode) found,
-	// its closure and its captured bindings' first cell: what the call
-	// gives its callee's context, kept here between its checks and its
-	// frame, while the callee's operands keep the object alive.
-	CallCallee, CallClosure, CallUpvalues uintptr
-	// CallTarget is which of a native call's functions its checks found,
-	// by its index among them, which its frame is made for: past them, a
-	// function none of them is, which the call makes through its link
-	// (CallLink), from the hint table (Hints).
-	CallTarget uint64
+	// The room CallCallee had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go. CallClosure and CallUpvalues are the closure and the
+	// captured bindings' first cell of the function a native call that
+	// checks its function (ssa.CallSite's ByCode) found (LevelCallCallee):
+	// what the call gives its callee's context, kept here between its
+	// checks and its frame, while the callee's operands keep the object
+	// alive.
+	_                         uint64
+	CallClosure, CallUpvalues uintptr
+	// ExitBack is where an exit's code goes on once the code's routine
+	// that keeps the level's header (mir's keepHeader) has: in the room
+	// CallTarget had, the level's header word now in its frame, so that no
+	// offset past it moves.
+	ExitBack uintptr
 	// CallLink is the link of the function a generic call found
 	// (Encoding's Link fields), kept between its checks and its frame.
 	CallLink uintptr
@@ -635,31 +643,22 @@ type Context struct {
 	// to with the value's address, 0 for none found.
 	ProbeKey, ProbeHash uint64
 	ProbeBack           uintptr
-	// Open counts what closures captured of the frame's locals and is not
-	// closed yet, which Go keeps, the frame's or, for a native callee's,
-	// its context's: a scope's end, and a return, call Go to close them
-	// only where one is (ssa.GoClose). A native call clears it for its
-	// callee.
-	Open uint64
-	// Loop says a loop native code makes of a built-in's call -- a forEach
-	// (ssa.ForEachSite) -- is under way in the frame: its kind<<32 |
-	// 1 plus the offset of its slots past the frame's operands' first (the
-	// VM's f.base), where Go finds what it goes on from at an exit; or 0.
-	// Code with such loops clears it at its entries.
-	Loop uint64
-	// Cells is, for code whose captured locals are in cells of their own
-	// (ir.Program's Cells), the first of them, in their locals' order: an
-	// array of pointers to cells as Upvalues is, which Go makes at the
-	// code's entry (ssa.GoCells) and a native call clears for its callee.
-	// Native code only reads them.
-	Cells unsafe.Pointer
-	// CellsKept, nonzero, says something may hold Cells' cells past the
-	// code's return, where they would otherwise go back to their pool as
-	// it returns natively (ssa.Func's CellsKept): a closure native code
-	// made of them, or Go, which had them -- the cells made, a closure, an
-	// operation on the frame, the frame made of them. Native code clears it
-	// where it takes the cells from their pool.
-	CellsKept uint64
+	// The room Open had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go.
+	_ uint64
+	// The room Loop had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go.
+	_ uint64
+	// The room Cells had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go.
+	_ uint64
+	// The room CellsKept had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go.
+	_ uint64
 	// The room the level's spill slots had, which are its frame's now
 	// (mir's spillDisp): kept so that the contexts keep the stride a
 	// native recursion's levels are apart by (the VM's jitContextStride),
@@ -807,13 +806,12 @@ type Context struct {
 	// function table of typed code calls (ssa's OpTableCallee), which the
 	// call's checks read (ssa.CallSite's Table).
 	CallTable uintptr
-	// AwaitJob is 1 where the frame Go entered the code with is an async
-	// function's its await's job resumed, 0 otherwise: Go sets it before
-	// every run of an async function's code, the only code that reads it
-	// (ssa.OpAwaitReady). JobHead and JobCount are the VM's job queue's
-	// next job's index and its length, which no job is queued while they
-	// are equal.
-	AwaitJob uint64
+	// The room AwaitJob had, the level's header word now in its frame
+	// (LevelWord), kept so that no offset past it moves until the
+	// contexts go.
+	_ uint64
+	// JobHead and JobCount are the VM's job queue's next job's index and
+	// its length, which no job is queued while they are equal.
 	JobHead  *int
 	JobCount *int
 	// Region is, where the VM's runs may call a callee with no optimized
@@ -897,7 +895,66 @@ type InWords struct {
 	// keeps them; whether it is a construction; and whether a call it made
 	// by the handlers made it a frame of theirs (jitLevel's levelFrame).
 	LevelKept, LevelCtor, LevelFramed uintptr
+	// LevelClosure is the closure of that level, which its end reads
+	// (levelEnd): its frame's header holds it too, where the level's end
+	// no longer finds it.
+	LevelClosure uintptr
+	// Kept is the level's header words as whatever expanded its frame --
+	// an exit of its code, ApplyExit, ExpandCall -- found them, read
+	// before it laid the interpreter's frame over them (KeptDisp, Go's
+	// jit.KeepHeader).
+	Kept HeaderKept
 }
+
+// HeaderKept is a level's header words kept apart from its frame (InWords'
+// Kept): each word w at KeptDisp(w) past the InWords, the pointer words
+// where the collector sees them. Valid says they were kept, of the level
+// whose window was at Locals and whose code was Code (Context's Locals
+// and Code then, Code marked CodeKept in both), whose frame a native call
+// entered with its parameters alone: they are its header while the
+// context names that level and its frame is expanded (the VM's
+// jitExpanded), until native code goes on in the level, which Go has
+// it do with the header put back in its frame, or enters the context
+// anew.
+type HeaderKept struct {
+	Refs   [NumLevelWords]unsafe.Pointer
+	Nums   [NumLevelWords]uint64
+	Valid  uint64
+	Locals uintptr
+	Code   uint64
+}
+
+// CodeKept, in a context's Code, says the level's header has been kept
+// apart from its frame (HeaderKept) since native code last entered the
+// context: whatever keeps the header sets it, in the context and in the
+// copy, and the next entry of native code in the context, which stores
+// its code's id, clears it. A copy whose Code is not the context's is
+// then no level's header: a level whose frame an exit expanded, and which
+// Go finished or unwound, does not leave its copy to answer for the frame
+// of the next native call made at the same window to the same code.
+const CodeKept = 1 << 63
+
+// CodeID is the id of the code c names (Code), without CodeKept.
+func (c *Context) CodeID() uint64 { return c.Code &^ CodeKept }
+
+// KeptDisp is the displacement past a level's InWords of its kept header
+// word w (HeaderKept), the one layout the exits' copy (mir's keepHeader)
+// and Go's (jit.KeepHeader) write and Go reads.
+func KeptDisp(w LevelWord) int32 {
+	base := int32(unsafe.Offsetof(InWords{}.Kept))
+	if w.Ref() {
+		return base + int32(unsafe.Offsetof(HeaderKept{}.Refs)) + int32(w)*8
+	}
+	return base + int32(unsafe.Offsetof(HeaderKept{}.Nums)) + int32(w)*8
+}
+
+// OffKeptValid, OffKeptLocals and OffKeptCode are the displacements past
+// a level's InWords of its kept header's Valid, Locals and Code.
+var (
+	OffKeptValid  = int32(unsafe.Offsetof(InWords{}.Kept)) + int32(unsafe.Offsetof(HeaderKept{}.Valid))
+	OffKeptLocals = int32(unsafe.Offsetof(InWords{}.Kept)) + int32(unsafe.Offsetof(HeaderKept{}.Locals))
+	OffKeptCode   = int32(unsafe.Offsetof(InWords{}.Kept)) + int32(unsafe.Offsetof(HeaderKept{}.Code))
+)
 
 // KeepAt is the keep cell of the level's frame at slot past its operands'
 // first (GoCallState's Keep, Context's GoKeep, ExitFrame's KeepBase): where
@@ -1055,6 +1112,10 @@ type GoCallState struct {
 	// finds no site. Set by the VM as the code is placed (jitWireInSeen);
 	// nil for any other call, and until then, which jitIn answers no.
 	JITInSeen *JITInSeen
+	// Frame is the frame's layout (ExitFrame), which the code's
+	// descriptions share: where a captured binding's cells are (its
+	// header's Upvalues). Last, so that no offset native code reads moves.
+	Frame *ExitFrame
 }
 
 // JITInSeen is a call site's functions Go has made its calls of, for the
@@ -1320,7 +1381,11 @@ type ExitFrame struct {
 	// layRegHomes): an exit reads such a register there, and writes it
 	// to the window, where the interpreter's frame has it.
 	RegHomes []int32
-	Enc      *Encoding
+	// Header is, by LevelWord, the slot past the operands' first that
+	// holds the level's word, or -1 where the code keeps none: Go reads
+	// and writes a level's header words there (Context's HeaderAt).
+	Header [NumLevelWords]int32
+	Enc    *Encoding
 	// Kinds is, for typed code, its slots' kinds (ir's SlotValue,
 	// SlotI32, SlotF64): a raw slot is written raw -- an int32's bits in
 	// its number word's low half, a float64's bits -- its pointer word
@@ -1335,6 +1400,108 @@ type ExitFrame struct {
 	// descriptions lists each one's (v8bench's -jitcode).
 	Inlines []ExitInline `json:"-"`
 }
+
+// LevelWord names a word of a level's header, which a level's code keeps
+// in its frame, past its keep cells (internal/jit/README.md, "The
+// frame"). LevelClosure and LevelLoop are its core, the slot below the
+// frame's last two, which its native calls' frame records take: three
+// slots below the frame's end in every code, where generic code -- the
+// handlers, Go's walk -- finds them without the level's code (CoreAt); the
+// rest at the code's constants (ExitFrame's Header), each only where the
+// code uses it.
+type LevelWord int
+
+const (
+	// LevelClosure is the level's closure, the core slot's pointer word.
+	LevelClosure LevelWord = iota
+	// LevelLoop says a loop native code makes of a built-in's call -- a
+	// forEach (ssa.ForEachSite) -- is under way in the frame: its kind<<32
+	// | 1 plus the offset of its slots past the frame's operands' first
+	// (the VM's f.base), where Go finds what it goes on from at an exit;
+	// or 0. The core slot's number word; code with such loops clears it
+	// at its entries.
+	LevelLoop
+	// LevelUpvalues is the function's first captured binding's cell: an
+	// array of pointers to cells, each holding at Encoding.UpvalueSlot a
+	// pointer to the binding's value, a pointer word. Native code only
+	// reads them.
+	LevelUpvalues
+	// LevelOpen counts what closures captured of the frame's locals and
+	// is not closed yet, which Go keeps: a scope's end, and a return,
+	// call Go to close them only where one is (ssa.GoClose).
+	// LevelUpvalues' slot's number word.
+	LevelOpen
+	// LevelCells is, for code whose captured locals are in cells of their
+	// own (ir.Program's Cells), the first of them, in their locals' order:
+	// an array of pointers to cells as LevelUpvalues is, which Go makes at
+	// the code's entry (ssa.GoCells), a pointer word. Native code only
+	// reads them.
+	LevelCells
+	// LevelCellsKept, nonzero, says something may hold LevelCells' cells
+	// past the code's return, where they would otherwise go back to their
+	// pool as it returns natively (ssa.Func's CellsKept). LevelCells'
+	// slot's number word.
+	LevelCellsKept
+	// LevelCallTarget is which of a native call's functions its checks
+	// found, by its index among them, which its frame is made for: past
+	// them, a function none of them is, which the call makes through its
+	// link (CallLink), from the hint table (Hints). A number word.
+	LevelCallTarget
+	// LevelCallCallee is the function object a native call that checks
+	// its function (ssa.CallSite's ByCode) found, its address in a number
+	// word, which the callee's operands keep alive.
+	LevelCallCallee
+	// LevelAwaitJob is 1 where the frame Go entered an async function's
+	// code with is its await's job resumed, 0 otherwise: Go sets it
+	// before every run of such code, the only code that reads it
+	// (ssa.OpAwaitReady). A number word.
+	LevelAwaitJob
+	// NumLevelWords counts the words.
+	NumLevelWords
+)
+
+// Ref reports whether w is a pointer word of its slot.
+func (w LevelWord) Ref() bool {
+	return w == LevelClosure || w == LevelUpvalues || w == LevelCells
+}
+
+// HeaderAt is the address of the level's header word w, whose code's
+// frame layout is f, in the frame whose operands' first is c's Stack; nil
+// where the code keeps no such word.
+func (c *Context) HeaderAt(f *ExitFrame, w LevelWord) *uint64 {
+	return HeaderWord(c.Stack, f, w)
+}
+
+// HeaderWord is the address of the header word w of the level whose code's
+// frame layout is f and whose operands' first is at stack; nil where the
+// code keeps no such word.
+func HeaderWord(stack unsafe.Pointer, f *ExitFrame, w LevelWord) *uint64 {
+	slot := f.Header[w]
+	if slot < 0 || stack == nil {
+		return nil
+	}
+	off := uintptr(f.Enc.NumOffset)
+	if w.Ref() {
+		off = uintptr(f.Enc.RefOffset)
+	}
+	return (*uint64)(unsafe.Add(stack, uintptr(slot)*uintptr(f.Enc.ValueSize)+off))
+}
+
+// CoreAt is the address of the core word w (LevelClosure or LevelLoop) of
+// the level whose frame ends at end -- the stack's top while it runs on
+// top, its native callee's window while one runs: the slot below the
+// frame's last two, which its native calls' frame records take.
+func CoreAt(end unsafe.Pointer, enc *Encoding, w LevelWord) *uint64 {
+	off := uintptr(enc.NumOffset)
+	if w.Ref() {
+		off = uintptr(enc.RefOffset)
+	}
+	return (*uint64)(unsafe.Add(end, -3*int(enc.ValueSize)+int(off)))
+}
+
+// CoreDisp is the displacement of the core slot from the frame's end: the
+// slot below the frame record's two.
+func CoreDisp(enc *Encoding) int32 { return -3 * enc.ValueSize }
 
 // ExitSlot is a slot an exit writes: its value's number word, from Value;
 // and its pointer word -- from Shadow, the source the value's reference
@@ -1517,7 +1684,6 @@ var (
 	OffLocals    = int32(unsafe.Offsetof(Context{}.Locals))
 	OffStack     = int32(unsafe.Offsetof(Context{}.Stack))
 	OffBackEdges = int32(unsafe.Offsetof(Context{}.BackEdges))
-	OffUpvalues  = int32(unsafe.Offsetof(Context{}.Upvalues))
 	OffConsts    = int32(unsafe.Offsetof(Context{}.Consts))
 	OffThis      = int32(unsafe.Offsetof(Context{}.This))
 	OffGlobal    = int32(unsafe.Offsetof(Context{}.Global))
@@ -1547,14 +1713,12 @@ var (
 	OffReturnTo    = int32(unsafe.Offsetof(Context{}.ReturnTo))
 	OffRetValue    = int32(unsafe.Offsetof(Context{}.RetValue))
 	OffLive        = int32(unsafe.Offsetof(Context{}.Live))
-	OffClosure     = int32(unsafe.Offsetof(Context{}.Closure))
 	OffBase        = int32(unsafe.Offsetof(Context{}.Base))
 	OffLevel       = int32(unsafe.Offsetof(Context{}.Level))
 	OffCode        = int32(unsafe.Offsetof(Context{}.Code))
 	OffBounds      = int32(unsafe.Offsetof(Context{}.Bounds))
 	OffTailFrame   = int32(unsafe.Offsetof(Context{}.TailFrame))
 	OffFrameThis   = int32(unsafe.Offsetof(Context{}.FrameThis))
-	OffAwaitJob    = int32(unsafe.Offsetof(Context{}.AwaitJob))
 	OffJobHead     = int32(unsafe.Offsetof(Context{}.JobHead))
 	OffJobCount    = int32(unsafe.Offsetof(Context{}.JobCount))
 	OffStackBase   = int32(unsafe.Offsetof(Context{}.StackBase))
@@ -1573,14 +1737,8 @@ var (
 	OffXRegs    = int32(unsafe.Offsetof(Context{}.XRegs))
 
 	OffInlineClosure = int32(unsafe.Offsetof(Context{}.InlineClosure))
-	OffCallCallee    = int32(unsafe.Offsetof(Context{}.CallCallee))
 	OffCallClosure   = int32(unsafe.Offsetof(Context{}.CallClosure))
 	OffCallUpvalues  = int32(unsafe.Offsetof(Context{}.CallUpvalues))
-	OffOpen          = int32(unsafe.Offsetof(Context{}.Open))
-	OffLoop          = int32(unsafe.Offsetof(Context{}.Loop))
-	OffCells         = int32(unsafe.Offsetof(Context{}.Cells))
-	OffCellsKept     = int32(unsafe.Offsetof(Context{}.CellsKept))
-	OffCallTarget    = int32(unsafe.Offsetof(Context{}.CallTarget))
 	OffCallLink      = int32(unsafe.Offsetof(Context{}.CallLink))
 	OffCallTable     = int32(unsafe.Offsetof(Context{}.CallTable))
 	OffCallThis      = int32(unsafe.Offsetof(Context{}.CallThis))
@@ -1616,31 +1774,33 @@ var (
 	OffRegion    = int32(unsafe.Offsetof(Context{}.Region))
 	OffLevelAt   = int32(unsafe.Offsetof(Context{}.LevelAt))
 	OffIn        = int32(unsafe.Offsetof(Context{}.In))
+	OffExitBack  = int32(unsafe.Offsetof(Context{}.ExitBack))
 	// The In words' offsets in InWords.
-	OffLevelArg    = int32(unsafe.Offsetof(InWords{}.LevelArg))
-	OffInNC        = int32(unsafe.Offsetof(InWords{}.InNC))
-	OffInPrevNL    = int32(unsafe.Offsetof(InWords{}.InPrevNL))
-	OffInPrevL     = int32(unsafe.Offsetof(InWords{}.InPrevL))
-	OffInDepth0    = int32(unsafe.Offsetof(InWords{}.InDepth0))
-	OffInDepth     = int32(unsafe.Offsetof(InWords{}.InDepth))
-	OffInLazy0     = int32(unsafe.Offsetof(InWords{}.InLazy0))
-	OffInTop0      = int32(unsafe.Offsetof(InWords{}.InTop0))
-	OffInBaseTop   = int32(unsafe.Offsetof(InWords{}.InBaseTop))
-	OffInJitCtx    = int32(unsafe.Offsetof(InWords{}.InJitCtx))
-	OffInShared    = int32(unsafe.Offsetof(InWords{}.InShared))
-	OffInRunAt     = int32(unsafe.Offsetof(InWords{}.InRunAt))
-	OffInLive      = int32(unsafe.Offsetof(InWords{}.InLive))
-	OffInCmpSt     = int32(unsafe.Offsetof(InWords{}.InCmpSt))
-	OffInCmpStage  = int32(unsafe.Offsetof(InWords{}.InCmpStage))
-	OffInFramed    = int32(unsafe.Offsetof(InWords{}.InFramed))
-	OffLevelKept   = int32(unsafe.Offsetof(InWords{}.LevelKept))
-	OffLevelCtor   = int32(unsafe.Offsetof(InWords{}.LevelCtor))
-	OffLevelFramed = int32(unsafe.Offsetof(InWords{}.LevelFramed))
-	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
-	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
-	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))
-	OffGenCursor   = int32(unsafe.Offsetof(Context{}.GenCursor))
-	OffGenEntry    = int32(unsafe.Offsetof(Context{}.GenEntry))
+	OffLevelArg     = int32(unsafe.Offsetof(InWords{}.LevelArg))
+	OffInNC         = int32(unsafe.Offsetof(InWords{}.InNC))
+	OffInPrevNL     = int32(unsafe.Offsetof(InWords{}.InPrevNL))
+	OffInPrevL      = int32(unsafe.Offsetof(InWords{}.InPrevL))
+	OffInDepth0     = int32(unsafe.Offsetof(InWords{}.InDepth0))
+	OffInDepth      = int32(unsafe.Offsetof(InWords{}.InDepth))
+	OffInLazy0      = int32(unsafe.Offsetof(InWords{}.InLazy0))
+	OffInTop0       = int32(unsafe.Offsetof(InWords{}.InTop0))
+	OffInBaseTop    = int32(unsafe.Offsetof(InWords{}.InBaseTop))
+	OffInJitCtx     = int32(unsafe.Offsetof(InWords{}.InJitCtx))
+	OffInShared     = int32(unsafe.Offsetof(InWords{}.InShared))
+	OffInRunAt      = int32(unsafe.Offsetof(InWords{}.InRunAt))
+	OffInLive       = int32(unsafe.Offsetof(InWords{}.InLive))
+	OffInCmpSt      = int32(unsafe.Offsetof(InWords{}.InCmpSt))
+	OffInCmpStage   = int32(unsafe.Offsetof(InWords{}.InCmpStage))
+	OffInFramed     = int32(unsafe.Offsetof(InWords{}.InFramed))
+	OffLevelKept    = int32(unsafe.Offsetof(InWords{}.LevelKept))
+	OffLevelCtor    = int32(unsafe.Offsetof(InWords{}.LevelCtor))
+	OffLevelClosure = int32(unsafe.Offsetof(InWords{}.LevelClosure))
+	OffLevelFramed  = int32(unsafe.Offsetof(InWords{}.LevelFramed))
+	OffNumberSlots  = int32(unsafe.Offsetof(Context{}.NumberSlots))
+	OffNumberBack   = int32(unsafe.Offsetof(Context{}.NumberBack))
+	OffNumberTemps  = int32(unsafe.Offsetof(Context{}.NumberTemps))
+	OffGenCursor    = int32(unsafe.Offsetof(Context{}.GenCursor))
+	OffGenEntry     = int32(unsafe.Offsetof(Context{}.GenEntry))
 
 	OffArgc = int32(unsafe.Offsetof(Context{}.Argc))
 	OffArgs = int32(unsafe.Offsetof(Context{}.Args))

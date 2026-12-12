@@ -210,7 +210,7 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 		run := r.jit.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else {
-		cl = (*closure)(ctx.Closure)
+		cl = r.jitCtxClosure(ctx)
 		if cl != nil {
 			c = cl.reg
 			if cc := cl.closureCode; cc != nil {

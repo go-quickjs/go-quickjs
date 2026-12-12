@@ -212,7 +212,7 @@ func jitReuseSiteOf[_ any](r *Runtime, ctx *abi.Context, at uint32) *execReuseSi
 		if idx < len(s.regRuns) && s.regRuns[idx].f != nil {
 			c = s.regRuns[idx].c
 		}
-	} else if cl := (*closure)(ctx.Closure); cl != nil {
+	} else if cl := r.jitCtxClosure(ctx); cl != nil {
 		c = cl.reg
 	}
 	if c == nil || !jitReuseOwn[struct{}](c) {

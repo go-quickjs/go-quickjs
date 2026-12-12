@@ -28,6 +28,37 @@ func ApplyExit(ctx *abi.Context) (refs int) {
 	return s.Apply(ctx, nil)
 }
 
+// KeepHeader keeps the header words of the level whose context is ctx,
+// whose operands' first is stack and whose code's frame layout is f, in
+// its InWords (abi.HeaderKept), before Go writes the interpreter's frame
+// -- past every register, where a native call entered the frame with its
+// parameters alone, and the inlined frames' past its operands -- over the
+// region past its values: ApplyExit's, ExpandCall's; an exit of the code
+// keeps them itself, by the same layout (mir's keepHeader). Go reads them
+// there from then on (the VM's jitExpanded).
+func KeepHeader(ctx *abi.Context, stack unsafe.Pointer, f *abi.ExitFrame) {
+	if ctx.In == nil || f == nil {
+		return
+	}
+	k := &ctx.In.Kept
+	for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
+		p := abi.HeaderWord(stack, f, w)
+		switch {
+		case p == nil:
+		case w.Ref():
+			k.Refs[w] = *(*unsafe.Pointer)(unsafe.Pointer(p))
+		default:
+			k.Nums[w] = *p
+		}
+	}
+	if ctx.Code != 0 {
+		// Marked until native code enters the context again
+		// (abi.CodeKept).
+		ctx.Code |= abi.CodeKept
+	}
+	k.Valid, k.Locals, k.Code = 1, uintptr(ctx.Locals), ctx.Code
+}
+
 // RebaseExitLocals has an exit that left its frame to Go (abi.ExitTable),
 // whose code's frame was at from, write it at to instead: the locals'
 // register it saved, if it is from, made to. Go moves a frame so where
@@ -93,6 +124,7 @@ func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	d := (*abi.ExitDescriptor)(asPointer((*uint64)(unsafe.Pointer(&ctx.ExitDesc))))
 	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc,
 		locals: asPointer(&ctx.Regs[d.LocalsReg]), stack: asPointer(&ctx.Regs[d.StackReg])}
+	KeepHeader(ctx, f.stack, d.Frame)
 	f.dst = dstStack(d.Frame, f.locals, f.stack)
 	// The frame state translated first, every value read where the code
 	// left it, then written: no slot is read once one has been written,
@@ -212,7 +244,7 @@ func (f *exitFrame) addr(a abi.ExitAddr) unsafe.Pointer {
 	case abi.ExitInThis:
 		return unsafe.Add(unsafe.Pointer(&f.ctx.This), -int(f.enc.NumOffset))
 	}
-	cell := *(*unsafe.Pointer)(unsafe.Add(f.ctx.Upvalues, int(a.Off)*8))
+	cell := *(*unsafe.Pointer)(unsafe.Add(upvalues(f.stack, f.d), int(a.Off)*8))
 	return *(*unsafe.Pointer)(unsafe.Add(cell, int(f.enc.UpvalueSlot)))
 }
 
@@ -417,6 +449,7 @@ func ExpandCall(ctx *abi.Context) {
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.CallState))))
 	ctx.CallLast, ctx.CallState = ctx.CallState, 0
 	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	KeepHeader(ctx, ctx.Stack, st.Frame)
 	f.record, f.recorded = recordAt(st)
 	for i := range st.Records {
 		rec := &st.Records[i]
@@ -834,7 +867,7 @@ func CalledFunction(ctx *abi.Context) unsafe.Pointer {
 	}
 	k := uint64(0)
 	if st.Which {
-		k = ctx.CallTarget
+		k = *ctx.HeaderAt(st.Frame, abi.LevelCallTarget)
 	}
 	if k >= uint64(len(st.Callees)) {
 		return nil
@@ -842,7 +875,7 @@ func CalledFunction(ctx *abi.Context) unsafe.Pointer {
 	if st.Callees[k] != 0 {
 		return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[k]))
 	}
-	return *(*unsafe.Pointer)(unsafe.Pointer(&ctx.CallCallee))
+	return *(*unsafe.Pointer)(unsafe.Pointer(ctx.HeaderAt(st.Frame, abi.LevelCallCallee)))
 }
 
 // ExpandGoCall reads into ctx the call of Go its code is making, if it
@@ -900,11 +933,11 @@ func ExpandGoCall(ctx *abi.Context) int32 {
 					r = *(*unsafe.Pointer)(unsafe.Add(from, enc.RefOffset))
 				}
 			case abi.GoRefSlotSource:
-				r = *(*unsafe.Pointer)(unsafe.Add(goSlot(ctx, enc, a), enc.RefOffset))
+				r = *(*unsafe.Pointer)(unsafe.Add(goSlot(ctx, enc, st.Frame, a), enc.RefOffset))
 			case abi.GoRefKeep:
 				r = ctx.KeepAt(int(a.From)).Ref
 			case abi.GoRefOrigin:
-				o := goSlot(ctx, enc, a)
+				o := goSlot(ctx, enc, st.Frame, a)
 				if p := *(*unsafe.Pointer)(unsafe.Add(o, enc.RefOffset)); p != nil && (a.Load || n == *(*uint64)(unsafe.Add(o, enc.NumOffset))) {
 					r = p
 				}
@@ -917,7 +950,7 @@ func ExpandGoCall(ctx *abi.Context) int32 {
 
 // goSlot is the address of the frame's slot operand a names (abi.GoCallArg's
 // Base and From), as an exit's frame finds it (exitFrame's addr).
-func goSlot(ctx *abi.Context, enc *abi.Encoding, a *abi.GoCallArg) unsafe.Pointer {
+func goSlot(ctx *abi.Context, enc *abi.Encoding, frame *abi.ExitFrame, a *abi.GoCallArg) unsafe.Pointer {
 	switch a.Base {
 	case abi.ExitInLocals:
 		return unsafe.Add(ctx.Locals, int(a.From))
@@ -926,6 +959,13 @@ func goSlot(ctx *abi.Context, enc *abi.Encoding, a *abi.GoCallArg) unsafe.Pointe
 	case abi.ExitInThis:
 		return unsafe.Add(unsafe.Pointer(&ctx.This), -int(enc.NumOffset))
 	}
-	cell := *(*unsafe.Pointer)(unsafe.Add(ctx.Upvalues, int(a.From)*8))
+	cell := *(*unsafe.Pointer)(unsafe.Add(upvalues(ctx.Stack, frame), int(a.From)*8))
 	return *(*unsafe.Pointer)(unsafe.Add(cell, int(enc.UpvalueSlot)))
+}
+
+// upvalues is the captured bindings' cells of the level whose operands'
+// first is stack and whose code's frame layout is f: its header's
+// Upvalues (abi.LevelUpvalues).
+func upvalues(stack unsafe.Pointer, f *abi.ExitFrame) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(abi.HeaderWord(stack, f, abi.LevelUpvalues)))
 }
