@@ -195,6 +195,7 @@ func (r *Runtime) jitLevelViews(idx int) int {
 		jitLevelOf(run).SetCode(uint64(rootCode.self))
 	}
 	s.viewTop = max(s.viewTop, idx+1+n)
+	s.viewsMade += uint64(n)
 	return idx + n
 }
 

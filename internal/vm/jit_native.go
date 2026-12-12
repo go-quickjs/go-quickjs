@@ -3280,12 +3280,34 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			// A stretch a native loop runs: the native calls' levels Go
 			// makes frames of that loop, which goes on with the innermost
 			// (jitUnwindBegin), and the stretch goes on with what the
-			// outermost answers once it ends (jitUnwindRoot).
-			r.jitUnwindBegin(s.unwindNC, st, idx, cj, back, base, int(rpc), c, e)
+			// outermost answers once it ends (jitUnwindRoot) -- or the top
+			// alone, past the run's callee, its caller going on natively
+			// once it ends (jitUnwindTopBegin).
+			if k := r.jitViewsTop(idx); k <= cj || !r.jitUnwindTopBegin(s.unwindNC, st, idx, k, cj, back, base, int(rpc), c, e) {
+				r.jitUnwindBegin(s.unwindNC, st, idx, cj, back, base, int(rpc), c, e)
+			}
 			s.unwindBegun = true
 			return ctx, Undefined, true, c, e
 		}
-		v, uerr, gen := r.jitRegUnwind(idx)
+		var v Value
+		var uerr error
+		var gen, handled bool
+		if k := r.jitViewsTop(idx); k > cj {
+			// Its top past the run's own callee: the top's frame alone,
+			// and its caller on natively (jitRegTopExit).
+			var resumed bool
+			var rerr error
+			if handled, resumed, rerr, v, uerr, gen = r.jitRegTopExit(idx, k); resumed {
+				err = rerr
+				if r.gcYield.on && r.gcMarking() {
+					r.gcYieldNow()
+				}
+				continue
+			}
+		}
+		if !handled {
+			v, uerr, gen = r.jitRegUnwind(idx)
+		}
 		if uerr == nil && r.stopped == nil && back != 0 && !e.invalid && e.code != nil && e.code.Contains(back) {
 			jitLevelOf(callee).SetBase(base)
 			jitLevelOf(callee).SetLive(0)

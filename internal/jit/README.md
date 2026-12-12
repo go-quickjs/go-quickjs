@@ -4858,15 +4858,30 @@ code now (`jitRegCodeNow`):
   (`jitGoCallPlain`) by the register instruction at the register pc
   (`jitRegPlainSet`);
 - a callee that leaves native code -- an exit, a call of Go that threw or
-  found its code invalid -- has every native level finished by Go
-  (`jitRegUnwind`): the innermost from where it left, as a run of a frame's
-  code goes on from an exit (`jitRegLeft`); each caller from its call, with
-  what its callee answered: on in its native code where the call returns to
-  (`SSACode.Resume`, the result in the callee's context's `RetValue`), if
-  its code is still valid, or, its call's state written to its window
-  (`jit.ExpandCall`), by Go, the answer to the call's register or the
-  exception to the level's handlers (`regPending`), on from there; and the
-  run's own code goes on after the call the same way (`jitRegStretch`).
+  found its code invalid -- deoptimizes its own frame, and its native
+  caller goes on natively (`jitRegTopExit`): Go makes the frame of the
+  level that left alone, the levels below it put off as for a call of Go
+  from it (`jitRegNestedBegin`, made only where a stack trace reads them),
+  and finishes it from where it left, as a run of a frame's code goes on
+  from an exit (`jitRegLeft`) -- a stretch of its code running in its own
+  context, the view Go read it from (`jitRegTopFree`); then its caller's
+  code goes on in the run's context where the call returns to
+  (`SSACode.Resume`, the answer in the level's context's `RetValue`,
+  written with Go's barrier; the call's lazy prefix where the caller's code
+  was let go meanwhile), and the levels below the caller never left native
+  code: an exit's work is its own level's whatever the depth. Where the
+  level may not be finished alone -- a generator's resumption among the
+  levels, a callee Go enters (`ExitEnter`) or the handlers ran
+  (`ExitNative`) -- and where its caller may not go on natively after it
+  -- it threw, an interrupt stops the run -- Go finishes every native level
+  below (`jitRegUnwind`, `jitRegUnwindFrom` below a level it finished): each
+  from its call, with what its callee answered: on in its native code where
+  the call returns to, if its code is still valid, or, its call's state
+  written to its window (`jit.ExpandCall`), by Go, the answer to the call's
+  register or the exception to the level's handlers (`regPending`), on from
+  there; and the run's own code goes on after the call the same way
+  (`jitRegStretch`). `TestJITExitWorkConstantInDepth` holds an exit to
+  one frame made whatever the depth.
   Where a native loop runs the run's stretch, the levels are frames of
   that loop instead, finished and resumed as its frames end (vm's
   `jitUnwindBegin`; [Native code in the VM's
@@ -7274,8 +7289,14 @@ finish to Go with what it did (`jitCompareRestGo`): [Calls of
 Go](#calls-of-go), and docs/calls.md, "The native Call".
 
 **Unwound levels.** Where a native callee's level leaves native code in
-a stretch a native loop runs, the native calls between the run's level
-and it become frames of that loop (vm's `jitUnwindBegin`): each level
+a stretch a native loop runs, the level alone becomes a frame of that
+loop where Go may finish it alone (vm's `jitUnwindTopBegin`), its frame
+record the loop's over its own, which it keeps; when it ends, the loop's
+top frame is the run's again, and the loop enters its caller's code where
+the call returns to, in the run's context (`jitUnwindTopEnd`), or, where
+the caller may not go on so, the levels below become frames of the loop
+as below, the caller's first. Otherwise the native calls between the
+run's level and it become frames of that loop (`jitUnwindBegin`): each level
 given its VM frame, as Go's unwinding gives it one (`jitRegUnwind`), and
 a frame record past the one below it, whose continuation is the feedback
 block's `levelBack`; the innermost goes on from where it left

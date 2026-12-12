@@ -2191,6 +2191,13 @@ type jitState struct {
 	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
 	// the fields the handlers read.
 	chainScratch []jitChainLevel
+	// resumedTops counts the native calls whose callee, the top of its
+	// run's native calls past the run's own callee, Go finished alone, its
+	// caller gone on in the run's native code, which the levels below it
+	// never left (jitRegTopExit). Past the fields the handlers read.
+	resumedTops uint64
+	// viewsMade counts the levels Go made views of (jitLevelViews).
+	viewsMade uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

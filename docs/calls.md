@@ -270,6 +270,21 @@ map's callback, each call a run in a loop of its own, had run 16%
 slower. The Go table and typed code keep a loop of Go's
 (`jitRegGoOnAt`).
 
+A native callee's level that leaves native code deoptimizes its own
+frame, and its caller goes on natively (`jitRegTopExit`, in a stretch a
+native loop runs `jitUnwindTopBegin` and `jitUnwindTopEnd`): Go makes the
+level's frame alone -- a frame of the loop, its record the loop's over
+its own, where a native loop runs the stretch -- the levels below it put
+off as for a call of Go from it, and finishes it; then its caller's code
+goes on where the call returns to, in the run's context, from what the
+level's frame record names -- the caller's window, its operands' first,
+the continuation -- the answer in the context's `RetValue` (`jitResumeIn`,
+mir's `resumeCall`), the loop entering it where one runs the stretch.
+The levels below the caller never leave native code. Where the level may
+not be finished alone, or its caller may not go on natively after it --
+it threw, an interrupt stops the run -- Go finishes every level below it
+as follows.
+
 Where a native callee's level leaves native code in a stretch a native
 loop runs, the native calls between the run's level and it -- each a
 level of a callee's code in a context of its own -- become frames of

@@ -3456,12 +3456,52 @@ type jitUnwind struct {
 	// below its window, which its frame record lies over while it is
 	// unwound (jitUnwindBegin), put back as it ends (jitLevelEnded).
 	under [][2]Value
+
+	// top marks the unwinding of the top level alone (jitUnwindTopBegin):
+	// its one level the top, made as jitRegTopBegin makes it (nested),
+	// its caller's code ce, its generator word genObject (jitRegTopFree),
+	// its frame record rec, which the loop's record lies over while it
+	// runs. below is, for the unwinding of the levels below a top Go
+	// finished, which the top's caller could not go on natively after
+	// (jitUnwindTopEnd), the top's level: the callee of its last.
+	top       bool
+	nested    jitNestedCall
+	ce        *jitRegEntry
+	genObject uint64
+	rec       [2]Value
+	below     *jitRegLevel
+}
+
+// calleeOf is the level past u's level k: its callee, the top's below the
+// last where u's levels are those below a top Go finished.
+func (u *jitUnwind) calleeOf(k int) *jitRegLevel {
+	if k+1 < len(u.levels) || u.below == nil {
+		return &u.levels[k+1]
+	}
+	return u.below
 }
 
 // jitRegUnwindLevels is jitRegUnwind's making of the levels of the native
 // calls past context idx and their VM frames, from the outermost, as
 // regEnterW would have made them, each level's code pinned (jitRegLevelAt).
 func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
+	return r.jitRegUnwindLevelsTo(idx, nil)
+}
+
+// jitTopAnswer is what the top level of a run's native calls answered,
+// which Go finished alone (jitRegTopExit): its level, its frame ended,
+// and its value or its throw, for its caller, which an unwinding of the
+// levels below it then finishes from its call.
+type jitTopAnswer struct {
+	l   jitRegLevel
+	v   Value
+	err error
+}
+
+// jitRegUnwindLevelsTo is jitRegUnwindLevels, of the levels below the one
+// top answered for, where top is not nil: the innermost of them made at
+// its call, which top's level answered, rather than at an exit.
+func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 	s := r.jit
 	var levels []jitRegLevel
 	if h := r.jitTest.walkCheck; h != nil {
@@ -3469,6 +3509,9 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 		h(r, jitWalkLevel)
 	}
 	for _, x := range r.jitRegChain(idx, nil) {
+		if top != nil && x.ctx >= top.l.ctx {
+			break
+		}
 		var l jitRegLevel
 		s.walkLevel = x.ctx + 1
 		ok := r.jitRegLevelAt(x.ctx, &l)
@@ -3484,7 +3527,7 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 	for k := range levels {
 		l := &levels[k]
 		c := s.ssaCtxs[l.ctx]
-		if k < n-1 {
+		if k < n-1 || top != nil {
 			rpc, _ := jit.CallPC(c)
 			l.pc = int(rpc)
 		} else {
@@ -3526,7 +3569,7 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 		}
 	}
 	s.unwound += uint64(n)
-	if n != 0 {
+	if n != 0 && top == nil {
 		// The innermost left native code: counted against its native
 		// callers' calling it (jitRegUnwound) -- but not at a poll, which
 		// comes as often whatever the callee does: a pause, after which Go
@@ -3575,7 +3618,7 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 		shownN[k] = len(shown) - before
 		loopFrames[k] = r.jitRegLoopCallee(idx, levels, k)
 		pc := uint32(l.pc)
-		if k < n-1 || s.ssaCtxs[l.ctx].ExitInlines&0xFFFF != 0 {
+		if k < n-1 || top != nil || s.ssaCtxs[l.ctx].ExitInlines&0xFFFF != 0 {
 			// Past the call it makes, as the interpreter's frame is during
 			// one, which a stack trace shows: a native callee's, or the
 			// innermost's where it left inside a callee its code inlined
@@ -3627,16 +3670,34 @@ func (r *Runtime) jitRegExpandLevel(f *frame, l *jitRegLevel, c *abi.Context) {
 // until the level is done. gen says the outermost was a generator's
 // resumption, whose answer is its step's (jitRegGenDone).
 func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
+	return r.jitRegUnwindFrom(idx, nil)
+}
+
+// jitRegUnwindFrom is jitRegUnwind, of the levels below the one top
+// answered for, where top is not nil (jitRegTopExit): the innermost of
+// them finished from its call with top's answer, as each level below a
+// callee Go finished is.
+func (r *Runtime) jitRegUnwindFrom(idx int, top *jitTopAnswer) (_ Value, _ error, gen bool) {
 	s := r.jit
-	u := r.jitRegUnwindLevels(idx)
+	u := r.jitRegUnwindLevelsTo(idx, top)
 	levels, frames, loopFrames, shown, shownN, n, ctxTop := u.levels, u.frames, u.loopFrames, u.shown, u.shownN, len(u.levels), u.ctxTop
 	var v Value
 	var err error
+	if top != nil {
+		v, err = top.v, top.err
+	}
+	// next is the level past level k: its callee, top's past the last.
+	next := func(k int) *jitRegLevel {
+		if k+1 < n {
+			return &levels[k+1]
+		}
+		return &top.l
+	}
 	for k := n - 1; k >= 0; k-- {
 		l, f := &levels[k], frames[k]
 		c := s.ssaCtxs[l.ctx]
 		switch {
-		case k == n-1:
+		case k == n-1 && top == nil:
 			// Its records first, which the objects its code did not make
 			// are materialized from with its inlined callees' (jitRegInlined);
 			// applied, none is left for jitRegFinishLevel.
@@ -3648,10 +3709,10 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 				s.regPending = jitGoPending{set: true, pc: l.pc, ctx: l.ctx, v: iv, err: ierr}
 			}
 			v, err = r.jitRegFinishLevel(f, l, c)
-		case err == nil && r.stopped == nil && !l.e.invalid && l.e.code != nil && levels[k+1].back != 0 && l.e.code.Contains(levels[k+1].back):
+		case err == nil && r.stopped == nil && !l.e.invalid && l.e.code != nil && next(k).back != 0 && l.e.code.Contains(next(k).back):
 			// On in its native code where the call returns to.
-			callee := s.ssaCtxs[levels[k+1].ctx]
-			jitLevelOf(callee).SetBase(levels[k+1].base)
+			callee := s.ssaCtxs[next(k).ctx]
+			jitLevelOf(callee).SetBase(next(k).base)
 			jitLevelOf(callee).SetLive(0)
 			callee.ReturnTo = 0
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
@@ -3660,12 +3721,12 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 			if !l.c.typed && r.jitInOn() {
 				// Its run a frame of a native loop of its own, as a run Go
 				// enters is (jitRegRunLoop).
-				v, err = r.jitRegRunLoopAt(f, l.c, l.e, l.wb, 0, l.ctx, levels[k+1].back, false, jitLoopRunResumed)
+				v, err = r.jitRegRunLoopAt(f, l.c, l.e, l.wb, 0, l.ctx, next(k).back, false, jitLoopRunResumed)
 				break
 			}
 			var pc int
 			var done bool
-			pc, v, done, err = r.jitRegGoOnAt(f, l.c, l.e, l.wb, 0, l.ctx, levels[k+1].back)
+			pc, v, done, err = r.jitRegGoOnAt(f, l.c, l.e, l.wb, 0, l.ctx, next(k).back)
 			if err == nil && !done {
 				v, err = r.runRegFor(f, l.c, pc)
 			}
@@ -3674,7 +3735,7 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 			// The callee's answer, its step's where a loop's step called
 			// its iterator's next (jitRegStepCalled), not a generator's,
 			// whose answer is its step's already.
-			s.regPending = jitGoPending{set: true, pc: l.pc, ctx: l.ctx, v: v, err: err, step: levels[k+1].gen == nil}
+			s.regPending = jitGoPending{set: true, pc: l.pc, ctx: l.ctx, v: v, err: err, step: next(k).gen == nil}
 			if ins, _ := jit.CallInlines(c); len(ins) != 0 {
 				// Made from a callee its code inlined: Go finishes the
 				// inlined frames, the innermost with the callee's answer
@@ -3733,6 +3794,241 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 	}
 	s.ctxTop = ctxTop
 	return v, err, n != 0 && levels[0].gen != nil
+}
+
+// jitRegTopExit is the stretch's end of run idx where the level that left
+// native code is the top of its native calls, in context k, past the run's
+// own callee's: an exit deoptimizes its own frame, and its caller goes on
+// natively. Go makes the top's frame alone, the levels below it put off as
+// for a call of Go from it (jitRegTopBegin): made only if a stack trace
+// reads them while it runs. It finishes the top from where it left
+// (jitRegFinishLevel), then has its caller's code go on where the top's
+// call returns to, in the run's context, with what the top answered
+// (jitRegTopResume): the levels below the caller never left native code,
+// their frames their records, and the work is the top's whatever the
+// depth -- unwinding every level, Go had made each one's frame and gone on
+// with each in a stretch of its own, nested on Go's stack, at every exit
+// of a deep recursion.
+//
+// It reports handled false, nothing done, where the top may not be
+// finished alone (jitRegTopFits); the stretch then unwinds every level.
+// Once the top is finished, where its caller cannot go on natively -- it
+// threw, an interrupt stops the run, the caller's code was let go -- the
+// levels below it are unwound with what it answered (jitRegUnwindFrom),
+// whose outermost's answer v, uerr and gen say. Where the caller went on
+// natively, resumed is set, and rerr is what its code's run returned.
+func (r *Runtime) jitRegTopExit(idx, k int) (handled, resumed bool, rerr error, v Value, uerr error, gen bool) {
+	s := r.jit
+	ce, ok := r.jitRegTopFits(idx, k)
+	if !ok {
+		return
+	}
+	var n jitNestedCall
+	if !r.jitRegTopBegin(idx, k, &n) {
+		return
+	}
+	t := s.ssaCtxs[k]
+	l, f := &n.l, n.f
+	genObject := r.jitRegTopFree(k)
+	// Its records, then the callee its code inlined it left in, if it
+	// did, then the level, from where it left (jitRegUnwind's top).
+	r.jitRegApplyRecords(f, l.e.p, l.e.kinds, l.wb, t)
+	if iv, ierr, ok := r.jitRegInlined(k, f, l.e, l.pc, l.wb); ok {
+		s.regPending = jitGoPending{set: true, pc: l.pc, ctx: k, v: iv, err: ierr}
+	}
+	v, uerr = r.jitRegFinishLevelAt(f, l, t, k)
+	if uerr == errRegRestart {
+		v, uerr = r.regRestartRun(f)
+	}
+	// Its frame ended (jitRegUnwind's level's end).
+	r.jitRegPopLevel(f, l.wb, false)
+	jitHeaderGone(t)
+	l.e.levels--
+	s.regClose(l.e)
+	if l.e.life != nil && l.e.life.reopt && l.cl.reg == l.c && r.jitRegLearnedDue(l.cl, l.e) {
+		r.jitRegReoptimize(l.cl, l.c, l.e, -1)
+	}
+	if uerr == errTailCall {
+		// Ended in a call in tail position, its frame given up: the call
+		// made where the frame was, past the levels put off below it --
+		// at its depth, its window, and past the contexts of the native
+		// levels below, which still run (jitRegTopEnd puts them back
+		// after).
+		v, uerr = r.regTailRest()
+	}
+	switch {
+	case l.construct && l.cl.fn.Kind == bytecode.KindDerivedConstructor:
+		v, uerr = r.jitDerivedResult(v, uerr)
+	case l.construct && uerr == nil && !v.IsObject():
+		v = l.this
+	}
+	r.jitRegTopEnd(&n, l, genObject)
+	if back := r.jitRegTopBack(l, ce, uerr); back != 0 {
+		rerr = ce.code.Resume(back, r.jitRegTopResume(idx, k, l, ce, v))
+		return true, true, rerr, Undefined, nil, false
+	}
+	// Its caller and the levels below it, from its call, with what it
+	// answered.
+	v, uerr, gen = r.jitRegUnwindFrom(idx, &jitTopAnswer{l: *l, v: v, err: uerr})
+	return true, false, nil, v, uerr, gen
+}
+
+// jitRegTopFits reports whether the top level of run idx's native calls,
+// in context k past the run's own callee's, which left native code, may be
+// finished alone (jitRegTopExit), and the code its caller runs: an exit of
+// a level of register code, not a callee Go is to enter (abi.ExitEnter)
+// nor one the handlers ran (abi.ExitNative), whose caller's code is open,
+// no interrupt stopping the run, and no generator's resumption among the
+// levels, whose frames are two, made with every level's
+// (jitRegGoCallLevels).
+func (r *Runtime) jitRegTopFits(idx, k int) (*jitRegEntry, bool) {
+	s := r.jit
+	t := s.ssaCtxs[k]
+	switch t.ExitKind {
+	case abi.ExitDeopt, abi.ExitHost, abi.ExitPoll, abi.ExitTable, abi.ExitLazy, abi.ExitJoinLeft:
+	default:
+		return nil, false
+	}
+	cc := s.ssaCtxs[k-1]
+	ce := r.jitRegCodeNamed(cc)
+	tcl, ccl := r.jitCtxClosure(t), r.jitCtxClosure(cc)
+	if ce == nil || ce.code == nil || r.stopped != nil || tcl == nil || ccl == nil || tcl.fn.Generator || ccl.fn.Generator {
+		return nil, false
+	}
+	if s.regGens && r.jitRegGensIn(idx, k) {
+		return nil, false
+	}
+	return ce, true
+}
+
+// jitRegTopBegin makes the frame of the top level of run idx's native
+// calls, in context k, that left native code, n's (jitRegNestedBegin): the
+// levels between the run's and it put off, its frame at the exit, its
+// exit read as jitRegUnwindLevels reads the innermost's. It reports
+// false, nothing made, where the level's caller's call or its code is not
+// found.
+func (r *Runtime) jitRegTopBegin(idx, k int, n *jitNestedCall) bool {
+	s := r.jit
+	t := s.ssaCtxs[k]
+	s.walkLevel = k + 1
+	begun := r.jitRegNestedBegin(k, idx, n)
+	s.walkLevel = 0
+	if !begun {
+		return false
+	}
+	l, f := &n.l, n.f
+	if t.ExitKind == abi.ExitTable {
+		// An exit that left its frame and its fields to Go, which writes
+		// them before they are read.
+		s.ssaRecords += uint64(s.exitScratch.Apply(t, &s.exitNotes))
+	}
+	if t.ExitKind == abi.ExitLazy || t.ExitKind == abi.ExitJoinLeft {
+		// Its native call returned into its code once a dependency of the
+		// code's broke, or its deep call's path's check failed: a host
+		// exit at the call, which the callee answered (jitLazyLeft).
+		r.jitLazyLeft(k, t)
+	}
+	r.jitRegExpanded(t, l.e, l.wb)
+	l.pc = int(t.ExitPC)
+	jitLevelOf(t).SetLive(0)
+	t.ReturnTo = 0
+	s.unwound++
+	if t.ExitKind != abi.ExitPoll {
+		// Counted against its native callers' calling it, but not at a
+		// poll (jitRegUnwindLevels).
+		r.jitRegUnwound(l.e)
+	}
+	if (k == len(s.ssaCtxs)-1 || l.e.inlineLevels != 0 && k+l.e.inlineLevels >= len(s.ssaCtxs)) &&
+		s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && t.ExitKind == abi.ExitHost {
+		r.jitGrowContexts()
+	}
+	f.pc = uint32(l.pc)
+	if t.ExitInlines&0xFFFF != 0 {
+		// Past the call, where it left inside a callee its code inlined
+		// at it (jitRegUnwindLevels).
+		f.pc++
+	}
+	if !jitLevelCompact(t, l.e) {
+		r.jitRegReopenCells(f, l.e, l.wb, t, false)
+	}
+	return true
+}
+
+// jitRegTopFree makes the context of the top level in context k, whose
+// view Go has read, a view no more, and returns its generator word
+// (abi.Context's GenObject), which jitRegTopEnd puts back: a stretch of
+// its code that goes on with its frame runs there (jitRegFinishLevelAt),
+// rather than past it -- each level one context, the frames' count of
+// them enough. Two for each, every exit of a deep recursion going on in a
+// stretch of its own, they had run out short of the frames, and the views
+// of the levels past the last could not be made.
+func (r *Runtime) jitRegTopFree(k int) uint64 {
+	t := r.jit.ssaCtxs[k]
+	t.ViewOf = nil
+	return t.GenObject
+}
+
+// jitRegTopEnd ends the call n made of the top level l (jitRegTopBegin),
+// whose frame has ended: the levels put off with it, which go on
+// natively, their code pinned to the run, the frame depth, the stack's
+// top and the next free context as they were (jitRegNestedEnd), and the
+// level's words its caller goes on from (jitResumeIn) in its context
+// again, genObject its generator word.
+func (r *Runtime) jitRegTopEnd(n *jitNestedCall, l *jitRegLevel, genObject uint64) {
+	s := r.jit
+	if n.lazy != 0 {
+		r.jitRegLazyDone()
+	}
+	r.frameDepth = n.depthBefore
+	r.stackTop = n.top
+	s.ctxTop = n.ctxTop
+	t := s.ssaCtxs[l.ctx]
+	jitLevelOf(t).SetBase(l.base)
+	jitLevelOf(t).SetLive(0)
+	t.ReturnTo, t.GenObject = 0, genObject
+}
+
+// jitRegTopBack is where the code ce of the caller of the top level l
+// goes on once Go has finished l with err -- where l's call returns to,
+// or, the code invalid now, the call's lazy prefix, where a dependency of
+// the code's that broke while the level ran would have sent its return
+// had the level still been native code (jitLazyFrames) -- or 0 where it
+// does not go on natively: err set, an interrupt stopping the run, the
+// code let go of.
+func (r *Runtime) jitRegTopBack(l *jitRegLevel, ce *jitRegEntry, err error) uintptr {
+	back := l.back
+	if err != nil || r.stopped != nil || ce.code == nil || back == 0 || !ce.code.Contains(back) {
+		return 0
+	}
+	if ce.invalid {
+		st := ce.code.CallAt(back)
+		if st == nil {
+			return 0
+		}
+		back = ce.code.Start() + uintptr(st.Lazy)
+	}
+	return back
+}
+
+// jitRegTopResume readies run idx's context for the code ce of the caller
+// of the top level l, in context k, to go on where l's call returns to,
+// with v, what l answered, and returns the context, for the code's resume
+// routine (jitResumeIn): v in l's context's RetValue, with Go's barrier,
+// which resumeCall reads into the call's keep cell; the caller's header
+// in its frame; the stack's top past the caller's frame, where its next
+// native callee's window starts, which the resume routine puts where l's
+// frame began (its Base, mir's returnTailTo) -- past the caller's
+// registers either way.
+func (r *Runtime) jitRegTopResume(idx, k int, l *jitRegLevel, ce *jitRegEntry, v Value) *abi.Context {
+	s := r.jit
+	t, cc := s.ssaCtxs[k], s.ssaCtxs[k-1]
+	*(*Value)(unsafe.Pointer(&t.RetValue)) = v
+	s.resumed++
+	s.resumedTops++
+	s.regPending = jitGoPending{}
+	jitHeaderBack(cc, ce.code.Frame())
+	r.stackTop = r.jitLevelTop(cc, ce)
+	return r.jitResumeIn(s.ssaCtxs[idx], t)
 }
 
 // jitRegLoopCallee pushes, below the frame of level k of levels, the
@@ -3795,6 +4091,13 @@ func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int, p *ir.Program,
 // frame's code goes on from an exit (jitRegLeft) -- in native code, at the
 // next entry, or in the interpreter -- to its end.
 func (r *Runtime) jitRegFinishLevel(f *frame, l *jitRegLevel, c *abi.Context) (Value, error) {
+	return r.jitRegFinishLevelAt(f, l, c, -1)
+}
+
+// jitRegFinishLevelAt is jitRegFinishLevel, a stretch of the level's code
+// that goes on with its frame run in context at, where at is not -1: the
+// top level's own, its view read (jitRegTopExit).
+func (r *Runtime) jitRegFinishLevelAt(f *frame, l *jitRegLevel, c *abi.Context, at int) (Value, error) {
 	s := r.jit
 	// Its kept header, read up to its finishing (jitExpanded), gone with
 	// it.
@@ -3826,11 +4129,11 @@ func (r *Runtime) jitRegFinishLevel(f *frame, l *jitRegLevel, c *abi.Context) (V
 		if !l.c.typed && r.jitInOn() {
 			// Its run a frame of a native loop of its own, as a run Go
 			// enters is (jitRegRunLoop).
-			v, err = r.jitRegRunLoopAt(f, l.c, l.e, l.wb, next, -1, 0, false, jitLoopRunFinished)
+			v, err = r.jitRegRunLoopAt(f, l.c, l.e, l.wb, next, at, 0, false, jitLoopRunFinished)
 			s.regPaused = paused
 			return v, err
 		}
-		pc, v, done, err = r.jitRegGoOn(f, l.c, l.e, l.wb, next)
+		pc, v, done, err = r.jitRegGoOnAt(f, l.c, l.e, l.wb, next, at, 0)
 	}
 	s.regPaused = paused
 	if err == nil && !done {

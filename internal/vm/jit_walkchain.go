@@ -36,6 +36,28 @@ type jitChainLevel struct {
 func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 	s := r.jit
 	base := len(dst)
+	if k := r.jitViewsTop(root); k > root {
+		// Go's views of them, made from the records since native code
+		// left (jitLevelViews): read there. Walked again from the top of
+		// every stretch of every run, a recursion that left its code
+		// every few calls -- each level Go went on with a stretch of its
+		// own (jitRegGoOnAt) -- had each unwinding walk every level
+		// below it.
+		for i := root + 1; i <= k; i++ {
+			c := s.ssaCtxs[i]
+			x := jitChainLevel{ctx: i, window: uintptr(jitLevelOf(c).Locals()), stack: uintptr(jitLevelOf(c).Stack())}
+			if x.e = r.jitRegCodeNamed(c); x.e == nil {
+				if cl := r.jitCtxClosure(c); cl != nil {
+					x.e = r.jitRegCodeNow(cl)
+				}
+			}
+			dst = append(dst, x)
+		}
+		if h := r.jitTest.chainCheck; h != nil {
+			h(r, root, dst[base:])
+		}
+		return dst
+	}
 	rootWin := uintptr(jitLevelOf(s.ssaCtxs[root]).Locals())
 	var inl []int
 	found := false
