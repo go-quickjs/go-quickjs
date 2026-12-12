@@ -14,9 +14,10 @@ import (
 // Register callees inlined (jitRegFeedback's Inline, ssa's InlineSite's
 // Window): an exit inside one -- or inside one inlined in it -- writes the
 // caller's state at the call, a host exit there, and each inlined callee's
-// window past the caller's slots, saying in the contexts after the
-// caller's where (abi.LiveInline): its closure, its window's first slot
-// in the VM's stack (Base), the register pc it left at and how. Go makes
+// window past the caller's slots, and says in the caller's level's context
+// which of its code's descriptions of inlined frames (abi.Context's
+// ExitInlines) are where: each one's closure, its window's first slot in
+// the VM's stack (Base), the register pc it left at and how. Go makes
 // each callee's frame there, as regEnterW would have -- the outermost
 // first -- finishes the innermost from its exit in the interpreter, as a
 // frame's code goes on from one (jitRegLeft), each other from its call
@@ -38,7 +39,7 @@ type jitRegInlineLevel struct {
 	this      Value
 	// callee is the function its caller's call called, where it is one,
 	// for a plain call's receiver: the object the code inlined it for
-	// (abi.Context's InlineCallee), else the call's window's. known is
+	// (abi.ExitInline's Callee), else the call's window's. known is
 	// the former, nil where the code has none: a closure it makes.
 	callee Value
 	known  *Object
@@ -50,7 +51,7 @@ type jitRegInlineLevel struct {
 
 // jitRegInlined finishes the inlined callees whose frames an exit of the
 // code of owner, the entry of the function frame f runs, run in context
-// idx, wrote in the contexts past it (abi.LiveInline), and returns what the
+// idx, described there (abi.Context's ExitInlines), and returns what the
 // outermost answered, or false where there are none. at is the register pc
 // of the owner's call the outermost is inlined at, wb the owner's window:
 // the objects and closures its code did not make, which its frame's
@@ -61,21 +62,24 @@ type jitRegInlineLevel struct {
 func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb int) (Value, error, bool) {
 	cl := f.cl
 	s := r.jit
-	if idx+1 >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[idx+1]).Live() != abi.LiveInline {
+	ctx := s.ssaCtxs[idx]
+	ins, first := jit.ExitInlines(ctx, owner.code.Frame())
+	if len(ins) == 0 {
 		return Undefined, nil, false
 	}
+	ctx.ExitInlines = 0
 	// What the callee of a call made from the innermost frame answered,
 	// where the frames are a call's (abi.ExitCalled): the call's
 	// pending answer, which the frame is finished with.
 	answer := s.regPending
 	var buf [4]jitRegInlineLevel
 	levels := buf[:0]
-	for i := idx + 1; i < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[i]).Live() == abi.LiveInline; i++ {
-		c := s.ssaCtxs[i]
+	for i := range ins {
+		c := &ins[i]
 		var in *closure
 		if k := owner.keep; k != nil {
 			for _, x := range k.inlined {
-				if uintptr(unsafe.Pointer(x)) == uintptr(c.InlineClosure) {
+				if uintptr(unsafe.Pointer(x)) == uintptr(c.Closure) {
 					in = x
 				}
 			}
@@ -90,14 +94,12 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		if in == nil || in.reg == nil {
 			panic("vm: an inlined register callee's closure is not its caller's")
 		}
-		lv := jitRegInlineLevel{cl: in, wb: int(jitLevelOf(c).Base()), pc: int(c.ExitPC), kind: c.ExitKind, site: int64(c.ExitSite)}
-		if c.InlineCallee != 0 {
+		lv := jitRegInlineLevel{cl: in, wb: first + int(c.Base), pc: int(c.PC), kind: c.Kind, site: c.Site}
+		if c.Callee != 0 {
 			// The object, which the owner's code keeps alive.
-			lv.known = *(**Object)(unsafe.Pointer(&c.InlineCallee))
+			lv.known = *(**Object)(unsafe.Pointer(&c.Callee))
 		}
 		levels = append(levels, lv)
-		jitLevelOf(c).SetLive(0)
-		c.ReturnTo = 0
 	}
 	n := len(levels)
 	called := levels[n-1].kind == abi.ExitCalled
@@ -154,7 +156,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		}
 		if o := levels[k].known; o != nil {
 			// The function object the code inlined the callee for, which
-			// its call's checks found (abi.Context's InlineCallee): the
+			// its call's checks found (abi.ExitInline's Callee): the
 			// window's register, which inlined code writes only where the
 			// callee reads it, held whatever was there -- a stack trace
 			// named the frame by the function a call made after the
@@ -242,9 +244,9 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			}
 			if loopFrame && k == 0 {
 				// A loop's callback's: the operands of the loop's call of
-				// it, which the state wrote where its context says
-				// (abi.Context's InlineArgs), not the built-in's call's.
-				lv.args = jitInlineArgsAt(r.stack, x.wb, s.ssaCtxs[idx+1].InlineArgs)
+				// it, which the state wrote where its description says
+				// (abi.ExitInline's Args), not the built-in's call's.
+				lv.args = jitInlineArgsAt(r.stack, x.wb, ins[0].Args)
 			} else {
 				lv.args = r.jitRegInlineArgs(caller, cwb, at, cargs)
 			}

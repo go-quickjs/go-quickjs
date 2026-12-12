@@ -3503,7 +3503,7 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 		shownN[k] = len(shown) - before
 		loopFrames[k] = r.jitRegLoopCallee(idx, levels, k)
 		pc := uint32(l.pc)
-		if k < n-1 || l.ctx+1 < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[l.ctx+1]).Live() == abi.LiveInline {
+		if k < n-1 || s.ssaCtxs[l.ctx].ExitInlines&0xFFFF != 0 {
 			// Past the call it makes, as the interpreter's frame is during
 			// one, which a stack trace shows: a native callee's, or the
 			// innermost's where it left inside a callee its code inlined

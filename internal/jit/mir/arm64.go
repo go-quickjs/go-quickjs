@@ -1006,11 +1006,12 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		c.appendRecord(c.recSlot(i, then != nil)|abi.RecordScalar, nil, 0, true, &w)
 		c.a.Bind(next)
 	}
+	inl := uint64(0)
 	if s.Inline != nil {
-		// As amd64's: each inlined frame is said in a context of its own,
-		// the outermost's the next.
-		// The operands' first: where the interpreter's frame has them for
-		// an exit to Go (recordsToGo).
+		// As amd64's: the inlined frames' run in the frame's Inlines and
+		// the first of the callers' frames' slots, for Go
+		// (abi.Context's ExitInlines). The operands' first: where the
+		// interpreter's frame has them for an exit to Go (recordsToGo).
 		base, past := a64Stack, int64(0)
 		if then == nil && c.f.ParamsOnly && !c.f.GenEntry {
 			base, past = a64Locals, int64(c.f.FrameLocals+c.f.Scratch)
@@ -1021,28 +1022,15 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		if past != 0 {
 			c.a.AddImm(a64C, a64C, past, true)
 		}
-		c.a.MovRR(a64B, a64Ctx)
-		for _, in := range inlineLevels(s) {
-			c.a.Load(a64B, a64B, abi.OffNext)
-			k := uint64(abi.ExitHost)
-			if in == s.Inline {
-				k = kind
-			}
-			for _, f := range []struct {
-				off int32
-				v   uint64
-			}{{abi.OffInlineClosure, uint64(in.Closure)}, {abi.OffInlineLocals, uint64(in.Locals)}, {abi.OffInlineThis, uint64(in.ThisSlot + 1)},
-				{abi.OffInlineCallee, uint64(in.Callee)}, {abi.OffInlineArgs, in.Args},
-				{abi.OffExitKind, k}, {abi.OffExitPC, uint64(in.PC)}, {abi.OffExitDepth, uint64(in.Depth)}, {abi.OffExitSite, uint64(int64(in.Site))},
-				{abi.OffLive, abi.LiveInline}} {
-				c.movImm(a64A, f.v)
-				c.a.Store(a64B, f.off, a64A)
-			}
-			c.a.AddImm(a64A, a64C, int64(in.Base-c.f.Locals), true)
-			c.a.Store(a64B, abi.OffBase, a64A)
-		}
+		c.a.AddImm(a64C, a64C, -int64(c.f.Locals), true)
+		c.a.Store(a64Ctx, abi.OffInlineFirst, a64C)
+		c.exitLayout()
+		at, n := c.exitInlines(s.Inline, kind, true)
+		inl = uint64(at)<<16 | uint64(n)
 		kind = abi.ExitHost
 	}
+	c.movImm(a64A, inl)
+	c.a.Store(a64Ctx, abi.OffExitInlines, a64A)
 	if len(deferred) == 0 {
 		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
 		c.exitView = was

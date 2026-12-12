@@ -146,9 +146,7 @@ func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	// The scratch keeps no pointer past the exit.
 	clear(writes)
 	s.writes = writes[:0]
-	if d.InlineN != 0 {
-		writeInlines(ctx, d.Frame, d.Inlines(), f.dst)
-	}
+	setInlines(ctx, d.Frame, d.InlineAt, d.InlineN, f.dst)
 	ctx.Records = 0
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = uint64(d.Kind), uint64(d.PC), uint64(d.Depth), uint64(int64(d.Site))
 	return refs
@@ -506,30 +504,39 @@ func ExpandCall(ctx *abi.Context) {
 	n := uint64(len(st.Records))
 	ctx.Records, ctx.RecordHigh = n, max(ctx.RecordHigh, n)
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = abi.ExitHost, uint64(st.PC), uint64(st.Depth), uint64(int64(st.Site))
-	if st.InlineN != 0 {
-		// A call made from an inlined frame: the frames it is in, each in
-		// the context between ctx and the callee's that marks it
-		// (abi.LiveSkip), as an exit inside them has them described
-		// (abi.LiveInline), the innermost left at the call
-		// (abi.ExitCalled).
-		writeInlines(ctx, st.Frame, st.Inlines(), dstStack(st.Frame, ctx.Locals, ctx.Stack))
+	// A call made from an inlined frame: the frames it is in, as an exit
+	// inside them has them described, the innermost left at the call
+	// (abi.ExitCalled).
+	setInlines(ctx, st.Frame, st.InlineAt, st.InlineN, dstStack(st.Frame, ctx.Locals, ctx.Stack))
+}
+
+// setInlines says in ctx which inlined frames the exit or the call
+// describes (abi.Context's ExitInlines): the run of n from at in the
+// Inlines of the code whose frame layout is d, and where the first of the
+// level's frame's slots is in the VM's stack, the operands being at stack.
+func setInlines(ctx *abi.Context, d *abi.ExitFrame, at uint32, n uint16, stack unsafe.Pointer) {
+	ctx.ExitInlines = uint64(at)<<16 | uint64(n)
+	if n != 0 {
+		ctx.ExitInlineFirst = uint64((uintptr(stack)-uintptr(ctx.StackBase))/uintptr(d.Enc.ValueSize)) - uint64(d.Locals)
 	}
 }
 
-// writeInlines describes inlined frames ins, of the code whose frame
-// layout is d and whose operands are at stack, in the contexts past ctx,
-// one each (abi.LiveInline): each frame's closure, where its window is in
-// the VM's stack, and where it left.
-func writeInlines(ctx *abi.Context, d *abi.ExitFrame, ins []abi.ExitInline, stack unsafe.Pointer) {
-	// The callers' frames' first slot, in the VM's stack.
-	first := int64((uintptr(stack)-uintptr(ctx.StackBase))/uintptr(d.Enc.ValueSize)) - int64(d.Locals)
-	next := ctx
-	for _, in := range ins {
-		next = (*abi.Context)(next.Next)
-		next.InlineClosure, next.InlineLocals, next.InlineThis, next.InlineCallee, next.InlineArgs = in.Closure, in.Locals, in.ThisSlot, in.Callee, in.Args
-		next.ExitKind, next.ExitPC, next.ExitDepth, next.ExitSite = in.Kind, in.PC, in.Depth, uint64(in.Site)
-		next.Live, next.Base = abi.LiveInline, uint64(first+in.Base)
+// ExitInlines is the inlined frames the level in ctx, whose code's frame
+// layout is d, left in as its exit or its call's expansion describes them
+// (abi.Context's ExitInlines), the outermost first, and where the first of
+// its frame's slots is in the VM's stack, which each frame's Base counts
+// from; none where it describes none.
+func ExitInlines(ctx *abi.Context, d *abi.ExitFrame) (ins []abi.ExitInline, first int) {
+	w := ctx.ExitInlines
+	n := int(w & 0xFFFF)
+	if n == 0 || d == nil {
+		return nil, 0
 	}
+	at := int(w >> 16)
+	if at+n > len(d.Inlines) {
+		panic(fmt.Sprintf("jit: an exit's inlined frames %d..%d past its code's %d", at, at+n, len(d.Inlines)))
+	}
+	return d.Inlines[at : at+n], int(int64(ctx.ExitInlineFirst))
 }
 
 // CallInlines is the inlined frames the native call ctx's code is making

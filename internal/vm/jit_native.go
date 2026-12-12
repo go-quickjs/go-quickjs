@@ -3136,6 +3136,9 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	ctx.ReturnTo = 0
 	jitLevelOf(ctx).SetLive(0)
 	ctx.TailReturn = 0
+	// No inlined frames a stretch before left described and Go did not
+	// read, an error having ended it (abi.Context's ExitInlines).
+	ctx.ExitInlines = 0
 	r.jitRegContextFor(ctx, idx, f, c, e, wb, resume)
 	p := e.p
 	// No frame in goRuns (jitGoRun) for Go's calls from the code to read:
@@ -3396,7 +3399,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c.RecordHigh = 0
 		}
 		jitLevelOf(c).SetCode(0)
-		c.EnterCallee = 0
+		c.EnterCallee, c.ExitInlines = 0, 0
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
 	s.goRuns[idx] = jitGoRun{}

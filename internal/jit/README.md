@@ -3066,7 +3066,8 @@ inlined in the loop, its frame its window (`callbackInline`) -- one that
 reads its arguments by index and counts them alone, no object made
 (`jitRegReadsArguments`), reads the loop's call's operands (`ssa.InlineSite`'s
 `ReadsArguments`), and the frame Go makes of it at an exit inside it is
-given them where its context says (`InlineArgs`, `jitInlineArgsAt`): turned
+given them where its description says (`abi.ExitInline`'s `Args`,
+`jitInlineArgsAt`): turned
 away, a map's callback reading `arguments[1]` was a native call at every
 element, its frame's entry ten times its body; one made
 anew at each call is called by its code. A loop that leaves -- a check of
@@ -4113,7 +4114,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
-| `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee or describes an inlined frame (`LiveCall`, `LiveInline`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |
+| `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee (`LiveCall`) or is the level of an inlined frame a call is made from (`LiveSkip`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |
 | `StackBase`, `StackEnd`, `StackTop`, `StackHigh`, `HighSeen` | The VM's stack, for the room a callee's frame needs. |
 | `Global`, `GlobalLex`, `LexNames`, `GlobalEpoch` | A script's global and lexical bindings, and the count of changes to the global object's table. |
 | `AwaitJob`, `JobHead`, `JobCount` | Whether an async function's frame is one its await's job resumed, and the VM's job queue's next index and length, which an await that goes on in place reads (`ssa.OpAwaitReady`). |
@@ -5395,8 +5396,8 @@ holds its register 1, live or not, which names the inlined frame's receiver
 (`InlineState`'s `ThisSlot`): Go makes a construction's result of it where
 it finishes the callee, and the frame it makes of the level has it as its
 this, which a stack trace names the frame by -- the function the frame has
-is the object the code inlined it for, from its context (`abi.Context`'s
-`InlineCallee`). The atomicity rule holds in it as in the root: an exit
+is the object the code inlined it for, from its description
+(`abi.ExitInline`'s `Callee`). The atomicity rule holds in it as in the root: an exit
 inside it runs its register instruction whole again (`atomicInstruction`,
 each frame's `readCalls`). Its own calls are asked the same way, of its own
 caches and what its code learned, and inlined in it in turn.
@@ -5469,7 +5470,15 @@ made for its code by register pc, `regCallsMade`).
 
 **Its exits.** An exit inside an inlined callee writes the caller's state at
 the call -- a host exit there -- and the callee's window past the caller's
-slots, each level in a context of its own (`abi.LiveInline`). Go finishes
+slots, and two words in its level's context say where: the run of the
+levels' descriptions in its code's exit frame (`abi.ExitFrame`'s
+`Inlines`, `abi.Context`'s `ExitInlines`), and the first of the level's
+frame's slots in the VM's stack, which each level's `Base` counts from
+(`ExitInlineFirst`). Every exit whose frames Go reads writes the run's
+word, 0 where it is in no inlined frame: a native exit's record, Go's
+table exit and a native call's expansion (`jit.ExpandCall`), for the
+frames the call is made from; Go clears it as it reads it and where a run
+begins and ends. Go finishes
 them (`jitRegInlined`, from `jitRegStretch` for the run's own code and from
 `jitRegUnwind` for a native callee's): each level's frame made as
 `regEnterW` would at its window, the outermost first, a construction's with

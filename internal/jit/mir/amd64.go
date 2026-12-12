@@ -10286,48 +10286,32 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		c.appendRecord(c.recSlot(i, then != nil)|abi.RecordScalar, nil, 0, true, &w)
 		c.a.Bind(next)
 	}
+	inl := uint64(0)
 	if s.Inline != nil {
-		// Inlined callees' frames, written past their callers' operands: a
-		// context for each, the outermost's next to this one, says where,
-		// for Go to make it from; this one's exit is at the call, as each
-		// but the innermost's is.
-		const next = scratchB
-		c.a.MovRR(next, regCtx)
-		for i, in := range inlineLevels(s) {
-			c.a.Load(next, next, abi.OffNext)
-			k := uint64(abi.ExitHost)
-			if in == s.Inline {
-				k = kind
-			}
-			for _, f := range []struct {
-				off int32
-				v   uint64
-			}{{abi.OffInlineClosure, uint64(in.Closure)}, {abi.OffInlineLocals, uint64(in.Locals)}, {abi.OffInlineThis, uint64(in.ThisSlot + 1)},
-				{abi.OffInlineCallee, uint64(in.Callee)}, {abi.OffInlineArgs, in.Args},
-				{abi.OffExitKind, k}, {abi.OffExitPC, uint64(in.PC)}, {abi.OffExitDepth, uint64(in.Depth)}, {abi.OffExitSite, uint64(int64(in.Site))},
-				{abi.OffLive, abi.LiveInline}} {
-				c.storeImm(next, f.off, f.v, scratchA)
-			}
-			if i == 0 {
-				// The callers' frames' first slot, in the VM's stack: where
-				// the interpreter's frame has its operands, past every
-				// register (recordsToGo), for an exit to Go.
-				base, past := regStack, int32(0)
-				if then == nil && c.f.ParamsOnly && !c.f.GenEntry {
-					base, past = regLocals, int32(c.f.FrameLocals+c.f.Scratch)
-				}
-				c.a.MovRR(scratchC, base)
-				c.a.Load(scratchA, regCtx, abi.OffStackBase)
-				c.a.Op(amd64.Sub, scratchC, scratchA, true)
-				c.a.ShiftImm(amd64.Shr, scratchC, 4, true)
-				c.a.OpImm(amd64.Sub, scratchC, int32(c.f.Locals)-past, true)
-			}
-			c.a.MovRR(scratchA, scratchC)
-			c.a.OpImm(amd64.Add, scratchA, int32(in.Base), true)
-			c.a.Store(next, abi.OffBase, scratchA)
+		// Inlined callees' frames, written past their callers' operands:
+		// their run in the frame's Inlines (exitInlines), the innermost
+		// of the exit's kind, and where the first of the callers' frames'
+		// slots is in the VM's stack, which each frame's Base counts from,
+		// for Go to make them from (abi.Context's ExitInlines); this
+		// level's exit is at the call, as each but the innermost's is.
+		c.exitLayout()
+		at, n := c.exitInlines(s.Inline, kind, true)
+		inl = uint64(at)<<16 | uint64(n)
+		// Where the interpreter's frame has its operands, past every
+		// register (recordsToGo), for an exit to Go.
+		base, past := regStack, int32(0)
+		if then == nil && c.f.ParamsOnly && !c.f.GenEntry {
+			base, past = regLocals, int32(c.f.FrameLocals+c.f.Scratch)
 		}
+		c.a.MovRR(scratchC, base)
+		c.a.Load(scratchA, regCtx, abi.OffStackBase)
+		c.a.Op(amd64.Sub, scratchC, scratchA, true)
+		c.a.ShiftImm(amd64.Shr, scratchC, 4, true)
+		c.a.OpImm(amd64.Sub, scratchC, int32(c.f.Locals)-past, true)
+		c.a.Store(regCtx, abi.OffInlineFirst, scratchC)
 		kind = abi.ExitHost
 	}
+	c.storeImm(regCtx, abi.OffExitInlines, inl, scratchA)
 	if len(deferred) == 0 {
 		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
 		c.exitView = was

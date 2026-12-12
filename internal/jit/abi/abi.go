@@ -573,18 +573,22 @@ type Context struct {
 	// every entry of a function that reads it; uninitialized in a derived
 	// constructor before super() returns.
 	This Slot
-	// An inlined callee's frame, which an exit inside it wrote past its
-	// caller's operands (ssa's InlineState), is in the next context, whose
-	// Live is LiveInline: InlineClosure is the callee's closure's address,
-	// which the caller's code keeps alive and Go finds among those it
-	// inlined; InlineLocals its program's locals, past which its operands
-	// are; InlineThis 1 plus its receiver's slot, or 0; InlineCallee the
-	// function object called, which a construction's frame has as its
-	// new.target; InlineArgs, for a frame that keeps its call's arguments
-	// (ssa's InlineState Args), 1 plus their count, shifted 32 bits, and
-	// how far below Base the first is, or 0. Base is where the frame is;
-	// the exit fields say where it left.
-	InlineClosure, InlineLocals, InlineThis, InlineCallee, InlineArgs uint64
+	// ExitInlines says which inlined callees' frames, written past their
+	// callers' operands (ssa's InlineState), the level's exit -- or its
+	// native call's expansion (jit's ExpandCall) -- describes: InlineAt<<16
+	// | InlineN of its code's frame's Inlines (ExitFrame's), the outermost
+	// first, or 0 for none. Every exit whose frames Go reads writes it --
+	// a native exit's record (mir's exitThen), Go's table exit, a call's
+	// expansion -- and Go clears it as it reads it and where a run begins
+	// and ends. Each
+	// entry has the frame's closure, its window's Base past ExitInlineFirst
+	// -- where the first of the level's frame's slots is in the VM's stack
+	// -- and where it left (ExitInline). Go makes the frames from them.
+	ExitInlines, ExitInlineFirst uint64
+	// The three words the inlined frames' descriptions held, kept so that
+	// the stride of the contexts' chunks stays as it was timed
+	// (TestJITContextStride) until the contexts go.
+	_ [3]uint64
 	// NewTarget is the function object a native construction called, its
 	// callee's new.target, which the caller's code keeps alive: written for
 	// a construction only.
@@ -1734,8 +1738,16 @@ type EntryHome struct {
 	PC, Reg, Home int32
 }
 
-// ExitInline is an inlined callee's frame an exit describes in a context
-// (LiveInline): what an exit's code writes there.
+// ExitInline is an inlined callee's frame an exit, or a native call made
+// from it, describes (ExitFrame's Inlines, Context's ExitInlines): its
+// closure's address, which the caller's code keeps alive and Go finds
+// among those it inlined; its program's locals, past which its operands
+// are; 1 plus its receiver's slot, or 0; the function object called,
+// which a construction's frame has as its new.target; for a frame that
+// keeps its call's arguments (ssa's InlineState Args), 1 plus their
+// count, shifted 32 bits, and how far below Base the first is, or 0;
+// where it left (Kind, PC, Depth, Site); and Base, where its window is,
+// past the first of its level's frame's slots.
 type ExitInline struct {
 	Closure, Locals, ThisSlot, Callee, Args uint64
 	Kind, PC, Depth                         uint64
@@ -1823,25 +1835,22 @@ var (
 	OffRegs     = int32(unsafe.Offsetof(Context{}.Regs))
 	OffXRegs    = int32(unsafe.Offsetof(Context{}.XRegs))
 
-	OffInlineClosure = int32(unsafe.Offsetof(Context{}.InlineClosure))
-	OffCallClosure   = int32(unsafe.Offsetof(Context{}.CallClosure))
-	OffCallUpvalues  = int32(unsafe.Offsetof(Context{}.CallUpvalues))
-	OffCallLink      = int32(unsafe.Offsetof(Context{}.CallLink))
-	OffCallTable     = int32(unsafe.Offsetof(Context{}.CallTable))
-	OffCallThis      = int32(unsafe.Offsetof(Context{}.CallThis))
-	OffHints         = int32(unsafe.Offsetof(Context{}.Hints))
-	OffMega          = int32(unsafe.Offsetof(Context{}.Mega))
-	OffProbeKey      = int32(unsafe.Offsetof(Context{}.ProbeKey))
-	OffProbeHash     = int32(unsafe.Offsetof(Context{}.ProbeHash))
-	OffProbeBack     = int32(unsafe.Offsetof(Context{}.ProbeBack))
-	OffEnterCallee   = int32(unsafe.Offsetof(Context{}.EnterCallee))
-	OffInlineLocals  = int32(unsafe.Offsetof(Context{}.InlineLocals))
-	OffInlineThis    = int32(unsafe.Offsetof(Context{}.InlineThis))
-	OffInlineCallee  = int32(unsafe.Offsetof(Context{}.InlineCallee))
-	OffInlineArgs    = int32(unsafe.Offsetof(Context{}.InlineArgs))
-	OffNewTarget     = int32(unsafe.Offsetof(Context{}.NewTarget))
-	OffInstance      = int32(unsafe.Offsetof(Context{}.Instance))
-	OffFunction      = int32(unsafe.Offsetof(Context{}.Function))
+	OffExitInlines  = int32(unsafe.Offsetof(Context{}.ExitInlines))
+	OffInlineFirst  = int32(unsafe.Offsetof(Context{}.ExitInlineFirst))
+	OffCallClosure  = int32(unsafe.Offsetof(Context{}.CallClosure))
+	OffCallUpvalues = int32(unsafe.Offsetof(Context{}.CallUpvalues))
+	OffCallLink     = int32(unsafe.Offsetof(Context{}.CallLink))
+	OffCallTable    = int32(unsafe.Offsetof(Context{}.CallTable))
+	OffCallThis     = int32(unsafe.Offsetof(Context{}.CallThis))
+	OffHints        = int32(unsafe.Offsetof(Context{}.Hints))
+	OffMega         = int32(unsafe.Offsetof(Context{}.Mega))
+	OffProbeKey     = int32(unsafe.Offsetof(Context{}.ProbeKey))
+	OffProbeHash    = int32(unsafe.Offsetof(Context{}.ProbeHash))
+	OffProbeBack    = int32(unsafe.Offsetof(Context{}.ProbeBack))
+	OffEnterCallee  = int32(unsafe.Offsetof(Context{}.EnterCallee))
+	OffNewTarget    = int32(unsafe.Offsetof(Context{}.NewTarget))
+	OffInstance     = int32(unsafe.Offsetof(Context{}.Instance))
+	OffFunction     = int32(unsafe.Offsetof(Context{}.Function))
 
 	OffGoOp     = int32(unsafe.Offsetof(Context{}.GoOp))
 	OffGoKeep   = int32(unsafe.Offsetof(Context{}.GoKeep))
@@ -1976,18 +1985,17 @@ const (
 	PoolSmallRoom = 16
 )
 
-// What a context's Live says: a native call's callee runs in it, or an
-// inlined callee's frame is described in it; or, LiveSkip, it is the level
-// of an inlined callee whose frame made the native call running past it:
-// a call from a frame inlined d deep runs its callee d contexts past the
+// What a context's Live says: a native call's callee runs in it; or,
+// LiveSkip, it is the level of an inlined callee whose frame made the
+// native call running past it: a call from a frame inlined d deep runs
+// its callee d contexts past the
 // next, as the interpreter's would run d frames deeper, and marks those
 // between, which its state describes (CallState's Inlines). Nothing clears
 // the mark as the call returns: Go reads it only between a level in a call
 // and its callee's context.
 const (
-	LiveCall   = 1
-	LiveInline = 2
-	LiveSkip   = 3
+	LiveCall = 1
+	LiveSkip = 3
 )
 
 // Exit kinds, written to Context.ExitKind.
