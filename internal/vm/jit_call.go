@@ -4420,7 +4420,8 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own || r.jitViewsTop(root) > root {
 		return false, false
 	}
-	if w, ok := r.jitRunWindow(root); !ok || uintptr(jitLevelOf(run).Locals()) == w {
+	rootWin, ok := r.jitRunWindow(root)
+	if !ok || uintptr(jitLevelOf(run).Locals()) == rootWin {
 		// The run's own level's call: its own way, its frame Go's.
 		return false, false
 	}
@@ -4434,7 +4435,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		return true, true
 	}
 	var n jitNestedCall
-	if !r.jitRegNestedBeginRun(run, root, &n) {
+	if !r.jitRegNestedBeginRun(run, root, rootWin, &n) {
 		return false, false
 	}
 	s.regNestedCalls++
@@ -4462,7 +4463,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 // level's context is the one its view would take, its index in its run
 // past the run's (abi.LevelDepth); nothing is written there. A generator's
 // level, or one among those between, goes its own way.
-func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedCall) bool {
+func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, rootWin uintptr, n *jitNestedCall) bool {
 	s := r.jit
 	rr := &s.regRuns[root]
 	vr := &s.viewRuns[root]
@@ -4470,7 +4471,7 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 		return false
 	}
 	var l jitRegLevel
-	depth, rootWin, ok := r.jitRegRunTop(run, root, &l)
+	depth, ok := r.jitRegRunTopAt(run, root, rootWin, &l)
 	if !ok {
 		return false
 	}
@@ -4564,51 +4565,61 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedC
 // run holds the run's own level's words, the level is a generator's, or
 // its words name no code Go runs a frame of.
 func (r *Runtime) jitRegRunTop(run *abi.Context, root int, l *jitRegLevel) (uint64, uintptr, bool) {
-	s := r.jit
 	rootWin, ok := r.jitRunWindow(root)
-	if !ok || uintptr(jitLevelOf(run).Locals()) == rootWin || jitLevelOf(run).Locals() == nil {
+	if !ok {
 		return 0, 0, false
+	}
+	depth, ok := r.jitRegRunTopAt(run, root, rootWin, l)
+	return depth, rootWin, ok
+}
+
+// jitRegRunTopAt is jitRegRunTop of the run whose own window is rootWin
+// (jitRunWindow), which its caller found.
+func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l *jitRegLevel) (uint64, bool) {
+	s := r.jit
+	if uintptr(jitLevelOf(run).Locals()) == rootWin || jitLevelOf(run).Locals() == nil {
+		return 0, false
 	}
 	id := run.CodeID()
 	if id == 0 || id >= uint64(len(s.regSelves)) {
-		return 0, 0, false
+		return 0, false
 	}
 	e := s.regSelves[id]
 	if e == nil || e.code == nil || e.p == nil {
-		return 0, 0, false
+		return 0, false
 	}
 	wb, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Locals()))
 	if !ok || wb < 2 {
-		return 0, 0, false
+		return 0, false
 	}
 	// No context yet: its header read in its frame, not in a context's
 	// copy (jitLevelHeader), from its operands' first found once.
 	f := e.code.Frame()
 	si, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Stack()))
 	if f == nil || !ok {
-		return 0, 0, false
+		return 0, false
 	}
 	*l = jitRegLevel{ctx: len(s.ssaCtxs), e: e, wb: wb, back: uintptr(jitSlotWord(&r.stack[wb-2])), base: uint64(wb),
 		window: uintptr(jitLevelOf(run).Locals()), stack: uintptr(jitLevelOf(run).Stack()), records: true}
 	p := jitStackHeaderAt(r, si, f, abi.LevelClosure)
 	if p == nil {
-		return 0, 0, false
+		return 0, false
 	}
 	cl := *(**closure)(unsafe.Pointer(p))
 	if cl == nil || cl.reg == nil || cl.fn.Generator || e.key.Value() != cl.fn {
-		return 0, 0, false
+		return 0, false
 	}
 	dp := jitStackHeaderAt(r, si, f, abi.LevelDepth)
 	if dp == nil {
-		return 0, 0, false
+		return 0, false
 	}
 	depth := *dp
 	k := int(abi.LevelIndexOf(depth))
 	if depth&1 != 0 || k < 1 {
-		return 0, 0, false
+		return 0, false
 	}
 	l.ctx, l.cl, l.c = root+k, cl, cl.reg
-	return depth, rootWin, true
+	return depth, true
 }
 
 // jitRegCalledBy is the function the call whose state is st, made by the
