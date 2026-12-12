@@ -1114,14 +1114,14 @@ func (c *compiler) clearSpillRefs(fromCtx bool) {
 		c.a.MovRR(scratchA, regStack)
 		base = scratchA
 	}
-	zeroReg := len(refless)+n >= 2 && (n <= spillRefRun || len(refless) >= 2)
+	zeroReg := len(refless)+n >= 2
 	if zeroReg {
-		c.a.Op(amd64.Xor, scratchB, scratchB, false)
+		c.a.Op(amd64.Xor, scratchC, scratchC, false)
 	}
 	for _, slot := range refless {
 		disp := slot*c.enc.ValueSize + c.enc.RefOffset
 		if zeroReg {
-			c.a.Store(base, disp, scratchB)
+			c.a.Store(base, disp, scratchC)
 		} else {
 			c.a.StoreImm(base, disp, 0)
 		}
@@ -1132,21 +1132,30 @@ func (c *compiler) clearSpillRefs(fromCtx bool) {
 	if n <= spillRefRun {
 		for i := range n {
 			if zeroReg {
-				c.a.Store(base, c.spillRefDisp(i), scratchB)
+				c.a.Store(base, c.spillRefDisp(i), scratchC)
 			} else {
 				c.a.StoreImm(base, c.spillRefDisp(i), 0)
 			}
 		}
 		return
 	}
+	vs := c.enc.ValueSize
+	rem := n & 3
+	main := n - rem
 	loop := c.a.NewLabel()
-	c.a.Lea(scratchB, base, c.spillRefDisp(n))
+	c.a.Lea(scratchB, base, c.spillRefDisp(main))
 	c.a.Lea(scratchA, base, c.spillRefDisp(0))
 	c.a.Bind(loop)
-	c.a.StoreImm(scratchA, 0, 0)
-	c.a.OpImm(amd64.Add, scratchA, c.enc.ValueSize, true)
+	c.a.Store(scratchA, 0, scratchC)
+	c.a.Store(scratchA, vs, scratchC)
+	c.a.Store(scratchA, 2*vs, scratchC)
+	c.a.Store(scratchA, 3*vs, scratchC)
+	c.a.OpImm(amd64.Add, scratchA, 4*vs, true)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	c.a.Jcc(amd64.CondB, loop)
+	for i := main; i < n; i++ {
+		c.a.Store(scratchA, int32(i-main)*vs, scratchC)
+	}
 }
 
 // materialize computes a lazy value's word into dst.
@@ -2209,10 +2218,13 @@ func (c *compiler) returnTail() {
 func (c *compiler) returnTailTo() {
 	// Go's transit words in the context (W8.G): where the ended frame
 	// began (Base), and the caller's window and operands' first (Locals,
-	// Stack).
+	// Stack). Leave the ended window in R8 as returnTail and retPop do,
+	// so base constructors' continuations read the instance from [R8+16+8].
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
-	c.a.Load(regLocals, regCtx, abi.OffResumeBase)
-	c.a.Store(regStack, 0, regLocals)
+	c.a.Load(amd64.R8, regCtx, abi.OffResumeBase)
+	c.a.Store(regStack, 0, amd64.R8)
+	c.a.ShiftImm(amd64.Shl, amd64.R8, 4, true)
+	c.a.OpMem(amd64.Add, amd64.R8, regCtx, abi.OffStackBase, true)
 	c.a.StoreImm(regCtx, abi.OffReturnTo, 0)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
@@ -2439,8 +2451,8 @@ func (c *compiler) callEntry() {
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
 	c.headerEntry(callClosure)
-	c.derivedEntry(scratchA)
 	c.a.IncMem(callLink, c.enc.LinkIn)
+	c.derivedEntry(scratchA, scratchB, scratchC)
 	if c.f.FrameArgs {
 		c.argsEntry(base, at, top)
 	}
@@ -3571,17 +3583,15 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// A base constructor's construction's result, if not an object,
 		// is its receiver -- a construction's new object, a super()'s
 		// instance -- which the call wrote in the callee's window's
-		// register 1, at the stack's top again: the callee is a base
-		// class's, whose this no code rebinds. A derived constructor's
-		// result is its own (derived_ret natively, Go's
-		// jitDerivedResult).
+		// register 1. Every return (returnTail, returnTailTo, retPop)
+		// leaves the ended window in R8. A derived constructor's result
+		// is its own (derived_ret natively, Go's jitDerivedResult).
 		object := c.a.NewLabel()
 		c.movImm(scratchB, c.enc.Object)
 		c.a.Op(amd64.Cmp, retNum, scratchB, true)
 		c.a.Jcc(amd64.CondE, object)
 		c.a.MovRR(retNum, scratchB)
-		c.callFrame(retRef, false)
-		c.a.Load(retRef, retRef, c.enc.ValueSize+c.enc.RefOffset)
+		c.a.Load(retRef, amd64.R8, c.enc.ValueSize+c.enc.RefOffset)
 		c.a.Bind(object)
 	}
 	// While the collector marks, the result's pointer word is stored with
@@ -4006,13 +4016,31 @@ func (c *compiler) headerAt(base, cl, t amd64.Reg) {
 // position its TailFrame and FrameThis -- the words of derivedWords its
 // header lays. A pointer is stored as the context's was, plainly: the
 // caller's operands keep it alive. It uses t.
-func (c *compiler) derivedEntry(t amd64.Reg) {
+func (c *compiler) derivedEntry(t0, t1, t2 amd64.Reg) {
+	regs := [3]amd64.Reg{t0, t1, t2}
+	var batch [3]derivedWord
+	nb := 0
+	flush := func() {
+		for i := range nb {
+			c.a.Load(regs[i], regCtx, batch[i].from)
+		}
+		for i := range nb {
+			c.a.Store(c.kvr(), c.hvo(batch[i].w), regs[i])
+		}
+		nb = 0
+	}
 	for _, m := range c.derivedWords() {
 		if c.header[m.w] < 0 {
 			continue
 		}
-		c.a.Load(t, regCtx, m.from)
-		c.a.Store(c.kvr(), c.hvo(m.w), t)
+		batch[nb] = m
+		nb++
+		if nb == len(regs) {
+			flush()
+		}
+	}
+	if nb != 0 {
+		flush()
 	}
 }
 
@@ -8586,7 +8614,7 @@ func (c *compiler) tailEntry() {
 	// Its header, of the closure its caller's call found (windowTailJump).
 	c.a.Load(scratchA, regCtx, abi.OffCallClosure)
 	c.headerAt(regStack, scratchA, scratchA)
-	c.derivedEntry(scratchB)
+	c.derivedEntry(scratchA, scratchB, scratchC)
 	c.baseIndex(scratchB)
 	c.a.OpImm(amd64.Add, scratchB, int32(c.callFrameSize()), true)
 	if c.f.FrameArgs {

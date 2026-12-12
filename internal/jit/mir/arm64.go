@@ -795,14 +795,23 @@ func (c *a64Compiler) clearSpillRefs(fromCtx bool) {
 		}
 		return
 	}
+	vs := c.enc.ValueSize
+	rem := n & 3
+	main := n - rem
 	loop := c.a.NewLabel()
-	c.a.AddImm(a64B, a64A, int64(c.spillRefDisp(n)), true)
+	c.a.AddImm(a64B, a64A, int64(c.spillRefDisp(main)), true)
 	c.a.AddImm(a64A, a64A, int64(c.spillRefDisp(0)), true)
 	c.a.Bind(loop)
 	c.a.Store(a64A, 0, arm64.ZR)
-	c.a.AddImm(a64A, a64A, int64(c.enc.ValueSize), true)
+	c.a.Store(a64A, vs, arm64.ZR)
+	c.a.Store(a64A, 2*vs, arm64.ZR)
+	c.a.Store(a64A, 3*vs, arm64.ZR)
+	c.a.AddImm(a64A, a64A, int64(4*vs), true)
 	c.a.Cmp(a64A, a64B, true)
 	c.a.BCond(arm64.LO, loop)
+	for i := main; i < n; i++ {
+		c.a.Store(a64A, int32(i-main)*vs, arm64.ZR)
+	}
 }
 
 // materialize computes a lazy value's word into dst.
@@ -2197,9 +2206,12 @@ func (c *a64Compiler) returnTail() {
 // returnTailTo is amd64's: returnTail to a64CallLink, the context's
 // ReturnTo, for resumeCall.
 func (c *a64Compiler) returnTailTo() {
+	const ended = arm64.Reg(4)
 	c.a.Load(a64Stack, a64Ctx, abi.OffStackTop)
-	c.a.Load(a64Locals, a64Ctx, abi.OffResumeBase)
-	c.a.Store(a64Stack, 0, a64Locals)
+	c.a.Load(ended, a64Ctx, abi.OffResumeBase)
+	c.a.Store(a64Stack, 0, ended)
+	c.a.Load(a64Locals, a64Ctx, abi.OffStackBase)
+	c.a.AddLsl(ended, a64Locals, ended, 4)
 	c.a.Store(a64Ctx, abi.OffReturnTo, arm64.ZR)
 	c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
 	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
@@ -2403,13 +2415,31 @@ func (c *a64Compiler) calledNatively(r arm64.Reg) {
 }
 
 // derivedEntry is amd64's, through t.
-func (c *a64Compiler) derivedEntry(t arm64.Reg) {
+func (c *a64Compiler) derivedEntry(t0, t1, t2 arm64.Reg) {
+	regs := [3]arm64.Reg{t0, t1, t2}
+	var batch [3]derivedWord
+	nb := 0
+	flush := func() {
+		for i := range nb {
+			c.a.Load(regs[i], a64Ctx, batch[i].from)
+		}
+		for i := range nb {
+			c.a.Store(c.kvr(), c.hvo(batch[i].w), regs[i])
+		}
+		nb = 0
+	}
 	for _, m := range c.derivedWords() {
 		if c.header[m.w] < 0 {
 			continue
 		}
-		c.a.Load(t, a64Ctx, m.from)
-		c.a.Store(c.kvr(), c.hvo(m.w), t)
+		batch[nb] = m
+		nb++
+		if nb == len(regs) {
+			flush()
+		}
+	}
+	if nb != 0 {
+		flush()
 	}
 }
 
@@ -2555,10 +2585,10 @@ func (c *a64Compiler) callEntry() {
 		c.a.AddLsl(a64Stack, a64Stack, top, 4)
 	}
 	c.headerAt(a64Stack, a64CallClosure, a64CallClosure)
-	c.derivedEntry(at)
 	c.a.Load(at, a64CallLink, c.enc.LinkIn)
 	c.a.AddImm(at, at, 1, true)
 	c.a.Store(a64CallLink, c.enc.LinkIn, at)
+	c.derivedEntry(a64A, a64B, a64C)
 	if c.f.FrameArgs {
 		c.argsEntry(base, at, top)
 	}
@@ -6090,13 +6120,14 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	if (site.Pool != 0 || site.Super) && !site.Derived {
 		// As amd64's: a base constructor's result that is not an object
 		// is the receiver the call wrote in its window's register 1.
+		// Every return (returnTail, returnTailTo, retPop) leaves the ended
+		// window in X4.
 		object := c.a.NewLabel()
 		c.movImm(a64B, c.enc.Object)
 		c.a.Cmp(a64RetNum, a64B, true)
 		c.a.BCond(arm64.EQ, object)
 		c.a.MovRR(a64RetNum, a64B)
-		c.callFrame(a64RetRef, a64B)
-		c.a.Load(a64RetRef, a64RetRef, c.enc.ValueSize+c.enc.RefOffset)
+		c.a.Load(a64RetRef, arm64.Reg(4), c.enc.ValueSize+c.enc.RefOffset)
 		c.a.Bind(object)
 	}
 	// As amd64's: while the collector marks, the result's pointer word with
@@ -10900,7 +10931,7 @@ func (c *a64Compiler) tailEntry() {
 	// As amd64's: its header, of the closure its caller's call found.
 	c.a.Load(a64B, a64Ctx, abi.OffCallClosure)
 	c.headerAt(a64Stack, a64B, a64B)
-	c.derivedEntry(a64B)
+	c.derivedEntry(a64A, a64B, a64C)
 	c.baseIndex(a64B)
 	c.a.AddImm(a64B, a64B, int64(c.callFrameSize()), true)
 	if c.f.FrameArgs {
