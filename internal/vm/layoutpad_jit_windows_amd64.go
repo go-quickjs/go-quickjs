@@ -59,7 +59,7 @@ const (
 	layoutPadNJB  = 497
 	layoutPadNGJB = -1
 	layoutPadNMJB = -1
-	layoutPadNJU  = 640
+	layoutPadNJU  = 535
 	layoutPadNGJU = -1
 	layoutPadNMJU = -1
 	layoutPadNJG  = 350
@@ -144,7 +144,7 @@ const (
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 1610
-	layoutPadNHJ  = 9319
+	layoutPadNHJ  = 9323
 	layoutPadNH   = 176
 	layoutPadNHT  = 98
 	layoutPadNDH  = 0

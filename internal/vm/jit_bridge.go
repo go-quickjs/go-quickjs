@@ -182,7 +182,8 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 	}
 }
 
-// jitBridgeFrame makes the frame of the level whose context is c, which
+// jitBridgeFrame makes the frame of the level whose context is c, of
+// closure cl, its header's (jitBridgeOwn), which
 // the handlers of native context n entered with no frame of their own
 // (enterLevel), theirs, as their call handler makes one (enter): the Go
 // frame at the runtime's depth, one more, its closure, function and
@@ -193,7 +194,7 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 // by the handlers made a frame of theirs already (LevelFramed) has it.
 //
 //go:nocheckptr
-func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context) {
+func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, cl *closure) {
 	in := c.In
 	if in.LevelFramed != 0 {
 		// A call it made by the handlers made it a frame of theirs
@@ -202,7 +203,6 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context) {
 		return
 	}
 	wb := int(jitLevelOf(c).Base())
-	cl := r.jitCtxClosure(c)
 	rc := cl.reg
 	off := r.frameDepth - r.frameBase
 	if uint(off) >= uint(len(r.cur)) {
@@ -270,13 +270,12 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// top down (jitBridgeOwn), put in its context for the take and the
 	// top's given back after it, where the call goes on reading them. No
 	// view of any level is made.
-	kept := jitRunWordsOf(c)
-	if !r.jitBridgeOwn(c) {
+	own, ok := r.jitBridgeOwn(c)
+	if !ok {
+		// The records do not reach the level: its views made, its context
+		// its own level's words again (jitLevelViews), read from there.
 		r.jitLevelViews(idx)
-		kept = nil
-	}
-	if kept != nil {
-		defer kept.restore()
+		own = r.jitBridgeCtxLevel(c)
 	}
 	c.Native = 0
 	s.bridged--
@@ -285,15 +284,15 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// their call makes one, the native context's top frame, which ends
 	// as their frames end (nativeEndFrame), its record the one the call
 	// wrote.
-	r.jitBridgeFrame(n, c)
+	r.jitBridgeFrame(n, c, own.cl)
 	top := r.nativeTop(n.st, n)
 	f, rc := top.f, top.c
-	// The code the level runs, which its context names (jitRegCodeNamed),
-	// as a native call's level's is found: its function's may be other
-	// code, or none, where Go invalidated or let go of it while the level
-	// was under way -- a call of Go the handlers made for it (jitIn) runs
-	// any code.
-	e := r.jitRegCodeNamed(c)
+	// The code the level runs, which its frame record names, or its
+	// context where it is the top (jitBridgeOwn), as a native call's
+	// level's is found: its function's may be other code, or none, where
+	// Go invalidated or let go of it while the level was under way -- a
+	// call of Go the handlers made for it (jitIn) runs any code.
+	e := own.e
 	if e == nil {
 		e = f.cl.closureCode.jitReg
 	}
@@ -333,7 +332,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// frame of Go's, the top had put the next native callee's window past
 	// the frame's end.
 	saved, raised := r.stackTop, -1
-	if end := r.jitLevelTop(c, e); end > saved && end <= len(r.stack) {
+	if end := own.si + e.frameEnd(); own.si >= 0 && end > saved && end <= len(r.stack) {
 		r.stackTop, r.stackHigh, raised = end, max(r.stackHigh, end), end
 	}
 	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC}
@@ -349,7 +348,13 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	c.ReturnTo = 0
 	// No native caller now, as its code reads it (abi.LevelDepth's low
 	// bit, mir's calledNatively): Go's.
-	r.jitSetHeader(c, abi.LevelDepth, r.jitHeaderWord(c, abi.LevelDepth)|1)
+	if own.ctx {
+		r.jitSetHeader(c, abi.LevelDepth, r.jitHeaderWord(c, abi.LevelDepth)|1)
+	} else if own.si >= 0 && e.code != nil {
+		if p := jitStackHeader(r, unsafe.Pointer(&r.stack[own.si]), e.code.Frame(), abi.LevelDepth); p != nil {
+			*p |= 1
+		}
+	}
 	jitLevelOf(c).SetLive(0)
 }
 
@@ -676,73 +681,84 @@ const (
 	jitLevelArgOff = unsafe.Offsetof(abi.InWords{}.LevelArg)
 )
 
-// jitBridgeOwn puts in c, the context of a level the handlers' bridge
-// entered, the level's own words -- its operands' first and code -- where
-// it holds a native callee's, found by the frame records from the top
-// level c names down to the level's window, its Base: the record of the
-// level just above it names them. It reports whether c holds them now.
-func (r *Runtime) jitBridgeOwn(c *abi.Context) bool {
+// jitBridgeLevel is the words of a level the handlers' bridge entered,
+// as the take reads them (jitBridgeOwn): its operands' first, by its
+// index in the VM's stack (-1 for none), its code, the state of the call
+// it makes, if it makes one, and its closure, its header's.
+type jitBridgeLevel struct {
+	si int
+	e  *jitRegEntry
+	st *abi.CallState
+	cl *closure
+	// ctx says the words are its context's, the level the top: its header
+	// read through the context, which holds the copy an exit kept of an
+	// expanded frame's (jitHeaderIn).
+	ctx bool
+}
+
+// jitBridgeOwn is the words of the level whose context is c, which the
+// handlers' bridge entered, found with no write of any context: c's own
+// where the level made the call of Go itself, else by the frame records
+// from the top level c names down to the level's window, its Base, which
+// the record of the level just above it names -- its operands' first, its
+// code, its call's state. Its closure is its header's at its operands'
+// first. False where the records do not reach it. Its words travel with
+// the take as arguments (jitBridgeFrame, the stack's top, the header's
+// depth bit): written into the run's context, which holds the top's while
+// the call goes on in it, a span of the take had had the context name
+// another level.
+func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 	s := r.jit
 	lv := jitLevelOf(c)
 	wb := int(lv.Base())
 	if wb < 2 || wb >= len(r.stack) {
-		return false
+		return jitBridgeLevel{}, false
 	}
 	win := uintptr(unsafe.Pointer(&r.stack[wb]))
-	if uintptr(lv.Locals()) == win {
-		return true
-	}
 	var e *jitRegEntry
 	if id := c.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
 		e = s.regSelves[id]
+	}
+	if uintptr(lv.Locals()) == win {
+		return r.jitBridgeCtxLevel(c), true
 	}
 	l := jitScanLevel{region: uintptr(lv.Stack()), window: uintptr(lv.Locals()), e: e}
 	for range len(r.stack) {
 		at, in := r.jitScanRecordAt(l)
 		if !in {
-			return false
+			return jitBridgeLevel{}, false
 		}
 		w, ok := r.jitRegWalk(at)
 		if !ok {
-			return false
+			return jitBridgeLevel{}, false
 		}
 		if w.window == win {
 			si, ok := r.jitStackIndex(w.stack)
-			if !ok {
-				return false
+			if !ok || w.e == nil || w.e.code == nil {
+				return jitBridgeLevel{}, false
 			}
-			lv.SetLocals(unsafe.Pointer(&r.stack[wb]))
-			lv.SetStack(unsafe.Pointer(&r.stack[si]))
-			lv.SetCode(uint64(w.e.self))
-			c.CallState = uintptr(unsafe.Pointer(w.st))
+			p := jitStackHeader(r, unsafe.Pointer(&r.stack[si]), w.e.code.Frame(), abi.LevelClosure)
+			if p == nil {
+				return jitBridgeLevel{}, false
+			}
+			cl := *(**closure)(unsafe.Pointer(p))
+			if cl == nil || cl.reg == nil {
+				return jitBridgeLevel{}, false
+			}
 			s.takesOwnByRecords++
-			return true
+			return jitBridgeLevel{si: si, e: w.e, st: w.st, cl: cl}, true
 		}
 		l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 	}
-	return false
+	return jitBridgeLevel{}, false
 }
 
-// jitRunWords are the words of the top level a run's context holds, kept
-// while Go puts another level's there (jitBridgeOwn) and given back.
-type jitRunWords struct {
-	run           *abi.Context
-	locals, stack unsafe.Pointer
-	code          uint64
-	callState     uintptr
-}
-
-// jitRunWordsOf keeps c's top level's words.
-func jitRunWordsOf(c *abi.Context) *jitRunWords {
-	lv := jitLevelOf(c)
-	return &jitRunWords{run: c, locals: lv.Locals(), stack: lv.Stack(), code: lv.Code(), callState: c.CallState}
-}
-
-// restore gives the run's context back the top level's words w kept.
-func (w *jitRunWords) restore() {
-	lv := jitLevelOf(w.run)
-	lv.SetLocals(w.locals)
-	lv.SetStack(w.stack)
-	lv.SetCode(w.code)
-	w.run.CallState = w.callState
+// jitBridgeCtxLevel is the words of the level c holds as its own: its
+// operands' first, the code it names, its closure.
+func (r *Runtime) jitBridgeCtxLevel(c *abi.Context) jitBridgeLevel {
+	own := jitBridgeLevel{si: -1, e: r.jitRegCodeNamed(c), cl: r.jitCtxClosure(c), ctx: true}
+	if si, ok := r.jitStackIndex(uintptr(jitLevelOf(c).Stack())); ok {
+		own.si = si
+	}
+	return own
 }

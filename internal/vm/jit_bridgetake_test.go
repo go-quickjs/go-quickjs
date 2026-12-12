@@ -26,8 +26,15 @@ func TestJITBridgeTakeByRecords(t *testing.T) {
 		const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
 		const objs = []
 		for (let i = 0; i < 40; i++) { const o = {}; o[keys[i % 7]] = i; o['k' + (i % 9)] = i; objs.push(o) }
-		function g(i) { const o = objs[i % 40]; return arr.indexOf(i % 10) + (o[keys[i % 7]] | 0) + ('' + i + keys[i % 7]).length }
-		function f(i) { return g(i) + g(i + 1) }
+		const holes = [null, undefined]
+		function g(i) {
+			// Every thirteenth, the routine's call of Go throws: a read of
+			// a property of null, at the take of the bridged level.
+			const o = i % 13 === 0 ? holes[i & 1] : objs[i % 40]
+			return arr.indexOf(i % 10) + (o[keys[i % 7]] | 0) + ('' + i + keys[i % 7]).length
+		}
+		function tg(i) { try { return g(i) } catch (e) { return -e.message.length } }
+		function f(i) { return tg(i) + tg(i + 1) }
 		function h(i) { return f(i) * 2 }
 	`
 	// The rounds' own code the interpreter's, which the bridge enters
