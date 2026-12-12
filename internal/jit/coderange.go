@@ -455,7 +455,9 @@ func (a *Arena) CodeWord(addr uintptr) (uint64, bool) {
 		if off >= uintptr(len(r.mem)) || off+8 > uintptr(len(r.mem)) {
 			continue
 		}
-		if r.live[off/chunkBytes].Load() == 0 || r.live[(off+7)/chunkBytes].Load() == 0 {
+		// The chunk's liveness word, and the next chunk's where the word
+		// crosses into it, which a marker almost never does.
+		if c := off / chunkBytes; r.live[c].Load() == 0 || (off+7)/chunkBytes != c && r.live[c+1].Load() == 0 {
 			return 0, false
 		}
 		return binary.LittleEndian.Uint64(r.mem[off : off+8]), true
