@@ -2267,6 +2267,9 @@ type jitState struct {
 	// call of Go has a view to write back (jitViewBackRun), a word's test
 	// at each call.
 	viewRunsUp int
+	// hostDirect counts the calls of Go jitHostCall made at once
+	// (jitHostCallDirect).
+	hostDirect uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -2136,6 +2136,14 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
+	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoCall && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
+		(r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
+		// A call of a function, a method, a property's read or write --
+		// the most frequent -- with no level the bridge entered and no
+		// view to make for it (jitHostNeedsView makes none for a call):
+		// made at once, as jitGoDirect makes its own.
+		return r.jitHostCallDirect(ctx)
+	}
 	// The stack's top as the code had it, its level's frame's end, which
 	// the code goes on with where Go did what the call names: the
 	// handlers find the level's core below it (abi.CoreAt), and its next
@@ -2174,6 +2182,30 @@ func jitHostCall(ctx *abi.Context) bool {
 		r.jitViewBackRun(ctx)
 	}
 	jitViewBack(v)
+	return ok
+}
+
+// jitHostCallDirect is jitHostCall's call of Go of kind ssa.GoCall made
+// in the run's context, with no level of the handlers' bridge to take and
+// no view to make: what jitHostCallOf does first for it, the stack's top
+// put back where it did, and a view what the call read made written back
+// (jitViewBackRun).
+func (r *Runtime) jitHostCallDirect(ctx *abi.Context) bool {
+	r.jit.hostDirect++
+	top := r.stackTop
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkGoCall)
+	}
+	if r.gcYield.on && r.gcMarking() {
+		r.gcYieldNow()
+	}
+	ok := r.jitMaybePlain(ctx) && r.jitGoCallPlain(ctx) || r.jitGoCall(ctx)
+	if ok {
+		r.stackTop = top
+	}
+	if r.jit.viewRunsUp != 0 {
+		r.jitViewBackRun(ctx)
+	}
 	return ok
 }
 

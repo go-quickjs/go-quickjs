@@ -95,3 +95,47 @@ func TestJITGoCallFromRunTakesItsKindsAlone(t *testing.T) {
 		}
 	}
 }
+
+// TestJITHostCallDirect: a call of Go of a function, a method or a
+// property's read or write that native code makes through jitHostCall is
+// made at once (jitHostCallDirect) where no level of the handlers' bridge
+// is under way and no view is to be made, and the long way where the
+// test's work at each call of Go (goCallWork) asks for it; every answer
+// the interpreter's either way.
+func TestJITHostCallDirect(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `const o = { _v: 2, get v() { return this._v } }
+function k(o) { return o.v + 1 }
+function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
+	for _, work := range []bool{false, true} {
+		t.Run(fmt.Sprintf("work=%v", work), func(t *testing.T) {
+			t.Parallel()
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.noInline = func(*bytecode.Function) bool { return true }
+				// Calls of Go as production makes them, in the view checks'
+				// lane too, which makes a view at every call.
+				jc.noForcedViews, jc.topCheck = true, nil
+				if work {
+					jc.goCallWork = func() {}
+				}
+			})
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			if _, err := r.Run(compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
+			for range 30 {
+				v, err := r.Call(fn, Undefined, []Value{Float(100)})
+				if got := regNativeShow(r, v, err); got != "300" {
+					t.Fatalf("f(100) = %s, want 300", got)
+				}
+			}
+			if n := r.jit.hostDirect; work != (n == 0) {
+				t.Errorf("goCallWork %v: %d calls of Go made at once", work, n)
+			}
+		})
+	}
+}

@@ -77,7 +77,7 @@ const (
 	layoutPadNJS  = 360
 	layoutPadNGJS = -1
 	layoutPadNMJS = -1
-	layoutPadNKO  = 840
+	layoutPadNKO  = 781
 	layoutPadNGKO = -1
 	layoutPadNMKO = -1
 	layoutPadNCC  = 479
