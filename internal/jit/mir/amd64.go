@@ -435,6 +435,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c = new(compiler)
 	}
 	*c = compiler{core: k, consts: enc.ConstWords(), budget: -1}
+	c.computeEntryClear(true)
 	if opts.Annotate {
 		c.ann = &annotation{}
 	}
@@ -1090,10 +1091,13 @@ func (c *compiler) spillLoad(dst amd64.Reg, slot int) {
 	c.a.Load(dst, regStack, c.spillDisp(slot))
 }
 
-// spillStore stores src to spill slot, its number word: its pointer
-// word is nil from the code's entry on (clearSpillRefs).
+// spillStore stores src to spill slot, its number word, clearing its pointer
+// word as well where clearSpillRefs did not clear the slot at entry.
 func (c *compiler) spillStore(slot int, src amd64.Reg) {
 	c.a.Store(regStack, c.spillDisp(slot), src)
+	if !c.spillEntryClear(slot) {
+		c.a.StoreImm(regStack, c.spillRefDisp(slot), 0)
+	}
 }
 
 // spillLoadSD loads spill slot's double into dst.
@@ -1101,35 +1105,34 @@ func (c *compiler) spillLoadSD(dst amd64.XReg, slot int) {
 	c.a.LoadSD(dst, regStack, c.spillDisp(slot))
 }
 
-// spillStoreSD stores src's double to spill slot, its number word.
+// spillStoreSD stores src's double to spill slot, its number word, clearing
+// its pointer word as well where clearSpillRefs did not clear it at entry.
 func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
 	c.a.StoreSD(regStack, c.spillDisp(slot), src)
+	if !c.spillEntryClear(slot) {
+		c.a.StoreImm(regStack, c.spillRefDisp(slot), 0)
+	}
 }
 
 // clearSpillRefs clears, at an entry of the code -- its native callers',
-// Go's, a tail call's -- the pointer words of the frame's spill slots,
-// which no store of a slot writes (spillStore), and of its header's slots
-// that hold no pointer (layHeader), a run of them by a loop
-// (spillRefRun): past the operands' first, the operands' register's, or,
-// where fromCtx, the context's (abi.Context's Stack) -- Go's entries
-// alone, whose block loads the register after. A native call's or a tail
-// call's entry has the register set and the context holding another
-// level's: every level runs in its run's context.
+// Go's, a tail call's -- the pointer words of the frame's entry-cleared
+// spill slots (computeEntryClear), which no store of those slots writes,
+// and of its header's slots that hold no pointer (layHeader), a long
+// contiguous run of them by a loop (spillRefRun): past the operands' first,
+// the operands' register's, or, where fromCtx, the context's (abi.Context's
+// Stack) -- Go's entries alone, whose block loads the register after.
 func (c *compiler) clearSpillRefs(fromCtx bool) {
-	n := c.spills
+	nClear := c.entryClearCount()
 	refless := c.headerRefless()
-	if n == 0 && len(refless) == 0 {
+	if nClear == 0 && len(refless) == 0 {
 		return
 	}
 	base := regStack
 	if fromCtx {
 		c.a.Load(scratchA, regCtx, abi.OffStack)
 		base = scratchA
-	} else if n > spillRefRun {
-		c.a.MovRR(scratchA, regStack)
-		base = scratchA
 	}
-	zeroReg := len(refless)+n >= 2
+	zeroReg := len(refless)+nClear >= 2
 	if zeroReg {
 		c.a.Op(amd64.Xor, scratchC, scratchC, false)
 	}
@@ -1141,35 +1144,53 @@ func (c *compiler) clearSpillRefs(fromCtx bool) {
 			c.a.StoreImm(base, disp, 0)
 		}
 	}
-	if n == 0 {
-		return
-	}
-	if n <= spillRefRun {
-		for i := range n {
-			if zeroReg {
-				c.a.Store(base, c.spillRefDisp(i), scratchC)
-			} else {
-				c.a.StoreImm(base, c.spillRefDisp(i), 0)
-			}
-		}
+	if nClear == 0 {
 		return
 	}
 	vs := c.enc.ValueSize
-	rem := n & 3
-	main := n - rem
-	loop := c.a.NewLabel()
-	c.a.Lea(scratchB, base, c.spillRefDisp(main))
-	c.a.Lea(scratchA, base, c.spillRefDisp(0))
-	c.a.Bind(loop)
-	c.a.Store(scratchA, 0, scratchC)
-	c.a.Store(scratchA, vs, scratchC)
-	c.a.Store(scratchA, 2*vs, scratchC)
-	c.a.Store(scratchA, 3*vs, scratchC)
-	c.a.OpImm(amd64.Add, scratchA, 4*vs, true)
-	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-	c.a.Jcc(amd64.CondB, loop)
-	for i := main; i < n; i++ {
-		c.a.Store(scratchA, int32(i-main)*vs, scratchC)
+	clobberedA := false
+	for i := 0; i < c.spills; {
+		if !c.spillEntryClear(i) {
+			i++
+			continue
+		}
+		lo := i
+		for i < c.spills && c.spillEntryClear(i) {
+			i++
+		}
+		hi := i
+		if clobberedA && fromCtx {
+			c.a.Load(scratchA, regCtx, abi.OffStack)
+			clobberedA = false
+		}
+		run := hi - lo
+		if run <= spillRefRun {
+			for s := lo; s < hi; s++ {
+				if zeroReg {
+					c.a.Store(base, c.spillRefDisp(s), scratchC)
+				} else {
+					c.a.StoreImm(base, c.spillRefDisp(s), 0)
+				}
+			}
+			continue
+		}
+		rem := run & 3
+		main := lo + run - rem
+		loop := c.a.NewLabel()
+		c.a.Lea(scratchB, base, c.spillRefDisp(main))
+		c.a.Lea(scratchA, base, c.spillRefDisp(lo))
+		clobberedA = true
+		c.a.Bind(loop)
+		c.a.Store(scratchA, 0, scratchC)
+		c.a.Store(scratchA, vs, scratchC)
+		c.a.Store(scratchA, 2*vs, scratchC)
+		c.a.Store(scratchA, 3*vs, scratchC)
+		c.a.OpImm(amd64.Add, scratchA, 4*vs, true)
+		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+		c.a.Jcc(amd64.CondB, loop)
+		for s := main; s < hi; s++ {
+			c.a.Store(scratchA, int32(s-main)*vs, scratchC)
+		}
 	}
 }
 
@@ -2882,6 +2903,9 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 		// source lasting the call (README, "Native calls").
 		if r.num {
 			c.a.Store(c.kvr(), c.spillDisp(r.at), w)
+			if !r.ref && !c.spillEntryClear(r.at) {
+				c.a.StoreImm(c.kvr(), c.spillRefDisp(r.at), 0)
+			}
 		}
 		if r.ref {
 			if c.pointerWord(r.x, w) {

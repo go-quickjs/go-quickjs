@@ -63,6 +63,10 @@ type core struct {
 	gprs, fprs []int
 	// spills counts the spill slots the allocation took (Code's Spills).
 	spills int
+	// entryClear marks each spill slot (0 <= s < spills) whose pointer word
+	// clearSpillRefs clears at each entry rather than at each spillStore
+	// (computeEntryClear); nil clears every spill slot at entry.
+	entryClear []bool
 	// keeps counts the keep cells the code uses (colorKeeps), the frame's
 	// from keepBase on.
 	keeps int
@@ -5792,14 +5796,147 @@ const spillRoom = 256
 const spillRefRun = 8
 
 // spillRefDisp is spillDisp's slot's pointer word, which the code clears
-// at each of its entries (clearSpillRefs) and nothing writes after: the
-// slot is the VM stack's, which a frame before may have left a reference
-// in, and Go reads a slot of the stack as a value (the VM's memory meter)
-// whose pointer word must be the number word's -- none, a spill slot
-// holding a word alone. A store of the slot writes its number word only,
-// one store, not two, at each spill.
+// either at each of its entries (clearSpillRefs, for entryClear slots) or
+// when a spill store writes the slot (spillStore, spillStoreSD/F, and
+// number-only callRecords): the slot is the VM stack's, which a frame before
+// may have left a reference in, and Go reads a slot of the stack as a value
+// (the VM's memory meter) whose pointer word must be the number word's --
+// none, a spill slot holding a word alone.
 func (c *core) spillRefDisp(slot int) int32 {
 	return int32(c.spillBase()+slot)*c.enc.ValueSize + c.enc.RefOffset
+}
+
+// spillEntryClear reports whether spill slot's pointer word is cleared at
+// each entry (clearSpillRefs) rather than at each store of the slot.
+func (c *core) spillEntryClear(slot int) bool {
+	if c.entryClear == nil {
+		return true
+	}
+	return c.entryClear[slot]
+}
+
+// entryClearCount returns how many spill slots clearSpillRefs clears at entry.
+func (c *core) entryClearCount() int {
+	if c.entryClear == nil {
+		return c.spills
+	}
+	n := 0
+	for _, b := range c.entryClear {
+		if b {
+			n++
+		}
+	}
+	return n
+}
+
+// spillPairOK reports whether spill slot's number and pointer words can be
+// written together by an arm64 STP instruction at spillDisp(slot).
+func (c *core) spillPairOK(slot int) bool {
+	if c.enc.NumOffset != 0 || c.enc.RefOffset != 8 {
+		return false
+	}
+	d := int32(c.spillBase()+slot) * c.enc.ValueSize
+	return d >= -512 && d <= 504 && d&7 == 0
+}
+
+// computeEntryClear decides which spill slots clearSpillRefs clears at each
+// entry instead of clearing the slot's pointer word at each store. Any spill
+// slot written inside a loop is cleared at entry so loops take no extra
+// stores; where entryMulti is true (or for float spills on arm64), a slot
+// written in the entry block and again elsewhere is also cleared once at
+// entry. Unused slots, ref-record slots (which write their own pointer
+// words), and non-loop branch/call-save slots are never cleared at entry.
+func (c *core) computeEntryClear(entryMulti bool) {
+	n := c.spills
+	if n == 0 {
+		c.entryClear = nil
+		return
+	}
+	f := c.f
+	nLoops := 0
+	for _, b := range f.Blocks {
+		if b.LoopHeader {
+			nLoops++
+		}
+	}
+	if nLoops > 64 {
+		c.entryClear = nil
+		return
+	}
+	var masks []uint64
+	if nLoops > 0 {
+		masks = c.loopMasks()
+	}
+	// Per-slot flags:
+	//   1: written inside a loop
+	//   2: written in the entry block (b0)
+	//   4: written in more than one place
+	//   8: written at least once
+	//  16: written as a float
+	var flagBuf [64]int32
+	var flags []int32
+	if n <= len(flagBuf) {
+		flags = flagBuf[:n]
+	} else {
+		flags = c.int32s(n)
+	}
+	b0 := c.entryAt(0)
+	note := func(slot int, b *ssa.Block, flt bool) {
+		if slot < 0 || slot >= n {
+			return
+		}
+		fl := flags[slot]
+		if fl&8 != 0 {
+			fl |= 4
+		}
+		fl |= 8
+		if masks != nil && masks[b.ID] != 0 {
+			fl |= 1
+		}
+		if b == b0 {
+			fl |= 2
+		}
+		if flt {
+			fl |= 16
+		}
+		flags[slot] = fl
+	}
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if !c.isLazy(v) {
+				if l, ok := c.loc(v); ok && l.spill >= 0 {
+					flt := isFloat(v)
+					if v.Op == ssa.OpPhi {
+						for _, p := range b.Preds {
+							note(l.spill, p, flt)
+						}
+					} else {
+						note(l.spill, b, flt)
+					}
+				}
+			}
+			for _, sv := range c.savesOf(v) {
+				if sv.frame == 0 {
+					note(sv.slot, b, sv.float)
+				}
+			}
+			for _, rs := range c.recordSlotsOf(v) {
+				if rs >= 0 {
+					note(int(rs), b, false)
+				}
+			}
+		}
+	}
+	ec := c.bools(n)
+	for i := range n {
+		fl := flags[i]
+		if fl&1 != 0 {
+			ec[i] = true
+		} else if (entryMulti || fl&16 != 0) && fl&2 != 0 && fl&4 != 0 {
+			ec[i] = true
+		}
+	}
+	c.entryClear = ec
 }
 
 // spillBase is where the frame's spill slots begin, in slots past its

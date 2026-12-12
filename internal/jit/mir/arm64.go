@@ -316,6 +316,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c = new(a64Compiler)
 	}
 	*c = a64Compiler{core: k, consts: enc.ConstWords(), budget: -1}
+	c.computeEntryClear(false)
 	c.stubAt = k.ints(2 * f.NumStates())
 	if w != nil {
 		g := &w.arm64
@@ -757,11 +758,19 @@ func (c *a64Compiler) spillLoad(dst arm64.Reg, slot int) {
 	c.a.Load(dst, base, d)
 }
 
-// spillStore stores src to spill slot, its number word: its pointer
-// word is nil from the code's entry on (clearSpillRefs).
+// spillStore stores src to spill slot, its number word, pairing a zero
+// pointer word where clearSpillRefs did not clear the slot at entry.
 func (c *a64Compiler) spillStore(slot int, src arm64.Reg) {
-	base, d := c.spillAddr(slot)
-	c.a.Store(base, d, src)
+	if !c.spillEntryClear(slot) {
+		if c.spillPairOK(slot) {
+			c.a.StorePair(a64Stack, c.spillDisp(slot), src, arm64.ZR)
+			return
+		}
+		c.a.Store(a64Stack, c.spillDisp(slot), src)
+		c.a.Store(a64Stack, c.spillRefDisp(slot), arm64.ZR)
+		return
+	}
+	c.a.Store(a64Stack, c.spillDisp(slot), src)
 }
 
 // spillLoadF loads spill slot's double into dst.
@@ -770,53 +779,74 @@ func (c *a64Compiler) spillLoadF(dst arm64.FReg, slot int) {
 	c.a.LoadF(dst, base, d)
 }
 
-// spillStoreF stores src's double to spill slot, its number word.
+// spillStoreF stores src's double to spill slot, its number word, clearing
+// its pointer word as well where clearSpillRefs did not clear it at entry.
 func (c *a64Compiler) spillStoreF(slot int, src arm64.FReg) {
-	base, d := c.spillAddr(slot)
-	c.a.StoreF(base, d, src)
+	c.a.StoreF(a64Stack, c.spillDisp(slot), src)
+	if !c.spillEntryClear(slot) {
+		c.a.Store(a64Stack, c.spillRefDisp(slot), arm64.ZR)
+	}
 }
 
-// clearSpillRefs is amd64's: the spill slots' pointer words cleared at
-// an entry, a run of them by a loop.
+// clearSpillRefs is amd64's: the entry-cleared spill slots' pointer words
+// cleared at an entry, a long contiguous run of them by a loop.
 func (c *a64Compiler) clearSpillRefs(fromCtx bool) {
-	n := c.spills
+	nClear := c.entryClearCount()
 	refless := c.headerRefless()
-	if n == 0 && len(refless) == 0 {
+	if nClear == 0 && len(refless) == 0 {
 		return
 	}
+	base := a64Stack
 	if fromCtx {
 		c.a.Load(a64A, a64Ctx, abi.OffStack)
-	} else {
-		c.a.MovRR(a64A, a64Stack)
+		base = a64A
 	}
 	for _, slot := range refless {
-		c.a.Store(a64A, slot*c.enc.ValueSize+c.enc.RefOffset, arm64.ZR)
+		c.a.Store(base, slot*c.enc.ValueSize+c.enc.RefOffset, arm64.ZR)
 	}
-	if n == 0 {
-		return
-	}
-	if n <= spillRefRun {
-		for i := range n {
-			c.a.Store(a64A, c.spillRefDisp(i), arm64.ZR)
-		}
+	if nClear == 0 {
 		return
 	}
 	vs := c.enc.ValueSize
-	rem := n & 3
-	main := n - rem
-	loop := c.a.NewLabel()
-	c.a.AddImm(a64B, a64A, int64(c.spillRefDisp(main)), true)
-	c.a.AddImm(a64A, a64A, int64(c.spillRefDisp(0)), true)
-	c.a.Bind(loop)
-	c.a.Store(a64A, 0, arm64.ZR)
-	c.a.Store(a64A, vs, arm64.ZR)
-	c.a.Store(a64A, 2*vs, arm64.ZR)
-	c.a.Store(a64A, 3*vs, arm64.ZR)
-	c.a.AddImm(a64A, a64A, int64(4*vs), true)
-	c.a.Cmp(a64A, a64B, true)
-	c.a.BCond(arm64.LO, loop)
-	for i := main; i < n; i++ {
-		c.a.Store(a64A, int32(i-main)*vs, arm64.ZR)
+	clobberedA := false
+	for i := 0; i < c.spills; {
+		if !c.spillEntryClear(i) {
+			i++
+			continue
+		}
+		lo := i
+		for i < c.spills && c.spillEntryClear(i) {
+			i++
+		}
+		hi := i
+		if clobberedA && fromCtx {
+			c.a.Load(a64A, a64Ctx, abi.OffStack)
+			clobberedA = false
+		}
+		run := hi - lo
+		if run <= spillRefRun {
+			for s := lo; s < hi; s++ {
+				c.a.Store(base, c.spillRefDisp(s), arm64.ZR)
+			}
+			continue
+		}
+		rem := run & 3
+		main := lo + run - rem
+		loop := c.a.NewLabel()
+		c.a.AddImm(a64B, base, int64(c.spillRefDisp(main)), true)
+		c.a.AddImm(a64A, base, int64(c.spillRefDisp(lo)), true)
+		clobberedA = true
+		c.a.Bind(loop)
+		c.a.Store(a64A, 0, arm64.ZR)
+		c.a.Store(a64A, vs, arm64.ZR)
+		c.a.Store(a64A, 2*vs, arm64.ZR)
+		c.a.Store(a64A, 3*vs, arm64.ZR)
+		c.a.AddImm(a64A, a64A, int64(4*vs), true)
+		c.a.Cmp(a64A, a64B, true)
+		c.a.BCond(arm64.LO, loop)
+		for s := main; s < hi; s++ {
+			c.a.Store(a64A, int32(s-main)*vs, arm64.ZR)
+		}
 	}
 }
 
@@ -5286,7 +5316,16 @@ func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 			w = c.gpr(r.x, a64A)
 		}
 		if r.num {
-			c.a.Store(c.kvr(), c.spillDisp(r.at), w)
+			if !r.ref && !c.spillEntryClear(r.at) {
+				if c.spillPairOK(r.at) {
+					c.a.StorePair(c.kvr(), c.spillDisp(r.at), w, arm64.ZR)
+				} else {
+					c.a.Store(c.kvr(), c.spillDisp(r.at), w)
+					c.a.Store(c.kvr(), c.spillRefDisp(r.at), arm64.ZR)
+				}
+			} else {
+				c.a.Store(c.kvr(), c.spillDisp(r.at), w)
+			}
 		}
 		if r.ref {
 			c.pointerWord(r.x, w)

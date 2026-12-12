@@ -3679,14 +3679,23 @@ reference spilled is kept where the collector sees it too (see [Calls of
 Go](#calls-of-go)). The slot is still the VM stack's, which Go reads as a
 value -- the memory meter every slot below the stack's top, the collector
 every pointer word -- and which a frame before may have left a reference
-in, so the code clears the slots' pointer words at each of its entries --
-its native callers', Go's, a tail call's -- one store each, or a loop
-over a long run of them (`clearSpillRefs`), and a store of a slot writes
-its number word alone: nothing else writes a spill slot's pointer word
-while the code runs. A spill slot reads as a raw word of any tag beside
-a nil pointer word, which every reader of a slot takes as no reference
-(`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). Go reads and writes the slots where an
-exit, a call's state or a poll's rehome names one (`abi.ExitFrame`'s
+in, so the code makes each spill slot's pointer word nil before the slot
+holds a word of its own (`computeEntryClear`): a slot written inside a loop
+(and, on amd64, one written in the entry block and again elsewhere) has its
+pointer word cleared at each entry -- native callers', Go's, a tail call's
+-- one store each or a loop over a long run of them (`clearSpillRefs`), so
+that a loop stores no more; any other -- a slot no value takes, one a
+native call's record writes whole, a save of a call or a spill on a branch
+alone -- has its pointer word cleared where a store writes it
+(`spillStore`, `spillStoreSD`, arm64's `spillStoreF`, and `callRecords`'
+number-only records, one `STP` with `XZR` on arm64 where the pair is in
+reach). A spill slot written reads as a raw word of any tag beside a nil
+pointer word, which every reader of a slot takes as no reference
+(`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`); one not
+written yet holds what an earlier frame left there, a value as it was
+written, which nothing but the memory meter and the collector reads: Go
+reads and writes the slots where an exit, a call's state or a poll's rehome
+names one, which names only what the path stored (`abi.ExitFrame`'s
 `SpillBase`, jit's `exitFrame.spill`), and a call of Go's operand in one
 by its offset past the operands' first (`abi.FrameOffset`,
 `Context.Word`), from the operands' first the code ran with: a frame a
