@@ -245,7 +245,7 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int, st *abi.GoCallState)
 		// A native callee's: its view's, or the run's context, which holds
 		// the top level's window at a call of Go made with no view, its
 		// closure in the level's header (jitCtxClosure).
-		if jitHeaderReadHook == nil && jitLevelOf(ctx).Code()&abi.CodeKept == 0 && st != nil && st.Frame != nil {
+		if jitLevelOf(ctx).Code()&abi.CodeKept == 0 && st != nil && st.Frame != nil {
 			if sp := uintptr(jitLevelOf(ctx).Stack()); sp != 0 {
 				if slot := st.Frame.Header[abi.LevelClosure]; slot >= 0 && len(r.stack) != 0 {
 					base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))

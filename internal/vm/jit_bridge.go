@@ -357,7 +357,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	c.ReturnTo = 0
 	// No native caller now, as its code reads it (abi.LevelDepth's low
 	// bit, mir's calledNatively): Go's.
-	if (!own.ctx || (jitHeaderReadHook == nil && jitLevelOf(c).Code()&abi.CodeKept == 0)) && own.si >= 0 && e != nil && e.code != nil {
+	if (!own.ctx || jitLevelOf(c).Code()&abi.CodeKept == 0) && own.si >= 0 && e != nil && e.code != nil {
 		if slot := e.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(own.si+int(slot)) < uint(len(r.stack)) {
 			p := &r.stack[own.si+int(slot)]
 			p.num = math.Float64frombits(jitSlotWord(p) | 1)
@@ -734,7 +734,7 @@ func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 		e = s.regSelves[id]
 	}
 	if uintptr(lv.Locals()) == win {
-		if jitHeaderReadHook == nil && lv.Code()&abi.CodeKept == 0 && e != nil && e.code != nil {
+		if lv.Code()&abi.CodeKept == 0 && e != nil && e.code != nil {
 			if si, ok := r.jitStackIndex(uintptr(lv.Stack())); ok {
 				if slot := e.code.Frame().Header[abi.LevelClosure]; slot >= 0 && uint(si+int(slot)) < uint(len(r.stack)) {
 					if cl := (*closure)(r.stack[si+int(slot)].ref); cl != nil {

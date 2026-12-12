@@ -51,7 +51,7 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 		return false
 	}
 	var args []Value
-	if jitHeaderReadHook == nil && jitLevelOf(ctx).Code()&abi.CodeKept == 0 && jitLevelOf(ctx).Stack() != nil && jitLevelOf(ctx).Locals() != nil {
+	if jitLevelOf(ctx).Code()&abi.CodeKept == 0 && jitLevelOf(ctx).Stack() != nil && jitLevelOf(ctx).Locals() != nil {
 		var f *abi.ExitFrame
 		if st := jitGoCallState(ctx); st != nil {
 			f = st.Frame

@@ -4485,11 +4485,15 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 	var wst *abi.CallState
 	var wwin, wstk uintptr
 	var ok bool
-	if k == 1 && r.jitTest.markerCheck == nil && wb >= 2 && wb <= len(r.stack) {
+	if k == 1 && wb >= 2 && wb <= len(r.stack) {
 		ret := uintptr(jitSlotWord(&r.stack[wb-2]))
 		if st, id := rr.e.code.CallMarkedAt(ret); st != nil && id == rr.e.self {
 			call := &r.stack[wb-1]
 			we, wst, wwin, wstk, ok = rr.e, st, uintptr(call.ref), uintptr(jitSlotWord(call)), true
+			if h := r.jitTest.markerCheck; h != nil {
+				// The test's check of what the walk would have found.
+				h(r, ret, we, wst)
+			}
 		}
 	}
 	if !ok {

@@ -1289,7 +1289,7 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 	if c == nil {
 		return false
 	}
-	if life.learning && !life.reoptNow && r.jitTest.scanCheck == nil {
+	if life.learning && !life.reoptNow {
 		spent := r.jitRegSpent(c, e) + pending
 		if spent-life.tierBase < life.tierBudget && jitLearnedCount(life) == life.tierLearned {
 			return false
