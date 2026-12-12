@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -99,6 +100,11 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		// A runtime that waits while the collector marks, called while
 		// it marks: jitHostCall asks first.
 		ok, host = jitHostCall(ctx), true
+	case op == ssa.GoArith:
+		// A BigInt's arithmetic, which allocates: after the wait above,
+		// as jitHostCall makes it.
+		bop, valid := jitArithOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
+		ok = valid && r.jitGoBig(ctx, bop, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 	case op == ssa.GoCall:
 		// The most frequent call of Go after those, made as jitHostCall
 		// makes it -- one that runs nothing without a frame -- without

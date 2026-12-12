@@ -2591,29 +2591,26 @@ type jitRegLevel struct {
 	// first, as its callee's frame record names them (jitRegChain): with
 	// e, its code, the level apart from its context.
 	window, stack uintptr
-	// construct marks a construction's callee (its caller's new_w, or a
-	// super()'s parent, super_call's), this its receiver, which the
+	// this is a construction callee's receiver (construct), which the
 	// construction's result is if not an object -- a derived
 	// constructor's, an object always (jitDerivedResult).
-	construct bool
-	this      Value
+	this Value
 	// gen is, for the resumption of a generator a loop's step or a call of
 	// next made natively, the generator, and cursor the step's, nil for a
 	// call of next's (jitRegGenLevel).
 	gen    *generator
 	cursor *iterState
-	// inline marks an inlined callee's level (jitRegInlined), which has
-	// no context of its own: args are its call's arguments, for one that
+	// args are an inlined callee's call's arguments (inline), for one that
 	// keeps them.
-	inline bool
-	args   []Value
+	args []Value
 	// called, for a level made from its frame record (jitRegLevelOfChain,
 	// jitRegNestedBeginRun), is the function its caller's call found it to
 	// be, by the caller's call's state and header (jit.CalledFunctionOf),
-	// or nil; records marks such a level, whose caller's context, which
-	// may hold no view of the caller, is never read for it.
-	called  *Object
-	records bool
+	// or nil.
+	called *Object
+	// construct marks a construction's callee; inline marks an inlined
+	// callee's level; records marks a level made from its frame record.
+	construct, inline, records bool
 }
 
 // jitRegConstructs marks l, the level whose caller's code c makes the call
@@ -4485,57 +4482,58 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 	// Its caller's call, from its frame record. For a direct callee of the
 	// root run (k == 1), check the root code's own marker directly before
 	// falling back to jitRegWalk (which queries arena.CodeWord).
-	var w jitWalked
+	var we *jitRegEntry
+	var wst *abi.CallState
+	var wwin, wstk uintptr
 	var ok bool
 	if k == 1 && r.jitTest.markerCheck == nil && wb >= 2 && wb <= len(r.stack) {
 		ret := uintptr(jitSlotWord(&r.stack[wb-2]))
 		if st, id := rr.e.code.CallMarkedAt(ret); st != nil && id == rr.e.self {
 			call := &r.stack[wb-1]
-			w = jitWalked{
-				e:      rr.e,
-				st:     st,
-				window: uintptr(call.ref),
-				stack:  uintptr(jitSlotWord(call)),
-				lazy:   ret == rr.e.code.Start()+uintptr(st.Lazy),
-			}
-			ok = true
+			we, wst, wwin, wstk, ok = rr.e, st, uintptr(call.ref), uintptr(jitSlotWord(call)), true
 		}
 	}
 	if !ok {
+		var w jitWalked
 		w, ok = r.jitRegWalk(wb)
+		we, wst, wwin, wstk = w.e, w.st, w.window, w.stack
 	}
-	if !ok || w.e == nil || w.e.code == nil {
+	if !ok || we == nil || we.code == nil {
 		return false
 	}
 	// The run's own call, from its callee's record past its frame: the
 	// same record as the level's where the level is the run's callee.
-	cw := w
+	cwSt, cwWin := wst, wwin
 	if cb := vr.stack + rr.e.frameEnd(); cb != wb {
+		var cw jitWalked
 		cw, ok = r.jitRegWalk(cb)
+		cwSt, cwWin = cw.st, cw.window
 	}
-	if !ok || cw.window != rootWin {
+	if !ok || cwWin != rootWin {
 		return false
 	}
-	wi, ok := r.jitStackIndex(w.stack)
-	if !ok {
+	var wi int
+	if wwin == rootWin && uint(vr.stack) < uint(len(r.stack)) && wstk == uintptr(unsafe.Pointer(&r.stack[vr.stack])) {
+		wi = vr.stack
+	} else if wi, ok = r.jitStackIndex(wstk); !ok {
 		return false
 	}
 	cstack := unsafe.Pointer(&r.stack[wi])
 	var caller *regCode
-	if w.window == rootWin {
+	if wwin == rootWin {
 		caller = rr.c
 	} else {
-		cp := jitStackHeaderAt(r, wi, w.e.code.Frame(), abi.LevelClosure)
-		if cp == nil {
+		slot := we.code.Frame().Header[abi.LevelClosure]
+		if slot < 0 || uint(wi+int(slot)) >= uint(len(r.stack)) {
 			return false
 		}
-		ccl := *(**closure)(unsafe.Pointer(cp))
+		ccl := (*closure)(r.stack[wi+int(slot)].ref)
 		if ccl == nil || ccl.reg == nil {
 			return false
 		}
 		caller = ccl.reg
 	}
-	caller, at := r.jitRegCallSiteOf(w.st, w.stack, caller)
+	caller, at := r.jitRegCallSiteOf(wst, wstk, caller)
 	if caller == nil || at >= len(caller.rc.Code) {
 		return false
 	}
@@ -4544,24 +4542,28 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 	}
 	e.levels++
 	s.regLevelsFound++
-	l.called = jitRegCalledBy(w.st, cstack, cl)
-	rr.f.pc = uint32(cw.st.PC) + 1
+	l.called = jitRegCalledBy(wst, cstack, cl)
+	rr.f.pc = uint32(cwSt.PC) + 1
 	r.jitRegConstructs(&n.l, caller, at)
 	// A built-in loop's callback, its caller the level just below it, as
 	// jitInLoopBelow reads it: the caller's index in the run one less than
 	// its own, and a loop's header word in the caller's header.
 	loop := uint64(0)
 	callerAt := 0
-	if w.window != rootWin {
-		if lp := jitStackHeaderAt(r, wi, w.e.code.Frame(), abi.LevelDepth); lp != nil && *lp&1 == 0 {
-			callerAt = int(abi.LevelIndexOf(*lp))
+	if wwin != rootWin {
+		if slot := we.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
+			if dw := jitSlotWord(&r.stack[wi+int(slot)]); dw&1 == 0 {
+				callerAt = int(abi.LevelIndexOf(dw))
+			} else {
+				callerAt = -1
+			}
 		} else {
 			callerAt = -1
 		}
 	}
 	if callerAt == k-1 {
-		if lp := jitStackHeaderAt(r, wi, w.e.code.Frame(), abi.LevelLoop); lp != nil {
-			loop = *lp
+		if slot := we.code.Frame().Header[abi.LevelLoop]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
+			loop = jitSlotWord(&r.stack[wi+int(slot)])
 		}
 	}
 	r.jitRegNestedEnter(idx, root, n, depth, loop)

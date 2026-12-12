@@ -2835,24 +2835,28 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkExit)
 	}
+	if ctx.ExitKind == abi.ExitReturn {
+		if jitLevelOf(ctx).Code()&abi.CodeKept != 0 || (ctx.In != nil && ctx.In.Kept.Valid != 0) {
+			jitHeaderGone(ctx)
+		}
+		return 0, 0, ret, true, nil, false
+	}
 	// The header its exit kept, read here up to the frame's being whole
 	// for the interpreter, gone with the stretch: Go's next entry of the
 	// code makes the header anew.
 	defer jitHeaderGone(ctx)
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
-	if ctx.ExitKind != abi.ExitReturn {
-		// The frame as the interpreter may read it from here, its state
-		// written (jitRegOwnedDead).
-		r.jitRegOwnedDead(e, wb, exitPC)
-		if r.jitTest.poisonKeeps {
-			r.jitPoisonKeeps(ctx, e, wb)
-		}
-		if n := r.jitTest.leftNote; n != nil {
-			n(r, e, wb, exitPC)
-		}
+	// The frame as the interpreter may read it from here, its state
+	// written (jitRegOwnedDead).
+	r.jitRegOwnedDead(e, wb, exitPC)
+	if r.jitTest.poisonKeeps {
+		r.jitPoisonKeeps(ctx, e, wb)
 	}
-	if r.jitHeaderWord(ctx, abi.LevelLoop) != 0 && ctx.ExitKind != abi.ExitReturn && exitPC < len(c.rc.Code) && regAt(c.code, exitPC).Op() == bytecode.RCallMW {
+	if n := r.jitTest.leftNote; n != nil {
+		n(r, e, wb, exitPC)
+	}
+	if r.jitHeaderWord(ctx, abi.LevelLoop) != 0 && exitPC < len(c.rc.Code) && regAt(c.code, exitPC).Op() == bytecode.RCallMW {
 		// Inside a loop of a built-in's call: Go goes on with it.
 		s.regEndWhy = "built-in's loop left"
 		return r.jitRegLoopLeft(f, c, e, wb, ctx)
@@ -3448,7 +3452,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	}
 	// The views of its native callees' levels gone with the run
 	// (jitLevelViews): no scan finds them past it.
-	r.jitViewsGone(ctx)
+	if s.viewRunsUp != 0 {
+		r.jitViewsGone(ctx)
+	}
 	for i := idx + 1; i < len(s.ssaCtxs); i++ {
 		c := s.ssaCtxs[i]
 		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 {
@@ -3837,6 +3843,9 @@ func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 // jitRegRun is a register frame native code runs on, in a context
 // (jitState's regRuns): f, running c, its window at wb, in e's code.
 type jitRegRun struct {
+	// Nothing compares them: comparable, with padding holes, the type had a
+	// compiler-made equality function among the package's code.
+	_   [0]func()
 	f   *frame
 	c   *regCode
 	e   *jitRegEntry

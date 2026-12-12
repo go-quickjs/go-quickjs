@@ -2136,7 +2136,7 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
-	if op := ssa.GoOp(ctx.GoOp & 0xff); (op == ssa.GoCall || op == ssa.GoArgument || op == ssa.GoAdd) && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
+	if op := ssa.GoOp(ctx.GoOp & 0xff); (op == ssa.GoCall || op == ssa.GoArgument || op == ssa.GoAdd || op == ssa.GoArith) && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
 		(r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
 		switch op {
 		case ssa.GoCall:
@@ -2152,6 +2152,13 @@ func jitHostCall(ctx *abi.Context) bool {
 				r.gcYieldNow()
 			}
 			return r.jitGoAdd(ctx)
+		case ssa.GoArith:
+			// BigInt arithmetic: reads operands alone, makes no frames or views.
+			if r.gcYield.on && r.gcMarking() {
+				r.gcYieldNow()
+			}
+			bop, ok := jitArithOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
+			return ok && r.jitGoBig(ctx, bop, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 		}
 		if ok, handled := r.jitHostArgDirect(ctx); handled {
 			return ok
