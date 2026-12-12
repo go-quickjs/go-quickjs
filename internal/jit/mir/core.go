@@ -4559,6 +4559,12 @@ func (c *core) layHeader() {
 		lay(abi.LevelThisNum, abi.LevelThis)
 		lay(abi.LevelInstanceNum, abi.LevelInstance)
 		lay(abi.LevelNewTarget, abi.LevelFunction)
+	} else if c.f.NewTarget {
+		// The new.target its construction gave it, which Go reads for
+		// the frames it makes of the level (the VM's jitRegPushLevel,
+		// jitRegFrameRun): the run's context, every level's, holds the
+		// last construction's, a nested one's.
+		lay(abi.LevelNewTarget)
 	}
 	if c.hdrTailsSelf {
 		lay(abi.LevelTailFrame, abi.LevelFrameThis)

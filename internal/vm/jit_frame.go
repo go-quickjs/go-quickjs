@@ -58,10 +58,13 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 		f := s.standIn()
 		f.cl, f.base, f.this, f.newTarget = l.cl, l.wb+int(l.c.locals), r.stack[l.wb+1], Undefined
 		f.callee = r.jitRegLevelCallee(&l)
-		if isClassConstructorKind(l.cl.fn.Kind) && ctx.NewTarget != 0 {
+		if isClassConstructorKind(l.cl.fn.Kind) {
 			// A class's constructor's, only ever constructed: its
-			// new.target, which its construction or super() wrote.
-			f.newTarget = Obj(*(**Object)(unsafe.Pointer(&ctx.NewTarget)))
+			// new.target, which its construction or super() gave its
+			// entry, in its header (jitLevelNewTarget).
+			if nt := r.jitLevelNewTarget(ctx); nt != nil {
+				f.newTarget = Obj(nt)
+			}
 		}
 		return jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb}, true, true
 	}

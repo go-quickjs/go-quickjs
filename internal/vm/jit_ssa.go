@@ -2680,7 +2680,13 @@ func (r *Runtime) jitCalleeFrame(ctx *abi.Context) *frame {
 	f.cl = cl
 	f.locals = unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), cl.fn.LocalCount)
 	f.openUpvalues = s.calleeOpen[idx]
-	f.this, f.newTarget = *(*Value)(unsafe.Pointer(&ctx.This)), Undefined
+	// Its receiver, its window's register 1, as jitRegFrameRun's stand-in
+	// has it: not the context's This, the run's, every level's, which a
+	// call the level made natively since wrote its callee's to.
+	f.this, f.newTarget = Undefined, Undefined
+	if wb, ok := r.jitStackIndex(uintptr(jitLevelOf(ctx).Locals())); ok && wb+1 < len(r.stack) {
+		f.this = r.stack[wb+1]
+	}
 	return f
 }
 

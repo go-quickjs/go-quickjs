@@ -1439,6 +1439,10 @@ type Func struct {
 	// and its function (abi.LevelThis, LevelInstance, LevelNewTarget,
 	// LevelFunction).
 	This bool
+	// NewTarget says the code reads new.target (ir.Program's NewTarget):
+	// its header keeps the one its entry found in its context
+	// (abi.LevelNewTarget), as a derived constructor's does.
+	NewTarget bool
 	// FrameArgs says the code keeps its call's arguments (ir.Program's
 	// FrameArgs): its call entry lays them in an argument area past its
 	// registers, their count in its header (abi.LevelArgc).

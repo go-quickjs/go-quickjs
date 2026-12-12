@@ -2611,7 +2611,12 @@ type jitRegLevel struct {
 
 // jitRegConstructs marks l, the level whose caller's code c makes the call
 // at register pc rpc, a construction's where that is new_w or super_call:
-// its receiver the one the call gave its context (abi.Context's This).
+// its receiver the one the call wrote to its window's register 1 (mir's
+// call setup and windowSuper), as an inlined construction's is -- not the
+// context's This, the run's, every level's, which a construction the level
+// made natively since writes over: read there, the frame Go made of the
+// level at an exit after one had the nested construction's instance as
+// its result.
 // A plain call's level has its function written to its window's register 0
 // (jitRegLevelCallee). Its receiver, register 1, is the one native code
 // wrote there, which Go leaves as it is: the plain call's -- undefined, the
@@ -2630,7 +2635,10 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 	}
 	switch regAt(c.code, rpc).Op() {
 	case bytecode.RNewW, bytecode.RSuperCall:
-		l.construct, l.this = true, *(*Value)(unsafe.Pointer(&r.jit.ssaCtxs[l.ctx].This))
+		l.construct = true
+		if l.wb+1 < len(r.stack) {
+			l.this = r.stack[l.wb+1]
+		}
 	case bytecode.RCallW, bytecode.RCallWT:
 		if l.wb+1 < len(r.stack) {
 			r.jitRegLevelCallee(l)
@@ -2797,8 +2805,8 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 			}
 		} else {
 			c := r.jit.ssaCtxs[l.ctx]
-			if c.NewTarget != 0 {
-				f.newTarget = Obj(*(**Object)(unsafe.Pointer(&c.NewTarget)))
+			if nt := r.jitLevelNewTarget(c); nt != nil {
+				f.newTarget = Obj(nt)
 			} else if f.callee != nil {
 				f.newTarget = Obj(f.callee)
 			}
@@ -2824,7 +2832,26 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		// makes a resumption's frame.
 		r.jitRegGenFill(f, l)
 	}
+	if h := r.jitTest.levelFrame; h != nil {
+		h(f, l.construct)
+	}
 	return f
+}
+
+// jitLevelNewTarget is the new.target the construction of the level in
+// context c gave it, or nil: its header's (abi.LevelNewTarget), which its
+// entry took from the context and Go's frame writes, where its code keeps
+// one -- a derived constructor's, and any code's that reads new.target --
+// else the context's. The context is the run's, every level's, which a
+// construction the level made natively since writes over: the header's is
+// the level's own, and code that never reads new.target, nor makes a
+// super(), keeps none, which no read of its frame's asks for.
+func (r *Runtime) jitLevelNewTarget(c *abi.Context) *Object {
+	p := &c.NewTarget
+	if h := r.jitHeader(c, abi.LevelNewTarget); h != nil {
+		p = h
+	}
+	return *(**Object)(unsafe.Pointer(p))
 }
 
 // jitCtxArgs is a copy of the arguments of the level in context c, which

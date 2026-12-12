@@ -898,6 +898,13 @@ type Program struct {
 	// call writes to its callee's context (abi.Context's Function), where
 	// Go finds it for the frames it makes of the callee's level.
 	FrameCallee bool
+	// NewTarget marks code that reads new.target, or makes an arrow that
+	// does (bytecode.Function's UsesNewTarget), whose frame keeps the one
+	// its construction gave it in its header
+	// (abi.LevelNewTarget), where Go reads it for the frames it makes of
+	// the code's level: every level's context is the run's, which a nested
+	// construction writes over.
+	NewTarget bool
 	// Kinds is, for typed code, each of the first Regs slots' kind
 	// (SlotValue, SlotI32, SlotF64): a raw slot holds an int32 or a
 	// float64 in its number word, which an entry loads and an exit writes

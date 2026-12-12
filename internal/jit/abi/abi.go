@@ -1588,10 +1588,12 @@ const (
 	// hand on to the parent: from the context's Instance at its entries.
 	LevelInstance
 	LevelInstanceNum
-	// LevelNewTarget is a derived constructor's new.target, an object's
+	// LevelNewTarget is a derived constructor's new.target, or that of
+	// any code that reads new.target (ssa.Func's NewTarget), an object's
 	// address in a number word, and LevelFunction, its slot's pointer word,
-	// the function its code runs as: from the context's NewTarget and
-	// Function at its entries, read by its super()s.
+	// a derived constructor's function its code runs as: from the
+	// context's NewTarget and Function at its entries, read by its super()s
+	// and by Go for the frames it makes of the level.
 	LevelNewTarget
 	LevelFunction
 	// LevelTailFrame, for code with calls of itself in tail position deep

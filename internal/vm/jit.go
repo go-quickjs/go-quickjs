@@ -256,6 +256,10 @@ type jitTestConfig struct {
 	// name each level as the contexts do (jitRegWalk): the package's
 	// tests' runtimes'. at says where (jitWalkGoCall, ...).
 	walkCheck func(r *Runtime, at int)
+	// levelFrame, if set, is given each frame Go makes of a level of a
+	// native call (jitRegPushLevel), with whether the level is a
+	// construction's: the tests read its new.target.
+	levelFrame func(f *frame, construct bool)
 	// markerCheck, if set, is given each frame record's continuation the
 	// walk read the call marker of (jitRegWalk), with the entry and call
 	// it found, nil where it refused: the package's tests check them

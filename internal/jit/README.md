@@ -6723,6 +6723,45 @@ goes through `storeRef`, after a return or after Go finished a callee that
 left native code (`RetValue`). So Go resumes native callers, and they call
 on natively, whether the collector marks or not.
 
+**What a level reads as its own.** Every level of a run's native calls
+runs in the run's context, which each native call writes its callee's
+words to: a word a level reads as its own after a nested call comes from
+its header, taken at its entry, or its frame's registers, never from the
+context at the moment of the read. The words, by where each comes from
+(mir's ownBase and ownDisp read the header's where the code lays it, the
+context's otherwise; amd64.go, arm64 alike):
+
+| Word | Read by | Where it comes from |
+|---|---|---|
+| this | slotAddr, runCold, sourceAddr (LevelThis, LevelThisNum); lexThisAt | header: only a derived constructor has a this slot, laid under ssa.Func's This; every other level's this is its window's register 1, which arrows take (LexThisReg, the VM's jit_ops.go) |
+| instance | callSetupSite, windowSuper (LevelInstance) | header: super() only, a derived constructor's |
+| function | superGuards (LevelFunction) | header: a derived constructor's |
+| tail frame, frame's this | tailDeep (LevelTailFrame, LevelFrameThis) | header, under hdrTailsSelf |
+| argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry; a level Go entered reads the Args Go's entry wrote (ownArgs) |
+| upvalues, cells, closure, loop, depth | everywhere | header words only |
+| a generator's sent value, entry | genFrame, genCall | the context, at the step's entry, before any call |
+| a callee's this (CallThis) | windowSetup, windowForward, callSetupGen | written by the caller just before the call, read at entry |
+| Locals, Stack, Base, Code, Regs, ReturnTo, ResumeBase, RetValue, RetFrom, EnterCallee, In, the GoArgs family | the exits, calls of Go and returns | transit: written just before Go or the callee reads them; a level takes its window back from its record or registers after a call |
+| BackEdges | the polls | the run's interrupt budget, shared by design |
+| new.target | super()'s setup (LevelNewTarget); Go's frames and new_target | header: laid for a derived constructor and for any code that reads new.target or makes an arrow that does (bytecode.Function's UsesNewTarget, ssa.Func's NewTarget), taken from the context at entry (derivedEntry) |
+
+Go reads a level's words for the frames it makes of it the same way:
+new.target from the header (jitLevelNewTarget, for jitRegPushLevel and
+the stand-in jitRegFrameRun makes), a construction's receiver from the
+window's register 1, where every construction's call setup writes it
+(jitRegConstructs), and a callee frame's this from register 1
+(jitCalleeFrame). Read from the run's context, a class's constructor that
+read new.target after a construction of its own saw the nested one's,
+and a construction Go finished after one returned the nested instance
+(TestJITNewTargetAfterNestedConstruction,
+TestJITConstructionAfterNestedDerivedConstruction); a context of each
+level's had kept them apart. TestJITLevelWordsAfterNestedCalls holds the
+rest against nested calls: receivers arrows capture, arguments read
+natively and by Go after nested calls with arguments and a forwarding
+apply, arguments.callee, super's home object, a generator's state across
+another's. A change to what the context holds, or to what a level reads
+from it, is checked against this table.
+
 **What moves a pointer into what outlives it** does so through `storeRef`
 while the collector marks: an object taken from a pool has its pool's cell
 cleared through it, which shades the object, or, a construction's receiver,
