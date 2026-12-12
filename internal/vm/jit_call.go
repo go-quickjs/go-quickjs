@@ -4470,8 +4470,9 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, rootWin uintp
 	if rr.e == nil || rr.e.code == nil || rr.c == nil {
 		return false
 	}
-	var l jitRegLevel
-	depth, ok := r.jitRegRunTopAt(run, root, rootWin, &l)
+	// The level read into the call's own (n.l), not copied there.
+	l := &n.l
+	depth, ok := r.jitRegRunTopAt(run, root, rootWin, l)
 	if !ok {
 		return false
 	}
@@ -4530,7 +4531,6 @@ func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, rootWin uintp
 	e.levels++
 	s.regLevelsFound++
 	l.called = jitRegCalledBy(w.st, cstack, cl)
-	n.l = l
 	rr.f.pc = uint32(cw.st.PC) + 1
 	r.jitRegConstructs(&n.l, caller, at)
 	// A built-in loop's callback, its caller the level just below it, as
