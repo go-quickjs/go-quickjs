@@ -61,7 +61,8 @@ func TestJITLazyFramesFromRecords(t *testing.T) {
 				var mu sync.Mutex
 				var levels, fromRecords, depths int
 				jitTestSwitch(t, func(jc *jitTestConfig) {
-					jc.lazyLevelCheck = func(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64) {
+					jc.lazyLevelCheck = func(r *Runtime, j int, lv jitRegLevel, found bool, pc uint64) {
+						l := &lv
 						if err := jitLazyLevelCheck(r, j, l, found, pc); err != nil {
 							panic("vm: a put-off level by its records and by its context differ: " + err.Error())
 						}

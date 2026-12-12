@@ -1,0 +1,64 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
+
+// TestJITCallsOfGoFromCalleesAllocateNothing makes calls of Go from a
+// native callee, with no view of its level (jitRegGoCallFromRun) -- a
+// getter's call through its site's cache, run by the interpreter -- and
+// requires that they allocate nothing: a run of 300 of them allocates
+// what a run of 100 does. The call's state (jitNestedCall) had gone to the
+// heap at each one, for the tests' check of the level it holds took the
+// level's pointer through a function value (levelReadCheck): a quarter of
+// a million objects in a render of the server-side React benchmark, its
+// collections with them. The collector idle and native code seeing it
+// mark.
+func TestJITCallsOfGoFromCalleesAllocateNothing(t *testing.T) {
+	// Serial: counts allocations, the process's (holdCollector).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	holdCollector(t)
+	const src = `const o = { _v: 2, get v() { return this._v } }
+function k(o) { return o.v + 1 }
+function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			// Serial: counts allocations, the process's.
+			if marking {
+				jitMarkingForTest(t)
+			}
+			// k a native call of f's code, not inlined into it.
+			jitTestSwitch(t, func(jc *jitTestConfig) { jc.noInline = func(*bytecode.Function) bool { return true } })
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			if _, err := r.Run(compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
+			call := func(n int) {
+				v, err := r.Call(fn, Undefined, []Value{Float(float64(n))})
+				if got := regNativeShow(r, v, err); got != fmt.Sprint(3*n) {
+					t.Fatalf("f(%d) = %s, want %d", n, got, 3*n)
+				}
+			}
+			for range 20 {
+				call(100)
+			}
+			before := r.jit.viewlessCalls
+			small := testing.AllocsPerRun(20, func() { call(100) })
+			large := testing.AllocsPerRun(20, func() { call(300) })
+			if n := r.jit.viewlessCalls - before; n < 21*(100+300) {
+				t.Fatalf("%d calls of Go from the callee's level with no view, want %d", n, 21*(100+300))
+			}
+			if large != small {
+				t.Errorf("a run of 100 calls of Go from a native callee allocates %.1f, of 300 %.1f: want the same", small, large)
+			}
+		})
+	}
+}

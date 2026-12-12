@@ -213,8 +213,8 @@ for (let k = 0; k < 60; k++) f(10)`
 // records once no context holds them.
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) {
-		c.jit.levelReadCheck = func(r *Runtime, l *jitRegLevel) {
-			if err := jitLevelReadCheck(r, l); err != nil {
+		c.jit.levelReadCheck = func(r *Runtime, l jitRegLevel) {
+			if err := jitLevelReadCheck(r, &l); err != nil {
 				panic("vm: a level read by itself and by its context differ: " + err.Error())
 			}
 		}
@@ -255,7 +255,8 @@ func jitLevelReadCheck(r *Runtime, l *jitRegLevel) error {
 // is found by its context in both.
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) {
-		c.jit.lazyLevelCheck = func(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64) {
+		c.jit.lazyLevelCheck = func(r *Runtime, j int, lv jitRegLevel, found bool, pc uint64) {
+			l := &lv
 			if err := jitLazyLevelCheck(r, j, l, found, pc); err != nil {
 				panic("vm: a put-off level by its records and by its context differ: " + err.Error())
 			}

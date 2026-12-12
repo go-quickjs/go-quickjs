@@ -268,14 +268,18 @@ type jitTestConfig struct {
 	// levelReadCheck, if set, is given each level Go makes a frame of
 	// (jitRegPushLevel): the package's tests check that what Go reads of
 	// it by the level itself (jitLevelHeader, jitLevelArgs) is what its
-	// context names (jitHeader, jitContextArgs).
-	levelReadCheck func(r *Runtime, l *jitRegLevel)
+	// context names (jitHeader, jitContextArgs). It is given a copy: a
+	// pointer passed to a function value escapes, and the level with it,
+	// with the call of Go that holds it -- a jitNestedCall on the heap at
+	// every call of Go from a native callee.
+	levelReadCheck func(r *Runtime, l jitRegLevel)
 	// lazyLevelCheck, if set, is given each level of a call of Go whose
 	// frames were put off as Go makes them from the frame records
 	// (jitRegMakeLazy): its context index, the level, whether its code
 	// was found, and its call's register pc. The package's tests check
 	// them against what its context names (jitRegLevelAt, jit.CallPC).
-	lazyLevelCheck func(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64)
+	// It is given a copy of the level, as levelReadCheck is.
+	lazyLevelCheck func(r *Runtime, j int, l jitRegLevel, found bool, pc uint64)
 	// noViewRead, if set, is given each read of the top level's code from
 	// a run's context (jitRegCtxEntry), which a call of Go native code
 	// makes with no view of the level that made it (jitStubCall,

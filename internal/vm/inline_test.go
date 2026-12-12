@@ -1,11 +1,15 @@
 package vm
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -128,6 +132,72 @@ var intendedInliningJIT = []string{
 	"jitSlotWord",
 }
 
+// intendedOnStack is what the JIT's calls of Go keep on the goroutine's
+// stack, each a variable or a parameter of a function of package vm, which
+// the build with the JIT's -gcflags=-m must not report "moved to heap" or,
+// for a parameter, "leaking param": a call of Go from a native callee's
+// level (jitRegGoCallFromRun) holds its state in a jitNestedCall, which
+// had gone to the heap at every such call -- a quarter of a million
+// objects in a render of the server-side React benchmark -- for a test
+// hook was given the level's pointer through a function value
+// (levelReadCheck), and jitRegPushLevel's parameter leaked with it.
+var intendedOnStack = []struct{ fn, v string }{
+	{"(*Runtime).jitRegGoCallFromRun", "n"},
+	{"(*Runtime).jitRegGoCallNested", "n"},
+	{"(*Runtime).jitRegTopExit", "n"},
+	{"(*Runtime).jitInMakeFrames", "n"},
+	{"(*Runtime).jitRegMakeLazy", "l"},
+	{"(*Runtime).jitRegPushLevel", "l"},
+	{"(*Runtime).jitRegNestedBeginRun", "n"},
+	{"(*Runtime).jitRegNestedEnter", "n"},
+}
+
+// funcsByLine is, of the package's Go files, each function's name, as
+// -gcflags=-m names it ("(*Runtime).f", "f"), by file and line.
+func funcsByLine(t *testing.T) map[string][]funcSpan {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	out := map[string][]funcSpan{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			fn := fd.Name.Name
+			if fd.Recv != nil && len(fd.Recv.List) == 1 {
+				switch x := fd.Recv.List[0].Type.(type) {
+				case *ast.StarExpr:
+					if id, ok := x.X.(*ast.Ident); ok {
+						fn = "(*" + id.Name + ")." + fn
+					}
+				case *ast.Ident:
+					fn = x.Name + "." + fn
+				}
+			}
+			out[name] = append(out[name], funcSpan{fn, fset.Position(fd.Pos()).Line, fset.Position(fd.End()).Line})
+		}
+	}
+	return out
+}
+
+// funcSpan is a function's name and its lines.
+type funcSpan struct {
+	fn         string
+	first, end int
+}
+
 // jitHostBuilds says whether a build for this host with the quickjs_jit
 // tag has the JIT, as its files' build constraint says.
 func jitHostBuilds() bool {
@@ -181,6 +251,24 @@ func TestIntendedInlining(t *testing.T) {
 			for _, fn := range fns {
 				if !inlinable[fn] {
 					t.Errorf("%s is no longer inlinable (tags %q): it has grown past the inliner's budget, or calls what has", fn, tags)
+				}
+			}
+			if tags == "quickjs_jit" && jitHostBuilds() {
+				spans := funcsByLine(t)
+				heap := regexp.MustCompile(`(?m)([\w]+\.go):(\d+):\d+: (?:moved to heap|leaking param): (\w+)$`)
+				on := map[[2]string]bool{}
+				for _, m := range heap.FindAllStringSubmatch(string(out), -1) {
+					line, _ := strconv.Atoi(m[2])
+					for _, sp := range spans[m[1]] {
+						if line >= sp.first && line <= sp.end {
+							on[[2]string{sp.fn, m[3]}] = true
+						}
+					}
+				}
+				for _, w := range intendedOnStack {
+					if on[[2]string{w.fn, w.v}] {
+						t.Errorf("%s's %s goes to the heap (tags %q): -gcflags=-m says it is moved there, or leaks", w.fn, w.v, tags)
+					}
 				}
 			}
 		})

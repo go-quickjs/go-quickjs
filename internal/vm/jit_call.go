@@ -2900,7 +2900,7 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		h(f, l.construct)
 	}
 	if h := r.jitTest.levelReadCheck; h != nil && !l.inline {
-		h(r, l)
+		h(r, *l)
 	}
 	return f
 }
@@ -3340,7 +3340,7 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 			p, _ = jit.CallPC(ctxs[j])
 		}
 		if h := r.jitTest.lazyLevelCheck; h != nil {
-			h(r, j, &l, found, p)
+			h(r, j, l, found, p)
 		}
 		if !found {
 			f := r.pushFrame()
