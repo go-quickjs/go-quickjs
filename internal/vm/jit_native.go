@@ -4073,7 +4073,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		return r.jitRegCompareMade(ctx, idx, *run, rpc, w)
 	}
 	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps ||
-		op == bytecode.RAdd && w.X() == 0 && !c.typed && r.jitHeaderRef(ctx, abi.LevelCells) == nil && c.rc.HandlerAt(rpc) == nil &&
+		op == bytecode.RAdd && w.X() == 0 && !c.typed && (run.e != nil && run.e.code != nil && run.e.code.Frame().Header[abi.LevelCells] < 0 || r.jitHeaderRef(ctx, abi.LevelCells) == nil) && c.rc.HandlerAt(rpc) == nil &&
 			int(ctx.GoOp>>abi.GoOpArgcShift&0xff) == 2) {
 		// These operations can use the passed operands. Leave
 		// append, BigInt reuse, cells and local catches to regWhole.
@@ -4909,7 +4909,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		r.stackTop = win + e.p.Regs
 		r.stackHigh = max(r.stackHigh, r.stackTop)
 	}
-	if own && !compact && r.jitHeaderRef(ctx, abi.LevelCells) != nil {
+	if own && !compact && (e.code == nil || e.code.Frame().Header[abi.LevelCells] >= 0) && r.jitHeaderRef(ctx, abi.LevelCells) != nil {
 		// Code whose captured registers are in cells of their own: a cell
 		// native code gave a register at a scope's end (mir's cellsClose)
 		// is open on no register, which holds what the register held at
@@ -4951,15 +4951,15 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 	s.goCalls++
 	r.noteRegGoCall(regAt(c.code, rpc), true, Value{})
 	last, shared := s.ssaCtx, s.ssaSharedGen
+	base := f.base
 	if compact {
 		// The frame's window the scratch window while the instruction
 		// runs (regWhole runs it on the frame's).
-		base := f.base
 		f.base = win + int(c.locals)
-		defer func() { f.base = base }()
 	}
 	next, _, err := r.regWhole(f, c, win, rpc)
 	if compact {
+		f.base = base
 		r.stackTop = top
 	}
 	s.ssaCtx = last

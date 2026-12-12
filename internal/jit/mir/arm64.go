@@ -10909,11 +10909,18 @@ func (c *a64Compiler) tailEntry() {
 	c.a.Load(a64C, a64Ctx, abi.OffStackTop)
 	c.a.Store(a64C, 0, a64B)
 	same := c.a.NewLabel()
+	c.a.Load(a64D, a64Ctx, abi.OffHighSeen)
+	c.a.Cmp(a64B, a64D, true)
+	c.a.BCond(arm64.LS, same)
+	kept := c.a.NewLabel()
 	c.a.Load(a64C, a64Ctx, abi.OffStackHigh)
 	c.a.Load(a64D, a64C, 0)
 	c.a.Cmp(a64B, a64D, true)
-	c.a.BCond(arm64.LS, same)
+	c.a.BCond(arm64.LS, kept)
 	c.a.Store(a64C, 0, a64B)
+	c.a.MovRR(a64D, a64B)
+	c.a.Bind(kept)
+	c.a.Store(a64Ctx, abi.OffHighSeen, a64D)
 	c.a.Bind(same)
 	if c.f.FrameArgs {
 		// As amd64's: its arguments in its argument area.
@@ -10967,7 +10974,9 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 		// As amd64's: in a frame Go entered, Go gives it to the callee
 		// first (ssa.GoTailTo), or the call leaves at v's exit.
 		callee := c.a.NewLabel()
-		c.nativeCaller(a64A, callee, true)
+		// a64A holds LevelDepth from above: bit 0 clear for a native callee.
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+		c.a.Cbz(a64A, callee, true)
 		if fn {
 			// As amd64's: the callee in an operand the collector sees.
 			c.movImm(a64A, c.enc.Object)

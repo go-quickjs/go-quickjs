@@ -8595,10 +8595,16 @@ func (c *compiler) tailEntry() {
 	c.a.Load(scratchC, regCtx, abi.OffStackTop)
 	c.a.Store(scratchC, 0, scratchB)
 	same := c.a.NewLabel()
+	c.a.CmpMem(scratchB, regCtx, abi.OffHighSeen, true)
+	c.a.Jcc(amd64.CondBE, same)
+	kept := c.a.NewLabel()
 	c.a.Load(scratchC, regCtx, abi.OffStackHigh)
 	c.a.CmpMem(scratchB, scratchC, 0, true)
-	c.a.Jcc(amd64.CondBE, same)
+	c.a.Jcc(amd64.CondBE, kept)
 	c.a.Store(scratchC, 0, scratchB)
+	c.a.Bind(kept)
+	c.a.Load(scratchC, scratchC, 0)
+	c.a.Store(regCtx, abi.OffHighSeen, scratchC)
 	c.a.Bind(same)
 	if c.f.FrameArgs {
 		// Its arguments, which the call in tail position wrote in the
@@ -8689,7 +8695,9 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	rest := c.a.NewLabel()
 	if c.enc.CallGo != 0 {
 		callee := c.a.NewLabel()
-		c.a.Jcc(c.testNativeCaller().Invert(), callee)
+		// scratchA holds LevelDepth from above: bit 0 clear for a native callee.
+		c.a.TestImm(scratchA, 1, false)
+		c.a.Jcc(amd64.CondE, callee)
 		if fn {
 			// The callee for Go, in an operand the collector sees: the
 			// context's CallCallee is a word it does not.

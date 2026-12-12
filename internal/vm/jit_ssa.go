@@ -2136,32 +2136,52 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
-	if op := ssa.GoOp(ctx.GoOp & 0xff); (op == ssa.GoCall || op == ssa.GoArgument || op == ssa.GoAdd || op == ssa.GoArith) && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
-		(r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
+	op := ssa.GoOp(ctx.GoOp & 0xff)
+	if r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil && (r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
 		switch op {
-		case ssa.GoCall:
-			// A call of a function, a method, a property's read or write --
-			// the most frequent -- with no level the bridge entered and no
-			// view to make for it (jitHostNeedsView makes none for a call):
-			// made at once, as jitGoDirect makes its own.
-			return r.jitHostCallDirect(ctx)
-		case ssa.GoAdd:
-			// String concatenation or BigInt addition: reads operands alone,
-			// makes no frames or views.
-			if r.gcYield.on && r.gcMarking() {
-				r.gcYieldNow()
-			}
-			return r.jitGoAdd(ctx)
-		case ssa.GoArith:
-			// BigInt arithmetic: reads operands alone, makes no frames or views.
-			if r.gcYield.on && r.gcMarking() {
-				r.gcYieldNow()
-			}
-			bop, ok := jitArithOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
-			return ok && r.jitGoBig(ctx, bop, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
+		case ssa.GoRandom:
+			ctx.GoArgs[0].Num = math.Float64bits(r.random())
+			return true
+		case ssa.GoPow, ssa.GoMath, ssa.GoAtan2, ssa.GoHypot, ssa.GoMod:
+			return jitGoMathOp(ctx, op)
 		}
-		if ok, handled := r.jitHostArgDirect(ctx); handled {
-			return ok
+		if ctx.ViewOf == nil && r.jit.bridged == 0 {
+			switch op {
+			case ssa.GoCall:
+				// A call of a function, a method, a property's read or write --
+				// the most frequent -- with no level the bridge entered and no
+				// view to make for it (jitHostNeedsView makes none for a call):
+				// made at once, as jitGoDirect makes its own.
+				return r.jitHostCallDirect(ctx)
+			case ssa.GoLeaf:
+				if r.gcYield.on && r.gcMarking() {
+					r.gcYieldNow()
+				}
+				return r.jitLeafCall(ctx)
+			case ssa.GoRefill:
+				if r.gcYield.on && r.gcMarking() {
+					r.gcYieldNow()
+				}
+				return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+			case ssa.GoAdd:
+				// String concatenation or BigInt addition: reads operands alone,
+				// makes no frames or views.
+				if r.gcYield.on && r.gcMarking() {
+					r.gcYieldNow()
+				}
+				return r.jitGoAdd(ctx)
+			case ssa.GoArith:
+				// BigInt arithmetic: reads operands alone, makes no frames or views.
+				if r.gcYield.on && r.gcMarking() {
+					r.gcYieldNow()
+				}
+				bop, ok := jitArithOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
+				return ok && r.jitGoBig(ctx, bop, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
+			case ssa.GoArgument:
+				if ok, handled := r.jitHostArgDirect(ctx); handled {
+					return ok
+				}
+			}
 		}
 	}
 	// The stack's top as the code had it, its level's frame's end, which
@@ -2623,30 +2643,35 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		ctx.GoArgs[0].Num = math.Float64bits(r.random())
 		return true
 	case ssa.GoPow, ssa.GoMath, ssa.GoAtan2, ssa.GoHypot, ssa.GoMod:
-		// Two numbers' bits -- or one, and which function of it -- the
-		// result's in the first's place.
-		x, y := math.Float64frombits(ctx.GoArgs[0].Num), math.Float64frombits(ctx.GoArgs[1].Num)
-		var z float64
-		switch ssa.GoOp(ctx.GoOp & 0xff) {
-		case ssa.GoPow:
-			z = jsPow(x, y)
-		case ssa.GoMath:
-			fn := ctx.GoArgs[1].Num
-			if fn == 0 || fn >= uint64(len(unaryMath)) {
-				return false
-			}
-			z = unaryMath[fn](x)
-		case ssa.GoAtan2:
-			z = fdlibm.Atan2(x, y)
-		case ssa.GoHypot:
-			z = jsHypot([]float64{x, y})
-		case ssa.GoMod:
-			z = jsMod(x, y)
-		}
-		ctx.GoArgs[0].Num = math.Float64bits(z)
-		return true
+		return jitGoMathOp(ctx, ssa.GoOp(ctx.GoOp&0xff))
 	}
 	return false
+}
+
+// jitGoMathOp runs the pure math stub ops (GoPow, GoMath, GoAtan2, GoHypot, GoMod).
+func jitGoMathOp(ctx *abi.Context, op ssa.GoOp) bool {
+	// Two numbers' bits -- or one, and which function of it -- the
+	// result's in the first's place.
+	x, y := math.Float64frombits(ctx.GoArgs[0].Num), math.Float64frombits(ctx.GoArgs[1].Num)
+	var z float64
+	switch op {
+	case ssa.GoPow:
+		z = jsPow(x, y)
+	case ssa.GoMath:
+		fn := ctx.GoArgs[1].Num
+		if fn == 0 || fn >= uint64(len(unaryMath)) {
+			return false
+		}
+		z = unaryMath[fn](x)
+	case ssa.GoAtan2:
+		z = fdlibm.Atan2(x, y)
+	case ssa.GoHypot:
+		z = jsHypot([]float64{x, y})
+	case ssa.GoMod:
+		z = jsMod(x, y)
+	}
+	ctx.GoArgs[0].Num = math.Float64bits(z)
+	return true
 }
 
 // jitGoRun is what a run of native code in a context has pinned
