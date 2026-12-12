@@ -1497,13 +1497,44 @@ const (
 	// before every run of such code, the only code that reads it
 	// (ssa.OpAwaitReady). A number word.
 	LevelAwaitJob
+	// LevelThis and LevelThisNum are a derived constructor's this binding
+	// (ssa.Func's This), a VM value: the uninitialized value until its
+	// super() binds it. Its entries take it from the context's This, which
+	// its native caller, or Go's entry, writes for it; its super()s bind
+	// it, and Go reads it as the frame's binding (the VM's jitBindThis,
+	// jitDerivedFrame).
+	LevelThis
+	LevelThisNum
+	// LevelInstance and LevelInstanceNum are a derived constructor's
+	// instance, the object made for its construction, which its super()s
+	// hand on to the parent: from the context's Instance at its entries.
+	LevelInstance
+	LevelInstanceNum
+	// LevelNewTarget is a derived constructor's new.target, an object's
+	// address in a number word, and LevelFunction, its slot's pointer word,
+	// the function its code runs as: from the context's NewTarget and
+	// Function at its entries, read by its super()s.
+	LevelNewTarget
+	LevelFunction
+	// LevelTailFrame, for code with calls of itself in tail position deep
+	// in the stack (ssa.OpTailSelf), is 1 where the frame is one such a
+	// call may give to the call in place, and LevelFrameThis, its slot's
+	// pointer word, the receiver's home of a frame Go entered, which such
+	// a call writes too, or nil: from the context's TailFrame and
+	// FrameThis at its entries.
+	LevelTailFrame
+	LevelFrameThis
 	// NumLevelWords counts the words.
 	NumLevelWords
 )
 
 // Ref reports whether w is a pointer word of its slot.
 func (w LevelWord) Ref() bool {
-	return w == LevelClosure || w == LevelUpvalues || w == LevelCells
+	switch w {
+	case LevelClosure, LevelUpvalues, LevelCells, LevelThis, LevelInstance, LevelFunction, LevelFrameThis:
+		return true
+	}
+	return false
 }
 
 // HeaderAt is the address of the level's header word w, whose code's

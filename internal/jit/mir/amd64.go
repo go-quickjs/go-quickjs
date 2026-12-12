@@ -893,6 +893,26 @@ func (c *compiler) lvr() amd64.Reg { return regCtx }
 // operands' register.
 func (c *compiler) kvr() amd64.Reg { return regStack }
 
+// ownBase is the base register of the level's own word w (ownDisp): its
+// header's, the operands' register, where its code lays w, or its
+// context's.
+func (c *compiler) ownBase(w abi.LevelWord) amd64.Reg {
+	if c.header[w] >= 0 {
+		return c.kvr()
+	}
+	return c.lvr()
+}
+
+// ownDisp is the displacement from ownBase(w) of the level's own header
+// word w, or, where its code lays no such word, of its context's word at
+// off.
+func (c *compiler) ownDisp(w abi.LevelWord, off int32) int32 {
+	if c.header[w] >= 0 {
+		return c.hvo(w)
+	}
+	return c.lvo(off)
+}
+
 // slotAddr is the base register and displacement of a frame slot's word.
 // A captured binding's value is found through its cell, into scratch.
 func (c *compiler) slotAddr(slot int, ref bool, scratch amd64.Reg) (amd64.Reg, int32) {
@@ -908,7 +928,12 @@ func (c *compiler) slotAddr(slot int, ref bool, scratch amd64.Reg) (amd64.Reg, i
 	case slot < c.f.FrameLocals:
 		return regLocals, int32(slot)*c.enc.ValueSize + off
 	case slot == c.f.ThisSlot:
-		return c.lvr(), c.lvo(abi.OffThis + off)
+		// A derived constructor's this binding, its header's.
+		w := abi.LevelThisNum
+		if ref {
+			w = abi.LevelThis
+		}
+		return c.ownBase(w), c.ownDisp(w, abi.OffThis+off)
 	case slot < c.f.Locals-c.f.Scratch:
 		c.a.Load(scratch, c.kvr(), c.hvo(abi.LevelUpvalues))
 		c.a.Load(scratch, scratch, int32(slot-c.f.FrameLocals)*8)
@@ -1801,9 +1826,9 @@ func (c *compiler) runCold(i int) {
 		c.refStore()
 		if it.flags != 0 {
 			c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
-			c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), scratchA)
+			c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), scratchA)
 			c.a.Load(scratchC, c.kvr(), at+c.enc.RefOffset)
-			c.a.Lea(scratchA, c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset))
+			c.a.Lea(scratchA, c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset))
 			c.refStore()
 		}
 		c.a.Load(retNum, c.kvr(), at+c.enc.NumOffset)
@@ -2324,6 +2349,7 @@ func (c *compiler) callEntry() {
 	c.a.Lea(regStack, base, int32(c.callRegs()+c.f.Scratch)*vs)
 	c.a.Store(regCtx, abi.OffStack, regStack)
 	c.headerEntry(callClosure)
+	c.derivedEntry(scratchA)
 	c.a.StoreImm(regCtx, abi.OffLive, abi.LiveCall)
 	c.a.IncMem(callLink, c.enc.LinkIn)
 	if !c.f.ParamsOnly && !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
@@ -3419,16 +3445,21 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.restoreSaves(v)
 		return
 	}
-	if site.Pool != 0 || site.Super {
-		// A construction's result, if not an object, is its receiver: a
-		// super()'s, the instance, a base parent's receiver.
+	if (site.Pool != 0 || site.Super) && !site.Derived {
+		// A base constructor's construction's result, if not an object,
+		// is its receiver -- a construction's new object, a super()'s
+		// instance -- which the call wrote in the callee's window's
+		// register 1, at the stack's top again: the callee is a base
+		// class's, whose this no code rebinds. A derived constructor's
+		// result is its own (derived_ret natively, Go's
+		// jitDerivedResult).
 		object := c.a.NewLabel()
 		c.movImm(scratchB, c.enc.Object)
 		c.a.Op(amd64.Cmp, retNum, scratchB, true)
 		c.a.Jcc(amd64.CondE, object)
 		c.a.MovRR(retNum, scratchB)
-		c.nextCtx(retRef)
-		c.a.Load(retRef, retRef, abi.OffThis+c.enc.RefOffset)
+		c.callFrame(retRef, false)
+		c.a.Load(retRef, retRef, c.enc.ValueSize+c.enc.RefOffset)
 		c.a.Bind(object)
 	}
 	// While the collector marks, the result's pointer word is stored with
@@ -3442,8 +3473,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	if site.Super {
 		// The this it binds, the context's This, which an exit does not
 		// write (the VM's jitDerivedFrame, jitBindThis).
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), retRef)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), retNum)
+		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), retRef)
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), retNum)
 	}
 	c.a.Store(c.kvr(), at+c.enc.RefOffset, retRef)
 	c.a.Store(c.kvr(), at+c.enc.NumOffset, retNum)
@@ -3654,7 +3685,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		// parent's receiver -- a derived parent's to bind, its this
 		// unbound -- new.target handed on, and the function whose
 		// code runs, the parent or the class it runs the code of.
-		c.a.Load(top, c.lvr(), c.lvo(abi.OffInstance+c.enc.RefOffset))
+		c.a.Load(top, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
 		if t.Derived {
 			c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, top)
 			c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
@@ -3664,7 +3695,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
 			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
 		}
-		c.a.Load(top, c.lvr(), c.lvo(abi.OffNewTarget))
+		c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 		c.a.Store(calleeCtx, abi.OffNewTarget, top)
 		c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), top)
 	} else if t.ArrowThis {
@@ -3838,6 +3869,24 @@ func (c *compiler) headerAt(base, cl, t amd64.Reg) {
 	// The core's number word too, whose slot's word an earlier frame's
 	// may be: Go and the handlers read a level's Loop without its code.
 	c.a.StoreImm(base, c.hvo(abi.LevelLoop), 0)
+}
+
+// derivedEntry has a derived constructor's call entry (ssa.Func's This)
+// take into its header the words its native caller -- a construction, a
+// super() -- wrote in its context for it: its this binding, its instance,
+// its new.target and its function (abi.LevelThis, LevelInstance,
+// LevelNewTarget, LevelFunction), and code with calls of itself in tail
+// position its TailFrame and FrameThis -- the words of derivedWords its
+// header lays. A pointer is stored as the context's was, plainly: the
+// caller's operands keep it alive. It uses t.
+func (c *compiler) derivedEntry(t amd64.Reg) {
+	for _, m := range c.derivedWords() {
+		if c.header[m.w] < 0 {
+			continue
+		}
+		c.a.Load(t, regCtx, m.from)
+		c.a.Store(c.kvr(), c.hvo(m.w), t)
+	}
 }
 
 // callWord sets the word the callee's entry writes as its frame record's
@@ -5547,7 +5596,7 @@ func (c *compiler) appendElem(v *ssa.Value, slow amd64.Label, marking bool) {
 // makes, which runs the parent and then throws. It uses scratchA and
 // scratchB.
 func (c *compiler) superGuards(t *ssa.CallSite, x *ssa.Value, guard guardTo) {
-	c.a.Load(scratchA, c.lvr(), c.lvo(abi.OffFunction))
+	c.a.Load(scratchA, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
 	c.cmpWord(scratchA, uint64(t.Active))
 	guard.jump(amd64.CondNE)
 	c.loadProtoPlain(scratchB, scratchA)
@@ -8032,7 +8081,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		})
 		c.a.Bind(polled)
 	}
-	c.a.Load(scratchA, c.lvr(), c.lvo(abi.OffTailFrame))
+	c.a.Load(scratchA, c.ownBase(abi.LevelTailFrame), c.ownDisp(abi.LevelTailFrame, abi.OffTailFrame))
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	guard.jump(amd64.CondE)
 	if !c.reference(v, v.Args[0], c.enc.Object, guard) {
@@ -8112,9 +8161,9 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		none := c.a.NewLabel()
 		c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
 		c.a.Load(scratchB, regCtx, at+c.enc.RefOffset)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), scratchA)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), scratchB)
-		c.a.Load(scratchC, c.lvr(), c.lvo(abi.OffFrameThis))
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), scratchA)
+		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), scratchB)
+		c.a.Load(scratchC, c.ownBase(abi.LevelFrameThis), c.ownDisp(abi.LevelFrameThis, abi.OffFrameThis))
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, none)
 		c.a.Store(scratchC, c.enc.NumOffset, scratchA)
@@ -8127,7 +8176,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		// load_this reads.
 		at := abi.OffGoArgs + size
 		none := c.a.NewLabel()
-		c.a.Load(scratchC, c.lvr(), c.lvo(abi.OffFrameThis))
+		c.a.Load(scratchC, c.ownBase(abi.LevelFrameThis), c.ownDisp(abi.LevelFrameThis, abi.OffFrameThis))
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, none)
 		if v.Key&ssa.TailArrow != 0 {
@@ -8274,6 +8323,7 @@ func (c *compiler) tailEntry() {
 	// Its header, of the closure its caller's call found (windowTailJump).
 	c.a.Load(scratchA, regCtx, abi.OffCallClosure)
 	c.headerAt(regStack, scratchA, scratchA)
+	c.derivedEntry(scratchB)
 	c.a.Load(scratchB, regCtx, abi.OffBase)
 	c.a.OpImm(amd64.Add, scratchB, int32(c.callFrameSize()), true)
 	c.a.Load(scratchC, regCtx, abi.OffStackTop)
@@ -8508,12 +8558,12 @@ func (c *compiler) tailJump(t *ssa.CallSite, n int, this bool, guard guardTo) {
 	if this {
 		g := abi.OffGoArgs + int32(n)*size
 		c.a.Load(scratchA, regCtx, g+c.enc.NumOffset)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), scratchA)
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), scratchA)
 		c.a.Load(scratchA, regCtx, g+c.enc.RefOffset)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), scratchA)
+		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), scratchA)
 	} else {
-		c.storeImm(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), c.enc.Undefined, scratchA)
-		c.storeImm(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), 0, scratchA)
+		c.storeImm(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), c.enc.Undefined, scratchA)
+		c.storeImm(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), 0, scratchA)
 	}
 	if t.ByCode == 0 {
 		// Its closure, where a call's checks keep the one they found, for
@@ -9723,7 +9773,7 @@ func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	c.a.Load(ctx, regCtx, abi.OffNext)
 	c.storeImm(locals, c.enc.NumOffset, c.enc.Object, b)
 	c.storeImm(locals, c.enc.RefOffset, uint64(fn), b)
-	c.a.Load(a, c.lvr(), c.lvo(abi.OffInstance+c.enc.RefOffset))
+	c.a.Load(a, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
 	c.a.Store(locals, vs+c.enc.RefOffset, a)
 	c.storeImm(locals, vs+c.enc.NumOffset, c.enc.Object, b)
 	if t.Derived {
@@ -9735,7 +9785,7 @@ func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 		c.a.Store(ctx, abi.OffThis+c.enc.RefOffset, a)
 		c.storeImm(ctx, abi.OffThis+c.enc.NumOffset, c.enc.Object, b)
 	}
-	c.a.Load(a, c.lvr(), c.lvo(abi.OffNewTarget))
+	c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 	c.a.Store(ctx, abi.OffNewTarget, a)
 	c.storeImm(ctx, abi.OffFunction, uint64(fn), a)
 }
@@ -11363,8 +11413,7 @@ func (c *compiler) sourceAddr() {
 		notThis := c.a.NewLabel()
 		c.a.OpImm(amd64.Cmp, scratchC, int32(t), false)
 		c.a.Jcc(amd64.CondNE, notThis)
-		c.a.MovRR(scratchC, regCtx)
-		c.a.OpImm(amd64.Add, scratchC, abi.OffThis, true)
+		c.a.Lea(scratchC, c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset)-c.enc.NumOffset)
 		c.a.Jmp(found)
 		c.a.Bind(notThis)
 	}

@@ -4530,8 +4530,51 @@ func (c *core) layHeader() {
 	if c.awaits() {
 		lay(abi.LevelAwaitJob)
 	}
+	if c.f.This {
+		lay(abi.LevelThisNum, abi.LevelThis)
+		lay(abi.LevelInstanceNum, abi.LevelInstance)
+		lay(abi.LevelNewTarget, abi.LevelFunction)
+	}
+	if tailsSelf(c.f) {
+		lay(abi.LevelTailFrame, abi.LevelFrameThis)
+	}
 	lay(abi.LevelLoop, abi.LevelClosure)
 	c.headerSlots = slot - base
+}
+
+// derivedWord is a word of a derived constructor's header (ssa.Func's
+// This) and the context's word its entry takes it from.
+type derivedWord struct {
+	from int32
+	w    abi.LevelWord
+}
+
+// derivedWords are the header words an entry takes from the context,
+// where its native caller, or the call in tail position that gave it the
+// frame, wrote them for it (each backend's derivedEntry): a derived
+// constructor's, and those of code with calls of itself in tail position.
+// The code takes those its header lays.
+func (c *core) derivedWords() [8]derivedWord {
+	return [8]derivedWord{
+		{abi.OffThis + c.enc.NumOffset, abi.LevelThisNum}, {abi.OffThis + c.enc.RefOffset, abi.LevelThis},
+		{abi.OffInstance + c.enc.NumOffset, abi.LevelInstanceNum}, {abi.OffInstance + c.enc.RefOffset, abi.LevelInstance},
+		{abi.OffNewTarget, abi.LevelNewTarget}, {abi.OffFunction, abi.LevelFunction},
+		{abi.OffTailFrame, abi.LevelTailFrame}, {abi.OffFrameThis, abi.LevelFrameThis},
+	}
+}
+
+// tailsSelf reports whether f calls itself in tail position deep in the
+// stack (ssa.OpTailSelf), which reads the level's TailFrame and
+// FrameThis.
+func tailsSelf(f *ssa.Func) bool {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ssa.OpTailSelf {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // callsScript reports whether any of f's calls calls a function of

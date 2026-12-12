@@ -1434,6 +1434,11 @@ type Func struct {
 	// FrameLocals, which native code finds in the context
 	// (abi.Context.This); -1 if none.
 	ThisSlot int
+	// This says the code is a derived constructor's (ir.Program's This),
+	// whose frame keeps its this binding, its instance, its new.target
+	// and its function (abi.LevelThis, LevelInstance, LevelNewTarget,
+	// LevelFunction).
+	This bool
 	// Keeps counts the keep cells the code uses (OpKeep): before the
 	// backend, each kept value's, or call's result's, a cell of its own,
 	// numbered up to KeepLimit; the backend gives cells whose values are

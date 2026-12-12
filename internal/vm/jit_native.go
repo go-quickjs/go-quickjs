@@ -2143,7 +2143,7 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 		case p.This && int(rec.Arg) == p.UpvalueBase+p.Upvalues:
 			// A derived constructor's this binding, the context's This,
 			// which a record reads only.
-			src[i] = *(*Value)(unsafe.Pointer(&ctx.This))
+			src[i], _ = r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis)
 		default:
 			src[i] = *r.jitRegSrcSlot(f, p, wb, ctx, int(rec.Arg))
 		}
@@ -3329,7 +3329,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	if p.This {
 		// A super() native code made bound the context's This, which no
 		// exit writes: the frame's binding is it.
-		jitBindThis(f, ctx)
+		r.jitBindThis(f, ctx)
 	}
 	if len(s.builders) != 0 {
 		r.jitFreezeBuilders()
@@ -3736,12 +3736,14 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
 }
 
-// jitRegDerivedContext gives ctx, the context native code runs f in, a
-// derived constructor's frame, what a native construction's has
-// (ssa.CallSite's Derived): its this binding, the uninitialized value until
-// its super() binds it (abi.Context's This, the code's this slot), its
-// instance, new.target and function, which its super() reads.
-func jitRegDerivedContext(ctx *abi.Context, f *frame) {
+// jitRegDerivedContext gives the header of the level native code runs f
+// in, a derived constructor's frame, whose words hdr finds, what a native
+// construction's entry takes into it (ssa.CallSite's Derived, mir's
+// derivedEntry): its this binding, the uninitialized value until its
+// super() binds it (abi.LevelThis, the code's this slot), its instance,
+// new.target and function, which its super() reads. A pointer is written
+// with the write barrier, the frame being the VM's stack.
+func jitRegDerivedContext(hdr func(abi.LevelWord) *uint64, f *frame) {
 	if f.thisRef == nil || f.callee == nil || !f.newTarget.IsObject() || f.cl.fn.Kind != bytecode.KindDerivedConstructor {
 		return
 	}
@@ -3749,9 +3751,21 @@ func jitRegDerivedContext(ctx *abi.Context, f *frame) {
 	if f.thisRef.init {
 		this = f.thisRef.value
 	}
-	*(*Value)(unsafe.Pointer(&ctx.This)) = this
-	*(*Value)(unsafe.Pointer(&ctx.Instance)) = f.thisRef.value
-	ctx.NewTarget, ctx.Function = uint64(uintptr(unsafe.Pointer(f.newTarget.Object()))), uint64(uintptr(unsafe.Pointer(f.callee)))
+	value := func(num, ref abi.LevelWord, v Value) {
+		if n, p := hdr(num), hdr(ref); n != nil && p != nil {
+			s := *(*abi.Slot)(unsafe.Pointer(&v))
+			*n = s.Num
+			*(*unsafe.Pointer)(unsafe.Pointer(p)) = s.Ref
+		}
+	}
+	value(abi.LevelThisNum, abi.LevelThis, this)
+	value(abi.LevelInstanceNum, abi.LevelInstance, f.thisRef.value)
+	if p := hdr(abi.LevelNewTarget); p != nil {
+		*p = uint64(uintptr(unsafe.Pointer(f.newTarget.Object())))
+	}
+	if p := hdr(abi.LevelFunction); p != nil {
+		*(*unsafe.Pointer)(unsafe.Pointer(p)) = unsafe.Pointer(f.callee)
+	}
 }
 
 // jitRegRun is a register frame native code runs on, in a context
@@ -3810,7 +3824,7 @@ func (r *Runtime) jitRegGoCall(ctx *abi.Context, idx int) bool {
 	// in the frame too before Go reads it, as for a call of Go on a level
 	// (jitRegPushLevel) and an operation on the frame (jitRegFrameRun).
 	// A super.m read Go made after a native super() had found it unbound.
-	jitBindThis(run.f, ctx)
+	r.jitBindThis(run.f, ctx)
 	if r.jitRegPlainWhole(ctx, run.f.cl, run.c) {
 		return true
 	}
@@ -5129,7 +5143,7 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 	if int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc || f.thisRef == nil || f.callee == nil || f.cl.fn.Kind != bytecode.KindDerivedConstructor {
 		return false
 	}
-	jitBindThis(f, ctx)
+	r.jitBindThis(f, ctx)
 	if this := jitGoArg(ctx, 0); !this.IsUninitialized() && !f.thisRef.init {
 		// Bound by a super() native code made, which this one finds bound.
 		f.this, f.thisRef.value, f.thisRef.init = this, this, true
@@ -5153,7 +5167,7 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 		return false
 	}
-	*(*Value)(unsafe.Pointer(&ctx.This)) = v
+	r.jitSetHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis, v)
 	*jitGoKept(ctx) = v
 	return true
 }
@@ -5851,6 +5865,13 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 			f.args == nil && f.withScopes == nil && f.evalVars == nil && !c.suspends {
 			ctx.TailFrame = 1
 		}
+		// In its header, where its code keeps them (abi.LevelTailFrame).
+		if p := hdr(abi.LevelTailFrame); p != nil {
+			*p = ctx.TailFrame
+		}
+		if p := hdr(abi.LevelFrameThis); p != nil {
+			*(*unsafe.Pointer)(unsafe.Pointer(p)) = ctx.FrameThis
+		}
 	}
 	if p.This {
 		// A derived constructor's: its this binding -- its this slot --
@@ -5859,9 +5880,9 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 		// native call returns to finds the binding a super() it made
 		// natively bound in the context, which the frame is given first.
 		if resume != 0 {
-			jitBindThis(f, ctx)
+			r.jitBindThis(f, ctx)
 		}
-		jitRegDerivedContext(ctx, f)
+		jitRegDerivedContext(hdr, f)
 	}
 	if p.Forwards {
 		// Its f.apply(x, arguments) hands the frame's arguments on natively

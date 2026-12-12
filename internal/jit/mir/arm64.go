@@ -557,6 +557,26 @@ func (c *a64Compiler) lvr() arm64.Reg { return a64Ctx }
 // kvr is amd64's: the operands' register, the keep cells' base.
 func (c *a64Compiler) kvr() arm64.Reg { return a64Stack }
 
+// ownBase is the base register of the level's own word w (ownDisp): its
+// header's, the operands' register, where its code lays w, or its
+// context's.
+func (c *a64Compiler) ownBase(w abi.LevelWord) arm64.Reg {
+	if c.header[w] >= 0 {
+		return c.kvr()
+	}
+	return c.lvr()
+}
+
+// ownDisp is the displacement from ownBase(w) of the level's own header
+// word w, or, where its code lays no such word, of its context's word at
+// off.
+func (c *a64Compiler) ownDisp(w abi.LevelWord, off int32) int32 {
+	if c.header[w] >= 0 {
+		return c.hvo(w)
+	}
+	return c.lvo(off)
+}
+
 // slotAddr is the base register and displacement of a frame slot's word.
 func (c *a64Compiler) slotAddr(slot int, ref bool, scratch arm64.Reg) (arm64.Reg, int32) {
 	off := c.enc.NumOffset
@@ -571,7 +591,12 @@ func (c *a64Compiler) slotAddr(slot int, ref bool, scratch arm64.Reg) (arm64.Reg
 	case slot < c.f.FrameLocals:
 		return a64Locals, int32(slot)*c.enc.ValueSize + off
 	case slot == c.f.ThisSlot:
-		return c.lvr(), c.lvo(abi.OffThis + off)
+		// As amd64's: the header's binding.
+		w := abi.LevelThisNum
+		if ref {
+			w = abi.LevelThis
+		}
+		return c.ownBase(w), c.ownDisp(w, abi.OffThis+off)
 	case slot < c.f.Locals-c.f.Scratch:
 		c.a.Load(scratch, c.kvr(), c.hvo(abi.LevelUpvalues))
 		c.a.Load(scratch, scratch, int32(slot-c.f.FrameLocals)*8)
@@ -1833,9 +1858,9 @@ func (c *a64Compiler) runCold(i int) {
 		c.refStore()
 		if it.flags != 0 {
 			c.a.Load(a64A, c.kvr(), at+c.enc.NumOffset)
-			c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), a64A)
+			c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), a64A)
 			c.a.Load(a64C, c.kvr(), at+c.enc.RefOffset)
-			c.a.AddImm(a64A, a64Ctx, int64(abi.OffThis+c.enc.RefOffset), true)
+			c.a.AddImm(a64A, c.ownBase(abi.LevelThis), int64(c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset)), true)
 			c.refStore()
 		}
 		c.a.Load(a64RetNum, c.kvr(), at+c.enc.NumOffset)
@@ -2272,6 +2297,17 @@ func (c *a64Compiler) keepRoutine() {
 }
 
 // headerAt is amd64's: the header words an entry makes past base, its
+// derivedEntry is amd64's, through t.
+func (c *a64Compiler) derivedEntry(t arm64.Reg) {
+	for _, m := range c.derivedWords() {
+		if c.header[m.w] < 0 {
+			continue
+		}
+		c.a.Load(t, a64Ctx, m.from)
+		c.a.Store(c.kvr(), c.hvo(m.w), t)
+	}
+}
+
 // closure cl's and its captured bindings, loaded into t, which may be cl.
 func (c *a64Compiler) headerAt(base, cl, t arm64.Reg) {
 	c.a.Store(base, c.hvo(abi.LevelClosure), cl)
@@ -2379,6 +2415,7 @@ func (c *a64Compiler) callEntry() {
 	c.a.AddImm(a64Stack, base, int64(c.callRegs()+c.f.Scratch)*int64(vs), true)
 	c.a.Store(a64Ctx, abi.OffStack, a64Stack)
 	c.headerAt(a64Stack, a64CallClosure, a64CallClosure)
+	c.derivedEntry(at)
 	c.storeCode(a64Ctx, at)
 	c.a.MovImm(at, abi.LiveCall)
 	c.a.Store(a64Ctx, abi.OffLive, at)
@@ -3300,7 +3337,7 @@ func (c *a64Compiler) sourceAddr() {
 		notThis := c.a.NewLabel()
 		c.a.CmpImm(a64C, int64(t), true)
 		c.a.BCond(arm64.NE, notThis)
-		c.a.AddImm(a64C, a64Ctx, int64(abi.OffThis), true)
+		c.a.AddImm(a64C, c.ownBase(abi.LevelThisNum), int64(c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset)-c.enc.NumOffset), true)
 		c.a.B(found)
 		c.a.Bind(notThis)
 	}
@@ -3959,7 +3996,7 @@ func (c *a64Compiler) codeIs(p arm64.Reg, t *ssa.CallSite, fail a64Guard) {
 // superGuards is amd64's: the function running and its prototype as the
 // code was compiled for, the this unbound. It uses A and B.
 func (c *a64Compiler) superGuards(t *ssa.CallSite, x *ssa.Value, guard a64Guard) {
-	c.a.Load(a64A, c.lvr(), c.lvo(abi.OffFunction))
+	c.a.Load(a64A, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
 	c.movImm(a64B, uint64(t.Active))
 	c.a.Cmp(a64A, a64B, true)
 	guard.jump(arm64.NE)
@@ -5855,15 +5892,16 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.restoreSaves(v)
 		return
 	}
-	if site.Pool != 0 || site.Super {
-		// As amd64's: a result that is not an object is the receiver.
+	if (site.Pool != 0 || site.Super) && !site.Derived {
+		// As amd64's: a base constructor's result that is not an object
+		// is the receiver the call wrote in its window's register 1.
 		object := c.a.NewLabel()
 		c.movImm(a64B, c.enc.Object)
 		c.a.Cmp(a64RetNum, a64B, true)
 		c.a.BCond(arm64.EQ, object)
 		c.a.MovRR(a64RetNum, a64B)
-		c.nextCtx(a64RetRef)
-		c.a.Load(a64RetRef, a64RetRef, abi.OffThis+c.enc.RefOffset)
+		c.callFrame(a64RetRef, a64B)
+		c.a.Load(a64RetRef, a64RetRef, c.enc.ValueSize+c.enc.RefOffset)
 		c.a.Bind(object)
 	}
 	// As amd64's: while the collector marks, the result's pointer word with
@@ -5874,8 +5912,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	c.a.Cbnz(a64B, marked, false)
 	if site.Super {
 		// As amd64's: the this it binds, the context's This.
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), a64RetRef)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), a64RetNum)
+		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), a64RetRef)
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), a64RetNum)
 	}
 	c.a.Store(c.kvr(), at+c.enc.RefOffset, a64RetRef)
 	c.a.Store(c.kvr(), at+c.enc.NumOffset, a64RetNum)
@@ -6077,7 +6115,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 	} else if t.Super {
 		// As amd64's: the instance, a derived parent's to bind, new.target
 		// handed on, the function whose code runs.
-		c.a.Load(top, c.lvr(), c.lvo(abi.OffInstance+c.enc.RefOffset))
+		c.a.Load(top, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
 		c.movImm(tmp, c.enc.Object)
 		if t.Derived {
 			c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, top)
@@ -6089,7 +6127,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
 			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, tmp)
 		}
-		c.a.Load(top, c.lvr(), c.lvo(abi.OffNewTarget))
+		c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 		c.a.Store(calleeCtx, abi.OffNewTarget, top)
 		c.movImm(top, uint64(derivedFunction(t)))
 		c.a.Store(calleeCtx, abi.OffFunction, top)
@@ -6756,7 +6794,7 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 	c.a.Store(locals, vs+c.enc.NumOffset, b)
 	c.movImm(b, uint64(fn))
 	c.a.Store(locals, c.enc.RefOffset, b)
-	c.a.Load(a, c.lvr(), c.lvo(abi.OffInstance+c.enc.RefOffset))
+	c.a.Load(a, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
 	c.a.Store(locals, vs+c.enc.RefOffset, a)
 	if t.Derived {
 		c.a.Store(ctx, abi.OffInstance+c.enc.RefOffset, a)
@@ -6770,7 +6808,7 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 		c.movImm(b, c.enc.Object)
 		c.a.Store(ctx, abi.OffThis+c.enc.NumOffset, b)
 	}
-	c.a.Load(a, c.lvr(), c.lvo(abi.OffNewTarget))
+	c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 	c.a.Store(ctx, abi.OffNewTarget, a)
 	c.movImm(a, uint64(fn))
 	c.a.Store(ctx, abi.OffFunction, a)
@@ -10447,7 +10485,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		})
 		c.a.Bind(polled)
 	}
-	c.a.Load(a64A, c.lvr(), c.lvo(abi.OffTailFrame))
+	c.a.Load(a64A, c.ownBase(abi.LevelTailFrame), c.ownDisp(abi.LevelTailFrame, abi.OffTailFrame))
 	c.a.CmpImm(a64A, 0, true)
 	guard.jump(arm64.EQ)
 	if !c.reference(v, v.Args[0], c.enc.Object, guard) {
@@ -10528,9 +10566,9 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		none := c.a.NewLabel()
 		c.a.Load(a64A, a64Ctx, at+c.enc.NumOffset)
 		c.a.Load(a64B, a64Ctx, at+c.enc.RefOffset)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), a64A)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), a64B)
-		c.a.Load(a64C, c.lvr(), c.lvo(abi.OffFrameThis))
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), a64A)
+		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), a64B)
+		c.a.Load(a64C, c.ownBase(abi.LevelFrameThis), c.ownDisp(abi.LevelFrameThis, abi.OffFrameThis))
 		c.a.Cbz(a64C, none, true)
 		c.a.Store(a64C, c.enc.NumOffset, a64A)
 		c.a.Store(a64C, c.enc.RefOffset, a64B)
@@ -10541,7 +10579,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		// if Go entered the code with it (amd64's).
 		at := abi.OffGoArgs + size
 		none := c.a.NewLabel()
-		c.a.Load(a64C, c.lvr(), c.lvo(abi.OffFrameThis))
+		c.a.Load(a64C, c.ownBase(abi.LevelFrameThis), c.ownDisp(abi.LevelFrameThis, abi.OffFrameThis))
 		c.a.Cbz(a64C, none, true)
 		if v.Key&ssa.TailArrow != 0 {
 			// An arrow's: the this it captured, its register 1, kept.
@@ -10642,6 +10680,7 @@ func (c *a64Compiler) tailEntry() {
 	// As amd64's: its header, of the closure its caller's call found.
 	c.a.Load(a64B, a64Ctx, abi.OffCallClosure)
 	c.headerAt(a64Stack, a64B, a64B)
+	c.derivedEntry(a64B)
 	c.a.Load(a64B, a64Ctx, abi.OffBase)
 	c.a.AddImm(a64B, a64B, int64(c.callFrameSize()), true)
 	c.a.Load(a64C, a64Ctx, abi.OffStackTop)
@@ -10848,13 +10887,13 @@ func (c *a64Compiler) tailJump(t *ssa.CallSite, n int, this bool, guard a64Guard
 	if this {
 		g := abi.OffGoArgs + int32(n)*size
 		c.a.Load(a64A, a64Ctx, g+c.enc.NumOffset)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), a64A)
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), a64A)
 		c.a.Load(a64A, a64Ctx, g+c.enc.RefOffset)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), a64A)
+		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), a64A)
 	} else {
 		c.movImm(a64A, c.enc.Undefined)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.NumOffset), a64A)
-		c.a.Store(c.lvr(), c.lvo(abi.OffThis+c.enc.RefOffset), arm64.ZR)
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), a64A)
+		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), arm64.ZR)
 	}
 	if t.ByCode == 0 {
 		// As amd64's: its closure, for its tail entry's header.

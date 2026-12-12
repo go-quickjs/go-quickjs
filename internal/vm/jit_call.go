@@ -2787,7 +2787,7 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 				f.newTarget = Obj(f.callee)
 			}
 			if l.cl.fn.Kind == bytecode.KindDerivedConstructor {
-				jitDerivedFrame(f, c)
+				r.jitDerivedFrame(f, c)
 			}
 		}
 	}

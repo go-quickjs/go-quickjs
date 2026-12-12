@@ -57,7 +57,10 @@ var spillRule = frameRule{what: "a spill slot's displacement", sources: []string
 // headerRule is the level's header words': slots of the frame past its
 // keep cells (layHeader), from the operands' register; in headerAt, from
 // the operands' first its base holds.
-var headerRule = frameRule{what: "a header word's displacement", sources: []string{"hvo"}, base: isKvr,
+var headerRule = frameRule{what: "a header word's displacement", sources: []string{"hvo"},
+	// ownBase is the operands' register wherever ownDisp is a header
+	// word's: the level's own words.
+	base: func(e ast.Expr) bool { return isKvr(e) || isCall(e, "ownBase") },
 	// headerAt lays a frame's header from the operands' first a register
 	// holds before the operands' register is the frame's.
 	exempt: map[string]bool{"headerAt": true}}
@@ -307,6 +310,16 @@ func isConversion(call *ast.CallExpr) bool {
 		return true
 	}
 	return false
+}
+
+// isCall reports whether e is a call of c.name.
+func isCall(e ast.Expr, name string) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && isIdent(sel.X, "c") && sel.Sel.Name == name
 }
 
 func isKvr(e ast.Expr) bool {

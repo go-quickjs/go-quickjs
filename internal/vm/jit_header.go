@@ -200,6 +200,32 @@ func (r *Runtime) jitHeaderRef(c *abi.Context, w abi.LevelWord) unsafe.Pointer {
 	return nil
 }
 
+// jitHeaderValue is the VM value the header words num and ref of the
+// level in context c make (a derived constructor's this binding or
+// instance: abi.LevelThis, LevelInstance), and whether its code keeps
+// them.
+func (r *Runtime) jitHeaderValue(c *abi.Context, num, ref abi.LevelWord) (Value, bool) {
+	n, p := r.jitHeader(c, num), r.jitHeader(c, ref)
+	if n == nil || p == nil {
+		return Value{}, false
+	}
+	s := abi.Slot{Num: *n, Ref: *(*unsafe.Pointer)(unsafe.Pointer(p))}
+	return *(*Value)(unsafe.Pointer(&s)), true
+}
+
+// jitSetHeaderValue writes v as the header words num and ref of the level
+// in context c, where its code keeps them: its pointer with the write
+// barrier, the frame being the VM's stack.
+func (r *Runtime) jitSetHeaderValue(c *abi.Context, num, ref abi.LevelWord, v Value) {
+	n, p := r.jitHeader(c, num), r.jitHeader(c, ref)
+	if n == nil || p == nil {
+		return
+	}
+	s := *(*abi.Slot)(unsafe.Pointer(&v))
+	*n = s.Num
+	*(*unsafe.Pointer)(unsafe.Pointer(p)) = s.Ref
+}
+
 // jitCtxClosure is the closure of the level in context c: its header's,
 // or, for a native call whose callee Go runs (abi.ExitEnter), the
 // callee's; nil where none.

@@ -265,6 +265,11 @@ func (f *exitFrame) addr(a abi.ExitAddr) unsafe.Pointer {
 	case abi.ExitInStack:
 		return f.unrecorded(unsafe.Add(f.stack, int(a.Off)))
 	case abi.ExitInThis:
+		// A derived constructor's this binding, its header's
+		// (abi.LevelThis).
+		if p := abi.HeaderWord(f.stack, f.d, abi.LevelThisNum); p != nil {
+			return unsafe.Add(unsafe.Pointer(p), -int(f.enc.NumOffset))
+		}
 		return unsafe.Add(unsafe.Pointer(&f.ctx.This), -int(f.enc.NumOffset))
 	}
 	cell := *(*unsafe.Pointer)(unsafe.Add(upvalues(f.stack, f.d), int(a.Off)*8))
@@ -983,6 +988,10 @@ func goSlot(ctx *abi.Context, enc *abi.Encoding, frame *abi.ExitFrame, a *abi.Go
 	case abi.ExitInStack:
 		return unsafe.Add(ctx.Stack, int(a.From))
 	case abi.ExitInThis:
+		// A derived constructor's this binding, its header's.
+		if p := abi.HeaderWord(ctx.Stack, frame, abi.LevelThisNum); p != nil {
+			return unsafe.Add(unsafe.Pointer(p), -int(enc.NumOffset))
+		}
 		return unsafe.Add(unsafe.Pointer(&ctx.This), -int(enc.NumOffset))
 	}
 	cell := *(*unsafe.Pointer)(unsafe.Add(upvalues(ctx.Stack, frame), int(a.From)*8))

@@ -6296,21 +6296,22 @@ func (r *Runtime) jitDerivedResult(v Value, err error) (Value, error) {
 }
 
 // jitDerivedFrame gives f, a frame Go makes for a derived constructor's
-// level, which a native construction called (ssa.CallSite's Derived), what
-// runFD gives a derived construction's frame, from its context: its
-// function (abi.Context's Function), new.target, instance, and a binding
-// of its this, bound if its super() bound it (This).
-func jitDerivedFrame(f *frame, c *abi.Context) {
-	if c.Function == 0 || c.NewTarget == 0 {
+// level in context c, which a native construction called (ssa.CallSite's
+// Derived), what runFD gives a derived construction's frame, from its
+// header: its function (abi.LevelFunction), new.target, instance, and a
+// binding of its this, bound if its super() bound it (LevelThis).
+func (r *Runtime) jitDerivedFrame(f *frame, c *abi.Context) {
+	fn, nt := r.jitHeaderRef(c, abi.LevelFunction), r.jitHeaderWord(c, abi.LevelNewTarget)
+	if fn == nil || nt == 0 {
 		return
 	}
-	f.callee = *(**Object)(unsafe.Pointer(&c.Function))
-	f.newTarget = Obj(*(**Object)(unsafe.Pointer(&c.NewTarget)))
-	if this := *(*Value)(unsafe.Pointer(&c.This)); !this.IsUninitialized() {
+	f.callee = (*Object)(fn)
+	f.newTarget = Obj(*(**Object)(unsafe.Pointer(&nt)))
+	if this, _ := r.jitHeaderValue(c, abi.LevelThisNum, abi.LevelThis); !this.IsUninitialized() {
 		f.this, f.thisRef = this, &thisBinding{value: this, init: true}
 		return
 	}
-	f.this = *(*Value)(unsafe.Pointer(&c.Instance))
+	f.this, _ = r.jitHeaderValue(c, abi.LevelInstanceNum, abi.LevelInstance)
 	f.thisRef = &thisBinding{value: f.this}
 }
 
@@ -6332,15 +6333,15 @@ func jitSuperBound(f *frame, v Value) Value {
 
 // jitBindThis binds the this of f, a derived constructor's frame Go
 // entered its code with, as a super() native code made bound it (its
-// context's This), where Go has not: as the interpreter's super() binds
-// the frame's binding, which a closure Go makes on f, an arrow, shares.
-// Native code made such a super() only where no arrow is made before it
-// (jitRegArrowBeforeSuper): none shares the binding unbound.
-func jitBindThis(f *frame, ctx *abi.Context) {
+// header's LevelThis), where Go has not: as the interpreter's super()
+// binds the frame's binding, which a closure Go makes on f, an arrow,
+// shares. Native code made such a super() only where no arrow is made
+// before it (jitRegArrowBeforeSuper): none shares the binding unbound.
+func (r *Runtime) jitBindThis(f *frame, ctx *abi.Context) {
 	if f.thisRef == nil || f.thisRef.init || f.cl.fn.Kind != bytecode.KindDerivedConstructor {
 		return
 	}
-	if this := *(*Value)(unsafe.Pointer(&ctx.This)); !this.IsUninitialized() {
+	if this, ok := r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis); ok && !this.IsUninitialized() {
 		f.this, f.thisRef.value, f.thisRef.init = this, this, true
 	}
 }

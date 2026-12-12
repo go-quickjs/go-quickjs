@@ -4036,7 +4036,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 		f = new(Func)
 	}
 	*f = Func{Locals: p.Locals, StackSize: p.StackSize, FrameLocals: p.Locals, ThisSlot: -1, ws: w, Kinds: p.Kinds,
-		Handlers: p.Handlers, HandlerAt: p.HandlerAt, FrameAt: at}
+		Handlers: p.Handlers, HandlerAt: p.HandlerAt, FrameAt: at, This: p.This}
 	if kf, ok := fb.(KeepFeedback); ok {
 		f.KeepLimit = kf.KeepLimit()
 	}

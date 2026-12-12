@@ -40,7 +40,7 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 			// A derived constructor's frame's binding, which a super()
 			// native code made bound in the context alone, as a closure
 			// made on it shares it (jitBindThis).
-			jitBindThis(s.regRuns[idx].f, ctx)
+			r.jitBindThis(s.regRuns[idx].f, ctx)
 			return s.regRuns[idx], false, true
 		}
 	case abi.LiveCall:
@@ -283,7 +283,7 @@ func (r *Runtime) jitRegLevelClosure(ctx *abi.Context, f *frame, c *regCode, wb 
 	}
 	f.this = r.stack[wb+1]
 	if f.cl.fn.Kind == bytecode.KindDerivedConstructor && t.fn.Kind == bytecode.KindArrow {
-		this := *(*Value)(unsafe.Pointer(&ctx.This))
+		this, _ := r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis)
 		if this.IsUninitialized() {
 			return false
 		}
@@ -459,7 +459,7 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 	// super), left to the frame Go makes of the level at the exit.
 	f.this = r.stack[wb+1]
 	if level && f.cl.fn.Kind == bytecode.KindDerivedConstructor && t.fn.Kind == bytecode.KindArrow {
-		this := *(*Value)(unsafe.Pointer(&ctx.This))
+		this, _ := r.jitHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis)
 		if this.IsUninitialized() || jitNeedsMaker(tmpl) {
 			return false
 		}
