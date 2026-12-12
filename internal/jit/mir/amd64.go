@@ -2979,10 +2979,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.refillOnEmpty(site.Pool, guard)
 		defer c.a.Bind(c.markingTake(v, site))
 		if site.Argc == 0 {
-			c.poolTake(v, site)
+			c.poolTakeLoaded(v, site)
 			return
 		}
-		c.arrayLiteral(v, site)
+		c.arrayLiteral(v, site, true)
 		return
 	}
 	// The call's operands end the state's slots but for the arguments a
@@ -3330,7 +3330,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// pool's cell cleared with Go's write barrier.
 		join := c.markingTake(v, site)
 		if site.Alloc && site.Argc >= 2 {
-			c.arrayLiteral(v, site)
+			c.arrayLiteral(v, site, false)
 		} else {
 			c.poolTake(v, site)
 		}
@@ -4680,7 +4680,7 @@ func (c *compiler) createMake(v *ssa.Value, slow, done amd64.Label) {
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	fail.jump(amd64.CondE)
 	join := c.markingTake(v, site)
-	c.poolTake(v, site)
+	c.poolTakeLoaded(v, site)
 	c.a.Bind(join)
 	c.a.Jmp(done)
 }
@@ -6037,7 +6037,7 @@ func (c *compiler) closureTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Labe
 		c.a.Jmp(done)
 	})
 	defer c.a.Bind(done)
-	c.poolTake(v, site)
+	c.poolTakeLoaded(v, site)
 	// The object in scratchC: its function data, then its closure's
 	// captured bindings' cells.
 	c.a.Load(scratchC, scratchC, c.enc.ObjectExt+c.enc.ObjectData+8)
@@ -9643,8 +9643,8 @@ func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 // one (arrayElements, then poolTakeMarking), and native code goes on at
 // the label returned, which the caller binds after its take.
 func (c *compiler) markingTake(v *ssa.Value, site *ssa.CallSite) amd64.Label {
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
+	c.movImm(scratchC, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchC, 0, 0xFF)
 	marked, join := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Jcc(amd64.CondNE, marked)
 	c.addCold(amd64Cold{kind: amd64ColdMarkingTake, l0: marked, l1: join, v: v, site: site})
@@ -10042,20 +10042,17 @@ func (c *compiler) viaGuards(t *ssa.CallSite, recv *ssa.Value, guard guardTo) {
 // marking. It is kept in the call's keep cell only once every operand is
 // read: an operand's pointer word may be read from that very cell, where
 // the literal kept the array it made before -- v = [v] in a loop.
-func (c *compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite) {
+func (c *compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite, loaded bool) {
 	vs := int32(c.enc.ValueSize)
 	if vs != 16 {
 		panic("mir: a value that is not 16 bytes")
 	}
 	at := c.keepDisp(v.Index)
-	c.movImm(scratchA, uint64(site.Pool))
-	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.storeImm(scratchB, abi.OffPoolObjects, 0, scratchA)
+	if !loaded {
+		c.movImm(scratchA, uint64(site.Pool))
+		c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	}
+	c.poolPop()
 	c.a.MovQToX(xScratch0, scratchC)
 	c.arrayElements(v, site, false)
 	c.a.MovQFromX(scratchC, xScratch0)
@@ -10135,18 +10132,29 @@ func (c *compiler) poolNext(pool uintptr) {
 	c.a.Load(scratchC, scratchB, abi.OffPoolObjects-8)
 }
 
+// poolPop pops the last object from the pool in scratchA (its count, > 0, in
+// scratchB) into scratchC and clears its cell.
+func (c *compiler) poolPop() {
+	c.a.OpImm(amd64.Sub, scratchB, 1, true)
+	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
+	c.a.LeaIdx(scratchB, scratchA, scratchB, 8, abi.OffPoolObjects)
+	c.a.Load(scratchC, scratchB, 0)
+	c.storeImm(scratchB, 0, 0, scratchA)
+}
+
 // poolTake has a call's result be its pool's last object, its cell
 // cleared, kept (OpCallCell): nothing runs, so nothing is recorded or
 // saved. The pool has one, and the collector is not marking.
 func (c *compiler) poolTake(v *ssa.Value, site *ssa.CallSite) {
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.storeImm(scratchB, abi.OffPoolObjects, 0, scratchA)
+	c.poolTakeLoaded(v, site)
+}
+
+// poolTakeLoaded is poolTake when scratchA already holds site.Pool and
+// scratchB its positive count.
+func (c *compiler) poolTakeLoaded(v *ssa.Value, site *ssa.CallSite) {
+	c.poolPop()
 	at := c.keepDisp(v.Index)
 	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
 	c.movImm(scratchA, c.enc.Object)
@@ -15465,8 +15473,7 @@ func (c *compiler) typedReadElem(kind int32) {
 	case abi.ElemUint32:
 		c.a.LoadU32(scratchA, scratchA, 0)
 	case abi.ElemFloat32:
-		c.a.LoadU32(scratchA, scratchA, 0)
-		c.a.MovQToX(xScratch0, scratchA)
+		c.a.LoadSS(xScratch0, scratchA, 0)
 		c.a.Cvtss2sd(xScratch0, xScratch0)
 		return
 	case abi.ElemFloat64:

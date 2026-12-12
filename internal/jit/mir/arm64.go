@@ -5165,20 +5165,17 @@ func (c *a64Compiler) stringBytes(exit, yes, no arm64.Label) {
 // written in as its elements, its length set, then the array kept in the
 // call's keep cell, which an operand's pointer word may be read from, and
 // the result set last.
-func (c *a64Compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite) {
+func (c *a64Compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite, loaded bool) {
 	vs := int32(c.enc.ValueSize)
 	if vs != 16 {
 		panic("mir: a value that is not 16 bytes")
 	}
 	at := c.keepDisp(v.Index)
-	c.movImm(a64A, uint64(site.Pool))
-	c.a.Load(a64B, a64A, abi.OffPoolCount)
-	c.a.AddImm(a64B, a64B, -1, true)
-	c.a.Store(a64A, abi.OffPoolCount, a64B)
-	c.a.ShiftImm(arm64.Lsl, a64B, a64B, 3, true)
-	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
-	c.a.Load(a64C, a64B, abi.OffPoolObjects)
-	c.a.Store(a64B, abi.OffPoolObjects, arm64.ZR)
+	if !loaded {
+		c.movImm(a64A, uint64(site.Pool))
+		c.a.Load(a64B, a64A, abi.OffPoolCount)
+	}
+	c.poolPop()
 	c.a.FMovToF(a64F2, a64C)
 	c.arrayElements(v, site, false)
 	c.a.FMovFromF(a64C, a64F2)
@@ -5252,20 +5249,36 @@ func (c *a64Compiler) poolNext(pool uintptr) {
 	c.a.Load(a64C, a64B, abi.OffPoolObjects-8)
 }
 
-// poolTake is amd64's: the pool's last object is the result.
-func (c *a64Compiler) poolTake(v *ssa.Value, site *ssa.CallSite) {
-	c.movImm(a64A, uint64(site.Pool))
-	c.a.Load(a64B, a64A, abi.OffPoolCount)
+// poolPop pops the last object from the pool in a64A (its count, > 0, in
+// a64B) into a64C and clears its cell.
+func (c *a64Compiler) poolPop() {
 	c.a.AddImm(a64B, a64B, -1, true)
 	c.a.Store(a64A, abi.OffPoolCount, a64B)
 	c.a.ShiftImm(arm64.Lsl, a64B, a64B, 3, true)
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.Load(a64C, a64B, abi.OffPoolObjects)
 	c.a.Store(a64B, abi.OffPoolObjects, arm64.ZR)
+}
+
+// poolTake is amd64's: the pool's last object is the result.
+func (c *a64Compiler) poolTake(v *ssa.Value, site *ssa.CallSite) {
+	c.movImm(a64A, uint64(site.Pool))
+	c.a.Load(a64B, a64A, abi.OffPoolCount)
+	c.poolTakeLoaded(v, site)
+}
+
+// poolTakeLoaded is poolTake when a64A already holds site.Pool and a64B its
+// positive count.
+func (c *a64Compiler) poolTakeLoaded(v *ssa.Value, site *ssa.CallSite) {
+	c.poolPop()
 	at := c.keepDisp(v.Index)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, a64C)
 	c.movImm(a64A, c.enc.Object)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, a64A)
+	if c.enc.NumOffset == 0 && c.enc.RefOffset == 8 && at >= -512 && at <= 504 && at%8 == 0 {
+		c.a.StorePair(c.kvr(), at, a64A, a64C)
+	} else {
+		c.a.Store(c.kvr(), at+c.enc.RefOffset, a64C)
+		c.a.Store(c.kvr(), at+c.enc.NumOffset, a64A)
+	}
 	c.setG(v, a64A)
 }
 
@@ -5690,10 +5703,10 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.refillOnEmpty(site.Pool, stub)
 		defer c.a.Bind(c.markingTake(v, site))
 		if site.Argc == 0 {
-			c.poolTake(v, site)
+			c.poolTakeLoaded(v, site)
 			return
 		}
-		c.arrayLiteral(v, site)
+		c.arrayLiteral(v, site, true)
 		return
 	}
 	// The call's operands end the state's slots but for the arguments a
@@ -5979,7 +5992,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	if site.Alloc || site.Receiver {
 		join := c.markingTake(v, site)
 		if site.Alloc && site.Argc >= 2 {
-			c.arrayLiteral(v, site)
+			c.arrayLiteral(v, site, false)
 		} else {
 			c.poolTake(v, site)
 		}
@@ -7729,7 +7742,7 @@ func (c *a64Compiler) createMake(v *ssa.Value, slow, done arm64.Label) {
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
 	c.a.Cbz(a64B, slow, true)
 	join := c.markingTake(v, site)
-	c.poolTake(v, site)
+	c.poolTakeLoaded(v, site)
 	c.a.Bind(join)
 	c.a.B(done)
 }
@@ -8036,7 +8049,7 @@ func (c *a64Compiler) closureTake(v *ssa.Value, site *ssa.CallSite, slow arm64.L
 	c.movImm(a64A, uint64(site.Pool))
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
 	c.a.Cbz(a64B, empty, true)
-	c.poolTake(v, site)
+	c.poolTakeLoaded(v, site)
 	c.a.Load(a64C, a64C, c.enc.ObjectExt+c.enc.ObjectData+8)
 	c.a.Load(a64B, a64C, c.enc.FuncClosure)
 	c.a.Load(a64B, a64B, c.enc.ClosureUpvalues)
@@ -11692,10 +11705,10 @@ func (c *a64Compiler) callGo(v *ssa.Value, op uint64, keep int) {
 // write barrier (arrayElements, then poolTakeMarking); native code goes on
 // at the label returned.
 func (c *a64Compiler) markingTake(v *ssa.Value, site *ssa.CallSite) arm64.Label {
-	c.movImm(a64B, c.enc.WriteBarrier)
-	c.a.LoadU8(a64B, a64B, 0)
+	c.movImm(a64C, c.enc.WriteBarrier)
+	c.a.LoadU8(a64C, a64C, 0)
 	marked, join := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Cbnz(a64B, marked, false)
+	c.a.Cbnz(a64C, marked, false)
 	c.addCold(a64Cold{kind: a64ColdMarkingTake, l0: marked, l1: join, v: v, site: site})
 	return join
 }

@@ -506,8 +506,9 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 	finds := kind == abi.LoopFind || kind == abi.LoopFindIndex
 	// A BigInt typed array's element is a BigInt held in its value, read
 	// as its type's word (OpBigElemRead) and boxed.
+	typedKind := uint32(mark >> abi.LoopTypedShift)
 	big := None
-	switch mark >> abi.LoopTypedShift {
+	switch typedKind {
 	case abi.ElemBigInt64:
 		big = Int64
 	case abi.ElemBigUint64:
@@ -518,7 +519,11 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 			return b.bigBoxed(blk, at(blk, st, OpBigElemRead, big, array, k))
 		}
 		if typed {
-			return boxF(blk, at(blk, st, OpElemRead, Float64, array, k))
+			r := at(blk, st, OpElemRead, Float64, array, k)
+			if nativeTyped(typedKind) {
+				r.Key = typedKind + 1
+			}
+			return boxF(blk, r)
 		}
 		cell := at(blk, st, OpElemCell, Source, array, k)
 		if present {
@@ -667,7 +672,10 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 					// as a number, converted to its type as a store converts
 					// one (OpElemWrite); anything else -- a BigInt, an object
 					// whose valueOf runs -- leaves for Go to store, and go on.
-					at(body, st, OpElemWrite, None, at(body, st, OpIndexedOf, Ptr, out), k, at(body, st, OpUnboxF64, Float64, v))
+					w := at(body, st, OpElemWrite, None, at(body, st, OpIndexedOf, Ptr, out), k, at(body, st, OpUnboxF64, Float64, v))
+					if nativeTyped(typedKind) {
+						w.Key = typedKind + 1
+					}
 					break
 				}
 				// Appended at the index, which is the array's length: the
@@ -882,11 +890,15 @@ func (b *builder) sortCall(blk *Block, pc int, fp forEachPlan) {
 	set := func(blk *Block, slot int, x *Value) { b.write(base+slot, blk, boxF(blk, x)) }
 	read := func(blk *Block, k *Value) *Value {
 		st := state(blk, 0)
-		return at(blk, st, OpElemRead, Float64, at(blk, st, OpIndexedOf, Ptr, scratch), k)
+		r := at(blk, st, OpElemRead, Float64, at(blk, st, OpIndexedOf, Ptr, scratch), k)
+		r.Key = abi.ElemFloat64 + 1
+		return r
 	}
-	write := func(blk *Block, k, x *Value) {
+	write := func(blk *Block, k, x *Value) *Value {
 		st := state(blk, 0)
-		at(blk, st, OpElemWrite, None, at(blk, st, OpIndexedOf, Ptr, scratch), k, x)
+		w := at(blk, st, OpElemWrite, None, at(blk, st, OpIndexedOf, Ptr, scratch), k, x)
+		w.Key = abi.ElemFloat64 + 1
+		return w
 	}
 	// while is a loop from blk, of cond's test at its head, of the blocks
 	// body makes from the loop's first, given the loop's end: it returns
