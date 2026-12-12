@@ -10738,10 +10738,10 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		}
 	}
 	c.noUnmadeAt(s)
-	// The level's frame registers, where Go reads the exit's level from
-	// (the context is every level's).
-	c.frameOut()
 	if then == nil {
+		// The level's frame registers, where Go reads the exit's level
+		// from (the context is every level's).
+		c.frameOut()
 		c.keepHeader()
 	}
 	was := c.exitView
@@ -10862,14 +10862,27 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		c.a.Store(regCtx, abi.OffInlineFirst, scratchC)
 		kind = abi.ExitHost
 	}
-	c.storeImm(regCtx, abi.OffExitInlines, inl, scratchA)
+	if then != nil && c.recorded {
+		// An exit that goes on natively leaves for Go only where its
+		// records are applied: the frame's registers for that alone.
+		c.frameOut()
+	}
+	if then == nil || c.recorded || inl != 0 {
+		// The inlined frames' word, which Go reads only where the exit
+		// leaves for it: one that goes on natively with no records
+		// leaves it as Go last cleared it.
+		c.storeImm(regCtx, abi.OffExitInlines, inl, scratchA)
+	}
 	if len(deferred) == 0 {
 		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
 		c.exitView = was
 		return
 	}
 	applied := c.a.NewLabel()
-	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
+	if c.recorded {
+		// With no records the scalars follow at once: no jump to them.
+		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
+	}
 	c.a.Bind(applied)
 	c.exitScalars(deferred, *then)
 	c.exitView = was
@@ -11156,6 +11169,12 @@ func (c *compiler) gprAfter(v *ssa.Value) func() amd64.Reg {
 
 // record fills the exit record and returns to Go.
 func (c *compiler) record(kind, pc, depth, site uint64, then *amd64.Label) {
+	if !c.recorded && then != nil {
+		// On natively with nothing for Go to apply: no exit is made, and
+		// nothing reads its words.
+		c.a.Jmp(*then)
+		return
+	}
 	c.storeImm(regCtx, abi.OffExitKind, kind, scratchA)
 	c.storeImm(regCtx, abi.OffExitPC, pc, scratchA)
 	c.storeImm(regCtx, abi.OffExitDepth, depth, scratchA)

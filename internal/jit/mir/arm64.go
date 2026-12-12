@@ -978,10 +978,10 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		}
 	}
 	c.noUnmadeAt(s)
-	// As amd64's: the level's frame registers where Go reads the exit's
-	// level from.
-	c.frameOut()
 	if then == nil {
+		// As amd64's: the level's frame registers where Go reads the
+		// exit's level from.
+		c.frameOut()
 		c.keepHeader()
 	}
 	was := c.exitView
@@ -1091,15 +1091,27 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		inl = uint64(at)<<16 | uint64(n)
 		kind = abi.ExitHost
 	}
-	c.movImm(a64A, inl)
-	c.a.Store(a64Ctx, abi.OffExitInlines, a64A)
+	if then != nil && c.recorded {
+		// As amd64's: an exit that goes on natively leaves for Go only
+		// where its records are applied, the frame's registers for that.
+		c.frameOut()
+	}
+	if then == nil || c.recorded || inl != 0 {
+		// As amd64's: the inlined frames' word, for an exit that leaves
+		// for Go.
+		c.movImm(a64A, inl)
+		c.a.Store(a64Ctx, abi.OffExitInlines, a64A)
+	}
 	if len(deferred) == 0 {
 		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
 		c.exitView = was
 		return
 	}
 	applied := c.a.NewLabel()
-	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
+	if c.recorded {
+		// With no records the scalars follow at once: no jump to them.
+		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
+	}
 	c.a.Bind(applied)
 	c.exitScalars(deferred, *then)
 	c.exitView = was
@@ -1332,6 +1344,12 @@ func (c *a64Compiler) gprAfter(v *ssa.Value) func() arm64.Reg {
 // record fills the exit record and returns to Go, or goes on at then, as
 // amd64's does.
 func (c *a64Compiler) record(kind, pc, depth, site uint64, then *arm64.Label) {
+	if !c.recorded && then != nil {
+		// As amd64's: on natively with nothing for Go to apply, no exit
+		// made, nothing reads its words.
+		c.a.B(*then)
+		return
+	}
 	c.movImm(a64A, kind)
 	c.a.Store(a64Ctx, abi.OffExitKind, a64A)
 	c.movImm(a64A, pc)

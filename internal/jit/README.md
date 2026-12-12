@@ -3370,7 +3370,10 @@ in the call's keep cell and reports that it did not make the call, with
 of a call Go did not make, so that the calls it makes pay nothing for the
 continuation -- and the call goes on at the continuation, which
 writes the frame as an exit at the call's state would (`exitThen`, its
-records applied natively), gives the handler's register what was thrown,
+records applied natively; with none to apply, it writes nothing of an
+exit's for Go -- no exit record, no frame registers, no inlined frames'
+word -- which nothing reads there, as a yield to a native caller writes
+none), gives the handler's register what was thrown,
 its pointer word with Go's write barrier while the collector marks, and
 jumps to the handler's entry, which reads the frame's registers -- on both
 backends, as V8's optimized code goes on at the handler its handler table
