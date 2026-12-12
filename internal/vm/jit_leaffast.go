@@ -82,10 +82,12 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 			}
 		}
 	}
-	ok := false
+	// host: the call made by jitHostCall, which writes back any view it
+	// read itself (jitViewBackRun).
+	ok, host := false, false
 	switch op := ssa.GoOp(ctx.GoOp & 0xff); {
 	case r == nil || ctx.GoKeep == abi.NoKeep || r.jitTest.goCallWork != nil:
-		ok = jitHostCall(ctx)
+		ok, host = jitHostCall(ctx), true
 	case op == ssa.GoAppend:
 		// A loop's string builder's s += x, the most frequent of them in
 		// a loop, and below any other +, made here rather than through
@@ -96,7 +98,7 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	case r.jitStubMarking():
 		// A runtime that waits while the collector marks, called while
 		// it marks: jitHostCall asks first.
-		ok = jitHostCall(ctx)
+		ok, host = jitHostCall(ctx), true
 	case op == ssa.GoCall:
 		// The most frequent call of Go after those, made as jitHostCall
 		// makes it -- one that runs nothing without a frame -- without
@@ -106,9 +108,9 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		// A leaf's call, its function checked by the code (jitLeafCall).
 		ok = r.jitLeafCall(ctx)
 	default:
-		ok = jitHostCall(ctx)
+		ok, host = jitHostCall(ctx), true
 	}
-	if r != nil && r.jit != nil && ctx.ViewOf == nil {
+	if !host && r != nil && r.jit != nil && ctx.ViewOf == nil {
 		// A view what the call read made (jitGoCall), back in the run's
 		// context before the status is (jitViewBackRun).
 		r.jitViewBackRun(ctx)
