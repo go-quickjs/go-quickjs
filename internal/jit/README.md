@@ -6593,9 +6593,10 @@ machine's return address and frame pointer name a caller's frame, with
 no search. The call marker (abi.CallMarker) is 8 bytes of data before
 each native call's continuation and before its lazy prefix: the code's
 id (the VM's jitRegEntry.self) and the call's index among the code's
-calls, which a jump before it passes over (amd64's jmp, arm64's b, with
-a nop before it where the data would not be 8-aligned) and which nothing
-executes, a native call being a jump. jit's SSACode.CallByMarker reads
+calls, which nothing executes: what comes before it is an unconditional
+jump -- the call's own, a native call being a jump, or the lazy prefix
+before it -- and no branch goes to it (on arm64 a nop, never run either,
+aligns the data to 8 bytes where it would not be). jit's SSACode.CallByMarker reads
 it and takes it only where the index names a call of the code whose
 Cont or Lazy is the address's offset; jitRegWalk takes it only where the
 id is the entry's own, so that an id a dropped code gave back and

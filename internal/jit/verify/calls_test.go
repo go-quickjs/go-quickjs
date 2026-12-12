@@ -432,3 +432,45 @@ func TestMirCallMarkers(t *testing.T) {
 	}
 	t.Logf("call markers: %v", markers)
 }
+
+// TestCheckMarkersUnreached holds the verifier's check that a call marker
+// is never run: it fails a marker that the instruction before falls into,
+// or that a branch targets, on each architecture.
+func TestCheckMarkersUnreached(t *testing.T) {
+	t.Parallel()
+	marker := binary.LittleEndian.AppendUint64(nil, abi.CallMarker(7, 0))
+	cat := func(parts ...[]byte) []byte {
+		var b []byte
+		for _, p := range parts {
+			b = append(b, p...)
+		}
+		return b
+	}
+	w := func(words ...uint32) []byte {
+		var b []byte
+		for _, x := range words {
+			b = binary.LittleEndian.AppendUint32(b, x)
+		}
+		return b
+	}
+	ret := []byte{0xC3}
+	for _, tc := range []struct {
+		name, arch string
+		code       []byte
+		data       []int
+		ok         bool
+	}{
+		{"amd64 after jmp", "amd64", cat([]byte{0xFF, 0xE0}, marker, ret), []int{2}, true},                 // jmp rax
+		{"amd64 after nop", "amd64", cat([]byte{0x90, 0x90}, marker, ret), []int{2}, false},                // falls in
+		{"amd64 branch to it", "amd64", cat([]byte{0x74, 0x02, 0xFF, 0xE0}, marker, ret), []int{4}, false}, // je to the marker
+		{"arm64 after br", "arm64", cat(w(0xd61f0000), marker, w(0xd65f03c0)), []int{4}, true},             // br x0
+		{"arm64 after br, aligned", "arm64", cat(w(0xd61f0000, 0xd503201f), marker, w(0xd65f03c0)), []int{8}, true},
+		{"arm64 after b.eq", "arm64", cat(w(0x54000040, 0xd503201f), marker, w(0xd65f03c0)), []int{8}, false},
+		{"arm64 branch to it", "arm64", cat(w(0x14000002, 0xd61f0000), marker, w(0xd65f03c0)), []int{8}, false},
+	} {
+		err := checkMarkersUnreached(tc.arch, tc.code, tc.data)
+		if tc.ok != (err == nil) {
+			t.Errorf("%s: %v, want ok %v", tc.name, err, tc.ok)
+		}
+	}
+}

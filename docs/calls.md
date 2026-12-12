@@ -65,8 +65,8 @@ frames' sizes give, an optimized frame's its own
 Go finds an optimized caller's level from its callee's record: the
 code the continuation lies in, by the address's bucket of the codes
 placed, the call's state by the call marker the code lays just before
-the continuation (8 bytes of data a jump passes over: the code's id and
-the call's index), and the caller's window and operands from the
+the continuation (8 bytes of data after the call's own jump: the code's
+id and the call's index), and the caller's window and operands from the
 record's words (internal/jit/README.md, "The frame record").
 An optimized level's frame, from its window:
 

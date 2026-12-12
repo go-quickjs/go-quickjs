@@ -51,38 +51,114 @@ var (
 // checkCode checks mc's instructions (check), passing over its call
 // markers (mir.Code's Data), and that each marker is what its call's
 // state says: laid just before the call's continuation and lazy prefix,
-// passed over by the jump before it, naming the call by its index in the
-// code's calls, and on arm64 two words aligned to 8 bytes.
+// naming the call by its index in the code's calls, on arm64 aligned to 8
+// bytes, and never run: the instruction before it an unconditional jump
+// (past arm64's aligning NOP), and no branch of the code to it.
 func checkCode(arch string, mc *mir.Code) error {
 	code := mc.Bytes[:mc.Text]
+	data := mc.Data()
 	for i, st := range mc.Calls {
 		for _, at := range []uint32{st.Cont, st.Lazy} {
 			o := int(at) - abi.CallMarkerSize
-			if o < 2 || int(at) > len(code) {
+			if o < 0 || int(at) > len(code) {
 				return fmt.Errorf("call %d: no room for its marker before offset %#x", i, at)
 			}
 			if _, index := abi.CallMarkerOf(binary.LittleEndian.Uint64(code[o:])); int(index) != i {
 				return fmt.Errorf("call %d: the marker at %#x names call %d", i, o, index)
 			}
-			switch arch {
-			case "amd64":
-				short := code[o-2] == 0xEB && code[o-1] == abi.CallMarkerSize
-				long := o >= 5 && code[o-5] == 0xE9 && binary.LittleEndian.Uint32(code[o-4:]) == abi.CallMarkerSize
-				if !short && !long {
-					return fmt.Errorf("call %d: no jump over the marker at %#x (% x)", i, o, code[max(0, o-5):o])
-				}
-			case "arm64":
-				if o%8 != 0 {
-					return fmt.Errorf("call %d: the marker at %#x is not aligned to 8 bytes", i, o)
-				}
-				// B over the marker's two words: an offset of 3 instructions.
-				if o < 4 || binary.LittleEndian.Uint32(code[o-4:]) != 0x14000003 {
-					return fmt.Errorf("call %d: no branch over the marker at %#x", i, o)
-				}
+			if arch == "arm64" && o%8 != 0 {
+				return fmt.Errorf("call %d: the marker at %#x is not aligned to 8 bytes", i, o)
 			}
 		}
 	}
-	return check(arch, code, mc.Data()...)
+	if err := checkMarkersUnreached(arch, code, data); err != nil {
+		return err
+	}
+	return check(arch, code, data...)
+}
+
+// checkMarkersUnreached decodes code, passing over the data at offsets
+// data, and reports a marker the instruction before falls into -- one
+// that is not an unconditional jump, arm64's aligning NOPs passed over --
+// or that a branch of the code targets.
+func checkMarkersUnreached(arch string, code []byte, data []int) error {
+	if len(data) == 0 {
+		return nil
+	}
+	isData := map[int]bool{}
+	for _, o := range data {
+		isData[o] = true
+	}
+	// jumpBefore says, of each marker, whether the instruction before it
+	// is an unconditional jump.
+	jumpBefore := map[int]bool{}
+	var targets []int
+	switch arch {
+	case "amd64":
+		jump := false
+		for pc := 0; pc < len(code); {
+			if isData[pc] {
+				jumpBefore[pc] = jump
+				pc += abi.CallMarkerSize
+				continue
+			}
+			inst, err := x86asm.Decode(code[pc:], 64)
+			if err != nil {
+				return fmt.Errorf("offset %#x: does not decode: %v", pc, err)
+			}
+			jump = inst.Op == x86asm.JMP
+			if inst.Op == x86asm.JMP || inst.Op >= x86asm.JA && inst.Op <= x86asm.JS {
+				if rel, ok := inst.Args[0].(x86asm.Rel); ok {
+					targets = append(targets, pc+inst.Len+int(rel))
+				}
+			}
+			pc += inst.Len
+		}
+	case "arm64":
+		jump := false
+		for pc := 0; pc+4 <= len(code); {
+			if isData[pc] {
+				jumpBefore[pc] = jump
+				pc += abi.CallMarkerSize
+				continue
+			}
+			w := binary.LittleEndian.Uint32(code[pc:])
+			if w == 0xd503201f && isData[pc+4] {
+				// The NOP that aligns a marker: the jump before it counts.
+				pc += 4
+				continue
+			}
+			inst, err := arm64asm.Decode(code[pc:])
+			if err != nil {
+				return fmt.Errorf("offset %#x: does not decode: %v", pc, err)
+			}
+			jump = inst.Op == arm64asm.BR
+			if inst.Op == arm64asm.B {
+				// B, not B.cond, whose first argument is its condition.
+				_, cond := inst.Args[0].(arm64asm.Cond)
+				jump = !cond
+			}
+			for _, a := range inst.Args {
+				if rel, ok := a.(arm64asm.PCRel); ok {
+					targets = append(targets, pc+int(rel))
+				}
+			}
+			pc += 4
+		}
+	}
+	for _, o := range data {
+		if !jumpBefore[o] {
+			return fmt.Errorf("the call marker at %#x follows an instruction that is not an unconditional jump", o)
+		}
+	}
+	for _, t := range targets {
+		for _, o := range data {
+			if t >= o && t < o+abi.CallMarkerSize {
+				return fmt.Errorf("a branch to %#x, the call marker at %#x", t, o)
+			}
+		}
+	}
+	return nil
 }
 
 // check disassembles code and reports the first problem in it, passing

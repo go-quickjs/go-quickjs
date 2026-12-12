@@ -1198,8 +1198,8 @@ func (c *Code) Encoding() *abi.Encoding { return &c.core.enc }
 // Data are the offsets, in ascending order, of the words among the code's
 // instructions that are data, abi.CallMarkerSize bytes each: the call
 // markers (abi.CallMarker) laid just before each native call's
-// continuation and lazy prefix (abi.CallState's Cont, Lazy), which a jump
-// before each passes over. What disassembles the code steps over them,
+// continuation and lazy prefix (abi.CallState's Cont, Lazy), after an
+// unconditional jump and never run. What disassembles the code steps over them,
 // and what compares two builds' code compares them apart from it: a
 // marker's code id is the runtime's.
 func (c *Code) Data() []int {

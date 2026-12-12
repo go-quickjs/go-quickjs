@@ -622,7 +622,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
 		for _, k := range c.conts {
-			c.callMarker(k.index, k.lazy)
+			c.callMarker(k.index)
 			c.a.Bind(k.lazy)
 			c.a.Jmp(c.lazy)
 		}
@@ -2253,11 +2253,12 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 // code's index'th (abi.CallMarker): its 8 bytes, the code's id and the
 // call's index, which Go reads at a frame record's continuation less 8 to
 // find the call's state with no search (jit's SSACode.CallByMarker),
-// before the label it precedes -- a call's continuation or lazy prefix --
-// past a jump over it: never run, a native call being a jump, not a call
-// instruction, whose callee returns to the continuation by one.
-func (c *compiler) callMarker(index int32, to amd64.Label) {
-	c.a.Jmp(to)
+// just before the label it precedes -- a call's continuation or lazy
+// prefix. Never run: what comes before it is an unconditional jump, the
+// call's own (a native call is a jump, not a call instruction, and its
+// callee returns to the continuation by another) or the lazy prefix
+// before it, and nothing jumps to it (the encoder verifier's checkCode).
+func (c *compiler) callMarker(index int32) {
 	cur := ""
 	if c.ann != nil {
 		cur = c.ann.cur
@@ -2274,7 +2275,7 @@ func (c *compiler) callMarker(index int32, to amd64.Label) {
 func (c *compiler) bindCont(back amd64.Label) {
 	for _, k := range c.conts {
 		if k.cont == back {
-			c.callMarker(k.index, back)
+			c.callMarker(k.index)
 			break
 		}
 	}

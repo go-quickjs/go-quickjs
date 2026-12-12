@@ -52,8 +52,8 @@ type code struct {
 	}
 	Listing string
 	// Data are the offsets of the words among the instructions that are
-	// data, 8 bytes each: the call markers (mir.Code's Data), which a jump
-	// passes over. They are listed as data, not decoded.
+	// data, 8 bytes each: the call markers (mir.Code's Data), never run,
+	// after a jump. They are listed as data, not decoded.
 	Data []int
 
 	// samples by offset, and in all.

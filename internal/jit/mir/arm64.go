@@ -460,7 +460,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
 		for _, k := range c.conts {
-			c.callMarker(k.index, k.lazy)
+			c.callMarker(k.index)
 			c.a.Bind(k.lazy)
 			c.a.B(c.lazy)
 		}
@@ -2412,14 +2412,12 @@ type a64Cont struct {
 }
 
 // callMarker is amd64's: the call marker of the code's index'th call
-// state, two words of data before the label to, past a branch over them,
-// the marker 8-byte aligned (a NOP before the branch where it would not
-// be).
-func (c *a64Compiler) callMarker(index int32, to arm64.Label) {
-	if (c.a.Len()+4)%8 != 0 {
-		c.a.Word(0xd503201f) // NOP
+// state, two words of data, 8-byte aligned (a NOP before them where they
+// would not be, never run either).
+func (c *a64Compiler) callMarker(index int32) {
+	if c.a.Len()%8 != 0 {
+		c.a.Word(0xd503201f) // NOP, never run: the data 8-aligned
 	}
-	c.a.B(to)
 	c.a.Data64(abi.CallMarker(uint32(c.f.Self), uint32(index)))
 }
 
@@ -2427,7 +2425,7 @@ func (c *a64Compiler) callMarker(index int32, to arm64.Label) {
 func (c *a64Compiler) bindCont(back arm64.Label) {
 	for _, k := range c.conts {
 		if k.cont == back {
-			c.callMarker(k.index, back)
+			c.callMarker(k.index)
 			break
 		}
 	}
