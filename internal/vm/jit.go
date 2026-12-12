@@ -2284,6 +2284,11 @@ type jitState struct {
 	pinGen uint64
 	// unwindPool recycles jitUnwind structs for native loop unwinds.
 	unwindPool []*jitUnwind
+	// tailSeen says jitRegTailExitSeen learns from a call in tail position
+	// Go made for the stack's depth, not for want of its callee's code: it
+	// asks a callee's compile only until the callee has code or was
+	// refused (jitRegTailAsks).
+	tailSeen bool
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -20,6 +20,10 @@ func (r *Runtime) jitRegTailExitSeen(cl *closure, c *regCode, e *jitRegEntry, rp
 	}
 	tf := frame{cl: cl}
 	l := r.jitRegLearnedFor(&tf, e)
+	// A call Go made for the stack's depth: what it learns asks a
+	// callee's compile only while it has no code (jitRegTailAsks).
+	r.jit.tailSeen = true
+	defer func() { r.jit.tailSeen = false }()
 	if w.Op() == bytecode.RCallMWT && w.X() >= 1 && callee.IsObject() && callee.Object() == r.callFn && recv.IsObject() {
 		if jitViaLeafCallable(recv.Object(), r.Realm) {
 			for _, x := range l.viaLeaves {

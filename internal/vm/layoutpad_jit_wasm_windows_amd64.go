@@ -77,7 +77,7 @@ const (
 	layoutPadNJS  = 445
 	layoutPadNGJS = -1
 	layoutPadNMJS = -1
-	layoutPadNKO  = 659
+	layoutPadNKO  = 654
 	layoutPadNGKO = -1
 	layoutPadNMKO = -1
 	layoutPadNCC  = 477
@@ -134,7 +134,7 @@ const (
 	layoutPadNSH  = 581
 	layoutPadNGSH = -1
 	layoutPadNMSH = -1
-	layoutPadNR   = 503
+	layoutPadNR   = 485
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
 	layoutPadNS   = 829
@@ -144,7 +144,7 @@ const (
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 1573
-	layoutPadNHJ  = 10614
+	layoutPadNHJ  = 10613
 	layoutPadNH   = 173
 	layoutPadNHT  = 98
 	layoutPadNDH  = 0

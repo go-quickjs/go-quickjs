@@ -218,3 +218,60 @@ for (let i = 0; i < 500; i++) {
 		}
 	}
 }
+
+// TestJITTailAsks: a call in tail position Go made for the stack's depth
+// asks for its callee's compile for native callers only while the callee
+// has no code and was not refused (jitRegTailAsks); asked from any other
+// call of Go, it asks; and the deep calls' answers are the interpreter's.
+func TestJITTailAsks(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `"use strict";
+function callee(x) { return x + 1 }
+function fresh(x) { return x * 2 }
+function deep(n, x) { if (n === 0) return callee(x); return deep(n - 1, x) }
+function drive(m) { let s = 0; for (let i = 0; i < m; i++) s += deep(100, i); return s }`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, src)
+			for range 4 {
+				both.agree(t, "drive(300)")
+			}
+			r := both.jit
+			closureOf := func(name string) *closure {
+				f, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+				return f.Object().fn().closure
+			}
+			fresh := closureOf("fresh")
+			if fresh.closureCode.jitReg != nil {
+				t.Fatal("fresh, never called, has code")
+			}
+			r.jit.tailSeen = true
+			asks := r.jitRegTailAsks(fresh)
+			fresh.closureCode.jitRegRefused = true
+			refused := r.jitRegTailAsks(fresh)
+			fresh.closureCode.jitRegRefused = false
+			r.jit.tailSeen = false
+			if !asks || refused {
+				t.Errorf("a tail exit's ask of a function with no code %v, of one refused %v; want true, false", asks, refused)
+			}
+			if !r.jitRegTailAsks(fresh) {
+				t.Errorf("an ask from no tail exit refused")
+			}
+			if c := closureOf("deep"); c.closureCode.jitReg != nil {
+				r.jit.tailSeen = true
+				asked := r.jitRegTailAsks(c)
+				r.jit.tailSeen = false
+				if asked {
+					t.Errorf("a tail exit asked for deep's compile, which has code")
+				}
+			}
+		})
+	}
+}

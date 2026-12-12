@@ -342,6 +342,21 @@ func (r *Runtime) jitRegLifeIfAny(cl *closure) *jitEntry {
 	return r.jit.regLearned[r.jitRegKeyOf(cl)]
 }
 
+// jitRegTailAsks reports whether a call of Go asks for cl's compile for
+// its native callers. A call in tail position Go made for the stack's depth
+// (jitState's tailSeen), not for want of its callee's code, asks only for a
+// function that has no code yet and was not refused: one whose code came
+// back invalid, or one compiled, it asks nothing of -- each such call had
+// counted toward compiling it again, Babel's visitQueue, invalidated, asked
+// 13,445 times a run. Any other call of Go asks.
+func (r *Runtime) jitRegTailAsks(cl *closure) bool {
+	if r.jit == nil || !r.jit.tailSeen {
+		return true
+	}
+	cc := cl.closureCode
+	return cc != nil && cc.jitReg == nil && !cc.jitRegRefused
+}
+
 // jitRegNativeCallee compiles cl's function's register code c for the
 // native callers that call it through its link, which has none yet, once
 // it has warmed up on its own budget, which Go's calls of it for them
@@ -356,6 +371,9 @@ func (r *Runtime) jitRegNativeCallee(cl *closure, c *regCode, caller *closure, r
 // jitRegNativeCalleeN is jitRegNativeCallee after calls calls of the
 // function Go made for its native callers, caller's among them.
 func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, caller *closure, rpc int) {
+	if !r.jitRegTailAsks(cl) {
+		return
+	}
 	if r.jit != nil {
 		r.jit.calleeAsked = uintptr(unsafe.Pointer(cl))
 	}
