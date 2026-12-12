@@ -2437,6 +2437,12 @@ func (c *compiler) callEntry() {
 	// barrier's routine reads again: its record (frameRecord), the call's
 	// word in recCall, which every caller sets.
 	c.frameRecord(base, recRet, recCall, recWin, false, nil)
+	if c.f.FrameArgs {
+		// The arguments' pointers through the barrier while the collector
+		// marks, past the record, nothing kept in a register but the
+		// window.
+		c.argsShade(false)
+	}
 }
 
 // frameRecord writes the frame record of a level the code's call entry
@@ -4041,6 +4047,45 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg) {
 	c.a.Store(p, at+c.enc.RefOffset, q)
 	c.a.Op(amd64.Test, n, n, true)
 	c.a.Jcc(amd64.CondNE, loop)
+	c.a.Bind(done)
+}
+
+// argsShade stores again, while the collector marks, each pointer word
+// argsEntry copied to the frame's argument area, with Go's write barrier
+// (refStore), which shades it: argsEntry copies plainly, from the
+// context's Args, which the collector does not see, into the VM's stack,
+// which it may have scanned already, as the marking rule has native code
+// store no pointer. Idle, the flag's test alone. The window is regLocals;
+// inline where the entry is laid past the code's cold paths (tailEntry),
+// else out of line. It uses the scratch registers; every register the code
+// allocates is kept (refStore).
+func (c *compiler) argsShade(inline bool) {
+	vs := int32(c.enc.ValueSize)
+	marked, done := c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(scratchA, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchA, 0, 0xFF)
+	c.a.Jcc(amd64.CondNE, marked)
+	shade := func() {
+		c.a.Bind(marked)
+		// Each argument the area holds, its count read again from the
+		// context after each store: refStore keeps no scratch register.
+		at := int32(c.callRegs())*vs + c.enc.RefOffset
+		for k := int32(0); k < abi.MaxGoArgs; k++ {
+			c.areaArgc(scratchB)
+			c.a.OpImm(amd64.Cmp, scratchB, k, true)
+			c.a.Jcc(amd64.CondBE, done)
+			c.a.Lea(scratchA, regLocals, at+k*vs)
+			c.a.Load(scratchC, scratchA, 0)
+			c.refStore()
+		}
+		c.a.Jmp(done)
+	}
+	if inline {
+		c.a.Jmp(done)
+		shade()
+	} else {
+		c.cold = append(c.cold, shade)
+	}
 	c.a.Bind(done)
 }
 
@@ -8545,6 +8590,10 @@ func (c *compiler) tailEntry() {
 			c.a.Store(regLocals, int32(i)*vs+c.enc.NumOffset, scratchA)
 			c.a.Store(regLocals, int32(i)*vs+c.enc.RefOffset, scratchB)
 		}
+	}
+	if c.f.FrameArgs {
+		// As the call entry's, in line: laid past the cold paths.
+		c.argsShade(true)
 	}
 	if c.enteredAtSet {
 		// Past Go's entries' reads of the frame's registers (startLabel).

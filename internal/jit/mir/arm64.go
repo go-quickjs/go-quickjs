@@ -2329,6 +2329,37 @@ func (c *a64Compiler) argsEntry(base, p, q arm64.Reg) {
 	c.a.Bind(done)
 }
 
+// argsShade is amd64's: while the collector marks, each pointer word the
+// argument area holds stored again through the barrier (refStore), the
+// window in a64Locals; in line or out of line. It uses A, B and C.
+func (c *a64Compiler) argsShade(inline bool) {
+	vs := int32(c.enc.ValueSize)
+	marked, done := c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(a64A, c.enc.WriteBarrier)
+	c.a.LoadU8(a64A, a64A, 0)
+	c.a.Cbnz(a64A, marked, false)
+	shade := func() {
+		c.a.Bind(marked)
+		at := int32(c.callRegs())*vs + c.enc.RefOffset
+		for k := int32(0); k < abi.MaxGoArgs; k++ {
+			c.areaArgc(a64B)
+			c.a.CmpImm(a64B, int64(k), true)
+			c.a.BCond(arm64.LS, done)
+			c.a.AddImm(a64A, a64Locals, int64(at+k*vs), true)
+			c.a.Load(a64C, a64A, 0)
+			c.refStore()
+		}
+		c.a.B(done)
+	}
+	if inline {
+		c.a.B(done)
+		shade()
+	} else {
+		c.cold = append(c.cold, shade)
+	}
+	c.a.Bind(done)
+}
+
 // calleeDepth is amd64's: a64Depth the callee's depth word. It uses no
 // other register.
 func (c *a64Compiler) calleeDepth() {
@@ -2533,6 +2564,11 @@ func (c *a64Compiler) callEntry() {
 	}
 	// As amd64's: last, its record, the call's word in recCall.
 	c.frameRecord(base, recRet, recCall, recWin, false, nil)
+	if c.f.FrameArgs {
+		// As amd64's: the arguments' pointers through the barrier while
+		// the collector marks.
+		c.argsShade(false)
+	}
 }
 
 // block emits one block. next is the block laid out after it.
@@ -10858,6 +10894,10 @@ func (c *a64Compiler) tailEntry() {
 			c.a.Store(a64Locals, int32(i)*vs+c.enc.NumOffset, a64A)
 			c.a.Store(a64Locals, int32(i)*vs+c.enc.RefOffset, arm64.ZR)
 		}
+	}
+	if c.f.FrameArgs {
+		// As amd64's: in line, past the cold paths.
+		c.argsShade(true)
 	}
 	if c.enteredAtSet {
 		// As amd64's: past Go's entries' reads of the frame's registers.

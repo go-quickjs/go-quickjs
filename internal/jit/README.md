@@ -6603,7 +6603,15 @@ callee's locals made undefined, the call's frame record below the callee's
 window -- each outlives none of what it is written from (the caller's
 frame, keeps and records, which last until the call returns; the record's
 closure and window, held by the caller's context and the stack), and
-overwrites only what nothing reads again, an earlier call's.
+overwrites only what nothing reads again, an earlier call's. The one
+exception is the arguments a callee that keeps them finds in its frame's
+argument area (mir's argsEntry), copied there from the context's Args,
+which the collector does not see: while the collector marks, its entry
+stores each of their pointer words there again through `storeRef`
+(argsShade), as every other pointer native code stores, rather than rest
+on every holder of each argument keeping it until the mark ends, which no
+reading of all of mir could show (TestJITArgumentAreaShades counts the
+stores).
 
 **The frame record.** A level's call entry writes the interpreter's frame
 record (docs/calls.md, "The frame record") below its window, as V8's
