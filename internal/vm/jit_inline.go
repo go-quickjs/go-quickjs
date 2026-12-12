@@ -601,10 +601,51 @@ func (s *jitState) calleeCtxOf(i int) int {
 }
 
 // callerCtxOf is the context of the code whose native call runs in
-// context i: the one before, or before those marked as the levels of the
-// inlined frames the call is made from (abi.LiveSkip), which the caller's
-// own context, in a call or a run, never is.
+// context i: the level its frame record names (callerByRecord), or, for a
+// level whose record names none -- the handlers' callee, Go's --
+// callerCtxByIndex's.
 func (s *jitState) callerCtxOf(i int) int {
+	if j, ok := s.callerByRecord(i); ok {
+		return j
+	}
+	return s.callerCtxByIndex(i)
+}
+
+// callerByRecord is the context of the level whose native call made the
+// level in context i, by i's frame record (jitRegWalk): past the contexts
+// of the frames inlined in the caller that the call is made from, as many
+// as the call's state says (abi.CallState's InlineN), the one whose window
+// the record names; false where the record names no caller in optimized
+// code, or no such context.
+func (s *jitState) callerByRecord(i int) (int, bool) {
+	if i <= 0 || i >= len(s.ssaCtxs) {
+		return 0, false
+	}
+	c := s.ssaCtxs[i]
+	if jitLevelOf(c).Live() != abi.LiveCall {
+		return 0, false
+	}
+	if cl := s.rt.jitCtxClosure(c); cl != nil && cl.fn.Generator {
+		// A generator's level, whose return goes through its context
+		// (ReturnTo), no record below its registers, its generator's own.
+		return 0, false
+	}
+	w, ok := s.rt.jitRegWalk(int(jitLevelOf(c).Base()))
+	if !ok {
+		return 0, false
+	}
+	j := i - 1 - int(w.st.InlineN)
+	if j < 0 || uintptr(jitLevelOf(s.ssaCtxs[j]).Locals()) != w.window {
+		return 0, false
+	}
+	return j, true
+}
+
+// callerCtxByIndex is callerCtxOf by the contexts' order: the one before
+// i, or before those marked as the levels of the inlined frames the call
+// is made from (abi.LiveSkip), which the caller's own context, in a call
+// or a run, never is.
+func (s *jitState) callerCtxByIndex(i int) int {
 	j := i - 1
 	for j > 0 && jitLevelOf(s.ssaCtxs[j]).Live() == abi.LiveSkip {
 		j--

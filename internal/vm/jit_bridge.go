@@ -324,6 +324,9 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// its code made leaves pending (jitRegGoCallNested) the exit that
 	// follows takes -- cleared, Go made the call again at that exit.
 	c.ReturnTo = 0
+	// No native caller now, as its code reads it (abi.LevelDepth's low
+	// bit, mir's calledNatively): Go's.
+	r.jitSetHeader(c, abi.LevelDepth, r.jitHeaderWord(c, abi.LevelDepth)|1)
 	jitLevelOf(c).SetLive(0)
 }
 

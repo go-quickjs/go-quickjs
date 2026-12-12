@@ -2150,7 +2150,10 @@ func (c *compiler) returnTail() {
 	c.a.Load(regLocals, amd64.R8, -vs+c.enc.RefOffset)
 	c.a.MovRR(amd64.R9, regCtx)
 	c.a.Load(regCtx, regCtx, abi.OffPrev)
-	c.a.Load(regStack, regCtx, abi.OffStack)
+	// The caller's operands' first, its record's call word (callWord): an
+	// optimized caller's, which its continuation goes on with; the
+	// handlers' continuations set their own.
+	c.a.Load(regStack, amd64.R8, -vs+c.enc.NumOffset)
 	c.a.JmpReg(callLink)
 }
 
@@ -2191,6 +2194,9 @@ func (c *compiler) nativeCaller(toGo amd64.Label) {
 // context's ReturnTo into r where the code's returns go there.
 func (c *compiler) testNativeCaller(r amd64.Reg) amd64.Cond {
 	if c.recordReturns() {
+		// The context's Live, not the frame's depth (calledNatively): a
+		// return may run in code Go runs with no frame (the package's
+		// tests). It goes with the contexts.
 		c.a.CmpMemImm8(regCtx, abi.OffLive, int8(abi.LiveCall))
 		return amd64.CondNE
 	}
@@ -3997,6 +4003,14 @@ func (c *compiler) calleeDepth() {
 	}
 }
 
+// calledNatively sets the flags for whether a native call entered the
+// level, which CondE then says: its depth's low bit clear (abi.LevelDepth,
+// which Go's entry, and Go taking a level over, sets), where the context's
+// Live had said LiveCall.
+func (c *compiler) calledNatively() {
+	c.a.TestMem8(c.kvr(), c.hvo(abi.LevelDepth), 1)
+}
+
 // callWord sets the word the callee's entry writes as its frame record's
 // call (frameRecord): an optimized caller's operands' first, regStack, by
 // which Go finds the caller's frame from the record (the VM's
@@ -4329,8 +4343,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 			// to their pool (ssa.Func's CellsBack): no closure has taken
 			// them, to keep the old ones. A frame Go entered the code with
 			// may have closures the interpreter made on its cells.
-			c.a.Load(scratchA, regCtx, abi.OffLive)
-			c.a.OpImm(amd64.Cmp, scratchA, abi.LiveCall, true)
+			c.calledNatively()
 			c.a.Jcc(amd64.CondE, join)
 		}
 		c.cellsClose(v, site, slow)
@@ -5839,8 +5852,7 @@ func (c *compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 		c.a.Jmp(done)
 	})
 	defer c.a.Bind(done)
-	c.a.Load(scratchA, regCtx, abi.OffLive)
-	c.a.OpImm(amd64.Cmp, scratchA, abi.LiveCall, true)
+	c.calledNatively()
 	c.a.Jcc(amd64.CondNE, slow)
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
@@ -6005,8 +6017,7 @@ func (c *compiler) cellsCloseMarking(site *ssa.CallSite, empty amd64.Label) {
 // come from, in the closures that capture them. The block is read again
 // from the context's Cells after each.
 func (c *compiler) cellsTakeMarking(site *ssa.CallSite, slow, empty amd64.Label) {
-	c.a.Load(scratchA, regCtx, abi.OffLive)
-	c.a.OpImm(amd64.Cmp, scratchA, abi.LiveCall, true)
+	c.calledNatively()
 	c.a.Jcc(amd64.CondNE, slow)
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
@@ -6699,8 +6710,7 @@ func (c *compiler) keyedRead(v *ssa.Value, slow amd64.Label) {
 func (c *compiler) argRead(v *ssa.Value, site *ssa.CallSite, slow, join amd64.Label) {
 	fail := guardLabel(c, slow)
 	keep := c.keepDisp(v.Index)
-	c.a.Load(scratchA, regCtx, abi.OffLive)
-	c.a.OpImm(amd64.Cmp, scratchA, abi.LiveCall, true)
+	c.calledNatively()
 	fail.jump(amd64.CondNE)
 	// The local the object is kept in: the one operand of the count's
 	// read, the second of an argument's.
@@ -6807,8 +6817,7 @@ func (c *compiler) frameMade(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 	marked, done, top, grow := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(top)
 	empty := c.poolRefill(v, site.Pool, top, slow)
-	c.a.Load(scratchA, regCtx, abi.OffLive)
-	c.a.OpImm(amd64.Cmp, scratchA, abi.LiveCall, true)
+	c.calledNatively()
 	c.a.Jcc(amd64.CondNE, slow)
 	// count loads their count, less the parameters before a rest
 	// parameter's, into r.
@@ -9439,8 +9448,7 @@ func (c *compiler) ownArgs(n amd64.Reg) {
 		return
 	}
 	entered, have := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(n, regCtx, abi.OffLive)
-	c.a.OpImm(amd64.Cmp, n, abi.LiveCall, true)
+	c.calledNatively()
 	c.a.Jcc(amd64.CondNE, entered)
 	c.a.Load(n, c.kvr(), c.hvo(abi.LevelArgc))
 	c.a.Lea(scratchA, regLocals, int32(c.callRegs())*c.enc.ValueSize)

@@ -66,7 +66,12 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 			continue
 		}
 		n.levels++
-		j := s.callerCtxOf(i)
+		// The contexts' order's caller, which the record's must be
+		// (callerByRecord, callerCtxOf).
+		j := s.callerCtxByIndex(i)
+		if k, ok := s.callerByRecord(i); ok && k != j {
+			return n, fmt.Errorf("context %d (%s): its record names caller context %d; the contexts' order %d", i, cl.fn.Name, k, j)
+		}
 		if cl.fn.Generator {
 			// No record below a generator's registers, its own values:
 			// its return goes to its context's ReturnTo.

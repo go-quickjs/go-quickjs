@@ -2179,7 +2179,8 @@ func (c *a64Compiler) returnTail() {
 	c.a.Load(a64Locals, ended, -vs+c.enc.RefOffset)
 	c.a.MovRR(endedCtx, a64Ctx)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
-	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
+	// As amd64's: the caller's operands' first, its record's call word.
+	c.a.Load(a64Stack, ended, -vs+c.enc.NumOffset)
 	c.a.Br(a64CallLink)
 }
 
@@ -2217,6 +2218,8 @@ func (c *a64Compiler) recordReturns() bool { return !c.f.GenEntry }
 // leaves in r.
 func (c *a64Compiler) nativeCaller(r arm64.Reg, to arm64.Label, waits bool) {
 	if c.recordReturns() {
+		// As amd64's: the context's Live, a return being made by code Go
+		// may run with no frame.
 		c.a.Load(r, a64Ctx, abi.OffLive)
 		c.a.CmpImm(r, int64(abi.LiveCall), true)
 		if waits {
@@ -2361,6 +2364,14 @@ func (c *a64Compiler) depthPlus(add int64) {
 	c.a.ShiftImm(arm64.Lsr, a64Depth, a64Depth, 1, true)
 	c.a.ShiftImm(arm64.Lsl, a64Depth, a64Depth, 1, true)
 	c.a.AddImm(a64Depth, a64Depth, add, true)
+}
+
+// calledNatively is amd64's, through r: EQ then says a native call
+// entered the level.
+func (c *a64Compiler) calledNatively(r arm64.Reg) {
+	c.a.LoadU8(r, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.ShiftImm(arm64.Lsl, r, r, 63, true)
+	c.a.CmpImm(r, 0, true)
 }
 
 // derivedEntry is amd64's, through t.
@@ -6917,8 +6928,7 @@ func (c *a64Compiler) ownArgs(n arm64.Reg) {
 		return
 	}
 	entered, have := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(n, a64Ctx, abi.OffLive)
-	c.a.CmpImm(n, abi.LiveCall, true)
+	c.calledNatively(n)
 	c.a.BCond(arm64.NE, entered)
 	c.a.Load(n, c.kvr(), c.hvo(abi.LevelArgc))
 	c.a.AddImm(a64A, a64Locals, int64(c.callRegs())*int64(c.enc.ValueSize), true)
@@ -7375,8 +7385,7 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		// whose cells go back to their pool.
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
 		if c.f.CellsBack && !c.f.CellsKept {
-			c.a.Load(a64A, a64Ctx, abi.OffLive)
-			c.a.CmpImm(a64A, abi.LiveCall, true)
+			c.calledNatively(a64A)
 			c.a.BCond(arm64.EQ, join)
 		}
 		c.cellsClose(v, site, slow)
@@ -7519,8 +7528,7 @@ func (c *a64Compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 		c.a.B(done)
 	})
 	defer c.a.Bind(done)
-	c.a.Load(a64A, a64Ctx, abi.OffLive)
-	c.a.CmpImm(a64A, abi.LiveCall, true)
+	c.calledNatively(a64A)
 	c.a.BCond(arm64.NE, slow)
 	c.movImm(a64A, uint64(site.Pool))
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
@@ -7655,8 +7663,7 @@ func (c *a64Compiler) cellsCloseMarking(site *ssa.CallSite, empty arm64.Label) {
 // cellsTakeMarking is amd64's: the pool's cell cleared, each cell's
 // argument's pointer word written, with Go's barrier.
 func (c *a64Compiler) cellsTakeMarking(site *ssa.CallSite, slow, empty arm64.Label) {
-	c.a.Load(a64A, a64Ctx, abi.OffLive)
-	c.a.CmpImm(a64A, abi.LiveCall, true)
+	c.calledNatively(a64A)
 	c.a.BCond(arm64.NE, slow)
 	c.movImm(a64A, uint64(site.Pool))
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
@@ -8922,8 +8929,7 @@ func (c *a64Compiler) keyedRead(v *ssa.Value, slow arm64.Label) {
 func (c *a64Compiler) argRead(v *ssa.Value, site *ssa.CallSite, slow, join arm64.Label) {
 	fail := a64GuardLabel(c, slow)
 	keep := c.keepDisp(v.Index)
-	c.a.Load(a64A, a64Ctx, abi.OffLive)
-	c.a.CmpImm(a64A, abi.LiveCall, true)
+	c.calledNatively(a64A)
 	fail.jump(arm64.NE)
 	local := v.Args[0]
 	if site.Argc != 1 {
@@ -8994,8 +9000,7 @@ func (c *a64Compiler) frameMade(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	marked, done, top, grow := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(top)
 	empty := c.poolRefill(v, site.Pool, top, slow)
-	c.a.Load(a64A, a64Ctx, abi.OffLive)
-	c.a.CmpImm(a64A, abi.LiveCall, true)
+	c.calledNatively(a64A)
 	c.a.BCond(arm64.NE, slow)
 	count := func(r arm64.Reg) {
 		c.a.Load(r, c.ownBase(abi.LevelArgc), c.ownDisp(abi.LevelArgc, abi.OffArgc))
