@@ -2201,8 +2201,13 @@ type jitState struct {
 	// regCodeBuckets are the entries of regCodes by the 4 KB of address
 	// space their code covers (jitCodeBucket), each in every bucket it
 	// overlaps: where a frame record's continuation finds its code with no
-	// search (regCodeAtFast).
+	// search (regCodeAtBucket, jitRegWalk).
 	regCodeBuckets map[uintptr][]*jitRegEntry
+	// regCodeHints are the entries the buckets last gave, one for each
+	// bucket number modulo jitCodeHints: a walk reads the same few
+	// continuations again and again, and a map's lookup had cost each
+	// walk's level more than the rest of its work.
+	regCodeHints [jitCodeHints]jitCodeHint
 	// chainScratch is the levels a count of them between a run's and a
 	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
 	// the fields the handlers read.

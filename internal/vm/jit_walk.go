@@ -46,11 +46,26 @@ func (s *jitState) regCodeAdd(e *jitRegEntry) {
 // spans: 4 KB.
 const jitCodeBucket = 12
 
-// regCodeAtFast is regCodeAt by the buckets (regCodeBuckets): the entry
-// whose placed code holds addr, of the few in addr's bucket, or nil.
-func (s *jitState) regCodeAtFast(addr uintptr) *jitRegEntry {
-	for _, e := range s.regCodeBuckets[addr>>jitCodeBucket] {
+// jitCodeHints is the number of regCodeHints, a power of two.
+const jitCodeHints = 64
+
+// jitCodeHint is an entry a bucket gave (regCodeAtBucket), with where
+// its code begins and its length.
+type jitCodeHint struct {
+	start, n uintptr
+	e        *jitRegEntry
+}
+
+// regCodeAtBucket is regCodeAt by the buckets (regCodeBuckets): the
+// entry whose placed code holds addr, of the few in addr's bucket, or nil,
+// which it notes as the bucket's hint (regCodeHints). jitRegWalk tries the
+// hint first, which is the answer if its code holds addr: codes do not
+// overlap, and a code's hint goes as it is dropped (regCodeDrop).
+func (s *jitState) regCodeAtBucket(addr uintptr) *jitRegEntry {
+	b := addr >> jitCodeBucket
+	for _, e := range s.regCodeBuckets[b] {
 		if e.code.Contains(addr) {
+			s.regCodeHints[b&(jitCodeHints-1)] = jitCodeHint{e.code.Start(), uintptr(e.code.Len()), e}
 			return e
 		}
 	}
@@ -66,6 +81,11 @@ func (s *jitState) regCodeDrop(e *jitRegEntry) {
 	i, ok := slices.BinarySearchFunc(s.regCodes, at, func(x *jitRegEntry, at uintptr) int {
 		return jitCmpAddr(x.code.Start(), at)
 	})
+	for k := range s.regCodeHints {
+		if s.regCodeHints[k].e == e {
+			s.regCodeHints[k] = jitCodeHint{}
+		}
+	}
 	if ok && s.regCodes[i] == e {
 		s.regCodes = slices.Delete(s.regCodes, i, i+1)
 		for b := at >> jitCodeBucket; b <= (at+uintptr(e.code.Len())-1)>>jitCodeBucket; b++ {
@@ -141,7 +161,12 @@ func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
 	// The code that holds the continuation, by its address's bucket, and
 	// the call's state by the marker laid before it (CallByMarker): no
 	// search, the marker's code its entry's.
-	e := r.jit.regCodeAtFast(ret)
+	var e *jitRegEntry
+	if h := &r.jit.regCodeHints[ret>>jitCodeBucket&(jitCodeHints-1)]; ret-h.start < h.n {
+		e = h.e
+	} else {
+		e = r.jit.regCodeAtBucket(ret)
+	}
 	var st *abi.CallState
 	if e != nil {
 		var id uint32

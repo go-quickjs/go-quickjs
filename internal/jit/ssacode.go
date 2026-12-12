@@ -377,20 +377,20 @@ func (s *SSACode) CallAt(addr uintptr) *abi.CallState {
 // nil where addr is neither, its marker names no call of s's, or the
 // call's offsets are not addr's.
 func (s *SSACode) CallByMarker(addr uintptr) (uint32, *abi.CallState) {
-	start := s.Start()
-	if start == 0 || addr < start+abi.CallMarkerSize || addr >= start+uintptr(len(s.code)) {
+	if s == nil {
 		return 0, nil
 	}
-	off := addr - start
-	id, i := abi.CallMarkerOf(binary.LittleEndian.Uint64(s.code[off-abi.CallMarkerSize : off]))
-	if int(i) >= len(s.calls) {
+	off := addr - s.Start()
+	if off < abi.CallMarkerSize || off >= uintptr(len(s.code)) {
 		return 0, nil
 	}
-	st := s.calls[i]
-	if uint32(off) != st.Cont && uint32(off) != st.Lazy {
-		return 0, nil
+	m := binary.LittleEndian.Uint64(s.code[off-abi.CallMarkerSize:])
+	if i := m >> 32; i < uint64(len(s.calls)) {
+		if st := s.calls[i]; uint32(off) == st.Cont || uint32(off) == st.Lazy {
+			return uint32(m), st
+		}
 	}
-	return id, st
+	return 0, nil
 }
 
 // Footprint is the memory s holds, which its owner counts against its

@@ -123,9 +123,8 @@ var intendedInliningJIT = []string{
 	// and the destructuring rows among them, 6 to 35% slower.
 	"jitStubCall",
 	"jitStubDone",
-	// The walk's lookup of a record's code by its continuation's bucket,
-	// in jitRegWalk at every level a walk reads.
-	"(*jitState).regCodeAtFast",
+	// The walk's read of a record's continuation, in jitRegWalk at every
+	// level a walk reads.
 	"jitSlotWord",
 }
 

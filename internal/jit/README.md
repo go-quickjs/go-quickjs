@@ -6585,7 +6585,8 @@ gives its operands' first (each call site's callWord, RBX on amd64, X19
 on arm64), its call being the state its continuation names. So the
 record names the caller's level whole: Go finds the code its
 continuation lies in by the address's 4 KB bucket (the VM's
-regCodeBuckets, the few codes placed across each), the call's state by
+regCodeBuckets, the few codes placed across each, behind a direct-mapped
+hint of the code each bucket last gave, regCodeHints), the call's state by
 the call marker laid just before the continuation, and the caller's
 window and operands in the record's words (the VM's jitRegWalk), as a
 machine's return address and frame pointer name a caller's frame, with
