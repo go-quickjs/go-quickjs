@@ -185,12 +185,14 @@ func (c *compiler) bigWord(v *ssa.Value, guard guardTo) bool {
 		c.a.Imul(scratchA, c.gpr(arg(1), scratchB))
 		c.setG(v, scratchA)
 	case ssa.OpMulU64:
-		// MUL writes RDX, the operands' base, which is read again after it.
+		// MUL writes RDX, the operands' base, kept in scratchC meanwhile:
+		// the context holds the level's only past a call of Go (frameOut),
+		// another level's before a native callee's first.
 		into(arg(0))
-		c.a.Mul(c.gpr(arg(1), scratchB))
 		c.a.MovRR(scratchC, regStack)
-		c.a.Load(regStack, regCtx, abi.OffStack)
-		c.a.Op(amd64.Test, scratchC, scratchC, true)
+		c.a.Mul(c.gpr(arg(1), scratchB))
+		c.a.Op(amd64.Test, regStack, regStack, true)
+		c.a.MovRR(regStack, scratchC)
 		guard.jump(amd64.CondNE)
 		c.setG(v, scratchA)
 	case ssa.OpShlW, ssa.OpShrW, ssa.OpSarW:
@@ -248,7 +250,9 @@ func (c *compiler) bigWord(v *ssa.Value, guard guardTo) bool {
 // Uint64s, which exits for a zero divisor, and a signed division for the
 // most negative int64 over -1: the remainder of anything over -1 is 0,
 // which IDIV would fault at. IDIV and DIV take RDX, the operands' base,
-// which is read again after them.
+// kept in scratchB meanwhile, as divide32 keeps it: the context holds the
+// level's only past a call of Go (frameOut), another level's before a
+// native callee's first.
 func (c *compiler) bigDivide(v *ssa.Value, guard guardTo) {
 	signed := v.Op == ssa.OpDivI64 || v.Op == ssa.OpModI64
 	mod := v.Op == ssa.OpModI64 || v.Op == ssa.OpModU64
@@ -264,6 +268,9 @@ func (c *compiler) bigDivide(v *ssa.Value, guard guardTo) {
 	if signed {
 		c.a.OpImm(amd64.Cmp, scratchC, -1, true)
 		c.a.Jcc(amd64.CondE, minus)
+	}
+	c.a.MovRR(scratchB, regStack)
+	if signed {
 		c.a.Cqo()
 		c.a.Idiv(scratchC)
 	} else {
@@ -273,7 +280,7 @@ func (c *compiler) bigDivide(v *ssa.Value, guard guardTo) {
 	if mod {
 		c.a.MovRR(scratchA, regStack)
 	}
-	c.a.Load(regStack, regCtx, abi.OffStack)
+	c.a.MovRR(regStack, scratchB)
 	if signed {
 		c.a.Jmp(done)
 		c.a.Bind(minus)

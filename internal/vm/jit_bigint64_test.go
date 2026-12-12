@@ -3,9 +3,12 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"sync/atomic"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // BigInt arithmetic and comparisons whose operands, BigInts in the int64
@@ -143,5 +146,71 @@ func TestJITBigInt64(t *testing.T) {
 		if held == 0 {
 			t.Errorf("%s: no native BigInt site held (learned %v, failed %v)", name, e.bigints, e.failed)
 		}
+	}
+}
+
+// A BigInt division, remainder or product of Int64s in a native callee's
+// level -- one a native caller called, or the handlers' bridge entered
+// from the interpreter -- before the level's first call of Go: on amd64,
+// DIV, IDIV and MUL take RDX, the register that holds the level's
+// operands' first, which the code had read back from the context, where
+// only a call of Go leaves the level's own (mir's frameOut). Another
+// level's there, the callee had gone on with its operands, and its next
+// call of Go's state, past another level's frame. Each call of Go in the
+// package's tests checks that the calling level's frame ends at the
+// stack's top (jitTopEndCheck).
+const bigIntCalleeSetup = `
+	var big = BigInt(1) << BigInt(40), seven = BigInt(7), eleven = BigInt(11), m = BigInt(997), k = BigInt(1000)
+	function rem(a, b) {
+		const q = a / b, r = a % b, p = a * b
+		return Number(q % k) + Number(r) * 3 + Number(p % m) * 5
+	}
+	function caller(n) {
+		let s = 0
+		for (let i = 0; i < n; i++) s += rem(big + BigInt(i), seven)
+		return s
+	}
+`
+
+func TestJITBigIntDivideInCallee(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
+			nativeForTest(t, native)
+			// rem a level of its own, not inlined into caller's.
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "rem" }
+			})
+			var srcs []string
+			for i := range 30 {
+				// A native caller's calls of rem, then the interpreter's,
+				// which the handlers' bridge enters rem's code from, in
+				// the run's context the caller's stretch left.
+				srcs = append(srcs, `caller(500)`, fmt.Sprintf(`rem(big + BigInt(%d), eleven) + rem(big, seven)`, i))
+			}
+			r := jitDefaultRuns(t, bigIntCalleeSetup, srcs...)
+			if jitCodeForTest(r, "rem") == nil {
+				t.Fatal("rem has no code")
+			}
+			if native && r.jit.bridgeIns == 0 {
+				t.Fatal("the bridge entered no code")
+			}
+			for _, c := range []struct {
+				src  string
+				want float64
+			}{{"caller(500)", 1620960}, {"rem(big + BigInt(29), eleven)", 4346}} {
+				v, err := r.Run(compileForTest(t, c.src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v.Number() != c.want {
+					t.Errorf("%s = %v, want %v", c.src, v.Number(), c.want)
+				}
+			}
+		})
 	}
 }
