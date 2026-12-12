@@ -109,6 +109,21 @@ func (g *nativeGen) bridgeCheck() {
 	a.Op(Cmp, RAX, RCX, true)
 	a.Jcc(CondGE, noCtx)
 	a.Bind(fits)
+	// Room past the window for the callee's frame as its code lays it
+	// and as Go expands it -- its registers and what any compile lays
+	// past them (vm's jitState regRoom, which native callers' StackEnd
+	// leaves below the stack's end): the handlers' check is of its
+	// registers alone.
+	a.Load(RAX, RDI, scr(sWin))
+	a.OpMem(Sub, RAX, RSI, offRtStack, true)
+	a.ShiftImm(Shr, RAX, 4, true)
+	a.Load(RCX, RDI, scr(sE))
+	a.Load(RCX, RCX, offERC)
+	a.LoadS32(RCX, RCX, offRCNumRegs)
+	a.Op(Add, RAX, RCX, true)
+	a.OpMem(Add, RAX, R9, off("jitState.regRoom"), true)
+	a.CmpMem(RAX, RSI, offRtStack+8, true)
+	a.Jcc(CondA, fail)
 	// What the contexts share theirs, from this one on (jitShareContexts):
 	// the VM's stack and the callee's scope (vm's closure.scope).
 	a.OpMem(Cmp, R8, R9, off("jitState.ssaSharedFrom"), true)

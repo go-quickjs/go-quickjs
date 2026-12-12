@@ -376,7 +376,7 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 	var args []Value
 	switch {
 	case ctx.Argc <= uint64(len(ctx.Args)):
-		args = jitContextArgs(ctx)
+		args = r.jitContextArgs(ctx)
 	case f.args != nil && len(f.args) == int(ctx.Argc):
 		args = f.args
 	default:

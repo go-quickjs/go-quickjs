@@ -5884,6 +5884,13 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 		}
 		jitRegDerivedContext(hdr, f)
 	}
+	if p := hdr(abi.LevelArgc); p != nil {
+		// Code that keeps its arguments: its frame here has no argument
+		// area (jitNoArgArea), its count of them in its header for its
+		// forwards (ssa.CallSite's Forward).
+		*p = uint64(len(f.args))
+		*(*unsafe.Pointer)(unsafe.Pointer(hdr(abi.LevelArgcRef))) = unsafe.Pointer(&jitNoArgArea)
+	}
 	if p.Forwards {
 		// Its f.apply(x, arguments) hands the frame's arguments on natively
 		// (ssa.CallSite's Forward), from its context (jitForwardEntry).

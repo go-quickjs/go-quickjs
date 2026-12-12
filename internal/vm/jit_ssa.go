@@ -6427,7 +6427,7 @@ func (r *Runtime) jitArgument(ctx *abi.Context) (Value, bool) {
 	if jitLevelOf(ctx).Live() != abi.LiveCall || cl == nil || !jitFrameArgs(cl.fn) {
 		return Undefined, false
 	}
-	args, fn := jitContextArgs(ctx), cl.fn
+	args, fn := r.jitContextArgs(ctx), cl.fn
 	if ctx.GoOp>>abi.GoOpArgcShift&0xff == 1 {
 		if jitGoArg(ctx, 0).IsObject() {
 			return Undefined, false
@@ -6472,12 +6472,37 @@ func jitFrameArgs(fn *bytecode.Function) bool {
 // callee's level, as V8's frame has its function.
 func jitFrameCallee(fn *bytecode.Function) bool { return fn.FrameCallee }
 
-// jitContextArgs is the arguments a native call wrote to its callee's
-// context, c (abi.Context's Args), in place: valid while the callee's level
-// runs, its next call writing the next context's.
-func jitContextArgs(c *abi.Context) []Value {
+// jitContextArgs is the arguments a native call gave its callee, the
+// level in context c, in place: in its frame's argument area, which its
+// call entry laid (jitArgArea), or, for a level Go entered or whose frame
+// Go expanded, where the call wrote them in its context (abi.Context's
+// Args): valid while the level runs.
+func (r *Runtime) jitContextArgs(c *abi.Context) []Value {
+	if args, ok := r.jitArgArea(c); ok {
+		return args
+	}
 	n := min(int(c.Argc), len(c.Args))
 	return unsafe.Slice((*Value)(unsafe.Pointer(&c.Args[0])), n)
+}
+
+// jitArgArea is the arguments of the level in context c that its code's
+// call or tail entry laid in its frame's argument area, past its
+// registers (mir's argsEntry; abi.ExitFrame's CallRegs), as many as the
+// area holds of the count in its header (abi.LevelArgc), and whether there
+// is such an area: a native call's level of code that keeps its arguments,
+// whose frame Go has not expanded over it.
+func (r *Runtime) jitArgArea(c *abi.Context) ([]Value, bool) {
+	if jitLevelOf(c).Live() != abi.LiveCall || jitLevelOf(c).Locals() == nil {
+		return nil, false
+	}
+	f := r.jitFrameOf(c)
+	if f == nil || f.Header[abi.LevelArgc] < 0 || jitExpanded(c, f) ||
+		*(*unsafe.Pointer)(unsafe.Pointer(jitHeaderIn(c, f, abi.LevelArgcRef))) == unsafe.Pointer(&jitNoArgArea) {
+		return nil, false
+	}
+	n := min(int(*jitHeaderIn(c, f, abi.LevelArgc)), abi.MaxGoArgs)
+	at := unsafe.Add(jitLevelOf(c).Locals(), uintptr(f.CallRegs)*unsafe.Sizeof(Value{}))
+	return unsafe.Slice((*Value)(at), n), true
 }
 
 // jitTypeWord is the type word an interface holding x has (abi.Encoding's

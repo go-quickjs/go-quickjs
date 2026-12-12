@@ -49,7 +49,7 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 	if !t.IsObject() || t.Object() != r.proto.arrayCtor || !ap.IsObject() || ap.Object() != r.applyFn {
 		return false
 	}
-	args := jitContextArgs(ctx)
+	args := r.jitContextArgs(ctx)
 	if len(args) == 1 && args[0].IsNumber() {
 		return false
 	}

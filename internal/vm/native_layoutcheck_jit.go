@@ -236,6 +236,7 @@ func init() {
 		unsafe.Offsetof((*jitState)(nil).levelBound) != 2456 ||
 		unsafe.Offsetof((*jitState)(nil).levelRet) != 10912 ||
 		unsafe.Offsetof((*jitState)(nil).regGens) != 8264 ||
+		unsafe.Offsetof((*jitState)(nil).regRoom) != 8272 ||
 		unsafe.Offsetof((*jitState)(nil).regRunAt) != 7928 ||
 		unsafe.Offsetof((*jitState)(nil).ssaCtxs) != 7312 ||
 		unsafe.Offsetof((*jitState)(nil).ssaShared) != 2328 ||

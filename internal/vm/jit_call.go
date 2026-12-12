@@ -239,9 +239,17 @@ func (l *jitLink) regSet(s *jitState, e *jitRegEntry) {
 		// (mir's windowTailJump, tailEntry).
 		l.body = e.code.TailEntry()
 	}
-	l.frame = max(l.frame, uint64(e.p.Regs+e.scratch+e.frameEnd()))
+	// Code that keeps its arguments lays as many as a call gives, at
+	// most abi.MaxGoArgs, past its registers (mir's argsEntry): room for
+	// them in its frame's, which a generic call checks (abi.LinkFrame),
+	// and below every context's StackEnd.
+	area := 0
+	if e.p.FrameArgs {
+		area = abi.MaxGoArgs
+	}
+	l.frame = max(l.frame, uint64(e.p.Regs+e.scratch+e.frameEnd()+area))
 	s.regLevels = max(s.regLevels, e.inlineLevels)
-	if room := uint64(e.scratch + e.pastWindow()); room > s.regRoom {
+	if room := uint64(e.scratch + e.pastWindow() + area); room > s.regRoom {
 		// Room for its frame past its window below every context's
 		// StackEnd before any native caller calls it.
 		s.regRoom = room
@@ -2797,7 +2805,7 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		if l.inline {
 			f.args = l.args
 		} else {
-			f.args = jitCtxArgs(r.jit.ssaCtxs[l.ctx])
+			f.args = r.jitCtxArgs(r.jit.ssaCtxs[l.ctx])
 		}
 		p := int(l.c.params)
 		f.locals = r.stack[l.wb+2 : l.wb+2+p : l.wb+2+p]
@@ -2811,16 +2819,11 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 	return f
 }
 
-// jitCtxArgs is a copy of the arguments context c holds (abi.Context's
-// Argc and Args), which a native call of a function that keeps its
-// arguments wrote there.
-func jitCtxArgs(c *abi.Context) []Value {
-	n := min(int(c.Argc), len(c.Args))
-	args := make([]Value, n)
-	for i := range n {
-		args[i] = *(*Value)(unsafe.Pointer(&c.Args[i]))
-	}
-	return args
+// jitCtxArgs is a copy of the arguments of the level in context c, which
+// a native call of a function that keeps its arguments gave it
+// (jitContextArgs).
+func (r *Runtime) jitCtxArgs(c *abi.Context) []Value {
+	return append([]Value(nil), r.jitContextArgs(c)...)
 }
 
 // jitRegPopLevel ends a level's frame f, as regEnterW ends a call's: what

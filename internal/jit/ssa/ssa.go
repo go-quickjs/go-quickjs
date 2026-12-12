@@ -1439,6 +1439,10 @@ type Func struct {
 	// and its function (abi.LevelThis, LevelInstance, LevelNewTarget,
 	// LevelFunction).
 	This bool
+	// FrameArgs says the code keeps its call's arguments (ir.Program's
+	// FrameArgs): its call entry lays them in an argument area past its
+	// registers, their count in its header (abi.LevelArgc).
+	FrameArgs bool
 	// Keeps counts the keep cells the code uses (OpKeep): before the
 	// backend, each kept value's, or call's result's, a cell of its own,
 	// numbered up to KeepLimit; the backend gives cells whose values are

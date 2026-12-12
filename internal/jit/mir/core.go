@@ -4538,6 +4538,9 @@ func (c *core) layHeader() {
 	if tailsSelf(c.f) {
 		lay(abi.LevelTailFrame, abi.LevelFrameThis)
 	}
+	if c.f.FrameArgs {
+		lay(abi.LevelArgc, abi.LevelArgcRef)
+	}
 	lay(abi.LevelLoop, abi.LevelClosure)
 	c.headerSlots = slot - base
 }

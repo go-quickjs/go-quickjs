@@ -1524,6 +1524,12 @@ const (
 	// FrameThis at its entries.
 	LevelTailFrame
 	LevelFrameThis
+	// LevelArgc, for code that keeps its call's arguments (ssa.Func's
+	// FrameArgs), is how many it was called with, which its call entry
+	// lays in its frame's argument area past its registers: a number
+	// word, its slot's pointer word nil.
+	LevelArgc
+	LevelArgcRef
 	// NumLevelWords counts the words.
 	NumLevelWords
 )
@@ -1531,7 +1537,7 @@ const (
 // Ref reports whether w is a pointer word of its slot.
 func (w LevelWord) Ref() bool {
 	switch w {
-	case LevelClosure, LevelUpvalues, LevelCells, LevelThis, LevelInstance, LevelFunction, LevelFrameThis:
+	case LevelClosure, LevelUpvalues, LevelCells, LevelThis, LevelInstance, LevelFunction, LevelFrameThis, LevelArgcRef:
 		return true
 	}
 	return false

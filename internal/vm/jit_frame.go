@@ -128,7 +128,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 			// The frame's arguments past the parameters -- a native
 			// callee's, those its call wrote to its context (ssa.CallSite's
 			// FrameArgs) -- copied.
-			args, ok := jitRegFrameArgs(ctx, f, c, level)
+			args, ok := r.jitRegFrameArgs(ctx, f, c, level)
 			if !ok {
 				return false
 			}
@@ -143,7 +143,7 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 			// form's: a mapped one's aliases no parameter, as a
 			// function's code that makes one where it would is not
 			// compiled (compile's argumentsOwn).
-			args, ok := jitRegFrameArgs(ctx, f, c, level)
+			args, ok := r.jitRegFrameArgs(ctx, f, c, level)
 			if !ok || f.cl.fn.MappedArguments && f.cl.fn.ParamCount > 0 || f.cl.fn.MappedArguments && f.callee == nil {
 				return false
 			}
@@ -206,14 +206,14 @@ func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
 // call of Go on which ctx makes: its own, or, for a native callee's level,
 // those its call wrote to its context (ssa.CallSite's FrameArgs) -- false
 // for one whose call keeps none.
-func jitRegFrameArgs(ctx *abi.Context, f *frame, c *regCode, level bool) ([]Value, bool) {
+func (r *Runtime) jitRegFrameArgs(ctx *abi.Context, f *frame, c *regCode, level bool) ([]Value, bool) {
 	if !level {
 		return f.args, true
 	}
 	if !c.args || ctx.Argc > uint64(len(ctx.Args)) {
 		return nil, false
 	}
-	return jitContextArgs(ctx), true
+	return r.jitContextArgs(ctx), true
 }
 
 // jitRegFrameWhole makes closure_w or close_regs at ctx's register pc on
@@ -316,8 +316,36 @@ func jitLevelCompact(ctx *abi.Context, e *jitRegEntry) bool {
 		return false
 	}
 	params := e.p.ParamBase + e.p.Params
+	if e.p.FrameArgs && e.code != nil {
+		// Code that keeps its arguments lays as many as the call gave,
+		// abi.MaxGoArgs at most, past the registers a native call
+		// entered it with (mir's argsEntry; abi.ExitFrame's CallRegs),
+		// its operands' first past them, their count in its header: a
+		// native call's frame whose operands are there, but for one with
+		// every register and no area, which Go's entry lays too.
+		fr := e.code.Frame()
+		if fr == nil {
+			return false
+		}
+		// The header's words, or the copy an expansion kept of them
+		// before it laid the interpreter's frame over them (jitHeaderIn).
+		n := jitHeaderIn(ctx, fr, abi.LevelArgc)
+		if n == nil || *(*unsafe.Pointer)(unsafe.Pointer(jitHeaderIn(ctx, fr, abi.LevelArgcRef))) == unsafe.Pointer(&jitNoArgArea) {
+			// No area: a frame Go entered (jitRegContextFor).
+			return false
+		}
+		a := min(int(*n), abi.MaxGoArgs)
+		regs := int(fr.CallRegs)
+		return (regs < e.p.Regs || a > 0) && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(regs+a+e.scratch)*unsafe.Sizeof(Value{})
+	}
 	return params < e.p.Regs && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
 }
+
+// jitNoArgArea is what the pointer word of the argument count in the
+// header of a frame Go entered holds (abi.LevelArgcRef): that frame has
+// no argument area, every register in its place, whatever its count says
+// (jitLevelCompact). A native call's entry writes nil there.
+var jitNoArgArea byte
 
 // jitRegExpanded readies the frame of the level ctx runs, of e's code, its
 // window at wb, for Go to run once Go has written it (jit.ApplyExit,

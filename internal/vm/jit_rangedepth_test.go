@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -159,6 +160,108 @@ func TestJITSlotBoundRecursionDepth(t *testing.T) {
 	})
 }
 
+// slotDepthArgsSetup is slotDepthSetup's recursion in code that keeps
+// its arguments, each call giving two more than its formals: each frame
+// has its argument area past its registers (mir's argsEntry), five slots.
+const slotDepthArgsSetup = `
+var max = 0;
+function deep(n, a, lim) {
+	if (n > max) max = n;
+	if (n >= lim) return arguments.length;
+	var b = a + 1, c = b * 2, d = c - a, e = d + b, f = e * c, g = f - d, h = g + e, i = h * 2, j = i - g, k = j + h;
+	return deep(n + 1, (k & 7) + arguments[3], lim, 1, 2) + 1;
+}
+for (var w = 0; w < 50; w++) deep(0, 1, 20, 1, 2);
+function run() { max = 0; try { deep(0, 1, Infinity, 1, 2) } catch (e) { return e.name + " " + max } return "none" }`
+
+// slotDepthManyArgsSetup is slotDepthArgsSetup's with more arguments than
+// the code has registers, twelve: the argument area past them is larger
+// than the window the caller's call writes, which the call's room check
+// counts (mir's callSetupSite).
+const slotDepthManyArgsSetup = `
+var max = 0;
+function deep(n, lim, a) {
+	if (n > max) max = n;
+	if (n >= lim) return arguments.length;
+	return deep(n + 1, lim, arguments[2], 1, 2, 3, 4, 5, 6, 7, 8, 9) + 1;
+}
+for (var w = 0; w < 50; w++) deep(0, 20, 0);
+function run() { max = 0; try { deep(0, Infinity, 0) } catch (e) { return e.name + " " + max } return "none" }`
+
+// TestJITSlotBoundRecursionDepthArgs is TestJITSlotBoundRecursionDepth of
+// code that keeps its arguments, called with more than its formals: its
+// native frames are their registers, scratch and the rest, and the
+// argument area as many slots as the call's arguments, five; a stack
+// longer by m such frames goes m levels deeper.
+func TestJITSlotBoundRecursionDepthArgs(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, tc := range []struct {
+		name, setup string
+		argc        int
+	}{{"few", slotDepthArgsSetup, 5}, {"many", slotDepthManyArgsSetup, 12}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			slotDepthArgs(t, tc.setup, tc.argc)
+		})
+	}
+}
+
+// slotDepthArgs is TestJITSlotBoundRecursionDepthArgs of setup, whose
+// recursion's calls give argc arguments.
+func slotDepthArgs(t *testing.T, setup string, argc int) {
+	const base, m = 20000, 100
+	depth := func(t *testing.T, cfg Config, size int, stride *int) int {
+		cfg.StackSize = size
+		r := newTestRuntime(t, cfg)
+		t.Cleanup(r.Close)
+		if cfg.JIT {
+			jitDefaultsForTest(r)
+			r.jitStress.background = false
+			r.SetJITWarmUp(1, 1)
+		}
+		if _, err := r.Run(compileForTest(t, setup)); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for range 4 {
+			v, err := r.Run(compileForTest(t, "run()"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, v.String().Go())
+		}
+		last := got[len(got)-1]
+		if got[len(got)-2] != last {
+			t.Fatalf("stack of %d slots: the depth moved between runs: %q", size, got)
+		}
+		var n int
+		if _, err := fmt.Sscanf(last, "RangeError %d", &n); err != nil {
+			t.Fatalf("stack of %d slots: %q", size, last)
+		}
+		if stride != nil {
+			e := jitRegEntryForTest(r, "deep")
+			if e == nil || e.life == nil || e.life.ssaStats.entries == 0 {
+				t.Fatalf("deep ran no native code: %+v", r.JITStats())
+			}
+			*stride = e.p.ParamBase + e.p.Params + e.scratch + e.frame + e.recordRoom + argc
+		}
+		return n
+	}
+	regBothMarking(t, func(t *testing.T) {
+		var stride int
+		cfg := Config{JIT: true}.withNative(true)
+		d := depth(t, cfg, base, &stride)
+		longer := depth(t, cfg, base+m*stride, nil)
+		t.Logf("depth: native frames of %d slots (%d of them arguments) %d, %d slots more %d", stride, argc, d, m*stride, longer)
+		if longer-d != m {
+			t.Errorf("a stack %d native frames of %d slots longer went %d levels deeper (%d to %d)", m, stride, longer-d, d, longer)
+		}
+	})
+}
+
 // frameLimitSetup recurses until the frame limit, each level's frame
 // small: down reads its one argument and calls itself. Its shallow calls
 // first, which return, have it compiled.
@@ -228,4 +331,47 @@ func TestJITFrameLimitDepth(t *testing.T) {
 			t.Errorf("native code reached %d, the interpreter %d", n, interp)
 		}
 	})
+}
+
+// TestJITCompactFrameExpandedAtStackEnd: frames a native call entered with
+// their parameters alone (compact: slotDepthSetup's deep, many registers,
+// three parameters), recursing to the stack's end, and expanded there into
+// the interpreter's frame by Go -- at exits the JIT's stress makes, and
+// where the handlers' bridge entered the code -- each have room for the
+// expanded frame: the run meets its RangeError at the same depth every
+// time, as a frame whose registers did not fit had left the stack's top
+// below them.
+func TestJITCompactFrameExpandedAtStackEnd(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, stress := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
+		for _, native := range []bool{true, false} {
+			t.Run(fmt.Sprintf("deopt=%d/native=%v", stress.deopt, native), func(t *testing.T) {
+				t.Parallel()
+				regBothMarking(t, func(t *testing.T) {
+					cfg := Config{JIT: true, StackSize: 20000}.withNative(native)
+					r := newTestRuntime(t, cfg)
+					t.Cleanup(r.Close)
+					r.jitStress = stress
+					r.jitStress.background = false
+					if _, err := r.Run(compileForTest(t, slotDepthSetup)); err != nil {
+						t.Fatal(err)
+					}
+					var got []string
+					for range 4 {
+						v, err := r.Run(compileForTest(t, "run()"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						got = append(got, v.String().Go())
+					}
+					if !strings.HasPrefix(got[0], "RangeError ") {
+						t.Fatalf("got %q, want a RangeError", got)
+					}
+				})
+			})
+		}
+	}
 }
