@@ -85,7 +85,7 @@ func TestMirManySlots(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%d locals (%d), %s: %v", n, i, arch, err)
 					}
-					if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+					if err := checkCode(arch, mc); err != nil {
 						t.Fatalf("%d locals (%d), %s: %v", n, i, arch, err)
 					}
 				}

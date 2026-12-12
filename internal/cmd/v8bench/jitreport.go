@@ -242,6 +242,9 @@ type jitCode struct {
 	// entries, with addresses left out (codeStates).
 	Arch   string `json:",omitempty"`
 	States string
+	// Data are the offsets of the words among the instructions that are
+	// data, not code: the call markers (mir.Code's Data).
+	Data []int `json:",omitempty"`
 }
 
 // exitView is what an exit description says, however it is kept: its
@@ -415,7 +418,7 @@ func startCodeDump(path string) *os.File {
 	seq := 0
 	vm.JITCodeHook = func(fn vm.JITFunction, text []byte, c *mir.Code) {
 		seq++
-		rec := jitCode{Seq: seq, Name: fn.Name, Script: fn.Script, Line: fn.Line, Text: c.Text, Bytes: text, Marks: c.Marks, Listing: c.Listing, Spills: c.Spilled()}
+		rec := jitCode{Seq: seq, Name: fn.Name, Script: fn.Script, Line: fn.Line, Text: c.Text, Bytes: text, Marks: c.Marks, Listing: c.Listing, Spills: c.Spilled(), Data: c.Data()}
 		if runtime.GOARCH == "arm64" {
 			rec.Arch = "arm64"
 			// arm64 has no constant pool after Text. Arena alignment is
@@ -443,7 +446,7 @@ func startCodeDump(path string) *os.File {
 			if err != nil {
 				rec.Listing = err.Error()
 			} else {
-				rec.Text, rec.Bytes, rec.States = c.Text, c.Bytes, codeStates(c)
+				rec.Text, rec.Bytes, rec.States, rec.Data = c.Text, c.Bytes, codeStates(c), c.Data()
 			}
 			if err := enc.Encode(rec); err != nil {
 				fmt.Fprintln(os.Stderr, "v8bench: -jitcode:", err)

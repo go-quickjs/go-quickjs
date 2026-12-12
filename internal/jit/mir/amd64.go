@@ -622,6 +622,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
 		for _, k := range c.conts {
+			c.callMarker(k.index, k.lazy)
 			c.a.Bind(k.lazy)
 			c.a.Jmp(c.lazy)
 		}
@@ -2244,8 +2245,40 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 	if v.IC != nil && v.IC.LazyReturn {
 		cont = lazy
 	}
-	c.conts = append(c.conts, amd64Cont{st: st, cont: cont, lazy: lazy, call: v})
+	c.conts = append(c.conts, amd64Cont{st: st, cont: cont, lazy: lazy, call: v, index: c.callIndex(st)})
 	return cont
+}
+
+// callMarker lays the call marker of the native call whose state is the
+// code's index'th (abi.CallMarker): its 8 bytes, the code's id and the
+// call's index, which Go reads at a frame record's continuation less 8 to
+// find the call's state with no search (jit's SSACode.CallByMarker),
+// before the label it precedes -- a call's continuation or lazy prefix --
+// past a jump over it: never run, a native call being a jump, not a call
+// instruction, whose callee returns to the continuation by one.
+func (c *compiler) callMarker(index int32, to amd64.Label) {
+	c.a.Jmp(to)
+	cur := ""
+	if c.ann != nil {
+		cur = c.ann.cur
+	}
+	c.mark("call marker")
+	c.a.Quad(abi.CallMarker(uint32(c.f.Self), uint32(index)))
+	if c.ann != nil {
+		c.mark(cur)
+	}
+}
+
+// bindCont binds back, a native call's continuation (tailReturn), past its
+// call marker (callMarker).
+func (c *compiler) bindCont(back amd64.Label) {
+	for _, k := range c.conts {
+		if k.cont == back {
+			c.callMarker(k.index, back)
+			break
+		}
+	}
+	c.a.Bind(back)
 }
 
 // amd64Cont is a native call's continuation, where its callee returns to
@@ -2257,6 +2290,9 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 type amd64Cont struct {
 	st         *abi.CallState
 	cont, lazy amd64.Label
+	// index is st's among the code's call states (Code's Calls), which its
+	// call markers hold (callMarker).
+	index int32
 	// call is the call's value, by which a deep call's path's check finds
 	// its continuation (joinCheck).
 	call *ssa.Value
@@ -3496,7 +3532,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	// The callee returned (returnNative), its result's words in retNum and
 	// retRef: v, its pointer word kept (OpCallCell).
-	c.a.Bind(back)
+	c.bindCont(back)
 	at := c.keepDisp(v.Index)
 	if c.resultDropped(v) && !site.Super {
 		// A result nothing uses, its keep cell's or the code's: stored
@@ -7067,7 +7103,7 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	c.a.JmpMem(regCtx, abi.OffGenEntry)
 	// The generator returned (yieldExit, genFinish), or Go finished it
 	// (resumeCall): its result's words in retNum and retRef.
-	c.a.Bind(back)
+	c.bindCont(back)
 	if site.Fill {
 		value := c.a.NewLabel()
 		c.cmpWord(retNum, c.enc.Uninitialized)
@@ -7483,7 +7519,7 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	// (resumeCall): what it gave in retNum and retRef, to the call's keep
 	// cell first, its pointer word with Go's write barrier while the
 	// collector marks.
-	c.a.Bind(back)
+	c.bindCont(back)
 	at := c.keepDisp(v.Index)
 	marked, stored := c.a.NewLabel(), c.a.NewLabel()
 	c.movImm(scratchB, c.enc.WriteBarrier)

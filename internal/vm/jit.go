@@ -256,6 +256,11 @@ type jitTestConfig struct {
 	// name each level as the contexts do (jitRegWalk): the package's
 	// tests' runtimes'. at says where (jitWalkGoCall, ...).
 	walkCheck func(r *Runtime, at int)
+	// markerCheck, if set, is given each frame record's continuation the
+	// walk found its code and call of by the code's bucket and the call's
+	// marker (jitRegWalk), with what it found: the package's tests check
+	// them against the searches they replace (regCodeAt, CallAt).
+	markerCheck func(r *Runtime, ret uintptr, e *jitRegEntry, st *abi.CallState)
 	// walkVisits counts the levels' contexts walkCheck checked, of which
 	// an unwinding checks each of its levels once and the whole walk at
 	// its start (jitState's walkLevel): the tests' measure of its work.
@@ -2193,10 +2198,11 @@ type jitState struct {
 	// address, ascending: where Go finds the code a frame record's
 	// continuation lies in (regCodeAt, jitRegWalk).
 	regCodes []*jitRegEntry
-	// walkMemo is jitRegWalk's memory of the continuations it found the
-	// codes and calls of, by the continuation's address, cleared whenever
-	// regCodes changes (regCodeAdd, regCodeDrop).
-	walkMemo [jitWalkMemoSize]jitWalkMemo
+	// regCodeBuckets are the entries of regCodes by the 4 KB of address
+	// space their code covers (jitCodeBucket), each in every bucket it
+	// overlaps: where a frame record's continuation finds its code with no
+	// search (regCodeAtFast).
+	regCodeBuckets map[uintptr][]*jitRegEntry
 	// chainScratch is the levels a count of them between a run's and a
 	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
 	// the fields the handlers read.

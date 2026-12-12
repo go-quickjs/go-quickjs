@@ -460,6 +460,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
 		for _, k := range c.conts {
+			c.callMarker(k.index, k.lazy)
 			c.a.Bind(k.lazy)
 			c.a.B(c.lazy)
 		}
@@ -2233,7 +2234,7 @@ func (c *a64Compiler) tailReturn(v *ssa.Value, st *abi.CallState, back arm64.Lab
 	if v.IC != nil && v.IC.LazyReturn {
 		cont = lazy
 	}
-	c.conts = append(c.conts, a64Cont{st: st, cont: cont, lazy: lazy, call: v})
+	c.conts = append(c.conts, a64Cont{st: st, cont: cont, lazy: lazy, call: v, index: c.callIndex(st)})
 	return cont
 }
 
@@ -2406,6 +2407,31 @@ type a64Cont struct {
 	cont, lazy arm64.Label
 	// call is amd64Cont's.
 	call *ssa.Value
+	// index is amd64Cont's.
+	index int32
+}
+
+// callMarker is amd64's: the call marker of the code's index'th call
+// state, two words of data before the label to, past a branch over them,
+// the marker 8-byte aligned (a NOP before the branch where it would not
+// be).
+func (c *a64Compiler) callMarker(index int32, to arm64.Label) {
+	if (c.a.Len()+4)%8 != 0 {
+		c.a.Word(0xd503201f) // NOP
+	}
+	c.a.B(to)
+	c.a.Data64(abi.CallMarker(uint32(c.f.Self), uint32(index)))
+}
+
+// bindCont is amd64's: back bound past its call's marker.
+func (c *a64Compiler) bindCont(back arm64.Label) {
+	for _, k := range c.conts {
+		if k.cont == back {
+			c.callMarker(k.index, back)
+			break
+		}
+	}
+	c.a.Bind(back)
 }
 
 // lazyExit is where a native call of the code returns once the code is
@@ -5989,7 +6015,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	// As amd64's: the callee returned, its result's words in a64RetNum and
 	// a64RetRef.
-	c.a.Bind(back)
+	c.bindCont(back)
 	at := c.keepDisp(v.Index)
 	if c.resultDropped(v) && !site.Super {
 		// As amd64's: a result nothing uses, stored nowhere.
@@ -7912,7 +7938,7 @@ func (c *a64Compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.Labe
 	c.a.Br(a64D)
 	// The generator returned, or Go finished it: its result's words in
 	// a64RetNum and a64RetRef.
-	c.a.Bind(back)
+	c.bindCont(back)
 	if site.Fill {
 		value := c.a.NewLabel()
 		c.movImm(a64B, c.enc.Uninitialized)
@@ -8276,7 +8302,7 @@ func (c *a64Compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.
 	c.a.Br(a64D)
 	// The generator returned, or Go finished it: what it gave to the
 	// call's keep cell first.
-	c.a.Bind(back)
+	c.bindCont(back)
 	at := c.keepDisp(v.Index)
 	marked, stored := c.a.NewLabel(), c.a.NewLabel()
 	c.movImm(a64B, c.enc.WriteBarrier)

@@ -63,9 +63,11 @@ stack's slots rather than the frame count, its depth is what each tier's
 frames' sizes give, an optimized frame's its own
 (`TestJITSlotBoundRecursionDepth`).
 Go finds an optimized caller's level from its callee's record: the
-code the continuation lies in, the call's state by the continuation's
-offset there, and the caller's window and operands from the record's
-words (internal/jit/README.md, "The frame record").
+code the continuation lies in, by the address's bucket of the codes
+placed, the call's state by the call marker the code lays just before
+the continuation (8 bytes of data a jump passes over: the code's id and
+the call's index), and the caller's window and operands from the
+record's words (internal/jit/README.md, "The frame record").
 An optimized level's frame, from its window:
 
 ```

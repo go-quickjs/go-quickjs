@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"encoding/binary"
 	"fmt"
 	"strings"
 	"testing"
@@ -117,7 +118,21 @@ func TestMirCallsLean(t *testing.T) {
 				if k+1 < len(mc.Marks) {
 					end = min(end, mc.Marks[k+1].Off)
 				}
+				if m.Tag == "call marker" || k >= 2 && mc.Marks[k-1].Tag == "call marker" && mc.Marks[k-2].Tag == m.Tag {
+					// A call's marker, data, and the rest of the call
+					// after it, which the stretch before took.
+					continue
+				}
 				ins := insts(mc.Bytes, m.Off, end)
+				if k+2 < len(mc.Marks) && mc.Marks[k+1].Tag == "call marker" && mc.Marks[k+2].Tag == m.Tag {
+					// The call goes on past its marker (mir.Code's Data):
+					// its continuation, to the next stretch's end.
+					end = mc.Text
+					if k+3 < len(mc.Marks) {
+						end = min(end, mc.Marks[k+3].Off)
+					}
+					ins = append(ins, insts(mc.Bytes, mc.Marks[k+2].Off, end)...)
+				}
 				tag := strings.Fields(m.Tag)
 				switch {
 				case m.Tag == "call entry":
@@ -365,4 +380,55 @@ func returnsThroughRecord(code []x86asm.Inst, enc abi.Encoding) bool {
 		}
 	}
 	return false
+}
+
+// TestMirCallMarkers has each native call's marker checked on both
+// architectures (checkCode): laid before the call's continuation and its
+// lazy prefix, passed over, naming its call, and the code around it whole
+// instructions.
+func TestMirCallMarkers(t *testing.T) {
+	t.Parallel()
+	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
+		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
+		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
+		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
+		LinkEntry: 8, LinkIn: 16, ClosureUpvalues: 24, CallGo: 0x72000}
+	markers := map[string]int{}
+	for _, src := range callCorpus {
+		for i, p := range lowered(t, src) {
+			for _, arch := range arches {
+				f, err := ssa.BuildWith(p, calls{props{p: p}})
+				if err != nil {
+					continue
+				}
+				regShape(f, p)
+				f.CallEntry = true
+				f.Self = 7
+				ssa.Optimize(f)
+				compile := mir.CompileAMD64
+				if arch == "arm64" {
+					compile = mir.CompileARM64
+				}
+				mc, err := compile(f, enc)
+				if err != nil {
+					t.Fatalf("%s (%d), %s: %v", src, i, arch, err)
+				}
+				if err := checkCode(arch, mc); err != nil {
+					t.Fatalf("%s (%d), %s: %v", src, i, arch, err)
+				}
+				for _, o := range mc.Data() {
+					if code, _ := abi.CallMarkerOf(binary.LittleEndian.Uint64(mc.Bytes[o:])); code != 7 {
+						t.Fatalf("%s (%d), %s: the marker at %#x names code %d, not the compile's 7", src, i, arch, o, code)
+					}
+				}
+				markers[arch] += len(mc.Data())
+			}
+		}
+	}
+	for _, arch := range arches {
+		if markers[arch] == 0 {
+			t.Errorf("%s: no call marker laid", arch)
+		}
+	}
+	t.Logf("call markers: %v", markers)
 }

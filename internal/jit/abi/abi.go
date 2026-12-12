@@ -33,6 +33,21 @@ const MaxRecords = 320
 // file below the window.
 const RecordRoom = 2
 
+// CallMarker is the call marker a code lays just before each native call's
+// continuation and lazy prefix (abi.CallState's Cont, Lazy): the code's id,
+// the VM's (Context's Code), and the call's index among the code's states
+// (mir's Code.Calls), which Go reads at a frame record's continuation less
+// CallMarkerSize to find the call's state with no search. Never run: a
+// native call is a jump, and its callee returns to the continuation by
+// another.
+func CallMarker(code, index uint32) uint64 { return uint64(code) | uint64(index)<<32 }
+
+// CallMarkerOf is the code's id and the call's index of marker m.
+func CallMarkerOf(m uint64) (code, index uint32) { return uint32(m), uint32(m >> 32) }
+
+// CallMarkerSize is the bytes of a call marker.
+const CallMarkerSize = 8
+
 // NoRecordSlot is CallState's RecordSlot where the code keeps its records
 // apart.
 const NoRecordSlot = 0xffff

@@ -22,6 +22,7 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -50,6 +51,10 @@ type code struct {
 		Tag string
 	}
 	Listing string
+	// Data are the offsets of the words among the instructions that are
+	// data, 8 bytes each: the call markers (mir.Code's Data), which a jump
+	// passes over. They are listed as data, not decoded.
+	Data []int
 
 	// samples by offset, and in all.
 	at    map[int]int
@@ -280,7 +285,13 @@ type inst struct {
 func decode(c *code) []inst {
 	var out []inst
 	end := min(c.Text, len(c.Bytes))
+	data := c.Data
 	for off := 0; off < end; {
+		if len(data) != 0 && off == data[0] && off+8 <= end {
+			out = append(out, inst{off: off, size: 8, text: fmt.Sprintf(".quad %#x (call marker)", binary.LittleEndian.Uint64(c.Bytes[off:]))})
+			off, data = off+8, data[1:]
+			continue
+		}
 		if c.Arch == "arm64" {
 			in, err := arm64asm.Decode(c.Bytes[off:end])
 			if err != nil {

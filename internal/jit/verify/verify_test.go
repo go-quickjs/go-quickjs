@@ -48,11 +48,54 @@ var (
 	checkedInsts = map[string]int{}
 )
 
-// check disassembles code and reports the first problem in it.
-func check(arch string, code []byte) error {
+// checkCode checks mc's instructions (check), passing over its call
+// markers (mir.Code's Data), and that each marker is what its call's
+// state says: laid just before the call's continuation and lazy prefix,
+// passed over by the jump before it, naming the call by its index in the
+// code's calls, and on arm64 two words aligned to 8 bytes.
+func checkCode(arch string, mc *mir.Code) error {
+	code := mc.Bytes[:mc.Text]
+	for i, st := range mc.Calls {
+		for _, at := range []uint32{st.Cont, st.Lazy} {
+			o := int(at) - abi.CallMarkerSize
+			if o < 2 || int(at) > len(code) {
+				return fmt.Errorf("call %d: no room for its marker before offset %#x", i, at)
+			}
+			if _, index := abi.CallMarkerOf(binary.LittleEndian.Uint64(code[o:])); int(index) != i {
+				return fmt.Errorf("call %d: the marker at %#x names call %d", i, o, index)
+			}
+			switch arch {
+			case "amd64":
+				short := code[o-2] == 0xEB && code[o-1] == abi.CallMarkerSize
+				long := o >= 5 && code[o-5] == 0xE9 && binary.LittleEndian.Uint32(code[o-4:]) == abi.CallMarkerSize
+				if !short && !long {
+					return fmt.Errorf("call %d: no jump over the marker at %#x (% x)", i, o, code[max(0, o-5):o])
+				}
+			case "arm64":
+				if o%8 != 0 {
+					return fmt.Errorf("call %d: the marker at %#x is not aligned to 8 bytes", i, o)
+				}
+				// B over the marker's two words: an offset of 3 instructions.
+				if o < 4 || binary.LittleEndian.Uint32(code[o-4:]) != 0x14000003 {
+					return fmt.Errorf("call %d: no branch over the marker at %#x", i, o)
+				}
+			}
+		}
+	}
+	return check(arch, code, mc.Data()...)
+}
+
+// check disassembles code and reports the first problem in it, passing
+// over the data words at offsets data (mir.Code's Data), in ascending
+// order.
+func check(arch string, code []byte, data ...int) error {
 	switch arch {
 	case "amd64":
 		for pc := 0; pc < len(code); {
+			if len(data) != 0 && pc == data[0] {
+				pc, data = pc+abi.CallMarkerSize, data[1:]
+				continue
+			}
 			inst, err := x86asm.Decode(code[pc:], 64)
 			if err != nil {
 				return fmt.Errorf("offset %#x: does not decode (% x): %v", pc, code[pc:min(pc+16, len(code))], err)
@@ -69,6 +112,10 @@ func check(arch string, code []byte) error {
 			return fmt.Errorf("%d bytes is not whole instructions", len(code))
 		}
 		for pc := 0; pc < len(code); pc += 4 {
+			if len(data) != 0 && pc == data[0] {
+				pc, data = pc+abi.CallMarkerSize-4, data[1:]
+				continue
+			}
 			inst, err := arm64asm.Decode(code[pc:])
 			if err != nil {
 				return fmt.Errorf("offset %#x: does not decode (%08x): %v", pc, binary.LittleEndian.Uint32(code[pc:]), err)
@@ -535,7 +582,7 @@ func TestMirEmitted(t *testing.T) {
 				t.Fatalf("%s, %s: %v", name, arch, err)
 			}
 			// Past Text, the code's constants, which are data.
-			if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+			if err := checkCode(arch, mc); err != nil {
 				t.Fatalf("%s, %s: %v", name, arch, err)
 			}
 		}
@@ -626,7 +673,7 @@ func TestMirEmitted(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s (spreads), %s: %v", src, arch, err)
 					}
-					if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+					if err := checkCode(arch, mc); err != nil {
 						t.Fatalf("%s (spreads), %s: %v", src, arch, err)
 					}
 				}
@@ -687,7 +734,7 @@ func TestMirEmitted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s (%d, gens), %s: %v", src, i, arch, err)
 				}
-				if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+				if err := checkCode(arch, mc); err != nil {
 					t.Fatalf("%s (%d, gens), %s: %v", src, i, arch, err)
 				}
 				if mc.GenEntry >= 0 {
@@ -725,7 +772,7 @@ func TestMirEmitted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s (%d, next), %s: %v", tc.src, i, arch, err)
 				}
-				if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+				if err := checkCode(arch, mc); err != nil {
 					t.Fatalf("%s (%d, next), %s: %v", tc.src, i, arch, err)
 				}
 			}
@@ -762,7 +809,7 @@ func TestMirEmitted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s (%d, make), %s: %v", tc.src, i, arch, err)
 				}
-				if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+				if err := checkCode(arch, mc); err != nil {
 					t.Fatalf("%s (%d, make), %s: %v", tc.src, i, arch, err)
 				}
 			}
@@ -799,7 +846,7 @@ func TestMirEmitted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%d, cursor, %s: %v", i, arch, err)
 			}
-			if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+			if err := checkCode(arch, mc); err != nil {
 				t.Fatalf("%d, cursor, %s: %v", i, arch, err)
 			}
 		}

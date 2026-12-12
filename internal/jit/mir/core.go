@@ -1195,6 +1195,27 @@ func (c *Code) KeepBase() int { return c.core.keepBase() }
 // Encoding is the value encoding the code was compiled for.
 func (c *Code) Encoding() *abi.Encoding { return &c.core.enc }
 
+// Data are the offsets, in ascending order, of the words among the code's
+// instructions that are data, abi.CallMarkerSize bytes each: the call
+// markers (abi.CallMarker) laid just before each native call's
+// continuation and lazy prefix (abi.CallState's Cont, Lazy), which a jump
+// before each passes over. What disassembles the code steps over them,
+// and what compares two builds' code compares them apart from it: a
+// marker's code id is the runtime's.
+func (c *Code) Data() []int {
+	out := make([]int, 0, 2*len(c.Calls))
+	for _, st := range c.Calls {
+		if st.Cont != 0 {
+			out = append(out, int(st.Cont)-abi.CallMarkerSize)
+		}
+		if st.Lazy != 0 {
+			out = append(out, int(st.Lazy)-abi.CallMarkerSize)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Locations lists where each value lives, for tests and debugging: made on
 // demand, since compiling at run time never asks.
 func (c *Code) Locations() string { return c.core.describe() }
@@ -6785,6 +6806,18 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	c.calls = append(c.calls, st)
 	c.exitView = was
 	return st, cs.out
+}
+
+// callIndex is st's index among the code's call states (calls), which
+// its call markers hold: the newest, as a call's state is made just before
+// its call is laid.
+func (c *core) callIndex(st *abi.CallState) int32 {
+	for i := len(c.calls) - 1; i >= 0; i-- {
+		if c.calls[i] == st {
+			return int32(i)
+		}
+	}
+	panic("mir: a call's state not among the code's")
 }
 
 // layRecords lays the frame's slots of the records native call v writes

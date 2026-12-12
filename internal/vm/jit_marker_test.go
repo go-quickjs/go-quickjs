@@ -1,0 +1,141 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
+
+// The package's tests' runtimes check every continuation the walk found its
+// code and call of by the call marker (jitRegWalk) against the binary
+// searches the marker replaces: the entry whose placed code holds it
+// (regCodeAt) and the call whose continuation or lazy prefix it is (CallAt).
+func init() {
+	testDefaults = append(testDefaults, func(c *testConfig) {
+		c.jit.markerCheck = func(r *Runtime, ret uintptr, e *jitRegEntry, st *abi.CallState) {
+			if err := jitMarkerCheck(r, ret, e, st); err != nil {
+				panic("vm: the call marker and the searches differ: " + err.Error())
+			}
+		}
+	})
+}
+
+// jitMarkerCheck is markerCheck's check: e, the entry the bucket found
+// at ret, and st, the call its marker names there, nil where the walk
+// refuses ret, are what the searches find.
+func jitMarkerCheck(r *Runtime, ret uintptr, e *jitRegEntry, st *abi.CallState) error {
+	want := r.jit.regCodeAt(ret)
+	var wantSt *abi.CallState
+	if want != nil {
+		wantSt = want.code.CallAt(ret)
+	}
+	if st == nil && wantSt == nil {
+		return nil
+	}
+	if want != e {
+		return fmt.Errorf("continuation %#x: the bucket's code %p, the search's %p", ret, e, want)
+	}
+	if wantSt != st {
+		return fmt.Errorf("continuation %#x: the marker's call %p, the search's %p", ret, st, wantSt)
+	}
+	return nil
+}
+
+// TestJITCallMarkerIdReused has a code dropped, its id taken by the code
+// compiled after it, and the walk given the dropped code's continuations,
+// as a record left naming them would: it refuses each, or finds the code
+// placed there now and the call that code's marker names, never the
+// dropped code or a call of another's. A marker's id is checked against
+// the entry whose code holds the address (jitRegWalk), so that an id a
+// code gave back and another took names no code but the one placed.
+func TestJITCallMarkerIdReused(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "leaf" }
+	})
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitCallThreshold, r.jitICThreshold = 30, 30
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`function leaf(x) { return x + 1 }
+function f(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + leaf(i)) | 0; return s }
+function g(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + leaf(i) * 3) | 0; return s }
+for (let k = 0; k < 60; k++) f(10)`)
+	s := r.jit
+	e := jitRegEntryForTest(r, "f")
+	if e == nil || e.self == 0 || len(e.code.CallStates()) == 0 {
+		t.Fatal("f is not compiled with a native call")
+	}
+	id := e.self
+	var rets []uintptr
+	for _, st := range e.code.CallStates() {
+		rets = append(rets, e.code.Start()+uintptr(st.Cont), e.code.Start()+uintptr(st.Lazy))
+	}
+	// A record at the stack's end, past every frame: the walk reads it
+	// as any level's.
+	wb := len(r.stack)
+	walk := func(ret uintptr) (jitWalked, bool) {
+		was := [2]Value{r.stack[wb-2], r.stack[wb-1]}
+		defer func() { r.stack[wb-2], r.stack[wb-1] = was[0], was[1] }()
+		jitSetSlotWord(&r.stack[wb-2], uint64(ret))
+		return r.jitRegWalk(wb)
+	}
+	for _, ret := range rets {
+		if w, ok := walk(ret); !ok || w.e != e || w.st != e.code.CallAt(ret) {
+			t.Fatalf("continuation %#x of f's placed code: walked to %+v, %v", ret, w, ok)
+		}
+	}
+	s.dropReg(e.key, e)
+	if e.code != nil || e.self != 0 {
+		t.Fatalf("f's code dropped is still placed (id %d)", e.self)
+	}
+	// f compiled again, then g: the first takes the id given back.
+	run(`for (let k = 0; k < 60; k++) f(10); for (let k = 0; k < 60; k++) g(10)`)
+	if int(id) >= len(s.regSelves) || s.regSelves[id] == nil || s.regSelves[id] == e && e.code == nil {
+		t.Fatalf("id %d not taken again", id)
+	}
+	refused, found := 0, 0
+	for _, ret := range rets {
+		w, ok := walk(ret)
+		if !ok {
+			refused++
+			continue
+		}
+		now := s.regCodeAt(ret)
+		if now == nil || w.e != now || w.st != now.code.CallAt(ret) || w.st == nil {
+			t.Fatalf("continuation %#x of f's dropped code: walked to entry %p and call %p; placed there now %p", ret, w.e, w.st, now)
+		}
+		found++
+	}
+	t.Logf("id %d taken by %p; of %d continuations of the dropped code, %d refused, %d found in the code placed there now", id, s.regSelves[id], len(rets), refused, found)
+	// Wherever in the code that took the id a record's word points -- as
+	// a dropped code's continuation may, where code placed later begins
+	// where it began -- the walk finds a call only where one continues or
+	// has its lazy prefix, and that call.
+	now := s.regSelves[id]
+	calls := 0
+	for ret := now.code.Start(); now.code.Contains(ret); ret++ {
+		w, ok := walk(ret)
+		want := now.code.CallAt(ret)
+		if ok != (want != nil) || ok && (w.e != now || w.st != want) {
+			t.Fatalf("offset %#x of the code that took id %d: walked to entry %p and call %p (%v); its call there %p", ret-now.code.Start(), id, w.e, w.st, ok, want)
+		}
+		if ok {
+			calls++
+		}
+	}
+	if calls == 0 {
+		t.Errorf("the code that took id %d has no call the walk finds", id)
+	}
+}

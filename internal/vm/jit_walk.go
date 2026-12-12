@@ -6,7 +6,6 @@ import (
 	"slices"
 	"unsafe"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -35,7 +34,27 @@ func (s *jitState) regCodeAdd(e *jitRegEntry) {
 		return jitCmpAddr(x.code.Start(), at)
 	})
 	s.regCodes = slices.Insert(s.regCodes, i, e)
-	clear(s.walkMemo[:])
+	if s.regCodeBuckets == nil {
+		s.regCodeBuckets = map[uintptr][]*jitRegEntry{}
+	}
+	for b := at >> jitCodeBucket; b <= (at+uintptr(e.code.Len())-1)>>jitCodeBucket; b++ {
+		s.regCodeBuckets[b] = append(s.regCodeBuckets[b], e)
+	}
+}
+
+// jitCodeBucket is the bits of the address space a bucket of regCodeBuckets
+// spans: 4 KB.
+const jitCodeBucket = 12
+
+// regCodeAtFast is regCodeAt by the buckets (regCodeBuckets): the entry
+// whose placed code holds addr, of the few in addr's bucket, or nil.
+func (s *jitState) regCodeAtFast(addr uintptr) *jitRegEntry {
+	for _, e := range s.regCodeBuckets[addr>>jitCodeBucket] {
+		if e.code.Contains(addr) {
+			return e
+		}
+	}
+	return nil
 }
 
 // regCodeDrop takes e's code, about to close, from the codes placed.
@@ -49,26 +68,19 @@ func (s *jitState) regCodeDrop(e *jitRegEntry) {
 	})
 	if ok && s.regCodes[i] == e {
 		s.regCodes = slices.Delete(s.regCodes, i, i+1)
-		clear(s.walkMemo[:])
+		for b := at >> jitCodeBucket; b <= (at+uintptr(e.code.Len())-1)>>jitCodeBucket; b++ {
+			l := s.regCodeBuckets[b]
+			if k := slices.Index(l, e); k >= 0 {
+				l = slices.Delete(l, k, k+1)
+			}
+			if len(l) == 0 {
+				delete(s.regCodeBuckets, b)
+			} else {
+				s.regCodeBuckets[b] = l
+			}
+		}
 	}
 }
-
-// jitWalkMemo is a continuation jitRegWalk found the code and the call of
-// (jitState's walkMemo): its address, the entry whose code it is in, that
-// code, and the call's state. A frame record's continuation names the same
-// call of the same code for as long as that code is placed, so that a
-// walk that meets it again -- every call of Go a native callee makes that
-// reads the levels -- asks neither of the searches again.
-type jitWalkMemo struct {
-	ret  uintptr
-	e    *jitRegEntry
-	code *jit.SSACode
-	st   *abi.CallState
-}
-
-// jitWalkMemoSize is how many continuations jitRegWalk remembers, each at
-// the slot its address's bits past the instructions' alignment pick.
-const jitWalkMemoSize = 64
 
 // regCodeAt is the entry whose placed code holds addr, or nil.
 func (s *jitState) regCodeAt(addr uintptr) *jitRegEntry {
@@ -126,16 +138,22 @@ func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
 		return jitWalked{}, false
 	}
 	ret := uintptr(jitSlotWord(&r.stack[wb-2]))
-	m := &r.jit.walkMemo[(ret>>2)%jitWalkMemoSize]
-	e, st := m.e, m.st
-	if m.ret != ret || e == nil || e.code != m.code {
-		if e = r.jit.regCodeAt(ret); e == nil {
-			return jitWalked{}, false
+	// The code that holds the continuation, by its address's bucket, and
+	// the call's state by the marker laid before it (CallByMarker): no
+	// search, the marker's code its entry's.
+	e := r.jit.regCodeAtFast(ret)
+	var st *abi.CallState
+	if e != nil {
+		var id uint32
+		if id, st = e.code.CallByMarker(ret); id != uint32(e.self) {
+			st = nil
 		}
-		if st = e.code.CallAt(ret); st == nil {
-			return jitWalked{}, false
-		}
-		*m = jitWalkMemo{ret: ret, e: e, code: e.code, st: st}
+	}
+	if h := r.jitTest.markerCheck; h != nil {
+		h(r, ret, e, st)
+	}
+	if st == nil {
+		return jitWalked{}, false
 	}
 	call := &r.stack[wb-1]
 	return jitWalked{

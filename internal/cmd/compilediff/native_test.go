@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/binary"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // TestA64SameLayout pins when two arm64 codes' descriptions are compared:
@@ -124,5 +126,39 @@ func TestNativeStatics(t *testing.T) {
 	}
 	if why := differsARM64(arm64(0x811c9dc5), arm64(0x01000193), 8, 8); why == "" {
 		t.Error("two constants far apart compare the same")
+	}
+}
+
+// TestNativeCallMarkers has two builds' code compare the same where only
+// the code's id in a call marker differs (abi.CallMarker), and apart where
+// the marker names another call, on each architecture.
+func TestNativeCallMarkers(t *testing.T) {
+	t.Parallel()
+	for _, arch := range []string{"amd64", "arm64"} {
+		code := func(id, index uint32) []byte {
+			var b []byte
+			if arch == "arm64" {
+				b = binary.LittleEndian.AppendUint32(b, 0x14000003) // b over the marker
+			} else {
+				b = append(b, 0x90, 0x90, 0xEB, 0x08) // jmp over the marker
+			}
+			b = binary.LittleEndian.AppendUint64(b, abi.CallMarker(id, index))
+			if arch == "arm64" {
+				b = binary.LittleEndian.AppendUint32(b, 0xd503201f)
+			} else {
+				b = append(b, 0x90, 0x90, 0x90, 0x90)
+			}
+			return b
+		}
+		rec := func(id, index uint32) *nativeRecord {
+			b := code(id, index)
+			return &nativeRecord{Name: "f", Arch: map[string]string{"arm64": "arm64"}[arch], Text: len(b), Bytes: b, Data: []int{4}}
+		}
+		if why := differs(rec(3, 1), rec(9, 1)); why != "" {
+			t.Errorf("%s: the code's id alone: %s", arch, why)
+		}
+		if why := differs(rec(3, 1), rec(3, 2)); why == "" {
+			t.Errorf("%s: markers of two calls compare the same", arch)
+		}
 	}
 }

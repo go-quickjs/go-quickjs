@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // nativeRecord is what native compares of a line of v8bench's -jitcode.
@@ -25,6 +27,9 @@ type nativeRecord struct {
 	Listing      string
 	Spills       int
 	States       string
+	// Data are the offsets of the call markers among the instructions
+	// (mir.Code's Data).
+	Data []int
 }
 
 // compareNative compares two -jitheld runs' files compile by compile, and
@@ -186,18 +191,25 @@ func differs(p, q *nativeRecord) string {
 	if p.Name != q.Name || p.Line != q.Line || p.Script != q.Script || p.Arch != q.Arch {
 		return fmt.Sprintf("the other run compiled %s %s line %d: the runs did not compile the same", q.Arch, q.Name, q.Line)
 	}
+	if !slices.Equal(p.Data, q.Data) {
+		return "its call markers are laid elsewhere"
+	}
+	a, b, why := maskMarkers(p.Bytes, q.Bytes, p.Data, p.Arch)
+	if why != "" {
+		return why
+	}
 	if p.Arch == "arm64" {
 		// A different length, and every offset the description has, can
 		// be the addresses' doing (a64Parse): the descriptions are compared
 		// where each item is as long in both, whatever the code's length
 		// -- loads of different lengths can add up to the same.
-		if p.States != q.States && a64SameLayout(p.Bytes, q.Bytes, p.Text, q.Text) {
+		if p.States != q.States && a64SameLayout(a, b, p.Text, q.Text) {
 			return "what its calls and exits are described by differs"
 		}
 		if x, y := hexNumber.ReplaceAllString(p.Listing, "0x"), hexNumber.ReplaceAllString(q.Listing, "0x"); x != y {
 			return "the SSA listing or error differs"
 		}
-		return differsARM64(p.Bytes, q.Bytes, p.Text, q.Text)
+		return differsARM64(a, b, p.Text, q.Text)
 	}
 	switch {
 	case p.Text != q.Text:
@@ -212,7 +224,41 @@ func differs(p, q *nativeRecord) string {
 	if x, y := hexNumber.ReplaceAllString(p.Listing, "0x"), hexNumber.ReplaceAllString(q.Listing, "0x"); x != y {
 		return "the SSA listing differs"
 	}
-	return differsAMD64(p.Bytes, q.Bytes, p.Text)
+	return differsAMD64(a, b, p.Text)
+}
+
+// maskMarkers is a and b, two builds' code with their call markers at
+// offsets data (mir.Code's Data), with each marker made no-ops in both,
+// once each marker names the same call in both: the code's id a marker
+// holds is the runtime's, which numbers its codes as they come and go
+// (abi.CallMarker), and is compared as the binary's statics are, not at
+// all. The no-ops keep arm64's items whole (a64Parse).
+func maskMarkers(a, b []byte, data []int, arch string) ([]byte, []byte, string) {
+	if len(data) == 0 {
+		return a, b, ""
+	}
+	a, b = slices.Clone(a), slices.Clone(b)
+	for _, o := range data {
+		if o < 0 || o+abi.CallMarkerSize > len(a) || o+abi.CallMarkerSize > len(b) {
+			return nil, nil, fmt.Sprintf("a call marker at %d, past the code", o)
+		}
+		_, i := abi.CallMarkerOf(binary.LittleEndian.Uint64(a[o:]))
+		_, j := abi.CallMarkerOf(binary.LittleEndian.Uint64(b[o:]))
+		if i != j {
+			return nil, nil, fmt.Sprintf("the call marker at %d names call %d, against %d", o, i, j)
+		}
+		for _, c := range [][]byte{a[o : o+abi.CallMarkerSize], b[o : o+abi.CallMarkerSize]} {
+			if arch == "arm64" {
+				binary.LittleEndian.PutUint32(c, 0xd503201f)
+				binary.LittleEndian.PutUint32(c[4:], 0xd503201f)
+			} else {
+				for k := range c {
+					c[k] = 0x90
+				}
+			}
+		}
+	}
+	return a, b, ""
 }
 
 func isAddress(v uint64) bool { return v >= 1<<32 && v < 1<<47 }

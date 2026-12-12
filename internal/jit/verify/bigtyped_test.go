@@ -109,7 +109,7 @@ func compileBigTyped(t *testing.T, src string, p *ir.Program, f *ssa.Func, enc a
 		if err != nil {
 			t.Fatalf("%s, %s: %v", src, arch, err)
 		}
-		if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+		if err := checkCode(arch, mc); err != nil {
 			t.Fatalf("%s, %s: %v", src, arch, err)
 		}
 	}

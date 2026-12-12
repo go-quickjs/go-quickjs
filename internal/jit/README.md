@@ -6584,12 +6584,27 @@ handlers' address of the call in its register code; an optimized caller
 gives its operands' first (each call site's callWord, RBX on amd64, X19
 on arm64), its call being the state its continuation names. So the
 record names the caller's level whole: Go finds the code its
-continuation lies in among the codes placed (the VM's regCodes, sorted
-by address), the call's state by the continuation's offset there (jit's
-SSACode.CallAt: each call's state holds its continuation's offset, Cont,
-and its lazy prefix's, Lazy), and the caller's window and operands in
-the record's words (the VM's jitRegWalk), as a machine's return address
-and frame pointer name a caller's frame. Each native call has a lazy
+continuation lies in by the address's 4 KB bucket (the VM's
+regCodeBuckets, the few codes placed across each), the call's state by
+the call marker laid just before the continuation, and the caller's
+window and operands in the record's words (the VM's jitRegWalk), as a
+machine's return address and frame pointer name a caller's frame, with
+no search. The call marker (abi.CallMarker) is 8 bytes of data before
+each native call's continuation and before its lazy prefix: the code's
+id (the VM's jitRegEntry.self) and the call's index among the code's
+calls, which a jump before it passes over (amd64's jmp, arm64's b, with
+a nop before it where the data would not be 8-aligned) and which nothing
+executes, a native call being a jump. jit's SSACode.CallByMarker reads
+it and takes it only where the index names a call of the code whose
+Cont or Lazy is the address's offset; jitRegWalk takes it only where the
+id is the entry's own, so that an id a dropped code gave back and
+another took names no code but the one placed. mir.Code's Data lists
+the markers' offsets, which the encoder verifier, jitprof and
+compilediff native step over or compare apart (the id is the runtime's,
+numbered as codes come and go). The package's tests compare the bucket
+and the marker with the binary searches they replace (regCodeAt, and
+SSACode.CallAt over each call's Cont and Lazy), refusals included, at
+every walk (jitTestConfig's markerCheck). Each native call has a lazy
 prefix of its own, a jump to the code's lazy exit laid before it, where
 a deep call in tail position returns (tailReturn) and where Go sends a
 return into code made invalid (jitLazyFrames), so that a patched record

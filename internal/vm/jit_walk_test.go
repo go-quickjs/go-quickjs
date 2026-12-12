@@ -21,7 +21,7 @@ import (
 // the step's frame (gens), and the levels whose callers are no levels of
 // native calls of optimized code (apart).
 type jitWalkStats struct {
-	levels, walked, lazy, gens, apart, inlined, depths, partial int
+	levels, walked, lazy, gens, apart, inlined, depths, partial, closures int
 }
 
 func (a *jitWalkStats) add(b jitWalkStats) {
@@ -33,6 +33,7 @@ func (a *jitWalkStats) add(b jitWalkStats) {
 	a.inlined += b.inlined
 	a.depths += b.depths
 	a.partial += b.partial
+	a.closures += b.closures
 }
 
 // jitWalkCheck checks that each level of a native call the contexts hold
@@ -108,10 +109,12 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 // context i, if it is a run, by their frame records alone, from its top
 // -- its top view's, or the level whose words its context holds -- down to
 // its own: each one's caller the code its record's continuation lies in,
-// at the state that names; its window at its caller's frame's end; its
-// depth word (abi.LevelDepth) its caller's past the frames the call makes
-// and one level, its low bit clear; and the view Go has of it, where it
-// has one, the level's window, operands' first and code.
+// at the state that names; its window at its caller's frame's end, past
+// its caller's operands' first and not past the stack's top; its header's
+// closure (abi.LevelClosure) one of the function its code was compiled
+// from; its depth word (abi.LevelDepth) its caller's past the frames the
+// call makes and one level, its low bit clear; and the view Go has of it,
+// where it has one, the level's window, operands' first and code.
 func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
 	s := r.jit
 	run := s.ssaCtxs[i]
@@ -182,6 +185,22 @@ func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
 		}
 		if end := ci + w.e.frameEnd(); !gen && end != at {
 			return fmt.Errorf("run %d, level at %d (%s): window not at its caller's frame's end, %d", i, at, name, end)
+		}
+		if at <= ci || at > r.stackTop {
+			return fmt.Errorf("run %d, level at %d (%s): window not past its caller's operands' first %d and within the stack's top %d", i, at, name, ci, r.stackTop)
+		}
+		if si, ok := r.jitStackIndex(l.region); ok && !gen {
+			if p := jitStackHeader(r, unsafe.Pointer(&r.stack[si]), l.e.code.Frame(), abi.LevelClosure); p != nil {
+				cl := *(**closure)(unsafe.Pointer(p))
+				if cl == nil || cl.fn != fn {
+					got := "none"
+					if cl != nil {
+						got = cl.fn.Name
+					}
+					return fmt.Errorf("run %d, level at %d (%s): its header's closure is %s's", i, at, name, got)
+				}
+				n.closures++
+			}
 		}
 		if p, ok := depthWord(l.region, l.e); ok {
 			if q, ok := depthWord(w.stack, w.e); ok {
@@ -552,6 +571,9 @@ function run() { var s = 0; for (var k = 0; k < 200; k++) for (var v of g(10)) s
 				if all.walked != 0 && all.depths == 0 {
 					t.Errorf("no level's depth checked: %+v", at)
 				}
+				if all.walked != 0 && !tc.gens && all.closures == 0 {
+					t.Errorf("no level's header closure checked: %+v", at)
+				}
 				t.Logf("%+v", at)
 			})
 		})
@@ -659,15 +681,31 @@ func jitWalkBreakForTest(t *testing.T, r *Runtime, seen map[*jitRegEntry][]*abi.
 			return
 		}
 		fails := func(what string) {
+			// The searches and the marker see the break alike, but for the
+			// stale entry's id, which the marker's check would report
+			// (markerCheck): the walk's check is what is tested here.
+			check := r.jitTest.markerCheck
+			r.jitTest.markerCheck = nil
+			defer func() { r.jitTest.markerCheck = check }()
 			if _, err := jitWalkCheck(r); err == nil {
 				t.Errorf("%s: the check found no difference", what)
 			}
 		}
 		if !done[0] {
+			// An entry whose code is w.e's in the codes placed and their
+			// buckets (regCodeBuckets), with no id of its own.
 			stale := &jitRegEntry{key: w.e.key, code: w.e.code}
-			s.regCodes[at] = stale
+			swap := func(from, to *jitRegEntry) {
+				s.regCodes[at] = to
+				for b, l := range s.regCodeBuckets {
+					if k := slices.Index(l, from); k >= 0 {
+						s.regCodeBuckets[b][k] = to
+					}
+				}
+			}
+			swap(w.e, stale)
 			fails("a stale entry")
-			s.regCodes[at] = w.e
+			swap(stale, w.e)
 			done[0] = true
 		}
 		if !done[1] {

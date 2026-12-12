@@ -127,7 +127,7 @@ func TestMirForwardingCalls(t *testing.T) {
 							t.Fatalf("%s (%d), %s: %v", src, variant, arch, err)
 						}
 						code := mc.Bytes[:mc.Text]
-						if err := check(arch, code); err != nil {
+						if err := checkCode(arch, mc); err != nil {
 							t.Fatalf("%s (%d), %s: %v", src, variant, arch, err)
 						}
 						if native && !readsArgc(arch, code) {

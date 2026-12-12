@@ -35,14 +35,20 @@ func TestDecode(t *testing.T) {
 		arch string
 		code []byte
 		text int
+		data []int
 		want []inst
 	}{
-		{"", []byte{0x48, 0x89, 0xD8, 0xC3, 0}, 4, []inst{{0, 3, "mov rax, rbx"}, {3, 1, "ret"}}},
-		{"arm64", []byte{0xE0, 0x03, 0x01, 0xAA, 0xC0, 0x03, 0x5F, 0xD6, 0}, 8, []inst{{0, 4, "mov x0, x1"}, {4, 4, "ret"}}},
-		{"arm64", []byte{0xC0, 0x03, 0x5F}, 3, []inst{{off: 0}}},
-		{"arm64", []byte{0xFF, 0xFF, 0xFF, 0xFF}, 4, []inst{{off: 0}}},
+		{"", []byte{0x48, 0x89, 0xD8, 0xC3, 0}, 4, nil, []inst{{0, 3, "mov rax, rbx"}, {3, 1, "ret"}}},
+		{"arm64", []byte{0xE0, 0x03, 0x01, 0xAA, 0xC0, 0x03, 0x5F, 0xD6, 0}, 8, nil, []inst{{0, 4, "mov x0, x1"}, {4, 4, "ret"}}},
+		{"arm64", []byte{0xC0, 0x03, 0x5F}, 3, nil, []inst{{off: 0}}},
+		{"arm64", []byte{0xFF, 0xFF, 0xFF, 0xFF}, 4, nil, []inst{{off: 0}}},
+		// A call marker, data a jump passes over, listed as data.
+		{"", []byte{0xEB, 0x08, 7, 0, 0, 0, 2, 0, 0, 0, 0xC3}, 11, []int{2},
+			[]inst{{0, 2, "jmp .+0x8"}, {2, 8, ".quad 0x200000007 (call marker)"}, {10, 1, "ret"}}},
+		{"arm64", []byte{0x03, 0, 0, 0x14, 0x1f, 0x20, 0x03, 0xd5, 7, 0, 0, 0, 2, 0, 0, 0, 0xC0, 0x03, 0x5F, 0xD6}, 20, []int{8},
+			[]inst{{0, 4, "b .+0xc"}, {4, 4, "nop "}, {8, 8, ".quad 0x200000007 (call marker)"}, {16, 4, "ret"}}},
 	} {
-		c := &code{Arch: tc.arch, Bytes: tc.code, Text: tc.text}
+		c := &code{Arch: tc.arch, Bytes: tc.code, Text: tc.text, Data: tc.data}
 		got := decode(c)
 		if len(got) != len(tc.want) {
 			t.Fatalf("%s: %v, want %v", tc.arch, got, tc.want)

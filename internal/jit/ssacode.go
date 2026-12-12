@@ -3,6 +3,7 @@
 package jit
 
 import (
+	"encoding/binary"
 	"fmt"
 	"runtime"
 	"slices"
@@ -141,6 +142,10 @@ func (s *SSACode) Text() []byte { return s.code }
 // its account of a call in (abi.GoCallState's BigScore), which a test
 // reads.
 func (s *SSACode) GoCallStates() []*abi.GoCallState { return s.goCalls }
+
+// CallStates is the descriptions of the code's native calls, in the order
+// of the indexes their markers hold (abi.CallMarker), for tests.
+func (s *SSACode) CallStates() []*abi.CallState { return s.calls }
 
 // HasEntry reports whether the code can be entered at a slot IR PC.
 func (s *SSACode) HasEntry(pc int) bool {
@@ -305,6 +310,14 @@ func (s *SSACode) LazyExit() uintptr {
 	return uintptr(unsafe.Pointer(&s.code[s.lazy]))
 }
 
+// Len is the bytes of s's code, 0 for none.
+func (s *SSACode) Len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.code)
+}
+
 // Contains reports whether addr is in s's code, which is open: where a
 // native call in it returns to (abi.Context.ReturnTo) is, and in no other
 // code, though the function was compiled again since.
@@ -356,6 +369,28 @@ func (s *SSACode) CallAt(addr uintptr) *abi.CallState {
 		return nil
 	}
 	return s.calls[s.conts[k].i]
+}
+
+// CallByMarker is CallAt by the call marker the code laid just before addr
+// (abi.CallMarker): the code's id the marker holds, and the state of the
+// call whose continuation or lazy prefix addr is, read with no search;
+// nil where addr is neither, its marker names no call of s's, or the
+// call's offsets are not addr's.
+func (s *SSACode) CallByMarker(addr uintptr) (uint32, *abi.CallState) {
+	start := s.Start()
+	if start == 0 || addr < start+abi.CallMarkerSize || addr >= start+uintptr(len(s.code)) {
+		return 0, nil
+	}
+	off := addr - start
+	id, i := abi.CallMarkerOf(binary.LittleEndian.Uint64(s.code[off-abi.CallMarkerSize : off]))
+	if int(i) >= len(s.calls) {
+		return 0, nil
+	}
+	st := s.calls[i]
+	if uint32(off) != st.Cont && uint32(off) != st.Lazy {
+		return 0, nil
+	}
+	return id, st
 }
 
 // Footprint is the memory s holds, which its owner counts against its

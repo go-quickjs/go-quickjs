@@ -121,7 +121,7 @@ func TestMirLeafCalls(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
-					if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+					if err := checkCode(arch, mc); err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
 					for _, st := range mc.GoCalls {
@@ -232,7 +232,7 @@ func TestMirMathCalls(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
-					if err := check(arch, mc.Bytes[:mc.Text]); err != nil {
+					if err := checkCode(arch, mc); err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
 				}
