@@ -12355,6 +12355,13 @@ func (c *compiler) savingCall(stub bool) {
 	for i, r := range fprs {
 		c.a.LoadSD(amd64.XReg(r), c.kvr(), at+int32(len(gprs)+i)*vs+c.enc.NumOffset)
 	}
+	// The snapshot's number words and its link cleared: past the frame's
+	// end, no raw register word -- a double's bits, say -- is left for a
+	// later frame laid there to take for a value's.
+	c.a.Op(amd64.Xor, scratchA, scratchA, false)
+	for i := int32(0); i <= n; i++ {
+		c.a.Store(c.kvr(), at+i*vs+c.enc.NumOffset, scratchA)
+	}
 	c.a.Load(scratchA, regCtx, abi.OffGoSite)
 	c.a.JmpReg(scratchA)
 }
