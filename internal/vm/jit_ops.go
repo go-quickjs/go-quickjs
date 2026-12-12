@@ -596,6 +596,38 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 		}
 		*jitGoKept(ctx) = Undefined
 		return true
+	case bytecode.RGetLength:
+		if n != 1 {
+			return false
+		}
+		v := jitGoArg(ctx, 0)
+		if v.IsString() {
+			*jitGoKept(ctx) = Int(v.String().Len())
+			return true
+		}
+		if v.IsObject() {
+			o := v.Object()
+			if o.class == ClassArray {
+				*jitGoKept(ctx) = Uint32(o.arrayLength())
+				return true
+			}
+			if o.class == ClassObject {
+				if idx := o.findOwn(atomLength); idx >= 0 {
+					if p := (ownProp{o, idx}); p.flags()&propAccessor == 0 {
+						*jitGoKept(ctx) = p.value()
+						return true
+					}
+					return false
+				}
+			}
+			if r.jitMegaFilled(v, atomLength) {
+				if res, err := r.getValueProp(v, atomLength); err == nil {
+					*jitGoKept(ctx) = res
+					return true
+				}
+			}
+		}
+		return false
 	case bytecode.RCopyDataProps:
 		in.Op = bytecode.OpCopyDataProps
 	case bytecode.RArraySpread:

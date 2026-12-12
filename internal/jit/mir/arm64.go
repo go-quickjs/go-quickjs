@@ -2006,7 +2006,7 @@ func (c *a64Compiler) runCold(i int) {
 		guard := c.decodeA64Guard(v, it.l3, it.flags)
 		c.a.Bind(it.l0)
 		c.a.CmpImm(a64B, int64(c.enc.ClassTypedArray), false)
-		if v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
+		if v.Index == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
 			// Or an arguments object's, as amd64's.
 			args := c.a.NewLabel()
 			c.a.BCond(arm64.NE, args)
@@ -11945,6 +11945,13 @@ func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 	c.a.Bind(array)
 	c.reference(v, a, c.enc.Object, guard)
 	c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
+	if v.Index != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ObjectShape != 0 {
+		notObj := c.a.NewLabel()
+		c.a.CmpImm(a64B, int64(c.enc.ClassObject), false)
+		c.a.BCond(arm64.NE, notObj)
+		c.shapeLengthCases(v, done, guard)
+		c.a.Bind(notObj)
+	}
 	c.a.CmpImm(a64B, int64(c.enc.ClassArray), false)
 	typed := c.a.NewLabel()
 	c.a.BCond(arm64.NE, typed)
@@ -11972,6 +11979,10 @@ func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 func (c *a64Compiler) argumentsLength(v *ssa.Value, done arm64.Label, guard a64Guard) {
 	c.a.CmpImm(a64B, int64(c.enc.ClassArguments), false)
 	guard.jump(arm64.NE)
+	c.shapeLengthCases(v, done, guard)
+}
+
+func (c *a64Compiler) shapeLengthCases(v *ssa.Value, done arm64.Label, guard a64Guard) {
 	c.a.Load(a64A, a64C, c.enc.ObjectShape)
 	cases := v.IC.Cases
 	for i, cs := range cases {

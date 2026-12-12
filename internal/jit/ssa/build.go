@@ -1772,8 +1772,10 @@ type ArgumentsFeedback interface {
 // ArgumentsSite is an ArgumentsFeedback's answer for a length's read: the
 // shapes of arguments objects whose own length is their property at Index.
 type ArgumentsSite struct {
-	Shapes [2]uintptr
-	Index  int32
+	Shapes  [4]uintptr
+	Indices [4]int32
+	Index   int32
+	Object  bool
 }
 
 // argumentsRead is ArgumentsFeedback's answer at pc.
@@ -11553,12 +11555,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		n := gd.guard(OpLength, Float64, kind, operand(in.Left))
 		if site, ok := b.argumentsRead(pc); ok && kind == ir.GuardExit {
-			// An arguments object's too, its own property in the shapes the
-			// site met (ArgumentsFeedback): each had been a call of Go.
-			for _, s := range site.Shapes {
+			// An arguments object's or plain object's own length property in
+			// the shapes the site met (ArgumentsFeedback): each had been a
+			// call of Go.
+			for i, s := range site.Shapes {
 				if s != 0 {
-					b.f.cache(n).Cases = append(b.f.cache(n).Cases, PropertyCase{Shape: s, Index: site.Index})
+					idx := site.Index
+					if site.Object {
+						idx = site.Indices[i]
+					}
+					b.f.cache(n).Cases = append(b.f.cache(n).Cases, PropertyCase{Shape: s, Index: idx})
 				}
+			}
+			if site.Object {
+				n.Index = 1
 			}
 		}
 		b.assign(in.Dest, blk, boxF(n))

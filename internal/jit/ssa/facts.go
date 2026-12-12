@@ -2270,6 +2270,14 @@ func (k *factScratch) elementPlace(v *Value) int32 {
 		if kindAll&^k.notOf(x.ID)&^kindString == 0 {
 			return k.place(x.ID, 1, placeInfo{fixed: true})
 		}
+		if len(v.Cases()) != 0 {
+			// Or an arguments object's or a plain object's own length
+			// property, in the shapes of its cases (ArgumentsSite), which
+			// a property's write moves as well: by its shape's cell, which
+			// is no array's length class, and any write kills
+			// anyPropWriteClass.
+			return k.place(x.ID, 1, placeInfo{cls: k.lengthClass(k.group(x)), wide: fieldsClass, index: lengthsClass, all: anyPropWriteClass})
+		}
 		return k.place(x.ID, 1, placeInfo{cls: k.lengthClass(k.group(x)), wide: fieldsClass, index: lengthsClass, all: memoryClass})
 	}
 	x := root(v.Args[0])

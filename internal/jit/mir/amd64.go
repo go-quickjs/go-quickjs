@@ -1723,7 +1723,7 @@ func (c *compiler) runCold(i int) {
 		guard := c.decodeGuard(v, it.l3, it.flags)
 		c.a.Bind(it.l0)
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
-		if v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
+		if v.Index == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
 			// Or an arguments object's, where the site has met one
 			// (ssa.ArgumentsFeedback): its own data property in the shapes
 			// of its cases, a number.
@@ -13928,6 +13928,13 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 	c.a.Bind(array)
 	c.reference(v, a, c.enc.Object, guard)
 	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+	if v.Index != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ObjectShape != 0 {
+		notObj := c.a.NewLabel()
+		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassObject), false)
+		c.a.Jcc(amd64.CondNE, notObj)
+		c.shapeLengthCases(v, done, guard)
+		c.a.Bind(notObj)
+	}
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	typed := c.a.NewLabel()
 	c.a.Jcc(amd64.CondNE, typed)
@@ -13956,6 +13963,10 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 func (c *compiler) argumentsLength(v *ssa.Value, done amd64.Label, guard guardTo) {
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArguments), false)
 	guard.jump(amd64.CondNE)
+	c.shapeLengthCases(v, done, guard)
+}
+
+func (c *compiler) shapeLengthCases(v *ssa.Value, done amd64.Label, guard guardTo) {
 	c.a.Load(scratchA, scratchC, c.enc.ObjectShape)
 	cases := v.IC.Cases
 	for i, cs := range cases {

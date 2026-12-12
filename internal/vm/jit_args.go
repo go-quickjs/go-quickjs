@@ -552,20 +552,61 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 		return false
 	}
 	o := r.stack[wb+int(w.B())]
+	if !o.IsObject() {
+		return false
+	}
 	pc := int32(rpc) | jitArgsRead
-	if !o.IsObject() || o.Object().class != ClassArguments || slices.Contains(l.typedReads, pc) {
-		return false
+	obj := o.Object()
+	if obj.class == ClassArguments {
+		if slices.Contains(l.typedReads, pc) {
+			return false
+		}
+		shape := obj.shape
+		known := false
+		for _, t := range r.argsLayouts {
+			known = known || t != nil && t.shape == shape && jitArgsLengthAt(shape) >= 0
+		}
+		if !known {
+			return false
+		}
+		l.typedReads = append(l.typedReads, pc)
+		return true
 	}
-	shape := o.Object().shape
-	known := false
-	for _, t := range r.argsLayouts {
-		known = known || t != nil && t.shape == shape && jitArgsLengthAt(shape) >= 0
+	if obj.class == ClassObject {
+		// If already marked for ClassArguments (no poly site at rpc), fall back
+		// to generic rather than mixing arguments and ClassObject shapes.
+		hasArg := slices.Contains(l.typedReads, pc)
+		existing := jitPolyAt(l.poly, rpc)
+		if hasArg && (existing == nil || len(existing.cases) == 0) {
+			return false
+		}
+		sh := obj.cacheShape()
+		if sh == nil {
+			return false
+		}
+		idx := obj.findOwn(atomLength)
+		if idx < 0 || idx >= sh.n || int(idx) >= int(obj.valn) ||
+			sh.keys[idx].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 ||
+			!(ownProp{obj, idx}).value().IsNumber() {
+			return false
+		}
+		p := jitPolySiteAt(l, rpc)
+		for _, cs := range p.cases {
+			if cs.shape == sh {
+				return false
+			}
+		}
+		if len(p.cases) >= 4 {
+			return false
+		}
+		remember(sh)
+		p.cases = append(p.cases, propCache{shape: sh, idx: idx})
+		if !hasArg {
+			l.typedReads = append(l.typedReads, pc)
+		}
+		return true
 	}
-	if !known {
-		return false
-	}
-	l.typedReads = append(l.typedReads, pc)
-	return true
+	return false
 }
 
 // jitArgsLengthAt is where an arguments object of shape s has its length,
@@ -610,7 +651,8 @@ func (f *jitRegFeedback) ArgumentsRead(pc int) (ssa.ArgumentsSite, bool) {
 // realm's arguments objects, unmapped and mapped, that have it where the
 // first has (jitArgsLengthAt), kept with the code.
 func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
-	if l := f.fb.e; l == nil || !slices.Contains(l.typedReads, int32(rpc)|jitArgsRead) {
+	l := f.fb.e
+	if l == nil || !slices.Contains(l.typedReads, int32(rpc)|jitArgsRead) {
 		return ssa.ArgumentsSite{}, false
 	}
 	if f.rc.Code[rpc].Op() != bytecode.RGetLength {
@@ -618,6 +660,18 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 	}
 	var site ssa.ArgumentsSite
 	k := f.fb.keep()
+	if p := jitPolyAt(l.poly, rpc); p != nil && len(p.cases) != 0 {
+		for i, cs := range p.cases {
+			if i >= len(site.Shapes) || cs.shape == nil {
+				break
+			}
+			k.shapes = append(k.shapes, cs.shape)
+			site.Shapes[i] = uintptr(unsafe.Pointer(cs.shape))
+			site.Indices[i] = cs.idx
+		}
+		site.Object = true
+		return site, site.Shapes != [4]uintptr{}
+	}
 	for i, t := range f.fb.r.argsLayouts {
 		if t == nil || jitArgsLengthAt(t.shape) < 0 {
 			continue
@@ -628,5 +682,5 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 		k.shapes = append(k.shapes, t.shape)
 		site.Shapes[i] = uintptr(unsafe.Pointer(t.shape))
 	}
-	return site, site.Shapes != [2]uintptr{}
+	return site, site.Shapes != [4]uintptr{}
 }
