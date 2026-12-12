@@ -2227,6 +2227,10 @@ type jitState struct {
 	// viewlessCalls counts the calls of Go native callees made that Go made
 	// from the run's context, with no view (jitRegGoCallFromRun).
 	viewlessCalls uint64
+	// takesOwnByRecords counts the takes of a level the handlers' bridge
+	// entered whose context held a native callee's words, its own found by
+	// the frame records (jitBridgeOwn), no view made.
+	takesOwnByRecords uint64
 	// resumedTops counts the native calls whose callee, the top of its
 	// run's native calls past the run's own callee, Go finished alone, its
 	// caller gone on in the run's native code, which the levels below it

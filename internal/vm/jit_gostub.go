@@ -70,13 +70,6 @@ func (r *Runtime) jitStubMarking() bool {
 // entered. It returns the context the call goes on in: for a routine's
 // call (st not nil) whose take made one, the top level's view.
 func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context {
-	if r.jit.bridged != 0 && st != nil && ctx.ViewOf == nil {
-		// A routine's call (jitStubCall) where levels the handlers' bridge
-		// entered are to be taken: the take reads the top level's view,
-		// which, with the views it leaves, stands until the call ends
-		// (jitStubDone's jitViewBack) -- the call goes on in it.
-		ctx = r.jitTopView(ctx)
-	}
 	if r.jit.bridged != 0 {
 		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
 		r.jitBridgeTakeAll(ctx)
