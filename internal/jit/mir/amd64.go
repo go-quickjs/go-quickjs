@@ -10513,7 +10513,7 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		// Where the interpreter's frame has its operands, past every
 		// register (recordsToGo), for an exit to Go.
 		base, past := regStack, int32(0)
-		if then == nil && c.f.ParamsOnly && !c.f.GenEntry {
+		if then == nil && (c.f.ParamsOnly || c.f.FrameArgs) && !c.f.GenEntry {
 			base, past = regLocals, int32(c.f.FrameLocals+c.f.Scratch)
 		}
 		c.a.MovRR(scratchC, base)
@@ -10869,7 +10869,7 @@ func (c *compiler) record(kind, pc, depth, site uint64, then *amd64.Label) {
 // moves it again before each write. A generator's code, whose registers
 // are its values, keeps its own.
 func (c *compiler) recordsToGo() {
-	if !c.f.ParamsOnly || c.f.GenEntry || c.f.Params >= c.f.FrameLocals {
+	if c.f.GenEntry || !c.f.FrameArgs && (!c.f.ParamsOnly || c.f.Params >= c.f.FrameLocals) {
 		return
 	}
 	skip := c.a.NewLabel()

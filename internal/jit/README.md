@@ -3994,7 +3994,16 @@ writes the operands where the interpreter's frame has them, past every
 register (`jit.ApplyExit`'s `dstStack`), as does an exit whose code writes
 the frame itself, with no description for Go, its operands and its inlined
 calls' frames (`recordsToGo`), and Go then makes the frame one with every
-register (the VM's `jitRegExpanded`), the stack's top past them all; Go's
+register (the VM's `jitRegExpanded`), the stack's top past them all. A
+frame of code that keeps its arguments, entered natively, has its argument
+area between its registers and its operands, as many slots as the call
+gave arguments (mir's `argsEntry`), so its operands are found anywhere
+from no slot to `abi.MaxGoArgs` slots past them; such an exit, and one
+from frames inlined in it, writes them past every register too -- not
+the inlined frames' windows over the caller's live registers
+(`dstStack`, `recordsToGo` and its inlined first frame on both
+architectures). A generator's frame is
+never compact. Go's
 resumption of such a
 level mid-call keeps its layout (`jitRegContextFor`). A call of Go that
 runs a register instruction whole on the frame runs it on a scratch window

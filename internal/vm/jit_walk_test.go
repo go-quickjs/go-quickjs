@@ -133,8 +133,10 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 		return nil
 	}
 	var l jitScanLevel
+	topCtx := run
 	if k := r.jitViewsTop(i); k > i {
 		v := s.ssaCtxs[k]
+		topCtx = v
 		l = jitScanLevel{region: uintptr(jitLevelOf(v).Stack()), window: uintptr(jitLevelOf(v).Locals()), e: r.jitRegCodeNamed(v)}
 	} else {
 		l = jitScanLevel{region: uintptr(jitLevelOf(run).Stack()), window: uintptr(jitLevelOf(run).Locals())}
@@ -142,9 +144,17 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 			l.e = s.regSelves[id]
 		}
 	}
-	depthWord := func(stack uintptr, e *jitRegEntry) (uint64, bool) {
+	depthWord := func(stack uintptr, e *jitRegEntry, ctx *abi.Context) (uint64, bool) {
+		if e == nil || e.code == nil || e.key.Value() == nil || e.key.Value().Generator {
+			return 0, false
+		}
+		if ctx != nil && jitLevelOf(ctx).Code()&abi.CodeKept != 0 && jitExpanded(ctx, e.code.Frame()) {
+			if p := jitHeaderIn(ctx, e.code.Frame(), abi.LevelDepth); p != nil {
+				return *p, true
+			}
+		}
 		si, ok := r.jitStackIndex(stack)
-		if !ok || e == nil || e.code == nil || e.key.Value() == nil || e.key.Value().Generator {
+		if !ok {
 			return 0, false
 		}
 		if core := si + e.frameEnd() - 3; core >= 0 && core < len(r.stack) {
@@ -152,7 +162,11 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 		}
 		return 0, false
 	}
-	for range limit {
+	for step := range limit {
+		curCtx := (*abi.Context)(nil)
+		if step == 0 {
+			curCtx = topCtx
+		}
 		if l.window == root || l.e == nil || l.e.code == nil {
 			return nil
 		}
@@ -198,7 +212,13 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 			return fmt.Errorf("run %d, level at %d (%s): window not past its caller's operands' first %d and within the stack's top %d", i, at, name, ci, r.stackTop)
 		}
 		if si, ok := r.jitStackIndex(l.region); ok && !gen {
-			if p := jitStackHeader(r, unsafe.Pointer(&r.stack[si]), l.e.code.Frame(), abi.LevelClosure); p != nil {
+			var p *uint64
+			if curCtx != nil && jitLevelOf(curCtx).Code()&abi.CodeKept != 0 && jitExpanded(curCtx, l.e.code.Frame()) {
+				p = jitHeaderIn(curCtx, l.e.code.Frame(), abi.LevelClosure)
+			} else {
+				p = jitStackHeader(r, unsafe.Pointer(&r.stack[si]), l.e.code.Frame(), abi.LevelClosure)
+			}
+			if p != nil {
 				cl := *(**closure)(unsafe.Pointer(p))
 				if cl == nil || cl.fn != fn {
 					got := "none"
@@ -210,8 +230,8 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 				n.closures++
 			}
 		}
-		if p, ok := depthWord(l.region, l.e); ok {
-			if q, ok := depthWord(w.stack, w.e); ok {
+		if p, ok := depthWord(l.region, l.e, curCtx); ok {
+			if q, ok := depthWord(w.stack, w.e, nil); ok {
 				n.depths++
 				loop := uint64(0)
 				if w.st.InlineN == 0 {

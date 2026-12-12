@@ -248,8 +248,21 @@ func recordAt(st *abi.CallState) (int32, bool) {
 // none of its; a frame Go entered has every register, its operands where
 // the interpreter's are already.
 func dstStack(d *abi.ExitFrame, locals, stack unsafe.Pointer) unsafe.Pointer {
+	if d.Header[abi.LevelGenObject] >= 0 {
+		return stack
+	}
 	size := uintptr(d.Enc.ValueSize)
-	if d.CallRegs < d.FrameLocals && uintptr(stack) == uintptr(locals)+uintptr(d.CallRegs+d.Scratch)*size {
+	base := uintptr(locals) + uintptr(d.CallRegs+d.Scratch)*size
+	if d.Header[abi.LevelArgc] >= 0 {
+		// A FrameArgs frame entered natively lays 0..MaxGoArgs argument
+		// slots between CallRegs and stack (mir's argsEntry); Go's
+		// expanded frame places operands at FrameLocals+Scratch.
+		if uintptr(stack) >= base && uintptr(stack) <= base+uintptr(abi.MaxGoArgs)*size && (uintptr(stack)-base)%size == 0 {
+			return unsafe.Add(locals, int(uintptr(d.FrameLocals+d.Scratch)*size))
+		}
+		return stack
+	}
+	if d.CallRegs < d.FrameLocals && uintptr(stack) == base {
 		return unsafe.Add(locals, int(uintptr(d.FrameLocals+d.Scratch)*size))
 	}
 	return stack

@@ -464,3 +464,91 @@ func TestJITForwardRootSurvivesFrameArgsCallee(t *testing.T) {
 		})
 	}
 }
+
+// Regression test: a natively-entered FrameArgs function called with argc >= 1
+// lays its argument area between CallRegs and Stack. When it deoptimizes inside
+// an inlined callee (e.g. UglifyJS AST_Lambda.prototype.init_scope_vars calling
+// this.def_variable(new AST_SymbolFunarg({...}))), dstStack must still expand
+// the inlined frame's destination past FrameLocals rather than writing the
+// inlined callee's window over the caller's live registers (such as the method
+// value held across the inlined constructor).
+func TestJITFrameArgsInlinedDeopt(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	function Sym(opts) {
+		this.name = opts.name;
+		this.start = opts.start;
+		this.end = opts.end;
+		this.extra = opts.extra;
+	}
+	function Base() {}
+	Base.prototype.init = function(parent) {
+		this.parent = parent;
+		this.seen = 0;
+	};
+	Base.prototype.def = function(sym) {
+		this.seen += sym.start + sym.end;
+		return sym.name + ":" + this.seen + ":" + this.parent;
+	};
+	function Lambda(start, end) {
+		this.start = start;
+		this.end = end;
+	}
+	Lambda.prototype = Object.create(Base.prototype);
+	Lambda.prototype.init = function() {
+		Base.prototype.init.apply(this, arguments);
+		this.usesArgs = false;
+		var d = this.def(new Sym({ name: "arguments", start: this.start, end: this.end }));
+		// The arguments read again past the inlined construction, where an
+		// exit inside it has moved the frame.
+		return d + ":" + arguments.length + ":" + arguments[0];
+	};
+	function drive(node, parent, n) {
+		var out = "";
+		for (var i = 0; i < n; i++) {
+			out = node.init(parent + i);
+		}
+		return out;
+	}
+	var lam1 = new Lambda(1, 2);
+	var lam2 = new Lambda(3, 4);
+	// Give lam2 a different shape so reading inside inlined Sym or init deopts.
+	lam2.alt = 1;
+	function triggerPolySym() {
+		// Prime Sym with a second shape so inlined Sym's read deopts on exit.
+		var o = { name: "x", start: 10, end: 20, extra: 30 };
+		return new Sym(o).extra;
+	}
+	`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, src)
+			// Warm Base.prototype.init, Sym, Lambda.prototype.init, and drive so
+			// Lambda.prototype.init is entered natively with argc=1 and inlines Sym.
+			both.agree(t, "drive(lam1, 10, 800)")
+			guards := both.jit.RegNativeStats().Guards
+			// Now add a getter/property on Object.prototype or pass a new shape to
+			// force deopt inside the inlined Sym constructor while this.def is live.
+			both.agree(t, `(function() {
+				Object.defineProperty(Object.prototype, "extra", {
+					configurable: true,
+					get: function() { return 7; }
+				});
+				var res = drive(lam2, 100, 50);
+				delete Object.prototype.extra;
+				return res;
+			})()`)
+			if both.jit.RegNativeStats().Guards == guards {
+				t.Errorf("no guard failed in the native code once Object.prototype had a getter")
+			}
+			both.agree(t, "triggerPolySym()", "drive(lam1, 200, 100)")
+		})
+	}
+}

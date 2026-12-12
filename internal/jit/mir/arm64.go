@@ -1039,7 +1039,7 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 		// (abi.Context's ExitInlines). The operands' first: where the
 		// interpreter's frame has them for an exit to Go (recordsToGo).
 		base, past := a64Stack, int64(0)
-		if then == nil && c.f.ParamsOnly && !c.f.GenEntry {
+		if then == nil && (c.f.ParamsOnly || c.f.FrameArgs) && !c.f.GenEntry {
 			base, past = a64Locals, int64(c.f.FrameLocals+c.f.Scratch)
 		}
 		c.a.Load(a64C, a64Ctx, abi.OffStackBase)
@@ -1327,7 +1327,7 @@ func (c *a64Compiler) record(kind, pc, depth, site uint64, then *arm64.Label) {
 // context (abi.Context's RecordAt), since storeRef keeps neither.
 // recordsToGo is amd64's.
 func (c *a64Compiler) recordsToGo() {
-	if !c.f.ParamsOnly || c.f.GenEntry || c.f.Params >= c.f.FrameLocals {
+	if c.f.GenEntry || !c.f.FrameArgs && (!c.f.ParamsOnly || c.f.Params >= c.f.FrameLocals) {
 		return
 	}
 	skip := c.a.NewLabel()
