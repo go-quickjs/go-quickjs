@@ -4490,20 +4490,20 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		return false
 	}
 	// Its caller's call, from its frame record. For a direct callee of the
-	// root run (k == 1), check the root code's own marker directly before
-	// falling back to jitRegWalk (which queries arena.CodeWord).
+	// root run (k == 1), check the root code's own marker directly using
+	// l.back (already read by jitRegRunTopAt) before falling back to
+	// jitRegWalk (which queries arena.CodeWord).
 	var we *jitRegEntry
 	var wst *abi.CallState
 	var wwin, wstk uintptr
 	var ok bool
-	if k == 1 && wb >= 2 && wb <= len(r.stack) {
-		ret := uintptr(jitSlotWord(&r.stack[wb-2]))
-		if st, id := rr.e.code.CallMarkedAt(ret); st != nil && id == rr.e.self {
+	if k == 1 {
+		if st, id := rr.e.code.CallMarkedAt(l.back); st != nil && id == rr.e.self {
 			call := &r.stack[wb-1]
 			we, wst, wwin, wstk, ok = rr.e, st, uintptr(call.ref), uintptr(jitSlotWord(call)), true
 			if h := r.jitTest.markerCheck; h != nil {
 				// The test's check of what the walk would have found.
-				h(r, ret, we, wst)
+				h(r, l.back, we, wst)
 			}
 		}
 	}
@@ -4527,16 +4527,19 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		return false
 	}
 	var wi int
-	if wwin == rootWin && uint(vr.stack) < uint(len(r.stack)) && wstk == uintptr(unsafe.Pointer(&r.stack[vr.stack])) {
-		wi = vr.stack
-	} else if wi, ok = r.jitStackIndex(wstk); !ok {
-		return false
-	}
-	cstack := unsafe.Pointer(&r.stack[wi])
 	var caller *regCode
+	callerAt := 0
 	if wwin == rootWin {
+		if uint(vr.stack) < uint(len(r.stack)) && wstk == uintptr(unsafe.Pointer(&r.stack[vr.stack])) {
+			wi = vr.stack
+		} else if wi, ok = r.jitStackIndex(wstk); !ok {
+			return false
+		}
 		caller = rr.c
 	} else {
+		if wi, ok = r.jitStackIndex(wstk); !ok {
+			return false
+		}
 		slot := we.code.Frame().Header[abi.LevelClosure]
 		if slot < 0 || uint(wi+int(slot)) >= uint(len(r.stack)) {
 			return false
@@ -4546,8 +4549,23 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 			return false
 		}
 		caller = ccl.reg
+		if slot := we.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
+			if dw := jitSlotWord(&r.stack[wi+int(slot)]); dw&1 == 0 {
+				callerAt = int(abi.LevelIndexOf(dw))
+			} else {
+				callerAt = -1
+			}
+		} else {
+			callerAt = -1
+		}
 	}
-	caller, at := r.jitRegCallSiteOf(wst, wstk, caller)
+	cstack := unsafe.Pointer(&r.stack[wi])
+	var at int
+	if wst.InlineN == 0 {
+		at = int(wst.PC)
+	} else {
+		caller, at = r.jitRegCallSiteOf(wst, wstk, caller)
+	}
 	if caller == nil || at >= len(caller.rc.Code) {
 		return false
 	}
@@ -4563,18 +4581,6 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 	// jitInLoopBelow reads it: the caller's index in the run one less than
 	// its own, and a loop's header word in the caller's header.
 	loop := uint64(0)
-	callerAt := 0
-	if wwin != rootWin {
-		if slot := we.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
-			if dw := jitSlotWord(&r.stack[wi+int(slot)]); dw&1 == 0 {
-				callerAt = int(abi.LevelIndexOf(dw))
-			} else {
-				callerAt = -1
-			}
-		} else {
-			callerAt = -1
-		}
-	}
 	if callerAt == k-1 {
 		if slot := we.code.Frame().Header[abi.LevelLoop]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
 			loop = jitSlotWord(&r.stack[wi+int(slot)])
@@ -4607,7 +4613,9 @@ func (r *Runtime) jitRegRunTop(run *abi.Context, root int, l *jitRegLevel) (uint
 // (jitRunWindow), which its caller found.
 func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l *jitRegLevel) (uint64, bool) {
 	s := r.jit
-	if uintptr(jitLevelOf(run).Locals()) == rootWin || jitLevelOf(run).Locals() == nil {
+	lv := jitLevelOf(run)
+	win := uintptr(lv.Locals())
+	if win == rootWin || win == 0 {
 		return 0, false
 	}
 	id := run.CodeID()
@@ -4618,19 +4626,32 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 	if e == nil || e.code == nil || e.p == nil {
 		return 0, false
 	}
-	wb, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Locals()))
-	if !ok || wb < 2 {
+	stackLen := len(r.stack)
+	if stackLen == 0 {
+		return 0, false
+	}
+	const vs = unsafe.Sizeof(Value{})
+	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
+	limit := uintptr(stackLen) * vs
+	winOff := win - base
+	if win < base || winOff >= limit || winOff%vs != 0 {
+		return 0, false
+	}
+	wb := int(winOff / vs)
+	if wb < 2 {
 		return 0, false
 	}
 	// No context yet: its header read in its frame, not in a context's
 	// copy (jitLevelHeader), from its operands' first found once.
 	f := e.code.Frame()
-	si, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Stack()))
-	if f == nil || !ok {
+	stk := uintptr(lv.Stack())
+	stkOff := stk - base
+	if f == nil || stk < base || stkOff >= limit || stkOff%vs != 0 {
 		return 0, false
 	}
+	si := int(stkOff / vs)
 	cSlot, dSlot := f.Header[abi.LevelClosure], f.Header[abi.LevelDepth]
-	if cSlot < 0 || dSlot < 0 || uint(si+int(cSlot)) >= uint(len(r.stack)) || uint(si+int(dSlot)) >= uint(len(r.stack)) {
+	if cSlot < 0 || dSlot < 0 || uint(si+int(cSlot)) >= uint(stackLen) || uint(si+int(dSlot)) >= uint(stackLen) {
 		return 0, false
 	}
 	cl := (*closure)(r.stack[si+int(cSlot)].ref)
@@ -4651,8 +4672,8 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 	l.wb = wb
 	l.back = uintptr(jitSlotWord(&r.stack[wb-2]))
 	l.base = uint64(wb)
-	l.window = uintptr(jitLevelOf(run).Locals())
-	l.stack = uintptr(jitLevelOf(run).Stack())
+	l.window = win
+	l.stack = stk
 	l.records = true
 	l.cl = cl
 	l.c = cl.reg
@@ -4663,7 +4684,16 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 // level whose operands' first is stack, found its callee to be
 // (jit.CalledFunctionOf), where that callee runs closure cl, or nil.
 func jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *closure) *Object {
-	if fp := jit.CalledFunctionOf(st, stack); fp != nil {
+	if st == nil || len(st.Callees) == 0 {
+		return nil
+	}
+	var fp unsafe.Pointer
+	if !st.Which && st.Callees[0] != 0 {
+		fp = *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[0]))
+	} else {
+		fp = jit.CalledFunctionOf(st, stack)
+	}
+	if fp != nil {
 		if o := (*Object)(fp); o.fn() != nil && o.fn().closure == cl {
 			return o
 		}

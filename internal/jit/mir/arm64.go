@@ -3626,28 +3626,35 @@ func (c *a64Compiler) propStore(v *ssa.Value, guard a64Guard) {
 		}
 	}
 	x := v.Args[1]
-	var w arm64.Reg
-	if remat(x) {
-		c.materialize(x, a64A)
-		w = a64A
+	noRef := x.Shadow == nil && c.origin.At(x) < 0
+	hasAdd := v.Add() != nil || len(v.Adds()) != 0
+	if noRef {
+		if hasAdd {
+			// addAlong reads a64F1 for the value's pointer word (nil).
+			c.a.FMovToF(a64F1, arm64.ZR)
+		}
 	} else {
-		w = c.gpr(x, a64A)
-	}
-	// As amd64's: a number has none.
-	number, have := c.a.NewLabel(), c.a.NewLabel()
-	if x.Shadow != nil || c.origin.At(x) >= 0 {
+		var w arm64.Reg
+		if remat(x) {
+			c.materialize(x, a64A)
+			w = a64A
+		} else {
+			w = c.gpr(x, a64A)
+		}
+		// As amd64's: a number has none.
+		number, have := c.a.NewLabel(), c.a.NewLabel()
 		c.movImm(a64B, abi.NumberLimit)
 		c.a.Cmp(w, a64B, true)
 		c.a.BCond(arm64.LO, number)
+		c.pointerWord(x, w)
+		c.a.B(have)
+		c.a.Bind(number)
+		c.movImm(a64B, 0)
+		c.a.Bind(have)
+		c.a.FMovToF(a64F1, a64B)
 	}
-	c.pointerWord(x, w)
-	c.a.B(have)
-	c.a.Bind(number)
-	c.movImm(a64B, 0)
-	c.a.Bind(have)
-	c.a.FMovToF(a64F1, a64B)
 	added := c.a.NewLabel()
-	if v.Add() != nil || len(v.Adds()) != 0 {
+	if hasAdd {
 		// As amd64's: along each transition the site met.
 		adds := v.Adds()
 		if v.Add() != nil {
@@ -3711,18 +3718,32 @@ func (c *a64Compiler) propStore(v *ssa.Value, guard a64Guard) {
 		c.a.Bind(other)
 	}
 	scalar, viaGo, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.a.FMovFromF(a64C, a64F1)
-	c.a.Load(a64B, a64A, c.enc.RefOffset)
-	c.a.Op(arm64.Orr, a64B, a64B, a64C, true)
-	c.a.Cbz(a64B, scalar, true)
+	if noRef {
+		c.a.Load(a64B, a64A, c.enc.RefOffset)
+		c.a.Cbz(a64B, scalar, true)
+		c.a.MovRR(a64C, arm64.ZR)
+	} else {
+		c.a.FMovFromF(a64C, a64F1)
+		c.a.Load(a64B, a64A, c.enc.RefOffset)
+		c.a.Op(arm64.Orr, a64B, a64B, a64C, true)
+		c.a.Cbz(a64B, scalar, true)
+	}
 	// As amd64's: while the collector marks, with Go's write barrier.
 	c.a.FMovToF(a64F0, c.gpr(x, a64B))
 	c.movImm(a64B, c.enc.WriteBarrier)
 	c.a.LoadU8(a64B, a64B, 0)
 	c.a.Cbnz(a64B, viaGo, false)
 	c.a.Bind(scalar)
-	c.a.Store(a64A, c.enc.NumOffset, c.gpr(x, a64B))
-	c.a.Store(a64A, c.enc.RefOffset, a64C)
+	if noRef && c.enc.NumOffset == 0 && c.enc.RefOffset == 8 {
+		c.a.StorePair(a64A, 0, c.gpr(x, a64B), arm64.ZR)
+	} else {
+		c.a.Store(a64A, c.enc.NumOffset, c.gpr(x, a64B))
+		if noRef {
+			c.a.Store(a64A, c.enc.RefOffset, arm64.ZR)
+		} else {
+			c.a.Store(a64A, c.enc.RefOffset, a64C)
+		}
+	}
 	c.a.Bind(done)
 	c.a.Bind(added)
 	if v.Type == ssa.Bool {
@@ -13244,8 +13265,11 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 	if !untyped {
 		c.typedArray(v.Args[0], typed)
 	}
-	c.elemStoreWords(x)
-	c.a.MovRR(a64D, a64B)
+	noRef := x.Shadow == nil && c.origin.At(x) < 0
+	if !noRef {
+		c.elemStoreWords(x)
+		c.a.MovRR(a64D, a64B)
+	}
 	c.index(v.Args[1], fail)
 	found := c.a.NewLabel()
 	if fresh {
@@ -13256,18 +13280,32 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 	c.a.Bind(found)
 	c.cellChecks(v.Args[3:], stub)
 	scalar, viaGo := c.a.NewLabel(), c.a.NewLabel()
-	c.a.MovRR(a64C, a64D)
-	c.a.Load(a64B, a64A, c.enc.RefOffset)
-	c.a.Op(arm64.Orr, a64B, a64B, a64C, true)
-	c.a.Cbz(a64B, scalar, true)
+	if noRef {
+		c.a.Load(a64B, a64A, c.enc.RefOffset)
+		c.a.Cbz(a64B, scalar, true)
+		c.a.MovRR(a64C, arm64.ZR)
+	} else {
+		c.a.MovRR(a64C, a64D)
+		c.a.Load(a64B, a64A, c.enc.RefOffset)
+		c.a.Op(arm64.Orr, a64B, a64B, a64C, true)
+		c.a.Cbz(a64B, scalar, true)
+	}
 	// As amd64's: while the collector marks, with Go's write barrier.
 	c.a.FMovToF(a64F0, c.gpr(x, a64B))
 	c.movImm(a64B, c.enc.WriteBarrier)
 	c.a.LoadU8(a64B, a64B, 0)
 	c.a.Cbnz(a64B, viaGo, false)
 	c.a.Bind(scalar)
-	c.a.Store(a64A, c.enc.NumOffset, c.gpr(x, a64B))
-	c.a.Store(a64A, c.enc.RefOffset, a64C)
+	if noRef && c.enc.NumOffset == 0 && c.enc.RefOffset == 8 {
+		c.a.StorePair(a64A, 0, c.gpr(x, a64B), arm64.ZR)
+	} else {
+		c.a.Store(a64A, c.enc.NumOffset, c.gpr(x, a64B))
+		if noRef {
+			c.a.Store(a64A, c.enc.RefOffset, arm64.ZR)
+		} else {
+			c.a.Store(a64A, c.enc.RefOffset, a64C)
+		}
+	}
 	c.a.Bind(done)
 	if !untyped {
 		c.addCold(a64Cold{kind: a64ColdElemStoreTyped, l0: typed, l1: done, l2: slow, v: v})

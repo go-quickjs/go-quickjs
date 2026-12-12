@@ -12179,28 +12179,35 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 		}
 	}
 	x := v.Args[1]
-	var w amd64.Reg
-	if remat(x) {
-		c.materialize(x, scratchA)
-		w = scratchA
+	noRef := x.Shadow == nil && c.origin.At(x) < 0
+	hasAdd := v.Add() != nil || len(v.Adds()) != 0
+	if noRef {
+		if hasAdd {
+			// addAlong reads xScratch1 for the value's pointer word (nil).
+			c.a.SSEOp(amd64.XorPD, xScratch1, xScratch1)
+		}
 	} else {
-		w = c.gpr(x, scratchA)
-	}
-	// A number, the usual value, has none, which a compare says; anything
-	// else's is read where it came from.
-	number, have := c.a.NewLabel(), c.a.NewLabel()
-	if x.Shadow != nil || c.origin.At(x) >= 0 {
+		var w amd64.Reg
+		if remat(x) {
+			c.materialize(x, scratchA)
+			w = scratchA
+		} else {
+			w = c.gpr(x, scratchA)
+		}
+		// A number, the usual value, has none, which a compare says; anything
+		// else's is read where it came from.
+		number, have := c.a.NewLabel(), c.a.NewLabel()
 		c.cmpWord(w, abi.NumberLimit)
 		c.a.Jcc(amd64.CondB, number)
+		c.pointerWord(x, w)
+		c.a.Jmp(have)
+		c.a.Bind(number)
+		c.movImm(scratchB, 0)
+		c.a.Bind(have)
+		c.a.MovQToX(xScratch1, scratchB)
 	}
-	c.pointerWord(x, w)
-	c.a.Jmp(have)
-	c.a.Bind(number)
-	c.movImm(scratchB, 0)
-	c.a.Bind(have)
-	c.a.MovQToX(xScratch1, scratchB)
 	added := c.a.NewLabel()
-	if v.Add() != nil || len(v.Adds()) != 0 {
+	if hasAdd {
 		// A property the cache adds, along the transition of the object's
 		// shape among those the site met, or else one the object has.
 		adds := v.Adds()
@@ -12268,10 +12275,16 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 		c.a.Bind(other)
 	}
 	scalar, viaGo, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.a.MovQFromX(scratchC, xScratch1)
-	c.a.Load(scratchB, scratchA, c.enc.RefOffset)
-	c.a.Op(amd64.Or, scratchB, scratchC, true)
-	c.a.Jcc(amd64.CondE, scalar)
+	if noRef {
+		c.a.Op(amd64.Xor, scratchC, scratchC, false)
+		c.a.CmpMem(scratchC, scratchA, c.enc.RefOffset, true)
+		c.a.Jcc(amd64.CondE, scalar)
+	} else {
+		c.a.MovQFromX(scratchC, xScratch1)
+		c.a.Load(scratchB, scratchA, c.enc.RefOffset)
+		c.a.Op(amd64.Or, scratchB, scratchC, true)
+		c.a.Jcc(amd64.CondE, scalar)
+	}
 	// A pointer word written or overwritten: while the collector marks,
 	// with Go's write barrier (valueStore).
 	c.a.MovQToX(xScratch0, c.gpr(x, scratchB))
@@ -15375,24 +15388,25 @@ func (c *compiler) elemStore(v *ssa.Value) {
 		c.typedArray(v.Args[0], typed)
 	}
 	// The value's pointer word, as propStore finds it, in xScratch2.
-	var w amd64.Reg
-	if remat(x) {
-		c.materialize(x, scratchA)
-		w = scratchA
-	} else {
-		w = c.gpr(x, scratchA)
-	}
-	number, have := c.a.NewLabel(), c.a.NewLabel()
-	if x.Shadow != nil || c.origin.At(x) >= 0 {
+	noRef := x.Shadow == nil && c.origin.At(x) < 0
+	if !noRef {
+		var w amd64.Reg
+		if remat(x) {
+			c.materialize(x, scratchA)
+			w = scratchA
+		} else {
+			w = c.gpr(x, scratchA)
+		}
+		number, have := c.a.NewLabel(), c.a.NewLabel()
 		c.cmpWord(w, abi.NumberLimit)
 		c.a.Jcc(amd64.CondB, number)
+		c.pointerWord(x, w)
+		c.a.Jmp(have)
+		c.a.Bind(number)
+		c.movImm(scratchB, 0)
+		c.a.Bind(have)
+		c.a.MovQToX(xScratch2, scratchB)
 	}
-	c.pointerWord(x, w)
-	c.a.Jmp(have)
-	c.a.Bind(number)
-	c.movImm(scratchB, 0)
-	c.a.Bind(have)
-	c.a.MovQToX(xScratch2, scratchB)
 	// The element's cell, in scratchA.
 	c.index(v.Args[1], fail)
 	found := c.a.NewLabel()
@@ -15404,10 +15418,16 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	c.a.Bind(found)
 	c.cellChecks(v.Args[3:], stub)
 	scalar, viaGo := c.a.NewLabel(), c.a.NewLabel()
-	c.a.MovQFromX(scratchC, xScratch2)
-	c.a.Load(scratchB, scratchA, c.enc.RefOffset)
-	c.a.Op(amd64.Or, scratchB, scratchC, true)
-	c.a.Jcc(amd64.CondE, scalar)
+	if noRef {
+		c.a.Op(amd64.Xor, scratchC, scratchC, false)
+		c.a.CmpMem(scratchC, scratchA, c.enc.RefOffset, true)
+		c.a.Jcc(amd64.CondE, scalar)
+	} else {
+		c.a.MovQFromX(scratchC, xScratch2)
+		c.a.Load(scratchB, scratchA, c.enc.RefOffset)
+		c.a.Op(amd64.Or, scratchB, scratchC, true)
+		c.a.Jcc(amd64.CondE, scalar)
+	}
 	// A pointer word written or overwritten: while the collector marks,
 	// with Go's write barrier (valueStore).
 	c.a.MovQToX(xScratch0, c.gpr(x, scratchB))
@@ -16689,10 +16709,14 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		op := shiftOp(v.Op)
 		if k := arg(1); k.Op == ssa.OpConstI32 {
 			// A constant count, the instruction's: modulo 32, as
-			// JavaScript's.
-			c.a.MovRR32(scratchA, c.gpr(arg(0), scratchA))
-			c.a.ShiftImm(op, scratchA, uint8(k.Const.Bits&31), false)
-			c.setG(v, scratchA)
+			// JavaScript's. Operate in the destination register directly.
+			d := c.gdst(v)
+			src := c.gpr(arg(0), d)
+			if d != src {
+				c.a.MovRR32(d, src)
+			}
+			c.a.ShiftImm(op, d, uint8(k.Const.Bits&31), false)
+			c.setG(v, d)
 			break
 		}
 		c.a.MovRR32(scratchC, c.gpr(arg(1), scratchC))
@@ -16700,13 +16724,35 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.ShiftCL(op, scratchA, false)
 		c.setG(v, scratchA)
 	case ssa.OpNotI32:
-		c.a.MovRR32(scratchA, c.gpr(arg(0), scratchA))
-		c.a.Not32(scratchA)
-		c.setG(v, scratchA)
+		d := c.gdst(v)
+		src := c.gpr(arg(0), d)
+		if d != src {
+			c.a.MovRR32(d, src)
+		}
+		c.a.Not32(d)
+		c.setG(v, d)
 	case ssa.OpMulI32:
-		c.a.MovRR32(scratchA, c.gpr(arg(0), scratchA))
-		c.a.Imul32(scratchA, c.gpr(arg(1), scratchB))
-		c.setG(v, scratchA)
+		d := c.gdst(v)
+		if k := arg(1); k.Op == ssa.OpConstI32 {
+			c.a.ImulImm(d, c.gpr(arg(0), scratchA), int32(k.Const.Bits), false)
+			c.setG(v, d)
+			break
+		}
+		if k := arg(0); k.Op == ssa.OpConstI32 {
+			c.a.ImulImm(d, c.gpr(arg(1), scratchA), int32(k.Const.Bits), false)
+			c.setG(v, d)
+			break
+		}
+		a, b := arg(0), arg(1)
+		if l, ok := c.loc(b); ok && l.reg >= 0 && amd64.Reg(l.reg) == d {
+			a, b = b, a
+		}
+		src := c.gpr(a, d)
+		if d != src {
+			c.a.MovRR32(d, src)
+		}
+		c.a.Imul32(d, c.gpr(b, scratchB))
+		c.setG(v, d)
 	case ssa.OpPrimitive:
 		c.primitive(v, c.guardFor(v))
 	case ssa.OpClz32:
