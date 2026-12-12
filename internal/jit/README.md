@@ -3757,8 +3757,14 @@ where the top is while Go runs. The handlers' `jitIn`, the one reader that
 can meet a snapshot under a callee's window, is told of it by its entry
 (the level's `InSnap`) and finds the level's frame end, its core and record
 below it, by the link word, as V8's frames chain by their saved frame
-pointers. Where per-site liveness of these calls ever matters, the root
-form is V8's: slow paths as deferred blocks in the IR the allocator sees,
+pointers. A power's and a remainder's call of Go (`GoPow`, `GoMod`,
+below), whose routine reads its operands in registers, neither calls
+script nor refuses, and touches neither the VM's stack nor the context's
+`GoArgs`, saves the registers in `GoArgs` instead, through a routine of its
+own (`stubSaving`), where they fit, with no room kept for a snapshot
+(`Code.Snapshot`) and the stack's top left as it is; past them it takes
+the snapshot. Where per-site liveness of these calls ever matters, the
+root form is V8's: slow paths as deferred blocks in the IR the allocator sees,
 their calls of Go ordinary call sites.
 
 Each entry writes the core's two words and `Upvalues` and `Open`, and
@@ -4248,8 +4254,8 @@ calls its ieee754 functions: Go refuses none, so the call has no
 description and no refusal. A power or a remainder is no call to the
 allocation, which keeps what lives across it in registers, so its call --
 out of line, where its exact paths fail -- has every allocatable register
-saved around the routine (`stubSaving`), as `goSaving`'s are, but goes no
-other way; a Math function's call (`OpMathCall`) saves only what lives
+saved around the routine (`stubSaving`), in the context's `GoArgs` (above,
+"The register snapshot"), and goes no other way; a Math function's call (`OpMathCall`) saves only what lives
 across it. The other routines take what `GoFast` takes -- the call's
 description, which describes no operand, and where it goes on -- and their
 operands in the context's `GoArgs`, where the call's code writes them, so

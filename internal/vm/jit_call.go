@@ -4413,7 +4413,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	default:
 		return false, false
 	}
-	if ssa.GoOp(run.GoOp&0xff) != ssa.GoCall || s.bridged != 0 || jitGoInline(run) {
+	if ssa.GoOp(run.GoOp&0xff) != ssa.GoCall || s.bridged != 0 || jitGoInline(run) || r.jitTest.levelFound != nil {
 		return false, false
 	}
 	root := int(jitLevelOf(run).Index())

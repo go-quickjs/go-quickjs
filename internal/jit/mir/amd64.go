@@ -765,8 +765,9 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
+	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*abi.MaxGoArgs
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -4029,23 +4030,30 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg) {
 	c.a.Load(n, regCtx, abi.OffArgc)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), n)
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelArgcRef), 0)
-	c.areaArgc(n)
+	fits := c.a.NewLabel()
+	c.a.OpImm(amd64.Cmp, n, abi.MaxGoArgs, true)
+	c.a.Jcc(amd64.CondBE, fits)
+	c.movImm(n, abi.MaxGoArgs)
+	c.a.Bind(fits)
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Op(amd64.Test, n, n, true)
 	c.a.Jcc(amd64.CondE, done)
+	c.a.Lea(p, regCtx, abi.OffArgs)
+	c.a.Lea(q, base, int32(c.callRegs())*vs)
+	vec := num == 0 && ref == 8 && c.enc.NumOffset == 0 && c.enc.RefOffset == 8
 	c.a.Bind(loop)
+	if vec {
+		c.a.LoadVec(xScratch0, p, 0)
+		c.a.StoreVec(q, 0, xScratch0)
+	} else {
+		c.a.Load(scratchB, p, num)
+		c.a.Store(q, c.enc.NumOffset, scratchB)
+		c.a.Load(scratchB, p, ref)
+		c.a.Store(q, c.enc.RefOffset, scratchB)
+	}
+	c.a.Lea(p, p, vs)
+	c.a.Lea(q, q, vs)
 	c.a.OpImm(amd64.Sub, n, 1, true)
-	c.a.MovRR(p, n)
-	c.a.ShiftImm(amd64.Shl, p, 4, true)
-	c.a.Op(amd64.Add, p, regCtx, true)
-	c.a.Load(scratchB, p, abi.OffArgs+num)
-	c.a.Load(q, p, abi.OffArgs+ref)
-	c.a.Op(amd64.Sub, p, regCtx, true)
-	c.a.Op(amd64.Add, p, base, true)
-	at := int32(c.callRegs()) * vs
-	c.a.Store(p, at+c.enc.NumOffset, scratchB)
-	c.a.Store(p, at+c.enc.RefOffset, q)
-	c.a.Op(amd64.Test, n, n, true)
 	c.a.Jcc(amd64.CondNE, loop)
 	c.a.Bind(done)
 }
@@ -12423,6 +12431,33 @@ func (c *compiler) savingCall(stub bool) {
 	vs := c.enc.ValueSize
 	c.frameOut()
 	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
+	if stub && len(gprs)+len(fprs) <= 2*abi.MaxGoArgs {
+		// Math routines (GoStubPow, GoStubMod) neither call JavaScript,
+		// refuse, nor touch ctx.GoArgs, so their saved registers fit in
+		// the context's GoArgs words with no stack snapshot or stackTop
+		// update.
+		for i, r := range gprs {
+			c.a.Store(regCtx, abi.OffGoArgs+int32(i)*8, amd64.Reg(r))
+		}
+		for i, r := range fprs {
+			c.a.StoreSD(regCtx, abi.OffGoArgs+int32(len(gprs)+i)*8, amd64.XReg(r))
+		}
+		back := c.a.NewLabel()
+		c.a.LeaLabel(scratchA, back)
+		c.a.JmpReg(scratchB)
+		c.a.Bind(back)
+		c.a.Load(regLocals, regCtx, abi.OffLocals)
+		c.a.Load(regStack, regCtx, abi.OffStack)
+		for i, r := range gprs {
+			c.a.Load(amd64.Reg(r), regCtx, abi.OffGoArgs+int32(i)*8)
+		}
+		for i, r := range fprs {
+			c.a.LoadSD(amd64.XReg(r), regCtx, abi.OffGoArgs+int32(len(gprs)+i)*8)
+		}
+		c.a.Load(scratchA, regCtx, abi.OffGoSite)
+		c.a.JmpReg(scratchA)
+		return
+	}
 	at := c.snapshotDisp()
 	n := int32(len(gprs) + len(fprs))
 	// A float register's slot in one 16-byte store, its high half zeroed

@@ -557,8 +557,9 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
+	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*abi.MaxGoArgs
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, core: c.core}, nil
 }
 
 // lvr is amd64's: the base register of the level's own words (core's lvo),
@@ -2313,18 +2314,29 @@ func (c *a64Compiler) argsEntry(base, p, q arm64.Reg) {
 	c.a.Load(n, a64Ctx, abi.OffArgc)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), n)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelArgcRef), arm64.ZR)
-	c.areaArgc(n)
+	fits := c.a.NewLabel()
+	c.a.CmpImm(n, abi.MaxGoArgs, true)
+	c.a.BCond(arm64.LS, fits)
+	c.movImm(n, abi.MaxGoArgs)
+	c.a.Bind(fits)
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Cbz(n, done, true)
+	c.a.AddImm(p, a64Ctx, int64(abi.OffArgs), true)
+	c.a.AddImm(q, base, int64(c.callRegs())*int64(vs), true)
+	vec := num == 0 && ref == 8 && c.enc.NumOffset == 0 && c.enc.RefOffset == 8
 	c.a.Bind(loop)
+	if vec {
+		c.a.LoadQ(a64F0, p, 0)
+		c.a.StoreQ(q, 0, a64F0)
+	} else {
+		c.a.Load(a64D, p, num)
+		c.a.Store(q, c.enc.NumOffset, a64D)
+		c.a.Load(a64D, p, ref)
+		c.a.Store(q, c.enc.RefOffset, a64D)
+	}
+	c.a.AddImm(p, p, int64(vs), true)
+	c.a.AddImm(q, q, int64(vs), true)
 	c.a.AddImm(n, n, -1, true)
-	c.a.AddLsl(p, a64Ctx, n, 4)
-	c.a.Load(a64D, p, abi.OffArgs+num)
-	c.a.Load(q, p, abi.OffArgs+ref)
-	c.a.AddLsl(p, base, n, 4)
-	at := int32(c.callRegs()) * vs
-	c.a.Store(p, at+c.enc.NumOffset, a64D)
-	c.a.Store(p, at+c.enc.RefOffset, q)
 	c.a.Cbnz(n, loop, true)
 	c.a.Bind(done)
 }
@@ -4646,6 +4658,31 @@ func (c *a64Compiler) savingCall(stub bool) {
 	c.frameOut()
 	vs := c.enc.ValueSize
 	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
+	if stub && len(gprs)+len(fprs) <= 2*abi.MaxGoArgs {
+		// As amd64's: math routines save registers in ctx.GoArgs with no
+		// stack snapshot or stackTop update.
+		for i, r := range gprs {
+			c.a.Store(a64Ctx, abi.OffGoArgs+int32(i)*8, arm64.Reg(r))
+		}
+		for i, r := range fprs {
+			c.a.StoreF(a64Ctx, abi.OffGoArgs+int32(len(gprs)+i)*8, arm64.FReg(r))
+		}
+		back := c.a.NewLabel()
+		c.a.Adr(a64A, back)
+		c.a.Br(a64B)
+		c.a.Bind(back)
+		c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
+		c.a.Load(a64Stack, a64Ctx, abi.OffStack)
+		for i, r := range gprs {
+			c.a.Load(arm64.Reg(r), a64Ctx, abi.OffGoArgs+int32(i)*8)
+		}
+		for i, r := range fprs {
+			c.a.LoadF(arm64.FReg(r), a64Ctx, abi.OffGoArgs+int32(len(gprs)+i)*8)
+		}
+		c.a.Load(a64A, a64Ctx, abi.OffGoSite)
+		c.a.Br(a64A)
+		return
+	}
 	at := c.snapshotDisp()
 	n := int32(len(gprs) + len(fprs))
 	// A register's slot in one store, the word and a zero (STP X, XZR),

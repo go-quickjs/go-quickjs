@@ -3143,7 +3143,7 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	if at >= 0 {
 		idx = at
 	}
-	if idx < len(s.ssaCtxs) {
+	if s.viewRunsUp != 0 && idx < len(s.ssaCtxs) {
 		// Views a run in the context left past its end, which no level's
 		// are now (jitLevelViews).
 		r.jitViewsGone(s.ssaCtxs[idx])
@@ -3172,10 +3172,10 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// No inlined frames a stretch before left described and Go did not
 	// read, an error having ended it (abi.Context's ExitInlines).
 	ctx.ExitInlines = 0
-	r.jitRegContextFor(ctx, idx, f, c, e, wb, resume)
+	si := r.jitRegContextFor(ctx, idx, f, c, e, wb, resume)
 	// The run's own level's words, which Go's views of its native calls'
 	// levels give back to its context (jitTopViews).
-	r.jitViewOwn(idx, ctx)
+	r.jitViewOwnAt(idx, wb, si)
 	p := e.p
 	// No frame in goRuns (jitGoRun) for Go's calls from the code to read:
 	// they leave what needs one to an exit.
@@ -3212,7 +3212,7 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// native call entered with its parameters alone (jitLevelCompact) had
 	// put past them, inside the registers the frame has now.
 	saved, raised := max(r.stackTop, min(wb+p.Regs, len(r.stack))), -1
-	if end := r.jitLevelTop(ctx, e); end != r.stackTop && end <= len(r.stack) {
+	if end := si + e.frameEnd(); si >= 0 && end != r.stackTop && end <= len(r.stack) {
 		// While the code runs the stack's top is its frame's end -- past
 		// its scratch slots, homes and loops' slots, its header and its
 		// native calls' records -- as a native call's entry leaves it
@@ -3802,28 +3802,35 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 // new.target and function, which its super() reads. A pointer is written
 // with the write barrier, the frame being the VM's stack.
 func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
-	if f.thisRef == nil || f.callee == nil || !f.newTarget.IsObject() || f.cl.fn.Kind != bytecode.KindDerivedConstructor {
+	if f.thisRef == nil || f.callee == nil || !f.newTarget.IsObject() || f.cl.fn.Kind != bytecode.KindDerivedConstructor || si < 0 {
 		return
 	}
 	this := uninitialized
 	if f.thisRef.init {
 		this = f.thisRef.value
 	}
-	if n, p := jitStackHeaderAt(r, si, fr, abi.LevelThisNum), jitStackHeaderAt(r, si, fr, abi.LevelThis); n != nil && p != nil {
-		s := *(*abi.Slot)(unsafe.Pointer(&this))
-		*n = s.Num
-		*(*unsafe.Pointer)(unsafe.Pointer(p)) = s.Ref
+	st := r.stack
+	if ns, ps := fr.Header[abi.LevelThisNum], fr.Header[abi.LevelThis]; ns >= 0 && ps >= 0 {
+		if kn, kp := si+int(ns), si+int(ps); uint(kn) < uint(len(st)) && uint(kp) < uint(len(st)) {
+			st[kn].num = this.num
+			st[kp].ref = this.ref
+		}
 	}
-	if n, p := jitStackHeaderAt(r, si, fr, abi.LevelInstanceNum), jitStackHeaderAt(r, si, fr, abi.LevelInstance); n != nil && p != nil {
-		s := *(*abi.Slot)(unsafe.Pointer(&f.thisRef.value))
-		*n = s.Num
-		*(*unsafe.Pointer)(unsafe.Pointer(p)) = s.Ref
+	if ns, ps := fr.Header[abi.LevelInstanceNum], fr.Header[abi.LevelInstance]; ns >= 0 && ps >= 0 {
+		if kn, kp := si+int(ns), si+int(ps); uint(kn) < uint(len(st)) && uint(kp) < uint(len(st)) {
+			st[kn].num = f.thisRef.value.num
+			st[kp].ref = f.thisRef.value.ref
+		}
 	}
-	if p := jitStackHeaderAt(r, si, fr, abi.LevelNewTarget); p != nil {
-		*p = uint64(uintptr(unsafe.Pointer(f.newTarget.Object())))
+	if slot := fr.Header[abi.LevelNewTarget]; slot >= 0 {
+		if k := si + int(slot); uint(k) < uint(len(st)) {
+			st[k].num = math.Float64frombits(uint64(uintptr(unsafe.Pointer(f.newTarget.Object()))))
+		}
 	}
-	if p := jitStackHeaderAt(r, si, fr, abi.LevelFunction); p != nil {
-		*(*unsafe.Pointer)(unsafe.Pointer(p)) = unsafe.Pointer(f.callee)
+	if slot := fr.Header[abi.LevelFunction]; slot >= 0 {
+		if k := si + int(slot); uint(k) < uint(len(st)) {
+			st[k].ref = unsafe.Pointer(f.callee)
+		}
 	}
 }
 
@@ -5880,7 +5887,7 @@ func (r *Runtime) jitRegLevelsFit(idx int, e *jitRegEntry) bool {
 // on where a native call it made returns to -- for the code to run there:
 // the run's entry (jitRegStretch), and a frame Go entered given to another
 // function's code by a call in tail position (jitRegTailTo).
-func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) {
+func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) int {
 	r.jitShareContexts(idx, f)
 	p := e.p
 	// The window's base, which a call in tail position checks the room
@@ -5913,26 +5920,37 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 	if code&abi.CodeKept != 0 || (ctx.In != nil && ctx.In.Kept.Valid != 0) {
 		jitHeaderBack(ctx, fr)
 	}
-	*(*unsafe.Pointer)(unsafe.Pointer(jitStackHeaderAt(r, si, fr, abi.LevelClosure))) = unsafe.Pointer(f.cl)
-	*(*unsafe.Pointer)(unsafe.Pointer(jitStackHeaderAt(r, si, fr, abi.LevelUpvalues))) = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
+	st := r.stack
+	st[si+int(fr.Header[abi.LevelClosure])].ref = unsafe.Pointer(f.cl)
+	st[si+int(fr.Header[abi.LevelUpvalues])].ref = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
 	if resume == 0 {
-		if p := jitStackHeaderAt(r, si, fr, abi.LevelCells); p != nil {
-			*(*unsafe.Pointer)(unsafe.Pointer(p)) = nil
+		if slot := fr.Header[abi.LevelCells]; slot >= 0 {
+			if k := si + int(slot); uint(k) < uint(len(st)) {
+				st[k].ref = nil
+			}
 		}
-		if p := jitStackHeaderAt(r, si, fr, abi.LevelLoop); p != nil {
-			*p = 0
-			*(*unsafe.Pointer)(unsafe.Pointer(jitStackHeaderAt(r, si, fr, abi.LevelLoopRef))) = nil
+		if slot := fr.Header[abi.LevelLoop]; slot >= 0 {
+			if k := si + int(slot); uint(k) < uint(len(st)) {
+				st[k].num = 0
+			}
+			if rs := fr.Header[abi.LevelLoopRef]; rs >= 0 {
+				if k := si + int(rs); uint(k) < uint(len(st)) {
+					st[k].ref = nil
+				}
+			}
 		}
 	}
-	*jitStackHeaderAt(r, si, fr, abi.LevelOpen) = uint64(len(f.openUpvalues))
+	st[si+int(fr.Header[abi.LevelOpen])].num = math.Float64frombits(uint64(len(f.openUpvalues)))
 	// Its depth, the core's number word (abi.LevelDepth): the frame Go
 	// entered the code with, the runtime's count's, marked Go's.
-	*jitStackHeaderAt(r, si, fr, abi.LevelDepth) = abi.DepthWord(uint64(r.frameDepth), 0, true)
+	st[si+int(fr.Header[abi.LevelDepth])].num = math.Float64frombits(abi.DepthWord(uint64(r.frameDepth), 0, true))
 	if fn := f.cl.fn; fn.Async && !fn.Generator {
 		// An async function's awaits go on in place natively where its
 		// await's job resumed the frame (ssa.OpAwaitReady, jitAwaitJob).
-		if p := jitStackHeaderAt(r, si, fr, abi.LevelAwaitJob); p != nil {
-			*p = jitAwaitJob(f)
+		if slot := fr.Header[abi.LevelAwaitJob]; slot >= 0 {
+			if k := si + int(slot); uint(k) < uint(len(st)) {
+				st[k].num = math.Float64frombits(jitAwaitJob(f))
+			}
 		}
 	}
 	if f.cl.fn.HasTailCall {
@@ -5948,11 +5966,15 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 			ctx.TailFrame = 1
 		}
 		// In its header, where its code keeps them (abi.LevelTailFrame).
-		if p := jitStackHeaderAt(r, si, fr, abi.LevelTailFrame); p != nil {
-			*p = ctx.TailFrame
+		if slot := fr.Header[abi.LevelTailFrame]; slot >= 0 {
+			if k := si + int(slot); uint(k) < uint(len(st)) {
+				st[k].num = math.Float64frombits(ctx.TailFrame)
+			}
 		}
-		if p := jitStackHeaderAt(r, si, fr, abi.LevelFrameThis); p != nil {
-			*(*unsafe.Pointer)(unsafe.Pointer(p)) = ctx.FrameThis
+		if slot := fr.Header[abi.LevelFrameThis]; slot >= 0 {
+			if k := si + int(slot); uint(k) < uint(len(st)) {
+				st[k].ref = ctx.FrameThis
+			}
 		}
 	}
 	if p.This {
@@ -5966,18 +5988,25 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 		}
 		jitRegDerivedContext(r, si, fr, f)
 	}
-	if p := jitStackHeaderAt(r, si, fr, abi.LevelArgc); p != nil {
+	if slot := fr.Header[abi.LevelArgc]; slot >= 0 {
 		// Code that keeps its arguments: its frame here has no argument
 		// area (jitNoArgArea), its count of them in its header for its
 		// forwards (ssa.CallSite's Forward).
-		*p = uint64(len(f.args))
-		*(*unsafe.Pointer)(unsafe.Pointer(jitStackHeaderAt(r, si, fr, abi.LevelArgcRef))) = unsafe.Pointer(&jitNoArgArea)
+		if k := si + int(slot); uint(k) < uint(len(st)) {
+			st[k].num = math.Float64frombits(uint64(len(f.args)))
+		}
+		if rs := fr.Header[abi.LevelArgcRef]; rs >= 0 {
+			if k := si + int(rs); uint(k) < uint(len(st)) {
+				st[k].ref = unsafe.Pointer(&jitNoArgArea)
+			}
+		}
 	}
 	if p.Forwards {
 		// Its f.apply(x, arguments) hands the frame's arguments on natively
 		// (ssa.CallSite's Forward), from its context (jitForwardEntry).
 		jitForwardEntry(ctx, f.args)
 	}
+	return si
 }
 
 // jitRegTailTo is ssa.GoTailTo: a call in tail position, deep in the
@@ -6092,7 +6121,8 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	// calls by the handlers on it for the rest of the stretch (jitIn).
 	s.inNC = 0
 	s.regPending = jitGoPending{}
-	r.jitRegContextFor(ctx, idx, f, rc, e, wb, 0)
+	si := r.jitRegContextFor(ctx, idx, f, rc, e, wb, 0)
+	r.jitViewOwnAt(idx, wb, si)
 	s.tailsGiven++
 	return true
 }

@@ -181,6 +181,14 @@ func (r *Runtime) jitViewOwn(idx int, run *abi.Context) {
 	vr.own, vr.locals, vr.stack = okL && okS, l, t
 }
 
+// jitViewOwnAt is jitViewOwn where the run's own level's window and
+// operands' first are known as VM stack indices (jitRegStretchBegin,
+// jitRegTailTo).
+func (r *Runtime) jitViewOwnAt(idx, locals, stack int) {
+	vr := r.jit.jitViewRunOf(idx)
+	vr.own, vr.locals, vr.stack = locals >= 0 && stack >= 0, locals, stack
+}
+
 // jitSetView makes context v Go's view of level lv of run's native calls,
 // the state of the call it makes st.
 func jitSetView(v, run *abi.Context, lv jitViewLevel, st uintptr) {
