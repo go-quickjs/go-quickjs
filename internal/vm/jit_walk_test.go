@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -81,6 +82,16 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		}
 		w, ok := r.jitRegWalk(int(c.Base))
 		if !ok {
+			// A continuation in the code its caller's context runs is a
+			// call of that code's, which the codes placed (regCodes) and
+			// the code's calls (CallAt) must find: the caller is apart
+			// only where its code is not optimized code.
+			if j >= 0 {
+				ret := *r.jitRecordBack(c.Base)
+				if want := jitCallerCodeForTest(r, j); want != nil && want.code.Contains(ret) {
+					return n, fmt.Errorf("context %d (%s): record's continuation %#x in code of entry %p, which caller context %d runs, names no call placed", i, cl.fn.Name, ret, want, j)
+				}
+			}
 			n.apart++
 			continue
 		}
@@ -105,12 +116,7 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		if d := i - j - 1; d != int(w.st.InlineN) {
 			return n, fmt.Errorf("context %d (%s): %d contexts of inlined frames below it, its call's state %d", i, cl.fn.Name, d, w.st.InlineN)
 		}
-		var want *jitRegEntry
-		if caller.Live == abi.LiveCall {
-			want = r.jitRegCodeNamed(caller)
-		} else if j < len(s.regRuns) {
-			want = s.regRuns[j].e
-		}
+		want := jitCallerCodeForTest(r, j)
 		if want != w.e {
 			return n, fmt.Errorf("context %d (%s): record's continuation in code of entry %p; caller context %d runs %p", i, cl.fn.Name, w.e, j, want)
 		}
@@ -168,6 +174,18 @@ func jitTopEndCheck(r *Runtime, c *abi.Context) error {
 	}
 	if r.stackTop != end {
 		return fmt.Errorf("context %d: the stack's top at %d, its frame's end at %d", c.Level, r.stackTop, end)
+	}
+	return nil
+}
+
+// jitCallerCodeForTest is the code context j runs as the contexts say: a
+// native call's, the code its context names, or a run's own.
+func jitCallerCodeForTest(r *Runtime, j int) *jitRegEntry {
+	s := r.jit
+	if caller := s.ssaCtxs[j]; caller.Live == abi.LiveCall {
+		return r.jitRegCodeNamed(caller)
+	} else if j < len(s.regRuns) {
+		return s.regRuns[j].e
 	}
 	return nil
 }
@@ -350,6 +368,112 @@ func TestJITWalkNamesLazyPrefixes(t *testing.T) {
 		}
 		if walked == 0 || lazy == 0 {
 			t.Fatalf("walked %d levels, %d by lazy prefixes: want both", walked, lazy)
+		}
+	})
+}
+
+// jitWalkBreakForTest makes, in the levels r's native calls are in, each
+// of the ways the codes placed (regCodes) or a code's calls (CallAt) could
+// name a level's caller wrongly, checks that jitWalkCheck fails on each,
+// and puts each back before the next: a stale entry, another entry over
+// the caller's code; a missing entry, the caller's code taken from the
+// codes placed; and a wrong call, a record whose continuation names
+// another of the caller's code's calls, which seen holds. done notes each
+// made.
+func jitWalkBreakForTest(t *testing.T, r *Runtime, seen map[*jitRegEntry][]*abi.CallState, done *[3]bool) {
+	s := r.jit
+	for _, c := range s.ssaCtxs {
+		if c.Live != abi.LiveCall {
+			continue
+		}
+		if cl := r.jitCtxClosure(c); cl == nil || cl.fn.Generator {
+			continue
+		}
+		w, ok := r.jitRegWalk(int(c.Base))
+		if !ok {
+			continue
+		}
+		if !slices.Contains(seen[w.e], w.st) {
+			seen[w.e] = append(seen[w.e], w.st)
+		}
+		at := slices.Index(s.regCodes, w.e)
+		if at < 0 {
+			t.Errorf("the walk named entry %p, which the codes placed do not hold", w.e)
+			return
+		}
+		fails := func(what string) {
+			if _, err := jitWalkCheck(r); err == nil {
+				t.Errorf("%s: the check found no difference", what)
+			}
+		}
+		if !done[0] {
+			stale := &jitRegEntry{key: w.e.key, code: w.e.code}
+			s.regCodes[at] = stale
+			fails("a stale entry")
+			s.regCodes[at] = w.e
+			done[0] = true
+		}
+		if !done[1] {
+			s.regCodeDrop(w.e)
+			fails("a missing entry")
+			s.regCodeAdd(w.e)
+			done[1] = true
+		}
+		if !done[2] {
+			for _, st := range seen[w.e] {
+				if st == w.st {
+					continue
+				}
+				back := r.jitRecordBack(c.Base)
+				was := *back
+				*back = w.e.code.Start() + uintptr(st.Cont)
+				fails("a wrong call")
+				*back = was
+				done[2] = true
+				break
+			}
+		}
+		if _, err := jitWalkCheck(r); err != nil {
+			t.Errorf("put back: %v", err)
+		}
+		return
+	}
+}
+
+// TestJITWalkCheckFinds holds the walk's check (jitWalkCheck) to what it
+// must find (jitWalkBreakForTest): a stale or missing entry among the
+// codes placed, and a record naming another call of its caller's code
+// than the one its caller makes, each made where a's level calls b or c
+// natively from each of its two calls. Idle and while the collector marks.
+func TestJITWalkCheckFinds(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	regBothMarking(t, func(t *testing.T) {
+		seen := map[*jitRegEntry][]*abi.CallState{}
+		var done [3]bool
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "b" || fn.Name == "c" }
+			jc.walkCheck = func(r *Runtime, _ int) {
+				if _, err := jitWalkCheck(r); err != nil {
+					t.Errorf("before the breaks: %v", err)
+					return
+				}
+				if !done[0] || !done[1] || !done[2] {
+					jitWalkBreakForTest(t, r, seen, &done)
+				}
+			}
+		})
+		jitAgreesForTest(t, `
+function a(n) { if (n === 0) return JSON.stringify({n: n}).length; return n % 2 ? b(n - 1) + 1 : c(n - 1) + 2 }
+function b(n) { return a(n) + 1 }
+function c(n) { return a(n) + 3 }
+function run() { var s = 0; for (var i = 0; i < 300; i++) s += a(20); return s }`, "run()", "run()", "run()")
+		for i, what := range []string{"a stale entry", "a missing entry", "a wrong call"} {
+			if !done[i] {
+				t.Errorf("%s: never made", what)
+			}
 		}
 	})
 }
