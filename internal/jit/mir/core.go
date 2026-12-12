@@ -1461,7 +1461,6 @@ func (c *core) findLazy() error {
 		}
 		kept := chain[b.ID] != 0
 		for _, v := range b.Values {
-			c.noteHeaderOp(v)
 			if v.Shadow == nil {
 				if o, ok := c.origin.Of(v); ok && (o == ssa.OriginAmbiguous || o == ssa.OriginHeap) {
 					return fmt.Errorf("%w: %v merges two slots' values with no shadow", ErrUnsupported, v)
@@ -1605,6 +1604,8 @@ func (c *core) findLazy() error {
 				if box, cell := v.Args[1], v.Args[0]; box.Op == ssa.OpBigBox && flags[v.ID]&lazyUsed == 0 && box.Uses == 2 && cell.Uses == 1 {
 					c.lazy[v.ID], c.lazy[box.ID], c.lazy[cell.ID] = true, true, true
 				}
+			case ssa.OpCall, ssa.OpTailSelf, ssa.OpAwaitReady:
+				c.noteHeaderOp(v)
 			}
 		}
 	}
@@ -4630,7 +4631,9 @@ func (c *core) derivedWords() [8]derivedWord {
 // level's CallTarget and CallCallee; a call of itself in tail position,
 // which gives its frame up (TailFrame, FrameThis); an await (AwaitJob).
 // Noted in findLazy's walk of every value, where three walks of their own
-// had been a sixth of the saves' phase.
+// had been a sixth of the saves' phase: by its switch on the operation,
+// for these operations alone: a call for every value had been 4% of the
+// preparation's time in Octane's Typescript.
 func (c *core) noteHeaderOp(v *ssa.Value) {
 	switch v.Op {
 	case ssa.OpTailSelf:
