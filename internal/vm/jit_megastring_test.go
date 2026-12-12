@@ -318,10 +318,17 @@ func TestJITMegamorphicPrimitiveNoGoCalls(t *testing.T) {
 		}`
 	for _, marking := range []bool{false, true} {
 		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
-			// Serial: jitCountGoCalls and jitMarkingForTest use package-wide test hooks.
+			// Serial: jitCountGoCalls and jitMarkingForTest use package-wide
+			// test hooks, and the collector is held off (holdCollector).
 			if marking {
 				jitMarkingForTest(t)
 			}
+			// The collector held off from the warm-up to the count: a
+			// collection between them -- under GOGC=10 and a memory
+			// limit, while the package's other tests run -- lets go of
+			// what the warm reads cached, and the counted reads call Go to
+			// fill it again (25 calls of Go, of none warm).
+			holdCollector(t)
 			r, run := jitTierRuntimeForTest(t, 1, setup)
 			r.jitStress = jitStressConfig{}
 			for range 3 {
