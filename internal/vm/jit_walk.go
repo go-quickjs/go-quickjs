@@ -3,8 +3,8 @@
 package vm
 
 import (
-	"math"
 	"slices"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -86,6 +86,17 @@ type jitWalked struct {
 	lazy          bool
 }
 
+// jitSlotWord is the number word of the VM's slot p, read in place: a
+// frame record's continuation, a slot's raw word. Not math.Float64bits of
+// a copy, whose argument checkptr's instrumentation moves to the heap,
+// an allocation at every read (TestJITCalledClosuresAllocate and its
+// siblings under -d=checkptr).
+func jitSlotWord(p *Value) uint64 { return *(*uint64)(unsafe.Pointer(&p.num)) }
+
+// jitSetSlotWord writes w as the number word of the VM's slot p, in place
+// (jitSlotWord).
+func jitSetSlotWord(p *Value, w uint64) { *(*uint64)(unsafe.Pointer(&p.num)) = w }
+
 // jitRegWalk is the level whose native call made the level whose window
 // is at index wb of the VM's stack, from the frame record below it, and
 // whether it is one: false where the record's continuation is in no
@@ -94,7 +105,7 @@ func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
 	if wb < 2 || wb > len(r.stack) {
 		return jitWalked{}, false
 	}
-	ret := uintptr(math.Float64bits(r.stack[wb-2].num))
+	ret := uintptr(jitSlotWord(&r.stack[wb-2]))
 	e := r.jit.regCodeAt(ret)
 	if e == nil {
 		return jitWalked{}, false
@@ -108,7 +119,7 @@ func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
 		e:      e,
 		st:     st,
 		window: uintptr(call.ref),
-		stack:  uintptr(math.Float64bits(call.num)),
+		stack:  uintptr(jitSlotWord(call)),
 		lazy:   ret == e.code.Start()+uintptr(st.Lazy),
 	}, true
 }

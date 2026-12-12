@@ -383,7 +383,7 @@ func jitTopEndCheck(r *Runtime, c *abi.Context) error {
 		// A call through the routine that saves every register past the
 		// frame's end (mir's savingCall): its snapshot there, its link
 		// word, the frame's end, last, the top past it.
-		if link := math.Float64bits(r.stack[end+n-1].num); link != uint64(end) {
+		if link := jitSlotWord(&r.stack[end+n-1]); link != uint64(end) {
 			return fmt.Errorf("context %d: the snapshot's link names %d, its frame's end is %d", c.Level, link, end)
 		}
 		end += n

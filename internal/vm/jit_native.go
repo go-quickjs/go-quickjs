@@ -6200,6 +6200,7 @@ func (r *Runtime) jitPoisonKeeps(ctx *abi.Context, e *jitRegEntry, wb int) {
 		if i < live || i >= len(r.stack) {
 			continue
 		}
-		r.stack[i] = Value{num: math.Float64frombits(objectBits)}
+		r.stack[i].ref = nil
+		jitSetSlotWord(&r.stack[i], objectBits)
 	}
 }
