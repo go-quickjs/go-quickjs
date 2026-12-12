@@ -4,10 +4,12 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"testing"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -619,30 +621,87 @@ func TestJITInFromInlined(t *testing.T) {
 	}
 }
 
-// jitContextStride is abi.Context's size, which the contexts native calls
-// run in, one after another in a chunk, are apart: a native recursion reads
-// and writes each level's context at the same offsets, and the stride puts
-// those words on the caches' lines and sets. 112 bytes more, the In words
-// in the context, ran asm_fib's recursion of native calls 5% slower on an
-// AMD Ryzen 9 9950X3D2; a change to it is timed first, and this changed
-// with it.
-const jitContextStride = 20888
-
-// A level's In words are apart from its context (abi.Context's In), so that
-// the contexts keep their stride (jitContextStride), and each context the
-// JIT makes has words of its own, apart from every other's.
-func TestJITContextStride(t *testing.T) {
+// TestJITFrameStrideAndDepthWord holds what a native recursion's levels
+// are now that they run in their run's context: frames one after another
+// on the VM's stack. It replaces TestJITContextStride, which held the
+// contexts native calls ran in, one a level, a chunk of them made as a
+// recursion reached past the last, at abi.Context's size apart -- each
+// level's words read and written at the same offsets a stride apart, which
+// the stride put on the caches' lines and sets. Those words are each
+// level's frame's now (its header, its record), so the stride is the
+// frame's: each level's window at its caller's frame's end (mir's
+// callFrameSize; the code's frame end past its operands' first,
+// jitRegEntry's frameEnd); and each level's depth word (abi.LevelDepth)
+// is its caller's one frame and one level on, its low bit clear -- the
+// index Go finds the level's view by (jitTopViews). The contexts' own
+// words stay apart from them (abi.Context's In), each context's its own.
+func TestJITFrameStrideAndDepthWord(t *testing.T) {
 	t.Parallel()
-	if n := unsafe.Sizeof(abi.Context{}); n != jitContextStride {
-		t.Fatalf("abi.Context is %d bytes, not %d: time native recursion (asm_fib) at both before changing the stride", n, jitContextStride)
+	type level struct {
+		base, end int
+		word      uint64
 	}
+	var walks [][]level
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "deep" }
+		jc.levelFound = func(r *Runtime, i int, e *jitRegEntry) {
+			ctx := r.jit.ssaCtxs[i]
+			run := (*abi.Context)(ctx.ViewOf)
+			if run == nil || e == nil || e.key.Value() == nil || e.key.Value().Name != "deep" {
+				return
+			}
+			root, ok := r.jitRunWindow(int(jitLevelOf(run).Index()))
+			if !ok {
+				return
+			}
+			// The levels from the one Go found down, by their frame
+			// records: each one's depth word at its frame's core, three
+			// slots below its frame's end.
+			var walk []level
+			base, stack := int(jitLevelOf(ctx).Base()), uintptr(jitLevelOf(ctx).Stack())
+			for e != nil && e.code != nil {
+				si, ok := r.jitStackIndex(stack)
+				if !ok {
+					break
+				}
+				end := si + e.frameEnd()
+				walk = append(walk, level{base, end, math.Float64bits(r.stack[end-3].num)})
+				w, ok := r.jitRegWalk(base)
+				if !ok || w.window == root {
+					break
+				}
+				nb, ok := r.jitStackIndex(w.window)
+				if !ok {
+					break
+				}
+				base, stack, e = nb, w.stack, w.e
+			}
+			walks = append(walks, walk)
+		}
+	})
 	var rounds []string
 	for range 10 {
 		rounds = append(rounds, "deep(30)")
 	}
-	r := jitAgreesForTest(t, "function deep(n) { return n == 0 ? 0 : 1 + deep(n - 1) }", rounds...)
-	if r.jit == nil || len(r.jit.ssaCtxs) < 2*jitContexts {
-		t.Fatal("no chunks of contexts made")
+	r := jitAgreesForTest(t, "function deep(n) { if (n === 0) return JSON.stringify([n]).length; return 1 + deep(n - 1) }", rounds...)
+	deepest := 0
+	for _, walk := range walks {
+		deepest = max(deepest, len(walk))
+		for k := 0; k+1 < len(walk); k++ {
+			callee, caller := walk[k], walk[k+1]
+			if callee.base != caller.end {
+				t.Fatalf("level %d's window at %d, its caller's frame's end at %d", k, callee.base, caller.end)
+			}
+			if callee.word&1 != 0 || abi.DepthOf(callee.word) != abi.DepthOf(caller.word)+1 || abi.LevelIndexOf(callee.word) != abi.LevelIndexOf(caller.word)+1 {
+				t.Fatalf("level %d's depth word %#x, its caller's %#x: want one frame and one level on, the low bit clear", k, callee.word, caller.word)
+			}
+		}
+		if n := len(walk); n != 0 && abi.LevelIndexOf(walk[n-1].word) != 1 {
+			t.Fatalf("the run's callee is level %d of its run, want 1", abi.LevelIndexOf(walk[n-1].word))
+		}
+	}
+	if deepest < 20 {
+		t.Fatalf("no recursion of native calls walked deeper than %d levels", deepest)
 	}
 	seen := map[*abi.InWords]bool{}
 	for i, c := range r.jit.ssaCtxs {
@@ -650,7 +709,7 @@ func TestJITContextStride(t *testing.T) {
 			t.Fatalf("context %d: In words %p, nil or another context's", i, c.In)
 		}
 		seen[c.In] = true
-		if at := uintptr(unsafe.Pointer(c.In)); at >= uintptr(unsafe.Pointer(c)) && at < uintptr(unsafe.Pointer(c))+jitContextStride {
+		if at := uintptr(unsafe.Pointer(c.In)); at >= uintptr(unsafe.Pointer(c)) && at < uintptr(unsafe.Pointer(c))+unsafe.Sizeof(abi.Context{}) {
 			t.Fatalf("context %d: its In words inside it", i)
 		}
 	}

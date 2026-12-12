@@ -492,10 +492,16 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 // code left in its run's context run as it left -- an exit's, a call of
 // Go's, the header it kept -- keeping what is the view's own.
 func (r *Runtime) jitViewIn(v, run *abi.Context) {
-	keep := *v
+	keep, lv := *v, jitLevelOf(v)
+	kl := jitLevelOf(&keep)
 	*v = *run
-	v.Next, v.Prev, v.Level, v.In = keep.Next, keep.Prev, keep.Level, keep.In
-	v.Live, v.Base, v.Locals, v.Stack, v.Code = keep.Live, keep.Base, keep.Locals, keep.Stack, keep.Code
+	v.Next, v.Prev, v.In = keep.Next, keep.Prev, keep.In
+	lv.SetIndex(kl.Index())
+	lv.SetLive(kl.Live())
+	lv.SetBase(kl.Base())
+	lv.SetLocals(kl.Locals())
+	lv.SetStack(kl.Stack())
+	lv.SetCode(kl.Code())
 	v.CallState, v.CallLast, v.ViewOf = keep.CallState, keep.CallLast, keep.ViewOf
 	// No level the handlers' bridge entered (Native): the run's, where it
 	// is one, which a take of the bridged levels (jitBridgeTakeAll) finds
@@ -505,11 +511,11 @@ func (r *Runtime) jitViewIn(v, run *abi.Context) {
 	v.Native = 0
 	if v.In != nil && run.In != nil {
 		v.In.Kept = run.In.Kept
-		if k := &v.In.Kept; k.Valid != 0 && k.Locals == uintptr(v.Locals) {
+		if k := &v.In.Kept; k.Valid != 0 && k.Locals == uintptr(lv.Locals()) {
 			// The exit kept the level's header (mir's keepRoutine), its
 			// code's id marked (abi.CodeKept), which the view's Code
 			// carries as the level's context had.
-			v.Code = k.Code
+			lv.SetCode(k.Code)
 		}
 		// The copy is the top's, moved: left in the run's context, it
 		// would name the next level an exit leaves at its window -- the
@@ -533,7 +539,8 @@ func jitViewBack(v *abi.Context) {
 	// store's test of its key, jitKeyFill, among them): native code reads
 	// it there on.
 	run.GoArgs = v.GoArgs
-	run.Locals, run.Stack = v.Locals, v.Stack
+	jitLevelOf(run).SetLocals(jitLevelOf(v).Locals())
+	jitLevelOf(run).SetStack(jitLevelOf(v).Stack())
 	// Native code goes on: the levels are its own again, not the views'.
 	(*Runtime)(run.Host).jitViewsGone(run)
 }
@@ -552,16 +559,16 @@ func (r *Runtime) jitResumeIn(run, callee *abi.Context) *abi.Context {
 	// the levels it calls are its views' (jitLevelViews).
 	run.ViewOf = nil
 	base := int(jitLevelOf(callee).Base())
-	run.ResumeBase, run.RetValue = callee.Base, callee.RetValue
+	run.ResumeBase, run.RetValue = jitLevelOf(callee).Base(), callee.RetValue
 	// How a call of next the callee was ended (abi.Context's GenObject,
 	// which Go makes 1 finishing a generator's level), where the caller's
 	// code reads it on.
 	run.GenObject = callee.GenObject
 	if base >= 2 && base <= len(r.stack) {
 		rec := &r.stack[base-1]
-		run.Locals = rec.ref
+		jitLevelOf(run).SetLocals(rec.ref)
 		if i, ok := r.jitStackIndex(uintptr(math.Float64bits(rec.num))); ok {
-			run.Stack = unsafe.Pointer(&r.stack[i])
+			jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[i]))
 		}
 	}
 	// Native code goes on: the levels past the caller's are gone, and its

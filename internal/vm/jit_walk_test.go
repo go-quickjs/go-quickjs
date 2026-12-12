@@ -72,7 +72,9 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 	// (viewTop) hold no level.
 	root := 0
 	for i := min(s.ctxTop, len(s.regRuns)) - 1; i >= 0; i-- {
-		if s.regRuns[i].f != nil {
+		// A run's, not a native callee's level's view, whose call of Go
+		// has a run record of its own (jitRegGoCallNested).
+		if c := s.ssaCtxs[i]; s.regRuns[i].f != nil && c.ViewOf == nil && jitLevelOf(c).Live() == 0 {
 			root = i
 			break
 		}
@@ -91,7 +93,125 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 			return n, err
 		}
 	}
+	// And the levels as the frame records name them, which Go's views hold
+	// only the top's and its caller's of (jitTopViews), and none of while
+	// native code runs.
+	for i := root; i < end; i++ {
+		if err := jitWalkCheckRun(r, i, &n); err != nil {
+			return n, err
+		}
+	}
 	return n, nil
+}
+
+// jitWalkCheckRun checks the levels of the native calls past the run in
+// context i, if it is a run, by their frame records alone, from its top
+// -- its top view's, or the level whose words its context holds -- down to
+// its own: each one's caller the code its record's continuation lies in,
+// at the state that names; its window at its caller's frame's end; its
+// depth word (abi.LevelDepth) its caller's past the frames the call makes
+// and one level, its low bit clear; and the view Go has of it, where it
+// has one, the level's window, operands' first and code.
+func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
+	s := r.jit
+	run := s.ssaCtxs[i]
+	if run.ViewOf != nil || run.Native == 0 && (jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil) {
+		return nil
+	}
+	root, ok := r.jitRunWindow(i)
+	if !ok {
+		return nil
+	}
+	var l jitScanLevel
+	if k := r.jitViewsTop(i); k > i {
+		v := s.ssaCtxs[k]
+		l = jitScanLevel{region: uintptr(jitLevelOf(v).Stack()), window: uintptr(jitLevelOf(v).Locals()), e: r.jitRegCodeNamed(v)}
+	} else {
+		l = jitScanLevel{region: uintptr(jitLevelOf(run).Stack()), window: uintptr(jitLevelOf(run).Locals())}
+		if id := run.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
+			l.e = s.regSelves[id]
+		}
+	}
+	depthWord := func(stack uintptr, e *jitRegEntry) (uint64, bool) {
+		si, ok := r.jitStackIndex(stack)
+		if !ok || e == nil || e.code == nil || e.key.Value() == nil || e.key.Value().Generator {
+			return 0, false
+		}
+		if core := si + e.frameEnd() - 3; core >= 0 && core < len(r.stack) {
+			return math.Float64bits(r.stack[core].num), true
+		}
+		return 0, false
+	}
+	for range len(r.stack) {
+		if l.window == root || l.e == nil || l.e.code == nil {
+			return nil
+		}
+		at, in := r.jitScanRecordAt(l)
+		if !in {
+			return nil
+		}
+		w, ok := r.jitRegWalk(at)
+		if !ok {
+			n.apart++
+			return nil
+		}
+		fn := l.e.key.Value()
+		name := "?"
+		if fn != nil {
+			name = fn.Name
+		}
+		n.levels++
+		n.walked++
+		if w.lazy {
+			n.lazy++
+		}
+		if w.st.InlineN != 0 {
+			n.inlined++
+		}
+		gen := fn != nil && fn.Generator
+		if gen {
+			n.gens++
+		}
+		back := *r.jitRecordBack(uint64(at))
+		if !w.e.code.Contains(back) || w.e.code.CallAt(back) != w.st {
+			return fmt.Errorf("run %d, level at %d (%s): record's continuation %#x names no call of the code it lies in", i, at, name, back)
+		}
+		ci, ok := r.jitStackIndex(w.stack)
+		if !ok {
+			return fmt.Errorf("run %d, level at %d (%s): its caller's operands' first off the stack", i, at, name)
+		}
+		if end := ci + w.e.frameEnd(); !gen && end != at {
+			return fmt.Errorf("run %d, level at %d (%s): window not at its caller's frame's end, %d", i, at, name, end)
+		}
+		if p, ok := depthWord(l.region, l.e); ok {
+			if q, ok := depthWord(w.stack, w.e); ok {
+				n.depths++
+				loop := uint64(0)
+				if w.st.InlineN == 0 {
+					if lp := jitStackHeader(r, unsafe.Pointer(&r.stack[ci]), w.e.code.Frame(), abi.LevelLoop); lp != nil && *lp != 0 {
+						loop = 1
+					}
+				}
+				if got, want := abi.DepthOf(p), abi.DepthOf(q)+1+uint64(w.st.InlineN)+loop; got != want {
+					return fmt.Errorf("run %d, level at %d (%s): depth %d; its caller's %d, %d frames and %d loops past it", i, at, name, got, abi.DepthOf(q), 1+w.st.InlineN, loop)
+				}
+				if abi.LevelIndexOf(p) != abi.LevelIndexOf(q)+1 || p&1 != 0 {
+					return fmt.Errorf("run %d, level at %d (%s): depth word %#x; its caller's %#x: want one level on, the low bit clear", i, at, name, p, q)
+				}
+				// Go's view of it, where it has one, in the context its
+				// index says.
+				if k := i + int(abi.LevelIndexOf(p)); k < len(s.ssaCtxs) {
+					if v := s.ssaCtxs[k]; v.ViewOf == unsafe.Pointer(run) && jitLevelOf(v).Live() == abi.LiveCall {
+						if uintptr(jitLevelOf(v).Locals()) != l.window || uintptr(jitLevelOf(v).Stack()) != l.region {
+							return fmt.Errorf("run %d, level at %d (%s): its view in context %d has window %p, operands %p", i, at, name, k, jitLevelOf(v).Locals(), jitLevelOf(v).Stack())
+						}
+					}
+				}
+			}
+		}
+		l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
+	}
+	return nil
 }
 
 // jitWalkCheckTop is jitWalkCheck's check of the top level alone: the
@@ -334,8 +454,11 @@ func init() {
 }
 
 // TestJITWalkMatchesContexts holds the walk of the frame records
-// (jitRegWalk) to the contexts at every point Go reads the levels of
-// native calls (jitTestConfig's walkCheck): programs whose native calls
+// (jitRegWalk) to the contexts, Go's views of the levels where it has them,
+// and the records to themselves -- each level's window at its caller's
+// frame's end, its depth word one frame and one level on
+// (jitWalkCheckRun) -- at every point Go reads the levels of native calls
+// (jitTestConfig's walkCheck): programs whose native calls
 // are deep where Go is called from native code, where a level exits, where
 // a throw is taken below the level that threw, where a stack trace reads
 // the levels, where generators are resumed natively, where calls are made
@@ -365,7 +488,17 @@ function run() { var s = 0; for (var i = 0; i < 300; i++) s += a(20); return s }
 		{"exits", `
 function d(n, x) { if (n === 0) return x * 2; return d(n - 1, x) + 1 }
 function run(x) { var s = 0; for (var i = 0; i < 300; i++) s += d(15, i < 299 ? i : x); return s }`, `run(1) + run(1.5) + run("s")`,
-			[]int{jitWalkExit, jitWalkEnter}, false, false},
+			[]int{jitWalkExit}, false, false},
+		// A stretch entered below native calls: the deepest's code goes on
+		// natively after Go made the instruction it left at (a proxy's
+		// delete), its callers native still (jitRegTopExit). A
+		// deoptimization's level goes on in the interpreter, which enters
+		// no stretch.
+		{"enters", `
+var G = new Proxy({}, {});
+function h(n) { if (n === 0) { var s = 0; for (var i = 0; i < 4; i++) { s += i; if (i === 2) s += delete G.y ? 1 : 0 } return s } return h(n - 1) + 1 }
+function run() { var s = 0; for (var i = 0; i < 300; i++) s += h(12); return s }`, "run()",
+			[]int{jitWalkEnter}, false, false},
 		{"unwinds", `
 function th(n) { if (n === 0) throw new Error("x" + n); return th(n - 1) + 1 }
 function c(n) { try { return th(n) } catch (e) { return e.message.length } }
