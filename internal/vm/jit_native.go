@@ -4736,7 +4736,7 @@ func jitRegCallSettle(e *jitRegEntry, c *regCode, rpc int, callee Value) {
 // synchronization. A callee that throws or invalidates the caller has
 // already run when regFinishCall delivers its result at the exit.
 func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
-	if jitLevelOf(ctx).Live() != 0 || r.jitHeaderRef(ctx, abi.LevelCells) != nil || r.meter != nil || run.e == nil || run.e.p == nil ||
+	if !jitRegOwnLevel(ctx, idx) || r.jitHeaderRef(ctx, abi.LevelCells) != nil || r.meter != nil || run.e == nil || run.e.p == nil ||
 		int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != 3 {
 		return r.jitRegWhole(ctx, idx, &run, rpc)
 	}
@@ -4823,7 +4823,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		}
 		target = int(e.p.Origin[in.Target])
 	}
-	own := jitLevelOf(ctx).Live() == 0
+	own := jitRegOwnLevel(ctx, idx)
 	switch op := regAt(c.code, rpc).Op(); {
 	case !own && (op == bytecode.RLoadThis || op == bytecode.RThis || op == bytecode.RDerivedRet):
 		// What reads a this binding, which a native callee's stand-in
@@ -6203,4 +6203,13 @@ func (r *Runtime) jitPoisonKeeps(ctx *abi.Context, e *jitRegEntry, wb int) {
 		r.stack[i].ref = nil
 		jitSetSlotWord(&r.stack[i], objectBits)
 	}
+}
+
+// jitRegOwnLevel reports whether a call of Go native code makes in ctx, of
+// the level in context idx, is its run's own level's: not a native
+// callee's, whose context is its view (Live), nor one made from the run's
+// context with no view of the callee, in the context its view would take
+// (jitRegGoCallFromRun).
+func jitRegOwnLevel(ctx *abi.Context, idx int) bool {
+	return jitLevelOf(ctx).Live() == 0 && int(jitLevelOf(ctx).Index()) == idx
 }

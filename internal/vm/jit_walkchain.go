@@ -79,7 +79,13 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 		}
 		return dst
 	}
-	rootWin := uintptr(jitLevelOf(s.ssaCtxs[root]).Locals())
+	// The run's own window, as Go entered it: not its context's words,
+	// which at a call of Go its native callee made with no view are the
+	// callee's (jitRegGoCallFromRun).
+	rootWin, ok := r.jitRunWindow(root)
+	if !ok {
+		rootWin = uintptr(jitLevelOf(s.ssaCtxs[root]).Locals())
+	}
 	var inl []int
 	found := false
 	r.jitRegLevelTops(func(t jitRegTop) bool {

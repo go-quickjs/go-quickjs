@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"testing"
 	"unsafe"
 
@@ -644,39 +645,47 @@ func TestJITFrameStrideAndDepthWord(t *testing.T) {
 	var walks [][]level
 	jitTestSwitch(t, func(jc *jitTestConfig) {
 		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "deep" }
-		jc.levelFound = func(r *Runtime, i int, e *jitRegEntry) {
-			ctx := r.jit.ssaCtxs[i]
-			run := (*abi.Context)(ctx.ViewOf)
-			if run == nil || e == nil || e.key.Value() == nil || e.key.Value().Name != "deep" {
+		// At each level Go finds (the walk's check at jitWalkLevel), with a
+		// view of the level or none (jitRegGoCallFromRun).
+		jc.walkCheck = func(r *Runtime, p int) {
+			if _, err := jitWalkCheck(r); err != nil {
+				panic("vm: the frame records and the contexts differ: " + err.Error())
+			}
+			if p != jitWalkLevel {
 				return
 			}
-			root, ok := r.jitRunWindow(int(jitLevelOf(run).Index()))
-			if !ok {
-				return
-			}
-			// The levels from the one Go found down, by their frame
-			// records: each one's depth word at its frame's core, three
-			// slots below its frame's end.
-			var walk []level
-			base, stack := int(jitLevelOf(ctx).Base()), uintptr(jitLevelOf(ctx).Stack())
-			for e != nil && e.code != nil {
-				si, ok := r.jitStackIndex(stack)
-				if !ok {
-					break
+			// The levels from the top of the stretch Go found the level in
+			// down, by their frame records, to the run's own -- with a
+			// view of the level or none (jitRegGoCallFromRun): each one's
+			// depth word at its frame's core, three slots below its
+			// frame's end.
+			roots := r.jit.regRunWindows()
+			r.jitRegLevelTops(func(top jitRegTop) bool {
+				if e := top.e; e == nil || e.key.Value() == nil || e.key.Value().Name != "deep" {
+					return true
 				}
-				end := si + e.frameEnd()
-				walk = append(walk, level{base, end, math.Float64bits(r.stack[end-3].num)})
-				w, ok := r.jitRegWalk(base)
-				if !ok || w.window == root {
-					break
+				var walk []level
+				base, ok := r.jitStackIndex(top.window)
+				stack, cur := top.region, top.e
+				for ok && cur != nil && cur.code != nil {
+					si, ok2 := r.jitStackIndex(stack)
+					if !ok2 {
+						break
+					}
+					end := si + cur.frameEnd()
+					walk = append(walk, level{base, end, math.Float64bits(r.stack[end-3].num)})
+					w, ok2 := r.jitRegWalk(base)
+					if !ok2 {
+						break
+					}
+					if base, ok = r.jitStackIndex(w.window); slices.Contains(roots, base) {
+						break
+					}
+					stack, cur = w.stack, w.e
 				}
-				nb, ok := r.jitStackIndex(w.window)
-				if !ok {
-					break
-				}
-				base, stack, e = nb, w.stack, w.e
-			}
-			walks = append(walks, walk)
+				walks = append(walks, walk)
+				return false
+			})
 		}
 	})
 	var rounds []string

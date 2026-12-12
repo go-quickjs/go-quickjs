@@ -2610,6 +2610,13 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 // is due to be compiled again, or the runtime stopped, is left for Go to
 // finish at its exit (goPending).
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
+	if ctx.ViewOf == nil {
+		// A native callee's call of a function, from the run's context:
+		// with no view of any level (jitRegGoCallFromRun).
+		if ok, handled := r.jitRegGoCallFromRun(ctx); handled {
+			return ok
+		}
+	}
 	if v := r.jitTopView(ctx); v != ctx {
 		// The level's view, which Go reads making the call, made here for a
 		// call of Go that made none (jitStubCall, jitHostNeedsView): it

@@ -2224,6 +2224,9 @@ type jitState struct {
 	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
 	// the fields the handlers read.
 	chainScratch []jitChainLevel
+	// viewlessCalls counts the calls of Go native callees made that Go made
+	// from the run's context, with no view (jitRegGoCallFromRun).
+	viewlessCalls uint64
 	// resumedTops counts the native calls whose callee, the top of its
 	// run's native calls past the run's own callee, Go finished alone, its
 	// caller gone on in the run's native code, which the levels below it

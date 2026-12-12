@@ -2607,10 +2607,13 @@ type jitRegLevel struct {
 	// keeps them.
 	inline bool
 	args   []Value
-	// called, for a level made from its frame record (jitRegLevelOfChain),
-	// is the function its caller's call found it to be, by the caller's
-	// call's state and header (jit.CalledFunctionOf), or nil.
-	called *Object
+	// called, for a level made from its frame record (jitRegLevelOfChain,
+	// jitRegNestedBeginRun), is the function its caller's call found it to
+	// be, by the caller's call's state and header (jit.CalledFunctionOf),
+	// or nil; records marks such a level, whose caller's context, which
+	// may hold no view of the caller, is never read for it.
+	called  *Object
+	records bool
 }
 
 // jitRegConstructs marks l, the level whose caller's code c makes the call
@@ -2664,7 +2667,7 @@ func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
 			return o
 		}
 	}
-	if !l.inline && l.gen == nil && l.called == nil && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
+	if !l.inline && l.gen == nil && !l.records && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
 		if p := jit.CalledFunction(r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]); p != nil {
 			o := (*Object)(p)
 			if fd := o.fn(); fd != nil && fd.closure == l.cl {
@@ -2791,7 +2794,7 @@ func (r *Runtime) jitRegLevelOfChain(x *jitChainLevel, callerStack uintptr, l *j
 	if !ok || wb < 2 {
 		return false
 	}
-	*l = jitRegLevel{ctx: x.ctx, e: e, wb: wb, base: uint64(wb), back: uintptr(jitSlotWord(&r.stack[wb-2])), window: x.window, stack: x.stack}
+	*l = jitRegLevel{ctx: x.ctx, e: e, wb: wb, base: uint64(wb), back: uintptr(jitSlotWord(&r.stack[wb-2])), window: x.window, stack: x.stack, records: true}
 	p := r.jitLevelHeader(l, abi.LevelClosure)
 	if p == nil {
 		return false
@@ -3025,14 +3028,33 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	}
 	run.f.pc = uint32(rpc) + 1
 	r.jitRegConstructs(&n.l, caller, at)
+	loop := uint64(0)
+	if s.jitInLoopBelow(idx) != 0 {
+		loop = r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop)
+	}
+	r.jitRegNestedEnter(idx, root, n, r.jitHeaderWord(s.ssaCtxs[idx], abi.LevelDepth), loop)
+	return true
+}
+
+// jitRegNestedEnter is the rest of jitRegNestedBegin, of the level n.l in
+// context idx -- its view's, or, at a call of Go made with no view of it,
+// the one its view would take (jitRegNestedBeginRun) -- whose depth word
+// is depth, and, its caller a built-in loop's callback, loop that loop's
+// header word, else 0.
+func (r *Runtime) jitRegNestedEnter(idx, root int, n *jitNestedCall, depth, loop uint64) {
+	s := r.jit
 	depthBefore := r.frameDepth
+	below := 0
+	if loop != 0 {
+		below = 1
+	}
 	// The levels between the run's and this one, put off, and the frames
 	// they make: each level's, and those of the inlined frames its call is
 	// made from -- this level's depth (abi.LevelDepth) past the run's,
 	// less its own frame and a built-in loop's below it.
 	lazy, frames := idx-root-1, idx-root-1
-	if d := r.jitHeaderWord(s.ssaCtxs[idx], abi.LevelDepth); d != 0 {
-		frames = int(abi.DepthOf(d)) - depthBefore - 1 - int(s.jitInLoopBelow(idx))
+	if depth != 0 {
+		frames = int(abi.DepthOf(depth)) - depthBefore - 1 - below
 	}
 	if frames != 0 {
 		r.jitFrameBlocks(depthBefore + frames)
@@ -3044,8 +3066,8 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	// natively took had left "at Array.forEach" out. It goes with the
 	// depth below, which jitIn's native rebinding counts it in by the same
 	// test (jitInLoopBelow), which the level's depth word counts too.
-	if s.jitInLoopBelow(idx) != 0 {
-		r.jitRegPushLoopFrame(r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop), Undefined)
+	if loop != 0 {
+		r.jitRegPushLoopFrame(loop, Undefined)
 	}
 	f := r.jitRegPushLevel(&n.l, 0)
 	if frames != 0 {
@@ -3060,7 +3082,6 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	n.f, n.root, n.depthBefore, n.lazy = f, root, depthBefore, frames
 	n.ctxTop, n.top = s.ctxTop, r.stackTop
 	s.ctxTop = max(n.ctxTop, idx+1)
-	return true
 }
 
 // jitRegNestedEnd is the end of jitRegGoCallNested, as the call made from
@@ -4363,6 +4384,227 @@ func jitRegTailLeave(e *jitRegEntry, c *abi.Context) bool {
 	switch e.rc.Code[pc].Op() {
 	case bytecode.RCallWT, bytecode.RCallMWT:
 		return true
+	}
+	return false
+}
+
+// jitRegGoCallFromRun makes a call of Go -- a call of a function, plain or
+// a method's, a property's read or write that its site's cache makes, an
+// instanceof -- that a native callee of run root makes, from the run's
+// context, which holds the callee's words at a call of Go (its window,
+// operands' first and code, mir's frameOut), with no view of any level:
+// the callee's level from its window and header (jitRegNestedBeginRun),
+// its caller's call from the frame record below it, and the context its
+// view would take reserved past the call's own runs (jitRegNestedEnter),
+// for what reads the levels while it runs -- an exit, a throw's unwinding,
+// a stack trace -- from their records (jitRegMakeLazy). It reports whether
+// it made the call, and handled, false where the call is one it leaves to
+// the view's way (jitGoCall): another kind of call, a run the handlers'
+// bridge entered or with a generator's level, or a call from an inlined
+// frame.
+func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
+	s := r.jit
+	switch run.GoOp >> abi.GoOpKindShift & 0xff {
+	case 0, abi.GoCallMethod, abi.GoCallGet, abi.GoCallSet, abi.GoCallInstanceOf:
+		// A call of a function, a method's, a property's read or write
+		// through its site's cache, an instanceof: made on the level's
+		// frame, of the call's operands.
+	default:
+		return false, false
+	}
+	if ssa.GoOp(run.GoOp&0xff) != ssa.GoCall || s.bridged != 0 || jitGoInline(run) {
+		return false, false
+	}
+	root := int(jitLevelOf(run).Index())
+	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != nil || jitLevelOf(run).Live() != 0 ||
+		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own || r.jitViewsTop(root) > root {
+		return false, false
+	}
+	if w, ok := r.jitRunWindow(root); !ok || uintptr(jitLevelOf(run).Locals()) == w {
+		// The run's own level's call: its own way, its frame Go's.
+		return false, false
+	}
+	if r.jitMegaMissMade(run) {
+		// A read's miss of the megamorphic cache, which reads its
+		// operands alone.
+		return true, true
+	}
+	if cl := r.jitCtxClosure(run); cl != nil && cl.reg != nil && r.jitRegPlainWhole(run, cl, cl.reg) {
+		// An operation that runs nothing, made without the levels' frames.
+		return true, true
+	}
+	var n jitNestedCall
+	if !r.jitRegNestedBeginRun(run, root, &n) {
+		return false, false
+	}
+	s.regNestedCalls++
+	s.viewlessCalls++
+	l, f, idx := &n.l, n.f, n.l.ctx
+	cpc := int(run.ExitPC)
+	learned := r.jitRegGoLearned(l.e, l.c, run, cpc)
+	r.jitRegCalleeProfitOf(l.e, cpc, learned)
+	ok = r.jitRegGoCallOn(run, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
+	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
+	r.jitRegNestedEnd(&n, root)
+	return ok, true
+}
+
+// jitRegNestedBeginRun is jitRegNestedBegin from the run's context run, in
+// context root, whose top level is a native callee (jitRegGoCallFromRun):
+// the level's code by its id, its window and operands' first, its frame
+// record's continuation, its closure from its header (jitLevelHeader); its
+// caller's call from that record (jitRegWalk) -- its code, the state of
+// its call, its window and operands' first, its header -- and the run's
+// own call from its callee's record, past the run's frame. A construction's
+// level has its receiver in its window and its new.target in its header,
+// a derived constructor's its this and instance there, and a level that
+// keeps its arguments has them past its window (jitRegPushLevel). The
+// level's context is the one its view would take, its index in its run
+// past the run's (abi.LevelDepth); nothing is written there. A generator's
+// level, or one among those between, goes its own way.
+func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, n *jitNestedCall) bool {
+	s := r.jit
+	rr := &s.regRuns[root]
+	vr := &s.viewRuns[root]
+	if rr.e == nil || rr.e.code == nil || rr.c == nil {
+		return false
+	}
+	rootWin, ok := r.jitRunWindow(root)
+	if !ok || uintptr(jitLevelOf(run).Locals()) == rootWin || jitLevelOf(run).Locals() == nil {
+		return false
+	}
+	id := run.CodeID()
+	if id == 0 || id >= uint64(len(s.regSelves)) {
+		return false
+	}
+	e := s.regSelves[id]
+	if e == nil || e.code == nil || e.p == nil {
+		return false
+	}
+	wb, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Locals()))
+	if !ok || wb < 2 {
+		return false
+	}
+	l := jitRegLevel{e: e, wb: wb, back: uintptr(jitSlotWord(&r.stack[wb-2])), base: uint64(wb),
+		window: uintptr(jitLevelOf(run).Locals()), stack: uintptr(jitLevelOf(run).Stack()), records: true}
+	p := r.jitLevelHeader(&l, abi.LevelClosure)
+	if p == nil {
+		return false
+	}
+	cl := *(**closure)(unsafe.Pointer(p))
+	if cl == nil || cl.reg == nil || cl.fn.Generator || e.key.Value() != cl.fn {
+		return false
+	}
+	dp := r.jitLevelHeader(&l, abi.LevelDepth)
+	if dp == nil {
+		return false
+	}
+	depth := *dp
+	k := int(abi.LevelIndexOf(depth))
+	if depth&1 != 0 || k < 1 {
+		return false
+	}
+	idx := root + k
+	for len(s.ssaCtxs) <= idx {
+		if !r.jitGrowContexts() {
+			return false
+		}
+	}
+	if s.regGens && !r.jitRegNoGensBelow(wb, rootWin, k) {
+		// A generator's level among those between, which its own way
+		// makes (jitRegGoCallLevels).
+		return false
+	}
+	// Its caller's call, from its frame record.
+	w, ok := r.jitRegWalk(wb)
+	if !ok || w.e == nil || w.e.code == nil {
+		return false
+	}
+	// The run's own call, from its callee's record past its frame.
+	cw, ok := r.jitRegWalk(vr.stack + rr.e.frameEnd())
+	if !ok || cw.window != rootWin {
+		return false
+	}
+	wi, ok := r.jitStackIndex(w.stack)
+	if !ok {
+		return false
+	}
+	cstack := unsafe.Pointer(&r.stack[wi])
+	var caller *regCode
+	if w.window == rootWin {
+		caller = rr.c
+	} else {
+		cp := jitStackHeader(r, cstack, w.e.code.Frame(), abi.LevelClosure)
+		if cp == nil {
+			return false
+		}
+		ccl := *(**closure)(unsafe.Pointer(cp))
+		if ccl == nil || ccl.reg == nil {
+			return false
+		}
+		caller = ccl.reg
+	}
+	caller, at := r.jitRegCallSiteOf(w.st, w.stack, caller)
+	if caller == nil || at >= len(caller.rc.Code) {
+		return false
+	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkLevel)
+	}
+	e.levels++
+	s.regLevelsFound++
+	l.ctx, l.cl, l.c = idx, cl, cl.reg
+	// The function its caller's call found it to be (jit.CalledFunctionOf).
+	if fp := jit.CalledFunctionOf(w.st, cstack); fp != nil {
+		if o := (*Object)(fp); o.fn() != nil && o.fn().closure == cl {
+			l.called = o
+		}
+	}
+	n.l = l
+	rr.f.pc = uint32(cw.st.PC) + 1
+	r.jitRegConstructs(&n.l, caller, at)
+	// A built-in loop's callback, its caller the level just below it, as
+	// jitInLoopBelow reads it: the caller's index in the run one less than
+	// its own, and a loop's header word in the caller's header.
+	loop := uint64(0)
+	callerAt := 0
+	if w.window != rootWin {
+		if lp := jitStackHeader(r, cstack, w.e.code.Frame(), abi.LevelDepth); lp != nil && *lp&1 == 0 {
+			callerAt = int(abi.LevelIndexOf(*lp))
+		} else {
+			callerAt = -1
+		}
+	}
+	if callerAt == k-1 {
+		if lp := jitStackHeader(r, cstack, w.e.code.Frame(), abi.LevelLoop); lp != nil {
+			loop = *lp
+		}
+	}
+	r.jitRegNestedEnter(idx, root, n, depth, loop)
+	return true
+}
+
+// jitRegNoGensBelow reports whether the k levels from the one whose window
+// is at index wb down to the run's, whose window is at root, are each a
+// native call's level of a function that is no generator, by their frame
+// records (jitRegWalk), as jitRegGensIn asks of their views: a
+// generator's resumption's record lies elsewhere, where the walk does not
+// find it, and the walk then reports false too.
+func (r *Runtime) jitRegNoGensBelow(wb int, root uintptr, k int) bool {
+	for range k {
+		w, ok := r.jitRegWalk(wb)
+		if !ok || w.e == nil {
+			return false
+		}
+		if fn := w.e.key.Value(); fn == nil || fn.Generator {
+			return false
+		}
+		if w.window == root {
+			return true
+		}
+		if wb, ok = r.jitStackIndex(w.window); !ok {
+			return false
+		}
 	}
 	return false
 }

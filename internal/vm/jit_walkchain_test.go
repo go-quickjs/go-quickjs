@@ -34,6 +34,13 @@ func (r *Runtime) jitRegChainCtx(root int) []jitChainLevel {
 // same order, each with the same context, window, operands' first and
 // code.
 func jitChainCheck(r *Runtime, root int, chain []jitChainLevel) error {
+	if jitViewlessForTest(r, root) {
+		// A call of Go a native callee made from the run's context, with
+		// no view of any level (jitRegGoCallFromRun): the contexts name
+		// none of them, the records alone do, which the walk's check
+		// holds (jitWalkCheckRun) and TestJITViewlessCalls the answers of.
+		return nil
+	}
 	want := r.jitRegChainCtx(root)
 	if len(chain) != len(want) {
 		return fmt.Errorf("past context %d: the records name %d levels, the contexts %d", root, len(chain), len(want))
@@ -160,6 +167,10 @@ func (s *jitState) regLevelsInCtx(e *jitRegEntry, root, idx int) int {
 // jitLevelsCheck checks a count of the levels between a run's and a
 // level's made by their frame records, got, against the contexts'.
 func jitLevelsCheck(r *Runtime, what, root, idx int, e *jitRegEntry, got int) error {
+	if jitViewlessForTest(r, root) {
+		// The contexts name none of the levels (jitChainCheck).
+		return nil
+	}
 	var want int
 	switch what {
 	case jitLevelsGens:
@@ -234,4 +245,13 @@ var t = 0; for (var j = 0; j < 300; j++) t += q(12); t`)); err != nil {
 		}
 		t.Logf("counts made past a run's level: %v", made)
 	})
+}
+
+// jitViewlessForTest reports whether run root is in a call of Go a native
+// callee made from the run's context, with no view of any level
+// (jitRegGoCallFromRun): its context holds the callee's words, and no
+// view stands.
+func jitViewlessForTest(r *Runtime, root int) bool {
+	w, ok := r.jitRunWindow(root)
+	return ok && r.jitViewsTop(root) == root && uintptr(jitLevelOf(r.jit.ssaCtxs[root]).Locals()) != w
 }
