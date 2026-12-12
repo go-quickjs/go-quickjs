@@ -3577,7 +3577,7 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		// (jitRegFinishLevel). Counted at the poll, QJS_JIT_STRESS's budget
 		// of three back edges had native callers call none of forEach's
 		// callbacks, each called through Go.
-		if s.ssaCtxs[levels[n-1].ctx].ExitKind != abi.ExitPoll {
+		if c := s.ssaCtxs[levels[n-1].ctx]; c.ExitKind != abi.ExitPoll && !jitRegTailLeave(levels[n-1].e, c) {
 			r.jitRegUnwound(levels[n-1].e)
 		}
 		// A call from the last context, or a start whose inlined frames'
@@ -3933,9 +3933,10 @@ func (r *Runtime) jitRegTopBegin(idx, k int, n *jitNestedCall) bool {
 	jitLevelOf(t).SetLive(0)
 	t.ReturnTo = 0
 	s.unwound++
-	if t.ExitKind != abi.ExitPoll {
+	if t.ExitKind != abi.ExitPoll && !jitRegTailLeave(l.e, t) {
 		// Counted against its native callers' calling it, but not at a
-		// poll (jitRegUnwindLevels).
+		// poll, nor at a call in tail position deep in the stack
+		// (jitRegUnwindLevels, jitRegTailLeave).
 		r.jitRegUnwound(l.e)
 	}
 	if (k == len(s.ssaCtxs)-1 || l.e.inlineLevels != 0 && k+l.e.inlineLevels >= len(s.ssaCtxs)) &&
@@ -4231,3 +4232,25 @@ func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.P
 
 // jitRegWindowOf is where the window of f, running c, is in the VM's stack.
 func jitRegWindowOf(f *frame, c *regCode) int { return f.base - int(c.locals) }
+
+// jitRegTailLeave reports whether the level of e's code left native code,
+// in context c, at a call in tail position deep in the stack: a host exit
+// at tail_call_w or tail_call_method_w, which native code makes past the
+// frames tailCallDepth allows only where it can give its frame up
+// (tailDeep). Such a leave says the callers' recursion is deep, not that
+// the callee does not pay natively: counted against its native callers'
+// calling it (jitRegUnwound), it had them call it through Go (notNative).
+func jitRegTailLeave(e *jitRegEntry, c *abi.Context) bool {
+	if e == nil || e.rc == nil || c.ExitKind != abi.ExitHost || c.ExitInlines != 0 {
+		return false
+	}
+	pc := int(c.ExitPC)
+	if pc < 0 || pc >= len(e.rc.Code) {
+		return false
+	}
+	switch e.rc.Code[pc].Op() {
+	case bytecode.RCallWT, bytecode.RCallMWT:
+		return true
+	}
+	return false
+}

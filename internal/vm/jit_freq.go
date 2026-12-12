@@ -67,6 +67,20 @@ func (cc *closureCode) jitRegUncount(site int) {
 	}
 }
 
+// jitRegUnrun takes back the run of cc's function a call in tail position
+// counted as ended (regTickTail), where Go made the call for native code
+// (regWhole) by the Go handler rather than the feedback dispatcher: the
+// call uncounted at its site, as native code counts none, so is the run it
+// ended. Counted, each such run lowered every call frequency of the
+// function -- a strict recursion's return inc(v), left to Go deep in the
+// stack, counted its call of inc once in fifty runs and stopped inlining
+// it.
+func (r *Runtime) jitRegUnrun(cc *closureCode) {
+	if c := cc.jitRegCounts; regNativeBuilt && r.runNative && len(c) != 0 && c[0] != 0 {
+		c[0]--
+	}
+}
+
 // Frequency is ssa.FrequencyFeedback's: how often the call at pc, a call
 // of the program's register code's, is made for each run of its function,
 // from what the feedback dispatcher counted (jitRegCounts), once it has

@@ -264,6 +264,24 @@ func (r *Runtime) regTickTail(cc *closureCode) {
 	}
 }
 
+// regTickTailNative is regTickTail of a run native code ended, at a call
+// in tail position it gave its frame to the callee in place from: the
+// budget's runs left counted, but not the runs its call frequencies are
+// counted against (jitRegCounts' slot 0), since native code counts none of
+// the calls it makes. Counted, each such run lowered every call frequency
+// of the function -- a strict recursion's return inc(v), made natively
+// deep in the stack, had its call of inc made once a hundred runs and
+// never inlined again.
+func (r *Runtime) regTickTailNative(cc *closureCode) {
+	if cc == nil || !r.jitCounting() {
+		return
+	}
+	regTickRet(cc)
+	if c := cc.reg; c != nil {
+		r.blTick(cc, int64(len(c.rc.Code)))
+	}
+}
+
 // jitRegHas reports whether cl's function has native code made from its
 // register code: the template's, while the cache holds it (jitRegEntry's
 // cached).

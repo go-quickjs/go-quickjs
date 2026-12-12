@@ -231,6 +231,9 @@ func (r *Runtime) regWhole(f *frame, c *regCode, wb, rpc int) (next int, ok bool
 	if st.wb != wb {
 		panic("vm: register frame's window moved")
 	}
+	// The frame's function's, before a call in tail position gives the
+	// frame to its callee.
+	cc := f.cl.closureCode
 	// Run for native code, whose frame holds its locals where its slots
 	// cannot say: exec's leaf is told nothing (reuseCallRest).
 	r.reuseQuiet++
@@ -241,6 +244,10 @@ func (r *Runtime) regWhole(f *frame, c *regCode, wb, rpc int) (next int, ok bool
 	r.reuseQuiet--
 	err = st.err
 	r.regLeave(st)
+	if err == errTailCall || err == errRegRestart {
+		// A call in tail position that ended the run (regTailCallW).
+		r.jitRegUnrun(cc)
+	}
 	if next < 0 {
 		if err == nil {
 			// No return reaches here (regWholeRuns).

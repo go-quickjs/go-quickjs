@@ -2647,7 +2647,7 @@ func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool
 		d.e.life.ssaStats.resumed++
 	}
 	next, pc, v, done, err, native := r.jitRegLeft(d.f, d.c, d.e, d.wb, ctx, ret)
-	if s := r.jit; s.regPaused == d.f && ctx.ExitKind != abi.ExitPoll && ctx.ExitKind != abi.ExitReturn {
+	if s := r.jit; s.regPaused == d.f && ctx.ExitKind != abi.ExitPoll && ctx.ExitKind != abi.ExitReturn && !jitRegTailLeave(d.e, ctx) {
 		// A native call a poll paused (jitRegFinishLevel), left now.
 		s.regPaused = nil
 		r.jitRegUnwound(d.e)
@@ -5936,7 +5936,7 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 // (jitRegRun's given), which the stretch holds, and the context the
 // callee's code's (jitRegContextFor); native code then writes the window
 // and jumps to that code in place. The frame's function's run is counted
-// as ended at the call (regTickTail), the stretch to it as its code's
+// as ended at the call (regTickTailNative), the stretch to it as its code's
 // (jitRegStretchWork), and the callee's as an entry of its code, as Go's
 // own entry counts one. It refuses -- the call leaving for Go at its exit,
 // which makes it as before -- wherever Go's call would not enter the
@@ -6013,7 +6013,7 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 		regCloseUpvalues(f)
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	r.regTickTail(f.cl.closureCode)
+	r.regTickTailNative(f.cl.closureCode)
 	r.interruptCounter--
 	f.cl, f.callee, f.this, f.pc = cl, o, this, 0
 	if rc.newTarget {
