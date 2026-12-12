@@ -192,6 +192,15 @@ func (r *Runtime) jitRegCodeIn(ctx *abi.Context, idx int) bool {
 	return false
 }
 
+// jitRunOwnTop reports whether ctx, run idx's context, holds the run's
+// own level's words: no native callee of it on top, whose words the run's
+// context holds at a call of Go made with no view of the level
+// (jitStubCall, jitHostNeedsView).
+func (r *Runtime) jitRunOwnTop(ctx *abi.Context, idx int) bool {
+	root, ok := r.jitRunWindow(idx)
+	return ok && uintptr(jitLevelOf(ctx).Locals()) == root
+}
+
 // jitRegPlainSet is, for a call of Go register code makes in ctx, in
 // context idx (reg), a set_prop's write or a get_prop's read
 // jitGoCallPlain may make without a frame (jitPlainWrite, jitPlainRead):
@@ -206,10 +215,13 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 	var cl *closure
 	var c *regCode
 	var owner *jitRegEntry
-	if jitLevelOf(ctx).Live() == 0 {
+	if jitLevelOf(ctx).Live() == 0 && r.jitRunOwnTop(ctx, idx) {
 		run := r.jit.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else {
+		// A native callee's: its view's, or the run's context, which holds
+		// the top level's window at a call of Go made with no view, its
+		// closure in the level's header (jitCtxClosure).
 		cl = r.jitCtxClosure(ctx)
 		if cl != nil {
 			c = cl.reg

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -34,6 +35,7 @@ func (s *jitState) regCodeAdd(e *jitRegEntry) {
 		return jitCmpAddr(x.code.Start(), at)
 	})
 	s.regCodes = slices.Insert(s.regCodes, i, e)
+	clear(s.walkMemo[:])
 }
 
 // regCodeDrop takes e's code, about to close, from the codes placed.
@@ -47,8 +49,26 @@ func (s *jitState) regCodeDrop(e *jitRegEntry) {
 	})
 	if ok && s.regCodes[i] == e {
 		s.regCodes = slices.Delete(s.regCodes, i, i+1)
+		clear(s.walkMemo[:])
 	}
 }
+
+// jitWalkMemo is a continuation jitRegWalk found the code and the call of
+// (jitState's walkMemo): its address, the entry whose code it is in, that
+// code, and the call's state. A frame record's continuation names the same
+// call of the same code for as long as that code is placed, so that a
+// walk that meets it again -- every call of Go a native callee makes that
+// reads the levels -- asks neither of the searches again.
+type jitWalkMemo struct {
+	ret  uintptr
+	e    *jitRegEntry
+	code *jit.SSACode
+	st   *abi.CallState
+}
+
+// jitWalkMemoSize is how many continuations jitRegWalk remembers, each at
+// the slot its address's bits past the instructions' alignment pick.
+const jitWalkMemoSize = 64
 
 // regCodeAt is the entry whose placed code holds addr, or nil.
 func (s *jitState) regCodeAt(addr uintptr) *jitRegEntry {
@@ -106,13 +126,16 @@ func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
 		return jitWalked{}, false
 	}
 	ret := uintptr(jitSlotWord(&r.stack[wb-2]))
-	e := r.jit.regCodeAt(ret)
-	if e == nil {
-		return jitWalked{}, false
-	}
-	st := e.code.CallAt(ret)
-	if st == nil {
-		return jitWalked{}, false
+	m := &r.jit.walkMemo[(ret>>2)%jitWalkMemoSize]
+	e, st := m.e, m.st
+	if m.ret != ret || e == nil || e.code != m.code {
+		if e = r.jit.regCodeAt(ret); e == nil {
+			return jitWalked{}, false
+		}
+		if st = e.code.CallAt(ret); st == nil {
+			return jitWalked{}, false
+		}
+		*m = jitWalkMemo{ret: ret, e: e, code: e.code, st: st}
 	}
 	call := &r.stack[wb-1]
 	return jitWalked{

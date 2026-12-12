@@ -4,6 +4,7 @@ package vm
 
 import (
 	"math"
+	"reflect"
 	"strconv"
 	"unsafe"
 
@@ -504,17 +505,19 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 // code left in its run's context run as it left -- an exit's, a call of
 // Go's, the header it kept -- keeping what is the view's own.
 func (r *Runtime) jitViewIn(v, run *abi.Context) {
-	keep, lv := *v, jitLevelOf(v)
-	kl := jitLevelOf(&keep)
-	*v = *run
-	v.Next, v.Prev, v.In = keep.Next, keep.Prev, keep.In
-	lv.SetIndex(kl.Index())
-	lv.SetLive(kl.Live())
-	lv.SetBase(kl.Base())
-	lv.SetLocals(kl.Locals())
-	lv.SetStack(kl.Stack())
-	lv.SetCode(kl.Code())
-	v.CallState, v.CallLast, v.ViewOf = keep.CallState, keep.CallLast, keep.ViewOf
+	lv := jitLevelOf(v)
+	next, prev, in := v.Next, v.Prev, v.In
+	index, live, base, locals, stack, code := lv.Index(), lv.Live(), lv.Base(), lv.Locals(), lv.Stack(), lv.Code()
+	callState, callLast, viewOf := v.CallState, v.CallLast, v.ViewOf
+	jitContextCopy(v, run)
+	v.Next, v.Prev, v.In = next, prev, in
+	lv.SetIndex(index)
+	lv.SetLive(live)
+	lv.SetBase(base)
+	lv.SetLocals(locals)
+	lv.SetStack(stack)
+	lv.SetCode(code)
+	v.CallState, v.CallLast, v.ViewOf = callState, callLast, viewOf
 	// No level the handlers' bridge entered (Native): the run's, where it
 	// is one, which a take of the bridged levels (jitBridgeTakeAll) finds
 	// in the run's context alone -- found in the view too, it took the top
@@ -537,6 +540,105 @@ func (r *Runtime) jitViewIn(v, run *abi.Context) {
 	}
 }
 
+// jitContextCopy copies run's words into v, as *v = *run would, but for
+// those no view reads: the context's room kept for its layout, which holds
+// nothing, and the native calls' records past those in use (Records), of
+// 320 the code may write. A whole context is some 20 KB, which a view of
+// a level copied at every call of Go that read one. Its words without
+// pointers are copied as bytes, each of its pointers by a store the
+// collector's write barrier sees (jitContextLayout).
+func jitContextCopy(v, run *abi.Context) {
+	dst, src := unsafe.Pointer(v), unsafe.Pointer(run)
+	held := min(int(v.RecordHigh), len(v.RecordRef))
+	for _, b := range jitContextLayout.bytes {
+		copy(unsafe.Slice((*byte)(unsafe.Add(dst, b[0])), b[1]), unsafe.Slice((*byte)(unsafe.Add(src, b[0])), b[1]))
+	}
+	for _, off := range jitContextLayout.ptrs {
+		*(*unsafe.Pointer)(unsafe.Add(dst, off)) = *(*unsafe.Pointer)(unsafe.Add(src, off))
+	}
+	n := min(int(run.Records), len(run.Record))
+	copy(v.Record[:n], run.Record[:n])
+	copy(v.RecordRef[:n], run.RecordRef[:n])
+	if held > n {
+		// What the view held past them, from a copy before: no longer
+		// kept alive by it.
+		clear(v.RecordRef[n:held])
+	}
+	v.Records, v.RecordHigh = run.Records, uint64(n)
+}
+
+// jitContextLayout is abi.Context's words for jitContextCopy: the runs of
+// bytes without pointers, as offset and length, and each pointer's
+// offset, but for its room kept for its layout (its fields named _ of a
+// kilobyte or more) and its records (Record, RecordRef), which it copies
+// as far as they are used.
+var jitContextLayout = func() (l struct {
+	bytes [][2]uintptr
+	ptrs  []uintptr
+}) {
+	var walk func(t reflect.Type, off uintptr)
+	walk = func(t reflect.Type, off uintptr) {
+		switch t.Kind() {
+		case reflect.Pointer, reflect.UnsafePointer:
+			l.ptrs = append(l.ptrs, off)
+		case reflect.Struct:
+			for i := 0; i < t.NumField(); i++ {
+				f := t.Field(i)
+				if t == reflect.TypeOf(abi.Context{}) && (f.Name == "Record" || f.Name == "RecordRef" || f.Name == "_" && f.Type.Size() >= 1024) {
+					continue
+				}
+				walk(f.Type, off+f.Offset)
+			}
+		case reflect.Array:
+			if !jitTypeHasPointers(t) {
+				l.bytes = append(l.bytes, [2]uintptr{off, t.Size()})
+				return
+			}
+			for i := 0; i < t.Len(); i++ {
+				walk(t.Elem(), off+uintptr(i)*t.Elem().Size())
+			}
+		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+			reflect.Float32, reflect.Float64:
+			if t.Size() != 0 {
+				l.bytes = append(l.bytes, [2]uintptr{off, t.Size()})
+			}
+		default:
+			panic("vm: abi.Context holds a " + t.Kind().String() + ", which jitContextCopy does not copy")
+		}
+	}
+	walk(reflect.TypeOf(abi.Context{}), 0)
+	// Adjacent runs of bytes as one.
+	merged := l.bytes[:0]
+	for _, b := range l.bytes {
+		if k := len(merged) - 1; k >= 0 && merged[k][0]+merged[k][1] == b[0] {
+			merged[k][1] += b[1]
+			continue
+		}
+		merged = append(merged, b)
+	}
+	l.bytes = merged
+	return l
+}()
+
+// jitTypeHasPointers reports whether a value of t holds a pointer.
+func jitTypeHasPointers(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.UnsafePointer, reflect.Map, reflect.Chan, reflect.Func, reflect.Slice,
+		reflect.String, reflect.Interface:
+		return true
+	case reflect.Array:
+		return t.Len() > 0 && jitTypeHasPointers(t.Elem())
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			if jitTypeHasPointers(t.Field(i).Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // jitViewBack copies back into the run's context what native code reads
 // of the call of Go Go made in the top level's view v as it goes on --
 // the call's status, where it goes on, the level's window and operands'
@@ -555,6 +657,22 @@ func jitViewBack(v *abi.Context) {
 	jitLevelOf(run).SetStack(jitLevelOf(v).Stack())
 	// Native code goes on: the levels are its own again, not the views'.
 	(*Runtime)(run.Host).jitViewsGone(run)
+}
+
+// jitViewBackRun is jitViewBack of the views Go made of run's levels
+// during a call of Go native code made with none (jitStubCall,
+// jitHostNeedsView): made where what the call does read the level, they
+// stand until the call ends, so that what reads it again reads the same
+// view -- made anew, the run's kept header had gone to the first
+// (jitViewIn), and the second read the level's depth from its frame,
+// where the kept header was not.
+func (r *Runtime) jitViewBackRun(run *abi.Context) {
+	idx := int(jitLevelOf(run).Index())
+	if idx < len(r.jit.ssaCtxs) && r.jit.ssaCtxs[idx] == run {
+		if k := r.jitViewsTop(idx); k > idx {
+			jitViewBack(r.jit.ssaCtxs[k])
+		}
+	}
 }
 
 // jitResumeIn writes into run, the context native code runs the run's

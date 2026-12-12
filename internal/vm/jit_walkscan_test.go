@@ -398,3 +398,73 @@ func TestJITScanLevelsRecordsInStack(t *testing.T) {
 		t.Fatalf("%d of the scans' levels: %v", len(bad), bad[:min(len(bad), 5)])
 	}
 }
+
+// TestJITRunContextNamesTheTop holds what a call of Go native code makes
+// with no view of the level that called (jitStubCall, jitHostNeedsView)
+// reads of the run's context: the top level's code (jitRegCtxEntry), its
+// closure (jitCtxClosure) and that it is not the run's own (jitRunOwnTop),
+// each as the top's view names it. Read as the run's own level's, a
+// native callee's call had its feedback learned into its caller's code,
+// which was compiled again without end, and its property sites read in
+// its caller's closure.
+func TestJITRunContextNamesTheTop(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+		function plain(a, b) { return a * 3 + b }
+		function loop(n, late) {
+			let s = 0
+			for (let i = 0; i < n; i++) {
+				s = (s + plain(i, 1)) | 0
+				if (i >= late) s = (s + plain(i, 2)) | 0
+			}
+			return s
+		}
+		const log = []
+		for (let r = 0; r < 12; r++) log.push(loop(400, r < 6 ? 1000 : 200))
+		log.length + '|' + log.join()`
+	var checked int
+	var bad []string
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.compileNote = func(r *Runtime, _ *closure, _ int) {
+			s := r.jit
+			for idx, run := range s.ssaCtxs {
+				if idx >= len(s.regRuns) || s.regRuns[idx].f == nil || run.ViewOf != nil || r.jitViewsTop(idx) > idx {
+					continue
+				}
+				if root, ok := r.jitRunWindow(idx); !ok || uintptr(jitLevelOf(run).Locals()) == root || jitLevelOf(run).Locals() == nil {
+					continue
+				}
+				entry, cl, own := r.jitRegCtxEntry(run), r.jitCtxClosure(run), r.jitRunOwnTop(run, idx)
+				v := r.jitTopView(run)
+				if v == run {
+					continue
+				}
+				want, wantCl := r.jitRegCtxEntry(v), r.jitCtxClosure(v)
+				r.jitViewBackRun(run)
+				checked++
+				if entry != want || cl != wantCl || own {
+					bad = append(bad, fmt.Sprintf("run %d: entry %p want %p, closure %p want %p, own %v", idx, entry, want, cl, wantCl, own))
+				}
+			}
+		}
+	})
+	want := newTestRuntime(t, Config{})
+	defer func() { want.Close(); want.ReleaseClosed() }()
+	expect, _ := jitRunWithin(t, want, src, 10*time.Second)
+	for k := uint16(0); k <= 12; k++ {
+		r := jitBackgroundRuntime(t)
+		r.jitStress = jitStressConfig{threshold: true, background: true, checks: k}
+		if got, _ := jitRunWithin(t, r, src, 10*time.Second); got != expect {
+			t.Errorf("installed at check %d: %q, want %q", k, got, expect)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no call of Go from a native callee made with no view")
+	}
+	if len(bad) != 0 {
+		t.Fatalf("%d of %d: %v", len(bad), checked, bad[:min(len(bad), 5)])
+	}
+}

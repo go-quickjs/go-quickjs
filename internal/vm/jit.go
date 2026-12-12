@@ -2193,6 +2193,10 @@ type jitState struct {
 	// address, ascending: where Go finds the code a frame record's
 	// continuation lies in (regCodeAt, jitRegWalk).
 	regCodes []*jitRegEntry
+	// walkMemo is jitRegWalk's memory of the continuations it found the
+	// codes and calls of, by the continuation's address, cleared whenever
+	// regCodes changes (regCodeAdd, regCodeDrop).
+	walkMemo [jitWalkMemoSize]jitWalkMemo
 	// chainScratch is the levels a count of them between a run's and a
 	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
 	// the fields the handlers read.

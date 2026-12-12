@@ -2144,7 +2144,10 @@ func jitHostCall(ctx *abi.Context) bool {
 	// levels the bridge entered taken over (jitBridgeTake).
 	// The level that called: a native callee's view where it is one
 	// (jitLevelViews), whose call's words Go reads there and writes back.
-	v := r.jitTopView(ctx)
+	v := ctx
+	if r.jit.bridged != 0 || r.jitTest.topCheck != nil || r.jitTest.walkCheck != nil || jitHostNeedsView(ctx) {
+		v = r.jitTopView(ctx)
+	}
 	if h := r.jitTest.topCheck; h != nil {
 		h(r, v)
 	}
@@ -2153,8 +2156,30 @@ func jitHostCall(ctx *abi.Context) bool {
 	if ok {
 		r.stackTop = top
 	}
+	if v == ctx {
+		// A view what the call read made (jitGoCall), back in the run's
+		// context (jitViewBackRun).
+		r.jitViewBackRun(ctx)
+	}
 	jitViewBack(v)
 	return ok
+}
+
+// jitHostNeedsView reports whether the call of Go ctx describes reads the
+// level that made it -- its index, its frame, its arguments, its call's
+// state, its code's learning -- which Go then reads in the level's view
+// (jitTopView): every operation but those of operands alone, whose answer
+// is written to the call's keep cell or operands. A call of a function
+// makes the view itself where it makes frames (jitGoCall, jitGoCallPlain).
+func jitHostNeedsView(ctx *abi.Context) bool {
+	switch ssa.GoOp(ctx.GoOp & 0xff) {
+	case ssa.GoCall, ssa.GoLeaf, ssa.GoAdd, ssa.GoArith, ssa.GoCompare, ssa.GoAppend, ssa.GoConcat, ssa.GoRefill,
+		ssa.GoIterResult, ssa.GoNewArray, ssa.GoElemCell, ssa.GoStringAbsent, ssa.GoIndexOf,
+		ssa.GoKeyedWrite, ssa.GoBigString, ssa.GoIndex, ssa.GoHas, ssa.GoDelete, ssa.GoDeleteStrict,
+		ssa.GoElemWrite, ssa.GoEqual, ssa.GoNumber, ssa.GoCharCode, ssa.GoTypedRead:
+		return false
+	}
+	return true
 }
 
 // jitHostCallOf is jitHostCall's work, for runtime r.
@@ -2585,6 +2610,12 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 // is due to be compiled again, or the runtime stopped, is left for Go to
 // finish at its exit (goPending).
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
+	if v := r.jitTopView(ctx); v != ctx {
+		// The level's view, which Go reads making the call, made here for a
+		// call of Go that made none (jitStubCall, jitHostNeedsView): it
+		// stands until the call ends (jitViewBackRun).
+		return r.jitGoCall(v)
+	}
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
 	if jitGoInline(ctx) && !jitGoFrameCall(ctx) {

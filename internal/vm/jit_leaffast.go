@@ -58,10 +58,17 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	ctx.GoStatus = 1
 	r := (*Runtime)(ctx.Host)
 	if r != nil && r.jit != nil {
-		// The level that called: a native callee's view where it is one
-		// (jitLevelViews), its call's words written back as it returns.
-		ctx = r.jitTopView(ctx)
-		defer jitViewBack(ctx)
+		// The level that called, a native callee's view where it is one
+		// (jitLevelViews), its call's words written back as it returns:
+		// made only where what Go does reads it -- the take of the levels
+		// the handlers' bridge entered. A call that makes frames makes it
+		// itself (jitGoCall), and jitHostCall where its operation reads the
+		// level (jitHostNeedsView); a leaf's call reads its operands alone
+		// (jitLeafOf).
+		if r.jit.bridged != 0 {
+			ctx = r.jitTopView(ctx)
+			defer jitViewBack(ctx)
+		}
 		r.jit.goFast++
 		if r.jit.bridged != 0 {
 			// Levels the handlers' bridge entered, Go's first, as
@@ -95,6 +102,11 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ok = r.jitLeafCall(ctx)
 	default:
 		ok = jitHostCall(ctx)
+	}
+	if r != nil && r.jit != nil && ctx.ViewOf == nil {
+		// A view what the call read made (jitGoCall), back in the run's
+		// context before the status is (jitViewBackRun).
+		r.jitViewBackRun(ctx)
 	}
 	if ok {
 		ctx.GoStatus = 0

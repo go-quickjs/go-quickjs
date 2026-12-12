@@ -116,6 +116,13 @@ var intendedInliningJIT = []string{
 	"jitLevel.SetLive",
 	"jitLevel.Code",
 	"jitLevel.SetCode",
+	// A routine's call of Go (jit_gostub.go), the stubs' way in and out,
+	// inlined in each stub: called instead -- jitStubCall taking the
+	// context by address, jitStubDone grown with the views' work -- they
+	// had made the stub-heavy micro-benchmarks, prop_create, prop_delete
+	// and the destructuring rows among them, 6 to 35% slower.
+	"jitStubCall",
+	"jitStubDone",
 }
 
 // jitHostBuilds says whether a build for this host with the quickjs_jit

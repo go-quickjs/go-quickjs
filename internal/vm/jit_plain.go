@@ -61,7 +61,11 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 		// A destructuring's rest of an array (jitRestPlain).
 		return r.jitRestPlain(ctx)
 	case abi.GoCallForward:
-		// Array.apply(null, arguments) (jitForwardPlain).
+		// Array.apply(null, arguments) (jitForwardPlain), of the level's
+		// arguments, which its view holds.
+		if v := r.jitTopView(ctx); v != ctx {
+			return r.jitGoCallPlain(v)
+		}
 		return r.jitForwardPlain(ctx)
 	case 0, abi.GoCallMethod:
 		at := 0
