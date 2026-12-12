@@ -166,6 +166,9 @@ type core struct {
 	goWritten []bool
 	cs        *callScratch
 	goCalls   []*abi.GoCallState
+	// hdrCallsScript, hdrTailsSelf and hdrAwaits are what the code does
+	// that the level's header lays words for (noteHeaderOp, layHeader).
+	hdrCallsScript, hdrTailsSelf, hdrAwaits bool
 	// recSlots are the frame's slots of the native calls' records the
 	// calls write themselves (callRecordsOf), laid by the coloring of the
 	// saves; recAt, by value ID, the start and end of a call's in it.
@@ -1421,6 +1424,7 @@ func (c *core) findLazy() error {
 		}
 		kept := chain[b.ID] != 0
 		for _, v := range b.Values {
+			c.noteHeaderOp(v)
 			if v.Shadow == nil {
 				if o, ok := c.origin.Of(v); ok && (o == ssa.OriginAmbiguous || o == ssa.OriginHeap) {
 					return fmt.Errorf("%w: %v merges two slots' values with no shadow", ErrUnsupported, v)
@@ -4503,7 +4507,7 @@ func (c *core) pastValues() int { return c.keepBase() + c.keeps + c.headerSlots 
 // number word and a pointer word each, only those the code uses: Open and
 // Upvalues; CellsKept and Cells, for code whose captured locals are in
 // cells; CallTarget and CallCallee, each a slot, for code that calls a
-// function of script (callsScript); AwaitJob, for an async function's code; and last, its
+// function of script (noteHeaderOp); AwaitJob, for an async function's code; and last, its
 // core, Loop and Closure, the slot every window above the level finds at
 // the same place below it (abi.CoreDisp). The pointer words of the slots
 // that hold none are cleared at each entry (clearSpillRefs).
@@ -4523,11 +4527,11 @@ func (c *core) layHeader() {
 	if c.f.Cells {
 		lay(abi.LevelCellsKept, abi.LevelCells)
 	}
-	if callsScript(c.f) {
+	if c.hdrCallsScript {
 		lay(abi.LevelCallTarget)
 		lay(abi.LevelCallCallee)
 	}
-	if c.awaits() {
+	if c.hdrAwaits {
 		lay(abi.LevelAwaitJob)
 	}
 	if c.f.This {
@@ -4535,7 +4539,7 @@ func (c *core) layHeader() {
 		lay(abi.LevelInstanceNum, abi.LevelInstance)
 		lay(abi.LevelNewTarget, abi.LevelFunction)
 	}
-	if tailsSelf(c.f) {
+	if c.hdrTailsSelf {
 		lay(abi.LevelTailFrame, abi.LevelFrameThis)
 	}
 	if c.f.FrameArgs {
@@ -4573,53 +4577,24 @@ func (c *core) derivedWords() [8]derivedWord {
 	}
 }
 
-// tailsSelf reports whether f calls itself in tail position deep in the
-// stack (ssa.OpTailSelf), which reads the level's TailFrame and
-// FrameThis.
-func tailsSelf(f *ssa.Func) bool {
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if v.Op == ssa.OpTailSelf {
-				return true
-			}
+// noteHeaderOp notes, of value v, what the level's header lays a word for
+// (layHeader): a call of a function of script, not Go, natively or in
+// tail position (ssa.OpTailSelf), whose checks keep what they found in the
+// level's CallTarget and CallCallee; a call of itself in tail position,
+// which gives its frame up (TailFrame, FrameThis); an await (AwaitJob).
+// Noted in findLazy's walk of every value, where three walks of their own
+// had been a sixth of the saves' phase.
+func (c *core) noteHeaderOp(v *ssa.Value) {
+	switch v.Op {
+	case ssa.OpTailSelf:
+		c.hdrCallsScript, c.hdrTailsSelf = true, true
+	case ssa.OpCall:
+		if sites := v.Calls(); len(sites) != 0 && sites[0].Go == 0 {
+			c.hdrCallsScript = true
 		}
+	case ssa.OpAwaitReady:
+		c.hdrAwaits = true
 	}
-	return false
-}
-
-// callsScript reports whether any of f's calls calls a function of
-// script, not Go, natively or in tail position (ssa.OpTailSelf): their
-// checks keep what they found in the level's CallTarget and CallCallee.
-func callsScript(f *ssa.Func) bool {
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if v.Op == ssa.OpTailSelf {
-				// A call in tail position, whose checks keep what they
-				// found as a call's do.
-				return true
-			}
-			if v.Op != ssa.OpCall {
-				continue
-			}
-			if sites := v.Calls(); len(sites) != 0 && sites[0].Go == 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// awaits reports whether the code has an async function's await
-// (ssa.OpAwaitReady), which reads the level's AwaitJob.
-func (c *core) awaits() bool {
-	for _, b := range c.f.Blocks {
-		for _, v := range b.Values {
-			if v.Op == ssa.OpAwaitReady {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // ErrLayout is a compile's refusal for a word of the frame its emitter
