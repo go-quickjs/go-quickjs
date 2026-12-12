@@ -74,11 +74,12 @@ func barrierFlag(in x86asm.Inst) bool {
 // entry are read back from the frame, not saved. The callee's code makes
 // its frame's registers at its call entry, which its start does not read
 // again, and returns to a native caller from where its result is, writing
-// the context's Ret only for Go: whether a native caller waits is its
-// context's Live, tested first, and where it returns to its frame
-// record's continuation, read with the caller's window below the
-// callee's window -- no context's ReturnTo, which only a generator's code
-// keeps.
+// the context's Ret only for Go: whether a native caller waits is the low
+// bit of the level's depth word in its frame's core (abi.LevelDepth, clear
+// for a native call's level), tested first, and where it returns to its
+// frame record's continuation, read with the caller's window and its
+// operands' first (the record's call word) below the callee's window --
+// no context's ReturnTo, which only a generator's code keeps.
 func TestMirCallsLean(t *testing.T) {
 	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
@@ -130,13 +131,13 @@ func TestMirCallsLean(t *testing.T) {
 					returns++
 					fnReturns++
 					// The return to a native caller first: the test of
-					// whether one waits -- the context's Live, a native
-					// call's (abi.LiveCall), the caller's frame record
-					// holding where it returns to -- before Ret, which is
+					// whether one waits -- the depth word's low bit, clear
+					// for a native call's level, whose caller's frame record
+					// holds where it returns to -- before Ret, which is
 					// Go's alone, is written.
 					live, ret := -1, -1
 					for j, in := range ins {
-						if live < 0 && in.Op == x86asm.CMP && ctxMem(in, 0, abi.OffLive) {
+						if live < 0 && depthBit(in, mc.Frame, enc) {
 							live = j
 						}
 						if ret < 0 && in.Op == x86asm.MOV && ctxMem(in, 0, abi.OffRet) {
@@ -229,33 +230,14 @@ func TestMirCallsLean(t *testing.T) {
 			}
 			// The return to a native caller goes where the caller's frame
 			// record says, as every tier's return does: the window that
-			// ended (RSI) in R8, the continuation read from below it, and
-			// the caller's window, the record's pointer word, read into the
-			// window's register, RSI -- nothing else of the record, which a
-			// continuation that needs it reads itself -- and a jump there.
-			if fnReturns > 0 {
-				ended, cont, win, jump, other := -1, -1, -1, -1, 0
-				for j, in := range insts(mc.Bytes, 0, mc.Text) {
-					m, ok := in.Args[1].(x86asm.Mem)
-					switch {
-					case in.Op == x86asm.MOV && in.Args[0] == x86asm.R8 && in.Args[1] == x86asm.RSI:
-						ended = j
-					case cont < 0 && ended == j-1 && in.Op == x86asm.MOV && ok && m.Base == x86asm.R8 && m.Disp == -2*int64(enc.ValueSize)+int64(enc.NumOffset):
-						cont = j
-					case cont < 0:
-					case win < 0 && in.Op == x86asm.MOV && ok && m.Base == x86asm.R8 && m.Disp == -int64(enc.ValueSize)+int64(enc.RefOffset) && in.Args[0] == x86asm.RSI:
-						win = j
-					case win < 0 && ok && m.Base == x86asm.R8:
-						other++
-					case in.Op == x86asm.JMP && win >= 0 && jump < 0:
-						if _, reg := in.Args[0].(x86asm.Reg); reg {
-							jump = j
-						}
-					}
-				}
-				if cont < 0 || win < cont || jump < win || other != 0 {
-					t.Errorf("%s: no return puts the ended window in R8 (%d), reads its continuation (%d) and the caller's window into RSI (%d) from its frame record, %d other words of it, and jumps there (%d)", name, ended, cont, win, other, jump)
-				}
+			// ended (RSI) in R8, the VM's stack's top put back at its index,
+			// the continuation read from below it, the caller's window, the
+			// record's pointer word, read into the window's register, RSI,
+			// and the caller's operands' first, the record's call word, into
+			// the operands' register, RDX -- nothing else of the record, which
+			// a continuation that needs it reads itself -- and a jump there.
+			if fnReturns > 0 && !returnsThroughRecord(insts(mc.Bytes, 0, mc.Text), enc) {
+				t.Errorf("%s: no return puts the ended window in R8, reads its continuation, the caller's window into RSI and its operands' first into RDX from its frame record, nothing else of it, and jumps there", name)
 			}
 		}
 	}
@@ -333,4 +315,54 @@ func TestMirCallsOneGoFallback(t *testing.T) {
 			t.Fatalf("%s: %d calls, %d calls of Go in their place: the corpus makes none", target.name, made, fallbacks)
 		}
 	}
+}
+
+// depthBit reports an instruction that tests the low bit of the level's
+// depth word in its frame's core, f's header word abi.LevelDepth past the
+// operands' first (RDX): whether a native call made the level.
+func depthBit(in x86asm.Inst, f *abi.ExitFrame, enc abi.Encoding) bool {
+	if in.Op != x86asm.TEST || f == nil || f.Header[abi.LevelDepth] < 0 {
+		return false
+	}
+	m, ok := in.Args[0].(x86asm.Mem)
+	imm, isImm := in.Args[1].(x86asm.Imm)
+	return ok && isImm && imm == 1 && m.Base == x86asm.RDX && m.Disp == int64(f.Header[abi.LevelDepth])*int64(enc.ValueSize)+int64(enc.NumOffset)
+}
+
+// returnsThroughRecord reports whether code has a return through the
+// caller's frame record: the window that ended moved from RSI into R8,
+// then, up to a jump through a register, of the record below it exactly
+// its continuation, the caller's window into RSI and the call word into
+// RDX.
+func returnsThroughRecord(code []x86asm.Inst, enc abi.Encoding) bool {
+	vs := int64(enc.ValueSize)
+	for j, in := range code {
+		if in.Op != x86asm.MOV || in.Args[0] != x86asm.R8 || in.Args[1] != x86asm.RSI {
+			continue
+		}
+		cont, win, call, other := false, false, false, 0
+		for _, in := range code[j+1:] {
+			if in.Op == x86asm.JMP {
+				if _, reg := in.Args[0].(x86asm.Reg); reg && cont && win && call && other == 0 {
+					return true
+				}
+				break
+			}
+			m, ok := in.Args[1].(x86asm.Mem)
+			if !ok || m.Base != x86asm.R8 {
+				continue
+			}
+			switch {
+			case in.Op == x86asm.MOV && m.Disp == -2*vs+int64(enc.NumOffset):
+				cont = true
+			case in.Op == x86asm.MOV && m.Disp == -vs+int64(enc.RefOffset) && in.Args[0] == x86asm.RSI:
+				win = true
+			case in.Op == x86asm.MOV && m.Disp == -vs+int64(enc.NumOffset) && in.Args[0] == x86asm.RDX:
+				call = true
+			default:
+				other++
+			}
+		}
+	}
+	return false
 }

@@ -4544,6 +4544,10 @@ func (c *core) layHeader() {
 	if c.f.Loops {
 		lay(abi.LevelLoop, abi.LevelLoopRef)
 	}
+	if c.f.GenEntry {
+		lay(abi.LevelGenObject)
+		lay(abi.LevelGenCursor)
+	}
 	lay(abi.LevelDepth, abi.LevelClosure)
 	c.headerSlots = slot - base
 }

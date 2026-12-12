@@ -406,8 +406,9 @@ func (g *nativeGen) bridgeIn() {
 	a.Jmp(copyArg)
 	a.Bind(copied)
 	a.Bind(noArgs)
-	// The code entered: the context before the level's in the context
-	// register (the level's Prev), where it returns to -- the record's
+	// The code entered: the level's context in the context register,
+	// which its call entry takes as every level's (no context of its
+	// own), where it returns to -- the record's
 	// continuation, which enter's copy wrote -- its closure and its link
 	// in mir's call registers (callRet RAX, callClosure RCX, callLink
 	// R11), the callee from the scratch's cache entry.
@@ -424,7 +425,13 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(R10, R10, offRtFrameDepth)
 	a.Lea(R10, R10, 1)
 	a.ShiftImm(Shl, R10, 1, true)
-	a.Load(RDI, RDX, abi.OffPrev)
+	// The level's window's index (the scratch's base, where the stack's
+	// top is) and its mark, in its context, which its call entry no longer
+	// writes: Go's views of the levels past it start below it.
+	a.Load(R9, RDI, scr(sBase))
+	a.Store(RDX, abi.OffBase, R9)
+	a.StoreImm(RDX, abi.OffLive, abi.LiveCall)
+	a.MovRR(RDI, RDX)
 	a.Load(RAX, R12, recRet)
 	// The call entry writes the frame record's continuation, call and
 	// caller's window (mir's frameRecord): the words enter's copy wrote,
@@ -474,6 +481,9 @@ func (g *nativeGen) levelEnd() {
 	a.Load(RAX, RDX, abi.OffLevel)
 	a.Store(RCX, off("jitState.ctxTop"), RAX)
 	a.StoreImm(RDX, abi.OffNative, 0)
+	// No native call's level in the context any more (bridgeIn's
+	// LiveCall): the level ended, and no return of native code clears it.
+	a.StoreImm(RDX, abi.OffLive, 0)
 	a.DecMem(RCX, off("jitState.bridged"))
 	a.StoreImm(RDI, off("nativeCtx.jitCtx"), 0)
 	a.StoreImm(RDI, ncRetDone, 0)
@@ -600,6 +610,16 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a := g.a
 	depthDone, depth, root := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// The calling level the context's own -- its window (the Locals its
+	// call of Go's routine wrote) the context's Base's -- or Go's: every
+	// level of a stretch runs in the context the stretch was entered
+	// with, and a native callee's calls by the handlers Go makes, where
+	// it has its views of the levels (vm's jitLevelViews).
+	a.Load(RAX, RDI, abi.OffBase)
+	a.ShiftImm(Shl, RAX, 4, true)
+	a.AddMem(RAX, RDI, abi.OffStackBase)
+	a.CmpMem(RAX, RDI, abi.OffLocals, true)
+	a.Jcc(CondNE, failEarly)
 	a.Load(R9, RDI, abi.OffRegion)
 	a.CmpMemImm8(RDI, abi.OffNative, 0)
 	a.Jcc(CondNE, bridged)

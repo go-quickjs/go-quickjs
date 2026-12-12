@@ -340,7 +340,12 @@ func (g *armGen) bridgeIn() {
 	a.Load(Reg(12), Reg(12), offRtFrameDepth)
 	a.AddImm(Reg(12), Reg(12), 1, true)
 	a.ShiftImm(Lsl, Reg(12), Reg(12), 1, true)
-	a.Load(Reg(0), rD, abi.OffPrev)
+	// As amd64's: the level's window's index and its mark in its context.
+	a.Load(rW, rCtx, scr(sBase))
+	a.Store(rD, abi.OffBase, rW)
+	a.MovImm(rW, abi.LiveCall)
+	a.Store(rD, abi.OffLive, rW)
+	a.MovRR(Reg(0), rD)
 	a.Load(Reg(15), rRegs, recRet)
 	// The record's own words in the registers the call entry writes them
 	// from, as amd64's: x19 the call, x1 the caller's window, which the
@@ -373,6 +378,8 @@ func (g *armGen) levelEnd() {
 	a.Load(rW, rD, abi.OffLevel)
 	a.Store(rC, off("jitState.ctxTop"), rW)
 	a.Store(rD, abi.OffNative, ZR)
+	// As amd64's: no native call's level in the context any more.
+	a.Store(rD, abi.OffLive, ZR)
 	g.incMem(rC, off("jitState.bridged"), -1)
 	a.Store(rCtx, off("nativeCtx.jitCtx"), ZR)
 	g.storeImm(rCtx, ncRetDone, 0)
@@ -482,6 +489,13 @@ func (g *armGen) jitLevel(failEarly Label) {
 	depthDone, depth, root := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.MovRR(rK, Reg(0))
+	// As amd64's: the calling level the context's own, else Go's.
+	a.Load(rT, rK, abi.OffBase)
+	a.Load(r9, rK, abi.OffStackBase)
+	a.AddLsl(rT, r9, rT, 4)
+	a.Load(r9, rK, abi.OffLocals)
+	a.Cmp(rT, r9, true)
+	a.BCond(NE, failEarly)
 	a.Load(r9, rK, abi.OffRegion)
 	a.Load(rT, rK, abi.OffNative)
 	a.Cbnz(rT, bridged, true)

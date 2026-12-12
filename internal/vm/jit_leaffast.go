@@ -58,6 +58,10 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	ctx.GoStatus = 1
 	r := (*Runtime)(ctx.Host)
 	if r != nil && r.jit != nil {
+		// The level that called: a native callee's view where it is one
+		// (jitLevelViews), its call's words written back as it returns.
+		ctx = r.jitTopView(ctx)
+		defer jitViewBack(ctx)
 		r.jit.goFast++
 		if r.jit.bridged != 0 {
 			// Levels the handlers' bridge entered, Go's first, as

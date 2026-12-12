@@ -2142,14 +2142,18 @@ func jitHostCall(ctx *abi.Context) bool {
 	// native callee's window starts there, its caller's core below that.
 	// What Go ran for the call may have moved it: a poll's work, the
 	// levels the bridge entered taken over (jitBridgeTake).
+	// The level that called: a native callee's view where it is one
+	// (jitLevelViews), whose call's words Go reads there and writes back.
+	v := r.jitTopView(ctx)
 	if h := r.jitTest.topCheck; h != nil {
-		h(r, ctx)
+		h(r, v)
 	}
 	top := r.stackTop
-	ok := r.jitHostCallOf(ctx)
+	ok := r.jitHostCallOf(v)
 	if ok {
 		r.stackTop = top
 	}
+	jitViewBack(v)
 	return ok
 }
 
@@ -6051,8 +6055,7 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	if sh == s.ssaShared && s.ssaSharedFrom <= idx {
 		return
 	}
-	for i := idx; i < len(s.ssaCtxs); i++ {
-		c := s.ssaCtxs[i]
+	share := func(c *abi.Context) {
 		c.StackBase, c.StackEnd = sh.stackBase, sh.stackEnd
 		c.StackTop, c.StackHigh = &r.stackTop, &r.stackHigh
 		c.BackEdges, c.GlobalEpoch, c.TypedEpoch = &r.backEdges, &r.shapes.globalEpoch, &r.typedEpoch
@@ -6063,6 +6066,12 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 			*(*Value)(unsafe.Pointer(&c.CharCodeAt)) = Obj(sh.charCodeAt)
 		}
 		c.StringProto, c.StringShape, c.CharCodeAtOffset = unsafe.Pointer(sh.strProto), uint64(uintptr(unsafe.Pointer(sh.strShape))), sh.ccOffset
+	}
+	for _, c := range s.ssaCtxs[idx:] {
+		share(c)
+	}
+	if s.rtCtx != nil {
+		share(s.rtCtx)
 	}
 	s.ssaShared, s.ssaSharedFrom = sh, idx
 	s.ssaSharedGen++
@@ -6159,6 +6168,14 @@ func (r *Runtime) jitGrowContexts() bool {
 	for i := max(old, 1); i < len(s.ssaCtxs); i++ {
 		c, prev := s.ssaCtxs[i], s.ssaCtxs[i-1]
 		prev.Next, c.Prev = unsafe.Pointer(c), unsafe.Pointer(prev)
+	}
+	if s.rtCtx == nil {
+		// The runtime context, made with the first chunk, as each of its
+		// contexts is.
+		rt := &abi.Context{Host: unsafe.Pointer(r), CharStrings: unsafe.Pointer(s.charStrings), Bounds: &s.bounds,
+			Hints: &s.hintTable, Mega: s.mega, Region: r.jitInRegion(), In: new(abi.InWords)}
+		rt.SetConsts(&s.enc)
+		s.rtCtx = rt
 	}
 	if old == 0 {
 		// The first context's Prev: a stand-in whose Next is it, where a

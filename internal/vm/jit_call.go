@@ -275,6 +275,9 @@ func (r *Runtime) jitStackRoom() {
 	for _, c := range s.ssaCtxs {
 		c.StackEnd = end
 	}
+	if s.rtCtx != nil {
+		s.rtCtx.StackEnd = end
+	}
 }
 
 // jitStackEnd is the contexts' StackEnd (jitStackRoom).
@@ -3068,9 +3071,15 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 	// past eight levels, had allocated both.
 	lbase, fbase := len(s.regNestLevels), len(s.regNestFrames)
 	ok := true
+	if h := r.jitTest.walkCheck; h != nil {
+		// The whole walk, once: each level's own below (walkLevel).
+		h(r, jitWalkLevel)
+	}
 	for i := s.calleeCtxOf(root); i <= idx; i = s.calleeCtxOf(i) {
 		var l jitRegLevel
+		s.walkLevel = i + 1
 		found := r.jitRegLevelAt(i, &l)
+		s.walkLevel = 0
 		if !found {
 			ok = false
 			break
@@ -3198,7 +3207,9 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 			break
 		}
 		var l jitRegLevel
+		s.walkLevel = j + 1
 		found := r.jitRegLevelAt(j, &l)
+		s.walkLevel = 0
 		p, _ := jit.CallPC(ctxs[j])
 		if !found {
 			f := r.pushFrame()
@@ -3453,9 +3464,15 @@ type jitUnwind struct {
 func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 	s := r.jit
 	var levels []jitRegLevel
+	if h := r.jitTest.walkCheck; h != nil {
+		// The whole walk, once: each level's own below (walkLevel).
+		h(r, jitWalkLevel)
+	}
 	for _, x := range r.jitRegChain(idx, nil) {
 		var l jitRegLevel
+		s.walkLevel = x.ctx + 1
 		ok := r.jitRegLevelAt(x.ctx, &l)
+		s.walkLevel = 0
 		if !ok {
 			// Native code calls only register code natively from register
 			// code, and its levels' code stays in the cache while they run.
@@ -3485,7 +3502,7 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 				// with -- a frame a native call entered with its parameters
 				// alone has it inside the registers Go's frame has
 				// (jitLevelCompact) -- before the frame is readied for Go.
-				r.jitLazyLeft(l.ctx, c, s.ssaCtxs[s.calleeCtxOf(l.ctx)])
+				r.jitLazyLeft(l.ctx, c)
 			}
 			// Written whole, by Go or by the exit's code (mir's
 			// recordsToGo), for Go to run.
@@ -3799,7 +3816,9 @@ func (r *Runtime) jitRegFinishLevel(f *frame, l *jitRegLevel, c *abi.Context) (V
 		// every call: its host exits all came after the pause.
 		s.regPaused = f
 	}
+	s.walkLevel = l.ctx + 1
 	next, pc, v, done, err, native := r.jitRegLeft(f, l.c, l.e, l.wb, c, Undefined)
+	s.walkLevel = 0
 	if native {
 		if c.ExitKind == abi.ExitPoll {
 			s.regGoOnRun = 1

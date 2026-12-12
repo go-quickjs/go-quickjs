@@ -380,7 +380,9 @@ func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value,
 		// A native call a poll unwound: paused, not left (jitRegFinishLevel).
 		s.regPaused = f
 	}
+	s.walkLevel = l.ctx + 1
 	next, pc, v, done, err, native := r.jitRegLeft(f, l.c, l.e, l.wb, ctx, Undefined)
+	s.walkLevel = 0
 	if native {
 		if ctx.ExitKind == abi.ExitPoll {
 			s.regGoOnRun = 1
@@ -657,18 +659,18 @@ func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) 
 		s.regPending = jitGoPending{}
 		jitHeaderBack(ctx, e.code.Frame())
 		r.stackTop = r.jitLevelTop(ctx, e)
-		if at := e.code.ResumeAddress(u.back, callee); at != 0 {
+		if at := e.code.ResumeAddress(u.back, r.jitResumeIn(ctx, callee)); at != 0 {
 			// The loop goes on in the code where the call returns to,
 			// the stretch the same, not Go's entry of it.
 			s.regBridge[idx] = jst
-			jst.ctx.LevelAt, jst.ctx.In.LevelArg = at, uintptr(unsafe.Pointer(callee))
+			jst.ctx.LevelAt, jst.ctx.In.LevelArg = at, uintptr(unsafe.Pointer(ctx))
 			n.jitCtx = uintptr(unsafe.Pointer(jst.ctx))
 			n.enterAt = jitLevelEnterAddr()
 			n.retDone = 3
 			s.inNC = jitInNCFor(n, jst.f, jst.c)
 			return Undefined, false
 		}
-		return r.nativeJITExitEnd(n, idx, jst, e.code.Resume(u.back, callee))
+		return r.nativeJITExitEnd(n, idx, jst, e.code.Resume(u.back, r.jitResumeIn(ctx, callee)))
 	}
 	// The call's state written to the run's window, the call's exit a host
 	// exit at it, which the stretch's end finishes with what the callee

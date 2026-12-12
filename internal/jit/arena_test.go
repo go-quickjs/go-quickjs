@@ -59,7 +59,7 @@ func TestLongCodePlaced(t *testing.T) {
 		t.Helper()
 		var ctx abi.Context
 		ctx.SetConsts(&testEncoding)
-		if err := c.Run(0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(v) {
+		if err := runFramed(c, 0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(v) {
 			t.Fatalf("code %v returned %+v, %v", v, ctx.Ret, err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestArenaPacksCode(t *testing.T) {
 			}
 			var ctx abi.Context
 			ctx.SetConsts(&testEncoding)
-			if err := c.Run(0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(float64(i)) {
+			if err := runFramed(c, 0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(float64(i)) {
 				t.Fatalf("%s: code %d returned %+v, %v", when, i, ctx.Ret, err)
 			}
 		}
@@ -241,7 +241,7 @@ func TestArenaLayoutSeed(t *testing.T) {
 		for i, c := range codes {
 			var ctx abi.Context
 			ctx.SetConsts(&testEncoding)
-			if err := c.Run(0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(float64(i)) {
+			if err := runFramed(c, 0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(float64(i)) {
 				t.Fatalf("seed %d: code %d returned %+v, %v", seed, i, ctx.Ret, err)
 			}
 		}
@@ -287,7 +287,7 @@ func TestArenaLineOffset(t *testing.T) {
 		for i, c := range codes {
 			var ctx abi.Context
 			ctx.SetConsts(&testEncoding)
-			if err := c.Run(0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(float64(i)+0.5) {
+			if err := runFramed(c, 0, &ctx); err != nil || ctx.ExitKind != abi.ExitReturn || ctx.Ret != math.Float64bits(float64(i)+0.5) {
 				t.Fatalf("offset %d: code %d returned %+v, %v", off, i, ctx.Ret, err)
 			}
 		}

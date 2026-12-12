@@ -12,6 +12,7 @@ import (
 	"runtime/pprof"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -37,7 +38,7 @@ func TestNativeInvalidCodeSize(t *testing.T) {
 func runValue(c *SSACode) (float64, error) {
 	var ctx abi.Context
 	ctx.SetConsts(&testEncoding)
-	if err := c.Run(0, &ctx); err != nil {
+	if err := runFramed(c, 0, &ctx); err != nil {
 		return 0, err
 	}
 	if ctx.ExitKind != abi.ExitReturn {
@@ -117,4 +118,27 @@ func TestNativeCPUProfile(t *testing.T) {
 	if err != nil || len(data) == 0 {
 		t.Fatalf("CPU profile: %d bytes, %v", len(data), err)
 	}
+}
+
+// runFramed is Run as Go's entry makes it: a frame for code that reads one
+// (ctx's Stack, where ctx has none, a frame of its own past its locals),
+// and the level's depth word Go's (abi.LevelDepth's low bit set), which
+// the code's returns read to tell a native caller's from Go's.
+func runFramed(c *SSACode, pc int, ctx *abi.Context) error {
+	f := c.Frame()
+	if ctx.Stack == nil && f != nil {
+		n := int(f.Locals) + 64
+		for _, h := range f.Header {
+			n = max(n, int(f.Locals)+int(h)+64)
+		}
+		frame := make([]abi.Slot, n)
+		ctx.Locals = unsafe.Pointer(&frame[0])
+		ctx.Stack = unsafe.Pointer(&frame[f.Locals])
+	}
+	if f != nil {
+		if p := abi.HeaderWord(ctx.Stack, f, abi.LevelDepth); p != nil {
+			*p = 1
+		}
+	}
+	return c.Run(pc, ctx)
 }

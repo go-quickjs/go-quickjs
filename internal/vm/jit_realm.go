@@ -59,6 +59,10 @@ func jitLetRealmsGo[_ any](s *jitState) {
 		c.ClearCallRecords(len(c.RecordRef))
 		c.RecordHigh = 0
 	}
+	if rt := s.rtCtx; rt != nil {
+		rt.Global, rt.GlobalLex, rt.LexNames, rt.StringMethods = nil, nil, nil, nil
+		rt.StringProto, rt.StringShape, rt.CharCodeAtOffset, rt.CharCodeAt = nil, 0, 0, abi.Slot{}
+	}
 }
 
 // jitScopeChanged lets go of what the contexts share of realm re's scope,

@@ -71,6 +71,17 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) {
 	if r.jit.bridged != 0 {
 		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
 		r.jitBridgeTakeAll(ctx)
+		if ctx.ViewOf == nil {
+			// A routine's call that does not rebind (jitStubEnter): the
+			// take made views of the run's levels, its context its own
+			// level's words again, and native code goes on in the top
+			// level, whose words its view holds.
+			if idx := int(jitLevelOf(ctx).Index()); idx < len(r.jit.ssaCtxs) && r.jit.ssaCtxs[idx] == ctx {
+				if k := r.jitViewsTop(idx); k > idx {
+					jitViewBack(r.jit.ssaCtxs[k])
+				}
+			}
+		}
 	}
 	if st != nil && st.SetsPC {
 		ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
@@ -144,9 +155,11 @@ func jitMathGo(ctx *abi.Context, x float64, fn uint64) float64 {
 // where it says one -- but the operands, which the code wrote, and its
 // status 1, which the operation's success clears. A description of
 // operands, which jitGoDirect reads, mir sends no routine (goStub).
-func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
+func jitStubCall(pctx **abi.Context, st *abi.GoCallState) (*Runtime, bool) {
+	ctx := *pctx
 	r := (*Runtime)(ctx.Host)
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
+	*pctx = r.jitTopView(ctx)
 	r.jit.goStub++
 	return r, st.SetsPC || r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0
 }
@@ -156,6 +169,7 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 // threw to the frame's handler (abi.GoCaught); Fail bytes past, where it
 // did not otherwise.
 func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) uintptr {
+	defer jitViewBack(ctx)
 	if ok {
 		ctx.GoStatus = 0
 		return back
@@ -172,7 +186,7 @@ func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) u
 // jitAppendGo is a loop's string builder's s += x for its routine
 // (abi.GoStubAppend: RoutineAppend, which calls it where it refuses).
 func jitAppendGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -182,7 +196,7 @@ func jitAppendGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 // jitAddGo is any other + Go makes for its routine (abi.GoStubAdd,
 // jitAddStub).
 func jitAddGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -192,7 +206,7 @@ func jitAddGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 // jitConcatGo is a concatenation's parts joined for its routine
 // (abi.GoStubConcat, jitConcatStub).
 func jitConcatGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -259,7 +273,7 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 // (GoStubIndexOf), a read and a write by a key (GoStubIndex,
 // GoStubKeyedWrite), the in operator (GoStubHas).
 func jitDeleteGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -267,7 +281,7 @@ func jitDeleteGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 }
 
 func jitIndexOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -275,7 +289,7 @@ func jitIndexOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 }
 
 func jitIndexGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -283,7 +297,7 @@ func jitIndexGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 }
 
 func jitKeyedWriteGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -291,7 +305,7 @@ func jitKeyedWriteGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintpt
 }
 
 func jitHasGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -307,7 +321,7 @@ func jitHasGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 // (jitGoCall), as jitGoDirect makes it, past its questions of every kind
 // of call.
 func jitSetGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -315,7 +329,7 @@ func jitSetGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 }
 
 func jitForOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -323,7 +337,7 @@ func jitForOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 }
 
 func jitRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -331,7 +345,7 @@ func jitRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 }
 
 func jitStepGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -339,7 +353,7 @@ func jitStepGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 }
 
 func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -358,7 +372,7 @@ func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 // handler -- relational_objects's comparisons of objects had cost twice
 // what the interpreter spends on them.
 func jitCompareGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}
@@ -455,7 +469,7 @@ type jitCmpResume struct {
 // with its answer, in the call's keep cell, in place of that operand's
 // conversion.
 func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
-	r, rare := jitStubCall(ctx, st)
+	r, rare := jitStubCall(&ctx, st)
 	if rare {
 		jitStubRare(ctx, st, r)
 	}

@@ -3097,7 +3097,7 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	}
 	var err error
 	if resume != 0 {
-		err = e.code.Resume(resume, r.jit.ssaCtxs[r.jit.calleeCtxOf(st.idx)])
+		err = e.code.Resume(resume, r.jitResumeIn(st.ctx, r.jit.ssaCtxs[r.jit.calleeCtxOf(st.idx)]))
 	} else {
 		err = e.code.Run(ipc, st.ctx)
 	}
@@ -3110,13 +3110,18 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 // jitRegStretchEnd ends, given the stretch it returns. It reports false,
 // with nothing begun, where there is no context for it.
 func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, ipc, at int, resume uintptr, loop, gives bool) (jitStretch, bool) {
-	if h := r.jitTest.walkCheck; h != nil {
-		h(r, jitWalkEnter)
-	}
 	s := r.jit
 	idx := s.ctxTop
 	if at >= 0 {
 		idx = at
+	}
+	if idx < len(s.ssaCtxs) {
+		// Views a run in the context left past its end, which no level's
+		// are now (jitLevelViews).
+		r.jitViewsGone(s.ssaCtxs[idx])
+	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkEnter)
 	}
 	if idx >= len(s.ssaCtxs)-1 && !r.jitGrowContexts() {
 		s.regEndWhy = "no context"
@@ -3251,6 +3256,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			// the stretch is that code's from the call on.
 			c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
 		}
+		// The levels of the native calls past the run's, Go's views of them
+		// from the walk (jitLevelViews), whose top left native code.
+		r.jitLevelViews(idx)
 		cj := s.calleeCtxOf(idx)
 		if cj >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[cj]).Live() != abi.LiveCall {
 			break
@@ -3287,7 +3295,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			s.regPending = jitGoPending{}
 			jitHeaderBack(ctx, e.code.Frame())
 			r.stackTop = r.jitLevelTop(ctx, e)
-			err = e.code.Resume(back, callee)
+			err = e.code.Resume(back, r.jitResumeIn(ctx, callee))
 			if r.gcYield.on && r.gcMarking() {
 				r.gcYieldNow()
 			}
@@ -3304,7 +3312,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// A native call that returned into the code once a dependency of
 		// its broke (jitLazyFrames), or whose deep path's check failed: a
 		// host exit at the call, which the callee answered (jitLazyLeft).
-		r.jitLazyLeft(idx, ctx, s.ssaCtxs[s.calleeCtxOf(idx)])
+		r.jitLazyLeft(idx, ctx)
 	}
 	if run := &s.regRuns[idx]; run.given {
 		c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
@@ -3380,6 +3388,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		ctx.ClearCallRecords(int(n))
 		ctx.RecordHigh = 0
 	}
+	// The views of its native callees' levels gone with the run
+	// (jitLevelViews): no scan finds them past it.
+	r.jitViewsGone(ctx)
 	for i := idx + 1; i < len(s.ssaCtxs); i++ {
 		c := s.ssaCtxs[i]
 		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 {

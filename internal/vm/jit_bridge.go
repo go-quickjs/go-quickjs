@@ -256,6 +256,10 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	}
 	s := r.jit
 	c := s.ssaCtxs[idx]
+	// Its own words in its context -- its window, operands' first and code
+	// -- which hold those of the level that left native code, where that is
+	// a native callee of it: Go's views of its callees made (jitLevelViews).
+	r.jitLevelViews(idx)
 	c.Native = 0
 	s.bridged--
 	// The level the handlers entered with no frame of their own (their
@@ -494,7 +498,7 @@ func (r *Runtime) nativeLevelGoOn(n *nativeCtx, d *jitDrive, ipc int) bool {
 	}
 	ctx, at := st.ctx, uintptr(0)
 	if d.resume != 0 {
-		ctx = s.ssaCtxs[s.calleeCtxOf(st.idx)]
+		ctx = r.jitResumeIn(st.ctx, s.ssaCtxs[s.calleeCtxOf(st.idx)])
 		at = d.e.code.ResumeAddress(d.resume, ctx)
 	} else {
 		at = d.e.code.EntryAddress(ipc)

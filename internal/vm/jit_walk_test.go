@@ -42,6 +42,21 @@ func (a *jitWalkStats) add(b jitWalkStats) {
 // level whose record's continuation is in no optimized code was entered
 // by the handlers, baseline code or Go, and its caller is no level of a
 // native call of optimized code there. It returns the first difference.
+//
+// It checks the innermost run's levels and those past them: an outer run's
+// were checked as it ran, and native code changes them again only once it
+// runs again. The package's tests' hook (walkCheck) runs it whole where Go
+// reads the levels -- an exit, a run entered, a throw taken, a stack trace,
+// a patch, an unwinding's start -- and checks one level alone where an
+// unwinding makes a frame of or ends each level in turn (jitState's
+// walkLevel, jitWalkCheckAt), and the top level alone at a call of Go and
+// while the native loop unwinds (jitWalkCheckTop). Every level is so
+// checked before Go uses it: a call of Go changes the levels below the top
+// only on a path that ends in an exit, an unwinding or a stack trace, each
+// of which checks the whole walk first; and an unwinding checks the whole
+// walk at its start, then each level as it reads it. Checked whole at each
+// level, an unwinding as deep as the VM allows had done work in the square
+// of its depth (TestJITWalkCheckLinearInUnwinding).
 func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 	s := r.jit
 	if s == nil {
@@ -50,7 +65,19 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 	// A frame given to another function's code by a call in tail position
 	// has that function in its window's register 0, which the call's
 	// native code writes there (jitRegTailTo, mir's windowTailJump).
-	for i := range s.regRuns {
+	// The innermost run's levels and past them, which are all that native
+	// code has changed since the last check: an outer run's are checked as
+	// it runs again. The contexts past the contexts' top and the views
+	// (viewTop) hold no level.
+	root := 0
+	for i := min(s.ctxTop, len(s.regRuns)) - 1; i >= 0; i-- {
+		if s.regRuns[i].f != nil {
+			root = i
+			break
+		}
+	}
+	end := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1)
+	for i := root; i < len(s.regRuns) && i < end; i++ {
 		run := &s.regRuns[i]
 		if f := run.f; f != nil && f.callee != nil && run.given && run.wb < len(r.stack) {
 			if v := r.stack[run.wb]; !v.IsObject() || v.Object() != f.callee {
@@ -58,95 +85,142 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 			}
 		}
 	}
-	for i, c := range s.ssaCtxs {
-		if c.Live != abi.LiveCall {
-			continue
-		}
-		cl := r.jitCtxClosure(c)
-		if cl == nil {
-			continue
-		}
-		n.levels++
-		// The contexts' order's caller, which the record's must be
-		// (callerByRecord, callerCtxOf).
-		j := s.callerCtxByIndex(i)
-		if k, ok := s.callerByRecord(i); ok && k != j {
-			return n, fmt.Errorf("context %d (%s): its record names caller context %d; the contexts' order %d", i, cl.fn.Name, k, j)
-		}
-		// A generator's level a step resumed: its registers its own
-		// values, its record below the room past the step's frame, its
-		// Base (mir's genFrame); the step makes no contexts of the
-		// inlined frames it is made from, which its depth counts.
-		gen := cl.fn.Generator
-		if gen {
-			n.gens++
-		}
-		w, ok := r.jitRegWalk(int(c.Base))
-		if gen && !ok {
-			return n, fmt.Errorf("context %d (%s): a generator's level whose record names no step in optimized code", i, cl.fn.Name)
-		}
-		if !ok {
-			// A continuation in the code its caller's context runs is a
-			// call of that code's, which the codes placed (regCodes) and
-			// the code's calls (CallAt) must find: the caller is apart
-			// only where its code is not optimized code.
-			if j >= 0 {
-				ret := *r.jitRecordBack(c.Base)
-				if want := jitCallerCodeForTest(r, j); want != nil && want.code.Contains(ret) {
-					return n, fmt.Errorf("context %d (%s): record's continuation %#x in code of entry %p, which caller context %d runs, names no call placed", i, cl.fn.Name, ret, want, j)
-				}
-			}
-			n.apart++
-			continue
-		}
-		n.walked++
-		if j < 0 {
-			return n, fmt.Errorf("context %d (%s): record names a caller in optimized code; no context before it", i, cl.fn.Name)
-		}
-		caller := s.ssaCtxs[j]
-		if w.lazy {
-			n.lazy++
-		}
-		if w.window != uintptr(caller.Locals) || w.stack != uintptr(caller.Stack) {
-			return n, fmt.Errorf("context %d (%s): record names window %#x, operands %#x; caller context %d has %#x, %#x", i, cl.fn.Name, w.window, w.stack, j, uintptr(caller.Locals), uintptr(caller.Stack))
-		}
-		st := uintptr(unsafe.Pointer(w.st))
-		if st != caller.CallState && st != caller.CallLast {
-			return n, fmt.Errorf("context %d (%s): record names call state %#x; caller context %d has %#x (last %#x)", i, cl.fn.Name, st, j, caller.CallState, caller.CallLast)
-		}
-		if w.st.InlineN != 0 {
-			n.inlined++
-		}
-		// The callee in the context next to its caller's, a call made from
-		// inlined frames' too, whose frames its depth counts.
-		if i-j != 1 {
-			return n, fmt.Errorf("context %d (%s): %d contexts past its caller's", i, cl.fn.Name, i-j)
-		}
-		past := 1 + int(w.st.InlineN)
-		want := jitCallerCodeForTest(r, j)
-		if want != w.e {
-			return n, fmt.Errorf("context %d (%s): record's continuation in code of entry %p; caller context %d runs %p", i, cl.fn.Name, w.e, j, want)
-		}
-		// Its window at its caller's frame's end, where the handlers find
-		// the caller's core (abi.CoreAt).
-		if end := jitFrameEndForTest(r, caller, want); int(c.Base) != end {
-			return n, fmt.Errorf("context %d (%s): window at %d; caller context %d's frame ends at %d", i, cl.fn.Name, c.Base, j, end)
-		}
-		// Its depth (abi.LevelDepth), as its caller passed it: the
-		// caller's, one past each context between them -- the calls'
-		// inlined frames -- and a built-in loop's frame below it, as the
-		// interpreter counts them (jitInLevelDepth's).
-		if p, q := r.jitHeader(c, abi.LevelDepth), r.jitHeader(caller, abi.LevelDepth); p != nil && q != nil {
-			n.depths++
-			if got, want := *p>>1, *q>>1+uint64(past)+uint64(s.jitInLoopBelow(i)); got != want {
-				return n, fmt.Errorf("context %d (%s): depth %d; its caller context %d's %d and %d frames and loops past it make %d", i, cl.fn.Name, got, j, *q>>1, past, want)
-			}
-			if *p&1 != 0 {
-				return n, fmt.Errorf("context %d (%s): a native call's level marked Go's", i, cl.fn.Name)
-			}
+	for i := root; i < end; i++ {
+		if err := jitWalkCheckAt(r, i, &n); err != nil {
+			return n, err
 		}
 	}
 	return n, nil
+}
+
+// jitWalkCheckTop is jitWalkCheck's check of the top level alone: the
+// last context that holds one, below the contexts' top and the views.
+func jitWalkCheckTop(r *Runtime, n *jitWalkStats) error {
+	s := r.jit
+	for i := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1) - 1; i >= 0; i-- {
+		if jitLevelOf(s.ssaCtxs[i]).Live() == abi.LiveCall {
+			return jitWalkCheckAt(r, i, n)
+		}
+		if i < len(s.regRuns) && s.regRuns[i].f != nil {
+			// The run's own level: no native call's, nothing past it.
+			return nil
+		}
+	}
+	return nil
+}
+
+// jitWalkCheckAt is jitWalkCheck's check of the level in context i, if it
+// holds one: what an unwinding checks of each level it makes a frame of,
+// or ends, the whole walk once at its start (jitState's walkLevel).
+func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
+	s := r.jit
+	c := s.ssaCtxs[i]
+	r.jitTest.walkVisits++
+	if c.Live != abi.LiveCall {
+		return nil
+	}
+	cl := r.jitCtxClosure(c)
+	if cl == nil {
+		return nil
+	}
+	n.levels++
+	// The contexts' order's caller, which the record's must be
+	// (callerByRecord, callerCtxOf).
+	j := s.callerCtxByIndex(i)
+	if k, ok := s.callerByRecord(i); ok && k != j {
+		return fmt.Errorf("context %d (%s): its record names caller context %d; the contexts' order %d", i, cl.fn.Name, k, j)
+	}
+	// A generator's level a step resumed: its registers its own
+	// values, its record below the room past the step's frame, its
+	// Base (mir's genFrame); the step makes no contexts of the
+	// inlined frames it is made from, which its depth counts.
+	gen := cl.fn.Generator
+	if gen {
+		n.gens++
+	}
+	w, ok := r.jitRegWalk(int(c.Base))
+	if gen && !ok {
+		return fmt.Errorf("context %d (%s): a generator's level whose record names no step in optimized code", i, cl.fn.Name)
+	}
+	if !ok {
+		// A continuation in the code its caller's context runs is a
+		// call of that code's, which the codes placed (regCodes) and
+		// the code's calls (CallAt) must find: the caller is apart
+		// only where its code is not optimized code.
+		if j >= 0 {
+			ret := *r.jitRecordBack(c.Base)
+			if want := jitCallerCodeForTest(r, j); want != nil && want.code.Contains(ret) {
+				return fmt.Errorf("context %d (%s): record's continuation %#x in code of entry %p, which caller context %d runs, names no call placed", i, cl.fn.Name, ret, want, j)
+			}
+		}
+		n.apart++
+		return nil
+	}
+	n.walked++
+	if j < 0 {
+		return fmt.Errorf("context %d (%s): record names a caller in optimized code; no context before it", i, cl.fn.Name)
+	}
+	caller := s.ssaCtxs[j]
+	if w.lazy {
+		n.lazy++
+	}
+	// A run's own level's context holds the words the top level left
+	// as it left (every level runs in it): its window is the run's
+	// (jitRunWindow), its operands' first the record's alone.
+	wantWin, wantStack := uintptr(caller.Locals), uintptr(caller.Stack)
+	if caller.ViewOf == nil && jitLevelOf(caller).Live() != abi.LiveCall {
+		if win, ok := r.jitRunWindow(j); ok {
+			wantWin, wantStack = win, w.stack
+		}
+	}
+	if w.window != wantWin || w.stack != wantStack {
+		return fmt.Errorf("context %d (%s): record names window %#x, operands %#x; caller context %d has %#x, %#x", i, cl.fn.Name, w.window, w.stack, j, uintptr(caller.Locals), uintptr(caller.Stack))
+	}
+	st := uintptr(unsafe.Pointer(w.st))
+	if st != caller.CallState && st != caller.CallLast {
+		return fmt.Errorf("context %d (%s): record names call state %#x; caller context %d has %#x (last %#x)", i, cl.fn.Name, st, j, caller.CallState, caller.CallLast)
+	}
+	if w.st.InlineN != 0 {
+		n.inlined++
+	}
+	// The callee in the context next to its caller's, a call made from
+	// inlined frames' too, whose frames its depth counts.
+	if i-j != 1 {
+		return fmt.Errorf("context %d (%s): %d contexts past its caller's", i, cl.fn.Name, i-j)
+	}
+	past := 1 + int(w.st.InlineN)
+	want := jitCallerCodeForTest(r, j)
+	if want != w.e {
+		return fmt.Errorf("context %d (%s): record's continuation in code of entry %p; caller context %d runs %p", i, cl.fn.Name, w.e, j, want)
+	}
+	// Its window at its caller's frame's end, where the handlers find
+	// the caller's core (abi.CoreAt).
+	endOf := caller
+	if wantStack != uintptr(caller.Stack) {
+		// The run's own level: its operands' first the record's.
+		if i, ok := r.jitStackIndex(w.stack); ok {
+			cc := *caller
+			cc.Stack = unsafe.Pointer(&r.stack[i])
+			endOf = &cc
+		}
+	}
+	if end := jitFrameEndForTest(r, endOf, want); int(c.Base) != end {
+		return fmt.Errorf("context %d (%s): window at %d; caller context %d's frame ends at %d", i, cl.fn.Name, c.Base, j, end)
+	}
+	// Its depth (abi.LevelDepth), as its caller passed it: the
+	// caller's, one past each context between them -- the calls'
+	// inlined frames -- and a built-in loop's frame below it, as the
+	// interpreter counts them (jitInLevelDepth's).
+	if p, q := r.jitHeader(c, abi.LevelDepth), r.jitHeader(caller, abi.LevelDepth); p != nil && q != nil {
+		n.depths++
+		if got, want := *p>>1, *q>>1+uint64(past)+uint64(s.jitInLoopBelow(i)); got != want {
+			return fmt.Errorf("context %d (%s): depth %d; its caller context %d's %d and %d frames and loops past it make %d", i, cl.fn.Name, got, j, *q>>1, past, want)
+		}
+		if *p&1 != 0 {
+			return fmt.Errorf("context %d (%s): a native call's level marked Go's", i, cl.fn.Name)
+		}
+	}
+	return nil
 }
 
 // jitTopEndCheck checks, as native code calls Go, that the level that
@@ -211,8 +285,28 @@ func jitFrameEndForTest(r *Runtime, c *abi.Context, e *jitRegEntry) int {
 // level's frame's end at each call of Go (topCheck).
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) {
-		c.jit.walkCheck = func(r *Runtime, _ int) {
-			if _, err := jitWalkCheck(r); err != nil {
+		c.jit.walkCheck = func(r *Runtime, at int) {
+			var err error
+			if k := r.jit.walkLevel; k == 0 && (len(r.jit.unwinds) != 0 || at == jitWalkGoCall) {
+				// The native loop's unwinding of a run's levels, each ended
+				// and its caller gone on with in turn, or a call of Go: the
+				// top level's alone. A call of Go changes the levels below
+				// the top only on a path that ends in an exit, an
+				// unwinding or a stack trace, each of which checks the
+				// whole walk; so a recursion deep enough to call Go every
+				// few levels costs no check of all of them at each call.
+				var n jitWalkStats
+				err = jitWalkCheckTop(r, &n)
+			} else if k != 0 {
+				// A level an unwinding makes a frame of or ends: its own,
+				// the whole walk checked at the unwinding's start.
+				r.jit.walkLevel = 0
+				var n jitWalkStats
+				err = jitWalkCheckAt(r, k-1, &n)
+			} else {
+				_, err = jitWalkCheck(r)
+			}
+			if err != nil {
 				panic("vm: the frame records and the contexts differ: " + err.Error())
 			}
 		}
@@ -483,4 +577,48 @@ function run() { var s = 0; for (var i = 0; i < 300; i++) s += a(20); return s }
 			}
 		}
 	})
+}
+
+// TestJITWalkCheckLinearInUnwinding holds the walk's check (walkCheck) to
+// work that grows with an unwinding's depth, not with its square: an
+// unwinding checks the whole walk once, at its start, and each level it
+// makes a frame of or ends alone (jitState's walkLevel). Checked whole at
+// each level, a recursion as deep as the VM allows, unwound level by level
+// at its bottom (regEntryRoomSrc's bottom), took hours under qemu.
+func TestJITWalkCheckLinearInUnwinding(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// As TestJITEntryChecksInlinedRoom runs them, at a depth limit of
+	// frames: the recursions that grow the contexts, the overflow, and the
+	// calls of bottom at the limit, whose loops' levels are unwound there.
+	visits := func(frames int) int {
+		rts := regNativeRuntimes(t, regEntryRoomSrc)
+		for _, r := range rts {
+			r.maxFrames = frames
+		}
+		r := rts[0]
+		r.jitStress = jitStressConfig{}
+		r.SetJITWarmUp(1, 1)
+		for range 4 {
+			regDeepCall(t, rts, "drive", Float(float64(frames*5/6)))
+		}
+		regDeepCall(t, rts, "overflow")
+		for range 3 {
+			regDeepCall(t, rts, "bottom", Float(10))
+		}
+		before := r.jitTest.walkVisits
+		for n := frames - 40; n < frames; n++ {
+			regDeepCall(t, rts, "bottom", Float(float64(n)))
+		}
+		return r.jitTest.walkVisits - before
+	}
+	v1, v2 := visits(1200), visits(2400)
+	t.Logf("contexts visited %d and %d", v1, v2)
+	// Twice the depth: about twice the work, where every level's whole
+	// check had made it four times.
+	if v1 == 0 || v2 > 3*v1 {
+		t.Errorf("the walk's check visited %d contexts 1200 frames deep and %d 2400 deep", v1, v2)
+	}
 }

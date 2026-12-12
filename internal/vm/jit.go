@@ -256,6 +256,10 @@ type jitTestConfig struct {
 	// name each level as the contexts do (jitRegWalk): the package's
 	// tests' runtimes'. at says where (jitWalkGoCall, ...).
 	walkCheck func(r *Runtime, at int)
+	// walkVisits counts the levels' contexts walkCheck checked, of which
+	// an unwinding checks each of its levels once and the whole walk at
+	// its start (jitState's walkLevel): the tests' measure of its work.
+	walkVisits int
 	// topCheck, if set, is called as native code calls Go (jitHostCall),
 	// with the calling level's context: to check that its frame ends at
 	// the stack's top, where the handlers find its core: the package's
@@ -1510,6 +1514,19 @@ type jitState struct {
 	// grow to (jitGrowContexts).
 	bounds     abi.Bounds
 	levelBound uint64
+	// rtCtx is the runtime context (F3-DESIGN 3): the one context native
+	// code runs every level in, its runtime-wide words written where Go
+	// writes the contexts' (jitGrowContexts, jitShareContexts,
+	// jitStackRoom), with In words of its own.
+	rtCtx *abi.Context
+	// viewTop is one past the deepest context Go last made a view of a
+	// native callee's level in (jitLevelViews).
+	viewTop int
+	// walkLevel, past one, is the context of the one level the walk's check
+	// (jitTestConfig's walkCheck) checks where an unwinding makes a frame
+	// of or ends each of its levels -- the whole walk checked once, at its
+	// start -- 0 elsewhere.
+	walkLevel int
 	// ctxShrunk counts the times contexts were given back
 	// (jitShrinkContexts), and ctxMost is the most there have been.
 	ctxShrunk uint64

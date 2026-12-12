@@ -261,16 +261,17 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 }
 
 // jitLazyLeft makes the exit of a level whose native call returned to its
-// code's lazy exit (abi.ExitLazy), in ctx, the level's context, and callee,
-// the callee's, a host exit at the call that the callee answered: the
+// code's lazy exit (abi.ExitLazy), in ctx, the level's context -- the
+// run's, or Go's view of the level (jitLevelViews), which holds what the
+// exit left -- a host exit at the call that the callee answered: the
 // level's frame written from the call's state (jit.ExpandCall), and the
-// answer pending for the call (regPending), which Go finishes the call's
-// instruction with. idx is the level's context's index. A deep call's
-// path's check that failed (abi.ExitJoinLeft) leaves there as such a
-// return does.
-func (r *Runtime) jitLazyLeft(idx int, ctx, callee *abi.Context) {
+// answer, which the lazy exit left in the context's RetValue, pending for
+// the call (regPending), which Go finishes the call's instruction with.
+// idx is the level's context's index. A deep call's path's check that
+// failed (abi.ExitJoinLeft) leaves there as such a return does.
+func (r *Runtime) jitLazyLeft(idx int, ctx *abi.Context) {
 	s := r.jit
-	v := *(*Value)(unsafe.Pointer(&callee.RetValue))
+	v := *(*Value)(unsafe.Pointer(&ctx.RetValue))
 	rpc, _ := jit.CallPC(ctx)
 	jit.ExpandCall(ctx)
 	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, step: true}

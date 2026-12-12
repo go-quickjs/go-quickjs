@@ -1317,7 +1317,7 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	for i := range ctx.Record {
 		ctx.Record[i].Slot = noRecord
 	}
-	if err := c.code.Run(pc, ctx); err != nil {
+	if err := runFramed(c.code, pc, ctx); err != nil {
 		return err.Error()
 	}
 	if ctx.ExitKind == abi.ExitTable {
@@ -2127,7 +2127,7 @@ func BenchmarkSSARoundTrip(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				err := c.code.Run(0, ctx)
+				err := runFramed(c.code, 0, ctx)
 				ApplyExit(ctx)
 				if err != nil || ctx.ExitKind != abi.ExitHost {
 					b.Fatal(err, ctx.ExitKind)

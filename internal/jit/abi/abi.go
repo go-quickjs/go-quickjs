@@ -593,10 +593,20 @@ type Context struct {
 	// -- where the first of the level's frame's slots is in the VM's stack
 	// -- and where it left (ExitInline). Go makes the frames from them.
 	ExitInlines, ExitInlineFirst uint64
-	// The three words the inlined frames' descriptions held, kept so that
-	// the stride of the contexts' chunks stays as it was timed
-	// (TestJITContextStride) until the contexts go.
-	_ [3]uint64
+	// ViewOf is, in a context Go fills as its view of a native callee's
+	// level (no native code runs in it since every level runs in the
+	// context it was entered with), the context native code runs the level
+	// in, whose transit words Go copied into the view and copies back
+	// (the VM's jitLevelViews); nil in any other.
+	ViewOf unsafe.Pointer
+	// ResumeBase is where the frame of a native callee Go finished began
+	// (its window's index), which the resume routine (mir's resumeCall)
+	// puts the stack's top back at: a transit word Go writes, not the
+	// context's own level's Base.
+	ResumeBase uint64
+	// A word kept so that the stride of the contexts' chunks stays as it
+	// was timed (TestJITContextStride) until the contexts go.
+	_ uint64
 	// NewTarget is the function object a native construction called, its
 	// callee's new.target, which the caller's code keeps alive: written for
 	// a construction only.
@@ -1551,6 +1561,13 @@ const (
 	LevelDepth
 	// LevelLoopRef is LevelLoop's slot's pointer word, nil.
 	LevelLoopRef
+	// LevelGenObject and LevelGenCursor are, in the frame of a generator's
+	// level a loop's step or a call of next resumed natively (mir's
+	// genFrame), the generator and the step's cursor (0 for a call of
+	// next): number words, each its slot's, the step's caller's operands
+	// keeping them alive.
+	LevelGenObject
+	LevelGenCursor
 	// NumLevelWords counts the words.
 	NumLevelWords
 )
@@ -1845,6 +1862,7 @@ var (
 
 	OffExitInlines  = int32(unsafe.Offsetof(Context{}.ExitInlines))
 	OffInlineFirst  = int32(unsafe.Offsetof(Context{}.ExitInlineFirst))
+	OffResumeBase   = int32(unsafe.Offsetof(Context{}.ResumeBase))
 	OffCallClosure  = int32(unsafe.Offsetof(Context{}.CallClosure))
 	OffCallUpvalues = int32(unsafe.Offsetof(Context{}.CallUpvalues))
 	OffCallLink     = int32(unsafe.Offsetof(Context{}.CallLink))

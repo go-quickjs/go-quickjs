@@ -62,8 +62,9 @@ var headerRule = frameRule{what: "a header word's displacement", sources: []stri
 	// word's: the level's own words.
 	base: func(e ast.Expr) bool { return isKvr(e) || isCall(e, "ownBase") },
 	// headerAt lays a frame's header from the operands' first a register
-	// holds before the operands' register is the frame's.
-	exempt: map[string]bool{"headerAt": true}}
+	// holds before the operands' register is the frame's; genFrame the
+	// generator's words so (abi.LevelGenObject, LevelGenCursor).
+	exempt: map[string]bool{"headerAt": true, "genFrame": true}}
 
 // frameBaseFindings is keepBaseFindings for rule's slots.
 func frameBaseFindings(fset *token.FileSet, files []*ast.File, rule frameRule) []string {

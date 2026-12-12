@@ -195,6 +195,11 @@ type compiler struct {
 	// before native callers' entry (compile's layout), while it is laid
 	// out: its own code does not read them again.
 	entered *ssa.Block
+	// enteredAt is where entered's entries and native callers' entry go
+	// on, past Go's entries' reads of the frame's registers, if entered
+	// is laid out: a tail call's entry goes on there too (tailEntry).
+	enteredAt    amd64.Label
+	enteredAtSet bool
 	// genDone is where a generator's code a loop's step resumed natively
 	// goes once the generator finishes (genDone), if its code has a
 	// generator entry (ssa.Func's GenEntry).
@@ -469,6 +474,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.labels[b.ID] = c.a.NewLabel()
 	}
 	callAt, resumeAt := -1, -1
+	c.enteredAtSet = false
 	emit := c.emitOrder()
 	for i, b := range emit {
 		c.entered = nil
@@ -495,8 +501,9 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.mark("call entry")
 			c.callEntry()
 			c.a.Bind(start)
-			c.clearSpillRefs()
+			c.clearSpillRefs(false)
 			c.entered = b
+			c.enteredAt, c.enteredAtSet = start, true
 		} else {
 			if f.CallEntry && b == c.entryAt(0) {
 				// Native callers' entry, which makes the frame and goes on
@@ -505,7 +512,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 				c.mark("call entry")
 				c.callEntry()
 				if b.PC >= 0 {
-					c.clearSpillRefs()
+					c.clearSpillRefs(false)
 				}
 			}
 			if c.startsLoop(emit, i) {
@@ -528,7 +535,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 						entries[e.PC] = c.a.Len()
 					}
 				}
-				c.clearSpillRefs()
+				c.clearSpillRefs(true)
 			}
 		}
 		var next *ssa.Block
@@ -1077,17 +1084,23 @@ func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
 // clearSpillRefs clears, at an entry of the code -- its native callers',
 // Go's, a tail call's -- the pointer words of the frame's spill slots,
 // which no store of a slot writes (spillStore), and of its header's slots
-// that hold no pointer (layHeader): from the operands' first
-// the context names (abi.Context's Stack), which an entry's block loads
-// into the operands' register after; a run of them by a loop
-// (spillRefRun).
-func (c *compiler) clearSpillRefs() {
+// that hold no pointer (layHeader), a run of them by a loop
+// (spillRefRun): past the operands' first, the operands' register's, or,
+// where fromCtx, the context's (abi.Context's Stack) -- Go's entries
+// alone, whose block loads the register after. A native call's or a tail
+// call's entry has the register set and the context holding another
+// level's: every level runs in its run's context.
+func (c *compiler) clearSpillRefs(fromCtx bool) {
 	n := c.spills
 	refless := c.headerRefless()
 	if n == 0 && len(refless) == 0 {
 		return
 	}
-	c.a.Load(scratchA, regCtx, abi.OffStack)
+	if fromCtx {
+		c.a.Load(scratchA, regCtx, abi.OffStack)
+	} else {
+		c.a.MovRR(scratchA, regStack)
+	}
 	for _, slot := range refless {
 		c.a.StoreImm(scratchA, slot*c.enc.ValueSize+c.enc.RefOffset, 0)
 	}
@@ -1985,6 +1998,8 @@ func (c *compiler) returnNative() {
 	c.a.Bind(word)
 	c.returnTail()
 	c.a.Bind(toGo)
+	// To Go, which reads the level that left in the context: its own.
+	c.frameOut()
 	c.a.Ret()
 }
 
@@ -2135,25 +2150,25 @@ func (c *compiler) returnTail() {
 		// record lies below W, the room genFrame made past the step's
 		// frame, a constant of the code below its operands.
 		c.a.Lea(amd64.R8, regStack, -int32(c.f.FrameLocals+c.f.Scratch)*vs)
+	} else {
+		c.a.MovRR(amd64.R8, regLocals)
 	}
+	// The VM's stack's top back at the ended window, R8's index.
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
-	c.a.Load(callLink, regCtx, abi.OffBase)
+	c.a.MovRR(callLink, amd64.R8)
+	c.a.OpMem(amd64.Sub, callLink, regCtx, abi.OffStackBase, true)
+	c.a.ShiftImm(amd64.Shr, callLink, 4, true)
 	c.a.Store(regStack, 0, callLink)
-	c.a.StoreImm(regCtx, abi.OffLive, 0)
 	// Every return's registers, the handlers' retPop's too: R8 the window
 	// that ended, the caller's window in the window's register, the value
 	// in retNum and retRef, and R9 the context of the level that ended
 	// (the handlers' 0), which a continuation of the handlers' finds the
 	// native context that entered it by (its Native); and an optimized
-	// caller's context, the context before this one. A continuation that
-	// needs the record's call reads it below R8 itself.
-	if !c.f.GenEntry {
-		c.a.MovRR(amd64.R8, regLocals)
-	}
+	// caller's context, the same: native calls take none of their own. A
+	// continuation that needs the record's call reads it below R8 itself.
 	c.a.Load(callLink, amd64.R8, -2*vs+c.enc.NumOffset)
 	c.a.Load(regLocals, amd64.R8, -vs+c.enc.RefOffset)
 	c.a.MovRR(amd64.R9, regCtx)
-	c.a.Load(regCtx, regCtx, abi.OffPrev)
 	// The caller's operands' first, its record's call word (callWord): an
 	// optimized caller's, which its continuation goes on with; the
 	// handlers' continuations set their own.
@@ -2165,12 +2180,13 @@ func (c *compiler) returnTail() {
 // context's ReturnTo, where Go goes on after a call whose callee it
 // finished (resumeCall).
 func (c *compiler) returnTailTo() {
+	// Go's transit words in the context (W8.G): where the ended frame
+	// began (Base), and the caller's window and operands' first (Locals,
+	// Stack).
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
-	c.a.Load(regLocals, regCtx, abi.OffBase)
+	c.a.Load(regLocals, regCtx, abi.OffResumeBase)
 	c.a.Store(regStack, 0, regLocals)
-	c.a.StoreImm(regCtx, abi.OffLive, 0)
 	c.a.StoreImm(regCtx, abi.OffReturnTo, 0)
-	c.a.Load(regCtx, regCtx, abi.OffPrev)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	c.a.JmpReg(callLink)
@@ -2186,11 +2202,10 @@ func (c *compiler) nativeCaller(toGo amd64.Label) {
 }
 
 // testNativeCaller sets the flags for nativeCaller's test and returns the
-// condition that holds where no native caller waits: the context's Live,
-// not the frame's depth (calledNatively), for a return may run in code Go
-// runs with no frame (the package's tests). It goes with the contexts.
+// condition that holds where no native caller waits: the depth word's low
+// bit set (calledNatively), Go's entry's.
 func (c *compiler) testNativeCaller() amd64.Cond {
-	c.a.CmpMemImm8(regCtx, abi.OffLive, int8(abi.LiveCall))
+	c.calledNatively()
 	return amd64.CondNE
 }
 
@@ -2220,7 +2235,7 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 	if v.IC != nil && v.IC.LazyReturn {
 		cont = lazy
 	}
-	c.conts = append(c.conts, amd64Cont{st: st, cont: cont, lazy: lazy})
+	c.conts = append(c.conts, amd64Cont{st: st, cont: cont, lazy: lazy, call: v})
 	return cont
 }
 
@@ -2233,24 +2248,34 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 type amd64Cont struct {
 	st         *abi.CallState
 	cont, lazy amd64.Label
+	// call is the call's value, by which a deep call's path's check finds
+	// its continuation (joinCheck).
+	call *ssa.Value
 }
 
 // lazyExit is where a native call of the code returns once the code is
 // invalid (jit's SSACode.LazyExit, abi.ExitLazy): a callee's return has
-// left it in the caller's context, the answer in retNum and retRef. The
-// answer goes to the callee's context's RetValue, where Go reads a native
-// callee's answer -- its pointer word with no barrier, as resumeCall's
-// keep cell takes it: it is the callee's source's, or Go's -- and the
-// level returns to Go with abi.ExitLazy, writing nothing else: the call's
-// state, which it wrote before the call, describes the frame still -- a
-// call made from inlined frames' too, whose callee ran in the next context
-// all the same. kind is
+// left it in the caller's level, the answer in retNum and retRef. The
+// answer goes to the context's RetValue -- the one every level runs in,
+// where Go reads it as the level's (the VM's jitLazyLeft) -- its pointer
+// word with no barrier, as resumeCall's keep cell takes it: it is the
+// callee's source's, or Go's -- and the level returns to Go with
+// abi.ExitLazy, writing its frame's registers and nothing else: the
+// call's state, which it wrote before the call, describes the frame still,
+// a call made from inlined frames' too. kind is
 // abi.ExitLazy, or abi.ExitJoinLeft for a deep call's path's check that
 // fails (joinCheck), which comes here as such a return would.
 func (c *compiler) lazyExit(kind uint64) {
 	// callLink, the return's own address, is free; retNum and retRef are
-	// scratchA and scratchC.
-	c.a.Load(callLink, regCtx, abi.OffNext)
+	// scratchA and scratchC. The level's frame registers where Go reads
+	// them (the context is every level's), and the address the return
+	// went to -- the call's lazy prefix, or, from a deep call's path's
+	// check (joinCheck), its continuation -- by which Go finds the call's
+	// state (jit's SSACode.CallAt) in the context's ExitSite: a call's
+	// callees write the context's CallState over its own.
+	c.frameOut()
+	c.a.Store(regCtx, abi.OffExitSite, callLink)
+	c.a.MovRR(callLink, regCtx)
 	c.a.Store(callLink, abi.OffRetValue+c.enc.NumOffset, retNum)
 	c.a.Store(callLink, abi.OffRetValue+c.enc.RefOffset, retRef)
 	c.storeImm(regCtx, abi.OffExitKind, kind, callLink)
@@ -2279,6 +2304,15 @@ func (c *compiler) joinCheck(v *ssa.Value) {
 	call := v.Args[0]
 	c.gprInto(call, retNum)
 	c.a.Load(retRef, c.kvr(), c.keepDisp(call.Index)+c.enc.RefOffset)
+	// The call's continuation in callLink, as a return's, by which Go
+	// finds the call's state (lazyExit).
+	c.a.MovImm(callLink, 0)
+	for _, k := range c.conts {
+		if k.call == call {
+			c.a.LeaLabel(callLink, k.cont)
+			break
+		}
+	}
 	if !c.joinLeftUsed {
 		c.joinLeft, c.joinLeftUsed = c.a.NewLabel(), true
 	}
@@ -2305,15 +2339,12 @@ func (c *compiler) callEntry() {
 	// Where the call returns to, and the caller's window, for the frame's
 	// record (frameRecord), kept past what the frame's making uses.
 	const recRet, recWin, recCall = amd64.R8, amd64.R12, amd64.RBX
-	c.a.Load(regCtx, regCtx, abi.OffNext)
+	// The context the caller's: native calls take none of their own, the
+	// level's words in its frame (F3-DESIGN 3).
 	c.a.MovRR(recRet, callRet)
 	c.a.MovRR(recWin, regLocals)
-	// The code the call runs, named in its context (abi.Context's Code),
-	// callRet free once stored.
-	c.storeImm(regCtx, abi.OffCode, uint64(c.f.Self), scratchA)
 	c.a.Load(at, regCtx, abi.OffStackTop)
 	c.a.Load(base, at, 0)
-	c.a.Store(regCtx, abi.OffBase, base)
 	c.a.Lea(top, base, int32(c.callFrameSize()))
 	if c.f.FrameArgs {
 		// The argument area past the registers (argsEntry): as many
@@ -2333,7 +2364,6 @@ func (c *compiler) callEntry() {
 	c.a.Bind(same)
 	c.a.ShiftImm(amd64.Shl, base, 4, true)
 	c.a.AddMem(base, regCtx, abi.OffStackBase)
-	c.a.Store(regCtx, abi.OffLocals, base)
 	// A register program's scratch slots between its window's registers
 	// -- its parameters alone (callRegs) -- and its operands (ssa.Func's
 	// Scratch).
@@ -2343,10 +2373,8 @@ func (c *compiler) callEntry() {
 		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
-	c.a.Store(regCtx, abi.OffStack, regStack)
 	c.headerEntry(callClosure)
 	c.derivedEntry(scratchA)
-	c.a.StoreImm(regCtx, abi.OffLive, abi.LiveCall)
 	c.a.IncMem(callLink, c.enc.LinkIn)
 	if c.f.FrameArgs {
 		c.argsEntry(base, at, top)
@@ -2435,7 +2463,7 @@ func (c *compiler) genReturn() {
 // does not close -- and the step's result the uninitialized value, done
 // (ssa.CallSite's Step), its value dropped, as a loop drops it.
 func (c *compiler) genFinish() {
-	c.a.Load(scratchB, c.lvr(), c.lvo(abi.OffGenObject))
+	c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelGenObject))
 	c.a.MovImm(scratchA, uint64(c.enc.GenCompleted))
 	c.a.Store8(scratchB, c.enc.GenState, scratchA)
 	// A call of next (no cursor): the body's value the call's, and the
@@ -2443,7 +2471,7 @@ func (c *compiler) genFinish() {
 	// done (genNextCall). The value is where the return left it for a
 	// return to Go (returnNative).
 	call := c.a.NewLabel()
-	c.a.Load(scratchC, c.lvr(), c.lvo(abi.OffGenCursor))
+	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelGenCursor))
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, call)
 	c.a.MovImm(scratchA, 1)
@@ -2481,7 +2509,7 @@ func (c *compiler) genEntry() {
 	// g not regDepth, which the step's caller set (calleeDepth).
 	const next, g, t = amd64.R12, amd64.R15, amd64.RBX
 	miss := c.a.NewLabel()
-	c.a.Load(next, regCtx, abi.OffNext)
+	c.a.MovRR(next, regCtx)
 	c.a.Load(g, next, abi.OffGenObject)
 	// Room for the window and what is past it, as a call entry makes it.
 	c.a.Load(t, regCtx, abi.OffStackTop)
@@ -2537,7 +2565,6 @@ func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	// water with it.
 	c.a.Load(u, regCtx, abi.OffStackTop)
 	c.a.Load(t, u, 0)
-	c.a.Store(next, abi.OffBase, t)
 	c.a.Lea(scratchA, t, int32(c.frameSize()))
 	c.a.Store(u, 0, scratchA)
 	same := c.a.NewLabel()
@@ -2549,21 +2576,26 @@ func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.ShiftImm(amd64.Shl, t, 4, true)
 	c.a.AddMem(t, regCtx, abi.OffStackBase)
 	c.a.Lea(scratchA, t, int32(c.f.FrameLocals+c.f.Scratch)*vs)
+	// The operands' first, where the entry at blk reads it (as the
+	// generator's values, Locals, below).
 	c.a.Store(next, abi.OffStack, scratchA)
 	c.headerAt(scratchA, callClosure, u)
+	// The generator and the cursor, which the step wrote to the context,
+	// in the level's header, where its code reads them.
+	c.a.Store(scratchA, c.hvo(abi.LevelGenObject), g)
+	c.a.Load(u, next, abi.OffGenCursor)
+	c.a.Store(scratchA, c.hvo(abi.LevelGenCursor), u)
 	// The record, in the step's context still, whose registers a store
 	// while the collector marks reads again (refStore); the next context
 	// and the generator read again past such a store, which keeps no
 	// other register. Inline: genEntry is laid past the cold paths.
 	c.frameRecord(t, ret, regStack, regLocals, true, func() {
-		c.a.Load(next, regCtx, abi.OffNext)
+		c.a.MovRR(next, regCtx)
 		c.a.Load(g, next, abi.OffGenObject)
 	})
 	// Its registers, the generator's values.
 	c.a.Load(u, g, c.enc.GenVals)
 	c.a.Store(next, abi.OffLocals, u)
-	c.storeImm(next, abi.OffCode, uint64(c.f.Self), scratchA)
-	c.a.StoreImm(next, abi.OffLive, abi.LiveCall)
 	c.a.MovImm(scratchA, uint64(c.enc.GenExecuting))
 	c.a.Store8(g, c.enc.GenState, scratchA)
 	c.a.MovRR(regCtx, next)
@@ -2647,14 +2679,18 @@ func (c *compiler) yieldExit(b *ssa.Block) {
 		// jitRegGenLevel), written back; none where they are the
 		// generator's values themselves (genFrame).
 		own := c.a.NewLabel()
-		c.a.Load(scratchB, c.lvr(), c.lvo(abi.OffGenObject))
+		c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelGenObject))
 		c.a.Load(scratchB, scratchB, c.enc.GenVals)
 		c.a.Op(amd64.Cmp, scratchB, regLocals, true)
 		c.a.Jcc(amd64.CondE, own)
 		c.windowWriteBack(0, n)
 		c.a.Bind(own)
 	}
-	c.a.Load(scratchB, c.lvr(), c.lvo(abi.OffGenObject))
+	c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelGenObject))
+	// The context's generator its own again, a call of next's "not done"
+	// (genNextCall): a generator's step the level made since wrote its own
+	// there, the one context being every level's.
+	c.a.Store(regCtx, abi.OffGenObject, scratchB)
 	c.a.MovImm(scratchA, uint64(s.PC)+1)
 	c.a.Store32(scratchB, c.enc.GenPC, scratchA)
 	c.a.MovImm(scratchA, uint64(c.enc.GenSuspendedYield))
@@ -2677,7 +2713,7 @@ func (c *compiler) windowWriteBack(from, n int32) {
 	c.movImm(scratchC, c.enc.WriteBarrier)
 	c.a.TestMem8(scratchC, 0, 0xFF)
 	c.a.Jcc(amd64.CondNE, marked)
-	c.a.Load(scratchB, c.lvr(), c.lvo(abi.OffGenObject))
+	c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelGenObject))
 	c.a.Load(scratchB, scratchB, c.enc.GenVals)
 	c.copyValues(scratchB, 0, regLocals, from*vs, n)
 	c.a.Bind(copied)
@@ -2690,7 +2726,7 @@ func (c *compiler) windowWriteBack(from, n int32) {
 		c.storeImm(regCtx, abi.OffRecordAt, 0, scratchA)
 		c.a.Bind(loop)
 		c.a.Load(scratchB, regCtx, abi.OffRecordAt)
-		c.a.Load(scratchC, c.lvr(), c.lvo(abi.OffGenObject))
+		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelGenObject))
 		c.a.Load(scratchC, scratchC, c.enc.GenVals)
 		c.a.Op(amd64.Add, scratchC, scratchB, true)
 		c.a.Op(amd64.Add, scratchB, regLocals, true)
@@ -2867,10 +2903,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 	}
 	// A context.
-	c.a.Load(scratchB, regCtx, abi.OffLevel)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Load(scratchC, regCtx, abi.OffBounds)
-	c.a.CmpMem(scratchB, scratchC, abi.OffBoundsLevelLimit, true)
 	if generic && c.callSkip == 0 && leftOut == nil {
 		// None past the deepest the runtime has: the call is Go's, from
 		// native code, which runs the callee in the existing tiers, the
@@ -2878,11 +2910,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// recursion deeper than the contexts had left native code at its
 		// deepest call, Go finishing the level in the interpreter. One
 		// made from an inlined frame leaves it, its state not yet written.
-		c.a.Jcc(amd64.CondAE, goCall())
 		c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
 		c.a.Jcc(amd64.CondAE, goCall())
 	} else {
-		guard.jump(amd64.CondAE)
 		c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchB, scratchC)
 		guard.jump(amd64.CondAE)
 	}
@@ -3613,7 +3643,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		c.callFrame(locals, cs.frameInX)
 		framed = true
 		if t.FrameArgs {
-			c.a.Load(calleeCtx, regCtx, abi.OffNext)
+			c.a.MovRR(calleeCtx, regCtx)
 		}
 		c.forwardArgs(t, locals, calleeCtx)
 	}
@@ -3791,7 +3821,7 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		c.callWord()
 		return
 	}
-	c.a.Load(calleeCtx, regCtx, abi.OffNext)
+	c.a.MovRR(calleeCtx, regCtx)
 	notail := c.a.NewLabel()
 	c.a.Load(top, callLink, c.enc.LinkFlags)
 	c.a.OpImm(amd64.And, top, abi.LinkTail, true)
@@ -3988,6 +4018,28 @@ func (c *compiler) calledNatively() {
 	c.a.TestMem8(c.kvr(), c.hvo(abi.LevelDepth), 1)
 }
 
+// frameOut stores the level's window and operands' first (regLocals,
+// regStack) in the context where native code leaves for Go -- a call of
+// Go's routine, a store through the barrier's -- which the routine reads
+// back on its way back: every level runs in the one context, so it holds
+// no level's words of its own (F3-DESIGN 3).
+func (c *compiler) frameOut() {
+	c.a.Store(regCtx, abi.OffLocals, regLocals)
+	c.a.Store(regCtx, abi.OffStack, regStack)
+	// And the code's id (abi.Context's Code), the level's own, which no
+	// entry stores now: an immediate, no register taken.
+	c.a.StoreImm(regCtx, abi.OffCode, int32(c.f.Self))
+}
+
+// baseIndex loads into r the index in the VM's stack of the level's window
+// (regLocals), where its frame begins: what the context's Base said while
+// each level had a context of its own.
+func (c *compiler) baseIndex(r amd64.Reg) {
+	c.a.MovRR(r, regLocals)
+	c.a.OpMem(amd64.Sub, r, regCtx, abi.OffStackBase, true)
+	c.a.ShiftImm(amd64.Shr, r, 4, true)
+}
+
 // callWord sets the word the callee's entry writes as its frame record's
 // call (frameRecord): an optimized caller's operands' first, regStack, by
 // which Go finds the caller's frame from the record (the VM's
@@ -4002,7 +4054,7 @@ func (c *compiler) callWord() {
 // runs in: the next, a call made from inlined frames' too, whose frames
 // its depth counts (calleeDepth) and its call's state describes.
 func (c *compiler) nextCtx(r amd64.Reg) {
-	c.a.Load(r, regCtx, abi.OffNext)
+	c.a.MovRR(r, regCtx)
 }
 
 // callWords locates a slot's words in the call's records or the frame.
@@ -4435,6 +4487,7 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 		}
 	}
 	back, fail := c.a.NewLabel(), c.a.NewLabel()
+	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
 	c.movImm(scratchB, target)
@@ -6904,12 +6957,7 @@ func (c *compiler) genStep(v *ssa.Value, notGen, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.GenRare)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondNE)
-	// A context for the generator's frame, and its depth below the limit.
-	c.a.Load(scratchC, regCtx, abi.OffLevel)
-	c.a.OpImm(amd64.Add, scratchC, 1, true)
-	c.a.Load(scratchA, regCtx, abi.OffBounds)
-	c.a.CmpMem(scratchC, scratchA, abi.OffBoundsLevelLimit, true)
-	fail.jump(amd64.CondAE)
+	// The generator's frame's depth below the limit.
 	c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
 	fail.jump(amd64.CondAE)
 	c.a.Load(scratchA, scratchB, c.enc.GenClosure)
@@ -6958,7 +7006,7 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.Store(regCtx, abi.OffGenEntry, scratchC)
 	c.a.Store(regCtx, abi.OffCallClosure, scratchA)
-	c.a.Load(scratchC, regCtx, abi.OffNext)
+	c.a.MovRR(scratchC, regCtx)
 	c.a.Store(scratchC, abi.OffGenObject, scratchB)
 	c.a.MovQFromX(scratchB, xScratch2)
 	c.a.Store(scratchC, abi.OffGenCursor, scratchB)
@@ -7322,12 +7370,7 @@ func (c *compiler) genNext(v *ssa.Value, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.GenRare)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondNE)
-	// A context for the generator's frame, and its depth below the limit.
-	c.a.Load(scratchC, regCtx, abi.OffLevel)
-	c.a.OpImm(amd64.Add, scratchC, 1, true)
-	c.a.Load(scratchA, regCtx, abi.OffBounds)
-	c.a.CmpMem(scratchC, scratchA, abi.OffBoundsLevelLimit, true)
-	fail.jump(amd64.CondAE)
+	// The generator's frame's depth below the limit.
 	c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
 	fail.jump(amd64.CondAE)
 	c.a.Load(scratchA, scratchB, c.enc.GenClosure)
@@ -7379,7 +7422,7 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.Store(regCtx, abi.OffGenEntry, scratchC)
 	c.a.Store(regCtx, abi.OffCallClosure, scratchA)
-	c.a.Load(scratchC, regCtx, abi.OffNext)
+	c.a.MovRR(scratchC, regCtx)
 	c.a.Store(scratchC, abi.OffGenObject, scratchB)
 	c.a.StoreImm(scratchC, abi.OffGenCursor, 0)
 	if site.Argc == 1 {
@@ -7436,7 +7479,7 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	restore()
 	// The result object Go made, which the keep cell holds; or done, the
 	// context's generator 0, or not.
-	c.a.Load(scratchA, regCtx, abi.OffNext)
+	c.a.MovRR(scratchA, regCtx)
 	c.a.Load(scratchA, scratchA, abi.OffGenObject)
 	c.a.OpImm(amd64.Cmp, scratchA, 1, true)
 	c.a.Jcc(amd64.CondE, done)
@@ -8291,7 +8334,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		}
 		c.a.Bind(none)
 	}
-	c.a.Jmp(c.labels[entry.ID])
+	c.a.Jmp(c.startLabel())
 	c.a.Bind(other)
 	window := v.Key&ssa.TailWindow != 0
 	var sites []*ssa.CallSite
@@ -8397,20 +8440,16 @@ func tailUnstaged(v *ssa.Value, args []*ssa.Value) (fn, this bool) {
 
 // tailEntry is register code's entry for another function's call in tail
 // position (ssa.Func's TailEntry), which windowTailJump jumps to with the
-// frame's window written in place of the caller's, at the context's
-// Locals, the context the caller's: it makes what its call entry makes
-// past the window, of its own frame's size -- its operands' address, the
-// context's Stack, and the VM's stack's top and high water past its frame
-// -- and its bindings past its parameters undefined, as the call entry
+// frame's window written in place of the caller's, in the operands'
+// window register, the context the caller's: it makes what its call entry
+// makes past the window, of its own frame's size -- its operands' address
+// and the VM's stack's top and high water past its frame -- and its bindings past its parameters undefined, as the call entry
 // makes them -- the call wrote its window's parameters alone, as a native
 // call's does (windowSetup) -- and goes on at the start, as Go's entry
 // does. Made here, of the code's own constants, they are no loads of its
 // link at every call in tail position.
 func (c *compiler) tailEntry() {
 	vs := int32(c.enc.ValueSize)
-	// The code the frame runs now, named in its context (abi.Context's
-	// Code), the caller's no more.
-	c.storeImm(regCtx, abi.OffCode, uint64(c.f.Self), scratchA)
 	c.a.Lea(regStack, regLocals, int32(c.callRegs()+c.f.Scratch)*vs)
 	if c.f.FrameArgs {
 		// Past its argument area, as its call entry lays it.
@@ -8418,12 +8457,11 @@ func (c *compiler) tailEntry() {
 		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
-	c.a.Store(regCtx, abi.OffStack, regStack)
 	// Its header, of the closure its caller's call found (windowTailJump).
 	c.a.Load(scratchA, regCtx, abi.OffCallClosure)
 	c.headerAt(regStack, scratchA, scratchA)
 	c.derivedEntry(scratchB)
-	c.a.Load(scratchB, regCtx, abi.OffBase)
+	c.baseIndex(scratchB)
 	c.a.OpImm(amd64.Add, scratchB, int32(c.callFrameSize()), true)
 	if c.f.FrameArgs {
 		c.areaArgc(scratchC)
@@ -8450,12 +8488,30 @@ func (c *compiler) tailEntry() {
 			c.a.Store(regLocals, int32(i)*vs+c.enc.RefOffset, scratchB)
 		}
 	}
+	if c.enteredAtSet {
+		// Past Go's entries' reads of the frame's registers (startLabel).
+		c.a.Jmp(c.enteredAt)
+		return
+	}
 	if c.entryAt(0).PC >= 0 {
 		// A start Go enters at no entry of its own, whose label clears
 		// nothing (clearSpillRefs).
-		c.clearSpillRefs()
+		c.clearSpillRefs(false)
 	}
 	c.a.Jmp(c.labels[c.entryAt(0).ID])
+}
+
+// startLabel is where code that keeps the frame goes on at the code's
+// start -- a call of itself in tail position, a tail call's entry: past
+// Go's entries' reads of the frame's registers from the context where the
+// entry block has them (enteredAt), since the context holds another
+// level's words (every level runs in its run's context), else the entry
+// block's label.
+func (c *compiler) startLabel() amd64.Label {
+	if c.enteredAtSet {
+		return c.enteredAt
+	}
+	return c.labels[c.entryAt(0).ID]
 }
 
 // windowTailJump is tailSelf's call of t, register code's callee
@@ -8486,7 +8542,7 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	c.a.Load(scratchB, scratchA, c.enc.LinkBody)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	guard.jump(amd64.CondE)
-	c.a.Load(scratchB, regCtx, abi.OffBase)
+	c.baseIndex(scratchB)
 	c.a.OpImm(amd64.Add, scratchB, int32(t.LocalCount), true)
 	c.a.Load(scratchA, regCtx, abi.OffStackEnd)
 	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
@@ -8654,7 +8710,7 @@ func (c *compiler) tailJump(t *ssa.CallSite, n int, this bool, guard guardTo) {
 	c.a.Load(scratchA, scratchA, 0)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	guard.jump(amd64.CondE)
-	c.a.Load(scratchB, regCtx, abi.OffBase)
+	c.baseIndex(scratchB)
 	c.a.OpImm(amd64.Add, scratchB, int32(t.LocalCount+t.MaxStack), true)
 	c.a.Load(scratchA, regCtx, abi.OffStackEnd)
 	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
@@ -8688,8 +8744,6 @@ func (c *compiler) tailJump(t *ssa.CallSite, n int, this bool, guard guardTo) {
 		c.movImm(scratchA, uint64(t.Closure))
 		c.a.Store(regCtx, abi.OffCallClosure, scratchA)
 	}
-	c.a.Lea(scratchA, regLocals, int32(t.LocalCount)*vs)
-	c.a.Store(regCtx, abi.OffStack, scratchA)
 	c.storeImm(regCtx, abi.OffTailReturn, 0, scratchA)
 	if t.Tail {
 		c.storeImm(c.lvr(), c.lvo(abi.OffTailFrame), b2u(t.TailFrame), scratchA)
@@ -8702,7 +8756,7 @@ func (c *compiler) tailJump(t *ssa.CallSite, n int, this bool, guard guardTo) {
 	}
 	// The VM's stack's top past its frame.
 	same := c.a.NewLabel()
-	c.a.Load(scratchB, regCtx, abi.OffBase)
+	c.baseIndex(scratchB)
 	c.a.OpImm(amd64.Add, scratchB, int32(t.LocalCount+t.MaxStack), true)
 	c.a.Load(scratchA, regCtx, abi.OffStackTop)
 	c.a.Store(scratchA, 0, scratchB)
@@ -9069,6 +9123,7 @@ func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 		}
 	}
 	back := c.a.NewLabel()
+	c.frameOut()
 	c.a.LeaLabel(scratchA, back)
 	c.a.Store(regCtx, abi.OffGoResume, scratchA)
 	c.movImm(scratchA, c.enc.CallGo)
@@ -9805,7 +9860,7 @@ func (c *compiler) directOperand(v, x *ssa.Value, local bool, disp int32, inC *b
 	at := func() {
 		switch {
 		case !local:
-			c.a.Load(scratchC, regCtx, abi.OffNext)
+			c.a.MovRR(scratchC, regCtx)
 			*inC = false
 		case !*inC:
 			c.a.MovQFromX(scratchC, xScratch2)
@@ -9909,7 +9964,7 @@ func windowArgc(t *ssa.CallSite) int {
 func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	fn := derivedFunction(t)
-	c.a.Load(ctx, regCtx, abi.OffNext)
+	c.a.MovRR(ctx, regCtx)
 	c.storeImm(locals, c.enc.NumOffset, c.enc.Object, b)
 	c.storeImm(locals, c.enc.RefOffset, uint64(fn), b)
 	c.a.Load(a, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
@@ -9940,7 +9995,7 @@ func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 // R13, scratchA and scratchC.
 func (c *compiler) windowForward(t *ssa.CallSite, locals, ctx amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
-	c.a.Load(ctx, regCtx, abi.OffNext)
+	c.a.MovRR(ctx, regCtx)
 	c.a.Lea(locals, locals, 2*vs)
 	param := *t
 	param.Params, param.LocalCount = t.Params-2, t.LocalCount-2
@@ -10165,6 +10220,9 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		}
 	}
 	c.noUnmadeAt(s)
+	// The level's frame registers, where Go reads the exit's level from
+	// (the context is every level's).
+	c.frameOut()
 	if then == nil {
 		c.keepHeader()
 	}
@@ -10467,6 +10525,7 @@ func keptCode(self uint64) uint64 {
 // in, and the frame's, in the context, and returns to Go (abi.ExitTable),
 // which writes the frame (jit.ApplyExit).
 func (c *compiler) tableExit() {
+	c.frameOut()
 	c.a.Store(regCtx, abi.OffExitDesc, scratchA)
 	c.a.Store(regCtx, abi.OffRegs+int32(regLocals)*8, regLocals)
 	c.a.Store(regCtx, abi.OffRegs+int32(regStack)*8, regStack)
@@ -10490,7 +10549,7 @@ func (c *compiler) tableExit() {
 // has Go make the call.
 func (c *compiler) enterExit() {
 	const base, at, top = amd64.R8, amd64.R10, amd64.R12
-	c.a.Load(regCtx, regCtx, abi.OffNext)
+	c.a.MovRR(regCtx, regCtx)
 	c.a.Store(regCtx, abi.OffReturnTo, callRet)
 	// The callee, whose closure Go finds through it: the level has no
 	// code, so no header (layHeader).
@@ -10516,7 +10575,6 @@ func (c *compiler) enterExit() {
 	c.a.Store(regCtx, abi.OffStack, at)
 	// No code runs the call: Go runs its callee (abi.Context's Code).
 	c.a.StoreImm(regCtx, abi.OffCode, 0)
-	c.a.StoreImm(regCtx, abi.OffLive, abi.LiveCall)
 	c.a.IncMem(callLink, c.enc.LinkIn)
 	// Its record, as the call entry writes it, the call's word in RBX,
 	// which the call set.
@@ -10873,7 +10931,9 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 			c.returnNative()
 			break
 		}
-		// To Go: a native caller was returned to (returnFast).
+		// To Go: a native caller was returned to (returnFast). The level
+		// that left, its own, in the context, where Go reads it.
+		c.frameOut()
 		c.a.Ret()
 	case ssa.BlockExit:
 		if b.Yield && c.f.GenEntry {
@@ -11750,6 +11810,11 @@ func (c *compiler) refStoringCall() {
 	c.a.Jcc(amd64.CondNE, work)
 	c.a.JmpMem(regCtx, abi.OffGoSite)
 	c.a.Bind(work)
+	// The frame's registers in the save area, not the context's Locals and
+	// Stack, which an entry or an exit may hold for Go there meanwhile
+	// (genFrame's, enterExit's).
+	c.a.Store(regCtx, abi.OffRegs+int32(regLocals)*8, regLocals)
+	c.a.Store(regCtx, abi.OffRegs+int32(regStack)*8, regStack)
 	for _, r := range c.usedRegs(c.gprs, false) {
 		c.a.Store(c.lvr(), c.lvo(abi.OffRegs+int32(r)*8), amd64.Reg(r))
 	}
@@ -11762,8 +11827,8 @@ func (c *compiler) refStoringCall() {
 	c.movImm(regLocals, c.enc.StoreRef)
 	c.a.JmpReg(regLocals)
 	c.a.Bind(back)
-	c.a.Load(regLocals, regCtx, abi.OffLocals)
-	c.a.Load(regStack, regCtx, abi.OffStack)
+	c.a.Load(regLocals, regCtx, abi.OffRegs+int32(regLocals)*8)
+	c.a.Load(regStack, regCtx, abi.OffRegs+int32(regStack)*8)
 	for _, r := range c.usedRegs(c.gprs, false) {
 		c.a.Load(amd64.Reg(r), c.lvr(), c.lvo(abi.OffRegs+int32(r)*8))
 	}
@@ -11989,6 +12054,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		target = s
 	}
 	direct := target != 0 && !c.goCallBig
+	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
 	if direct {
@@ -12175,6 +12241,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 		c.budgetFlush(amd64.Reg(reg))
 	}
 	back, fail := c.a.NewLabel(), c.a.NewLabel()
+	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
 	c.movImm(scratchB, c.enc.GoFast)
@@ -12216,6 +12283,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 // frame's registers read again -- and on to GoSite.
 func (c *compiler) liveCall(target uint64) {
 	resume := c.a.NewLabel()
+	c.frameOut()
 	c.a.Store(regCtx, abi.OffGoState, scratchC)
 	c.a.Store(regCtx, abi.OffGoSite, scratchA)
 	c.a.LeaLabel(scratchA, resume)
@@ -12246,6 +12314,7 @@ func (c *compiler) liveCall(target uint64) {
 // and Go finds the registers through the frame's end (abi.SnapshotWord).
 func (c *compiler) savingCall(stub bool) {
 	vs := c.enc.ValueSize
+	c.frameOut()
 	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
 	at := c.snapshotDisp()
 	n := int32(len(gprs) + len(fprs))
@@ -12873,6 +12942,9 @@ func (c *compiler) keyAt(v *ssa.Value, guard guardTo) {
 // lengths differ. The loop borrows regLocals and regStack, as remainder
 // does, and reloads them from the context before it leaves.
 func (c *compiler) stringBytes(exit, yes, no amd64.Label) {
+	// regLocals and regStack its byte registers, read back from the
+	// context at its ends.
+	c.frameOut()
 	c.a.OpImm(amd64.Cmp, scratchA, abi.MaxEqualUnits, true)
 	c.a.Jcc(amd64.CondA, exit)
 	c.a.MovQFromX(scratchA, xScratch1)
@@ -13266,11 +13338,12 @@ func (c *compiler) remainder(v *ssa.Value, guard guardTo) {
 	guard.jump(amd64.CondE)
 	c.a.OpImm(amd64.Cmp, scratchC, -1, true)
 	c.a.Jcc(amd64.CondE, zero)
-	// IDIV takes RDX, the operands' base, which is reloaded after it.
+	// IDIV takes RDX, the operands' base, kept in xScratch2 meanwhile.
+	c.a.MovQToX(xScratch2, regStack)
 	c.a.Cqo()
 	c.a.Idiv(scratchC)
 	c.a.MovRR(scratchB, regStack)
-	c.a.Load(regStack, regCtx, abi.OffStack)
+	c.a.MovQFromX(regStack, xScratch2)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, zero)
 	c.a.Cvtsi2sd(xScratch0, scratchB, true)
@@ -13442,6 +13515,7 @@ func (c *compiler) mathCall(v *ssa.Value) {
 			c.budgetFlush(amd64.Reg(reg))
 		}
 		back := c.a.NewLabel()
+		c.frameOut()
 		c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 		c.a.LeaLabel(scratchA, back)
 		c.movImm(scratchB, c.enc.GoFast)
@@ -13492,6 +13566,7 @@ func (c *compiler) mathStubLive(v *ssa.Value, stub uint64) {
 		c.budgetFlush(amd64.Reg(reg))
 	}
 	back := c.a.NewLabel()
+	c.frameOut()
 	c.a.LeaLabel(scratchA, back)
 	c.movImm(scratchB, stub)
 	c.a.JmpReg(scratchB)
@@ -15512,12 +15587,6 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		if v.Key == ssa.FrameRoomLevels {
 			// The contexts alone, the slots' room the VM's (ssa.Func's
 			// FrameRoom).
-			c.a.Load(scratchA, regCtx, abi.OffLevel)
-			c.a.OpImm(amd64.Add, scratchA, int32(v.Const.Bits), true)
-			c.a.Load(scratchB, regCtx, abi.OffBounds)
-			c.a.Load(scratchB, scratchB, abi.OffBoundsLevelLimit)
-			c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-			guard.jump(amd64.CondAE)
 			c.depthPast(int32(v.Const.Bits), abi.OffBoundsDepthLimit, scratchA, scratchB)
 			guard.jump(amd64.CondAE)
 			break
@@ -15534,12 +15603,6 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// Room for homes alone (ssa's escape.go).
 			break
 		}
-		c.a.Load(scratchA, regCtx, abi.OffLevel)
-		c.a.OpImm(amd64.Add, scratchA, int32(max(v.Const.Bits, 1)), true)
-		c.a.Load(scratchB, regCtx, abi.OffBounds)
-		c.a.Load(scratchB, scratchB, abi.OffBoundsLevelLimit)
-		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-		guard.jump(amd64.CondAE)
 		c.depthPast(int32(max(v.Const.Bits, 1)), abi.OffBoundsDepthLimit, scratchA, scratchB)
 		guard.jump(amd64.CondAE)
 	case ssa.OpTailSelf:
@@ -16616,6 +16679,8 @@ func (c *compiler) divide32(v *ssa.Value) {
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondE, zero)
 	c.a.MovRR32(scratchA, c.gpr(v.Args[0], scratchA))
+	// DIV takes RDX, the operands' base, kept in scratchB meanwhile.
+	c.a.MovRR(scratchB, regStack)
 	if signed {
 		c.a.Movsxd(scratchA, scratchA)
 		c.a.Movsxd(scratchC, scratchC)
@@ -16628,7 +16693,7 @@ func (c *compiler) divide32(v *ssa.Value) {
 	if rem {
 		c.a.MovRR(scratchA, regStack)
 	}
-	c.a.Load(regStack, regCtx, abi.OffStack)
+	c.a.MovRR(regStack, scratchB)
 	c.a.Jmp(done)
 	c.a.Bind(zero)
 	c.a.Op(amd64.Xor, scratchA, scratchA, false)

@@ -56,31 +56,41 @@ const jitGenResumesMax = 16
 // an object as long-lived as the realm.
 func (fb *jitFeedback) GenNext() uintptr { return uintptr(unsafe.Pointer(fb.r.genNextFn)) }
 
-// jitGenLevel is the generator a native call's context c, a level of
-// closure cl that left as kind says, runs, where it is a loop's step's
+// jitGenLevel is the generator a native call's level in context c, a level
+// of closure cl that left as kind says, runs, where it is a loop's step's
 // resumption of it or a call of next's (mir's genEntry), or nil: no other
 // native call runs a generator's code -- a call of a generator function
-// makes its object, which Go does (abi.ExitEnter). A call of next leaves
-// the context's cursor 0, and its generator 0 or 1 once over (abi.Context's
-// GenSent).
+// makes its object, which Go does (abi.ExitEnter). The generator and the
+// step's cursor are the level's header's (abi.LevelGenObject,
+// LevelGenCursor, mir's genFrame): a level runs in its run's context, which
+// holds no level's words of its own, and Go's views of the levels are made
+// from their frames (jitLevelViews).
 func jitGenLevel(c *abi.Context, cl *closure, kind uint64) *generator {
-	if jitLevelOf(c).Live() != abi.LiveCall || kind == abi.ExitEnter || cl == nil || !cl.fn.Generator || c.GenObject <= 1 {
+	if jitLevelOf(c).Live() != abi.LiveCall || kind == abi.ExitEnter || cl == nil || !cl.fn.Generator {
+		return nil
+	}
+	r := (*Runtime)(c.Host)
+	w := r.jitHeaderWord(c, abi.LevelGenObject)
+	if w <= 1 {
 		return nil
 	}
 	// Addresses native code wrote, which the step's frame keeps alive.
-	if g := *(**generator)(unsafe.Pointer(&c.GenObject)); g.cl == cl {
+	if g := *(**generator)(unsafe.Pointer(&w)); g.cl == cl {
 		return g
 	}
 	return nil
 }
 
 // jitGenCursor is the cursor of the step whose resumption of a generator
-// context c runs (jitGenLevel), or nil for a call of next's.
+// the level in context c runs (jitGenLevel), from its header, or nil for a
+// call of next's.
 func jitGenCursor(c *abi.Context) *iterState {
-	if c.GenCursor == 0 {
+	r := (*Runtime)(c.Host)
+	w := r.jitHeaderWord(c, abi.LevelGenCursor)
+	if w == 0 {
 		return nil
 	}
-	return *(**iterState)(unsafe.Pointer(&c.GenCursor))
+	return *(**iterState)(unsafe.Pointer(&w))
 }
 
 // jitPushGenNext pushes the frame of the realm's generators' next a step's

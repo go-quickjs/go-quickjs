@@ -6576,7 +6576,14 @@ still names its call. The package's tests check, wherever Go reads the
 levels of native calls -- each call of Go, exit, throw taken, level
 found, stack trace, run entered and patch -- that the records name each
 level as the contexts do (jitTestConfig's walkCheck,
-TestJITWalkMatchesContexts). The window is a pointer word the
+TestJITWalkMatchesContexts): the innermost run's levels whole at an
+exit, a run entered, a throw, a trace, a patch and an unwinding's start;
+the one level an unwinding makes a frame of or ends, and the top level
+at a call of Go and while the native loop unwinds, alone. A call of Go
+changes lower levels only on a path that ends in an exit, an unwinding
+or a trace, which checks them whole first, so every level is checked
+before Go uses it, and the check's work grows with an unwinding's depth,
+not with its square (TestJITWalkCheckLinearInUnwinding). The window is a pointer word the
 collector reads: stored where the word there differs, with Go's write
 barrier (refStore) while the collector marks, as the handlers' ptrTo
 stores it -- a recursion's calls from one depth find it there and store
