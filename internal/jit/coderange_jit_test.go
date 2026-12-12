@@ -276,7 +276,8 @@ func TestArenaCodeWordReleased(t *testing.T) {
 // so the arena's cleanup runs while it works, and the goroutine gives the
 // ranges back as it ends, after the chunk it was filling.
 func TestArenaGoneWhileFilling(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections (runtime.GC) until the arena's cleanup
+	// runs, each a cycle over the whole process's heap.
 	if !Supported() || !prefaults {
 		t.Skip("no spare chunks")
 	}
