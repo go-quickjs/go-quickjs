@@ -4890,9 +4890,14 @@ code now (`jitRegCodeNow`):
   package's tests and counted in production (`jitViewsFailed`). At a call
   of Go the run's context holds the words of the level that made it, and
   Go reads that level from its window, its header and its frame record,
-  with no view: a call of a function or a method, a property's read or
-  write through its site's cache or an instanceof made on the level (vm's
-  `jitRegGoCallFromRun`), an operation on its frame (`jitRegFrameCallee`,
+  with no view: every kind of call of Go made on the level (vm's
+  `jitRegGoCallFromRun`) -- a call of a function or a method, a
+  construction or a super(), a property's read or write through its
+  site's cache, an instanceof or a typeof, an iteration's start, step or
+  result, a for-in's, a rest's, a fill's, a comparison or an operation of
+  the interpreter's on the frame -- but a forwarding call's, which reads
+  the level's arguments and is made first, from its frame's argument area
+  (`jitForwardPlain`), an operation on its frame (`jitRegFrameCallee`,
   its arguments from its frame's argument area, not the context's `Args`,
   which hold those of whatever call wrote them last), a take of the levels
   the bridge entered (`jitBridgeOwn`), taken first, from their records,
@@ -4901,8 +4906,10 @@ code now (`jitRegCodeNow`):
   asks only whether it is the run's own (`jitRegRunCallee`), and every
   other operation reads its operands alone. Views are made where the
   records do not reach the level -- a generator's resumption, whose record
-  lies elsewhere, a call made from an inlined frame -- and by the other
-  kinds of call of a function, where Go makes their frames (`jitGoCall`).
+  lies elsewhere, a call made from an inlined frame, a run the handlers'
+  bridge entered -- and by a forwarding call that is not
+  `Array.apply(null, arguments)`, where Go makes their frames
+  (`jitGoCall`).
   `TestJITExitWorkConstantInDepth` holds an exit to one frame made, and
   four views at most, whatever the depth.
   Where a native loop runs the run's stretch, the levels are frames of

@@ -231,8 +231,14 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 	var cl *closure
 	var c *regCode
 	var owner *jitRegEntry
-	if jitLevelOf(ctx).Live() == 0 && r.jitRunOwnTop(ctx, idx) {
-		run := r.jit.regRuns[idx]
+	s := r.jit
+	if jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil &&
+		uint(s.regRuns[idx].wb) < uint(len(r.stack)) &&
+		uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[s.regRuns[idx].wb])) {
+		run := &s.regRuns[idx]
+		cl, c, owner = run.f.cl, run.c, run.e
+	} else if jitLevelOf(ctx).Live() == 0 && r.jitRunOwnTop(ctx, idx) {
+		run := &s.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else {
 		// A native callee's: its view's, or the run's context, which holds

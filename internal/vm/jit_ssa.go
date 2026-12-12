@@ -2676,6 +2676,25 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 // is due to be compiled again, or the runtime stopped, is left for Go to
 // finish at its exit (goPending).
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
+	s := r.jit
+	idx := int(jitLevelOf(ctx).Index())
+	if ctx.ViewOf == nil && jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && s.viewRunsUp == 0 &&
+		idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx &&
+		uint(s.regRuns[idx].wb) < uint(len(r.stack)) &&
+		uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[s.regRuns[idx].wb])) {
+		// The run's own level, with no view standing: go straight to its
+		// register call without asking jitRegGoCallFromRun or jitTopView.
+		if jitGoInline(ctx) && !jitGoFrameCall(ctx) {
+			if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoCall {
+				s.inlineGoLeft++
+			}
+			return false
+		}
+		if r.jitMegaMissMade(ctx) {
+			return true
+		}
+		return r.jitRegGoCall(ctx, idx)
+	}
 	if ctx.ViewOf == nil {
 		// A native callee's call of a function, from the run's context:
 		// with no view of any level (jitRegGoCallFromRun).
@@ -2689,8 +2708,6 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 		// stands until the call ends (jitViewBackRun).
 		return r.jitGoCall(v)
 	}
-	s := r.jit
-	idx := int(jitLevelOf(ctx).Index())
 	if jitGoInline(ctx) && !jitGoFrameCall(ctx) {
 		// Inside an inlined callee, which has no frame for what Go would
 		// run, nor its PC for what it would learn: the exit makes its

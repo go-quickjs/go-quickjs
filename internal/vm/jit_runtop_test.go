@@ -73,26 +73,153 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 	}
 }
 
-// TestJITGoCallFromRunTakesItsKindsAlone: the calls of Go made on a
-// native callee's frame from its records (jitRegGoCallFromRun) are those
-// of a function, a method, a property's read or write and an instanceof;
-// an instruction run whole (abi.GoCallWhole), which may run nothing and
-// is made frameless where it does (jitRegPlainWhole, by jitGoCall), is
-// never its, so that it asks nothing of the level for one.
+// TestJITGoCallFromRunTakesItsKindsAlone: jitRegGoCallFromRun refuses
+// GoCallForward (whose fallback reads ctx.Argc) and unknown kinds by kind
+// alone, without inspecting the context's level.
 func TestJITGoCallFromRunTakesItsKindsAlone(t *testing.T) {
 	t.Parallel()
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	for kind := range uint64(16) {
-		switch kind {
-		case 0, abi.GoCallMethod, abi.GoCallGet, abi.GoCallSet, abi.GoCallInstanceOf:
-			// Taken where its level is a native callee's.
-			continue
-		}
+	for _, kind := range []uint64{abi.GoCallForward, 18, 255} {
 		// Refused by its kind alone: the context names no level at all.
 		ctx := &abi.Context{GoOp: kind<<abi.GoOpKindShift | uint64(ssa.GoCall)}
 		if ok, handled := r.jitRegGoCallFromRun(ctx); ok || handled {
 			t.Errorf("kind %d: made from the records (%v, %v)", kind, ok, handled)
 		}
+	}
+}
+
+// TestJITGoCallWholeFromRunNoViews: whole add on an object with valueOf()
+// and object rest from a native callee are handled by jitRegGoCallFromRun
+// without making views of any level.
+func TestJITGoCallWholeFromRunNoViews(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `function add(a, b) { return a + b }
+function rest(ref) { const { a, ...r } = ref; return r.b + r.c }
+function driveAdd(n) {
+	const o = { valueOf() { return 3 } }
+	let s = 0
+	for (let i = 0; i < 64; i++) s = add(s, i)
+	for (let i = 0; i < n; i++) s = add(o, i & 7)
+	return s
+}
+function driveRest(n) {
+	const ref = { a: 1, b: 2, c: 3 }
+	let s = 0
+	for (let i = 0; i < n; i++) s += rest(ref)
+	return s
+}`
+	for _, native := range []bool{true, false} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
+			nativeForTest(t, native)
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.noInline = func(*bytecode.Function) bool { return true }
+				jc.noForcedViews, jc.topCheck, jc.walkCheck = true, nil, nil
+			})
+			rts := regNativeRuntimes(t, src)
+			rts[0].SetJITWarmUp(1, 1)
+			var views int
+			rts[0].jitTest.viewTopSet = func(_ jitViewSite, idx, top int) {
+				if top > idx {
+					views++
+				}
+			}
+			for _, fn := range []string{"driveAdd", "driveRest"} {
+				for round := range 20 {
+					if round == 15 {
+						views = 0
+					}
+					var got [2]string
+					for i, r := range rts {
+						f, _ := r.GetProp(Obj(r.Global()), r.Intern(fn))
+						v, err := r.Call(f, Undefined, []Value{Float(80)})
+						got[i] = regNativeShow(r, v, err)
+					}
+					if got[0] != got[1] {
+						t.Fatalf("%s round %d: %q with JIT, %q without", fn, round, got[0], got[1])
+					}
+				}
+				if views != 0 {
+					t.Errorf("%s made %d views in steady state; want 0", fn, views)
+				}
+			}
+		})
+	}
+}
+
+// TestJITGoCallKindsFromRunNoViews: the kinds of call of Go a native
+// callee makes on its level from its frame records (jitRegGoCallFromRun)
+// -- a construction Go makes, a super() whose parent is a built-in, an
+// iteration's start and steps, a for-in's, a typeof of an object, a
+// comparison that calls valueOf, a rest of an iterator, and a throw a
+// call of Go makes that the callee's handler catches -- give the
+// interpreter's answers, and, once warm, make no view of any level.
+func TestJITGoCallKindsFromRunNoViews(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `function mk(i) { const m = new Map(); m.set(i, i + 1); return m.size + m.get(i) }
+class Sub extends Array { constructor(n) { super(n); this.k = n } }
+function sup(i) { return new Sub(i & 3).length + 1 }
+function iter(m) { let s = 0; for (const [k, v] of m) s += k * v; return s }
+function forin(o) { let s = ""; for (const k in o) s += k; return s.length }
+function tof(f) { return typeof f === "function" ? 1 : 2 }
+function cmp(o, i) { return o < i ? 1 : 0 }
+function rest(m) { const [a, ...r] = m.keys(); return a + r.length }
+function thr(o) { try { return o.bad } catch (e) { return e.message.length } }
+const m = new Map([[1, 2], [3, 4], [5, 6]])
+const fo = { a: 1, b: 2, c: 3 }
+const vo = { valueOf() { return 4 } }
+const bo = { get bad() { throw new Error("no") } }
+function drive(n) {
+	let s = 0
+	for (let i = 0; i < n; i++) {
+		s += mk(i) + sup(i) + iter(m) + forin(fo) + tof(drive) + tof(fo) + cmp(vo, i & 7) + rest(m) + thr(bo)
+	}
+	return s
+}`
+	for _, native := range []bool{true, false} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
+			nativeForTest(t, native)
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.noInline = func(*bytecode.Function) bool { return true }
+				jc.noForcedViews, jc.topCheck, jc.walkCheck = true, nil, nil
+			})
+			rts := regNativeRuntimes(t, src)
+			rts[0].SetJITWarmUp(1, 1)
+			var views int
+			rts[0].jitTest.viewTopSet = func(_ jitViewSite, idx, top int) {
+				if top > idx {
+					views++
+				}
+			}
+			for round := range 20 {
+				if round == 15 {
+					views = 0
+				}
+				var got [2]string
+				for i, r := range rts {
+					f, _ := r.GetProp(Obj(r.Global()), r.Intern("drive"))
+					v, err := r.Call(f, Undefined, []Value{Float(40)})
+					got[i] = regNativeShow(r, v, err)
+				}
+				if got[0] != got[1] {
+					t.Fatalf("round %d: %q with JIT, %q without", round, got[0], got[1])
+				}
+			}
+			if views != 0 {
+				t.Errorf("made %d views in steady state; want 0", views)
+			}
+			st := rts[0].RegNativeStats()
+			if st.NestedGoCalls == 0 {
+				t.Errorf("no call of Go from a native callee (entries %d, calls of Go %d)", st.Entries, st.GoCalls)
+			}
+		})
 	}
 }
 

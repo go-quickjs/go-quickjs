@@ -87,11 +87,13 @@ func (r *Runtime) jitLevelViews(idx int) int {
 	// handlers' bridge entered, then the stretch's end: the run's context
 	// holds its own level's words again, and the views stand until native
 	// code goes on (jitViewBack, jitResumeIn).
-	if k := r.jitViewsTop(idx); k > idx {
-		return k
+	if s.viewRunsUp != 0 {
+		if k := r.jitViewsTop(idx); k > idx {
+			return k
+		}
+		// The views of the last rebuild past this run, no longer the levels'.
+		r.jitViewsGone(run)
 	}
-	// The views of the last rebuild past this run, no longer the levels'.
-	r.jitViewsGone(run)
 	root, ok := r.jitRunWindow(idx)
 	topWin := jitLevelOf(run).Locals()
 	if !ok || topWin == nil || uintptr(topWin) == root {
@@ -520,6 +522,9 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 		return
 	}
 	vr := &s.viewRuns[idx]
+	if vr.top <= idx && vr.from == 0 {
+		return
+	}
 	for i := vr.from; i <= vr.top && i < len(s.ssaCtxs); i++ {
 		if v := s.ssaCtxs[i]; i > idx && v.ViewOf == unsafe.Pointer(run) {
 			jitLevelOf(v).SetLive(0)
