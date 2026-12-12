@@ -57,6 +57,10 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	fail := jit.ExpandGoCall(ctx)
 	ctx.GoStatus = 1
 	r := (*Runtime)(ctx.Host)
+	// The top's view the take made, written back as the call returns
+	// (jitViewBack) -- after the status, at each return: not a deferred
+	// call, whose record had doubled the frame on every call of Go.
+	var view *abi.Context
 	if r != nil && r.jit != nil {
 		// The level that called, whose words the run's context holds: no
 		// view of it is made here. A call that makes frames makes what it
@@ -74,7 +78,7 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 			r.jitBridgeTakeAll(ctx)
 			if r.jitRunViewsStand(ctx) {
 				ctx = r.jitTopView(ctx)
-				defer jitViewBack(ctx)
+				view = ctx
 			}
 		}
 	}
@@ -109,19 +113,24 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		// context before the status is (jitViewBackRun).
 		r.jitViewBackRun(ctx)
 	}
-	if ok {
+	to := back
+	switch {
+	case ok:
 		ctx.GoStatus = 0
-		return back
-	}
-	if ctx.GoStatus == abi.GoCaught {
+	case ctx.GoStatus == abi.GoCaught:
 		// What it threw is the frame's handler's: on at the call's
 		// continuation there (abi.GoCallState's Catch). Asked only of a
 		// call Go did not make, so that the calls it makes pay nothing
 		// for it.
 		ctx.GoStatus = 0
-		return back + uintptr(int64(st.Catch))
+		to = back + uintptr(int64(st.Catch))
+	default:
+		to = back + uintptr(int64(fail))
 	}
-	return back + uintptr(int64(fail))
+	if view != nil {
+		jitViewBack(view)
+	}
+	return to
 }
 
 // jitGoAppend makes a loop's string builder's s += x (ssa.GoAppend), of
