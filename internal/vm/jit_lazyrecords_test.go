@@ -1,0 +1,104 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"sync"
+	"testing"
+)
+
+// TestJITLazyFramesFromRecords holds the frames Go makes of the levels a
+// call of Go put off (jitRegMakeLazy), from the levels' frame records, to
+// the interpreter's answers and to what the levels' contexts name: a
+// function's caller and arguments and a stack trace read below one to four
+// native levels, some with callees inlined between them (their frames
+// made at the call, the walk's check at the trace), a forwarding
+// call's callee read as a caller (h.caller === t2: made from a context with
+// no view of the level, its frame had another function), constructions
+// and super() between, idle and while the collector marks. Each put-off
+// level is checked against its context (lazyLevelCheck), and the walk's
+// check at each trace holds the levels' depth words to the frames made
+// (a version that made the views inside jitRegMakeLazy had them disagree):
+// both must have been met.
+func TestJITLazyFramesFromRecords(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	cases := map[string]string{
+		"caller": `
+			function names(f) { const r = []; for (let g = f; g && r.length < 8; g = g.caller) r.push(g.name); return r.join('<') }
+			function bottom(k) { return names(bottom) + ':' + k }
+			function inl(k) { return bottom(k) }
+			function l1(k) { return inl(k + 1) }
+			function l2(k) { return l1(k) + '|' + l1(k * 2) }
+			function l3(k) { return l2(k) }
+			function l4(k) { return l3(k) + l2(-k) }
+			function run(n) { let s = 0; for (let i = 0; i < n; i++) s += l4(i).length + l1(i).length; return s }`,
+		"traces": `
+			function at() { return new Error().stack.split('\n').slice(1, 7).map(l => l.trim().split(' ')[1]).join('<') }
+			function a1(k) { return at() + k }
+			function a2(k) { return a1(k) }
+			function a3(k) { const r = a2(k); return r + a2(k + 1) }
+			function a4(k) { return a3(k) }
+			function run(n) { let s = 0; for (let i = 0; i < n; i++) s += a4(i).length + a2(i).length; return s }`,
+		"forwarding": `
+			function h(a) { if (a === -1) throw new Error('x'); return h.caller === t2 ? 1 : 100 }
+			function t2(a, b) { return a + b + h(a) }
+			function own() { let s = 0; for (let i = 0; i < 8; i++) s += t2.apply(this, arguments); return s }
+			function run(n) { let s = 0; for (let i = 0; i < n; i++) s += own(i, 2); try { own(-1, 2) } catch (e) { s += e.stack.split('\n')[2].trim().split(' ')[1].length } return s }`,
+		"constructions": `
+			function who(f) { const r = []; for (let g = f; g && r.length < 6; g = g.caller) r.push(g.name); return r.join('<') }
+			function W(k) { this.w = who(W) + k }
+			class C { constructor(k) { this.c = new W(k).w } }
+			class D extends C { constructor(k) { super(k); this.d = new W(k + 1).w } }
+			function run(n) { let s = 0; for (let i = 0; i < n; i++) { const d = new D(i); s += d.c.length + d.d.length } return s }`,
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			regBothMarkingParallel(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var levels, fromRecords, depths int
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.lazyLevelCheck = func(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64) {
+						if err := jitLazyLevelCheck(r, j, l, found, pc); err != nil {
+							panic("vm: a put-off level by its records and by its context differ: " + err.Error())
+						}
+						mu.Lock()
+						levels++
+						if found && l.called != nil {
+							fromRecords++
+						}
+						mu.Unlock()
+					}
+					jc.walkCheck = func(r *Runtime, p int) {
+						n, err := jitWalkCheck(r)
+						if err != nil {
+							panic("vm: the frame records and the contexts differ: " + err.Error())
+						}
+						if p == jitWalkTrace {
+							mu.Lock()
+							depths += n.depths
+							mu.Unlock()
+						}
+					}
+				})
+				for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
+					jitAgreesForTestWith(t, c, setup, `run(50)`, `run(300)`, `run(1000)`)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				// A stack trace, and a caller read from a function a plain
+				// call of Go runs, read the levels with their frames made
+				// at the call: their cases are the depth words', the
+				// others the put-off levels'.
+				eager := name == "traces" || name == "caller"
+				if eager && depths == 0 || !eager && levels == 0 {
+					t.Fatalf("%d put-off levels made, %d depth words checked at the traces", levels, depths)
+				}
+				t.Logf("%d put-off levels made, %d with the function their caller's call found, %d depth words checked at the traces", levels, fromRecords, depths)
+			})
+		})
+	}
+}

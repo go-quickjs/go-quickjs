@@ -651,6 +651,24 @@ func (r *Runtime) jitRegCallSite(i int, c *regCode) (*regCode, int) {
 	return nil, 0
 }
 
+// jitRegCallSiteOf is jitRegCallSite of the call whose state is st, made by
+// the code c of a level whose operands' first is stack, as the frame
+// record of the call's callee names them (jitRegChain), with no context.
+func (r *Runtime) jitRegCallSiteOf(st *abi.CallState, stack uintptr, c *regCode) (*regCode, int) {
+	if st == nil {
+		return nil, 0
+	}
+	ins, _ := jit.CallInlinesOf(st, stack, uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
+	if len(ins) == 0 {
+		return c, int(st.PC)
+	}
+	in := &ins[len(ins)-1]
+	if cl := jitInlineClosure(in); cl != nil && cl.reg != nil {
+		return cl.reg, int(in.PC)
+	}
+	return nil, 0
+}
+
 // jitRegInlineDue has owner's code, to be compiled again (jitRegReopt) for a
 // callee inlined in it that left native code past jitInlineExits with nothing
 // to learn -- the call made natively in the code compiled next
@@ -709,7 +727,41 @@ func (r *Runtime) jitRegCallFrames(i int, c *regCode, frames []*frame) []*frame 
 		}
 	})
 	rpc, _ := jit.CallPC(ctx)
-	caller, at := c, int(rpc)
+	return r.jitRegInlinedFrames(ins, first, c, int(rpc), frames)
+}
+
+// jitRegCallFramesOf is jitRegCallFrames of the call whose state is st,
+// made by the code c of a level whose window is window and whose
+// operands' first is stack, as the frame record of the call's callee
+// names them (jitRegChain): the call's state read with no context of the
+// level's, the run's, run, for the words every level shares.
+func (r *Runtime) jitRegCallFramesOf(run *abi.Context, st *abi.CallState, window, stack uintptr, c *regCode, frames []*frame) []*frame {
+	if st == nil {
+		return frames
+	}
+	ins, first := jit.CallInlinesOf(st, stack, uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
+	if len(ins) == 0 {
+		return frames
+	}
+	wi, ok1 := r.jitStackIndex(window)
+	si, ok2 := r.jitStackIndex(stack)
+	if !ok1 || !ok2 {
+		return frames
+	}
+	jit.CallSlotsOf(run, st, unsafe.Pointer(&r.stack[wi]), unsafe.Pointer(&r.stack[si]), int(ins[0].Base), func(slot int, num uint64, ref unsafe.Pointer) {
+		if k := first + slot; k >= 0 && k < len(r.stack) {
+			w := abi.Slot{Num: num, Ref: ref}
+			r.stack[k] = *(*Value)(unsafe.Pointer(&w))
+		}
+	})
+	return r.jitRegInlinedFrames(ins, first, c, int(st.PC), frames)
+}
+
+// jitRegInlinedFrames pushes the frames of the inlined frames ins, their
+// slots from first on in the VM's stack, of a call code c makes at its
+// register pc rpc (jitRegCallFrames).
+func (r *Runtime) jitRegInlinedFrames(ins []abi.ExitInline, first int, c *regCode, rpc int, frames []*frame) []*frame {
+	caller, at := c, rpc
 	for k := range ins {
 		in := &ins[k]
 		cl := jitInlineClosure(in)

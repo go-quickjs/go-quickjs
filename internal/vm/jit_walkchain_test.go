@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -38,8 +39,20 @@ func jitChainCheck(r *Runtime, root int, chain []jitChainLevel) error {
 		return fmt.Errorf("past context %d: the records name %d levels, the contexts %d", root, len(chain), len(want))
 	}
 	for k := range chain {
-		if chain[k] != want[k] {
-			return fmt.Errorf("past context %d, level %d: the records name %+v, the contexts %+v", root, k, chain[k], want[k])
+		x, w := chain[k], want[k]
+		if x.ctx != w.ctx || x.window != w.window || x.stack != w.stack || x.e != w.e {
+			return fmt.Errorf("past context %d, level %d: the records name %+v, the contexts %+v", root, k, x, w)
+		}
+		// The call that made it, by its record: the state its caller's
+		// context names, where that context holds it.
+		caller := root
+		if k > 0 {
+			caller = want[k-1].ctx
+		}
+		if c := r.jit.ssaCtxs[caller]; c.CallState != 0 && x.callerSt != nil {
+			if st := (*abi.CallState)(*(*unsafe.Pointer)(unsafe.Pointer(&c.CallState))); st != x.callerSt {
+				return fmt.Errorf("past context %d, level %d: the record names call %p, its caller's context %p", root, k, x.callerSt, st)
+			}
 		}
 	}
 	return nil

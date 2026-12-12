@@ -5,8 +5,10 @@ package vm
 import (
 	"fmt"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -240,6 +242,62 @@ func jitLevelReadCheck(r *Runtime, l *jitRegLevel) error {
 		want, ok2 := r.jitArgArea(c)
 		if !ok2 || len(args) != len(want) || len(args) > 0 && &args[0] != &want[0] {
 			return fmt.Errorf("context %d (%s): %d arguments by the level, %d (%v) by its context", l.ctx, l.cl.fn.Name, len(args), len(want), ok2)
+		}
+	}
+	return nil
+}
+
+// The package's tests' runtimes check each level of a call of Go whose
+// frames were put off, as Go makes them from the frame records
+// (jitRegMakeLazy), against what its context names (jitRegLevelAt): its
+// closure, code, window, operands' first, base and continuation, and its
+// call's register pc (jit.CallPC). A level a generator's resumption made
+// is found by its context in both.
+func init() {
+	testDefaults = append(testDefaults, func(c *testConfig) {
+		c.jit.lazyLevelCheck = func(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64) {
+			if err := jitLazyLevelCheck(r, j, l, found, pc); err != nil {
+				panic("vm: a put-off level by its records and by its context differ: " + err.Error())
+			}
+		}
+	})
+}
+
+// jitLazyLevelCheck is lazyLevelCheck's check.
+func jitLazyLevelCheck(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64) error {
+	s := r.jit
+	if j >= len(s.ssaCtxs) {
+		return nil
+	}
+	c := s.ssaCtxs[j]
+	if jitLevelOf(c).Live() != abi.LiveCall {
+		// No view of the level stands: the records alone name it.
+		return nil
+	}
+	cl := r.jitCtxClosure(c)
+	var e *jitRegEntry
+	if cl != nil && cl.reg != nil {
+		if e = r.jitRegCodeNamed(c); e == nil {
+			e = r.jitRegCodeNow(cl)
+		}
+	}
+	want := cl != nil && cl.reg != nil && e != nil && e.code != nil && e.p != nil
+	if found != want {
+		return fmt.Errorf("context %d: found %v by the records, %v by the context", j, found, want)
+	}
+	if !found {
+		return nil
+	}
+	if l.cl != cl || l.e != e || l.wb != int(jitLevelOf(c).Base()) || l.window != uintptr(jitLevelOf(c).Locals()) ||
+		l.stack != uintptr(jitLevelOf(c).Stack()) || l.back != *r.jitCallBack(c) {
+		return fmt.Errorf("context %d (%s): level %+v by the records; closure %p, code %p, window %d by the context", j, l.cl.fn.Name, *l, cl, e, jitLevelOf(c).Base())
+	}
+	if want, _ := jit.CallPC(c); want != pc {
+		return fmt.Errorf("context %d (%s): call pc %d by the records, %d by the context", j, l.cl.fn.Name, pc, want)
+	}
+	if l.gen == nil && l.called != nil {
+		if want := jit.CalledFunction(s.ssaCtxs[s.callerCtxOf(j)]); want != nil && unsafe.Pointer(l.called) != want {
+			return fmt.Errorf("context %d (%s): function %p by the records, %p by the context", j, l.cl.fn.Name, l.called, want)
 		}
 	}
 	return nil

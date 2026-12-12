@@ -553,10 +553,18 @@ func CallInlines(ctx *abi.Context) (ins []abi.ExitInline, first int) {
 		return nil, 0
 	}
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at))))
-	if st.InlineN == 0 {
+	return CallInlinesOf(st, uintptr(ctx.Stack), uintptr(ctx.StackBase))
+}
+
+// CallInlinesOf is CallInlines of the native call whose state is st, made
+// by a level whose operands' first is stack, in the VM's stack from base:
+// what a frame record of the call's callee names (the VM's jitRegWalk),
+// with no context of the level's.
+func CallInlinesOf(st *abi.CallState, stack, base uintptr) (ins []abi.ExitInline, first int) {
+	if st == nil || st.InlineN == 0 {
 		return nil, 0
 	}
-	first = int((uintptr(ctx.Stack)-uintptr(ctx.StackBase))/uintptr(st.Frame.Enc.ValueSize)) - int(st.Frame.Locals)
+	first = int((stack-base)/uintptr(st.Frame.Enc.ValueSize)) - int(st.Frame.Locals)
 	return st.Inlines(), first
 }
 
@@ -570,7 +578,16 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 		return
 	}
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.CallState))))
-	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
+	CallSlotsOf(ctx, st, ctx.Locals, ctx.Stack, from, fn)
+}
+
+// CallSlotsOf is CallSlots of the native call whose state is st, made by a
+// level whose window is locals and whose operands' first is stack, as a
+// frame record of its callee names them: run is the context the level's
+// run runs in, whose words the call's records may read -- its constants,
+// the VM's stack's bounds -- which are every level's.
+func CallSlotsOf(run *abi.Context, st *abi.CallState, locals, stack unsafe.Pointer, from int, fn func(slot int, num uint64, ref unsafe.Pointer)) {
+	f := exitFrame{ctx: run, d: st.Frame, enc: st.Frame.Enc, locals: locals, stack: stack}
 	f.record, f.recorded = recordAt(st)
 	for i := range st.Records {
 		rec := &st.Records[i]
@@ -900,12 +917,20 @@ func CalledFunction(ctx *abi.Context) unsafe.Pointer {
 		return nil
 	}
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at))))
-	if st.Callees == nil {
+	return CalledFunctionOf(st, ctx.Stack)
+}
+
+// CalledFunctionOf is CalledFunction of the native call whose state is
+// st, made by a level whose operands' first is stack, whose header holds
+// what the call's checks kept (abi.HeaderWord): what a frame record of
+// the call's callee names, with no context of the level's.
+func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) unsafe.Pointer {
+	if st == nil || st.Callees == nil {
 		return nil
 	}
 	k := uint64(0)
 	if st.Which {
-		k = *ctx.HeaderAt(st.Frame, abi.LevelCallTarget)
+		k = *abi.HeaderWord(stack, st.Frame, abi.LevelCallTarget)
 	}
 	if k >= uint64(len(st.Callees)) {
 		return nil
@@ -913,7 +938,7 @@ func CalledFunction(ctx *abi.Context) unsafe.Pointer {
 	if st.Callees[k] != 0 {
 		return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[k]))
 	}
-	return *(*unsafe.Pointer)(unsafe.Pointer(ctx.HeaderAt(st.Frame, abi.LevelCallCallee)))
+	return *(*unsafe.Pointer)(unsafe.Pointer(abi.HeaderWord(stack, st.Frame, abi.LevelCallCallee)))
 }
 
 // ExpandGoCall reads into ctx the call of Go its code is making, if it

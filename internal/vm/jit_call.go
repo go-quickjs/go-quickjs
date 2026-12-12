@@ -2607,6 +2607,10 @@ type jitRegLevel struct {
 	// keeps them.
 	inline bool
 	args   []Value
+	// called, for a level made from its frame record (jitRegLevelOfChain),
+	// is the function its caller's call found it to be, by the caller's
+	// call's state and header (jit.CalledFunctionOf), or nil.
+	called *Object
 }
 
 // jitRegConstructs marks l, the level whose caller's code c makes the call
@@ -2654,7 +2658,13 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 // wrote it. Otherwise, or for an inlined callee or a generator's
 // resumption, the window's.
 func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
-	if !l.inline && l.gen == nil && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
+	if o := l.called; o != nil && !l.inline && l.gen == nil {
+		if fd := o.fn(); fd != nil && fd.closure == l.cl {
+			r.stack[l.wb] = Obj(o)
+			return o
+		}
+	}
+	if !l.inline && l.gen == nil && l.called == nil && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
 		if p := jit.CalledFunction(r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]); p != nil {
 			o := (*Object)(p)
 			if fd := o.fn(); fd != nil && fd.closure == l.cl {
@@ -2760,6 +2770,53 @@ func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	if cl.fn.Generator {
 		r.jitRegGenLevel(l, c)
 	}
+	return true
+}
+
+// jitRegLevelOfChain fills l with the level x, as its callee's frame
+// record names it (jitRegChain), with no context of its own: its code the
+// record's, its window and operands' first the record's, its closure its
+// header's (jitLevelHeader), the function its caller's call found it to be
+// by that call's state at the caller's operands' first, callerStack
+// (jit.CalledFunctionOf). A generator's resumption is found by its
+// context still (jitRegLevelAt). False where the record names no code Go
+// runs a frame of.
+func (r *Runtime) jitRegLevelOfChain(x *jitChainLevel, callerStack uintptr, l *jitRegLevel) bool {
+	s := r.jit
+	e := x.e
+	if e == nil || e.code == nil || e.p == nil {
+		return false
+	}
+	wb, ok := r.jitStackIndex(x.window)
+	if !ok || wb < 2 {
+		return false
+	}
+	*l = jitRegLevel{ctx: x.ctx, e: e, wb: wb, base: uint64(wb), back: uintptr(jitSlotWord(&r.stack[wb-2])), window: x.window, stack: x.stack}
+	p := r.jitLevelHeader(l, abi.LevelClosure)
+	if p == nil {
+		return false
+	}
+	cl := *(**closure)(unsafe.Pointer(p))
+	if cl == nil || cl.reg == nil {
+		return false
+	}
+	if cl.fn.Generator {
+		return r.jitRegLevelAt(x.ctx, l)
+	}
+	l.cl, l.c = cl, cl.reg
+	if ci, ok := r.jitStackIndex(callerStack); ok && x.callerSt != nil {
+		if o := jit.CalledFunctionOf(x.callerSt, unsafe.Pointer(&r.stack[ci])); o != nil {
+			l.called = (*Object)(o)
+		}
+	}
+	if h := r.jitTest.levelFound; h != nil {
+		h(r, x.ctx, e)
+	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkLevel)
+	}
+	e.levels++
+	s.regLevelsFound++
 	return true
 }
 
@@ -3193,22 +3250,43 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	run := s.regRuns[lz.root]
 	i, c := lz.root, run.c
 	// The levels by their frame records (jitRegChain), each one's context
-	// its caller's next but for the inlined frames' between.
+	// its caller's next but for the inlined frames' between: each level,
+	// the call it makes, and the inlined frames that call is made from,
+	// read from the records -- its code, window and operands' first, and
+	// the state its callee's record names (callerSt) -- with no context of
+	// its own.
 	chain := r.jitRegChain(lz.root, nil)
-	for {
-		// The inlined frames i's call is made from (jitRegCallFrames),
-		// one in each context between it and its callee's: frames of no
-		// level's code of their own, kept with the levels'.
+	// The call level i makes: the state its callee's record names, made
+	// at i's window and operands' first.
+	var st *abi.CallState
+	var win, stk uintptr
+	if len(chain) != 0 {
+		st, win, stk = chain[0].callerSt, chain[0].callerWindow, chain[0].callerStack
+	}
+	runCtx := ctxs[lz.root]
+	for k := 0; ; k++ {
+		// The inlined frames i's call is made from, one in each context
+		// between it and its callee's: frames of no level's code of their
+		// own, kept with the levels'.
 		n := len(s.regLazyFrames)
-		s.regLazyFrames = r.jitRegCallFrames(i, c, s.regLazyFrames)
 		var caller *regCode
 		at := 0
-		if c != nil {
-			caller, at = r.jitRegCallSite(i, c)
+		if st != nil {
+			s.regLazyFrames = r.jitRegCallFramesOf(runCtx, st, win, stk, c, s.regLazyFrames)
+			if c != nil {
+				caller, at = r.jitRegCallSiteOf(st, stk, c)
+			}
+		} else {
+			s.regLazyFrames = r.jitRegCallFrames(i, c, s.regLazyFrames)
+			if c != nil {
+				caller, at = r.jitRegCallSite(i, c)
+			}
 		}
 		j := lz.idx
-		if len(chain) != 0 {
-			j, chain = chain[0].ctx, chain[1:]
+		var x *jitChainLevel
+		if k < len(chain) {
+			x = &chain[k]
+			j = x.ctx
 		}
 		if r.jitTest.chainCheck != nil && min(s.calleeCtxOf(i), lz.idx) != min(j, lz.idx) {
 			panic("vm: a put-off level's frames: the records and the contexts name another callee")
@@ -3224,15 +3302,30 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		if j >= lz.idx {
 			break
 		}
+		// The state of the call j makes, which its callee's record names:
+		// the next level's, or the top's (lz.idx), the last of the chain.
+		var next *abi.CallState
+		if k+1 < len(chain) {
+			next = chain[k+1].callerSt
+		}
 		var l jitRegLevel
 		s.walkLevel = j + 1
-		found := r.jitRegLevelAt(j, &l)
+		found := r.jitRegLevelOfChain(x, stk, &l)
 		s.walkLevel = 0
-		p, _ := jit.CallPC(ctxs[j])
+		var p uint64
+		if next != nil {
+			p = uint64(next.PC)
+		} else {
+			p, _ = jit.CallPC(ctxs[j])
+		}
+		if h := r.jitTest.lazyLevelCheck; h != nil {
+			h(r, j, &l, found, p)
+		}
 		if !found {
 			f := r.pushFrame()
 			*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
 			i, c = j, nil
+			st, win, stk = next, x.window, x.stack
 			continue
 		}
 		if caller != nil {
@@ -3242,6 +3335,7 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		s.regLazyLevels = append(s.regLazyLevels, l)
 		s.regLazyFrames = append(s.regLazyFrames, f)
 		i, c = j, l.c
+		st, win, stk = next, x.window, x.stack
 	}
 	r.Realm = realm
 }

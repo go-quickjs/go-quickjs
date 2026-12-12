@@ -2,7 +2,11 @@
 
 package vm
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+)
 
 // The levels of the native calls past a run -- which an unwinding makes
 // frames of (jitRegUnwindLevels), and a call of Go's put-off frames are
@@ -27,6 +31,14 @@ type jitChainLevel struct {
 	ctx           int
 	window, stack uintptr
 	e             *jitRegEntry
+	// callerSt is the state of the call that made the level, of its
+	// caller's code, as its frame record names it (jitRegWalk): the state
+	// of the call its caller's level makes, the run's own for the
+	// outermost; nil where the record names none.
+	callerSt *abi.CallState
+	// callerWindow and callerStack are the caller's window and operands'
+	// first, as the record names them.
+	callerWindow, callerStack uintptr
 }
 
 // jitRegChain appends to dst the levels of the native calls past the run
@@ -54,6 +66,12 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 					x.e = r.jitRegCodeNow(cl)
 				}
 			}
+			// The call that made it, by its record.
+			if at, in := r.jitScanRecordAt(jitScanLevel{region: x.stack, window: x.window, e: x.e}); in {
+				if w, ok := r.jitRegWalk(at); ok {
+					x.callerSt, x.callerWindow, x.callerStack = w.st, w.window, w.stack
+				}
+			}
 			dst = append(dst, x)
 		}
 		if h := r.jitTest.chainCheck; h != nil {
@@ -77,7 +95,7 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 			if !ok {
 				break
 			}
-			dst = append(dst, jitChainLevel{window: l.window, stack: l.region, e: l.e})
+			dst = append(dst, jitChainLevel{window: l.window, stack: l.region, e: l.e, callerSt: w.st, callerWindow: w.window, callerStack: w.stack})
 			// The contexts between the level's and its caller's: those of
 			// the frames its caller's call is made from inlined.
 			inl = append(inl, int(w.st.InlineN))
