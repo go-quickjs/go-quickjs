@@ -3088,6 +3088,59 @@ frame record.
     a frame depth cut some 20 of them with stage 6; the rest is the
     context a level is, which a level on the value stack would not
     need.
+  - *Landed:* the optimizing tier's levels on the value stack. Every
+    level of a run runs in the run's one context; a level's words are
+    in its frame -- its header (closure, upvalues, depth word, a derived
+    constructor's this, instance, new.target and function), its spill
+    slots, keep cells and argument area, its register snapshot past its
+    end while it calls Go -- and its frame record names its caller's
+    level by the call marker before the continuation (docs/calls.md, "The
+    frame record"). Go reads a native level from those words where it
+    needs it -- an exit, a throw, a stack trace, the frames it makes
+    lazily, a call of Go a native callee makes -- and makes a view of a
+    level, a context past the run's, only where the records do not reach
+    it: a generator's resumption, a call made from an inlined frame. A
+    recursion 10,000 deep runs in the four contexts a runtime makes at
+    first, where the views had grown them to the frames' limit, 12,002.
+    The accepted price, against the base, measured: Zen 2 (a Ryzen 5
+    3600, every placement), the server-side React render 4 to 5% and
+    Typescript about 4% slower; Zen 5 1 to 3%; the micro rows within the
+    bar (none 3% slower at every placement, method_call 9 to 11%
+    faster). Peak memory 15% lower on Typescript (the views' contexts
+    gone). By hardware counts on Zen 5 (the React render, 40 renders):
+    about 90% of the 6% more instructions retired are in native code --
+    the frame records, the header's and the call-of-Go routine's stores
+    -- and cost almost no time, the instructions per cycle rising; the
+    time left is Go's work at a call of Go from a native callee: finding
+    the level at the top from its records (its code by id, its window,
+    header and depth word, its caller by the record's call marker),
+    pushing and pinning its frame for the call, and the call's dispatch,
+    about 0.4G cycles over the 40 renders.
+  - *Tried and dropped:* the caller's code id in each frame record, so
+    that the walk reads no call marker from code memory: a record has no
+    free word -- its first slot's pointer word is the caller's closure,
+    which the handlers read at every return and which the handlers' own
+    calls into optimized code write before they enter by the same call
+    entry, and its call word is the operands' first, read at every
+    native return and not derivable from the window for code that keeps
+    its arguments -- so it needs a third slot or a frame layout change,
+    for at most the walk's share, some 0.7K of the call path's samples.
+    And a memo of the level's derivation, one entry per context index
+    keyed by the exact frame words: it removed the walk (99.5% of calls
+    of Go answered on the React render) and moved neither the render's
+    time nor its retired instructions beyond noise -- the walk was a
+    small part of the call path.
+  - *Follow-ups:* a frame of a native level kept standing across its
+    consecutive calls of Go, which needs a test of when native code has
+    left the level; the argument area copied only past the parameter
+    registers where the code does not write them; a native level's calls
+    in tail position deep in the stack made in place rather than left to
+    Go (the tail_call_w exits); the learning order that leaves a few of
+    Web Tooling's functions judged slow once more than the base
+    (Babel's reassign, TypeScript's isExpressionKind) and calls of Go in
+    Babel's scope crawl; the register allocator's saves phase sizing a
+    call's records twice; a record of inline refusals; esprima's
+    slow-judged state.
   A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;

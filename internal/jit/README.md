@@ -4894,10 +4894,9 @@ code now (`jitRegCodeNow`):
   `jitRegGoCallFromRun`), an operation on its frame (`jitRegFrameCallee`,
   its arguments from its frame's argument area, not the context's `Args`,
   which hold those of whatever call wrote them last), a take of the levels
-  the bridge entered (`jitBridgeOwn`) -- where the call makes no view of
-  them: one that does, or a call of a function, while such levels are
-  under way has its views made before the take, which then reads its
-  level from them, as before; a poll or a call in tail position
+  the bridge entered (`jitBridgeOwn`), taken first, from their records,
+  before any view a call makes (a take notes each level's own words,
+  `jitBridgeTake`); a poll or a call in tail position
   asks only whether it is the run's own (`jitRegRunCallee`), and every
   other operation reads its operands alone. Views are made where the
   records do not reach the level -- a generator's resumption, whose record
