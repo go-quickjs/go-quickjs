@@ -229,7 +229,7 @@ func (r *Runtime) jitRegLoopLeft(f *frame, c *regCode, e *jitRegEntry, wb int, c
 	r.jitRegMaterialize(f, e, wb)
 	after, res := false, Undefined
 	var lerr error
-	if p := s.regPending; p.set && p.pc == exitPC && p.ctx == int(ctx.Level) && !p.whole {
+	if p := s.regPending; p.set && p.pc == exitPC && p.ctx == int(jitLevelOf(ctx).Index()) && !p.whole {
 		// The callback's call, which Go made or finished: its answer.
 		s.regPending = jitGoPending{}
 		after, res, lerr = true, p.v, p.err
@@ -296,10 +296,10 @@ func (r *Runtime) jitRegLoopFinish(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 // parameters alone has past them (jitLevelCompact); jitRegSlotIndex's,
 // where it has every register.
 func jitRegLiveSlotIndex(r *Runtime, ctx *abi.Context, p *ir.Program, wb, i int) int {
-	if ctx == nil || ctx.Stack == nil || len(r.stack) == 0 {
+	if ctx == nil || jitLevelOf(ctx).Stack() == nil || len(r.stack) == 0 {
 		return jitRegSlotIndex(p, wb, i)
 	}
-	return int((uintptr(ctx.Stack)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})) + i - p.Locals
+	return int((uintptr(jitLevelOf(ctx).Stack())-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})) + i - p.Locals
 }
 
 // jitRegSlotIndex is where in the VM's stack slot i of p, past its Locals,

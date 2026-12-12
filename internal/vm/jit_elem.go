@@ -805,11 +805,11 @@ func (f *jitRegFeedback) UpvalueTyped(pc int) (uint8, bool) {
 // closure's code; nil where ctx runs no register code.
 func (r *Runtime) jitRegCtxEntry(ctx *abi.Context) *jitRegEntry {
 	s := r.jit
-	idx := int(ctx.Level)
+	idx := int(jitLevelOf(ctx).Index())
 	if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return nil
 	}
-	if ctx.Live == 0 {
+	if jitLevelOf(ctx).Live() == 0 {
 		if idx < len(s.regRuns) && s.regRuns[idx].f != nil {
 			return s.regRuns[idx].e
 		}

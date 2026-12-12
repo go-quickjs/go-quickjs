@@ -246,7 +246,7 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 		return
 	}
 	for _, c := range s.ssaCtxs {
-		if c.Live != abi.LiveCall {
+		if jitLevelOf(c).Live() != abi.LiveCall {
 			continue
 		}
 		back := r.jitCallBack(c)

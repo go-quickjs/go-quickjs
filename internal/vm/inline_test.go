@@ -98,6 +98,36 @@ var intendedInlining = []string{
 	"(*regState).stringSeen",
 }
 
+// intendedInliningJIT is intendedInlining's of the build with the JIT:
+// the reads and writes of a native level's frame words (jitLevel), each a
+// field's load or store where it is inlined, which the JIT's side of Go
+// makes at every exit and call it finishes.
+var intendedInliningJIT = []string{
+	"jitLevelOf",
+	"jitLevel.Locals",
+	"jitLevel.SetLocals",
+	"jitLevel.Stack",
+	"jitLevel.SetStack",
+	"jitLevel.Base",
+	"jitLevel.SetBase",
+	"jitLevel.Index",
+	"jitLevel.SetIndex",
+	"jitLevel.Live",
+	"jitLevel.SetLive",
+	"jitLevel.Code",
+	"jitLevel.SetCode",
+}
+
+// jitHostBuilds says whether a build for this host with the quickjs_jit
+// tag has the JIT, as its files' build constraint says.
+func jitHostBuilds() bool {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64", "windows/amd64", "darwin/arm64", "linux/arm64":
+		return true
+	}
+	return false
+}
+
 // TestIntendedInlining builds the package with -gcflags=-m, plain and with
 // the quickjs_jit tag, and fails for each function of intendedInlining the
 // compiler does not report it can inline, as Go's own
@@ -134,7 +164,11 @@ func TestIntendedInlining(t *testing.T) {
 			for _, m := range can.FindAllStringSubmatch(string(out), -1) {
 				inlinable[m[1]] = true
 			}
-			for _, fn := range intendedInlining {
+			fns := intendedInlining
+			if tags == "quickjs_jit" && jitHostBuilds() {
+				fns = append(fns[:len(fns):len(fns)], intendedInliningJIT...)
+			}
+			for _, fn := range fns {
 				if !inlinable[fn] {
 					t.Errorf("%s is no longer inlinable (tags %q): it has grown past the inliner's budget, or calls what has", fn, tags)
 				}

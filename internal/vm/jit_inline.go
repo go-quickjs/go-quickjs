@@ -61,7 +61,7 @@ type jitRegInlineLevel struct {
 func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb int) (Value, error, bool) {
 	cl := f.cl
 	s := r.jit
-	if idx+1 >= len(s.ssaCtxs) || s.ssaCtxs[idx+1].Live != abi.LiveInline {
+	if idx+1 >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[idx+1]).Live() != abi.LiveInline {
 		return Undefined, nil, false
 	}
 	// What the callee of a call made from the innermost frame answered,
@@ -70,7 +70,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	answer := s.regPending
 	var buf [4]jitRegInlineLevel
 	levels := buf[:0]
-	for i := idx + 1; i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveInline; i++ {
+	for i := idx + 1; i < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[i]).Live() == abi.LiveInline; i++ {
 		c := s.ssaCtxs[i]
 		var in *closure
 		if k := owner.keep; k != nil {
@@ -90,13 +90,14 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		if in == nil || in.reg == nil {
 			panic("vm: an inlined register callee's closure is not its caller's")
 		}
-		lv := jitRegInlineLevel{cl: in, wb: int(c.Base), pc: int(c.ExitPC), kind: c.ExitKind, site: int64(c.ExitSite)}
+		lv := jitRegInlineLevel{cl: in, wb: int(jitLevelOf(c).Base()), pc: int(c.ExitPC), kind: c.ExitKind, site: int64(c.ExitSite)}
 		if c.InlineCallee != 0 {
 			// The object, which the owner's code keeps alive.
 			lv.known = *(**Object)(unsafe.Pointer(&c.InlineCallee))
 		}
 		levels = append(levels, lv)
-		c.Live, c.ReturnTo = 0, 0
+		jitLevelOf(c).SetLive(0)
+		c.ReturnTo = 0
 	}
 	n := len(levels)
 	called := levels[n-1].kind == abi.ExitCalled
@@ -108,7 +109,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		// The frames a native call was made from, whose contexts are
 		// theirs still, for the run's end to clear (jitRegStretch).
 		for i := idx + 1; i <= idx+n; i++ {
-			s.ssaCtxs[i].Live = abi.LiveSkip
+			jitLevelOf(s.ssaCtxs[i]).SetLive(abi.LiveSkip)
 		}
 	}
 	if idx+n == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && levels[n-1].kind == abi.ExitHost {
@@ -593,7 +594,7 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 // the inlined frames the call is made from (abi.LiveSkip).
 func (s *jitState) calleeCtxOf(i int) int {
 	j := i + 1
-	for j < len(s.ssaCtxs) && s.ssaCtxs[j].Live == abi.LiveSkip {
+	for j < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[j]).Live() == abi.LiveSkip {
 		j++
 	}
 	return j
@@ -605,7 +606,7 @@ func (s *jitState) calleeCtxOf(i int) int {
 // own context, in a call or a run, never is.
 func (s *jitState) callerCtxOf(i int) int {
 	j := i - 1
-	for j > 0 && s.ssaCtxs[j].Live == abi.LiveSkip {
+	for j > 0 && jitLevelOf(s.ssaCtxs[j]).Live() == abi.LiveSkip {
 		j--
 	}
 	return j

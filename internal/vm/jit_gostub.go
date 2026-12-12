@@ -487,7 +487,7 @@ func (r *Runtime) jitCompareResumed(ctx *abi.Context, i int, v Value) bool {
 	res, err := r.jitCompareOps(jitCompareOp(ir.Operator(ctx.GoOp>>abi.GoOpIndexShift)), a, b, after)
 	if err != nil {
 		rpc := int(ctx.ExitPC)
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: int(ctx.Level), whole: true, next: rpc + 1, err: err, reg: -1}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: int(jitLevelOf(ctx).Index()), whole: true, next: rpc + 1, err: err, reg: -1}
 		s.wholeLeft++
 		return false
 	}
@@ -707,8 +707,8 @@ type jitViaLeaf struct {
 // at each. A site learns its first g only: another meets the call's check
 // and goes the way any call does.
 func (r *Runtime) jitViaLeafSeen(ctx *abi.Context, g *Object) {
-	s, idx := r.jit, int(ctx.Level)
-	if ctx.Live != 0 || !r.jitRegCodeIn(ctx, idx) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+	s, idx := r.jit, int(jitLevelOf(ctx).Index())
+	if jitLevelOf(ctx).Live() != 0 || !r.jitRegCodeIn(ctx, idx) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return
 	}
 	if st := jitGoCallState(ctx); st == nil || st.Inline != 0 || !st.SetsPC {

@@ -45,8 +45,11 @@ func jitLetRealmsGo[_ any](s *jitState) {
 	s.ssaShared, s.ssaSharedFrom = jitShared{}, 0
 	s.ssaSharedGen++
 	for _, c := range s.ssaCtxs {
-		c.Locals, c.Stack, c.FrameThis = nil, nil, nil
-		c.Code, c.EnterCallee = 0, 0
+		jitLevelOf(c).SetLocals(nil)
+		jitLevelOf(c).SetStack(nil)
+		c.FrameThis = nil
+		jitLevelOf(c).SetCode(0)
+		c.EnterCallee = 0
 		if c.In != nil {
 			c.In.Kept = abi.HeaderKept{}
 		}

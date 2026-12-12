@@ -2732,7 +2732,7 @@ func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	}
 	e.levels++
 	s.regLevelsFound++
-	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(c.Base), back: *r.jitCallBack(c), base: c.Base}
+	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(jitLevelOf(c).Base()), back: *r.jitCallBack(c), base: jitLevelOf(c).Base()}
 	if cl.fn.Generator {
 		r.jitRegGenLevel(l, c)
 	}
@@ -2846,7 +2846,7 @@ func (r *Runtime) jitRegPopLevel(f *frame, wb int, gen bool) {
 func (r *Runtime) jitRegRootOf(idx int) int {
 	s := r.jit
 	root := s.regRunAt - 1
-	if root < 0 || root >= idx || idx >= len(s.ssaCtxs) || s.ssaCtxs[root].Live != 0 || s.ssaCtxs[s.calleeCtxOf(root)].Live != abi.LiveCall || root >= len(s.regRuns) || s.regRuns[root].f == nil {
+	if root < 0 || root >= idx || idx >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[root]).Live() != 0 || jitLevelOf(s.ssaCtxs[s.calleeCtxOf(root)]).Live() != abi.LiveCall || root >= len(s.regRuns) || s.regRuns[root].f == nil {
 		return -1
 	}
 	return root
@@ -3273,7 +3273,7 @@ func (s *jitState) regCalledBelow(e *jitRegEntry, limit int) bool {
 	limit = min(limit, len(s.ssaCtxs))
 	for i := 0; i < limit; i++ {
 		c := s.ssaCtxs[i]
-		if cl := s.rt.jitCtxClosure(c); c.Live == abi.LiveCall && cl != nil && cl.fn == fn {
+		if cl := s.rt.jitCtxClosure(c); jitLevelOf(c).Live() == abi.LiveCall && cl != nil && cl.fn == fn {
 			return true
 		}
 	}
@@ -3286,7 +3286,7 @@ func (s *jitState) regCalledBelow(e *jitRegEntry, limit int) bool {
 func (s *jitState) regLevelsIn(e *jitRegEntry, root, idx int) int {
 	n := 0
 	for i := root + 1; i < idx; i++ {
-		if c := s.ssaCtxs[i]; c.Live == abi.LiveCall && e.self != 0 && c.CodeID() == uint64(e.self) {
+		if c := s.ssaCtxs[i]; jitLevelOf(c).Live() == abi.LiveCall && e.self != 0 && c.CodeID() == uint64(e.self) {
 			n++
 		}
 	}
@@ -3397,7 +3397,7 @@ type jitUnwind struct {
 func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 	s := r.jit
 	var levels []jitRegLevel
-	for i := s.calleeCtxOf(idx); i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall; i = s.calleeCtxOf(i) {
+	for i := s.calleeCtxOf(idx); i < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[i]).Live() == abi.LiveCall; i = s.calleeCtxOf(i) {
 		var l jitRegLevel
 		ok := r.jitRegLevelAt(i, &l)
 		if !ok {
@@ -3436,7 +3436,8 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 			r.jitRegExpanded(c, l.e, l.wb)
 			l.pc = int(c.ExitPC)
 		}
-		c.Live, c.ReturnTo = 0, 0
+		jitLevelOf(c).SetLive(0)
+		c.ReturnTo = 0
 	}
 	if n != 0 {
 		// Each level's caller's call: its code's, or, made from a callee
@@ -3501,7 +3502,7 @@ func (r *Runtime) jitRegUnwindLevels(idx int) *jitUnwind {
 		shownN[k] = len(shown) - before
 		loopFrames[k] = r.jitRegLoopCallee(idx, levels, k)
 		pc := uint32(l.pc)
-		if k < n-1 || l.ctx+1 < len(s.ssaCtxs) && s.ssaCtxs[l.ctx+1].Live == abi.LiveInline {
+		if k < n-1 || l.ctx+1 < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[l.ctx+1]).Live() == abi.LiveInline {
 			// Past the call it makes, as the interpreter's frame is during
 			// one, which a stack trace shows: a native callee's, or the
 			// innermost's where it left inside a callee its code inlined
@@ -3577,7 +3578,9 @@ func (r *Runtime) jitRegUnwind(idx int) (_ Value, _ error, gen bool) {
 		case err == nil && r.stopped == nil && !l.e.invalid && l.e.code != nil && levels[k+1].back != 0 && l.e.code.Contains(levels[k+1].back):
 			// On in its native code where the call returns to.
 			callee := s.ssaCtxs[levels[k+1].ctx]
-			callee.Base, callee.Live, callee.ReturnTo = levels[k+1].base, 0, 0
+			jitLevelOf(callee).SetBase(levels[k+1].base)
+			jitLevelOf(callee).SetLive(0)
+			callee.ReturnTo = 0
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 			s.resumed++
 			s.resumedLevels++

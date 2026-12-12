@@ -152,7 +152,7 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			site = c.native
 			form.reuseSite = site
 		}
-		if r.regexpExecDead == nil || !this.IsObject() || r.meter != nil || r.debug != nil || ctx.Locals == nil {
+		if r.regexpExecDead == nil || !this.IsObject() || r.meter != nil || r.debug != nil || jitLevelOf(ctx).Locals() == nil {
 			return native(r, this, args)
 		}
 		d, ok := this.Object().dataOf().(*regexpData)
@@ -174,12 +174,12 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			// before the RegExp leaf's own, moving them.
 			n := d.re.GroupCount() + 1
 			e := &tb.e[(uintptr(site.slot)^uintptr(n))%uintptr(len(tb.e))]
-			if e.site == site && e.held != (*Value)(unsafe.Add(ctx.Locals, site.l*int(unsafe.Sizeof(Value{})))) {
+			if e.site == site && e.held != (*Value)(unsafe.Add(jitLevelOf(ctx).Locals(), site.l*int(unsafe.Sizeof(Value{})))) {
 				*e = execReuseEntry{}
 			}
 		}
 		n := max(site.l, site.s) + 1
-		l.reuse = execReuseCall{site: site, recv: this.Object(), locals: unsafe.Slice((*Value)(ctx.Locals), n)}
+		l.reuse = execReuseCall{site: site, recv: this.Object(), locals: unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), n)}
 		v, err := native(r, this, args)
 		if l.reuse.site != nil {
 			l.reuse = execReuseCall{}
@@ -203,12 +203,12 @@ func jitReuseFits[_ any](site *execReuseSite, re *regexp.Regexp) bool {
 // at a native callee's (jitRegCtxEntry) -- or nil for none.
 func jitReuseSiteOf[_ any](r *Runtime, ctx *abi.Context, at uint32) *execReuseSite {
 	s := r.jit
-	idx := int(ctx.Level)
+	idx := int(jitLevelOf(ctx).Index())
 	if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return nil
 	}
 	var c *regCode
-	if ctx.Live == 0 {
+	if jitLevelOf(ctx).Live() == 0 {
 		if idx < len(s.regRuns) && s.regRuns[idx].f != nil {
 			c = s.regRuns[idx].c
 		}

@@ -161,7 +161,7 @@ var jitBridgeWordsCheck func(*jitState)
 // was of not taken, and the call left to an exit.
 func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 	s := r.jit
-	for i := min(int(ctx.Level), len(s.ssaCtxs)-1); i >= s.regRunAt; i-- {
+	for i := min(int(jitLevelOf(ctx).Index()), len(s.ssaCtxs)-1); i >= s.regRunAt; i-- {
 		if c := s.ssaCtxs[i]; c.Native != 0 {
 			s.bridgeTakes[0]++
 			// The call of Go jitIn did not make for want of the take, its
@@ -192,7 +192,7 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context) {
 		in.LevelFramed, in.LevelKept, in.LevelCtor = 0, 0, 0
 		return
 	}
-	wb := int(c.Base)
+	wb := int(jitLevelOf(c).Base())
 	cl := r.jitCtxClosure(c)
 	rc := cl.reg
 	off := r.frameDepth - r.frameBase
@@ -323,7 +323,8 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// the stretch Go takes over here began natively, and what a call of Go
 	// its code made leaves pending (jitRegGoCallNested) the exit that
 	// follows takes -- cleared, Go made the call again at that exit.
-	c.ReturnTo, c.Live = 0, 0
+	c.ReturnTo = 0
+	jitLevelOf(c).SetLive(0)
 }
 
 // nativeJITExit goes on where the code of a level the native loop runs
@@ -347,7 +348,7 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 		return r.jitLevelReturned(n)
 	}
 	c := (*abi.Context)(nativePtr(&n.jitCtx))
-	idx := int(c.Level)
+	idx := int(jitLevelOf(c).Index())
 	n.jitCtx = 0
 	// The entry the last callee jitIn ran on this context was made from
 	// (jitE): let go of, so that the context, which the pool keeps, keeps
@@ -585,7 +586,7 @@ func (s *jitState) jitBridgeClean() {
 	}
 	s.bridgeCleaned = s.bridgeIns
 	for _, c := range s.ssaCtxs {
-		if c.Code == 0 && c.EnterCallee == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == nil || c.In.Kept.Valid == 0) {
+		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == nil || c.In.Kept.Valid == 0) {
 			// Nothing ran in it since the last clearing: a level's header
 			// words are its frame's, stale past the stack's top as any
 			// frame's slots are.
@@ -595,7 +596,8 @@ func (s *jitState) jitBridgeClean() {
 			c.ClearCallRecords(int(n))
 			c.RecordHigh = 0
 		}
-		c.Code, c.EnterCallee, c.FrameThis = 0, 0, nil
+		jitLevelOf(c).SetCode(0)
+		c.EnterCallee, c.FrameThis = 0, nil
 		if c.In != nil {
 			// A header an expansion kept, read no more: nothing runs.
 			c.In.Kept = abi.HeaderKept{}

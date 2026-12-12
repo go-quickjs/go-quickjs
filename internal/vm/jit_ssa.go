@@ -2183,7 +2183,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			// Register code's, whose frame is its window, not the stack
 			// form's frame these read (jit_frame.go).
 			r.jit.frameOps++
-			if ctx.Live == abi.LiveCall {
+			if jitLevelOf(ctx).Live() == abi.LiveCall {
 				r.jit.calleeFrameOps++
 			}
 			return r.jitRegFrameOp(ctx)
@@ -2279,7 +2279,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		} else if len(f.openUpvalues) != 0 {
 			r.closeUpvaluesFrom(f, i)
 		}
-		r.jit.calleeOpen[ctx.Level] = f.openUpvalues
+		r.jit.calleeOpen[jitLevelOf(ctx).Index()] = f.openUpvalues
 		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 		if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClosure {
 			// A close's writes none, so that one made with every cell
@@ -2437,7 +2437,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if r.debug != nil || r.jitStress.budget != 0 {
 			return false
 		}
-		if idx := int(ctx.Level); ctx.Live == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx {
+		if idx := int(jitLevelOf(ctx).Index()); jitLevelOf(ctx).Live() == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx {
 			run := &s.regRuns[idx]
 			if ne := r.jitRegReplacedBy(run.f, run.c, run.e); ne != nil {
 				// The run's code replaced meanwhile: the loop leaves at its
@@ -2582,7 +2582,7 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 // finish at its exit (goPending).
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 	s := r.jit
-	idx := int(ctx.Level)
+	idx := int(jitLevelOf(ctx).Index())
 	if jitGoInline(ctx) && !jitGoFrameCall(ctx) {
 		// Inside an inlined callee, which has no frame for what Go would
 		// run, nor its PC for what it would learn: the exit makes its
@@ -2594,7 +2594,7 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 	if r.jitMegaMissMade(ctx) {
 		return true
 	}
-	if ctx.Live == abi.LiveCall {
+	if jitLevelOf(ctx).Live() == abi.LiveCall {
 		if len(s.regRuns) != 0 {
 			if root := r.jitRegRootOf(idx); root >= 0 {
 				// A native callee's of register code (jit_call.go):
@@ -2608,7 +2608,7 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 		}
 		return false
 	}
-	if ctx.Live == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx {
+	if jitLevelOf(ctx).Live() == 0 && idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx {
 		// On a register frame (jit_native.go).
 		return r.jitRegGoCall(ctx, idx)
 	}
@@ -2626,10 +2626,10 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 func (r *Runtime) jitCalleeFrame(ctx *abi.Context) *frame {
 	s := r.jit
 	cl := r.jitCtxClosure(ctx)
-	if ctx.Live != abi.LiveCall || cl == nil || ctx.Locals == nil {
+	if jitLevelOf(ctx).Live() != abi.LiveCall || cl == nil || jitLevelOf(ctx).Locals() == nil {
 		return nil
 	}
-	idx := int(ctx.Level)
+	idx := int(jitLevelOf(ctx).Index())
 	if len(s.calleeOpen) < len(s.ssaCtxs) {
 		s.calleeOpen = append(s.calleeOpen, make([][]*upvalue, len(s.ssaCtxs)-len(s.calleeOpen))...)
 	}
@@ -2640,7 +2640,7 @@ func (r *Runtime) jitCalleeFrame(ctx *abi.Context) *frame {
 	f := &s.calleeFrame
 	*f = frame{}
 	f.cl = cl
-	f.locals = unsafe.Slice((*Value)(ctx.Locals), cl.fn.LocalCount)
+	f.locals = unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), cl.fn.LocalCount)
 	f.openUpvalues = s.calleeOpen[idx]
 	f.this, f.newTarget = *(*Value)(unsafe.Pointer(&ctx.This)), Undefined
 	return f
@@ -2690,7 +2690,7 @@ func jitCellsHeld(ctx *abi.Context) {
 // callee leaves native code (jitRegReopenCells).
 func (r *Runtime) jitMakeCells(ctx *abi.Context) bool {
 	cl := r.jitCtxClosure(ctx)
-	if ctx.Live != abi.LiveCall || cl == nil || ctx.Locals == nil {
+	if jitLevelOf(ctx).Live() != abi.LiveCall || cl == nil || jitLevelOf(ctx).Locals() == nil {
 		return false
 	}
 	fn := cl.fn
@@ -2698,7 +2698,7 @@ func (r *Runtime) jitMakeCells(ctx *abi.Context) bool {
 	if n == 0 {
 		return false
 	}
-	locals := unsafe.Slice((*Value)(ctx.Locals), fn.LocalCount)
+	locals := unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), fn.LocalCount)
 	cells, room := jitNewCells(n)
 	k := 0
 	for slot, l := range fn.Locals {
@@ -6143,7 +6143,8 @@ func (r *Runtime) jitGrowContexts() bool {
 		chunk[i].Host = unsafe.Pointer(r)
 		chunk[i].CharStrings = unsafe.Pointer(s.charStrings)
 		chunk[i].SetConsts(&s.enc)
-		chunk[i].Level, chunk[i].Bounds, chunk[i].Hints = uint64(old+i), &s.bounds, &s.hintTable
+		jitLevelOf(&chunk[i]).SetIndex(uint64(old + i))
+		chunk[i].Bounds, chunk[i].Hints = &s.bounds, &s.hintTable
 		if s.mega == nil {
 			s.mega = new(abi.MegaCache)
 		}
@@ -6221,13 +6222,13 @@ func (s *jitState) jitShrinkContexts() {
 	keep := s.ctxTop + 1 + s.regLevels
 	for i := s.ctxTop; i < n; i++ {
 		c := s.ssaCtxs[i]
-		if c.Live != 0 {
+		if jitLevelOf(c).Live() != 0 {
 			keep = max(keep, i+2+s.regLevels)
 			continue
 		}
-		if c.Locals != nil {
+		if jitLevelOf(c).Locals() != nil {
 			keep = max(keep, i+2+s.regLevels)
-			c.Locals = nil
+			jitLevelOf(c).SetLocals(nil)
 		}
 	}
 	// The chunks end at jitContexts doubled, and at the last's end.
@@ -6254,7 +6255,7 @@ func (s *jitState) jitShrinkContexts() {
 	if s.ssaSharedFrom > end {
 		s.ssaSharedFrom = end
 	}
-	if c := s.ssaCtx; c != nil && c.Level >= uint64(end) {
+	if c := s.ssaCtx; c != nil && jitLevelOf(c).Index() >= uint64(end) {
 		// The context last entered, a run's that has ended: let go with
 		// its chunk.
 		s.ssaCtx = s.ssaCtxs[0]
@@ -6422,7 +6423,7 @@ func (r *Runtime) jitArgument(ctx *abi.Context) (Value, bool) {
 	// A native callee's, whose call wrote them to its context
 	// (jitFrameArgs).
 	cl := r.jitCtxClosure(ctx)
-	if ctx.Live != abi.LiveCall || cl == nil || !jitFrameArgs(cl.fn) {
+	if jitLevelOf(ctx).Live() != abi.LiveCall || cl == nil || !jitFrameArgs(cl.fn) {
 		return Undefined, false
 	}
 	args, fn := jitContextArgs(ctx), cl.fn

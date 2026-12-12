@@ -83,7 +83,7 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	case bytecode.OpSetProp:
 		// The instruction's names and caches are its code's closure's: the
 		// run's frame's, a native callee's own, or an inlined callee's.
-		s, idx := r.jit, int(ctx.Level)
+		s, idx := r.jit, int(jitLevelOf(ctx).Index())
 		if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 			return false
 		}
@@ -97,7 +97,7 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	case bytecode.OpGetProp:
 		// An inlined callee's read, as its write above: its get_prop's
 		// site and name.
-		s, idx := r.jit, int(ctx.Level)
+		s, idx := r.jit, int(jitLevelOf(ctx).Index())
 		if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 			return false
 		}

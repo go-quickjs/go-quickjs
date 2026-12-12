@@ -30,11 +30,11 @@ import (
 // window; ok false where ctx runs no register code.
 func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, ok bool) {
 	s := r.jit
-	idx := int(ctx.Level)
+	idx := int(jitLevelOf(ctx).Index())
 	if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return jitRegRun{}, false, false
 	}
-	switch ctx.Live {
+	switch jitLevelOf(ctx).Live() {
 	case 0:
 		if idx < len(s.regRuns) && s.regRuns[idx].f != nil {
 			// A derived constructor's frame's binding, which a super()
@@ -91,8 +91,8 @@ func (r *Runtime) jitRegIsFrameOp(ctx *abi.Context) bool {
 	if len(s.regRuns) == 0 {
 		return false
 	}
-	idx := int(ctx.Level)
-	switch ctx.Live {
+	idx := int(jitLevelOf(ctx).Index())
+	switch jitLevelOf(ctx).Live() {
 	case 0:
 		return idx < len(s.regRuns) && s.regRuns[idx].f != nil && idx < len(s.ssaCtxs) && s.ssaCtxs[idx] == ctx
 	case abi.LiveCall:
@@ -316,7 +316,7 @@ func jitLevelCompact(ctx *abi.Context, e *jitRegEntry) bool {
 		return false
 	}
 	params := e.p.ParamBase + e.p.Params
-	return params < e.p.Regs && uintptr(ctx.Stack) == uintptr(ctx.Locals)+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
+	return params < e.p.Regs && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
 }
 
 // jitRegExpanded readies the frame of the level ctx runs, of e's code, its
@@ -335,7 +335,7 @@ func (r *Runtime) jitRegExpanded(ctx *abi.Context, e *jitRegEntry, wb int) {
 		jitExpandHook(ctx)
 	}
 	if at := wb + p.Regs + e.scratch; at < len(r.stack) {
-		ctx.Stack = unsafe.Pointer(&r.stack[at])
+		jitLevelOf(ctx).SetStack(unsafe.Pointer(&r.stack[at]))
 	}
 	if need := wb + p.Regs + e.scratch + e.frameEnd(); need > r.stackTop && need <= len(r.stack) {
 		r.stackTop, r.stackHigh = need, max(r.stackHigh, need)
@@ -695,12 +695,12 @@ func (r *Runtime) jitRegRehome(ctx *abi.Context) {
 	}
 	if h != nil && s.rehomeDue > 0 {
 		s.rehomeDue--
-	} else if h != nil && !r.jitTest.noRehome && ctx.Live == 0 {
+	} else if h != nil && !r.jitTest.noRehome && jitLevelOf(ctx).Live() == 0 {
 		s.rehomeDue = jitRehomeEvery - 1
 		if r.jitTest.rehomeEvery != 0 {
 			s.rehomeDue = r.jitTest.rehomeEvery - 1
 		}
-		if idx := int(ctx.Level); idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && s.regRuns[idx].c != nil && !s.regRuns[idx].c.suspends &&
+		if idx := int(jitLevelOf(ctx).Index()); idx < len(s.regRuns) && s.regRuns[idx].f != nil && s.ssaCtxs[idx] == ctx && s.regRuns[idx].c != nil && !s.regRuns[idx].c.suspends &&
 			!jitLevelCompact(ctx, s.regRuns[idx].e) {
 			// Not a frame a native call entered, which, as a native
 			// callee's, is brought up to date by no poll.

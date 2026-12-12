@@ -341,7 +341,7 @@ func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 		return
 	}
 	vals := unsafe.Pointer(&g.vals[0])
-	if c.Locals != vals {
+	if jitLevelOf(c).Locals() != vals {
 		return
 	}
 	w := r.stack[l.wb : l.wb+n : l.wb+n]
@@ -368,11 +368,11 @@ func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 // reference that value came with, which nothing writes there until a
 // yield writes the window back, when the level leaves native code.
 func (r *Runtime) jitRegGenMove(l *jitRegLevel, c *abi.Context, from, to unsafe.Pointer) {
-	c.Locals = to
+	jitLevelOf(c).SetLocals(to)
 	jit.RebaseExitLocals(c, from, to)
 	s := r.jit
-	if k := s.calleeCtxOf(l.ctx); k < len(s.ssaCtxs) && s.ssaCtxs[k].Live == abi.LiveCall {
-		if wb := int(s.ssaCtxs[k].Base); wb >= 2 && wb <= len(r.stack) && r.stack[wb-1].ref == from {
+	if k := s.calleeCtxOf(l.ctx); k < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[k]).Live() == abi.LiveCall {
+		if wb := int(jitLevelOf(s.ssaCtxs[k]).Base()); wb >= 2 && wb <= len(r.stack) && r.stack[wb-1].ref == from {
 			r.stack[wb-1].ref = to
 		}
 	}

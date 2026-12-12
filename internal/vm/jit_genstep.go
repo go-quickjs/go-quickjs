@@ -64,7 +64,7 @@ func (fb *jitFeedback) GenNext() uintptr { return uintptr(unsafe.Pointer(fb.r.ge
 // the context's cursor 0, and its generator 0 or 1 once over (abi.Context's
 // GenSent).
 func jitGenLevel(c *abi.Context, cl *closure, kind uint64) *generator {
-	if c.Live != abi.LiveCall || kind == abi.ExitEnter || cl == nil || !cl.fn.Generator || c.GenObject <= 1 {
+	if jitLevelOf(c).Live() != abi.LiveCall || kind == abi.ExitEnter || cl == nil || !cl.fn.Generator || c.GenObject <= 1 {
 		return nil
 	}
 	// Addresses native code wrote, which the step's frame keeps alive.

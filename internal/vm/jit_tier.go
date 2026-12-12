@@ -1366,7 +1366,7 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 	}
 	s := r.jit
 	for k := 0; k < s.ctxTop && k < len(s.regRuns) && k < len(s.ssaCtxs); k++ {
-		if run := &s.regRuns[k]; run.e == e && run.f != nil && s.ssaCtxs[k].Live == 0 {
+		if run := &s.regRuns[k]; run.e == e && run.f != nil && jitLevelOf(s.ssaCtxs[k]).Live() == 0 {
 			e.resumeAt(int(s.ssaCtxs[k].ExitPC) + 1)
 		}
 	}

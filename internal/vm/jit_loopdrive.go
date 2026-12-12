@@ -593,7 +593,9 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 	ctx := s.ssaCtxs[l.ctx]
 	if err == nil && r.stopped == nil && !l.e.invalid && l.e.code != nil && callee.back != 0 && l.e.code.Contains(callee.back) {
 		cc := s.ssaCtxs[callee.ctx]
-		cc.Base, cc.Live, cc.ReturnTo = callee.base, 0, 0
+		jitLevelOf(cc).SetBase(callee.base)
+		jitLevelOf(cc).SetLive(0)
+		cc.ReturnTo = 0
 		*(*Value)(unsafe.Pointer(&cc.RetValue)) = v
 		s.resumed++
 		s.resumedLevels++
@@ -647,7 +649,9 @@ func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) 
 	callee := s.ssaCtxs[u.cj]
 	gen := u.levels[0].gen != nil
 	if err == nil && r.stopped == nil && u.back != 0 && !e.invalid && e.code != nil && e.code.Contains(u.back) {
-		callee.Base, callee.Live, callee.ReturnTo = u.base, 0, 0
+		jitLevelOf(callee).SetBase(u.base)
+		jitLevelOf(callee).SetLive(0)
+		callee.ReturnTo = 0
 		*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
 		s.resumed++
 		s.regPending = jitGoPending{}

@@ -634,7 +634,7 @@ func (s *jitState) regCalledUnnamed(e *jitRegEntry) bool {
 		return false
 	}
 	for _, c := range s.ssaCtxs {
-		if c.Live == abi.LiveCall && c.Code == 0 {
+		if jitLevelOf(c).Live() == abi.LiveCall && jitLevelOf(c).Code() == 0 {
 			if cl := s.rt.jitCtxClosure(c); cl == nil || cl.fn != fn {
 				continue
 			}

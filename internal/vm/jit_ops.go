@@ -183,7 +183,7 @@ var (
 // PC is then a register pc.
 func (r *Runtime) jitRegCodeIn(ctx *abi.Context, idx int) bool {
 	s := r.jit
-	switch ctx.Live {
+	switch jitLevelOf(ctx).Live() {
 	case 0:
 		return idx < len(s.regRuns) && s.regRuns[idx].f != nil
 	case abi.LiveCall:
@@ -206,7 +206,7 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 	var cl *closure
 	var c *regCode
 	var owner *jitRegEntry
-	if ctx.Live == 0 {
+	if jitLevelOf(ctx).Live() == 0 {
 		run := r.jit.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else {

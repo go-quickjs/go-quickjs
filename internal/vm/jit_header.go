@@ -35,7 +35,7 @@ func (r *Runtime) jitFrameOf(c *abi.Context) *abi.ExitFrame {
 // where none runs.
 func (r *Runtime) jitCodeOf(c *abi.Context) *jitRegEntry {
 	s := r.jit
-	switch c.Live {
+	switch jitLevelOf(c).Live() {
 	case abi.LiveCall:
 		return r.jitRegCodeNamed(c)
 	case 0:
@@ -44,7 +44,7 @@ func (r *Runtime) jitCodeOf(c *abi.Context) *jitRegEntry {
 				return e
 			}
 		}
-		if i := int(c.Level); i < len(s.regRuns) {
+		if i := int(jitLevelOf(c).Index()); i < len(s.regRuns) {
 			if e := s.regRuns[i].e; e != nil && e.code != nil {
 				return e
 			}
@@ -102,7 +102,7 @@ func jitExpanded(c *abi.Context, f *abi.ExitFrame) bool {
 		return false
 	}
 	k := &c.In.Kept
-	return k.Valid != 0 && k.Code&abi.CodeKept != 0 && k.Code == c.Code && k.Locals == uintptr(c.Locals)
+	return k.Valid != 0 && k.Code&abi.CodeKept != 0 && k.Code == jitLevelOf(c).Code() && k.Locals == uintptr(jitLevelOf(c).Locals())
 }
 
 // jitHeaderBack puts the header of the level in context c, whose code's
@@ -114,17 +114,17 @@ func jitExpanded(c *abi.Context, f *abi.ExitFrame) bool {
 // then on the frame holds the level's header: native code reads and
 // writes it there, and a copy kept on would answer for the frame's.
 func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
-	marked := c.Code&abi.CodeKept != 0
-	c.Code &^= abi.CodeKept
+	marked := jitLevelOf(c).Code()&abi.CodeKept != 0
+	jitLevelOf(c).SetCode(jitLevelOf(c).Code() &^ abi.CodeKept)
 	if c.In == nil || c.In.Kept.Valid == 0 {
 		// None kept, which a call of Go, its way back to native code
 		// among these, mostly finds: no copy to clear, its pointers with
 		// the barrier.
 		return
 	}
-	if k := &c.In.Kept; marked && k.Code == c.Code|abi.CodeKept && k.Locals == uintptr(c.Locals) {
+	if k := &c.In.Kept; marked && k.Code == jitLevelOf(c).Code()|abi.CodeKept && k.Locals == uintptr(jitLevelOf(c).Locals()) {
 		for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
-			switch p := abi.HeaderWord(c.Stack, f, w); {
+			switch p := abi.HeaderWord(jitLevelOf(c).Stack(), f, w); {
 			case p == nil:
 			case w.Ref():
 				*(*unsafe.Pointer)(unsafe.Pointer(p)) = k.Refs[w]
@@ -142,7 +142,7 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 // copy outlives its level to answer for the context until native code
 // enters it again.
 func jitHeaderGone(c *abi.Context) {
-	c.Code &^= abi.CodeKept
+	jitLevelOf(c).SetCode(jitLevelOf(c).Code() &^ abi.CodeKept)
 	if c.In != nil && c.In.Kept.Valid != 0 {
 		c.In.Kept = abi.HeaderKept{}
 	}
@@ -156,7 +156,7 @@ func jitHeaderGone(c *abi.Context) {
 // (abi.CoreAt), its caller's below its window. Go puts it there wherever
 // it has the code go on.
 func (r *Runtime) jitLevelTop(c *abi.Context, e *jitRegEntry) int {
-	at := (uintptr(c.Stack) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / uintptr(jitEncoding.ValueSize)
+	at := (uintptr(jitLevelOf(c).Stack()) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / uintptr(jitEncoding.ValueSize)
 	return int(at) + e.frameEnd()
 }
 
@@ -207,7 +207,7 @@ func (r *Runtime) jitCtxClosure(c *abi.Context) *closure {
 	if p := r.jitHeaderRef(c, abi.LevelClosure); p != nil {
 		return (*closure)(p)
 	}
-	if c.Live == abi.LiveCall && c.Code == 0 && c.EnterCallee != 0 {
+	if jitLevelOf(c).Live() == abi.LiveCall && jitLevelOf(c).Code() == 0 && c.EnterCallee != 0 {
 		// The word read as the pointer it is: the caller's code keeps the
 		// object alive.
 		if o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&c.EnterCallee))); o != nil {
