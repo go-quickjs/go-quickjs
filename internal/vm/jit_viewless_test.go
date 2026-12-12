@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -73,6 +74,28 @@ func TestJITViewlessCalls(t *testing.T) {
 					if marking {
 						jitMarkingForTest(t)
 					}
+					// The walk's records-only check, the one guard on the
+					// levels while a call is made with no view, which the
+					// contexts' checks stand aside for (jitViewlessForTest):
+					// what it checked during such calls.
+					var mu sync.Mutex
+					var viewless jitWalkStats
+					jitTestSwitch(t, func(jc *jitTestConfig) {
+						jc.walkCheck = func(r *Runtime, p int) {
+							n, err := jitWalkCheck(r)
+							if err != nil {
+								panic("vm: the frame records and the contexts differ: " + err.Error())
+							}
+							for i := range r.jit.regRuns {
+								if r.jit.regRuns[i].f != nil && jitViewlessForTest(r, i) {
+									mu.Lock()
+									viewless.add(n)
+									mu.Unlock()
+									break
+								}
+							}
+						}
+					})
 					want := newTestRuntime(t, Config{}.withNative(native))
 					defer func() { want.Close(); want.ReleaseClosed() }()
 					r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
@@ -96,6 +119,12 @@ func TestJITViewlessCalls(t *testing.T) {
 					if r.jit.viewlessCalls == 0 {
 						t.Errorf("no call of Go made from the run's context")
 					}
+					mu.Lock()
+					defer mu.Unlock()
+					if viewless.walked == 0 || viewless.depths == 0 || viewless.closures == 0 {
+						t.Errorf("the walk's records-only check during calls with no view: %+v; want levels walked, depth words and closures checked", viewless)
+					}
+					t.Logf("%d calls with no view; the walk's check during them: %+v", r.jit.viewlessCalls, viewless)
 				})
 			}
 		}
