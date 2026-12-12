@@ -418,6 +418,12 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(RAX, RAX, ccRel(off("closureCode.jitReg")))
 	a.Load(R11, RAX, off("jitRegEntry.in"))
 	a.Load(R8, RAX, off("jitRegEntry.inEntry"))
+	// The callee's depth (abi.LevelDepth): the frame past the runtime's
+	// count, in R10 until jumpWithDepth puts it in mir's register.
+	a.Load(R10, RDI, ncRT)
+	a.Load(R10, R10, offRtFrameDepth)
+	a.Lea(R10, R10, 1)
+	a.ShiftImm(Shl, R10, 1, true)
 	a.Load(RDI, RDX, abi.OffPrev)
 	a.Load(RAX, R12, recRet)
 	// The call entry writes the frame record's continuation, call and
@@ -425,7 +431,20 @@ func (g *nativeGen) bridgeIn() {
 	// in the registers it writes them from, which it leaves as they are.
 	a.Load(RBX, R12, recPC)
 	a.Load(RSI, R12, recBase)
-	a.JmpReg(R8)
+	g.jumpWithDepth(R8, R10)
+}
+
+// depthReg is mir's regDepth, the register a native call passes its
+// callee's frame depth in (abi.LevelDepth): R13, which is the handlers'
+// rTab too. jumpWithDepth alone sets it, in the instruction before its
+// jump, so that no read of rTab can follow its write.
+const depthReg = R13
+
+// jumpWithDepth sets depthReg from from and jumps to target, an optimized
+// code's call entry.
+func (g *nativeGen) jumpWithDepth(target, from Reg) {
+	g.a.MovRR(depthReg, from)
+	g.a.JmpReg(target)
 }
 
 // levelEnd is a continuation's end of a level of optimized code the
@@ -579,7 +598,7 @@ func (g *nativeGen) levelEnd() {
 // native context, R9 the jitState. It uses RAX, RCX, RDX, RSI, R8 and R11.
 func (g *nativeGen) jitLevel(failEarly Label) {
 	a := g.a
-	depthDone, depth, loopFrame, root := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	depthDone, depth, root := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(R9, RDI, abi.OffRegion)
 	a.CmpMemImm8(RDI, abi.OffNative, 0)
@@ -611,6 +630,11 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	// its frame ending at the stack's top. R8 the runtime again.
 	a.Load(R8, R10, ncRT)
 	g.levelEndAt(R11, RSI, R8)
+	// Its depth, its core's (abi.LevelDepth): the interpreter's count of
+	// its frame, as its native caller gave it -- past the run's, the
+	// frames of the calls inlined below it and a built-in loop's frame.
+	a.Load(RDX, R11, coreNum)
+	a.ShiftImm(Shr, RDX, 1, true)
 	a.Load(R11, R11, coreRef)
 	a.Op(Test, R11, R11, true)
 	a.Jcc(CondE, failEarly)
@@ -626,29 +650,6 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.LoadU8(RSI, RSI, off("regCode.typed"))
 	a.Op(Test, RSI, RSI, false)
 	a.Jcc(CondNE, failEarly)
-	// Its frame's depth past the run's.
-	a.Op(Add, RDX, RCX, true)
-	a.Op(Sub, RDX, RAX, true)
-	// A native callee's level a built-in's loop calls -- the context
-	// below it its caller's, not an inlined callee's (LiveSkip) past the
-	// run's, and in a loop (its Loop) -- has the built-in's frame below
-	// its own (vm's jitInLoopBelow): one more.
-	// Its caller's Loop: the caller's frame's core, its frame ending at
-	// the level's window.
-	a.Load(RSI, RDI, abi.OffBase)
-	a.ShiftImm(Shl, RSI, 4, true)
-	a.AddMem(RSI, R8, offRtStack)
-	a.CmpMemImm8(RSI, coreNum, 0)
-	a.Jcc(CondE, depth)
-	a.Load(RSI, R9, off("jitState.ssaCtxs"))
-	a.LoadIdx(RSI, RSI, RCX, 8, -8)
-	a.CmpMemImm8(RSI, abi.OffLive, abi.LiveSkip)
-	a.Jcc(CondNE, loopFrame)
-	a.Lea(RSI, RCX, -1)
-	a.Op(Test, RSI, RSI, true)
-	a.Jcc(CondNE, depth)
-	a.Bind(loopFrame)
-	a.Lea(RDX, RDX, 1)
 	a.Jmp(depth)
 	// The run's own level: its function's calls in tail position none, the
 	// loop's top frame's closure's.
@@ -971,7 +972,7 @@ func (g *nativeGen) jitLevelGens(failEarly Label) {
 }
 
 // coreNum and coreRef are the displacements of a level's core's words --
-// its Loop and its closure (abi.LevelLoop, LevelClosure) -- from its
+// its depth and its closure (abi.LevelDepth, LevelClosure) -- from its
 // frame's end: the slot below its frame records' two (abi.CoreDisp).
 const (
 	coreNum = -3 * 16

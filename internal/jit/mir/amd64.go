@@ -14,6 +14,13 @@ import (
 )
 
 // The fixed registers. RSP, RBP and R14 (Go's g) are never touched.
+// regDepth carries a native call's callee's frame depth (abi.LevelDepth)
+// from its caller to its entry, which stores it in the frame's core, as
+// RBX carries the call's word (callWord): set at every jump to an entry
+// (calleeDepth; a call in tail position its frame's own), by the handlers'
+// bridge and by a generator's step. Nothing is kept in it across a call.
+const regDepth = amd64.R13
+
 const (
 	regCtx    = amd64.RDI
 	regLocals = amd64.RSI
@@ -2492,7 +2499,8 @@ func (c *compiler) genFinish() {
 // nothing and goes back to the step at R10, which Go makes. It uses every
 // register.
 func (c *compiler) genEntry() {
-	const next, g, t = amd64.R12, amd64.R13, amd64.RBX
+	// g not regDepth, which the step's caller set (calleeDepth).
+	const next, g, t = amd64.R12, amd64.R15, amd64.RBX
 	miss := c.a.NewLabel()
 	c.a.Load(next, regCtx, abi.OffNext)
 	c.a.Load(g, next, abi.OffGenObject)
@@ -2537,7 +2545,7 @@ func (c *compiler) genEntry() {
 // the call's registers are genEntry's.
 func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	vs := int32(c.enc.ValueSize)
-	const next, g, t, u = amd64.R12, amd64.R13, amd64.RBX, amd64.R8
+	const next, g, t, u = amd64.R12, amd64.R15, amd64.RBX, amd64.R8
 	c.a.Store(next, abi.OffReturnTo, callRet)
 	c.a.IncMem(callLink, c.enc.LinkIn)
 	// The room past the VM's stack's top, which moves past it, its high
@@ -3385,6 +3393,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.Jcc(amd64.CondE, goCall())
 			c.callSetupSite(&cs, t)
 			c.skipCtxs()
+			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 			c.a.Bind(next)
 			continue
@@ -3392,6 +3401,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		none := c.a.NewLabel()
 		c.a.Jcc(amd64.CondE, none)
 		c.callSetupSite(&cs, t)
+		c.calleeDepth()
 		c.a.JmpMem(callLink, c.enc.LinkEntry)
 		// A callee with no call entry: Go enters it (callEnter), its
 		// setup emitted again from the cold path's own copy.
@@ -3429,10 +3439,12 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.Jcc(amd64.CondE, goCall())
 			c.callSetupGen(&cs)
 			c.skipCtxs()
+			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 		} else {
 			c.a.Jcc(amd64.CondE, none)
 			c.callSetupGen(&cs)
+			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 			// No call entry: Go enters it, as a site's (above).
 			csCopy := cs
@@ -3886,9 +3898,14 @@ func (c *compiler) headerAt(base, cl, t amd64.Reg) {
 	if c.header[abi.LevelCells] >= 0 {
 		c.a.StoreImm(base, c.hvo(abi.LevelCells), 0)
 	}
-	// The core's number word too, whose slot's word an earlier frame's
-	// may be: Go and the handlers read a level's Loop without its code.
-	c.a.StoreImm(base, c.hvo(abi.LevelLoop), 0)
+	// The core's number word, the level's depth, which every entry's
+	// caller passes it (regDepth); no loop of a built-in's call under way,
+	// where the code makes such loops (abi.LevelLoop).
+	c.a.Store(base, c.hvo(abi.LevelDepth), regDepth)
+	if c.header[abi.LevelLoop] >= 0 {
+		c.a.StoreImm(base, c.hvo(abi.LevelLoop), 0)
+		c.a.StoreImm(base, c.hvo(abi.LevelLoopRef), 0)
+	}
 }
 
 // derivedEntry has a derived constructor's call entry (ssa.Func's This)
@@ -3960,6 +3977,24 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg) {
 	c.a.Op(amd64.Test, n, n, true)
 	c.a.Jcc(amd64.CondNE, loop)
 	c.a.Bind(done)
+}
+
+// calleeDepth sets regDepth to the depth of the callee of the native call
+// being emitted (abi.LevelDepth): the frame's own, one more, and as many
+// more as the frame the call is made from is inlined deep (callSkip),
+// and one more again for a built-in's frame where the call is a loop's
+// of it (abi.LevelLoop set), as the interpreter counts them.
+func (c *compiler) calleeDepth() {
+	c.a.Load(regDepth, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.OpImm(amd64.And, regDepth, -2, true)
+	c.a.OpImm(amd64.Add, regDepth, int32(2*(1+c.callSkip)), true)
+	if c.header[abi.LevelLoop] >= 0 && c.callSkip == 0 {
+		none := c.a.NewLabel()
+		c.a.CmpMemImm8(c.kvr(), c.hvo(abi.LevelLoop), 0)
+		c.a.Jcc(amd64.CondE, none)
+		c.a.OpImm(amd64.Add, regDepth, 2, true)
+		c.a.Bind(none)
+	}
 }
 
 // callWord sets the word the callee's entry writes as its frame record's
@@ -6991,6 +7026,7 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.movImm(callLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.LeaLabel(amd64.R10, miss)
+	c.calleeDepth()
 	c.a.JmpMem(regCtx, abi.OffGenEntry)
 	// The generator returned (yieldExit, genFinish), or Go finished it
 	// (resumeCall): its result's words in retNum and retRef.
@@ -7407,6 +7443,7 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.movImm(callLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.LeaLabel(amd64.R10, miss)
+	c.calleeDepth()
 	c.a.JmpMem(regCtx, abi.OffGenEntry)
 	// The generator returned (yieldExit, genFinish), or Go finished it
 	// (resumeCall): what it gave in retNum and retRef, to the call's keep
@@ -8474,6 +8511,13 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	c.a.Load(scratchA, regCtx, abi.OffStackEnd)
 	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
 	guard.jump(amd64.CondA)
+	// The frame's depth, the callee's (regDepth), kept in the context's
+	// SpillTemp until the jump: read before the window's writes, which
+	// may reach the frame's core, and set in regDepth only past the last
+	// exit, regDepth being an allocatable register a value of the state
+	// may be in.
+	c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
 	// The window's function, where fn: the callee, which the call's
 	// checks keep in the level's header (CallCallee).
 	writeFn := fn && t.Params > 0 && t.LocalCount > 0
@@ -8580,6 +8624,8 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 		c.a.Store(scratchA, 0, scratchB)
 	}
 	c.movImm(scratchA, link)
+	// The callee's depth, the frame's, past the last exit (regDepth).
+	c.a.Load(regDepth, regCtx, abi.OffSpillTemp)
 	c.a.JmpMem(scratchA, c.enc.LinkBody)
 }
 

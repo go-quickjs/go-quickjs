@@ -5843,9 +5843,15 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 		if p := hdr(abi.LevelCells); p != nil {
 			*(*unsafe.Pointer)(unsafe.Pointer(p)) = nil
 		}
-		*hdr(abi.LevelLoop) = 0
+		if p := hdr(abi.LevelLoop); p != nil {
+			*p = 0
+			*(*unsafe.Pointer)(unsafe.Pointer(hdr(abi.LevelLoopRef))) = nil
+		}
 	}
 	*hdr(abi.LevelOpen) = uint64(len(f.openUpvalues))
+	// Its depth, the core's number word (abi.LevelDepth): the frame Go
+	// entered the code with, the runtime's count's, marked Go's.
+	*hdr(abi.LevelDepth) = uint64(r.frameDepth)<<1 | 1
 	if fn := f.cl.fn; fn.Async && !fn.Generator {
 		// An async function's awaits go on in place natively where its
 		// await's job resumed the frame (ssa.OpAwaitReady, jitAwaitJob).

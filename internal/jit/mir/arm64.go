@@ -39,8 +39,10 @@ const (
 	a64CallClosure = a64C
 	a64CallLink    = a64B
 	a64CallObject  = arm64.Reg(9)
-	a64RetNum      = a64A
-	a64RetRef      = a64C
+	// a64Depth is amd64's regDepth: a native call's callee's depth.
+	a64Depth  = arm64.Reg(20)
+	a64RetNum = a64A
+	a64RetRef = a64C
 )
 
 // a64Compiler is arm64's code generator over the shared core. It follows
@@ -2335,6 +2337,32 @@ func (c *a64Compiler) argsEntry(base, p, q arm64.Reg) {
 	c.a.Bind(done)
 }
 
+// calleeDepth is amd64's: a64Depth the callee's depth. It uses no other
+// register.
+func (c *a64Compiler) calleeDepth() {
+	add := int64(2 * (1 + c.callSkip))
+	if c.header[abi.LevelLoop] >= 0 && c.callSkip == 0 {
+		none, done := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Load(a64Depth, c.kvr(), c.hvo(abi.LevelLoop))
+		c.a.Cbz(a64Depth, none, true)
+		c.depthPlus(add + 2)
+		c.a.B(done)
+		c.a.Bind(none)
+		c.depthPlus(add)
+		c.a.Bind(done)
+		return
+	}
+	c.depthPlus(add)
+}
+
+// depthPlus is a64Depth the frame's depth, its low bit clear, plus add.
+func (c *a64Compiler) depthPlus(add int64) {
+	c.a.Load(a64Depth, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.ShiftImm(arm64.Lsr, a64Depth, a64Depth, 1, true)
+	c.a.ShiftImm(arm64.Lsl, a64Depth, a64Depth, 1, true)
+	c.a.AddImm(a64Depth, a64Depth, add, true)
+}
+
 // derivedEntry is amd64's, through t.
 func (c *a64Compiler) derivedEntry(t arm64.Reg) {
 	for _, m := range c.derivedWords() {
@@ -2356,7 +2384,12 @@ func (c *a64Compiler) headerAt(base, cl, t arm64.Reg) {
 		c.a.Store(base, c.hvo(abi.LevelCells), arm64.ZR)
 	}
 	// As amd64's: the core's number word too.
-	c.a.Store(base, c.hvo(abi.LevelLoop), arm64.ZR)
+	c.a.Store(base, c.hvo(abi.LevelDepth), a64Depth)
+	if c.header[abi.LevelLoop] >= 0 {
+		// As amd64's: no loop under way, where the code makes them.
+		c.a.Store(base, c.hvo(abi.LevelLoop), arm64.ZR)
+		c.a.Store(base, c.hvo(abi.LevelLoopRef), arm64.ZR)
+	}
 }
 
 // callWord is amd64's: the caller's operands' first, a64Stack, in X19,
@@ -5874,6 +5907,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.Cbz(a64D, goCall(), true)
 			c.callSetupSite(&cs, t)
 			c.skipCtxs(tmp)
+			c.calleeDepth()
 			c.a.Br(a64D)
 			c.a.Bind(next)
 			continue
@@ -5881,6 +5915,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		none := c.a.NewLabel()
 		c.a.Cbz(a64D, none, true)
 		c.callSetupSite(&cs, t)
+		c.calleeDepth()
 		c.a.Br(a64D)
 		// As amd64's: no call entry, Go enters it, from the cold path's
 		// own copy (a64CallSetup).
@@ -5917,6 +5952,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		c.callSetupGen(&cs)
 		c.skipCtxs(tmp)
+		c.calleeDepth()
 		c.a.Br(a64D)
 		if !win {
 			// No call entry: Go enters it, as a site's (above).
@@ -7861,6 +7897,7 @@ func (c *a64Compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.Labe
 	c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.Adr(arm64.Reg(10), miss)
 	c.a.Load(a64D, a64Ctx, abi.OffGenEntry)
+	c.calleeDepth()
 	c.a.Br(a64D)
 	// The generator returned, or Go finished it: its result's words in
 	// a64RetNum and a64RetRef.
@@ -8228,6 +8265,7 @@ func (c *a64Compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.
 	c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.Adr(arm64.Reg(10), miss)
 	c.a.Load(a64D, a64Ctx, abi.OffGenEntry)
+	c.calleeDepth()
 	c.a.Br(a64D)
 	// The generator returned, or Go finished it: what it gave to the
 	// call's keep cell first.
@@ -10811,6 +10849,9 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	c.a.Load(a64A, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64B, a64A, true)
 	guard.jump(arm64.HI)
+	// As amd64's: the frame's depth kept in SpillTemp until the jump.
+	c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.Store(a64Ctx, abi.OffSpillTemp, a64A)
 	// As amd64's: the window's function, where fn, the callee.
 	writeFn := fn && t.Params > 0 && t.LocalCount > 0
 	rest := c.a.NewLabel()
@@ -10911,6 +10952,8 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	// makes past the window.
 	c.movImm(a64A, link)
 	c.a.Load(a64A, a64A, c.enc.LinkBody)
+	// As amd64's: the depth past the last exit.
+	c.a.Load(a64Depth, a64Ctx, abi.OffSpillTemp)
 	c.a.Br(a64A)
 }
 

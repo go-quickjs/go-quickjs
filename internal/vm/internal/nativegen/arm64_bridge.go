@@ -335,6 +335,11 @@ func (g *armGen) bridgeIn() {
 	a.Load(rW, rW, ccRel(off("closureCode.jitReg")))
 	a.Load(Reg(16), rW, off("jitRegEntry.in"))
 	a.Load(rT, rW, off("jitRegEntry.inEntry"))
+	// The callee's depth, as amd64's, in x12 until jumpWithDepth.
+	a.Load(Reg(12), rCtx, ncRT)
+	a.Load(Reg(12), Reg(12), offRtFrameDepth)
+	a.AddImm(Reg(12), Reg(12), 1, true)
+	a.ShiftImm(Lsl, Reg(12), Reg(12), 1, true)
 	a.Load(Reg(0), rD, abi.OffPrev)
 	a.Load(Reg(15), rRegs, recRet)
 	// The record's own words in the registers the call entry writes them
@@ -342,7 +347,18 @@ func (g *armGen) bridgeIn() {
 	// entry's record writes leave as they are.
 	a.Load(Reg(19), rRegs, recPC)
 	a.Load(Reg(1), rRegs, recBase)
-	a.Br(rT)
+	g.jumpWithDepth(rT, Reg(12))
+}
+
+// armDepthReg is amd64's depthReg: mir's a64Depth, x20, the handlers'
+// rRegs too, set by jumpWithDepth alone, in the instruction before its
+// jump.
+const armDepthReg = rRegs
+
+// jumpWithDepth is amd64's.
+func (g *armGen) jumpWithDepth(target, from Reg) {
+	g.a.MovRR(armDepthReg, from)
+	g.a.Br(target)
 }
 
 // levelEnd is amd64's: rD the level's context, rCtx the native context, r9
@@ -463,7 +479,7 @@ func (g *armGen) levelRegs() {
 // rC, rD, rS and r8.
 func (g *armGen) jitLevel(failEarly Label) {
 	a := g.a
-	depthDone, depth, loopFrame, root := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	depthDone, depth, root := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.MovRR(rK, Reg(0))
 	a.Load(r9, rK, abi.OffRegion)
@@ -491,6 +507,9 @@ func (g *armGen) jitLevel(failEarly Label) {
 	// Its closure, its frame's core's, as amd64's: r8 the runtime again.
 	a.Load(r8, rCtx, ncRT)
 	g.levelEndAt(rS, rT, r8)
+	// Its depth, its core's, as amd64's.
+	a.Load(rD, rS, coreNum)
+	a.ShiftImm(Lsr, rD, rD, 1, true)
 	a.Load(rS, rS, coreRef)
 	a.Cbz(rS, failEarly, true)
 	a.Load(rT, rS, off("closure.fn"))
@@ -502,26 +521,6 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.Cbz(rS, failEarly, true)
 	a.LoadU8(rT, rS, off("regCode.typed"))
 	a.Cbnz(rT, failEarly, false)
-	a.Op(Add, rD, rD, rC, true)
-	a.Op(Sub, rD, rD, rJ, true)
-	// A built-in loop's frame below it, as amd64's.
-	// Its caller's Loop, its caller's frame's core's, as amd64's: the
-	// caller's frame ending at the level's window.
-	a.Load(rS, rK, abi.OffBase)
-	a.ShiftImm(Lsl, rS, rS, 4, true)
-	g.addMem(rS, r8, offRtStack)
-	a.Load(rS, rS, coreNum)
-	a.Cbz(rS, depth, true)
-	a.Load(rT, r9, off("jitState.ssaCtxs"))
-	a.SubsImm(rS, rC, 1, true)
-	a.LoadIdx(rT, rT, rS, true)
-	a.Load(rS, rT, abi.OffLive)
-	a.CmpImm(rS, abi.LiveSkip, true)
-	a.BCond(NE, loopFrame)
-	a.CmpImm(rC, 1, true)
-	a.BCond(NE, depth)
-	a.Bind(loopFrame)
-	a.AddImm(rD, rD, 1, true)
 	a.B(depth)
 	// The run's own level, as amd64's.
 	a.Bind(root)

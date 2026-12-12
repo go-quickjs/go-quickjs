@@ -1444,7 +1444,7 @@ type ExitFrame struct {
 
 // LevelWord names a word of a level's header, which a level's code keeps
 // in its frame, past its keep cells (internal/jit/README.md, "The
-// frame"). LevelClosure and LevelLoop are its core, the slot below the
+// frame"). LevelClosure and LevelDepth are its core, the slot below the
 // frame's last two, which its native calls' frame records take: three
 // slots below the frame's end in every code, where generic code -- the
 // handlers, Go's walk -- finds them without the level's code (CoreAt); the
@@ -1459,8 +1459,8 @@ const (
 	// forEach (ssa.ForEachSite) -- is under way in the frame: its kind<<32
 	// | 1 plus the offset of its slots past the frame's operands' first
 	// (the VM's f.base), where Go finds what it goes on from at an exit;
-	// or 0. The core slot's number word; code with such loops clears it
-	// at its entries.
+	// or 0. A number word of code with such loops (ssa.Func's Loops), its
+	// slot's pointer word LevelLoopRef nil, both cleared at its entries.
 	LevelLoop
 	// LevelUpvalues is the function's first captured binding's cell: an
 	// array of pointers to cells, each holding at Encoding.UpvalueSlot a
@@ -1530,6 +1530,15 @@ const (
 	// word, its slot's pointer word nil.
 	LevelArgc
 	LevelArgcRef
+	// LevelDepth is the level's frame depth as the interpreter counts it,
+	// times two, plus one where Go entered the code (a run's level): the
+	// core slot's number word, which every entry writes -- a call entry
+	// from the depth its caller passes it (mir's depth register), a call
+	// in tail position's from the frame's, Go's entry from its own. The
+	// handlers read it without the level's code (CoreAt).
+	LevelDepth
+	// LevelLoopRef is LevelLoop's slot's pointer word, nil.
+	LevelLoopRef
 	// NumLevelWords counts the words.
 	NumLevelWords
 )
@@ -1537,7 +1546,7 @@ const (
 // Ref reports whether w is a pointer word of its slot.
 func (w LevelWord) Ref() bool {
 	switch w {
-	case LevelClosure, LevelUpvalues, LevelCells, LevelThis, LevelInstance, LevelFunction, LevelFrameThis, LevelArgcRef:
+	case LevelClosure, LevelUpvalues, LevelCells, LevelThis, LevelInstance, LevelFunction, LevelFrameThis, LevelArgcRef, LevelLoopRef:
 		return true
 	}
 	return false
@@ -1565,7 +1574,7 @@ func HeaderWord(stack unsafe.Pointer, f *ExitFrame, w LevelWord) *uint64 {
 	return (*uint64)(unsafe.Add(stack, uintptr(slot)*uintptr(f.Enc.ValueSize)+off))
 }
 
-// CoreAt is the address of the core word w (LevelClosure or LevelLoop) of
+// CoreAt is the address of the core word w (LevelClosure or LevelDepth) of
 // the level whose frame ends at end -- the stack's top while it runs on
 // top, its native callee's window while one runs: the slot below the
 // frame's last two, which its native calls' frame records take.

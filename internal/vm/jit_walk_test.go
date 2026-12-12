@@ -19,7 +19,7 @@ import (
 // generators' levels, which have no record, and the levels whose callers
 // are no levels of native calls of optimized code (apart).
 type jitWalkStats struct {
-	levels, walked, lazy, gens, apart, inlined int
+	levels, walked, lazy, gens, apart, inlined, depths int
 }
 
 func (a *jitWalkStats) add(b jitWalkStats) {
@@ -29,12 +29,14 @@ func (a *jitWalkStats) add(b jitWalkStats) {
 	a.gens += b.gens
 	a.apart += b.apart
 	a.inlined += b.inlined
+	a.depths += b.depths
 }
 
 // jitWalkCheck checks that each level of a native call the contexts hold
 // is named by its frame record as the contexts name it (jitRegWalk): the
 // caller's code, window, operands' first and call's state, and the
-// contexts of the inlined frames the call is made from between them. A
+// contexts of the inlined frames the call is made from between them, and
+// the level's depth its caller passed it (abi.LevelDepth). A
 // level whose record's continuation is in no optimized code was entered
 // by the handlers, baseline code or Go, and its caller is no level of a
 // native call of optimized code there. It returns the first difference.
@@ -116,6 +118,19 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		// the caller's core (abi.CoreAt).
 		if end := jitFrameEndForTest(r, caller, want); int(c.Base) != end {
 			return n, fmt.Errorf("context %d (%s): window at %d; caller context %d's frame ends at %d", i, cl.fn.Name, c.Base, j, end)
+		}
+		// Its depth (abi.LevelDepth), as its caller passed it: the
+		// caller's, one past each context between them -- the calls'
+		// inlined frames -- and a built-in loop's frame below it, as the
+		// interpreter counts them (jitInLevelDepth's).
+		if p, q := r.jitHeader(c, abi.LevelDepth), r.jitHeader(caller, abi.LevelDepth); p != nil && q != nil {
+			n.depths++
+			if got, want := *p>>1, *q>>1+uint64(i-j)+uint64(s.jitInLoopBelow(i)); got != want {
+				return n, fmt.Errorf("context %d (%s): depth %d; its caller context %d's %d and %d contexts and loops past it make %d", i, cl.fn.Name, got, j, *q>>1, i-j, want)
+			}
+			if *p&1 != 0 {
+				return n, fmt.Errorf("context %d (%s): a native call's level marked Go's", i, cl.fn.Name)
+			}
 		}
 	}
 	return n, nil
@@ -266,6 +281,9 @@ function run() { var s = 0; for (var k = 0; k < 200; k++) for (var v of g(10)) s
 				}
 				if tc.inlined && all.inlined == 0 {
 					t.Errorf("no call made from an inlined frame met: %+v", at)
+				}
+				if all.walked != 0 && all.depths == 0 {
+					t.Errorf("no level's depth checked: %+v", at)
 				}
 				t.Logf("%+v", at)
 			})
