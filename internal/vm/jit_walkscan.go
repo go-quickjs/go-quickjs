@@ -67,9 +67,14 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 			continue
 		}
 		if k := s.calleeCtxOf(i); k < len(s.ssaCtxs) {
-			callee := s.ssaCtxs[k]
-			if cl := r.jitCtxClosure(callee); jitLevelOf(callee).Live() == abi.LiveCall && cl != nil {
-				// The callee's record names it.
+			// The callee's record names it, where the next context holds a
+			// level: its closure read from its header only then. A context
+			// that holds none has the words a level left in it, its
+			// operands' first among them, and the header they place is no
+			// frame's: the word read there as a closure's address had been
+			// any value, which checkptr rejected as a misaligned pointer
+			// (TestJITSameWorkWhileMarking under the race detector).
+			if callee := s.ssaCtxs[k]; jitLevelOf(callee).Live() == abi.LiveCall && r.jitCtxClosure(callee) != nil {
 				continue
 			}
 		}
