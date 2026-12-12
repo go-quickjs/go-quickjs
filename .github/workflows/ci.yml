@@ -439,8 +439,12 @@ jobs:
           export WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads"
           export TEST262_DIR="$GITHUB_WORKSPACE/test262"
           stress="QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7"
+          # The VM's tests here check the walk against the contexts too, a
+          # view of the calling level made at every call of Go
+          # (QJS_TEST_VIEWCHECKS): elsewhere they run calls of Go as
+          # production does, the walk checked by the frame records alone.
           bash .github/lanes.sh \
-            "the VM's tests under stress" "$stress go test -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
+            "the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 go test -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
             "test262 under stress, then the spec scripts" "
           $stress go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
           go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'

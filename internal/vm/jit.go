@@ -256,6 +256,11 @@ type jitTestConfig struct {
 	// name each level as the contexts do (jitRegWalk): the package's
 	// tests' runtimes'. at says where (jitWalkGoCall, ...).
 	walkCheck func(r *Runtime, at int)
+	// noForcedViews says the walk's and the top's checks (walkCheck,
+	// topCheck) make no view of the calling level at a call of Go
+	// (jitHostCall): the calls of Go then run as production makes them,
+	// with no view but where the operation asks one.
+	noForcedViews bool
 	// levelFrame, if set, is given each frame Go makes of a level of a
 	// native call (jitRegPushLevel), with whether the level is a
 	// construction's: the tests read its new.target.

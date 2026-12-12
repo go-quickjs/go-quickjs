@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"testing"
 
@@ -116,6 +117,12 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 // call makes and one level, its low bit clear; and the view Go has of it,
 // where it has one, the level's window, operands' first and code.
 func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
+	return jitWalkCheckRunN(r, i, n, len(r.stack))
+}
+
+// jitWalkCheckRunN is jitWalkCheckRun of the top limit levels of the run's
+// native calls, each visit counted (jitTestConfig's walkVisits).
+func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 	s := r.jit
 	run := s.ssaCtxs[i]
 	if run.ViewOf != nil || run.Native == 0 && (jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil) {
@@ -145,10 +152,11 @@ func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
 		}
 		return 0, false
 	}
-	for range len(r.stack) {
+	for range limit {
 		if l.window == root || l.e == nil || l.e.code == nil {
 			return nil
 		}
+		r.jitTest.walkVisits++
 		at, in := r.jitScanRecordAt(l)
 		if !in {
 			return nil
@@ -434,11 +442,65 @@ func jitFrameEndForTest(r *Runtime, c *abi.Context, e *jitRegEntry) int {
 	return r.jitLevelTop(c, e)
 }
 
+// jitViewChecksLane is QJS_TEST_VIEWCHECKS=1, read once: the package's
+// tests check the walk against the contexts at every point Go reads the
+// levels (jitWalkCheck), and the calling level's frame's end at each call
+// of Go (topCheck), which make a view of the calling level at every call
+// of Go. Without it, the tests run calls of Go as production makes them,
+// with no view but where the operation asks one, the walk checked by the
+// frame records alone (jitWalkCheckRecords). The lane runs in the local
+// gates and in CI's JIT stress job.
+var jitViewChecksLane = os.Getenv("QJS_TEST_VIEWCHECKS") == "1"
+
+// jitWalkCheckRecords is jitWalkCheck's check of the levels by their frame
+// records alone (jitWalkCheckRunN), of every run, the top limit levels of
+// each: what holds the levels where no context names them.
+func jitWalkCheckRecords(r *Runtime, limit int) (n jitWalkStats, err error) {
+	s := r.jit
+	if s == nil {
+		return n, nil
+	}
+	for i := range min(len(s.regRuns), len(s.ssaCtxs)) {
+		if s.regRuns[i].f == nil {
+			continue
+		}
+		if err := jitWalkCheckRunN(r, i, &n, limit); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
 // The package's tests' runtimes check the walk wherever Go reads the
-// levels of native calls (jitTestConfig's walkCheck), and the calling
+// levels of native calls (jitTestConfig's walkCheck): by the frame records
+// alone, with no view made for it, as production runs; in the view checks'
+// lane (jitViewChecksLane), against the contexts too, and the calling
 // level's frame's end at each call of Go (topCheck).
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) {
+		if !jitViewChecksLane {
+			c.jit.noForcedViews = true
+			c.jit.walkCheck = func(r *Runtime, at int) {
+				// As the contexts' check: the whole walk at an exit, a run
+				// entered, a throw, a trace, a patch and an unwinding's
+				// start; the top level alone at a call of Go and while an
+				// unwinding goes on, and at each level it makes a frame of
+				// or ends, the whole walk checked at its start -- so that
+				// an unwinding's checks grow with its depth, not its square
+				// (TestJITWalkCheckLinearInUnwinding).
+				limit := len(r.stack)
+				if k := r.jit.walkLevel; k != 0 {
+					r.jit.walkLevel = 0
+					limit = 1
+				} else if len(r.jit.unwinds) != 0 || at == jitWalkGoCall {
+					limit = 1
+				}
+				if _, err := jitWalkCheckRecords(r, limit); err != nil {
+					panic("vm: the frame records name no levels as they are: " + err.Error())
+				}
+			}
+			return
+		}
 		c.jit.walkCheck = func(r *Runtime, at int) {
 			var err error
 			if k := r.jit.walkLevel; k == 0 && (len(r.jit.unwinds) != 0 || at == jitWalkGoCall) {
@@ -748,6 +810,9 @@ func TestJITWalkCheckFinds(t *testing.T) {
 		seen := map[*jitRegEntry][]*abi.CallState{}
 		var done [3]bool
 		jitTestSwitch(t, func(jc *jitTestConfig) {
+			// The contexts' check, which reads the levels' views: made at
+			// every call of Go, as the view checks' lane makes them.
+			jc.noForcedViews = false
 			jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "b" || fn.Name == "c" }
 			jc.walkCheck = func(r *Runtime, _ int) {
 				if _, err := jitWalkCheck(r); err != nil {

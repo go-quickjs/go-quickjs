@@ -2145,7 +2145,7 @@ func jitHostCall(ctx *abi.Context) bool {
 	// The level that called: a native callee's view where it is one
 	// (jitLevelViews), whose call's words Go reads there and writes back.
 	v := ctx
-	if r.jit.bridged != 0 || r.jitTest.topCheck != nil || r.jitTest.walkCheck != nil || jitHostNeedsView(ctx) {
+	if r.jit.bridged != 0 || !r.jitTest.noForcedViews && (r.jitTest.topCheck != nil || r.jitTest.walkCheck != nil) || jitHostNeedsView(ctx) {
 		v = r.jitTopView(ctx)
 	}
 	if h := r.jitTest.topCheck; h != nil {
