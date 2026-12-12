@@ -10864,12 +10864,21 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	// deep in the stack leave native code, never learned, two thousand
 	// times a run of buble's findScope.
 	for _, t := range v.Calls() {
-		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && t.Via == 0 && t.Pool == 0 && !t.Coerce && t.Entry != 0 && (!t.FrameArgs || window) && !t.Function &&
+		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && (t.Via == 0 || window && len(args) >= 2 && !thisUndef) && t.Pool == 0 && !t.Coerce && t.Entry != 0 && (!t.FrameArgs || window) && !t.Function &&
 			(t.Window != 0) == window && (!window || !t.ArrowThis && t.Global == 0 && t.Table == 0 && !t.Forward && !t.Super) {
 			sites = append(sites, t)
 		}
 	}
-	if len(sites) == 0 {
+	var gen *ssa.CallSite
+	if window && c.enc.ValueSize == 16 && c.enc.HintSlotSize == 32 && c.enc.LinkBody != 0 && c.enc.LinkFrame != 0 && c.enc.LinkParams != 0 && c.enc.LinkFlags != 0 {
+		for _, t := range v.Calls() {
+			if t.Generic && t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && t.Via == 0 && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
+				gen = t
+				break
+			}
+		}
+	}
+	if len(sites) == 0 && gen == nil {
 		c.a.B(stub)
 		return
 	}
@@ -10881,8 +10890,30 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	for _, t := range sites {
 		next := c.a.NewLabel()
 		c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
+		if t.Via != 0 {
+			c.movImm(a64B, uint64(t.Via))
+			c.a.Cmp(a64C, a64B, true)
+			c.a.BCond(arm64.NE, next)
+			gFn := abi.OffGoArgs + size
+			c.a.Load(a64A, a64Ctx, gFn+c.enc.NumOffset)
+			c.movImm(a64B, c.enc.Object)
+			c.a.Cmp(a64A, a64B, true)
+			c.a.BCond(arm64.NE, next)
+			c.a.Load(a64C, a64Ctx, gFn+c.enc.RefOffset)
+		}
 		if t.ByCode != 0 {
-			c.byCode(t, next)
+			if t.Via != 0 {
+				byMiss, byHit := c.a.NewLabel(), c.a.NewLabel()
+				c.byCode(t, byMiss)
+				c.a.B(byHit)
+				c.a.Bind(byMiss)
+				c.movImm(a64A, uint64(t.Via))
+				c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), a64A)
+				c.a.B(next)
+				c.a.Bind(byHit)
+			} else {
+				c.byCode(t, next)
+			}
 		} else {
 			c.movImm(a64B, uint64(t.Callee))
 			c.a.Cmp(a64C, a64B, true)
@@ -10894,6 +10925,9 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 			c.tailJump(t, len(args), this != nil, guard)
 		}
 		c.a.Bind(next)
+	}
+	if gen != nil {
+		c.genericWindowTailJump(gen, len(args), fnDirect, thisUndef, stub)
 	}
 	c.a.B(stub)
 }
@@ -11010,10 +11044,17 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	// As amd64's: the frame's depth kept in SpillTemp until the jump.
 	c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
 	c.a.Store(a64Ctx, abi.OffSpillTemp, a64A)
+	via := t.Via != 0
 	// As amd64's: the window's function, where fn, the callee.
-	writeFn := fn && t.Params > 0 && t.LocalCount > 0
+	writeFn := !via && fn && t.Params > 0 && t.LocalCount > 0
 	rest := c.a.NewLabel()
-	if c.enc.CallGo != 0 {
+	if via {
+		// As amd64's: a call through Function.prototype.call in tail position
+		// only in a native callee's frame (bit 0 clear).
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+		c.a.CmpImm(a64A, 0, true)
+		guard.jump(arm64.NE)
+	} else if c.enc.CallGo != 0 {
 		// As amd64's: in a frame Go entered, Go gives it to the callee
 		// first (ssa.GoTailTo), or the call leaves at v's exit.
 		callee := c.a.NewLabel()
@@ -11061,13 +11102,18 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	c.a.Bind(rest)
 	// As amd64's: its receiver and parameters alone, the receiver
 	// undefined where this.
+	shift := 0
+	if via {
+		shift = 1
+	}
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {
 		at := int32(i) * vs
+		src := i + shift
 		switch {
-		case i == 0 && fn:
+		case i == 0 && writeFn:
 			// Its function, written above.
-		case i < n && !(i == 1 && this):
-			g := abi.OffGoArgs + int32(i)*size
+		case src < n && !(i == 1 && this && !via):
+			g := abi.OffGoArgs + int32(src)*size
 			c.a.Load(a64A, a64Ctx, g+c.enc.NumOffset)
 			c.a.Store(a64Locals, at+c.enc.NumOffset, a64A)
 			c.a.Load(a64A, a64Ctx, g+c.enc.RefOffset)
@@ -11087,15 +11133,20 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	if t.Tail {
 		c.movImm(a64A, b2u(t.TailFrame))
 		c.a.Store(c.lvr(), c.lvo(abi.OffTailFrame), a64A)
+		if via {
+			c.a.Store(c.lvr(), c.lvo(abi.OffFrameThis), arm64.ZR)
+		}
 	}
 	if t.FrameArgs {
 		// As amd64's: all its arguments and their count in the context,
 		// from the operands staged past the function and the receiver.
-		c.movImm(a64A, uint64(n-2))
+		first := 2 + shift
+		argc := max(0, n-first)
+		c.movImm(a64A, uint64(argc))
 		c.a.Store(a64Ctx, abi.OffArgc, a64A)
-		for i := 2; i < n; i++ {
+		for i := first; i < n; i++ {
 			g := abi.OffGoArgs + int32(i)*size
-			at := abi.OffArgs + int32(i-2)*size
+			at := abi.OffArgs + int32(i-first)*size
 			c.a.Load(a64A, a64Ctx, g+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
 			c.a.Store(a64Ctx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), a64A)
 			c.a.Load(a64A, a64Ctx, g+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
@@ -11113,6 +11164,160 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	c.movImm(a64A, link)
 	c.a.Load(a64A, a64A, c.enc.LinkBody)
 	// As amd64's: the depth past the last exit.
+	c.a.Load(a64Depth, a64Ctx, abi.OffSpillTemp)
+	c.a.Br(a64A)
+}
+
+// genericWindowTailJump is amd64's: a generic register callee's tail jump in
+// place from a native callee's frame, looking up its link via the hint table.
+func (c *a64Compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this bool, stub arm64.Label) {
+	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
+	c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.Store(a64Ctx, abi.OffSpillTemp, a64A)
+	c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+	c.a.Cbnz(a64A, stub, true)
+	c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
+	c.objectData(a64B, a64C, a64C, c.enc.FuncData, a64GuardLabel(c, stub))
+	c.a.Load(a64B, a64B, c.enc.FuncClosure)
+	c.a.Cbz(a64B, stub, true)
+	c.a.Load(a64A, a64B, c.enc.ClosureCode)
+	c.a.Cbz(a64A, stub, true)
+	c.a.Load(a64C, a64A, c.enc.CodeEnv)
+	c.movImm(a64D, uint64(g.GenericEnv))
+	c.a.Cmp(a64C, a64D, true)
+	c.a.BCond(arm64.NE, stub)
+	c.a.Load(a64C, a64B, c.enc.ClosureRealm)
+	c.movImm(a64D, uint64(g.GenericRealm))
+	c.a.Cmp(a64C, a64D, true)
+	c.a.BCond(arm64.NE, stub)
+	c.a.LoadU32(a64A, a64A, c.enc.ClosureHint)
+	c.a.Load(a64C, a64Ctx, abi.OffHints)
+	c.a.Load(a64D, a64C, abi.OffHintLen)
+	c.a.Cmp(a64A, a64D, true)
+	c.a.BCond(arm64.HS, stub)
+	c.a.ShiftImm(arm64.Lsl, a64A, a64A, 5, true)
+	c.a.Load(a64C, a64C, abi.OffHintSlots)
+	c.a.Op(arm64.Add, a64C, a64C, a64A, true)
+	c.a.Load(a64A, a64B, c.enc.ClosureFn)
+	c.a.Load(a64D, a64C, c.enc.HintSlotFn)
+	c.a.Cmp(a64A, a64D, true)
+	c.a.BCond(arm64.NE, stub)
+	c.a.Load(a64C, a64C, c.enc.HintSlotLink)
+	c.a.Cbz(a64C, stub, true)
+	c.a.Load(a64A, a64C, c.enc.LinkBody)
+	c.a.Cbz(a64A, stub, true)
+	const forbid = abi.LinkNotGeneric | abi.LinkArrow
+	c.a.Load(a64A, a64C, c.enc.LinkFlags)
+	c.movImm(a64D, forbid)
+	c.a.Tst(a64A, a64D, true)
+	c.a.BCond(arm64.NE, stub)
+	c.movImm(a64D, abi.LinkCoerce)
+	c.a.Tst(a64A, a64D, true)
+	if !this && n >= 2 {
+		noCoerce := c.a.NewLabel()
+		c.a.BCond(arm64.EQ, noCoerce)
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.movImm(a64D, c.enc.Object)
+		c.a.Cmp(a64A, a64D, true)
+		c.a.BCond(arm64.NE, stub)
+		c.a.Bind(noCoerce)
+	} else {
+		c.a.BCond(arm64.NE, stub)
+	}
+	c.baseIndex(a64A)
+	c.a.Load(a64D, a64C, c.enc.LinkFrame)
+	c.a.Op(arm64.Add, a64A, a64A, a64D, true)
+	c.a.Load(a64D, a64Ctx, abi.OffStackEnd)
+	c.a.Cmp(a64A, a64D, true)
+	c.a.BCond(arm64.HI, stub)
+	// Point of no return: commit closure, link, tail flags, args, and window registers.
+	c.a.Store(a64Ctx, abi.OffCallClosure, a64B)
+	c.a.Store(a64Ctx, abi.OffCallLink, a64C)
+	c.a.Store(a64Ctx, abi.OffTailReturn, arm64.ZR)
+	notail := c.a.NewLabel()
+	c.a.Load(a64A, a64C, c.enc.LinkFlags)
+	c.movImm(a64D, abi.LinkTail)
+	c.a.Tst(a64A, a64D, true)
+	c.a.BCond(arm64.EQ, notail)
+	c.movImm(a64D, 1)
+	c.a.Store(c.lvr(), c.lvo(abi.OffTailFrame), a64D)
+	c.a.Store(c.lvr(), c.lvo(abi.OffFrameThis), arm64.ZR)
+	c.a.Bind(notail)
+	noargs := c.a.NewLabel()
+	c.movImm(a64D, abi.LinkArgs)
+	c.a.Tst(a64A, a64D, true)
+	c.a.BCond(arm64.EQ, noargs)
+	argc := max(0, n-2)
+	c.movImm(a64A, uint64(argc))
+	c.a.Store(a64Ctx, abi.OffArgc, a64A)
+	for i := 2; i < n; i++ {
+		ga := abi.OffGoArgs + int32(i)*size
+		at := abi.OffArgs + int32(i-2)*size
+		c.a.Load(a64A, a64Ctx, ga+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
+		c.a.Store(a64Ctx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), a64A)
+		c.a.Load(a64A, a64Ctx, ga+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
+		c.a.Store(a64Ctx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), a64A)
+	}
+	c.a.Bind(noargs)
+	if c.enc.LinkIn != 0 {
+		c.a.Load(a64A, a64C, c.enc.LinkIn)
+		c.a.AddImm(a64A, a64A, 1, true)
+		c.a.Store(a64C, c.enc.LinkIn, a64A)
+	}
+	// Write locals[0] (callee) and locals[1] (this) before touching past callRegs.
+	if fn {
+		c.movImm(a64A, c.enc.Object)
+		c.a.Store(a64Locals, c.enc.NumOffset, a64A)
+		c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Store(a64Locals, c.enc.RefOffset, a64A)
+	} else {
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Store(a64Locals, c.enc.NumOffset, a64A)
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.RefOffset)
+		c.a.Store(a64Locals, c.enc.RefOffset, a64A)
+	}
+	if this || n < 2 {
+		c.movImm(a64A, c.enc.Undefined)
+		c.a.Store(a64Locals, vs+c.enc.NumOffset, a64A)
+		c.a.Store(a64Locals, vs+c.enc.RefOffset, arm64.ZR)
+	} else {
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.a.Store(a64Locals, vs+c.enc.NumOffset, a64A)
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+size+c.enc.RefOffset)
+		c.a.Store(a64Locals, vs+c.enc.RefOffset, a64A)
+	}
+	// Copy parameters 2..LinkParams-1 from GoArgs[2..n-1], Undefined past n.
+	const idx, dst, src = arm64.Reg(5), arm64.Reg(6), arm64.Reg(7)
+	c.a.Load(a64B, a64C, c.enc.LinkParams)
+	c.movImm(idx, 2)
+	c.a.AddImm(dst, a64Locals, int64(2*vs), true)
+	if n > 2 {
+		c.a.AddImm(src, a64Ctx, int64(abi.OffGoArgs+2*size), true)
+	}
+	c.movImm(a64D, c.enc.Undefined)
+	loop, undef, next, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(loop)
+	c.a.Cmp(idx, a64B, true)
+	c.a.BCond(arm64.HS, done)
+	if n > 2 {
+		c.a.CmpImm(idx, int64(n), true)
+		c.a.BCond(arm64.HS, undef)
+		c.a.Load(a64A, src, c.enc.NumOffset)
+		c.a.Store(dst, c.enc.NumOffset, a64A)
+		c.a.Load(a64A, src, c.enc.RefOffset)
+		c.a.Store(dst, c.enc.RefOffset, a64A)
+		c.a.AddImm(src, src, int64(size), true)
+		c.a.B(next)
+	}
+	c.a.Bind(undef)
+	c.a.Store(dst, c.enc.NumOffset, a64D)
+	c.a.Store(dst, c.enc.RefOffset, arm64.ZR)
+	c.a.Bind(next)
+	c.a.AddImm(dst, dst, int64(vs), true)
+	c.a.AddImm(idx, idx, 1, true)
+	c.a.B(loop)
+	c.a.Bind(done)
+	c.a.Load(a64A, a64C, c.enc.LinkBody)
 	c.a.Load(a64Depth, a64Ctx, abi.OffSpillTemp)
 	c.a.Br(a64A)
 }

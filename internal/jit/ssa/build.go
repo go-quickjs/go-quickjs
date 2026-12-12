@@ -12523,6 +12523,47 @@ func (b *builder) instruction(blk *Block, pc int) {
 			break
 		}
 		if in.Tail && in.Window {
+			// A non-reentrant built-in intrinsic or leaf (Math.*, String.prototype.charCodeAt,
+			// String.fromCharCode, String.prototype.charAt/slice/substring/substr, RegExp.prototype.test,
+			// Object.prototype.hasOwnProperty.call, etc.) never pushes a JS frame or recurses,
+			// and exits at pc on any guard miss or refusal so Go still performs proper tail call
+			// elimination.
+			if in.Op == ir.Host {
+				if k, ok := b.intrinsic(pc); ok {
+					b.intrinsicCall(blk, pc, k, gd, boxF)
+					break
+				}
+				if b.charCode(pc) {
+					b.charCodeCall(blk, pc, gd, boxF)
+					break
+				}
+				if fn, ok := b.fromCharCode(pc); ok {
+					b.fromCharCodeCall(blk, pc, fn, gd)
+					break
+				}
+				if fn, kind, ok := b.substring(pc); ok && b.goCalls() {
+					b.substringCall(blk, pc, fn, kind, gd)
+					break
+				}
+			}
+			if b.cur == b.root {
+				if calls := b.callsAt(pc); len(calls) == 1 {
+					if c := calls[0]; c.Go == GoCall && !c.New && !c.InstanceOf && !c.TypeOf && c.Argc <= abi.MaxGoArgs-2 && b.goCalls() && !b.fb.Generic(pc) {
+						if lf := b.leafFB(); lf != nil {
+							if fn, ok := lf.Leaf(pc); ok {
+								b.windowLeaf(blk, pc, in, c, fn, gd)
+								break
+							}
+						}
+						if vf, ok := b.fb.(ViaLeafFeedback); ok && c.Method && c.Argc >= 1 {
+							if call, fn, ok := vf.ViaLeaf(pc); ok {
+								b.windowViaLeaf(blk, pc, in, c, call, fn, gd)
+								break
+							}
+						}
+					}
+				}
+			}
 			// Register code's call in tail position: shallow in the stack,
 			// the ordinary call, its result the instruction's register.
 			// Deeper, where the interpreter gives the frame to the callee

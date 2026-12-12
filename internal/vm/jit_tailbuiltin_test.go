@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -93,4 +94,127 @@ root = function (n) { return n + 7 };
 Number.isFinite = function (n) { return n === 3 };
 result.push(glyph(65), method(9), plain(9), leaf(3), run(30));
 result.join('|')`)
+}
+
+// TestJITDeepTailLeafViaGeneric verifies deep (> tailCallDepth) tail calls to
+// non-reentrant built-in leaves/substrings/via-leaves, monomorphic Function.prototype.call
+// targets (t.Via), and megamorphic JS targets (genericWindowTailJump) — including
+// FrameArgs callees, varying parameter counts, guard misses, and both idle and
+// marking collector states.
+func TestJITDeepTailLeafViaGeneric(t *testing.T) {
+	t.Parallel()
+	const src = `"use strict";
+const hasOwn = Object.prototype.hasOwnProperty;
+const re = /^[a-z]+$/;
+
+function tailTest(s) { return re.test(s); }
+function tailCharAt(s, i) { return s.charAt(i); }
+function tailHasOwn(o, k) { return hasOwn.call(o, k); }
+
+function viaTarget(a, b) { return this.v + a * 3 + (b === undefined ? 100 : b); }
+function tailVia(o, a, b) { return viaTarget.call(o, a, b); }
+
+function viaArgsTarget(a) { return this.v + a + arguments.length * 10 + (arguments[1] || 0); }
+function tailViaArgs(o, a, b) { return viaArgsTarget.call(o, a, b); }
+
+class N0 { constructor(v) { this.v = v; } visit() { return this.v; } }
+class N1 { constructor(v) { this.v = v; } visit(a) { return this.v + a; } }
+class N2 { constructor(v) { this.v = v; } visit(a, b) { return this.v + a + b; } }
+class N3 { constructor(v) { this.v = v; } visit(a, b, c) { return this.v + a + b + (c === undefined ? 7 : c); } }
+class N4 { constructor(v) { this.v = v; } visit(a, b, c, d) { return this.v + a + b + (c === undefined ? 11 : c) + (d === undefined ? 13 : d); } }
+class NArgs { constructor(v) { this.v = v; } visit(a) { return this.v + a + arguments.length * 100 + arguments[1]; } }
+class NChain { constructor(v, next) { this.v = v; this.next = next; } visit(a, b) { return this.next.visit(a + this.v, b); } }
+
+function tailGeneric(node, a, b) { return node.visit(a, b); }
+
+function sink(depth, fn, a, b, c) {
+	if (depth > 0) return sink(depth - 1, fn, a, b, c) + 0;
+	return fn(a, b, c);
+}
+
+const obj = { v: 5, a: 1 };
+const nodes = [
+	new N0(1), new N1(2), new N2(3), new N3(4), new N4(5),
+	new NArgs(6), new NChain(7, new N2(8))
+];
+
+function warm(reps) {
+	let sum = 0;
+	for (let i = 0; i < reps; i++) {
+		if (sink(40, tailTest, (i & 1) ? "abc" : "123")) sum += 1;
+		sum += sink(40, tailCharAt, "abcdef", i % 6).charCodeAt(0);
+		if (sink(40, tailHasOwn, obj, (i & 1) ? "a" : "z")) sum += 2;
+		sum += sink(40, tailVia, obj, i & 7, (i & 1) ? undefined : 4);
+		sum += sink(40, tailViaArgs, obj, i & 7, 9);
+		sum += sink(40, tailGeneric, nodes[i % nodes.length], i & 7, 3);
+	}
+	return sum;
+}
+`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			jitDeepTailLeafViaGenericRun(t, src)
+		})
+	}
+}
+
+// jitDeepTailLeafViaGenericRun is TestJITDeepTailLeafViaGeneric's run of
+// src: its answers against the interpreter's, and no exit once warm.
+func jitDeepTailLeafViaGenericRun(t *testing.T, src string) {
+	// Differential check including guard misses and throwing coercions.
+	jitDifferential(t, src+`
+const out = [warm(400), warm(200)];
+try { sink(40, tailTest, { toString() { throw new RangeError("badstr"); } }); } catch (e) { out.push(e.name + ":" + e.message); }
+try { sink(40, tailHasOwn, null, "a"); } catch (e) { out.push(e.name); }
+out.push(sink(40, tailCharAt, "xyz", 99));
+out.push(sink(40, tailGeneric, { visit(a, b) { return a * 10 + b; } }, 4, 5));
+out.join("|");
+`)
+
+	// Verify zero warm host exits on each deep tail-call path (both non-tail sink and tail sink).
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	if _, err := r.Run(compileForTest(t, src+`
+function sinkNoTail(depth, fn, a, b, c) {
+	if (depth > 0) return sinkNoTail(depth - 1, fn, a, b, c) + 0;
+	let r = fn(a, b, c);
+	return r;
+}
+warm(500);
+for (let i = 0; i < 500; i++) {
+	sinkNoTail(40, tailTest, "abc");
+	sinkNoTail(40, tailCharAt, "abcdef", i % 6);
+	sinkNoTail(40, tailHasOwn, obj, "a");
+	sinkNoTail(40, tailVia, obj, i & 7, 4);
+	sinkNoTail(40, tailViaArgs, obj, i & 7, 9);
+	sinkNoTail(40, tailGeneric, nodes[i % nodes.length], i & 7, 3);
+}
+`)); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		code string
+	}{
+		{"tailTest", `for (let i = 0; i < 200; i++) sinkNoTail(40, tailTest, "abc");`},
+		{"tailCharAt", `for (let i = 0; i < 200; i++) sinkNoTail(40, tailCharAt, "abcdef", i % 6);`},
+		{"tailHasOwn", `for (let i = 0; i < 200; i++) sinkNoTail(40, tailHasOwn, obj, "a");`},
+		{"tailVia", `for (let i = 0; i < 200; i++) sinkNoTail(40, tailVia, obj, i & 7, 4);`},
+		{"tailViaArgs", `for (let i = 0; i < 200; i++) sinkNoTail(40, tailViaArgs, obj, i & 7, 9);`},
+		{"tailGeneric", `for (let i = 0; i < 200; i++) sinkNoTail(40, tailGeneric, nodes[i % nodes.length], i & 7, 3);`},
+		{"sinkGenericTail", `warm(200);`},
+	}
+	for _, tc := range cases {
+		before := r.JITStats()
+		if _, err := r.Run(compileForTest(t, tc.code)); err != nil {
+			t.Fatal(err)
+		}
+		after := r.JITStats()
+		if dH, dG := after.Hosts-before.Hosts, after.Guards-before.Guards; dH != 0 || dG != 0 {
+			t.Errorf("%s: warm deep tail calls made %d host exits and %d guard exits, want 0", tc.name, dH, dG)
+		}
+	}
 }

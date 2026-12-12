@@ -2967,6 +2967,14 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			if w.Op() == bytecode.RCallMW && w.X() >= 1 && wb+int(w.A())+2 < len(r.stack) {
 				mcallee, mrecv, mcb = r.stack[wb+int(w.A())], r.stack[wb+int(w.A())+1], r.stack[wb+int(w.A())+2]
 			}
+			var tailCallee, tailRecv Value
+			if regWholeTail(w) && wb+int(w.A()) < len(r.stack) {
+				tailCallee = r.stack[wb+int(w.A())]
+				if w.Op() == bytecode.RCallMWT && wb+int(w.A())+1 < len(r.stack) {
+					tailRecv = r.stack[wb+int(w.A())+1]
+				}
+			}
+			origCL := f.cl
 			called := r.jitRegCallee(c, wb, exitPC)
 			next, ran, err = r.regWhole(f, c, wb, exitPC)
 			if err != nil && mcallee.IsObject() && !e.invalid {
@@ -2974,6 +2982,9 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				// all the same -- a loop whose callback throws at every
 				// call was never made.
 				r.jitRegForEachSeen(f, e, exitPC, mcallee, mrecv, mcb, int(w.X()))
+			}
+			if (err == errTailCall || err == errRegRestart) && ran && !unlearned {
+				r.jitRegTailExitSeen(origCL, c, e, exitPC, tailCallee, tailRecv, called)
 			}
 			if seen.write && err == nil && ran {
 				r.jitRegWriteSeen(f, c, e, exitPC, seen)

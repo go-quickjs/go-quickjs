@@ -8498,12 +8498,21 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	// deep in the stack leave native code, never learned, two thousand
 	// times a run of buble's findScope.
 	for _, t := range v.Calls() {
-		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && t.Via == 0 && t.Pool == 0 && !t.Coerce && t.Entry != 0 && (!t.FrameArgs || window) && !t.Function &&
+		if t.Go == 0 && !t.Literal && !t.Push && !t.Pop && !t.Alloc && !t.Receiver && (t.Via == 0 || window && len(args) >= 2 && !thisUndef) && t.Pool == 0 && !t.Coerce && t.Entry != 0 && (!t.FrameArgs || window) && !t.Function &&
 			(t.Window != 0) == window && (!window || !t.ArrowThis && t.Global == 0 && t.Table == 0 && !t.Forward && !t.Super) {
 			sites = append(sites, t)
 		}
 	}
-	if len(sites) == 0 {
+	var gen *ssa.CallSite
+	if window && c.enc.ValueSize == 16 && c.enc.HintSlotSize == 32 && c.enc.LinkBody != 0 && c.enc.LinkFrame != 0 && c.enc.LinkParams != 0 && c.enc.LinkFlags != 0 {
+		for _, t := range v.Calls() {
+			if t.Generic && t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && t.Via == 0 && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
+				gen = t
+				break
+			}
+		}
+	}
+	if len(sites) == 0 && gen == nil {
 		c.a.Jmp(stub)
 		return
 	}
@@ -8516,8 +8525,28 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	for _, t := range sites {
 		next := c.a.NewLabel()
 		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
+		if t.Via != 0 {
+			c.cmpWord(scratchC, uint64(t.Via))
+			c.a.Jcc(amd64.CondNE, next)
+			gFn := abi.OffGoArgs + size
+			c.a.Load(scratchA, regCtx, gFn+c.enc.NumOffset)
+			c.cmpWord(scratchA, c.enc.Object)
+			c.a.Jcc(amd64.CondNE, next)
+			c.a.Load(scratchC, regCtx, gFn+c.enc.RefOffset)
+		}
 		if t.ByCode != 0 {
-			c.byCode(t, next)
+			if t.Via != 0 {
+				byMiss, byHit := c.a.NewLabel(), c.a.NewLabel()
+				c.byCode(t, byMiss)
+				c.a.Jmp(byHit)
+				c.a.Bind(byMiss)
+				c.movImm(scratchA, uint64(t.Via))
+				c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), scratchA)
+				c.a.Jmp(next)
+				c.a.Bind(byHit)
+			} else {
+				c.byCode(t, next)
+			}
 		} else {
 			c.cmpWord(scratchC, uint64(t.Callee))
 			c.a.Jcc(amd64.CondNE, next)
@@ -8528,6 +8557,9 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 			c.tailJump(t, len(args), this != nil, guard)
 		}
 		c.a.Bind(next)
+	}
+	if gen != nil {
+		c.genericWindowTailJump(gen, len(args), fnDirect, thisUndef, stub)
 	}
 	c.a.Jmp(stub)
 }
@@ -8717,11 +8749,17 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	// may be in.
 	c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelDepth))
 	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
+	via := t.Via != 0
 	// The window's function, where fn: the callee, which the call's
 	// checks keep in the level's header (CallCallee).
-	writeFn := fn && t.Params > 0 && t.LocalCount > 0
+	writeFn := !via && fn && t.Params > 0 && t.LocalCount > 0
 	rest := c.a.NewLabel()
-	if c.enc.CallGo != 0 {
+	if via {
+		// A call through Function.prototype.call in tail position: only in a
+		// native callee's frame (bit 0 clear); a Go-entered root falls back to Go.
+		c.a.TestImm(scratchA, 1, false)
+		guard.jump(amd64.CondNE)
+	} else if c.enc.CallGo != 0 {
 		callee := c.a.NewLabel()
 		// scratchA holds LevelDepth from above: bit 0 clear for a native callee.
 		c.a.TestImm(scratchA, 1, false)
@@ -8773,13 +8811,18 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	// as a native call writes them (windowSetup): the rest of its bindings
 	// its tail entry makes, as its call entry does, and its temporaries it
 	// writes before it reads them.
+	shift := 0
+	if via {
+		shift = 1
+	}
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {
 		at := int32(i) * vs
+		src := i + shift
 		switch {
-		case i == 0 && fn:
+		case i == 0 && writeFn:
 			// Its function, written above.
-		case i < n && !(i == 1 && this):
-			g := abi.OffGoArgs + int32(i)*size
+		case src < n && !(i == 1 && this && !via):
+			g := abi.OffGoArgs + int32(src)*size
 			c.a.Load(scratchA, regCtx, g+c.enc.NumOffset)
 			c.a.Store(regLocals, at+c.enc.NumOffset, scratchA)
 			c.a.Load(scratchA, regCtx, g+c.enc.RefOffset)
@@ -8799,6 +8842,9 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	c.storeImm(regCtx, abi.OffTailReturn, 0, scratchA)
 	if t.Tail {
 		c.storeImm(c.lvr(), c.lvo(abi.OffTailFrame), b2u(t.TailFrame), scratchA)
+		if via {
+			c.storeImm(c.lvr(), c.lvo(abi.OffFrameThis), 0, scratchA)
+		}
 	}
 	if t.FrameArgs {
 		// A callee that keeps its arguments (ssa.CallSite's FrameArgs):
@@ -8808,10 +8854,12 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 		// pointer shaded there while the collector marks. Left to Go, a
 		// render's every createElement in tail position deep in the stack
 		// had left native code at its call.
-		c.storeImm(regCtx, abi.OffArgc, uint64(n-2), scratchA)
-		for i := 2; i < n; i++ {
+		first := 2 + shift
+		argc := max(0, n-first)
+		c.storeImm(regCtx, abi.OffArgc, uint64(argc), scratchA)
+		for i := first; i < n; i++ {
 			g := abi.OffGoArgs + int32(i)*size
-			at := abi.OffArgs + int32(i-2)*size
+			at := abi.OffArgs + int32(i-first)*size
 			c.a.Load(scratchA, regCtx, g+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
 			c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), scratchA)
 			c.a.Load(scratchA, regCtx, g+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
@@ -8828,6 +8876,152 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	// The callee's depth, the frame's, past the last exit (regDepth).
 	c.a.Load(regDepth, regCtx, abi.OffSpillTemp)
 	c.a.JmpMem(scratchA, c.enc.LinkBody)
+}
+
+// genericWindowTailJump jumps to a generic register callee's TailEntry in place
+// from a native callee's frame at a deep call in tail position, looking up its
+// link via the hint table as genericCheck does. Falls back to stub if the
+// caller is a Go-entered root, the callee has no TailEntry, or its flags forbid
+// an in-place generic tail jump.
+func (c *compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this bool, stub amd64.Label) {
+	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
+	c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.TestImm(scratchA, 1, false)
+	c.a.Jcc(amd64.CondNE, stub)
+	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
+	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
+	c.objectData(scratchB, scratchC, scratchC, c.enc.FuncData, guardLabel(c, stub))
+	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, stub)
+	c.a.Load(scratchA, scratchB, c.enc.ClosureCode)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, stub)
+	c.a.Load(scratchC, scratchA, c.enc.CodeEnv)
+	c.cmpWord(scratchC, uint64(g.GenericEnv))
+	c.a.Jcc(amd64.CondNE, stub)
+	c.a.Load(scratchC, scratchB, c.enc.ClosureRealm)
+	c.cmpWord(scratchC, uint64(g.GenericRealm))
+	c.a.Jcc(amd64.CondNE, stub)
+	c.a.LoadU32(scratchA, scratchA, c.enc.ClosureHint)
+	c.a.Load(scratchC, regCtx, abi.OffHints)
+	c.a.Load(scratchC, scratchC, abi.OffHintLen)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+	c.a.Jcc(amd64.CondAE, stub)
+	c.a.ShiftImm(amd64.Shl, scratchA, 5, true)
+	c.a.Load(scratchC, regCtx, abi.OffHints)
+	c.a.Load(scratchC, scratchC, abi.OffHintSlots)
+	c.a.Op(amd64.Add, scratchC, scratchA, true)
+	c.a.Load(scratchA, scratchB, c.enc.ClosureFn)
+	c.a.CmpMem(scratchA, scratchC, c.enc.HintSlotFn, true)
+	c.a.Jcc(amd64.CondNE, stub)
+	c.a.Load(scratchC, scratchC, c.enc.HintSlotLink)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, stub)
+	c.a.Load(scratchA, scratchC, c.enc.LinkBody)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, stub)
+	const forbid = abi.LinkNotGeneric | abi.LinkArrow
+	c.a.Load(scratchA, scratchC, c.enc.LinkFlags)
+	c.a.TestImm(scratchA, forbid, false)
+	c.a.Jcc(amd64.CondNE, stub)
+	if !this && n >= 2 {
+		noCoerce := c.a.NewLabel()
+		c.a.TestImm(scratchA, abi.LinkCoerce, false)
+		c.a.Jcc(amd64.CondE, noCoerce)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.cmpWord(scratchA, c.enc.Object)
+		c.a.Jcc(amd64.CondNE, stub)
+		c.a.Bind(noCoerce)
+	} else {
+		c.a.TestImm(scratchA, abi.LinkCoerce, false)
+		c.a.Jcc(amd64.CondNE, stub)
+	}
+	c.baseIndex(scratchA)
+	c.a.AddMem(scratchA, scratchC, c.enc.LinkFrame)
+	c.a.CmpMem(scratchA, regCtx, abi.OffStackEnd, true)
+	c.a.Jcc(amd64.CondA, stub)
+	// Point of no return: commit closure, link, tail flags, args, and window registers.
+	c.a.Store(regCtx, abi.OffCallClosure, scratchB)
+	c.a.Store(regCtx, abi.OffCallLink, scratchC)
+	c.storeImm(regCtx, abi.OffTailReturn, 0, scratchA)
+	notail := c.a.NewLabel()
+	c.a.Load(scratchA, scratchC, c.enc.LinkFlags)
+	c.a.TestImm(scratchA, abi.LinkTail, false)
+	c.a.Jcc(amd64.CondE, notail)
+	c.storeImm(c.lvr(), c.lvo(abi.OffTailFrame), 1, scratchA)
+	c.storeImm(c.lvr(), c.lvo(abi.OffFrameThis), 0, scratchA)
+	c.a.Bind(notail)
+	noargs := c.a.NewLabel()
+	c.a.Load(scratchA, scratchC, c.enc.LinkFlags)
+	c.a.TestImm(scratchA, abi.LinkArgs, false)
+	c.a.Jcc(amd64.CondE, noargs)
+	argc := max(0, n-2)
+	c.storeImm(regCtx, abi.OffArgc, uint64(argc), scratchA)
+	for i := 2; i < n; i++ {
+		ga := abi.OffGoArgs + int32(i)*size
+		at := abi.OffArgs + int32(i-2)*size
+		c.a.Load(scratchA, regCtx, ga+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
+		c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), scratchA)
+		c.a.Load(scratchA, regCtx, ga+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
+		c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), scratchA)
+	}
+	c.a.Bind(noargs)
+	if c.enc.LinkIn != 0 {
+		c.a.IncMem(scratchC, c.enc.LinkIn)
+	}
+	// Write locals[0] (callee) and locals[1] (this) before touching past callRegs.
+	if fn {
+		c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
+		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Store(regLocals, c.enc.RefOffset, scratchA)
+	} else {
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Store(regLocals, c.enc.NumOffset, scratchA)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.RefOffset)
+		c.a.Store(regLocals, c.enc.RefOffset, scratchA)
+	}
+	if this || n < 2 {
+		c.storeImm(regLocals, vs+c.enc.NumOffset, c.enc.Undefined, scratchA)
+		c.storeImm(regLocals, vs+c.enc.RefOffset, 0, scratchA)
+	} else {
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.a.Store(regLocals, vs+c.enc.NumOffset, scratchA)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.RefOffset)
+		c.a.Store(regLocals, vs+c.enc.RefOffset, scratchA)
+	}
+	// Copy parameters 2..LinkParams-1 from GoArgs[2..n-1], Undefined past n.
+	const idx, dst, src = amd64.R8, amd64.R9, amd64.R10
+	c.a.Load(scratchB, scratchC, c.enc.LinkParams)
+	c.movImm(idx, 2)
+	c.a.Lea(dst, regLocals, 2*vs)
+	if n > 2 {
+		c.a.Lea(src, regCtx, abi.OffGoArgs+2*size)
+	}
+	loop, undef, next, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(loop)
+	c.a.Op(amd64.Cmp, idx, scratchB, true)
+	c.a.Jcc(amd64.CondAE, done)
+	if n > 2 {
+		c.a.OpImm(amd64.Cmp, idx, int32(n), true)
+		c.a.Jcc(amd64.CondAE, undef)
+		c.a.Load(scratchA, src, c.enc.NumOffset)
+		c.a.Store(dst, c.enc.NumOffset, scratchA)
+		c.a.Load(scratchA, src, c.enc.RefOffset)
+		c.a.Store(dst, c.enc.RefOffset, scratchA)
+		c.a.OpImm(amd64.Add, src, size, true)
+		c.a.Jmp(next)
+	}
+	c.a.Bind(undef)
+	c.storeImm(dst, c.enc.NumOffset, c.enc.Undefined, scratchA)
+	c.storeImm(dst, c.enc.RefOffset, 0, scratchA)
+	c.a.Bind(next)
+	c.a.OpImm(amd64.Add, dst, vs, true)
+	c.a.OpImm(amd64.Add, idx, 1, true)
+	c.a.Jmp(loop)
+	c.a.Bind(done)
+	c.a.Load(regDepth, regCtx, abi.OffSpillTemp)
+	c.a.JmpMem(scratchC, c.enc.LinkBody)
 }
 
 // entryPoll is register code's poll at its start (ssa.OpPoll), as a

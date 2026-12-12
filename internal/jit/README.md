@@ -333,11 +333,22 @@ given all of them and their count in the context, now its own, as a native
 call gives them (`abi.Context`'s `Args`), copied from the operands staged
 past its function and receiver: left to the interpreter, a React render's
 `createElement` called in tail position deep in the stack had left native
-code at its every call, 4,492 times a render. Not a stack code callee that
-keeps its arguments, an arrow reading its this, a sloppy one
-given the global object, a generic call's, nor, in the stack form's code, a
-call in a frame Go entered (its context not `LiveCall`), which the
-interpreter gives up. Register code's call in a frame Go entered -- the
+code at its every call, 4,492 times a render. A call there through
+`Function.prototype.call` of a function the site learned (`ssa.CallSite`'s
+`Via`) jumps to that function's code too, its window one register on --
+`f.call(x, ...)`'s function given up, `x` its receiver -- and a site that
+learned no target jumps through the callee's link as a generic call finds
+it (`genericWindowTailJump`): the hint table's link, to its tail entry
+(`LinkBody`), where the link allows a generic call and no arrow's this, and
+Go's way otherwise. A call there of a built-in native code answers itself
+-- an intrinsic, `charCodeAt`, `fromCharCode`, a substring's, a leaf's or a
+via-leaf's -- is made as an ordinary call, at any depth, its result
+returned: it runs no script and makes no frame, so the code keeps none the
+interpreter would give up, and a guard's failure or a refusal leaves at
+the call for the interpreter's tail call. Not a stack code callee that
+keeps its arguments, an arrow reading its this, a sloppy one given the
+global object, nor, in the stack form's code, a call in a frame Go
+entered (its context not `LiveCall`), which the interpreter gives up. Register code's call in a frame Go entered -- the
 VM's frame, which names its function, receiver and code for Go at every
 call of Go the code makes, at its exits and in a stack trace -- makes one
 call of Go first, past the room's check (`ssa.GoTailTo`, the VM's

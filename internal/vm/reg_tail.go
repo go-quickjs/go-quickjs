@@ -124,6 +124,7 @@ func (r *Runtime) regTailEntryEnd(v Value, err error, saved int) (Value, error) 
 func (r *Runtime) regTailCallW(f *frame, c *regCode, pc int, w bytecode.RInstr, wb int) (error, bool) {
 	f.pc = uint32(pc) + 1
 	cc := f.cl.closureCode
+	r.regTailRecordCall(f.cl, c, w, wb)
 	if r.regTailInPlace(f, c, w, wb) {
 		r.regTickTail(cc)
 		return errRegRestart, true
@@ -133,6 +134,78 @@ func (r *Runtime) regTailCallW(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 		return errTailCall, true
 	}
 	return nil, false
+}
+
+// regTailRecordCall records the callee of a deep tail call into cl's call-site
+// cache, matching what regCallSlow records for shallow calls so the JIT sees
+// built-in leaves, intrinsics, Function.prototype.call targets, and JS callees
+// even for functions only ever reached past tailCallDepth. Only the JIT reads
+// what it records -- a call in tail position that deep is made in place
+// (regTailInPlace), past the site's cache -- so a build without it records
+// nothing.
+func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, wb int) {
+	if !jitBuilt || c.typed || c.rc.CallSites == 0 || uint(w.C()) >= uint(c.rc.CallSites) {
+		return
+	}
+	base := wb + int(w.A())
+	if base >= len(r.stack) {
+		return
+	}
+	callee := r.stack[base]
+	if !callee.IsObject() {
+		return
+	}
+	o := callee.Object()
+	if cl.regCalls == nil {
+		r.regCallsMake(cl, c)
+	}
+	if !cl.regCallsHeld {
+		r.regCallsHold(cl.closureCode)
+	}
+	e := &cl.regCalls[w.C()]
+	if w.Op().MethodCall() && o == r.callFn {
+		if int(w.X()) < 1 || base+1 >= len(r.stack) || !r.stack[base+1].IsObject() {
+			return
+		}
+		ro := r.stack[base+1].Object()
+		if e.callee == ro && e.kind&regCallThrough != 0 {
+			return
+		}
+		rfd := ro.fn()
+		switch {
+		case rfd == nil || rfd.bound:
+			return
+		case rfd.native != nil:
+			if (rfd.realm == nil || rfd.realm == r.Realm) && ro != r.callFn {
+				*e = regCallCache{callee: ro, kind: regCallNative | regCallThrough}
+			}
+		case rfd.closure != nil && !r.nodeQuirks:
+			rcl, rrc, kind, this, enter := r.regCallKind(rfd, true, c)
+			if enter && kind != 0 && !regTypedCross(rrc, c) {
+				e.callee, e.cl, e.rc, e.this, e.kind = ro, rcl, rrc, this, kind|regCallThrough
+			}
+		}
+		return
+	}
+	if e.callee == o && e.kind != 0 {
+		return
+	}
+	fd := o.fn()
+	if fd == nil || fd.bound {
+		return
+	}
+	if fd.closure != nil {
+		tcl, trc, kind, this, _ := r.regCallKind(fd, w.Op().MethodCall(), c)
+		if kind != 0 {
+			regCacheCallee(e, o, tcl, trc, this, kind, c)
+		}
+		return
+	}
+	if fd.native != nil && (fd.realm == nil || fd.realm == r.Realm) && o != r.callFn {
+		// As regCallSlow caches a built-in, Function.prototype.call
+		// itself never one: its site's calls are regCallThrough's.
+		*e = regCallCache{callee: o, kind: regCallNative}
+	}
 }
 
 // regCallWEnd is regCallW's end of a frame nf, of kind kind, that ended
