@@ -180,6 +180,16 @@ type core struct {
 	// saves; recAt, by value ID, the start and end of a call's in it.
 	recSlots []int32
 	recAt    []int32
+	// savers are allocate's calls and values that go live that save what
+	// lives across them (saveAt) and lay their records (layRecords), in
+	// their order: computeEntryClear's walk of what they write.
+	savers []*ssa.Value
+	// ivs are allocate's intervals, by value ID: of a value with a
+	// location, its own (computeEntryClear's walk of the spilled values).
+	ivs []interval
+	// spillAt is 1 plus spillBase, once the registers' homes are laid
+	// (layRegHomes), or 0.
+	spillAt int
 	// sizing is set while the coloring sizes a call's records
 	// (callRecordsOf): nothing is added to what the descriptions share.
 	sizing bool
@@ -1852,6 +1862,7 @@ func (c *core) allocate() error {
 	need := func(v *ssa.Value) bool { return hasResult(v) && !c.isLazy(v) }
 	rec := c.useRecs(nv)
 	iv := c.intervalList(nv)
+	c.ivs = iv
 	count, most := 0, 0
 	inOrder := c.bools(nb)
 	wantHome := c.f.ParamsHome && c.f.Kinds == nil && !c.f.GenEntry && c.f.Params > 2
@@ -3546,6 +3557,7 @@ func (c *core) allocate() error {
 				home, c.saveAt = c.int32s(nv), c.ints(2*nv)
 			}
 			c.saveAt[2*v.ID] = len(c.saves)
+			c.savers = c.appendValue(c.savers, v)
 			p := pos[v.ID]
 			// A value that goes live (goesLive) saves too what ends at it:
 			// what its state reads, which its refusal's exit reads after Go
@@ -4780,18 +4792,21 @@ func (c *core) layRegHomes(h regHomesFound) {
 	f := c.f
 	c.regHomes, c.nRegHomes, c.homeEvery, c.homeMark = nil, 0, nil, nil
 	c.homesKept, c.entryHomesKept = nil, nil
+	end := c.valuesEnd()
+	c.spillAt = end + 1
 	homes := h.homes
 	if homes == nil {
 		return
 	}
 	for i := f.Params; i < f.FrameLocals; i++ {
 		if homes[i] == 0 {
-			homes[i] = int32(c.valuesEnd() + c.nRegHomes)
+			homes[i] = int32(end + c.nRegHomes)
 			c.nRegHomes++
 		} else {
 			homes[i] = -1
 		}
 	}
+	c.spillAt = end + c.nRegHomes + 1
 	if c.nRegHomes != 0 {
 		c.regHomes = homes
 		c.homeEvery, c.homeMark = h.every, c.bools(f.FrameLocals)
@@ -5901,29 +5916,43 @@ func (c *core) computeEntryClear(entryMulti bool) {
 		}
 		flags[slot] = fl
 	}
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if !c.isLazy(v) {
-				if l, ok := c.loc(v); ok && l.spill >= 0 {
-					flt := isFloat(v)
-					if v.Op == ssa.OpPhi {
-						for _, p := range b.Preds {
-							note(l.spill, p, flt)
-						}
-					} else {
-						note(l.spill, b, flt)
-					}
-				}
+	// The values in a spill slot, found by their locations, by ID, not
+	// by a walk of every value, which reads each (loc's: a split value's
+	// is its register); then the saves and the records, which only the
+	// values that save across them have (savers): what each writes is
+	// noted, in no order of blocks, which note's flags have none of.
+	nf := min(f.NumValues(), len(c.locs), len(c.ivs))
+	for id, has := range c.hasLoc[:nf] {
+		if !has {
+			continue
+		}
+		l := c.locs[id]
+		if l.spill < 0 || l.reg >= 0 && !c.exitView {
+			continue
+		}
+		v := c.ivs[id].v
+		if v == nil || c.isLazy(v) {
+			continue
+		}
+		b, flt := v.Block, isFloat(v)
+		if v.Op == ssa.OpPhi {
+			for _, p := range b.Preds {
+				note(l.spill, p, flt)
 			}
-			for _, sv := range c.savesOf(v) {
-				if sv.frame == 0 {
-					note(sv.slot, b, sv.float)
-				}
+		} else {
+			note(l.spill, b, flt)
+		}
+	}
+	for _, v := range c.savers {
+		b := v.Block
+		for _, sv := range c.savesOf(v) {
+			if sv.frame == 0 {
+				note(sv.slot, b, sv.float)
 			}
-			for _, rs := range c.recordSlotsOf(v) {
-				if rs >= 0 {
-					note(int(rs), b, false)
-				}
+		}
+		for _, rs := range c.recordSlotsOf(v) {
+			if rs >= 0 {
+				note(int(rs), b, false)
 			}
 		}
 	}
@@ -5940,8 +5969,15 @@ func (c *core) computeEntryClear(entryMulti bool) {
 }
 
 // spillBase is where the frame's spill slots begin, in slots past its
-// operands' first: past its values and its registers' homes.
-func (c *core) spillBase() int { return c.valuesEnd() + c.nRegHomes }
+// operands' first: past its values and its registers' homes -- laid with
+// the homes (layRegHomes), where the code's every spill slot's address
+// reads it.
+func (c *core) spillBase() int {
+	if c.spillAt != 0 {
+		return c.spillAt - 1
+	}
+	return c.valuesEnd() + c.nRegHomes
+}
 
 // lvo is the displacement, from the level's base register (each backend's
 // lvr), of a word of the level's own at off, as abi.Context lays it out --
