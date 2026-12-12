@@ -33,11 +33,32 @@ import (
 // as its work. None of these calls is one the JIT learns a native form of at
 // its call of Go (jitRegCallSeen): push of one value and pop, Math.random and
 // the searches are not taken here.
+// jitSetPlain makes a property's write (abi.GoCallSet) without a frame
+// (jitPlainWrite) directly for jitSetGo and jitGoCallPlain.
+func (r *Runtime) jitSetPlain(ctx *abi.Context, st *abi.GoCallState) bool {
+	obj := jitGoArg(ctx, 0)
+	if !obj.IsObject() && r.jitTest.noViewRead == nil {
+		return false
+	}
+	s, idx := r.jit, int(jitLevelOf(ctx).Index())
+	if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+		return false
+	}
+	cl, rin, reg := r.jitRegPlainSet(ctx, idx, st)
+	if !reg || cl == nil || rin.Op != bytecode.OpSetProp || !r.jitPlainWrite(cl, rin, obj, jitGoArg(ctx, 1)) {
+		return false
+	}
+	s.plainWrites++
+	*jitGoKept(ctx) = Undefined
+	return true
+}
+
 func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	// Asked first, of the operation's kind and its function's identity
 	// alone: most calls of Go are of none of these, which jitGoCall makes.
 	switch ctx.GoOp >> abi.GoOpKindShift & 0xff {
 	case abi.GoCallSet:
+		return r.jitSetPlain(ctx, jitGoCallState(ctx))
 	case abi.GoCallGet:
 		// A non-inlined megamorphic read's miss (jitMegaMissMade) reads its
 		// operands alone; an inlined callee's read uses jitPlainRead below.
@@ -80,23 +101,6 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	}
 	var v Value
 	switch in.Op {
-	case bytecode.OpSetProp:
-		if !jitGoArg(ctx, 0).IsObject() && r.jitTest.noViewRead == nil {
-			return false
-		}
-		// The instruction's names and caches are its code's closure's: the
-		// run's frame's, a native callee's own, or an inlined callee's.
-		s, idx := r.jit, int(jitLevelOf(ctx).Index())
-		if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
-			return false
-		}
-		// Register code's: its set_prop's site and name, at its register pc.
-		cl, rin, reg := r.jitRegPlainSet(ctx, idx)
-		if !reg || cl == nil || rin.Op != bytecode.OpSetProp || !r.jitPlainWrite(cl, rin, jitGoArg(ctx, 0), jitGoArg(ctx, 1)) {
-			return false
-		}
-		s.plainWrites++
-		v = Undefined
 	case bytecode.OpGetProp:
 		// An inlined callee's read, as its write above: its get_prop's
 		// site and name.
@@ -104,7 +108,7 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 		if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 			return false
 		}
-		cl, rin, reg := r.jitRegPlainSet(ctx, idx)
+		cl, rin, reg := r.jitRegPlainSet(ctx, idx, jitGoCallState(ctx))
 		if !reg || cl == nil || rin.Op != bytecode.OpGetProp {
 			return false
 		}

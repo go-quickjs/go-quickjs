@@ -224,7 +224,7 @@ func (r *Runtime) jitRegRunCallee(ctx *abi.Context) bool {
 // or the read, its site's name and its cache, of the register instruction
 // at its register pc, an inlined callee's its own; a nil closure where it
 // is none.
-func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr, bool) {
+func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int, st *abi.GoCallState) (*closure, jitInstr, bool) {
 	s := r.jit
 	live := jitLevelOf(ctx).Live()
 	if live == 0 {
@@ -237,22 +237,26 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 	var cl *closure
 	var c *regCode
 	var owner *jitRegEntry
-	st := jitGoCallState(ctx)
-	if live == 0 && ctx.Native == 0 &&
-		s.regRuns[idx].win != 0 && uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win {
-		run := &s.regRuns[idx]
-		cl, c, owner = run.f.cl, run.c, run.e
-	} else if live == 0 && r.jitRunOwnTop(ctx, idx) {
+	if live == 0 && (ctx.Native == 0 && s.regRuns[idx].win != 0 && uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win ||
+		(ctx.Native != 0 || s.regRuns[idx].win == 0) && r.jitRunOwnTop(ctx, idx)) {
 		run := &s.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else {
 		// A native callee's: its view's, or the run's context, which holds
 		// the top level's window at a call of Go made with no view, its
 		// closure in the level's header (jitCtxClosure).
-		if jitHeaderReadHook == nil && jitLevelOf(ctx).Code()&abi.CodeKept == 0 && st != nil && st.Frame != nil && jitLevelOf(ctx).Stack() != nil {
-			if slot := st.Frame.Header[abi.LevelClosure]; slot >= 0 {
-				if si, ok := r.jitStackIndex(uintptr(jitLevelOf(ctx).Stack())); ok && si+int(slot) < len(r.stack) {
-					cl = (*closure)(r.stack[si+int(slot)].ref)
+		if jitHeaderReadHook == nil && jitLevelOf(ctx).Code()&abi.CodeKept == 0 && st != nil && st.Frame != nil {
+			if sp := uintptr(jitLevelOf(ctx).Stack()); sp != 0 {
+				if slot := st.Frame.Header[abi.LevelClosure]; slot >= 0 && len(r.stack) != 0 {
+					base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
+					const vs = unsafe.Sizeof(Value{})
+					if sp >= base {
+						if off := sp - base; off < uintptr(len(r.stack))*vs && off&(vs-1) == 0 {
+							if si := int(off/vs) + int(slot); si < len(r.stack) {
+								cl = (*closure)(r.stack[si].ref)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -261,8 +265,10 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr,
 		}
 		if cl != nil {
 			c = cl.reg
-			if cc := cl.closureCode; cc != nil {
-				owner = cc.jitReg
+			if (st != nil && st.Inline != 0) || r.jitTest.noViewRead != nil {
+				if cc := cl.closureCode; cc != nil {
+					owner = cc.jitReg
+				}
 			}
 		}
 		if h := r.jitTest.noViewRead; h != nil && live == 0 {

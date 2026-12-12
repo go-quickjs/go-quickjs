@@ -161,6 +161,9 @@ func jitMathGo(ctx *abi.Context, x float64, fn uint64) float64 {
 func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 	r := (*Runtime)(ctx.Host)
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
+	if st.SetsPC {
+		ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
+	}
 	// No view of the level that called: the operation reads its operands
 	// and writes its answer in the run's context, which holds the top
 	// level's words as it left; what reads the level takes its view
@@ -168,7 +171,7 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 	// (jitGoCall, jitCompareResumed), the take of the levels the
 	// handlers' bridge entered (jitStubRare).
 	r.jit.goStub++
-	return r, st.SetsPC || r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0
+	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0
 }
 
 // jitStubDone is where a routine's call goes on: back, its status cleared,
@@ -374,8 +377,11 @@ func jitSetGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
+	if r.jitSetPlain(ctx, st) {
+		return jitStubDone(ctx, st, back, true)
+	}
 	made := r.jit.viewsMade
-	return jitStubDoneViews(ctx, st, back, made, r.jitGoCallPlain(ctx) || r.jitGoCall(ctx))
+	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
 }
 
 func jitForOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -383,8 +389,11 @@ func jitForOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
+	if r.jitForOfPlain(ctx) {
+		return jitStubDone(ctx, st, back, true)
+	}
 	made := r.jit.viewsMade
-	return jitStubDoneViews(ctx, st, back, made, r.jitForOfPlain(ctx) || r.jitGoCall(ctx))
+	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
 }
 
 func jitRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -392,8 +401,11 @@ func jitRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
+	if r.jitRestPlain(ctx) {
+		return jitStubDone(ctx, st, back, true)
+	}
 	made := r.jit.viewsMade
-	return jitStubDoneViews(ctx, st, back, made, r.jitRestPlain(ctx) || r.jitGoCall(ctx))
+	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
 }
 
 func jitStepGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -401,8 +413,11 @@ func jitStepGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
+	if r.jitStepPlain(ctx) {
+		return jitStubDone(ctx, st, back, true)
+	}
 	made := r.jit.viewsMade
-	return jitStubDoneViews(ctx, st, back, made, r.jitStepPlain(ctx) || r.jitGoCall(ctx))
+	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
 }
 
 func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -410,8 +425,11 @@ func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
+	if r.jitForInPlain(ctx) {
+		return jitStubDone(ctx, st, back, true)
+	}
 	made := r.jit.viewsMade
-	return jitStubDoneViews(ctx, st, back, made, r.jitForInPlain(ctx) || r.jitGoCall(ctx))
+	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
 }
 
 // jitCompareGo is a branch's comparison Go makes whole (abi.GoCallCompare,
@@ -430,8 +448,11 @@ func jitCompareGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
+	if r.jitGoComparePlain(ctx) {
+		return jitStubDone(ctx, st, back, true)
+	}
 	made := r.jit.viewsMade
-	return jitStubDoneViews(ctx, st, back, made, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
+	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
 }
 
 // jitCompareOp is the comparison of ir's operator op that a branch Go
