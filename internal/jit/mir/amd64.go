@@ -9607,6 +9607,10 @@ func (c *compiler) codeIs(p amd64.Reg, t *ssa.CallSite, fail guardTo) {
 func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 	c.storeImm(regCtx, abi.OffGoOp, op, scratchA)
 	c.storeImm(regCtx, abi.OffGoKeep, c.keepSlot(keep), scratchA)
+	// No description (jit.ExpandGoCall takes GoOp and GoKeep as they are):
+	// the run's context is every level's, and a description another
+	// level's call of Go left there would be taken for this call's.
+	c.a.StoreImm(regCtx, abi.OffGoState, 0)
 	for _, sv := range c.savesOf(v) {
 		if sv.float {
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))

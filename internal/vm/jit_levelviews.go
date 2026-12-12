@@ -697,6 +697,11 @@ func jitViewBack(v *abi.Context) {
 		return
 	}
 	run.GoStatus, run.GoSite, run.GoResume, run.GoLast = v.GoStatus, v.GoSite, v.GoResume, v.GoLast
+	// And the call's description, which Go took from the view
+	// (jit.ExpandGoCall, GoState cleared): left in the run's context, which
+	// every level of the run shares, the next call of Go there that writes
+	// none of its own (mir's callGo) took it for its own.
+	run.GoState = v.GoState
 	// And the operands, where some calls give their answer (a keyed
 	// store's test of its key, jitKeyFill, among them): native code reads
 	// it there on.

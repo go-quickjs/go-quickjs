@@ -11641,6 +11641,8 @@ func (c *a64Compiler) callGo(v *ssa.Value, op uint64, keep int) {
 	c.a.Store(a64Ctx, abi.OffGoOp, a64A)
 	c.movImm(a64A, c.keepSlot(keep))
 	c.a.Store(a64Ctx, abi.OffGoKeep, a64A)
+	// As amd64's: no description, none another level left taken for it.
+	c.a.Store(a64Ctx, abi.OffGoState, arm64.ZR)
 	for _, sv := range c.savesOf(v) {
 		if sv.float {
 			c.spillStoreF(sv.slot, arm64.FReg(sv.reg))
