@@ -2948,10 +2948,17 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	run.f.pc = uint32(rpc) + 1
 	r.jitRegConstructs(&n.l, caller, at)
 	depthBefore := r.frameDepth
-	lazy := idx - root - 1
-	if lazy != 0 {
-		r.jitFrameBlocks(depthBefore + lazy)
-		r.frameDepth = depthBefore + lazy
+	// The levels between the run's and this one, put off, and the frames
+	// they make: each level's, and those of the inlined frames its call is
+	// made from -- this level's depth (abi.LevelDepth) past the run's,
+	// less its own frame and a built-in loop's below it.
+	lazy, frames := idx-root-1, idx-root-1
+	if d := r.jitHeaderWord(s.ssaCtxs[idx], abi.LevelDepth); d != 0 {
+		frames = int(d>>1) - depthBefore - 1 - int(s.jitInLoopBelow(idx))
+	}
+	if frames != 0 {
+		r.jitFrameBlocks(depthBefore + frames)
+		r.frameDepth = depthBefore + frames
 	}
 	// A loop's callback calling Go, its caller the run's frame or a
 	// level whose frame is put off: the built-in's frame below its own,
@@ -2963,13 +2970,16 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 		r.jitRegPushLoopFrame(r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop), Undefined)
 	}
 	f := r.jitRegPushLevel(&n.l, 0)
-	if lazy != 0 {
+	if frames != 0 {
+		// Put off: the levels' frames and those of the inlined frames
+		// their calls are made from -- the run's own call's among them,
+		// with no level past it but this one's (jitRegMakeLazy).
 		s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, realm: r.Realm})
-		r.jitLazyTop = depthBefore + lazy
+		r.jitLazyTop = depthBefore + frames
 		s.lazyCalls++
 		s.regLazyLevelsPut += uint64(lazy)
 	}
-	n.f, n.root, n.depthBefore, n.lazy = f, root, depthBefore, lazy
+	n.f, n.root, n.depthBefore, n.lazy = f, root, depthBefore, frames
 	n.ctxTop, n.top = s.ctxTop, r.stackTop
 	s.ctxTop = max(n.ctxTop, idx+1)
 	return true

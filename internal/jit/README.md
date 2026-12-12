@@ -4114,7 +4114,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
-| `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee (`LiveCall`) or is the level of an inlined frame a call is made from (`LiveSkip`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |
+| `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee (`LiveCall`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |
 | `StackBase`, `StackEnd`, `StackTop`, `StackHigh`, `HighSeen` | The VM's stack, for the room a callee's frame needs. |
 | `Global`, `GlobalLex`, `LexNames`, `GlobalEpoch` | A script's global and lexical bindings, and the count of changes to the global object's table. |
 | `AwaitJob`, `JobHead`, `JobCount` | Whether an async function's frame is one its await's job resumed, and the VM's job queue's next index and length, which an await that goes on in place reads (`ssa.OpAwaitReady`). |
@@ -5142,13 +5142,12 @@ So is a call of a function that runs register code native callers call
 (`frameCallable`): a plain call, a method's, a construction of a base
 constructor, as V8's inlined frame calls another function. Its callee's
 window is past the inlined frames' slots, which the frame takes for them
-(`ssa.Func`'s `InlineCallsEnd`), and it runs in the context as many past
-the next as the frame it is made from is inlined deep (`mir`'s
-`callSkip`), as the interpreter's callee would run that many frames deeper,
-so that the frame limit is met at the interpreter's depth; the call marks
-the contexts between as the inlined frames' levels (`abi.LiveSkip`), moves
-to the last of them before it jumps to the callee's entry and back to its
-own as the callee returns there. Its state describes the inlined frames it
+(`ssa.Func`'s `InlineCallsEnd`), and it runs in the next context, its
+depth (`abi.LevelDepth`) as many frames past the next as the frame it is
+made from is inlined deep (`mir`'s `callSkip`), as the interpreter's callee
+would run that many frames deeper, so that the frame limit, which the
+call checks against the depth (`abi.Bounds`' `DepthLimit`), is met at the
+interpreter's depth. Its state describes the inlined frames it
 is made from (`abi.CallState`'s `Inlines`, the innermost's kind
 `abi.ExitCalled`), and an object their slots name is made (escape.go's
 `inlineCallState`): Go makes their frames of it while the callee is under
@@ -5341,7 +5340,7 @@ method's, makes the call natively with itself left out (`frameCallTail`,
 `InlineCache`'s `CallState`, `Value.LeftOut`): the call is described by
 the state at the frame's own call -- its caller waiting for the frame's
 answer, which is the callee's -- and its callee's level takes the
-context the frame's would have (`mir`'s `callSkip`), so that the frames
+depth the frame's would have (`mir`'s `callSkip`), so that the frames
 Go makes of it, at an exit, a call of Go or a stack trace, are the
 interpreter's, the given frame not among them. Every way that call is not
 made natively -- a callee without code native callers call, a check that
@@ -5706,8 +5705,7 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   exit instead (`jitLazyFrames`; mir's `Code.Lazy`, `SSACode.LazyExit`), as
   V8 replaces a marked activation's return pc with its lazy deoptimization
   exit. The routine, laid after the resume routine on each architecture,
-  stores the callee's answer in the callee's context (`RetValue`), walks
-  back past the contexts an inlined frame's calls skip (`LiveSkip`) and
+  stores the callee's answer in the callee's context (`RetValue`) and
   exits with `ExitLazy`; Go writes the level's frame from the call's state
   and finishes the call in the interpreter with the answer. A level waiting
   on a call of Go with a frame (`jitRegGoCall`) needs nothing: the call's

@@ -67,7 +67,7 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 		slices.Reverse(inl)
 		ctx := root
 		for k := range dst[start:] {
-			ctx += 1 + inl[k]
+			ctx++
 			dst[start+k].ctx = ctx
 		}
 		return false

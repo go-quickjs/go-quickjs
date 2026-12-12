@@ -302,10 +302,9 @@ prints them.
 Optimized code that makes a native call ends in a routine, the lazy
 exit (`mir`'s `lazyExit`), that a callee's return may go to instead of
 the code past the call: the answer's words in the return registers, the
-context the callee returned to -- the one before the callee's, past the
-contexts of the inlined frames the call was made from (`abi.LiveSkip`) --
-it stores the answer in the callee's context, walks back to the level's
-own and leaves with `abi.ExitLazy`. Go writes the level's frame from the
+context the callee returned to the level's own, a call made from inlined
+frames' too -- it stores the answer in the callee's context and leaves
+with `abi.ExitLazy`. Go writes the level's frame from the
 state the call wrote before it was made (`jit.ExpandCall`) and finishes
 the call's instruction with the answer in the interpreter
 (`jitLazyLeft`): nothing of the code past the call runs. Three ways come

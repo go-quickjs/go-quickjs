@@ -158,9 +158,9 @@ func jitInLevelDepth(from, level, runAt, loop uintptr) uintptr {
 
 // jitInLoopBelow is 1 where the native callee's level in context idx is
 // called by a built-in's loop, whose frame Go puts below the level's
-// (jitRegNestedBegin): the context below it its caller's -- not an inlined
-// callee's (abi.LiveSkip), save the root's -- and in such a loop (its
-// Loop, which native code sets only at such a loop's call); else 0.
+// (jitRegNestedBegin): the context below it its caller's, and in such a
+// loop (its Loop, which native code sets only at such a loop's call);
+// else 0.
 func (s *jitState) jitInLoopBelow(idx int) uintptr {
 	if ci := s.callerCtxOf(idx); ci == idx-1 && s.rt.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop) != 0 {
 		return 1
@@ -481,7 +481,7 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 	depth := r.frameDepth
 	if ctx.Native == 0 && idx > root && root >= 0 {
 		// jitRegNestedBegin has already raised r.frameDepth to this level's
-		// depth (rootDepth + idx - root + loop).
+		// depth (its depth word's, abi.LevelDepth).
 		depth = r.frameDepth
 	}
 	if st := jitGoCallStateOf(ctx); st != nil && st.Inline != 0 {

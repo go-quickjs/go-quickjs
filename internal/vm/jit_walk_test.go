@@ -117,15 +117,12 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		if w.st.InlineN != 0 {
 			n.inlined++
 		}
-		past := i - j
-		if gen {
-			if past != 1 {
-				return n, fmt.Errorf("context %d (%s): a generator's level %d contexts past its step's", i, cl.fn.Name, past)
-			}
-			past += int(w.st.InlineN)
-		} else if d := i - j - 1; d != int(w.st.InlineN) {
-			return n, fmt.Errorf("context %d (%s): %d contexts of inlined frames below it, its call's state %d", i, cl.fn.Name, d, w.st.InlineN)
+		// The callee in the context next to its caller's, a call made from
+		// inlined frames' too, whose frames its depth counts.
+		if i-j != 1 {
+			return n, fmt.Errorf("context %d (%s): %d contexts past its caller's", i, cl.fn.Name, i-j)
 		}
+		past := 1 + int(w.st.InlineN)
 		want := jitCallerCodeForTest(r, j)
 		if want != w.e {
 			return n, fmt.Errorf("context %d (%s): record's continuation in code of entry %p; caller context %d runs %p", i, cl.fn.Name, w.e, j, want)

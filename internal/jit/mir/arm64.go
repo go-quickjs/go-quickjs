@@ -2398,14 +2398,6 @@ func (c *a64Compiler) lazyExit(kind uint64) {
 	c.a.Load(a64CallLink, a64Ctx, abi.OffNext)
 	c.a.Store(a64CallLink, abi.OffRetValue+c.enc.NumOffset, a64RetNum)
 	c.a.Store(a64CallLink, abi.OffRetValue+c.enc.RefOffset, a64RetRef)
-	back, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Bind(back)
-	c.a.Load(a64CallLink, a64Ctx, abi.OffLive)
-	c.a.CmpImm(a64CallLink, int64(abi.LiveSkip), true)
-	c.a.BCond(arm64.NE, done)
-	c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
-	c.a.B(back)
-	c.a.Bind(done)
 	c.movImm(a64CallLink, kind)
 	c.a.Store(a64Ctx, abi.OffExitKind, a64CallLink)
 	c.a.Ret()
@@ -2426,9 +2418,6 @@ func (c *a64Compiler) joinCheck(v *ssa.Value) {
 	call := v.Args[0]
 	c.gprInto(call, a64RetNum)
 	c.a.Load(a64RetRef, c.kvr(), c.keepDisp(call.Index)+c.enc.RefOffset)
-	for range leftOutSkip(call) {
-		c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
-	}
 	if !c.joinLeftUsed {
 		c.joinLeft, c.joinLeftUsed = c.a.NewLabel(), true
 	}
@@ -5474,7 +5463,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 	}
 	c.a.Load(a64B, a64Ctx, abi.OffLevel)
-	c.a.AddImm(a64B, a64B, int64(1+c.callSkip), true)
+	c.a.AddImm(a64B, a64B, 1, true)
 	c.a.Load(a64C, a64Ctx, abi.OffBounds)
 	c.a.Load(a64C, a64C, abi.OffBoundsLevelLimit)
 	c.a.Cmp(a64B, a64C, true)
@@ -5904,7 +5893,6 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if generic {
 			c.a.Cbz(a64D, goCall(), true)
 			c.callSetupSite(&cs, t)
-			c.skipCtxs(tmp)
 			c.calleeDepth()
 			c.a.Br(a64D)
 			c.a.Bind(next)
@@ -5949,7 +5937,6 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.Cbz(a64D, none, true)
 		}
 		c.callSetupGen(&cs)
-		c.skipCtxs(tmp)
 		c.calleeDepth()
 		c.a.Br(a64D)
 		if !win {
@@ -5966,14 +5953,6 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// As amd64's: the callee returned, its result's words in a64RetNum and
 	// a64RetRef.
 	c.a.Bind(back)
-	if c.callSkip != 0 {
-		// As amd64's: the frame's own context, its locals and operands.
-		for range c.callSkip {
-			c.a.Load(a64Ctx, a64Ctx, abi.OffPrev)
-		}
-		c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
-		c.a.Load(a64Stack, a64Ctx, abi.OffStack)
-	}
 	at := c.keepDisp(v.Index)
 	if c.resultDropped(v) && !site.Super {
 		// As amd64's: a result nothing uses, stored nowhere.
@@ -6367,24 +6346,9 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 	c.callWord()
 }
 
-// skipCtxs is amd64's, with t a scratch register.
-func (c *a64Compiler) skipCtxs(t arm64.Reg) {
-	if c.callSkip == 0 {
-		return
-	}
-	c.movImm(t, abi.LiveSkip)
-	for range c.callSkip {
-		c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
-		c.a.Store(a64Ctx, abi.OffLive, t)
-	}
-}
-
-// nextCtx is amd64's: the context the call's callee runs in.
+// nextCtx is amd64's: the context the call's callee runs in, the next.
 func (c *a64Compiler) nextCtx(r arm64.Reg) {
 	c.a.Load(r, a64Ctx, abi.OffNext)
-	for range c.callSkip {
-		c.a.Load(r, r, abi.OffNext)
-	}
 }
 
 // callWords locates a slot's words in the call's records or the frame.

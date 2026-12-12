@@ -3382,12 +3382,6 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	}
 	for i := idx + 1; i < len(s.ssaCtxs); i++ {
 		c := s.ssaCtxs[i]
-		if jitLevelOf(c).Live() == abi.LiveSkip {
-			// A level of the inlined frames a call was made from, the
-			// callee's context past it.
-			jitLevelOf(c).SetLive(0)
-			continue
-		}
 		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 {
 			// No call ran in it since the last clearing: the header
 			// words a level keeps are its frame's, stale past the stack's

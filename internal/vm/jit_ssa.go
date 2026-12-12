@@ -6201,12 +6201,9 @@ func (r *Runtime) jitGrowContexts() bool {
 // again within a tick keeps them all. One runs now below ctxTop, which
 // a run Go begins, and a call of Go from native code, moves past every
 // level it is under; or is a native level past it a call has made
-// (abi.Context's Live), which Go has yet to finish or read -- among them
-// the levels of the inlined frames a call is made from (abi.LiveSkip),
-// whose callee runs past them: a call of Go that moves no ctxTop, a
-// loop's poll in that callee (ssa.GoPoll), looks while the call is under
-// way, and Go finds the callee's level past them by their marks
-// (calleeCtxOf). One has run
+// (abi.Context's Live), which Go has yet to finish or read: a call of Go
+// that moves no ctxTop, a loop's poll in a callee (ssa.GoPoll), looks
+// while the call is under way. One has run
 // since if its frame's locals were set (Locals), which a run's entry and
 // every native call's callee (mir's callEntry) set, and which the look
 // clears in every context past those running, for the next to see. What

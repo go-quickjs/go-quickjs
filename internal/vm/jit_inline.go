@@ -107,12 +107,6 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		// Left after a call Go made for it, which answered
 		// (jitRegGoCallInlined): on with that, not the call made again.
 		called = true
-	} else if called {
-		// The frames a native call was made from, whose contexts are
-		// theirs still, for the run's end to clear (jitRegStretch).
-		for i := idx + 1; i <= idx+n; i++ {
-			jitLevelOf(s.ssaCtxs[i]).SetLive(abi.LiveSkip)
-		}
 	}
 	if idx+n == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && levels[n-1].kind == abi.ExitHost {
 		// The innermost level's state in the last context, which the
@@ -592,14 +586,10 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 }
 
 // calleeCtxOf is the context the callee of the native call the code in
-// context i makes runs in: the next, past those marked as the levels of
-// the inlined frames the call is made from (abi.LiveSkip).
+// context i makes runs in: the next, a call made from inlined frames' too
+// (its depth counts them, its state describes them).
 func (s *jitState) calleeCtxOf(i int) int {
-	j := i + 1
-	for j < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[j]).Live() == abi.LiveSkip {
-		j++
-	}
-	return j
+	return i + 1
 }
 
 // callerCtxOf is the context of the code whose native call runs in
@@ -614,11 +604,9 @@ func (s *jitState) callerCtxOf(i int) int {
 }
 
 // callerByRecord is the context of the level whose native call made the
-// level in context i, by i's frame record (jitRegWalk): past the contexts
-// of the frames inlined in the caller that the call is made from, as many
-// as the call's state says (abi.CallState's InlineN), the one whose window
-// the record names; false where the record names no caller in optimized
-// code, or no such context.
+// level in context i, by i's frame record (jitRegWalk): the one before,
+// whose window the record names; false where the record names no caller
+// in optimized code, or no such context.
 func (s *jitState) callerByRecord(i int) (int, bool) {
 	if i <= 0 || i >= len(s.ssaCtxs) {
 		return 0, false
@@ -627,18 +615,13 @@ func (s *jitState) callerByRecord(i int) (int, bool) {
 	if jitLevelOf(c).Live() != abi.LiveCall {
 		return 0, false
 	}
-	if cl := s.rt.jitCtxClosure(c); cl != nil && cl.fn.Generator {
-		// A generator's level, whose record lies below the room past the
-		// step's frame (mir's genFrame), not below its registers, its
-		// generator's own: the step's caller is found by the contexts'
-		// order, a step making no skipped contexts (mir's genCall).
-		return 0, false
-	}
+	// Its record below where its frame begins: a generator's level's
+	// below the room past its step's frame (mir's genFrame).
 	w, ok := s.rt.jitRegWalk(int(jitLevelOf(c).Base()))
 	if !ok {
 		return 0, false
 	}
-	j := i - 1 - int(w.st.InlineN)
+	j := i - 1
 	if j < 0 || uintptr(jitLevelOf(s.ssaCtxs[j]).Locals()) != w.window {
 		return 0, false
 	}
@@ -646,15 +629,9 @@ func (s *jitState) callerByRecord(i int) (int, bool) {
 }
 
 // callerCtxByIndex is callerCtxOf by the contexts' order: the one before
-// i, or before those marked as the levels of the inlined frames the call
-// is made from (abi.LiveSkip), which the caller's own context, in a call
-// or a run, never is.
+// i.
 func (s *jitState) callerCtxByIndex(i int) int {
-	j := i - 1
-	for j > 0 && jitLevelOf(s.ssaCtxs[j]).Live() == abi.LiveSkip {
-		j--
-	}
-	return j
+	return i - 1
 }
 
 // jitRegCallSite is the register code and pc of the call the code in

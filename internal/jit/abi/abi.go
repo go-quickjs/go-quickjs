@@ -1260,9 +1260,9 @@ type CallState struct {
 	// InlineN of Frame.Inlines from InlineAt on are, for a call made from
 	// a callee the code inlined, the inlined frames it is in, the
 	// outermost first, the innermost's Kind ExitCalled: Go makes their
-	// frames where it needs them, in the contexts between the caller's and
-	// the callee's (LiveSkip), as an exit's description has them made
-	// (ExitDescriptor's Inlines).
+	// frames where it needs them, as an exit's description has them made
+	// (ExitDescriptor's Inlines); the callee runs in the context next to
+	// the caller's, its depth past them.
 	InlineN  uint16
 	InlineAt uint32
 	// Cont is the offset in the code of where the call returns to, its
@@ -1993,18 +1993,8 @@ const (
 	PoolSmallRoom = 16
 )
 
-// What a context's Live says: a native call's callee runs in it; or,
-// LiveSkip, it is the level of an inlined callee whose frame made the
-// native call running past it: a call from a frame inlined d deep runs
-// its callee d contexts past the
-// next, as the interpreter's would run d frames deeper, and marks those
-// between, which its state describes (CallState's Inlines). Nothing clears
-// the mark as the call returns: Go reads it only between a level in a call
-// and its callee's context.
-const (
-	LiveCall = 1
-	LiveSkip = 3
-)
+// What a context's Live says: a native call's callee runs in it.
+const LiveCall = 1
 
 // Exit kinds, written to Context.ExitKind.
 const (

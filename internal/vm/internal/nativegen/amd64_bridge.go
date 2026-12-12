@@ -956,8 +956,7 @@ func (g *nativeGen) jitLevelGens(failEarly Label) {
 	a.Jcc(CondE, failEarly)
 	a.Bind(skip)
 	// The level below's frame ends at this one's window, where this one
-	// is a native call's; an inlined callee's context (abi.LiveSkip)
-	// moves nothing.
+	// is a native call's.
 	a.Load(R11, R9, off("jitState.ssaCtxs"))
 	a.LoadIdx(R11, R11, R8, 8, 0)
 	a.Lea(R8, R8, -1)

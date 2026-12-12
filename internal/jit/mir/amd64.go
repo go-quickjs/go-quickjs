@@ -2242,10 +2242,9 @@ type amd64Cont struct {
 // callee's answer -- its pointer word with no barrier, as resumeCall's
 // keep cell takes it: it is the callee's source's, or Go's -- and the
 // level returns to Go with abi.ExitLazy, writing nothing else: the call's
-// state, which it wrote before the call, describes the frame still. A call
-// made from an inlined frame returned to the context before its callee's,
-// past the level's (skipCtxs): the exit is the level's, back past the
-// contexts of the frames the call was made from (abi.LiveSkip). kind is
+// state, which it wrote before the call, describes the frame still -- a
+// call made from inlined frames' too, whose callee ran in the next context
+// all the same. kind is
 // abi.ExitLazy, or abi.ExitJoinLeft for a deep call's path's check that
 // fails (joinCheck), which comes here as such a return would.
 func (c *compiler) lazyExit(kind uint64) {
@@ -2254,13 +2253,6 @@ func (c *compiler) lazyExit(kind uint64) {
 	c.a.Load(callLink, regCtx, abi.OffNext)
 	c.a.Store(callLink, abi.OffRetValue+c.enc.NumOffset, retNum)
 	c.a.Store(callLink, abi.OffRetValue+c.enc.RefOffset, retRef)
-	back, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Bind(back)
-	c.a.CmpMemImm8(regCtx, abi.OffLive, int8(abi.LiveSkip))
-	c.a.Jcc(amd64.CondNE, done)
-	c.a.Load(regCtx, regCtx, abi.OffPrev)
-	c.a.Jmp(back)
-	c.a.Bind(done)
 	c.storeImm(regCtx, abi.OffExitKind, kind, callLink)
 	c.a.Ret()
 }
@@ -2270,9 +2262,8 @@ func (c *compiler) lazyExit(kind uint64) {
 // one its value's origin holds now. All the same, the path goes on. One
 // that differs leaves as the call would have returned to the lazy exit:
 // the answer's words in retNum and retRef, its number word the call's and
-// its pointer word in the call's keep cell, and the context the one before
-// the callee's, which the callee returned to (leftOutSkip) -- then the
-// lazy exit's routine, with abi.ExitJoinLeft (joinLeft). The path is laid
+// its pointer word in the call's keep cell, in the level's context, which
+// the callee returned to -- then the lazy exit's routine, with abi.ExitJoinLeft (joinLeft). The path is laid
 // out after the function's others (ssa.Block's Deferred): none of it is
 // where the stack is shallow.
 func (c *compiler) joinCheck(v *ssa.Value) {
@@ -2288,9 +2279,6 @@ func (c *compiler) joinCheck(v *ssa.Value) {
 	call := v.Args[0]
 	c.gprInto(call, retNum)
 	c.a.Load(retRef, c.kvr(), c.keepDisp(call.Index)+c.enc.RefOffset)
-	for range leftOutSkip(call) {
-		c.a.Load(regCtx, regCtx, abi.OffNext)
-	}
 	if !c.joinLeftUsed {
 		c.joinLeft, c.joinLeftUsed = c.a.NewLabel(), true
 	}
@@ -2794,8 +2782,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	c.a.Bind(c.callTop)
 	defer func() { c.callV, c.allocDone, c.callSkip = nil, 0, 0 }()
 	site := sites[0]
-	// A call of a function made from an inlined frame runs its callee as
-	// many contexts further on as it is inlined deep (callSkipOf); every
+	// A call of a function made from an inlined frame gives its callee a
+	// depth as many frames further on as it is inlined deep (callSkipOf,
+	// calleeDepth), its callee in the next context all the same; every
 	// way it does not make it natively leaves the frame, Go making the
 	// frames it is in (ssa.InlineState), as at any of their exits.
 	if ds.Inline != nil && site.Go == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Literal {
@@ -2879,7 +2868,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	// A context.
 	c.a.Load(scratchB, regCtx, abi.OffLevel)
-	c.a.OpImm(amd64.Add, scratchB, int32(1+c.callSkip), true)
+	c.a.OpImm(amd64.Add, scratchB, 1, true)
 	c.a.Load(scratchC, regCtx, abi.OffBounds)
 	c.a.CmpMem(scratchB, scratchC, abi.OffBoundsLevelLimit, true)
 	if generic && c.callSkip == 0 && leftOut == nil {
@@ -2928,7 +2917,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	growUsed := false
 	// Past its sites, any other function, through its link
 	// (genericCheck), from the root's frame or an inlined one's, its
-	// callee's context past the skips (nextCtx, skipCtxs). A forwarding
+	// callee's the next context (nextCtx). A forwarding
 	// call's too, register code's (genWindowForward).
 	gen := generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
@@ -3398,7 +3387,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if generic {
 			c.a.Jcc(amd64.CondE, goCall())
 			c.callSetupSite(&cs, t)
-			c.skipCtxs()
 			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 			c.a.Bind(next)
@@ -3444,7 +3432,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// its own, which nothing would jump to.
 			c.a.Jcc(amd64.CondE, goCall())
 			c.callSetupGen(&cs)
-			c.skipCtxs()
 			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
 		} else {
@@ -3465,16 +3452,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// The callee returned (returnNative), its result's words in retNum and
 	// retRef: v, its pointer word kept (OpCallCell).
 	c.a.Bind(back)
-	if c.callSkip != 0 {
-		// The callee returned to the context before its own, the
-		// innermost inlined frame's level: the frame's own context, and
-		// its locals and operands.
-		for range c.callSkip {
-			c.a.Load(regCtx, regCtx, abi.OffPrev)
-		}
-		c.a.Load(regLocals, regCtx, abi.OffLocals)
-		c.a.Load(regStack, regCtx, abi.OffStack)
-	}
 	at := c.keepDisp(v.Index)
 	if c.resultDropped(v) && !site.Super {
 		// A result nothing uses, its keep cell's or the code's: stored
@@ -4022,25 +3999,10 @@ func (c *compiler) callWord() {
 }
 
 // nextCtx loads into r the context the callee of the call being emitted
-// runs in: the next, or, for a call made from an inlined frame, as many
-// past it as the frame is inlined deep (callSkip).
+// runs in: the next, a call made from inlined frames' too, whose frames
+// its depth counts (calleeDepth) and its call's state describes.
 func (c *compiler) nextCtx(r amd64.Reg) {
 	c.a.Load(r, regCtx, abi.OffNext)
-	for range c.callSkip {
-		c.a.Load(r, r, abi.OffNext)
-	}
-}
-
-// skipCtxs moves, for a call of a function made from an inlined frame
-// (callSkip), to the context before its callee's, marking each it passes
-// as the level of one of the inlined frames the call is made from
-// (abi.LiveSkip): the callee's entry takes the next. Nothing for any other
-// call.
-func (c *compiler) skipCtxs() {
-	for range c.callSkip {
-		c.a.Load(regCtx, regCtx, abi.OffNext)
-		c.a.StoreImm(regCtx, abi.OffLive, abi.LiveSkip)
-	}
 }
 
 // callWords locates a slot's words in the call's records or the frame.

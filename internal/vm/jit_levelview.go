@@ -50,9 +50,7 @@ func (l jitLevel) Index() uint64 { return l.c.Level }
 func (l jitLevel) SetIndex(i uint64) { l.c.Level = i }
 
 // Live is how the level is live: 0 where no native call's callee runs in
-// it (a run's own level, or one free), abi.LiveCall where one does,
-// abi.LiveSkip where it is the level of an inlined callee whose frame
-// made the native call running past it.
+// it (a run's own level, or one free), abi.LiveCall where one does.
 func (l jitLevel) Live() uint64 { return l.c.Live }
 
 // SetLive marks the level live as v says.

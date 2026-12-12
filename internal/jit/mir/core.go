@@ -5013,22 +5013,10 @@ func nativeCallSite(site *ssa.CallSite) bool {
 	return site.Go == 0 && !site.Literal && !site.Push && !site.Pop && !site.Alloc && !site.Receiver
 }
 
-// leftOutSkip is callSkipOf the state a deep call checked by an
-// ssa.OpJoinCheck is described by (Value's LeftOut): how many contexts
-// on its callee runs, and the context before the callee's, which the
-// callee returns to, is from the level's.
-func leftOutSkip(call *ssa.Value) int {
-	if s := call.LeftOut(); s != nil && s.Inline != nil {
-		return callSkipOf(s)
-	}
-	return 0
-}
-
 // callSkipOf is how many inlined frames a native call of a function is
-// made from (ssa.FrameState's Inline): its callee runs that many contexts
-// past the next, those between marked as the frames' levels
-// (abi.LiveSkip), as the interpreter's callee would run that many frames
-// deeper.
+// made from (ssa.FrameState's Inline): its callee's depth is that many
+// frames past the next (calleeDepth), as the interpreter's callee would
+// run that many frames deeper.
 func callSkipOf(s *ssa.FrameState) int {
 	n := 0
 	for in := s.Inline; in != nil; in = in.Parent {
