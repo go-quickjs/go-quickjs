@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"testing"
+	"unsafe"
 )
 
 // rangeDepthSetup recurses until the VM's frame limit throws a RangeError:
@@ -154,6 +155,77 @@ func TestJITSlotBoundRecursionDepth(t *testing.T) {
 		t.Logf("depth: interpreter %d, native frames of %d slots %d, %d slots more %d", interp, stride, jitDepth, m*stride, longer)
 		if longer-jitDepth != m {
 			t.Errorf("a stack %d native frames of %d slots longer went %d levels deeper (%d to %d)", m, stride, longer-jitDepth, jitDepth, longer)
+		}
+	})
+}
+
+// frameLimitSetup recurses until the frame limit, each level's frame
+// small: down reads its one argument and calls itself. Its shallow calls
+// first, which return, have it compiled.
+const frameLimitSetup = `
+var max = 0;
+function down(n, lim) { if (n > max) max = n; if (n >= lim) return 0; return down(n + 1, lim) + 1 }
+for (var w = 0; w < 50; w++) down(0, 20);
+function run() { max = 0; try { down(0, Infinity) } catch (e) { return e.name + " " + max } return "none" }`
+
+// TestJITFrameLimitDepth: a plain recursion with small frames meets the
+// frame limit, not the stack's slots, at the same depth in native code as
+// in the interpreter, its RangeError caught and met again at that depth.
+// It logs what a native level costs at the limit: its frame's slots on
+// the value stack and the bytes of the contexts native code ran its levels
+// in.
+func TestJITFrameLimitDepth(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	depth := func(t *testing.T, cfg Config) (int, *Runtime) {
+		r := newTestRuntime(t, cfg)
+		t.Cleanup(r.Close)
+		if cfg.JIT {
+			jitDefaultsForTest(r)
+			r.jitStress.background = false
+			r.SetJITWarmUp(1, 1)
+		}
+		if _, err := r.Run(compileForTest(t, frameLimitSetup)); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for range 3 {
+			v, err := r.Run(compileForTest(t, "run()"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, v.String().Go())
+		}
+		last := got[len(got)-1]
+		if got[len(got)-2] != last {
+			t.Fatalf("the depth moved between runs: %q", got)
+		}
+		var n int
+		if _, err := fmt.Sscanf(last, "RangeError %d", &n); err != nil {
+			t.Fatalf("%q", last)
+		}
+		return n, r
+	}
+	interp, _ := depth(t, Config{})
+	if interp < defaultCallDepthLimit*3/4 {
+		t.Fatalf("the interpreter reached %d: not bound by the frame limit", interp)
+	}
+	regBothMarking(t, func(t *testing.T) {
+		n, r := depth(t, Config{JIT: true}.withNative(true))
+		e := jitRegEntryForTest(r, "down")
+		if e == nil || e.life == nil || e.life.ssaStats.entries == 0 {
+			t.Fatalf("down ran no native code: %+v", r.JITStats())
+		}
+		stride := e.p.ParamBase + e.p.Params + e.scratch + e.frame + e.recordRoom
+		ctxs := r.JITStats().ContextsMost
+		t.Logf("frame limit: interpreter %d, native %d; a native level %d slots (%d bytes) on the value stack, "+
+			"and %d contexts of %d bytes at most (%d bytes a level at the limit)",
+			interp, n, stride, stride*int(unsafe.Sizeof(Value{})), ctxs, jitContextBytes,
+			stride*int(unsafe.Sizeof(Value{}))+ctxs*jitContextBytes/max(n, 1))
+		if n != interp {
+			t.Errorf("native code reached %d, the interpreter %d", n, interp)
 		}
 	})
 }
