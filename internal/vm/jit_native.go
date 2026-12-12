@@ -359,9 +359,11 @@ func (r *Runtime) jitRegForAs(cl *closure, c *regCode, callee bool) *jitRegEntry
 			// replaces with the function's (jitRegEntry's frameOnly).
 			return e
 		}
-		if s.regCalled(e) {
-			// Run by native calls under way, which find their code in the
-			// cache (jitRegLevelAt): compiled again once they are done.
+		if s.regCalledUnnamed(e) {
+			// Run by an unnamed native call under way (abi.ExitEnter, Code 0),
+			// which finds its code in the cache (jitRegCodeNow): compiled again
+			// once it is done. Named native calls find their own retired code
+			// by CodeID / Arena.CodeWord, kept alive while regInUse(e).
 			return nil
 		}
 	}

@@ -353,3 +353,81 @@ func TestJITRegInlinedConstructionLearned(t *testing.T) {
 		}
 	})
 }
+
+// TestJITRegRecursiveDeoptRecompiled checks that a recursive function whose
+// outer call is still live on the stack as a named native callee (kept in its
+// frame records across nested Go calls) recompiles promptly after an inner
+// recursive call deoptimizes it, rather than staying invalidated for the rest
+// of the outer traversal (as babel's visitQueue did for 121k calls when
+// jitRegForAs waited on regCalled instead of regCalledUnnamed).
+func TestJITRegRecursiveDeoptRecompiled(t *testing.T) {
+	t.Parallel()
+	const src = `
+	function outer(node) {
+		return visit(node);
+	}
+	function visit(node) {
+		var s = node.v;
+		var kids = node.kids;
+		for (var i = 0; i < kids.length; i++) {
+			var k = kids[i];
+			if (k.bridge) {
+				s += bridgeCall(k);
+			} else {
+				s += visit(k);
+			}
+		}
+		return s;
+	}
+	function bridgeCall(node) {
+		return visit(node);
+	}
+	function warm() {
+		var leaf = { v: 1, kids: [] };
+		var mid = { v: 2, kids: [leaf, leaf] };
+		var s = 0;
+		for (var i = 0; i < 400; i++) s += outer(mid);
+		return s;
+	}
+	function bigWalk() {
+		// One outer visit stays on the stack while 600 inner siblings run;
+		// the first sibling has a new shape that deoptimizes visit.
+		var kids = [];
+		kids.push({ a: 1, v: 5, bridge: true, kids: [] });
+		for (var i = 0; i < 600; i++) {
+			kids.push({ v: 3, kids: [{ v: 1, kids: [] }] });
+		}
+		return outer({ v: 10, kids: kids });
+	}
+	`
+	regBothMarking(t, func(t *testing.T) {
+		regNoInline(t)
+		rts := regNativeRuntimes(t, src)
+		r := rts[0]
+		r.jitStress = jitStressConfig{}
+		r.SetJITWarmUp(2, 2)
+		var got [2]string
+		for i, rt := range rts {
+			fn, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("warm"))
+			if _, err := rt.Call(fn, Undefined, nil); err != nil {
+				t.Fatal(err)
+			}
+			bw, _ := rt.GetProp(Obj(rt.Global()), rt.Intern("bigWalk"))
+			v, err := rt.Call(bw, Undefined, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got[i] = regNativeShow(rt, v, err)
+		}
+		if got[0] != got[1] || got[0] != "2415" {
+			t.Fatalf("bigWalk: with JIT %q, without %q, want 2415", got[0], got[1])
+		}
+		e := regCodeNamed(t, r, "visit")
+		if e == nil || e.code == nil || e.invalid {
+			t.Fatalf("visit did not recompile during bigWalk: e=%v invalid=%v", e != nil, e != nil && e.invalid)
+		}
+		if e.life.ssaSerial < 2 {
+			t.Errorf("visit compiled only %d times, want >= 2 (recompiled after deopt)", e.life.ssaSerial)
+		}
+	})
+}
