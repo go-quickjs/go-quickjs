@@ -4645,13 +4645,30 @@ func (c *core) hvo(w abi.LevelWord) int32 {
 	return slot*c.enc.ValueSize + off
 }
 
-// headerRefless is the header's slots whose pointer words hold nothing,
-// which the entries clear (clearSpillRefs).
+// headerRefless is the header's slots whose pointer words hold nothing --
+// those layHeader lays no pointer word in (abi.LevelWord's Ref) -- which
+// the entries clear (clearSpillRefs), in the slots' order: no pointer
+// word is left there of what the VM's stack held before, for the
+// collector to keep alive.
 func (c *core) headerRefless() []int32 {
+	if c.headerSlots == 0 {
+		return nil
+	}
+	base := c.keepBase() + c.keeps
+	var laid, refs [abi.NumLevelWords]bool
+	for w, s := range c.header {
+		if s < 0 {
+			continue
+		}
+		laid[int(s)-base] = true
+		if abi.LevelWord(w).Ref() {
+			refs[int(s)-base] = true
+		}
+	}
 	var out []int32
-	for _, w := range []abi.LevelWord{abi.LevelCallTarget, abi.LevelCallCallee, abi.LevelAwaitJob} {
-		if s := c.header[w]; s >= 0 {
-			out = append(out, s)
+	for i := range c.headerSlots {
+		if laid[i] && !refs[i] {
+			out = append(out, int32(base+i))
 		}
 	}
 	return out
