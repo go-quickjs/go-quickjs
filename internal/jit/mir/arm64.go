@@ -147,6 +147,8 @@ type a64Compiler struct {
 	entered      *ssa.Block
 	enteredAt    arm64.Label
 	enteredAtSet bool
+	bodyAt       arm64.Label
+	bodyAtSet    bool
 	// budget, budgetCold, budgetStubs and budgetReal are amd64's.
 	budget     int
 	budgetCold int
@@ -357,6 +359,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	}
 	callAt, resumeAt := -1, -1
 	c.enteredAtSet = false
+	c.bodyAtSet = false
 	emit := c.emitOrder()
 	for i, b := range emit {
 		c.entered = nil
@@ -377,8 +380,11 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.callEntry()
 			c.a.Bind(start)
 			c.clearSpillRefs(false)
+			body := c.a.NewLabel()
+			c.a.Bind(body)
 			c.entered = b
 			c.enteredAt, c.enteredAtSet = start, true
+			c.bodyAt, c.bodyAtSet = body, true
 		} else {
 			if f.CallEntry && b == c.entryAt(0) {
 				// As amd64's: native callers' entry.
@@ -2055,8 +2061,8 @@ func (c *a64Compiler) runCold(i int) {
 		stub := it.l1
 		c.a.Bind(it.l0)
 		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.goArg(abi.OffGoArgs, v.Args[0])
-		c.goArg(abi.OffGoArgs+size, v.Args[1])
+		c.goArg(v, abi.OffGoArgs, v.Args[0])
+		c.goArg(v, abi.OffGoArgs+size, v.Args[1])
 		c.goSaving(uint64(ssa.GoEqual)|uint64(v.Index&1)<<abi.GoOpIndexShift, &stub)
 		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
 		c.a.Cbnz(a64A, it.l2, true)
@@ -3156,8 +3162,8 @@ func (c *a64Compiler) strictConst(v *ssa.Value, guard a64Guard, to *a64Target) b
 			if c.enc.CallGo != 0 && exitKind(v.Aux) == abi.ExitHost {
 				// Go compares them (ssa.GoEqual), strictly.
 				size := int32(unsafe.Sizeof(abi.GoArg{}))
-				c.goArg(abi.OffGoArgs, v.Args[0])
-				c.goArg(abi.OffGoArgs+size, v.Args[1])
+				c.goArg(v, abi.OffGoArgs, v.Args[0])
+				c.goArg(v, abi.OffGoArgs+size, v.Args[1])
 				c.goSaving(uint64(ssa.GoEqual)|1<<abi.GoOpIndexShift, &exit)
 				c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
 				c.a.Cbnz(a64A, yes, true)
@@ -7394,8 +7400,8 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		// Each alike whether the collector marks or not (byMarking).
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
 		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.goArg(abi.OffGoArgs, v.Args[0])
-		c.goArg(abi.OffGoArgs+size, v.Args[1])
+		c.goArg(v, abi.OffGoArgs, v.Args[0])
+		c.goArg(v, abi.OffGoArgs+size, v.Args[1])
 		c.byMarking(join, func(marking bool) {
 			switch {
 			case site.DefineNext:
@@ -7671,7 +7677,7 @@ func (c *a64Compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.V
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	for i, x := range ops {
 		if i != 0 {
-			c.goArg(abi.OffGoArgs+int32(i)*size, x)
+			c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 		}
 	}
 	for _, sv := range c.savesOf(v) {
@@ -9021,7 +9027,7 @@ func (c *a64Compiler) keyIs(v *ssa.Value, to *a64Target) {
 			c.budget = budget
 			c.a.Bind(miss)
 			size := int32(unsafe.Sizeof(abi.GoArg{}))
-			c.goArg(abi.OffGoArgs, key)
+			c.goArg(v, abi.OffGoArgs, key)
 			c.movImm(a64A, uint64(uint32(v.Const.Bits)))
 			c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
 			c.goSaving(uint64(ssa.GoKeyFill)|uint64(v.Index&ssa.KeyIsAny)<<abi.GoOpIndexShift, nil)
@@ -9389,11 +9395,11 @@ func (c *a64Compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replac
 	top, made, refill := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	convert := func() {
 		if replace {
-			c.goArg(at, v.Args[k])
+			c.goArg(nil, at, v.Args[k])
 			c.numberTo(at, frameSlot(keep, c.hdrNumberOutCtx))
 		} else {
 			for i, x := range v.Args {
-				c.goArg(abi.OffGoArgs+int32(i)*size, x)
+				c.goArg(nil, abi.OffGoArgs+int32(i)*size, x)
 			}
 			c.numberTo(at, at)
 		}
@@ -9605,8 +9611,8 @@ func (c *a64Compiler) stringAddSite(v *ssa.Value, call, done arm64.Label) {
 	}
 	top, made, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(top)
-	c.goArg(abi.OffGoArgs, v.Args[0])
-	c.goArg(abi.OffGoArgs+size, v.Args[1])
+	c.goArg(nil, abi.OffGoArgs, v.Args[0])
+	c.goArg(nil, abi.OffGoArgs+size, v.Args[1])
 	c.movImm(a64B, numberSlots(0, frameSlot(keep, c.hdrNumberOutCtx)))
 	c.a.Store(a64Ctx, abi.OffNumberSlots, a64B)
 	c.a.Adr(a64A, back)
@@ -10726,27 +10732,29 @@ func (c *a64Compiler) mapStep(v *ssa.Value, nexts [2]uintptr, slow arm64.Label) 
 // goCallOp is goCall's, of the call of Go op, as amd64's, every
 // allocatable register saved across it if saving.
 // goArg writes x's words to the context's operand at at, as amd64's does.
-func (c *a64Compiler) goArg(at int32, x *ssa.Value) {
+func (c *a64Compiler) goArg(v *ssa.Value, at int32, x *ssa.Value) {
 	var w arm64.Reg
-	if remat(x) {
+	if remat(x) && (v == nil || !c.held(x, v)) {
 		c.materialize(x, a64A)
 		w = a64A
 	} else {
 		w = c.gpr(x, a64A)
 	}
 	c.a.Store(a64Ctx, at+c.enc.NumOffset, w)
-	number, have := c.a.NewLabel(), c.a.NewLabel()
 	if x.Shadow != nil || c.origin.At(x) >= 0 {
+		number, have := c.a.NewLabel(), c.a.NewLabel()
 		c.movImm(a64B, abi.NumberLimit)
 		c.a.Cmp(w, a64B, true)
 		c.a.BCond(arm64.LO, number)
+		c.pointerWord(x, w)
+		c.a.B(have)
+		c.a.Bind(number)
+		c.movImm(a64B, 0)
+		c.a.Bind(have)
+		c.a.Store(a64Ctx, at+c.enc.RefOffset, a64B)
+		return
 	}
-	c.pointerWord(x, w)
-	c.a.B(have)
-	c.a.Bind(number)
-	c.movImm(a64B, 0)
-	c.a.Bind(have)
-	c.a.Store(a64Ctx, at+c.enc.RefOffset, a64B)
+	c.a.Store(a64Ctx, at+c.enc.RefOffset, arm64.ZR)
 }
 
 // tailSelf is a call in tail position, as amd64's: deep in the stack, a
@@ -10817,11 +10825,11 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	unstaged := func(i int) bool { return i == 0 && fnDirect || i == 1 && thisUndef }
 	for i, x := range args {
 		if !unstaged(i) {
-			c.goArg(abi.OffGoArgs+int32(i)*size, x)
+			c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 		}
 	}
 	if this != nil {
-		c.goArg(abi.OffGoArgs+int32(len(args))*size, this)
+		c.goArg(v, abi.OffGoArgs+int32(len(args))*size, this)
 	}
 	marked, shaded := c.a.NewLabel(), c.a.NewLabel()
 	c.movImm(a64B, c.enc.WriteBarrier)
@@ -11021,6 +11029,9 @@ func (c *a64Compiler) tailShade(staged int, fnDirect bool, unstaged func(int) bo
 
 // startLabel is amd64's.
 func (c *a64Compiler) startLabel() arm64.Label {
+	if c.bodyAtSet {
+		return c.bodyAt
+	}
 	if c.enteredAtSet {
 		return c.enteredAt
 	}
@@ -11515,7 +11526,7 @@ func (c *a64Compiler) goCallOp(v *ssa.Value, op uint64, saving bool) {
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	// As amd64's: its operands written, the rest described.
 	for i, x := range v.Args {
-		c.goArg(abi.OffGoArgs+int32(i)*size, x)
+		c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 	}
 	c.goCallWritten(v, op, saving)
 }
@@ -12673,7 +12684,7 @@ func (c *a64Compiler) oddball(v *ssa.Value, fail a64Guard) {
 			c.a.B(done)
 			c.a.Bind(other)
 			stub := c.stubLabel(v.State, exitKind(v.Aux))
-			c.goArg(abi.OffGoArgs, v.Args[0])
+			c.goArg(v, abi.OffGoArgs, v.Args[0])
 			c.goSaving(uint64(ssa.GoNumber), &stub)
 			c.a.LoadF(d, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
 			c.a.B(done)
@@ -13548,7 +13559,7 @@ func (c *a64Compiler) iterClosed(v *ssa.Value, guard a64Guard) {
 		closed = c.a.NewLabel()
 		c.cold = append(c.cold, func() {
 			c.a.Bind(open)
-			c.goArg(abi.OffGoArgs, x)
+			c.goArg(v, abi.OffGoArgs, x)
 			c.goLive(v, uint64(ssa.GoIterClose), stub)
 			c.a.B(closed)
 		})
