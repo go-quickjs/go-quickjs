@@ -4,9 +4,11 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // The package's tests' runtimes check, wherever Go makes the objects the
@@ -87,6 +89,51 @@ func TestJITVirtualWordInADouble(t *testing.T) {
 					t.Fatalf("stress deopt=%d, run %d: %q, %v; the interpreter's %q, %v", deopt, k, gv.String().Go(), gerr, wv.String().Go(), werr)
 				}
 			}
+		}
+	})
+}
+
+// TestJITSnapshotLeftAsItIs: a call of Go's routine leaves the registers
+// it saved past the frame's end (mir's savingCall) as they are when the
+// call returns, and a frame laid over them later takes no word there for
+// an unmade object's, whatever its bits: Go makes the objects the exits
+// name (jitRegMaterialize). The VM's stack past its top is filled with
+// such words -- each home and count of fields -- before every run of
+// run's code, which leaves at its exits with objects unmade; the answers
+// are the interpreter's. The routine had cleared the snapshot's number
+// words as the call returned, eight stores at every call of Go, for when
+// Go took a slot's word for such an object by its bits.
+func TestJITSnapshotLeftAsItIs(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	regBothMarking(t, func(t *testing.T) {
+		want := newTestRuntime(t, Config{})
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.jitStress = jitStressConfig{threshold: true, budget: 3, deopt: 3}
+		for _, rt := range []*Runtime{want, r} {
+			if _, err := rt.Run(compileForTest(t, virtualWordSetup)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fill := func() {
+			for i := r.stackTop; i < min(len(r.stack), r.stackTop+4096); i++ {
+				r.stack[i] = Value{num: math.Float64frombits(abi.VirtualWord(1+i%12, i%5))}
+			}
+		}
+		before := r.RegNativeStats().Materialized
+		for k := range 20 {
+			src := fmt.Sprintf("run(%v)", []string{"1", "1.5", "'s'", "7"}[k%4])
+			fill()
+			gv, gerr := r.Run(compileForTest(t, src))
+			wv, werr := want.Run(compileForTest(t, src))
+			if werr != nil || gerr != nil || wv.String().Go() != gv.String().Go() {
+				t.Fatalf("%s: %q, %v; the interpreter's %q, %v", src, gv.String().Go(), gerr, wv.String().Go(), werr)
+			}
+		}
+		if r.RegNativeStats().Materialized == before {
+			t.Fatalf("no unmade object made at the exits: the runs did not leave where they hold one")
 		}
 	})
 }

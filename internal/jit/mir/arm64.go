@@ -4715,10 +4715,7 @@ func (c *a64Compiler) savingCall(stub bool) {
 	for i, r := range fprs {
 		c.a.LoadF(arm64.FReg(r), c.kvr(), at+int32(len(gprs)+i)*vs+c.enc.NumOffset)
 	}
-	// As amd64's: the snapshot's number words and its link cleared.
-	for i := int32(0); i <= n; i++ {
-		c.a.Store(c.kvr(), at+i*vs+c.enc.NumOffset, arm64.ZR)
-	}
+	// As amd64's: the snapshot left as it is.
 	c.a.Load(a64A, a64Ctx, abi.OffGoSite)
 	c.a.Br(a64A)
 }
