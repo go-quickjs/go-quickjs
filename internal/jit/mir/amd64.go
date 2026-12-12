@@ -108,6 +108,10 @@ type compiler struct {
 	// call in tail position made natively returns to (tailReturn).
 	lazy     amd64.Label
 	lazyUsed bool
+	// conts are the code's native calls' continuations and lazy
+	// prefixes (lazyPrefix), whose offsets their states get once the
+	// code is laid out (abi.CallState's Cont and Lazy).
+	conts []amd64Cont
 	// joinLeft is the routine a deep call's path's check that fails
 	// leaves by (joinCheck), the lazy exit's with abi.ExitJoinLeft.
 	joinLeft     amd64.Label
@@ -577,11 +581,17 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		resumeAt = c.a.Len()
 		c.mark("routine resume")
 		c.resumeCall()
+		c.mark("routine lazy prefixes")
+		if !c.lazyUsed {
+			c.lazy, c.lazyUsed = c.a.NewLabel(), true
+		}
+		for _, k := range c.conts {
+			c.a.Bind(k.lazy)
+			c.a.Jmp(c.lazy)
+		}
 		lazyAt = c.a.Len()
 		c.mark("routine lazy")
-		if c.lazyUsed {
-			c.a.Bind(c.lazy)
-		}
+		c.a.Bind(c.lazy)
 		c.lazyExit(abi.ExitLazy)
 		if c.joinLeftUsed {
 			c.mark("routine joinLeft")
@@ -694,6 +704,9 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	}
 	for _, g := range c.goCatches {
 		g.st.Catch = int32(c.a.Offset(g.to) - c.a.Offset(g.back))
+	}
+	for _, k := range c.conts {
+		k.st.Cont, k.st.Lazy = uint32(c.a.Offset(k.cont)), uint32(c.a.Offset(k.lazy))
 	}
 	if lazyAt >= 0 {
 		lazyAt = c.a.Moved(lazyAt)
@@ -2141,22 +2154,34 @@ func (c *compiler) resumeCall() {
 	c.returnTailTo()
 }
 
-// tailReturn is where v, a native call, returns to: back, past it, or,
-// for a call in tail position made where the stack is deep with its
-// inlined frame left out (ssa.Value's LeftOut), the code's lazy exit,
-// whose exit Go goes on from in the interpreter at the state the call is
-// described by, the frame's own call's, with the callee's answer
-// (abi.ExitLazy): the code does not go on past such a call, so that the
-// frame's code where the stack is shallow meets nothing of its at a join
-// (ssa's planInlined).
-func (c *compiler) tailReturn(v *ssa.Value, back amd64.Label) amd64.Label {
-	if v.IC == nil || !v.IC.LazyReturn {
-		return back
+// tailReturn is where v, a native call of state st, returns to: back,
+// past it, or, for a call in tail position made where the stack is deep
+// with its inlined frame left out (ssa.Value's LeftOut), its lazy prefix,
+// a jump to the code's lazy exit, whose exit Go goes on from in the
+// interpreter at the state the call is described by, the frame's own
+// call's, with the callee's answer (abi.ExitLazy): the code does not go
+// on past such a call, so that the frame's code where the stack is
+// shallow meets nothing of its at a join (ssa's planInlined). It notes
+// both for the call's state (amd64Cont).
+func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label) amd64.Label {
+	lazy := c.a.NewLabel()
+	cont := back
+	if v.IC != nil && v.IC.LazyReturn {
+		cont = lazy
 	}
-	if !c.lazyUsed {
-		c.lazy, c.lazyUsed = c.a.NewLabel(), true
-	}
-	return c.lazy
+	c.conts = append(c.conts, amd64Cont{st: st, cont: cont, lazy: lazy})
+	return cont
+}
+
+// amd64Cont is a native call's continuation, where its callee returns to
+// (tailReturn), and its lazy prefix, a jump to the code's lazy exit laid
+// before it: where Go sends the call's return once the code is invalid
+// (the VM's jitLazyFrames), one address a call, so that a record's
+// continuation names its call's state whichever it is (jit's
+// SSACode.CallAt).
+type amd64Cont struct {
+	st         *abi.CallState
+	cont, lazy amd64.Label
 }
 
 // lazyExit is where a native call of the code returns once the code is
@@ -2309,8 +2334,9 @@ func (c *compiler) callEntry() {
 // across the call, or two the caller keeps apart (recordRoomOf) -- in the
 // shape the handlers' records have, as V8's prologue writes its frame's
 // linkage: the continuation, where the call returns to (ret), in the
-// first slot's number word; the call (call) in the second's, 0 for an
-// optimized caller, whose call is the state its continuation names; and
+// first slot's number word; the call (call) in the second's, for an
+// optimized caller its operands' first (callWord), its call being the
+// state its continuation names; and
 // the caller's window (win) in its pointer word. The first slot's pointer
 // word, the handlers' caller's closure, is left as it was: an optimized
 // level's closure is its context's. Every slot a native frame writes reads
@@ -3270,7 +3296,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	cs := amd64CallSetup{
 		site:       site,
 		st:         st,
-		back:       c.tailReturn(v, back),
+		back:       c.tailReturn(v, st, back),
 		vs:         vs,
 		sp:         sp,
 		calleeSlot: calleeSlot,
@@ -3783,11 +3809,13 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 }
 
 // callWord sets the word the callee's entry writes as its frame record's
-// call (frameRecord): 0, an optimized caller's, whose call is the state its
-// continuation names, where the handlers' records hold the address of the
-// caller's call in its register code.
+// call (frameRecord): an optimized caller's operands' first, regStack, by
+// which Go finds the caller's frame from the record (the VM's
+// jitRegWalk), its call's state being the one its continuation names
+// (jit's SSACode.CallAt); the handlers' records hold the address of the
+// caller's call in its register code there.
 func (c *compiler) callWord() {
-	c.a.Op(amd64.Xor, amd64.RBX, amd64.RBX, false)
+	c.a.MovRR(amd64.RBX, regStack)
 }
 
 // nextCtx loads into r the context the callee of the call being emitted
@@ -6802,7 +6830,7 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	}
 	back, miss := c.a.NewLabel(), c.a.NewLabel()
 	c.resumeUsed = true
-	c.a.LeaLabel(callRet, back)
+	c.a.LeaLabel(callRet, c.tailReturn(v, st, back))
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.movImm(callLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.LeaLabel(amd64.R10, miss)
@@ -7218,7 +7246,7 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	}
 	back, miss := c.a.NewLabel(), c.a.NewLabel()
 	c.resumeUsed = true
-	c.a.LeaLabel(callRet, back)
+	c.a.LeaLabel(callRet, c.tailReturn(v, st, back))
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.movImm(callLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.LeaLabel(amd64.R10, miss)

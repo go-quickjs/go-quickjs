@@ -232,9 +232,10 @@ func cellBroken[_ any](d *jitDeps) {
 // jitLazyFrames sends each activation of e's code under way to Go where it
 // goes on: every native callee whose return goes into e's code (its
 // caller's frame record's continuation, or its context's ReturnTo:
-// jitCallBack) returns instead to the code's lazy exit
-// (jit.SSACode's LazyExit, abi.ExitLazy), where Go writes the level's frame
-// from its call's state and finishes the call in the interpreter.
+// jitCallBack) returns instead to its call's lazy prefix, a jump to the
+// code's lazy exit (jit.SSACode's LazyExit, abi.ExitLazy), where Go writes
+// the level's frame from its call's state and finishes the call in the
+// interpreter: the record names the call's state still (jitRegWalk).
 func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 	s := r.jit
 	if e.code == nil {
@@ -248,10 +249,24 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 		if c.Live != abi.LiveCall {
 			continue
 		}
-		if back := r.jitCallBack(c); *back != 0 && *back != lazy && e.code.Contains(*back) {
+		back := r.jitCallBack(c)
+		if *back == 0 || !e.code.Contains(*back) {
+			continue
+		}
+		if st := e.code.CallAt(*back); st != nil {
+			// The call's own lazy prefix, by which its record still names
+			// its state (jit's SSACode.CallAt).
+			if at := e.code.Start() + uintptr(st.Lazy); *back != at {
+				*back = at
+				s.lazyPatched++
+			}
+		} else if *back != lazy {
 			*back = lazy
 			s.lazyPatched++
 		}
+	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkPatch)
 	}
 }
 

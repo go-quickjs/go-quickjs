@@ -2727,6 +2727,9 @@ func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	if h := r.jitTest.levelFound; h != nil {
 		h(r, i, e)
 	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkLevel)
+	}
 	e.levels++
 	s.regLevelsFound++
 	*l = jitRegLevel{ctx: i, cl: cl, c: cl.reg, e: e, wb: int(c.Base), back: *r.jitCallBack(c), base: c.Base}
@@ -3114,6 +3117,9 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 // keeps while the contexts hold it (regLevelsOf) -- is the room of a frame
 // of no function's, which a stack trace passes over.
 func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkTrace)
+	}
 	s := r.jit
 	ctxs := s.ssaCtxs
 	lz.from = len(s.regLazyLevels)

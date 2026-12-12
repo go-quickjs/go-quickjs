@@ -6441,8 +6441,23 @@ in the call entry's callRet) at window - 32, the call's word at - 16 and
 the caller's window (its locals' register at the entry) at - 8, the
 second slot's pointer word (mir's frameRecord). The call's word is the
 handlers' address of the call in its register code; an optimized caller
-gives 0 (each call site's callWord, RBX on amd64, X19 on arm64), its call
-being the state its continuation names. The window is a pointer word the
+gives its operands' first (each call site's callWord, RBX on amd64, X19
+on arm64), its call being the state its continuation names. So the
+record names the caller's level whole: Go finds the code its
+continuation lies in among the codes placed (the VM's regCodes, sorted
+by address), the call's state by the continuation's offset there (jit's
+SSACode.CallAt: each call's state holds its continuation's offset, Cont,
+and its lazy prefix's, Lazy), and the caller's window and operands in
+the record's words (the VM's jitRegWalk), as a machine's return address
+and frame pointer name a caller's frame. Each native call has a lazy
+prefix of its own, a jump to the code's lazy exit laid before it, where
+a deep call in tail position returns (tailReturn) and where Go sends a
+return into code made invalid (jitLazyFrames), so that a patched record
+still names its call. The package's tests check, wherever Go reads the
+levels of native calls -- each call of Go, exit, throw taken, level
+found, stack trace, run entered and patch -- that the records name each
+level as the contexts do (jitTestConfig's walkCheck,
+TestJITWalkMatchesContexts). The window is a pointer word the
 collector reads: stored where the word there differs, with Go's write
 barrier (refStore) while the collector marks, as the handlers' ptrTo
 stores it -- a recursion's calls from one depth find it there and store

@@ -1193,6 +1193,13 @@ type CallState struct {
 	// (ExitDescriptor's Inlines).
 	InlineN  uint16
 	InlineAt uint32
+	// Cont is the offset in the code of where the call returns to, its
+	// continuation, and Lazy of its lazy prefix, the jump to the code's
+	// lazy exit where Go sends the return once the code is invalid: the
+	// frame record of the callee's level holds one of them, by which Go
+	// finds the call's state (jit's SSACode.CallAt). Last, so that no
+	// offset native code reads moves.
+	Cont, Lazy uint32
 }
 
 // Inlines are the inlined frames the call is made from (InlineN).

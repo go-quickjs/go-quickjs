@@ -12,7 +12,7 @@ import (
 
 // The check of every frame record Go reads the closure and call words of
 // (nativeRecordCheck): its continuation is no optimized code's, whose
-// calls write no closure and a call of 0.
+// calls write no closure and, for the call, their operands' first.
 func init() {
 	nativeRecordCheck = func(r *Runtime, wb int) {
 		if wb < bytecode.RFrameRecRegs || r.jit == nil {
@@ -24,7 +24,7 @@ func init() {
 		}
 		for _, e := range r.jit.regSelves {
 			if e != nil && e.code != nil && e.code.Contains(ret) {
-				panic("vm: Go read the closure and call words of a frame record an optimized call wrote, which writes no closure and a call of 0")
+				panic("vm: Go read the closure and call words of a frame record an optimized call wrote, which writes no closure and its operands' first for the call")
 			}
 		}
 	}

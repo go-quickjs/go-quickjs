@@ -249,6 +249,13 @@ type jitTestConfig struct {
 	// (jitSiteSpot, ...), and has it panic where it answers true: for the
 	// tests of a crash there (jitSSABuild).
 	ssaCrash func(site int, optimize bool) bool
+	// walkCheck, if set, is called where Go reads the levels of native
+	// calls -- each call of Go, exit, throw taken, level found, stack
+	// trace's levels, run entered and lazy prefixes patched -- to check
+	// that the frame records
+	// name each level as the contexts do (jitRegWalk): the package's
+	// tests' runtimes'. at says where (jitWalkGoCall, ...).
+	walkCheck func(r *Runtime, at int)
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps
@@ -2140,6 +2147,10 @@ type jitState struct {
 	// alone, not those of the process's other runtimes, a test's beside
 	// it among them. Past the fields the handlers read.
 	blStressCount int64
+	// regCodes are the entries whose optimized code is placed, by its
+	// address, ascending: where Go finds the code a frame record's
+	// continuation lies in (regCodeAt, jitRegWalk).
+	regCodes []*jitRegEntry
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

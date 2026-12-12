@@ -1204,6 +1204,7 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	e.code, e.bytes = code, need
 	r.jitWireInSeen(rf.fb.cl, c, code)
 	e.setBridgeWord()
+	s.regCodeAdd(e)
 	// The pointer words its native calls write to their contexts' records,
 	// which a run's end clears (jitRegStretch): uncounted, a run left them,
 	// and whatever the callees had had in their registers stayed reachable.
@@ -2008,6 +2009,7 @@ func (s *jitState) regClose(e *jitRegEntry) {
 		}
 		return
 	}
+	s.regCodeDrop(e)
 	_ = s.closeSSA(e.code, e.keep)
 	s.regHoldLinks(e.keep, -1)
 	// What the code read by address, and the calls' targets it was
@@ -2800,6 +2802,9 @@ func regEndsFrame(c *regCode, rpc int) bool {
 // (jitUnwindFinish) -- comes here once the state is written, which makes
 // the frame whole for the interpreter (jitRegOwnedDead).
 func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *abi.Context, ret Value) (next, pc int, v Value, done bool, err error, native bool) {
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkExit)
+	}
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
 	if ctx.ExitKind != abi.ExitReturn {
@@ -3099,6 +3104,9 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 // jitRegStretchEnd ends, given the stretch it returns. It reports false,
 // with nothing begun, where there is no context for it.
 func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, ipc, at int, resume uintptr, loop, gives bool) (jitStretch, bool) {
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkEnter)
+	}
 	s := r.jit
 	idx := s.ctxTop
 	if at >= 0 {
@@ -4975,6 +4983,9 @@ func (r *Runtime) jitRegCompareDone(ctx *abi.Context, idx int, run jitRegRun, rp
 // native code (jitRegCaughtValue): a throw the handler in force there
 // takes, as regCatch takes it.
 func (r *Runtime) jitRegCaught(ctx *abi.Context, run *jitRegRun, idx, rpc int, err error) bool {
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkThrow)
+	}
 	th, ok := err.(*Thrown)
 	if ok && rpc < len(run.c.rc.Code) && run.c.rc.HandlerAt(rpc) != nil && r.jitRegCaughtValue(ctx, run, idx, rpc, th.Value) {
 		r.releaseCaught(th)

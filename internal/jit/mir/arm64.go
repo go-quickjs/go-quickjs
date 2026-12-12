@@ -97,6 +97,9 @@ type a64Compiler struct {
 	// call in tail position made natively returns to (tailReturn).
 	lazy     arm64.Label
 	lazyUsed bool
+	// conts are amd64's: the native calls' continuations and lazy
+	// prefixes (a64Cont).
+	conts []a64Cont
 	// joinLeft is amd64's (joinCheck).
 	joinLeft     arm64.Label
 	joinLeftUsed bool
@@ -429,10 +432,15 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if c.resumeUsed {
 		resumeAt = c.a.Len()
 		c.resumeCall()
-		lazyAt = c.a.Len()
-		if c.lazyUsed {
-			c.a.Bind(c.lazy)
+		if !c.lazyUsed {
+			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
+		for _, k := range c.conts {
+			c.a.Bind(k.lazy)
+			c.a.B(c.lazy)
+		}
+		lazyAt = c.a.Len()
+		c.a.Bind(c.lazy)
 		c.lazyExit(abi.ExitLazy)
 		if c.joinLeftUsed {
 			c.a.Bind(c.joinLeft)
@@ -503,6 +511,9 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	}
 	for _, g := range c.goCatches {
 		g.st.Catch = int32(c.a.Offset(g.to) - c.a.Offset(g.back))
+	}
+	for _, k := range c.conts {
+		k.st.Cont, k.st.Lazy = uint32(c.a.Offset(k.cont)), uint32(c.a.Offset(k.lazy))
 	}
 	c.lap(PhaseEmit)
 	var dst []byte
@@ -2175,16 +2186,28 @@ func (c *a64Compiler) nativeCaller(r arm64.Reg, to arm64.Label, waits bool) {
 	}
 }
 
-// tailReturn is amd64's: back, or the lazy exit for a deep call in
-// tail position made natively.
-func (c *a64Compiler) tailReturn(v *ssa.Value, back arm64.Label) arm64.Label {
-	if v.IC == nil || !v.IC.LazyReturn {
-		return back
+// tailReturn is amd64's: back, or the call's lazy prefix for a deep call
+// in tail position made natively, both noted for st (a64Cont).
+func (c *a64Compiler) tailReturn(v *ssa.Value, st *abi.CallState, back arm64.Label) arm64.Label {
+	lazy := c.a.NewLabel()
+	cont := back
+	if v.IC != nil && v.IC.LazyReturn {
+		cont = lazy
 	}
-	if !c.lazyUsed {
-		c.lazy, c.lazyUsed = c.a.NewLabel(), true
-	}
-	return c.lazy
+	c.conts = append(c.conts, a64Cont{st: st, cont: cont, lazy: lazy})
+	return cont
+}
+
+// callWord is amd64's: the caller's operands' first, a64Stack, in X19,
+// which the callee's entry writes as its frame record's call.
+func (c *a64Compiler) callWord() {
+	c.a.MovRR(arm64.Reg(19), a64Stack)
+}
+
+// a64Cont is amd64Cont: a native call's continuation and lazy prefix.
+type a64Cont struct {
+	st         *abi.CallState
+	cont, lazy arm64.Label
 }
 
 // lazyExit is where a native call of the code returns once the code is
@@ -5614,7 +5637,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	cs := a64CallSetup{
 		site:       site,
 		st:         st,
-		back:       c.tailReturn(v, back),
+		back:       c.tailReturn(v, st, back),
 		vs:         vs,
 		sp:         sp,
 		calleeSlot: calleeSlot,
@@ -5839,7 +5862,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.movImm(a64CallClosure, uint64(t.Closure))
 		}
 		c.a.Adr(a64CallRet, cs.back)
-		c.a.MovRR(arm64.Reg(19), arm64.ZR)
+		c.callWord()
 		return
 	}
 	framed := false
@@ -5993,7 +6016,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		c.movImm(a64CallClosure, uint64(t.Closure))
 	}
 	c.a.Adr(a64CallRet, cs.back)
-	c.a.MovRR(arm64.Reg(19), arm64.ZR)
+	c.callWord()
 }
 
 // callSetupGen is amd64's callSetupGen: a function none of the sites is,
@@ -6016,7 +6039,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		c.a.Bind(kept)
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
-		c.a.MovRR(arm64.Reg(19), arm64.ZR)
+		c.callWord()
 		return
 	}
 	if cs.win {
@@ -6033,7 +6056,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		}
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 		c.a.Adr(a64CallRet, cs.back)
-		c.a.MovRR(arm64.Reg(19), arm64.ZR)
+		c.callWord()
 		return
 	}
 	c.a.Load(calleeCtx, a64Ctx, abi.OffNext)
@@ -6101,7 +6124,7 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 	c.a.Bind(thisDone)
 	c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 	c.a.Adr(a64CallRet, cs.back)
-	c.a.MovRR(arm64.Reg(19), arm64.ZR)
+	c.callWord()
 }
 
 // skipCtxs is amd64's, with t a scratch register.
@@ -7606,7 +7629,7 @@ func (c *a64Compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.Labe
 	}
 	back, miss := c.a.NewLabel(), c.a.NewLabel()
 	c.resumeUsed = true
-	c.a.Adr(a64CallRet, back)
+	c.a.Adr(a64CallRet, c.tailReturn(v, st, back))
 	c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 	c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.Adr(arm64.Reg(10), miss)
@@ -7973,7 +7996,7 @@ func (c *a64Compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.
 	}
 	back, miss := c.a.NewLabel(), c.a.NewLabel()
 	c.resumeUsed = true
-	c.a.Adr(a64CallRet, back)
+	c.a.Adr(a64CallRet, c.tailReturn(v, st, back))
 	c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
 	c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.Adr(arm64.Reg(10), miss)

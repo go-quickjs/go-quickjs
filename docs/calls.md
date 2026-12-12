@@ -43,8 +43,9 @@ is part of the stack the frames are in, not a structure of the
 interpreter's. An optimized level's record is written by the level's own
 call entry, below its window, as V8's prologue writes its frame's
 linkage, in the handlers' shape: the continuation (window - 32), the
-call (window - 16), 0 for an optimized caller, whose call is the state
-its continuation names, and the caller's window in its pointer word
+call (window - 16), for an optimized caller its operands' first, its
+call being the state its continuation names, and the caller's window in
+its pointer word
 (window - 8), written with Go's write barrier while the collector marks
 and not at all where the word is already the window, as a recursion's
 calls from one depth find it. The record lies in its caller's frame's
@@ -61,6 +62,10 @@ and hold nothing live of its own. Where a recursion is bound by the
 stack's slots rather than the frame count, its depth is what each tier's
 frames' sizes give, an optimized frame's its own
 (`TestJITSlotBoundRecursionDepth`).
+Go finds an optimized caller's level from its callee's record: the
+code the continuation lies in, the call's state by the continuation's
+offset there, and the caller's window and operands from the record's
+words (internal/jit/README.md, "The frame record").
 An optimized level's closure is its context's; Go reads a record's
 closure and call words only where the handlers wrote it. Every return
 is one return, the handlers' and optimized code's alike: the record

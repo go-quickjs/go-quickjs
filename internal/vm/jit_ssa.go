@@ -2140,6 +2140,9 @@ func jitHostCall(ctx *abi.Context) bool {
 		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
 		r.jitBridgeTakeAll(ctx)
 	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkGoCall)
+	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}

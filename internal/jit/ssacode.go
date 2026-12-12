@@ -52,7 +52,15 @@ type SSACode struct {
 	// cells are mir's Code's Cells (Cells): past the fields above, which
 	// it moved none of.
 	cells []uintptr
+	// conts are the offsets of its native calls' continuations and lazy
+	// prefixes, ascending, each with its call's index in calls: made at
+	// the first CallAt.
+	conts []codeCont
 }
+
+// codeCont is a native call's continuation or lazy prefix (abi.CallState's
+// Cont, Lazy), at offset off, of the code's call i.
+type codeCont struct{ off, i uint32 }
 
 // placedCode is an SSACode's executable memory and its arena: what its
 // cleanup releases, which refers to nothing of the code's.
@@ -315,6 +323,39 @@ func (s *SSACode) Contains(addr uintptr) bool {
 	}
 	base := uintptr(unsafe.Pointer(&s.code[0]))
 	return addr >= base && addr < base+uintptr(len(s.code))
+}
+
+// Start is the address of s's first instruction, 0 for no code.
+func (s *SSACode) Start() uintptr {
+	if s == nil || len(s.code) == 0 {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(&s.code[0]))
+}
+
+// CallAt is the state of s's native call whose continuation or lazy
+// prefix (abi.CallState's Cont, Lazy) is at addr, the word a frame record
+// of its callee's level holds where the call returns to, or nil where addr
+// is neither.
+func (s *SSACode) CallAt(addr uintptr) *abi.CallState {
+	start := s.Start()
+	if start == 0 || addr <= start || addr >= start+uintptr(len(s.code)) {
+		return nil
+	}
+	if s.conts == nil && len(s.calls) != 0 {
+		conts := make([]codeCont, 0, 2*len(s.calls))
+		for i, st := range s.calls {
+			conts = append(conts, codeCont{st.Cont, uint32(i)}, codeCont{st.Lazy, uint32(i)})
+		}
+		slices.SortFunc(conts, func(a, b codeCont) int { return int(a.off) - int(b.off) })
+		s.conts = conts
+	}
+	off := uint32(addr - start)
+	k, ok := slices.BinarySearchFunc(s.conts, off, func(c codeCont, off uint32) int { return int(c.off) - int(off) })
+	if !ok {
+		return nil
+	}
+	return s.calls[s.conts[k].i]
 }
 
 // Footprint is the memory s holds, which its owner counts against its
