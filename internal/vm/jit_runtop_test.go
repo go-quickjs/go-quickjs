@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // TestJITRunTopRefusesOtherRegCode: a call of Go a native callee makes
@@ -68,5 +70,28 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 				t.Errorf("%d calls of Go made from k's records with its register code made anew", n)
 			}
 		})
+	}
+}
+
+// TestJITGoCallFromRunTakesItsKindsAlone: the calls of Go made on a
+// native callee's frame from its records (jitRegGoCallFromRun) are those
+// of a function, a method, a property's read or write and an instanceof;
+// an instruction run whole (abi.GoCallWhole), which may run nothing and
+// is made frameless where it does (jitRegPlainWhole, by jitGoCall), is
+// never its, so that it asks nothing of the level for one.
+func TestJITGoCallFromRunTakesItsKindsAlone(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	for kind := range uint64(16) {
+		switch kind {
+		case 0, abi.GoCallMethod, abi.GoCallGet, abi.GoCallSet, abi.GoCallInstanceOf:
+			// Taken where its level is a native callee's.
+			continue
+		}
+		// Refused by its kind alone: the context names no level at all.
+		ctx := &abi.Context{GoOp: kind<<abi.GoOpKindShift | uint64(ssa.GoCall)}
+		if ok, handled := r.jitRegGoCallFromRun(ctx); ok || handled {
+			t.Errorf("kind %d: made from the records (%v, %v)", kind, ok, handled)
+		}
 	}
 }

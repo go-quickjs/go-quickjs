@@ -4430,10 +4430,6 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		// operands alone.
 		return true, true
 	}
-	if cl := r.jitCtxClosure(run); cl != nil && cl.reg != nil && r.jitRegPlainWhole(run, cl, cl.reg) {
-		// An operation that runs nothing, made without the levels' frames.
-		return true, true
-	}
 	var n jitNestedCall
 	if !r.jitRegNestedBeginRun(run, root, rootWin, &n) {
 		return false, false
