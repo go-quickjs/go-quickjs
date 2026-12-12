@@ -17,8 +17,9 @@ import (
 // jitWalkStats counts what checks of the walk (jitWalkCheck) met: the
 // levels of native calls, those whose records named their callers in
 // optimized code (walked), by their lazy prefixes among them (lazy), the
-// generators' levels, which have no record, and the levels whose callers
-// are no levels of native calls of optimized code (apart).
+// generators' levels a step resumed, whose records lie below the room past
+// the step's frame (gens), and the levels whose callers are no levels of
+// native calls of optimized code (apart).
 type jitWalkStats struct {
 	levels, walked, lazy, gens, apart, inlined, depths int
 }
@@ -72,20 +73,18 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		if k, ok := s.callerByRecord(i); ok && k != j {
 			return n, fmt.Errorf("context %d (%s): its record names caller context %d; the contexts' order %d", i, cl.fn.Name, k, j)
 		}
-		if cl.fn.Generator {
-			// No record below a generator's registers, its own values:
-			// its return goes to its context's ReturnTo.
+		// A generator's level a step resumed: its registers its own
+		// values, its record below the room past the step's frame, its
+		// Base (mir's genFrame); the step makes no contexts of the
+		// inlined frames it is made from, which its depth counts.
+		gen := cl.fn.Generator
+		if gen {
 			n.gens++
-			if ret := c.ReturnTo; ret != 0 {
-				if e := s.regCodeAt(ret); e != nil {
-					if st := e.code.CallAt(ret); st == nil {
-						return n, fmt.Errorf("context %d: a generator's return %#x in code of %s names no call", i, ret, e.key.Value().Name)
-					}
-				}
-			}
-			continue
 		}
 		w, ok := r.jitRegWalk(int(c.Base))
+		if gen && !ok {
+			return n, fmt.Errorf("context %d (%s): a generator's level whose record names no step in optimized code", i, cl.fn.Name)
+		}
 		if !ok {
 			// A continuation in the code its caller's context runs is a
 			// call of that code's, which the codes placed (regCodes) and
@@ -118,7 +117,13 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		if w.st.InlineN != 0 {
 			n.inlined++
 		}
-		if d := i - j - 1; d != int(w.st.InlineN) {
+		past := i - j
+		if gen {
+			if past != 1 {
+				return n, fmt.Errorf("context %d (%s): a generator's level %d contexts past its step's", i, cl.fn.Name, past)
+			}
+			past += int(w.st.InlineN)
+		} else if d := i - j - 1; d != int(w.st.InlineN) {
 			return n, fmt.Errorf("context %d (%s): %d contexts of inlined frames below it, its call's state %d", i, cl.fn.Name, d, w.st.InlineN)
 		}
 		want := jitCallerCodeForTest(r, j)
@@ -136,8 +141,8 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		// interpreter counts them (jitInLevelDepth's).
 		if p, q := r.jitHeader(c, abi.LevelDepth), r.jitHeader(caller, abi.LevelDepth); p != nil && q != nil {
 			n.depths++
-			if got, want := *p>>1, *q>>1+uint64(i-j)+uint64(s.jitInLoopBelow(i)); got != want {
-				return n, fmt.Errorf("context %d (%s): depth %d; its caller context %d's %d and %d contexts and loops past it make %d", i, cl.fn.Name, got, j, *q>>1, i-j, want)
+			if got, want := *p>>1, *q>>1+uint64(past)+uint64(s.jitInLoopBelow(i)); got != want {
+				return n, fmt.Errorf("context %d (%s): depth %d; its caller context %d's %d and %d frames and loops past it make %d", i, cl.fn.Name, got, j, *q>>1, past, want)
 			}
 			if *p&1 != 0 {
 				return n, fmt.Errorf("context %d (%s): a native call's level marked Go's", i, cl.fn.Name)

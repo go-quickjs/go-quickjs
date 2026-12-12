@@ -5692,9 +5692,8 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   its later calls go to the interpreter or to code compiled again.
 - *Lazily*, for its activations under way. Every native level that is
   waiting for a native callee and whose return goes into the code (the
-  continuation of its callee's frame record, or a generator's callee
-  context's `ReturnTo`: the VM's jitCallBack) has that return pointed at
-  the code's lazy
+  continuation of its callee's frame record: the VM's jitCallBack) has
+  that return pointed at the code's lazy
   exit instead (`jitLazyFrames`; mir's `Code.Lazy`, `SSACode.LazyExit`), as
   V8 replaces a marked activation's return pc with its lazy deoptimization
   exit. The routine, laid after the resume routine on each architecture,
@@ -6603,10 +6602,14 @@ registers and reads nothing else of the record; a handlers' one, the
 interpreter's, `blCont`, `jitBack`, `levelBack`, keeps the value in the
 scratch, takes the window into R12 and reads the record's call into RBX
 (nativegen's contIn) before it makes the caller's state again.
-A generator's code with a generator entry runs on the generator's own
-values, with no record below them, and returns to its context's
-`ReturnTo` instead (mir's recordReturns); the VM finds a level's
-continuation, to rewrite it or to go on there, by jitCallBack. A level
+A generator's level that a loop's step or a call of next resumed runs on
+the generator's own values, with no record below them: its record lies
+below the room genFrame makes past the step's frame (W, the level's
+base), in the step's frame's last two slots, written as a call entry
+writes one, and its return reads it from there, R8 (X4) that room's
+start, its operands' first less a constant of the code. The VM finds a
+level's continuation, to rewrite it or to go on there, by jitCallBack,
+below the level's base. A level
 the handlers entered returns to their continuation as any return does,
 R9 (X5) its context, which mir's return leaves there (the handlers'
 return leaves 0): the continuation's one test of it, and the level's end

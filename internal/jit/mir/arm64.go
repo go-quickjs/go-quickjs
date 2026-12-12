@@ -1175,7 +1175,7 @@ func (c *a64Compiler) enterExit() {
 	c.a.AddImm(at, at, 1, true)
 	c.a.Store(a64CallLink, c.enc.LinkIn, at)
 	// Its record, as amd64's, the call's word in X19, which the call set.
-	c.frameRecord(base, recRet, arm64.Reg(19), a64Locals, true)
+	c.frameRecord(base, recRet, arm64.Reg(19), a64Locals, true, nil)
 	for _, off := range []int32{abi.OffRecords, abi.OffExitPC, abi.OffExitDepth} {
 		c.a.Store(a64Ctx, off, arm64.ZR)
 	}
@@ -2157,14 +2157,16 @@ func (c *a64Compiler) coldPath(i int) {
 }
 
 // returnTail ends a native call, from the callee's context, as amd64's:
-// to where the caller's frame record says, or, in a generator's code, to
-// the context's ReturnTo (returnTailTo).
+// to where the caller's frame record says, below the window, or, in a
+// generator's code, below the room past the step's frame (genFrame).
 func (c *a64Compiler) returnTail() {
-	if !c.recordReturns() {
-		c.returnTailTo()
-		return
-	}
 	vs := c.enc.ValueSize
+	const ended, endedCtx = arm64.Reg(4), arm64.Reg(5)
+	if c.f.GenEntry {
+		// As amd64's: the record below W, a constant of the code below
+		// the operands.
+		c.a.AddImm(ended, a64Stack, -int64(c.f.FrameLocals+c.f.Scratch)*int64(vs), true)
+	}
 	c.a.Load(a64Stack, a64Ctx, abi.OffStackTop)
 	c.a.Load(a64CallLink, a64Ctx, abi.OffBase)
 	c.a.Store(a64Stack, 0, a64CallLink)
@@ -2173,8 +2175,9 @@ func (c *a64Compiler) returnTail() {
 	// the caller's window in a64Locals, the value in a64RetNum and
 	// a64RetRef, X5 the context of the level that ended -- and an
 	// optimized caller's context.
-	const ended, endedCtx = arm64.Reg(4), arm64.Reg(5)
-	c.a.MovRR(ended, a64Locals)
+	if !c.f.GenEntry {
+		c.a.MovRR(ended, a64Locals)
+	}
 	c.a.Load(a64CallLink, ended, -2*vs+c.enc.NumOffset)
 	c.a.Load(a64Locals, ended, -vs+c.enc.RefOffset)
 	c.a.MovRR(endedCtx, a64Ctx)
@@ -2185,7 +2188,7 @@ func (c *a64Compiler) returnTail() {
 }
 
 // returnTailTo is amd64's: returnTail to a64CallLink, the context's
-// ReturnTo.
+// ReturnTo, for resumeCall.
 func (c *a64Compiler) returnTailTo() {
 	c.a.Load(a64Stack, a64Ctx, abi.OffStackTop)
 	c.a.Load(a64Locals, a64Ctx, abi.OffBase)
@@ -2207,33 +2210,17 @@ func (c *a64Compiler) resumeCall() {
 	c.returnTailTo()
 }
 
-// recordReturns is amd64's: the code's native callers' calls return to
-// where their frame records say, unless it is a generator's.
-func (c *a64Compiler) recordReturns() bool { return !c.f.GenEntry }
-
 // nativeCaller jumps to to where a native call's caller waits for the
 // code's level to return, if waits, or where none does, otherwise, as
-// amd64's: its context a native call's (abi.LiveCall), or, where the
-// code's returns go to the context's ReturnTo, that word set, which it
-// leaves in r.
+// amd64's: its context a native call's (abi.LiveCall), read into r -- the
+// context's Live, a return being made by code Go may run with no frame.
 func (c *a64Compiler) nativeCaller(r arm64.Reg, to arm64.Label, waits bool) {
-	if c.recordReturns() {
-		// As amd64's: the context's Live, a return being made by code Go
-		// may run with no frame.
-		c.a.Load(r, a64Ctx, abi.OffLive)
-		c.a.CmpImm(r, int64(abi.LiveCall), true)
-		if waits {
-			c.a.BCond(arm64.EQ, to)
-		} else {
-			c.a.BCond(arm64.NE, to)
-		}
-		return
-	}
-	c.a.Load(r, a64Ctx, abi.OffReturnTo)
+	c.a.Load(r, a64Ctx, abi.OffLive)
+	c.a.CmpImm(r, int64(abi.LiveCall), true)
 	if waits {
-		c.a.Cbnz(r, to, true)
+		c.a.BCond(arm64.EQ, to)
 	} else {
-		c.a.Cbz(r, to, true)
+		c.a.BCond(arm64.NE, to)
 	}
 }
 
@@ -2471,11 +2458,6 @@ func (c *a64Compiler) callEntry() {
 	// As amd64's: the frame record's words kept past the frame's making.
 	const recRet, recWin, recCall = arm64.Reg(7), arm64.Reg(8), arm64.Reg(19)
 	c.a.Load(a64Ctx, a64Ctx, abi.OffNext)
-	if !c.recordReturns() {
-		// As amd64's: where the call returns to, in the context too for a
-		// generator's code.
-		c.a.Store(a64Ctx, abi.OffReturnTo, a64CallRet)
-	}
 	c.a.MovRR(recRet, a64CallRet)
 	c.a.MovRR(recWin, a64Locals)
 	c.a.Load(at, a64Ctx, abi.OffStackTop)
@@ -2524,7 +2506,7 @@ func (c *a64Compiler) callEntry() {
 		}
 	}
 	// As amd64's: last, its record, the call's word in recCall.
-	c.frameRecord(base, recRet, recCall, recWin, false)
+	c.frameRecord(base, recRet, recCall, recWin, false, nil)
 }
 
 // block emits one block. next is the block laid out after it.
@@ -5184,11 +5166,14 @@ func (c *a64Compiler) genEntry() {
 // for what the code keeps past its registers and for the window Go makes
 // of them where the code leaves native code; the value sent in written to
 // the yield's register, its pointer word through storeRef while the
-// collector marks; the context made, the generator running, and on at blk.
+// collector marks; the context made, the generator running, and on at blk;
+// the level's frame record below the room, in the step's frame's last two
+// slots, the step's registers as it left them.
 func (c *a64Compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	vs := int32(c.enc.ValueSize)
-	const next, g, t, u = arm64.Reg(12), arm64.Reg(13), arm64.Reg(11), arm64.Reg(8)
-	c.a.Store(next, abi.OffReturnTo, a64CallRet)
+	const next, g, t, u, ret = arm64.Reg(12), arm64.Reg(13), arm64.Reg(11), arm64.Reg(8), arm64.Reg(10)
+	// As amd64's: where the step goes on, in the miss's register.
+	c.a.MovRR(ret, a64CallRet)
 	c.a.Load(a64A, a64CallLink, c.enc.LinkIn)
 	c.a.AddImm(a64A, a64A, 1, true)
 	c.a.Store(a64CallLink, c.enc.LinkIn, a64A)
@@ -5212,7 +5197,13 @@ func (c *a64Compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.AddLsl(t, u, t, 4)
 	c.a.AddImm(a64A, t, int64(c.f.FrameLocals+c.f.Scratch)*int64(vs), true)
 	c.a.Store(next, abi.OffStack, a64A)
-	c.headerAt(a64A, a64CallClosure, t)
+	c.headerAt(a64A, a64CallClosure, u)
+	// As amd64's: the record in the step's context, the next context and
+	// the generator read again past a store while the collector marks.
+	c.frameRecord(t, ret, a64Stack, a64Locals, true, func() {
+		c.a.Load(next, a64Ctx, abi.OffNext)
+		c.a.Load(g, next, abi.OffGenObject)
+	})
 	// Its registers, the generator's values.
 	c.a.Load(u, g, c.enc.GenVals)
 	c.a.Store(next, abi.OffLocals, u)
@@ -5307,9 +5298,6 @@ func (c *a64Compiler) yieldExit(b *ssa.Block) {
 	slot := int32(b.YieldSlot)
 	c.a.Load(a64RetNum, a64Locals, slot*vs+c.enc.NumOffset)
 	c.a.Load(a64RetRef, a64Locals, slot*vs+c.enc.RefOffset)
-	if !c.recordReturns() {
-		c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
-	}
 	c.returnTail()
 }
 
@@ -5358,8 +5346,7 @@ func (c *a64Compiler) genReturn() {
 	if !c.genDoneUsed {
 		c.genDone, c.genDoneUsed = c.a.NewLabel(), true
 	}
-	c.a.Load(a64A, a64Ctx, abi.OffReturnTo)
-	c.a.Cbnz(a64A, c.genDone, true)
+	c.nativeCaller(a64A, c.genDone, true)
 }
 
 // genFinish is amd64's: the generator done, its step's cursor too, the
@@ -5377,7 +5364,6 @@ func (c *a64Compiler) genFinish() {
 	c.a.Store8(a64C, c.enc.IterDone, a64A)
 	c.movImm(a64RetNum, c.enc.Uninitialized)
 	c.a.MovRR(a64RetRef, arm64.ZR)
-	c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
 	c.returnTail()
 	c.a.Bind(call)
 	c.a.Store(c.lvr(), c.lvo(abi.OffGenObject), arm64.ZR)
@@ -5387,7 +5373,6 @@ func (c *a64Compiler) genFinish() {
 	c.a.Cbz(a64RetRef, word, true)
 	c.a.Load(a64RetRef, a64RetRef, c.enc.RefOffset)
 	c.a.Bind(word)
-	c.a.Load(a64CallLink, a64Ctx, abi.OffReturnTo)
 	c.returnTail()
 }
 
@@ -14215,7 +14200,7 @@ func (c *a64Compiler) divide32(v *ssa.Value) {
 // the continuation ret and the call call in their slots' number words, the
 // caller's window win the second slot's pointer word, written as the
 // marking rule says.
-func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg, inline bool) {
+func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg, inline bool, reload func()) {
 	vs := c.enc.ValueSize
 	c.a.Store(w, -2*vs+c.enc.NumOffset, ret)
 	c.a.Store(w, -vs+c.enc.NumOffset, call)
@@ -14233,6 +14218,9 @@ func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg, inline bool) {
 		c.a.AddImm(a64A, w, int64(at), true)
 		c.a.MovRR(a64C, win)
 		c.refStore()
+		if reload != nil {
+			reload()
+		}
 		c.a.B(done)
 	}
 	if inline {

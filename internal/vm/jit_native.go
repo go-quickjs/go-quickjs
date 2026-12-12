@@ -5700,15 +5700,12 @@ func (s *jitState) regSelfFree(e *jitRegEntry) {
 
 // jitCallBack is the address of the word that says where the native call
 // whose callee runs in context c returns to: the continuation of its
-// caller's frame record, below the callee's window (mir's frameRecord),
-// or, for a generator's code, whose registers are the generator's own
-// values with no record below them, the context's ReturnTo (mir's
-// recordReturns). A call whose callee Go runs (mir's enterExit) writes
-// both.
+// caller's frame record, below where the level's frame begins (its Base):
+// below the callee's window (mir's frameRecord), or, a generator's level a
+// step resumed, whose registers are the generator's own values, below the
+// room past the step's frame (mir's genFrame). A call whose callee Go runs
+// (mir's enterExit) writes the context's ReturnTo too.
 func (r *Runtime) jitCallBack(c *abi.Context) *uintptr {
-	if cl := r.jitCtxClosure(c); cl != nil && cl.fn.Generator {
-		return &c.ReturnTo
-	}
 	return r.jitRecordBack(jitLevelOf(c).Base())
 }
 

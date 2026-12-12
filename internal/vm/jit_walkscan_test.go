@@ -207,3 +207,57 @@ func TestJITWalkScans(t *testing.T) {
 		t.Logf("scans made with levels %v, patches %v", made, patched)
 	})
 }
+
+// TestJITWalkScansThroughGenerators holds the walk to a generator's level
+// that a loop's step resumed natively: its registers are the generator's
+// own values, its frame record below the room past the step's frame (mir's
+// genFrame), which the walk finds from its operands' first, and goes on
+// through to the step's level -- the generator's level and the step's in
+// one stretch, as the contexts order them -- every scan's answer the
+// contexts' (scanCheck). Idle and while the collector marks.
+func TestJITWalkScansThroughGenerators(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	regBothMarking(t, func(t *testing.T) {
+		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+		defer r.Close()
+		jitDefaultsForTest(r)
+		through := 0
+		k := r.NewFunction("k", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+			var names []string
+			rt.jit.regCalledFns()
+			rt.jitScanLevels(func(l jitScanLevel) bool {
+				if l.e != nil {
+					names = append(names, l.e.key.Value().Name)
+				}
+				return true
+			})
+			for i := 0; i+1 < len(names); i++ {
+				if names[i] == "g" && names[i+1] == "run" {
+					through++
+				}
+			}
+			return args[0], nil
+		})
+		if err := r.SetProp(Obj(r.Global()), r.Intern("k"), k); err != nil {
+			t.Fatal(err)
+		}
+		src := `
+function* g(n) { for (var i = 0; i < n; i++) yield k(i) }
+function run() { var s = 0; for (var j = 0; j < 300; j++) for (var v of g(10)) s += v; return s }`
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if v, err := r.Run(compileForTest(t, "run()")); err != nil || v.Number() != 300*45 {
+				t.Fatalf("run(): %v, %v, want %d", v, err, 300*45)
+			}
+		}
+		if through == 0 {
+			t.Error("the walk never went from a generator's level to its step's")
+		}
+		t.Logf("walks through a generator's record: %d", through)
+	})
+}

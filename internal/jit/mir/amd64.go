@@ -2129,11 +2129,13 @@ func (c *compiler) cellsBackMarking() {
 // and the cell's old value one nothing native reads again -- a value live
 // across the call is copied out of its cell first (ssa's keep.go).
 func (c *compiler) returnTail() {
-	if !c.recordReturns() {
-		c.returnTailTo()
-		return
-	}
 	vs := c.enc.ValueSize
+	if c.f.GenEntry {
+		// A generator's level, whose registers are its values: its
+		// record lies below W, the room genFrame made past the step's
+		// frame, a constant of the code below its operands.
+		c.a.Lea(amd64.R8, regStack, -int32(c.f.FrameLocals+c.f.Scratch)*vs)
+	}
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
 	c.a.Load(callLink, regCtx, abi.OffBase)
 	c.a.Store(regStack, 0, callLink)
@@ -2145,7 +2147,9 @@ func (c *compiler) returnTail() {
 	// native context that entered it by (its Native); and an optimized
 	// caller's context, the context before this one. A continuation that
 	// needs the record's call reads it below R8 itself.
-	c.a.MovRR(amd64.R8, regLocals)
+	if !c.f.GenEntry {
+		c.a.MovRR(amd64.R8, regLocals)
+	}
 	c.a.Load(callLink, amd64.R8, -2*vs+c.enc.NumOffset)
 	c.a.Load(regLocals, amd64.R8, -vs+c.enc.RefOffset)
 	c.a.MovRR(amd64.R9, regCtx)
@@ -2158,9 +2162,8 @@ func (c *compiler) returnTail() {
 }
 
 // returnTailTo is returnTail where the call returns to callLink, the
-// context's ReturnTo: in a generator's code, whose registers are the
-// generator's own values with no record below them, and where Go goes
-// on after a call whose callee it finished (resumeCall).
+// context's ReturnTo, where Go goes on after a call whose callee it
+// finished (resumeCall).
 func (c *compiler) returnTailTo() {
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
 	c.a.Load(regLocals, regCtx, abi.OffBase)
@@ -2173,36 +2176,22 @@ func (c *compiler) returnTailTo() {
 	c.a.JmpReg(callLink)
 }
 
-// recordReturns says the code's native callers' calls return to where
-// their frame records say (frameRecord's continuation), not to the
-// context's ReturnTo: every code's but a generator's (ssa.Func's
-// GenEntry), whose registers, the generator's own values, have no record
-// below them.
-func (c *compiler) recordReturns() bool { return !c.f.GenEntry }
-
 // nativeCaller jumps to toGo unless a native call's caller waits for the
 // code's level to return: its context a native call's (abi.LiveCall),
-// whose caller's frame record holds where it returns to, or, in a code
-// whose returns go to the context's ReturnTo (recordReturns), that word
-// set, which it leaves in callLink.
+// whose caller's frame record holds where it returns to -- below the
+// level's window, or, a generator's level a step resumed, below the room
+// past the step's frame (genFrame).
 func (c *compiler) nativeCaller(toGo amd64.Label) {
-	c.a.Jcc(c.testNativeCaller(callLink), toGo)
+	c.a.Jcc(c.testNativeCaller(), toGo)
 }
 
 // testNativeCaller sets the flags for nativeCaller's test and returns the
-// condition that holds where no native caller waits, loading the
-// context's ReturnTo into r where the code's returns go there.
-func (c *compiler) testNativeCaller(r amd64.Reg) amd64.Cond {
-	if c.recordReturns() {
-		// The context's Live, not the frame's depth (calledNatively): a
-		// return may run in code Go runs with no frame (the package's
-		// tests). It goes with the contexts.
-		c.a.CmpMemImm8(regCtx, abi.OffLive, int8(abi.LiveCall))
-		return amd64.CondNE
-	}
-	c.a.Load(r, regCtx, abi.OffReturnTo)
-	c.a.Op(amd64.Test, r, r, true)
-	return amd64.CondE
+// condition that holds where no native caller waits: the context's Live,
+// not the frame's depth (calledNatively), for a return may run in code Go
+// runs with no frame (the package's tests). It goes with the contexts.
+func (c *compiler) testNativeCaller() amd64.Cond {
+	c.a.CmpMemImm8(regCtx, abi.OffLive, int8(abi.LiveCall))
+	return amd64.CondNE
 }
 
 // resumeCall is where Go goes on in the code after a native call whose
@@ -2329,11 +2318,6 @@ func (c *compiler) callEntry() {
 	// record (frameRecord), kept past what the frame's making uses.
 	const recRet, recWin, recCall = amd64.R8, amd64.R12, amd64.RBX
 	c.a.Load(regCtx, regCtx, abi.OffNext)
-	if !c.recordReturns() {
-		// Where the call returns to, which a generator's code keeps in
-		// the context too (recordReturns).
-		c.a.Store(regCtx, abi.OffReturnTo, callRet)
-	}
 	c.a.MovRR(recRet, callRet)
 	c.a.MovRR(recWin, regLocals)
 	// The code the call runs, named in its context (abi.Context's Code),
@@ -2390,7 +2374,7 @@ func (c *compiler) callEntry() {
 	// Last, once the frame's registers are in the context, which the
 	// barrier's routine reads again: its record (frameRecord), the call's
 	// word in recCall, which every caller sets.
-	c.frameRecord(base, recRet, recCall, recWin, false)
+	c.frameRecord(base, recRet, recCall, recWin, false, nil)
 }
 
 // frameRecord writes the frame record of a level the code's call entry
@@ -2415,8 +2399,10 @@ func (c *compiler) callEntry() {
 // with their record written, gives the entry the words that record holds
 // (the VM's bridgeIn), which the writes leave as they are. The store while
 // the collector marks is a cold path, or, in a routine laid past the cold
-// paths (enterExit), inline.
-func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool) {
+// paths (enterExit), inline. That store keeps only the registers the code
+// allocates; reload, where not nil, reads again past it what the entry
+// goes on with.
+func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool, reload func()) {
 	vs := c.enc.ValueSize
 	c.a.Store(w, -2*vs+c.enc.NumOffset, ret)
 	c.a.Store(w, -vs+c.enc.NumOffset, call)
@@ -2433,6 +2419,9 @@ func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool) {
 		c.a.Lea(scratchA, w, at)
 		c.a.MovRR(scratchC, win)
 		c.refStore()
+		if reload != nil {
+			reload()
+		}
 		c.a.Jmp(done)
 	}
 	if inline {
@@ -2450,9 +2439,7 @@ func (c *compiler) genReturn() {
 	if !c.genDoneUsed {
 		c.genDone, c.genDoneUsed = c.a.NewLabel(), true
 	}
-	c.a.Load(scratchA, regCtx, abi.OffReturnTo)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondNE, c.genDone)
+	c.a.Jcc(c.testNativeCaller().Invert(), c.genDone)
 }
 
 // genFinish finishes a generator a loop's step resumed natively, which
@@ -2475,7 +2462,6 @@ func (c *compiler) genFinish() {
 	c.a.Store8(scratchC, c.enc.IterDone, scratchA)
 	c.movImm(retNum, c.enc.Uninitialized)
 	c.movImm(retRef, 0)
-	c.a.Load(callLink, regCtx, abi.OffReturnTo)
 	c.returnTail()
 	c.a.Bind(call)
 	c.a.StoreImm(c.lvr(), c.lvo(abi.OffGenObject), 0)
@@ -2486,7 +2472,6 @@ func (c *compiler) genFinish() {
 	c.a.Jcc(amd64.CondE, word)
 	c.a.Load(retRef, retRef, c.enc.RefOffset)
 	c.a.Bind(word)
-	c.a.Load(callLink, regCtx, abi.OffReturnTo)
 	c.returnTail()
 }
 
@@ -2547,12 +2532,18 @@ func (c *compiler) genEntry() {
 // for the window Go makes of the values where the code leaves native code
 // (the VM's jitRegGenLevel); the value sent in written to the yield's
 // register; the context made, the generator running, and on at blk, whose
-// entry loads the registers it reads. The next context, the generator and
-// the call's registers are genEntry's.
+// entry loads the registers it reads. The level's frame record lies below
+// the room, W, in the step's frame's last two slots, as a callee's below
+// its window: where the step goes on, the step's operands' first and its
+// window, regStack and regLocals as the step left them -- the level's
+// returns go there (returnTail), its registers being the generator's
+// values. The next context, the generator and the call's registers are
+// genEntry's.
 func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	vs := int32(c.enc.ValueSize)
-	const next, g, t, u = amd64.R12, amd64.R15, amd64.RBX, amd64.R8
-	c.a.Store(next, abi.OffReturnTo, callRet)
+	const next, g, t, u, ret = amd64.R12, amd64.R15, amd64.RBX, amd64.R8, amd64.R10
+	// Where the step goes on, for the record; R10, the miss's, is free.
+	c.a.MovRR(ret, callRet)
 	c.a.IncMem(callLink, c.enc.LinkIn)
 	// The room past the VM's stack's top, which moves past it, its high
 	// water with it.
@@ -2571,7 +2562,15 @@ func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.AddMem(t, regCtx, abi.OffStackBase)
 	c.a.Lea(scratchA, t, int32(c.f.FrameLocals+c.f.Scratch)*vs)
 	c.a.Store(next, abi.OffStack, scratchA)
-	c.headerAt(scratchA, callClosure, t)
+	c.headerAt(scratchA, callClosure, u)
+	// The record, in the step's context still, whose registers a store
+	// while the collector marks reads again (refStore); the next context
+	// and the generator read again past such a store, which keeps no
+	// other register. Inline: genEntry is laid past the cold paths.
+	c.frameRecord(t, ret, regStack, regLocals, true, func() {
+		c.a.Load(next, regCtx, abi.OffNext)
+		c.a.Load(g, next, abi.OffGenObject)
+	})
 	// Its registers, the generator's values.
 	c.a.Load(u, g, c.enc.GenVals)
 	c.a.Store(next, abi.OffLocals, u)
@@ -2651,7 +2650,7 @@ func (c *compiler) copyValues(dst amd64.Reg, doff int32, src amd64.Reg, soff int
 func (c *compiler) yieldExit(b *ssa.Block) {
 	s := b.State
 	vs := int32(c.enc.ValueSize)
-	c.a.Jcc(c.testNativeCaller(scratchA), c.stubLabel(s, abi.ExitHost))
+	c.a.Jcc(c.testNativeCaller(), c.stubLabel(s, abi.ExitHost))
 	then := c.a.NewLabel()
 	c.exitThen(s, abi.ExitHost, &then)
 	c.a.Bind(then)
@@ -2677,9 +2676,6 @@ func (c *compiler) yieldExit(b *ssa.Block) {
 	slot := int32(b.YieldSlot)
 	c.a.Load(retNum, regLocals, slot*vs+c.enc.NumOffset)
 	c.a.Load(retRef, regLocals, slot*vs+c.enc.RefOffset)
-	if !c.recordReturns() {
-		c.a.Load(callLink, regCtx, abi.OffReturnTo)
-	}
 	c.returnTail()
 }
 
@@ -8345,7 +8341,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		// A native callee's frame, which returns to native code: register
 		// code's in a frame Go entered too, which Go gives to the callee
 		// first (windowTailJump).
-		guard.jump(c.testNativeCaller(scratchA))
+		guard.jump(c.testNativeCaller())
 	}
 	for _, t := range sites {
 		next := c.a.NewLabel()
@@ -8533,7 +8529,7 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	rest := c.a.NewLabel()
 	if c.enc.CallGo != 0 {
 		callee := c.a.NewLabel()
-		c.a.Jcc(c.testNativeCaller(scratchA).Invert(), callee)
+		c.a.Jcc(c.testNativeCaller().Invert(), callee)
 		if fn {
 			// The callee for Go, in an operand the collector sees: the
 			// context's CallCallee is a word it does not.
@@ -10565,7 +10561,7 @@ func (c *compiler) enterExit() {
 	c.a.IncMem(callLink, c.enc.LinkIn)
 	// Its record, as the call entry writes it, the call's word in RBX,
 	// which the call set.
-	c.frameRecord(base, callRet, amd64.RBX, regLocals, true)
+	c.frameRecord(base, callRet, amd64.RBX, regLocals, true, nil)
 	c.movImm(scratchA, 0)
 	for _, off := range []int32{abi.OffRecords, abi.OffExitPC, abi.OffExitDepth} {
 		c.a.Store(regCtx, off, scratchA)

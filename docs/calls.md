@@ -88,10 +88,11 @@ arm64), the window that ended in R8 (X4) -- and the value in two
 registers (RAX and RCX on amd64, X15 and X17 on arm64), on at the
 continuation, whichever tier's it is. A continuation that needs the
 record's call reads it itself, below the window that ended: an optimized
-one needs none of it. A generator's
-code, whose registers are the generator's own values, returns through
-its context's `ReturnTo` instead. No optimized record is yet in the
-chain the handlers walk (their depth counts none of them) until the
+one needs none of it. A generator's level a step resumed, whose
+registers are the generator's own values, has its record below the room
+past the step's frame (mir's genFrame), where its return reads it, the
+room's start in R8 (X4). No optimized record is yet in the chain the
+handlers walk (their depth counts none of them) until the
 handlers enter optimized code by an entry of its own; a level's depth
 comes with that entry:
 

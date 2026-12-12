@@ -353,8 +353,8 @@ func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 // in context c, on from the generator's values, from, to the window Go
 // copied them to, to: each word that names the window where native code
 // goes on in the level, which are three. Its context's Locals, where a
-// resumption by Go and a generator callee's return (mir's returnTailTo)
-// take it from. An exit's registers, where the exit's description says
+// resumption by Go and the code's own reloads of its registers (mir's
+// refStoringCall) take it from. An exit's registers, where the exit's description says
 // the window is (jit.RebaseExitLocals). And the frame record of the
 // level's suspended native callee (mir's frameRecord), whose return takes
 // its caller's window from the record's pointer word: left naming the

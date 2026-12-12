@@ -231,9 +231,9 @@ func cellBroken[_ any](d *jitDeps) {
 
 // jitLazyFrames sends each activation of e's code under way to Go where it
 // goes on: every native callee whose return goes into e's code (its
-// caller's frame record's continuation, or its context's ReturnTo:
-// jitCallBack) returns instead to its call's lazy prefix, a jump to the
-// code's lazy exit (jit.SSACode's LazyExit, abi.ExitLazy), where Go writes
+// caller's frame record's continuation: jitCallBack) returns instead to
+// its call's lazy prefix, a jump to the code's lazy exit (jit.SSACode's
+// LazyExit, abi.ExitLazy), where Go writes
 // the level's frame from its call's state and finishes the call in the
 // interpreter: the record names the call's state still (jitRegWalk).
 func (r *Runtime) jitLazyFrames(e *jitRegEntry) {

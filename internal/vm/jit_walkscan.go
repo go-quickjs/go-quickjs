@@ -22,20 +22,16 @@ import (
 // jitRegTop is the top level of a stretch of levels of native calls: the
 // level no callee's record names, from which the walk goes down to the
 // stretch's root. region is its operands' first, window its locals' (its
-// window in the VM's stack), e the code it runs. gen, for a generator's
-// level, is where its return goes: its registers are the generator's own
-// values, with no record below them, so that the walk stops there and the
-// level below it is a top of its own.
+// window in the VM's stack, or a generator's own values), e the code it
+// runs.
 type jitRegTop struct {
 	region, window uintptr
 	e              *jitRegEntry
-	gen            *uintptr
 }
 
 // jitRegLevelTops gives visit the top of each stretch of levels of native
 // calls, from the levels' contexts: a level -- a native call's, or a run's
-// own -- whose next context is no native call's that its record names (a
-// generator's, which has none), and each generator's level.
+// own -- whose next context is no native call's that its record names.
 func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 	s := r.jit
 	for i, c := range s.ssaCtxs {
@@ -51,9 +47,6 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 				// Go runs the callee (abi.ExitEnter): the cache's code.
 				t.e = r.jitRegCodeNow(cl)
 			}
-			if cl.fn.Generator {
-				t.gen = &c.ReturnTo
-			}
 		case 0:
 			if i >= len(s.regRuns) || s.regRuns[i].f == nil {
 				continue
@@ -62,13 +55,11 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 		default:
 			continue
 		}
-		if t.gen == nil {
-			if k := s.calleeCtxOf(i); k < len(s.ssaCtxs) {
-				callee := s.ssaCtxs[k]
-				if cl := r.jitCtxClosure(callee); jitLevelOf(callee).Live() == abi.LiveCall && cl != nil && !cl.fn.Generator {
-					// The callee's record names it.
-					continue
-				}
+		if k := s.calleeCtxOf(i); k < len(s.ssaCtxs) {
+			callee := s.ssaCtxs[k]
+			if cl := r.jitCtxClosure(callee); jitLevelOf(callee).Live() == abi.LiveCall && cl != nil {
+				// The callee's record names it.
+				continue
 			}
 		}
 		if !visit(t) {
@@ -80,7 +71,7 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 // jitScanLevel is a level of a native call, or a run's own (root), as the
 // walk finds it: its operands' first and its window, as its top or its
 // callee's record names them, the code it runs, and where its return goes
-// (back): its frame record's continuation, or a generator's.
+// (back): its frame record's continuation.
 type jitScanLevel struct {
 	region, window uintptr
 	e              *jitRegEntry
@@ -94,30 +85,52 @@ type jitScanLevel struct {
 func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
 	roots := r.jit.regRunWindows()
 	r.jitRegLevelTops(func(t jitRegTop) bool {
-		l := jitScanLevel{region: t.region, window: t.window, e: t.e, back: t.gen}
+		l := jitScanLevel{region: t.region, window: t.window, e: t.e}
 		for {
-			wb, in := r.jitStackIndex(l.window)
-			if in && l.back == nil {
+			wb, in := r.jitScanRecordAt(l)
+			if in {
 				l.back = r.jitRecordBack(uint64(wb))
 				l.root = slices.Contains(roots, wb)
 			}
 			if !visit(l) {
 				return false
 			}
-			if !in || l.root || t.gen != nil {
+			if !in || l.root {
 				return true
 			}
 			w, ok := r.jitRegWalk(wb)
 			if !ok {
 				return true
 			}
-			if fn := w.e.key.Value(); fn != nil && fn.Generator {
-				// A generator's level, a top of its own.
-				return true
-			}
 			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 		}
 	})
+}
+
+// jitScanRecordAt is where in the VM's stack the frame record of the level
+// l lies below: its window's index, or, a generator's level a step
+// resumed, whose window is the generator's own values, the room past the
+// step's frame, its operands' first less the room the code makes (mir's
+// genFrame: FrameLocals and Scratch); and whether there is one.
+func (r *Runtime) jitScanRecordAt(l jitScanLevel) (int, bool) {
+	if wb, ok := r.jitStackIndex(l.window); ok {
+		return wb, true
+	}
+	if l.e == nil || l.e.code == nil {
+		return 0, false
+	}
+	if fn := l.e.key.Value(); fn == nil || !fn.Generator {
+		return 0, false
+	}
+	at, ok := r.jitStackIndex(l.region)
+	if !ok {
+		return 0, false
+	}
+	f := l.e.code.Frame()
+	if wb := at - int(f.FrameLocals+f.Scratch); wb >= 2 {
+		return wb, true
+	}
+	return 0, false
 }
 
 // jitStackIndex is the index in the VM's stack of the value at addr, and

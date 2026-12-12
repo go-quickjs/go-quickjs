@@ -626,8 +626,10 @@ func (s *jitState) callerByRecord(i int) (int, bool) {
 		return 0, false
 	}
 	if cl := s.rt.jitCtxClosure(c); cl != nil && cl.fn.Generator {
-		// A generator's level, whose return goes through its context
-		// (ReturnTo), no record below its registers, its generator's own.
+		// A generator's level, whose record lies below the room past the
+		// step's frame (mir's genFrame), not below its registers, its
+		// generator's own: the step's caller is found by the contexts'
+		// order, a step making no skipped contexts (mir's genCall).
 		return 0, false
 	}
 	w, ok := s.rt.jitRegWalk(int(jitLevelOf(c).Base()))
