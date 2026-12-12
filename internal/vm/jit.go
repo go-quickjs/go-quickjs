@@ -2273,6 +2273,8 @@ type jitState struct {
 	// pinGen is the monotonic generation stamped on goRuns and jitRegEntry
 	// so jitRegPinLevel checks whether an entry is already pinned in O(1).
 	pinGen uint64
+	// unwindPool recycles jitUnwind structs for native loop unwinds.
+	unwindPool []*jitUnwind
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -3269,7 +3269,8 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	// read from the records -- its code, window and operands' first, and
 	// the state its callee's record names (callerSt) -- with no context of
 	// its own.
-	chain := r.jitRegChain(lz.root, nil)
+	s.chainScratch = r.jitRegChain(lz.root, s.chainScratch[:0])
+	chain := s.chainScratch
 	// The call level i makes: the state its callee's record names, made
 	// at i's window and operands' first.
 	var st *abi.CallState
@@ -3629,12 +3630,14 @@ type jitTopAnswer struct {
 // its call, which top's level answered, rather than at an exit.
 func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 	s := r.jit
-	var levels []jitRegLevel
+	u := s.jitUnwindGet()
+	levels := u.levels[:0]
 	if h := r.jitTest.walkCheck; h != nil {
 		// The whole walk, once: each level's own below (walkLevel).
 		h(r, jitWalkLevel)
 	}
-	for _, x := range r.jitRegChain(idx, nil) {
+	s.chainScratch = r.jitRegChain(idx, s.chainScratch[:0])
+	for _, x := range s.chainScratch {
 		if top != nil && x.ctx >= top.l.ctx {
 			break
 		}
@@ -3645,6 +3648,7 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		if !ok {
 			// Native code calls only register code natively from register
 			// code, and its levels' code stays in the cache while they run.
+			s.jitUnwindPut(u)
 			panic("vm: a native call of register code whose callee has no code")
 		}
 		levels = append(levels, l)
@@ -3723,16 +3727,7 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 	} else {
 		s.ctxTop = max(ctxTop, idx+1)
 	}
-	frames := make([]*frame, n)
-	// loopFrames marks the levels a loop's built-in's frame was made below
-	// (jitRegLoopCallee).
-	loopFrames := make([]bool, n)
-	// shown are the frames of the inlined frames the levels' calls are
-	// made from, shownN[k] of them below level k's (jitRegCallFrames),
-	// which only show them: each a level of the interpreter's while the
-	// innermost runs, its depth and a stack trace through it the same.
-	var shown []*frame
-	shownN := make([]int, n)
+	frames, loopFrames, shown, shownN := u.jitUnwindSlices(n)
 	for k := range levels {
 		l := &levels[k]
 		before := len(shown)
@@ -3763,7 +3758,8 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 			r.jitRegReopenCells(frames[k], l.e, l.wb, c, false)
 		}
 	}
-	return &jitUnwind{idx: idx, levels: levels, frames: frames, loopFrames: loopFrames, shown: shown, shownN: shownN, ctxTop: ctxTop}
+	u.idx, u.levels, u.frames, u.loopFrames, u.shown, u.shownN, u.ctxTop = idx, levels, frames, loopFrames, shown, shownN, ctxTop
+	return u
 }
 
 // jitRegExpandLevel writes the state of the native call level l's code
@@ -3919,7 +3915,10 @@ func (r *Runtime) jitRegUnwindFrom(idx int, top *jitTopAnswer) (_ Value, _ error
 		}
 	}
 	s.ctxTop = ctxTop
-	return v, err, n != 0 && levels[0].gen != nil
+	gen = n != 0 && levels[0].gen != nil
+	u.shown = shown
+	s.jitUnwindPut(u)
+	return v, err, gen
 }
 
 // jitRegTopExit is the stretch's end of run idx where the level that left

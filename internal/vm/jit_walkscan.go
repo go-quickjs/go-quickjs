@@ -4,7 +4,6 @@ package vm
 
 import (
 	"math"
-	"slices"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -100,13 +99,13 @@ type jitScanLevel struct {
 // of the runs they are made from, each stretch's from its top down, until
 // visit returns false.
 func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
-	roots := r.jit.regRunWindows()
+	s := r.jit
 	r.jitRegLevelTops(func(t jitRegTop) bool {
 		l := jitScanLevel{region: t.region, window: t.window, e: t.e}
 		for {
 			wb, in := r.jitScanRecordAt(l)
 			if in {
-				l.root = slices.Contains(roots, wb)
+				l.root = s.isRegRunWindow(wb)
 				if !l.root && wb >= 2 {
 					// A native call's level, its record the two values
 					// below its window. A run's own has none there: one
@@ -171,6 +170,16 @@ func (r *Runtime) jitStackIndex(addr uintptr) (int, bool) {
 		return 0, false
 	}
 	return int(off / vs), true
+}
+
+// isRegRunWindow reports whether wb is the window index of any active run.
+func (s *jitState) isRegRunWindow(wb int) bool {
+	for i := range s.regRuns {
+		if run := &s.regRuns[i]; run.f != nil && run.wb == wb {
+			return true
+		}
+	}
+	return false
 }
 
 // regRunWindows is where the runs under way have their own levels'

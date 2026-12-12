@@ -86,11 +86,8 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 	if !ok {
 		rootWin = uintptr(jitLevelOf(s.ssaCtxs[root]).Locals())
 	}
-	var inl []int
-	found := false
-	r.jitRegLevelTops(func(t jitRegTop) bool {
+	walkFrom := func(t jitRegTop) bool {
 		start := len(dst)
-		inl = inl[:0]
 		l := jitScanLevel{region: t.region, window: t.window, e: t.e}
 		for l.window != rootWin {
 			at, in := r.jitScanRecordAt(l)
@@ -102,25 +99,48 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 				break
 			}
 			dst = append(dst, jitChainLevel{window: l.window, stack: l.region, e: l.e, callerSt: w.st, callerWindow: w.window, callerStack: w.stack})
-			// The contexts between the level's and its caller's: those of
-			// the frames its caller's call is made from inlined.
-			inl = append(inl, int(w.st.InlineN))
 			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 		}
 		if l.window != rootWin {
 			dst = dst[:start]
-			return true
+			return false
 		}
-		found = true
 		slices.Reverse(dst[start:])
-		slices.Reverse(inl)
 		ctx := root
 		for k := range dst[start:] {
 			ctx++
 			dst[start+k].ctx = ctx
 		}
-		return false
-	})
+		return true
+	}
+	found := false
+	if root >= 0 && root < len(s.ssaCtxs) {
+		c := s.ssaCtxs[root]
+		lv := jitLevelOf(c)
+		if lv.Live() == 0 && root < len(s.regRuns) && s.regRuns[root].f != nil {
+			if k := s.calleeCtxOf(root); k >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[k]).Live() != abi.LiveCall {
+				win := uintptr(lv.Locals())
+				if win == rootWin {
+					found = true
+				} else {
+					var te *jitRegEntry
+					if id := c.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
+						te = s.regSelves[id]
+					}
+					found = walkFrom(jitRegTop{region: uintptr(lv.Stack()), window: win, e: te})
+				}
+			}
+		}
+	}
+	if !found {
+		r.jitRegLevelTops(func(t jitRegTop) bool {
+			if walkFrom(t) {
+				found = true
+				return false
+			}
+			return true
+		})
+	}
 	if !found {
 		dst = dst[:base]
 	}
@@ -128,4 +148,47 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 		h(r, root, dst[base:])
 	}
 	return dst
+}
+
+func (s *jitState) jitUnwindPut(u *jitUnwind) {
+	var levels []jitRegLevel
+	if clear(u.levels); cap(u.levels) <= 64 {
+		levels = u.levels[:0]
+	}
+	var frames []*frame
+	if clear(u.frames); cap(u.frames) <= 64 {
+		frames = u.frames[:0]
+	}
+	var loopFrames []bool
+	if cap(u.loopFrames) <= 64 {
+		loopFrames = u.loopFrames[:0]
+	}
+	var shown []*frame
+	if clear(u.shown); cap(u.shown) <= 64 {
+		shown = u.shown[:0]
+	}
+	var shownN []int
+	if cap(u.shownN) <= 64 {
+		shownN = u.shownN[:0]
+	}
+	var paused []*frame
+	if clear(u.paused); cap(u.paused) <= 64 {
+		paused = u.paused[:0]
+	}
+	var pausedSet []bool
+	if cap(u.pausedSet) <= 64 {
+		pausedSet = u.pausedSet[:0]
+	}
+	*u = jitUnwind{
+		levels:     levels,
+		frames:     frames,
+		loopFrames: loopFrames,
+		shown:      shown,
+		shownN:     shownN,
+		paused:     paused,
+		pausedSet:  pausedSet,
+	}
+	if len(s.unwindPool) < 16 {
+		s.unwindPool = append(s.unwindPool, u)
+	}
 }

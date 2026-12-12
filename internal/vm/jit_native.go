@@ -1333,7 +1333,7 @@ func (s *jitState) regInUse(e *jitRegEntry) bool {
 // compile of its function in the background -- regInUse but for the
 // native calls only their contexts say are under way (regCalled).
 func (s *jitState) regRunning(e *jitRegEntry) bool {
-	return e.runs != 0 || e.busy != 0 || s.regPendingJobs[e.key] != nil || s.regLevelsOf(e) != 0
+	return e.runs != 0 || e.busy != 0 || e.levels != 0 || s.regPendingJobs[e.key] != nil || s.regLevelsOf(e) != 0
 }
 
 // regCalledFns is the functions native calls under way run (regCalled),
@@ -2017,7 +2017,7 @@ func (s *jitState) regClose(e *jitRegEntry) {
 	if !e.dropped || e.code == nil {
 		return
 	}
-	if s.regInUse(e) || len(s.goPinned) != 0 && slices.Contains(s.goPinned, e.code) {
+	if len(s.goPinned) != 0 && slices.Contains(s.goPinned, e.code) || s.regInUse(e) {
 		// In use: kept where a level running it finds it (jitRegLevelAt)
 		// -- a native call of it under way, which a call of Go from its
 		// level returned to (jitRegPinLevel), say -- and closed once the
@@ -2076,8 +2076,10 @@ func (r *Runtime) jitRegPinLevel(root int, e *jitRegEntry) {
 // jitRegCloseRetired closes the entries dropped while their code was
 // pinned (regRetired) that no run pins any longer.
 func (s *jitState) jitRegCloseRetired() {
-	for _, e := range slices.Clone(s.regRetired) {
-		s.regClose(e)
+	for i := len(s.regRetired) - 1; i >= 0; i-- {
+		if i < len(s.regRetired) {
+			s.regClose(s.regRetired[i])
+		}
 	}
 }
 
