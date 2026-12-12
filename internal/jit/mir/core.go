@@ -6901,8 +6901,8 @@ func (c *core) recordSlotsOf(v *ssa.Value) []int32 {
 
 // callRecordsOf is how many records native call v's code writes itself
 // to the frame (callState): refs, whose pointer word it writes, and nums,
-// of a number word alone. It decides them by stateRecords, with the shape
-// the call's code describes its state by (shapeOf; a generator's step or
+// of a number word alone. It mirrors stateRecords, with the shape the
+// call's code describes its state by (shapeOf; a generator's step or
 // next, its own state whole), from the allocation the code is made from:
 // the records the code makes are these, which callState checks.
 func (c *core) callRecordsOf(v *ssa.Value) (refs, nums int) {
@@ -6921,15 +6921,43 @@ func (c *core) callRecordsOf(v *ssa.Value) (refs, nums int) {
 	if s == nil {
 		return 0, 0
 	}
+	was := c.exitView
+	c.exitView = true
 	c.sizing = true
-	c.stateRecords(v, s, lo, hi, win, ops)
-	c.sizing = false
-	refs = len(c.cs.refs)
-	for _, r := range c.cs.rest {
-		if r.num {
+	saves := c.savesOf(v)
+	callKeep := -1
+	if v.WritesKeepCell() {
+		callKeep = v.Index
+	}
+	own := s.Own()
+	for i, x := range s.All() {
+		if c.ownSlot(x, i) || c.captured(i) ||
+			i >= lo && i < hi || win != 0 && v.Consumes(i-(win-1)) {
+			continue
+		}
+		if bigKept(x) != nil {
+			refs++
+			continue
+		}
+		if ops >= 0 && i >= ops && i < own {
+			refs++
+			continue
+		}
+		if x.Shadow != nil {
+			if _, ok := c.callShadow(x.Shadow, callKeep, saves); !ok {
+				refs++
+				continue
+			}
+		} else if o, static := c.origin.Of(x); static && o >= 0 && !c.stableSlot(o) {
+			refs++
+			continue
+		}
+		if _, ok := c.callWord(x, saves, callKeep); !ok {
 			nums++
 		}
 	}
+	c.sizing = false
+	c.exitView = was
 	return refs, nums
 }
 
@@ -6946,12 +6974,10 @@ func (c *core) recordSpill(rec *abi.CallRecord) int {
 // stateRecords decides the records of native call v's state s (callState):
 // cs's refs and rest, the records whose words the call writes or
 // describes, and refRecs and restRecs, their descriptions, in the core's
-// scratch. It writes nothing else: the coloring of the saves sizes the
-// call's records by it (callRecordsOf), as the call's code describes them.
+// scratch. It writes nothing else.
 func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window, operands int) {
 	was := c.exitView
 	c.exitView = true
-	defer func() { c.exitView = was }()
 	saves := c.savesOf(v)
 	cs := c.cs
 	refs, rest, refRecs, restRecs := cs.refs[:0], cs.rest[:0], cs.refRecs[:0], cs.restRecs[:0]
@@ -6959,37 +6985,41 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 	if v.WritesKeepCell() {
 		callKeep = v.Index
 	}
+	own := s.Own()
 	for i, x := range s.All() {
 		if c.ownSlot(x, i) || c.captured(i) ||
 			i >= skipLo && i < skipHi || window != 0 && v.Consumes(i-(window-1)) {
 			continue
 		}
 		rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: x, at: -1}
-		full := operands >= 0 && i >= operands && i < s.Own()
 		if bigKept(x) != nil {
 			r.num, r.ref, r.big, rec.Ref = true, true, true, true
 			refs, refRecs = append(refs, r), append(refRecs, rec)
 			continue
 		}
-		if l, ok := c.callWord(x, saves, callKeep); ok && !full {
-			rec.Num = l
-		} else {
+		full := operands >= 0 && i >= operands && i < own
+		if full {
 			r.num = true
-		}
-		o, static := c.origin.Of(x)
-		switch {
-		case full:
 			r.ref = true
-		case x.Shadow != nil:
-			if sh, ok := c.callShadow(x.Shadow, callKeep, saves); ok {
-				rec.Shadow = sh
+		} else {
+			if l, ok := c.callWord(x, saves, callKeep); ok {
+				rec.Num = l
 			} else {
-				r.ref = true
+				r.num = true
 			}
-		case static && o >= 0 && c.stableSlot(o):
-			rec.Origin, rec.Load = int32(o), x.Op == ssa.OpLoadSlot
-		case static && o >= 0:
-			r.ref = true
+			if x.Shadow != nil {
+				if sh, ok := c.callShadow(x.Shadow, callKeep, saves); ok {
+					rec.Shadow = sh
+				} else {
+					r.ref = true
+				}
+			} else if o, static := c.origin.Of(x); static && o >= 0 {
+				if c.stableSlot(o) {
+					rec.Origin, rec.Load = int32(o), x.Op == ssa.OpLoadSlot
+				} else {
+					r.ref = true
+				}
+			}
 		}
 		rec.Ref = r.ref
 		if r.ref {
@@ -6999,6 +7029,7 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 		}
 	}
 	cs.refs, cs.rest, cs.refRecs, cs.restRecs = refs, rest, refRecs, restRecs
+	c.exitView = was
 }
 
 // finishCalls gives the code's calls' records, window callees and Go-call

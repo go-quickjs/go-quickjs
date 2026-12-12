@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -356,10 +357,15 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	c.ReturnTo = 0
 	// No native caller now, as its code reads it (abi.LevelDepth's low
 	// bit, mir's calledNatively): Go's.
-	if own.ctx {
+	if (!own.ctx || (jitHeaderReadHook == nil && jitLevelOf(c).Code()&abi.CodeKept == 0)) && own.si >= 0 && e != nil && e.code != nil {
+		if slot := e.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(own.si+int(slot)) < uint(len(r.stack)) {
+			p := &r.stack[own.si+int(slot)]
+			p.num = math.Float64frombits(jitSlotWord(p) | 1)
+		}
+	} else if own.ctx {
 		r.jitSetHeader(c, abi.LevelDepth, r.jitHeaderWord(c, abi.LevelDepth)|1)
 	} else if own.si >= 0 && e.code != nil {
-		if p := jitStackHeader(r, unsafe.Pointer(&r.stack[own.si]), e.code.Frame(), abi.LevelDepth); p != nil {
+		if p := jitStackHeaderAt(r, own.si, e.code.Frame(), abi.LevelDepth); p != nil {
 			*p |= 1
 		}
 	}
@@ -728,6 +734,15 @@ func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 		e = s.regSelves[id]
 	}
 	if uintptr(lv.Locals()) == win {
+		if jitHeaderReadHook == nil && lv.Code()&abi.CodeKept == 0 && e != nil && e.code != nil {
+			if si, ok := r.jitStackIndex(uintptr(lv.Stack())); ok {
+				if slot := e.code.Frame().Header[abi.LevelClosure]; slot >= 0 && uint(si+int(slot)) < uint(len(r.stack)) {
+					if cl := (*closure)(r.stack[si+int(slot)].ref); cl != nil {
+						return jitBridgeLevel{si: si, e: e, cl: cl, ctx: true}, true
+					}
+				}
+			}
+		}
 		return r.jitBridgeCtxLevel(c), true
 	}
 	l := jitScanLevel{region: uintptr(lv.Stack()), window: uintptr(lv.Locals()), e: e}
@@ -745,11 +760,11 @@ func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 			if !ok || w.e == nil || w.e.code == nil {
 				return jitBridgeLevel{}, false
 			}
-			p := jitStackHeader(r, unsafe.Pointer(&r.stack[si]), w.e.code.Frame(), abi.LevelClosure)
-			if p == nil {
+			slot := w.e.code.Frame().Header[abi.LevelClosure]
+			if slot < 0 || uint(si+int(slot)) >= uint(len(r.stack)) {
 				return jitBridgeLevel{}, false
 			}
-			cl := *(**closure)(unsafe.Pointer(p))
+			cl := (*closure)(r.stack[si+int(slot)].ref)
 			if cl == nil || cl.reg == nil {
 				return jitBridgeLevel{}, false
 			}

@@ -77,7 +77,7 @@ func (r *Runtime) jitLevelHeader(l *jitRegLevel, w abi.LevelWord) *uint64 {
 		return nil
 	}
 	if l.ctx < len(r.jit.ssaCtxs) {
-		if c := r.jit.ssaCtxs[l.ctx]; jitExpanded(c, f) {
+		if c := r.jit.ssaCtxs[l.ctx]; jitLevelOf(c).Code()&abi.CodeKept != 0 && jitExpanded(c, f) {
 			return jitHeaderIn(c, f, w)
 		}
 	}
@@ -85,7 +85,7 @@ func (r *Runtime) jitLevelHeader(l *jitRegLevel, w abi.LevelWord) *uint64 {
 	if !ok {
 		return nil
 	}
-	return jitStackHeader(r, unsafe.Pointer(&r.stack[si]), f, w)
+	return jitStackHeaderAt(r, si, f, w)
 }
 
 // jitLevelArgs is the arguments level l's native call gave it, in its
@@ -116,10 +116,11 @@ func (r *Runtime) jitLevelArgs(l *jitRegLevel) ([]Value, bool) {
 // expanded it kept before laying the interpreter's frame over the header
 // (abi.HeaderKept: an exit of the code, jit.ApplyExit, jit.ExpandCall).
 func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
-	if f.Header[w] < 0 {
+	slot := f.Header[w]
+	if slot < 0 {
 		return nil
 	}
-	if jitExpanded(c, f) {
+	if jitLevelOf(c).Code()&abi.CodeKept != 0 && jitExpanded(c, f) {
 		k := &c.In.Kept
 		if jitHeaderReadHook != nil {
 			jitHeaderReadHook(c, f, w, true)
@@ -132,7 +133,19 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 	if jitHeaderReadHook != nil {
 		jitHeaderReadHook(c, f, w, false)
 	}
-	return jitStackHeader((*Runtime)(c.Host), jitLevelOf(c).Stack(), f, w)
+	r := (*Runtime)(c.Host)
+	if r == nil {
+		return nil
+	}
+	si, ok := r.jitStackIndex(uintptr(jitLevelOf(c).Stack()))
+	if !ok {
+		return nil
+	}
+	off := uintptr(f.Enc.NumOffset)
+	if w.Ref() {
+		off = uintptr(f.Enc.RefOffset)
+	}
+	return r.jitStackWord(si+int(slot), off)
 }
 
 // jitStackAt is jitStackIndex of p, -1 where p is none of the VM stack's

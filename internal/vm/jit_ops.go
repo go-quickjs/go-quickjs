@@ -225,37 +225,52 @@ func (r *Runtime) jitRegRunCallee(ctx *abi.Context) bool {
 // at its register pc, an inlined callee's its own; a nil closure where it
 // is none.
 func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int) (*closure, jitInstr, bool) {
-	if !r.jitRegCodeIn(ctx, idx) {
+	s := r.jit
+	live := jitLevelOf(ctx).Live()
+	if live == 0 {
+		if idx >= len(s.regRuns) || s.regRuns[idx].f == nil {
+			return nil, jitInstr{}, false
+		}
+	} else if live != abi.LiveCall || len(s.regRuns) == 0 || r.jitRegRootOf(idx) < 0 {
 		return nil, jitInstr{}, false
 	}
 	var cl *closure
 	var c *regCode
 	var owner *jitRegEntry
-	s := r.jit
-	if jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && idx < len(s.regRuns) &&
+	st := jitGoCallState(ctx)
+	if live == 0 && ctx.Native == 0 &&
 		s.regRuns[idx].win != 0 && uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win {
 		run := &s.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
-	} else if jitLevelOf(ctx).Live() == 0 && r.jitRunOwnTop(ctx, idx) {
+	} else if live == 0 && r.jitRunOwnTop(ctx, idx) {
 		run := &s.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else {
 		// A native callee's: its view's, or the run's context, which holds
 		// the top level's window at a call of Go made with no view, its
 		// closure in the level's header (jitCtxClosure).
-		cl = r.jitCtxClosure(ctx)
+		if jitHeaderReadHook == nil && jitLevelOf(ctx).Code()&abi.CodeKept == 0 && st != nil && st.Frame != nil && jitLevelOf(ctx).Stack() != nil {
+			if slot := st.Frame.Header[abi.LevelClosure]; slot >= 0 {
+				if si, ok := r.jitStackIndex(uintptr(jitLevelOf(ctx).Stack())); ok && si+int(slot) < len(r.stack) {
+					cl = (*closure)(r.stack[si+int(slot)].ref)
+				}
+			}
+		}
+		if cl == nil {
+			cl = r.jitCtxClosure(ctx)
+		}
 		if cl != nil {
 			c = cl.reg
 			if cc := cl.closureCode; cc != nil {
 				owner = cc.jitReg
 			}
 		}
-		if h := r.jitTest.noViewRead; h != nil && jitLevelOf(ctx).Live() == 0 {
+		if h := r.jitTest.noViewRead; h != nil && live == 0 {
 			h(r, ctx, owner)
 		}
 	}
 	rpc := int(ctx.ExitPC)
-	if st := jitGoCallState(ctx); st != nil && st.Inline != 0 {
+	if st != nil && st.Inline != 0 {
 		// An inlined callee's write: its own closure's site and name, at
 		// its register pc (InlinePC), the closure among those the code
 		// inlines -- refused, the write left native code, and a callee
