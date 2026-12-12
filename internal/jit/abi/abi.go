@@ -2007,6 +2007,12 @@ var (
 	OffGoCallBigOff = int32(unsafe.Offsetof(GoCallState{}.BigOff))
 )
 
+// ArgcInPlace is set in Context.Argc by a register native caller calling
+// LinkEntry of a zero-parameter FrameArgs callee (callRegs == 2): the
+// caller has already written the arguments in place at locals[2..2+argc-1],
+// so callEntry skips copying them through Context.Args.
+const ArgcInPlace = 1 << 30
+
 // ObjectPool is the objects a construction site native code makes, `new
 // C(...)`, takes for C's receiver: made by Go as the VM makes them for a
 // construction -- C's prototype, its root shape, room for what its body

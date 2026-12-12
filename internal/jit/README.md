@@ -4649,8 +4649,22 @@ of the form's own layout of the runtime's realm, and its frame is one the
 call path makes as a call's (not a class's constructor, nor one that shares
 a derived constructor's this). A callee that keeps its arguments -- reads
 `arguments`, has a rest parameter -- is given them and their count in its
-context (`ssa.CallSite`'s `FrameArgs`, `mir`'s `windowArgs`), where its
-reads of them are answered from: by native code itself, `arguments[k]` of
+context (`ssa.CallSite`'s `FrameArgs`, `mir`'s `windowArgs`), which its
+entry copies to its frame's argument area past its registers (`argsEntry`,
+the count to its header's `abi.LevelArgc`), where its reads of them are
+answered from. A callee of no parameters, whose registers are its
+function's and its this alone (`callRegs` 2), has its area where its
+caller's window has the arguments already: its caller writes no copy to
+the context and gives the count with `abi.ArgcInPlace` set, which its
+entry takes off for the header and which tells it to copy nothing. The
+caller asks the callee's `Params` (the site's, or its link's `LinkParams`
+for a generic call), the callee its `callRegs`: the same count, as a
+register code's frame a native call enters reserves its parameters alone
+(`ssa.Func`'s `ParamsOnly`, which only a program built by hand, with no
+registers, lacks). Go, which never reads
+such a count's arguments from the context's `Args`, finds the count
+past them there and reads the area instead (`jitArgArea`). The reads are
+answered by native code itself, `arguments[k]` of
 an index below their count and `arguments.length` while the object is not
 made, as V8's code reads an arguments object it never made from its frame
 (`mir`'s `argRead`, the value to the read's keep cell, its pointer word
@@ -6660,7 +6674,8 @@ closure and window, held by the caller's context and the stack), and
 overwrites only what nothing reads again, an earlier call's. The one
 exception is the arguments a callee that keeps them finds in its frame's
 argument area (mir's argsEntry), copied there from the context's Args,
-which the collector does not see: while the collector marks, its entry
+which the collector does not see, or left where the caller's window had
+them (`abi.ArgcInPlace`), which it does: while the collector marks, its entry
 stores each of their pointer words there again through `storeRef`
 (argsShade), as every other pointer native code stores, rather than rest
 on every holder of each argument keeping it until the mark ends, which no
@@ -6815,7 +6830,7 @@ context's otherwise; amd64.go, arm64 alike):
 | instance | callSetupSite, windowSuper (LevelInstance) | header: super() only, a derived constructor's |
 | function | superGuards (LevelFunction) | header: a derived constructor's |
 | tail frame, frame's this | tailDeep (LevelTailFrame, LevelFrameThis) | header, under hdrTailsSelf |
-| argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry; a level Go entered reads `InWords.RootArgc`/`RootArgs` written by `jitForwardEntry` (ownArgs, loadOwnArgc), separate from `Context.Argc`/`Args` which native calls share as a transit buffer |
+| argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry (the count a caller gives with `abi.ArgcInPlace` set, the bit taken off); a level Go entered reads `InWords.RootArgc`/`RootArgs` written by `jitForwardEntry` (ownArgs, loadOwnArgc), separate from `Context.Argc`/`Args` which native calls share as a transit buffer |
 | upvalues, cells, closure, loop, depth | everywhere | header words only |
 | a generator's sent value, entry | genFrame, genCall | the context, at the step's entry, before any call |
 | a callee's this (CallThis) | windowSetup, windowForward, callSetupGen | written by the caller just before the call, read at entry |

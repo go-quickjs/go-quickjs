@@ -552,3 +552,92 @@ func TestJITFrameArgsInlinedDeopt(t *testing.T) {
 		})
 	}
 }
+
+// TestJITArgcInPlace exercises zero-parameter FrameArgs callees (callRegs == 2)
+// entered with abi.ArgcInPlace (monomorphic, generic, and Function.prototype.call)
+// alongside paths that do not set abi.ArgcInPlace (f.apply(this, arguments),
+// deep tail calls, and interpreter calls), with locals, heap object arguments,
+// and mid-call exits, both idle and while marking.
+func TestJITArgcInPlace(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	"use strict";
+	function fwdArr() {
+		var a = Array.apply(null, arguments);
+		return a.length + ":" + (a.length > 0 ? a[0] : "") + ":" + (a.length > 1 ? a[a.length - 1] : "");
+	}
+	function sumArgs() {
+		var n = arguments.length;
+		var s = 0;
+		for (var i = 0; i < n; i++) {
+			var v = arguments[i];
+			s += typeof v === "object" && v !== null ? v.v : v;
+		}
+		return s;
+	}
+	function fwdVia() {
+		var tag = this && this.tag ? this.tag : "none";
+		var a = Array.apply(null, arguments);
+		return tag + ":" + a.join(",");
+	}
+	function wrapTarget(x, y) { return x * 3 + y; }
+	function makePoly(k) {
+		if (k === 0) return function() { return arguments.length + arguments[0] + arguments[1]; };
+		if (k === 1) return function() { return wrapTarget.apply(this, arguments); };
+		if (k === 2) return function(a) { return a + arguments.length + arguments[1]; };
+		return function(a, b) { return a - b; };
+	}
+	var polyFns = [makePoly(0), makePoly(1), makePoly(2), makePoly(3)];
+	function outerForward() {
+		return sumArgs.apply(this, arguments);
+	}
+	function tailCaller(a, b, c) {
+		return sumArgs(a, b, c);
+	}
+	function deepTail(depth, a, b, c) {
+		if (depth > 0) return deepTail(depth - 1, a, b, c);
+		return tailCaller(a, b, c);
+	}
+	function withLocalsAndExit() {
+		var prefix = "p";
+		var mid = arguments.length;
+		var a = Array.apply(null, arguments);
+		if (mid === 2 && a[1] === "boom") {
+			// Force a host exit / deopt after reading arguments.
+			return prefix + ":" + mid + ":" + a[0] + ":" + JSON.stringify(a);
+		}
+		return prefix + ":" + mid + ":" + a.join("|");
+	}
+	function runAll(n) {
+		var acc = 0;
+		var last = "";
+		var box = { v: 7 };
+		var ctx = { tag: "T" };
+		for (var i = 0; i < n; i++) {
+			last = fwdArr();
+			last = fwdArr(i, "s" + (i & 7), i + 2);
+			acc += sumArgs(1, box, 3, i & 7);
+			acc += sumArgs(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, i & 3);
+			last = fwdVia.call(ctx, i & 7, "x");
+			acc += polyFns[i & 3](i & 15, 5);
+			acc += outerForward(i & 7, box, 2);
+			acc += deepTail(6, i & 7, 2, 3);
+			last = withLocalsAndExit(i & 7, i === n - 1 ? "boom" : "ok");
+		}
+		return acc + "|" + last;
+	}
+	`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, src)
+			both.agree(t, "runAll(800)", "runAll(200)", `fwdArr("only1")`, `sumArgs()`, `withLocalsAndExit(1, "boom")`)
+		})
+	}
+}

@@ -2307,6 +2307,9 @@ func (c *a64Compiler) keepRoutine() {
 // areaArgc is amd64's: the context's Argc, at most abi.MaxGoArgs.
 func (c *a64Compiler) areaArgc(r arm64.Reg) {
 	c.a.Load(r, a64Ctx, abi.OffArgc)
+	if c.callRegs() == 2 {
+		c.a.AndImm(r, r, ^uint64(abi.ArgcInPlace), true)
+	}
 	c.a.CmpImm(r, abi.MaxGoArgs, true)
 	fits := c.a.NewLabel()
 	c.a.BCond(arm64.LS, fits)
@@ -2316,33 +2319,52 @@ func (c *a64Compiler) areaArgc(r arm64.Reg) {
 
 // argsEntry is amd64's: the arguments in the argument area, from the
 // context's Args, the highest first, through A, D, p and q.
-func (c *a64Compiler) argsEntry(base, p, q arm64.Reg) {
+func (c *a64Compiler) argsEntry(base, p, q arm64.Reg, inPlace bool) {
 	vs := int32(c.enc.ValueSize)
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
 	if unsafe.Sizeof(abi.GoArg{}) != 16 || vs != 16 {
 		panic(fmt.Errorf("%w: an argument area of %d-byte values", ErrLayout, vs))
 	}
-	n := a64A
+	emitCopy := func(done arm64.Label) {
+		n := a64A
+		c.a.MovRR(n, q)
+		loop := c.a.NewLabel()
+		c.a.Cbz(n, done, true)
+		c.a.AddImm(p, a64Ctx, int64(abi.OffArgs), true)
+		c.a.AddImm(q, base, int64(c.callRegs())*int64(vs), true)
+		// Two 8-byte scalar loads/stores match the caller's 8-byte stores to
+		// ctx.Args, avoiding store-to-load forwarding stalls from 16-byte loads.
+		c.a.Bind(loop)
+		c.a.Load(a64B, p, num)
+		c.a.Load(a64D, p, ref)
+		c.a.Store(q, c.enc.NumOffset, a64B)
+		c.a.Store(q, c.enc.RefOffset, a64D)
+		c.a.AddImm(p, p, int64(vs), true)
+		c.a.AddImm(q, q, int64(vs), true)
+		c.a.AddImm(n, n, -1, true)
+		c.a.Cbnz(n, loop, true)
+	}
 	// q arrives holding the clamped count from areaArgc (callEntry, tailEntry).
 	c.a.Load(a64D, a64Ctx, abi.OffArgc)
-	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), a64D)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelArgcRef), arm64.ZR)
-	c.a.MovRR(n, q)
-	loop, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Cbz(n, done, true)
-	c.a.AddImm(p, a64Ctx, int64(abi.OffArgs), true)
-	c.a.AddImm(q, base, int64(c.callRegs())*int64(vs), true)
-	// Two 8-byte scalar loads/stores match the caller's 8-byte stores to
-	// ctx.Args, avoiding store-to-load forwarding stalls from 16-byte loads.
-	c.a.Bind(loop)
-	c.a.Load(a64B, p, num)
-	c.a.Load(a64D, p, ref)
-	c.a.Store(q, c.enc.NumOffset, a64B)
-	c.a.Store(q, c.enc.RefOffset, a64D)
-	c.a.AddImm(p, p, int64(vs), true)
-	c.a.AddImm(q, q, int64(vs), true)
-	c.a.AddImm(n, n, -1, true)
-	c.a.Cbnz(n, loop, true)
+	if inPlace && c.callRegs() == 2 {
+		copyArgs, done := c.a.NewLabel(), c.a.NewLabel()
+		c.a.TstImm(a64D, abi.ArgcInPlace, true)
+		c.a.BCond(arm64.EQ, copyArgs)
+		c.a.AndImm(a64D, a64D, ^uint64(abi.ArgcInPlace), true)
+		c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), a64D)
+		c.a.Bind(done)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(copyArgs)
+			c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), a64D)
+			emitCopy(done)
+			c.a.B(done)
+		})
+		return
+	}
+	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), a64D)
+	done := c.a.NewLabel()
+	emitCopy(done)
 	c.a.Bind(done)
 }
 
@@ -2590,7 +2612,7 @@ func (c *a64Compiler) callEntry() {
 	c.a.Store(a64CallLink, c.enc.LinkIn, at)
 	c.derivedEntry(a64A, a64B, a64C)
 	if c.f.FrameArgs {
-		c.argsEntry(base, at, top)
+		c.argsEntry(base, at, top, true)
 	}
 	if !c.f.ParamsOnly && !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
 		c.movImm(a64A, c.enc.Undefined)
@@ -6028,6 +6050,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		win:        win,
 		direct:     direct,
 		receiver:   receiver,
+		inPlace:    true,
 	}
 	for i, t := range sites {
 		if genOnly {
@@ -6064,6 +6087,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		// As amd64's: no call entry, Go enters it, from the cold path's
 		// own copy (a64CallSetup).
 		csCopy := cs
+		csCopy.inPlace = false
 		c.cold = append(c.cold, func() {
 			c.a.Bind(none)
 			c.callSetupSite(&csCopy, t)
@@ -6168,6 +6192,7 @@ type a64CallSetup struct {
 	win        bool
 	direct     bool
 	receiver   bool
+	inPlace    bool
 }
 
 // callSetupSite is amd64's callSetupSite: it keeps a64CallLink and a64D, the
@@ -6181,7 +6206,13 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		} else {
 			c.windowSetup(t, locals, top, high2)
 			if t.FrameArgs {
-				c.windowArgs(t, locals, calleeCtx, top)
+				if cs.inPlace && t.Params == 2 {
+					c.nextCtx(calleeCtx)
+					c.movImm(top, uint64(windowArgc(t))|abi.ArgcInPlace)
+					c.a.Store(calleeCtx, abi.OffArgc, top)
+				} else {
+					c.windowArgs(t, locals, calleeCtx, top)
+				}
 			}
 		}
 		if t.Tail {
@@ -6432,10 +6463,17 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 		// arguments given them from its window (windowArgsTo).
 		c.genWindowSetup(site, locals, calleeCtx, top, tmp, high2)
 		if genericMask(site)&abi.LinkArgs == 0 {
-			kept := c.a.NewLabel()
+			kept, copyArgs := c.a.NewLabel(), c.a.NewLabel()
 			c.a.Load(top, a64CallLink, c.enc.LinkFlags)
 			c.a.TstImm(top, abi.LinkArgs, true)
 			c.a.BCond(arm64.EQ, kept)
+			c.a.Load(top, a64CallLink, c.enc.LinkParams)
+			c.a.CmpImm(top, 2, true)
+			c.a.BCond(arm64.NE, copyArgs)
+			c.movImm(top, uint64(site.Argc)|abi.ArgcInPlace)
+			c.a.Store(calleeCtx, abi.OffArgc, top)
+			c.a.B(kept)
+			c.a.Bind(copyArgs)
 			c.windowArgsTo(site.Argc, locals, calleeCtx, top)
 			c.a.Bind(kept)
 		}
@@ -11015,7 +11053,7 @@ func (c *a64Compiler) tailEntry() {
 	c.a.Bind(same)
 	if c.f.FrameArgs {
 		// As amd64's: its arguments in its argument area.
-		c.argsEntry(a64Locals, arm64.Reg(5), arm64.Reg(6))
+		c.argsEntry(a64Locals, arm64.Reg(5), arm64.Reg(6), false)
 	}
 	if c.tailInits() {
 		c.movImm(a64A, c.enc.Undefined)

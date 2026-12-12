@@ -2454,7 +2454,7 @@ func (c *compiler) callEntry() {
 	c.a.IncMem(callLink, c.enc.LinkIn)
 	c.derivedEntry(scratchA, scratchB, scratchC)
 	if c.f.FrameArgs {
-		c.argsEntry(base, at, top)
+		c.argsEntry(base, at, top, true)
 	}
 	if !c.f.ParamsOnly && !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
 		c.movImm(scratchA, c.enc.Undefined)
@@ -3481,6 +3481,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		direct:     direct,
 		receiver:   receiver,
 		frameInX:   frameInX,
+		inPlace:    true,
 	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
@@ -3519,6 +3520,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// A callee with no call entry: Go enters it (callEnter), its
 		// setup emitted again from the cold path's own copy.
 		csCopy := cs
+		csCopy.inPlace = false
 		c.cold = append(c.cold, func() {
 			c.a.Bind(none)
 			c.callSetupSite(&csCopy, t)
@@ -3642,6 +3644,7 @@ type amd64CallSetup struct {
 	direct     bool
 	receiver   bool
 	frameInX   bool
+	inPlace    bool
 }
 
 // callSetupSite writes what the call of t knows of its callee's frame and
@@ -3655,7 +3658,12 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		} else {
 			c.windowSetup(t, locals, top, high2)
 			if t.FrameArgs {
-				c.windowArgs(t, locals, calleeCtx, top)
+				if cs.inPlace && t.Params == 2 {
+					c.nextCtx(calleeCtx)
+					c.storeImm(calleeCtx, abi.OffArgc, uint64(windowArgc(t))|abi.ArgcInPlace, top)
+				} else {
+					c.windowArgs(t, locals, calleeCtx, top)
+				}
 			}
 		}
 		if t.Tail {
@@ -3908,9 +3916,15 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		// such a callee through.
 		c.genWindowSetup(site, locals, calleeCtx, top, tmp)
 		if genericMask(site)&abi.LinkArgs == 0 {
-			kept := c.a.NewLabel()
+			kept, copyArgs := c.a.NewLabel(), c.a.NewLabel()
 			c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
 			c.a.Jcc(amd64.CondE, kept)
+			c.a.Load(top, callLink, c.enc.LinkParams)
+			c.a.OpImm(amd64.Cmp, top, 2, true)
+			c.a.Jcc(amd64.CondNE, copyArgs)
+			c.storeImm(calleeCtx, abi.OffArgc, uint64(site.Argc)|abi.ArgcInPlace, top)
+			c.a.Jmp(kept)
+			c.a.Bind(copyArgs)
 			c.windowArgsTo(site.Argc, locals, calleeCtx, top)
 			c.a.Bind(kept)
 		}
@@ -4062,6 +4076,9 @@ func (c *compiler) derivedEntry(t0, t1, t2 amd64.Reg) {
 func (c *compiler) areaArgc(r amd64.Reg) {
 	fits := c.a.NewLabel()
 	c.a.Load(r, regCtx, abi.OffArgc)
+	if c.callRegs() == 2 {
+		c.a.OpImm(amd64.And, r, ^int32(abi.ArgcInPlace), true)
+	}
 	c.a.OpImm(amd64.Cmp, r, abi.MaxGoArgs, true)
 	c.a.Jcc(amd64.CondBE, fits)
 	c.movImm(r, abi.MaxGoArgs)
@@ -4075,32 +4092,53 @@ func (c *compiler) areaArgc(r amd64.Reg) {
 // into the code writes them, the highest first; and their count in its
 // header (abi.LevelArgc), before the entry fills its locals. A pointer is
 // stored plainly, as the context's was: the caller's operands keep it
-// alive. It uses scratchA, scratchB and the registers p and q, which the
-// entry is done with.
-func (c *compiler) argsEntry(base, p, q amd64.Reg) {
+// alive. When inPlace is true and callRegs == 2, a caller that set
+// abi.ArgcInPlace in Context.Argc has already placed the arguments at
+// base[2..], so the copy loop is moved out of line. It uses scratchA,
+// scratchB and the registers p and q, which the entry is done with.
+func (c *compiler) argsEntry(base, p, q amd64.Reg, inPlace bool) {
 	vs := int32(c.enc.ValueSize)
 	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
 	if unsafe.Sizeof(abi.GoArg{}) != 16 || vs != 16 {
 		panic(fmt.Errorf("%w: an argument area of %d-byte values", ErrLayout, vs))
 	}
+	areaDisp := int32(c.callRegs()) * vs
+	emitCopy := func(done amd64.Label) {
+		loop := c.a.NewLabel()
+		c.a.OpImm(amd64.Sub, q, vs, true)
+		c.a.Jcc(amd64.CondB, done)
+		// Copy each argument highest-first as two 8-byte scalar loads/stores using
+		// indexed addressing rather than pointer bumps or 16-byte vector loads
+		// (avoiding x86-64 store-to-load forwarding stalls after 8-byte caller stores).
+		c.a.Bind(loop)
+		c.a.LoadIdx(scratchB, regCtx, q, 1, abi.OffArgs+num)
+		c.a.LoadIdx(scratchC, regCtx, q, 1, abi.OffArgs+ref)
+		c.a.StoreIdx(base, q, 1, areaDisp+c.enc.NumOffset, scratchB)
+		c.a.StoreIdx(base, q, 1, areaDisp+c.enc.RefOffset, scratchC)
+		c.a.OpImm(amd64.Sub, q, vs, true)
+		c.a.Jcc(amd64.CondAE, loop)
+	}
 	// q arrives holding the clamped byte count (areaArgc << 4) from callEntry / tailEntry.
 	c.a.Load(scratchB, regCtx, abi.OffArgc)
-	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), scratchB)
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelArgcRef), 0)
-	loop, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.OpImm(amd64.Sub, q, vs, true)
-	c.a.Jcc(amd64.CondB, done)
-	areaDisp := int32(c.callRegs()) * vs
-	// Copy each argument highest-first as two 8-byte scalar loads/stores using
-	// indexed addressing rather than pointer bumps or 16-byte vector loads
-	// (avoiding x86-64 store-to-load forwarding stalls after 8-byte caller stores).
-	c.a.Bind(loop)
-	c.a.LoadIdx(scratchB, regCtx, q, 1, abi.OffArgs+num)
-	c.a.LoadIdx(scratchC, regCtx, q, 1, abi.OffArgs+ref)
-	c.a.StoreIdx(base, q, 1, areaDisp+c.enc.NumOffset, scratchB)
-	c.a.StoreIdx(base, q, 1, areaDisp+c.enc.RefOffset, scratchC)
-	c.a.OpImm(amd64.Sub, q, vs, true)
-	c.a.Jcc(amd64.CondAE, loop)
+	if inPlace && c.callRegs() == 2 {
+		copyArgs, done := c.a.NewLabel(), c.a.NewLabel()
+		c.a.TestImm(scratchB, abi.ArgcInPlace, false)
+		c.a.Jcc(amd64.CondE, copyArgs)
+		c.a.OpImm(amd64.And, scratchB, ^int32(abi.ArgcInPlace), true)
+		c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), scratchB)
+		c.a.Bind(done)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(copyArgs)
+			c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), scratchB)
+			emitCopy(done)
+			c.a.Jmp(done)
+		})
+		return
+	}
+	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), scratchB)
+	done := c.a.NewLabel()
+	emitCopy(done)
 	c.a.Bind(done)
 }
 
@@ -8686,7 +8724,7 @@ func (c *compiler) tailEntry() {
 		// context (windowTailJump), in its argument area; shift clamped count
 		// to byte offset for argsEntry.
 		c.a.ShiftImm(amd64.Shl, amd64.R10, 4, true)
-		c.argsEntry(regLocals, amd64.R9, amd64.R10)
+		c.argsEntry(regLocals, amd64.R9, amd64.R10, false)
 	}
 	if c.tailInits() {
 		c.movImm(scratchA, c.enc.Undefined)
