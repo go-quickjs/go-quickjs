@@ -11121,6 +11121,8 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64A)
 		}
 		st, _ := c.goState(ssa.TailToOp(this, v.State.PC), 0, v, nil)
+		// As amd64's: staged argument count past callee and receiver for FrameArgs callees.
+		st.Depth = uint32(max(0, n-2))
 		stub := c.stubLabel(v.State, exitKind(v.Aux))
 		c.goCalling(st, &stub)
 		// As amd64's: shaded if the collector began to mark meanwhile.

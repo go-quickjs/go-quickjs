@@ -8827,6 +8827,9 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
 		}
 		st, _ := c.goState(ssa.TailToOp(this, v.State.PC), 0, v, nil)
+		// Staged argument count past callee and receiver, so jitRegTailTo
+		// knows the argument area size tailEntry will lay for FrameArgs callees.
+		st.Depth = uint32(max(0, n-2))
 		stub := c.stubLabel(v.State, exitKind(v.Aux))
 		c.goCalling(st, &stub)
 		// The collector may have begun to mark while Go ran: the operands

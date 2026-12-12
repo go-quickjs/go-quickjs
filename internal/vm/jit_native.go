@@ -6147,6 +6147,16 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	s.inNC = 0
 	s.regPending = jitGoPending{}
 	si := r.jitRegContextFor(ctx, idx, f, rc, e, wb, 0)
+	if fr := e.code.Frame(); fr != nil {
+		// tailEntry lays the callee's frame at CallRegs + scratch (plus its
+		// argument area for FrameArgs callees), not at full Regs.
+		si = wb + int(fr.CallRegs) + e.scratch
+		if e.p.FrameArgs {
+			if st := jitGoCallState(ctx); st != nil {
+				si += min(int(st.Depth), abi.MaxGoArgs)
+			}
+		}
+	}
 	r.jitViewOwnAt(idx, wb, si)
 	s.tailsGiven++
 	return true
