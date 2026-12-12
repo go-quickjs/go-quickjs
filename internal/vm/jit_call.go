@@ -4606,7 +4606,11 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 		return 0, false
 	}
 	cl := *(**closure)(unsafe.Pointer(p))
-	if cl == nil || cl.reg == nil || cl.fn.Generator || e.key.Value() != cl.fn {
+	// The closure's function the code's: the same register code, which
+	// each holds strongly (jitRegEntry's rc, regCode's rc) -- no deref of
+	// the code's weak key at every call of Go. Register code made anew for
+	// the function is another, and the level goes the view's way.
+	if cl == nil || cl.reg == nil || cl.fn.Generator || cl.reg.rc != e.rc {
 		return 0, false
 	}
 	dp := jitStackHeaderAt(r, si, f, abi.LevelDepth)
