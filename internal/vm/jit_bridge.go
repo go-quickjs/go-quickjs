@@ -336,6 +336,14 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 		r.stackTop, r.stackHigh, raised = end, max(r.stackHigh, end), end
 	}
 	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC}
+	// The level's own window and operands' first, as a run's entry notes
+	// them (jitViewOwn): what views of the levels above it made later put
+	// back in its context (jitTopViews), not those of whatever run had the
+	// context before. Taken by the records, its context holding its native
+	// callee's words, it had left an earlier run's there, which a view made
+	// after the take wrote into its context as its own.
+	vr := s.jitViewRunOf(idx)
+	vr.own, vr.locals, vr.stack = own.si >= 0, top.wb, own.si
 	s.regRunAt, s.bridged = idx+1, 0
 	// The level's calls by the handlers made on this loop's native context
 	// (jitIn), its frame the loop's top frame.
