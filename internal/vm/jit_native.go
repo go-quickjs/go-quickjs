@@ -245,6 +245,9 @@ type jitRegEntry struct {
 	// the code that no state may name (jitRegOwnedDead). Past the fields
 	// the handlers read, as resumedN is.
 	owned []uint16
+	// pinnedGen is the jitGoRun.pinGen in which this entry's code was last
+	// pinned (jitRegPinLevel). Past the fields the handlers read.
+	pinnedGen uint64
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -2056,11 +2059,18 @@ func (r *Runtime) jitRegPinLevel(root int, e *jitRegEntry) {
 	}
 	run := &s.goRuns[root]
 	if !run.pinned {
-		run.pinned, run.pinnedAt = true, len(s.goPinned)
+		s.pinGen++
+		run.pinned, run.pinnedAt, run.pinGen = true, len(s.goPinned), s.pinGen
+	} else if e.pinnedGen == run.pinGen {
+		return
+	} else if slices.Contains(s.goPinned[run.pinnedAt:], e.code) {
+		// Pinned by this run already, its stamp since a nested run's: the
+		// list holds each code once, whatever runs pin it in turn.
+		e.pinnedGen = run.pinGen
+		return
 	}
-	if !slices.Contains(s.goPinned[run.pinnedAt:], e.code) {
-		s.goPinned = append(s.goPinned, e.code)
-	}
+	e.pinnedGen = run.pinGen
+	s.goPinned = append(s.goPinned, e.code)
 }
 
 // jitRegCloseRetired closes the entries dropped while their code was
@@ -3278,7 +3288,12 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
 		}
 		// The levels of the native calls past the run's, Go's views of them
-		// (jitLevelViews), whose top left native code.
+		// (jitLevelViews), whose top left native code. Fast-path a root-level
+		// exit with no views standing.
+		if s.viewRunsUp == 0 && ctx.Native == 0 && uint(wb) < uint(len(r.stack)) &&
+			uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[wb])) {
+			break
+		}
 		if r.jitLevelViews(idx) == idx {
 			break
 		}
@@ -3971,16 +3986,26 @@ func jitRegWideCall(w bytecode.RInstr) bool {
 // jitRegGoCallOn is jitRegGoCall on run's frame, the run's own or a level's
 // of its native calls (jitRegGoCallNested).
 func (r *Runtime) jitRegGoCallOn(ctx *abi.Context, idx int, run *jitRegRun) bool {
+	return r.jitRegGoCallOnOf(ctx, idx, run, false, false)
+}
+
+// jitRegGoCallOnLearned is jitRegGoCallOn where the caller already asked
+// jitRegGoLearned for this call.
+func (r *Runtime) jitRegGoCallOnLearned(ctx *abi.Context, idx int, run *jitRegRun, learned bool) bool {
+	return r.jitRegGoCallOnOf(ctx, idx, run, true, learned)
+}
+
+func (r *Runtime) jitRegGoCallOnOf(ctx *abi.Context, idx int, run *jitRegRun, hasLearned, learned bool) bool {
 	// Go's call for native code, whose frame holds its locals where its
 	// slots cannot say: exec's leaf is told nothing (reuseCallRest).
 	r.reuseQuiet++
-	ok := r.jitRegGoCallMade(ctx, idx, run)
+	ok := r.jitRegGoCallMadeOf(ctx, idx, run, hasLearned, learned)
 	r.reuseQuiet--
 	return ok
 }
 
-// jitRegGoCallMade is jitRegGoCallOn's call.
-func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bool {
+// jitRegGoCallMadeOf is jitRegGoCallOnOf's call.
+func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, hasLearned, learned bool) bool {
 	s := r.jit
 	if jitGoInline(ctx) {
 		// A call of a function made from an inlined frame (jitGoFrameCall).
@@ -3991,8 +4016,13 @@ func (r *Runtime) jitRegGoCallMade(ctx *abi.Context, idx int, run *jitRegRun) bo
 	if rpc >= len(c.rc.Code) {
 		return false
 	}
-	if run.e != nil && run.e.life != nil && !r.jitRegGoLearned(run.e, c, ctx, rpc) {
-		run.e.life.ssaStats.goCall(run.own)
+	if run.e != nil && run.e.life != nil {
+		if !hasLearned {
+			learned = r.jitRegGoLearned(run.e, c, ctx, rpc)
+		}
+		if !learned {
+			run.e.life.ssaStats.goCall(run.own)
+		}
 	}
 	w := regAt(c.code, rpc)
 	op := w.Op()

@@ -2270,6 +2270,9 @@ type jitState struct {
 	// hostDirect counts the calls of Go jitHostCall made at once
 	// (jitHostCallDirect).
 	hostDirect uint64
+	// pinGen is the monotonic generation stamped on goRuns and jitRegEntry
+	// so jitRegPinLevel checks whether an entry is already pinned in O(1).
+	pinGen uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

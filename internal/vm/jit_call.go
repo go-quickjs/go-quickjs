@@ -2646,10 +2646,6 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 		if l.wb+1 < len(r.stack) {
 			l.this = r.stack[l.wb+1]
 		}
-	case bytecode.RCallW, bytecode.RCallWT:
-		if l.wb+1 < len(r.stack) {
-			r.jitRegLevelCallee(l)
-		}
 	}
 }
 
@@ -2977,7 +2973,7 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	cpc := int(ctx.ExitPC)
 	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
-	ok := r.jitRegGoCallOn(ctx, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
+	ok := r.jitRegGoCallOnLearned(ctx, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root}, learned)
 	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 	r.jitRegNestedEnd(&n, root)
 	return ok
@@ -4426,8 +4422,12 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
 		return false, false
 	}
-	rootWin, ok := r.jitRunWindow(root)
-	if !ok || uintptr(jitLevelOf(run).Locals()) == rootWin {
+	wb := s.regRuns[root].wb
+	if uint(wb) >= uint(len(r.stack)) {
+		return false, false
+	}
+	rootWin := uintptr(unsafe.Pointer(&r.stack[wb]))
+	if uintptr(jitLevelOf(run).Locals()) == rootWin {
 		// The run's own level's call: its own way, its frame Go's.
 		return false, false
 	}
@@ -4436,27 +4436,17 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		// operands alone.
 		return true, true
 	}
-	if kind == abi.GoCallWhole {
-		// An instruction run whole that runs no script (jitRegPlainWhole)
-		// is made frameless from the level's header closure, with no walk
-		// or frame push; one that may run script (such as whole add on an
-		// object with valueOf) continues below on the level's frame.
-		if id := run.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
-			if e := s.regSelves[id]; e != nil && e.code != nil {
-				if fr := e.code.Frame(); fr != nil {
-					if si, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Stack())); ok {
-						if p := jitStackHeaderAt(r, si, fr, abi.LevelClosure); p != nil {
-							if cl := *(**closure)(unsafe.Pointer(p)); cl != nil && cl.reg != nil && !cl.fn.Generator && cl.reg.rc == e.rc && r.jitRegPlainWhole(run, cl, cl.reg) {
-								return true, true
-							}
-						}
-					}
-				}
-			}
-		}
-	}
 	var n jitNestedCall
-	if !r.jitRegNestedBeginRun(run, root, rootWin, &n) {
+	depth, ok := r.jitRegRunTopAt(run, root, rootWin, &n.l)
+	if !ok {
+		return false, false
+	}
+	if kind == abi.GoCallWhole && r.jitRegPlainWhole(run, n.l.cl, n.l.c) {
+		// An instruction run whole that runs no script: made frameless from
+		// the level's header closure already read above.
+		return true, true
+	}
+	if !r.jitRegNestedBeginRunAt(run, root, rootWin, depth, &n) {
 		return false, false
 	}
 	s.regNestedCalls++
@@ -4465,38 +4455,25 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	cpc := int(run.ExitPC)
 	learned := r.jitRegGoLearned(l.e, l.c, run, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
-	ok = r.jitRegGoCallOn(run, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
+	ok = r.jitRegGoCallOnLearned(run, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root}, learned)
 	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 	r.jitRegNestedEnd(&n, root)
 	return ok, true
 }
 
-// jitRegNestedBeginRun is jitRegNestedBegin from the run's context run, in
-// context root, whose top level is a native callee (jitRegGoCallFromRun):
-// the level's code by its id, its window and operands' first, its frame
-// record's continuation, its closure from its header (jitLevelHeader); its
-// caller's call from that record (jitRegWalk) -- its code, the state of
-// its call, its window and operands' first, its header -- and the run's
-// own call from its callee's record, past the run's frame. A construction's
-// level has its receiver in its window and its new.target in its header,
-// a derived constructor's its this and instance there, and a level that
-// keeps its arguments has them past its window (jitRegPushLevel). The
-// level's context is the one its view would take, its index in its run
-// past the run's (abi.LevelDepth); nothing is written there. A generator's
-// level, or one among those between, goes its own way.
-func (r *Runtime) jitRegNestedBeginRun(run *abi.Context, root int, rootWin uintptr, n *jitNestedCall) bool {
+// jitRegNestedBeginRunAt is jitRegNestedBegin from the run's context run, in
+// context root, whose top level n.l and depth word depth were already read by
+// jitRegRunTopAt: its caller's call from its frame record (jitRegWalk) -- its
+// code, the state of its call, its window and operands' first, its header --
+// and the run's own call from its callee's record, past the run's frame.
+func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uintptr, depth uint64, n *jitNestedCall) bool {
 	s := r.jit
 	rr := &s.regRuns[root]
 	vr := &s.viewRuns[root]
 	if rr.e == nil || rr.e.code == nil || rr.c == nil {
 		return false
 	}
-	// The level read into the call's own (n.l), not copied there.
 	l := &n.l
-	depth, ok := r.jitRegRunTopAt(run, root, rootWin, l)
-	if !ok {
-		return false
-	}
 	e, wb, cl, idx := l.e, l.wb, l.cl, l.ctx
 	k := idx - root
 	for len(s.ssaCtxs) <= idx {

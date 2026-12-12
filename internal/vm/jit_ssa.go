@@ -2603,6 +2603,9 @@ type jitGoRun struct {
 	// that of the native callees whose calls of Go it is suspended in
 	// (jitRegGoCallNested), all released when its native code leaves.
 	pinnedAt int
+	// pinGen is this run's pin generation (jitState.pinGen), matched against
+	// jitRegEntry.pinnedGen in jitRegPinLevel.
+	pinGen uint64
 }
 
 // jitGoUnpin ends what calls of Go the run in context idx made: its code,
@@ -2611,6 +2614,7 @@ type jitGoRun struct {
 func (r *Runtime) jitGoUnpin(idx int) {
 	s := r.jit
 	s.goRuns[idx].pinned = false
+	s.goRuns[idx].pinGen = 0
 	clear(s.goPinned[s.goRuns[idx].pinnedAt:])
 	s.goPinned = s.goPinned[:s.goRuns[idx].pinnedAt]
 	if len(s.retired) != 0 {
