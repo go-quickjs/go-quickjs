@@ -229,15 +229,21 @@ func TestJITCellsHeldByGo(t *testing.T) {
 		{"jitCellsOf", func(ctx *abi.Context) { jitCellsOf(ctx, &bytecode.Function{}) }},
 	} {
 		// A level of maybe's code, a run's own, its frame's header where
-		// the code lays it.
-		frame := make([]Value, 64+fr.Header[abi.LevelCellsKept])
+		// the code lays it: past the stack's top in the VM's stack, where
+		// Go reads a native frame's words (jitStackWord).
+		at := r.stackTop + 16
+		if n := at + 64 + int(fr.Header[abi.LevelCellsKept]); n > len(r.stack) {
+			t.Fatalf("a VM stack of %d slots, the frame needs %d", len(r.stack), n)
+		}
 		idx := len(s.regRuns)
 		s.regRuns = append(s.regRuns, jitRegRun{e: e})
-		ctx := &abi.Context{Level: uint64(idx), Host: unsafe.Pointer(r), Stack: unsafe.Pointer(&frame[0])}
+		ctx := &abi.Context{Level: uint64(idx), Host: unsafe.Pointer(r), Stack: unsafe.Pointer(&r.stack[at])}
 		path.run(ctx)
-		if *ctx.HeaderAt(fr, abi.LevelCellsKept) == 0 {
+		held := ctx.HeaderAt(fr, abi.LevelCellsKept)
+		if *held == 0 {
 			t.Errorf("%s: the cells not held", path.name)
 		}
+		*held = 0
 		s.regRuns = s.regRuns[:idx]
 	}
 }

@@ -667,7 +667,10 @@ func (r *Runtime) regApplyArgs(f *frame, target, apply, this Value, slot *Value)
 // regWindow is the frame's registers from base. The register form's
 // verifier proves that every register an instruction names is below the
 // frame's count, which the frame has, so the array's length is never
-// reached past them.
+// reached past them. base is below len(stack): a frame is laid only where
+// base plus its count of registers, at least one (regcomp's NumRegs), fits
+// the stack (regCallSlow's and the call path's room checks in reg_call.go),
+// so the pointer is to one of the stack's values.
 //
 //go:nocheckptr
 func regWindow(stack []Value, base int) *[1 << 16]Value {

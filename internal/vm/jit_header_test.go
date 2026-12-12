@@ -89,8 +89,12 @@ func TestJITKeptHeaderEndsAtNativeEntry(t *testing.T) {
 		f.Header[w] = -1
 	}
 	f.Header[abi.LevelClosure], f.Header[abi.LevelLoop] = 1, 1
-	frame := make([]Value, 4)
-	ctx := &abi.Context{In: new(abi.InWords), Code: 7, Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[1])}
+	// A frame in a runtime's VM stack, the only place Go reads a header
+	// from (jitStackWord), its context's Host the runtime.
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(r.Close)
+	frame := r.stack[100:104]
+	ctx := &abi.Context{In: new(abi.InWords), Code: 7, Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[1]), Host: unsafe.Pointer(r)}
 	closureAt := func() **closure { return (**closure)(unsafe.Pointer(ctx.HeaderAt(f, abi.LevelClosure))) }
 	first, next := &closure{}, &closure{}
 	*closureAt() = first

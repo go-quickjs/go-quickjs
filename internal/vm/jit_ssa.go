@@ -6496,13 +6496,22 @@ func (r *Runtime) jitArgArea(c *abi.Context) ([]Value, bool) {
 		return nil, false
 	}
 	f := r.jitFrameOf(c)
-	if f == nil || f.Header[abi.LevelArgc] < 0 || jitExpanded(c, f) ||
-		*(*unsafe.Pointer)(unsafe.Pointer(jitHeaderIn(c, f, abi.LevelArgcRef))) == unsafe.Pointer(&jitNoArgArea) {
+	if f == nil || f.Header[abi.LevelArgc] < 0 || jitExpanded(c, f) {
 		return nil, false
 	}
-	n := min(int(*jitHeaderIn(c, f, abi.LevelArgc)), abi.MaxGoArgs)
-	at := unsafe.Add(jitLevelOf(c).Locals(), uintptr(f.CallRegs)*unsafe.Sizeof(Value{}))
-	return unsafe.Slice((*Value)(at), n), true
+	argc, mark := jitHeaderIn(c, f, abi.LevelArgc), jitHeaderIn(c, f, abi.LevelArgcRef)
+	if argc == nil || mark == nil || *(*unsafe.Pointer)(unsafe.Pointer(mark)) == unsafe.Pointer(&jitNoArgArea) {
+		return nil, false
+	}
+	n := min(int(*argc), abi.MaxGoArgs)
+	// Within the VM's stack (jitStackWord): the window's index, the area
+	// past its registers, its end.
+	i := r.jitStackAt(jitLevelOf(c).Locals())
+	if i < 0 || i+int(f.CallRegs)+n > len(r.stack) {
+		return nil, false
+	}
+	at := i + int(f.CallRegs)
+	return r.stack[at : at+n : at+n], true
 }
 
 // jitTypeWord is the type word an interface holding x has (abi.Encoding's

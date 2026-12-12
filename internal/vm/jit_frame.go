@@ -327,16 +327,37 @@ func jitLevelCompact(ctx *abi.Context, e *jitRegEntry) bool {
 		if fr == nil {
 			return false
 		}
-		// The header's words, or the copy an expansion kept of them
-		// before it laid the interpreter's frame over them (jitHeaderIn).
-		n := jitHeaderIn(ctx, fr, abi.LevelArgc)
-		if n == nil || *(*unsafe.Pointer)(unsafe.Pointer(jitHeaderIn(ctx, fr, abi.LevelArgcRef))) == unsafe.Pointer(&jitNoArgArea) {
+		// Its operands' first where an area of a arguments puts it -- no
+		// pointer made of a place not yet known to be the frame's, the
+		// stack's end maybe past it (an expanded frame's, or Go's) -- then
+		// its header's count and mark (jitHeaderIn: or the copy an
+		// expansion kept), within the VM's stack, to say it is one.
+		vs := unsafe.Sizeof(Value{})
+		locals, stack := uintptr(jitLevelOf(ctx).Locals()), uintptr(jitLevelOf(ctx).Stack())
+		regs := int(fr.CallRegs)
+		if stack < locals+uintptr(regs+e.scratch)*vs || (stack-locals)%vs != 0 {
+			return false
+		}
+		a := int((stack-locals)/vs) - regs - e.scratch
+		if a > abi.MaxGoArgs || regs == e.p.Regs && a == 0 {
+			return false
+		}
+		r := (*Runtime)(ctx.Host)
+		if r == nil || len(r.stack) == 0 {
+			return false
+		}
+		lo, hi := uintptr(unsafe.Pointer(&r.stack[0])), uintptr(unsafe.Pointer(&r.stack[len(r.stack)-1]))
+		for _, w := range [2]abi.LevelWord{abi.LevelArgc, abi.LevelArgcRef} {
+			if slot := fr.Header[w]; slot < 0 || !jitExpanded(ctx, fr) && (stack+uintptr(slot)*vs < lo || stack+uintptr(slot)*vs > hi) {
+				return false
+			}
+		}
+		n, mark := jitHeaderIn(ctx, fr, abi.LevelArgc), jitHeaderIn(ctx, fr, abi.LevelArgcRef)
+		if n == nil || mark == nil || *(*unsafe.Pointer)(unsafe.Pointer(mark)) == unsafe.Pointer(&jitNoArgArea) {
 			// No area: a frame Go entered (jitRegContextFor).
 			return false
 		}
-		a := min(int(*n), abi.MaxGoArgs)
-		regs := int(fr.CallRegs)
-		return (regs < e.p.Regs || a > 0) && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(regs+a+e.scratch)*unsafe.Sizeof(Value{})
+		return min(int(*n), abi.MaxGoArgs) == a
 	}
 	return params < e.p.Regs && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
 }

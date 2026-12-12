@@ -94,12 +94,18 @@ func TestJITBackgroundInstallNotHeldByNamedCalls(t *testing.T) {
 		s.ssaCtxs = append(s.ssaCtxs, new(abi.Context))
 	}
 	ctx := s.ssaCtxs[0]
-	top, live, stack, code := s.ctxTop, ctx.Live, ctx.Stack, ctx.Code
-	s.ctxTop, ctx.Live, ctx.Code = 1, abi.LiveCall, uint64(e.self)
-	// Its frame, whose header holds the closure where the code lays it.
-	frame := make([]Value, 64+e.code.Frame().Header[abi.LevelClosure])
-	ctx.Stack = unsafe.Pointer(&frame[0])
-	*(*unsafe.Pointer)(unsafe.Pointer(ctx.HeaderAt(e.code.Frame(), abi.LevelClosure))) = unsafe.Pointer(cl)
+	top, live, stack, code, host := s.ctxTop, ctx.Live, ctx.Stack, ctx.Code, ctx.Host
+	s.ctxTop, ctx.Live, ctx.Code, ctx.Host = 1, abi.LiveCall, uint64(e.self), unsafe.Pointer(r)
+	// Its frame, whose header holds the closure where the code lays it:
+	// past the stack's top in the VM's stack, where Go reads a native
+	// frame's words (jitStackWord).
+	at := r.stackTop + 16
+	if n := at + 64 + int(e.code.Frame().Header[abi.LevelClosure]); n > len(r.stack) {
+		t.Fatalf("a VM stack of %d slots, the frame needs %d", len(r.stack), n)
+	}
+	ctx.Stack = unsafe.Pointer(&r.stack[at])
+	slot := (*unsafe.Pointer)(unsafe.Pointer(ctx.HeaderAt(e.code.Frame(), abi.LevelClosure)))
+	*slot = unsafe.Pointer(cl)
 	reoptimized := s.reoptimized
 	r.jitDrain()
 	ne := jitRegOfForTest(r, cl)
@@ -111,7 +117,8 @@ func TestJITBackgroundInstallNotHeldByNamedCalls(t *testing.T) {
 		t.Errorf("the replaced code: dropped %v, open %v, in use %v, named %v: want it kept for the call",
 			e.dropped, e.code != nil, s.regInUse(e), r.jitRegCodeNamed(ctx) == e)
 	}
-	s.ctxTop, ctx.Live, ctx.Stack, ctx.Code = top, live, stack, code
+	*slot = nil
+	s.ctxTop, ctx.Live, ctx.Stack, ctx.Code, ctx.Host = top, live, stack, code, host
 	jitCallForTest(t, r, `sum(10)`, 45)
 	s.jitRegCloseRetired()
 	if e.code != nil {

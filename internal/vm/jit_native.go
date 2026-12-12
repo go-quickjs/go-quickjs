@@ -5814,14 +5814,14 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 	jitLevelOf(ctx).SetBase(uint64(wb))
 	jitLevelOf(ctx).SetLocals(unsafe.Pointer(&r.stack[wb]))
 	if !compact {
-		jitLevelOf(ctx).SetStack(unsafe.Add(jitLevelOf(ctx).Locals(), (p.Regs+e.scratch)*int(jitEncoding.ValueSize)))
+		jitLevelOf(ctx).SetStack(unsafe.Pointer(&r.stack[wb+p.Regs+e.scratch]))
 	}
 	// The level's header (abi.LevelWord), in its frame, where its code
 	// lays it: its closure, its captured bindings, no cells and no
 	// built-in's loop where it starts, what closures captured of its
 	// locals.
 	fr := e.code.Frame()
-	hdr := func(w abi.LevelWord) *uint64 { return abi.HeaderWord(jitLevelOf(ctx).Stack(), fr, w) }
+	hdr := func(w abi.LevelWord) *uint64 { return jitStackHeader(r, jitLevelOf(ctx).Stack(), fr, w) }
 	// The code the level runs, which Go reads its header through
 	// (jitCodeOf), as a call in tail position names the code it gives
 	// the frame to (mir's tailEntry).
@@ -6142,11 +6142,13 @@ func (r *Runtime) jitPoisonKeeps(ctx *abi.Context, e *jitRegEntry, wb int) {
 	if e == nil || e.code == nil || jitLevelOf(ctx).Stack() == nil {
 		return
 	}
-	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
+	stack := r.jitStackAt(jitLevelOf(ctx).Stack())
+	if stack < 0 {
+		return
+	}
 	live := wb + int(e.p.Regs)
 	for k := 0; k < e.keeps; k++ {
-		at := unsafe.Add(jitLevelOf(ctx).Stack(), (e.keepBase+k)*int(jitEncoding.ValueSize))
-		i := int((uintptr(at) - base) / uintptr(jitEncoding.ValueSize))
+		i := stack + e.keepBase + k
 		if i < live || i >= len(r.stack) {
 			continue
 		}

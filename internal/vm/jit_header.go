@@ -85,7 +85,52 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 	if jitHeaderReadHook != nil {
 		jitHeaderReadHook(c, f, w, false)
 	}
-	return c.HeaderAt(f, w)
+	return jitStackHeader((*Runtime)(c.Host), jitLevelOf(c).Stack(), f, w)
+}
+
+// jitStackAt is jitStackIndex of p, -1 where p is none of the VM stack's
+// slots (nil, a generator's own values) or r is nil.
+func (r *Runtime) jitStackAt(p unsafe.Pointer) int {
+	if r == nil {
+		return -1
+	}
+	if i, ok := r.jitStackIndex(uintptr(p)); ok {
+		return i
+	}
+	return -1
+}
+
+// jitStackWord is the word off bytes into slot i of r's VM stack, nil
+// where i is none of its slots: the only way Go makes a pointer into a
+// frame of native code, so that none points past the stack's backing
+// array -- the collector checks every pointer it finds, and one there had
+// it fail ("found bad pointer in Go heap"). TestNoFramePointerUnbounded
+// holds every such address to it.
+func (r *Runtime) jitStackWord(i int, off uintptr) *uint64 {
+	if r == nil || i < 0 || i >= len(r.stack) {
+		return nil
+	}
+	return (*uint64)(unsafe.Add(unsafe.Pointer(&r.stack[i]), off))
+}
+
+// jitStackHeader is the address of the header word w, in a frame of the
+// code whose layout is f, whose operands' first is stack (abi.HeaderWord's
+// place): nil where the code keeps no such word or it lies outside r's VM
+// stack (jitStackWord).
+func jitStackHeader(r *Runtime, stack unsafe.Pointer, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
+	slot := f.Header[w]
+	if slot < 0 {
+		return nil
+	}
+	i := r.jitStackAt(stack)
+	if i < 0 {
+		return nil
+	}
+	off := uintptr(f.Enc.NumOffset)
+	if w.Ref() {
+		off = uintptr(f.Enc.RefOffset)
+	}
+	return r.jitStackWord(i+int(slot), off)
 }
 
 // jitExpanded reports whether the level in context c reads its header
@@ -124,7 +169,7 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 	}
 	if k := &c.In.Kept; marked && k.Code == jitLevelOf(c).Code()|abi.CodeKept && k.Locals == uintptr(jitLevelOf(c).Locals()) {
 		for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
-			switch p := abi.HeaderWord(jitLevelOf(c).Stack(), f, w); {
+			switch p := jitStackHeader((*Runtime)(c.Host), jitLevelOf(c).Stack(), f, w); {
 			case p == nil:
 			case w.Ref():
 				*(*unsafe.Pointer)(unsafe.Pointer(p)) = k.Refs[w]

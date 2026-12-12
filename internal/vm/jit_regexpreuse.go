@@ -174,7 +174,9 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			// before the RegExp leaf's own, moving them.
 			n := d.re.GroupCount() + 1
 			e := &tb.e[(uintptr(site.slot)^uintptr(n))%uintptr(len(tb.e))]
-			if e.site == site && e.held != (*Value)(unsafe.Add(jitLevelOf(ctx).Locals(), site.l*int(unsafe.Sizeof(Value{})))) {
+			// Compared as addresses: no pointer made of a slot not known to
+			// be the stack's (jitStackWord).
+			if e.site == site && uintptr(unsafe.Pointer(e.held)) != uintptr(jitLevelOf(ctx).Locals())+uintptr(site.l)*unsafe.Sizeof(Value{}) {
 				*e = execReuseEntry{}
 			}
 		}
