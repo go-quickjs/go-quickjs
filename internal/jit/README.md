@@ -4707,7 +4707,8 @@ call, whichever order a program met its functions in. Any other f -- a
 function a generic call does not make, one with no code yet, more
 arguments than the context holds -- is Go's
 from native code (`jitRegForwardMade`), from the arguments in the context:
-`Array.apply(null, arguments)` without a frame (`jitForwardPlain`). A method
+`Array.apply(null, arguments)` without a frame or view (`jitForwardPlain`,
+reading a native callee's arguments directly from its frame's argument area). A method
 call of the realm's `Function.prototype.call`, `G.call(x, ...)` --
 TypeScript's `_super.call(this, ...)` -- calls G natively: learned at its
 calls of Go (`jitRegViaSeen`), the call checks the method is `call` and its

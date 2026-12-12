@@ -139,3 +139,95 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 		})
 	}
 }
+
+// TestJITForwardPlainNoViews: Array.apply(null, arguments) from a native
+// callee (abi.GoCallForward, jitForwardPlain) reads the callee's arguments
+// from its frame's argument area without making views of any level, and
+// falls back cleanly for a single numeric argument or more arguments than
+// the area holds.
+func TestJITForwardPlainNoViews(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `function fwd() { return Array.apply(null, arguments) }
+function drive3(n) {
+	let s = 0
+	for (let i = 0; i < n; i++) {
+		const a = fwd(i, 1, 2)
+		s += a[0] + a[1] + a[2] + a.length
+	}
+	return s
+}
+function drive0(n) {
+	let s = 0
+	for (let i = 0; i < n; i++) s += fwd().length
+	return s
+}
+function drive1n(n) {
+	let s = 0
+	for (let i = 0; i < n; i++) s += fwd(3).length
+	return s
+}
+function drive1s(n) {
+	let s = 0
+	for (let i = 0; i < n; i++) {
+		const a = fwd("x")
+		s += a.length + a[0].length
+	}
+	return s
+}
+function driveMany(n) {
+	let s = 0
+	for (let i = 0; i < n; i++) {
+		const a = fwd(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
+		s += a.length + a[17]
+	}
+	return s
+}`
+	for _, native := range []bool{true, false} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
+			nativeForTest(t, native)
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.noForcedViews, jc.topCheck, jc.walkCheck = true, nil, nil
+			})
+			rts := regNativeRuntimes(t, src)
+			rts[0].SetJITWarmUp(1, 1)
+			var views int
+			rts[0].jitTest.viewTopSet = func(_ jitViewSite, idx, top int) {
+				if top > idx {
+					views++
+				}
+			}
+			for _, tc := range []struct {
+				fn    string
+				check bool
+			}{
+				{"drive3", true},
+				{"drive0", true},
+				{"drive1s", true},
+				{"drive1n", false},
+				{"driveMany", false},
+			} {
+				for round := range 20 {
+					if round == 15 {
+						views = 0
+					}
+					var got [2]string
+					for i, r := range rts {
+						f, _ := r.GetProp(Obj(r.Global()), r.Intern(tc.fn))
+						v, err := r.Call(f, Undefined, []Value{Float(40)})
+						got[i] = regNativeShow(r, v, err)
+					}
+					if got[0] != got[1] {
+						t.Fatalf("%s round %d: %q with JIT, %q without", tc.fn, round, got[0], got[1])
+					}
+				}
+				if tc.check && views != 0 {
+					t.Errorf("%s made %d views in steady state; want 0", tc.fn, views)
+				}
+			}
+		})
+	}
+}

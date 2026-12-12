@@ -42,14 +42,70 @@ func jitForwardEntry(ctx *abi.Context, args []Value) {
 // jitGoCall, as it does more arguments than the context holds -- the
 // frame's, read there -- and a runtime that meters its memory.
 func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
-	if ctx.Argc > uint64(len(ctx.Args)) || r.meter != nil || r.applyFn == nil {
+	if r.meter != nil || r.applyFn == nil || jitGoInline(ctx) {
 		return false
 	}
 	t, ap := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
 	if !t.IsObject() || t.Object() != r.proto.arrayCtor || !ap.IsObject() || ap.Object() != r.applyFn {
 		return false
 	}
-	args := r.jitContextArgs(ctx)
+	var args []Value
+	have := false
+	if jitHeaderReadHook == nil && ctx.Code&abi.CodeKept == 0 && jitLevelOf(ctx).Stack() != nil && jitLevelOf(ctx).Locals() != nil {
+		if id := ctx.Code; id != 0 && id < uint64(len(r.jit.regSelves)) {
+			if e := r.jit.regSelves[id]; e != nil && e.code != nil {
+				if f := e.code.Frame(); f != nil {
+					if h := f.Header[abi.LevelArgc]; h >= 0 {
+						if si := r.jitStackAt(jitLevelOf(ctx).Stack()); si >= 0 && si+int(h) < len(r.stack) {
+							slot := &r.stack[si+int(h)]
+							if slot.ref == nil {
+								argc := jitSlotWord(slot)
+								if argc > uint64(abi.MaxGoArgs) {
+									return false
+								}
+								n := int(argc)
+								i := r.jitStackAt(jitLevelOf(ctx).Locals())
+								if i < 0 || i+int(f.CallRegs)+n > len(r.stack) {
+									return false
+								}
+								at := i + int(f.CallRegs)
+								args, have = r.stack[at:at+n:at+n], true
+							} else if slot.ref == unsafe.Pointer(&jitNoArgArea) {
+								if ctx.Argc > uint64(len(ctx.Args)) {
+									return false
+								}
+								args, have = jitArgsView(ctx, int(ctx.Argc)), true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if !have {
+		if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == nil && r.jitRegRunCallee(ctx) {
+			f := r.jitFrameOf(ctx)
+			if f == nil || f.Header[abi.LevelArgc] < 0 || jitExpanded(ctx, f) {
+				return false
+			}
+			argc, mark := jitHeaderIn(ctx, f, abi.LevelArgc), jitHeaderIn(ctx, f, abi.LevelArgcRef)
+			if argc == nil || mark == nil || *(*unsafe.Pointer)(unsafe.Pointer(mark)) == unsafe.Pointer(&jitNoArgArea) || *argc > uint64(abi.MaxGoArgs) {
+				return false
+			}
+			n := int(*argc)
+			i := r.jitStackAt(jitLevelOf(ctx).Locals())
+			if i < 0 || i+int(f.CallRegs)+n > len(r.stack) {
+				return false
+			}
+			at := i + int(f.CallRegs)
+			args = r.stack[at : at+n : at+n]
+		} else {
+			if ctx.Argc > uint64(len(ctx.Args)) {
+				return false
+			}
+			args = r.jitContextArgs(ctx)
+		}
+	}
 	if len(args) == 1 && args[0].IsNumber() {
 		return false
 	}
