@@ -1282,11 +1282,20 @@ func (r *Runtime) jitRegLearnedDue(cl *closure, e *jitRegEntry) bool {
 // another, before its code was compiled again to make them from pools.
 func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, pending int64) bool {
 	life := e.life
-	if e.invalid || e.code == nil || life == nil || !life.reopt || r.jit.regPendingJobs[e.key] != nil || r.jit.regCalledBelow(e, limit) {
+	if e.invalid || e.code == nil || life == nil || !life.reopt {
 		return false
 	}
 	c := cl.reg
 	if c == nil {
+		return false
+	}
+	if life.learning && !life.reoptNow && r.jitTest.scanCheck == nil {
+		spent := r.jitRegSpent(c, e) + pending
+		if spent-life.tierBase < life.tierBudget && jitLearnedCount(life) == life.tierLearned {
+			return false
+		}
+	}
+	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalledBelow(e, limit) {
 		return false
 	}
 	if life.reoptNow {
@@ -2648,12 +2657,6 @@ func (r *Runtime) jitRegCompileDueNow(run *jitRegRun, idx int) bool {
 	if e == nil || e.life == nil {
 		return false
 	}
-	limit, pending := idx, r.jitRegRunWork(run)
-	if run.own < 0 {
-		// A native callee's: the calling level, and those below it of the
-		// call's, from the run's context on, which its leaving unwinds.
-		limit, pending = run.root, 0
-	}
 	if s := r.jit; len(s.regPendingJobs) != 0 && !r.jitScheduled() {
 		if j := s.regPendingJobs[e.key]; j != nil && !j.waiting && j.state.Load() == jitJobDone {
 			// Compiled again in the background, and done: installed now,
@@ -2669,6 +2672,12 @@ func (r *Runtime) jitRegCompileDueNow(run *jitRegRun, idx int) bool {
 	}
 	if !e.life.reopt {
 		return false
+	}
+	limit, pending := idx, r.jitRegRunWork(run)
+	if run.own < 0 {
+		// A native callee's: the calling level, and those below it of the
+		// call's, from the run's context on, which its leaving unwinds.
+		limit, pending = run.root, 0
 	}
 	// Code replaced meanwhile -- a compile in the background installed at a
 	// check while this run went on in the code it replaced, or one waiting

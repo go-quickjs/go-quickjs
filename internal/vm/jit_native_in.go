@@ -384,6 +384,9 @@ func (r *Runtime) jitInCalleeLevel(ctx *abi.Context, root int) bool {
 	if ctx.Native != 0 {
 		return false
 	}
+	if s := r.jit; root >= 0 && root < len(s.regRuns) && s.regRuns[root].win != 0 {
+		return uintptr(jitLevelOf(ctx).Locals()) != s.regRuns[root].win
+	}
 	w, ok := r.jitRunWindow(root)
 	return ok && uintptr(jitLevelOf(ctx).Locals()) != w
 }
@@ -706,9 +709,13 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	// the loop's level's context (jitCtx), the run's or the bridge's,
 	// holds where.
 	lc := (*abi.Context)(nativePtr(&n.jitCtx))
-	jitHeaderBack(lv, e.code.Frame())
+	if jitLevelOf(lv).Code()&abi.CodeKept != 0 || lv.In != nil && lv.In.Kept.Valid != 0 {
+		jitHeaderBack(lv, e.code.Frame())
+	}
 	resume := lv.GoResume
-	jitViewBack(lv)
+	if lv.ViewOf != nil {
+		jitViewBack(lv)
+	}
 	lc.LevelAt, lc.In.LevelArg = resume, uintptr(unsafe.Pointer(ctx))
 	n.enterAt = jitLevelEnterAddr()
 	return Undefined, false
