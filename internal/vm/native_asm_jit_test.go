@@ -635,6 +635,70 @@ func TestAsmJITOps(t *testing.T) {
 	}
 }
 
+// TestAsmJITConstU32DivRem checks constant unsigned 32-bit division and
+// remainder strength reduction in asm.js native code across zero, one,
+// powers of two, magic-multiply divisors (including 65521), fallback
+// divisors (such as 7), and divisors above 2^31.
+func TestAsmJITConstU32DivRem(t *testing.T) {
+	t.Parallel()
+	const src = `
+function ConstDiv(stdlib, foreign, heap) {
+    "use asm";
+    function run(x) {
+        x = x | 0;
+        var a = 0;
+        a = (a + (((x >>> 0) / 0) | 0)) | 0;
+        a = (a + (((x >>> 0) % 0) | 0)) | 0;
+        a = (a ^ (((x >>> 0) / 1) | 0)) | 0;
+        a = (a + (((x >>> 0) % 1) | 0)) | 0;
+        a = (a + (((x >>> 0) / 2) | 0)) | 0;
+        a = (a ^ (((x >>> 0) % 2) | 0)) | 0;
+        a = (a + (((x >>> 0) / 16) | 0)) | 0;
+        a = (a ^ (((x >>> 0) % 16) | 0)) | 0;
+        a = (a + (((x >>> 0) / 3) | 0)) | 0;
+        a = (a ^ (((x >>> 0) % 3) | 0)) | 0;
+        a = (a + (((x >>> 0) / 7) | 0)) | 0;
+        a = (a ^ (((x >>> 0) % 7) | 0)) | 0;
+        a = (a + (((x >>> 0) / 65521) | 0)) | 0;
+        a = (a ^ (((x >>> 0) % 65521) | 0)) | 0;
+        a = (a + (((x >>> 0) / 2147483648) | 0)) | 0;
+        a = (a ^ (((x >>> 0) % 2147483648) | 0)) | 0;
+        a = (a + (((x >>> 0) / 2147483649) | 0)) | 0;
+        a = (a ^ (((x >>> 0) % 2147483649) | 0)) | 0;
+        return a | 0;
+    }
+    return { run: run };
+}
+var constDiv = ConstDiv(globalThis, {}, new ArrayBuffer(65536));
+function check() {
+    var xs = [0, 1, 2, 3, 6, 7, 15, 16, 65520, 65521, 65522, 131041, 131042, 0x7fffffff, -0x80000000, -0x7fffffff, -2, -1];
+    var out = [];
+    for (var i = 0; i < xs.length; i++) out.push(constDiv.run(xs[i]));
+    return out.join(",");
+}
+`
+	want, _ := asmRun(t, src, "check()", false, false, "constDiv", "run")
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			v, err := r.Run(compileForTest(t, src+"\ncheck()"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+			if how := asmJITNative(r, "constDiv", []string{"run"})["run"]; how != "native" {
+				t.Fatalf("constDiv.run: %s, want native", how)
+			}
+		})
+	}
+}
+
 // firstDiff is the first line where got and want differ, of each.
 func firstDiff(got, want string) string {
 	gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")

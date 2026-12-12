@@ -4329,7 +4329,9 @@ func (c *a64Compiler) megaProbe(write bool) {
 		c.a.LoadU32(a64C, a64A, w*abi.MegaSize+abi.OffMegaKey)
 		c.a.Cmp(a64C, a64D, false)
 		c.a.BCond(arm64.NE, next)
-		c.a.AddImm(a64A, a64A, int64(w*abi.MegaSize), true)
+		if w != 0 {
+			c.a.AddImm(a64A, a64A, int64(w*abi.MegaSize), true)
+		}
 		c.a.B(hit)
 		c.a.Bind(next)
 	}
@@ -11106,9 +11108,10 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	c.a.Load(a64A, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64B, a64A, true)
 	guard.jump(arm64.HI)
-	// As amd64's: the frame's depth kept in SpillTemp until the jump.
+	// As amd64's: the frame's depth set directly into a64Depth past the last
+	// exit on the hot native-callee path; saved in SpillTemp only on the cold
+	// Go-entered root path.
 	c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
-	c.a.Store(a64Ctx, abi.OffSpillTemp, a64A)
 	via := t.Via != 0
 	// As amd64's: the window's function, where fn, the callee.
 	writeFn := !via && fn && t.Params > 0 && t.LocalCount > 0
@@ -11116,55 +11119,73 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	if via {
 		// As amd64's: a call through Function.prototype.call in tail position
 		// only in a native callee's frame (bit 0 clear).
-		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
-		c.a.CmpImm(a64A, 0, true)
+		c.a.ShiftImm(arm64.Lsl, a64B, a64A, 63, true)
+		c.a.CmpImm(a64B, 0, true)
 		guard.jump(arm64.NE)
+		c.a.MovRR(a64Depth, a64A)
 	} else if c.enc.CallGo != 0 {
 		// As amd64's: in a frame Go entered, Go gives it to the callee
-		// first (ssa.GoTailTo), or the call leaves at v's exit.
-		callee := c.a.NewLabel()
+		// first (ssa.GoTailTo) out of line, or the call leaves at v's exit.
+		coldRoot := c.a.NewLabel()
 		// a64A holds LevelDepth from above: bit 0 clear for a native callee.
-		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
-		c.a.Cbz(a64A, callee, true)
-		if fn {
-			// As amd64's: the callee in an operand the collector sees.
+		c.a.ShiftImm(arm64.Lsl, a64B, a64A, 63, true)
+		c.a.Cbnz(a64B, coldRoot, true)
+		c.a.MovRR(a64Depth, a64A)
+		if writeFn {
 			c.movImm(a64A, c.enc.Object)
-			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.NumOffset, a64A)
+			c.a.Store(a64Locals, c.enc.NumOffset, a64A)
 			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
-			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64A)
+			c.a.Store(a64Locals, c.enc.RefOffset, a64A)
 		}
 		st, _ := c.goState(ssa.TailToOp(this, v.State.PC), 0, v, nil)
 		// As amd64's: staged argument count past callee and receiver for FrameArgs callees.
 		st.Depth = uint32(max(0, n-2))
 		stub := c.stubLabel(v.State, exitKind(v.Aux))
-		c.goCalling(st, &stub)
-		// As amd64's: shaded if the collector began to mark meanwhile.
-		marked, shaded := c.a.NewLabel(), c.a.NewLabel()
-		c.movImm(a64B, c.enc.WriteBarrier)
-		c.a.LoadU8(a64B, a64B, 0)
-		c.a.Cbnz(a64B, marked, false)
-		c.a.Bind(shaded)
-		// As amd64's: the frame the callee's, its header laid by Go over
-		// the caller's, the callee from the operand staged for Go.
+		savedBudget := c.budget
 		c.cold = append(c.cold, func() {
-			c.a.Bind(marked)
-			c.tailShade(n, false, func(i int) bool { return i == 1 && this })
-			c.a.B(shaded)
+			prevBudget := c.budget
+			c.budget = savedBudget
+			c.a.Bind(coldRoot)
+			c.a.Store(a64Ctx, abi.OffSpillTemp, a64A)
+			if fn {
+				// As amd64's: the callee in an operand the collector sees.
+				c.movImm(a64A, c.enc.Object)
+				c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.NumOffset, a64A)
+				c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+				c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64A)
+			}
+			c.goCalling(st, &stub)
+			// As amd64's: shaded if the collector began to mark meanwhile.
+			marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+			c.movImm(a64B, c.enc.WriteBarrier)
+			c.a.LoadU8(a64B, a64B, 0)
+			c.a.Cbnz(a64B, marked, false)
+			c.a.Bind(shaded)
+			// As amd64's: the frame the callee's, its header laid by Go over
+			// the caller's, the callee from the operand staged for Go.
+			c.cold = append(c.cold, func() {
+				c.a.Bind(marked)
+				c.tailShade(n, false, func(i int) bool { return i == 1 && this })
+				c.a.B(shaded)
+			})
+			if writeFn {
+				c.movImm(a64A, c.enc.Object)
+				c.a.Store(a64Locals, c.enc.NumOffset, a64A)
+				c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.RefOffset)
+				c.a.Store(a64Locals, c.enc.RefOffset, a64A)
+			}
+			c.a.Load(a64Depth, a64Ctx, abi.OffSpillTemp)
+			c.a.B(rest)
+			c.budget = prevBudget
 		})
+	} else {
+		c.a.MovRR(a64Depth, a64A)
 		if writeFn {
 			c.movImm(a64A, c.enc.Object)
 			c.a.Store(a64Locals, c.enc.NumOffset, a64A)
-			c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.RefOffset)
+			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
 			c.a.Store(a64Locals, c.enc.RefOffset, a64A)
 		}
-		c.a.B(rest)
-		c.a.Bind(callee)
-	}
-	if writeFn {
-		c.movImm(a64A, c.enc.Object)
-		c.a.Store(a64Locals, c.enc.NumOffset, a64A)
-		c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
-		c.a.Store(a64Locals, c.enc.RefOffset, a64A)
 	}
 	c.a.Bind(rest)
 	// As amd64's: its receiver and parameters alone, the receiver
@@ -11230,8 +11251,6 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	// makes past the window.
 	c.movImm(a64A, link)
 	c.a.Load(a64A, a64A, c.enc.LinkBody)
-	// As amd64's: the depth past the last exit.
-	c.a.Load(a64Depth, a64Ctx, abi.OffSpillTemp)
 	c.a.Br(a64A)
 }
 
@@ -14619,6 +14638,47 @@ func (c *a64Compiler) heapAccess(v *ssa.Value) {
 func (c *a64Compiler) divide32(v *ssa.Value) {
 	signed := v.Op == ssa.OpDivI32 || v.Op == ssa.OpRemI32
 	rem := v.Op == ssa.OpRemI32 || v.Op == ssa.OpRemU32
+	if !signed && v.Args[1].Op == ssa.OpConstI32 {
+		d := uint32(v.Args[1].Const.Bits)
+		switch {
+		case d == 0:
+			c.movImm(a64A, 0)
+			c.setG(v, a64A)
+			return
+		case d == 1:
+			if rem {
+				c.movImm(a64A, 0)
+			} else {
+				c.a.MovRR32(a64A, c.gpr(v.Args[0], a64A))
+			}
+			c.setG(v, a64A)
+			return
+		case d&(d-1) == 0:
+			x := c.gpr(v.Args[0], a64C)
+			if rem {
+				c.movImm(a64B, uint64(d-1))
+				c.a.Op(arm64.And, a64A, x, a64B, false)
+			} else {
+				c.a.ShiftImm(arm64.Lsr, a64A, x, uint8(bits.TrailingZeros32(d)), false)
+			}
+			c.setG(v, a64A)
+			return
+		default:
+			if m, sh, ok := u32DivMagic(d); ok {
+				x := c.gpr(v.Args[0], a64C)
+				c.a.MovRR32(a64C, x)
+				c.movImm(a64B, m)
+				c.a.Mul(a64A, a64C, a64B)
+				c.a.ShiftImm(arm64.Lsr, a64A, a64A, sh, true)
+				if rem {
+					c.movImm(a64B, uint64(d))
+					c.a.MsubW(a64A, a64A, a64B, a64C)
+				}
+				c.setG(v, a64A)
+				return
+			}
+		}
+	}
 	x, y := c.gpr(v.Args[0], a64C), c.gpr(v.Args[1], a64B)
 	if signed {
 		c.a.Sxtw(a64C, x)

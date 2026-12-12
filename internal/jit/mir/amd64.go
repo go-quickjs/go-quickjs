@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"unsafe"
 
@@ -8813,13 +8814,12 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	c.a.Load(scratchA, regCtx, abi.OffStackEnd)
 	c.a.Op(amd64.Cmp, scratchB, scratchA, true)
 	guard.jump(amd64.CondA)
-	// The frame's depth, the callee's (regDepth), kept in the context's
-	// SpillTemp until the jump: read before the window's writes, which
-	// may reach the frame's core, and set in regDepth only past the last
-	// exit, regDepth being an allocatable register a value of the state
-	// may be in.
+	// The frame's depth, the callee's (regDepth): read before the window's
+	// writes, which may reach the frame's core, and set in regDepth only past
+	// the last exit, regDepth being an allocatable register a value of the
+	// state may be in. The Go-entered root path is cold and saves it in
+	// SpillTemp around its Go call.
 	c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelDepth))
-	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
 	via := t.Via != 0
 	// The window's function, where fn: the callee, which the call's
 	// checks keep in the level's header (CallCallee).
@@ -8830,55 +8830,73 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 		// native callee's frame (bit 0 clear); a Go-entered root falls back to Go.
 		c.a.TestImm(scratchA, 1, false)
 		guard.jump(amd64.CondNE)
+		c.a.MovRR(regDepth, scratchA)
 	} else if c.enc.CallGo != 0 {
-		callee := c.a.NewLabel()
+		coldRoot := c.a.NewLabel()
 		// scratchA holds LevelDepth from above: bit 0 clear for a native callee.
 		c.a.TestImm(scratchA, 1, false)
-		c.a.Jcc(amd64.CondE, callee)
-		if fn {
-			// The callee for Go, in an operand the collector sees: the
-			// context's CallCallee is a word it does not.
-			c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
+		c.a.Jcc(amd64.CondNE, coldRoot)
+		// Past the last exit on the hot native-callee path: set regDepth directly.
+		c.a.MovRR(regDepth, scratchA)
+		if writeFn {
+			c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
 			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+			c.a.Store(regLocals, c.enc.RefOffset, scratchA)
 		}
 		st, _ := c.goState(ssa.TailToOp(this, v.State.PC), 0, v, nil)
 		// Staged argument count past callee and receiver, so jitRegTailTo
 		// knows the argument area size tailEntry will lay for FrameArgs callees.
 		st.Depth = uint32(max(0, n-2))
 		stub := c.stubLabel(v.State, exitKind(v.Aux))
-		c.goCalling(st, &stub)
-		// The collector may have begun to mark while Go ran: the operands
-		// shaded as the frame is written with them, as tailDeep shades
-		// them before.
-		marked, shaded := c.a.NewLabel(), c.a.NewLabel()
-		c.movImm(scratchB, c.enc.WriteBarrier)
-		c.a.TestMem8(scratchB, 0, 0xFF)
-		c.a.Jcc(amd64.CondNE, marked)
-		c.a.Bind(shaded)
-		// Go gave the frame to the callee (the VM's jitRegTailTo), its
-		// header laid where the callee's code has it, over what the
-		// caller's had there: the callee from the operand staged for Go,
-		// not the caller's CallCallee, which may be gone -- the function's
-		// own words, read back as its pointer, had failed a call's next
-		// check.
+		savedBudget := c.budget
 		c.cold = append(c.cold, func() {
-			c.a.Bind(marked)
-			c.tailShade(n, false, func(i int) bool { return i == 1 && this })
-			c.a.Jmp(shaded)
+			prevBudget := c.budget
+			c.budget = savedBudget
+			c.a.Bind(coldRoot)
+			c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
+			if fn {
+				// The callee for Go, in an operand the collector sees: the
+				// context's CallCallee is a word it does not.
+				c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
+				c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+				c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+			}
+			c.goCalling(st, &stub)
+			// The collector may have begun to mark while Go ran: the operands
+			// shaded as the frame is written with them, as tailDeep shades
+			// them before.
+			marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+			c.movImm(scratchB, c.enc.WriteBarrier)
+			c.a.TestMem8(scratchB, 0, 0xFF)
+			c.a.Jcc(amd64.CondNE, marked)
+			c.a.Bind(shaded)
+			// Go gave the frame to the callee (the VM's jitRegTailTo), its
+			// header laid where the callee's code has it, over what the
+			// caller's had there: the callee from the operand staged for Go,
+			// not the caller's CallCallee, which may be gone -- the function's
+			// own words, read back as its pointer, had failed a call's next
+			// check.
+			c.cold = append(c.cold, func() {
+				c.a.Bind(marked)
+				c.tailShade(n, false, func(i int) bool { return i == 1 && this })
+				c.a.Jmp(shaded)
+			})
+			if writeFn {
+				c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
+				c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.RefOffset)
+				c.a.Store(regLocals, c.enc.RefOffset, scratchA)
+			}
+			c.a.Load(regDepth, regCtx, abi.OffSpillTemp)
+			c.a.Jmp(rest)
+			c.budget = prevBudget
 		})
+	} else {
+		c.a.MovRR(regDepth, scratchA)
 		if writeFn {
 			c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
-			c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.RefOffset)
+			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
 			c.a.Store(regLocals, c.enc.RefOffset, scratchA)
 		}
-		c.a.Jmp(rest)
-		c.a.Bind(callee)
-	}
-	if writeFn {
-		c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-		c.a.Store(regLocals, c.enc.RefOffset, scratchA)
 	}
 	c.a.Bind(rest)
 	// Its window's receiver and parameters, undefined past the operands,
@@ -8942,13 +8960,9 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	}
 	if t.Count != 0 {
 		c.movImm(scratchA, uint64(t.Count))
-		c.a.Load(scratchB, scratchA, 0)
-		c.a.OpImm(amd64.Add, scratchB, 1, true)
-		c.a.Store(scratchA, 0, scratchB)
+		c.a.IncMem(scratchA, 0)
 	}
 	c.movImm(scratchA, link)
-	// The callee's depth, the frame's, past the last exit (regDepth).
-	c.a.Load(regDepth, regCtx, abi.OffSpillTemp)
 	c.a.JmpMem(scratchA, c.enc.LinkBody)
 }
 
@@ -13225,7 +13239,9 @@ func (c *compiler) megaProbe(write bool) {
 		c.a.LoadU32(scratchC, scratchA, w*abi.MegaSize+abi.OffMegaKey)
 		c.a.CmpMem(scratchC, regCtx, abi.OffProbeKey, false)
 		c.a.Jcc(amd64.CondNE, next)
-		c.a.OpImm(amd64.Add, scratchA, w*abi.MegaSize, true)
+		if w != 0 {
+			c.a.OpImm(amd64.Add, scratchA, w*abi.MegaSize, true)
+		}
 		c.a.Jmp(hit)
 		c.a.Bind(next)
 	}
@@ -17171,6 +17187,55 @@ func (c *compiler) heapAccess(v *ssa.Value) {
 func (c *compiler) divide32(v *ssa.Value) {
 	signed := v.Op == ssa.OpDivI32 || v.Op == ssa.OpRemI32
 	rem := v.Op == ssa.OpRemI32 || v.Op == ssa.OpRemU32
+	if !signed && v.Args[1].Op == ssa.OpConstI32 {
+		d := uint32(v.Args[1].Const.Bits)
+		switch {
+		case d == 0:
+			c.a.Op(amd64.Xor, scratchA, scratchA, false)
+			c.setG(v, scratchA)
+			return
+		case d == 1:
+			if rem {
+				c.a.Op(amd64.Xor, scratchA, scratchA, false)
+			} else {
+				c.a.MovRR32(scratchA, c.gpr(v.Args[0], scratchA))
+			}
+			c.setG(v, scratchA)
+			return
+		case d&(d-1) == 0:
+			c.a.MovRR32(scratchA, c.gpr(v.Args[0], scratchA))
+			if rem {
+				c.a.OpImm(amd64.And, scratchA, int32(d-1), false)
+			} else {
+				c.a.ShiftImm(amd64.Shr, scratchA, uint8(bits.TrailingZeros32(d)), false)
+			}
+			c.setG(v, scratchA)
+			return
+		default:
+			if m, sh, ok := u32DivMagic(d); ok {
+				c.a.MovRR32(scratchA, c.gpr(v.Args[0], scratchA))
+				if rem {
+					c.a.MovRR32(scratchB, scratchA)
+					c.movImm(scratchC, m)
+					c.a.Imul(scratchB, scratchC)
+					c.a.ShiftImm(amd64.Shr, scratchB, sh, true)
+					if d <= math.MaxInt32 {
+						c.a.ImulImm(scratchB, scratchB, int32(d), false)
+					} else {
+						c.movImm(scratchC, uint64(d))
+						c.a.Imul32(scratchB, scratchC)
+					}
+					c.a.Op(amd64.Sub, scratchA, scratchB, false)
+				} else {
+					c.movImm(scratchB, m)
+					c.a.Imul(scratchA, scratchB)
+					c.a.ShiftImm(amd64.Shr, scratchA, sh, true)
+				}
+				c.setG(v, scratchA)
+				return
+			}
+		}
+	}
 	zero, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.MovRR32(scratchC, c.gpr(v.Args[1], scratchC))
 	c.a.Op(amd64.Test, scratchC, scratchC, false)

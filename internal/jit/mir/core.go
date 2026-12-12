@@ -8140,3 +8140,28 @@ func (c *core) leafTarget(site *ssa.CallSite) uint64 {
 	}
 	return c.enc.LeafFast
 }
+
+// u32DivMagic returns an exact 64-bit unsigned multiplier m and right shift
+// sh such that (uint64(x)*m)>>sh == x/d for every uint32 x without uint64
+// overflow, for a non-power-of-two divisor d >= 3.
+func u32DivMagic(d uint32) (m uint64, sh uint8, ok bool) {
+	if d < 3 || d&(d-1) == 0 {
+		return 0, 0, false
+	}
+	l := uint8(bits.Len32(d - 1)) // 2 <= l <= 32, 2^(l-1) < d < 2^l
+	for _, try := range [2]uint8{31 + l, 32 + l} {
+		if try >= 64 {
+			continue
+		}
+		p := uint64(1) << try
+		cand := (p + uint64(d) - 1) / uint64(d)
+		if hi, _ := bits.Mul64(cand, math.MaxUint32); hi != 0 {
+			continue
+		}
+		rem := cand*uint64(d) - p
+		if hi, lo := bits.Mul64(rem, math.MaxUint32); hi == 0 && lo < p {
+			return cand, try, true
+		}
+	}
+	return 0, 0, false
+}
