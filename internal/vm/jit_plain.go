@@ -82,6 +82,9 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 	var v Value
 	switch in.Op {
 	case bytecode.OpSetProp:
+		if !jitGoArg(ctx, 0).IsObject() && r.jitTest.noViewRead == nil {
+			return false
+		}
 		// The instruction's names and caches are its code's closure's: the
 		// run's frame's, a native callee's own, or an inlined callee's.
 		s, idx := r.jit, int(jitLevelOf(ctx).Index())

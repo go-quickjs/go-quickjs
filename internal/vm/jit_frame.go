@@ -37,17 +37,20 @@ func (r *Runtime) jitRegFrameRun(ctx *abi.Context) (run jitRegRun, level bool, o
 	switch jitLevelOf(ctx).Live() {
 	case 0:
 		if idx < len(s.regRuns) && s.regRuns[idx].f != nil {
-			if r.jitRegRunCallee(ctx) {
-				// A native callee's words, which the run's context holds
-				// at a call of Go made with no view of its level: the
-				// level from its window, its header and its frame record.
-				return r.jitRegFrameCallee(ctx, idx)
+			rr := &s.regRuns[idx]
+			if uint(rr.wb) >= uint(len(r.stack)) || uintptr(jitLevelOf(ctx).Locals()) != uintptr(unsafe.Pointer(&r.stack[rr.wb])) {
+				if r.jitRegRunCallee(ctx) {
+					// A native callee's words, which the run's context holds
+					// at a call of Go made with no view of its level: the
+					// level from its window, its header and its frame record.
+					return r.jitRegFrameCallee(ctx, idx)
+				}
 			}
 			// A derived constructor's frame's binding, which a super()
 			// native code made bound in the context alone, as a closure
 			// made on it shares it (jitBindThis).
-			r.jitBindThis(s.regRuns[idx].f, ctx)
-			return s.regRuns[idx], false, true
+			r.jitBindThis(rr.f, ctx)
+			return *rr, false, true
 		}
 	case abi.LiveCall:
 		if len(s.regRuns) == 0 || r.jitRegRootOf(idx) < 0 {
@@ -143,16 +146,20 @@ func (r *Runtime) jitRegIsFrameOp(ctx *abi.Context) bool {
 // code leaves to its exit there, where Go runs the register instruction
 // on the frame it makes.
 func (r *Runtime) jitRegFrameOp(ctx *abi.Context) bool {
+	op := ssa.GoOp(ctx.GoOp & 0xff)
 	// Whatever it makes may hold the frame's cells: a closure, an
-	// arguments object, the frame (jitCellsHeld).
-	jitCellsHeld(ctx)
+	// arguments object, the frame (jitCellsHeld). ssa.GoArgument only reads
+	// an argument or its length and creates nothing.
+	if op != ssa.GoArgument {
+		jitCellsHeld(ctx)
+	}
 	run, level, ok := r.jitRegFrameRun(ctx)
 	if !ok || run.e == nil || run.e.p == nil {
 		return false
 	}
 	f, c, wb := run.f, run.c, run.wb
 	keep := func(v Value) { *jitGoKept(ctx) = v }
-	switch ssa.GoOp(ctx.GoOp & 0xff) {
+	switch op {
 	case ssa.GoHost:
 		rpc := int(ctx.ExitPC)
 		if rpc >= len(c.rc.Code) {

@@ -2136,13 +2136,18 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
-	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoCall && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
+	if op := ssa.GoOp(ctx.GoOp & 0xff); (op == ssa.GoCall || op == ssa.GoArgument) && ctx.ViewOf == nil && r.jit.bridged == 0 && r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil &&
 		(r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
-		// A call of a function, a method, a property's read or write --
-		// the most frequent -- with no level the bridge entered and no
-		// view to make for it (jitHostNeedsView makes none for a call):
-		// made at once, as jitGoDirect makes its own.
-		return r.jitHostCallDirect(ctx)
+		if op == ssa.GoCall {
+			// A call of a function, a method, a property's read or write --
+			// the most frequent -- with no level the bridge entered and no
+			// view to make for it (jitHostNeedsView makes none for a call):
+			// made at once, as jitGoDirect makes its own.
+			return r.jitHostCallDirect(ctx)
+		}
+		if ok, handled := r.jitHostArgDirect(ctx); handled {
+			return ok
+		}
 	}
 	// The stack's top as the code had it, its level's frame's end, which
 	// the code goes on with where Go did what the call names: the
@@ -2209,6 +2214,33 @@ func (r *Runtime) jitHostCallDirect(ctx *abi.Context) bool {
 	return ok
 }
 
+// jitHostArgDirect is jitHostCall's fast path for a root-level ssa.GoArgument
+// (arguments.length or arguments[i]), bypassing jitHostNeedsView, jitRunWindow,
+// jitCellsHeld and jitRegFrameRun when the run's own level is on top.
+func (r *Runtime) jitHostArgDirect(ctx *abi.Context) (ok, handled bool) {
+	s := r.jit
+	idx := int(jitLevelOf(ctx).Index())
+	if jitLevelOf(ctx).Live() != 0 || idx >= len(s.regRuns) || s.regRuns[idx].f == nil ||
+		idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+		return false, false
+	}
+	rr := &s.regRuns[idx]
+	if uint(rr.wb) >= uint(len(r.stack)) || uintptr(jitLevelOf(ctx).Locals()) != uintptr(unsafe.Pointer(&r.stack[rr.wb])) {
+		return false, false
+	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkGoCall)
+	}
+	if r.gcYield.on && r.gcMarking() {
+		r.gcYieldNow()
+	}
+	v, ok := r.jitArgumentOf(ctx, rr.f.args, rr.f.cl.fn)
+	if ok {
+		*jitGoKept(ctx) = v
+	}
+	return ok, true
+}
+
 // jitHostNeedsView reports whether the call of Go ctx describes is made in
 // the view of the level that made it (jitTopView), where the run's
 // context ctx holds the level's words. The operations on the level's frame
@@ -2233,7 +2265,15 @@ func (r *Runtime) jitHostNeedsView(ctx *abi.Context) bool {
 	if jitLevelOf(ctx).Live() != 0 || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return true
 	}
-	if op := ssa.GoOp(ctx.GoOp & 0xff); op == ssa.GoPoll || op == ssa.GoTailTo || !r.jitRegRunCallee(ctx) {
+	if op := ssa.GoOp(ctx.GoOp & 0xff); op == ssa.GoPoll || op == ssa.GoTailTo {
+		return false
+	}
+	if idx < len(s.regRuns) && s.regRuns[idx].f != nil &&
+		uint(s.regRuns[idx].wb) < uint(len(r.stack)) &&
+		uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[s.regRuns[idx].wb])) {
+		return false
+	}
+	if !r.jitRegRunCallee(ctx) {
 		return false
 	}
 	var l jitRegLevel
@@ -6782,7 +6822,7 @@ func (r *Runtime) jitSharedHolds(sh *jitShared, f *frame) bool {
 		p.shape == nil || p.shape != sh.strShape || !r.jitCharCodeAt.IsObject() || r.jitCharCodeAt.Object() != sh.charCodeAt {
 		return false
 	}
-	i := sh.ccOffset / uint64(jitEncoding.ValueSize)
+	i := sh.ccOffset / uint64(unsafe.Sizeof(Value{}))
 	if i >= uint64(p.valn) {
 		return false
 	}

@@ -160,15 +160,17 @@ func (r *Runtime) jitScanRecordAt(l jitScanLevel) (int, bool) {
 // jitStackIndex is the index in the VM's stack of the value at addr, and
 // whether addr is one of the stack's values.
 func (r *Runtime) jitStackIndex(addr uintptr) (int, bool) {
-	if len(r.stack) == 0 {
+	n := len(r.stack)
+	if n == 0 {
 		return 0, false
 	}
 	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
-	vs := uintptr(jitEncoding.ValueSize)
-	if addr < base || addr >= base+uintptr(len(r.stack))*vs || (addr-base)%vs != 0 {
+	const vs = unsafe.Sizeof(Value{})
+	off := addr - base
+	if addr < base || off >= uintptr(n)*vs || off%vs != 0 {
 		return 0, false
 	}
-	return int((addr - base) / vs), true
+	return int(off / vs), true
 }
 
 // regRunWindows is where the runs under way have their own levels'

@@ -3,6 +3,7 @@
 package jit
 
 import (
+	"encoding/binary"
 	"fmt"
 	"runtime"
 	"slices"
@@ -386,6 +387,28 @@ func (s *SSACode) CallOf(addr uintptr, index uint32) *abi.CallState {
 		return st
 	}
 	return nil
+}
+
+// CallMarkedAt is CallOf using the call marker before addr inside s's own
+// code, returning the call's state and its code id, or nil where addr is
+// outside s or does not follow a valid marker for a call of s.
+func (s *SSACode) CallMarkedAt(addr uintptr) (*abi.CallState, uint32) {
+	if s == nil || len(s.code) < abi.CallMarkerSize {
+		return nil, 0
+	}
+	base := uintptr(unsafe.Pointer(&s.code[0]))
+	if addr < base+abi.CallMarkerSize || addr >= base+uintptr(len(s.code)) {
+		return nil, 0
+	}
+	off := addr - base
+	id, index := abi.CallMarkerOf(binary.LittleEndian.Uint64(s.code[off-abi.CallMarkerSize:]))
+	if uint64(index) >= uint64(len(s.calls)) {
+		return nil, 0
+	}
+	if st := s.calls[index]; uint32(off) == st.Cont || uint32(off) == st.Lazy {
+		return st, id
+	}
+	return nil, 0
 }
 
 // Footprint is the memory s holds, which its owner counts against its

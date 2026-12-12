@@ -250,7 +250,7 @@ func jitHeaderGone(c *abi.Context) {
 // (abi.CoreAt), its caller's below its window. Go puts it there wherever
 // it has the code go on.
 func (r *Runtime) jitLevelTop(c *abi.Context, e *jitRegEntry) int {
-	at := (uintptr(jitLevelOf(c).Stack()) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / uintptr(jitEncoding.ValueSize)
+	at := (uintptr(jitLevelOf(c).Stack()) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / unsafe.Sizeof(Value{})
 	return int(at) + e.frameEnd()
 }
 

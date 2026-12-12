@@ -4486,8 +4486,28 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		// makes (jitRegGoCallLevels).
 		return false
 	}
-	// Its caller's call, from its frame record.
-	w, ok := r.jitRegWalk(wb)
+	// Its caller's call, from its frame record. For a direct callee of the
+	// root run (k == 1), check the root code's own marker directly before
+	// falling back to jitRegWalk (which queries arena.CodeWord).
+	var w jitWalked
+	var ok bool
+	if k == 1 && r.jitTest.markerCheck == nil && wb >= 2 && wb <= len(r.stack) {
+		ret := uintptr(jitSlotWord(&r.stack[wb-2]))
+		if st, id := rr.e.code.CallMarkedAt(ret); st != nil && id == rr.e.self {
+			call := &r.stack[wb-1]
+			w = jitWalked{
+				e:      rr.e,
+				st:     st,
+				window: uintptr(call.ref),
+				stack:  uintptr(jitSlotWord(call)),
+				lazy:   ret == rr.e.code.Start()+uintptr(st.Lazy),
+			}
+			ok = true
+		}
+	}
+	if !ok {
+		w, ok = r.jitRegWalk(wb)
+	}
 	if !ok || w.e == nil || w.e.code == nil {
 		return false
 	}
@@ -4597,13 +4617,11 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 	if f == nil || !ok {
 		return 0, false
 	}
-	*l = jitRegLevel{ctx: len(s.ssaCtxs), e: e, wb: wb, back: uintptr(jitSlotWord(&r.stack[wb-2])), base: uint64(wb),
-		window: uintptr(jitLevelOf(run).Locals()), stack: uintptr(jitLevelOf(run).Stack()), records: true}
-	p := jitStackHeaderAt(r, si, f, abi.LevelClosure)
-	if p == nil {
+	cSlot, dSlot := f.Header[abi.LevelClosure], f.Header[abi.LevelDepth]
+	if cSlot < 0 || dSlot < 0 || uint(si+int(cSlot)) >= uint(len(r.stack)) || uint(si+int(dSlot)) >= uint(len(r.stack)) {
 		return 0, false
 	}
-	cl := *(**closure)(unsafe.Pointer(p))
+	cl := (*closure)(r.stack[si+int(cSlot)].ref)
 	// The closure's function the code's: the same register code, which
 	// each holds strongly (jitRegEntry's rc, regCode's rc) -- no deref of
 	// the code's weak key at every call of Go. Register code made anew for
@@ -4611,16 +4629,21 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 	if cl == nil || cl.reg == nil || cl.fn.Generator || cl.reg.rc != e.rc {
 		return 0, false
 	}
-	dp := jitStackHeaderAt(r, si, f, abi.LevelDepth)
-	if dp == nil {
-		return 0, false
-	}
-	depth := *dp
+	depth := jitSlotWord(&r.stack[si+int(dSlot)])
 	k := int(abi.LevelIndexOf(depth))
 	if depth&1 != 0 || k < 1 {
 		return 0, false
 	}
-	l.ctx, l.cl, l.c = root+k, cl, cl.reg
+	l.ctx = root + k
+	l.e = e
+	l.wb = wb
+	l.back = uintptr(jitSlotWord(&r.stack[wb-2]))
+	l.base = uint64(wb)
+	l.window = uintptr(jitLevelOf(run).Locals())
+	l.stack = uintptr(jitLevelOf(run).Stack())
+	l.records = true
+	l.cl = cl
+	l.c = cl.reg
 	return depth, true
 }
 
