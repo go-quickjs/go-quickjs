@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // jitExitWork is what Go did for the native calls that left native code
@@ -31,7 +33,9 @@ func (w jitExitWork) since(b jitExitWork) jitExitWork {
 // depths n and 2n: Go makes the frame of the level that left alone and
 // finishes it, and its caller goes on natively, the levels below never
 // leaving native code (jitRegTopExit, and as frames of the native loop,
-// jitUnwindTopBegin). Each exit made a frame of every level below it, and
+// jitUnwindTopBegin); and Go's views are of that level and its caller,
+// found by the level's index in its run (abi.LevelDepth, jitTopViews).
+// Each exit made a frame of every level below it, and
 // went on with each in a stretch of its own on Go's stack: an asm.js
 // recursion that polled every three calls under QJS_JIT_STRESS's budget
 // took 21 s at 4,000 levels, cubic in the depth, and its test ran for
@@ -41,7 +45,8 @@ func (w jitExitWork) since(b jitExitWork) jitExitWork {
 // deepest level, which makes the levels below leave each in turn at its
 // call's return (a lazy exit, as the code is let go); and a throw caught
 // one level up, which unwinds every level, as before, which this test
-// records.
+// records. Made from the walk of every level below, the views had made a
+// deoptimization at depth n cost about n*n/2 of them.
 func TestJITExitWorkConstantInDepth(t *testing.T) {
 	t.Parallel()
 	asm, err := os.ReadFile("testdata/asm_inline_exits.js")
@@ -106,8 +111,31 @@ function w() { var s = 0; for (var i = 0; i < 300; i++) s += c(20); return s }`,
 					if w.tops == 0 || w.found != w.unwound || w.unwound > w.tops+2 {
 						t.Errorf("depth %d: %d exits of tops, %d levels unwound, %d made frames of; want one frame an exit", depth, w.tops, w.unwound, w.found)
 					}
+					// And the views the level's and its caller's, at its
+					// exit and its calls of Go.
+					if w.views > 4*w.unwound+4 {
+						t.Errorf("depth %d: %d views made for %d exits; want at most four an exit", depth, w.views, w.unwound)
+					}
 				}
 			})
 		})
+	}
+}
+
+// TestJITDepthBoundsAreDepthWords holds the bounds a native call checks
+// its callee's depth word against (abi.Bounds' DepthLimit, DepthTail) to
+// depth words' scale (abi.DepthShift) from the JIT's state's making on,
+// before any entry writes them again: made at twice the depth, the scale
+// before the level's index took the bits below it, they would have held
+// a call the bridge made first below two frames.
+func TestJITDepthBoundsAreDepthWords(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	s := r.jitState()
+	if got, want := abi.DepthOf(s.bounds.DepthLimit), uint64(r.maxFrames); got != want || s.bounds.DepthLimit&(1<<abi.DepthShift-1) != 0 {
+		t.Errorf("DepthLimit %#x: depth %d, want %d and no level", s.bounds.DepthLimit, got, want)
+	}
+	if got := abi.DepthOf(s.bounds.DepthTail); got != tailCallDepth || s.bounds.DepthTail&(1<<abi.DepthShift-1) != 0 {
+		t.Errorf("DepthTail %#x: depth %d, want %d and no level", s.bounds.DepthTail, got, tailCallDepth)
 	}
 }

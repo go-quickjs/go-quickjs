@@ -296,6 +296,9 @@ func TestJITStandInFrameClear(t *testing.T) {
 // that names no entry of its function's (jitRegCodeNamed).
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.selfStrict = true })
+	// And jitLevelViews' failure to make a view of a level that left
+	// native code a panic, which production code counts (jitViewsFailed).
+	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.viewsStrict = true })
 }
 
 // selvesChecked fails where r's JIT's ids of code (jitRegSelf) are not

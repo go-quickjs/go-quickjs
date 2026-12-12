@@ -346,16 +346,19 @@ r.join(',')`, ""})
 func TestJITFramesGoOnThroughLeft(t *testing.T) {
 	t.Parallel()
 	known := map[string]string{
-		"jitRegStretchEnd":   "the stretch's end, its rest (jitDriveRest)",
-		"jitRegFinishLevel":  "jitRegLeft",
-		"jitRegUnwind":       "jitRegFinishLevel",
-		"jitRegUnwindLevels": "jitRegUnwind's levels, finished by jitRegFinishLevel or jitUnwindFinish",
-		"jitUnwindBegin":     "the stretch's end, then jitUnwindFinish",
-		"jitUnwindCaller":    "jitUnwindFinish, or native code where it goes on",
-		"jitUnwindFinish":    "jitRegLeft",
-		"jitUnwindRoot":      "the stretch's end (nativeJITExitEnd), its rest (jitDriveRest)",
-		"jitLazyLeft":        "the exit's level, finished by jitRegFinishLevel or the stretch's end",
-		"jitRegExpandLevel":  "its callers' levels, jitRegUnwind's and jitUnwindCaller's, finished by jitRegFinishLevel or jitUnwindFinish",
+		"jitRegStretchEnd":     "the stretch's end, its rest (jitDriveRest)",
+		"jitRegFinishLevelAt":  "jitRegLeft",
+		"jitRegUnwindFrom":     "jitRegFinishLevelAt",
+		"jitRegUnwindLevelsTo": "jitRegUnwindFrom's levels, finished by jitRegFinishLevelAt or jitUnwindFinish",
+		"jitRegTopBegin":       "the top's level, finished by jitRegTopExit or jitUnwindFinish",
+		"jitRegTopExit":        "jitRegFinishLevelAt",
+		"jitUnwindTopBegin":    "the stretch's end, then jitUnwindFinish",
+		"jitUnwindBegin":       "the stretch's end, then jitUnwindFinish",
+		"jitUnwindCaller":      "jitUnwindFinish, or native code where it goes on",
+		"jitUnwindFinish":      "jitRegLeft",
+		"jitUnwindRoot":        "the stretch's end (nativeJITExitEnd), its rest (jitDriveRest)",
+		"jitLazyLeft":          "the exit's level, finished by jitRegFinishLevel or the stretch's end",
+		"jitRegExpandLevel":    "its callers' levels, jitRegUnwind's and jitUnwindCaller's, finished by jitRegFinishLevel or jitUnwindFinish",
 	}
 	writes := func(call *ast.CallExpr) bool {
 		switch fn := call.Fun.(type) {

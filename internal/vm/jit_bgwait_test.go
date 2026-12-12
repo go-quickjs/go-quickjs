@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -74,57 +75,97 @@ func TestJITBackgroundWaitingInstallStays(t *testing.T) {
 	}
 }
 
-// A native call under way whose context names the code it runs
-// (abi.Context's Code) does not hold an install back (jitRegInstallWaits):
-// the compile is installed at the check, and the code it replaced, retired
-// from the cache, stays open -- not closed, its room not used again --
-// while that call is under way (regInUse), closed once it is done and
-// another check comes. Waiting for it, a loop's callee called natively had
-// waited to the loop's end.
+// A native call under way whose level names the code it runs (its run's
+// context's Code, Go's view of the level as it calls Go) does not hold an
+// install back (jitRegInstallWaits): the compile is installed at the
+// check, and the code it replaced, retired from the cache, stays open --
+// not closed, its room not used again -- while that call is under way
+// (regInUse), closed once it is done and another check comes. Waiting for
+// it, a loop's callee called natively had waited to the loop's end. The
+// call here is a loop's: outer's native calls of sumP, whose call of probe
+// makes the check.
 func TestJITBackgroundInstallNotHeldByNamedCalls(t *testing.T) {
 	r := jitBackgroundForTest(t, 1)
-	e, j := jitRegPendingRecompileForTest(t, r)
-	cl := jitGlobalClosureForTest(r, "sum")
-	<-j.done
+	// sumP a level of its own, not inlined into outer's.
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "sumP" }
+	})
+	var (
+		e, ne                     *jitRegEntry
+		probed, named, open, used bool
+		dropped                   bool
+		reoptimized               uint64
+	)
+	probe := r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		if e == nil || probed {
+			return Undefined, nil
+		}
+		probed = true
+		s := r.jit
+		// The check, in sumP's call of Go: its level the top's view.
+		named = r.jitRegCodeNamed(r.jitTopView(s.ssaCtxs[0])) == e
+		reoptimized = s.reoptimized
+		r.jitStress.checks = 1
+		r.jitDrain()
+		ne = jitRegOfForTest(r, jitGlobalClosureForTest(r, "sumP"))
+		dropped, open, used = e.dropped, e.code != nil, s.regInUse(e)
+		reoptimized = s.reoptimized - reoptimized
+		return Undefined, nil
+	})
+	if err := r.SetProp(Obj(r.Global()), r.Intern("probe"), probe); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(compileForTest(t, `
+		function sumP(n) { let s = 0; for (let i = 0; i < n; i++) s += i; probe(); return s }
+		function outer(n) { let t = 0; for (let k = 0; k < 3; k++) t += sumP(n); return t }`)); err != nil {
+		t.Fatal(err)
+	}
+	// Both compiled on the spot, then sumP compiled again in the
+	// background, the compile done and waiting for its check.
+	stress := r.jitStress
+	r.jitBackground, r.jitStress = jitOnSpot, jitStressConfig{}
+	for range 3 {
+		jitCallForTest(t, r, `outer(10)`, 135)
+	}
+	r.jitBackground, r.jitStress = jitInWorkers, stress
 	s := r.jit
-	if e.self == 0 {
-		t.Fatal("sum's code has no name for contexts")
+	cl := jitGlobalClosureForTest(r, "sumP")
+	e0 := jitRegOfForTest(r, cl)
+	if e0 == nil || e0.code == nil || e0.invalid || e0.self == 0 {
+		t.Fatalf("sumP has no code with a name for contexts: %+v", e0)
 	}
-	if len(s.ssaCtxs) == 0 {
-		s.ssaCtxs = append(s.ssaCtxs, new(abi.Context))
+	if jitRegOfForTest(r, jitGlobalClosureForTest(r, "outer")) == nil {
+		t.Fatal("outer has no code")
 	}
-	ctx := s.ssaCtxs[0]
-	top, live, stack, code, host := s.ctxTop, ctx.Live, ctx.Stack, ctx.Code, ctx.Host
-	s.ctxTop, ctx.Live, ctx.Code, ctx.Host = 1, abi.LiveCall, uint64(e.self), unsafe.Pointer(r)
-	// Its frame, whose header holds the closure where the code lays it:
-	// past the stack's top in the VM's stack, where Go reads a native
-	// frame's words (jitStackWord).
-	at := r.stackTop + 16
-	if n := at + 64 + int(e.code.Frame().Header[abi.LevelClosure]); n > len(r.stack) {
-		t.Fatalf("a VM stack of %d slots, the frame needs %d", len(r.stack), n)
+	if x := r.jitRegReoptimize(cl, r.regOf(cl), e0, -1); x != nil {
+		t.Fatal("compiled again on the spot")
 	}
-	ctx.Stack = unsafe.Pointer(&r.stack[at])
-	slot := (*unsafe.Pointer)(unsafe.Pointer(ctx.HeaderAt(e.code.Frame(), abi.LevelClosure)))
-	*slot = unsafe.Pointer(cl)
-	reoptimized := s.reoptimized
-	r.jitDrain()
-	ne := jitRegOfForTest(r, cl)
-	if j.waiting || s.regPendingJobs[e.key] != nil || s.bgDiscarded != 0 || s.reoptimized != reoptimized+1 || ne == e || ne == nil || ne.code == nil {
+	j := s.regPendingJobs[e0.key]
+	if j == nil {
+		t.Fatal("not compiled again in the background")
+	}
+	<-j.done
+	// Installed at the check probe makes, none before it.
+	e, r.jitStress.checks = e0, math.MaxUint16
+	jitCallForTest(t, r, `outer(10)`, 135)
+	if !probed {
+		t.Fatal("probe was not called")
+	}
+	if !named {
+		t.Error("sumP's level at its call of Go names other code than its own: not a native call's")
+	}
+	if j.waiting || s.regPendingJobs[e.key] != nil || s.bgDiscarded != 0 || reoptimized != 1 || ne == e || ne == nil || ne.code == nil {
 		t.Errorf("under way: waiting %v, pending %v, discarded %d, reoptimized %d, replaced %v: want the compile installed",
-			j.waiting, s.regPendingJobs[e.key] != nil, s.bgDiscarded, s.reoptimized-reoptimized, ne != e)
+			j.waiting, s.regPendingJobs[e.key] != nil, s.bgDiscarded, reoptimized, ne != e)
 	}
-	if !e.dropped || e.code == nil || !s.regInUse(e) || r.jitRegCodeNamed(ctx) != e {
-		t.Errorf("the replaced code: dropped %v, open %v, in use %v, named %v: want it kept for the call",
-			e.dropped, e.code != nil, s.regInUse(e), r.jitRegCodeNamed(ctx) == e)
+	if !dropped || !open || !used {
+		t.Errorf("the replaced code: dropped %v, open %v, in use %v: want it kept for the call", dropped, open, used)
 	}
-	*slot = nil
-	s.ctxTop, ctx.Live, ctx.Stack, ctx.Code, ctx.Host = top, live, stack, code, host
-	jitCallForTest(t, r, `sum(10)`, 45)
 	s.jitRegCloseRetired()
 	if e.code != nil {
 		t.Error("the replaced code still open once no call is in it")
 	}
-	jitCallForTest(t, r, `sum(100)`, 4950)
+	jitCallForTest(t, r, `outer(100)`, 14850)
 }
 
 // A native caller's call Go makes of a callee whose compile in the

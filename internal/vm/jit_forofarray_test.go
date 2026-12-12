@@ -669,7 +669,7 @@ func TestJITCapturedLocalCellsResumed(t *testing.T) {
 	if e == nil || regLinkInForTest(r, e) == 0 || e.p == nil || !e.p.Cells {
 		t.Fatalf("mid has no code for native callers with cells of its own: %+v", e)
 	}
-	if r.jit.resumedLevels == 0 {
+	if r.jit.resumedLevels+r.jit.resumedTops == 0 {
 		t.Errorf("no native callee went on natively after its callee left native code")
 	}
 }

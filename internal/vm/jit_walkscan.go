@@ -52,6 +52,17 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 				continue
 			}
 			t.e = s.regRuns[i].e
+			if w, ok := r.jitRunWindow(i); ok && t.window != w {
+				// A native callee's level on top, whose words its call of
+				// Go's routine wrote in the run's context (mir's frameOut),
+				// Go having made no views of the levels (jitLevelViews) --
+				// a call the handlers make for it (jitIn): its code the one
+				// the context names.
+				t.e = nil
+				if id := c.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
+					t.e = s.regSelves[id]
+				}
+			}
 		default:
 			continue
 		}

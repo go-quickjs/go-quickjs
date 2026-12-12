@@ -74,7 +74,31 @@ registers | scratch | operands ... | homes | spill slots | keep cells | header |
 
 The core, three slots below the frame's end, is where the handlers read a
 level's closure and loop without its code (internal/jit/README.md, "The
-level's header and the frame's layout"). The frame's end is the stack's
+level's header and the frame's layout"), and its depth word
+(`abi.LevelDepth`):
+
+```
+frame depth (bits 17-) | index of the level in its run (bits 1-16) | entered by Go or the bridge (bit 0)
+```
+
+A native call's callee's word is its caller's, the low bit clear, plus one
+level and the frames the call makes -- its callee's, those of the frames
+the call is made from inlined, a built-in loop's (`abi.CallDepthAdd`): on
+amd64 the AND and the one ADD they were, on arm64 an AND and two ADDs of
+an immediate each, where the low bit had taken two shifts. Go's entry
+writes the run's depth, level 0, the low bit set (`abi.DepthWord`); the
+bridge's entry the frame past the runtime's, level 0. A call in tail
+position keeps the frame's word. The bounds a call checks the depth
+against are depths of words of no level (`abi.Bounds`' `DepthLimit`,
+`DepthTail`), the level's bits below them never reaching the next frame:
+a run's levels are fewer than the frames the VM allows (its
+`maxGoRecursion`, 50,000, under 65,536). Go finds the level that left
+native code among its run's by its index: its view, and its caller's
+from its frame record, in the contexts past the run's that its index
+says (`jitTopViews`), whatever the depth; the views of the levels below,
+from the caller's record down, only where Go reads them -- an unwinding,
+a stack trace's frames, a count of a code's levels
+(`jitLevelViewsWhole`). The frame's end is the stack's
 top while the level runs on top -- its entries put it there, and Go puts
 it back there wherever it has the code go on, a call of Go's return
 among them (`jitLevelTop`) -- and its native callee's window while one

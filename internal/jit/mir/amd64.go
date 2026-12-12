@@ -3992,20 +3992,21 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg) {
 	c.a.Bind(done)
 }
 
-// calleeDepth sets regDepth to the depth of the callee of the native call
-// being emitted (abi.LevelDepth): the frame's own, one more, and as many
-// more as the frame the call is made from is inlined deep (callSkip),
-// and one more again for a built-in's frame where the call is a loop's
-// of it (abi.LevelLoop set), as the interpreter counts them.
+// calleeDepth sets regDepth to the depth word of the callee of the native
+// call being emitted (abi.LevelDepth): the frame's own, its low bit
+// clear, one frame more, and as many more as the frame the call is made
+// from is inlined deep (callSkip), and one more again for a built-in's
+// frame where the call is a loop's of it (abi.LevelLoop set), as the
+// interpreter counts them; and one level more (abi.CallDepthAdd).
 func (c *compiler) calleeDepth() {
 	c.a.Load(regDepth, c.kvr(), c.hvo(abi.LevelDepth))
 	c.a.OpImm(amd64.And, regDepth, -2, true)
-	c.a.OpImm(amd64.Add, regDepth, int32(2*(1+c.callSkip)), true)
+	c.a.OpImm(amd64.Add, regDepth, int32(abi.CallDepthAdd(int64(1+c.callSkip))), true)
 	if c.header[abi.LevelLoop] >= 0 && c.callSkip == 0 {
 		none := c.a.NewLabel()
 		c.a.CmpMemImm8(c.kvr(), c.hvo(abi.LevelLoop), 0)
 		c.a.Jcc(amd64.CondE, none)
-		c.a.OpImm(amd64.Add, regDepth, 2, true)
+		c.a.OpImm(amd64.Add, regDepth, int32(abi.DepthFrames(1)), true)
 		c.a.Bind(none)
 	}
 }
@@ -8173,13 +8174,18 @@ func (c *compiler) tailLevel(v *ssa.Value) {
 }
 
 // depthPast sets the flags for whether the frame n frames past the
-// level's own -- its depth word (abi.LevelDepth, twice the depth) and n
-// more -- is at or past the depth abi.Bounds says at off (DepthLimit,
-// DepthTail), which CondAE then says. It uses a and b.
+// level's own -- its depth word (abi.LevelDepth) and n frames more
+// (abi.DepthFrames) -- is at or past the depth abi.Bounds says at off
+// (DepthLimit, DepthTail, depth words' depths with no level), which
+// CondAE then says: the word's level and low bit, below its depth, never
+// make it so. It uses a and b.
 func (c *compiler) depthPast(n, off int32, a, b amd64.Reg) {
 	c.a.Load(a, c.kvr(), c.hvo(abi.LevelDepth))
-	if n != 0 {
-		c.a.OpImm(amd64.Add, a, 2*n, true)
+	if d := abi.DepthFrames(int64(n)); d == int64(int32(d)) && d != 0 {
+		c.a.OpImm(amd64.Add, a, int32(d), true)
+	} else if d != 0 {
+		c.movImm(b, uint64(d))
+		c.a.Op(amd64.Add, a, b, true)
 	}
 	c.a.Load(b, regCtx, abi.OffBounds)
 	c.a.CmpMem(a, b, off, true)

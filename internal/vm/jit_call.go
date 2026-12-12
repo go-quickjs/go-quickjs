@@ -2857,7 +2857,7 @@ func (r *Runtime) jitRegPopLevel(f *frame, wb int, gen bool) {
 func (r *Runtime) jitRegRootOf(idx int) int {
 	s := r.jit
 	root := s.regRunAt - 1
-	if root < 0 || root >= idx || idx >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[root]).Live() != 0 || jitLevelOf(s.ssaCtxs[s.calleeCtxOf(root)]).Live() != abi.LiveCall || root >= len(s.regRuns) || s.regRuns[root].f == nil {
+	if root < 0 || root >= idx || idx >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[root]).Live() != 0 || r.jitViewsTop(root) <= root || root >= len(s.regRuns) || s.regRuns[root].f == nil {
 		return -1
 	}
 	return root
@@ -2957,7 +2957,7 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	// less its own frame and a built-in loop's below it.
 	lazy, frames := idx-root-1, idx-root-1
 	if d := r.jitHeaderWord(s.ssaCtxs[idx], abi.LevelDepth); d != 0 {
-		frames = int(d>>1) - depthBefore - 1 - int(s.jitInLoopBelow(idx))
+		frames = int(abi.DepthOf(d)) - depthBefore - 1 - int(s.jitInLoopBelow(idx))
 	}
 	if frames != 0 {
 		r.jitFrameBlocks(depthBefore + frames)

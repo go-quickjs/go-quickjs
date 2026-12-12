@@ -4880,8 +4880,14 @@ code now (`jitRegCodeNow`):
   written to its window (`jit.ExpandCall`), by Go, the answer to the call's
   register or the exception to the level's handlers (`regPending`), on from
   there; and the run's own code goes on after the call the same way
-  (`jitRegStretch`). `TestJITExitWorkConstantInDepth` holds an exit to
-  one frame made whatever the depth.
+  (`jitRegStretch`). Go's views of the levels at an exit, and at a call of
+  Go, are the top's and its caller's alone, found by the top's index in
+  its run, which its depth word holds (`abi.LevelDepth`; docs/calls.md,
+  "An optimized level's frame"), the levels below viewed only where Go
+  reads them (`jitLevelViewsWhole`); a view Go cannot make is a panic in
+  the package's tests and counted in production (`jitViewsFailed`).
+  `TestJITExitWorkConstantInDepth` holds an exit to one frame made, and
+  four views at most, whatever the depth.
   Where a native loop runs the run's stretch, the levels are frames of
   that loop instead, finished and resumed as its frames end (vm's
   `jitUnwindBegin`; [Native code in the VM's

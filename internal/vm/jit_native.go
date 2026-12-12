@@ -3145,6 +3145,9 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// read, an error having ended it (abi.Context's ExitInlines).
 	ctx.ExitInlines = 0
 	r.jitRegContextFor(ctx, idx, f, c, e, wb, resume)
+	// The run's own level's words, which Go's views of its native calls'
+	// levels give back to its context (jitTopViews).
+	r.jitViewOwn(idx, ctx)
 	p := e.p
 	// No frame in goRuns (jitGoRun) for Go's calls from the code to read:
 	// they leave what needs one to an exit.
@@ -3257,12 +3260,11 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c, e, p, ipc, edges = run.c, run.e, run.e.p, run.ipc, run.stretch
 		}
 		// The levels of the native calls past the run's, Go's views of them
-		// from the walk (jitLevelViews), whose top left native code.
-		r.jitLevelViews(idx)
-		cj := s.calleeCtxOf(idx)
-		if cj >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[cj]).Live() != abi.LiveCall {
+		// (jitLevelViews), whose top left native code.
+		if r.jitLevelViews(idx) == idx {
 			break
 		}
+		cj := s.calleeCtxOf(idx)
 		// A native call's callee left native code: Go finishes it, and
 		// every native call between, then the code goes on where the
 		// call returns to, its state as it left it, the call's result in
@@ -3272,8 +3274,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// of (mir's resumeCall) -- the collector marking or not. Not into
 		// code that is invalid now, or closed: what Go ran may have run
 		// the function again and found its code wanting.
-		callee := s.ssaCtxs[cj]
-		back, base := *r.jitCallBack(callee), jitLevelOf(callee).Base()
+		back, base := r.jitViewCallee(idx)
 		rpc, _ := jit.CallPC(ctx)
 		f.pc = uint32(rpc) + 1
 		if st.inLoop {
@@ -3308,6 +3309,8 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		if !handled {
 			v, uerr, gen = r.jitRegUnwind(idx)
 		}
+		// Every level's view made, by the unwinding (jitRegChain).
+		callee := s.ssaCtxs[cj]
 		if uerr == nil && r.stopped == nil && back != 0 && !e.invalid && e.code != nil && e.code.Contains(back) {
 			jitLevelOf(callee).SetBase(base)
 			jitLevelOf(callee).SetLive(0)
@@ -5870,7 +5873,7 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 	*hdr(abi.LevelOpen) = uint64(len(f.openUpvalues))
 	// Its depth, the core's number word (abi.LevelDepth): the frame Go
 	// entered the code with, the runtime's count's, marked Go's.
-	*hdr(abi.LevelDepth) = uint64(r.frameDepth)<<1 | 1
+	*hdr(abi.LevelDepth) = abi.DepthWord(uint64(r.frameDepth), 0, true)
 	if fn := f.cl.fn; fn.Async && !fn.Generator {
 		// An async function's awaits go on in place natively where its
 		// await's job resumed the frame (ssa.OpAwaitReady, jitAwaitJob).

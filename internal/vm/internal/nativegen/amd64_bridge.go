@@ -419,12 +419,13 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(RAX, RAX, ccRel(off("closureCode.jitReg")))
 	a.Load(R11, RAX, off("jitRegEntry.in"))
 	a.Load(R8, RAX, off("jitRegEntry.inEntry"))
-	// The callee's depth (abi.LevelDepth): the frame past the runtime's
-	// count, in R10 until jumpWithDepth puts it in mir's register.
+	// The callee's depth word (abi.LevelDepth): the frame past the
+	// runtime's count, the first level of its run, in R10 until
+	// jumpWithDepth puts it in mir's register.
 	a.Load(R10, RDI, ncRT)
 	a.Load(R10, R10, offRtFrameDepth)
 	a.Lea(R10, R10, 1)
-	a.ShiftImm(Shl, R10, 1, true)
+	a.ShiftImm(Shl, R10, abi.DepthShift, true)
 	// The level's window's index (the scratch's base, where the stack's
 	// top is) and its mark, in its context, which its call entry no longer
 	// writes: Go's views of the levels past it start below it.
@@ -650,7 +651,7 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	// its frame, as its native caller gave it -- past the run's, the
 	// frames of the calls inlined below it and a built-in loop's frame.
 	a.Load(RDX, R11, coreNum)
-	a.ShiftImm(Shr, RDX, 1, true)
+	a.ShiftImm(Shr, RDX, abi.DepthShift, true)
 	a.Load(R11, R11, coreRef)
 	a.Op(Test, R11, R11, true)
 	a.Jcc(CondE, failEarly)

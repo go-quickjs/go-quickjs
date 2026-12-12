@@ -4,6 +4,7 @@ package vm
 
 import (
 	"math"
+	"strconv"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -21,6 +22,10 @@ import (
 // (jitRegWalk), the transit words the code left in the run's context --
 // an exit's, a call of Go's -- copied into the top's view, and back where
 // Go has the code go on (jitViewBack).
+
+// A run's levels are fewer than the frames the VM allows, whose index
+// a level's depth word holds in abi.LevelIndexBits bits (jitLevelViews).
+var _ [1<<abi.LevelIndexBits - maxGoRecursion]struct{}
 
 // jitRunWindow is the address of the window of the run's own level in
 // context idx -- Go's entry's, or the handlers' bridge's -- and whether
@@ -58,12 +63,19 @@ type jitViewLevel struct {
 }
 
 // jitLevelViews makes the contexts past run idx's Go's views of the levels
-// of the native calls past it, from the top level that left native code
-// down to the run's own, and returns the top's context: idx's where the
-// run's own level is the top. The run's context then holds the state of
-// its own call (CallState), the top's view the exit's or the call of Go's
-// words; each view between, its window, operands' first, code and the
-// state of its call, from its callee's record.
+// of the native calls past it that left native code, and returns the top's
+// context: idx's where the run's own level is the top. The top level's
+// view is in the context past the run's by the level's index in its run,
+// which its depth word holds (abi.LevelDepth), its caller's in the one
+// before: those two, from the top's frame record, are what an exit and a
+// call of Go read (jitTopViews), whatever the depth; the views of the
+// levels below them Go makes where it reads those levels -- an unwinding,
+// a stack trace's frames, the levels' count of a code -- from the
+// caller's record down (jitLevelViewsWhole). The run's context then holds
+// the state of its own call (CallState), the top's view the exit's or the
+// call of Go's words; each view between, its window, operands' first,
+// code and the state of its call, from its callee's record. Where no view
+// can be made, it says so (jitViewsFailed) and returns idx.
 func (r *Runtime) jitLevelViews(idx int) int {
 	s := r.jit
 	if idx < 0 || idx >= len(s.ssaCtxs) {
@@ -84,6 +96,218 @@ func (r *Runtime) jitLevelViews(idx int) int {
 	if !ok || topWin == nil || uintptr(topWin) == root {
 		return idx
 	}
+	if k, ok := r.jitTopViews(idx, root); ok {
+		return k
+	}
+	return r.jitLevelViewsWalk(idx, root, topWin)
+}
+
+// jitViewsFailed is what jitLevelViews does where a native callee's level
+// left native code and Go can make no view of it -- no context for it, a
+// frame record that names no caller: counted (viewsFailed), and a panic in
+// the package's tests (jitTestConfig's viewsStrict). Go then reads the
+// run's level as the one that left, which it is not: a run whose views
+// could not be made, for want of contexts, had gone on from the wrong
+// level at every exit, each a turn of a loop that made no progress.
+func (r *Runtime) jitViewsFailed(idx int, why string) int {
+	r.jit.viewsFailed++
+	if r.jitTest.viewsStrict {
+		panic("vm: no view of the level that left native code past run " + strconv.Itoa(idx) + ": " + why)
+	}
+	return idx
+}
+
+// jitViewRun is what Go has of run idx's views (jitState's viewRuns):
+// the contexts from from to top, top the top level's view; and the run's
+// own level's window and operands' first, as Go entered it or found it
+// (jitRegContextFor, jitLevelViewsWalk), own where they are known, and,
+// where its views are its top's alone (jitTopViews), where its callee's
+// frame begins and the continuation of that callee's frame record.
+type jitViewRun struct {
+	// Nothing compares them: comparable, with a hole past own, the type
+	// had a compiler-made equality function among the package's code.
+	_             [0]func()
+	from, top     int
+	own           bool
+	locals, stack int
+	callee        int
+	back          uintptr
+}
+
+// jitViewRunOf is run idx's jitViewRun, made where there is none.
+func (s *jitState) jitViewRunOf(idx int) *jitViewRun {
+	if idx >= len(s.viewRuns) {
+		s.viewRuns = append(s.viewRuns, make([]jitViewRun, idx+1-len(s.viewRuns))...)
+	}
+	return &s.viewRuns[idx]
+}
+
+// jitViewOwn notes the run's own level's window and operands' first, as
+// its context holds them (jitRegContextFor, jitLevelViewsWalk).
+func (r *Runtime) jitViewOwn(idx int, run *abi.Context) {
+	vr := r.jit.jitViewRunOf(idx)
+	l, okL := r.jitStackIndex(uintptr(jitLevelOf(run).Locals()))
+	t, okS := r.jitStackIndex(uintptr(jitLevelOf(run).Stack()))
+	vr.own, vr.locals, vr.stack = okL && okS, l, t
+}
+
+// jitSetView makes context v Go's view of level lv of run's native calls,
+// the state of the call it makes st.
+func jitSetView(v, run *abi.Context, lv jitViewLevel, st uintptr) {
+	id := uint64(0)
+	if lv.e != nil {
+		id = uint64(lv.e.self)
+	}
+	if jitLevelOf(v).Locals() != lv.window || v.CodeID() != id {
+		// Another level's view: nothing of the last's stays.
+		if v.In != nil {
+			v.In.Kept = abi.HeaderKept{}
+		}
+		v.CallLast = 0
+	}
+	jitLevelOf(v).SetLive(abi.LiveCall)
+	jitLevelOf(v).SetBase(uint64(lv.base))
+	jitLevelOf(v).SetLocals(lv.window)
+	jitLevelOf(v).SetStack(lv.region)
+	jitLevelOf(v).SetCode(id)
+	v.ViewOf = unsafe.Pointer(run)
+	v.CallState = st
+}
+
+// jitViewArgs puts in view v the arguments its level's call gave it, from
+// its frame's argument area while the frame is the code's (jitArgArea),
+// in its Args, where Go reads them once its frame is expanded
+// (jitContextArgs): the run's context holds those of the last call that
+// wrote them, any level's.
+func (r *Runtime) jitViewArgs(v *abi.Context) {
+	if args, ok := r.jitArgArea(v); ok {
+		v.Argc = uint64(len(args))
+		copy(unsafe.Slice((*Value)(unsafe.Pointer(&v.Args[0])), len(v.Args)), args)
+	}
+}
+
+// jitTopCall is the state of the call the top level, running e's code,
+// makes, where it left at one -- a return into its code made invalid
+// (abi.ExitLazy), a deep call's path's check that failed
+// (abi.ExitJoinLeft) -- for the top's view, not the run context's
+// CallState, which the call's callees wrote over: found by the address
+// the call's return went to, or by its continuation (mir's lazyExit,
+// joinCheck), in ExitSite. 0 elsewhere.
+func jitTopCall(run *abi.Context, e *jitRegEntry) uintptr {
+	if run.ExitKind != abi.ExitLazy && run.ExitKind != abi.ExitJoinLeft || e == nil || e.code == nil {
+		return 0
+	}
+	if st := e.code.CallAt(uintptr(run.ExitSite)); st != nil {
+		return uintptr(unsafe.Pointer(st))
+	}
+	return 0
+}
+
+// jitTopViews is jitLevelViews' views of the top level and its caller
+// alone, from the top's frame record, in the contexts its index in its run
+// says (abi.LevelDepth), and whether it made them: not for a run the
+// bridge entered, nor one whose own level's words Go does not know
+// (jitViewOwn), nor where a link has had a generator entry, whose levels'
+// records lie elsewhere (jitScanRecordAt): there every level's views are
+// made (jitLevelViewsWalk). The run's own call's state is its callee's
+// record's, past the run's frame.
+func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
+	s := r.jit
+	run := s.ssaCtxs[idx]
+	if run.Native != 0 || s.regGens || idx >= len(s.viewRuns) || !s.viewRuns[idx].own {
+		return 0, false
+	}
+	vr := &s.viewRuns[idx]
+	id := run.CodeID()
+	if id == 0 || id >= uint64(len(s.regSelves)) {
+		return 0, false
+	}
+	e := s.regSelves[id]
+	if e == nil || e.code == nil {
+		return 0, false
+	}
+	word := r.jitHeaderWord(run, abi.LevelDepth)
+	n := int(abi.LevelIndexOf(word))
+	if word&1 != 0 || n < 1 {
+		return 0, false
+	}
+	k := idx + n
+	for len(s.ssaCtxs) <= k {
+		if !r.jitGrowContexts() {
+			return r.jitViewsFailed(idx, "no context for its level"), true
+		}
+	}
+	run = s.ssaCtxs[idx]
+	top := jitViewLevel{window: jitLevelOf(run).Locals(), region: jitLevelOf(run).Stack(), e: e}
+	at, in := r.jitScanRecordAt(jitScanLevel{region: uintptr(top.region), window: uintptr(top.window), e: e})
+	if !in {
+		return 0, false
+	}
+	tw, ok := r.jitRegWalk(at)
+	if !ok {
+		return 0, false
+	}
+	top.base = at
+	// The run's callee's frame record, past the run's frame (its own
+	// operands' first and code's frame's end, jitLevelTop): the run's
+	// own call's state, the code it runs, and where the callee returns.
+	if idx >= len(s.regRuns) || s.regRuns[idx].e == nil || s.regRuns[idx].e.code == nil {
+		return 0, false
+	}
+	re := s.regRuns[idx].e
+	cb := vr.stack + re.frameEnd()
+	ownStack := uintptr(unsafe.Pointer(&r.stack[vr.stack]))
+	cw, ok := r.jitRegWalk(cb)
+	if !ok || cw.window != root || cw.stack != ownStack {
+		return 0, false
+	}
+	var caller jitViewLevel
+	if n == 1 {
+		if at != cb {
+			return 0, false
+		}
+	} else {
+		if tw.window == root {
+			return 0, false
+		}
+		ri, ok := r.jitStackIndex(tw.stack)
+		if !ok {
+			return 0, false
+		}
+		caller = jitViewLevel{window: r.stack[at-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: tw.e}
+		cat, in := r.jitScanRecordAt(jitScanLevel{region: tw.stack, window: tw.window, e: tw.e})
+		if !in || n == 2 && cat != cb || n > 2 && cat <= cb {
+			return 0, false
+		}
+		caller.base = cat
+	}
+	run.CallState = uintptr(unsafe.Pointer(cw.st))
+	jitSetView(s.ssaCtxs[k], run, top, jitTopCall(run, e))
+	vr.from = k
+	if n > 1 {
+		jitSetView(s.ssaCtxs[k-1], run, caller, uintptr(unsafe.Pointer(tw.st)))
+		vr.from = k - 1
+	}
+	vr.top, vr.callee, vr.back = k, cb, uintptr(math.Float64bits(r.stack[cb-2].num))
+	r.jitViewIn(s.ssaCtxs[k], run)
+	for i := vr.from; i <= k; i++ {
+		r.jitViewArgs(s.ssaCtxs[i])
+	}
+	// The run's own level's words its own again (jitLevelViewsWalk).
+	jitLevelOf(run).SetLocals(unsafe.Pointer(&r.stack[vr.locals]))
+	jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[vr.stack]))
+	jitLevelOf(run).SetCode(uint64(cw.e.self))
+	s.viewTop = max(s.viewTop, k+1)
+	s.viewsMade += uint64(k + 1 - vr.from)
+	return k, true
+}
+
+// jitLevelViewsWalk is jitLevelViews' views of every level, from the top
+// down by the levels' frame records (jitRegWalk) to the run's own, whose
+// window is root and the top's topWin.
+func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer) int {
+	s := r.jit
+	run := s.ssaCtxs[idx]
 	var e *jitRegEntry
 	if id := run.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
 		e = s.regSelves[id]
@@ -96,11 +320,11 @@ func (r *Runtime) jitLevelViews(idx int) int {
 	for range len(r.stack) {
 		at, in := r.jitScanRecordAt(jitScanLevel{region: uintptr(cur.region), window: uintptr(cur.window), e: cur.e})
 		if !in {
-			return idx
+			return r.jitViewsFailed(idx, "a level whose frame record is not found")
 		}
 		w, ok := r.jitRegWalk(at)
 		if !ok {
-			return idx
+			return r.jitViewsFailed(idx, "a frame record that names no caller")
 		}
 		cur.base = at
 		chain = append(chain, cur)
@@ -111,75 +335,35 @@ func (r *Runtime) jitLevelViews(idx int) int {
 		}
 		ri, ok := r.jitStackIndex(w.stack)
 		if !ok {
-			return idx
+			return r.jitViewsFailed(idx, "a caller's operands off the stack")
 		}
 		cur = jitViewLevel{window: r.stack[at-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
 	}
 	if len(chain) == 0 || uintptr(r.stack[chain[len(chain)-1].base-1].ref) != root {
-		return idx
+		return r.jitViewsFailed(idx, "no frame record names the run's level")
 	}
 	n := len(chain)
 	for len(s.ssaCtxs) < idx+1+n {
 		if !r.jitGrowContexts() {
-			return idx
+			return r.jitViewsFailed(idx, "no context for its levels")
 		}
 	}
 	run = s.ssaCtxs[idx]
-	// The state of the call the top level makes, where it left at one --
-	// a return into its code made invalid (abi.ExitLazy), a deep call's
-	// path's check that failed (abi.ExitJoinLeft) -- for the top's view,
-	// not the context's CallState, which the call's callees wrote over;
-	// the run's own level's call: the outermost's record's.
-	topCall := uintptr(0)
-	if run.ExitKind == abi.ExitLazy || run.ExitKind == abi.ExitJoinLeft {
-		// Found by the address the call's return went to, or by its
-		// continuation (mir's lazyExit, joinCheck), in ExitSite.
-		if e := chain[0].e; e != nil && e.code != nil {
-			if st := e.code.CallAt(uintptr(run.ExitSite)); st != nil {
-				topCall = uintptr(unsafe.Pointer(st))
-			}
-		}
-	}
+	// The run's own level's call: the outermost's record's.
+	topCall := jitTopCall(run, chain[0].e)
 	run.CallState = uintptr(unsafe.Pointer(sts[n-1]))
 	for i := 0; i < n; i++ {
-		lv := chain[n-1-i]
-		v := s.ssaCtxs[idx+1+i]
-		id := uint64(0)
-		if lv.e != nil {
-			id = uint64(lv.e.self)
-		}
-		if jitLevelOf(v).Locals() != lv.window || v.CodeID() != id {
-			// Another level's view: nothing of the last's stays.
-			if v.In != nil {
-				v.In.Kept = abi.HeaderKept{}
-			}
-			v.CallLast = 0
-		}
-		jitLevelOf(v).SetLive(abi.LiveCall)
-		jitLevelOf(v).SetBase(uint64(lv.base))
-		jitLevelOf(v).SetLocals(lv.window)
-		jitLevelOf(v).SetStack(lv.region)
-		jitLevelOf(v).SetCode(id)
-		v.ViewOf = unsafe.Pointer(run)
-		// The state of the call this level makes: its callee's record's,
+		// The state of the call each level makes: its callee's record's,
 		// the next one in (the top's own, as it left).
-		v.CallState = topCall
+		st := topCall
 		if k := n - 1 - i; k > 0 {
-			v.CallState = uintptr(unsafe.Pointer(sts[k-1]))
+			st = uintptr(unsafe.Pointer(sts[k-1]))
 		}
+		jitSetView(s.ssaCtxs[idx+1+i], run, chain[n-1-i], st)
 	}
 	r.jitViewIn(s.ssaCtxs[idx+n], run)
 	for i := idx + 1; i <= idx+n; i++ {
-		// The arguments each level's call gave it, from its frame's
-		// argument area while the frame is the code's (jitArgArea), in its
-		// view's Args, where Go reads them once its frame is expanded
-		// (jitContextArgs): the run's context holds those of the last call
-		// that wrote them, any level's.
-		v := s.ssaCtxs[i]
-		if args, ok := r.jitArgArea(v); ok {
-			v.Argc = uint64(len(args))
-			copy(unsafe.Slice((*Value)(unsafe.Pointer(&v.Args[0])), len(v.Args)), args)
-		}
+		r.jitViewArgs(s.ssaCtxs[i])
 	}
 	// The run's own level's words its own again -- its window, its
 	// operands' first as its callee's record names them, its code -- now
@@ -187,26 +371,100 @@ func (r *Runtime) jitLevelViews(idx int) int {
 	// where native code reads them on).
 	out := chain[n-1].base
 	if ri, ok := r.jitStackIndex(uintptr(math.Float64bits(r.stack[out-1].num))); ok {
-		run.Locals, run.Stack = r.stack[out-1].ref, unsafe.Pointer(&r.stack[ri])
+		jitLevelOf(run).SetLocals(r.stack[out-1].ref)
+		jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[ri]))
+		r.jitViewOwn(idx, run)
 	}
 	if rootCode != nil {
 		// The code the outermost record's continuation is in: the run's
 		// own level's, unmarked: the header kept, if any, is the top's.
 		jitLevelOf(run).SetCode(uint64(rootCode.self))
 	}
+	vr := s.jitViewRunOf(idx)
+	vr.from, vr.top = idx+1, idx+n
+	vr.callee, vr.back = chain[n-1].base, uintptr(math.Float64bits(r.stack[chain[n-1].base-2].num))
 	s.viewTop = max(s.viewTop, idx+1+n)
 	s.viewsMade += uint64(n)
 	return idx + n
 }
 
+// jitLevelViewsWhole is jitLevelViews with the views of every level made,
+// for Go to read the levels below the top's caller: from the lowest view
+// made down, each level's from its callee's record, to the run's callee's
+// (jitTopViews makes the top's and its caller's alone).
+func (r *Runtime) jitLevelViewsWhole(idx int) int {
+	s := r.jit
+	k := r.jitLevelViews(idx)
+	if k <= idx || idx >= len(s.viewRuns) {
+		return k
+	}
+	vr := &s.viewRuns[idx]
+	if vr.from <= idx+1 {
+		return k
+	}
+	root, _ := r.jitRunWindow(idx)
+	run := s.ssaCtxs[idx]
+	made := vr.from
+	for j := vr.from; ; j-- {
+		w, ok := r.jitRegWalk(int(jitLevelOf(s.ssaCtxs[j]).Base()))
+		if !ok {
+			return r.jitViewsFailed(idx, "a frame record that names no caller")
+		}
+		if j == idx+1 {
+			if w.window != root {
+				return r.jitViewsFailed(idx, "more levels than the top's index says")
+			}
+			break
+		}
+		if w.window == root {
+			return r.jitViewsFailed(idx, "fewer levels than the top's index says")
+		}
+		ri, ok := r.jitStackIndex(w.stack)
+		if !ok {
+			return r.jitViewsFailed(idx, "a caller's operands off the stack")
+		}
+		base := int(jitLevelOf(s.ssaCtxs[j]).Base())
+		l := jitViewLevel{window: r.stack[base-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
+		at, in := r.jitScanRecordAt(jitScanLevel{region: w.stack, window: w.window, e: w.e})
+		if !in {
+			return r.jitViewsFailed(idx, "a level whose frame record is not found")
+		}
+		l.base = at
+		jitSetView(s.ssaCtxs[j-1], run, l, uintptr(unsafe.Pointer(w.st)))
+		r.jitViewArgs(s.ssaCtxs[j-1])
+		made = j - 1
+	}
+	s.viewsMade += uint64(vr.from - made)
+	vr.from = made
+	return k
+}
+
+// jitViewCallee is where the native callee of run idx's own level, whose
+// views Go has made (jitLevelViews), returns to and where its frame
+// begins: its frame record's continuation and window's index.
+func (r *Runtime) jitViewCallee(idx int) (uintptr, uint64) {
+	vr := r.jit.jitViewRunOf(idx)
+	return vr.back, uint64(vr.callee)
+}
+
 // jitViewsTop is the context of the top level's view of run idx's native
 // calls' levels, made since native code left (jitLevelViews), or idx for
-// none.
+// none: the top's view's, or, the top's level finished by Go (its view
+// one no more, jitRegTopFree), its caller's -- a level of native code
+// still: none once Go has made frames of every level it views
+// (jitRegUnwindLevels), whose run's code then left at its own level.
 func (r *Runtime) jitViewsTop(idx int) int {
 	s := r.jit
-	run, k := s.ssaCtxs[idx], idx
-	for k+1 < len(s.ssaCtxs) && k+1 < s.viewTop && s.ssaCtxs[k+1].ViewOf == unsafe.Pointer(run) {
-		k++
+	if idx >= len(s.viewRuns) {
+		return idx
+	}
+	vr, run := &s.viewRuns[idx], unsafe.Pointer(s.ssaCtxs[idx])
+	k := vr.top
+	for k >= vr.from && k > idx && k < len(s.ssaCtxs) && (s.ssaCtxs[k].ViewOf != run || jitLevelOf(s.ssaCtxs[k]).Live() != abi.LiveCall) {
+		k--
+	}
+	if k < vr.from || k <= idx {
+		return idx
 	}
 	return k
 }
@@ -217,12 +475,17 @@ func (r *Runtime) jitViewsTop(idx int) int {
 func (r *Runtime) jitViewsGone(run *abi.Context) {
 	s := r.jit
 	idx := int(jitLevelOf(run).Index())
-	for i := idx + 1; i < len(s.ssaCtxs) && i < s.viewTop; i++ {
-		if v := s.ssaCtxs[i]; v.ViewOf == unsafe.Pointer(run) {
+	if idx >= len(s.viewRuns) {
+		return
+	}
+	vr := &s.viewRuns[idx]
+	for i := vr.from; i <= vr.top && i < len(s.ssaCtxs); i++ {
+		if v := s.ssaCtxs[i]; i > idx && v.ViewOf == unsafe.Pointer(run) {
 			jitLevelOf(v).SetLive(0)
 			v.ViewOf = nil
 		}
 	}
+	vr.from, vr.top = 0, 0
 }
 
 // jitViewIn copies into the top level's view v the transit words native

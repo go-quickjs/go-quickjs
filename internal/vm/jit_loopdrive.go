@@ -252,9 +252,11 @@ func jitNeedsLoop(calls []*abi.GoCallState) bool {
 }
 
 // JITUnwoundLevels is how many levels Go unwound ran as frames of the
-// native loop that ran their run's stretch (jitUnwindBegin), with no loop
-// of their own: finished from where the innermost left, and resumed where
-// their native call returns to.
+// native loop that ran their run's stretch (jitUnwindBegin,
+// jitUnwindTopBegin), with no loop of their own: finished from where the
+// innermost left, and resumed where their native call returns to -- the
+// callers of a top Go finished alone among them, which the loop enters in
+// the run's context (jitUnwindTopEnd).
 func (r *Runtime) JITUnwoundLevels() (finished, resumed uint64) {
 	if s := r.jit; s != nil {
 		return s.unwoundLevels[0], s.unwoundLevels[1]
@@ -477,6 +479,7 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 			n.enterAt = jitLevelEnterAddr()
 			n.retDone = 3
 			s.inNC = jitInNCFor(n, jst.f, jst.c)
+			s.unwoundLevels[1]++
 			return Undefined, false
 		}
 		return r.nativeJITExitEnd(n, idx, jst, u.ce.code.Resume(back, ctx))

@@ -339,7 +339,7 @@ func (g *armGen) bridgeIn() {
 	a.Load(Reg(12), rCtx, ncRT)
 	a.Load(Reg(12), Reg(12), offRtFrameDepth)
 	a.AddImm(Reg(12), Reg(12), 1, true)
-	a.ShiftImm(Lsl, Reg(12), Reg(12), 1, true)
+	a.ShiftImm(Lsl, Reg(12), Reg(12), abi.DepthShift, true)
 	// As amd64's: the level's window's index and its mark in its context.
 	a.Load(rW, rCtx, scr(sBase))
 	a.Store(rD, abi.OffBase, rW)
@@ -515,7 +515,7 @@ func (g *armGen) jitLevel(failEarly Label) {
 	g.levelEndAt(rS, rT, r8)
 	// Its depth, its core's, as amd64's.
 	a.Load(rD, rS, coreNum)
-	a.ShiftImm(Lsr, rD, rD, 1, true)
+	a.ShiftImm(Lsr, rD, rD, abi.DepthShift, true)
 	a.Load(rS, rS, coreRef)
 	a.Cbz(rS, failEarly, true)
 	a.Load(rT, rS, off("closure.fn"))

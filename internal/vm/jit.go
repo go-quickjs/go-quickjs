@@ -296,6 +296,10 @@ type jitTestConfig struct {
 	// selfStrict has a context's Code that names no entry of its
 	// function's panic (jitRegCodeNamed): the package's tests' runtimes'.
 	selfStrict bool
+	// viewsStrict has jitLevelViews panic where it can make no view of a
+	// level that left native code (jitViewsFailed), which production
+	// code counts.
+	viewsStrict bool
 	// ssaChecked has each compile's SSA checked after each of Optimize's
 	// passes (ssa.Func's CheckPasses): the package's tests' runtimes'.
 	ssaChecked bool
@@ -2129,7 +2133,9 @@ type jitState struct {
 	unwindBegun bool
 	// unwoundLevels counts the levels Go unwound that ran as frames of a
 	// native loop, by how they went on: finished from where they left, or
-	// resumed where their native call returns to (JITLoopRunsBy's).
+	// resumed where their native call returns to -- a level below a top Go
+	// finished alone, which the loop enters again in the run's context
+	// (jitUnwindTopEnd), among them (JITLoopRunsBy's).
 	unwoundLevels [2]uint64
 	// boundsKey is the level and the frame depth the bridge's entry last
 	// made the contexts' bounds for (bridgeIn: levelBound, bounds), which
@@ -2196,8 +2202,12 @@ type jitState struct {
 	// caller gone on in the run's native code, which the levels below it
 	// never left (jitRegTopExit). Past the fields the handlers read.
 	resumedTops uint64
-	// viewsMade counts the levels Go made views of (jitLevelViews).
-	viewsMade uint64
+	// viewsMade counts the levels Go made views of (jitLevelViews), and
+	// viewsFailed the times it could make no view of a level that left
+	// native code (jitViewsFailed); viewRuns is, by run, what views of its
+	// levels Go has (jitViewRun).
+	viewsMade, viewsFailed uint64
+	viewRuns               []jitViewRun
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2947,7 +2957,7 @@ func (r *Runtime) jitState() *jitState {
 		r.jit.jitBoundsWritten()
 		// The frame depths every run's calls are held to (abi.Bounds'
 		// DepthLimit and DepthTail), which no entry changes.
-		r.jit.bounds.DepthLimit, r.jit.bounds.DepthTail = 2*uint64(max(0, r.maxFrames)), 2*tailCallDepth
+		r.jit.bounds.DepthLimit, r.jit.bounds.DepthTail = r.jitDepthBounds()
 		if r.meter == nil && r.jitNumbers == nil {
 			// Its pool of strings, filled at its first use.
 			r.jitNumbers = &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{numbers: true})}

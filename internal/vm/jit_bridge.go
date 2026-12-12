@@ -132,8 +132,16 @@ func (s *jitState) jitBoundsWritten() { s.boundsKey = [2]int64{-1, -1} }
 func (r *Runtime) jitBoundsFor(idx, depth int) (abi.Bounds, uint64) {
 	s := r.jit
 	levelBound := uint64(idx + max(0, r.maxFrames-depth))
+	limit, tail := r.jitDepthBounds()
 	return abi.Bounds{LevelLimit: min(uint64(len(s.ssaCtxs)), levelBound), TailLevel: uint64(idx + max(0, tailCallDepth-depth)),
-		DepthLimit: 2 * uint64(max(0, r.maxFrames)), DepthTail: 2 * tailCallDepth}, levelBound
+		DepthLimit: limit, DepthTail: tail}, levelBound
+}
+
+// jitDepthBounds are abi.Bounds' DepthLimit and DepthTail: the frame
+// limit and tailCallDepth as depth words' depths, of no level
+// (abi.DepthShift).
+func (r *Runtime) jitDepthBounds() (limit, tail uint64) {
+	return uint64(max(0, r.maxFrames)) << abi.DepthShift, tailCallDepth << abi.DepthShift
 }
 
 // jitBoundsCheck, which the package's tests set (jit_bridgeword_check_test.go)

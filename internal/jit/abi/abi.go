@@ -268,6 +268,46 @@ func (k Operands) Generic() bool {
 	return k&(OperandString|OperandOther) != 0
 }
 
+// The depth word's fields (LevelDepth): the frame depth from DepthShift
+// up, the level's index in its run in the LevelIndexBits bits from
+// LevelIndexShift up, below it the bit Go's entry sets. A native call's
+// callee's word is its caller's, the low bit clear, plus CallDepthAdd(n)
+// for the n frames the call makes -- one add of a constant, an immediate
+// on either architecture's add (arm64's, two: the index's, unshifted, and
+// the depth's, shifted by twelve). A run's levels are fewer than the
+// frames the VM allows (its maxGoRecursion, at most 1<<LevelIndexBits).
+const (
+	LevelIndexShift = 1
+	LevelIndexBits  = 16
+	DepthShift      = LevelIndexShift + LevelIndexBits
+)
+
+// DepthWord is the depth word (LevelDepth) of a level at frame depth
+// depth, index level in its run, which Go or the bridge entered where
+// entered says.
+func DepthWord(depth, level uint64, entered bool) uint64 {
+	w := depth<<DepthShift | level<<LevelIndexShift
+	if entered {
+		w |= 1
+	}
+	return w
+}
+
+// DepthOf is the frame depth depth word w holds.
+func DepthOf(w uint64) uint64 { return w >> DepthShift }
+
+// LevelIndexOf is the level's index in its run depth word w holds.
+func LevelIndexOf(w uint64) uint64 { return w >> LevelIndexShift & (1<<LevelIndexBits - 1) }
+
+// DepthFrames is what n frames more add to a depth word: n DepthShift
+// bits up.
+func DepthFrames(n int64) int64 { return n << DepthShift }
+
+// CallDepthAdd is what a native call that makes n frames -- its callee's,
+// those of the frames inlined at the call, a built-in loop's -- adds to
+// its caller's depth word, its low bit clear: n frames, and one level.
+func CallDepthAdd(n int64) int64 { return DepthFrames(n) + 1<<LevelIndexShift }
+
 // Bounds are how deep a run's native calls go, which depends on how deep
 // the VM's frames were where Go entered the code, and which Go sets before
 // every entry, once for every context, all of which point here
@@ -279,8 +319,9 @@ func (k Operands) Generic() bool {
 // interpreter's do from tailCallDepth frames deep: native code makes them
 // as calls below it, and leaves for Go to make them at it and past
 // (ssa.OpTailRoom). DepthLimit and DepthTail are the frame depths they
-// stand for, as a level's depth word holds them (LevelDepth: twice the
-// depth): a native call's callee may run below DepthLimit, a call in tail
+// stand for, as a level's depth word holds them (LevelDepth: the depth
+// DepthShift bits up, DepthWord): a native call's callee may run below
+// DepthLimit, a call in tail
 // position gives its frame up from DepthTail -- the same for every run,
 // which code compares a level's depth with where the contexts no longer
 // count the frames (a call made from inlined frames).
@@ -1552,12 +1593,18 @@ const (
 	// word, its slot's pointer word nil.
 	LevelArgc
 	LevelArgcRef
-	// LevelDepth is the level's frame depth as the interpreter counts it,
-	// times two, plus one where Go entered the code (a run's level): the
-	// core slot's number word, which every entry writes -- a call entry
-	// from the depth its caller passes it (mir's depth register), a call
-	// in tail position's from the frame's, Go's entry from its own. The
-	// handlers read it without the level's code (CoreAt).
+	// LevelDepth is the level's depth word (DepthWord): its frame depth
+	// as the interpreter counts it, DepthShift bits up; its index among
+	// its run's levels -- 0 for the run's own, its caller's past one for a
+	// native call's callee -- LevelIndexShift bits up; and the low bit set
+	// where Go, or the handlers' bridge, entered the code (a run's
+	// level). The core slot's number word, which every entry writes -- a
+	// call entry from the word its caller passes it (mir's depth
+	// register): the caller's, its low bit clear, plus CallDepthAdd; a
+	// call in tail position's the frame's; Go's entry its own. The
+	// handlers read it without the level's code (CoreAt). Go finds the
+	// level that left native code among its run's by its index, which no
+	// walk of the levels below it then gives (the VM's jitLevelViews).
 	LevelDepth
 	// LevelLoopRef is LevelLoop's slot's pointer word, nil.
 	LevelLoopRef

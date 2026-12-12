@@ -37,6 +37,9 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 	s := r.jit
 	base := len(dst)
 	if k := r.jitViewsTop(root); k > root {
+		// Every level's view, where the top's and its caller's alone are
+		// made (jitLevelViewsWhole).
+		k = r.jitLevelViewsWhole(root)
 		// Go's views of them, made from the records since native code
 		// left (jitLevelViews): read there. Walked again from the top of
 		// every stretch of every run, a recursion that left its code

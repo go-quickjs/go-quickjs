@@ -6294,12 +6294,12 @@ func TestJITSSAWritesGlobals(t *testing.T) {
 	}
 }
 
-// Every level of native calls Go finishes after the innermost left native
-// code goes on natively where its call returns to, not only the outermost
-// (jitRegUnwind, jitRegGoOnAt): top calls mid natively, which calls leaf,
-// whose loop adds an object, which Go converts; Go finishes leaf, then mid
-// goes on in its native code, in its own context,
-// then top. A throw from leaf, and a frame of a construction, are made as
+// Every level of native calls goes on natively where its call returns to
+// after the innermost left native code, not only the outermost: top calls
+// mid natively, which calls leaf, whose loop adds an object, which Go
+// converts; Go finishes leaf alone, and mid goes on in its native code in
+// the run's context (jitRegTopExit), then top -- or, where Go finishes
+// every level (jitRegUnwind), each in its code (jitRegGoOnAt). A throw from leaf, and a frame of a construction, are made as
 // before. Each answer is the interpreter's.
 func TestJITSSAResumesEveryLevel(t *testing.T) {
 	if !jitSSABackend {
@@ -6340,7 +6340,7 @@ func TestJITSSAResumesEveryLevel(t *testing.T) {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
-	if r.jit.resumedLevels == 0 {
+	if r.jit.resumedLevels+r.jit.resumedTops == 0 {
 		t.Fatalf("no level but the outermost went on natively: resumed %d, unwound %d", r.jit.resumed, r.jit.unwound)
 	}
 }

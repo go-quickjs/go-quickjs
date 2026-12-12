@@ -2323,30 +2323,33 @@ func (c *a64Compiler) argsEntry(base, p, q arm64.Reg) {
 	c.a.Bind(done)
 }
 
-// calleeDepth is amd64's: a64Depth the callee's depth. It uses no other
-// register.
+// calleeDepth is amd64's: a64Depth the callee's depth word. It uses no
+// other register.
 func (c *a64Compiler) calleeDepth() {
-	add := int64(2 * (1 + c.callSkip))
+	n := int64(1 + c.callSkip)
 	if c.header[abi.LevelLoop] >= 0 && c.callSkip == 0 {
 		none, done := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Load(a64Depth, c.kvr(), c.hvo(abi.LevelLoop))
 		c.a.Cbz(a64Depth, none, true)
-		c.depthPlus(add + 2)
+		c.depthPlus(n + 1)
 		c.a.B(done)
 		c.a.Bind(none)
-		c.depthPlus(add)
+		c.depthPlus(n)
 		c.a.Bind(done)
 		return
 	}
-	c.depthPlus(add)
+	c.depthPlus(n)
 }
 
-// depthPlus is a64Depth the frame's depth, its low bit clear, plus add.
-func (c *a64Compiler) depthPlus(add int64) {
+// depthPlus is a64Depth the frame's depth word, its low bit clear, plus
+// what a call of n frames adds (abi.CallDepthAdd): the clear one AND,
+// the sum two ADDs of an immediate each -- the level's, unshifted, and
+// the frames', shifted by twelve.
+func (c *a64Compiler) depthPlus(n int64) {
 	c.a.Load(a64Depth, c.kvr(), c.hvo(abi.LevelDepth))
-	c.a.ShiftImm(arm64.Lsr, a64Depth, a64Depth, 1, true)
-	c.a.ShiftImm(arm64.Lsl, a64Depth, a64Depth, 1, true)
-	c.a.AddImm(a64Depth, a64Depth, add, true)
+	c.a.AndImm(a64Depth, a64Depth, ^uint64(1), true)
+	c.a.AddImm(a64Depth, a64Depth, 1<<abi.LevelIndexShift, true)
+	c.a.AddImm(a64Depth, a64Depth, abi.DepthFrames(n), true)
 }
 
 // calledNatively is amd64's, through r: EQ then says a native call
@@ -5396,7 +5399,7 @@ func (c *a64Compiler) tailLevel(v *ssa.Value) {
 func (c *a64Compiler) depthPast(n int64, off int32, a, b arm64.Reg) {
 	c.a.Load(a, c.kvr(), c.hvo(abi.LevelDepth))
 	if n != 0 {
-		c.a.AddImm(a, a, 2*n, true)
+		c.a.AddImm(a, a, abi.DepthFrames(n), true)
 	}
 	c.a.Load(b, a64Ctx, abi.OffBounds)
 	c.a.Load(b, b, off)

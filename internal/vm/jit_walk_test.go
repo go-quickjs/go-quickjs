@@ -21,7 +21,7 @@ import (
 // the step's frame (gens), and the levels whose callers are no levels of
 // native calls of optimized code (apart).
 type jitWalkStats struct {
-	levels, walked, lazy, gens, apart, inlined, depths int
+	levels, walked, lazy, gens, apart, inlined, depths, partial int
 }
 
 func (a *jitWalkStats) add(b jitWalkStats) {
@@ -32,6 +32,7 @@ func (a *jitWalkStats) add(b jitWalkStats) {
 	a.apart += b.apart
 	a.inlined += b.inlined
 	a.depths += b.depths
+	a.partial += b.partial
 }
 
 // jitWalkCheck checks that each level of a native call the contexts hold
@@ -164,6 +165,15 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 	if w.lazy {
 		n.lazy++
 	}
+	if run := (*abi.Context)(c.ViewOf); run != nil && caller.ViewOf != c.ViewOf {
+		// The lowest view of a run whose top's and its caller's alone Go
+		// made (jitTopViews): no view of its caller, whose level Go reads
+		// only once it makes the views of every level (jitLevelViewsWhole).
+		if ri := int(jitLevelOf(run).Index()); ri < len(s.viewRuns) && s.viewRuns[ri].from == i && j > ri {
+			n.partial++
+			return nil
+		}
+	}
 	// A run's own level's context holds the words the top level left
 	// as it left (every level runs in it): its window is the run's
 	// (jitRunWindow), its operands' first the record's alone.
@@ -213,8 +223,13 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 	// interpreter counts them.
 	if p, q := r.jitHeader(c, abi.LevelDepth), r.jitHeader(caller, abi.LevelDepth); p != nil && q != nil {
 		n.depths++
-		if got, want := *p>>1, *q>>1+uint64(past)+uint64(s.jitInLoopBelow(i)); got != want {
-			return fmt.Errorf("context %d (%s): depth %d; its caller context %d's %d and %d frames and loops past it make %d", i, cl.fn.Name, got, j, *q>>1, past, want)
+		if got, want := abi.DepthOf(*p), abi.DepthOf(*q)+uint64(past)+uint64(s.jitInLoopBelow(i)); got != want {
+			return fmt.Errorf("context %d (%s): depth %d; its caller context %d's %d and %d frames and loops past it make %d", i, cl.fn.Name, got, j, abi.DepthOf(*q), past, want)
+		}
+		// And its index in its run, its caller's past one (abi.LevelDepth),
+		// which Go finds the view of the level that left by.
+		if got, want := abi.LevelIndexOf(*p), abi.LevelIndexOf(*q)+1; got != want {
+			return fmt.Errorf("context %d (%s): level %d of its run; its caller context %d's is %d", i, cl.fn.Name, got, j, abi.LevelIndexOf(*q))
 		}
 		if *p&1 != 0 {
 			return fmt.Errorf("context %d (%s): a native call's level marked Go's", i, cl.fn.Name)
@@ -483,12 +498,20 @@ func TestJITWalkNamesLazyPrefixes(t *testing.T) {
 // made.
 func jitWalkBreakForTest(t *testing.T, r *Runtime, seen map[*jitRegEntry][]*abi.CallState, done *[3]bool) {
 	s := r.jit
-	for _, c := range s.ssaCtxs {
+	for i, c := range s.ssaCtxs {
 		if c.Live != abi.LiveCall {
 			continue
 		}
 		if cl := r.jitCtxClosure(c); cl == nil || cl.fn.Generator {
 			continue
+		}
+		if run := (*abi.Context)(c.ViewOf); run != nil {
+			// The lowest view of a run whose top's and its caller's alone
+			// Go made (jitTopViews): its caller has none, to check its
+			// record against.
+			if ri := int(run.Level); ri < len(s.viewRuns) && s.viewRuns[ri].from == i && i-1 > ri {
+				continue
+			}
 		}
 		w, ok := r.jitRegWalk(int(c.Base))
 		if !ok {

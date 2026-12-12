@@ -1298,7 +1298,7 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	// Room past the frame for an inlined callee's (ssa.OpFrameRoom), and
 	// contexts past this one: the VM's stack, as the harness's, is ample.
 	ctx.Stack = unsafe.Add(unsafe.Pointer(unsafe.SliceData(frame)), f.Locals*16)
-	ctx.StackBase, ctx.StackEnd, ctx.Bounds = unsafe.Pointer(unsafe.SliceData(frame)), uint64(len(frame)+1024), &abi.Bounds{LevelLimit: 64, DepthLimit: 2 * 64, DepthTail: 2 * 32}
+	ctx.StackBase, ctx.StackEnd, ctx.Bounds = unsafe.Pointer(unsafe.SliceData(frame)), uint64(len(frame)+1024), &abi.Bounds{LevelLimit: 64, DepthLimit: 64 << abi.DepthShift, DepthTail: 32 << abi.DepthShift}
 	if len(cells) > 0 {
 		// The captured bindings' cells, in the frame's header, where the
 		// code lays it (abi.LevelUpvalues).

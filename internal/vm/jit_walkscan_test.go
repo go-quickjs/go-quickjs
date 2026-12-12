@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"testing"
 	"unsafe"
@@ -13,45 +14,116 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
-// regCalledBelowCtx is regCalledBelow by the contexts: a native call's
-// context below limit whose closure runs fn.
+// jitTestLevel is a level of a native call under way as the oracle of the
+// scans' checks finds it (jitLevelsForTest): its function, the code it
+// runs, where its frame record is (its window's index), and the context
+// its index in its run says (abi.LevelDepth), -1 where it says none.
+type jitTestLevel struct {
+	fn  *bytecode.Function
+	e   *jitRegEntry
+	at  int
+	ctx int
+}
+
+// jitLevelsForTest is every level of a native call under way, the oracle
+// the scans by the walk (jit_walkscan.go) are checked against: a level
+// the handlers' bridge entered, by its context; and the native callees'
+// levels of each run, from its top -- its top view's (jitLevelViews), or,
+// where Go has made none, the level its context's words are the window
+// and code of, which left native code last -- down its levels' frame
+// records to the run's own, each one's context its run's past its index
+// (its depth word's, read at its frame's core). Go's views are the top
+// level's and its caller's alone (jitTopViews), and a run whose levels
+// call by the handlers (jitIn) has none, so the contexts hold no others.
+func (r *Runtime) jitLevelsForTest() []jitTestLevel {
+	s := r.jit
+	var out []jitTestLevel
+	end := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1)
+	for i := 0; i < end; i++ {
+		run := s.ssaCtxs[i]
+		if run.ViewOf != nil {
+			continue
+		}
+		bridged := run.Native != 0
+		if bridged {
+			if cl := r.jitCtxClosure(run); cl != nil {
+				out = append(out, jitTestLevel{fn: cl.fn, e: r.jitRegCodeNamed(run), at: int(jitLevelOf(run).Base()), ctx: i})
+			}
+		} else if jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil {
+			continue
+		}
+		root, ok := r.jitRunWindow(i)
+		if !ok {
+			continue
+		}
+		var l jitScanLevel
+		if k := r.jitViewsTop(i); k > i {
+			v := s.ssaCtxs[k]
+			l = jitScanLevel{region: uintptr(jitLevelOf(v).Stack()), window: uintptr(jitLevelOf(v).Locals()), e: r.jitRegCodeNamed(v)}
+		} else {
+			l = jitScanLevel{region: uintptr(jitLevelOf(run).Stack()), window: uintptr(jitLevelOf(run).Locals())}
+			if id := run.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
+				l.e = s.regSelves[id]
+			}
+		}
+		for range len(r.stack) {
+			if l.window == root || l.e == nil {
+				break
+			}
+			at, in := r.jitScanRecordAt(l)
+			if !in {
+				break
+			}
+			x := jitTestLevel{fn: l.e.key.Value(), e: l.e, at: at, ctx: -1}
+			if ri, ok := r.jitStackIndex(l.region); ok && x.fn != nil && !x.fn.Generator && l.e.code != nil {
+				if core := ri + l.e.frameEnd() - 3; core >= 0 && core < len(r.stack) {
+					x.ctx = i + int(abi.LevelIndexOf(math.Float64bits(r.stack[core].num)))
+				}
+			}
+			out = append(out, x)
+			w, ok := r.jitRegWalk(at)
+			if !ok || w.window == root {
+				break
+			}
+			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
+		}
+	}
+	return out
+}
+
+// regCalledBelowCtx is regCalledBelow by the oracle (jitLevelsForTest): a
+// native call's level of fn whose context is below limit.
 func (s *jitState) regCalledBelowCtx(fn *bytecode.Function, limit int) bool {
-	for i := 0; i < min(limit, len(s.ssaCtxs)); i++ {
-		c := s.ssaCtxs[i]
-		if cl := s.rt.jitCtxClosure(c); c.Live == abi.LiveCall && cl != nil && cl.fn == fn {
+	for _, l := range s.rt.jitLevelsForTest() {
+		if l.fn == fn && l.ctx >= 0 && l.ctx < limit {
 			return true
 		}
 	}
 	return false
 }
 
-// regCalledFnsCtx is regCalledFns by the contexts.
+// regCalledFnsCtx is regCalledFns by the oracle (jitLevelsForTest).
 func (s *jitState) regCalledFnsCtx() map[*bytecode.Function]bool {
 	var fns map[*bytecode.Function]bool
-	for _, c := range s.ssaCtxs {
-		if c.Live != abi.LiveCall {
+	for _, l := range s.rt.jitLevelsForTest() {
+		if l.fn == nil {
 			continue
 		}
-		if cl := s.rt.jitCtxClosure(c); cl != nil {
-			if fns == nil {
-				fns = map[*bytecode.Function]bool{}
-			}
-			fns[cl.fn] = true
+		if fns == nil {
+			fns = map[*bytecode.Function]bool{}
 		}
+		fns[l.fn] = true
 	}
 	return fns
 }
 
-// jitLazyPatchesCtx is jitLazyPatches by the contexts: each native call's
-// whose return (jitCallBack) goes into e's code.
+// jitLazyPatchesCtx is jitLazyPatches by the oracle (jitLevelsForTest):
+// each native call's whose return goes into e's code.
 func (r *Runtime) jitLazyPatchesCtx(e *jitRegEntry) []jitLazyPatch {
 	lazy := e.code.LazyExit()
 	var ps []jitLazyPatch
-	for _, c := range r.jit.ssaCtxs {
-		if c.Live != abi.LiveCall {
-			continue
-		}
-		back := r.jitCallBack(c)
+	for _, l := range r.jitLevelsForTest() {
+		back := r.jitRecordBack(uint64(l.at))
 		if *back == 0 || !e.code.Contains(*back) {
 			continue
 		}
