@@ -50,6 +50,9 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 			for range 20 {
 				call(100)
 			}
+			// Under checkptr the getter's run allocates in every Value method its
+			// instrumentation moves to the heap: no count of the call's own.
+			skipUnlessAllocsOrdinary(t)
 			before := r.jit.viewlessCalls
 			small := testing.AllocsPerRun(20, func() { call(100) })
 			large := testing.AllocsPerRun(20, func() { call(300) })

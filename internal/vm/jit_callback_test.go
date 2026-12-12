@@ -240,6 +240,7 @@ func TestJITCallbackEnteredByGo(t *testing.T) {
 // jitCallbackMallocs is how many allocations src makes in r, a run of it.
 func jitCallbackMallocs(t *testing.T, r *Runtime, src string) uint64 {
 	t.Helper()
+	jitCountsTheEngine(t)
 	prog := compileForTest(t, src)
 	var before, after runtime.MemStats
 	runtime.GC()
@@ -249,6 +250,19 @@ func jitCallbackMallocs(t *testing.T, r *Runtime, src string) uint64 {
 	}
 	runtime.ReadMemStats(&after)
 	return after.Mallocs - before.Mallocs
+}
+
+// jitCountsTheEngine has the runtimes of t check no walk at its calls of
+// Go (walkCheck) where the build does not allocate as an ordinary one does
+// (allocsOrdinary), so that the allocations t counts are the engine's:
+// under -d=checkptr=2 the walk check's own reads of the levels move its
+// variables to the heap, some 240 objects in a run of 5,000 callbacks,
+// against 22 of the engine's.
+func jitCountsTheEngine(t *testing.T) {
+	t.Helper()
+	if !allocsOrdinary() {
+		jitTestSwitch(t, func(jc *jitTestConfig) { jc.walkCheck = nil })
+	}
 }
 
 // jitCollectEvery is how many of native code's calls of Go pass from one
