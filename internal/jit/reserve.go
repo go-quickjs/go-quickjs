@@ -51,8 +51,8 @@ func (a *Arena) ReserveApart(n int) (*Reservation, error) {
 	if err := executablePolicy(); err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
 	shift := 0
 	if a.line != 0 {
 		shift = a.lineShift()
@@ -67,7 +67,7 @@ func (a *Arena) ReserveApart(n int) (*Reservation, error) {
 		start = alignUp(c.used, page)
 		start += a.apartPad(n, len(c.mem)-start)
 	} else {
-		mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
+		mem, err := a.takeChunks(alignUp(n, chunkBytes))
 		if err != nil {
 			return nil, fmt.Errorf("allocate code: %w", err)
 		}
@@ -148,7 +148,7 @@ func (r *Reservation) Place(codes [][]byte) ([]*RawCode, error) {
 		}
 	}
 	r.done = true
-	a.mu.Lock()
+	a.mem.mu.Lock()
 	page := os.Getpagesize()
 	end := r.from
 	for _, code := range codes {
@@ -172,7 +172,7 @@ func (r *Reservation) Place(codes [][]byte) ([]*RawCode, error) {
 	if err == nil {
 		err = flushCode(c.mem[r.from:end])
 	}
-	a.mu.Unlock()
+	a.mem.mu.Unlock()
 	if err != nil {
 		for _, p := range placed {
 			a.release(p)
@@ -190,8 +190,8 @@ func (r *Reservation) Cancel() {
 		return
 	}
 	r.done = true
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
 	c.reserved--
 	if c.used == r.top {
 		c.used = r.before

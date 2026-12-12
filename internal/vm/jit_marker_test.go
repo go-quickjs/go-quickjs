@@ -24,9 +24,9 @@ func init() {
 	})
 }
 
-// jitMarkerCheck is markerCheck's check: e, the entry the bucket found
-// at ret, and st, the call its marker names there, nil where the walk
-// refuses ret, are what the searches find.
+// jitMarkerCheck is markerCheck's check: e, the entry the marker at ret
+// names, and st, its call there, nil where the walk refuses ret, are what
+// the searches find.
 func jitMarkerCheck(r *Runtime, ret uintptr, e *jitRegEntry, st *abi.CallState) error {
 	want := r.jit.regCodeAt(ret)
 	var wantSt *abi.CallState
@@ -37,7 +37,14 @@ func jitMarkerCheck(r *Runtime, ret uintptr, e *jitRegEntry, st *abi.CallState) 
 		return nil
 	}
 	if want != e {
-		return fmt.Errorf("continuation %#x: the bucket's code %p, the search's %p", ret, e, want)
+		m, ok := r.jit.arena.CodeWord(ret - abi.CallMarkerSize)
+		id, idx := abi.CallMarkerOf(m)
+		var at *jitRegEntry
+		if int(id) < len(r.jit.regSelves) {
+			at = r.jit.regSelves[id]
+		}
+		ws := want.code.CallAt(ret)
+		return fmt.Errorf("continuation %#x: the marker's code %p, the search's %p (word %#x %v: id %d index %d; regSelves[id] %p; search's self %d, calls %d, start %#x len %d, st %p)", ret, e, want, m, ok, id, idx, at, want.self, len(want.code.CallStates()), want.code.Start(), want.code.Len(), ws)
 	}
 	if wantSt != st {
 		return fmt.Errorf("continuation %#x: the marker's call %p, the search's %p", ret, st, wantSt)
@@ -49,9 +56,10 @@ func jitMarkerCheck(r *Runtime, ret uintptr, e *jitRegEntry, st *abi.CallState) 
 // compiled after it, and the walk given the dropped code's continuations,
 // as a record left naming them would: it refuses each, or finds the code
 // placed there now and the call that code's marker names, never the
-// dropped code or a call of another's. A marker's id is checked against
-// the entry whose code holds the address (jitRegWalk), so that an id a
-// code gave back and another took names no code but the one placed.
+// dropped code or a call of another's. The entry a marker's id names is
+// taken only where its code holds the address at the call's offsets
+// (jitRegWalk), so that an id a code gave back and another took names no
+// code but the one placed.
 func TestJITCallMarkerIdReused(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -137,5 +145,60 @@ for (let k = 0; k < 60; k++) f(10)`)
 	}
 	if calls == 0 {
 		t.Errorf("the code that took id %d has no call the walk finds", id)
+	}
+}
+
+// TestJITCallMarkerOtherRuntime has two runtimes' code side by side, each
+// in its own code range (jit.Arena's CodeWord): a record naming the other
+// runtime's continuation is refused by the walk, never read as a call of
+// the code whose id its marker holds, which the other runtime numbers.
+func TestJITCallMarkerOtherRuntime(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "leaf" }
+	})
+	const src = `function leaf(x) { return x + 1 }
+function f(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + leaf(i)) | 0; return s }
+for (let k = 0; k < 60; k++) f(10)`
+	var rts [2]*Runtime
+	var es [2]*jitRegEntry
+	for i := range rts {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.jitCallThreshold, r.jitICThreshold = 30, 30
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		e := jitRegEntryForTest(r, "f")
+		if e == nil || len(e.code.CallStates()) == 0 {
+			t.Fatal("f is not compiled with a native call")
+		}
+		rts[i], es[i] = r, e
+	}
+	if es[0].self != es[1].self {
+		t.Logf("ids %d and %d", es[0].self, es[1].self)
+	}
+	walk := func(r *Runtime, ret uintptr) bool {
+		wb := len(r.stack)
+		was := [2]Value{r.stack[wb-2], r.stack[wb-1]}
+		defer func() { r.stack[wb-2], r.stack[wb-1] = was[0], was[1] }()
+		jitSetSlotWord(&r.stack[wb-2], uint64(ret))
+		_, ok := r.jitRegWalk(wb)
+		return ok
+	}
+	for i := range rts {
+		own, other := es[i], es[1-i]
+		for _, st := range other.code.CallStates() {
+			if walk(rts[i], other.code.Start()+uintptr(st.Cont)) {
+				t.Fatalf("runtime %d walked the other runtime's continuation", i)
+			}
+		}
+		for _, st := range own.code.CallStates() {
+			if !walk(rts[i], own.code.Start()+uintptr(st.Cont)) {
+				t.Fatalf("runtime %d refused its own continuation", i)
+			}
+		}
 	}
 }

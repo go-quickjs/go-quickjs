@@ -15,9 +15,9 @@ import (
 // return goes in its caller's code, in the first slot's number word; its
 // caller's operands' first, the call word (mir's callWord), in the
 // second's; and its caller's window in the second's pointer word. The
-// continuation lies in the caller's code, which Go finds among the codes
-// placed (regCodes), and names the call's state there (jit's
-// SSACode.CallAt): the code, its frame and the call's state are the
+// continuation lies in the caller's code, and the call marker the code
+// laid just before it names the code and the call (jitRegWalk): the
+// code, its frame and the call's state are the
 // caller's level, as a return address and a frame pointer name a
 // machine's caller frame. A continuation in no optimized code is the
 // handlers', baseline code's or Go's: the level's caller is no level of
@@ -34,42 +34,6 @@ func (s *jitState) regCodeAdd(e *jitRegEntry) {
 		return jitCmpAddr(x.code.Start(), at)
 	})
 	s.regCodes = slices.Insert(s.regCodes, i, e)
-	if s.regCodeBuckets == nil {
-		s.regCodeBuckets = map[uintptr][]*jitRegEntry{}
-	}
-	for b := at >> jitCodeBucket; b <= (at+uintptr(e.code.Len())-1)>>jitCodeBucket; b++ {
-		s.regCodeBuckets[b] = append(s.regCodeBuckets[b], e)
-	}
-}
-
-// jitCodeBucket is the bits of the address space a bucket of regCodeBuckets
-// spans: 4 KB.
-const jitCodeBucket = 12
-
-// jitCodeHints is the number of regCodeHints, a power of two.
-const jitCodeHints = 64
-
-// jitCodeHint is an entry a bucket gave (regCodeAtBucket), with where
-// its code begins and its length.
-type jitCodeHint struct {
-	start, n uintptr
-	e        *jitRegEntry
-}
-
-// regCodeAtBucket is regCodeAt by the buckets (regCodeBuckets): the
-// entry whose placed code holds addr, of the few in addr's bucket, or nil,
-// which it notes as the bucket's hint (regCodeHints). jitRegWalk tries the
-// hint first, which is the answer if its code holds addr: codes do not
-// overlap, and a code's hint goes as it is dropped (regCodeDrop).
-func (s *jitState) regCodeAtBucket(addr uintptr) *jitRegEntry {
-	b := addr >> jitCodeBucket
-	for _, e := range s.regCodeBuckets[b] {
-		if e.code.Contains(addr) {
-			s.regCodeHints[b&(jitCodeHints-1)] = jitCodeHint{e.code.Start(), uintptr(e.code.Len()), e}
-			return e
-		}
-	}
-	return nil
 }
 
 // regCodeDrop takes e's code, about to close, from the codes placed.
@@ -81,24 +45,8 @@ func (s *jitState) regCodeDrop(e *jitRegEntry) {
 	i, ok := slices.BinarySearchFunc(s.regCodes, at, func(x *jitRegEntry, at uintptr) int {
 		return jitCmpAddr(x.code.Start(), at)
 	})
-	for k := range s.regCodeHints {
-		if s.regCodeHints[k].e == e {
-			s.regCodeHints[k] = jitCodeHint{}
-		}
-	}
 	if ok && s.regCodes[i] == e {
 		s.regCodes = slices.Delete(s.regCodes, i, i+1)
-		for b := at >> jitCodeBucket; b <= (at+uintptr(e.code.Len())-1)>>jitCodeBucket; b++ {
-			l := s.regCodeBuckets[b]
-			if k := slices.Index(l, e); k >= 0 {
-				l = slices.Delete(l, k, k+1)
-			}
-			if len(l) == 0 {
-				delete(s.regCodeBuckets, b)
-			} else {
-				s.regCodeBuckets[b] = l
-			}
-		}
 	}
 }
 
@@ -158,21 +106,24 @@ func (r *Runtime) jitRegWalk(wb int) (jitWalked, bool) {
 		return jitWalked{}, false
 	}
 	ret := uintptr(jitSlotWord(&r.stack[wb-2]))
-	// The code that holds the continuation, by its address's bucket, and
-	// the call's state by the marker laid before it (CallByMarker): no
-	// search, the marker's code its entry's.
+	// The call marker before the continuation, where it lies in a chunk
+	// of the runtime's code range that holds code (Arena's CodeWord): the
+	// code's id, which names its entry (regSelves), and the call's index
+	// among the code's calls, which names its state where the code holds
+	// the continuation at that call's offsets (CallOf). No search: a range
+	// check, the chunk's liveness word, the marker, the entry, the state.
 	var e *jitRegEntry
-	if h := &r.jit.regCodeHints[ret>>jitCodeBucket&(jitCodeHints-1)]; ret-h.start < h.n {
-		e = h.e
-	} else {
-		e = r.jit.regCodeAtBucket(ret)
-	}
 	var st *abi.CallState
-	if e != nil {
-		var id uint32
-		if id, st = e.code.CallByMarker(ret); id != uint32(e.self) {
-			st = nil
+	if m, ok := r.jit.arena.CodeWord(ret - abi.CallMarkerSize); ok {
+		id, index := abi.CallMarkerOf(m)
+		if s := r.jit; uint64(id) < uint64(len(s.regSelves)) {
+			if e = s.regSelves[id]; e != nil && e.self == id {
+				st = e.code.CallOf(ret, index)
+			}
 		}
+	}
+	if st == nil {
+		e = nil
 	}
 	if h := r.jitTest.markerCheck; h != nil {
 		h(r, ret, e, st)

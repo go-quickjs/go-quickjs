@@ -36,10 +36,25 @@ const writeWindows = true
 // touched only where code is placed.
 const chunkBytes = 1 << 20
 
-// mapCode maps size bytes, zeroed, as MAP_JIT memory for an Arena.
-func mapCode(size int) ([]byte, error) {
+// reserveCode maps size bytes as MAP_JIT memory for an arena's code range
+// (coderange.go), at once: a MAP_JIT mapping is readable, writable and
+// executable from its making, and its pages take memory only as they are
+// first written.
+func reserveCode(size int) ([]byte, error) {
 	return unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_JIT)
 }
+
+// commitCode takes back a chunk's pages decommitted before (MADV_FREE_REUSE),
+// so that they count as the process's again; fresh pages need nothing.
+func commitCode(mem []byte) error { return unix.Madvise(mem, unix.MADV_FREE_REUSE) }
+
+// decommitCode lets the system take a chunk's pages back
+// (MADV_FREE_REUSABLE). They stay mapped, readable: the walk reads only
+// chunks in use all the same (CodeWord).
+func decommitCode(mem []byte) error { return unix.Madvise(mem, unix.MADV_FREE_REUSABLE) }
+
+// releaseCode gives a code range back.
+func releaseCode(mem []byte) error { return unix.Munmap(mem) }
 
 // protectCode opens the calling thread's window onto the arena's code,
 // the goroutine kept on its thread until it closes it, or closes it.
@@ -55,8 +70,6 @@ func protectCode(pages []byte, executable bool) error {
 	runtime.UnlockOSThread()
 	return nil
 }
-
-func unmapCode(mem []byte) error { return unix.Munmap(mem) }
 
 // flushCode publishes code just written to instruction fetch:
 // sys_icache_invalidate, once for the range.
@@ -100,6 +113,6 @@ var libc_sys_icache_invalidate_trampoline_addr uintptr
 //go:noescape
 func flushInstructionCache(start *byte, size uintptr)
 
-// prefaults says the process keeps spare chunks (chunkpool.go), filled
-// in a window of the pool's goroutine's thread.
+// prefaults says an arena keeps spare chunks (coderange.go), filled in a
+// window of its goroutine's thread.
 const prefaults = true

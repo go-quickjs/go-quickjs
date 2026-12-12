@@ -103,6 +103,7 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `entry_amd64.s`, `entry_arm64.s` | Entry from Go (`enterSSA`, `enterRaw`), the calls of Go native code makes (`callGo`), and the barrier's store (`storeRef`). |
 | `memory_unix.go`, `memory_windows.go`, `memory_windows_amd64.s` | Executable memory: `mmap` and `mprotect`, `VirtualAlloc` and `VirtualProtect`. |
 | `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance (darwin's by `sys_icache_invalidate`, `memory_darwin.go`). |
+| `coderange.go` | An arena's code ranges: reserved for its budget, committed and decommitted a chunk at a time, the chunks' liveness words the walk reads (`CodeWord`), the spare chunks. |
 | `memory_darwin.go`, `libsystem_darwin_arm64.s` | darwin's code in MAP_JIT memory, written in a thread's window (`pthread_jit_write_protect_np`), reached without cgo; a megabyte a chunk. An ad-hoc-signed binary needs no entitlement; a hardened-runtime app needs `com.apple.security.cs.allow-jit`. |
 | `policy_darwin.go`, `policy_linux_arm64.go` | Each OS's policy for executable memory. |
 | `jit_disabled.go` | The stubs for builds and targets without the tier. |
@@ -5989,14 +5990,36 @@ executable memory, the runtime marks the JIT unavailable for good.
 
 **Allocation.**
 
-- A runtime's code lives in its `Arena`: chunks of 64 KiB, each function
-  placed after the last at 64-byte alignment, so that a runtime's functions
-  share a few mappings (`TestJITArenaMappings`). A function longer than a
-  chunk gets a mapping of its own, a whole number of chunks as long as it,
-  which no other code shares, so that releasing it unmaps it at once,
-  rather than leaving its megabytes mapped for the few kilobytes of others
-  placed after it, which no budget would count. The code after it goes on
-  in the shared chunk.
+- A runtime's code lives in its `Arena`'s code range (`coderange.go`):
+  address space the arena reserves at its first placing (or its
+  `Prefill`, as the JIT state is made), twice the runtime's JIT budget
+  (`jitBudget`, `jit.NewArenaFor`) and at most 4 GiB, committed a chunk at
+  a time: 256 KiB on linux and windows, 1 MiB on darwin. Twice, because
+  the budget counts the code's bytes, and its chunks hold more: a chunk's
+  end that no function fitted into, a long function rounded up to whole
+  chunks, the room released code leaves until the rest of its chunk goes,
+  the spares. A range that fills all the same has the arena reserve
+  another past it, so that no placing fails for want of a range; the
+  budget, not the range, is what the flush holds code to. A WebAssembly
+  module's arena (`NewReusingArena`), which has no budget of the arena's,
+  reserves ranges as it places, each as large as all before it.
+  Each function is placed after the last at 64-byte alignment
+  (`TestJITArenaMappings`). A function longer than a chunk gets chunks of
+  its own one after another in the range, a whole number as long as it,
+  which no other code shares, so that releasing it decommits them at once,
+  rather than leaving its megabytes committed for the few kilobytes of
+  others placed after it, which no budget would count. The code after it
+  goes on in the shared chunk.
+- A range has a liveness word for each chunk, set while placed code may
+  lie in it and cleared before the chunk is decommitted or kept as a
+  spare. Go finds the call a frame record's continuation is of by it
+  (`Arena.CodeWord`): a range check, the chunk's word, then the call
+  marker before the continuation, read in place. A stale continuation
+  into a chunk given back is refused, never read (`TestArenaCodeWordReleased`).
+  Two runtimes' arenas have ranges of their own, and neither reads the
+  other's code (`TestArenaRangesApart`). The tables are a word and a byte
+  a chunk: 2.5 KB for the default budget's 128 MiB range on linux and
+  windows, 640 bytes on darwin.
   So code of any length is placed, its branches in reach across all of it
   (see [Branch reach](#the-backend)); its footprint, its length among it, is
   counted against the budget as any code's, and code the budget has no room
@@ -6015,8 +6038,17 @@ executable memory, the runtime marks the JIT unavailable for good.
   batch begins a drawn offset under 4 KiB past its page boundary, as a
   chunk's first code does, so that a benchmark's placements move the code
   compiled in the background too.
-- A chunk is unmapped when the last function in it is released. The arena
-  locks, since a cleanup can release code on another goroutine.
+- A chunk is given back to its range when the last function in it is
+  released: kept committed as a spare, writable and filled with traps, up
+  to two of them, so that the next placing writes no fresh page, or
+  decommitted (`VirtualFree`'s `MEM_DECOMMIT` on windows, `madvise` and
+  `PROT_NONE` on linux, `MADV_FREE_REUSABLE` on darwin, whose MAP_JIT range
+  is mapped whole at its making and committed by first touch). A goroutine
+  of the arena's makes its spares ahead of the first placing and after each
+  taken; a flush of the JIT's that finds none taken since its last
+  decommits them (`Arena.DropIdleSpares`). The range goes with the arena,
+  which every code placed in it keeps alive (`runtime.AddCleanup`). The
+  arena locks, since a cleanup can release code on another goroutine.
 - Windows flushes the instruction cache with `FlushInstructionCache`.
 - Darwin uses `ic ivau` with barriers, over 64-byte lines: Apple's data
   caches are coherent with instruction fetch, and reading `CTR_EL0` traps
@@ -6584,10 +6616,12 @@ handlers' address of the call in its register code; an optimized caller
 gives its operands' first (each call site's callWord, RBX on amd64, X19
 on arm64), its call being the state its continuation names. So the
 record names the caller's level whole: Go finds the code its
-continuation lies in by the address's 4 KB bucket (the VM's
-regCodeBuckets, the few codes placed across each, behind a direct-mapped
-hint of the code each bucket last gave, regCodeHints), the call's state by
-the call marker laid just before the continuation, and the caller's
+continuation lies in, and the call's state, by the call marker laid
+just before the continuation, read where the runtime's code range says
+the address lies in a chunk that holds code (jit's Arena.CodeWord): the
+marker's code id names the entry (the VM's regSelves), and its index the
+call, taken where the entry's code holds the continuation at that call's
+offsets (SSACode.CallOf). And the caller's
 window and operands in the record's words (the VM's jitRegWalk), as a
 machine's return address and frame pointer name a caller's frame, with
 no search. The call marker (abi.CallMarker) is 8 bytes of data before
@@ -6596,17 +6630,17 @@ id (the VM's jitRegEntry.self) and the call's index among the code's
 calls, which nothing executes: what comes before it is an unconditional
 jump -- the call's own, a native call being a jump, or the lazy prefix
 before it -- and no branch goes to it (on arm64 a nop, never run either,
-aligns the data to 8 bytes where it would not be). jit's SSACode.CallByMarker reads
-it and takes it only where the index names a call of the code whose
-Cont or Lazy is the address's offset; jitRegWalk takes it only where the
-id is the entry's own, so that an id a dropped code gave back and
-another took names no code but the one placed. mir.Code's Data lists
-the markers' offsets, which the encoder verifier, jitprof and
-compilediff native step over or compare apart (the id is the runtime's,
-numbered as codes come and go). The package's tests compare the bucket
-and the marker with the binary searches they replace (regCodeAt, and
-SSACode.CallAt over each call's Cont and Lazy), refusals included, at
-every walk (jitTestConfig's markerCheck). Each native call has a lazy
+aligns the data to 8 bytes where it would not be). The walk takes the
+marker's call only where the entry its id names has that id still and
+its code holds the continuation at the call's Cont or Lazy, so that an
+id a dropped code gave back and another took names no code but the one
+placed, and a continuation of a code given back is refused. mir.Code's
+Data lists the markers' offsets, which the encoder verifier, jitprof
+and compilediff native step over or compare apart (the id is the
+runtime's, numbered as codes come and go). The package's tests compare
+the marker's answer with the binary searches it replaces (regCodeAt,
+and SSACode.CallAt over each call's Cont and Lazy), refusals included,
+at every walk (jitTestConfig's markerCheck). Each native call has a lazy
 prefix of its own, a jump to the code's lazy exit laid before it, where
 a deep call in tail position returns (tailReturn) and where Go sends a
 return into code made invalid (jitLazyFrames), so that a patched record

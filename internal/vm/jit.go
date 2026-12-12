@@ -257,9 +257,9 @@ type jitTestConfig struct {
 	// tests' runtimes'. at says where (jitWalkGoCall, ...).
 	walkCheck func(r *Runtime, at int)
 	// markerCheck, if set, is given each frame record's continuation the
-	// walk found its code and call of by the code's bucket and the call's
-	// marker (jitRegWalk), with what it found: the package's tests check
-	// them against the searches they replace (regCodeAt, CallAt).
+	// walk read the call marker of (jitRegWalk), with the entry and call
+	// it found, nil where it refused: the package's tests check them
+	// against the searches the marker replaces (regCodeAt, CallAt).
 	markerCheck func(r *Runtime, ret uintptr, e *jitRegEntry, st *abi.CallState)
 	// walkVisits counts the levels' contexts walkCheck checked, of which
 	// an unwinding checks each of its levels once and the whole walk at
@@ -1564,8 +1564,9 @@ type jitState struct {
 	// appends made in place.
 	builders []*String
 	appended uint64
-	// arena holds the code of every entry: a few mappings, however many
-	// functions the runtime compiles.
+	// arena holds the code of every entry, in its code range: address
+	// space reserved for the runtime's budget, committed a chunk at a
+	// time, however many functions the runtime compiles.
 	arena *jit.Arena
 	// blFirst says every template is given baseline code at its first
 	// run, and blOnly that the optimizing tier compiles nothing
@@ -2195,19 +2196,10 @@ type jitState struct {
 	// it among them. Past the fields the handlers read.
 	blStressCount int64
 	// regCodes are the entries whose optimized code is placed, by its
-	// address, ascending: where Go finds the code a frame record's
-	// continuation lies in (regCodeAt, jitRegWalk).
+	// address, ascending: where Go finds the code an address lies in
+	// (regCodeAt), which the walk finds by the call marker instead
+	// (jitRegWalk).
 	regCodes []*jitRegEntry
-	// regCodeBuckets are the entries of regCodes by the 4 KB of address
-	// space their code covers (jitCodeBucket), each in every bucket it
-	// overlaps: where a frame record's continuation finds its code with no
-	// search (regCodeAtBucket, jitRegWalk).
-	regCodeBuckets map[uintptr][]*jitRegEntry
-	// regCodeHints are the entries the buckets last gave, one for each
-	// bucket number modulo jitCodeHints: a walk reads the same few
-	// continuations again and again, and a map's lookup had cost each
-	// walk's level more than the rest of its work.
-	regCodeHints [jitCodeHints]jitCodeHint
 	// chainScratch is the levels a count of them between a run's and a
 	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
 	// the fields the handlers read.
@@ -2242,11 +2234,11 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
 	r.jitBaseline = r.jitEnabled && !noBaseline && !r.jitTest.noBaseline
 	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !r.jitTest.baselineOnly
 	if r.jitEnabled {
-		// The process's spare memory for compiles and their code made in
-		// the background, ahead of the first compile (zone.Prefill,
-		// jit.Prefill): a compile writes no page the first time.
+		// The process's spare memory for compiles made in the background,
+		// ahead of the first compile (zone.Prefill): a compile writes no
+		// page the first time. The code's spare chunks are the JIT
+		// state's arena's, made with it (jit.Arena's Prefill).
 		zone.Prefill()
-		jit.Prefill()
 	}
 	if r.jitStress.threshold {
 		r.jitCallThreshold, r.jitICThreshold = 1, 1
@@ -2648,7 +2640,7 @@ func (s *jitState) flush() {
 	// used since, and the spare chunks no compile or placing took since.
 	jit.DropIdleWorkspaces()
 	blDropIdle()
-	jit.DropIdleSpares()
+	s.arena.DropIdleSpares()
 	zone.DropIdleSpares()
 	s.workLooks++
 	s.jitShrinkContexts()
@@ -2969,9 +2961,13 @@ func jitCompileBytes(fn *bytecode.Function) int64 {
 // jitState is the runtime's JIT state, made at its first use.
 func (r *Runtime) jitState() *jitState {
 	if r.jit == nil {
-		r.jit = &jitState{rt: r, arena: jit.NewArena(), stressBudget: int(r.jitStress.budget),
+		r.jit = &jitState{rt: r, arena: jit.NewArenaFor(r.jitBudget()), stressBudget: int(r.jitStress.budget),
 			blFirst: JITBaselineFirst || r.jitTest.baselineFirst, blOnly: JITBaselineOnly || r.jitTest.baselineOnly,
 			blTier: JITBaselineTier || r.jitTest.baselineTier || r.jitBaseline}
+		// Its code range reserved and its spare chunks made in the
+		// background, ahead of its first placing: a placing writes no
+		// page the first time.
+		r.jit.arena.Prefill()
 		r.jit.jitSetEncoding()
 		r.jit.jitBoundsWritten()
 		// The frame depths every run's calls are held to (abi.Bounds'

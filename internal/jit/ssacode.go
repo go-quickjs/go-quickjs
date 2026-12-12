@@ -3,7 +3,6 @@
 package jit
 
 import (
-	"encoding/binary"
 	"fmt"
 	"runtime"
 	"slices"
@@ -371,26 +370,22 @@ func (s *SSACode) CallAt(addr uintptr) *abi.CallState {
 	return s.calls[s.conts[k].i]
 }
 
-// CallByMarker is CallAt by the call marker the code laid just before addr
-// (abi.CallMarker): the code's id the marker holds, and the state of the
-// call whose continuation or lazy prefix addr is, read with no search;
-// nil where addr is neither, its marker names no call of s's, or the
-// call's offsets are not addr's.
-func (s *SSACode) CallByMarker(addr uintptr) (uint32, *abi.CallState) {
-	if s == nil {
-		return 0, nil
+// CallOf is the state of s's index'th call (abi.CallMarker's index),
+// where addr is that call's continuation or lazy prefix (abi.CallState's
+// Cont, Lazy), or nil: CallAt by the call marker before addr, which the
+// VM reads where the code lies (Arena's CodeWord).
+func (s *SSACode) CallOf(addr uintptr, index uint32) *abi.CallState {
+	if s == nil || uint64(index) >= uint64(len(s.calls)) {
+		return nil
 	}
 	off := addr - s.Start()
-	if off < abi.CallMarkerSize || off >= uintptr(len(s.code)) {
-		return 0, nil
+	if off >= uintptr(len(s.code)) {
+		return nil
 	}
-	m := binary.LittleEndian.Uint64(s.code[off-abi.CallMarkerSize:])
-	if i := m >> 32; i < uint64(len(s.calls)) {
-		if st := s.calls[i]; uint32(off) == st.Cont || uint32(off) == st.Lazy {
-			return uint32(m), st
-		}
+	if st := s.calls[index]; uint32(off) == st.Cont || uint32(off) == st.Lazy {
+		return st
 	}
-	return 0, nil
+	return nil
 }
 
 // Footprint is the memory s holds, which its owner counts against its

@@ -68,7 +68,8 @@ import (
 //     it again or changes the frames for it, and enters none where it was:
 //     the call runs in the interpreter, or goes on as it would without it.
 //   - Its pages go back to the arena, which reuses them for later code
-//     (ijit.NewReusingArena) and unmaps a chunk once no code is in it.
+//     (ijit.NewReusingArena) and gives a chunk back to its code range once
+//     no code is in it.
 
 // placedCode is a code placed in the Code's arena: what it holds, charged
 // to the Code's budget, and whether it has been dropped. The records of one

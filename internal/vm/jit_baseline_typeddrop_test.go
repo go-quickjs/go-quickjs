@@ -8,8 +8,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/go-quickjs/go-quickjs/internal/jit"
 )
 
 // blTypedDropSrc is an asm.js module whose f calls g, which calls the
@@ -85,8 +83,8 @@ func TestBaselineFlushKeepsTypedCode(t *testing.T) {
 							}
 							// The spare chunks the drops gave back unmapped, as the
 							// flush's next look does with those still unused.
-							jit.DropIdleSpares()
-							jit.DropIdleSpares()
+							s.arena.DropIdleSpares()
+							s.arena.DropIdleSpares()
 							flushes++
 							if gcc != nil && gcc.jitBLTyped == nil {
 								// g's frame is under way in it.
@@ -241,7 +239,7 @@ func blTypedRunF(t *testing.T, r *Runtime, k int) {
 // same. With the collector idle and marking, and every third owned
 // instruction a miss into its handler (QJS_BLSTRESS=3).
 func TestBaselineTypedFlushAndRun(t *testing.T) {
-	// Serial: calls jit.DropIdleSpares and runtime.GC to unmap released pages.
+	// Serial: calls runtime.GC to unmap released pages.
 	if !blArch() || nativeBaselineTable == 0 || nativeTypedBaselineTable == 0 {
 		t.Skip("no typed baseline code in this build")
 	}
@@ -277,8 +275,8 @@ func TestBaselineTypedFlushAndRun(t *testing.T) {
 							}
 						}
 					}
-					jit.DropIdleSpares()
-					jit.DropIdleSpares()
+					s.arena.DropIdleSpares()
+					s.arena.DropIdleSpares()
 					runtime.GC()
 					for _, k := range []int{5, 9, -3, 4, 7} {
 						blTypedRunF(t, r, k)
@@ -651,7 +649,7 @@ func TestBaselineTypedDroppedUnderFrames(t *testing.T) {
 			if !dropped {
 				t.Fatal("g's code kept under its frame")
 			}
-			jit.DropIdleSpares()
+			r.jit.arena.DropIdleSpares()
 			for _, k := range []int{5, 6, 7} {
 				blTypedRunF(t, r, k)
 			}

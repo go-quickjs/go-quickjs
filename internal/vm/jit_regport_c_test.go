@@ -176,7 +176,10 @@ func jitRegJobForTest(t testing.TB, r *Runtime, cl *closure) *jitRegJob {
 	if snap.s.bad {
 		t.Fatal("the snapshot's questions took back what they cannot")
 	}
-	return &jitRegJob{cl: cl, c: c, key: key, realm: r.Realm, e: e, p: p, rf: rf, snap: snap, deopts: life.deopts, asks: life.reoptAsks,
+	// Its id, as a compile's job takes one (jitRegSelf): code made with
+	// none names no entry in its call markers, and the walk refuses its
+	// levels' callers.
+	return &jitRegJob{cl: cl, c: c, key: key, realm: r.Realm, e: e, self: s.regSelfTake(e), p: p, rf: rf, snap: snap, deopts: life.deopts, asks: life.reoptAsks,
 		w: jit.GetWorkspace(), enc: r.jit.enc, opts: r.jit.opts}
 }
 

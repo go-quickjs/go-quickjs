@@ -457,9 +457,8 @@ func TestBaselineStampsSame(t *testing.T) {
 
 // TestBaselineAbandonedRuntimesGiveBackCode makes runtimes that place
 // baseline code, closes and drops them: once they are collected, the
-// process's code mappings are back where they were but for the spare
-// chunks it keeps (jit's chunk pool, at most four), and an idle flush
-// gives those back too.
+// process's committed code is back where it was, each runtime's code
+// range given back with its arena, spare chunks and all.
 func TestBaselineAbandonedRuntimesGiveBackCode(t *testing.T) {
 	// Serial: compares the process's mapped code (jit.MappedBytes) before
 	// and after.
@@ -467,8 +466,6 @@ func TestBaselineAbandonedRuntimesGiveBackCode(t *testing.T) {
 		t.Skip("no baseline code on this architecture")
 	}
 	baselineForTest(t, false)
-	jit.DropIdleSpares()
-	jit.DropIdleSpares()
 	before := jit.MappedBytes()
 	peak := before
 	var gone []weak.Pointer[Runtime]
@@ -492,18 +489,13 @@ func TestBaselineAbandonedRuntimesGiveBackCode(t *testing.T) {
 				left++
 			}
 		}
-		if after = jit.MappedBytes(); left == 0 && after <= before+jit.MaxSpareBytes {
+		if after = jit.MappedBytes(); left == 0 && after <= before {
 			break
 		}
 	}
-	t.Logf("code mappings: %d bytes before, %d at most with 20 runtimes, %d once they were collected", before, peak, after)
-	if after > before+jit.MaxSpareBytes {
-		t.Fatalf("%d bytes still mapped of abandoned runtimes' code, past the spares' %d", after-before, jit.MaxSpareBytes)
-	}
-	jit.DropIdleSpares()
-	jit.DropIdleSpares()
-	if now := jit.MappedBytes(); now > before {
-		t.Fatalf("%d bytes mapped after idle flushes, %d before", now, before)
+	t.Logf("committed code: %d bytes before, %d at most with 20 runtimes, %d once they were collected", before, peak, after)
+	if after > before {
+		t.Fatalf("%d bytes still committed of abandoned runtimes' code", after-before)
 	}
 }
 

@@ -43,7 +43,6 @@ func mappingAt(t *testing.T, address uint64) string {
 func TestLinuxExecutableProtectionAndRelease(t *testing.T) {
 	t.Parallel()
 	a := NewArena()
-	spares := ownSpares(t, a)
 	loop, err := NewSSACode(a, valueCode(t, 42, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -52,23 +51,24 @@ func TestLinuxExecutableProtectionAndRelease(t *testing.T) {
 	if permissions := mappingAt(t, address); permissions != "r-xp" {
 		t.Fatalf("published code has permissions %q, want r-xp", permissions)
 	}
+	// No spares kept, so that the chunk let go of is kept as one.
+	noSpares(t, a)
 	if err := loop.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Kept as a spare chunk of the arena's pool, writable and not
-	// executable (chunkpool.go), which nothing else takes.
-	if permissions := mappingAt(t, address); !spareAt(spares, uintptr(address)) || permissions != "rw-p" {
-		t.Fatalf("released code: %q, spare %v; want a spare chunk, rw-p", permissions, spareAt(spares, uintptr(address)))
+	// Kept as a spare chunk of the arena's, writable and not
+	// executable (coderange.go).
+	if permissions := mappingAt(t, address); !spareAt(a, uintptr(address)) || permissions != "rw-p" {
+		t.Fatalf("released code: %q, spare %v; want a spare chunk, rw-p", permissions, spareAt(a, uintptr(address)))
 	}
 }
 
 // Code an arena packs into one chunk is executable and not writable; the
 // chunk stays mapped while any of it is owned, and is let go of with the
-// last, to the arena's pool of spare chunks.
+// last, to the arena's spare chunks.
 func TestLinuxArenaProtectionAndRelease(t *testing.T) {
 	t.Parallel()
 	a := NewArena()
-	spares := ownSpares(t, a)
 	var codes []*SSACode
 	for i := 0; i < 3; i++ {
 		c, err := NewSSACode(a, valueCode(t, float64(i), 0))
@@ -99,14 +99,14 @@ func TestLinuxArenaProtectionAndRelease(t *testing.T) {
 	if err := runFramed(last, 0, &ctx); err != nil || ctx.Ret != math.Float64bits(2) {
 		t.Fatalf("code beside released code: %v, %v", ctx.Ret, err)
 	}
+	noSpares(t, a)
 	if err := last.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Kept as a spare chunk of the arena's pool, writable and not
-	// executable (chunkpool.go), which nothing else takes: of the
-	// process's, code placed elsewhere in the meantime had taken it.
+	// Kept as a spare chunk of the arena's, writable and not
+	// executable (coderange.go).
 	permissions := mappingAt(t, address)
-	if spare := spareAt(spares, uintptr(address)); !spare || permissions != "rw-p" || a.Chunks() != 0 {
+	if spare := spareAt(a, uintptr(address)); !spare || permissions != "rw-p" || a.Chunks() != 0 {
 		t.Fatalf("released arena: %q, spare %v, %d mappings; want a spare chunk, rw-p, none", permissions, spare, a.Chunks())
 	}
 }

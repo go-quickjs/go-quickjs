@@ -1,0 +1,327 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || (darwin && arm64) || (linux && arm64))
+
+package jit
+
+import (
+	"encoding/binary"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// chunkCode is code over half a chunk long, so that each is placed in a
+// chunk of its own, filled with byte b.
+func chunkCode(b byte) []byte {
+	code := make([]byte, chunkBytes/2+64)
+	for i := range code {
+		code[i] = b
+	}
+	return code
+}
+
+// placeRaw places code in a, failing t on an error.
+func placeRaw(t *testing.T, a *Arena, code []byte) *RawCode {
+	t.Helper()
+	r, err := PlaceRaw(a, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// An arena keeps at most spareChunks spare chunks of those it lets go of,
+// committed, and decommits them at a flush that finds none taken since
+// its last.
+func TestArenaSparesCap(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a := NewArena()
+	var codes []*RawCode
+	for range 2 * spareChunks {
+		codes = append(codes, placeRaw(t, a, chunkCode(0x90)))
+	}
+	waitFill(t, a)
+	if n := a.Chunks(); n != 2*spareChunks {
+		t.Fatalf("%d chunks for %d codes", n, 2*spareChunks)
+	}
+	for _, r := range codes {
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFill(t, a)
+	a.mem.mu.Lock()
+	spares := len(a.mem.spares)
+	a.mem.mu.Unlock()
+	if spares > spareChunks || prefaults && spares == 0 {
+		t.Fatalf("%d spares, want 1 to %d", spares, spareChunks)
+	}
+	if got := committedOf(a); got != int64(spares)*chunkBytes {
+		t.Fatalf("%d bytes committed with the arena empty, %d spares", got, spares)
+	}
+	// The first flush sees the takes since its last; the second none.
+	a.DropIdleSpares()
+	a.DropIdleSpares()
+	if got := committedOf(a); got != 0 {
+		t.Fatalf("%d bytes still committed after an idle flush", got)
+	}
+}
+
+// A spare chunk holds no code it held before, nor zero bytes: the code
+// placed in it is followed by traps to the chunk's end.
+func TestArenaSpareTraps(t *testing.T) {
+	t.Parallel()
+	if !Supported() || !prefaults {
+		t.Skip("no spare chunks")
+	}
+	a := NewArena()
+	// A chunk's worth of code that is not a trap, released as a spare.
+	old := placeRaw(t, a, make([]byte, chunkBytes-256))
+	noSpares(t, a)
+	at := old.Base()
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !spareAt(a, at) {
+		t.Fatal("the chunk let go of is not a spare")
+	}
+	r := placeRaw(t, a, []byte{0x90, 0x90, 0x90, 0x90})
+	defer r.Close()
+	mem := a.chunks[0].mem
+	if unsafePointerOf(mem) != at {
+		t.Fatalf("code placed in chunk %#x, not the spare %#x", unsafePointerOf(mem), at)
+	}
+	start := int(r.Base()-uintptr(unsafePointerOf(mem))) + r.Size()
+	for i := (start + 3) &^ 3; i+4 <= len(mem); i += 4 {
+		w := binary.LittleEndian.Uint32(mem[i:])
+		if runtime.GOARCH == "arm64" && w != 0xD4200000 || runtime.GOARCH == "amd64" && w != 0xCCCCCCCC {
+			t.Fatalf("byte %d of the chunk past its code: %#08x, not traps", i, w)
+		}
+	}
+}
+
+// An arena whose range fills -- its budget's twice over, here four chunks
+// -- reserves another and places on: no placing fails for the range, and
+// the code in each range is read where it lies (CodeWord).
+func TestArenaRangeFills(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a := NewArenaFor(2 * chunkBytes)
+	var codes []*RawCode
+	for i := range 6 {
+		codes = append(codes, placeRaw(t, a, chunkCode(byte(0x10+i))))
+	}
+	defer func() {
+		for _, r := range codes {
+			r.Close()
+		}
+	}()
+	if n := a.Ranges(); n != 2 {
+		t.Fatalf("%d ranges for 6 chunks' code in ranges of 4", n)
+	}
+	for i, r := range codes {
+		w, ok := a.CodeWord(r.Base() + 8)
+		if want := uint64(0x10+i) * 0x0101010101010101; !ok || w != want {
+			t.Fatalf("code %d: word %#x, %v; want %#x", i, w, ok, want)
+		}
+	}
+}
+
+// The chunks an arena lets go of are placed in again, in its range: a
+// flush that decommits them leaves the range reserved, and code placed
+// after it commits them anew there, no other range reserved. The four
+// codes fill the range's four chunks, each placed once the arena's
+// goroutine has made the spare it starts on after the one before
+// (waitFill): a chunk it is filling is neither free nor a spare, and a
+// code placed meanwhile had a second range reserved for it, on Linux in
+// some 40% of runs.
+func TestArenaRangeReuse(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a := NewArenaFor(2 * chunkBytes)
+	place := func() []*RawCode {
+		var codes []*RawCode
+		for i := range 4 {
+			waitFill(t, a)
+			codes = append(codes, placeRaw(t, a, chunkCode(byte(0x20+i))))
+		}
+		return codes
+	}
+	codes := place()
+	reserved, _ := a.RangeBytes()
+	for _, r := range codes {
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noSpares(t, a)
+	if got := committedOf(a); got != 0 {
+		t.Fatalf("%d bytes committed with the arena empty and no spares", got)
+	}
+	codes = place()
+	defer func() {
+		for _, r := range codes {
+			r.Close()
+		}
+	}()
+	if n := a.Ranges(); n != 1 {
+		t.Fatalf("%d ranges after placing again what one held", n)
+	}
+	if again, _ := a.RangeBytes(); again != reserved {
+		t.Fatalf("%d bytes reserved, %d before", again, reserved)
+	}
+	for i, r := range codes {
+		if w, ok := a.CodeWord(r.Base()); !ok || byte(w) != byte(0x20+i) {
+			t.Fatalf("code %d placed again: %#x, %v", i, w, ok)
+		}
+	}
+}
+
+// A function longer than a chunk has chunks one after another in the
+// range, all of them read as code (CodeWord) while it is placed, and none
+// once it is released.
+func TestArenaLargeFunction(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a := NewArena()
+	code := make([]byte, 2*chunkBytes+chunkBytes/2)
+	for i := range code {
+		code[i] = byte(i / chunkBytes)
+	}
+	r := placeRaw(t, a, code)
+	base := r.Base()
+	for _, off := range []int{0, chunkBytes - 4, chunkBytes, 2*chunkBytes - 4, len(code) - 8} {
+		w, ok := a.CodeWord(base + uintptr(off))
+		if !ok || byte(w) != code[off] || byte(w>>56) != code[off+7] {
+			t.Fatalf("offset %d: %#x, %v", off, w, ok)
+		}
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range []int{0, chunkBytes, len(code) - 8} {
+		if _, ok := a.CodeWord(base + uintptr(off)); ok {
+			t.Fatalf("offset %d of released code read as code", off)
+		}
+	}
+}
+
+// Two arenas side by side have ranges of their own: neither reads the
+// other's code as its own (CodeWord).
+func TestArenaRangesApart(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a, b := NewArena(), NewArena()
+	ra := placeRaw(t, a, chunkCode(0x31))
+	defer ra.Close()
+	rb := placeRaw(t, b, chunkCode(0x32))
+	defer rb.Close()
+	if _, ok := a.CodeWord(rb.Base()); ok {
+		t.Fatal("an arena read the other's code as its own")
+	}
+	if _, ok := b.CodeWord(ra.Base()); ok {
+		t.Fatal("an arena read the other's code as its own")
+	}
+	if w, ok := a.CodeWord(ra.Base()); !ok || byte(w) != 0x31 {
+		t.Fatalf("an arena's own code: %#x, %v", w, ok)
+	}
+}
+
+// An address in a chunk the arena let go of -- a spare, or decommitted --
+// is refused, not read (CodeWord): a stale continuation's read of a
+// decommitted page had faulted.
+func TestArenaCodeWordReleased(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a := NewArena()
+	r := placeRaw(t, a, chunkCode(0x41))
+	noSpares(t, a)
+	at := r.Base() + 16
+	if _, ok := a.CodeWord(at); !ok {
+		t.Fatal("placed code not read")
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.CodeWord(at); ok {
+		t.Fatal("a spare chunk read as code")
+	}
+	a.DropIdleSpares()
+	a.DropIdleSpares()
+	if got := committedOf(a); got != 0 {
+		t.Fatalf("%d bytes committed after idle flushes", got)
+	}
+	if _, ok := a.CodeWord(at); ok {
+		t.Fatal("a decommitted chunk read as code")
+	}
+	if _, ok := a.CodeWord(0); ok {
+		t.Fatal("address 0 read as code")
+	}
+}
+
+// An arena abandoned while its goroutine fills a spare goes all the
+// same: the goroutine holds the arena's ranges' state, never the arena,
+// so the arena's cleanup runs while it works, and the goroutine gives the
+// ranges back as it ends, after the chunk it was filling.
+func TestArenaGoneWhileFilling(t *testing.T) {
+	t.Parallel()
+	if !Supported() || !prefaults {
+		t.Skip("no spare chunks")
+	}
+	gate := make(chan struct{})
+	m := func() *arenaMem {
+		a := NewArena()
+		a.mem.mu.Lock()
+		a.mem.fillGate = gate
+		a.mem.mu.Unlock()
+		r := placeRaw(t, a, chunkCode(0x51))
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return a.mem
+	}()
+	state := func() (filling, released bool) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.filling, m.released
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		runtime.GC()
+		filling, released := state()
+		if !filling {
+			t.Fatal("the goroutine ended before the gate opened")
+		}
+		if released {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the arena was not collected while its goroutine waited")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if m.done.Load() {
+		t.Fatal("the ranges were given back while the goroutine fills them")
+	}
+	close(gate)
+	for deadline := time.Now().Add(10 * time.Second); !m.done.Load(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the ranges were not given back 10s after the goroutine went on")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if filling, _ := state(); filling {
+		t.Fatal("the goroutine still fills after giving the ranges back")
+	}
+}

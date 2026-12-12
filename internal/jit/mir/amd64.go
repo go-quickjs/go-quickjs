@@ -2252,7 +2252,7 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 // callMarker lays the call marker of the native call whose state is the
 // code's index'th (abi.CallMarker): its 8 bytes, the code's id and the
 // call's index, which Go reads at a frame record's continuation less 8 to
-// find the call's state with no search (jit's SSACode.CallByMarker),
+// find the call's state with no search (jit's Arena.CodeWord, SSACode.CallOf),
 // just before the label it precedes -- a call's continuation or lazy
 // prefix. Never run: what comes before it is an unconditional jump, the
 // call's own (a native call is a jump, not a call instruction, and its

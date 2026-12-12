@@ -6,15 +6,16 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"sync"
 	"unsafe"
 )
 
-// An Arena holds a runtime's native code in a few large mappings, rather
-// than one mapping per function: a process with many runtimes, each with
-// its cache of compiled functions, would otherwise run out of mappings
-// (Linux's vm.max_map_count) and, on Windows, of address space, which
-// VirtualAlloc hands out 64 KiB at a time.
+// An Arena holds a runtime's native code in chunks of its code range
+// (coderange.go), address space it reserves once and commits a chunk at a
+// time, rather than one mapping per function: a process with many
+// runtimes, each with its cache of compiled functions, would otherwise run
+// out of mappings (Linux's vm.max_map_count) and, on Windows, of address
+// space, which VirtualAlloc hands out 64 KiB at a time; and Go finds the
+// code an address lies in by its range (CodeWord).
 //
 // Functions are packed into chunks of chunkBytes. A function longer than a
 // chunk has a mapping of its own, as long as it needs, a whole number of
@@ -29,12 +30,11 @@ import (
 // while no code in those pages runs, and a runtime's native code never does
 // while Go runs it: native code returns to Go before Go does anything, and
 // an arena belongs to one runtime, which is not used concurrently. A chunk
-// is unmapped when the last function in it is released.
+// is given back to the range when the last function in it is released.
 //
 // Code is released by its owner, or by its finalizer on another goroutine,
-// so the arena locks.
+// so the arena locks (its mem's mu).
 type Arena struct {
-	mu     sync.Mutex
 	chunks []*chunk
 	// open is the chunk code is packed into, the last mapped that is not a
 	// function's own, or nil.
@@ -50,18 +50,11 @@ type Arena struct {
 	// made, which a test sets on its own arena.
 	seed uint64
 	line int
-	// spares is the pool of spare chunks the arena takes from and gives
-	// back to: the process's (chunkPool) where nil, a pool of its own
-	// where a test gives it one (chunkSpares).
-	spares *chunkSpares
-}
-
-// pool is the pool of spare chunks a takes from and gives back to.
-func (a *Arena) pool() *chunkSpares {
-	if a.spares != nil {
-		return a.spares
-	}
-	return &chunkPool
+	// budget is the JIT budget its owner holds its code to, which its
+	// code range is sized by (rangeFor).
+	budget int
+	// mem is its code ranges and spare chunks (coderange.go).
+	mem *arenaMem
 }
 
 type chunk struct {
@@ -93,8 +86,15 @@ const (
 	codeAlign = 64
 )
 
-// NewArena returns an empty arena; it maps nothing until code is placed.
-func NewArena() *Arena { return &Arena{seed: LayoutSeed, line: LineOffset} }
+// NewArena returns an empty arena, its code range sized for DefaultBudget;
+// it reserves nothing until code is placed.
+func NewArena() *Arena { return NewArenaFor(0) }
+
+// NewArenaFor is NewArena for an owner that holds its code to budget
+// bytes (0 for DefaultBudget), which its code range is sized by.
+func NewArenaFor(budget int) *Arena {
+	return withRanges(&Arena{seed: LayoutSeed, line: LineOffset, budget: budget})
+}
 
 // NewReusingArena returns an empty arena that places code in the space
 // that code released before it left in a chunk, the first such space
@@ -107,7 +107,12 @@ func NewArena() *Arena { return &Arena{seed: LayoutSeed, line: LineOffset} }
 // cache line and next to the code before it, whatever FirstOffset,
 // LayoutSeed and LineOffset say, which are benchmarks' knobs for the other
 // arenas.
-func NewReusingArena() *Arena { return &Arena{reuse: true} }
+//
+// Its owner holds it to no budget of the arena's (a WebAssembly module's
+// code, one arena a module): its ranges are sized by what it places,
+// each as large as all before it (rangeFor), rather than reserved for a
+// budget ahead.
+func NewReusingArena() *Arena { return withRanges(&Arena{reuse: true, budget: -1}) }
 
 // FirstOffset is where in its first chunk an arena places its first code,
 // codeAlign-rounded: 0 but for a benchmark, which varies it (v8bench's
@@ -188,8 +193,8 @@ func (a *Arena) Mapped() (mapped, live int) {
 	if a == nil {
 		return 0, 0
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
 	for _, c := range a.chunks {
 		mapped += len(c.mem)
 		live += c.live
@@ -202,8 +207,8 @@ func (a *Arena) Chunks() int {
 	if a == nil {
 		return 0
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
 	return len(a.chunks)
 }
 
@@ -220,8 +225,8 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	if err := executablePolicy(); err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
 	if a.reuse {
 		return a.placeReusing(instructions)
 	}
@@ -242,7 +247,7 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	if o := a.open; o != nil && o.used+gap+n <= len(o.mem) {
 		c = o
 	} else {
-		mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
+		mem, err := a.takeChunks(alignUp(n, chunkBytes))
 		if err != nil {
 			return nil, fmt.Errorf("allocate code: %w", err)
 		}
@@ -300,8 +305,8 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 	if err := executablePolicy(); err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
 	shift := 0
 	if a.line != 0 && !a.reuse {
 		shift = a.lineShift()
@@ -363,7 +368,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			}
 			segs = append(segs, segment{c: c, from: start, first: i})
 		} else {
-			mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
+			mem, err := a.takeChunks(alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, errors.Join(fmt.Errorf("allocate code: %w", err), undo())
 			}
@@ -448,7 +453,7 @@ func (a *Arena) chunkOf(code []byte) *chunk {
 // placeReusing is place for a reusing arena (NewReusingArena): in the
 // first space released code left that is large enough, else past the code
 // of the first chunk with room for it there that is not a function's own,
-// else in a new chunk. a.mu is held.
+// else in a new chunk. a.mem.mu is held.
 func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 	n := alignUp(len(instructions), codeAlign)
 	var c *chunk
@@ -478,7 +483,7 @@ func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 			}
 		}
 		if c == nil {
-			mem, err := mapChunk(a.pool(), alignUp(n, chunkBytes))
+			mem, err := a.takeChunks(alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, fmt.Errorf("allocate code: %w", err)
 			}
@@ -543,9 +548,9 @@ func (a *Arena) write(c *chunk, pages, code, instructions []byte) error {
 	return nil
 }
 
-// unmap gives c back to the OS and drops it.
+// unmap gives c back to the arena's range and drops it.
 func (a *Arena) unmap(c *chunk) error {
-	if err := unmapChunk(a.pool(), c.mem); err != nil {
+	if err := a.giveChunks(c.mem); err != nil {
 		return err
 	}
 	for i := range a.chunks {
@@ -570,8 +575,8 @@ func (a *Arena) unmap(c *chunk) error {
 // release gives code back. Its chunk is unmapped once nothing in it is
 // owned; if the OS refuses, the code stays owned, for a retry.
 func (a *Arena) release(code []byte) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
 	at := uintptr(unsafe.Pointer(unsafe.SliceData(code)))
 	for _, c := range a.chunks {
 		base := uintptr(unsafe.Pointer(unsafe.SliceData(c.mem)))

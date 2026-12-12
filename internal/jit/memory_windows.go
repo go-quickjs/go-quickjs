@@ -12,14 +12,27 @@ var flushInstructionCache = windows.NewLazySystemDLL("kernel32.dll").NewProc("Fl
 
 func executablePolicy() error { return nil }
 
-// mapCode reserves and commits size bytes, zeroed, readable and writable,
-// for an Arena.
-func mapCode(size int) ([]byte, error) {
-	address, err := windows.VirtualAlloc(0, uintptr(size), windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE)
+// reserveCode reserves size bytes of address space for an arena's code
+// range (coderange.go): no access, nothing committed.
+func reserveCode(size int) ([]byte, error) {
+	address, err := windows.VirtualAlloc(0, uintptr(size), windows.MEM_RESERVE, windows.PAGE_NOACCESS)
 	if err != nil {
 		return nil, err
 	}
 	return foreignBytes(address, size), nil
+}
+
+// commitCode commits a reserved chunk's pages, zeroed, readable and
+// writable.
+func commitCode(mem []byte) error {
+	_, err := windows.VirtualAlloc(uintptr(unsafe.Pointer(&mem[0])), uintptr(len(mem)), windows.MEM_COMMIT, windows.PAGE_READWRITE)
+	return err
+}
+
+// decommitCode gives a chunk's pages back, reserved still: a read of them
+// faults, which the walk never makes (CodeWord reads only chunks in use).
+func decommitCode(mem []byte) error {
+	return windows.VirtualFree(uintptr(unsafe.Pointer(&mem[0])), uintptr(len(mem)), windows.MEM_DECOMMIT)
 }
 
 // protectCode makes whole pages executable and not writable, or writable
@@ -41,7 +54,8 @@ func flushCode(code []byte) error {
 	return nil
 }
 
-func unmapCode(mem []byte) error {
+// releaseCode gives a code range back.
+func releaseCode(mem []byte) error {
 	return windows.VirtualFree(uintptr(unsafe.Pointer(&mem[0])), 0, windows.MEM_RELEASE)
 }
 
@@ -51,6 +65,6 @@ func unmapCode(mem []byte) error {
 //go:noescape
 func foreignBytes(address uintptr, size int) []byte
 
-// prefaults says the process keeps spare chunks (chunkpool.go): their
-// pages written before an arena takes them.
+// prefaults says an arena keeps spare chunks (coderange.go): their pages
+// written before code is placed in them.
 const prefaults = true

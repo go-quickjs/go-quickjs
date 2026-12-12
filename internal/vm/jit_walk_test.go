@@ -692,22 +692,13 @@ func jitWalkBreakForTest(t *testing.T, r *Runtime, seen map[*jitRegEntry][]*abi.
 			}
 		}
 		if !done[0] {
-			// An entry whose code is w.e's in the codes placed, their
-			// buckets (regCodeBuckets) and the buckets' hints, with no id
-			// of its own.
+			// An entry whose code is w.e's, in the codes placed and in the
+			// table of ids (regSelves) at w.e's id, with no id of its own.
 			stale := &jitRegEntry{key: w.e.key, code: w.e.code}
+			id := w.e.self
 			swap := func(from, to *jitRegEntry) {
 				s.regCodes[at] = to
-				for b, l := range s.regCodeBuckets {
-					if k := slices.Index(l, from); k >= 0 {
-						s.regCodeBuckets[b][k] = to
-					}
-				}
-				for k := range s.regCodeHints {
-					if s.regCodeHints[k].e == from {
-						s.regCodeHints[k].e = to
-					}
-				}
+				s.regSelves[id] = to
 			}
 			swap(w.e, stale)
 			fails("a stale entry")
@@ -716,7 +707,9 @@ func jitWalkBreakForTest(t *testing.T, r *Runtime, seen map[*jitRegEntry][]*abi.
 		}
 		if !done[1] {
 			s.regCodeDrop(w.e)
+			s.regSelves[w.e.self] = nil
 			fails("a missing entry")
+			s.regSelves[w.e.self] = w.e
 			s.regCodeAdd(w.e)
 			done[1] = true
 		}
