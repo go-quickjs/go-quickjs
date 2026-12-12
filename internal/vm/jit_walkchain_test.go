@@ -118,3 +118,107 @@ function run(x) { var s = 0; for (var k = 0; k < 200; k++) for (var v of g(10, k
 		})
 	}
 }
+
+// jitRegGensInCtx is jitRegGensIn by the contexts: each from root+1 to
+// idx.
+func (r *Runtime) jitRegGensInCtx(root, idx int) bool {
+	s := r.jit
+	for i := root + 1; i <= idx; i++ {
+		c := s.ssaCtxs[i]
+		if g := jitGenLevel(c, r.jitCtxClosure(c), abi.ExitHost); g != nil && g.reg {
+			return true
+		}
+	}
+	return false
+}
+
+// regLevelsInCtx is regLevelsIn by the contexts: each from root+1 to
+// idx-1.
+func (s *jitState) regLevelsInCtx(e *jitRegEntry, root, idx int) int {
+	n := 0
+	for i := root + 1; i < idx; i++ {
+		if c := s.ssaCtxs[i]; c.Live == abi.LiveCall && e.self != 0 && c.CodeID() == uint64(e.self) {
+			n++
+		}
+	}
+	return n
+}
+
+// jitLevelsCheck checks a count of the levels between a run's and a
+// level's made by their frame records, got, against the contexts'.
+func jitLevelsCheck(r *Runtime, what, root, idx int, e *jitRegEntry, got int) error {
+	var want int
+	switch what {
+	case jitLevelsGens:
+		want = jitBoolCount(r.jitRegGensInCtx(root, idx))
+	case jitLevelsOfCode:
+		want = r.jit.regLevelsInCtx(e, root, idx)
+	}
+	if got != want {
+		return fmt.Errorf("count %d between contexts %d and %d: the records answer %d, the contexts %d", what, root, idx, got, want)
+	}
+	return nil
+}
+
+func init() {
+	testDefaults = append(testDefaults, func(c *testConfig) {
+		c.jit.levelsCheck = func(r *Runtime, what, root, idx int, e *jitRegEntry, got int) {
+			if err := jitLevelsCheck(r, what, root, idx, e, got); err != nil {
+				panic("vm: the frame records and the contexts count other levels: " + err.Error())
+			}
+		}
+	})
+}
+
+// TestJITRegLevelCountsMatchContexts holds the counts of levels between a
+// run's and a level's made by their frame records -- whether a generator's
+// resumption is among them (jitRegGensIn), how many run a code
+// (regLevelsIn) -- to the contexts' answers: calls of Go made deep under
+// generators resumed natively, and deep under a call of Go whose levels'
+// frames are put off while the cache looks at what it holds. Each count
+// must have been made past a run's own level; idle and while the
+// collector marks.
+func TestJITRegLevelCountsMatchContexts(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	regBothMarking(t, func(t *testing.T) {
+		var made [2]int
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.levelsCheck = func(r *Runtime, what, root, idx int, e *jitRegEntry, got int) {
+				if err := jitLevelsCheck(r, what, root, idx, e, got); err != nil {
+					panic("vm: the frame records and the contexts count other levels: " + err.Error())
+				}
+				if idx > root+1 {
+					made[what]++
+				}
+			}
+		})
+		r := jitAgreesForTest(t, `
+function* g(n) { for (var i = 0; i < n; i++) yield h(i) }
+function h(i) { return d(3, i) }
+function d(n, i) { if (n === 0) return JSON.stringify([i]).length; return d(n - 1, i) + 1 }
+function run() { var s = 0; for (var k = 0; k < 200; k++) for (var v of g(10)) s += v; return s }`, "run()", "run()", "run()")
+		k := r.NewFunction("k", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+			// A look at all the cache holds, under a call of Go whose
+			// levels' frames are put off.
+			for _, e := range rt.jit.regCache {
+				rt.jit.regLevelsOf(e)
+			}
+			return Undefined, nil
+		})
+		if err := r.SetProp(Obj(r.Global()), r.Intern("k"), k); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Run(compileForTest(t, `
+function q(n) { if (n === 0) { k(); return 1 } return q(n - 1) + 1 }
+var t = 0; for (var j = 0; j < 300; j++) t += q(12); t`)); err != nil {
+			t.Fatal(err)
+		}
+		if made[jitLevelsGens] == 0 {
+			t.Errorf("no count of generators' resumptions made past a run's level: %v", made)
+		}
+		t.Logf("counts made past a run's level: %v", made)
+	})
+}

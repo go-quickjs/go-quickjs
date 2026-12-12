@@ -13,6 +13,14 @@ import "slices"
 // the frames its caller's call is made from inlined (abi.CallState's
 // InlineN), as the contexts are laid (callerCtxOf).
 
+// The counts of levels between a run's and a level's that levelsCheck
+// checks: whether a generator's resumption is among them (jitRegGensIn),
+// how many run a code (regLevelsIn).
+const (
+	jitLevelsGens = iota
+	jitLevelsOfCode
+)
+
 // jitChainLevel is a level of a run's native calls as its frame records
 // name it: its context, its window and operands' first, the code it runs.
 type jitChainLevel struct {

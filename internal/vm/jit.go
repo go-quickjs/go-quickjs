@@ -271,6 +271,11 @@ type jitTestConfig struct {
 	// unwinding and a call of Go's put-off frames make frames of, to check
 	// them against the contexts': the package's tests' runtimes'.
 	chainCheck func(r *Runtime, root int, chain []jitChainLevel)
+	// levelsCheck, if set, is given what a count of the levels between a
+	// run's and a level's made by their frame records answered
+	// (jitRegGensIn, regLevelsIn: what, jitLevelsGens, ...), to check it
+	// against the contexts': the package's tests' runtimes'.
+	levelsCheck func(r *Runtime, what, root, idx int, e *jitRegEntry, got int)
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps
@@ -2165,6 +2170,10 @@ type jitState struct {
 	// address, ascending: where Go finds the code a frame record's
 	// continuation lies in (regCodeAt, jitRegWalk).
 	regCodes []*jitRegEntry
+	// chainScratch is the levels a count of them between a run's and a
+	// level's walks (jitRegGensIn, regLevelsIn), kept for the next. Past
+	// the fields the handlers read.
+	chainScratch []jitChainLevel
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

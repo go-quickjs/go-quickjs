@@ -3013,18 +3013,37 @@ func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 	}
 }
 
-// jitRegGensIn reports whether a level of the native calls in the contexts
-// from root+1 to idx is a generator's resumption (jitRegGenLevel), which
-// has a frame of its next's below its own.
+// jitRegGensIn reports whether a level of the native calls past the run
+// in context root, up to the level in context idx, is a generator's
+// resumption (jitRegGenLevel), which has a frame of its next's below its
+// own: the levels as their frame records name them (jitRegChain).
 func (r *Runtime) jitRegGensIn(root, idx int) bool {
 	s := r.jit
-	for i := root + 1; i <= idx; i++ {
-		c := s.ssaCtxs[i]
+	gens := false
+	s.chainScratch = r.jitRegChain(root, s.chainScratch[:0])
+	for _, x := range s.chainScratch {
+		if x.ctx > idx {
+			break
+		}
+		c := s.ssaCtxs[x.ctx]
 		if g := jitGenLevel(c, r.jitCtxClosure(c), abi.ExitHost); g != nil && g.reg {
-			return true
+			gens = true
+			break
 		}
 	}
-	return false
+	clear(s.chainScratch)
+	if h := r.jitTest.levelsCheck; h != nil {
+		h(r, jitLevelsGens, root, idx, nil, jitBoolCount(gens))
+	}
+	return gens
+}
+
+// jitBoolCount is b as a count, 1 or 0, for levelsCheck.
+func jitBoolCount(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // jitRegGoCallLevels is jitRegGoCallNested where a generator's resumption
@@ -3295,15 +3314,27 @@ func (s *jitState) regCalledBelow(e *jitRegEntry, limit int) bool {
 	return called
 }
 
-// regLevelsIn counts the levels of the native calls in the contexts from
-// root+1 to idx-1 that run e's code: those whose context names it
-// (abi.Context's Code).
+// regLevelsIn counts the levels of the native calls past the run in
+// context root, below the level in context idx, that run e's code: those
+// whose context names it (abi.Context's Code), the levels as their frame
+// records name them (jitRegChain).
 func (s *jitState) regLevelsIn(e *jitRegEntry, root, idx int) int {
+	r := s.rt
 	n := 0
-	for i := root + 1; i < idx; i++ {
-		if c := s.ssaCtxs[i]; jitLevelOf(c).Live() == abi.LiveCall && e.self != 0 && c.CodeID() == uint64(e.self) {
-			n++
+	if e.self != 0 {
+		s.chainScratch = r.jitRegChain(root, s.chainScratch[:0])
+		for _, x := range s.chainScratch {
+			if x.ctx >= idx {
+				break
+			}
+			if s.ssaCtxs[x.ctx].CodeID() == uint64(e.self) {
+				n++
+			}
 		}
+		clear(s.chainScratch)
+	}
+	if h := r.jitTest.levelsCheck; h != nil {
+		h(r, jitLevelsOfCode, root, idx, e, n)
 	}
 	return n
 }
