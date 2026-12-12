@@ -6058,11 +6058,15 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	if sh == s.ssaShared && s.ssaSharedFrom <= idx {
 		return
 	}
+	// The job queue's words, read once, before the loops that share them:
+	// the count is the length word of the queue's slice, a sum past a
+	// field's address, which made in the loop is moved to before it.
+	jobHead, jobCount := &r.jobHead, jitJobCount(r)
 	share := func(c *abi.Context) {
 		c.StackBase, c.StackEnd = sh.stackBase, sh.stackEnd
 		c.StackTop, c.StackHigh = &r.stackTop, &r.stackHigh
 		c.BackEdges, c.GlobalEpoch, c.TypedEpoch = &r.backEdges, &r.shapes.globalEpoch, &r.typedEpoch
-		c.JobHead, c.JobCount = &r.jobHead, jitJobCount(r)
+		c.JobHead, c.JobCount = jobHead, jobCount
 		c.Global, c.LexNames, c.GlobalLex, c.StringMethods = sh.global, sh.lexNames, sh.globalLex, sh.strMethods
 		*(*Value)(unsafe.Pointer(&c.CharCodeAt)) = Value{}
 		if sh.charCodeAt != nil {
