@@ -3157,12 +3157,8 @@ frame record.
     never compiled again; the learning order that leaves a
     few of Web Tooling's functions judged slow once more than the base
     (Babel's reassign, TypeScript's isExpressionKind) and calls of Go in
-    Babel's scope crawl; the register allocator's allocate kept to a
-    frame under 4 KB, or its scan loop
-    in a function of its own: three of its stack slots 4,096 bytes
-    apart alias on Zen 5, which made the scan phase 21% to 55% longer
-    in one build and nothing in the next, with no change to the scan;
-    a record of inline refusals; esprima's slow-judged state; two
+    Babel's scope crawl; a record of inline refusals; esprima's
+    slow-judged state; two
     micro-benchmarks about 6% slower than the base's at every placement
     on Zen 2 (a Ryzen 5 3600, with the JIT), `array_slice` and
     `loop_int32`, the second by its budget poll, whose store to the
@@ -3187,10 +3183,16 @@ frame record.
     within the rounds' noise (Typescript 462.5 to 458.2 ms, Mandreel
     79.3 to 77.0, zlib 68.1 to 67.6, PdfJS 57.9 to 56.5, Gameboy 89.8
     to 90.6), no phase a tenth slower. A frame whose calls write records
-    keeps their slots whether or not a save slot was free.
-    Left: the calls' descriptions shared between calls, as the exits'
-    share their nodes, which the description's form (`abi.CallState`)
-    does not allow.
+    keeps their slots whether or not a save slot was free. Left: the
+    calls' descriptions shared between calls, as the exits' share their
+    nodes, which the description's form (`abi.CallState`) does not
+    allow. And the allocator's linear scan in a function of its own
+    (mir's `scan`), its state in the core rather than on allocate's
+    frame, which was past 8 KB: three of its stack slots 4,096 bytes
+    apart had aliased on Zen 5, the scan phase 21% to 55% longer in one
+    build and nothing in the next. The scan's frame is 3.3 KB on amd64
+    and 3.1 KB on arm64 (`TestScanFrame` holds it under 4 KB),
+    allocate's 5.5 KB; the code made is the same.
   A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;

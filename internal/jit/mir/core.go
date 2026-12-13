@@ -196,6 +196,8 @@ type core struct {
 	// spillAt is 1 plus spillBase, once the registers' homes are laid
 	// (layRegHomes), or 0.
 	spillAt int
+	// scanSt is what allocate's hints and its scan share (scanState).
+	scanSt scanState
 	// sc is the allocation's spill classes (newSpillClasses), made in
 	// place once a compile: at most one is live, which the core's next
 	// compile overwrites.
@@ -1769,6 +1771,894 @@ func (c *core) leaves(b, to, other *ssa.Block) bool {
 	return m[b.ID]&^m[to.ID]&m[other.ID] != 0
 }
 
+// scanState is what allocate's hints and its scan (scan) share: the phi
+// groups' tables -- gm, their members in pool, wnext, wait and waiting
+// (allocate's hints) -- and what the scan reads of the allocation so
+// far. It is the core's, so that the scan, a function of its own, keeps
+// its state off allocate's frame: allocate's frame is past 4 KB, and two
+// of its stack slots 4,096 bytes apart, one stored and the other loaded
+// soon after, are taken for one by the store's forwarding on Zen 5 and
+// wait for it -- which made the scan 21% to 55% longer in one build and
+// nothing in the next, with no change to its code (TestScanFrame).
+type scanState struct {
+	c     *core
+	gm    []gmember
+	pool  []uint64
+	wnext []int32
+	// wait is, by class and register, the head of the list of the groups
+	// that wait for it (1 plus a root, 0 for none), linked through wnext;
+	// waiting counts, by class and register, the groups on its wait list
+	// with members still to come.
+	wait, waiting [2][64]int32
+	rec           []useRec
+	phiOf         []*ssa.Value
+	inOrder       []bool
+	// The scan's input: the intervals of each class in order of start
+	// (ord, the general registers' first) and the roots of their groups
+	// (rootIn), the intervals by value ID (iv), how often the positions
+	// up to each run (run), the spill classes and the calls' saves.
+	ord       []*interval
+	rootIn    []int
+	n, floats int
+	nv        int
+	iv        []interval
+	run       []uint64
+	sclass    *spillClasses
+	saves     callSaves
+}
+
+// members is root r's members, in order of start.
+func (sc *scanState) members(r int) []uint64 { return sc.pool[sc.gm[r].off:][:sc.gm[r].n] }
+
+// find is the root of member i's group.
+func (sc *scanState) find(i int) int {
+	if g := sc.gm[i].group; g != 0 {
+		return int(g) - 1
+	}
+	return i
+}
+
+// root is the root of v's group, or -1 for a value of none.
+func (sc *scanState) root(v *ssa.Value) int {
+	if m := sc.rec[v.ID].mid; m != 0 {
+		return sc.find(int(m) - 1)
+	}
+	return -1
+}
+
+// phiAt is the block of a phi that is a member, or nil.
+func (sc *scanState) phiAt(v *ssa.Value) *ssa.Block {
+	if sc.rec[v.ID].mid != 0 {
+		return v.Block
+	}
+	return nil
+}
+
+// weight is how often an edge into b, from its i'th predecessor, runs
+// against the function's entry (allocate's weight).
+func (sc *scanState) weight(b *ssa.Block, i int) int {
+	masks := sc.c.loopMasks()
+	return edgeWeights[min(bits.OnesCount64(masks[b.ID]&masks[b.Preds[i].ID]), 3)]
+}
+
+// spoken reports whether reg is spoken for to a value of group self
+// (-1 for none), start s and end e, whose hint to it is the edge into
+// hb from its hi'th predecessor -- for hi -1, the one ha is the phi
+// hp's argument at, found only if a group asks -- or which has none
+// (hb nil): where a group waiting for it, but self, has a member to
+// come that begins in s..e, the first of its members to begin at s or
+// later.
+func (sc *scanState) spoken(k, reg, s, e, self int, hb *ssa.Block, hi int, hp, ha *ssa.Value) bool {
+	if hb == nil {
+		n := sc.waiting[k][reg]
+		if self >= 0 && sc.gm[self].end == int32(reg)+1 && sc.gm[self].room > 0 {
+			n--
+		}
+		return n > 0
+	}
+	hw := -1 // the hint's weight, once a group asks for it
+	prev := -1
+	for w := sc.wait[k][reg]; w != 0; {
+		sc.c.steps++
+		r := int(w) - 1
+		nx := sc.wnext[r]
+		if sc.gm[r].room == 0 {
+			if prev < 0 {
+				sc.wait[k][reg] = nx
+			} else {
+				sc.wnext[prev] = nx
+			}
+			w = nx
+			continue
+		}
+		if r != self && int(sc.gm[r].last) >= s && int(sc.gm[r].start) <= e {
+			if hw < 0 {
+				if hi < 0 {
+					hi = slices.Index(hp.Args, ha)
+				}
+				hw = sc.weight(hb, hi)
+			}
+			ms := sc.members(r)
+			if i, _ := slices.BinarySearch(ms, uint64(s)<<32); int(sc.gm[r].weight) > hw && i < len(ms) && int(ms[i]>>32) <= e {
+				return true
+			}
+		}
+		prev, w = r, nx
+	}
+	return false
+}
+
+// placed notes that a member of group r, of class k, was given
+// register reg, or -1 for none.
+func (sc *scanState) placed(k, reg, r int) {
+	if r < 0 {
+		return
+	}
+	if reg >= 0 && sc.gm[r].end == 0 && sc.gm[r].room > 1 && !sc.spoken(k, reg, int(sc.gm[r].start), int(sc.gm[r].last), r, nil, 0, nil, nil) {
+		sc.gm[r].end = int32(reg) + 1
+		sc.wnext[r], sc.wait[k][reg] = sc.wait[k][reg], int32(r)+1
+		sc.waiting[k][reg]++
+	}
+	if sc.gm[r].room--; sc.gm[r].room == 0 && sc.gm[r].end != 0 {
+		sc.waiting[k][sc.gm[r].end-1]--
+	}
+}
+
+// hinted is the register free holds that the value of interval it, of
+// class k and group r, is to share, or -1: its group's, else a phi's or
+// an argument's (above), not spoken for.
+func (sc *scanState) hinted(it *interval, k, r int, free []int) int {
+	if r >= 0 {
+		if g := sc.gm[r].end; g != 0 {
+			if i := slices.Index(free, int(g)-1); i >= 0 {
+				return i
+			}
+		}
+	}
+	v := it.v
+	want := func(x *ssa.Value, hb *ssa.Block, hi int) int {
+		if x == nil || !sc.c.hasLoc[x.ID] {
+			return -1
+		}
+		if l := sc.c.locAt(x); l.reg >= 0 && !sc.spoken(k, l.reg, it.start, it.end, r, hb, hi, x, v) {
+			if i := slices.Index(free, l.reg); i >= 0 {
+				return i
+			}
+		}
+		return -1
+	}
+	if v.Op == ssa.OpPhi {
+		for j, a := range v.Args {
+			if i := want(a, sc.phiAt(v), j); i >= 0 {
+				return i
+			}
+		}
+	}
+	if p := sc.phiOf[v.ID]; p != nil {
+		return want(p, sc.phiAt(p), -1)
+	}
+	return -1
+}
+
+// scan is allocate's linear scan of each class's intervals (scanState's
+// ord), in a function of its own, its state off allocate's frame
+// (scanState): it gives each interval a register or a spill slot and
+// reports how many spill slots it took.
+func (c *core) scan(sc *scanState) (int, error) {
+	iv, rec, run, gm, phiOf, inOrder := sc.iv, sc.rec, sc.run, sc.gm, sc.phiOf, sc.inOrder
+	ord, rootIn, n, floats, nv, sclass := sc.ord, sc.rootIn, sc.n, sc.floats, sc.nv, sc.sclass
+	masks := c.loopMasks()
+	c.used, c.usedList = [2]uint64{}, [2][]int{}
+	c.locs, c.hasLoc = c.locList(nv), c.bools(nv)
+	// Spill slots are reused as registers are: a spilled interval's slot is
+	// free once it ends. Spilling an active interval puts all of it in the
+	// slot, from its start, so a slot is taken only where its last
+	// occupant ended before the interval began. The two classes' passes use
+	// separate slots, since the second does not know when the first's
+	// spilled values die.
+	spills := 0
+	// cslot is, by a spill class's root's value ID, its slot, or -1.
+	cslot := c.ints(nv)
+	for i := range cslot {
+		cslot[i] = -1
+	}
+	saves := sc.saves
+	for k, float := range [2]bool{false, true} {
+		regs := c.gprs
+		if float {
+			regs = c.fprs
+		}
+		free := append(c.ints(len(regs))[:0], regs...)
+		// The free slots: a list by slot, in the order freed, fnext and
+		// fprev 1 plus the slot after and before it or 0, ftail 1 plus the
+		// last; and the slots kept for phi groups whose members are still
+		// to come (gslot, below), held, in a heap by the start of the
+		// group's next member (kept, below). fend is, by slot, the end of
+		// the interval that held it last; isFree whether it is in the
+		// list or held. A slot is free once at most: freed when its
+		// interval ends, taken to be used again. They have room for the
+		// context's own slots at first, or the slots the first class
+		// took, and grow, doubling, as the slots taken pass it: nothing
+		// bounds a function's slots, which its frame holds (spillDisp).
+		room := spillRoom
+		for room <= spills {
+			room *= 2
+		}
+		fl := c.ints(5 * room)
+		fnext, fprev, fend, gown, gap := fl[:room], fl[room:2*room], fl[2*room:3*room], fl[3*room:4*room], fl[4*room:]
+		// dedicated marks the spill classes' slots (cslot), which no other
+		// value takes.
+		fb := c.bools(3 * room)
+		isFree, held, dedicated := fb[:room], fb[room:2*room], fb[2*room:]
+		grow := func() {
+			n := 2 * len(fnext)
+			fl := c.ints(5 * n)
+			copy(fl, fnext)
+			copy(fl[n:], fprev)
+			copy(fl[2*n:], fend)
+			copy(fl[3*n:], gown)
+			copy(fl[4*n:], gap)
+			fnext, fprev, fend, gown, gap = fl[:n], fl[n:2*n], fl[2*n:3*n], fl[3*n:4*n], fl[4*n:]
+			b := c.bools(3 * n)
+			copy(b, isFree)
+			copy(b[n:], held)
+			copy(b[2*n:], dedicated)
+			isFree, held, dedicated = b[:n], b[n:2*n], b[2*n:]
+		}
+		ftail := 0
+		// gslot is, by a phi group's root, the spill slot its spilled
+		// members share, -1 for none; gown, by slot, 1 plus the root of
+		// the group it was last given to, or 0. The members' intervals
+		// meet none of each other's, so one slot holds each in turn, and
+		// an edge's move between two spilled members -- the phi and its
+		// argument -- is none (phiSchedule). A member's slot freed while
+		// the group has members to come is held for them until the
+		// group's last member ends (gends, a heap of each group's end,
+		// shifted 32 bits, and root), when it joins the list. Another
+		// value takes it only where no slot of the list may hold it, and
+		// only for an interval that ends before the group's next member
+		// begins, which gap holds by slot (lends): the group keeps it.
+		// The held slots are found by gap, the greatest first (kept, a
+		// heap of gaps shifted 32 bits and slots, an entry left behind
+		// when its slot is taken or its gap changes): where the greatest
+		// gap is too short, none is long enough. A member of another
+		// group takes none, as its own group is to keep the slot it
+		// takes. Given only a register's coalescing,
+		// a large function's spilled phis were each a slot of its own,
+		// and its edges copied them slot to slot -- Octane zlib's largest
+		// asm.js function, 2.4 of its 3 MB of code edge moves. Given to
+		// any other value where the first list had none, a group's slot
+		// was lost where most values spilled, and zlib's edges moved
+		// nearly as much as without the sharing; lent to members of
+		// other groups too, it went to groups that could not keep it,
+		// and they moved a sixth more than with none lent to them. Found
+		// by a walk of every held slot, each looked at against its
+		// group's members, the slots had taken Octane zlib's compiles
+		// ten times as long to allocate, 256 ms a run against 24.
+		gslot := c.ints(len(gm))
+		for i := range gslot {
+			gslot[i] = -1
+		}
+		gends := c.words(len(gm))[:0]
+		gpush := func(e uint64) {
+			gends = append(gends, e)
+			for i := len(gends) - 1; i > 0; {
+				up := (i - 1) / 2
+				if gends[i] >= gends[up] {
+					break
+				}
+				gends[i], gends[up] = gends[up], gends[i]
+				i = up
+			}
+		}
+		gpop := func() uint64 {
+			e := gends[0]
+			last := len(gends) - 1
+			gends[0] = gends[last]
+			gends = gends[:last]
+			for i := 0; ; {
+				m, l, r := i, 2*i+1, 2*i+2
+				if l < len(gends) && gends[l] < gends[m] {
+					m = l
+				}
+				if r < len(gends) && gends[r] < gends[m] {
+					m = r
+				}
+				if m == i {
+					break
+				}
+				gends[i], gends[m] = gends[m], gends[i]
+				i = m
+			}
+			return e
+		}
+		kept := c.words(len(gm))[:0]
+		kpush := func(e uint64) {
+			kept = append(kept, e)
+			for i := len(kept) - 1; i > 0; {
+				up := (i - 1) / 2
+				if kept[i] <= kept[up] {
+					break
+				}
+				kept[i], kept[up] = kept[up], kept[i]
+				i = up
+			}
+		}
+		kpop := func() {
+			last := len(kept) - 1
+			kept[0] = kept[last]
+			kept = kept[:last]
+			for i := 0; ; {
+				m, l, r := i, 2*i+1, 2*i+2
+				if l < len(kept) && kept[l] > kept[m] {
+					m = l
+				}
+				if r < len(kept) && kept[r] > kept[m] {
+					m = r
+				}
+				if m == i {
+					break
+				}
+				kept[i], kept[m] = kept[m], kept[i]
+				i = m
+			}
+		}
+		// freeSlot frees slot s, its last interval ended at end: held for
+		// its group till the start of the group's next member, next, or
+		// into the list for -1.
+		freeSlot := func(s, end, next int) {
+			fend[s], isFree[s], held[s] = end, true, next >= 0
+			if next >= 0 {
+				gap[s] = next
+				kpush(uint64(next)<<32 | uint64(s))
+				return
+			}
+			fprev[s], fnext[s] = ftail, 0
+			if ftail != 0 {
+				fnext[ftail-1] = s + 1
+			}
+			ftail = s + 1
+		}
+		takeSlot := func(s int) int {
+			isFree[s] = false
+			if held[s] {
+				// Its entry in kept is left behind.
+				held[s] = false
+				return s
+			}
+			p, n := fprev[s], fnext[s]
+			if p != 0 {
+				fnext[p-1] = n
+			}
+			if n != 0 {
+				fprev[n-1] = p
+			} else {
+				ftail = p
+			}
+			return s
+		}
+		// lends reports whether slot s, free, may hold an interval that
+		// ends at end: not if it is held for a group (gslot) whose next
+		// member begins by then, one the slot is to hold, spilled.
+		lends := func(s, end int) bool {
+			g := gown[s] - 1
+			return !held[s] || g < 0 || gslot[g] != s || end < gap[s]
+		}
+		// Neither list outgrows the intervals. The spilled intervals, in
+		// the order spilled, are found by when they end through a heap of
+		// their ends, each shifted 32 bits, and indexes (soonest, then
+		// first spilled, first); those that end before an interval starts
+		// free their slots in the order spilled. The active intervals'
+		// ends, registers and costs in a slot are beside them (aEnd, aReg,
+		// aCost), and budgets counts the budget loops' registers among
+		// them.
+		cls, roots := ord[:n-floats], rootIn[:n-floats]
+		if float {
+			cls, roots = ord[n-floats:], rootIn[n-floats:]
+		}
+		active, spilled := c.intervalRefs(len(cls))[:0], c.intervalRefs(len(cls))[:0]
+		aEnd, aReg, done := c.ints(len(cls))[:0], c.ints(len(cls))[:0], c.ints(len(cls))[:0]
+		aCost := c.ints(len(cls))[:0]
+		ends := c.words(len(cls))[:0]
+		budgets := 0
+		nf := c.f.NumValues()
+		// idleAcross is, for budget interval it, the active interval of
+		// least cost in a slot (aCost) that no value or control of its
+		// loop's blocks reads, or -1: a value the loop carries for its
+		// exits' states, which read its slot as well, and the code after
+		// it. What each loop reads (loopReads) is found once, in one walk,
+		// at the first ask.
+		var readBy []uint64
+		idleAcross := func(it *interval) int {
+			k := it.v.ID - nf
+			if float || k < 0 || k >= len(c.budgets) || k >= 64 || len(active) == 0 {
+				return -1
+			}
+			if readBy == nil {
+				readBy = c.loopReads(nf)
+			}
+			best := -1
+			for i, a := range active {
+				if a.v.ID >= nf || readBy[a.v.ID]&(1<<k) != 0 {
+					continue
+				}
+				if best < 0 || aCost[i] < aCost[best] || aCost[i] == aCost[best] && aEnd[i] > aEnd[best] {
+					best = i
+				}
+			}
+			return best
+		}
+		push := func(k int) {
+			ends = append(ends, uint64(spilled[k].end)<<32|uint64(k))
+			for i := len(ends) - 1; i > 0; {
+				up := (i - 1) / 2
+				if ends[i] >= ends[up] {
+					break
+				}
+				ends[i], ends[up] = ends[up], ends[i]
+				i = up
+			}
+		}
+		pop := func() int {
+			k := int(uint32(ends[0]))
+			last := len(ends) - 1
+			ends[0] = ends[last]
+			ends = ends[:last]
+			for i := 0; ; {
+				m, l, r := i, 2*i+1, 2*i+2
+				if l < len(ends) && ends[l] < ends[m] {
+					m = l
+				}
+				if r < len(ends) && ends[r] < ends[m] {
+					m = r
+				}
+				if m == i {
+					break
+				}
+				ends[i], ends[m] = ends[m], ends[i]
+				i = m
+			}
+			return k
+		}
+		// slot is the spill slot of v, spilled from from: its phi group's
+		// (gslot), else one that becomes the group's.
+		var slotOf func(from int, v *ssa.Value) (int, error)
+		slot := func(from int, v *ssa.Value) (int, error) {
+			if k := sclass.root(v); k >= 0 {
+				// Its spill class's (spillClasses): the class's own, made
+				// for it, which no other value takes.
+				if cslot[k] < 0 {
+					if spills == len(fnext) {
+						grow()
+					}
+					spills++
+					cslot[k] = spills - 1
+					dedicated[cslot[k]] = true
+				}
+				return cslot[k], nil
+			}
+			r := sc.root(v)
+			if r >= 0 && gslot[r] >= 0 {
+				if s := gslot[r]; isFree[s] && fend[s] < from {
+					return takeSlot(s), nil
+				}
+			}
+			s, err := slotOf(from, v)
+			if err == nil && r >= 0 {
+				gslot[r], gown[s] = s, r+1
+				gpush(uint64(gm[r].last)<<32 | uint64(r))
+			}
+			return s, err
+		}
+		slotOf = func(from int, v *ssa.Value) (int, error) {
+			// The slot of a phi or an argument of it v is to share, if
+			// free (hinted).
+			end := iv[v.ID].end
+			member := sc.root(v) >= 0
+			may := func(s int) bool {
+				if member {
+					// A member borrows no other group's: its own group
+					// is to keep the slot it takes.
+					return lends(s, math.MaxInt)
+				}
+				return lends(s, end)
+			}
+			related := func(x *ssa.Value) int {
+				if x == nil || !c.hasLoc[x.ID] {
+					return -1
+				}
+				if l := c.locAt(x); l.reg < 0 && l.spill >= 0 && isFree[l.spill] && fend[l.spill] < from && may(l.spill) {
+					return l.spill
+				}
+				return -1
+			}
+			s := related(phiOf[v.ID])
+			if v.Op == ssa.OpPhi {
+				for _, a := range v.Args {
+					if s < 0 {
+						s = related(a)
+					}
+				}
+			}
+			if s >= 0 {
+				return takeSlot(s), nil
+			}
+			for s := ftail; s != 0; s = fprev[s-1] {
+				c.steps++
+				if fend[s-1] < from {
+					return takeSlot(s - 1), nil
+				}
+			}
+			// A held slot, the one of the greatest gap, past the entries
+			// of slots taken, regapped, or whose group gave them up (into
+			// the list, where the walk above did not find them).
+			for !member && len(kept) > 0 {
+				c.steps++
+				e := kept[0]
+				s := int(uint32(e))
+				if !isFree[s] || !held[s] || gap[s] != int(e>>32) {
+					kpop()
+					continue
+				}
+				if g := gown[s] - 1; g < 0 || gslot[g] != s {
+					kpop()
+					fe := fend[s]
+					takeSlot(s)
+					freeSlot(s, fe, -1)
+					continue
+				}
+				if end < gap[s] && fend[s] < from {
+					kpop()
+					return takeSlot(s), nil
+				}
+				break
+			}
+			if spills == len(fnext) {
+				grow()
+			}
+			spills++
+			return spills - 1, nil
+		}
+		// inSlot is what x costs in a slot (useRec's cost), less, where a
+		// phi it is an argument of, or an argument of it, is in a slot x
+		// may share (slot's related), twice their edge's weight: the
+		// edge's move, counted in cost as a slot's load or store, is none
+		// if x shares the slot, and one if x stays in a register. What x
+		// may share ended before x began, its place settled, so inSlot is
+		// found once for each interval, as it begins. Spilling by cost
+		// alone, Octane zlib's code read and wrote slots at its edges 5%
+		// more often than spilling by ends had (counted in its code), and
+		// ran 1.6% slower; so, 7% less often.
+		inSlot := func(x *ssa.Value) int {
+			// spilled reports whether y is in a slot that x may share: y's
+			// interval ends before x's begins.
+			spilled := func(y *ssa.Value) bool {
+				if !c.hasLoc[y.ID] {
+					return false
+				}
+				l := c.locAt(y)
+				return l.reg < 0 && l.spill >= 0 && iv[y.ID].end < iv[x.ID].start
+			}
+			w := int(rec[x.ID].cost)
+			if x.Op == ssa.OpPhi && x.ID < nf {
+				for i, a := range x.Args {
+					if a != x && inOrder[x.Block.Preds[i].ID] && spilled(a) {
+						w -= 2 * sc.weight(x.Block, i)
+					}
+				}
+			} else if p := phiOf[x.ID]; p != nil && spilled(p) {
+				for i, a := range p.Args {
+					if a == x && inOrder[p.Block.Preds[i].ID] {
+						w -= 2 * sc.weight(p.Block, i)
+					}
+				}
+			}
+			return w
+		}
+		// splitCost is what splitting x at position at costs (below): its
+		// slot's store where it is made, weighed as its block; and whether
+		// it may be split there -- a value that is no phi, nor a call's
+		// result or a keep's, made in a register by its own operation,
+		// whose uses but frame states' are all in its block and before at
+		// (useRec's real and slotFar).
+		splitCost := func(x *ssa.Value, at int) (int, bool) {
+			r := &rec[x.ID]
+			if x.ID >= nf || x.Op == ssa.OpPhi || r.slot&(slotMade|slotFar) != 0 || int(r.real) >= at || c.isFused(x) {
+				return 0, false
+			}
+			switch x.Op {
+			case ssa.OpCall, ssa.OpMathCall, ssa.OpKeep, ssa.OpKept, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell:
+				return 0, false
+			}
+			return edgeWeights[min(bits.OnesCount64(masks[r.def-1]), 3)], true
+		}
+		// minEnd is at most the soonest an active interval ends: none
+		// ends before an interval that starts no later, and the active
+		// are looked at only once one may.
+		minEnd := math.MaxInt
+		saves.next = 0
+		for j, it := range cls {
+			if minEnd < it.start {
+				kept := 0
+				minEnd = math.MaxInt
+				c.steps += len(active)
+				for i, a := range active {
+					if e := aEnd[i]; e < it.start {
+						free = append(free, aReg[i])
+						if a.v.ID >= nf {
+							budgets--
+						}
+					} else {
+						active[kept], aEnd[kept], aReg[kept], aCost[kept] = a, e, aReg[i], aCost[i]
+						kept++
+						minEnd = min(minEnd, e)
+					}
+				}
+				active, aEnd, aReg, aCost = active[:kept], aEnd[:kept], aReg[:kept], aCost[:kept]
+			}
+			done = done[:0]
+			for len(ends) > 0 && int(ends[0]>>32) < it.start {
+				k := pop()
+				// In the order spilled: insertion, as few end at once.
+				done = append(done, k)
+				for i := len(done) - 1; i > 0 && done[i-1] > done[i]; i-- {
+					c.steps++
+					done[i-1], done[i] = done[i], done[i-1]
+				}
+			}
+			for _, k := range done {
+				a := spilled[k]
+				s := c.locs[a.v.ID].spill
+				if s < len(dedicated) && dedicated[s] {
+					// A spill class's, which its values keep.
+					continue
+				}
+				// A group's, held for its members to come: till the next
+				// to begin.
+				next := -1
+				if g := gown[s] - 1; g >= 0 && gslot[g] == s && int(gm[g].last) > a.end {
+					ms := sc.members(g)
+					if i, _ := slices.BinarySearch(ms, uint64(a.end)<<32|math.MaxUint32); i < len(ms) {
+						next = int(ms[i] >> 32)
+					}
+				}
+				freeSlot(s, a.end, next)
+			}
+			for len(gends) > 0 && int(gends[0]>>32) < it.start {
+				// The group ended: its slot, if still kept, is any value's.
+				g := int(uint32(gpop()))
+				if s := gslot[g]; s >= 0 && isFree[s] && held[s] && gown[s] == g+1 {
+					e := fend[s]
+					takeSlot(s)
+					freeSlot(s, e, -1)
+				}
+			}
+			r := roots[j]
+			if it.v.ID < nf && memOperand(it.v) {
+				// Only ever a memory operand: in its slot, with no register
+				// -- its phi's and its argument's the same, their spill
+				// class's, so that no edge moves it. Its accesses read it
+				// where it is, as cheaply as from a register, and the
+				// registers go to what is computed: given one, a heap's
+				// base and length had cost a small loop its budget's
+				// register, counted in memory at every back edge (asm_adler
+				// 12% slower than with the heap read from its cell at each
+				// access).
+				s, err := slot(it.start, it.v)
+				if err != nil {
+					return 0, err
+				}
+				c.setLoc(it.v, loc{reg: -1, spill: s})
+				sc.placed(k, -1, r)
+				spilled = append(spilled, it)
+				push(len(spilled) - 1)
+				continue
+			}
+			if takesOperand(it.v) {
+				// An operand whose interval ends here gives its register
+				// to the result: the operation reads its operands before
+				// it writes it (takesOperand). An int32 phi's sum had
+				// needed a register of its own, beside the phi's, which
+				// its back edge moved it into.
+				kept := 0
+				c.steps += len(active)
+				for i, a := range active {
+					if aEnd[i] == it.start && a.v.ID < nf && reads(it.v, a.v) {
+						free = append(free, aReg[i])
+						continue
+					}
+					active[kept], aEnd[kept], aReg[kept], aCost[kept] = a, aEnd[i], aReg[i], aCost[i]
+					kept++
+				}
+				active, aEnd, aReg, aCost = active[:kept], aEnd[:kept], aReg[:kept], aCost[:kept]
+			}
+			// itSlot is inSlot(it.v) once found, -1 before.
+			itSlot, spill := -1, false
+			if len(free) > 0 && it.v.ID < nf {
+				if w := saves.across(it); w != 0 {
+					itSlot = inSlot(it.v)
+					spill = int64(itSlot) < w
+				}
+			}
+			if spill {
+				// A free register costs more than a slot where the calls
+				// the interval lives across save and restore it, each
+				// turn of their loop, more often than its uses and its
+				// definition would read and write the slot: a value read
+				// before a loop and after it, held through the loop's
+				// calls, had been stored and loaded back at each, as a
+				// parameter's load in int_to_string_uncached, which
+				// spilled whole costs nothing in its own slot
+				// (homeParams). Spilled whole, as an interval live across
+				// a call is spilled there where every register is the
+				// call's, and reloaded where it is next read.
+				s, err := slot(it.start, it.v)
+				if err != nil {
+					return 0, err
+				}
+				c.setLoc(it.v, loc{reg: -1, spill: s})
+				sc.placed(k, -1, r)
+				spilled = append(spilled, it)
+				push(len(spilled) - 1)
+				continue
+			}
+			if len(free) > 0 {
+				i := sc.hinted(it, k, r, free)
+				if i < 0 {
+					// The last freed, but one spoken for (spoken, for a
+					// value with no hint): waited for by a group but its
+					// own, whose register it is.
+					i = len(free) - 1
+					for j := len(free) - 1; j >= 0; j-- {
+						reg := free[j]
+						n := sc.waiting[k][reg]
+						if r >= 0 && gm[r].end == int32(reg)+1 && gm[r].room > 0 {
+							n--
+						}
+						if n <= 0 {
+							i = j
+							break
+						}
+					}
+				}
+				reg := free[i]
+				c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: -1}, true
+				c.used[k] |= 1 << reg
+				sc.placed(k, reg, r)
+				active, aEnd, aReg = append(active, it), append(aEnd, it.end), append(aReg, reg)
+				if itSlot < 0 {
+					itSlot = inSlot(it.v)
+				}
+				aCost = append(aCost, itSlot)
+				if it.v.ID >= nf {
+					budgets++
+				}
+				free = append(free[:i], free[i+1:]...)
+				minEnd = min(minEnd, it.end)
+				continue
+			}
+			// Spill the interval whose slot costs least for the register it
+			// gives up -- but a budget loop's register first, whose loop
+			// then counts in memory: the register costs no value of the
+			// loop a spill. What an interval costs in a slot is its uses'
+			// and definition's weight (useRec's cost, inSlot), what it
+			// gives up is the rest of it, from here to its end, each
+			// position weighed as its block (run); the one of least cost
+			// for what it frees is spilled, and of those alike, the one
+			// ending last, as LLVM's linear scan weighed intervals, by their
+			// uses' frequency over their length. Spilling whichever ended
+			// last, as a linear scan of ends alone does, a value read every
+			// turn of an inner loop had gone to a slot, stored and loaded
+			// back each turn, beside values only exits and the code after
+			// the loop read: in AWFY List's tail, with isShorterThan's loop
+			// inlined, the second property read's cell address, which
+			// ended at the loop's back edge with the caller's values that
+			// only the loop's exits read, and lost the tie.
+			//
+			// An active interval whose uses but frame states' are all
+			// behind -- each in its own block, no call between that saves
+			// the registers -- is split rather than spilled, as a linear
+			// scan that splits an interval at a use (Wimmer's) or gives it
+			// a second chance does: it keeps its register from its
+			// definition to its last such use, and its slot, written as it
+			// is made, holds it for the frame states, which alone read it
+			// after (exitView). It costs the slot's store, not its uses'
+			// loads. Spilled whole, a value made in a loop's turn, read by
+			// the next instruction and then by the turn's frame states
+			// alone, long and cheap, had been stored and loaded straight
+			// back each turn: in a BigInt's hash (microbench's
+			// bigint64_fnv1a), the loop's read of the BigInt global.
+			victim, split := it, false
+			vi := -1
+			// The ratios are compared as products, in floating point, which
+			// no function's weights overflow, each rounded (not fused).
+			itCost := inSlot(it.v)
+			vc, vr := float64(itCost), float64(run[it.end+1]-run[it.start])
+			for i, e := range aEnd {
+				ac, ar := float64(aCost[i]), float64(run[e+1]-run[it.start])
+				// Split or spilled, whichever costs less: spilled, a phi's
+				// argument may share its phi's slot (inSlot).
+				w, sp := splitCost(active[i].v, it.start)
+				if sp = sp && w < aCost[i]; sp {
+					ac = float64(w)
+				}
+				// Of those alike, a split first, whose register goes with
+				// nothing loaded back -- no use but frame states' is
+				// ahead of it -- then the one ending last: ending last,
+				// a value the turn still read twice had been spilled
+				// whole beside one only frame states read, at the same
+				// cost for the length each gave up (a BigInt's
+				// xorshift, register code's, its number unboxed).
+				if d := float64(ac*vr) - float64(vc*ar); d < 0 || d == 0 && (sp && !split || sp == split && e > victim.end) {
+					victim, vi, vc, vr, split = active[i], i, ac, ar, sp
+				}
+			}
+			if it.v.ID >= nf {
+				victim, vi, split = it, -1, false
+			}
+			if budgets > 0 {
+				c.steps += len(active)
+				for i, a := range active {
+					if a.v.ID >= nf {
+						victim, vi, split = a, i, false
+					}
+				}
+			}
+			if victim.v.ID >= nf {
+				// A budget loop's register to give up -- none free as the
+				// loop begins, or one its body wants: a value live across
+				// the loop that none of its code reads -- read before it
+				// and after, its frame states alone in it -- gives up its
+				// register instead, which costs the loop's turns nothing,
+				// where counting in memory costs each a load and a store
+				// (counterChain). A loop whose counter is an int32 had lost
+				// its budget's register so, the caller's returned value and
+				// a cell's value read before it in two registers the loop
+				// never touched.
+				if i := idleAcross(victim); i >= 0 {
+					victim, vi, split = active[i], i, false
+				}
+			}
+			budget := victim.v.ID >= nf
+			s := -1
+			if !budget {
+				// A budget's register given up takes no spill slot, which
+				// another value's phi or argument may be hinted to.
+				var err error
+				if s, err = slot(victim.start, victim.v); err != nil {
+					return 0, err
+				}
+			}
+			reg := -1
+			if victim == it {
+				c.setLoc(it.v, loc{reg: -1, spill: s})
+			} else {
+				reg = c.locAt(victim.v).reg
+				c.setLoc(it.v, loc{reg: reg, spill: -1})
+				if split {
+					c.setLoc(victim.v, loc{reg: reg, spill: s})
+				} else {
+					c.setLoc(victim.v, loc{reg: -1, spill: s})
+				}
+				active[vi], aEnd[vi], aCost[vi] = it, it.end, itCost
+				if budget {
+					budgets--
+				}
+				if it.v.ID >= nf {
+					budgets++
+				}
+				minEnd = min(minEnd, it.end)
+			}
+			sc.placed(k, reg, r)
+			if !budget {
+				spilled = append(spilled, victim)
+				push(len(spilled) - 1)
+			}
+		}
+	}
+	return spills, nil
+}
+
 // edgeWeights are allocate's weights of an edge by the loops holding both
 // its ends: 16 to the power of them, up to three.
 var edgeWeights = [4]int{1, 16, 256, 4096}
@@ -2589,34 +3479,18 @@ func (c *core) allocate() error {
 	pairs = kept
 	nm := len(mem)
 	gm = gm[:nm]
-	// members is root r's members, in order of start.
-	members := func(r int) []uint64 { return pool[gm[r].off:][:gm[r].n] }
-	find := func(i int) int {
-		if g := gm[i].group; g != 0 {
-			return int(g) - 1
-		}
-		return i
-	}
-	// root is the root of v's group, or -1 for a value of none.
-	root := func(v *ssa.Value) int {
-		if m := rec[v.ID].mid; m != 0 {
-			return find(int(m) - 1)
-		}
-		return -1
-	}
-	// phiAt is the block of a phi that is a member, or nil.
-	phiAt := func(v *ssa.Value) *ssa.Block {
-		if rec[v.ID].mid != 0 {
-			return v.Block
-		}
-		return nil
-	}
+	// The groups' tables and what the hints and the scan read of them,
+	// in the core (scanState), with the methods that read them: the scan,
+	// a function of its own (scan), keeps its state off this function's
+	// frame, which is past 4 KB (TestScanFrame).
+	sc := &c.scanSt
+	*sc = scanState{c: c, gm: gm, pool: pool, rec: rec, phiOf: phiOf, inOrder: inOrder}
 	// overlap reports whether a member of group rb meets one of group ra:
 	// for each of rb's, the last of ra's to begin no later than it ends,
 	// which ends latest of those, ending no sooner than it begins.
 	overlap := func(ra, rb int) bool {
-		in := members(ra)
-		for _, w := range members(rb) {
+		in := sc.members(ra)
+		for _, w := range sc.members(rb) {
 			s, e := w>>32, uint64(gm[uint32(w)].end)
 			i, _ := slices.BinarySearch(in, e<<32|math.MaxUint32)
 			if i > 0 && uint64(gm[uint32(in[i-1])].end) >= s {
@@ -2632,7 +3506,7 @@ func (c *core) allocate() error {
 	// The smaller group's members join the larger's, each pointed at its
 	// new root, the two arrays merged in order of start, from their ends.
 	for p := 0; p < len(pairs); p += 2 {
-		rx, ry := find(int(pairs[p])), find(int(pairs[p+1]))
+		rx, ry := sc.find(int(pairs[p])), sc.find(int(pairs[p+1]))
 		if rx == ry {
 			continue
 		}
@@ -2642,19 +3516,19 @@ func (c *core) allocate() error {
 		if gm[rx].start <= gm[ry].last && gm[ry].start <= gm[rx].last && (int(gm[rx].n)*int(gm[ry].n) > 4096 || overlap(rx, ry)) {
 			continue
 		}
-		from := members(ry)
+		from := sc.members(ry)
 		for _, w := range from {
 			gm[uint32(w)].group = int32(rx) + 1
 		}
 		na, nb := int(gm[rx].n), len(from)
 		if na+nb > int(gm[rx].room) {
-			// Room twice what it now holds, at the pool's end.
-			at := len(pool)
-			pool = append(pool, make([]uint64, 2*(na+nb))...)
-			copy(pool[at:], members(rx))
+			// Room twice what it now holds, at the sc.pool's end.
+			at := len(sc.pool)
+			sc.pool = append(sc.pool, make([]uint64, 2*(na+nb))...)
+			copy(sc.pool[at:], sc.members(rx))
 			gm[rx].off, gm[rx].room = int32(at), int32(2*(na+nb))
 		}
-		to := pool[gm[rx].off:][:na+nb]
+		to := sc.pool[gm[rx].off:][:na+nb]
 		for i, j, k := na-1, nb-1, na+nb-1; j >= 0; k-- {
 			if i >= 0 && to[i] > from[j] {
 				to[k], i = to[i], i-1
@@ -2665,20 +3539,20 @@ func (c *core) allocate() error {
 		gm[rx].n = int32(na + nb)
 		gm[rx].start, gm[rx].last = min(gm[rx].start, gm[ry].start), max(gm[rx].last, gm[ry].last)
 	}
-	c.keepGroupPool(pool)
+	c.keepGroupPool(sc.pool)
 	// A group's register is waited for while members of it are still to
-	// come; wait is, by class and register, a list of the groups that
-	// wait for it, linked through wnext (1 plus the next root, 0 at the
+	// come; sc.wait is, by class and register, a list of the groups that
+	// sc.wait for it, linked through sc.wnext (1 plus the next root, 0 at the
 	// end; heads 1 plus a root), those done unlinked as they are met. A
 	// register is spoken for (spoken), to a value of start s and end e,
 	// where another group waits for it: the first member of a group does
-	// not take it for the group (two groups waiting for one register, the
+	// not take it for the group (two groups sc.waiting for one register, the
 	// second to come had found it taken and gone through moves at every
 	// edge: array_for_of's iterator, round its loop, two), nor does a
 	// value with no hint where it is free. A value's hint passes over it
 	// only where the group's member that would find it taken, still to
 	// come, begins in s..e, and the group's edges weigh more than the
-	// hint's (gw, weight): a hint given up for any group waiting -- or any
+	// hint's (gw, weight): a hint given up for any group sc.waiting -- or any
 	// whose member would find the register taken -- had broken the hints'
 	// chains through a large function's loops (Mandreel's sortMinDown, a
 	// dozen moves a turn), while a value whose hint was an entry's edge
@@ -2688,115 +3562,16 @@ func (c *core) allocate() error {
 	// gw is, by root, its heaviest member's weight. The unions done, these
 	// take the tables only they used: gcap's, me's and mem's room, and mw,
 	// which becomes gw in place.
-	wnext := mem[:nm]
+	sc.wnext = mem[:nm]
 	for i := range gm {
-		r := find(i)
+		r := sc.find(i)
 		gm[r].weight = max(gm[r].weight, gm[i].weight)
 		gm[i].room, gm[i].end = 0, 0
 		if r == i {
 			gm[i].room = gm[i].n
 		}
 	}
-	clear(wnext)
-	// waiting counts, by class and register, the groups on its wait list
-	// with members still to come.
-	var wait, waiting [2][64]int32
-	// spoken reports whether reg is spoken for to a value of group self
-	// (-1 for none), start s and end e, whose hint to it is the edge into
-	// hb from its hi'th predecessor -- for hi -1, the one ha is the phi
-	// hp's argument at, found only if a group asks -- or which has none
-	// (hb nil): where a group waiting for it, but self, has a member to
-	// come that begins in s..e, the first of its members to begin at s or
-	// later.
-	spoken := func(k, reg, s, e, self int, hb *ssa.Block, hi int, hp, ha *ssa.Value) bool {
-		if hb == nil {
-			n := waiting[k][reg]
-			if self >= 0 && gm[self].end == int32(reg)+1 && gm[self].room > 0 {
-				n--
-			}
-			return n > 0
-		}
-		hw := -1 // the hint's weight, once a group asks for it
-		prev := -1
-		for w := wait[k][reg]; w != 0; {
-			c.steps++
-			r := int(w) - 1
-			nx := wnext[r]
-			if gm[r].room == 0 {
-				if prev < 0 {
-					wait[k][reg] = nx
-				} else {
-					wnext[prev] = nx
-				}
-				w = nx
-				continue
-			}
-			if r != self && int(gm[r].last) >= s && int(gm[r].start) <= e {
-				if hw < 0 {
-					if hi < 0 {
-						hi = slices.Index(hp.Args, ha)
-					}
-					hw = weight(hb, hi)
-				}
-				ms := members(r)
-				if i, _ := slices.BinarySearch(ms, uint64(s)<<32); int(gm[r].weight) > hw && i < len(ms) && int(ms[i]>>32) <= e {
-					return true
-				}
-			}
-			prev, w = r, nx
-		}
-		return false
-	}
-	// placed notes that a member of group r, of class k, was given
-	// register reg, or -1 for none.
-	placed := func(k, reg, r int) {
-		if r < 0 {
-			return
-		}
-		if reg >= 0 && gm[r].end == 0 && gm[r].room > 1 && !spoken(k, reg, int(gm[r].start), int(gm[r].last), r, nil, 0, nil, nil) {
-			gm[r].end = int32(reg) + 1
-			wnext[r], wait[k][reg] = wait[k][reg], int32(r)+1
-			waiting[k][reg]++
-		}
-		if gm[r].room--; gm[r].room == 0 && gm[r].end != 0 {
-			waiting[k][gm[r].end-1]--
-		}
-	}
-	// hinted is the register free holds that the value of interval it, of
-	// class k and group r, is to share, or -1: its group's, else a phi's or
-	// an argument's (above), not spoken for.
-	hinted := func(it *interval, k, r int, free []int) int {
-		if r >= 0 {
-			if g := gm[r].end; g != 0 {
-				if i := slices.Index(free, int(g)-1); i >= 0 {
-					return i
-				}
-			}
-		}
-		v := it.v
-		want := func(x *ssa.Value, hb *ssa.Block, hi int) int {
-			if x == nil || !c.hasLoc[x.ID] {
-				return -1
-			}
-			if l := c.locAt(x); l.reg >= 0 && !spoken(k, l.reg, it.start, it.end, r, hb, hi, x, v) {
-				if i := slices.Index(free, l.reg); i >= 0 {
-					return i
-				}
-			}
-			return -1
-		}
-		if v.Op == ssa.OpPhi {
-			for j, a := range v.Args {
-				if i := want(a, phiAt(v), j); i >= 0 {
-					return i
-				}
-			}
-		}
-		if p := phiOf[v.ID]; p != nil {
-			return want(p, phiAt(p), -1)
-		}
-		return -1
-	}
+	clear(sc.wnext)
 	// The intervals of each class, in order, for its pass -- the general
 	// registers' from ord's start, the floating-point registers' from ints
 	// on -- and, by place in ord, the root of each's group (rootIn).
@@ -2805,720 +3580,18 @@ func (c *core) allocate() error {
 	for _, it := range all {
 		// all is in order of start.
 		k := b2i(isFloat(it.v))
-		ord[at[k]], rootIn[at[k]] = it, root(it.v)
+		ord[at[k]], rootIn[at[k]] = it, sc.root(it.v)
 		at[k]++
 	}
 	c.lap(PhaseHints)
-	c.used, c.usedList = [2]uint64{}, [2][]int{}
-	c.locs, c.hasLoc = c.locList(nv), c.bools(nv)
-	// Spill slots are reused as registers are: a spilled interval's slot is
-	// free once it ends. Spilling an active interval puts all of it in the
-	// slot, from its start, so a slot is taken only where its last
-	// occupant ended before the interval began. The two classes' passes use
-	// separate slots, since the second does not know when the first's
-	// spilled values die.
-	spills := 0
-	// cslot is, by a spill class's root's value ID, its slot, or -1.
-	cslot := c.ints(nv)
-	for i := range cslot {
-		cslot[i] = -1
-	}
+	sc.ord, sc.rootIn, sc.n, sc.floats, sc.nv, sc.iv, sc.run, sc.sclass = ord, rootIn, n, floats, nv, iv, run, sclass
 	// What the calls cost an interval in a register (callSaves), kept
-	// out of this function's body: a body past the compiler's size for
-	// a large function has no call of more than a few nodes inlined.
-	saves := c.callSavesOf(kv, pos, run)
-	for k, float := range [2]bool{false, true} {
-		regs := c.gprs
-		if float {
-			regs = c.fprs
-		}
-		free := append(c.ints(len(regs))[:0], regs...)
-		// The free slots: a list by slot, in the order freed, fnext and
-		// fprev 1 plus the slot after and before it or 0, ftail 1 plus the
-		// last; and the slots kept for phi groups whose members are still
-		// to come (gslot, below), held, in a heap by the start of the
-		// group's next member (kept, below). fend is, by slot, the end of
-		// the interval that held it last; isFree whether it is in the
-		// list or held. A slot is free once at most: freed when its
-		// interval ends, taken to be used again. They have room for the
-		// context's own slots at first, or the slots the first class
-		// took, and grow, doubling, as the slots taken pass it: nothing
-		// bounds a function's slots, which its frame holds (spillDisp).
-		room := spillRoom
-		for room <= spills {
-			room *= 2
-		}
-		fl := c.ints(5 * room)
-		fnext, fprev, fend, gown, gap := fl[:room], fl[room:2*room], fl[2*room:3*room], fl[3*room:4*room], fl[4*room:]
-		// dedicated marks the spill classes' slots (cslot), which no other
-		// value takes.
-		fb := c.bools(3 * room)
-		isFree, held, dedicated := fb[:room], fb[room:2*room], fb[2*room:]
-		grow := func() {
-			n := 2 * len(fnext)
-			fl := c.ints(5 * n)
-			copy(fl, fnext)
-			copy(fl[n:], fprev)
-			copy(fl[2*n:], fend)
-			copy(fl[3*n:], gown)
-			copy(fl[4*n:], gap)
-			fnext, fprev, fend, gown, gap = fl[:n], fl[n:2*n], fl[2*n:3*n], fl[3*n:4*n], fl[4*n:]
-			b := c.bools(3 * n)
-			copy(b, isFree)
-			copy(b[n:], held)
-			copy(b[2*n:], dedicated)
-			isFree, held, dedicated = b[:n], b[n:2*n], b[2*n:]
-		}
-		ftail := 0
-		// gslot is, by a phi group's root, the spill slot its spilled
-		// members share, -1 for none; gown, by slot, 1 plus the root of
-		// the group it was last given to, or 0. The members' intervals
-		// meet none of each other's, so one slot holds each in turn, and
-		// an edge's move between two spilled members -- the phi and its
-		// argument -- is none (phiSchedule). A member's slot freed while
-		// the group has members to come is held for them until the
-		// group's last member ends (gends, a heap of each group's end,
-		// shifted 32 bits, and root), when it joins the list. Another
-		// value takes it only where no slot of the list may hold it, and
-		// only for an interval that ends before the group's next member
-		// begins, which gap holds by slot (lends): the group keeps it.
-		// The held slots are found by gap, the greatest first (kept, a
-		// heap of gaps shifted 32 bits and slots, an entry left behind
-		// when its slot is taken or its gap changes): where the greatest
-		// gap is too short, none is long enough. A member of another
-		// group takes none, as its own group is to keep the slot it
-		// takes. Given only a register's coalescing,
-		// a large function's spilled phis were each a slot of its own,
-		// and its edges copied them slot to slot -- Octane zlib's largest
-		// asm.js function, 2.4 of its 3 MB of code edge moves. Given to
-		// any other value where the first list had none, a group's slot
-		// was lost where most values spilled, and zlib's edges moved
-		// nearly as much as without the sharing; lent to members of
-		// other groups too, it went to groups that could not keep it,
-		// and they moved a sixth more than with none lent to them. Found
-		// by a walk of every held slot, each looked at against its
-		// group's members, the slots had taken Octane zlib's compiles
-		// ten times as long to allocate, 256 ms a run against 24.
-		gslot := c.ints(len(gm))
-		for i := range gslot {
-			gslot[i] = -1
-		}
-		gends := c.words(len(gm))[:0]
-		gpush := func(e uint64) {
-			gends = append(gends, e)
-			for i := len(gends) - 1; i > 0; {
-				up := (i - 1) / 2
-				if gends[i] >= gends[up] {
-					break
-				}
-				gends[i], gends[up] = gends[up], gends[i]
-				i = up
-			}
-		}
-		gpop := func() uint64 {
-			e := gends[0]
-			last := len(gends) - 1
-			gends[0] = gends[last]
-			gends = gends[:last]
-			for i := 0; ; {
-				m, l, r := i, 2*i+1, 2*i+2
-				if l < len(gends) && gends[l] < gends[m] {
-					m = l
-				}
-				if r < len(gends) && gends[r] < gends[m] {
-					m = r
-				}
-				if m == i {
-					break
-				}
-				gends[i], gends[m] = gends[m], gends[i]
-				i = m
-			}
-			return e
-		}
-		kept := c.words(len(gm))[:0]
-		kpush := func(e uint64) {
-			kept = append(kept, e)
-			for i := len(kept) - 1; i > 0; {
-				up := (i - 1) / 2
-				if kept[i] <= kept[up] {
-					break
-				}
-				kept[i], kept[up] = kept[up], kept[i]
-				i = up
-			}
-		}
-		kpop := func() {
-			last := len(kept) - 1
-			kept[0] = kept[last]
-			kept = kept[:last]
-			for i := 0; ; {
-				m, l, r := i, 2*i+1, 2*i+2
-				if l < len(kept) && kept[l] > kept[m] {
-					m = l
-				}
-				if r < len(kept) && kept[r] > kept[m] {
-					m = r
-				}
-				if m == i {
-					break
-				}
-				kept[i], kept[m] = kept[m], kept[i]
-				i = m
-			}
-		}
-		// freeSlot frees slot s, its last interval ended at end: held for
-		// its group till the start of the group's next member, next, or
-		// into the list for -1.
-		freeSlot := func(s, end, next int) {
-			fend[s], isFree[s], held[s] = end, true, next >= 0
-			if next >= 0 {
-				gap[s] = next
-				kpush(uint64(next)<<32 | uint64(s))
-				return
-			}
-			fprev[s], fnext[s] = ftail, 0
-			if ftail != 0 {
-				fnext[ftail-1] = s + 1
-			}
-			ftail = s + 1
-		}
-		takeSlot := func(s int) int {
-			isFree[s] = false
-			if held[s] {
-				// Its entry in kept is left behind.
-				held[s] = false
-				return s
-			}
-			p, n := fprev[s], fnext[s]
-			if p != 0 {
-				fnext[p-1] = n
-			}
-			if n != 0 {
-				fprev[n-1] = p
-			} else {
-				ftail = p
-			}
-			return s
-		}
-		// lends reports whether slot s, free, may hold an interval that
-		// ends at end: not if it is held for a group (gslot) whose next
-		// member begins by then, one the slot is to hold, spilled.
-		lends := func(s, end int) bool {
-			g := gown[s] - 1
-			return !held[s] || g < 0 || gslot[g] != s || end < gap[s]
-		}
-		// Neither list outgrows the intervals. The spilled intervals, in
-		// the order spilled, are found by when they end through a heap of
-		// their ends, each shifted 32 bits, and indexes (soonest, then
-		// first spilled, first); those that end before an interval starts
-		// free their slots in the order spilled. The active intervals'
-		// ends, registers and costs in a slot are beside them (aEnd, aReg,
-		// aCost), and budgets counts the budget loops' registers among
-		// them.
-		cls, roots := ord[:n-floats], rootIn[:n-floats]
-		if float {
-			cls, roots = ord[n-floats:], rootIn[n-floats:]
-		}
-		active, spilled := c.intervalRefs(len(cls))[:0], c.intervalRefs(len(cls))[:0]
-		aEnd, aReg, done := c.ints(len(cls))[:0], c.ints(len(cls))[:0], c.ints(len(cls))[:0]
-		aCost := c.ints(len(cls))[:0]
-		ends := c.words(len(cls))[:0]
-		budgets := 0
-		nf := c.f.NumValues()
-		// idleAcross is, for budget interval it, the active interval of
-		// least cost in a slot (aCost) that no value or control of its
-		// loop's blocks reads, or -1: a value the loop carries for its
-		// exits' states, which read its slot as well, and the code after
-		// it. What each loop reads (loopReads) is found once, in one walk,
-		// at the first ask.
-		var readBy []uint64
-		idleAcross := func(it *interval) int {
-			k := it.v.ID - nf
-			if float || k < 0 || k >= len(c.budgets) || k >= 64 || len(active) == 0 {
-				return -1
-			}
-			if readBy == nil {
-				readBy = c.loopReads(nf)
-			}
-			best := -1
-			for i, a := range active {
-				if a.v.ID >= nf || readBy[a.v.ID]&(1<<k) != 0 {
-					continue
-				}
-				if best < 0 || aCost[i] < aCost[best] || aCost[i] == aCost[best] && aEnd[i] > aEnd[best] {
-					best = i
-				}
-			}
-			return best
-		}
-		push := func(k int) {
-			ends = append(ends, uint64(spilled[k].end)<<32|uint64(k))
-			for i := len(ends) - 1; i > 0; {
-				up := (i - 1) / 2
-				if ends[i] >= ends[up] {
-					break
-				}
-				ends[i], ends[up] = ends[up], ends[i]
-				i = up
-			}
-		}
-		pop := func() int {
-			k := int(uint32(ends[0]))
-			last := len(ends) - 1
-			ends[0] = ends[last]
-			ends = ends[:last]
-			for i := 0; ; {
-				m, l, r := i, 2*i+1, 2*i+2
-				if l < len(ends) && ends[l] < ends[m] {
-					m = l
-				}
-				if r < len(ends) && ends[r] < ends[m] {
-					m = r
-				}
-				if m == i {
-					break
-				}
-				ends[i], ends[m] = ends[m], ends[i]
-				i = m
-			}
-			return k
-		}
-		// slot is the spill slot of v, spilled from from: its phi group's
-		// (gslot), else one that becomes the group's.
-		var slotOf func(from int, v *ssa.Value) (int, error)
-		slot := func(from int, v *ssa.Value) (int, error) {
-			if k := sclass.root(v); k >= 0 {
-				// Its spill class's (spillClasses): the class's own, made
-				// for it, which no other value takes.
-				if cslot[k] < 0 {
-					if spills == len(fnext) {
-						grow()
-					}
-					spills++
-					cslot[k] = spills - 1
-					dedicated[cslot[k]] = true
-				}
-				return cslot[k], nil
-			}
-			r := root(v)
-			if r >= 0 && gslot[r] >= 0 {
-				if s := gslot[r]; isFree[s] && fend[s] < from {
-					return takeSlot(s), nil
-				}
-			}
-			s, err := slotOf(from, v)
-			if err == nil && r >= 0 {
-				gslot[r], gown[s] = s, r+1
-				gpush(uint64(gm[r].last)<<32 | uint64(r))
-			}
-			return s, err
-		}
-		slotOf = func(from int, v *ssa.Value) (int, error) {
-			// The slot of a phi or an argument of it v is to share, if
-			// free (hinted).
-			end := iv[v.ID].end
-			member := root(v) >= 0
-			may := func(s int) bool {
-				if member {
-					// A member borrows no other group's: its own group
-					// is to keep the slot it takes.
-					return lends(s, math.MaxInt)
-				}
-				return lends(s, end)
-			}
-			related := func(x *ssa.Value) int {
-				if x == nil || !c.hasLoc[x.ID] {
-					return -1
-				}
-				if l := c.locAt(x); l.reg < 0 && l.spill >= 0 && isFree[l.spill] && fend[l.spill] < from && may(l.spill) {
-					return l.spill
-				}
-				return -1
-			}
-			s := related(phiOf[v.ID])
-			if v.Op == ssa.OpPhi {
-				for _, a := range v.Args {
-					if s < 0 {
-						s = related(a)
-					}
-				}
-			}
-			if s >= 0 {
-				return takeSlot(s), nil
-			}
-			for s := ftail; s != 0; s = fprev[s-1] {
-				c.steps++
-				if fend[s-1] < from {
-					return takeSlot(s - 1), nil
-				}
-			}
-			// A held slot, the one of the greatest gap, past the entries
-			// of slots taken, regapped, or whose group gave them up (into
-			// the list, where the walk above did not find them).
-			for !member && len(kept) > 0 {
-				c.steps++
-				e := kept[0]
-				s := int(uint32(e))
-				if !isFree[s] || !held[s] || gap[s] != int(e>>32) {
-					kpop()
-					continue
-				}
-				if g := gown[s] - 1; g < 0 || gslot[g] != s {
-					kpop()
-					fe := fend[s]
-					takeSlot(s)
-					freeSlot(s, fe, -1)
-					continue
-				}
-				if end < gap[s] && fend[s] < from {
-					kpop()
-					return takeSlot(s), nil
-				}
-				break
-			}
-			if spills == len(fnext) {
-				grow()
-			}
-			spills++
-			return spills - 1, nil
-		}
-		// inSlot is what x costs in a slot (useRec's cost), less, where a
-		// phi it is an argument of, or an argument of it, is in a slot x
-		// may share (slot's related), twice their edge's weight: the
-		// edge's move, counted in cost as a slot's load or store, is none
-		// if x shares the slot, and one if x stays in a register. What x
-		// may share ended before x began, its place settled, so inSlot is
-		// found once for each interval, as it begins. Spilling by cost
-		// alone, Octane zlib's code read and wrote slots at its edges 5%
-		// more often than spilling by ends had (counted in its code), and
-		// ran 1.6% slower; so, 7% less often.
-		inSlot := func(x *ssa.Value) int {
-			// spilled reports whether y is in a slot that x may share: y's
-			// interval ends before x's begins.
-			spilled := func(y *ssa.Value) bool {
-				if !c.hasLoc[y.ID] {
-					return false
-				}
-				l := c.locAt(y)
-				return l.reg < 0 && l.spill >= 0 && iv[y.ID].end < iv[x.ID].start
-			}
-			w := int(rec[x.ID].cost)
-			if x.Op == ssa.OpPhi && x.ID < nf {
-				for i, a := range x.Args {
-					if a != x && inOrder[x.Block.Preds[i].ID] && spilled(a) {
-						w -= 2 * weight(x.Block, i)
-					}
-				}
-			} else if p := phiOf[x.ID]; p != nil && spilled(p) {
-				for i, a := range p.Args {
-					if a == x && inOrder[p.Block.Preds[i].ID] {
-						w -= 2 * weight(p.Block, i)
-					}
-				}
-			}
-			return w
-		}
-		// splitCost is what splitting x at position at costs (below): its
-		// slot's store where it is made, weighed as its block; and whether
-		// it may be split there -- a value that is no phi, nor a call's
-		// result or a keep's, made in a register by its own operation,
-		// whose uses but frame states' are all in its block and before at
-		// (useRec's real and slotFar).
-		splitCost := func(x *ssa.Value, at int) (int, bool) {
-			r := &rec[x.ID]
-			if x.ID >= nf || x.Op == ssa.OpPhi || r.slot&(slotMade|slotFar) != 0 || int(r.real) >= at || c.isFused(x) {
-				return 0, false
-			}
-			switch x.Op {
-			case ssa.OpCall, ssa.OpMathCall, ssa.OpKeep, ssa.OpKept, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell:
-				return 0, false
-			}
-			return edgeWeights[min(bits.OnesCount64(masks[r.def-1]), 3)], true
-		}
-		// minEnd is at most the soonest an active interval ends: none
-		// ends before an interval that starts no later, and the active
-		// are looked at only once one may.
-		minEnd := math.MaxInt
-		saves.next = 0
-		for j, it := range cls {
-			if minEnd < it.start {
-				kept := 0
-				minEnd = math.MaxInt
-				c.steps += len(active)
-				for i, a := range active {
-					if e := aEnd[i]; e < it.start {
-						free = append(free, aReg[i])
-						if a.v.ID >= nf {
-							budgets--
-						}
-					} else {
-						active[kept], aEnd[kept], aReg[kept], aCost[kept] = a, e, aReg[i], aCost[i]
-						kept++
-						minEnd = min(minEnd, e)
-					}
-				}
-				active, aEnd, aReg, aCost = active[:kept], aEnd[:kept], aReg[:kept], aCost[:kept]
-			}
-			done = done[:0]
-			for len(ends) > 0 && int(ends[0]>>32) < it.start {
-				k := pop()
-				// In the order spilled: insertion, as few end at once.
-				done = append(done, k)
-				for i := len(done) - 1; i > 0 && done[i-1] > done[i]; i-- {
-					c.steps++
-					done[i-1], done[i] = done[i], done[i-1]
-				}
-			}
-			for _, k := range done {
-				a := spilled[k]
-				s := c.locs[a.v.ID].spill
-				if s < len(dedicated) && dedicated[s] {
-					// A spill class's, which its values keep.
-					continue
-				}
-				// A group's, held for its members to come: till the next
-				// to begin.
-				next := -1
-				if g := gown[s] - 1; g >= 0 && gslot[g] == s && int(gm[g].last) > a.end {
-					ms := members(g)
-					if i, _ := slices.BinarySearch(ms, uint64(a.end)<<32|math.MaxUint32); i < len(ms) {
-						next = int(ms[i] >> 32)
-					}
-				}
-				freeSlot(s, a.end, next)
-			}
-			for len(gends) > 0 && int(gends[0]>>32) < it.start {
-				// The group ended: its slot, if still kept, is any value's.
-				g := int(uint32(gpop()))
-				if s := gslot[g]; s >= 0 && isFree[s] && held[s] && gown[s] == g+1 {
-					e := fend[s]
-					takeSlot(s)
-					freeSlot(s, e, -1)
-				}
-			}
-			r := roots[j]
-			if it.v.ID < nf && memOperand(it.v) {
-				// Only ever a memory operand: in its slot, with no register
-				// -- its phi's and its argument's the same, their spill
-				// class's, so that no edge moves it. Its accesses read it
-				// where it is, as cheaply as from a register, and the
-				// registers go to what is computed: given one, a heap's
-				// base and length had cost a small loop its budget's
-				// register, counted in memory at every back edge (asm_adler
-				// 12% slower than with the heap read from its cell at each
-				// access).
-				s, err := slot(it.start, it.v)
-				if err != nil {
-					return err
-				}
-				c.setLoc(it.v, loc{reg: -1, spill: s})
-				placed(k, -1, r)
-				spilled = append(spilled, it)
-				push(len(spilled) - 1)
-				continue
-			}
-			if takesOperand(it.v) {
-				// An operand whose interval ends here gives its register
-				// to the result: the operation reads its operands before
-				// it writes it (takesOperand). An int32 phi's sum had
-				// needed a register of its own, beside the phi's, which
-				// its back edge moved it into.
-				kept := 0
-				c.steps += len(active)
-				for i, a := range active {
-					if aEnd[i] == it.start && a.v.ID < nf && reads(it.v, a.v) {
-						free = append(free, aReg[i])
-						continue
-					}
-					active[kept], aEnd[kept], aReg[kept], aCost[kept] = a, aEnd[i], aReg[i], aCost[i]
-					kept++
-				}
-				active, aEnd, aReg, aCost = active[:kept], aEnd[:kept], aReg[:kept], aCost[:kept]
-			}
-			// itSlot is inSlot(it.v) once found, -1 before.
-			itSlot, spill := -1, false
-			if len(free) > 0 && it.v.ID < nf {
-				if w := saves.across(it); w != 0 {
-					itSlot = inSlot(it.v)
-					spill = int64(itSlot) < w
-				}
-			}
-			if spill {
-				// A free register costs more than a slot where the calls
-				// the interval lives across save and restore it, each
-				// turn of their loop, more often than its uses and its
-				// definition would read and write the slot: a value read
-				// before a loop and after it, held through the loop's
-				// calls, had been stored and loaded back at each, as a
-				// parameter's load in int_to_string_uncached, which
-				// spilled whole costs nothing in its own slot
-				// (homeParams). Spilled whole, as an interval live across
-				// a call is spilled there where every register is the
-				// call's, and reloaded where it is next read.
-				s, err := slot(it.start, it.v)
-				if err != nil {
-					return err
-				}
-				c.setLoc(it.v, loc{reg: -1, spill: s})
-				placed(k, -1, r)
-				spilled = append(spilled, it)
-				push(len(spilled) - 1)
-				continue
-			}
-			if len(free) > 0 {
-				i := hinted(it, k, r, free)
-				if i < 0 {
-					// The last freed, but one spoken for (spoken, for a
-					// value with no hint): waited for by a group but its
-					// own, whose register it is.
-					i = len(free) - 1
-					for j := len(free) - 1; j >= 0; j-- {
-						reg := free[j]
-						n := waiting[k][reg]
-						if r >= 0 && gm[r].end == int32(reg)+1 && gm[r].room > 0 {
-							n--
-						}
-						if n <= 0 {
-							i = j
-							break
-						}
-					}
-				}
-				reg := free[i]
-				c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: -1}, true
-				c.used[k] |= 1 << reg
-				placed(k, reg, r)
-				active, aEnd, aReg = append(active, it), append(aEnd, it.end), append(aReg, reg)
-				if itSlot < 0 {
-					itSlot = inSlot(it.v)
-				}
-				aCost = append(aCost, itSlot)
-				if it.v.ID >= nf {
-					budgets++
-				}
-				free = append(free[:i], free[i+1:]...)
-				minEnd = min(minEnd, it.end)
-				continue
-			}
-			// Spill the interval whose slot costs least for the register it
-			// gives up -- but a budget loop's register first, whose loop
-			// then counts in memory: the register costs no value of the
-			// loop a spill. What an interval costs in a slot is its uses'
-			// and definition's weight (useRec's cost, inSlot), what it
-			// gives up is the rest of it, from here to its end, each
-			// position weighed as its block (run); the one of least cost
-			// for what it frees is spilled, and of those alike, the one
-			// ending last, as LLVM's linear scan weighed intervals, by their
-			// uses' frequency over their length. Spilling whichever ended
-			// last, as a linear scan of ends alone does, a value read every
-			// turn of an inner loop had gone to a slot, stored and loaded
-			// back each turn, beside values only exits and the code after
-			// the loop read: in AWFY List's tail, with isShorterThan's loop
-			// inlined, the second property read's cell address, which
-			// ended at the loop's back edge with the caller's values that
-			// only the loop's exits read, and lost the tie.
-			//
-			// An active interval whose uses but frame states' are all
-			// behind -- each in its own block, no call between that saves
-			// the registers -- is split rather than spilled, as a linear
-			// scan that splits an interval at a use (Wimmer's) or gives it
-			// a second chance does: it keeps its register from its
-			// definition to its last such use, and its slot, written as it
-			// is made, holds it for the frame states, which alone read it
-			// after (exitView). It costs the slot's store, not its uses'
-			// loads. Spilled whole, a value made in a loop's turn, read by
-			// the next instruction and then by the turn's frame states
-			// alone, long and cheap, had been stored and loaded straight
-			// back each turn: in a BigInt's hash (microbench's
-			// bigint64_fnv1a), the loop's read of the BigInt global.
-			victim, split := it, false
-			vi := -1
-			// The ratios are compared as products, in floating point, which
-			// no function's weights overflow, each rounded (not fused).
-			itCost := inSlot(it.v)
-			vc, vr := float64(itCost), float64(run[it.end+1]-run[it.start])
-			for i, e := range aEnd {
-				ac, ar := float64(aCost[i]), float64(run[e+1]-run[it.start])
-				// Split or spilled, whichever costs less: spilled, a phi's
-				// argument may share its phi's slot (inSlot).
-				w, sp := splitCost(active[i].v, it.start)
-				if sp = sp && w < aCost[i]; sp {
-					ac = float64(w)
-				}
-				// Of those alike, a split first, whose register goes with
-				// nothing loaded back -- no use but frame states' is
-				// ahead of it -- then the one ending last: ending last,
-				// a value the turn still read twice had been spilled
-				// whole beside one only frame states read, at the same
-				// cost for the length each gave up (a BigInt's
-				// xorshift, register code's, its number unboxed).
-				if d := float64(ac*vr) - float64(vc*ar); d < 0 || d == 0 && (sp && !split || sp == split && e > victim.end) {
-					victim, vi, vc, vr, split = active[i], i, ac, ar, sp
-				}
-			}
-			if it.v.ID >= nf {
-				victim, vi, split = it, -1, false
-			}
-			if budgets > 0 {
-				c.steps += len(active)
-				for i, a := range active {
-					if a.v.ID >= nf {
-						victim, vi, split = a, i, false
-					}
-				}
-			}
-			if victim.v.ID >= nf {
-				// A budget loop's register to give up -- none free as the
-				// loop begins, or one its body wants: a value live across
-				// the loop that none of its code reads -- read before it
-				// and after, its frame states alone in it -- gives up its
-				// register instead, which costs the loop's turns nothing,
-				// where counting in memory costs each a load and a store
-				// (counterChain). A loop whose counter is an int32 had lost
-				// its budget's register so, the caller's returned value and
-				// a cell's value read before it in two registers the loop
-				// never touched.
-				if i := idleAcross(victim); i >= 0 {
-					victim, vi, split = active[i], i, false
-				}
-			}
-			budget := victim.v.ID >= nf
-			s := -1
-			if !budget {
-				// A budget's register given up takes no spill slot, which
-				// another value's phi or argument may be hinted to.
-				var err error
-				if s, err = slot(victim.start, victim.v); err != nil {
-					return err
-				}
-			}
-			reg := -1
-			if victim == it {
-				c.setLoc(it.v, loc{reg: -1, spill: s})
-			} else {
-				reg = c.locAt(victim.v).reg
-				c.setLoc(it.v, loc{reg: reg, spill: -1})
-				if split {
-					c.setLoc(victim.v, loc{reg: reg, spill: s})
-				} else {
-					c.setLoc(victim.v, loc{reg: -1, spill: s})
-				}
-				active[vi], aEnd[vi], aCost[vi] = it, it.end, itCost
-				if budget {
-					budgets--
-				}
-				if it.v.ID >= nf {
-					budgets++
-				}
-				minEnd = min(minEnd, it.end)
-			}
-			placed(k, reg, r)
-			if !budget {
-				spilled = append(spilled, victim)
-				push(len(spilled) - 1)
-			}
-		}
+	// out of the scan's body: a body past the compiler's size for a large
+	// function has no call of more than a few nodes inlined.
+	sc.saves = c.callSavesOf(kv, pos, run)
+	spills, err := c.scan(sc)
+	if err != nil {
+		return err
 	}
 	c.lap(PhaseScan)
 	scanSpills := spills
@@ -3667,7 +3740,7 @@ func (c *core) allocate() error {
 	if c.opts.CheckAllocations {
 		c.checkAllocation(iv, rec, scanSpills)
 	}
-	err := c.colorKeeps(iv, all, pos, kv)
+	err = c.colorKeeps(iv, all, pos, kv)
 	if err == nil {
 		c.nativeCalls = c.makesNativeCalls(kv)
 		// The native calls' records, past the keep cells and before the

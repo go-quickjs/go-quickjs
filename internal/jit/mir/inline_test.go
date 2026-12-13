@@ -11,11 +11,11 @@ import (
 	"testing"
 )
 
-// allocateInlines are the methods allocate calls in its loops -- the
-// scratch lists, the locations, the calls' saves an interval the scan
-// places in a free register lives across -- which the compiler inlines at
-// each call while allocate's body is within its size for a large function
-// and each is within the inliner's budget. Past the first, the compiler
+// allocateInlines are the methods allocate and its scan (scan) call in
+// their loops -- the scratch lists, the locations, the calls' saves an
+// interval the scan places in a free register lives across -- which the
+// compiler inlines at each call while the caller's body is within its size
+// for a large function and each is within the inliner's budget. Past the first, the compiler
 // inlines none of allocate's calls of more than a few nodes, and each of
 // these is a call where it was a few instructions: weighing the saves
 // inside allocate's body had done so (now callSaves, out of it).
@@ -44,27 +44,29 @@ func TestAllocateInlinesItsCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines, first, last := allocateLines(string(src))
-	if first < 0 || last < 0 {
-		t.Fatal("no allocate in core.go")
-	}
-	// calls counts, by line and method, the calls allocate makes.
+	// calls counts, by line and method, the calls allocate and scan make.
 	type site struct {
 		line int
 		fn   string
 	}
 	calls := map[site]int{}
-	for i, l := range lines[first-1 : last] {
-		if c := strings.TrimSpace(l); strings.HasPrefix(c, "//") {
-			continue
+	for _, decl := range []string{allocateDecl, scanDecl} {
+		lines, first, last := funcLines(string(src), decl)
+		if first < 0 || last < 0 {
+			t.Fatalf("no %q in core.go", decl)
 		}
-		for _, fn := range allocateInlines {
-			recv := "c."
-			if r, ok := receivers[fn]; ok {
-				recv = r
+		for i, l := range lines[first-1 : last] {
+			if c := strings.TrimSpace(l); strings.HasPrefix(c, "//") {
+				continue
 			}
-			if n := strings.Count(l, recv+fn+"("); n != 0 {
-				calls[site{first + i, fn}] += n
+			for _, fn := range allocateInlines {
+				recv := "c."
+				if r, ok := receivers[fn]; ok {
+					recv = r
+				}
+				if n := strings.Count(l, recv+fn+"("); n != 0 {
+					calls[site{first + i, fn}] += n
+				}
 			}
 		}
 	}
@@ -84,25 +86,36 @@ func TestAllocateInlinesItsCalls(t *testing.T) {
 	for s, n := range calls {
 		seen[s.fn] = true
 		if inlined[s] < n {
-			t.Errorf("allocate's call of %s at core.go:%d is not inlined: its body is past the compiler's size for a large function, or %s has grown", s.fn, s.line, s.fn)
+			t.Errorf("the call of %s at core.go:%d is not inlined: its body is past the compiler's size for a large function, or %s has grown", s.fn, s.line, s.fn)
 		}
 	}
 	for _, fn := range allocateInlines {
 		if !seen[fn] {
-			t.Errorf("allocate calls no %s: allocateInlines is out of date", fn)
+			t.Errorf("neither allocate nor scan calls %s: allocateInlines is out of date", fn)
 		}
 	}
 }
 
-// allocateLines are src's lines, a line's \r dropped where the checkout
-// ends its lines with \r\n (git's autocrlf, as Windows' runners have it),
-// and the first and the last of allocate's, counted from 1, from its
-// declaration to the brace that closes it, or -1.
+// allocateDecl and scanDecl begin allocate's and its scan's declarations.
+const (
+	allocateDecl = "func (c *core) allocate() error {"
+	scanDecl     = "func (c *core) scan(sc *scanState) (int, error) {"
+)
+
+// allocateLines is funcLines of allocate.
 func allocateLines(src string) (lines []string, first, last int) {
+	return funcLines(src, allocateDecl)
+}
+
+// funcLines are src's lines, a line's \r dropped where the checkout ends
+// its lines with \r\n (git's autocrlf, as Windows' runners have it), and
+// the first and the last of the function declared by decl, counted from 1,
+// from its declaration to the brace that closes it, or -1.
+func funcLines(src, decl string) (lines []string, first, last int) {
 	lines = strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	first, last = -1, -1
 	for i, l := range lines {
-		if first < 0 && strings.HasPrefix(l, "func (c *core) allocate() error {") {
+		if first < 0 && strings.HasPrefix(l, decl) {
 			first = i + 1
 		} else if first >= 0 && l == "}" {
 			return lines, first, i + 1
@@ -124,5 +137,48 @@ func TestAllocateLinesCRLF(t *testing.T) {
 	_, cfirst, clast := allocateLines(strings.ReplaceAll(lf, "\n", "\r\n"))
 	if first < 0 || last <= first || cfirst != first || clast != last {
 		t.Fatalf("allocate at lines %d to %d, with CRLF at %d to %d", first, last, cfirst, clast)
+	}
+}
+
+// TestScanFrame builds the package for amd64 and arm64 with -gcflags=-S
+// and fails where the frame of allocate's scan (scan) is 4 KB or more: two
+// of its stack slots 4,096 bytes apart, one stored and the other loaded
+// soon after, are taken for one by the store's forwarding on Zen 5, which
+// made the scan, inside allocate's frame of more than 8 KB, 21% to 55%
+// longer in one build than in the next. It is skipped under -short, as it
+// builds the package twice.
+func TestScanFrame(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the package with -gcflags=-S")
+	}
+	t.Parallel()
+	gotool := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if _, err := os.Stat(gotool); err != nil {
+		if gotool, err = exec.LookPath("go"); err != nil {
+			t.Skip("no go command")
+		}
+	}
+	re := regexp.MustCompile(`\(\*core\)\.scan STEXT .*locals=(0x[0-9a-f]+)`)
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run(arch, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command(gotool, "build", "-gcflags=github.com/go-quickjs/go-quickjs/internal/jit/mir=-S", "-o", os.DevNull, ".")
+			cmd.Env = append(os.Environ(), "GOARCH="+arch, "GOOS=linux")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("go build -gcflags=-S: %v\n%.2000s", err, out)
+			}
+			m := re.FindSubmatch(out)
+			if m == nil {
+				t.Fatal("no (*core).scan in the listing")
+			}
+			n, err := strconv.ParseInt(string(m[1]), 0, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n >= 4096 {
+				t.Errorf("scan's frame is %d bytes on %s, past 4 KB: its stack slots may alias", n, arch)
+			}
+		})
 	}
 }
