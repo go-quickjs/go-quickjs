@@ -3157,12 +3157,8 @@ frame record.
     never compiled again; the learning order that leaves a
     few of Web Tooling's functions judged slow once more than the base
     (Babel's reassign, TypeScript's isExpressionKind) and calls of Go in
-    Babel's scope crawl; records with save slots of their own, so that
-    the register allocator's saves phase no longer sizes a call's
-    records in its loop, where the emitter decides them again (the
-    phase 22% to 125% longer than the base's in Octane's compiles, a
-    compile 0% to 3%; it changes the code made); the register
-    allocator's allocate kept to a frame under 4 KB, or its scan loop
+    Babel's scope crawl; the register allocator's allocate kept to a
+    frame under 4 KB, or its scan loop
     in a function of its own: three of its stack slots 4,096 bytes
     apart alias on Zen 5, which made the scan phase 21% to 55% longer
     in one build and nothing in the next, with no change to the scan;
@@ -3177,6 +3173,24 @@ frame record.
     check counts every kind of Go stub's calls (jitState's `goStub`)
     rather than charCodeAt's, so that it would pass with the stub gone
     while another stub runs.
+  - *Done since:* a native call's records decided once, after the
+    saves and the keep cells (mir's `decideRecords`), in slots of their
+    own past the keep cells -- the ref records' first, then the
+    number-only records' -- which the emitter takes as decided, where
+    the saves' loop had sized each call's records to take its free
+    slots and the emitter had decided them again: the records' work
+    1.02% to 0.58% of a Typescript compile in a profile (Threadripper
+    PRO 9985WX). The descriptions' walk is a phase of its own
+    (`records`), out of emit's. On the Ryzen 5 3600 (`-jitcompile 10`,
+    six alternated rounds, medians), saves, records and emit together
+    84.9 to 82.2 ms a run of Typescript's (-3.2%), a compile level
+    within the rounds' noise (Typescript 462.5 to 458.2 ms, Mandreel
+    79.3 to 77.0, zlib 68.1 to 67.6, PdfJS 57.9 to 56.5, Gameboy 89.8
+    to 90.6), no phase a tenth slower. A frame whose calls write records
+    keeps their slots whether or not a save slot was free.
+    Left: the calls' descriptions shared between calls, as the exits'
+    share their nodes, which the description's form (`abi.CallState`)
+    does not allow.
   A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;

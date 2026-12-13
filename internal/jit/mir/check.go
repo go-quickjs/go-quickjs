@@ -118,58 +118,86 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 			}
 		}
 	}
-	c.checkRecordSlots(spillCount)
 }
 
-// checkRecordSlots checks the slots of the native calls' records
-// (callRecordsOf): each past the spill slots; none a save of the call's;
-// a ref record's slot taken by no save and no number-only record of any
-// call, so that no slot a spill writes the number word of holds a
-// pointer word a record left; and the records each in a slot of their
-// own.
-func (c *core) checkRecordSlots(spillCount int) {
+// checkRecordSlots checks the slots of the native calls' records the
+// calls write themselves (decideRecords), each past the spill slots, the
+// saves' slots and the keep cells: a ref record's among the ref records'
+// own, a number-only record's among theirs, so that no slot a spill, a
+// save or a number-only record writes the number word of holds a pointer
+// word a record left; and a call's records each in a slot of its own,
+// which its description names.
+func (c *core) checkRecordSlots() {
 	fail := func(format string, args ...any) {
 		panic(&AllocationError{fmt.Sprintf(format, args...)})
 	}
-	refSlot, numSlot := map[int]bool{}, map[int]bool{}
-	for _, b := range c.order {
-		for _, v := range b.Values {
-			for _, s := range c.savesOf(v) {
-				if s.frame == 0 {
-					numSlot[s.slot] = true
+	cs := c.cs
+	first := c.recordsBase() - c.spillBase()
+	for _, rg := range cs.ranges {
+		v, written := rg.v, cs.out[rg.wlo:rg.whi]
+		for i, r := range written {
+			switch at := r.at; {
+			case at < c.spills:
+				fail("%v records in spill or save slot %d", v, at)
+			case at < first:
+				fail("%v records in keep cell %d", v, at-c.spills)
+			case r.ref && at >= first+c.recRefs:
+				fail("%v has a ref record in slot %d, past the ref records' %d", v, at, c.recRefs)
+			case !r.ref && (at < first+c.recRefs || at >= first+c.recRefs+c.recNums):
+				fail("%v has a number-only record in slot %d, outside the number-only records' %d past %d", v, at, c.recNums, first+c.recRefs)
+			}
+			for _, t := range written[:i] {
+				if t.at == r.at {
+					fail("%v records twice in slot %d", v, r.at)
 				}
 			}
-			slots := c.recordSlotsOf(v)
-			for i, s := range slots {
-				at, ref := int(s), s < 0
-				if ref {
-					at = int(^s)
-				}
-				if at < spillCount {
-					fail("%v records in spill slot %d", v, at)
-				}
-				for _, sv := range c.savesOf(v) {
-					if sv.frame == 0 && sv.slot == at {
-						fail("%v records in its save's slot %d", v, at)
-					}
-				}
-				for _, t := range slots[:i] {
-					if t == s {
-						fail("%v records twice in slot %d", v, at)
-					}
-				}
-				if ref {
-					refSlot[at] = true
-				} else {
-					numSlot[at] = true
-				}
+			if r.desc < int(rg.lo) || r.desc >= int(rg.hi) || cs.records != nil && int(cs.records[r.desc].At) != c.spillBase()+r.at {
+				fail("%v's record of slot %d described elsewhere", v, r.slot)
 			}
 		}
 	}
-	for at := range refSlot {
-		if numSlot[at] {
-			fail("slot %d holds a ref record and a save or a number-only record", at)
+}
+
+// checkDecidedRecords checks that native call v's records, decided once
+// (decideRecords) where rg says, are those its state s, described as
+// callState describes it, decides now.
+func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window, operands int, rg recRange) {
+	cs := c.cs
+	c.stateRecords(v, s, skipLo, skipHi, window, operands)
+	fail := func(format string, args ...any) {
+		panic(&AllocationError{fmt.Sprintf("%v: ", v) + fmt.Sprintf(format, args...)})
+	}
+	recs, written := cs.records[rg.lo:rg.hi], cs.out[rg.wlo:rg.whi]
+	if len(cs.refRecs)+len(cs.restRecs) != len(recs) {
+		fail("%d records decided, %d now", len(recs), len(cs.refRecs)+len(cs.restRecs))
+	}
+	k := 0
+	for i := range recs {
+		d, e := recs[i], cs.restRecs
+		r, rs, j := callRecord{}, cs.rest, i-len(cs.refRecs)
+		if i < len(cs.refRecs) {
+			e, rs, j = cs.refRecs, cs.refs, i
 		}
+		n := e[j]
+		if d.Slot != n.Slot || d.Origin != n.Origin || d.Load != n.Load || d.Ref != n.Ref ||
+			d.Num.N != n.Num.N || d.Num.Kind != n.Num.Kind || d.Shadow.N != n.Shadow.N || d.Shadow.Kind != n.Shadow.Kind {
+			fail("the record of slot %d described otherwise than now", d.Slot)
+		}
+		r = rs[j]
+		if !r.num && !r.ref {
+			continue
+		}
+		if k == len(written) {
+			fail("the record of slot %d written now, not as decided", d.Slot)
+		}
+		w := written[k]
+		k++
+		if w.slot != r.slot || w.x != r.x || w.num != r.num || w.ref != r.ref || w.big != r.big || w.desc != int(rg.lo)+i {
+			fail("the record of slot %d written otherwise than now", d.Slot)
+		}
+	}
+	if k != len(written) {
+		fail("%d records written as decided, %d now", len(written), k)
 	}
 }
 

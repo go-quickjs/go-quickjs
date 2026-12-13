@@ -112,6 +112,17 @@ func TestMirCallsLean(t *testing.T) {
 				}
 			}
 			name := fmt.Sprintf("%s (%d)", src, i)
+			// The keep cells, by their slots: those the calls of Go in a
+			// native call's place name (abi.GoCallState's Keep, mir's
+			// keepSlot). Past them lie the native calls' records, whose
+			// words a call writes itself (mir's decideRecords) and which
+			// are no keep cells.
+			keepSlots := map[int64]bool{}
+			for _, st := range mc.GoCalls {
+				if st.Keep != abi.NoKeep {
+					keepSlots[int64(st.Keep)] = true
+				}
+			}
 			fnReturns := 0
 			for k, m := range mc.Marks {
 				end := mc.Text
@@ -181,10 +192,11 @@ func TestMirCallsLean(t *testing.T) {
 							rooms++
 						}
 						for _, a := range in.Args[:1] {
-							// A keep cell: the frame's slot past its spill
-							// slots, from the operands' register (mir's
-							// keepDisp).
-							if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDX && m.Disp >= int64(mc.KeepBase())*16 && m.Disp < int64(mc.KeepBase()+abi.MaxKeeps)*16 {
+							// A keep cell: a slot of the frame past its spill
+							// slots that a call of Go names, from the
+							// operands' register (mir's keepDisp), either of
+							// its words.
+							if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDX && m.Disp >= int64(mc.KeepBase())*16 && m.Disp < int64(mc.KeepBase()+abi.MaxKeeps)*16 && keepSlots[m.Disp/16] {
 								keeps++
 							}
 						}

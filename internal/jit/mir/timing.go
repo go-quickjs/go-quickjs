@@ -24,9 +24,13 @@ const (
 	PhaseHints
 	// PhaseScan is the linear scan, both classes.
 	PhaseScan
-	// PhaseSaves is what each native call saves, and the keep cells'
-	// coloring.
+	// PhaseSaves is what each native call saves, the keep cells'
+	// coloring and the frame's layout past them.
 	PhaseSaves
+	// PhaseRecords is the native calls' records, decided once for the
+	// frame's layout and the emitter (decideRecords): the descriptions of
+	// the calls' states, which the emitter had made as it emitted each.
+	PhaseRecords
 	// PhaseEmit is the code generator's instruction selection: every
 	// block's code, the edges' moves, the exits, the cold code.
 	PhaseEmit
@@ -37,7 +41,7 @@ const (
 	NumPhases
 )
 
-var phaseNames = [NumPhases]string{"build", "optimize", "prepare", "uses", "liveness", "intervals", "hints", "scan", "saves", "emit", "encode"}
+var phaseNames = [NumPhases]string{"build", "optimize", "prepare", "uses", "liveness", "intervals", "hints", "scan", "saves", "records", "emit", "encode"}
 
 // String is the phase's name.
 func (p Phase) String() string {

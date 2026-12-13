@@ -171,6 +171,9 @@ type callScratch struct {
 	refRecs, restRecs, records []abi.CallRecord
 	goArgs                     []abi.GoCallArg
 	callees                    []uintptr
+	// ranges are where each call's records are in records and out
+	// (decideRecords): out holds those the calls write themselves.
+	ranges []recRange
 }
 
 // clearFuncs empties fs, dropping the closures it held, for reuse.
@@ -214,7 +217,7 @@ func (w *Workspace) Bytes() int {
 	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
 		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.live.Bytes()
-	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees)
+	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees) + capBytes(w.calls.ranges)
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
 	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.coldKeeps) + capBytes(w.amd64.keeping) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
 	n += w.arm64.a.Bytes() + capBytes(w.arm64.code) + capBytes(w.arm64.labels) + capBytes(w.arm64.stubFor) + capBytes(w.arm64.cold) + capBytes(w.arm64.coldItems) + capBytes(w.arm64.coldKeeps) + capBytes(w.arm64.keeping)

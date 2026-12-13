@@ -130,8 +130,8 @@ type core struct {
 	recordSlots int
 	// header is, by abi.LevelWord, the slot past the operands' first that
 	// holds the level's header word, or -1 where the code keeps none, and
-	// headerSlots how many slots the header takes past the keep cells, its
-	// core the last (layHeader).
+	// headerSlots how many slots the header takes past the native calls'
+	// records (headerBase), its core the last (layHeader).
 	header      [abi.NumLevelWords]int32
 	headerSlots int
 	// regHomes is, by register, the home a register past the parameters of
@@ -175,14 +175,20 @@ type core struct {
 	// (noteHeaderOp, layHeader) and whether numberSlotAddr needs a runtime
 	// context-vs-frame base check.
 	hdrCallTarget, hdrCallCallee, hdrTailsSelf, hdrAwaits, hdrNumberOutCtx bool
-	// recSlots are the frame's slots of the native calls' records the
-	// calls write themselves (callRecordsOf), laid by the coloring of the
-	// saves; recAt, by value ID, the start and end of a call's in it.
-	recSlots []int32
-	recAt    []int32
+	// recNext is where decidedRecords looks first for a call's records
+	// among the call scratch's ranges: past the last call's it found.
+	recNext int
+	// recRefs and recNums are the slots past the keep cells the frame
+	// keeps for the records the native calls write themselves: the ref
+	// records' first, then the number-only records' (decideRecords).
+	recRefs, recNums int
+	// exitLaid says the exits' frame (exitLayout) has its layout, which
+	// is made once the frame's is: before, exitTables makes its tables
+	// alone, for the constants the records' descriptions name.
+	exitLaid bool
 	// savers are allocate's calls and values that go live that save what
-	// lives across them (saveAt) and lay their records (layRecords), in
-	// their order: computeEntryClear's walk of what they write.
+	// lives across them (saveAt), in their order: computeEntryClear's walk
+	// of what they write.
 	savers []*ssa.Value
 	// ivs are allocate's intervals, by value ID: of a value with a
 	// location, its own (computeEntryClear's walk of the spilled values).
@@ -190,9 +196,6 @@ type core struct {
 	// spillAt is 1 plus spillBase, once the registers' homes are laid
 	// (layRegHomes), or 0.
 	spillAt int
-	// sizing is set while the coloring sizes a call's records
-	// (callRecordsOf): nothing is added to what the descriptions share.
-	sizing bool
 	// sc is the allocation's spill classes (newSpillClasses), made in
 	// place once a compile: at most one is live, which the core's next
 	// compile overwrites.
@@ -1008,6 +1011,8 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 		*c = core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, ws: w, sched: &w.sched, cs: &w.calls,
 			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
 		c.cs.records = c.cs.records[:0]
+		c.cs.out = c.cs.out[:0]
+		c.cs.ranges = c.cs.ranges[:0]
 		c.cs.goArgs = c.cs.goArgs[:0]
 		c.cs.callees = c.cs.callees[:0]
 	} else {
@@ -3528,9 +3533,6 @@ func (c *core) allocate() error {
 	var home []int32
 	var freeBuf [16]int
 	free := freeBuf[:0]
-	// refFree are the ref records' slots no call's records hold
-	// (callRecordsOf), which only ref records take.
-	var refFree []int
 	var openBuf [32]openSave
 	open := openBuf[:0]
 	nf := c.f.NumValues()
@@ -3659,10 +3661,6 @@ func (c *core) allocate() error {
 				c.saves = c.appendSaved(c.saves, sv)
 			}
 			c.saveAt[2*v.ID+1] = len(c.saves)
-			// The records the call writes itself (callRecordsOf), out of
-			// line: allocate is near the compiler's size for inlining its
-			// calls (TestAllocateInlinesItsCalls).
-			free, refFree, spills = c.layRecords(v, nv, free, refFree, spills)
 		}
 	}
 	c.spills = spills
@@ -3672,6 +3670,11 @@ func (c *core) allocate() error {
 	err := c.colorKeeps(iv, all, pos, kv)
 	if err == nil {
 		c.nativeCalls = c.makesNativeCalls(kv)
+		// The native calls' records, past the keep cells and before the
+		// header, which the frame's layout then places past them.
+		c.lap(PhaseSaves)
+		c.decideRecords()
+		c.lap(PhaseRecords)
 		c.layHeader()
 		if len(paramLoads) != 0 {
 			c.homeParams(paramLoads)
@@ -4539,11 +4542,21 @@ func (c *core) recordBase() int { return c.pastValues() }
 // pastValues is pastStack's slots for the code's values alone: its
 // operands, loops' slots, homes and inlined frames (valuesEnd), its
 // registers' homes past them (layRegHomes), its spill slots past those
-// (spillDisp), its keep cells past them (keepDisp) and its header past
-// those (layHeader).
-func (c *core) pastValues() int { return c.keepBase() + c.keeps + c.headerSlots }
+// (spillDisp), its keep cells past them (keepDisp), its native calls'
+// records past those (decideRecords) and its header past them
+// (layHeader).
+func (c *core) pastValues() int { return c.headerBase() + c.headerSlots }
 
-// layHeader lays the level's header past the keep cells, in slots of a
+// recordsBase is where the native calls' records begin (decideRecords),
+// in slots past the frame's operands' first: past the keep cells.
+func (c *core) recordsBase() int { return c.keepBase() + c.keeps }
+
+// headerBase is where the level's header begins (layHeader), in slots
+// past the frame's operands' first: past the native calls' records.
+func (c *core) headerBase() int { return c.recordsBase() + c.recRefs + c.recNums }
+
+// layHeader lays the level's header past the native calls' records
+// (decideRecords), which lie past the keep cells, in slots of a
 // number word and a pointer word each, only those the code uses: Open and
 // Upvalues; CellsKept and Cells, for code whose captured locals are in
 // cells; CallTarget and CallCallee, each a slot, for code that calls a
@@ -4555,7 +4568,7 @@ func (c *core) layHeader() {
 	for i := range c.header {
 		c.header[i] = -1
 	}
-	base := c.keepBase() + c.keeps
+	base := c.headerBase()
 	slot := base
 	lay := func(ws ...abi.LevelWord) {
 		for _, w := range ws {
@@ -4686,7 +4699,7 @@ func (c *core) headerRefless() []int32 {
 	if c.headerSlots == 0 {
 		return nil
 	}
-	base := c.keepBase() + c.keeps
+	base := c.headerBase()
 	var laid, refs [abi.NumLevelWords]bool
 	for w, s := range c.header {
 		if s < 0 {
@@ -5827,6 +5840,11 @@ func (c *core) spillRefDisp(slot int) int32 {
 // spillEntryClear reports whether spill slot's pointer word is cleared at
 // each entry (clearSpillRefs) rather than at each store of the slot.
 func (c *core) spillEntryClear(slot int) bool {
+	if slot >= c.spills {
+		// A record's, past the spill slots (decideRecords): cleared where
+		// a number-only record is stored.
+		return false
+	}
 	if c.entryClear == nil {
 		return true
 	}
@@ -5921,8 +5939,8 @@ func (c *core) computeEntryClear(entryMulti bool) {
 	}
 	// The values in a spill slot, found by their locations, by ID, not
 	// by a walk of every value, which reads each (loc's: a split value's
-	// is its register); then the saves and the records, which only the
-	// values that save across them have (savers): what each writes is
+	// is its register); then the saves, which only the values that save
+	// across them have (savers): what each writes is
 	// noted, in no order of blocks, which note's flags have none of.
 	nf := min(f.NumValues(), len(c.locs), len(c.ivs))
 	for id, has := range c.hasLoc[:nf] {
@@ -5951,11 +5969,6 @@ func (c *core) computeEntryClear(entryMulti bool) {
 		for _, sv := range c.savesOf(v) {
 			if sv.frame == 0 {
 				note(sv.slot, b, sv.float)
-			}
-		}
-		for _, rs := range c.recordSlotsOf(v) {
-			if rs >= 0 {
-				note(int(rs), b, false)
 			}
 		}
 	}
@@ -6659,10 +6672,24 @@ func (c *core) exitRehash(n int) {
 // exitLayout is what the code's descriptions share (abi.ExitFrame), made
 // at the first.
 func (c *core) exitLayout() *abi.ExitFrame {
+	f := c.exitTables()
+	if !c.exitLaid {
+		c.exitLaid = true
+		f.FrameLocals, f.ThisSlot, f.Locals = int32(c.f.FrameLocals), int32(c.f.ThisSlot), int32(c.f.Locals)
+		f.CallRegs, f.Scratch, f.SpillBase, f.KeepBase = int32(c.callRegs()), int32(c.f.Scratch), int32(c.spillBase()), int32(c.keepBase())
+		f.RegHomes, f.Header, f.Enc, f.Kinds = c.regHomes, c.header, c.encoding(), c.f.Kinds
+		f.SnapAt, f.Snapshot = int32(c.pastStack()), c.snapshotRegs()
+	}
+	return f
+}
+
+// exitTables is the exits' frame (exitLayout) with its tables -- the
+// slots, the tree, the constants, the inlined frames -- and, until the
+// frame's layout is made, nothing else: the records' descriptions, decided
+// before the layout is (decideRecords), add their constants to it.
+func (c *core) exitTables() *abi.ExitFrame {
 	if c.exitFrame == nil {
-		c.exitFrame = &abi.ExitFrame{FrameLocals: int32(c.f.FrameLocals), ThisSlot: int32(c.f.ThisSlot), Locals: int32(c.f.Locals),
-			CallRegs: int32(c.callRegs()), Scratch: int32(c.f.Scratch), SpillBase: int32(c.spillBase()), KeepBase: int32(c.keepBase()), RegHomes: c.regHomes, Header: c.header, Enc: c.encoding(), Kinds: c.f.Kinds,
-			SnapAt: int32(c.pastStack()), Snapshot: c.snapshotRegs()}
+		c.exitFrame = &abi.ExitFrame{}
 		c.exitInlineLast = -1
 		if w := c.ws; w != nil {
 			// The workspace's, kept from compile to compile.
@@ -6715,13 +6742,7 @@ func (c *core) encoding() *abi.Encoding {
 // exitWord is the index of word w among the descriptions' constants
 // (abi.ExitFrame's Words), added if it is not one.
 func (c *core) exitWord(w uint64) int32 {
-	if c.sizing {
-		// The coloring's sizing of a call's records (callRecordsOf),
-		// before the frame's layout is made: the word's index is not
-		// read, and the layout not made before its time.
-		return 0
-	}
-	f := c.exitLayout()
+	f := c.exitTables()
 	k, ok := c.exitWords[w]
 	if !ok {
 		k = int32(len(f.Words))
@@ -6769,10 +6790,11 @@ type callRecord struct {
 	slot int
 	x    *ssa.Value
 	// at is the spill slot the call writes the record's words to
-	// (spillDisp; abi.CallRecord's At), -1 for none: before the flags, so
-	// that the record has no padding hole an equality function compares
+	// (spillDisp; abi.CallRecord's At), -1 for none, and desc the index of
+	// its description among the call scratch's records: before the flags,
+	// so that the record has no padding hole an equality function compares
 	// around (the VM's layout lock).
-	at       int
+	at, desc int
 	num, ref bool
 	// big marks a BigInt's box, whose words the call makes of the BigInt
 	// (bigKept), the box made or not.
@@ -6867,7 +6889,7 @@ func (c *core) windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool
 // and whether its code describes one at all (made), which a call of Go, a
 // literal, a push, a pop, a built-in's construction and a call that leaves
 // at its stub do not. Each backend's call takes them from here, and the
-// coloring sizes the call's records by them (callRecordsOf), so that the
+// records are decided by them (decideRecords), so that the
 // two cannot differ.
 type callShape struct {
 	made                             bool
@@ -6957,56 +6979,30 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	c.callSlab = append(c.callSlab, abi.CallState{PC: uint32(s.PC), Depth: uint32(s.Depth), Site: int32(s.Site), RecordSlot: c.recordAt(), Frame: c.exitLayout()})
 	st := &c.callSlab[len(c.callSlab)-1]
 	cs := c.cs
-	c.stateRecords(v, s, skipLo, skipHi, window, operands)
-	refRecs, restRecs := cs.refRecs, cs.restRecs
-	if len(refRecs)+len(restRecs) > abi.MaxRecords {
+	rg, ok := c.decidedRecords(v)
+	if !ok {
+		// A call whose records were not decided with the others' (none
+		// of the saves' calls): decided here, where it may write none.
+		c.stateRecords(v, s, skipLo, skipHi, window, operands)
+		if len(cs.refs) != 0 || slices.ContainsFunc(cs.rest, func(r callRecord) bool { return r.num }) {
+			c.exitView = was
+			panic(fmt.Errorf("%w: a call's records past those decided with the saves'", ErrLayout))
+		}
+		rg.lo, rg.wlo = int32(len(cs.records)), int32(len(cs.out))
+		cs.records = append(append(cs.records, cs.refRecs...), cs.restRecs...)
+		rg.hi, rg.whi = int32(len(cs.records)), int32(len(cs.out))
+	} else if c.opts.CheckAllocations {
+		c.checkDecidedRecords(v, s, skipLo, skipHi, window, operands, rg)
+	}
+	lo, hi := int(rg.lo), int(rg.hi)
+	if hi-lo > abi.MaxRecords {
 		// Past the context's room for them (abi.MaxRecords): only a
 		// function of more slots than that, which nothing else bounds,
 		// has such a state.
 		c.exitView = was
-		panic(fmt.Sprintf("mir: a call's state of %d records", len(refRecs)+len(restRecs)))
+		panic(fmt.Sprintf("mir: a call's state of %d records", hi-lo))
 	}
-	cs.out = append(append(cs.out[:0], cs.refs...), cs.rest...)
-	// The words the call writes itself, each to the frame's slot the
-	// coloring laid for it (callRecordsOf), in the records' order: the
-	// same records, as the same function decides them from the same
-	// allocation.
-	slots := c.recordSlotsOf(v)
-	k := 0
-	for i := range cs.out {
-		r := &cs.out[i]
-		r.at = -1
-		if !r.num && !r.ref {
-			continue
-		}
-		if k == len(slots) || (slots[k] < 0) != r.ref {
-			c.exitView = was
-			panic(fmt.Errorf("%w: a call's records past those its coloring laid", ErrLayout))
-		}
-		r.at = int(slots[k])
-		if r.ref {
-			r.at = int(^slots[k])
-		}
-		k++
-	}
-	if k != len(slots) {
-		c.exitView = was
-		panic(fmt.Errorf("%w: a call's records short of those its coloring laid", ErrLayout))
-	}
-	for i, r := range cs.out {
-		if r.at < 0 {
-			continue
-		}
-		at := int32(c.spillBase() + r.at)
-		if i < len(refRecs) {
-			refRecs[i].At = at
-		} else {
-			restRecs[i-len(refRecs)].At = at
-		}
-	}
-	start := len(cs.records)
-	cs.records = append(append(cs.records, refRecs...), restRecs...)
-	st.Records = cs.records[start:len(cs.records):len(cs.records)]
+	st.Records = cs.records[lo:hi:hi]
 	if s.Inline != nil {
 		// Made from an inlined frame: the frames it is in, which Go makes
 		// in the contexts between its caller's and its callee's, the
@@ -7017,7 +7013,7 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	}
 	c.calls = append(c.calls, st)
 	c.exitView = was
-	return st, cs.out
+	return st, cs.out[rg.wlo:rg.whi:rg.whi]
 }
 
 // callIndex is st's index among the code's call states (calls), which
@@ -7032,122 +7028,111 @@ func (c *core) callIndex(st *abi.CallState) int32 {
 	panic("mir: a call's state not among the code's")
 }
 
-// layRecords lays the frame's slots of the records native call v writes
-// itself (callRecordsOf), each a slot for the call alone, dead past it: a
-// number-only record's a save slot no save holds across it, as the saves
-// reuse them, from free; a ref record's one of the ref records' own, from
-// refFree, which no spill or save ever takes, so that no slot a spill
-// writes the number word of holds a pointer word a record left. New slots
-// come past spills. It gives back the lists and the slot count.
-func (c *core) layRecords(v *ssa.Value, nv int, free, refFree []int, spills int) ([]int, []int, int) {
-	refs, nums := c.callRecordsOf(v)
-	if refs+nums == 0 {
-		return free, refFree, spills
-	}
-	if c.recAt == nil {
-		c.recAt = c.int32s(2 * nv)
-	}
-	start := len(c.recSlots)
-	for range refs {
-		var s int
-		if len(refFree) != 0 {
-			s, refFree = refFree[len(refFree)-1], refFree[:len(refFree)-1]
-		} else {
-			s, spills = spills, spills+1
+// decideRecords decides once, after the saves and the keep cells, the
+// records of each native call's state (stateRecords): what the call's
+// description says of each slot, and which words the call writes itself,
+// those no save, spill, constant or keep cell holds past it. The words it
+// writes are in slots of the records' own, past the keep cells: a call's
+// ref records in the first, from recordsBase on, its number-only records
+// past the most ref records any call writes (recRefs), so that no slot a
+// number-only record writes the number word of holds a pointer word a ref
+// record left, and no spill or save ever takes one. A record's slot is its
+// call's alone while the call runs; each call's records begin again at
+// the first. The emitter takes the records decided here (callState), as
+// they are made from the same allocation: deciding them twice, once to
+// size the frame inside the saves' loop and again as each call was
+// emitted, had been two walks of every call's state.
+func (c *core) decideRecords() {
+	cs := c.cs
+	for _, v := range c.savers {
+		s, lo, hi, win, ops, ok := c.recordShape(v)
+		if !ok {
+			continue
 		}
-		c.recSlots = append(c.recSlots, ^int32(s))
-	}
-	for range nums {
-		var s int
-		if len(free) != 0 {
-			s, free = free[len(free)-1], free[:len(free)-1]
-		} else {
-			s, spills = spills, spills+1
+		c.stateRecords(v, s, lo, hi, win, ops)
+		rg := recRange{v: v, lo: int32(len(cs.records)), wlo: int32(len(cs.out))}
+		refs, nums := 0, 0
+		for i, r := range cs.refs {
+			// A ref record's slot, numbered from the records' first.
+			r.at, r.desc = refs, len(cs.records)+i
+			refs++
+			cs.out = append(cs.out, r)
 		}
-		c.recSlots = append(c.recSlots, int32(s))
-	}
-	c.recAt[2*v.ID], c.recAt[2*v.ID+1] = int32(start), int32(len(c.recSlots))
-	for _, s := range c.recSlots[start:] {
-		if s < 0 {
-			refFree = append(refFree, int(^s))
-		} else {
-			free = append(free, int(s))
+		for i, r := range cs.rest {
+			if r.num {
+				// Numbered from the number-only records' first, whose place
+				// is known once every call's ref records are.
+				r.at, r.desc = nums, len(cs.records)+len(cs.refRecs)+i
+				nums++
+				cs.out = append(cs.out, r)
+			}
 		}
+		cs.records = append(append(cs.records, cs.refRecs...), cs.restRecs...)
+		rg.hi, rg.whi = int32(len(cs.records)), int32(len(cs.out))
+		cs.ranges = append(cs.ranges, rg)
+		c.recRefs, c.recNums = max(c.recRefs, refs), max(c.recNums, nums)
 	}
-	return free, refFree, spills
+	// Each written record's slot, past the spill slots (spillDisp's) and
+	// the keep cells, for its description (At) and the emitter
+	// (callRecord's at).
+	first := c.recordsBase() - c.spillBase()
+	for i := range cs.out {
+		r := &cs.out[i]
+		if r.ref {
+			r.at += first
+		} else {
+			r.at += first + c.recRefs
+		}
+		cs.records[r.desc].At = int32(c.spillBase() + r.at)
+	}
+	if c.opts.CheckAllocations {
+		c.checkRecordSlots()
+	}
 }
 
-// recordSlotsOf is the frame's slots the coloring of the saves laid for
-// native call v's records the call writes itself (callRecordsOf), in the
-// records' order: a ref record's complemented (^slot), a number-only
-// record's as it is.
-func (c *core) recordSlotsOf(v *ssa.Value) []int32 {
-	if 2*v.ID+1 >= len(c.recAt) {
-		return nil
-	}
-	return c.recSlots[c.recAt[2*v.ID]:c.recAt[2*v.ID+1]]
+// recRange is where native call v's records, decided once
+// (decideRecords), are in the call scratch's lists: their descriptions,
+// in records from lo to hi; those the call writes itself, in out from wlo
+// to whi.
+type recRange struct {
+	v                *ssa.Value
+	lo, hi, wlo, whi int32
 }
 
-// callRecordsOf is how many records native call v's code writes itself
-// to the frame (callState): refs, whose pointer word it writes, and nums,
-// of a number word alone. It mirrors stateRecords, with the shape the
-// call's code describes its state by (shapeOf; a generator's step or
-// next, its own state whole), from the allocation the code is made from:
-// the records the code makes are these, which callState checks.
-func (c *core) callRecordsOf(v *ssa.Value) (refs, nums int) {
-	s, lo, hi, win, ops := v.State, 0, 0, 0, -1
+// decidedRecords is where native call v's records decided by
+// decideRecords are (recRange), if they were: found from the last call's,
+// as the emitter meets the calls in the order they were decided.
+func (c *core) decidedRecords(v *ssa.Value) (recRange, bool) {
+	cs := c.cs
+	n := len(cs.ranges)
+	for k := range n {
+		i := (c.recNext + k) % n
+		if cs.ranges[i].v == v {
+			c.recNext = i + 1
+			return cs.ranges[i], true
+		}
+	}
+	return recRange{}, false
+}
+
+// recordShape is the state native call v's code describes and how
+// (callState's s, skipLo, skipHi, window and operands): its call's shape
+// (shapeOf), or a generator's step or next, its own state whole; ok is
+// false where its code describes none.
+func (c *core) recordShape(v *ssa.Value) (s *ssa.FrameState, lo, hi, win, ops int, ok bool) {
+	s, ops = v.State, -1
 	switch {
 	case v.Op == ssa.OpCall && len(v.Calls()) != 0 && v.Calls()[0].Go == 0:
 		sh := c.shapeOf(v)
 		if !sh.made {
-			return 0, 0
+			return nil, 0, 0, 0, 0, false
 		}
 		s, lo, hi, win, ops = sh.ds, sh.skipLo, sh.skipHi, sh.window, sh.operands
 	case stepGens(v, c.enc) || genNexts(v, c.enc):
 	default:
-		return 0, 0
+		return nil, 0, 0, 0, 0, false
 	}
-	if s == nil {
-		return 0, 0
-	}
-	was := c.exitView
-	c.exitView = true
-	c.sizing = true
-	saves := c.savesOf(v)
-	callKeep := -1
-	if v.WritesKeepCell() {
-		callKeep = v.Index
-	}
-	own := s.Own()
-	for i, x := range s.All() {
-		if c.ownSlot(x, i) || c.captured(i) ||
-			i >= lo && i < hi || win != 0 && v.Consumes(i-(win-1)) {
-			continue
-		}
-		if bigKept(x) != nil {
-			refs++
-			continue
-		}
-		if ops >= 0 && i >= ops && i < own {
-			refs++
-			continue
-		}
-		if x.Shadow != nil {
-			if _, ok := c.callShadow(x.Shadow, callKeep, saves); !ok {
-				refs++
-				continue
-			}
-		} else if o, static := c.origin.Of(x); static && o >= 0 && !c.stableSlot(o) {
-			refs++
-			continue
-		}
-		if _, ok := c.callWord(x, saves, callKeep); !ok {
-			nums++
-		}
-	}
-	c.sizing = false
-	c.exitView = was
-	return refs, nums
+	return s, lo, hi, win, ops, s != nil
 }
 
 // recordSpill is the spill slot (spillDisp) of record rec's words, which

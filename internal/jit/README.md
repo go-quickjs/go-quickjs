@@ -3726,7 +3726,8 @@ past the top, which the stack's sweeps clear as any frame's are, rather
 than words of a context Go cleared at each run's end.
 
 **The level's header and the frame's layout.** A level's header words
-(`abi.LevelWord`) are its frame's too, past the keep cells (`layHeader`):
+(`abi.LevelWord`) are its frame's too, past the keep cells and the native
+calls' records (`layHeader`):
 the words only code that knows its level reads, each where the code uses
 it, at the code's constants (`abi.ExitFrame`'s `Header`, through which Go
 reads and writes them: `Context.HeaderAt`) -- `Open` and `Upvalues`;
@@ -4575,15 +4576,20 @@ call of Go `GoRefKeep`); a shadow, the source of a value's pointer word,
 is named so too where it is such a place or a phi of such places
 (`CallRecord`'s `Shadow`). The call stores a record of its own only of
 what is nowhere else, in a slot of its frame (`CallRecord`'s `At`,
-`abi.CallRecordAt`): the coloring of the saves (mir's `callRecordsOf`,
-the one function the code's description and the coloring both decide the
-records by, the emission checking that they agree) gives each call's
-records slots past the spill slots for the call alone, dead past it. A
-record of a number word alone takes a save slot no save holds across
-the call; a record of a pointer word one of the ref records' own, which
-no spill, save or number-only record ever takes, so that no slot a spill
-writes the number word of holds a pointer word a record left (the
-allocation's check, `checkRecordSlots`). A ref record's slot keeps its
+`abi.CallRecordAt`). The records are decided once, after the saves and
+the keep cells (mir's `decideRecords`, by `stateRecords`, the function
+the call's description is made by), and the emission takes them as
+decided. The words a call writes itself are in slots of the records'
+own, past the keep cells and before the header: the ref records' first,
+as many as any call writes, then the number-only records', so that no
+slot a spill, a save or a number-only record writes the number word of
+holds a pointer word a record left (the allocation's check,
+`checkRecordSlots`). A record's slot is its call's alone while the call
+runs, and each call's records begin again at the first; a number-only
+record clears its slot's pointer word as it is stored. Sized inside the
+saves' loop and taking their free slots, the records had been decided
+twice, once for their slots and once for the description, two walks of
+every call's state. A ref record's slot keeps its
 object until a later call's record or the frame's end replaces it, as
 the context's `RecordRef` words had until the run's end. Records are
 rare: a value a call's state needs is live across it, so saved, or found

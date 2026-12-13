@@ -74,7 +74,7 @@ record's words (internal/jit/README.md, "The frame record" and
 An optimized level's frame, from its window:
 
 ```
-registers | scratch | operands ... | homes | spill slots | keep cells | header | core [Loop|Closure] | record (2) | callee's window
+registers | scratch | operands ... | homes | spill slots | keep cells | calls' records | header | core [Loop|Closure] | record (2) | callee's window
 ```
 
 The core, three slots below the frame's end, is where the handlers read a

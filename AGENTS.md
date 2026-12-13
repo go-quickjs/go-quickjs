@@ -943,8 +943,9 @@ makes is run N times, each as the program made it, the ones after the
 first thrown away, and after each benchmark the runner prints each
 phase's time per run of them all -- the SSA's build and optimization,
 the backend's analyses, its allocation's uses, liveness, intervals,
-hints and scan, the calls' saves, the instruction selection and the
-encoding (`mir.Times`) -- and what the repeated compiles allocated. That
+hints and scan, the calls' saves and records, the instruction selection
+and the encoding (`mir.Times`) -- and what the repeated compiles
+allocated. That
 is the compiler's own CPU and garbage, apart from the program's; with
 `-cpuprofile` or `-memprofile` the profile is mostly the compiler's, and
 `pprof -focus=jitRegCompileRepeat` is nothing else.
