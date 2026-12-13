@@ -1606,6 +1606,76 @@ func (r *Runtime) spliceDense(this Value, args []Value) (Value, bool, error) {
 	return Obj(out), true, nil
 }
 
+// movableDense is this where shift and unshift may move its elements at
+// once: an array of the realm's in dense storage (plainArray), extensible
+// and with its length writable, whose prototypes have no element
+// (noInheritedIndices). Each index below its length is then an element or
+// a hole that nothing inherited fills, each element a writable data
+// property, and moving the storage is what the protocol's Get, Set and
+// DeletePropertyOrThrow of index after index would leave, holes moved as
+// holes. Its elements are its own (ownElems) when it is not nil.
+func (r *Runtime) movableDense(this Value) *Object {
+	o := r.plainArray(this)
+	if o == nil || o.flags&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
+		!r.noInheritedIndices(o) {
+		return nil
+	}
+	o.ownElems()
+	return o
+}
+
+// shiftDense is shift of a movableDense array with elements: the first,
+// undefined where it is a hole, and the rest moved down by one in one
+// copy. Walked index by index through the protocol, each shift of a long
+// array had been a Set of every element after the first: JSHint's lexer,
+// shifting its lines, spent two fifths of its time there. It reports false
+// for any other array, which the protocol shifts. The elements it moves
+// count towards the next check for an interrupt (countWalk), checked
+// before it moves them.
+func (r *Runtime) shiftDense(this Value) (Value, bool, error) {
+	o := r.movableDense(this)
+	if o == nil || len(o.elemsOf()) == 0 {
+		return Undefined, false, nil
+	}
+	elems := o.elemsOf()
+	n := len(elems)
+	if err := r.countWalk(int64(n - 1)); err != nil {
+		return Undefined, true, err
+	}
+	first := elems[0]
+	if isHole(first) {
+		first = Undefined
+	}
+	copy(elems, elems[1:])
+	// The slot past the end keeps nothing alive.
+	elems[n-1] = Undefined
+	o.extOf().elems = elems[:n-1]
+	return first, true, nil
+}
+
+// unshiftDense is unshift of a movableDense array: args put before its
+// elements, which move up by as many in one copy. It reports false for
+// any other array, which the protocol unshifts, and where the length
+// would pass an array's largest, 2^32 - 1, which the protocol refuses
+// after writing what it can. The elements it moves count towards the
+// next check for an interrupt (countWalk), checked before it moves them.
+func (r *Runtime) unshiftDense(this Value, args []Value) (Value, bool, error) {
+	o := r.movableDense(this)
+	if o == nil {
+		return Undefined, false, nil
+	}
+	elems := o.elemsOf()
+	n := int64(len(elems)) + int64(len(args))
+	if n > math.MaxUint32 {
+		return Undefined, false, nil
+	}
+	if err := r.countWalk(n); err != nil {
+		return Undefined, true, err
+	}
+	o.extOf().elems = slices.Insert(elems, 0, args...)
+	return Float(float64(n)), true, nil
+}
+
 // sliceDense is slice where it is a copy of a dense array's elements: an
 // array of the realm's (plainArray) whose prototypes have no element
 // (noInheritedIndices) and whose species makes a plain array

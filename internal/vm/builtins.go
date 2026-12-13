@@ -1130,7 +1130,8 @@ func (r *Runtime) initArrayBuiltins() {
 	// push, pop, shift and unshift work through the view rather than the dense
 	// elements, so that they apply to an array-like, honour a frozen array's
 	// refusal to be written, and see a length that is a number rather than a
-	// count of what is present.
+	// count of what is present; each first takes the dense elements of an
+	// array where nothing the view would ask could tell the difference.
 	r.defMethod(p, "push", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		if o := rt.plainArray(this); o != nil && rt.noInheritedIndices(o) &&
 			o.flags&(objExtensible|objArrayLengthWritable) == objExtensible|objArrayLengthWritable &&
@@ -1196,6 +1197,9 @@ func (r *Runtime) initArrayBuiltins() {
 	}
 
 	r.defMethod(p, "shift", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		if v, ok, err := rt.shiftDense(this); ok || err != nil {
+			return v, err
+		}
 		a, err := rt.viewArrayLike(this)
 		if err != nil {
 			return Undefined, err
@@ -1226,6 +1230,9 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "unshift", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		if v, ok, err := rt.unshiftDense(this, args); ok || err != nil {
+			return v, err
+		}
 		a, err := rt.viewArrayLike(this)
 		if err != nil {
 			return Undefined, err
