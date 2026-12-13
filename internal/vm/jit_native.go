@@ -5896,7 +5896,7 @@ func (r *Runtime) jitRegCodeNamed(c *abi.Context) *jitRegEntry {
 		// its function's.
 		if e := s.regSelves[id]; e != nil && e.code != nil {
 			if p := jitHeaderIn(c, e.code.Frame(), abi.LevelClosure); p != nil {
-				if cl := *(**closure)(unsafe.Pointer(p)); cl != nil && e.key.Value() == cl.fn {
+				if cl := *(**closure)(unsafe.Pointer(p)); cl != nil && jitKeyIsFn(e.key, cl) {
 					return e
 				}
 			}
@@ -5907,6 +5907,21 @@ func (r *Runtime) jitRegCodeNamed(c *abi.Context) *jitRegEntry {
 		panic(fmt.Sprintf("vm: a native call's context names code %d, which is no entry of its function's", id))
 	}
 	return nil
+}
+
+// jitKeyIsFn reports whether k is a key of cl's function: by the weak
+// pointer cl's template keeps of it (closureCode's jitRegKey), where it
+// has made one, which is k's if, and only if, the two were made of one
+// function, as weak pointers compare; by the function k's names
+// otherwise. A weak pointer's Value takes the sweeper's count, which the
+// threads of a process running many runtimes at once contend for: asked
+// at every level a walk or a call of Go reads (jitCodeOf), it was a
+// tenth of the JIT stress job's time in its largest tests.
+func jitKeyIsFn(k jitKey, cl *closure) bool {
+	if cc := cl.closureCode; cc != nil && cc.jitRegKey.Pointer != (weak.Pointer[bytecode.Function]{}) {
+		return cc.jitRegKey.Pointer == k.Pointer
+	}
+	return k.Value() == cl.fn
 }
 
 // jitRegInlinedOf is how many bytes the code of cl's function now inlines

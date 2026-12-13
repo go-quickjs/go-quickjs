@@ -150,8 +150,13 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 			l.e = s.regSelves[id]
 		}
 	}
-	depthWord := func(stack uintptr, e *jitRegEntry, ctx *abi.Context) (uint64, bool) {
-		if e == nil || e.code == nil || e.key.Value() == nil || e.key.Value().Generator {
+	// fn is e's function, which the caller has read of its key (fnOf): a
+	// weak pointer's Value takes the sweeper's count, a word every thread
+	// running the package's parallel tests contends for, and read five
+	// times a level here it had been a third of the JIT stress job's time
+	// in TestJITEscapeRandom.
+	depthWord := func(stack uintptr, e *jitRegEntry, fn *bytecode.Function, ctx *abi.Context) (uint64, bool) {
+		if e == nil || e.code == nil || fn == nil || fn.Generator {
 			return 0, false
 		}
 		if ctx != nil && jitLevelOf(ctx).Code()&abi.CodeKept != 0 && jitExpanded(ctx, e.code.Frame()) {
@@ -167,6 +172,27 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 			return math.Float64bits(r.stack[core].num), true
 		}
 		return 0, false
+	}
+	// The functions of the last few entries met, read of their keys once
+	// (depthWord says why): a recursion's levels are of one entry.
+	var memo [4]struct {
+		e  *jitRegEntry
+		fn *bytecode.Function
+	}
+	next := 0
+	fnOf := func(e *jitRegEntry) *bytecode.Function {
+		if e == nil {
+			return nil
+		}
+		for _, m := range memo {
+			if m.e == e {
+				return m.fn
+			}
+		}
+		fn := e.key.Value()
+		memo[next&3].e, memo[next&3].fn = e, fn
+		next++
+		return fn
 	}
 	for step := range limit {
 		curCtx := (*abi.Context)(nil)
@@ -186,7 +212,7 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 			n.apart++
 			return nil
 		}
-		fn := l.e.key.Value()
+		fn := fnOf(l.e)
 		name := "?"
 		if fn != nil {
 			name = fn.Name
@@ -236,8 +262,8 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 				n.closures++
 			}
 		}
-		if p, ok := depthWord(l.region, l.e, curCtx); ok {
-			if q, ok := depthWord(w.stack, w.e, nil); ok {
+		if p, ok := depthWord(l.region, l.e, fn, curCtx); ok {
+			if q, ok := depthWord(w.stack, w.e, fnOf(w.e), nil); ok {
 				n.depths++
 				loop := uint64(0)
 				if w.st.InlineN == 0 {
