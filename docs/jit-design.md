@@ -4352,10 +4352,9 @@ Parked, with why:
   ends native rather than judged slow by its runs, leaving at the calls
   in tail position its inlined `doit` makes (item 1's calls in tail
   position deep in the stack that still leave): 64,200 such exits a run
-  against 59,500. What removes it
-  is native code's own call in tail position from an inlined callee, or
-  a run judgment that finds such a function slow whichever compile it
-  reached it in.
+  against 59,500. Taken back by the deep calls in tail position from
+  inlined frames and of built-ins (below): uglify-js's steady runs 13.9%
+  faster than at `d59451634`, at every placement.
 
 #### Timed together at fe206661b
 
@@ -4456,6 +4455,10 @@ Left open, in order:
   functions with no code that `linkTail` does not take; and
   `linkTail`'s refusal of a level whose
   function makes calls in tail position (`jitLevel`'s "tail").
+- *A left-out path planned only where the frame can go deep:* the deep
+  path of an inlined frame's call in tail position, its join with the
+  shallow path, changes the register allocation of code that never goes
+  deep -- Octane's Gameboy 1.5% slower (below).
 - *Item 8's rows still open:* the megamorphic stores to layouts no other
   object has (`object_create_fresh`, `scope_chain`), an object's
   arithmetic (`stale_site_objects`), a throw from a callee jitIn entered
@@ -4647,6 +4650,45 @@ uglify-js 80,450 to 30,805. What is left, summed over the 18 tools:
   `newFn`'s `apply` (4,500), which Go does not give the frame up for;
   a concat (5,200), a bound function (jshint's `token`, 2,900) and a
   few hundred others.
+
+Timed on a Ryzen 9 9950X3D2 against `d59451634` (placements, `-jit`;
+Web Tooling one label at a time, its steady runs, two placements and
+then the tools that moved at four; the micro-benchmarks, Are We Fast Yet
+and Octane both labels at once on a level 3 cache each, two placements
+and then the rows that moved at four):
+
+| | with the JIT |
+|---|---:|
+| Web Tooling, steady runs | -4.5% (typescript -20.0%, terser -13.3%, uglify-js -13.9% at four placements) |
+| Web Tooling, each tool's one run in the suite's process, four placements | -1.3% (uglify-js -5.4%) |
+| micro-benchmarks, 485, geomean | 0.998 |
+| Are We Fast Yet | +0.5% |
+| Octane | +0.2% (Gameboy +1.5% at four placements) |
+
+No micro-benchmark 3% or more slower at every placement at four
+(`list_walk`, `array_push_1m` and `string_build_large1`, slower at both
+of two, compile to the same code at both builds). Gameboy, slower at
+all four placements by 0.9% to 2.9%, is strict code whose poly calls in
+tail position -- `memoryHighRead`'s
+`this.memoryHighReader[address](this, address)`, the opcode functions'
+-- are now left out deep: it never goes deep, and the deep path's join,
+a check and a phi of one more input, changes the register allocation of
+23 of its compiles. The optimizing tier's compiles (`-jitcompile 10`, a
+Threadripper PRO 9985WX, medians of three rounds): Typescript +2.3%,
+every phase 1% to 4% (more inlined), Mandreel -1.2%, zlib -4.1%, PdfJS
+-1.2%, Gameboy level in total but its saves and records phases 12% and
+15% longer (0.52 to 0.58 ms, 0.16 to 0.19), the allocation's move above.
+What `-jitreport` counted (`jitdiff`, every suite, against a control of
+the base against itself): outside Web Tooling only the control's
+`bnCompareTo`; in Web Tooling the calls of Go of `apply`, `map` and
+`concat` made with the frame given up where they had been exits (Babel's
+`newFn` 1,452 to 25,905), functions that ran natively longer before
+being judged slow by what is left (Babel's `checkPath`, the prelude's
+callback at `cli.js:399345` in every tool), typescript's `tryScan`,
+`lookAhead` and `isExpression` inlined where they had been compiled
+alone, and the control's compile-order kinds. Web Tooling's answers are
+the interpreter's in 20 processes with both tiers and 20 with the
+optimizing tier alone.
 
 #### A comparison that runs script from optimized code
 
