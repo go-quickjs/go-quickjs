@@ -597,6 +597,48 @@ func TestJITArrayWriteCoercionRelease(t *testing.T) {
 	}
 }
 
+// A host function that releases the JIT while a run Go drives is under
+// way (jitRegRunGo) -- in Go's run of an instruction an exit left it, a
+// conversion's, or in the interpreter's run of the rest of the frame --
+// leaves the run what it goes on with: the state, while the run holds
+// code the release let go of (regRetired), which its next stretch runs
+// in; none, the run done with native code, where its return to the
+// frames below (jitRegDueBack) finds nothing due. Each had dereferenced
+// the state the release had dropped.
+func TestJITReleaseInGoDrivenRun(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{true, false} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				source string
+				want   float64
+				calls  int
+			}{
+				// The second of the three writes' conversions releases
+				// while the run holds the loop's code, gone on in after it.
+				{`let a=[1];function f(a,k){let s=0;for(let i=0;i<3;i++){a[k]=9;s+=a[0]}return s+a.length}f(a,{toString(){host();a.push(3);a[0]=5;return '1'}})`, 19, 3},
+				// The second conversion runs in the interpreter, the run
+				// done with native code, and releases with nothing held.
+				{`let a=[1];function f(a,k){let s=0;for(let i=0;i<2;i++){s+=a[0]+(k+1)}return s+a.length}f(a,{valueOf(){host();a[0]=5;return 1}})`, 11, 2},
+			} {
+				r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
+				calls := 0
+				r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+					func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+						calls++
+						rt.releaseJIT()
+						return Undefined, nil
+					}), propDefault)
+				v, err := jitRunFirstSourceForTest(t, r, tc.source)
+				if err != nil || v.Number() != tc.want || calls != tc.calls {
+					t.Fatalf("%s: %v, %v, calls %d; want %v, %d calls", tc.source, v, err, calls, tc.want, tc.calls)
+				}
+			}
+		})
+	}
+}
+
 func TestJITArrayGrowthLimits(t *testing.T) {
 	for _, memory := range []bool{false, true} {
 		cfg := Config{JIT: true}

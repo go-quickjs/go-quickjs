@@ -2509,9 +2509,11 @@ func (r *Runtime) jitRegRunGo(f *frame, c *regCode, e *jitRegEntry, wb, rpc int)
 // code the bridge entered ran the rest of its loop in the interpreter, of
 // 6,000 frames that left such a loop 247 going on natively. The frames
 // between, the interpreter's, take it at their back edges, as a callee's
-// back edge in the interpreter does (jitRegLoop).
+// back edge in the interpreter does (jitRegLoop). The JIT may have been
+// released meanwhile (releaseJIT), by a host function the interpreter's
+// run of the rest of f called: nothing is due then.
 func (r *Runtime) jitRegDueBack(f *frame) {
-	if s := r.jit; s.regForced && s.regGoOn != nil && s.regGoOn != f && r.frameDepth > s.regGoOnDepth {
+	if s := r.jit; s != nil && s.regForced && s.regGoOn != nil && s.regGoOn != f && r.frameDepth > s.regGoOnDepth {
 		r.backEdges = 1
 	}
 }

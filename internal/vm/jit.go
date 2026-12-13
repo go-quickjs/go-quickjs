@@ -2978,7 +2978,11 @@ func (r *Runtime) releaseJIT() {
 	r.jit.blReleaseTyped()
 	// Not while a native run is under way, suspended in a call of Go that
 	// released it: it goes on with the state its contexts and pins are in.
-	if len(r.jit.regCache) == 0 && r.jit.ctxTop == 0 {
+	// Nor while a run Go drives holds code it let go of (regRetired),
+	// left at an exit whose instruction Go is running -- a host function a
+	// conversion there called, say -- which goes on with that code's
+	// stretches when the instruction is done.
+	if len(r.jit.regCache) == 0 && r.jit.ctxTop == 0 && len(r.jit.regRetired) == 0 {
 		r.jit = nil
 	}
 }
