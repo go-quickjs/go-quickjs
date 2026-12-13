@@ -2857,6 +2857,16 @@ func (r *Runtime) jitRegLeaveTo(f *frame, c *regCode, e *jitRegEntry, rpc int, o
 		// interpreter's speed.
 		s.regGoOn, s.regGoOnFrom, s.regForced, s.regGoOnOSR, s.regGoOnDepth = f, e, true, osr, r.frameDepth
 		r.backEdges = 1
+	} else if !osr {
+		// The rest of the invocation the interpreter's, until a loop's
+		// check enters code for the frame (jitRegLoop): a run judged as
+		// this one, begun at the start. A deoptimization at a call no run
+		// had made had the frame's loop found slow for its calls of Go in
+		// the run on-stack replacement began, which a run begun at the
+		// start does not judge.
+		s.regLeftStart, s.regLeftDepth = f, r.frameDepth
+	} else if s.regLeftStart == f {
+		s.regLeftStart = nil
 	}
 	return rpc
 }

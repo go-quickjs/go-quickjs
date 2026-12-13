@@ -2311,6 +2311,16 @@ type jitState struct {
 	// did not inline, by why, and by why and the function compiled
 	// (jitNoteInlineRefusals).
 	inlineRefused, inlineRefusedIn map[string]uint64
+	// regLeftStart is the frame whose run, begun at its function's start,
+	// left its code for the rest of its invocation -- invalidated by a
+	// deoptimization, say -- and regLeftDepth the frames' depth then
+	// (jitRegLeaveTo): code entered for the frame at a loop's header after
+	// (jitRegLoop), where its loops pay, runs judged as begun at the start,
+	// as a frame valid code left goes on judged as the run that left it
+	// (regGoOnOSR), not as on-stack replacement's, whose calls of Go are
+	// judged as they come (jitRegRunGoProfit).
+	regLeftStart *frame
+	regLeftDepth int
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -2329,6 +2329,10 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 			from = e
 		}
 	}
+	// The frame a run begun at the start left for the rest of its
+	// invocation (jitRegLeaveTo): its code, entered here as at any loop
+	// where its loops pay (loopSlow), runs judged as that run.
+	left := !forced && s != nil && s.regLeftStart == f && r.frameDepth == s.regLeftDepth
 	if e != nil && e.life.loopSlow && !forced {
 		// Code whose runs begun at a loop do not pay (loopSlow): the
 		// interpreter runs the loop, and Go enters it again once retried
@@ -2354,6 +2358,9 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		// Entered by on-stack replacement (the state made since s was
 		// read).
 		r.jit.osrs++
+	}
+	if left {
+		r.jit.regLeftStart, osr = nil, false
 	}
 	return r.jitRegLoopGoOn(st, e, target, osr)
 }

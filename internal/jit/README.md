@@ -1872,7 +1872,14 @@ as one begun at the code's start does once its entries are judged slow
 an exit -- and so are the settled calls of Go -- not a call of a function it may come to call
 natively, but an async function's, which native code never calls
 (`jitRegGoSettled`) -- of a run begun at a loop (`jitRegRunGoProfit`), unless the compiled code contains native calls or has learned a native call
-in or after the loop (`jitRegLoopCallsNatively`). Judged slow there,
+in or after the loop (`jitRegLoopCallsNatively`). A run begun at a loop's
+header for a frame a run begun at the function's start left for the rest
+of its invocation -- a deoptimization's, at a call no run had made say --
+is judged as that run (`jitState`'s `regLeftStart`), as a frame valid code
+left goes on judged as the run that left it (`regGoOnOSR`): judged as on-
+stack replacement's, a loop the first run kept native was found slow for
+its calls of Go once a deoptimization had sent its frame back through the
+interpreter. Judged slow there,
 the run leaves once that call is made (`jitRegRun`'s `leave`). A native
 callee's calls of Go are judged too, beyond its native callers' calls in
 (`jitRegCalleeProfit`), unless it calls functions natively, as for a run:

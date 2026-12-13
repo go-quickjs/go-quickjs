@@ -71,13 +71,13 @@ const (
 	layoutPadNJL  = 424
 	layoutPadNGJL = -1
 	layoutPadNMJL = -1
-	layoutPadNJN  = 822
+	layoutPadNJN  = 808
 	layoutPadNGJN = -1
 	layoutPadNMJN = -1
 	layoutPadNJS  = 383
 	layoutPadNGJS = -1
 	layoutPadNMJS = -1
-	layoutPadNKO  = 571
+	layoutPadNKO  = 539
 	layoutPadNGKO = -1
 	layoutPadNMKO = -1
 	layoutPadNCC  = 479

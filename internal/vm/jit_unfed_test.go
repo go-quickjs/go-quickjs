@@ -100,3 +100,44 @@ func TestJITUnfedCallDeoptimizes(t *testing.T) {
 		t.Errorf("h compiled again: %d deoptimizations; want none, the call Go's", g)
 	}
 }
+
+// TestJITDeoptedFrameJudgedAsItsRun checks that a frame whose run, begun
+// at the function's start, deoptimized at a call no run had made goes on
+// natively, its code entered at its loop's header judged as that run
+// (jitState's regLeftStart) -- as a run begun at the start whose call was
+// fed is, which the test runs beside -- not by its calls of Go, which a
+// run begun at the start is not judged by as it goes. Judged as on-stack
+// replacement's, the loop's framed call of slice had it found slow
+// (loopSlow) at once, and the rest of the call ran in the interpreter.
+func TestJITDeoptedFrameJudgedAsItsRun(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.slice(i%3).length+s.toUpperCase().length;return c}`
+	want := newTestRuntime(t, Config{})
+	wv, err := want.Run(compileForTest(t, setup+"\nf('abc',1000)"))
+	want.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, native := range []bool{true, false} {
+		// Fed: its calls made in the interpreter first.
+		fed := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
+		jitWarmForTest(t, fed, setup+"\nf('abc',3)")()
+		if v, err := fed.Run(compileForTest(t, "f('abc',1000)")); err != nil || v.Number() != wv.Number() {
+			t.Fatalf("native %v, fed: %v, %v; interpreter's %v", native, v, err, wv)
+		}
+		fl := jitNativeForTest(t, fed, "f")
+		// Unfed: compiled at its first call.
+		r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
+		v, err := jitRunFirstSourceForTest(t, r, setup+"\nf('abc',1000)")
+		if err != nil || v.Number() != wv.Number() {
+			t.Fatalf("native %v: %v, %v; interpreter's %v", native, v, err, wv)
+		}
+		life := jitNativeForTest(t, r, "f")
+		if life.loopSlow != fl.loopSlow || life.entrySlow != fl.entrySlow || r.jit.hosts != 0 || jitOtherGuards(r) != 0 || r.jit.interpreted > r.jit.shapeDeopts {
+			t.Errorf("native %v: loopSlow %v entrySlow %v, fed %v %v; %+v", native, life.loopSlow, life.entrySlow, fl.loopSlow, fl.entrySlow, r.JITStats())
+		}
+	}
+}
