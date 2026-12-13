@@ -3890,11 +3890,12 @@ func jitKeyedClass(o *Object) bool {
 // property cache finds -- no getter, no proxy, no class that answers keys
 // itself -- or a dense array's element, or a typed array's, by an
 // integer, or an index an ordinary object's table holds or nothing up its
-// chain does (jitTableRead); and false for any other, which Go reads
-// after an exit.
+// chain does (jitTableRead), or a primitive's property by a name
+// (jitPrimitiveKeyedRead); and false for any other, which Go reads after
+// an exit.
 func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	if !o.IsObject() {
-		return Undefined, false
+		return r.jitPrimitiveKeyedRead(o, k)
 	}
 	obj := o.Object()
 	if k.IsNumber() {
@@ -3956,6 +3957,65 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	return r.jitTableRead(obj, a)
 }
 
+// jitPrimitiveKeyedRead is o[k] of a string, a number or a boolean o by k,
+// a string that names no index, where reading it runs nothing: a string's
+// length, or the plain data property its realm's prototype's chain holds
+// (jitTableRead), as the interpreter finds it (protoOfPrimitive); false
+// for any other, an index -- a string's character, which native code
+// reads where the site met strings by numbers -- among them. Refused, a
+// read of a name on a string, source-map's aChunk[isSourceNode] of every
+// chunk, had left native code at every read.
+func (r *Runtime) jitPrimitiveKeyedRead(o, k Value) (Value, bool) {
+	if !k.IsString() || !o.IsString() && !o.IsNumber() && !o.IsBool() {
+		return Undefined, false
+	}
+	n, err := r.toPropertyName(k)
+	if err != nil {
+		return Undefined, false
+	}
+	a, ok := n.atom, n.hasAtom
+	if !ok {
+		a, ok = r.atoms.lookup(n.name)
+	}
+	proto := r.protoOfPrimitive(o)
+	switch {
+	case proto == nil:
+		return Undefined, false
+	case !ok:
+		// A name no atom has, which no property has, nor is an index
+		// (atomTable's lookup): String.prototype's own keys past its
+		// table are its indices and length.
+		if p := proto; p.class == ClassStringWrapper {
+			proto = p.proto()
+		}
+		if proto == nil || jitAbsentKey(proto, 0, false) {
+			return Undefined, true
+		}
+		return Undefined, false
+	case a.IsIndex():
+		return Undefined, false
+	case a == atomLength && o.IsString():
+		return Int(o.String().Len()), true
+	}
+	if proto.class == ClassStringWrapper {
+		// String.prototype, a String object of "", whose keys of its own
+		// past its table are its indices and length, which a is not.
+		if r.ensureShape(proto); proto.shape == nil || a == atomLength {
+			return Undefined, false
+		}
+		if j := proto.findOwn(a); j >= 0 {
+			if proto.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+				return Undefined, false
+			}
+			return proto.vals()[j], true
+		}
+		if proto = proto.proto(); proto == nil {
+			return Undefined, true
+		}
+	}
+	return r.jitTableRead(proto, a)
+}
+
 // jitTableRead is o's property of key a where its chain's tables say what
 // it is with nothing run: the plain data property of the nearest object
 // whose table, or, for an index, whose elements, have it, or undefined
@@ -3966,7 +4026,15 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 // its table, is not read so. It reports false for any other.
 func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
 	for h, depth := o, 0; h != nil; h, depth = h.proto(), depth+1 {
-		if depth > maxChainDepth || !shapeClass(h.class) || h == r.global || r.ensureShape(h) == nil {
+		if depth > maxChainDepth || !shapeClass(h.class) || h == r.global {
+			return Undefined, false
+		}
+		// A dictionary's table -- its loose layout, which no cache
+		// remembers (cacheShape) -- is its table as much as a layout's:
+		// refused for it, a null-prototype object used as a map, read by
+		// keys it has, had left native code at every read (Web Tooling's
+		// chai, its flags; lebab, a table of fields).
+		if r.ensureShape(h); h.shape == nil {
 			return Undefined, false
 		}
 		if a.IsIndex() {

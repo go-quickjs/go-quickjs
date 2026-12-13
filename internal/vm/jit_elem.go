@@ -477,7 +477,7 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		return true
 	}
 	if !reference {
-		keyed := o.IsObject() && (k.IsString() || k.IsNumber() && jitKeyedClass(o.Object()))
+		keyed := o.IsObject() && (k.IsString() || k.IsNumber() && jitKeyedClass(o.Object())) || !o.IsObject() && k.IsString()
 		chars := o.IsString() && k.IsNumber()
 		big := int32(0)
 		if !keyed && !chars && k.IsNumber() {
@@ -531,6 +531,12 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 				l.keyedGetters = append(l.keyedGetters, pc)
 				return true
 			}
+			return false
+		}
+		l.keyedReads = append(l.keyedReads, pc)
+	case !o.IsObject() && k.IsString():
+		// A primitive's property by a name (jitPrimitiveKeyedRead).
+		if _, ok := r.jitKeyedRead(o, k); !ok {
 			return false
 		}
 		l.keyedReads = append(l.keyedReads, pc)

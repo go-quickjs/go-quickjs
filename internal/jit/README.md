@@ -784,6 +784,16 @@ thousand to two thousand times a run, at small functions' reads of typed
 arrays, strings and objects by key, each finished in the interpreter. A
 site that met anything else, or a string or a typed array beside other
 kinds, still learns at its exits. `TestJITElemLatticeFirstCompile`.
+Go's read by a key for native code (the VM's `jitKeyedRead`) answers
+what reading runs nothing for: a data property of an object's table or
+none up its chain, a dictionary's loose table among them, and a string's,
+a number's or a boolean's property by a name that is no index -- a
+string's length, or what its realm's prototype's chain holds
+(`jitPrimitiveKeyedRead`); what it refuses leaves at a host exit. Refused,
+a null-prototype object used as a map (Web Tooling's chai, lebab) and a
+name read on strings (source-map's `aChunk[isSourceNode]`) had left native
+code at every read, 7,700 to 32,000 times a run.
+`TestJITKeyedReadTablesAndPrimitives`.
 An element write's byte (`set_index`, `set_index_imm`: bytecode's
 `ElemWriteLattice`) holds the element type of the typed arrays it stored
 into, its type plus one, or that it met several (`abi.ElemWroteTyped`,
