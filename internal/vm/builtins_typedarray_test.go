@@ -155,3 +155,45 @@ func TestTypedArrayFromUnmappedInterrupt(t *testing.T) {
 		}
 	}
 }
+
+// set from a typed array of the same type copies the elements' bytes, as
+// if from a copy of the source taken first: views of one buffer that
+// overlap either way take what the source held before the copy, and a
+// float's NaN keeps its payload, a signalling one too, which reading it as
+// a number would have made quiet. Of another type each element is
+// converted, and a source too long throws before anything is written.
+func TestTypedArraySetSameType(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const log = []
+		const f = new Float64Array([1, 2, 3, 4, 5])
+		f.set(f.subarray(0, 3), 1)
+		log.push(f.join())
+		const g = new Int16Array([1, 2, 3, 4, 5])
+		g.set(g.subarray(2), 0)
+		log.push(g.join())
+		const buf = new ArrayBuffer(16), u = new Uint32Array(buf, 4, 2), w = new Uint32Array(buf)
+		w.set([10, 20, 30, 40])
+		w.set(u, 2)
+		log.push(w.join())
+		const bits = new Uint8Array([1, 0, 0x80, 0x7f, 1, 0, 0xc0, 0x7f])
+		const nan = new Float32Array(bits.buffer), out = new Float32Array(2)
+		out.set(nan)
+		log.push(new Uint8Array(out.buffer).join())
+		const d = new Float64Array(3)
+		d.set(new Int8Array([-1, 2]), 1)
+		log.push(d.join())
+		try { new Uint8Array(2).set(new Uint8Array(3)) } catch (e) { log.push(e.constructor.name) }
+		const big = new BigInt64Array(2)
+		big.set(new BigInt64Array([-1n, 5n]))
+		log.push(big.join())
+		log.join('|')`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String().Go(), "1,1,2,3,5|3,4,5,4,5|10,20,20,30|1,0,128,127,1,0,192,127|0,-1,2|RangeError|-1,5"; got != want {
+		t.Fatalf("set: %s, want %s", got, want)
+	}
+}

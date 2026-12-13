@@ -1518,6 +1518,19 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 			// write change a later read. Its length is the view's own rather
 			// than a length property, which a script may have defined over it.
 			srcData := src.Object().dataOf().(*typedArrayData)
+			if srcData.kind == t.kind {
+				// Of the same type, the elements' bytes are copied as they
+				// are, NaNs' payloads too, as if from a copy of the source
+				// taken first, which a copy of overlapping bytes is.
+				n := srcData.count()
+				if off+int64(n) > int64(tlen) {
+					return Undefined, rt.throwRangeError("the source is too long for this typed array")
+				}
+				size := t.info().size
+				dst := t.byteOffset + int(off)*size
+				copy(t.storage().bytes[dst:dst+n*size], srcData.storage().bytes[srcData.byteOffset:srcData.byteOffset+n*size])
+				return Undefined, nil
+			}
 			items := make([]Value, srcData.count())
 			for i := range items {
 				items[i] = srcData.getElem(i)
