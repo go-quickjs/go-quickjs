@@ -2289,6 +2289,9 @@ type jitState struct {
 	// asks a callee's compile only until the callee has code or was
 	// refused (jitRegTailAsks).
 	tailSeen bool
+	// goStubCharCode counts, of goStub's calls, charCodeAt's
+	// (jitCharCodeGo).
+	goStubCharCode uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -67,8 +67,8 @@ function run(n) {
 		f, _ := rts[1].GetProp(Obj(rts[1].Global()), rts[1].Intern("run"))
 		v, err := rts[1].Call(f, Undefined, []Value{Float(200)})
 		regProfitRun(t, rts, "run", 6, regNativeShow(rts[1], v, err), Float(200))
-		if r.jit.goStub == 0 {
-			t.Fatalf("expected GoStubCharCode calls, got goStub=%d", r.jit.goStub)
+		if r.jit.goStubCharCode == 0 {
+			t.Fatalf("expected GoStubCharCode calls, got none of %d calls of routines of their own", r.jit.goStub)
 		}
 		st := r.RegNativeStats()
 		if n := st.HostOps["char_code_at"]; n != 0 {

@@ -101,9 +101,11 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context
 // flattens or builds the UTF-16 code units of the string in GoArgs[MaxGoArgs-1]
 // and writes the unit at its index back there.
 func jitCharCodeGo(ctx *abi.Context) {
-	if r, rare := jitStubEnter(ctx); rare {
+	r, rare := jitStubEnter(ctx)
+	if rare {
 		jitStubRare(ctx, nil, r)
 	}
+	r.jit.goStubCharCode++
 	arg := &ctx.GoArgs[abi.MaxGoArgs-1]
 	s := *(**String)(unsafe.Pointer(&arg.Ref))
 	arg.Num = uint64(s.CharCodeAt(int(arg.Num)))
