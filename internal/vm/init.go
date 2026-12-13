@@ -106,6 +106,9 @@ type testConfig struct {
 	// gcYieldShared, if set, is the backoff the runtime shares in place of
 	// the process's (gcYieldProcess).
 	gcYieldShared *gcYieldShared
+	// released, if set, is given the stack ReleaseClosed gives back, as
+	// the pool takes it: cleared, before another runtime may take it.
+	released func(stack []Value)
 }
 
 // testSwitch is a switch of testConfig: the process's default, or on or

@@ -831,11 +831,11 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc int, args []Value, newTarget Value, thisRef *thisBinding, with []*Object, evalVars *Object) (Value, error) {
 	top := base + int(rc.numRegs)
 	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
-		return Undefined, r.throwRangeError("maximum call stack size exceeded")
+		return Undefined, r.regEnterRefused(base, argc, nil)
 	}
 	if r.interruptCounter--; r.interruptCounter <= 0 {
 		if err := r.checkInterruptNow(); err != nil {
-			return Undefined, err
+			return Undefined, r.regEnterRefused(base, argc, err)
 		}
 	}
 	saved := r.stackTop

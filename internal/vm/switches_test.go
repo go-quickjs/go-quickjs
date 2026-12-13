@@ -27,8 +27,12 @@ import (
 
 // newTestRuntime is New for a test or benchmark tb: every runtime the
 // package's tests make is made by it, with the test binary's defaults
-// (testDefaults) and the switches tb set (testConfigFor).
+// (testDefaults) and the switches tb set (testConfigFor), and the stack it
+// gives back when released checked clear (withReleaseCheck).
 func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
+	if cfg.test == nil || cfg.test.released == nil {
+		cfg = cfg.withReleaseCheck(tb, new(bool))
+	}
 	r := New(testConfigFor(tb, cfg))
 	e := testEntryOf(tb)
 	e.mu.Lock()

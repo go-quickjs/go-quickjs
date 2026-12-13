@@ -6461,6 +6461,9 @@ func (r *Runtime) jitPoisonKeeps(ctx *abi.Context, e *jitRegEntry, wb int) {
 		}
 		r.stack[i].ref = nil
 		jitSetSlotWord(&r.stack[i], objectBits)
+		// Past the frame Go has made, maybe past the high water: raised
+		// past the cell, so that the turn's end clears it.
+		r.stackWritten(i + 1)
 	}
 }
 

@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -29,13 +31,44 @@ func compileTypedForTest(t testing.TB, src string, typed []string) *bytecode.Fun
 	return fn
 }
 
+// withReleaseCheck is cfg with its runtime's ReleaseClosed failing t
+// where the stack it gives back holds anything: read as the pool takes it
+// (testConfig's released), before a runtime another test makes at the same
+// time may take it and write to it. *seen is set once it has been read.
+func (cfg Config) withReleaseCheck(t testing.TB, seen *bool) Config {
+	tc := cfg.testing()
+	tc.released = func(stack []Value) {
+		*seen = true
+		for i, v := range stack {
+			if v != (Value{}) {
+				t.Errorf("slot %d of the released stack holds %v", i, v)
+				return
+			}
+		}
+	}
+	cfg.test = tc
+	return cfg
+}
+
+// releaseChecked closes r, made withReleaseCheck, and releases it, failing
+// t where the stack was not given back.
+func releaseChecked(t testing.TB, r *Runtime, seen *bool) {
+	t.Helper()
+	r.Close()
+	r.ReleaseClosed()
+	if r.stack != nil || !*seen {
+		t.Fatal("the stack was not released")
+	}
+}
+
 // TestReleasedStacksAreClear pins that a stack a closed runtime gives back
 // holds nothing of what ran on it -- the frames of functions, generators and
 // all -- so that the next runtime to take it keeps nothing of the last one
 // alive.
 func TestReleasedStacksAreClear(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{})
+	var seen bool
+	r := newTestRuntime(t, Config{}.withReleaseCheck(t, &seen))
 	if _, err := r.Run(compileForTest(t, `
 		function deep(n, o) { return n ? deep(n - 1, {o}) : o }
 		function* g() { let big = [1, 2, 3]; yield big; yield [big, big] }
@@ -44,15 +77,76 @@ func TestReleasedStacksAreClear(t *testing.T) {
 		kept.length`)); err != nil {
 		t.Fatal(err)
 	}
-	stack := r.stack
-	r.Close()
-	r.ReleaseClosed()
-	if r.stack != nil {
-		t.Fatal("the stack was not released")
-	}
-	for i, v := range stack {
-		if v != (Value{}) {
-			t.Fatalf("slot %d of the released stack holds %v", i, v)
+	releaseChecked(t, r, &seen)
+}
+
+// TestReleasedStacksClearPastWindows pins that what is written past the
+// stack's top for a frame not yet made -- the windows the native handlers
+// have Go write for super(), apply and Reflect.construct (nativeWindow),
+// and a window whose frame's entry is refused at the depth limit or by an
+// interrupt (regEnterRefused) -- leaves nothing past the stack's high
+// water, which is all ReleaseClosed and endTurn clear: a window of more
+// arguments than its callee has registers, whose last ones no frame
+// covers, and one no frame was made over at all. They had been left there,
+// a closed runtime's stack going back to the pool with them, the next
+// runtime to take it keeping the objects alive and finding them past its
+// own clear.
+func TestReleasedStacksClearPastWindows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, src, want string
+		stopped         bool
+	}{
+		{name: "super", src: `
+			class P { constructor() { this.k = 1 } }
+			class D extends P { constructor(a, b) { super(a, b, {a}, {b}, [a, b]) } }
+			let s = 0
+			for (let i = 0; i < 50; i++) s += new D(i, 2).k
+			String(s)`, want: "50"},
+		{name: "apply", src: `
+			function f(a) { return a }
+			function g() { return f.apply(this, arguments) }
+			let s = 0
+			for (let i = 0; i < 50; i++) s += g(i, {}, [i], {i}, {})
+			String(s)`, want: "1225"},
+		{name: "reflect", src: `
+			function F(a) { let t = 0; for (let j = 0; j <= a; j++) t += j; this.a = t - a * (a - 1) / 2 }
+			let s = 0
+			for (let i = 0; i < 50; i++) s += Reflect.construct(F, [i, {}, [i], {i}, {}, {}, {}, {}, {}, {}, {}, {}]).a
+			String(s)`, want: "1225"},
+		{name: "super at the depth limit", src: `
+			class A { constructor(n) { this.n = {n} } }
+			class B extends A { constructor(n) { super(n); this.b = new B(n + 1) } }
+			let r = "none"
+			try { new B(0) } catch (e) { r = e.name }
+			r`, want: "RangeError"},
+		{name: "stopped", src: `"ran"`, stopped: true},
+	} {
+		for _, native := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/native=%v", tc.name, native), func(t *testing.T) {
+				t.Parallel()
+				var seen bool
+				r := newTestRuntime(t, nativeConfig(native).withReleaseCheck(t, &seen))
+				if tc.stopped {
+					// Stopped before it runs: the script's frame refused at
+					// its entry.
+					r.Stop(errors.New("stopped"))
+				}
+				v, err := r.Run(compileForTest(t, tc.src))
+				switch {
+				case tc.stopped:
+					if err == nil || err.Error() != "stopped" {
+						t.Fatalf("got %v, %v; want the run stopped", v, err)
+					}
+				case err != nil:
+					t.Fatal(err)
+				default:
+					if got := v.String(); got == nil || got.Go() != tc.want {
+						t.Fatalf("got %v; want %s", v, tc.want)
+					}
+				}
+				releaseChecked(t, r, &seen)
+			})
 		}
 	}
 }

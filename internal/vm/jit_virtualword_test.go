@@ -118,9 +118,14 @@ func TestJITSnapshotLeftAsItIs(t *testing.T) {
 			}
 		}
 		fill := func() {
-			for i := r.stackTop; i < min(len(r.stack), r.stackTop+4096); i++ {
+			end := min(len(r.stack), r.stackTop+4096)
+			for i := r.stackTop; i < end; i++ {
 				r.stack[i] = Value{num: math.Float64frombits(abi.VirtualWord(1+i%12, i%5))}
 			}
+			// Written past the stack's top: the high water raised past it,
+			// so that the run's end clears it and the stack goes back to the
+			// pool clear.
+			r.stackWritten(end)
 		}
 		before := r.RegNativeStats().Materialized
 		for k := range 20 {

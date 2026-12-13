@@ -52,7 +52,11 @@ type Runtime struct {
 	// stackTop is the first unused slot of stack.
 	stackTop int
 	// stackHigh is the deepest the stack has been used since the last turn
-	// ended, which is how much of it endTurn has to clear.
+	// ended, which is how much of it endTurn has to clear: every slot past
+	// it is clear, which is what a closed runtime's stack goes back to the
+	// pool with (ReleaseClosed), so what writes past the stack's top raises
+	// it past what it writes first (stackWritten), or the frame it writes
+	// does.
 	stackHigh int
 	// frames is the call stack, held in blocks rather than in one array: a
 	// frame is large, the depth limit is high, and a runtime that never
@@ -1485,6 +1489,33 @@ func newStack(size int) []Value {
 	return make([]Value, size, size+1)
 }
 
+// stackWritten raises the stack's high water past end, the end of what
+// was written past the stack's top that no frame's entry raised it past:
+// every slot past it is clear (endTurn, ReleaseClosed), which only holds
+// where what writes there raises it first.
+func (r *Runtime) stackWritten(end int) {
+	if end > r.stackHigh {
+		r.stackHigh = min(end, len(r.stack))
+	}
+}
+
+// regEnterRefused is regEnterScoped's error where it refuses the frame
+// regRunFD has written the window of -- past the stack's room or the
+// frames' depth (err nil, the RangeError), or an interrupt due or the
+// runtime stopped (err) -- the callee, its this and argc arguments at base,
+// the stack's top: the high water raised past them, as the entry would
+// have raised it past the frame. super() at the depth limit, and a script
+// whose runtime was stopped before it ran, had left them past it.
+//
+//go:noinline
+func (r *Runtime) regEnterRefused(base, argc int, err error) error {
+	r.stackWritten(base + 2 + argc)
+	if err == nil {
+		err = r.throwRangeError("maximum call stack size exceeded")
+	}
+	return err
+}
+
 // ReleaseClosed lets go of what a closed runtime still holds: its stack, for
 // the next runtime made, and its WeakMaps' values, which their keys hold
 // (see weakmap.go) and which a host that kept a key would keep with it, the
@@ -1495,8 +1526,9 @@ func newStack(size int) []Value {
 // from a Go function it called, which runs on to its next interrupt check
 // and must find its stack and its WeakMaps as they were; its caller calls
 // this again once it has stopped. Every slot past stackHigh is clear
-// already, endTurn having cleared back to where the frames reached, so only
-// those below it are cleared. A script that runs after this, from a function
+// already, endTurn having cleared back to where the frames reached -- what
+// writes past the stack's top raises stackHigh past what it writes first --
+// so only those below it are cleared. A script that runs after this, from a function
 // the host kept, finds no room on the stack and throws a RangeError.
 func (r *Runtime) ReleaseClosed() {
 	if r.frameDepth > 0 || r.hostCalls > 0 {
@@ -1509,6 +1541,9 @@ func (r *Runtime) ReleaseClosed() {
 	}
 	clear(r.stack[:max(r.stackHigh, r.stackTop)])
 	s := r.stack
+	if r.test != nil && r.test.released != nil {
+		r.test.released(s)
+	}
 	r.stack, r.stackTop, r.stackHigh = nil, 0, 0
 	stackPool(len(s)).Put(&s)
 }

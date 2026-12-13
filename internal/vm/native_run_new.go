@@ -134,7 +134,7 @@ func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		return 0
 	}
 	regNextFrameClear(r)
-	win := r.stack[wb : wb+2+len(args) : wb+2+len(args)]
+	win := r.nativeWindow(wb, len(args))
 	win[0], win[1] = Obj(parent), f.this
 	copy(win[2:], args)
 	ctx.scratch[sThisRef] = 0
@@ -216,7 +216,7 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		return 0
 	}
 	regNextFrameClear(r)
-	win := r.stack[wb : wb+2+len(args) : wb+2+len(args)]
+	win := r.nativeWindow(wb, len(args))
 	win[0], win[1] = target, this
 	copy(win[2:], args)
 	ctx.super = regCallCache{callee: o, cl: cl, rc: rc, kind: regCallEnter}
@@ -227,6 +227,21 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		return 3
 	}
 	return 1
+}
+
+// nativeWindow is the window nativeSuper, nativeApply and nativeReflect
+// write at wb, past the stack's top, for the handler to enter the callee
+// in: its function, its this and argc arguments, the stack's high water
+// raised past them first. The handler's entry raises it past the callee's
+// registers, but it may leave the call to Go before then -- a callee whose
+// calls go to the JIT, a depth or an interrupt its entry checks -- or enter
+// a callee whose registers end before the arguments do: the window's slots
+// had been left past the high water, which endTurn does not clear and a
+// closed runtime's stack went back to the pool with (ReleaseClosed).
+func (r *Runtime) nativeWindow(wb, argc int) []Value {
+	end := wb + 2 + argc
+	r.stackWritten(end)
+	return r.stack[wb:end:end]
 }
 
 // regNextFrameClear clears what the last user of the frame record a call
@@ -321,7 +336,7 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		return 0
 	}
 	regNextFrameClear(r)
-	win := r.stack[wb : wb+2+len(args) : wb+2+len(args)]
+	win := r.nativeWindow(wb, len(args))
 	win[0], win[1] = Obj(o), Obj(obj)
 	copy(win[2:], args)
 	ctx.scratch[sThisRef] = 0
