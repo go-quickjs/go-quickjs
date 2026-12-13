@@ -4532,6 +4532,56 @@ Left open from this step, besides the handlers' entry above:
   non-numbers leaves native code at every call in some runs, at the base
   too.
 
+#### Timed together at 02b9b8ae8 and d59451634
+
+Two landings, each timed on a Ryzen 5 3600 against the one before it
+(placements, four a side, both labels at once on a level 3 cache each).
+
+`02b9b8ae8`, on `c4ed40150`: item 1's handlers' entry, a native call of
+a function with no optimized code made by the handlers (`linkIn`,
+`linkBack`), and its tail form (`linkTail`). The calls the handlers make
+move from `jitIn` to `linkIn` one for one -- Web Tooling 731,666 to
+185,792 and 548,118, Octane 215,764 to 83,549 and 132,125, Are We Fast
+Yet 13,639 to 3,767 and 9,872 -- and no call of Go grows anywhere;
+`linkTail` makes 1,896 calls a Web Tooling run. Code grows 1.2% to 1.9%
+for the cold path and the call's description each call site gains, and
+the optimizing tier's compiles 1.1% to 2.6% (`-jitcompile 10`), all of
+it in emitting that code; no phase a tenth slower.
+
+`d59451634`, on `02b9b8ae8`: a release of the JIT while a run Go drives
+is under way; a leaf whose own built-in a memory meter refuses learned
+as missed; the soft deoptimization at a call no run has made; a frame a
+run begun at its start left judged as that run at its loop; and a lazy
+exit at the run's own level that finds its call by its return, where it
+had read the call state the callee's last native call wrote -- a state
+corruption in deep calls in tail position from inlined frames since
+`da1ba481a` (a panic of the native handlers on an instruction past the
+function's code, or a wrong answer), which no benchmark had met. The
+optimizing tier's compiles are level or shorter: Typescript -3.3%, PdfJS
+-3.5%, zlib +1.8%.
+
+| | `02b9b8ae8`, plain | with the JIT | `d59451634`, plain | with the JIT |
+|---|---:|---:|---:|---:|
+| micro-benchmarks, 485, geomean | 0.999 | 1.000 | 1.001 | 0.999 |
+| the V8 suite | +0.0% | +0.2% | -0.4% | -0.2% |
+| Octane | -0.0% | -0.5% | +0.1% | -0.4% |
+| Are We Fast Yet | -0.2% | -0.5% | -0.1% | -0.3% |
+| ssr | +0.0% | +0.6% | -0.4% | -0.5% |
+| Web Tooling, one label at a time, steady runs | | level | | level but uglify-js |
+
+No micro-benchmark 3% or more slower at every placement once rerun
+(`regexp_match_g` +7.8% once and 2% to 3% at half the placements after,
+its compile the same length at both builds). Web Tooling's tools move by
+which placements draw a process in a slow mode, at both builds alike;
+rerun one label at a time, every tool is within about 2% but uglify-js
+at `d59451634`, 4.0% slower in steady runs at every placement and level
+with each process's first run: the soft deoptimization moves its compile
+order, `AST_Node.print` then ends native rather than judged slow, and
+leaves at the calls in tail position its inlined callee makes -- the
+tail calls still left below. Web Tooling's answers are the
+interpreter's in 20 processes with both tiers and 20 with the optimizing
+tier alone at each landing.
+
 #### A comparison that runs script from optimized code
 
 What V8 does: TurboFan compiles `<` whose feedback is any as a call of
