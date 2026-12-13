@@ -8484,6 +8484,16 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	c.a.Load(scratchA, c.ownBase(abi.LevelTailFrame), c.ownDisp(abi.LevelTailFrame, abi.OffTailFrame))
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	guard.jump(amd64.CondE)
+	if v.Key&ssa.TailCells != 0 {
+		// Code whose captured registers are in cells of their own: a
+		// native callee's frame alone (its depth word's low bit clear),
+		// whose cells are closed and none of whose slots a closure shares;
+		// one Go entered has them open on the frame, and Go makes the
+		// call (ssa.TailCells).
+		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelDepth))
+		c.a.TestImm(scratchA, 1, false)
+		c.a.Jcc(amd64.CondNE, stub)
+	}
 	if !c.reference(v, v.Args[0], c.enc.Object, guard) {
 		return
 	}

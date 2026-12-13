@@ -12744,7 +12744,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// one in an inlined frame, or in code whose frame holds what
 			// it may not give up: registers a closure captures, the
 			// arguments it keeps.
-			if p := b.root.p; b.cur == b.root && p.TailOwn && p.Captured == nil && !p.FrameArgs {
+			if p := b.root.p; b.cur == b.root && p.TailOwn && (p.Captured == nil || p.Cells && (len(b.given) == 0 && !b.provisional || b.inlinedAt(blk, pc) == nil)) && !p.FrameArgs {
 				a := in.Left.Slot
 				args := f.refsOf(in.Extra + 3)[:0]
 				fn := b.read(a, blk)
@@ -12763,6 +12763,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 				v := gd.guard(OpTailSelf, None, ir.HostExit, args...)
 				v.Index, v.Const = p.ParamBase+p.Params, ir.Value{Bits: uint64(p.Regs)}
 				v.Key = TailWindow
+				if p.Captured != nil {
+					// Its captured registers in cells of their own: a
+					// native callee's frame given up (TailCells), where
+					// they had left native code at every such call --
+					// prepack's, prettier's and uglify-js's walkers,
+					// 18,000 to 33,000 times a run. Not in a build that
+					// inlines the closures the root gives its callees
+					// (provisional, given) where it inlines the call's
+					// callee, whose plan a jump that takes such a closure
+					// made would break: AWFY's Vector's contains, which
+					// gives hasSome its test in tail position, ran Havlak
+					// 16% slower so.
+					v.Key |= TailCells
+				}
 				if p.ArrowThis {
 					// The call's receiver went to register 1 in a call of
 					// the arrow itself too, and so to the callee of a call

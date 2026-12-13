@@ -10904,6 +10904,12 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	c.a.Load(a64A, c.ownBase(abi.LevelTailFrame), c.ownDisp(abi.LevelTailFrame, abi.OffTailFrame))
 	c.a.CmpImm(a64A, 0, true)
 	guard.jump(arm64.EQ)
+	if v.Key&ssa.TailCells != 0 {
+		// As amd64's: a native callee's frame alone (ssa.TailCells).
+		c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+		c.a.Cbnz(a64A, stub, true)
+	}
 	if !c.reference(v, v.Args[0], c.enc.Object, guard) {
 		return
 	}

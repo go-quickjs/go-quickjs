@@ -3771,9 +3771,22 @@ the bridge's own cost, below).
      exit. Counted (Web Tooling, one run): esprima's exits at calls in
      tail position 98,389 to 558. What stays an exit: a callee with no
      optimized code (the handlers' entry, next), `F.call` and `F.apply`,
-     and a caller whose registers a closure captures (prepack 32,700,
-     prettier 18,300, uglify-js 25,000), whose frame native code does not
-     give up yet.
+     and a caller whose registers a closure captures.
+   - *A native callee's frame given up whose registers closures capture
+     in cells of their own* (`ssa.TailCells`): its cells closed, no slot
+     shared, its start making them anew -- but where a build that
+     inlines the closures the root gives its callees inlines the call's
+     callee, whose plan the jump would break (AWFY's Havlak 16% slower
+     so). Counted (Web Tooling, one run, exits at calls in tail position,
+     the base's first): prepack 52,014 to 20,666, uglify-js 67,950 to
+     47,658, prettier 39,151 to 27,930.
+   Measured, the two steps (a Ryzen 9 9950X3D2, with the JIT, steady
+   runs, two placements): Web Tooling's prepack -11.3%, prettier -11.3%,
+   terser -18.1%, uglify-js -8.4%, esprima, babylon, acorn and
+   typescript -0.5% to +2.0%, the eight tools -5.3%; Are We Fast Yet
+   level (5,283 ms against 5,288, the median of three runs); Octane
+   -0.3% (before the given builds' exception); the call and tail micro
+   rows 1.001, none 3% slower at every placement.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

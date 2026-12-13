@@ -755,11 +755,17 @@ const (
 // poll (TailPolled), and the code an arrow's, whose register 1 is the this
 // it captured (TailArrow): a call of itself keeps the register, and the
 // VM's frame's receiver, as they are, the receiver in Args being the
-// call's, which a call of another function gives that function.
+// call's, which a call of another function gives that function. TailCells
+// marks code whose captured registers are in cells of their own
+// (ir.Program's Cells, Captured): its frame is given up only where it is a
+// native callee's, whose cells are closed and no slot of the frame is
+// shared; where Go entered it, Go gives it up (GoTailTo, which closes
+// them), or the call leaves.
 const (
 	TailWindow = 4
 	TailPolled = 8
 	TailArrow  = 16
+	TailCells  = 32
 )
 
 // OpKeyIs's Index bits: KeyIsAny for a string the VM's table of key

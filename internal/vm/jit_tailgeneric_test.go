@@ -105,3 +105,58 @@ func jitTailGenericWant() float64 {
 	}
 	return float64(s)
 }
+
+// TestJITDeepTailCallCapturedCells checks that a call in tail position
+// deep in the stack from code whose registers closures capture, in cells
+// of their own (ir.Program's Cells), gives the native callee's frame up --
+// a call of itself a jump to its start, which makes its cells anew, and a
+// call of another function a jump to its code -- with every closure made
+// before it keeping what it captured, each frame's its own, as in the
+// interpreter. Such a call had left native code at every call: prepack's,
+// prettier's and uglify-js's walkers, 18,000 to 33,000 times a run.
+func TestJITDeepTailCallCapturedCells(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `"use strict";
+		var keep = [];
+		function walk(n, acc) {
+			keep.push(() => n + acc);
+			if (n === 0) return acc;
+			return walk(n - 1, acc + n);
+		}
+		function other(n, acc) {
+			var f = () => acc;
+			keep.push(f);
+			return n === 0 ? acc : walkB(n - 1, f() + 1);
+		}
+		function walkB(n, acc) {
+			var g = () => n * 2;
+			keep.push(g);
+			return n === 0 ? acc : other(n - 1, acc + g());
+		}
+		function run(k) {
+			keep = [];
+			var r = walk(k, 0) + other(k, 0), s = 0;
+			for (var i = 0; i < keep.length; i++) s += keep[i]();
+			return r * 1000 + s;
+		}
+		function deep(d, k) { return d === 0 ? run(k) : deep(d - 1, k) + 0; }
+		function drive(m) { var s = 0; for (var i = 0; i < m; i++) s += deep(40, 30 + i % 7); return s; }`
+	var rounds []string
+	for range 10 {
+		rounds = append(rounds, `drive(20)`)
+	}
+	r := jitAgreesForTest(t, setup, rounds...)
+	before := r.RegNativeStats().HostOps
+	for range 4 {
+		if _, err := r.Run(compileForTest(t, `drive(20)`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := r.RegNativeStats().HostOps
+	if d := after["tail_call_w"] - before["tail_call_w"]; d > 20 {
+		t.Errorf("tail_call_w: %d host exits over some 7,000 deep calls in tail position, want few", d)
+	}
+}

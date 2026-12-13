@@ -307,7 +307,14 @@ plain function, a method, an arrow, a getter or a setter (`ir.Program`'s
 `TailOwn`) -- not a sloppy function's, whose frame the interpreter gives up
 for one of the callee's own, its `f.arguments` reading its count from its
 caller's instruction -- that keeps no arguments and whose registers no
-closure captures, in a frame the interpreter would give up: Go's entry says
+closure captures, or captures in cells of its own (`ir.Program`'s `Cells`,
+`ssa.TailCells`) in a native callee's frame -- whose cells are closed, no
+slot of the frame shared, and which its start makes anew, the jump going
+to the entry block that makes them; one Go entered has them open on the
+frame, and Go makes that call; nor in a build that inlines the closures
+the root gives its callees (the builder's `provisional`, `given`) where it inlines the call's callee, whose
+plan a jump taking such a closure made would break -- in a frame the
+interpreter would give up: Go's entry says
 whether, by the frame's kind (`abi.Context`'s `TailFrame`), and a native
 call of such a function sets it at every call (`ssa.CallSite`'s `Tail`), not
 for a construction, so that no frame reads a flag an earlier one left in the
