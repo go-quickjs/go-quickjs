@@ -2321,6 +2321,11 @@ type jitState struct {
 	// judged as they come (jitRegRunGoProfit).
 	regLeftStart *frame
 	regLeftDepth int
+	// tailGiven counts the calls in tail position deep in the stack Go
+	// made of a built-in with the native callee's level's frame given up
+	// (jitRegBuiltinPutOff). Last, so that no offset native code reads
+	// moves.
+	tailGiven uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

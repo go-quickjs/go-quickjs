@@ -3048,6 +3048,10 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	// A native callee's call of Go, judged (jitRegCalleeProfit), the next
 	// one's work counted from it.
 	cpc := int(ctx.ExitPC)
+	if r.jitRegDeepTail(ctx, l.c, cpc) {
+		r.jitRegNestedEnd(&n, root)
+		return false
+	}
 	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
 	ok := r.jitRegGoCallOnLearned(ctx, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root}, learned)
@@ -4574,6 +4578,10 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	s.viewlessCalls++
 	l, f, idx := &n.l, n.f, n.l.ctx
 	cpc := int(run.ExitPC)
+	if r.jitRegDeepTail(run, l.c, cpc) {
+		r.jitRegNestedEnd(&n, root)
+		return false, true
+	}
 	learned := r.jitRegGoLearned(l.e, l.c, run, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
 	ok = r.jitRegGoCallOnLearned(run, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root}, learned)
@@ -4586,9 +4594,12 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 // callee's level l, of the run in context root, makes of a built-in of the
 // realm with a native body (jitRegBuiltin) -- a plain call's or a method
 // call's, in tail position too where the stack is shallow, as
-// jitRegGoCallMadeOf makes those, its operands in the context, at a site
-// whose learning is done
-// (jitRegCallUnsettled), with no marks -- with the calling level's frame
+// jitRegGoCallMadeOf makes those, and deeper, where the interpreter gives
+// the frame up, with the level's frame given up too (jitRegGivesUp), the
+// built-in's frame where the level's was, else refused: native code makes
+// that call of Go where it finds nothing to jump to (mir's tailDeep,
+// ssa.TailGo) -- its operands in the context, at a site whose learning is
+// done (jitRegCallUnsettled), with no marks -- with the calling level's frame
 // put off with those below it (jitLazyLevels' top), as V8's code calls a
 // builtin with no frame of its caller's made: its caller's call, its
 // frame and its depths are made only where something reads a frame below
@@ -4598,7 +4609,8 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 // contexts past the level's are reserved for what the built-in runs
 // natively, as for any call of Go from the level. It reports whether it
 // made the call, and handled, false where it is no such call, which the
-// level's frame is made for (jitRegNestedBeginRunAt). Finding the caller's
+// level's frame is made for (jitRegNestedBeginRunAt), true where it refuses
+// a deep call in tail position, which leaves at its exit. Finding the caller's
 // call and making the level's frame at every such call had been a third of
 // what a call of Array.prototype.shift from a native callee cost: Web
 // Tooling's esprima makes 150,000 of them a run.
@@ -4622,17 +4634,25 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 		at = 1
 	}
 	o, fd := r.jitRegBuiltin(l.cl, c, w, rpc, jitGoArg(run, at))
+	d := int(abi.DepthOf(depth))
 	if fd == nil {
-		return false, false
+		// Deep in the stack in tail position, no call of Go either: refused
+		// before any frame is made for it, the call leaving.
+		return false, tail && d >= tailCallDepth
 	}
 	rr := &s.regRuns[root]
 	idx := l.ctx
-	d := int(abi.DepthOf(depth))
-	if rr.e == nil || rr.e.code == nil || rr.c == nil || d <= r.frameDepth || tail && d >= tailCallDepth ||
+	if rr.e == nil || rr.e.code == nil || rr.c == nil || d <= r.frameDepth ||
 		s.regGens && !r.jitRegNoGensBelow(l.wb, rootWin, idx-root) {
-		// A call in tail position past the depth at which the interpreter
-		// gives its frame up is no call of Go (jitRegGoCallMadeOf).
 		return false, false
+	}
+	// A call in tail position past the depth at which the interpreter
+	// gives the frame up (regTail): made with the level's frame given up,
+	// as the interpreter's (jitRegGivesUp), else no call of Go, the call
+	// leaving.
+	given := tail && d >= tailCallDepth
+	if given && !r.jitRegGivesUp(root, rootWin, l) {
+		return false, true
 	}
 	for len(s.ssaCtxs) <= idx {
 		if !r.jitGrowContexts() {
@@ -4649,12 +4669,19 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 	}
 	// The levels from the run's to the calling one, put off: the room of
 	// their frames and of the inlined frames their calls are made from, the
-	// level's own last.
+	// level's own last -- but where the call gives the level's frame up,
+	// which has none, the built-in's frame then at the depth the level's
+	// had, as the interpreter's tail_call makes its callee's.
 	depthBefore, ctxTop := r.frameDepth, s.ctxTop
+	end := d
+	if given {
+		end--
+		s.tailGiven++
+	}
 	r.jitFrameBlocks(d)
-	r.frameDepth = d
-	s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: d, realm: r.Realm, top: true, pc: rpc, rootWin: rootWin})
-	r.jitLazyTop = d
+	r.frameDepth = end
+	s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: end, realm: r.Realm, top: !given, pc: rpc, rootWin: rootWin})
+	r.jitLazyTop = end
 	s.lazyCalls++
 	s.regLazyLevelsPut += uint64(idx - root)
 	s.ctxTop = max(ctxTop, idx+1)
@@ -4671,6 +4698,44 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 	e.levels--
 	s.regClose(e)
 	return ok, true
+}
+
+// jitRegDeepTail reports whether the call of Go ctx makes from the frame
+// of register code c just made for it (jitRegNestedBegin), at register pc
+// rpc, is a call in tail position where the interpreter gives the frame
+// up, which Go's call from the frame does not make (jitRegGoCallMadeOf):
+// refused before it is judged against the level's work
+// (jitRegCalleeProfitOf) or anything is learned of it, the call leaving
+// at its exit, which learns as it did. Native code makes such a call of
+// Go deep in the stack for a built-in it learned (ssa.TailGo), which Go
+// makes with the frame given up where it can (jitRegBuiltinPutOff) and
+// refuses otherwise, here where the level's frame was made for it.
+func (r *Runtime) jitRegDeepTail(ctx *abi.Context, c *regCode, rpc int) bool {
+	if r.frameDepth < tailCallDepth || rpc >= len(c.rc.Code) || jitGoInline(ctx) || ssa.GoOp(ctx.GoOp&0xff) != ssa.GoCall {
+		return false
+	}
+	op := regAt(c.code, rpc).Op()
+	return op == bytecode.RCallWT || op == bytecode.RCallMWT
+}
+
+// jitRegGivesUp reports whether the native callee's level l of the run in
+// context root, whose own window is rootWin, has a frame the interpreter
+// gives up at a call in tail position deep in the stack (regTail): a
+// call's, not a construction's, whose this is no derived constructor's
+// binding, its caller's call read from its frame record
+// (jitRegNestedCaller) -- not a built-in loop's callback, whose loop's
+// frame Go puts below it, which the interpreter's frame given up leaves
+// otherwise. A deep call in tail position of a built-in, Go's call of it
+// made with the frame given up (jitRegBuiltinPutOff), had left native
+// code at each call: the prelude's Container index,
+// this.nodes.indexOf(child), 10,400 times in every Web Tooling tool's
+// process, Babel's newFn's fn.apply(this, arguments) 24,700 times a run.
+func (r *Runtime) jitRegGivesUp(root int, rootWin uintptr, l *jitRegLevel) bool {
+	if fn := l.cl.fn; fn.Kind == bytecode.KindDerivedConstructor || fn.Kind == bytecode.KindArrow && fn.UsesThis {
+		return false
+	}
+	loop, ok := r.jitRegNestedCaller(root, rootWin, l)
+	return ok && loop == 0 && !l.construct
 }
 
 // jitRegBuiltinMade makes, for native code, the call of Go ctx makes at

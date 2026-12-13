@@ -208,6 +208,9 @@ func (r *Runtime) JITInCounts() (ins, fallbacks, attaches, regions uint64) { ret
 // JITLinkCounts is the JIT's linkIn counts: none without the JIT.
 func (r *Runtime) JITLinkCounts() (ins, tails, ends uint64) { return 0, 0, 0 }
 
+// JITTailGiven is none: no JIT.
+func (r *Runtime) JITTailGiven() uint64 { return 0 }
+
 // JITInlineDueNow is none: no JIT.
 func (r *Runtime) JITInlineDueNow() uint64 { return 0 }
 

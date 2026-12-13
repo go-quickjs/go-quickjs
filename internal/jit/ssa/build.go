@@ -2616,6 +2616,12 @@ type CallSite struct {
 	// the code: Go takes the leaf from there (abi.GoCallState's Leaf), and
 	// the call writes no operand for it.
 	Leaf uintptr
+	// TailBuiltin, of a call of Go in tail position (Go's GoCall), says
+	// the call learned a built-in it calls directly -- not through
+	// Function.prototype.call, nor a function of script's: deep in the
+	// stack, the call of Go is made there too (OpTailSelf's TailGo), Go
+	// giving the frame up.
+	TailBuiltin bool
 	// Unused, of a leaf's call (GoLeaf), says that nothing reads its result
 	// but, at most, whether it is truthy (resultUnused): the instruction
 	// after the call drops it, branches on it -- keeping it only where it
@@ -7024,6 +7030,23 @@ func (b *builder) tailLeftOut(blk *Block, pc int) bool {
 	}
 	fr := b.inlinedAt(blk, pc)
 	return fr != nil && fr.tailDeep
+}
+
+// goCall reports whether every one of sites is a call of Go of a function
+// (CallSite's Go, GoCall), not a construction's, that learned a built-in
+// it calls directly (TailBuiltin): a call native code makes by Go alone,
+// which Go makes deep in the stack too. One that learned nothing, or a
+// call through Function.prototype.call, leaves there: the exit teaches
+// its code what to call (a via-leaf's call, made at any depth), which a
+// call of Go made there had not, its callers inlining the function in
+// the meantime with the call left to an exit.
+func goCall(sites []*CallSite) bool {
+	for _, s := range sites {
+		if s.Go != GoCall || s.New || s.Via != 0 || !s.TailBuiltin {
+			return false
+		}
+	}
+	return len(sites) != 0
 }
 
 // framelessTail reports whether register code's call in tail position at
@@ -12863,6 +12886,17 @@ func (b *builder) instruction(blk *Block, pc int) {
 					v.Key |= TailPolled
 				}
 				calls := b.callsAt(pc)
+				if goCall(calls) && b.inlinedAt(blk, pc) == nil {
+					// The call made where the stack is shallow is Go's: deep
+					// in a native callee's frame, the call of Go where the
+					// call jumps to no code, Go giving the frame up for a
+					// built-in -- the prelude's Container index,
+					// this.nodes.indexOf(child), had left native code at
+					// each call deep in the stack, 10,400 times in every Web
+					// Tooling tool's process, Babel's newFn's fn.apply(this,
+					// arguments) 24,700 times a run.
+					v.Key |= TailGo
+				}
 				if fr := b.inlinedAt(blk, pc); fr != nil && (fr.through && !fr.missGeneric || (len(calls) == 0 || fr.missGeneric) && !b.provisional && b.given == nil) {
 					// A callee the code inlines, where the stack is
 					// shallow: deeper, its code, which its native callers
@@ -12897,7 +12931,19 @@ func (b *builder) instruction(blk *Block, pc int) {
 						Argc: c0.Argc, Method: c0.Method, ThisSlot: -1})
 				}
 			} else if !b.tailLeftOut(blk, pc) {
-				room := gd.guard(OpTailRoom, None, ir.HostExit)
+				var room *Value
+				if b.cur == b.root && goCall(b.callsAt(pc)) && b.inlinedAt(blk, pc) == nil {
+					// The call made past it Go's, as OpTailSelf's TailGo,
+					// its function the guard's operand: deep in a native
+					// callee's frame made all the same where it is a
+					// built-in, Go giving the frame up -- Babel's newFn,
+					// which keeps its arguments, fn.apply(this, arguments),
+					// 24,700 times a run.
+					room = gd.guard(OpTailRoom, None, ir.HostExit, b.read(b.cur.base+in.Left.Slot, blk))
+					room.Key |= TailGo
+				} else {
+					room = gd.guard(OpTailRoom, None, ir.HostExit)
+				}
 				room.Index = b.cur.depth
 			}
 		} else if in.Tail {

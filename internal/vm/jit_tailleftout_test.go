@@ -345,3 +345,73 @@ func TestJITTailCallOfPushOrPopMadeDeep(t *testing.T) {
 	}
 	`, `use(k)`, `(() => { let r = 0; for (let i = 0; i < 400; i++) r += use(i); return r })()`)
 }
+
+// A call in tail position of a built-in, deep in the stack, from a native
+// callee's level -- the prelude's Container index's this.nodes.indexOf(c),
+// Babel's newFn's fn.apply(this, arguments), a concat -- is made by Go
+// with the level's frame given up, as the interpreter's tail_call gives
+// it up: the built-in's frame where the level's was, the level in no
+// stack trace, no exit. Every answer, the stack traces of throws in the
+// function apply calls and of an indexOf's getter at depths 24 to 44
+// among them, is the interpreter's, idle and under the stress budgets.
+func TestJITTailCallOfBuiltinGivesFrameUp(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitBuiltIfRegForTest(t)
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(fn *bytecode.Function) bool {
+			return fn.Name == "index" || fn.Name == "fwd" || fn.Name == "cat" || fn.Name == "idx"
+		}
+	})
+	const setup = `
+	"use strict"
+	const box = { nodes: [1, 2, 3, 4, 5, 6, 7, 8], index(c) { if (typeof c === "number" && c > 100) return c; return this.nodes.indexOf(c) } }
+	function target(a, b) { if (a < 0) throw new Error("t" + a); return a * 3 + (b | 0) }
+	function fwd() { return target.apply(this, arguments) }
+	function cat(a, k) { return a.concat([k]) }
+	function down(n, k) { if (n === 0) { const s = box.index(k % 8 + 1) + fwd(k, 2) + cat([k], k).length; return s } const r = down(n - 1, k); return r }
+	function probe(n) { try { return down(n, -1 - n) } catch (e) { return e.stack } }
+	function deep(n) { let r = 0; for (let i = 0; i < 6; i++) r += down(n, i); return r }
+	let seen = ""
+	const trap = [1, 2, 3]
+	Object.defineProperty(trap, 1, { get() { seen = new Error("g").stack; return 2 } })
+	function idx(a, k) { return a.indexOf(k) }
+	function under(n, a) { if (n === 0) { const s = idx(a, 99); return s } const r = under(n - 1, a); return r }
+	function traced(n) { seen = ""; return under(n, trap) + seen }
+	`
+	warms := []string{`(() => { let r = 0; for (let i = 0; i < 400; i++) r += box.index(i % 9) + fwd(i, 1) + cat([i], i).length + idx([i, 1], 1); return r })()`}
+	for n := 0; n <= 8; n += 4 {
+		warms = append(warms, `deep(`+strconv.Itoa(n)+`)`)
+	}
+	// traced's indexOf meets a getter, which Go's call of it may leave to
+	// the exit: its rounds agree with the interpreter's, their exits not
+	// counted.
+	var rounds, traced []string
+	for range 20 {
+		for n := 36; n <= 44; n += 4 {
+			rounds = append(rounds, `deep(`+strconv.Itoa(n)+`)`)
+			traced = append(traced, `traced(`+strconv.Itoa(n)+`)`)
+		}
+	}
+	r := jitAgreesForTest(t, setup, warms...)
+	before, given := r.jit.regHostOps[bytecode.RCallWT]+r.jit.regHostOps[bytecode.RCallMWT], r.JITTailGiven()
+	jitRunRoundsLikeInterpForTest(t, r, setup, rounds...)
+	if n := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT] - before; n != 0 {
+		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+	}
+	if n := r.JITTailGiven() - given; n == 0 {
+		t.Errorf("no call of a built-in in tail position made by Go with the frame given up")
+	}
+	jitRunRoundsLikeInterpForTest(t, r, setup, traced...)
+	var probes []string
+	for n := 24; n <= 44; n++ {
+		probes = append(probes, `probe(`+strconv.Itoa(n)+`)`, `deep(`+strconv.Itoa(n)+`)`, `traced(`+strconv.Itoa(n)+`)`)
+	}
+	all := append(append(append(append([]string{}, warms...), rounds...), traced...), probes...)
+	jitAgreesForTest(t, setup, all...)
+	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
+		jitAgreesForTestWith(t, c, setup, all...)
+	}
+}

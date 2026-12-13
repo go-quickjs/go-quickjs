@@ -10967,14 +10967,33 @@ func (c *a64Compiler) tailSelf(v *ssa.Value, guard a64Guard) {
 	c.a.BCond(arm64.HS, deep)
 	c.cold = append(c.cold, func() {
 		c.a.Bind(deep)
-		c.tailDeep(v, guard)
+		c.tailDeep(v, guard, shallow)
 		c.a.B(shallow)
 	})
 	c.a.Bind(shallow)
 }
 
-// tailDeep is tailSelf's call deep in the stack, out of line, as amd64's.
-func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
+// tailGoBuiltin is amd64's: on to shallow, the call of Go, for a native
+// callee's frame's call of a function of no closure -- in a64C where
+// loaded, else in the level's header -- else to leave. It uses a64A to
+// a64C.
+func (c *a64Compiler) tailGoBuiltin(leave, shallow arm64.Label, loaded bool) {
+	c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+	c.a.Cbnz(a64A, leave, true)
+	if !loaded {
+		c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
+	}
+	c.objectData(a64B, a64C, a64C, c.enc.FuncData, a64GuardLabel(c, leave))
+	c.a.Load(a64B, a64B, c.enc.FuncClosure)
+	c.a.Cbnz(a64B, leave, true)
+	c.a.B(shallow)
+}
+
+// tailDeep is tailSelf's call deep in the stack, out of line, as amd64's:
+// a callee it has nothing to jump to in a native callee's frame goes on to
+// shallow where the call made there is Go's (ssa.TailGo).
+func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label) {
 	args, entry := v.Args[1:], c.entryAt(0)
 	var this *ssa.Value
 	if v.Key&1 != 0 {
@@ -10984,6 +11003,16 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 	if entry == nil || len(args)+1 > abi.MaxGoArgs {
 		c.a.B(stub)
 		return
+	}
+	miss := stub
+	if v.Key&ssa.TailGo != 0 && c.enc.CallGo != 0 {
+		// As amd64's: a native callee's frame's call of Go of a built-in,
+		// a frame Go entered and a closure's call leaving.
+		miss = c.a.NewLabel()
+		c.cold = append(c.cold, func() {
+			c.a.Bind(miss)
+			c.tailGoBuiltin(stub, shallow, false)
+		})
 	}
 	if v.Key&ssa.TailPolled == 0 {
 		poll, polled := c.a.NewLabel(), c.a.NewLabel()
@@ -11159,7 +11188,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 			}
 		}
 	}
-	lt := c.tailLink(v, len(args), fnDirect, thisUndef, stub)
+	lt := c.tailLink(v, len(args), fnDirect, thisUndef, miss)
 	if len(sites) == 0 && gen == nil {
 		c.a.B(lt)
 		return
@@ -14246,7 +14275,27 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.awaitReady(v, guard)
 	case ssa.OpTailRoom:
 		c.tailLevel(v)
-		guard.jump(arm64.HS)
+		if v.Key&ssa.TailGo == 0 || c.enc.CallGo == 0 {
+			guard.jump(arm64.HS)
+			break
+		}
+		// As amd64's: deep in a native callee's frame the call of Go made
+		// all the same (ssa.TailGo), a frame Go entered leaving.
+		leave, ok := guard.label()
+		if !ok {
+			guard.jump(arm64.HS)
+			break
+		}
+		deep, on := c.a.NewLabel(), c.a.NewLabel()
+		c.a.BCond(arm64.HS, deep)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(deep)
+			if !c.reference(v, v.Args[0], c.enc.Object, guard) {
+				return
+			}
+			c.tailGoBuiltin(leave, on, true)
+		})
+		c.a.Bind(on)
 	case ssa.OpSameObject:
 		if v.Index == 1 {
 			// A typed array of the prototype at Const.Bits, as amd64's.

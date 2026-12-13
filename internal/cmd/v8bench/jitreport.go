@@ -107,6 +107,8 @@ type jitReportState struct {
 	cmp [3]uint64
 	// inlineDue is the runtime's JITInlineDueNow at the last report.
 	inlineDue uint64
+	// tailGiven is the runtime's JITTailGiven at the last report.
+	tailGiven uint64
 	// rebinds is the runtime's JITInRebinds at the last report.
 	rebinds uint64
 	// inRefused is the runtime's JITInRefusals at the last report.
@@ -524,6 +526,10 @@ func (r runtimeOf) Report(name string) {
 	fmt.Printf("  jit: %d native calls of code made by the handlers, %d of them calls in tail position, %d times Go ended the callees' frames\n",
 		lIns+lTails-jitReport.link[0]-jitReport.link[1], lTails-jitReport.link[1], lEnds-jitReport.link[2])
 	jitReport.link = [3]uint64{lIns, lTails, lEnds}
+	if n := v.JITTailGiven(); n != jitReport.tailGiven {
+		fmt.Printf("  jit: %d calls of built-ins in tail position deep in the stack made by Go, the frame given up\n", n-jitReport.tailGiven)
+		jitReport.tailGiven = n
+	}
 	if made, calls, given := v.JITCompareCounts(); made != jitReport.cmp[0] || calls != jitReport.cmp[1] || given != jitReport.cmp[2] {
 		fmt.Printf("  jit: %d comparisons made natively, %d calls of script for them, %d levels given a native context at a comparison\n",
 			made-jitReport.cmp[0], calls-jitReport.cmp[1], given-jitReport.cmp[2])

@@ -915,6 +915,16 @@ func (r *Runtime) JITLinkCounts() (ins, tails, ends uint64) {
 	return s.linkIns, s.linkTails, s.linkEnds
 }
 
+// JITTailGiven is how many calls in tail position deep in the stack Go
+// made for native code of a built-in, the native callee's level's frame
+// given up as the interpreter gives it up (jitRegBuiltinPutOff).
+func (r *Runtime) JITTailGiven() uint64 {
+	if r.jit == nil {
+		return 0
+	}
+	return r.jit.tailGiven
+}
+
 // JITInCounts is how many calls of callees with no optimized code the
 // optimizing tier's code made by the handlers (jitIn), how many it made
 // by Go where jitIn could have made them, how many runs were given a

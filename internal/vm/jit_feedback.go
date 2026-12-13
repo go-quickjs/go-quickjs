@@ -1268,6 +1268,9 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		// link (mir's genericWindowTailJump), as a generic call's does,
 		// where Go had made the call at a host exit.
 		site.GenericEnv, site.GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+		// One that learned a built-in it calls directly: deep in the
+		// stack too, by Go, the frame given up (ssa.CallSite's TailBuiltin).
+		site.TailBuiltin = q.tailBuiltinAt(w)
 	}
 	if method && q.litAt(rpc, w) {
 		// A RegExp literal's call, whose RegExp a leaf's call gives back
@@ -1358,6 +1361,18 @@ func (q *jitCallCtx) builtinAt(w bytecode.RInstr, method bool) bool {
 	if !method {
 		return false
 	}
+	calls := q.src.calls(int(w.C()))
+	if uint(w.C()) >= uint(len(calls)) {
+		return false
+	}
+	e := &calls[w.C()]
+	return e.kind&^regCallMarks == regCallNative && e.callee != nil
+}
+
+// tailBuiltinAt reports whether the call w, in tail position, learned a
+// built-in it calls directly (regCallNative), not through
+// Function.prototype.call (regCallThrough).
+func (q *jitCallCtx) tailBuiltinAt(w bytecode.RInstr) bool {
 	calls := q.src.calls(int(w.C()))
 	if uint(w.C()) >= uint(len(calls)) {
 		return false

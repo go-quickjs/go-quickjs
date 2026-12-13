@@ -338,7 +338,11 @@ const (
 	// giving up the frame, as the interpreter's tail_call does. Index is
 	// how many frames inlined in the level the call is made in, its own
 	// included, which count toward its depth as the interpreter's frames.
-	OpTailRoom // -> none
+	// With Key TailGo, the root's call made past it by a call of Go, of
+	// the function Args[0]: deep in a native callee's frame, made all the
+	// same where that is a built-in, Go giving the frame up (OpTailSelf's
+	// TailGo).
+	OpTailRoom // [fn] -> none
 	// OpTailSelf is OpTailRoom where the call may be the function's own:
 	// deep in the stack, a call of the closure the frame runs (abi.Context's
 	// Closure), from a frame the interpreter gives up (TailFrame), makes
@@ -760,12 +764,20 @@ const (
 // (ir.Program's Cells, Captured): its frame is given up only where it is a
 // native callee's, whose cells are closed and no slot of the frame is
 // shared; where Go entered it, Go gives it up (GoTailTo, which closes
-// them), or the call leaves.
+// them), or the call leaves. TailGo marks a call the code makes by a call
+// of Go where the stack is shallow (CallSite's Go), of a built-in it learned
+// (CallSite's TailBuiltin): where the call finds
+// nothing to jump to deep in a native callee's frame, a function of no
+// closure -- a built-in -- it makes that call of Go too, which Go makes
+// with the frame given up (the VM's jitRegBuiltinPutOff), as the
+// interpreter's tail_call gives it up, and refuses where it cannot, the
+// call leaving; a closure's call leaves at once.
 const (
 	TailWindow = 4
 	TailPolled = 8
 	TailArrow  = 16
 	TailCells  = 32
+	TailGo     = 64
 )
 
 // OpKeyIs's Index bits: KeyIsAny for a string the VM's table of key

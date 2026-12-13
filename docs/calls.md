@@ -738,6 +738,16 @@ ended the level's; Go's end of the callee's frame goes on there too
 (`jitLinkInEnd`). While the call is under way Go reads the caller's
 call from `InLinkRet` (`jitTopCall`), the run's `CallState` being the
 given-up level's last call's. `JITLinkCounts` counts these calls apart.
+Where `linkTail` does not make the call and the call is one the code
+makes by a call of Go where the stack is shallow (`ssa.TailGo`), the
+call goes on to that call of Go -- from a native callee's level; a level
+Go entered leaves -- which Go makes, for a built-in, with the level's
+frame given up as the interpreter's `regTail` gives it up: the levels
+below put off without it, the built-in's frame at the level's depth
+(the VM's `jitRegBuiltinPutOff`, `jitRegGivesUp`); for anything else it
+refuses at once, the call leaving at its exit. A call in tail position
+of a frame that keeps its arguments, which the code does not jump from
+(`ssa.OpTailRoom`), makes that call of Go the same way.
 
 **The native context: the loop's.** Every level that makes calls by the
 handlers runs in a native loop -- a run Go enters is the base frame of a

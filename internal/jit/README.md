@@ -372,7 +372,10 @@ esprima made 98,000 a run, 600 now. A call there of a built-in native code answe
 via-leaf's -- is made as an ordinary call, at any depth, its result
 returned: it runs no script and makes no frame, so the code keeps none the
 interpreter would give up, and a guard's failure or a refusal leaves at
-the call for the interpreter's tail call. Not a stack code callee that
+the call for the interpreter's tail call. Any other built-in, which a
+native callee's frame calls by Go where the stack is shallow, it calls by
+Go deeper too, Go giving the frame up (`ssa.TailGo`,
+`jitRegBuiltinPutOff`, [Calls of Go](#calls-of-go)). Not a stack code callee that
 keeps its arguments, an arrow reading its this, a sloppy one given the
 global object, nor, in the stack form's code, a call in a frame Go
 entered (its context not `LiveCall`), which the interpreter gives up. Register code's call in a frame Go entered -- the
@@ -5052,6 +5055,22 @@ code now (`jitRegCodeNow`):
   made the level's frame (levels found 350,000 a run, now 175,000); a loop
   whose native callee calls `String.prototype.slice` went from 108-133 ns
   a turn to 78-82 (a Threadripper PRO 9985WX), the interpreter's 72.
+  Deeper in the stack, where the interpreter gives a frame up at a call
+  in tail position (`regTail`), such a call of a native callee's level is
+  made with the level's frame given up too (`jitRegGivesUp`: a call's
+  frame, not a construction's, a derived constructor's or an arrow's
+  sharing its this, nor a built-in loop's callback's): the levels below
+  put off without it (`top` clear), the built-in's frame at the depth the
+  level's had, as the interpreter's `tail_call` makes its callee's, the
+  level in no frame Go makes, the result returned from the level natively;
+  any other deep call in tail position it refuses at once, the call
+  leaving. Native code makes that call of Go where its call in tail
+  position, deep in a native callee's frame, finds no code to jump to
+  and is Go's where the stack is shallow (`ssa.TailGo`, `mir`'s
+  `tailDeep` and `OpTailRoom`): the prelude's `Container` index,
+  `this.nodes.indexOf(child)`, had left native code 10,400 times in every
+  Web Tooling tool's process, Babel's `newFn`'s `fn.apply(this,
+  arguments)` 24,700 times a run (`JITTailGiven`, `-jitreport`).
   Levels among which a generator's resumption may be, each with its next's
   frame below its own, are all given frames for the call (`jitRegGensIn`,
   asked only once a link has had a generator entry, `regGens`): the

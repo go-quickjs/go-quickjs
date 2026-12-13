@@ -8519,7 +8519,7 @@ func (c *compiler) tailSelf(v *ssa.Value, guard guardTo) {
 	c.a.Jcc(amd64.CondAE, deep)
 	c.cold = append(c.cold, func() {
 		c.a.Bind(deep)
-		c.tailDeep(v, guard)
+		c.tailDeep(v, guard, shallow)
 		c.a.Jmp(shallow)
 	})
 	c.a.Bind(shallow)
@@ -8556,8 +8556,11 @@ func (c *compiler) depthPast(n, off int32, a, b amd64.Reg) {
 
 // tailDeep is tailSelf's call deep in the stack, out of line: it leaves,
 // jumps or exits, or, where it has nothing to make, falls through to the
-// call made after it.
-func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
+// call made after it. Where that call is Go's (ssa.TailGo), a callee it
+// has nothing to jump to in a native callee's frame goes on to shallow,
+// that call of Go, which Go makes with the frame given up where it can
+// and refuses where it cannot, the call then leaving.
+func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 	args, entry := v.Args[1:], c.entryAt(0)
 	var this *ssa.Value
 	if v.Key&1 != 0 {
@@ -8567,6 +8570,19 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	if entry == nil || len(args)+1 > abi.MaxGoArgs {
 		c.a.Jmp(stub)
 		return
+	}
+	miss := stub
+	if v.Key&ssa.TailGo != 0 && c.enc.CallGo != 0 {
+		// A native callee's frame's (its depth word's low bit clear) call
+		// of a function of no closure, a built-in's, which the checks keep
+		// in the level's header (CallCallee): the call of Go. A frame Go
+		// entered, whose call of Go would not give it up, and a closure's
+		// call, leave.
+		miss = c.a.NewLabel()
+		c.cold = append(c.cold, func() {
+			c.a.Bind(miss)
+			c.tailGoBuiltin(stub, shallow, false)
+		})
 	}
 	if v.Key&ssa.TailPolled == 0 {
 		poll, polled := c.a.NewLabel(), c.a.NewLabel()
@@ -8748,7 +8764,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	}
 	// A callee with no code the frame's checks jump to: the VM's linkTail
 	// first, in a native callee's level.
-	lt := c.tailLink(v, len(args), fnDirect, thisUndef, stub)
+	lt := c.tailLink(v, len(args), fnDirect, thisUndef, miss)
 	if len(sites) == 0 && gen == nil {
 		c.a.Jmp(lt)
 		return
@@ -8805,6 +8821,28 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		c.genericWindowTailJump(v, gen, len(args), fnDirect, thisUndef, miss)
 	}
 	c.a.Jmp(lt)
+}
+
+// tailGoBuiltin goes, deep in the stack, at a call in tail position whose
+// function is in scratchC where loaded, else in the level's header
+// (CallCallee), to shallow, the call of Go the code makes there
+// (ssa.TailGo), where the frame is a native callee's (its depth word's low
+// bit clear) and the function is of no closure -- a built-in, a bound
+// function -- and to leave otherwise: Go gives the frame up for a built-in
+// (the VM's jitRegBuiltinPutOff), which only it may, and refuses the rest
+// at once. It uses scratchA to scratchC.
+func (c *compiler) tailGoBuiltin(leave, shallow amd64.Label, loaded bool) {
+	c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelDepth))
+	c.a.TestImm(scratchA, 1, false)
+	c.a.Jcc(amd64.CondNE, leave)
+	if !loaded {
+		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
+	}
+	c.objectData(scratchB, scratchC, scratchA, c.enc.FuncData, guardLabel(c, leave))
+	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondNE, leave)
+	c.a.Jmp(shallow)
 }
 
 // tailLink is where tailDeep's call in tail position v, of register code,
@@ -16562,7 +16600,29 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.awaitReady(v, guard)
 	case ssa.OpTailRoom:
 		c.tailLevel(v)
-		guard.jump(amd64.CondAE)
+		if v.Key&ssa.TailGo == 0 || c.enc.CallGo == 0 {
+			guard.jump(amd64.CondAE)
+			break
+		}
+		// The call made past it Go's (ssa.TailGo): deep in a native
+		// callee's frame (its depth word's low bit clear) made all the
+		// same, Go giving the frame up where it can and refusing where it
+		// cannot, the call then leaving; a frame Go entered leaves here.
+		leave, ok := guard.label()
+		if !ok {
+			guard.jump(amd64.CondAE)
+			break
+		}
+		deep, on := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Jcc(amd64.CondAE, deep)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(deep)
+			if !c.reference(v, v.Args[0], c.enc.Object, guard) {
+				return
+			}
+			c.tailGoBuiltin(leave, on, true)
+		})
+		c.a.Bind(on)
 	case ssa.OpPropRead:
 		c.property(v, c.guardFor(v))
 		c.a.Load(scratchB, scratchA, c.enc.NumOffset)

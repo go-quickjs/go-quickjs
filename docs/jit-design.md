@@ -4449,11 +4449,12 @@ optimizing tier alone.
 
 Left open, in order:
 
-- *Calls in tail position deep in the stack that still leave*: those
-  of inlined callees, which an inlined frame cannot give up (18,000 to
-  36,000 a Web Tooling tool), and a frame's own calls native code makes
-  as calls below it, of built-ins and through `apply` (25,000 to 73,000
-  a tool; item 1's counts); and `linkTail`'s refusal of a level whose
+- *Calls in tail position deep in the stack that still leave* (see
+  "Deep calls in tail position: inlined frames' and built-ins'" below,
+  which took 52% to 78% of them, and what it leaves): 8,600 to 35,900 a
+  Web Tooling tool, most of them a native callee's own calls of
+  functions with no code that `linkTail` does not take; and
+  `linkTail`'s refusal of a level whose
   function makes calls in tail position (`jitLevel`'s "tail").
 - *Item 8's rows still open:* the megamorphic stores to layouts no other
   object has (`object_create_fresh`, `scope_chain`), an object's
@@ -4607,6 +4608,45 @@ Octane and the V8 suite have none (Octane one).
   callee's call state, which the form had made rarer, not impossible;
   with that fixed they are the interpreter's in 20 processes with both
   tiers and 20 with the optimizing tier alone.
+- *A deep call in tail position of a learned built-in made by Go, the
+  frame given up* (`ssa.TailGo`, `CallSite`'s `TailBuiltin`; the VM's
+  `jitRegBuiltinPutOff`, `jitRegGivesUp`): where a native callee's frame
+  finds no code to jump to, a call whose site learned a built-in goes on
+  to its call of Go, which Go makes with the level's frame given up as
+  the interpreter's `regTail` gives it up. Own frames' exits chai 13,472
+  to 3,168, babel 66,751 to 30,155 (26,292 calls given: `newFn`'s
+  `fn.apply(this, arguments)`), typescript 34,916 to 24,530, uglify-js
+  36,598 to 23,734; the prelude's `Container` index's
+  `this.nodes.indexOf(child)` (10,400 in every tool) is answered by Go
+  without a frame of the level.
+
+Together, the tail exits a tool fell by 52% to 78%: acorn 50,655 to
+17,492, babel 95,429 to 35,874, chai 38,133 to 8,585, prepack 57,445 to
+27,531, prettier 56,997 to 27,447, typescript 77,962 to 33,287,
+uglify-js 80,450 to 30,805. What is left, summed over the 18 tools:
+
+- a native callee's own call of a function with no code that `linkTail`
+  does not take, 138,000 (2,800 to 21,700 a tool: typescript's
+  `bindWorker` and `computeTransformFlagsForNode`, the parsers'
+  `parseStatement`, `readToken` and `parseExprAtom`, Babel's
+  `checkPath`): `linkTail` makes the call only where the level's caller
+  called it through `linkIn`, from its own frame, and neither takes a
+  caller whose function makes calls in tail position itself (`jitLevel`'s
+  "tail", above) -- in these recursive descents, nearly every caller;
+- inlined frames' calls, 105,000, 5,400 of them in every tool's
+  prelude: autoprefixer's `up` inlined in `reduceSpaces` (3,200), in a
+  build that inlines a closure the root gives, which leaves no frame
+  out, and calls left out that leave at the deep call itself, `normalize`
+  in `unprefixed` (1,250) and typescript's `tryScan` (1,760);
+- a native callee's own call of a function with code its frame does not
+  jump to, 34,000 (prettier's `genericPrint` 8,400, uglify-js's
+  `_clone` 6,000 and `do_list` 4,000);
+- `Function.prototype.call` in tail position, 27,000 (Babel's `newFn`'s
+  `fn.call` 8,500, prettier's and espree's 3,200 to 3,800 each), which
+  Go makes through call's own way, not as a built-in; prepack's
+  `newFn`'s `apply` (4,500), which Go does not give the frame up for;
+  a concat (5,200), a bound function (jshint's `token`, 2,900) and a
+  few hundred others.
 
 #### A comparison that runs script from optimized code
 
