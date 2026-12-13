@@ -230,7 +230,9 @@ func TestJITSnapshotAsksEveryPCMethod(t *testing.T) {
 // objects of new layouts, until such a caller is placed -- in the
 // background, each round's compiles let finish and installed -- within
 // ten times the rounds the learning's budget takes; then eight rounds more
-// are run as they come, which are the measured ones.
+// are measured: in the background, rounds that end with a compile not yet
+// arrived are run but not measured, so that the count is bounded by the
+// compiles' arrival, not by the machine's speed.
 func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -307,18 +309,39 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 					warm++
 				}
 			}
-			before := w.counted()
-			for range 8 {
+			// In the background, a round in which a compile was handed over
+			// and had not arrived by its end is not judged: its calls
+			// through Go until the code arrives are as many as the
+			// machine's speed makes them -- 191 in one run under qemu's
+			// emulation, a few on a machine of its own. Each round's
+			// compiles are let finish and installed before the next, so
+			// that a compile handed over in one round has arrived by the
+			// next. Eight rounds are judged, of no more than 64.
+			before, excluded, judged := w.counted(), uint64(0), 0
+			for tries := 0; judged < 8; tries++ {
+				if tries == 64 {
+					t.Fatalf("a compile in the background under way at the end of %d of 64 rounds", 64-judged)
+				}
+				at := w.counted()
 				if _, err := r.Call(fn, Undefined, []Value{Float(float64(k))}); err != nil {
 					t.Fatal(err)
 				}
 				k++
+				if background {
+					pending := r.jit.inFlight() || len(r.jit.regBuilds) != 0
+					jitParkPoolsSettle(t, r)
+					if pending {
+						excluded += w.counted() - at
+						continue
+					}
+				}
+				judged++
 			}
 			// Judged by its calls of Go alone, some 91,000 on the spot and
 			// 91,000 to 114,000 in the background: forEach called through Go
 			// at nearly every call, its retries (jitNativeRetry) judged at
 			// once again.
-			if n := w.counted() - before; n > 100 {
+			if n := w.counted() - before - excluded; n > 100 {
 				t.Errorf("forEach called through Go %d times of %d while a native caller's code could call its code, %d in all", n, 8*turns, w.calls())
 			}
 		})
