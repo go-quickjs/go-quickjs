@@ -164,7 +164,7 @@ func (r *Runtime) jitInRegion() uintptr {
 	}
 	s := r.jit
 	if s.inFail == 0 {
-		s.inFail, s.inGoFast = uintptr(jit.CallGo()), jitGoFastAddr()
+		s.inFail, s.inGoFast = uintptr(jit.CallGo()), jitCallStubAddr()
 		s.inCmpAt, s.inCmpGo = nativeJITCompare, jitCompareRestStubAddr()
 	}
 	return uintptr(unsafe.Pointer(s))

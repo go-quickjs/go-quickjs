@@ -2738,6 +2738,10 @@ const (
 	// or R15, the context in its register; the code unit comes back in
 	// GoArgs[MaxGoArgs-1].Num.
 	GoStubCharCode
+	// GoStubCall is a call of a function, a plain one's or a method's
+	// (ssa.GoCall of kind 0 or GoCallMethod), of no more operands than
+	// GoArgs holds: what GoFast takes, and goes where GoFast would go.
+	GoStubCall
 	// NumGoStubs is how many there are.
 	NumGoStubs
 )

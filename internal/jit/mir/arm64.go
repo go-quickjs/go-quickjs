@@ -3973,8 +3973,9 @@ func (c *a64Compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub arm6
 	if direct {
 		// As amd64's: through the VM's routine for calls of Go, GoFast or
 		// the operation's own; a call of a function to JITInFast where the
-		// level has a region, as amd64's.
-		if target == c.enc.GoFast && c.enc.JITInFast != 0 && jitInOp(st.Op) {
+		// level has a region, which goes on to GoStubCall's where it does
+		// not make the call, as amd64's.
+		if c.enc.JITInFast != 0 && jitInOp(st.Op) {
 			fast, jump := c.a.NewLabel(), c.a.NewLabel()
 			c.a.Load(a64B, a64Ctx, abi.OffRegion)
 			c.a.Cbz(a64B, fast, true)

@@ -8051,6 +8051,12 @@ func (c *core) goStub(st *abi.GoCallState) uint64 {
 			return c.enc.GoStubs[abi.GoStubForIn]
 		case abi.GoCallCompare:
 			return c.enc.GoStubs[abi.GoStubCompare]
+		case 0, abi.GoCallMethod:
+			// A call of a function: its routine makes a built-in's call at
+			// the run's own level, and goes the way GoFast goes otherwise.
+			if jitInOp(st.Op) {
+				return c.enc.GoStubs[abi.GoStubCall]
+			}
 		}
 	}
 	return 0

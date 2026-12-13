@@ -1062,9 +1062,10 @@ func (g *nativeGen) jitRelevel() {
 }
 
 // jitFail is jitIn's way to the call of Go it does not make, RDI the
-// level's context: GoFast, RCX and RAX the call's description and where
-// it goes on, for a call that came by jitInFast (its InLive), else the
-// call of Go (jit's CallGo), the jitState's words.
+// level's context: the call's routine (abi.GoStubCall's; the jitState's
+// inGoFast), RCX and RAX the call's description and where it goes on, for
+// a call that came by jitInFast (its InLive), else the call of Go (jit's
+// CallGo), the jitState's words.
 func (g *nativeGen) jitFail() {
 	a := g.a
 	live := a.NewLabel()
@@ -1097,12 +1098,13 @@ func (g *nativeGen) jitFail() {
 // context's scratch, the level's context's In words and the stack past its
 // top.
 //
-// jitInFast is its entry for a call of Go that goes to GoFast (mir's
-// goCallingLive): the call's description in RCX and where it goes on in
-// RAX, which it puts in GoState, GoResume and GoSite, so that the call
-// goes on as one from savingCall would -- jitBack's jump to GoResume, Go's
-// at GoSite where it goes on elsewhere (vm's jitInEnd) -- and which go
-// back to RCX and RAX for GoFast where it does not enter the callee.
+// jitInFast is its entry for a call of Go that goes to the call's routine
+// (mir's goCallingLive, abi.GoStubCall): the call's description in RCX and
+// where it goes on in RAX, which it puts in GoState, GoResume and GoSite,
+// so that the call goes on as one from savingCall would -- jitBack's jump
+// to GoResume, Go's at GoSite where it goes on elsewhere (vm's jitInEnd)
+// -- and which go back to RCX and RAX for that routine where it does not
+// enter the callee.
 func (g *nativeGen) jitIn() {
 	a := g.a
 	fail, failEarly, failN, body := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()

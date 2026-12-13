@@ -12803,11 +12803,11 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		// GoFast, or the operation's own), which comes straight back, as a
 		// leaf's does.
 		c.movImm(scratchB, target)
-		if target == c.enc.GoFast && c.enc.JITInFast != 0 && jitInOp(st.Op) {
+		if c.enc.JITInFast != 0 && jitInOp(st.Op) {
 			// A call of a function, which the handlers may make where the
 			// level has a region (abi.Context's Region): to the VM's
-			// routine that makes it so, which goes on to GoFast where it
-			// may not.
+			// routine that makes it so, which goes on to the call's own
+			// routine (GoStubCall) where it may not.
 			goOn := c.a.NewLabel()
 			c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
 			c.a.Jcc(amd64.CondE, goOn)

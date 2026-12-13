@@ -473,3 +473,56 @@ func TestJITViaLeaf(t *testing.T) {
 		}
 	}
 }
+
+// builtinCallSetup's loop calls built-ins of native bodies, no leaves, at
+// the run's own level -- String.prototype.slice and Object.keys at every
+// turn, Array.prototype.slice and JSON.parse at some -- and catches what
+// JSON.parse throws at a few, the stack's line of the loop's frame kept.
+const builtinCallSetup = `
+'use strict'
+var abc = 'abcdefgh', O = {p: 1, q: 2, r: 3}, A3 = [1, 2, 3]
+function work(n) {
+	let s = 0, f = 0.5, out = ''
+	for (let i = 0; i < n; i++) {
+		s = (s + i * 3) | 0; s ^= s >>> 5; s = (s * 7 + 1) | 0; s ^= s << 3; s = (s + i) | 0; s ^= s >>> 7
+		s = (s * 5 + 3) | 0; s ^= s >>> 11; s = (s + (i ^ s)) | 0; s ^= s << 2; s = (s + 1) | 0; s ^= s >>> 3
+		s = (s + abc.slice(i & 3).length) | 0
+		s = (s + Object.keys(O).length) | 0
+		if ((i & 3) == 1) s = (s + A3.slice(i & 1).length) | 0
+		if ((i & 7) == 2) s = (s + JSON.parse('{"a":' + (i & 15) + '}').a) | 0
+		if ((i & 255) == 7) { try { JSON.parse('{bad' + i) } catch (e) { out += e.name + ':' + e.stack.split('\n')[1] + ';' } }
+		f += 0.25
+	}
+	return s + ':' + f + ':' + out
+}
+`
+
+// A built-in's call at the run's own level is made through the call's
+// routine (abi.GoStubCall, jitCallGo) -- not GoFast's every question of
+// every kind of call of Go -- and gives the interpreter's results, a throw
+// the loop's handler catches and its stack trace among them.
+func TestJITBuiltinCallRoutine(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var rounds []string
+	for range 6 {
+		rounds = append(rounds, "work(2000)")
+	}
+	r := jitAgreesForTest(t, builtinCallSetup, rounds...)
+	jitNativeForTest(t, r, "work")
+	stubs, fast := r.jit.goStub, r.jit.goFast
+	if _, err := r.Run(compileForTest(t, "''+work(2000)")); err != nil {
+		t.Fatal(err)
+	}
+	gotStubs, gotFast := r.jit.goStub-stubs, r.jit.goFast-fast
+	t.Logf("%d calls through the routines, %d through GoFast", gotStubs, gotFast)
+	// slice and keys at each of 2,000 turns, Array's slice at 500, parse at
+	// 250; GoFast's way the 8 calls of parse that throw, their site never
+	// settled (jitRegCallSettle counts the calls that return), and the 8 of
+	// split, a leaf's, after them.
+	if gotStubs < 2*2000+500+250 || gotFast > 16 {
+		t.Errorf("%d calls through the routines, %d through GoFast: want the built-ins' calls through the call's routine", gotStubs, gotFast)
+	}
+}

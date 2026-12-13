@@ -446,6 +446,168 @@ func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
 }
 
+// jitCallGo is a call of a function, a plain one's or a method's, for its
+// routine (abi.GoStubCall, jitCallStub; jitIn's where it does not make the
+// call). A built-in's of the realm with a native body (jitRegBuiltin), no
+// leaf, at the run's own level, at a site whose learning is done, it makes
+// directly (jitCallBuiltin), as V8's code calls a builtin at its own entry:
+// not through every question jitGoDirect, jitGoCall, jitRegGoCall and
+// jitRegGoCallMadeOf ask of every kind of call of Go, which had cost about
+// as much as the built-in's call itself (String.prototype.slice's call 52
+// to 57 ns past a loop's turn natively, 29 in the interpreter). Any other
+// call -- a leaf's, a script function's, one where the runtime has the
+// levels of the handlers' bridge to take, views standing, a wait while the
+// collector marks or a test's work at each call of Go -- jitGoDirect makes,
+// as GoFast's routine makes it.
+func jitCallGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
+	r := (*Runtime)(ctx.Host)
+	if r == nil || r.jit == nil || !r.jitCallQuick(st) {
+		return jitGoDirect(ctx, st, back)
+	}
+	kind := int(st.Op >> abi.GoOpKindShift & 0xff)
+	if !r.jitCallBuiltinFn(jitGoArg(ctx, kind)) {
+		// A script function's, a leaf's -- which jitGoDirect makes without a
+		// frame (jitGoCallPlain) -- and the rest, told first.
+		return jitGoDirect(ctx, st, back)
+	}
+	idx, o, fd := r.jitCallOwn(ctx, st, kind)
+	if fd == nil {
+		return jitGoDirect(ctx, st, back)
+	}
+	s := r.jit
+	// What jitStubCall gives the context, but for what jitCallQuick asked.
+	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
+	ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
+	s.goStub++
+	made := s.viewsMade
+	return jitStubDoneViews(ctx, st, back, made, r.jitCallBuiltin(ctx, idx, o, fd))
+}
+
+// jitCallBuiltinFn reports whether callee, the function of a call of Go of
+// a function, may be one jitCallBuiltin calls: a function with a native
+// body that is no leaf jitPlainCall makes -- a leaf (jitLeafOp), a push,
+// Function.prototype.call -- which jitGoDirect makes without a frame, told
+// exactly, not by jitPlainSet's bits, which other built-ins share
+// (String.prototype.slice's had cost its call 4 ns). Asked first, it sends
+// a script function's call on at once.
+func (r *Runtime) jitCallBuiltinFn(callee Value) bool {
+	if !callee.IsObject() {
+		return false
+	}
+	o := callee.Object()
+	fd := o.fn()
+	return fd != nil && fd.native != nil && o != r.callFn && !jitLeafOp(fd.elemOp) && fd.elemOp != elemPush
+}
+
+// jitCallQuick reports whether the call of Go st describes is one
+// jitCallGo makes, not jitGoDirect: a call of a function, plain or a
+// method's, of operands the context holds, from the level's own code (no
+// inlined callee's), with a keep cell -- where the runtime has no levels
+// of the handlers' bridge to take, no views of levels standing, does not
+// wait while the collector marks and runs no test's work at each call of
+// Go.
+func (r *Runtime) jitCallQuick(st *abi.GoCallState) bool {
+	s := r.jit
+	kind := int(st.Op >> abi.GoOpKindShift & 0xff)
+	return st.Inline == 0 && st.SetsPC && st.Keep != abi.NoKeep && ssa.GoOp(st.Op&0xff) == ssa.GoCall &&
+		(kind == 0 || kind == abi.GoCallMethod) && kind+1+int(st.Op>>abi.GoOpArgcShift&0xff) <= abi.MaxGoArgs &&
+		s.bridged == 0 && s.viewRunsUp == 0 && r.jitTest.goCallWork == nil && !r.jitStubMarking()
+}
+
+// jitCallOwn is, where the call of Go st describes, of kind kind, from
+// ctx, is one jitCallBuiltin makes, the run's context's index and the
+// built-in it calls, its function data; fd nil where it is not: a call at
+// the run's own level with no view of it standing (jitGoCall's first
+// case), of a built-in of the realm with a native body (jitRegBuiltin), by
+// register code's call_w or call_method_w -- or its form in tail position
+// where the stack is shallow -- of no marks, whose learning is done
+// (jitRegCallUnsettled).
+func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int) (idx int, o *Object, fd *funcData) {
+	s := r.jit
+	lv := jitLevelOf(ctx)
+	idx = int(lv.Index())
+	if ctx.ViewOf != nil || lv.Live() != 0 || ctx.Native != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+		return 0, nil, nil
+	}
+	run := &s.regRuns[idx]
+	c, f := run.c, run.f
+	if run.win == 0 || uintptr(lv.Locals()) != run.win || c == nil || f == nil {
+		return 0, nil, nil
+	}
+	rpc := int(st.PC)
+	if rpc >= len(c.rc.Code) || rpc < len(c.rc.Marks) && c.rc.Marks[rpc] != 0 {
+		return 0, nil, nil
+	}
+	w := regAt(c.code, rpc)
+	switch op := w.Op(); op {
+	case bytecode.RCallW, bytecode.RCallMW:
+	case bytecode.RCallWT, bytecode.RCallMWT:
+		// As rhCallWT makes the ordinary call while the stack is shallow
+		// (jitRegGoCallMadeOf).
+		if r.frameDepth >= tailCallDepth {
+			return 0, nil, nil
+		}
+	default:
+		return 0, nil, nil
+	}
+	if op := w.Op(); op.MethodCall() != (kind == abi.GoCallMethod) || int(w.X()) != int(st.Op>>abi.GoOpArgcShift&0xff) || jitRegCallUnsettled(run.e, rpc, op) {
+		return 0, nil, nil
+	}
+	o, fd = r.jitRegBuiltin(f.cl, c, w, rpc, jitGoArg(ctx, kind))
+	return idx, o, fd
+}
+
+// jitCallBuiltin makes the call jitCallOwn took, from ctx, the context of
+// run idx, of o, a built-in whose function data is fd, as jitRegGoCall and
+// jitRegGoCallMadeOf make it: the frame's this bound where a native
+// super() bound it, the call judged against the run's work where the run
+// began at a loop's header (jitRegRunGoProfit), counted toward its
+// stretches, the frame's pc past the call, and the built-in called
+// directly (jitRegBuiltinMade).
+func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcData) bool {
+	s := r.jit
+	run := &s.regRuns[idx]
+	f, c, e := run.f, run.c, run.e
+	rpc := int(ctx.ExitPC)
+	w := regAt(c.code, rpc)
+	method := ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallMethod
+	r.jitBindThis(f, ctx)
+	life := e.life
+	learned := life != nil && life.reopt && r.jitRegGoLearned(e, c, ctx, rpc)
+	judged := run.osr && life != nil && !learned
+	run.leave = judged && r.jitRegRunGoProfit(e, run, rpc)
+	if life != nil && !learned {
+		life.ssaStats.goCall(run.own)
+	}
+	if idx == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) {
+		// As jitRegGoCallMadeOf: a call from the last context, more of them
+		// for the native calls after it.
+		r.jitGrowContexts()
+	}
+	// What the call's end reads of the run, as it was when the call
+	// began, as jitRegGoCall's copy has it -- the runs may grow during the
+	// call -- but its words alone: the whole copy had been a tenth of the
+	// call's way. Set word by word: a literal is made and copied, and the
+	// copy's wide loads of its narrow stores had stalled.
+	var at jitRegRun
+	at.f, at.c, at.e, at.wb, at.leave, at.own, at.root, at.stretch = f, c, e, run.wb, run.leave, run.own, run.root, run.stretch
+	f.pc = uint32(rpc) + 1
+	r.reuseQuiet++
+	ok := r.jitRegBuiltinMade(ctx, idx, &at, f.cl, rpc, w, method, o, fd)
+	r.reuseQuiet--
+	if judged {
+		if !ok && ctx.GoStatus == abi.GoCaught {
+			// As jitRegGoCall: a throw the frame's handler takes is no call
+			// of Go the run's work is judged against.
+			life.ssaStats.runGoCalls--
+		}
+		if idx < len(s.regRuns) {
+			s.regRuns[idx].edges, s.regRuns[idx].rpc = r.backEdges-s.pollCredit, rpc
+		}
+	}
+	return ok
+}
+
 // jitCompareGo is a branch's comparison Go makes whole (abi.GoCallCompare,
 // ssa.CallSite's Compare) for its routine (abi.GoStubCompare,
 // jitCompareStub), of its two operands in GoArgs: without a frame where
@@ -861,6 +1023,7 @@ func jitForInStub()
 func jitCompareStub()
 func jitCompareGoStub()
 func jitCompareRestStub()
+func jitCallStub()
 func jitPowStubAddr() uintptr
 func jitModStubAddr() uintptr
 func jitAtan2StubAddr() uintptr
@@ -882,6 +1045,7 @@ func jitForInStubAddr() uintptr
 func jitCompareStubAddr() uintptr
 func jitCompareRestStubAddr() uintptr
 func jitCharCodeStubAddr() uintptr
+func jitCallStubAddr() uintptr
 
 // jitGoStubs is abi.Encoding's GoStubs: each routine's address.
 func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
@@ -913,5 +1077,6 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubRegExpReplaceAll] = jitRegExpStubAddr(6)
 	s[abi.GoStubArrayJoin] = jitStringStubAddr(3, jitLeafFastAddr())
 	s[abi.GoStubCharCode] = uint64(jitCharCodeStubAddr())
+	s[abi.GoStubCall] = uint64(jitCallStubAddr())
 	return s
 }

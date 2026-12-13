@@ -4375,6 +4375,19 @@ what it cannot without (`jitGoCall`), as `jitGoDirect` does. Go gives the
 context what `ExpandGoCall` gives it but the operands (`jitStubCall`) and
 makes the operation with the function `jitHostCall`'s case calls; what that
 refuses goes on `Fail` bytes past, to the call's exit, as from `GoFast`.
+A call of a function, a plain one's or a method's, of operands the
+context holds, has a routine of its own too (`GoStubCall`, the VM's
+`jitCallGo`; `JITInFast`'s way on where the handlers do not make the
+call): a built-in of the realm with a native body, called at the run's
+own level from a site whose learning is done, Go calls directly
+(`jitCallBuiltin`), asked only what the run's judgment and the call's
+end ask, as V8's code calls a builtin at its own entry; any other call --
+a leaf's, a script function's, one where the runtime has the bridge's
+levels to take, views standing, a wait while the collector marks or a
+test's work -- goes on to `jitGoDirect`, as through `GoFast`. A
+loop's call of String.prototype.slice had cost native code 52 to 57 ns
+through `GoFast`; through its routine, 46 (the interpreter's, 29; a
+Threadripper PRO 9985WX).
 **The string routines.** On amd64 and arm64 the routines of a string's
 `+`, of Array.prototype.join and of a string's search are machine code of
 their own, laid from
@@ -7564,9 +7577,9 @@ call, a built-in's callback -- is a loop of its own, as V8's `JSEntry`
 from C++ is an entry frame of its own.
 
 **Optimized code's calls by the handlers.** A call of Go of a function
-with no optimized code -- a `GoFast` call of a site the feedback gave no
-optimized callee, or a native call's call of Go where its link has no
-entry, through `savingCall` -- goes, where the level's context names the
+with no optimized code -- a call of a site the feedback gave no optimized
+callee, through `GoStubCall`'s routine, or a native call's call of Go
+where its link has no entry, through `savingCall` -- goes, where the level's context names the
 runtime's word for such calls (`abi.Context`'s `Region`, the VM's
 jitState, set as the context is made), to the feedback block's `jitIn`
 (`abi.Encoding`'s `JITIn` and `JITInFast`): one compare of that word at

@@ -3861,11 +3861,21 @@ the bridge's own cost, below).
    Done: a built-in's call from a native callee puts the calling level's
    frame off with those below it, read from the records only where a
    frame is read (`jitRegBuiltinPutOff`, internal/jit/README.md), 78-82 ns
-   a turn; esprima's levels found 350,000 to 175,000 a run. Left: the
-   glue of every call of Go -- the description read, the dispatch of
-   every kind, the run's state copied -- about 45 ns of a built-in's call
-   from the run's own level, for a routine of its own (`abi.GoStub`); the
-   run judgment's charge set again from what that leaves.
+   a turn; esprima's levels found 350,000 to 175,000 a run. Done too: a
+   call of a function goes through a routine of its own
+   (`abi.GoStubCall`, the VM's `jitCallGo`), which makes a built-in's
+   call at the run's own level directly, past the questions of every
+   kind of call of Go: a loop's call of String.prototype.slice 52-57 ns
+   to 46 more than the loop alone, Object.keys's 77-90 to 72, JSON.parse's
+   104-112 to 88 (the interpreter's 29, 57 and 72; the baseline tier's
+   21, 46 and 60). The run judgment's charge stays 20: against the
+   baseline tier's code, which runs in judged-slow code's place, the call
+   still costs some 25 ns more, and a loop's instructions save 1 to 2 ns
+   each there -- a charge of 11, tried, ran loops of some ten
+   instructions a call in optimized code at 1.4 to 1.6 times the
+   baseline tier's time. Left: the rest of that glue -- jitIn's checks
+   before a built-in, the site's questions asked again at each call, the
+   operands copied to the VM's stack.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

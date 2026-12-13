@@ -597,7 +597,8 @@ optimized code -- one the interpreter's handlers run, or its baseline
 code -- is made by the handlers with no call of Go, as V8's optimized
 code calls a function's interpreted or baseline code through the Call
 builtin. Such a call is a call of Go in the code: a site the feedback
-gave no optimized callee (`ssa.GoCall`, through `GoFast`), or a native
+gave no optimized callee (`ssa.GoCall`, through the call's own routine,
+`abi.GoStubCall`), or a native
 call whose link has no entry (its call of Go, through the routine that
 saves every register). mir sends either, where the level's context names
 the runtime's word for such calls (`abi.Context`'s `Region`), to the
@@ -648,8 +649,8 @@ record's caller the native context's top frame again, as a return's
 continuation does (`callerState`), gives the level its stack top and the
 runtime its budget back, puts back what `jitIn` raised, writes the
 result to the call's keep cell, clears the mark and goes on where the
-call of Go goes on (`GoResume`, which `jitInFast` sets for a `GoFast`
-call): the code after the call cannot tell the handlers' return from
+call of Go goes on (`GoResume`, which `jitInFast` sets for a call
+through the call's routine): the code after the call cannot tell the handlers' return from
 Go's.
 
 **The native context: the loop's.** Every level that makes calls by the

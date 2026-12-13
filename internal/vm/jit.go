@@ -2146,8 +2146,9 @@ type jitState struct {
 	// on it: the native context jitIn pushes a callee's frame on, which
 	// every context names through its Region (the jitState). inFail and
 	// inGoFast are where jitIn goes where it does not make the call -- the
-	// call of Go (jit's CallGo), and GoFast for a call that came by
-	// JITInFast -- and inCmpAt and inCmpGo the native comparison's routine
+	// call of Go (jit's CallGo), and the routine of a call of a function
+	// (abi.GoStubCall's, jitCallStub) for a call that came by JITInFast --
+	// and inCmpAt and inCmpGo the native comparison's routine
 	// (jitCompareStub's) and the routine of Go it goes on to for what it
 	// does not make (jitCompareRestStub). Words native code reads.
 	inNC, inFail, inGoFast, inCmpAt, inCmpGo uintptr

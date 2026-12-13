@@ -847,7 +847,7 @@ func (g *armGen) jitRelevel() {
 }
 
 // jitFail is amd64's: x0 the level's context; x17 and x15 the call's
-// description and where it goes on for GoFast.
+// description and where it goes on for the call's routine (inGoFast).
 func (g *armGen) jitFail() {
 	a := g.a
 	live := a.NewLabel()
@@ -866,10 +866,11 @@ func (g *armGen) jitFail() {
 
 // jitIn is amd64's (amd64_bridge.go): x0 the level's context, its call's
 // description in GoState, GoResume where the call goes on; jitInFast's
-// x17 the description and x15 where it goes on, GoFast's. rK holds the
+// x17 the description and x15 where it goes on, the call's routine's. rK holds the
 // level's context and rCtx the native context while the call is checked;
 // anything refused goes to the call of Go (jitFail) with x0 the level's
-// context, or for jitInFast to GoFast with x17 and x15 as they came.
+// context, or for jitInFast to the call's routine with x17 and x15 as they
+// came.
 func (g *armGen) jitIn() {
 	a := g.a
 	fail, failEarly, failN, body := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
