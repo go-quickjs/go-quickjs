@@ -64,7 +64,10 @@ frames' sizes give, an optimized frame's its own
 (`TestJITSlotBoundRecursionDepth`).
 Go finds an optimized caller's level from its callee's record: the
 call marker the code lays just before the continuation (8 bytes of data
-after the call's own jump: the code's id and the call's index), read
+after the call's own jump: the code's id and the call's index; a call
+that goes to `linkIn` where its callee has no code has the marker
+linked, its description's address in the 8 bytes before it, which a call
+in tail position of its callee reads -- `linkTail`, below), read
 where the runtime's code range -- the address space its arena reserves
 for its JIT budget, committed a chunk at a time -- says the address lies
 in a chunk that holds code; the code by the marker's id, the call's
@@ -671,8 +674,9 @@ interpreter's trampoline. The window is the native call's own, past the
 VM's stack's top, its record's two registers the level's frame's last
 two: nothing is copied from the context's operands, and no register is
 saved past the frame (`savingCall`), the native call having saved what
-lives across it. `linkIn` keeps the allocatable registers its checks use
-in the context's operands, and makes the checks and the frame `jitIn`
+lives across it. `linkIn` keeps the allocatable registers in the In
+words (`InSave`), where the barrier's routine, a call of Go, and its
+checks may change them, and makes the checks and the frame `jitIn`
 makes -- the level (`jitLevel`), the callee (the same as `jitIn`'s, read
 from the window, with no limit of operands), room, the frame limit, no
 interrupt due -- the call's state kept as `jitIn` keeps it (the context's
@@ -696,6 +700,39 @@ continuation. `JITLinkCounts` counts the calls and the frames Go ended;
 `-jitreport` prints them. A callee whose code Go has not learned for its
 native callers (`jitInKnown`) is still the call of Go's, which decides,
 as before, whether to compile it for them now.
+
+**A call in tail position by the handlers: `linkTail`.** Deep in the
+stack, where the interpreter gives a frame up at a call in tail position
+(`regTail`, past `tailCallDepth` frames), optimized code jumps to its
+callee's code in the frame (mir's `tailDeep`); a callee it cannot jump
+to -- one with no code, a link with no body -- had been the call's exit.
+In a native callee's level whose context names the region, the call goes
+instead (mir's `tailLink`) to the feedback block's `linkTail`
+(`abi.Encoding`'s `LinkTailRoutine`), its operands staged in the
+context's `GoArgs` (the function, the receiver, the arguments), the
+level's words in the context (`frameOut`), the call's kind and argument
+count and the level's depth word in the scratch registers, and the
+call's exit in `InLinkFail`. `linkTail` gives the level's frame up as its
+return would and makes the call as `linkIn` makes its caller's call of
+the level, in that call's place: the caller's call is the one the
+level's frame record's continuation names, whose marker is linked (the
+call went to `linkIn` where its callee had no code), its description
+the context's `GoState`, the continuation `InLinkRet`; the context's
+`Code`, `Locals` and `Stack` the caller's (the marker's id, the record's
+words), the stack's top the level's window. Then `jitLevel` takes the
+caller's level, the level's depth must be one past it (no frame the
+caller inlined between), and the callee is checked as `linkIn` checks it
+and as the interpreter's `regTailGives` does (strict, the register
+form's frame, no locals apart). The callee's window lies past the given
+up frame, so that nothing of the level is written until the callee's
+frame is made: anything refused goes to the exit with every register,
+the float registers too (`InSaveF`), and the context's words as they
+were. The callee's record returns to `linkBack`, which returns to the
+caller's continuation as the level's return would have, the window that
+ended the level's; Go's end of the callee's frame goes on there too
+(`jitLinkInEnd`). While the call is under way Go reads the caller's
+call from `InLinkRet` (`jitTopCall`), the run's `CallState` being the
+given-up level's last call's. `JITLinkCounts` counts these calls apart.
 
 **The native context: the loop's.** Every level that makes calls by the
 handlers runs in a native loop -- a run Go enters is the base frame of a

@@ -638,7 +638,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
 		for _, k := range c.conts {
-			c.callMarker(k.index)
+			c.callMarker(k.index, nil)
 			c.a.Bind(k.lazy)
 			c.a.Jmp(c.lazy)
 		}
@@ -2332,13 +2332,22 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 // call's own (a native call is a jump, not a call instruction, and its
 // callee returns to the continuation by another) or the lazy prefix
 // before it, and nothing jumps to it (the encoder verifier's checkCode).
-func (c *compiler) callMarker(index int32) {
+// A continuation's whose call goes to the VM's linkIn where its callee has
+// no code (link, linkTo's description) is linked (abi.CallMarkerLinked):
+// the description's address before it, which a call in tail position of
+// the callee reads (tailLink).
+func (c *compiler) callMarker(index int32, link *abi.GoCallState) {
 	cur := ""
 	if c.ann != nil {
 		cur = c.ann.cur
 	}
 	c.mark("call marker")
-	c.a.Quad(abi.CallMarker(uint32(c.f.Self), uint32(index)))
+	m := abi.CallMarker(uint32(c.f.Self), uint32(index))
+	if link != nil {
+		c.a.Quad(uint64(uintptr(unsafe.Pointer(link))))
+		m = abi.CallMarker(uint32(c.f.Self), uint32(index)|abi.CallMarkerLinked)
+	}
+	c.a.Quad(m)
 	if c.ann != nil {
 		c.mark(cur)
 	}
@@ -2349,7 +2358,7 @@ func (c *compiler) callMarker(index int32) {
 func (c *compiler) bindCont(back amd64.Label) {
 	for _, k := range c.conts {
 		if k.cont == back {
-			c.callMarker(k.index)
+			c.callMarker(k.index, k.link)
 			break
 		}
 	}
@@ -2363,6 +2372,9 @@ func (c *compiler) bindCont(back amd64.Label) {
 // continuation names its call's state whichever it is (jit's
 // SSACode.CallAt).
 type amd64Cont struct {
+	// Nothing compares one: no equality function of its own
+	// (layouteq.txt).
+	_          [0]func()
 	st         *abi.CallState
 	cont, lazy amd64.Label
 	// index is st's among the code's call states (Code's Calls), which its
@@ -2371,6 +2383,10 @@ type amd64Cont struct {
 	// call is the call's value, by which a deep call's path's check finds
 	// its continuation (joinCheck).
 	call *ssa.Value
+	// link is, for a continuation of a call that goes to the VM's linkIn
+	// (linkTo), the call's description linkIn is given, which its call
+	// marker is preceded by (callMarker); nil for any other.
+	link *abi.GoCallState
 }
 
 // lazyExit is where a native call of the code returns once the code is
@@ -3555,6 +3571,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		lk := &amd64LinkIn{v: v, site: site, callees: callees, back: cs.back}
 		noEntry = func() amd64.Label { return c.linkTo(lk, nil, goCall) }
 		cs.link = lk
+		c.linkCont(lk)
 	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
@@ -3740,6 +3757,18 @@ type amd64LinkIn struct {
 	gs      *abi.GoCallState
 }
 
+// linkCont makes lk's description, the one the VM's linkIn is given
+// (linkTo), and marks the call's continuation linked with it (callMarker),
+// where the continuation is the call's own, not its lazy prefix.
+func (c *compiler) linkCont(lk *amd64LinkIn) {
+	lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
+	for i := range c.conts {
+		if k := &c.conts[i]; k.cont == lk.back && k.cont != k.lazy {
+			k.link = lk.gs
+		}
+	}
+}
+
 // linkTo is the cold path of the native call lk.v where its callee -- t, a
 // site's, or for nil the function the generic check found -- has no call
 // entry: where the level's context names a Region, the callee's function
@@ -3752,9 +3781,6 @@ type amd64LinkIn struct {
 // Go, which linkIn goes on to with them where it does not make the call.
 func (c *compiler) linkTo(lk *amd64LinkIn, t *ssa.CallSite, goCall func() amd64.Label) amd64.Label {
 	l := c.a.NewLabel()
-	if lk.gs == nil {
-		lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
-	}
 	gs, back, gc := lk.gs, lk.back, goCall()
 	c.cold = append(c.cold, func() {
 		c.a.Bind(l)
@@ -8720,8 +8746,11 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 			}
 		}
 	}
+	// A callee with no code the frame's checks jump to: the VM's linkTail
+	// first, in a native callee's level.
+	lt := c.tailLink(v, len(args), fnDirect, thisUndef, stub)
 	if len(sites) == 0 && gen == nil {
-		c.a.Jmp(stub)
+		c.a.Jmp(lt)
 		return
 	}
 	if !window || c.enc.CallGo == 0 {
@@ -8767,9 +8796,62 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		c.a.Bind(next)
 	}
 	if gen != nil && (gen.Via == 0 || len(args) >= 2 && !thisUndef) {
-		c.genericWindowTailJump(v, gen, len(args), fnDirect, thisUndef, stub)
+		// Its misses linkTail's, but through Function.prototype.call, whose
+		// operands they leave moved (goArgsShift).
+		miss := lt
+		if gen.Via != 0 {
+			miss = stub
+		}
+		c.genericWindowTailJump(v, gen, len(args), fnDirect, thisUndef, miss)
 	}
-	c.a.Jmp(stub)
+	c.a.Jmp(lt)
+}
+
+// tailLink is where tailDeep's call in tail position v, of register code,
+// whose n operands are staged in the context's GoArgs -- the function, the
+// receiver, the arguments; the function in the header's CallCallee where
+// fn, the receiver undefined where this -- goes where its callee has no
+// code it jumps to: in a native callee's level, a context that names a
+// Region, the VM's linkTail (abi.Encoding's LinkTailRoutine), which gives
+// the level's frame up and makes the call by the handlers in its caller's
+// call's place, or goes on at stub, the call's exit, the code as it left
+// it (linkTail's inputs: the function staged, the level's words in the
+// context, the call's kind and argument count in scratchA, the level's
+// depth word in scratchC, the exit in the In words' InLinkFail); anywhere
+// else stub. Its label, or stub where the code has no such call.
+func (c *compiler) tailLink(v *ssa.Value, n int, fn, this bool, stub amd64.Label) amd64.Label {
+	if c.enc.LinkTailRoutine == 0 || v.Key&ssa.TailWindow == 0 || c.f.GenEntry || n < 2 || n > abi.MaxGoArgs || n-2 > 0xff {
+		return stub
+	}
+	l := c.a.NewLabel()
+	kind := uint64(abi.GoCallMethod)
+	if this {
+		kind = 0
+	}
+	c.cold = append(c.cold, func() {
+		c.a.Bind(l)
+		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelDepth))
+		c.a.TestImm(scratchC, 1, false)
+		c.a.Jcc(amd64.CondNE, stub)
+		c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
+		c.a.Jcc(amd64.CondE, stub)
+		if fn {
+			// The callee, staged as the call's first operand: the header's
+			// CallCallee holds it.
+			c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
+			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+		}
+		c.frameOut()
+		c.a.Load(scratchB, regCtx, abi.OffIn)
+		c.a.LeaLabel(scratchA, stub)
+		c.a.Store(scratchB, abi.OffInLinkFail, scratchA)
+		c.movImm(scratchA, kind<<8|uint64(n-2))
+		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelDepth))
+		c.movImm(scratchB, c.enc.LinkTailRoutine)
+		c.a.JmpReg(scratchB)
+	})
+	return l
 }
 
 // tailShade shades, while the collector marks, the staged operands of a

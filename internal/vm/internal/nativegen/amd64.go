@@ -68,10 +68,11 @@ type nativeGen struct {
 	// jitBack, levelBackL levelBack.
 	jitting                                  bool
 	jitInL, jitInFastL, jitBackL, levelBackL Label
-	// linking says jitIn's copy is emitted as linkIn's, whose callee's
-	// frame record returns to linkBack; linkInL and linkBackL are those.
-	linking            bool
-	linkInL, linkBackL Label
+	// linking says jitIn's copy is emitted as linkIn's or linkTail's,
+	// whose callee's frame record returns to linkBack; linkInL, linkTailL
+	// and linkBackL are those.
+	linking                       bool
+	linkInL, linkTailL, linkBackL Label
 	// jitInFailL is jitIn's way to the call of Go, once it has taken the
 	// native context (jitLevel), which jitInline goes to.
 	jitInFailL Label

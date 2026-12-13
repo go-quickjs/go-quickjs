@@ -904,14 +904,15 @@ func (r *Runtime) JITInRebinds() (rebinds, depthOff uint64) {
 }
 
 // JITLinkCounts is how many native calls of callees with no optimized code
-// the optimizing tier's code made by the handlers (linkIn), and how many
-// of the callees' frames Go ended (jitLinkInEnd).
-func (r *Runtime) JITLinkCounts() (ins, ends uint64) {
+// the optimizing tier's code made by the handlers (linkIn), how many calls
+// in tail position of such callees it made so, giving its frame up
+// (linkTail), and how many of the callees' frames Go ended (jitLinkInEnd).
+func (r *Runtime) JITLinkCounts() (ins, tails, ends uint64) {
 	s := r.jit
 	if s == nil {
-		return 0, 0
+		return 0, 0, 0
 	}
-	return s.linkIns, s.linkEnds
+	return s.linkIns, s.linkTails, s.linkEnds
 }
 
 // JITInCounts is how many calls of callees with no optimized code the

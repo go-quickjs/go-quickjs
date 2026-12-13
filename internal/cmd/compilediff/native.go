@@ -228,7 +228,8 @@ func differs(p, q *nativeRecord) string {
 }
 
 // maskMarkers is a and b, two builds' code with their call markers at
-// offsets data (mir.Code's Data), with each marker made no-ops in both,
+// offsets data (mir.Code's Data) -- and a linked marker's call's
+// description, an address, before it -- with each made no-ops in both,
 // once each marker names the same call in both: the code's id a marker
 // holds is the runtime's, which numbers its codes as they come and go
 // (abi.CallMarker), and is compared as the binary's statics are, not at
@@ -242,10 +243,15 @@ func maskMarkers(a, b []byte, data []int, arch string) ([]byte, []byte, string) 
 		if o < 0 || o+abi.CallMarkerSize > len(a) || o+abi.CallMarkerSize > len(b) {
 			return nil, nil, fmt.Sprintf("a call marker at %d, past the code", o)
 		}
-		_, i := abi.CallMarkerOf(binary.LittleEndian.Uint64(a[o:]))
-		_, j := abi.CallMarkerOf(binary.LittleEndian.Uint64(b[o:]))
-		if i != j {
-			return nil, nil, fmt.Sprintf("the call marker at %d names call %d, against %d", o, i, j)
+		if !slices.Contains(data, o+abi.CallLinkSize) {
+			// A marker, not a linked marker's call's description, an
+			// address, before it (abi.CallMarkerLinked).
+			ma, mb := binary.LittleEndian.Uint64(a[o:]), binary.LittleEndian.Uint64(b[o:])
+			_, i := abi.CallMarkerOf(ma)
+			_, j := abi.CallMarkerOf(mb)
+			if i != j || abi.CallMarkerHasLink(ma) != abi.CallMarkerHasLink(mb) {
+				return nil, nil, fmt.Sprintf("the call marker at %d names call %d, against %d", o, i, j)
+			}
 		}
 		for _, c := range [][]byte{a[o : o+abi.CallMarkerSize], b[o : o+abi.CallMarkerSize]} {
 			if arch == "arm64" {

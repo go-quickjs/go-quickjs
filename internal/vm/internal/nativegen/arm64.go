@@ -113,9 +113,10 @@ type armGen struct {
 	// jitIn's.
 	jitting                                  bool
 	jitInL, jitInFastL, jitBackL, levelBackL Label
-	// linking, linkInL and linkBackL are amd64's: linkIn's.
-	linking            bool
-	linkInL, linkBackL Label
+	// linking, linkInL, linkTailL and linkBackL are amd64's: linkIn's and
+	// linkTail's.
+	linking                       bool
+	linkInL, linkTailL, linkBackL Label
 	// jitInFailL is amd64's.
 	jitInFailL                 Label
 	jitInlineL, jitInlineBackL Label

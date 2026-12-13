@@ -467,7 +467,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			c.lazy, c.lazyUsed = c.a.NewLabel(), true
 		}
 		for _, k := range c.conts {
-			c.callMarker(k.index)
+			c.callMarker(k.index, nil)
 			c.a.Bind(k.lazy)
 			c.a.B(c.lazy)
 		}
@@ -2553,29 +2553,38 @@ func (c *a64Compiler) callWord() {
 
 // a64Cont is amd64Cont: a native call's continuation and lazy prefix.
 type a64Cont struct {
+	_          [0]func()
 	st         *abi.CallState
 	cont, lazy arm64.Label
 	// call is amd64Cont's.
 	call *ssa.Value
 	// index is amd64Cont's.
 	index int32
+	// link is amd64Cont's.
+	link *abi.GoCallState
 }
 
 // callMarker is amd64's: the call marker of the code's index'th call
 // state, two words of data, 8-byte aligned (a NOP before them where they
-// would not be, never run either).
-func (c *a64Compiler) callMarker(index int32) {
+// would not be, never run either), a linked one's call's description
+// before it (link).
+func (c *a64Compiler) callMarker(index int32, link *abi.GoCallState) {
 	if c.a.Len()%8 != 0 {
 		c.a.Word(0xd503201f) // NOP, never run: the data 8-aligned
 	}
-	c.a.Data64(abi.CallMarker(uint32(c.f.Self), uint32(index)))
+	m := abi.CallMarker(uint32(c.f.Self), uint32(index))
+	if link != nil {
+		c.a.Data64(uint64(uintptr(unsafe.Pointer(link))))
+		m = abi.CallMarker(uint32(c.f.Self), uint32(index)|abi.CallMarkerLinked)
+	}
+	c.a.Data64(m)
 }
 
 // bindCont is amd64's: back bound past its call's marker.
 func (c *a64Compiler) bindCont(back arm64.Label) {
 	for _, k := range c.conts {
 		if k.cont == back {
-			c.callMarker(k.index)
+			c.callMarker(k.index, k.link)
 			break
 		}
 	}
@@ -6175,6 +6184,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		lk := &a64LinkIn{v: v, site: site, callees: callees, back: cs.back}
 		noEntry = func() arm64.Label { return c.linkTo(lk, nil, goCall) }
 		cs.link = lk
+		c.linkCont(lk)
 	}
 	for i, t := range sites {
 		if genOnly {
@@ -6335,6 +6345,16 @@ type a64LinkIn struct {
 	gs      *abi.GoCallState
 }
 
+// linkCont is amd64's.
+func (c *a64Compiler) linkCont(lk *a64LinkIn) {
+	lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
+	for i := range c.conts {
+		if k := &c.conts[i]; k.cont == lk.back && k.cont != k.lazy {
+			k.link = lk.gs
+		}
+	}
+}
+
 // linkTo is amd64's: the cold path of the native call lk.v where its
 // callee has no call entry, on to the VM's linkIn with the call's
 // continuation in a64A and its description in a64C, else goCall's call of
@@ -6342,9 +6362,6 @@ type a64LinkIn struct {
 // alone.
 func (c *a64Compiler) linkTo(lk *a64LinkIn, t *ssa.CallSite, goCall func() arm64.Label) arm64.Label {
 	l := c.a.NewLabel()
-	if lk.gs == nil {
-		lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
-	}
 	gs, back, gc := lk.gs, lk.back, goCall()
 	c.cold = append(c.cold, func() {
 		c.a.Bind(l)
@@ -11142,8 +11159,9 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 			}
 		}
 	}
+	lt := c.tailLink(v, len(args), fnDirect, thisUndef, stub)
 	if len(sites) == 0 && gen == nil {
-		c.a.B(stub)
+		c.a.B(lt)
 		return
 	}
 	if !window || c.enc.CallGo == 0 {
@@ -11191,9 +11209,50 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		c.a.Bind(next)
 	}
 	if gen != nil && (gen.Via == 0 || len(args) >= 2 && !thisUndef) {
-		c.genericWindowTailJump(v, gen, len(args), fnDirect, thisUndef, stub)
+		miss := lt
+		if gen.Via != 0 {
+			miss = stub
+		}
+		c.genericWindowTailJump(v, gen, len(args), fnDirect, thisUndef, miss)
 	}
-	c.a.B(stub)
+	c.a.B(lt)
+}
+
+// tailLink is amd64's: the VM's linkTail where a call in tail position's
+// callee has no code it jumps to, the call's kind and argument count in
+// a64A, the level's depth word in a64C.
+func (c *a64Compiler) tailLink(v *ssa.Value, n int, fn, this bool, stub arm64.Label) arm64.Label {
+	if c.enc.LinkTailRoutine == 0 || v.Key&ssa.TailWindow == 0 || c.f.GenEntry || n < 2 || n > abi.MaxGoArgs || n-2 > 0xff {
+		return stub
+	}
+	l := c.a.NewLabel()
+	kind := uint64(abi.GoCallMethod)
+	if this {
+		kind = 0
+	}
+	c.cold = append(c.cold, func() {
+		c.a.Bind(l)
+		c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+		c.a.Cbnz(a64A, stub, true)
+		c.a.Load(a64A, a64Ctx, abi.OffRegion)
+		c.a.Cbz(a64A, stub, true)
+		if fn {
+			c.movImm(a64A, c.enc.Object)
+			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.NumOffset, a64A)
+			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64A)
+		}
+		c.frameOut()
+		c.a.Load(a64B, a64Ctx, abi.OffIn)
+		c.a.AdrJump(a64A, stub)
+		c.a.Store(a64B, abi.OffInLinkFail, a64A)
+		c.movImm(a64A, kind<<8|uint64(n-2))
+		c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelDepth))
+		c.movImm(a64D, c.enc.LinkTailRoutine)
+		c.a.Br(a64D)
+	})
+	return l
 }
 
 // tailShade is amd64's: the staged operands of a call in tail position

@@ -101,7 +101,7 @@ type jitReportState struct {
 	// handlers at the last report (JITInCounts).
 	in [4]uint64
 	// link is the runtime's JITLinkCounts at the last report.
-	link [2]uint64
+	link [3]uint64
 	// cmp is the runtime's counts of the comparisons made natively at the
 	// last report (JITCompareCounts).
 	cmp [3]uint64
@@ -520,10 +520,10 @@ func (r runtimeOf) Report(name string) {
 	fmt.Printf("  jit: %d calls of code made by the handlers, %d left to Go, %d runs given a native context, %d times Go ran the callees' frames\n",
 		jIns-jitReport.in[0], jFall-jitReport.in[1], jAtt-jitReport.in[2], jReg-jitReport.in[3])
 	jitReport.in = [4]uint64{jIns, jFall, jAtt, jReg}
-	lIns, lEnds := v.JITLinkCounts()
-	fmt.Printf("  jit: %d native calls of code made by the handlers, %d times Go ended the callees' frames\n",
-		lIns-jitReport.link[0], lEnds-jitReport.link[1])
-	jitReport.link = [2]uint64{lIns, lEnds}
+	lIns, lTails, lEnds := v.JITLinkCounts()
+	fmt.Printf("  jit: %d native calls of code made by the handlers, %d of them calls in tail position, %d times Go ended the callees' frames\n",
+		lIns+lTails-jitReport.link[0]-jitReport.link[1], lTails-jitReport.link[1], lEnds-jitReport.link[2])
+	jitReport.link = [3]uint64{lIns, lTails, lEnds}
 	if made, calls, given := v.JITCompareCounts(); made != jitReport.cmp[0] || calls != jitReport.cmp[1] || given != jitReport.cmp[2] {
 		fmt.Printf("  jit: %d comparisons made natively, %d calls of script for them, %d levels given a native context at a comparison\n",
 			made-jitReport.cmp[0], calls-jitReport.cmp[1], given-jitReport.cmp[2])

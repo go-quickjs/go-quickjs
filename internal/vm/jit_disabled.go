@@ -206,7 +206,7 @@ func (r *Runtime) JITBridgeNewToGo() uint64 { return 0 }
 func (r *Runtime) JITInCounts() (ins, fallbacks, attaches, regions uint64) { return 0, 0, 0, 0 }
 
 // JITLinkCounts is the JIT's linkIn counts: none without the JIT.
-func (r *Runtime) JITLinkCounts() (ins, ends uint64) { return 0, 0 }
+func (r *Runtime) JITLinkCounts() (ins, tails, ends uint64) { return 0, 0, 0 }
 
 // JITInlineDueNow is none: no JIT.
 func (r *Runtime) JITInlineDueNow() uint64 { return 0 }

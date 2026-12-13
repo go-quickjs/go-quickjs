@@ -6878,7 +6878,9 @@ machine's return address and frame pointer name a caller's frame, with
 no search. The call marker (abi.CallMarker) is 8 bytes of data before
 each native call's continuation and before its lazy prefix: the code's
 id (the VM's jitRegEntry.self) and the call's index among the code's
-calls, which nothing executes: what comes before it is an unconditional
+calls -- a continuation's of a call that goes to `linkIn` linked, the
+index's top bit set and the call's description's address in the 8 bytes
+before it (abi.CallMarkerLinked, `linkTail`'s) -- which nothing executes: what comes before it is an unconditional
 jump -- the call's own, a native call being a jump, or the lazy prefix
 before it -- and no branch goes to it (on arm64 a nop, never run either,
 aligns the data to 8 bytes where it would not be). The walk takes the
@@ -7620,6 +7622,20 @@ call's lazy prefix, whose exit throws it at the call (`jitLazyLeft`);
 `jitLazyFrames` sends `InLinkRet`, the continuation the In words keep, to
 the lazy prefix as it does a record's. docs/calls.md, "A native call by
 the handlers", is its design.
+
+A call in tail position deep in the stack, in a native callee's level,
+whose callee the code cannot jump to (no code, a link with no body),
+goes, where it would have left at its exit, to the feedback block's
+`linkTail` (`LinkTailRoutine`, mir's `tailLink`): the level's frame
+given up as its return would, and the call made by the handlers in the
+place of the call that made the level -- the one its record's
+continuation names, whose call marker is linked (`abi.CallMarkerLinked`:
+the call's `linkTo` description laid in the 8 bytes before the marker,
+which Code's Data lists) -- returning through `linkBack` to that call's
+continuation. Refused (no linked caller's call, frames the caller
+inlined between, a callee the interpreter would not give the frame up
+for), it goes to the exit with every register as it was. docs/calls.md,
+"A call in tail position by the handlers", is its design.
 
 One native context serves every level of its loop's runs, nested, so a
 call's state is kept with the calling level's context, in its In words

@@ -8,6 +8,7 @@ package mir
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -1222,14 +1223,20 @@ func (c *Code) Encoding() *abi.Encoding { return &c.core.enc }
 // instructions that are data, abi.CallMarkerSize bytes each: the call
 // markers (abi.CallMarker) laid just before each native call's
 // continuation and lazy prefix (abi.CallState's Cont, Lazy), after an
-// unconditional jump and never run. What disassembles the code steps over them,
-// and what compares two builds' code compares them apart from it: a
-// marker's code id is the runtime's.
+// unconditional jump and never run, and before a linked marker
+// (abi.CallMarkerLinked) the address of its call's description. What
+// disassembles the code steps over them, and what compares two builds'
+// code compares them apart from it: a marker's code id is the runtime's,
+// a description's address the process's.
 func (c *Code) Data() []int {
 	out := make([]int, 0, 2*len(c.Calls))
 	for _, st := range c.Calls {
 		if st.Cont != 0 {
-			out = append(out, int(st.Cont)-abi.CallMarkerSize)
+			at := int(st.Cont) - abi.CallMarkerSize
+			out = append(out, at)
+			if at >= abi.CallLinkSize && at+abi.CallMarkerSize <= len(c.Bytes) && abi.CallMarkerHasLink(binary.LittleEndian.Uint64(c.Bytes[at:])) {
+				out = append(out, at-abi.CallLinkSize)
+			}
 		}
 		if st.Lazy != 0 {
 			out = append(out, int(st.Lazy)-abi.CallMarkerSize)

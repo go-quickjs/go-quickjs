@@ -33,9 +33,12 @@ func jitInAddr() uint64 { return 0 }
 
 func jitInFastAddr() uint64 { return 0 }
 
-// jitLinkInAddr is 0 and nativeJITLinkBack none: no linkIn without the
-// feedback dispatcher, whose block holds it.
+// jitLinkInAddr and jitLinkTailAddr are 0 and nativeJITLinkBack none: no
+// linkIn nor linkTail without the feedback dispatcher, whose block holds
+// them.
 func jitLinkInAddr() uint64 { return 0 }
+
+func jitLinkTailAddr() uint64 { return 0 }
 
 var nativeJITBack, nativeJITLinkBack uintptr
 

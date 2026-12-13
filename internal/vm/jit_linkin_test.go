@@ -10,11 +10,12 @@ import (
 
 // jitHandlerCallsForTest is how many calls of callees with no optimized
 // code the optimizing tier's code made by the handlers: a call of Go's,
-// jitIn's, and a native call's, linkIn's.
+// jitIn's, and a native call's, linkIn's, or a call in tail position's,
+// linkTail's.
 func (r *Runtime) jitHandlerCallsForTest() uint64 {
 	ins, _, _, _ := r.JITInCounts()
-	links, _ := r.JITLinkCounts()
-	return ins + links
+	links, tails, _ := r.JITLinkCounts()
+	return ins + links + tails
 }
 
 // linkInRunForTest runs setup, then src twice, in a runtime that runs the
@@ -24,10 +25,11 @@ func (r *Runtime) jitHandlerCallsForTest() uint64 {
 // whose links native callers call them through then have no entry, and
 // keeps them from being compiled again (a warm-up past the runs); and runs
 // src runs times more: the last answer, and how many native calls of them
-// the handlers made (linkIn) and how many of their frames Go ended
-// (JITLinkCounts) -- and, where marking, with native code and the handlers
-// seeing the collector marking (jitMarkingForTest, nativeMarking).
-func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, letGo ...string) (string, uint64, uint64) {
+// the handlers made (linkIn), how many calls in tail position of them they
+// made in their callers' place (linkTail), and how many of their frames Go
+// ended (JITLinkCounts) -- and, where marking, with native code and the
+// handlers seeing the collector marking (jitMarkingForTest, nativeMarking).
+func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, letGo ...string) (got string, ins, tails, ends uint64) {
 	t.Helper()
 	if marking {
 		jitMarkingForTest(t)
@@ -55,8 +57,7 @@ func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, l
 		r.jit.regLetGo(r.jitRegKeyOf(jitGlobalClosureForTest(r, name)), e)
 	}
 	r.SetJITWarmUp(0xffff, 0xffff)
-	ins0, ends0 := r.JITLinkCounts()
-	var got string
+	ins0, tails0, ends0 := r.JITLinkCounts()
 	for range runs {
 		v, err := r.Run(compileForTest(t, src))
 		if err != nil {
@@ -65,8 +66,8 @@ func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, l
 			got = v.String().Go()
 		}
 	}
-	ins, ends := r.JITLinkCounts()
-	return got, ins - ins0, ends - ends0
+	ins, tails, ends = r.JITLinkCounts()
+	return got, ins - ins0, tails - tails0, ends - ends0
 }
 
 // linkInSetupForTest is the functions of the linkIn tests: seven callees,
@@ -121,7 +122,7 @@ func TestJITLinkInCalls(t *testing.T) {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/marking=%v", src, marking), func(t *testing.T) {
 				t.Parallel()
-				got, ins, ends := linkInRunForTest(t, marking, linkInSetupForTest, src, 4, letGo...)
+				got, ins, _, ends := linkInRunForTest(t, marking, linkInSetupForTest, src, 4, letGo...)
 				if got != want {
 					t.Errorf("got %s, want %s", got, want)
 				}
@@ -157,7 +158,7 @@ func TestJITLinkInNested(t *testing.T) {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
 			t.Parallel()
 			regNoInline(t)
-			got, ins, ends := linkInRunForTest(t, marking, setup, "nest(400)", 3, letGo...)
+			got, ins, _, ends := linkInRunForTest(t, marking, setup, "nest(400)", 3, letGo...)
 			if got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
@@ -232,11 +233,11 @@ func TestJITLinkInHalted(t *testing.T) {
 				}
 			}
 			r.SetJITWarmUp(0xffff, 0xffff)
-			ins0, _ := r.JITLinkCounts()
+			ins0, _, _ := r.JITLinkCounts()
 			if _, err := r.Run(compileForTest(t, "stopAt = 202; stops(400)")); err == nil || err.Error() != "halted" {
 				t.Errorf("halted run: %v, want halted", err)
 			}
-			ins1, _ := r.JITLinkCounts()
+			ins1, _, _ := r.JITLinkCounts()
 			r.ClearStop()
 			for k := range 2 {
 				v, err := r.Run(compileForTest(t, "stopAt = -1; stops(400)"))
@@ -251,6 +252,123 @@ func TestJITLinkInHalted(t *testing.T) {
 				t.Error("no call made by linkIn before the stop")
 			}
 			t.Logf("linkIn calls %d before the stop", ins1-ins0)
+		})
+	}
+}
+
+// linkTailSetupForTest is the functions of the linkTail tests, strict: a
+// generic call in tail position of seven callees and a method's of them
+// -- a plain one, one that loops, one that calls Go, one that throws, one
+// that catches what another throws, one that answers its stack trace's
+// length, one that answers its this' -- made deep in the stack, in a
+// native callee's level (step) called by one with no call in tail
+// position (deep), so that the interpreter gives step's frame up for each.
+const linkTailSetupForTest = `"use strict";
+	function g0(x) { return x + 1 }
+	function g1(x, y) { return (x | 0) * 2 + (y === undefined ? 0 : 1000) }
+	function g2(x) { var t = 0; for (var k = 0; k < 3; k++) t += x; return t }
+	function g3(x) { return String(x).length + Math.max(x, 3) }
+	function g4(x) { if (x % 50 === 7) throw new RangeError("t" + x); if (x % 61 === 3) null.p; return x - 1 }
+	function g5(x) { try { return g4(x) } catch (e) { return this === undefined ? -1 : -this.k } }
+	function g6(x) { return x % 97 === 5 ? new Error("s").stack.split("\n").length * 100000 : (this === undefined ? x : x + this.k) }
+	var gs = [g0, g1, g2, g3, g4, g5, g6]
+	var os = gs.map(function (g, i) { return { k: i, m: g } })
+	function step(i) { return gs[i % 7](i) }
+	function stepm(i) { return os[i % 7].m(i, i & 1 ? undefined : 1) }
+	function deep(d, i, m) {
+		if (d > 0) { var v = deep(d - 1, i, m); return v + 0 }
+		var w = m ? stepm(i) : step(i);
+		return w;
+	}
+	function run(n, m) {
+		var s = 0, t = "";
+		for (var i = 0; i < n; i++) {
+			try { s += deep(40, i, m) } catch (e) { t += e.constructor.name + e.message + "," }
+		}
+		return s + ":" + t;
+	}`
+
+// TestJITLinkTailCalls has a native callee's optimized code deep in the
+// stack make calls in tail position of functions with no optimized code --
+// generic, plain and a method's, the callee's link with no entry -- which
+// give its frame up and which the handlers make in its caller's call's
+// place (linkTail), the callees' returns going on at that call's
+// continuation (linkBack): plain returns, a callee that calls Go, throws
+// caught at the caller's caller's try and in the callee, a stack trace
+// taken in the callee, a method's this, and the callees' frames Go ends
+// for a throw (jitLinkInEnd): the interpreter's answers, idle and marking,
+// with calls made by linkTail.
+func TestJITLinkTailCalls(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	letGo := []string{"g0", "g1", "g2", "g3", "g4", "g5", "g6"}
+	for _, src := range []string{"run(400, false)", "run(400, true)"} {
+		want := jitInWantForTest(t, linkTailSetupForTest, src)
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/marking=%v", src, marking), func(t *testing.T) {
+				t.Parallel()
+				regNoInline(t)
+				got, _, tails, ends := linkInRunForTest(t, marking, linkTailSetupForTest, src, 3, letGo...)
+				if got != want {
+					t.Errorf("got %s, want %s", got, want)
+				}
+				if tails == 0 || ends == 0 {
+					t.Errorf("%d calls in tail position made by linkTail, %d of the callees' frames ended by Go; want some of each", tails, ends)
+				}
+				t.Logf("linkTail calls %d, frames Go ended %d", tails, ends)
+			})
+		}
+	}
+}
+
+// TestJITLinkTailRefusedFloats has calls in tail position deep in the
+// stack whose twelve operands are numbers the code keeps in float
+// registers, of callees with no optimized code -- strict ones, which
+// linkTail makes, and sloppy ones, which it refuses (the interpreter's
+// regTailGives), going on at the call's exit with every register as it
+// was, the float registers among them, which the exit reads the operands
+// from: the interpreter's answers, idle and marking.
+func TestJITLinkTailRefusedFloats(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+	function s0(a, b, c, d, e, f, g, h, i, j, k, l) { return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + k * 11 + l * 12 }
+	function s1(a, b, c, d, e, f, g, h, i, j, k, l) { return a * 12 + b * 11 + c * 10 + d * 9 + e * 8 + f * 7 + g * 6 + h * 5 + i * 4 + j * 3 + k * 2 + l }
+	function s2(a, b, c, d, e, f, g, h, i, j, k, l) { return a - b + c - d + e - f + g - h + i - j + k - l }
+	function s3(a, b, c, d, e, f, g, h, i, j, k, l) { "use strict"; return a + b - c + d - e + f - g + h - i + j - k + l }
+	function s4(a, b, c, d, e, f, g, h, i, j, k, l) { "use strict"; return (a + b + c + d) * (e + f + g + h) - (i + j + k + l) }
+	function s5(a, b, c, d, e, f, g, h, i, j, k, l) { "use strict"; return a * b - c * d + e * f - g * h + i * j - k * l }
+	function s6(a, b, c, d, e, f, g, h, i, j, k, l) { return Math.max(a, b, c, d, e, f) - Math.min(g, h, i, j, k, l) }
+	var ss = [s0, s1, s2, s3, s4, s5, s6]
+	function stepf(i) {
+		"use strict";
+		var x = i * 0.5;
+		return ss[i % 7](x, x * 1.5, x * 2.5, x + 0.25, x - 0.75, x * x, x / 3, x + 1.125, x * 0.3, x - 2.5, x * 7.25, x + 9.5);
+	}
+	function deepf(d, i) {
+		if (d > 0) { var v = deepf(d - 1, i); return v + 0 }
+		var w = stepf(i);
+		return w;
+	}
+	function runf(n) { var s = 0; for (var i = 0; i < n; i++) s += deepf(40, i); return "" + s }`
+	letGo := []string{"s0", "s1", "s2", "s3", "s4", "s5", "s6"}
+	want := jitInWantForTest(t, setup, "runf(400)")
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			regNoInline(t)
+			got, _, tails, _ := linkInRunForTest(t, marking, setup, "runf(400)", 3, letGo...)
+			if got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			if tails == 0 {
+				t.Error("no call in tail position made by linkTail")
+			}
+			t.Logf("linkTail calls %d", tails)
 		})
 	}
 }

@@ -230,7 +230,11 @@ func (r *Runtime) jitViewArgs(v *abi.Context) {
 // failed (abi.ExitJoinLeft) -- not the run context's CallState, which the
 // call's callees wrote over: found by the address the call's return went
 // to, or by its continuation (mir's lazyExit, joinCheck), in ExitSite.
-// Elsewhere the run context's, where it is a state of e's code: a call of
+// Where it makes a call by the handlers from native code -- linkIn's, or
+// linkTail's in the place of a callee that gave its frame up, whose own
+// calls wrote the run context's CallState last -- the call whose
+// continuation the call goes on at (InLinkRet). Elsewhere the run
+// context's, where it is a state of e's code: a call of
 // Go from the frames its code inlined writes it there as it leaves (mir's
 // frameCallOut), which Go makes the frames of (jitGoFrameCall). Given 0,
 // every such call was refused, and the code left the inlined frame. 0 for
@@ -244,6 +248,11 @@ func jitTopCall(run *abi.Context, e *jitRegEntry) uintptr {
 			return uintptr(unsafe.Pointer(st))
 		}
 		return 0
+	}
+	if run.In != nil && run.In.InLinkRet != 0 {
+		if st := e.code.CallAt(run.In.InLinkRet); st != nil {
+			return uintptr(unsafe.Pointer(st))
+		}
 	}
 	if run.CallState != 0 && (*abi.CallState)(nativePtr(&run.CallState)).Frame == e.code.Frame() {
 		return run.CallState

@@ -42,8 +42,27 @@ const RecordRoom = 2
 // another.
 func CallMarker(code, index uint32) uint64 { return uint64(code) | uint64(index)<<32 }
 
+// CallMarkerLinked marks, in a call marker's index (CallMarker), a
+// continuation whose marker the call's description as the VM's linkIn
+// reads it precedes (CallLinkSize bytes before the marker: the address of
+// a GoCallState, the one the call passes linkIn): what a call in tail
+// position of the call's callee reads to make its call natively in the
+// callee's place (Encoding's LinkTailRoutine). A call marker of a lazy
+// prefix never has it.
+const CallMarkerLinked = 1 << 31
+
 // CallMarkerOf is the code's id and the call's index of marker m.
-func CallMarkerOf(m uint64) (code, index uint32) { return uint32(m), uint32(m >> 32) }
+func CallMarkerOf(m uint64) (code, index uint32) {
+	return uint32(m), uint32(m>>32) &^ CallMarkerLinked
+}
+
+// CallMarkerHasLink reports whether marker m is preceded by its call's
+// description (CallMarkerLinked).
+func CallMarkerHasLink(m uint64) bool { return uint32(m>>32)&CallMarkerLinked != 0 }
+
+// CallLinkSize is the bytes of the call's description's address a linked
+// call marker is preceded by (CallMarkerLinked).
+const CallLinkSize = 8
 
 // CallMarkerSize is the bytes of a call marker.
 const CallMarkerSize = 8
@@ -939,6 +958,9 @@ type Context struct {
 	In      *InWords
 }
 
+// InSaveWords is how many words InWords' InSave holds.
+const InSaveWords = 32
+
 // InWords are a level's words besides its context (Context's In). LevelArg
 // is the context the VM's native loop enters the level's code with
 // (Context's LevelAt), in the context register -- the level's, or a native
@@ -967,8 +989,12 @@ type Context struct {
 // keeps two more: InLinkRet, the call's continuation in the level's code,
 // where the callee's return goes on (the VM's linkBack), and InLinkFail,
 // where the call goes on where linkIn does not make it, its call of Go;
-// InLinkRet is 0 while no such call is under way. Native code reaches
-// them through the context's In.
+// InLinkRet is 0 while no such call is under way. A call in tail position
+// of a native callee's code whose callee has no optimized code, which
+// goes to the VM's linkTail (Encoding's LinkTailRoutine), is such a call
+// of its caller's, made in the callee's place: InLinkRet the continuation
+// of the call that called the callee, InLinkFail the tail call's exit.
+// Native code reaches them through the context's In.
 type InWords struct {
 	LevelArg                               uintptr
 	InNC, InPrevNL, InPrevL                uintptr
@@ -998,6 +1024,15 @@ type InWords struct {
 	// buffer to each callee's callEntry/tailEntry.
 	RootArgc uint64
 	RootArgs [MaxGoArgs]GoArg
+	// InSave is where linkIn and linkTail keep the registers of the
+	// optimizing tier's code they may give back (the VM's linkSaved), and
+	// linkTail the context's words it changes, until they make the call.
+	// InSaveF is where linkTail keeps the float registers of the code
+	// (the VM's linkSavedX), which an exit it goes back to may read. Both
+	// last, so that the words before them keep their offsets, and the code
+	// that reads those its encodings.
+	InSave  [InSaveWords]uintptr
+	InSaveF [InSaveWords]uint64
 }
 
 // HeaderKept is a level's header words kept apart from its frame (InWords'
@@ -1993,6 +2028,8 @@ var (
 	OffInSnap       = int32(unsafe.Offsetof(InWords{}.InSnap))
 	OffInLinkRet    = int32(unsafe.Offsetof(InWords{}.InLinkRet))
 	OffInLinkFail   = int32(unsafe.Offsetof(InWords{}.InLinkFail))
+	OffInSave       = int32(unsafe.Offsetof(InWords{}.InSave))
+	OffInSaveF      = int32(unsafe.Offsetof(InWords{}.InSaveF))
 	OffLevelKept    = int32(unsafe.Offsetof(InWords{}.LevelKept))
 	OffLevelCtor    = int32(unsafe.Offsetof(InWords{}.LevelCtor))
 	OffLevelClosure = int32(unsafe.Offsetof(InWords{}.LevelClosure))
@@ -2555,6 +2592,21 @@ type Encoding struct {
 	// GoCallState: its kind, arguments' count, PC and keep cell). 0: every
 	// such call is that call of Go.
 	LinkInRoutine uint64
+	// LinkTailRoutine is where a call in tail position goes, in a native
+	// callee's code deep in the stack, whose callee has no optimized code:
+	// the VM's routine that gives the frame up -- the caller's frame on top
+	// again, as the code's return leaves it -- and makes the call as
+	// LinkInRoutine makes its caller's call of the code, returning to that
+	// call's continuation, which the call's record names. Its inputs: the
+	// context in the context register, the level's window and operands'
+	// first in the context (frameOut); the call's operands staged in the
+	// context's GoArgs, the function first, the receiver next, the
+	// arguments past it; in the first scratch register the call's kind
+	// (GoCallMethod where it gives a receiver, 0 for undefined) 8 bits up
+	// and its arguments' count; and the call's exit in the In words'
+	// InLinkFail, where the routine goes on with every register as it was
+	// where it does not make the call. 0: every such call is the exit.
+	LinkTailRoutine uint64
 	// GoStubs are where native code jumps for the calls of Go that have a
 	// routine of their own (GoStub), as V8's code calls a builtin at its own
 	// entry with its descriptor's registers rather than one runtime entry

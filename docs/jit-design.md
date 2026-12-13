@@ -3855,6 +3855,33 @@ the bridge's own cost, below).
      1,035 to 231 and 804, ssr 2,676 to 214 and 2,462; the
      micro-benchmarks' all `jitIn`'s still (callbacks'); no count of
      any benchmark grew twofold.
+   - *Its tail form* (`linkTail`; docs/calls.md, "A call in tail
+     position by the handlers"): a deep call in tail position, in a
+     native callee's level, of a function the code cannot jump to gives
+     the level's frame up and has the handlers make the call in the
+     place of the call that made the level, whose continuation's call
+     marker carries the call's description (`abi.CallMarkerLinked`).
+     Counted (Web Tooling, one run a tool): babel 914 such calls,
+     prepack 593, typescript 148, the exits at `tail_call_w` fewer by
+     as many. It reaches few: of the 14,000 calls in tail position a
+     babel run sends to it, 10,300 are of a built-in (the prelude's
+     `indexOf`), which the handlers do not run, and 1,000 are made from
+     a level whose function has calls in tail position itself, which
+     `jitLevel` refuses. The rest of the exits at calls in tail
+     position, 43,000 to 95,000 a tool, are not of a callee with no
+     code (counted at each of tailDeep's ways to its exit: its
+     leftovers, the frames Go entered, the calls Go gives the frame
+     for, all under 2,000). Of a frame's own calls, 25,000 to 73,000 a
+     tool: calls native code makes as calls below it, which leave once
+     the stack is deep (`OpTailRoom`) -- of a built-in (the prelude's
+     `index`, 10,447 in every tool), through `apply` (babel's `newFn`,
+     33,248), and a few functions' each (babel's `checkPath` 7,914,
+     prettier's `genericPrint` 9,035). Of inlined callees', 18,000 to
+     36,000 a tool, which an inlined frame cannot give up: `normalize`
+     inlined in `checker` 13,796 in every tool, `up` in `reduceSpaces`
+     3,264, typescript's `isExpression` in `bindWorker` 5,782 and
+     `tryScan` in `speculationHelper` 2,559, babel's `_getIndent` in
+     `word` 3,181.
    What is left of F4 and F5, measured at this point (Web Tooling, one
    run a tool, by the callee): calls in tail position deep in the stack
    in native callees' frames of functions native callers do not call
@@ -4342,10 +4369,12 @@ optimizing tier alone.
 
 Left open, in order:
 
-- *The handlers' entry* (item 1's `linkIn`, `linkBack`): a callee with
-  no optimized code entered through its link, and with it the tail form
-  of a deep call to such a callee, which babylon's `parseSubscripts` and
-  prepack's tail calls still leave to Go.
+- *Calls in tail position deep in the stack that still leave*: those
+  of inlined callees, which an inlined frame cannot give up (18,000 to
+  36,000 a Web Tooling tool), and a frame's own calls native code makes
+  as calls below it, of built-ins and through `apply` (25,000 to 73,000
+  a tool; item 1's counts); and `linkTail`'s refusal of a level whose
+  function makes calls in tail position (`jitLevel`'s "tail").
 - *Item 8's rows still open:* the megamorphic stores to layouts no other
   object has (`object_create_fresh`, `scope_chain`), an object's
   arithmetic (`stale_site_objects`), a throw from a callee jitIn entered

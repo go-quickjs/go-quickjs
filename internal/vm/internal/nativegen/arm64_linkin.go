@@ -7,10 +7,33 @@ import (
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
 
-// linkSavedARM is amd64's linkSaved: the registers of mir's arm64GPRs
-// linkIn's checks and jitSetUp use, kept in the level's context's operands
-// until it has made the call.
-var linkSavedARM = []Reg{3, 4, 5, 6, 7, 19, 20, 21, 22, 23, 24, 25}
+// linkSavedARM and linkSavedF are amd64's linkSaved and linkSavedX: mir's
+// arm64GPRs and arm64FPRs, kept in the level's In words (InSave, InSaveF)
+// until linkIn or linkTail has made the call.
+var (
+	linkSavedARM = []Reg{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24, 25}
+	linkSavedF   = func() (fs []FReg) {
+		for f := FReg(3); f <= 31; f++ {
+			fs = append(fs, f)
+		}
+		return fs
+	}()
+)
+
+// Each architecture's registers lie in InSave below its other words, and
+// its float registers in InSaveF.
+func init() {
+	if len(linkSavedARM) > saveLocals || len(linkSaved) > saveLocals || len(linkSavedF) > abi.InSaveWords || len(linkSavedX) > abi.InSaveWords {
+		panic("nativegen: the In words' InSave too small for linkTail's registers")
+	}
+}
+
+// linkSave keeps linkSavedARM in the In words at in.
+func (g *armGen) linkSave(in Reg) {
+	for i, r := range linkSavedARM {
+		g.a.Store(in, saveAt(i), r)
+	}
+}
 
 // linkIn is amd64's (amd64_linkin.go): x0 the level's context, x15 the
 // call's continuation and x17 its description, the call of Go it was in
@@ -24,14 +47,12 @@ func (g *armGen) linkIn() {
 	g.farBarrier = true
 	defer func() { g.farBarrier = false }()
 	a.Bind(g.linkInL)
-	for i, r := range linkSavedARM {
-		a.Store(Reg(0), abi.OffGoArgs+int32(i)*16, r)
-	}
+	a.Load(rJ, Reg(0), abi.OffIn)
+	g.linkSave(rJ)
 	a.Store(Reg(0), abi.OffGoState, Reg(17))
-	a.Load(r8, Reg(0), abi.OffIn)
-	a.Store(r8, abi.OffInLinkRet, Reg(15))
-	a.Store(r8, abi.OffInLive, ZR)
-	a.Store(r8, abi.OffInSnap, ZR)
+	a.Store(rJ, abi.OffInLinkRet, Reg(15))
+	a.Store(rJ, abi.OffInLive, ZR)
+	a.Store(rJ, abi.OffInSnap, ZR)
 	a.Load(rT, Reg(0), abi.OffNative)
 	a.Cbnz(rT, failEarly, true)
 	g.jitLevel(failEarly)
@@ -42,14 +63,94 @@ func (g *armGen) linkIn() {
 	a.Store(rCtx, scr(sKind), rW)
 	a.Ubfx(rD, r9, uint8(abi.GoOpArgcShift), 8)
 	a.Store(rCtx, scr(sArgc), rD)
-	// The callee's window at the stack's top, as amd64's.
+	// The callee's window at the stack's top, its operands, as amd64's.
 	a.Load(rS, rCtx, ncRT)
 	a.Load(rD, rS, offRtStackTop)
 	a.Store(rCtx, scr(sBase), rD)
 	a.Load(rT, rS, offRtStack)
 	a.AddLsl(rC, rT, rD, 4)
 	a.Store(rCtx, scr(sV1), rC)
-	// The callee, its register 0, as amd64's.
+	g.linkCall(false, fail, failN)
+	g.linkFail(false, fail, failN, failEarly)
+}
+
+// linkTail is amd64's: x0 the level's context, x1 its window, x15 the
+// call's kind and argument count, x17 the level's depth word, the call's
+// exit in the In words' InLinkFail.
+func (g *armGen) linkTail() {
+	a := g.a
+	fail, failEarly, failN := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.farBarrier = true
+	defer func() { g.farBarrier = false }()
+	a.Bind(g.linkTailL)
+	a.Load(rJ, Reg(0), abi.OffIn)
+	g.linkSave(rJ)
+	for i, f := range linkSavedF {
+		a.StoreF(rJ, abi.OffInSaveF+int32(8*i), f)
+	}
+	a.Store(rJ, saveAt(saveOp), Reg(15))
+	a.Store(rJ, saveAt(saveDepth), Reg(17))
+	for _, w := range []struct {
+		at  int
+		off int32
+	}{{saveLocals, abi.OffLocals}, {saveStack, abi.OffStack}, {saveCode, abi.OffCode}} {
+		a.Load(rT, Reg(0), w.off)
+		a.Store(rJ, saveAt(w.at), rT)
+	}
+	a.Load(rD, Reg(0), abi.OffStackTop)
+	a.Load(rT, rD, 0)
+	a.Store(rJ, saveAt(saveTop), rT)
+	a.Store(rJ, abi.OffInLive, ZR)
+	a.Store(rJ, abi.OffInSnap, ZR)
+	a.Load(rT, Reg(0), abi.OffNative)
+	a.Cbnz(rT, failEarly, true)
+	// The call that made the level, linked, as amd64's.
+	a.Load(rS, Reg(1), -32)
+	a.Load(rD, rS, -abi.CallMarkerSize)
+	a.CmpImm(rD, 0, true)
+	a.BCond(GE, failEarly)
+	a.Load(r8, rS, -abi.CallMarkerSize-abi.CallLinkSize)
+	a.Store(Reg(0), abi.OffGoState, r8)
+	a.Store(rJ, abi.OffInLinkRet, rS)
+	// The level's frame given up, as amd64's.
+	a.LoadU32(rD, rS, -abi.CallMarkerSize)
+	a.Store(Reg(0), abi.OffCode, rD)
+	a.Load(rD, Reg(1), -8)
+	a.Store(Reg(0), abi.OffLocals, rD)
+	a.Load(rD, Reg(1), -16)
+	a.Store(Reg(0), abi.OffStack, rD)
+	a.Load(rT, Reg(0), abi.OffStackBase)
+	a.Op(Sub, rD, Reg(1), rT, true)
+	a.ShiftImm(Lsr, rD, rD, 4, true)
+	a.Load(rT, Reg(0), abi.OffStackTop)
+	a.Store(rT, 0, rD)
+	g.jitLevel(failEarly)
+	// The call made from the caller's own code, as amd64's.
+	a.Load(rJ, rK, abi.OffIn)
+	a.Load(rD, rJ, saveAt(saveDepth))
+	a.ShiftImm(Lsr, rD, rD, uint8(abi.DepthShift), true)
+	a.AddImm(rD, rD, -1, true)
+	g.cmpMem(rD, rJ, abi.OffInDepth)
+	a.BCond(NE, fail)
+	a.Load(rT, rJ, saveAt(saveOp))
+	a.Ubfx(rD, rT, 8, 8)
+	a.Store(rCtx, scr(sKind), rD)
+	a.Ubfx(rD, rT, 0, 8)
+	a.Store(rCtx, scr(sArgc), rD)
+	a.AddImm(rD, rK, int64(abi.OffGoArgs), true)
+	a.Store(rCtx, scr(sV1), rD)
+	a.Load(rD, rJ, saveAt(saveTop))
+	a.AddImm(rD, rD, 2, true)
+	a.Store(rCtx, scr(sBase), rD)
+	g.linkCall(true, fail, failN)
+	g.linkFail(true, fail, failN, failEarly)
+}
+
+// linkCall is amd64's: rK the level's context, rCtx the native context.
+func (g *armGen) linkCall(tail bool, fail, failN Label) {
+	a := g.a
+	// The callee, as amd64's.
+	a.Load(rC, rCtx, scr(sV1))
 	a.Load(r9, rC, 0)
 	g.cmpMem(r9, rCtx, ncObjBits)
 	a.BCond(NE, fail)
@@ -86,23 +187,35 @@ func (g *armGen) linkIn() {
 	a.Cbz(rD, fail, false)
 	a.LoadU8(rD, r8, ccRel(off("closureCode.jitInKnown")))
 	a.Cbz(rD, fail, false)
-	seen := a.NewLabel()
-	a.Load(rD, rC, off("closure.fn"))
-	a.Load(rJ, rK, abi.OffGoState)
-	a.Load(rJ, rJ, int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen)))
-	a.Cbz(rJ, fail, true)
-	n := int32(len(abi.JITInSeen{}))
-	for k := range n {
-		g.cmpMem(rD, rJ, 8*k)
-		a.BCond(EQ, seen)
+	if tail {
+		// One the interpreter gives a frame up for, as amd64's.
+		a.LoadU8(rD, r9, off("regCode.wide"))
+		a.Cbz(rD, fail, false)
+		a.LoadS32(rD, r9, off("regCode.locals"))
+		a.Cbnz(rD, fail, false)
+		a.Load(rD, rC, off("closure.fn"))
+		a.LoadU8(rD, rD, off("Function.Strict"))
+		a.Cbz(rD, fail, false)
 	}
-	a.Load(rT, rJ, 8*(n-1))
-	a.CmpImm(rT, -1, true)
-	a.BCond(NE, fail)
-	a.Bind(seen)
+	if !tail {
+		seen := a.NewLabel()
+		a.Load(rD, rC, off("closure.fn"))
+		a.Load(rJ, rK, abi.OffGoState)
+		a.Load(rJ, rJ, int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen)))
+		a.Cbz(rJ, fail, true)
+		n := int32(len(abi.JITInSeen{}))
+		for k := range n {
+			g.cmpMem(rD, rJ, 8*k)
+			a.BCond(EQ, seen)
+		}
+		a.Load(rT, rJ, 8*(n-1))
+		a.CmpImm(rT, -1, true)
+		a.BCond(NE, fail)
+		a.Bind(seen)
+	}
 	a.Store(rCtx, scr(sRC), r9)
 	// A method's call of a function that coerces its this, of an object
-	// alone, its receiver the window's register 1.
+	// alone, its receiver the operand after the function.
 	thisOK := a.NewLabel()
 	a.Load(rT, rCtx, scr(sKind))
 	a.Cbz(rT, thisOK, true)
@@ -130,16 +243,31 @@ func (g *armGen) linkIn() {
 	a.BCond(HS, fail)
 	a.Store(rCtx, scr(sSaved), ZR)
 	g.jitSetUp()
-	// The stack's top the window's start, as amd64's; the window.
-	a.Load(rT, rCtx, scr(sBase))
+	// The stack's top the callee's return gives back, as amd64's; the
+	// window.
+	if tail {
+		a.Load(rT, r9, offRtStackTop)
+	} else {
+		a.Load(rT, rCtx, scr(sBase))
+	}
 	a.Store(rD, abi.OffInBaseTop, rT)
+	a.Load(rT, rCtx, scr(sBase))
 	a.Load(rC, r9, offRtStack)
 	a.AddLsl(rC, rC, rT, 4)
 	a.Store(rCtx, scr(sWin), rC)
-	// A plain call's this, as amd64's.
-	thisDone, undef := a.NewLabel(), a.NewLabel()
+	goArgs := func(i int32) func() {
+		return func() {
+			a.Load(rC, rCtx, off("nativeCtx.jitL"))
+			a.AddImm(rC, rC, int64(abi.OffGoArgs+16*i), true)
+		}
+	}
+	if tail {
+		g.jitCopy(0, goArgs(0))
+	}
+	// A plain call's this, a method's linkTail's receiver, as amd64's.
+	thisDone, undef, own := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(rT, rCtx, scr(sKind))
-	a.Cbnz(rT, thisDone, true)
+	a.Cbnz(rT, own, true)
 	a.Load(r8, rCtx, scr(sRC))
 	a.LoadU8(rD, r8, off("regCode.coerceThis"))
 	a.Cbz(rD, undef, false)
@@ -156,7 +284,43 @@ func (g *armGen) linkIn() {
 	a.AddImm(rW, rW, 24, true)
 	a.MovImm(rC, 0)
 	g.ptrTo()
+	a.B(thisDone)
+	a.Bind(own)
+	if tail {
+		g.jitCopy(1, goArgs(1))
+	}
 	a.Bind(thisDone)
+	if tail {
+		// Its arguments, as amd64's.
+		loop, done, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
+		a.Load(r8, rCtx, scr(sRC))
+		a.LoadS32(rC, r8, offRCParams)
+		a.Load(rD, rCtx, scr(sArgc))
+		a.Cmp(rD, rC, true)
+		a.BCond(LE, loop)
+		a.MovRR(rD, rC)
+		a.Bind(loop)
+		a.Store(rCtx, scr(sEnd), rD)
+		a.Store(rCtx, scr(sI), ZR)
+		a.Bind(next)
+		a.Load(rD, rCtx, scr(sI))
+		g.cmpMem(rD, rCtx, scr(sEnd))
+		a.BCond(GE, done)
+		g.jitCopyAt(func() {
+			a.Load(rC, rCtx, off("nativeCtx.jitL"))
+			a.Load(rD, rCtx, scr(sI))
+			a.AddLsl(rC, rC, rD, 4)
+			a.AddImm(rC, rC, int64(abi.OffGoArgs+32), true)
+		}, func() {
+			a.Load(rD, rCtx, scr(sI))
+			a.Load(rW, rCtx, scr(sWin))
+			a.AddLsl(rW, rW, rD, 4)
+			a.AddImm(rW, rW, 32, true)
+		})
+		g.incMem(rCtx, scr(sI), 1)
+		a.B(next)
+		a.Bind(done)
+	}
 	// The entry the frame is made from, as amd64's.
 	a.AddImm(rW, rCtx, int64(off("nativeCtx.jitE")+offECl), true)
 	a.Load(rC, rCtx, scr(sV0))
@@ -170,11 +334,19 @@ func (g *armGen) linkIn() {
 	a.Load(rW, rCtx, scr(sArgc))
 	a.ShiftImm(Lsl, rW, rW, 8, true)
 	g.jitting, g.linking, g.entFast, g.callCount = true, true, true, off("jitState.linkIns")
+	if tail {
+		g.callCount = off("jitState.linkTails")
+	}
 	g.enter(enterCall, failN)
 	g.jitting, g.linking, g.entFast, g.callCount = false, false, false, 0
 	g.linkLaid()
-	// What enter leaves to Go, before the callee's frame is made, and
-	// anything the checks refuse: the call of Go, as the call left it.
+}
+
+// linkFail is amd64's: what enter leaves to Go, before the callee's frame
+// is made, and anything the checks refuse, on where the code said, as it
+// left it.
+func (g *armGen) linkFail(tail bool, fail, failN, failEarly Label) {
+	a := g.a
 	for _, l := range g.exits {
 		a.Bind(l)
 	}
@@ -189,8 +361,26 @@ func (g *armGen) linkIn() {
 	a.Load(rT, Reg(0), abi.OffIn)
 	a.Load(rJ, rT, abi.OffInLinkFail)
 	a.Store(rT, abi.OffInLinkRet, ZR)
+	if tail {
+		for _, w := range []struct {
+			at  int
+			off int32
+		}{{saveLocals, abi.OffLocals}, {saveStack, abi.OffStack}, {saveCode, abi.OffCode}} {
+			a.Load(rD, rT, saveAt(w.at))
+			a.Store(Reg(0), w.off, rD)
+		}
+		a.Load(rC, Reg(0), abi.OffStackTop)
+		a.Load(rD, rT, saveAt(saveTop))
+		a.Store(rC, 0, rD)
+		for i, f := range linkSavedF {
+			a.LoadF(f, rT, abi.OffInSaveF+int32(8*i))
+		}
+	}
+	// rT, x6, is among the registers kept: the In words in rK, x17, for
+	// their reads.
+	a.MovRR(rK, rT)
 	for i, r := range linkSavedARM {
-		a.Load(r, Reg(0), abi.OffGoArgs+int32(i)*16)
+		a.Load(r, rK, saveAt(i))
 	}
 	a.Load(Reg(1), Reg(0), abi.OffLocals)
 	a.Load(Reg(2), Reg(0), abi.OffStack)

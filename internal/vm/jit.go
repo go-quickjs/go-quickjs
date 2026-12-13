@@ -1830,13 +1830,14 @@ type jitState struct {
 	// the ones jitIn left to Go where a level could have made them, and
 	// the callees' frames Go ended (jitInEnd) (JITInCounts).
 	jitIns, jitInFallbacks, jitInEnds uint64
-	// linkIns and linkEnds count the native calls of callees with no
-	// optimized code made by the handlers (linkIn) and the callees' frames
-	// Go ended (jitLinkInEnd) (JITLinkCounts); linkThrow is what such a
-	// callee threw, which Go ended, pending for the lazy exit its call's
-	// level leaves by (jitLazyLeft).
-	linkIns, linkEnds uint64
-	linkThrow         error
+	// linkIns, linkTails and linkEnds count the native calls of callees
+	// with no optimized code made by the handlers (linkIn), those of them
+	// calls in tail position that gave their frame up (linkTail), and the
+	// callees' frames Go ended (jitLinkInEnd) (JITLinkCounts); linkThrow is
+	// what such a callee threw, which Go ended, pending for the lazy exit
+	// its call's level leaves by (jitLazyLeft).
+	linkIns, linkTails, linkEnds uint64
+	linkThrow                    error
 	// jitInRefused counts, by reason, the calls jitIn left to Go
 	// (JITInRefusals).
 	jitInRefused [jitInReasons]uint64
