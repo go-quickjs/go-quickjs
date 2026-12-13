@@ -4272,6 +4272,15 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		// fourth level.
 		r.jitGrowContexts()
 	}
+	if (op == bytecode.RCallW || op == bytecode.RCallMW || op == bytecode.RCallWT || op == bytecode.RCallMWT) && !jitRegWideCall(w) &&
+		(rpc >= len(c.rc.Marks) || c.rc.Marks[rpc] == 0) && !jitRegCallUnsettled(run.e, rpc, op) {
+		// A built-in's call at a site that learns nothing more: made
+		// directly (jitRegBuiltinMade).
+		if o, fd := r.jitRegBuiltin(f.cl, c, w, rpc, jitGoArg(ctx, int(kind))); fd != nil {
+			f.pc = uint32(rpc) + 1
+			return r.jitRegBuiltinMade(ctx, idx, run, f.cl, rpc, w, kind == abi.GoCallMethod, o, fd)
+		}
+	}
 	if (op == bytecode.RCallW || op == bytecode.RCallMW) && !jitRegWideCall(w) && jitInClosure(jitGoArg(ctx, int(kind))) {
 		// The calls of the callee after it the handlers' (jitIn), its
 		// level given a native context for them.
@@ -4349,7 +4358,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		// built-in called keeps nothing of it (jitRegExpLitDone) -- not the
 		// literal made again in Go (regMarkedCall).
 		v, err = r.jitRegLitArgMade(f, run.e, rpc, c.rc.Marks[rpc], callee, this, r.stack[top+2:end])
-	} else if o, fd := r.jitRegBuiltin(f, c, w, rpc, callee); fd != nil {
+	} else if o, fd := r.jitRegBuiltin(f.cl, c, w, rpc, callee); fd != nil {
 		// A built-in of this realm, called directly, as rhCallW's site
 		// calls its own (regNative): regCallSlow's search of the site's
 		// cache, its marks, the closures' and the generic call's, had been
@@ -4491,13 +4500,14 @@ func (r *Runtime) jitRegLitArgMade(f *frame, e *jitRegEntry, rpc int, m uint8, c
 }
 
 // jitRegBuiltin is the built-in a call of Go of register instruction w at
-// register pc rpc of c calls, callee, which jitRegNativeMade calls
-// directly: one of the runtime's realm with a native body, neither bound,
-// nor Function.prototype.call, nor one of Math's, which mathCall answers,
-// nor one the call's marks have regMarkedCall make (regMarked). The site's
-// cache learns it as regCallSlow has it learn one (regCallNative), for the
-// interpreter's calls. Otherwise nil.
-func (r *Runtime) jitRegBuiltin(f *frame, c *regCode, w bytecode.RInstr, rpc int, callee Value) (*Object, *funcData) {
+// register pc rpc of c, closure cl's, calls, callee, which
+// jitRegNativeMade calls directly: one of the runtime's realm with a
+// native body, neither bound, nor Function.prototype.call, nor one of
+// Math's, which mathCall answers, nor one the call's marks have
+// regMarkedCall make (regMarked). The site's cache learns it as
+// regCallSlow has it learn one (regCallNative), for the interpreter's
+// calls. Otherwise nil.
+func (r *Runtime) jitRegBuiltin(cl *closure, c *regCode, w bytecode.RInstr, rpc int, callee Value) (*Object, *funcData) {
 	switch w.Op() {
 	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
 	default:
@@ -4516,10 +4526,10 @@ func (r *Runtime) jitRegBuiltin(f *frame, c *regCode, w bytecode.RInstr, rpc int
 			return nil, nil
 		}
 	}
-	if calls := f.cl.regCalls; uint(w.C()) < uint(len(calls)) {
+	if calls := cl.regCalls; uint(w.C()) < uint(len(calls)) {
 		if e := &calls[w.C()]; e.callee != o || e.kind != regCallNative {
-			if !f.cl.regCallsHeld {
-				r.regCallsHold(f.cl.closureCode)
+			if !cl.regCallsHeld {
+				r.regCallsHold(cl.closureCode)
 			}
 			*e = regCallCache{callee: o, kind: regCallNative}
 		}

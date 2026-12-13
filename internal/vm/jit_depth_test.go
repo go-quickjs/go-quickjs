@@ -55,9 +55,10 @@ function reenters(n, m) { var s = ""; for (var i = 0; i < m; i++) s += downRe(n,
 
 // TestJITRegGoCallDepth makes regDepthSrc's calls of Go from native code
 // one level below the run's and thirty below it, and compares the answers
-// with a runtime's with no JIT: a call of Go finds the code of its calling
-// level alone, whatever the depth (RegNativeStats' Levels), putting off the
-// levels below until one is read, which none is (LevelsMade); stack traces
+// with a runtime's with no JIT: a call of Go, a built-in's, finds no level,
+// whatever the depth (RegNativeStats' Levels), putting off the calling
+// level and those below until one is read, which none is (LevelsMade);
+// stack traces
 // and errors thrown there are the interpreter's, to the text; and the
 // levels' code, compiled again while they wait, is not let go from under
 // them. The collector idle and marking.
@@ -115,15 +116,18 @@ func TestJITRegGoCallDepth(t *testing.T) {
 				after := r.RegNativeStats()
 				nested, levels := after.NestedGoCalls-before.NestedGoCalls, after.Levels-before.Levels
 				putOff, made := after.LevelsPutOff-before.LevelsPutOff, after.LevelsMade-before.LevelsMade
-				// One level found for each call of Go, its calling one's, at
-				// either depth; none unwound, none made.
-				if nested < m/2 || levels != nested || made != 0 || after.Unwound != before.Unwound {
-					t.Errorf("depth %d: %d calls of Go from native callees, %d levels found, %d made for a read, %d unwound; want %d or more, as many, 0, 0",
+				// No level found for any call of Go, a built-in's: the
+				// calling level's frame put off with those below it
+				// (jitRegBuiltinPutOff), at either depth; none unwound, none
+				// made.
+				if nested < m/2 || levels != 0 || made != 0 || after.Unwound != before.Unwound {
+					t.Errorf("depth %d: %d calls of Go from native callees, %d levels found, %d made for a read, %d unwound; want %d or more, 0, 0, 0",
 						depth, nested, levels, made, after.Unwound-before.Unwound, m/2)
 				}
-				// The levels below each, down's, put off: at least depth of
-				// them, by whichever level the run is entered at.
-				if putOff < nested*uint64(depth) {
+				// The levels of each, the calling one's and down's below it,
+				// put off: more than depth of them, by whichever level the
+				// run is entered at.
+				if putOff <= nested*uint64(depth) {
 					t.Errorf("depth %d: %d levels put off by %d calls", depth, putOff, nested)
 				}
 			}

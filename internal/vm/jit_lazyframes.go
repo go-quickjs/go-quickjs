@@ -6,7 +6,9 @@ import ()
 
 // jitLazyLevels is a call of Go from a native callee whose levels below
 // the calling one have no frames yet (jitRegGoCallNested): those of contexts
-// root+1 to idx-1, at depth on, the calling level's frame past them. They
+// root+1 to idx-1, at depth on, the calling level's frame past them -- or,
+// for a built-in's call (top), of contexts root+1 to idx, the calling
+// level's among them. They
 // are made when a frame among them is read -- frameAt, which a stack trace,
 // a function's caller, a generator's search for its own run read through
 // -- from the contexts, which hold where each level is while the call
@@ -24,6 +26,23 @@ type jitLazyLevels struct {
 	// in (jitRegMakeLazy), from from on in regLazyLevels.
 	realm *Realm
 	from  int
+	// end is the depth past the frames put off, where frames that are
+	// none of them begin (the Runtime's jitLazyTop while the call is the
+	// innermost).
+	end int
+	// top says the calling level's frame is put off too
+	// (jitRegBuiltinPutOff): made with the others, the level read again
+	// from the run's context, which holds its words while the call runs
+	// (jitRegRunTopAt), at its call's register pc pc, its frame record's
+	// caller found then (jitRegNestedCaller), from the run's own window
+	// rootWin. The level itself kept here had made the record a dozen
+	// words longer, its write a tenth of such a call.
+	top     bool
+	pc      int
+	rootWin uintptr
+	// Nothing compares them: comparable, with padding holes, the type had
+	// a compiler-made equality function among the package's code.
+	_ [0]func()
 }
 
 // frameAt is the frame at a depth, counting from the bottom, made first
@@ -80,8 +99,7 @@ func (r *Runtime) jitLazyDone() {
 	s.lazy = s.lazy[:len(s.lazy)-1]
 	r.jitLazyTop = 0
 	if n := len(s.lazy); n != 0 && !s.lazy[n-1].made {
-		lz := s.lazy[n-1]
-		r.jitLazyTop = lz.depth + lz.idx - lz.root - 1
+		r.jitLazyTop = s.lazy[n-1].end
 	}
 	// Past the frames of the native callees' levels jitIn calls callees of
 	// (jitInLazyTop), which the call's end leaves as they were.

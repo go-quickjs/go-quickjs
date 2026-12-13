@@ -4996,7 +4996,23 @@ code now (`jitRegCodeNow`):
   realm the call was made in, as below, and pinned as the call returns
   (`jitRegMakeLazy`, `jitRegLazyDone`, on the state's `regLazyLevels`) --
   not where Go makes a `jitIn` call's frames to read them
-  (`jitInMakeFrames`), whose levels its own end pins.
+  (`jitInMakeFrames`), whose levels its own end pins. A call of a built-in
+  of the realm with a native body at a site that learns nothing more, in
+  tail position too where the stack is shallow (`jitRegBuiltinPutOff`),
+  finds no level at all, as V8's code calls a
+  builtin with no frame of its caller's made: the calling level's frame is
+  put off with the others (`jitLazyLevels`' `top`), the built-in's frame
+  pushed past their room at the depth the level's depth word names, and
+  the level's caller's call -- the function it found, a construction's
+  receiver, a built-in loop's frame below a callback's -- read from its
+  frame record only where a frame is read (`jitRegMakeTop`); the call made
+  without the questions of every other kind of call (`jitRegBuiltinMade`,
+  which the run's own level's built-in calls take too). Web Tooling's
+  esprima makes 158,000 calls of `Array.prototype.shift` a run, nearly
+  all from native callees, each of which had found its caller's call and
+  made the level's frame (levels found 350,000 a run, now 175,000); a loop
+  whose native callee calls `String.prototype.slice` went from 108-133 ns
+  a turn to 78-82 (a Threadripper PRO 9985WX), the interpreter's 72.
   Levels among which a generator's resumption may be, each with its next's
   frame below its own, are all given frames for the call (`jitRegGensIn`,
   asked only once a link has had a generator entry, `regGens`): the

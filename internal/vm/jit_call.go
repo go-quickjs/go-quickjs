@@ -3105,7 +3105,7 @@ func (r *Runtime) jitRegNestedEnter(idx, root int, n *jitNestedCall, depth, loop
 		// Put off: the levels' frames and those of the inlined frames
 		// their calls are made from -- the run's own call's among them,
 		// with no level past it but this one's (jitRegMakeLazy).
-		s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, realm: r.Realm})
+		s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: depthBefore + frames, realm: r.Realm})
 		r.jitLazyTop = depthBefore + frames
 		s.lazyCalls++
 		s.regLazyLevelsPut += uint64(lazy)
@@ -3356,6 +3356,9 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 			s.regLazyLevels = append(s.regLazyLevels, jitRegLevel{})
 		}
 		if j >= lz.idx {
+			if lz.top {
+				r.jitRegMakeTop(lz)
+			}
 			break
 		}
 		// The state of the call j makes, which its callee's record names:
@@ -3397,6 +3400,38 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	// Back to the scratch, holding no level's entry or state.
 	clear(chain)
 	s.chainScratch = chain[:0]
+}
+
+// jitRegMakeTop makes the frame of lz's calling level, a built-in's call's
+// that put it off too (jitRegBuiltinPutOff), past the levels' below it:
+// the level read from the run's context (jitRegRunTopAt), its caller's
+// call read from its frame record now (jitRegNestedCaller), as a call
+// that made the frame at once reads it -- the function it found, whether
+// it is a construction's, the run's frame's pc past its own call -- the
+// frame of the built-in loop whose callback it is below it, and its pc
+// past the call it makes. Its code is counted in use and pinned with the
+// others' (jitRegLazyDone).
+func (r *Runtime) jitRegMakeTop(lz *jitLazyLevels) {
+	s := r.jit
+	var l jitRegLevel
+	if _, ok := r.jitRegRunTopAt(s.ssaCtxs[lz.root], lz.root, lz.rootWin, &l); !ok || l.ctx != lz.idx {
+		// Not the level the call was made from: the room of a frame of no
+		// function's, as for a level whose code is not found.
+		f := r.pushFrame()
+		*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
+		return
+	}
+	loop := uint64(0)
+	if rr := &s.regRuns[lz.root]; rr.e != nil && rr.e.code != nil && rr.c != nil {
+		loop, _ = r.jitRegNestedCaller(lz.root, lz.rootWin, &l)
+	}
+	if loop != 0 {
+		r.jitRegPushLoopFrame(loop, Undefined)
+	}
+	l.e.levels++
+	f := r.jitRegPushLevel(&l, uint32(lz.pc)+1)
+	s.regLazyLevels = append(s.regLazyLevels, l)
+	s.regLazyFrames = append(s.regLazyFrames, f)
 }
 
 // jitRegLazyDone ends the innermost call of Go's put-off levels
@@ -4487,6 +4522,9 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		// the level's header closure already read above.
 		return true, true
 	}
+	if ok, handled := r.jitRegBuiltinPutOff(run, kind, root, rootWin, depth, &n.l); handled {
+		return ok, true
+	}
 	if !r.jitRegNestedBeginRunAt(run, root, rootWin, depth, &n) {
 		return false, false
 	}
@@ -4502,6 +4540,171 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	return ok, true
 }
 
+// jitRegBuiltinPutOff makes, for native code, the call of Go a native
+// callee's level l, of the run in context root, makes of a built-in of the
+// realm with a native body (jitRegBuiltin) -- a plain call's or a method
+// call's, in tail position too where the stack is shallow, as
+// jitRegGoCallMadeOf makes those, its operands in the context, at a site
+// whose learning is done
+// (jitRegCallUnsettled), with no marks -- with the calling level's frame
+// put off with those below it (jitLazyLevels' top), as V8's code calls a
+// builtin with no frame of its caller's made: its caller's call, its
+// frame and its depths are made only where something reads a frame below
+// the built-in's own (frameAt) -- a stack trace, a function's caller --
+// and the built-in's frame is pushed at the depth the level's frame would
+// have, past its room, which its depth word names (abi.LevelDepth). The
+// contexts past the level's are reserved for what the built-in runs
+// natively, as for any call of Go from the level. It reports whether it
+// made the call, and handled, false where it is no such call, which the
+// level's frame is made for (jitRegNestedBeginRunAt). Finding the caller's
+// call and making the level's frame at every such call had been a third of
+// what a call of Array.prototype.shift from a native callee cost: Web
+// Tooling's esprima makes 150,000 of them a run.
+func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, rootWin uintptr, depth uint64, l *jitRegLevel) (ok, handled bool) {
+	s := r.jit
+	c := l.c
+	rpc := int(run.ExitPC)
+	method := kind == abi.GoCallMethod
+	if kind != 0 && !method || rpc >= len(c.rc.Code) || rpc < len(c.rc.Marks) && c.rc.Marks[rpc] != 0 {
+		return false, false
+	}
+	w := regAt(c.code, rpc)
+	op := w.Op()
+	tail := op == bytecode.RCallWT || op == bytecode.RCallMWT
+	if op != bytecode.RCallW && op != bytecode.RCallMW && !tail || op.MethodCall() != method || jitRegWideCall(w) ||
+		int(run.GoOp>>abi.GoOpArgcShift&0xff) != int(w.X()) || jitRegCallUnsettled(l.e, rpc, op) {
+		return false, false
+	}
+	at := 0
+	if method {
+		at = 1
+	}
+	o, fd := r.jitRegBuiltin(l.cl, c, w, rpc, jitGoArg(run, at))
+	if fd == nil {
+		return false, false
+	}
+	rr := &s.regRuns[root]
+	idx := l.ctx
+	d := int(abi.DepthOf(depth))
+	if rr.e == nil || rr.e.code == nil || rr.c == nil || d <= r.frameDepth || tail && d >= tailCallDepth ||
+		s.regGens && !r.jitRegNoGensBelow(l.wb, rootWin, idx-root) {
+		// A call in tail position past the depth at which the interpreter
+		// gives its frame up is no call of Go (jitRegGoCallMadeOf).
+		return false, false
+	}
+	for len(s.ssaCtxs) <= idx {
+		if !r.jitGrowContexts() {
+			return false, false
+		}
+	}
+	s.regNestedCalls++
+	s.viewlessCalls++
+	e := l.e
+	learned := r.jitRegGoLearned(e, c, run, rpc)
+	r.jitRegCalleeProfitOf(e, rpc, learned)
+	if !learned && e.life != nil {
+		e.life.ssaStats.goCall(-1)
+	}
+	// The levels from the run's to the calling one, put off: the room of
+	// their frames and of the inlined frames their calls are made from, the
+	// level's own last.
+	depthBefore, ctxTop := r.frameDepth, s.ctxTop
+	r.jitFrameBlocks(d)
+	r.frameDepth = d
+	s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: d, realm: r.Realm, top: true, pc: rpc, rootWin: rootWin})
+	r.jitLazyTop = d
+	s.lazyCalls++
+	s.regLazyLevelsPut += uint64(idx - root)
+	s.ctxTop = max(ctxTop, idx+1)
+	e.levels++
+	ok = r.jitRegBuiltinMade(run, idx, &jitRegRun{c: c, e: e, wb: l.wb, own: -1, root: root}, l.cl, rpc, w, method, o, fd)
+	s.regGoMark = jitRegGoMark{e: e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: rpc}
+	// The call's end, as jitRegNestedEnd's: the frames made of the levels
+	// ended, the depths and the next free context put back, the level's
+	// code pinned to the run, as it goes on in it.
+	s.ctxTop = ctxTop
+	r.jitRegLazyDonePin(true)
+	r.frameDepth = depthBefore
+	r.jitRegPinLevel(root, e)
+	e.levels--
+	s.regClose(e)
+	return ok, true
+}
+
+// jitRegBuiltinMade makes, for native code, the call of Go ctx makes at
+// register pc rpc of run's code, of closure cl -- register call w, a method
+// call's where method says -- of o, a built-in of the realm with a native
+// body, fd (jitRegBuiltin), at a site whose learning is done: as
+// jitRegGoCallMadeOf makes such a call, the window past the VM's stack's
+// top, the built-in called directly (jitRegNativeMade), without the
+// questions of every other kind of call. What the call throws, or a call
+// after which the runtime stopped or the code is invalid or due to be
+// compiled again, Go finishes at the exit native code then takes
+// (regPending).
+func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, cl *closure, rpc int, w bytecode.RInstr, method bool, o *Object, fd *funcData) bool {
+	s := r.jit
+	argc := int(w.X())
+	top := r.stackTop
+	end := top + 2 + argc
+	if end > len(r.stack) {
+		return false
+	}
+	at := 0
+	this := Undefined
+	if method {
+		this, at = jitGoArg(ctx, 0), 1
+	}
+	callee := jitGoArg(ctx, at)
+	r.stack[top] = callee
+	r.stack[top+1] = this
+	for i := range argc {
+		r.stack[top+2+i] = jitGoArg(ctx, at+1+i)
+	}
+	r.noteRegGoCall(w, false, callee)
+	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
+	s.goCalls++
+	last, shared := s.ssaCtx, s.ssaSharedGen
+	// No function of script's called: none counted toward its native
+	// callers' calls of it (regGoCallee), the outer call's kept.
+	goCallee, goEntered := s.regGoCallee, s.regGoEntered
+	s.regGoCallee, s.regGoEntered = nil, nil
+	v, err := r.jitRegNativeMade(o, fd, this, r.stack[top+2:end])
+	s.regGoCallee, s.regGoEntered = goCallee, goEntered
+	jitClearArgs(r.stack, top, end)
+	r.stackTop = top
+	s.ssaCtx = last
+	if s.ssaSharedGen != shared || run.f == nil && run.e != nil && run.e.life != nil && run.e.life.reopt {
+		// What reads the level's frame for its closure alone: a stand-in
+		// where its frame is put off.
+		if run.f == nil {
+			run.f = r.jitClosureStandIn(cl)
+		}
+		if s.ssaSharedGen != shared {
+			r.jitShareContexts(idx, run.f)
+		}
+	}
+	if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
+		return false
+	}
+	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		return false
+	}
+	*jitGoKept(ctx) = v
+	return true
+}
+
+// jitClosureStandIn is a frame of closure cl alone, for what reads a level's
+// frame only for its closure where the level's frame is put off
+// (jitRegBuiltinMade): the JIT state's stand-in of a callee's frame
+// (jitCalleeFrame), which no call of Go under way holds.
+func (r *Runtime) jitClosureStandIn(cl *closure) *frame {
+	f := &r.jit.calleeFrame
+	*f = frame{}
+	f.cl = cl
+	return f
+}
+
 // jitRegNestedBeginRunAt is jitRegNestedBegin from the run's context run, in
 // context root, whose top level n.l and depth word depth were already read by
 // jitRegRunTopAt: its caller's call from its frame record (jitRegWalk) -- its
@@ -4510,12 +4713,11 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uintptr, depth uint64, n *jitNestedCall) bool {
 	s := r.jit
 	rr := &s.regRuns[root]
-	vr := &s.viewRuns[root]
 	if rr.e == nil || rr.e.code == nil || rr.c == nil {
 		return false
 	}
 	l := &n.l
-	e, wb, cl, idx := l.e, l.wb, l.cl, l.ctx
+	e, wb, idx := l.e, l.wb, l.ctx
 	k := idx - root
 	for len(s.ssaCtxs) <= idx {
 		if !r.jitGrowContexts() {
@@ -4527,6 +4729,31 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		// makes (jitRegGoCallLevels).
 		return false
 	}
+	loop, ok := r.jitRegNestedCaller(root, rootWin, l)
+	if !ok {
+		return false
+	}
+	e.levels++
+	s.regLevelsFound++
+	r.jitRegNestedEnter(idx, root, n, depth, loop)
+	return true
+}
+
+// jitRegNestedCaller reads, for the native callee's level l of the run in
+// context root, whose own window is rootWin, its caller's call from its
+// frame record (jitRegWalk) -- its code, the state of its call, its window
+// and operands' first, its header -- and the run's own call from its
+// callee's record, past the run's frame: the function the call found
+// (l.called), whether it is a construction's (jitRegConstructs), the run's
+// frame's pc past its own call, and, where the level is a built-in loop's
+// callback, the loop's header word, which it returns, else 0. False where
+// a record names no call of code Go knows.
+func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) (uint64, bool) {
+	s := r.jit
+	rr := &s.regRuns[root]
+	vr := &s.viewRuns[root]
+	wb, cl := l.wb, l.cl
+	k := l.ctx - root
 	// Its caller's call, from its frame record. For a direct callee of the
 	// root run (k == 1), check the root code's own marker directly using
 	// l.back (already read by jitRegRunTopAt) before falling back to
@@ -4551,7 +4778,7 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		we, wst, wwin, wstk = w.e, w.st, w.window, w.stack
 	}
 	if !ok || we == nil || we.code == nil {
-		return false
+		return 0, false
 	}
 	// The run's own call, from its callee's record past its frame: the
 	// same record as the level's where the level is the run's callee.
@@ -4562,7 +4789,7 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		cwSt, cwWin = cw.st, cw.window
 	}
 	if !ok || cwWin != rootWin {
-		return false
+		return 0, false
 	}
 	var wi int
 	var caller *regCode
@@ -4571,20 +4798,20 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		if uint(vr.stack) < uint(len(r.stack)) && wstk == uintptr(unsafe.Pointer(&r.stack[vr.stack])) {
 			wi = vr.stack
 		} else if wi, ok = r.jitStackIndex(wstk); !ok {
-			return false
+			return 0, false
 		}
 		caller = rr.c
 	} else {
 		if wi, ok = r.jitStackIndex(wstk); !ok {
-			return false
+			return 0, false
 		}
 		slot := we.code.Frame().Header[abi.LevelClosure]
 		if slot < 0 || uint(wi+int(slot)) >= uint(len(r.stack)) {
-			return false
+			return 0, false
 		}
 		ccl := (*closure)(r.stack[wi+int(slot)].ref)
 		if ccl == nil || ccl.reg == nil {
-			return false
+			return 0, false
 		}
 		caller = ccl.reg
 		if slot := we.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
@@ -4605,16 +4832,14 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		caller, at = r.jitRegCallSiteOf(wst, wstk, caller)
 	}
 	if caller == nil || at >= len(caller.rc.Code) {
-		return false
+		return 0, false
 	}
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkLevel)
 	}
-	e.levels++
-	s.regLevelsFound++
 	l.called = jitRegCalledBy(wst, cstack, cl)
 	rr.f.pc = uint32(cwSt.PC) + 1
-	r.jitRegConstructs(&n.l, caller, at)
+	r.jitRegConstructs(l, caller, at)
 	// A built-in loop's callback, its caller the level just below it, as
 	// jitInLoopBelow reads it: the caller's index in the run one less than
 	// its own, and a loop's header word in the caller's header.
@@ -4624,8 +4849,7 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 			loop = jitSlotWord(&r.stack[wi+int(slot)])
 		}
 	}
-	r.jitRegNestedEnter(idx, root, n, depth, loop)
-	return true
+	return loop, true
 }
 
 // jitRegRunTop fills l with the native callee whose words the run's

@@ -3850,6 +3850,22 @@ the bridge's own cost, below).
    function with calls in tail position) and from callees native callers
    no longer call -- not from sites that learned no target, of which a
    compile makes a native call of whatever function the caches hold.
+   The cost of a call of Go itself, measured before the rest of F4
+   (a Threadripper PRO 9985WX, a loop making one call a turn, the
+   embedding's runtime): a built-in's call from a native callee's level
+   cost 108-133 ns a turn against the interpreter's 72, a third of it
+   finding the level's caller and making its frame; from the run's own
+   level about 32 ns more than the interpreter's call of it, which the
+   run judgment's charge of 20 instructions a call of Go (2.5 ns saved
+   an instruction) is near, so that such loops run in baseline code.
+   Done: a built-in's call from a native callee puts the calling level's
+   frame off with those below it, read from the records only where a
+   frame is read (`jitRegBuiltinPutOff`, internal/jit/README.md), 78-82 ns
+   a turn; esprima's levels found 350,000 to 175,000 a run. Left: the
+   glue of every call of Go -- the description read, the dispatch of
+   every kind, the run's state copied -- about 45 ns of a built-in's call
+   from the run's own level, for a routine of its own (`abi.GoStub`); the
+   run judgment's charge set again from what that leaves.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers
