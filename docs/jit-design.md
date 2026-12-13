@@ -3166,7 +3166,17 @@ frame record.
     in a function of its own: three of its stack slots 4,096 bytes
     apart alias on Zen 5, which made the scan phase 21% to 55% longer
     in one build and nothing in the next, with no change to the scan;
-    a record of inline refusals; esprima's slow-judged state.
+    a record of inline refusals; esprima's slow-judged state; two
+    micro-benchmarks about 6% slower than the base's at every placement
+    on Zen 2 (a Ryzen 5 3600, with the JIT), `array_slice` and
+    `loop_int32`, the second by its budget poll, whose store to the
+    stack is forwarded to the next turn's load; Web Tooling's chai about
+    7% slower with the JIT and source-map about 4% on the spot, steady
+    by F3's work at each call of Go a native callee makes (the records'
+    walk and the code word it reads); and `TestJITCharCodeStub`, whose
+    check counts every kind of Go stub's calls (jitState's `goStub`)
+    rather than charCodeAt's, so that it would pass with the stub gone
+    while another stub runs.
   A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;

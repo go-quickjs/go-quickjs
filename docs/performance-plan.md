@@ -190,6 +190,13 @@ takes it up, and is not to be taken up apart from it.
   old tiers (356 against 295 ns, 2026-10-26); their closures are 224 to 288
   bytes since `59382e63`. No micro-benchmark has one: the extra tests'
   subclasses have constructors of their own (*needs timing*).
+- **A throw a callee makes,** caught by its caller: `try_throw_callee`
+  takes 2.29 times QuickJS's time, and 2.8 times with the JIT
+  (benchmarks.md, at `9baa6190`; not yet profiled).
+- **Web Tooling's jshint** takes 4.79 times QuickJS's time in the
+  interpreter, 2,593 ms against 541, steady over three runs, where the
+  suite's other tools take 0.65 times by their total (benchmarks.md, at
+  `9baa6190`; not yet profiled).
 - **`NewRuntime`** makes about 600 built-in functions eagerly, its largest
   cost. Made lazily, they would change what scripts see of the global's
   descriptors, a decision for the API. A lazy property index for large
@@ -245,6 +252,10 @@ the program's own objects, which only allocating less removes.
   - Lending and returning the matcher's state cost 3 to 4% on many short
     ASCII matches (2026-10-21, *unverified*); `wtf8.ToUTF16` and split's
     appends allocate; `lastIndex` could have a layout made in advance.
+  - In the interpreter `regexp_replace_utf16` takes 2.39 times QuickJS's
+    time and `regexp_replace_all` 1.82, where the JIT's routines take
+    0.95 and 0.35 (benchmarks.md, at `9baa6190`): the interpreter's
+    replace is what is slow (not yet profiled).
 - **String's methods.** padStart and padEnd with a filler past ASCII, past
   a short result (`padPrefix`), and a repeat of a string that ends in a
   high surrogate and begins with a low one, take the old builder; the
