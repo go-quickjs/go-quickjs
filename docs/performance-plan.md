@@ -192,11 +192,32 @@ takes it up, and is not to be taken up apart from it.
   subclasses have constructors of their own (*needs timing*).
 - **A throw a callee makes,** caught by its caller: `try_throw_callee`
   takes 2.29 times QuickJS's time, and 2.8 times with the JIT
-  (benchmarks.md, at `9baa6190`; not yet profiled).
-- **Web Tooling's jshint** takes 4.79 times QuickJS's time in the
-  interpreter, 2,593 ms against 541, steady over three runs, where the
-  suite's other tools take 0.65 times by their total (benchmarks.md, at
-  `9baa6190`; not yet profiled).
+  (benchmarks.md, at `9baa6190`). On Linux the gap is smaller: 86.6 ns
+  against 69.1 for QuickJS built there with gcc -O2, 1.25 times
+  (Threadripper PRO 9985WX, 2026-12-12). The callee uses `with`; one that
+  returns from it takes QuickJS's time (63 ns against 63), and the gap is
+  its throw: 39 ns against QuickJS's 9, where a throw from a callee
+  without `with` takes 9.4 against 5.6. A throw caught one frame up
+  crosses between Go and native code three times: the throw's exit to
+  Go (`regThrow`), Go's entry at the caller's continuation's second
+  address (`nativeThrow`), whose search exits again to throw the pending
+  error (`nativeCallMiss`), and the entry at the handler. That is the
+  tiers' one protocol for a throw (docs/calls.md, "Throws"), which keeps
+  Go from knowing the caller's tier; a shortcut for the interpreter's own
+  continuations would save one crossing in three, and was not taken.
+  Windows does not make the crossings dearer: on a Ryzen 9 9950X3D2
+  under Windows the row takes 64.2 ns against QuickJS's 54.3 (1.18
+  times), a throw from the `with` callee 39 ns against 7, as on Linux.
+  The Ryzen 5 3600's 2.29 is that machine's; which part of the path a
+  Zen 2 runs slower is not measured.
+- **Web Tooling's jshint** took 4.79 times QuickJS's time in the
+  interpreter, 2,593 ms against 541 (benchmarks.md, at `9baa6190`): two
+  fifths of it was `Array.prototype.shift` of long arrays, which walked
+  every element through the property protocol, and a twentieth
+  `%TypedArray%.prototype.set` of a typed array of the same type,
+  element by element. Both now copy (`shiftDense`, `unshiftDense`, and
+  set's copy of the bytes): eight runs in a process took 9,421 ms and
+  take about 2,000 on a Threadripper PRO 9985WX (2026-12-12).
 - **`NewRuntime`** makes about 600 built-in functions eagerly, its largest
   cost. Made lazily, they would change what scripts see of the global's
   descriptors, a decision for the API. A lazy property index for large
@@ -254,8 +275,16 @@ the program's own objects, which only allocating less removes.
     appends allocate; `lastIndex` could have a layout made in advance.
   - In the interpreter `regexp_replace_utf16` takes 2.39 times QuickJS's
     time and `regexp_replace_all` 1.82, where the JIT's routines take
-    0.95 and 0.35 (benchmarks.md, at `9baa6190`): the interpreter's
-    replace is what is slow (not yet profiled).
+    0.95 and 0.35 (benchmarks.md, at `9baa6190`). replaceAll had taken
+    the long way -- the flags getter's string, Symbol.replace looked up
+    and called -- where replace calls the built-in directly
+    (`replaceDirect`), now both do; and a UTF-16 subject's pieces were
+    each encoded again from its code units, now cut from its text. On a
+    Threadripper PRO 9985WX the two took 1,260 and 1,166 ns and take
+    650 to 800 and 1,028 (2026-12-12). What is left of the second is the
+    matcher over code units, about a quarter, and the result's builder,
+    which scans each piece's ends and grows by appends, where the JIT's
+    routine writes into a block of the result's size.
 - **String's methods.** padStart and padEnd with a filler past ASCII, past
   a short result (`padPrefix`), and a repeat of a string that ends in a
   high surrogate and begins with a low one, take the old builder; the

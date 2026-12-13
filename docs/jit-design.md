@@ -3885,7 +3885,19 @@ the bridge's own cost, below).
    baseline installs should make room through the optimizing tier's
    routine where on-the-spot batches use the baseline tier's (to be
    checked, and fixed on its own if wrong). Typed baseline code
-   flushed when unused: closed in 4591ffc63.
+   flushed when unused: closed in 4591ffc63. The background installs:
+   checked, already made room within the baseline tier's own bound
+   (b6913ad5e). The pins' order: checked in the tests at every pin and
+   unpin (`pinsCheck`). The retired register entries' cost: walked for
+   once a run they were found used among has ended (`usedAtTop`), where
+   every end of a run had walked for each -- Web Tooling's esprima 9% of
+   its CPU in `jitRegCloseRetired` with the JIT, now below pprof's
+   threshold (Threadripper PRO 9985WX). Left: closing the retired SSA
+   code (`s.retired`) where its last level ends -- a jitIn call's end
+   is no such place, its calling level going on in the code unpinned --
+   the background test's bound, the realm kept per level, the baseline
+   compile's step counts, and the leaf calls' count, a choice for
+   timing.
 7. **Call feedback** (*closed*): what the handlers meet at a call read
    by the next compile (`closureCode`'s `jitCallFB`), V8-like but four
    functions a site where V8's call feedback holds one; an inlined
