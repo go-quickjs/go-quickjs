@@ -286,7 +286,10 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 // level's frame written from the call's state (jit.ExpandCall), and the
 // answer, which the lazy exit left in the context's RetValue, pending for
 // the call (regPending), which Go finishes the call's instruction with.
-// idx is the level's context's index. A deep call's path's check that
+// idx is the level's context's index. ctx's CallState is the call's own,
+// which the caller found by where the return went (jitTopCall): the
+// run's context's is the last call any of its levels made, the callee's
+// own native calls' among them. A deep call's path's check that
 // failed (abi.ExitJoinLeft) leaves there as such a return does. A callee
 // linkIn ran that threw, which Go ended (jitLinkInEnd), sends its call's
 // level there with what it threw (jitState's linkThrow), the call's to

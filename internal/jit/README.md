@@ -5832,7 +5832,7 @@ of the same id.
 | `ExitReturn` | The code returned. | `Ret` holds the result's number word, or `RetFrom` where the result is. |
 | `ExitEnter` | A native call's callee had no code native callers may call. | Its frame is made, its arguments in it, and Go runs it from its start; its caller's code goes on after the call. |
 | `ExitTable` | The exit left its frame to Go to write. | Go writes it from the exit's description (`abi.ExitDescriptor`, `jit.ApplyExit`) and the registers it saved, then reads the exit's own kind. |
-| `ExitLazy` | A native callee returned into code invalidated while the call was under way (a dependency broke), at the code's lazy exit. | Go writes the level's frame from the call's state (`jit.ExpandCall`) and finishes the call in the interpreter with the callee's answer (`jitLazyLeft`). |
+| `ExitLazy` | A native callee returned into code invalidated while the call was under way (a dependency broke), or a deep call in tail position returned (`LazyReturn`), at the code's lazy exit. | Go finds the call's state by the address the return went to (`ExitSite`, `SSACode.CallAt`), writes the level's frame from it (`jit.ExpandCall`) and finishes the call in the interpreter with the callee's answer (`jitLazyLeft`). |
 | `ExitJoinLeft` | A deep call's path that joins the code found, past the call, a cell the callee wrote that a value the code holds was read from (`ssa.OpJoinCheck`), and left by the lazy exit's routine. | As at `ExitLazy`; the code stays valid. |
 
 **Descriptions share their states' nodes.** An `ExitTable` exit's

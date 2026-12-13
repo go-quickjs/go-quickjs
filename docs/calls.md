@@ -359,12 +359,17 @@ Optimized code that makes a native call ends in a routine, the lazy
 exit (`mir`'s `lazyExit`), that a callee's return may go to instead of
 the code past the call: the answer's words in the return registers, the
 context the callee returned to the level's own, a call made from inlined
-frames' too -- it stores the answer in the callee's context and leaves
-with `abi.ExitLazy`. Go writes the level's frame from the
-state the call wrote before it was made (`jit.ExpandCall`) and finishes
-the call's instruction with the answer in the interpreter
-(`jitLazyLeft`): nothing of the code past the call runs. Three ways come
-there:
+frames' too -- it stores the answer in the callee's context, and the
+address the return went to in `ExitSite`, and leaves with
+`abi.ExitLazy`. Go finds the call's state by that address, the call's
+lazy prefix or continuation (`SSACode.CallAt`, the VM's `jitTopCall`),
+writes the level's frame from it (`jit.ExpandCall`) and finishes the
+call's instruction with the answer in the interpreter (`jitLazyLeft`):
+nothing of the code past the call runs. Not by the context's
+`CallState`: every level of a run runs in the run's context, and the
+callee's own native calls wrote it over; read so, at the run's own
+level, Go wrote the frame from the callee's call's state and went on in
+the function at the callee's pc. Three ways come there:
 
 - Code invalidated while a call into it is under way (a dependency
   broke): Go rewrites the call's continuation to the routine
@@ -382,8 +387,8 @@ there:
   the call's keep cell -- walks the context forward to the one the
   callee returned to, and jumps into the routine, which leaves with
   `abi.ExitJoinLeft`, Go going on as at `ExitLazy`, the code still
-  valid. Nothing between the call's return and the check writes the
-  call's state or the context, so the state Go expands is the call's.
+  valid. The check gives the routine the call's continuation as the
+  return's address, by which Go finds the call's state as above.
 
 They compose: a checked call under way in code that is invalidated
 meanwhile has its continuation rewritten like any other and returns to

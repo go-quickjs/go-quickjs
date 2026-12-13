@@ -3466,6 +3466,19 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// A native call that returned into the code once a dependency of
 		// its broke (jitLazyFrames), or whose deep path's check failed: a
 		// host exit at the call, which the callee answered (jitLazyLeft).
+		// The call's state is found by where its return went (jitTopCall),
+		// as a view's is: the context's CallState is the last any level
+		// of the run wrote, its callee's own native call's where the callee
+		// made one. Read so, the frame was written from the callee's
+		// state, and Go went on in the run's function at the callee's pc:
+		// a call in tail position made with its inlined frame left out,
+		// which always returns to the lazy exit (ssa's LazyReturn), went
+		// on past the end of the function's code.
+		st := jitTopCall(ctx, e)
+		if st == 0 {
+			panic("vm: a return to a lazy exit at no call of the code")
+		}
+		ctx.CallState = st
 		r.jitLazyLeft(idx, ctx)
 	}
 	if run := &s.regRuns[idx]; run.given {
