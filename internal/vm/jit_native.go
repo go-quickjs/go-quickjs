@@ -2095,6 +2095,9 @@ func (r *Runtime) jitRegPinLevel(root int, e *jitRegEntry) {
 	}
 	e.pinnedGen = run.pinGen
 	s.goPinned = append(s.goPinned, e.code)
+	if h := r.jitTest.pinsCheck; h != nil {
+		h(r)
+	}
 }
 
 // jitRegCloseRetired closes the entries dropped while their code was

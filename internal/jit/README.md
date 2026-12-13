@@ -5067,7 +5067,12 @@ native callers may call (its link) is in use (`regInUse`), the native calls
 of it Go knows nothing of until they leave: the cache's flush lets it be.
 Code let go of while in use -- for room, compiled again once invalid -- is
 kept, not closed (`regRetired`), where a level running it still finds it,
-and closed once nothing uses it (`jitRegCloseRetired`). A frame Go makes
+and closed once nothing uses it (`jitRegCloseRetired`): its counts are
+asked at every end of a run that pinned code, and the walks for the native
+calls using it only once fewer runs are under way than at the walk that
+last found it used (`usedAtTop`). The pins nest as the runs do, each run's
+from its mark (`pinnedAt`) on, which the package's tests check at every
+pin and unpin (`pinsCheck`). A frame Go makes
 of an inlined callee a plain call called is given the receiver the
 interpreter's call gives it
 (`jitRegPlainReceiver`), which the inlined frame holds only for a callee that

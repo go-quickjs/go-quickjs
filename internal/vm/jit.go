@@ -317,6 +317,11 @@ type jitTestConfig struct {
 	// (jitRegGensIn, regLevelsIn: what, jitLevelsGens, ...), to check it
 	// against the contexts': the package's tests' runtimes'.
 	levelsCheck func(r *Runtime, what, root, idx int, e *jitRegEntry, got int)
+	// pinsCheck, if set, is called after each pin of a run's levels' code
+	// (jitRegPinLevel) and each unpin (jitGoUnpin), to check the order of
+	// the pins (goPinned) against the runs': the package's tests'
+	// runtimes'.
+	pinsCheck func(r *Runtime)
 	// deps, if set, is a dependency of a test's that code installed for a
 	// closure it names has (jitDepsCommit), nil for none.
 	deps func(*closure) *jitDeps

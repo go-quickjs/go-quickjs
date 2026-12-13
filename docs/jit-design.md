@@ -3462,12 +3462,13 @@ Follow-ups, each separable:
   frames pins nothing, that is only at a call's own end, so retired code
   can outlive its last use by as long as an outer run stays in native
   code. Closing it where its last level ends would bound that.
-- **A check of the pins' order in test builds.** The pins Go holds for
-  runs it entered (`goPinned`) are taken and given back in the order the
-  runs nest; a test-build check at each pin and unpin that a run's mark
-  (`pinnedAt`) lies within the list would have caught a frame-making
-  path that pinned an outer run's levels after an inner run's at once,
-  where Web Tooling's tools met it only as a panic much later.
+- **A check of the pins' order in test builds** (*done*): the package's
+  tests check at each pin and unpin (`pinsCheck`, `jitPinsCheck`) that
+  every pinned run's mark (`pinnedAt`) lies within the list and after
+  the marks of the runs it is inside, which would have caught a
+  frame-making path that pinned an outer run's levels after an inner
+  run's at once, where Web Tooling's tools met it only as a panic much
+  later.
 - **A background compile's timing in a test under emulation.**
   `TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo`'s background
   case counts the calls made through Go before the background compile

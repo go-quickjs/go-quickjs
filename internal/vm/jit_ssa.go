@@ -2702,6 +2702,9 @@ func (r *Runtime) jitGoUnpin(idx int) {
 	s.goRuns[idx].pinGen = 0
 	clear(s.goPinned[s.goRuns[idx].pinnedAt:])
 	s.goPinned = s.goPinned[:s.goRuns[idx].pinnedAt]
+	if h := r.jitTest.pinsCheck; h != nil {
+		h(r)
+	}
 	if len(s.retired) != 0 {
 		r.jitCloseRetired()
 	}
