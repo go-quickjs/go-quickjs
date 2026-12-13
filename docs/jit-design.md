@@ -3161,8 +3161,9 @@ frame record.
     never compiled again; the learning order that leaves a
     few of Web Tooling's functions judged slow once more than the base
     (Babel's reassign, TypeScript's isExpressionKind) and calls of Go in
-    Babel's scope crawl; a record of inline refusals; esprima's
-    slow-judged state; two
+    Babel's scope crawl; a record of inline refusals (done:
+    `-jitreport`'s "inline refusals", internal/jit/README.md's "What is
+    refused, reported"); esprima's slow-judged state; two
     micro-benchmarks about 6% slower than the base's at every placement
     on Zen 2 (a Ryzen 5 3600, with the JIT), `array_slice` and
     `loop_int32`, the second by its budget poll, whose store to the

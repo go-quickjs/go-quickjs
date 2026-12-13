@@ -37,11 +37,14 @@ import (
 
 // jitRegJob is a register compile in the background.
 type jitRegJob struct {
-	cl     *closure
-	c      *regCode
-	key    jitKey
-	realm  *Realm
-	callee bool
+	// refusals has the build record the calls it does not inline
+	// (ssa.Workspace's RecordRefusals), as the runtime reports.
+	refusals bool
+	cl       *closure
+	c        *regCode
+	key      jitKey
+	realm    *Realm
+	callee   bool
 	// clock is the runtime's JITCompileClock where it was set when j was
 	// handed over, at submitted, and began when its worker began it: the
 	// wait in the queue, which its install counts (JITGoroutineTimes's
@@ -449,6 +452,7 @@ func (j *jitRegJob) workRecovering() {
 	// The answers derived from what the snapshot gathered, here, off the
 	// runtime's goroutine (jit_snapderive.go).
 	j.snap.s.derive()
+	j.w.SSA.RecordRefusals = j.refusals
 	f, err := ssa.BuildInAt(&j.w.SSA, j.p, j.snap, j.frameAt)
 	if err != nil {
 		j.buildErr = err

@@ -4,11 +4,13 @@ package vm
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // JITFunction is what the JIT did with one function, as JITReport lists
@@ -498,4 +500,26 @@ func (r *Runtime) jitTierDeoptWhy(f *frame, c *regCode, wb, rpc int, site int64,
 		return kind + "/mono"
 	}
 	return kind + "/poly"
+}
+
+// jitNoteInlineRefusals counts, while the runtime reports, the calls the
+// code just placed for e did not inline, by why (RegNativeStats'
+// InlineRefused, InlineRefusedIn).
+func (r *Runtime) jitNoteInlineRefusals(e *jitRegEntry, rs []ssa.InlineRefusal) {
+	s := r.jit
+	if !s.reporting {
+		return
+	}
+	if s.inlineRefused == nil {
+		s.inlineRefused, s.inlineRefusedIn = map[string]uint64{}, map[string]uint64{}
+	}
+	in := ""
+	if fn := e.key.Value(); fn != nil {
+		f := jitFunctionOf(fn)
+		in = fmt.Sprintf("%s:%d %s", f.Script, f.Line, f.Name)
+	}
+	for _, x := range rs {
+		s.inlineRefused[x.Why]++
+		s.inlineRefusedIn[x.Why+"\t"+in]++
+	}
 }

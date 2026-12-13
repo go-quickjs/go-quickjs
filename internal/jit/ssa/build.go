@@ -4080,6 +4080,9 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 			*b = builder{}
 		}
 	}()
+	if w != nil && w.RecordRefusals {
+		b.refusals = map[refusalAt]InlineRefusal{}
+	}
 	b.root = f.newFrame()
 	*b.root = frame{p: p, fb: fb, at: -1, givenPC0: -1, hosts: f.bytes(len(p.Code))}
 	f.ParamsOnly = p.Regs > 0
@@ -4113,6 +4116,12 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 		provisional = b.pendingAny
 	} else if err := b.unmadeAlone(); err != nil {
 		return nil, calledPlan{}, false, err
+	}
+	if len(b.refusals) != 0 {
+		b.f.InlineRefusals = make([]InlineRefusal, 0, len(b.refusals))
+		for _, x := range b.refusals {
+			b.f.InlineRefusals = append(b.f.InlineRefusals, x)
+		}
 	}
 	// The shadows and the stores' checks are Optimize's to make, which
 	// would remake them, or the first to run or compile f's (Finish).
@@ -4395,6 +4404,14 @@ func makesClosure(p *ir.Program) bool {
 }
 
 type builder struct {
+	// refusals, where the workspace records them (Workspace's
+	// RecordRefusals), is the calls asked to be inlined and not, by the
+	// frame and PC they are made at, with why: an answer given later at the
+	// same call replaces it, and an inlining removes it (inlineSiteAt).
+	// why and whyCallee are what the last refusal said (refuse).
+	refusals  map[refusalAt]InlineRefusal
+	why       string
+	whyCallee uintptr
 	// depth is how deep the build inlines (InlineDepth).
 	depth int
 	// noFrameCalls is set while a loop's callback, or a closure the root
@@ -5719,17 +5736,66 @@ func (b *builder) inlineAt(pc int, total *inlineBudget) (*frame, bool) {
 // known already (site), which planning asks for first to order the root's
 // calls by what inlining them saves (plan).
 func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) (*frame, bool) {
+	if b.refusals == nil {
+		return b.inlineSiteOf(pc, total, known)
+	}
+	// What the call is answered, kept by its frame and PC, the last answer
+	// the one that holds: why it is refused, or nothing where it is
+	// inlined. The answers of the calls planned inside it are theirs.
+	why, callee := b.why, b.whyCallee
+	b.why, b.whyCallee = "", 0
+	cur := b.cur
+	fr, ok := b.inlineSiteOf(pc, total, known)
+	at := refusalAt{fr: cur, pc: pc}
+	if ok {
+		delete(b.refusals, at)
+	} else {
+		if b.why == "" {
+			b.why = "not asked"
+		}
+		b.refusals[at] = InlineRefusal{PC: pc, Nest: int(cur.nest), Callee: b.whyCallee, Why: b.why}
+	}
+	b.why, b.whyCallee = why, callee
+	return fr, ok
+}
+
+// refusalAt is a call by the frame it is made in and its PC there
+// (builder's refusals).
+type refusalAt struct {
+	fr *frame
+	pc int
+}
+
+// inlineabilityWhy is why a callee's register code refuses it, by its
+// ir.Inlineability (refusedByCode).
+var inlineabilityWhy = [...]string{"refused by its code", "too large", "has handlers", "derived constructor", "loop too large", "refused by its code"}
+
+// refuse is inlineSiteOf's refusal of a call, which says why (builder's
+// refusals): a constant string.
+func (b *builder) refuse(why string) (*frame, bool) {
+	b.why = why
+	return nil, false
+}
+
+// inlineSiteOf is inlineSiteAt, its refusals saying why (refuse).
+func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) (*frame, bool) {
 	accessor, isAccessor := b.accessor(pc)
 	// A closure the root makes, called where a callee calls what it is
 	// given (givenSite), whatever else the call has called.
 	given := known != nil && known.given
-	if b.fb == nil || b.p.Code[pc].Op != ir.Host && !isAccessor || b.cur.nest >= b.depth || !isAccessor && !given && b.fb.Generic(pc) {
-		return nil, false
+	if b.fb == nil || b.p.Code[pc].Op != ir.Host && !isAccessor {
+		return b.refuse("no call")
+	}
+	if b.cur.nest >= b.depth {
+		return b.refuse("too deep")
+	}
+	if !isAccessor && !given && b.fb.Generic(pc) {
+		return b.refuse("generic site")
 	}
 	// Made too seldom to pay for its code, as V8's heuristic finds a call
 	// below min_inlining_frequency, whatever the callee's size.
 	if freq, counted := b.siteFrequency(pc); TooSeldom(freq, counted) {
-		return nil, false
+		return b.refuse("too seldom")
 	}
 	var site InlineSite
 	ok := false
@@ -5756,7 +5822,7 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 		}
 		if len(poly) >= 2 {
 			if !b.polyFits(pc, total, poly) {
-				return nil, false
+				return b.refuse("several functions: too large together")
 			}
 			return b.inlinePoly(pc, total, poly)
 		}
@@ -5767,19 +5833,26 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 		// candidate's inlineability of its bytecode when it collects the
 		// call's candidates, before the inlinee's graph or feedback is
 		// built (js-inlining-heuristic.cc 110-116, 145-190).
-		return nil, false
+		return b.refuse(inlineabilityWhy[min(int(site.Inlineability), len(inlineabilityWhy)-1)])
 	}
+	if !ok {
+		return b.refuse("no callee learned")
+	}
+	b.whyCallee = site.Closure
 	numbers := !isAccessor && b.heapNumberCall(pc)
-	if !ok || !total.fits(site.size(), site.Inlined, numbers) || !site.resolve() {
-		// Turned away by its size, its feedback not made (InlineSite's
-		// Late).
-		return nil, false
+	if !total.fits(site.size(), site.Inlined, numbers) {
+		// Turned away by its size.
+		return b.refuse("size budget")
+	}
+	if !site.resolve() {
+		// Its feedback not made (InlineSite's Late).
+		return b.refuse("callee's feedback not made")
 	}
 	var calls, givenCalls []int
 	calls, givenCalls, ok = b.inlineCalls(site, isAccessor)
 	if !ok || !b.typedInline(site) ||
 		site.Argc < 0 || site.Params < 0 || pc+1 >= len(b.p.Code) || !reachable(b.p, pc+1) {
-		return nil, false
+		return b.refuse("its calls, typing or shape")
 	}
 	if site.Window && isAccessor {
 		// A register callee that is the accessor a register read or write
@@ -5788,7 +5861,7 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 		// a getter's result the read's register.
 		if !site.Method || site.Argc != b2i(accessor.Setter) || site.Construct || site.Restart || site.Forward || site.Arguments ||
 			site.ReadsArguments || site.LexThis || site.Captured != nil || site.ThisSlot >= 0 || site.Params < 2 || site.FunctionCell == 0 {
-			return nil, false
+			return b.refuse("accessor's form")
 		}
 		result := b.cur.base + b.p.Code[pc].Dest
 		if accessor.Setter {
@@ -5808,23 +5881,23 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 			// this the root's (LexThis). One whose result is to a register
 			// a closure captures has its return store it in its cell too
 			// (storeCapturedAt).
-			return nil, false
+			return b.refuse("window's form")
 		}
 		if site.Forward {
 			// f.apply(x, arguments) -- apply_args, its window f, apply and
 			// x -- in a callee inlined with its call's arguments
 			// (Arguments): f called with x and those (inlineWindowCall).
 			if in.Extra != 2 || site.Construct || site.Method || b.cur == b.root || !b.cur.site.Arguments || site.Argc != b.cur.site.Argc {
-				return nil, false
+				return b.refuse("forwarding form")
 			}
 		} else if site.Argc != in.Extra || site.Method != in.When {
-			return nil, false
+			return b.refuse("arguments or method form")
 		}
 		if site.Construct && (site.Pool == 0 || site.Method || b.f.Keeps >= b.f.keepLimit() || !returnsWindowReceiver(site.Program)) {
 			// A construction's receiver, from its pool, is kept in a cell
 			// as a call's result is; and the callee returns nothing or it,
 			// so that the receiver is the result.
-			return nil, false
+			return b.refuse("construction's receiver")
 		}
 		return b.inlineFrame(site, calls, givenCalls, total, b.cur.base+in.Dest, pc, numbers)
 	}
@@ -5836,30 +5909,30 @@ func (b *builder) inlineSiteAt(pc int, total *inlineBudget, known *inlineAsked) 
 	if isAccessor && (site.Construct || site.Restart || site.Forward || !site.Method || site.Argc != b2i(accessor.Setter)) {
 		// Its operands are the receiver and the value, the instruction's
 		// own, no function; a getter's result is the instruction's.
-		return nil, false
+		return b.refuse("accessor's form")
 	}
 	if site.Forward {
 		// f, apply and the receiver; the arguments are the frame's own.
 		callee = 3
 		if b.cur == b.root || !b.cur.site.Restart && !b.cur.site.Arguments || site.Argc != b.cur.site.Argc {
-			return nil, false
+			return b.refuse("forwarding form")
 		}
 	}
 	if site.LexThis && (isAccessor || site.Construct || site.Forward || site.Coerce || site.ThisSlot < 0) {
-		return nil, false
+		return b.refuse("lexical this")
 	}
 	if !isAccessor && (depth < callee || after != depth-callee+1 || site.ThisSlot >= 0 && !site.Method && !site.Construct && !site.Forward && !site.LexThis && site.ThisCell == 0) {
-		return nil, false
+		return b.refuse("operands' form")
 	}
 	if site.Construct {
 		// Its receiver is kept in a cell, as a call's result is; and it
 		// returns nothing, so that the receiver is the result.
 		if site.Pool == 0 || site.Method || b.f.Keeps >= b.f.keepLimit() {
-			return nil, false
+			return b.refuse("construction's receiver")
 		}
 		for pc, in := range site.Program.Code {
 			if reachable(site.Program, pc) && in.Op == ir.Return && in.Left != ir.Literal(ir.Value{Kind: ir.Undefined}) && !returnsThis(site.Program, pc, site.ThisSlot) {
-				return nil, false
+				return b.refuse("construction's return")
 			}
 		}
 	}
@@ -5928,7 +6001,7 @@ func (b *builder) polySites(pc int) []InlineSite {
 // inlined or none is.
 func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*frame, bool) {
 	if !b.p.Code[pc].Window {
-		return nil, false
+		return b.refuse("several functions: no window call")
 	}
 	nslots, before, keeps, inlined, pend := b.nslots, *total, b.f.Keeps, len(b.f.Inlined), len(b.queue.pend)
 	var framesBuf [4]*frame
@@ -5953,7 +6026,7 @@ func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
 		b.f.Inlined = b.f.Inlined[:inlined]
 		b.queue.drop(pend)
-		return nil, false
+		return b.refuse("several functions: not made past them")
 	}
 	kept := b.f.makeFrameRefs(len(frames))
 	copy(kept, frames)
@@ -6710,7 +6783,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	// Its slots follow the function's and earlier callees': every slot's
 	// number stays below abi.MaxRecords, as records name slots by number.
 	if b.nslots+q.Locals+q.StackSize > abi.MaxRecords {
-		return nil, false
+		return b.refuse("frame's slots")
 	}
 	noCalls := b.cur.noCalls || b.noFrameCalls || site.FunctionCell != 0 || site.Restart || site.Forward || site.Arguments ||
 		site.ReadsArguments || site.LexThis || site.Captured != nil || site.Callee == 0 && site.ByCode == 0 || b.root.p.Kinds != nil || q.Kinds != nil
@@ -6726,7 +6799,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		// through calls of several functions in tail position, whose
 		// frames cannot make their calls natively, had planned them over
 		// and over, every frame kept, gigabytes in a second.
-		return nil, false
+		return b.refuse("its calls not made")
 	}
 	b.f.InlinePlans++
 	nslots, before, keeps := b.nslots, *total, b.f.Keeps
@@ -6760,7 +6833,8 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	b.nslots += q.Locals + q.StackSize
 	inlined, pend := len(b.f.Inlined), len(b.queue.pend)
 	cur := b.cur
-	refuse := func() (*frame, bool) {
+	refuse := func(why string) (*frame, bool) {
+		b.why = why
 		b.enter(cur)
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
 		if recall {
@@ -6784,7 +6858,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 			}
 			child, ok := b.planCall(fr, at, total)
 			if !ok {
-				return refuse()
+				return refuse("its calls not made")
 			}
 			if child == nil {
 				// Made natively from the inlined frame, perhaps inlined
@@ -6836,12 +6910,12 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 			} else if b.nativeHost(at) || b.inlineExit(at) {
 				continue
 			} else if c, ok := b.planCall(fr, at, total); !ok {
-				return refuse()
+				return refuse("its calls not made")
 			} else if child = c; child == nil {
 				continue
 			}
 			if child == nil {
-				return refuse()
+				return refuse("a closure it is given not inlined")
 			}
 			if fr.inlined == nil {
 				fr.inlined = b.allocFrameMap()
@@ -6851,7 +6925,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		if !fixed && looping(fr.p) {
 			// A loop whose calls the inlining fixes none of: its call is
 			// made once for all its turns (InlineCallsGiven).
-			return refuse()
+			return refuse("a loop its inlining fixes nothing of")
 		}
 		b.enter(cur)
 	}

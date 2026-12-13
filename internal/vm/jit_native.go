@@ -822,7 +822,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 // for code for the loop at osrAt, where not 0.
 func (r *Runtime) jitRegJobOf(cl *closure, c *regCode, key jitKey, e *jitRegEntry, rf *jitRegFeedback, snap *jitRegSnapshot, callee bool, frameAt, osrAt int) *jitRegJob {
 	s := r.jit
-	j := &jitRegJob{cl: cl, c: c, key: key, realm: r.Realm, callee: callee, e: e, self: s.regSelfTake(e), rf: rf, snap: snap, deopts: e.life.deopts, asks: e.life.reoptAsks, frameAt: frameAt,
+	j := &jitRegJob{cl: cl, c: c, key: key, realm: r.Realm, callee: callee, e: e, self: s.regSelfTake(e), rf: rf, snap: snap, deopts: e.life.deopts, asks: e.life.reoptAsks, frameAt: frameAt, refusals: s.reporting,
 		enc: s.enc, opts: s.opts, checked: r.jitTest.ssaChecked, miss: r.jitStress.miss, arena: s.arena, backHook: r.jitTest.workspaceBack, replayHook: r.jitTest.bgReplayed,
 		links: slices.Clone(rf.fb.keep().links)}
 	if r.jitTest.placeAtInstall {
@@ -893,6 +893,7 @@ func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *
 		rf = r.jitRegFeedbackFor(cl, p)
 		rf.fb.keepLimit = keepLimit
 	}
+	w.SSA.RecordRefusals = r.jit.reporting
 	f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt)
 	if err != nil {
 		return
@@ -1245,6 +1246,9 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	}
 	s.inlined += uint64(len(f.Inlined))
 	s.inlinedCode += uint64(f.InlinedCode)
+	if len(f.InlineRefusals) != 0 {
+		r.jitNoteInlineRefusals(e, f.InlineRefusals)
+	}
 	e.code, e.bytes = code, need
 	r.jitWireInSeen(rf.fb.cl, c, code)
 	e.setBridgeWord()
@@ -5550,6 +5554,11 @@ type RegNativeStats struct {
 	// PlainWrites counts the property writes Go made for native code
 	// without a frame (jitGoCallPlain): a megamorphic site's misses.
 	PlainWrites uint64
+	// InlineRefused counts the calls the code placed asked to inline and
+	// did not, by why (ssa.InlineRefusal), and InlineRefusedIn by why and
+	// the function compiled, "why\tscript:line name", counted while the
+	// runtime reports (SetJITReport).
+	InlineRefused, InlineRefusedIn map[string]uint64
 }
 
 // RegNativeStats reports r's counts (RegNativeStats); zero before any.
@@ -5562,7 +5571,8 @@ func (r *Runtime) RegNativeStats() RegNativeStats {
 		Interpreted: s.interpreted, Records: s.ssaRecords, Materialized: s.materialized, GoCalls: s.goCalls,
 		Unwound: s.unwound, Resumed: s.resumed, HostOps: s.regHostCounts(), WholeLeft: s.wholeLeft,
 		TailsGiven: s.tailsGiven, GoCallOps: s.regGoOpsByName(), NestedGoCalls: s.regNestedCalls, Levels: s.regLevelsFound, LevelsMade: s.regLazyMade, LevelsPutOff: s.regLazyLevelsPut,
-		Ended: maps.Clone(s.regEnded), PlainWrites: s.plainWrites}
+		Ended: maps.Clone(s.regEnded), PlainWrites: s.plainWrites,
+		InlineRefused: maps.Clone(s.inlineRefused), InlineRefusedIn: maps.Clone(s.inlineRefusedIn)}
 }
 
 // jitRegGoKey is what a call of Go register code made made

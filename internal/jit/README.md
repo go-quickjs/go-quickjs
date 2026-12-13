@@ -5678,6 +5678,19 @@ root's (see [Typed code](#typed-code)). The level's frame is its twin's,
 whose code is the typed code, and Go goes on with it by the typed table
 (`runRegFor`, `regWholeTyped`), as with the root's.
 
+**What is refused, reported.** Where the runtime reports
+(`SetJITReport`, `v8bench -jitreport`), a build records each call it was
+asked to inline and did not, once, with the last answer it gave there
+(`ssa.Func`'s `InlineRefusals`, the workspace's `RecordRefusals`): why --
+no callee learned, the size budget, too seldom, too deep, a generic site,
+the callee's code (too large, handlers, a derived constructor, a loop too
+large), its own calls not made, the frame's slots, the window's or the
+operands' form -- and the frame and instruction it is made at. The VM
+counts the code it places by why and by the function compiled
+(`RegNativeStats`' `InlineRefused`, `InlineRefusedIn`), and `-jitreport`
+prints both after each benchmark. A build that does not report records
+nothing: a refusal then costs a string's store.
+
 ## Exits and deoptimization
 
 **State maps.** Each reachable instruction has a state map: its register

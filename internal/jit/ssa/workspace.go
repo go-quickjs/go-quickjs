@@ -25,6 +25,9 @@ import (
 // and gives it back when its code is placed (jit.PutWorkspace,
 // ReturnWorkspace), so no two compiles share one.
 type Workspace struct {
+	// RecordRefusals has the builds made in it record the calls they do
+	// not inline and why (Func's InlineRefusals), as a report asks.
+	RecordRefusals bool
 	values         arena.Arena[Value]
 	refs           arena.Arena[*Value]
 	states         arena.Arena[FrameState]

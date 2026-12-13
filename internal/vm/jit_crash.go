@@ -67,6 +67,8 @@ func (r *Runtime) jitSSABuild(site int, w *ssa.Workspace, p *ir.Program, fb ssa.
 	if h := r.jitTest.ssaCrash; h != nil && h(site, false) {
 		panic("a crash of the SSA's build, a test's")
 	}
+	// The calls it does not inline recorded where the runtime reports.
+	w.RecordRefusals = r.jit.reporting
 	return ssa.BuildInAt(w, p, fb, at)
 }
 

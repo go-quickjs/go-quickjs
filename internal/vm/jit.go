@@ -2297,6 +2297,10 @@ type jitState struct {
 	// goStubCharCode counts, of goStub's calls, charCodeAt's
 	// (jitCharCodeGo).
 	goStubCharCode uint64
+	// inlineRefused counts, while s reports, the calls the compiles placed
+	// did not inline, by why, and by why and the function compiled
+	// (jitNoteInlineRefusals).
+	inlineRefused, inlineRefusedIn map[string]uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

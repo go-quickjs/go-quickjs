@@ -1464,6 +1464,11 @@ type Func struct {
 	// (maxInlineTotal) is spent in, in inlineSize's unit, estimated bytes
 	// of V8's bytecode.
 	InlinedCode int
+	// InlineRefusals are the calls the build asked to inline and did not,
+	// each once, by why (InlineRefusal), in no order: made only where the
+	// workspace asks for them (Workspace's RecordRefusals), as a report
+	// does, and in the heap, not the workspace's arenas.
+	InlineRefusals []InlineRefusal
 	// InlineWork is, for each of the function's own calls inlined, by its
 	// program's PC, the instructions of what it inlines there: the
 	// callee's program's and those of the callees inlined in it, at every
@@ -2047,4 +2052,16 @@ func (f *Func) keepLimit() int {
 // instructions of what it inlines there (Func's InlineWork).
 type InlineWork struct {
 	PC, Instrs int
+}
+
+// InlineRefusal is a call the build asked to inline and did not (Func's
+// InlineRefusals): its PC in the program of the frame it is made in, how
+// many frames that is inlined in (Nest, 0 for the function's own), the
+// callee's closure where the feedback named one (Callee, 0 if not), and
+// why: one of the inliner's reasons, a constant string.
+type InlineRefusal struct {
+	PC     int
+	Nest   int
+	Callee uintptr
+	Why    string
 }

@@ -89,6 +89,9 @@ type jitReportState struct {
 	nested, levels     uint64
 	levelsMade, putOff uint64
 	ended              map[string]uint64
+	// inlineRefused and inlineRefusedIn are RegNativeStats' InlineRefused
+	// and InlineRefusedIn as the last benchmark left them.
+	inlineRefused, inlineRefusedIn map[string]uint64
 	// bridge is the runtime's bridge counts at the last report
 	// (JITBridgeCounts).
 	bridge [3]uint64
@@ -611,6 +614,32 @@ func (r runtimeOf) Report(name string) {
 		}
 		fmt.Println()
 	}
+	// The calls its compiles asked to inline and did not, by why, then the
+	// functions compiled with the most of them, by why.
+	for _, m := range []struct {
+		name     string
+		now, was map[string]uint64
+		top      int
+	}{{"inline refusals", rs.InlineRefused, jitReport.inlineRefused, 0}, {"inline refusals by function", rs.InlineRefusedIn, jitReport.inlineRefusedIn, 8}} {
+		ops = ops[:0]
+		for k, n := range m.now {
+			if d := n - m.was[k]; d != 0 {
+				ops = append(ops, hostOp{k, d})
+			}
+		}
+		slices.SortFunc(ops, func(a, b hostOp) int { return cmp.Or(cmp.Compare(b.n, a.n), cmp.Compare(a.op, b.op)) })
+		if m.top != 0 && len(ops) > m.top && !reportAll {
+			ops = ops[:m.top]
+		}
+		if len(ops) != 0 {
+			fmt.Printf("  jit: %s:", m.name)
+			for _, o := range ops {
+				fmt.Printf(" %s %d;", strings.ReplaceAll(o.op, "\t", " in "), o.n)
+			}
+			fmt.Println()
+		}
+	}
+	jitReport.inlineRefused, jitReport.inlineRefusedIn = rs.InlineRefused, rs.InlineRefusedIn
 	var used, other []vm.JITFunction
 	now, keys := reportFunctions(v.JITReport())
 	for _, key := range keys {
