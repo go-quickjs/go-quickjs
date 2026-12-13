@@ -7,7 +7,7 @@ engine runs JavaScript on two tiers, the register interpreter
 ([register-interpreter.md](register-interpreter.md)) and the JIT that
 compiles its register code
 ([internal/jit/README.md](../internal/jit/README.md)); where they stand
-against C QuickJS and Node is in
+against C QuickJS and goja is in
 [benchmarks.md](benchmarks.md). Completed items are not kept here: their
 commits and the release notes say what each did and what it measured.
 
@@ -22,7 +22,7 @@ checked against the code at v0.45.1: where the code still does what an
 item says, its figure may still be the old one, and *needs timing* marks
 an item whose verdict waits on a measurement. Figures against C QuickJS
 marked v0.39.0 are from the comparison at `913095f4` on a Ryzen 5 3600
-(benchmarks.md).
+(benchmarks.md as it was then).
 
 Items marked *(JIT project)* belong to the JIT's next project, whose
 plan is [jit-design.md](jit-design.md); each says which of its stages
@@ -419,7 +419,7 @@ in the register JIT's code at v0.45.1.
   new root layout (`5bce0c43`). With the JIT `class_factory` took 11.1%
   longer at `976e5cc1` than at v0.45.0's measurement, 1,285 ns against
   1,135, at all four placements, the price of its loop running natively
-  (benchmarks.md). The way is V8's generic construction: the object made
+  (benchmarks.md as it was then). The way is V8's generic construction: the object made
   natively from the constructor's initial layout, its root dynamic, and
   the body called by its code. Taken up by
   [stage 6](jit-design.md#stage-6-the-call-path).
@@ -610,7 +610,7 @@ v0.45.1, its figures being the stack JIT's unless dated later.
   one run of each benchmark, the JIT takes longer than the interpreter at
   `976e5cc1` on Richards (77%), DeltaBlue (51%), RayTrace (49%), PdfJS
   (32%), Typescript (27%), Box2D (8%), CodeLoad (5%) and RegExp (1%)
-  (benchmarks.md). Most of it is the time compiles take on the runtime's
+  (benchmarks.md as it was then). Most of it is the time compiles take on the runtime's
   own goroutine (2026-11-17, `31c7f1b9`, a Ryzen 9 9950X3D, one run): PdfJS
   ran 60 ms behind and compiled for 66, Typescript 200 behind and compiled
   for 373, Box2D 10 and 23, Richards 1.5 and 3.2; without it each was
@@ -856,7 +856,7 @@ over four placements, every suite's total was level or faster, and the
 register JIT was slower than the stack JIT by more than 3% at every
 placement on Octane's RayTrace (+7.6%), Are We Fast Yet's Json (+8.2%),
 Permute (+7.0%) and Queens (+6.3%), and on 27 micro-benchmarks. The base
-is gone; against the stack JIT's figures at `acffb1aa`, benchmarks.md has
+is gone; against the stack JIT's figures at `acffb1aa`, benchmarks.md had
 Json 4% shorter at `976e5cc1`, Permute 1% longer and Queens 6% longer, and
 the rows slower with the JIT than without it.
 

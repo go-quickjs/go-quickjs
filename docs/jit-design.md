@@ -33,8 +33,9 @@ The figures the goals start from, at `976e5cc1` (v0.45.1's code):
 | Typescript, one run, ms | 1,968 on the spot, 1,713 in the background | 1,565 | 460 | 1,525 |
 | Typescript's compiles in a run | 627, 466 ms, 0.74 ms each | | 544 Maglev and 65 TurboFan jobs, 446 ms on helper threads | |
 
-The Ryzen's go-quickjs composites are benchmarks.md's, the median of
-three fresh-process runs of `v8bench/matrix -suites score`; Node's are
+The Ryzen's go-quickjs composites were benchmarks.md's when the goals
+were set (the page has been measured again since), the median of three
+fresh-process runs of `v8bench/matrix -suites score`; Node's are
 `v8bench/external -engine node`, with `-arg --jitless` for jitless, on the
 same machine. The M5 Max's are the maintainer's runs of the same score
 mode on that machine (arm64). Typescript is Octane's, `v8bench -bench
