@@ -4,6 +4,7 @@ package vm
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -221,4 +222,126 @@ func TestJITTailCallLeftOutAtRunLevel(t *testing.T) {
 	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
 		jitAgreesForTestWith(t, c, tailLeftOutRunSetup, rounds...)
 	}
+}
+
+// tailLeftOutRoundsForTest runs use, as setup and down make it, inlined
+// deep in the stack, as TestJITTailCallLeavesInlinedFrameOut runs top:
+// warmed shallow, then deep, where no call in tail position may leave
+// native code, down still inlining it, then every answer -- the stack
+// traces of probe's throws at every depth from 24 to 44 among them -- the
+// interpreter's, idle and under the stress budgets. down is
+// tailLeftOutDown's, its call of use call; warm the shallow calls.
+func tailLeftOutRoundsForTest(t *testing.T, setup, call, warm string) {
+	t.Helper()
+	built := jitBuiltIfRegForTest(t)
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup += strings.ReplaceAll(tailLeftOutDown, "CALL", call)
+	warms := []string{warm}
+	for n := 0; n <= 8; n += 4 {
+		warms = append(warms, `deep(`+strconv.Itoa(n)+`)`)
+	}
+	var rounds []string
+	for range 20 {
+		for n := 36; n <= 44; n += 4 {
+			rounds = append(rounds, `deep(`+strconv.Itoa(n)+`)`)
+		}
+	}
+	r := jitAgreesForTest(t, setup, warms...)
+	before := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT]
+	jitRunRoundsLikeInterpForTest(t, r, setup, rounds...)
+	if n := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT] - before; n != 0 {
+		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+	}
+	if inlinedAt, _, ok := jitInlinedAtForTest(r, built, "down"); !ok || inlinedAt == 0 {
+		t.Errorf("down inlines nothing: %+v", jitCodeEntryNamedForTest(r, "down"))
+	}
+	var probes []string
+	for n := 24; n <= 44; n++ {
+		probes = append(probes, `probe(`+strconv.Itoa(n)+`)`, `deep(`+strconv.Itoa(n)+`)`)
+	}
+	all := append(append(append([]string{}, warms...), rounds...), probes...)
+	jitAgreesForTest(t, setup, all...)
+	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
+		jitAgreesForTestWith(t, c, setup, all...)
+	}
+}
+
+// tailLeftOutDown is the recursion the setups below run use in, by CALL,
+// deep in the stack, and the probe of its throws' stack traces.
+const tailLeftOutDown = `
+	function down(n, k) { "use strict"; if (n === 0) { const s = CALL; return s } const r = down(n - 1, k); return r }
+	function probe(n) { "use strict"; try { return down(n, -1 - n) } catch (e) { return e.stack } }
+	function deep(n) { "use strict"; let r = 0; for (let i = 0; i < 6; i++) r += down(n, i); return r }
+`
+
+// A call of several functions in tail position in an inlined frame, each
+// inlined behind a check of the function (ssa's frame poly): deep in the
+// stack, where the interpreter gives use's frame up to the norm it calls,
+// the call is made natively with the frame left out, before the checks,
+// as for a call of one function -- autoprefixer's Prefixes' normalize,
+// this.decl(prop).normalize(prop), inlined in its checker, had left
+// native code there at every call.
+func TestJITTailCallOfSeveralLeavesInlinedFrameOut(t *testing.T) {
+	t.Parallel()
+	tailLeftOutRoundsForTest(t, `
+	"use strict"
+	const w = [3, 5, 7, 9]
+	class D { norm(k) { if (k < 0) throw new Error("d" + k); return (k * w[k & 3] + 4) % 1009 } }
+	class E extends D { norm(k) { if (k < 0) throw new Error("e" + k); return k * w[k & 1] % 1013 + 2 } }
+	const kinds = [new D(), new E()]
+	function use(k) { return kinds[k & 1].norm(k) }
+	class F { norm(k) { return k + 1 } }
+	class G { norm(k) { return k + 2 } }
+	class H { norm(k) { return k + 3 } }
+	const many = [kinds[0], kinds[1], new F(), new G(), new H()]
+	`, `use(k)`, `(() => { let r = 0; for (let i = 0; i < 400; i++) r += use(i) + many[i % 5].norm(i); return r })()`)
+}
+
+// A call in tail position in an inlined frame of another form than the
+// frame's own call -- a method's body calling a function plainly, a plain
+// call's calling a method -- deep in the stack, is made natively with the
+// frame left out too: the callee's level has the receiver the native call
+// wrote, a sloppy callee's the global object, a method's its object, as
+// the interpreter's call has them.
+func TestJITTailCallOfAnotherFormLeavesInlinedFrameOut(t *testing.T) {
+	t.Parallel()
+	const setup = `
+	const w = [3, 5, 7, 9]
+	function leaf(k) { "use strict"; if (k < 0) throw new Error("l" + k); return (k * w[k & 3] + 4) % 1009 }
+	function sloppy(k) { if (k < 0) throw new Error("s" + k); return (this === globalThis ? 10 : 20) + k * w[k & 3] % 7 }
+	const o = { m(k) { "use strict"; if (k < 0) throw new Error("m" + k); return k * w[k & 3] % 11 + (this === o ? 1 : 2) } }
+	const box = { use(k) { "use strict"; return k & 1 ? leaf(k + 1) : sloppy(k) } }
+	function use(k) { "use strict"; return k & 1 ? o.m(k) : leaf(k) }
+	const fs = [leaf, sloppy, k => k + 1, k => k + 2, k => k + 3]
+	const ms = [o, { m(k) { return k + 1 } }, { m(k) { return k + 2 } }, { m(k) { return k + 3 } }, { m(k) { return k + 4 } }]
+	`
+	const warm = `(() => { let r = 0; for (let i = 0; i < 400; i++) r += box.use(i) + use(i) + fs[i % 5](i) + ms[i % 5].m(i); return r })()`
+	t.Run("method calls plainly", func(t *testing.T) {
+		t.Parallel()
+		tailLeftOutRoundsForTest(t, setup, `box.use(k)`, warm)
+	})
+	t.Run("plain call calls a method", func(t *testing.T) {
+		t.Parallel()
+		tailLeftOutRoundsForTest(t, setup, `use(k)`, warm)
+	})
+}
+
+// A push or a pop native code makes itself, in tail position in an
+// inlined frame deep in the stack, as uglify-js's pop_node's, is made as
+// any call: it makes no frame and runs no script, so that the frame the
+// interpreter gives up is none Go reads.
+func TestJITTailCallOfPushOrPopMadeDeep(t *testing.T) {
+	t.Parallel()
+	tailLeftOutRoundsForTest(t, `
+	"use strict"
+	const st = { stack: [], pop() { return this.stack.pop() }, push(v) { return this.stack.push(v) } }
+	function use(k) {
+		if (k < 0) throw new Error("u" + k)
+		const n = st.push(k) + st.push(k + 1)
+		const a = st.pop(), b = st.pop()
+		return n + a * 3 + b
+	}
+	`, `use(k)`, `(() => { let r = 0; for (let i = 0; i < 400; i++) r += use(i); return r })()`)
 }

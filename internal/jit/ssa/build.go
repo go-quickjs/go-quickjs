@@ -6282,6 +6282,23 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		through(call, cont).Deferred = true
 		return
 	}
+	if fr.tailDeep {
+		// A call of several in tail position in an inlined frame: the
+		// call's block branches on the depth first (inlineWindowCall's
+		// OpTailShallow), to the first callee's check where the stack is
+		// shallow, else to the call made natively with the caller's frame
+		// left out, as for one callee's (above); the checks follow as
+		// below.
+		call.Kind = BlockIf
+		first := block(call.PC)
+		if b.dispatched == nil {
+			b.dispatched = map[*Block]*frame{}
+		}
+		b.dispatched[first] = fr.poly[0]
+		b.edge(call, first)
+		through(call, cont).Deferred = true
+		d = first
+	}
 	for i, x := range fr.poly {
 		x.callBlock, x.dispatch = call, d
 		last := i == len(fr.poly)-1
@@ -6876,7 +6893,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				fr.inlined = b.allocFrameMap()
 			}
 			fr.inlined[at] = child
-			if in := &q.Code[at]; in.Tail && in.Window && child.poly == nil && b.leavesOut(fr, in) && !b.inLoop(fr, at) && b.frameCallTail(fr, at) {
+			if in := &q.Code[at]; in.Tail && in.Window && (child.poly == nil || !child.through) && b.leavesOut(fr) && !b.inLoop(fr, at) && b.frameCallTail(fr, at) {
 				// A call in tail position: the callee inlined where the
 				// stack is shallow, where the interpreter makes the call as
 				// any call; deeper, where it gives fr up to the callee, the
@@ -6884,6 +6901,15 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				// left native code there, and the callee's code, judged to
 				// leave too often, lost its link: Web Tooling's typescript
 				// tool left 105,000 times a run so, all strict and deep.
+				// So too a call of several functions all inlined behind
+				// checks of the function (frame's poly), its checks past
+				// the depth's branch (planInlined): left out, Prefixes'
+				// normalize, this.decl(prop).normalize(prop) of several
+				// classes', inlined in autoprefixer's checker, left native
+				// code 13,800 times a run of every Web Tooling tool. Not
+				// one whose other functions the call makes natively past
+				// the checks (frame's through), whose call there would be
+				// taken for the deep path's.
 				child.tailDeep = true
 			}
 		}
@@ -7000,14 +7026,36 @@ func (b *builder) tailLeftOut(blk *Block, pc int) bool {
 	return fr != nil && fr.tailDeep
 }
 
+// framelessTail reports whether register code's call in tail position at
+// pc, in the frame being translated, is a push or a pop native code makes
+// itself (CallSite's Push, Pop) for each function the call is planned to
+// call: no frame, no script run, at any depth (fill's call in tail
+// position).
+func (b *builder) framelessTail(pc int) bool {
+	sites := b.callsAt(pc)
+	for _, s := range sites {
+		if s.Go != 0 || !s.Push && !s.Pop {
+			return false
+		}
+	}
+	return len(sites) != 0
+}
+
 // leavesOut reports whether fr, an inlined frame, may be left out of the
-// stack at its call in tail position in, where the stack is deep (frame's
-// tailDeep), as the interpreter gives up a call's frame there (the VM's
-// regTail): fr is a call's frame, not a construction's -- whose frame the
-// interpreter keeps -- inlined at its caller's register call of the same
-// form as in, a plain call's or a method's, so that the frame Go makes of
-// the callee's level, from its caller's instruction, is the call's own.
-func (b *builder) leavesOut(fr *frame, in *ir.Instruction) bool {
+// stack at a call in tail position it makes, where the stack is deep
+// (frame's tailDeep), as the interpreter gives up a call's frame there
+// (the VM's regTail): fr is a call's frame, not a construction's -- whose
+// frame the interpreter keeps -- inlined at its caller's register call, a
+// plain call's or a method's, whichever the call in tail position is: the
+// frame Go makes of the callee's level has the function and the receiver
+// the native call wrote to its window (the VM's jitRegConstructs), and of
+// the caller's instruction asks only whether it constructs. Asked to be
+// of the same form too, the call had left native code where the forms
+// differed, a method's body calling a function plainly in tail position:
+// in Web Tooling's typescript tool, isExpression inlined in bindWorker and
+// getNodePos in the parser's parseDecorators and parseDelimitedList, 9,300
+// times a run.
+func (b *builder) leavesOut(fr *frame) bool {
 	if fr == b.root || fr.parent == nil || fr.site.Construct || !fr.site.Window || fr.at < 0 || fr.at >= len(fr.parent.p.Code) {
 		return false
 	}
@@ -7018,7 +7066,7 @@ func (b *builder) leavesOut(fr *frame, in *ir.Instruction) bool {
 		return false
 	}
 	call := &fr.parent.p.Code[fr.at]
-	return call.Window && call.Op == ir.Host && call.When == in.When && !fr.site.Forward
+	return call.Window && call.Op == ir.Host && !fr.site.Forward
 }
 
 // frameCallTail is frameCall of fr's call in tail position at pc, a call of
@@ -7866,6 +7914,15 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		fr.object = gd.guard(OpObjectOf, Ptr, ir.HostExit, fn)
 		for _, x := range fr.poly {
 			b.windowCallee(blk, x, gd, state, a, fn)
+		}
+		if fr.tailDeep {
+			// In tail position: the checks where the stack is shallow,
+			// else the call made natively, the caller's frame left out
+			// (planInlined), the first check in a block of its own.
+			shallow := b.f.newValue(blk, OpTailShallow, Bool)
+			shallow.Index = b.cur.depth
+			blk.Control = shallow
+			return
 		}
 		blk.Control = b.calleeIs(blk, fr.object, &site)
 		return
@@ -12751,7 +12808,16 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// one in an inlined frame, or in code whose frame holds what
 			// it may not give up: registers a closure captures, the
 			// arguments it keeps.
-			if p := b.root.p; b.cur == b.root && p.TailOwn && (p.Captured == nil || p.Cells && (len(b.given) == 0 && !b.provisional || b.inlinedAt(blk, pc) == nil)) && !p.FrameArgs {
+			if b.framelessTail(pc) {
+				// A push or a pop native code makes itself, which runs no
+				// script and makes no frame: the frame it would give up is
+				// none any frame Go makes reads, so it is made as any call,
+				// at any depth, as an intrinsic's is above -- its checks'
+				// failure leaving at the call, where the interpreter makes
+				// it. An inlined pop_node's this.stack.pop() had left native
+				// code at each call deep in uglify-js's walk, 18,000 times a
+				// run.
+			} else if p := b.root.p; b.cur == b.root && p.TailOwn && (p.Captured == nil || p.Cells && (len(b.given) == 0 && !b.provisional || b.inlinedAt(blk, pc) == nil)) && !p.FrameArgs {
 				a := in.Left.Slot
 				args := f.refsOf(in.Extra + 3)[:0]
 				fn := b.read(a, blk)

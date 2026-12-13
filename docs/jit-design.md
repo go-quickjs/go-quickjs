@@ -4582,6 +4582,32 @@ tail calls still left below. Web Tooling's answers are the
 interpreter's in 20 processes with both tiers and 20 with the optimizing
 tier alone at each landing.
 
+#### Deep calls in tail position: inlined frames' and built-ins'
+
+Item 1 on `d59451634`. In a run of each Web Tooling tool (`-jit`, one
+process a tool, counted at Go's host exit), the exits at calls in tail
+position deep in the stack -- every one strict, nearly all in native
+callees' levels -- were 38,000 to 95,000 a tool; Are We Fast Yet,
+Octane and the V8 suite have none (Octane one).
+
+- *Inlined frames' calls in tail position left out more often* (`ssa`'s
+  `planInlined`, `leavesOut`, `framelessTail`): a call of several
+  functions inlined behind checks branches on the depth before its
+  checks, deep made natively with the frame left out; a frame inlined at
+  a call of the other form than its own call in tail position is left
+  out too; a push or a pop native code makes itself is made at any
+  depth. Inlined frames' exits 18,161 to 5,417 in most tools, typescript
+  35,533 to 8,757, uglify-js 37,808 to 7,071: autoprefixer's
+  `normalize` in its checker (13,800 in every tool), typescript's
+  `isExpression` and `getNodePos` inlined at method calls (9,300) and
+  uglify-js's `pop_node` (17,900). No inlining is refused: the callee
+  stays inlined where the stack is shallow. Without the same form asked
+  of the frame's call, before `d59451634`, typescript's answers were
+  wrong in 8 of 12 runs: a lazy exit at the run's own level read the
+  callee's call state, which the form had made rarer, not impossible;
+  with that fixed they are the interpreter's in 20 processes with both
+  tiers and 20 with the optimizing tier alone.
+
 #### A comparison that runs script from optimized code
 
 What V8 does: TurboFan compiles `<` whose feedback is any as a call of

@@ -5589,9 +5589,17 @@ callee runs inlined; deeper, where the interpreter gives the frame up to
 the callee, the root's frame jumps to the callee's code where it has
 some (its native call sites, which the call's plan does not take, being
 inlined: `OpTailSelf`'s `Calls`), and an inlined frame of a call's, not
-a construction's, inlined at a call of the same form, a plain call's or a
-method's, makes the call natively with itself left out (`frameCallTail`,
-`InlineCache`'s `CallState`, `Value.LeftOut`): the call is described by
+a construction's, inlined at a plain call or a method's -- whichever the
+call in tail position is: the frame Go makes of the callee's level has
+the function and the receiver the native call wrote to its window, and
+asks of the frame's own call only whether it constructs -- makes the call
+natively with itself left out (`frameCallTail`,
+`InlineCache`'s `CallState`, `Value.LeftOut`). A call of several
+functions all inlined behind checks of the function (the builder's
+`poly`) branches on the depth before the checks, the call made natively
+with the frame left out past it (`planInlined`); one whose other
+functions the call makes natively past the checks (its `through`) is not
+left out, that call being the shallow path's. The call is described by
 the state at the frame's own call -- its caller waiting for the frame's
 answer, which is the callee's -- and its callee's level takes the
 depth the frame's would have (`mir`'s `callSkip`), so that the frames
@@ -5639,7 +5647,18 @@ Deep calls in tail position in inlined frames had
 left native code at every call, their callees then judged to leave too
 often: in three runs of Web Tooling's tools, the exits at calls in tail
 position went from 545,000 to 201,000 in acorn's and from 315,000 to
-212,000 in typescript's. An inlined accessor's window is its function, from a
+212,000 in typescript's. Asked to be of the call's own form and of one
+function, they had still left native code 18,000 to 38,000 times a run of
+each tool: autoprefixer's Prefixes normalize, a call of several classes'
+normalize inlined in its checker, 13,800 times in every tool, and
+typescript's isExpression and getNodePos, inlined at method calls and
+calling functions plainly, 9,300. A push or a pop native code makes
+itself (`ssa.CallSite`'s `Push`, `Pop`) in tail position is made as any
+call at any depth, in any frame (the builder's `framelessTail`): it runs
+no script and makes no frame, so the frame the interpreter gives up is
+none Go reads, and a failed check leaves at the call. uglify-js's
+`pop_node`, `this.stack.pop()` inlined, had left native code 18,000 times
+a run. An inlined accessor's window is its function, from a
 cell (`InlineSite`'s `FunctionCell`), the receiver and a setter's value, a
 getter's result the read's register. A construction's receiver is taken from
 the pool of the objects its code learned it makes, kept in a cell, in
