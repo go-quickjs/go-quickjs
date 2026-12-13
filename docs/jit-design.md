@@ -3884,6 +3884,45 @@ the bridge's own cost, below).
      3,264, typescript's `isExpression` in `bindWorker` 5,782 and
      `tryScan` in `speculationHelper` 2,559, babel's `_getIndent` in
      `word` 3,181.
+   - *A call no run has made, a deoptimization* (F4's third step, its
+     first half; internal/jit/README.md, "Which calls"): a call whose
+     site's cache, shared feedback and learning hold nothing is
+     compiled in the function's own frame as a deoptimization
+     (`ssa.CallSite`'s `Unfed`), V8's soft deoptimization at a call of
+     insufficient feedback, not a call of Go that learned the target and
+     had the code compiled again; a site whose function the collector
+     took since ran all the same (`regSeenDied`). Constructions are not
+     among them: the interpreter fills `new_w`'s cache only for a base
+     constructor of its own register code and a derived one, so a
+     construction of a built-in that ran looks unfed (every function
+     with `new Array(n)` deoptimized once, Array's pools were never
+     learned). Counted (`-jitreport`, every suite, against the step
+     before, with a control of the base against itself): 2 to 14 such
+     deoptimizations a Web Tooling tool, one each in Are We Fast Yet's
+     DeltaBlue and CD, compiles by reason within a few; the functions a
+     native caller's call of Go there had compiled as its callee are
+     compiled on their own budget or inlined (postcss's `decl`, inlined
+     in `stringify` and `body`).
+   - *A frame a run begun at the start left, judged as that run at its
+     loop* (`jitState`'s `regLeftStart`; internal/jit/README.md, the
+     judgment of calls of Go): a frame left for the rest of its
+     invocation -- the code invalidated -- had been entered again at a
+     loop's check in a run judged as on-stack replacement's, whose
+     calls of Go are judged as they come; a loop a run begun at the
+     start kept native was so found slow at once after a deoptimization
+     in it. It is entered where its loops pay, as at any check, in a run
+     judged as the one that left it.
+   Measured (a Ryzen 9 9950X3D2, with the JIT, two placements, the layout
+   lock's pads regenerated, against the step before): the first step, Are
+   We Fast Yet -0.2%, Octane -0.7% (DeltaBlue +17% at 0.3 ms a run, its
+   `-jitreport` counts the same at both), the V8 suite +0.4%, the
+   micro-benchmarks 0.999 by the geomean, none 3% slower at every one of
+   four placements on a rerun of the eleven that were at two. Web
+   Tooling, the two steps, one label at a time, eight rounds: each tool's
+   one run in its process -2.0% (typescript -5.0%, terser -3.0%), the
+   steady runs level but for uglify-js, +4.4% at each of four placements,
+   whose compiles go another way from its first deoptimizations on ("Left
+   open" below).
    What is left of F4 and F5, measured at this point (Web Tooling, one
    run a tool, by the callee): calls in tail position deep in the stack
    in native callees' frames of functions native callers do not call
@@ -4274,10 +4313,49 @@ Parked, with why:
   allocation the engine owns, stage 10.
 - *A fast mode of the optimizing compiler:* not pursued; making the one
   compiler faster is the compile-speed work instead.
-- *A soft deoptimization at a site the interpreter never ran, and the
-  learned recompile and the callee compiles at a native caller's call of
-  Go gone* (item 1's F4, its third step): parked by the project's owner
-  at the landing of `fe206661b`, behind the handlers' entry below.
+- *The learned recompile and the callee compiles at a native caller's
+  call of Go gone* (item 1's F4, its third step's second half; the soft
+  deoptimization at a call no run has made landed, item 1). Tried twice,
+  counted with `-jitreport` over every suite against a control of the
+  base against itself, and stopped. Removing the recompile alone -- a
+  call of Go learning its target for the next compile, a host exit that
+  learns one deoptimizing -- left the loops whose call is a call of Go
+  learning (a built-in's callback, `forEach` and the typed arrays' 45
+  micro-benchmarks; a construction) calling Go until judged slow, and a
+  Gameboy function compiled before as a callee (gbemu-part2.js's line
+  3676) never compiled. Deoptimizing at a call of Go that learns too, as
+  at a host exit, kept the micro-benchmarks native but not Gameboy (that
+  one never compiled, four functions invalid at the run's end, their call
+  deoptimizations 4 to 23), made `class_factory`'s construction, at the
+  top of its deoptimizations, 125,605 calls of Go, and Web Tooling's call
+  deoptimizations two to four times as many (typescript 80 to 138,
+  prepack 12 to 55). What it needs first: (a) the interpreter's note that
+  a construction it fills no cache for ran -- a built-in's, a class's
+  with fields -- on the construction's cold path, so that constructions
+  take the soft deoptimization and no construction site ends a generic
+  call of Go; (b) the callee compiles kept, or the refusal for host
+  operations alone made per kind first, a function its native callers
+  call through its link compiled as a callee on its own budget: many
+  functions only a learning call of Go had compiled are refused or never
+  compiled without them (the micro-benchmarks' prelude callee in all 485
+  tests); (c) a function whose code a learned target invalidated compiled
+  again sooner than a whole budget after, or not invalidated late in its
+  run: Gameboy's opcodes deoptimize late and wait out their budget in the
+  interpreter.
+- *uglify-js's steady runs 4.4% slower with the soft deoptimization at a
+  call no run has made* (item 1): its first deoptimizations come at the
+  calls of `check` and another function rather than at the method reads
+  before them, so the interpreter's caches, the compiles after and their
+  order differ from there -- the same way in each of twelve processes a
+  side (`-jitheld` off). `AST_Node.print` then inlines `add_source_map`,
+  leaves once at its call of the generator and is compiled again, and
+  ends native rather than judged slow by its runs, leaving at the calls
+  in tail position its inlined `doit` makes (item 1's calls in tail
+  position deep in the stack that still leave): 64,200 such exits a run
+  against 59,500. What removes it
+  is native code's own call in tail position from an inlined callee, or
+  a run judgment that finds such a function slow whichever compile it
+  reached it in.
 
 #### Timed together at fe206661b
 
