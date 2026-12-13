@@ -6952,6 +6952,16 @@ func genericMask(site *ssa.CallSite) uint64 {
 	return m
 }
 
+// genericVia reports whether site, a call's first, is a generic call
+// through Function.prototype.call (ssa.CallSite's Generic and Via) of no
+// function of its own: G.call(x, ...) at a site that met more than one G,
+// register code's, G found by the call's receiver -- the realm's call its
+// callee -- and called through its link (genericCheck), x its receiver,
+// the rest its arguments, as a site of one G (Via) writes its window.
+func genericVia(site *ssa.CallSite) bool {
+	return site.Via != 0 && site.Generic && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && site.Window != 0 && site.Method && site.Argc >= 1
+}
+
 // windowCallees is, for register code's native call of sites (ssa.CallSite's
 // Window) that leaves its function out of its callee's window, the
 // function object each site's checks find, 0 for one checked by its code
@@ -7029,7 +7039,7 @@ func (c *core) shapeOf(v *ssa.Value) callShape {
 	if callee != nil && (callee.Shadow == nil && c.origin.At(callee) < 0 || site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, sh.calleeSlot-1))) {
 		return sh
 	}
-	sh.gen = sh.generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	sh.gen = sh.generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && c.enc.ValueSize == 16 && c.enc.HintSlotSize == 32
 	sh.direct, sh.ops = len(sites) == 1 && !sh.gen && !site.ArrowThis && !site.FrameArgs && !site.Forward && (site.ThisSlot < 0 || site.Method || site.Pool != 0 || site.Super || site.PlainThis), sh.calleeSlot
 	if site.Method {

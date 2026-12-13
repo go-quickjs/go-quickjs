@@ -4647,9 +4647,9 @@ func (c *a64Compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int,
 	c.a.Tst(a64A, a64B, true)
 	if site.Method || site.Forward {
 		// As amd64's: a forwarding call's receiver is x of f.apply(x,
-		// arguments).
+		// arguments), and a call through call's x of G.call(x, ...).
 		recv := v.Args[0]
-		if site.Forward {
+		if site.Forward || site.Via != 0 {
 			recv = v.Args[2]
 		}
 		object := c.a.NewLabel()
@@ -5789,7 +5789,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	checked := c.a.NewLabel()
 	// As amd64's: past its sites, any other function (genericCheck), from
 	// the root's frame or an inlined one's.
-	gen := generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	gen := generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
@@ -5957,8 +5957,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	if gen {
 		// As amd64's: a function none of them is, called through its link,
-		// or by Go from native code.
+		// or by Go from native code; G.call(x, ...)'s G found by the
+		// call's receiver.
 		miss := c.a.NewLabel()
+		if genericVia(site) {
+			c.genericViaCallee(v, site, miss)
+		}
 		if site.Table != 0 {
 			c.tableCheck(v, site, genTargets, checked, miss)
 		} else {
@@ -6581,11 +6585,11 @@ func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 			c.a.Load(top, a64CallLink, c.enc.LinkParams)
 			c.a.CmpImm(top, 2, true)
 			c.a.BCond(arm64.NE, copyArgs)
-			c.movImm(top, uint64(site.Argc)|abi.ArgcInPlace)
+			c.movImm(top, uint64(windowArgc(site))|abi.ArgcInPlace)
 			c.a.Store(calleeCtx, abi.OffArgc, top)
 			c.a.B(kept)
 			c.a.Bind(copyArgs)
-			c.windowArgsTo(site.Argc, locals, calleeCtx, top)
+			c.windowArgsTo(windowArgc(site), locals, calleeCtx, top)
 			c.a.Bind(kept)
 		}
 		c.a.Load(a64CallClosure, a64Ctx, abi.OffCallClosure)
@@ -7003,6 +7007,24 @@ func (c *a64Compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx arm64.Reg) 
 	}
 }
 
+// genericViaCallee is amd64's: the callee in C the realm's call, and G,
+// the call's receiver, a reference, left in C for genericCheck; anything
+// else goes to miss. It uses A and B.
+func (c *a64Compiler) genericViaCallee(v *ssa.Value, site *ssa.CallSite, miss arm64.Label) {
+	c.movImm(a64B, uint64(site.Via))
+	c.a.Cmp(a64C, a64B, true)
+	c.a.BCond(arm64.NE, miss)
+	recv := v.Args[0]
+	if recv.Shadow == nil && c.origin.At(recv) < 0 {
+		c.a.B(miss)
+		return
+	}
+	c.movImm(a64B, c.enc.Object)
+	c.a.Cmp(c.gpr(recv, a64A), a64B, true)
+	c.a.BCond(arm64.NE, miss)
+	c.sourceRef(recv, a64GuardLabel(c, miss))
+}
+
 func (c *a64Compiler) viaGuards(t *ssa.CallSite, recv *ssa.Value, guard a64Guard) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		c.a.CmpImm(a64C, 0, true)
@@ -7300,7 +7322,7 @@ func (c *a64Compiler) windowArgsTo(argc int, locals, ctx, a arm64.Reg) {
 func (c *a64Compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b, u arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	loop, filled := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(a64A, uint64(2+site.Argc))
+	c.movImm(a64A, uint64(2+windowArgc(site)))
 	c.movImm(u, c.enc.Undefined)
 	c.a.Bind(loop)
 	c.a.Load(b, a64CallLink, c.enc.LinkParams)

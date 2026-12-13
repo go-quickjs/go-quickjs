@@ -1207,11 +1207,21 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		if sites[0].Via != 0 && !wide && (len(sites) > 1 || generic || l != nil && slices.Contains(l.genericCalls, int32(rpc)) || fb.flags&(jitFeedGeneric|jitFeedMega) != 0) {
 			// A call through Function.prototype.call (ssa.CallSite's Via)
 			// that has met more than one function, or a function native
-			// callers never call: native code calls such a site of its one
-			// function alone, and left native code at every call of any
-			// other (mir's call). Go makes it from native code instead (the
-			// call of Go below), the run going on natively after it.
+			// callers never call: any function of the caller's environment
+			// and realm with code native callers may call, through its link,
+			// x its receiver (mir's genericCheck of the call's receiver), as
+			// V8's code calls through its Call builtin a G its feedback has
+			// not settled on; any other the call of Go. Made by Go at every
+			// call, it had been the commonest call of Go of Web Tooling's
+			// parsers: acorn's 155,000 a run, lebab's 229,000.
 			sites = nil
+			if realm := q.src.realm(); realm.callFn != nil && argc >= 1 && q.cl != nil && !q.rc.Typed {
+				k := q.src.keep()
+				k.holders = append(k.holders, realm.callFn)
+				return q.singleCallSite(ssa.CallSite{Generic: true, GenericMet: true, Via: uintptr(unsafe.Pointer(realm.callFn)),
+					GenericEnv: uintptr(unsafe.Pointer(q.cl.env)), GenericRealm: uintptr(unsafe.Pointer(q.cl.realm)),
+					Argc: argc, Method: true, ThisSlot: -1, Window: q.window(pc)})
+			}
 		}
 		if len(sites) != 0 {
 			if w.Op() != bytecode.RNewW {

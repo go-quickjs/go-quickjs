@@ -3088,7 +3088,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// (genericCheck), from the root's frame or an inlined one's, its
 	// callee's the next context (nextCtx). A forwarding
 	// call's too, register code's (genWindowForward).
-	gen := generic && leftOut == nil && site.Generic && site.Via == 0 && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	gen := generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
@@ -3294,6 +3294,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// learns there what to call natively, and a call Go made in its
 		// place had AWFY's List run a tenth slower.
 		miss := c.a.NewLabel()
+		if genericVia(site) {
+			// G.call(x, ...): the callee the realm's call, G the call's
+			// receiver, which the generic check finds through its link.
+			c.genericViaCallee(v, site, miss)
+		}
 		if site.Table != 0 {
 			c.tableCheck(v, site, genTargets, checked, miss)
 		} else {
@@ -3978,10 +3983,10 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 			c.a.Load(top, callLink, c.enc.LinkParams)
 			c.a.OpImm(amd64.Cmp, top, 2, true)
 			c.a.Jcc(amd64.CondNE, copyArgs)
-			c.storeImm(calleeCtx, abi.OffArgc, uint64(site.Argc)|abi.ArgcInPlace, top)
+			c.storeImm(calleeCtx, abi.OffArgc, uint64(windowArgc(site))|abi.ArgcInPlace, top)
 			c.a.Jmp(kept)
 			c.a.Bind(copyArgs)
-			c.windowArgsTo(site.Argc, locals, calleeCtx, top)
+			c.windowArgsTo(windowArgc(site), locals, calleeCtx, top)
 			c.a.Bind(kept)
 		}
 		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
@@ -9443,9 +9448,10 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 	c.a.OpImm(amd64.And, scratchA, abi.LinkCoerce, true)
 	if site.Method || site.Forward {
 		// A method call's receiver, or a forwarding call's, x of
-		// f.apply(x, arguments): an object needs no coercing.
+		// f.apply(x, arguments), or x of G.call(x, ...): an object needs
+		// no coercing.
 		recv := v.Args[0]
-		if site.Forward {
+		if site.Forward || site.Via != 0 {
 			recv = v.Args[2]
 		}
 		object := c.a.NewLabel()
@@ -9476,6 +9482,25 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 	}
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelCallTarget), int32(target))
 	c.a.Jmp(checked)
+}
+
+// genericViaCallee is the start of a generic call through
+// Function.prototype.call's checks (genericVia), the callee in scratchC:
+// the realm's call, and its receiver, G, a reference, which it leaves in
+// scratchC for genericCheck to find G's link from. Anything else goes to
+// miss, where Go makes the call. It uses scratchA.
+func (c *compiler) genericViaCallee(v *ssa.Value, site *ssa.CallSite, miss amd64.Label) {
+	c.cmpWord(scratchC, uint64(site.Via))
+	c.a.Jcc(amd64.CondNE, miss)
+	recv := v.Args[0]
+	if recv.Shadow == nil && c.origin.At(recv) < 0 {
+		// A primitive, never a function.
+		c.a.Jmp(miss)
+		return
+	}
+	c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+	c.a.Jcc(amd64.CondNE, miss)
+	c.sourceRef(recv, guardLabel(c, miss))
 }
 
 // tableCheck is genericCheck of typed code's call through a function
@@ -10588,7 +10613,7 @@ func (c *compiler) windowArgsTo(argc int, locals, ctx, a amd64.Reg) {
 func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	loop, filled := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchA, uint64(2+site.Argc))
+	c.movImm(scratchA, uint64(2+windowArgc(site)))
 	c.a.Bind(loop)
 	c.a.Load(b, callLink, c.enc.LinkParams)
 	c.a.Op(amd64.Cmp, scratchA, b, true)

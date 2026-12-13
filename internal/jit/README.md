@@ -4864,8 +4864,17 @@ function -- past the functions it calls natively is generic so too
 inlined no more: Go calls such a function from native code, as V8's code
 makes a call whose feedback met a built-in through its generic Call
 builtin. Learned at no exit, `x.toString()` of objects and numbers left at
-every number's call. A construction
-(`new_w`) of a base constructor that does not read `new.target` -- a plain
+every number's call. A call through Function.prototype.call,
+`G.call(x, ...)`, that has met more than one `G`, or a function native
+callers never call, is generic so too (`mir`'s `genericVia`): its callee
+checked to be the realm's `call`, `G` its receiver found through its link
+by the generic check (`genericViaCallee`, `genericCheck`), its window
+written as a call of one `G` writes it -- `G`, `x` its receiver, the rest
+its arguments -- and a `G` that coerces its receiver given an object
+alone, Go making the call of a primitive, undefined or null, which it
+coerces as Function.prototype.call does. Such a site had been a call of
+Go at every call: Web Tooling's acorn made 155,000 a run, lebab 229,000.
+A construction (`new_w`) of a base constructor that does not read `new.target` -- a plain
 function, or a class's constructor with no field to initialize -- is made so
 too, with the constructions its code learned: its receiver taken from a pool
 of objects made as `regConstruct` makes one (`jitNewPool`, `ssa.CallSite`'s
