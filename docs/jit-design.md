@@ -4342,6 +4342,72 @@ Left open, in order:
   `array_reduce_upvalue` and `bigint64_divmod` 5% to 8% slower at both
   of two placements at this landing's tip.
 
+#### Timed together at 3f4a90871
+
+What landed together, on `1b781302f`: item 1's cheaper calls of Go from
+optimized code -- a leaf's call that meets another built-in made by Go,
+a built-in's call of Go from a native callee that puts its level off
+rather than making the frames, and a call of a function through a
+routine of its own, which calls a built-in with a native body at the
+run's own level directly.
+
+Timed on a Ryzen 5 3600 against `1b781302f` (placements, four a side,
+both labels at once on a level 3 cache each; the plain builds' code is
+the same at both, so their column is a control):
+
+| | plain | with the JIT |
+|---|---:|---:|
+| micro-benchmarks, 485, geomean | 1.001 | 0.999 |
+| the V8 suite | +0.4% | +0.6% (Splay -5.9%) |
+| Octane | +0.0% | +0.2% (PdfJS -6.8%) |
+| Are We Fast Yet | +0.0% | -0.7% (Queens -5.0%, Storage -3.8%) |
+| ssr | +0.5% | +0.0% |
+| Web Tooling, one label at a time, steady runs | | -3.4% |
+
+No micro-benchmark 3% or more slower at every placement after reruns:
+`array_new_fill_down` with the JIT (+6.7% at all four in one run, +5.6%
+at three and -2.6% at none in two more) compiles to the same code at
+both builds, and `array_slice_fractional` moved 14.6% in the plain
+column, whose code is the same. The V8 suite's runs overlap (62.3 to
+63.0 a side). Web Tooling's steady runs, ten tools rerun with each
+process's first run apart: prepack 12.2%, chai 9.0%, lebab 4.4% and
+jshint 3.6% faster at every placement, acorn 1.5% slower, the rest
+within 1%; each tool's one run in the suite's process is bimodal at both
+builds alike, some processes 1.3 to 1.7 times slower, so the suite's
+one-run total (-2.9%) moves with which placements drew a slow process.
+
+Per call, beyond its loop's own work (a Threadripper PRO 9985WX, ns,
+before to after; the interpreter's and the baseline tier's beside):
+`String.prototype.slice` 52-57 to 46 (29, 21), `Object.keys` 77-90 to 72
+(57, 46), `Array.prototype.slice` 77-87 to 67-72 (54, 38), `JSON.parse`
+104-112 to 88 (72, 60). The run judgment's charge for a framed call of
+Go stays 20: at 11, loops of about ten instructions a call stayed in
+optimized code at 1.4 to 1.6 times the baseline tier's time.
+
+What `-jitreport` counted (`jitdiff`, every suite, `-jitheld`, against
+a control of the base against itself): the levels found fall in every
+suite -- Are We Fast Yet's Queens 37,120 to 0, Json 17,066 to 1,096,
+Havlak 5,383 to 325; Octane's PdfJS 3,300 to 1,511; each
+micro-benchmark 927 to 6, its driver's own calls. Its flags are
+uglify-js's compile-order kinds and prepack's, both in the control,
+and one function of prepack's judged slow at both builds whose state at
+the report differs, its learned compile sooner now that its callers no
+longer exit 25,000 times a run. The optimizing tier's compiles
+(`-jitcompile 10`) are level: Gameboy +1.9%, the rest within 0.5%, no
+phase a tenth slower. Web Tooling's answers are the interpreter's in 20
+processes with both tiers and 20 with the optimizing tier alone.
+
+Left open from this step, besides the handlers' entry above:
+
+- `jitIn` weighs the level before it finds a built-in callee it then
+  refuses, about 3 ns of each such call;
+- the site's questions asked again at every call, about 2 ns a per-site
+  answer in the call's description would save;
+- the operands copied to the VM's stack and cleared for each call;
+- source-map's `doQuickSort`, whose inlined comparator's `sub` of
+  non-numbers leaves native code at every call in some runs, at the base
+  too.
+
 #### A comparison that runs script from optimized code
 
 What V8 does: TurboFan compiles `<` whose feedback is any as a call of
