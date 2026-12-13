@@ -208,8 +208,20 @@ takes it up, and is not to be taken up apart from it.
   Windows does not make the crossings dearer: on a Ryzen 9 9950X3D2
   under Windows the row takes 64.2 ns against QuickJS's 54.3 (1.18
   times), a throw from the `with` callee 39 ns against 7, as on Linux.
-  The Ryzen 5 3600's 2.29 is that machine's; which part of the path a
-  Zen 2 runs slower is not measured.
+  The Ryzen 5 3600's 2.29 is the instructions' (AMDuProfPcm on one
+  core, 2026-12-12): an operation retires 1,473 instructions against
+  QuickJS's 724, 2.03 times, in 628 cycles against 261. Zen 2 runs them
+  at 2.35 instructions a cycle, against QuickJS's 2.77, with three
+  quarters of their operations from the decoder (938 against 322 from
+  the op cache, where QuickJS has 295 against 378): the path through Go
+  and native code is larger than the op cache holds. It also mispredicts
+  about 1.4 indirect branches an operation, the crossings' jumps, where
+  QuickJS mispredicts none; return mispredicts and store forwarding are
+  not it (0.02 and a few an operation). The Ryzen 9 9950X3D2's 64 ns
+  would be the same instructions at about 4 a cycle (not yet counted
+  there). What closes the gap on every
+  machine is fewer instructions: the crossings' Go functions
+  (`nativeEndFrame`, `nativeThrow`, the handler search).
 - **Web Tooling's jshint** took 4.79 times QuickJS's time in the
   interpreter, 2,593 ms against 541 (benchmarks.md, at `9baa6190`): two
   fifths of it was `Array.prototype.shift` of long arrays, which walked
