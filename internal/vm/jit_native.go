@@ -2978,6 +2978,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			}
 		} else {
 			s.noteRegHost(c, exitPC)
+			r.jitRegViaLinkAt(c, wb, exitPC)
 			if r.jitLatticeWiden(f.cl, c, wb, exitPC) {
 				// An operator whose operands met what the code was not
 				// compiled for -- nothing, at a site left to Go for it
@@ -4378,6 +4379,12 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		r.jitShareContexts(idx, f)
 	}
 	s.calleeAsked = 0
+	if err == nil && r.jitRegViaCall(op, callee, this) {
+		// G.call(x, ...): G given its link, by which a generic call through
+		// call finds its code (mir's genericVia), where no call of G itself
+		// may have given it one.
+		s.regLinkIfCached(this.Object().fn().closure)
+	}
 	if err == nil && r.stopped == nil && jitRegCallUnsettled(run.e, rpc, op) {
 		// What the call called, which the code may call natively once
 		// compiled again (jitRegCallSeen), or make a loop of its own
@@ -4797,6 +4804,29 @@ func (r *Runtime) jitRegViaCall(op bytecode.ROp, callee, this Value) bool {
 	}
 	fd := this.Object().fn()
 	return fd != nil && fd.closure != nil && fd.native == nil
+}
+
+// jitRegViaLinkAt gives G its link at a host exit at G.call(x, ...), the
+// call at register pc rpc of c's code whose window is at wb, as a call of
+// Go through call does (jitRegViaCall): a generic call through call finds
+// G's code by its link's hint (mir's genericVia), and a G called only so
+// had none -- every such call of it in tail position deep in the stack had
+// left native code.
+func (r *Runtime) jitRegViaLinkAt(c *regCode, wb, rpc int) {
+	if r.callFn == nil || rpc < 0 || rpc >= len(c.rc.Code) {
+		return
+	}
+	w := regAt(c.code, rpc)
+	if op := w.Op(); op != bytecode.RCallMW && op != bytecode.RCallMWT {
+		return
+	}
+	at := wb + int(w.A())
+	if at < 0 || at+1 >= len(r.stack) {
+		return
+	}
+	if callee, this := r.stack[at], r.stack[at+1]; r.jitRegViaCall(bytecode.RCallMW, callee, this) {
+		r.jitState().regLinkIfCached(this.Object().fn().closure)
+	}
 }
 
 // jitRegCallUnsettled reports whether the learning of a call of Go
@@ -6180,7 +6210,8 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 		e.life.notNative || s.regPendingJobs[e.key] != nil || e.life.reopt && r.jitRegLearnedDue(cl, e) {
 		return false
 	}
-	if l := s.regLinkFor(e); l == nil || l.body == 0 || l.body != e.code.TailEntry() || !r.jitRegContextFree() || !r.jitRegLevelsFit(idx, e) {
+	l := s.regLinkFor(e)
+	if l == nil || l.body == 0 || l.body != e.code.TailEntry() || !r.jitRegContextFree() || !r.jitRegLevelsFit(idx, e) {
 		return false
 	}
 	// The work to the call, its code's, as at an exit there: no stretch of
@@ -6231,6 +6262,10 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 		}
 	}
 	r.jitViewOwnAt(idx, wb, si)
+	// The callee's closure and link, which a generic jump made past its
+	// checks goes on with (mir's genericWindowTailJump), as they found them:
+	// integers, as the checks write them.
+	ctx.CallClosure, ctx.CallLink = uintptr(unsafe.Pointer(cl)), uintptr(unsafe.Pointer(l))
 	s.tailsGiven++
 	return true
 }

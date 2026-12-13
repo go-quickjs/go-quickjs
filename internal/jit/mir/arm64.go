@@ -11070,7 +11070,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 			// had made the call at a host exit at every such call, the call
 			// never compiled again for it -- as a deep call in tail
 			// position is one the caller's next compile does not learn.
-			if t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && t.Via == 0 && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
+			if t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && (t.Via == 0 || genericVia(t)) && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
 				gen = t
 				break
 			}
@@ -11124,8 +11124,8 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard) {
 		}
 		c.a.Bind(next)
 	}
-	if gen != nil {
-		c.genericWindowTailJump(gen, len(args), fnDirect, thisUndef, stub)
+	if gen != nil && (gen.Via == 0 || len(args) >= 2 && !thisUndef) {
+		c.genericWindowTailJump(v, gen, len(args), fnDirect, thisUndef, stub)
 	}
 	c.a.B(stub)
 }
@@ -11250,9 +11250,42 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 	// As amd64's: the window's function, where fn, the callee.
 	writeFn := !via && fn && t.Params > 0 && t.LocalCount > 0
 	rest := c.a.NewLabel()
-	if via {
-		// As amd64's: a call through Function.prototype.call in tail position
-		// only in a native callee's frame (bit 0 clear).
+	if via && c.enc.CallGo != 0 {
+		// As amd64's: in a frame Go entered, Go gives it to f first, the
+		// operands staged one down for it and back after.
+		coldRoot := c.a.NewLabel()
+		c.a.ShiftImm(arm64.Lsl, a64B, a64A, 63, true)
+		c.a.Cbnz(a64B, coldRoot, true)
+		c.a.MovRR(a64Depth, a64A)
+		st, _ := c.goState(ssa.TailToOp(n < 3, v.State.PC), 0, v, nil)
+		st.Depth = uint32(max(0, n-3))
+		stub := c.stubLabel(v.State, exitKind(v.Aux))
+		savedBudget := c.budget
+		c.cold = append(c.cold, func() {
+			prevBudget := c.budget
+			c.budget = savedBudget
+			c.a.Bind(coldRoot)
+			c.a.Store(a64Ctx, abi.OffSpillTemp, a64A)
+			c.goArgsShift(n, -1)
+			c.goCalling(st, &stub)
+			marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+			c.movImm(a64B, c.enc.WriteBarrier)
+			c.a.LoadU8(a64B, a64B, 0)
+			c.a.Cbnz(a64B, marked, false)
+			c.a.Bind(shaded)
+			c.cold = append(c.cold, func() {
+				c.a.Bind(marked)
+				c.tailShade(n-1, false, func(int) bool { return false })
+				c.a.B(shaded)
+			})
+			c.goArgsShift(n, 1)
+			c.a.Load(a64Depth, a64Ctx, abi.OffSpillTemp)
+			c.a.B(rest)
+			c.budget = prevBudget
+		})
+	} else if via {
+		// As amd64's: code that calls no Go, only in a native callee's
+		// frame (bit 0 clear).
 		c.a.ShiftImm(arm64.Lsl, a64B, a64A, 63, true)
 		c.a.CmpImm(a64B, 0, true)
 		guard.jump(arm64.NE)
@@ -11390,12 +11423,60 @@ func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, t
 
 // genericWindowTailJump is amd64's: a generic register callee's tail jump in
 // place from a native callee's frame, looking up its link via the hint table.
-func (c *a64Compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this bool, stub arm64.Label) {
+// goArgsShift is amd64's: the first n operands staged in GoArgs one down
+// (by -1) or back up (by 1). It uses A.
+func (c *a64Compiler) goArgsShift(n, by int) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	move := func(i int) {
+		from, to := abi.OffGoArgs+int32(i)*size, abi.OffGoArgs+int32(i+by)*size
+		c.a.Load(a64A, a64Ctx, from+c.enc.NumOffset)
+		c.a.Store(a64Ctx, to+c.enc.NumOffset, a64A)
+		c.a.Load(a64A, a64Ctx, from+c.enc.RefOffset)
+		c.a.Store(a64Ctx, to+c.enc.RefOffset, a64A)
+	}
+	if by < 0 {
+		for i := 1; i < n; i++ {
+			move(i)
+		}
+		return
+	}
+	for i := n - 2; i >= 0; i-- {
+		move(i)
+	}
+}
+
+func (c *a64Compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, fn, this bool, stub arm64.Label) {
 	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
+	if g.Via != 0 {
+		// As amd64's: G.call(x, ...)'s G the callee, the operands staged
+		// one on, the context's CallCallee G's while the jump is made.
+		c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.movImm(a64D, uint64(g.Via))
+		c.a.Cmp(a64C, a64D, true)
+		c.a.BCond(arm64.NE, stub)
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.movImm(a64D, c.enc.Object)
+		c.a.Cmp(a64A, a64D, true)
+		c.a.BCond(arm64.NE, stub)
+		c.goArgsShift(n, -1)
+		c.a.Load(a64C, a64Ctx, abi.OffGoArgs+c.enc.RefOffset)
+		c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), a64C)
+		fail, out, via := c.a.NewLabel(), stub, g.Via
+		c.cold = append(c.cold, func() {
+			c.a.Bind(fail)
+			c.movImm(a64A, uint64(via))
+			c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), a64A)
+			c.a.B(out)
+		})
+		stub = fail
+		n, fn, this = n-1, false, false
+	}
 	c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelDepth))
 	c.a.Store(a64Ctx, abi.OffSpillTemp, a64A)
-	c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
-	c.a.Cbnz(a64A, stub, true)
+	if c.enc.CallGo == 0 {
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+		c.a.Cbnz(a64A, stub, true)
+	}
 	c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
 	c.objectData(a64B, a64C, a64C, c.enc.FuncData, a64GuardLabel(c, stub))
 	c.a.Load(a64B, a64B, c.enc.FuncClosure)
@@ -11450,6 +11531,47 @@ func (c *a64Compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this boo
 	c.a.Load(a64D, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64A, a64D, true)
 	c.a.BCond(arm64.HI, stub)
+	if fn {
+		// As amd64's: the callee read back from the operands below.
+		c.movImm(a64A, c.enc.Object)
+		c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.NumOffset, a64A)
+		c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, a64A)
+	}
+	commit := c.a.NewLabel()
+	if c.enc.CallGo != 0 {
+		// As amd64's: in a frame Go entered, Go gives it to the callee
+		// first (ssa.GoTailTo), out of line, or the call leaves at stub.
+		coldRoot := c.a.NewLabel()
+		c.a.Load(a64A, a64Ctx, abi.OffSpillTemp)
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
+		c.a.Cbnz(a64A, coldRoot, true)
+		st, _ := c.goState(ssa.TailToOp(this || n < 2, v.State.PC), 0, v, nil)
+		st.Depth = uint32(max(0, n-2))
+		savedBudget := c.budget
+		c.cold = append(c.cold, func() {
+			prevBudget := c.budget
+			c.budget = savedBudget
+			c.a.Bind(coldRoot)
+			c.goCalling(st, &stub)
+			marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+			c.movImm(a64B, c.enc.WriteBarrier)
+			c.a.LoadU8(a64B, a64B, 0)
+			c.a.Cbnz(a64B, marked, false)
+			c.a.Bind(shaded)
+			c.cold = append(c.cold, func() {
+				c.a.Bind(marked)
+				c.tailShade(n, false, func(i int) bool { return i == 1 && this })
+				c.a.B(shaded)
+			})
+			// The callee's closure and link, as Go found them.
+			c.a.Load(a64B, a64Ctx, abi.OffCallClosure)
+			c.a.Load(a64C, a64Ctx, abi.OffCallLink)
+			c.a.B(commit)
+			c.budget = prevBudget
+		})
+	}
+	c.a.Bind(commit)
 	// Point of no return: commit closure, link, tail flags, args, and window registers.
 	c.a.Store(a64Ctx, abi.OffCallClosure, a64B)
 	c.a.Store(a64Ctx, abi.OffCallLink, a64C)
@@ -11488,7 +11610,7 @@ func (c *a64Compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this boo
 	if fn {
 		c.movImm(a64A, c.enc.Object)
 		c.a.Store(a64Locals, c.enc.NumOffset, a64A)
-		c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.RefOffset)
 		c.a.Store(a64Locals, c.enc.RefOffset, a64A)
 	} else {
 		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)

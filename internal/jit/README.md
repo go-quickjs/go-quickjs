@@ -343,7 +343,12 @@ past its function and receiver: left to the interpreter, a React render's
 code at its every call, 4,492 times a render. A call there through
 `Function.prototype.call` of a function the site learned (`ssa.CallSite`'s
 `Via`) jumps to that function's code too, its window one register on --
-`f.call(x, ...)`'s function given up, `x` its receiver -- and a call of
+`f.call(x, ...)`'s function given up, `x` its receiver -- as does one at a
+site that met several (`genericVia`), through `f`'s link, the operands
+staged one down so that `f` is the call's function and `x` its receiver;
+`f` is given its link (its hint) at a call of Go through `call` and at a
+host exit at one (the VM's `jitRegViaLinkAt`), which no call of `f`
+itself may have given it -- and a call of
 any other function, past those the site learned, generic or not, or at a
 site that learned none (its call of Go's site, which the feedback gives
 the caller's environment and realm, `ssa.CallSite`'s `GenericEnv` and
@@ -351,7 +356,16 @@ the caller's environment and realm, `ssa.CallSite`'s `GenericEnv` and
 it (`genericWindowTailJump`): the hint table's link, to its tail entry
 (`LinkBody`), where the link allows a generic call and no arrow's this, and
 Go's way otherwise -- as V8's code calls what its feedback has not seen
-through its `Call` builtin. Such a call had been a host exit at every
+through its `Call` builtin. In a frame Go entered, Go gives the frame to
+such a callee first, as below, and writes back to the context the closure
+and the link its checks found, which the jump goes on with
+(`CallClosure`, `CallLink`): left to Go there, a chain that one exit had
+sent into a frame Go entered left native code at each of its calls after.
+A call through `Function.prototype.call` in such a frame is given to its
+`f` the same way, its operands staged one down for Go's call and back up
+for the window's writes (`goArgsShift`). With the generic call through
+call (above), Web Tooling's espree left native code at 28,091 calls in
+tail position a run where it had at 40,890, acorn at 23,697 for 30,137. Such a call had been a host exit at every
 call, which a compile for what it learned did not end: Web Tooling's
 esprima made 98,000 a run, 600 now. A call there of a built-in native code answers itself
 -- an intrinsic, `charCodeAt`, `fromCharCode`, a substring's, a leaf's or a

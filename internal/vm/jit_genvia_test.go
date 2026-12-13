@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,5 +112,159 @@ func TestJITGenericCallThrough(t *testing.T) {
 	t.Logf("entries %d, calls of Go %v, host exits %v", st.Entries, st.GoCallOps, st.HostOps)
 	if d, most := st.GoCallOps["call_method_w->call"]-before, uint64(calls*2/5+calls/20); d > most {
 		t.Errorf("G.call(x, a): %d calls of Go over %d calls, want at most %d", d, calls, most)
+	}
+}
+
+// tailGiveRingSrc is TestJITTailGivesRunFrameGeneric's: eight functions
+// calling each other in tail position through one table, behind a
+// recursion of the interpreter's (a with statement's), as tailGiveSrc's --
+// two of them while the code learns its calls (wide), all eight after.
+const tailGiveRingSrc = `
+var wide = 2;
+function r0(n) { "use strict"; return n === 0 ? 0 : ring[(n * 5 + 0) % wide](n - 1) }
+function r1(n) { "use strict"; return n === 0 ? 1 : ring[(n * 5 + 1) % wide](n - 1) }
+function r2(n) { "use strict"; return n === 0 ? 2 : ring[(n * 5 + 2) % wide](n - 1) }
+function r3(n) { "use strict"; return n === 0 ? 3 : ring[(n * 5 + 3) % wide](n - 1) }
+function r4(n) { "use strict"; return n === 0 ? 4 : ring[(n * 5 + 4) % wide](n - 1) }
+function r5(n) { "use strict"; return n === 0 ? 5 : ring[(n * 5 + 5) % wide](n - 1) }
+function r6(n) { "use strict"; return n === 0 ? 6 : ring[(n * 5 + 6) % wide](n - 1) }
+function r7(n) { "use strict"; return n === 0 ? 7 : ring[(n * 5 + 7) % wide](n - 1) }
+var ring = [r0, r1, r2, r3, r4, r5, r6, r7];
+function deepG(d, n) { with ({}) { if (d === 0) return r0(n) } var v = deepG(d - 1, n); return v }
+function runG(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deepG(j & 2 ? 40 : 0, 1024 + (j & 1))) | 0; return s }
+function warmG() { for (var i = 0; i < 2000; i++) ring[i & 7](0); return 0 }
+`
+
+// tailGiveRingWant is runG(k) of tailGiveRingSrc with wide of w, worked
+// out as the script does.
+func tailGiveRingWant(k, w int) string {
+	ring := func(n int) int {
+		f := 0
+		for n != 0 {
+			f, n = (n*5+f)%w, n-1
+		}
+		return f
+	}
+	s := int32(0)
+	for j := range k {
+		s += int32(ring(1024 + j&1))
+	}
+	return strconv.Itoa(int(s))
+}
+
+// TestJITTailGivesRunFrameGeneric checks that a call in tail position past
+// tailCallDepth, in the frame Go entered the code with, of a function with
+// code past those its site learned gives the frame to that code natively
+// too (mir's genericWindowTailJump through jitRegTailTo), not only a
+// function the site learned (windowTailJump): the ring's functions, once
+// all eight are called, leave native code at no such call, though no exit
+// teaches the calls them (jitTestConfig's callUnlearned). Before, every
+// call past the two learned left for Go there, and the chain it sent into
+// a frame Go entered left at each call after.
+func TestJITTailGivesRunFrameGeneric(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	test := func(t *testing.T) {
+		rts := regNativeRuntimes(t, tailGiveRingSrc)
+		tailGiveHosts(t, rts, "runG", 8, 20, tailGiveRingWant(8, 2))
+		tailGiveHosts(t, rts, "warmG", 0, 4, "0")
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.callUnlearned = func() bool { return true }
+		})
+		for _, rt := range rts {
+			if _, err := rt.Run(compileForTest(t, "wide = 8")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := tailGiveRingWant(8, 8)
+		tailGiveHosts(t, rts, "runG", 8, 2, want)
+		exits, entries := tailGiveHosts(t, rts, "runG", 8, 10, want)
+		t.Logf("exits at calls in tail position %d, entries %d", exits, entries)
+		// 40 of the 80 recursions deep, each past tailCallDepth a call in
+		// tail position at every level. What still leaves -- 450 to 489 on
+		// amd64 and arm64, against 12,551 to 18,794 before -- is one in
+		// interruptCheckInterval, for Go to check the runtime's interrupt,
+		// and, by the runs' ends, where r0 or r1, learned while wide was 2
+		// and inlined in a ring function's code, leaves at its return.
+		if calls := 40 * (1024 - tailCallDepth); exits > uint64(calls/40) {
+			t.Errorf("10 runs of 8 recursions 1,024 deep left native code at %d calls in tail position, want at most %d of %d", exits, calls/40, calls)
+		}
+	}
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		regBothMarking(t, test)
+	})
+	t.Run("nonative", func(t *testing.T) {
+		t.Parallel()
+		nativeForTest(t, false)
+		regBothMarking(t, test)
+	})
+}
+
+// TestJITDeepTailCallThroughCall checks that G.call(x, ...) in tail position
+// deep in the stack, at a site that has met more than one G, of a G with
+// code takes the frame's place through G's link, x its receiver and the
+// rest its arguments (mir's genericWindowTailJump of a generic call through
+// call, genericVia), with the interpreter's answers -- x as this,
+// undefined past the arguments -- where Go had made every such call at a
+// host exit.
+func TestJITDeepTailCallThroughCall(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var b strings.Builder
+	b.WriteString(`"use strict";
+		var fs = [], wide = 2;
+	`)
+	for k := range 8 {
+		fmt.Fprintf(&b, "function g%d(n, a, c) { return n === 0 ? a * 10 + this.k + (c === undefined ? 1 : 2) : hop.call(this, n - 1, a + %d); }\nfs.push(g%d);\n", k, k+1, k)
+	}
+	b.WriteString(`
+		var self = { k: 5 };
+		function hop(n, a) { return fs[(n + a) % wide].call(this, n, a); }
+		function deep(d, n, a) { return d === 0 ? hop.call(self, n, a) : deep(d - 1, n, a) + 0; }
+		function drive(k, n) { var s = 0; for (var i = 0; i < k; i++) s += deep(40, n, i % 11); return s; }`)
+	var rounds []string
+	for range 8 {
+		rounds = append(rounds, `drive(30, 50)`)
+	}
+	r := jitAgreesForTest(t, b.String(), rounds...)
+	for range 4 {
+		if _, err := r.Run(compileForTest(t, `wide = 8; for (var i = 0; i < 8000; i++) fs[i % 8].call(self, 0, 1); wide = 2; drive(30, 50)`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.callUnlearned = func() bool { return true }
+	})
+	if _, err := r.Run(compileForTest(t, `wide = 8`)); err != nil {
+		t.Fatal(err)
+	}
+	want := newTestRuntime(t, Config{})
+	defer want.Close()
+	if _, err := want.Run(compileForTest(t, b.String()+"; wide = 8")); err != nil {
+		t.Fatal(err)
+	}
+	wv, err := want.Run(compileForTest(t, `drive(30, 50)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := r.RegNativeStats().HostOps
+	for range 4 {
+		v, err := r.Run(compileForTest(t, `drive(30, 50)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Number() != wv.Number() {
+			t.Fatalf("drive(30, 50) = %v, the interpreter's %v", v.Number(), wv.Number())
+		}
+	}
+	d := r.RegNativeStats().HostOps["tail_call_method_w"] - before["tail_call_method_w"]
+	t.Logf("tail_call_method_w: %d host exits", d)
+	if d > 40 {
+		t.Errorf("tail_call_method_w: %d host exits over some 6,000 deep calls through call, want few", d)
 	}
 }

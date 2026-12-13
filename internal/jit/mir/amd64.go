@@ -8638,7 +8638,9 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 			// had made the call at a host exit at every such call, the call
 			// never compiled again for it -- as a deep call in tail
 			// position is one the caller's next compile does not learn.
-			if t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && t.Via == 0 && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
+			// So is a generic call through Function.prototype.call
+			// (genericVia): G.call(x, ...) of any G with code.
+			if t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && (t.Via == 0 || genericVia(t)) && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
 				gen = t
 				break
 			}
@@ -8690,8 +8692,8 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 		}
 		c.a.Bind(next)
 	}
-	if gen != nil {
-		c.genericWindowTailJump(gen, len(args), fnDirect, thisUndef, stub)
+	if gen != nil && (gen.Via == 0 || len(args) >= 2 && !thisUndef) {
+		c.genericWindowTailJump(v, gen, len(args), fnDirect, thisUndef, stub)
 	}
 	c.a.Jmp(stub)
 }
@@ -8890,9 +8892,46 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	// checks keep in the level's header (CallCallee).
 	writeFn := !via && fn && t.Params > 0 && t.LocalCount > 0
 	rest := c.a.NewLabel()
-	if via {
-		// A call through Function.prototype.call in tail position: only in a
-		// native callee's frame (bit 0 clear); a Go-entered root falls back to Go.
+	if via && c.enc.CallGo != 0 {
+		// A call through Function.prototype.call in tail position: in a
+		// frame Go entered, Go gives it to f first as to any callee
+		// (ssa.GoTailTo), the operands staged one down for it -- f the
+		// window's function, x its receiver -- and back for the window's
+		// writes below. Left to Go there, a chain of such calls that one
+		// exit had sent into a frame Go entered left at each call after.
+		coldRoot := c.a.NewLabel()
+		c.a.TestImm(scratchA, 1, false)
+		c.a.Jcc(amd64.CondNE, coldRoot)
+		c.a.MovRR(regDepth, scratchA)
+		st, _ := c.goState(ssa.TailToOp(n < 3, v.State.PC), 0, v, nil)
+		st.Depth = uint32(max(0, n-3))
+		stub := c.stubLabel(v.State, exitKind(v.Aux))
+		savedBudget := c.budget
+		c.cold = append(c.cold, func() {
+			prevBudget := c.budget
+			c.budget = savedBudget
+			c.a.Bind(coldRoot)
+			c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
+			c.goArgsShift(n, -1)
+			c.goCalling(st, &stub)
+			marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+			c.movImm(scratchB, c.enc.WriteBarrier)
+			c.a.TestMem8(scratchB, 0, 0xFF)
+			c.a.Jcc(amd64.CondNE, marked)
+			c.a.Bind(shaded)
+			c.cold = append(c.cold, func() {
+				c.a.Bind(marked)
+				c.tailShade(n-1, false, func(int) bool { return false })
+				c.a.Jmp(shaded)
+			})
+			c.goArgsShift(n, 1)
+			c.a.Load(regDepth, regCtx, abi.OffSpillTemp)
+			c.a.Jmp(rest)
+			c.budget = prevBudget
+		})
+	} else if via {
+		// Code that calls no Go: only in a native callee's frame (bit 0
+		// clear); a Go-entered root falls back to Go.
 		c.a.TestImm(scratchA, 1, false)
 		guard.jump(amd64.CondNE)
 		c.a.MovRR(regDepth, scratchA)
@@ -9031,16 +9070,72 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	c.a.JmpMem(scratchA, c.enc.LinkBody)
 }
 
+// goArgsShift moves the first n operands staged in the context's GoArgs one
+// down (by -1: each to the one before, the first dropped) or back up (by 1,
+// the first left as it was), for a call through Function.prototype.call
+// whose operands Go reads as a call of its function's. It uses scratchA.
+func (c *compiler) goArgsShift(n, by int) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	move := func(i int) {
+		from, to := abi.OffGoArgs+int32(i)*size, abi.OffGoArgs+int32(i+by)*size
+		c.a.Load(scratchA, regCtx, from+c.enc.NumOffset)
+		c.a.Store(regCtx, to+c.enc.NumOffset, scratchA)
+		c.a.Load(scratchA, regCtx, from+c.enc.RefOffset)
+		c.a.Store(regCtx, to+c.enc.RefOffset, scratchA)
+	}
+	if by < 0 {
+		for i := 1; i < n; i++ {
+			move(i)
+		}
+		return
+	}
+	for i := n - 2; i >= 0; i-- {
+		move(i)
+	}
+}
+
 // genericWindowTailJump jumps to a generic register callee's TailEntry in place
-// from a native callee's frame at a deep call in tail position, looking up its
-// link via the hint table as genericCheck does. Falls back to stub if the
-// caller is a Go-entered root, the callee has no TailEntry, or its flags forbid
-// an in-place generic tail jump.
-func (c *compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this bool, stub amd64.Label) {
+// at v, a deep call in tail position, looking up its link via the hint table as
+// genericCheck does. Falls back to stub if the callee has no TailEntry or its
+// flags forbid an in-place generic tail jump. In a frame Go entered the code
+// with (its depth word's low bit set), Go gives the frame to the callee first,
+// as windowTailJump has it do (ssa.GoTailTo, the VM's jitRegTailTo), and
+// refuses where the interpreter would make the call, the call leaving at
+// stub: left to Go there, a chain of calls in tail position that one exit
+// had sent into a frame Go entered left native code at every call after.
+//
+// Of a generic call through Function.prototype.call (genericVia), the
+// callee checked to be the realm's call, G.call(x, ...)'s G, the call's
+// receiver, is the callee: the operands staged one on -- G the window's
+// function, x its receiver, the rest its arguments -- and the context's
+// CallCallee G's while the jump is made, the call's again where it leaves.
+func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, fn, this bool, stub amd64.Label) {
 	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
+	if g.Via != 0 {
+		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.cmpWord(scratchC, uint64(g.Via))
+		c.a.Jcc(amd64.CondNE, stub)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.cmpWord(scratchA, c.enc.Object)
+		c.a.Jcc(amd64.CondNE, stub)
+		c.goArgsShift(n, -1)
+		c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
+		c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), scratchC)
+		fail, out, via := c.a.NewLabel(), stub, g.Via
+		c.cold = append(c.cold, func() {
+			c.a.Bind(fail)
+			c.movImm(scratchA, uint64(via))
+			c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), scratchA)
+			c.a.Jmp(out)
+		})
+		stub = fail
+		n, fn, this = n-1, false, false
+	}
 	c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelDepth))
-	c.a.TestImm(scratchA, 1, false)
-	c.a.Jcc(amd64.CondNE, stub)
+	if c.enc.CallGo == 0 {
+		c.a.TestImm(scratchA, 1, false)
+		c.a.Jcc(amd64.CondNE, stub)
+	}
 	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
 	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
 	c.objectData(scratchB, scratchC, scratchC, c.enc.FuncData, guardLabel(c, stub))
@@ -9094,6 +9189,50 @@ func (c *compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this bool, 
 	c.a.AddMem(scratchA, scratchC, c.enc.LinkFrame)
 	c.a.CmpMem(scratchA, regCtx, abi.OffStackEnd, true)
 	c.a.Jcc(amd64.CondA, stub)
+	if fn {
+		// The callee, read back from the operands below: the header's
+		// CallCallee is the caller's code's, which Go relays for the
+		// callee where it gives it the frame.
+		c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
+		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+	}
+	commit := c.a.NewLabel()
+	if c.enc.CallGo != 0 {
+		coldRoot := c.a.NewLabel()
+		c.a.TestMem8(regCtx, abi.OffSpillTemp, 1)
+		c.a.Jcc(amd64.CondNE, coldRoot)
+		st, _ := c.goState(ssa.TailToOp(this || n < 2, v.State.PC), 0, v, nil)
+		// The arguments past the callee and the receiver, for the argument
+		// area jitRegTailTo makes room for (windowTailJump's).
+		st.Depth = uint32(max(0, n-2))
+		savedBudget := c.budget
+		c.cold = append(c.cold, func() {
+			prevBudget := c.budget
+			c.budget = savedBudget
+			c.a.Bind(coldRoot)
+			c.goCalling(st, &stub)
+			// The collector may have begun to mark while Go ran: the
+			// operands shaded as the frame is written with them.
+			marked, shaded := c.a.NewLabel(), c.a.NewLabel()
+			c.movImm(scratchB, c.enc.WriteBarrier)
+			c.a.TestMem8(scratchB, 0, 0xFF)
+			c.a.Jcc(amd64.CondNE, marked)
+			c.a.Bind(shaded)
+			c.cold = append(c.cold, func() {
+				c.a.Bind(marked)
+				c.tailShade(n, false, func(i int) bool { return i == 1 && this })
+				c.a.Jmp(shaded)
+			})
+			// The callee's closure and link, which Go found as the checks
+			// did (the VM's jitRegTailTo).
+			c.a.Load(scratchB, regCtx, abi.OffCallClosure)
+			c.a.Load(scratchC, regCtx, abi.OffCallLink)
+			c.a.Jmp(commit)
+			c.budget = prevBudget
+		})
+	}
+	c.a.Bind(commit)
 	// Point of no return: commit closure, link, tail flags, args, and window registers.
 	c.a.Store(regCtx, abi.OffCallClosure, scratchB)
 	c.a.Store(regCtx, abi.OffCallLink, scratchC)
@@ -9126,7 +9265,7 @@ func (c *compiler) genericWindowTailJump(g *ssa.CallSite, n int, fn, this bool, 
 	// Write locals[0] (callee) and locals[1] (this) before touching past callRegs.
 	if fn {
 		c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.RefOffset)
 		c.a.Store(regLocals, c.enc.RefOffset, scratchA)
 	} else {
 		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)

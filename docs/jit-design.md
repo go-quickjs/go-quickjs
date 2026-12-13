@@ -3787,6 +3787,41 @@ the bridge's own cost, below).
    level (5,283 ms against 5,288, the median of three runs); Octane
    -0.3% (before the given builds' exception); the call and tail micro
    rows 1.001, none 3% slower at every placement.
+   - *A call through call of a function its site did not settle on*
+     (F4.2's `F.call` half): `G.call(x, ...)` at a site that met more
+     than one `G` made through `G`'s link (`mir`'s `genericVia`), the
+     callee checked to be the realm's `call`, a sloppy `G` given an
+     object alone and Go's call otherwise, which coerces as `call`
+     does. Before, such a site was a call of Go at every call. Counted
+     (Web Tooling, one run): calls of Go through `call`, acorn 154,792
+     to 14,637, esprima 173,627 to 14,563, espree 133,636 to 10,646;
+     lebab's 258,186 and coffeescript's 175,175 to 158,760 and 100,670,
+     the rest sloppy receivers and `G`s with no code (linkIn's, next).
+   - *Deep calls in tail position through call, and in frames Go
+     entered* (F5(3), and the generic jump in a frame Go entered): the
+     generic jump of a `G.call(x, ...)` site, its operands staged one
+     down; in a frame Go entered, the generic jump and a call through
+     call of a learned `G` have Go give the frame to the callee first
+     (`ssa.GoTailTo`), where one exit had sent a chain into such a
+     frame, which left at each of its calls after; and a `G` called
+     only through `call` given its link at a call of Go and a host exit
+     there (`jitRegViaLinkAt`). Counted (Web Tooling, one run, with the
+     step before, -jitheld): exits to Go fewer in every tool but
+     babylon, espree's 47,016 to 34,263; babylon's 53,263 to 95,742,
+     new exits at `new_object_lit` (25,231) and at calls in tail
+     position (20,272) in and of `parseSubscripts`, compiled now at a
+     point where its object literal leaves at every run, its code then
+     left to Go -- a compile order -jitheld's held clocks give, not the
+     default run's, where babylon's exits are the base's. LinkIn's tail
+     form would make the tail calls of it natively; the literal's exits
+     are its own.
+   Measured, the two steps (a Ryzen 9 9950X3D2, with the JIT, steady
+   runs, two placements, the layout lock's pads regenerated): Web
+   Tooling -6.9%, esprima -42.8%, acorn -26.2%, lebab -23.9%, espree
+   -20.7%, buble -19.4%, babylon -12.4%, terser -10.3%, uglify-js
+   -5.5%, the others -4.2% to +1.0% (typescript +1.0%, source-map
+   +0.6%, chai +0.4%); Are We Fast Yet +0.1%; Octane -0.3%; the call
+   and tail micro rows 1.000, none 3% slower at every placement.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers
