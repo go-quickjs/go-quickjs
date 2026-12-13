@@ -251,6 +251,10 @@ func (c *Compiler) archPastReach(n int) bool { return 136*n+pieceBytes > condRea
 // archFinish places the tables no pool has placed, after the cold code.
 func (c *Compiler) archFinish() { c.a.Tables() }
 
+// archSteps is 0: the assembler's Finish walks its fixups once, and lays
+// its pools as it goes (Stats' Steps).
+func (c *Compiler) archSteps() int { return 0 }
+
 // lit is dst = v, a 64-bit word, an address most often: one load of a
 // word the compile lays once for every load of it.
 func (c *Compiler) lit(dst Reg, v uint64) {

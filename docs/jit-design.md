@@ -3895,9 +3895,9 @@ the bridge's own cost, below).
    threshold (Threadripper PRO 9985WX). Left: closing the retired SSA
    code (`s.retired`) where its last level ends -- a jitIn call's end
    is no such place, its calling level going on in the code unpinned --
-   the background test's bound, the realm kept per level, the baseline
-   compile's step counts, and the leaf calls' count, a choice for
-   timing.
+   the realm kept per level, and the leaf calls' count, a choice for
+   timing. Done since: the background test bounded by its compiles'
+   arrival, and the baseline compile's steps counted (`Stats.Steps`).
 7. **Call feedback** (*closed*): what the handlers meet at a call read
    by the next compile (`closureCode`'s `jitCallFB`), V8-like but four
    functions a site where V8's call feedback holds one; an inlined
@@ -4420,14 +4420,17 @@ Neither waits for the other.
   cut since (stage 5's status, "The compile's own work cut"): Mandreel
   0.976 to 0.414 us an instruction on a Ryzen 5 3600, against the goal
   of 0.25.
-- *A baseline compile's work, counted.* The baseline compiler counts its
-  passes over a function (`Stats.Passes`) and the bytes it emits, which
-  `TestBaselineCompileLinear` judges its growth with a function's size
-  by, but no steps within a pass, so that a pass that grows faster than
-  its function shows only in time. `TestJITCompileWork` holds the
-  optimizing tier's compiler to a record of its work, each backend
-  phase's steps among it (`mir.Times`); step counters in the baseline
-  compiler's loops would let a test judge its compiles the same way.
+- *A baseline compile's work, counted* (*done*). The baseline compiler
+  counts its passes over a function (`Stats.Passes`), the bytes it
+  emits, and the steps of its loops whose length is not the item's own
+  (`Stats.Steps`): the scans of a loop's block for its head (`loops`,
+  `prologue`) and amd64's assembler's rounds of shortening jumps
+  (`Asm.Steps`), arm64's Finish walking its fixups once.
+  `TestBaselineCompileLinear` judges a compile eight times the size by
+  all three, no more than twice the steps an instruction: a pass that
+  grows faster than its function no longer shows only in time. Each
+  shape of the test takes a constant number an instruction, 0 to 1.33,
+  at both sizes.
 
 #### The baseline tier and calls
 

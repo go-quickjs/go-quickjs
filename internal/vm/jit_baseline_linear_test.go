@@ -70,8 +70,10 @@ func blLinearCompile(t *testing.T, src, name string) (blBuilt, int, time.Duratio
 // TestBaselineCompileLinear compiles the baseline code of functions of
 // each of blLinearShapes at two sizes eight times apart, and judges the
 // compile by its work, which the machine's load does not change: as many
-// passes over the function at either size (Stats' Passes), and code of no
-// more than three times the bytes an instruction. Its logs are each
+// passes over the function at either size (Stats' Passes), code of no
+// more than three times the bytes an instruction, and no more than twice
+// the steps an instruction of the loops whose length is not the item's
+// own (Stats' Steps). Its logs are each
 // compile's passes, bytes and time an instruction; the time is not
 // judged, since a loaded runner's clock had a compile at the larger size
 // take 3.3 times the time an instruction of one that took 2.4 alone --
@@ -88,19 +90,26 @@ func TestBaselineCompileLinear(t *testing.T) {
 		t.Run(sh.name, func(t *testing.T) {
 			t.Parallel()
 			var passes [2]int
-			var bytes [2]float64
+			var bytes, steps [2]float64
 			for k, n := range []int{small, big} {
 				name := fmt.Sprintf("%s%d", sh.name, n)
 				b, code, took := blLinearCompile(t, sh.src(name, n), name)
 				passes[k] = b.st.Passes
 				bytes[k] = float64(len(b.code)) / float64(code)
-				t.Logf("%s: %d instructions, %d passes, %.1f bytes an instruction, %.3f µs an instruction", name, code, passes[k], bytes[k], float64(took.Nanoseconds())/1000/float64(code))
+				steps[k] = float64(b.st.Steps) / float64(code)
+				t.Logf("%s: %d instructions, %d passes, %.1f bytes and %.2f steps an instruction, %.3f µs an instruction", name, code, passes[k], bytes[k], steps[k], float64(took.Nanoseconds())/1000/float64(code))
 			}
 			if passes[1] > passes[0] {
 				t.Errorf("eight times the size took %d passes, against %d", passes[1], passes[0])
 			}
 			if bytes[1] > 3*bytes[0] {
 				t.Errorf("eight times the size made %.1f times the bytes an instruction", bytes[1]/bytes[0])
+			}
+			// The steps of the loops not as long as the function (Stats'
+			// Steps): no more than twice as many an instruction, and a
+			// step an instruction of slack for a function that has few.
+			if steps[1] > 2*steps[0]+1 {
+				t.Errorf("eight times the size took %.2f steps an instruction, against %.2f", steps[1], steps[0])
 			}
 		})
 	}

@@ -448,6 +448,13 @@ type Stats struct {
 	// or 2 where the first compile's branch fell past its reach and the
 	// compile was made again (Compile).
 	Passes int
+	// Steps counts the compile's steps in the loops whose length is not
+	// the item's own: the scans of a loop's block for its head (loops,
+	// prologue) and the assembler's rounds of shortening jumps (amd64's
+	// Asm Steps; arm64's Finish walks its fixups once). A test judges a
+	// compile's growth with its function's size by them, which the
+	// machine's load does not change.
+	Steps int
 	// Outgrown says a buffer of the assembler's outgrew the room the
 	// compiler made for the code it emitted next (ensure), and was made
 	// again in the Go heap: a piece larger than the compiler's bound on
@@ -880,6 +887,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	}
 	c.archFinish()
 	code, err = c.archCode()
+	c.stats.Steps += c.archSteps()
 	if err != nil {
 		return nil, nil, c.stats, err
 	}
@@ -1159,6 +1167,7 @@ func (c *Compiler) loops() {
 		// its handler runs, which ends a block wherever it is.
 		one := true
 		for j := t + 1; j <= pc; j++ {
+			c.stats.Steps++
 			if c.leader[j] || !c.templated(code[j-1].Op()) {
 				one = false
 				break
@@ -1203,6 +1212,7 @@ func (c *Compiler) prologue(pc int, h *loopHead) {
 		}
 	}
 	for i := pc; i < len(c.t.Code); i++ {
+		c.stats.Steps++
 		w := c.t.Code[i]
 		if c.notNumbers(i) {
 		} else if k, ok := arithOps.get(w.Op()); ok {

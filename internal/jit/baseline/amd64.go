@@ -204,6 +204,10 @@ func (c *Compiler) archFinish() {}
 // archCode is the assembler's code, Finish's (the assembler's own).
 func (c *Compiler) archCode() ([]byte, error) { return c.a.Finish() }
 
+// archSteps is the assembler's steps in its rounds of shortening jumps
+// (Asm's Steps), which Finish counts (Stats' Steps).
+func (c *Compiler) archSteps() int { return c.a.Steps }
+
 // archBytesPerInsn is the code bytes reserved per instruction on amd64:
 // enough for dense global/index functions (Mandreel averages ~215 B/i,
 // peaking near 255 B/i) so batch reservations and assembler buffers do
