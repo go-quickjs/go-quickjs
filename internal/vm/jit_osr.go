@@ -123,6 +123,11 @@ type jitLearned struct {
 	// constructions that met more functions than they construct with
 	// natively, each of which Go makes (jitRegGenericNew).
 	genericCalls []int32
+	// leafMissed are the calls, by register pc, whose check of the leaf
+	// they were compiled to call (jitRegFeedback's Leaf) met another
+	// built-in at an exit: no leaf's from then on, the call made by Go from
+	// native code whatever it calls (jitRegLeafMissed).
+	leafMissed []int32
 	// viaLeaves are the method calls the code made through the realm's
 	// Function.prototype.call of a leaf, G.call(x, ...) of a built-in --
 	// hasOwnProperty.call(o, k) -- each with G, which the code compiled

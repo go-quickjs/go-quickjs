@@ -3822,6 +3822,34 @@ the bridge's own cost, below).
    -5.5%, the others -4.2% to +1.0% (typescript +1.0%, source-map
    +0.6%, chai +0.4%); Are We Fast Yet +0.1%; Octane -0.3%; the call
    and tail micro rows 1.000, none 3% slower at every placement.
+   - *A leaf's call that meets another built-in* (F4.2's built-in
+     half): a call compiled as the call of the leaf its site's cache
+     held, whose check of its function met another built-in at an exit
+     (the VM's `jitRegLeafMissed`), is Go's from native code once
+     compiled again, of whatever it calls, as V8's code calls through
+     its `Call` builtin once a site's feedback is megamorphic: core-js's
+     collections' methods, `this._c[KEY](a, b)` of one template's
+     closures, had left native code at nearly every call. Counted (Web
+     Tooling, one run): prepack's exits at `call_method_w` 25,520 to
+     436, its native callers' calls of Go 46,891 to 4,623. Measured (a
+     Ryzen 9 9950X3D2, with the JIT, steady runs, the layout lock's pads
+     regenerated): prepack -10.9% at two placements and -11.7% at four,
+     every placement faster; the other tools -1.7% to +4.9% at two
+     placements, which four placements put at -0.9% to +1.2% (jshint
+     +0.4%, babylon +1.2%, esprima -0.9%, prettier -0.5%) -- uglify-js
+     aside, whose base ran one of the four placements at 267 ms, the
+     rest and every placement of the change at 436 to 454; Web Tooling
+     +0.5% at two placements.
+   What is left of F4 and F5, measured at this point (Web Tooling, one
+   run a tool, by the callee): calls in tail position deep in the stack
+   in native callees' frames of functions native callers do not call
+   natively -- baseline code, the interpreter's, code they no longer
+   call -- 16,000 to 67,000 exits a tool (linkIn's tail form); calls of
+   Go of script functions from native callers, from `jitIn`'s refusals
+   (a level the bridge entered, one with no native loop, nested, a
+   function with calls in tail position) and from callees native callers
+   no longer call -- not from sites that learned no target, of which a
+   compile makes a native call of whatever function the caches hold.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

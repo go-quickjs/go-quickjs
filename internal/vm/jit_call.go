@@ -1296,6 +1296,44 @@ func jitRegGenericSeen(l *jitEntry, rpc int, o *Object) bool {
 	return true
 }
 
+// jitRegLeafMissed learns in l, at an exit at register pc rpc of c, f's
+// window at wb holding the state at the instruction's start, that the call
+// there, compiled as the call of the leaf its site's cache held (Leaf, a
+// call whose check of its function leaves at any other), met another
+// built-in -- the cache holds the last the interpreter called, which Go's
+// run of the instruction replaces -- and reports whether it had not known
+// it: compiled again, the call is Go's from native code, of whatever
+// built-in it meets, as V8's code makes a call whose feedback went
+// megamorphic through its Call builtin. A site of one template's closures
+// that each call a built-in of their own, core-js's collections' methods'
+// this._c[KEY](a, b), had left native code at nearly every call, Web
+// Tooling's prepack 25,000 times a run, until its function was judged slow.
+// A leaf that refused (the same built-in) is no miss.
+func (r *Runtime) jitRegLeafMissed(f *frame, c *regCode, l *jitEntry, wb, rpc int) bool {
+	if l == nil || rpc < 0 || rpc >= len(c.rc.Code) || slices.Contains(l.leafMissed, int32(rpc)) {
+		return false
+	}
+	w := regAt(c.code, rpc)
+	if op := w.Op(); op != bytecode.RCallW && op != bytecode.RCallMW || wb+int(w.A()) >= len(r.stack) {
+		return false
+	}
+	callee := r.stack[wb+int(w.A())]
+	calls := f.cl.regCalls
+	if !callee.IsObject() || uint(w.C()) >= uint(len(calls)) {
+		return false
+	}
+	o := callee.Object()
+	e := &calls[w.C()]
+	if e.kind&^regCallMarks != regCallNative || e.callee == nil || e.callee == o || o == r.callFn {
+		return false
+	}
+	if fd := o.fn(); fd == nil || fd.native == nil || fd.bound {
+		return false
+	}
+	l.leafMissed = append(l.leafMissed, int32(rpc))
+	return true
+}
+
 // jitRegPolyMissed learns, at a deoptimization of e's code at register pc
 // rpc of c, f's window at wb holding the state at the instruction's start,
 // that the call there, whose functions the code inlined each behind a

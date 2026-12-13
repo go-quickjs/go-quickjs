@@ -2069,7 +2069,15 @@ has them (`callSlots`), the feedback naming the built-in its site's cache
 last called. A call of a leaf the feedback names (`Leaf`) is checked to call
 that function and made natively where native code makes the leaf itself, a
 call of Go of the leaf (`GoLeaf`) otherwise, its result to the call's
-register (`windowLeaf`, `leafMade`). One whose value nothing reads but its
+register (`windowLeaf`, `leafMade`). Where its check meets another
+built-in, the exit teaches the code that the call is of several (the VM's
+`jitRegLeafMissed`), and the code compiled again makes it a call of Go of
+whatever it calls, as V8's code calls through its `Call` builtin once a
+site's feedback is megamorphic: the methods of core-js's collections, one
+template's closures each calling the `Map` method of its own name at one
+site, `this._c[KEY](a, b)`, had left native code at nearly every call --
+Web Tooling's prepack 25,520 times a run, 436 now -- until their function
+was judged slow. One whose value nothing reads but its
 truth is told so (`CallSite`'s `Unused`): the program's liveness
 says (`windowResultUnused`) -- the register read by nothing after the call,
 or only by a test of its truth or a not just after it, or kept where a

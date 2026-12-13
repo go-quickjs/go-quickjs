@@ -24,7 +24,8 @@ import (
 // jitLeafSrc is what Leaf's answer is derived from besides the function's
 // code: the call caches (callTarget), the realm and its built-ins the leaf
 // is compared with, regexp_lit's methods as the realm has them
-// (regexpLitMethod), and the sites whose speculation failed (regLitFed).
+// (regexpLitMethod), the sites whose speculation failed (regLitFed), and
+// the calls whose leaf's check met another built-in (jitRegLeafMissed).
 type jitLeafSrc struct {
 	p             *ir.Program
 	rc            *bytecode.RegCode
@@ -40,6 +41,7 @@ type jitLeafSrc struct {
 	lit           [2]*Object
 	learned       bool
 	failed        []int32
+	missed        []int32
 }
 
 // leafSrc is f's, live.
@@ -51,9 +53,16 @@ func (f *jitRegFeedback) leafSrc() jitLeafSrc {
 		arrJoin: r.arrJoinFn,
 		lit:     [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
 	if e := f.fb.e; e != nil {
-		s.learned, s.failed = true, e.failed
+		s.learned, s.failed, s.missed = true, e.failed, e.leafMissed
 	}
 	return s
+}
+
+// leafMissed reports whether the call at register pc rpc met another
+// built-in than its leaf (jitRegLeafMissed): in missed, live, or in a
+// snapshot's failed as ^rpc (jitLeafData's failed).
+func (s *jitLeafSrc) leafMissed(rpc int32) bool {
+	return slices.Contains(s.missed, rpc) || slices.Contains(s.failed, ^rpc)
 }
 
 // litFed is regLitFed's of register pc rpc.
@@ -88,6 +97,11 @@ func jitLeafOf(src *jitLeafSrc, pc int, k *jitFeedback) (uintptr, bool) {
 		marks = src.rc.Marks[rpc]
 	}
 	if marks&bytecode.RMarkTail != 0 {
+		return 0, false
+	}
+	if src.learned && src.leafMissed(int32(src.p.Origin[pc])) {
+		// A call that met another built-in than its leaf (jitRegLeafMissed):
+		// Go's, whatever it calls.
 		return 0, false
 	}
 	callee, cl, ok := src.calls.callTarget(pc)
@@ -157,8 +171,12 @@ type jitLeafData struct {
 	execFn     *Object
 	lit        [2]*Object
 	learned    bool
-	failed     []int32
-	creates    []jitLeafCreate
+	// failed is the failed sites' list, and past them, as ^rpc, the calls
+	// whose leaf met another built-in (jitEntry's leafMissed), copied into
+	// one list where there are any: a list of their own had grown every
+	// snapshot's node.
+	failed  []int32
+	creates []jitLeafCreate
 	// reg is the closure's register code, own whether it is its
 	// function's (jitReuseOwn), as the gather found them.
 	reg *regCode
@@ -186,8 +204,9 @@ func init() {
 }
 
 // gatherLeaf copies, for s, the snapshot of fb, what its leaves' answers
-// are made of, of the register code: the realm's built-ins, the failed
-// sites' list's header (it only grows), and the closure's register code;
+// are made of, of the register code: the realm's built-ins, the headers
+// of the failed sites' list and of the leaves' missed calls' (each only
+// grows), and the closure's register code;
 // makes the pool of each call the copies name Object.create at, as
 // CreatePool's asking makes it, and names the copies' built-ins for the
 // snapshot to ask the kinds of (jitSnapData's leaves).
@@ -201,6 +220,12 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 	s.root.strMatch, s.root.strSplit, s.root.strSearch, s.root.strReplaceAll, s.root.arrJoin = r.strMatchFn, r.strSplitFn, r.strSearchFn, r.strReplaceAllFn, r.arrJoinFn
 	if e != nil {
 		d.learned, d.failed = true, slices.Clip(e.failed)
+		if len(e.leafMissed) != 0 {
+			d.failed = slices.Grow(slices.Clone(e.failed), len(e.leafMissed))
+			for _, rpc := range e.leafMissed {
+				d.failed = append(d.failed, ^rpc)
+			}
+		}
 	}
 	cl := fb.fb.cl
 	if cl == nil {

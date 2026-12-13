@@ -3031,6 +3031,12 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			}
 			origCL := f.cl
 			called := r.jitRegCallee(c, wb, exitPC)
+			if !unlearned && r.jitRegLeafMissed(f, c, r.jitRegLearnedFor(f, e), wb, exitPC) {
+				// A leaf's call that met another built-in, asked before Go's
+				// run replaces the site's cache: Go's from the next lowering
+				// on.
+				r.jitRegReopt(f.cl, e)
+			}
 			next, ran, err = r.regWhole(f, c, wb, exitPC)
 			if err != nil && mcallee.IsObject() && !e.invalid {
 				// A loop's built-in's call whose callback threw: learned
