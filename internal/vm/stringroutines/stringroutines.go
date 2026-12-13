@@ -1,5 +1,5 @@
-// Package stringroutines holds the native string concatenation, append, and
-// join routines, built into the binary ahead of time by
+// Package stringroutines holds the native string concatenation, append,
+// join and search routines, built into the binary ahead of time by
 // internal/vm/internal/stringgen from package vm's layout as
 // position-independent machine code in a TEXT symbol per architecture. A
 // package of its own, like baselineroutines and regexproutines, so that its

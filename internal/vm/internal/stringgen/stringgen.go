@@ -1,5 +1,5 @@
 // Package stringgen generates internal/vm/stringroutines' files: the native
-// string concatenation, append, and join routines laid from package vm's
+// string concatenation, append, join and search routines laid from package vm's
 // layout as a TEXT symbol of position-independent machine code for amd64 and
 // arm64.
 package stringgen

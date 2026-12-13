@@ -15,6 +15,7 @@ type emitter struct {
 	bailAppendEarly  label
 	bailAppend       label
 	bailJoinEarly    label
+	bailIndexOfEarly label
 	bailJoin         label
 	storePtrSlow     label
 	copyBytesSub     label
@@ -65,6 +66,7 @@ type emitter struct {
 	offSsSlowAdd    int32
 	offSsSlowAppend int32
 	offSsSlowJoin   int32
+	offSsSlowIndex  int32
 	offSsRefillStub int32
 	offSsEmptyStr   int32
 	offSsCommaStr   int32
@@ -150,6 +152,11 @@ type emitter struct {
 	jitStrRefillJoin  uint64
 	maxGoArgs         uint64
 	goOpArgcShift     uint8
+	goOpIndexShift    uint8
+	trueBits          uint64
+	falseBits         uint64
+	searchIncludes    uint64
+	indexOfMaxSubject int32
 	goOpOwned         uint64
 	goOpPrefix        uint64
 	maxStringLength   uint64
@@ -233,6 +240,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offSsSlowAdd = r.off("jitStringScratch.slowAdd")
 	e.offSsSlowAppend = r.off("jitStringScratch.slowAppend")
 	e.offSsSlowJoin = r.off("jitStringScratch.slowJoin")
+	e.offSsSlowIndex = r.off("jitStringScratch.slowIndexOf")
 	e.offSsRefillStub = r.off("jitStringScratch.refillStub")
 	e.offSsEmptyStr = r.off("jitStringScratch.emptyStr")
 	e.offSsCommaStr = r.off("jitStringScratch.commaStr")
@@ -312,6 +320,11 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.jitStrRefillJoin = r.konst("jitStrRefillJoin")
 	e.maxGoArgs = r.konst("maxGoArgs")
 	e.goOpArgcShift = uint8(r.konst("goOpArgcShift"))
+	e.goOpIndexShift = uint8(r.konst("goOpIndexShift"))
+	e.trueBits = r.konst("trueBits")
+	e.falseBits = r.konst("falseBits")
+	e.searchIncludes = r.konst("jitSearchIncludes")
+	e.indexOfMaxSubject = int32(r.konst("indexOfMaxSubject"))
 	e.goOpOwned = r.konst("goOpOwned")
 	e.goOpPrefix = r.konst("goOpPrefix")
 	e.maxStringLength = r.konst("maxStringLength")
@@ -435,6 +448,7 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.bailAppendEarly = m.NewLabel()
 	e.bailAppend = m.NewLabel()
 	e.bailJoinEarly = m.NewLabel()
+	e.bailIndexOfEarly = m.NewLabel()
 	e.bailJoin = m.NewLabel()
 	e.storePtrSlow = m.NewLabel()
 	e.copyBytesSub = m.NewLabel()
@@ -464,6 +478,11 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.emitRoutineArrayJoin()
 
 	m.Align(16)
+	lIndexOf := m.NewLabel()
+	m.Bind(lIndexOf)
+	e.emitRoutineIndexOf()
+
+	m.Align(16)
 	e.emitSharedSubroutines()
 
 	code, err := m.Finish()
@@ -475,6 +494,7 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 		uint32(m.Offset(lAdd)),
 		uint32(m.Offset(lAppend)),
 		uint32(m.Offset(lJoin)),
+		uint32(m.Offset(lIndexOf)),
 	}
 	return code, offs, nil
 }
@@ -536,6 +556,15 @@ func (e *emitter) emitSharedSubroutines() {
 	m.Load(r2, r2, e.offRtJIT)
 	m.Load(r2, r2, e.offJitStr)
 	m.Load(r2, r2, e.offSsSlowJoin)
+	m.JmpReg(r2)
+
+	// bailIndexOfEarly: rS=ctx, r0=back, r1=st untouched -> jump to
+	// jitIndexOfStub, Go's routine.
+	m.Bind(e.bailIndexOfEarly)
+	m.Load(r2, rS, e.offCtxHost)
+	m.Load(r2, r2, e.offRtJIT)
+	m.Load(r2, r2, e.offJitStr)
+	m.Load(r2, r2, e.offSsSlowIndex)
 	m.JmpReg(r2)
 
 	// bailJoin: rS=ss -> restore ctx/st/back and jump to jitLeafFast.

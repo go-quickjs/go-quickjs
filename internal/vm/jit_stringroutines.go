@@ -31,6 +31,11 @@ const (
 
 	jitJoinMaxElems = 4096
 	jitJoinMaxBytes = 16384
+
+	// jitIndexOfMaxSubject is the longest string RoutineIndexOf searches,
+	// as the native handlers' search: a longer one is Go's, whose search
+	// scans it faster.
+	jitIndexOfMaxSubject = 128
 )
 
 type jitStr16 struct {
@@ -76,10 +81,13 @@ type jitStringScratch struct {
 	slowAdd    uintptr
 	slowAppend uintptr
 	slowJoin   uintptr
-	refillStub uintptr
-	emptyStr   uintptr
-	commaStr   *String
-	joinOut    *String
+	// slowIndexOf is Go's routine of a search (jitIndexOfStub), where
+	// RoutineIndexOf goes on for what it does not make.
+	slowIndexOf uintptr
+	refillStub  uintptr
+	emptyStr    uintptr
+	commaStr    *String
+	joinOut     *String
 
 	// Saved caller state and per-call scratch across storeRef / refill calls.
 	saveCtx   uintptr
@@ -113,14 +121,15 @@ type jitStringScratch struct {
 // no pool storage.
 func newJITStringScratch(r *Runtime) *jitStringScratch {
 	return &jitStringScratch{
-		rt:         r,
-		slowConcat: jitConcatStubAddr(),
-		slowAdd:    jitAddStubAddr(),
-		slowAppend: jitAppendSlowStubAddr(),
-		slowJoin:   jitLeafFastAddr(),
-		refillStub: jitStrRefillStubAddr(),
-		emptyStr:   uintptr(unsafe.Pointer(emptyString)),
-		commaStr:   r.commaString(),
+		rt:          r,
+		slowConcat:  jitConcatStubAddr(),
+		slowAdd:     jitAddStubAddr(),
+		slowAppend:  jitAppendSlowStubAddr(),
+		slowJoin:    jitLeafFastAddr(),
+		slowIndexOf: jitIndexOfStubAddr(),
+		refillStub:  jitStrRefillStubAddr(),
+		emptyStr:    uintptr(unsafe.Pointer(emptyString)),
+		commaStr:    r.commaString(),
 	}
 }
 

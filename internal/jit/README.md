@@ -4337,7 +4337,8 @@ context what `ExpandGoCall` gives it but the operands (`jitStubCall`) and
 makes the operation with the function `jitHostCall`'s case calls; what that
 refuses goes on `Fail` bytes past, to the call's exit, as from `GoFast`.
 **The string routines.** On amd64 and arm64 the routines of a string's
-`+` and of Array.prototype.join are machine code of their own, laid from
+`+`, of Array.prototype.join and of a string's search are machine code of
+their own, laid from
 package vm's layout by `internal/vm/internal/stringgen` and linked into
 the binary (`internal/vm/stringroutines`), as the RegExp routines are
 ([Regular expressions](#regular-expressions)); each goes on to Go's
@@ -4379,7 +4380,17 @@ and undefined -- joined by "," or a flat string, made in the pools up to
 128 bytes and in one allocation of Go's up to 16,384
 (`jitStrRefillJoinAlloc`); a hole, an object, another number, an array
 being joined (`joining`) and anything longer are the leaf's in Go
-(`jitArrayJoinLeafForm`).
+(`jitArrayJoinLeafForm`). `RoutineIndexOf` (`GoStubIndexOf`) is
+String.prototype's indexOf and includes of one argument: a flat ASCII
+string searched for in a flat ASCII string of up to 128 bytes
+(`jitIndexOfMaxSubject`), as the interpreter's native handlers search it in
+line, its number or boolean written to the call's keep cell where the cell
+holds no pointer, so that it stores none and does the same work while the
+collector marks; a position, lastIndexOf, an array's search, a rope, a
+string of UTF-16 and a longer subject, whose search Go's scans faster, are
+Go's (`jitIndexOfStub`). Through Go, `string_indexOf` had taken 27.5 ns a
+search with the JIT where the interpreter took 24; the routine takes 14.8
+(a Threadripper PRO 9985WX).
 
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.
