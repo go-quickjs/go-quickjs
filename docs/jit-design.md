@@ -3754,6 +3754,26 @@ the bridge's own cost, below).
    What an optimized call pays for it, on amd64: an xor of RBX at the
    site, a compare and a branch at the entry, and two moves at the
    return.
+   Then the generic call and a frame's own call in tail position (F4,
+   F5), designed together and approved by the project's owner: every
+   link given an entry -- the callee's optimized code, or the handlers
+   entered natively (`linkIn`, `linkBack`, jitIn's work reached by the
+   call itself) -- a site that learned no target compiled as the generic
+   call through the callee's link, a site the interpreter never ran a
+   soft deoptimization, as V8's Maglev and TurboFan compile a call of
+   insufficient feedback, the learned recompile and the callee compiles
+   at a native caller's call of Go gone; and a deep call in tail position
+   made natively whatever its callee's code. In steps:
+   - *A deep call in tail position of a function with code, through its
+     link.* Past the functions the site learned, or at a site that
+     learned none, the callee's frame takes this one's place through its
+     link (`genericWindowTailJump`), where Go had made the call at a host
+     exit. Counted (Web Tooling, one run): esprima's exits at calls in
+     tail position 98,389 to 558. What stays an exit: a callee with no
+     optimized code (the handlers' entry, next), `F.call` and `F.apply`,
+     and a caller whose registers a closure captures (prepack 32,700,
+     prettier 18,300, uglify-js 25,000), whose frame native code does not
+     give up yet.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

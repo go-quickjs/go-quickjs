@@ -336,11 +336,17 @@ past its function and receiver: left to the interpreter, a React render's
 code at its every call, 4,492 times a render. A call there through
 `Function.prototype.call` of a function the site learned (`ssa.CallSite`'s
 `Via`) jumps to that function's code too, its window one register on --
-`f.call(x, ...)`'s function given up, `x` its receiver -- and a site that
-learned no target jumps through the callee's link as a generic call finds
+`f.call(x, ...)`'s function given up, `x` its receiver -- and a call of
+any other function, past those the site learned, generic or not, or at a
+site that learned none (its call of Go's site, which the feedback gives
+the caller's environment and realm, `ssa.CallSite`'s `GenericEnv` and
+`GenericRealm`), jumps through the callee's link as a generic call finds
 it (`genericWindowTailJump`): the hint table's link, to its tail entry
 (`LinkBody`), where the link allows a generic call and no arrow's this, and
-Go's way otherwise. A call there of a built-in native code answers itself
+Go's way otherwise -- as V8's code calls what its feedback has not seen
+through its `Call` builtin. Such a call had been a host exit at every
+call, which a compile for what it learned did not end: Web Tooling's
+esprima made 98,000 a run, 600 now. A call there of a built-in native code answers itself
 -- an intrinsic, `charCodeAt`, `fromCharCode`, a substring's, a leaf's or a
 via-leaf's -- is made as an ordinary call, at any depth, its result
 returned: it runs no script and makes no frame, so the code keeps none the

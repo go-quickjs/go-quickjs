@@ -8618,7 +8618,12 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo) {
 	var gen *ssa.CallSite
 	if window && c.enc.ValueSize == 16 && c.enc.HintSlotSize == 32 && c.enc.LinkBody != 0 && c.enc.LinkFrame != 0 && c.enc.LinkParams != 0 && c.enc.LinkFlags != 0 {
 		for _, t := range v.Calls() {
-			if t.Generic && t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && t.Via == 0 && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
+			// Any site of the call's, generic or not: past the functions it
+			// jumps to, any other with code goes through its link, where Go
+			// had made the call at a host exit at every such call, the call
+			// never compiled again for it -- as a deep call in tail
+			// position is one the caller's next compile does not learn.
+			if t.Go == 0 && !t.Forward && !t.Super && t.Pool == 0 && t.Via == 0 && t.Table == 0 && t.Global == 0 && t.GenericRealm != 0 {
 				gen = t
 				break
 			}

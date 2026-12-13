@@ -1251,6 +1251,14 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		return nil
 	}
 	site := ssa.CallSite{Go: ssa.GoCall, Argc: argc, Method: method, New: w.Op() == bytecode.RNewW, ThisSlot: -1}
+	if (w.Op() == bytecode.RCallWT || w.Op() == bytecode.RCallMWT) && q.cl != nil && !q.rc.Typed {
+		// A call in tail position that learned no function: deep in the
+		// stack, any function of the caller's environment and realm with
+		// code native callers may call takes the frame's place through its
+		// link (mir's genericWindowTailJump), as a generic call's does,
+		// where Go had made the call at a host exit.
+		site.GenericEnv, site.GenericRealm = uintptr(unsafe.Pointer(q.cl.env)), uintptr(unsafe.Pointer(q.cl.realm))
+	}
 	if method && q.litAt(rpc, w) {
 		// A RegExp literal's call, whose RegExp a leaf's call gives back
 		// to the literal's pool (ssa.CallSite's Give).

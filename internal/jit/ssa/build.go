@@ -12794,8 +12794,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 					// In a native callee's frame, a call of another of
 					// the functions the call has is a jump to its code,
 					// its window in place of this one, as the stack
-					// form's (mir's windowTailJump).
+					// form's (mir's windowTailJump), and of any other
+					// function through its link (genericWindowTailJump).
 					b.f.cache(v).Calls = calls
+				} else if len(calls) == 1 && calls[0].Go == GoCall && calls[0].GenericRealm != 0 && !calls[0].New {
+					// A call that learned no function, made by Go where
+					// the stack is shallow: deeper, any function's code
+					// through its link, its frame in this one's place
+					// (genericWindowTailJump), as V8's code calls what its
+					// feedback has not seen through its Call builtin. Each
+					// had left native code: esprima's parser 96,000 times
+					// a run, of functions with code.
+					c0 := calls[0]
+					b.f.cache(v).Calls = b.f.oneSite(CallSite{Generic: true, GenericEnv: c0.GenericEnv, GenericRealm: c0.GenericRealm,
+						Argc: c0.Argc, Method: c0.Method, ThisSlot: -1})
 				}
 			} else if !b.tailLeftOut(blk, pc) {
 				room := gd.guard(OpTailRoom, None, ir.HostExit)
