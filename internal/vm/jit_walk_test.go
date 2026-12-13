@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -72,15 +73,7 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 	// code has changed since the last check: an outer run's are checked as
 	// it runs again. The contexts past the contexts' top and the views
 	// (viewTop) hold no level.
-	root := 0
-	for i := min(s.ctxTop, len(s.regRuns)) - 1; i >= 0; i-- {
-		// A run's, not a native callee's level's view, whose call of Go
-		// has a run record of its own (jitRegGoCallNested).
-		if c := s.ssaCtxs[i]; s.regRuns[i].f != nil && c.ViewOf == nil && jitLevelOf(c).Live() == 0 {
-			root = i
-			break
-		}
-	}
+	root := jitWalkRoot(s)
 	end := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1)
 	for i := root; i < len(s.regRuns) && i < end; i++ {
 		run := &s.regRuns[i]
@@ -104,6 +97,19 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 		}
 	}
 	return n, nil
+}
+
+// jitWalkRoot is the context of the innermost run, where the walk's checks
+// begin (jitWalkCheck, jitWalkCheckRecords): a run's, not a native
+// callee's level's view, whose call of Go has a run record of its own
+// (jitRegGoCallNested).
+func jitWalkRoot(s *jitState) int {
+	for i := min(s.ctxTop, len(s.regRuns)) - 1; i >= 0; i-- {
+		if c := s.ssaCtxs[i]; s.regRuns[i].f != nil && c.ViewOf == nil && jitLevelOf(c).Live() == 0 {
+			return i
+		}
+	}
+	return 0
 }
 
 // jitWalkCheckRun checks the levels of the native calls past the run in
@@ -473,14 +479,27 @@ func jitFrameEndForTest(r *Runtime, c *abi.Context, e *jitRegEntry) int {
 var jitViewChecksLane = os.Getenv("QJS_TEST_VIEWCHECKS") == "1"
 
 // jitWalkCheckRecords is jitWalkCheck's check of the levels by their frame
-// records alone (jitWalkCheckRunN), of every run, the top limit levels of
-// each: what holds the levels where no context names them.
-func jitWalkCheckRecords(r *Runtime, limit int) (n jitWalkStats, err error) {
+// records alone (jitWalkCheckRunN), the top limit levels of each run: what
+// holds the levels where no context names them. As jitWalkCheck, it checks
+// the innermost run's levels and those past them: an outer run's were
+// checked as it ran, and native code changes them again only once it runs
+// again. Where Go reads every run's levels -- a stack trace's put-off
+// frames and the returns a patch sends to their calls' lazy prefixes --
+// all is true, and it checks every run's. Checked over every context made
+// at every point -- up to 8,191 once a recursion reached the VM's depth,
+// each run among them walked -- the check had made the package's tests
+// with the JIT a fifth longer, and some tests forty times as long.
+func jitWalkCheckRecords(r *Runtime, limit int, all bool) (n jitWalkStats, err error) {
 	s := r.jit
 	if s == nil {
 		return n, nil
 	}
-	for i := range min(len(s.regRuns), len(s.ssaCtxs)) {
+	from, end := 0, min(len(s.regRuns), len(s.ssaCtxs))
+	if !all {
+		from = jitWalkRoot(s)
+		end = min(end, max(s.ctxTop, s.viewTop)+1)
+	}
+	for i := from; i < end; i++ {
 		if s.regRuns[i].f == nil {
 			continue
 		}
@@ -489,6 +508,36 @@ func jitWalkCheckRecords(r *Runtime, limit int) (n jitWalkStats, err error) {
 		}
 	}
 	return n, nil
+}
+
+// jitWalkTraced is the stack trace whose put-off frames the records'
+// check (jitWalkCheckRecords) last checked every run's levels at. A trace
+// makes each put-off call of Go's frames in turn (jitMakeLazyFrames,
+// jitInMakeFrames), with no native code run between them, each asking for
+// the check (jitWalkTrace): one check of every run's levels is what each
+// of them reads, where one at each had made a trace's checks grow with
+// the number of its put-off calls times its depth. A trace is told apart
+// by the runtime's count of traces (jitState's lazyMade), and the
+// contexts and the put-off calls it found (ctxTop, viewTop, the length of
+// lazy), which jitInMakeFrames changes between its calls.
+type jitWalkTraced struct {
+	mu                    sync.Mutex
+	r                     *Runtime
+	made                  uint64
+	ctxTop, viewTop, lazy int
+}
+
+// seen reports whether r's levels were checked at the trace it makes now,
+// and notes this trace as checked.
+func (t *jitWalkTraced) seen(r *Runtime) bool {
+	s := r.jit
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.r == r && t.made == s.lazyMade && t.ctxTop == s.ctxTop && t.viewTop == s.viewTop && t.lazy == len(s.lazy) {
+		return true
+	}
+	t.r, t.made, t.ctxTop, t.viewTop, t.lazy = r, s.lazyMade, s.ctxTop, s.viewTop, len(s.lazy)
+	return false
 }
 
 // The package's tests' runtimes check the walk wherever Go reads the
@@ -500,6 +549,9 @@ func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) {
 		if !jitViewChecksLane {
 			c.jit.noForcedViews = true
+			// The trace this config's runtimes last checked every run's
+			// levels at (jitWalkTraced).
+			var traced jitWalkTraced
 			c.jit.walkCheck = func(r *Runtime, at int) {
 				// As the contexts' check: the whole walk at an exit, a run
 				// entered, a throw, a trace, a patch and an unwinding's
@@ -507,7 +559,9 @@ func init() {
 				// unwinding goes on, and at each level it makes a frame of
 				// or ends, the whole walk checked at its start -- so that
 				// an unwinding's checks grow with its depth, not its square
-				// (TestJITWalkCheckLinearInUnwinding).
+				// (TestJITWalkCheckLinearInUnwinding). Of the innermost run
+				// and past it, but at a trace and a patch, which read every
+				// run's levels: of every run.
 				limit := len(r.stack)
 				if k := r.jit.walkLevel; k != 0 {
 					r.jit.walkLevel = 0
@@ -515,7 +569,10 @@ func init() {
 				} else if len(r.jit.unwinds) != 0 || at == jitWalkGoCall {
 					limit = 1
 				}
-				if _, err := jitWalkCheckRecords(r, limit); err != nil {
+				if at == jitWalkTrace && traced.seen(r) {
+					return
+				}
+				if _, err := jitWalkCheckRecords(r, limit, at == jitWalkTrace || at == jitWalkPatch); err != nil {
 					panic("vm: the frame records name no levels as they are: " + err.Error())
 				}
 			}
