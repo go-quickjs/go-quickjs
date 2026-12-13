@@ -6,7 +6,7 @@ import (
 )
 
 // TestVersion pins the tables' version, and a few characters each of the
-// versions after Go 1.24's 15.0 give what they gave them, so that a build with
+// versions after Go 1.25's 15.0 give what they gave them, so that a build with
 // any toolchain answers as 17.0 does.
 func TestVersion(t *testing.T) {
 	if Version != "17.0.0" {

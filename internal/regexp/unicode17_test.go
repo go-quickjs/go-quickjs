@@ -18,7 +18,7 @@ func TestOneUnicodeVersion(t *testing.T) {
 
 // TestFoldsAtUnicode17 matches under /iu the characters Unicode 15.1 gave a
 // simple case folding -- U+1FD3 to U+0390, U+1FE3 to U+03B0, U+FB05 to
-// U+FB06 -- and 16.0's new case pairs, which a build with Go 1.24's tables, at
+// U+FB06 -- and 16.0's new case pairs, which a build with Go 1.25's tables, at
 // 15.0, kept apart (test262's built-ins/RegExp/unicode_full_case_folding.js).
 // Without the u flag the comparison is of upper cases, which none of the
 // first three has.

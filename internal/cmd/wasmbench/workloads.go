@@ -205,7 +205,7 @@ var goprogBinary = sync.OnceValues(func() (string, error) {
 	sort.Strings(files)
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\n", strings.TrimSpace(string(ver)))
-	srcs := map[string][]byte{"go.mod": []byte("module goprog\n\ngo 1.24\n")}
+	srcs := map[string][]byte{"go.mod": []byte("module goprog\n\ngo 1.25\n")}
 	for _, f := range files {
 		b, err := goprogFiles.ReadFile(f)
 		if err != nil {

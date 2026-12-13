@@ -1,6 +1,6 @@
 module github.com/go-quickjs/go-quickjs/internal/jit/verify
 
-go 1.24.0
+go 1.25.0
 
 // The emitters under test are go-quickjs's own, from the checkout this
 // module is in. The disassemblers are a dependency of this module only.

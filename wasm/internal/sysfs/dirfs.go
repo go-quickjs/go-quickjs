@@ -17,9 +17,12 @@ const maxSymlinks = 40
 
 // dirFS is a host directory mounted for a module, or a directory of a mount
 // a module opened. Everything it does stays in the directory: an os.Root
-// opens its files, and the operations os.Root lacks resolve their paths
-// within it. The root is a handle of the directory, so that a directory a
-// module opened is the one its paths resolve from wherever it is moved.
+// opens its files, and the operations it does itself -- rename, link,
+// symlink, readlink and setting times, which os.Root has only from Go
+// 1.25, renaming and linking within one root only and setting only a
+// link's target's times -- resolve their paths within it. The root is a
+// handle of the directory, so that a directory a module opened is the one
+// its paths resolve from wherever it is moved.
 type dirFS struct {
 	root     *os.Root
 	dir      string // the directory's absolute host path when it was opened

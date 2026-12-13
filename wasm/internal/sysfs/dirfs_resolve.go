@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// Where the system has no *at calls, the operations os.Root lacks resolve
-// their paths to host paths, following symbolic links within the root, and
-// refuse a link that is absolute or leads out of it. A path changed between
-// the resolution and the operation is not seen.
+// Where the system has no *at calls, the operations dirFS does itself
+// resolve their paths to host paths, following symbolic links within the
+// root, and refuse a link that is absolute or leads out of it. A path
+// changed between the resolution and the operation is not seen.
 
 // resolve returns the host path of p, its symbolic links followed, the last
 // element's only if followLast is true. It is resolved from where the

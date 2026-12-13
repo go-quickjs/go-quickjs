@@ -347,7 +347,7 @@ func build(goroot, work, compiler, wrapper string) error {
 	files := map[string][]byte{
 		"inl.go":               patched,
 		"bigfunc_report.go":    []byte(reportSource),
-		"toolexec-src/go.mod":  []byte("module toolexec\n\ngo 1.24\n"),
+		"toolexec-src/go.mod":  []byte("module toolexec\n\ngo 1.25\n"),
 		"toolexec-src/main.go": []byte(toolexecSource),
 	}
 	for name, data := range files {

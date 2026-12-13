@@ -9,9 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The operations os.Root lacks run as the system's *at calls on the parent
-// directory, which the root opens: the last element, a single name, cannot
-// lead out of it.
+// The operations dirFS does itself run as the system's *at calls on the
+// parent directory, which the root opens: the last element, a single name,
+// cannot lead out of it.
 
 // inParent calls fn with a descriptor of p's parent directory and p's last
 // element.

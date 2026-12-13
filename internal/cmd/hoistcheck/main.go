@@ -179,7 +179,7 @@ func run(verbose bool, work string) error {
 	if err := os.MkdirAll(wrapDir, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(wrapDir, "go.mod"), []byte("module toolexec\n\ngo 1.24\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wrapDir, "go.mod"), []byte("module toolexec\n\ngo 1.25\n"), 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(wrapDir, "main.go"), []byte(toolexecSource), 0o644); err != nil {

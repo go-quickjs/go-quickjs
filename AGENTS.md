@@ -51,7 +51,7 @@ The main areas are:
 - `wasm`: the WebAssembly engine, its Go API, WASI and the `WebAssembly`
   namespace; see [WebAssembly](#webassembly).
 
-The module targets Go 1.24. A `Runtime` is not safe for concurrent use; callers
+The module targets Go 1.25. A `Runtime` is not safe for concurrent use; callers
 give each goroutine its own runtime. Process-wide immutable data and caches,
 go-intl's included, must still be safe when separate runtimes use them
 concurrently.
@@ -294,7 +294,7 @@ Do not manually edit generated files or their binary companions:
   package ucd's identifier, space and case tables, which the lexer, the
   regexp's case folding and group names, the compiler and the string case
   conversions read in place of Go's `unicode` package, whose tables are at
-  the Unicode version of the Go that builds the program (15.0 in Go 1.24).
+  the Unicode version of the Go that builds the program (15.0 in Go 1.25).
   `internal/regexp/internal/unicodegen` writes both in one run (below): the
   property sets from test262's generated property-escape tests, the case
   mappings and foldings from the Unicode Character Database of the version

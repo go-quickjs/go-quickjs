@@ -44,8 +44,8 @@ func linkedDir(t *testing.T) (*dirFS, string, string) {
 	return fsys.(*dirFS), dir, outside
 }
 
-// ops are the operations os.Root lacks, as the platform does them and as
-// the resolution does them where the system has no *at calls.
+// ops are the operations dirFS does itself, as the platform does them and
+// as the resolution does them where the system has no *at calls.
 type ops struct {
 	rename, link func(from, to string) Errno
 	symlink      func(target, p string) Errno

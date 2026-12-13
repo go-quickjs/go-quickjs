@@ -3,7 +3,7 @@ package quickjs_test
 import "testing"
 
 // TestUnicode17 pins what a script sees of the Unicode version, 17.0 whatever
-// Go builds the engine: Go 1.24's own tables are at 15.0, and the lexer, the
+// Go builds the engine: Go 1.25's own tables are at 15.0, and the lexer, the
 // regexp and the case conversions had answered at the toolchain's version.
 func TestUnicode17(t *testing.T) {
 	t.Parallel()

@@ -401,7 +401,7 @@ func TestUnicodeIdentifiers(t *testing.T) {
 
 // TestIdentifiersAtUnicode17 lexes identifiers of characters that Unicode
 // 15.1, 16.0 and 17.0 made ID_Start or ID_Continue, which a build with a Go
-// whose own tables are older -- Go 1.24's are at 15.0 -- had rejected, and a
+// whose own tables are older -- Go 1.25's are at 15.0 -- had rejected, and a
 // character the derived properties leave out, whatever its category.
 func TestIdentifiersAtUnicode17(t *testing.T) {
 	for _, src := range []string{

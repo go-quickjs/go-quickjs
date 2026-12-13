@@ -1,6 +1,6 @@
 module github.com/go-quickjs/go-quickjs/internal/cmd/wasmbench/wazero
 
-go 1.24.0
+go 1.25.0
 
 // The worker package is go-quickjs's own, from the checkout this module is
 // in.

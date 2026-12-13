@@ -279,7 +279,7 @@ func jitDifferentialIn(t *testing.T, src string, generated bool) JITStats {
 
 // jitFuzzBudget is what all of an input's runs may take together. Go's
 // fuzz worker kills a worker whose input runs for 10 seconds
-// ("deadlocked!") -- 60 from Go 1.27, but the module builds with 1.24 --
+// ("deadlocked!") -- 60 from Go 1.27, but the module builds with 1.25 --
 // which the fuzzer reports as a hang. A run can carry past its window by
 // one long operation (jitRunWithin), so the windows add up to less.
 const jitFuzzBudget = 6 * time.Second

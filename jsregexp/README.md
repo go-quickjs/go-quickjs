@@ -17,7 +17,7 @@ m, err := re.FindStringSubmatch("Write to Someone@Example.com today")
 
 It is the regular expression engine of [go-quickjs](../README.md), a
 JavaScript engine in pure Go, made usable on its own. There is no cgo and no
-WebAssembly, and it needs Go 1.24.
+WebAssembly, and it needs Go 1.25.
 
 A pattern is compiled in one of two modes. `Compile` matches exactly as
 JavaScript does, over UTF-16. `CompileUTF8` reads Go's UTF-8 where it is, as

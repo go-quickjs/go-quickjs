@@ -29,7 +29,7 @@ concurrency:
 # same Go and runner, not a job of its own -- the formatting, vet, the loop
 # hoists and the fuzzing one job, the race detector with the portability
 # builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
-# spec with the JIT's test262 -- and the run is 19 jobs.
+# spec with the JIT's test262 -- and the run is 15 jobs.
 jobs:
   # Format, vet, the loop-invariant pointer sums and the JIT's differential
   # fuzzing: the newest Go's checks of the module, about 15 minutes in all.
@@ -254,7 +254,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15, ubuntu-24.04-arm]
-        go: ["1.24", "1.27"]
+        go: ["1.27"]
     env:
       CGO_ENABLED: "0"
       QUICKJS_REQUIRE_JIT: "1"
@@ -315,7 +315,7 @@ jobs:
       # packages the native execution lane runs internal/jit alone: the
       # compiler's (ssa, mir, lsra and the rest) have no file the JIT's tag
       # builds and run nothing natively, so that the Test jobs' runs of
-      # them, with Go 1.24 and 1.27, are the same build; ssa's run again
+      # them, with go.mod's Go and 1.27, are the same build; ssa's run again
       # under the cross-checks.
       - name: Exercise native execution, cross-check the compiler and native pointer lifetimes
         shell: bash

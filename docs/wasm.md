@@ -207,10 +207,12 @@ Every mount is a sandbox, on Windows as on Unix:
   that directory: an absolute link, or one whose target is outside it, fails
   with `EPERM`, and a module cannot make an absolute one.
 - A mounted directory, and each directory a module opens, is an `os.Root`
-  of its own, which keeps opens, stats, `mkdir` and removals in it. What
-  `os.Root` lacks in Go 1.24 -- rename, link, symlink, readlink and setting
-  times -- runs as the `*at` system calls on a parent directory the root
-  opened, on Linux, macOS and the BSDs; on Windows it resolves the path from
+  of its own, which keeps opens, stats, `mkdir` and removals in it. Rename,
+  link, symlink, readlink and setting times -- which `os.Root` has had only
+  since Go 1.25, and then renames and links within one root only and sets
+  the times of a link's target only, where WASI's calls name two
+  directories and may set a link's own -- run as the `*at` system calls on a parent directory
+  the root opened, on Linux, macOS and the BSDs; on Windows it resolves the path from
   where the directory's handle finds it now, then acts on the host path,
   and on other systems from where the directory was when it was opened.
 

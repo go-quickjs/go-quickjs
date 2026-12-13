@@ -775,8 +775,8 @@ caller's frame; on arm64 the arguments in `R0` to `R3`, the func value in
 holds `nativeLoop`'s caller's frame pointer). Go does not promise that
 convention across releases: `TestRegNativeCallHConvention` calls a Go
 handler through `nativeCallH` and fails, saying which part differs, where
-the toolchain's convention is not this one, and CI runs it under Go 1.24 and
-the newest Go.
+the toolchain's convention is not this one, and CI runs it under the Go
+that go.mod names and the newest Go.
 
 **Calls of Go with no exit.** What Go does that throws nothing and runs no
 code is called through `nativeCallH` with none of an exit's work: a

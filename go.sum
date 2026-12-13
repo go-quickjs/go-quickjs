@@ -1,7 +1,7 @@
-github.com/go-quickjs/go-intl v0.10.0 h1:OLwgvXrFlnQ1UciZ0HntwGqRnXsiy6V7bQaJRsYbQNs=
-github.com/go-quickjs/go-intl v0.10.0/go.mod h1:3dJ/XoS55N7VOH0TiZ4u8JefMTlS4XIzQl1ZyV51Kjc=
-github.com/klauspost/compress v1.19.2 h1:hMRETovs/pu/dVWN7zIT1PGG8t509MwT6bO7XSi26R8=
-github.com/klauspost/compress v1.19.2/go.mod h1:cwPg85FWrGar70rWktvGQj8/hthj3wpl0PGDogxkrSQ=
+github.com/go-quickjs/go-intl v0.11.0 h1:hp5nZFeAC9P7J0cfYZTGxrYcj1jq80N/vAdfVTUFuf0=
+github.com/go-quickjs/go-intl v0.11.0/go.mod h1:pvD6WrMrfeqNV58e+GuQN8ss9k8NZvHJ9YVkAQeuSHw=
+github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
+github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 golang.org/x/sys v0.41.0 h1:Ivj+2Cp/ylzLiEU89QhWblYnOE9zerudt9Ftecq2C6k=
 golang.org/x/sys v0.41.0/go.mod h1:OgkHotnGiDImocRcuBABYBEXf8A9a87e/uXjp9XT3ks=
 golang.org/x/term v0.40.0 h1:36e4zGLqU4yhjlmxEaagx2KuYbJq3EwY8K943ZsHcvg=

@@ -9,7 +9,7 @@ package allocsize
 // classes is Go's size classes, the sizes a small allocation is rounded up
 // to: the runtime's table (internal/runtime/gc's SizeClassToSize, earlier
 // runtime's class_to_size), the same on every platform and unchanged from
-// Go 1.24 to 1.27. TestClassesAreTheRuntimes checks it against the classes
+// Go 1.25 to 1.27. TestClassesAreTheRuntimes checks it against the classes
 // runtime.MemStats reports.
 var classes = [...]uint16{
 	8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224,

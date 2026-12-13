@@ -456,8 +456,8 @@ where they were measured at well under 0.5%.
 ABIInternal entry through a func value, as `nativeCallH` does (on amd64
 the arguments in AX, BX, CX and DI, g in R14, X15 zeroed), removing the
 ABI0 wrapper and every argument's round trip through the stack.
-`TestRegNativeCallHConvention` keeps it honest on Go 1.24 and the newest
-Go.
+`TestRegNativeCallHConvention` keeps it honest under the Go that go.mod
+names and the newest Go.
 
 **The native call convention (W4).** A call is about 115 instructions
 against V8's 40 to 60: three ladders (the method's shape, the function's
