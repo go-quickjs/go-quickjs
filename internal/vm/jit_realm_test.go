@@ -417,14 +417,21 @@ func TestJITFlushKeepsTheRunningRealm(t *testing.T) {
 // Each realm's run leaves the JIT holding no more than its budget: the
 // register form's hint table, doubled at a link a compile's callee was
 // given with no room asked for it (regHint), had left it past its
-// 256 KB: 264,052 bytes at the third step's 24th realm.
+// 256 KB: 264,052 bytes at the third step's 24th realm. The smaller
+// budget is one the JIT runs native code within: past the first chunk of
+// contexts, which it holds while it runs any, it must let code go to make
+// room. At 96 KB it no longer held that chunk once the contexts grew, ran
+// nothing natively, and asked for the contexts again at every loop's back
+// edge, each look at the cache made anew as the clock stepped -- 858,000
+// looks a runtime -- which the test's time was.
 func TestJITRegRealmsWithinTheBudgetClocked(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	fn := compileForTest(t, jitHotProgram(40))
 	for _, step := range []uint64{0, 1, 2, 3} {
-		for _, limit := range []int64{96 << 10, 256 << 10} {
+		for _, limit := range []int64{128 << 10, 256 << 10} {
 			tick := uint64(1000)
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.epochNow = func() uint64 { tick += step; return tick } })
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.flushNow = func() uint64 { return tick / 4 } })
@@ -438,6 +445,9 @@ func TestJITRegRealmsWithinTheBudgetClocked(t *testing.T) {
 					t.Fatalf("step %d, limit %d KB, realm %d: held %d of %d: register code %d, programs %d, shared %d",
 						step, limit>>10, i, s.held(), s.budget, s.regHeld, s.lowerBytes, s.sharedBytes())
 				}
+			}
+			if s := r.jit; s == nil || len(s.ssaCtxs) == 0 || s.entries == 0 {
+				t.Fatalf("step %d, limit %d KB: no native code ran within the budget", step, limit>>10)
 			}
 			r.Close()
 			r.ReleaseClosed()

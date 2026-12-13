@@ -1165,7 +1165,6 @@ internal/vm/jit_prologuecall_test.go TestJITPrologueGenericCalls
 internal/vm/jit_push_test.go TestJITRegPushLeaf
 internal/vm/jit_realm_test.go TestJITDroppedRealmsAreCollected
 internal/vm/jit_realm_test.go TestJITDroppedRealmsLeaveTheCache
-internal/vm/jit_realm_test.go TestJITRegRealmsWithinTheBudgetClocked
 internal/vm/jit_reask_test.go TestJITHostOnlyAskedOnNativeCall
 internal/vm/jit_reask_test.go TestJITHostOnlyAskedOnNewHints
 internal/vm/jit_reask_test.go TestJITHostOnlyRefusedOnce
