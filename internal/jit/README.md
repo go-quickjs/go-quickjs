@@ -669,11 +669,14 @@ V8's optimizer does on its BinaryOperation and CompareOperation hints:
   (`jitRegReopt`), an inlined callee's its owner's. Only the first
   instruction of its register instruction, and none after a commit;
 - **numbers** -- numbers, guarded, as before;
-- **numbers and oddballs** -- numbers, as before, an oddball learned at
-  a guard's failure: the oddballs are booleans as often as not, which the
-  code makes numbers of natively where it knows them for booleans, and
-  built generic, the sums of native loops' booleans (`some`, `every`) had
-  been Go's, the loops with them;
+- **numbers and oddballs** -- a number or an oddball, each converted
+  natively (`OpOddballF64`, the builder's `oddballSite`), anything else a
+  guard's failure, as V8's optimizer speculates on a kNumberOrOddball
+  hint: an addition of them is a float addition, a postfix update's old
+  value the oddball's number. Speculated on numbers alone, as it had
+  been, the oddball the lattice already held failed the guard at every
+  compile, each failure widening nothing, until the site's
+  deoptimizations (`jitSiteDeopts`) built it generic, its addition Go's;
 - **BigInts**, alone or beside numbers and oddballs -- what the BigInt
   feedback says, below, which knows the operation's results;
 - **a string or anything else** -- an object, a symbol

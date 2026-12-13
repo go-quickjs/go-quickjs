@@ -22,11 +22,11 @@ import (
 //     deoptimization for insufficient feedback) -- what Go meets there
 //     the lattice learns, and the code is compiled again for it;
 //   - numbers alone: numbers, as before;
-//   - numbers and oddballs: numbers, as before, an oddball learned at a
-//     guard's failure: the oddballs are booleans as often as not, which
-//     the code makes into numbers natively where it knows them for
-//     booleans, and code generic there had Go make, among others, the
-//     sums of built-in loops' booleans that native loops answer;
+//   - numbers and oddballs: a number or an oddball, each converted
+//     natively (OpOddballF64, oddballSite), anything else a guard's
+//     failure, as V8's optimizer speculates on a kNumberOrOddball hint:
+//     an addition of them a float addition, not Go's, and no
+//     deoptimization at the oddballs the lattice met;
 //   - BigInts, alone or beside numbers and oddballs: as the BigInt
 //     feedback says (BigIntFeedback), whose marks know the operation's
 //     results;
@@ -100,4 +100,17 @@ func (b *builder) unseen(pc int) bool {
 func (b *builder) operandsGeneric(pc int) bool {
 	k, ok := b.operands(pc)
 	return ok && k.Generic()
+}
+
+// oddballSite reports whether the operands of the instruction at pc met
+// oddballs beside numbers and nothing else (abi's OperandsNumeric, the
+// oddball's bit among them), where the builder speculates on a number or
+// an oddball, each converted natively (OpOddballF64), as V8's optimizer
+// does on a kNumberOrOddball hint: speculated on numbers alone, the
+// oddball the lattice already held failed the guard at every compile, each
+// failure widening nothing, until the site's deoptimizations built it
+// generic (the VM's jitSiteDeopts), its addition Go's.
+func (b *builder) oddballSite(pc int) bool {
+	k, ok := b.operands(pc)
+	return ok && k&abi.OperandOddball != 0 && k&^abi.OperandsNumeric == 0
 }

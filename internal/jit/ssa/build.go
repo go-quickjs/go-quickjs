@@ -11237,11 +11237,28 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		return number(o, kind)
 	}
+	// oddballs is whether the site's operands met oddballs beside numbers
+	// and nothing else (oddballSite): each operand a number or an oddball,
+	// converted natively (OpOddballF64), anything else a guard's failure.
+	oddballs := b.oddballSite(pc)
+	// numberOrOddball is numberOf for such a site.
+	numberOrOddball := func(o ir.Operand, boolean bool) *Value {
+		if v := operand(o); boolean && v.Op == OpBoxBool {
+			return f.newValue(blk, OpBoolToF64, Float64, v.Args[0])
+		}
+		if o.Slot < 0 && o.Literal.Kind == ir.Number {
+			return number(o, ir.GuardExit)
+		}
+		return gd.guard(OpOddballF64, Float64, ir.GuardExit, operand(o))
+	}
 	// numeric is numberOf for an operator not equality's, generic once its
 	// guard failed: an oddball converted natively (OpOddballF64), anything
 	// else Go's at a host exit.
 	numeric := func(o ir.Operand, generic, boolean bool) *Value {
 		if !generic {
+			if oddballs {
+				return numberOrOddball(o, boolean)
+			}
 			return numberOf(o, ir.GuardExit, boolean)
 		}
 		if v := operand(o); boolean && v.Op == OpBoxBool {
@@ -11352,6 +11369,8 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// deoptimize, from the first: one that is no number, a
 			// string's, had left at every remainder, learning nothing.
 			x, y = numeric(in.Left, true, in.Bools&1 != 0), numeric(in.Right, true, in.Bools&2 != 0)
+		} else if oddballs && kind == ir.GuardExit {
+			x, y = numberOrOddball(in.Left, in.Bools&1 != 0), numberOrOddball(in.Right, in.Bools&2 != 0)
 		} else {
 			x, y = numberOf(in.Left, kind, in.Bools&1 != 0), numberOf(in.Right, kind, in.Bools&2 != 0)
 		}
@@ -11405,7 +11424,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		old := operand(in.Left)
 		generic := b.generic(pc)
 		x := numeric(in.Left, generic, false)
-		if generic {
+		if generic || oddballs {
 			// A postfix's value is the old one's number: an oddball's too.
 			old = boxF(x)
 		}
@@ -11448,6 +11467,8 @@ func (b *builder) instruction(blk *Block, pc int) {
 			var x, y *Value
 			if in.Operator != ir.Eq && in.Operator != ir.Ne && b.generic(pc) {
 				x, y = numeric(in.Left, true, false), numeric(in.Right, true, false)
+			} else if oddballs && kind == ir.GuardExit {
+				x, y = numberOrOddball(in.Left, false), numberOrOddball(in.Right, false)
 			} else {
 				x, y = number(in.Left, kind), number(in.Right, kind)
 			}

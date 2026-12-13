@@ -321,7 +321,10 @@ func TestJITLatticeSpeculates(t *testing.T) {
 		run(`drive(10, rare, 2, true)`, "5")
 		return
 	}
-	for _, name := range []string{"strs", "odd", "oadd", "olt", "obj", "rare"} {
+	// odd is not among them: drive's code inlines it, and its oddballs,
+	// converted natively (TestJITLatticeOddballs), deoptimize nothing that
+	// had it compiled on its own.
+	for _, name := range []string{"strs", "oadd", "olt", "obj", "rare"} {
 		if e := jitCodeForTest(r, name); e == nil || e.invalid {
 			t.Fatalf("%s has no code", name)
 		}
@@ -336,8 +339,8 @@ func TestJITLatticeSpeculates(t *testing.T) {
 			t.Errorf("%s: invalid %v, %d deoptimizations, failed at %v", c.name, e.invalid, e.deopts, e.failed)
 		}
 	}
-	// Oddballs beside numbers, taken for numbers as without the lattice,
-	// and then a string: concatenated, and compared as a string.
+	// Oddballs beside numbers, each a number or an oddball converted
+	// natively, and then a string: concatenated, and compared as a string.
 	run(`drive(100, oadd, null, 2) + drive(100, oadd, true, 0.5)`, "3.5")
 	run(`drive(100, olt, null, 1) + drive(100, olt, 2, 1)`, "1")
 	run(`drive(10, oadd, "s", 1)`, `"s1"`)
@@ -383,6 +386,82 @@ func TestJITLatticeSpeculates(t *testing.T) {
 	}
 	if got := abi.Operands(cl.jitRegOps[mul]); got != abi.OperandInt32 {
 		t.Errorf("rare's multiplication learned %#x at its host exit, want an int32's", got)
+	}
+}
+
+// latticeOddSrc's operators meet oddballs beside numbers from their
+// first runs, in the interpreter, before any compile.
+const latticeOddSrc = `
+function oadd(a, b) { return a + b }
+function olt(a, b) { return a < b ? 1 : 0 }
+function oneg(a) { return -a }
+function oinc(a) { a++; return a }
+function loop(n) {
+	let s = 0;
+	for (let i = 0; i < n; i++) {
+		const odd = i & 1, x = odd ? true : 1.5, y = i & 2 ? null : 0.5, z = i & 4 ? undefined : 2;
+		s += oadd(x, 2) + olt(y, 1) + oneg(i & 8 ? false : 3) + (oinc(z) | 0);
+	}
+	return s;
+}
+`
+
+// TestJITLatticeOddballs checks operators whose lattice met oddballs
+// beside numbers are built on a number or an oddball, each converted
+// natively, from the first compile: the oddballs they meet make no
+// deoptimization. Speculated on numbers alone, as they had been, each
+// oddball failed the guard at every compile, the lattice widening nothing,
+// until the site's deoptimizations built it generic, its addition Go's.
+func TestJITLatticeOddballs(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(r.Close)
+	jitDefaultsForTest(r)
+	if !regNativeDefault {
+		t.Skip("no lattice without the native handlers")
+	}
+	if _, err := r.Run(compileForTest(t, latticeOddSrc)); err != nil {
+		t.Fatal(err)
+	}
+	// The interpreter's answer, n turns of 16 kinds of turn.
+	want := 0.0
+	for i := 0; i < 16; i++ {
+		x := 1.5
+		if i&1 != 0 {
+			x = 1
+		}
+		y := 1.0 // 0.5 < 1 and null < 1
+		neg := -3.0
+		if i&8 != 0 {
+			neg = 0
+		}
+		inc := 3.0
+		if i&4 != 0 {
+			inc = 0 // NaN | 0
+		}
+		want += x + 2 + y + neg + inc
+	}
+	const n = 1 << 16
+	want *= n / 16
+	v, err := r.Run(compileForTest(t, fmt.Sprintf("loop(%d)", n)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Number(); got != want {
+		t.Errorf("loop(%d) = %v, want %v", n, got, want)
+	}
+	if e := jitCodeForTest(r, "loop"); e == nil {
+		t.Fatal("loop has no code")
+	}
+	deopts := 0
+	for _, l := range r.jit.regLearned {
+		deopts += int(l.deopts)
+	}
+	if deopts != 0 {
+		t.Errorf("%d deoptimizations at oddballs the lattice met", deopts)
 	}
 }
 
