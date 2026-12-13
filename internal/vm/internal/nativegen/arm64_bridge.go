@@ -1359,10 +1359,12 @@ func bridgeARM64(a *Asm, v *variant) (late func(), set func(b *block)) {
 	g.jitIn()
 	g.jitBack()
 	g.cmpL = a.NewLabel()
-	return func() { g.jitInline(); g.jitCompare(); g.levelBack() }, func(b *block) {
+	g.linkInL, g.linkBackL = a.NewLabel(), a.NewLabel()
+	return func() { g.jitInline(); g.jitCompare(); g.levelBack(); g.linkIn(); g.linkBack() }, func(b *block) {
 		b.bridgeCheck, b.bridgeIn, b.levelEnd = a.Offset(g.bridgeCheckL), a.Offset(g.bridgeInL), a.Offset(g.levelEndL)
 		b.jitIn, b.jitBack, b.jitInFast = a.Offset(g.jitInL), a.Offset(g.jitBackL), a.Offset(g.jitInFastL)
 		b.cmp, b.levelBack = a.Offset(g.cmpL), a.Offset(g.levelBackL)
+		b.linkIn, b.linkBack = a.Offset(g.linkInL), a.Offset(g.linkBackL)
 	}
 }
 

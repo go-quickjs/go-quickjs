@@ -1334,7 +1334,11 @@ func (g *armGen) record(mode int, win int32) {
 		cont = g.contSuper
 	}
 	a.Load(rS, rCtx, win)
-	if g.jitting {
+	if g.linking {
+		// The level's native call's way back to its continuation
+		// (linkIn's linkBack).
+		a.Adr(r8, g.linkBackL)
+	} else if g.jitting {
 		// The level's way back into its code (jitIn's jitBack).
 		a.Adr(r8, g.jitBackL)
 	} else if g.owned {

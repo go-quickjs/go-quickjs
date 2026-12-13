@@ -961,15 +961,21 @@ type Context struct {
 // counting it made while the call is under way; and InSnap, that the call
 // came by JITIn, from the routine that saved the level's registers past its
 // frame's end (mir's savingCall), so that the level's frame ends at the
-// snapshot's link word, below the stack's top. Native code reaches them
-// through the context's In.
+// snapshot's link word, below the stack's top. A call native code made
+// itself, not a call of Go -- the native call of a function with no
+// optimized code, which goes to the VM's linkIn (Encoding's LinkInRoutine) --
+// keeps two more: InLinkRet, the call's continuation in the level's code,
+// where the callee's return goes on (the VM's linkBack), and InLinkFail,
+// where the call goes on where linkIn does not make it, its call of Go;
+// InLinkRet is 0 while no such call is under way. Native code reaches
+// them through the context's In.
 type InWords struct {
 	LevelArg                               uintptr
 	InNC, InPrevNL, InPrevL                uintptr
 	InDepth0, InDepth, InLazy0, InTop0     uintptr
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
 	InLive, InCmpSt, InCmpStage, InFramed  uintptr
-	InSnap                                 uintptr
+	InSnap, InLinkRet, InLinkFail          uintptr
 	// LevelKept, LevelCtor and LevelFramed describe a level the handlers
 	// entered with no frame of their own (the VM's bridgeIn), for its end
 	// (the handlers' levelEnd) and Go's take-over of it: the arguments it
@@ -1985,6 +1991,8 @@ var (
 	OffInCmpStage   = int32(unsafe.Offsetof(InWords{}.InCmpStage))
 	OffInFramed     = int32(unsafe.Offsetof(InWords{}.InFramed))
 	OffInSnap       = int32(unsafe.Offsetof(InWords{}.InSnap))
+	OffInLinkRet    = int32(unsafe.Offsetof(InWords{}.InLinkRet))
+	OffInLinkFail   = int32(unsafe.Offsetof(InWords{}.InLinkFail))
 	OffLevelKept    = int32(unsafe.Offsetof(InWords{}.LevelKept))
 	OffLevelCtor    = int32(unsafe.Offsetof(InWords{}.LevelCtor))
 	OffLevelClosure = int32(unsafe.Offsetof(InWords{}.LevelClosure))
@@ -2530,6 +2538,23 @@ type Encoding struct {
 	// method's, that goes to GoFast (mir's goCallingLive), whose inputs
 	// are GoFast's; 0 sends every such call to GoFast.
 	JITInFast uint64
+	// LinkInRoutine is where a native call goes whose callee has no optimized
+	// code -- a link with no entry: baseline code, or the interpreter's --
+	// where the level's context names a Region: the VM's routine that runs
+	// the callee by the register interpreter's handlers on the level's
+	// native loop and returns to the call's continuation as a native
+	// callee returns (V8's Call builtin jumping to a function's baseline
+	// code or InterpreterEntryTrampoline). Its inputs: the context in the
+	// context register, the level's window and operands' first in the
+	// context (Locals, Stack: frameOut), the callee's window past the VM's
+	// stack's top, its function in register 0, a method call's receiver in
+	// 1, the arguments from 2; the call of Go to go on to where the
+	// routine does not make the call, which it reaches with every register
+	// as it was, in the In words' InLinkFail; and, in the scratch
+	// registers, the call's continuation and its description (a
+	// GoCallState: its kind, arguments' count, PC and keep cell). 0: every
+	// such call is that call of Go.
+	LinkInRoutine uint64
 	// GoStubs are where native code jumps for the calls of Go that have a
 	// routine of their own (GoStub), as V8's code calls a builtin at its own
 	// entry with its descriptor's registers rather than one runtime entry

@@ -33,7 +33,11 @@ func jitInAddr() uint64 { return 0 }
 
 func jitInFastAddr() uint64 { return 0 }
 
-var nativeJITBack uintptr
+// jitLinkInAddr is 0 and nativeJITLinkBack none: no linkIn without the
+// feedback dispatcher, whose block holds it.
+func jitLinkInAddr() uint64 { return 0 }
+
+var nativeJITBack, nativeJITLinkBack uintptr
 
 // nativeJITLevelBack is 0: no level Go unwinds is a frame of the native
 // loop without the feedback dispatcher, whose block holds levelBack.

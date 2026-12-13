@@ -255,6 +255,25 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 		*p.at = p.to
 		s.lazyPatched++
 	}
+	// And the continuations of the native calls whose callees linkIn runs
+	// (their levels' In words' InLinkRet), which linkBack returns to and
+	// Go's end of the callee goes on at (jitLinkInEnd).
+	for at := s.jitInL; at != 0; {
+		ctx := (*abi.Context)(nativePtr(&at))
+		at = ctx.In.InPrevL
+		back := ctx.In.InLinkRet
+		if back == 0 || !e.code.Contains(back) {
+			continue
+		}
+		to := lazy
+		if st := e.code.CallAt(back); st != nil {
+			to = e.code.Start() + uintptr(st.Lazy)
+		}
+		if back != to {
+			ctx.In.InLinkRet = to
+			s.lazyPatched++
+		}
+	}
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkPatch)
 	}
@@ -268,12 +287,20 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 // answer, which the lazy exit left in the context's RetValue, pending for
 // the call (regPending), which Go finishes the call's instruction with.
 // idx is the level's context's index. A deep call's path's check that
-// failed (abi.ExitJoinLeft) leaves there as such a return does.
+// failed (abi.ExitJoinLeft) leaves there as such a return does. A callee
+// linkIn ran that threw, which Go ended (jitLinkInEnd), sends its call's
+// level there with what it threw (jitState's linkThrow), the call's to
+// throw.
 func (r *Runtime) jitLazyLeft(idx int, ctx *abi.Context) {
 	s := r.jit
 	v := *(*Value)(unsafe.Pointer(&ctx.RetValue))
 	rpc, _ := jit.CallPC(ctx)
 	jit.ExpandCall(ctx)
-	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, step: true}
+	err := s.linkThrow
+	s.linkThrow = nil
+	if err != nil {
+		v = Undefined
+	}
+	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: err, step: true}
 	s.lazyExits++
 }

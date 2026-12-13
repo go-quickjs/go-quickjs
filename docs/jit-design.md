@@ -3840,6 +3840,21 @@ the bridge's own cost, below).
      aside, whose base ran one of the four placements at 267 ms, the
      rest and every placement of the change at 436 to 454; Web Tooling
      +0.5% at two placements.
+   - *The handlers entered by the native call itself* (`linkIn`,
+     `linkBack`; docs/calls.md, "A native call by the handlers"): a
+     native call of a function, plain or a method's, whose link has no
+     entry jumps to the handlers' `linkIn` with its window as it wrote
+     it, rather than to its call of Go, which ran the callee through
+     `jitIn`; the callee's frame record returns to `linkBack`, which
+     returns as a native callee does. Counted (`-jitreport`, every
+     suite, one run a benchmark, against the step before): the calls
+     the handlers make for native code stay the same in number, moved
+     from `jitIn` to `linkIn` -- Web Tooling 732,043 to 185,722 by
+     `jitIn` and 546,278 by `linkIn`, Octane 215,709 to 83,640 and
+     132,188, Are We Fast Yet 13,639 to 3,767 and 9,872, the V8 suite
+     1,035 to 231 and 804, ssr 2,676 to 214 and 2,462; the
+     micro-benchmarks' all `jitIn`'s still (callbacks'); no count of
+     any benchmark grew twofold.
    What is left of F4 and F5, measured at this point (Web Tooling, one
    run a tool, by the callee): calls in tail position deep in the stack
    in native callees' frames of functions native callers do not call

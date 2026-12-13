@@ -7602,6 +7602,25 @@ ends the call as a call of Go ends (vm's `jitInEnd`): the result in the
 keep cell, a throw the frame's handler's or the call's exit's, and the
 code entered again by the loop at `GoResume`.
 
+A native call of register code's of a function, plain or a method's,
+made from the level's own code, whose link has no entry, makes no call of
+Go first: its cold path (mir's `linkTo`, `linkInSite`) jumps, where the
+level's context names the region, to the feedback block's `linkIn`
+(`abi.Encoding`'s `LinkInRoutine`) with the call's window as the call
+wrote it, its continuation and a description of the call (a
+`GoCallState` of the site's own, wired to its learned functions as any);
+`linkIn` checks and makes the callee's frame as `jitIn` does, its record
+returning to `linkBack`, which returns to the call's continuation as every
+native callee's return does (`returnTail`'s registers) -- V8's `Call`
+builtin entering a function's baseline code. What it refuses is the call
+of Go the path made before, every register as it was (`InLinkFail`). Go's
+end of the callee's frame (vm's `jitLinkInEnd`) goes on at the
+continuation through the code's resume routine, or, for a throw, at the
+call's lazy prefix, whose exit throws it at the call (`jitLazyLeft`);
+`jitLazyFrames` sends `InLinkRet`, the continuation the In words keep, to
+the lazy prefix as it does a record's. docs/calls.md, "A native call by
+the handlers", is its design.
+
 One native context serves every level of its loop's runs, nested, so a
 call's state is kept with the calling level's context, in its In words
 (`abi.InWords`, which the context's `In` points to, apart from the

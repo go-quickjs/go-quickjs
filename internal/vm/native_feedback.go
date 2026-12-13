@@ -60,11 +60,13 @@ func nativeBridgeTableAddr() uintptr
 // (jit_loopdrive.go's jitUnwindBegin), and nativeLevelEnd the routine a
 // continuation of the handlers' goes to where a level of optimized code
 // they entered with no frame of their own has ended (nativeCtx's
-// levelEnd).
-var nativeBridgeCheck, nativeBridgeIn, nativeJITIn, nativeJITBack, nativeJITInFast, nativeJITCompare, nativeJITLevelBack, nativeLevelEnd = func() (uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) {
+// levelEnd); nativeJITLinkIn and nativeJITLinkBack the optimizing tier's
+// native call of a function with no optimized code by the handlers and its
+// callee's frame record's continuation (jit_native_in.go's linkIn).
+var nativeBridgeCheck, nativeBridgeIn, nativeJITIn, nativeJITBack, nativeJITInFast, nativeJITCompare, nativeJITLevelBack, nativeLevelEnd, nativeJITLinkIn, nativeJITLinkBack = func() (uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) {
 	addr := nativeBridgeTableAddr()
-	t := (*[8]uintptr)(nativePtr(&addr))
-	return t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]
+	t := (*[10]uintptr)(nativePtr(&addr))
+	return t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9]
 }()
 
 // jitInAddr is abi.Encoding's JITIn: nativeJITIn, the feedback
@@ -73,6 +75,10 @@ func jitInAddr() uint64 { return uint64(nativeJITIn) }
 
 // jitInFastAddr is abi.Encoding's JITInFast, as jitInAddr is its JITIn.
 func jitInFastAddr() uint64 { return uint64(nativeJITInFast) }
+
+// jitLinkInAddr is abi.Encoding's LinkInRoutine: nativeJITLinkIn, the feedback
+// dispatcher's.
+func jitLinkInAddr() uint64 { return uint64(nativeJITLinkIn) }
 
 // nativeBridgeFor is the bridge's routines a context of dispatcher d
 // jumps to (nativeCtx's bridge, bridgeIn): the feedback dispatcher's,

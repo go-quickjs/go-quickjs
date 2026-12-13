@@ -1676,7 +1676,8 @@ func (g *nativeGen) jitInline() {
 // bridgeAMD64 lays the feedback variant's bridge routines in its block
 // (bridgeCheck, bridgeIn, and jitIn and jitBack, the other
 // way), and gives b their offsets once the block is made; late lays what
-// it lays after the block's routines (jitInline, jitCompare).
+// it lays after the block's routines (jitInline, jitCompare, levelBack,
+// and linkIn and linkBack, the native call's way to the handlers).
 func bridgeAMD64(a *Asm, v *variant) (late func(), set func(b *block)) {
 	g := &nativeGen{a: a, v: v}
 	g.bridgeCheckL, g.bridgeInL, g.levelEndL = a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -1687,10 +1688,12 @@ func bridgeAMD64(a *Asm, v *variant) (late func(), set func(b *block)) {
 	g.jitIn()
 	g.jitBack()
 	g.cmpL = a.NewLabel()
-	return func() { g.jitInline(); g.jitCompare(); g.levelBack() }, func(b *block) {
+	g.linkInL, g.linkBackL = a.NewLabel(), a.NewLabel()
+	return func() { g.jitInline(); g.jitCompare(); g.levelBack(); g.linkIn(); g.linkBack() }, func(b *block) {
 		b.bridgeCheck, b.bridgeIn, b.levelEnd = a.Offset(g.bridgeCheckL), a.Offset(g.bridgeInL), a.Offset(g.levelEndL)
 		b.jitIn, b.jitBack, b.jitInFast = a.Offset(g.jitInL), a.Offset(g.jitBackL), a.Offset(g.jitInFastL)
 		b.cmp, b.levelBack = a.Offset(g.cmpL), a.Offset(g.levelBackL)
+		b.linkIn, b.linkBack = a.Offset(g.linkInL), a.Offset(g.linkBackL)
 	}
 }
 

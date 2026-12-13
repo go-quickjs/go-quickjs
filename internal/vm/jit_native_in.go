@@ -545,6 +545,10 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 // it goes on from: jitInEnd takes the level's (InBaseTop).
 func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ int, v Value) (Value, bool) {
 	ctx := (*abi.Context)(nativePtr(&n.jitL))
+	if ctx.In.InLinkRet != 0 {
+		// A native call's, linkIn's (its record's continuation linkBack).
+		return r.jitLinkInEnd(s, n, nf, kind, v)
+	}
 	// The frame's pop gave the stack's top of the frame its record names,
 	// the native loop's, which lies below the calling level's scratch
 	// slots and homes and below its native callees' windows. The level's
@@ -721,6 +725,93 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	return Undefined, false
 }
 
+// jitLinkInEnd ends, as jitInEnd ends the frame of a call jitIn made, nf,
+// the frame linkIn made for a native call of the level in native context
+// n's jitL -- of kind kind, popped, Go having ended it: returned v, or
+// thrown s's error -- and the call goes on as the callee's native return
+// would have it go on (linkBack): what linkIn raised put back, the level's
+// frame the context's top frame again, and the level's code entered again
+// by the loop at the call's continuation (InLinkRet) through its resume
+// routine (mir's resumeCall), the answer in the context's RetValue, the
+// stack's top the callee's window's start (ResumeBase), as Go goes on in a
+// caller's code after a native callee it finished (jitUnwindRoot). A throw,
+// a run stopped, or code made invalid since sends the level to the call's
+// lazy prefix instead, its exit's (jitLazyLeft), which finishes the call's
+// instruction in the interpreter with the answer, or the throw (jitState's
+// linkThrow). It reports what nativeEnd does.
+func (r *Runtime) jitLinkInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, v Value) (Value, bool) {
+	ctx := (*abi.Context)(nativePtr(&n.jitL))
+	baseTop := int(ctx.In.InBaseTop)
+	r.stackTop = baseTop
+	err := s.err
+	s.err = nil
+	js := r.jit
+	if err == errRegRestart || err == errTailCall {
+		js.jitInEndRuns++
+	}
+	if err == errRegRestart {
+		if kind == regFrameEnter {
+			u := uint(r.frameDepth)
+			nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
+		}
+		v, err = r.regRerun(nf, kind, baseTop)
+	}
+	if err == errTailCall {
+		v, err = r.regTailRest()
+	}
+	if err != nil {
+		v = Undefined
+	}
+	js.linkEnds++
+	ctx.ExitKind = 0
+	// Put back what linkIn raised, as linkBack puts it back (jitInEnd).
+	r.stackTop = baseTop
+	r.frameDepth = int(ctx.In.InDepth0)
+	js.ctxTop = int(ctx.In.InTop0)
+	r.jitLazyTop = int(ctx.In.InLazy0)
+	js.jitInL = ctx.In.InPrevL
+	n.jitL = ctx.In.InPrevNL
+	n.retDone, n.jitCtx = 3, ctx.In.InJitCtx
+	r.reuseQuiet--
+	n.nf = uintptr(unsafe.Pointer(r.frameAt(r.frameDepth - 1)))
+	n.topOK = 0
+	back := ctx.In.InLinkRet
+	ctx.In.InLinkRet = 0
+	ctx.GoState, ctx.GoStatus = 0, 0
+	if root := int(ctx.In.InRunAt) - 1; uint64(ctx.In.InShared) != js.ssaSharedGen && root >= 0 && root < len(js.regRuns) {
+		r.jitShareContexts(root, js.regRuns[root].f)
+	}
+	e := js.regCodeAt(back)
+	if e == nil || e.code == nil {
+		return r.jitInEndClosed(n)
+	}
+	if err != nil || r.stopped != nil || e.invalid {
+		// The call finished in the interpreter, from its lazy prefix: the
+		// level's frame written from the call's state there, the answer --
+		// or the throw -- the call's (jitLazyLeft).
+		if st := e.code.CallAt(back); st != nil {
+			back = e.code.Start() + uintptr(st.Lazy)
+		} else {
+			back = e.code.LazyExit()
+		}
+		js.linkThrow = err
+	}
+	if jitLevelOf(ctx).Code()&abi.CodeKept != 0 || ctx.In.Kept.Valid != 0 {
+		jitHeaderBack(ctx, e.code.Frame())
+	}
+	ctx.ResumeBase = uint64(baseTop)
+	*(*Value)(unsafe.Pointer(&ctx.RetValue)) = v
+	at := e.code.ResumeAddress(back, ctx)
+	if at == 0 {
+		js.linkThrow = nil
+		return r.jitInEndClosed(n)
+	}
+	lc := (*abi.Context)(nativePtr(&n.jitCtx))
+	lc.LevelAt, lc.In.LevelArg = at, uintptr(unsafe.Pointer(ctx))
+	n.enterAt = jitLevelEnterAddr()
+	return Undefined, false
+}
+
 // jitInEndClosed ends the stretch of the level whose loop's native context
 // n is, its code closed under it where jitInEnd would go on in it, as a
 // stretch whose code closed ends (jitRegStretchEnd, jit.ErrClosed).
@@ -810,6 +901,17 @@ func (r *Runtime) JITInRebinds() (rebinds, depthOff uint64) {
 		return 0, 0
 	}
 	return 0, s.jitInDepthOff
+}
+
+// JITLinkCounts is how many native calls of callees with no optimized code
+// the optimizing tier's code made by the handlers (linkIn), and how many
+// of the callees' frames Go ended (jitLinkInEnd).
+func (r *Runtime) JITLinkCounts() (ins, ends uint64) {
+	s := r.jit
+	if s == nil {
+		return 0, 0
+	}
+	return s.linkIns, s.linkEnds
 }
 
 // JITInCounts is how many calls of callees with no optimized code the

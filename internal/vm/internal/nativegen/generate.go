@@ -70,6 +70,11 @@ type block struct {
 	// jumps to; levelBack the continuation of the frame record of a level
 	// Go unwound as a frame of the native loop (its seventh slot).
 	cmp, levelBack int
+	// linkIn and linkBack are, in the feedback variant's block, where the
+	// optimizing tier's native call of a function with no optimized code
+	// runs it by the handlers (abi.Encoding's LinkInRoutine), and the continuation
+	// of such a callee's frame record (its ninth and tenth slots).
+	linkIn, linkBack int
 	// builtin is, in amd64's plain block, the offset of call_method_w's
 	// way to its built-ins but push (amd64BuiltinAt).
 	builtin int

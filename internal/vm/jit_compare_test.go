@@ -278,7 +278,8 @@ func TestJITCompareAfterGenerators(t *testing.T) {
 			}
 			r := jitAgreesForTest(t, compareAfterGensSetup, rounds...)
 			made, calls, _ := r.JITCompareCounts()
-			ins, fallbacks, _, _ := r.JITInCounts()
+			_, fallbacks, _, _ := r.JITInCounts()
+			ins := r.jitHandlerCallsForTest()
 			t.Logf("generators linked %v; comparisons made natively %d, calls %d; calls by the handlers %d, left to Go %d", r.jit.regGens, made, calls, ins, fallbacks)
 			if !r.jitInOn() {
 				return

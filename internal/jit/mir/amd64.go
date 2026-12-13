@@ -3544,6 +3544,18 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		frameInX:   frameInX,
 		inPlace:    true,
 	}
+	// Where the callee has no code native callers call (its link's entry
+	// 0), and the call is register code's of a function, plain or a
+	// method's, made from the frame's own code: the handlers' linkIn
+	// (linkTo), which makes the call natively by the register
+	// interpreter's handlers on the level's native loop, else the call of
+	// Go it was.
+	noEntry := goCall
+	if win && generic && linkInSite(site, c.enc) && c.callSkip == 0 && leftOut == nil {
+		lk := &amd64LinkIn{v: v, site: site, callees: callees, back: cs.back}
+		noEntry = func() amd64.Label { return c.linkTo(lk, nil, goCall) }
+		cs.link = lk
+	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
 		if genOnly {
@@ -3566,7 +3578,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Load(scratchA, callLink, c.enc.LinkEntry)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		if generic {
-			c.a.Jcc(amd64.CondE, goCall())
+			if cs.link != nil {
+				c.a.Jcc(amd64.CondE, c.linkTo(cs.link, t, goCall))
+			} else {
+				c.a.Jcc(amd64.CondE, goCall())
+			}
 			c.callSetupSite(&cs, t)
 			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
@@ -3611,8 +3627,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if win {
 			// No code: Go's call, from native code, as a site's of a
 			// callee with none is register code's -- no entry from Go of
-			// its own, which nothing would jump to.
-			c.a.Jcc(amd64.CondE, goCall())
+			// its own, which nothing would jump to -- or the handlers'
+			// linkIn's first.
+			c.a.Jcc(amd64.CondE, noEntry())
 			c.callSetupGen(&cs)
 			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
@@ -3706,6 +3723,63 @@ type amd64CallSetup struct {
 	receiver   bool
 	frameInX   bool
 	inPlace    bool
+	// link, where not nil, is the call's way to the handlers' linkIn
+	// where its callee has no call entry (linkTo).
+	link *amd64LinkIn
+}
+
+// amd64LinkIn is a native call's way to the VM's linkIn (linkTo): the call
+// v, its site, the functions its window leaves out (windowCallees), its
+// continuation, and the description linkIn reads (goState), made once.
+type amd64LinkIn struct {
+	_       [0]func()
+	v       *ssa.Value
+	site    *ssa.CallSite
+	callees []uintptr
+	back    amd64.Label
+	gs      *abi.GoCallState
+}
+
+// linkTo is the cold path of the native call lk.v where its callee -- t, a
+// site's, or for nil the function the generic check found -- has no call
+// entry: where the level's context names a Region, the callee's function
+// in its window's register 0 where the window leaves it out, the level's
+// window and operands' first in the context (frameOut), the call of Go
+// goCall makes in the In words' InLinkFail, and on to the VM's linkIn
+// (abi.Encoding's LinkInRoutine) with the call's continuation in scratchA and its
+// description in scratchC; else goCall's call of Go. The window's address
+// is in xScratch2 (frameInX), the allocatable registers as at the call of
+// Go, which linkIn goes on to with them where it does not make the call.
+func (c *compiler) linkTo(lk *amd64LinkIn, t *ssa.CallSite, goCall func() amd64.Label) amd64.Label {
+	l := c.a.NewLabel()
+	if lk.gs == nil {
+		lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
+	}
+	gs, back, gc := lk.gs, lk.back, goCall()
+	c.cold = append(c.cold, func() {
+		c.a.Bind(l)
+		c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
+		c.a.Jcc(amd64.CondE, gc)
+		if lk.callees != nil {
+			c.a.MovQFromX(scratchC, xScratch2)
+			if t == nil || t.ByCode != 0 {
+				c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			} else {
+				c.movImm(scratchA, uint64(t.Callee))
+			}
+			c.a.Store(scratchC, c.enc.RefOffset, scratchA)
+			c.storeImm(scratchC, c.enc.NumOffset, c.enc.Object, scratchA)
+		}
+		c.frameOut()
+		c.a.Load(scratchB, regCtx, abi.OffIn)
+		c.a.LeaLabel(scratchA, gc)
+		c.a.Store(scratchB, abi.OffInLinkFail, scratchA)
+		c.a.LeaLabel(scratchA, back)
+		c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(gs))))
+		c.movImm(scratchB, c.enc.LinkInRoutine)
+		c.a.JmpReg(scratchB)
+	})
+	return l
 }
 
 // callSetupSite writes what the call of t knows of its callee's frame and

@@ -338,7 +338,7 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 				p := &at[k]
 				p.unlooped = r.JITLoopUnneeded()
 				p.entered = r.JITLoopRunsBy()[jitLoopRunNames[jitLoopRunEntered]]
-				p.ins, _, _, _ = r.JITInCounts()
+				p.ins = r.jitHandlerCallsForTest()
 			}
 		}
 		return strings.Join(out, ","), r, at

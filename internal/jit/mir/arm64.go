@@ -6168,6 +6168,14 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		receiver:   receiver,
 		inPlace:    true,
 	}
+	// As amd64's: a callee with no call entry, the handlers' linkIn first
+	// (linkTo).
+	noEntry := goCall
+	if win && generic && linkInSite(site, c.enc) && c.callSkip == 0 && leftOut == nil {
+		lk := &a64LinkIn{v: v, site: site, callees: callees, back: cs.back}
+		noEntry = func() arm64.Label { return c.linkTo(lk, nil, goCall) }
+		cs.link = lk
+	}
 	for i, t := range sites {
 		if genOnly {
 			break
@@ -6188,7 +6196,11 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkEntry))
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
 		if generic {
-			c.a.Cbz(a64D, goCall(), true)
+			if cs.link != nil {
+				c.a.Cbz(a64D, c.linkTo(cs.link, t, goCall), true)
+			} else {
+				c.a.Cbz(a64D, goCall(), true)
+			}
 			c.callSetupSite(&cs, t)
 			c.calleeDepth()
 			c.a.Br(a64D)
@@ -6229,8 +6241,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
 		if win {
 			// As amd64's: no code, Go's call, with no entry from Go of its
-			// own.
-			c.a.Cbz(a64D, goCall(), true)
+			// own, or the handlers' linkIn's first.
+			c.a.Cbz(a64D, noEntry(), true)
 		} else {
 			c.a.Cbz(a64D, none, true)
 		}
@@ -6309,6 +6321,59 @@ type a64CallSetup struct {
 	direct     bool
 	receiver   bool
 	inPlace    bool
+	// link is amd64's.
+	link *a64LinkIn
+}
+
+// a64LinkIn is amd64's amd64LinkIn.
+type a64LinkIn struct {
+	_       [0]func()
+	v       *ssa.Value
+	site    *ssa.CallSite
+	callees []uintptr
+	back    arm64.Label
+	gs      *abi.GoCallState
+}
+
+// linkTo is amd64's: the cold path of the native call lk.v where its
+// callee has no call entry, on to the VM's linkIn with the call's
+// continuation in a64A and its description in a64C, else goCall's call of
+// Go; the window's address made of the stack's top, in scratch registers
+// alone.
+func (c *a64Compiler) linkTo(lk *a64LinkIn, t *ssa.CallSite, goCall func() arm64.Label) arm64.Label {
+	l := c.a.NewLabel()
+	if lk.gs == nil {
+		lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
+	}
+	gs, back, gc := lk.gs, lk.back, goCall()
+	c.cold = append(c.cold, func() {
+		c.a.Bind(l)
+		c.a.Load(a64A, a64Ctx, abi.OffRegion)
+		c.a.Cbz(a64A, gc, true)
+		if lk.callees != nil {
+			c.a.Load(a64C, a64Ctx, abi.OffStackTop)
+			c.a.Load(a64C, a64C, 0)
+			c.a.Load(a64A, a64Ctx, abi.OffStackBase)
+			c.a.AddLsl(a64C, a64A, a64C, 4)
+			if t == nil || t.ByCode != 0 {
+				c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+			} else {
+				c.movImm(a64A, uint64(t.Callee))
+			}
+			c.a.Store(a64C, c.enc.RefOffset, a64A)
+			c.movImm(a64A, c.enc.Object)
+			c.a.Store(a64C, c.enc.NumOffset, a64A)
+		}
+		c.frameOut()
+		c.a.Load(a64B, a64Ctx, abi.OffIn)
+		c.a.AdrJump(a64A, gc)
+		c.a.Store(a64B, abi.OffInLinkFail, a64A)
+		c.a.Adr(a64A, back)
+		c.movImm(a64C, uint64(uintptr(unsafe.Pointer(gs))))
+		c.movImm(a64D, c.enc.LinkInRoutine)
+		c.a.Br(a64D)
+	})
+	return l
 }
 
 // callSetupSite is amd64's callSetupSite: it keeps a64CallLink and a64D, the

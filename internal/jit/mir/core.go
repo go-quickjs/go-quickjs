@@ -7935,6 +7935,21 @@ func jitInOp(op uint64) bool {
 	return ssa.GoOp(op&0xff) == ssa.GoCall && (kind == 0 || kind == abi.GoCallMethod) && int(op>>abi.GoOpArgcShift&0xff)+2 <= abi.MaxGoArgs
 }
 
+// linkInSite reports whether register code's native call of site, where
+// its callee has no call entry, may go to the VM's linkIn (abi.Encoding's
+// LinkInRoutine, mir's linkTo): a call of a function, plain or a method's, of an
+// encoding that has the routine -- no construction, super(), getter or
+// setter, forwarding call or call through Function.prototype.call, whose
+// callee's frame is made otherwise.
+func linkInSite(site *ssa.CallSite, enc abi.Encoding) bool {
+	if enc.LinkInRoutine == 0 || site.Window == 0 || site.Via != 0 || site.Forward || site.Super || site.Accessor != ssa.AccessorNone ||
+		site.Pool != 0 || site.Derived || site.Push || site.Pop || site.Alloc || site.Receiver || site.Literal || site.Argc > 0xff {
+		return false
+	}
+	kind := goCallWord(site) >> abi.GoOpKindShift & 0xff
+	return kind == 0 || kind == abi.GoCallMethod
+}
+
 // windowGoCall reports whether a call of Go, v, made where register code's
 // native call of a function does not make it natively (ssa.CallSite's
 // Window), has more operands than the context's (abi.MaxGoArgs): it

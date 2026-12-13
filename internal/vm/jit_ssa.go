@@ -73,6 +73,7 @@ var jitEncoding = abi.Encoding{
 	GoFast:           uint64(jitGoFastAddr()),
 	JITIn:            jitInAddr(),
 	JITInFast:        jitInFastAddr(),
+	LinkInRoutine:    jitLinkInAddr(),
 	GoStubs:          jitGoStubs(),
 	StoreRef:         jit.StoreRef(),
 	Round:            runtime.GOARCH == "arm64" || cpu.X86.HasSSE41,

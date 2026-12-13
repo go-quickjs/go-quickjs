@@ -653,6 +653,50 @@ call of Go goes on (`GoResume`, which `jitInFast` sets for a call
 through the call's routine): the code after the call cannot tell the handlers' return from
 Go's.
 
+**A native call by the handlers: `linkIn`.** A native call -- register
+code's call of a function, plain or a method's, made from the level's own
+code -- whose callee's link has no entry (no optimized code native callers
+may call: a function not compiled yet, one whose code the cache let go of,
+a generic call's function that has baseline code alone) makes the call
+itself, with no call of Go, where the level's context names the region
+(`Region`): out of line, the call's cold path (mir's `linkTo`) writes the
+callee's function to its window's register 0 where the window leaves it
+out, the level's window and operands' first to the context (`frameOut`),
+the call of Go it was to the In words' `InLinkFail`, and jumps to the
+feedback block's `linkIn` (`abi.Encoding`'s `LinkInRoutine`) with the
+call's continuation and a description of the call (a `GoCallState`: its
+kind and arguments' count, its PC, the functions Go has made the call of
+there), as V8's `Call` builtin jumps to a function's baseline code or the
+interpreter's trampoline. The window is the native call's own, past the
+VM's stack's top, its record's two registers the level's frame's last
+two: nothing is copied from the context's operands, and no register is
+saved past the frame (`savingCall`), the native call having saved what
+lives across it. `linkIn` keeps the allocatable registers its checks use
+in the context's operands, and makes the checks and the frame `jitIn`
+makes -- the level (`jitLevel`), the callee (the same as `jitIn`'s, read
+from the window, with no limit of operands), room, the frame limit, no
+interrupt due -- the call's state kept as `jitIn` keeps it (the context's
+`GoState`, the In words), with the continuation in `InLinkRet`; the
+callee's frame record returns to `linkBack`. A level the bridge entered is
+the call of Go's, which takes it over; anything refused is the call of Go,
+every register as the call left it. `linkBack` puts back what `jitBack`
+puts back and returns as every native callee returns (mir's
+`returnTail`): the value in the two registers, the window that ended in
+R8 (X4), the level's window and operands' first, the stack's top the
+window's start, on at `InLinkRet`. A frame of the callee Go ends
+(`nativeEndFrame`, its record's continuation `linkBack`) ends the call as
+the native return would (vm's `jitLinkInEnd`): what `linkIn` raised put
+back, and the level's code entered by the loop at its resume routine
+(mir's `resumeCall`), the answer in the context's `RetValue`; a throw, a
+run stopped or code made invalid meanwhile sends it to the call's lazy
+prefix instead, whose exit finishes the call in the interpreter with the
+answer or the throw (`jitLazyLeft`, the jitState's `linkThrow`), and
+`jitLazyFrames` rewrites `InLinkRet` as it rewrites a record's
+continuation. `JITLinkCounts` counts the calls and the frames Go ended;
+`-jitreport` prints them. A callee whose code Go has not learned for its
+native callers (`jitInKnown`) is still the call of Go's, which decides,
+as before, whether to compile it for them now.
+
 **The native context: the loop's.** Every level that makes calls by the
 handlers runs in a native loop -- a run Go enters is the base frame of a
 run of the handlers' own (`jitRegRunLoop`) where its code makes a call a
