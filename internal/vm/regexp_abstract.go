@@ -77,6 +77,12 @@ type subject struct {
 	// bytes is an ASCII subject's text, and units any other's code units.
 	bytes string
 	units []uint16
+	// text is a subject's own text, WTF-8, once slice has read it, and
+	// at and atByte a code unit's index in it and the byte its text
+	// starts at, where the last piece slice cut began or ended: the
+	// pieces a replace or a split cuts go on from one another.
+	text       string
+	at, atByte int
 }
 
 // subjectOf is s as a match reads it.
@@ -128,8 +134,77 @@ func (j *subject) advance(index int, fullUnicode bool) int {
 	return advanceStringIndex(j.units, index, fullUnicode)
 }
 
-// slice is the subject's code units i to k, as a Go string.
-func (j *subject) slice(i, k int) string { return j.s.unitSlice(j.units, i, k) }
+// slice is the subject's code units i to k, as a Go string. Where
+// neither end falls between the halves of a pair, which WTF-8 spells as
+// one code point, that is the bytes of the subject's own text that spell
+// them, cut out where they are rather than encoded again from the code
+// units: a replace over text past ASCII had made a string of each piece of
+// the subject it wrote.
+func (j *subject) slice(i, k int) string {
+	if j.ascii {
+		return j.bytes[i:k]
+	}
+	return j.sliceUnits(i, k)
+}
+
+// sliceUnits is slice of a subject past ASCII, apart so that an ASCII
+// subject's slice stays small enough to be inlined where it is cut.
+func (j *subject) sliceUnits(i, k int) string {
+	if i >= k {
+		return ""
+	}
+	if j.inPair(i) || j.inPair(k) {
+		return wtf8.FromUTF16(j.units[i:k])
+	}
+	if j.text == "" {
+		j.text = j.s.Go()
+	}
+	from := j.byteAt(i)
+	return j.text[from:j.byteAt(k)]
+}
+
+// byteAt is where in the subject's text the code unit at index i, which is
+// not the second half of a pair, begins: walked to from the last place
+// asked for.
+func (j *subject) byteAt(i int) int {
+	u, b := j.at, j.atByte
+	if i < u-i {
+		u, b = 0, 0
+	}
+	units := j.units
+	for u < i {
+		c := units[u]
+		switch {
+		case c < 0x80:
+			b++
+		case c < 0x800:
+			b += 2
+		case c&0xFC00 == 0xD800 && u+1 < len(units) && units[u+1]&0xFC00 == 0xDC00:
+			b += 4
+			u++
+		default:
+			b += 3
+		}
+		u++
+	}
+	for u > i {
+		u--
+		c := units[u]
+		switch {
+		case c < 0x80:
+			b--
+		case c < 0x800:
+			b -= 2
+		case c&0xFC00 == 0xDC00 && u > 0 && units[u-1]&0xFC00 == 0xD800:
+			b -= 4
+			u--
+		default:
+			b -= 3
+		}
+	}
+	j.at, j.atByte = u, b
+	return b
+}
 
 // advanceStringIndex steps past one position.
 //

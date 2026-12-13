@@ -75,6 +75,8 @@ var intendedInlining = []string{
 	"(*Runtime).kept",
 	"(*Runtime).ownText",
 	"(*arrayLike).dense",
+	// An ASCII subject's piece, cut where a replace writes it.
+	"(*subject).slice",
 	"protoValue",
 	"chainHasProxy",
 	// A property's value appended where a property is added (appendProp,
