@@ -397,3 +397,34 @@ func TestRegExpDeadlineState(t *testing.T) {
 		}
 	}
 }
+
+// replaceAll of a string by a RegExp the realm made, with a string, calls
+// the built-in replace itself (replaceDirect): a pattern without the
+// global flag still throws, the replace starts from 0 whatever lastIndex
+// was and leaves it 0, and a realm whose RegExp.prototype[Symbol.match]
+// says the pattern is no RegExp has replaceAll skip the flags' check, as
+// the spec's IsRegExp has it do (Node answers the same).
+func TestReplaceAllDirect(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const log = []
+		log.push("a1b2".replaceAll(/\d/g, "x"))
+		try { "a1b2".replaceAll(/\d/, "x") } catch (e) { log.push(e.constructor.name) }
+		const re = /(\w)=(\d)/g
+		re.lastIndex = 3
+		log.push("a=1,b=2".replaceAll(re, "$2$1"), re.lastIndex)
+		const m = RegExp.prototype[Symbol.match]
+		RegExp.prototype[Symbol.match] = false
+		log.push("a1b2".replaceAll(/\d/, "x"))
+		RegExp.prototype[Symbol.match] = m
+		try { "a1b2".replaceAll(/\d/, "x") } catch (e) { log.push(e.constructor.name) }
+		log.join("|")`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String().Go(), "axbx|TypeError|1a,2b|0|axb2|TypeError"; got != want {
+		t.Fatalf("replaceAll: %s, want %s", got, want)
+	}
+}

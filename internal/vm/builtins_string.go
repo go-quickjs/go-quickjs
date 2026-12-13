@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
+	"github.com/go-quickjs/go-quickjs/internal/regexp"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
 
@@ -726,8 +727,14 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 	}
 	// A string replaced in a string, by a RegExp whose replace is the
 	// built-in, is replaced by the built-in directly; see replaceDirect.
-	if pat := arg(args, 0); !all && this.IsString() && arg(args, 1).IsString() {
-		if fl, ok := r.replaceDirect(pat); ok {
+	// replaceAll's checks first ask whether the pattern is a RegExp, by its
+	// Symbol.match, and read its flags, which, the realm's own, run nothing
+	// and say what the pattern's flags say.
+	if pat := arg(args, 0); this.IsString() && arg(args, 1).IsString() {
+		if fl, ok := r.replaceDirect(pat); ok && (!all || propsIntact(r.proto.regexp, r.regexpSymMatchProps)) {
+			if all && fl&regexp.FlagGlobal == 0 {
+				return Undefined, r.throwTypeError("replaceAll requires a global regular expression")
+			}
 			return r.regExpReplace(pat, []Value{this, args[1]}, fl, true)
 		}
 	}
