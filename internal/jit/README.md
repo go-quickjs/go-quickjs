@@ -3571,13 +3571,24 @@ before a loop and after it, held in a free register through the loop's
 calls, had been stored and loaded back at each turn's call, as
 `int_to_string_uncached`'s parameter, which in its slot is read from the
 parameter's own (below). A
-budget loop's register goes first, its loop then counting in memory -- but
-for a value live across the loop that none of its code reads, its exits'
-states alone, which goes to its slot instead (`idleAcross`, what each loop
-reads found once, `loopReads`): its slot costs the loop's turns nothing,
-where the counter in memory costs each a load and a store. A loop whose
-counter is an int32 had lost the budget's register so, for two values it
-never touched. A phi's
+budget loop's register is weighed against the values its loop does not
+make: in memory its counter costs each turn a load, a store and the
+store's forward to the next turn's load, on the turn's chain (three of the
+back edge's accesses), so that a value made before the loop that costs
+less in a slot -- its bound, read once a turn, a load off the chain --
+goes there instead; given up first, as it had been, `loop_int32`'s budget
+had gone to memory beside its bound in a register. A value the loop makes,
+a header's phi or a turn's value, keeps its register before the budget
+does: spilled, it is stored and loaded back in the turn, on the chain as
+the counter would be, and loaded after the loop too, where the budget's
+register costs nothing; weighed against the budget by cost alone, Octane
+zlib's asm.js loops had given the budget such values' registers, its
+code longer and 5.8% slower on Zen 2. Where the budget is the one to give up, a value live across the
+loop that none of its code reads, its exits' states alone, goes to its
+slot instead (`idleAcross`, what each loop reads found once, `loopReads`):
+its slot costs the loop's turns nothing. A loop whose counter is an int32
+had lost the budget's register so, for two values it never touched. A
+phi's
 edge move to a slot its phi or argument already holds, and may share, costs
 nothing, and so is taken off the cost of that value in a slot (`inSlot`):
 spilled together, the two share the slot and the edge moves nothing.

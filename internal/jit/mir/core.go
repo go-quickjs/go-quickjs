@@ -2150,8 +2150,7 @@ func (c *core) scan(sc *scanState) (int, error) {
 		// first spilled, first); those that end before an interval starts
 		// free their slots in the order spilled. The active intervals'
 		// ends, registers and costs in a slot are beside them (aEnd, aReg,
-		// aCost), and budgets counts the budget loops' registers among
-		// them.
+		// aCost).
 		cls, roots := ord[:n-floats], rootIn[:n-floats]
 		if float {
 			cls, roots = ord[n-floats:], rootIn[n-floats:]
@@ -2160,7 +2159,6 @@ func (c *core) scan(sc *scanState) (int, error) {
 		aEnd, aReg, done := c.ints(len(cls))[:0], c.ints(len(cls))[:0], c.ints(len(cls))[:0]
 		aCost := c.ints(len(cls))[:0]
 		ends := c.words(len(cls))[:0]
-		budgets := 0
 		nf := c.f.NumValues()
 		// idleAcross is, for budget interval it, the active interval of
 		// least cost in a slot (aCost) that no value or control of its
@@ -2385,9 +2383,6 @@ func (c *core) scan(sc *scanState) (int, error) {
 				for i, a := range active {
 					if e := aEnd[i]; e < it.start {
 						free = append(free, aReg[i])
-						if a.v.ID >= nf {
-							budgets--
-						}
 					} else {
 						active[kept], aEnd[kept], aReg[kept], aCost[kept] = a, e, aReg[i], aCost[i]
 						kept++
@@ -2530,18 +2525,21 @@ func (c *core) scan(sc *scanState) (int, error) {
 					itSlot = inSlot(it.v)
 				}
 				aCost = append(aCost, itSlot)
-				if it.v.ID >= nf {
-					budgets++
-				}
 				free = append(free[:i], free[i+1:]...)
 				minEnd = min(minEnd, it.end)
 				continue
 			}
 			// Spill the interval whose slot costs least for the register it
-			// gives up -- but a budget loop's register first, whose loop
-			// then counts in memory: the register costs no value of the
-			// loop a spill. What an interval costs in a slot is its uses'
-			// and definition's weight (useRec's cost, inSlot), what it
+			// gives up, a budget loop's register among them, whose loop
+			// then counts in memory: a load and a store at each back edge
+			// (its cost, spent where its interval is made). Given up
+			// before any other, as it had been, the budget went to memory
+			// in a loop whose int32s took the seven general registers
+			// amd64 allocates, its turn's chain of four cycles waiting on
+			// the counter's six (microbench's loop_int32), where the
+			// loop's bound, read once a turn, costs a load alone in a
+			// slot, off the chain. What an interval costs in a slot is its
+			// uses' and definition's weight (useRec's cost, inSlot), what it
 			// gives up is the rest of it, from here to its end, each
 			// position weighed as its block (run); the one of least cost
 			// for what it frees is spilled, and of those alike, the one
@@ -2568,13 +2566,46 @@ func (c *core) scan(sc *scanState) (int, error) {
 			// alone, long and cheap, had been stored and loaded straight
 			// back each turn: in a BigInt's hash (microbench's
 			// bigint64_fnv1a), the loop's read of the BigInt global.
+			//
+			// A budget loop's register competes only with values its loop
+			// does not make: those made before it, which its turns read or
+			// carry through. A value the loop makes -- a header's phi, or
+			// one computed in a turn -- has its register before the budget
+			// does, as before the budget had a cost: spilled, it is stored
+			// and loaded back in the turn, on the turn's chain as the
+			// counter in memory is, and its uses after the loop load it
+			// too, where the budget's register costs nothing past the
+			// loop. Weighed by cost alone, Octane zlib's asm.js loops,
+			// short and with many int32s, had given the budget the
+			// register of a phi or a turn's value in a third of its
+			// compiles, each longer (up to 4%), the benchmark 5.8% slower
+			// on Zen 2.
+			bk, bi := -1, -1
+			if it.v.ID >= nf {
+				bk = it.v.ID - nf
+			}
+			for i, a := range active {
+				if a.v.ID >= nf {
+					bk, bi = a.v.ID-nf, i
+				}
+			}
+			made := func(x *interval) bool {
+				return bk >= 0 && x.v.ID < nf && c.loopBudget(x.v.Block) == bk
+			}
 			victim, split := it, false
 			vi := -1
 			// The ratios are compared as products, in floating point, which
 			// no function's weights overflow, each rounded (not fused).
 			itCost := inSlot(it.v)
 			vc, vr := float64(itCost), float64(run[it.end+1]-run[it.start])
+			if made(it) {
+				victim, vi = active[bi], bi
+				vc, vr = float64(aCost[bi]), float64(run[aEnd[bi]+1]-run[it.start])
+			}
 			for i, e := range aEnd {
+				if made(active[i]) {
+					continue
+				}
 				ac, ar := float64(aCost[i]), float64(run[e+1]-run[it.start])
 				// Split or spilled, whichever costs less: spilled, a phi's
 				// argument may share its phi's slot (inSlot).
@@ -2591,17 +2622,6 @@ func (c *core) scan(sc *scanState) (int, error) {
 				// xorshift, register code's, its number unboxed).
 				if d := float64(ac*vr) - float64(vc*ar); d < 0 || d == 0 && (sp && !split || sp == split && e > victim.end) {
 					victim, vi, vc, vr, split = active[i], i, ac, ar, sp
-				}
-			}
-			if it.v.ID >= nf {
-				victim, vi, split = it, -1, false
-			}
-			if budgets > 0 {
-				c.steps += len(active)
-				for i, a := range active {
-					if a.v.ID >= nf {
-						victim, vi, split = a, i, false
-					}
 				}
 			}
 			if victim.v.ID >= nf {
@@ -2641,12 +2661,6 @@ func (c *core) scan(sc *scanState) (int, error) {
 					c.setLoc(victim.v, loc{reg: -1, spill: s})
 				}
 				active[vi], aEnd[vi], aCost[vi] = it, it.end, itCost
-				if budget {
-					budgets--
-				}
-				if it.v.ID >= nf {
-					budgets++
-				}
 				minEnd = min(minEnd, it.end)
 			}
 			sc.placed(k, reg, r)
@@ -3391,8 +3405,21 @@ func (c *core) allocate() error {
 	c.lap(PhaseLiveness)
 	// Each budget loop's register, from its header's start to the end of
 	// the last of its blocks laid out.
-	for _, bu := range c.budgets {
+	for k, bu := range c.budgets {
 		iv[bu.v.ID] = interval{v: bu.v, start: start[bu.header.ID], end: start[bu.header.ID]}
+		// What the budget costs counted in memory (useRec's cost): each of
+		// its back edges' polls loads the counter and stores it back, and
+		// the store is forwarded to the next turn's load, on the turn's
+		// chain, which findBudgets found shorter than the counter's
+		// (counterChain) -- a load, a store and the wait, weighed as
+		// three of the edge's accesses -- so that the scan gives up its
+		// register only where a value of the loop costs more in a slot.
+		h := bu.header
+		for i, p := range h.Preds {
+			if h.Backedge[i] && c.loopBudget(p) == k {
+				spend(bu.v, int32(3*weight(h, i)))
+			}
+		}
 	}
 	if len(c.budgets) > 0 {
 		// One pass over the blocks for every loop, not one for each: n
