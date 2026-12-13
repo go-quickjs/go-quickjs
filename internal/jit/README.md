@@ -4203,7 +4203,11 @@ call of Go, which grows them for the calls after it, and one past the
 frames' limit is a call of Go too, which throws the interpreter's
 RangeError at the interpreter's depth. The first chunk counts against the
 JIT's budget; the rest are the native levels' stack, which the depth limit
-bounds, as V8's stack is not of its code space. They are given back as Go
+bounds, as V8's stack is not of its code space. A runtime's first compile
+asks for the first chunk's room beside its code's (`jitRegRoomAhead`): code
+that the budget leaves no contexts for never runs, and a compile refused
+room is deferred until the cache lets code go, where compiled code had
+asked for the contexts in vain at every call and loop's check. They are given back as Go
 shrinks a goroutine's stack: at each of the cache's flush ticks
 (`jitShrinkContexts`), the chunks past every context in use -- below the
 VM's `ctxTop`, which every run and call of Go moves past the levels it is

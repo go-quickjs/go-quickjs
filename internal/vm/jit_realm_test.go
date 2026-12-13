@@ -193,14 +193,17 @@ globalThis.make = make; globalThis.drive = drive;`)
 // A host that runs one compiled program in a realm for each request makes
 // a function hot in each: what the realms' code holds stays within the
 // JIT's budget, as any other code does, the realms' entries going as old
-// entries do.
+// entries do. The smaller budget is one the JIT runs native code within,
+// as TestJITRegRealmsWithinTheBudgetClocked's is: at 96 KB, below the
+// first chunk of contexts since they grew, it ran nothing natively, and
+// the test checked nothing.
 func TestJITRealmsWithinTheBudget(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	fn := compileForTest(t, jitHotProgram(40))
-	for _, limit := range []int64{96 << 10, 256 << 10} {
+	for _, limit := range []int64{128 << 10, 256 << 10} {
 		r := newTestRuntime(t, Config{JIT: true, JITMemoryLimit: limit})
 		r.SetJITWarmUp(8, 8)
 		for i := range 60 {
@@ -210,6 +213,9 @@ func TestJITRealmsWithinTheBudget(t *testing.T) {
 			if s := r.jit; s != nil && s.held() > s.budget {
 				t.Fatalf("limit %d KB, realm %d: held %d, %d entries", limit>>10, i, s.held(), len(s.regCache))
 			}
+		}
+		if s := r.jit; s == nil || len(s.ssaCtxs) == 0 || s.entries == 0 {
+			t.Fatalf("limit %d KB: no native code ran within the budget", limit>>10)
 		}
 		r.Close()
 		r.ReleaseClosed()

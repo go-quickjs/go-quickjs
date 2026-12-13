@@ -972,7 +972,13 @@ func regLoopAround(c *regCode, rpc int) int {
 // only the room its last compile was short of (reoptRoom), old's own
 // counted as given back. Asked of the cache's mean, the room asked for code
 // far larger than the mean's -- 1,250 bytes an instruction against 500 --
-// was short of what it then took.
+// was short of what it then took. A first compile of a runtime that has
+// no contexts yet asks for the room of their first chunk too
+// (jitGrowContexts), without which its code never runs: a budget too
+// small for both had compiled code that every call and every loop's
+// budget then asked the contexts for in vain, at each a look at the
+// cache, where a compile refused room is deferred until the cache lets
+// code go (jitEntry's deferred, generation).
 func (s *jitState) jitRegRoomAhead(cl *closure, life *jitEntry, old *jitRegEntry) bool {
 	if !life.regCounted {
 		// Its state, kept with no room for it (regLearnedOf), counted from
@@ -988,7 +994,11 @@ func (s *jitState) jitRegRoomAhead(cl *closure, life *jitEntry, old *jitRegEntry
 		if c := cl.reg; c != nil {
 			n = len(c.rc.Code)
 		}
-		return s.makeRoom(n * s.perInstr)
+		need := n * s.perInstr
+		if len(s.ssaCtxs) == 0 {
+			need += jitContexts * jitContextShare
+		}
+		return s.makeRoom(need)
 	}
 	if life.reoptRoom == 0 {
 		return true
