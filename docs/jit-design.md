@@ -3761,6 +3761,49 @@ the bridge's own cost, below).
    restart at the caches' change rather than when it is spent, a kept
    Program's counted runs lost with each template, the JIT's fixed cost
    on a short first run, and Typescript's 11% more compiles.
+   *Measured* at a05282ade, before the called-often rule and the
+   learned recompile go (the call path's F4, which changes the
+   compiles' counts), each variant by v8bench's flags alone: on the
+   Ryzen 5 3600, each process on six of its logical CPUs, medians of
+   three; compiles and the runtime goroutine's compile time from
+   `-jitreport -jittier` on the Threadripper PRO 9985WX over the same
+   runs. In ms, the sums of the benchmarks' first runs and of their
+   later runs' medians, or a suite's whole:
+
+   | | V8 first / later | Octane first / later | AWFY | ssr FirstRender / Render | Web Tooling |
+   |---|---:|---:|---:|---:|---:|
+   | interpreter | 205 / 192 | 5,438 / 5,374 | 51,622 | 34.0 / 215 | 37,978 |
+   | budget 400, on the spot | 138 / 73 | 3,246 / 1,727 | 12,481 | 46.5 / 137 | 52,879 |
+   | budget 3,000, on the spot | 154 / 95 | 3,108 / 1,989 | 12,478 | 42.5 / 147 | 45,810 |
+   | budget 400, background | 126 / 72 | 2,637 / 1,645 | 12,371 | 42.3 / 126 | 51,181 |
+   | budget 3,000, background | 147 / 91 | 2,807 / 1,972 | 12,799 | 39.8 / 160 | 45,398 |
+   | no baseline tier | | 3,224 / 1,717 | | 46.7 / 136 | 51,838 |
+   | no restart at a cache's change | | 3,429 / 1,667 | | | 54,333 |
+
+   Compiles, budget 400 to 3,000 on the spot: the V8 suite 150 to 95,
+   Octane 1,679 to 1,084, AWFY 344 to 286, ssr 191 to 80, Web Tooling
+   7,825 to 4,331, and the goroutine's compile time on Web Tooling 5.5
+   to 2.6 s (in the background 2.8 to 0.8 s). The fresh suite's first
+   runs, interpreted, budget 400 and 3,000: a kept Program 101, 77 and
+   101 ms, its render 113, 93 and 114; a bundle evaluated anew 206, 327
+   and 233, small scripts evaluated 329, 378 and 351, each template's
+   counted runs beginning again at zero. The JIT's fixed cost on a short
+   first run: DeltaBlue's 4.7 ms interpreted, 7.3 with the JIT, 6.2 at
+   3,000 or in the background; FirstRender 34.0 against 39.8 to 46.5.
+   *Decided* by the project's owner: the budget stays at 400 for now --
+   there is no middle tier, and the optimizing tier is not yet strong
+   enough for 3,000's later compiles (the V8 suite 14% and Octane 5%
+   slower at it, Web Tooling 13% faster). Baseline code for a bundle's
+   few-times functions earns nothing measured (level on ssr and Octane,
+   Web Tooling 2% faster without the tier) and the budget's restart at a
+   cache's change pays (without it Octane 3.5% and Web Tooling 2.7%
+   slower, with 9 to 22% more compiles): neither is changed. What a
+   bundle evaluated anew loses -- each evaluation's templates start their
+   counted runs from zero -- V8's compilation cache would keep (a script
+   evaluated again from the same source reusing its compiled templates,
+   with their feedback and counted runs); it is not built at this stage,
+   since it helps only code evaluated again from the same source, not
+   the JIT's own work, and a host can keep a Program instead.
 4. **Background compiles' preparation,** bounded by the inliner's own
    budget in its order. *Done.* The walk that gathers a background
    compile's callees takes them in the inliner's order (`ssa.InlineRank`)
