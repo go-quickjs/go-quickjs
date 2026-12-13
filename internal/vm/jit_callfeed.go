@@ -46,6 +46,15 @@ import (
 const (
 	jitFeedGeneric uint8 = 1 << iota
 	jitFeedMega
+	// jitFeedRan, in a view alone (jitCallFeedOf), says the site's cache
+	// held a function a turn's end kept weakly (regSeen) that the
+	// collector has taken since (regCallsRestored): the site ran, though
+	// its cache is empty now. A site is unfed only where nothing says it
+	// ran (jitCallCtx's unfed): what the JIT is compiled with does not
+	// depend on when the collector ran (TestJITLearningIgnoresCollections),
+	// as V8's call feedback, its target cleared, is no insufficient
+	// feedback.
+	jitFeedRan
 )
 
 // jitCallTarget is a script function a call site's handlers met, held
@@ -293,28 +302,62 @@ func (r *Runtime) jitNoteCallKind(caller *closure, c *regCode, site int, e *regC
 // jitCallFBCopy resolves cl's call feedback slots on the runtime's
 // goroutine for a background compile's closure copy (jitClosureCopy).
 func jitCallFBCopy(cl *closure) []jitCallFeedView {
-	if cl == nil || len(cl.jitCallFB) == 0 {
+	if cl == nil {
 		return nil
 	}
-	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return len(s.targets) != 0 || s.flags != 0 }) {
+	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return len(s.targets) != 0 || s.flags != 0 }) && !jitCallsDied(cl) {
 		// Slots made for jitIn's learned functions alone (seen), which no
-		// compile reads: nothing to copy.
+		// compile reads, or none, and no site whose function died:
+		// nothing to copy.
 		return nil
 	}
-	out := make([]jitCallFeedView, len(cl.jitCallFB))
-	for i := range cl.jitCallFB {
-		out[i] = cl.jitCallFB[i].view()
+	out := make([]jitCallFeedView, max(len(cl.jitCallFB), len(cl.regCalls)))
+	for i := range out {
+		out[i] = jitCallFeedOf(cl, i)
 	}
 	return out
+}
+
+// jitCallsDied reports whether a site of cl's call caches ran a function
+// that died since a turn's end kept it (jitCallDied).
+func jitCallsDied(cl *closure) bool {
+	if cl == nil || cl.regSeen == nil {
+		return false
+	}
+	for i := range cl.regCalls {
+		if jitCallDied(cl, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// jitCallDied reports whether site of cl's call caches is empty but ran a
+// function a turn's end kept weakly (regSeen), which the collector has
+// taken since -- tagged so (regSeenDied) where the caches were made again
+// (regCallsRestored): the site ran (jitFeedRan).
+func jitCallDied(cl *closure, site int) bool {
+	if site < 0 || site >= len(cl.regSeen) || site >= len(cl.regCalls) || cl.regCalls[site].callee != nil {
+		return false
+	}
+	x := &cl.regSeen[site]
+	return x.kind&regSeenDied != 0 || x.kind != 0 && x.callee.Value() == nil
 }
 
 // jitCallFeedOf returns site's resolved call feedback view on cl, or zero
 // if none was recorded.
 func jitCallFeedOf(cl *closure, site int) jitCallFeedView {
-	if cl == nil || site < 0 || site >= len(cl.jitCallFB) {
+	if cl == nil || site < 0 {
 		return jitCallFeedView{}
 	}
-	return cl.jitCallFB[site].view()
+	var v jitCallFeedView
+	if site < len(cl.jitCallFB) {
+		v = cl.jitCallFB[site].view()
+	}
+	if cl.regSeen != nil && jitCallDied(cl, site) {
+		v.flags |= jitFeedRan
+	}
+	return v
 }
 
 // jitWireInSeen wires each function-call GoCallState in code to its call

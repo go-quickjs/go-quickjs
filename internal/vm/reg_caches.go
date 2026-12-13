@@ -107,6 +107,12 @@ type regCallSeen struct {
 	kind   uint8
 }
 
+// regSeenDied tags a site's regCallSeen whose function the collector took
+// before its cache was made again (regCallsRestored): the site ran, which
+// the JIT's feedback reads (jitCallDied). Past every kind and mark a
+// cache's kind holds.
+const regSeenDied = 128
+
 // newRegCalls makes cc's call caches for its register code's n call
 // sites. Out of line, where the caches are made, once a template: the
 // calls that read them pay nothing for it.
@@ -155,9 +161,12 @@ func (r *Runtime) releaseRegCalls() {
 			if e.callee == nil {
 				continue
 			}
-			if len(cc.regSeen) != len(cc.regCalls) {
+			if len(cc.regSeen) < len(cc.regCalls) {
 				cc.regSeen = make([]regCallSeen, len(cc.regCalls))
 			}
+			// A function kept anew: what regCallsRestored left, the
+			// sites whose functions died, is restored from again.
+			cc.regSeen = cc.regSeen[:len(cc.regCalls)]
 			cc.regSeen[i] = regCallSeen{callee: weak.Make(e.callee), kind: e.kind &^ regCallMarks}
 		}
 		clear(cc.regCalls)
@@ -174,22 +183,38 @@ func (r *Runtime) releaseRegCalls() {
 // held call feedback has them while they live. Only where the entry is
 // empty, and a turn's end kept some: an entry read as filled costs nothing
 // more. The entries made again are the turn's, which its end lets go.
+//
+// A site whose function died since keeps its note that it ran, tagged
+// (regSeenDied), and the rest are dropped: regSeen is kept then, a slot
+// longer than the sites, which says nothing is left to make again until a
+// turn's end keeps a function anew (releaseRegCalls), so that a site's ask
+// costs no walk of the sites again. What the JIT compiles from a site that
+// ran does not depend on whether the collector took its function
+// (jitCallDied).
 func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 	calls := cl.regCalls
-	if cl.regSeen == nil || i >= len(calls) || i >= 0 && calls[i].callee != nil {
+	seen := cl.regSeen
+	if seen == nil || len(seen) > len(calls) || i >= len(calls) || i >= 0 && calls[i].callee != nil {
 		return calls
 	}
-	seen := cl.regSeen
 	cl.regSeen = nil
 	if !cl.regCallsHeld {
 		r.regCallsHold(cl.closureCode)
 	}
-	for j, x := range seen {
-		if j >= len(calls) || calls[j].callee != nil {
+	died := false
+	for j := range seen {
+		x := seen[j]
+		if x.kind&regSeenDied != 0 {
+			died = true
+			continue
+		}
+		seen[j] = regCallSeen{}
+		if j >= len(calls) || calls[j].callee != nil || x.kind == 0 {
 			continue
 		}
 		o := x.callee.Value()
 		if o == nil {
+			seen[j].kind, died = regSeenDied, true
 			continue
 		}
 		fd := o.fn()
@@ -208,6 +233,13 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 				regCacheCallee(&calls[j], o, ecl, rc, this, kind, nil)
 			}
 		}
+	}
+	if died {
+		n := len(calls)
+		if len(seen) < n {
+			seen = append(seen, make([]regCallSeen, n-len(seen))...)
+		}
+		cl.regSeen = append(seen[:n], regCallSeen{})
 	}
 	return calls
 }

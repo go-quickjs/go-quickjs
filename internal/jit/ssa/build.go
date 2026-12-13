@@ -2406,6 +2406,13 @@ type CallSite struct {
 	// runtime function: what Go does with the call's operands, which
 	// native code passes as their words (abi.Context's GoOp).
 	Go GoOp
+	// Unfed, on a call of Go of a function (GoCall), says the call has fed
+	// nothing the code may be compiled from: neither the interpreter nor
+	// native code has made it. In the function's own frame the code
+	// deoptimizes there (unfedCall), as V8's code does at a call of
+	// insufficient feedback, the interpreter making the call and learning
+	// its target; an inlined callee's copy makes the call of Go.
+	Unfed bool
 	// Release, for a BigInt's operator Go makes (GoArith, GoAdd), is what
 	// of its operands' blocks Go may give back once it has made its result
 	// (ReleaseLeft, bigRelease in bigint.go).
@@ -12985,6 +12992,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 			}
 			break
 		}
+		if b.unfedCall(pc, in) {
+			// A call neither the interpreter nor native code has made
+			// deoptimizes, as V8's code does for insufficient feedback (its
+			// graph builders' unconditional deoptimization): the
+			// interpreter makes it, its caches learning the target, which
+			// the function's next compile, on its own budget, calls. Not a
+			// host exit, which Go would make at every arrival -- nor one
+			// counted among the code's host operations.
+			blk.ExitKind = ir.GuardExit
+			f.UnfedGuards = f.appendInt(f.UnfedGuards, pc)
+			blk.State = state()
+			blk.State.addUse()
+			break
+		}
 		if b.cur == b.root {
 			b.f.HostsLeft = append(b.f.HostsLeft, pc)
 		}
@@ -13360,7 +13381,9 @@ func (b *builder) nativeCalls(pc int) []*CallSite {
 	sites := b.fb.NativeCalls(pc)
 	for i := range sites {
 		site := &sites[i]
-		if site.Go == GoCall && (!b.goCalls() || len(calls) != 0) || site.Go != GoCall && generic {
+		if site.Go == GoCall && (!b.goCalls() || len(calls) != 0) || site.Go != GoCall && generic || site.Unfed && b.cur == b.root {
+			// A call of no feedback in the function's own frame
+			// deoptimizes (unfedCall): planned as no call.
 			continue
 		}
 		depth, after := b.p.Maps[pc].Depth, b.p.Maps[pc+1].Depth
@@ -13415,6 +13438,17 @@ func (b *builder) nativeCalls(pc int) []*CallSite {
 		calls = b.f.appendSite(calls, site)
 	}
 	return calls
+}
+
+// unfedCall reports whether in, register code's call at pc in the
+// function's own frame, is one its feedback has nothing of (CallSite's
+// Unfed), which the code deoptimizes at.
+func (b *builder) unfedCall(pc int, in ir.Instruction) bool {
+	if b.fb == nil || b.cur != b.root || !in.Window || in.Op != ir.Host {
+		return false
+	}
+	sites := b.fb.NativeCalls(pc)
+	return len(sites) == 1 && sites[0].Unfed
 }
 
 func (s *FrameState) addUse() {}

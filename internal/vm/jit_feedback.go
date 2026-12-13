@@ -1282,7 +1282,44 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			q.genMakeSite(rpc, &site)
 		}
 	}
+	if (w.Op() == bytecode.RCallW || w.Op() == bytecode.RCallMW) && site.Give == 0 && site.Pool == 0 && site.GenMake == 0 && !q.rc.Typed && q.unfed(rpc, w) {
+		// A call neither the interpreter nor native code has made -- its
+		// site's cache empty, its feedback none, nothing learned of it --
+		// deoptimizes the code in the function's own frame
+		// (ssa.CallSite's Unfed, jitRegUnfedSeen): the interpreter makes
+		// it and learns its target, which the function's next compile, on
+		// its own budget, calls -- V8's deoptimization at a call of
+		// insufficient feedback (Maglev's EmitUnconditionalDeopt,
+		// TurboFan's ReduceForInsufficientFeedback). Before, Go made it
+		// from native code, learned its target and had the code compiled
+		// again for it.
+		site.Unfed = true
+	}
 	return q.singleCallSite(site)
+}
+
+// unfed reports whether the call w at register pc rpc has fed nothing the
+// code may be compiled from: its site's cache never filled, its shared
+// feedback empty, and nothing learned of it at an exit or a call of Go --
+// nor deoptimized for it once (jitRegUnfedSeen), Go's from native code
+// from then on.
+func (q *jitCallCtx) unfed(rpc int, w bytecode.RInstr) bool {
+	calls := q.src.calls(int(w.C()))
+	if uint(w.C()) < uint(len(calls)) && calls[w.C()].callee != nil {
+		return false
+	}
+	if fb := q.src.callFeed(int(w.C())); fb.n != 0 || fb.flags != 0 {
+		return false
+	}
+	l := q.src.learned()
+	if l == nil {
+		return false
+	}
+	at := int32(rpc)
+	return !slices.Contains(l.genericCalls, at) && !slices.Contains(l.leafMissed, at) && !slices.Contains(l.unfedCalls, at) &&
+		!slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool { return x.pc == at }) &&
+		!slices.ContainsFunc(l.inlines, func(x jitInline) bool { return x.pc == at }) &&
+		!slices.ContainsFunc(l.viaLeaves, func(x jitViaLeaf) bool { return x.pc == at })
 }
 
 // singleCallSite is NativeCalls' answer of the one site site: from the

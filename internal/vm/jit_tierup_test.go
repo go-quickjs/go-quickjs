@@ -412,20 +412,26 @@ func TestJITFramelessCallsSpendTheBudget(t *testing.T) {
 // learn (jitRegLearnedDue): apply, compiled at its fourth call, learns at
 // its calls of Go that its callback is inc, keeps its code, Go entering
 // it, and is compiled again, inc inlined, only once a budget of its
-// invocations has passed, Go making no call of inc after.
+// invocations has passed, Go making no call of inc after. Its call is fed
+// before the compile, by ev, whose with statement the JIT refuses and
+// which native code so calls through Go: a call no run has made
+// deoptimizes the code at its first arrival instead, the interpreter
+// learning its function (TestJITUnfedCallDeoptimizes).
 func TestJITLearnedCodeRunsOn(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r, run := jitTierRuntimeForTest(t, 4, `function inc(x){return x+1}
-		function apply(fn,n){let s=0;for(let i=0;i<n;i++)s=fn(s);return s}`)
+		function ev(x){with({}){return x}}
+		function apply(fn,n){let s=0;for(let i=0;i<n;i++)s=fn(s);return s}
+		for(let i=0;i<8;i++)ev(0)`)
 	// Compiled with no call of inc seen: register code's call caches note
 	// their targets, which its first compile would inline (regCallSites),
-	// so it is compiled at calls that make none, and learns inc at its
-	// calls of Go. Counted at their returns (regTickRet): compiled at the
-	// call after the fourth.
-	warm, warmCalls := `apply(inc,0)`, 5
+	// so it is compiled at calls of ev, and learns inc at its calls of Go.
+	// Counted at their returns (regTickRet): compiled at the call after
+	// the fourth.
+	warm, warmCalls := `apply(ev,1)`, 5
 	for range warmCalls {
 		run(warm)
 	}

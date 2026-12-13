@@ -4754,7 +4754,26 @@ maker makes anew -- another object of a function the call has called -- by
 its code (`ssa.CallSite`'s `ByCode`), where the function runs register code
 of the form's own layout of the runtime's realm, and its frame is one the
 call path makes as a call's (not a class's constructor, nor one that shares
-a derived constructor's this). A callee that keeps its arguments -- reads
+a derived constructor's this). A call no run has made -- its site's
+cache empty, its shared feedback none, nothing learned of it at an exit or
+a call of Go (`jitCallCtx`'s `unfed`) -- is compiled, in the function's
+own frame, as a deoptimization (`ssa.CallSite`'s `Unfed`, a `GuardExit`
+block among `ssa.Func`'s `UnfedGuards`), V8's soft deoptimization at a
+call of insufficient feedback: the interpreter makes the call, its cache
+learning the target, and the function is compiled again on its own budget
+(`jitRegUnfedSeen`), rather than Go making the call from native code to
+learn the target and compiling the code again for it. The call is noted
+(`jitLearned`'s `unfedCalls`), so that one the interpreter learns nothing
+of either -- of what is no function, or of a bound function on the Go
+table, whose misses note nothing -- is a call of Go at the next compile,
+not a deoptimization at each. A site whose function a turn's end kept
+weakly and the collector took since ran all the same (`jitFeedRan`, from
+the site's tag `regSeenDied`): what the code is compiled with does not
+depend on when the collector ran. An inlined callee's copy of such a call
+makes the call of Go still; and a construction is no such call, since the
+interpreter fills `new_w`'s cache only for a base constructor of its own
+register code and a derived one, and a construction of a built-in that ran
+would look unfed. A callee that keeps its arguments -- reads
 `arguments`, has a rest parameter -- is given them and their count in its
 context (`ssa.CallSite`'s `FrameArgs`, `mir`'s `windowArgs`), which its
 entry copies to its frame's argument area past its registers (`argsEntry`,

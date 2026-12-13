@@ -16,14 +16,22 @@ import (
 // lin calls project again -- the call of a function whose code is for a
 // frame alone, which compiles and installs the function's code -- and then
 // zap(b), the test's, and, for b 2, makes p.x, which project's loops
-// read as a number, a string. lin is called once before, from the script, as
-// lin_solve is from NavierStokes' other steps, so that its code is for its
-// loop's frames alone when project calls it.
+// read as a number, a string. lin is called before from the script, on
+// arrays of three with b -2, which zap ignores, and by a short run of
+// project, as lin_solve is from NavierStokes' other steps, so that its
+// code is for its loop's frames alone when project calls it -- and so
+// that project's call of lin, and lin's of project and zap, are fed when
+// they are compiled: a call neither the interpreter nor native code has
+// made deoptimizes the code at its first arrival
+// (TestJITUnfedCallDeoptimizes), as NavierStokes' first project does at
+// its first call of lin_solve, and the frame would leave its code there
+// rather than make the call from it.
 const frameStaysSrc = `
 var u = [], v = [], p = { x: 1 }
 function fill(n) { for (var i = 0; i < n; i++) { u.push(i % 7); v.push(i % 5) } }
 fill(20000)
-lin(-1, u, v, 1, 4)
+lin(-2, [0, 0, 0], [0, 0, 0], 1, 4)
+project(1, 0, -1)
 function lin(b, x, x0, a, c) {
 	var s = 0
 	for (var k = 0; k < 10; k++)
@@ -31,7 +39,7 @@ function lin(b, x, x0, a, c) {
 			x[i] = (x0[i] + a * (x[i - 1] + x[i + 1])) / c
 			s += x[i]
 		}
-	if (b >= 0) {
+	if (b !== -1) {
 		s += project(10, -1, 0)
 		zap(b)
 		if (b === 2) p.x = "2"
@@ -70,7 +78,7 @@ func frameStaysRuntime(t *testing.T, jit bool, hook func(r *Runtime, b int)) *Ru
 	r.jitStress.background = false
 	r.SetJITWarmUp(10, 10)
 	r.global.setOwnRaw(r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
-		if hook != nil && jit && len(args) == 1 {
+		if hook != nil && jit && len(args) == 1 && args[0].Number() >= 0 {
 			hook(rt, int(args[0].Number()))
 		}
 		return Undefined, nil

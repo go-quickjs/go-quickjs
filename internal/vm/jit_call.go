@@ -1346,6 +1346,36 @@ func (r *Runtime) jitRegLeafMissed(f *frame, c *regCode, l *jitEntry, wb, rpc in
 	return true
 }
 
+// jitRegUnfedCallAt reports whether e's code, c's, deoptimized at
+// register pc rpc at a call it was compiled with no feedback of
+// (ssa.CallSite's Unfed, which the builder makes an exit of the
+// function's own frame's, ssa.Func's UnfedGuards).
+func (r *Runtime) jitRegUnfedCallAt(c *regCode, e *jitRegEntry, rpc int) bool {
+	if rpc < 0 || rpc >= len(c.rc.Code) || !slices.Contains(e.unfedGuards, int32(rpc)) {
+		return false
+	}
+	op := regAt(c.code, rpc).Op()
+	return op == bytecode.RCallW || op == bytecode.RCallMW
+}
+
+// jitRegUnfedSeen notes the deoptimization of e's code at register pc rpc
+// of c, f's, at a call it was compiled with no feedback of
+// (jitRegUnfedCallAt): the code is invalidated, the interpreter running
+// the function from the call's start and learning its target, which the
+// function's next compile, on its own budget, calls -- V8's deoptimization
+// at a call of insufficient feedback -- not a call of Go learning it from
+// native code and the code compiled again for it. The call is noted
+// (unfedCalls): where the interpreter learns nothing of it either -- a
+// call of what is no function, which fills no cache -- the next compile
+// makes it a call of Go, not a deoptimization at each compile.
+func (r *Runtime) jitRegUnfedSeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) {
+	if l := r.jitRegLearnedFor(f, e); l != nil && !slices.Contains(l.unfedCalls, int32(rpc)) {
+		l.unfedCalls = append(l.unfedCalls, int32(rpc))
+	}
+	r.jit.shapeDeopts++
+	r.jitRegSiteDeopted(f, c, e, wb, rpc, jitSiteCall)
+}
+
 // jitRegPolyMissed learns, at a deoptimization of e's code at register pc
 // rpc of c, f's window at wb holding the state at the instruction's start,
 // that the call there, whose functions the code inlined each behind a

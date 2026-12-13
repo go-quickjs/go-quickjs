@@ -104,15 +104,21 @@ func TestJITClosuresShareCode(t *testing.T) {
 }
 
 // Code judged not to pay at its entries (entrySlow), on empty loops, is
-// taken back by on-stack replacement in a long invocation that left it
-// once -- here at a call of a function its call had not met, which leaves
-// for Go to learn it, its code compiled again for it -- as at any long
-// loop: kept out of the invocation the interpreter goes on with, AWFY
-// DeltaBlue's forEach had run the rest of each of
-// its long loops in the interpreter, a million calls of its callbacks a
-// run. Judged so at Go's entries: a built-in's callbacks, here map's and
-// Array.from's -- the handlers' calls enter the code by the bridge, at no
-// round trip's cost, and judge nothing.
+// taken back natively in a long invocation that left it once -- here at a
+// call of a function its call had not met, which leaves for Go to learn
+// it -- as at any long loop: kept out of the invocation the interpreter
+// goes on with, AWFY DeltaBlue's forEach had run the rest of each of its
+// long loops in the interpreter, a million calls of its callbacks a run.
+// The call's first function, inc, is the interpreter's to learn (the call
+// was compiled with no feedback, TestJITUnfedCallDeoptimizes), so dbl is
+// the first the call learns at an exit: the code is compiled again for it
+// and the frame goes on in that code at its loop. Had the call learned a
+// function at an exit before, the exit would invalidate the code
+// (jitRegCallRepeats), and on-stack replacement take the frame back: the
+// test asks for either. Judged so at Go's
+// entries: a built-in's callbacks, here map's and Array.from's -- the
+// handlers' calls enter the code by the bridge, at no round trip's cost,
+// and judge nothing.
 func TestJITSlowLoopGoesBackNative(t *testing.T) {
 	// Serial: holds the collector off (testJITSlowLoopGoesBackNative).
 	if !jitSSABackend {
@@ -157,12 +163,12 @@ func testJITSlowLoopGoesBackNative(t *testing.T, call string) {
 	}
 	runtime.GC()
 	defer holdCollectorNow(t)()
-	osrs, work := r.jit.osrs, each.ssaStats.work
+	osrs, work, serial := r.jit.osrs, each.ssaStats.work, each.ssaSerial
 	if v, err := r.Run(compileForTest(t, `''+long(dbl)`)); err != nil || v.String().Go() != "12735920" {
 		t.Fatalf("long(dbl) = %v, %v; want 12735920", v, err)
 	}
-	if r.jit.osrs == osrs {
-		t.Errorf("each's long loop, left once, was not taken back natively")
+	if r.jit.osrs == osrs && each.ssaSerial == serial {
+		t.Errorf("each's long loop, left once, was not taken back natively: no code for the loop, nor its code compiled again")
 	}
 	// Most of the loop's iterations native: its work.
 	if n := each.ssaStats.work - work; n < 25000 {

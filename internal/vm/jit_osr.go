@@ -128,6 +128,11 @@ type jitLearned struct {
 	// built-in at an exit: no leaf's from then on, the call made by Go from
 	// native code whatever it calls (jitRegLeafMissed).
 	leafMissed []int32
+	// unfedCalls are the calls, by register pc, whose code deoptimized at
+	// them for want of feedback (jitRegUnfedSeen): calls of Go from native
+	// code from then on where the interpreter still has taught nothing of
+	// them -- a call of what is no function, which fills no cache.
+	unfedCalls []int32
 	// viaLeaves are the method calls the code made through the realm's
 	// Function.prototype.call of a leaf, G.call(x, ...) of a built-in --
 	// hasOwnProperty.call(o, k) -- each with G, which the code compiled

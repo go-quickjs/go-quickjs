@@ -7,10 +7,11 @@ import (
 	"testing"
 )
 
-// TestJITRegReoptimizeResumes runs a loop whose call, never made when the
-// loop was compiled, learns its function at a call of Go from native code
-// -- one native code calls, not inlines -- and leaves after the call once
-// its compile again is due; and checks the function is compiled again once
+// TestJITRegReoptimizeResumes runs a loop whose call, made of another
+// function when the loop was compiled, learns its function at a call of Go
+// from native code -- one native code calls, not inlines -- and leaves
+// after the call once its compile again is due; and checks the function is
+// compiled again once
 // for it, with the entry after the call where the frame goes on, as V8's
 // compile for a frame is asked with its bytecode offset. Compiled without
 // it -- the call native in the new code, with no entry after it -- the
@@ -19,7 +20,10 @@ import (
 // thousand instructions twice in a row. The function is read from an
 // array's element, which no compile seeds a call from (regCallTargets'
 // binding read before the call): one read from a global the first compile
-// calls natively already.
+// calls natively already. The call is made once, of half, before the
+// loop is compiled: a call no run has made deoptimizes the code at its
+// first arrival instead, the interpreter learning its function
+// (TestJITUnfedCallDeoptimizes).
 func TestJITRegReoptimizeResumes(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -32,7 +36,8 @@ func TestJITRegReoptimizeResumes(t *testing.T) {
 	setTestSwitch(t, func(c *testConfig) { c.jit.noBaseline = true })
 	const src = `
 function dec(x) { if (x > 5) return dec(x - 5) + 1; return x }
-var fns = [dec]
+function half(x) { if (x > 100) return half(x - 100); return x / 2 }
+var fns = [half]
 function loop(n, m) { var s = 0; for (var i = 0; i < n; i++) { s = s + 1; if (i > m) s = fns[0](s) } return s }
 `
 	rts := regNativeRuntimes(t, src)
@@ -46,6 +51,12 @@ function loop(n, m) { var s = 0; for (var i = 0; i < n; i++) { s = s + 1; if (i 
 			if got := regNativeShow(rt, v, err); got != want {
 				t.Fatalf("loop(50, %v), JIT %v: %q, want %q", m, i == 0, got, want)
 			}
+		}
+	}
+	call(48, "25")
+	for _, rt := range rts {
+		if _, err := rt.Run(compileForTest(t, `fns[0] = dec`)); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for range 400 {

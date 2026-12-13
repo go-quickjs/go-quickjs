@@ -1506,8 +1506,10 @@ type Func struct {
 	// UnfedGuards are the PCs of the function's own property sites that
 	// knew nothing to make their operation with (unfed), or are reads of
 	// no shape that search the receiver's table (PropertySite's Scan),
-	// and may deoptimize: a report of a deoptimization there names the
-	// site by this, not by what its cache holds once a miss has filled it.
+	// and may deoptimize, and of its own calls of no feedback, which
+	// deoptimize at every arrival (CallSite's Unfed): a report of a
+	// deoptimization there names the site by this, not by what its cache
+	// holds once a miss has filled it.
 	UnfedGuards []int
 	// Unresumed are the PCs, the interpreter's, after what Go may run --
 	// a call the code makes or inlines, an instruction a host exit leaves

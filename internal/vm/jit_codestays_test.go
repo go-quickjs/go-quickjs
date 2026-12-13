@@ -11,7 +11,12 @@ import (
 // work's frame runs in the function's code, sumz's -- under the stress that
 // leaves native code at a write of a number's property, at turn k -- in
 // the code kept for its loop beside it. zap has the function compiled
-// again there, the code the frame runs in replaced while it runs.
+// again there, the code the frame runs in replaced while it runs. The
+// warm-up's rounds call zap with b -1, which does nothing, so that work's
+// call of it is fed when work is compiled: a call neither the interpreter
+// nor native code has made deoptimizes the code at its first arrival
+// (TestJITUnfedCallDeoptimizes), and the frame would leave its code there
+// rather than call zap from it.
 const codeStaysSrc = `
 var obj = { a: 1 }
 function work(n, at, b) {
@@ -142,7 +147,7 @@ func TestJITReplacedCodeStaysAtItsCalls(t *testing.T) {
 			if b == 1 {
 				old, interpreted, hosts = codeStaysReplace(t, r, "work", false, setEpoch, &epoch)
 			}
-		}, `work(100, -1, -1)`, `work(100, -1, -1)`, `work(100, -1, -1)`, `work(200000, 199998, 1)`)
+		}, `work(100, 50, -1)`, `work(100, 50, -1)`, `work(100, 50, -1)`, `work(200000, 199998, 1)`)
 		if old == nil {
 			t.Fatal("zap never replaced work's code")
 		}
@@ -175,7 +180,7 @@ func TestJITReplacedCodeEnteredAtALoop(t *testing.T) {
 			if b == 1 {
 				old, interpreted, _ = codeStaysReplace(t, r, "work", false, nil, nil)
 			}
-		}, `work(100, -1, -1)`, `work(100, -1, -1)`, `work(100, -1, -1)`, `work(200000, 1000, 1)`)
+		}, `work(100, 50, -1)`, `work(100, 50, -1)`, `work(100, 50, -1)`, `work(200000, 1000, 1)`)
 		if old == nil {
 			t.Fatal("zap never replaced work's code")
 		}

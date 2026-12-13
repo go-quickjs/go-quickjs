@@ -432,7 +432,7 @@ func TestJITCallbackTierSelection(t *testing.T) {
 	}
 	hosts, interpreted := r.jit.hosts, r.jit.interpreted
 	v, err := r.Run(compileForTest(t, `f([0],10000,cb)`))
-	if err != nil || v.Number() != 10000 || r.jit.guards != 0 || r.jit.hosts != hosts || r.jit.interpreted != interpreted {
+	if err != nil || v.Number() != 10000 || jitOtherGuards(r) != 0 || r.jit.hosts != hosts || r.jit.interpreted != interpreted {
 		t.Fatalf("later long call left native code: %v, %v", v, err)
 	}
 }
@@ -940,14 +940,19 @@ func TestJITSSACallExits(t *testing.T) {
 	setup := `var O={p:[1,2,3]};function h(a){with(a){}a.n=arguments.length;return a.length}
 		function f(n){let s=0;for(let i=0;i<n;i++){s=(s+g(i))|0;s=(s*31+i)|0;s^=s>>>3;s=(s+i*7)|0;s^=s<<2}return s}
 		function k(n){let s=0;for(let i=0;i<n;i++){s=(s+h(O.p))|0;s=(s*31+i)|0;s^=s>>>3;s=(s+i*7)|0;s^=s<<2}return s}`
+	// A round's warm, run first and not counted: compiled at its first
+	// call, before its call had run, a function's code deoptimizes at the
+	// call's first arrival, as V8's code does at a call of insufficient
+	// feedback, the interpreter making the call and learning it; the code
+	// compiled again makes each of the round's from native code.
 	rounds := []struct {
-		src   string
-		hosts uint64 // the exits it makes, if it must make that many
+		warm, src string
+		hosts     uint64 // the exits it makes, if it must make that many
 	}{
-		{`f(100)`, 100},
-		{`k(100)`, 100},
-		{`delete globalThis.g;globalThis.x0=1;globalThis.g=function(i){return i*2};f(10)`, 0},
-		{`O={q:0,p:'abcd'};k(10)`, 0},
+		{`f(1)`, `f(100)`, 100},
+		{`k(1)`, `k(100)`, 100},
+		{``, `delete globalThis.g;globalThis.x0=1;globalThis.g=function(i){return i*2};f(10)`, 0},
+		{``, `O={q:0,p:'abcd'};k(10)`, 0},
 	}
 	want := newTestRuntime(t, Config{})
 	defer func() { want.Close(); want.ReleaseClosed() }()
@@ -961,6 +966,13 @@ func TestJITSSACallExits(t *testing.T) {
 		}
 	}
 	for i, round := range rounds {
+		if round.warm != "" {
+			for _, rt := range []*Runtime{want, r} {
+				if _, err := rt.Run(compileForTest(t, round.warm)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		wv, err := want.Run(compileForTest(t, round.src))
 		if err != nil {
 			t.Fatal(err)
@@ -998,30 +1010,37 @@ func TestJITSSACallExits(t *testing.T) {
 // Go, which reads it. Every answer is the interpreter's.
 func TestJITSSAStringMethods(t *testing.T) {
 	t.Parallel()
+	// Each case's function is run first, warm, in the interpreter, so that
+	// its calls are fed when it is compiled at its next call: a call no run
+	// has made deoptimizes the code at its first arrival, as V8's code does
+	// at a call of insufficient feedback (TestJITUnfedCallDeoptimizes), and
+	// the loop's frame goes on in code for the loop, judged by its calls of
+	// Go, where this test is about the code's own calls of the methods.
 	for _, tc := range []struct {
-		source string
-		native bool
+		setup, warm, source string
+		native              bool
 	}{
-		{`function f(re,s,n){let c=0;for(let i=0;i<n;i++)c+=s.replace(re,'x').length;return c}f(/b+/g,'abbc',1000)`, true},
-		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.split(',').length+s.indexOf('c');return c}f('a,b,c',1000)`, true},
-		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.slice(i%3).length+s.toUpperCase().charCodeAt(0);return c}f('abc',1000)`, false},
-		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.slice(i%3).length+s.toUpperCase().length;return c}f('abc',1000)`, true},
+		{`function f(re,s,n){let c=0;for(let i=0;i<n;i++)c+=s.replace(re,'x').length;return c}`, `f(/b+/g,'abbc',3)`, `f(/b+/g,'abbc',1000)`, true},
+		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.split(',').length+s.indexOf('c');return c}`, `f('a,b,c',3)`, `f('a,b,c',1000)`, true},
+		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.slice(i%3).length+s.toUpperCase().charCodeAt(0);return c}`, `f('abc',3)`, `f('abc',1000)`, false},
+		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.slice(i%3).length+s.toUpperCase().length;return c}`, `f('abc',3)`, `f('abc',1000)`, true},
 		{`function seven(){return 7}function swap(){String.prototype.indexOf=seven}
-			function f(s,n){let c=0;for(let i=0;i<n;i++){if(i===500)swap();c+=s.indexOf('b')}return c}
-			let saved=String.prototype.indexOf;let r=f('abc',1000);String.prototype.indexOf=saved;r`, false},
+			function f(s,n){let c=0;for(let i=0;i<n;i++){if(i===500)swap();c+=s.indexOf('b')}return c}`,
+			`f('abc',3)`, `let saved=String.prototype.indexOf;let r=f('abc',1000);String.prototype.indexOf=saved;r`, false},
 		{`function grow(){String.prototype.extra=1}
-			function f(s,n){let c=0;for(let i=0;i<n;i++){if(i===500)grow();c+=s.indexOf('b')}return c}f('abc',1000)`, false},
-		{`function f(xs,n){let c=0;for(let i=0;i<n;i++)c+=xs[i%2].indexOf('b');return c}f(['abc',['a','b']],1000)`, false},
-		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.toString().length;return c}f('abc',1000)`, false},
+			function f(s,n){let c=0;for(let i=0;i<n;i++){if(i===500)grow();c+=s.indexOf('b')}return c}`, `f('abc',3)`, `f('abc',1000)`, false},
+		{`function f(xs,n){let c=0;for(let i=0;i<n;i++)c+=xs[i%2].indexOf('b');return c}`, `f(['abc',['a','b']],3)`, `f(['abc',['a','b']],1000)`, false},
+		{`function f(s,n){let c=0;for(let i=0;i<n;i++)c+=s.toString().length;return c}`, `f('abc',3)`, `f('abc',1000)`, false},
 	} {
 		want := newTestRuntime(t, Config{})
-		wv, err := want.Run(compileForTest(t, tc.source))
+		wv, err := want.Run(compileForTest(t, tc.setup+"\n"+tc.warm+";"+tc.source))
 		want.Close()
 		if err != nil {
 			t.Fatalf("interpreter: %v; %s", err, tc.source)
 		}
 		r := jitRuntimeForTest(t, Config{JIT: true})
-		v, err := jitRunFirstSourceForTest(t, r, tc.source)
+		jitWarmForTest(t, r, tc.setup+"\n"+tc.warm)()
+		v, err := r.Run(compileForTest(t, tc.source))
 		if err != nil || v.Number() != wv.Number() {
 			t.Fatalf("JIT %v, %v; interpreter %v; %s", v, err, wv, tc.source)
 		}
@@ -1575,13 +1594,19 @@ func TestJITDenseArraysAndCallbacks(t *testing.T) {
 			if err != nil || !v.IsNumber() || v.Number() != tc.want && !(math.IsNaN(v.Number()) && math.IsNaN(tc.want)) {
 				t.Fatalf("result %v error %v, want %v", v, err, tc.want)
 			}
-			// What native code leaves to Go: an exit, or a call of Go.
-			// Register code compiled at its first call, before its
-			// sites have run, deoptimizes once at a map check of a
-			// site that knew nothing (Math.sqrt's read), as the stack
-			// form's does at its property sites (jitOtherGuards).
-			guards := r.jit.guards
-			guards = jitOtherGuards(r)
+			// What native code leaves to Go: an exit, or a call of Go --
+			// or the interpreter, at a call it was compiled with no
+			// feedback of (the callback's, here, learned as unfed), which
+			// the interpreter makes. Register code compiled at its first
+			// call, before its sites have run, deoptimizes once at a map
+			// check of a site that knew nothing (Math.sqrt's read), as the
+			// stack form's does at its property sites (jitOtherGuards).
+			guards := jitOtherGuards(r)
+			if fv := r.global.getOwn(r.atoms.intern("f")).value(); fv.IsObject() && fv.Object().fn() != nil {
+				if l := r.jit.regLearned[r.jitRegKeyOf(fv.Object().fn().closure)]; l != nil {
+					guards += uint64(len(l.unfedCalls))
+				}
+			}
 			if r.jit == nil || r.jit.entries == 0 || (guards+r.jit.hosts+r.jit.goCalls > 0) != tc.leaves {
 				t.Fatalf("native state: entries %d guards %d hosts %d Go calls %d", r.jit.entries, r.jit.guards, r.jit.hosts, r.jit.goCalls)
 			}
@@ -1589,22 +1614,40 @@ func TestJITDenseArraysAndCallbacks(t *testing.T) {
 	}
 }
 
+// A host function called from native code releases the JIT's code and
+// collects garbage while the native run that called it is under way,
+// which goes on natively with the state its contexts and pins are in:
+// every call under the native run, the answer the interpreter's and the
+// JIT's state kept. The call's site is fed first, by a run in the
+// interpreter with the host idle: compiled before its first call, the code
+// deoptimized there, as V8's code does at a call of no feedback, and the
+// calls after it ran with no native run under way.
 func TestJITHostReleaseAndGC(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	calls := 0
+	calls, armed := 0, false
+	var native []bool
 	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 1,
 		func(rt *Runtime, _ Value, args []Value) (Value, error) {
+			if !armed {
+				return args[0], nil
+			}
 			calls++
 			if rt.jit == nil {
 				t.Fatal("callback retained native roots")
 			}
+			native = append(native, rt.jit.ctxTop != 0)
 			rt.releaseJIT()
 			runtime.GC()
 			return args[0], nil
 		}), propDefault)
-	v, err := jitRunFirstSourceForTest(t, r, `function f(a){let s=0;for(let i=0;i<a.length;i++){s+=host(a[i]);a[i]=s}return s}f([1,2,3])`)
+	jitWarmForTest(t, r, `function f(a){let s=0;for(let i=0;i<a.length;i++){s+=host(a[i]);a[i]=s}return s}f([1,2,3])`)()
+	armed = true
+	v, err := jitRunFirstSourceForTest(t, r, `f([1,2,3])`)
 	if err != nil || v.Number() != 6 || calls != 3 || r.jit == nil {
 		t.Fatalf("result %v err %v calls %d", v, err, calls)
+	}
+	if got := fmt.Sprint(native); got != "[true true true]" {
+		t.Errorf("calls under a native run: %s", got)
 	}
 }
 
@@ -1712,11 +1755,12 @@ func jitDefaultsForTest(r *Runtime) {
 
 // jitOtherGuards is how many guards failed in r's code but the map checks
 // of property sites, which deoptimize for a shape the code was not compiled
-// for, or at a site that knew none, and feed the sites' caches
-// (jitRegDeoptSeen): code compiled at its first call, before its sites
-// have run, deoptimizes once at each, as V8's code does for insufficient
-// feedback. jitOtherHosts is so for host exits, where an inlined callee
-// leaves such an operation to Go.
+// for, or at a site that knew none, and the calls that knew none, which
+// deoptimize and feed the sites' caches (jitRegDeoptSeen, jitRegUnfedSeen):
+// code compiled at its first call, before its sites have run,
+// deoptimizes once at each, as V8's code does for insufficient feedback.
+// jitOtherHosts is so for host exits, where an inlined callee leaves such
+// an operation to Go.
 func jitOtherGuards(r *Runtime) uint64 { return r.jit.guards - r.jit.shapeDeopts }
 func jitOtherHosts(r *Runtime) uint64  { return r.jit.hosts - r.jit.shapeHosts }
 
@@ -9134,11 +9178,14 @@ func TestJITSSAGoCallsFromNativeCalleesCallBack(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	install(want)
 	install(r)
-	for _, rt := range []*Runtime{want, r} {
-		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
-			t.Fatal(err)
-		}
+	// The calls fed first, hook's among them, by a run in the
+	// interpreter: compiled before their first call, one's and two's code
+	// deoptimized at each call it had no feedback of, as V8's code does
+	// at a call of insufficient feedback, and hook ran in the interpreter.
+	if _, err := want.Run(compileForTest(t, setup+"\nouter(30)")); err != nil {
+		t.Fatal(err)
 	}
+	jitWarmForTest(t, r, setup+"\nouter(30)")()
 	entry := func(name string) *jitEntry {
 		return jitPortCode(r, jitPortNamed(r, name))
 	}
@@ -9368,7 +9415,14 @@ func TestJITSSABuiltinCallsAsCallDirect(t *testing.T) {
 			r = jitRuntimeForTest(t, Config{JIT: true, MemoryLimit: 1 << 40})
 		}
 		defer func() { r.Close(); r.ReleaseClosed() }()
-		if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		// body's calls fed first, by a run in the interpreter: compiled
+		// before its first call, the code deoptimized at each call it had
+		// no feedback of, as V8's code does at a call of insufficient
+		// feedback, and the calls of Go this test is about were the
+		// interpreter's.
+		if jit {
+			jitWarmForTest(t, r, setup+"\nrun(2,-1)")()
+		} else if _, err := r.Run(compileForTest(t, setup+"\nrun(2,-1)")); err != nil {
 			t.Fatal(err)
 		}
 		var out []string

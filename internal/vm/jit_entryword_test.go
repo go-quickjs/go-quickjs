@@ -206,6 +206,10 @@ func TestJITEntryWordInFlight(t *testing.T) {
 				var gcl *closure
 				var old *jitRegEntry
 				r.global.setOwnRaw(r.atoms.intern("ev"), r.NewFunction("ev", 0, func(_ *Runtime, _ Value, _ []Value) (Value, error) {
+					if gcl == nil {
+						// The warm-up's call, which feeds g's call of it.
+						return Undefined, nil
+					}
 					old = gcl.closureCode.jitReg
 					switch what {
 					case "invalidate":
@@ -222,9 +226,11 @@ func TestJITEntryWordInFlight(t *testing.T) {
 					}
 					return Undefined, nil
 				}), propDefault)
-				if _, err := r.Run(compileForTest(t, setup)); err != nil {
-					t.Fatal(err)
-				}
+				// g's call of ev fed first, by a run in the interpreter:
+				// compiled before the call was made, g's code deoptimized
+				// there, as V8's code does at a call of insufficient
+				// feedback, and the event ran in the interpreter.
+				jitWarmForTest(t, r, setup+"\narm = true; g(7)")()
 				jitClosureOfForTest(t, r, "gcaller").closureCode.jitRegRefused = true
 				gcl = jitClosureOfForTest(t, r, "g")
 				run := func(n int) uint64 {

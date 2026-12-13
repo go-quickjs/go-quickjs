@@ -196,10 +196,11 @@ type jitRegEntry struct {
 	// on there (ssa.Func's Unresumed): where Go goes on at one, the code is
 	// compiled again with the entry (jitRegResumeSeen).
 	unresumed []int
-	// unfedGuards are the register pcs of the property sites the code was
-	// compiled with no feedback for, which deoptimize (ssa.Func's
-	// UnfedGuards): the tier trace names a deoptimization there unfed, and
-	// one at any other site by what its cache held (jitTierDeoptWhy).
+	// unfedGuards are the register pcs of the property sites and the calls
+	// the code was compiled with no feedback for, which deoptimize
+	// (ssa.Func's UnfedGuards): the tier trace names a deoptimization there
+	// unfed, and one at any other site by what its cache held
+	// (jitTierDeoptWhy); a call's is noted as one (jitRegUnfedSeen).
 	unfedGuards []int32
 	// targets are the calls' targets its function had learned when the code
 	// was placed (jitTargetsOf), which it is compiled for
@@ -2940,7 +2941,12 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			}
 			why = r.jitTierDeoptWhy(f, c, wb, exitPC, int64(ctx.ExitSite), at)
 		}
-		if int64(ctx.ExitSite) < 0 {
+		if int64(ctx.ExitSite) >= 0 && r.jitRegUnfedCallAt(c, e, exitPC) {
+			// A call the code was compiled with no feedback of
+			// (ssa.CallSite's Unfed): the interpreter makes it and learns
+			// its target.
+			r.jitRegUnfedSeen(f, c, e, wb, exitPC)
+		} else if int64(ctx.ExitSite) < 0 {
 			// An entry's speculation, at a loop's header or the start: the
 			// entry's (EntryGeneric).
 			r.jitRegSiteDeopted(f, c, e, wb, exitPC, jitSiteEntry)
