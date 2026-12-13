@@ -248,6 +248,11 @@ type jitRegEntry struct {
 	// pinnedGen is the jitGoRun.pinGen in which this entry's code was last
 	// pinned (jitRegPinLevel). Past the fields the handlers read.
 	pinnedGen uint64
+	// usedAtTop is, for an entry retired (regRetired), the number of runs
+	// under way (jitState.ctxTop) when a walk last found a native call
+	// using its code (regCalled, regLevelsOf); 0 where none has
+	// (jitRegCloseRetired). Past the fields the handlers read.
+	usedAtTop int
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -2025,10 +2030,17 @@ func (s *jitState) regClose(e *jitRegEntry) {
 		// level returned to (jitRegPinLevel), say -- and closed once the
 		// last use is done (jitRegCloseRetired).
 		if !slices.Contains(s.regRetired, e) {
+			e.usedAtTop = 0
 			s.regRetired = append(s.regRetired, e)
 		}
 		return
 	}
+	s.regCloseUnused(e)
+}
+
+// regCloseUnused is regClose of e, dropped and with code, which nothing
+// pins or uses.
+func (s *jitState) regCloseUnused(e *jitRegEntry) {
 	s.regCodeDrop(e)
 	_ = s.closeSSA(e.code, e.keep)
 	s.regHoldLinks(e.keep, -1)
@@ -2076,12 +2088,35 @@ func (r *Runtime) jitRegPinLevel(root int, e *jitRegEntry) {
 }
 
 // jitRegCloseRetired closes the entries dropped while their code was
-// pinned (regRetired) that no run pins any longer.
+// pinned (regRetired) that no run pins any longer, nor uses (regInUse).
+// What their counts say is asked first. The native calls a walk finds
+// using an entry's code (regCalled, regLevelsOf) are calls under a run,
+// and a walk that finds one notes how many runs are under way
+// (usedAtTop): the entry is walked for again only once fewer are, a run
+// it was found among having ended. Walked for at the end of every run
+// that had pinned code, every entry once, Web Tooling's esprima, which
+// keeps a few entries retired while an outer run uses them, spent 9% of
+// its time there.
 func (s *jitState) jitRegCloseRetired() {
 	for i := len(s.regRetired) - 1; i >= 0; i-- {
-		if i < len(s.regRetired) {
-			s.regClose(s.regRetired[i])
+		if i >= len(s.regRetired) {
+			continue
 		}
+		e := s.regRetired[i]
+		if !e.dropped || e.code == nil {
+			s.regClose(e)
+			continue
+		}
+		if e.runs != 0 || e.busy != 0 || e.levels != 0 || s.regPendingJobs[e.key] != nil ||
+			len(s.goPinned) != 0 && slices.Contains(s.goPinned, e.code) ||
+			e.usedAtTop != 0 && s.ctxTop >= e.usedAtTop {
+			continue
+		}
+		if s.regLevelsOf(e) != 0 || s.regCalled(e) {
+			e.usedAtTop = s.ctxTop
+			continue
+		}
+		s.regCloseUnused(e)
 	}
 }
 
