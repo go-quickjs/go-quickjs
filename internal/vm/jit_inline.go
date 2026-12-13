@@ -346,7 +346,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			v = x.this
 		}
 	}
-	r.stackTop = saved
+	r.stackTopBack(saved)
 	return v, err, true
 }
 

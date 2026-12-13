@@ -177,6 +177,52 @@ func TestJITTailCallLeftOutCalleeCalls(t *testing.T) {
 	}
 }
 
+// TestJITTailCallLeftOutSweptBelow is TestJITTailCallLeftOutCalleeCalls
+// with the stack's stale slots swept at the back edges of binarySearch's
+// loop (sweepCue): where its level's exit is unwound, the inlined levels
+// run in the interpreter inside the level's own frame, the stack's top
+// below the frame's end, where a sweep lowers the high water; the top put
+// back at the frame's end raises it again (stackTopBack), or the level's
+// header, which its next entry writes there, and the rest of its frame lay
+// past it, past what the turn's end clears, and went back to the pool with
+// a closed runtime's stack. Each round's answer is the interpreter's, and
+// nothing is left past the high water after it.
+func TestJITTailCallLeftOutSweptBelow(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := strings.Replace(tailLeftOutCallsSetup, "while (lo <= hi) {", "while (lo <= hi) { cue();", 1)
+	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
+		want := newTestRuntime(t, Config{})
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.jitStress = c
+		for _, rt := range []*Runtime{want, r} {
+			sweepCue(rt)
+			if _, err := rt.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 10 {
+			for _, f := range []string{"downMP", "downPM", "downPP"} {
+				src := "''+deep(40, " + f + ")"
+				wv, werr := want.Run(compileForTest(t, src))
+				gv, gerr := r.Run(compileForTest(t, src))
+				if werr != nil || gerr != nil || gv.String().Go() != wv.String().Go() {
+					t.Fatalf("%+v %s: %v, %v; the interpreter's %v, %v", c, src, gv, gerr, wv, werr)
+				}
+				for i := max(r.stackHigh, r.stackTop); i < len(r.stack); i++ {
+					if r.stack[i] != (Value{}) {
+						t.Fatalf("%+v %s: slot %d past the high water %d holds %v", c, src, i, r.stackHigh, r.stack[i])
+					}
+				}
+			}
+		}
+		want.Close()
+		want.ReleaseClosed()
+	}
+}
+
 // tailLeftOutRunSetup's f is entered by Go deep in the stack, through
 // Reflect.apply, its level the run's own: it inlines g, whose call in
 // tail position of h is made natively with g's frame left out, and h

@@ -1499,6 +1499,19 @@ func (r *Runtime) stackWritten(end int) {
 	}
 }
 
+// stackTopBack puts the stack's top back at top, the end of a frame that
+// goes on below what ran meanwhile, the high water raised past it: what ran
+// may have had the top lower -- a stretch of native code, or an inlined
+// level's frame of the interpreter's, laid inside the frame's own slots
+// (jitRegStretchBegin, jitRegInlined) -- and the collector's sweep, at a
+// back edge there, lowered the high water to it (sweepStaleSlots). The
+// frame's slots past the high water, which its code writes as it goes on,
+// had been left there past the turn's end.
+func (r *Runtime) stackTopBack(top int) {
+	r.stackTop = top
+	r.stackWritten(top)
+}
+
 // regEnterRefused is regEnterScoped's error where it refuses the frame
 // regRunFD has written the window of -- past the stack's room or the
 // frames' depth (err nil, the RangeError), or an interrupt due or the

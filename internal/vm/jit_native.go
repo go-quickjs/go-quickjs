@@ -3494,7 +3494,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	s.regGiveHeld = s.regGiveHeld[:0]
 	s.regRunAt, s.inNC, s.bridged = runAt, st.inNC, st.bridged
 	if r.stackTop == raised {
-		r.stackTop = saved
+		r.stackTopBack(saved)
 	}
 	if p.This {
 		// A super() native code made bound the context's This, which no
