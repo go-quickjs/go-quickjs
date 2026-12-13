@@ -3829,7 +3829,9 @@ the bridge's own cost, below).
      compiled again, of whatever it calls, as V8's code calls through
      its `Call` builtin once a site's feedback is megamorphic: core-js's
      collections' methods, `this._c[KEY](a, b)` of one template's
-     closures, had left native code at nearly every call. Counted (Web
+     closures, had left native code at nearly every call. So is a
+     leaf's own built-in that a runtime's memory meter refuses at every
+     call (`jitLeafOf`), which had left at each. Counted (Web
      Tooling, one run): prepack's exits at `call_method_w` 25,520 to
      436, its native callers' calls of Go 46,891 to 4,623. Measured (a
      Ryzen 9 9950X3D2, with the JIT, steady runs, the layout lock's pads
