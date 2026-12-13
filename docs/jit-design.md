@@ -1478,8 +1478,12 @@ is under [The projection](#the-projection).
   that met nothing left to Go at a host exit that invalidates nothing,
   BigInts by their marks, which know the results; a guard's failure at
   such a site widens its byte before the interpreter runs it. Oddballs
-  beside numbers are still learned at a guard: built generic, the sums
-  of native loops' booleans had been Go's, and the loops with them. A
+  beside numbers are speculated on as a number or an oddball, each
+  converted natively, as V8's kNumberOrOddball hint (the builder's
+  `oddballSite`): speculated on numbers alone, as they had been, the
+  oddball the byte already held failed the guard at
+  every compile, widening nothing, until the site's deoptimizations
+  built it generic, its addition Go's whole add. A
   site that met nothing counts only once the interpreter has run its
   function to a return 8 times before any compile, V8's feedback point.
   A handler tests the byte before it stores, as V8's feedback update
@@ -3162,9 +3166,10 @@ frame record.
     micro-benchmarks about 6% slower than the base's at every placement
     on Zen 2 (a Ryzen 5 3600, with the JIT), `array_slice` and
     `loop_int32`, the second by its budget poll, whose store to the
-    stack is forwarded to the next turn's load; Web Tooling's chai about
-    7% slower with the JIT and source-map about 4% on the spot, steady
-    by F3's work at each call of Go a native callee makes (the records'
+    stack is forwarded to the next turn's load (since done: the budget
+    kept in a register, item 8 of "What is left after the one loop");
+    Web Tooling's chai about 7% slower with the JIT and source-map
+    about 4% on the spot, steady by F3's work at each call of Go a native callee makes (the records'
     walk and the code word it reads); and `TestJITCharCodeStub`, whose
     check counts every kind of Go stub's calls (jitState's `goStub`)
     rather than charCodeAt's, so that it would pass with the stub gone
@@ -3562,6 +3567,16 @@ Threadripper). What it loses, by cost:
   whatever its depth; ours should keep the holder and the chain's cell
   (`protoCell`, which the interpreter's caches already use) and drop the
   limit.
+- **Keyed reads Go refused.** Go's keyed read for native code
+  (`jitKeyedRead`) refused a dictionary's table (`jitTableRead` asked for
+  a layout a cache may keep, which a loose one is not) and every
+  primitive receiver, and each such read left native code at a host
+  exit: three runs of source-map 121,601 times (`aChunk[isSourceNode]` on
+  strings), chai 25,811 (its null-prototype flags), lebab 22,158, jshint
+  16,108. *Done*, both answered now: 611, 2,817, 1,785 and 849; source-map
+  31.5% faster, lebab 8.3%, chai 4.3% (a Threadripper PRO 9985WX, three
+  runs a tool). Left: an Array's read at a negative index (uglify-js's
+  `stack[stack.length - 2 - n]`, some 2,500 a run).
 - **Reads on primitives.** prettier reads `.type` on strings 921,000
   times through Go. A string has a map in V8, which its megamorphic
   cache serves; ours should probe the cache by the primitive's
@@ -3879,7 +3894,39 @@ the bridge's own cost, below).
    Timed on the project's Ryzen 5 3600: *[figures to come from main's
    timing slot]*.
 8. **The micro-benchmarks the JIT runs slower than the interpreter,**
-   each profiled and grouped by cause.
+   each profiled and grouped by cause. *Mapped* (each row's report and
+   profile against the interpreter's, a Threadripper PRO 9985WX), by
+   cause:
+   - *A search Go made:* `string_indexOf`, String.prototype.indexOf a
+     call of Go where the interpreter's handlers search in line. *Done*:
+     a string routine of its own (`RoutineIndexOf`, internal/jit/README.md,
+     "The string routines"), 27.5 to 14.8 ns a search against the
+     interpreter's 24.1; on the Ryzen 5 3600, 73.9 to 39.8 ns.
+   - *A budget counted in memory:* `loop_int32`, the scan giving up the
+     budget's register before any other (Zen 2's store forwarding).
+     *Done*: the budget weighed as any interval (mir's allocate), 2.07
+     to 1.49 ns a turn on the Ryzen 5 3600 (at both placements).
+   - *Megamorphic stores to layouts no other object has:*
+     `scope_chain`, `object_create_fresh`, `set_proto_fresh`,
+     `proto_literal_fresh` -- each store's miss filling the megamorphic
+     cache (`jitMegaFillAdd`, `megaPut`, `ensureProtoShape`) for a layout
+     never met again, some 30% of `object_create_fresh`'s time, where the
+     interpreter adds the property. Open.
+   - *Calls of Go from native code:* `json_stringify_proto_changes`,
+     `construct_new_target`, `class_factory`, `subclass_fresh`,
+     `array_slice` -- the per-call work of a call of Go (`jitGoDirect`,
+     `jitRegGoCallMadeOf`, the levels' walk), F3's follow-ups.
+   - *An object's arithmetic:* `stale_site_objects`, whose additions of an
+     object are Go's whole add, each calling valueOf through Go's call
+     path; the comparison's builtin (`jitCompare`) does this natively for
+     a comparison. Open.
+   - *A throw from a callee jitIn entered:* `try_throw_callee`, the throw
+     ending in Go (`jitInEnd`), to go through the record's continuation
+     with the one entry's throws.
+   - *A generator's delegation:* `generator_delegate`, whose iter_resume
+     Go does not run whole (`regWholeRuns`), each delegating generator's
+     run then finished in the interpreter; the async rows' awaits the
+     same way. Open.
 9. **The comparison's residue:** `relational_objects` about 5% over
    the one loop's base, from the `In` words' extra load.
 
