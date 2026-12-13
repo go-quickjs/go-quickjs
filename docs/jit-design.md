@@ -4176,6 +4176,117 @@ Parked, with why:
   allocation the engine owns, stage 10.
 - *A fast mode of the optimizing compiler:* not pursued; making the one
   compiler faster is the compile-speed work instead.
+- *A soft deoptimization at a site the interpreter never ran, and the
+  learned recompile and the callee compiles at a native caller's call of
+  Go gone* (item 1's F4, its third step): parked by the project's owner
+  at the landing of `fe206661b`, behind the handlers' entry below.
+
+#### Timed together at fe206661b
+
+What landed together, on `a05282ade`: item 3's records decided once and
+the scan in a function of its own; item 8's budget weighed against the
+values made before its loop, number-or-oddball speculation, Go's keyed
+read of a dictionary's table and of a primitive, and indexOf and
+includes as a string routine; item 6's retired code walked once fewer
+runs are under way, with shift, unshift, TypedArray set, replaceAll and
+a UTF-16 replace made direct in the interpreter; item 1's deep calls in
+tail position through a link, a callee's frame given up whose captures
+are in cells, the generic call through `call` and deep calls in tail
+position through `call` and in frames Go entered; and a record of the
+inliner's refusals in `-jitreport`.
+
+Timed on a Ryzen 5 3600 against `a05282ade` (placements, four a side,
+both labels at once on a level 3 cache each, means of their runs; the
+plain builds' code is the tip's, every change after them being the
+JIT's alone):
+
+| | plain | with the JIT | the JIT compiling in the background |
+|---|---:|---:|---:|
+| micro-benchmarks, 485, geomean | 0.998 | 0.996 | |
+| the V8 suite | -0.2% | +0.0% | |
+| Octane | +0.1% | -0.5% (zlib +0.2%) | -0.4% |
+| Are We Fast Yet | +0.0% | +1.1% (Richards +2.7%) | +0.2% (Richards +0.0%) |
+| ssr | +0.1% (Render +0.2%) | -2.0% (Render -3.4%) | |
+| Web Tooling, one label at a time | -6.6% | -6.4% | |
+| Web Tooling, both at once | -4.2% | -7.2% | -8.4% |
+
+No micro-benchmark 3% or more slower at every placement, with the JIT
+or without. With it: `loop_int32` -26.6% (1.99 to 1.46 ns), and
+`string_indexOf` -45.9% (72.9 to 39.4); without: `regexp_replace_all`
+-39.2%, `regexp_replace_utf16` -11.0%, the typed arrays' sorts 8 to 14%
+faster. `carried_fresh` with the JIT, +6.8% at every placement in one
+run and -0.2% in the next, is placement: its native code is the same at
+both builds, its compiles' phases the same (44.9 and 44.5 ms a run
+under `-jitcompile 10`), and single builds of either take 30.6 to 32.7
+ns.
+
+Web Tooling's jshint takes a fifth of its time without the JIT (2,635
+to 565 ms), its array shifts made at once. Its other tools' one runs in
+the suite's process move by where the collector's cycles land, not by
+their own cost: TypedArray set by bytes takes the runner's load of
+cli.js from 3.55 s and 3,652 MB allocated to 2.16 s and 1,387 MB (a
+Threadripper PRO 9985WX), and the suite then makes 15 collections where
+it made 22 or 23, marking 6.6 GB against 9.0 and spending 2.1 to 2.2 s
+of CPU in them against 2.9 to 3.0, one of them now during espree
+(espree +21% in the table's run, its CPU time above its wall time only
+at the tip). With the collector off, espree, chai and coffeescript take
+what they did, each within 0.5% (16 runs each, one process at a time).
+Two runs at once put each build's tools beside the other's different
+work once one build's load is shorter; a control of the base against
+itself so moves each tool by -1.8% to +3.3%.
+
+The optimizing tier's compiles (`-jitcompile 10`, three rounds each,
+medians, ms a run, base to tip): Typescript 449.8 to 462.2, Mandreel
+80.7 to 80.6, zlib 67.6 to 67.4, PdfJS 59.0 to 58.1, Gameboy 86.7 to
+88.1; no phase a tenth slower but those under 0.4 ms (zlib's hints
+0.32 to 0.35). The saves phase is 15% to 64% shorter for the records
+phase split from it; the two and the emitter together, where the work
+moved: Typescript 82.9 to 83.1, Mandreel 16.6 to 16.7, zlib 5.2 to
+4.8, PdfJS 12.7 to 12.4, Gameboy 18.5 to 18.9.
+
+The budget's first weighing, against every interval, had given the
+budget the registers of Octane zlib's header phis: zlib with the JIT
+5.8% slower at every placement (1,393 to 1,461 ms in single builds),
+its largest function's code 191,936 to 200,187 bytes. Weighed against
+the values made before its loop alone, zlib is level (+0.2%) and
+`loop_int32` keeps its gain.
+
+What `-jitreport` counted (`jitdiff`, every suite, each benchmark in a
+process of its own, `-jitheld`, against controls of each build against
+itself): no flag outside Web Tooling but Octane's Crypto's
+`bnCompareTo`, whose state flips between two runs of one build. Web
+Tooling's flags fall by step: the keyed reads and the oddball
+speculation (functions compiled at other points, judged slow once, or
+inlined where they had been compiled alone; calls of Go where host
+exits were: chai's `flag`, TypeScript's `hasModifier`); the
+interpreter's array shifts, which count the interrupt checks once a
+walk where they had counted each element (Babel's and prepack's
+functions compiled at other points); the deep calls in tail position
+(functions whose exits moved deeper, judged slow: TypeScript's
+`emitNodeWithSourceMap`, uglify-js's `_walk`); and the calls through
+`call`, whose targets now run as native callees and leave at their own
+calls in tail position (acorn's, Babel's `map`, prepack's `endsWith`
+and `getOwnBinding` judged slow) and whose calls of Go from native
+callees count in every tool's load of cli.js. Web Tooling's answers are
+the interpreter's in 20 processes with both tiers and 20 with the
+optimizing tier alone.
+
+Left open, in order:
+
+- *The handlers' entry* (item 1's `linkIn`, `linkBack`): a callee with
+  no optimized code entered through its link, and with it the tail form
+  of a deep call to such a callee, which babylon's `parseSubscripts` and
+  prepack's tail calls still leave to Go.
+- *Item 8's rows still open:* the megamorphic stores to layouts no other
+  object has (`object_create_fresh`, `scope_chain`), an object's
+  arithmetic (`stale_site_objects`), a throw from a callee jitIn entered
+  (`try_throw_callee`), a generator's delegation, and the per-call cost
+  of a call of Go (F3's follow-ups); and an Array's read at a negative
+  index, uglify-js's 2,500 a run.
+- *Stage 0's (d) residue,* the tagged build with the JIT off against the
+  plain build: the generators' rows, `has_own_method_hit`,
+  `array_reduce_upvalue` and `bigint64_divmod` 5% to 8% slower at both
+  of two placements at this landing's tip.
 
 #### A comparison that runs script from optimized code
 
