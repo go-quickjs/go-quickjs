@@ -94,26 +94,26 @@ guaranteed: a few operations that are mostly a built-in's work run slower
 with it, so measure a workload with it on and off. See
 [its design notes](internal/jit/README.md).
 
-Its V8 version 7 composite score is 11.70 times goja's with the JIT off,
-43.80 times with synchronous JIT compilation, and 42.62 times with background
+Its V8 version 7 composite score is 11.65 times goja's with the JIT off,
+42.70 times with synchronous JIT compilation, and 43.15 times with background
 JIT compilation, on an AMD Ryzen 5 3600 with Go 1.27.3. This older
 workload suite does not represent every application; see the
 [goja comparison](docs/benchmarks.md#v8-version-7-benchmark-suite) for the
 individual scores and measurement details.
 
-Measured at `9baa6190`, on the register interpreter, on the V8 benchmark
+Measured at `ac326dd8`, on the register interpreter, on the V8 benchmark
 suite as a whole it is well ahead of C QuickJS: it takes 0.31 times
 QuickJS's time over the suite and has 2.39 times its composite score, and
 with the experimental JIT, compiling in the background, 0.17 times its
-time and a composite score 8.7 times as high. On the larger programs of
+time and a composite score 8.8 times as high. On the larger programs of
 Octane and Are We Fast Yet it takes 0.42 and 0.63 times QuickJS's time,
-and 0.21 and 0.16 times with the JIT; Octane's zlib, an asm.js module run
-as typed code, takes 0.19 times, and 0.06 with the JIT. V8's Web Tooling
-Benchmark, tools run once over code that is seldom hot, takes 0.65 times,
-and 0.86 with the JIT. A page React 18 renders on the server takes 0.56
-times, and 0.28 with the JIT. Single operations cost well under half as
+and 0.20 and 0.16 times with the JIT; Octane's zlib, an asm.js module run
+as typed code, takes 0.20 times, and 0.06 with the JIT. V8's Web Tooling
+Benchmark, tools run once over code that is seldom hot, takes 0.58 times,
+and 0.72 with the JIT. A page React 18 renders on the server takes 0.55
+times, and 0.26 with the JIT. Single operations cost well under half as
 much: QuickJS's own micro-benchmarks take 0.40 times as long on average,
-and 0.18 times with the JIT, though a few of ours take up to 2.4 times as
+and 0.18 times with the JIT, though a few of ours take up to 2.3 times as
 long, most of them a built-in's work in Go. See [Compared with C
 QuickJS](docs/benchmarks.md#compared-with-c-quickjs).
 
