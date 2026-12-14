@@ -1646,7 +1646,6 @@ internal/vm/strchain_test.go TestStringChain
 internal/vm/strchain_test.go TestStringChainAllocs
 internal/vm/strcut_test.go TestStringCutChains
 internal/vm/strcut_test.go TestStringCutsOfKI77
-internal/vm/strfuzz_test.go TestStrAppendRandom
 internal/vm/string_test.go TestAppendedRopeFlattensInOneAllocation
 internal/vm/string_test.go TestLoneSurrogateStringOperations
 internal/vm/strmention_test.go TestStrAppendMentions

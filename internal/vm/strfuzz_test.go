@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -388,7 +389,7 @@ func TestStrAppendRandom(t *testing.T) {
 		count = 40
 	}
 	first, count := strFuzzRange(t, count)
-	// The seeds run in parallel, each holding a heavy slot (heavy): a
+	// The seeds run beside each other, each holding a heavy slot (heavy): a
 	// seed's strings may grow to gigabytes -- seeds 382's and 388's
 	// runtimes peak at 2.5 to 2.9 GB, most seeds' under 100 MB -- and each
 	// seed's reference and its runs, each on a runtime of its own, run one
@@ -399,33 +400,59 @@ func TestStrAppendRandom(t *testing.T) {
 	// of 32 CPUs, and ran a runner of 16 GB out of memory beside the root
 	// package's tests. Seeds 382 and 388 hold every slot (heavyOnly): under
 	// the JIT's stress 388 beside another seed had 7.3 GB live.
-	for seed := first; seed < first+count; seed++ {
-		t.Run(strconv.Itoa(seed), func(t *testing.T) {
-			t.Parallel()
-			if seed == 382 || seed == 388 {
-				heavyOnly(t)
-			} else {
-				heavy(t)
+	//
+	// They run on as many workers as there are heavy slots, each running
+	// its seeds one after another, under this test's -parallel slot, not on
+	// one each: a parallel seed waits for its heavy slot holding a -parallel
+	// slot, and with 400 of them queued the -parallel slots past the two
+	// heavy ones were nearly always held by seeds waiting, so that the rest
+	// of the package's parallel tests waited for the seeds. On macOS CI's 3
+	// CPUs nothing but two seeds ran: TestJITEscapeRandom's programs, queued
+	// behind them, passed the step's 30 minutes.
+	seeds := make(chan int)
+	var workers sync.WaitGroup
+	for range cap(heavySlots.slots) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for seed := range seeds {
+				t.Run(strconv.Itoa(seed), func(t *testing.T) {
+					// Serial: memory-heavy (heavy); its worker runs it beside
+					// the other workers' seeds.
+					if seed == 382 || seed == 388 {
+						heavyOnly(t)
+					} else {
+						heavy(t)
+					}
+					src := strFuzzSource(seed)
+					var want string
+					if !t.Run("ref", func(t *testing.T) {
+						// Serial: memory-heavy, its seed's slot; the run
+						// after it compares with its answer.
+						ref := newTestRuntime(t, Config{Debug: true})
+						want = strFuzzRun(t, ref, src, true)
+						ref.Close()
+					}) {
+						return
+					}
+					t.Run(fmt.Sprintf(""), func(t *testing.T) {
+						// Serial: memory-heavy, its seed's slot, after ref.
+						r := newTestRuntime(t, Config{})
+						got := strFuzzRun(t, r, src, false)
+						r.Close()
+						if got != want && !t.Failed() {
+							t.Errorf("seed %d: %s\n%s", seed, firstLogDifference(got, want), src)
+						}
+					})
+				})
 			}
-			src := strFuzzSource(seed)
-			var want string
-			if !t.Run("ref", func(t *testing.T) {
-				ref := newTestRuntime(t, Config{Debug: true})
-				want = strFuzzRun(t, ref, src, true)
-				ref.Close()
-			}) {
-				return
-			}
-			t.Run(fmt.Sprintf(""), func(t *testing.T) {
-				r := newTestRuntime(t, Config{})
-				got := strFuzzRun(t, r, src, false)
-				r.Close()
-				if got != want && !t.Failed() {
-					t.Errorf("seed %d: %s\n%s", seed, firstLogDifference(got, want), src)
-				}
-			})
-		})
+		}()
 	}
+	for seed := first; seed < first+count; seed++ {
+		seeds <- seed
+	}
+	close(seeds)
+	workers.Wait()
 }
 
 // firstLogDifference is where two logs part.
