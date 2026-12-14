@@ -647,7 +647,8 @@ func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 		return l == nil || !l.warming && !l.invalid
 	}
 	if l := r.jit.regLearned[r.jitRegKeyOf(cl)]; l != nil {
-		for _, x := range l.nativeCalls {
+		for i := range l.nativeCalls {
+			x := &l.nativeCalls[i]
 			// A built-in's made natively (a push, a charCodeAt), or a
 			// function's.
 			if !x.cl.set() {

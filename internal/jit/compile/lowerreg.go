@@ -234,15 +234,105 @@ type regLowering struct {
 	past int
 }
 
-// regScratch is what a lowering grows its program's instructions in
-// (regLowering's code, origin and patch), which the program is given
-// copies of at their lengths: grown an instruction at a time, they had
-// been twice what the program keeps. It is kept from one lowering for the
-// next (regScratchPool); an instruction holds no pointer.
+// regScratch is what a lowering grows its program's instructions and analysis
+// tables in (regLowering's code, origin, patch, reach, jump counts, starts,
+// and liveRegs workspaces). Programs take independent copies of what they keep;
+// none of these slices hold pointers. It is kept from one lowering for the
+// next (regScratchPool), except under LowerRegCold.
 type regScratch struct {
-	code   []ir.Instruction
-	origin []uint32
-	patch  []bool
+	_          [0]func()
+	code       []ir.Instruction
+	origin     []uint32
+	patch      []bool
+	reach      []bool
+	queue      []int
+	ins        []int
+	start      []int
+	lb         ir.LiveBuilder
+	ops        []ir.LiveOp
+	opAt       []int32
+	all        []bool
+	falls      []bool
+	far        []int32
+	stepped    []int32
+	starts     []bool
+	blockStart []int32
+	blockOf    []int32
+	in         []ir.LiveSet
+	predAt     []int32
+	preds      []int32
+	fill       []int32
+	dirty      []bool
+	roots      []ir.LiveSet
+}
+
+//go:noinline
+func growBools(s *[]bool, n int) []bool {
+	if cap(*s) < n {
+		*s = make([]bool, n)
+		return *s
+	}
+	b := (*s)[:n]
+	clear(b)
+	*s = b
+	return b
+}
+
+//go:noinline
+func growInts(s *[]int, n int, zero bool) []int {
+	if cap(*s) < n {
+		*s = make([]int, n)
+		return *s
+	}
+	b := (*s)[:n]
+	if zero {
+		clear(b)
+	}
+	*s = b
+	return b
+}
+
+//go:noinline
+func growInt32s(s *[]int32, n int, zero bool) []int32 {
+	if cap(*s) < n {
+		*s = make([]int32, n)
+		return *s
+	}
+	b := (*s)[:n]
+	if zero {
+		clear(b)
+	}
+	*s = b
+	return b
+}
+
+//go:noinline
+func growLiveSets(s *[]ir.LiveSet, n int, zero bool) []ir.LiveSet {
+	if cap(*s) < n {
+		*s = make([]ir.LiveSet, n)
+		return *s
+	}
+	b := (*s)[:n]
+	if zero {
+		clear(b)
+	}
+	*s = b
+	return b
+}
+
+// trim keeps code, origin and patch, emptied, in s for the next lowering,
+// or lets all of s go where any of its tables grew past what most
+// functions need, so that the pool keeps no huge function's tables.
+//
+//go:noinline
+func (s *regScratch) trim(code []ir.Instruction, origin []uint32, patch []bool) {
+	const maxCap = 65536
+	if cap(code) > maxCap || cap(s.ops) > maxCap*2 || cap(s.far) > maxCap*2 || cap(s.preds) > maxCap*2 || s.lb.Bytes() > 512<<10 ||
+		max(cap(s.reach), cap(s.queue), cap(s.ins), cap(s.start), cap(s.in), cap(s.roots), cap(s.opAt), cap(s.blockOf)) > maxCap*2 {
+		*s = regScratch{}
+		return
+	}
+	s.code, s.origin, s.patch = code[:0], origin[:0], patch[:0]
 }
 
 // regScratchPool holds the scratch no lowering has. Separate runtimes
@@ -348,8 +438,13 @@ func (l *regLowering) lowerLoopTest(pc, t, b int) bool {
 
 // regJumpIns counts, by register pc, the jumps of rc's reachable code
 // and the handlers that go there.
-func regJumpIns(rc *bytecode.RegCode, reach []bool) []int {
-	ins := make([]int, len(rc.Code)+1)
+func regJumpIns(rc *bytecode.RegCode, reach []bool, buf *[]int) []int {
+	var ins []int
+	if buf != nil {
+		ins = growInts(buf, len(rc.Code)+1, true)
+	} else {
+		ins = make([]int, len(rc.Code)+1)
+	}
 	var sbuf [4]int
 	for pc, w := range rc.Code {
 		if !reach[pc] {
@@ -803,19 +898,23 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 		return nil
 	}
 	n := len(rc.Code)
-	reach, err := regReachable(rc)
+	var ls *regScratch
+	var l regLowering
+	if !m.cold {
+		ls = regScratchPool.Get().(*regScratch)
+		defer func() {
+			ls.trim(l.code, l.origin, l.patch)
+			regScratchPool.Put(ls)
+		}()
+	} else {
+		ls = new(regScratch)
+	}
+	reach, err := regReachableInto(rc, ls)
 	if err != nil {
 		return regRefused(errs, err)
 	}
-	l := &regLowering{rc: rc, fn: fn, m: m, scratch: rc.NumRegs + len(fn.Upvalues), this: -1, litHosts: litHosts, ins: regJumpIns(rc, reach)}
-	if !m.cold {
-		ls := regScratchPool.Get().(*regScratch)
-		l.code, l.origin, l.patch = ls.code[:0], ls.origin[:0], ls.patch[:0]
-		defer func() {
-			ls.code, ls.origin, ls.patch = l.code[:0], l.origin[:0], l.patch[:0]
-			regScratchPool.Put(ls)
-		}()
-	}
+	l = regLowering{rc: rc, fn: fn, m: m, scratch: rc.NumRegs + len(fn.Upvalues), this: -1, litHosts: litHosts,
+		ins: regJumpIns(rc, reach, &ls.ins), code: ls.code[:0], origin: ls.origin[:0], patch: ls.patch[:0]}
 	derived := fn.Kind == bytecode.KindDerivedConstructor
 	if derived {
 		// A derived constructor's this binding, past the captured
@@ -824,7 +923,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 		l.this, l.scratch = l.scratch, l.scratch+1
 		l.joins = regJoins(rc, reach)
 	}
-	start := make([]int, n+1)
+	start := growInts(&ls.start, n+1, false)
 	for pc := range n {
 		start[pc] = len(l.code)
 		l.pc, l.used = pc, 0
@@ -877,7 +976,8 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	l.handlers(p, start, reach)
 	for pc := range n {
 		w := rc.Code[pc]
-		var to []int
+		var toBuf [2]int
+		to := toBuf[:0]
 		switch {
 		case w.Op() == bytecode.RIterNext:
 			// Go may take the loop's end: a step it runs whole jumps there
@@ -932,7 +1032,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	p.ParamsHome = !fn.AssignsParams && !fn.MappedArguments && !fn.HasDirectEval && len(fn.EvalScopes) == 0 &&
 		!fn.Generator && !fn.Async && !paramCaptured(fn)
 	p.HomeParams = m.hints.KeepParams && fn.AssignsParams
-	liveRegs(p, rc, m.hints.KeepParams)
+	liveRegsWithScratch(p, rc, m.hints.KeepParams, ls)
 	regStringParts(p)
 	if live := l.litsLive(p, start); len(live) != 0 {
 		// Their window's registers read past them, which the lowering
@@ -1019,23 +1119,23 @@ func regStringParts(p *ir.Program) {
 // regReachable is which register instructions the code's start reaches,
 // by its jumps, its fall from one to the next and its handlers.
 func regReachable(rc *bytecode.RegCode) ([]bool, error) {
+	return regReachableInto(rc, nil)
+}
+
+func regReachableInto(rc *bytecode.RegCode, ls *regScratch) ([]bool, error) {
 	n := len(rc.Code)
-	reach := make([]bool, n)
-	queue := []int{0}
-	reach[0] = true
-	add := func(from, t int) error {
-		if t < 0 || t >= n {
-			if t == n && from >= 0 {
-				return refuse(from, "fallthrough past function")
-			}
-			return refuse(from, "branch target out of bounds")
-		}
-		if !reach[t] {
-			reach[t] = true
-			queue = append(queue, t)
-		}
-		return nil
+	var reach []bool
+	var qbuf [32]int
+	var queue []int
+	if ls != nil {
+		reach = growBools(&ls.reach, n)
+		queue = ls.queue[:0]
+	} else {
+		reach = make([]bool, n)
+		queue = qbuf[:0]
 	}
+	reach[0] = true
+	queue = append(queue, 0)
 	var sbuf [4]int
 	for changed := true; changed; {
 		changed = false
@@ -1044,8 +1144,18 @@ func regReachable(rc *bytecode.RegCode) ([]bool, error) {
 			queue = queue[:len(queue)-1]
 			w := rc.Code[pc]
 			for _, t := range regSuccessorsInto(rc, pc, w, sbuf[:0]) {
-				if err := add(pc, t); err != nil {
-					return nil, err
+				if t < 0 || t >= n {
+					if ls != nil {
+						ls.queue = queue[:0]
+					}
+					if t == n {
+						return nil, refuse(pc, "fallthrough past function")
+					}
+					return nil, refuse(pc, "branch target out of bounds")
+				}
+				if !reach[t] {
+					reach[t] = true
+					queue = append(queue, t)
 				}
 			}
 		}
@@ -1056,8 +1166,16 @@ func regReachable(rc *bytecode.RegCode) ([]bool, error) {
 			for j := 0; j+1 < len(h.Ranges); j += 2 {
 				for pc := h.Ranges[j]; pc < h.Ranges[j+1] && int(pc) < n; pc++ {
 					if reach[pc] {
-						if err := add(-1, int(h.To)); err != nil {
-							return nil, err
+						t := int(h.To)
+						if t < 0 || t >= n {
+							if ls != nil {
+								ls.queue = queue[:0]
+							}
+							return nil, refuse(-1, "branch target out of bounds")
+						}
+						if !reach[t] {
+							reach[t] = true
+							queue = append(queue, t)
 						}
 						changed = true
 						break
@@ -1068,6 +1186,9 @@ func regReachable(rc *bytecode.RegCode) ([]bool, error) {
 				}
 			}
 		}
+	}
+	if ls != nil {
+		ls.queue = queue[:0]
 	}
 	return reach, nil
 }
@@ -2022,18 +2143,24 @@ func regHostAt(rc *bytecode.RegCode, pc int) ir.Instruction {
 		// Or reads the frame's this binding, which no operand names.
 		return ir.Instruction{Op: ir.Host}
 	}
-	reads, writes, all := RegAccess(rc, pc)
+	var rbuf [8]int
+	var wbuf [4]int
+	reads, writes, all := regAccessInto(rc, pc, rbuf[:0], wbuf[:0])
 	if all || len(reads) > 4 || len(writes) > 1 {
 		return ir.Instruction{Op: ir.Host}
 	}
 	in := ir.Instruction{Op: ir.Host, Whole: true, Extra: len(reads), Dest: -1}
-	ops := []*ir.Operand{&in.Left, &in.Right, &in.Third}
 	for i, r := range reads {
-		if i == 3 {
+		switch i {
+		case 0:
+			in.Left = ir.Slot(r)
+		case 1:
+			in.Right = ir.Slot(r)
+		case 2:
+			in.Third = ir.Slot(r)
+		case 3:
 			in.Fourth = int32(r)
-			continue
 		}
-		*ops[i] = ir.Slot(r)
 	}
 	if len(writes) == 1 {
 		in.Dest = writes[0]
@@ -2058,11 +2185,19 @@ func regHostAt(rc *bytecode.RegCode, pc int) ir.Instruction {
 // instructions n·m bits, and each pass over it as long, whatever the
 // instructions changed.
 func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
+	liveRegsWithScratch(p, rc, keepParams, nil)
+}
+
+func liveRegsWithScratch(p *ir.Program, rc *bytecode.RegCode, keepParams bool, ls *regScratch) {
+	if ls == nil {
+		ls = new(regScratch)
+	}
 	n, m := p.Regs, len(p.Code)
-	lb := ir.NewLiveBuilder(n)
+	lb := &ls.lb
+	lb.Reset(n)
 	captured := func(r int) bool { return r >= 0 && r < len(p.Captured) && p.Captured[r] }
 	keptParam := func(r int) bool { return keepParams && r >= p.ParamBase && r < p.ParamBase+p.Params }
-	var ops []ir.LiveOp
+	ops := ls.ops[:0]
 	for r := range min(n, len(p.Captured)) {
 		if p.Captured[r] {
 			ops = append(ops, ir.LiveOp{Slot: int32(r)})
@@ -2081,8 +2216,8 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 	// Each reachable instruction's changes, in order: the registers it
 	// writes taken out -- but a captured one, which is live throughout --
 	// then those it reads put in; or all of them, where it may read any.
-	opAt := make([]int32, m+1)
-	all := make([]bool, m)
+	opAt := growInt32s(&ls.opAt, m+1, false)
+	all := growBools(&ls.all, m)
 	ops = ops[:0]
 	kill := func(r int) {
 		if r >= 0 && r < n && !captured(r) && !keptParam(r) {
@@ -2109,11 +2244,13 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 	}
 	// The instructions' successors but the next one -- a jump's, and the
 	// handler in force -- and whether each goes on to the next.
-	falls := make([]bool, m)
-	far := make([]int32, 2*m)
+	falls := growBools(&ls.falls, m)
+	far := growInt32s(&ls.far, 2*m, false)
 	// stepped is the register a loop's step writes where it goes on, the
 	// next instruction, by the step's index; -1 elsewhere.
-	stepped := make([]int32, m)
+	stepped := growInt32s(&ls.stepped, m, false)
+	var accReadsBuf [8]int
+	var accWritesBuf [4]int
 	for i := range m {
 		opAt[i] = int32(len(ops))
 		far[2*i], far[2*i+1] = -1, -1
@@ -2143,7 +2280,7 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 			far[2*i+1] = int32(p.Handlers[p.HandlerAt[i]-1].PC)
 		}
 		if ins.Op == ir.Host {
-			reads, writes, a := RegAccess(rc, int(p.Origin[i]))
+			reads, writes, a := regAccessInto(rc, int(p.Origin[i]), accReadsBuf[:0], accWritesBuf[:0])
 			for _, r := range writes {
 				kill(r)
 			}
@@ -2196,27 +2333,27 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 		}
 	}
 	opAt[m] = int32(len(ops))
+	ls.ops = ops
 
 	// The blocks: an instruction that any but the one before goes to starts
 	// one, and one that goes anywhere but to the next ends its own, so that
 	// within a block each instruction goes on to the next, but for the
 	// handler in force.
-	starts := make([]bool, m+1)
+	starts := growBools(&ls.starts, m+1)
 	starts[0], starts[m] = true, true
-	mark := func(j int32) {
-		if j >= 0 && int(j) < m {
+	for i := range m {
+		if j := far[2*i]; j >= 0 && int(j) < m {
 			starts[j] = true
 		}
-	}
-	for i := range m {
-		mark(far[2*i])
-		mark(far[2*i+1])
+		if j := far[2*i+1]; j >= 0 && int(j) < m {
+			starts[j] = true
+		}
 		if !falls[i] || far[2*i] >= 0 {
 			starts[i+1] = true
 		}
 	}
-	var blockStart []int32
-	blockOf := make([]int32, m)
+	blockStart := ls.blockStart[:0]
+	blockOf := growInt32s(&ls.blockOf, m, false)
 	for i := range m {
 		if starts[i] {
 			blockStart = append(blockStart, int32(i))
@@ -2225,97 +2362,27 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 	}
 	nb := len(blockStart)
 	blockStart = append(blockStart, int32(m))
+	ls.blockStart = blockStart
 	// Each block's set at its start, from, at a reachable start, every
 	// register a closure captures, which the solution has there.
-	in := make([]ir.LiveSet, nb)
+	in := growLiveSets(&ls.in, nb, true)
 	for k := range nb {
 		if reach(int(blockStart[k])) {
 			in[k] = always
 		}
 	}
-	at := func(j int32) ir.LiveSet {
-		if !reach(int(j)) {
-			return lb.Empty()
-		}
-		return in[blockOf[j]]
-	}
 	// The blocks whose sets read a block's: those that go to it, and
 	// those with an instruction it is the handler of.
-	predAt := make([]int32, nb+1)
-	edges := func(add func(int, int32)) {
-		for k := range nb {
-			last := int(blockStart[k+1]) - 1
-			if falls[last] && last+1 < m {
-				add(k, blockOf[last+1])
-			}
-			if j := far[2*last]; j >= 0 && int(j) < m {
-				add(k, blockOf[j])
-			}
-			for i := blockStart[k]; i < blockStart[k+1]; i++ {
-				if j := far[2*i+1]; j >= 0 && int(j) < m {
-					add(k, blockOf[j])
-				}
-			}
-		}
-	}
-	edges(func(_ int, to int32) { predAt[to+1]++ })
+	predAt := growInt32s(&ls.predAt, nb+1, true)
+	addLivePredEdges(ls, nb, m, nil)
 	for k := range nb {
 		predAt[k+1] += predAt[k]
 	}
-	preds := make([]int32, predAt[nb])
-	fill := slices.Clone(predAt[:nb])
-	edges(func(from int, to int32) { preds[fill[to]] = int32(from); fill[to]++ })
-
-	// transfer is block k's set at its start, made from its end, each of
-	// its instructions' given to set.
-	// Its sets but the last are its own, which the next one's operations
-	// may change in place, where no instruction's set is kept (set nil),
-	// and else within a register instruction's lowering, whose
-	// instructions' sets are all its first's (below).
-	transfer := func(k int, set func(int, ir.LiveSet)) ir.LiveSet {
-		s, e := int(blockStart[k]), int(blockStart[k+1])
-		cur := lb.Empty()
-		lb.Edit()
-		for i := e - 1; i >= s; i-- {
-			if set != nil && i < e-1 && p.Origin[i] != p.Origin[i+1] {
-				lb.Edit()
-			}
-			if !reach(i) {
-				cur = lb.Empty()
-				if set != nil {
-					set(i, cur)
-				}
-				continue
-			}
-			switch {
-			case i == e-1:
-				cur = always
-				if falls[i] {
-					next := at(int32(i + 1))
-					if r := stepped[i]; r >= 0 && lb.Has(next, int(r)) {
-						next = lb.Apply(next, []ir.LiveOp{{Slot: r, Clear: true}})
-					}
-					cur = lb.Union(next, cur)
-				}
-				cur = lb.Union(cur, at(far[2*i]))
-			case !reach(i + 1):
-				// What a reachable instruction's set has, after one that
-				// is not.
-				cur = always
-			}
-			if all[i] {
-				cur = lb.Full()
-			} else {
-				cur = lb.Apply(cur, ops[opAt[i]:opAt[i+1]])
-			}
-			cur = lb.Union(cur, at(far[2*i+1]))
-			if set != nil {
-				set(i, cur)
-			}
-		}
-		return cur
-	}
-	dirty := make([]bool, nb)
+	preds := growInt32s(&ls.preds, int(predAt[nb]), false)
+	fill := growInt32s(&ls.fill, nb, false)
+	copy(fill, predAt[:nb])
+	addLivePredEdges(ls, nb, m, fill)
+	dirty := growBools(&ls.dirty, nb)
 	for k := range dirty {
 		dirty[k] = true
 	}
@@ -2326,7 +2393,7 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 				continue
 			}
 			dirty[k] = false
-			if s := transfer(k, nil); !lb.Equal(s, in[k]) {
+			if s := liveTransfer(ls, p, always, m, k, nil); !lb.Equal(s, in[k]) {
 				in[k] = s
 				changed = true
 				for _, q := range preds[predAt[k]:predAt[k+1]] {
@@ -2335,9 +2402,9 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 			}
 		}
 	}
-	roots := make([]ir.LiveSet, m)
+	roots := growLiveSets(&ls.roots, m, false)
 	for k := range nb {
-		transfer(k, func(i int, s ir.LiveSet) { roots[i] = s })
+		liveTransfer(ls, p, always, m, k, roots)
 	}
 	// An exit anywhere in a register instruction's lowering runs it again
 	// from its start (ir.Program's Origin): what is live at each of its
@@ -2350,6 +2417,89 @@ func liveRegs(p *ir.Program, rc *bytecode.RegCode, keepParams bool) {
 		}
 	}
 	p.Live = lb.Finish(roots)
+}
+
+//go:noinline
+func addLivePredEdges(ls *regScratch, nb, m int, fill []int32) {
+	blockStart, blockOf, falls, far, predAt, preds := ls.blockStart, ls.blockOf, ls.falls, ls.far, ls.predAt, ls.preds
+	add := func(from int, to int32) {
+		if fill == nil {
+			predAt[to+1]++
+		} else {
+			preds[fill[to]] = int32(from)
+			fill[to]++
+		}
+	}
+	for k := range nb {
+		last := int(blockStart[k+1]) - 1
+		if falls[last] && last+1 < m {
+			add(k, blockOf[last+1])
+		}
+		if j := far[2*last]; j >= 0 && int(j) < m {
+			add(k, blockOf[j])
+		}
+		for i := blockStart[k]; i < blockStart[k+1]; i++ {
+			if j := far[2*i+1]; j >= 0 && int(j) < m {
+				add(k, blockOf[j])
+			}
+		}
+	}
+}
+
+//go:noinline
+func liveTransfer(ls *regScratch, p *ir.Program, always ir.LiveSet, m, k int, roots []ir.LiveSet) ir.LiveSet {
+	lb := &ls.lb
+	blockStart, blockOf, in, falls, far, stepped, all, ops, opAt := ls.blockStart, ls.blockOf, ls.in, ls.falls, ls.far, ls.stepped, ls.all, ls.ops, ls.opAt
+	reach := func(i int) bool { return i >= 0 && i < m && p.Maps[i].Depth >= 0 }
+	at := func(j int32) ir.LiveSet {
+		if !reach(int(j)) {
+			return lb.Empty()
+		}
+		return in[blockOf[j]]
+	}
+	s, e := int(blockStart[k]), int(blockStart[k+1])
+	cur := lb.Empty()
+	lb.Edit()
+	for i := e - 1; i >= s; i-- {
+		if roots != nil && i < e-1 && p.Origin[i] != p.Origin[i+1] {
+			lb.Edit()
+		}
+		if !reach(i) {
+			cur = lb.Empty()
+			if roots != nil {
+				roots[i] = cur
+			}
+			continue
+		}
+		switch {
+		case i == e-1:
+			cur = always
+			if falls[i] {
+				next := at(int32(i + 1))
+				if r := stepped[i]; r >= 0 && lb.Has(next, int(r)) {
+					var one [1]ir.LiveOp
+					one[0] = ir.LiveOp{Slot: r, Clear: true}
+					next = lb.Apply(next, one[:])
+				}
+				cur = lb.Union(next, cur)
+			}
+			cur = lb.Union(cur, at(far[2*i]))
+		case !reach(i + 1):
+			// What a reachable instruction's set has, after one that
+			// is not.
+			cur = always
+		}
+		if all[i] {
+			cur = lb.Full()
+		} else {
+			cur = lb.Apply(cur, ops[opAt[i]:opAt[i+1]])
+		}
+		cur = lb.Union(cur, at(far[2*i+1]))
+		if roots != nil {
+			roots[i] = cur
+		}
+	}
+	return cur
 }
 
 // irReads is the slots in reads.
@@ -2416,142 +2566,132 @@ func irReadsInto(in *ir.Instruction, out []int) []int {
 	return out
 }
 
+//go:noinline
+func appendSpan(dst []int, from, n int) []int {
+	for i := range n {
+		dst = append(dst, from+i)
+	}
+	return dst
+}
+
 // RegAccess is the registers the register instruction at pc, which Go
 // runs (a Host), reads and writes, in the order a whole Host's operands
 // name them (ir.Instruction's Whole); all where it may read any.
 func RegAccess(rc *bytecode.RegCode, pc int) (reads, writes []int, all bool) {
-	w := rc.Code[pc]
-	a, b, c := int(w.A()), int(w.B()), int(w.C())
-	span := func(from, n int) []int {
-		out := make([]int, n)
-		for i := range out {
-			out[i] = from + i
-		}
-		return out
-	}
-	switch w.Op() {
-	case bytecode.RCallW, bytecode.RCallWT:
-		// A plain call's receiver register, R[A+1], the call writes --
-		// undefined, the global object, an arrow's this (the VM's
-		// regCallThis) -- and reads nowhere: a read had kept the register
-		// live from the function's start, loaded at its entries and
-		// carried round its loops (liveRegs, which kills it).
-		return append([]int{a}, span(a+2, int(w.X()))...), []int{b}, false
-	case bytecode.RNewW:
-		// A construction's receiver register, R[A+1], is the same: the
-		// construction writes the object it makes there (the VM's
-		// regConstruct), where nothing put a value. A read had kept it
-		// live round a loop that constructs, as a phi of the last turn's
-		// object with the slot the function's entry loads, which escape
-		// analysis cannot leave unmade (liveRegs kills it).
-		return append([]int{a}, span(a+2, int(w.X()))...), []int{b}, false
+	return regAccessInto(rc, pc, nil, nil)
+}
+
+//go:noinline
+func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []int, all bool) {
+	w0 := rc.Code[pc]
+	a, b, c := int(w0.A()), int(w0.B()), int(w0.C())
+	r0, r1, r2, r3 := -1, -1, -1, -1
+	wr := -1
+	switch w0.Op() {
+	case bytecode.RCallW, bytecode.RCallWT, bytecode.RNewW:
+		// A plain call's or construction's receiver register, R[A+1], the call
+		// writes (regCallThis, regConstruct) -- and reads nowhere: a read had
+		// kept the register live from the function's start, carried round its
+		// loops (liveRegs, which kills it).
+		reads = appendSpan(append(reads, a), a+2, int(w0.X()))
+		wr = b
 	case bytecode.RCallMW, bytecode.RCallMWT:
-		return span(a, 2+int(w.X())), []int{b}, false
-	case bytecode.RGetPrivate:
-		return []int{b, c}, []int{a}, false
-	case bytecode.RSetPrivate:
-		return []int{a, b, c}, nil, false
+		reads = appendSpan(reads, a, 2+int(w0.X()))
+		wr = b
+	case bytecode.RNewArray:
+		reads = appendSpan(reads, b, c)
+		wr = a
+	case bytecode.RObjectRest:
+		reads = appendSpan(append(reads, b), c, int(rc.Aux[pc]))
+		wr = a
+	case bytecode.RCallSpread:
+		reads = appendSpan(reads, a, 3)
+		wr = b
+	case bytecode.RSuperCall:
+		// Register 1 too, in a derived constructor, which it is not
+		// counted as writing: what is live there stays so.
+		reads = appendSpan(reads, c, b)
+		wr = a
 	case bytecode.RApplyArgs:
-		return append(span(b, 3), c), []int{a}, false
-	case bytecode.RInstanceOf, bytecode.RInstanceOfNext:
-		return []int{b, c}, []int{a}, false
-	case bytecode.RPrivateIn:
-		// #x in o, of the object and the key's register.
-		return []int{b, c}, []int{a}, false
+		reads = appendSpan(reads, b, 3)
+		r0, wr = c, a
+	case bytecode.RLit:
+		if w0.X()&bytecode.RLitCall != 0 {
+			r0 = a + 2
+			writes = append(writes, a, a+1, b)
+		} else {
+			writes = append(writes, a, a+1)
+		}
+	case bytecode.RGetPrivate, bytecode.RInstanceOf, bytecode.RInstanceOfNext, bytecode.RPrivateIn,
+		bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin,
+		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr:
+		r0, r1, wr = b, c, a
+	case bytecode.RSetPrivate, bytecode.RDefineIndex, bytecode.RDefineGetterIndex, bytecode.RDefineSetterIndex,
+		bytecode.RClassGetterIndex, bytecode.RClassSetterIndex, bytecode.RClassIndex:
+		r0, r1, r2 = a, b, c
 	case bytecode.RSuperGet, bytecode.RSuperBase:
 		// super's base is its home object's prototype, its receiver this,
 		// register 1 -- where a derived constructor's binding is not, the
 		// frame's.
-		return []int{1}, []int{a}, false
+		r0, wr = 1, a
 	case bytecode.RSuperSet:
-		return []int{a, 1}, nil, false
+		r0, r1 = a, 1
 	case bytecode.RSuperGetIndex:
-		return []int{b, c, 1}, []int{a}, false
+		r0, r1, r2, wr = b, c, 1, a
 	case bytecode.RSuperSetIndex:
 		// super[R[B]] = R[C] on the base R[A], this the receiver.
-		return []int{a, b, c, 1}, nil, false
-	case bytecode.RDerivedRet:
-		// What a derived constructor returns: its operand, or the frame's
-		// this binding.
-		return []int{a}, []int{a}, false
-	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin,
-		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr:
-		// A binary operator run whole (Hints' WholeOps): its operands'
-		// registers, its result's.
-		return []int{b, c}, []int{a}, false
+		r0, r1, r2, r3 = a, b, c, 1
+	case bytecode.RDerivedRet, bytecode.RToPropertyKey:
+		r0, wr = a, a
 	case bytecode.RAppend:
 		// R[A] += R[B].
-		return []int{a, b}, []int{a}, false
+		r0, r1, wr = a, b, a
 	case bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
-		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
-		// One of an immediate: its operand's register, its result's.
-		return []int{b}, []int{a}, false
-	case bytecode.RTypeof:
-		return []int{b}, []int{a}, false
-	case bytecode.RUnary:
-		return []int{b}, []int{a}, false
-	case bytecode.RThrow:
-		return []int{a}, nil, false
-	case bytecode.RJBool:
-		return []int{a}, nil, false
-	case bytecode.RArguments, bytecode.RNewArrayK, bytecode.RLoadThis:
-		return nil, []int{a}, false
-	case bytecode.RNewArray:
-		return span(b, c), []int{a}, false
-	case bytecode.RYield:
-		return []int{b}, []int{a}, false
-	case bytecode.RLit:
-		if w.X()&bytecode.RLitCall != 0 {
-			return []int{a + 2}, []int{a, a + 1, b}, false
-		}
-		return nil, []int{a, a + 1}, false
-	case bytecode.RLoadConst:
-		return nil, []int{a}, false
-	case bytecode.RForOfStart, bytecode.RForInStart, bytecode.RIterRest:
-		return []int{b}, []int{a}, false
-	case bytecode.RObjectRest:
-		return append([]int{b}, span(c, int(rc.Aux[pc]))...), []int{a}, false
+		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI,
+		bytecode.RTypeof, bytecode.RUnary, bytecode.RYield, bytecode.RForOfStart, bytecode.RForInStart, bytecode.RIterRest:
+		r0, wr = b, a
+	case bytecode.RThrow, bytecode.RJBool, bytecode.RSetUpvalCheck:
+		r0 = a
+	case bytecode.RArguments, bytecode.RNewArrayK, bytecode.RLoadThis, bytecode.RLoadConst,
+		bytecode.RRestParam, bytecode.RNewTarget, bytecode.RTemplateObject, bytecode.RThis, bytecode.RNewDispose:
+		wr = a
 	case bytecode.RCopyDataProps, bytecode.RSetProtoOf, bytecode.RArrayPush, bytecode.RArraySpread, bytecode.RNewClass,
 		bytecode.RSetHomeObject, bytecode.RDefineMethod, bytecode.RSetFieldInit,
 		// An accessor's half, a literal's or a class's, and a function
-		// named after its key, made by Go on their operands (the VM's
-		// jitRegFrameless), not a host exit.
+		// named after its key, made by Go on their operands (jitRegFrameless),
+		// not a host exit.
 		bytecode.RDefineGetter, bytecode.RDefineSetter,
-		bytecode.RClassGetter, bytecode.RClassSetter, bytecode.RSetFuncName:
-		return []int{a, b}, nil, false
-	case bytecode.RDefineIndex, bytecode.RDefineGetterIndex, bytecode.RDefineSetterIndex, bytecode.RClassGetterIndex,
-		bytecode.RClassSetterIndex, bytecode.RClassIndex:
-		return []int{a, b, c}, nil, false
-	case bytecode.RCallSpread:
-		return span(a, 3), []int{b}, false
+		bytecode.RClassGetter, bytecode.RClassSetter, bytecode.RSetFuncName,
+		bytecode.RAddDisposable:
+		r0, r1 = a, b
 	case bytecode.RIterCloseThrow:
-		return []int{b}, nil, false
-	case bytecode.RRestParam, bytecode.RNewTarget, bytecode.RTemplateObject, bytecode.RThis:
-		return nil, []int{a}, false
-	case bytecode.RSuperCall:
-		// Register 1 too, in a derived constructor, which it is not
-		// counted as writing: what is live there stays so.
-		return span(c, b), []int{a}, false
-	case bytecode.RToPropertyKey:
-		return []int{a}, []int{a}, false
+		r0 = b
 	case bytecode.RAssignConst, bytecode.RThrowRef, bytecode.RCheckThis, bytecode.RDeleteSuper, bytecode.RCloseRegs:
 		// close_regs reads and writes no register's value: what it
 		// changes is what the closures' cells hold.
-		return nil, nil, false
-	case bytecode.RSetUpvalCheck:
-		return []int{a}, nil, false
-	case bytecode.RNewDispose:
-		// A using scope's stack of resources, made; a resource added to
-		// it; its resources disposed of, a throw leaving the scope among
-		// what it reads where C is 1.
-		return nil, []int{a}, false
-	case bytecode.RAddDisposable:
-		return []int{a, b}, nil, false
 	case bytecode.RDispose:
 		if c == 1 {
-			return []int{a, b}, nil, false
+			r0, r1 = a, b
+		} else {
+			r0 = a
 		}
-		return []int{a}, nil, false
+	default:
+		return reads, writes, true
 	}
-	return nil, nil, true
+	if r0 >= 0 {
+		reads = append(reads, r0)
+		if r1 >= 0 {
+			reads = append(reads, r1)
+			if r2 >= 0 {
+				reads = append(reads, r2)
+				if r3 >= 0 {
+					reads = append(reads, r3)
+				}
+			}
+		}
+	}
+	if wr >= 0 {
+		writes = append(writes, wr)
+	}
+	return reads, writes, false
 }

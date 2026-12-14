@@ -1112,25 +1112,35 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	// (mir's Code.Snapshot), room as its frame is.
 	e.room = max(e.room, e.frameEnd()+mc.Snapshot)
 	e.snapshot = mc.Snapshot
-	for rpc := range looped {
-		if code.HasEntry(p.At(rpc)) {
-			e.loops = append(e.loops, rpc)
+	if len(looped) > 0 {
+		e.loops = make([]uint32, 0, len(looped))
+		for rpc := range looped {
+			if code.HasEntry(p.At(rpc)) {
+				e.loops = append(e.loops, rpc)
+			}
 		}
+		slices.Sort(e.loops)
 	}
-	slices.Sort(e.loops)
 	e.findReturns(c.rc)
 	e.rc = c.rc
-	e.at = make([]int32, len(c.rc.Code))
-	for rpc := range e.at {
-		e.at[rpc] = int32(p.At(uint32(rpc)))
+	if p.Origin != nil && p.Starts != nil && len(p.Starts)-1 >= len(c.rc.Code) {
+		e.at = p.Starts[:len(c.rc.Code)]
+	} else {
+		e.at = make([]int32, len(c.rc.Code))
+		for rpc := range e.at {
+			e.at[rpc] = int32(p.At(uint32(rpc)))
+		}
 	}
-	var returns []int32
+	var returnsBuf [8]int32
+	returns := returnsBuf[:0]
 	for pc, in := range p.Code {
 		if in.Op == ir.Return {
 			returns = append(returns, int32(pc))
 		}
 	}
-	e.returns = returns
+	if len(returns) > 0 {
+		e.returns = slices.Clone(returns)
+	}
 	e.inlineWork = slices.Clone(f.InlineWork)
 	for i := 1; i < len(e.inlineWork); i++ {
 		e.inlineWork[i].Instrs += e.inlineWork[i-1].Instrs
@@ -1141,21 +1151,32 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	// Register pcs both: a header's PC is its register pc (ssa.Header's PC,
 	// which LowerReg's maps give).
 	e.unresumed = slices.Clone(f.Unresumed)
-	for _, pc := range f.HostsLeft {
-		if pc >= 0 && pc < len(p.Origin) {
-			sh.hostsLeft = append(sh.hostsLeft, int32(p.Origin[pc]))
+	if len(f.HostsLeft) > 0 {
+		sh.hostsLeft = make([]int32, 0, len(f.HostsLeft))
+		for _, pc := range f.HostsLeft {
+			if pc >= 0 && pc < len(p.Origin) {
+				sh.hostsLeft = append(sh.hostsLeft, int32(p.Origin[pc]))
+			}
 		}
 	}
-	for _, pc := range f.UnfedGuards {
-		if pc >= 0 && pc < len(p.Origin) {
-			e.unfedGuards = append(e.unfedGuards, int32(p.Origin[pc]))
+	if len(f.UnfedGuards) > 0 {
+		e.unfedGuards = make([]int32, 0, len(f.UnfedGuards))
+		for _, pc := range f.UnfedGuards {
+			if pc >= 0 && pc < len(p.Origin) {
+				e.unfedGuards = append(e.unfedGuards, int32(p.Origin[pc]))
+			}
 		}
 	}
 	e.unentered = slices.Clone(f.Unentered)
+	var ownedBuf [8]uint16
+	owned := ownedBuf[:0]
 	for _, w := range c.rc.Code {
-		if reg, ok := regOwnedDest(w); ok && !slices.Contains(e.owned, uint16(reg)) {
-			e.owned = append(e.owned, uint16(reg))
+		if reg, ok := regOwnedDest(w); ok && !slices.Contains(owned, uint16(reg)) {
+			owned = append(owned, uint16(reg))
 		}
+	}
+	if len(owned) > 0 {
+		e.owned = slices.Clone(owned)
 	}
 	e.kinds = f.Kinds
 	return sh
@@ -3790,8 +3811,8 @@ func (e *jitRegEntry) jitRegLoopCallsNatively(rpc int) bool {
 		end := int(e.rc.BackLive[i])
 		start := end + 1 + int(regJumpOff(e.rc.Code[end]))
 		if start <= rpc && rpc <= end {
-			for _, call := range e.life.nativeCalls {
-				if start <= int(call.pc) {
+			for i := range e.life.nativeCalls {
+				if start <= int(e.life.nativeCalls[i].pc) {
 					return true
 				}
 			}
@@ -6385,7 +6406,9 @@ func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, 
 		}
 		o := fn.Object()
 		fd := o.fn()
-		for _, x := range l.nativeCalls[e.learnedCalls:] {
+		calls := l.nativeCalls[e.learnedCalls:]
+		for i := range calls {
+			x := &calls[i]
 			if int(x.pc) != rpc {
 				continue
 			}

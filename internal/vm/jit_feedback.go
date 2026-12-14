@@ -1004,9 +1004,9 @@ func (f *jitRegFeedback) askedOf(pc int) *jitRegAsked {
 	if i := f.askedAt[pc]; i != 0 {
 		return &f.asked[i-1]
 	}
-	f.asked = append(f.asked, jitRegAsked{})
+	a := f.appendAsked()
 	f.askedAt[pc] = int32(len(f.asked))
-	return &f.asked[len(f.asked)-1]
+	return a
 }
 
 // jitRegCalleeOf is the feedback of cl's register code lowered as p for a
@@ -1956,7 +1956,7 @@ func (f *jitRegFeedback) defineAt(rpc int, w bytecode.RInstr, i int) (*ssa.Prope
 	next := s.next
 	k := f.fb.keep()
 	k.shapes = append(k.shapes, remember(s), remember(next))
-	return &ssa.PropertyAdd{From: uintptr(unsafe.Pointer(s)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Slot: next.n, Define: true, Key: uint32(key)}, true
+	return f.newDefineAdd(s, next, key), true
 }
 
 // regLiteralField is the shape from which field i of an object literal of

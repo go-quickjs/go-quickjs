@@ -57,10 +57,13 @@ func (fb *jitFeedback) VirtualRoot(pool uintptr) (uintptr, uintptr, bool) {
 	if root == nil || proto == nil {
 		return 0, 0, false
 	}
-	if fb.virtualRoots == nil {
-		fb.virtualRoots = map[uintptr]jitVirtualRoot{}
+	for i := range fb.virtualRoots {
+		if fb.virtualRoots[i].pool == pool {
+			fb.virtualRoots[i] = jitVirtualRoot{pool: pool, root: remember(root), proto: proto}
+			return uintptr(unsafe.Pointer(root)), uintptr(unsafe.Pointer(proto)), true
+		}
 	}
-	fb.virtualRoots[pool] = jitVirtualRoot{root: remember(root), proto: proto}
+	fb.virtualRoots = append(fb.virtualRoots, jitVirtualRoot{pool: pool, root: remember(root), proto: proto})
 	return uintptr(unsafe.Pointer(root)), uintptr(unsafe.Pointer(proto)), true
 }
 
@@ -75,6 +78,7 @@ func (f *jitRegFeedback) VirtualRoot(pool uintptr) (uintptr, uintptr, bool) {
 // jitVirtualRoot is VirtualRoot's answer for a pool, which holds them alive
 // until the compile keeps them (keepVirtuals).
 type jitVirtualRoot struct {
+	pool  uintptr
 	root  *shape
 	proto *Object
 }
@@ -89,7 +93,13 @@ func (fb *jitFeedback) keepVirtuals(pools []uintptr) {
 	}
 	k := fb.keep()
 	for _, pool := range pools {
-		v := fb.virtualRoots[pool]
+		var v jitVirtualRoot
+		for _, entry := range fb.virtualRoots {
+			if entry.pool == pool {
+				v = entry
+				break
+			}
+		}
 		k.shapes = append(k.shapes, v.root)
 		k.holders = append(k.holders, v.proto)
 	}

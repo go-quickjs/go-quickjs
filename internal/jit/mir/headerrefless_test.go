@@ -9,7 +9,7 @@ import (
 )
 
 // TestHeaderReflessSlots checks that the entries clear the pointer word of
-// every slot of the header that holds no pointer (headerRefless), each
+// every slot of the header that holds no pointer (headerReflessInto), each
 // layout's: a generator level's generator and cursor and a new.target
 // kept alone are number words whose slots' pointer words nothing wrote,
 // which had been left holding what the VM's stack held there before.
@@ -43,7 +43,8 @@ func TestHeaderReflessSlots(t *testing.T) {
 					want = append(want, slot)
 				}
 			}
-			got := c.headerRefless()
+			var buf [abi.NumLevelWords]int32
+			got := c.headerReflessInto(&buf)
 			if !slices.Equal(got, want) {
 				t.Errorf("%s, %+v: refless slots %v, want %v", tc.name, hdr, got, want)
 			}

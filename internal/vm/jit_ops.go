@@ -351,7 +351,8 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 		room = jitArrayRoom(float64(argc))
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
-	for _, x := range l.nativeCalls {
+	for i := range l.nativeCalls {
+		x := &l.nativeCalls[i]
 		if int(x.pc) == rpc && !x.cl.set() && !x.forEach && x.pool != nil {
 			return false
 		}
@@ -450,7 +451,8 @@ func jitClosureOf(p *ir.Program, rc *bytecode.RegCode, consts []Value, pc int, l
 	if t == nil {
 		return ssa.ClosureSite{}, false
 	}
-	regs := jitRegCapturedRegs(p.Captured)
+	var regsBuf [16]int
+	regs := jitRegCapturedRegsInto(p.Captured, regsBuf[:0])
 	caps := make([]int32, len(t.fn.Upvalues))
 	for i, desc := range t.fn.Upvalues {
 		if !desc.FromParent {
@@ -522,7 +524,8 @@ func jitCellsPoolOf(p *ir.Program, pool **abi.ObjectPool, k *jitFeedback) (uintp
 	if pool == nil || !p.Cells {
 		return 0, nil, false
 	}
-	regs := jitRegCapturedRegs(p.Captured)
+	var regsBuf [16]int
+	regs := jitRegCapturedRegsInto(p.Captured, regsBuf[:0])
 	if n := len(regs); n == 0 || n > jitCellsMax {
 		return 0, nil, false
 	}

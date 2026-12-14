@@ -138,15 +138,16 @@ type jitCompileScratch struct {
 	// go of them (saveKeepCaps): at placement, which copies the lists the
 	// code keeps out to compact ones of their own (detachScratch), or at
 	// release. Cleared at release, they keep nothing of a compile alive.
-	shapes     []*shape
-	holders    []*Object
-	cells      []*Value
-	chainCells []*protoCell
-	links      []*jitLink
-	pools      []*abi.ObjectPool
-	inlined    []*closure
-	regSeen    []*closure
-	regCallees []*jitRegFeedback
+	shapes       []*shape
+	holders      []*Object
+	cells        []*Value
+	chainCells   []*protoCell
+	links        []*jitLink
+	pools        []*abi.ObjectPool
+	inlined      []*closure
+	regSeen      []*closure
+	regCallees   []*jitRegFeedback
+	virtualRoots []jitVirtualRoot
 }
 
 // acquireFeedbackScratch borrows s's compile scratch for a synchronous
@@ -208,6 +209,9 @@ func (f *jitRegFeedback) attachScratch(sc *jitCompileScratch) {
 	if len(fb.regCallees) == 0 {
 		fb.regCallees = sc.regCallees[:0]
 	}
+	if len(fb.virtualRoots) == 0 {
+		fb.virtualRoots = sc.virtualRoots[:0]
+	}
 }
 
 // detachScratch unbinds fb, the keep of code being placed, from its
@@ -222,6 +226,7 @@ func (fb *jitFeedback) detachScratch() {
 	}
 	fb.scratch = nil
 	sc.saveKeepCaps(fb)
+	fb.virtualRoots = nil
 	sc.attached = nil
 	fb.shapes = slices.Clone(fb.shapes)
 	fb.holders = slices.Clone(fb.holders)
@@ -265,6 +270,9 @@ func (sc *jitCompileScratch) saveKeepCaps(fb *jitFeedback) {
 	}
 	if cap(fb.regCallees) > cap(sc.regCallees) {
 		sc.regCallees = fb.regCallees[:0]
+	}
+	if cap(fb.virtualRoots) > cap(sc.virtualRoots) {
+		sc.virtualRoots = fb.virtualRoots[:0]
 	}
 }
 
@@ -432,6 +440,8 @@ func (sc *jitCompileScratch) release() {
 	sc.regSeen = sc.regSeen[:0]
 	clear(sc.regCallees[:cap(sc.regCallees)])
 	sc.regCallees = sc.regCallees[:0]
+	clear(sc.virtualRoots[:cap(sc.virtualRoots)])
+	sc.virtualRoots = sc.virtualRoots[:0]
 
 	sc.inUse = false
 }

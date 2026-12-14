@@ -335,6 +335,15 @@ type realArg struct {
 	x *Value
 }
 
+// escMatNode is an entry in escaper's per-value materialization linked list
+// (matHead, matNodes).
+type escMatNode struct {
+	_    [0]func()
+	v    *Value
+	obj  *virtual
+	next int32
+}
+
 // Roles of the values escape analysis looks at (escaper's role).
 const (
 	roleNone = iota
@@ -456,13 +465,15 @@ type escaper struct {
 	// useBlocks and phiUses are each object's uses (indexUses).
 	useBlocks [][]int32
 	phiUses   [][]*Value
-	// mats are the uses classify found that need an object made, by user,
-	// which flow makes it at if it is not made yet (materialize); points
+	// matHead and matNodes are the uses classify found that need an object
+	// made, by user ID into a flat singly-linked list (addMat), which
+	// flow makes it at if it is not made yet (materializeAt); points
 	// the objects made, by user and object, kept over the rounds; making
 	// those flow made at each user, and the user's state there, before;
 	// reals the operands rewritten where an object is made already, and
 	// controls the controls.
-	mats     map[*Value][]*virtual
+	matHead  []int32
+	matNodes []escMatNode
 	points   map[[2]int]*matPoint
 	making   map[*Value][]*matPoint
 	matState map[*Value]*FrameState
@@ -525,6 +536,7 @@ func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
 		addBuf:      sc.escAdds[:0],
 		cur:         sc.escCur[:0],
 		work:        sc.escWork[:0],
+		matNodes:    sc.escMatNodes[:0],
 	}
 	defer func() {
 		clear(e.planList)
@@ -547,6 +559,8 @@ func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
 		sc.escEntries = e.entries[:0]
 		sc.escUnresumed = e.unresumed[:0]
 		sc.escUnentered = e.unentered[:0]
+		clear(e.matNodes)
+		sc.escMatNodes = e.matNodes[:0]
 	}()
 	if !e.candidates() {
 		return false, dom
@@ -759,10 +773,31 @@ func (e *escaper) entryOf(b *Block) bool {
 // the blocks' order, a value's operand being in a block that dominates its
 // own; then the phis', which an order with entries inside a loop's body
 // meets before their operands, until none changes; then the uses.
+func (e *escaper) addMat(v *Value, o *virtual) {
+	if e.matHead == nil {
+		e.matHead = e.f.int32List(e.f.nextID)
+	} else if v.ID >= len(e.matHead) {
+		h := e.f.int32List(e.f.nextID)
+		copy(h, e.matHead)
+		e.matHead = h
+	}
+	for idx := e.matHead[v.ID]; idx != 0; idx = e.matNodes[idx-1].next {
+		if e.matNodes[idx-1].obj == o {
+			return
+		}
+	}
+	e.matNodes = append(e.matNodes, escMatNode{v: v, obj: o, next: e.matHead[v.ID]})
+	e.matHead[v.ID] = int32(len(e.matNodes))
+}
+
 func (e *escaper) classify() {
 	f := e.f
 	e.dominators()
-	clear(e.mats)
+	if len(e.matNodes) != 0 {
+		clear(e.matHead)
+		clear(e.matNodes)
+		e.matNodes = e.matNodes[:0]
+	}
 	nn := int(f.nextNode)
 	if len(e.nodeSeen) < nn {
 		e.nodeSeen = f.bytes(nn)
@@ -838,10 +873,7 @@ func (e *escaper) classify() {
 			if c := e.returnCheck(b, o); r == roleObj && c != nil {
 				// Returned: made where the return's check is, whose state
 				// is the return's.
-				if e.mats == nil {
-					e.mats = map[*Value][]*virtual{}
-				}
-				e.mats[c] = append(e.mats[c], o)
+				e.addMat(c, o)
 			} else {
 				e.escape(o)
 			}
@@ -1058,9 +1090,10 @@ func (e *escaper) pendingPhi(v *Value) bool {
 	return false
 }
 
-// inputsOf is the objects merged object m's phi merges, but m.
-func (e *escaper) inputsOf(m *virtual) []*virtual {
-	var in []*virtual
+// inputsOf is the objects merged object m's phi merges, but m, appended
+// to dst.
+func (e *escaper) inputsOf(m *virtual, dst []*virtual) []*virtual {
+	in := dst[:0]
 	for _, a := range m.phi.Args {
 		if r, o := e.roleOf(a); r == roleObj && o != m && !slices.Contains(in, o) {
 			in = append(in, o)
@@ -1160,12 +1193,7 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 	if r == roleObj && v.State != nil && v.Op != OpPhi && v.Shadow == nil {
 		// One that needs it made: made there, unless it is already
 		// (flow).
-		if e.mats == nil {
-			e.mats = map[*Value][]*virtual{}
-		}
-		if !slices.Contains(e.mats[v], o) {
-			e.mats[v] = append(e.mats[v], o)
-		}
+		e.addMat(v, o)
 		if deepJoin(v.Block) && !slices.Contains(o.entries, v.Block) {
 			// Made on a deep call's path, which would have it made at the
 			// join too, where the path meets one it is not made on (merge):
@@ -1274,6 +1302,7 @@ func (e *escaper) leftOutState(v *Value) {
 // propagate has an object stored into one that escapes escape too, and
 // one Go cannot make.
 func (e *escaper) propagate() {
+	var inBuf [8]*virtual
 	for changed := true; changed; {
 		changed = false
 		for _, o := range e.objs {
@@ -1281,7 +1310,7 @@ func (e *escaper) propagate() {
 				// A merge's object is made with its inputs, and they with
 				// it: its phi is a value's if any is; theirs merged by it, if
 				// it is.
-				inputs := e.inputsOf(o)
+				inputs := e.inputsOf(o, inBuf[:0])
 				if len(inputs) == 0 && !o.escaped {
 					o.escaped, changed = true, true
 				}
@@ -1313,7 +1342,7 @@ func (e *escaper) propagate() {
 				if ok {
 					// Kept alive with the code by the VM, as its answer
 					// was when asked here.
-					e.f.VirtualAsked = append(e.f.VirtualAsked, o.site.Pool)
+					e.f.VirtualAsked = e.f.appendUintptr(e.f.VirtualAsked, o.site.Pool)
 				}
 				if !ok || shape == 0 || proto == 0 {
 					o.escaped, changed = true, true
@@ -1654,8 +1683,10 @@ func (e *escaper) flow() {
 			e.record(escState{b: b, s: b.Header, head: true}, cur)
 		}
 		for _, v := range b.Values {
-			if objs := e.mats[v]; objs != nil {
-				e.materialize(v, objs, cur)
+			if v.ID < len(e.matHead) {
+				if head := e.matHead[v.ID]; head != 0 {
+					e.materializeAt(v, head, cur)
+				}
 			}
 			if v.State != nil {
 				e.record(escState{v: v, s: v.State}, cur)
@@ -2007,6 +2038,16 @@ func (e *escaper) reached(b *Block) bool {
 	return b.ID < len(e.f.Blocks) && e.f.Blocks[b.ID] == b
 }
 
+func (e *escaper) materializeAt(v *Value, head int32, cur []*vstate) {
+	var matBuf [8]*virtual
+	objs := matBuf[:0]
+	for idx := head; idx != 0; idx = e.matNodes[idx-1].next {
+		objs = append(objs, e.matNodes[idx-1].obj)
+	}
+	slices.Reverse(objs)
+	e.materialize(v, objs, cur)
+}
+
 // materialize has the objects objs that v needs made, and are not yet,
 // made before it: its state then, which names them not made, is the
 // making's (matState); after it, they are the objects made. An object
@@ -2078,7 +2119,7 @@ func (e *escaper) materialize(v *Value, objs []*virtual, cur []*vstate) {
 // merge kept needs (mergeAt). It is here, before the walk, so that an
 // object not worth it costs no more than one that escapes.
 func (e *escaper) pruneMade() {
-	if len(e.mats) == 0 {
+	if len(e.matNodes) == 0 {
 		return
 	}
 	f := e.f
@@ -2086,34 +2127,34 @@ func (e *escaper) pruneMade() {
 	nObj := len(e.objs)
 	hasMade := f.bools(nObj)
 	nMade := 0
-	for _, objs := range e.mats {
-		for _, o := range objs {
-			if !hasMade[o.id] {
-				hasMade[o.id] = true
-				nMade++
-			}
+	for i := range e.matNodes {
+		o := e.matNodes[i].obj
+		if !hasMade[o.id] {
+			hasMade[o.id] = true
+			nMade++
 		}
 	}
 	madeFlat := f.bools(nMade * nb)
 	made := make([][]bool, nObj)
 	off := 0
-	for v, objs := range e.mats {
-		for _, o := range objs {
-			if made[o.id] == nil {
-				made[o.id] = madeFlat[off : off+nb]
-				off += nb
-			}
-			made[o.id][v.Block.ID] = true
+	for i := range e.matNodes {
+		nd := &e.matNodes[i]
+		o := nd.obj
+		if made[o.id] == nil {
+			made[o.id] = madeFlat[off : off+nb]
+			off += nb
 		}
+		made[o.id][nd.v.Block.ID] = true
 	}
 	seen := f.bools(nb)
 	needed := f.bools(nObj)
+	var inBuf [8]*virtual
 	for changed := true; changed; {
 		changed = false
 		clear(needed)
 		for _, m := range e.objs {
 			if m.phi != nil && !m.escaped {
-				for _, in := range e.inputsOf(m) {
+				for _, in := range e.inputsOf(m, inBuf[:0]) {
 					needed[in.id] = true
 				}
 			}
@@ -2197,7 +2238,8 @@ func (e *escaper) poolOf(o *virtual, st *vstate) uintptr {
 			}
 			return 0
 		}
-		for _, in := range e.inputsOf(o) {
+		var inBuf [8]*virtual
+		for _, in := range e.inputsOf(o, inBuf[:0]) {
 			if p := find(in); p != 0 {
 				return p
 			}
@@ -2288,7 +2330,8 @@ func (e *escaper) merge(o *virtual, b *Block) *vstate {
 // object merged may be used past the merge (liveAt), whose properties m's
 // writes would then change.
 func (e *escaper) mergeInputs(m *virtual, b *Block) *vstate {
-	for _, o := range e.inputsOf(m) {
+	var inBuf [8]*virtual
+	for _, o := range e.inputsOf(m, inBuf[:0]) {
 		if e.liveAt(o, m, b) {
 			e.escape(m)
 			return nil

@@ -650,7 +650,8 @@ func jitRegCallColdOf(src jitInlineSrc, l *jitEntry, pc int, rpc int32, cl *clos
 	}
 	if l != nil {
 		for _, list := range [...][]jitInline{l.inlines, l.nativeCalls} {
-			for _, x := range list {
+			for i := range list {
+				x := &list[i]
 				// Not framed (jitFramed): no counted callee. One that died
 				// is as never learned.
 				if x.pc != rpc || x.dead() {

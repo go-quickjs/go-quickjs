@@ -260,7 +260,8 @@ func jitTargetsOf(e *jitEntry) []jitTarget {
 	}
 	t := make([]jitTarget, 0, len(e.nativeCalls)+len(e.inlines))
 	for _, xs := range [2][]jitInline{e.nativeCalls, e.inlines} {
-		for _, x := range xs {
+		for i := range xs {
+			x := &xs[i]
 			if x.learned() {
 				t = append(t, jitTarget{pc: x.pc, byCode: x.byCode, obj: x.obj, cl: x.cl})
 			}

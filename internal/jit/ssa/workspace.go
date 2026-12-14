@@ -139,12 +139,12 @@ func (w *Workspace) scratchBytes() int {
 		capBytes(s.guards) + capBytes(s.liveStores) + capBytes(s.liveCands) + capBytes(s.liveFlat) +
 		capBytes(s.live) + capBytes(s.liveFrom) + capBytes(s.liveWords) + capBytes(s.liveNodeWords) + capBytes(s.liveNodeAt) + capBytes(s.liveCand) + capBytes(s.liveAt) + capBytes(s.liveIn) + capBytes(s.liveOut) +
 		capBytes(s.liveHead) + capBytes(s.liveCur) + capBytes(s.liveListed) + capBytes(s.liveMembers) + capBytes(s.liveEmit) + capBytes(s.liveFlags) +
-		capBytes(s.liveUses) + capBytes(s.liveNodes) + capBytes(s.liveStack) + capBytes(s.subst) + capBytes(s.originPhis) + capBytes(s.states) + capBytes(s.slotOrder) + capBytes(s.slotWalk) + capBytes(s.nesting) +
+		capBytes(s.liveUses) + capBytes(s.liveNodes) + capBytes(s.liveStack) + capBytes(s.subst) + capBytes(s.originPhis) + capBytes(s.states) + capBytes(s.resumeStates) + capBytes(s.slotOrder) + capBytes(s.slotWalk) + capBytes(s.nesting) +
 		capBytes(s.phiIdx) + capBytes(s.phiFill) + capBytes(s.phiUsers) +
 		capBytes(s.upvalueCand) + capBytes(s.keepUsers) + capBytes(s.keepNext) +
-		capBytes(s.incomplete) + capBytes(s.frameOf) + capBytes(s.defKeys) + capBytes(s.defVals) + capBytes(s.defSpareKeys) + capBytes(s.defSpareVals) + capBytes(s.marks) + capBytes(s.phiArgs) + capBytes(s.dirtyLists) + capBytes(s.mergeDiff) + capBytes(s.named) + capBytes(s.intTouched) + capBytes(s.sbUses) + capBytes(s.checkAt) + capBytes(s.checkDefined) +
+		capBytes(s.incomplete) + capBytes(s.frameOf) + capBytes(s.defEntries) + capBytes(s.defSpare) + capBytes(s.marks) + capBytes(s.phiArgs) + capBytes(s.dirtyLists) + capBytes(s.mergeDiff) + capBytes(s.named) + capBytes(s.intTouched) + capBytes(s.sbUses) + capBytes(s.checkAt) + capBytes(s.checkDefined) +
 		capBytes(s.inlineAsked) + capBytes(s.entryPCs) + capBytes(s.stale) + capBytes(s.heapKills) +
-		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered) +
+		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered) + capBytes(s.escMatNodes) +
 		capBytes(s.holderAt) + capBytes(s.holderIDs) + capBytes(s.holderVals) + capBytes(s.holderSets)
 	for _, l := range s.live {
 		n += capBytes(l)
@@ -215,8 +215,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	s := &w.scratch
 	clearTo(s.frameOf, s.frameOfUsed)
 	clearTo(s.incomplete, s.incompleteUsed)
-	clearTo(s.defVals, s.defUsed)
-	clearTo(s.defSpareVals, s.defUsed)
+	clearTo(s.defEntries, s.defUsed)
+	clearTo(s.defSpare, s.defUsed)
 	clearTo(s.phiArgs, s.phiArgsUsed)
 	clearTo(s.stale, len(s.stale))
 	s.stale = s.stale[:0]
@@ -530,4 +530,20 @@ func (f *Func) lastStates(n int) []lastState {
 		return f.ws.lastStates.Make(n)
 	}
 	return make([]lastState, n)
+}
+
+// appendLastState is append(s, x), growing s in the workspace if there is one.
+func (f *Func) appendLastState(s []lastState, x lastState) []lastState {
+	if f.ws != nil {
+		return f.ws.lastStates.Append(s, x)
+	}
+	return append(s, x)
+}
+
+// appendBool is append(s, x), growing s in the workspace if there is one.
+func (f *Func) appendBool(s []bool, x bool) []bool {
+	if f.ws != nil {
+		return f.ws.bools.Append(s, x)
+	}
+	return append(s, x)
 }

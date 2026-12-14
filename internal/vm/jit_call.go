@@ -884,7 +884,8 @@ func jitRegCallKind(e *regCallCache) bool {
 // jitRegCallKnown reports whether l, what a function's register code
 // learned, knows that its call at register pc rpc calls o.
 func jitRegCallKnown(l *jitEntry, rpc int32, o *Object) bool {
-	for _, x := range l.nativeCalls {
+	for i := range l.nativeCalls {
+		x := &l.nativeCalls[i]
 		if x.pc == rpc && x.obj.is(o) {
 			return true
 		}

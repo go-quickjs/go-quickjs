@@ -243,8 +243,12 @@ type core struct {
 	// rehomeFollow's where there is no workspace (else the workspace's).
 	rehomes     []*rehomePlan
 	rehomeStack []*ssa.Value
-	// shadowSeen is stableShadow's list of the phis its walk has met.
-	shadowSeen []int
+	// shadowSeen is stableShadow's list of the phis its walk has met,
+	// and snapRegs/snapRegsBuf cache snapshotRegs for the compile.
+	shadowSeen  []int
+	snapRegs    []uint8
+	snapRegsBuf [32]uint8
+	snapRegsSet bool
 }
 
 // budget is an innermost loop that calls nothing (findBudgets): its back
@@ -1041,7 +1045,7 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, regs reg
 		// The lists of the calls' states and of the cells are built in
 		// the workspace's buffers, which finishExits copies out.
 		*c = core{f: f, enc: enc, opts: opts, registerFile: regs, ws: w, sched: &w.sched, cs: &w.calls,
-			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
+			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0], shadowSeen: w.shadowSeen[:0]}
 		c.cs.records = c.cs.records[:0]
 		c.cs.out = c.cs.out[:0]
 		c.cs.ranges = c.cs.ranges[:0]
@@ -4201,32 +4205,6 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 			phis = c.appendValue(phis, v)
 		}
 	}
-	// A check that fails leaves at the call's state (abi.ExitJoinLeft), which
-	// Go expands there (jit.ExpandCall): the call's description may read a
-	// value's words from a keep cell (callWord's and callShadow's), so each
-	// value of the state is live to the check for the cells it reads, as a
-	// value live there is, though the code reads it no more after the call.
-	if len(joins) != 0 {
-		all = all[:len(all):len(all)]
-		for _, j := range joins {
-			w := j.Args[0]
-			ds := w.State
-			if lo := w.LeftOut(); lo != nil {
-				ds = lo
-			}
-			if ds == nil {
-				continue
-			}
-			for _, x := range ds.All() {
-				c.steps++
-				if x != nil && x.ID < nf {
-					all = append(all, &interval{v: x, start: pos[w.ID], end: pos[j.ID]})
-				}
-			}
-		}
-	}
-	// Fast path when nk <= 64: keep-cell sets fit in a single uint64 bitmask,
-	// avoiding [][]int tables and linear slices.Contains scans.
 	if nk <= 64 {
 		var phiAt []int32
 		var mergedBits valueSet
@@ -4330,57 +4308,74 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 				}
 			}
 		}
-		if phiAt == nil && len(c.heldCells) == 0 {
-			for _, it := range all {
-				v := it.v
-				if v.ID >= nf {
-					continue
-				}
-				if k := cell[v.ID]; k > 0 {
-					extend(int(k)-1, int32(it.start), int32(it.end))
-				}
-				if sh := v.Shadow; sh != nil && sh.ID < nf {
-					if k := cell[sh.ID]; k > 0 {
-						extend(int(k)-1, int32(it.start), int32(it.end))
-					}
+		addMasked := func(v *ssa.Value, s, e int32) {
+			var m uint64
+			if k := cell[v.ID]; k > 0 {
+				m |= uint64(1) << (k - 1)
+			} else if k < 0 {
+				m |= setBits[-k-1]
+			}
+			if phiAt != nil {
+				if j := phiAt[v.ID]; j != 0 {
+					m |= mergedBits[j-1]
 				}
 			}
-		} else {
-			for _, it := range all {
-				v := it.v
-				if v.ID >= nf {
-					continue
-				}
-				var m uint64
-				if k := cell[v.ID]; k > 0 {
+			if sh := v.Shadow; sh != nil && sh.ID < nf {
+				if k := cell[sh.ID]; k > 0 {
 					m |= uint64(1) << (k - 1)
 				} else if k < 0 {
 					m |= setBits[-k-1]
 				}
 				if phiAt != nil {
-					if j := phiAt[v.ID]; j != 0 {
+					if j := phiAt[sh.ID]; j != 0 {
 						m |= mergedBits[j-1]
 					}
 				}
-				if sh := v.Shadow; sh != nil && sh.ID < nf {
-					if k := cell[sh.ID]; k > 0 {
-						m |= uint64(1) << (k - 1)
-					} else if k < 0 {
-						m |= setBits[-k-1]
+			}
+			for m != 0 {
+				k := bits.TrailingZeros64(m)
+				m &= m - 1
+				extend(k, s, e)
+			}
+		}
+		if phiAt == nil && len(c.heldCells) == 0 {
+			for _, it := range all {
+				if v := it.v; v.ID < nf {
+					s, e := int32(it.start), int32(it.end)
+					if k := cell[v.ID]; k > 0 {
+						extend(int(k)-1, s, e)
 					}
-					if phiAt != nil {
-						if j := phiAt[sh.ID]; j != 0 {
-							m |= mergedBits[j-1]
+					if sh := v.Shadow; sh != nil && sh.ID < nf {
+						if k := cell[sh.ID]; k > 0 {
+							extend(int(k)-1, s, e)
 						}
 					}
 				}
-				if m != 0 {
-					s, e := int32(it.start), int32(it.end)
-					for m != 0 {
-						k := bits.TrailingZeros64(m)
-						m &= m - 1
-						extend(k, s, e)
-					}
+			}
+		} else {
+			for _, it := range all {
+				if it.v.ID < nf {
+					addMasked(it.v, int32(it.start), int32(it.end))
+				}
+			}
+		}
+		// A check that fails leaves at the call's state (abi.ExitJoinLeft),
+		// which Go expands there: keep each state value's keep cell live
+		// across the check.
+		for _, j := range joins {
+			w := j.Args[0]
+			ds := w.State
+			if lo := w.LeftOut(); lo != nil {
+				ds = lo
+			}
+			if ds == nil {
+				continue
+			}
+			s, e := int32(pos[w.ID]), int32(pos[j.ID])
+			for _, x := range ds.All() {
+				c.steps++
+				if x != nil && x.ID < nf {
+					addMasked(x, s, e)
 				}
 			}
 		}
@@ -4509,12 +4504,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 				}
 			}
 		}
-		for _, it := range all {
-			v := it.v
-			if v.ID >= nf {
-				continue
-			}
-			s, e := int32(it.start), int32(it.end)
+		addLarge := func(v *ssa.Value, s, e int32) {
 			for _, x := range [2]*ssa.Value{v, v.Shadow} {
 				if x == nil || x.ID >= nf {
 					continue
@@ -4533,6 +4523,28 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 							extend(kk, s, e)
 						}
 					}
+				}
+			}
+		}
+		for _, it := range all {
+			if it.v.ID < nf {
+				addLarge(it.v, int32(it.start), int32(it.end))
+			}
+		}
+		for _, j := range joins {
+			w := j.Args[0]
+			ds := w.State
+			if lo := w.LeftOut(); lo != nil {
+				ds = lo
+			}
+			if ds == nil {
+				continue
+			}
+			s, e := int32(pos[w.ID]), int32(pos[j.ID])
+			for _, x := range ds.All() {
+				c.steps++
+				if x != nil && x.ID < nf {
+					addLarge(x, s, e)
 				}
 			}
 		}
@@ -4998,12 +5010,12 @@ func (c *core) hvo(w abi.LevelWord) int32 {
 	return slot*c.enc.ValueSize + off
 }
 
-// headerRefless is the header's slots whose pointer words hold nothing --
-// those layHeader lays no pointer word in (abi.LevelWord's Ref) -- which
-// the entries clear (clearSpillRefs), in the slots' order: no pointer
-// word is left there of what the VM's stack held before, for the
-// collector to keep alive.
-func (c *core) headerRefless() []int32 {
+// headerReflessInto is the header's slots whose pointer words hold
+// nothing -- those layHeader lays no pointer word in (abi.LevelWord's
+// Ref) -- which the entries clear (clearSpillRefs), in the slots' order,
+// written in buf: no pointer word is left there of what the VM's stack
+// held before, for the collector to keep alive. Nil where there are none.
+func (c *core) headerReflessInto(buf *[abi.NumLevelWords]int32) []int32 {
 	if c.headerSlots == 0 {
 		return nil
 	}
@@ -5018,13 +5030,17 @@ func (c *core) headerRefless() []int32 {
 			refs[int(s)-base] = true
 		}
 	}
-	var out []int32
+	n := 0
 	for i := range c.headerSlots {
 		if laid[i] && !refs[i] {
-			out = append(out, int32(base+i))
+			buf[n] = int32(base + i)
+			n++
 		}
 	}
-	return out
+	if n == 0 {
+		return nil
+	}
+	return buf[:n]
 }
 
 // snapshotDisp is the displacement, from the operands' register (kvr), of
@@ -5034,18 +5050,31 @@ func (c *core) snapshotDisp() int32 { return int32(c.pastStack()) * c.enc.ValueS
 
 // snapshotRegs is the registers the snapshot holds in order (abi.ExitFrame's
 // Snapshot): the code's allocatable general registers, then its float ones.
+// The returned slice may be backed by core and must not be mutated or retained
+// past the compile without copying.
 func (c *core) snapshotRegs() []uint8 {
+	if c.snapRegsSet {
+		return c.snapRegs
+	}
+	c.snapRegsSet = true
 	g, f := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
-	if len(g)+len(f) == 0 {
+	n := len(g) + len(f)
+	if n == 0 {
 		return nil
 	}
-	out := make([]uint8, 0, len(g)+len(f))
+	var out []uint8
+	if n <= len(c.snapRegsBuf) {
+		out = c.snapRegsBuf[:0]
+	} else {
+		out = make([]uint8, 0, n)
+	}
 	for _, r := range g {
 		out = append(out, uint8(r))
 	}
 	for _, r := range f {
 		out = append(out, uint8(r)|abi.SnapFloat)
 	}
+	c.snapRegs = out
 	return out
 }
 
@@ -6717,6 +6746,30 @@ func (c *core) reserveExitDescs(n int) {
 	}
 }
 
+// countMainGoStates is a lower-bound size hint for goSlab from the calls
+// of Go in c's main blocks, reserved once before block emission.
+func (c *core) countMainGoStates() int {
+	n := 0
+	for _, b := range c.order {
+		for _, v := range b.Values {
+			switch v.Op {
+			case ssa.OpCall:
+				cs := v.Calls()
+				if len(cs) == 1 && (cs[0].Go != 0 || cs[0].Leaf != 0) {
+					n++
+				} else if len(cs) > 0 && cs[len(cs)-1].Generic && linkInSite(cs[len(cs)-1], c.enc) {
+					n++
+				}
+			case ssa.OpMathCall:
+				if c.enc.GoFast != 0 {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
 // reserveGoSlab is reserveExitDescs for the calls' of Go states (goSlab):
 // n, a size hint, is the cold paths' (countColdGoStates).
 func (c *core) reserveGoSlab(n int) {
@@ -7008,7 +7061,7 @@ func (c *core) exitLayout() *abi.ExitFrame {
 		f.FrameLocals, f.ThisSlot, f.Locals = int32(c.f.FrameLocals), int32(c.f.ThisSlot), int32(c.f.Locals)
 		f.CallRegs, f.Scratch, f.SpillBase, f.KeepBase = int32(c.callRegs()), int32(c.f.Scratch), int32(c.spillBase()), int32(c.keepBase())
 		f.RegHomes, f.Header, f.Enc, f.Kinds = c.regHomes, c.header, c.encoding(), c.f.Kinds
-		f.SnapAt, f.Snapshot = int32(c.pastStack()), c.snapshotRegs()
+		f.SnapAt, f.Snapshot = int32(c.pastStack()), exact(c.snapshotRegs())
 	}
 	return f
 }
@@ -7428,6 +7481,9 @@ func (c *core) decideRecords() {
 	if c.opts.CheckAllocations {
 		c.checkRecordSlots()
 	}
+	if n := len(cs.ranges); n > 0 && cap(c.callSlab)-len(c.callSlab) < n {
+		c.callSlab = make([]abi.CallState, 0, n)
+	}
 }
 
 // recRange is where native call v's records, decided once
@@ -7599,7 +7655,7 @@ func (c *core) finishCalls() {
 // a list of the core's (goWritten) that the next goState reuses.
 func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*abi.GoCallState, []bool) {
 	if len(c.goSlab) == cap(c.goSlab) {
-		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 16), 4))
+		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 32), 4))
 	}
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]
@@ -7945,6 +8001,7 @@ func (c *core) finishExits() {
 		w.goCallsBuf = c.goCalls[:0]
 		w.callsBuf = c.calls[:0]
 		w.cellsBuf = c.cells[:0]
+		w.shadowSeen = c.shadowSeen[:0]
 		c.goCalls, c.calls, c.cells = goCalls, calls, cells
 	}
 	if f := c.exitFrame; f != nil {

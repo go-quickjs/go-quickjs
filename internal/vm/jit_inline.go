@@ -504,7 +504,8 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 			if x.wb+int(w.A()) < len(r.stack) {
 				t := r.stack[x.wb+int(w.A())]
 				miss := false
-				for _, y := range l.nativeCalls {
+				for i := range l.nativeCalls {
+					y := &l.nativeCalls[i]
 					if int(y.pc) != pc || y.forEach || y.via {
 						continue
 					}

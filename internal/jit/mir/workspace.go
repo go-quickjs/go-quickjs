@@ -103,6 +103,7 @@ type Workspace struct {
 	goCallsBuf []*abi.GoCallState
 	callsBuf   []*abi.CallState
 	cellsBuf   []uintptr
+	shadowSeen []int
 	// findRehomes' tables: rehomesBuf its plans by block ID (core's
 	// rehomes), cleared at RewindAt; rehomeRewire, rehomePinned and
 	// rehomeReached the lists of the header being looked at, which its
@@ -238,7 +239,7 @@ func (w *Workspace) Bytes() int {
 	n += (len(w.amd64.stubs) + len(w.arm64.stubs)) * int(unsafe.Sizeof(stubKey{})+unsafe.Sizeof(amd64.Label(0)))
 	n += len(w.exitWords) * 12
 	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
-	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.rehomeDead) + capBytes(w.slotNodes)
+	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.shadowSeen) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.rehomeDead) + capBytes(w.slotNodes)
 	return n
 }
 
@@ -320,7 +321,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		w.exitInlHeadBuf, w.exitInlRunsBuf = nil, nil
 		w.exitKidsBuf = nil
 		w.exitInlinesBuf = nil
-		w.goCallsBuf, w.callsBuf, w.cellsBuf = nil, nil, nil
+		w.goCallsBuf, w.callsBuf, w.cellsBuf, w.shadowSeen = nil, nil, nil, nil
 		w.rehomesBuf, w.rehomeRewire, w.rehomePinned, w.rehomeReached, w.rehomeStack, w.rehomeSlots, w.rehomeDead = nil, nil, nil, nil, nil, nil, nil
 		w.slotNodes = nil
 		w.rangesBuf, w.rangesUsed = nil, 0
@@ -492,6 +493,11 @@ func (c *core) keepRangesBuf(s []liveRange) {
 	}
 }
 
+// words is n zero words, a value set, from the workspace if there is one.
+// It is not inlined: its callers are many and cold, and each inlined copy
+// grew the package's code before the layout lock's next anchor (XJ).
+//
+//go:noinline
 func (c *core) words(n int) valueSet {
 	if c.ws != nil {
 		return c.ws.words.Make(n)

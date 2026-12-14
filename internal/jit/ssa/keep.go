@@ -59,7 +59,9 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	var orderBuf [16]*Value
 	order := orderBuf[:0]
 	var ph keepPhis
-	var joins []joinSaves
+	defer ph.release(f)
+	var joinsBuf [8]joinSaves
+	joins := joinsBuf[:0]
 	room := f.keepLimit() - f.Keeps
 	// own marks, by value ID, the holder values a store may write the cell
 	// of, which are kept where they are made: a holder of them is its copy
@@ -134,7 +136,7 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 				continue
 			}
 			if checked && !held {
-				saves = append(saves, c)
+				saves = f.appendValue(saves, c)
 				continue
 			}
 			if kept == nil {
@@ -283,7 +285,15 @@ type keepPhis struct {
 	dom      *domTree
 	seen     []int
 	stamp    int
-	stack    []*Value
+}
+
+func (p *keepPhis) release(f *Func) {
+	if p.at == nil {
+		return
+	}
+	clear(p.users)
+	sc := f.scr()
+	sc.keepUsers, sc.keepNext = p.users[:0], p.next[:0]
 }
 
 // add keeps the phis order[from:] makes necessary, and those that they do,
@@ -293,7 +303,6 @@ func (p *keepPhis) add(f *Func, kept []bool, order []*Value, from int) []*Value 
 		p.at, p.seen = f.ints(f.nextID), f.ints(f.nextID)
 		sc := f.scr()
 		p.users, p.next = sc.keepUsers[:0], sc.keepNext[:0]
-		defer func() { sc.keepUsers, sc.keepNext = p.users[:0], p.next[:0] }()
 		for _, b := range f.Blocks {
 			for _, v := range b.Values {
 				if v.Op != OpPhi {
@@ -315,13 +324,15 @@ func (p *keepPhis) add(f *Func, kept []bool, order []*Value, from int) []*Value 
 	if len(p.users) == 0 {
 		return order
 	}
+	var stackBuf [16]*Value
+	stack := stackBuf[:0]
 	for j := from; j < len(order); j++ {
 		c := order[j]
 		p.stamp++
-		p.stack = append(p.stack[:0], c)
-		for len(p.stack) > 0 {
-			x := p.stack[len(p.stack)-1]
-			p.stack = p.stack[:len(p.stack)-1]
+		stack = append(stack[:0], c)
+		for len(stack) > 0 {
+			x := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
 			for u := p.at[x.ID]; u != 0; u = p.next[u-1] {
 				q := p.users[u-1]
 				if kept[q.ID] || p.seen[q.ID] == p.stamp {
@@ -336,7 +347,7 @@ func (p *keepPhis) add(f *Func, kept []bool, order []*Value, from int) []*Value 
 					order = append(order, q)
 					continue
 				}
-				p.stack = append(p.stack, q)
+				stack = append(stack, q)
 			}
 		}
 	}

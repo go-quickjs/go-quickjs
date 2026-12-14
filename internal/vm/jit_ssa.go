@@ -1247,20 +1247,28 @@ func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 	if key.IsIndex() || o.shape == nil || o.shape == noShape || !shapeClass(o.class) && !typed || synthesized(o.class, key) || o.findOwn(key) >= 0 {
 		return jitDeepRead{}, false
 	}
-	d := jitDeepRead{shape: o.shape}
+	var up [jitAddDepth]*Object
+	var shapes [jitAddDepth]*shape
+	n := 0
 	for p := o.proto(); p != nil; p = p.proto() {
-		if len(d.up) == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+		if n == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) {
 			return jitDeepRead{}, false
 		}
-		d.up, d.shapes = append(d.up, p), append(d.shapes, p.shape)
+		up[n], shapes[n] = p, p.shape
+		n++
 		if i := p.findOwn(key); i >= 0 {
-			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || len(d.up) <= 2 && !typed {
+			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || n <= 2 && !typed {
 				return jitDeepRead{}, false
 			}
-			d.idx = int32(i)
-			remember(d.shape)
-			for _, s := range d.shapes {
-				remember(s)
+			d := jitDeepRead{
+				shape:  remember(o.shape),
+				idx:    int32(i),
+				up:     make([]*Object, n),
+				shapes: make([]*shape, n),
+			}
+			copy(d.up, up[:n])
+			for j := range n {
+				d.shapes[j] = remember(shapes[j])
 			}
 			return d, true
 		}
@@ -1888,7 +1896,7 @@ type jitFeedback struct {
 	prog *ir.Program
 	// virtualRoots are VirtualRoot's answers, by pool, held until the
 	// compile keeps those escape analysis took (keepVirtuals).
-	virtualRoots map[uintptr]jitVirtualRoot
+	virtualRoots []jitVirtualRoot
 	// scratch, the root's, is the compile scratch its compile's feedback
 	// draws from (jitCompileScratch), from attachScratch to detachScratch
 	// or the scratch's release; nil otherwise, and for a callee's, which
@@ -1958,12 +1966,22 @@ func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
 	// which no cache keeps for a function (synthesized) -- the operator
 	// checks it has this very function.
 	r.materializeFunctionProto(ctor)
-	var hc propCache
-	r.fillPropCache(&hc, ctor, r.hasInstanceAtom, false)
-	has, _ := fb.siteOf(r.hasInstanceAtom, false, &hc)
+	var hc *propCache
+	sc := fb.keep().scratch
+	if sc != nil {
+		sc.fwdCache = propCache{}
+		hc = &sc.fwdCache
+	} else {
+		hc = new(propCache)
+	}
+	r.fillPropCache(hc, ctor, r.hasInstanceAtom, false)
+	has, _ := fb.siteOf(r.hasInstanceAtom, false, hc)
 	i := ctor.findOwn(atomPrototype)
 	if has.Shape == 0 || has.Holders[0].Object == 0 || i < 0 || ctor.shape == nil || uintptr(unsafe.Pointer(ctor.shape)) != has.Shape ||
 		ctor.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if sc != nil {
+			sc.fwdCache = propCache{}
+		}
 		return ssa.InstanceOfSite{}, false
 	}
 	proto := ssa.PropertySite{Key: uint32(atomPrototype), Shape: has.Shape, Index: int32(i)}
@@ -1971,7 +1989,11 @@ func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
 	if hc.p2 != nil {
 		h = hc.p2
 	}
-	if hv := h.vals()[hc.idx]; !hv.IsObject() || hv.Object() != r.hasInstanceFn {
+	hv := h.vals()[hc.idx]
+	if sc != nil {
+		sc.fwdCache = propCache{}
+	}
+	if !hv.IsObject() || hv.Object() != r.hasInstanceFn {
 		return ssa.InstanceOfSite{}, false
 	}
 	k := fb.keep()
@@ -6966,4 +6988,52 @@ func (r *Runtime) jitSharedHolds(sh *jitShared, f *frame) bool {
 	}
 	k, v := p.shape.keys[i], p.vals()[i]
 	return k.key == r.jit.charCodeAtKey && k.flags&^propDefault == 0 && v.IsObject() && v.Object() == sh.charCodeAt
+}
+
+// growAsked grows cur from sc's slab of answers when its room runs out:
+// extending in place if cur sits at the active chunk's tail and space
+// remains, or moving to a larger slab slice. Placed in jit_ssa.go (JS..KO) so
+// jit_scratch.go keeps JS's headroom.
+func (sc *jitCompileScratch) growAsked(cur []jitRegAsked) []jitRegAsked {
+	n := max(2*cap(cur), 8)
+	if cap(cur) > 0 && sc.askedCI < len(sc.asked) && sc.askedPos >= cap(cur) {
+		chunk := sc.asked[sc.askedCI]
+		if &cur[:cap(cur)][cap(cur)-1] == &chunk[sc.askedPos-1] && sc.askedPos+(n-cap(cur)) <= len(chunk) {
+			start := sc.askedPos - cap(cur)
+			sc.askedPos = start + n
+			return chunk[start : len(cur) : start+n]
+		}
+	}
+	next := sc.allocAsked(n)
+	next = append(next, cur...)
+	return next
+}
+
+// appendAsked appends an empty answer to f.asked, growing it in f's compile
+// scratch when full. Out of line so jit_feedback's callers keep JG's page.
+//
+//go:noinline
+func (f *jitRegFeedback) appendAsked() *jitRegAsked {
+	if len(f.asked) == cap(f.asked) {
+		if sc := f.scratch(); sc != nil {
+			f.asked = sc.growAsked(f.asked)
+		}
+	}
+	f.asked = append(f.asked, jitRegAsked{})
+	return &f.asked[len(f.asked)-1]
+}
+
+// newDefineAdd returns a PropertyAdd describing a literal field addition, drawn
+// from f's compile scratch when attached. Out of line so defineAt keeps JG's page.
+//
+//go:noinline
+func (f *jitRegFeedback) newDefineAdd(s, next *shape, key Atom) *ssa.PropertyAdd {
+	var add *ssa.PropertyAdd
+	if sc := f.scratch(); sc != nil {
+		add = sc.newPropAdd()
+	} else {
+		add = new(ssa.PropertyAdd)
+	}
+	*add = ssa.PropertyAdd{From: uintptr(unsafe.Pointer(s)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Slot: next.n, Define: true, Key: uint32(key)}
+	return add
 }

@@ -344,16 +344,15 @@ func (r *Runtime) jitRegLevelClosure(ctx *abi.Context, f *frame, c *regCode, wb 
 	return true
 }
 
-// jitRegCapturedRegs are the registers of p closures capture (ir.Program's
-// Captured), in the order of their cells.
-func jitRegCapturedRegs(p []bool) []int {
-	var regs []int
+// jitRegCapturedRegsInto appends the registers of p closures capture
+// (ir.Program's Captured) to dst, in the order of their cells.
+func jitRegCapturedRegsInto(p []bool, dst []int) []int {
 	for reg, c := range p {
 		if c {
-			regs = append(regs, reg)
+			dst = append(dst, reg)
 		}
 	}
-	return regs
+	return dst
 }
 
 // jitLevelCompact reports whether the frame of the level ctx runs, of e's
@@ -453,7 +452,8 @@ var jitExpandHook func(ctx *abi.Context)
 // closures opened before among them; for a native callee's, level, closed,
 // each holding its register's value.
 func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb int, level bool) bool {
-	regs := jitRegCapturedRegs(e.p.Captured)
+	var regsBuf [16]int
+	regs := jitRegCapturedRegsInto(e.p.Captured, regsBuf[:0])
 	if len(regs) == 0 || wb+e.p.Regs > len(r.stack) {
 		return false
 	}
@@ -505,7 +505,8 @@ func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb
 // natively.
 func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *jitRegEntry, wb int, level bool, i int) bool {
 	jitCellsHeld(ctx)
-	regs := jitRegCapturedRegs(e.p.Captured)
+	var regsBuf [16]int
+	regs := jitRegCapturedRegsInto(e.p.Captured, regsBuf[:0])
 	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClose {
 		// Its registers, close_regs's: no other is closed.

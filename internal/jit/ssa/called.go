@@ -1,7 +1,6 @@
 package ssa
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -117,11 +116,13 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 	// states, given back cleared when calledClosures returns.
 	var stateAt []int32
 	var stateList []*FrameState
+	var copies resumeCopies
 	defer func() {
 		if len(stateList) != 0 {
 			clear(stateList)
 			f.scr().states = stateList[:0]
 		}
+		copies.release()
 	}()
 	ncode := len(p.Code)
 	statesAt := func(pc int) []*FrameState {
@@ -167,7 +168,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		}
 		return stateList[stateAt[pc]:stateAt[pc+1]]
 	}
-	copies := newResumeCopies(f, p)
+	copies = newResumeCopies(f, p)
 	// callee is the value the call at pc calls in its state st, the slot
 	// below its arguments, if it is a call of the root's own code, no
 	// method's.
@@ -235,8 +236,12 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		}
 		givens = append(givens, givenCall{path: givenPath(gs.fr.path, gs.pc), callee: gs.state.Slot(slot), root: top.at})
 	}
-	called := map[int]int{}
+	var called map[int]int
 	var given map[string]int
+	setStamp, sameStamp := f.int32List(n), f.int32List(n)
+	var stamp int32
+	var setListBuf, workBuf [16]*Value
+	setList, work := setListBuf[:0], workBuf[:0]
 	for _, c := range cands {
 		var obj *Value
 		for _, u := range users(c.call) {
@@ -263,68 +268,87 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		// largest such set, phis merging each other in a loop's cycle
 		// taken until one merges something else; same those of it as made
 		// here, merged with no value of it from before.
-		set := map[*Value]bool{obj: true}
-		for work := []*Value{obj}; len(work) != 0; {
+		stamp++
+		setStamp[obj.ID] = stamp
+		setList = append(setList[:0], obj)
+		for work = append(work[:0], obj); len(work) != 0; {
 			x := work[len(work)-1]
 			work = work[:len(work)-1]
 			for _, u := range users(x) {
-				if u.Op == OpPhi && !set[u] {
-					set[u] = true
+				if u.Op == OpPhi && setStamp[u.ID] != stamp {
+					setStamp[u.ID] = stamp
+					setList = append(setList, u)
 					work = append(work, u)
 				}
 			}
 		}
 		// arg is what a's being an argument of a phi of it is: one of it
 		// (in), one of it as made here (here), or neither.
-		arg := func(a *Value, in map[*Value]bool) (ok, here bool) {
+		arg := func(a *Value, in []int32) (ok, here bool) {
 			switch {
-			case in[a]:
+			case a != nil && a.ID < len(in) && in[a.ID] == stamp:
 				return true, true
-			case set[a]:
+			case a != nil && a.ID < len(setStamp) && setStamp[a.ID] == stamp:
 				return true, false
 			case a.Op == OpLoadSlot && a.Block == after && after != nil && a.Aux == p.Code[c.pc].Dest:
 				return true, true
 			case a.Op == OpLoadSlot && a.Block.PC < 0 && a.Aux == home && home >= 0,
 				a.Op == OpConst && a.Const.Kind == ir.Uninitialized:
 				return true, false
-			case copies.holds(a, in):
+			case copies.holds(a, in, stamp):
 				return true, false
 			}
 			return false, false
 		}
 		for changed := true; changed; {
 			changed = false
-			for x := range set {
+			for _, x := range setList {
+				if setStamp[x.ID] != stamp || x.Op != OpPhi {
+					continue
+				}
 				for _, a := range x.Args {
-					if ok, _ := arg(a, set); x.Op == OpPhi && !ok {
-						delete(set, x)
+					if ok, _ := arg(a, setStamp); !ok {
+						setStamp[x.ID] = 0
 						changed = true
 						break
 					}
 				}
 			}
 		}
-		same := maps.Clone(set)
+		keep := 0
+		for _, x := range setList {
+			if setStamp[x.ID] == stamp {
+				setList[keep] = x
+				keep++
+				sameStamp[x.ID] = stamp
+			}
+		}
+		setList = setList[:keep]
+		sameCount := len(setList)
 		for changed := true; changed; {
 			changed = false
-			for x := range same {
+			for _, x := range setList {
+				if sameStamp[x.ID] != stamp || x.Op != OpPhi {
+					continue
+				}
 				for _, a := range x.Args {
-					if _, here := arg(a, same); x.Op == OpPhi && !here {
-						delete(same, x)
+					if _, here := arg(a, sameStamp); !here {
+						sameStamp[x.ID] = 0
+						sameCount--
 						changed = true
 						break
 					}
 				}
 			}
 		}
-		phis, good := len(same) != len(set), true
-		for x := range set {
+		phis, good := sameCount != len(setList), true
+		for _, x := range setList {
 			if controls[x.ID] {
 				good = false
 			}
 			for _, u := range users(x) {
 				switch {
-				case set[u], u.Op == OpCheckInit, u.Op == OpCall:
+				case setStamp[u.ID] == stamp, u.Op == OpCheckInit, u.Op == OpCall:
 					// One of it; its check; a call, which must be one of it
 					// (below).
 				case u.Op == OpObjectOf:
@@ -351,7 +375,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		// it, as its callee, and only so; and the calls Go makes at an exit
 		// whose state names it as the callee.
 		var calls []int
-		for x := range set {
+		for _, x := range setList {
 			for _, u := range users(x) {
 				if u.Op != OpCall || u == c.call {
 					continue
@@ -374,7 +398,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 				continue
 			}
 			for _, st := range statesAt(pc) {
-				if v, ok := callee(st, pc); ok && set[v] {
+				if v, ok := callee(st, pc); ok && v != nil && v.ID < len(setStamp) && setStamp[v.ID] == stamp {
 					calls = append(calls, pc)
 					break
 				}
@@ -382,7 +406,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		}
 		var mine []givenCall
 		for _, g := range givens {
-			if set[g.callee] {
+			if g.callee != nil && g.callee.ID < len(setStamp) && setStamp[g.callee.ID] == stamp {
 				mine = append(mine, g)
 			}
 		}
@@ -393,7 +417,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		// call -- a given one's, the root's call the callee is inlined at.
 		closes := func(v *Value, pc int) bool {
 			lo, hi := c.pc, pc
-			if !same[v] || pc < c.pc {
+			if v == nil || sameStamp[v.ID] != stamp || pc < c.pc {
 				lo, hi = 0, len(p.Code)
 			}
 			for q := lo; q < hi; q++ {
@@ -409,7 +433,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 			// each made.
 			checked := false
 			for _, st := range statesAt(pc) {
-				if v, ok := callee(st, pc); ok && set[v] {
+				if v, ok := callee(st, pc); ok && v != nil && v.ID < len(setStamp) && setStamp[v.ID] == stamp {
 					good = good && !closes(v, pc)
 					checked = true
 				}
@@ -422,6 +446,9 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 			good = good && !closes(g.callee, g.root)
 		}
 		if good {
+			if called == nil {
+				called = map[int]int{}
+			}
 			for _, pc := range calls {
 				called[pc] = c.pc
 			}
@@ -490,45 +517,60 @@ func containsInt(xs []int, x int) bool {
 type resumeCopies struct {
 	f *Func
 	p *ir.Program
-	// at is each entry Go goes on at only after the operation before it
-	// (Entry's Resume), by its block: its PC; sites the states of each
-	// operation, by its PC, made when first asked for.
-	at    map[*Block]int
-	sites map[int][]*FrameState
+	// at is 1 plus each resume entry's PC, by block ID; siteAt and siteList
+	// form a CSR table of unique frame states by Site PC, built lazily on
+	// first query and cleared back into f.scr().resumeStates on release.
+	at       []int32
+	siteAt   []int32
+	siteList []*FrameState
 }
 
-func newResumeCopies(f *Func, p *ir.Program) *resumeCopies {
-	c := &resumeCopies{f: f, p: p}
+func newResumeCopies(f *Func, p *ir.Program) resumeCopies {
+	c := resumeCopies{f: f, p: p}
 	if p.Origin == nil {
 		return c
+	}
+	nb := len(f.Blocks)
+	for _, e := range f.Entries {
+		if e.Resume && e.Block.ID >= nb {
+			nb = e.Block.ID + 1
+		}
 	}
 	for _, e := range f.Entries {
 		if e.Resume {
 			if c.at == nil {
-				c.at = map[*Block]int{}
+				c.at = f.int32List(nb)
 			}
-			c.at[e.Block] = e.PC
+			c.at[e.Block.ID] = int32(e.PC + 1)
 		}
 	}
 	return c
 }
 
+func (c *resumeCopies) release() {
+	if len(c.siteList) != 0 {
+		clear(c.siteList)
+		c.f.scr().resumeStates = c.siteList[:0]
+		c.siteList = nil
+	}
+}
+
 // holds reports whether a is the slot such an entry loads where it holds
-// one of the values in: every state of the operation before the entry --
-// the root's own, and those inside a callee inlined there, whose slots
-// below the callee's are the root's at the call -- names one of them at
-// the slot, which the operation does not write. Go goes on there only
-// after it ran that operation on the frame it made of such a state, the
-// closure made of its template. Register code's call reads its callee in
-// a window register that a copy of the closure's register wrote (move
-// r5, r4; call_w r5 = r5(1)), live across a call before it whose inlined
-// callee may leave to Go.
-func (c *resumeCopies) holds(a *Value, in map[*Value]bool) bool {
-	if a.Op != OpLoadSlot || c.at == nil {
+// one of the values marked in[x.ID] == stamp: every state of the
+// operation before the entry -- the root's own, and those inside a
+// callee inlined there, whose slots below the callee's are the root's at
+// the call -- names one of them at the slot, which the operation does
+// not write. Go goes on there only after it ran that operation on the
+// frame it made of such a state, the closure made of its template.
+// Register code's call reads its callee in a window register that a
+// copy of the closure's register wrote (move r5, r4; call_w r5 = r5(1)),
+// live across a call before it whose inlined callee may leave to Go.
+func (c *resumeCopies) holds(a *Value, in []int32, stamp int32) bool {
+	if a.Op != OpLoadSlot || c.at == nil || a.Block.ID >= len(c.at) {
 		return false
 	}
-	q, ok := c.at[a.Block]
-	if !ok || q <= 0 || q > len(c.p.Code) {
+	q := int(c.at[a.Block.ID]) - 1
+	if q <= 0 || q > len(c.p.Code) {
 		return false
 	}
 	w := &c.p.Code[q-1]
@@ -536,25 +578,50 @@ func (c *resumeCopies) holds(a *Value, in map[*Value]bool) bool {
 		w.Window && a.Aux >= w.Left.Slot && a.Aux < w.Left.Slot+2+w.Extra {
 		return false
 	}
-	if c.sites == nil {
-		c.sites = map[int][]*FrameState{}
-		add := func(s *FrameState) {
-			if s != nil && s.Site >= 0 && !slices.Contains(c.sites[s.Site], s) {
-				c.sites[s.Site] = append(c.sites[s.Site], s)
-			}
-		}
-		for _, blk := range c.f.Blocks {
-			for _, v := range blk.Values {
-				add(v.State)
-			}
-			add(blk.State)
-		}
+	if c.siteAt == nil {
+		c.buildSites()
 	}
-	states := c.sites[q-1]
+	states := c.siteList[c.siteAt[q-1]:c.siteAt[q]]
 	for _, s := range states {
-		if x := s.Slot(a.Aux); x == nil || !in[x] {
+		if x := s.Slot(a.Aux); x == nil || x.ID >= len(in) || in[x.ID] != stamp {
 			return false
 		}
 	}
 	return len(states) != 0
+}
+
+func (c *resumeCopies) buildSites() {
+	ncode := len(c.p.Code)
+	c.siteAt = c.f.int32List(ncode + 1)
+	seen := c.f.bools(c.f.nextState)
+	sfill := c.f.int32List(ncode)
+	for pass := range 2 {
+		if pass == 1 {
+			for i := range ncode {
+				c.siteAt[i+1] += c.siteAt[i]
+			}
+			n := int(c.siteAt[ncode])
+			c.siteList = slices.Grow(c.f.scr().resumeStates[:0], n)[:n]
+			copy(sfill, c.siteAt[:ncode])
+			clear(seen)
+		}
+		for _, blk := range c.f.Blocks {
+			for i := -1; i < len(blk.Values); i++ {
+				s := blk.State
+				if i >= 0 {
+					s = blk.Values[i].State
+				}
+				if s == nil || s.Site < 0 || s.Site >= ncode || seen[s.id] {
+					continue
+				}
+				seen[s.id] = true
+				if pass == 0 {
+					c.siteAt[s.Site+1]++
+				} else {
+					c.siteList[sfill[s.Site]] = s
+					sfill[s.Site]++
+				}
+			}
+		}
+	}
 }

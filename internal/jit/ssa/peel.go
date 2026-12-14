@@ -375,15 +375,54 @@ func (b *builder) keepsApart() {
 	// owner is, by cell, one plus the instance that wrote it first; an
 	// instance is a frame's number, twice, plus one for its copy.
 	owner := f.ints(n)
-	frames := map[*frame]int{}
-	var fresh map[[2]int]int
+	// The frames' numbers, and the cells given to an instance in place of
+	// one another wrote first: in lists while they are short, as they
+	// are in most functions, else in maps, so that a function of many
+	// frames or cells takes no time quadratic in them.
+	var framesBuf [16]*frame
+	frames := framesBuf[:0]
+	var frameNum map[*frame]int
+	type freshKeep struct {
+		_         [0]func()
+		inst, old int
+		k         int
+	}
+	var freshBuf [16]freshKeep
+	fresh := freshBuf[:0]
+	var freshOf map[[2]int]int
+	var lastFr *frame
+	lastNum := -1
 	for _, blk := range f.Blocks {
 		fr := b.frameAt(blk)
-		num, ok := frames[fr]
-		if !ok {
-			num = len(frames)
-			frames[fr] = num
+		num := -1
+		switch {
+		case fr == lastFr && lastNum >= 0:
+			num = lastNum
+		case frameNum != nil:
+			if k, ok := frameNum[fr]; ok {
+				num = k
+			}
+		default:
+			for i, existing := range frames {
+				if existing == fr {
+					num = i
+					break
+				}
+			}
 		}
+		if num < 0 {
+			num = len(frames)
+			frames = append(frames, fr)
+			if frameNum != nil {
+				frameNum[fr] = num
+			} else if len(frames) > len(framesBuf) {
+				frameNum = make(map[*frame]int, 2*len(frames))
+				for i, x := range frames {
+					frameNum[x] = i
+				}
+			}
+		}
+		lastFr, lastNum = fr, num
 		inst := 2 * num
 		if b.roleOf(blk) == roleCopy {
 			inst++
@@ -397,15 +436,31 @@ func (b *builder) keepsApart() {
 				owner[v.Index] = inst + 1
 			case inst + 1:
 			default:
-				key := [2]int{inst, v.Index}
-				k, ok := fresh[key]
-				if !ok {
-					if fresh == nil {
-						fresh = map[[2]int]int{}
+				k := -1
+				if freshOf != nil {
+					if x, ok := freshOf[[2]int{inst, v.Index}]; ok {
+						k = x
 					}
+				} else {
+					for _, fk := range fresh {
+						if fk.inst == inst && fk.old == v.Index {
+							k = fk.k
+							break
+						}
+					}
+				}
+				if k < 0 {
 					k = f.Keeps
 					f.Keeps++
-					fresh[key] = k
+					fresh = append(fresh, freshKeep{inst: inst, old: v.Index, k: k})
+					if freshOf != nil {
+						freshOf[[2]int{inst, v.Index}] = k
+					} else if len(fresh) > len(freshBuf) {
+						freshOf = make(map[[2]int]int, 2*len(fresh))
+						for _, fk := range fresh {
+							freshOf[[2]int{fk.inst, fk.old}] = fk.k
+						}
+					}
 				}
 				v.Index = k
 			}

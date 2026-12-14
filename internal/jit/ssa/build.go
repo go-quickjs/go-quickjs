@@ -3571,8 +3571,15 @@ func InlineCallsGiven(p *ir.Program, argc func(pc int) (int, bool)) (calls, give
 	}
 	// Each loop, by its back edge: from its header to the branch.
 	type span struct{ from, to int }
-	var loops []span
-	targets := make([]bool, len(p.Code)+1)
+	var loopsBuf [8]span
+	loops := loopsBuf[:0]
+	var targetsBuf [256]bool
+	var targets []bool
+	if len(p.Code)+1 <= len(targetsBuf) {
+		targets = targetsBuf[:len(p.Code)+1]
+	} else {
+		targets = make([]bool, len(p.Code)+1)
+	}
 	for pc, in := range p.Code {
 		if !reachable(p, pc) {
 			continue
@@ -3587,22 +3594,62 @@ func InlineCallsGiven(p *ir.Program, argc func(pc int) (int, bool)) (calls, give
 			}
 		}
 	}
+	var callsBuf, givenBuf [8]int
+	callsN, givenN := 0, 0
 	looped := len(loops) == 0
 	for pc, in := range p.Code {
 		if !reachable(p, pc) || in.Op != ir.Host && !(in.Op == ir.Branch && in.Whole) {
 			continue
 		}
 		if in.Op == ir.Branch || !givenCall(p, pc, targets, argc) {
-			calls = append(calls, pc)
+			if calls == nil {
+				if callsN < len(callsBuf) {
+					callsBuf[callsN] = pc
+					callsN++
+					continue
+				}
+				calls = make([]int, len(callsBuf)+1, 16)
+				copy(calls, callsBuf[:])
+				calls[len(callsBuf)] = pc
+			} else {
+				calls = append(calls, pc)
+			}
 			continue
 		}
-		given = append(given, pc)
+		if given == nil {
+			if givenN < len(givenBuf) {
+				givenBuf[givenN] = pc
+				givenN++
+			} else {
+				given = make([]int, len(givenBuf)+1, 16)
+				copy(given, givenBuf[:])
+				given[len(givenBuf)] = pc
+			}
+		} else {
+			given = append(given, pc)
+		}
 		for _, l := range loops {
 			looped = looped || l.from <= pc && pc <= l.to
 		}
 	}
-	if !looped && !smallLoop(p, len(calls)+len(given)) {
+	nCalls := callsN
+	if calls != nil {
+		nCalls = len(calls)
+	}
+	nGiven := givenN
+	if given != nil {
+		nGiven = len(given)
+	}
+	if !looped && !smallLoop(p, nCalls+nGiven) {
 		return nil, nil, false
+	}
+	if calls == nil && callsN > 0 {
+		calls = make([]int, callsN)
+		copy(calls, callsBuf[:callsN])
+	}
+	if given == nil && givenN > 0 {
+		given = make([]int, givenN)
+		copy(given, givenBuf[:givenN])
 	}
 	return calls, given, true
 }
@@ -4322,6 +4369,9 @@ func (b *builder) scratchUsed() {
 	if cap(b.frameOf) > cap(sc.frameOf) {
 		sc.frameOf = b.frameOf
 	}
+	if cap(b.incomplete) > cap(sc.incomplete) {
+		sc.incomplete = b.incomplete
+	}
 	if cap(b.named) > cap(sc.named) {
 		sc.named = b.named[:0]
 	}
@@ -4356,7 +4406,7 @@ func (b *builder) scratchUsed() {
 	sc.frameCallUsed = 0
 	sc.frameOfUsed = max(sc.frameOfUsed, len(b.frameOf))
 	sc.incompleteUsed = max(sc.incompleteUsed, len(b.incomplete))
-	sc.defUsed = max(sc.defUsed, len(b.defs.vals), len(b.defs.spareVals))
+	sc.defUsed = max(sc.defUsed, len(b.defs.entries), len(b.defs.spare))
 	sc.phiArgsUsed = max(sc.phiArgsUsed, b.phiArgsTop)
 }
 
@@ -4472,10 +4522,6 @@ type builder struct {
 	curDef     []*Value
 	curDefMark []int32
 	curDefGen  int32
-	// through are the blocks that make a call of several natively past its
-	// checks of the functions it inlines (frame's through), at the call's
-	// own PC: the call translated as it is made, its callees not inlined.
-	through map[*Block]bool
 	// stepOn is the register a register loop's step writes, by the block
 	// where its loop goes on, which assigns it there (iterStep).
 	stepOn map[*Block]stepDef
@@ -6272,7 +6318,7 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 			// call made natively are the copy's, whose keep cells are
 			// its own (keepsApart).
 			for len(b.role) <= next.ID {
-				b.role = append(b.role, 0)
+				b.role = b.f.appendByte(b.role, 0)
 			}
 			b.role[next.ID] = roleCopy
 		}
@@ -6285,10 +6331,7 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		at := b.endOf[call.ID]
 		through := block(at)
 		b.endOf[through.ID] = at
-		if b.through == nil {
-			b.through = map[*Block]bool{}
-		}
-		b.through[through] = true
+		b.setThrough(through)
 		b.edge(d, through)
 		if to != nil {
 			b.edge(through, to)
@@ -6720,6 +6763,14 @@ var errUnmadeSeen = errors.New("ssa: a closure not made is seen")
 // in the loop's turn -- which this one does.
 func (b *builder) unmadeAlone() error {
 	frames := b.closureFrames()
+	p := b.root.p
+	copies := newResumeCopies(b.f, p)
+	defer copies.release()
+	// The values that are each made closure, and those that may be in its
+	// home without being another's: by ID, marked with the closure's
+	// stamp, so that the tables are made once, whatever the closures.
+	var set, also []int32
+	stamp := int32(0)
 	for pc0 := range b.madeCalls {
 		tmpl := b.made[pc0]
 		var closes []*frame
@@ -6742,35 +6793,36 @@ func (b *builder) unmadeAlone() error {
 		// calledClosures has it, and so is its dead zone's marker; and,
 		// in register code, a copy of it an entry after an operation Go
 		// ran loads (resumeCopies).
-		p := b.root.p
 		home := calledHome(p, pc0, b.f.FrameLocals)
-		set, also := map[*Value]bool{}, map[*Value]bool{}
+		if set == nil {
+			set, also = b.f.int32List(b.f.nextID), b.f.int32s(b.f.nextID)
+		}
+		stamp++
 		var phis []*Value
 		for _, blk := range b.f.Blocks {
 			for _, v := range blk.Values {
 				switch {
 				case v.Op == OpLoadCell && len(v.Args) == 1 && v.Args[0].Op == OpConstCell && v.Args[0].Const.Bits == uint64(tmpl):
-					set[v] = true
+					set[v.ID] = stamp
 				case v.Op == OpPhi:
 					phis = append(phis, v)
 				case home >= 0 && (v.Op == OpLoadSlot && blk.PC < 0 && v.Aux == home || v.Op == OpConst && v.Const.Kind == ir.Uninitialized):
-					also[v] = true
+					also[v.ID] = stamp
 				}
 			}
 		}
 		for _, v := range phis {
-			set[v] = true
+			set[v.ID] = stamp
 		}
-		copies := newResumeCopies(b.f, p)
 		for changed := true; changed; {
 			changed = false
 			for _, v := range phis {
-				if !set[v] {
+				if set[v.ID] != stamp {
 					continue
 				}
 				for _, a := range v.Args {
-					if !set[a] && !also[a] && !copies.holds(a, set) {
-						delete(set, v)
+					if set[a.ID] != stamp && also[a.ID] != stamp && !copies.holds(a, set, stamp) {
+						set[v.ID] = 0
 						changed = true
 						break
 					}
@@ -6778,22 +6830,22 @@ func (b *builder) unmadeAlone() error {
 			}
 		}
 		for _, blk := range b.f.Blocks {
-			if blk.Control != nil && set[blk.Control] {
+			if blk.Control != nil && set[blk.Control.ID] == stamp {
 				return errUnmadeSeen
 			}
 			for _, v := range blk.Values {
-				if set[v] && v.Op == OpPhi || v.Op == OpCheckInit {
+				if set[v.ID] == stamp && v.Op == OpPhi || v.Op == OpCheckInit {
 					continue
 				}
 				for _, a := range v.Args {
-					if set[a] {
+					if set[a.ID] == stamp {
 						return errUnmadeSeen
 					}
 				}
 			}
 		}
 		for _, fr := range closes {
-			if fr.callee == nil || !set[fr.callee] {
+			if fr.callee == nil || fr.callee.ID >= len(set) || set[fr.callee.ID] != stamp {
 				return errUnmadeSeen
 			}
 		}
@@ -7047,7 +7099,7 @@ func (b *builder) tailLeftOut(blk *Block, pc int) bool {
 	if b.cur == b.root {
 		return false
 	}
-	if b.through[blk] {
+	if b.isThrough(blk) {
 		return true
 	}
 	fr := b.inlinedAt(blk, pc)
@@ -10109,7 +10161,7 @@ func (b *builder) loopEntries(entries []bool) {
 // after it -- but a callee's start, which goes to its first block -- as a
 // loop's back edges, and blk its header.
 func (b *builder) markBackedges(blk *Block) {
-	if b.dispatchedOf(blk) != nil || b.through[blk] {
+	if b.dispatchedOf(blk) != nil || b.isThrough(blk) {
 		// A check of which callee a call of several calls (planInlined),
 		// reached from the call's block, or the check before it, at the
 		// call's own PC -- or the call made natively past them: no loop's.
@@ -10153,14 +10205,28 @@ const (
 	// rolePoll is a peeled iteration's back edge to its loop's header,
 	// which polls there (peel.go).
 	rolePoll
+	// roleThrough is a bit on a block making a call of several natively
+	// past its checks of the functions it inlines (planInlined).
+	roleThrough uint8 = 1 << 7
 )
 
 // roleOf is blk's role, or 0 for a block of a frame's instructions.
 func (b *builder) roleOf(blk *Block) uint8 {
 	if blk.ID < len(b.role) {
-		return b.role[blk.ID]
+		return b.role[blk.ID] &^ roleThrough
 	}
 	return 0
+}
+
+func (b *builder) isThrough(blk *Block) bool {
+	return blk.ID < len(b.role) && b.role[blk.ID]&roleThrough != 0
+}
+
+func (b *builder) setThrough(blk *Block) {
+	for len(b.role) <= blk.ID {
+		b.role = b.f.appendByte(b.role, 0)
+	}
+	b.role[blk.ID] |= roleThrough
 }
 
 // planBlock is a block planning makes at pc in fr, nil for the root
@@ -10201,12 +10267,11 @@ func (b *builder) translate() {
 	n := len(b.f.Blocks)
 	b.nextBlock = n
 	sc0 := b.f.scr()
-	b.defs.reset(sc0.defKeys, sc0.defVals, sc0.defSpareKeys, sc0.defSpareVals, 4*n)
+	b.defs.reset(sc0.defEntries, sc0.defSpare, 4*n)
 	b.marks, b.phiArgs, b.dirtyLists, b.mergeDiff = sc0.marks, sc0.phiArgs[:0], sc0.dirtyLists[:0], sc0.mergeDiff[:0]
 	b.translating = true
 	defer func() {
-		sc0.defKeys, sc0.defVals = b.defs.keys, b.defs.vals
-		sc0.defSpareKeys, sc0.defSpareVals = b.defs.spareKeys, b.defs.spareVals
+		sc0.defEntries, sc0.defSpare = b.defs.entries, b.defs.spare
 		clear(b.dirtyLists[:cap(b.dirtyLists)])
 		sc0.marks, sc0.phiArgs, sc0.dirtyLists, sc0.mergeDiff = b.marks, b.phiArgs[:0], b.dirtyLists[:0], b.mergeDiff[:0]
 	}()
@@ -11126,7 +11191,7 @@ func (b *builder) fill(blk *Block) {
 		b.assign(d.slot, blk, d.v)
 	}
 	end := b.endOf[blk.ID]
-	if b.cur == b.root && blk.PC == 0 && b.p.Origin != nil && !looped(b.p, 0) && !b.through[blk] {
+	if b.cur == b.root && blk.PC == 0 && b.p.Origin != nil && !looped(b.p, 0) && !b.isThrough(blk) {
 		// Register code's start, where a call enters it -- a native
 		// caller's above all, which no interpreter's call counts -- polls
 		// as a back edge does (OpPoll): a recursion that runs natively, no
@@ -11215,13 +11280,13 @@ func (b *builder) blockAfter(blk *Block) *Block {
 	b.nextBlock++
 	// The block's ID past every list's, which each grows to.
 	for len(b.last) <= nb.ID {
-		b.last = append(b.last, lastState{})
+		b.last = b.f.appendLastState(b.last, lastState{})
 	}
 	for len(b.sealed) <= nb.ID {
-		b.sealed = append(b.sealed, false)
+		b.sealed = b.f.appendBool(b.sealed, false)
 	}
 	for len(b.filled) <= nb.ID {
-		b.filled = append(b.filled, false)
+		b.filled = b.f.appendBool(b.filled, false)
 	}
 	for len(b.incomplete) <= nb.ID {
 		b.incomplete = append(b.incomplete, nil)
@@ -11237,7 +11302,7 @@ func (b *builder) blockAfter(blk *Block) *Block {
 	}
 	if b.roleOf(blk) == roleCopy {
 		for len(b.role) <= nb.ID {
-			b.role = append(b.role, 0)
+			b.role = b.f.appendByte(b.role, 0)
 		}
 		b.role[nb.ID] = roleCopy
 	}
@@ -13159,7 +13224,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.typeofCall(blk, pc, cells)
 			break
 		}
-		if fr := b.inlinedAt(blk, pc); fr != nil && !b.through[blk] {
+		if fr := b.inlinedAt(blk, pc); fr != nil && !b.isThrough(blk) {
 			b.inlineCall(blk, pc, fr, gd, state)
 			break
 		}
@@ -13470,7 +13535,7 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 		// frame takes the inlined frames' slots, its callee's window past
 		// them.
 		f.InlineCallsEnd = max(f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
-		if in.Tail && b.through[blk] {
+		if in.Tail && b.isThrough(blk) {
 			// In tail position where the stack is deep (frame's
 			// tailDeep): fr left out, as the interpreter gives it up,
 			// the call described by the state at fr's own call, whose

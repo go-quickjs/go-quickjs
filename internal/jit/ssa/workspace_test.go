@@ -118,8 +118,8 @@ func TestRewindLeavesNoFrames(t *testing.T) {
 		}{
 			{"frameOf", sc.frameOfUsed, func(from int) int { return firstSet(sc.frameOf, from) }},
 			{"incomplete", sc.incompleteUsed, func(from int) int { return firstSetList(sc.incomplete, from) }},
-			{"defVals", sc.defUsed, func(from int) int { return firstSet(sc.defVals, from) }},
-			{"defSpareVals", sc.defUsed, func(from int) int { return firstSet(sc.defSpareVals, from) }},
+			{"defEntries", sc.defUsed, func(from int) int { return firstSetDef(sc.defEntries, from) }},
+			{"defSpare", sc.defUsed, func(from int) int { return firstSetDef(sc.defSpare, from) }},
 			{"phiArgs", sc.phiArgsUsed, func(from int) int { return firstSet(sc.phiArgs, from) }},
 		}
 	}
@@ -143,7 +143,7 @@ func TestRewindLeavesNoFrames(t *testing.T) {
 			t.Errorf("%s: the build wrote no table (frameOf %d, defs %d, phiArgs %d)", tc.name, sc.frameOfUsed, sc.defUsed, sc.phiArgsUsed)
 		}
 		w.Rewind()
-		if tc.name == "small" && cap(sc.defVals) == 0 {
+		if tc.name == "small" && cap(sc.defEntries) == 0 {
 			t.Error("the big compile's tables were let go of before the small one")
 		}
 		for _, tb := range tables() {
@@ -176,6 +176,16 @@ func firstSetList[T any](t [][]T, from int) int {
 	t = t[:cap(t)]
 	for i := from; i < len(t); i++ {
 		if t[i] != nil {
+			return i
+		}
+	}
+	return -1
+}
+
+func firstSetDef(t []defEntry, from int) int {
+	t = t[:cap(t)]
+	for i := from; i < len(t); i++ {
+		if t[i].k != 0 || t[i].v != nil {
 			return i
 		}
 	}
@@ -240,6 +250,39 @@ func TestRewindClearsHolderWalks(t *testing.T) {
 			if r != (HolderRef{}) {
 				t.Errorf("holderSets[%d][%d] is left after the rewind", i, j)
 			}
+		}
+	}
+}
+
+func TestDefTableReuseAcrossBuildsWithoutRewind(t *testing.T) {
+	t.Parallel()
+	var dt defTable
+	v1 := &Value{ID: 1}
+	v2 := &Value{ID: 2}
+	dt.reset(nil, nil, 512)
+	for slot := range 400 {
+		dt.put(slot/8, slot%8, v1)
+	}
+	entries, spare := dt.entries, dt.spare
+
+	// Second build without a workspace rewind clears only the smaller initial
+	// prefix, then grows back across the previously written backing array.
+	dt.reset(entries, spare, 32)
+	const wantN = 600
+	for i := range wantN {
+		dt.put(100+i/8, i%8, v2)
+	}
+	if len(dt.entries) < 1024 {
+		t.Fatalf("len(dt.entries) = %d, want >= 1024", len(dt.entries))
+	}
+	for slot := range 400 {
+		if got := dt.get(slot/8, slot%8); got != nil {
+			t.Fatalf("stale v1 entry returned for (%d, %d): %v", slot/8, slot%8, got)
+		}
+	}
+	for i := range wantN {
+		if got := dt.get(100+i/8, i%8); got != v2 {
+			t.Fatalf("entry (%d, %d) = %v, want v2", 100+i/8, i%8, got)
 		}
 	}
 }
